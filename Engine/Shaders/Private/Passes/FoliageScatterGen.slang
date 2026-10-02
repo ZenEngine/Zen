@@ -12,6 +12,7 @@
 import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Terrain.WorldData; // 接地 = 地形 WorldData(R16 高さノードを world XZ で直接引く)
 import ZnShaders.Placement.Viability; // Runtime tier: viability 命令列(ProceduralLandscape.md §7)
+import ZnShaders.Core.Math;           // TWO_PI(正典)
 
 struct FoliageScatterGenConstants
 {
@@ -148,7 +149,6 @@ struct FoliageScatterGenConstants
 };
 ConstantBuffer<FoliageScatterGenConstants> gScatter : register(b2);
 
-static const float TWO_PI_LOCAL = 6.28318530718;
 static const uint kInstanceRecordBytes = 128;
 static const uint kPrevRecordBytes = 80;
 
@@ -501,7 +501,7 @@ void RuntimeTierCell(RWByteAddressBuffer instances, RWByteAddressBuffer prev, ui
             }
         }
     }
-    const float yaw = gScatter.randomYaw != 0 ? Unit(HashCell(gScatter.seed, cx, cz, 3)) * TWO_PI_LOCAL : 0.0;
+    const float yaw = gScatter.randomYaw != 0 ? Unit(HashCell(gScatter.seed, cx, cz, 3)) * TWO_PI : 0.0;
     const float t = Unit(HashCell(gScatter.seed, cx, cz, 4));
     const float scale = (gScatter.minScale + (gScatter.maxScale - gScatter.minScale) * t)
         * lerp(gScatter.sizeByViabilityMin, gScatter.sizeByViabilityMax, viability);
@@ -649,7 +649,7 @@ void CsFoliageScatterGen(uint3 dispatchThreadId : SV_DispatchThreadID)
             return;
         }
     }
-    const float yaw = gScatter.randomYaw != 0 ? Unit(HashCell(gScatter.seed, cx, cz, 3)) * TWO_PI_LOCAL : 0.0;
+    const float yaw = gScatter.randomYaw != 0 ? Unit(HashCell(gScatter.seed, cx, cz, 3)) * TWO_PI : 0.0;
     const float t = Unit(HashCell(gScatter.seed, cx, cz, 4));
     const float scale = gScatter.minScale + (gScatter.maxScale - gScatter.minScale) * t;
     const float3 position = float3(x, y - gScatter.sinkDepth, z);

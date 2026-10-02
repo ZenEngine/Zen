@@ -28,7 +28,7 @@ PickingVsOut VsMeshPicking(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B ストライド(pos3 + normal3 + uv2)
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 量子化 16B ストライド(デコードは LoadMeshVertex)
     const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     PickingVsOut output;

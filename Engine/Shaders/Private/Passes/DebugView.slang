@@ -1155,14 +1155,14 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             s2h_printSpace(s2h, 1.0);
             s2h_printFloat(s2h, positionWorld.z);
 
-            // 末尾寄りのスロット(100)の可視リスト。0 なら空きスロット(メッシュレット単位でカリング済み)。
+            // 末尾寄りのスロット(100)の可視リスト。meshletIndex == kEmptyMeshlet なら空きスロット(メッシュレット単位でカリング済み)。
             {
                 const uint2 list100 = visibleList.Load2(100 * 8);
                 s2h_printLF(s2h);
                 s2h_printTxt(s2h, _L, _1, _0, _0, _SPACE);
-                s2h_printInt(s2h, int(list100.x)); // instanceIndex + 1(0 = 空き)
+                s2h_printInt(s2h, int(list100.x)); // instanceIndex
                 s2h_printSpace(s2h, 1.0);
-                s2h_printInt(s2h, int(list100.y)); // meshletIndex
+                s2h_printInt(s2h, int(list100.y)); // meshletIndex(kEmptyMeshlet = 空き)
             }
 
             s2h_printLF(s2h);
@@ -1184,18 +1184,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
 // RayQuery を含むシェーダは DXR 非対応ハードで PSO 生成に失敗するため、基本の PsDebugView から
 // 分離する(C++ DebugViewPass は SupportsRayTracing のときだけこの PSO を作る)。
 
-// 16/32bit インデックス読み(ProbeBake.slang と同じ。テーブルレイアウトは RayTracingScene::ShadeEntry)。
-uint DebugLoadIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16bit, uint i)
-{
-    if (indexIs16bit != 0)
-    {
-        const uint byteAddress = offsetBytes + i * 2;
-        const uint word = indices.Load(byteAddress & ~3u);
-        return ((byteAddress & 2u) != 0) ? (word >> 16) : (word & 0xFFFF);
-    }
-    return indices.Load(offsetBytes + i * 4);
-}
-
+// 16/32bit インデックス読みは Scene.MeshVertex の LoadMeshIndex(テーブルレイアウトは RayTracingScene::ShadeEntry)。
 SamplerState gDebugLinearWrap : register(s3);
 
 [shader("pixel")]
@@ -1244,9 +1233,9 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.x);
     ByteAddressBuffer indices = nonuniform((DescriptorHandle<ByteAddressBuffer>)a.z);
     const uint primitiveIndex = query.CommittedPrimitiveIndex();
-    const uint i0 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = DebugLoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
+    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
     const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
     const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
     const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);

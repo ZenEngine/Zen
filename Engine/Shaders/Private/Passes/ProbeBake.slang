@@ -1,6 +1,6 @@
 // 適応プローブボリュームのベイク: ブリック(4×4×4 プローブ)単位の格子から、各プローブ位置で
 // インライン RayQuery を球状に撃ち、放射輝度を SH9 へ射影してプールへ焼く(1 グループ = 1 プローブ)。
-// プールのレイアウトは 160B/プローブ(SH9 float4×9 = 144B + validity float + pad)。SH は
+// プールのレイアウトは 416B/プローブ(下のプローブレコード表)。SH は
 // SkyLightCapture の放射照度 SH と同一規約(cosine 畳み込み+1/π 込み)。
 //
 // リーク対策(ベイク側):
@@ -32,7 +32,7 @@ struct ProbeBakeConstants
     uint tlasIndex;           // シーン TLAS(bindless SRV)
     uint shadeTableIndex;     // ヒットシェーディングテーブル(raw SRV)
     uint shadeTableOffset;    // テーブル先頭バイトオフセット(トランジェント内)
-    uint poolUavIndex;        // 出力プローブプール(RWByteAddressBuffer。160B/プローブ)
+    uint poolUavIndex;        // 出力プローブプール(RWByteAddressBuffer。416B/プローブ)
 
     uint skyCubeIndex;        // ミス時の空放射輝度(TextureCube)。無効=黒
     uint fallbackShIndex;     // ヒット面の間接光近似(SH9 raw SRV)。無効=無し
@@ -77,18 +77,6 @@ float3 FibonacciSphere(uint i, uint count)
     return float3(r * cos(phi), r * sin(phi), z);
 }
 
-// 16/32bit インデックスを raw バッファから読む。
-uint LoadIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16bit, uint i)
-{
-    if (indexIs16bit != 0)
-    {
-        const uint byteAddress = offsetBytes + i * 2;
-        const uint word = indices.Load(byteAddress & ~3u);
-        return ((byteAddress & 2u) != 0) ? (word >> 16) : (word & 0xFFFF);
-    }
-    return indices.Load(offsetBytes + i * 4);
-}
-
 // ヒット点の放射輝度(1 バウンス近似)。worldToObject は法線変換用(row-vector 積 = 逆転置。
 // 非一様スケールでも正しい)。
 float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint primitiveIndex,
@@ -107,10 +95,10 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
     ByteAddressBuffer indices = nonuniform(ibHandle);
 
-    // 三角形の 3 頂点(32B ストライド: pos3 + normal3 + uv2)。
-    const uint i0 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = LoadIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
+    // 三角形の 3 頂点(量子化 16B ストライド。デコードは Scene.MeshVertex)。
+    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
     const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
     const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);
     const MeshVertex v2 = LoadMeshVertex(vertices, a.y + i2 * kMeshVertexStrideBytes);
@@ -262,7 +250,7 @@ uint DepthTexelIndex(float3 dir)
     return texel.x + texel.y * 8;
 }
 
-// 1 プローブぶんのベイク(全スレッド参加)。thread0 が outputByteOffset へ SH9+validity(160B)を書く。
+// 1 プローブぶんのベイク(全スレッド参加)。thread0 が outputByteOffset へ SH9+validity+skyVisibility+virtual offset(先頭 160B)を書き、深度モーメントは全スレッドで書く。
 void BakeProbe(float3 gridPosition, float probeSpacing, uint threadIndex, uint outputByteOffset)
 {
     const uint totalRays = kThreads * gProbeBake.raysPerThread;

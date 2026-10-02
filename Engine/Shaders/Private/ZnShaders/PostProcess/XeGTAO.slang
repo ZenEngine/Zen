@@ -1,5 +1,7 @@
 module "ZnShaders.PostProcess.XeGTAO";
 
+import ZnShaders.Core.Math; // PI / HALF_PI(正典。移植元の XE_GTAO_PI* はこれに置き換えた)
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Copyright (C) 2016-2021, Intel Corporation
 //
@@ -39,8 +41,6 @@ public static const int XE_GTAO_DEPTH_MIP_LEVELS = 5; // 5 固定(プリフィ�
 public static const int XE_GTAO_NUMTHREADS_X = 8;
 public static const int XE_GTAO_NUMTHREADS_Y = 8;
 
-static const float XE_GTAO_PI = 3.1415926535897932384626433832795;
-static const float XE_GTAO_PI_HALF = 1.5707963267948966192313216916398;
 
 // UNORM パッキング用スケール(デノイズ前の生の遮蔽項は 1 を超え得るが、平均化で 1 に収束する)。
 public static const float XE_GTAO_OCCLUSION_TERM_SCALE = 1.5;
@@ -129,12 +129,10 @@ lpfloat XeGTAO_FastSqrt(float x)
 // 入力 [-1, 1]・出力 [0, PI]。https://seblagarde.wordpress.com/2014/12/01/inverse-trigonometric-functions-gpu-optimization-for-amd-gcn-architecture/
 lpfloat XeGTAO_FastACos(lpfloat inX)
 {
-    const lpfloat PI = 3.141593;
-    const lpfloat HALF_PI = 1.570796;
     const lpfloat x = abs(inX);
-    lpfloat res = -0.156583 * x + HALF_PI;
+    lpfloat res = -0.156583 * x + (lpfloat)HALF_PI;
     res *= XeGTAO_FastSqrt(1.0 - x);
-    return (inX >= 0) ? res : PI - res;
+    return (inX >= 0) ? res : (lpfloat)PI - res;
 }
 
 void XeGTAO_OutputWorkingTerm(const uint2 pixCoord, lpfloat visibility, RWTexture2D<uint> outWorkingAOTerm)
@@ -210,7 +208,7 @@ public void XeGTAO_MainPass(const uint2 pixCoord, lpfloat sliceCount, lpfloat st
         {
             const lpfloat sliceK = (slice + noiseSlice) / sliceCount;
             // 論文 lines 5, 6
-            const lpfloat phi = sliceK * XE_GTAO_PI;
+            const lpfloat phi = sliceK * PI;
             const lpfloat cosPhi = cos(phi);
             const lpfloat sinPhi = sin(phi);
             lpfloat2 omega = lpfloat2(cosPhi, -sinPhi);
@@ -241,8 +239,8 @@ public void XeGTAO_MainPass(const uint2 pixCoord, lpfloat sliceCount, lpfloat st
             const lpfloat n = signNorm * XeGTAO_FastACos(cosNorm);
 
             // 地平線下にあるため、-1 でなく法線基準の低ウェイト目標を使う
-            const lpfloat lowHorizonCos0 = cos(n + XE_GTAO_PI_HALF);
-            const lpfloat lowHorizonCos1 = cos(n - XE_GTAO_PI_HALF);
+            const lpfloat lowHorizonCos0 = cos(n + HALF_PI);
+            const lpfloat lowHorizonCos1 = cos(n - HALF_PI);
 
             // 論文 lines 17, 18('side' ループを手動アンロール)
             lpfloat horizonCos0 = lowHorizonCos0;

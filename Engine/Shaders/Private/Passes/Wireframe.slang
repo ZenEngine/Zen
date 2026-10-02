@@ -1,6 +1,6 @@
 // ワイヤフレーム表示(ViewMode::Wireframe)。全ジオメトリを raster.wireframe の PSO で
 // 専用 LDR ターゲットへ置き換え描画する(ライティング/ポストは走らない)。
-// 頂点フェッチは SelectionMask と同じ bindless raw SRV(32B ストライド)。線は深度テストなしの
+// 頂点フェッチは SelectionMask と同じ bindless raw SRV(kMeshVertexStrideBytes ストライド)。線は深度テストなしの
 // 透視型(面に隠れる線も描く=DCC の素のワイヤ表示)。クリック選択は MeshPicking のラインラスタ版。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
@@ -25,7 +25,7 @@ WireVsOut VsWireframe(uint vertexId : SV_VertexID)
 {
     DescriptorHandle<ByteAddressBuffer> handle = (DescriptorHandle<ByteAddressBuffer>)gVertexBufferIndex;
     ByteAddressBuffer vertices = handle;
-    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 32B ストライド(pos3 + normal3 + uv2)
+    const uint base = gVertexOffsetBytes + vertexId * kMeshVertexStrideBytes; // 量子化 16B ストライド(デコードは LoadMeshVertex)
     const float3 localPosition = LoadMeshVertexPosition(vertices, base);
 
     WireVsOut output;

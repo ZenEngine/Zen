@@ -8,6 +8,7 @@
 // サンプラはバイリニア+クランプ必須(s2 = LinearClamp)。
 
 import ZnShaders.Core.FullscreenTriangle;
+import ZnShaders.Core.Color; // LumaRec601(正典)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gFxaaConstantsCB)を充填し SetPassConstants で供給する。
 struct FxaaPassConstants
@@ -36,7 +37,7 @@ static const float kMediumpFltMin = 0.00006103515625; // 2^-14(dir 正規化の 
 float FxaaLuma(float4 rgba)
 {
     // Rec.601 の知覚 luma(sRGB 符号化値のまま = FXAA の想定どおり)。タップごとに 1 dot(旧: Tonemap が α へ事前計算)。
-    return dot(rgba.rgb, float3(0.299, 0.587, 0.114));
+    return LumaRec601(rgba.rgb);
 }
 
 float4 FxaaTexTop(Texture2D<float4> tex, float2 uv)

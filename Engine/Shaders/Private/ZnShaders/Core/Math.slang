@@ -28,3 +28,9 @@ public float HenyeyGreensteinPhase(float cosTheta, float g)
     const float r = rsqrt(max(denom, 0.0001));
     return (1.0 - g2) * r * r * r * (0.25 * INV_PI);
 }
+
+/** 複素数の積(float2 = (実部, 虚部))。 */
+public float2 ComplexMul(float2 a, float2 b)
+{
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}

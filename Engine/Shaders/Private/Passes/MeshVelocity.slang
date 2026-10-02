@@ -4,6 +4,7 @@
 // velocity は**ジッタ除去済み**の NDC 差分から出す(ジッタ差がモーションに混入しないように)。
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Core.View; // ScreenVelocityFromClip
 
 // b0: 専用 push 定数(136B = 34 dword)。G-Buffer packet は再利用しない(専用収集)ため独自レイアウト。
 // C++ MeshFeature::CollectVelocityPackets の生成ミラー(MeshVelocity.*.g.h)と一致。
@@ -44,16 +45,5 @@ VelocityVsOut VsMeshVelocity(uint vertexId : SV_VertexID)
 [shader("pixel")]
 float2 PsMeshVelocity(VelocityVsOut input) : SV_Target0
 {
-    // 前フレームでカメラ背面(w<=0)= スクリーン上の前位置が定義できない。clamp 除算だと符号反転した
-    // NDC が偶然画面内に着地して誤った履歴を混ぜ得るし、velocity=0 だと TAA の静的経路(カメラ再投影)
-    // が同じ理由で失敗して同位置履歴=ゴーストになる。棄却が保証される画面外センチネルを書く
-    // (prevUv = uv - velocity が常に [0,1] 外 → TAA が disocclusion として履歴を捨てる)。
-    if (input.prevClip.w <= 1e-6)
-    {
-        return float2(2.0, 2.0);
-    }
-    const float2 curNdc = input.curClip.xy / input.curClip.w;
-    const float2 prevNdc = input.prevClip.xy / input.prevClip.w;
-    // UV 空間の移動量(prevUv = uv - velocity で引けるよう cur - prev)。NDC→UV は y 反転 ×0.5。
-    return (curNdc - prevNdc) * float2(0.5, -0.5);
+    return ScreenVelocityFromClip(input.curClip, input.prevClip); // Core.View(メッシュレット・水と共有)
 }

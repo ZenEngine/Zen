@@ -4,6 +4,8 @@
 // 合成する(キャプチャのミニパイプラインはスカイ合成パスを省略しているため、ここで補完する)。
 // 後段(SH9 / GGX プリフィルタ)は SkyLightCapture.slang の CS を共用する。
 
+import ZnShaders.Core.Cubemap;
+
 // パス定数(b2)。C++ は生成ミラー(.g.h の gProbeFaceCopyCB)を充填し SetPassConstants で供給する。
 struct ProbeFaceCopyPassConstants
 {
@@ -20,20 +22,7 @@ ConstantBuffer<ProbeFaceCopyPassConstants> gProbeFaceCopy : register(b2);
 
 SamplerState gProbeLinearClampSampler : register(s2);
 
-// D3D キューブ面 index(+X,-X,+Y,-Y,+Z,-Z)と面内 uv([-1,1]、v は下向き)→ ワールド方向。
-// SkyLightCapture.slang の CubeFaceDirection と同一(キューブ規約の単一定義は将来の整理)。
-float3 ProbeCubeFaceDirection(uint face, float2 uv)
-{
-    switch (face)
-    {
-    case 0: return float3( 1.0, -uv.y, -uv.x);
-    case 1: return float3(-1.0, -uv.y,  uv.x);
-    case 2: return float3( uv.x,  1.0,  uv.y);
-    case 3: return float3( uv.x, -1.0, -uv.y);
-    case 4: return float3( uv.x, -uv.y,  1.0);
-    default: return float3(-uv.x, -uv.y, -1.0);
-    }
-}
+// キューブ面 → 方向は ZnShaders.Core.Cubemap(空のキャプチャと共有の正典)。
 
 [numthreads(8, 8, 1)]
 [shader("compute")]
@@ -61,7 +50,7 @@ void CsProbeFaceCopy(uint3 dispatchThreadId : SV_DispatchThreadID)
     if (depth <= 0.0 && gProbeFaceCopy.skyCubeIndex != 0xFFFFFFFF)
     {
         const float2 faceUv = ((float2(dispatchThreadId.xy) + 0.5) / float(faceSize)) * 2.0 - 1.0;
-        const float3 dir = normalize(ProbeCubeFaceDirection(gProbeFaceCopy.faceIndex, faceUv));
+        const float3 dir = normalize(CubeFaceDirection(gProbeFaceCopy.faceIndex, faceUv));
         DescriptorHandle<TextureCube<float4>> skyHandle = (DescriptorHandle<TextureCube<float4>>)gProbeFaceCopy.skyCubeIndex;
         TextureCube<float4> skyCube = skyHandle;
         color = skyCube.SampleLevel(gProbeLinearClampSampler, dir, 0).rgb;

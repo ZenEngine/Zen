@@ -9,6 +9,7 @@ import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Core.View; // ScreenVelocityFromClip
 
 // パス定数(b2)。行列は b1(gViewParams = SetViewConstants)から取る(レガシー velocity と同一)。
 struct MeshletVelocityConstants
@@ -107,13 +108,5 @@ void MsMeshletVelocity(
 [shader("pixel")]
 float2 PsMeshletVelocity(MeshletVelocityVertex input) : SV_Target0
 {
-    // 前フレームでカメラ背面(w<=0)は棄却保証の画面外センチネル(理由は MeshVelocity.slang と同一)。
-    if (input.prevClip.w <= 1e-6)
-    {
-        return float2(2.0, 2.0);
-    }
-    const float2 curNdc = input.curClip.xy / input.curClip.w;
-    const float2 prevNdc = input.prevClip.xy / input.prevClip.w;
-    // UV 空間の移動量(prevUv = uv - velocity で引けるよう cur - prev)。MeshVelocity.slang と同一。
-    return (curNdc - prevNdc) * float2(0.5, -0.5);
+    return ScreenVelocityFromClip(input.curClip, input.prevClip); // Core.View(レガシー・水と共有)
 }

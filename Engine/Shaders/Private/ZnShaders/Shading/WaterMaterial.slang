@@ -1,5 +1,5 @@
 // SingleLayerWater のエンジン側テンプレート(Docs/Design/Ocean.md §2)。
-// 単層水の骨格(スロット表からの未変位 XZ 復元・3 カスケード解析法線・屈折・Beer-Lambert 吸収・
+// 単層水の骨格(スロット表からの未変位 XZ 復元・4 カスケード解析法線・屈折・Beer-Lambert 吸収・
 // forward lit(太陽 GGX + スカイ IBL)・SSS 近似・foam 合成)はここが持ち、マテリアル
 // (IWaterMaterial = MaterialCooker の生成物 or 組み込み既定)は水の物性だけを返す。
 // 水(海・川)の共有部 = 水 VS(WaterVertexStage)・ShadeWater・Water Info。海専用 = OceanWaterPixelStage(FFT を引く)。
@@ -129,13 +129,7 @@ public WaterVsOut WaterVertexStage<D : IWaterVertexDisplacement>(uint vertexId, 
 /** velocity(uv 差分 = cur − prev、y 反転。TAA は prevUv = uv − velocity)。 */
 public float2 WaterVelocity(WaterVsOut input)
 {
-    if (input.prevClip.w <= 1e-6)
-    {
-        return float2(2.0, 2.0); // 画面外センチネル(履歴棄却)
-    }
-    const float2 curNdc = input.curClip.xy / input.curClip.w;
-    const float2 prevNdc = input.prevClip.xy / input.prevClip.w;
-    return (curNdc - prevNdc) * float2(0.5, -0.5);
+    return ScreenVelocityFromClip(input.curClip, input.prevClip); // Core.View(メッシュの velocity と共有)
 }
 
 /** スロット別パラメータブロック(32B。C++ WaterSlotParamsGpu と 1:1)。magic は誤バインド検出
@@ -512,7 +506,7 @@ float WaterTraceScreenSpaceReflection(WaterShadingHeader header, float3 origin, 
 /**
 * 単層水のシェーディング本体。屈折(不透明シーンコピー)+吸収/インスキャッタ+Fresnel×
 * (SSR/スカイ IBL+太陽 GGX)+SSS+foam を合成した premultiplied HDR(alpha=1)を返す。
-* surface = 3 カスケードの表面評価(foam/未解像傾き分散を使う。法線は w.normalWS が最終)。
+* surface = 4 カスケードの表面評価(foam/未解像傾き分散を使う。法線は w.normalWS が最終)。
 * 太陽は大気透過率(ヘッダ。CPU 積分)を掛ける = 夕日で太陽項が赤く暗くなる。
 */
 public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,

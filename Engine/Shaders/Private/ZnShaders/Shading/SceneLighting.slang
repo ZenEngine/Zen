@@ -122,7 +122,7 @@ public struct LightingPassConstants
     public uint probeBrickMetaIndex;   // ブリックメタ(float4{origin,spacing} 配列 SRV)
     public uint probeBrickMetaOffset;  // メタ先頭バイトオフセット
 
-    public uint probePoolIndex;        // プローブプール(160B/プローブ: SH9+validity)
+    public uint probePoolIndex;        // プローブプール(416B/プローブ。レイアウトは ProbeBake.slang 冒頭)
     public uint probeGridCountX;       // インデックス格子のセル数
     public uint probeGridCountY;
     public uint probeGridCountZ;

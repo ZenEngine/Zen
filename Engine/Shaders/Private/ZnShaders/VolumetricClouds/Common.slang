@@ -1,7 +1,7 @@
 module "ZnShaders.VolumetricClouds.Common";
 import ZnShaders.VolumetricClouds.CloudMath;
 
-import ZnShaders.SkyAtmosphere.Common; // gSkyLinearClampSampler(s2) / RaySphere 等は本モジュール側で定義
+import ZnShaders.SkyAtmosphere.Common; // gSkyLinearClampSampler(s2) / UnprojectClipByColumns(RaySphere は本モジュールで定義)
 
 // ボリューメトリック雲 "Skies": Nubis Evolved(SIGGRAPH 2022)の Vertical Profile Model + 2.5D cirrus を骨格に、
 // Nubis³(SIGGRAPH 2023)のノイズ/サンプラ改良を取り込む。座標系は SkyAtmosphere と同じスカイ空間
@@ -122,11 +122,7 @@ public static const float kDimensionalProfileThreshold = 0.005; // density_thres
 
 public float3 CloudUnprojectClip(VolumetricCloudsConstants c, float3 clip)
 {
-    const float4 h = c.skyInvViewProjCol0 * clip.x
-                   + c.skyInvViewProjCol1 * clip.y
-                   + c.skyInvViewProjCol2 * clip.z
-                   + c.skyInvViewProjCol3;
-    return h.xyz / h.w;
+    return UnprojectClipByColumns(c.skyInvViewProjCol0, c.skyInvViewProjCol1, c.skyInvViewProjCol2, c.skyInvViewProjCol3, clip);
 }
 
 // Remap / HenyeyGreenstein(2022 p48 verbatim・1/4π 正規化)は ZnShaders.Core.Math の Remap / HenyeyGreensteinPhase が正典。

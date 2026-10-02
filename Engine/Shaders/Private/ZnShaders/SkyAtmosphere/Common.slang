@@ -78,15 +78,18 @@ public struct SkyAtmosphereConstants
     public float3 pad2;
 };
 
+// clip 座標 (ndc.xy, depth) を逆 viewProj の列 4 本で逆射影する(スカイと雲が共有)。
+// M*v を列×成分の和で計算するため、行列レイアウト規約に依存しない。深度 0(無限遠)は w = 0 = 呼び手が避ける。
+public float3 UnprojectClipByColumns(float4 col0, float4 col1, float4 col2, float4 col3, float3 clip)
+{
+    const float4 h = col0 * clip.x + col1 * clip.y + col2 * clip.z + col3;
+    return h.xyz / h.w;
+}
+
 // clip 座標 (ndc.xy, depth) をスカイ空間位置へ逆射影する。
-// M*v を列×成分の和で計算するため、行列レイアウト規約に依存しない。
 public float3 SkyUnprojectClip(SkyAtmosphereConstants c, float3 clip)
 {
-    const float4 h = c.skyInvViewProjCol0 * clip.x
-                   + c.skyInvViewProjCol1 * clip.y
-                   + c.skyInvViewProjCol2 * clip.z
-                   + c.skyInvViewProjCol3;
-    return h.xyz / h.w;
+    return UnprojectClipByColumns(c.skyInvViewProjCol0, c.skyInvViewProjCol1, c.skyInvViewProjCol2, c.skyInvViewProjCol3, clip);
 }
 
 // カメラ位置(スカイ空間)を地表より確実に上へクランプして返す。

@@ -8,6 +8,7 @@
 import ZnShaders.Scene.PerView;
 import ZnShaders.Core.View;   // ワールド座標復元 / 前フレーム再投影
 import ZnShaders.Core.Color;  // LumaRec601(輝度重みブレンド)
+import ZnShaders.Core.Sampling; // SampleCatmullRom9(履歴の Catmull-Rom。雲と共有)
 
 struct TaaResolveConstants
 {
@@ -53,37 +54,6 @@ float3 ClipToAabb(float3 center, float3 extents, float3 color)
     return maxUnit > 1.0 ? center + delta / maxUnit : color;
 }
 
-// Catmull-Rom 9-tap(バイリニア 9 フェッチに分解した 4×4 フィルタ)。履歴の累積ぼけを防ぐ。
-float3 SampleHistoryCatmullRom(Texture2D<float4> history, float2 uv, float2 texelSize)
-{
-    const float2 samplePos = uv / texelSize;
-    const float2 texPos1 = floor(samplePos - 0.5) + 0.5;
-    const float2 f = samplePos - texPos1;
-
-    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    const float2 w3 = f * f * (-0.5 + 0.5 * f);
-
-    const float2 w12 = w1 + w2;
-    const float2 offset12 = w2 / w12;
-
-    const float2 texPos0 = (texPos1 - 1.0) * texelSize;
-    const float2 texPos3 = (texPos1 + 2.0) * texelSize;
-    const float2 texPos12 = (texPos1 + offset12) * texelSize;
-
-    float3 result = 0.0;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos0.x, texPos0.y), 0).rgb * w0.x * w0.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos12.x, texPos0.y), 0).rgb * w12.x * w0.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos3.x, texPos0.y), 0).rgb * w3.x * w0.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos0.x, texPos12.y), 0).rgb * w0.x * w12.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos12.x, texPos12.y), 0).rgb * w12.x * w12.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos3.x, texPos12.y), 0).rgb * w3.x * w12.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos0.x, texPos3.y), 0).rgb * w0.x * w3.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos12.x, texPos3.y), 0).rgb * w12.x * w3.y;
-    result += history.SampleLevel(gTaaLinearClamp, float2(texPos3.x, texPos3.y), 0).rgb * w3.x * w3.y;
-    return max(result, 0.0); // 負のローブは HDR で発色事故になるのでクランプ
-}
 
 [numthreads(8, 8, 1)]
 [shader("compute")]
@@ -178,7 +148,7 @@ void CsTaaResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
     // ---- 3) 履歴サンプル(Catmull-Rom)。 ----
     DescriptorHandle<Texture2D<float4>> historyHandle = (DescriptorHandle<Texture2D<float4>>)gTaa.historyIndex;
     Texture2D<float4> historyTex = historyHandle;
-    float3 history = SampleHistoryCatmullRom(historyTex, prevUv, texelSize);
+    float3 history = SampleCatmullRom9(historyTex, gTaaLinearClamp, prevUv, texelSize).rgb; // Core.Sampling(雲と共有)
 
     // ---- 4) YCoCg 分散クリップ(μ±γσ)で履歴を近傍分布へ拘束。 ----
     float3 m1 = 0.0;

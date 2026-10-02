@@ -197,10 +197,6 @@ void CsOceanInitialSpectrum(uint3 dtid : SV_DispatchThreadID)
     dst[dtid.xy] = float4(h0, h0Neg);
 }
 
-float2 OceanComplexMul(float2 a, float2 b)
-{
-    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
 
 // 複素数 c に i を掛ける: i·(a+bi) = -b + ai。
 float2 OceanMulI(float2 c)
@@ -235,7 +231,7 @@ void CsOceanTimeSpectrum(uint3 dtid : SV_DispatchThreadID)
     const float2 h0 = h0Pair.xy;
     const float2 h0NegConj = float2(h0Pair.z, -h0Pair.w);
     // h = h0 e^{-iφ} + conj(h0(-k)) e^{+iφ}(Hermitian: h(-k) = conj(h(k)))。e^{+ik·x} 合成で +k 方向へ進む。
-    const float2 h = OceanComplexMul(h0, eConj) + OceanComplexMul(h0NegConj, e);
+    const float2 h = ComplexMul(h0, eConj) + ComplexMul(h0NegConj, e);
     // k 依存の乗数は k=0 と Nyquist 行で 0 に固定(Nyquist の自己共役 bin に虚数乗数を掛けると
     // Hermitian が壊れて実信号でなくなる)。
     float2 kHat = 0.0;
@@ -266,7 +262,7 @@ void CsOceanTimeSpectrum(uint3 dtid : SV_DispatchThreadID)
     {
         // ḣ = -iω·(h0 e^{-iφ} - conj(h0(-k)) e^{+iφ}) = -iω·hDiff。velX = ∂Dx/∂t = -i·k̂x·ḣ = -ω·k̂x·hDiff。
         // z4 = velX + i·velZ = -ω·(k̂x·hDiff + k̂z·i·hDiff)(hDiff は反 Hermitian → z4 は Hermitian)。
-        const float2 hDiff = OceanComplexMul(h0, eConj) - OceanComplexMul(h0NegConj, e);
+        const float2 hDiff = ComplexMul(h0, eConj) - ComplexMul(h0NegConj, e);
         const float2 z4 = -omega * (kHat.x * hDiff + kHat.y * OceanMulI(hDiff));
         RWTexture2D<float2> dst4 = (DescriptorHandle<RWTexture2D<float2>>)gOceanSpectrum.velocityUav;
         dst4[dtid.xy] = z4;

@@ -1,6 +1,6 @@
 // 海洋シェーディングのモジュール(Docs/Design/Ocean.md §2)。
 // OceanResolve(不透明フォールバック = VisBuffer リゾルブ)と OceanForward(半透明 forward)が
-// ノードのスロット表と FFT の表面評価(3 カスケード合成法線 + foam + 未解像傾き分散)を共有する。
+// ノードのスロット表と FFT の表面評価(4 カスケード合成法線 + foam + 未解像傾き分散)を共有する。
 // params ヘッダ・表面サンプル・実効粗さは水(海・川)共有 = ZnShaders.Shading.WaterShading。
 // スロット表のレイアウトは C++ ZnRenderer/OceanFeature.h の OceanSlotGpu と 1:1。
 module "ZnShaders.Shading.OceanShading";
@@ -91,7 +91,7 @@ float OceanCascadeMip(float2 ddxM, float2 ddyM, float invPatch, float texelsPerP
 }
 
 /**
-* 未変位ワールド XZ で 3 カスケードの derivs/displacement を SampleGrad 合成し、法線と foam を返す。
+* 未変位ワールド XZ で 4 カスケードの derivs/displacement を SampleGrad 合成し、法線と foam を返す。
 * ddxM/ddyM = 未変位ワールド XZ のスクリーン微分(m 単位)。texelsPerPatch = N(シミュレーション解像度)。
 */
 public WaterSurfaceSample SampleOceanSurface(WaterShadingHeader header, uint paramsSrv, float2 undisplaced, float2 ddxM, float2 ddyM,

@@ -50,3 +50,20 @@ public float3 CameraRayDirection(float4x4 invViewProj, float2 uv)
     const float4 dirH = mul(invViewProj, float4(UvToNdc(uv), 0.0, 1.0));
     return normalize(dirH.xyz); // w(≈0)は使わない
 }
+
+/**
+* スクリーン空間の velocity(UV 差分 = cur − prev、y 反転。TAA は prevUv = uv − velocity)を今/前フレームの clip から作る。
+* 前フレームでカメラ背面(w <= 0)は画面上の前位置が定義できない。clamp 除算だと符号反転した NDC が偶然画面内に着地して
+* 誤った履歴を混ぜ得るし、velocity = 0 だと TAA の静的経路(カメラ再投影)が同じ理由で失敗して同位置履歴 = ゴーストになる。
+* 棄却が保証される画面外センチネル (2, 2) を返す(prevUv = uv − velocity が常に [0,1] 外 → 履歴を捨てる)。
+*/
+public float2 ScreenVelocityFromClip(float4 curClip, float4 prevClip)
+{
+    if (prevClip.w <= 1e-6)
+    {
+        return float2(2.0, 2.0);
+    }
+    const float2 curNdc = curClip.xy / curClip.w;
+    const float2 prevNdc = prevClip.xy / prevClip.w;
+    return (curNdc - prevNdc) * float2(0.5, -0.5);
+}

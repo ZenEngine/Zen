@@ -236,16 +236,6 @@ float CloudPhase(VolumetricCloudsConstants c, float cosTheta, float attenuation)
         HenyeyGreensteinPhase(cosTheta, c.phaseBackwardG * attenuation), c.phaseLobeMix);
 }
 
-float CloudPhasePrimary(VolumetricCloudsConstants c, float cosTheta)
-{
-    return CloudPhase(c, cosTheta, 1.0);
-}
-
-float CloudPhaseSecondary(VolumetricCloudsConstants c, float cosTheta)
-{
-    return CloudPhase(c, cosTheta, 1.0);
-}
-
 /** 1 サンプルのライトエネルギー(2022 p42-59 + 2023 p144)。 */
 struct CloudLightEnergy
 {
@@ -502,8 +492,9 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     // 位相ごとの明度バイアスとして再構成に固定される(計測: 位相平均 136〜147 の 2x2 市松)。
     const float jitter = InterleavedGradientNoise(pixPos, gViewParams.frameIndex);
     const float cosTheta = dot(dir, c.sunDirection);
-    const float phasePrimary = CloudPhasePrimary(c, cosTheta);
-    const float phaseSecondary = CloudPhaseSecondary(c, cosTheta);
+    // 一次・二次の散乱は同じ位相関数(別々の関数を 2 本持たない。違いを持たせるときは CloudPhase の引数で)。
+    const float phasePrimary = CloudPhase(c, cosTheta, 1.0);
+    const float phaseSecondary = phasePrimary;
 
     // 太陽の大気透過率: 層の下端高度と上端高度で 2 回引き、サンプルの heightFraction で補間する
     // (夕方は層の上下で透過率が数倍違い、雲頂が先に赤くなる)。天頂角は入射点のもの。

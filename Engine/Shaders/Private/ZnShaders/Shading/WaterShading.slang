@@ -8,7 +8,7 @@ module "ZnShaders.Shading.WaterShading";
 /** 設定ヘッダ(544B)。毎フレーム(グラフごとに)upload する水の params raw バッファ(海 OceanParams / 川 RiverParams)の先頭。 */
 public struct WaterShadingHeader
 {
-    public uint derivsSrv0;         // (∂h/∂x·A, ∂h/∂z·A, ∂Dx/∂x·λ, ∂Dz/∂z·λ)×3 カスケード
+    public uint derivsSrv0;         // (∂h/∂x·A, ∂h/∂z·A, ∂Dx/∂x·λ, ∂Dz/∂z·λ)×4 カスケード
     public uint derivsSrv1;
     public uint derivsSrv2;
     public uint foamSrv;            // R16F 移流蓄積 coverage(ワールド固定クリップマップ。トロイダル = uv は world/coverage)
@@ -87,7 +87,7 @@ public WaterShadingHeader LoadWaterHeader(uint paramsSrv)
 /** 表面評価の結果。 */
 public struct WaterSurfaceSample
 {
-    public float3 normalWS;    // 3 カスケード合成の解析法線(choppiness 込み)
+    public float3 normalWS;    // 4 カスケード合成の解析法線(choppiness 込み)
     public float coverage;     // 整形済み foam(輪郭侵食 + pow)
     public float rawFoam;      // 蓄積テクスチャ or 瞬時値の生値(デバッグ表示用)
     public float bubble;       // 微細カスケードの圧縮パターン(泡ディテール)

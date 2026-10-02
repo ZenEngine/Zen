@@ -8,6 +8,7 @@ import ZnShaders.Core.View;
 import ZnShaders.Scene.PerView;
 import ZnShaders.VolumetricClouds.CloudMath; // CloudSubPixelOffset
 import ZnShaders.SkyAtmosphere.Common;    // gSkyLinearClampSampler
+import ZnShaders.Core.Sampling;            // SampleCatmullRom9(TAA と共有)
 
 struct CloudTemporalPassConstants
 {
@@ -78,35 +79,6 @@ float4 SampleCurrentValid(Texture2D<float4> current, Texture2D<float4> distanceT
     return valid ? sum / wsum : float4(0.0, 0.0, 0.0, 0.0);
 }
 
-// 履歴のフェッチ(Catmull-Rom 5 タップ近似)。非担当画素は担当になるまで最大 15 フレーム、再投影位置で履歴を
-// 読み直し続ける。bilinear だとカメラ移動中のサブピクセル再サンプルが毎フレーム積み重なって雲がぼやける
-// (更新が 1/16 なので TAA より顕著)。負のローブは premultiplied の色/alpha で事故になるのでクランプ。
-float4 SampleHistoryCatmullRom(Texture2D<float4> tex, float2 uv, float2 texelSize)
-{
-    const float2 samplePos = uv / texelSize;
-    const float2 texPos1 = floor(samplePos - 0.5) + 0.5;
-    const float2 f = samplePos - texPos1;
-    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    const float2 w3 = f * f * (-0.5 + 0.5 * f);
-    const float2 w12 = w1 + w2;
-    const float2 offset12 = w2 / w12;
-    const float2 texPos0 = (texPos1 - 1.0) * texelSize;
-    const float2 texPos3 = (texPos1 + 2.0) * texelSize;
-    const float2 texPos12 = (texPos1 + offset12) * texelSize;
-    float4 result = 0.0;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos0.x, texPos0.y), 0) * w0.x * w0.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos12.x, texPos0.y), 0) * w12.x * w0.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos3.x, texPos0.y), 0) * w3.x * w0.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos0.x, texPos12.y), 0) * w0.x * w12.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos12.x, texPos12.y), 0) * w12.x * w12.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos3.x, texPos12.y), 0) * w3.x * w12.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos0.x, texPos3.y), 0) * w0.x * w3.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos12.x, texPos3.y), 0) * w12.x * w3.y;
-    result += tex.SampleLevel(gSkyLinearClampSampler, float2(texPos3.x, texPos3.y), 0) * w3.x * w3.y;
-    return max(result, 0.0);
-}
 
 float2 ReprojectPrevUv(float3 dirW, float distKm, out bool valid)
 {
@@ -199,7 +171,9 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         if (valid)
         {
             const float2 texelSize = 1.0 / float2(gCloudTemporalConstants.width, gCloudTemporalConstants.height);
-            const float4 hist = SampleHistoryCatmullRom(history, prevUv, texelSize);
+            // Catmull-Rom 9 タップ(Core.Sampling。TAA と共有)。bilinear だとカメラ移動中のサブピクセル再サンプルが毎フレーム
+            // 積み重なって雲がぼやける(更新が 1/16 なので TAA より顕著)。
+            const float4 hist = SampleCatmullRom9(history, gSkyLinearClampSampler, prevUv, texelSize);
             if (ownsPixel)
             {
                 // 分散クリップ(平均 ± γσ。min/max だと外れ値で毎フレーム値域が跳ねる)。

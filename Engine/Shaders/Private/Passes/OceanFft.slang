@@ -37,10 +37,6 @@ static const uint kOceanFftThreads = 256;
 
 groupshared float2 gsOceanFft[2][kOceanFftMaxN];
 
-float2 OceanFftComplexMul(float2 a, float2 b)
-{
-    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
 
 // 1 行(列)の逆 FFT を groupshared 上で回す。line = 処理する行/列 index、horizontal = 行方向か。
 void OceanIfftLine(uint line, uint tid, bool horizontal)
@@ -67,7 +63,7 @@ void OceanIfftLine(uint line, uint tid, bool horizontal)
             const float angle = PI * float(k) / float(ns); // +2π k / (2 ns) = 逆変換
             const float2 w = float2(cos(angle), sin(angle));
             const float2 a = gsOceanFft[readBuf][j];
-            const float2 b = OceanFftComplexMul(w, gsOceanFft[readBuf][j + n / 2]);
+            const float2 b = ComplexMul(w, gsOceanFft[readBuf][j + n / 2]);
             gsOceanFft[writeBuf][outIndex] = a + b;
             gsOceanFft[writeBuf][outIndex + ns] = a - b;
         }

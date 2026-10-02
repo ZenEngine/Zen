@@ -125,17 +125,6 @@ struct PtSurface
     float metallic;
 };
 
-uint LoadTriangleIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16bit, uint i)
-{
-    if (indexIs16bit != 0)
-    {
-        const uint byteAddress = offsetBytes + i * 2;
-        const uint word = indices.Load(byteAddress & ~3u);
-        return (byteAddress & 2u) != 0 ? (word >> 16) : (word & 0xFFFF);
-    }
-    return indices.Load(offsetBytes + i * 4);
-}
-
 // ヒット点のサーフェス属性を取得する。materialFlags bit0=1 なら共有マテリアルバッファの
 // DefaultMaterialParams(GpuMaterial 32B: baseColor+roughness+metallic+albedoTex)を読み、
 // 0(生成マテリアル等)はテーブルのアルベド近似 + 既定の粗さへフォールバックする。
@@ -156,9 +145,9 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)a.z;
     ByteAddressBuffer indices = nonuniform(ibHandle);
 
-    const uint i0 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
-    const uint i1 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
-    const uint i2 = LoadTriangleIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
+    const uint i0 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 0);
+    const uint i1 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 1);
+    const uint i2 = LoadMeshIndex(indices, a.w, b.x, primitiveIndex * 3 + 2);
 
     const MeshVertex v0 = LoadMeshVertex(vertices, a.y + i0 * kMeshVertexStrideBytes);
     const MeshVertex v1 = LoadMeshVertex(vertices, a.y + i1 * kMeshVertexStrideBytes);

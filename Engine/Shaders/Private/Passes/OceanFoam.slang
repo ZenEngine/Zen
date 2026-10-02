@@ -2,9 +2,9 @@
 // ドメイン = **ワールド固定のクリップマップ窓**(2048² R16F ping-pong。辺長 coverage(m)、origin はテクセル整列で
 // カメラ追従)。テクセル→ワールドの対応はトロイダル: uv = world / coverage(wrap)なので窓が動いても
 // 既存テクセルは同じワールド位置を保ち、窓に入ってきたテクセルだけ履歴なし(source から再スタート)。
-// 3 カスケードの合成 Jacobian は L0 周期ではない(L1/L2 が非整数比)ので周期テクスチャには蓄積できない = この設計。
+// 4 カスケードの合成 Jacobian は L0 周期ではない(L1〜L3 が非整数比)ので周期テクスチャには蓄積できない = この設計。
 // 毎フレーム(テクセルのワールド位置 w で):
-//   1. セミラグランジュ移流: 前フレーム窓の中の w - v·dt を読む(v = 3 カスケード合成の表面水平速度。スペクトル厳密)
+//   1. セミラグランジュ移流: 前フレーム窓の中の w - v·dt を読む(v = 4 カスケード合成の表面水平速度。スペクトル厳密)
 //   2. 指数減衰: × exp2(-decayRate·dt)
 //   3. 発生 source: J = (1+Σdxx)(1+Σdzz) - (Σdxz)² から pow((thr-J)/soft, sharpen) × crest 重み
 // resetFlag = 1(解像度/スペクトル変更)は履歴を捨てて source のみから再スタート。dt = 0(時間停止)は
@@ -16,11 +16,11 @@ struct OceanFoamConstants
 {
     uint foamPrevSrv;     // Texture2D<float>(前フレーム)
     uint foamUav;         // RWTexture2D<float>(今フレーム)
-    uint velocitySrv0;    // Texture2D<float2> 表面水平速度 ×3 カスケード(λ 済み m/s。合成して移流 = 中・細波が作った泡もその波と一緒に動く)
+    uint velocitySrv0;    // Texture2D<float2> 表面水平速度(カスケード 0〜2。3 は下の velocitySrv3)(λ 済み m/s。合成して移流 = 中・細波が作った泡もその波と一緒に動く)
     uint dispSrv0;        // displacement ×3(w = ∂Dx/∂z·λ、y = h·A)
     uint dispSrv1;
     uint dispSrv2;
-    uint derivsSrv0;      // derivs ×3(zw = ∂Dx/∂x·λ, ∂Dz/∂z·λ)
+    uint derivsSrv0;      // derivs カスケード 0〜2(3 は下の derivsSrv3。zw = ∂Dx/∂x·λ, ∂Dz/∂z·λ)
     uint derivsSrv1;
     uint derivsSrv2;
     uint foamResolution;  // 2048

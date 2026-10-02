@@ -232,3 +232,18 @@ public MeshVertex LoadMeshVertex(ByteAddressBuffer vertices, uint offsetBytes)
     v.tangent = DecodeTangentFrame(words.y >> 16, v.normal);
     return v;
 }
+
+/**
+* index バッファ(raw)の i 番目。indexIs16bit != 0 は 16bit index(2 個ずつ 4B に詰まる)。offsetBytes = バッファ内の先頭。
+* レイトレーシングのヒット(パストレーサ・プローブ焼き)とデバッグ表示が共有する。
+*/
+public uint LoadMeshIndex(ByteAddressBuffer indices, uint offsetBytes, uint indexIs16bit, uint i)
+{
+    if (indexIs16bit != 0)
+    {
+        const uint byteAddress = offsetBytes + i * 2;
+        const uint word = indices.Load(byteAddress & ~3u);
+        return ((byteAddress & 2u) != 0) ? (word >> 16) : (word & 0xFFFF);
+    }
+    return indices.Load(offsetBytes + i * 4);
+}

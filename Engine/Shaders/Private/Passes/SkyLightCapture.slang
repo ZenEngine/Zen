@@ -1,6 +1,7 @@
 import ZnShaders.Core.Sampling;
 import ZnShaders.Core.Sh; // ShBasis(SH9 基底の正典=読み書き同一順の要)
 import ZnShaders.SkyAtmosphere.Common;
+import ZnShaders.Core.Cubemap; // CubeFaceDirection / CubeFaceDirectionFromUv(キューブ面 → 方向の正典)
 // スカイライト(IBL)キャプチャ CS 群。任意のソースキューブ(Procedural or cooked TextureCube)から
 //   1. CsSkyIrradianceSh  : ディフューズ放射照度を SH9(L2)へ射影(バッファ 9×float4)
 //   2. CsPrefilterEnvMap  : GGX プリフィルタ済みスペキュラキューブマップ(ミップ=roughness)を焼く
@@ -10,20 +11,6 @@ import ZnShaders.SkyAtmosphere.Common;
 // EnvBRDF LUT(EnvBrdfLut.slang)の split-sum。
 
 
-// キューブフェイス(D3D 順: +X -X +Y -Y +Z -Z)の (face, uv[0,1]) → 方向ベクトル。
-float3 CubeDirection(uint face, float2 uv)
-{
-    const float2 st = uv * 2.0 - 1.0; // [-1, 1]
-    switch (face)
-    {
-    case 0: return normalize(float3(1.0, -st.y, -st.x));  // +X
-    case 1: return normalize(float3(-1.0, -st.y, st.x));  // -X
-    case 2: return normalize(float3(st.x, 1.0, st.y));    // +Y
-    case 3: return normalize(float3(st.x, -1.0, -st.y));  // -Y
-    case 4: return normalize(float3(st.x, -st.y, 1.0));   // +Z
-    default: return normalize(float3(-st.x, -st.y, -1.0)); // -Z
-    }
-}
 
 // 全キャプチャパス共有のパス定数(b2)。1 ファイルに複数の b2 CB を置くと explicit binding overlap
 // になるため、1 つの superset に集約する(各エントリは自分が使う field だけ埋める)。
@@ -111,7 +98,7 @@ void CsSkyIrradianceSh(uint threadIndex : SV_GroupIndex)
         const uint local = sample % texelsPerFace;
         const float2 uv = (float2(local % faceSize, local / faceSize) + 0.5) / float(faceSize);
 
-        const float3 dir = CubeDirection(face, uv);
+        const float3 dir = CubeFaceDirectionFromUv(face, uv);
         // キューブ面グリッドの立体角: dω = 4 / (N² (x²+y²+1)^{3/2})、(x,y) は [-1,1] 面座標。
         const float2 st = uv * 2.0 - 1.0;
         const float lenSq = st.x * st.x + st.y * st.y + 1.0;
@@ -198,7 +185,7 @@ void CsPrefilterEnvMap(uint3 threadId : SV_DispatchThreadID)
     RWTexture2DArray<float4> output = outputHandle;
 
     const float2 uv = (float2(threadId.xy) + 0.5) / float(gSkyCapture.mipSize);
-    const float3 n = CubeDirection(threadId.z, uv);
+    const float3 n = CubeFaceDirectionFromUv(threadId.z, uv);
     const float roughness = gSkyCapture.roughness;
 
     if (roughness <= 0.0)
@@ -249,7 +236,7 @@ void CsCubeTransformCopy(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float lod = max(log2(float(max(sourceWidth, 1u)) / float(faceSize)), 0.0);
 
     const float2 uv = (float2(dispatchThreadId.xy) + 0.5) / float(faceSize);
-    const float3 dir = CubeDirection(dispatchThreadId.z, uv);
+    const float3 dir = CubeFaceDirectionFromUv(dispatchThreadId.z, uv);
     const float3 radiance = source.SampleLevel(gSkyLinearClampSampler, RotateSourceDirection(dir), lod).rgb
         * gSkyCapture.sourceScale;
 
@@ -262,19 +249,6 @@ void CsCubeTransformCopy(uint3 dispatchThreadId : SV_DispatchThreadID)
 // 大気散乱が毎フレーム生成する SkyView LUT をキューブ 6 面へ展開する。太陽ディスクは LUT に
 // 含まれない=直接光(DirectionalLight)との二重照明を自然に回避。後段(SH9/プリフィルタ)は共通。
 
-// D3D キューブ面 index(+X,-X,+Y,-Y,+Z,-Z)と面内 uv([-1,1]、v は下向き)→ ワールド方向。
-float3 CubeFaceDirection(uint face, float2 uv)
-{
-    switch (face)
-    {
-    case 0: return float3( 1.0, -uv.y, -uv.x);
-    case 1: return float3(-1.0, -uv.y,  uv.x);
-    case 2: return float3( uv.x,  1.0,  uv.y);
-    case 3: return float3( uv.x, -1.0, -uv.y);
-    case 4: return float3( uv.x, -uv.y,  1.0);
-    default: return float3(-uv.x, -uv.y, -1.0);
-    }
-}
 
 [numthreads(8, 8, 1)]
 [shader("compute")]
