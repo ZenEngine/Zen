@@ -5,8 +5,7 @@
 // **凍結契約に注意**: MeshletInstanceRecord(128B)と可視リスト {instanceIndex, meshletIndex} は
 // cook 済みマテリアルの resolve DXIL(ZnShaders.Shading.VisBufferResolve を焼き込んだもの)とも共有する。
 // レイアウトを変える場合は MaterialCooker の CacheStamp を必ず上げること。
-// (VisBufferResolve モジュール自身は本モジュールを import しない = 生成コードの churn を避けるため
-// 独自にロードする。オフセットはこことコメントで同期)
+// VisBufferResolve / VisBufferResolveQuad も本モジュールのローダで読む(オフセットを手書きしない)。
 module "ZnShaders.Scene.MeshletGpuScene";
 
 // メッシュレットの上限(cook 側 ZnMeshCook/RenderMesh.h の kMeshletMax* と一致する契約)。

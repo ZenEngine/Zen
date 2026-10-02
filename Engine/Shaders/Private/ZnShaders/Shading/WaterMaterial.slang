@@ -20,6 +20,7 @@ import ZnShaders.Shading.Brdf;
 import ZnShaders.Core.Sh;
 import ZnShaders.Core.Sampling;                    // PcgHash(コースティクスの網目)
 import ZnShaders.Shading.VolumetricFogVolume;       // 積分済みフォグの読み方(合成と同じ写像)
+import ZnShaders.Shading.HiZTrace;                  // SSR の Hi-Z 走査(SSR パスと共有)
 import ZnShaders.Core.View;                       // WorldPositionFromUv(SSR 交点のワールド復元)
 import ZnShaders.Shading.SpecularAa;              // 幾何スペキュラ AA(画素内の法線の振れ → α²)
 
@@ -270,23 +271,14 @@ public float3 WaterSceneColorAtPixel(WaterShadingHeader header, WaterVsOut input
     return colorCopy.SampleLevel(gLinearClamp, WaterScreenUv(input), 0.0).rgb;
 }
 
-// スカイ放射照度 SH9 の評価(cosine 畳み込み+1/π 込み = そのまま放射輝度)。
+// スカイ放射照度 SH9 の評価(cosine 畳み込み+1/π 込み = そのまま放射輝度)。式は DeferredCommon の EvaluateIrradianceSh(正典)。
 public float3 EvaluateWaterSkyIrradiance(uint shSrv, float3 n)
 {
     if (shSrv == 0xFFFFFFFFu)
     {
         return float3(0.03, 0.035, 0.04); // スカイ未キャプチャ時の定数環境光
     }
-    ByteAddressBuffer sh = (DescriptorHandle<ByteAddressBuffer>)shSrv;
-    float basis[9];
-    ShBasis(n, basis);
-    float3 result = 0.0;
-    [unroll]
-    for (uint i = 0; i < 9; ++i)
-    {
-        result += asfloat(sh.Load3(i * 16)) * basis[i];
-    }
-    return max(result, 0.0);
+    return EvaluateIrradianceSh(shSrv, n);
 }
 
 // ---- Hi-Z トレース(Passes/Ssr.slang の TraceHiZ と同じアルゴリズム。定数の出所が b2 の water 欄なので別実装)----
@@ -355,107 +347,23 @@ float3 WaterSceneColorWithTrailingAtmosphere(WaterShadingHeader header, float3 c
     return max(color - ap.rgb, 0.0) / max(1.0 - ap.a, kWaterAtmosphereMinTransmittance);
 }
 
-float WaterLoadHzb(int2 cell, uint mip)
-{
-    Texture2D<float> hzb = (DescriptorHandle<Texture2D<float>>)gLightingConstants.waterHzbIndex;
-    return hzb.Load(int3(cell, int(mip)));
-}
-
-float2 WaterHzbMipCellCount(uint mip)
-{
-    return float2(float(max(gLightingConstants.waterHzbWidth >> mip, 1u)), float(max(gLightingConstants.waterHzbHeight >> mip, 1u)));
-}
-
-// position が属するセルの境界を出る t(余白 = 越える軸のセル 1 個分の t の 1/1024)。
-float WaterCellExitT(float3 origin, float3 direction, float2 crossOffset, float tMax, float2 position, float2 cellCount, float currentT)
-{
-    const float2 cell = floor(position * cellCount);
-    const float2 edge = (cell + crossOffset) / cellCount;
-    float exitT = tMax;
-    float margin = 0.0;
-    if (abs(direction.x) > 1.0e-7)
-    {
-        const float tx = (edge.x - origin.x) / direction.x;
-        if (tx < exitT)
-        {
-            exitT = tx;
-            margin = 1.0 / (cellCount.x * abs(direction.x)) * (1.0 / 1024.0);
-        }
-    }
-    if (abs(direction.y) > 1.0e-7)
-    {
-        const float ty = (edge.y - origin.y) / direction.y;
-        if (ty < exitT)
-        {
-            exitT = ty;
-            margin = 1.0 / (cellCount.y * abs(direction.y)) * (1.0 / 1024.0);
-        }
-    }
-    return max(exitT, currentT) + margin;
-}
-
 /**
-* (uv, reverse-Z 深度)空間の Hi-Z 走査。レイがセルの最近面より手前なら mip を粗くしてスキップ、
-* 潜在ヒットなら細分化、mip0 で実深度(深度コピー)と厚み判定。水面は深度コピーに含まれないので自己交差なし。
+* (uv, reverse-Z 深度)空間の Hi-Z 走査(本体は ZnShaders.Shading.HiZTrace = SSR と共有)。水面は深度コピーに含まれないので自己交差なし。
 */
 bool WaterTraceHiZ(WaterShadingHeader header, float3 origin, float3 direction, float thicknessWs, out float2 outHitUv)
 {
-    outHitUv = 0.0;
-    float tMax = 1.0;
-    if (abs(direction.x) > 1.0e-7)
-    {
-        tMax = min(tMax, ((direction.x > 0.0 ? 1.0 : 0.0) - origin.x) / direction.x);
-    }
-    if (abs(direction.y) > 1.0e-7)
-    {
-        tMax = min(tMax, ((direction.y > 0.0 ? 1.0 : 0.0) - origin.y) / direction.y);
-    }
-    if (tMax <= 0.0)
-    {
-        return false;
-    }
-    Texture2D<float> depthCopy = (DescriptorHandle<Texture2D<float>>)header.sceneDepthCopySrv;
-    const float2 hzbSize = float2(float(gLightingConstants.waterHzbWidth), float(gLightingConstants.waterHzbHeight));
-    const float2 fineCellCount = float2(gLightingConstants.waterScreenWidth, gLightingConstants.waterScreenHeight);
-    const float2 crossOffset = float2(direction.x >= 0.0 ? 1.0 : 0.0, direction.y >= 0.0 ? 1.0 : 0.0);
-    uint mip = 0;
-    float t = WaterCellExitT(origin, direction, crossOffset, tMax, origin.xy, hzbSize, 1.0e-4);
-    const uint maxIterations = gLightingConstants.waterSsrHiZSteps;
-    [loop]
-    for (uint iteration = 0; iteration < maxIterations && t < tMax; ++iteration)
-    {
-        const float3 pos = origin + direction * t;
-        const float2 cellCount = WaterHzbMipCellCount(mip);
-        const int2 cell = clamp(int2(floor(pos.xy * cellCount)), int2(0, 0), int2(cellCount) - 1);
-        const float tExit = WaterCellExitT(origin, direction, crossOffset, tMax, pos.xy, cellCount, t);
-        const float cellClosest = WaterLoadHzb(cell, mip);
-        const float zDeepest = min(pos.z, origin.z + direction.z * min(tExit, tMax));
-        if (zDeepest > cellClosest)
-        {
-            t = tExit;
-            mip = min(mip + 1, gLightingConstants.waterHzbMipCount - 1);
-            continue;
-        }
-        if (mip > 0)
-        {
-            mip -= 1;
-            continue;
-        }
-        const int2 pixel = clamp(int2(pos.xy * fineCellCount), int2(0, 0), int2(fineCellCount) - 1);
-        const float tExitFine = WaterCellExitT(origin, direction, crossOffset, tMax, pos.xy, fineCellCount, t);
-        const float surface = depthCopy.Load(int3(pixel, 0));
-        const float zAtExitFine = origin.z + direction.z * min(tExitFine, tMax);
-        const float surfaceLinear = header.cameraNear / max(surface, 1e-7);
-        const float rayNearLinear = header.cameraNear / max(max(pos.z, zAtExitFine), 1e-7);
-        const float rayFarLinear = header.cameraNear / max(min(pos.z, zAtExitFine), 1e-7);
-        if (surface > 0.0 && rayFarLinear >= surfaceLinear - 1.0e-4 && rayNearLinear <= surfaceLinear + thicknessWs)
-        {
-            outHitUv = pos.xy;
-            return true;
-        }
-        t = tExitFine;
-    }
-    return false;
+    HiZTraceParams p;
+    p.hzbSrv = gLightingConstants.waterHzbIndex;
+    p.depthSrv = header.sceneDepthCopySrv;
+    p.hzbWidth = gLightingConstants.waterHzbWidth;
+    p.hzbHeight = gLightingConstants.waterHzbHeight;
+    p.hzbMipCount = gLightingConstants.waterHzbMipCount;
+    p.screenSize = float2(gLightingConstants.waterScreenWidth, gLightingConstants.waterScreenHeight);
+    p.maxSteps = gLightingConstants.waterSsrHiZSteps;
+    p.cameraNear = header.cameraNear;
+    p.thickness = thicknessWs;
+    float hitT;
+    return TraceHiZ(p, origin, direction, outHitUv, hitT);
 }
 
 /**
@@ -960,41 +868,9 @@ public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,
     {
         const float3 f0v = float3(f0, f0, f0);
         const float alphaL = max(roughness * roughness, 1e-3);
-        float3 sssUnused = 0.0;
-        if (gLightingConstants.useClusters != 0)
-        {
-            ByteAddressBuffer clusterCounts = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightCountIndex;
-            ByteAddressBuffer clusterIndices = (DescriptorHandle<ByteAddressBuffer>)gLightingConstants.clusterLightIndicesIndex;
-            const uint count = clusterCounts.Load(clusterIndex * 4);
-            const uint listBase = clusterIndex * gLightingConstants.maxLightsPerCluster;
-            for (uint k = 0; k < count; ++k)
-            {
-                const uint entry = clusterIndices.Load((listBase + k) * 4);
-                if ((entry & 0x80000000u) != 0)
-                {
-                    localLit += ShadeSpotLight(gLightingConstants, gLinearClamp, entry & 0x7FFFFFFFu, N, V, input.positionWS, NoV,
-                        scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
-                }
-                else
-                {
-                    localLit += ShadePointLight(gLightingConstants, gLinearClamp, entry, N, V, input.positionWS, NoV,
-                        scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
-                }
-            }
-        }
-        else
-        {
-            for (uint j = 0; j < gLightingConstants.pointLightCount; ++j)
-            {
-                localLit += ShadePointLight(gLightingConstants, gLinearClamp, j, N, V, input.positionWS, NoV,
-                    scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
-            }
-            for (uint sIdx = 0; sIdx < gLightingConstants.spotLightCount; ++sIdx)
-            {
-                localLit += ShadeSpotLight(gLightingConstants, gLinearClamp, sIdx, N, V, input.positionWS, NoV,
-                    scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
-            }
-        }
+        // クラスタ(clusterIndex 有効)か全件走査。遅延と同じ共有関数(SceneLighting.AccumulateLocalLights)。
+        localLit = AccumulateLocalLights(gLightingConstants, gLinearClamp, clusterIndex, N, V, input.positionWS, NoV,
+            scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
     }
 
     // ---- 合成(foam は拡散面として上書き)----

@@ -1,5 +1,7 @@
 module "ZnShaders.Shading.VisBufferResolveQuad";
 
+import ZnShaders.Scene.MeshletGpuScene; // 可視リスト / インスタンス / メッシュレットヘッダ / スロット表の正典ローダ
+
 // VisBuffer コンピュートリゾルブの**分類(エンジン)とリゾルブ(cook 済みマテリアル)が共有する契約**。
 // cbuffer を持たない(分類 CS は自分のパス定数を b2 に置く = リゾルブモジュールの cbuffer を引き込まない)。
 // cook 済み DXIL が読む形式なので ZnShaders/ に置く(MaterialCooker の CacheStamp に入る)。
@@ -38,19 +40,12 @@ public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, 
 {
     const uint slot = payload >> 7;
 
-    ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)visibleListSrv;
-    const uint2 visible = visibleList.Load2(slot * 8); // {instanceIndex, meshletIndex}
-
-    ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)instancesSrv;
-    const uint instanceBase = visible.x * 128;
-    const uint meshletBufferSrv = instances.Load(instanceBase + 100); // misc0.y
-    const uint slotTableOffset = instances.Load(instanceBase + 124);  // misc1.w
+    // レコードの読み方は MeshletGpuScene の正典ローダ(オフセットを手書きしない。使わない欄の Load はコンパイラが消す)。
+    const uint2 visible = LoadVisibleListEntry(visibleListSrv, slot); // {instanceIndex, meshletIndex}
+    const MeshletInstanceRecord instance = LoadMeshletInstance(instancesSrv, visible.x);
 
     // meshletBufferSrv は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv);
-    const uint counts = meshletData.Load(visible.y * 32 + 28); // header.w = vertexCount | triCount<<8 | slot<<16
-    const uint materialSlot = counts >> 16;
-
-    ByteAddressBuffer slots = (DescriptorHandle<ByteAddressBuffer>)slotsSrv;
-    return slots.Load2((slotTableOffset + materialSlot) * 8); // {paramOffset, bucketWord}
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    const uint4 header = LoadMeshletHeader(meshletData, visible.y);
+    return LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)); // {paramOffset, bucketWord}
 }

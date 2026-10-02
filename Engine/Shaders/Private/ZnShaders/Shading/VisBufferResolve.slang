@@ -106,29 +106,26 @@ ResolvedTriangle FetchTriangle(uint payload)
     const uint slot = payload >> 7;
     const uint triangleIndex = payload & 0x7F;
 
-    ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gVisibleListSrv;
-    const uint2 visible = visibleList.Load2(slot * 8); // {instanceIndex, meshletIndex}
+    // レコードの読み方は MeshletGpuScene の正典ローダ(オフセットを手書きしない。使わない欄の Load はコンパイラが消す)。
+    const uint2 visible = LoadVisibleListEntry(gVisibleListSrv, slot); // {instanceIndex, meshletIndex}
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gResolveInstancesSrv, visible.x);
+    const float4 column0 = instance.column0;
+    const float4 column1 = instance.column1;
+    const float4 column2 = instance.column2;
+    const float4 column3 = instance.column3;
+    const float4 boundsCenterRadius = instance.boundsCenterRadius; // 植生の風(高さ比・位相)用
 
-    ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)gResolveInstancesSrv;
-    const uint instanceBase = visible.x * 128;
-    const float4 column0 = asfloat(instances.Load4(instanceBase + 0));
-    const float4 column1 = asfloat(instances.Load4(instanceBase + 16));
-    const float4 column2 = asfloat(instances.Load4(instanceBase + 32));
-    const float4 column3 = asfloat(instances.Load4(instanceBase + 48));
-    const uint4 misc0 = instances.Load4(instanceBase + 96);  // {vertexSrv, meshletSrv, lodCount, flags}
-    const uint4 misc1 = instances.Load4(instanceBase + 112); // {lodsOff, verticesOff, trianglesOff, slotTableOffset}
-    const float4 boundsCenterRadius = asfloat(instances.Load4(instanceBase + 64)); // 植生の風(高さ比・位相)用
-
-    // misc0 は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)misc0.y);
-    const uint4 header = meshletData.Load4(visible.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
-    const uint packedTriangle = meshletData.Load(misc1.z + (header.z + triangleIndex) * 4);
+    // インスタンスの SRV は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    const uint4 header = LoadMeshletHeader(meshletData, visible.y); // {cone, vertexOffset, triangleOffset, counts}
+    // 3 頂点のメッシュレット内 index(巻き順はそのまま。鏡映は handednessSign で面の向きにだけ反映する)。
+    const uint3 localTriangle = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, triangleIndex, false);
 
     ResolvedTriangle result;
-    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)misc0.x);
+    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
     // 鏡映(det<0)インスタンスの符号(インスタンスフラグ。ラスタ側の巻き順反転 i1↔i2 と対)。
     const float handednessSign =
-        ((misc0.w & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
+        ((instance.flags & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
     result.handednessSign = handednessSign;
     // 法線変換は M^-T(反変。位置と同じ 3x3 だと非一様スケールで歪む)。列のクロス積 3 本で余因子行列(det·M^-T)を
     // 逆行列なしに作り(せん断を含む合成変換でも正しい)、**鏡映では余因子が法線を内側へ向けるので det の符号を掛けて**
@@ -140,16 +137,15 @@ ResolvedTriangle FetchTriangle(uint payload)
     [unroll]
     for (uint corner = 0; corner < 3; ++corner)
     {
-        const uint localVertex = (packedTriangle >> (corner * 8)) & 0xFF;
-        const uint globalVertex = meshletData.Load(misc1.y + (header.y + localVertex) * 4);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, localTriangle[corner]);
         const MeshVertex vertex = LoadMeshVertex(vertices, globalVertex * kMeshVertexStrideBytes);
         // 植生の風: ラスタ(MS/SW)と**同じ関数・同じ時刻**で変位させる(位置復元がずれると UV/法線の補間が狂う)。
         // インポスタ: ラスタと同じ規則で quad をカメラ正対させ、UV をアトラスセルへ写す。
         float2 uv = vertex.uv;
         const float3 positionLocal = ApplyImpostorVertex(column0.xyz, column1.xyz, column2.xyz, column3.xyz,
-            boundsCenterRadius, misc0.w, gResolveCameraPos, gResolveImpostorViewsPerAxis,
+            boundsCenterRadius, instance.flags, gResolveCameraPos, gResolveImpostorViewsPerAxis,
             ApplyFoliageWindRaw(column0.xyz, column1.xyz, column2.xyz, boundsCenterRadius,
-                column3.xyz, misc0.w, vertices, globalVertex, vertex.position, gResolveWindSrv, true),
+                column3.xyz, instance.flags, vertices, globalVertex, vertex.position, gResolveWindSrv, true),
             uv);
         const float3 normalLocal = vertex.normal;
         result.uv[corner] = uv;
