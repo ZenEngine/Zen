@@ -559,6 +559,76 @@ namespace zen::rhi
 		commandList->Barrier(1, &group);
 	}
 
+	void CommandContextD3D12::ClearSamplerFeedback(SamplerFeedbackHandle feedback)
+	{
+		SamplerFeedbackSlotD3D12& slot{ _device.GetSamplerFeedbackSlot(feedback) };
+		// MinMip のフィードバックマップは 0xFF で「未サンプル」。前の使用(シェーダの書き込み・デコード)の後に並べる。
+		const D3D12_TEXTURE_BARRIER before{
+			.SyncBefore = D3D12_BARRIER_SYNC_ALL, .SyncAfter = D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW,
+			.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, // デコード後も UNORDERED_ACCESS へ戻している
+			.AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+			.LayoutBefore = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, .LayoutAfter = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+			.pResource = slot.resource.Get(), .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+			.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE };
+		const D3D12_BARRIER_GROUP beforeGroup{ .Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 1, .pTextureBarriers = &before };
+		_commandList->Barrier(1, &beforeGroup);
+		const UINT clearValue[4]{ 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+		_commandList->ClearUnorderedAccessViewUint(_device.GetBindlessResourceHeap().GetGpuHandle(slot.uavIndex),
+			slot.clearHeap->GetCPUDescriptorHandleForHeapStart(), slot.resource.Get(), clearValue, 0, nullptr);
+		const D3D12_TEXTURE_BARRIER after{
+			.SyncBefore = D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW, .SyncAfter = D3D12_BARRIER_SYNC_ALL_SHADING,
+			.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, .AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+			.LayoutBefore = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, .LayoutAfter = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+			.pResource = slot.resource.Get(), .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+			.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE };
+		const D3D12_BARRIER_GROUP afterGroup{ .Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 1, .pTextureBarriers = &after };
+		_commandList->Barrier(1, &afterGroup);
+	}
+
+	void CommandContextD3D12::ResolveSamplerFeedback(SamplerFeedbackHandle feedback, TextureHandle dst, PipelineAccess dstBefore,
+		PipelineAccess dstAfter)
+	{
+		SamplerFeedbackSlotD3D12& slot{ _device.GetSamplerFeedbackSlot(feedback) };
+		ID3D12Resource* const dstResource{ _device.GetD3D12Resource(dst) };
+		// デコード先は全体を上書きするが、直前の使い方(同じ実行内のコピー元など)の完了は待つ(初回 = Undefined だけ待たない)。
+		const bool dstUndefined{ dstBefore == PipelineAccess::Undefined };
+		const d3d12::SyncAccess dstBeforeAccess{ dstUndefined ? d3d12::SyncAccess{ D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS }
+			: d3d12::ToTextureSyncAccess(dstBefore) };
+		const D3D12_TEXTURE_BARRIER toResolve[2]{
+			{ .SyncBefore = D3D12_BARRIER_SYNC_ALL_SHADING, .SyncAfter = D3D12_BARRIER_SYNC_RESOLVE,
+				.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, .AccessAfter = D3D12_BARRIER_ACCESS_RESOLVE_SOURCE,
+				.LayoutBefore = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, .LayoutAfter = D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE,
+				.pResource = slot.resource.Get(), .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+				.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE },
+			{ .SyncBefore = dstBeforeAccess.sync, .SyncAfter = D3D12_BARRIER_SYNC_RESOLVE,
+				.AccessBefore = dstUndefined ? D3D12_BARRIER_ACCESS_NO_ACCESS : dstBeforeAccess.access, .AccessAfter = D3D12_BARRIER_ACCESS_RESOLVE_DEST,
+				.LayoutBefore = dstUndefined ? D3D12_BARRIER_LAYOUT_UNDEFINED : d3d12::ToTextureLayout(dstBefore),
+				.LayoutAfter = D3D12_BARRIER_LAYOUT_RESOLVE_DEST,
+				.pResource = dstResource, .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+				.Flags = dstUndefined ? D3D12_TEXTURE_BARRIER_FLAG_DISCARD : D3D12_TEXTURE_BARRIER_FLAG_NONE },
+		};
+		const D3D12_BARRIER_GROUP toGroup{ .Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 2, .pTextureBarriers = toResolve };
+		_commandList->Barrier(1, &toGroup);
+		// MinMip のデコード: 全 mip のマップ → 対の mip 0 を領域で割った寸法の R8_UINT 1 枚(値 = 最も細かい mip)。
+		_commandList->ResolveSubresourceRegion(dstResource, 0, 0, 0, slot.resource.Get(), 0xFFFFFFFFu, nullptr,
+			DXGI_FORMAT_R8_UINT, D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK);
+		const d3d12::SyncAccess dstAfterAccess{ d3d12::ToTextureSyncAccess(dstAfter) };
+		const D3D12_TEXTURE_BARRIER fromResolve[2]{
+			{ .SyncBefore = D3D12_BARRIER_SYNC_RESOLVE, .SyncAfter = D3D12_BARRIER_SYNC_ALL_SHADING,
+				.AccessBefore = D3D12_BARRIER_ACCESS_RESOLVE_SOURCE, .AccessAfter = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+				.LayoutBefore = D3D12_BARRIER_LAYOUT_RESOLVE_SOURCE, .LayoutAfter = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+				.pResource = slot.resource.Get(), .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+				.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE },
+			{ .SyncBefore = D3D12_BARRIER_SYNC_RESOLVE, .SyncAfter = dstAfterAccess.sync,
+				.AccessBefore = D3D12_BARRIER_ACCESS_RESOLVE_DEST, .AccessAfter = dstAfterAccess.access,
+				.LayoutBefore = D3D12_BARRIER_LAYOUT_RESOLVE_DEST, .LayoutAfter = d3d12::ToTextureLayout(dstAfter),
+				.pResource = dstResource, .Subresources = { .IndexOrFirstMipLevel = 0xFFFFFFFFu },
+				.Flags = D3D12_TEXTURE_BARRIER_FLAG_NONE },
+		};
+		const D3D12_BARRIER_GROUP fromGroup{ .Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 2, .pTextureBarriers = fromResolve };
+		_commandList->Barrier(1, &fromGroup);
+	}
+
 	void CommandContextD3D12::TextureLayoutBarrier(zen::Span<const TextureBarrier> barriers)
 	{
 		SubmitTextureBarriers(_device, _commandList.Get(), barriers, SplitBarrierPhase::None);

@@ -90,4 +90,66 @@ namespace zen::test
 		const rhi::TextureViewDesc cubeView{ .dimension = rhi::TextureViewDimension::TextureCube };
 		return device.GetSrvIndex(cube, cubeView);
 	}
+
+	/**
+	* mip ごとに一様な放射輝度のキューブ(mip m の全テクセル = mipRadiance[m])。粗さ → mip の補間(プリフィルタ済みキューブの
+	* 引き方)を確かめる。最小 mip も 32 px 以上に保つ(行ピッチ整列。CreateUniformCubeSrv と同じ理由)= 面は 32 × 2^(mips−1)。
+	*/
+	[[nodiscard]] inline uint32_t CreateMipCubeSrv(rhi::Device& device, const std::vector<float>& mipRadiance,
+		std::vector<rhi::TextureHandle>& owned)
+	{
+		const uint32_t mips{ static_cast<uint32_t>(mipRadiance.size()) };
+		const uint32_t face0{ 32u << (mips - 1) };
+		rhi::TextureCreateDesc desc{};
+		desc.width = face0;
+		desc.height = face0;
+		desc.depthOrArraySize = 6;
+		desc.numMipLevels = static_cast<uint8_t>(mips);
+		desc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+		desc.debugName = u8"TestMipCube";
+		const rhi::TextureHandle cube{ device.CreateTexture(desc) };
+		owned.push_back(cube);
+
+		rhi::CommandContext* context{ device.AcquireContext(rhi::CommandQueueType::Graphics) };
+		context->TextureLayoutBarrier({ .texture = cube,
+			.before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
+		std::vector<rhi::BufferHandle> stagings{};
+		for (uint32_t mip{ 0 }; mip < mips; ++mip)
+		{
+			const uint32_t size{ face0 >> mip };
+			std::vector<uint16_t> face(static_cast<size_t>(size) * size * 4);
+			for (size_t i{ 0 }; i < static_cast<size_t>(size) * size; ++i)
+			{
+				face[i * 4 + 0] = FloatToHalf(mipRadiance[mip]);
+				face[i * 4 + 1] = FloatToHalf(mipRadiance[mip]);
+				face[i * 4 + 2] = FloatToHalf(mipRadiance[mip]);
+				face[i * 4 + 3] = FloatToHalf(1.0f);
+			}
+			for (uint32_t slice{ 0 }; slice < 6; ++slice)
+			{
+				const rhi::TextureUploadLayout layout{ device.GetTextureUploadLayout(cube, mip) };
+				const rhi::BufferHandle staging{ device.CreateBuffer({ .sizeInBytes = layout.totalBytes,
+					.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload,
+					.debugName = u8"TestMipCubeStaging" }) };
+				uint8_t* mapped{ static_cast<uint8_t*>(device.GetMappedAddress(staging)) };
+				for (uint32_t y{ 0 }; y < size; ++y)
+				{
+					std::memcpy(mapped + y * layout.rowPitchInBytes,
+						reinterpret_cast<const uint8_t*>(face.data()) + static_cast<size_t>(y) * size * 8,
+						static_cast<size_t>(size) * 8);
+				}
+				context->CopyBufferToTexture(cube, mip, slice, staging, 0);
+				stagings.push_back(staging);
+			}
+		}
+		context->TextureLayoutBarrier({ .texture = cube,
+			.before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvCompute });
+		rhi::CommandContext* contexts[]{ context };
+		device.WaitCpu(device.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+		for (const rhi::BufferHandle staging : stagings) { device.DestroyBuffer(staging); }
+
+		const rhi::TextureViewDesc cubeView{ .dimension = rhi::TextureViewDimension::TextureCube };
+		return device.GetSrvIndex(cube, cubeView);
+	}
 }

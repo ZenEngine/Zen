@@ -90,6 +90,8 @@ namespace zen::rhi
 		void CopyBuffer(BufferHandle, uint64_t, BufferHandle, uint64_t, uint64_t) {}
 		void CopyBufferToTexture(TextureHandle, uint32_t, uint32_t, BufferHandle, uint64_t) {}
 		void CopyTextureToBuffer(BufferHandle, uint64_t, TextureHandle, uint32_t, uint32_t) {}
+		void ClearSamplerFeedback(SamplerFeedbackHandle) {}
+		void ResolveSamplerFeedback(SamplerFeedbackHandle, TextureHandle, PipelineAccess, PipelineAccess) {}
 		void CopyTexture(TextureHandle, TextureHandle) {}
 		void CopyBufferToTexture(TextureHandle, const TextureCopyRegion&, BufferHandle, uint64_t) {}
 		void CopyTextureToBuffer(BufferHandle, uint64_t, TextureHandle, const TextureCopyRegion&) {}

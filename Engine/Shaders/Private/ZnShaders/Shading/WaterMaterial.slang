@@ -408,7 +408,8 @@ float WaterTraceScreenSpaceReflection(WaterShadingHeader header, float3 origin, 
             if (WaterTraceHiZ(header, p0, p1 - p0, thickness, hitUv))
             {
                 color = WaterLoadReflectionHit(header, colorCopy, depthCopy, hitUv, origin);
-                const float2 edge = saturate(min(hitUv, 1.0 - hitUv) * 10.0);
+                // 画面端のフェード(smoothstep = 両端で傾き 0。SSR パスと同じ理由でマッハバンドを避ける)。
+                const float2 edge = smoothstep(0.0, 1.0, min(hitUv, 1.0 - hitUv) * 10.0);
                 return edge.x * edge.y * roughnessWeight;
             }
         }

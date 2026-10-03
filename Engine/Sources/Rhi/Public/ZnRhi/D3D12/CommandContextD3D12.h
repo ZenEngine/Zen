@@ -199,6 +199,19 @@ namespace zen::rhi
 		*/
 		void CopyTextureToBuffer(BufferHandle dst, uint64_t dstOffset, TextureHandle src, uint32_t mipLevel, uint32_t arraySlice);
 
+		/**
+		* フィードバックマップを「どこも触れていない」(MinMip = 0xFF)にする。直後のシェーダ書き込みとの順序はこの中で付ける
+		* (クリア → 全シェーダ段の UAV)。
+		*/
+		void ClearSamplerFeedback(SamplerFeedbackHandle feedback);
+		/**
+		* フィードバックマップを R8_UINT テクスチャ dst(寸法 = Device::GetSamplerFeedbackResolvedSize)へデコードする。
+		* 値 = 領域ごとに触れた最も細かい mip(0xFF = 触れていない)。dst は全体を上書きする(前の内容は捨てる)が、
+		* dstBefore = 直前の使い方(コピー元など)とは同期する(初回は Undefined)。終わったら dstAfter へ遷移する。
+		* フィードバックマップは UNORDERED_ACCESS へ戻る。
+		*/
+		void ResolveSamplerFeedback(SamplerFeedbackHandle feedback, TextureHandle dst, PipelineAccess dstBefore, PipelineAccess dstAfter);
+
 		void CopyTexture(TextureHandle dst, TextureHandle src);
 
 		//------------------------------------------------------------------

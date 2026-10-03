@@ -62,6 +62,20 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     Texture2D<float4> normalTex = normalHandle;
     Texture2D<float4> depthTex = depthHandle;
 
+    // 検査の自己検証(r.Debug.InjectNaN): 画面中央の 1 画素だけ NaN にする。数値検査(ViewMode 26 + RenderCheck の palette)が
+    // 本番の経路(ライティング → 半透明・水 → シーンカラー)を通った 1 画素の NaN を拾えることを確かめる。
+    if (gLightingConstants.debugInjectNaN != 0)
+    {
+        uint width;
+        uint height;
+        depthTex.GetDimensions(width, height);
+        if (all(uint2(pixel) == uint2(width / 2, height / 2)))
+        {
+            const float nan = asfloat(0x7FC00000u);
+            return float4(nan, nan, nan, 1.0);
+        }
+    }
+
     const float depth = depthTex.Load(int3(pixel, 0)).x;
     const float4 baseColorSample = baseColorTex.Load(int3(pixel, 0));
     // ライティング内訳ビュー(30/31)はアルベドを中間グレーへ潰す。**背景(depth<=0)の早期 return より後**で

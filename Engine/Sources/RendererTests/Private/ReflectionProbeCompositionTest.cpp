@@ -1,30 +1,18 @@
-#include <ZnRenderer/PsoCache.h>
-#include <ZnRenderer/ShaderLibrary.h>
-#include <ZnRenderer/ReflectionProbeFeature.h> // GpuReflectionProbe(96B。SceneLighting.ReflectionProbeRecord と一致)
-#include <ZnRenderCore/PassConstants.h>
-#include <ZnRenderCore/RenderGraph/RenderGraph.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
-#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
-#include <ZnRenderCore/ShaderConstantSlot.h> // MakeGlobalRootSignatureDesc
-#include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/MathUtility.h>
-#include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Strings/String.h>
-#include <Passes/ReflectionProbeTest.CsReflectionProbeTestEvaluate.g.h>
 #include <gtest/gtest.h>
+#include "TestAmbientLightingHarness.h"
 #include "TestImageAnalysis.h"
-#include "TestUniformCube.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
-#include <memory>
 #include <vector>
 
 // 反射プローブの合成(SceneLighting.EvaluateAmbientIbl)の関数単体テスト。プローブレコード・一様なキューブ・一様な SH を
-// 手で置き、標本(位置・法線・反射方向・粗さ・GI の重み・空可視率)の並びを compute で評価する(キャプチャもシーンも使わない)。
+// 手で置き、標本(位置・法線・反射方向・粗さ・GI の重み・空可視率)の並びを compute で評価する(キャプチャもシーンも使わない。
+// ハーネスは TestAmbientLightingHarness.h)。
 //   1. 敵対的な掃引(面ちょうど・角・軸平行の反射・粗さ 0/1 …)で NaN / Inf / 負値が出ない
 //   2. 値: 内側 = プローブ、外側 = 空、入れ子 = 小さい方、GI ボリュームの効いている分は拡散を上書きしない、空可視率は空だけに掛かる
 //   3. 影響の境界(フェード)を横切る走査線に段・逆転・傾きの折れ(マッハバンド)が無い
@@ -32,241 +20,6 @@ namespace zen::test
 {
 	namespace
 	{
-		using Constants = generated::targets::windows_dx12::gReflectionProbeTestCB;
-
-		struct Sample final
-		{
-			float position[3];
-			float roughness;
-			float normal[3];
-			float giVolumeWeight;
-			float reflection[3];
-			float skyVisibility;
-		};
-		static_assert(sizeof(Sample) == 48);
-
-		struct Result final
-		{
-			float irradiance[4];
-			float specular[4];
-		};
-		static_assert(sizeof(Result) == 32);
-
-		/** 箱(軸平行・回転)/ 球のプローブ。値は一様なキューブ(鏡面)と一様な SH(拡散)で与える。 */
-		struct ProbeSpec final
-		{
-			bool box{ true };
-			float center[3]{ 0.0f, 0.0f, 0.0f };
-			float halfExtents[3]{ 1.0f, 1.0f, 1.0f }; // 箱
-			float radius{ 1.0f };                       // 球
-			float transition{ 1.0f };                   // 境界からのフェード幅(m)
-			float yawRadians{ 0.0f };                   // 箱の Y 軸回り回転
-			float specular{ 1.0f };                     // キューブの放射輝度
-			float irradiance{ 1.0f };                   // SH の放射照度(一様)
-		};
-
-		enum class HarnessInit : uint8_t
-		{
-			Ok,
-			NoDevice,       // RHI デバイスが作れない(GPU の無い環境。SKIP)
-			PipelineFailed, // デバイスはあるが PSO が作れない(シェーダの欠落・不正 = 失敗。SKIP にしない)
-		};
-
-		class ReflectionProbeHarness final
-		{
-		public:
-			[[nodiscard]] HarnessInit Init()
-			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
-					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
-				if (!_device)
-				{
-					return HarnessInit::NoDevice;
-				}
-				_device->ClearValidationMessages();
-				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
-				_shaders = std::make_unique<ShaderLibrary>();
-				_psoCache = std::make_unique<PsoCache>(*_device);
-				rhi::ComputePipelineDesc desc{};
-				desc.computeShader = _shaders->GetBytecode("Passes.ReflectionProbeTest", "CsReflectionProbeTestEvaluate");
-				desc.debugName = u8"ReflectionProbeTestEvaluate";
-				_pipeline = _psoCache->GetOrCreate(desc);
-				return _pipeline.IsValid() ? HarnessInit::Ok : HarnessInit::PipelineFailed;
-			}
-
-			~ReflectionProbeHarness()
-			{
-				if (!_device)
-				{
-					return;
-				}
-				_device->WaitIdle();
-				for (const rhi::BufferHandle buffer : _buffers) { _device->DestroyBuffer(buffer); }
-				for (const rhi::TextureHandle texture : _textures) { _device->DestroyTexture(texture); }
-				_psoCache.reset();
-				_pool.reset();
-			}
-
-			/** 検証層のエラー(WARNING 以外)を集める。 */
-			[[nodiscard]] std::vector<String> ValidationErrors()
-			{
-				std::vector<String> errors{};
-				for (const String& message : _device->DrainValidationMessages())
-				{
-					if (std::strstr(AsChar(message.c_str()), "WARNING") == nullptr) { errors.push_back(message); }
-				}
-				return errors;
-			}
-
-			/** probes(サイズの大きい順 = 合成の順)を置いて samples を評価する。 */
-			[[nodiscard]] std::vector<Result> Evaluate(const std::vector<ProbeSpec>& probes, const std::vector<Sample>& samples,
-				const float skyIrradiance, const float skySpecular)
-			{
-				_device->BeginFrame();
-				std::vector<GpuReflectionProbe> records{};
-				for (const ProbeSpec& spec : probes)
-				{
-					GpuReflectionProbe r{};
-					std::memcpy(r.position, spec.center, sizeof(r.position));
-					r.invTransition = 1.0f / (std::max)(spec.transition, 0.01f); // ReflectionProbeFeature と同じ下限(1cm)
-					std::memcpy(r.boxHalfExtents, spec.halfExtents, sizeof(r.boxHalfExtents));
-					r.shapeAndMips = (spec.box ? 1u : 0u) | (1u << 8); // mip 1 枚(一様なキューブ)
-					const float c{ std::cos(spec.yawRadians) };
-					const float s{ std::sin(spec.yawRadians) };
-					r.basisRight[0] = c;  r.basisRight[1] = 0.0f;  r.basisRight[2] = -s;
-					r.basisUp[0] = 0.0f;  r.basisUp[1] = 1.0f;     r.basisUp[2] = 0.0f;
-					r.basisForward[0] = s; r.basisForward[1] = 0.0f; r.basisForward[2] = c;
-					r.influenceRadius = spec.radius;
-					r.prefilteredCubeSrv = CreateUniformCubeSrv(*_device, spec.specular, _textures);
-					r.shSrv = CreateUniformShSrv(spec.irradiance);
-					r.brightness = 1.0f;
-					records.push_back(r);
-				}
-				_device->EndFrame();
-
-				const uint32_t count{ static_cast<uint32_t>(samples.size()) };
-				Constants constants{};
-				SetInvalidLightingIndices(constants);
-				constants.lighting.reflectionProbeBufferIndex = records.empty() ? rhi::InvalidBindlessIndex
-					: UploadRaw(records.data(), records.size() * sizeof(GpuReflectionProbe), u8"ReflectionProbeTestRecords");
-				constants.lighting.reflectionProbeCount = static_cast<uint32_t>(records.size());
-				constants.samplesSrv = UploadRaw(samples.data(), samples.size() * sizeof(Sample), u8"ReflectionProbeTestSamples");
-				constants.count = count;
-				constants.skyIrradiance = Vector4f{ skyIrradiance, skyIrradiance, skyIrradiance, 0.0f };
-				constants.skySpecular = Vector4f{ skySpecular, skySpecular, skySpecular, 0.0f };
-
-				const uint32_t bytes{ count * static_cast<uint32_t>(sizeof(Result)) };
-				const rhi::BufferDesc resultDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc,
-					.memory = rhi::MemoryAccess::GpuOnly, .debugName = u8"ReflectionProbeTestResult" };
-				const rhi::BufferHandle resultBuffer{ _device->CreateBuffer(resultDesc) };
-				const rhi::BufferDesc readbackDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::CopyDst,
-					.memory = rhi::MemoryAccess::Readback, .debugName = u8"ReflectionProbeTestReadback" };
-				const rhi::BufferHandle readback{ _device->CreateBuffer(readbackDesc) };
-				_buffers.push_back(resultBuffer);
-				_buffers.push_back(readback);
-
-				_device->BeginFrame();
-				{
-					RenderGraph graph{ *_device, *_pool };
-					const RGBufferHandle result{ graph.ImportBuffer(u8"ReflectionProbeTestResult", resultBuffer, resultDesc,
-						rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::UavCompute) };
-					const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ReflectionProbeTestReadback", readback, readbackDesc,
-						rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-					rhi::Device* const device{ _device.get() };
-					const rhi::PipelineHandle pipeline{ _pipeline };
-					struct EvalData final { RGBufferWriteAccess result{}; };
-					(void)graph.AddComputePass<EvalData>(u8"ReflectionProbeTestEvaluate",
-						[&](ComputePassBuilder& builder, EvalData& data)
-						{
-							data.result = builder.Write(result, rhi::PipelineAccess::UavCompute);
-						},
-						[device, pipeline, constants, count](const RenderGraphRegistry& registry, const EvalData& data, rhi::CommandContext& ctx) mutable
-						{
-							constants.resultUav = registry.GetUavIndex(data.result);
-							ctx.SetPipeline(pipeline);
-							UploadPassConstants(*device, ctx, constants);
-							ctx.Dispatch((count + 63u) / 64u, 1, 1);
-						});
-					struct CopyData final { RGBufferReadAccess src{}; };
-					(void)graph.AddComputePass<CopyData>(u8"ReflectionProbeTestCopy",
-						[&](ComputePassBuilder& builder, CopyData& data)
-						{
-							data.src = builder.Read(result, rhi::PipelineAccess::CopySrc);
-							(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
-						},
-						[readback, bytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
-						{
-							ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.src), 0, bytes);
-						});
-					graph.Compile();
-					_device->WaitCpu(graph.Execute());
-				}
-				_device->EndFrame();
-
-				std::vector<Result> results(count);
-				std::memcpy(results.data(), _device->GetMappedAddress(readback), bytes);
-				return results;
-			}
-
-		private:
-			static void SetInvalidLightingIndices(Constants& constants)
-			{
-				auto& l{ constants.lighting };
-				l.reflectionProbeBufferIndex = rhi::InvalidBindlessIndex;
-				l.clusterProbeCountIndex = rhi::InvalidBindlessIndex;
-				l.clusterProbeIndicesIndex = rhi::InvalidBindlessIndex;
-				l.skyIrradianceShIndex = rhi::InvalidBindlessIndex;
-				l.prefilteredEnvIndex = rhi::InvalidBindlessIndex;
-				l.envBrdfLutIndex = rhi::InvalidBindlessIndex;
-				l.probeIndexGridIndex = rhi::InvalidBindlessIndex;
-				l.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
-				l.probePoolIndex = rhi::InvalidBindlessIndex;
-				l.ssrReflectionIndex = rhi::InvalidBindlessIndex;
-			}
-
-			/** 一様な放射照度 E の SH9(float4 × 9。cosine 畳み込み+1/π 込みの契約 = L0 だけ E / Y0)。 */
-			[[nodiscard]] uint32_t CreateUniformShSrv(const float irradiance)
-			{
-				constexpr float kY0{ 0.282095f };
-				float coefficients[9 * 4]{};
-				coefficients[0] = irradiance / kY0;
-				coefficients[1] = irradiance / kY0;
-				coefficients[2] = irradiance / kY0;
-				return UploadRaw(coefficients, sizeof(coefficients), u8"ReflectionProbeTestSh");
-			}
-
-			[[nodiscard]] uint32_t UploadRaw(const void* data, const size_t bytes, const char8_t* name)
-			{
-				const rhi::BufferHandle buffer{ _device->CreateBuffer({ .sizeInBytes = static_cast<uint32_t>(bytes),
-					.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload, .debugName = name }) };
-				std::memcpy(_device->GetMappedAddress(buffer), data, bytes);
-				_buffers.push_back(buffer);
-				return _device->GetSrvIndex(buffer);
-			}
-
-			std::unique_ptr<rhi::Device> _device{};
-			std::unique_ptr<RenderGraphResourcePool> _pool{};
-			std::unique_ptr<ShaderLibrary> _shaders{};
-			std::unique_ptr<PsoCache> _psoCache{};
-			rhi::PipelineHandle _pipeline{};
-			std::vector<rhi::BufferHandle> _buffers{};
-			std::vector<rhi::TextureHandle> _textures{};
-		};
-
-		[[nodiscard]] Sample MakeSample(const float px, const float py, const float pz, const float rx, const float ry, const float rz,
-			const float roughness = 0.5f, const float giVolumeWeight = 0.0f, const float skyVisibility = 1.0f)
-		{
-			Sample s{};
-			s.position[0] = px; s.position[1] = py; s.position[2] = pz;
-			s.roughness = roughness;
-			const float len{ std::sqrt(rx * rx + ry * ry + rz * rz) };
-			s.reflection[0] = rx / len; s.reflection[1] = ry / len; s.reflection[2] = rz / len;
-			s.normal[0] = s.reflection[0]; s.normal[1] = s.reflection[1]; s.normal[2] = s.reflection[2];
-			s.giVolumeWeight = giVolumeWeight;
-			s.skyVisibility = skyVisibility;
-			return s;
-		}
-
 		/** 合成の順(サイズの大きい順)に並べた検証用のプローブ群。 */
 		[[nodiscard]] std::vector<ProbeSpec> MakeProbeSet()
 		{
@@ -303,13 +56,13 @@ namespace zen::test
 
 	TEST(ReflectionProbeComposition, AdversarialSweepIsFiniteAndNonNegative)
 	{
-		ReflectionProbeHarness harness{};
+		AmbientLightingHarness harness{};
 		const HarnessInit init{ harness.Init() };
 		if (init == HarnessInit::NoDevice)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
-		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.ReflectionProbeTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
 		const std::vector<ProbeSpec> probes{ MakeProbeSet() };
 		// 位置: 各プローブの中心・面ちょうど・面のすぐ内側/外側・角・フェードの内端・遠方。
 		std::vector<std::array<float, 3>> positions{};
@@ -356,7 +109,7 @@ namespace zen::test
 		}
 		directions.push_back({ 1.0f, 1.0e-7f, 0.0f });
 		directions.push_back({ 0.0f, -1.0e-7f, 1.0f });
-		std::vector<Sample> samples{};
+		std::vector<AmbientSample> samples{};
 		for (const auto& p : positions)
 		{
 			for (const auto& d : directions)
@@ -367,13 +120,13 @@ namespace zen::test
 					{
 						for (const float skyVis : { 0.0f, 1.0f })
 						{
-							samples.push_back(MakeSample(p[0], p[1], p[2], d[0], d[1], d[2], roughness, gi, skyVis));
+							samples.push_back(MakeAmbientSample(p[0], p[1], p[2], d[0], d[1], d[2], roughness, gi, skyVis));
 						}
 					}
 				}
 			}
 		}
-		const std::vector<Result> results{ harness.Evaluate(probes, samples, 0.1f, 0.2f) };
+		const std::vector<AmbientResult> results{ harness.EvaluateProbes(probes, samples, 0.1f, 0.2f) };
 		const float* values{ reinterpret_cast<const float*>(results.data()) };
 		const size_t valueCount{ results.size() * 8 };
 		const uint32_t nonFinite{ CountNonFinite(values, valueCount) };
@@ -386,33 +139,33 @@ namespace zen::test
 
 	TEST(ReflectionProbeComposition, ProbeValuesNestingAndGiVolumeWeight)
 	{
-		ReflectionProbeHarness harness{};
+		AmbientLightingHarness harness{};
 		const HarnessInit init{ harness.Init() };
 		if (init == HarnessInit::NoDevice)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
-		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.ReflectionProbeTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
 		const std::vector<ProbeSpec> probes{ MakeProbeSet() };
 		constexpr float kSkyIrr{ 0.1f };
 		constexpr float kSkySpec{ 0.2f };
-		const std::vector<Sample> samples{
-			MakeSample(2.5f, 0.0f, 0.0f, 0, 1, 0),                    // 0: big の内側(small の外)
-			MakeSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 1.0f),        // 1: 同、GI ボリュームが全面に効く
-			MakeSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.5f),        // 2: 同、GI 半分
-			MakeSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.0f, 0.0f),  // 3: 同、空可視率 0(プローブには掛けない)
-			MakeSample(0.0f, 0.0f, 0.0f, 0, 1, 0),                    // 4: small の中心(入れ子 = 小さい方)
-			MakeSample(100.0f, 0.0f, 0.0f, 0, 1, 0),                  // 5: 外側 = 空
-			MakeSample(100.0f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.0f, 0.0f),// 6: 外側・空可視率 0 = 空の鏡面も 0
-			MakeSample(10.0f, 0.0f, 0.0f, 1, 0, 0),                   // 7: 球の中心
-			MakeSample(0.0f, 0.0f, 10.0f, 1, 0, 0),                   // 8: 回転した箱の中心
+		const std::vector<AmbientSample> samples{
+			MakeAmbientSample(2.5f, 0.0f, 0.0f, 0, 1, 0),                    // 0: big の内側(small の外)
+			MakeAmbientSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 1.0f),        // 1: 同、GI ボリュームが全面に効く
+			MakeAmbientSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.5f),        // 2: 同、GI 半分
+			MakeAmbientSample(2.5f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.0f, 0.0f),  // 3: 同、空可視率 0(プローブには掛けない)
+			MakeAmbientSample(0.0f, 0.0f, 0.0f, 0, 1, 0),                    // 4: small の中心(入れ子 = 小さい方)
+			MakeAmbientSample(100.0f, 0.0f, 0.0f, 0, 1, 0),                  // 5: 外側 = 空
+			MakeAmbientSample(100.0f, 0.0f, 0.0f, 0, 1, 0, 0.5f, 0.0f, 0.0f),// 6: 外側・空可視率 0 = 空の鏡面も 0
+			MakeAmbientSample(10.0f, 0.0f, 0.0f, 1, 0, 0),                   // 7: 球の中心
+			MakeAmbientSample(0.0f, 0.0f, 10.0f, 1, 0, 0),                   // 8: 回転した箱の中心
 		};
-		const std::vector<Result> r{ harness.Evaluate(probes, samples, kSkyIrr, kSkySpec) };
+		const std::vector<AmbientResult> r{ harness.EvaluateProbes(probes, samples, kSkyIrr, kSkySpec) };
 		constexpr float kTol{ 2.0e-3f };
 		const auto expect = [&](const size_t i, const float irr, const float spec, const char* what)
 		{
-			EXPECT_NEAR(r[i].irradiance[0], irr, kTol) << what << "(拡散)";
-			EXPECT_NEAR(r[i].specular[0], spec, kTol) << what << "(鏡面)";
+			EXPECT_NEAR(r[i].first[0], irr, kTol) << what << "(拡散)";
+			EXPECT_NEAR(r[i].second[0], spec, kTol) << what << "(鏡面)";
 		};
 		expect(0, 0.5f, 1.0f, "内側 = プローブの値");
 		expect(1, kSkyIrr, 1.0f, "GI ボリュームが効く分の拡散は反射プローブの SH で上書きしない(鏡面は上書き)");
@@ -428,13 +181,13 @@ namespace zen::test
 
 	TEST(ReflectionProbeComposition, InfluenceFadeHasNoStepsReversalsOrKinks)
 	{
-		ReflectionProbeHarness harness{};
+		AmbientLightingHarness harness{};
 		const HarnessInit init{ harness.Init() };
 		if (init == HarnessInit::NoDevice)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
-		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.ReflectionProbeTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
 		// 影響の境界(フェード幅 1m)を横切る走査線。合成後の鏡面はプローブ(1.0)→ 空(0.2)へ連続・単調に変わり、フェードの
 		// 両端で傾きが折れない(折れると明るさの傾きの不連続 = マッハバンドとして縁に明暗の筋が見える)。箱と球の両方。
 		constexpr uint32_t kSteps{ 241 };
@@ -448,16 +201,16 @@ namespace zen::test
 		const Case cases[]{ { "箱", box, 2.0f, 5.0f }, { "球", sphere, 2.0f, 5.0f } };
 		for (const Case& c : cases)
 		{
-			std::vector<Sample> samples{};
+			std::vector<AmbientSample> samples{};
 			for (uint32_t i = 0; i < kSteps; ++i)
 			{
 				const float x{ c.start + (c.end - c.start) * static_cast<float>(i) / static_cast<float>(kSteps - 1) };
-				samples.push_back(MakeSample(x, 0.0f, 0.0f, 0, 1, 0));
+				samples.push_back(MakeAmbientSample(x, 0.0f, 0.0f, 0, 1, 0));
 			}
-			const std::vector<Result> r{ harness.Evaluate({ c.probe }, samples, 0.1f, kSkySpec) };
+			const std::vector<AmbientResult> r{ harness.EvaluateProbes({ c.probe }, samples, 0.1f, kSkySpec) };
 			EXPECT_EQ(CountNonFinite(reinterpret_cast<const float*>(r.data()), r.size() * 8), 0u) << c.name << ": NaN / Inf"; // 滑らかさより先に見る
 			std::vector<float> profile{};
-			for (const Result& v : r) { profile.push_back(v.specular[0]); }
+			for (const AmbientResult& v : r) { profile.push_back(v.second[0]); }
 			const ScanlineSmoothness s{ MeasureScanline(profile, -1, 1.0e-4f) };
 			// 物差し: フェードを線形に分けたときの 1 歩の変化(0.8 / (1m / 歩幅))。
 			const float linearStep{ (1.0f - kSkySpec) * (c.end - c.start) / static_cast<float>(kSteps - 1) };
@@ -471,6 +224,42 @@ namespace zen::test
 			// 傾きの折れ: 線形のフェードは両端で 1 歩ぶん折れる(折れ/段 ≈ 1)。滑らかな重み(C1)なら歩幅に比例して小さい。
 			EXPECT_LT(s.maxKink, 0.25f * s.maxStep) << c.name << ": フェードの端で傾きが折れる(マッハバンドの原因)";
 		}
+		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
+	}
+
+	TEST(ReflectionProbeComposition, RoughnessToMipIsContinuousAndMonotonic)
+	{
+		AmbientLightingHarness harness{};
+		const HarnessInit init{ harness.Init() };
+		if (init == HarnessInit::NoDevice)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		// mip ごとに値の違うプリフィルタ済みキューブ(mip 0 = 1.0 … mip 4 = 0.2)。粗さ → mip = 粗さ × (mip 数 − 1) を
+		// 3 線形で引くので、粗さを 0 → 1 に動かすと値は段なく単調に下がる。mip を整数に丸める・点サンプルにすると mip の境で
+		// 0.2 の段が出る(粗さが連続に変わる面 = 濡れ具合のグラデーション等に縞が出る)。
+		ProbeSpec probe{};
+		probe.halfExtents[0] = 4.0f; probe.halfExtents[1] = 4.0f; probe.halfExtents[2] = 4.0f;
+		probe.specularMips = { 1.0f, 0.8f, 0.6f, 0.4f, 0.2f };
+		constexpr uint32_t kSteps{ 201 };
+		std::vector<AmbientSample> samples{};
+		for (uint32_t i = 0; i < kSteps; ++i)
+		{
+			const float roughness{ static_cast<float>(i) / static_cast<float>(kSteps - 1) };
+			samples.push_back(MakeAmbientSample(0.0f, 0.0f, 0.0f, 0, 1, 0, roughness));
+		}
+		const std::vector<AmbientResult> r{ harness.EvaluateProbes({ probe }, samples, 0.1f, 0.2f) };
+		ASSERT_EQ(CountNonFinite(reinterpret_cast<const float*>(r.data()), r.size() * 8), 0u) << "NaN / Inf";
+		std::vector<float> profile{};
+		for (const AmbientResult& v : r) { profile.push_back(v.second[0]); }
+		const ScanlineSmoothness s{ MeasureScanline(profile, -1, 1.0e-4f) };
+		const float linearStep{ 0.8f / static_cast<float>(kSteps - 1) };
+		std::printf("[probe mip] 最大の段 %.5f / 線形の 1 歩 %.5f / 最大の折れ %.6f / 逆転 %u\n", s.maxStep, linearStep, s.maxKink, s.reversals);
+		EXPECT_NEAR(profile.front(), 1.0f, 2.0e-3f) << "粗さ 0 = mip 0";
+		EXPECT_NEAR(profile.back(), 0.2f, 2.0e-3f) << "粗さ 1 = 最後の mip";
+		EXPECT_EQ(s.reversals, 0u) << "粗さを上げて値が戻る(mip の選び方が単調でない)";
+		EXPECT_LT(s.maxStep, 2.0f * linearStep) << "mip の境で段が出る(mip の丸め・点サンプル?)";
 		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
 	}
 }

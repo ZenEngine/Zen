@@ -349,9 +349,10 @@ public float3 SampleProbeVolumeAdaptive(
     const float3 biased = worldPos + (n * 0.2 + viewDir * 0.8) * normalBiasWs;
     const float3 local = (biased - gridOriginWs) / cellSizeWs; // セル座標
 
-    // 境界フェード: 格子端の半セルで 1→0(外は 0)。
+    // 境界フェード: 格子端の半セルで 1→0(外は 0)。smoothstep = 両端で傾き 0(線形だと GI の効く範囲の縁で明るさの
+    // 傾きが折れてマッハバンドが出る。RendererTests GiProbeVolumeSampling.VolumeEdgeFadeHasNoStepsReversalsOrKinks)。
     const float3 edge = min(local, float3(cellCounts) - local);
-    const float boundsWeight = saturate(min(edge.x, min(edge.y, edge.z)) / 0.5);
+    const float boundsWeight = smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)) / 0.5);
     if (boundsWeight <= 0.0)
     {
         return float3(0.0, 0.0, 0.0);
@@ -391,7 +392,10 @@ public float3 SampleProbeVolumeAdaptive(
         const uint3 coord = base + offset;
         const float3 w3 = lerp(1.0 - f, f, float3(offset));
         // トライリニアはゼロで切らず微小フロア(DDGI 同様)。境界の不連続と全滅時のゼロ割れ防止。
-        float w = max(w3.x * w3.y * w3.z, 0.001);
+        // 掛けるのは下のソフトクラッシュの**後**(クラッシュは可視性の重みだけに掛ける)。
+        const float trilinear = max(w3.x * w3.y * w3.z, 0.001);
+        // w = 可視性の重み(validity × 裏面 × Chebyshev)。
+        float w = 1.0;
         const uint probeIndex = brickIndex * 64 + coord.x + 4 * (coord.y + 4 * coord.z);
         const uint byteAddress = probeIndex * 416;
         const float validity = asfloat(pool.Load(byteAddress + 144));
@@ -444,13 +448,16 @@ public float3 SampleProbeVolumeAdaptive(
                 }
             }
         }
-        // ソフトクラッシュ(DDGI): 低重みは 3 乗で押し潰すが、ゼロには切らない。
+        // ソフトクラッシュ(DDGI): 低い**可視性の重み**は 3 乗で押し潰すが、ゼロには切らない。トライリニアの重みはその後で掛ける
+        // (先に掛けてからクラッシュすると、セルの中ほどで全隅の重みが閾値を下回り、比が 3 乗で広がって最寄りのプローブだけが
+        // 効く = プローブ間隔ごとの段々(テラス)になる。RendererTests GiProbeVolumeSampling.BrickBoundariesAreContinuous)。
         w = max(w, 1.0e-6);
         const float crushThreshold = 0.2;
         if (w < crushThreshold)
         {
             w *= (w * w) / (crushThreshold * crushThreshold);
         }
+        w *= trilinear;
 
         irradiance += w * EvaluateIrradianceShAt(poolIndex, byteAddress, n);
         skyVisibility += w * asfloat(pool.Load(byteAddress + 148));

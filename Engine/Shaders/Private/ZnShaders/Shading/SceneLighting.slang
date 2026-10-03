@@ -128,7 +128,7 @@ public struct LightingPassConstants
     public uint probeGridCountZ;
 
     public float probeNormalBiasWs;    // 法線方向のサンプルオフセット(リーク抑制)
-    public uint probePad0;
+    public uint debugInjectNaN;        // 検査の自己検証: 1 = 遅延ライティングが画面中央の 1 画素に NaN を書く(r.Debug.InjectNaN)
     public uint probePad1;
     public uint probePad2;
 

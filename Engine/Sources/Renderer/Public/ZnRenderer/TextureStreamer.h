@@ -104,6 +104,14 @@ namespace zen
 	class ZNRENDERER_API TextureStreamer final
 	{
 	public:
+		/**
+		* 画面上の UV 1 単位のピクセル数 → 要る mip(最も細かい mip の番号。floor(log2(最大辺 / pixelsPerUvUnit) + mipBias)を
+		* [0, mipCount − 1] に丸める)。ストリーミングの見積もりの式そのもの(RendererTests SamplerFeedbackMip が
+		* GPU の Sampler Feedback = 実際にサンプルが触れた mip と突き合わせる)。
+		*/
+		[[nodiscard]] static uint8_t MipForPixelsPerUv(uint32_t width, uint32_t height, uint32_t mipCount, float pixelsPerUvUnit,
+			float mipBias) noexcept;
+
 		TextureStreamer(rhi::Device& device, GpuUploadManager& uploads);
 		~TextureStreamer();
 

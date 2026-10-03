@@ -78,6 +78,7 @@ namespace zen
 	extern CVarInt GCVarShadowSdsm;
 	extern CVarInt GCVarShadowSdsmGpu;
 	extern CVarInt GCVarDebugLightingSpheres;
+	extern CVarInt GCVarDebugInjectNaN;
 	extern CVarInt GCVarAA;
 	extern CVarInt GCVarPathTracer;
 	extern CVarInt GCVarPathTracerBounces;

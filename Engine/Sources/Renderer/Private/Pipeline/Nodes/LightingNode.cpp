@@ -154,6 +154,7 @@ namespace zen
 		// 別々の内訳を出せる(グローバル CVar にしない)。Off なら定数 0 = 従来どおりのライティング。
 		const uint32_t debugLightingMode{ static_cast<uint32_t>(
 			DebugLightingModeFromViewMode(view.Settings().viewMode)) };
+		const bool injectNaN{ GCVarDebugInjectNaN.Get() != 0 }; // 検査の自己検証(画面中央 1 画素の NaN)
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
 			u8"Passes.DeferredLighting",
 			[&](RasterPassBuilder& builder, LightingPassData& passData)
@@ -215,13 +216,14 @@ namespace zen
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa, cloudShadow, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
-				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, debugLightingMode](
+				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, debugLightingMode, injectNaN](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
 				shadergen::gLightingConstantsCB constants{};
 				constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
 				constants.debugLightingMode = debugLightingMode; // ViewMode 30-33(0 = 通常)
+				constants.debugInjectNaN = injectNaN ? 1u : 0u;   // 検査の自己検証(r.Debug.InjectNaN)
 				// 肌 SSS: 無効 index = 分離なし(ゼロ初期化は有効 index 0 なので必ず明示する)。
 				constants.sssDiffuseUavIndex = passData.sssDiffuse.IsValid()
 					? registry.GetUavIndex(passData.sssDiffuse) : rhi::InvalidBindlessIndex;

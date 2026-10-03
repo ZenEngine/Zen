@@ -8,6 +8,7 @@ import ZnShaders.Scene.TextureStreaming; // 常駐下限 mip 表(サンプルの
 // (同じ register を別名で二重宣言すると E39001 binding overlap 警告になる)。
 public SamplerState gLinearClamp : register(s2);
 public SamplerState gLinearWrap : register(s3);
+public SamplerState gAnisoClamp : register(s4); // 異方性 16×(マテリアルの既定は動的サンプラ。静的はテストや固定用途)
 public SamplerState gLinearMirror : register(s7);
 
 // パラメータブロックのテクスチャ欄は「bindless SRV index(下位 24bit)+ bindless サンプラ index(上位 8bit)」

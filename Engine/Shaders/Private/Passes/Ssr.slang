@@ -247,7 +247,9 @@ void CsSsrTrace(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     // 信頼度: 画面端フェード × 背面ヒット棄却(裏から刺さった見た目のスミア防止)。
     const float2 edge = min(hitUv, float2(1.0, 1.0) - hitUv);
-    float confidence = saturate(min(edge.x, edge.y) / 0.07);
+    // smoothstep = フェードの両端で傾き 0(線形だと u = 0.07 で傾きが折れ、反射の縁に明暗の筋 = マッハバンドが出る。
+    // RendererTests SsrPassTest.ScreenEdgeFadeHasNoStepsReversalsOrKinks)。
+    float confidence = smoothstep(0.0, 1.0, min(edge.x, edge.y) / 0.07);
     // ラフネス上限はハードカットせずフェード(閾値をまたぐ材質でのポップ防止。信頼度は
     // EvaluateAmbientIbl の lerp 係数なので、下層のプローブ反射へ滑らかに引き継がれる)。
     confidence *= 1.0 - smoothstep(gSsr.maxRoughness * 0.8, gSsr.maxRoughness, roughness);
@@ -358,6 +360,12 @@ void CsSsrResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
             continue;
         }
         const float3 hitColor = prevColor.SampleLevel(gSsrLinearClamp, prevUv, 0).rgb;
+        // 前フレームの色に NaN / Inf が 1 画素でもあると、反射 → 合成 → 次フレームの履歴 → 反射 … と毎フレーム広がり画面の半分を
+        // 汚す(RenderCheck gpu-validation の numericCheckInjected で実測 46%)。非有限の交点色はそのタップごと捨てる。
+        if (any(isnan(hitColor)) || any(isinf(hitColor)))
+        {
+            continue;
+        }
         colorSum += hitColor * weight;
         weightSum += weight;
     }

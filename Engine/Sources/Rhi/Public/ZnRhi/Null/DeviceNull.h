@@ -98,6 +98,13 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return false; }
+
+		// Sampler Feedback(no-op: 非対応として振る舞う)
+		[[nodiscard]] bool SupportsSamplerFeedback() const noexcept { return false; }
+		[[nodiscard]] SamplerFeedbackHandle CreateSamplerFeedback(const SamplerFeedbackDesc&) { return SamplerFeedbackHandle{}; }
+		void DestroySamplerFeedback(SamplerFeedbackHandle) {}
+		[[nodiscard]] DescriptorIndex GetSamplerFeedbackUavIndex(SamplerFeedbackHandle) const { return InvalidBindlessIndex; }
+		void GetSamplerFeedbackResolvedSize(SamplerFeedbackHandle, uint32_t& outWidth, uint32_t& outHeight) const { outWidth = 0; outHeight = 0; }
 		/** Null バックエンドにアダプタは無い(名前だけ "Null")。 */
 		[[nodiscard]] const AdapterInfo& GetAdapterInfo() const noexcept
 		{

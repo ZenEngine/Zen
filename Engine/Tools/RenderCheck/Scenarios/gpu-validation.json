@@ -27,7 +27,8 @@
     "lit": { "cvars": [], "repeat": false },
     "texelDensity": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 36"], "nonBlackExempt": true, "repeat": false },
     "clusterLod": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 18"], "nonBlackExempt": true, "repeat": false },
-    "numericCheck": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false }
+    "numericCheck": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false },
+    "numericCheckInjected": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0", "r.Debug.InjectNaN=1"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false }
   },
   "checks": [
     { "type": "differs", "a": "lit", "b": "texelDensity", "minChangedRatio": 0.05,
@@ -39,6 +40,10 @@
     { "type": "palette", "image": "numericCheck", "tolerance": 3,
       "classes": { "nan": [[255, 0, 255]], "inf": [[255, 255, 0]], "negative": [[0, 255, 255]] },
       "limits": { "nan": { "maxRatio": 0 }, "inf": { "maxRatio": 0 }, "negative": { "maxRatio": 0 } },
-      "why": "ライティング結果(SSR・反射プローブ・GI・水・半透明を含む本番のシェーディング)の HDR シーンカラーに NaN(マゼンタ)/ Inf(黄)/ 負値(シアン)が 1 画素も無い。数値検査ビューはポストプロセスの後で SceneColor を読むので、この撮影だけ TAA・Bloom・DOF・モーションブラーを止める(履歴や周りとの混合で負値が打ち消され、NaN が画面へ広がる前の値を見る)" }
+      "why": "ライティング結果(SSR・反射プローブ・GI・水・半透明を含む本番のシェーディング)の HDR シーンカラーに NaN(マゼンタ)/ Inf(黄)/ 負値(シアン)が 1 画素も無い。数値検査ビューはポストプロセスの後で SceneColor を読むので、この撮影だけ TAA・Bloom・DOF・モーションブラーを止める(履歴や周りとの混合で負値が打ち消され、NaN が画面へ広がる前の値を見る)" },
+    { "type": "palette", "image": "numericCheckInjected", "tolerance": 3,
+      "classes": { "nan": [[255, 0, 255]] },
+      "limits": { "nan": { "minRatio": 0.0000005, "maxRatio": 0.0001 } },
+      "why": "検査の自己検証(負例): r.Debug.InjectNaN = 遅延ライティングが画面中央の 1 画素に NaN を書く。本番の経路(半透明・水・シーンカラー・数値検査ビュー・撮影・palette)を通った 1 画素(1280×720 で 1.1e-6)の NaN を拾えること。拾えなければ上の 0% は当てにならない。上限(画面の 0.01% ≈ 92 画素)は NaN が広がらないこと: SSR が前フレームの色を反射する経路で毎フレーム広がり、対策前は 120 フレームで画面の 46% を汚した" }
   ]
 }

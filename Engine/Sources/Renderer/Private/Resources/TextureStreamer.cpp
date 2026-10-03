@@ -556,11 +556,17 @@ namespace zen
 	// 要求(見積もり)
 	//----------------------------------------------------------------------
 
+	uint8_t TextureStreamer::MipForPixelsPerUv(const uint32_t width, const uint32_t height, const uint32_t mipCount,
+		const float pixelsPerUvUnit, const float mipBias) noexcept
+	{
+		const float size{ static_cast<float>((std::max)(width, height)) };
+		const float mipF{ std::log2(size / (std::max)(pixelsPerUvUnit, 1.0e-3f)) + mipBias };
+		return static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::floor(mipF)), 0, static_cast<int32_t>(mipCount) - 1));
+	}
+
 	uint8_t TextureStreamer::MipForScreenSize(const Entry& entry, const float pixelsPerUvUnit) const noexcept
 	{
-		const float size{ static_cast<float>((std::max)(entry.width, entry.height)) };
-		const float mipF{ std::log2(size / (std::max)(pixelsPerUvUnit, 1.0e-3f)) + GCVarStreamingMipBias.Get() };
-		return static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::floor(mipF)), 0, static_cast<int32_t>(entry.mipCount) - 1));
+		return MipForPixelsPerUv(entry.width, entry.height, entry.mipCount, pixelsPerUvUnit, GCVarStreamingMipBias.Get());
 	}
 
 	void TextureStreamer::RequestByScreenSize(const uint32_t srvIndex, const float pixelsPerUvUnit)

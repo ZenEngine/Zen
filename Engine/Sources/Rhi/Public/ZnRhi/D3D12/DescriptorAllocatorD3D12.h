@@ -73,6 +73,12 @@ namespace zen::rhi
 			return D3D12_CPU_DESCRIPTOR_HANDLE{ _cpuBase.ptr + static_cast<uint64_t>(index) * _descriptorSizeInBytes };
 		}
 
+		/** GPU ハンドル(ClearUnorderedAccessView* のようにシェーダ可視ヒープ側のハンドルを要求する API 用)。 */
+		[[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE GetGpuHandle(uint32_t index) const
+		{
+			return D3D12_GPU_DESCRIPTOR_HANDLE{ _heap->GetGPUDescriptorHandleForHeapStart().ptr + static_cast<uint64_t>(index) * _descriptorSizeInBytes };
+		}
+
 		[[nodiscard]] ID3D12DescriptorHeap* GetHeap() const noexcept { return _heap.Get(); }
 
 	private:

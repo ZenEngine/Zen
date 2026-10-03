@@ -41,6 +41,18 @@ namespace zen::rhi
 	*/
 	inline constexpr uint32_t MaxTimestampsPerFrame = 2048;
 
+	/** Sampler Feedback(MinMip)マップのスロット。 */
+	struct SamplerFeedbackSlotD3D12 final
+	{
+		TRefCountPtr<ID3D12Resource> resource{};
+		TRefCountPtr<D3D12MA::Allocation> allocation{};
+		TRefCountPtr<ID3D12DescriptorHeap> clearHeap{}; // ClearUnorderedAccessViewUint が要る CPU 専用ディスクリプタ(1 個)
+		TextureHandle pairedTexture{};
+		uint32_t uavIndex{ InvalidBindlessIndex };
+		uint32_t resolvedWidth{ 0 };  // デコード後(R8_UINT)の寸法 = ceil(対の幅 / 領域幅)
+		uint32_t resolvedHeight{ 0 };
+	};
+
 	struct TextureSlotD3D12 final
 	{
 		TRefCountPtr<ID3D12Resource> resource{};
@@ -352,6 +364,30 @@ namespace zen::rhi
 		/** インラインレイトレース(RayQuery)が使えるか。false のとき CreateBlas/CreateTlas は無効ハンドルを返す。 */
 		[[nodiscard]] bool SupportsRayTracing() const noexcept { return _supportsRayTracing; }
 
+		//------------------------------------------------------------------
+		// Sampler Feedback(MinMip。D3D12_SAMPLER_FEEDBACK_TIER_0_9 以上)
+		//------------------------------------------------------------------
+
+		/** Sampler Feedback が使えるか。false のとき CreateSamplerFeedback は無効ハンドルを返す。 */
+		[[nodiscard]] bool SupportsSamplerFeedback() const noexcept { return _supportsSamplerFeedback; }
+
+		/**
+		* 対のテクスチャ用の MinMip フィードバックマップを作る(UNORDERED_ACCESS レイアウト・内容は未定義 = 使う前に
+		* CommandContext::ClearSamplerFeedback)。シェーダは GetSamplerFeedbackUavIndex を
+		* FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP> として引き、WriteSamplerFeedbackGrad / Level で書く。
+		*/
+		[[nodiscard]] SamplerFeedbackHandle CreateSamplerFeedback(const SamplerFeedbackDesc& desc);
+		void DestroySamplerFeedback(SamplerFeedbackHandle handle);
+		[[nodiscard]] DescriptorIndex GetSamplerFeedbackUavIndex(SamplerFeedbackHandle handle) const { return _samplerFeedbacks.Get(handle).uavIndex; }
+		/** デコード先(R8_UINT テクスチャ)に要る寸法。値 = その領域で触れた最も細かい mip(0xFF = 触れていない)。 */
+		void GetSamplerFeedbackResolvedSize(SamplerFeedbackHandle handle, uint32_t& outWidth, uint32_t& outHeight) const
+		{
+			const SamplerFeedbackSlotD3D12& slot{ _samplerFeedbacks.Get(handle) };
+			outWidth = slot.resolvedWidth;
+			outHeight = slot.resolvedHeight;
+		}
+		[[nodiscard]] SamplerFeedbackSlotD3D12& GetSamplerFeedbackSlot(SamplerFeedbackHandle handle) { return _samplerFeedbacks.Get(handle); }
+
 		/** デバイスを作ったアダプタ(GPU 名・ベンダー・ドライバ版数・メモリ量)。Init で確定する。 */
 		[[nodiscard]] const AdapterInfo& GetAdapterInfo() const noexcept { return _adapterInfo; }
 
@@ -625,7 +661,9 @@ namespace zen::rhi
 		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
 		THandlePool<AccelStructSlotD3D12, AccelStructHandle> _accelStructs{};
 		THandlePool<SamplerSlotD3D12, SamplerHandle> _samplers{};
+		THandlePool<SamplerFeedbackSlotD3D12, SamplerFeedbackHandle> _samplerFeedbacks{};
 		bool _supportsRayTracing{ false };   // DXR Tier 1.1(インライン RayQuery)。Init で判定
+		bool _supportsSamplerFeedback{ false }; // Sampler Feedback Tier 0.9 以上。Init で判定
 		bool _supportsInt64Atomics{ false }; // SM6.6 の 64bit 整数アトミック一式(OPTIONS1/9/11)。Init で判定
 
 		BindlessHeapD3D12 _bindlessResources{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, BindlessResourceCapacity };

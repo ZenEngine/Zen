@@ -660,6 +660,14 @@ namespace zen::rhi
 				&& options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
 		}
 
+		// Sampler Feedback(MinMip)。機能フロアには含めない(テスト・診断・将来のストリーミングのフィードバック用)。
+		{
+			D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+			_supportsSamplerFeedback = SUCCEEDED(_device->CheckFeatureSupport(
+				D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7)))
+				&& options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_0_9;
+		}
+
 		// SM6.6 の 64bit 整数アトミック(VisBuffer の SW ラスタが InterlockedMax64 を使う前提機能)。
 		// 機能フロアには含めない(非対応 GPU は HW ラスタ経路のみ)。bindless 一本化のため、
 		// descriptor heap 経由アクセスの保証(OPTIONS11)まで揃って初めて対応と判定する。
@@ -2190,6 +2198,76 @@ namespace zen::rhi
 				_device->CreateDepthStencilView(slot.resource.Get(), &dsvDesc, slot.readOnlyDsvs[mip].handle);
 			}
 		}
+	}
+
+	SamplerFeedbackHandle DeviceD3D12::CreateSamplerFeedback(const SamplerFeedbackDesc& desc)
+	{
+		AssertResourceOwnerThread();
+		if (!_supportsSamplerFeedback || !desc.pairedTexture.IsValid())
+		{
+			return SamplerFeedbackHandle{};
+		}
+		const TextureSlotD3D12& paired{ _textures.Get(desc.pairedTexture) };
+		ZEN_EXPECTS(paired.desc.dimension == TextureDimension::Texture2D && paired.desc.depthOrArraySize == 1);
+		ZEN_EXPECTS(desc.mipRegionWidth >= 4 && desc.mipRegionHeight >= 4);
+
+		D3D12_RESOURCE_DESC1 resourceDesc{};
+		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		resourceDesc.Width = paired.desc.width;
+		resourceDesc.Height = paired.desc.height;
+		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.MipLevels = paired.desc.numMipLevels;
+		resourceDesc.Format = DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE;
+		resourceDesc.SampleDesc = { .Count = 1, .Quality = 0 };
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		resourceDesc.SamplerFeedbackMipRegion = { .Width = desc.mipRegionWidth, .Height = desc.mipRegionHeight, .Depth = 1 };
+
+		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
+		const char8_t* const debugName{ desc.debugName ? utf8DebugName.Get() : nullptr };
+		TRefCountPtr<D3D12MA::Allocation> allocation{};
+		TRefCountPtr<ID3D12Resource> resource{};
+		if (FAILED(AllocateResource(*_allocator.Get(), D3D12_HEAP_TYPE_DEFAULT, resourceDesc, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS,
+			nullptr, debugName, allocation, resource)))
+		{
+			return SamplerFeedbackHandle{};
+		}
+
+		// クリア用の CPU 専用ディスクリプタ(ClearUnorderedAccessViewUint はシェーダ非可視ヒープのハンドルも要る)。
+		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1,
+			.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE, .NodeMask = 0 };
+		TRefCountPtr<ID3D12DescriptorHeap> clearHeap{};
+		if (FAILED(_device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(clearHeap.GetInitAddress()))))
+		{
+			return SamplerFeedbackHandle{};
+		}
+
+		const SamplerFeedbackHandle handle{ _samplerFeedbacks.Allocate() };
+		SamplerFeedbackSlotD3D12& slot{ _samplerFeedbacks.Get(handle) };
+		slot.uavIndex = _bindlessResources.AllocateIndex();
+		_device->CreateSamplerFeedbackUnorderedAccessView(paired.resource.Get(), resource.Get(), _bindlessResources.GetCpuHandle(slot.uavIndex));
+		_device->CreateSamplerFeedbackUnorderedAccessView(paired.resource.Get(), resource.Get(), clearHeap->GetCPUDescriptorHandleForHeapStart());
+		slot.resource = std::move(resource);
+		slot.allocation = std::move(allocation);
+		slot.clearHeap = std::move(clearHeap);
+		slot.pairedTexture = desc.pairedTexture;
+		slot.resolvedWidth = (paired.desc.width + desc.mipRegionWidth - 1) / desc.mipRegionWidth;
+		slot.resolvedHeight = (paired.desc.height + desc.mipRegionHeight - 1) / desc.mipRegionHeight;
+		return handle;
+	}
+
+	void DeviceD3D12::DestroySamplerFeedback(SamplerFeedbackHandle handle)
+	{
+		AssertResourceOwnerThread();
+		SamplerFeedbackSlotD3D12& slot{ _samplerFeedbacks.Get(handle) };
+		DeferObject(std::move(slot.resource), std::move(slot.allocation));
+		DeferObject(TRefCountPtr<IUnknown>{ slot.clearHeap.Get() });
+		slot.clearHeap = nullptr;
+		if (slot.uavIndex != InvalidBindlessIndex)
+		{
+			DeferBindlessIndex(slot.uavIndex);
+		}
+		_samplerFeedbacks.Free(handle);
 	}
 
 	void DeviceD3D12::DestroyTexture(TextureHandle handle)

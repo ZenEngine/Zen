@@ -104,6 +104,8 @@ namespace zen
 		u8"SDSM(深度リダクションでカスケードを可視深度へタイトフィット): 0=Off 1=On");
 	CVarInt GCVarShadowSdsmGpu(u8"r.Shadow.SDSM.Gpu", 1,
 		u8"真 SDSM(GPU カスケードフィット・遅延ゼロ): 0=CPU readback(3F 遅延+ガード) 1=GPU フィット");
+	CVarInt GCVarDebugInjectNaN(u8"r.Debug.InjectNaN", 0,
+		u8"検査の自己検証: 1 = 遅延ライティングが画面中央の 1 画素に NaN を書く(RenderCheck gpu-validation の numericCheckInjected)");
 	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
 		u8"ライティング参照スフィア: 0=Off 1=鏡面 2=Diffuse+Specular 3=roughnessグラデ列");
 	CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA 3=External(外部テンポラルアップスケーラのノードが担う。r.XeSS 等)");

@@ -63,6 +63,12 @@ namespace zen::rhi
 	};
 
 	using TextureHandle = THandle<struct TextureHandleTag>;
+	/**
+	* Sampler Feedback(MinMip)のフィードバックマップ。対になるテクスチャ(paired)と同じ寸法・mip 数を持ち、
+	* シェーダの WriteSamplerFeedback* が「その領域でサンプルが触れた最も細かい mip」を記録する(D3D12 のみ。
+	* Device::SupportsSamplerFeedback が false なら作れない)。
+	*/
+	using SamplerFeedbackHandle = THandle<struct SamplerFeedbackHandleTag>;
 	using BufferHandle = THandle<struct BufferHandleTag>;
 	using PipelineHandle = THandle<struct PipelineHandleTag>;
 	/**
@@ -886,6 +892,15 @@ namespace zen::rhi
 
 	struct TextureCreateDesc : public TextureDesc
 	{
+		const char8_t* debugName{ nullptr };
+	};
+
+	/** Sampler Feedback(MinMip)マップの作成記述。 */
+	struct SamplerFeedbackDesc
+	{
+		TextureHandle pairedTexture{};   // 対になる Texture2D(寸法・mip 数を引き継ぐ)
+		uint32_t mipRegionWidth{ 4 };    // 1 要素が覆うテクセル数(2 冪・4 以上・対のテクスチャの寸法の半分以下)
+		uint32_t mipRegionHeight{ 4 };
 		const char8_t* debugName{ nullptr };
 	};
 
