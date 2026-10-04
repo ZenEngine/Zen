@@ -78,7 +78,7 @@ public float HiZCellExitT(float3 origin, float3 direction, float2 crossOffset, f
 * (uv, depth) 空間の Hi-Z 走査。origin から direction(正規化不要・終端まで t=1)を進め、
 * ヒットで true(outHitUv / outHitT)。reverse-Z: レイがセルの最近サーフェス(Max)より手前
 * (depth 大)ならセル全体を安全にスキップ → mip を粗く。潜在ヒットなら mip を細かく、mip0 で厚み判定。
-* 開始点はレイの発射面そのもの(rayZ == surfaceZ)とみなし、mip0 の自セルを抜けてから走査する(自己交差防止)。
+* 開始点はレイの発射面そのもの(rayZ == surfaceZ)とみなし、mip0 の自セルと自テクセルを抜けてから走査する(自己交差防止)。
 */
 public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out float2 outHitUv, out float outHitT)
 {
@@ -105,8 +105,14 @@ public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out floa
     const float2 hzbSize = float2(float(p.hzbWidth), float(p.hzbHeight));
     const float2 crossOffset = float2(direction.x >= 0.0 ? 1.0 : 0.0, direction.y >= 0.0 ? 1.0 : 0.0);
 
+    // 自己交差よけ: Hi-Z mip0 のセルと発射元のフル解像度テクセルの**両方**を抜けてから走査する。
+    // Hi-Z は 2 冪へ縮めた格子(1080p の縦なら 1 セル = 1.0547 テクセル)で境界がテクセル境界と揃わないため、
+    // セルだけ抜けても発射元テクセルの中に残ることがある。そこで mip0 の厚み判定が自テクセル(中心の深度)と比べ、
+    // 浅い角度で見る面(床)はテクセル内の深度勾配で「面の奥」と判定されて自分に当たる → 背面ヒット棄却で黒く抜け、
+    // ずれの位相の周期(1 / 0.0547 ≈ 18 行)で反射が横縞に途切れていた。
     uint mip = 0;
-    float t = HiZCellExitT(origin, direction, crossOffset, tMax, origin.xy, hzbSize, 1.0e-4);
+    float t = max(HiZCellExitT(origin, direction, crossOffset, tMax, origin.xy, hzbSize, 1.0e-4),
+        HiZCellExitT(origin, direction, crossOffset, tMax, origin.xy, p.screenSize, 1.0e-4));
 
     [loop]
     for (uint iteration = 0; iteration < p.maxSteps && t < tMax; ++iteration)

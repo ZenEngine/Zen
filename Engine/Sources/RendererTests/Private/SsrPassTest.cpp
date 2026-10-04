@@ -278,7 +278,7 @@ namespace zen::test
 				// 履歴は view 状態(ViewportHistory)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
 				HistoryTexture colorHistory{ *_device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute };
 				HistoryTexture ssrHistory{ *_device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute };
-				const uint32_t rowPitch{ size * 8 };
+				const uint32_t rowPitch{ (size * 8 + 255) & ~255u }; // テクスチャ→バッファのコピーは行を 256B 境界に揃える(2 冪でない size)
 				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = rowPitch * size,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 					.debugName = u8"SsrTestReadback" }) };
@@ -440,35 +440,67 @@ namespace zen::test
 		EXPECT_LT(maxConfidence, 0.01f) << "空へ抜ける反射に誤ヒットがある";
 	}
 
+	namespace
+	{
+		/** 確実に当たる領域(鏡像の UV が画面端のフェード帯 0.07 から十分内側の床の画素)での信頼度の抜けと孤立外れ値。 */
+		struct MirrorHoleStats final
+		{
+			uint32_t region{ 0 };
+			uint32_t holes{ 0 };
+			uint32_t confidenceOutliers{ 0 };
+		};
+
+		MirrorHoleStats CountMirrorHoles(const SsrImage& image)
+		{
+			MirrorHoleStats stats{};
+			std::vector<float> confidence(static_cast<size_t>(image.size) * image.size, 1.0f); // 領域外は 1(輪郭は外れ値に数えない)
+			for (uint32_t py{ 0 }; py < image.size; ++py)
+			{
+				for (uint32_t px{ 0 }; px < image.size; ++px)
+				{
+					float u, v;
+					const bool inside{ ExpectedMirrorHitUv(px, py, image.size, u, v) && u > 0.15f && u < 0.85f && v > 0.15f && v < 0.85f };
+					const float* term{ image.At(px, py) };
+					if (!inside)
+					{
+						continue;
+					}
+					++stats.region;
+					stats.holes += term[3] < 0.9f ? 1u : 0u;
+					confidence[static_cast<size_t>(py) * image.size + px] = term[3];
+				}
+			}
+			stats.confidenceOutliers = CountIsolatedOutliers(confidence.data(), image.size, image.size, 0.2f, 0.0f);
+			return stats;
+		}
+	}
+
 	TEST_F(SsrPassTest, MirrorReflectionHasNoHolesOrIsolatedOutliers)
 	{
 		const SsrImage image{ RunSsr(SsrScene{}) };
 		ASSERT_GT(image.size, 0u);
-		// 確実に当たる領域 = 鏡像の UV が画面端のフェード帯(0.07)から十分内側の床の画素。そこでの信頼度の抜けを数える。
-		uint32_t region{ 0 };
-		uint32_t holes{ 0 };
-		std::vector<float> confidence(static_cast<size_t>(image.size) * image.size, 1.0f); // 領域外は 1(輪郭は外れ値に数えない)
-		for (uint32_t py{ 0 }; py < image.size; ++py)
-		{
-			for (uint32_t px{ 0 }; px < image.size; ++px)
-			{
-				float u, v;
-				const bool inside{ ExpectedMirrorHitUv(px, py, image.size, u, v) && u > 0.15f && u < 0.85f && v > 0.15f && v < 0.85f };
-				const float* term{ image.At(px, py) };
-				if (!inside)
-				{
-					continue;
-				}
-				++region;
-				holes += term[3] < 0.9f ? 1u : 0u;
-				confidence[static_cast<size_t>(py) * image.size + px] = term[3];
-			}
-		}
-		const uint32_t confidenceOutliers{ CountIsolatedOutliers(confidence.data(), image.size, image.size, 0.2f, 0.0f) };
-		std::printf("[ssr holes] 領域 %u 画素 / 信頼度の抜け %u / 信頼度の孤立外れ値 %u\n", region, holes, confidenceOutliers);
-		EXPECT_GT(region, 500u) << "前提: 検証する領域が十分ある";
-		EXPECT_EQ(holes, 0u) << "当たるはずの床の反射に穴(信頼度の抜け)がある";
-		EXPECT_EQ(confidenceOutliers, 0u) << "信頼度に孤立した外れ値(画素の欠け)がある";
+		const MirrorHoleStats stats{ CountMirrorHoles(image) };
+		std::printf("[ssr holes] 領域 %u 画素 / 信頼度の抜け %u / 信頼度の孤立外れ値 %u\n", stats.region, stats.holes, stats.confidenceOutliers);
+		EXPECT_GT(stats.region, 500u) << "前提: 検証する領域が十分ある";
+		EXPECT_EQ(stats.holes, 0u) << "当たるはずの床の反射に穴(信頼度の抜け)がある";
+		EXPECT_EQ(stats.confidenceOutliers, 0u) << "信頼度に孤立した外れ値(画素の欠け)がある";
+	}
+
+	// 2 冪でない解像度。Hi-Z は 2 冪へ縮めた格子(270 → 256 セル = 1 セル 1.0547 テクセル。1080p の縦と同じ比)で、
+	// セル境界がテクセル境界と揃わない。走査の開始で Hi-Z のセルだけ抜けると発射元テクセルの中に残り、浅い角度で見る
+	// 床が自分自身に当たって背面ヒット棄却で抜け、反射がずれの位相の周期(約 18 行)で横縞に途切れていた
+	// (HiZTrace.slang の TraceHiZ。2 冪の解像度ではセルがちょうど 2 テクセルで揃うので上のテストでは起きない)。
+	TEST_F(SsrPassTest, MirrorReflectionHasNoHolesAtNonPowerOfTwoResolution)
+	{
+		SsrScene scene{};
+		scene.size = 270;
+		const SsrImage image{ RunSsr(scene) };
+		ASSERT_GT(image.size, 0u);
+		const MirrorHoleStats stats{ CountMirrorHoles(image) };
+		std::printf("[ssr holes npot] 領域 %u 画素 / 信頼度の抜け %u / 信頼度の孤立外れ値 %u\n", stats.region, stats.holes, stats.confidenceOutliers);
+		EXPECT_GT(stats.region, 2000u) << "前提: 検証する領域が十分ある";
+		EXPECT_EQ(stats.holes, 0u) << "2 冪でない解像度で床の反射に穴(自己交差で横縞)がある";
+		EXPECT_EQ(stats.confidenceOutliers, 0u) << "信頼度に孤立した外れ値(画素の欠け)がある";
 	}
 
 	TEST_F(SsrPassTest, ScreenEdgeFadeHasNoStepsReversalsOrKinks)
