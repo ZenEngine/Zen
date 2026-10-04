@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace ZenEditor.Reflection
 {
@@ -18,6 +19,24 @@ namespace ZenEditor.Reflection
         Array,
         Set,
         Map,
+    }
+
+    /// <summary>
+    /// 整数の幅と符号(C++ reflection の Int8〜UInt64。schema の kind)。値は幅に依らず long で持ち、wire は符号付き varint。
+    /// ランタイムは long の下位バイトをフィールドの幅ぶん写すだけなので、範囲外の値は黙って化ける(UInt8 に 300 = 44)。
+    /// エディタは書く前にこの幅で範囲を見る。<see cref="Unspecified"/> = 幅の情報なし(long 全域)。
+    /// </summary>
+    public enum IntegerType
+    {
+        Unspecified = 0,
+        Int8,
+        UInt8,
+        Int16,
+        UInt16,
+        Int32,
+        UInt32,
+        Int64,
+        UInt64,
     }
 
     /// <summary>
@@ -96,17 +115,44 @@ namespace ZenEditor.Reflection
         /// <summary>型参照か(値は型名の文字列、<see cref="SubclassBaseName"/> が型制約)。</summary>
         public bool IsTypeReference => SubclassBaseName != null;
 
+        /// <summary><see cref="TypeKind.Int"/> のときの幅と符号(<see cref="IntegerType.Unspecified"/> = 不明)。配列の要素型にも載る。</summary>
+        public IntegerType IntegerType { get; init; }
+
+        /// <summary>
+        /// 整数の幅で表せる範囲。幅が分からない・long 全域なら false。
+        /// Int64 と UInt64 は long 全域: UInt64 は long のビットパターンで持つ(上位ビットが立つと負数に見えるが正常。
+        /// 例: 衝突応答のマスク = Docs/Design/CollisionChannels.md)。
+        /// </summary>
+        public bool TryGetIntegerRange(out long min, out long max)
+        {
+            (min, max) = IntegerType switch
+            {
+                IntegerType.Int8 => (sbyte.MinValue, sbyte.MaxValue),
+                IntegerType.UInt8 => (byte.MinValue, byte.MaxValue),
+                IntegerType.Int16 => (short.MinValue, short.MaxValue),
+                IntegerType.UInt16 => (ushort.MinValue, ushort.MaxValue),
+                IntegerType.Int32 => (int.MinValue, int.MaxValue),
+                IntegerType.UInt32 => (uint.MinValue, uint.MaxValue),
+                _ => (long.MinValue, long.MaxValue),
+            };
+            return Kind == TypeKind.Int && IntegerType is not (IntegerType.Unspecified or IntegerType.Int64 or IntegerType.UInt64);
+        }
+
         public bool IsContainer => Kind is TypeKind.Array or TypeKind.Set or TypeKind.Map;
 
         // ---- 生成ヘルパ(MockSchema やテストで読みやすく組むため) ----
 
         public static readonly ZnTypeRef Bool = new() { Kind = TypeKind.Bool };
         public static readonly ZnTypeRef Int = new() { Kind = TypeKind.Int };
+        private static readonly ZnTypeRef[] Integers = System.Enum.GetValues<IntegerType>()
+            .Select(t => t == IntegerType.Unspecified ? Int : new ZnTypeRef { Kind = TypeKind.Int, IntegerType = t }).ToArray();
         public static readonly ZnTypeRef Float = new() { Kind = TypeKind.Float };
         public static readonly ZnTypeRef Double = new() { Kind = TypeKind.Double };
         public static readonly ZnTypeRef String = new() { Kind = TypeKind.String };
         public static readonly ZnTypeRef Name = new() { Kind = TypeKind.Name };
 
+        /// <summary>幅付きの整数(共有インスタンス)。</summary>
+        public static ZnTypeRef Integer(IntegerType type) => Integers[(int)type];
         public static ZnTypeRef Enum(string enumId) => new() { Kind = TypeKind.Enum, EnumId = enumId };
         public static ZnTypeRef Struct(string structId) => new() { Kind = TypeKind.Struct, StructId = structId };
         /// <summary>アセット参照(値=Guid 文字列)。resourceTypeId は参照先 Resource の kTypeId。</summary>
@@ -134,6 +180,7 @@ namespace ZenEditor.Reflection
             TypeKind.Array => $"Array<{Element}>",
             TypeKind.Set => $"Set<{Element}>",
             TypeKind.Map => $"Map<{Key},{Value}>",
+            TypeKind.Int when IntegerType != IntegerType.Unspecified => IntegerType.ToString(),
             _ => Kind.ToString(),
         };
     }

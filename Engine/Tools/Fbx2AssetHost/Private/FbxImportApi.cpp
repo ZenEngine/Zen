@@ -370,6 +370,8 @@ namespace
 		std::string roughnessTextureRelative{};
 		std::string metallicTexture{};
 		std::string metallicTextureRelative{};
+		std::string opacityTexture{};         // 切り抜きのマスク(白 = 不透明)。FBX の TransparentColor / TransparencyFactor スロット
+		std::string opacityTextureRelative{};
 	};
 
 	struct ManifestNode
@@ -497,6 +499,13 @@ namespace
 		// (glTF や Maya PBR 拡張の別プロパティ名を使う FBX もあるが、まずこの慣例を拾う。)
 		ReadTexture(fbx.specular_exponent, result.roughnessTexture, result.roughnessTextureRelative);
 		ReadTexture(fbx.ambient_color, result.metallicTexture, result.metallicTextureRelative);
+		// 切り抜き(葉・鎖・格子): 透過のスロットに繋がったテクスチャを「白 = 不透明」のマスクとして渡す
+		// (この種の FBX はオパシティマップを TransparentColor へ繋ぐのが慣例。係数だけの透過は扱わない)。
+		ReadTexture(fbx.transparency_color, result.opacityTexture, result.opacityTextureRelative);
+		if (result.opacityTexture.empty())
+		{
+			ReadTexture(fbx.transparency_factor, result.opacityTexture, result.opacityTextureRelative);
+		}
 		return result;
 	}
 
@@ -579,7 +588,9 @@ namespace
 				<< " \"roughnessTexture\": \"" << EscapeJson(m.roughnessTexture) << "\","
 				<< " \"roughnessTextureRelative\": \"" << EscapeJson(m.roughnessTextureRelative) << "\","
 				<< " \"metallicTexture\": \"" << EscapeJson(m.metallicTexture) << "\","
-				<< " \"metallicTextureRelative\": \"" << EscapeJson(m.metallicTextureRelative) << "\" }"
+				<< " \"metallicTextureRelative\": \"" << EscapeJson(m.metallicTextureRelative) << "\","
+				<< " \"opacityTexture\": \"" << EscapeJson(m.opacityTexture) << "\","
+				<< " \"opacityTextureRelative\": \"" << EscapeJson(m.opacityTextureRelative) << "\" }"
 				<< (i + 1 < materials.size() ? ",\n" : "\n");
 		}
 		file << "  ],\n";

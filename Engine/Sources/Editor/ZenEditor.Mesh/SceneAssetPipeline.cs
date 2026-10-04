@@ -377,7 +377,8 @@ namespace ZenEditor.Core.Assets
                 // 役割ごとに圧縮を指定する(sRGB は Compression から導出=BaseColor のみ sRGB)。
                 // 色=BC1/BC3、法線=BC5、ラフネス/メタリック=パックマスク(PackedMask)。
                 // Import Textures OFF: 参照を解決しない(既存の再利用もしない)= 係数だけのマテリアル。
-                AssetId albedoId = default, normalId = default, roughnessId = default, metallicId = default;
+                AssetId albedoId = default, normalId = default, roughnessId = default, metallicId = default, opacityId = default;
+                bool opacityFromAlbedoAlpha = false;
                 if (importTextures)
                 {
                     albedoId = await ResolveTextureAsync(
@@ -392,6 +393,17 @@ namespace ZenEditor.Core.Assets
                     metallicId = await ResolveTextureAsync(
                         sourceDir, folderVirtual, textureByStem, material.MetallicTexture, material.MetallicTextureRelative,
                         compression: TextureCompression.PackedMask);
+                    // 透過スロットが albedo と同じ画像(アルファを切り抜きに使う書き出し)なら、albedo の A をマスクにする。
+                    // 別に解決すると同じアセットの役割が単チャンネルへ上書きされ、albedo が linear・R マスクになってしまう。
+                    opacityFromAlbedoAlpha = albedoId.IsValid
+                        && SameTextureStem(material.OpacityTexture, material.OpacityTextureRelative,
+                            material.AlbedoTexture, material.AlbedoTextureRelative);
+                    if (!opacityFromAlbedoAlpha)
+                    {
+                        opacityId = await ResolveTextureAsync(
+                            sourceDir, folderVirtual, textureByStem, material.OpacityTexture, material.OpacityTextureRelative,
+                            compression: TextureCompression.Grayscale);
+                    }
                 }
 
                 // グラフ構築: Albedo テクスチャがあれば TextureSample.RGB → BaseColor、
@@ -400,9 +412,10 @@ namespace ZenEditor.Core.Assets
                 var graph = new MaterialGraph();
                 graph.Output.Roughness.DefaultValue = material.Roughness;
                 graph.Output.Metallic.DefaultValue = material.Metallic;
+                TextureSampleNode? albedoSample = null;
                 if (albedoId.IsValid)
                 {
-                    var sample = new TextureSampleNode
+                    var sample = albedoSample = new TextureSampleNode
                     {
                         Texture = new HardAssetId<Texture2DAsset>(albedoId),
                         ParameterName = "Albedo",
@@ -473,6 +486,34 @@ namespace ZenEditor.Core.Assets
                     graph.Connect(
                         metallicSample.Outputs.First(p => p.Name == ChannelPinName(material.MetallicChannel)),
                         graph.Output.Metallic);
+                }
+                // 切り抜き(葉・鎖など): マスクがあれば Masked・両面(薄い板の裏からも見える)。
+                // 白 = 不透明として読む(Sponza などの *_Opacity 画像の慣例。FBX の透過スロットの本来の意味 = 1 が透明 とは逆)。
+                // マスク画像は R、albedo と同じ画像なら albedo の A。
+                NodePin? maskPin = null;
+                if (opacityId.IsValid)
+                {
+                    var opacitySample = new TextureSampleNode
+                    {
+                        Texture = new HardAssetId<Texture2DAsset>(opacityId),
+                        ParameterName = "Opacity",
+                        SamplerKind = TextureSamplerKind.Linear,
+                        EditorX = 160,
+                        EditorY = 960,
+                    };
+                    graph.Add(opacitySample);
+                    maskPin = opacitySample.Outputs.First(p => p.Name == "R");
+                }
+                else if (opacityFromAlbedoAlpha && albedoSample != null)
+                {
+                    maskPin = albedoSample.Outputs.First(p => p.Name == "A");
+                }
+                if (maskPin != null)
+                {
+                    graph.Output.BlendMode = MaterialBlendMode.Masked;
+                    graph.Output.OpacityMaskClipValue = FbxOpacityClip;
+                    graph.Output.TwoSided = true;
+                    graph.Connect(maskPin, graph.Output.OpacityMask);
                 }
 
                 var asset = new MaterialAsset
@@ -558,6 +599,20 @@ namespace ZenEditor.Core.Assets
             "A" => "A",
             _ => "R",
         };
+
+        /// <summary>FBX のオパシティマップ(白 = 不透明)の切り抜きのしきい値。マスクは 2 値に近いので中間で切る。</summary>
+        internal const float FbxOpacityClip = 0.5f;
+
+        /// <summary>
+        /// 2 つのテクスチャ参照が同じ画像か(ResolveTextureAsync と同じく、ファイル名のステムで同一視する)。
+        /// </summary>
+        private static bool SameTextureStem(string absoluteA, string relativeA, string absoluteB, string relativeB)
+        {
+            static string Stem(string absolute, string relative) =>
+                Path.GetFileNameWithoutExtension(Path.GetFileName(!string.IsNullOrEmpty(relative) ? relative : absolute) ?? string.Empty);
+            string a = Stem(absoluteA, relativeA);
+            return a.Length > 0 && string.Equals(a, Stem(absoluteB, relativeB), StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>FBX のテクスチャ参照を実体へ当てるときに試す拡張子(テクスチャインポータの対応形式・この順で探す)。</summary>
         private static readonly string[] FbxTextureExtensions = { ".tga", ".png", ".jpg", ".jpeg" };

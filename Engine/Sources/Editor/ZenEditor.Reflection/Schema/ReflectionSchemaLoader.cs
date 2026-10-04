@@ -371,7 +371,15 @@ namespace ZenEditor.Reflection.Schema
         private static ZnTypeRef MapType(JsonElement e) => e.GetProperty("kind").GetString()! switch
         {
             "Bool" => ZnTypeRef.Bool,
-            "Int8" or "UInt8" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" => ZnTypeRef.Int,
+            // 整数は幅と符号を残す(ランタイムは下位バイトを写すだけ = 範囲外は黙って化ける。エディタが書く前に範囲を見る)。
+            "Int8" => ZnTypeRef.Integer(IntegerType.Int8),
+            "UInt8" => ZnTypeRef.Integer(IntegerType.UInt8),
+            "Int16" => ZnTypeRef.Integer(IntegerType.Int16),
+            "UInt16" => ZnTypeRef.Integer(IntegerType.UInt16),
+            "Int32" => ZnTypeRef.Integer(IntegerType.Int32),
+            "UInt32" => ZnTypeRef.Integer(IntegerType.UInt32),
+            "Int64" => ZnTypeRef.Integer(IntegerType.Int64),
+            "UInt64" => ZnTypeRef.Integer(IntegerType.UInt64),
             "Float" => ZnTypeRef.Float,
             "Double" => ZnTypeRef.Double,
             "String" => ZnTypeRef.String,

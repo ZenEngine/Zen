@@ -183,6 +183,13 @@ namespace ZenEditor.ScriptData
             {
                 return true;
             }
+            // 整数の幅(Int32 など)に入らない値は弾く(ランタイムは下位バイトだけ写すので黙って化ける)。
+            if (field.Type.TryGetIntegerRange(out long intMin, out long intMax) && scalar.Boxed is long or int
+                && (scalar.AsInt() < intMin || scalar.AsInt() > intMax))
+            {
+                errors.Add($"{field.Name}: {scalar.AsInt().ToString(CultureInfo.InvariantCulture)} is out of the {field.Type.IntegerType} range ({intMin.ToString(CultureInfo.InvariantCulture)}..{intMax.ToString(CultureInfo.InvariantCulture)})");
+                return false;
+            }
             double v = scalar.AsDouble();
             double? min = Meta(field, "ClampMin");
             double? max = Meta(field, "ClampMax");

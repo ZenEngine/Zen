@@ -181,6 +181,18 @@ namespace ZenEditor.DetailPanel
             {
                 box.Maximum = cmax;
             }
+            // 整数は型の幅(UInt8 なら 0..255)も hard の範囲(ランタイムは下位バイトだけ写すので、超えると黙って化ける)。
+            // 型の幅だけで両端が決まったときはスライダにしない(Int32 で幅 40 億のスライダになる)。
+            if (isInt && h.Desc.Type.TryGetIntegerRange(out long imin, out long imax))
+            {
+                bool rangeFromMeta = box.HasSliderRange;
+                box.Minimum = box.Minimum is { } lo ? Math.Max(lo, imin) : imin;
+                box.Maximum = box.Maximum is { } hi ? Math.Min(hi, imax) : imax;
+                if (!rangeFromMeta)
+                {
+                    box.IsSliderFillEnabled = false;
+                }
+            }
             if (h.Desc.TryGetMetaFloat("UIMin", out double umin))
             {
                 box.SoftMinimum = umin;
