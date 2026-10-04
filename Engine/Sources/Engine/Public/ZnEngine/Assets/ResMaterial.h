@@ -301,6 +301,24 @@ namespace zen
 		[[nodiscard]] bool TwoSided() const noexcept { return _twoSided; }
 
 		/**
+		* 肌の拡散の分離が要るマテリアル(product flags bit1。Shading Model が Subsurface 系で有効)。シーンにこれが 1 つも
+		* 無ければ、ライティングは分離バッファを作らず SSS パスも積まない(SubsurfaceScattering.md §8.2)。
+		*/
+		[[nodiscard]] bool UsesSubsurface() const noexcept { return _usesSubsurface; }
+
+		/** プロファイルの枠番号の欄が無いときの SubsurfaceProfileOffset の値。 */
+		static constexpr uint32_t kNoSubsurfaceProfileOffset{ 0xFFFFFFFFu };
+
+		/**
+		* サブサーフェスのプロファイル資産(Shading Model = SubsurfaceProfile。無効 = 未指定 = 既定のプロファイル)。
+		* ここは参照を持つだけ。枠番号はシーンごとの表で決まるので、結線側(MaterialBindingCache)がブロックの**コピー**の
+		* SubsurfaceProfileOffset の位置へ書く(このリソースのブロックはシーン間で共有される不変データ)。
+		*/
+		[[nodiscard]] const Guid& SubsurfaceProfile() const noexcept { return _subsurfaceProfile; }
+		/** パラメータブロック内の枠番号の欄(u32)の位置。欄なし = kNoSubsurfaceProfileOffset。ロード時に範囲を検証済み。 */
+		[[nodiscard]] uint32_t SubsurfaceProfileOffset() const noexcept { return _subsurfaceProfileOffset; }
+
+		/**
 		* レイトレースで読む値の所在(index = kMaterialRtSourceBaseColor / Opacity / ClipValue)。オフセットはパラメータブロック内で、
 		* ロード時に範囲を検証済み(インスタンス・Dynamic Material Instance は親と同じ表 = 同じ所在)。
 		*/
@@ -335,6 +353,9 @@ namespace zen
 		MaterialBlendMode _blendMode{ MaterialBlendMode::Opaque };
 		float _opacityMaskClipValue{ 0.3333f };
 		bool _twoSided{ false };
+		bool _usesSubsurface{ false };
+		Guid _subsurfaceProfile{};
+		uint32_t _subsurfaceProfileOffset{ kNoSubsurfaceProfileOffset };
 		MaterialRtSource _rtSources[kMaterialRtSourceCount]{}; // レイトレースの所在(LoadProduct で解決。無い / 旧 cooked は全部 invalid)
 		// チャンク存在フラグ(LoadProduct で確定。バイト列の empty() と違い evict で変わらない)。
 		bool _fromProduct{ false }; // FromParamBlock(bulk 無し)は eviction 対象外

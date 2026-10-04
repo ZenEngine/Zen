@@ -13,6 +13,7 @@
 #include <ZnEngine/Assets/Products/ProjectSettingsProduct.h>
 #include <ZnEngine/Assets/Products/ScriptDataProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
+#include <ZnEngine/Assets/Products/SubsurfaceProfileProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 
 namespace zen
@@ -127,8 +128,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MaterialProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x31A7E5DDu };
-		static constexpr uint32_t kSize{ 120u };
+		static constexpr uint32_t kVersion{ 0x067DAE5Bu };
+		static constexpr uint32_t kSize{ 144u };
 		static constexpr uint32_t kTypeKey{ 0xA63551E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::MaterialProductCollectionRef> final
@@ -262,6 +263,12 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0x0612200Du };
 		static constexpr uint32_t kSize{ 12u };
 		static constexpr uint32_t kTypeKey{ 0xC2611EF4u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::SubsurfaceProfileProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x62569DDCu };
+		static constexpr uint32_t kSize{ 68u };
+		static constexpr uint32_t kTypeKey{ 0x60B1128Fu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::UiLayoutProduct> final
 	{

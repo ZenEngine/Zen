@@ -90,6 +90,22 @@ namespace ZenEditor.Material.Compiler
         /// <summary>両面描画(出力ノードのプロパティ)。ソースには焼かれず product の flags へ載る(Foliage.md M1)。</summary>
         public bool TwoSided { get; init; }
 
+        /// <summary>
+        /// 肌の拡散の分離が要るか(Shading Model が Subsurface 系で有効なとき)。ソースには焼かれず product の flags(bit1)へ載る。
+        /// ランタイムは、これを持つマテリアルがシーンに無ければ分離バッファも SSS パスも作らない(SubsurfaceScattering.md §8.2)。
+        /// </summary>
+        public bool UsesSubsurface { get; init; }
+
+        /// <summary>
+        /// プロファイルの枠番号の欄(<c>GeneratedMaterialParams</c> の <c>uint subsurfaceProfileSlot</c>)を持つか。
+        /// Shading Model が SubsurfaceProfile で有効なとき true。cook はブロックの末尾に欄を置き(既定 0 = 既定のプロファイル)、
+        /// ランタイムがシーンごとの表の枠番号を書く(SubsurfaceScattering.md §8.1)。
+        /// </summary>
+        public bool UsesSubsurfaceProfileSlot { get; init; }
+
+        /// <summary>参照するプロファイル資産(未指定 = 無効な id = 枠 0)。ソースには現れない(product の参照欄と Hard import へ載る)。</summary>
+        public AssetId SubsurfaceProfile { get; init; }
+
         /// <summary>レイトレースのベースカラーの所在(BaseColor 式の解析。Docs/Design/RayTracing.md §2.1)。</summary>
         public RtSourceAnalysis RtBaseColor { get; init; } = RtSourceAnalysis.Unsupported("未解析");
 
@@ -228,10 +244,20 @@ namespace ZenEditor.Material.Compiler
                 ambientOcclusion = Coerce(LowerInput(graph.Output.AmbientOcclusion), MaterialValueType.Float1, graph.Output);
             }
 
+            // Subsurface Scale(SubsurfaceProfile だけ): 接続されているか既定値(1)以外のときだけ lower(evalSubsurfaceScale に焼かれる)。
+            // 未使用なら生成ソースは Subsurface と同じ(SourceHash/PSO 不変)。
+            MaterialExpr? subsurfaceScale = null;
+            if (graph.Output.IsSubsurfaceProfileActive
+                && (graph.ConnectionTo(graph.Output.SubsurfaceScale) != null || graph.Output.SubsurfaceScale.DefaultValue != 1.0f))
+            {
+                subsurfaceScale = Coerce(LowerInput(graph.Output.SubsurfaceScale), MaterialValueType.Float1, graph.Output);
+            }
+
             string source = Emit(baseColor, roughness, metallic, emissive, alpha, normal, opacityMask, clipValue,
                 positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
                 foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency,
-                clearCoat, clearCoatRoughness, ambientOcclusion, graph.Output.IsUnlitActive);
+                clearCoat, clearCoatRoughness, ambientOcclusion, graph.Output.IsUnlitActive, subsurfaceScale,
+                graph.Output.IsSubsurfaceProfileActive);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
@@ -246,13 +272,17 @@ namespace ZenEditor.Material.Compiler
             {
                 Source = source,
                 BlendMode = graph.Output.BlendMode,
-                ShadingModel = graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface
+                ShadingModel = graph.Output.IsSubsurfaceProfileActive ? MaterialShadingModel.SubsurfaceProfile
+                    : graph.Output.IsSubsurfaceActive ? MaterialShadingModel.Subsurface
                     : graph.Output.IsFoliageActive ? MaterialShadingModel.Foliage
                     : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat
                     : graph.Output.IsUnlitActive ? MaterialShadingModel.Unlit : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
                 // 両面は水以外(半透明も cull None + 裏面の法線反転。LitTranslucency.md §2.4)。
                 TwoSided = graph.Output.TwoSided && graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater,
+                UsesSubsurface = graph.Output.IsSubsurfaceActive,
+                UsesSubsurfaceProfileSlot = graph.Output.IsSubsurfaceProfileActive,
+                SubsurfaceProfile = graph.Output.IsSubsurfaceProfileActive ? graph.Output.SubsurfaceProfile.Value : default,
                 MaterialTypeName = "GeneratedMaterial",
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
@@ -401,7 +431,9 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? clearCoatRoot = null,
             MaterialExpr? clearCoatRoughnessRoot = null,
             MaterialExpr? ambientOcclusionRoot = null,
-            bool unlit = false)
+            bool unlit = false,
+            MaterialExpr? subsurfaceScaleRoot = null,
+            bool subsurfaceProfileSlot = false)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -573,6 +605,26 @@ namespace ZenEditor.Material.Compiler
                 _bodyLines = 0;
             }
 
+            // ---- Subsurface Scale: evalSubsurfaceScale の本体を独立スコープで先に出す(マテリアル AO と同じ流儀)。 ----
+            string? subsurfaceScaleBody = null;
+            Dictionary<int, MaterialNode> subsurfaceScaleLineToNode = new();
+            if (subsurfaceScaleRoot != null)
+            {
+                string scale = EmitExpr(subsurfaceScaleRoot);
+                _body.AppendLine($"    return saturate({scale});  // Subsurface Scale(0 = 既定モデルと同じ / 1 = 肌)");
+                _bodyLines++;
+                if (subsurfaceScaleRoot.Source != null)
+                {
+                    _bodyLineToNode[_bodyLines] = subsurfaceScaleRoot.Source;
+                }
+                subsurfaceScaleBody = _body.ToString();
+                subsurfaceScaleLineToNode = new Dictionary<int, MaterialNode>(_bodyLineToNode);
+                _body = new StringBuilder();
+                _symbols.Clear();
+                _bodyLineToNode.Clear();
+                _bodyLines = 0;
+            }
+
             // ---- Masked: alphaTestPasses の本体を**独立スコープ**で先に出す(evalSurface とローカル記号を
             //      共有しない = 関数を跨いだ参照を作らない)。パラメータ/テクスチャ登録(_params/_textures)は
             //      共有(パラメータブロックは 1 つ)。discard は生成コードへ焼かない — 消費テンプレート側が
@@ -604,7 +656,7 @@ namespace ZenEditor.Material.Compiler
             string alpha = EmitExpr(alphaRoot);
             string? normal = normalRoot != null ? EmitExpr(normalRoot) : null;
 
-            bool hasFields = _params.Count > 0 || _textures.Count > 0 || _collections.Count > 0;
+            bool hasFields = _params.Count > 0 || _textures.Count > 0 || _collections.Count > 0 || subsurfaceProfileSlot;
 
             var header = new StringBuilder();
             header.AppendLine("// Auto-generated material (Slang)");
@@ -662,6 +714,12 @@ namespace ZenEditor.Material.Compiler
                 foreach (MaterialCollectionBinding c in _collections)
                 {
                     header.AppendLine($"    public uint {c.Field};");
+                }
+                // サブサーフェスのプロファイルの枠番号(uint。シーンごとの表の枠。ランタイムが書く。既定 0 = 既定のプロファイル)。
+                // 欄は常に末尾(cook の BuildParamBlock と同じ並び)。資産の同一性はここに現れない = 差し替えてもソース不変。
+                if (subsurfaceProfileSlot)
+                {
+                    header.AppendLine("    public uint subsurfaceProfileSlot;");
                 }
             }
             else
@@ -777,6 +835,26 @@ namespace ZenEditor.Material.Compiler
                 sb.Append(aoBody);
                 sb.AppendLine("    }");
             }
+            if (subsurfaceProfileSlot)
+            {
+                sb.AppendLine();
+                // プロファイルの枠番号(IMaterial の既定実装 = 0(既定のプロファイル)のオーバーライド)。
+                sb.AppendLine("    public override float evalSubsurfaceProfile(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                sb.AppendLine("        return float(params.subsurfaceProfileSlot);");
+                sb.AppendLine("    }");
+            }
+            int subsurfaceScaleStartLines = 0;
+            if (subsurfaceScaleBody != null)
+            {
+                sb.AppendLine();
+                // Subsurface Scale(IMaterial の既定実装 = 1(肌)のオーバーライド。`override` 必須)。
+                sb.AppendLine("    public override float evalSubsurfaceScale(SurfaceContext ctx, GeneratedMaterialParams params)");
+                sb.AppendLine("    {");
+                subsurfaceScaleStartLines = CountNewlines(sb); // 本体直前までの行数
+                sb.Append(subsurfaceScaleBody);
+                sb.AppendLine("    }");
+            }
             if (unlit)
             {
                 sb.AppendLine();
@@ -820,6 +898,10 @@ namespace ZenEditor.Material.Compiler
             foreach (KeyValuePair<int, MaterialNode> kv in aoLineToNode)
             {
                 _lineToNode[aoStartLines + kv.Key] = kv.Value;
+            }
+            foreach (KeyValuePair<int, MaterialNode> kv in subsurfaceScaleLineToNode)
+            {
+                _lineToNode[subsurfaceScaleStartLines + kv.Key] = kv.Value;
             }
             return sb.ToString();
         }

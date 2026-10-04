@@ -35,6 +35,12 @@ namespace ZenEditor.Material.Cook
         public required List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> Collections { get; init; }
 
         /// <summary>
+        /// サブサーフェスのプロファイルの枠番号の欄(パラメータブロック内の位置。無し = 0xFFFFFFFF)。
+        /// Shading Model = SubsurfaceProfile のときだけある(SubsurfaceScattering.md §8.1)。
+        /// </summary>
+        public uint SubsurfaceProfileOffset { get; init; } = 0xFFFFFFFFu;
+
+        /// <summary>
         /// G-Buffer 直描き PS。**Opaque/Masked のときだけ**非 null(半透明はモード別ロード契約で
         /// G-Buffer 系 chunk 自体が不在 = ランタイム ResMaterial は forward だけを必須検証する)。
         /// </summary>
@@ -148,7 +154,7 @@ namespace ZenEditor.Material.Cook
                     .ToArray();
                 return false;
             }
-            _ = BuildParamBlock(compiled, out parameters, out textures, out _);
+            _ = BuildParamBlock(compiled, out parameters, out textures, out _, out _);
             errors = Array.Empty<string>();
             return true;
         }
@@ -211,7 +217,8 @@ namespace ZenEditor.Material.Cook
                 compiled,
                 out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
                 out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
-                out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections);
+                out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections,
+                out uint subsurfaceProfileOffset);
 
             // ---- SingleLayerWater: 水テンプレート PS だけを焼く(product 上は forward chunk =
             //      ランタイムのロード契約は半透明と同じ forward-only。WPO 非対応 = 頂点変位はエンジン FFT)。
@@ -231,6 +238,7 @@ namespace ZenEditor.Material.Cook
                     Parameters = parameters,
                     Textures = textures,
                     Collections = collections,
+                    SubsurfaceProfileOffset = subsurfaceProfileOffset,
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = waterDxil,
@@ -285,6 +293,7 @@ namespace ZenEditor.Material.Cook
                     Parameters = parameters,
                     Textures = textures,
                     Collections = collections,
+                    SubsurfaceProfileOffset = subsurfaceProfileOffset,
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = forwardDxil,
@@ -364,6 +373,7 @@ namespace ZenEditor.Material.Cook
                 Parameters = parameters,
                 Textures = textures,
                 Collections = collections,
+                SubsurfaceProfileOffset = subsurfaceProfileOffset,
                 PixelShader = dxil,
                 ResolveShader = resolveDxil,
                 ForwardShader = null,
@@ -456,10 +466,15 @@ namespace ZenEditor.Material.Cook
                 VisBufferMaskShaderChunk = visBufferMaskChunk,
                 VertexShaderChunk = vertexChunk,
                 BlendMode = (byte)bake.Compiled.BlendMode,
-                Flags = (byte)(bake.Compiled.TwoSided ? 1 : 0), // bit0 = TwoSided(MaterialProduct::flags)
+                // MaterialProduct::flags: bit0 = TwoSided / bit1 = UsesSubsurface(肌の拡散の分離が要る)。
+                Flags = (byte)((bake.Compiled.TwoSided ? 1 : 0) | (bake.Compiled.UsesSubsurface ? 2 : 0)),
                 // 真実はパラメータブロック(well-known Guid の "OpacityMaskClipValue" 行。インスタンスの
                 // override 反映済み)。product 欄は生成 PS を使わない経路(シャドウ等)と診断表示用の複製。
                 OpacityMaskClipValue = ReadClipValue(bake, paramBlock),
+                // サブサーフェスのプロファイル(資産の参照 + ブロック内の枠番号の欄)。プロファイルは Hard import(下の imports)。
+                SubsurfaceProfile = bake.Compiled.SubsurfaceProfile,
+                // product は位置 + 1 で持つ(0 = 欄なし。C++ MaterialProduct::subsurfaceProfileOffsetPlusOne の注記)。
+                SubsurfaceProfileOffsetPlusOne = bake.SubsurfaceProfileOffset == 0xFFFFFFFFu ? 0u : bake.SubsurfaceProfileOffset + 1u,
             };
             product.Textures.AddRange(textures);
             product.Parameters.AddRange(bake.Parameters);
@@ -492,6 +507,7 @@ namespace ZenEditor.Material.Cook
             // これを見て被参照アセットを自動ロードする(ResourceManager::LoadResource)。
             header.Imports.AddRange(imports
                 .Concat(bake.Collections.Select(c => c.Collection))
+                .Append(bake.Compiled.SubsurfaceProfile)
                 .Where(id => id.IsValid)
                 .Distinct()
                 .Select(id => new AssetImport(id, AssetRefKind.Hard)));
@@ -577,8 +593,10 @@ namespace ZenEditor.Material.Cook
             SlangCompileResult compiled,
             out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
             out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
-            out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections)
+            out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections,
+            out uint subsurfaceProfileOffset)
         {
+            subsurfaceProfileOffset = 0xFFFFFFFFu;
             parameters = new List<ZenEditor.Generated.Cpp.MaterialProductParameterData>();
             textures = new List<ZenEditor.Generated.Cpp.MaterialProductTextureData>();
             collections = new List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData>();
@@ -631,6 +649,13 @@ namespace ZenEditor.Material.Cook
                     ParameterName = binding.ParameterName,
                 });
                 writer.Write(0xFFFFFFFFu);
+            }
+            // サブサーフェスのプロファイルの枠番号の欄(生成 struct の末尾の `uint subsurfaceProfileSlot`)。
+            // 既定 0 = 既定のプロファイル(枠 0)。ランタイム(MaterialBindingCache)が結線時にシーンの表の枠番号を書く。
+            if (compiled.UsesSubsurfaceProfileSlot)
+            {
+                subsurfaceProfileOffset = (uint)stream.Position;
+                writer.Write(0u);
             }
             if (stream.Length == 0)
             {

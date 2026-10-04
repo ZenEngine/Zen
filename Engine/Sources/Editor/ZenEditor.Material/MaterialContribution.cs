@@ -44,6 +44,17 @@ namespace ZenEditor.Material
 
             _types.RegisterType(new AssetTypeDescriptor
             {
+                Type = typeof(SubsurfaceProfileAsset),
+                DisplayName = "Subsurface Profile",
+                AccentColor = "#E08A7A",
+                Factory = new SubsurfaceProfileFactory(),
+                Cooker = new SubsurfaceProfileCooker(_types),
+                // ランタイム(ResSubsurfaceProfile)は cook 出力(ZPRB)だけを読む。
+                RuntimeUsesCookedOutput = true,
+            });
+
+            _types.RegisterType(new AssetTypeDescriptor
+            {
                 Type = typeof(MaterialInstanceAsset),
                 DisplayName = "Material Instance",
                 AccentColor = "#2E8F50",

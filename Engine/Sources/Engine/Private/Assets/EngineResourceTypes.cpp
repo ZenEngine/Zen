@@ -16,6 +16,7 @@
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResSubsurfaceProfile.h>
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResEffect.h>
 #include <ZnEngine/Assets/ResTexture.h>
@@ -28,6 +29,7 @@ namespace zen
 	{
 		resources.RegisterResourceType<ResMaterial>();
 		resources.RegisterResourceType<ResMaterialParameterCollection>();
+		resources.RegisterResourceType<ResSubsurfaceProfile>();
 		resources.RegisterResourceType<ResTexture>();
 		resources.RegisterResourceType<ResTextureCube>();
 		resources.RegisterResourceType<ResStaticMesh>();

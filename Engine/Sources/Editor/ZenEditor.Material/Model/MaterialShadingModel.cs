@@ -41,5 +41,13 @@ namespace ZenEditor.Material.Model
         /// (半透明は forward が既に Base Color + Emissive の unlit 経路)。
         /// </summary>
         Unlit = 4,
+
+        /// <summary>
+        /// サブサーフェス(プロファイル資産つき。Docs/Design/SubsurfaceScattering.md §8.1.1)。G-Buffer の印と厚みは
+        /// Subsurface と共有し(ランタイムは区別しない)、追加で Subsurface Scale ピン(肌らしさの強さ。0 = 既定モデルと一致)と
+        /// プロファイルの指定を持つ。生成ソースには evalSubsurfaceThickness に加えて、Scale が接続か既定値以外のときだけ
+        /// evalSubsurfaceScale のオーバーライドが入る(Default / Subsurface のソースは従来とバイト同一)。Opaque/Masked でだけ有効。
+        /// </summary>
+        SubsurfaceProfile = 5,
     }
 }

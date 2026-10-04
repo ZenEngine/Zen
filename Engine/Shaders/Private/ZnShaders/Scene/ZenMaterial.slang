@@ -271,6 +271,22 @@ public interface IMaterial
         return -1.0;
     }
 
+    // サブサーフェスの強さ(Shading Model = SubsurfaceProfile の Subsurface Scale ピン。SubsurfaceScattering.md §8.4)。
+    // 0..1、既定 1 = 肌。0 = その画素は既定のシェーディングモデルと同じ結果(ぼかしの半径・二層鏡面・透過が 0 へ寄る)。
+    // ピンを使う生成マテリアルだけが上書きする(既定は定数 1 に畳まれる)。evalSubsurfaceThickness が負(非対応)なら使われない。
+    float evalSubsurfaceScale(SurfaceContext ctx, ParameterType params)
+    {
+        return 1.0;
+    }
+
+    // サブサーフェスのプロファイルの枠番号(シーンごとの表の枠。0..255。SubsurfaceScattering.md §8.1)。
+    // 0 = 既定のプロファイル(r.SSS.*)。Shading Model = SubsurfaceProfile の生成マテリアルだけが上書きし、
+    // パラメータブロックの枠番号の欄(ランタイムが結線時に書く)を返す。evalSubsurfaceThickness が負(非対応)なら使われない。
+    float evalSubsurfaceProfile(SurfaceContext ctx, ParameterType params)
+    {
+        return 0.0;
+    }
+
     // 植生シェーディングモデル(Foliage.md M1)。負 = 非対応。0..1 = 葉の透過量(Translucency Amount)。
     // 消費テンプレートは G-Buffer0 alpha の [0.5, 0.75] 帯へ符号化し(ZnShaders.Shading.Foliage)、
     // ライティングが背面光の透過項を足す。Shading Model = Foliage の生成マテリアルだけが上書きする。

@@ -321,6 +321,118 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void OutputNode_SubsurfaceProfilePins_ThicknessSharedAndScaleOnlyForProfileModel()
+        {
+            // SubsurfaceProfile は厚みピンを Subsurface と共有し、Subsurface Scale ピンは SubsurfaceProfile でだけ有効
+            // (SubsurfaceScattering.md §8.1.1)。どちらも G-Buffer に描くモード(Opaque/Masked)だけ。
+            var output = new MaterialOutputNode();
+            Assert.False(output.IsInputUsable(output.SubsurfaceScale)); // 既定 Default
+
+            output.ShadingModel = MaterialShadingModel.Subsurface;
+            Assert.True(output.IsInputUsable(output.SubsurfaceThickness));
+            Assert.False(output.IsInputUsable(output.SubsurfaceScale)); // 既存の Subsurface には Scale の欄が増えない
+
+            output.ShadingModel = MaterialShadingModel.SubsurfaceProfile;
+            Assert.True(output.IsInputUsable(output.SubsurfaceThickness));
+            Assert.True(output.IsInputUsable(output.SubsurfaceScale));
+            output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(output.IsInputUsable(output.SubsurfaceScale));
+            output.BlendMode = MaterialBlendMode.Translucent;
+            Assert.False(output.IsInputUsable(output.SubsurfaceThickness)); // 半透明は G-Buffer を経由しない
+            Assert.False(output.IsInputUsable(output.SubsurfaceScale));
+        }
+
+        [Fact]
+        public void SubsurfaceProfileGraph_GeneratedSource_MatchesSubsurfaceUntilScaleIsUsed()
+        {
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var defaultSource = compiler.Compile(new MaterialGraph()).Source;
+
+            var subsurface = new MaterialGraph();
+            subsurface.Output.ShadingModel = MaterialShadingModel.Subsurface;
+            var subsurfaceSource = compiler.Compile(subsurface).Source;
+            // 既存の Subsurface のソースに Scale は現れない(v1 と同じ = SourceHash/PSO を動かさない)。
+            Assert.DoesNotContain("evalSubsurfaceScale", subsurfaceSource);
+            Assert.DoesNotContain("evalSubsurfaceScale", defaultSource);
+
+            Assert.DoesNotContain("evalSubsurfaceProfile", subsurfaceSource);
+            Assert.DoesNotContain("subsurfaceProfileSlot", subsurfaceSource);
+
+            // SubsurfaceProfile: 枠番号の欄(uint subsurfaceProfileSlot)と evalSubsurfaceProfile が入る。分離の要求は立つ。
+            // Scale が未接続・既定値(1)なら evalSubsurfaceScale は入らない。
+            var profile = new MaterialGraph();
+            profile.Output.ShadingModel = MaterialShadingModel.SubsurfaceProfile;
+            var compiled = compiler.Compile(profile);
+            Assert.False(compiled.HasErrors);
+            Assert.Equal(MaterialShadingModel.SubsurfaceProfile, compiled.ShadingModel);
+            Assert.True(compiled.UsesSubsurface);
+            Assert.True(compiled.UsesSubsurfaceProfileSlot);
+            Assert.Contains("public uint subsurfaceProfileSlot;", compiled.Source);
+            Assert.Contains("public override float evalSubsurfaceProfile(SurfaceContext ctx, GeneratedMaterialParams params)", compiled.Source);
+            Assert.DoesNotContain("evalSubsurfaceScale", compiled.Source);
+
+            // プロファイル資産を差し替えてもソースは変わらない(資産の同一性はソースに現れない = SourceHash/PSO 不変)。
+            profile.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(AssetId.New());
+            var withProfile = compiler.Compile(profile);
+            Assert.Equal(compiled.Source, withProfile.Source);
+            Assert.Equal(profile.Output.SubsurfaceProfile.Value, withProfile.SubsurfaceProfile);
+
+            // Subsurface(プロファイル無し)では、プロファイルの指定が残っていても参照しない。
+            subsurface.Output.SubsurfaceProfile = profile.Output.SubsurfaceProfile;
+            var plain = compiler.Compile(subsurface);
+            Assert.Equal(subsurfaceSource, plain.Source);
+            Assert.False(plain.UsesSubsurfaceProfileSlot);
+            Assert.False(plain.SubsurfaceProfile.IsValid);
+
+            // 既定値以外: evalSubsurfaceScale の override が入る。
+            profile.Output.SubsurfaceScale.DefaultValue = 0.5f;
+            var scaled = compiler.Compile(profile);
+            Assert.False(scaled.HasErrors);
+            Assert.Contains("public override float evalSubsurfaceScale(SurfaceContext ctx, GeneratedMaterialParams params)", scaled.Source);
+            Assert.Contains("evalSubsurfaceThickness", scaled.Source);
+
+            // Subsurface(プロファイル無し)では、Scale ピンに値や配線が残っていても評価しない。
+            subsurface.Output.SubsurfaceScale.DefaultValue = 0.25f;
+            Assert.Equal(subsurfaceSource, compiler.Compile(subsurface).Source);
+
+            // 半透明では SubsurfaceProfile も肌として扱わない。
+            profile.Output.BlendMode = MaterialBlendMode.Translucent;
+            var translucent = compiler.Compile(profile);
+            Assert.False(translucent.UsesSubsurface);
+            Assert.DoesNotContain("evalSubsurfaceScale", translucent.Source);
+        }
+
+        [Fact]
+        public void Cook_SubsurfaceProfileGraphWithScale_CompilesBothGBufferTemplates()
+        {
+            // Subsurface Scale を接続した SubsurfaceProfile が、ラスタ(G-Buffer PS)と VisBuffer リゾルブの両テンプレートで
+            // DXIL まで通ること(IMaterial の既定実装 evalSubsurfaceScale と override の型が合っている)。フラグも載る。
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.SubsurfaceProfile;
+            var scale = new ConstantNode { Value = 0.5f };
+            var thickness = new ConstantNode { Value = 0.3f };
+            graph.Add(scale);
+            graph.Add(thickness);
+            graph.Connect(scale.Outputs[0], graph.Output.SubsurfaceScale);
+            graph.Connect(thickness.Outputs[0], graph.Output.SubsurfaceThickness);
+
+            AssetId profileId = AssetId.New();
+            graph.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(profileId);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+            Assert.Equal(2, cooked.Flags); // UsesSubsurface
+            // プロファイルは Hard import(閉包に入り、ランタイムの汎用ローダが先にロードする)。
+            Assert.Contains(header.Imports, import => import.Id == profileId && import.Kind == AssetRefKind.Hard);
+            foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
+            {
+                byte[] dxil = ReadBulk(header, chunk);
+                Assert.True(dxil.Length > 64);
+                Assert.Equal((byte)'D', dxil[0]);
+                Assert.Equal((byte)'X', dxil[1]);
+            }
+        }
+
+        [Fact]
         public void OutputNode_FoliageTranslucencyPin_UsableOnlyWhenFoliageAndGBufferMode()
         {
             var output = new MaterialOutputNode();
@@ -422,6 +534,7 @@ namespace ZenEditor.Tests
             graph.Output.ShadingModel = MaterialShadingModel.Foliage;
             graph.Output.OpacityMaskClipValue = 0.75f;
             graph.Output.TwoSided = true;
+            graph.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(AssetId.New());
             var defaults = new MaterialOutputNode();
             // 出力ノード自身が宣言したもの(基底の Id 等はノードの個体情報で、写しの対象ではない)。
             var properties = typeof(MaterialOutputNode)
@@ -688,6 +801,50 @@ namespace ZenEditor.Tests
             Assert.True(compiler.Compile(graph).TwoSided);
             graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater; // 水は片面固定
             Assert.False(compiler.Compile(graph).TwoSided);
+        }
+
+        [Fact]
+        public void UsesSubsurface_FollowsActiveSubsurfaceShadingModel()
+        {
+            // 肌の拡散の分離が要るか(product flags bit1)。Shading Model が Subsurface で、かつ G-Buffer に描くモードのときだけ立つ。
+            // ランタイムはこのフラグを持つマテリアルが無いシーンで分離バッファも SSS パスも作らない(SubsurfaceScattering.md §8.2)。
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            Assert.False(compiler.Compile(new MaterialGraph()).UsesSubsurface);
+
+            var graph = new MaterialGraph();
+            graph.Output.ShadingModel = MaterialShadingModel.Subsurface;
+            Assert.True(compiler.Compile(graph).UsesSubsurface);
+            graph.Output.BlendMode = MaterialBlendMode.Masked;
+            Assert.True(compiler.Compile(graph).UsesSubsurface);
+
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明は G-Buffer を通らない = 肌として扱われない
+            Assert.False(compiler.Compile(graph).UsesSubsurface);
+
+            foreach (var model in new[] { MaterialShadingModel.Foliage, MaterialShadingModel.ClearCoat, MaterialShadingModel.Unlit })
+            {
+                var other = new MaterialGraph();
+                other.Output.ShadingModel = model;
+                Assert.False(compiler.Compile(other).UsesSubsurface);
+            }
+        }
+
+        [Fact]
+        public void Cook_WritesProductFlags_TwoSidedAndUsesSubsurface()
+        {
+            // cook 後の product(C++ の MaterialProduct::flags@64)にフラグが実際に載ること。
+            // bit0 = TwoSided(kMaterialProductFlagTwoSided)/ bit1 = UsesSubsurface(kMaterialProductFlagUsesSubsurface)。
+            Assert.Equal(0, CookGraph(new MaterialGraph(), out _).Flags);
+
+            var skin = new MaterialGraph();
+            skin.Output.ShadingModel = MaterialShadingModel.Subsurface;
+            Assert.Equal(2, CookGraph(skin, out _).Flags);
+
+            skin.Output.TwoSided = true;
+            Assert.Equal(3, CookGraph(skin, out _).Flags);
+
+            var twoSided = new MaterialGraph();
+            twoSided.Output.TwoSided = true;
+            Assert.Equal(1, CookGraph(twoSided, out _).Flags);
         }
 
         [Fact]
@@ -986,6 +1143,7 @@ namespace ZenEditor.Tests
             public uint ForwardShaderChunk;
             public uint ParticleShaderChunk;
             public byte BlendMode;
+            public byte Flags; // MaterialProduct::flags(bit0 = TwoSided / bit1 = UsesSubsurface)
             public float OpacityMaskClipValue;
             public readonly System.Collections.Generic.List<ParsedTexture> Textures = new();
         }
@@ -1048,6 +1206,7 @@ namespace ZenEditor.Tests
                 VisBufferMaskShaderChunk = BitConverter.ToUInt32(payload, root + 52),
                 VertexShaderChunk = BitConverter.ToUInt32(payload, root + 56),
                 ForwardShaderChunk = BitConverter.ToUInt32(payload, root + 60),
+                Flags = payload[root + 64],
                 ParticleShaderChunk = BitConverter.ToUInt32(payload, root + 68), // flags(u8)@64 の後の 4B 境界
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);

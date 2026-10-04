@@ -82,10 +82,23 @@ SubsurfaceScatteringPass (CS, r.SSS)
 
 ---
 
-# v2 設計(2026-10-04 起草・**未実装**)
+# v2 設計(2026-10-04 起草・**大半は未実装**)
 
 §1〜§6 は v1(実装済み)の記述。ここから下は次の版の設計で、実装されるまでは「こうしたい」であって現状ではない。
 Strand hair(`StrandHair.md`)と合わせてキャラクター描画の品質を上げる作業の片割れ。
+
+**実装の進み具合**(GPU を使わない部分から先に入れている。GPU で確かめる部分は未着手):
+
+| 項目 | 状態 |
+|---|---|
+| `UsesSubsurface` フラグ(cook が書く・`ResMaterial` が読む。§8.2) | 実装・テスト済み。**シーン側で数えてパスを積まない処理は未**(GPU で確かめる部分) |
+| Shading Model `SubsurfaceProfile` の列挙値・`Subsurface Scale` ピン・`evalSubsurfaceScale`(§8.1.1 / §8.4) | 編集とコンパイラは実装・テスト済み(生成ソースと実 cook)。**G-Buffer への符号化とライティング側の解釈は未** = 今は Scale を変えても絵は変わらない |
+| プロファイル資産(エディタの資産・cook・`ResSubsurfaceProfile`。§8.1 / §8.6 の項目) | 実装・テスト済み(資産単体。C# と C++ の golden で交換形式を固定) |
+| マテリアルからの参照(出力ノードの `Subsurface Profile`・ブロック末尾の枠番号の欄・`evalSubsurfaceProfile`・product の欄・Hard import・`ResMaterial` が参照を持つ) | 実装・テスト済み。**枠番号を書く結線(`MaterialBindingCache`)は未** = 欄は常に 0(既定のプロファイル)のまま。マテリアルインスタンスでの差し替えも未。product の欄は「位置 + 1」(0 = 欄なし。書き手が設定を忘れても先頭のパラメータを壊さない) |
+| 枠の表(`SubsurfaceProfileTable`。参照数・解放した枠は次フレームから再利用・枠切れは枠 0) | CPU の台帳は実装・テスト済み。**GPU バッファへの転送と RenderScene への組み込みは未** |
+| 「プロジェクト内のプロファイル資産の総数 > 255 で cook エラー」(§8.1) | 未 |
+| 平均自由行程 → 拡散距離、分離型の核の CPU 計算(§8.6 / §8.9。`Renderer/Private/Lighting/SubsurfaceKernel.h`) | 実装・テスト済み(計算だけ。パスからは未使用) |
+| 加算合成・適応サンプル・厚みのフィルタ・品質段・環境光の透過・デバッグ表示・パストレーサ | 未 |
 
 ## 7. v2 で解く問題
 

@@ -26,6 +26,9 @@ namespace zen
 		_blendMode = root._blendMode;
 		_opacityMaskClipValue = root._opacityMaskClipValue;
 		_twoSided = root._twoSided;
+		_usesSubsurface = root._usesSubsurface;
+		_subsurfaceProfile = root._subsurfaceProfile;         // 同じブロックのレイアウト = 同じ欄(インスタンスでの差し替えは未対応)
+		_subsurfaceProfileOffset = root._subsurfaceProfileOffset;
 		std::copy(std::begin(root._rtSources), std::end(root._rtSources), std::begin(_rtSources)); // 同じ表 = 同じ所在
 		_hasPixelShader = root._hasPixelShader;
 		_hasResolveShader = root._hasResolveShader;
@@ -476,6 +479,23 @@ namespace zen
 			}
 		}
 
+		// サブサーフェスのプロファイルの枠番号の欄も同様(結線側が無検査で書けるように)。欄なし = 0xFFFFFFFF。
+		// 参照があるのに欄が無い product は cook の不整合 = fail-loud(黙って枠 0 で描かない)。
+		// product は位置 + 1 で持つ(0 = 欄なし。MaterialProduct::subsurfaceProfileOffsetPlusOne の注記)。
+		uint32_t subsurfaceProfileOffset{ kNoSubsurfaceProfileOffset };
+		if (product.subsurfaceProfileOffsetPlusOne != 0)
+		{
+			subsurfaceProfileOffset = product.subsurfaceProfileOffsetPlusOne - 1;
+			if (static_cast<size_t>(subsurfaceProfileOffset) + sizeof(uint32_t) > _paramBlock.size())
+			{
+				return false;
+			}
+		}
+		else if (product.subsurfaceProfile.IsValid())
+		{
+			return false;
+		}
+
 		// レイトレースの所在をブロック内オフセットへ解決する(Docs/Design/RayTracing.md §2.1)。表は cook が kMaterialRtSourceCount 件書く。
 		// 範囲外・未知のパラメータは破損として fail-loud(以後 RT 経路は無検査でブロックを読める)。
 		MaterialRtSource resolvedRtSources[kMaterialRtSourceCount]{};
@@ -553,6 +573,9 @@ namespace zen
 		// _blendMode はロード先頭のモード別契約で確定済み(chunk 検証がモードに依存するため)。
 		_opacityMaskClipValue = product.opacityMaskClipValue;
 		_twoSided = (product.flags & kMaterialProductFlagTwoSided) != 0;
+		_usesSubsurface = (product.flags & kMaterialProductFlagUsesSubsurface) != 0;
+		_subsurfaceProfile = product.subsurfaceProfile;
+		_subsurfaceProfileOffset = subsurfaceProfileOffset;
 		// チャンク存在フラグを確定する(バイト列の empty() は EvictBulk 後に偽陽性になるため、
 		// PSO 経路の分岐はロード時に固定したこのフラグを使う。best-effort 読みの失敗 = 不在扱い)。
 		_fromProduct = true;

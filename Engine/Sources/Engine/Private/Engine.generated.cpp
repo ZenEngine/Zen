@@ -13,6 +13,7 @@
 #include <ZnEngine/Assets/Products/ProjectSettingsProduct.h>
 #include <ZnEngine/Assets/Products/ScriptDataProduct.h>
 #include <ZnEngine/Assets/Products/SequenceProduct.h>
+#include <ZnEngine/Assets/Products/SubsurfaceProfileProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>
 #include <ZnEngine/Components/AnimationComponent.h>
@@ -287,7 +288,7 @@ static_assert(alignof(::zen::MaterialProductTextureOverride) == 8, "product layo
 static_assert(offsetof(::zen::MaterialProductTextureOverride, parameterId) == 0, "product layout drift: MaterialProductTextureOverride.parameterId");
 static_assert(offsetof(::zen::MaterialProductTextureOverride, texture) == 16, "product layout drift: MaterialProductTextureOverride.texture");
 
-static_assert(sizeof(::zen::MaterialProduct) == 120, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProduct) == 144, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 8, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
@@ -309,6 +310,8 @@ static_assert(offsetof(::zen::MaterialProduct, rtSources) == 80, "product layout
 static_assert(offsetof(::zen::MaterialProduct, instanceRoot) == 88, "product layout drift: MaterialProduct.instanceRoot");
 static_assert(offsetof(::zen::MaterialProduct, valueOverrides) == 104, "product layout drift: MaterialProduct.valueOverrides");
 static_assert(offsetof(::zen::MaterialProduct, textureOverrides) == 112, "product layout drift: MaterialProduct.textureOverrides");
+static_assert(offsetof(::zen::MaterialProduct, subsurfaceProfile) == 120, "product layout drift: MaterialProduct.subsurfaceProfile");
+static_assert(offsetof(::zen::MaterialProduct, subsurfaceProfileOffsetPlusOne) == 136, "product layout drift: MaterialProduct.subsurfaceProfileOffsetPlusOne");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");
@@ -426,6 +429,26 @@ static_assert(offsetof(::zen::SequenceProduct, visibilitySections) == 64, "produ
 static_assert(offsetof(::zen::SequenceProduct, curves) == 72, "product layout drift: SequenceProduct.curves");
 static_assert(offsetof(::zen::SequenceProduct, keys) == 80, "product layout drift: SequenceProduct.keys");
 static_assert(offsetof(::zen::SequenceProduct, writeTargets) == 88, "product layout drift: SequenceProduct.writeTargets");
+
+static_assert(sizeof(::zen::SubsurfaceProfileProduct) == 68, "product layout drift: SubsurfaceProfileProduct");
+static_assert(alignof(::zen::SubsurfaceProfileProduct) == 4, "product layout drift: SubsurfaceProfileProduct");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, diffusionDistanceR) == 0, "product layout drift: SubsurfaceProfileProduct.diffusionDistanceR");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, diffusionDistanceG) == 4, "product layout drift: SubsurfaceProfileProduct.diffusionDistanceG");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, diffusionDistanceB) == 8, "product layout drift: SubsurfaceProfileProduct.diffusionDistanceB");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, transmission) == 12, "product layout drift: SubsurfaceProfileProduct.transmission");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, thicknessScale) == 16, "product layout drift: SubsurfaceProfileProduct.thicknessScale");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, shadowThickness) == 20, "product layout drift: SubsurfaceProfileProduct.shadowThickness");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, roughness0) == 24, "product layout drift: SubsurfaceProfileProduct.roughness0");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, roughness1) == 28, "product layout drift: SubsurfaceProfileProduct.roughness1");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, lobeMix) == 32, "product layout drift: SubsurfaceProfileProduct.lobeMix");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, boundaryBleedR) == 36, "product layout drift: SubsurfaceProfileProduct.boundaryBleedR");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, boundaryBleedG) == 40, "product layout drift: SubsurfaceProfileProduct.boundaryBleedG");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, boundaryBleedB) == 44, "product layout drift: SubsurfaceProfileProduct.boundaryBleedB");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, transmissionTintR) == 48, "product layout drift: SubsurfaceProfileProduct.transmissionTintR");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, transmissionTintG) == 52, "product layout drift: SubsurfaceProfileProduct.transmissionTintG");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, transmissionTintB) == 56, "product layout drift: SubsurfaceProfileProduct.transmissionTintB");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, transmissionNormalScale) == 60, "product layout drift: SubsurfaceProfileProduct.transmissionNormalScale");
+static_assert(offsetof(::zen::SubsurfaceProfileProduct, albedoMode) == 64, "product layout drift: SubsurfaceProfileProduct.albedoMode");
 
 static_assert(sizeof(::zen::UiLayoutProduct) == 8, "product layout drift: UiLayoutProduct");
 static_assert(alignof(::zen::UiLayoutProduct) == 4, "product layout drift: UiLayoutProduct");

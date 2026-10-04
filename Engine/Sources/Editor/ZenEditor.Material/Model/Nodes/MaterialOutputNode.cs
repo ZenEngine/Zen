@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using ZenEditor.Material.Compiler;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 
 namespace ZenEditor.Material.Model.Nodes
@@ -55,6 +56,11 @@ namespace ZenEditor.Material.Model.Nodes
             //      SSAO と min で合成して環境光にだけ掛ける(GBufferEmissiveAoUnlit.md)。接続時か既定値以外のときだけ
             //      evalAmbientOcclusion が生成される(未使用の生成ソースは従来とバイト同一 = SourceHash/PSO 不変)。 ----
             AmbientOcclusion = AddInput("Ambient Occlusion", MaterialValueType.Float1, 1.0f);
+            // ---- Shading Model = SubsurfaceProfile 専用ピン(2026-10-04 追加・末尾)。肌らしさの強さ 0..1(既定 1)。
+            //      0 = その画素は既定のシェーディングモデルと同じ結果(ぼかし・二層鏡面・透過のすべてが 0 へ寄る。
+            //      SubsurfaceScattering.md §8.4)。接続時か既定値以外のときだけ evalSubsurfaceScale が生成される
+            //      (未使用の生成ソースは Subsurface と同じ = SourceHash/PSO 不変)。 ----
+            SubsurfaceScale = AddInput("Subsurface Scale", MaterialValueType.Float1, 1.0f);
         }
 
         public override string Title => "Material Output";
@@ -80,11 +86,13 @@ namespace ZenEditor.Material.Model.Nodes
         public NodePin ClearCoat { get; }
         public NodePin ClearCoatRoughness { get; }
         public NodePin AmbientOcclusion { get; }
+        public NodePin SubsurfaceScale { get; }
 
         private MaterialBlendMode _blendMode = MaterialBlendMode.Opaque;
         private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
         private float _opacityMaskClipValue = 0.3333f;
         private bool _twoSided;
+        private HardAssetId<SubsurfaceProfileAsset> _subsurfaceProfile;
 
         /// <summary>
         /// ブレンドモード。既定 Opaque(wire 互換: 旧アセットはフィールド無し → 既定値)。
@@ -110,9 +118,17 @@ namespace ZenEditor.Material.Model.Nodes
             set => SetProperty(ref _shadingModel, value);
         }
 
-        /// <summary>Subsurface シェーディングが実際に効く組み合わせか(Subsurface かつ G-Buffer に描くモード)。</summary>
+        /// <summary>
+        /// 肌(サブサーフェス)のシェーディングが実際に効く組み合わせか(Subsurface または SubsurfaceProfile、かつ G-Buffer に描くモード)。
+        /// 2 つのモデルは G-Buffer の印と厚みを共有するので、厚みピン・分離の要求(UsesSubsurface)はどちらでも有効。
+        /// </summary>
         public bool IsSubsurfaceActive =>
-            ShadingModel == MaterialShadingModel.Subsurface
+            ShadingModel is MaterialShadingModel.Subsurface or MaterialShadingModel.SubsurfaceProfile
+            && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
+
+        /// <summary>SubsurfaceProfile 固有の欄(Subsurface Scale・プロファイルの指定)が効く組み合わせか。</summary>
+        public bool IsSubsurfaceProfileActive =>
+            ShadingModel == MaterialShadingModel.SubsurfaceProfile
             && BlendMode is MaterialBlendMode.Opaque or MaterialBlendMode.Masked;
 
         /// <summary>Foliage シェーディングが実際に効く組み合わせか(Foliage かつ G-Buffer に描くモード)。</summary>
@@ -151,6 +167,19 @@ namespace ZenEditor.Material.Model.Nodes
         }
 
         /// <summary>
+        /// サブサーフェスのプロファイル資産(Shading Model = SubsurfaceProfile のときだけ有効。SubsurfaceScattering.md §8.1)。
+        /// 未指定 = 既定のプロファイル(枠 0 = r.SSS.*)。資産の同一性は生成ソースに現れない(パラメータブロックの枠番号の欄を
+        /// ランタイムが書く)ので、プロファイルを差し替えても SourceHash/PSO は不変。cook では Hard import = 閉包に入る。
+        /// </summary>
+        [ZnProperty]
+        [DisplayName("Subsurface Profile")]
+        public HardAssetId<SubsurfaceProfileAsset> SubsurfaceProfile
+        {
+            get => _subsurfaceProfile;
+            set => SetProperty(ref _subsurfaceProfile, value);
+        }
+
+        /// <summary>
         /// マスクのクリップしきい値(Masked のときのみ有効)。値はソースへ焼かれず
         /// パラメータブロック("OpacityMaskClipValue"・well-known Guid)に載るため、
         /// 編集しても SourceHash は不変で、マテリアルインスタンスから override できる。
@@ -185,6 +214,10 @@ namespace ZenEditor.Material.Model.Nodes
             if (pin == SubsurfaceThickness)
             {
                 return IsSubsurfaceActive;
+            }
+            if (pin == SubsurfaceScale)
+            {
+                return IsSubsurfaceProfileActive;
             }
             if (pin == FoliageTranslucency)
             {

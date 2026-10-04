@@ -304,6 +304,8 @@ namespace zen
 		/**
 		* マテリアルフラグ(bit 集合。Foliage.md M1)。bit0 = TwoSided(裏面も描く: raster PSO は cull None、
 		* VisBuffer は両面バケットの別 dispatch、法線は裏面で視線側へ反転)。旧 cooked は再 cook で供給(0 = 片面)。
+		* bit1 = UsesSubsurface(肌の拡散を分離する描画が要る = Shading Model が Subsurface 系で有効。SubsurfaceScattering.md §8.2)。
+		* シェーディングモデルの列挙値は載せない(画素の印でしか区別しない)。これは「分離バッファが要るか」という描画側の要求だけ。
 		*/
 		ZNPROPERTY(Field = 14)
 		uint8_t flags{ 0 };
@@ -344,6 +346,23 @@ namespace zen
 		/** インスタンスのテクスチャの上書き(行がある = 上書き。無効 Guid = 明示的な解除)。通常のマテリアルは空。 */
 		ZNPROPERTY(Field = 20)
 		ProductSpan<MaterialProductTextureOverride> textureOverrides{};
+
+		/**
+		* サブサーフェスのプロファイル資産(Shading Model = SubsurfaceProfile。Docs/Design/SubsurfaceScattering.md §8.1)。
+		* 無効 = 未指定(既定のプロファイル = 枠 0)。プロファイルは Hard import。ResMaterial は参照を持つだけで、
+		* 枠番号への解決はシーン側の結線(MaterialBindingCache がブロックのコピーへ書く)が行う。
+		*/
+		ZNPROPERTY(Field = 21)
+		Guid subsurfaceProfile{};
+
+		/**
+		* パラメータブロック内の「プロファイルの枠番号」の欄(u32)の位置 **+ 1**。0 = 欄なし(SubsurfaceProfile 以外)。
+		* +1 で持つのは、書き手が設定を忘れた product(C# の生成 Writer の既定は 0)を「欄なし」として読むため
+		* (位置そのものを持つと、既定の 0 が「ブロックの先頭に欄がある」になり、結線が先頭のパラメータを上書きする)。
+		* 欄の既定値は 0(既定のプロファイル)。
+		*/
+		ZNPROPERTY(Field = 22)
+		uint32_t subsurfaceProfileOffsetPlusOne{ 0 };
 	};
 
 	inline constexpr uint32_t kMaterialRtSourceBaseColor{ 0 };
@@ -352,4 +371,5 @@ namespace zen
 	inline constexpr uint32_t kMaterialRtSourceCount{ 3 };
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };
+	inline constexpr uint8_t kMaterialProductFlagUsesSubsurface{ 0x2 };
 }
