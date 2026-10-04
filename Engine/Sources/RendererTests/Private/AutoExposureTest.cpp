@@ -9,6 +9,7 @@
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -172,19 +173,25 @@ namespace zen::test
 				_viewState.reset();
 				_pass = std::make_unique<AutoExposurePass>(*_device, *_shaders, *_psoCache);
 				_viewState = std::make_unique<ViewportHistory>(*_device);
+				_viewTimeSeconds = 10.0; // 渡す時刻(適応の経過時間 = この差。0 始まりでなくてよい)
 			}
 
-			/** frames 回ぶん自動露出を積んで実行する。 */
-			void RunFrames(rhi::TextureHandle sceneColor, const ExposureParams& settings, uint32_t frames = 3)
+			/**
+			* frames 回ぶん自動露出を積んで実行する。各フレームの前に渡す時刻を dtSeconds 進める
+			* (適応の経過時間は時刻の差 = テストが時間を決める。描画では ExposureNode が実時間を渡す)。
+			*/
+			void RunFrames(rhi::TextureHandle sceneColor, const ExposureParams& settings, uint32_t frames = 3,
+				double dtSeconds = 1.0 / 60.0)
 			{
 				for (uint32_t frame{ 0 }; frame < frames; ++frame)
 				{
+					_viewTimeSeconds += dtSeconds;
 					_device->BeginFrame();
 					RenderGraph graph{ *_device, *_pool };
 					const RGTextureHandle imported{ graph.ImportTexture(u8"AutoExposureTestColor", sceneColor,
 						_device->GetTextureDesc(sceneColor),
 						rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
-					const RGBufferHandle state{ _pass->AddPasses(graph, imported, _viewState->autoExposure, settings) };
+					const RGBufferHandle state{ _pass->AddPasses(graph, imported, _viewState->autoExposure, settings, _viewTimeSeconds) };
 					EXPECT_TRUE(state.IsValid());
 					graph.Compile();
 					_device->WaitCpu(graph.Execute());
@@ -245,6 +252,7 @@ namespace zen::test
 			std::unique_ptr<ViewportHistory> _viewState{};
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
+			double _viewTimeSeconds{ 10.0 };
 		};
 	}
 
@@ -412,5 +420,130 @@ namespace zen::test
 		EXPECT_NEAR(biased.exposure / base.exposure, 2.0f, 0.01f)
 			<< "+1 EV の補正が 2 倍になっていない(クランプに飲まれている)";
 		EXPECT_NEAR(biased.ev100, base.ev100, 1e-4f) << "保存する EV は補正を含まないシーン EV";
+	}
+
+	// ======================================================================
+	// 時間適応(明順応・暗順応)。経過時間 = 渡した時刻の差(テストが決める。描画では実時間)。期待値は指数追従の解析解:
+	//   EV(T) = 目標 + (開始 − 目標) · exp(−速さ · T)
+	// 開始と目標は「その画面へスナップした EV」を実測して使う(ヒストグラムの量子化に依存しない)。
+	// ======================================================================
+
+	namespace
+	{
+		constexpr float kBrightLuminance{ 0.1f };          // 計測空間(レンジの中ほど)
+		constexpr float kDarkLuminance{ 0.1f / 16.0f };    // 4 EV 暗い
+	}
+
+	// ---- フレームレートに依らない: 同じ経過時間なら 30fps でも 120fps でも同じ露出(解析解とも一致)。 ----
+	// 1 フレームの進み方を dt で積むので、式が「1 − exp(−速さ·dt)」でなく速さ·dt の線形近似などだと fps で結果が変わる。
+	TEST_F(AutoExposureTest, AdaptationIsFrameRateIndependent)
+	{
+		ExposureParams settings{};
+		settings.speedUp = 3.0f;
+		settings.speedDown = 1.0f;
+		const rhi::TextureHandle dark{ CreateHdr(u8"AutoExposureAdaptDark", 64, 64, kDarkLuminance) };
+		const rhi::TextureHandle bright{ CreateHdr(u8"AutoExposureAdaptBright", 64, 64, kBrightLuminance) };
+		const float darkEv{ Run(dark, ImmediateSettings()).ev100 };
+		const float brightEv{ Run(bright, ImmediateSettings()).ev100 };
+		ASSERT_GT(brightEv - darkEv, 3.5f) << "前提: 明暗の差が 4 EV 近くある";
+
+		constexpr double kDuration{ 0.5 };
+		const double rates[]{ 30.0, 60.0, 120.0, 144.0 };
+		const float expected{ brightEv + (darkEv - brightEv) * std::exp(-settings.speedUp * static_cast<float>(kDuration)) };
+		for (const double fps : rates)
+		{
+			BeginSession();
+			RunFrames(dark, settings, 1); // 初回はスナップ(暗い画面に慣れた状態から始める)
+			const uint32_t frames{ static_cast<uint32_t>(std::lround(kDuration * fps)) };
+			RunFrames(bright, settings, frames, 1.0 / fps);
+			const float ev{ ReadState().ev100 };
+			std::printf("[exposure fps] %5.1f fps × %u フレーム(%.2f 秒): EV %.3f(解析解 %.3f)\n", fps, frames, kDuration, ev, expected);
+			EXPECT_NEAR(ev, expected, 0.02f) << fps << " fps: 同じ経過時間で露出が違う(フレームレート依存)";
+		}
+	}
+
+	// ---- 明順応(暗 → 明)は speedUp、暗順応(明 → 暗)は speedDown で、それぞれ解析解どおりに進む。 ----
+	TEST_F(AutoExposureTest, BrighteningAndDarkeningUseTheirOwnSpeeds)
+	{
+		ExposureParams settings{};
+		settings.speedUp = 3.0f;
+		settings.speedDown = 1.0f;
+		const rhi::TextureHandle dark{ CreateHdr(u8"AutoExposureSpeedDark", 64, 64, kDarkLuminance) };
+		const rhi::TextureHandle bright{ CreateHdr(u8"AutoExposureSpeedBright", 64, 64, kBrightLuminance) };
+		const float darkEv{ Run(dark, ImmediateSettings()).ev100 };
+		const float brightEv{ Run(bright, ImmediateSettings()).ev100 };
+
+		constexpr double kDuration{ 0.5 };
+		constexpr uint32_t kFrames{ 30 };
+		// 暗 → 明(トンネルを出る): speedUp。
+		BeginSession();
+		RunFrames(dark, settings, 1);
+		RunFrames(bright, settings, kFrames, kDuration / kFrames);
+		const float up{ ReadState().ev100 };
+		const float upExpected{ brightEv + (darkEv - brightEv) * std::exp(-settings.speedUp * static_cast<float>(kDuration)) };
+		// 明 → 暗(トンネルに入る): speedDown。
+		BeginSession();
+		RunFrames(bright, settings, 1);
+		RunFrames(dark, settings, kFrames, kDuration / kFrames);
+		const float down{ ReadState().ev100 };
+		const float downExpected{ darkEv + (brightEv - darkEv) * std::exp(-settings.speedDown * static_cast<float>(kDuration)) };
+		// 進んだ割合(1 = 目標へ到達)。
+		const float upProgress{ (up - darkEv) / (brightEv - darkEv) };
+		const float downProgress{ (brightEv - down) / (brightEv - darkEv) };
+		std::printf("[exposure speed] 明順応 EV %.3f(解析解 %.3f・進み %.0f%%)/ 暗順応 EV %.3f(解析解 %.3f・進み %.0f%%)\n",
+			up, upExpected, upProgress * 100.0f, down, downExpected, downProgress * 100.0f);
+		EXPECT_NEAR(up, upExpected, 0.02f) << "明順応が speedUp で進んでいない";
+		EXPECT_NEAR(down, downExpected, 0.02f) << "暗順応が speedDown で進んでいない";
+		EXPECT_GT(upProgress, downProgress + 0.3f) << "明順応(speedUp 3)が暗順応(speedDown 1)より速くない";
+	}
+
+	// ---- 経過時間 0(時刻が進まないフレーム)なら露出は動かない。時刻が進めば続きから進む。 ----
+	// (描画の時刻は実時間なので一時停止では止まらない = PlayPause.md §3.3。ここは「経過 0 なら動かない」という式の性質)
+	TEST_F(AutoExposureTest, NoElapsedTimeMeansNoAdaptation)
+	{
+		ExposureParams settings{};
+		settings.speedUp = 3.0f;
+		const rhi::TextureHandle dark{ CreateHdr(u8"AutoExposurePauseDark", 64, 64, kDarkLuminance) };
+		const rhi::TextureHandle bright{ CreateHdr(u8"AutoExposurePauseBright", 64, 64, kBrightLuminance) };
+		BeginSession();
+		RunFrames(dark, settings, 1);
+		RunFrames(bright, settings, 6, 1.0 / 60.0); // 少し明順応させる
+		const float beforePause{ ReadState().ev100 };
+		RunFrames(bright, settings, 120, 0.0); // 時刻が止まったまま 120 フレーム描く
+		const float afterPause{ ReadState().ev100 };
+		RunFrames(bright, settings, 6, 1.0 / 60.0); // 再開
+		const float resumed{ ReadState().ev100 };
+		std::printf("[exposure no-elapsed] 前 EV %.4f / 経過 0 で 120 フレーム後 %.4f / 再開後 %.4f\n", beforePause, afterPause, resumed);
+		EXPECT_EQ(afterPause, beforePause) << "経過時間 0 のフレームで露出が動いた";
+		EXPECT_GT(resumed, afterPause + 0.05f) << "再開しても露出が進まない";
+	}
+
+	// ---- 長い引っかかり(1 フレームが 2 秒)でも 1 フレームの進み幅は上限(0.1 秒ぶん)で止まる。巻き戻った時刻は 0 秒扱い。 ----
+	TEST_F(AutoExposureTest, LongHitchIsClampedAndTimeGoingBackwardsIsIgnored)
+	{
+		ExposureParams settings{};
+		settings.speedUp = 3.0f;
+		const rhi::TextureHandle dark{ CreateHdr(u8"AutoExposureHitchDark", 64, 64, kDarkLuminance) };
+		const rhi::TextureHandle bright{ CreateHdr(u8"AutoExposureHitchBright", 64, 64, kBrightLuminance) };
+		const float darkEv{ Run(dark, ImmediateSettings()).ev100 };
+		const float brightEv{ Run(bright, ImmediateSettings()).ev100 };
+
+		BeginSession();
+		RunFrames(dark, settings, 1);
+		RunFrames(bright, settings, 1, 2.0); // 2 秒の引っかかり → 0.1 秒として進む
+		const float hitch{ ReadState().ev100 };
+		const float hitchExpected{ brightEv + (darkEv - brightEv) * std::exp(-settings.speedUp * 0.1f) };
+		RunFrames(bright, settings, 1, -5.0); // 時刻の巻き戻り(新しい Play・時計の付け替え)→ 0 秒
+		const float backwards{ ReadState().ev100 };
+		std::printf("[exposure hitch] 2 秒の 1 フレーム: EV %.3f(0.1 秒の解析解 %.3f)/ 巻き戻り後 %.3f\n", hitch, hitchExpected, backwards);
+		EXPECT_NEAR(hitch, hitchExpected, 0.02f) << "長い引っかかりで 1 フレームの進み幅が上限を超えた";
+		EXPECT_TRUE(std::isfinite(backwards));
+		EXPECT_EQ(backwards, hitch) << "時刻が巻き戻ったフレームで露出が動いた";
+		// 巻き戻った時刻が新しい基準になり、次に進んだぶんから再開する(前の時刻に追いつくまで止まる、にならない)。
+		RunFrames(bright, settings, 1, 1.0 / 60.0);
+		const float resumed{ ReadState().ev100 };
+		const float resumedExpected{ brightEv + (hitch - brightEv) * std::exp(-settings.speedUp / 60.0f) };
+		std::printf("[exposure hitch] 巻き戻り後に 1/60 秒: EV %.4f(解析解 %.4f)\n", resumed, resumedExpected);
+		EXPECT_NEAR(resumed, resumedExpected, 0.01f) << "時刻が巻き戻った後、適応が再開しない";
 	}
 }

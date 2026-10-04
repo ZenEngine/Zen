@@ -39,7 +39,7 @@ namespace zen
 		* 設定は呼び出しごとに受け取る(パスは設定を持たない)。
 		*/
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			ViewportHistory::AutoExposureState& viewState, const ExposureParams& settings);
+			ViewportHistory::AutoExposureState& viewState, const ExposureParams& settings, double timeSeconds);
 
 	private:
 		rhi::Device& _device;

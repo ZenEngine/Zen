@@ -473,6 +473,11 @@ min・maxEv100 / speed / percentile / 計測レンジ)。`TonemapPass::AddPass` 
 `BuildExposureInput` 相当の名前にし、Volume の CPU 合成と役割を区別する。
 一つの View 描画で露出適応を二重実行しない。Main / debug の各経路は必要な一回を実行し、
 同じ Graph 内で複数の消費先がある場合は結果を共有する。
+適応(明順応・暗順応)の経過時間は `AutoExposurePass::AddPasses` に渡す時刻の差。描画では `ExposureNode` が**実時間**
+(`PlatformInstant`)を渡す = 一時停止中も撮影の待ち合わせ中も適応は進む(PlayPause.md §3.3「自動露出(実時間)」と一致)。
+1 フレームの進み幅は 0.1 秒で頭打ち、時刻の巻き戻りは 0 秒(次に進んだぶんから再開)。追従は指数(`1 − exp(−速さ·dt)`)で
+フレームレートに依らない(RendererTests `AutoExposureTest` の時間適応 4 本がテストから時刻を渡して解析解と照合)。
+既知の限界: 実時間なので固定刻みの撮影(`app.FixedDeltaSeconds`)でも撮影時の露出は実行ごとに少し違いうる(2026-10-04 時点・未対策)。
 露出から求める固定倍率を `TonemapPass::Settings().exposure` の別設定として保持しない。
 Manual 時は既存の物理 EV100 変換を維持し、middleGray は Auto と同じ確定済み校正値を使う。
 補正 EV は初版では Auto の指示値として扱う。

@@ -5,6 +5,7 @@
 #include <ZnRenderer/PostProcess/PostProcessView.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderView.h>
@@ -12,6 +13,16 @@
 
 namespace zen
 {
+	namespace
+	{
+		/** プロセス内で単調増加する実時間(秒)。自動露出の適応は実時間で進む(一時停止中も止めない = PlayPause.md §3.3)。 */
+		[[nodiscard]] double RealTimeSeconds()
+		{
+			static const PlatformInstant origin{ PlatformInstant::Now() };
+			return origin.ElapsedAsSeconds();
+		}
+	}
+
 	void ExposureNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		// 測光入力は両分岐とも**内部解像度の SceneColor**(ヒストグラムは解像度非依存)。Upscale(+100)より前に置き、
@@ -45,7 +56,8 @@ namespace zen
 		}
 		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
 		ctx.state.ResetAutoExposureIfEpochChanged(ctx.view.TemporalEpoch());
-		result.autoState = _autoExposurePass->AddPasses(ctx.graph, ctx.Read<SceneColorProduct>(), ctx.state.autoExposure, exposure);
+		result.autoState = _autoExposurePass->AddPasses(ctx.graph, ctx.Read<SceneColorProduct>(), ctx.state.autoExposure, exposure,
+			RealTimeSeconds()); // 適応の経過時間 = 実時間の差(一時停止中も撮影の待ち合わせ中も進む)
 		ctx.Write<ExposureProduct>(result);
 	}
 }

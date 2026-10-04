@@ -99,7 +99,7 @@ namespace zen
 	}
 
 	RGBufferHandle AutoExposurePass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		ViewportHistory::AutoExposureState& viewState, const ExposureParams& settings)
+		ViewportHistory::AutoExposureState& viewState, const ExposureParams& settings, const double timeSeconds)
 	{
 		// 測光範囲 = 入力テクスチャそのもの。呼び手の持つ寸法は使わない(アップスケール時に
 		// 出力解像度のテクスチャへ内部解像度の寸法が渡り、左上の一部しか測らない事故を防ぐ)。
@@ -119,21 +119,21 @@ namespace zen
 			// magic を「初期化済みか」の判定に使うので、中身は既知の 0 から始める(NOT_ZEROED 対策)。
 			ZeroFillBuffer(_device, viewState.exposure, exposureDesc.sizeInBytes);
 			viewState.resetAdaptation = true;
-			viewState.lastTime = std::chrono::steady_clock::now();
+			viewState.lastTimeSeconds = -1.0;
 		}
 		// リセット要求(初回 / カメラカット)の消費は 1 フレームだけ。
 		const uint32_t resetAdaptation{ viewState.resetAdaptation ? 1u : 0u };
 		viewState.resetAdaptation = false;
 
-		// フレーム間隔(適応速度用)。パイプラインは dt を受け取らないためここで計測する。
+		// フレーム間隔(適応速度用)= 呼び手が渡す時刻(timeSeconds)の差。描画では実時間(ExposureNode。一時停止中も進む =
+		// PlayPause.md §3.3)、テストは任意の時刻を渡して適応を決定的に確かめる。初回・時刻の巻き戻りは 0。
 		// **置換ではなくクランプ**にする: 旧実装は 0.25 秒超を 1/60 に化かしていたため、
 		// 250ms で 52.8% / 251ms で 4.9%(speedUp 3)と 1ms の差で追従率が飛んでいた。
 		// クランプなら長い停止でも 1 フレームの進み幅が有界(0.1 秒 = 最大 25.9%)で不連続がない。
-		constexpr float kMaxAdaptationStepSeconds{ 0.1f };
-		const auto now{ std::chrono::steady_clock::now() };
-		float deltaTime{ std::chrono::duration<float>(now - viewState.lastTime).count() };
-		viewState.lastTime = now;
-		deltaTime = std::clamp(deltaTime, 0.0f, kMaxAdaptationStepSeconds);
+		constexpr double kMaxAdaptationStepSeconds{ 0.1 };
+		const double elapsed{ viewState.lastTimeSeconds < 0.0 ? 0.0 : timeSeconds - viewState.lastTimeSeconds };
+		viewState.lastTimeSeconds = timeSeconds;
+		const float deltaTime{ static_cast<float>(std::clamp(elapsed, 0.0, kMaxAdaptationStepSeconds)) };
 
 		// 永続バッファを import。ヒストグラムは UAV のまま(集計 → 縮約でゼロクリアの往復のみ)。
 		// 露出状態は最終 SrvPixel(Tonemap が読む)。

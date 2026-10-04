@@ -5,7 +5,6 @@
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
-#include <chrono>
 #include <cstdint>
 
 namespace zen
@@ -48,7 +47,8 @@ namespace zen
 		struct AutoExposureState final
 		{
 			rhi::BufferHandle exposure{};
-			std::chrono::steady_clock::time_point lastTime{};
+			/** 前回の適応で使った時刻(秒。負 = まだ無い)。適応の経過時間 = この差(AutoExposurePass::AddPasses の timeSeconds)。 */
+			double lastTimeSeconds{ -1.0 };
 			uint32_t epoch{ 0 }; // 最後に適応を初期化した履歴世代(TemporalHistoryKey::epoch)
 			/**
 			* 次のフレームは適応をやり直す(初回 / カメラカット)。AutoExposurePass が 1 回だけ消費する。
