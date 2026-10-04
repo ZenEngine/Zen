@@ -33,7 +33,6 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ISelectionService? _selection;
         private int _counter;
         private DispatcherTimer? _timer;
-        private EntityDocument? _subscribed;
         private bool _running;
         private bool _pending;
 
@@ -60,29 +59,10 @@ namespace ZenEditor.App.Plugins.Contributions
                 ExternallyInvocable = true,
                 Execute = context => { _ = AddVolumeAsync(null); },
             });
-            _scene.ActiveSceneChanged += () => Dispatcher.UIThread.Post(() =>
-            {
-                Resubscribe();
-                Schedule();
-            });
+            _scene.ActiveSceneChanged += () => Dispatcher.UIThread.Post(Schedule);
+            // 文書の変更(詳細パネルの値編集も含む全経路。Docs/Design/SceneEditModel.md)だけを起点にする。
             _scene.Edited += _ => Dispatcher.UIThread.Post(Schedule);
-            Resubscribe();
         }
-
-        private void Resubscribe()
-        {
-            if (_subscribed != null)
-            {
-                _subscribed.ValuesEdited -= OnValuesEdited;
-            }
-            _subscribed = _scene.ActiveDocument;
-            if (_subscribed != null)
-            {
-                _subscribed.ValuesEdited += OnValuesEdited;
-            }
-        }
-
-        private void OnValuesEdited(IReadOnlyList<EntityId> _) => Schedule();
 
         internal void Schedule()
         {

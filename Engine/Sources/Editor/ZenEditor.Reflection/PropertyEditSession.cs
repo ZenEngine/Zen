@@ -8,6 +8,10 @@ namespace ZenEditor.Reflection
     /// UI-independent editing of one property across one or more value slots. Snapshots belong to the
     /// change records; callers supply the lifetime of a gesture and the notification for its targets.
     /// Slots must continue to resolve the same logical targets while their history is retained.
+    /// <para>
+    /// スロットが全部同じ持ち主(<see cref="IValueSlotOwner"/>)を持つときは、記録を自分で持たずに持ち主の編集入口で確定する
+    /// (Docs/Design/SceneEditModel.md §3.2)。Undo / Redo は持ち主の変更として起き、表示はその変更通知で追従する。
+    /// </para>
     /// </summary>
     public sealed class PropertyEditSession : IDisposable
     {
@@ -16,6 +20,8 @@ namespace ZenEditor.Reflection
         private readonly string _label;
         private readonly Action<UndoOrigin>? _changed;
         private readonly bool _affectsContent;
+        private readonly IValueSlotOwner? _owner;
+        private readonly IOwnedValueSlot[]? _ownedSlots;
         private IUndoTransaction? _gesture;
         private PropertyValue?[]? _untrackedGestureStart;
 
@@ -28,10 +34,31 @@ namespace ZenEditor.Reflection
             {
                 ArgumentNullException.ThrowIfNull(slot);
             }
-            _history = history;
             _label = label ?? throw new ArgumentNullException(nameof(label));
             _changed = changed;
             _affectsContent = affectsContent;
+            (_owner, _ownedSlots) = CommonOwner(_slots);
+            // 持ち主があるときはライブ編集のトランザクションも持ち主の履歴で開く(確定がその履歴へ積まれるので)。
+            _history = _owner?.History ?? history;
+        }
+
+        /// <summary>全スロットが同じ持ち主を持つならそれ。1 つでも持ち主が無い・違うなら従来の記録(null)。</summary>
+        private static (IValueSlotOwner?, IOwnedValueSlot[]?) CommonOwner(IValueSlot[] slots)
+        {
+            if (slots.Length == 0 || slots[0] is not IOwnedValueSlot first)
+            {
+                return (null, null);
+            }
+            var owned = new IOwnedValueSlot[slots.Length];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (slots[i] is not IOwnedValueSlot slot || !ReferenceEquals(slot.Owner, first.Owner))
+                {
+                    return (null, null);
+                }
+                owned[i] = slot;
+            }
+            return (first.Owner, owned);
         }
 
         public bool IsLiveEditing => _gesture != null || _untrackedGestureStart != null;
@@ -57,6 +84,12 @@ namespace ZenEditor.Reflection
                 return;
             }
 
+            if (_owner != null)
+            {
+                CommitThroughOwner(after);
+                return;
+            }
+
             if (_history != null && !_history.IsRestoring)
             {
                 foreach (PropertyValue? oldValue in before)
@@ -79,6 +112,21 @@ namespace ZenEditor.Reflection
             else
             {
                 _history.Execute(change);
+            }
+        }
+
+        /// <summary>
+        /// 持ち主の編集入口で確定する(前後の写し・Undo・dirty・文書の変更通知は持ち主)。このハンドルの観測者への通知は持ち主の記録に
+        /// 添える = 観測者の例外は履歴が預かり(操作元へ投げない)、Undo / Redo / 取り消しでも観測者へ届く。確定 1 回 = 記録 1 つなので、
+        /// ライブ編集(まとめるトランザクション)の中では持ち主の記録どうしが 1 つにまとまる(Undo 1 回で通知も 1 回)。
+        /// </summary>
+        private void CommitThroughOwner(PropertyValue?[] after)
+        {
+            bool restoring = _owner!.History.IsRestoring;
+            // 再生中(観測者の中からの書き込み)は持ち主も記録せずに適用する = 記録の通知が来ないので、ここで知らせる。
+            if (_owner.Commit(_label, _ownedSlots!, () => Apply(after), restoring ? null : _changed) && restoring)
+            {
+                _changed?.Invoke(UndoOrigin.Edit);
             }
         }
 

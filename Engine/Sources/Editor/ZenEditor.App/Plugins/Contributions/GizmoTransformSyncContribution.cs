@@ -12,7 +12,7 @@ namespace ZenEditor.App.Plugins.Contributions
 {
     /// <summary>
     /// ビューポートのギズモで動かした transform を**エディタへ書き戻す**(ランタイム → エディタ)。
-    /// <c>ScenePropertyDirtyContribution</c>(エディタ → ランタイム)の鏡像。
+    /// エディタ → ランタイムの向きは <c>SceneSyncService</c>(文書の変更通知でランタイムへ送る)。
     ///
     /// <para>
     /// ランタイムは 3 フェーズを送る:

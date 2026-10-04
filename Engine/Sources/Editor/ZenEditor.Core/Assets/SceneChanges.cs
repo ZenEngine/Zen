@@ -82,10 +82,9 @@ namespace ZenEditor.Core.Assets
     /// コンポーネントの**値**を丸ごと置き換える変更コマンド。
     ///
     /// <para>
-    /// 詳細パネルの編集はこれを通らない(<c>PropertyHandle</c> が <see cref="StructValue"/> を直書きし、
-    /// dirty 化と再送は <c>ScenePropertyDirtyContribution</c> が後付けで行う)。このコマンドが要るのは
-    /// **document 経由で値を変える経路**(テンプレート更新の伝播など)で、これが無いと値だけの変更が
-    /// どの <see cref="ISceneChange"/> にも当たらず**ランタイムへ何も飛ばない**。
+    /// 値の変更はすべてこれを通る: 詳細パネル(<see cref="ComponentPropertyTarget"/> の持ち主が確定)・ギズモ・テンプレート更新の伝播・
+    /// 外からの操作。購読側(表示・ランタイム同期・Prefab の上書き記録)はこの変更の通知だけで追従する
+    /// (Docs/Design/SceneEditModel.md)。
     /// </para>
     ///
     /// <para>
@@ -123,6 +122,24 @@ namespace ZenEditor.Core.Assets
         }
 
         public void Invert(EntityDocument doc) => Replace(_component.Values, _oldValues!);
+
+        /// <summary>
+        /// 適用済みの 2 つ(同じコンポーネントで、こちらの新値 = 後の旧値)を「こちらの旧値 → 後の新値」の 1 つにまとめる。
+        /// ライブ編集(スクラブ)で連続した確定を 1 つの Undo にするため。続いていなければ null。
+        /// </summary>
+        internal SetComponentValuesChange? MergeWith(SetComponentValuesChange newer)
+        {
+            if (!ReferenceEquals(_component, newer._component) || _owner != newer._owner
+                || _oldValues == null || newer._oldValues == null
+                || !PropertyValueComparer.Equal(_newValues, newer._oldValues))
+            {
+                return null;
+            }
+            return new SetComponentValuesChange(_owner, _component, newer._newValues) { _oldValues = (StructValue)_oldValues.Clone() };
+        }
+
+        /// <summary>旧値と新値が同じ(A → B → A と戻した)= 何も変えていない。</summary>
+        internal bool IsNoOp => _oldValues != null && PropertyValueComparer.Equal(_oldValues, _newValues);
 
         // Values は get-only なので、インスタンスを差し替えず中身を入れ替える
         // (詳細パネルが握っている StructValue 参照を生かしたまま値だけ変わる)。
@@ -297,6 +314,12 @@ namespace ZenEditor.Core.Assets
         public string Label => "Reparent Entity";
         public SceneChangeKind Kind => SceneChangeKind.Reparented;
         public EntityId Entity => _id;
+
+        /// <summary>付け替え先の親(None = ルート)。</summary>
+        public EntityId NewParent => _newParent;
+
+        /// <summary>付け替え先での位置。</summary>
+        public int NewIndex => _newIndex;
 
         public void Apply(EntityDocument doc)
         {

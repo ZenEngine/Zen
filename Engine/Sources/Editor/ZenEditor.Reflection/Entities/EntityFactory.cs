@@ -130,6 +130,20 @@ namespace ZenEditor.Reflection.Entities
 
         private bool IsComponent(ZnClass cls) => DerivesFrom(cls, "EntityComponent");
 
+        /// <summary>
+        /// エンティティに付けられるコンポーネント型か = 構築可能(抽象でない)で EntityComponent の派生(基底そのものは除く)。
+        /// 追加候補(<see cref="ComponentTypeNames"/>)と同じく、EntityComponent 階層の無いスキーマ(モック)では構築可能なクラス全部。
+        /// 型名を直接受ける入口(外からの操作)が、候補一覧に出ない型(基底・非コンポーネント)を文書へ入れないための判定。
+        /// </summary>
+        public bool IsCreatableComponent(string typeName)
+        {
+            if (_registry.FindClass(typeName) is not { Constructible: true } cls)
+            {
+                return false;
+            }
+            return _registry.FindClass("EntityComponent") == null || (cls.Name != "EntityComponent" && IsComponent(cls));
+        }
+
         private ComponentInstance? CreateFirstClass()
         {
             foreach (ZnType type in _registry.Types.Values)

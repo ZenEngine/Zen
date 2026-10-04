@@ -106,12 +106,19 @@ namespace ZenEditor.Core.Services
 
         public void SetSelectedEntities(IReadOnlyList<Entity> entities) { }
 
-        public bool CanReparent(Entity entity, Entity? newParent) => _scene.ActiveDocument != null;
+        // 可否と変更は EntityEdits(外からの操作 level.entity.reparent と同じ判定。自分や子孫の下へは入れない)。
+        public bool CanReparent(Entity entity, Entity? newParent) =>
+            _scene.ActiveDocument is { } doc && EntityEdits.ReparentProblem(doc, entity.Id, newParent?.Id ?? EntityId.None) == null;
 
-        // 編集はすべて EntityDocument.ApplyLocalChange を通す(索引維持・Undo・Changed 通知が一括で行われる)。
-        public void Reparent(Entity entity, Entity? newParent, int index) =>
-            _scene.ActiveDocument?.ApplyLocalChange(
-                new ReparentEntity(entity.Id, newParent?.Id ?? EntityId.None, index));
+        // 編集はすべて EntityDocument を通す(索引維持・Undo・Changed 通知が一括で行われる)。
+        public void Reparent(Entity entity, Entity? newParent, int index)
+        {
+            if (_scene.ActiveDocument is { } doc &&
+                EntityEdits.PlanReparent(doc, entity.Id, newParent?.Id ?? EntityId.None, index) is { Error: null } plan)
+            {
+                doc.ApplyLocalChanges(plan.Changes, "Reparent Entity");
+            }
+        }
 
         public void DeleteEntities(IReadOnlyList<Entity> entities)
         {
@@ -141,32 +148,8 @@ namespace ZenEditor.Core.Services
             }
             label ??= entities.Count > 1 ? $"Delete {entities.Count} Entities" : "Delete Entity";
 
-            // 選択の解除も**同じ Undo エントリ**に入れる。選択は履歴に積まれる(Selection Change)ので、削除に任せると
-            // 行が消えた後の選択解除が別エントリとして後ろに積まれ、Ctrl+Z 1 回では選択だけが戻って個体が戻らない。
-            // 先に外しておけば、行が消えた後の publish は「変化なし」で記録されない。Undo は 個体の復元 → 再選択 の順。
-            using (doc.Undo.BeginScope(label))
-            {
-                if (_selection != null)
-                {
-                    var doomed = new HashSet<Entity>(ReferenceEqualityComparer.Instance);
-                    foreach (Entity entity in entities)
-                    {
-                        CollectSubtree(entity, doomed);
-                    }
-                    _selection.SetSelection(
-                        _selection.Selection.Where(item => item is not Entity selected || !doomed.Contains(selected)).ToList());
-                }
-                doc.ApplyLocalChanges(changes, label);
-            }
-        }
-
-        private static void CollectSubtree(Entity entity, HashSet<Entity> into)
-        {
-            into.Add(entity);
-            foreach (Entity child in entity.Children)
-            {
-                CollectSubtree(child, into);
-            }
+            // 選択の解除も**同じ Undo エントリ**に入れる(消える個体を適用より先に外す)。外からの操作の削除と同じ入口。
+            EntityEdits.Apply(doc, changes, label, _selection);
         }
 
         public void Rename(Entity entity, string newName) =>
@@ -259,6 +242,11 @@ namespace ZenEditor.Core.Services
             {
                 return;
             }
+            // 付け替えの可否は共通の判定(自分や子孫の下へは入れない。外からの操作 level.entity.reparent と同じ)。1 つでも不可なら何もしない。
+            if (entities.Any(entity => EntityEdits.ReparentProblem(doc, entity.Id, owner) != null))
+            {
+                return;
+            }
             // 持ち主の子の並びを模擬しながら index を決める(ReparentEntity は「外してから入れる」ので、手前から抜けた分だけずれる)。
             var changes = new List<ISceneChange>();
             var order = FolderScope.Of(doc, owner).Members.ToList();
@@ -279,12 +267,21 @@ namespace ZenEditor.Core.Services
                     }
                     int at = index >= 0 ? Math.Clamp(insertAt, 0, order.Count) : order.Count;
                     order.Insert(at, entity);
-                    changes.Add(new ReparentEntity(entity.Id, owner, at));
+                    if (!sameOwner || current != at)
+                    {
+                        // 親も位置も変わらない個体は変更にしない(PlanReparent の「動かなければ空」と同じ。Undo・dirty を増やさない)。
+                        changes.Add(new ReparentEntity(entity.Id, owner, at));
+                    }
                     insertAt = at + 1;
                 }
             }
             // 持ち主を変えた個体はフォルダが外れる(ReparentEntity)ので、元と同じパスでも入れ直す。
             var moved = entities.Where(entity => doc.Index.ParentOf(entity.Id) != owner).Select(entity => entity.Id).ToHashSet();
+            if (moved.Count == 0 && order.SequenceEqual(FolderScope.Of(doc, owner).Members))
+            {
+                // 1 個ずつは動いても、全体として元の並びに戻る(例: [A,B,C] の A,B を C の直前へ)= 付け替えは変更にしない。
+                changes.Clear();
+            }
             string normalized = EntityFolderPath.Normalize(folder);
             foreach (Entity entity in entities)
             {

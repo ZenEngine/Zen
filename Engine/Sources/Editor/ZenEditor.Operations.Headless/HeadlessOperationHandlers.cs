@@ -7,8 +7,9 @@ namespace ZenEditor.Operations.Headless
 {
     /// <summary>
     /// Target=Headless の operation のハンドラ登録(契約は ZenEditor.Operations.Contracts、実装はこのライブラリ)。
-    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。違いは <see cref="IAssetEditHost"/> の実装だけ
-    /// (呼び出し側が登録する: zen.exe = <see cref="HeadlessAssetEditHost"/>、エディタ = 開いている実体へ当てる実装)。
+    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。違いは <see cref="IAssetEditHost"/> /
+    /// <see cref="ILevelEditHost"/> の実装だけ(呼び出し側が登録する: zen.exe = <see cref="HeadlessAssetEditHost"/> / <see cref="HeadlessLevelEditHost"/>、
+    /// エディタ = 開いている実体・開いている文書へ当てる実装)。
     /// 自分を子プロセスで起動する計測・ランタイムやエディタの起動など、プロセスに縛られる op のハンドラは zen.exe 側に残す。
     /// </summary>
     public static class HeadlessOperationHandlers
@@ -44,6 +45,15 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse, AssetsDescribeHandler>();
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
             services.AddOperationHandler<AssetsSetRequest, AssetsSetResponse, AssetsSetHandler>();
+            // レベルのコンポーネントの値(SceneEditModel.md §4)。確定の窓口 = ILevelEditHost(呼び出し側が登録する)。
+            services.AddOperationHandler<LevelSetRequest, LevelSetResponse, LevelSetHandler>();
+            // レベルの構造編集(SceneEditModel.md §5)。組み立てと検証は GUI と共通の EntityEdits。
+            services.AddOperationHandler<LevelEntityListRequest, LevelEntityListResponse, LevelEntityListHandler>();
+            services.AddOperationHandler<LevelEntityCreateRequest, LevelStructureResponse, LevelEntityCreateHandler>();
+            services.AddOperationHandler<LevelEntityDeleteRequest, LevelStructureResponse, LevelEntityDeleteHandler>();
+            services.AddOperationHandler<LevelEntityReparentRequest, LevelStructureResponse, LevelEntityReparentHandler>();
+            services.AddOperationHandler<LevelComponentAddRequest, LevelStructureResponse, LevelComponentAddHandler>();
+            services.AddOperationHandler<LevelComponentRemoveRequest, LevelStructureResponse, LevelComponentRemoveHandler>();
             // マテリアルの組み立て/インスタンス/メッシュ slot の割り当て(取り込んだシーンのマテリアル組み替え)。
             services.AddTransient<MaterialOperationFiles>();
             services.AddOperationHandler<MaterialCreateRequest, MaterialCreateResponse, MaterialCreateHandler>();

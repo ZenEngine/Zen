@@ -72,7 +72,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
             // Prefab の中に置かれた Prefab はツリーにも出ず、編集も保存も伝播もされない。
             Document = new EntityDocument(asset, undo, extensions);
             _instances?.Track(Document); // ネストしている Prefab の更新をこの窓にも届ける
-            Document.Changed += _ => RebuildTree();
+            Document.Changed += OnDocumentChanged;
             Document.DirtyChanged += OnDocumentDirtyChanged; // シェルフの Save 活性/● 表示
             // 配置済みインスタンスへのライブ反映。起点は履歴の Completed = **確定**の単位(単発の Set・ジェスチャの
             // 確定・構造変更・Undo/Redo・取り消し)で、ドラッグ途中の値では発火しない。詳細パネルの ValueChanged は
@@ -156,6 +156,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
             _details?.Dispose();
             _details = null;
             _instances?.Untrack(Document);
+            Document.Changed -= OnDocumentChanged;
             Document.DirtyChanged -= OnDocumentDirtyChanged;
             Undo.Completed -= OnEditCompleted;
             if (EditorUI.Menus is { } menuService)
@@ -200,9 +201,24 @@ namespace ZenEditor.PrefabEditor.ViewModels
         private void OnDocumentDirtyChanged(bool dirty) => IsDirty = dirty;
 
         /// <summary>
+        /// 値だけの変更(<see cref="SetComponentValuesChange"/> だけのバッチ = 詳細パネルの編集・その Undo)はツリーを作り直さず
+        /// 詳細パネルの値を読み直す。作り直すと選択ノードが差し替わり、編集中の詳細パネルが破棄される(スクラブが途切れる)。
+        /// 構造の変更が 1 つでも混じれば作り直す(本体の DetailPanelRefreshContribution と同じ規則。Docs/Design/SceneEditModel.md §3.4)。
+        /// </summary>
+        private void OnDocumentChanged(SceneChangeBatch batch)
+        {
+            if (batch.Changes.All(change => change is SetComponentValuesChange))
+            {
+                _details?.RefreshValues();
+                return;
+            }
+            RebuildTree();
+        }
+
+        /// <summary>
         /// 選択行の詳細パネル(エンティティ行=そのエンティティ、コンポーネント行=属するエンティティ)。
         /// レベルと同じ**エンティティモード**(コンポーネント別グループ + 上部 Add Component)で表示する。
-        /// 詳細編集は document を通らないが、未保存マークと上書きの記録はパネル自身が document へ伝える。
+        /// 値の編集は document の編集入口で確定する(Undo・未保存マーク・上書きの記録が他の編集と同じ経路。SceneEditModel.md)。
         /// Prefab の上書き表示(元の値・変更マーク・Revert)は本体パネルと同じ <see cref="PrefabDetailBinding"/> を掛ける。
         /// **遅延構築**: DetailPanelViewModel は内部で Avalonia コントロール(編集子)を組むため、
         /// ヘッドレスの VM 単体テストが選択変更でプラットフォーム初期化に触れないよう、読取時に構築する。
@@ -254,7 +270,11 @@ namespace ZenEditor.PrefabEditor.ViewModels
                 factory: _entities,   // Add Component の候補列挙 + 生成
                 document: Document,   // 追加/削除はこの窓の document 経由(id 採番/undo/dirty 一括)
                 editors: _editors,
-                customizations: _customizations);
+                customizations: _customizations)
+            {
+                // ツリーの削除(DeleteSelected)と同じ規則。
+                CanRemoveComponent = static (_, component) => CanRemoveComponent(component),
+            };
             if (node.Component is { } component)
             {
                 entity.ActiveComponent = component; // コンポーネント行選択はそのグループを主役に
@@ -267,21 +287,24 @@ namespace ZenEditor.PrefabEditor.ViewModels
             return details;
         }
 
+        /// <summary>
+        /// この窓で取り除けるコンポーネントか。ネスト Prefab 由来(派生)は構造を変えない(そのネスト Prefab を開いて編集)。
+        /// ツリーの削除と詳細パネルの削除ボタン(<see cref="DetailPanelViewModel.CanRemoveComponent"/>)が同じこれを見る。
+        /// </summary>
+        public static bool CanRemoveComponent(ComponentInstance component) => component.DerivedFrom == null;
+
         /// <summary>選択エンティティの子として新しいエンティティを追加する(選択が無ければルート直下)。</summary>
         [RelayCommand]
         public void AddEntity()
         {
             EntityId parent = Selected?.Entity?.Id ?? EntityId.None;
-            var entity = new Entity("Entity") { Id = Document.AllocateEntityId() };
-            if (_entities.CreateDefaultComponent() is { } component)
+            // レベルの作成メニュー・外からの操作と同じ組み立て(既定コンポーネント・id 採番・末尾へ挿入)。
+            EntityEdits.CreatePlan plan = EntityEdits.PlanCreate(Document, _entities, "Entity", Array.Empty<string>(), parent);
+            if (plan.Entity is not { } entity)
             {
-                component.Id = Document.AllocateComponentId();
-                entity.AddComponent(component);
+                return;
             }
-            int index = parent.IsValid
-                ? Document.Index.TryGetEntity(parent, out Entity p) ? p.Children.Count : 0
-                : Document.Asset.Entities.Count;
-            Document.ApplyLocalChange(new CreateEntity(entity, parent, index));
+            Document.ApplyLocalChanges(plan.Changes, "Create Entity");
             SelectEntity(entity.Id);
         }
 
@@ -380,12 +403,15 @@ namespace ZenEditor.PrefabEditor.ViewModels
             }
             if (selected.Component is { } component)
             {
-                if (component.DerivedFrom != null)
+                if (!CanRemoveComponent(component))
                 {
                     Refuse("ネスト Prefab の中のコンポーネントは消せない(そのネスト Prefab を開いて編集)");
                     return;
                 }
-                Document.ApplyLocalChange(new RemoveComponentChange(entity.Id, component));
+                if (EntityEdits.PlanRemoveComponent(entity, component) is { Error: null } plan)
+                {
+                    Document.ApplyLocalChanges(plan.Changes, "Remove Component");
+                }
                 return;
             }
             if (entity.DerivedFrom != null)

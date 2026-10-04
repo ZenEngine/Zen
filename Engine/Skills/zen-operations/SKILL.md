@@ -42,6 +42,10 @@ op があるかどうかは設計書ではなく `zen <group> --help` で確か�
 |---|---|
 | アセットを探す | `assets find <Query>` |
 | シーンの階層と値を見る | `scene dump [--depth N] [--components] [--entity id]`、選択は `selection get` |
+| レベルのエンティティ・コンポーネントの id を調べる(エディタ不要) | `level entity list <Level> [--type LightComponent] [--name N] [--entity Id] [--components]`(開いていれば開いている文書を読む)|
+| レベルにエンティティを足す/消す/付け替える | `level entity create <Level> [--name N] [--parent Id] [--components A B]` / `level entity delete <Level> <Id>` / `level entity reparent <Level> <Id> [--parent Id]`(GUI と同じ組み立て = requires 解決・Undo 1 段)|
+| コンポーネントを足す/外す | `level component add <Level> <EntityId> <型名>` / `level component remove <Level> <EntityId> <ComponentId か型名>` |
+| レベルのコンポーネントの値を変える | `level set <Level> <EntityId> <ComponentId か型名> '<JSON>' [--dry-run] [--no-save]`(書いたフィールドだけ。値の形は `scene dump --components` と同じ。開いているレベルは GUI と同じ Undo に乗る)|
 | データ資産(ScriptData)の項目・制約を知る → 読む → 変える | `assets describe` → `assets get` → `assets set <Path> '<JSON>' [--dry-run] [--no-save]` |
 | 画で確かめる | `viewport screenshot [--view N] [--out path]`(一覧は `viewport list`) |
 | ログで確かめる | `log tail --min-level warning [--source Runtime]` |
@@ -81,12 +85,19 @@ op があるかどうかは設計書ではなく `zen <group> --help` で確か�
 - **Git Bash から仮想パス(`/Game/...`)を渡すと Windows のパスへ書き換えられる。** エラーにならず「0 件」「見つからない」で返るので
   気づきにくい(`assets find /Game/...` が `total: 0`)。`MSYS_NO_PATHCONV=1` を付けるか PowerShell から呼ぶ。
 - `cook` と `runtime run` の仮想パスは拡張子 `.znasset` まで書く。ほかの op は `assets find` が返したパスをそのまま使う。
+- **PowerShell 5.1 からネイティブ exe へ JSON を渡すと `"` が落ちる**(`level set` / `assets set` が「valid JSON ではない」で終了コード 2)。
+  JSON 引数は Bash から単一引用符で渡す(`MSYS_NO_PATHCONV=1` も付ける)。
 - 呼び出しプロセスで実行する一括の op(`assets import` / `level import-scene` / `reimport-scene` / `resave-assets` / `bake-placement` など)を
   エディタ起動中に走らせると、エディタがロード済みのアセットは読み直されない(応答の診断に警告が出る)。開き直すかエディタを再起動してもらう。
 - 編集タブが開いているアセット・ブラシのストローク中のアセットへの書き込みは拒否される(Operations.md §3.1)。
 - `zen mcp` を引数なしで起動するとサーバーになり、stdin が閉じると応答前に終わる。手で試すときは stdin を開いたままにする。
 - `runtime run` の `--at` に存在しないコンソールコマンドを書いても起動は成功する。応答のログ末尾に「不明なコマンド」が出ていないか見る。
   終了は `app.quit`(`quit` というコマンドは無い)。
+- `runtime run` は既定で Play(`--play true`)なのでゲームカメラが画面を持ち、`camera.set` は効かない(ログには「実行」と出る)。
+  決めた視点で撮るときは `--play false`(自由カメラ。ライトのギズモなど編集用の表示も写る)。
+- `level import-scene --replace` は同名の `M_` マテリアルを使い回す(編集を守るため)。インポータの変更をマテリアルへ反映するには、
+  その `M_` を消してから取り込み直す。FBX の変換 DLL は cook ツールの構成(既定 Profile = `binaries/tools/profile/`)から読むので、
+  `Fbx2AssetHost` を直したら Profile もビルドする。
 
 ## 7. operation を足すとき
 

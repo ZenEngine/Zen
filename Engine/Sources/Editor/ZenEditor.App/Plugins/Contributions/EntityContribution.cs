@@ -84,38 +84,15 @@ namespace ZenEditor.App.Plugins.Contributions
             }
             EntityDocument doc = _scene.ActiveDocument!;
 
-            ComponentInstance? component = typeName is null
-                ? _factory.CreateDefaultComponent()
-                : _factory.CreateComponent(typeName);
-
-            var entity = new Entity
+            // 組み立て(requires 解決・id 採番)は EntityEdits、適用は EntityDocument 一本(索引維持・Undo・Changed 通知が一括)。
+            // 外からの操作(level.entity.create)も同じ計画を使う。
+            EntityEdits.CreatePlan plan = EntityEdits.PlanCreate(doc, _factory, $"Entity {++_counter}",
+                typeName is null ? System.Array.Empty<string>() : new[] { typeName }, EntityId.None);
+            if (plan.Entity is not { } entity)
             {
-                Id = doc.AllocateEntityId(),
-                Name = $"Entity {++_counter}",
-                TypeLabel = component?.Type.Name ?? string.Empty,
-            };
-            if (component != null)
-            {
-                // schema の requires(C++ ZNCLASS(RequireComponent))を文書側でも解決する
-                // (エディタの真実は EntityDocument——ランタイム World の自動追加だけでは文書に残らない)。
-                // 依存を先に追加=文書の並びも 要求 → 依存 になる。
-                foreach (ZnClass required in _factory.RequiredComponentClasses(component.Type))
-                {
-                    if (_factory.DerivesFrom(component.Type, required.Name)
-                        || _factory.CreateComponent(required.Name) is not { } dependency)
-                    {
-                        continue; // 主コンポーネント自身が満たす(多相一致)/未知型
-                    }
-                    dependency.Id = doc.AllocateComponentId();
-                    entity.AddComponent(dependency);
-                }
-                component.Id = doc.AllocateComponentId();
-                entity.AddComponent(component);
-                entity.ActiveComponent = component;
+                return; // 型不明(メニューは schema 由来なので通常起きない)
             }
-
-            // 編集入口は EntityDocument 一本(索引維持・Undo・Changed 通知が一括)。
-            doc.ApplyLocalChange(new CreateEntity(entity, EntityId.None, doc.Asset.Entities.Count));
+            doc.ApplyLocalChanges(plan.Changes, "Create Entity");
             _selection.SetSelection(new object[] { entity }, source: this);
         }
     }

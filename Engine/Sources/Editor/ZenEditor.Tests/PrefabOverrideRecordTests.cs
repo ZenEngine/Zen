@@ -26,17 +26,6 @@ namespace ZenEditor.Tests
             public PrefabAsset? Load(AssetId id) => _prefabs.TryGetValue(id, out PrefabAsset? p) ? p : null;
         }
 
-        /// <summary>詳細パネルのスロット書き込みの代役: 値を書き、履歴の通知の中で「この個体を編集した」と知らせる。</summary>
-        private sealed class SlotEdit(EntityDocument document, Entity entity, string axis, float before, float after)
-            : IUndoChange, IUndoChangeNotification
-        {
-            public string Label => "Edit " + axis;
-            public bool AffectsContent => true;
-            public void Undo() => Write(entity, axis, before);
-            public void Redo() => Write(entity, axis, after);
-            public void NotifyApplied(UndoOrigin origin) => document.NotifyValuesEdited(new[] { entity.Id });
-        }
-
         private static TypeRegistry BuildSchema()
         {
             var vector3 = new ZnStruct
@@ -107,8 +96,16 @@ namespace ZenEditor.Tests
 
             public bool Overridden(string path) => Extension.IsOverridden(Doc, ComponentLink, path);
 
-            public void Edit(string axis, float value) =>
-                Undo.Execute(new SlotEdit(Doc, Root, axis, (float)Read(Root, axis), value));
+            /// <summary>詳細パネルと同じ経路で書く: 文書付きの対象のスロット → PropertyEditSession → 文書の編集入口で確定。</summary>
+            public void Edit(string axis, float value)
+            {
+                ComponentInstance component = Root.Components.Single();
+                Property translation = Schema.GetAllFields(component.Type).Single(f => f.Name == "_translation");
+                Property field = Schema.FindStruct("Vector3f")!.Fields.Single(f => f.Name == axis);
+                IValueSlot slot = new ComponentPropertyTarget(Doc, Root.Id, component).Slot(translation).Child(field);
+                using var edit = new PropertyEditSession(new[] { slot }, Undo, "Edit " + axis);
+                edit.Set(new ScalarValue(value));
+            }
 
             public IReadOnlyList<PropertyOverrideRecord> Saved()
             {

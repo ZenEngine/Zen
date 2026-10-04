@@ -1,10 +1,8 @@
 using System;
-using System.Linq;
 using ZenEditor.Core.Assets;
 using ZenEditor.DetailPanel.ViewModels;
 using ZenEditor.Prefab;
 using ZenEditor.Reflection;
-using ZenEditor.Reflection.Entities;
 
 namespace ZenEditor.PrefabEditor.Integration
 {
@@ -62,17 +60,13 @@ namespace ZenEditor.PrefabEditor.Integration
         /// <summary>編集対象がテンプレート由来のコンポーネントなら、その所属ドキュメントと派生マーカ。</summary>
         private static (EntityDocument Document, PrefabLink Link)? Link(DetailPanelViewModel detail, IPropertyTarget target)
         {
-            // 詳細パネルはコンポーネントの StructValue を DocumentTarget で直接編集している。
-            // その StructValue を持つコンポーネントが「テンプレート由来」なら、テンプレート値が元の値。
-            if (detail.EditingDocument is not { } document
-                || target is not DocumentTarget documentTarget
-                || detail.TargetEntities.FirstOrDefault() is not { } entity)
-            {
-                return null;
-            }
-            ComponentInstance? component = entity.Components
-                .FirstOrDefault(c => ReferenceEquals(c.Values, documentTarget.Document));
-            return component?.DerivedFrom is PrefabLink link ? (document, link) : null;
+            // 文書に属するコンポーネントは ComponentPropertyTarget で編集している(Docs/Design/SceneEditModel.md §3.5)。
+            // そのコンポーネントが「テンプレート由来」なら、テンプレート値が元の値。表示中の文書の対象だけを扱う。
+            return target is ComponentPropertyTarget component
+                && ReferenceEquals(component.Document, detail.EditingDocument)
+                && component.Component.DerivedFrom is PrefabLink link
+                ? (component.Document, link)
+                : null;
         }
 
         private sealed class Detacher : IDisposable

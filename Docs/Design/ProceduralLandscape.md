@@ -512,7 +512,7 @@ PlacementLayer{
   - Road / Generic: Height = 曲線の Y、HalfWidth / Shoulder / EmbankmentDrop = コンポーネント値。
   - River: Height = 曲線の Y − depth(川底)、EmbankmentDrop = depth + bankHeight(法肩の外縁で川底 → 土手)、blend Auto = Min(掘るだけで盛らない)。Kind = Water(DistanceWater の種)。
 - 層: 種類ごとに `Splines` 層 "Road" / "River" / "Spline" を(無ければ末尾 = 最後に適用へ)足し、`TerrainSpline.LayerId` に束縛する。**cooker**(`Tools/TerrainCooker/main.cpp`)は Splines 層を生成するとき `LayerId == 層の Id` のスプラインと `LayerId` 空(旧データ互換)のスプラインだけを描く = Decima の Road Layer / River Layer のように層ごとに表示 / 順序を扱える。
-- 起動: `ISceneService.Edited`(構造 / コンポーネント値 / Undo / ランタイムからの visualizer 書き戻し)と `EntityDocument.ValuesEdited`(詳細パネル)を 250 ms でまとめてレベル全体を読み直し(スプラインは少数)、結果が**変わった地形だけ** `MarkDirty` → `TerrainEditContribution.NotifyTerrainChanged`(未アタッチなら地形をアタッチしてライブ cook を予約 / 同じ地形なら指紋比較 / 別の地形を編集中なら保存 → 再 cook)。ブラシモードでなくても反映される。
+- 起動: `ISceneService.Edited`(構造 / コンポーネント値(詳細パネルの編集も含む。SceneEditModel.md)/ Undo / ランタイムからの visualizer 書き戻し)を 250 ms でまとめてレベル全体を読み直し(スプラインは少数)、結果が**変わった地形だけ** `MarkDirty` → `TerrainEditContribution.NotifyTerrainChanged`(未アタッチなら地形をアタッチしてライブ cook を予約 / 同じ地形なら指紋比較 / 別の地形を編集中なら保存 → 再 cook)。ブラシモードでなくても反映される。
 - Undo: スプライン / コンポーネントの Undo は文書の変更として来る → 同じ経路で作り直す。アセット側に Undo は積まない(派生物)。保存で確定。
 - 制限: 地形アセットを複数レベルで共有すると、開いていないレベル由来の生成物は消える(v0。Tag にレベル id を含めるのが次)。
 

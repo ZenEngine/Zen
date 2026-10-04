@@ -547,7 +547,7 @@ C++:
     schema `disallowMultiple` → エディタ `ZnClass.DisallowMultiple`)。宣言した型とその派生は 1 Entity に 1 個まで。
     付けた型: Transform / RigidBody / CharacterController / Terrain / Animation / PlayerInput(所有するシステムが Entity から型で 1 個だけ引く型)。
     生成の入口(`CreateNativeComponent`)は 2 個目を作らず、同じ実型なら既存の 1 個へまとめて警告する。エディタは
-    `EntityComponentAdder.CanAdd`(追加の拒否 / 候補の非表示)
+    `EntityEdits.CanAddComponent`(追加の拒否 / 候補の非表示)
   - **追加メニューは opt-in**(2026-09-22): `ZNCLASS(AddComponentMenu = "カテゴリ/…/表示名")`(HeaderTool → `ZEN_REFLECT_ADD_COMPONENT_MENU`
     → `TypeInfo::GetAddComponentMenu` → schema `addComponentMenu` → エディタ `ZnClass.AddComponentMenu` / `IsAddable`)、C# は
     `[Component, AddComponentMenu("Scripts/…")]`(SchemaExport / SourceGen が同じキーを出す。New C# Script のテンプレートも付ける)。
@@ -583,7 +583,7 @@ C++:
   - テスト: `ObjectRefPropertyTest`(`SameTypeComponentsStaySeparateIndividuals` = spawn / 参照 / 複製が個体ごと、
     `DisallowMultipleTypesAreNotDuplicated`)、`EntityAssemblyTest.ScriptIndividualsAreAnchors_…`、`ScriptObjectRefTest`
     (partner に同じスクリプト型を 2 個: 個体として 2 個取れる / 参照は 2 個目 / ライフサイクル開始時点で参照が入っている = 7)、
-    C# `EntityComponentAdderTests`(同型 2 個可 / DisallowMultiple は派生も含めて拒否)。C++ Engine 156・Scripting 29・C# 1111 通過
+    C# `EntityEditsTests`(旧 EntityComponentAdderTests)(同型 2 個可 / DisallowMultiple は派生も含めて拒否)。C++ Engine 156・Scripting 29・C# 1111 通過
   - エディタ同期の受信側の単体テスト = **`EditorRuntimeTests`**(新設。`SceneSyncWorldApplierTest` 7 件: id キーの作成 / 更新 / 削除・
     別 Entity 宛の同じ id・id を持たない旧送信側の互換・DisallowMultiple・参照が同型 2 個のうち指した方へ入る(送り直し後)・
     スクリプト個体とスナップショットのバッチ・Entity の対応表)。受信側は `RenderSceneBinder*`(nullptr 可)を取り、GPU もエディタも

@@ -40,6 +40,14 @@ namespace ZenEditor.Core.Assets
         /// <summary>このドキュメントの編集が積まれる Undo 履歴(詳細パネルが「どのドキュメントのプロパティか」を引く鍵にもなる)。</summary>
         public IUndoRedo Undo => _undo;
 
+        private EntityDocumentValueOwner? _valueOwner;
+
+        /// <summary>
+        /// 詳細パネルのスロットの持ち主(<see cref="ComponentPropertyTarget"/>)。値の書き込みを <see cref="ApplyLocalChanges"/> で確定する
+        /// (Docs/Design/SceneEditModel.md §3.2)。
+        /// </summary>
+        public Reflection.IValueSlotOwner ValueOwner => _valueOwner ??= new EntityDocumentValueOwner(this);
+
         /// <summary>この document の編集セッション(保存はこれを <see cref="IAssetManager.SaveAsync"/> へ渡す)。</summary>
         public IAssetSession Session => _session;
 
@@ -377,14 +385,70 @@ namespace ZenEditor.Core.Assets
             _undo.Execute(new SceneUndoChange(this, Array.AsReadOnly(changes.ToArray()), label ?? changes[0].Label));
         }
 
+        /// <summary>
+        /// 詳細パネルの値の確定(<see cref="EntityDocumentValueOwner"/>)。<see cref="ApplyLocalChanges"/> と同じ 1 経路で、加えて
+        /// 編集したハンドルの観測者(<paramref name="notify"/>)を同じ記録に添える。値だけの記録は、まとめるトランザクション(ライブ編集)の中で
+        /// 同じコンポーネントへの続いた確定と 1 つにまとまる(Docs/Design/SceneEditModel.md §3.2)。
+        /// </summary>
+        internal void ApplyValueChanges(IReadOnlyList<SetComponentValuesChange> changes, string label, Action<UndoOrigin>? notify)
+        {
+            if (changes.Count == 0)
+            {
+                return;
+            }
+            if (_undo.IsRestoring)
+            {
+                foreach (SetComponentValuesChange change in changes)
+                {
+                    change.Apply(this);
+                }
+                RaiseChanged(changes.ToArray());
+                return;
+            }
+            _undo.Execute(new SceneUndoChange(this, Array.AsReadOnly<ISceneChange>(changes.ToArray()), label, notify));
+        }
+
         // モデルへの適用と通知を分離する。通知は履歴の記録/カーソルの更新後に呼ばれるので、
         // Outliner や SceneSync の例外を「モデルの復元失敗」として扱わない。
         private sealed class SceneUndoChange(
-            EntityDocument document, IReadOnlyList<ISceneChange> changes, string label)
-            : IUndoChange, IUndoChangeNotification
+            EntityDocument document, IReadOnlyList<ISceneChange> changes, string label, Action<UndoOrigin>? notify = null)
+            : IUndoChange, IUndoChangeNotification, IMergeableUndoChange, IUndoChangeState
         {
             public string Label => label;
             public bool AffectsContent => true;
+
+            /// <summary>値だけの記録が A → B → A と戻った(まとめた結果が何も変えない)なら空 = 履歴から消える。</summary>
+            public bool IsEmpty => changes.All(change => change is SetComponentValuesChange { IsNoOp: true });
+
+            /// <summary>
+            /// 値だけの記録どうし(同じ文書・同じ観測者・同じコンポーネントの並びで、前の新値 = 後の旧値)を 1 つにまとめる。
+            /// 構造の変更を含む記録・別の観測者の記録はまとめない(まとめると Undo の単位や通知先が変わる)。
+            /// </summary>
+            public bool TryMerge(IUndoChange newer, out IUndoChange merged)
+            {
+                merged = this;
+                if (newer is not SceneUndoChange next || !ReferenceEquals(next.Document, document)
+                    || !Equals(next.Notify, notify) || next.Changes.Count != changes.Count)
+                {
+                    return false;
+                }
+                var combined = new ISceneChange[changes.Count];
+                for (int i = 0; i < changes.Count; i++)
+                {
+                    if (changes[i] is not SetComponentValuesChange earlier || next.Changes[i] is not SetComponentValuesChange later
+                        || earlier.MergeWith(later) is not { } joined)
+                    {
+                        return false;
+                    }
+                    combined[i] = joined;
+                }
+                merged = new SceneUndoChange(document, Array.AsReadOnly(combined), label, notify);
+                return true;
+            }
+
+            private EntityDocument Document => document;
+            private IReadOnlyList<ISceneChange> Changes => changes;
+            private Action<UndoOrigin>? Notify => notify;
 
             public void Redo()
             {
@@ -411,6 +475,8 @@ namespace ZenEditor.Core.Assets
                 catch (Exception exception) { (failures ??= new()).Add(exception); }
                 try { document.RaiseChanged(changes, origin is UndoOrigin.Undo or UndoOrigin.Rollback); }
                 catch (Exception exception) { (failures ??= new()).Add(exception); }
+                try { notify?.Invoke(origin); }
+                catch (Exception exception) { (failures ??= new()).Add(exception); }
                 if (failures != null)
                 {
                     throw new AggregateException("Scene change observers failed.", failures);
@@ -419,26 +485,11 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>
-        /// 未保存にする。構造変更(ApplyLocalChange)は自動で立つが、プロパティ編集など document の
-        /// 変更コマンドを経由しない編集(detail panel の slot 書込み + memento undo)から明示的に呼ぶ。
+        /// 未保存にする。編集(<see cref="ApplyLocalChange"/>)は自動で立つので、文書の内容を変えずに未保存にしたいとき
+        /// (拡張のブロブだけが変わった等)に呼ぶ。値の編集は詳細パネルも含めて <see cref="ApplyLocalChanges"/> を通す
+        /// (Docs/Design/SceneEditModel.md)。
         /// </summary>
         public void MarkDirty() => _session.MarkDirty();
-
-        /// <summary>
-        /// 変更コマンドを経由しない値編集(詳細パネルのスロット書き込み)が**どの個体に**起きたか。
-        /// <see cref="Changed"/> はコマンド経由の編集しか運ばないので、値の編集を個体単位で追いたい拡張
-        /// (Prefab の上書きの記録など)はこちらも購読する。Undo/Redo による書き戻しでも飛ぶ。
-        /// </summary>
-        public event Action<IReadOnlyList<EntityId>>? ValuesEdited;
-
-        /// <summary>詳細パネル等、スロットへ直接書いた側が呼ぶ(<see cref="MarkDirty"/> と対)。</summary>
-        public void NotifyValuesEdited(IReadOnlyList<EntityId> entities)
-        {
-            if (entities != null && entities.Count != 0)
-            {
-                ValuesEdited?.Invoke(entities);
-            }
-        }
 
         /// <summary>保存後など、未保存状態を解除する。</summary>
         public void ClearDirty() => _session.MarkSaved();
@@ -523,7 +574,8 @@ namespace ZenEditor.Core.Assets
         internal IList<Entity> SiblingList(EntityId parent) =>
             parent.IsValid ? GetEntity(parent).Children : Asset.Entities;
 
-        internal int IndexInParent(EntityId id)
+        /// <summary>親(ルートなら文書直下)の子の並びでの位置(文書に無い id は KeyNotFoundException)。</summary>
+        public int IndexInParent(EntityId id)
         {
             EntityId parent = Index.ParentOf(id);
             return SiblingList(parent).IndexOf(GetEntity(id));

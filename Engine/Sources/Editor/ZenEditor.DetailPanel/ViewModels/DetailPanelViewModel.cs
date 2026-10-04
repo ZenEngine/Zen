@@ -372,12 +372,6 @@ namespace ZenEditor.DetailPanel.ViewModels
         public event Action? ValueChanged;
 
         /// <summary>
-        /// Entity values changed in the document and targets captured when the property rows were built.
-        /// Undo/Redo can invoke this after selection has moved to another entity.
-        /// </summary>
-        public event Action<EntityDocument, IReadOnlyList<EntityId>>? EntityValuesChanged;
-
-        /// <summary>
         /// 行の「元の値」の供給元(<see cref="DetailRowContext.Baseline"/>)。ホストが差し替える。
         /// 未設定ならスキーマ既定が基準。Prefab インスタンスを編集しているときはテンプレートの値を返す実装が
         /// 挿さり、変更マーク(太字)と Reset が "Revert to Prefab" になる(基盤は Prefab を知らない)。
@@ -393,23 +387,26 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>行の絞り込み(<see cref="DetailRowContext.PropertyFilter"/>)。ホストが差し替え、変えたら <see cref="Refresh"/>。</summary>
         public Func<PropertyHandle, bool>? PropertyFilter { get; set; }
 
+        /// <summary>
+        /// コンポーネントを取り除いてよいか(文書ごとの制約。ホストが差し替える)。見出しの削除ボタンの表示と
+        /// <see cref="RemoveComponentCommand"/> の実行の両方がこれを見る(片方だけだと別の入口から迂回できる)。
+        /// 未設定なら文書に属するコンポーネントは全部取り除ける。例: Prefab エディタはネスト Prefab 由来を拒否する。
+        /// </summary>
+        public Func<Entity, ComponentInstance, bool>? CanRemoveComponent { get; set; }
+
+        private bool AllowsRemove(Entity entity, ComponentInstance component) =>
+            Document is { } document && document.Index.TryGetEntity(entity.Id, out _)
+            && (CanRemoveComponent?.Invoke(entity, component) ?? true);
+
         private DetailRowContext Context()
         {
-            EntityDocument? document = Document;
-            IEnumerable<Entity> entities = _entity != null ? new[] { _entity } : _entities;
-            // IDs alone are only document-local. A stale selection from another document must not be
-            // treated as this document's entity merely because its ID happens to match.
-            IReadOnlyList<EntityId> targets = Array.AsReadOnly(entities
-                .Where(entity => document != null && document.Index.TryGetEntity(entity.Id, out Entity current)
-                    && ReferenceEquals(current, entity))
-                .Select(entity => entity.Id).ToArray());
             return new DetailRowContext
             {
                 Registry = _registry,
                 Editors = _editors,
                 RequestRebuild = RebuildAll,
                 Undo = _undo,
-                ValueChanged = () => NotifyValuesChanged(document, targets),
+                ValueChanged = NotifyValuesChanged,
                 Baseline = Baseline,
                 IsOverridden = IsOverridden,
                 Revert = Revert,
@@ -417,28 +414,12 @@ namespace ZenEditor.DetailPanel.ViewModels
             };
         }
 
-        private void NotifyValuesChanged(EntityDocument? document, IReadOnlyList<EntityId> targets)
+        // エンティティの値編集の後始末(dirty・Prefab の上書き記録・ランタイムへの再送)は持たない: コンポーネントの書き込みは
+        // ComponentPropertyTarget の持ち主(文書)が ApplyLocalChanges で確定し、購読側は文書の変更通知で追従する
+        // (Docs/Design/SceneEditModel.md §3)。ここはホストへのライブ通知だけ。
+        private void NotifyValuesChanged()
         {
             List<Exception>? failures = null;
-            if (document != null && targets.Count > 0)
-            {
-                // 値編集は PropertyHandle がスロットへ直接書き、document の変更コマンドを通らない。
-                // 「未保存になった」「この個体の値が編集された」の 2 つは編集の事実そのものなので、
-                // ホストの配線に任せず**パネルが document へ必ず伝える**。ここを外側の Contribution に
-                // 置くと、窓ローカルのパネル(Prefab エディタ等)で結線漏れが起きて上書きが記録されない。
-                try { document.MarkDirty(); }
-                catch (Exception error) { (failures ??= new()).Add(error); }
-                try { document.NotifyValuesEdited(targets); }
-                catch (Exception error) { (failures ??= new()).Add(error); }
-            }
-            if (document != null && targets.Count > 0 && EntityValuesChanged is { } entityObservers)
-            {
-                foreach (Action<EntityDocument, IReadOnlyList<EntityId>> observer in entityObservers.GetInvocationList())
-                {
-                    try { observer(document, targets); }
-                    catch (Exception error) { (failures ??= new()).Add(error); }
-                }
-            }
             if (ValueChanged is { } observers)
             {
                 foreach (Action observer in observers.GetInvocationList())
@@ -534,6 +515,16 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// <summary>クラス定義をレジストリの現行版へ引き直す(ライブ更新後の古い参照対策。無ければそのまま)。</summary>
         private ZnClass LatestClass(ZnClass cls) => _registry.FindClass(cls.Id) ?? cls;
 
+        /// <summary>
+        /// コンポーネントの編集対象。エンティティが表示中の文書に属する(索引の個体と参照同一)なら文書付き
+        /// (書き込みは文書の編集入口で確定 = Undo・dirty・変更通知が 1 経路。Docs/Design/SceneEditModel.md §3.1)。
+        /// 属さない(古い選択など)ときは値を直接編集するだけの従来の対象。
+        /// </summary>
+        private IPropertyTarget TargetFor(Entity entity, ComponentInstance component) =>
+            Document is { } document && document.Index.TryGetEntity(entity.Id, out Entity indexed) && ReferenceEquals(indexed, entity)
+                ? new ComponentPropertyTarget(document, entity.Id, component)
+                : new DocumentTarget(component.Values);
+
         private List<DetailRow> BuildComponentGroups(Entity entity)
         {
             // Add/Remove は EntityDocument(このシーンに属するとき)経由でのみ。編集不能なら見出しに削除を出さない。
@@ -557,12 +548,12 @@ namespace ZenEditor.DetailPanel.ViewModels
                     IsExpanded = true,
                     Key = "@comp:" + slot + ":" + comp.Id,
                     Component = comp,
-                    IsEditableComponent = editable,
+                    IsEditableComponent = editable && AllowsRemove(entity, comp),
                     IsDerivedComponent = comp.DerivedFrom != null,
                     IsAddedComponent = entityDerived && comp.DerivedFrom == null,
                 };
 
-                var target = new IPropertyTarget[] { new DocumentTarget(comp.Values) };
+                var target = new IPropertyTarget[] { TargetFor(entity, comp) };
                 // ComponentInstance.Type は生成時のクラスを保持し続けるため、表示は常にレジストリの
                 // 現行定義で組む(C# ホットリロードの overlay 後も最新のプロパティが出る)。
                 ZnClass cls = LatestClass(comp.Type);
@@ -604,7 +595,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                         inAll = false;
                         break;
                     }
-                    targets.Add(new DocumentTarget(match.Values));
+                    targets.Add(TargetFor(e, match));
                 }
                 if (!inAll || rows.Any(r => r.Key == "@comp:multi:" + cls.Id))
                 {
@@ -725,7 +716,36 @@ namespace ZenEditor.DetailPanel.ViewModels
         /// 入れ替える)ので、既存ハンドルの読み直しで最新値が取れる。構造変更(コンポーネント増減・
         /// 削除等)はこれでは追従できない — 呼び分けは DetailPanelRefreshContribution。
         /// </summary>
-        public void RefreshValues() => NotifyExternalChanged(_root);
+        public void RefreshValues()
+        {
+            // 値だけの変更でも、配列の要素数が変わっていれば行の数が合わない(要素の追加・削除の Undo / Redo)。そのときは作り直す。
+            if (ArrayShapeChanged(_root))
+            {
+                RebuildAll();
+                return;
+            }
+            NotifyExternalChanged(_root);
+        }
+
+        /// <summary>単一選択の配列行で、要素行の数が今の要素数と食い違っているものがあるか。</summary>
+        private static bool ArrayShapeChanged(IEnumerable<DetailRow> rows)
+        {
+            foreach (DetailRow row in rows)
+            {
+                if (row.Handle is { TargetCount: 1 } handle
+                    && handle.Desc.Type.Kind is TypeKind.Array or TypeKind.Set
+                    && row.IsExpandable
+                    && (handle.AsArray()?.Items.Count ?? 0) != row.Children.Count(child => child.IsArrayElement))
+                {
+                    return true;
+                }
+                if (ArrayShapeChanged(row.Children))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         private static void NotifyExternalChanged(IEnumerable<DetailRow> rows)
         {
@@ -766,7 +786,7 @@ namespace ZenEditor.DetailPanel.ViewModels
             var result = new List<AddComponentCandidate>();
             foreach (string name in _factory.ComponentTypeNames())
             {
-                if (!EntityComponentAdder.CanAdd(entity, _factory, name)) // 同型は複数可。DisallowMultiple の衝突だけ隠す
+                if (!EntityEdits.CanAddComponent(entity, _factory, name)) // 同型は複数可。DisallowMultiple の衝突だけ隠す
                 {
                     continue;
                 }
@@ -777,14 +797,14 @@ namespace ZenEditor.DetailPanel.ViewModels
 
         /// <summary>
         /// 選択中エンティティへ指定型のコンポーネントを追加する。実体は
-        /// <see cref="EntityComponentAdder"/>(requires 解決 + 同型拒否 + EntityDocument 経由 =
-        /// index/undo/dirty 一括)で、レベル / Prefab の両ホストが同じ経路を通る。
+        /// <see cref="EntityEdits"/>(requires 解決 + 同型拒否 + EntityDocument 経由 =
+        /// index/undo/dirty 一括。依存込みで Undo 1 段)で、レベル / Prefab の両ホストと外からの操作が同じ経路を通る。
         /// </summary>
         [RelayCommand]
         private void AddComponent(string typeName)
         {
             if (_entity is not { } entity || _factory == null || Document is not { } doc ||
-                EntityComponentAdder.Add(doc, entity, _factory, typeName) is not { } component)
+                EntityEdits.AddComponent(doc, entity, _factory, typeName) is not { } component)
             {
                 return;
             }
@@ -792,15 +812,16 @@ namespace ZenEditor.DetailPanel.ViewModels
             RebuildAll();
         }
 
-        /// <summary>選択中エンティティからコンポーネントを取り除く(EntityDocument 経由)。</summary>
+        /// <summary>選択中エンティティからコンポーネントを取り除く(<see cref="EntityEdits"/> → EntityDocument)。</summary>
         [RelayCommand]
         private void RemoveComponent(ComponentInstance component)
         {
-            if (_entity is not { } entity || Document is not { } doc)
+            if (_entity is not { } entity || Document is not { } doc || !AllowsRemove(entity, component) ||
+                EntityEdits.PlanRemoveComponent(entity, component) is not { Error: null } plan)
             {
                 return;
             }
-            doc.ApplyLocalChange(new RemoveComponentChange(entity.Id, component));
+            doc.ApplyLocalChanges(plan.Changes, "Remove Component");
             RebuildAll();
         }
 
