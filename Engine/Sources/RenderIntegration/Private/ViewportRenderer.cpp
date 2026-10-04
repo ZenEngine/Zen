@@ -43,6 +43,11 @@ namespace zen
 	// context は非 const: fill 後に今フレームの視点行列を ViewHistory へ保存する(次フレームの prev 行列)。
 	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context)
 	{
+		return RenderViewport(graph, system, context, DisplayOutput{}).color;
+	}
+
+	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context, const DisplayOutput& display)
+	{
 		rhi::Device& device{ system.GetDevice() };
 
 		// 視点・設定・時刻・scene は**同期点で確定したスナップショット**だけを読む(client の CameraState や
@@ -129,6 +134,7 @@ namespace zen
 			view.SetViewTransforms(view.WorldToView(), jitteredProj);
 			view.SetUnjitteredViewProj(unjitteredViewProj); // テンポラル再投影(TAA/SSR/雲)用
 			view.SetJitter(jitterX, jitterY); // GPU カリング側が unjittered を復元するための控え
+			view.SetTemporalAccumulationActive(true); // ノイズの時間位相を回すパス(SSAO / 肌 SSS)が読む
 		}
 
 		// per-view 定数(viewProj + invViewProj + cameraWorldPos + 前フレーム行列)を upload し
@@ -202,6 +208,7 @@ namespace zen
 		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのは同期点で
 		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
+		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
 
 		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5〜§6): 登録既定値 → この view の基底(Override 付き)
 		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
@@ -233,6 +240,8 @@ namespace zen
 		}
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
-		return pipeline.Render(graph, input.scene, view, viewState);
+		ViewportRenderOutput output{};
+		output.color = pipeline.Render(graph, input.scene, view, viewState, &output.hdrColor);
+		return output;
 	}
 }

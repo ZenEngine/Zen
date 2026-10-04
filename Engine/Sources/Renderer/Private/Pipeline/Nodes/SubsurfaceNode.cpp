@@ -46,9 +46,8 @@ namespace zen
 		{
 			return;
 		}
-		// IGN の時間位相は TAA 有効時だけ回す(SSAO と同じ規約。TAA 無しで回すと肌が毎フレームちらつく)。
-		const uint32_t temporalNoiseIndex{ (EffectiveAaMode(ctx.view) == AaMode::Taa)
-			? static_cast<uint32_t>(ctx.view.FrameIndex() % 64) : 0u };
+		// IGN の時間位相はテンポラル蓄積が走るフレームだけ回す(SSAO と同じ規約。蓄積無しで回すと肌が毎フレームちらつく)。
+		const uint32_t temporalNoiseIndex{ TemporalNoiseIndex(ctx.view) };
 		ctx.Write<SceneColorProduct>(subsurfacePass->AddPass(ctx.graph, ctx.view, sceneColorIn, sssDiffuseProduct,
 			gbufferProduct.textures.baseColor, gbufferProduct.textures.rm, sceneDepthIn, temporalNoiseIndex));
 	}

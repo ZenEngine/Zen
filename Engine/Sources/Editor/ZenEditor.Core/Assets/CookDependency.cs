@@ -145,14 +145,15 @@ namespace ZenEditor.Core.Assets
             }
             try
             {
-                hash = AssetHash.OfFileHex(absolutePath, "dep");
+                // 主ソース・TryOpenSource と同じ識別値(.znasset は封筒の値 + SourceContentHash)。AssetSystemV2.md §6。
+                hash = SourceIdentity.OfFile(absolutePath, "dep");
                 return CookDependencyObservation.Present;
             }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {
                 return CookDependencyObservation.Missing;
             }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidDataException)
             {
                 return CookDependencyObservation.Unknown;
             }

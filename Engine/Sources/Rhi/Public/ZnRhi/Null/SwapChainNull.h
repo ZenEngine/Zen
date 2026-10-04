@@ -32,6 +32,13 @@ namespace zen::rhi
 		[[nodiscard]] bool IsDrawable() const noexcept { return !_backBuffers.empty(); }
 		[[nodiscard]] const SwapChainDesc& GetDesc() const { return _desc; }
 
+		/** D3D12 版と同じ契約(形式を色空間に合わせてバックバッファを作り直す)。Null は常に受け付ける。 */
+		bool SetColorSpace(SwapChainColorSpace colorSpace);
+		[[nodiscard]] SwapChainColorSpace GetColorSpace() const noexcept { return _colorSpace; }
+		/** Null にディスプレイは無い(DisplayInfo は常に invalid)。 */
+		bool RefreshDisplayInfo() noexcept { return false; }
+		[[nodiscard]] const DisplayInfo& GetDisplayInfo() const noexcept { return _displayInfo; }
+
 	private:
 		void CreateBackBuffers();
 		void Advance() { _currentBackBufferIndex = (_currentBackBufferIndex + 1) % static_cast<uint32_t>(_backBuffers.size()); }
@@ -40,5 +47,8 @@ namespace zen::rhi
 		SwapChainDesc _desc{};
 		uint32_t _currentBackBufferIndex{ 0 };
 		std::vector<TextureHandle> _backBuffers{};
+		TextureFormat _sdrFormat{ TextureFormat::B8G8R8A8_Unorm };
+		SwapChainColorSpace _colorSpace{ SwapChainColorSpace::Srgb };
+		DisplayInfo _displayInfo{};
 	};
 }

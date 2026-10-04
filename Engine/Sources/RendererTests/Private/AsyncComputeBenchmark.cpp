@@ -279,7 +279,9 @@ namespace zen::test
 		}
 	}
 
-	TEST(AsyncComputeBenchmark, SsaoAndBloomAsyncOnOffInterleaved)
+	// 計測用(合否判定なし)= opt-in。Verify.ps1 の全テスト実行では走らない(RendererTests の時間の約 3 分の 1 を占めていた):
+	//   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=AsyncComputeBenchmark.*
+	TEST(AsyncComputeBenchmark, DISABLED_SsaoAndBloomAsyncOnOffInterleaved)
 	{
 		const BenchConfig configs[]{
 			{ "ssao async0 bloom async0", { u8"r.SSAO.Async 0", u8"r.Bloom.Async 0", nullptr } },
@@ -294,7 +296,7 @@ namespace zen::test
 	* VisBuffer コンピュートリゾルブの async(r.VisBuffer.ResolveAsync)。重ねる相手 = シャドウのラスタ(ShadowNode は
 	* G-Buffer 直後)。マテリアル数を模して 24 バケットへ振り分ける(分類 + バケット毎 DispatchIndirect の実コストを見る)。
 	*/
-	TEST(AsyncComputeBenchmark, VisBufferResolveAsyncOnOffInterleaved)
+	TEST(AsyncComputeBenchmark, DISABLED_VisBufferResolveAsyncOnOffInterleaved)
 	{
 		const BenchConfig configs[]{
 			{ "resolve async0", { u8"r.VisBuffer.ResolveAsync 0", nullptr } },

@@ -158,6 +158,7 @@ namespace ZenEditor.Operations.Contracts
         public string AssetPath { get; init; } = string.Empty;
 
         [Argument(Description = "TOML file (as written by effect.dump)")]
+        [LocalFile]
         public string TomlFile { get; init; } = string.Empty;
 
         [Option("no-shader", Description = "Validate without compiling shaders")]
@@ -188,6 +189,7 @@ namespace ZenEditor.Operations.Contracts
         public string AssetPath { get; init; } = string.Empty;
 
         [Argument(Description = "TOML file (as written by effect.dump)")]
+        [LocalFile]
         public string TomlFile { get; init; } = string.Empty;
     }
 

@@ -39,6 +39,47 @@ namespace
 		bool LoadProduct(zen::ResourceLoadContext&) override { return true; }
 	};
 
+	/**
+	* 結び付けが要る型(MaterialInstance.md §2-2 の検証用)。Hard import の全部(TestResA / TestResB)に結び付く。
+	* `failLink` で結び付けを失敗させる。結び付けた相手のポインタを記録する。
+	*/
+	struct TestResLinked final : zen::Resource
+	{
+		ZN_ASSET_TYPE(u8"Test.DepResLinked");
+		static inline bool failLink{ false };
+		std::vector<zen::Guid> imports{};
+		std::vector<const zen::Resource*> linked{};
+
+		bool LoadProduct(zen::ResourceLoadContext& ctx) override
+		{
+			for (const zen::AssetImportRow& import : ctx.header.imports)
+			{
+				imports.push_back(import.guid);
+			}
+			return true;
+		}
+
+		[[nodiscard]] bool RequiresLink() const noexcept override { return true; }
+
+		[[nodiscard]] bool Link(zen::ResourceLinkContext& context) override
+		{
+			if (failLink)
+			{
+				return false;
+			}
+			for (const zen::Guid& import : imports)
+			{
+				const zen::Resource* target{ context.FindLinked(import) };
+				if (target == nullptr)
+				{
+					return false;
+				}
+				linked.push_back(target);
+			}
+			return true;
+		}
+	};
+
 	class ResourceDependencyTest : public ::testing::Test
 	{
 	protected:
@@ -50,6 +91,8 @@ namespace
 			std::filesystem::create_directories(_dir);
 			_manager.RegisterResourceType<TestResA>();
 			_manager.RegisterResourceType<TestResB>();
+			_manager.RegisterResourceType<TestResLinked>();
+			TestResLinked::failLink = false;
 		}
 
 		void TearDown() override
@@ -304,5 +347,120 @@ namespace
 		EXPECT_NE(_manager.GetState(guidB), zen::ResourceState::Unknown) << "宣言付きの Soft 参照を先読みしていない";
 		_manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 })->Wait();
 		EXPECT_TRUE(_manager.TryGet<TestResB>(guidB).IsValid());
+	}
+
+	//--- 結び付け(Resource::RequiresLink / Link。Docs/Design/MaterialInstance.md §2-2/§2-3)----------------
+
+	// Hard 依存が揃った後に結び付き、結び付けた相手は依存先の現世代。完了コールバックの時点で結び付け済み。
+	TEST_F(ResourceDependencyTest, LinkRunsAfterHardDependenciesAndBeforeCompletion)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidL{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
+		_manager.RegisterAssetPath(guidL, WriteAsset("l.znasset", guidL.value, TestResLinked::kTypeId, { guidA.value }));
+
+		bool linkedAtCallback{ false };
+		const zen::ResourceLoadRequestPtr request{ _manager.Load(zen::Span<const zen::ResourceId>{ &guidL, 1 }) };
+		request->OnCompleted([&]
+		{
+			const zen::TResourcePtr<TestResLinked> linked{ _manager.TryGet<TestResLinked>(guidL) };
+			linkedAtCallback = linked.IsValid() && linked->linked.size() == 1;
+		});
+		request->Wait();
+		EXPECT_TRUE(linkedAtCallback) << "完了コールバックが結び付け前の半完成を見た";
+		const zen::TResourcePtr<TestResLinked> linked{ _manager.TryGet<TestResLinked>(guidL) };
+		ASSERT_TRUE(linked.IsValid());
+		ASSERT_EQ(linked->linked.size(), 1u);
+		EXPECT_EQ(linked->linked[0], _manager.TryGet<TestResA>(guidA).Get());
+	}
+
+	// 結び付けが済んでいない正本は SelfOnly でも公開しない: 依存が読めない(FailedDependency)なら SelfOnly の要求も失敗し、
+	// TryGet(SelfOnly)も返さない(結び付けの要らない型は、従来どおり依存の失敗でも SelfOnly で返る)。
+	TEST_F(ResourceDependencyTest, UnlinkedResourceIsNeverPublishedEvenSelfOnly)
+	{
+		const zen::ResourceId missing{ zen::Guid::Generate() };
+		const zen::ResourceId guidL{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidL, WriteAsset("l.znasset", guidL.value, TestResLinked::kTypeId, { missing.value }));
+
+		const zen::ResourceLoadRequestPtr request{
+			_manager.Load(zen::Span<const zen::ResourceId>{ &guidL, 1 }, zen::LoadPolicy::SelfOnly) };
+		request->Wait();
+		EXPECT_TRUE(request->HasFailures()) << "結び付けていない正本で SelfOnly の要求を成功させた";
+		EXPECT_FALSE(_manager.TryGet<TestResLinked>(guidL, zen::LoadPolicy::SelfOnly).IsValid());
+		EXPECT_EQ(_manager.GetState(guidL), zen::ResourceState::FailedDependency);
+		// 後から来た SelfOnly の要求も(既に FailedDependency の行に対して)成功させない。
+		EXPECT_TRUE(_manager.Load(zen::Span<const zen::ResourceId>{ &guidL, 1 }, zen::LoadPolicy::SelfOnly)->HasFailures())
+			<< "後着の SelfOnly の要求が結び付けを待たずに成功した";
+
+		// 対照: 結び付けの要らない型は、依存の失敗でも SelfOnly で返る(既存の契約を変えていない)。
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId, { missing.value }));
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidA, 1 }, zen::LoadPolicy::SelfOnly)->Wait();
+		EXPECT_TRUE(_manager.TryGet<TestResA>(guidA, zen::LoadPolicy::SelfOnly).IsValid());
+	}
+
+	// 結び付けの失敗 = 自分の失敗(FailedSelf)。それを Hard import する依存元は FailedDependency(Ready にならない)。
+	TEST_F(ResourceDependencyTest, LinkFailureFailsSelfAndDependents)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidL{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId));
+		_manager.RegisterAssetPath(guidL, WriteAsset("l.znasset", guidL.value, TestResLinked::kTypeId, { guidA.value }));
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId, { guidL.value }));
+		TestResLinked::failLink = true;
+
+		const zen::ResourceLoadRequestPtr request{ _manager.Load(zen::Span<const zen::ResourceId>{ &guidB, 1 }) };
+		request->Wait();
+		EXPECT_TRUE(request->HasFailures());
+		EXPECT_EQ(_manager.GetState(guidL), zen::ResourceState::FailedSelf);
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::FailedDependency);
+		EXPECT_FALSE(_manager.TryGet<TestResLinked>(guidL, zen::LoadPolicy::SelfOnly).IsValid());
+
+		// 失敗行の再試行(パスの再登録 = 正本は detach しない)の間も、残っている未結び付けの正本を返さない。
+		_manager.RegisterAssetPath(guidL, WriteAsset("l.znasset", guidL.value, TestResLinked::kTypeId, { guidA.value }));
+		EXPECT_FALSE(_manager.TryGet<TestResLinked>(guidL, zen::LoadPolicy::SelfOnly).IsValid())
+			<< "再試行の開始で未結び付けの正本が公開された";
+		TestResLinked::failLink = false;
+		_manager.Load(zen::Span<const zen::ResourceId>{ &guidL, 1 })->Wait();
+		EXPECT_TRUE(_manager.TryGet<TestResLinked>(guidL).IsValid()) << "再試行で結び付けが成功しない";
+	}
+
+	// 再読み込みは結び付けを推移的にたどる: T を読み直すと、T を import する R(従来どおり)と、R に結び付いた L も読み直される。
+	// R を import するだけ(結び付けない)の M は読み直されない(テクスチャ 1 枚の更新で全メッシュを読み直さない)。
+	TEST_F(ResourceDependencyTest, ReloadFollowsLinksTransitivelyButNotPlainImports)
+	{
+		const zen::ResourceId guidT{ zen::Guid::Generate() };
+		const zen::ResourceId guidR{ zen::Guid::Generate() };
+		const zen::ResourceId guidL{ zen::Guid::Generate() };
+		const zen::ResourceId guidM{ zen::Guid::Generate() };
+		const zen::ResourceId guidM2{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidT, WriteAsset("t.znasset", guidT.value, TestResB::kTypeId));
+		_manager.RegisterAssetPath(guidR, WriteAsset("r.znasset", guidR.value, TestResA::kTypeId, { guidT.value }));
+		_manager.RegisterAssetPath(guidL, WriteAsset("l.znasset", guidL.value, TestResLinked::kTypeId, { guidR.value }));
+		_manager.RegisterAssetPath(guidM, WriteAsset("m.znasset", guidM.value, TestResB::kTypeId, { guidR.value }));
+		_manager.RegisterAssetPath(guidM2, WriteAsset("m2.znasset", guidM2.value, TestResB::kTypeId, { guidM.value }));
+		const zen::ResourceId roots[]{ guidL, guidM2 };
+		_manager.Load(zen::Span<const zen::ResourceId>{ roots, 2 })->Wait();
+		const zen::TResourcePtr<TestResLinked> oldL{ _manager.TryGet<TestResLinked>(guidL) };
+		ASSERT_TRUE(oldL.IsValid());
+
+		const auto reloaded{ _manager.Reload(guidT) };
+		auto contains = [&](const zen::ResourceId& id)
+		{
+			return std::any_of(reloaded.begin(), reloaded.end(), [&](const auto& entry) { return entry.id == id; });
+		};
+		EXPECT_TRUE(contains(guidT));
+		EXPECT_TRUE(contains(guidR)) << "直接の依存元(従来の 1 段)";
+		EXPECT_TRUE(contains(guidL)) << "結び付いた資産を読み直さない = 旧世代の R を持ち続ける";
+		EXPECT_FALSE(contains(guidM)) << "T を import していない(R を import するだけの)資産を読み直した";
+		EXPECT_FALSE(contains(guidM2)) << "import だけの依存元へ推移的に広げた";
+
+		_manager.Load(zen::Span<const zen::ResourceId>{ roots, 2 })->Wait();
+		const zen::TResourcePtr<TestResLinked> newL{ _manager.TryGet<TestResLinked>(guidL) };
+		ASSERT_TRUE(newL.IsValid());
+		EXPECT_NE(newL.Get(), oldL.Get());
+		ASSERT_EQ(newL->linked.size(), 1u);
+		EXPECT_EQ(newL->linked[0], _manager.TryGet<TestResA>(guidR).Get()) << "新しい世代の R に結び付いていない";
 	}
 }

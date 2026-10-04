@@ -6,7 +6,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZenEditor.CLI.Handlers;
+using ZenEditor.Operations.Headless;
+using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Core.Assets;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
@@ -106,7 +107,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task Paint_SetClearRectAndVector2Component()
         {
-            var handler = new TerrainPaintHandler(_mount, _serializer);
+            var handler = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
             TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.5 }, _context);
             Assert.Equal(0, r.Slot);
             Assert.Equal(Side * Side, r.Touched);
@@ -116,7 +117,7 @@ namespace ZenEditor.Tests
             Assert.Equal(128, density[Side * Side - 1]);
 
             // set + rect: 矩形の中だけ 0.75 で上書き。
-            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.75, Rect = "10,20,30,40" }, _context);
+            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.75, Rect = new[] { 10, 20, 30, 40 } }, _context);
             Assert.Equal(20 * 20, r.Touched);
             density = Evaluated(Reload(), "Density");
             Assert.Equal(191, density[20 * Side + 10]);
@@ -124,7 +125,7 @@ namespace ZenEditor.Tests
             Assert.Equal(128, density[40 * Side + 10]);
 
             // clear = 手の修正をやめる(強さ 0)= 下の結果(ここでは既定値 0)に戻る。
-            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Mode = "clear", Rect = "10,20,30,40" }, _context);
+            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Mode = "clear", Rect = new[] { 10, 20, 30, 40 } }, _context);
             Assert.Equal(20 * 20, r.Touched);
             density = Evaluated(Reload(), "Density");
             Assert.Equal(0, density[20 * Side + 10]);
@@ -137,7 +138,7 @@ namespace ZenEditor.Tests
             Assert.Contains("mode", mode.Message);
 
             // Vector2 の y 成分 = slot 3。描いていない所は既定 128。
-            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Flow", Component = "y", Value = 1.0, Rect = "0,0,4,4" }, _context);
+            r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Flow", Component = "y", Value = 1.0, Rect = new[] { 0, 0, 4, 4 } }, _context);
             Assert.Equal(3, r.Slot);
             byte[] flowY = Evaluated(Reload(), "Flow", component: 1);
             Assert.Equal(255, flowY[0]);
@@ -154,7 +155,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task FieldRows_AddReferenceSetMoveRemove()
         {
-            var handler = new TerrainFieldRowsHandler(_mount, _serializer);
+            var handler = new TerrainFieldRowsHandler(new HeadlessAssetEditHost(_mount, _serializer));
             TerrainFieldRowsResponse r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddReference = "Slope" }, _context);
             Assert.True(r.Saved);
             TerrainFieldRowDto reference = Assert.Single(r.Rows);
@@ -202,8 +203,8 @@ namespace ZenEditor.Tests
             Assert.Equal(2, TerrainBiomes.Current.Biomes.Count); // 失敗した編集は表を変えない
 
             // 塗り: --biome = その ID を格納属性へ(値の指定は不要)。格納属性以外を指したらエラー。
-            var paint = new TerrainPaintHandler(_mount, _serializer);
-            await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Wetland", Rect = "0,0,64,64" }, _context);
+            var paint = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Wetland", Rect = new[] { 0, 0, 64, 64 } }, _context);
             byte[] ids = Evaluated(Reload(), "Ecotope");
             Assert.Equal(7, ids[10 * Side + 10]);
             Assert.Equal(0, ids[100 * Side + 100]);
@@ -220,7 +221,7 @@ namespace ZenEditor.Tests
             byte[] gray = { 255, 0, 0, 255 };
             string png = Path.Combine(_dir, "mask.png");
             File.WriteAllBytes(png, MakeGray8Png(gray, 2, 2));
-            var handler = new TerrainPaintHandler(_mount, _serializer);
+            var handler = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
             TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Image = png }, _context);
             Assert.Equal(1, r.Slot);
             byte[] ids = Evaluated(Reload(), "Ecotope");
@@ -232,7 +233,7 @@ namespace ZenEditor.Tests
         [Fact]
         public async Task Layers_ListAddSetRemove()
         {
-            var handler = new TerrainLayersHandler(_mount, _serializer);
+            var handler = new TerrainLayersHandler(new HeadlessAssetEditHost(_mount, _serializer));
             TerrainLayersResponse list = await handler.HandleAsync(new TerrainLayersRequest { AssetPath = AssetPath }, _context);
             Assert.Single(list.Layers);
             Assert.Equal("Sculpt", list.Layers[0].Name);
@@ -281,10 +282,10 @@ namespace ZenEditor.Tests
             {
                 return;
             }
-            var paint = new TerrainPaintHandler(_mount, _serializer);
-            await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 1.0, Rect = "0,0,100,100" }, _context);
+            var paint = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 1.0, Rect = new[] { 0, 0, 100, 100 } }, _context);
             var handler = new TerrainSampleHandler(_mount, _serializer);
-            TerrainSampleResponse r = await handler.HandleAsync(new TerrainSampleRequest { AssetPath = AssetPath, Points = "10,10;120,120;-5,3", Translation = "0,7,0" }, _context);
+            TerrainSampleResponse r = await handler.HandleAsync(new TerrainSampleRequest { AssetPath = AssetPath, Points = new[] { new[] { 10.0, 10.0 }, new[] { 120.0, 120.0 }, new[] { -5.0, 3.0 } }, Translation = new[] { 0.0, 7.0, 0.0 } }, _context);
             Assert.Equal(3, r.Samples.Count);
             Assert.NotNull(r.Samples[0].Height);
             Assert.InRange(r.Samples[0].Height!.Value, 2.5 + 7 - 0.01, 2.5 + 7 + 0.01); // 平坦 2.5 m + translation.y

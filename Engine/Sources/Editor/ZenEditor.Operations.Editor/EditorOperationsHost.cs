@@ -28,12 +28,37 @@ namespace ZenEditor.Operations.Editor
             _services = services;
             _log = log;
             StartedAt = DateTimeOffset.UtcNow;
-            // エディタが提供する operation = 契約アセンブリのうち Target が Editor/Runtime のもの(headless は zen.exe 側)。
+            // エディタが提供する operation(Operations.md §3.1)= 編集セッション / ランタイムの状態を触るもの(Target = Editor / Runtime)と、
+            // アセットを書くもの(EditorOwnsWrites。zen.exe から委譲されてくる)。読み取りと、呼び出しプロセスで走る op は zen.exe 側。
+            // 契約は本体のアセンブリ + プラグイン(DI の OperationContractAssembly)。
             var catalog = new OperationCatalog();
-            foreach (OperationDescriptor d in OperationCatalog.From(typeof(OperationAttribute).Assembly).All
-                         .Where(d => d.Target != OperationTarget.Headless || d.EditorOwnsWrites))
+            var assemblies = new List<System.Reflection.Assembly> { typeof(OperationAttribute).Assembly };
+            if (services.GetService(typeof(IEnumerable<OperationContractAssembly>)) is IEnumerable<OperationContractAssembly> extra)
             {
-                catalog.Add(d);
+                assemblies.AddRange(extra.Select(e => e.Assembly).Where(a => !assemblies.Contains(a)));
+            }
+            foreach (System.Reflection.Assembly assembly in assemblies.Distinct())
+            {
+                OperationCatalog found;
+                try
+                {
+                    found = OperationCatalog.From(assembly);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    log?.Log(LogLevel.Error, $"Operations in {assembly.GetName().Name} were not registered: {ex.Message}", "LogOperations", "Editor");
+                    continue;
+                }
+                foreach (OperationDescriptor d in found.All.Where(d => d.Target != OperationTarget.Headless || d.EditorOwnsWrites))
+                {
+                    if (catalog.TryGet(d.Name, out _))
+                    {
+                        log?.Log(LogLevel.Error, $"Operation '{d.Name}' in {assembly.GetName().Name} is already declared; the duplicate was skipped.",
+                            "LogOperations", "Editor");
+                        continue;
+                    }
+                    catalog.Add(d);
+                }
             }
             Catalog = catalog;
         }

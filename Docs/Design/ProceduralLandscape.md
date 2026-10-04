@@ -661,9 +661,11 @@ PlacementLayer{
 
 ### 13.12 地形の操作(op)= MCP / CLI から地形を作って確かめる(2026-09-27 実装)
 AgentOperations.md の判断軸(AI が作業を完了し、自分で確かめられる)で、地形の代表作業「属性を塗る → 層を整える → 道/川を引く → 結果を読む」を
-op だけで通す。契約は `ZenEditor.Operations/Contracts/TerrainOperations.cs`、headless 実装は `ZenEditor.CLI/Handlers/TerrainOpsHandlers.cs`、
-エディタ側は `ZenEditor.App/Operations/TerrainOperationHandlers.cs`(書きは `EditorOwnsWrites` = エディタが生きていれば委譲されて
-同じ実体を変える)。純ロジックは `ZenEditor.Terrain/TerrainOps.cs`(両側で共有)。
+op だけで通す。契約は `ZenEditor.Operations/Contracts/TerrainOperations.cs`、ハンドラは `ZenEditor.Operations.Headless/Handlers/TerrainOpsHandlers.cs`
+(**zen.exe とエディタで同じもの**。2026-10-04。書きはエディタが生きていれば委譲され、開いている実体を変えて dirty・Undo 1 段・
+表示への通知・保存。Field の手描きのストローク中は拒否する = Operations.md §3.1)。開いているレベルが要る op(`terrain.spline` /
+`terrain.volume` / `foliage.layer`)は `ZenEditor.App/Operations/TerrainOperationHandlers.cs`。純ロジックは `ZenEditor.Terrain/TerrainOps.cs`。
+矩形・点列・座標の引数は数値の配列(CLI では従来どおり `0,0,64,64` / `x,z;x,z`。Operations.md §2)。
 
 | op | 何をするか | 実行先 |
 |---|---|---|

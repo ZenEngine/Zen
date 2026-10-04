@@ -51,7 +51,7 @@ namespace zen
 		// ---- SSAO(XeGTAO): 深度+法線から AO term(R8_Uint、255 = 遮蔽なし)を計算する。 ----
 		// r.SSAO.Quality 0 で完全 Off = パス群を積まず ssaoTerm を無効のままにする。ライティングは
 		// ssaoIndex 無効を「遮蔽なし(AO=1.0)」として扱うので追加分岐なしで正しく描ける。
-		// TAA 有効時はノイズ位相を回してフレーム間で異なるサンプルを取らせる(TAA 蓄積で平滑化)。
+		// テンポラル蓄積(TAA / 外部アップスケーラ)が走るフレームはノイズ位相を回して、フレーム間で異なるサンプルを取らせる。
 		RGTextureHandle ssaoTerm{}; // 無効 = SSAO Off
 		// 正射影ビュー(エディタの軸固定ペイン)は透視前提の再構成(tanHalfFov / near÷depth)が成り立たないので積まない。
 		if (const int ssaoQuality{ GCVarSsaoQuality.Get() };
@@ -59,8 +59,7 @@ namespace zen
 		{
 			SsaoSettings settings{};
 			settings.qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
-			settings.temporalNoiseIndex =
-				(EffectiveAaMode(view) == AaMode::Taa) ? static_cast<uint32_t>(view.FrameIndex() % 64) : 0u;
+			settings.temporalNoiseIndex = TemporalNoiseIndex(view);
 			// r.SSAO.Async: 3 パス(prefilter/main/denoise)を compute キューへ。入力は深度/法線の SRV だけ(ラスタ専用状態からの
 			// 遷移は RenderGraph が直前のグラフィックスバッチ末尾へ移す)。
 			const RenderGraph::AsyncComputeScope asyncScope{ graph, GCVarSsaoAsync.Get() != 0 };

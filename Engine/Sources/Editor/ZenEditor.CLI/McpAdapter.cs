@@ -30,12 +30,16 @@ namespace ZenEditor.CLI
         private readonly CliAdapter.Dispatcher _dispatch;
         private readonly EditorEndpoint? _editor;
         private readonly TimeSpan _refreshInterval;
+        private readonly Func<string, bool, IReadOnlyList<string>, OperationError?>? _remotePolicy;
         private readonly object _lock = new();
         private ToolTable _table;
 
         /// <param name="editor">null なら headless 契約だけ(テスト用)。</param>
-        public McpAdapter(OperationCatalog catalog, CliAdapter.Dispatcher dispatch, EditorEndpoint? editor, TimeSpan? refreshInterval = null)
+        /// <param name="remotePolicy">契約が手元に無い op(エディタだけが公開する)を送る前の、呼び出し側の方針の判定(null = 判定なし = テスト用)。</param>
+        public McpAdapter(OperationCatalog catalog, CliAdapter.Dispatcher dispatch, EditorEndpoint? editor, TimeSpan? refreshInterval = null,
+            Func<string, bool, IReadOnlyList<string>, OperationError?>? remotePolicy = null)
         {
+            _remotePolicy = remotePolicy;
             _catalog = catalog;
             _dispatch = dispatch;
             _editor = editor;
@@ -109,6 +113,7 @@ namespace ZenEditor.CLI
             public Dictionary<string, OperationDescriptor> Local = new(StringComparer.Ordinal);
             public HashSet<string> Remote = new(StringComparer.Ordinal);
             public Dictionary<string, string> RemoteMethod = new(StringComparer.Ordinal); // tool → operation 名
+            public Dictionary<string, (bool ReadOnly, string[] Capabilities)> RemoteInfo = new(StringComparer.Ordinal); // tool → 方針の判定に使う属性
             public string Signature = string.Empty; // 変化検出用(list_changed の判定)
         }
 
@@ -140,6 +145,8 @@ namespace ZenEditor.CLI
                 string toolName = opName.Replace('.', '_');
                 table.Remote.Add(toolName);
                 table.RemoteMethod[toolName] = opName;
+                table.RemoteInfo[toolName] = (op["readOnly"]?.GetValue<bool>() ?? false,
+                    op["capabilities"] is JsonArray caps ? caps.Select(c => c?.GetValue<string>() ?? string.Empty).ToArray() : Array.Empty<string>());
                 tools.Add(new Tool
                 {
                     Name = toolName,
@@ -157,9 +164,16 @@ namespace ZenEditor.CLI
                 });
             }
             table.Tools = tools.ToArray();
-            table.Signature = (editorReachable ? "editor;" : "noeditor;") + string.Join(",", table.Remote.OrderBy(n => n, StringComparer.Ordinal));
+            // 署名には方針の判定に使う属性(readOnly / capabilities)も入れる: 同じ名前のまま属性だけ変わったとき(エディタの入れ替わり・
+            // プラグインの更新)に古い表を持ち続けると、古い readOnly で判定して書き込みを通してしまう。
+            table.Signature = SignatureOf(editorReachable, table.RemoteInfo);
             return table;
         }
+
+        /// <summary>表の同一性(変わったら表を差し替えて list_changed を送る)。エディタの到達可否 + リモート op の名前と属性。</summary>
+        internal static string SignatureOf(bool editorReachable, IReadOnlyDictionary<string, (bool ReadOnly, string[] Capabilities)> remote) =>
+            (editorReachable ? "editor;" : "noeditor;") + string.Join(",", remote.Keys.OrderBy(n => n, StringComparer.Ordinal)
+                .Select(n => $"{n}:{(remote[n].ReadOnly ? "ro" : "rw")}:{string.Join("+", remote[n].Capabilities.OrderBy(c => c, StringComparer.Ordinal))}"));
 
         /// <summary>エディタの op 表を取り直し、表が変わったら true。</summary>
         public async Task<bool> RefreshAsync(CancellationToken ct)
@@ -231,6 +245,12 @@ namespace ZenEditor.CLI
                 return ErrorResult("No editor endpoint.");
             }
             string method = table.RemoteMethod[toolName];
+            // 生の JSON-RPC は振り分け(OperationRouter)を通らない。呼び出し側の方針(--read-only / --deny / プロジェクト設定)をここで見る。
+            (bool remoteReadOnly, string[] remoteCapabilities) = table.RemoteInfo[toolName];
+            if (_remotePolicy?.Invoke(method, remoteReadOnly, remoteCapabilities) is { } denied)
+            {
+                return ErrorResult($"error ({denied.Kind}): {denied.Message}" + (denied.Hint is { } hint ? $"\nhint: {hint}" : string.Empty));
+            }
             try
             {
                 JsonNode? @params = args != null ? JsonSerializer.SerializeToNode(args, OperationSchema.Json) : new JsonObject();
@@ -326,6 +346,11 @@ namespace ZenEditor.CLI
                 _ => JsonSerializer.Serialize(outcome.Result, outcome.Descriptor.ResponseType, OperationSchema.JsonIndented),
             };
             content.Add(new TextContentBlock { Text = text });
+            if (outcome.Host is { } host && !outcome.Descriptor.ReadOnly)
+            {
+                // 書き込みは「どこで実行したか」で意味が変わる(エディタ = 開いている実体・Undo あり / headless = ファイル)。
+                content.Add(new TextContentBlock { Text = $"host: {host}" });
+            }
             if (outcome.Result is IHasImage image)
             {
                 // JSON-RPC 越しではバイト列は来ない(JsonIgnore)ので、同一マシンのファイルから読む。

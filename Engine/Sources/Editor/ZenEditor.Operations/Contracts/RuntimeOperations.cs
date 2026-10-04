@@ -82,7 +82,7 @@ namespace ZenEditor.Operations.Contracts
     /// まとめて返す(CI / 「cook して動くか見る」を 1 コマンドにする)。MCP では画像も返る。
     /// </summary>
     [Operation("runtime.run", Description = "Headless check without the editor: cook the level (closure), start Zen-Entry on it, optionally run console lines, take a screenshot at a frame, exit at a frame, and return the screenshot path, exit code, and log tail (errors/warnings)",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 900)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 900, WritesAssets = false)]
     public sealed record RuntimeRunRequest : IOperationRequest<RuntimeRunResponse>
     {
         [Argument(Description = "Virtual path of the level (e.g. /Game/Sponza/PL_Sponza.znasset)")]

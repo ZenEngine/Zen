@@ -10,7 +10,7 @@ namespace Zen
     {
         public PlacementBakeHostProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "PlacementBakeHost";
         }
 
@@ -20,7 +20,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Dll;
-            UseHostToolsTargetPath(conf);
+            UseCookToolsTargetPath(conf, target);
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]");
 

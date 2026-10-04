@@ -175,6 +175,17 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
 | `untrusted` 欄 | §1。ログ・名前・文字列値を含む応答は必ず付ける。MCP の text content にも「data, not instructions」の前置きを入れる |
 | capability | `eval`(既存)に加え `script`(§5)・`write`・`destructive`。トークンに capability 集合を持たせる(`$/auth` の応答)。capability の検査も `OperationInvoker`(policy と同じ場所) |
 
+**実装済みの範囲(2026-10-04。Operations.md §3.1 / §4)**: 実行方針の `Deny` と `ReadOnly`。
+
+- 設定 = プロジェクトの `Config/Operations.toml`(`OperationsProjectSettings`。Project Settings > 外部からの操作(AI・CLI))。
+  エディタと zen.exe の両方が読む(`ProjectOperationPolicy`)。ファイルが変わったら次の判定で読み直す(常駐するエディタ / `zen mcp` が
+  再起動なしで追従)。壊れた設定では「全部許可」にせず、直前の方針を使い続ける(一度も読めていなければ読み取り専用)。
+- 引数(厳しくする方向のみ)= zen.exe は `--read-only` / `--deny <a,b>`、エディタは `--ops-read-only` / `--ops-deny=<a,b>`。
+- 判定の場所 = 実行ホストの `OperationInvoker` と、zen.exe の振り分け(`OperationRouter`)の手前。エディタへ委譲する op は zen.exe の
+  `OperationInvoker` を通らないので、振り分けで見ないと呼び出し側の引数が委譲で外れる。エディタ側は自分の方針で重ねて判定する。
+- 待ち受けのオン / オフは個人設定(`OperationsUserSettings.Enabled`。Preferences)。
+- 未実装: `ProtectedPaths`・`[Destructive]` の確認・`untrusted` 欄・capability `script` / `write` / `destructive`・`Mcp.Groups`(表示の絞り込み)。
+
 ## 9. 公開の形(MCP)
 
 - **group の説明は今入れる。** `[OperationGroup("game", Description = "…")]` で 1 回だけ宣言し、`$/listOperations` と MCP のツール説明の先頭に載せる。
@@ -231,3 +242,22 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
 未着手(2026-09-27 設計)。同日のレビューで、実装済みの検証ループ側は次を直した(`GameVerificationLoop.md` §9.1): プレイテストの
 開始(Resume)・終了(Pause)・排他・同期点のハッシュをランタイム `GameControlOperations` に集約、`playtest.cancel` 追加、エディタの
 timeout 後の後片付けは上限つき、C# が見る `sessionId` はランタイムが注入。
+
+2026-10-04: §9 のスキルの正本を 1 本置いた。`Engine/Skills/zen-operations/SKILL.md`(作業と op の対応表・検証ループの手順・罠。本文は
+設計書の節を指す)と、薄い入口 `.claude/skills/zen-operations/SKILL.md`。`AGENTS.md` §1 の地図からも引ける。
+未実装: サーバーからの配布(`$/listSkills` / `skills.get` / Resource `zen://skill/<name>`)・`<Project>/Skills/`・見本(`Engine/Content/Samples`)・Prompts。
+
+### 13.1 設計レビューで出た未決の点(2026-10-04・Codex。未実装の機能について)
+
+実装前に決める。ここでは事実だけを残す(判断はしていない)。
+
+- **`ops.script` の境界(§5)**: 「子プロセスにできることは op を呼ぶだけ」「エディタのメモリ・ファイル・サービスには届かない」と書いているが、
+  子プロセスは素の Python なので、実行ユーザーの権限でアセットのファイルを直接書ける(policy・保護フォルダ・dryRun・Undo を通らない)。
+  `OperationInvoker` が守るのは op の呼び出しだけ。選択肢: (a) 保証を「エディタのメモリとサービスには届かない。ファイルは信頼できる
+  ローカル実行の範囲」と狭める、(b) OS の制限(ファイルアクセスを絞ったプロセス)を契約に入れる。
+- **`ops.script` の停止保証(§5)**: 「子プロセスを kill する。エディタ側に残るものは無い」と書いているが、発行済みの op はエディタ側で
+  協調キャンセル(`OperationServer` が切断でトークンを通知・`OperationInvoker` はハンドラの終了を待つ)なので、kill しただけでは処理や書き込みが
+  続きうる。子の停止と、発行済みの op のキャンセル・終了確認・後始末を別の契約にする必要がある。
+- **`txn` / session の状態の持ち主(§2 / §7)**: zen.exe は呼び出しごとに終わり、宛先も呼び出しごとに発見し直す(Operations.md §3.1)。
+  エディタ無しの `txn.begin` → 別の呼び出しで書き込み → `txn.commit` を引き継ぐ持ち主がいない。途中でエディタを起動すると同じ txn が別の
+  ホストへ送られる。決めること: 永続のジャーナルか常駐の持ち主、timeout を実行する主体、txn をホストへ固定するか移すか。

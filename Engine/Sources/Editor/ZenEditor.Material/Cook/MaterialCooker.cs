@@ -38,6 +38,9 @@ namespace ZenEditor.Material.Cook
         public static byte[]? CompilePixelShaderCached(ZenEditor.Material.Compiler.SlangCompileResult compiled, string stamp, out string log)
             => MaterialBake.CompilePixelShaderCached(compiled, stamp, out log);
 
+        /// <summary>テスト/ツール用の継ぎ目: この流れで受けたシェーダの要求を数え始める(<see cref="MaterialBake.CountShaderRequestsInThisFlow"/>)。</summary>
+        public static Func<long> CountShaderRequestsInThisFlow() => MaterialBake.CountShaderRequestsInThisFlow();
+
         // スタンプはプロセス寿命で固定しない: エディタ常駐中に ZnShaders/*.slang を編集しても再 cook されない事故を防ぐ
         // (2026-09-27 監査)。シェーダソース+コンパイラの「署名」(パス/サイズ/更新時刻)が変わったときだけ内容を読み直す。
         private static readonly object s_stampGate = new();

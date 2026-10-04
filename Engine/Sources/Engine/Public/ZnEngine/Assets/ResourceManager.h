@@ -116,7 +116,9 @@ namespace zen
 			const Resource* r{ nullptr };
 			const auto row{ _rows.find(id.value) };
 			const bool ready{ row != _rows.end() && row->second.state == ResourceState::ReadyWithHardDeps };
-			if (ready || policy == LoadPolicy::SelfOnly)
+			// 結び付けが済んでいない正本は SelfOnly でも返さない(半完成を見せない。MaterialInstance.md §2-2)。
+			const bool selfVisible{ row == _rows.end() || !row->second.linkPending };
+			if (ready || (policy == LoadPolicy::SelfOnly && selfVisible))
 			{
 				const auto it{ _resources.find(id.value) };
 				r = it != _resources.end() ? it->second.get() : nullptr;
@@ -263,6 +265,8 @@ namespace zen
 			std::vector<BackEdge> dependentRows{}; // 親側逆辺(自分が Ready/失敗した時に通知)
 			struct Waiter final { ResourceLoadRequestPtr request{}; };
 			std::vector<Waiter> waiters{};   // この行の終端を待つリクエスト
+			// 正本が結び付けを要し(Resource::RequiresLink)、まだ成功していない。この間は公開しない(SelfOnly でも返さない)。
+			bool linkPending{ false };
 		};
 
 		/** Release()→0 の通知(main thread 前提)。dead row へ積む(回収は CollectGarbage)。 */
@@ -276,6 +280,10 @@ namespace zen
 		ZNENGINE_API void RegisterImports(const Guid& owner, const std::vector<Guid>& imports);
 		/** detach する Resource の imports を逆引き索引から外す(Reload/差し替え時。stale dependent 防止)。 */
 		ZNENGINE_API void RemoveImports(const Guid& owner);
+		/** 行の正本の `Resource::Link` を呼び、引いた相手を結び付けの逆引きへ記録する(Hard 依存が揃った時点)。 */
+		[[nodiscard]] ZNENGINE_API bool LinkRow(const Guid& id, const Row& row);
+		/** detach する Resource の結び付けを逆引きから外す。 */
+		ZNENGINE_API void RemoveLinks(const Guid& owner);
 		/** 正本 detach の内部実体(所有を手放す。行は触らない)。detach したら typeId を返す。 */
 		[[nodiscard]] ZNENGINE_API std::pair<bool, AssetTypeId> DetachCanonical(const Guid& id);
 
@@ -316,6 +324,10 @@ namespace zen
 		std::unordered_map<Guid, std::vector<Guid>> _imports{};
 		// 被参照 Guid → それを import する正本 Guid 群(Reload の逆引き。被参照側は未ロードでもよい)。
 		std::unordered_map<Guid, std::unordered_set<Guid>> _dependents{};
+		// 結び付け(Resource::Link が引いた相手)。正本 → 相手 / 相手 → 結び付いた正本。Reload はこの逆引きを**推移的に**たどる
+		// (Hard import だけの依存元は直接の 1 段だけ。MaterialInstance.md §2-3)。
+		std::unordered_map<Guid, std::vector<Guid>> _linkTargets{};
+		std::unordered_map<Guid, std::unordered_set<Guid>> _linkDependents{};
 		// ReadyWithHardDeps 昇格リスナー(binder の再解決トリガ)。
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _readyListeners{};
 		// 失敗確定リスナー(binder の欠落表示への引き直しトリガ)。

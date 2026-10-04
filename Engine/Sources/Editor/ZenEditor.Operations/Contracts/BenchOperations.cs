@@ -8,7 +8,7 @@ namespace ZenEditor.Operations.Contracts
     /// Meter)の内訳を JSON に出す。設計 = Docs/Design/EditorPerfMeasurement.md §3。
     /// </summary>
     [Operation("bench.level-open", Description = "Measure opening a level the way the editor does (read, hydrate, scene sync snapshot, cook-on-resolve of every referenced asset) and write a JSON breakdown. --cold cooks into an empty temporary cache (existing caches untouched); --warm uses the existing cache",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, WritesAssets = false)]
     public sealed record BenchLevelOpenRequest : IOperationRequest<BenchLevelOpenResponse>
     {
         [Argument(Description = "Virtual path of the level asset (e.g. /Game/Bistro/PL_Bistro)")]

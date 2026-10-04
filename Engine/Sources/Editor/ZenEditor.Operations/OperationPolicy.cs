@@ -31,10 +31,19 @@ namespace ZenEditor.Operations
     }
 
     /// <summary>
+    /// 契約(descriptor)が手元に無い op の判定(エディタだけが公開するプラグインの op を、MCP が生の JSON-RPC で送る前に使う)。
+    /// 名前・readOnly・capability は相手の <c>$/listOperations</c> が言う値。
+    /// </summary>
+    public interface IRemoteOperationPolicy
+    {
+        OperationError? Check(string name, bool readOnly, IReadOnlyList<string> capabilities);
+    }
+
+    /// <summary>
     /// 既定の方針: 拒否リスト(op 名 / group / capability)と read-only。設定・起動引数から組む(段階 1 では空 = 全部許可)。
     /// 引数は設定より強い方向にしか変えられない(禁止を増やすだけ)。
     /// </summary>
-    public sealed class OperationPolicy : IOperationPolicy
+    public sealed class OperationPolicy : IOperationPolicy, IRemoteOperationPolicy
     {
         private readonly HashSet<string> _denyNames = new(StringComparer.Ordinal);
         private readonly HashSet<string> _denyGroups = new(StringComparer.Ordinal);
@@ -63,31 +72,34 @@ namespace ZenEditor.Operations
             return this;
         }
 
-        public OperationError? Check(OperationDescriptor descriptor)
+        public OperationError? Check(OperationDescriptor descriptor) => Check(descriptor.Name, descriptor.ReadOnly, descriptor.Capabilities);
+
+        public OperationError? Check(string name, bool readOnly, IReadOnlyList<string> capabilities)
         {
-            if (ReadOnly && !descriptor.ReadOnly)
+            if (ReadOnly && !readOnly)
             {
-                return Denied(descriptor, "the host runs in read-only mode", "Start the host without --read-only, or use a read-only operation.");
+                return Denied(name, "the host runs in read-only mode", "Start the host without --read-only, or use a read-only operation.");
             }
-            if (_denyNames.Contains(descriptor.Name))
+            if (_denyNames.Contains(name))
             {
-                return Denied(descriptor, "it is denied by the project policy (Operations.Policy.Deny)", "Ask the project owner to allow it in Operations.Policy.");
+                return Denied(name, "it is denied by the project policy (Operations.Policy.Deny)", "Ask the project owner to allow it in Operations.Policy.");
             }
-            if (_denyGroups.Contains(descriptor.Group))
+            string group = name.LastIndexOf('.') is var dot && dot >= 0 ? name.Substring(0, dot) : string.Empty;
+            if (_denyGroups.Contains(group))
             {
-                return Denied(descriptor, $"its group '{descriptor.Group}' is denied by the project policy", "Ask the project owner to allow the group in Operations.Policy.");
+                return Denied(name, $"its group '{group}' is denied by the project policy", "Ask the project owner to allow the group in Operations.Policy.");
             }
-            foreach (string capability in descriptor.Capabilities)
+            foreach (string capability in capabilities)
             {
                 if (_denyCapabilities.Contains(capability))
                 {
-                    return Denied(descriptor, $"capability '{capability}' is denied by the project policy", "Ask the project owner to allow the capability in Operations.Policy.");
+                    return Denied(name, $"capability '{capability}' is denied by the project policy", "Ask the project owner to allow the capability in Operations.Policy.");
                 }
             }
             return null;
         }
 
-        private static OperationError Denied(OperationDescriptor descriptor, string reason, string hint) =>
-            new(OperationErrorKind.PolicyDenied, $"Operation '{descriptor.Name}' is not allowed: {reason}.", null, OperationExitCode.PolicyDenied, hint);
+        private static OperationError Denied(string name, string reason, string hint) =>
+            new(OperationErrorKind.PolicyDenied, $"Operation '{name}' is not allowed: {reason}.", null, OperationExitCode.PolicyDenied, hint);
     }
 }

@@ -273,8 +273,22 @@ static_assert(offsetof(::zen::MaterialProductRtSource, factorComponent) == 24, "
 static_assert(offsetof(::zen::MaterialProductRtSource, factorComponentCount) == 25, "product layout drift: MaterialProductRtSource.factorComponentCount");
 static_assert(offsetof(::zen::MaterialProductRtSource, constantScale) == 28, "product layout drift: MaterialProductRtSource.constantScale");
 
-static_assert(sizeof(::zen::MaterialProduct) == 88, "product layout drift: MaterialProduct");
-static_assert(alignof(::zen::MaterialProduct) == 4, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProductValueOverride) == 40, "product layout drift: MaterialProductValueOverride");
+static_assert(alignof(::zen::MaterialProductValueOverride) == 8, "product layout drift: MaterialProductValueOverride");
+static_assert(offsetof(::zen::MaterialProductValueOverride, parameterId) == 0, "product layout drift: MaterialProductValueOverride.parameterId");
+static_assert(offsetof(::zen::MaterialProductValueOverride, componentCount) == 16, "product layout drift: MaterialProductValueOverride.componentCount");
+static_assert(offsetof(::zen::MaterialProductValueOverride, x) == 20, "product layout drift: MaterialProductValueOverride.x");
+static_assert(offsetof(::zen::MaterialProductValueOverride, y) == 24, "product layout drift: MaterialProductValueOverride.y");
+static_assert(offsetof(::zen::MaterialProductValueOverride, z) == 28, "product layout drift: MaterialProductValueOverride.z");
+static_assert(offsetof(::zen::MaterialProductValueOverride, w) == 32, "product layout drift: MaterialProductValueOverride.w");
+
+static_assert(sizeof(::zen::MaterialProductTextureOverride) == 32, "product layout drift: MaterialProductTextureOverride");
+static_assert(alignof(::zen::MaterialProductTextureOverride) == 8, "product layout drift: MaterialProductTextureOverride");
+static_assert(offsetof(::zen::MaterialProductTextureOverride, parameterId) == 0, "product layout drift: MaterialProductTextureOverride.parameterId");
+static_assert(offsetof(::zen::MaterialProductTextureOverride, texture) == 16, "product layout drift: MaterialProductTextureOverride.texture");
+
+static_assert(sizeof(::zen::MaterialProduct) == 120, "product layout drift: MaterialProduct");
+static_assert(alignof(::zen::MaterialProduct) == 8, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
 static_assert(offsetof(::zen::MaterialProduct, pixelShaderChunk) == 12, "product layout drift: MaterialProduct.pixelShaderChunk");
@@ -292,6 +306,9 @@ static_assert(offsetof(::zen::MaterialProduct, flags) == 64, "product layout dri
 static_assert(offsetof(::zen::MaterialProduct, particleShaderChunk) == 68, "product layout drift: MaterialProduct.particleShaderChunk");
 static_assert(offsetof(::zen::MaterialProduct, collections) == 72, "product layout drift: MaterialProduct.collections");
 static_assert(offsetof(::zen::MaterialProduct, rtSources) == 80, "product layout drift: MaterialProduct.rtSources");
+static_assert(offsetof(::zen::MaterialProduct, instanceRoot) == 88, "product layout drift: MaterialProduct.instanceRoot");
+static_assert(offsetof(::zen::MaterialProduct, valueOverrides) == 104, "product layout drift: MaterialProduct.valueOverrides");
+static_assert(offsetof(::zen::MaterialProduct, textureOverrides) == 112, "product layout drift: MaterialProduct.textureOverrides");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");

@@ -27,6 +27,16 @@ namespace ZenEditor.CLI.Bench
         private readonly Dictionary<string, long> _counters = new(StringComparer.Ordinal);
         private readonly List<(DateTime Start, DateTime End)> _uiIntervals = new();
 
+        // 時系列(任意。環境変数 ZEN_BENCH_TIMELINE = 出力パスのときだけ集める)。Chrome の trace 形式で書き、
+        // Perfetto(ui.perfetto.dev)/ chrome://tracing で開く。待ちの連鎖(何がいつ走り、何を待っているか)を見るため
+        // (EditorPerfMeasurement.md §11.2)。
+        public const string TimelineVariable = "ZEN_BENCH_TIMELINE";
+        private readonly List<TimelineEvent>? _timeline =
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable(TimelineVariable)) ? null : new List<TimelineEvent>();
+        private readonly DateTime _origin = DateTime.UtcNow;
+
+        private readonly record struct TimelineEvent(string Name, double StartUs, double DurationUs, int ThreadId, string Args);
+
         public BenchTelemetryRecorder(int uiThreadId)
         {
             _uiThreadId = uiThreadId;
@@ -73,6 +83,13 @@ namespace ZenEditor.CLI.Bench
                 {
                     _uiIntervals.Add((activity.StartTimeUtc, activity.StartTimeUtc + activity.Duration));
                 }
+                if (_timeline != null)
+                {
+                    string args = string.Join(",", activity.TagObjects.Select(t =>
+                        System.Text.Json.JsonSerializer.Serialize(t.Key) + ":" + System.Text.Json.JsonSerializer.Serialize(t.Value?.ToString())));
+                    _timeline.Add(new TimelineEvent(activity.OperationName, (activity.StartTimeUtc - _origin).TotalMicroseconds,
+                        activity.Duration.TotalMicroseconds, Environment.CurrentManagedThreadId, args));
+                }
             }
         }
 
@@ -115,6 +132,34 @@ namespace ZenEditor.CLI.Bench
                     new Dictionary<string, long>(_counters, StringComparer.Ordinal),
                     UnionMs(_uiIntervals));
             }
+        }
+
+        /// <summary>時系列を Chrome の trace 形式(JSON)で書く。集めていなければ何もしない(false)。</summary>
+        public bool WriteTimeline(string path)
+        {
+            List<TimelineEvent> events;
+            lock (_lock)
+            {
+                if (_timeline == null)
+                {
+                    return false;
+                }
+                events = new List<TimelineEvent>(_timeline);
+            }
+            var builder = new System.Text.StringBuilder("{\"traceEvents\":[\n");
+            for (int i = 0; i < events.Count; i++)
+            {
+                TimelineEvent e = events[i];
+                builder.Append("{\"name\":").Append(System.Text.Json.JsonSerializer.Serialize(e.Name))
+                    .Append(",\"ph\":\"X\",\"pid\":1,\"tid\":").Append(e.ThreadId)
+                    .Append(",\"ts\":").Append(e.StartUs.ToString("F1", System.Globalization.CultureInfo.InvariantCulture))
+                    .Append(",\"dur\":").Append(e.DurationUs.ToString("F1", System.Globalization.CultureInfo.InvariantCulture))
+                    .Append(",\"args\":{").Append(e.Args).Append("}}")
+                    .Append(i + 1 < events.Count ? ",\n" : "\n");
+            }
+            builder.Append("]}\n");
+            System.IO.File.WriteAllText(path, builder.ToString());
+            return true;
         }
 
         /// <summary>区間の和集合の長さ(親子・重なりを二重に数えない)。</summary>

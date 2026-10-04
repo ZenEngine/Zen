@@ -89,8 +89,9 @@ namespace zen
 		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
 		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。
 		// HUD(EditorHud)より前 = ギズモ/軸ナビは蓄積に巻き込まれず鮮明なまま。
+		// HDR 表示では FinalColor はシーンを含まない透明な層(HdrOutput.md §3)= 蓄積する対象が無いので積まない(SDR 専用)。
 		const int32_t historyDebugMode{ GCVarHistoryDebug.Get() };
-		if (historyDebugMode != 0)
+		if (historyDebugMode != 0 && !view.GetDisplayOutput().IsHdr())
 		{
 			ldrColor = _historyDebugPass->AddPass(graph, view, ldrColor, sceneDepth, historyDebugMode,
 				ctx.state.historyDebugHistory);

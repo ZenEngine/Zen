@@ -298,14 +298,14 @@ namespace zen
 		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
 		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
 		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
-		// 動的インスタンス(DynamicMaterialInstance.md)は先に親を結線して PSO キャッシュ(SourceHash)を温める
-		// (親の DXIL は親の初回結線で PSO 化 → evict 済みでもここはキャッシュヒット)。
-		if (material.IsDynamicInstance())
+		// 根を持つマテリアル(cook 済みのインスタンス = MaterialInstance.md・動的インスタンス = DynamicMaterialInstance.md)は
+		// 先に根を結線して PSO キャッシュ(SourceHash)を温める(根の DXIL は根の初回結線で PSO 化 → evict 済みでもここはキャッシュヒット)。
+		if (material.HasInstanceRoot())
 		{
-			const ResMaterial* parent{ material.DynamicParent() };
-			if (parent != nullptr && !_bindings.contains(material.DynamicParentId()))
+			const ResMaterial* root{ material.InstanceRoot() };
+			if (root != nullptr && !_bindings.contains(material.InstanceRootId()))
 			{
-				(void)Resolve(material.DynamicParentId(), *parent);
+				(void)Resolve(material.InstanceRootId(), *root);
 			}
 		}
 		const Span<const std::byte> source{ material.ParamBlock() };
@@ -317,8 +317,8 @@ namespace zen
 		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
 		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
 		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
-		// 動的インスタンスは DXIL を持たない(親のバイト列を見せる)ので、bulk の主体は親。
-		const ResourceId materialId{ material.IsDynamicInstance() ? material.DynamicParentId() : guid };
+		// 根を持つマテリアルは DXIL を持たない(根のバイト列を見せる)ので、bulk の主体は根。
+		const ResourceId materialId{ material.HasInstanceRoot() ? material.InstanceRootId() : guid };
 		if (!material.HasBulkResident())
 		{
 			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &materialId, 1 });

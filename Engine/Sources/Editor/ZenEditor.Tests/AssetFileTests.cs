@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -156,15 +157,18 @@ namespace ZenEditor.Tests
         [Fact]
         public void Roundtrip_BulkChunks_BothKinds()
         {
+            // inline 行は本体と一緒に書く(本体の無い inline 行は書けない。ソース内容ハッシュから漏れるため)。
             var header = new AssetFileHeader { AssetId = AssetId.New() };
-            header.BulkChunks.Add(new BulkChunkRef
-            {
-                Kind = BulkChunkKind.InlineOffset,
-                Codec = AssetCodec.None,
-                RawSize = 4096,
-                Offset = 12345,
-                Size = 2048,
-            });
+            byte[] inlineBody = new byte[2048];
+            File.WriteAllBytes(_path, AssetFile.ToBytes(header, new byte[] { 1, 2, 3, 4 }, new List<byte[]> { inlineBody }));
+            Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader readInline));
+            BulkChunkRef inline = Assert.Single(readInline.BulkChunks);
+            Assert.Equal(BulkChunkKind.InlineOffset, inline.Kind);
+            Assert.Equal(2048ul, inline.RawSize);
+            Assert.Equal(2048ul, inline.Size);
+            Assert.Equal((ulong)new FileInfo(_path).Length - 2048ul, inline.Offset); // payload の直後 = ファイル末尾の 2048 B
+
+            header = new AssetFileHeader { AssetId = AssetId.New() };
             header.BulkChunks.Add(new BulkChunkRef
             {
                 Kind = BulkChunkKind.ContentHash,
@@ -176,15 +180,7 @@ namespace ZenEditor.Tests
             AssetFile.Save(_path, header, new byte[] { 1, 2, 3, 4 });
 
             Assert.True(AssetFile.TryReadHeader(_path, out AssetFileHeader read));
-            Assert.Equal(2, read.BulkChunks.Count);
-
-            BulkChunkRef inline = read.BulkChunks[0];
-            Assert.Equal(BulkChunkKind.InlineOffset, inline.Kind);
-            Assert.Equal(4096ul, inline.RawSize);
-            Assert.Equal(12345ul, inline.Offset);
-            Assert.Equal(2048ul, inline.Size);
-
-            BulkChunkRef cas = read.BulkChunks[1];
+            BulkChunkRef cas = Assert.Single(read.BulkChunks);
             Assert.Equal(BulkChunkKind.ContentHash, cas.Kind);
             Assert.Equal(AssetCodec.Oodle, cas.Codec);
             Assert.Equal(8192ul, cas.RawSize);

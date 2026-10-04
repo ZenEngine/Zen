@@ -245,11 +245,21 @@ namespace ZenEditor.Mesh
             {
                 return false; // source 形式 = native cook へ
             }
-            byte[] product = File.ReadAllBytes(context.AssetFilePath);
+            // サムネイルは写さない(product に要らない。ソース内容ハッシュはサムネイルを含まないので、写すと「同じ鍵 → 同じ product」が崩れる)。
+            byte[] product = header.ThumbnailLength > 0
+                ? AssetFile.RebuildWithHeader(context.AssetFilePath, StripThumbnail(header))
+                : File.ReadAllBytes(context.AssetFilePath);
             AssetFile.PatchAssetId(product, header.AssetId);
             File.WriteAllBytes(context.OutputPath, product);
             result = AssetCookResult.Ok();
             return true;
+        }
+
+        /// <summary>空のサムネイルを明示する(null だと RebuildWithHeader が元のサムネイルを読んで運ぶ)。</summary>
+        private static AssetFileHeader StripThumbnail(AssetFileHeader header)
+        {
+            header.Thumbnail = Array.Empty<byte>();
+            return header;
         }
     }
 

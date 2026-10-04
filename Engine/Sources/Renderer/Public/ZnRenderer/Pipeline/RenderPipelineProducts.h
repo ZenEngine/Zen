@@ -338,12 +338,29 @@ namespace zen
 	};
 
 	/**
-	* 最終出力。契約 = **LDR・sRGB 符号化・α 未使用**・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
+	* 最終出力。契約 = **LDR・sRGB 符号化**・B8G8R8A8・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
 	* が確定し、Fxaa(BeforeOutput)と AfterOutput のオーバーレイが差し替える。Tonemap を差し替えるノードはこの契約で書く。
+	*
+	* α の意味は表示先で変わる(Docs/Design/HdrOutput.md §3):
+	*  - SDR(view.GetDisplayOutput() が SDR): 不透明の完成画像。α は使わない(表示側は RGB だけを貼る)。
+	*  - HDR: シーンは <see cref="HdrOutputColorProduct"/> にあり、FinalColor は**その上に重ねる SDR の層**
+	*    (premultiplied α。Tonemap が (0,0,0,0) でクリアし、オーバーレイが One/InvSrcAlpha で積む)。HdrOutputColor が
+	*    無い(置き換え表示・差し替えた Tonemap)ときは不透明の SDR 画像として紙白の明るさで表示される。
 	*/
 	struct FinalColorProduct final
 	{
 		static constexpr const char8_t* kName{ u8"FinalColor" };
+		using Type = RGTextureHandle;
+	};
+
+	/**
+	* HDR 表示のときのシーン(Tonemap ノードが HDR 出力時だけ書く)。契約 = **表示リニア・1.0 = 100 nits・Rec.709 原色**・
+	* R16G16B16A16_Float・α 未使用・出力解像度。SDR 表示では生成されない(読み手は TryRead)。
+	* 符号化(scRGB / PQ)と SDR の層(FinalColor)・UI との合成は表示側(DisplayCompositor)が行う。HdrOutput.md §3。
+	*/
+	struct HdrOutputColorProduct final
+	{
+		static constexpr const char8_t* kName{ u8"HdrOutputColor" };
 		using Type = RGTextureHandle;
 	};
 }

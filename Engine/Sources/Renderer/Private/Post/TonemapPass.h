@@ -11,8 +11,9 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* HDR シーンカラー(RGBA16F)を LDR(B8G8R8A8)へ変換するフルスクリーンパス。
-	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT フォールバック)+ sRGB OETF。
+	* HDR シーンカラー(RGBA16F)を表示用へ変換するフルスクリーンパス。SDR 表示は LDR(B8G8R8A8・sRGB)= AddPass、
+	* HDR 表示は表示リニア(RGBA16F・1.0 = 100 nits・Rec.709)= AddPassHdr(Docs/Design/HdrOutput.md §4)。
+	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT・3=UCS)。
 	* ACES 変換は AcesTonemap.slang の純関数(フル ACES 2.0 出力変換。パラメータ/色相表は
 	* Aces2OutputTransform が生成し、生成時に一度だけ raw バッファへ置く。将来は 3D LUT へベイクし
 	* LUT サンプルへ置換予定)。
@@ -36,9 +37,26 @@ namespace zen
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f);
 
+		/**
+		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
+		* (トーンマップの到達点)。ACES のパラメータはピークごとに生成する(数 ms。ピークが変わったときだけ。
+		* プロセス内でピーク別に共有)。露出・画面フェードの扱いは AddPass と同じ。
+		*/
+		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits);
+
+		/**
+		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。
+		* オーバーレイは One/InvSrcAlpha で積むので premultiplied α の層になる(RenderPipelineProducts.h の FinalColor)。
+		*/
+		[[nodiscard]] static RGTextureHandle AddTransparentOverlayLayer(RenderGraph& graph, uint32_t width, uint32_t height);
+
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(不変。Upload 常駐・raw SRV)
+		rhi::PipelineHandle _hdrPipeline{};
+		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(SDR 100 nits。不変。Upload 常駐・raw SRV)
+		rhi::BufferHandle _acesHdrParams{}; // 同 HDR(_acesHdrPeakNits 用。ピークが変わったら作り直す)
+		float _acesHdrPeakNits{ 0.0f };
 	};
 }

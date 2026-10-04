@@ -15,6 +15,7 @@ namespace ZenEditor.App.Plugins
     internal sealed class PluginManager
     {
         private readonly List<IModule> _modules = new();
+        private readonly List<System.Reflection.Assembly> _assemblies = new();
         private readonly List<string> _problems = new();
 
         public IReadOnlyList<IModule> Modules => _modules;
@@ -41,11 +42,20 @@ namespace ZenEditor.App.Plugins
                     _problems.Add($"プラグイン {result.Plugin} のモジュール {result.Module} を読めません: {result.Error}");
                 }
                 _modules.AddRange(result.Modules);
+                if (result.Assembly != null && !_assemblies.Contains(result.Assembly))
+                {
+                    _assemblies.Add(result.Assembly);
+                }
             }
         }
 
         public void RegisterAll(IServiceCollection services)
         {
+            // プラグインが宣言した operation の契約を、エディタの制御 API のカタログへ載せる(Operations.md §6)。
+            foreach (System.Reflection.Assembly assembly in _assemblies)
+            {
+                services.AddSingleton(new ZenEditor.Operations.Hosting.OperationContractAssembly(assembly));
+            }
             // 外部コードは隔離(throw しても他プラグイン/本体を巻き込まない)。
             foreach (IModule module in _modules)
             {

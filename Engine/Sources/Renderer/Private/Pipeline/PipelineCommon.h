@@ -130,6 +130,22 @@ namespace zen
 	}
 
 	/**
+	* ノイズの時間位相(SSAO / 肌 SSS の IGN。0..63)。テンポラル蓄積が平均してくれるフレームだけ回し、それ以外は 0 に
+	* 固定する(蓄積無しで回すと毎フレームちらつく。固定なら静的なディザ)。
+	* - Taa: 標準 TAA が蓄積する。
+	* - External: 外部アップスケーラが蓄積する。ただし初期化に失敗した provider はジッタも蓄積も止めるので、
+	*   view が「このフレームは蓄積が走る」と言っているとき(RenderView::TemporalAccumulationActive)だけ回す。
+	*/
+	[[nodiscard]] uint32_t TemporalNoiseIndex(const RenderView& view);
+
+	/** TemporalNoiseIndex の判定部分(view を作らずに確かめられる純関数)。 */
+	[[nodiscard]] inline uint32_t TemporalNoiseIndexFor(const AaMode mode, const bool accumulationActive, const uint64_t frameIndex) noexcept
+	{
+		const bool accumulates{ mode == AaMode::Taa || (mode == AaMode::External && accumulationActive) };
+		return accumulates ? static_cast<uint32_t>(frameIndex % 64) : 0u;
+	}
+
+	/**
 	* 幾何スペキュラ AA の強度(0 = 無効)。G-Buffer を書く 2 経路(ラスタの MeshFeature と
 	* VisBuffer リゾルブ)が**同じ値**を使うこと。片方だけ掛けると r.VisBuffer の切り替えで
 	* 粗さが変わる。実体はシェーダ側 ZnShaders.Shading.SpecularAa。

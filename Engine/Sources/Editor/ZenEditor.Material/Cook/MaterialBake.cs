@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
@@ -124,6 +125,71 @@ namespace ZenEditor.Material.Cook
         // L1(プロセス内)。キーに SharedCacheStamp(シェーダモジュール+コンパイラの内容)を含める = ZnShaders を編集して
         // stamp が変わったら旧 DXIL を返さない(Include 依存の変更をシェーダキャッシュ全層へ反映する。2026-09-27 監査)。
         private static readonly ConcurrentDictionary<(string Stamp, string Source, string Entry), byte[]> ShaderCache = new();
+
+        /// <summary>
+        /// グラフの**レイアウトだけ**を作る(コード生成 + パラメータ配置。シェーダはコンパイルしない)。マテリアルインスタンスの cook が、
+        /// 根の表に無い・種別の違う上書きを落とすのに使う(Docs/Design/MaterialInstance.md §3)。表は <see cref="TryBake"/> と同じ関数から
+        /// 作るので、根の product の表と一致する。
+        /// </summary>
+        internal static bool TryBuildLayout(
+            MaterialGraph graph,
+            out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
+            out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
+            out IReadOnlyList<string> errors)
+        {
+            SlangCompileResult compiled = new SlangMaterialCompiler().Compile(graph);
+            if (compiled.HasErrors)
+            {
+                parameters = new();
+                textures = new();
+                errors = compiled.Diagnostics
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+                    .Select(d => $"Material graph: {d.Message}")
+                    .ToArray();
+                return false;
+            }
+            _ = BuildParamBlock(compiled, out parameters, out textures, out _);
+            errors = Array.Empty<string>();
+            return true;
+        }
+
+        /// <summary>
+        /// マテリアルインスタンスの product を書く(根の Guid + 上書きだけ。シェーダ・表・ブロックは持たない。MaterialInstance.md §1)。
+        /// ImportMap = 根(Hard。Include かつ Reference)+ 上書き先のテクスチャ(Hard。根が今も使っているかに関係なく必須)。
+        /// </summary>
+        public static void WriteInstance(
+            string outputPath,
+            AssetId assetId,
+            AssetTypeId assetTypeId,
+            AssetId root,
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData> values,
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> textures)
+        {
+            var product = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root };
+            product.ValueOverrides.AddRange(values);
+            product.TextureOverrides.AddRange(textures);
+            byte[] payload = product.Build();
+
+            var header = new AssetFileHeader
+            {
+                AssetId = assetId,
+                AssetTypeId = assetTypeId,
+                SchemaVersion = ZenEditor.Generated.Cpp.MaterialProductWriter.ProductVersion,
+                IsProduct = true,
+            };
+            header.Imports.AddRange(product.TextureOverrides.Select(t => t.Texture)
+                .Prepend(root)
+                .Where(id => id.IsValid)
+                .Distinct()
+                .Select(id => new AssetImport(id, AssetRefKind.Hard)));
+
+            string? directory = Path.GetDirectoryName(outputPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            File.WriteAllBytes(outputPath, AssetFile.ToBytes(header, payload));
+        }
 
         /// <summary>グラフを焼く。失敗時は <paramref name="errors"/> にエラーを詰めて false。</summary>
         public static bool TryBake(
@@ -612,10 +678,66 @@ namespace ZenEditor.Material.Cook
         /// </summary>
         private static byte[]? CompileCached(string source, string entryPoint, string stamp, out string log)
         {
+            if (s_flowCompileRequests.Value is { } counter)
+            {
+                Interlocked.Increment(ref counter[0]);
+            }
             if (ShaderCache.TryGetValue((stamp, source, entryPoint), out byte[]? cached))
             {
                 log = string.Empty;
                 return cached;
+            }
+            // 同じ鍵のコンパイルが進行中なら、その結果を待って受け取る(並行に来た cook が同じソースを重ねてコンパイルしない。
+            // Bistro の cold で 7 種類の DXIL に対してコンパイラが 55 回起動していた。Docs/Design/MaterialInstance.md §0)。
+            // 待つのは cook のスレッドだが、コンパイルは cook の枠や他の待ちを必要としないので待ち合いにはならない。
+            var key = (stamp, source, entryPoint);
+            var compile = new Lazy<(byte[]? Dxil, string Log)>(
+                () => CompileUncached(source, entryPoint, stamp), LazyThreadSafetyMode.ExecutionAndPublication);
+            Lazy<(byte[]? Dxil, string Log)> running = InFlightCompiles.GetOrAdd(key, compile);
+            try
+            {
+                (byte[]? dxil, string compileLog) = running.Value;
+                log = compileLog;
+                return dxil;
+            }
+            finally
+            {
+                InFlightCompiles.TryRemove(new KeyValuePair<(string, string, string), Lazy<(byte[]? Dxil, string Log)>>(key, running));
+            }
+        }
+
+        private static long s_compilerLaunches;
+
+        // この非同期の流れ(呼び出し元とその継続)で受けたシェーダの要求の数。null = 数えない。テストが「この処理はシェーダを
+        // 要求しない」を確かめるため(キャッシュ命中も数える = キャッシュの温まり具合や他のテストの並行実行に左右されない)。
+        private static readonly AsyncLocal<long[]?> s_flowCompileRequests = new();
+
+        /// <summary>
+        /// この流れ(呼び出し元のスレッドとその非同期の継続)で受けたシェーダの要求(<c>CompileCached</c> の呼び出し。キャッシュ命中を含む)を
+        /// 数え始める。戻り値の関数が数を返す。テスト用(Docs/Design/MaterialInstance.md §6)。
+        /// </summary>
+        public static Func<long> CountShaderRequestsInThisFlow()
+        {
+            var counter = new long[1];
+            s_flowCompileRequests.Value = counter;
+            return () => Interlocked.Read(ref counter[0]);
+        }
+
+        /// <summary>このプロセスでシェーダコンパイラを実際に起動した回数(キャッシュと合流で省いた分は数えない。テスト・計測用)。</summary>
+        public static long CompilerLaunches => Interlocked.Read(ref s_compilerLaunches);
+
+        // 進行中のコンパイル(鍵 → 結果)。終わったら取り除く(結果の再利用は ShaderCache の役。失敗は残さない = 次で再試行)。
+        private static readonly ConcurrentDictionary<(string Stamp, string Source, string Entry), Lazy<(byte[]? Dxil, string Log)>> InFlightCompiles = new();
+
+        /// <summary>L2(ディスク)→ 実コンパイル。結果を L1/L2 に置く。<see cref="CompileCached(string, string, string, out string)"/> の合流の中で 1 回だけ走る。</summary>
+        private static (byte[]? Dxil, string Log) CompileUncached(string source, string entryPoint, string stamp)
+        {
+            string log;
+            // 合流の実行役になった時点で L1 を見直す(L1 を見てから合流表に登録するまでの間に、同じ鍵の別の実行役が
+            // コンパイルを終えて表から取り除いた場合に、同じコンパイルを繰り返さない)。
+            if (ShaderCache.TryGetValue((stamp, source, entryPoint), out byte[]? alreadyCompiled))
+            {
+                return (alreadyCompiled, string.Empty);
             }
             // L2 = ディスク永続キャッシュ(Intermediate/DerivedCache/Slang)。キーは
             // 「コンパイラ/ZnShaders 内容(SharedCacheStamp)+ エントリ + 生成ソース」の内容アドレス。
@@ -628,14 +750,14 @@ namespace ZenEditor.Material.Cook
                 {
                     byte[] fromDisk = File.ReadAllBytes(diskPath);
                     ShaderCache[(stamp, source, entryPoint)] = fromDisk;
-                    log = string.Empty;
-                    return fromDisk;
+                    return (fromDisk, string.Empty);
                 }
                 catch (IOException)
                 {
                     // 読み失敗は miss 扱い(再コンパイルで自己修復)
                 }
             }
+            Interlocked.Increment(ref s_compilerLaunches);
             byte[]? dxil = new MaterialPixelShaderCompiler().Compile(source, entryPoint, out log);
             if (dxil != null)
             {
@@ -645,7 +767,7 @@ namespace ZenEditor.Material.Cook
                     WriteDiskCache(diskPath, dxil);
                 }
             }
-            return dxil;
+            return (dxil, log);
         }
 
         /// <summary>

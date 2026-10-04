@@ -11,7 +11,7 @@ namespace Zen
     {
         public Fbx2AssetHostProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "Fbx2AssetHost";
         }
 
@@ -21,7 +21,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Dll; // binaries/tools/Zen-Fbx2AssetHost.dll
-            UseHostToolsTargetPath(conf);
+            UseCookToolsTargetPath(conf, target);
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]\Private");
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]\Public");

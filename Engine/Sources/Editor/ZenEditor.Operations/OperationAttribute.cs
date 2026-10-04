@@ -5,7 +5,10 @@ namespace ZenEditor.Operations
     /// <summary>operation を実行できる場所。</summary>
     public enum OperationTarget
     {
-        /// <summary>zen.exe 内(データ層 DI だけで完結)。</summary>
+        /// <summary>
+        /// 編集セッションが要らない(データ層 DI だけで完結)。エディタ無しなら zen.exe 内で実行する。アセットを書く op は、
+        /// 同じプロジェクトのエディタが生きていればエディタへ委譲する(<see cref="OperationDescriptor.EditorOwnsWrites"/>)。
+        /// </summary>
         Headless,
         /// <summary>実行中のエディタプロセス内(JSON-RPC で委譲)。</summary>
         Editor,
@@ -52,10 +55,17 @@ namespace ZenEditor.Operations
         public string[] Capabilities { get; set; } = Array.Empty<string>();
 
         /// <summary>
-        /// 書き込みの所有者はエディタ(AgentOperations.md §8.4)。Target=Headless でも、同じプロジェクトでエディタが生きていれば
-        /// CLI/MCP はエディタへ委譲する(Undo・dirty・再読込がエディタの経路に乗る)。エディタが無いときだけ headless で直接書く。
+        /// false = アセットの正本(.znasset)を書かない(cook 産物・ログ・画像・プロセスの起動だけ)。<see cref="ReadOnly"/> が false でも
+        /// エディタへ委譲しない。既定 true(= 書き込み op はアセットを書くものとして扱う。Operations.md §3.1)。
         /// </summary>
-        public bool EditorOwnsWrites { get; set; }
+        public bool WritesAssets { get; set; } = true;
+
+        /// <summary>
+        /// true = アセットを書くが、呼び出したプロセス(zen.exe)で実行する(Operations.md §3.1)。一括の書き換え・取り込み・
+        /// 自分を子プロセスで起動する計測など、エディタのプロセス内で走らせられないもの。エディタが開いているアセットを書き換えても
+        /// エディタは読み直さないので、振り分けが注意を診断に足す。
+        /// </summary>
+        public bool RunsInCallerProcess { get; set; }
     }
 
     /// <summary>CLI の位置引数として束縛するプロパティ。JSON-RPC/MCP ではプロパティ名で受ける。</summary>

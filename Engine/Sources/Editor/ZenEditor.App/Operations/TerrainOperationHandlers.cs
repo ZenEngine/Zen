@@ -16,223 +16,8 @@ using ZenEditor.Terrain;
 
 namespace ZenEditor.App.Operations
 {
-    /// <summary>
-    /// 地形 op 群のエディタ側実装(ProceduralLandscape.md §13.12)。headless 契約(EditorOwnsWrites)の書き込みは、エディタが
-    /// 生きているとき CLI から委譲されてここで走る = エディタが開いているアセットと同じ実体を変えて保存する(ファイルの取り違え無し)。
-    /// 変更は <see cref="TerrainToolState.NotifyTerrainAssetChanged"/> でランタイム表示(ライブ cook / セクタ差分)へ流す。
-    /// </summary>
-    internal static class TerrainEditorOps
-    {
-        public static async Task<(TerrainAsset Asset, AssetId Id)> LoadAsync(IContentMount mount, IAssetManager assets, string assetPath, OperationContext context)
-        {
-            if (!mount.TryResolve(assetPath, out string real) || string.IsNullOrEmpty(real) || !File.Exists(real)
-                || !AssetFile.TryReadHeader(real, out AssetFileHeader header))
-            {
-                throw new OperationException($"terrain asset not found: {assetPath}", OperationExitCode.InvalidArguments)
-                    { Hint = "Use assets.find --type Terrain to look up the virtual path." };
-            }
-            AssetHandle<TerrainAsset> handle = await assets.LoadAssetAsync<TerrainAsset>(header.AssetId, context.Cancellation).ConfigureAwait(true);
-            if (!assets.TryGet(handle, out TerrainAsset asset))
-            {
-                throw new OperationException($"not a Terrain asset: {assetPath}", OperationExitCode.InvalidArguments);
-            }
-            return (asset, header.AssetId);
-        }
-
-        public static IReadOnlyList<TerrainAttributeDto> ToDtos(TerrainAttributeTable table)
-        {
-            var list = new List<TerrainAttributeDto>();
-            foreach (TerrainAttribute a in table.Attributes)
-            {
-                list.Add(new TerrainAttributeDto(a.Name, a.Kind.ToString(), a.Slot, a.SlotCount, a.Default, a.Description ?? string.Empty));
-            }
-            return list;
-        }
-
-        public static IReadOnlyList<TerrainLayerDto> ToDtos(List<TerrainOps.LayerDto> layers)
-        {
-            var list = new List<TerrainLayerDto>();
-            foreach (TerrainOps.LayerDto l in layers)
-            {
-                list.Add(new TerrainLayerDto(l.Id, l.Name, l.Kind, l.Visible, l.Locked, l.HeightAlpha, l.HeightUnit, l.WeightAlpha, l.Order));
-            }
-            return list;
-        }
-
-        public static (byte[]? Gray, int W, int H) LoadGray(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                return (null, 0, 0);
-            }
-            if (!File.Exists(path))
-            {
-                throw new OperationException($"image not found: {path}", OperationExitCode.InvalidArguments);
-            }
-            if (!PngDecoder.TryDecode(File.ReadAllBytes(path), out DecodedImage? image) || image == null)
-            {
-                throw new OperationException($"not a PNG: {path}", OperationExitCode.InvalidArguments);
-            }
-            byte[] rgba = image.ToRgba8();
-            var gray = new byte[image.Width * image.Height];
-            for (int i = 0; i < gray.Length; i++)
-            {
-                gray[i] = rgba[i * 4];
-            }
-            return (gray, image.Width, image.Height);
-        }
-    }
-
-    internal sealed class TerrainAttributesEditorHandler : IOperationHandler<TerrainAttributesRequest, TerrainAttributesResponse>
-    {
-        public Task<TerrainAttributesResponse> HandleAsync(TerrainAttributesRequest request, OperationContext context)
-        {
-            bool changed;
-            TerrainAttributeTable table;
-            try
-            {
-                changed = TerrainOps.EditAttributes(request.Set, request.Add, request.Kind, request.Slot, request.Default, request.Remove, out table);
-            }
-            catch (InvalidOperationException e)
-            {
-                throw new OperationException(e.Message, OperationExitCode.InvalidArguments);
-            }
-            if (changed)
-            {
-                TerrainAttributes.Save(table); // Changed → パネル / ブラシ / 配置グラフの選択肢が追従
-            }
-            return Task.FromResult(new TerrainAttributesResponse(TerrainEditorOps.ToDtos(table), TerrainAttributes.SourceFilePath, changed));
-        }
-    }
-
-    /// <summary><c>terrain.biomes</c>: プロジェクトのバイオーム表の一覧 / 編集(ProceduralLandscape.md §5.1)。</summary>
-    internal sealed class TerrainBiomesEditorHandler : IOperationHandler<TerrainBiomesRequest, TerrainBiomesResponse>
-    {
-        public Task<TerrainBiomesResponse> HandleAsync(TerrainBiomesRequest request, OperationContext context)
-        {
-            bool changed;
-            TerrainBiomeTable table;
-            try
-            {
-                changed = TerrainOps.EditBiomes(request.Set, request.Add, request.Id, request.Color, request.Description, request.Remove, request.Attribute, out table);
-                if (changed)
-                {
-                    TerrainBiomes.Save(table);
-                }
-            }
-            catch (InvalidOperationException e)
-            {
-                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "terrain.attributes lists the Id attributes that can store biomes." };
-            }
-            int layer = table.TryResolveStorage(TerrainAttributes.Current, out int resolved) ? resolved : -1;
-            var dtos = new List<TerrainBiomeDto>();
-            foreach (BiomeDefinition b in table.Biomes)
-            {
-                dtos.Add(new TerrainBiomeDto(b.Name, b.Id, b.Color, b.Description));
-            }
-            return Task.FromResult(new TerrainBiomesResponse(table.Attribute, layer, dtos, TerrainBiomes.FilePath, changed));
-        }
-    }
-
-    internal sealed class TerrainPaintEditorHandler(IContentMount mount, IAssetManager assets, TerrainToolState? toolState = null)
-        : IOperationHandler<TerrainPaintRequest, TerrainPaintResponse>
-    {
-        public async Task<TerrainPaintResponse> HandleAsync(TerrainPaintRequest request, OperationContext context)
-        {
-            (TerrainAsset asset, AssetId id) = await TerrainEditorOps.LoadAsync(mount, assets, request.AssetPath, context);
-            (byte[]? gray, int w, int h) = TerrainEditorOps.LoadGray(request.Image);
-            TerrainOps.PaintResult result;
-            try
-            {
-                int component = string.Equals(request.Component, "y", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-                double? value = TerrainOps.ResolvePaintValue(request.Attribute, request.Value, request.Biome);
-                result = TerrainOps.Paint(asset, TerrainAttributes.Current, request.Attribute, component, gray, w, h,
-                    value.HasValue ? (float)value.Value : null, request.Mode, request.Rect, request.FlipY);
-            }
-            catch (InvalidOperationException e)
-            {
-                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "terrain.attributes lists the attribute names; --value 0..1 or --image <png>." };
-            }
-            assets.MarkDirty(id);
-            toolState?.NotifyTerrainAssetChanged(asset); // ランタイム表示へ(ライブ cook)
-            bool saved = false;
-            if (!request.NoSave)
-            {
-                await assets.SaveAsync(asset).ConfigureAwait(true);
-                saved = true;
-            }
-            return new TerrainPaintResponse(request.AssetPath, result.Attribute, result.Slot, result.Touched, result.Width, result.Height, saved, "editor");
-        }
-    }
-
-    internal sealed class TerrainLayersEditorHandler(IContentMount mount, IAssetManager assets, TerrainToolState? toolState = null)
-        : IOperationHandler<TerrainLayersRequest, TerrainLayersResponse>
-    {
-        public async Task<TerrainLayersResponse> HandleAsync(TerrainLayersRequest request, OperationContext context)
-        {
-            (TerrainAsset asset, AssetId id) = await TerrainEditorOps.LoadAsync(mount, assets, request.AssetPath, context);
-            List<string> changed;
-            try
-            {
-                changed = TerrainOps.EditLayers(asset, request.AddPaint, request.Set, request.Visible, request.Locked, request.Alpha, request.Unit,
-                    request.WeightAlpha, request.Rename, request.Remove);
-            }
-            catch (InvalidOperationException e)
-            {
-                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "Run terrain.layers <asset> without options to list layer names and ids." };
-            }
-            bool saved = false;
-            if (changed.Count > 0)
-            {
-                assets.MarkDirty(id);
-                toolState?.NotifyTerrainAssetChanged(asset);
-                if (!request.NoSave)
-                {
-                    await assets.SaveAsync(asset).ConfigureAwait(true);
-                    saved = true;
-                }
-            }
-            return new TerrainLayersResponse(request.AssetPath, TerrainEditorOps.ToDtos(TerrainOps.ListLayers(asset)), changed, saved, "editor");
-        }
-    }
-
-    /// <summary><c>terrain.field-rows</c>(エディタ): 開いている地形へ当てて Undo なしで dirty・表示へ反映(TerrainFields.md §3)。</summary>
-    internal sealed class TerrainFieldRowsEditorHandler(IContentMount mount, IAssetManager assets, TerrainToolState? toolState = null)
-        : IOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse>
-    {
-        public async Task<TerrainFieldRowsResponse> HandleAsync(TerrainFieldRowsRequest request, OperationContext context)
-        {
-            (TerrainAsset asset, AssetId id) = await TerrainEditorOps.LoadAsync(mount, assets, request.AssetPath, context);
-            List<string> changed;
-            try
-            {
-                changed = TerrainFieldRowOps.Apply(asset, TerrainAttributes.Current, new TerrainFieldRowOps.Edit(
-                    request.Attribute, request.AddPaint, request.AddReference, request.Set, request.Visible, request.Locked, request.Rename,
-                    request.InMin, request.InMax, request.OutMin, request.OutMax, request.Remove, request.MoveUp, request.MoveDown));
-            }
-            catch (InvalidOperationException e)
-            {
-                throw new OperationException(e.Message, OperationExitCode.InvalidArguments) { Hint = "Run terrain.field-rows <asset> without options to list the rows and ids." };
-            }
-            bool saved = false;
-            if (changed.Count > 0)
-            {
-                assets.MarkDirty(id);
-                toolState?.NotifyTerrainAssetChanged(asset);
-                if (!request.NoSave)
-                {
-                    await assets.SaveAsync(asset).ConfigureAwait(true);
-                    saved = true;
-                }
-            }
-            var rows = new List<TerrainFieldRowDto>();
-            foreach (TerrainFieldRowOps.RowDto r in TerrainFieldRowOps.List(asset, TerrainAttributes.Current, request.Attribute))
-            {
-                rows.Add(new TerrainFieldRowDto(r.Id, r.Field, r.Kind, r.Name, r.Visible, r.Locked, r.Source, r.InMin, r.InMax, r.OutMin, r.OutMax, r.Order));
-            }
-            return new TerrainFieldRowsResponse(request.AssetPath, rows, changed, saved, "editor");
-        }
-    }
+    // 地形アセットを書く op(terrain.paint / layers / field-rows / attributes / biomes)は ZenEditor.Operations.Headless の共有ハンドラ
+    // (zen.exe と同じもの)。ここは開いているレベルが要る op(Target=Editor)だけ。
 
     /// <summary><c>foliage.layer</c>: ペイント植生の層(Transform + FoliagePaintedComponent)を作って選ぶ(§13.9 作成導線)。</summary>
     internal sealed class FoliageLayerHandler(IContentMount mount, IAssetManager assets, ISceneService scene, EntityFactory factory, ISelectionService selection)
@@ -297,35 +82,21 @@ namespace ZenEditor.App.Operations
                 "max" => TerrainPatchBlend.Max,
                 _ => throw new OperationException($"--{option}: '{text}' is not set / add / min / max", OperationExitCode.InvalidArguments),
             };
-            static float[] ParseFloats(string text, int count, string option)
-            {
-                string[] parts = text.Split(',', StringSplitOptions.TrimEntries);
-                if (parts.Length != count)
-                {
-                    throw new OperationException($"--{option} expects {count} numbers", OperationExitCode.InvalidArguments);
-                }
-                var values = new float[count];
-                for (int i = 0; i < count; i++)
-                {
-                    if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]))
-                    {
-                        throw new OperationException($"--{option}: '{parts[i]}' is not a number", OperationExitCode.InvalidArguments);
-                    }
-                }
-                return values;
-            }
+            static double[] Exactly(double[] value, int count, string option) => value.Length == count
+                ? value
+                : throw new OperationException($"{option} expects {count} numbers", OperationExitCode.InvalidArguments);
             Vector3? center = null;
-            if (!string.IsNullOrWhiteSpace(request.Center))
+            if (request.Center is { Length: > 0 })
             {
-                float[] c = ParseFloats(request.Center, 3, "center");
-                center = new Vector3(c[0], c[1], c[2]);
+                double[] c = Exactly(request.Center, 3, "center");
+                center = new Vector3((float)c[0], (float)c[1], (float)c[2]);
             }
             float halfX = 16.0f, halfZ = 16.0f;
-            if (!string.IsNullOrWhiteSpace(request.HalfSize))
+            if (request.HalfSize is { Length: > 0 })
             {
-                float[] h = ParseFloats(request.HalfSize, 2, "half-size");
-                halfX = h[0];
-                halfZ = h[1];
+                double[] h = Exactly(request.HalfSize, 2, "half-size");
+                halfX = (float)h[0];
+                halfZ = (float)h[1];
             }
             string attribute = request.Attribute?.Trim() ?? string.Empty;
             double paintValue = request.Value;
@@ -387,37 +158,27 @@ namespace ZenEditor.App.Operations
                 _ => throw new OperationException($"unknown kind '{request.Kind}' (road / river / generic)", OperationExitCode.InvalidArguments),
             };
             List<Vector3>? points = null;
-            if (!string.IsNullOrWhiteSpace(request.Points))
+            if (request.Points is { Length: > 0 })
             {
                 points = new List<Vector3>();
-                foreach (string item in request.Points.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                foreach (double[] point in request.Points)
                 {
-                    string[] xyz = item.Split(',', StringSplitOptions.TrimEntries);
-                    if (xyz.Length != 3
-                        || !float.TryParse(xyz[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)
-                        || !float.TryParse(xyz[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y)
-                        || !float.TryParse(xyz[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
+                    if (point is not { Length: 3 })
                     {
-                        throw new OperationException($"point '{item}' is not 'x,y,z'", OperationExitCode.InvalidArguments);
+                        throw new OperationException("each point is [x, y, z] in world meters", OperationExitCode.InvalidArguments)
+                            { Hint = "JSON: [[0, 0, 0], [10, 0, 5]]. CLI: --points \"0,0,0;10,0,5\"." };
                     }
-                    points.Add(new Vector3(x, y, z));
+                    points.Add(new Vector3((float)point[0], (float)point[1], (float)point[2]));
                 }
                 if (points.Count < 2)
                 {
-                    throw new OperationException("--points needs 2 or more points", OperationExitCode.InvalidArguments);
+                    throw new OperationException("points needs 2 or more points", OperationExitCode.InvalidArguments);
                 }
             }
             var widthScales = new List<float>();
-            if (!string.IsNullOrWhiteSpace(request.WidthScales))
+            foreach (double scale in request.WidthScales ?? Array.Empty<double>())
             {
-                foreach (string s in request.WidthScales.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float v))
-                    {
-                        throw new OperationException($"--width-scales: '{s}' is not a number", OperationExitCode.InvalidArguments);
-                    }
-                    widthScales.Add(v);
-                }
+                widthScales.Add((float)scale);
             }
             var options = new TerrainSplineSyncContribution.SplineCreateOptions
             {

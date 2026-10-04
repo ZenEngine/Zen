@@ -6,7 +6,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen cook &lt;assetPath&gt; [--out &lt;dir&gt;]</c> — アセットをランタイム形式へ cook。</summary>
     [Operation("cook", Description = "Cook an asset to its runtime form",
-        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 600, WritesAssets = false)]
     public sealed record CookRequest : IOperationRequest<CookResponse>
     {
         [Argument(Description = "Virtual path of the asset to cook")]
@@ -34,7 +34,7 @@ namespace ZenEditor.Operations.Contracts
     /// 対象フォルダの native-opaque アセットをソースの再インポートで<b>同一 AssetId のまま</b>焼き直す(フォーマット移行用)。
     /// </summary>
     [Operation("reimport-scene", Description = "Reimport a scene source in place, preserving asset ids",
-        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 600, RunsInCallerProcess = true)]
     public sealed record ReimportSceneRequest : IOperationRequest<ReimportSceneResponse>
     {
         [Argument(Description = "Absolute path of the scene source (e.g. .fbx)")]
@@ -54,7 +54,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen resave-assets [--folder &lt;virtualFolder&gt;]</c> — 現行フォーマットで再保存(UE の ResavePackages 相当)。</summary>
     [Operation("resave-assets", Description = "Re-serialize assets to the current on-disk format",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, RunsInCallerProcess = true)]
     public sealed record ResaveAssetsRequest : IOperationRequest<ResaveAssetsResponse>
     {
         [Option("folder", Description = "Virtual folder to resave (default: /)")]
@@ -75,7 +75,7 @@ namespace ZenEditor.Operations.Contracts
     /// InputAction / InputMappingContext アセットへ変換する(一度きり。Docs/Design/Input.md)。
     /// </summary>
     [Operation("migrate-input", Description = "Convert a legacy Config/Input.json into InputAction / InputMappingContext assets",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, RunsInCallerProcess = true)]
     public sealed record MigrateInputRequest : IOperationRequest<MigrateInputResponse>
     {
         [Argument(Description = "Path to the legacy Input.json")]
@@ -112,7 +112,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen assets import &lt;Folder&gt; &lt;File&gt;</c> — ソースファイルを対象フォルダへインポートする(前回設定 or インポータ既定・無対話)。</summary>
     [Operation("assets.import", Description = "Import a source file (.fbx/.gltf/.png/...) into a virtual folder with default or last-used options",
-        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 600, RunsInCallerProcess = true)]
     public sealed record AssetsImportRequest : IOperationRequest<AssetsImportResponse>
     {
         [Argument(Description = "Target virtual folder (e.g. /Game/Test)")]
@@ -132,7 +132,7 @@ namespace ZenEditor.Operations.Contracts
     /// authoring 形式の C# source へその場で移行する(AssetId/封筒記録維持)。エディタ起動時にも同じ移行が走る。
     /// </summary>
     [Operation("migrate-animation-sources", Description = "Migrate legacy Skeleton/AnimClip assets to authoring sources in place, preserving asset ids",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, RunsInCallerProcess = true)]
     public sealed record MigrateAnimationSourcesRequest : IOperationRequest<MigrateAnimationSourcesResponse>
     {
     }
@@ -171,7 +171,7 @@ namespace ZenEditor.Operations.Contracts
     /// (参照 = 同じディレクトリのアセット・記録が指す実体・生きているプロセスのピン・猶予より新しい blob。AssetCasGarbageCollector)。
     /// </summary>
     [Operation("cas.gc", Description = "Delete CAS blobs no longer referenced by assets, cook records or live runtime pins",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, WritesAssets = false)]
     public sealed record CasGcRequest : IOperationRequest<CasGcResponse>
     {
         [Option("dir", Description = "Product directory whose cas/ is collected (default: the project's Intermediate/Cooked)")]

@@ -28,6 +28,8 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly IClipboardService _clipboard;
         private readonly ZenEditor.Core.ZenProject _project; // About(バージョン情報)に開いているプロジェクトを出す
         private readonly ZenEditor.Reflection.TypeRegistry? _types; // 設定の型参照(既定の GameRules 等)の候補
+        private readonly ZenEditor.Core.Services.IToastService? _toasts;
+        private readonly ZenEditor.Operations.Editor.EditorOperationsHost? _operations; // 制御 API の状態(Help > MCP 設定のコピー)
 
         public CoreShellContribution(
             ICommandRegistry commands,
@@ -39,8 +41,12 @@ namespace ZenEditor.App.Plugins.Contributions
             IClipboardService clipboard,
             ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors,
             ZenEditor.Core.ZenProject project,
-            ZenEditor.Reflection.TypeRegistry? types = null)
+            ZenEditor.Reflection.TypeRegistry? types = null,
+            ZenEditor.Core.Services.IToastService? toasts = null,
+            ZenEditor.Operations.Editor.EditorOperationsHost? operations = null)
         {
+            _toasts = toasts;
+            _operations = operations;
             _project = project;
             _types = types;
             _propertyEditors = propertyEditors;
@@ -186,6 +192,13 @@ namespace ZenEditor.App.Plugins.Contributions
                 Category = "Help",
                 Execute = _ => AboutView.Open(_project, _clipboard),
             });
+            _commands.Register(new CommandDescriptor
+            {
+                Id = "Help.CopyMcpConfig",
+                Title = "Copy MCP Client Config",
+                Category = "Help",
+                Execute = _ => CopyMcpClientConfig(),
+            });
 
             _keymap.Add(new KeyBinding { Chord = new KeyChord(ModKeys.Ctrl, "Q"), CommandId = "File.Exit" });
             // Ctrl+S のグローバル既定 = 現在レベルの保存(アウトライナー/詳細パネル/コンテンツブラウザの空き)。
@@ -241,7 +254,30 @@ namespace ZenEditor.App.Plugins.Contributions
                     .Add("Window.ThemeGallery");
 
             _menus.Menu("MainMenu/Help").Label("Help").Section()
+                .Add("Help.CopyMcpConfig")
                 .Add("Help.About");
+        }
+
+        /// <summary>
+        /// AI クライアントに書く MCP サーバーの設定(<c>zen --project … mcp</c>。Operations.md §5)をクリップボードへ入れ、
+        /// このエディタの制御 API の状態(待ち受け中のポート / 止まっている)をトーストで知らせる。zen が見つからなければ黙って進まず理由を出す。
+        /// </summary>
+        private void CopyMcpClientConfig()
+        {
+            string? zen = ZenEditor.Operations.Headless.McpClientConfig.ResolveZenExeFromEditor(AppContext.BaseDirectory);
+            if (zen == null)
+            {
+                _toasts?.Show($"zen の実行ファイルが見つかりません(ZenEditor.CLI をビルドするか、環境変数 {ZenEditor.Operations.Headless.McpClientConfig.ZenExeVariable} で場所を指定してください)",
+                    ZenEditor.Core.Services.ToastSeverity.Error);
+                return;
+            }
+            string? projectFile = ZenEditor.Core.EditorPaths.HasProject ? ZenEditor.Core.EditorPaths.ProjectFile : null;
+            System.Collections.Generic.IReadOnlyList<string> args = ZenEditor.Operations.Headless.McpClientConfig.Arguments(Array.Empty<string>(), projectFile);
+            _ = _clipboard.SetTextAsync(ZenEditor.Operations.Headless.McpClientConfig.Build("zen", zen, args));
+            string status = _operations is { IsRunning: true }
+                ? $"このエディタの制御 API: 待ち受け中(127.0.0.1:{_operations.Port}・操作 {_operations.Catalog.All.Count} 個)"
+                : "このエディタの制御 API: 止まっています(Preferences > 外部からの操作 で有効にして再起動)";
+            _toasts?.Show("MCP クライアント用の設定をコピーしました。" + status);
         }
 
         /// <summary>
@@ -253,7 +289,8 @@ namespace ZenEditor.App.Plugins.Contributions
             var pages = SettingsCatalog.Discover(scope,
                 typeof(CoreShellContribution).Assembly,
                 typeof(ZenEditor.ScriptData.GameProjectSettings).Assembly, // Game / Collision(共有・ゲーム)
-                typeof(ZenEditor.Terrain.TerrainAttributeSettings).Assembly); // 地形の属性(共有・cook。Config/Terrain.toml)
+                typeof(ZenEditor.Terrain.TerrainAttributeSettings).Assembly, // 地形の属性(共有・cook。Config/Terrain.toml)
+                typeof(ZenEditor.Operations.Headless.OperationsProjectSettings).Assembly); // 外部からの操作の実行方針(共有。Config/Operations.toml)
             if (pages.Count > 0)
             {
                 // 再起動は既存コマンド経由(設定の読み直し + 起動引数の組み立ては ViewportContribution 側の単一経路)。

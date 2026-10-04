@@ -64,6 +64,7 @@ namespace ZenEditor.CLI
         {
             ok = outcome.Ok,
             operation = outcome.Descriptor.Name,
+            host = outcome.Host,
             result = outcome.Result,
             error = outcome.Error == null ? null : new
             {

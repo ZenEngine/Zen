@@ -36,6 +36,7 @@
   <Project Path="ZenEditor.Mvvm/ZenEditor.Mvvm.csproj" />
   <Project Path="ZenEditor.Operations/ZenEditor.Operations.csproj" />
   <Project Path="ZenEditor.Operations.Hosting/ZenEditor.Operations.Hosting.csproj" />
+  <Project Path="ZenEditor.Operations.Headless/ZenEditor.Operations.Headless.csproj" />
   <Project Path="ZenEditor.Operations.JsonRpc/ZenEditor.Operations.JsonRpc.csproj" />
   <Project Path="ZenEditor.Operations.Editor/ZenEditor.Operations.Editor.csproj" />
   <Project Path="ZenEditor.Operations.Eval/ZenEditor.Operations.Eval.csproj" />

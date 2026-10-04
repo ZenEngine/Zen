@@ -241,7 +241,9 @@ namespace zen::test
 
 	// 定常状態: グリッド内外・太陽高度・グリッド有無で march と焼き込みの GPU 時間を出す。
 	// グリッド外の明示積分がどれだけ効くかは、この表の差分で読む。
-	TEST(CloudPerformance, SteadyStateCostAcrossSunAndGrid)
+	// 計測用(合否判定なし)= opt-in。Verify.ps1 の全テスト実行では走らない(RendererTests の時間の約 3 分の 1 を占めていた):
+	//   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=CloudPerformance.*
+	TEST(CloudPerformance, DISABLED_SteadyStateCostAcrossSunAndGrid)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
 			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
@@ -288,7 +290,7 @@ namespace zen::test
 
 	// 設定変更で完成グリッドを捨てた直後の推移。既定 2 スライス/フレームなら 32 スライス = 16 フレームで復帰する。
 	// 単フレームの HUD 値では見えない窓なので、フレームごとの生の値を出す。
-	TEST(CloudPerformance, SettingsChangeRecoveryTrace)
+	TEST(CloudPerformance, DISABLED_SettingsChangeRecoveryTrace)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
 			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };

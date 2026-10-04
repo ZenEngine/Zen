@@ -12,10 +12,10 @@ namespace ZenEditor.Material.Cook
     ///
     /// <para>
     /// 親チェーン(instance-of-instance 可)を根の <see cref="MaterialAsset"/> まで遡上し
-    /// (<see cref="MaterialInstanceChain"/>)、根のグラフを根と同じ工程で焼き(<see cref="MaterialBake"/>)、
-    /// チェーンの override を leaf-wins でマージしてパラメータブロックへ上書きしてから、
-    /// **根と同じ 'MATL' product** として書き出す。<c>sourceHash</c> は根と同一なので PSO は
-    /// 系統全体で共有される(ランタイムは親子を区別しない)。
+    /// (<see cref="MaterialInstanceChain"/>)、チェーンの override を leaf-wins でマージして、
+    /// **根の Guid + 上書きだけ**の product(型 ID は根と同じ 'Zen.Material'・instanceRoot が有効)を書く
+    /// (Docs/Design/MaterialInstance.md)。シェーダはコンパイルしない(根のグラフからはレイアウトだけを作り、
+    /// 根の表に無い上書きを落とす)。ランタイムは根(Hard import)へ結び付け、根の表・シェーダ・既定ブロックを共有する。
     /// </para>
     /// <para>
     /// override の突き合わせは <b>parameterId(Guid)のみ</b>。表示名は照合に使わないので、親側で
@@ -56,36 +56,33 @@ namespace ZenEditor.Material.Cook
                 return AssetCookResult.Fail(chainError ?? "親マテリアルのチェーンを解決できません。");
             }
 
-            // 根のグラフを根と同じ工程で焼く(生成ソース/DXIL/レイアウトは根と完全に一致する)。
-            if (!MaterialBake.TryBake(parent.ToGraph(), out MaterialBakeResult? baked, out IReadOnlyList<string> errors)
-                || baked == null)
+            // 根のグラフから**レイアウトだけ**を作る(シェーダはコンパイルしない)。根の表に無い・種別の違う上書きを落とすため。
+            // 表は根の cook と同じ関数から作るので、ランタイムで根の product の表と突き合わせても一致する。
+            if (!MaterialBake.TryBuildLayout(parent.ToGraph(),
+                    out List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
+                    out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> rootTextures,
+                    out IReadOnlyList<string> errors))
             {
                 return AssetCookResult.Fail(errors.ToArray());
             }
-            MaterialBakeResult bake = baked;
+            AssetId root = chain[0].Parent; // 根 → 葉の並びの先頭のインスタンスの親 = 根
 
-            // チェーンの override を leaf-wins でマージしてから適用(根→leaf の順次適用と等価)。
+            // チェーンの override を leaf-wins でマージし、上書きだけを ID 付きで書く(根の既定値は持たない =
+            // 根の既定値を変えても作り直し不要。ランタイムが根に結び付けるときに根の今の既定ブロックへ適用する)。
             MaterialInstanceChain.MergedOverrides merged = MaterialInstanceChain.MergeOverrides(chain);
             var warnings = new List<string>();
-            byte[] paramBlock = ApplyValueOverrides(merged, bake, warnings);
-            List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures =
-                ApplyTextureOverrides(merged, bake, warnings);
+            List<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData> values = BuildValueOverrides(merged, parameters, warnings);
+            List<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> textures = BuildTextureOverrides(merged, rootTextures, warnings);
 
-            MaterialBake.Write(
+            MaterialBake.WriteInstance(
                 context.OutputPath,
                 src.AssetId,
-                // **産物の型 ID は親と同じ 'MATL'**(ソースの 'MATI' ではない)。ランタイムの
-                // ResourceManager はこの ID で ResMaterial を立てる = インスタンス専用の Res 型が要らない。
+                // **産物の型 ID は親と同じ 'Zen.Material'**(ソースの 'Zen.MaterialInstance' ではない)。ランタイムの
+                // ResourceManager はこの ID で ResMaterial を立てる(product の instanceRoot が有効 = インスタンス)。
                 MaterialAssetTypeId,
-                bake!,
-                paramBlock,
-                textures,
-                textures.Select(t => new AssetId(t.Texture.Low, t.Texture.High)));
-
-            warnings.AddRange(bake.Compiled.Diagnostics
-                .Where(d => d.Severity == Compiler.DiagnosticSeverity.Warning)
-                .Select(d => d.Message));
-            warnings.AddRange(bake.Warnings);
+                root,
+                values,
+                textures);
             return AssetCookResult.Ok(warnings.ToArray());
         }
 
@@ -93,7 +90,7 @@ namespace ZenEditor.Material.Cook
         private static readonly AssetTypeId MaterialAssetTypeId = AssetTypeId.Hash("Zen.Material");
 
         /// <summary>
-        /// 親のブロックを複製し、Guid 一致した override 値だけを offsetInBlock へ書き込む。
+        /// 値の上書きを ID 付きで並べる(根の表に無い ID・種別の違うものは警告して落とす)。
         ///
         /// <para>
         /// kind は厳格に照合する: スカラ override は componentCount==1 のパラメータへ、ベクタ override は
@@ -101,12 +98,13 @@ namespace ZenEditor.Material.Cook
         /// Guid が再利用された場合に、スカラ値がベクタの X 成分を黙って潰す(あるいはその逆)のを防ぐ。
         /// </para>
         /// </summary>
-        private static byte[] ApplyValueOverrides(
-            MaterialInstanceChain.MergedOverrides merged, MaterialBakeResult bake, List<string> warnings)
+        private static List<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData> BuildValueOverrides(
+            MaterialInstanceChain.MergedOverrides merged,
+            List<ZenEditor.Generated.Cpp.MaterialProductParameterData> parameters,
+            List<string> warnings)
         {
-            byte[] block = (byte[])bake.ParamBlock.Clone();
-            Dictionary<Guid, ZenEditor.Generated.Cpp.MaterialProductParameterData> byId =
-                bake.Parameters.ToDictionary(p => ToGuid(p.ParameterId));
+            Dictionary<Guid, ZenEditor.Generated.Cpp.MaterialProductParameterData> byId = parameters.ToDictionary(p => ToGuid(p.ParameterId));
+            var values = new List<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData>();
 
             foreach (MaterialScalarOverride over in merged.Scalars.Values)
             {
@@ -120,8 +118,12 @@ namespace ZenEditor.Material.Cook
                     warnings.Add(KindMismatch("スカラ", over.ParameterId, over.ParameterName, entry.ComponentCount));
                     continue;
                 }
-                BinaryPrimitives.WriteSingleLittleEndian(
-                    block.AsSpan((int)entry.OffsetInBlock, sizeof(float)), over.Value);
+                values.Add(new ZenEditor.Generated.Cpp.MaterialProductValueOverrideData
+                {
+                    ParameterId = entry.ParameterId,
+                    ComponentCount = 1,
+                    X = over.Value,
+                });
             }
 
             foreach (MaterialVectorOverride over in merged.Vectors.Values)
@@ -136,44 +138,42 @@ namespace ZenEditor.Material.Cook
                     warnings.Add(KindMismatch("ベクタ", over.ParameterId, over.ParameterName, entry.ComponentCount));
                     continue;
                 }
-                ReadOnlySpan<float> components = [over.Value.R, over.Value.G, over.Value.B, over.Value.A];
-                for (int i = 0; i < entry.ComponentCount; i++)
+                values.Add(new ZenEditor.Generated.Cpp.MaterialProductValueOverrideData
                 {
-                    BinaryPrimitives.WriteSingleLittleEndian(
-                        block.AsSpan((int)(entry.OffsetInBlock + i * sizeof(float)), sizeof(float)), components[i]);
-                }
+                    ParameterId = entry.ParameterId,
+                    ComponentCount = (byte)entry.ComponentCount, // 使う成分数は根の表のまま(ランタイムが同じ数を照合する)
+                    X = over.Value.R,
+                    Y = over.Value.G,
+                    Z = over.Value.B,
+                    W = over.Value.A,
+                });
             }
-            return block;
+            return values;
         }
 
-        /// <summary>テクスチャ参照表を複製し、Guid 一致した行の参照先だけ差し替える。</summary>
-        private static List<ZenEditor.Generated.Cpp.MaterialProductTextureData> ApplyTextureOverrides(
-            MaterialInstanceChain.MergedOverrides merged, MaterialBakeResult bake, List<string> warnings)
+        /// <summary>
+        /// テクスチャの上書きを ID 付きで並べる(根の表に無い ID は警告して落とす)。行がある = 上書き(無効 Guid = 明示的な解除)、
+        /// 行が無い = 根の値を継承。
+        /// </summary>
+        private static List<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> BuildTextureOverrides(
+            MaterialInstanceChain.MergedOverrides merged,
+            List<ZenEditor.Generated.Cpp.MaterialProductTextureData> rootTextures,
+            List<string> warnings)
         {
-            List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures = bake.Textures
-                .Select(t => new ZenEditor.Generated.Cpp.MaterialProductTextureData
-                {
-                    OffsetInBlock = t.OffsetInBlock,
-                    Texture = t.Texture,
-                    ParameterId = t.ParameterId,
-                    Name = t.Name,
-                    // サンプラ override は親の値をそのまま引き継ぐ(インスタンスは参照 Guid の差し替えのみ)。
-                    AddressOverride = t.AddressOverride,
-                    AddressOverrideV = t.AddressOverrideV,
-                    FilterOverride = t.FilterOverride,
-                    Kind = t.Kind, // 欄の役割も親のまま(インスタンスは参照 Guid の差し替えのみ)
-                })
-                .ToList();
-
+            var textures = new List<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>();
             foreach (MaterialTextureOverride over in merged.Textures.Values)
             {
-                int index = textures.FindIndex(t => ToGuid(t.ParameterId) == over.ParameterId);
-                if (index < 0)
+                ZenEditor.Generated.Cpp.MaterialProductTextureData? slot = rootTextures.Find(t => ToGuid(t.ParameterId) == over.ParameterId);
+                if (slot == null)
                 {
                     warnings.Add(Orphan("テクスチャ", over.ParameterId, over.ParameterName));
                     continue;
                 }
-                textures[index].Texture = (AssetId)over.Texture;
+                textures.Add(new ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData
+                {
+                    ParameterId = slot.ParameterId,
+                    Texture = (AssetId)over.Texture,
+                });
             }
             return textures;
         }

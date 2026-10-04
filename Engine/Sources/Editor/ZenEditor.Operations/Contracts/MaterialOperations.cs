@@ -25,6 +25,7 @@ namespace ZenEditor.Operations.Contracts
         public string? Graph { get; init; }
 
         [Option("graph-file", Description = "Path of a file holding the graph JSON (instead of --graph)")]
+        [LocalFile]
         public string? GraphFile { get; init; }
 
         [Option("replace", Description = "Overwrite an existing material at the path (its asset id is kept, so references stay valid)")]

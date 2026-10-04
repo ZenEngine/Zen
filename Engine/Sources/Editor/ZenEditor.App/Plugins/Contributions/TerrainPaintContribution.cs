@@ -70,6 +70,10 @@ namespace ZenEditor.App.Plugins.Contributions
             /// <summary>sector → 触る前の矩形(目標の成分ごと + 強さ)。</summary>
             public readonly Dictionary<int, (byte[][] Target, byte[] Strength)> Before = new();
             public TerrainPaintStamp? Previous;
+            /// <summary>ストロークの間の占有(op の書き込みを拒否する。終了・中断で解放)。</summary>
+            public IDisposable? Lock;
+            /// <summary>最後にバッチを受けた時刻(Stopwatch タイムスタンプ)。</summary>
+            public long LastBatchAt;
             // ---- 計測(TerrainPerf)----
             public int Batches;
             public double CopyMs, ApplyMs, ComposeMs, UploadMs, MaxBatchMs, SumBatchMs;
@@ -79,9 +83,12 @@ namespace ZenEditor.App.Plugins.Contributions
         private bool _processing;
         private Stroke? _stroke;
 
+        private readonly Operations.AssetEditLocks? _locks;
+
         public TerrainPaintContribution(RuntimeChannel channel, ViewportService viewport, IAssetManager assets, IUndoRedo undo, ILogService log,
-            TerrainToolState? toolState = null, AssetSerializer? serializer = null)
+            TerrainToolState? toolState = null, AssetSerializer? serializer = null, Operations.AssetEditLocks? locks = null)
         {
+            _locks = locks;
             _channel = channel;
             _viewport = viewport;
             _assets = assets;
@@ -140,6 +147,7 @@ namespace ZenEditor.App.Plugins.Contributions
                     catch (Exception e)
                     {
                         _log.Log(LogLevel.Warning, $"Field の手描きの適用に失敗しました: {e.Message}", "TerrainPaint");
+                        _stroke?.Lock?.Dispose();
                         _stroke = null;
                     }
                 }
@@ -160,7 +168,7 @@ namespace ZenEditor.App.Plugins.Contributions
             {
                 if (_stroke != null)
                 {
-                    Finish(_stroke); // 終了通知を取りこぼした前のストロークを確定してから
+                    EndStroke(_stroke); // 終了通知を取りこぼした前のストロークを確定してから
                 }
                 _stroke = null;
                 if (batch.Phase != 0)
@@ -173,11 +181,16 @@ namespace ZenEditor.App.Plugins.Contributions
                 {
                     return;
                 }
+                // ストロークは行の bulk を写して塗り、終了で丸ごと差し替える = その間に op(terrain.paint 等)が同じ地形へ書くと消える。
+                // 終了まで占有して op を拒否させる(Operations.md §3.1)。写しを取った直後(同じ UI スレッドの区間)に取る。
+                Stroke begun = _stroke;
+                begun.Lock = _locks?.Acquire(batch.Terrain, "a terrain paint stroke is in progress", () => FinishIfIdle(begun));
             }
             Stroke stroke = _stroke;
+            stroke.LastBatchAt = System.Diagnostics.Stopwatch.GetTimestamp();
             if (batch.Phase != 0)
             {
-                Finish(stroke);
+                EndStroke(stroke);
                 _stroke = null;
                 return;
             }
@@ -317,6 +330,40 @@ namespace ZenEditor.App.Plugins.Contributions
             finally
             {
                 try { File.Delete(path); } catch (IOException) { }
+            }
+        }
+
+        /// <summary>バッチが途絶えてからこれ以上たったストロークは、op が来た時点で確定する。</summary>
+        private static readonly TimeSpan IdleStrokeTimeout = TimeSpan.FromSeconds(2);
+
+        /// <summary>
+        /// op が同じ地形を書こうとしたとき(<see cref="Operations.AssetEditLocks"/> から。UI スレッド)。バッチがしばらく来ていない
+        /// ストローク(終了通知の取りこぼし・ランタイムの切断)はここで確定して占有を解く = op を永久に塞がない。
+        /// まだ押したままだった場合、続きのバッチは新しいストロークとして始まる(op の変更を含む写しから。Undo は 2 段になる)。
+        /// </summary>
+        private bool FinishIfIdle(Stroke stroke)
+        {
+            if (!ReferenceEquals(_stroke, stroke)
+                || System.Diagnostics.Stopwatch.GetElapsedTime(stroke.LastBatchAt) < IdleStrokeTimeout)
+            {
+                return false;
+            }
+            EndStroke(stroke);
+            _stroke = null;
+            return true;
+        }
+
+        /// <summary>ストロークを確定して占有を解く(確定が例外で抜けても解く)。</summary>
+        private void EndStroke(Stroke stroke)
+        {
+            try
+            {
+                Finish(stroke);
+            }
+            finally
+            {
+                stroke.Lock?.Dispose();
+                stroke.Lock = null;
             }
         }
 

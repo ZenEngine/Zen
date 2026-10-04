@@ -127,8 +127,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MaterialProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xCDB1ACCCu };
-		static constexpr uint32_t kSize{ 88u };
+		static constexpr uint32_t kVersion{ 0x31A7E5DDu };
+		static constexpr uint32_t kSize{ 120u };
 		static constexpr uint32_t kTypeKey{ 0xA63551E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::MaterialProductCollectionRef> final
@@ -154,6 +154,18 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0x1075EE35u };
 		static constexpr uint32_t kSize{ 56u };
 		static constexpr uint32_t kTypeKey{ 0x937842D5u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MaterialProductTextureOverride> final
+	{
+		static constexpr uint32_t kVersion{ 0x93888FE8u };
+		static constexpr uint32_t kSize{ 32u };
+		static constexpr uint32_t kTypeKey{ 0x46D4540Du }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::MaterialProductValueOverride> final
+	{
+		static constexpr uint32_t kVersion{ 0xAD73116Fu };
+		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kTypeKey{ 0x37943993u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::PrefabProduct> final
 	{

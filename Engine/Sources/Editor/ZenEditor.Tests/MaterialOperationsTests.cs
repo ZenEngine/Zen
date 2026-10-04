@@ -5,7 +5,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZenEditor.CLI.Handlers;
+using ZenEditor.Operations.Headless;
+using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Core.Assets;
 using ZenEditor.Image;
 using ZenEditor.Material;
@@ -63,7 +64,7 @@ namespace ZenEditor.Tests
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(MaterialInstanceAsset), DisplayName = "Material Instance" });
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(StaticMeshAsset), DisplayName = "Static Mesh" });
             _serializer = new AssetSerializer(types);
-            _files = new MaterialOperationFiles(_content, _mount, _content, types, _serializer);
+            _files = new MaterialOperationFiles(_content, _mount, _content, types, _serializer, new HeadlessAssetEditHost(_mount, _serializer));
         }
 
         public void Dispose()

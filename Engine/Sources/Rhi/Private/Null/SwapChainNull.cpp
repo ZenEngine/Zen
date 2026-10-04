@@ -7,6 +7,7 @@ namespace zen::rhi
 	SwapChainNull::SwapChainNull(DeviceNull& device, const SwapChainDesc& desc)
 		: _device{ device }
 		, _desc{ desc }
+		, _sdrFormat{ desc.format }
 	{
 	}
 
@@ -43,5 +44,18 @@ namespace zen::rhi
 		_desc.height = height;
 		CreateBackBuffers();
 		return true;
+	}
+
+	bool SwapChainNull::SetColorSpace(const SwapChainColorSpace colorSpace)
+	{
+		if (colorSpace == _colorSpace)
+		{
+			return true;
+		}
+		_colorSpace = colorSpace;
+		_desc.format = colorSpace == SwapChainColorSpace::ScRgb ? TextureFormat::R16G16B16A16_Float
+			: colorSpace == SwapChainColorSpace::Hdr10 ? TextureFormat::R10G10B10A2_Unorm
+			: _sdrFormat;
+		return Resize(_desc.width, _desc.height);
 	}
 }

@@ -29,6 +29,10 @@ namespace zen
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"FxaaPipeline";
 		_pipeline = psoCache.GetOrCreate(desc);
+
+		desc.colorFormats[0] = rhi::TextureFormat::R16G16B16A16_Float;
+		desc.debugName = u8"FxaaHdrPipeline";
+		_hdrPipeline = psoCache.GetOrCreate(desc);
 	}
 
 	FxaaPass::~FxaaPass()
@@ -38,10 +42,24 @@ namespace zen
 	RGTextureHandle FxaaPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
 		uint32_t width, uint32_t height)
 	{
+		return AddPassInternal(graph, ldrColor, width, height, rhi::TextureFormat::B8G8R8A8_Unorm, _pipeline, 0.0f);
+	}
+
+	RGTextureHandle FxaaPass::AddPassHdr(RenderGraph& graph, RGTextureHandle hdrColor,
+		uint32_t width, uint32_t height, const float paperWhiteNits)
+	{
+		// 表示リニアは 1.0 = 100 nits。紙白を 1.0 にする倍率 = 100 / 紙白。
+		const float lumaScale{ 100.0f / (paperWhiteNits > 1.0f ? paperWhiteNits : 1.0f) };
+		return AddPassInternal(graph, hdrColor, width, height, rhi::TextureFormat::R16G16B16A16_Float, _hdrPipeline, lumaScale);
+	}
+
+	RGTextureHandle FxaaPass::AddPassInternal(RenderGraph& graph, RGTextureHandle ldrColor, uint32_t width, uint32_t height,
+		const rhi::TextureFormat format, const rhi::PipelineHandle pipelineHandle, const float hdrLumaScale)
+	{
 		rhi::TextureDesc outDesc{};
 		outDesc.width = width;
 		outDesc.height = height;
-		outDesc.format = rhi::TextureFormat::B8G8R8A8_Unorm;
+		outDesc.format = format;
 		outDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle aaColor{ graph.CreateTexture(u8"FxaaColor", outDesc) };
 
@@ -57,7 +75,7 @@ namespace zen
 				passData.source = builder.Read(graph.CreateSRV(ldrColor));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(aaColor), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _pipeline, width, height](
+			[device = &_device, pipeline = pipelineHandle, width, height, hdrLumaScale](
 				const RenderGraphRegistry& registry, const FxaaPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。Fxaa.slang の FxaaPassConstants の生成ミラー。
@@ -65,6 +83,7 @@ namespace zen
 				constants.colorIndex = registry.GetSrvIndex(passData.source);
 				constants.texelSizeX = 1.0f / static_cast<float>(width);
 				constants.texelSizeY = 1.0f / static_cast<float>(height);
+				constants.hdrLumaScale = hdrLumaScale;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形

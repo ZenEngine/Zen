@@ -562,8 +562,12 @@ namespace zen
 	}
 
 	RGTextureHandle RenderPipeline::Render(RenderGraph& graph, const RenderScene* scene, RenderView& view,
-		ViewportHistory& state)
+		ViewportHistory& state, RGTextureHandle* const outHdrOutputColor)
 	{
+		if (outHdrOutputColor != nullptr)
+		{
+			*outHdrOutputColor = RGTextureHandle{};
+		}
 		ZEN_PROFILE_ZONE_NAMED("RenderPipeline::Render");
 		if (scene != nullptr)
 		{
@@ -658,6 +662,13 @@ namespace zen
 
 		if (const RGTextureHandle* final{ ctx.TryRead<FinalColorProduct>() }; final != nullptr && final->IsValid())
 		{
+			if (outHdrOutputColor != nullptr)
+			{
+				if (const RGTextureHandle* hdr{ ctx.TryRead<HdrOutputColorProduct>() }; hdr != nullptr && hdr->IsValid())
+				{
+					*outHdrOutputColor = *hdr;
+				}
+			}
 			return *final;
 		}
 		// 誰も FinalColor を確定しなかった(Output を外した構成)。HDR をそのまま返す。

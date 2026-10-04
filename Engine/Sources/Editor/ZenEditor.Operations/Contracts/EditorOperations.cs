@@ -40,7 +40,7 @@ namespace ZenEditor.Operations.Contracts
     /// 起動した子は zen.exe の終了に巻き込まれない(デタッチ)。発見ファイルの出現まで待つと接続情報を返す。
     /// </summary>
     [Operation("editor.start", Description = "Launch the editor for the current project",
-        Target = OperationTarget.Headless, TimeoutSeconds = 120)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 120, WritesAssets = false)]
     public sealed record EditorStartRequest : IOperationRequest<EditorStartResponse>
     {
         [Option("exe", Description = "Editor executable (default: ZEN_EDITOR_EXE or the dev layout next to zen.exe)")]

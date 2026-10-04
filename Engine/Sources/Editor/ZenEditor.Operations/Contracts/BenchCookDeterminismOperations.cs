@@ -8,7 +8,7 @@ namespace ZenEditor.Operations.Contracts
     /// 判断材料(Docs/Design/EditorPerfMeasurement.md §9。2026-10-03 時点ではメッシュが一致しないので、鍵に構成名を入れている)。
     /// </summary>
     [Operation("bench.cook-determinism", Description = "Cook an asset (optionally its Hard-import closure) with both the Debug and the Profile cook tools into empty caches and report whether the outputs are byte-identical (cook determinism across build configurations; a prerequisite for sharing cook caches across configurations or machines)",
-        Target = OperationTarget.Headless, TimeoutSeconds = 0)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 0, WritesAssets = false)]
     public sealed record BenchCookDeterminismRequest : IOperationRequest<BenchCookDeterminismResponse>
     {
         [Argument(Description = "Virtual path of the asset to cook (e.g. /Game/Bistro/PL_Bistro.znasset)")]

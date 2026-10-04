@@ -27,8 +27,19 @@ namespace zen
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
 			uint32_t width, uint32_t height);
 
+		/**
+		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits)へ掛け、同形式を返す。luma は紙白を 1.0 にして
+		* sRGB 符号化した値で測る(閾値の感度を SDR と揃える。HdrOutput.md §5)。
+		*/
+		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle hdrColor,
+			uint32_t width, uint32_t height, float paperWhiteNits);
+
 	private:
+		[[nodiscard]] RGTextureHandle AddPassInternal(RenderGraph& graph, RGTextureHandle source, uint32_t width, uint32_t height,
+			rhi::TextureFormat format, rhi::PipelineHandle pipeline, float hdrLumaScale);
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _hdrPipeline{};
 	};
 }

@@ -6,6 +6,12 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace ZenEditor.Operations.Hosting
 {
+    /// <summary>
+    /// 契約アセンブリ(ZenEditor.Operations)以外で operation の契約([Operation] の request 型)を持つアセンブリ(= プラグイン)。
+    /// 実行ホストの組み立て側が DI に登録し、ホストがカタログへ足す(登録しないとそのホストの一覧にも実行にも載らない)。
+    /// </summary>
+    public sealed record OperationContractAssembly(System.Reflection.Assembly Assembly);
+
     /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタが Avalonia Dispatcher で実装。zen.exe には無い)。</summary>
     public interface IUiThreadInvoker
     {
@@ -23,6 +29,7 @@ namespace ZenEditor.Operations.Hosting
         private readonly IReadOnlySet<string> _capabilities;
         private readonly IUiThreadInvoker? _ui;
         private readonly IOperationPolicy _policy;
+        private readonly SemaphoreSlim _assetWrites = new(1, 1);
 
         public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null,
             IOperationPolicy? policy = null)
@@ -67,6 +74,27 @@ namespace ZenEditor.Operations.Hosting
             }
             var context = new OperationContext(linked.Token, _capabilities);
 
+            // アセットを書く op はホストの中で 1 つずつ(Operations.md §3.1)。ハンドラは「読む → 変える → 確定」の途中で await しうる
+            // (ロード待ち・保存)ので、UI スレッドで走るだけでは要求どうしが交互に進み、同じアセットへの部分更新が後勝ちで消える。
+            bool serialized = descriptor.EditorOwnsWrites;
+            if (serialized)
+            {
+                try
+                {
+                    await _assetWrites.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested && !external.IsCancellationRequested)
+                {
+                    return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.Timeout,
+                        $"Operation '{descriptor.Name}' timed out after {descriptor.Timeout.TotalSeconds:0.#}s waiting for another asset write to finish.",
+                        nameof(TimeoutException), OperationExitCode.Timeout), context.Diagnostics);
+                }
+                catch (OperationCanceledException exception)
+                {
+                    return OperationOutcome.FromException(descriptor, exception, context.Diagnostics);
+                }
+            }
+
             try
             {
                 Func<Task<object?>> run = () => handler.HandleObjectAsync(request, context);
@@ -87,6 +115,13 @@ namespace ZenEditor.Operations.Hosting
             catch (Exception exception)
             {
                 return OperationOutcome.FromException(descriptor, exception, context.Diagnostics);
+            }
+            finally
+            {
+                if (serialized)
+                {
+                    _assetWrites.Release();
+                }
             }
         }
     }

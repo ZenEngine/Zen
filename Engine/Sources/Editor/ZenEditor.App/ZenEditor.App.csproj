@@ -56,6 +56,8 @@
     <ProjectReference Include="..\ZenEditor.Ipc\ZenEditor.Ipc.csproj" />
     <!-- 実行中エディタの制御 API(operations.<pid>.json + JSON-RPC)。[Module(Editor)] で自己登録。 -->
     <ProjectReference Include="..\ZenEditor.Operations.Editor\ZenEditor.Operations.Editor.csproj" />
+    <!-- Target=Headless の operation のハンドラ(zen.exe と共有)。エディタは確定の窓口(IAssetEditHost)の実装だけを持つ。 -->
+    <ProjectReference Include="..\ZenEditor.Operations.Headless\ZenEditor.Operations.Headless.csproj" />
     <!-- editor.eval(opt-in、allow-eval 起動引数)。Roslyn Scripting はこのアセンブリに隔離。 -->
     <ProjectReference Include="..\ZenEditor.Operations.Eval\ZenEditor.Operations.Eval.csproj" />
     <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />

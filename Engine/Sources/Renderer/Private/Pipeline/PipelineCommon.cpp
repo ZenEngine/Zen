@@ -145,6 +145,11 @@ namespace zen
 		return EffectiveAaMode(view.Settings());
 	}
 
+	uint32_t TemporalNoiseIndex(const RenderView& view)
+	{
+		return TemporalNoiseIndexFor(EffectiveAaMode(view), view.TemporalAccumulationActive(), view.FrameIndex());
+	}
+
 	bool IsOrthographicView(const RenderView& view)
 	{
 		return view.IsOrthographic();

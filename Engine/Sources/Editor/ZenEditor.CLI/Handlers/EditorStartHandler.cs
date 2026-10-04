@@ -36,6 +36,7 @@ namespace ZenEditor.CLI.Handlers
             };
             start.ArgumentList.Add("--project");
             start.ArgumentList.Add(EditorPaths.ProjectFile); // App は .znproj のパスを受ける(ディレクトリ不可)
+            start.ArgumentList.Add("--operations"); // 制御 API の待ち受けを必ず有効に(ユーザー設定で切っていても。起動の完了待ちが発見ファイルを見る)
             if (request.AllowEval)
             {
                 start.ArgumentList.Add("--allow-eval"); // capability はエディタ起動引数でのみ有効化される

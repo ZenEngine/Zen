@@ -9,7 +9,7 @@ namespace ZenEditor.Operations.Contracts
     /// 既存があれば失敗(<c>--replace</c> で作り直す。レベルの AssetId は引き継ぐ)。Docs/Design/GltfFeatureTests.md §4。
     /// </summary>
     [Operation("level.import-scene", Description = "Import a scene file (.gltf/.glb/.fbx) and build a level from it (with the standard environment)",
-        Target = OperationTarget.Headless, TimeoutSeconds = 900)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 900, RunsInCallerProcess = true)]
     public sealed record LevelImportSceneRequest : IOperationRequest<LevelImportSceneResponse>
     {
         [Argument(Description = "Absolute path of the source scene file")]

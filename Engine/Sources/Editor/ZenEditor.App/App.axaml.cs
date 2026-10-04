@@ -276,11 +276,33 @@ namespace ZenEditor.App
             //     --allow-eval はここで capability に変換する(クライアントから有効化する手段は無い)。
             {
                 var operationsHost = _services.GetRequiredService<ZenEditor.Operations.Editor.EditorOperationsHost>();
-                if (Array.Exists(Environment.GetCommandLineArgs(), a => a == "--allow-eval"))
+                string[] commandLine = Environment.GetCommandLineArgs();
+                if (Array.Exists(commandLine, a => a == "--allow-eval"))
                 {
                     operationsHost.EnableCapability("eval");
                 }
-                operationsHost.Start();
+                // 待ち受けはユーザー設定で切れる(Preferences > 外部からの操作)。`zen editor start` が付ける --operations は設定より優先
+                // (CLI から起動した人は操作するつもりで起動している。付けないと起動の完了待ちが発見ファイルを見つけられない)。
+                bool listen = Array.Exists(commandLine, a => a == Operations.EditorOperationPolicy.ForceListenArgument)
+                    || _services.GetRequiredService<ZenEditor.Settings.IConfigService>().Load<Config.OperationsUserSettings>().Enabled;
+                if (listen)
+                {
+                    operationsHost.Start();
+                }
+                else
+                {
+                    log.Log(LogLevel.Info, "Operations endpoint is disabled (Preferences > 外部からの操作). External tools (zen / MCP) cannot control this editor.",
+                        "LogOperations", "Editor");
+                }
+                if (_services.GetService<ZenEditor.Operations.IOperationPolicy>() is ZenEditor.Operations.Headless.ProjectOperationPolicy policy)
+                {
+                    _ = policy.Current();
+                    if (policy.LoadError.Length > 0)
+                    {
+                        log.Log(LogLevel.Error, $"Operations policy could not be read ({policy.LoadError}); external operations are read-only until it is fixed.",
+                            "LogOperations", "Editor");
+                    }
+                }
             }
 
             // 埋め込みランタイム exe を解決する。RuntimeSettings(PerUser)に明示パスがあればそれ、

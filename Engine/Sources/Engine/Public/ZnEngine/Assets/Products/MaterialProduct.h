@@ -181,6 +181,40 @@ namespace zen
 		Vector3f constantScale{ 1.0f, 1.0f, 1.0f };
 	};
 
+	/**
+	* マテリアルインスタンスの値の上書き 1 件(Docs/Design/MaterialInstance.md §1)。根のパラメータ表を parameterId で引き、
+	* 根の既定ブロックの写しへ componentCount 成分を書く(根から消えた ID・成分数の違いは警告して飛ばす)。
+	*/
+	ZNSTRUCT(Product)
+	struct MaterialProductValueOverride final
+	{
+		ZNPROPERTY(Field = 1)
+		Guid parameterId{};
+		ZNPROPERTY(Field = 2)
+		uint8_t componentCount{ 0 };
+		ZNPROPERTY(Field = 3)
+		float x{ 0.0f };
+		ZNPROPERTY(Field = 4)
+		float y{ 0.0f };
+		ZNPROPERTY(Field = 5)
+		float z{ 0.0f };
+		ZNPROPERTY(Field = 6)
+		float w{ 0.0f };
+	};
+
+	/**
+	* マテリアルインスタンスのテクスチャの上書き 1 件。**行がある = 上書き**(texture が無効 = 明示的な解除 = 欠落用の既定テクスチャ)、
+	* 行が無い = 根の値を継承。上書き先のテクスチャは MI の Hard import(根が今も使っているかに関係なく必須。MaterialInstance.md §1)。
+	*/
+	ZNSTRUCT(Product)
+	struct MaterialProductTextureOverride final
+	{
+		ZNPROPERTY(Field = 1)
+		Guid parameterId{};
+		ZNPROPERTY(Field = 2)
+		Guid texture{};
+	};
+
 	// CsWriter: 書き手は C#(MaterialCooker → 生成 MaterialProductWriter)。span 要素
 	// (MaterialProductTexture)は root の参照から自動同梱される。
 	ZNSTRUCT(Product, CsWriter)
@@ -294,6 +328,22 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 17)
 		ProductSpan<MaterialProductRtSource> rtSources{};
+
+		/**
+		* マテリアルインスタンスの根(Docs/Design/MaterialInstance.md)。**有効 = この product はインスタンス**:
+		* シェーダの chunk・表・ブロックを持たず(Field 1〜17 は使わない)、ランタイムが根(Hard import)へ結び付けて
+		* 根の表・シェーダを共有し、根の既定ブロックへ下の上書きを適用する。無効 = 通常のマテリアル。
+		*/
+		ZNPROPERTY(Field = 18)
+		Guid instanceRoot{};
+
+		/** インスタンスの値の上書き(parameterId で根の表を引く)。通常のマテリアルは空。 */
+		ZNPROPERTY(Field = 19)
+		ProductSpan<MaterialProductValueOverride> valueOverrides{};
+
+		/** インスタンスのテクスチャの上書き(行がある = 上書き。無効 Guid = 明示的な解除)。通常のマテリアルは空。 */
+		ZNPROPERTY(Field = 20)
+		ProductSpan<MaterialProductTextureOverride> textureOverrides{};
 	};
 
 	inline constexpr uint32_t kMaterialRtSourceBaseColor{ 0 };

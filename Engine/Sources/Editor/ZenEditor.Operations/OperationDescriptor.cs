@@ -17,10 +17,13 @@ namespace ZenEditor.Operations
             Description = attribute.Description ?? string.Empty;
             Target = attribute.Target;
             ReadOnly = attribute.ReadOnly;
-            Affinity = attribute.Affinity;
             Timeout = attribute.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(attribute.TimeoutSeconds) : System.Threading.Timeout.InfiniteTimeSpan;
             Capabilities = attribute.Capabilities;
-            EditorOwnsWrites = attribute.EditorOwnsWrites;
+            WritesAssets = !attribute.ReadOnly && attribute.WritesAssets;
+            RunsInCallerProcess = attribute.RunsInCallerProcess;
+            EditorOwnsWrites = attribute.Target == OperationTarget.Headless && WritesAssets && !RunsInCallerProcess;
+            // エディタの中でアセットを書く op は UI スレッド(AssetManager・Undo・ブラシと同じスレッド = 直列)。zen.exe には UI スレッドが無いので呼び出しスレッドのまま。
+            Affinity = EditorOwnsWrites && attribute.Affinity == ThreadAffinity.Any ? ThreadAffinity.Ui : attribute.Affinity;
             RequestType = requestType;
             ResponseType = responseType;
             HandlerType = typeof(IOperationHandler<,>).MakeGenericType(requestType, responseType);
@@ -33,7 +36,14 @@ namespace ZenEditor.Operations
         public ThreadAffinity Affinity { get; }
         public TimeSpan Timeout { get; }
         public IReadOnlyList<string> Capabilities { get; }
-        /// <summary>エディタが生きていれば書き込みをエディタへ委譲する(AgentOperations.md §8.4)。</summary>
+        /// <summary>アセットの正本を書く(ReadOnly でなく、WritesAssets が false でもない)。</summary>
+        public bool WritesAssets { get; }
+        /// <summary>アセットを書くが呼び出したプロセスで実行する(一括処理・自己起動する計測)。</summary>
+        public bool RunsInCallerProcess { get; }
+        /// <summary>
+        /// 書き込みの持ち主はエディタ(Operations.md §3.1): Target=Headless でアセットを書き、呼び出しプロセス固定でない op。
+        /// 同じプロジェクトのエディタが生きていれば振り分けがエディタへ委譲する。エディタが無いときだけ zen.exe がファイルへ書く。
+        /// </summary>
         public bool EditorOwnsWrites { get; }
         public Type RequestType { get; }
         public Type ResponseType { get; }

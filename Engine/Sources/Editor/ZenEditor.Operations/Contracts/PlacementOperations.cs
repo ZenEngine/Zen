@@ -7,7 +7,7 @@ namespace ZenEditor.Operations.Contracts
     /// 出力はレベルと同じフォルダの <c>&lt;LevelName&gt;_Placement.znasset</c>(既定)。地形 entity に PlacedInstancesComponent を付けて参照する。
     /// </summary>
     [Operation("bake-placement", Description = "Bake procedural placement (PlacedInstanceStream) for a level from its terrain and vegetation-set layer definitions",
-        Target = OperationTarget.Headless, TimeoutSeconds = 1800)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 1800, RunsInCallerProcess = true)]
     public sealed record BakePlacementRequest : IOperationRequest<BakePlacementResponse>
     {
         [Argument(Description = "Virtual path of the level asset")]
@@ -31,8 +31,8 @@ namespace ZenEditor.Operations.Contracts
         [Option("no-write-terrain", Description = "Do not write the bake side effects (PlacementOccupancy bulk + 'Placement Root Patches' layer) back into the Terrain asset")]
         public bool NoWriteTerrain { get; init; }
 
-        [Option("region", Description = "Region bake: sector rectangle 'minX,minZ,maxX,maxZ' (inclusive). Only dirty sectors inside it (all of them with --full) plus their phase-B dependents are baked; dirty sectors outside stay for the next bake. Needs a previous output")]
-        public string? Region { get; init; }
+        [Option("region", Description = "Region bake: sector rectangle [minX, minZ, maxX, maxZ] (inclusive; CLI: --region 0,0,3,3). Only dirty sectors inside it (all of them with --full) plus their phase-B dependents are baked; dirty sectors outside stay for the next bake. Needs a previous output")]
+        public int[]? Region { get; init; }
     }
 
     public sealed record BakePlacementResponse(string LevelPath, string OutputFile, string TerrainCooked, int LayerCount, uint BakedSectors, uint Instances,
@@ -54,7 +54,9 @@ namespace ZenEditor.Operations.Contracts
     /// 位置はワールド m で受け、台帳には地形原点基準 m(product の origin を引いた値)で入る。
     /// </summary>
     [Operation("placement.override", Description = "Add/update/list/clear entries of a level's placement override ledger (Delete/Move/Pin) — Docs/Design/ProceduralLandscape.md §6.5",
-        Target = OperationTarget.Headless, TimeoutSeconds = 120)]
+        // 台帳はレベルの拡張。エディタで開いているレベルの文書は拡張を自前の編集モデルで持つので、開いている実体へは当てられない
+        // = ファイルへ書く(呼び出しプロセス)。エディタがそのレベルを保存すると上書きされる(Operations.md §3.1 の注意が診断に出る)。
+        Target = OperationTarget.Headless, TimeoutSeconds = 120, RunsInCallerProcess = true)]
     public sealed record PlacementOverrideRequest : IOperationRequest<PlacementOverrideResponse>
     {
         [Argument(Description = "Virtual path of the level asset (owner of the ledger)")]
@@ -66,11 +68,11 @@ namespace ZenEditor.Operations.Contracts
         [Option("id", Description = "Candidate id (decimal u64) of the baked instance")]
         public string? Id { get; init; }
 
-        [Option("near", Description = "World position x,y,z (metres): pick the nearest baked instance")]
-        public string? Near { get; init; }
+        [Option("near", Description = "World position [x, y, z] (metres): pick the nearest baked instance. CLI: --near 10,0,20")]
+        public double[]? Near { get; init; }
 
-        [Option("to", Description = "move/pin: target world position x,y,z (metres). Default: the instance's baked position")]
-        public string? To { get; init; }
+        [Option("to", Description = "move/pin: target world position [x, y, z] (metres). Default: the instance's baked position. CLI: --to 10,0,20")]
+        public double[]? To { get; init; }
 
         [Option("scale", Description = "move/pin: uniform scale (default: the instance's baked scale)")]
         public double? Scale { get; init; }
@@ -130,7 +132,7 @@ namespace ZenEditor.Operations.Contracts
     /// 隣に <c>&lt;out&gt;.raw</c>(u32 w, u32 h, u16[w×h])も残す。
     /// </summary>
     [Operation("placement.heatmap", Description = "Evaluate a vegetation-set layer's viability over the level terrain and write a heat-map PNG",
-        Target = OperationTarget.Headless, TimeoutSeconds = 600)]
+        Target = OperationTarget.Headless, TimeoutSeconds = 600, WritesAssets = false)]
     public sealed record PlacementHeatmapRequest : IOperationRequest<PlacementHeatmapResponse>
     {
         [Argument(Description = "Virtual path of the level asset")]

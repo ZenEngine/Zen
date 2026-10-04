@@ -22,52 +22,15 @@ namespace ZenEditor.Terrain
 
         public sealed record SampleResult(double X, double Z, double? Height, IReadOnlyDictionary<string, int> Attributes);
 
-        /// <summary>"x0,z0,x1,z1"(テクセル。半開)を読む。null/空 = 全域。</summary>
-        public static bool TryParseRect(string? text, out int x0, out int z0, out int x1, out int z1)
-        {
-            x0 = z0 = x1 = z1 = 0;
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return true;
-            }
-            string[] parts = text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 4)
-            {
-                return false;
-            }
-            return int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out x0)
-                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out z0)
-                && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out x1)
-                && int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out z1);
-        }
-
-        /// <summary>"x,z;x,z;..."(m)を読む。</summary>
-        public static List<(float X, float Z)> ParsePoints(string text)
-        {
-            var points = new List<(float, float)>();
-            foreach (string item in text.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            {
-                string[] xz = item.Split(',', StringSplitOptions.TrimEntries);
-                if (xz.Length < 2
-                    || !float.TryParse(xz[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)
-                    || !float.TryParse(xz[^1], NumberStyles.Float, CultureInfo.InvariantCulture, out float z))
-                {
-                    throw new ArgumentException($"point '{item}' is not 'x,z'");
-                }
-                points.Add((x, z));
-            }
-            return points;
-        }
-
         /// <summary>
         /// Field の手描きの行へ書く(Docs/Design/TerrainFields.md §3.3。書き込み先 = 一番上の手描きの行・無ければ作る)。
-        /// <paramref name="image"/> = 8bit グレースケール(width×height。無ければ <paramref name="value"/> の定数)。画像はソース寸法へ最近傍で
+        /// <paramref name="rect"/> = [x0, z0, x1, z1](テクセル。半開。null = 全域)。<paramref name="image"/> = 8bit グレースケール(width×height。無ければ <paramref name="value"/> の定数)。画像はソース寸法へ最近傍で
         /// 引き伸ばす(y は上 = z 小。<paramref name="flipY"/> で反転)。
         /// mode = set(目標 = 値・強さ 100% = 下の結果に依らずその値)/ clear(強さ 0 = 手の修正をやめて下の結果に戻す)。
         /// Vector2 は <paramref name="component"/> の面に目標を書く(強さは両成分で共有)。
         /// </summary>
         public static PaintResult Paint(TerrainAsset asset, TerrainAttributeTable table, string attribute, int component,
-            byte[]? image, int imageWidth, int imageHeight, float? value, string mode, string? rect, bool flipY)
+            byte[]? image, int imageWidth, int imageHeight, float? value, string mode, int[]? rect, bool flipY)
         {
             int width = asset.SourceWidth, height = asset.SourceHeight;
             if (width <= 0 || height <= 0)
@@ -97,13 +60,15 @@ namespace ZenEditor.Terrain
             {
                 throw new InvalidOperationException("the image is empty or not 8-bit grayscale");
             }
-            if (!TryParseRect(rect, out int x0, out int z0, out int x1, out int z1))
+            // rect = [x0, z0, x1, z1](テクセル。半開)。null / 空 = 全域。
+            int x0 = 0, z0 = 0, x1 = width, z1 = height;
+            if (rect is { Length: > 0 })
             {
-                throw new InvalidOperationException("--rect expects 'x0,z0,x1,z1' (texels, half-open)");
-            }
-            if (string.IsNullOrEmpty(rect))
-            {
-                x0 = 0; z0 = 0; x1 = width; z1 = height;
+                if (rect.Length != 4)
+                {
+                    throw new InvalidOperationException("rect expects 4 integers [x0, z0, x1, z1] (texels, half-open)");
+                }
+                x0 = rect[0]; z0 = rect[1]; x1 = rect[2]; z1 = rect[3];
             }
             x0 = Math.Clamp(x0, 0, width); x1 = Math.Clamp(x1, 0, width);
             z0 = Math.Clamp(z0, 0, height); z1 = Math.Clamp(z1, 0, height);

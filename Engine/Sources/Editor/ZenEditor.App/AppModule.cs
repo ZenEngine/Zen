@@ -36,17 +36,16 @@ namespace ZenEditor.App
             // runtime.launch(StandaloneLaunchService は App 所有 = ハンドラは App に置く)。
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.RuntimeLaunchRequest, ZenEditor.Operations.Contracts.RuntimeLaunchResponse, Operations.RuntimeLaunchHandler>(services);
-            // 地形 op 群(ProceduralLandscape.md §13.12): 書きはエディタが所有(EditorOwnsWrites)= headless 契約のエディタ側実装 + terrain.spline(Editor)。
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainAttributesRequest, ZenEditor.Operations.Contracts.TerrainAttributesResponse, Operations.TerrainAttributesEditorHandler>(services);
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainBiomesRequest, ZenEditor.Operations.Contracts.TerrainBiomesResponse, Operations.TerrainBiomesEditorHandler>(services);
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainPaintRequest, ZenEditor.Operations.Contracts.TerrainPaintResponse, Operations.TerrainPaintEditorHandler>(services);
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainLayersRequest, ZenEditor.Operations.Contracts.TerrainLayersResponse, Operations.TerrainLayersEditorHandler>(services);
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainFieldRowsRequest, ZenEditor.Operations.Contracts.TerrainFieldRowsResponse, Operations.TerrainFieldRowsEditorHandler>(services);
+            // Target=Headless の operation(zen.exe と同じハンドラ = 1 操作 1 本。Operations.md §3.1)。アセットを書く op は、エディタが
+            // 生きていれば zen.exe から委譲されてここで走る。違いは確定の窓口だけ: 開いている実体へ当てて dirty・Undo・表示への通知・保存。
+            ZenEditor.Operations.Headless.HeadlessOperationHandlers.AddHeadlessOperationHandlers(services);
+            services.AddSingleton<Operations.AssetEditLocks>(); // ストローク中のアセットの占有(op の書き込みを拒否する)
+            // 実行方針(AgentOperations.md §8)= プロジェクト設定(Config/Operations.toml。設定画面で変えると次の判定から効く)
+            // + エディタの起動引数(--ops-read-only / --ops-deny=<a,b>。厳しくする方向のみ)。EditorOperationsHost の OperationInvoker が引く。
+            services.AddSingleton<ZenEditor.Operations.IOperationPolicy>(_ => Operations.EditorOperationPolicy.Create(Environment.GetCommandLineArgs()));
+            services.AddSingleton<ZenEditor.Operations.Headless.IAssetEditHost, Operations.EditorAssetEditHost>();
+            services.AddSingleton<ZenEditor.Operations.Headless.IAssetEditObserver, Operations.TerrainAssetEditObserver>();
+            // 開いているレベルが要る地形 op(Target=Editor)。
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
                 .AddOperationHandler<ZenEditor.Operations.Contracts.TerrainSplineRequest, ZenEditor.Operations.Contracts.TerrainSplineResponse, Operations.TerrainSplineHandler>(services);
             ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions

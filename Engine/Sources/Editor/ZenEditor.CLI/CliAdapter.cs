@@ -90,7 +90,17 @@ namespace ZenEditor.CLI
                 var values = new Dictionary<string, object?>(StringComparer.Ordinal);
                 foreach ((OperationParameter p, Func<ParseResult, object?> get) in getters)
                 {
-                    object? value = get(parse);
+                    object? value;
+                    try
+                    {
+                        value = get(parse);
+                    }
+                    catch (FormatException e)
+                    {
+                        // 配列の引数(座標・矩形・点列)の書式違い。System.CommandLine の外で変換しているので、ここで終了コード 2 に揃える。
+                        return output.Write(OperationOutcome.Failure(descriptor, new OperationError(
+                            OperationErrorKind.InvalidArguments, $"{p.CliName}: {e.Message}", ExitCode: OperationExitCode.InvalidArguments)));
+                    }
                     if (value != null)
                     {
                         values[p.PropertyName] = value;
@@ -118,6 +128,9 @@ namespace ZenEditor.CLI
             ParameterKind.Double => Opt<double?>(p),
             ParameterKind.Boolean => Opt<bool>(p),
             ParameterKind.StringArray => Opt<string[]?>(p),
+            ParameterKind.Int32Array => Converted(Opt<string?>(p), CliValueParser.Int32Array),
+            ParameterKind.DoubleArray => Converted(Opt<string?>(p), CliValueParser.DoubleArray),
+            ParameterKind.DoubleArrayList => Converted(Opt<string?>(p), CliValueParser.DoubleArrayList),
             _ => throw new NotSupportedException(p.Kind.ToString()),
         };
 
@@ -129,8 +142,17 @@ namespace ZenEditor.CLI
             ParameterKind.Double => Arg<double>(p),
             ParameterKind.Boolean => Arg<bool>(p),
             ParameterKind.StringArray => Arg<string[]>(p),
+            ParameterKind.Int32Array => Converted(Arg<string>(p), CliValueParser.Int32Array),
+            ParameterKind.DoubleArray => Converted(Arg<string>(p), CliValueParser.DoubleArray),
+            ParameterKind.DoubleArrayList => Converted(Arg<string>(p), CliValueParser.DoubleArrayList),
             _ => throw new NotSupportedException(p.Kind.ToString()),
         };
+
+        // 配列の値はコマンドラインでは 1 個の文字列("1,2,3" / "x,y,z;x,y,z" / JSON)で受け、ここで契約の型へ変換する
+        // (契約とハンドラは文字列の書式を知らない。MCP / JSON-RPC は JSON の配列のまま)。書式違いは FormatException。
+        private static (Symbol, Func<ParseResult, object?>) Converted<T>((Symbol Symbol, Func<ParseResult, object?> Get) text, Func<string, T> convert)
+            where T : class =>
+            (text.Symbol, parse => text.Get(parse) is string value ? convert(value) : null);
 
         private static (Symbol, Func<ParseResult, object?>) Opt<T>(OperationParameter p)
         {

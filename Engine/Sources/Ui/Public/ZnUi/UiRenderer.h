@@ -5,6 +5,7 @@
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnEngine/ViewportDrawItem.h> // 合成する viewport 矩形(発行側=合成ルート/UI layout)
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
+#include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector2.h>
@@ -34,6 +35,7 @@ namespace zen
 	class ViewportContext;
 	class RenderSystem;
 	class UiBatchRenderer;
+	class DisplayCompositor;
 
 	class ZNUI_API UiRenderer final : public IWindowEventListener
 	{
@@ -190,8 +192,16 @@ namespace zen
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window);
 		void EnsureCompositePipeline();
-		// backbuffer(Present 状態)を同期コピーで readback し、即 PNG 書き出す(グラフ外・Present 前)。
+		/**
+		* 窓の表示先を決める(Docs/Design/HdrOutput.md §2): ディスプレイ情報を更新し、r.HDR.Output とディスプレイの
+		* HDR 有効/無効からスワップチェーンの色空間を切り替え、ピーク・紙白を解く。バックバッファを取る前に呼ぶこと
+		* (切り替えはバッファを作り直す)。
+		*/
+		[[nodiscard]] DisplayOutput ResolveWindowDisplayOutput(rhi::SwapChain& swapChain);
+		// backbuffer(Present 状態)を同期コピーで readback し、即 PNG 書き出す(グラフ外・Present 前)。SDR 表示の窓用。
 		void CaptureScreenshot(rhi::TextureHandle backBuffer);
+		// 読み戻した B8G8R8A8 の画素を PNG へ書き出して通知する(SDR / HDR 両経路の共通の後半)。
+		void WriteScreenshotPng(const uint8_t* mapped, uint32_t rowPitch, uint32_t width, uint32_t height);
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
 		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
@@ -228,6 +238,9 @@ namespace zen
 		// プロセスに 1 個という実制約の表現(最初に CreateViewport した窓=メイン)。
 		UiWindow* _overlayWindow{ nullptr };
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
+		std::unique_ptr<DisplayCompositor> _displayCompositor{}; // HDR 表示の窓の合成と符号化(遅延生成)
+		// スワップチェーンが受け付けなかった色空間(要求かディスプレイが変わるまで再試行しない)。
+		std::unordered_map<const rhi::SwapChain*, rhi::SwapChainColorSpace> _rejectedColorSpaces{};
 
 		// ゲームUI(ZnUiCore)の発行。DrawList は UiSystem 所有(非所有)、バッチレンダラは遅延生成。
 		std::unique_ptr<UiBatchRenderer> _gameUi{};

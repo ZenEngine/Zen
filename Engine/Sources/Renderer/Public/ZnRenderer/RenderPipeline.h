@@ -74,9 +74,11 @@ namespace zen
 		* `view` はサイズ・viewProj・per-view 定数(ViewConstants)が設定済みであること。
 		* `state` は view(ViewportId)対応のテンポラル状態 + 実行状態(RenderSystem::GetOrCreateViewState)。
 		* `scene` が null なら空のシーンを描く(クリアのみ)。同一実体への呼び出しは直列(上のスレッド契約)。
+		* 返すのは FinalColor(LDR)。`outHdrOutputColor` を渡すと、HDR 表示(view.GetDisplayOutput())で Tonemap が書いた
+		* HdrOutputColor(表示リニア)をそこへ返す(SDR 表示・置き換え表示では無効ハンドル)。HdrOutput.md §3。
 		*/
 		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene,
-			RenderView& view, ViewportHistory& state);
+			RenderView& view, ViewportHistory& state, RGTextureHandle* outHdrOutputColor = nullptr);
 
 		//--- 構成 ---
 

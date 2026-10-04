@@ -61,16 +61,36 @@ namespace zen
 		*/
 		[[nodiscard]] ZNENGINE_API static ResMaterial CreateDynamicInstance(const ResMaterial* parent, const Guid& guid);
 
-		//--- Dynamic Material Instance の API(UE の UMaterialInstanceDynamic と同名)。動的でない資産では全て false。
-		//    名前はパラメータ表の name(表示名)。同一性は parameterId だが、UE と同じく名前で引く口を主にする。 ---
-		[[nodiscard]] bool IsDynamicInstance() const noexcept { return _dynamicParent.IsValid(); }
-		/** 親(cook 済み ResMaterial。ピン済み)。動的でなければ nullptr。 */
-		[[nodiscard]] const ResMaterial* DynamicParent() const noexcept
+		//--- 根を持つマテリアル(Docs/Design/MaterialInstance.md)= cook 済みのマテリアルインスタンスと Dynamic Material Instance。
+		//    表・SourceHash・DXIL は根(cook 済みの通常マテリアル。ピン済み)のものを使い、自分はパラメータブロックと
+		//    テクスチャの上書きだけを持つ。 ---
+		/** 根を持つか(cook 済みのインスタンス・動的インスタンス)。 */
+		[[nodiscard]] bool HasInstanceRoot() const noexcept { return _dynamicParent.IsValid(); }
+		/** 根(cook 済み ResMaterial。ピン済み)。根を持たなければ nullptr。 */
+		[[nodiscard]] const ResMaterial* InstanceRoot() const noexcept
 		{
 			return static_cast<const ResMaterial*>(_dynamicParent.Get());
 		}
+		/** 根の identity(Guid)。根を持たなければ無効。 */
+		[[nodiscard]] const Guid& InstanceRootId() const noexcept { return _dynamicParent.GetResourceId(); }
+
+		/** cook 済みのマテリアルインスタンス(product の instanceRoot が有効)。ロード後、根へ結び付いて使える。 */
+		[[nodiscard]] bool RequiresLink() const noexcept override { return _cookedRootId.IsValid(); }
+		/** 根(Hard import の現世代)へ結び付け、根の既定ブロックへ上書きを適用する(MaterialInstance.md §2-4)。 */
+		[[nodiscard]] ZNENGINE_API bool Link(ResourceLinkContext& context) override;
+
+		//--- Dynamic Material Instance の API(UE の UMaterialInstanceDynamic と同名)。動的でない資産では全て false。
+		//    名前はパラメータ表の name(表示名)。同一性は parameterId だが、UE と同じく名前で引く口を主にする。 ---
+		/** 値を実行時に書き換えられる個体か(cook 済みのインスタンスは根を持つが動的ではない)。 */
+		[[nodiscard]] bool IsDynamicInstance() const noexcept { return _dynamic; }
+		/** 根(動的インスタンスの親。InstanceRoot と同じ)。動的でなければ nullptr。 */
+		[[nodiscard]] const ResMaterial* DynamicParent() const noexcept { return _dynamic ? InstanceRoot() : nullptr; }
 		/** 親の identity(Guid)。動的でなければ無効。 */
-		[[nodiscard]] const Guid& DynamicParentId() const noexcept { return _dynamicParent.GetResourceId(); }
+		[[nodiscard]] const Guid& DynamicParentId() const noexcept
+		{
+			static const Guid kNone{};
+			return _dynamic ? InstanceRootId() : kNone;
+		}
 		/** 値の世代(Set / Clear / Copy / Interpolate で進む)。 */
 		[[nodiscard]] uint32_t DynamicGeneration() const noexcept { return _dynamicGeneration; }
 		ZNENGINE_API bool SetScalarParameterValue(StringView name, float value) noexcept;
@@ -112,7 +132,7 @@ namespace zen
 		}
 		[[nodiscard]] bool HasBulkResident() const override
 		{
-			return _dynamicParent.IsValid() ? DynamicParent()->HasBulkResident() : !_bulkEvicted;
+			return _dynamicParent.IsValid() ? InstanceRoot()->HasBulkResident() : !_bulkEvicted;
 		}
 		void AdoptBulk(Resource& fresh) override
 		{
@@ -144,7 +164,7 @@ namespace zen
 		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。動的インスタンスは親のバイト列。 */
 		[[nodiscard]] Span<const std::byte> PixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->PixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->PixelShader(); }
 			return Span<const std::byte>{ _pixelShader.data(), _pixelShader.size() };
 		}
 
@@ -154,7 +174,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ResolveShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->ResolveShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->ResolveShader(); }
 			return Span<const std::byte>{ _resolveShader.data(), _resolveShader.size() };
 		}
 
@@ -164,7 +184,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ShadowPixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->ShadowPixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->ShadowPixelShader(); }
 			return Span<const std::byte>{ _shadowShader.data(), _shadowShader.size() };
 		}
 
@@ -174,7 +194,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ShadowDistancePixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->ShadowDistancePixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->ShadowDistancePixelShader(); }
 			return Span<const std::byte>{ _shadowDistanceShader.data(), _shadowDistanceShader.size() };
 		}
 
@@ -184,7 +204,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> VisBufferMaskPixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->VisBufferMaskPixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->VisBufferMaskPixelShader(); }
 			return Span<const std::byte>{ _visBufferMaskShader.data(), _visBufferMaskShader.size() };
 		}
 
@@ -195,7 +215,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> VertexShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->VertexShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->VertexShader(); }
 			return Span<const std::byte>{ _vertexShader.data(), _vertexShader.size() };
 		}
 
@@ -209,7 +229,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ForwardPixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->ForwardPixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->ForwardPixelShader(); }
 			return Span<const std::byte>{ _forwardShader.data(), _forwardShader.size() };
 		}
 
@@ -219,7 +239,7 @@ namespace zen
 		*/
 		[[nodiscard]] Span<const std::byte> ParticlePixelShader() const
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->ParticlePixelShader(); }
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->ParticlePixelShader(); }
 			return Span<const std::byte>{ _particleShader.data(), _particleShader.size() };
 		}
 
@@ -293,7 +313,7 @@ namespace zen
 		*/
 		[[nodiscard]] std::u8string_view Name(const ProductStringRef& name) const noexcept
 		{
-			if (_dynamicParent.IsValid()) { return DynamicParent()->Name(name); } // 表は親の blob 内 view
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->Name(name); } // 表は親の blob 内 view
 			return std::u8string_view{
 				reinterpret_cast<const char8_t*>(ProductBytes().data() + name.offset), name.length };
 		}
@@ -327,12 +347,28 @@ namespace zen
 		bool _hasVertexShader{ false };
 		bool _hasForwardShader{ false };
 		bool _hasParticleShader{ false };
-		// Dynamic Material Instance(DynamicMaterialInstance.md): 親(表/DXIL の持ち主・生かす)、テクスチャ上書き
-		// (Textures() と同じ並び。無効 Guid = 親の texture)、値の世代。
-		ResourcePin _dynamicParent{}; // 同型の参照なので TResourcePtr<ResMaterial>(完全型要求)は使えない
-		std::vector<Guid> _textureOverrides{};
+		// 根を持つマテリアル(cook 済みのインスタンス・動的インスタンス。MaterialInstance.md / DynamicMaterialInstance.md):
+		// 根(表/DXIL の持ち主・生かす)、テクスチャ上書き(Textures() と同じ並び)、値の世代。
+		ResourcePin _dynamicParent{}; // 根。同型の参照なので TResourcePtr<ResMaterial>(完全型要求)は使えない
+		/** テクスチャ上書き 1 欄。overridden = 上書きあり(texture が無効 = 明示的な解除 = 欠落用の既定)、false = 根を継承。 */
+		struct TextureOverrideSlot final
+		{
+			Guid texture{};
+			bool overridden{ false };
+		};
+		std::vector<TextureOverrideSlot> _textureOverrides{};
 		uint32_t _dynamicGeneration{ 1 };
+		bool _dynamic{ false }; // 値を実行時に書き換えられる個体(CreateDynamicInstance)
+		// 動的インスタンスの ClearParameterValues の戻り先(作った元の直近の cook 済みの値。cook 済みのインスタンスから作れば、その値)。
+		std::vector<std::byte> _dynamicBaselineBlock{};
+		std::vector<TextureOverrideSlot> _dynamicBaselineTextures{};
+		// cook 済みのインスタンスの product(結び付けで使う。blob 内 view)。根の Guid が有効 = インスタンス。
+		Guid _cookedRootId{};
+		Span<const MaterialProductValueOverride> _cookedValueOverrides{};
+		Span<const MaterialProductTextureOverride> _cookedTextureOverrides{};
 
+		/** 根の表・SourceHash・フラグを共有し、根をピンで生かす(値は呼び手が決める)。動的インスタンスと cook 済みの共通手順。 */
+		void AdoptRoot(const ResMaterial& root);
 		[[nodiscard]] const MaterialProductParameter* FindParameter(StringView name) const noexcept;
 		[[nodiscard]] const MaterialProductTexture* FindTexture(StringView name, size_t& outIndex) const noexcept;
 	};

@@ -241,3 +241,79 @@ zen --project Samples/Sandbox/Sandbox.znproj bench level-open /Game/Bistro/PL_Bi
   Debug / Release の設定も未確認。構成をまたいだ共有(cook サーバー等)をするなら、そのときに取り組む。
 - 並列 cook で Profile のツールが偶発的に「書込失敗」していた: CAS へ同じ内容(単色の小 mip 等)を同時に公開すると、付け替え中の相手の
   ファイルが一瞬開けない → `StoreAssetCasChunk` で短い間隔の再試行を入れた(Debug でも潜在。再発しないことは 1 回の検査でのみ確認)。
+
+## 10. ソース内容ハッシュの埋め込み(2026-10-03)
+warm の主因(`BuildStaticKey` が解決のたびにソース全体をハッシュ = 1 回 47〜50 GB)を、書いたときに 1 回だけ計算して封筒に入れる
+形に変えた。設計の真実 = AssetSystemV2.md §6「ソース内容ハッシュの埋め込み」(Codex 設計レビュー 3 巡・7 件採用)。
+計数: `zen.editor.source_identity.lookups[how=stamped|computed|file]`。記録の検査・移行 = `zen assets verify-hashes [--fix]`。
+
+Bistro(同じ機械・Profile の cook ツール):
+
+| | 埋め込み前 | 未記録(その場で計算) | 記録後(`--fix`) |
+|---|---|---|---|
+| cold | 23.4 s | 28.8 s | **17.5 s** |
+| warm | 2.8 s | — | **0.61〜0.65 s** |
+| `hash.bytes[purpose=src]` | 49.6 GB | 47.3 GB | **0**(11175 回すべて封筒を読むだけ) |
+
+- 鍵の形が変わる(`src2:`・依存も `znas1:`)ので、変更直後の最初の warm は全部作り直し(実測 15.8 s、`warmWasCold`)。
+- Sandbox の 3096 アセットを `--fix` で記録し、`verify-hashes` で全件一致を確認。
+- cold の残り 17.5 s の内訳は未分析(§8 の残課題: 共有の依存をスレッドを止めて待つ `Cook.WaitLock`、マテリアルの Slang 直列起動、
+  大きなテクスチャの BC7 が 1 スレッド)。
+
+## 11. 解決の重複排除と非同期の待ち(案 B。2026-10-03)
+**変えたこと**:
+- `AssetPathResolver.ResolveAsync`: 同じ id の cook は `_inFlight`(id → Task)で 1 本にまとめ、後から来た要求はその Task を
+  **非同期で待つ**(旧: per-id の `Monitor` でスレッドを止めて待っていた)。先行の失敗は合流者もそのまま受ける(失敗は残さず、
+  次の要求で再試行)。合流後は自分の鍵で新鮮かを見直す(待っている間にソースが変わっていれば自分が cook する)。
+- cook 本体は枠(`SemaphoreSlim`、論理コア数)を取ってスレッドプールで走らせる。待つ側は枠もスレッドも持たない。
+  cook の中から(cooker が)解決を呼ぶ入れ子は**合流も枠も使わず**、その cook のスレッドでその場で cook する(枠待ちの先行に
+  合流すると、枠を持つ親たちと待ち合って止まる。同じ出力への同時書き込みは `CookService` の出力ロックが直列化)。
+  循環ガードは `AsyncLocal` の連鎖。先行は表から取り除いて**から**完了を知らせる(合流者の見直しが完了済みの同じ Task を掴んで
+  回り続けない)。待ちはすべて `ConfigureAwait(false)`(UI スレッドの同期 `TryResolve` から合流しても UI へ継続を送らない)。
+- `SceneSyncService.ResolveDepsFirstAsync`: 深さごとの `Parallel.ForEach`(波)をやめ、ノードの解決が終わった時点で子の解決を
+  始める(遅い兄弟を待たない)。ルートごとの枠(`_resolveSlots`)は廃止(待つ要求はスレッドを持たないので不要)。
+- `ISyncAssetPathResolver.ResolveAsync`(既定 = 同期の `TryResolve` を包む)。ベンチの記録用 resolver も非同期版を転送する。
+- 計測: `Cook.WaitLock[kind=asset]` は非同期の待ち(延べ時間はスレッドを止めていない)、`Cook.WaitLock[kind=slot]` = 枠の待ち、
+  `Cook.Resolve[result=joined]` = 先行に合流した解決。
+
+**結果(Bistro cold)**: 17.8 s / 21.5 s、レビュー修正後 16.1 s(変更前 17.5 s)= **ほぼ変わらない**(warm 0.85 s)。CPU は 83 s(平均 4.7 コア)のまま、
+`Cook.Run` の延べが 171 s → 378 s(1 本あたりが倍)。cold 中のネイティブスタック(cdb、2 回)= cook のスレッド 24 本のうち
+**19 本が `NtFlushBuffersFile`**(MeshCookHost の `StoreAssetCasChunk` が CAS のチャンクごとに `FlushFileBuffers`)、別の瞬間は
+11 本が `RenameFile`(同じく CAS の公開)。= 今の律速は**ディスクの同期書き込み**で、待ち方を非同期にしても同時に走る cook が
+ディスクの待ち行列に並ぶだけ。B はスレッドを止めずに待つ構造の整備としては効いている(待ちでスレッドプールが塞がらない)が、
+時間を縮めるには CAS のチャンクごとの同期書き込みを見直す必要がある(未決定。耐久性と引き換えなのでユーザー判断)。
+
+Codex 実装レビュー 3 巡(トピック resolve-dedupe-async-impl): 入れ子の解決の永久待ち・UI コンテキストでの永久待ち・計測例外での枠の喪失・
+テストの検出力の 6 件を採用して修正(入れ子と合流の退行は、わざと壊すとテストが落ちることを確認)。
+
+### 11.1 CAS の同期 flush を外す試験(2026-10-03。採用せず、元に戻した)
+Codex と相談(トピック cas-durability)し、まず効果だけを測った: `StoreAssetCasChunk` の `Flush()` を外した Profile の cook ツールで
+cold 3 回 = **15.6 / 17.8 / 18.8 s**(flush ありと同じ範囲)。メッシュの `Cook.Run` の延べは減ったが全体は縮まない → flush は律速ではない。
+同じ cold 中のマシン全体の CPU 使用率(1 秒ごと)と `Zen-ShaderCompiler.exe` の同時数:
+
+```
+20%/0  72%/11  99%/17  100%/21  100%/21  100%/18  97%/7  48%/1  3%/0  2%/0
+67%/7  86%/12  19%/12  96%/10  87%/12  66%/1  22%/0  14%/0  6%/0  10%/0
+```
+
+= 前半はシェーダコンパイラのプロセスが 11〜21 本同時に走って **CPU が飽和**、途中に約 2 秒のほぼ無負荷の谷、最後に約 4 秒の低負荷の尾。
+ベンチの `process.cpuMs`(80 s 前後)は自プロセスだけで、別プロセスのシェーダコンパイラを含まない(実際の CPU 消費はもっと多い)。
+次に効くのは (1) マテリアルのシェーダコンパイルの回数・起動の削減(案 C)と、(2) 谷と尾で何を待っているかの特定
+(現状のベンチは span の集計だけで時刻の並びを持たないので、時系列の記録が要る)。
+
+### 11.2 シェーダコンパイルの合流と時系列(2026-10-03)
+- `MaterialBake.CompileCached` に進行中のコンパイルへの合流を足した → Bistro cold のシェーダコンパイラの起動 **55 → 7 回**(必要な DXIL の種類数)。
+  ただし cold は 23.4 / 19.6 / 12.7 s で縮まない(ばらつきが大きい。同じマシンで別の作業が並行している影響の可能性 = 未確認)。
+- 時系列の記録: 環境変数 `ZEN_BENCH_TIMELINE=<path>` で、子プロセスが全 span を Chrome の trace 形式で書く(Perfetto / chrome://tracing で開く)。
+  `Cook.Resolve` に `id` tag。0.5 秒ごとの集計(12.7 s の回):
+  - 0.5〜3.5 s: **MI の cook 約 20 本が cook の枠を握ったまま、合流先のコンパイルを待つ**(枠が他へ回らない)。
+  - 5.0〜6.5 s: 公開(`Cook.Publish` / `Cook.DdcStore`)17 本が 1.5 s 動かない(I/O の詰まり。原因未特定)。
+  - 8.5〜12.7 s: テクスチャの cook(依存として後から見つかり、メッシュの後ろに並ぶ)。
+  → 次は MI の cook がシェーダを作らない形(Docs/Design/MaterialInstance.md)。公開の停止は別途。
+
+### 11.3 マテリアルインスタンスを「根 + 上書きだけ」に(2026-10-03。Docs/Design/MaterialInstance.md)
+- MI の cook はシェーダもブロックも作らない → Bistro cold の `Cook.Run[cooker=MaterialInstanceCooker]` 延べ **208 s → 3.9 s**(最大 1.2 s)。
+  cold 15.2 s・warm 0.91 s(初回の warm は版変更で全部作り直し 12.0 s)。登録数 1833 → 1835(根のマテリアル 2 個がランタイムに載る)。
+- 時系列: MI は一瞬で終わり、0〜9 s はメッシュが cook の枠(24)をほぼ使い切り、テクスチャは 5〜15 s に約 20 本並行。根のマテリアル 2 個の
+  シェーダコンパイル(5.5〜12.5 s)は律速ではない。**枠がほぼ常に埋まっている = cold は cook の総仕事量 ÷ コア数に近い**。
+  次は cook 1 本あたりの効率(メッシュの cook・テクスチャの BC7)か、共有の派生キャッシュ(cook サーバー)。

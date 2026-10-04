@@ -13,10 +13,10 @@ import ZnShaders.Core.Color; // LumaRec601(正典)
 // パス定数(b2)。C++ は生成ミラー(.g.h の gFxaaConstantsCB)を充填し SetPassConstants で供給する。
 struct FxaaPassConstants
 {
-    uint colorIndex;   // トーンマップ済み LDR(rgb = sRGB 符号化。α は使わない)の SRV
+    uint colorIndex;   // トーンマップ済みの色の SRV(SDR = sRGB 符号化の LDR / HDR = 表示リニア。α は使わない)
     float texelSizeX;  // 1 / 出力幅
     float texelSizeY;  // 1 / 出力高さ
-    uint pad0;         // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    float hdrLumaScale; // 0 = SDR 入力。> 0 = HDR 入力(表示リニア × これ = 紙白 1.0)を sRGB 符号化してから luma を取る
 };
 ConstantBuffer<FxaaPassConstants> gFxaaConstants : register(b2);
 
@@ -37,6 +37,11 @@ static const float kMediumpFltMin = 0.00006103515625; // 2^-14(dir 正規化の 
 float FxaaLuma(float4 rgba)
 {
     // Rec.601 の知覚 luma(sRGB 符号化値のまま = FXAA の想定どおり)。タップごとに 1 dot(旧: Tonemap が α へ事前計算)。
+    // HDR 入力(HdrOutput.md §5)は紙白を 1.0 にして sRGB 符号化した値で測る = 閾値は SDR と同じ感度、紙白より明るい所は飽和。
+    if (gFxaaConstants.hdrLumaScale > 0.0)
+    {
+        return LumaRec601(LinearToSrgb(saturate(rgba.rgb * gFxaaConstants.hdrLumaScale)));
+    }
     return LumaRec601(rgba.rgb);
 }
 

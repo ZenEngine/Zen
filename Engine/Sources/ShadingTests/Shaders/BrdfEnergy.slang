@@ -26,6 +26,9 @@ static const uint kModeIblEnergySplit = 4;
 // 同分割の拡散側だけを取り出したもの(kD)。鏡面が持ち去った残りが拡散へ渡る割合。
 // grazing で Fresnel が 1 へ近づけば 0 に落ちるのが正しい挙動で、従来はここが 1 のままだった。
 static const uint kModeIblDiffuseWeight = 5;
+// 浅い視線では NDF 求積の分散が増えるため VNDF を使い、出荷 D も省略せず評価する。
+static const uint kModeGrazingEnergy = 6;
+static const uint kModeBoundary = 7;
 
 cbuffer Push : register(b0)
 {
@@ -71,6 +74,21 @@ float EvaluateSample(uint sampleIndex, float roughness, float alpha, float NoV)
     const float u1 = (float(i) + 0.5) / float(thetaSteps);
     const float u2 = (float(j) + 0.5) / float(phiSteps);
     const float invSampleCount = 1.0 / (float(thetaSteps) * float(phiSteps));
+
+    if (mode == kModeGrazingEnergy)
+    {
+        const float3 v = float3(sqrt(saturate(1.0 - NoV * NoV)), 0.0, NoV);
+        const float3 h = SampleGgxVndf(v, alpha, float2(u1, u2));
+        const float VoH = dot(v, h);
+        const float3 l = 2.0 * VoH * h - v;
+        if (VoH <= 0.0 || l.z <= 0.0) return 0.0;
+        // VNDF の反射方向 pdf = D_ref(H) * G1(V) / (4 NoV)。
+        // 小さい alpha での桁落ちを避ける形で参照 D を計算する。
+        const float d = (1.0 - h.z * h.z) + (alpha * h.z) * (alpha * h.z);
+        const float referenceD = alpha * alpha / (PI * d * d);
+        const float pdf = referenceD * SmithG1(alpha, NoV) / (4.0 * NoV);
+        return invSampleCount * SpecularD(alpha, h.z) * SpecularV(alpha, NoV, l.z) * l.z / pdf;
+    }
 
     if (mode == kModeNdfNormalization)
     {
@@ -150,6 +168,19 @@ void CsBrdfEnergy(uint3 groupId : SV_GroupID, uint threadIndex : SV_GroupIndex)
     const float roughness = lerp(roughnessMin, roughnessMax, (float(cellX) + 0.5) / float(cellCountX));
     const float alpha = roughness * roughness; // 出荷側(DeferredLighting.slang)と同じ規約
     const float NoV = lerp(novMin, novMax, (float(cellY) + 0.5) / float(cellCountY));
+
+    if (mode == kModeBoundary)
+    {
+        if (threadIndex == 0)
+        {
+            const float d = SpecularD(alpha, 1.0);
+            const float visibility = SpecularV(alpha, NoV, NoV);
+            const float result = cellX == 0 ? d : (cellX == 1 ? visibility : d * visibility * NoV);
+            RWByteAddressBuffer output = (DescriptorHandle<RWByteAddressBuffer>)uavIndex;
+            output.Store(4 * (cellY * cellCountX + cellX), asuint(result));
+        }
+        return;
+    }
 
     if (mode == kModeIblEnergySplit || mode == kModeIblDiffuseWeight)
     {

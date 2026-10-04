@@ -9,7 +9,7 @@ namespace Zen
     {
         public Gltf2AssetProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "Gltf2Asset";
         }
 
@@ -19,7 +19,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
-            UseHostToolsTargetPath(conf); // binaries/tools へ出力(他ホストツールと同じ)
+            UseCookToolsTargetPath(conf, target); // binaries/tools へ出力(他ホストツールと同じ)
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]");
 

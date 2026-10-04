@@ -13,11 +13,15 @@ namespace ZenEditor.CLI
     /// 実行中エディタへの入口(発見ファイル → JSON-RPC)。CLI の dispatcher と MCP の動的ツール表が共用する。
     /// 接続は呼び出しごと(zen.exe は短命。MCP は常駐だが、エディタの起動/終了に追従するため毎回発見し直す)。
     /// </summary>
-    internal sealed class EditorEndpoint
+    internal sealed class EditorEndpoint : IEditorGateway
     {
         private readonly int? _editorPid;
 
         public EditorEndpoint(int? editorPid) => _editorPid = editorPid;
+
+        public bool IsAlive() => Find() != null;
+
+        Task<OperationOutcome> IEditorGateway.InvokeAsync(OperationDescriptor descriptor, object request) => InvokeAsync(descriptor, request);
 
         /// <summary>接続先(生存確認済み)。無ければ null。</summary>
         public OperationEndpoint? Find() => EditorPaths.HasProject ? OperationDiscovery.Find(EditorPaths.SavedDir, _editorPid) : null;

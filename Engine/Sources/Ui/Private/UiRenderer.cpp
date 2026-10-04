@@ -23,6 +23,7 @@
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
+#include <ZnRenderer/DisplayCompositor.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -140,6 +141,16 @@ namespace
 	// 順に vblank 待ちに入り、開いた瞬間にアプリ全体のフレームレートが落ちる。ペーシングは vsync ではなく
 	// フレームリミッタ(r.MaxFPS)が単一の決定として担う。vsync は窓によらず一様に適用する。
 	zen::CVarBool g_cvarVSync{ u8"r.vsync", false, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可(ペーシングは r.MaxFPS)" };
+
+	// ---- HDR 出力(Docs/Design/HdrOutput.md §2)。既定は SDR = 従来と同じ経路。 ----
+	zen::CVarInt g_cvarHdrOutput{ u8"r.HDR.Output", 0,
+		u8"HDR 出力: 0=SDR 1=scRGB(FP16) 2=HDR10(PQ)。ディスプレイの HDR が OS で有効なときだけ効く(r.HDR.AllowOnSdrDisplay)" };
+	zen::CVarBool g_cvarHdrAllowOnSdrDisplay{ u8"r.HDR.AllowOnSdrDisplay", false,
+		u8"OS の HDR が無効なディスプレイでも HDR の経路で出す(検証用。表示は DWM が SDR へ切り詰める)" };
+	zen::CVarFloat g_cvarHdrPeakNits{ u8"r.HDR.PeakNits", 0.0f,
+		u8"HDR のピーク輝度(nits)。0 = ディスプレイの申告値(取れなければ 1000)" };
+	zen::CVarFloat g_cvarHdrPaperWhiteNits{ u8"r.HDR.PaperWhiteNits", 0.0f,
+		u8"HDR 表示で SDR の白(UI・オーバーレイ)を置く明るさ(nits)。0 = OS の SDR コンテンツの明るさ(取れなければ 200)" };
 
 	enum class ConsoleDisplayMode
 	{
@@ -520,6 +531,12 @@ namespace zen
 		const rhi::SyncPoint syncPoint{ _device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts) };
 		_device->WaitCpu(syncPoint); // GPU 完了を待つ = 以降 mapped は有効
 
+		WriteScreenshotPng(static_cast<const uint8_t*>(_device->GetMappedAddress(readback)), layout.rowPitchInBytes, width, height);
+		_device->DestroyBuffer(readback);
+	}
+
+	void UiRenderer::WriteScreenshotPng(const uint8_t* mapped, const uint32_t rowPitch, const uint32_t width, const uint32_t height)
+	{
 		// 出力先: Saved/ScreenShots/<name>.png(name 省略時はタイムスタンプ。連写で上書きしないようミリ秒まで)。
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
 		const Path directory{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"ScreenShots") };
@@ -542,15 +559,14 @@ namespace zen
 			std::strstr(nameBuffer, ".png") != nullptr ? "%s" : "%s.png", nameBuffer);
 		const Path outPath{ PathOps::Combine(directory, reinterpret_cast<const char8_t*>(fileName)) };
 
-		// BGRA(バックバッファ) → RGBA、行ピッチ(256B アライン)を詰める。
-		const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		// BGRA(バックバッファ / SDR 化した画像) → RGBA、行ピッチ(256B アライン)を詰める。
 		bool wroteFile{ false };
 		if (mapped != nullptr)
 		{
 			std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4u);
 			for (uint32_t y{ 0 }; y < height; ++y)
 			{
-				const uint8_t* srcRow{ mapped + static_cast<size_t>(y) * layout.rowPitchInBytes };
+				const uint8_t* srcRow{ mapped + static_cast<size_t>(y) * rowPitch };
 				uint8_t* dstRow{ rgba.data() + static_cast<size_t>(y) * width * 4u };
 				for (uint32_t x{ 0 }; x < width; ++x)
 				{
@@ -577,13 +593,78 @@ namespace zen
 			ZEN_LOG(LogScreenshot, Error, u8"スクリーンショット: readback バッファに CPU アドレスがありません");
 		}
 
-		_device->DestroyBuffer(readback);
-
 		// 上位(エディタへのトーストなど)へ知らせる。設定されていなければ何もしない。
 		if (g_screenshotNotifier != nullptr)
 		{
 			g_screenshotNotifier(g_screenshotNotifierUser, StringView{ outPath.c_str() }, width, height, wroteFile);
 		}
+	}
+
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogDisplayOutput, Info, All);
+
+	DisplayOutput UiRenderer::ResolveWindowDisplayOutput(rhi::SwapChain& swapChain)
+	{
+		if (swapChain.RefreshDisplayInfo())
+		{
+			_rejectedColorSpaces.erase(&swapChain); // ディスプレイが変わった = 受け付けられるかもしれない
+		}
+		const rhi::DisplayInfo& info{ swapChain.GetDisplayInfo() };
+
+		// 要求(CVar)→ 色空間。HDR はディスプレイの HDR が OS で有効なときだけ(検証用に無効でも出せる)。
+		// 合成のシェーダ(RenderSystem)が無い構成は SDR のまま。
+		rhi::SwapChainColorSpace desired{ rhi::SwapChainColorSpace::Srgb };
+		const int32_t requested{ g_cvarHdrOutput.Get() };
+		const bool displayAllowsHdr{ info.hdrEnabled || g_cvarHdrAllowOnSdrDisplay.Get() };
+		if (_renderSystem != nullptr && displayAllowsHdr)
+		{
+			desired = requested == 1 ? rhi::SwapChainColorSpace::ScRgb
+				: requested == 2 ? rhi::SwapChainColorSpace::Hdr10
+				: rhi::SwapChainColorSpace::Srgb;
+		}
+		// 拒否の記録は「同じ要求」だけを抑える。要求が変わったら消す(SDR に戻して再び HDR を求めたら試し直す)。
+		if (const auto rejected{ _rejectedColorSpaces.find(&swapChain) }; rejected != _rejectedColorSpaces.end() && rejected->second != desired)
+		{
+			_rejectedColorSpaces.erase(rejected);
+		}
+		if (desired != swapChain.GetColorSpace() && !_rejectedColorSpaces.contains(&swapChain))
+		{
+			if (swapChain.SetColorSpace(desired))
+			{
+				ZEN_LOG(LogDisplayOutput, Info, u8"表示の色空間を切り替えました: {Mode}(ディスプレイ HDR={Hdr}・ピーク {Peak} nits・SDR 白 {White} nits)",
+					desired == rhi::SwapChainColorSpace::ScRgb ? StringView{ u8"scRGB" }
+					: desired == rhi::SwapChainColorSpace::Hdr10 ? StringView{ u8"HDR10" } : StringView{ u8"SDR" },
+					info.hdrEnabled, info.maxLuminanceNits, info.sdrWhiteNits);
+			}
+			else if (swapChain.IsDrawable())
+			{
+				// 受け付けない色空間: スワップチェーンは SDR に戻っている。要求かディスプレイが変わるまで再試行しない
+				// (毎フレームのバッファ作り直しとログを避ける)。
+				_rejectedColorSpaces[&swapChain] = desired;
+				ZEN_LOG(LogDisplayOutput, Warning, u8"スワップチェーンが HDR の色空間を受け付けません。SDR で表示します");
+			}
+			else
+			{
+				// バッファの作り直し自体が失敗した(バックバッファが無い)。呼び出し側がこのフレームを描かない。
+				// 次の Resize(窓のサイズ変更)か次フレームの切り替えで作り直しを試みる。
+				ZEN_LOG(LogDisplayOutput, Error, u8"表示の色空間の切り替えでバックバッファを作り直せませんでした");
+			}
+		}
+
+		DisplayOutput output{};
+		switch (swapChain.GetColorSpace())
+		{
+		case rhi::SwapChainColorSpace::ScRgb: output.mode = DisplayOutputMode::HdrScRgb; break;
+		case rhi::SwapChainColorSpace::Hdr10: output.mode = DisplayOutputMode::Hdr10; break;
+		case rhi::SwapChainColorSpace::Srgb:
+		default:                              output.mode = DisplayOutputMode::Sdr; break;
+		}
+		const float peakOverride{ g_cvarHdrPeakNits.Get() };
+		const float paperWhiteOverride{ g_cvarHdrPaperWhiteNits.Get() };
+		output.peakNits = peakOverride > 0.0f ? peakOverride
+			: info.maxLuminanceNits > 0.0f ? info.maxLuminanceNits : 1000.0f;
+		output.paperWhiteNits = paperWhiteOverride > 0.0f ? paperWhiteOverride
+			: info.sdrWhiteNits > 0.0f ? info.sdrWhiteNits : 200.0f;
+		return output;
 	}
 
 	void UiRenderer::
@@ -615,6 +696,19 @@ namespace zen
 			const double waitSeconds{ waitStart.ElapsedAsSeconds() };
 			_blockedSeconds += waitSeconds;
 			ZEN_PROFILE_PLOT("FrameLatencyWaitMs", waitSeconds * 1000.0);
+		}
+
+		// 表示先(SDR / HDR)。色空間の切り替えはバックバッファを作り直すので、バッファを取る前に決める。
+		const DisplayOutput display{ ResolveWindowDisplayOutput(*swapChain) };
+		if (!swapChain->IsDrawable())
+		{
+			return; // 切り替え中の作り直しに失敗した(バックバッファが無い)= このフレームは描かない
+		}
+		const bool hdrDisplay{ display.IsHdr() };
+		if (hdrDisplay && _displayCompositor == nullptr)
+		{
+			_displayCompositor = std::make_unique<DisplayCompositor>(
+				_renderSystem->GetDevice(), _renderSystem->GetShaderLibrary(), _renderSystem->GetPsoCache());
 		}
 
 		const rhi::TextureHandle backBufferTexture{ swapChain->GetCurrentBackBuffer() };
@@ -694,7 +788,17 @@ namespace zen
 			rhi::PipelineAccess::Present) };
 
 		// backbuffer を常にクリアする(viewport 群が全面を覆う保証はない。色は ui.clearColor)。
+		// HDR 表示: 窓の合成先(表示リニア)を同じ色(紙白の明るさ)でクリアし、viewport はそこへ合成する。
+		// GameUi / ImGui は UI の層へ描き、最後に符号化してバックバッファへ書く(HdrOutput.md §6)。
 		RGTextureHandle composedColor{ backBuffer };
+		RGTextureHandle hdrCompose{};
+		RGTextureHandle uiLayer{};
+		if (hdrDisplay)
+		{
+			hdrCompose = DisplayCompositor::AddComposeTarget(renderGraph, backBufferDesc.width, backBufferDesc.height,
+				LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f }, display.paperWhiteNits);
+		}
+		else
 		{
 			struct ClearOnlyData
 			{
@@ -785,14 +889,29 @@ namespace zen
 					viewport.Resize(item.width, item.height);
 					viewportContext->InvalidateTemporalHistory();
 				}
-				const RGTextureHandle sceneColor{ RenderViewport(renderGraph, *_renderSystem, *viewportContext) };
+				// 表示先は窓の性質(HDR 表示なら viewport もピーク・紙白つきで HDR を出す)。
+				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *viewportContext,
+					hdrDisplay ? display : DisplayOutput{}) };
+				const RGTextureHandle sceneColor{ rendered.color };
 				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は
 				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
+				// HDR 表示の viewport は SDR の 8bit へ落としてから取る(撮影は SDR 固定 = HdrOutput.md §7)。
 				if (const auto captureIt{ std::find(_captureRequests.begin(), _captureRequests.end(), item.id) };
 					captureIt != _captureRequests.end())
 				{
-					addCapture(item.id, viewport.Width(), viewport.Height(), sceneColor);
+					const RGTextureHandle captureSource{ rendered.hdrColor.IsValid()
+						? _displayCompositor->AddSdrResolve(renderGraph, rendered.hdrColor, sceneColor,
+							viewport.Width(), viewport.Height(), display.paperWhiteNits)
+						: sceneColor };
+					addCapture(item.id, viewport.Width(), viewport.Height(), captureSource);
 					_captureRequests.erase(captureIt);
+				}
+
+				if (hdrDisplay)
+				{
+					hdrCompose = _displayCompositor->AddViewportComposite(renderGraph, hdrCompose, rendered.hdrColor, sceneColor,
+						item.x, item.y, item.width, item.height, display.paperWhiteNits);
+					continue;
 				}
 
 				struct CompositePassData
@@ -903,17 +1022,23 @@ namespace zen
 			const uint32_t gameUiHeight{ backBufferDesc.height };
 			const float gameUiScale{ windowGameUiScale };
 			const Vector2f gameUiOrigin{ windowGameUiOrigin };
-			renderGraph.AddRasterPass<GameUiPassData>(
+			if (hdrDisplay && !uiLayer.IsValid())
+			{
+				uiLayer = DisplayCompositor::AddUiLayer(renderGraph, backBufferDesc.width, backBufferDesc.height);
+			}
+			RGTextureHandle& gameUiTarget{ hdrDisplay ? uiLayer : composedColor };
+			const GameUiPassData& gameUiPass{ renderGraph.AddRasterPass<GameUiPassData>(
 				u8"GameUi",
 				[&](RasterPassBuilder& builder, GameUiPassData& passData)
 				{
-					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(gameUiTarget), rhi::RenderTargetAction::Load_Store);
 				},
 				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin](
 					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
 					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin);
-				});
+				}) };
+			gameUiTarget = gameUiPass.output;
 		}
 
 		// ImGui を最後にバックバッファへ重ねる(ImGui を持つ全ての窓)。
@@ -924,16 +1049,61 @@ namespace zen
 				RGTextureHandle output{};
 			};
 			ImGuiRenderer* imguiRenderer{ windowImGui->renderer.get() };
-			renderGraph.AddRasterPass<ImGuiPassData>(
+			if (hdrDisplay && !uiLayer.IsValid())
+			{
+				uiLayer = DisplayCompositor::AddUiLayer(renderGraph, backBufferDesc.width, backBufferDesc.height);
+			}
+			RGTextureHandle& imguiTarget{ hdrDisplay ? uiLayer : composedColor };
+			const ImGuiPassData& imguiPass{ renderGraph.AddRasterPass<ImGuiPassData>(
 				u8"ImGui",
 				[&](RasterPassBuilder& builder, ImGuiPassData& passData)
 				{
-					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
+					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(imguiTarget), rhi::RenderTargetAction::Load_Store);
 				},
 				[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
 					imguiRenderer->Render(commandContext);
-				});
+				}) };
+			imguiTarget = imguiPass.output;
+		}
+
+		// スクリーンショットの対象窓か(指定窓 = プレビュー窓など、指定が無ければオーバーレイ窓 = メイン)。
+		const bool screenshotThisWindow{ _screenshotRequested && (_screenshotWindow != nullptr ? &window == _screenshotWindow : overlay) };
+
+		// HDR 表示: 窓の合成先 + UI の層をバックバッファへ符号化する(scRGB / PQ)。
+		// スクリーンショットは SDR の 8bit へ落とした画像をグラフ内で readback へ写す(バックバッファは FP16 / 10bit)。
+		rhi::BufferHandle hdrScreenshotReadback{};
+		uint32_t hdrScreenshotRowPitch{ 0 };
+		if (hdrDisplay)
+		{
+			if (screenshotThisWindow)
+			{
+				const RGTextureHandle sdrImage{ _displayCompositor->AddSdrResolve(renderGraph, hdrCompose, uiLayer,
+					backBufferDesc.width, backBufferDesc.height, display.paperWhiteNits) };
+				hdrScreenshotRowPitch = (backBufferDesc.width * 4u + 255u) & ~255u;
+				const rhi::BufferDesc readbackDesc{ .sizeInBytes = static_cast<uint64_t>(hdrScreenshotRowPitch) * backBufferDesc.height,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ScreenshotReadback" };
+				hdrScreenshotReadback = _device->CreateBuffer(readbackDesc);
+				const RGBufferHandle readbackHandle{ renderGraph.ImportBuffer(u8"ScreenshotReadback", hdrScreenshotReadback,
+					readbackDesc, rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct ScreenshotCopyData
+				{
+					RGTextureSRV image{};
+				};
+				renderGraph.AddComputePass<ScreenshotCopyData>(u8"ScreenshotCopy",
+					[&](ComputePassBuilder& builder, ScreenshotCopyData& data)
+					{
+						data.image = builder.Read(renderGraph.CreateSRV(sdrImage), rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback = hdrScreenshotReadback, sdrImage](
+						const RenderGraphRegistry& registry, const ScreenshotCopyData&, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(sdrImage), 0, 0);
+					});
+			}
+			composedColor = _displayCompositor->AddEncode(renderGraph, hdrCompose, uiLayer, backBuffer,
+				display.mode, display.paperWhiteNits);
 		}
 
 		// グラフ**構築中**に積まれたバッチ転送(Ocean/Terrain のノード量子化ヘッダ・Ocean の毎フレーム
@@ -982,11 +1152,22 @@ namespace zen
 		// スクリーンショット要求: グラフ実行後(backbuffer は epilogue で Present 状態)、Present の直前に
 		// 同期コピーで読み戻して PNG 保存する。TakeScreenShot コマンド / --screenshot-frame から要求される。
 		// 対象は指定窓(プレビュー窓など)、指定が無ければオーバーレイ窓(=メイン)。
-		if (_screenshotRequested && (_screenshotWindow != nullptr ? &window == _screenshotWindow : overlay))
+		// HDR 表示の窓はグラフ内で SDR 化して readback へ写してある(完了を待って書き出すだけ)。
+		if (screenshotThisWindow)
 		{
 			_screenshotRequested = false;
 			_screenshotWindow = nullptr;
-			CaptureScreenshot(backBufferTexture);
+			if (hdrScreenshotReadback.IsValid())
+			{
+				_device->WaitCpu(graphSync);
+				WriteScreenshotPng(static_cast<const uint8_t*>(_device->GetMappedAddress(hdrScreenshotReadback)),
+					hdrScreenshotRowPitch, backBufferDesc.width, backBufferDesc.height);
+				_device->DestroyBuffer(hdrScreenshotReadback);
+			}
+			else
+			{
+				CaptureScreenshot(backBufferTexture);
+			}
 		}
 
 		{

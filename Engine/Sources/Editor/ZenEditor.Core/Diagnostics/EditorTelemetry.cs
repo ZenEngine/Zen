@@ -45,6 +45,12 @@ namespace ZenEditor.Core.Diagnostics
         /// <summary>内容ハッシュのために読んだバイト数。tag <c>purpose</c> = src / dep / product / ddc / cas / other。</summary>
         public static readonly Counter<long> HashedBytes = Meter.CreateCounter<long>("zen.editor.hash.bytes", "By");
 
+        /// <summary>
+        /// ソースの識別値(<c>SourceIdentity</c>)を求めた回数。tag <c>how</c> = stamped(封筒の記録を読んだだけ)/
+        /// computed(.znasset だが未記録 = その場で計算)/ file(.znasset でない = ファイル全体)。
+        /// </summary>
+        public static readonly Counter<long> SourceIdentityLookups = Meter.CreateCounter<long>("zen.editor.source_identity.lookups");
+
         /// <summary>オブジェクト参照の索引(<c>SceneObjectIndex</c>)を作った回数。全エンティティを歩くので回数が多いと遅い。</summary>
         public static readonly Counter<long> SceneObjectIndexBuilds = Meter.CreateCounter<long>("zen.editor.scenesync.object_index_builds");
 
@@ -76,6 +82,15 @@ namespace ZenEditor.Core.Diagnostics
             if (HashedBytes.Enabled)
             {
                 HashedBytes.Add(bytes, new KeyValuePair<string, object?>("purpose", purpose));
+            }
+        }
+
+        /// <summary>ソースの識別値を求めた回数を数える(<see cref="SourceIdentityLookups"/>)。</summary>
+        public static void CountSourceIdentity(string how)
+        {
+            if (SourceIdentityLookups.Enabled)
+            {
+                SourceIdentityLookups.Add(1, new KeyValuePair<string, object?>("how", how));
             }
         }
     }

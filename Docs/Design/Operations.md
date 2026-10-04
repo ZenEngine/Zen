@@ -42,9 +42,10 @@ operation 名は `group.name`(小文字・`.` 区切り、group なしも可)。
 | `ZenEditor.Operations.SourceGen` | `[Operation]` record から `IOperationBinding`(名前→値辞書 → record 構築、反射なし)を生成 | analyzer |
 | `ZenEditor.Operations.Hosting` | `OperationInvoker`(DI からハンドラ解決・timeout・affinity・診断収集) | MS.DI.Abstractions |
 | `ZenEditor.Operations.JsonRpc` | `OperationServer` / `OperationClient` / `OperationDiscovery` / `JsonRpcAdapter` | Hosting |
-| `ZenEditor.Operations.Editor` | エディタ側ハンドラ群+サーバー起動 | Core |
+| `ZenEditor.Operations.Headless` | Target=Headless の op のハンドラ群(**zen.exe とエディタが同じものを登録する** = 1 操作 1 本)・確定の窓口 `IAssetEditHost`・実行方針の設定(`Config/Operations.toml`)・MCP クライアント設定の文面 | Core・各ドメイン・Settings |
+| `ZenEditor.Operations.Editor` | 編集セッション / ランタイムを触る op(Target=Editor)のハンドラ群+サーバー起動 | Core |
 | `ZenEditor.Operations.Eval` | editor eval(opt-in) | Editor |
-| `ZenEditor.CLI`(`zen.exe`) | `CliAdapter`・`McpAdapter`・headless ハンドラ | 既存 |
+| `ZenEditor.CLI`(`zen.exe`) | 入口(`CliAdapter`・`McpAdapter`)+ 振り分け(`OperationRouter`)+ プロセスに縛られる op のハンドラ(計測・エディタ / ランタイムの起動・`mcp.config`)。ヘッドレス用ホストを組み立てるだけの薄い exe(§3.1) | Headless・JsonRpc |
 
 ## 2. 宣言
 
@@ -69,29 +70,102 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 ```
 
 - `[Operation]`: `Name`(必須)、`Description`、`Target`(Headless / Editor / Runtime)、`ReadOnly`(既定 false)、
-  `Affinity`(Any / Ui / Worker、既定 Any)、`TimeoutSeconds`(既定 30)、`Capabilities`(必要 capability、例 `"eval"`)。
+  `Affinity`(Any / Ui / Worker、既定 Any)、`TimeoutSeconds`(既定 30)、`Capabilities`(必要 capability、例 `"eval"`)、
+  `WritesAssets`(既定 true。false = アセットの正本を書かない: cook 産物・画像・プロセスの起動だけ)、
+  `RunsInCallerProcess`(既定 false。true = アセットを書くが呼び出したプロセスで実行する: 一括の書き換え・取り込み)。後ろの 2 つは振り分け(§3.1)が使う。
 - `[Argument]` は位置引数(既定で必須、`Optional = true` で省略可)、`[Option("name")]` は `--name`(既定で任意、`Required = true` で必須)。
   未指定の引数/オプションは record のプロパティ初期化子(既定値)を保つ(bool の既定 `true` も潰れない)。どちらも **CLI 固有の束縛情報**であり
   JSON Schema からは導けないため属性として残す。JSON-RPC/MCP ではプロパティ名(camelCase)で受ける。
-- 対応する値型: `string`, `int`, `long`, `double`, `bool`, `string[]`, および nullable。それ以外は生成器診断 `ZENOP001` でビルドエラー。
+- 対応する値型: `string`, `int`, `long`, `double`, `bool`, `string[]`, `int[]`, `double[]`, `double[][]`, および nullable。それ以外は生成器診断 `ZENOP001` でビルドエラー。
+- **構造のある値(座標・矩形・点列)は数値の配列で持つ**(`int[]` / `double[]` / `double[][]`)。JSON-RPC / MCP は JSON の配列のまま受け、
+  入力スキーマも配列になる(AI が文字列の書式を覚えなくてよい)。**文字列からの変換は CLI の入口だけ**(`CliValueParser`):
+  `--rect 0,0,64,64` / `--points "0,0,0;10,0,5"`(JSON の配列でも可)。書式違いは終了コード 2。ハンドラは文字列を分解しない(要素数の検査だけ)。
 - response は JSON 化できる record。`IHasSummary` を実装すると CLI の人間向け出力にその 1 行が使われる(未実装なら JSON を整形表示)。
 - ハンドラは stdout/stderr に**書かない**。進捗・警告は `context.Info/Warning(...)` で診断として積む。失敗は `OperationException(message, exitCode)`。
 
 ## 3. CLI(`zen.exe`)
 
-- グローバルオプション(コマンドツリー構築前に先取り): `--project <p>` / `--content <dir>`(既存)、`--json`。
+- グローバルオプション(コマンドツリー構築前に先取り): `--project <p>` / `--content <dir>`(既存)、`--json`、`--editor-pid <pid>`、
+  実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)。
 - **人間向け**(既定): 診断 Info は stdout、Warning/Error は stderr(`warning: ` / `error: ` 接頭辞)。結果は `Summary` または整形 JSON。
 - **`--json`**: stdout に次の envelope を **1 個だけ**出す。それ以外は 1 文字も出さない。
   ```json
-  { "ok": true, "operation": "cook", "result": { … }, "diagnostics": [ { "level": "info", "message": "…" } ] }
-  { "ok": false, "operation": "cook", "error": { "code": 1, "message": "…", "type": "OperationException" }, "diagnostics": [] }
+  { "ok": true, "operation": "cook", "host": "headless", "result": { … }, "diagnostics": [ { "level": "info", "message": "…" } ] }
+  { "ok": false, "operation": "cook", "host": "headless", "error": { "code": 1, "message": "…", "type": "OperationException" }, "diagnostics": [] }
   ```
+  `host` = 実行したホスト(`headless` = この zen.exe / `editor` = 実行中のエディタ。§3.1)。同じ op でもエディタの有無で実行者が変わるので必ず載せる。
 - **機械的保証**: `Program` 冒頭で生の stdout `Stream` を退避し `Console.SetOut(Console.Error)` する。envelope と MCP トランスポートは
   退避したストリームにのみ書く。第三者コード(cooker・プラグイン)が `Console.WriteLine` しても stderr に落ちる。
-- **終了コード**: 0 成功 / 1 失敗 / 2 引数エラー / 3 エディタ未接続 / 4 eval 例外 / 5 timeout。
-- `Target=Headless` は in-process で実行(`CliComposition` の DI)。`Target=Editor` は発見ファイル(§4)経由で実行中エディタへ委譲。
-  未接続なら 3。Headless 操作はエディタ起動中でも in-process で実行する(既知の未解決: 同じ ContentDatabase/出力を両者が触る)。
-- 索引走査(`IContentStore.ScanAsync`)は Headless 操作の実行時のみ。`--help` と Editor 操作では走らない。
+- **終了コード**: 0 成功 / 1 失敗 / 2 引数エラー / 3 エディタ未接続 / 4 eval 例外 / 5 timeout / 6 実行方針で拒否。
+- どこで実行するかは振り分け(§3.1)が決める。`Target=Editor` は発見ファイル(§4)経由で実行中エディタへ。未接続なら 3。
+- 索引走査(`IContentStore.ScanAsync`)は、この zen.exe で実行するときだけ。`--help` とエディタへ送る op では走らない。
+
+### 3.1 実行ホストと振り分け(2026-10-04)
+
+入口・振り分け・実行ホストの 3 層に分ける。**MCP と CLI は入口**であって、どこで実行するかを知らない。
+
+```
+入口        CLI | MCP(stdio)                                  ← zen.exe(CliAdapter / McpAdapter)
+振り分け    状態の持ち主で宛先を決める                         ← zen.exe(OperationRouter)
+実行ホスト  ヘッドレス(ファイル) | エディタ(ファイル + 編集セッション) | ランタイム(エディタ経由)
+```
+
+**プロセスの役割**: エディタ = 編集セッション(未保存の状態・Undo・表示)の唯一の持ち主。zen.exe = 入口と振り分けを持つ薄い exe で、
+エディタが無いときの実行ホストを兼ねる(「画面の無いエディタ」ではない: 開いているレベル・選択・Undo を持たない)。エディタ自身の GUI 操作は
+zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP をエディタへ埋め込まない理由: stdio のセッションを zen.exe が持つので
+エディタの再起動をまたげる・エディタ無しでも同じ入口で cook 等が動く・接続先を発見ファイルから引くのでポート設定が要らない。
+
+**振り分けの規則**(`OperationRouter`。宛先 = その op が触る状態の持ち主):
+
+| op | 条件 | 実行先 |
+|---|---|---|
+| 編集セッション / ランタイムの状態を触る | `Target = Editor`(選択・開いている文書・`game.*`・`viewport.*` …) | エディタ(無ければ未接続 = 3) |
+| アセットを書く | `Target = Headless`・`ReadOnly = false`・`WritesAssets = true`・`RunsInCallerProcess = false`(= `OperationDescriptor.EditorOwnsWrites`) | エディタが生きていればエディタ、無ければ zen.exe |
+| アセットを書くが呼び出しプロセス固定 | `RunsInCallerProcess = true`(一括の書き換え・取り込み: `resave-assets` / `migrate-*` / `assets.import` / `level.import-scene` / `reimport-scene` / `bake-placement` / `placement.override`) | zen.exe。エディタが生きていれば注意を診断に足す(下) |
+| アセットを書かない | `WritesAssets = false`(`cook` / `bench.*` / `runtime.run` / `editor.start` / `cas.gc` / `placement.heatmap` / `assets.verify-hashes`) | zen.exe |
+| 読み取り | `Target = Headless`・`ReadOnly = true` | zen.exe(**保存済みのファイル**を読む。エディタの未保存の変更は含まない) |
+
+- **書き込みを委譲する理由**: エディタは外部からのファイルの上書きを検知して読み直さない(`ContentDatabase` の監視は作成・削除・改名だけ)。
+  ロード済みの実体を使い回して保存するので、エディタが開いているアセットを zen.exe が直接書くと、次の保存で古い内容に戻る。
+  委譲すればエディタが開いている実体へ当たり、dirty・Undo・表示が GUI の編集と同じ経路に乗る。
+- **呼び出しプロセス固定の op の注意**: エディタが生きている間に走ると、エディタがロード済みのアセットは読み直されない。振り分けが
+  応答の診断に Warning を足す(開き直す / エディタを再起動する)。自分を子プロセスで起動する計測(`bench.*`)は `WritesAssets = false` で、
+  エディタのプロセス内では走らせない。
+- **新しい op を足すとき**: アセットを書く op は既定で委譲される。ハンドラを `ZenEditor.Operations.Headless` に置いて
+  `AddHeadlessOperationHandlers` へ登録する(無いと、エディタ起動中だけ「ハンドラが無い」で落ちる。テスト
+  `OperationRoutingTests.EveryDelegatedOperation_HasASharedHandler` が検出する)。委譲できないものは上の 2 つの属性で宣言する。
+- **スレッド**: エディタの中でアセットを書く op は UI スレッドで走る(`EditorOwnsWrites` の op は `Affinity = Any` を `Ui` として扱う)。
+  AssetManager・Undo の履歴・ブラシと同じスレッドで直列になる。zen.exe には UI スレッドが無いので呼び出しスレッドのまま。
+  加えて、アセットを書く op は**ホストの中で 1 つずつ**実行する(`OperationInvoker` が直列化する)。ハンドラは途中で await する
+  (ロード待ち・保存)ので、UI スレッドで走るだけでは要求どうしが交互に進み、同じアセットへの部分更新が後勝ちで消える。読み取りは並行のまま。
+- **実行方針**: 委譲する op は zen.exe の `OperationInvoker` を通らないので、振り分けの手前でも判定する(呼び出し側の `--read-only` / `--deny` が
+  委譲で外れない)。エディタ側は自分の方針で重ねて判定する = 厳しい方が勝つ(AgentOperations.md §8)。
+  契約が手元に無い op(エディタだけが公開するプラグインの op)は MCP が生の JSON-RPC で送り、振り分けを通らないので、送る前に
+  `OperationRouter.CheckRemote`(名前・readOnly・capability で判定 = `IRemoteOperationPolicy`)を通す。
+- **ローカルファイルの引数**: 呼び出し側のファイルシステムのパスを取る引数(`--graph-file` / `--image` / heightmap / TOML)には契約で
+  `[LocalFile]` を付ける。振り分けはエディタへ送る前に、zen.exe の作業ディレクトリで絶対パスにする(エディタの作業ディレクトリは exe の場所なので、
+  相対パスのままだと見つからないか別のファイルを読む)。仮想アセットパスには付けない。
+
+**確定の窓口**(`IAssetEditHost`。`ZenEditor.Operations.Headless`): ハンドラは 1 操作 1 本で、実行ホストの違いはこの窓口の実装だけ。
+
+| | ヘッドレス(`HeadlessAssetEditHost`) | エディタ(`EditorAssetEditHost`) |
+|---|---|---|
+| `OpenAsync<T>(path)` | ファイルから読んだ実体 | **ロード済みの共有実体**(GUI と同じもの) |
+| `CommitAsync(label, save, undo, redo)` | `save` ならファイルへ書く。undo / redo は捨てる | dirty → 表示へ通知(`IAssetEditObserver`)→ Undo 1 段 → `save` なら保存 |
+| `ReplaceAsync(path, asset, id)`(実体を作り直す op) | ファイルを書く | ファイルを書き、ロード済みの実体を差し替える。編集タブが開いている・未保存の変更がある場合は拒否 |
+
+- 開いてから確定までの間に await しない(エディタでは UI スレッドの 1 区間で「検査 → 書き換え → 確定」を済ませ、他の編集と直列にする)。
+- Undo の中身は分野が作る(地形 = `TerrainStackSnapshot` で行 / 層 / bulk の前後を写す)。積む先だけが共通。
+  bulk はファイルの位置を指す遅延読みなので、変更で地形から外れる bulk(消した行 / 層・差し替えた手描き)は**確定(保存)の前に**読み込む
+  (`PinBulksNotIn`)。保存でファイルから消えた後では Undo が中身を戻せない。
+- `ReplaceAsync`(エディタ)は先にそのアセットのロードを済ませる(進行中のロードへ合流する)。ロードの途中でファイルを書き換えると、
+  置換前の実体が後から登録され、その保存で置換が戻るため。
+- **編集タブ(セッション)が開いているアセット**は既定で拒否する(タブの編集モデルが op の変更を知らず、タブの保存で消える)。実体を直接
+  書き換えても表示・保存が追従する型だけ `AllowOpenSession`(地形・ScriptData)。
+- **ストローク中のアセット**は拒否する(`AssetEditLocks`)。Field の手描きのブラシは開始時に行の bulk を写し、終了で丸ごと差し替えるので、
+  その間に op が書くと変更が消える。バッチが 2 秒来ていないストローク(終了通知の取りこぼし)は、op が来た時点で確定して占有を解く。
+  高さのブラシ(`TerrainEditContribution`)は占有していない(未対応)。
+- 対話的な道具(ブラシのストローク進行・途中表示)はエディタ専用のまま。計算(`TerrainPaintBrush`)は分野ライブラリで共有済み。
 
 ## 4. JSON-RPC(エディタ制御 API)
 
@@ -108,6 +182,10 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - **timeout / cancel**: descriptor の `TimeoutSeconds` で打ち切り(-32003)。`{"method":"$/cancelRequest","params":{"id":…}}`(通知)で
   協調キャンセル(-32004)。ハンドラは `context.Cancellation` を見る義務がある。
 - **`$/listOperations`** → `[{name, description, target, readOnly, capabilities, inputSchema, outputSchema}]`。MCP はこれをツール表にする。
+- **エディタのカタログ** = 編集セッション / ランタイムを触る op(Target = Editor)+ アセットを書く op(委譲されてくるもの。§3.1)。
+  契約は本体(`ZenEditor.Operations`)+ プラグインのアセンブリ(`PluginManager` が `OperationContractAssembly` として DI に登録する)。
+- **待ち受けの有効 / 無効**: ユーザー設定 `OperationsUserSettings.Enabled`(Preferences > 外部からの操作。既定オン)。オフでも
+  `zen editor start` で起動したエディタは待ち受ける(起動引数 `--operations`)。127.0.0.1 のみ・認証トークン必須は変わらない。
 - **発見ファイル** `<Project>/Saved/operations.<pid>.json`:
   ```json
   { "pid": 1234, "processStartTime": "2026-08-29T10:00:00.000Z", "port": 51300, "token": "…", "startedAt": "…", "projectPath": "…" }
@@ -143,7 +221,12 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
   変われば `notifications/tools/list_changed` を送る(実機: エディタ停止で通知→説明が更新)。
 - 実行は CLI と同じ dispatcher(Headless=in-process / Editor=JSON-RPC)。結果は text(Summary or JSON)+ `structuredContent`(response JSON)、
   `IHasImage` の response は image content も付ける。失敗は `isError:true`(例外にしない)。
+- 書き込みの結果には `host: editor|headless` の行を付ける(§3.1)。
 - 登録例: `claude mcp add zen -- <path>/zen.exe --project <path>.znproj mcp`
+- **クライアント設定の生成**: `zen --project <p> mcp config`(op `mcp.config`)が `{"mcpServers": {"zen": {"command", "args"}}}` を出す。
+  エディタのメニュー Help > Copy MCP Client Config も同じ文面をクリップボードへ入れ、制御 API の状態(待ち受け中のポート / 止まっている)を
+  知らせる。ポートは書かない(エディタの接続先は発見ファイルから引く = エディタの再起動で設定が古くならない)。
+  引数なしの `zen mcp` だけがサーバーで、`zen mcp <下位コマンド>` は通常の op。
 
 ## 6c. コマンド / コンソール / スクリーンショット
 
@@ -186,6 +269,21 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - 典型のエージェント手順: `runtime launch` → `viewport screenshot` / `console exec …` / `game …` → `console exec app.quit`。
   エディタを立てたくない/CI は `runtime run` 1 発。
 
+## 6e. ランタイムへの直結(未実装・2026-10-04 の調査)
+
+ランタイム宛ての op(`game.*` / `console.exec` / `viewport.screenshot` / `input.inject`)は、エディタが要求をパケットにして転送しているだけで
+(`RuntimeRequestBridge` → `RuntimeChannel`)、状態の持ち主はランタイム。エディタ無しでも原理的に実行できる。確かめたこと:
+
+- `ZenEditor.Ipc`(`RuntimeChannel`)は Avalonia を参照しない(依存 = Mathematics / Primitives)。ハンドラも App ではなく
+  `ZenEditor.Operations.Editor` にあり、依存は `RuntimeChannel` だけ。
+- 接続の向き: エディタ側が listen し、ランタイムが `--editorlink=<port> --launch=<id>` で繋ぎに来る。Standalone Game は
+  `--project --level --play` で cook 済みのレベルを自分で読み、同じリンクで `game.*` に応える(RuntimeTargets.md §8 で実機確認済み)。
+
+実装するなら: zen.exe が `RuntimeChannel` を持ち、cook → `Zen-Entry --editorlink` 起動 → 既存のランタイム宛てハンドラを自分のホストに登録する。
+決めること: (1) 接続を持ち続ける常駐プロセスが要る(`zen mcp` のセッション、または専用の常駐。1 回で終わる CLI 呼び出しでは持てない)、
+(2) ランタイムのリンク先は 1 つ = エディタと zen.exe が同じランタイムを同時には持てない(エディタ起動中はエディタ経由のまま)、
+(3) 振り分けに「ランタイムの状態 → エディタが無く、自分がランタイムを持っていれば自分」の規則を足す(今は Target = Editor で常にエディタ)。
+
 ## 7. テスト
 
 各 operation は 3 層で検証する:
@@ -201,12 +299,12 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - [x] 2026-09-06: headless `assets.create <Type> <Folder> [--name]`(New Asset の CLI 版。IAssetTools)/ `assets.import <Folder> <File>`(IAssetImportService.ImportIntoAsync。**FBX/glTF はシーン合成パイプライン(App 提供)が必要なため headless では失敗する** = エディタ内インポートを使う)/ `terrain.import-heightmap --height-scale/--height-offset`。
 - [x] Step 4: `zen mcp`(公式 ModelContextProtocol 1.2.0、stdio、ツール表=契約カタログ固定、image content 対応)
 - [x] Step 5: `command.list` / `command.invoke`(`ExternallyInvocable` 限定: File.SaveLevel / File.SaveAll / Scripts.Build)+ `console.exec`(`ConsoleCommandMsg.requestId` → `ConsoleCommandResultMsg`)
-- [x] Step 6b: ペイン screenshot(`--view 1..3`)+ `viewport.list` / `viewport.split`、MCP `tools/list_changed` + プラグイン op の動的ツール化
+- [x] Step 6b: ペイン screenshot(`--view 1..3`)+ `viewport.list` / `viewport.split`、MCP `tools/list_changed` + プラグイン op の動的ツール化(MCP 側の取り込み。エディタのカタログへプラグインの契約を載せる経路は 2026-10-04 に追加。プラグインの op を実エディタから呼ぶ確認は未実施)
 - [x] Step 6: `viewport.screenshot`(`CaptureViewportMsg` → `ViewportCaptureSubsystem`(メイン viewport のみ)→ CPU ダウンスケール ≤1920x1080 → stb PNG ≤8MiB → `ViewportCaptureReadyMsg`)
 - [x] 2026-09-27: `runtime.targets` / `runtime.select` / `runtime.launch`(Editor)+ `runtime.run`(Headless)+ ランタイム `app.quit`(§6d)。
   実機: `zen editor start` → `runtime launch --level /Game/Sponza/PL_Sponza` → `viewport screenshot`(Standalone から取れる)→ `console exec app.quit` → `runtime select editor` → `editor stop`、および `zen runtime run /Game/Sponza/PL_Sponza.znasset --at 140:app.quit`。
 - [x] Step 7: `editor.eval`(`ZenEditor.Operations.Eval`、Roslyn Scripting、セッション別スレッド、`--allow-eval` 必須、dead セッションは同名再生成不可)
-- [x] 2026-09-27: 地形 op 群 `terrain.attributes` / `terrain.paint` / `terrain.layers` / `terrain.sample`(headless。書きは EditorOwnsWrites でエディタへ委譲)+ `terrain.spline`(Editor)。真実 = ProceduralLandscape.md §13.12。
+- [x] 2026-09-27: 地形 op 群 `terrain.attributes` / `terrain.paint` / `terrain.layers` / `terrain.sample`(headless。書きはエディタが生きていれば委譲 = §3.1)+ `terrain.spline`(Editor)。真実 = ProceduralLandscape.md §13.12。
 - [x] 2026-09-27: `editor.eval` の `Api.Services`(IServiceProvider)= 登録済みサービスを `Api.Services.GetService(typeof(T))` で引く正規の入口(View / private をリフレクションで掘らないための口。例: `ViewportService.SetTerrainBrush`)。
 - [x] 2026-10-02: マテリアルの組み立て(headless。取り込んだシーンのマテリアルをマスター+インスタンスへ組み替える用途)。
   - `material.create <Path> --graph <json> | --graph-file <path> [--replace]`: JSON(`nodes` / `links` / `defaults` / `output`)からグラフを作る。
@@ -216,5 +314,19 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
     slot の静的型は MaterialAsset だが、インスタンスの cook 産物も同じ 'MATL' なのでランタイムは区別しない。
   - `texture.set <Path> --values <json>`: テクスチャの詳細パネル項目(`Compression` 等)。取り込みの自動判定(色/法線)を用途に直す。
   - 値の書き方(enum は名前・参照は仮想パス・色は配列)は `ZenEditor.Core.Assets.JsonPropertyWriter` に共通化。
-  - いずれも EditorOwnsWrites ではない(エディタが同じアセットを開いていると、エディタの保存で上書きされうる)。
+  - 2026-10-04 から、エディタが生きていればエディタへ委譲される(§3.1。それまではファイルへ直接書き、エディタの保存で上書きされえた)。
   - CLI は `ILogService` の Warning 以上を stderr へ流す(取り込みの「テクスチャが見つからない」等が CLI では誰にも見えなかった)。
+- [x] 2026-10-04: 実行ホストと振り分けの整理(§3.1)。
+  - ハンドラを `ZenEditor.CLI/Handlers` から `ZenEditor.Operations.Headless` へ移し、zen.exe とエディタが同じものを登録(1 操作 1 本。
+    地形 5 op と `assets.set` のエディタ版の二重実装を削除)。確定の窓口 `IAssetEditHost`(ヘッドレス = ファイル / エディタ = 開いている実体・
+    dirty・Undo・通知・保存)。地形の op と `assets.set` は Undo に乗る。
+  - 書き込みの委譲を既定に(`WritesAssets` / `RunsInCallerProcess` で例外を宣言)。エディタの中では UI スレッド。ストローク中は拒否。
+  - 振り分けを `OperationRouter` へ(方針を委譲の手前でも判定・応答に `host`)。プラグインの契約をエディタのカタログへ。
+  - 実行方針の結線(AgentOperations.md §8): `Config/Operations.toml`(Project Settings > 外部からの操作)+ `zen --read-only/--deny` +
+    エディタの `--ops-read-only/--ops-deny`。待ち受けのオン / オフ(Preferences)。`mcp.config` と Help > Copy MCP Client Config。
+  - 構造のある引数を数値の配列へ(§2。`terrain.paint --rect` / `terrain.sample` / `terrain.spline --points` / `terrain.volume --center` /
+    `bake-placement --region` / `placement.override --near/--to`)。CLI の文字列の書き方は変わらない。
+  - 実機: `zen editor start` → `assets create Terrain` / `terrain import-heightmap` / `terrain paint`(保存あり・なし)/ `terrain field-rows` /
+    `terrain layers --add-paint` / `material create`(新規・`--replace`)/ `material instance` / `effect preset` / `effect apply` がすべて
+    `host: editor` で成功、`terrain sample` は `host: headless`、`--read-only` は委譲の手前で拒否、エディタのログに警告なし → `editor stop`。
+    未確認: Undo の実機操作(テストでは確認)・ストローク中の拒否の実機・設定画面の見た目・Help のメニュー・プラグインの op。

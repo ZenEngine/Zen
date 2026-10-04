@@ -385,6 +385,67 @@ namespace zen
 
 	namespace
 	{
+	/** ハッシュ対象のセクション(SectionDir の順)。 */
+	struct HashedSection
+	{
+		AssetSectionTag tag{};
+		Span<const std::byte> body{};
+	};
+
+	/**
+	* ソース内容ハッシュ v1 を封筒へ入れる(C# ZenEditor.Core/Assets/SourceContentHash.cs と同じ定義・同じバイト列。
+	* Docs/Design/AssetSystemV2.md §6)。正準列 = Thumbnail 以外の各セクションの tag(u32)+長さ(u64)+本体
+	* (BulkIndex の InlineOffset 行は offset を 0 に)→ inline bulk を BulkIndex の順に 長さ(u64)+本体。
+	* 置き場 = payloadHash[0..16) に XXH3-128 の正準形・[16] に種別 1、reserved(108)に有効の印 "ZSH1"。
+	* 封筒の値(guid・型・版)は入れない(鍵を作る側が封筒から直接読む)。このランタイム writer は Thumbnail を書かない。
+	*/
+	[[nodiscard]] bool StampSourceContentHash(std::byte* head, const Span<const HashedSection> sections,
+		const Span<const Span<const std::byte>> inlineBulk)
+	{
+		constexpr uint32_t SourceHashMarker{ 0x3148535Au }; // "ZSH1"(little-endian)
+		constexpr uint8_t SourceHashKindV1{ 1 };
+		const std::unique_ptr<XXH3_state_t, XXH_errorcode (*)(XXH3_state_t*)> state{ XXH3_createState(), &XXH3_freeState };
+		if (!state || XXH3_128bits_reset(state.get()) != XXH_OK)
+		{
+			return false;
+		}
+		std::byte prefix[12]{};
+		std::byte row[DiskChunkSize]{};
+		for (const HashedSection& section : sections)
+		{
+			PutU32(prefix, static_cast<uint32_t>(section.tag));
+			PutU64(prefix + 4, static_cast<uint64_t>(section.body.size()));
+			XXH3_128bits_update(state.get(), prefix, sizeof(prefix));
+			if (section.tag != AssetSectionTag::BulkIndex)
+			{
+				XXH3_128bits_update(state.get(), section.body.data(), section.body.size());
+				continue;
+			}
+			for (size_t at = 0; at + DiskChunkSize <= section.body.size(); at += DiskChunkSize)
+			{
+				std::memcpy(row, section.body.data() + at, DiskChunkSize);
+				if (GetU32(row) == static_cast<uint32_t>(BulkChunkKind::InlineOffset))
+				{
+					PutU64(row + 16, 0); // offset はサムネイルの大きさでずれるので入れない
+				}
+				XXH3_128bits_update(state.get(), row, DiskChunkSize);
+			}
+		}
+		for (const Span<const std::byte>& chunk : inlineBulk)
+		{
+			PutU64(prefix, static_cast<uint64_t>(chunk.size()));
+			XXH3_128bits_update(state.get(), prefix, 8);
+			XXH3_128bits_update(state.get(), chunk.data(), chunk.size());
+		}
+		XXH128_canonical_t canonical{};
+		XXH128_canonicalFromHash(&canonical, XXH3_128bits_digest(state.get()));
+		std::memset(head + 72, 0, 32);
+		std::memcpy(head + 72, canonical.digest, 16);
+		head[72 + 16] = std::byte{ SourceHashKindV1 };
+		PutU32(head + 108, SourceHashMarker);
+		return true;
+	}
+
 	bool SaveAssetFileImpl(const char8_t* path, AssetFileHeader& header, Span<const std::byte> payload,
 		Span<const Span<const std::byte>> bulk, const bool presetChunkRefs)
 	{
@@ -446,7 +507,7 @@ namespace zen
 		std::memcpy(head.data() + 16, &header.assetGuid, GuidSize); // AssetId(Low,High) と同一 16B
 		PutU32(head.data() + 32, header.assetTypeId.value);
 		PutU32(head.data() + 36, header.schemaVersion);
-		// inputHash(40..72) / payloadHash(72..104) はゼロのまま。
+		// inputHash(40..72) はゼロ。payloadHash(72..104)と reserved(108)はソース内容ハッシュ(下の StampSourceContentHash)。
 		PutU32(head.data() + 104, sectionCount);
 		PutU32(head.data() + 108, 0u);
 
@@ -470,6 +531,70 @@ namespace zen
 		if (hasBulk) { writeEntry(entry++, AssetSectionTag::BulkIndex, cursor, bulkIndexBytes); cursor += bulkIndexBytes; }
 		writeEntry(entry++, AssetSectionTag::Payload, cursor, static_cast<uint64_t>(payload.size()));
 
+		// セクション本体を先に組む(ソース内容ハッシュを封筒へ入れてから書くため)。
+		// 行は明示シリアライズ(構造体の pad をディスクへ漏らさない=決定性)。
+		std::vector<std::byte> importRows(static_cast<size_t>(importBytes), std::byte{ 0 });
+		for (size_t i = 0; i < importCount; ++i)
+		{
+			std::byte* d{ importRows.data() + i * ImportRowSize };
+			const AssetImportRow& row{ header.imports[i] };
+			std::memcpy(d, &row.guid, GuidSize);
+			PutU32(d + 16, row.expectedTypeId.value);
+			d[20] = static_cast<std::byte>(row.kind);
+			d[21] = static_cast<std::byte>(row.usage);
+		}
+		std::vector<std::byte> exportRows(static_cast<size_t>(exportBytes), std::byte{ 0 });
+		for (size_t i = 0; i < exportCount; ++i)
+		{
+			std::byte* d{ exportRows.data() + i * ExportRowSize };
+			const AssetExportRow& row{ header.exports[i] };
+			PutU32(d + 0, row.subId);
+			PutU32(d + 4, row.typeId.value);
+			PutU32(d + 8, row.outerSubId);
+			PutU32(d + 12, row.flags);
+			PutU64(d + 16, row.dataOffset);
+			PutU64(d + 24, row.dataSize);
+		}
+		std::vector<std::byte> versionRows(static_cast<size_t>(versionBytes), std::byte{ 0 });
+		for (size_t i = 0; i < versionCount; ++i)
+		{
+			std::byte* d{ versionRows.data() + i * CustomVersionRowSize };
+			PutU32(d + 0, header.customVersions[i].systemId);
+			PutU32(d + 4, header.customVersions[i].version);
+		}
+		std::vector<std::byte> chunkBytes(static_cast<size_t>(bulkIndexBytes), std::byte{ 0 });
+		for (size_t i = 0; i < bulkCount; ++i)
+		{
+			std::byte* d{ chunkBytes.data() + i * DiskChunkSize };
+			const BulkChunkRef& c{ header.bulkChunks[i] };
+			PutU32(d + 0, static_cast<uint32_t>(c.kind));
+			PutU32(d + 4, static_cast<uint32_t>(c.codec));
+			PutU64(d + 8, c.rawSize);
+			if (c.kind == BulkChunkKind::ContentHash)
+			{
+				std::memcpy(d + 16, c.hash, 32);
+			}
+			else
+			{
+				PutU64(d + 16, c.offset);
+				PutU64(d + 24, c.size);
+			}
+		}
+
+		// SectionDir と同じ順(ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → Payload)。
+		HashedSection sections[6]{};
+		size_t hashedCount{ 0 };
+		if (importCount > 0) { sections[hashedCount++] = { AssetSectionTag::ImportMap, { importRows.data(), importRows.size() } }; }
+		if (exportCount > 0) { sections[hashedCount++] = { AssetSectionTag::ExportMap, { exportRows.data(), exportRows.size() } }; }
+		if (metaBytes > 0) { sections[hashedCount++] = { AssetSectionTag::RegistryMeta, { header.registryMeta.data(), metaBytes } }; }
+		if (versionCount > 0) { sections[hashedCount++] = { AssetSectionTag::CustomVersions, { versionRows.data(), versionRows.size() } }; }
+		if (hasBulk) { sections[hashedCount++] = { AssetSectionTag::BulkIndex, { chunkBytes.data(), chunkBytes.size() } }; }
+		sections[hashedCount++] = { AssetSectionTag::Payload, payload };
+		if (!StampSourceContentHash(head.data(), Span<const HashedSection>{ sections, hashedCount }, bulk))
+		{
+			return false;
+		}
+
 		std::unique_ptr<IFileHandle> file{ IFileProvider::GetPhysicalProvider().OpenWrite(path) };
 		if (!file)
 		{
@@ -479,74 +604,9 @@ namespace zen
 		{
 			return false;
 		}
-
-		// セクション本体。行は明示シリアライズ(構造体の pad をディスクへ漏らさない=決定性)。
-		if (importCount > 0)
+		for (size_t i = 0; i + 1 < hashedCount; ++i) // Payload(最後)は下で書く
 		{
-			std::vector<std::byte> rows(static_cast<size_t>(importBytes), std::byte{ 0 });
-			for (size_t i = 0; i < importCount; ++i)
-			{
-				std::byte* d{ rows.data() + i * ImportRowSize };
-				const AssetImportRow& row{ header.imports[i] };
-				std::memcpy(d, &row.guid, GuidSize);
-				PutU32(d + 16, row.expectedTypeId.value);
-				d[20] = static_cast<std::byte>(row.kind);
-				d[21] = static_cast<std::byte>(row.usage);
-			}
-			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
-		}
-		if (exportCount > 0)
-		{
-			std::vector<std::byte> rows(static_cast<size_t>(exportBytes), std::byte{ 0 });
-			for (size_t i = 0; i < exportCount; ++i)
-			{
-				std::byte* d{ rows.data() + i * ExportRowSize };
-				const AssetExportRow& row{ header.exports[i] };
-				PutU32(d + 0, row.subId);
-				PutU32(d + 4, row.typeId.value);
-				PutU32(d + 8, row.outerSubId);
-				PutU32(d + 12, row.flags);
-				PutU64(d + 16, row.dataOffset);
-				PutU64(d + 24, row.dataSize);
-			}
-			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
-		}
-		if (metaBytes > 0 && !file->Write(zen::Span<const std::byte>{ header.registryMeta.data(), metaBytes }))
-		{
-			return false;
-		}
-		if (versionCount > 0)
-		{
-			std::vector<std::byte> rows(static_cast<size_t>(versionBytes), std::byte{ 0 });
-			for (size_t i = 0; i < versionCount; ++i)
-			{
-				std::byte* d{ rows.data() + i * CustomVersionRowSize };
-				PutU32(d + 0, header.customVersions[i].systemId);
-				PutU32(d + 4, header.customVersions[i].version);
-			}
-			if (!file->Write(zen::Span<const std::byte>{ rows.data(), rows.size() })) { return false; }
-		}
-		if (hasBulk)
-		{
-			std::vector<std::byte> chunkBytes(static_cast<size_t>(bulkIndexBytes), std::byte{ 0 });
-			for (size_t i = 0; i < bulkCount; ++i)
-			{
-				std::byte* d{ chunkBytes.data() + i * DiskChunkSize };
-				const BulkChunkRef& c{ header.bulkChunks[i] };
-				PutU32(d + 0, static_cast<uint32_t>(c.kind));
-				PutU32(d + 4, static_cast<uint32_t>(c.codec));
-				PutU64(d + 8, c.rawSize);
-				if (c.kind == BulkChunkKind::ContentHash)
-				{
-					std::memcpy(d + 16, c.hash, 32);
-				}
-				else
-				{
-					PutU64(d + 16, c.offset);
-					PutU64(d + 24, c.size);
-				}
-			}
-			if (!file->Write(zen::Span<const std::byte>{ chunkBytes.data(), chunkBytes.size() }))
+			if (!sections[i].body.empty() && !file->Write(sections[i].body))
 			{
 				return false;
 			}

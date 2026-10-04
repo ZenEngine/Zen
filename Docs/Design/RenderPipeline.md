@@ -173,8 +173,8 @@ Private/Pipeline/
 | 1200+50 | Exposure | SceneColor(**内部解像度**。両分岐で同じ測光入力) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
 | 1200+100 | Upscale | SceneColor, SceneDepth (+UpscaledColor) | **OutputColor{color, depth}**(出力解像度。UpscaledColor があればその色、無くて内部≠出力ならバイリニア、深度はポイント。内部=出力ならハンドル素通し=**それでも必ず生成**) | Main |
 | 1200+200 | DebugView | GBuffer, SceneColor, SceneDepth, MeshletCull, LightInputs, Exposure (+Ssao …) | FinalColor | DebugView |
-| 1300+10 | Tonemap | OutputColor, Exposure | FinalColor(LDR・sRGB・α未使用) | Main |
-| 1300+20 | Fxaa | — | modifies FinalColor(r.AA=2 のとき。luma は RGB から自前計算 = Tonemap に依存しない) | Main |
+| 1300+10 | Tonemap | OutputColor, Exposure | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
+| 1300+20 | Fxaa | — | modifies FinalColor / modifiesIfPresent HdrOutputColor(r.AA=2 のとき。HDR 表示では HdrOutputColor へ掛け、luma は紙白を 1.0 にした sRGB で測る) | Main |
 | 1400 | SceneOverlay | OutputColor(深度), DrawLists | modifies FinalColor(グリッド / 開発アイコン / デバッグ描画 / 履歴検証 = **深度を読む**群。グリッド/アイコンは Desc.editorOverlays のときだけ持つ) | **Main のみ**(明示) |
 | 1400+10 | EditorHud | DrawLists (+GBuffer, MeshletCull) | modifies FinalColor(選択アウトライン / メッシュ統計 / ギズモ / 軸ナビ = 深度を読まない HUD) | All(editorOverlays=false の Recipe は積まない) |
 
@@ -196,7 +196,7 @@ SceneOverlay)は OutputColor を Requires するので、Upscale を外すと pr
 
 | 公開 id | 操作 | 差し替え先が満たす契約 |
 |---|---|---|
-| `Tonemap` | Replace | `Requires<OutputColor, Exposure>` → `Produces<FinalColor>`(LDR・sRGB 符号化・α未使用・出力解像度) |
+| `Tonemap` | Replace | `Requires<OutputColor, Exposure>` → `Produces<FinalColor>`(LDR・sRGB 符号化・出力解像度)。HDR 表示(`view.GetDisplayOutput()`)に対応するなら `Produces<HdrOutputColor>` も書き、FinalColor を透明な層にする(HdrOutput.md §3)。対応しない差し替えは SDR の不透明画像のまま = 表示側が紙白で載せる |
 | `Upscale` | Replace / `InsertBefore` の anchor | `Requires<SceneColor, SceneDepth>` (+UpscaledColor) → `Produces<OutputColor{color, depth}>`(出力解像度。内部=出力でも生成) |
 | `Taa` | Disable(+アップスケーラを InsertBefore("Upscale")) | ジッタ provider は `ProvidesCapability<ITemporalJitterProvider>`。アップスケーラは `Produces<UpscaledColor>`(SceneColor は触らない) |
 | `Ssr` | Disable | 消費側は全て Optional |

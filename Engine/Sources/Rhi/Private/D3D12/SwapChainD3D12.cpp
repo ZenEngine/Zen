@@ -2,12 +2,82 @@
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
 #include <d3d12.h>
+#include <cwchar>
 
 namespace zen::rhi
 {
+	namespace
+	{
+		[[nodiscard]] DXGI_COLOR_SPACE_TYPE ToDxgiColorSpace(const SwapChainColorSpace colorSpace) noexcept
+		{
+			switch (colorSpace)
+			{
+			case SwapChainColorSpace::ScRgb: return DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+			case SwapChainColorSpace::Hdr10: return DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+			case SwapChainColorSpace::Srgb:
+			default:                         return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+			}
+		}
+
+		[[nodiscard]] TextureFormat BackBufferFormatFor(const SwapChainColorSpace colorSpace, const TextureFormat sdrFormat) noexcept
+		{
+			switch (colorSpace)
+			{
+			case SwapChainColorSpace::ScRgb: return TextureFormat::R16G16B16A16_Float;
+			case SwapChainColorSpace::Hdr10: return TextureFormat::R10G10B10A2_Unorm;
+			case SwapChainColorSpace::Srgb:
+			default:                         return sdrFormat;
+			}
+		}
+
+		// OS の「SDR コンテンツの明るさ」(nits)。GDI のデバイス名(DXGI_OUTPUT_DESC1::DeviceName)で表示パスを探す。取れなければ 0。
+		[[nodiscard]] float QuerySdrWhiteNits(const wchar_t* gdiDeviceName)
+		{
+			UINT32 pathCount{ 0 };
+			UINT32 modeCount{ 0 };
+			if (::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS || pathCount == 0)
+			{
+				return 0.0f;
+			}
+			std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+			std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+			if (::QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS)
+			{
+				return 0.0f;
+			}
+			for (uint32_t i{ 0 }; i < pathCount; ++i)
+			{
+				const DISPLAYCONFIG_PATH_INFO& path{ paths[i] };
+				DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName{};
+				sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+				sourceName.header.size = sizeof(sourceName);
+				sourceName.header.adapterId = path.sourceInfo.adapterId;
+				sourceName.header.id = path.sourceInfo.id;
+				if (::DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS
+					|| std::wcscmp(sourceName.viewGdiDeviceName, gdiDeviceName) != 0)
+				{
+					continue;
+				}
+				DISPLAYCONFIG_SDR_WHITE_LEVEL whiteLevel{};
+				whiteLevel.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+				whiteLevel.header.size = sizeof(whiteLevel);
+				whiteLevel.header.adapterId = path.targetInfo.adapterId;
+				whiteLevel.header.id = path.targetInfo.id;
+				if (::DisplayConfigGetDeviceInfo(&whiteLevel.header) != ERROR_SUCCESS)
+				{
+					return 0.0f;
+				}
+				// SDRWhiteLevel は「80 nits に対する倍率 × 1000」(1000 = 80 nits)。
+				return static_cast<float>(whiteLevel.SDRWhiteLevel) / 1000.0f * 80.0f;
+			}
+			return 0.0f;
+		}
+	}
+
 	SwapChainD3D12::SwapChainD3D12(DeviceD3D12& device, const SwapChainDesc& desc)
 		: _device{ device }
 		, _desc{ desc }
+		, _sdrFormat{ desc.format }
 	{
 	}
 
@@ -118,9 +188,10 @@ namespace zen::rhi
 			return true;
 		}
 
+		// 形式は _desc.format(SetColorSpace が色空間と組で決める。既定は生成時の形式のまま)。
 		DXGI_SWAP_CHAIN_DESC currentDesc{};
 		_swapChain->GetDesc(&currentDesc);
-		const HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, currentDesc.BufferDesc.Format, currentDesc.Flags) };
+		const HRESULT hr{ _swapChain->ResizeBuffers(_desc.numBackBuffers, width, height, d3d12::ToSwapChainFormat(_desc.format), currentDesc.Flags) };
 		if (FAILED(hr))
 		{
 			// デバイスロストならDREDレポートを書いて終了する(戻ってこない)。
@@ -132,12 +203,20 @@ namespace zen::rhi
 		_desc.width = width;
 		_desc.height = height;
 
+		// 色空間はバッファの作り直しごとに指定し直す。受け付けない組は sRGB の形式で作り直す(ApplyColorSpace)。
+		if (!ApplyColorSpace())
+		{
+			return false;
+		}
+
 		_backBuffers.resize(_desc.numBackBuffers);
 		for (uint32_t i{ 0 }; i < _desc.numBackBuffers; ++i)
 		{
 			TRefCountPtr<ID3D12Resource> backBufferResource{};
 			if (FAILED(_swapChain->GetBuffer(i, IID_PPV_ARGS(backBufferResource.GetInitAddress()))))
 			{
+				// 取得済みのバッファを手放して配列を空にする = IsDrawable() が false(無効ハンドルを含む配列を残さない)。
+				ReleaseBackBuffers();
 				return false;
 			}
 			_backBuffers[i] = _device.RegisterSwapChainTexture(backBufferResource.Get(), _desc.format);
@@ -170,6 +249,114 @@ namespace zen::rhi
 			// 前フレームの提示余地が空くまで待つ(タイムアウトは保険。通常はvblank周期で返る)。
 			::WaitForSingleObjectEx(_frameLatencyWaitable, 1000, true);
 		}
+	}
+
+	bool SwapChainD3D12::ApplyColorSpace()
+	{
+		const DXGI_COLOR_SPACE_TYPE dxgiColorSpace{ ToDxgiColorSpace(_colorSpace) };
+		UINT support{ 0 };
+		if (SUCCEEDED(_swapChain->CheckColorSpaceSupport(dxgiColorSpace, &support))
+			&& (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0
+			&& SUCCEEDED(_swapChain->SetColorSpace1(dxgiColorSpace)))
+		{
+			return true;
+		}
+		if (_colorSpace == SwapChainColorSpace::Srgb)
+		{
+			return true; // sRGB は指定できなくても既定の解釈で正しく表示される
+		}
+		// 受け付けない: sRGB の形式でバッファを作り直す(呼び出し側 SetColorSpace が false を返す)。
+		_colorSpace = SwapChainColorSpace::Srgb;
+		_desc.format = _sdrFormat;
+		DXGI_SWAP_CHAIN_DESC currentDesc{};
+		_swapChain->GetDesc(&currentDesc);
+		if (FAILED(_swapChain->ResizeBuffers(_desc.numBackBuffers, _desc.width, _desc.height,
+			d3d12::ToSwapChainFormat(_desc.format), currentDesc.Flags)))
+		{
+			_device.CheckDeviceRemoved();
+			ZEN_ASSERT_NOENTRY();
+			return false;
+		}
+		(void)_swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+		return true;
+	}
+
+	bool SwapChainD3D12::SetColorSpace(const SwapChainColorSpace colorSpace)
+	{
+		if (colorSpace == _colorSpace)
+		{
+			return true;
+		}
+		_colorSpace = colorSpace;
+		_desc.format = BackBufferFormatFor(colorSpace, _sdrFormat);
+		if (_desc.width == 0 || _desc.height == 0)
+		{
+			return true; // 最小化中: 次の Resize で適用(受け付けなければそこで sRGB へ戻る)
+		}
+		const bool resized{ Resize(_desc.width, _desc.height) };
+		return resized && _colorSpace == colorSpace;
+	}
+
+	bool SwapChainD3D12::RefreshDisplayInfo()
+	{
+		const HWND window{ static_cast<HWND>(_desc.windowHandle) };
+		const HMONITOR monitor{ ::MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+
+		// デバイスのファクトリはアダプタ/出力の構成が変わると古くなる(IsCurrent = FALSE)。列挙は作り直した方で行う。
+		IDXGIFactory6* factory{ _displayFactory.Get() != nullptr ? _displayFactory.Get() : _device.GetDxgiFactory() };
+		bool factoryRenewed{ false };
+		if (!factory->IsCurrent())
+		{
+			if (FAILED(::CreateDXGIFactory2(0, IID_PPV_ARGS(_displayFactory.GetInitAddress()))))
+			{
+				return false;
+			}
+			factory = _displayFactory.Get();
+			factoryRenewed = true;
+		}
+
+		DisplayInfo info{ _displayInfo };
+		if (monitor != _displayMonitor || factoryRenewed || !_displayInfo.valid)
+		{
+			info = DisplayInfo{};
+			_displayDeviceName[0] = L'\0';
+			TRefCountPtr<IDXGIAdapter1> adapter{};
+			for (UINT adapterIndex{ 0 }; !info.valid && factory->EnumAdapters1(adapterIndex, adapter.GetInitAddress()) != DXGI_ERROR_NOT_FOUND; ++adapterIndex)
+			{
+				TRefCountPtr<IDXGIOutput> output{};
+				for (UINT outputIndex{ 0 }; adapter->EnumOutputs(outputIndex, output.GetInitAddress()) != DXGI_ERROR_NOT_FOUND; ++outputIndex)
+				{
+					TRefCountPtr<IDXGIOutput6> output6{};
+					DXGI_OUTPUT_DESC1 desc{};
+					if (FAILED(output->QueryInterface(IID_PPV_ARGS(output6.GetInitAddress()))) || FAILED(output6->GetDesc1(&desc))
+						|| desc.Monitor != monitor)
+					{
+						continue;
+					}
+					info.valid = true;
+					info.hdrEnabled = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+					info.minLuminanceNits = desc.MinLuminance;
+					info.maxLuminanceNits = desc.MaxLuminance;
+					info.maxFullFrameLuminanceNits = desc.MaxFullFrameLuminance;
+					(void)::wcsncpy_s(_displayDeviceName, desc.DeviceName, _TRUNCATE);
+					break;
+				}
+			}
+			_displayMonitor = monitor;
+			_sdrWhiteQueried = false; // ディスプレイが変わった = 白レベルも読み直す
+		}
+
+		// SDR 白レベルは OS 設定のスライダーで変わる(通知は無い)= 1 秒ごとに読み直す。
+		if (info.valid && (!_sdrWhiteQueried || _lastSdrWhiteQuery.ElapsedAsSeconds() >= 1.0))
+		{
+			info.sdrWhiteNits = QuerySdrWhiteNits(_displayDeviceName);
+			_lastSdrWhiteQuery = PlatformInstant::Now();
+			_sdrWhiteQueried = true;
+		}
+
+		const bool changed{ !(info == _displayInfo) };
+		_displayInfo = info;
+		return changed;
 	}
 
 	void SwapChainD3D12::ReleaseBackBuffers()

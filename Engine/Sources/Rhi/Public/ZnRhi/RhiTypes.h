@@ -1392,6 +1392,35 @@ namespace zen::rhi
 		bool waitable{ true };
 	};
 
+	/**
+	* スワップチェーンの出力色空間(= バックバッファの形式との組)。Docs/Design/HdrOutput.md §2。
+	*  - Srgb  : SwapChainDesc::format(既定 B8G8R8A8_Unorm)+ sRGB(G22_NONE_P709)
+	*  - ScRgb : R16G16B16A16_Float + scRGB(G10_NONE_P709。リニア Rec.709・1.0 = 80 nits・範囲外も可)
+	*  - Hdr10 : R10G10B10A2_Unorm + ST 2084 / Rec.2020(G2084_NONE_P2020)
+	*/
+	enum class SwapChainColorSpace : uint8_t
+	{
+		Srgb,
+		ScRgb,
+		Hdr10,
+	};
+
+	/**
+	* 窓が(主に)載っているディスプレイの性質。SwapChain::RefreshDisplayInfo が更新する。値が取れない項目は 0。
+	* hdrEnabled = OS の HDR がそのディスプレイで有効(DXGI の出力色空間が G2084_NONE_P2020)。
+	*/
+	struct DisplayInfo final
+	{
+		bool valid{ false };
+		bool hdrEnabled{ false };
+		float minLuminanceNits{ 0.0f };
+		float maxLuminanceNits{ 0.0f };
+		float maxFullFrameLuminanceNits{ 0.0f };
+		float sdrWhiteNits{ 0.0f }; // OS の「SDR コンテンツの明るさ」(HDR 有効時の SDR の白)。0 = 不明
+
+		[[nodiscard]] bool operator==(const DisplayInfo&) const noexcept = default;
+	};
+
 	//----------------------------------------------------------------------
 	// グローバルルートシグネチャ記述
 	//----------------------------------------------------------------------

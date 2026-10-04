@@ -2,6 +2,7 @@
 #include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Memory/RefCountPtr.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <dxgi1_6.h>
 #include <vector>
 
@@ -49,8 +50,24 @@ namespace zen::rhi
 		[[nodiscard]] const SwapChainDesc& GetDesc() const { return _desc; }
 		[[nodiscard]] IDXGISwapChain3* GetDxgiSwapChain() const { return _swapChain.Get(); }
 
+		/**
+		* 出力色空間を切り替える(バックバッファの形式も変わる = GetDesc().format)。バックバッファを作り直すので
+		* GPU の完了を待つ(切り替えは稀な操作)。色空間をスワップチェーンが受け付けなければ元に戻して false。
+		* 0 寸法(最小化)中は記録だけして次の Resize で適用する。
+		*/
+		bool SetColorSpace(SwapChainColorSpace colorSpace);
+		[[nodiscard]] SwapChainColorSpace GetColorSpace() const noexcept { return _colorSpace; }
+
+		/**
+		* 窓が載っているディスプレイの情報を更新する。毎フレーム呼んでよい(窓のモニタが変わったとき・アダプタ/出力の
+		* 構成が変わったときだけ列挙し直し、OS の SDR 白レベルは 1 秒ごとに読み直す)。値が変わったら true。
+		*/
+		bool RefreshDisplayInfo();
+		[[nodiscard]] const DisplayInfo& GetDisplayInfo() const noexcept { return _displayInfo; }
+
 	private:
 		void ReleaseBackBuffers();
+		[[nodiscard]] bool ApplyColorSpace();
 
 		DeviceD3D12& _device;
 		TRefCountPtr<IDXGISwapChain3> _swapChain{};
@@ -58,5 +75,15 @@ namespace zen::rhi
 		uint32_t _currentBackBufferIndex{ 0 };
 		std::vector<TextureHandle> _backBuffers{};
 		HANDLE _frameLatencyWaitable{ nullptr }; // FRAME_LATENCY_WAITABLE_OBJECT のイベント(所有)
+		TextureFormat _sdrFormat{ TextureFormat::B8G8R8A8_Unorm }; // Srgb のときの形式(生成時の SwapChainDesc::format)
+		SwapChainColorSpace _colorSpace{ SwapChainColorSpace::Srgb };
+
+		// ディスプレイ情報(RefreshDisplayInfo)。列挙用のファクトリはデバイスのものが古くなったら作り直す。
+		DisplayInfo _displayInfo{};
+		HMONITOR _displayMonitor{ nullptr };
+		wchar_t _displayDeviceName[32]{}; // DXGI_OUTPUT_DESC1::DeviceName(SDR 白レベルの照会に使う)
+		TRefCountPtr<IDXGIFactory6> _displayFactory{};
+		PlatformInstant _lastSdrWhiteQuery{};
+		bool _sdrWhiteQueried{ false };
 	};
 }

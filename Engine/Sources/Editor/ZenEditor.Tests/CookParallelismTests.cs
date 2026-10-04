@@ -87,6 +87,51 @@ namespace ZenEditor.Tests
             Assert.True(resolver.MaxConcurrent >= 2, $"siblings were not resolved concurrently (max={resolver.MaxConcurrent})");
         }
 
+        /// <summary>
+        /// 波の区切りが無い: A→{B, C}, C→D で、B の解決は「D の解決が始まるまで」終わらない。深さごとに兄弟全員を待つ実装
+        /// (旧: Parallel.ForEach の波)では D は B の後にしか始まらず、B が時間切れまで待って落ちる。
+        /// 新実装は C が終わった時点で D を始めるので、B は D を見て終わる。
+        /// </summary>
+        [Fact]
+        public void ResolveDepsFirst_DoesNotWaitForSlowSiblingsBeforeDescending()
+        {
+            AssetId a = AssetId.New(), b = AssetId.New(), c = AssetId.New(), d = AssetId.New();
+            var resolver = new GatedResolver(new Dictionary<AssetId, AssetId[]>
+            {
+                [a] = new[] { b, c },
+                [b] = Array.Empty<AssetId>(),
+                [c] = new[] { d },
+                [d] = Array.Empty<AssetId>(),
+            }, slow: b, waitsFor: d);
+
+            List<(AssetId Id, string Path)> ordered = SceneSyncService.ResolveDepsFirst(resolver, a);
+            Assert.True(resolver.SlowSawItsCue, "the slow sibling finished before its cousin started = a wave barrier");
+            Assert.Equal(4, ordered.Count);
+            Assert.Equal(a, ordered[^1].Id);
+        }
+
+        /// <summary><paramref name="slow"/> の解決は <paramref name="waitsFor"/> の解決が始まるまで(最長 10 秒)終わらない。</summary>
+        private sealed class GatedResolver(Dictionary<AssetId, AssetId[]> graph, AssetId slow, AssetId waitsFor) : ISyncAssetPathResolver
+        {
+            private readonly ManualResetEventSlim _cue = new(false);
+            public bool SlowSawItsCue;
+
+            public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
+            {
+                if (id == waitsFor)
+                {
+                    _cue.Set();
+                }
+                if (id == slow)
+                {
+                    SlowSawItsCue = _cue.Wait(TimeSpan.FromSeconds(10));
+                }
+                absolutePath = id.ToString();
+                dependencies = graph[id];
+                return true;
+            }
+        }
+
         /// <summary>循環(A→B→A)で止まる。</summary>
         [Fact]
         public void ResolveDepsFirst_TerminatesOnCycle()

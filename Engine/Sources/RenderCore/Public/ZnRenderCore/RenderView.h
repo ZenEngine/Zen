@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <ZnRenderCore/DrawList.h>
+#include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderCoreApi.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -224,6 +225,13 @@ namespace zen
 		[[nodiscard]] float JitterX() const noexcept { return _jitterX; }
 		[[nodiscard]] float JitterY() const noexcept { return _jitterY; }
 
+		//--- このフレームでテンポラル蓄積(TAA / 外部アップスケーラ)が実際に走るか。ジッタ注入側が provider の
+		//    結果(ITemporalJitterProvider::Result::active)をそのまま載せる。AA モードの設定値では分からない状態
+		//    (外部アップスケーラの初期化失敗 = モードは External のままジッタも蓄積も無い)を、時間位相を回す
+		//    パス(SSAO / 肌 SSS のノイズ)が見分けるために使う。既定 false。
+		void SetTemporalAccumulationActive(bool active) noexcept { _temporalAccumulationActive = active; }
+		[[nodiscard]] bool TemporalAccumulationActive() const noexcept { return _temporalAccumulationActive; }
+
 		//--- per-view 定数(ViewSrg 相当)。RenderViewport が毎フレーム upload し GpuVirtualAddress をここに置く。
 		//    feature は CollectDrawPackets でこれを読むだけ(GPU upload は feature でなく view 準備側)。
 		void SetViewConstants(rhi::GpuVirtualAddress va) noexcept { _viewConstants = va; }
@@ -285,6 +293,13 @@ namespace zen
 		void SetPostProcess(const PostProcessSnapshot* snapshot) noexcept { _postProcess = snapshot; }
 		[[nodiscard]] const PostProcessSnapshot* PostProcessOrNull() const noexcept { return _postProcess; }
 
+		/**
+		* この view を表示する先(SDR / HDR・ピーク・紙白)。所有者は表示側(UiRenderer)で、結線層(RenderViewport)が
+		* 毎フレーム詰める。既定 = SDR(サムネイル・プローブ等の窓を持たない view)。HdrOutput.md §3。
+		*/
+		void SetDisplayOutput(const DisplayOutput& output) noexcept { _displayOutput = output; }
+		[[nodiscard]] const DisplayOutput& GetDisplayOutput() const noexcept { return _displayOutput; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -322,6 +337,7 @@ namespace zen
 		Matrix44f _unjitteredWorldToClip{ Matrix44f::Identity }; // 現フレーム unjittered viewProj(テンポラル再投影用)
 		float _jitterX{ 0.0f }; // TAA ジッタ(NDC。viewToClip 注入済み値の控え)
 		float _jitterY{ 0.0f };
+		bool _temporalAccumulationActive{ false }; // テンポラル蓄積が走るフレームか(ジッタ注入側が設定)
 		rhi::GpuVirtualAddress _viewConstants{ 0 };
 		rhi::GpuVirtualAddress _viewConstantsUnjittered{ 0 }; // 0 = _viewConstants と同じ(ジッタ無し)
 		uint64_t _viewId{ 0 };
@@ -332,6 +348,7 @@ namespace zen
 		double _timeSeconds{ 0.0 };
 		RenderViewSettings _settings{}; // 既定 = Lit(probe capture 等のミニ view はこの既定のまま)
 		const PostProcessSnapshot* _postProcess{ nullptr };
+		DisplayOutput _displayOutput{}; // 既定 = SDR
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };
 		// リストは registry 容量ぶん静的に持つ(タグ数は起動後に増えないが、view 生成時点の

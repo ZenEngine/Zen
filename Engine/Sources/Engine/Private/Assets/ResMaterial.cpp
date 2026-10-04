@@ -2,6 +2,7 @@
 #include <ZnEngine/Engine.products.generated.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnAsset/ProductBlob.h>
+#include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cstring>
 #include <iterator>
@@ -10,42 +11,124 @@
 
 namespace zen
 {
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMaterialAsset, Info, All);
+	}
+
+	void ResMaterial::AdoptRoot(const ResMaterial& root)
+	{
+		_dynamicParent = ResourcePin{ &root };
+		_textures = root._textures;                    // 根の blob 内 view(根を生かすので有効)
+		_parameters = root._parameters;
+		_collections = root._collections;
+		_sourceHash = root._sourceHash;
+		_blendMode = root._blendMode;
+		_opacityMaskClipValue = root._opacityMaskClipValue;
+		_twoSided = root._twoSided;
+		std::copy(std::begin(root._rtSources), std::end(root._rtSources), std::begin(_rtSources)); // 同じ表 = 同じ所在
+		_hasPixelShader = root._hasPixelShader;
+		_hasResolveShader = root._hasResolveShader;
+		_hasShadowShader = root._hasShadowShader;
+		_hasShadowDistanceShader = root._hasShadowDistanceShader;
+		_hasVisBufferMaskShader = root._hasVisBufferMaskShader;
+		_hasVertexShader = root._hasVertexShader;
+		_hasForwardShader = root._hasForwardShader;
+		_hasParticleShader = root._hasParticleShader;
+		_fromProduct = false; // DXIL を持たない = evict 対象外(根の常駐に従う)
+	}
+
 	ResMaterial ResMaterial::CreateDynamicInstance(const ResMaterial* parent, const Guid& guid)
 	{
 		ResMaterial instance{};
 		instance.SetSourceGuid(guid);
+		instance._dynamic = true;
 		const ResMaterial* source{ parent };
 		if (source == nullptr)
 		{
 			return instance; // 親未ロード(呼び側が Ready を確かめる契約)。空の動的インスタンス = 既定材質で描かれる
 		}
-		// 親が動的インスタンスなら、その親(cook 済み)を根にする(動的インスタンスを親にしても表 = 根の表は同じ)。
-		const ResMaterial* root{ source->IsDynamicInstance() ? source->DynamicParent() : source };
-		instance._dynamicParent = source->IsDynamicInstance() ? source->_dynamicParent : ResourcePin{ parent };
+		// 親が根を持つ(cook 済みのインスタンス・動的インスタンス)なら、その根を根にする(表 = 根の表は同じ)。
+		const ResMaterial* root{ source->HasInstanceRoot() ? source->InstanceRoot() : source };
+		instance.AdoptRoot(*root);
 		instance._paramBlock = source->_paramBlock;             // 値は元(親 or 元インスタンス)の現在値から
 		instance._textureOverrides = source->_textureOverrides;
 		if (instance._textureOverrides.size() != root->_textures.size())
 		{
-			instance._textureOverrides.assign(root->_textures.size(), Guid{});
+			instance._textureOverrides.assign(root->_textures.size(), TextureOverrideSlot{});
 		}
-		instance._textures = root->_textures;                    // 親の blob 内 view(親を生かすので有効)
-		instance._parameters = root->_parameters;
-		instance._collections = root->_collections;
-		instance._sourceHash = root->_sourceHash;
-		instance._blendMode = root->_blendMode;
-		instance._opacityMaskClipValue = root->_opacityMaskClipValue;
-		instance._twoSided = root->_twoSided;
-		std::copy(std::begin(root->_rtSources), std::end(root->_rtSources), std::begin(instance._rtSources)); // 同じ表 = 同じ所在
-		instance._hasPixelShader = root->_hasPixelShader;
-		instance._hasResolveShader = root->_hasResolveShader;
-		instance._hasShadowShader = root->_hasShadowShader;
-		instance._hasShadowDistanceShader = root->_hasShadowDistanceShader;
-		instance._hasVisBufferMaskShader = root->_hasVisBufferMaskShader;
-		instance._hasVertexShader = root->_hasVertexShader;
-		instance._hasForwardShader = root->_hasForwardShader;
-		instance._hasParticleShader = root->_hasParticleShader;
-		instance._fromProduct = false; // DXIL を持たない = evict 対象外(親の常駐に従う)
+		// ClearParameterValues の戻り先 = 直近の cook 済みの値(元が動的ならその戻り先、cook 済みならその現在値)。
+		instance._dynamicBaselineBlock = source->_dynamic ? source->_dynamicBaselineBlock : source->_paramBlock;
+		instance._dynamicBaselineTextures = source->_dynamic ? source->_dynamicBaselineTextures : instance._textureOverrides;
+		if (!source->_dynamic && source == root)
+		{
+			instance._dynamicBaselineTextures.assign(root->_textures.size(), TextureOverrideSlot{});
+		}
 		return instance;
+	}
+
+	bool ResMaterial::Link(ResourceLinkContext& context)
+	{
+		const ResMaterial* root{ context.Find<ResMaterial>(_cookedRootId) };
+		if (root == nullptr)
+		{
+			ZEN_LOG(LogMaterialAsset, Warning,
+				u8"マテリアルインスタンス {Low:x}-{High:x} の根 {RootLow:x}-{RootHigh:x} が引けない(Hard import に無い / Zen.Material でない)",
+				SourceGuid().low, SourceGuid().high, _cookedRootId.low, _cookedRootId.high);
+			return false;
+		}
+		if (root->HasInstanceRoot())
+		{
+			ZEN_LOG(LogMaterialAsset, Warning,
+				u8"マテリアルインスタンス {Low:x}-{High:x} の根がインスタンス(cook は根まで畳む契約。再 cook が必要)",
+				SourceGuid().low, SourceGuid().high);
+			return false;
+		}
+		AdoptRoot(*root);
+		_paramBlock = root->_paramBlock; // 根の**今の**既定値に、自分の上書きだけを適用する
+		_textureOverrides.assign(_textures.size(), TextureOverrideSlot{});
+		for (const MaterialProductValueOverride& value : _cookedValueOverrides)
+		{
+			const MaterialProductParameter* parameter{ nullptr };
+			for (const MaterialProductParameter& candidate : _parameters)
+			{
+				if (candidate.parameterId == value.parameterId)
+				{
+					parameter = &candidate;
+					break;
+				}
+			}
+			if (parameter == nullptr || parameter->componentCount != value.componentCount)
+			{
+				ZEN_LOG(LogMaterialAsset, Warning,
+					u8"マテリアルインスタンス {Low:x}-{High:x}: 根に無い / 成分数の違うパラメータの上書きを飛ばした(根の編集後、未再 cook)",
+					SourceGuid().low, SourceGuid().high);
+				continue;
+			}
+			const float components[4]{ value.x, value.y, value.z, value.w };
+			std::memcpy(_paramBlock.data() + parameter->offsetInBlock, components, parameter->componentCount * sizeof(float));
+		}
+		for (const MaterialProductTextureOverride& texture : _cookedTextureOverrides)
+		{
+			size_t index{ _textures.size() };
+			for (size_t i{ 0 }; i < _textures.size(); ++i)
+			{
+				if (_textures[i].parameterId == texture.parameterId)
+				{
+					index = i;
+					break;
+				}
+			}
+			if (index == _textures.size())
+			{
+				ZEN_LOG(LogMaterialAsset, Warning,
+					u8"マテリアルインスタンス {Low:x}-{High:x}: 根に無いテクスチャパラメータの上書きを飛ばした(根の編集後、未再 cook)",
+					SourceGuid().low, SourceGuid().high);
+				continue;
+			}
+			_textureOverrides[index] = TextureOverrideSlot{ texture.texture, true }; // 無効 Guid = 明示的な解除
+		}
+		return true;
 	}
 
 	namespace
@@ -113,7 +196,9 @@ namespace zen
 		{
 			return false;
 		}
-		_textureOverrides[index] = texture;
+		// 無効 = 作った元の直近の cook 済みの値へ戻す(cook 済みのインスタンスから作れば、その上書き・明示的な解除)。
+		_textureOverrides[index] = texture.IsValid() ? TextureOverrideSlot{ texture, true }
+			: (index < _dynamicBaselineTextures.size() ? _dynamicBaselineTextures[index] : TextureOverrideSlot{});
 		++_dynamicGeneration;
 		return true;
 	}
@@ -160,8 +245,8 @@ namespace zen
 		{
 			return false;
 		}
-		_paramBlock = DynamicParent()->_paramBlock;
-		_textureOverrides.assign(_textures.size(), Guid{});
+		_paramBlock = _dynamicBaselineBlock;
+		_textureOverrides = _dynamicBaselineTextures;
 		++_dynamicGeneration;
 		return true;
 	}
@@ -202,7 +287,7 @@ namespace zen
 			}
 		}
 		// テクスチャは補間できないので近い側を取る。
-		const std::vector<Guid>& source{ t < 0.5f ? a._textureOverrides : b._textureOverrides };
+		const std::vector<TextureOverrideSlot>& source{ t < 0.5f ? a._textureOverrides : b._textureOverrides };
 		if (source.size() == _textureOverrides.size())
 		{
 			_textureOverrides = source;
@@ -217,9 +302,9 @@ namespace zen
 		{
 			return Guid{};
 		}
-		if (index < _textureOverrides.size() && _textureOverrides[index].IsValid())
+		if (index < _textureOverrides.size() && _textureOverrides[index].overridden)
 		{
-			return _textureOverrides[index];
+			return _textureOverrides[index].texture; // 無効 = 明示的な解除(欠落用の既定テクスチャで結線される)
 		}
 		return _textures[index].texture;
 	}
@@ -244,6 +329,30 @@ namespace zen
 			return false;
 		}
 		const MaterialProduct& product{ view->Root() };
+
+		// ---- マテリアルインスタンス(Docs/Design/MaterialInstance.md): 根の Guid と上書きだけ。表・シェーダ・ブロックは持たない
+		//      (結び付け = Link で根の現世代から得る)。ここでは上書きの形だけを検証する。
+		if (product.instanceRoot.IsValid())
+		{
+			const std::optional<Span<const MaterialProductValueOverride>> values{ view->TryResolve(product.valueOverrides) };
+			const std::optional<Span<const MaterialProductTextureOverride>> textures{ view->TryResolve(product.textureOverrides) };
+			if (!values || !textures || product.instanceRoot == SourceGuid())
+			{
+				return false; // 破損参照・自己参照は fail-loud
+			}
+			for (const MaterialProductValueOverride& value : *values)
+			{
+				if (value.componentCount == 0 || value.componentCount > 4)
+				{
+					return false;
+				}
+			}
+			AdoptProduct(std::move(ctx.payload));
+			_cookedRootId = product.instanceRoot;
+			_cookedValueOverrides = *values;
+			_cookedTextureOverrides = *textures;
+			return true;
+		}
 
 		const std::optional<std::u8string_view> sourceHash{ view->TryResolve(product.sourceHash) };
 		const std::optional<Span<const MaterialProductTexture>> textures{ view->TryResolve(product.textures) };

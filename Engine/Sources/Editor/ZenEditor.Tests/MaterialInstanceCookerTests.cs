@@ -13,17 +13,19 @@ using ZenEditor.Material.Model.Nodes;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// MaterialInstanceCooker: 親のグラフを親と同じ工程で焼き、パラメータ値だけ override して
-    /// **親と同じ 'MATL' product** として書き出す(自己完結 = ランタイムは親子を区別しない)。
+    /// MaterialInstanceCooker: **根の Guid + 上書きだけ**の product(型 ID は根と同じ 'Zen.Material'・instanceRoot が有効)を書く
+    /// (Docs/Design/MaterialInstance.md)。シェーダはコンパイルせず、根の表・シェーダ・既定ブロックはランタイムが根から共有する。
     ///
     /// このテストが固定する不変条件:
+    ///  - product にシェーダの chunk もパラメータブロックも無い(CAS も増えない)。根は Hard import(Include かつ Reference)
     ///  - override のキーは Guid だけ。親側でリネームしても解決は変わらない(名前修復パスが存在しない)
-    ///  - sourceHash が親と一致 = PSO が親と共有される
-    ///  - 親に無い Guid の override は黙って別パラメータへ吸わせず、警告して無視する
+    ///  - 根に無い Guid・種別の違う override は黙って別パラメータへ吸わせず、警告して落とす
+    ///  - テクスチャ: 行がある = 上書き(無効 Guid = 明示的な解除)、行が無い = 継承
+    /// 検証は「期待する上書きを生成 writer で組んだ payload」とのバイト一致(product の配置をテストに手書きしない)。
     /// </summary>
     public sealed class MaterialInstanceCookerTests : IDisposable
     {
-        // 専用ディレクトリに隔離(CAS = cooked 隣接の cas/ を汚さない/親子の DXIL 共有を検証できる)。
+        // 専用ディレクトリに隔離(CAS = cooked 隣接の cas/ を汚さない)。
         private readonly string _dir = Directory.CreateDirectory(
             Path.Combine(Path.GetTempPath(), "ZenMatInst_" + Guid.NewGuid().ToString("N"))).FullName;
         private readonly string _parentPath;
@@ -47,10 +49,9 @@ namespace ZenEditor.Tests
         private readonly Guid _vectorId = Guid.NewGuid();
 
         [Fact]
-        public void Cook_Instance_SharesParentDxilInCas()
+        public void Cook_Instance_WritesNoShadersNoBlockAndImportsTheRoot()
         {
-            // 大規模対応の核: インスタンスの product は自己完結のまま、DXIL は CAS(内容アドレス)で
-            // 親と**ディスク 1 部を共有**する。インスタンスを何個焼いても cas は 1 バイトも増えない。
+            // 根を焼いて CAS に DXIL を置いた後、インスタンスを焼いても CAS は増えず、product は bulk を持たない。
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
             CookParent(parentId);
             string casDir = Path.Combine(_dir, AssetCas.DirectoryName);
@@ -66,26 +67,34 @@ namespace ZenEditor.Tests
             });
             CookInstance(instance, parentId);
 
-            Assert.Equal(afterParent, Directory.GetFiles(casDir)); // DXIL の追加コピーはゼロ
-            ReadProduct(_parentCooked, out AssetFileHeader parentHeader);
-            ReadProduct(_instanceCooked, out AssetFileHeader instanceHeader);
-            // 両 product の PS チャンク(行 1)は同一 blob(=同一ハッシュ)を参照する。
-            Assert.Equal(BulkChunkKind.ContentHash, parentHeader.BulkChunks[1].Kind);
-            Assert.Equal(
-                AssetCas.FileNameOf(parentHeader.BulkChunks[1].Hash),
-                AssetCas.FileNameOf(instanceHeader.BulkChunks[1].Hash));
-            // paramBlock(行 0)はインラインのまま(インスタンス固有の値が入る)。
-            Assert.Equal(BulkChunkKind.InlineOffset, instanceHeader.BulkChunks[0].Kind);
+            Assert.Equal(afterParent, Directory.GetFiles(casDir)); // DXIL を焼かない
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.Empty(header.BulkChunks); // シェーダもパラメータブロックも持たない
+            Assert.Equal(AssetTypeId.Hash("Zen.Material"), header.AssetTypeId);
+            AssetImport root = Assert.Single(header.Imports, i => i.Id == parentId);
+            Assert.Equal(AssetRefKind.Hard, root.Kind);
         }
 
         [Fact]
-        public void Cook_ScalarOverride_ReplacesValueAndKeepsParentSourceHash()
+        public void Cook_Instance_RequestsNoShaders()
+        {
+            // インスタンスの cook はシェーダを一切要求しない(キャッシュ命中も数える = 根を先に焼いて温めても見逃さない)。
+            // 対照として根の cook は要求する(数える仕組みが効いている)。
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
+            var instance = new MaterialInstanceAsset { Parent = parentId };
+            instance.ScalarOverrides.Add(new MaterialScalarOverride { ParameterId = _roughnessId, Value = 0.9f });
+
+            Func<long> requests = MaterialCooker.CountShaderRequestsInThisFlow();
+            CookInstance(instance, parentId);
+            Assert.Equal(0, requests());
+            CookParent(parentId);
+            Assert.True(requests() > 0, "the counter does not see the root's shader requests");
+        }
+
+        [Fact]
+        public void Cook_ScalarOverride_WritesOnlyTheOverrideKeyedById()
         {
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
-            CookParent(parentId);
-            Product parentProduct = ReadProduct(_parentCooked, out AssetFileHeader parentHeader);
-            byte[] parentBlock = ReadBulk(_parentCooked, parentHeader, (int)parentProduct.ParamBlockChunk);
-
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.ScalarOverrides.Add(new MaterialScalarOverride
             {
@@ -93,31 +102,17 @@ namespace ZenEditor.Tests
                 ParameterName = "Roughness", // 非権威(解決には使わない)
                 Value = 0.9f,
             });
-            CookInstance(instance, parentId);
+            AssetCookResult result = CookInstance(instance, parentId);
 
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-
-            // PSO 共有キーが親と同一 = 同じ PSO に乗る。
-            Assert.Equal(parentProduct.SourceHash, product.SourceHash);
-            // bulk は親と同じ 3 本(paramBlock / PS / resolve PS)= 自己完結。
-            Assert.Equal(3, header.BulkChunks.Count);
-
-            // 上書きしたパラメータだけ値が変わり、他は親の既定のまま。
-            uint roughOffset = product.Parameters.Single(p => p.Id == _roughnessId).Offset;
-            uint tintOffset = product.Parameters.Single(p => p.Id == _tintId).Offset;
-            Assert.Equal(0.9f, BitConverter.ToSingle(block, (int)roughOffset), 5);
-            Assert.Equal(0.5f, BitConverter.ToSingle(block, (int)tintOffset), 5);
-            Assert.Equal(0.25f, BitConverter.ToSingle(parentBlock, (int)roughOffset), 5); // 親は無傷
+            AssertProduct(parentId, values: new[] { Scalar(_roughnessId, 0.9f) });
+            Assert.Empty(result.Warnings);
         }
 
         [Fact]
         public void Cook_ParentRename_DoesNotBreakOverride()
         {
             // 親のパラメータを **リネームしてから** cook しても、override は Guid で繋がったまま。
-            // これが名前キー方式との決定的な差(名前キーなら修復パスが無いと override が外れる)。
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, roughnessName: "SurfaceRoughness");
-
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.ScalarOverrides.Add(new MaterialScalarOverride
             {
@@ -127,22 +122,15 @@ namespace ZenEditor.Tests
             });
             AssetCookResult result = CookInstance(instance, parentId);
 
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-
-            MaterialInstanceCookerTests.Entry entry = product.Parameters.Single(p => p.Id == _roughnessId);
-            Assert.Equal("SurfaceRoughness", entry.Name);                       // 表示名は親の現在値
-            Assert.Equal(0.9f, BitConverter.ToSingle(block, (int)entry.Offset), 5); // override は効いている
-            Assert.DoesNotContain(result.Warnings, w => w.Contains("ありません"));  // 孤立扱いされない
+            AssertProduct(parentId, values: new[] { Scalar(_roughnessId, 0.9f) });
+            Assert.DoesNotContain(result.Warnings, w => w.Contains("ありません")); // 孤立扱いされない
         }
 
         [Fact]
-        public void Cook_OrphanedOverride_WarnsAndIsIgnored()
+        public void Cook_OrphanedOverride_WarnsAndIsDropped()
         {
-            // 親に存在しない Guid = パラメータが削除された/作り直された。名前で拾い直すと別物へ
-            // 誤接続するので、繋がずに警告する。
+            // 親に存在しない Guid = パラメータが削除された/作り直された。名前で拾い直すと別物へ誤接続するので、落として警告する。
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
-
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.ScalarOverrides.Add(new MaterialScalarOverride
             {
@@ -154,16 +142,11 @@ namespace ZenEditor.Tests
 
             Assert.True(result.Success);
             Assert.Contains(result.Warnings, w => w.Contains("ありません"));
-
-            // 同名の親パラメータへ吸われていないこと(既定値のまま)。
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-            uint offset = product.Parameters.Single(p => p.Id == _roughnessId).Offset;
-            Assert.Equal(0.25f, BitConverter.ToSingle(block, (int)offset), 5);
+            AssertProduct(parentId); // 上書きなし(同名の親パラメータへ吸われていない)
         }
 
         [Fact]
-        public void Cook_TextureOverride_ReplacesReferenceAndImport()
+        public void Cook_TextureOverride_WritesTheRowAndImportsTheTexture()
         {
             var parentTexture = new AssetId(0x1111111111111111UL, 0x2222222222222222UL);
             var overrideTexture = new AssetId(0x3333333333333333UL, 0x4444444444444444UL);
@@ -178,14 +161,26 @@ namespace ZenEditor.Tests
             });
             CookInstance(instance, parentId);
 
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-
-            // 参照先が差し替わり、ImportMap も差し替え後を指す(ランタイムの自動ロード対象)。
-            Assert.Equal(overrideTexture.Low, Assert.Single(product.Textures).GuidLow);
-            // サンプラ override は親の値をそのまま引き継ぐ(インスタンスは Guid 差し替えのみ)。3=Mirror。
-            Assert.Equal((byte)TextureSamplerOverride.Mirror, Assert.Single(product.Textures).AddressOverride);
-            Assert.Contains(header.Imports, i => i.Id == overrideTexture);
+            AssertProduct(parentId, textures: new[] { TextureRow(_textureId, overrideTexture) });
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            // 上書き先は Hard import(ランタイムの自動ロード対象)。根のテクスチャは根の閉包が運ぶので MI には載らない。
+            Assert.Contains(header.Imports, i => i.Id == overrideTexture && i.Kind == AssetRefKind.Hard);
             Assert.DoesNotContain(header.Imports, i => i.Id == parentTexture);
+        }
+
+        [Fact]
+        public void Cook_TextureCleared_WritesAnExplicitEmptyRow()
+        {
+            // 明示的な解除(無効 Guid の上書き)は「上書きなし = 継承」と区別して行を書く。無効 Guid は import しない。
+            var parentTexture = new AssetId(0x1111111111111111UL, 0x2222222222222222UL);
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, texture: parentTexture);
+            var instance = new MaterialInstanceAsset { Parent = parentId };
+            instance.TextureOverrides.Add(new MaterialTextureOverride { ParameterId = _textureId, Texture = default });
+            CookInstance(instance, parentId);
+
+            AssertProduct(parentId, textures: new[] { TextureRow(_textureId, default) });
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.Equal(new[] { parentId }, header.Imports.Select(i => i.Id).ToArray());
         }
 
         [Fact]
@@ -194,9 +189,6 @@ namespace ZenEditor.Tests
             AssetId parentId = WriteParent(
                 roughness: 0.25f, tint: 0.5f,
                 vector: new ZenEditor.Mathematics.LinearColor(0.1f, 0.2f, 0.3f, 0.4f));
-            CookParent(parentId);
-            Product parentProduct = ReadProduct(_parentCooked, out _);
-
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.VectorOverrides.Add(new MaterialVectorOverride
             {
@@ -206,32 +198,23 @@ namespace ZenEditor.Tests
             });
             AssetCookResult result = CookInstance(instance, parentId);
 
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-
-            Assert.Equal(parentProduct.SourceHash, product.SourceHash); // PSO 共有は維持
-            Entry entry = product.Parameters.Single(p => p.Id == _vectorId);
-            Assert.Equal(4u, entry.Components);
-            Assert.Equal(0.9f, BitConverter.ToSingle(block, (int)entry.Offset + 0), 5);
-            Assert.Equal(0.8f, BitConverter.ToSingle(block, (int)entry.Offset + 4), 5);
-            Assert.Equal(0.7f, BitConverter.ToSingle(block, (int)entry.Offset + 8), 5);
-            Assert.Equal(0.6f, BitConverter.ToSingle(block, (int)entry.Offset + 12), 5);
+            AssertProduct(parentId, values: new[]
+            {
+                new ZenEditor.Generated.Cpp.MaterialProductValueOverrideData
+                {
+                    ParameterId = ToAssetId(_vectorId), ComponentCount = 4, X = 0.9f, Y = 0.8f, Z = 0.7f, W = 0.6f,
+                },
+            });
             Assert.DoesNotContain(result.Warnings, w => w.Contains("無視しました"));
-
-            // 親の既定値はスカラ側テストと同じく無傷(別 cook 産物)。
-            uint roughOffset = product.Parameters.Single(p => p.Id == _roughnessId).Offset;
-            Assert.Equal(0.25f, BitConverter.ToSingle(block, (int)roughOffset), 5);
         }
 
         [Fact]
-        public void Cook_KindMismatchedOverride_WarnsAndIsIgnored()
+        public void Cook_KindMismatchedOverride_WarnsAndIsDropped()
         {
             // Guid は一致するが種別が違う(パラメータが別種で作り直され Guid が再利用されたケース)。
-            // スカラ値がベクタの X を黙って潰す/ベクタがスカラ隣接領域へはみ出す、の両方を拒否する。
             AssetId parentId = WriteParent(
                 roughness: 0.25f, tint: 0.5f,
                 vector: new ZenEditor.Mathematics.LinearColor(0.1f, 0.2f, 0.3f, 0.4f));
-
             var instance = new MaterialInstanceAsset { Parent = parentId };
             instance.ScalarOverrides.Add(new MaterialScalarOverride
             {
@@ -246,24 +229,14 @@ namespace ZenEditor.Tests
 
             Assert.True(result.Success);
             Assert.Equal(2, result.Warnings.Count(w => w.Contains("種別が一致しません")));
-
-            // どちらのブロック値も既定のまま。
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-            Entry vector = product.Parameters.Single(p => p.Id == _vectorId);
-            Entry rough = product.Parameters.Single(p => p.Id == _roughnessId);
-            Assert.Equal(0.1f, BitConverter.ToSingle(block, (int)vector.Offset), 5);
-            Assert.Equal(0.25f, BitConverter.ToSingle(block, (int)rough.Offset), 5);
+            AssertProduct(parentId); // どちらも落ちる
         }
 
         [Fact]
-        public void Cook_ViaDriver_ParentIsNotMergedIntoProductImports()
+        public void Cook_ViaDriver_RootIsAReferenceButItsTexturesAreNot()
         {
-            // 親は Include 依存(内容を焼き込む)であって Reference 依存(ランタイム閉包)ではない。
-            // source の ImportMap には Visitor の機械生成で親が Hard として載るが、ドライバの
-            // 封筒合流は OpenDependencySource で消費された Id を除外する(cook = Reference 軸への射影)。
-            // これが無いと、インスタンスのロードのたびに使いもしない親 product(DXIL+親のテクスチャ閉包)が
-            // ランタイムへ推移的にロードされる。
+            // 根は Include かつ Reference(内容のレイアウトを読み、ランタイムは根に結び付く)= product の Hard import と導出依存に載る。
+            // 根のテクスチャは根の閉包が運ぶので、インスタンスの product には載らない(封筒の合流が source の行を漏らさない)。
             var parentTexture = new AssetId(0x1111111111111111UL, 0x2222222222222222UL);
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, texture: parentTexture);
 
@@ -271,8 +244,6 @@ namespace ZenEditor.Tests
             var instance = new MaterialInstanceAsset { Parent = parentId };
             File.WriteAllBytes(
                 _instancePath, new AssetSerializer(types).Write(instance, AssetId.New(), editorMetadata: null));
-
-            // 前提: source 側には親が Hard で載っている(これ自体は正しい — 削除ガード等が見る)。
             Assert.True(AssetFile.TryReadHeader(_instancePath, out AssetFileHeader sourceHeader));
             Assert.Contains(sourceHeader.Imports, i => i.Id == parentId);
 
@@ -284,22 +255,19 @@ namespace ZenEditor.Tests
             });
             Assert.True(result.Success, string.Join("; ", result.Errors));
 
-            // product: 親は落ち、テクスチャ(Reference)は残る。導出依存にも親が現れない。
             Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
-            Assert.DoesNotContain(header.Imports, i => i.Id == parentId);
-            Assert.Contains(header.Imports, i => i.Id == parentTexture);
-            Assert.DoesNotContain(parentId, result.Dependencies);
+            Assert.Contains(header.Imports, i => i.Id == parentId && i.Kind == AssetRefKind.Hard);
+            Assert.DoesNotContain(header.Imports, i => i.Id == parentTexture);
+            Assert.Contains(parentId, result.Dependencies);
         }
 
         [Fact]
-        public void Cook_NestedChain_LeafWins()
+        public void Cook_NestedChain_LeafWins_AndReferencesOnlyTheRoot()
         {
             // material ← A(roughness/tint を override)← B(tint だけ override)。
-            // 期待: tint = B(leaf が勝つ)、roughness = A(祖先の override が生き残る)、
-            //       sourceHash = 根と同一(PSO は系統全体で共有)、祖先 2 つが source 依存に載る。
+            // 期待: tint = B(leaf が勝つ)、roughness = A(祖先の override が生き残る)、根 = material(中間の A ではない)、
+            //       祖先 2 つが source 依存に載る(どちらを編集しても再 cook)、ランタイムの参照は根だけ。
             AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f);
-            CookParent(parentId);
-            Product parentProduct = ReadProduct(_parentCooked, out _);
 
             AssetTypeRegistry types = BuildRegistry();
             AssetId midId = AssetId.New();
@@ -323,15 +291,10 @@ namespace ZenEditor.Tests
             AssetCookResult result = new MaterialInstanceCooker(types).Cook(context);
             Assert.True(result.Success, string.Join("; ", result.Errors));
 
-            Product product = ReadProduct(_instanceCooked, out AssetFileHeader header);
-            byte[] block = ReadBulk(_instanceCooked, header, (int)product.ParamBlockChunk);
-            uint roughOffset = product.Parameters.Single(p => p.Id == _roughnessId).Offset;
-            uint tintOffset = product.Parameters.Single(p => p.Id == _tintId).Offset;
-            Assert.Equal(0.4f, BitConverter.ToSingle(block, (int)roughOffset), 5); // A の override が残る
-            Assert.Equal(0.9f, BitConverter.ToSingle(block, (int)tintOffset), 5);  // leaf が勝つ
-            Assert.Equal(parentProduct.SourceHash, product.SourceHash);
+            AssertProduct(parentId, values: new[] { Scalar(_roughnessId, 0.4f), Scalar(_tintId, 0.9f) });
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.DoesNotContain(header.Imports, i => i.Id == midId); // 中間は Include のみ(内容を畳む)
 
-            // チェーン全員(根+中間)が source 依存として記録される = どちらを編集しても再 cook。
             Assert.Contains(context.SourceDependencies, d => PathEquals(d.Path, _parentPath));
             Assert.Contains(context.SourceDependencies, d => PathEquals(d.Path, _midPath));
         }
@@ -488,86 +451,35 @@ namespace ZenEditor.Tests
             return result;
         }
 
-        // product blob 直読み(root 36B / parameters 要素 32B / textures 要素 56B =
-        // 48B + addressOverride u8 @48 + 7B パディング。ZPRB は C++ POD レイアウトそのまま)。
-        private sealed class Product
+        /// <summary>
+        /// cook した product の payload が「期待する上書きを生成 writer で組んだもの」とバイト単位で一致するか
+        /// (値の上書きの並び = スカラ → ベクタの順。テクスチャは上書きの順)。
+        /// </summary>
+        private void AssertProduct(
+            AssetId root,
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData>? values = null,
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>? textures = null)
         {
-            public string SourceHash = string.Empty;
-            public uint ParamBlockChunk;
-            public readonly List<Entry> Parameters = new();
-            public readonly List<TextureEntry> Textures = new();
+            var expected = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root };
+            expected.ValueOverrides.AddRange(values ?? Enumerable.Empty<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData>());
+            expected.TextureOverrides.AddRange(textures ?? Enumerable.Empty<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>());
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.Equal(Convert.ToHexString(expected.Build()), Convert.ToHexString(AssetFile.ReadPayload(_instanceCooked, header)));
         }
 
-        public sealed class Entry
+        private static ZenEditor.Generated.Cpp.MaterialProductValueOverrideData Scalar(Guid id, float value) =>
+            new() { ParameterId = ToAssetId(id), ComponentCount = 1, X = value };
+
+        private static ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData TextureRow(Guid id, AssetId texture) =>
+            new() { ParameterId = ToAssetId(id), Texture = texture };
+
+        // C# Guid → native zen::Guid(u64 Low + u64 High、LE)。cooker の MaterialBake.ToAssetId と同じ。
+        private static AssetId ToAssetId(Guid id)
         {
-            public Guid Id;
-            public string Name = string.Empty;
-            public uint Offset;
-            public uint Components;
+            Span<byte> bytes = stackalloc byte[16];
+            Assert.True(id.TryWriteBytes(bytes));
+            return new AssetId(BitConverter.ToUInt64(bytes[..8]), BitConverter.ToUInt64(bytes[8..]));
         }
-
-        private sealed class TextureEntry
-        {
-            public ulong GuidLow;
-            public ulong GuidHigh;
-            public byte AddressOverride;
-        }
-
-        private static Product ReadProduct(string path, out AssetFileHeader header)
-        {
-            Assert.True(AssetFile.TryReadHeader(path, out header));
-            byte[] payload = AssetFile.ReadPayload(path, header);
-            Assert.Equal(0x42525A50u, BitConverter.ToUInt32(payload, 0)); // 'ZPRB'
-
-            const int root = 16;
-            var product = new Product
-            {
-                SourceHash = System.Text.Encoding.UTF8.GetString(
-                    payload,
-                    (int)BitConverter.ToUInt32(payload, root + 0),
-                    (int)BitConverter.ToUInt32(payload, root + 4)),
-                ParamBlockChunk = BitConverter.ToUInt32(payload, root + 8),
-            };
-
-            uint texOffset = BitConverter.ToUInt32(payload, root + 20);
-            uint texCount = BitConverter.ToUInt32(payload, root + 24);
-            for (uint i = 0; i < texCount; ++i)
-            {
-                int element = (int)(texOffset + i * 56);
-                product.Textures.Add(new TextureEntry
-                {
-                    GuidLow = BitConverter.ToUInt64(payload, element + 8),
-                    GuidHigh = BitConverter.ToUInt64(payload, element + 16),
-                    AddressOverride = payload[element + 48],
-                });
-            }
-
-            uint paramOffset = BitConverter.ToUInt32(payload, root + 28);
-            uint paramCount = BitConverter.ToUInt32(payload, root + 32);
-            for (uint i = 0; i < paramCount; ++i)
-            {
-                int element = (int)(paramOffset + i * 32);
-                product.Parameters.Add(new Entry
-                {
-                    Id = ReadGuid(payload, element),
-                    Name = System.Text.Encoding.UTF8.GetString(
-                        payload,
-                        (int)BitConverter.ToUInt32(payload, element + 16),
-                        (int)BitConverter.ToUInt32(payload, element + 20)),
-                    Offset = BitConverter.ToUInt32(payload, element + 24),
-                    Components = BitConverter.ToUInt32(payload, element + 28),
-                });
-            }
-            return product;
-        }
-
-        // native zen::Guid(u64 Low + u64 High、LE)→ C# Guid。cooker の MaterialBake.ToAssetId の逆。
-        private static Guid ReadGuid(byte[] payload, int offset) =>
-            new(payload.AsSpan(offset, 16));
-
-        private static byte[] ReadBulk(string path, AssetFileHeader header, int chunkIndex) =>
-            // インライン/CAS(DXIL は内容アドレス共有ストア)の両方を解決する。
-            AssetFile.ReadBulkChunk(path, header.BulkChunks[chunkIndex]);
 
         public void Dispose()
         {

@@ -221,8 +221,38 @@ namespace ZenEditor.Core.Assets
             Write(stream, header, payload);
         }
 
-        /// <summary>エンベロープ+ディレクトリ+各セクションを順に Stream へ書く。payload は直書き(コピーなし)。</summary>
+        /// <summary>
+        /// エンベロープ+ディレクトリ+各セクションを Stream へ書く(ソース内容ハッシュ入り。<see cref="SourceContentHash"/>)。
+        /// inline bulk は書けない(後ろへ呼び手が足すとハッシュから漏れる)= inline bulk の行を持つヘッダは例外。
+        /// inline bulk は <see cref="ToBytes(AssetFileHeader, ReadOnlySpan{byte}, IReadOnlyList{byte[]})"/> 系で書く。
+        /// </summary>
         public static void Write(Stream stream, AssetFileHeader header, ReadOnlySpan<byte> payload)
+        {
+            stream.Write(ToBytes(header, payload));
+        }
+
+        /// <summary>書き上がったバイト列にソース内容ハッシュと印を入れる(全書き出し口の最後)。</summary>
+        private static byte[] Stamped(MemoryStream stream)
+        {
+            byte[] bytes = stream.ToArray();
+            SourceContentHash.Stamp(bytes);
+            return bytes;
+        }
+
+        private static void ThrowIfInlineBulkRows(AssetFileHeader header)
+        {
+            foreach (BulkChunkRef chunk in header.BulkChunks)
+            {
+                if (chunk.Kind == BulkChunkKind.InlineOffset)
+                {
+                    throw new InvalidOperationException(
+                        "inline bulk の行を持つヘッダは Write / ToBytes(header, payload) で書けません(本体が無い)。ToBytes(…, bulk) 系を使ってください。");
+                }
+            }
+        }
+
+        /// <summary>ハッシュを入れる前のバイト列を書く(payload は直書き)。inline bulk は呼び手が直後に足す。</summary>
+        private static void WriteUnstamped(Stream stream, AssetFileHeader header, ReadOnlySpan<byte> payload)
         {
             // 1) 存在するセクションを順序付きで列挙
             //    (順序: ImportMap → ExportMap → RegistryMeta → CustomVersions → BulkIndex → BulkNames
@@ -360,9 +390,10 @@ namespace ZenEditor.Core.Assets
         /// <summary>主にテスト/インメモリ用。中身は <see cref="Write"/> と同一。</summary>
         public static byte[] ToBytes(AssetFileHeader header, ReadOnlySpan<byte> payload)
         {
+            ThrowIfInlineBulkRows(header);
             using var stream = new MemoryStream();
-            Write(stream, header, payload);
-            return stream.ToArray();
+            WriteUnstamped(stream, header, payload);
+            return Stamped(stream);
         }
 
         /// <summary>
@@ -392,12 +423,12 @@ namespace ZenEditor.Core.Assets
             }
 
             using var stream = new MemoryStream();
-            Write(stream, header, payload);          // envelope..Payload(props)
+            WriteUnstamped(stream, header, payload); // envelope..Payload(props)
             foreach (byte[] chunk in bulk)
             {
                 stream.Write(chunk, 0, chunk.Length); // 末尾に bulk
             }
-            return stream.ToArray();
+            return Stamped(stream);
         }
 
         /// <summary>props 無し・単一 bulk(エンコード済み画像など)を埋め込む簡易版。</summary>
@@ -454,7 +485,7 @@ namespace ZenEditor.Core.Assets
             }
 
             using var stream = new MemoryStream();
-            Write(stream, header, payload);              // envelope..Payload(props)
+            WriteUnstamped(stream, header, payload);     // envelope..Payload(props)
             foreach (BulkChunkData chunk in bulk)
             {
                 if (!chunk.ContentAddressed)
@@ -462,7 +493,7 @@ namespace ZenEditor.Core.Assets
                     stream.Write(chunk.Bytes, 0, chunk.Bytes.Length); // インラインだけ末尾へ連結
                 }
             }
-            return stream.ToArray();
+            return Stamped(stream);
         }
 
         /// <summary>
@@ -528,7 +559,7 @@ namespace ZenEditor.Core.Assets
             }
 
             using var stream = new MemoryStream();
-            Write(stream, header, payload);
+            WriteUnstamped(stream, header, payload);
             foreach ((_, byte[]? bytes) in storedChunks)
             {
                 if (bytes != null)
@@ -536,7 +567,7 @@ namespace ZenEditor.Core.Assets
                     stream.Write(bytes, 0, bytes.Length);
                 }
             }
-            return stream.ToArray();
+            return Stamped(stream);
         }
 
         /// <summary>

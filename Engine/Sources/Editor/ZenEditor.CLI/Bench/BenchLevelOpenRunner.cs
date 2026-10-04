@@ -138,6 +138,10 @@ namespace ZenEditor.CLI.Bench
             }
 
             BenchTelemetrySnapshot? snapshot = recorder?.Snapshot();
+            if (recorder != null && Environment.GetEnvironmentVariable(BenchTelemetryRecorder.TimelineVariable) is { Length: > 0 } timelinePath)
+            {
+                recorder.WriteTimeline(timelinePath);
+            }
             long? cookedCount = snapshot == null ? null
                 : snapshot.Breakdown.TryGetValue("Cook.Resolve[result=cooked]", out BenchSpanStats? cooked) ? cooked.Count : 0;
             return new BenchRunResult
@@ -333,6 +337,32 @@ namespace ZenEditor.CLI.Bench
             }
 
             public bool RequiresCook(AssetId id) => _inner.RequiresCook(id);
+
+            public IReadOnlyList<AssetId> CookedDependentsOf(AssetId id) => _inner.CookedDependentsOf(id);
+
+            /// <summary>非同期版も内側へそのまま渡す(既定実装 = 同期の TryResolve にすると、エディタと違う待ち方を測ってしまう)。</summary>
+            public async Task<ResolvedAssetPath?> ResolveAsync(AssetId id)
+            {
+                ResolvedAssetPath? resolved;
+                try
+                {
+                    resolved = await _inner.ResolveAsync(id).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    Record(id, $"{e.GetType().Name}: {e.Message}");
+                    throw; // 挙動はエディタと同じ(SceneSyncService が未解決として扱う)
+                }
+                if (resolved != null)
+                {
+                    Interlocked.Increment(ref _succeeded);
+                }
+                else
+                {
+                    Record(id, "not resolved (missing asset, cook failure or cycle; see logErrors)");
+                }
+                return resolved;
+            }
 
             private void Record(AssetId id, string reason)
             {

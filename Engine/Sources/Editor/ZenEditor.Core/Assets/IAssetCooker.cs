@@ -89,7 +89,7 @@ namespace ZenEditor.Core.Assets
                 return false;
             }
             RecordDependency(new CookSourceDependency(
-                CookDependencyKind.Path, key, CookDependencyState.Present, AssetHash.OfBytesHex(bytes), full));
+                CookDependencyKind.Path, key, CookDependencyState.Present, SourceIdentity.OfBytes(bytes), full));
             return true;
         }
 

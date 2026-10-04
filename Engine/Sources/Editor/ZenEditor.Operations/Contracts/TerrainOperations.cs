@@ -15,9 +15,11 @@ namespace ZenEditor.Operations.Contracts
         public string AssetPath { get; init; } = string.Empty;
 
         [Argument(Description = "Heightmap file (.exr float / .png 16-bit / .r16 raw)")]
+        [LocalFile]
         public string File { get; init; } = string.Empty;
 
         [Option("material-ids", Description = "Optional material ID map (PNG, same size as the heightmap)")]
+        [LocalFile]
         public string? MaterialIds { get; init; }
 
         [Option("height-scale", Description = "Height scale in meters (R16/PNG: 0..1 -> 0..scale). Omit to keep the asset's value")]
@@ -36,7 +38,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.attributes [--set '&lt;json&gt;'] [--add &lt;name&gt; --kind Weight|Id|Vector2 --slot n] [--remove &lt;name&gt;]</c> — プロジェクトの属性表。</summary>
     [Operation("terrain.attributes", Description = "List or edit the project's terrain attribute table (named/typed WorldData paint layers: Weight / Id / Vector2 on paint slots 0..3). Placement graphs and the paint brush refer to attributes by name — Docs/Design/ProceduralLandscape.md §13.11",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 30, EditorOwnsWrites = true)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 30)]
     public sealed record TerrainAttributesRequest : IOperationRequest<TerrainAttributesResponse>
     {
         [Option("set", Description = "Replace the whole table with this JSON: {\"Attributes\":[{\"Name\":\"Density\",\"Kind\":\"Weight\",\"Slot\":0,\"Default\":0}, ...]}")]
@@ -80,7 +82,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.biomes [--attribute &lt;Id 属性&gt;] [--add &lt;name&gt; --id n --color #RRGGBB --description text] [--remove &lt;name&gt;] [--set '&lt;json&gt;']</c></summary>
     [Operation("terrain.biomes", Description = "List or edit the project's biome table: biome = spatial meaning (Forest / Wetland …) painted as an id into an Id attribute. Vegetation sets refer to a biome by name and grow only where it is painted — Docs/Design/ProceduralLandscape.md §5.1",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 30, EditorOwnsWrites = true)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 30)]
     public sealed record TerrainBiomesRequest : IOperationRequest<TerrainBiomesResponse>
     {
         [Option("set", Description = "Replace the whole table with this JSON: {\"Attribute\":\"Ecotope\",\"Biomes\":[{\"Name\":\"Forest\",\"Id\":1,\"Color\":\"#3E7A3A\"}, ...]}")]
@@ -126,7 +128,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.paint &lt;terrainAsset&gt; &lt;attribute&gt; (--image mask.png | --value 0..1) [--mode set|add|sub|max|min] [--rect x0,z0,x1,z1]</c></summary>
     [Operation("terrain.paint", Description = "Write a terrain field's hand-painted row (the top one; created if missing) from a grayscale image and/or a constant, over the whole terrain or a texel rectangle. Mode set = overwrite with the value (independent of the rows below) / clear = drop the hand edit and go back to the result below. The image is stretched to the terrain source grid (0.5 m texels) — TerrainFields.md §3.3",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 120, EditorOwnsWrites = true)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 120)]
     public sealed record TerrainPaintRequest : IOperationRequest<TerrainPaintResponse>
     {
         [Argument(Description = "Virtual path of the Terrain asset")]
@@ -136,6 +138,7 @@ namespace ZenEditor.Operations.Contracts
         public string Attribute { get; init; } = string.Empty;
 
         [Option("image", Description = "8-bit grayscale PNG (any size; stretched to the terrain grid). Multiplied by --value when both are given")]
+        [LocalFile]
         public string? Image { get; init; }
 
         [Option("value", Description = "Constant 0..1 (255 = 1.0) when no image; multiplier when an image is given")]
@@ -147,8 +150,8 @@ namespace ZenEditor.Operations.Contracts
         [Option("mode", Description = "set (default: overwrite with the value) / clear (remove the hand edit = back to the rows below)")]
         public string Mode { get; init; } = "set";
 
-        [Option("rect", Description = "Texel rectangle 'x0,z0,x1,z1' (half-open). Default: whole terrain")]
-        public string? Rect { get; init; }
+        [Option("rect", Description = "Texel rectangle [x0, z0, x1, z1] (half-open). Default: whole terrain. CLI: --rect 0,0,64,64")]
+        public int[]? Rect { get; init; }
 
         [Option("component", Description = "Vector2 attributes: x (default) or y")]
         public string Component { get; init; } = "x";
@@ -167,7 +170,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.layers &lt;terrainAsset&gt; [--set &lt;name|id&gt; --visible/--locked/--alpha/--unit/--weight-alpha/--rename] [--add-paint &lt;name&gt;] [--remove &lt;name|id&gt;]</c></summary>
     [Operation("terrain.layers", Description = "List the terrain's edit layers (order = composition order, generated Road/River/Spline layers included) or change one layer's visibility / lock / opacity / height unit / name, add a paint layer, or remove a layer — ProceduralLandscape.md §3.2 / §13.12",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60, EditorOwnsWrites = true)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60)]
     public sealed record TerrainLayersRequest : IOperationRequest<TerrainLayersResponse>
     {
         [Argument(Description = "Virtual path of the Terrain asset")]
@@ -207,7 +210,7 @@ namespace ZenEditor.Operations.Contracts
     public sealed record TerrainLayerDto(string Id, string Name, string Kind, bool Visible, bool Locked, double HeightAlpha, double HeightUnit, double WeightAlpha, int Order);
 
     [Operation("terrain.field-rows", Description = "List or edit a terrain field's stack rows (hand-painted / reference / volumes; order = composition order): add a hand-painted row or a reference row (Slope / Height mapped by a range), change visibility / lock / name / range, move, or remove — TerrainFields.md §3",
-        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60, EditorOwnsWrites = true)]
+        Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60)]
     public sealed record TerrainFieldRowsRequest : IOperationRequest<TerrainFieldRowsResponse>
     {
         [Argument(Description = "Virtual path of the Terrain asset")]
@@ -305,11 +308,11 @@ namespace ZenEditor.Operations.Contracts
         [Argument(Description = "Virtual path of the Terrain asset")]
         public string AssetPath { get; init; } = string.Empty;
 
-        [Argument(Description = "Points 'x,z;x,z;...' in world meters")]
-        public string Points { get; init; } = string.Empty;
+        [Argument(Description = "World points [[x, z], ...] in meters (a third number per point is allowed: [x, y, z] uses x and z). CLI: \"120.5,64;200,80\"")]
+        public double[][] Points { get; init; } = System.Array.Empty<double[]>();
 
-        [Option("translation", Description = "World translation of the terrain entity 'x,y,z' (default 0,0,0)")]
-        public string? Translation { get; init; }
+        [Option("translation", Description = "World translation of the terrain entity [x, y, z] (default 0,0,0). CLI: --translation 0,10,0")]
+        public double[]? Translation { get; init; }
     }
 
     public sealed record TerrainSampleDto(double X, double Z, double? Height, IReadOnlyDictionary<string, int> Attributes);
@@ -340,8 +343,8 @@ namespace ZenEditor.Operations.Contracts
         [Argument(Description = "road / river / generic")]
         public string Kind { get; init; } = "road";
 
-        [Option("points", Description = "World points 'x,y,z;x,y,z;...' (2 or more). y is ignored when the spline follows the terrain (default). Default: ±24 m through the terrain center")]
-        public string? Points { get; init; }
+        [Option("points", Description = "World points [[x, y, z], ...] (2 or more). y is ignored when the spline follows the terrain (default). Default: ±24 m through the terrain center. CLI: --points \"0,0,0;10,0,5\"")]
+        public double[][]? Points { get; init; }
 
         [Option("name", Description = "Entity name (default 'Road N' / 'River N')")]
         public string? Name { get; init; }
@@ -361,8 +364,8 @@ namespace ZenEditor.Operations.Contracts
         [Option("follow-terrain", Description = "Heights follow the terrain (default true). false = the point heights are the target heights")]
         public bool FollowTerrain { get; init; } = true;
 
-        [Option("width-scales", Description = "Per-point width multipliers '1,1.5,1' (missing = 1)")]
-        public string? WidthScales { get; init; }
+        [Option("width-scales", Description = "Per-point width multipliers [1, 1.5, 1] (missing = 1). CLI: --width-scales 1,1.5,1")]
+        public double[]? WidthScales { get; init; }
 
         [Option("material-id", Description = "Surface material id 0..254 painted inside the band (255 = keep)")]
         public int? MaterialId { get; init; }
@@ -381,11 +384,11 @@ namespace ZenEditor.Operations.Contracts
         Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
     public sealed record TerrainVolumeRequest : IOperationRequest<TerrainVolumeResponse>
     {
-        [Option("center", Description = "World center 'x,y,z' (y = target height when --height is set). Default: the terrain center")]
-        public string? Center { get; init; }
+        [Option("center", Description = "World center [x, y, z] (y = target height when --height is set). Default: the terrain center. CLI: --center 10,0,20")]
+        public double[]? Center { get; init; }
 
-        [Option("half-size", Description = "Half size 'x,z' in meters (default 16,16)")]
-        public string? HalfSize { get; init; }
+        [Option("half-size", Description = "Half size [x, z] in meters (default 16,16). CLI: --half-size 16,16")]
+        public double[]? HalfSize { get; init; }
 
         [Option("shape", Description = "ellipse (default) / rect (rounded rectangle)")]
         public string Shape { get; init; } = "ellipse";

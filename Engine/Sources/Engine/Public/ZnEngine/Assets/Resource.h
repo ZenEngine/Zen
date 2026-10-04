@@ -90,6 +90,25 @@ namespace zen
 			return false;
 		}
 
+		//--- 依存との結び付け(対応型のみ override。Docs/Design/MaterialInstance.md §2-2)-----------
+
+		/**
+		* Hard 依存が揃った後に、他の資産(の現世代)へ結び付く型か。true の型は `Link` が成功するまで**公開されない**
+		* (SelfOnly の要求も完了しない・`TryGet` はどのポリシーでも返さない・Ready リスナーも呼ばれない)。
+		*/
+		[[nodiscard]] virtual bool RequiresLink() const noexcept { return false; }
+
+		/**
+		* Hard 依存が揃った時点(ゲームスレッド・1 世代につき 1 回)に呼ばれる。`context` で引けるのは自分の Hard import の
+		* Ready な現世代だけ。引いた相手は「結び付け」として記録され、相手が再読み込みされるとこの資産も読み直される。
+		* false = 自分の失敗(FailedSelf)。
+		*/
+		[[nodiscard]] virtual bool Link(class ResourceLinkContext& context)
+		{
+			(void)context;
+			return true;
+		}
+
 		//--- residency(CPU bulk。対応型のみ override。AssetSystemV2 RuntimeAPI §3)-----------
 		// bulk へのアクセスは Span を毎回引くこと(生ポインタを保持しない)— Evict/再取得で実体が入れ替わる。
 
@@ -221,6 +240,26 @@ namespace zen
 		{ T::kTypeId } -> std::convertible_to<AssetTypeId>;
 		{ T::kTypeName } -> std::convertible_to<const char8_t*>;
 	} && T::kTypeId.IsValid();
+
+	/**
+	* `Resource::Link` に渡される入口(ResourceManager が実装)。自分の Hard import のうち **Ready な現世代**だけを Guid で引ける
+	* (import に無い Guid・未 Ready・型違いは null)。引けた相手は結び付けとして記録される(相手の再読み込みで自分も読み直される)。
+	*/
+	class ResourceLinkContext
+	{
+	public:
+		[[nodiscard]] virtual const Resource* FindLinked(const Guid& id) = 0;
+
+		template<ResourceType T>
+		[[nodiscard]] const T* Find(const Guid& id)
+		{
+			const Resource* resource{ FindLinked(id) };
+			return resource != nullptr && resource->TypeId() == T::kTypeId ? static_cast<const T*>(resource) : nullptr;
+		}
+
+	protected:
+		~ResourceLinkContext() = default;
+	};
 
 	/**
 	* Resource への型付き**所有**ハンドル(参照カウント)。**参照 identity(`_id`=対象アセットの Guid)を持ち

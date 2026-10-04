@@ -26,7 +26,7 @@ namespace ZenEditor.Operations.SourceGen
 
         private static readonly DiagnosticDescriptor UnsupportedType = new(
             "ZENOP001", "Unsupported operation parameter type",
-            "Property '{0}' of '{1}' has type '{2}'; [Argument]/[Option] support string, int, long, double, bool, string[] (and nullable)",
+            "Property '{0}' of '{1}' has type '{2}'; [Argument]/[Option] support string, int, long, double, bool, string[], int[], double[], double[][] (and nullable)",
             "ZenOperations", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
         private static readonly DiagnosticDescriptor NotRequest = new(
@@ -151,6 +151,25 @@ namespace ZenEditor.Operations.SourceGen
             {
                 kind = "StringArray";
                 clrType = "string[]";
+                return true;
+            }
+            // 構造のある値(座標・矩形・点列)は数値の配列で持つ。文字列からの変換は CLI の入口(CliAdapter)だけにある。
+            if (type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Int32 })
+            {
+                kind = "Int32Array";
+                clrType = "int[]";
+                return true;
+            }
+            if (type is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Double })
+            {
+                kind = "DoubleArray";
+                clrType = "double[]";
+                return true;
+            }
+            if (type is IArrayTypeSymbol { ElementType: IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Double } })
+            {
+                kind = "DoubleArrayList";
+                clrType = "double[][]";
                 return true;
             }
             switch (type.SpecialType)

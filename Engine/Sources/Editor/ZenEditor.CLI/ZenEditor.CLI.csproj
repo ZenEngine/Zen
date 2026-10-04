@@ -41,6 +41,8 @@
     <!-- operation の単一定義(契約)と実行側。CLI 固有の投影は CliAdapter。 -->
     <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+    <!-- Target=Headless の operation のハンドラ群と確定の窓口(エディタと共有。1 操作 1 本)。 -->
+    <ProjectReference Include="..\ZenEditor.Operations.Headless\ZenEditor.Operations.Headless.csproj" />
     <ProjectReference Include="..\ZenEditor.Operations.JsonRpc\ZenEditor.Operations.JsonRpc.csproj" />
   </ItemGroup>
 

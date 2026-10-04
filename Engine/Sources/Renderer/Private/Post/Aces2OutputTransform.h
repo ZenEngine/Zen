@@ -15,7 +15,8 @@ namespace zen::aces2
 	*   → J にトーンスケール(Daniele Evo。mid-gray 0.18 → 10.013 nits)
 	*   → クロマ圧縮(J の変化に追従して M を圧縮。到達ガマット(AP1)の境界 M を上限に)
 	*   → ガマット圧縮(表示ガマットのカスプへ向けて JM 平面内で M を圧縮。滑らかな凸包近似)
-	*   → JMh → 表示 RGB(表示リニア。1.0 = ピーク輝度)
+	*   → JMh → 表示 RGB(表示リニア。**1.0 = 100 nits**。ピーク 100 の SDR では 1.0 = ピークと一致するが、HDR のピークでは
+	*     明るい白がピーク / 100 に近づく = Docs/Design/HdrOutput.md §4)
 	*
 	* 色相依存の値(表示ガマットのカスプ・上側凸包ガンマ・到達 M)は初期化時に 360 色相分の表を作り、
 	* 実行時はその表を色相で線形補間する。この表 + スカラー定数群が [[GpuParams]]/[[HueEntry]] で、
@@ -87,7 +88,7 @@ namespace zen::aces2
 	ZNRENDERER_API void BuildParams(Params& out, float peakLuminanceNits = 100.0f);
 
 	/**
-	* CPU リファレンス: シーンリニア Rec.709 → 表示リニア Rec.709(1.0 = ピーク)。EOTF は含まない。
+	* CPU リファレンス: シーンリニア Rec.709 → 表示リニア Rec.709(1.0 = 100 nits)。EOTF は含まない。
 	* 露出は事前適用のこと。負値/超過は表示ガマット圧縮後もわずかに残り得るので呼び出し側で saturate。
 	*/
 	[[nodiscard]] ZNRENDERER_API Vector3f Apply(const Params& params, const Vector3f& sceneLinearRec709);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -10,6 +11,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Diagnostics;
 using ZenEditor.Core.Services;
+using ZenEditor.Core.Sync;
 
 namespace ZenEditor.Tests
 {
@@ -251,6 +253,226 @@ namespace ZenEditor.Tests
             Assert.Equal(1, cooker.CookCount); // per-id 直列化 + double-check で 1 回だけ
         }
 
+        /// <summary>
+        /// 同じ id の cook を待つ側は**スレッドを止めない**(EditorPerfMeasurement.md §11)。cook を止めたまま同じ id を 64 回
+        /// 呼ぶ: 呼び出しはすべて未完了の Task をすぐ返す(旧実装の per-id Monitor なら 2 回目の呼び出しで呼び出し元が止まる)。
+        /// 解放すると全員が同じ結果を受け、cook は 1 回だけ。
+        /// </summary>
+        [Fact]
+        public async Task ResolveAsync_JoinersAwaitTheRunningCookWithoutBlocking()
+        {
+            var (resolver, _, cooker, id, finalPath) = MakeResolver();
+            using var cookStarted = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            cooker.OnCook = ctx =>
+            {
+                cookStarted.Set();
+                release.Wait(TimeSpan.FromSeconds(30));
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+
+            Task<ResolvedAssetPath?>[] calls;
+            try
+            {
+                var watch = Stopwatch.StartNew();
+                // 合流の数 = 今のワーカー数 + 256(同期に待つ実装なら、今いるワーカーと 5 秒の注入では捌き切れない数)。
+                int joiners = ThreadPool.ThreadCount + 256;
+                calls = Enumerable.Range(0, joiners).Select(_ => resolver.ResolveAsync(id)).ToArray();
+                watch.Stop();
+                Assert.True(cookStarted.Wait(TimeSpan.FromSeconds(10)), "the leader never started cooking");
+                Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"calls blocked the caller ({watch.Elapsed})");
+                Assert.All(calls, call => Assert.False(call.IsCompleted)); // 全員が待っている(cook は止めてある)
+                // 合流者はスレッドプールのワーカーを持たない: cook を止めたまま、後から積んだ無関係な仕事がすぐ終わる。
+                // 「ワーカーの中で先行を同期に待つ」実装だと、合流がワーカーを全部塞ぎ、塞ぎ切れない残りが待ち行列の先頭に並ぶので、
+                // 後から積んだ仕事は cook を解放するまで動かない(合流の数を今のワーカー数より 256 多くしてある = 5 秒の注入でも足りない)。
+                Task[] probes = Enumerable.Range(0, Math.Max(2, Environment.ProcessorCount * 2)).Select(_ => Task.Run(() => { })).ToArray();
+                Assert.True(Task.WaitAll(probes, TimeSpan.FromSeconds(5)), "joiners occupy the thread pool workers");
+            }
+            finally
+            {
+                release.Set(); // 失敗しても cook を止めたままにしない
+            }
+
+            ResolvedAssetPath?[] results = await Task.WhenAll(calls);
+            Assert.All(results, result => Assert.Equal(finalPath, result?.AbsolutePath));
+            Assert.Equal(1, cooker.CookCount);
+        }
+
+        /// <summary>
+        /// UI スレッド(継続を回さない SynchronizationContext)から同期の TryResolve で合流しても戻ってくる
+        /// (待ちの継続が UI のコンテキストへ送られて、UI 自身がそれを待つ形にならない)。
+        /// </summary>
+        [Fact]
+        public void TryResolve_JoiningFromAThreadWithANonPumpingContext_Returns()
+        {
+            var (resolver, _, cooker, id, finalPath) = MakeResolver();
+            using var cookStarted = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            cooker.OnCook = ctx =>
+            {
+                cookStarted.Set();
+                release.Wait(TimeSpan.FromSeconds(30));
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+            Task<ResolvedAssetPath?> leader = resolver.ResolveAsync(id);
+            string? joinedPath = null;
+            // 背景スレッド: 退行して永久に戻らなくても、テストのプロセスの終了を妨げない。
+            var ui = new Thread(() =>
+            {
+                SynchronizationContext.SetSynchronizationContext(new NonPumpingContext());
+                joinedPath = resolver.TryResolve(id, out string path, out _) ? path : null;
+            }) { IsBackground = true };
+            try
+            {
+                Assert.True(cookStarted.Wait(TimeSpan.FromSeconds(10)));
+                ui.Start();
+                Thread.Sleep(100); // UI 側が合流して待つところまで進める
+            }
+            finally
+            {
+                release.Set(); // 失敗しても cook を止めたままにしない
+            }
+            Assert.True(ui.Join(TimeSpan.FromSeconds(20)), "TryResolve on a thread with a non-pumping context never returned");
+            Assert.Equal(finalPath, joinedPath);
+            Assert.Equal(finalPath, leader.GetAwaiter().GetResult()?.AbsolutePath);
+        }
+
+        /// <summary>継続を受け取っても回さない(UI スレッドが同期で待っている状態の模擬)。</summary>
+        private sealed class NonPumpingContext : SynchronizationContext
+        {
+            public override void Post(SendOrPostCallback d, object? state) { }
+            public override void Send(SendOrPostCallback d, object? state) => throw new InvalidOperationException();
+        }
+
+        /// <summary>
+        /// cook の中からの入れ子の解決が、枠待ちの先行に合流して永久待ちにならない。全部の枠を親の cook が持った状態で、
+        /// 別の要求が子 B を先に登録して枠を待つ → 親たちが cook の中から B を解決する。入れ子が B の先行に合流する実装だと、
+        /// 先行は枠を、親は先行を待って止まる。
+        /// </summary>
+        [Fact]
+        public async Task NestedResolve_DoesNotJoinALeaderThatWaitsForASlot()
+        {
+            int slots = Math.Max(1, Environment.ProcessorCount);
+            MultiRig rig = MakeMultiRig(slots + 1);
+            AssetId child = rig.Ids[^1];
+            int parentsCooking = 0;
+            using var release = new ManualResetEventSlim(false);
+            rig.Cooker.OnCook = ctx =>
+            {
+                AssetId self = rig.IdBySource[Path.GetFullPath(ctx.AssetFilePath)];
+                if (self != child)
+                {
+                    Interlocked.Increment(ref parentsCooking);
+                    release.Wait(TimeSpan.FromSeconds(30));
+                    Assert.True(rig.Resolver.TryResolve(child, out _, out _)); // cooker が中から解決する
+                }
+                return HookCooker.WriteValidTo(ctx, self);
+            };
+
+            Task<ResolvedAssetPath?>[] parents = rig.Ids.Take(slots).Select(id => rig.Resolver.ResolveAsync(id)).ToArray();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref parentsCooking) == slots, TimeSpan.FromSeconds(20)));
+            Task<ResolvedAssetPath?> childRequest = rig.Resolver.ResolveAsync(child); // 枠が空くまで待つ先行になる
+            await Task.Delay(100);
+            Assert.False(childRequest.IsCompleted);
+
+            release.Set();
+            Task all = Task.WhenAll(parents.Append(childRequest));
+            Assert.Same(all, await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(30))));
+            Assert.All(await Task.WhenAll(parents), result => Assert.NotNull(result));
+            Assert.NotNull(await childRequest);
+        }
+
+        private sealed record MultiRig(
+            AssetPathResolver Resolver, HookCooker Cooker, IReadOnlyList<AssetId> Ids, IReadOnlyDictionary<string, AssetId> IdBySource);
+
+        /// <summary>同じ型のソースを <paramref name="count"/> 個登録した resolver(cooker は 1 つを共有)。</summary>
+        private MultiRig MakeMultiRig(int count)
+        {
+            var types = new AssetTypeRegistry();
+            var cooker = new HookCooker(types);
+            var registry = new FakeRegistry();
+            var mount = new FakeMount();
+            AssetTypeId wireId = AssetTypeId.Of(typeof(CookedTestAsset));
+            var idBySource = new Dictionary<string, AssetId>(StringComparer.OrdinalIgnoreCase);
+            var ids = new List<AssetId>();
+            for (int i = 0; i < count; i++)
+            {
+                var id = new AssetId(0x5000, (ulong)(i + 1));
+                string source = Path.GetFullPath(Path.Combine(_root, $"source{i}.znasset"));
+                File.WriteAllText(source, "dummy-source-" + i);
+                registry.Records[id] = new AssetRecord($"/Game/Test{i}", id, wireId);
+                mount.Map[$"/Game/Test{i}"] = source;
+                idBySource[source] = id;
+                ids.Add(id);
+            }
+            types.RegisterType(new AssetTypeDescriptor
+            {
+                Type = typeof(CookedTestAsset),
+                DisplayName = "CookedTest",
+                Cooker = new DirectCooker { Inner = cooker },
+                RuntimeUsesCookedOutput = true,
+            });
+            return new MultiRig(new AssetPathResolver(registry, mount, types, new LogService()), cooker, ids, idBySource);
+        }
+
+        /// <summary>先行の cook が失敗したら、合流した側も未解決(同じ失敗を合流者の数だけ重ねて走らせない)。次の要求は再試行する。</summary>
+        [Fact]
+        public async Task ResolveAsync_JoinersShareTheLeadersFailure_AndALaterCallRetries()
+        {
+            var (resolver, _, cooker, id, _) = MakeResolver();
+            using var release = new ManualResetEventSlim(false);
+            cooker.OnCook = _ =>
+            {
+                release.Wait(TimeSpan.FromSeconds(30));
+                return AssetCookResult.Fail("boom");
+            };
+            Task<ResolvedAssetPath?>[] calls = Enumerable.Range(0, 8).Select(_ => resolver.ResolveAsync(id)).ToArray();
+            release.Set();
+            Assert.All(await Task.WhenAll(calls), result => Assert.Null(result));
+            Assert.Equal(1, cooker.CookCount);
+
+            cooker.OnCook = ctx => HookCooker.WriteValidTo(ctx, id);
+            Assert.NotNull(await resolver.ResolveAsync(id)); // 失敗は残さない
+            Assert.Equal(2, cooker.CookCount);
+        }
+
+        /// <summary>
+        /// 別々の id の cook は並列だが、同時に走る数は cook の枠(論理コア数)まで。枠を超えた分は(スレッドを止めずに)待ち、
+        /// 枠が空けば走る。
+        /// </summary>
+        [Fact]
+        public async Task ResolveAsync_DistinctIdsCookInParallel_UpToTheCookSlots()
+        {
+            int slots = Math.Max(1, Environment.ProcessorCount);
+            MultiRig rig = MakeMultiRig(slots + 4);
+            AssetPathResolver resolver = rig.Resolver;
+            HookCooker cooker = rig.Cooker;
+            IReadOnlyDictionary<string, AssetId> idBySource = rig.IdBySource;
+            IReadOnlyList<AssetId> ids = rig.Ids;
+
+            int active = 0, maxActive = 0;
+            using var release = new ManualResetEventSlim(false);
+            cooker.OnCook = ctx =>
+            {
+                int now = Interlocked.Increment(ref active);
+                int seen;
+                do { seen = Volatile.Read(ref maxActive); } while (now > seen && Interlocked.CompareExchange(ref maxActive, now, seen) != seen);
+                release.Wait(TimeSpan.FromSeconds(30));
+                Interlocked.Decrement(ref active);
+                return HookCooker.WriteValidTo(ctx, idBySource[Path.GetFullPath(ctx.AssetFilePath)]);
+            };
+
+            Task<ResolvedAssetPath?>[] calls = ids.Select(id => resolver.ResolveAsync(id)).ToArray();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref active) == slots, TimeSpan.FromSeconds(20)),
+                $"expected {slots} concurrent cooks, saw {Volatile.Read(ref active)}");
+            Thread.Sleep(200); // 枠を超えて走り出すものが無いことを少し見る
+            Assert.Equal(slots, Volatile.Read(ref maxActive));
+
+            release.Set();
+            Assert.All(await Task.WhenAll(calls), result => Assert.NotNull(result));
+            Assert.Equal(slots + 4, cooker.CookCount);
+        }
+
         //--- N4: 自動依存記録 / マニフェスト / 派生キャッシュ --------------------------------
 
         [Fact]
@@ -331,6 +553,28 @@ namespace ZenEditor.Tests
         //--- 不在依存の記録(AssetSystemV2 §6「不在も入力」・実装順 2) ------------------------------
 
         private static readonly AssetId s_depId = new(0xAAAA, 0xBBBB);
+
+        [Fact]
+        public void CookedDependentsOf_ReturnsResolvedAssetsThatReadTheId()
+        {
+            // cook の中で OpenDependencySource で読んだ資産(Include 依存)の逆引き(MaterialInstance.md §4)。
+            var id = new AssetId(0x1111, 0x2222);
+            Rig rig = MakeRig(_root, id, writeSource: true);
+            string depPath = Path.Combine(_root, "dep.znasset");
+            File.WriteAllText(depPath, "dep-v1");
+            rig.Registry.Records[s_depId] = new AssetRecord("/Game/Dep", s_depId, AssetTypeId.Of(typeof(CookedTestAsset)));
+            rig.Mount.Map["/Game/Dep"] = depPath;
+            rig.Cooker.OnCook = ctx =>
+            {
+                _ = ctx.OpenDependencySource(s_depId);
+                return HookCooker.WriteValidTo(ctx, id);
+            };
+
+            Assert.Empty(rig.Resolver.CookedDependentsOf(s_depId)); // まだ解決していない
+            Assert.True(rig.Resolver.TryResolve(id, out _, out _));
+            Assert.Equal(new[] { id }, rig.Resolver.CookedDependentsOf(s_depId).ToArray());
+            Assert.Empty(rig.Resolver.CookedDependentsOf(new AssetId(0x9999, 0x9999)));
+        }
 
         [Fact]
         public void Resolve_MissingAssetDependency_NoRecookWhileAbsent_RecookWhenItAppears()

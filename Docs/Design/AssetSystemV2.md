@@ -419,7 +419,7 @@ Include/Reference と同じ区別。UE/Unity は Reference 一本のモデルに
 
 | | Reference あり | Reference なし |
 |---|---|---|
-| **Include あり** | メッシュ→マテリアル(内容を読んで slot remap し、かつランタイム参照) | マテリアルインスタンス→親(内容を焼き込み、ランタイムは見ない) |
+| **Include あり** | メッシュ→マテリアル(内容を読んで slot remap し、かつランタイム参照)/ マテリアルインスタンス→**根**(レイアウトを読み、ランタイムは根に結び付く。2026-10-03 に右の象限から移動 = MaterialInstance.md) | マテリアルインスタンス→**中間の親**(上書きを畳み、ランタイムは見ない) |
 | **Include なし** | マテリアル→テクスチャ(Guid を焼くだけ) | EditorOnly(サムネイル等) |
 
 **cook は依存グラフの Reference 軸への射影である**: source の ImportMap は全エッジの
@@ -460,6 +460,86 @@ BuildKey = Hash(
   `OpenDependency(assetId)` 経由で読む。開いた瞬間に SourceDependency として記録され、
   BuildKey とマニフェストへ自動で入る。`BakedSources()` の手動申告は廃止(P7)。
 - Material の shader 依存は OpenSource が slang include 解決を通ることで**実依存だけ**になる(P8)。
+
+### ソース内容ハッシュの埋め込み(SourceContentHash・設計・実装 2026-10-03)
+
+**動機(実測)**: `BuildStaticKey` の `src:` は解決のたびにソース .znasset の**全バイト**をハッシュしている。Bistro の
+`zen bench level-open` で 1 回あたり **49.6 GB**(cold・warm とも同じ。依存 `dep` は 2.5 MB、product 27 MB、CAS 31 MB)=
+ハッシュのほぼ全部が `src`(EditorPerfMeasurement.md §8)。同じテクスチャが数千回解決され、毎回数 MB〜数十 MB を読む。
+
+**決定**: ソースの内容ハッシュは**書いた人が書いたときに 1 回だけ計算して封筒に入れる**。cook の鍵を作る側は封筒の
+数十バイトを読むだけにする。ハッシュはファイルと一緒に VCS を移動するので、clone 直後・別マシン・将来の共有段でも
+計算し直さない(手元の (サイズ, 更新時刻) 表で再計算を省く方式は、表が手元にしか無いので clone 直後に全計算になる)。
+
+1. **定義(SourceContentHash v1)** = xxHash128(`AssetHash` と同じアルゴ)を、次の正準列に順に流したもの:
+   - **封筒の値(formatVersion / flags / assetGuid / assetTypeId / schemaVersion)はハッシュに入れない**。これらは鍵を作るときに
+     封筒から**その場で読んで**鍵へ直接入れる(下の 4)。封筒はどうせ読むので費用は増えない。理由: 書いた後に封筒を
+     直接書き換える経路(`PatchAssetId`。旧ツールのものは印を消さない)があっても、記録したハッシュが嘘にならない。
+   - SectionDir の順に、**Thumbnail 以外の各セクション**の `tag(u32) + 長さ(u64) + 本体`。BulkIndex の行は InlineOffset の
+     `offset` を 0 にして流す(サムネイルの大きさでずれるため。CAS 行の内容ハッシュはそのまま入る)
+   - InlineOffset の bulk 本体を BulkIndex の順に `長さ(u64) + 本体`
+   - **Thumbnail だけを外す**: cook の結果に効かない唯一のセクション。サムネイルの後書きで再 cook しない(今はファイル全体の
+     ハッシュなので再 cook される)。Debug(EditorMetadata)は外さない — 取り込み記録などを読む cooker/焼き込みがあり
+     (例: PlacementBakeRunner)、「効かない」と言い切れないため。
+     **前提**: ソースの Thumbnail を product へ運ぶ cook が無いこと。旧形式の Skeleton/AnimClip をそのまま写す互換 cook
+     (`LegacyProductPassthrough`。ソース全体をコピーして assetGuid だけ書き換える)は Thumbnail ごと写すので、
+     写すときに Thumbnail を外す(同じ鍵 → 同じ product を守る。product にサムネイルは要らない)。
+2. **置き場**: 封筒の `payloadHash` 欄(offset 72..104、32 B)。`[0..16)` = ハッシュ(XXH3-128 の**正準形 = ビッグエンディアン
+   16 B**。C++ `XXH128_canonicalFromHash` と C# `XxHash128` の出力が一致することは CAS の名前で既に使っている)、`[16]` = 種別
+   (1 = SourceContentHash v1)、残りは 0。今この欄を値として使っている所は無い(C# は書かず、C++ は 0 を書く。読むのは
+   コンテンツブラウザの表示だけ)。product にも同じ定義で入れる(害が無く、書き手を分けずに済む)。
+   - **有効の印 = 封筒の reserved 欄(offset 108、u32)に `'ZSH1'`**。印が無ければ値があっても**未記録**として扱う。
+     理由: 旧ツールの C# writer は読んだ `payloadHash` をそのまま書き戻す(AssetFile.cs の ReadScalars → Write)ので、
+     旧ツールで中身を変えると古い値が残る。一方 reserved は旧 writer が常に 0 を書く(C#・C++ とも)ので、旧ツールが
+     一度でも書いたファイルは印が消えて自動で未記録に落ちる。reserved はどちらの reader も検査していない(読み捨て)。
+3. **書き手は呼び手の値を信じない**: C# の `AssetFile.Write` / `ToBytes*` / `RebuildWithHeader` は、ヘッダを書く前に
+   必ず自分で計算して入れる(呼び手が設定し忘れる経路を作らない)。参照置換(`AssetReferenceReplacer`)、EditorMetadata の
+   差し替え、cook ドライバの封筒転写は `RebuildWithHeader` を通るので自動で正しくなる。
+   - 書いた後にバイト列を書き換える `PatchAssetId` は assetGuid だけを変える。assetGuid はハッシュに入らず鍵へ直接入るので、
+     計算し直しは要らない(新旧どちらの `PatchAssetId` でも正しい)。封筒をその場で書き換える経路はこれだけ(実装時に再確認)。
+   - `Write(Stream, …)` の後ろへ呼び手が inline bulk を足す使い方はハッシュから漏れる。inline bulk の行を持つヘッダで
+     `Write` を直接呼んだら例外にする(inline bulk は `ToBytes(…, bulk)` 系だけが書く)。
+   - C++ の `SaveAssetFile` / `SaveAssetFileWithChunkRefs` も同じ定義で計算する(xxHash は同梱済み)。C# と C++ の
+     値が一致することを golden テストで固定する(同じヘッダ+payload+bulk → 同じ 16 B)。
+4. **読み手**: `BuildStaticKey` の `src:` は SourceContentHash にする(接頭辞を `src2:` に変え、旧鍵と混ざらないようにする)。
+   - 印 `'ZSH1'` と種別 1 の値があれば、**それを読むだけ**(ファイルの残りは読まない)。ただし信じる前に
+     **構造の検査**をする: 封筒の読み取り(各セクションがファイル内に収まる)に加えて、BulkIndex の InlineOffset の範囲が
+     ファイル内に収まること(今の `TryReadHeader` は inline bulk の範囲を見ず、`BulkChunksResolvable` も inline を飛ばす)。
+     今はファイル全体のハッシュが変わるので末尾の切断も再 cook → cooker の失敗で表に出るが、埋め込み値ではそれが起きない。
+     サイズの比較だけなので安い。**同じ長さのまま中身が壊れたもの**は検出しない(検査コマンドの担当。下の 5)。
+   - 未記録(印が無い)なら、同じ関数でファイルからその場で計算する。**同じバイト列なら、計算した値と後で記録した値は同じ**
+     なので、ハッシュ欄だけを書き足す移行(下の 6)では鍵は変わらない。鍵の `src2:` 部 = 封筒の値(その場で読む)+
+     SourceContentHash。未記録で計算した回数は計測カウンタに数える
+     (`hash.bytes[purpose=src]` に加えて未記録の件数)。
+   - ZNAS でないソースは従来どおりファイル全体をハッシュする(接頭辞を分ける)。
+   - 依存(`CookDependency.Observe`)も、相手が ZNAS なら**同じ値**(封筒の値+SourceContentHash。記録済みなら読むだけ)を使う。
+     速さのためではなく(実測 2.5 MB)、鍵の意味を揃えるため: ファイル全体のハッシュのままだと、親マテリアルのサムネイル
+     差し替えや下の 6 の移行(ハッシュ欄の書き足し)で、内容が同じでも子(MaterialInstance 等)が再 cook される。
+     ZNAS でない依存(.slang など)は従来どおりファイル全体。**記録する側も同じ関数**を通す: `Observe`(パスから観測)と
+     `TryOpenSource`(cooker が読んだバイト列から記録)は、1 つの「依存の識別値」関数(ファイル用・バイト列用の 2 入口)を使う。
+     片方だけ変えると記録と照合が食い違い、毎回 stale になる。
+5. **信頼の範囲と嘘の検出**: 埋め込みの値は「書き手の申告」。書き出し API を通らずに中身が変わると(手での書き換え・
+   壊れたコピー・API を通さないツール)、古い cook 結果が**黙って**使われる。対策:
+   - 書き出し口を上の C# 3 系統 + C++ 2 関数に限る。`.znasset` を `File.Write*` で直接組み立てる経路が無いことを
+     実装時に洗い出して確かめる(バイト列は必ず上の口で作る)。
+   - 検査コマンド `zen assets verify-hashes [--fix]`: 全ソースを計算し直して封筒の値と比べ、食い違い・未記録を一覧にする
+     (`--fix` は下の 6 と同じくハッシュ欄と印だけを書き直す)。毎回の読み込みでは検査しない。
+   - 途中で切れたファイルは、上の 4 の構造の検査で未記録と同じく扱わず**失敗**にする(古い cook 結果を返さない)。
+   - ロック型のバイナリ VCS(§12)なので、マージで中身と値が食い違うことは起きない。
+6. **移行**: 鍵の接頭辞が変わるので、既存の cook 結果は 1 回だけすべて作り直しになる。未記録のままでも正しく動く(遅いだけ)。
+   記録は `zen assets verify-hashes --fix` で一括で入れる: **ハッシュ欄(72..104)と印(108)だけ**を書き換えた写しを temp に作って
+   atomic に置き換える。中身のバイト列は変えないので、native opaque のアセットにも使え、そのアセット自身の鍵も、
+   それを依存として記録した側の鍵も変わらない(依存も同じ値で観測するため。上の 4)。
+   `resave-assets` は移行に使わない(再シリアライズでバイト列が変わる = 例: 無名 bulk に BulkNames が付く → 鍵が変わり再 cook。
+   また opaque を飛ばす)。再保存した結果に新しい writer が値を入れるのは正しい動作(中身が変わったので)。
+7. **変えないもの**: 下の「実行規律」7 の残課題(鍵を作った後に cooker がファイルを読み直す窓)は、この変更で悪くも
+   良くもならない(今も `src:` を計算した後に cooker が読み直している)。
+8. **テスト(わざと壊すと落ちること)**: C#/C++ の同一入力 → 同一 16 B(golden)/ Thumbnail だけの変更で値が不変、
+   それ以外(payload・inline bulk・CAS 行・imports・EditorMetadata)の変更で値が変わる / 旧 `PatchAssetId` 相当(封筒の
+   assetGuid だけを書き換え、印もハッシュも残す)で**鍵が変わる** / 依存の親に `--fix` をかけても子の鍵が変わらない / `PatchAssetId` 後も
+   記録値 = 計算値 / 旧 writer 相当(印を 0 に戻す)で未記録に落ちる / inline bulk の末尾切断で鍵の取得が失敗する
+   (メモリ・ディスク・派生キャッシュの各経路)/ `verify-hashes --fix` の前後で鍵が同じ・中身のバイト列が同じ /
+   inline bulk の行を持つヘッダで `Write` を直接呼ぶと例外。
 
 ### 実行規律(P5/P10)— 唯一の手順 = `CookService`(Core・2026-09-27 実装)
 

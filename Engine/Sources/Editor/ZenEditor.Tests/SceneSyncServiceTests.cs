@@ -198,6 +198,42 @@ namespace ZenEditor.Tests
             return component;
         }
 
+        /// <summary>
+        /// cook の入力として読んだ資産(例: マテリアルインスタンスの中間の親)を保存すると、それを読んで cook した**送信済み**の資産が
+        /// 作り直されて送り直される(ランタイムの参照には現れない依存。Docs/Design/MaterialInstance.md §4)。未送信のものは送らない。
+        /// </summary>
+        [Fact]
+        public void SavingACookInput_ResendsItsSentCookedDependents()
+        {
+            var bridge = new FakeSceneSyncBridge();
+            AssetId leaf = new(1, 1), mid = new(2, 2), unrelated = new(3, 3), unsentDependent = new(4, 4);
+            var resolver = new CookedDependentsAssetPaths(new Dictionary<AssetId, AssetId[]>
+            {
+                [mid] = new[] { leaf, unsentDependent },
+            });
+            using var sync = new SceneSyncService(bridge, schema: null, resolver);
+            sync.EnsureAssetPathRegistered(leaf);
+            sync.EnsureAssetPathRegistered(unrelated);
+            bridge.Sent.Clear();
+
+            sync.NotifyAssetSaved(mid); // mid 自体はランタイムに送っていない(Include のみ)
+
+            Assert.Equal(new[] { leaf }, bridge.Sent.OfType<RegisterAssetPathMsg>().Select(m => m.Asset).ToArray());
+        }
+
+        private sealed class CookedDependentsAssetPaths(Dictionary<AssetId, AssetId[]> dependents) : ISyncAssetPathResolver
+        {
+            public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
+            {
+                absolutePath = $"C:/assets/{id}.znasset";
+                dependencies = Array.Empty<AssetId>();
+                return true;
+            }
+
+            public IReadOnlyList<AssetId> CookedDependentsOf(AssetId id) =>
+                dependents.TryGetValue(id, out AssetId[]? found) ? found : Array.Empty<AssetId>();
+        }
+
         private sealed class RecordingAssetPaths : ISyncAssetPathResolver
         {
             public bool TryResolve(AssetId id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)

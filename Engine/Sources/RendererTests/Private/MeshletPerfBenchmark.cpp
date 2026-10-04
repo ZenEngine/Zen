@@ -64,7 +64,9 @@ namespace zen::test
 		}
 	}
 
-	TEST(MeshletPerfBenchmark, CookedSceneCvarSweep)
+	// 計測用(合否判定なし)= opt-in。Verify.ps1 の全テスト実行では走らない(RendererTests の時間の約 3 分の 1 を占めていた):
+	//   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletPerfBenchmark.*
+	TEST(MeshletPerfBenchmark, DISABLED_CookedSceneCvarSweep)
 	{
 		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
 		if (cookedDir.empty())

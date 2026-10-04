@@ -227,7 +227,8 @@ namespace ZenEditor.Core.Assets
                 "stamp:" + cooker.CacheStamp,
                 "opt:" + SerializeOptionsStable(options),
                 "profile:" + CookProfile.Current,
-                "src:" + HashFileHex(sourcePath, "src"),
+                // ソースの識別値(封筒の値 + 埋め込みの SourceContentHash。記録済みなら封筒を読むだけ)。AssetSystemV2.md §6。
+                "src2:" + SourceIdentity.OfFile(sourcePath, "src"),
             };
             return string.Join('-', parts);
         }

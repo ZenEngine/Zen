@@ -27,9 +27,7 @@ namespace ZenEditor.ScriptDataEditor.Integration
             services.AddSingleton<IModuleContribution, LevelSettingsContribution>();
             // "New > Script Data" の型の選択画面(ドメインの契約を UI 側が実装。factory が ConfigureAsync で呼ぶ)。
             services.AddSingleton<IScriptDataTypePicker, ScriptDataTypePicker>();
-            // assets.set のエディタ側(書き込みの所有者 = エディタ。AgentOperations.md §8.4)。
-            ZenEditor.Operations.Hosting.OperationServiceCollectionExtensions
-                .AddOperationHandler<ZenEditor.Operations.Contracts.AssetsSetRequest, ZenEditor.Operations.Contracts.AssetsSetResponse, ScriptDataAssetsSetHandler>(services);
+            // assets.set は ZenEditor.Operations.Headless の共有ハンドラ(エディタでは開いている実体へ当てる。Operations.md §3.1)。
         }
     }
 

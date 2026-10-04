@@ -15,7 +15,7 @@ namespace zen
 		// 入力は OutputColor(出力解像度の HDR。Upscale の成果)= 内部解像度の SceneColor は読まない。
 		builder.Phase(RenderPhase::BeforeOutput, 10).Branches(RenderBranchMask::Main)
 			.Requires<OutputColorProduct>().Requires<ExposureProduct>()
-			.Produces<FinalColorProduct>();
+			.Produces<FinalColorProduct>().Produces<HdrOutputColorProduct>();
 	}
 
 	TonemapNode::TonemapNode(const RenderPipelineBuildContext& context)
@@ -37,9 +37,19 @@ namespace zen
 		const RGTextureHandle sceneColor{ ctx.Read<OutputColorProduct>().color };
 		const ExposureProduct::Type& exposure{ ctx.Read<ExposureProduct>() };
 
-		// ---- トーンマップ(ACES 2.0 / GT + sRGB OETF): HDR → LDR(α 未使用)。露出は ExposureNode の成果(設定は持たない)。
+		// ---- トーンマップ(ACES 2.0 / GT / UCS)。露出は ExposureNode の成果(設定は持たない)。
 		//      FXAA は独立ノード(Fxaa)= Tonemap を差し替えても AA は残る。 ----
-		ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure,
-			ctx.view.Settings().screenFade));
+		const DisplayOutput& display{ ctx.view.GetDisplayOutput() };
+		if (!display.IsHdr())
+		{
+			// SDR 表示: sRGB の LDR(α 未使用)= FinalColor。
+			ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure,
+				ctx.view.Settings().screenFade));
+			return;
+		}
+		// HDR 表示(HdrOutput.md §3): シーン = 表示リニア(HdrOutputColor)、FinalColor = その上に重ねる SDR の層(透明でクリア)。
+		ctx.Write<HdrOutputColorProduct>(_tonemapPass->AddPassHdr(graph, sceneColor, width, height, exposure.autoState,
+			exposure.manualExposure, ctx.view.Settings().screenFade, display.peakNits));
+		ctx.Write<FinalColorProduct>(TonemapPass::AddTransparentOverlayLayer(graph, width, height));
 	}
 }

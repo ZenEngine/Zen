@@ -27,7 +27,7 @@ namespace
 
 	// MaterialProductBlobTest と同じ golden blob(パラメータ Roughness@0 Float1 / Tint@4 Float3、テクスチャ Albedo@24 / Normal@28)。
 	constexpr char kGoldenHex[] =
-		"505A5242CCACB1CD58000000B801000068000000080000000000000001000000020000007000000002000000F000000002000000010000000000803E03000000040000000500000006000000070000000000000008000000400100000000000040010000030000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000E00000000600000001000202000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD000000000000E6000000060000000302000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09300100000900000000000000010000001817161514131211201F1E1D1C1B1A1939010000040000000400000003000000526F7567686E65737354696E7400000001000000000000001817161514131211201F1E1D1C1B1A19000300000000003F0000003F0000003F010003000000000000000000000000000000000000000000000000000000803F0000803F0000803F00FF00000000000000000000000000000000000000000000000000000000803F0000803F0000803F";
+		"505A5242DDE5A73178000000D8010000880000000800000000000000010000000200000090000000020000001001000002000000010000000000803E030000000400000005000000060000000700000000000000080000006001000000000000600100000300000000000000000000000000000000000000D801000000000000D8010000000000004341464542414245180000000000000044443333222211118888777766665555AAAA000000000000BBBB000000000000000100000600000001000202000000001C0000000000000001000000000000000200000000000000CCCC000000000000DDDD00000000000006010000060000000302000000000000416C6265646F4E6F726D616C000000000807060504030201100F0E0D0C0B0A09500100000900000000000000010000001817161514131211201F1E1D1C1B1A1959010000040000000400000003000000526F7567686E65737354696E7400000001000000000000001817161514131211201F1E1D1C1B1A19000300000000003F0000003F0000003F010003000000000000000000000000000000000000000000000000000000803F0000803F0000803F00FF00000000000000000000000000000000000000000000000000000000803F0000803F0000803F";
 
 	std::vector<std::byte> FromHex(const char* hex)
 	{
@@ -338,5 +338,144 @@ namespace
 		ASSERT_TRUE(child.GetScalarParameterValue(StringView{ u8"Roughness" }, scalar));
 		EXPECT_FLOAT_EQ(scalar, 1.0f);
 		EXPECT_EQ(child.EffectiveTexture(1), (Guid{ 9, 9 }));
+	}
+
+	//--- cook 済みのマテリアルインスタンス(Docs/Design/MaterialInstance.md: 根の Guid + 上書きだけ)-------------------
+
+	// C# の生成 writer の出力(ZenEditor.Tests/MaterialProductGoldenTests.cs の InstanceGoldenHex と同じバイト列)。根 = Guid{ 0xD1, 0x7 }。
+	// 上書き: Roughness = 0.9 / Tint = (0, 1, 0) / 根に無い ID(飛ばされる)/ Albedo = Guid{ 0x77, 0x88 } / Normal = 明示的な解除。
+	constexpr char kInstanceGoldenHex[] =
+		"505A5242DDE5A731780000004001000088000000000000000000000000000000000000008800000000000000880000000000000000000000000000000000000000000000000000000000000000000000000000000000000088000000000000008800000000000000D1000000000000000700000000000000880000000300000000010000020000000807060504030201100F0E0D0C0B0A09010000006666663F000000000000000000000000000000001817161514131211201F1E1D1C1B1A1903000000000000000000803F000000000000000000000000ADDE000000000000EFBE000000000000010000000000E04000000000000000000000000000000000AAAA000000000000BBBB00000000000077000000000000008800000000000000CCCC000000000000DDDD00000000000000000000000000000000000000000000";
+
+	class CookedMaterialInstanceTest : public DynamicMaterialInstanceTest
+	{
+	protected:
+		/** インスタンスの product を書いて登録する(imports = Hard import。通常は根)。LoadSync はしない。 */
+		ResourceId RegisterInstance(const Guid& guid, std::vector<Guid> imports)
+		{
+			const std::vector<std::byte> payload{ FromHex(kInstanceGoldenHex) };
+			AssetFileHeader header{};
+			header.assetGuid = guid;
+			header.assetTypeId = ResMaterial::kTypeId;
+			header.schemaVersion = ProductTraits<MaterialProduct>::kVersion;
+			header.isProduct = true;
+			for (const Guid& import : imports)
+			{
+				header.imports.push_back(AssetImportRow{ .guid = import, .kind = AssetRefKind::Hard });
+			}
+			const std::u8string path{ (_dir / ("mi" + std::to_string(guid.low) + ".znasset")).u8string() };
+			EXPECT_TRUE(SaveAssetFile(path.c_str(), header, Span<const std::byte>{ payload.data(), payload.size() }));
+			_manager.RegisterAssetPath(ResourceId{ guid }, path);
+			return ResourceId{ guid };
+		}
+	};
+
+	// 根へ結び付き、表・SourceHash・シェーダは根のもの、ブロックは根の既定 + 上書き。根に無い ID の上書きは飛ばす。
+	// テクスチャ: 上書きあり = その値、明示的な解除 = 無効(欠落用の既定で結線される)、上書きなし = 根の値。
+	TEST_F(CookedMaterialInstanceTest, LinksToRootAndAppliesOverridesOnRootDefaults)
+	{
+		const TResourcePtr<ResMaterial> root{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(root.IsValid());
+		const ResourceId miId{ RegisterInstance(Guid{ 0x11, 0x22 }, { Guid{ 0xD1, 0x7 } }) };
+		const TResourcePtr<ResMaterial> mi{ _manager.LoadSync<ResMaterial>(miId) };
+		ASSERT_TRUE(mi.IsValid());
+
+		EXPECT_TRUE(mi->HasInstanceRoot());
+		EXPECT_FALSE(mi->IsDynamicInstance()) << "cook 済みのインスタンスは値 API の対象外";
+		EXPECT_EQ(mi->InstanceRoot(), root.Get());
+		EXPECT_EQ(mi->SourceHash(), root->SourceHash()) << "PSO を共有しない";
+		EXPECT_EQ(mi->Parameters().data(), root->Parameters().data()) << "表を複製している";
+		EXPECT_EQ(mi->PixelShader().data(), root->PixelShader().data()) << "DXIL を複製している";
+		EXPECT_FALSE(mi->SupportsBulkEviction());
+
+		const Span<const std::byte> block{ mi->ParamBlock() };
+		ASSERT_EQ(block.size(), root->ParamBlock().size());
+		EXPECT_FLOAT_EQ(ReadFloat(block, 0), 0.9f); // Roughness の上書き
+		EXPECT_FLOAT_EQ(ReadFloat(block, 4), 0.0f); // Tint の上書き (0, 1, 0)
+		EXPECT_FLOAT_EQ(ReadFloat(block, 8), 1.0f);
+		EXPECT_FLOAT_EQ(ReadFloat(block, 12), 0.0f);
+		EXPECT_FLOAT_EQ(ReadFloat(root->ParamBlock(), 0), 0.5f) << "根のブロックを書き換えた";
+
+		EXPECT_EQ(mi->EffectiveTexture(0), (Guid{ 0x77, 0x88 }));
+		EXPECT_EQ(mi->EffectiveTexture(1), Guid{}) << "明示的な解除が根の値の継承になった";
+		EXPECT_EQ(root->EffectiveTexture(1), (Guid{ 1, 2 }));
+	}
+
+	// 根を読み直すと、インスタンスも読み直されて新しい世代の根へ結び直す(根の値の変更がそのまま届く)。
+	TEST_F(CookedMaterialInstanceTest, RootReloadRelinksTheInstance)
+	{
+		const TResourcePtr<ResMaterial> root{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(root.IsValid());
+		const ResourceId miId{ RegisterInstance(Guid{ 0x11, 0x23 }, { Guid{ 0xD1, 0x7 } }) };
+		ASSERT_TRUE(_manager.LoadSync<ResMaterial>(miId).IsValid());
+
+		const auto reloaded{ _manager.Reload(ResourceId{ Guid{ 0xD1, 0x7 } }) };
+		EXPECT_TRUE(std::any_of(reloaded.begin(), reloaded.end(), [&](const auto& entry) { return entry.id == miId; }));
+		const TResourcePtr<ResMaterial> mi{ _manager.LoadSync<ResMaterial>(miId) };
+		const TResourcePtr<ResMaterial> newRoot{ _manager.TryGet<ResMaterial>(ResourceId{ Guid{ 0xD1, 0x7 } }) };
+		ASSERT_TRUE(mi.IsValid());
+		ASSERT_TRUE(newRoot.IsValid());
+		EXPECT_NE(newRoot.Get(), root.Get());
+		EXPECT_EQ(mi->InstanceRoot(), newRoot.Get()) << "旧世代の根を持ち続けた";
+	}
+
+	// 根を Hard import していない(壊れた)インスタンスは結び付けに失敗する(FailedSelf。半完成を返さない)。
+	TEST_F(CookedMaterialInstanceTest, InstanceWithoutRootImportFailsToLink)
+	{
+		const TResourcePtr<ResMaterial> root{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(root.IsValid());
+		const ResourceId miId{ RegisterInstance(Guid{ 0x11, 0x24 }, {}) };
+		_manager.Load(Span<const ResourceId>{ &miId, 1 })->Wait();
+		EXPECT_EQ(_manager.GetState(miId), ResourceState::FailedSelf);
+		EXPECT_FALSE(_manager.TryGet<ResMaterial>(miId, LoadPolicy::SelfOnly).IsValid());
+	}
+
+	// 動的インスタンスの親に cook 済みのインスタンス: 根 = インスタンスの根、値の出発点と Clear の戻り先 = インスタンスの値。
+	TEST_F(CookedMaterialInstanceTest, DynamicInstanceFromCookedInstance)
+	{
+		const TResourcePtr<ResMaterial> root{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(root.IsValid());
+		const ResourceId miId{ RegisterInstance(Guid{ 0x11, 0x25 }, { Guid{ 0xD1, 0x7 } }) };
+		const TResourcePtr<ResMaterial> mi{ _manager.LoadSync<ResMaterial>(miId) };
+		ASSERT_TRUE(mi.IsValid());
+
+		ResMaterial dynamic{ ResMaterial::CreateDynamicInstance(mi.Get(), Guid{ 0x11, 0x26 }) };
+		EXPECT_EQ(dynamic.DynamicParentId(), (Guid{ 0xD1, 0x7 }));
+		float scalar{};
+		ASSERT_TRUE(dynamic.GetScalarParameterValue(StringView{ u8"Roughness" }, scalar));
+		EXPECT_FLOAT_EQ(scalar, 0.9f);
+		EXPECT_TRUE(dynamic.SetScalarParameterValue(StringView{ u8"Roughness" }, 0.1f));
+		EXPECT_EQ(dynamic.EffectiveTexture(1), Guid{}) << "インスタンスの明示的な解除を引き継がない";
+		EXPECT_TRUE(dynamic.ClearParameterValues());
+		ASSERT_TRUE(dynamic.GetScalarParameterValue(StringView{ u8"Roughness" }, scalar));
+		EXPECT_FLOAT_EQ(scalar, 0.9f) << "Clear が cook 済みのインスタンスの値ではなく根の値へ戻った";
+		EXPECT_EQ(dynamic.EffectiveTexture(0), (Guid{ 0x77, 0x88 }));
+
+		// テクスチャを差し替えてから無効で戻すと、作った元(インスタンス)の値へ戻る(根の値ではない)。明示的な解除も戻る。
+		EXPECT_TRUE(dynamic.SetTextureParameterValue(StringView{ u8"Albedo" }, Guid{ 5, 5 }));
+		EXPECT_TRUE(dynamic.SetTextureParameterValue(StringView{ u8"Albedo" }, Guid{}));
+		EXPECT_EQ(dynamic.EffectiveTexture(0), (Guid{ 0x77, 0x88 })) << "無効で戻したら根のテクスチャになった";
+		EXPECT_TRUE(dynamic.SetTextureParameterValue(StringView{ u8"Normal" }, Guid{ 6, 6 }));
+		EXPECT_TRUE(dynamic.SetTextureParameterValue(StringView{ u8"Normal" }, Guid{}));
+		EXPECT_EQ(dynamic.EffectiveTexture(1), Guid{}) << "インスタンスの明示的な解除へ戻らない";
+	}
+
+	// bulk(DXIL)の持ち主は根。インスタンスへの再取得の要求は失敗にする(読み直しても DXIL は戻らない)。根への要求で戻る。
+	TEST_F(CookedMaterialInstanceTest, BulkRefetchMustTargetTheRoot)
+	{
+		const TResourcePtr<ResMaterial> root{ LoadParent(Guid{ 0xD1, 0x7 }) };
+		ASSERT_TRUE(root.IsValid());
+		const ResourceId miId{ RegisterInstance(Guid{ 0x11, 0x27 }, { Guid{ 0xD1, 0x7 } }) };
+		const TResourcePtr<ResMaterial> mi{ _manager.LoadSync<ResMaterial>(miId) };
+		ASSERT_TRUE(mi.IsValid());
+		const ResourceId rootId{ Guid{ 0xD1, 0x7 } };
+
+		_manager.EvictCpuBulk(rootId);
+		EXPECT_FALSE(mi->HasBulkResident()) << "根を退避したのにインスタンスが常駐と答えた";
+		EXPECT_TRUE(_manager.EnsureCpuBulk(Span<const ResourceId>{ &miId, 1 })->HasFailures())
+			<< "インスタンスへの再取得を成功扱いにした(DXIL は戻らない)";
+		_manager.EnsureCpuBulk(Span<const ResourceId>{ &rootId, 1 })->Wait();
+		EXPECT_TRUE(mi->HasBulkResident());
+		EXPECT_FALSE(mi->PixelShader().empty());
 	}
 }

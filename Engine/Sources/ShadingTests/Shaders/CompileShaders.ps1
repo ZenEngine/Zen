@@ -6,8 +6,10 @@
 # (= 出荷しているモジュールの実体をそのままテストする。写しは作らない)。
 
 $ErrorActionPreference = 'Stop'
-$slangc = 'E:\Zen\Engine\Thirdparty\Slang\bin\slangc.exe'
-$shaderRoot = 'E:\Zen\Engine\Shaders\Private'
+$engineRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+$slangc = Join-Path $engineRoot 'Thirdparty/Slang/bin/slangc.exe'
+$shaderRoot = Join-Path $engineRoot 'Shaders/Private'
+if (-not (Test-Path -LiteralPath $slangc)) { throw "slangc not found: $slangc" }
 $shaderDir = $PSScriptRoot
 $genDir = Join-Path $shaderDir 'Generated'
 New-Item -ItemType Directory -Force $genDir | Out-Null

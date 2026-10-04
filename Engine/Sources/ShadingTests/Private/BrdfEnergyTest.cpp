@@ -1,6 +1,7 @@
 #include "ShadingTestFixture.h"
 #include "../Shaders/Generated/ShadingTestShaders.h"
 #include <cstdint>
+#include <cmath>
 #include <sstream>
 #include <vector>
 
@@ -28,6 +29,8 @@ namespace zen::test
 			CompensatedEnergy = 3,
 			IblEnergySplit = 4,
 			IblDiffuseWeight = 5,
+			GrazingEnergy = 6,
+			Boundary = 7,
 		};
 
 		// BrdfEnergy.slang の cbuffer Push と一致。
@@ -132,6 +135,63 @@ namespace zen::test
 				out << "\n";
 			}
 			std::cout << out.str();
+		}
+	}
+
+	// 浅い視線と出荷粗さ下限の組み合わせを、独立した端点ケースとして検証する。
+	TEST_F(ShadingTest, GrazingEnergyIsFiniteBoundedAndConverged)
+	{
+		// cos(85/89/89.9 度)と、出荷側で使う NoV の下限。端点を中央サンプルで取り逃がさない。
+		constexpr float viewCosines[]{ 0.087155743f, 0.017452406f, 0.001745328f, 0.0001f };
+		constexpr float roughnesses[]{ 0.045f, 0.05f, 0.2f, 1.0f };
+		for (const float roughness : roughnesses)
+		{
+			for (const float nov : viewCosines)
+			{
+				SCOPED_TRACE(::testing::Message() << "roughness=" << roughness << " NoV=" << nov);
+				BrdfEnergyPush push{ MakePush(BrdfEnergyMode::GrazingEnergy) };
+				push.cellCountX = push.cellCountY = 1;
+				push.roughnessMin = push.roughnessMax = roughness;
+				push.novMin = push.novMax = nov;
+				float previous{ 0.0f };
+				for (const uint32_t steps : { 256u, 512u })
+				{
+					push.thetaSteps = push.phiSteps = steps;
+					const auto values{ DispatchAndReadFloats(AsBytes(shaders::g_CsBrdfEnergy), push, 1, 1, 1) };
+					ASSERT_EQ(values.size(), 1u);
+					const float energy{ values[0] };
+					std::cout << "grazing roughness=" << roughness << " NoV=" << nov << " steps=" << steps << " energy=" << energy << '\n';
+					ASSERT_TRUE(std::isfinite(energy));
+					EXPECT_GT(energy, 0.25f);
+					EXPECT_LE(energy, 1.02f); // 既存の単散乱テストと同じエネルギー上限。
+					if (steps == 512u) EXPECT_NEAR(energy, previous, 0.005f);
+					previous = energy;
+				}
+			}
+		}
+	}
+
+	TEST_F(ShadingTest, BrdfBoundaryValuesAreFinite)
+	{
+		// 積分とは分離し、鏡面頂点 NoH=1、視線/光線が接する NoV=NoL=0 も直接呼ぶ。
+		for (const float roughness : { 0.0f, 0.045f, 0.05f, 1.0f })
+		{
+			for (const float nov : { 0.0f, 0.0001f, 1.0f })
+			{
+				BrdfEnergyPush push{ MakePush(BrdfEnergyMode::Boundary) };
+				push.cellCountX = 3;
+				push.cellCountY = 1;
+				push.roughnessMin = push.roughnessMax = roughness;
+				push.novMin = push.novMax = nov;
+				const auto values{ DispatchAndReadFloats(AsBytes(shaders::g_CsBrdfEnergy), push, 3, 1, 3) };
+				ASSERT_EQ(values.size(), 3u);
+				for (uint32_t i{ 0 }; i < 3; ++i)
+				{
+					SCOPED_TRACE(::testing::Message() << "roughness=" << roughness << " NoV=" << nov << " component=" << i);
+					EXPECT_TRUE(std::isfinite(values[i]));
+					EXPECT_GE(values[i], 0.0f);
+				}
+			}
 		}
 	}
 

@@ -176,7 +176,9 @@ namespace zen::test
 		}
 	}
 
-	TEST(CloudImageAb, ConvergedFrameAcrossSunElevations)
+	// 計測用(合否判定なし)= opt-in。Verify.ps1 の全テスト実行では走らない(RendererTests の時間の約 3 分の 1 を占めていた):
+	//   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=CloudImageAb.*
+	TEST(CloudImageAb, DISABLED_ConvergedFrameAcrossSunElevations)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
 			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };

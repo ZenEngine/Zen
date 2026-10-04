@@ -1,6 +1,7 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/Logging/Log.h>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -280,6 +281,7 @@ namespace zen
 		row.hardDeps.clear();
 		row.typeId = typeId;
 		row.state = ResourceState::PayloadReady;
+		row.linkPending = false; // 手続き生成は結び付けない(同じ Guid の前の正本が未結び付けのまま残した印を持ち越さない)
 		SettleRow(guid, row, ResourceState::ReadyWithHardDeps);
 	}
 
@@ -361,6 +363,96 @@ namespace zen
 		_imports.erase(it);
 	}
 
+	namespace
+	{
+		/** `Resource::Link` に渡す入口: 自分の Hard import のうち Ready な現世代だけを引き、引けたものを記録する。 */
+		class RowLinkContext final : public ResourceLinkContext
+		{
+		public:
+			using FindReadyFn = const Resource* (*)(const void* manager, const Guid& id);
+
+			RowLinkContext(const void* manager, FindReadyFn findReady, const std::vector<Guid>& hardDeps)
+				: _manager{ manager }, _findReady{ findReady }, _hardDeps{ hardDeps }
+			{
+			}
+
+			[[nodiscard]] const Resource* FindLinked(const Guid& id) override
+			{
+				if (std::find(_hardDeps.begin(), _hardDeps.end(), id) == _hardDeps.end())
+				{
+					return nullptr; // Hard import に無い相手は引けない(揃っている保証が無い)
+				}
+				const Resource* resource{ _findReady(_manager, id) };
+				if (resource != nullptr && std::find(_linked.begin(), _linked.end(), id) == _linked.end())
+				{
+					_linked.push_back(id);
+				}
+				return resource;
+			}
+
+			[[nodiscard]] const std::vector<Guid>& Linked() const noexcept { return _linked; }
+
+		private:
+			const void* _manager;
+			FindReadyFn _findReady;
+			const std::vector<Guid>& _hardDeps;
+			std::vector<Guid> _linked{};
+		};
+	}
+
+	bool ResourceManager::LinkRow(const Guid& id, const Row& row)
+	{
+		const auto it{ _resources.find(id) };
+		if (it == _resources.end())
+		{
+			return false;
+		}
+		const std::vector<Guid> hardDeps{ row.hardDeps }; // Link の間に行表が変わっても安全なように写しで渡す
+		RowLinkContext context{ this, [](const void* manager, const Guid& dep) -> const Resource*
+			{
+				const ResourceManager& self{ *static_cast<const ResourceManager*>(manager) };
+				const auto depRow{ self._rows.find(dep) };
+				const auto depResource{ self._resources.find(dep) };
+				return depRow != self._rows.end() && depRow->second.state == ResourceState::ReadyWithHardDeps
+					&& depResource != self._resources.end() ? depResource->second.get() : nullptr;
+			}, hardDeps };
+		if (!it->second->Link(context))
+		{
+			return false;
+		}
+		RemoveLinks(id); // 同じ正本を結び直す場合に備えて古い記録を消す
+		if (!context.Linked().empty())
+		{
+			for (const Guid& target : context.Linked())
+			{
+				_linkDependents[target].insert(id);
+			}
+			_linkTargets[id] = context.Linked();
+		}
+		return true;
+	}
+
+	void ResourceManager::RemoveLinks(const Guid& owner)
+	{
+		const auto it{ _linkTargets.find(owner) };
+		if (it == _linkTargets.end())
+		{
+			return;
+		}
+		for (const Guid& target : it->second)
+		{
+			if (const auto dep{ _linkDependents.find(target) }; dep != _linkDependents.end())
+			{
+				dep->second.erase(owner);
+				if (dep->second.empty())
+				{
+					_linkDependents.erase(dep);
+				}
+			}
+		}
+		_linkTargets.erase(it);
+	}
+
 	std::pair<bool, AssetTypeId> ResourceManager::DetachCanonical(const Guid& id)
 	{
 		const auto it{ _resources.find(id) };
@@ -371,6 +463,7 @@ namespace zen
 		Resource* resource{ it->second.release() }; // 所有を手放す(旧世代は残った参照が生かす=detach)
 		_resources.erase(it);
 		RemoveImports(id); // detach した世代の imports を逆引きから外す(stale dependent 防止)
+		RemoveLinks(id);   // 結び付けも同じ
 		const AssetTypeId typeId{ resource->TypeId() };
 		resource->_canonical = false;
 		if (resource->RefCount() == 0)
@@ -517,7 +610,7 @@ namespace zen
 				SettleWaiter(id, request, true, row.state);
 				break;
 			case ResourceState::PayloadReady:
-				if (policy == LoadPolicy::SelfOnly)
+				if (policy == LoadPolicy::SelfOnly && !row.linkPending) // 結び付けが要る正本は結び付けまで待たせる
 				{
 					SettleWaiter(id, request, true, row.state);
 				}
@@ -531,8 +624,8 @@ namespace zen
 				SettleWaiter(id, request, false, row.state);
 				break;
 			case ResourceState::FailedDependency:
-				// 自分の decode は成功している(正本あり)= SelfOnly は成功として扱う。
-				SettleWaiter(id, request, policy == LoadPolicy::SelfOnly, row.state);
+				// 自分の decode は成功している(正本あり)= SelfOnly は成功として扱う(結び付けが済んでいない正本は使えない)。
+				SettleWaiter(id, request, policy == LoadPolicy::SelfOnly && !row.linkPending, row.state);
 				break;
 			default: // Queued / Loading
 				row.waiters.push_back(Row::Waiter{ request });
@@ -580,6 +673,22 @@ namespace zen
 
 	void ResourceManager::SettleRow(const Guid& id, Row& row, ResourceState terminal)
 	{
+		// 結び付け: Hard 依存が揃った(Ready へ移る)直前に 1 回。成功するまで公開しない = 状態・待ち手・依存元・リスナーの
+		// どれよりも先に確定させる。失敗は自分の失敗(FailedSelf。依存元は FailedDependency)。
+		if (terminal == ResourceState::ReadyWithHardDeps && row.linkPending)
+		{
+			if (LinkRow(id, row))
+			{
+				row.linkPending = false;
+			}
+			else
+			{
+				ZEN_LOG(LogResourceManager, Warning,
+					u8"リソースの結び付けに失敗: {Low:x}-{High:x}(依存先が想定と違う。詳細は直前のログ)", id.low, id.high);
+				terminal = ResourceState::FailedSelf;
+			}
+		}
+
 		// 依存失敗の伝播も即時可視化する(自分は decode 成功でも Hard 依存が失敗=利用不能)。
 		// SettleRow は終端遷移でのみ呼ばれるため、行世代ごとに 1 回だけ出る(リトライではスパムしない)。
 		if (terminal == ResourceState::FailedDependency && row.state != ResourceState::FailedDependency)
@@ -595,8 +704,9 @@ namespace zen
 		waiters.swap(row.waiters);
 		for (const Row::Waiter& waiter : waiters)
 		{
+			// SelfOnly は依存の失敗でも自分が使えれば成功。ただし結び付けが済んでいない正本は使えない。
 			const bool succeeded{ terminal == ResourceState::ReadyWithHardDeps
-				|| (terminal == ResourceState::FailedDependency && waiter.request->_policy == LoadPolicy::SelfOnly) };
+				|| (terminal == ResourceState::FailedDependency && waiter.request->_policy == LoadPolicy::SelfOnly && !row.linkPending) };
 			SettleWaiter(id, waiter.request, succeeded, terminal);
 			if (--waiter.request->_remaining == 0 && waiter.request->_callback)
 			{
@@ -792,6 +902,13 @@ namespace zen
 				SettleWaiter(id, request, true, ResourceState::ReadyWithHardDeps); // 常駐済み=即成功
 				continue;
 			}
+			if (!it->second->SupportsBulkEviction())
+			{
+				// bulk を自分で持たない資産(根を持つマテリアル = bulk は根)。読み直しても何も戻らないので要求自体を失敗にする
+				// (呼び手は bulk の持ち主 = 根の Guid を渡す契約。MaterialInstance.md §2-4)。
+				request->_failures.emplace_back(assetId, ResourceState::FailedSelf);
+				continue;
+			}
 			if (const auto flight{ _async->bulkInFlight.find(id) }; flight != _async->bulkInFlight.end())
 			{
 				flight->second->bulkWaiters.push_back(request); // in-flight 共有(二重 decode しない)
@@ -914,13 +1031,15 @@ namespace zen
 			row.typeId = canonical->TypeId();
 			row.hardDeps = item->hardImports;
 			row.state = ResourceState::PayloadReady;
+			row.linkPending = canonical->RequiresLink();
 
 			// SelfOnly の waiter はこの時点で終端(成功)。WithHardDeps は合流待ちで残す。
+			// 結び付けが要る正本は、結び付けの成功まで SelfOnly も待たせる(半完成を見せない)。
 			std::vector<Row::Waiter> keep{};
 			std::vector<Row::Waiter> settled{};
 			for (Row::Waiter& waiter : row.waiters)
 			{
-				(waiter.request->_policy == LoadPolicy::SelfOnly ? settled : keep).push_back(std::move(waiter));
+				(waiter.request->_policy == LoadPolicy::SelfOnly && !row.linkPending ? settled : keep).push_back(std::move(waiter));
 			}
 			row.waiters = std::move(keep);
 			for (const Row::Waiter& waiter : settled)
@@ -968,6 +1087,44 @@ namespace zen
 				}
 			}
 		}
+		// ①' 結び付けの逆引きを**推移的に**たどる: 読み直す資産に結び付いた(ピンで持つ)資産も読み直さないと旧世代を持ち続ける
+		//     (例: テクスチャ T → それを import する根のマテリアル → 根に結び付いたマテリアルインスタンス)。
+		//     Hard import だけの依存元(Guid しか持たない。メッシュ → マテリアル等)へは広げない。MaterialInstance.md §2-3。
+		{
+			std::unordered_set<Guid> visited{ id };
+			std::vector<Guid> frontier{ id };
+			for (const ReloadedEntry& entry : entries)
+			{
+				if (visited.insert(entry.id.value).second)
+				{
+					frontier.push_back(entry.id.value);
+				}
+			}
+			while (!frontier.empty())
+			{
+				const Guid target{ frontier.back() };
+				frontier.pop_back();
+				const auto linked{ _linkDependents.find(target) };
+				if (linked == _linkDependents.end())
+				{
+					continue;
+				}
+				const std::vector<Guid> owners{ linked->second.begin(), linked->second.end() }; // detach が索引を書き換える
+				for (const Guid& owner : owners)
+				{
+					if (!visited.insert(owner).second)
+					{
+						continue;
+					}
+					frontier.push_back(owner);
+					KeepPreviousGeneration(owner);
+					if (const auto [detached, typeId]{ DetachCanonical(owner) }; detached)
+					{
+						entries.push_back(ReloadedEntry{ ResourceId{ owner }, typeId });
+					}
+				}
+			}
+		}
 
 		// ② 行をリセットし、新世代の再ロードをキューへ積む(対象自身は未ロードでも再試行を積む=
 		//    negative cache 解除+パス後着の再解決)。待機中リクエスト/親逆辺は行に残り、新世代の
@@ -1006,6 +1163,12 @@ namespace zen
 		++row.generation;
 		row.pendingHardDeps = 0;
 		row.hardDeps.clear();
+		// 新しい世代の decode で決め直す。ただし正本が残っている(失敗行の再試行 = detach していない)なら、その正本が
+		// 結び付け済みでない限り隠したままにする(再試行の間に未結び付けの正本を SelfOnly で返さない)。
+		if (!_resources.contains(id))
+		{
+			row.linkPending = false;
+		}
 		QueueLoad(id);
 	}
 

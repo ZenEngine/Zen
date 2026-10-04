@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Core.Sync
@@ -116,7 +117,26 @@ namespace ZenEditor.Core.Sync
         /// 既定 false = 常に即時解決(テスト/ヘッドレスの互換動作)。
         /// </summary>
         bool RequiresCook(AssetId id) => false;
+
+        /// <summary>
+        /// 非同期版(cook-on-resolve の並列探索が使う)。cook 中の同じアセットを別の要求が待つときに**スレッドを止めない**
+        /// 実装を想定する(EditorPerfMeasurement.md §11)。失敗(未登録・cook 失敗・循環)は null。
+        /// 既定は <see cref="TryResolve"/> を呼び出し元のスレッドで同期に呼んで包む(テスト・軽量実装用)。
+        /// </summary>
+        Task<ResolvedAssetPath?> ResolveAsync(AssetId id) =>
+            Task.FromResult(TryResolve(id, out string absolutePath, out IReadOnlyList<AssetId> dependencies)
+                ? new ResolvedAssetPath(absolutePath, dependencies) : null);
+
+        /// <summary>
+        /// <paramref name="id"/> を**cook の入力として読んだ**(Include 依存の記録がある)、このセッションで解決済みの資産。
+        /// ランタイムの参照(<see cref="ResolvedAssetPath.Dependencies"/>)には現れない依存(例: マテリアルインスタンスの中間の親)
+        /// を保存したとき、作り直して送り直す相手を引くのに使う(Docs/Design/MaterialInstance.md §4)。既定は空。
+        /// </summary>
+        IReadOnlyList<AssetId> CookedDependentsOf(AssetId id) => Array.Empty<AssetId>();
     }
+
+    /// <summary>解決結果: ランタイムが読む実ファイルの絶対パスと、product が実行時に参照する他アセット。</summary>
+    public sealed record ResolvedAssetPath(string AbsolutePath, IReadOnlyList<AssetId> Dependencies);
 
     /// <summary>
     /// Editor ⇄ Runtime のトランスポート seam。実体は gRPC(将来)、テストは fake のループバック。

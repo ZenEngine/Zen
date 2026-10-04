@@ -31,6 +31,9 @@ namespace ZenEditor.CLI
             string? contentDir = TakeOption(argv, "--content");
             bool json = argv.Remove("--json");
             int? editorPid = int.TryParse(TakeOption(argv, "--editor-pid"), out int parsedPid) ? parsedPid : null;
+            // 実行方針を厳しくする全体オプション(AgentOperations.md §8。設定の禁止を外すことはできない)。
+            bool readOnly = argv.Remove("--read-only");
+            IReadOnlyList<string> deny = ZenEditor.Operations.Headless.OperationPolicyBuilder.SplitArgument(TakeOption(argv, "--deny"));
 
             // stdout 規律の機械的保証: --json では envelope 以外を stdout に 1 文字も出さない。
             // 生の stdout を退避し、Console.Out(第三者コードの WriteLine 含む)は stderr へ落とす。
@@ -96,29 +99,27 @@ namespace ZenEditor.CLI
             // operation 表 = 契約アセンブリ + プラグイン。生成 binding も同じアセンブリ群から集める。
             Assembly[] operationAssemblies = new[] { typeof(OperationAttribute).Assembly }.Concat(pluginAssemblies).ToArray();
             OperationCatalog catalog = OperationCatalog.From(operationAssemblies);
-            var invoker = new OperationInvoker(provider);
+            // 実行方針 = プロジェクト設定(Config/Operations.toml)+ 上の引数。このプロセスで実行する op は OperationInvoker が、
+            // エディタへ委譲する op は振り分け(OperationRouter)が、同じ方針で判定する。
+            var policy = new ZenEditor.Operations.Headless.ProjectOperationPolicy(
+                ZenEditor.Operations.Headless.OperationsProjectSettings.ProjectConfigDir, readOnly, deny);
+            _ = policy.Current();
+            if (policy.LoadError.Length > 0)
+            {
+                Console.Error.WriteLine($"warning: the operations policy could not be read ({policy.LoadError}); running read-only until it is fixed.");
+            }
+            var invoker = new OperationInvoker(provider, policy: policy);
 
             // 索引構築は Headless 操作の実行時だけ(--help / Editor 操作では走らない)。
             var scan = new Lazy<Task>(() => provider.GetRequiredService<IContentStore>().ScanAsync());
             var editor = new EditorEndpoint(editorPid);
-            async Task<OperationOutcome> Dispatch(OperationDescriptor descriptor, object request)
-            {
-                if (descriptor.Target == OperationTarget.Headless)
-                {
-                    // 書き込みの所有者(AgentOperations.md §8.4): エディタが同じプロジェクトで生きていればエディタへ委譲する。
-                    if (descriptor.EditorOwnsWrites && editor.Find() != null)
-                    {
-                        return await editor.InvokeAsync(descriptor, request);
-                    }
-                    await scan.Value;
-                    return await invoker.InvokeAsync(descriptor, request);
-                }
-                // Editor/Runtime 操作は発見ファイル経由で実行中エディタへ委譲(索引走査は不要)。
-                return await editor.InvokeAsync(descriptor, request);
-            }
+            // 振り分け(Operations.md §3.1): 入口(CLI / MCP)は実行ホストを知らない。索引走査はこのプロセスで実行するときだけ。
+            var router = new OperationRouter(invoker, editor, prepareLocal: () => scan.Value);
+            Task<OperationOutcome> Dispatch(OperationDescriptor descriptor, object request) => router.DispatchAsync(descriptor, request);
 
             // `zen mcp`: MCP サーバー(stdio)。envelope と同じ理由で生 stdout を退避し、Console.Out は stderr へ。
-            if (argv.Count > 0 && argv[0] == "mcp")
+            // 引数なしの `zen mcp` だけがサーバー。`zen mcp config` などの下位コマンドは通常の operation(下のコマンドツリー)。
+            if (argv.Count == 1 && argv[0] == "mcp")
             {
                 Stream mcpStdout = rawStdout ?? Console.OpenStandardOutput();
                 if (rawStdout == null)
@@ -127,7 +128,7 @@ namespace ZenEditor.CLI
                 }
                 using var cts = new System.Threading.CancellationTokenSource();
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-                return await new McpAdapter(catalog, Dispatch, editor).RunAsync(Console.OpenStandardInput(), mcpStdout, cts.Token);
+                return await new McpAdapter(catalog, Dispatch, editor, remotePolicy: router.CheckRemote).RunAsync(Console.OpenStandardInput(), mcpStdout, cts.Token);
             }
 
             var output = new CliOutput(json, rawStdout);

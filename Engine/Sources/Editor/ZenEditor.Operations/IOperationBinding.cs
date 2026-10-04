@@ -12,6 +12,12 @@ namespace ZenEditor.Operations
         Double,
         Boolean,
         StringArray,
+        /// <summary><c>int[]</c>(矩形など)。CLI では "1,2,3,4"。</summary>
+        Int32Array,
+        /// <summary><c>double[]</c>(座標・倍率の列)。CLI では "1,2.5,3"。</summary>
+        DoubleArray,
+        /// <summary><c>double[][]</c>(点列)。CLI では "x,y,z;x,y,z"。</summary>
+        DoubleArrayList,
     }
 
     /// <summary>request record のプロパティ 1 個の CLI 束縛情報(<c>[Argument]</c> / <c>[Option]</c>)。</summary>

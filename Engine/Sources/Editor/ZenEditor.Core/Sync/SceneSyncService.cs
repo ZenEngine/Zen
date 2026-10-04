@@ -55,8 +55,6 @@ namespace ZenEditor.Core.Sync
         /// 失敗した解決もここで「終わった」に数える(成否は resolver 側で見る)。計測・テスト用。
         /// </summary>
         public event Action? AssetResolvesSettled;
-        private static readonly int s_resolveParallelism = Math.Max(1, Environment.ProcessorCount);
-        private readonly SemaphoreSlim _resolveSlots = new(s_resolveParallelism, s_resolveParallelism);
         private bool _disposed;
 
         // cook(Slang コンパイル/BC 圧縮)の進捗集計。UI スレッド(resolveContext)のみ触る。
@@ -426,12 +424,29 @@ namespace ZenEditor.Core.Sync
         /// resolver(cook-on-resolve)がソース更新を検知して再 cook し、ランタイムは同 Guid の再登録を
         /// 「変更」として扱い、ロード済みリソースの evict と結線の引き直しを行う。
         /// 未送信(=ランタイムが未参照)のアセットは何もしない。
+        /// 保存したアセットを**cook の入力として読んだ**送信済みのアセット(例: 中間の親を保存したマテリアルインスタンス。
+        /// ランタイムの参照には現れない)も作り直して送り直す(Docs/Design/MaterialInstance.md §4)。
         /// </summary>
         public void NotifyAssetSaved(AssetId id)
         {
+            var resend = new List<AssetId>();
             if (_sentAssetPaths.Remove(id))
             {
-                SendAssetPathById(id);
+                resend.Add(id);
+            }
+            if (_assetPaths != null)
+            {
+                foreach (AssetId dependent in _assetPaths.CookedDependentsOf(id))
+                {
+                    if (_sentAssetPaths.Remove(dependent))
+                    {
+                        resend.Add(dependent);
+                    }
+                }
+            }
+            foreach (AssetId target in resend)
+            {
+                SendAssetPathById(target);
             }
         }
 
@@ -480,23 +495,15 @@ namespace ZenEditor.Core.Sync
             }
 
             // 非同期経路: cook-on-resolve を UI から外す。依存もバックグラウンドで解決し切ってから、
-            // post-order(依存→自分)の一括リストを UI スレッドで順に送る。要求同士は論理コア数を上限に並列。
+            // post-order(依存→自分)の一括リストを UI スレッドで順に送る。要求同士の並列度の上限は resolver の cook の枠
+            // (待つ要求はスレッドも枠も持たない。EditorPerfMeasurement.md §11)。
             _pendingAssetPaths.Add(id);
             _asyncResolvesInFlight++;
             ReportCookQueued(); // ステータスバー: 「Cooking assets (done/total)」を進める
             ISyncAssetPathResolver resolver = _assetPaths;
             _ = Task.Run(async () =>
             {
-                await _resolveSlots.WaitAsync().ConfigureAwait(false);
-                List<(AssetId Id, string Path)> ordered;
-                try
-                {
-                    ordered = ResolveDepsFirst(resolver, id);
-                }
-                finally
-                {
-                    _resolveSlots.Release();
-                }
+                List<(AssetId Id, string Path)> ordered = await ResolveDepsFirstAsync(resolver, id).ConfigureAwait(false);
                 _resolveContext.Post(state =>
                 {
                     _pendingAssetPaths.Remove(id);
@@ -559,56 +566,51 @@ namespace ZenEditor.Core.Sync
             }
         }
 
+        /// <summary>同期版(テスト用)。<see cref="ResolveDepsFirstAsync"/> の完了を待つ。</summary>
+        internal static List<(AssetId Id, string Path)> ResolveDepsFirst(ISyncAssetPathResolver resolver, AssetId root) =>
+            ResolveDepsFirstAsync(resolver, root).GetAwaiter().GetResult();
+
         /// <summary>
         /// バックグラウンドで依存グラフを解決し、post-order(依存が先・自分が最後)に展開して返す。
-        /// 解決は**波ごとに並列**(同じ深さの依存 = 互いに独立。テクスチャ群が同時に cook される)。
+        /// 解決は**ノードごとに独立して並列**: 自分の解決が終わった時点で子の解決を始める(波の区切りで最も遅い兄弟を待たない。
+        /// 旧実装は深さごとの Parallel.ForEach で、1 個の遅いマテリアル cook が次の深さ全体を止めていた)。
+        /// 各ノードは「最初に見つけた親」が始めて待つ(始めた子だけを待つ = 循環があっても待ち合いにならない)。
         /// 順序付けは発見したグラフを単一スレッドで DFS して作る = 並列の完了順に依存しない。
-        /// 解決失敗は黙って除外(dedupe を汚さない=後で再試行できる)。循環は visited が止める。
+        /// 解決失敗は黙って除外(dedupe を汚さない=後で再試行できる)。循環は started が止める。
         /// </summary>
-        internal static List<(AssetId Id, string Path)> ResolveDepsFirst(ISyncAssetPathResolver resolver, AssetId root)
+        internal static async Task<List<(AssetId Id, string Path)>> ResolveDepsFirstAsync(ISyncAssetPathResolver resolver, AssetId root)
         {
-            // 1) 発見: 波ごとに TryResolve を並列実行し、(id → path, deps) を集める。
+            // 1) 発見: 各ノードの解決をスレッドプールで始める(同期実装の resolver でも兄弟が並ぶように Task.Run)。
             var resolved = new System.Collections.Concurrent.ConcurrentDictionary<AssetId, (string Path, IReadOnlyList<AssetId> Deps)>();
-            var visited = new HashSet<AssetId> { root };
-            var wave = new List<AssetId> { root };
-            var options = new ParallelOptions { MaxDegreeOfParallelism = s_resolveParallelism };
-            while (wave.Count > 0)
+            var started = new System.Collections.Concurrent.ConcurrentDictionary<AssetId, byte>();
+            async Task Visit(AssetId id)
             {
-                Parallel.ForEach(wave, options, id =>
+                ResolvedAssetPath? result;
+                try
                 {
-                    string absolutePath = string.Empty;
-                    IReadOnlyList<AssetId> dependencies = Array.Empty<AssetId>();
-                    bool success;
-                    try
-                    {
-                        success = resolver.TryResolve(id, out absolutePath, out dependencies);
-                    }
-                    catch (Exception)
-                    {
-                        success = false; // cook 失敗は未解決扱い
-                    }
-                    if (success)
-                    {
-                        resolved[id] = (absolutePath, dependencies);
-                    }
-                });
-                var next = new List<AssetId>();
-                foreach (AssetId id in wave)
+                    result = await Task.Run(() => resolver.ResolveAsync(id)).ConfigureAwait(false);
+                }
+                catch (Exception)
                 {
-                    if (!resolved.TryGetValue(id, out var entry))
+                    result = null; // cook 失敗は未解決扱い
+                }
+                if (result == null)
+                {
+                    return;
+                }
+                resolved[id] = (result.AbsolutePath, result.Dependencies);
+                var children = new List<Task>();
+                foreach (AssetId dependency in result.Dependencies)
+                {
+                    if (started.TryAdd(dependency, 0))
                     {
-                        continue;
-                    }
-                    foreach (AssetId dependency in entry.Deps)
-                    {
-                        if (visited.Add(dependency))
-                        {
-                            next.Add(dependency);
-                        }
+                        children.Add(Visit(dependency));
                     }
                 }
-                wave = next;
+                await Task.WhenAll(children).ConfigureAwait(false);
             }
+            started.TryAdd(root, 0);
+            await Visit(root).ConfigureAwait(false);
 
             // 2) 順序付け: 発見グラフを DFS して post-order(依存 → 自分)。未解決ノードは葉として飛ばす。
             var ordered = new List<(AssetId Id, string Path)>(resolved.Count);

@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using Xunit;
-using ZenEditor.CLI.Handlers;
+using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Core.Assets;
 
 namespace ZenEditor.Tests
