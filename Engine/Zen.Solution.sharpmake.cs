@@ -53,6 +53,7 @@ namespace Zen
             conf.AddProject<AssetTestsProject>(target);
             conf.AddProject<TerrainCookTestsProject>(target);
             conf.AddProject<PlacementCookTestsProject>(target);
+            conf.AddProject<GroomCookTestsProject>(target);
             conf.AddProject<CoreTestsProject>(target);
             conf.AddProject<EngineTestsProject>(target);
             conf.AddProject<ImageTestsProject>(target);
