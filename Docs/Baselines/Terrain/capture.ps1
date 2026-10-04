@@ -1,16 +1,21 @@
-param([string]$OutDir = "E:\Zen\Docs\Baselines\Terrain")
+param([string]$OutDir = $PSScriptRoot)
 # Terrain baseline capture. Precondition: the editor is running with PL_TerrainBaseline open
 # (zen editor start --allow-eval, then open /Game/AnalyticTest/PL_TerrainBaseline.znasset).
 # Candidate captures for a FLIP comparison must pass -OutDir <dir> so the baselines are not overwritten,
 # then run: python flip_compare.py <dir>
-$Z = "E:\Zen\Engine\Sources\Editor\ZenEditor.CLI\bin\Debug\net10.0\zen.exe"
-$P = "E:\Zen\Samples\Sandbox\Sandbox.znproj"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path  # repository root
+$Z = Join-Path $Root "Engine\Sources\Editor\ZenEditor.CLI\bin\Debug\net10.0\zen.exe"
+$P = Join-Path $Root "Samples\Sandbox\Sandbox.znproj"
+if (-not (Test-Path -LiteralPath $Z)) { throw "zen.exe not found (build ZenEditor.CLI first): $Z" }
 $out = $OutDir
-Set-Location E:\Zen
+Set-Location $Root
 New-Item -ItemType Directory -Force $out | Out-Null
 Remove-Item "$out\probe.png" -ErrorAction SilentlyContinue
 
-function Con($line) { $null = & $Z console exec $line --project $P 2>&1 }
+function Con($line) {
+    $r = & $Z console exec $line --project $P 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "console exec failed ($LASTEXITCODE): $line`n$($r -join "`n")" }
+}
 
 # r.AutoExposure 0 = manual exposure (TonemapSettings default). Histogram auto exposure adapts over time and made
 # Lit captures depend on the previous camera/scene state (pre-A2 baseline cam1 differed by ~4.6% uniformly, sky included).
@@ -33,6 +38,7 @@ foreach ($cam in $cameras) {
         Start-Sleep -Seconds 3
         $file = "$out\" + $cam[0] + "_" + $m[1] + ".png"
         $r = & $Z viewport screenshot --out $file --project $P 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $file)) { throw "screenshot failed ($LASTEXITCODE): $file`n$($r -join "`n")" }
         Write-Output ("" + $cam[0] + "_" + $m[1] + ": " + ($r | Select-Object -First 1))
     }
 }

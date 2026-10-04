@@ -25,8 +25,8 @@ namespace ZenEditor.App
 {
     public partial class App : Application
     {
-        // 引数で .znproj が渡されないときの既定(開発用)。
-        private const string DefaultProjectPath = "E:/Zen/Samples/Sandbox/Sandbox.znproj";
+        // 引数で .znproj が渡されないときの既定(開発用)。リポジトリ相対で、exe の場所から上へ探す。
+        private const string DefaultProjectRelativePath = "Samples/Sandbox/Sandbox.znproj";
 
         private ServiceProvider? _services;
         private RuntimeChannel? _channel;
@@ -402,7 +402,24 @@ namespace ZenEditor.App
             {
                 argv.Add(raw[i]);
             }
-            return ProjectArgs.TakeProjectPath(argv) ?? DefaultProjectPath;
+            return ProjectArgs.TakeProjectPath(argv) ?? FindDefaultProjectPath();
+        }
+
+        // 開発用の既定プロジェクトを exe の場所から親へたどって探す(作業フォルダやドライブに依らない)。
+        // 見つからなければ黙って既定値で進まず、起動失敗として探した場所を出す。
+        private static string FindDefaultProjectPath()
+        {
+            for (DirectoryInfo? dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            {
+                string candidate = Path.Combine(dir.FullName, DefaultProjectRelativePath);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            throw new FileNotFoundException(
+                $"--project が指定されておらず、既定のプロジェクト {DefaultProjectRelativePath} も "
+                + $"{AppContext.BaseDirectory} から上のフォルダに見つかりません。--project <path.znproj> を指定してください。");
         }
 
         private async void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
