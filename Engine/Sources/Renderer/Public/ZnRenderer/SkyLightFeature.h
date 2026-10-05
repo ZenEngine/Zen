@@ -4,6 +4,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -154,6 +155,14 @@ namespace zen
 
 		bool _envBrdfBaked{ false };
 		bool _captured{ false };
+
+		// 手続きスカイのキャプチャに効く入力(大気の媒質・太陽・カメラ高度)の、最後に焼いたときの値。同じなら焼き直さない
+		// (空が止まっている間は IBL の焼き直し = SH9 + プリフィルタを丸ごと飛ばす)。外部キューブを焼いたら無効にする。
+		static constexpr size_t kAtmosphereConstantsSize{ 272 };
+		std::array<std::byte, kAtmosphereConstantsSize> _proceduralCaptureKey{}; // カメラ位置を除いた入力
+		float _proceduralCaptureAltitudeKm{ 0.0f };
+		uint64_t _proceduralCaptureFrame{ ~0ull }; // 最後に判定したフレーム(rhi::Device::FrameCount)
+		bool _proceduralCaptureKeyValid{ false };
 		bool _readyForSampling{ false };
 
 		// 外部ソース(設定時は Procedural キャプチャより優先。所有は設定側=feature は index を預かるだけ)。

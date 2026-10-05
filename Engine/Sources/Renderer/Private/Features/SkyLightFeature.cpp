@@ -10,6 +10,7 @@
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
 // 3 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
 #include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
+#include <cmath>
 #include <cstring>
 
 namespace zen
@@ -163,6 +164,7 @@ namespace zen
 	void SkyLightFeature::CaptureFromCube(RenderGraph& graph, const uint32_t cubeSrv)
 	{
 		_captured = true;
+		_proceduralCaptureKeyValid = false; // 中身が手続きスカイでなくなった
 
 		const RGTextureHandle prefiltered{ graph.ImportTexture(u8"SkyLightPrefilteredCubemap", _prefilteredCubemap,
 			_device.GetTextureDesc(_prefilteredCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel) };
@@ -296,6 +298,41 @@ namespace zen
 			return; // レイアウト不一致(生成ミラーの版ずれ)。安全側の no-op
 		}
 		std::memcpy(&constants.atmosphere, atmosphereConstants.data(), sizeof(constants.atmosphere));
+
+		// 空が変わっていなければ焼き直さない。キューブの中身に効くのは大気の媒質・太陽(方向・照度)・カメラの高度だけ
+		// (SkyView LUT は地表の真上と太陽の方向を基準に引くので、視線の向き・水平位置・画面解像度には依らない)。
+		// 高度は焼いたときから 10 m 以上動いたら焼き直す(刻みに丸めると境界をまたぐ数 m の上下で焼き直してしまう)。
+		static_assert(sizeof(constants.atmosphere) == kAtmosphereConstantsSize, "SkyAtmosphereConstants のサイズが変わった");
+		auto key{ constants.atmosphere };
+		key.skyInvViewProjCol0 = {};
+		key.skyInvViewProjCol1 = {};
+		key.skyInvViewProjCol2 = {};
+		key.skyInvViewProjCol3 = {};
+		key.screenResolution = {};
+		key.pad0 = 0.0f;
+		key.pad1 = 0.0f;
+		key.pad2 = {};
+		const float altitudeKm{ key.cameraPosKm.Length() - key.bottomRadiusKm };
+		key.cameraPosKm = {};
+		std::array<std::byte, kAtmosphereConstantsSize> keyBytes{};
+		std::memcpy(keyBytes.data(), &key, sizeof(key));
+		// 1 フレームに判定するのは最初のビューだけ(SkyLight はシーンに 1 つ = ビューごとの結果は持てない)。高度の違うビューが
+		// 同じフレームに並んでも、ビューの数だけ焼き直して最後のビューの高度で上書きし合わない。
+		const uint64_t frame{ _device.FrameCount() };
+		if (_captured && _proceduralCaptureFrame == frame)
+		{
+			return;
+		}
+		_proceduralCaptureFrame = frame;
+		constexpr float kRecaptureAltitudeKm{ 0.01f };
+		if (_captured && _proceduralCaptureKeyValid && keyBytes == _proceduralCaptureKey
+			&& std::abs(altitudeKm - _proceduralCaptureAltitudeKm) < kRecaptureAltitudeKm)
+		{
+			return;
+		}
+		_proceduralCaptureKey = keyBytes;
+		_proceduralCaptureAltitudeKm = altitudeKm;
+		_proceduralCaptureKeyValid = true;
 		_captured = true;
 
 		const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,

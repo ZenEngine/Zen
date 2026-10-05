@@ -142,13 +142,24 @@ namespace zen::test
 			bool wall{ true };         // false = 床 + 空(深度 0)
 			float roughness{ 0.0f };   // 全画素の粗さ(G-Buffer2 r。8bit)
 			bool stochastic{ false };  // r.SSR.Stochastic(false = ミラーの決定的なトレース)
+			bool quadShare{ true };    // r.SSR.QuadShareRoughness 既定(粗い面は 2×2 で 1 本)/ false = 共有しない(全画素トレース)
+			float wallStep{ 1.0f };    // 1 未満: 段差の画素の壁をこの倍率で手前へ = 平行な別の面
+			bool wallStepCorners{ false }; // false = 画面右半分(px > size/2。2×2 の境界をまたぐ奇数列から)/ true = 全 2×2 の右下の画素だけ
 		};
+
+		/** 壁の z(段差の画素は wallStep 倍 = 手前の平行な別の面)。 */
+		[[nodiscard]] float WallZ(const SsrScene& scene, uint32_t px, uint32_t py)
+		{
+			const bool stepped{ scene.wallStepCorners ? (px % 2 == 1 && py % 2 == 1) : px > scene.size / 2 };
+			return stepped ? kWallZ * scene.wallStep : kWallZ;
+		}
 
 		/** SSR term(RGBA float、行詰め)。 */
 		struct SsrImage final
 		{
 			uint32_t size{ 0 };
 			std::vector<float> rgba{};
+			uint32_t rayCount{ 0 }; // 最後のフレームでトレースしたレイの本数
 
 			[[nodiscard]] const float* At(uint32_t px, uint32_t py) const { return rgba.data() + (static_cast<size_t>(py) * size + px) * 4; }
 		};
@@ -239,7 +250,7 @@ namespace zen::test
 						const Ray d{ PixelRay(px, py, size) };
 						// 床(y=kFloorY・d.y<0)と壁(z=kWallZ)の近い方。壁が無ければ床以外は空(深度 0)。
 						const float tFloor{ d.y < 0.0f ? kFloorY / d.y : 1.0e9f };
-						const float tWall{ scene.wall ? kWallZ / d.z : 1.0e9f };
+						const float tWall{ scene.wall ? WallZ(scene, px, py) / d.z : 1.0e9f };
 						float nx{ 0.0f }, ny{ 0.0f }, nz{ 1.0f };
 						float depth{ 0.0f };
 						if (tFloor < tWall)
@@ -273,6 +284,10 @@ namespace zen::test
 
 				ScopedCVars cvars{};
 				(void)cvars.Set(u8"r.SSR.Stochastic", scene.stochastic ? u8"1" : u8"0");
+				if (!scene.quadShare)
+				{
+					(void)cvars.Set(u8"r.SSR.QuadShareRoughness", u8"2");
+				}
 
 				SsrPass ssr{ *_device, *_shaders, *_psoCache };
 				// 履歴は view 状態(ViewportHistory)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
@@ -282,6 +297,9 @@ namespace zen::test
 				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = rowPitch * size,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 					.debugName = u8"SsrTestReadback" }) };
+				const rhi::BufferHandle rayReadback{ _device->CreateBuffer({ .sizeInBytes = 16,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+					.debugName = u8"SsrTestRayReadback" }) };
 
 				bool termValid{ false };
 				for (uint32_t frame{ 0 }; frame < 3; ++frame)
@@ -335,6 +353,26 @@ namespace zen::test
 								ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(term), 0, 0);
 							});
 						termValid = true;
+
+						// トレースしたレイの本数(分類が積んだ一覧の長さ)。
+						const RGBufferHandle rayArgs{ ssr.LastRayArgs() };
+						const RGBufferHandle rayReadbackHandle{ graph.ImportBuffer(u8"SsrTestRayReadback", rayReadback,
+							rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+							rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+						struct RayReadbackData
+						{
+							RGBufferReadAccess rayArgs{};
+						};
+						graph.AddComputePass<RayReadbackData>(u8"SsrTestRayReadbackCopy",
+							[&](ComputePassBuilder& builder, RayReadbackData& data)
+							{
+								data.rayArgs = builder.Read(rayArgs, rhi::PipelineAccess::CopySrc);
+								(void)builder.Write(rayReadbackHandle, rhi::PipelineAccess::CopyDst);
+							},
+							[rayReadback](const RenderGraphRegistry& registry, const RayReadbackData& data, rhi::CommandContext& ctx)
+							{
+								ctx.CopyBuffer(rayReadback, 0, registry.GetBuffer(data.rayArgs), 0, 16);
+							});
 					}
 
 					graph.Compile();
@@ -358,7 +396,12 @@ namespace zen::test
 						}
 					}
 				}
+				if (termValid)
+				{
+					std::memcpy(&image.rayCount, _device->GetMappedAddress(rayReadback), sizeof(uint32_t));
+				}
 				_device->DestroyBuffer(readback);
+				_device->DestroyBuffer(rayReadback);
 				return image;
 			}
 
@@ -370,35 +413,43 @@ namespace zen::test
 		};
 	}
 
+	namespace
+	{
+		/** 床の鏡面反射の色が、CPU で解いた鏡像位置の壁のグラデーション色と一致するか(検証した画素数を返す)。 */
+		uint32_t VerifyMirrorFloorColors(const SsrImage& image)
+		{
+			uint32_t verified{ 0 };
+			for (uint32_t py{ image.size * 3 / 4 }; py < image.size - 8; py += 8)
+			{
+				for (uint32_t px{ 16 }; px < image.size - 16; px += 8)
+				{
+					float u, v;
+					if (!ExpectedMirrorHitUv(px, py, image.size, u, v) || u < 0.1f || u > 0.9f || v < 0.1f || v > 0.9f)
+					{
+						continue; // 床ではない / 画面端フェード帯
+					}
+					float expectedR, expectedG, expectedB;
+					GradientColor(u, v, expectedR, expectedG, expectedB);
+					const float* term{ image.At(px, py) };
+					EXPECT_GT(term[3], 0.5f) << "px=" << px << " py=" << py << ": 床の鏡面ヒットが無い";
+					if (term[3] > 0.5f)
+					{
+						// 半解像度 Hi-Z + バイリニアなので緩めの許容(グラデーションは滑らか)。
+						EXPECT_NEAR(term[0], expectedR, 0.06f) << "px=" << px << " py=" << py;
+						EXPECT_NEAR(term[1], expectedG, 0.06f) << "px=" << px << " py=" << py;
+						++verified;
+					}
+				}
+			}
+			return verified;
+		}
+	}
+
 	TEST_F(SsrPassTest, MirrorFloorReflectsWallFromPreviousFrameColor)
 	{
 		const SsrImage image{ RunSsr(SsrScene{}) };
 		ASSERT_EQ(image.size, 128u) << "SSR term が作られない";
-		// ---- CPU リファレンス: 床ピクセルの鏡像を解き、壁ヒットの UV グラデーションと比較する。 ----
-		uint32_t verified{ 0 };
-		for (uint32_t py{ image.size * 3 / 4 }; py < image.size - 8; py += 8)
-		{
-			for (uint32_t px{ 16 }; px < image.size - 16; px += 8)
-			{
-				float u, v;
-				if (!ExpectedMirrorHitUv(px, py, image.size, u, v) || u < 0.1f || u > 0.9f || v < 0.1f || v > 0.9f)
-				{
-					continue; // 床ではない / 画面端フェード帯
-				}
-				float expectedR, expectedG, expectedB;
-				GradientColor(u, v, expectedR, expectedG, expectedB);
-				const float* term{ image.At(px, py) };
-				EXPECT_GT(term[3], 0.5f) << "px=" << px << " py=" << py << ": 床の鏡面ヒットが無い";
-				if (term[3] > 0.5f)
-				{
-					// 半解像度 Hi-Z + バイリニアなので緩めの許容(グラデーションは滑らか)。
-					EXPECT_NEAR(term[0], expectedR, 0.06f) << "px=" << px << " py=" << py;
-					EXPECT_NEAR(term[1], expectedG, 0.06f) << "px=" << px << " py=" << py;
-					++verified;
-				}
-			}
-		}
-		EXPECT_GT(verified, 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
+		EXPECT_GT(VerifyMirrorFloorColors(image), 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
 	}
 
 	TEST_F(SsrPassTest, OutputsAreFiniteNonNegativeAndConfidenceInRange)
@@ -501,6 +552,123 @@ namespace zen::test
 		EXPECT_GT(stats.region, 2000u) << "前提: 検証する領域が十分ある";
 		EXPECT_EQ(stats.holes, 0u) << "2 冪でない解像度で床の反射に穴(自己交差で横縞)がある";
 		EXPECT_EQ(stats.confidenceOutliers, 0u) << "信頼度に孤立した外れ値(画素の欠け)がある";
+	}
+
+	// 粗い面は 2×2 で 1 本のレイを共有する(r.SSR.QuadShareRoughness。トレースの本数を減らす)。共有しても見た目
+	// (床の反射の色と信頼度)が全画素トレースと変わらないこと。粗さ 0.4 のローブは広く、resolve が近傍のレイを
+	// 粗さに比例した半径で再利用するので、隣の画素から飛ばしたレイとの差は平均に埋もれる。
+	TEST_F(SsrPassTest, QuadSharedRaysMatchPerPixelRaysOnRoughFloor)
+	{
+		SsrScene scene{};
+		scene.roughness = 0.4f;
+		scene.stochastic = true;
+		const SsrImage shared{ RunSsr(scene) };
+		scene.quadShare = false;
+		const SsrImage perPixel{ RunSsr(scene) };
+		ASSERT_EQ(shared.size, 128u);
+		ASSERT_EQ(perPixel.size, 128u);
+		// 共有は実際に効いている(粗い床と壁は 1 枚の平面 = 2×2 で 1 本 → 全画素の 1/4 前後)。
+		std::printf("[ssr quad share] レイ 共有 %u / 全画素 %u\n", shared.rayCount, perPixel.rayCount);
+		EXPECT_GT(shared.rayCount, 0u);
+		EXPECT_LT(shared.rayCount, perPixel.rayCount * 4 / 10) << "粗い平面なのに 2×2 の共有でレイが減っていない";
+
+		double sumShared[4]{}, sumPerPixel[4]{};
+		uint32_t count{ 0 };
+		for (uint32_t py{ shared.size * 3 / 4 }; py < shared.size - 4; ++py)
+		{
+			for (uint32_t px{ 16 }; px < shared.size - 16; ++px)
+			{
+				float u, v;
+				if (!ExpectedMirrorHitUv(px, py, shared.size, u, v) || u < 0.15f || u > 0.85f || v < 0.15f || v > 0.85f)
+				{
+					continue;
+				}
+				for (uint32_t c{ 0 }; c < 4; ++c)
+				{
+					ASSERT_TRUE(std::isfinite(shared.At(px, py)[c]));
+					sumShared[c] += shared.At(px, py)[c];
+					sumPerPixel[c] += perPixel.At(px, py)[c];
+				}
+				++count;
+			}
+		}
+		ASSERT_GT(count, 500u) << "前提: 検証する床の領域が十分ある";
+		for (uint32_t c{ 0 }; c < 4; ++c)
+		{
+			const double a{ sumShared[c] / count };
+			const double b{ sumPerPixel[c] / count };
+			std::printf("[ssr quad share] ch%u 共有 %.4f / 全画素 %.4f\n", c, a, b);
+			EXPECT_NEAR(a, b, 0.03) << "ch" << c << ": 2×2 で共有すると床の反射の平均が変わる";
+		}
+		EXPECT_GT(sumShared[3] / count, 0.3) << "前提: 粗い床にも反射が当たっている";
+	}
+
+	// 近接した平行な別の面(深度 3% の段差)の境界をまたぐ 2×2 では、レイを共有しない(片方の面の交点・信頼度を
+	// もう片方へ複製すると、境界で反射が漏れる / 欠ける)。段差の列(2×2 の境界をまたぐ奇数列)にかかる壁の 2×2 は
+	// 全画素トレースになる = 段差なしよりレイが「またぐ 2×2 の数 × 3」以上増える。
+	TEST_F(SsrPassTest, QuadSharingDoesNotCrossNearbyParallelSurfaces)
+	{
+		SsrScene scene{};
+		scene.roughness = 0.4f;
+		const SsrImage flat{ RunSsr(scene) };
+		scene.wallStep = 0.97f;
+		const SsrImage stepped{ RunSsr(scene) };
+		ASSERT_EQ(flat.size, 128u);
+		ASSERT_EQ(stepped.size, 128u);
+
+		// 段差をまたぐ 2×2(列 size/2 と size/2+1 の組)のうち、4 画素とも壁の行の数。
+		uint32_t straddlingQuads{ 0 };
+		const uint32_t px{ scene.size / 2 };
+		for (uint32_t py{ 0 }; py + 1 < scene.size; py += 2)
+		{
+			bool allWall{ true };
+			for (uint32_t k{ 0 }; k < 4; ++k)
+			{
+				const uint32_t x{ px + (k & 1u) };
+				const Ray d{ PixelRay(x, py + (k >> 1), scene.size) };
+				const float tFloor{ d.y < 0.0f ? kFloorY / d.y : 1.0e9f };
+				const float tWall{ WallZ(scene, x, py + (k >> 1)) / d.z };
+				allWall = allWall && tWall < tFloor;
+			}
+			straddlingQuads += allWall ? 1u : 0u;
+		}
+		std::printf("[ssr quad edge] レイ 段差なし %u / 段差あり %u / またぐ 2×2 %u\n", flat.rayCount, stepped.rayCount, straddlingQuads);
+		ASSERT_GT(straddlingQuads, 10u) << "前提: 段差をまたぐ壁の 2×2 が十分ある";
+		EXPECT_GE(stepped.rayCount, flat.rayCount + straddlingQuads * 3) << "近接した別の面の境界で 2×2 のレイを共有している";
+	}
+
+	// 2×2 のうち右下の 1 画素だけが別の面(全 2×2 で右下だけ 1.5% 手前)でも共有しない。1.5% は 4 隅の平面性の検査
+	// (許容 2%)を**通る**段差で、捕まえるのは右下を頂点とする三角形の幾何法線だけ(3 隅だけで法線を求めると共有してしまう)。
+	// 壁の 2×2 はすべて全画素トレース = レイが「壁の 2×2 の数 × 3」以上増える。
+	TEST_F(SsrPassTest, QuadSharingDoesNotCrossASingleCornerPixelSurface)
+	{
+		SsrScene scene{};
+		scene.roughness = 0.4f;
+		const SsrImage flat{ RunSsr(scene) };
+		scene.wallStep = 0.985f;
+		scene.wallStepCorners = true;
+		const SsrImage cornered{ RunSsr(scene) };
+		ASSERT_EQ(flat.size, 128u);
+		ASSERT_EQ(cornered.size, 128u);
+
+		uint32_t wallQuads{ 0 };
+		for (uint32_t py{ 0 }; py + 1 < scene.size; py += 2)
+		{
+			for (uint32_t px{ 0 }; px + 1 < scene.size; px += 2)
+			{
+				bool allWall{ true };
+				for (uint32_t k{ 0 }; k < 4; ++k)
+				{
+					const Ray d{ PixelRay(px + (k & 1u), py + (k >> 1), scene.size) };
+					const float tFloor{ d.y < 0.0f ? kFloorY / d.y : 1.0e9f };
+					allWall = allWall && kWallZ / d.z < tFloor;
+				}
+				wallQuads += allWall ? 1u : 0u;
+			}
+		}
+		std::printf("[ssr quad corner] レイ 段差なし %u / 右下だけ段差 %u / 壁の 2×2 %u\n", flat.rayCount, cornered.rayCount, wallQuads);
+		ASSERT_GT(wallQuads, 100u) << "前提: 壁の 2×2 が十分ある";
+		EXPECT_GE(cornered.rayCount, flat.rayCount + wallQuads * 3 * 9 / 10) << "右下の 1 画素だけ別の面の 2×2 でレイを共有している";
 	}
 
 	TEST_F(SsrPassTest, ScreenEdgeFadeHasNoStepsReversalsOrKinks)

@@ -27,7 +27,9 @@ namespace zen
 
 		// 既定 Off: async にするかは AsyncComputeBenchmark(交互測定)で当該 GPU/シーンの差を見てから決める
 		// (SSAO/Bloom の async は 3ms 級フレームでキュー跨ぎの固定費が勝って悪化した)。
-		CVarInt GCVarVisBufferResolveAsync(u8"r.VisBuffer.ResolveAsync", 0,
+		// 既定 On(2026-10-05): AsyncComputeBenchmark.VisBufferResolveAsyncOnOffInterleaved(Sponza 1080p・交互・中央値 n=96)を
+		// 3 回とも async1 が速い(−0.97 / −0.81 / −0.93 ms)。
+		CVarInt GCVarVisBufferResolveAsync(u8"r.VisBuffer.ResolveAsync", 1,
 			u8"VisBuffer のコンピュートリゾルブ(分類 + バケット毎 DispatchIndirect)を async compute キューで回す: "
 			u8"0=Off(グラフィックスキュー) 1=On(シャドウのラスタと重なる。シャドウの meshlet カリングはグラフィックスへ戻す)");
 
