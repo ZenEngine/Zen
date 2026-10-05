@@ -58,6 +58,22 @@ namespace zen
 				GBakeRequestGeneration.fetch_add(1, std::memory_order_relaxed);
 			}
 		};
+		// 動的更新(Docs/Design/DynamicGlobalIlluminationPlan.md D1・D4・D5・D7)。数値は初期値で、計測で決め直す。
+		CVarInt GCVarGiDynamic{ u8"r.GI.Dynamic", 0,
+			u8"GI プローブの動的更新: 0=Off(gi.bakevolume の静的ベイクだけ) 1=On(毎フレーム少しずつ更新し続け、ライト・形状の変化へ追従する)" };
+		CVarInt GCVarGiDynamicProbesPerFrame{ u8"r.GI.Dynamic.ProbesPerFrame", 256,
+			u8"動的更新: 1 フレームに更新するプローブ数の上限(2〜16384。全プローブを 総数÷これ フレームで一巡する)" };
+		CVarInt GCVarGiDynamicRaysPerProbe{ u8"r.GI.Dynamic.RaysPerProbe", 64,
+			u8"動的更新: 1 プローブ 1 回の更新で撃つレイ数(64 の倍数へ切り上げ。64 / 128 / 256)" };
+		CVarFloat GCVarGiDynamicHysteresis{ u8"r.GI.Dynamic.Hysteresis", 0.1f,
+			u8"動的更新: SH・validity・空可視率の指数移動平均の係数の下限(1 = 履歴なし。小さいほど安定し、追従は遅くなる)" };
+		CVarFloat GCVarGiDynamicMomentBlend{ u8"r.GI.Dynamic.MomentBlend", 0.25f,
+			u8"動的更新: 距離モーメントの 2 回目以降の観測を混ぜる係数" };
+		CVarInt GCVarGiDynamicWarmup{ u8"r.GI.Dynamic.WarmupUpdates", 8,
+			u8"動的更新: プローブの準備度が 1 になる更新回数(それまでは消費側が空 SH と連続に混ぜる)" };
+		CVarFloat GCVarGiDynamicMinSpacing{ u8"r.GI.Dynamic.MinSpacing", 1.0f,
+			u8"動的更新: 配置の最小プローブ間隔 m(動的更新を始めるときに使う。変更は gi.clearprobe で作り直すと効く)" };
+
 		ConsoleCommand GCmdProbeClear{
 			u8"gi.clearprobe",
 			u8"ベイク済みプローブボリュームを破棄して空 SH アンビエントへ戻す",
@@ -97,6 +113,15 @@ namespace zen
 		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeBake");
 		desc.debugName = u8"ProbeVolumeBakePipeline";
 		_volumePipeline = psoCache.GetOrCreate(desc);
+		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeClear");
+		desc.debugName = u8"ProbeVolumeClearPipeline";
+		_clearPipeline = psoCache.GetOrCreate(desc);
+		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeUpdate");
+		desc.debugName = u8"ProbeVolumeUpdatePipeline";
+		_updatePipeline = psoCache.GetOrCreate(desc);
+		desc.computeShader = shaders.GetBytecode("Passes.ProbeBake", "CsProbeVolumeCommit");
+		desc.debugName = u8"ProbeVolumeCommitPipeline";
+		_commitPipeline = psoCache.GetOrCreate(desc);
 
 		// デバッグ球(r.GI.ShowProbes)。HDR シーンカラーへ不透明で描く。シーン深度を深度ターゲットに
 		// 固定機能の GREATER テスト+書き込み(reverse-Z)=シーンとの遮蔽と球同士の前後の両方が正しくなる。
@@ -123,6 +148,7 @@ namespace zen
 		{
 			if (pool.IsValid()) { _device.DestroyBuffer(pool); }
 		}
+		if (_staging.IsValid()) { _device.DestroyBuffer(_staging); }
 	}
 
 	uint32_t GiProbeVolume::PoolSrv() const
@@ -162,10 +188,11 @@ namespace zen
 		std::vector<BrickMeta> bricks;
 		uint32_t counts[3]{};
 		uint32_t levelBrickCounts[3]{};
-		for (int attempt{ 0 }; attempt < 8; ++attempt)
+		constexpr uint32_t kMaxLayoutAttempts{ 8 };
+		for (uint32_t attempt{ 0 }; attempt < kMaxLayoutAttempts; ++attempt)
 		{
 			const float cellSize{ 3.0f * minSpacing }; // インデックスセル = L0 ブリック 1 個ぶん
-			for (int axis{ 0 }; axis < 3; ++axis)
+			for (uint32_t axis{ 0 }; axis < 3; ++axis)
 			{
 				const uint32_t n{ static_cast<uint32_t>(std::ceil(size[axis] / cellSize)) };
 				counts[axis] = (std::min)((std::max)(n, 1u), kMaxIndexCellsPerAxis);
@@ -225,21 +252,21 @@ namespace zen
 				const uint32_t cx{ c % nx };
 				const uint32_t cy{ (c / nx) % ny };
 				const uint32_t cz{ c / (nx * ny) };
-				for (int dz{ -1 }; dz <= 1; ++dz)
+				for (int32_t dz{ -1 }; dz <= 1; ++dz)
 				{
-					for (int dy{ -1 }; dy <= 1; ++dy)
+					for (int32_t dy{ -1 }; dy <= 1; ++dy)
 					{
-						for (int dx{ -1 }; dx <= 1; ++dx)
+						for (int32_t dx{ -1 }; dx <= 1; ++dx)
 						{
 							if (dx == 0 && dy == 0 && dz == 0)
 							{
 								continue;
 							}
-							const int tx{ static_cast<int>(cx) + dx };
-							const int ty{ static_cast<int>(cy) + dy };
-							const int tz{ static_cast<int>(cz) + dz };
+							const int32_t tx{ static_cast<int32_t>(cx) + dx };
+							const int32_t ty{ static_cast<int32_t>(cy) + dy };
+							const int32_t tz{ static_cast<int32_t>(cz) + dz };
 							if (tx < 0 || ty < 0 || tz < 0
-								|| tx >= static_cast<int>(nx) || ty >= static_cast<int>(ny) || tz >= static_cast<int>(nz))
+								|| tx >= static_cast<int32_t>(nx) || ty >= static_cast<int32_t>(ny) || tz >= static_cast<int32_t>(nz))
 							{
 								continue;
 							}
@@ -328,6 +355,10 @@ namespace zen
 			{
 				break;
 			}
+			if (attempt + 1 == kMaxLayoutAttempts)
+			{
+				break; // これ以上は試さない。minSpacing は最後に構築した配置のまま(下で上限超過として拒否する)
+			}
 			minSpacing *= 1.5f; // 密度過多 → 最小間隔を広げて再構築
 		}
 
@@ -338,12 +369,12 @@ namespace zen
 		// 広げてもセル数が減らない = 上のリトライは収束できない。その場合ここで気づけるようにする。
 		if (totalProbes > kMaxTotalProbes)
 		{
+			// 上限を超える配置は採用しない(上限超過のプールを確保しない)。それまでの配置と焼き上がりはそのまま残す。
 			ZEN_LOG(LogProbeBake, Warning,
-				u8"[GI] プローブ数 {Total} が上限 {Limit} を超えています(最小間隔 {Spacing}m まで広げても"
-				u8" セル数が {Cx}x{Cy}x{Cz} で頭打ち)。プール = {MegaBytes}MB ×2、ベイクは {Frames} フレームかかります",
-				totalProbes, kMaxTotalProbes, minSpacing, counts[0], counts[1], counts[2],
-				static_cast<uint32_t>((static_cast<uint64_t>(totalProbes) * kProbeStrideBytes) >> 20),
-				(totalProbes + kProbesPerFrame - 1) / kProbesPerFrame);
+				u8"[GI] gi.bakevolume を拒否: プローブ数 {Total} が上限 {Limit} を超えます(最小間隔を {Spacing}m まで広げても"
+				u8" セル数が {Cx}x{Cy}x{Cz} で頭打ち)。範囲を狭めるか、最小間隔を大きく指定してください。これまでの焼き上がりは変えていません",
+				totalProbes, kMaxTotalProbes, minSpacing, counts[0], counts[1], counts[2]);
+			return;
 		}
 		const float coverage[3]{
 			static_cast<float>(counts[0]) * 3.0f * minSpacing,
@@ -363,11 +394,16 @@ namespace zen
 
 		// 同一レイアウトの再ベイクなら front を生かしたまま(照明は旧結果で継続)、hit の間接光源にも
 		// 使う=多バウンス収束。レイアウトが変わる場合は front も無効(完了まで空 SH フォールバック)。
+		// 同一 = インデックス格子と全ブリックの中身まで一致(原点・セル数・ブリック数が同じでも、中のジオメトリ分布が変われば
+		// ブリックの位置・間隔が変わる。そのとき旧プールを新しい配置として読むと、別の場所の SH・距離を使ってしまう)。
 		const bool sameLayout{ _volumeReady
 			&& _cellCounts[0] == counts[0] && _cellCounts[1] == counts[1] && _cellCounts[2] == counts[2]
-			&& _bricks.size() == bricks.size() && _minSpacing == minSpacing
+			&& _minSpacing == minSpacing
 			&& _gridOrigin.GetX() == boundsMin.GetX() && _gridOrigin.GetY() == boundsMin.GetY()
-			&& _gridOrigin.GetZ() == boundsMin.GetZ() };
+			&& _gridOrigin.GetZ() == boundsMin.GetZ()
+			&& _indexGrid == indexGrid
+			&& _bricks.size() == bricks.size()
+			&& std::memcmp(_bricks.data(), bricks.data(), bricks.size() * sizeof(BrickMeta)) == 0 };
 
 		_indexGrid = std::move(indexGrid);
 		_bricks = std::move(bricks);
@@ -382,6 +418,9 @@ namespace zen
 		_sweepsRemaining = kBounceSweeps;
 		_volumeBaking = true;
 		_volumeReady = sameLayout;
+		_dynamic = false; // 静的ベイクへ切り替え(動的の履歴は引き継がない。StartDynamic はこの後で動的へ切り替え直す)
+		_dynamicCleared = false;
+		++_layoutGeneration;
 
 		// プール(ピンポン 2 面)を容量不足なら作り直す(各プローブ数×160B)。
 		if (!_pools[0].IsValid() || _poolCapacityProbes < _totalProbes)
@@ -436,28 +475,14 @@ namespace zen
 		_frameDataValid = true;
 	}
 
-	void GiProbeVolume::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
-		uint32_t skyCubeSrv, uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance)
+	void GiProbeVolume::FillTraceConstants(shadergen::gProbeBakeCB& constants, const RayTracingScene& rtScene,
+		const uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance, const LocalLights& localLights)
 	{
-		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid()
-			|| !_pools[0].IsValid() || !_frameDataValid)
-		{
-			return; // 要求は RT シーン/フレームデータが ready になるフレームまで持ち越す
-		}
-		const uint32_t backIndex{ 1u - _poolFront };
-
-		const uint32_t probesThisFrame{ (std::min)(kProbesPerFrame, _totalProbes - _nextProbe) };
-
-		shadergen::gProbeBakeCB constants{};
 		constants.tlasIndex = rtScene.TlasSrv();
 		constants.shadeTableIndex = rtScene.ShadeTableSrv();
 		constants.shadeTableOffset = rtScene.ShadeTableOffsetBytes();
-		constants.poolUavIndex = _device.GetUavIndex(_pools[backIndex]);
 		constants.skyCubeIndex = skyCubeSrv;
-		constants.fallbackShIndex = fallbackShSrv;
-		constants.raysPerThread = 64; // 256 スレッド × 64 = 16384 レイ/プローブ
 		constants.maxRayDistance = 500.0f;
-		constants.firstProbeIndex = _nextProbe;
 		constants.probeTotalCount = _totalProbes;
 		constants.brickMetaIndex = _frameBrickMetaSrv;
 		constants.brickMetaOffset = _frameBrickMetaOffset;
@@ -470,6 +495,199 @@ namespace zen
 		constants.gridCountZ = _cellCounts[2];
 		constants.indexGridIndex = _frameIndexGridSrv;
 		constants.indexGridOffset = _frameIndexGridOffset;
+		constants.stagingIndex = 0xFFFFFFFFu;
+		// 点光源・スポットライト: 合計 kMaxLocalLightsPerHit 件まで(点を先に取り、残りをスポットへ)。超過は黙って切らずに知らせる。
+		constants.pointLightBufferIndex = localLights.pointBufferSrv;
+		constants.pointLightCount = (std::min)(localLights.pointCount, kMaxLocalLightsPerHit);
+		constants.spotLightBufferIndex = localLights.spotBufferSrv;
+		constants.spotLightCount = (std::min)(localLights.spotCount, kMaxLocalLightsPerHit - constants.pointLightCount);
+		const bool lightsTruncated{ constants.pointLightCount != localLights.pointCount
+			|| constants.spotLightCount != localLights.spotCount };
+		if (lightsTruncated && !_lightLimitLogged)
+		{
+			ZEN_LOG(LogProbeBake, Warning,
+				u8"[GI] ヒット面を照らすライトが上限 {Limit} 件を超えています(点 {Points} + スポット {Spots})。"
+				u8" 超えた分の間接光は入りません(点 {UsedPoints} + スポット {UsedSpots} 件だけ評価)",
+				kMaxLocalLightsPerHit, localLights.pointCount, localLights.spotCount,
+				constants.pointLightCount, constants.spotLightCount);
+		}
+		_lightLimitLogged = lightsTruncated;
+	}
+
+	bool GiProbeVolume::DynamicRequested() noexcept
+	{
+		return GCVarGiDynamic.Get() != 0;
+	}
+
+	float GiProbeVolume::DynamicMinSpacing() noexcept
+	{
+		return GCVarGiDynamicMinSpacing.Get();
+	}
+
+	namespace
+	{
+		/** 1 フレームの更新プローブ数(下限 2。Docs/Design/DynamicGlobalIlluminationPlan.md D7)。 */
+		[[nodiscard]] uint32_t DynamicProbesPerFrame(const uint32_t totalProbes) noexcept
+		{
+			// 上限: 更新は 1 グループ = 1 プローブで Dispatch する。D3D12 の 1 次元あたりのグループ数の上限(65,535)より十分小さく取る
+			// (総プローブ数の上限は 65,536 なので、総数だけで頭打ちにすると上限を 1 つ超えうる)。ステージングも 416 B × これで決まる。
+			constexpr uint32_t kMaxProbesPerFrame{ 16384 };
+			const uint32_t requested{ static_cast<uint32_t>((std::max)(GCVarGiDynamicProbesPerFrame.Get(), 2)) };
+			return (std::min)((std::min)(requested, kMaxProbesPerFrame), totalProbes);
+		}
+	}
+
+	void GiProbeVolume::StartDynamic(const Span<const GeometryBounds> bounds, const float minSpacing)
+	{
+		// 配置の構築は静的ベイクと同じ(RequestVolumeBake)。採用されたかは配置世代で分かる(ジオメトリ無し・上限超過では進まない)。
+		const uint64_t generationBefore{ _layoutGeneration };
+		RequestVolumeBake(bounds, minSpacing);
+		if (_layoutGeneration == generationBefore)
+		{
+			return;
+		}
+		_volumeBaking = false;
+		_sweepsRemaining = 0;
+		_volumeReady = false; // 正本のゼロ埋めを積むまで消費側へ出さない
+		_poolFront = 0;
+		_poolSweepDone[0] = false;
+		_poolSweepDone[1] = false;
+		_nextProbe = 0;
+		_dynamic = true;
+		_dynamicCleared = false;
+		_dynamicCycleFrames = (_totalProbes + DynamicProbesPerFrame(_totalProbes) - 1) / DynamicProbesPerFrame(_totalProbes);
+		ZEN_LOG(LogProbeBake, Info,
+			u8"[GI] 動的更新を開始: プローブ={Total} / 1 フレーム {PerFrame} 個({Cycle} フレームで一巡)/ {Rays} レイ/プローブ",
+			_totalProbes, DynamicProbesPerFrame(_totalProbes), DynamicCycleFrames(),
+			(static_cast<uint32_t>((std::max)(GCVarGiDynamicRaysPerProbe.Get(), 1)) + 63u) / 64u * 64u);
+	}
+
+	void GiProbeVolume::AddDynamicUpdatePasses(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
+		const uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance, const LocalLights& localLights)
+	{
+		if (!_dynamic || !rtScene.IsReady() || !_clearPipeline.IsValid() || !_updatePipeline.IsValid() || !_commitPipeline.IsValid()
+			|| !_pools[0].IsValid() || !_frameDataValid || _totalProbes == 0)
+		{
+			return; // RT シーン/フレームデータが ready になるフレームまで持ち越す
+		}
+
+		if (!_dynamicCleared)
+		{
+			// 確保した直後のメモリは不定(プールは非ゼロ初期化)。必ずゼロで埋めてから読む: ゼロのレコード = 更新回数 0・準備度 0。
+			shadergen::gProbeBakeCB clearConstants{};
+			clearConstants.poolUavIndex = _device.GetUavIndex(_pools[0]);
+			clearConstants.probeTotalCount = _totalProbes;
+			struct ProbeVolumeClearPassData final {};
+			(void)graph.AddComputePass<ProbeVolumeClearPassData>(
+				u8"ProbeVolumeClear",
+				[&](ComputePassBuilder& builder, ProbeVolumeClearPassData&)
+				{
+					builder.SideEffect(); // 正本は永続バッファ(グラフ外リソース)
+				},
+				[device = &_device, pipeline = _clearPipeline, clearConstants, groups = (_totalProbes + 63u) / 64u](
+					const RenderGraphRegistry&, const ProbeVolumeClearPassData&, rhi::CommandContext& commandContext)
+				{
+					commandContext.Barrier(rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::UavCompute);
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, clearConstants);
+					commandContext.Dispatch(groups, 1, 1);
+					commandContext.Barrier(rhi::PipelineAccess::UavCompute,
+						rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute);
+				});
+			_dynamicCleared = true;
+			_volumeReady = true; // 以後、消費側は正本を読める(このフレームの消費はゼロ埋めの後 = 準備度 0 = 寄与なし)
+			return;
+		}
+
+		const uint32_t taskCount{ DynamicProbesPerFrame(_totalProbes) };
+		_dynamicCycleFrames = (_totalProbes + taskCount - 1) / taskCount;
+		if (!_staging.IsValid() || _stagingCapacityProbes < taskCount)
+		{
+			if (_staging.IsValid()) { _device.DestroyBuffer(_staging); }
+			_stagingCapacityProbes = taskCount;
+			rhi::BufferDesc stagingDesc{};
+			stagingDesc.sizeInBytes = static_cast<uint64_t>(_stagingCapacityProbes) * kProbeStrideBytes;
+			stagingDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+			stagingDesc.memory = rhi::MemoryAccess::GpuOnly;
+			stagingDesc.debugName = u8"ProbeVolumeStaging";
+			_staging = _device.CreateBuffer(stagingDesc);
+		}
+
+		// 更新: 正本(前フレームまでの状態)を SRV で読み、生の結果をステージングへ書く。同じディスパッチで正本は書かない。
+		shadergen::gProbeBakeCB updateConstants{};
+		FillTraceConstants(updateConstants, rtScene, skyCubeSrv, sunDirection, sunIlluminance, localLights);
+		updateConstants.poolUavIndex = 0xFFFFFFFFu;
+		updateConstants.fallbackPoolIndex = _device.GetSrvIndex(_pools[0]);
+		updateConstants.stagingIndex = _device.GetUavIndex(_staging);
+		updateConstants.raysPerThread = (static_cast<uint32_t>((std::max)(GCVarGiDynamicRaysPerProbe.Get(), 1)) + 63u) / 64u;
+		updateConstants.firstProbeIndex = _nextProbe;
+		updateConstants.taskCount = taskCount;
+		// 反映: ステージングを SRV で読み、正本の前の値と混ぜて書く。
+		shadergen::gProbeBakeCB commitConstants{};
+		commitConstants.poolUavIndex = _device.GetUavIndex(_pools[0]);
+		commitConstants.stagingIndex = _device.GetSrvIndex(_staging);
+		commitConstants.probeTotalCount = _totalProbes;
+		commitConstants.taskCount = taskCount;
+		commitConstants.hysteresisMin = (std::min)((std::max)(GCVarGiDynamicHysteresis.Get(), 0.001f), 1.0f);
+		commitConstants.momentBlend = (std::min)((std::max)(GCVarGiDynamicMomentBlend.Get(), 0.001f), 1.0f);
+		commitConstants.warmupUpdates = static_cast<uint32_t>((std::max)(GCVarGiDynamicWarmup.Get(), 1));
+
+		struct ProbeVolumeUpdatePassData final
+		{
+			uint32_t materialParamsIndex{ 0xFFFFFFFFu };
+		};
+		(void)graph.AddComputePass<ProbeVolumeUpdatePassData>(
+			u8"ProbeVolumeDynamicUpdate",
+			[&](ComputePassBuilder& builder, ProbeVolumeUpdatePassData& passData)
+			{
+				builder.SideEffect(); // 正本・ステージングは永続バッファ(グラフ外リソース)
+				if (materials.handle.IsValid())
+				{
+					passData.materialParamsIndex = DeclareMaterialBufferRead(builder, materials);
+				}
+			},
+			[device = &_device, updatePipeline = _updatePipeline, commitPipeline = _commitPipeline,
+				updateConstants, commitConstants, taskCount](
+				const RenderGraphRegistry&, const ProbeVolumeUpdatePassData& passData, rhi::CommandContext& commandContext)
+			{
+				shadergen::gProbeBakeCB traceConstants{ updateConstants };
+				traceConstants.materialParamsIndex = passData.materialParamsIndex;
+				// 前フレームまでの読み(SRV)と直列化してから、ステージングを UAV で書く。
+				commandContext.Barrier(rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::UavCompute);
+				commandContext.SetPipeline(updatePipeline);
+				UploadPassConstants(*device, commandContext, traceConstants);
+				commandContext.Dispatch(taskCount, 1, 1); // 1 グループ = 1 プローブ
+				// ステージングの書き込みを確定してから、反映が正本を UAV で読み書きする。
+				commandContext.Barrier(rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::UavCompute | rhi::PipelineAccess::SrvCompute);
+				commandContext.SetPipeline(commitPipeline);
+				UploadPassConstants(*device, commandContext, commitConstants);
+				commandContext.Dispatch((taskCount + 63u) / 64u, 1, 1);
+				commandContext.Barrier(rhi::PipelineAccess::UavCompute,
+					rhi::PipelineAccess::SrvPixel | rhi::PipelineAccess::SrvCompute);
+			});
+
+		_nextProbe = (_nextProbe + taskCount) % _totalProbes;
+		++_dynamicUpdateFrames;
+	}
+
+	void GiProbeVolume::AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
+		uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance,
+		const LocalLights& localLights)
+	{
+		if (!_volumeBaking || !rtScene.IsReady() || !_volumePipeline.IsValid()
+			|| !_pools[0].IsValid() || !_frameDataValid)
+		{
+			return; // 要求は RT シーン/フレームデータが ready になるフレームまで持ち越す
+		}
+		const uint32_t backIndex{ 1u - _poolFront };
+
+		const uint32_t probesThisFrame{ (std::min)(kProbesPerFrame, _totalProbes - _nextProbe) };
+
+		shadergen::gProbeBakeCB constants{};
+		FillTraceConstants(constants, rtScene, skyCubeSrv, sunDirection, sunIlluminance, localLights);
+		constants.poolUavIndex = _device.GetUavIndex(_pools[backIndex]);
+		constants.raysPerThread = 64; // 256 スレッド × 64 = 16384 レイ/プローブ
+		constants.firstProbeIndex = _nextProbe;
 		// 前回ボリューム(front)が同一レイアウトで有効なら hit の間接光源に=多バウンス収束。
 		constants.fallbackPoolIndex = _volumeReady
 			? _device.GetSrvIndex(_pools[_poolFront]) : 0xFFFFFFFFu;

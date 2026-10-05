@@ -324,7 +324,7 @@ public float3 IsotropicRadianceSh(uint bufferIndex)
 *   - ブリックメタ: float4{ originWs.xyz, probeSpacingWs } 配列。ブリック = 4×4×4 プローブで
 *     ワールド範囲 3×spacing を覆う(レベル l の spacing = 最小間隔 × 3^l)。
 *   - プローブプール: 416B/プローブ(SH9 + validity + skyVisibility + virtual offset + 深度モーメント)。
-*     プローブ index = brickIndex×64 + x + 4*(y + 4*z)。
+*     プローブ index = brickIndex×64 + x + 4*(y + 4*z)。SH9 の float4 の w はプローブの状態で、[3].w(+60)= 準備度。
 *
 * リーク対策: worldPos を法線方向へ normalBiasWs 押し出してからセル/ブリックを引き、各コーナーは
 *   ① validity(1-裏面ヒット率。壁内プローブ≈0)
@@ -385,6 +385,7 @@ public float3 SampleProbeVolumeAdaptive(
     float3 irradiance = 0.0;
     float skyVisibility = 0.0;
     float totalWeight = 0.0;
+    float geometricWeight = 0.0; // 準備度を掛ける前の重みの和(準備度の重みつき平均の分母)
     [unroll]
     for (uint corner = 0; corner < 8; ++corner)
     {
@@ -458,6 +459,10 @@ public float3 SampleProbeVolumeAdaptive(
             w *= (w * w) / (crushThreshold * crushThreshold);
         }
         w *= trilinear;
+        // 準備度(+60 = SH[3].w。0 = 未更新・ゼロ埋め、1 = 準備済み)は下限処理とソフトクラッシュの**後**、最後に掛ける
+        // (前に掛けると、準備度 0 の隅が下限で復活する)。幾何の validity とは別の量 = 「まだ値が無い」と「壁の中」を分ける。
+        geometricWeight += w;
+        w *= saturate(asfloat(pool.Load(byteAddress + 60)));
 
         irradiance += w * EvaluateIrradianceShAt(poolIndex, byteAddress, n);
         skyVisibility += w * asfloat(pool.Load(byteAddress + 148));
@@ -467,7 +472,8 @@ public float3 SampleProbeVolumeAdaptive(
     {
         return float3(0.0, 0.0, 0.0); // 周囲 8 プローブ全滅(全部壁内など) → 呼び出し側フォールバック
     }
-    outWeight = boundsWeight;
+    // 重みつき平均の準備度を掛ける = 未準備の領域は呼び出し側のフォールバック(空 SH)から GI へ連続に移る。
+    outWeight = boundsWeight * saturate(totalWeight / max(geometricWeight, 1.0e-20));
     outSkyVisibility = skyVisibility / totalWeight;
     return irradiance / totalWeight;
 }

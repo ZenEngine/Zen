@@ -92,6 +92,7 @@ namespace zen::test
 		uint32_t cellCounts[3]{ 2, 2, 2 };
 		float validity{ 1.0f };      // 全プローブの validity(1 = 有効 / 0 = 全部壁の中)
 		float skyVisibility{ 1.0f }; // 全プローブの空可視率
+		float readiness{ 1.0f };     // 全プローブの準備度(1 = 準備済み / 0 = 未更新。幾何の validity とは別)
 		float normalBias{ 0.0f };
 	};
 
@@ -256,6 +257,7 @@ namespace zen::test
 										bo[1] + spacing * static_cast<float>(j), bo[2] + spacing * static_cast<float>(k)) };
 									const float l0[4]{ e / kY0, e / kY0, e / kY0, 0.0f };
 									std::memcpy(record, l0, sizeof(l0));                        // SH9 の L0(他の係数 0)
+									std::memcpy(record + 60, &spec.readiness, sizeof(float));   // SH[3].w = 準備度(1 = 準備済み)
 									std::memcpy(record + 144, &spec.validity, sizeof(float));
 									std::memcpy(record + 148, &spec.skyVisibility, sizeof(float));
 									// +152 virtual offset = 0(half3 の 0)。+160 深度モーメント: 平均 1・平均² 1 = 遮蔽なし(distNorm ≤ 1)
