@@ -799,6 +799,70 @@ bytecodeFormat = "dxil"
 	EXPECT_TRUE(std::filesystem::exists(objDir / "artifacts.json"));
 }
 
+// `__exported import` で再エクスポートされたモジュールも依存として追う: 末端のモジュールだけを変えたら、
+// それを間接的に使うシェーダは作り直される(追わないと [skip] されて古い DXIL と定数ミラーが残る)。
+TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestRebuildsWhenAReExportedModuleChanges)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+
+	const std::filesystem::path privateDir{ tempDir / "Private" };
+	const std::filesystem::path generatedDir{ tempDir / "Generated" };
+	std::error_code ec{};
+	std::filesystem::create_directories(privateDir / "Shared", ec);
+	ASSERT_FALSE(ec);
+
+	const std::filesystem::path leafPath{ privateDir / "Shared" / "Leaf.slang" };
+	ASSERT_TRUE(WriteTextFile(leafPath, R"(module "Shared.Leaf";
+public static const float kLeafValue = 1.0;
+)"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "Shared" / "Middle.slang", R"(module "Shared.Middle";
+__exported import Shared.Leaf;
+)"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "ReExport.slang", R"(import Shared.Middle;
+[shader("vertex")]
+float4 main(uint id : SV_VertexID) : SV_POSITION
+{
+	return float4(float(id), kLeafValue, 0, 1);
+}
+)"));
+	const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+	ASSERT_TRUE(WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"));
+
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	const std::filesystem::path shaderBinPath{ generatedDir / "runtime" / "targets" / "windows-dx12" / "ReExport.shaderbin" };
+	ASSERT_TRUE(std::filesystem::exists(shaderBinPath));
+	const std::filesystem::file_time_type firstWriteTime{ std::filesystem::last_write_time(shaderBinPath) };
+
+	// 何も変えなければ作り直さない(前提: 下の「変わった」が毎回の作り直しではないこと)。
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	ASSERT_EQ(std::filesystem::last_write_time(shaderBinPath), firstWriteTime);
+
+	// 末端のモジュールだけを変える。
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	ASSERT_TRUE(WriteTextFile(leafPath, R"(module "Shared.Leaf";
+public static const float kLeafValue = 2.0;
+)"));
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	EXPECT_NE(std::filesystem::last_write_time(shaderBinPath), firstWriteTime)
+		<< "再エクスポートされたモジュールの変更でシェーダが作り直されていない";
+}
+
 TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestUsesTargetFormat)
 {
 	const std::filesystem::path tempDir{ MakeTempDirectory() };

@@ -150,6 +150,12 @@ namespace zen
 		return TemporalNoiseIndexFor(EffectiveAaMode(view), view.TemporalAccumulationActive(), view.FrameIndex());
 	}
 
+	bool TemporalAccumulationRuns(const RenderView& view)
+	{
+		const AaMode mode{ EffectiveAaMode(view) };
+		return mode == AaMode::Taa || (mode == AaMode::External && view.TemporalAccumulationActive());
+	}
+
 	bool IsOrthographicView(const RenderView& view)
 	{
 		return view.IsOrthographic();
@@ -316,6 +322,8 @@ namespace zen
 		case ViewMode::TextureStreaming:    return static_cast<int32_t>(DebugViewMode::TextureStreaming);
 		case ViewMode::Emissive:            return static_cast<int32_t>(DebugViewMode::Emissive);
 		case ViewMode::MaterialAo:          return static_cast<int32_t>(DebugViewMode::MaterialAo);
+		case ViewMode::SssProfile:          return static_cast<int32_t>(DebugViewMode::SssProfile);
+		case ViewMode::SssThickness:        return static_cast<int32_t>(DebugViewMode::SssThickness);
 		// ライティング内訳(30-33)は **通常描画のまま**ライティングパス側で差し替える経路なので、
 		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingNode が view の ViewMode を直接読む。
 		default:                            return 0;
@@ -332,6 +340,8 @@ namespace zen
 		case ViewMode::DetailLighting: return DebugLightingMode::DetailLighting;
 		case ViewMode::DirectOnly:     return DebugLightingMode::DirectOnly;
 		case ViewMode::IndirectOnly:   return DebugLightingMode::IndirectOnly;
+		// 厚みの表示は DebugView が描くが、値はライティングが分離バッファへ書く(影の評価はライティングにしか無い)。
+		case ViewMode::SssThickness:   return DebugLightingMode::SssThickness;
 		default:                       return DebugLightingMode::Off;
 		}
 	}

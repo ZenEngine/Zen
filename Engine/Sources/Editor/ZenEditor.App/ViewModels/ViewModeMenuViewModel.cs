@@ -188,6 +188,10 @@ namespace ZenEditor.App.ViewModels
                     new ViewModeNode("Volumetric Fog", 28),
                     // 肌の拡散放射照度(Subsurface パスの入力)。マゼンタ = r.SSS 0。
                     new ViewModeNode("SSS Diffuse", 29),
+                    // プロファイルの枠番号の色分け(白 = 既定のプロファイル。明度 = Subsurface Scale)。
+                    new ViewModeNode("SSS Profile", 42),
+                    // 太陽の透過に使った厚み(青 = 薄い → 赤 = 5cm 以上。明るい灰 = 情報なし)。
+                    new ViewModeNode("SSS Thickness", 43),
                 }),
             }));
             roots.AddRange(InSection("Visualize", new[]

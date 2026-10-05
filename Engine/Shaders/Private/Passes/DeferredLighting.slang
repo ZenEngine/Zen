@@ -159,10 +159,45 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     // Detail Lighting(31)は粗さ/金属度を保つ = ニュートラル面に法線マップと鏡面が出る。
     const float baseRoughness = (debugLighting == kDebugLightingOnly) ? 1.0 : max(rm.x, 0.045);
     const float metallic = (debugLighting == kDebugLightingOnly) ? 0.0 : rm.y;
-    // クリアコートの量/粗さ(非コート画素は G-Buffer2 の b/a が 0 でも印で 0 に固定する)。
+    // クリアコートの量/粗さ。G-Buffer2 の b/a は肌画素ではプロファイルの枠番号と 1 − Scale なので、
+    // 量も粗さも**印の内側**で読む(肌の b/a をコートとして読まない)。
     const float clearCoat = isClearCoat ? rm.z : 0.0;
-    const float clearCoatRoughness = clamp(rm.w, kClearCoatMinRoughness, 1.0);
-    const float clearCoatAlpha = ClearCoatAlpha(rm.w);
+    const float clearCoatRoughnessRaw = isClearCoat ? rm.w : 0.0;
+    const float clearCoatRoughness = clamp(clearCoatRoughnessRaw, kClearCoatMinRoughness, 1.0);
+    const float clearCoatAlpha = ClearCoatAlpha(clearCoatRoughnessRaw);
+
+    // ---- 肌: その画素のプロファイル(SubsurfaceScattering.md §8.1 / §8.4)----
+    // G-Buffer の枠番号で表から 1 要素を読み、値を光のループへ引数で渡す(直接光・ローカルライト・透過のどれも
+    // SkinLightParams を受け取る = 画素ごとのプロファイルが全経路に届く)。表が無い(無効な SRV)ときは、パス定数に入っている
+    // 既定のプロファイル。Subsurface Scale s は「肌らしさの強さ」: 二層鏡面と透過を s で弱め、s = 0 で既定の
+    // シェーディングモデルと同じ結果になる(ぼかしの半径は SSS パス側)。
+    SkinLightParams skin = DefaultSkinLightParams(gLightingConstants);
+    float3 skinSpecularLobe = gLightingConstants.sssSpecularLobe;
+    float skinThicknessScaleWs = gLightingConstants.sssThicknessScaleWs;
+    bool skinAlbedoPrePost = false; // アルベドの掛け方(プロファイル。表なし = Post)
+    if (isSubsurface)
+    {
+        const float subsurfaceScale = DecodeSubsurfaceScale(rm.w);
+        if (gLightingConstants.sssProfileBufferIndex != kInvalidResourceIndex)
+        {
+            const SubsurfaceProfileGpu profile = LoadSubsurfaceProfile(
+                gLightingConstants.sssProfileBufferIndex, DecodeSubsurfaceProfileSlot(rm.z));
+            skin.diffusionDistanceWs = profile.diffusionDistance;
+            skin.transmissionScale = profile.transmission;
+            skin.shadowThicknessScale = profile.shadowThickness;
+            skin.transmissionTint = profile.transmissionTint;
+            skin.transmissionNormalScale = profile.transmissionNormalScale;
+            skinAlbedoPrePost = profile.albedoMode == kSubsurfaceAlbedoModePrePost;
+            skinSpecularLobe = float3(profile.roughness0, profile.roughness1, profile.lobeMix);
+            skinThicknessScaleWs = profile.thicknessScale;
+        }
+        // 透過の d は触らない(厚み / d。d を 0 へ寄せると 0/0 になる)。強さだけを s で切る。
+        skin.transmissionScale *= subsurfaceScale;
+        skinSpecularLobe = float3(
+            lerp(1.0, skinSpecularLobe.x, subsurfaceScale),
+            lerp(1.0, skinSpecularLobe.y, subsurfaceScale),
+            skinSpecularLobe.z * subsurfaceScale);
+    }
     // 下地はコート層の散乱ぶん粗くなる(コート無しなら baseRoughness のまま)。
     const float roughness = ClearCoatBaseRoughness(baseRoughness, clearCoatRoughness, clearCoat);
 
@@ -178,17 +213,17 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     float alpha1 = alpha;
     float lobeMix = 0.0;
     float roughnessIbl = roughness;
-    if (isSubsurface && gLightingConstants.sssSpecularLobe.z > 0.0)
+    if (isSubsurface && skinSpecularLobe.z > 0.0)
     {
-        const float roughness0 = clamp(roughness * gLightingConstants.sssSpecularLobe.x, 0.045, 1.0);
-        const float roughness1 = clamp(roughness * gLightingConstants.sssSpecularLobe.y, 0.045, 1.0);
-        lobeMix = saturate(gLightingConstants.sssSpecularLobe.z);
+        const float roughness0 = clamp(roughness * skinSpecularLobe.x, 0.045, 1.0);
+        const float roughness1 = clamp(roughness * skinSpecularLobe.y, 0.045, 1.0);
+        lobeMix = saturate(skinSpecularLobe.z);
         alpha = roughness0 * roughness0;
         alpha1 = roughness1 * roughness1;
         roughnessIbl = lerp(roughness0, roughness1, lobeMix);
     }
     // マテリアルの追加厚み(G-Buffer 7bit。0 = 幾何厚みのみ)。
-    const float pinThicknessWs = isSubsurface ? DecodeSubsurfaceThickness(baseColorSample.a) * gLightingConstants.sssThicknessScaleWs : 0.0;
+    const float pinThicknessWs = isSubsurface ? DecodeSubsurfaceThickness(baseColorSample.a) * skinThicknessScaleWs : 0.0;
     const float3 viewDir = normalize(gViewParams.cameraWorldPos - worldPos);
     const float nDotV = max(dot(N, viewDir), 1e-4);
 
@@ -239,9 +274,22 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     if (!dropIndirect)
     {
         sssIrradiance += ambientDiffuseIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
+        // 環境光の透過(§8.3): 拡散の環境光(GI ボリューム → 空 SH)を裏側(−N)でもう 1 回引き、厚みの透過率を掛けて足す。
+        // 厚みはピンの追加厚みだけ(環境光には深度差が無い)。ピン 0 は足さない(厚い胴体が一律に光らない)。
+        // 空可視率(AO)は表側の値を流用する。裏側の遮蔽は分からないので、強さは定数で抑える。
+        if (isSubsurface && pinThicknessWs > 0.0 && skin.transmissionScale > 0.0 && gLightingConstants.sssAmbientTransmission > 0.0)
+        {
+            float backSkyVisibility;
+            float backGiVolumeWeight;
+            const float3 backIrradiance = EvaluateAmbientDiffuseBase(gLightingConstants, worldPos, -N, viewDir,
+                backSkyVisibility, backGiVolumeWeight);
+            sssIrradiance += backIrradiance * BurleyTransmittance(pinThicknessWs, skin.diffusionDistanceWs) * skin.transmissionTint
+                * (skin.transmissionScale * gLightingConstants.sssAmbientTransmission * aoVisibility);
+        }
     }
 
     float3 lit = ambient;
+    float2 sunThicknessDebug = float2(0.0, 0.0); // x = 厚み [m] / y = 情報あり
 
     // ---- 平行光源(太陽)。件数が少ないのでクラスタ化しない(従来どおり全件ブルート)。 ----
     // CSM は先頭ライト(=太陽)のみ。shadowCascadeCount==0 なら ComputeSunShadow が 1 を返し旧挙動。
@@ -260,7 +308,8 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         float3 sunSpecDir;
         float sunSpecWiden;
         EvaluateDirectionalLight(gLightingConstants, gLinearClamp, i, worldPos, N, viewDir, shadowViewDepth, input.position.xy,
-            lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, sunSpecDir, sunSpecWiden);
+            lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, sunSpecDir, sunSpecWiden,
+            isSubsurface ? skin.thicknessTaps : 1u); // 肌だけ厚みを複数タップで平均する(§8.7)
         lit += AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
             shadowedRadiance, sssIrradiance, sunSpecDir, sunSpecWiden, energyCompensation, clearCoat, clearCoatAlpha);
         // 葉の透過(背面光): 影は掛ける(太陽の CSM は葉単位の遮蔽を含む。透過は「日の当たる葉」だけが光る)。
@@ -270,10 +319,17 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         }
         // 肌の透過(背面光): シャドウマップ深度差 = 光が通った肉の厚み(+マテリアル追加厚み)で Burley 透過率。
         // 表面の影は掛けない(厚みが遮蔽の表現そのもの)。雲影は光源側の減光なので掛ける。
-        if (isSubsurface && gLightingConstants.sssTransmissionScale > 0.0)
+        if (isSubsurface && skin.transmissionScale > 0.0)
         {
-            sssIrradiance += SkinTransmission(gLightingConstants, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs,
+            sssIrradiance += SkinTransmission(skin, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs,
                 unshadowedRadiance);
+        }
+        if (i == 0u && isSubsurface)
+        {
+            // viewmode SssThickness 用: 太陽の透過に使った厚み(SkinTransmission と同じ組み立て)。
+            const bool hasGeometry = geomThicknessWs >= 0.0 && skin.shadowThicknessScale > 0.0;
+            sunThicknessDebug = float2(pinThicknessWs + (hasGeometry ? geomThicknessWs * skin.shadowThicknessScale : 0.0),
+                (hasGeometry || pinThicknessWs > 0.0) ? 1.0 : 0.0);
         }
     }
 
@@ -284,7 +340,7 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
         const uint lightClusterIndex = gLightingConstants.useClusters != 0
             ? ComputeClusterIndex(gLightingConstants, pixel, depth) : 0xFFFFFFFFu;
         lit += AccumulateLocalLights(gLightingConstants, gLinearClamp, lightClusterIndex, N, viewDir, worldPos, nDotV,
-            diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor,
+            diffuseColor, f0, alpha, alpha1, lobeMix, isSubsurface, skin, pinThicknessWs, sssIrradiance, foliageTranslucency, baseColor,
             energyCompensation, clearCoat, clearCoatAlpha);
     }
 
@@ -303,7 +359,16 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
 
     if (sssSplit)
     {
-        WriteSubsurfaceDiffuse(pixel, isSubsurface ? sssIrradiance : float3(0.0, 0.0, 0.0));
+        // PrePost: √アルベドを掛けてから分離する(SSS パスがぼかしの後にもう一度 √アルベドを掛ける = 細部が少しにじむ)。
+        const float3 preAlbedo = skinAlbedoPrePost ? sqrt(max(baseColor * (1.0 - metallic), 0.0)) : float3(1.0, 1.0, 1.0);
+        if (debugLighting == kDebugLightingSssThickness)
+        {
+            WriteSubsurfaceDiffuse(pixel, isSubsurface ? float3(sunThicknessDebug, 1.0) : float3(0.0, 0.0, 0.0));
+        }
+        else
+        {
+            WriteSubsurfaceDiffuse(pixel, isSubsurface ? sssIrradiance * preAlbedo : float3(0.0, 0.0, 0.0));
+        }
     }
 
     return float4(lit, 1.0);

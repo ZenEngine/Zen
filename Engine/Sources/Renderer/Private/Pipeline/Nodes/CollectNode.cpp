@@ -13,6 +13,8 @@
 #include "../../VisBuffer/VisBufferResolvePass.h" // VisBufferResolveAsyncEnabled
 #include <ZnRenderer/FoliageFeature.h> // kFoliageImpostorViewsPerAxis
 #include <ZnRenderer/MaterialCollectionBuffer.h> // Material Parameter Collection の値バッファ Flush
+#include <ZnRenderer/SubsurfaceProfileBuffer.h>  // 肌のプロファイルの表の Flush
+#include "../../Lighting/SubsurfaceScatteringPass.h" // 既定のプロファイル(r.SSS.*)
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
@@ -81,6 +83,11 @@ namespace zen
 		ctx.scene.GetMaterialSystem().Flush(ctx.graph);
 		// Material Parameter Collection の値(実行時に書き換わる)も同じ位置で dirty 範囲をコピーする。
 		ctx.scene.GetMaterialCollectionBuffer().Flush(ctx.graph);
+		// 肌のプロファイルの表: 枠 0 = 既定のプロファイル(r.SSS.* の今の値)を置いてから、変わっていれば GPU へ転送する
+		// (値が同じなら印は立たない = CVar を触らないフレームは転送しない)。
+		SubsurfaceProfileBuffer& subsurfaceProfiles{ ctx.scene.GetSubsurfaceProfiles() };
+		subsurfaceProfiles.Table().SetDefault(SubsurfaceScatteringPass::CurrentProfileGpu());
+		subsurfaceProfiles.Flush(ctx.graph, SubsurfaceScatteringPass::CurrentMaxRadiusU());
 		// コンピュートスキニング(全読みパスより前)。「同一 frameIndex の再呼び出しは no-op」契約には device のフレーム番号を渡す
 		// (viewport ローカルの FrameIndex だと 2 つ目の viewport が別フレームに見えて二重 dispatch / 取りこぼしになる)。
 		ctx.scene.GetSkinningFeature().AddPasses(ctx.graph, ctx.frameIndex);

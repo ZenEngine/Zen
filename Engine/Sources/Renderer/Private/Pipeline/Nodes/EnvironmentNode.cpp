@@ -340,6 +340,7 @@ namespace zen
 					constants.ssaoIndex = rhi::InvalidBindlessIndex;
 					constants.cloudShadowMapIndex = rhi::InvalidBindlessIndex; // ゼロ初期化 = 有効 index 0 なので明示
 					constants.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;  // キャプチャは SSS 分離なし(肌も通常ライティング)
+					constants.sssProfileBufferIndex = rhi::InvalidBindlessIndex; // プロファイルの表なし = パス定数の既定
 					// ---- 影(CSM + ローカル)と GI ボリューム: メインのライティングと同じ充填。 ----
 					ShadowLightingSrvs shadowSrvs{};
 					for (uint32_t i{ 0 }; i < sunShadow.count; ++i)

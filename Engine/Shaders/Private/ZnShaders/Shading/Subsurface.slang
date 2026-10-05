@@ -36,6 +36,62 @@ public float DecodeSubsurfaceThickness(float gbufferAlpha)
     return saturate(gbufferAlpha / kSubsurfaceAlphaScale);
 }
 
+// ---- プロファイルの表(Docs/Design/SubsurfaceScattering.md §8.1)----
+// シーンごとに 256 枠(枠 0 = 既定のプロファイル = r.SSS.*)。G-Buffer2 の b に枠番号(n / 255)、a に 1 − Subsurface Scale を書く
+// (どちらも 0 = v1 と同じ意味 = 枠 0・等倍。クリアコートの量/粗さと同じ枡だが、シェーディングモデルは排他なので肌画素では空いている)。
+// 1 要素 = 80B の平らな struct(C++ の SubsurfaceProfileGpu と同じ並び。配列メンバを持たない)。
+public struct SubsurfaceProfileGpu
+{
+    public float3 diffusionDistance;       // Burley の d(ワールド単位)。チャネルごと
+    public float transmission;             // 背面光の透過の強さ
+
+    public float thicknessScale;           // 厚みピン 1.0 のワールド距離
+    public float shadowThickness;          // シャドウ深度差 → 厚みの倍率
+    public float roughness0;               // 二層鏡面: 鋭い方の粗さ倍率
+    public float roughness1;               // 二層鏡面: 広い方の粗さ倍率
+
+    public float3 boundaryBleed;           // 境界の色(0 = 有効な重みだけで正規化)
+    public float lobeMix;                  // 二層鏡面: 広い方の重み(0 = 単層)
+
+    public float3 transmissionTint;        // 透過光の色の補正
+    public float transmissionNormalScale;  // 透過の前方散乱ローブの法線の歪み
+
+    public uint albedoMode;                // 0 = Post / 1 = PrePost
+    public uint pad0;
+    public uint pad1;
+    public uint pad2;
+};
+public static const uint kSubsurfaceProfileStride = 80;
+public static const uint kSubsurfaceProfileCapacity = 256;
+public static const uint kSubsurfaceAlbedoModePost = 0;     // ぼかした放射照度にアルベドを掛ける
+public static const uint kSubsurfaceAlbedoModePrePost = 1;  // 分離の前に √アルベド、ぼかしの後にもう一度 √アルベド
+public static const float kSubsurfaceTransmissionNormalScaleDefault = 0.3;
+
+// 表から 1 要素を読む。バッファは 1 本(descriptor の index は一様)で、画素ごとに変わるのは要素の位置だけ = nonuniform は要らない。
+public SubsurfaceProfileGpu LoadSubsurfaceProfile(uint profileBufferIndex, uint slot)
+{
+    ByteAddressBuffer profiles = (DescriptorHandle<ByteAddressBuffer>)profileBufferIndex;
+    return profiles.Load<SubsurfaceProfileGpu>(min(slot, kSubsurfaceProfileCapacity - 1) * kSubsurfaceProfileStride);
+}
+
+// G-Buffer2 の b → 枠番号(0..255)。
+public uint DecodeSubsurfaceProfileSlot(float gbuffer2B)
+{
+    return uint(saturate(gbuffer2B) * 255.0 + 0.5);
+}
+
+// G-Buffer2 の a → Subsurface Scale(肌らしさの強さ。0 = 既定モデルと同じ結果 / 1 = 肌)。a は 1 − Scale で持つ。
+public float DecodeSubsurfaceScale(float gbuffer2A)
+{
+    return 1.0 - saturate(gbuffer2A);
+}
+
+// マテリアルの evalSubsurfaceProfile / evalSubsurfaceScale → G-Buffer2 の b / a。
+public float2 EncodeSubsurfaceProfileGBuffer(float profileSlot, float scale)
+{
+    return float2(clamp(profileSlot, 0.0, 255.0) / 255.0, 1.0 - saturate(scale));
+}
+
 // ---- Burley 正規化拡散プロファイル(Christensen-Burley 2015)----
 // R(r) = A (e^{-r/d} + e^{-r/(3d)}) / (8π d r)。A(アルベド)は正規化で消えるので持たない。
 // d は色別の拡散距離(ワールド単位)。
@@ -89,10 +145,11 @@ public float3 BurleyTransmittance(float thicknessWs, float3 d)
 // 単純なラップ(dot·0.5+0.5)は terminator(dot(-n,l)=0)で 0.5 残り、厚い胴体の明暗境界に帯状の漏れを
 // 作るので使わない。terminator の漏れは前方散乱側(逆光で見たときの縁の透け)だけに限られ、それも
 // シャドウ深度差の厚みで減衰する。
-public float TransmissionGeometry(float3 n, float3 v, float3 l)
+// normalScale = 前方散乱ローブの法線の歪み(プロファイルの値。既定 0.3)。
+public float TransmissionGeometry(float3 n, float3 v, float3 l, float normalScale)
 {
     const float backLambert = saturate(dot(-n, l));
-    const float3 h = normalize(l + n * 0.3);
+    const float3 h = normalize(l + n * normalScale);
     const float forward = pow(saturate(dot(v, -h)), 4.0);
     return 0.5 * (backLambert + forward);
 }

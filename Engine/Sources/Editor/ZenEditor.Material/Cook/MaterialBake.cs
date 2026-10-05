@@ -169,9 +169,12 @@ namespace ZenEditor.Material.Cook
             AssetTypeId assetTypeId,
             AssetId root,
             IEnumerable<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData> values,
-            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> textures)
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> textures,
+            AssetId subsurfaceProfile = default)
         {
-            var product = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root };
+            // subsurfaceProfile: 有効 = プロファイルの上書き(ランタイムが根へ結び付けるときに、根の指定の代わりに使う)。
+            // 枠番号の欄の位置は根のもの(インスタンスの product には載せない = SubsurfaceProfileOffsetPlusOne は 0 のまま)。
+            var product = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root, SubsurfaceProfile = subsurfaceProfile };
             product.ValueOverrides.AddRange(values);
             product.TextureOverrides.AddRange(textures);
             byte[] payload = product.Build();
@@ -184,6 +187,7 @@ namespace ZenEditor.Material.Cook
                 IsProduct = true,
             };
             header.Imports.AddRange(product.TextureOverrides.Select(t => t.Texture)
+                .Append(subsurfaceProfile)
                 .Prepend(root)
                 .Where(id => id.IsValid)
                 .Distinct()

@@ -66,6 +66,8 @@ internal static partial class DependencyScanner
     [GeneratedRegex("#include\\s+\"([^\"]+)\"")]
     private static partial Regex IncludeRegex();
 
-    [GeneratedRegex("^\\s*import\\s+([A-Za-z0-9_.]+)\\s*;", RegexOptions.Multiline)]
+    // `__exported import X;`(X を再エクスポートする import)も依存として拾う。拾わないと、再エクスポートされたモジュールだけを
+    // 変えたときに、それを間接的に使うパスのジョブキーが変わらず [skip] される(古い DXIL と定数ミラーが残る)。
+    [GeneratedRegex("^\\s*(?:__exported\\s+)?import\\s+([A-Za-z0-9_.]+)\\s*;", RegexOptions.Multiline)]
     private static partial Regex ImportRegex();
 }

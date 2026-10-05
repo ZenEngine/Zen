@@ -121,6 +121,8 @@ namespace zen
 				constants.width = width;
 				constants.height = height;
 				constants.radianceClamp = settings.radianceClamp;
+				constants.sssProfileBufferIndex = inputs.subsurfaceProfileSrv; // ゼロ初期化は有効 index 0 なので必ず明示する
+				constants.sssMaxSteps = settings.subsurfaceMaxSteps;
 				commandContext.SetPipeline(pipeline);
 				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: invViewProj/cameraWorldPos
 				UploadPassConstants(*device, commandContext, constants);

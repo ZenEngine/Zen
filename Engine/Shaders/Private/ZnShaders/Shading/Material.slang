@@ -167,8 +167,9 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     // 224/255 = Unlit)。
     const float2 clearCoat = material.evalClearCoat(ctx, params);
     const bool unlit = material.isUnlit();
+    const float subsurfaceThickness = material.evalSubsurfaceThickness(ctx, params);
     o.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
-        material.evalSubsurfaceThickness(ctx, params), material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
+        subsurfaceThickness, material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
     o.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
     o.normal = OctEncode(normalize(surface.normalWS));
     // 幾何スペキュラ AA: 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
@@ -176,10 +177,12 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     // 入力は**補間頂点法線**(ctx.normalWS)= VisBuffer リゾルブが解析的に出せるのと同じ量にして
     // 両経路の見た目を一致させる(法線マップ由来の分散は cook 側の mip フィルタで別途扱う)。
     // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA を掛ける(最もちらつきやすい層)。
+    // 肌は b/a = プロファイルの枠番号 / 1 − Subsurface Scale(既定の肌 = 0/0 = 枠 0・等倍)。
     const float3 normalDdx = ddx(ctx.normalWS);
     const float3 normalDdy = ddy(ctx.normalWS);
     o.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdx, normalDdy,
-        gSpecularAaStrength), surface.metallic, FilterClearCoatGeometric(clearCoat, normalDdx, normalDdy, gSpecularAaStrength));
+        gSpecularAaStrength), surface.metallic, FilterClearCoatGeometric(clearCoat, normalDdx, normalDdy, gSpecularAaStrength),
+        subsurfaceThickness, material.evalSubsurfaceProfile(ctx, params), material.evalSubsurfaceScale(ctx, params));
     return o;
 }
 

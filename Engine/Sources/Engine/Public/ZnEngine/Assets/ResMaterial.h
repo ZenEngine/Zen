@@ -356,6 +356,7 @@ namespace zen
 		bool _usesSubsurface{ false };
 		Guid _subsurfaceProfile{};
 		uint32_t _subsurfaceProfileOffset{ kNoSubsurfaceProfileOffset };
+		Guid _cookedSubsurfaceProfile{}; // cook 済みインスタンスのプロファイルの上書き(無効 = 根の指定のまま。Link で適用)
 		MaterialRtSource _rtSources[kMaterialRtSourceCount]{}; // レイトレースの所在(LoadProduct で解決。無い / 旧 cooked は全部 invalid)
 		// チャンク存在フラグ(LoadProduct で確定。バイト列の empty() と違い evict で変わらない)。
 		bool _fromProduct{ false }; // FromParamBlock(bulk 無し)は eviction 対象外

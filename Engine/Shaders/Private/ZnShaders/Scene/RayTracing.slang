@@ -26,6 +26,9 @@ public static const uint kRtShadeEntryBytes = 64;
 public static const uint kRtInvalidIndex = 0xFFFFFFFF;
 /** materialFlags bit0: ブロックが既定マテリアルレイアウト(GpuMaterial 32B。粗さ +16 / 金属度 +20)。 */
 public static const uint kRtMaterialDefaultLayout = 1u << 0;
+/** materialFlags bit6: 肌(サブサーフェス)。bit16..23 = プロファイルの枠番号(シーンの表)。 */
+public static const uint kRtMaterialSubsurface = 1u << 6;
+public static const uint kRtMaterialSubsurfaceSlotShift = 16;
 /** materialFlags bit1: マスクの候補をアルファテストする(Masked で、マスクとしきい値の所在が分かっている)。 */
 public static const uint kRtMaterialAlphaTested = 1u << 1;
 /** materialFlags bit2: ベースカラーの所在が分かっている(無ければ灰)。 */

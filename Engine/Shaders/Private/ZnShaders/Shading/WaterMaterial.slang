@@ -849,7 +849,7 @@ public float4 ShadeWater(WaterShadingHeader header, WaterVsOut input,
         const float alphaL = max(roughness * roughness, 1e-3);
         // クラスタ(clusterIndex 有効)か全件走査。遅延と同じ共有関数(SceneLighting.AccumulateLocalLights)。
         localLit = AccumulateLocalLights(gLightingConstants, gLinearClamp, clusterIndex, N, V, input.positionWS, NoV,
-            scatterColor, f0v, alphaL, alphaL, 0.0, false, 0.0, localIrradiance);
+            scatterColor, f0v, alphaL, alphaL, 0.0, false, NoSkinLightParams(), 0.0, localIrradiance);
     }
 
     // ---- 合成(foam は拡散面として上書き)----

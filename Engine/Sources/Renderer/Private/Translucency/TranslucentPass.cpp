@@ -41,6 +41,7 @@ namespace zen
 	light.ssaoIndex = rhi::InvalidBindlessIndex;
 	light.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 	light.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
+	light.sssProfileBufferIndex = rhi::InvalidBindlessIndex; // プロファイルの表なし = パス定数の既定
 	light.skyIrradianceShIndex = lighting.skyIrradianceShSrv;
 	light.prefilteredEnvIndex = lighting.prefilteredEnvSrv;
 	light.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;

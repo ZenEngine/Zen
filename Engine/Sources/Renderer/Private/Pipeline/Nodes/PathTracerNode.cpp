@@ -7,6 +7,8 @@
 
 #include "../../RayTracing/PathTracerPass.h"
 
+#include <ZnRenderer/SubsurfaceProfileBuffer.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
@@ -27,6 +29,13 @@
 
 namespace zen
 {
+	namespace
+	{
+		// 肌のランダムウォーク(SubsurfaceScattering.md §8.10)。正解比較用。0 で肌も拡散面として描く(ぼかし無しの参照)。
+		CVarInt GCVarPathTracerSssSteps(u8"r.PathTracer.SssSteps", 128,
+			u8"パストレーサ: 肌の体積内ランダムウォークの散乱回数の上限(0 = 無効 = 肌も拡散面)。上限に達した経路は入口から拡散として出す");
+	}
+
 	void PathTracerNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::AfterLighting, 10)
@@ -75,6 +84,7 @@ namespace zen
 			PathTracerSettings ptSettings{};
 			ptSettings.maxBounces = static_cast<uint32_t>(std::clamp(bounces, 1, 16));
 			ptSettings.radianceClamp = std::fmax(GCVarPathTracerClamp.Get(), 0.0f);
+			ptSettings.subsurfaceMaxSteps = static_cast<uint32_t>(std::clamp(GCVarPathTracerSssSteps.Get(), 0, 1024));
 
 			PathTracerInputs ptInputs{};
 			ptInputs.tlasSrv = scene->GetRayTracingScene().TlasSrv();
@@ -85,6 +95,7 @@ namespace zen
 			ptInputs.directionalLights = directionalLights;
 			ptInputs.pointLights = pointLights;
 			ptInputs.spotLights = spotLights;
+			ptInputs.subsurfaceProfileSrv = scene->GetSubsurfaceProfiles().SrvIndex();
 			sceneColor = _pathTracerPass->AddPass(graph, ptInputs, view, ptSettings);
 			ctx.Write<SceneColorProduct>(sceneColor);
 			}

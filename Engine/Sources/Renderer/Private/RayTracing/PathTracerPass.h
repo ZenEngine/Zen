@@ -28,6 +28,7 @@ namespace zen
 		const DirectionalLightFeature* directionalLights{ nullptr };
 		const PointLightFeature* pointLights{ nullptr };
 		const SpotLightFeature* spotLights{ nullptr };
+		uint32_t subsurfaceProfileSrv{ 0xFFFFFFFFu };           // 肌のプロファイルの表(無効 = 肌も拡散面として描く)
 	};
 
 	/** パストレーサの設定(CVar 由来。RenderPipeline が毎フレーム充填)。 */
@@ -35,6 +36,7 @@ namespace zen
 	{
 		uint32_t maxBounces{ 4 };    // 最大バウンス数(1 = 直接光のみ)
 		float radianceClamp{ 0.0f }; // パス放射輝度の上限(0 = クランプなし=完全無バイアス)
+		uint32_t subsurfaceMaxSteps{ 128 }; // 肌のランダムウォークの散乱回数の上限(0 = 無効 = 肌も拡散面として描く)
 	};
 
 	/**

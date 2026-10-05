@@ -1,4 +1,5 @@
 #include "SubsurfaceScatteringPass.h"
+#include <ZnRenderer/SubsurfaceProfileTable.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -11,7 +12,9 @@
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
-#include <Passes/SubsurfaceScattering.CsSubsurfaceScattering.g.h>
+#include <Passes/SubsurfaceScattering.PsSubsurfaceDisk.g.h>
+#include "../Translucency/TranslucentPass.h" // kSceneColorHdrFormat
+#include <ZnRenderer/SubsurfaceProfileBuffer.h> // 核の組(kSubsurfaceKernel*)
 
 namespace zen
 {
@@ -27,8 +30,16 @@ namespace zen
 			u8"緑チャネルの拡散距離 / 赤(肌は赤が最も深く散乱する)");
 		static CVarFloat GCVarSssBlueRatio(u8"r.SSS.BlueRatio", 0.2f,
 			u8"青チャネルの拡散距離 / 赤");
-		static CVarInt GCVarSssSamples(u8"r.SSS.Samples", 24,
-			u8"円盤サンプル数(中心込み。TAA で収束するので 16-32 が実用域)");
+		static CVarInt GCVarSssQuality(u8"r.SSS.Quality", 2,
+			u8"肌 SSS の品質段(0 = 分離型 11 タップ / 1 = 分離型 17 タップ / 2 = 円盤 上限 24 / 3 = 円盤 上限 48)");
+		static CVarInt GCVarSssMethod(u8"r.SSS.Method", -1,
+			u8"ぼかしの方式(-1 = 品質段に従う。時間方向の蓄積が無いビューは分離型へ落とす / 0 = 円盤 / 1 = 分離型)");
+		static CVarInt GCVarSssSamples(u8"r.SSS.Samples", 0,
+			u8"円盤サンプル数の上限(中心込み)の上書き。0 = 品質段の値(24 / 48)");
+		static CVarFloat GCVarSssSamplesPerPixel(u8"r.SSS.SamplesPerPixel", 2.0f,
+			u8"円盤: 半径 1 画素あたりのサンプル数(n = clamp(ceil(半径px × これ), 4, 上限))。0 = 常に上限");
+		static CVarFloat GCVarSssSeparableFollowSurface(u8"r.SSS.Separable.FollowSurface", 1.0f,
+			u8"分離型: 深度差のあるサンプルの値を中心値へ寄せる強さ(0 = 寄せない)");
 		static CVarFloat GCVarSssMaxRadiusU(u8"r.SSS.MaxRadiusU", 0.97f,
 			u8"半径サンプルの CDF 上限(裾の切り捨て。0.97 ≈ 3.5d)");
 		static CVarFloat GCVarSssDepthReject(u8"r.SSS.DepthReject", 3.0f,
@@ -37,6 +48,8 @@ namespace zen
 			u8"背面光の透過強度(0 = 無効)。厚みピンが薄いほど耳・鼻が透ける");
 		static CVarFloat GCVarSssThicknessCm(u8"r.SSS.ThicknessCm", 2.0f,
 			u8"マテリアルの追加厚み 1.0 に対応する実距離(cm)");
+		static CVarFloat GCVarSssAmbientTransmission(u8"r.SSS.AmbientTransmission", 0.5f,
+			u8"環境光の透過の強さ(0 = 無効)。厚みピンのある肌が、影・屋内でも裏からの環境光で透ける");
 		static CVarFloat GCVarSssShadowThickness(u8"r.SSS.ShadowThickness", 1.0f,
 			u8"シャドウマップ深度差から求める透過厚みの倍率(0 = 使わず追加厚みのみ)");
 		static CVarFloat GCVarSssRoughness0(u8"r.SSS.Roughness0", 0.75f,
@@ -50,14 +63,107 @@ namespace zen
 	SubsurfaceScatteringPass::SubsurfaceScatteringPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
-		rhi::ComputePipelineDesc desc{};
-		desc.computeShader = shaders.GetBytecode("Passes.SubsurfaceScattering", "CsSubsurfaceScattering");
-		desc.debugName = u8"SubsurfaceScatteringPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		const auto makePipeline = [&](const char* pixelEntry, const rhi::TextureFormat format, const bool additive, const char8_t* name)
+		{
+			rhi::GraphicsPipelineDesc desc{};
+			desc.vertexShader = shaders.GetBytecode("Passes.SubsurfaceScattering", "VsSubsurfaceScattering");
+			desc.pixelShader = shaders.GetBytecode("Passes.SubsurfaceScattering", pixelEntry);
+			desc.topology = rhi::PrimitiveTopology::TriangleList;
+			desc.raster.cullMode = rhi::CullMode::None;
+			desc.depthStencil.depthTestEnable = false;
+			desc.depthStencil.depthWriteEnable = false;
+			desc.numColorTargets = 1;
+			desc.colorFormats[0] = format;
+			if (additive)
+			{
+				// シーンカラーへ加算(肌の鏡面はライティングが既に書いている)。alpha は触らない(src alpha = 0)。
+				desc.blend[0].blendEnable = true;
+				desc.blend[0].srcColor = rhi::BlendFactor::One;
+				desc.blend[0].dstColor = rhi::BlendFactor::One;
+				desc.blend[0].colorOp = rhi::BlendOp::Add;
+				desc.blend[0].srcAlpha = rhi::BlendFactor::One;
+				desc.blend[0].dstAlpha = rhi::BlendFactor::One;
+				desc.blend[0].alphaOp = rhi::BlendOp::Add;
+			}
+			desc.depthFormat = rhi::TextureFormat::Undefined;
+			desc.debugName = name;
+			return psoCache.GetOrCreate(desc);
+		};
+		_diskPipeline = makePipeline("PsSubsurfaceDisk", kSceneColorHdrFormat, true, u8"SubsurfaceDiskPipeline");
+		_separableHPipeline = makePipeline("PsSubsurfaceSeparableH", rhi::TextureFormat::R16G16B16A16_Float, false,
+			u8"SubsurfaceSeparableHPipeline");
+		_separableVPipeline = makePipeline("PsSubsurfaceSeparableV", kSceneColorHdrFormat, true, u8"SubsurfaceSeparableVPipeline");
 	}
 
 	SubsurfaceScatteringPass::~SubsurfaceScatteringPass()
 	{
+	}
+
+	float SubsurfaceScatteringPass::CurrentAmbientTransmission()
+	{
+		return (std::max)(GCVarSssAmbientTransmission.Get(), 0.0f);
+	}
+
+	float SubsurfaceScatteringPass::CurrentMaxRadiusU()
+	{
+		return std::clamp(GCVarSssMaxRadiusU.Get(), 0.5f, 0.995f);
+	}
+
+	SubsurfaceBlurSettings SubsurfaceScatteringPass::CurrentBlurSettings(const bool temporalAccumulation)
+	{
+		return ResolveBlurSettings(GCVarSssQuality.Get(), GCVarSssMethod.Get(), GCVarSssSamples.Get(),
+			GCVarSssSamplesPerPixel.Get(), GCVarSssSeparableFollowSurface.Get(), temporalAccumulation);
+	}
+
+	SubsurfaceBlurSettings SubsurfaceScatteringPass::ResolveBlurSettings(const int32_t quality, const int32_t method,
+		const int32_t samplesOverride, const float samplesPerPixel, const float followSurface,
+		const bool temporalAccumulation) noexcept
+	{
+		// 段の表(§8.8)。半解像度(段 0)は未実装 = 段 0 もフル解像度で描く。
+		struct Tier final
+		{
+			bool separable;
+			uint32_t maxSamples;
+			uint32_t thicknessTaps;
+		};
+		constexpr Tier kTiers[4]{
+			{ true, 24, 1 },
+			{ true, 24, 4 },
+			{ false, 24, 4 },
+			{ false, 48, 9 },
+		};
+		const int32_t tierIndex{ std::clamp(quality, 0, 3) };
+		const Tier& tier{ kTiers[tierIndex] };
+
+		SubsurfaceBlurSettings settings{};
+		// 円盤のノイズは時間方向の蓄積で収束させる前提。蓄積が走らないビューでは段に関わらず分離型(乱数を使わない)。
+		settings.separable = method == 1 || (method != 0 && (tier.separable || !temporalAccumulation));
+		settings.maxSamples = static_cast<uint32_t>(std::clamp(samplesOverride > 0 ? samplesOverride : static_cast<int32_t>(tier.maxSamples), 1, 128));
+		settings.samplesPerPixel = (std::max)(samplesPerPixel, 0.0f);
+		// 核の組: 段 0 だけ片側 5、それ以外(段 1 と、段 2・3 から落ちてきたとき)は片側 8。
+		const bool lowKernel{ tierIndex == 0 };
+		settings.kernelBase = lowKernel ? kSubsurfaceKernelBaseLow : kSubsurfaceKernelBaseHigh;
+		settings.kernelTaps = lowKernel ? kSubsurfaceKernelTapsLow : kSubsurfaceKernelTapsHigh;
+		settings.followSurface = (std::max)(followSurface, 0.0f);
+		settings.thicknessTaps = tier.thicknessTaps;
+		return settings;
+	}
+
+	SubsurfaceProfileGpu SubsurfaceScatteringPass::CurrentProfileGpu()
+	{
+		// CVar に無い項目(境界の色・透過の色/法線の歪み・アルベドの掛け方)は SubsurfaceProfileGpu の既定値 = v1 と同じ見た目。
+		const SubsurfaceProfile profile{ CurrentProfile() };
+		SubsurfaceProfileGpu gpu{};
+		gpu.diffusionDistance[0] = profile.diffusionDistanceWs.GetX();
+		gpu.diffusionDistance[1] = profile.diffusionDistanceWs.GetY();
+		gpu.diffusionDistance[2] = profile.diffusionDistanceWs.GetZ();
+		gpu.transmission = profile.transmissionScale;
+		gpu.thicknessScale = profile.thicknessScaleWs;
+		gpu.shadowThickness = profile.shadowThicknessScale;
+		gpu.roughness0 = profile.specularLobe.GetX();
+		gpu.roughness1 = profile.specularLobe.GetY();
+		gpu.lobeMix = profile.specularLobe.GetZ();
+		return gpu;
 	}
 
 	SubsurfaceProfile SubsurfaceScatteringPass::CurrentProfile()
@@ -88,22 +194,14 @@ namespace zen
 		return graph.CreateTexture(u8"SssDiffuse", desc);
 	}
 
-	RGTextureHandle SubsurfaceScatteringPass::AddPass(RenderGraph& graph, const RenderView& view,
+	void SubsurfaceScatteringPass::AddPass(RenderGraph& graph, const RenderView& view,
 		RGTextureHandle sceneColor, RGTextureHandle sssDiffuse,
 		RGTextureHandle gbufferBaseColor, RGTextureHandle gbufferRoughnessMetallic, RGTextureHandle sceneDepth,
-		const uint32_t temporalNoiseIndex)
+		const uint32_t temporalNoiseIndex, const uint32_t profileBufferSrv, const uint32_t kernelBufferSrv,
+		const SubsurfaceBlurSettings& settings)
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
-
-		// 出力は新しいシーンカラー(SceneColorHdr は RTV のみで UAV 書き不可)。以降のスカイ/雲/半透明/
-		// グリッド/参照球は成果 SceneColor 経由でこちらへ **RTV(Load_Store)で描き込む**ため RenderTarget も必須。
-		rhi::TextureDesc outputDesc{};
-		outputDesc.width = width;
-		outputDesc.height = height;
-		outputDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
-		outputDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource | rhi::TextureUsage::RenderTarget;
-		const RGTextureHandle output{ graph.CreateTexture(u8"SceneColorSss", outputDesc) };
 
 		// 射影から深度線形化と tanHalfFov を取る(SSAOPass::UpdateGtaoConstants と同じ規約。
 		// 無限遠 reverse-Z: viewZ = mul / (add - depth) = near / depth)。
@@ -114,58 +212,80 @@ namespace zen
 		{
 			depthLinearizeAdd = -depthLinearizeAdd;
 		}
-		const Vector2f tanHalfFov{ 1.0f / ProjectionScaleX(proj), 1.0f / ProjectionScaleY(proj) };
 		const SubsurfaceProfile profile{ CurrentProfile() };
-		const uint32_t sampleCount{ static_cast<uint32_t>(std::clamp(GCVarSssSamples.Get(), 1, 128)) };
-		const float maxRadiusU{ std::clamp(GCVarSssMaxRadiusU.Get(), 0.5f, 0.995f) };
-		const float depthReject{ (std::max)(GCVarSssDepthReject.Get(), 0.1f) };
+
+		// 入力の添字(テクスチャ・核)以外は全パス共通。
+		sssgen::gSssCB base{};
+		base.width = width;
+		base.height = height;
+		base.sampleCount = settings.maxSamples;
+		base.samplesPerPixel = settings.samplesPerPixel;
+		base.depthLinearizeMul = depthLinearizeMul;
+		base.depthLinearizeAdd = depthLinearizeAdd;
+		base.maxRadiusU = CurrentMaxRadiusU();
+		base.depthRejectScale = (std::max)(GCVarSssDepthReject.Get(), 0.1f);
+		base.tanHalfFov = Vector2f{ 1.0f / ProjectionScaleX(proj), 1.0f / ProjectionScaleY(proj) };
+		base.noiseFrameIndex = temporalNoiseIndex;
+		base.profileBufferIndex = profileBufferSrv; // ゼロ初期化は有効 index 0 なので必ず明示する
+		base.diffusionDistanceWs = profile.diffusionDistanceWs;
+		base.kernelBufferIndex = kernelBufferSrv;
+		base.kernelBase = settings.kernelBase;
+		base.kernelTaps = settings.kernelTaps;
+		base.followSurface = settings.followSurface;
 
 		struct SssPassData
 		{
-			RGTextureSRV sceneColor{};
-			RGTextureSRV diffuse{};
+			RGTextureSRV input{};
 			RGTextureSRV baseColor{};
 			RGTextureSRV rm{};
 			RGTextureSRV depth{};
-			RGTextureUAV output{};
 		};
-		(void)graph.AddComputePass<SssPassData>(
-			u8"Passes.SubsurfaceScattering",
-			[&](ComputePassBuilder& builder, SssPassData& passData)
-			{
-				passData.sceneColor = builder.Read(graph.CreateSRV(sceneColor), rhi::PipelineAccess::SrvCompute);
-				passData.diffuse = builder.Read(graph.CreateSRV(sssDiffuse), rhi::PipelineAccess::SrvCompute);
-				passData.baseColor = builder.Read(graph.CreateSRV(gbufferBaseColor), rhi::PipelineAccess::SrvCompute);
-				passData.rm = builder.Read(graph.CreateSRV(gbufferRoughnessMetallic), rhi::PipelineAccess::SrvCompute);
-				passData.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvCompute);
-				passData.output = builder.Write(graph.CreateUAV(output));
-			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), width, height,
-				depthLinearizeMul, depthLinearizeAdd, tanHalfFov, profile, sampleCount, maxRadiusU, depthReject, temporalNoiseIndex](
-				const RenderGraphRegistry& registry, const SssPassData& passData, rhi::CommandContext& commandContext)
-			{
-				sssgen::gSssCB constants{};
-				constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
-				constants.sssDiffuseIndex = registry.GetSrvIndex(passData.diffuse);
-				constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
-				constants.rmIndex = registry.GetSrvIndex(passData.rm);
-				constants.depthIndex = registry.GetSrvIndex(passData.depth);
-				constants.outputUavIndex = registry.GetUavIndex(passData.output);
-				constants.width = width;
-				constants.height = height;
-				constants.sampleCount = sampleCount;
-				constants.depthLinearizeMul = depthLinearizeMul;
-				constants.depthLinearizeAdd = depthLinearizeAdd;
-				constants.maxRadiusU = maxRadiusU;
-				constants.tanHalfFov = tanHalfFov;
-				constants.depthRejectScale = depthReject;
-				constants.noiseFrameIndex = temporalNoiseIndex;
-				constants.diffusionDistanceWs = profile.diffusionDistanceWs;
-				commandContext.SetPipeline(pipeline);
-				SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			});
-		return output;
+		// 1 回ぶんの全画面パス(input をぼかして target へ描く)。
+		const auto addBlur = [&](const char8_t* name, const rhi::PipelineHandle pipeline, const RGTextureHandle input,
+			const RGTextureHandle target, const rhi::RenderTargetAction action)
+		{
+			(void)graph.AddRasterPass<SssPassData>(name,
+				[&](RasterPassBuilder& builder, SssPassData& passData)
+				{
+					passData.input = builder.Read(graph.CreateSRV(input), rhi::PipelineAccess::SrvPixel);
+					passData.baseColor = builder.Read(graph.CreateSRV(gbufferBaseColor), rhi::PipelineAccess::SrvPixel);
+					passData.rm = builder.Read(graph.CreateSRV(gbufferRoughnessMetallic), rhi::PipelineAccess::SrvPixel);
+					passData.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvPixel);
+					(void)builder.UseColorTarget(graph.CreateRTV(target), action);
+				},
+				[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), base](
+					const RenderGraphRegistry& registry, const SssPassData& passData, rhi::CommandContext& commandContext)
+				{
+					sssgen::gSssCB constants{ base };
+					constants.sssDiffuseIndex = registry.GetSrvIndex(passData.input);
+					constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
+					constants.rmIndex = registry.GetSrvIndex(passData.rm);
+					constants.depthIndex = registry.GetSrvIndex(passData.depth);
+					commandContext.SetPipeline(pipeline);
+					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+				});
+		};
+
+		// 分離型は核(プロファイルごとに CPU で事前積分)が要る。核が無い(表が未転送・scene 無し)なら円盤で描く。
+		const bool separable{ settings.separable && kernelBufferSrv != rhi::InvalidBindlessIndex
+			&& profileBufferSrv != rhi::InvalidBindlessIndex && settings.kernelTaps > 0 };
+		if (!separable)
+		{
+			addBlur(u8"Passes.SubsurfaceScattering", _diskPipeline, sssDiffuse, sceneColor, rhi::RenderTargetAction::Load_Store);
+			return;
+		}
+		// 横: 分離バッファ → 中間(0 でクリア。非肌は discard で 0 のまま)。縦: 中間 → シーンカラーへ加算。
+		rhi::TextureDesc intermediateDesc{};
+		intermediateDesc.width = width;
+		intermediateDesc.height = height;
+		intermediateDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		intermediateDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle intermediate{ graph.CreateTexture(u8"SssSeparableIntermediate", intermediateDesc) };
+		addBlur(u8"Passes.SubsurfaceScattering.SeparableH", _separableHPipeline, sssDiffuse, intermediate,
+			rhi::RenderTargetAction::Clear_Store);
+		addBlur(u8"Passes.SubsurfaceScattering.SeparableV", _separableVPipeline, intermediate, sceneColor,
+			rhi::RenderTargetAction::Load_Store);
 	}
 }

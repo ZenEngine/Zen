@@ -91,5 +91,15 @@ namespace ZenEditor.Material
         [ObservableProperty]
         [ZnProperty]
         public partial List<MaterialTextureOverride> TextureOverrides { get; set; } = new();
+
+        /// <summary>
+        /// サブサーフェスのプロファイルの上書き(Docs/Design/SubsurfaceScattering.md §8.1)。有効な参照 = 上書き、
+        /// 無効(既定)= 親の指定を引き継ぐ。根が Shading Model = SubsurfaceProfile のときだけ効く(それ以外は cook が警告して落とす)。
+        /// 「親の指定を外して既定のプロファイルへ戻す」は表現できない(戻したいときは既定値のプロファイル資産を指定する)。
+        /// cook では Hard import = 閉包に入る。
+        /// </summary>
+        [ObservableProperty]
+        [ZnProperty]
+        public partial HardAssetId<SubsurfaceProfileAsset> SubsurfaceProfile { get; set; }
     }
 }

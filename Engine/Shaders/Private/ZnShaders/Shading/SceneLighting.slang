@@ -151,11 +151,20 @@ public struct LightingPassConstants
     public uint sssDiffuseUavIndex;
     public float sssTransmissionScale;   // 背面光の透過強度(0 = 透過なし)
     public float sssThicknessScaleWs;    // G-Buffer の厚み 1.0 に対応するワールド距離
-    public float _sssPad0;
+    // プロファイルの表の SRV(Subsurface.slang の SubsurfaceProfileGpu × 256。無効 = 表なし)。遅延ライティングは肌画素ごとに
+    // G-Buffer の枠番号で 1 要素を読み、その値を光のループへ**引数で**渡す(SkinLightParams)。この構造体の sss* は
+    // 「表が無いとき」の既定のプロファイル。光のループの中で c.sss* を直接読まない(画素ごとのプロファイルが届かなくなる)。
+    public uint sssProfileBufferIndex;
     public float3 sssDiffusionDistanceWs; // 色別の拡散距離 d(Burley。透過率の減衰に使う)
-    public float _sssPad1;
+    // 透過の厚み(シャドウ深度差)を平均するタップ数(1 / 4 / 9。0 は 1 と同じ。品質段が決める。SubsurfaceScattering.md §8.7)。
+    public uint sssThicknessTaps;
     public float3 sssSpecularLobe;        // 肌の二層鏡面: (粗さ倍率 0, 粗さ倍率 1, ローブ 1 の重み)。重み 0 = 単層
     public float sssShadowThicknessScale; // シャドウマップ深度差 → 透過厚みの倍率(0 = 幾何厚みを使わない)
+    // 環境光の透過の強さ(r.SSS.AmbientTransmission。0 = 無し)。肌の裏側の遮蔽は分からないので 1 未満で抑える(§8.3)。
+    public float sssAmbientTransmission;
+    public float _sssPad2;
+    public float _sssPad3;
+    public float _sssPad4;
 
     // ---- 水パス専用(WaterNode が充填。他パスは 0 = 無効。transient のグラフ資源は BuildGraph でしか index が
     //      確定しないので、PrepareView で upload する海ヘッダではなくここに載せる)----
@@ -189,6 +198,8 @@ public static const uint kDebugLightingOnly = 1;       // アルベド = 中間�
 public static const uint kDebugLightingDetail = 2;     // アルベドだけ潰す(粗さ/金属度は保つ = 法線マップ)
 public static const uint kDebugLightingDirectOnly = 3; // 環境光/IBL/GI/SSR を落とす
 public static const uint kDebugLightingIndirectOnly = 4; // 直接光の全灯を落とす
+// 肌の分離バッファへ厚みを書く(r = 太陽の透過に使った厚み [m] / g = 1: 厚みの情報あり・0: なし(透過しない)/ b = 1: 肌)。
+public static const uint kDebugLightingSssThickness = 5;
 
 /** デバッグビューが「ニュートラルアルベド」を要求するか(30/31)。中間グレー 0.18 = 18% リフレクタ。 */
 public bool DebugLightingNeutralAlbedo(uint mode)
@@ -290,10 +301,32 @@ public float ShadowCascadeSplitNear(LightingPassConstants c, uint cascade)
     return (cascade == 0) ? c.shadowRangeNear : c.shadowSplits[cascade - 1];
 }
 
+// 透過の厚みを平均するタップの位置(テクセル単位。SubsurfaceScattering.md §8.7)。
+//  1 タップ = 中心 / 4 タップ = 2×2(±0.75)/ 9 タップ = 3×3(−1.5, 0, +1.5)。
+// 影の縁で厚みが 0 と「キャスタまでの距離」の間を 1 テクセルで飛ぶのを、数テクセルの勾配に変える。
+public uint ShadowThicknessTapCount(uint taps)
+{
+    return taps >= 9u ? 9u : (taps >= 4u ? 4u : 1u);
+}
+public float2 ShadowThicknessTapOffset(uint index, uint count)
+{
+    if (count == 4u)
+    {
+        return float2((index & 1u) != 0u ? 0.75 : -0.75, (index & 2u) != 0u ? 0.75 : -0.75);
+    }
+    if (count == 9u)
+    {
+        return float2(float(index % 3u) - 1.0, float(index / 3u) - 1.0) * 1.5;
+    }
+    return float2(0.0, 0.0);
+}
+
 // thicknessWs = 受光点と光源側の最前面キャスタとの距離(ワールド。lit = 0、範囲外 = -1 = 情報なし)。
 // 肌の透過(SkinTransmission)が「光が肉を通った厚み」として使う。格納深度は点サンプルで読み、
 // ortho の clip.z 勾配 |g| で ndc → ワールド距離へ戻す(1/|g| = ndc.z 1 あたりの距離)。
-public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, uint cascade, float3 worldPos, float3 N, out float coverage, out float thicknessWs)
+// thicknessTaps = 厚みを平均するタップ数(肌画素だけ 1 より多くする。lit のタップは厚み 0 として平均に入る)。
+public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, uint cascade, float3 worldPos, float3 N, out float coverage, out float thicknessWs,
+    uint thicknessTaps = 1)
 {
     thicknessWs = -1.0;
     float texelWorld = c.shadowTexelSizes[cascade];
@@ -331,8 +364,14 @@ public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, ui
     {
         // cascade は画素ごと(深度による選択・境界のディザ)。
         Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.shadowMapIndices[cascade]);
-        const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
-        thicknessWs = max(clipSurface.z - stored, 0.0) / max(length(depthGradient), 1e-6);
+        const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
+        float depthDifference = 0.0;
+        for (uint tap = 0; tap < tapCount; ++tap)
+        {
+            const float stored = shadowMap.SampleLevel(linearClamp, uv + ShadowThicknessTapOffset(tap, tapCount) * c.shadowInvResolution, 0);
+            depthDifference += max(clipSurface.z - stored, 0.0);
+        }
+        thicknessWs = depthDifference / (float(tapCount) * max(length(depthGradient), 1e-6));
     }
     return SampleShadowPcf(c.shadowMapIndices[cascade], uv, clip.z, c.shadowInvResolution);
 }
@@ -380,7 +419,8 @@ public float SampleCloudShadow(LightingPassConstants c, SamplerState linearClamp
 }
 
 // thicknessWs: SampleCascade と同じ契約(lit=0 / 遮蔽=キャスタまでの距離 / 情報なし=-1)。
-public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N, float viewDepth, float2 pixel, out float thicknessWs)
+public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N, float viewDepth, float2 pixel, out float thicknessWs,
+    uint thicknessTaps = 1)
 {
     thicknessWs = -1.0;
     const uint count = c.shadowCascadeCount;
@@ -422,7 +462,7 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
     }
 
     float coverage;
-    float shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs);
+    float shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs, thicknessTaps);
     if (coverage >= 1.0)
     {
         if (cascade != selectedCascade)
@@ -439,7 +479,7 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
             }
             ++cascade;
         }
-        shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs);
+        shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, coverage, thicknessWs, thicknessTaps);
         if (coverage >= 1.0)
         {
             thicknessWs = -1.0;
@@ -467,7 +507,8 @@ public float3 CascadeTint(uint cascade)
 // スポットシャドウ(先頭 spotShadowCount 灯)。透視・標準 Z の 9 タップ PCF。
 // thicknessWs = 受光点〜最前面キャスタの距離(格納深度を MakePerspectiveStandardZ の逆で線形化。
 // near = spotShadowNearZ、far = 減衰半径(キャスタ側と同じ下限 0.5))。情報なし = -1。
-public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos, float3 N, float radius, out float thicknessWs)
+public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos, float3 N, float radius, out float thicknessWs,
+    uint thicknessTaps = 1)
 {
     thicknessWs = -1.0;
     if (lightIndex >= c.spotShadowCount)
@@ -492,9 +533,15 @@ public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp
         const float farZ = max(radius, 0.5);
         // lightIndex はクラスタのライトリストから画素ごとに読んだもの。
         Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.spotShadowMapIndices[lightIndex]);
-        const float stored = shadowMap.SampleLevel(linearClamp, uv, 0);
-        const float storedW = nearZ * farZ / max(farZ - stored * (farZ - nearZ), 1e-4);
-        thicknessWs = max(clipSurface.w - storedW, 0.0);
+        const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
+        float distanceDifference = 0.0;
+        for (uint tap = 0; tap < tapCount; ++tap)
+        {
+            const float stored = shadowMap.SampleLevel(linearClamp, uv + ShadowThicknessTapOffset(tap, tapCount) * c.spotShadowInvResolution, 0);
+            const float storedW = nearZ * farZ / max(farZ - stored * (farZ - nearZ), 1e-4);
+            distanceDifference += max(clipSurface.w - storedW, 0.0);
+        }
+        thicknessWs = distanceDifference / float(tapCount);
     }
     return SampleShadowPcf(c.spotShadowMapIndices[lightIndex], uv, ndc.z, c.spotShadowInvResolution);
 }
@@ -584,83 +631,211 @@ public float3 AccumulateDirectLight(float3 N, float3 viewDir, float3 lightDir, f
     return ((diffuseWhite * diffuseColor + specular * energyCompensation) * baseAttenuation + coatSpecular) * radiance;
 }
 
+// 肌の光のループへ渡す、その画素のプロファイルの値(Docs/Design/SubsurfaceScattering.md §8.1)。
+// パス定数の写しを上書きして渡す形にはしない: 配列メンバを持つ大きい struct がスタックへ実体化され、動的 index の読みが遅くなる。
+public struct SkinLightParams
+{
+    public float3 diffusionDistanceWs;   // 色別の拡散距離 d(透過率の減衰)
+    public float transmissionScale;      // 背面光の透過の強さ(0 = 透過なし。Subsurface Scale 込み)
+    public float shadowThicknessScale;   // シャドウ深度差 → 厚みの倍率(0 = 幾何厚みを使わない)
+    public float3 transmissionTint;      // 透過光の色の補正(白 = 補正なし)
+    public float transmissionNormalScale; // 透過の前方散乱ローブの法線の歪み(既定 0.3)
+    public uint thicknessTaps;           // シャドウ深度差の厚みを平均するタップ数(1 / 4 / 9)
+};
+
+// 肌でない経路(forward・水など)が渡す値。透過の強さ 0 = 肌の項は評価されない。
+public SkinLightParams NoSkinLightParams()
+{
+    SkinLightParams skin;
+    skin.diffusionDistanceWs = float3(1.0, 1.0, 1.0);
+    skin.transmissionScale = 0.0;
+    skin.shadowThicknessScale = 0.0;
+    skin.transmissionTint = float3(1.0, 1.0, 1.0);
+    skin.transmissionNormalScale = kSubsurfaceTransmissionNormalScaleDefault;
+    skin.thicknessTaps = 1;
+    return skin;
+}
+
+// パス定数に入っている既定のプロファイル(表が無いとき・枠 0 と同じ値)。
+public SkinLightParams DefaultSkinLightParams(LightingPassConstants c)
+{
+    SkinLightParams skin;
+    skin.diffusionDistanceWs = c.sssDiffusionDistanceWs;
+    skin.transmissionScale = c.sssTransmissionScale;
+    skin.shadowThicknessScale = c.sssShadowThicknessScale;
+    // パス定数には無い項目 = 既定値(表の枠 0 と同じ)。
+    skin.transmissionTint = float3(1.0, 1.0, 1.0);
+    skin.transmissionNormalScale = kSubsurfaceTransmissionNormalScaleDefault;
+    skin.thicknessTaps = max(c.sssThicknessTaps, 1u);
+    return skin;
+}
+
 // 肌の透過(背面光。耳・鼻・指の逆光)。radiance は影を掛けない放射輝度(厚みが遮蔽の表現そのもの)。
 // geomThicknessWs = シャドウマップ由来の遮蔽厚み(-1 = 情報なし)× sssShadowThicknessScale、
 // pinThicknessWs = マテリアルの追加厚み。両方無い(情報なし & 追加 0)ときは**透過しない**
 // (厚みが分からないライトに固定厚みを当てると、厚い頭部・胴体にも一律の透過が乗る)。
-public float3 SkinTransmission(LightingPassConstants c, float3 N, float3 viewDir, float3 lightDir, float geomThicknessWs, float pinThicknessWs, float3 radiance)
+// skin = その画素のプロファイルから取った値(SkinLightParams。遅延ライティングが G-Buffer の枠番号で表を引いて作る)。
+public float3 SkinTransmission(SkinLightParams skin, float3 N, float3 viewDir, float3 lightDir, float geomThicknessWs, float pinThicknessWs, float3 radiance)
 {
     float thickness = pinThicknessWs;
-    if (geomThicknessWs >= 0.0 && c.sssShadowThicknessScale > 0.0)
+    if (geomThicknessWs >= 0.0 && skin.shadowThicknessScale > 0.0)
     {
-        thickness += geomThicknessWs * c.sssShadowThicknessScale;
+        thickness += geomThicknessWs * skin.shadowThicknessScale;
     }
     else if (pinThicknessWs <= 0.0)
     {
         return float3(0.0, 0.0, 0.0);
     }
-    return BurleyTransmittance(thickness, c.sssDiffusionDistanceWs) * TransmissionGeometry(N, viewDir, lightDir)
-        * (c.sssTransmissionScale * radiance);
+    return BurleyTransmittance(thickness, skin.diffusionDistanceWs) * skin.transmissionTint
+        * TransmissionGeometry(N, viewDir, lightDir, skin.transmissionNormalScale)
+        * (skin.transmissionScale * radiance);
+}
+
+// ---- ローカルライトの入射(向き・減衰・影)。BRDF の評価と分けてある: 面の式(ShadePointLight / ShadeSpotLight)と、
+//      面でない受光(髪の頂点ごとの照明 = Passes/HairLighting.slang)が同じ値を使う(式を二重に持たない)。----
+public struct LocalLightSample
+{
+    public float3 lightDir;        // 受光点 → 光(単位)
+    public float3 toLight;         // 受光点 → 光(正規化前)
+    public float distance;
+    public float3 unshadowed;      // 影を掛けない放射輝度(色 × 強さ × 距離減衰 × 円錐減衰)
+    public float shadow;           // 1 = lit / 0 = 全遮蔽
+    public float geomThicknessWs;  // シャドウ深度差の厚み(-1 = 情報なし)
+    public float sourceRadius;     // 球面光源の半径
+    public bool valid;             // false = 寄与なし(スポットの円錐の外)
+};
+
+public LocalLightSample EvaluatePointLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos)
+{
+    const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
+    LocalLightSample s;
+    s.toLight = light.position - worldPos;
+    s.distance = length(s.toLight);
+    s.lightDir = s.toLight / max(s.distance, 1e-4);
+    s.unshadowed = light.color * (light.intensity * PointAttenuation(s.distance, light.radius));
+    s.shadow = ComputePointShadow(c, linearClamp, lightIndex, worldPos, light.position, light.radius, s.geomThicknessWs);
+    s.sourceRadius = light.sourceRadius;
+    s.valid = true;
+    return s;
+}
+
+// N = 影の法線オフセットの向き。thicknessTaps = 厚みを平均するタップ数(肌だけ 1 より多い)。
+public LocalLightSample EvaluateSpotLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos, float3 N,
+    uint thicknessTaps = 1)
+{
+    const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
+    LocalLightSample s;
+    s.toLight = light.position - worldPos;
+    s.distance = length(s.toLight);
+    s.lightDir = s.toLight / max(s.distance, 1e-4);
+    const float attenuation = PointAttenuation(s.distance, light.radius)
+        * SpotConeAttenuation(light.direction, s.lightDir, light.cosInner, light.cosOuter);
+    s.unshadowed = float3(0.0, 0.0, 0.0);
+    s.shadow = 1.0;
+    s.geomThicknessWs = -1.0;
+    s.sourceRadius = light.sourceRadius;
+    s.valid = attenuation > 0.0;
+    if (s.valid)
+    {
+        s.shadow = ComputeSpotShadow(c, linearClamp, lightIndex, worldPos, N, light.radius, s.geomThicknessWs, thicknessTaps);
+        s.unshadowed = light.color * (light.intensity * attenuation);
+    }
+    return s;
+}
+
+/**
+* クラスタ(clusterIndex 有効)か全件走査でローカルライトを順に訪れる(AccumulateLocalLights と同じ集合・同じ順)。
+* 訪れた先が自分の式で積む(面でない受光用。面は AccumulateLocalLights)。
+*/
+public interface ILocalLightVisitor
+{
+    [mutating] void Visit(LocalLightSample light);
+};
+
+public void VisitLocalLights<TVisitor : ILocalLightVisitor>(LightingPassConstants c, SamplerState linearClamp, uint clusterIndex,
+    float3 worldPos, float3 N, inout TVisitor visitor)
+{
+    if (clusterIndex != 0xFFFFFFFFu)
+    {
+        ByteAddressBuffer clusterCounts = (DescriptorHandle<ByteAddressBuffer>)c.clusterLightCountIndex;
+        ByteAddressBuffer clusterIndices = (DescriptorHandle<ByteAddressBuffer>)c.clusterLightIndicesIndex;
+        const uint count = clusterCounts.Load(clusterIndex * 4);
+        const uint listBase = clusterIndex * c.maxLightsPerCluster;
+        for (uint k = 0; k < count; ++k)
+        {
+            const uint entry = clusterIndices.Load((listBase + k) * 4);
+            if ((entry & 0x80000000u) != 0)
+            {
+                const LocalLightSample spot = EvaluateSpotLight(c, linearClamp, entry & 0x7FFFFFFFu, worldPos, N);
+                if (spot.valid)
+                {
+                    visitor.Visit(spot);
+                }
+            }
+            else
+            {
+                visitor.Visit(EvaluatePointLight(c, linearClamp, entry, worldPos));
+            }
+        }
+        return;
+    }
+    for (uint j = 0; j < c.pointLightCount; ++j)
+    {
+        visitor.Visit(EvaluatePointLight(c, linearClamp, j, worldPos));
+    }
+    for (uint i = 0; i < c.spotLightCount; ++i)
+    {
+        const LocalLightSample spot = EvaluateSpotLight(c, linearClamp, i, worldPos, N);
+        if (spot.valid)
+        {
+            visitor.Visit(spot);
+        }
+    }
 }
 
 // ポイントライト1個ぶんの寄与(ブルート/クラスタ両経路で共有)。
 public float3 ShadePointLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
-    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
+    bool isSubsurface, SkinLightParams skin, float pinThicknessWs, inout float3 sssIrradiance,
     float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
     float3 energyCompensation = float3(1.0, 1.0, 1.0),
     float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
-    const GpuPointLight light = LoadPointLight(c.pointLightBufferIndex, lightIndex);
-    const float3 toLight = light.position - worldPos;
-    const float dist = length(toLight);
-    const float3 lightDir = toLight / max(dist, 1e-4);
-    const float attenuation = PointAttenuation(dist, light.radius);
-    float geomThicknessWs;
-    const float shadow = ComputePointShadow(c, linearClamp, lightIndex, worldPos, light.position, light.radius, geomThicknessWs);
-    const float3 unshadowed = light.color * (light.intensity * attenuation);
-    if (isSubsurface && c.sssTransmissionScale > 0.0)
+    const LocalLightSample light = EvaluatePointLight(c, linearClamp, lightIndex, worldPos);
+    if (isSubsurface && skin.transmissionScale > 0.0)
     {
-        sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
+        sssIrradiance += SkinTransmission(skin, N, viewDir, light.lightDir, light.geomThicknessWs, pinThicknessWs, light.unshadowed);
     }
     // 球面積光源: 鏡面だけ代表点方向 + エネルギー正規化(拡散/減衰/影は中心のまま)。
     float specWiden;
-    const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
-    return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
-        + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
+    const float3 specDir = SphereLightSpecularDir(N, viewDir, light.toLight, light.distance, light.sourceRadius, specWiden);
+    return AccumulateDirectLight(N, viewDir, light.lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
+        light.unshadowed * light.shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
+        + FoliageTransmission(N, viewDir, light.lightDir, foliageTranslucency, foliageBaseColor, light.unshadowed * light.shadow);
 }
 
 // スポットライト1個ぶんの寄与(距離減衰 × 円錐減衰)。
 public float3 ShadeSpotLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 N, float3 viewDir, float3 worldPos,
     float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
-    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
+    bool isSubsurface, SkinLightParams skin, float pinThicknessWs, inout float3 sssIrradiance,
     float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
     float3 energyCompensation = float3(1.0, 1.0, 1.0),
     float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
-    const GpuSpotLight light = LoadSpotLight(c.spotLightBufferIndex, lightIndex);
-    const float3 toLight = light.position - worldPos;
-    const float dist = length(toLight);
-    const float3 lightDir = toLight / max(dist, 1e-4);
-    const float attenuation = PointAttenuation(dist, light.radius)
-        * SpotConeAttenuation(light.direction, lightDir, light.cosInner, light.cosOuter);
-    if (attenuation <= 0.0)
+    const LocalLightSample light = EvaluateSpotLight(c, linearClamp, lightIndex, worldPos, N, isSubsurface ? skin.thicknessTaps : 1u);
+    if (!light.valid)
     {
         return 0.0;
     }
-    float geomThicknessWs;
-    const float shadow = ComputeSpotShadow(c, linearClamp, lightIndex, worldPos, N, light.radius, geomThicknessWs);
-    const float3 unshadowed = light.color * (light.intensity * attenuation);
-    if (isSubsurface && c.sssTransmissionScale > 0.0)
+    if (isSubsurface && skin.transmissionScale > 0.0)
     {
-        sssIrradiance += SkinTransmission(c, N, viewDir, lightDir, geomThicknessWs, pinThicknessWs, unshadowed);
+        sssIrradiance += SkinTransmission(skin, N, viewDir, light.lightDir, light.geomThicknessWs, pinThicknessWs, light.unshadowed);
     }
     float specWiden;
-    const float3 specDir = SphereLightSpecularDir(N, viewDir, toLight, dist, light.sourceRadius, specWiden);
-    return AccumulateDirectLight(N, viewDir, lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-        unshadowed * shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
-        + FoliageTransmission(N, viewDir, lightDir, foliageTranslucency, foliageBaseColor, unshadowed * shadow);
+    const float3 specDir = SphereLightSpecularDir(N, viewDir, light.toLight, light.distance, light.sourceRadius, specWiden);
+    return AccumulateDirectLight(N, viewDir, light.lightDir, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
+        light.unshadowed * light.shadow, sssIrradiance, specDir, specWiden, energyCompensation, clearCoat, clearCoatAlpha)
+        + FoliageTransmission(N, viewDir, light.lightDir, foliageTranslucency, foliageBaseColor, light.unshadowed * light.shadow);
 }
 
 // ピクセルが属する froxel の線形インデックスを返す(reverse-Z 無限遠 → 線形 view 距離 = near/depth)。
@@ -952,7 +1127,7 @@ public AmbientLighting EvaluateAmbientLighting(LightingPassConstants c, SamplerS
 public void EvaluateDirectionalLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos,
     float3 N, float3 viewDir, float shadowViewDepth, float2 pixel,
     out float3 lightDir, out float3 shadowedRadiance, out float3 unshadowedRadiance, out float geomThicknessWs,
-    out float3 specDir, out float specWiden)
+    out float3 specDir, out float specWiden, uint thicknessTaps = 1)
 {
     const GpuDirectionalLight light = LoadDirectionalLight(c.directionalLightBufferIndex, lightIndex);
     lightDir = normalize(-light.direction);
@@ -961,7 +1136,7 @@ public void EvaluateDirectionalLight(LightingPassConstants c, SamplerState linea
     float cloudShadow = 1.0;
     if (lightIndex == 0u)
     {
-        shadow = ComputeSunShadow(c, linearClamp, worldPos, N, shadowViewDepth, pixel, geomThicknessWs);
+        shadow = ComputeSunShadow(c, linearClamp, worldPos, N, shadowViewDepth, pixel, geomThicknessWs, thicknessTaps);
         cloudShadow = SampleCloudShadow(c, linearClamp, worldPos);
     }
     const float3 lightColor = (lightIndex == 0u) ? light.color * c.sunTransmittance : light.color;
@@ -977,7 +1152,7 @@ public void EvaluateDirectionalLight(LightingPassConstants c, SamplerState linea
 */
 public float3 AccumulateLocalLights(LightingPassConstants c, SamplerState linearClamp, uint clusterIndex,
     float3 N, float3 viewDir, float3 worldPos, float nDotV, float3 diffuseColor, float3 f0, float alpha, float alpha1, float lobeMix,
-    bool isSubsurface, float pinThicknessWs, inout float3 sssIrradiance,
+    bool isSubsurface, SkinLightParams skin, float pinThicknessWs, inout float3 sssIrradiance,
     float foliageTranslucency = 0.0, float3 foliageBaseColor = float3(0.0, 0.0, 0.0),
     float3 energyCompensation = float3(1.0, 1.0, 1.0), float clearCoat = 0.0, float clearCoatAlpha = 0.0)
 {
@@ -994,13 +1169,13 @@ public float3 AccumulateLocalLights(LightingPassConstants c, SamplerState linear
             if ((entry & 0x80000000u) != 0)
             {
                 lit += ShadeSpotLight(c, linearClamp, entry & 0x7FFFFFFFu, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1,
-                    lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation,
+                    lobeMix, isSubsurface, skin, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation,
                     clearCoat, clearCoatAlpha);
             }
             else
             {
                 lit += ShadePointLight(c, linearClamp, entry, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1,
-                    lobeMix, isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation,
+                    lobeMix, isSubsurface, skin, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation,
                     clearCoat, clearCoatAlpha);
             }
         }
@@ -1009,12 +1184,12 @@ public float3 AccumulateLocalLights(LightingPassConstants c, SamplerState linear
     for (uint j = 0; j < c.pointLightCount; ++j)
     {
         lit += ShadePointLight(c, linearClamp, j, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-            isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation, clearCoat, clearCoatAlpha);
+            isSubsurface, skin, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation, clearCoat, clearCoatAlpha);
     }
     for (uint s = 0; s < c.spotLightCount; ++s)
     {
         lit += ShadeSpotLight(c, linearClamp, s, N, viewDir, worldPos, nDotV, diffuseColor, f0, alpha, alpha1, lobeMix,
-            isSubsurface, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation, clearCoat, clearCoatAlpha);
+            isSubsurface, skin, pinThicknessWs, sssIrradiance, foliageTranslucency, foliageBaseColor, energyCompensation, clearCoat, clearCoatAlpha);
     }
     return lit;
 }

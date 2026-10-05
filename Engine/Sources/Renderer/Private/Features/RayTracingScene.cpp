@@ -64,6 +64,11 @@ namespace zen
 				entry.opacityConstant = binding.rtOpacity.constantScale[0];
 				entry.clipValueRef = binding.rtClipValue.factorOffset;
 			}
+			if (binding.rtSubsurface)
+			{
+				flags |= RayTracingScene::kShadeFlagSubsurface;
+				flags |= static_cast<uint32_t>(binding.rtSubsurfaceProfileSlot) << RayTracingScene::kShadeSubsurfaceSlotShift;
+			}
 			entry.materialFlags = flags;
 		}
 	}

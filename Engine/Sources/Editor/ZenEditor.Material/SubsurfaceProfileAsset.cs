@@ -42,6 +42,12 @@ namespace ZenEditor.Material
         /// <summary>アセット型の正典名(C++ ResSubsurfaceProfile::kTypeName と一致)。</summary>
         public const string TypeName = "Zen.SubsurfaceProfile";
 
+        /// <summary>
+        /// プロジェクト内に置ける数の上限。ランタイムの枠の表(C++ SubsurfaceProfileTable)は 256 枠で、枠 0 は既定の
+        /// プロファイルなので、資産は 255 個まで。枠番号は G-Buffer の 8bit へそのまま書く。
+        /// </summary>
+        public const int MaxAssetsPerProject = 255;
+
         [ObservableProperty]
         [DisplayName("Scatter Mode")]
         [Category("Scattering")]

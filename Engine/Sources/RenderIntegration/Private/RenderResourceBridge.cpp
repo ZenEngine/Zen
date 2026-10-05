@@ -3,6 +3,7 @@
 #include <ZnEngine/Terrain/TerrainWorldData.h> // TerrainWorldDataSlot / TerrainWorldDataLayerForSlot(行スロット → cook 層)
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnRenderer/SubsurfaceProfileBuffer.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnCore/Logging/Log.h>
@@ -36,7 +37,7 @@ namespace zen
 		, _collections{ std::make_unique<MaterialCollectionResidency>(scene.GetMaterialCollectionBuffer()) }
 		, _materials{ std::make_unique<MaterialBindingCache>(
 			resources, *_textures, scene.GetMaterialSystem(), scene.GetMaterialShaderCache(), scene.GetSamplerCache(),
-			*_collections, scene.GetMaterialCollectionBuffer()) }
+			*_collections, scene.GetMaterialCollectionBuffer(), scene.GetSubsurfaceProfiles().Table()) }
 	{
 		_terrainRetireToken = _renderTerrains.AddRetireListener(
 			[this](const TerrainRenderResource& terrain) { ReleaseTerrainHolders(terrain); });
@@ -475,6 +476,8 @@ namespace zen
 
 	void RenderResourceBridge::SyncDynamicMaterials(std::vector<Guid>& outChanged)
 	{
+		// プロファイルの変化を先に写す(使えるようになったプロファイルを待つ個体は、下の焼き直しで枠番号が入る)。
+		_materials->SyncSubsurfaceProfiles(outChanged);
 		_materials->SyncDynamicMaterials(outChanged);
 	}
 

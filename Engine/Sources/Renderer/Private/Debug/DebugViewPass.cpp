@@ -206,7 +206,7 @@ namespace zen
 				{
 					passData.ssr = builder.Read(graph.CreateSRV(inputs.ssr));
 				}
-				if (mode == DebugViewMode::SssDiffuse && inputs.sssDiffuse.IsValid())
+				if ((mode == DebugViewMode::SssDiffuse || mode == DebugViewMode::SssThickness) && inputs.sssDiffuse.IsValid())
 				{
 					passData.sssDiffuse = builder.Read(graph.CreateSRV(inputs.sssDiffuse));
 				}

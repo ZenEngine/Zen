@@ -45,7 +45,8 @@ RenderIntegration/Private/
   Binders/AtmosphereBinders.cpp    … SkyAtmosphere / VolumetricClouds / VolumetricFog(単一レコード系)
   Binders/VolumeBinders.cpp        … FogVolume / ReflectionProbe / Decal
   Binders/TerrainOceanBinders.cpp  … Terrain / Ocean
-  Binders/EngineComponentRenderBinders.cpp … 標準 11 型の登録
+  Binders/GroomBinder.cpp          … GroomComponent(HairFeature。グルームは資産 + 世代ごとに共有。`StrandHair.md` §3)
+  Binders/EngineComponentRenderBinders.cpp … 標準の型の登録(2026-10-06 時点で 21 行。元の記述「11 型」は古かった)
 ```
 
 ### 2-1. core(`RenderSceneBinder`)の責務

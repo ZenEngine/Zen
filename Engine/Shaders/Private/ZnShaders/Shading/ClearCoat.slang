@@ -67,6 +67,18 @@ public float4 EncodeGBufferRoughnessMetallic(float roughness, float metallic, fl
     return float4(roughness, metallic, coat);
 }
 
+// 肌(subsurfaceThickness ≥ 0)は b/a にプロファイルの枠番号 / 1 − Subsurface Scale を書く(Subsurface.slang。
+// シェーディングモデルは排他なので、コートと肌が同じ枡を取り合うことは無い。形式上はコートを優先する = G-Buffer0 の印と同じ順)。
+public float4 EncodeGBufferRoughnessMetallic(float roughness, float metallic, float2 clearCoat,
+    float subsurfaceThickness, float subsurfaceProfile, float subsurfaceScale)
+{
+    if (clearCoat.x < 0.0 && subsurfaceThickness >= 0.0)
+    {
+        return float4(roughness, metallic, EncodeSubsurfaceProfileGBuffer(subsurfaceProfile, subsurfaceScale));
+    }
+    return EncodeGBufferRoughnessMetallic(roughness, metallic, clearCoat);
+}
+
 // ---- BRDF 部品 ----
 // コート層の F0(IOR 1.5 の誘電体。空気との界面)。
 public static const float kClearCoatF0 = 0.04;

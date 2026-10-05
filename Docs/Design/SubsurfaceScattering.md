@@ -54,7 +54,13 @@ SubsurfaceScatteringPass (CS, r.SSS)
 | `r.SSS` | 1 | 有効/無効(RenderPipeline 側ゲート) |
 | `r.SSS.RadiusCm` | 1.2 | 赤の拡散距離 d(cm) |
 | `r.SSS.GreenRatio` / `.BlueRatio` | 0.35 / 0.2 | 緑/青の d(赤比) |
-| `r.SSS.Samples` | 24 | 円盤サンプル数 |
+| `r.SSS.Quality` | 2 | 品質段(0 = 分離型 11 タップ / 1 = 分離型 17 タップ / 2 = 円盤 上限 24 / 3 = 円盤 上限 48。§8.8) |
+| `r.SSS.Method` | -1 | 方式(-1 = 段に従う。時間方向の蓄積が無いビューは分離型 / 0 = 円盤 / 1 = 分離型) |
+| `r.SSS.Samples` | 0 | 円盤サンプル数の上限の上書き(0 = 段の値) |
+| `r.SSS.SamplesPerPixel` | 2.0 | 円盤: 半径 1 画素あたりのサンプル数(0 = 常に上限) |
+| `r.SSS.Separable.FollowSurface` | 1.0 | 分離型: 深度差のあるサンプルを中心値へ寄せる強さ |
+| `r.SSS.AmbientTransmission` | 0.5 | 環境光の透過の強さ(0 = 無効) |
+| `r.PathTracer.SssSteps` | 128 | パストレーサ: 肌のランダムウォークの散乱回数の上限(0 = 肌も拡散面) |
 | `r.SSS.MaxRadiusU` | 0.97 | 逆 CDF の u 上限(裾切り) |
 | `r.SSS.DepthReject` | 3.0 | 深度棄却距離(d0 倍) |
 | `r.SSS.Transmission` | 1.0 | 背面光の強度(0 = 無効) |
@@ -87,18 +93,40 @@ SubsurfaceScatteringPass (CS, r.SSS)
 §1〜§6 は v1(実装済み)の記述。ここから下は次の版の設計で、実装されるまでは「こうしたい」であって現状ではない。
 Strand hair(`StrandHair.md`)と合わせてキャラクター描画の品質を上げる作業の片割れ。
 
-**実装の進み具合**(GPU を使わない部分から先に入れている。GPU で確かめる部分は未着手):
+**実装の進み具合**(2026-10-04。GPU の検証は `RendererTests` / `RenderIntegrationTests`。実アセットでの撮影 = RenderCheck は未):
 
 | 項目 | 状態 |
 |---|---|
-| `UsesSubsurface` フラグ(cook が書く・`ResMaterial` が読む。§8.2) | 実装・テスト済み。**シーン側で数えてパスを積まない処理は未**(GPU で確かめる部分) |
-| Shading Model `SubsurfaceProfile` の列挙値・`Subsurface Scale` ピン・`evalSubsurfaceScale`(§8.1.1 / §8.4) | 編集とコンパイラは実装・テスト済み(生成ソースと実 cook)。**G-Buffer への符号化とライティング側の解釈は未** = 今は Scale を変えても絵は変わらない |
+| `UsesSubsurface` フラグ(cook が書く・`ResMaterial` が読む。§8.2) | 実装・テスト済み。結線層が「このシーンに肌のマテリアルがある」印を立て(`SubsurfaceProfileTable::MarkSubsurfaceMaterialBound`)、印が無いシーンでは `LightingNode` が拡散を分離しない = SSS パスも積まれない。印は**立ったら下ろさない**(結線が消えても。数えていない)。積まない経路そのものの GPU テストは未 |
+| Shading Model `SubsurfaceProfile` の列挙値・`Subsurface Scale` ピン・`evalSubsurfaceScale`(§8.1.1 / §8.4) | 実装・テスト済み。テンプレート(ラスタ・VisBuffer リゾルブ)が G-Buffer2 の b / a へ枠番号 / 1 − Scale を書き、ライティング(二層鏡面・透過の強さ)と SSS パス(ぼかしの半径)が読む。「Scale 0 = 既定モデルと一致」は GPU テストで確認(`AnalyticLightingTest.SubsurfaceScaleZeroMatchesDefaultShading`、`SubsurfaceScatteringPassTest`)。**テンプレートの符号化そのもの(実マテリアルを描いて G-Buffer を読む)のテストは未** |
 | プロファイル資産(エディタの資産・cook・`ResSubsurfaceProfile`。§8.1 / §8.6 の項目) | 実装・テスト済み(資産単体。C# と C++ の golden で交換形式を固定) |
-| マテリアルからの参照(出力ノードの `Subsurface Profile`・ブロック末尾の枠番号の欄・`evalSubsurfaceProfile`・product の欄・Hard import・`ResMaterial` が参照を持つ) | 実装・テスト済み。**枠番号を書く結線(`MaterialBindingCache`)は未** = 欄は常に 0(既定のプロファイル)のまま。マテリアルインスタンスでの差し替えも未。product の欄は「位置 + 1」(0 = 欄なし。書き手が設定を忘れても先頭のパラメータを壊さない) |
-| 枠の表(`SubsurfaceProfileTable`。参照数・解放した枠は次フレームから再利用・枠切れは枠 0) | CPU の台帳は実装・テスト済み。**GPU バッファへの転送と RenderScene への組み込みは未** |
-| 「プロジェクト内のプロファイル資産の総数 > 255 で cook エラー」(§8.1) | 未 |
+| マテリアルからの参照(出力ノードの `Subsurface Profile`・ブロック末尾の枠番号の欄・`evalSubsurfaceProfile`・product の欄・Hard import・`ResMaterial` が参照を持つ) | 実装・テスト済み。結線(`MaterialBindingCache::PatchBlock`)がプロファイルをシーンの表へ登録して枠番号を欄へ書く(`SubsurfaceProfileBindingTest`: 登録・同じプロファイルは同じ枠・未指定は枠 0・結線時に未ロードならロード後に引き直す)。資産の再ロードは枠番号を変えず中身だけ差し替える(`SyncSubsurfaceProfiles`。**テスト未**)。マテリアルインスタンスでの上書きは cook 側まで実装済みで、ランタイム側の差し替え(`ResMaterial` の Link)は C++ のテストが無い。「親の指定を外して既定へ戻す」は表現できない。インスタンスの詳細パネルの行は未。product の欄は「位置 + 1」(0 = 欄なし) |
+| 枠の表(`SubsurfaceProfileTable`)と GPU バッファ(`SubsurfaceProfileBuffer`。RenderScene が所有) | 実装・テスト済み。`CollectNode::PrepareScene` が枠 0 に `r.SSS.*` の今の値を置き、変わったフレームだけ全量(20KB)を RG のパスで転送する。**結線は枠を手放さない**(下の「設計からの変更」) |
+| ライティングへの伝播(§8.1) | 実装・テスト済み。`DeferredLighting` が肌画素で表から 1 要素を読み、拡散距離・透過の強さ・シャドウ厚みの倍率を `SkinLightParams` として平行光・ローカルライト・透過へ**引数で**渡す(`AnalyticLightingTest.SkinPixelsUseTheProfileSelectedByGBufferSlot`: 表の枠の値で描いた結果 = パス定数にその値を直接入れた結果)。表が無い経路(環境キャプチャ・フォグ・水・半透明)はパス定数の既定のプロファイル |
+| SSS パスの画素ごとのプロファイル | 実装・テスト済み(`SubsurfaceScatteringPassTest` 5 件): 拡散距離と Scale(中心画素のプロファイルでカーネル全体を作る。半径サンプリングの基準は最大のチャネル)・**別の枠の隣画素は棄却**(表があるときだけ。中身が同じでも枠が違えば混ぜない)・境界の色(棄却した重みは深度の部分棄却ぶんも数える)・PrePost(ライティングが √アルベドを掛けて分離し、パスがもう一度掛ける) |
+| 透過の色・法線の歪み(§8.6) | 実装・テスト済み(`SkinLightParams` で全ライトの透過へ渡す。`AnalyticLightingTest.SkinProfileTransmissionTintNormalScaleAndAlbedoMode`) |
+| 「プロジェクト内のプロファイル資産の総数 > 255 で cook エラー」(§8.1) | 実装・テスト済み(`AssetTypeDescriptor.MaxAssetsPerProject` / `AssetProjectLimits`。CLI の cook の入口が検査)。**エディタ内の cook-on-resolve は検査しない** |
 | 平均自由行程 → 拡散距離、分離型の核の CPU 計算(§8.6 / §8.9。`Renderer/Private/Lighting/SubsurfaceKernel.h`) | 実装・テスト済み(計算だけ。パスからは未使用) |
-| 加算合成・適応サンプル・厚みのフィルタ・品質段・環境光の透過・デバッグ表示・パストレーサ | 未 |
+| 加算合成(§8.2) | 実装・テスト済み。SSS パスは全画面 PS の加算ブレンド(非肌は discard)。シーンカラーのコピー・出力 UAV・成果の再発行は無くなった。**CS との GPU 時間の比較は未計測**(設計は「測ってから既定にする」。実アセットのある検証機で測ること) |
+| 適応サンプル(§8.2) | 実装・テスト済み(`r.SSS.SamplesPerPixel` 既定 2.0。`n = clamp(ceil(半径px × 値), 4, 上限)`)。**v1 と画素一致しない** = 肌のある RenderCheck の画像が変わり得る(差分画像でユーザーの承認が要る。0 で従来どおり常に上限)。注意: 裾切り 0.97 の半径は約 9.7d(既定の肌で 11.6cm)なので、近景では上限に張り付く |
+| 品質段(§8.8) | 実装・テスト済み(`r.SSS.Quality` 0〜3・`r.SSS.Method`・`r.SSS.Samples` は 0 = 段の値の上書きなし。純関数 `ResolveBlurSettings`)。時間方向の蓄積が走らないビューは段 2・3 でも分離型へ落とす(`TemporalAccumulationRuns`。**状態が変わったときのログは未**)。**段 0 の半解像度は未実装**(段 0 もフル解像度の分離型 11 タップ)。`r.SSS.Separable.Taps` の上書きも未 |
+| 分離型のパス(§8.9) | 実装・テスト済み。核は表と一緒に CPU で作り(片側 5 と 8 の 2 組。256 枠 × 15 要素 × 16B = 61KB)、同じ経路で GPU へ転送する。横(分離バッファ → 中間 RGBA16F)→ 縦(→ シーンカラーへ加算)。棄却・境界の色・PrePost・Scale は円盤と同じ規則。まっすぐな明暗の境界で円盤との差は片側 8 で約 2%・片側 5 で約 10% 以内(値の幅に対して。`SubsurfaceScatteringPassTest`)。**核のタップは最近傍の画素を読む**ので、半径が画素数に対して大きい(タップ間隔が数画素を超える)と段差の近くが階段状になる。核の最大半径は円盤と同じ裾切り(約 9.7d)で、裾に重みの小さいタップを使っている(裾を短く切る余地あり) |
+| 厚みのフィルタ(§8.7) | 実装・テスト済み(太陽のカスケードとスポット。タップ数 1 / 4 / 9 は品質段が決め、肌画素だけ複数タップ)。**ポイントライトは 1 タップのまま**。「法線方向へ受光点を内側にずらす」は未(プロファイルに項目が無い) |
+| 環境光の透過(§8.3) | 実装・テスト済み(`r.SSS.AmbientTransmission` 既定 0.5。一様な環境で増分が閉じた式と一致。ピン 0・Scale 0 では足さない) |
+| デバッグ表示(§8.5) | `SssDiffuse`(29。既存)に加えて `SssProfile`(42: 枠番号の色分け・明度 = Scale)と `SssThickness`(43: 太陽の透過に使った厚み。ライティングが分離バッファへ厚みを書き、その間 SSS パスは積まない)を追加。エディタのメニューと `viewport.viewmode` のヘルプに追加。**ビルドは通るが、表示そのもののテスト・目視は未** |
+| パストレーサのランダムウォーク(§8.10) | 実装(ビルドは通る)・**テスト無し・目視未**。RT のシェード表に「肌かどうか(bit6)」と枠番号(bit16〜23)を足し、肌のヒットで鏡面(フレネルで配分)か体積内のランダムウォーク(等方散乱・スペクトル MIS・入口と出口は拡散透過)を行う。`r.PathTracer.SssSteps`(既定 128。設計の 32 より多い: 肌の単一散乱アルベドは 1 に近く、32 では打ち切りの偏りが大きい。0 = 肌も拡散面)。Scale の所在は RT へ渡していない(常に 1)。比較条件を満たさないマテリアルの警告も未 |
+
+**設計からの変更**(実装で決めたこと):
+- シェーダビルドの依存スキャナ(`Engine/Tools/ZenShaderBuild/DependencyScanner.cs`)が `__exported import` を依存として
+  拾っていなかった(再エクスポートされたモジュール = `SceneLighting` 等だけを変えると、それを間接的に使うパスが [skip] されて
+  古い DXIL と定数ミラーが残る)。ライティング定数へ欄を足したときに static_assert で発覚し、スキャナを直してテストを足した
+  (`ZenShaderBuildTests`)。ジョブキーが変わるので、修正後の最初のビルドは該当シェーダを作り直す。
+- 枠の寿命(§8.1 は「結線の数で数え、0 になった枠を次フレーム以降に再利用」): 結線層は枠を**手放さない**(一度登録したプロファイルは
+  その RenderScene の寿命の間、枠を持つ)。結線は捨てて作り直される(旧い組の保持・個体の焼き直し)ので、参照数を正しく対に
+  するより、cook が保証する「プロジェクト全体で 255 個以下」に乗るほうが壊れにくい。表の Acquire / Release(参照数)は残してある。
+- 表の 1 要素は 80B(§8.1 の「48B 程度」より大きい。§8.6 の項目を全部載せたため)= 256 枠で 20KB。
+- 既存の cooked マテリアルは `UsesSubsurface` を持たない(product の版が変わるので再 cook される)。再 cook 前の古い product を
+  読ませる経路があると、肌のマテリアルがあっても印が立たず SSS が掛からない。
 
 ## 7. v2 で解く問題
 

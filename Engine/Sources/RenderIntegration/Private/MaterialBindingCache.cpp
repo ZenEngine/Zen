@@ -3,6 +3,8 @@
 #include "MaterialCollectionResidency.h"
 #include <ZnEngine/Assets/ResMaterialParameterCollection.h>
 #include <ZnRenderer/MaterialCollectionBuffer.h>
+#include <ZnRenderer/SubsurfaceProfileTable.h>
+#include <ZnEngine/Assets/ResSubsurfaceProfile.h>
 #include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -134,7 +136,8 @@ namespace zen
 
 	MaterialBindingCache::MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
 		MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers,
-		MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer)
+		MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer,
+		SubsurfaceProfileTable& subsurfaceProfiles)
 		: _resources{ resources }
 		, _textures{ textures }
 		, _materials{ materials }
@@ -142,6 +145,7 @@ namespace zen
 		, _samplers{ samplers }
 		, _collections{ collections }
 		, _collectionBuffer{ collectionBuffer }
+		, _subsurfaceProfileTable{ subsurfaceProfiles }
 		, _samplerSettingsGeneration{ GSamplerSettingsGeneration.load(std::memory_order::relaxed) }
 	{
 	}
@@ -259,6 +263,16 @@ namespace zen
 		binding.rtBaseColor = toBinding(material.RtSource(kMaterialRtSourceBaseColor));
 		binding.rtOpacity = toBinding(material.RtSource(kMaterialRtSourceOpacity));
 		binding.rtClipValue = toBinding(material.RtSource(kMaterialRtSourceClipValue));
+		// 肌: パストレーサへ「肌かどうか」とプロファイルの枠番号(焼いたブロックの欄の値)を渡す。
+		binding.rtSubsurface = material.UsesSubsurface();
+		binding.rtSubsurfaceProfileSlot = 0;
+		if (const uint32_t offset{ material.SubsurfaceProfileOffset() };
+			offset != ResMaterial::kNoSubsurfaceProfileOffset && offset + sizeof(uint32_t) <= block.size())
+		{
+			uint32_t slot{ 0 };
+			std::memcpy(&slot, block.data() + offset, sizeof(slot));
+			binding.rtSubsurfaceProfileSlot = static_cast<uint8_t>(slot & 0xFFu);
+		}
 		// テクスチャストリーミングの要求先(見積もりがインスタンスの距離からここへ要求を出す)。
 		// 上限を超えた分は要求が届かず mip tail のままになるので、全 mip 常駐に固定する。
 		{
@@ -311,6 +325,11 @@ namespace zen
 		const Span<const std::byte> source{ material.ParamBlock() };
 		std::vector<std::byte> block(source.begin(), source.end());
 		PatchBlock(guid, material, block);
+		if (material.UsesSubsurface())
+		{
+			// 肌の拡散の分離が要るマテリアルがこのシーンにある(無ければライティングは分離バッファを作らず SSS パスも積まない)。
+			_subsurfaceProfileTable.MarkSubsurfaceMaterialBound();
+		}
 
 		// residency: DXIL は PSO 化後に EvictCpuBulk で解放している(下)。再結線(invalidation 後)は
 		// 通常 PSO キャッシュ(sourceHash キー)にヒットしバイト列不要だが、キャッシュに無い permutation が
@@ -609,6 +628,128 @@ namespace zen
 			std::memcpy(block.data() + ref.offsetInBlock, &packed, sizeof(packed));
 		}
 
+		// サブサーフェスのプロファイルの枠番号(SubsurfaceScattering.md §8.1)。欄の位置は ResMaterial のロード時に検証済み。
+		// 生成 Slang はこの欄を evalSubsurfaceProfile で読み、G-Buffer2 の b へ書く。
+		if (const uint32_t offset{ material.SubsurfaceProfileOffset() };
+			offset != ResMaterial::kNoSubsurfaceProfileOffset && offset + sizeof(uint32_t) <= block.size())
+		{
+			const uint32_t slot{ ResolveSubsurfaceProfileSlot(guid, material) };
+			std::memcpy(block.data() + offset, &slot, sizeof(slot));
+		}
+	}
+
+	namespace
+	{
+		[[nodiscard]] SubsurfaceProfileGpu ToSubsurfaceProfileGpu(const SubsurfaceProfileData& data)
+		{
+			SubsurfaceProfileGpu gpu{};
+			for (uint32_t i{ 0 }; i < 3; ++i)
+			{
+				gpu.diffusionDistance[i] = data.diffusionDistance[i];
+				gpu.boundaryBleed[i] = data.boundaryBleed[i];
+				gpu.transmissionTint[i] = data.transmissionTint[i];
+			}
+			gpu.transmission = data.transmission;
+			gpu.thicknessScale = data.thicknessScale;
+			gpu.shadowThickness = data.shadowThickness;
+			gpu.roughness0 = data.roughness0;
+			gpu.roughness1 = data.roughness1;
+			gpu.lobeMix = data.lobeMix;
+			gpu.transmissionNormalScale = data.transmissionNormalScale;
+			gpu.albedoMode = data.albedoMode;
+			return gpu;
+		}
+	}
+
+	uint32_t MaterialBindingCache::ResolveSubsurfaceProfileSlot(const Guid& guid, const ResMaterial& material)
+	{
+		const Guid profileId{ material.SubsurfaceProfile() };
+		if (!profileId.IsValid())
+		{
+			return SubsurfaceProfileTable::kDefaultSlot; // 未指定 = 既定のプロファイル(r.SSS.*)
+		}
+		SubsurfaceProfileEntry& entry{ _subsurfaceProfiles[profileId] };
+		const ResourceId resourceId{ profileId };
+		const TResourcePtr<ResSubsurfaceProfile> profile{ _resources.TryGet<ResSubsurfaceProfile>(resourceId) };
+		if (!profile || !profile->IsLoaded())
+		{
+			// プロファイルは material の Hard import なので通常はロード済み。動的インスタンス・パス後着ではここへ来る:
+			// 読み込みを要求し、既定のプロファイルで描いて、使えるようになったら引き直す(SyncSubsurfaceProfiles)。
+			if (!profile)
+			{
+				_resources.RequestRoots(Span<const ResourceId>{ &resourceId, 1 });
+			}
+			if (!material.IsDynamicInstance()
+				&& std::find(entry.waitingMaterials.begin(), entry.waitingMaterials.end(), guid) == entry.waitingMaterials.end())
+			{
+				entry.waitingMaterials.push_back(guid);
+			}
+			ZEN_LOG(LogMaterialBinding, Warning,
+				u8"サブサーフェスのプロファイル未解決: material={MatLow}, profile={ProfileLow}(既定のプロファイルで描き、ロード後に引き直します)",
+				guid.low, profileId.low);
+			return SubsurfaceProfileTable::kDefaultSlot;
+		}
+		if (!entry.registered)
+		{
+			// 枠はシーンの寿命の間持つ(手放さない)= フレーム番号による再利用の判定は関与しない。
+			const uint32_t slot{ _subsurfaceProfileTable.Acquire(profileId, ToSubsurfaceProfileGpu(profile->Data()), 0) };
+			if (slot == SubsurfaceProfileTable::kDefaultSlot)
+			{
+				// cook がプロファイルの総数を枠数以下に保つので、正規の経路では来ない。
+				ZEN_LOG(LogMaterialBinding, Error,
+					u8"サブサーフェスのプロファイルの枠が足りません(material={MatLow}, profile={ProfileLow})。既定のプロファイルで描きます",
+					guid.low, profileId.low);
+				return slot;
+			}
+			entry.registered = true;
+			entry.generation = profile->Generation();
+			return slot;
+		}
+		return _subsurfaceProfileTable.FindSlot(profileId);
+	}
+
+	void MaterialBindingCache::SyncSubsurfaceProfiles(std::vector<Guid>& outChanged)
+	{
+		for (auto& [profileId, entry] : _subsurfaceProfiles)
+		{
+			const TResourcePtr<ResSubsurfaceProfile> profile{
+				_resources.TryGet<ResSubsurfaceProfile>(ResourceId{ profileId }) };
+			if (!profile || !profile->IsLoaded())
+			{
+				continue;
+			}
+			if (entry.registered)
+			{
+				// 再ロード: 枠番号はそのまま、中身だけ差し替える(G-Buffer の番号・結線は変わらない)。
+				if (profile->Generation() != entry.generation)
+				{
+					(void)_subsurfaceProfileTable.Update(profileId, ToSubsurfaceProfileGpu(profile->Data()));
+					entry.generation = profile->Generation();
+				}
+				continue;
+			}
+			// 未ロードで結線した材質がある = 使えるようになったので引き直す。
+			if (entry.waitingMaterials.empty() && _dynamic.empty())
+			{
+				continue;
+			}
+			for (const Guid& material : entry.waitingMaterials)
+			{
+				if (Invalidate(material))
+				{
+					outChanged.push_back(material);
+				}
+			}
+			entry.waitingMaterials.clear();
+			for (auto& [dynamicGuid, dynamicEntry] : _dynamic)
+			{
+				const TResourcePtr<ResMaterial> material{ _resources.TryGet<ResMaterial>(ResourceId{ dynamicGuid }) };
+				if (material && material->SubsurfaceProfile() == profileId)
+				{
+					dynamicEntry.repatchPending = true;
+				}
+			}
+		}
 	}
 
 	void MaterialBindingCache::RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource)

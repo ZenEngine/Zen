@@ -4,6 +4,7 @@
 #include <ZnEngine/Assets/ResAnimClip.h>
 #include <ZnEngine/Assets/ResBiome.h>
 #include <ZnEngine/Assets/ResCurve.h>
+#include <ZnEngine/Assets/ResGroom.h>
 #include <ZnEngine/Assets/ResInputMappingContext.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResMaterialParameterCollection.h>
@@ -30,6 +31,7 @@ namespace zen
 		resources.RegisterResourceType<ResMaterial>();
 		resources.RegisterResourceType<ResMaterialParameterCollection>();
 		resources.RegisterResourceType<ResSubsurfaceProfile>();
+		resources.RegisterResourceType<ResGroom>();
 		resources.RegisterResourceType<ResTexture>();
 		resources.RegisterResourceType<ResTextureCube>();
 		resources.RegisterResourceType<ResStaticMesh>();

@@ -25,7 +25,9 @@ namespace Zen
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]/Public");
 
-            conf.AddPublicDependency<CoreProject>(target); // Vector3f / RandomStream / Span
+            conf.AddPublicDependency<CoreProject>(target);    // Vector3f / RandomStream / Span
+            conf.AddPrivateDependency<AssetProject>(target);  // ProductBlobBuilder(product の書き出し)
+            conf.AddPrivateDependency<EngineProject>(target); // GroomProduct の定義(形式の真実はランタイム側。Cook → Game の向き)
         }
     }
 }

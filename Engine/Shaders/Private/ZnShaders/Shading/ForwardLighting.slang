@@ -142,6 +142,6 @@ public float3 ForwardSurfaceRadiance(LightingPassConstants c, SamplerState linea
             specDir, specWiden, ambient.energyCompensation);
     }
     lit += AccumulateLocalLights(c, linearClamp, clusterIndex, N, V, s.worldPos, nDotV, diffuseColor, f0, alpha, alpha, 0.0,
-        false, 0.0, sssUnused, 0.0, float3(0.0, 0.0, 0.0), ambient.energyCompensation);
+        false, NoSkinLightParams(), 0.0, sssUnused, 0.0, float3(0.0, 0.0, 0.0), ambient.energyCompensation);
     return lit;
 }

@@ -5,6 +5,7 @@
 #include <ZnEngine/Assets/Products/AnimBlendSpaceProduct.h>
 #include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/EffectProduct.h>
+#include <ZnEngine/Assets/Products/GroomProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/LevelProduct.h>
 #include <ZnEngine/Assets/Products/MaterialParameterCollectionProduct.h>
@@ -29,6 +30,7 @@
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
+#include <ZnEngine/Components/GroomComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/MeshColliderComponent.h>
 #include <ZnEngine/Components/MeshComponent.h>
@@ -180,6 +182,69 @@ static_assert(offsetof(::zen::EffectProduct, maxGeneration) == 60, "product layo
 static_assert(offsetof(::zen::EffectProduct, inputInitial) == 64, "product layout drift: EffectProduct.inputInitial");
 static_assert(offsetof(::zen::EffectProduct, inputCopies) == 72, "product layout drift: EffectProduct.inputCopies");
 static_assert(offsetof(::zen::EffectProduct, renderers) == 80, "product layout drift: EffectProduct.renderers");
+
+static_assert(sizeof(::zen::GroomProductPoint) == 8, "product layout drift: GroomProductPoint");
+static_assert(alignof(::zen::GroomProductPoint) == 2, "product layout drift: GroomProductPoint");
+static_assert(offsetof(::zen::GroomProductPoint, x) == 0, "product layout drift: GroomProductPoint.x");
+static_assert(offsetof(::zen::GroomProductPoint, y) == 2, "product layout drift: GroomProductPoint.y");
+static_assert(offsetof(::zen::GroomProductPoint, z) == 4, "product layout drift: GroomProductPoint.z");
+static_assert(offsetof(::zen::GroomProductPoint, radius) == 6, "product layout drift: GroomProductPoint.radius");
+static_assert(offsetof(::zen::GroomProductPoint, u) == 7, "product layout drift: GroomProductPoint.u");
+
+static_assert(sizeof(::zen::GroomProductStrand) == 40, "product layout drift: GroomProductStrand");
+static_assert(alignof(::zen::GroomProductStrand) == 4, "product layout drift: GroomProductStrand");
+static_assert(offsetof(::zen::GroomProductStrand, pointOffset0) == 0, "product layout drift: GroomProductStrand.pointOffset0");
+static_assert(offsetof(::zen::GroomProductStrand, pointOffset1) == 4, "product layout drift: GroomProductStrand.pointOffset1");
+static_assert(offsetof(::zen::GroomProductStrand, pointOffset2) == 8, "product layout drift: GroomProductStrand.pointOffset2");
+static_assert(offsetof(::zen::GroomProductStrand, length) == 12, "product layout drift: GroomProductStrand.length");
+static_assert(offsetof(::zen::GroomProductStrand, rootU) == 16, "product layout drift: GroomProductStrand.rootU");
+static_assert(offsetof(::zen::GroomProductStrand, rootV) == 18, "product layout drift: GroomProductStrand.rootV");
+static_assert(offsetof(::zen::GroomProductStrand, cluster) == 20, "product layout drift: GroomProductStrand.cluster");
+static_assert(offsetof(::zen::GroomProductStrand, seed) == 22, "product layout drift: GroomProductStrand.seed");
+static_assert(offsetof(::zen::GroomProductStrand, guide0) == 24, "product layout drift: GroomProductStrand.guide0");
+static_assert(offsetof(::zen::GroomProductStrand, guide1) == 26, "product layout drift: GroomProductStrand.guide1");
+static_assert(offsetof(::zen::GroomProductStrand, guide2) == 28, "product layout drift: GroomProductStrand.guide2");
+static_assert(offsetof(::zen::GroomProductStrand, guideWeight0) == 30, "product layout drift: GroomProductStrand.guideWeight0");
+static_assert(offsetof(::zen::GroomProductStrand, guideWeight1) == 31, "product layout drift: GroomProductStrand.guideWeight1");
+static_assert(offsetof(::zen::GroomProductStrand, guideWeight2) == 32, "product layout drift: GroomProductStrand.guideWeight2");
+static_assert(offsetof(::zen::GroomProductStrand, pointCount0) == 33, "product layout drift: GroomProductStrand.pointCount0");
+static_assert(offsetof(::zen::GroomProductStrand, pointCount1) == 34, "product layout drift: GroomProductStrand.pointCount1");
+static_assert(offsetof(::zen::GroomProductStrand, pointCount2) == 35, "product layout drift: GroomProductStrand.pointCount2");
+static_assert(offsetof(::zen::GroomProductStrand, group) == 36, "product layout drift: GroomProductStrand.group");
+static_assert(offsetof(::zen::GroomProductStrand, reserved0) == 37, "product layout drift: GroomProductStrand.reserved0");
+static_assert(offsetof(::zen::GroomProductStrand, reserved1) == 38, "product layout drift: GroomProductStrand.reserved1");
+static_assert(offsetof(::zen::GroomProductStrand, reserved2) == 39, "product layout drift: GroomProductStrand.reserved2");
+
+static_assert(sizeof(::zen::GroomProductCluster) == 48, "product layout drift: GroomProductCluster");
+static_assert(alignof(::zen::GroomProductCluster) == 4, "product layout drift: GroomProductCluster");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMinX) == 0, "product layout drift: GroomProductCluster.boundsMinX");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMinY) == 4, "product layout drift: GroomProductCluster.boundsMinY");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMinZ) == 8, "product layout drift: GroomProductCluster.boundsMinZ");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMaxX) == 12, "product layout drift: GroomProductCluster.boundsMaxX");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMaxY) == 16, "product layout drift: GroomProductCluster.boundsMaxY");
+static_assert(offsetof(::zen::GroomProductCluster, boundsMaxZ) == 20, "product layout drift: GroomProductCluster.boundsMaxZ");
+static_assert(offsetof(::zen::GroomProductCluster, rootCenterX) == 24, "product layout drift: GroomProductCluster.rootCenterX");
+static_assert(offsetof(::zen::GroomProductCluster, rootCenterY) == 28, "product layout drift: GroomProductCluster.rootCenterY");
+static_assert(offsetof(::zen::GroomProductCluster, rootCenterZ) == 32, "product layout drift: GroomProductCluster.rootCenterZ");
+static_assert(offsetof(::zen::GroomProductCluster, maxLength) == 36, "product layout drift: GroomProductCluster.maxLength");
+static_assert(offsetof(::zen::GroomProductCluster, firstStrand) == 40, "product layout drift: GroomProductCluster.firstStrand");
+static_assert(offsetof(::zen::GroomProductCluster, strandCount) == 44, "product layout drift: GroomProductCluster.strandCount");
+
+static_assert(sizeof(::zen::GroomProduct) == 76, "product layout drift: GroomProduct");
+static_assert(alignof(::zen::GroomProduct) == 4, "product layout drift: GroomProduct");
+static_assert(offsetof(::zen::GroomProduct, points0) == 0, "product layout drift: GroomProduct.points0");
+static_assert(offsetof(::zen::GroomProduct, points1) == 8, "product layout drift: GroomProduct.points1");
+static_assert(offsetof(::zen::GroomProduct, points2) == 16, "product layout drift: GroomProduct.points2");
+static_assert(offsetof(::zen::GroomProduct, strands) == 24, "product layout drift: GroomProduct.strands");
+static_assert(offsetof(::zen::GroomProduct, clusters) == 32, "product layout drift: GroomProduct.clusters");
+static_assert(offsetof(::zen::GroomProduct, guides) == 40, "product layout drift: GroomProduct.guides");
+static_assert(offsetof(::zen::GroomProduct, maxRadius) == 48, "product layout drift: GroomProduct.maxRadius");
+static_assert(offsetof(::zen::GroomProduct, boundsMinX) == 52, "product layout drift: GroomProduct.boundsMinX");
+static_assert(offsetof(::zen::GroomProduct, boundsMinY) == 56, "product layout drift: GroomProduct.boundsMinY");
+static_assert(offsetof(::zen::GroomProduct, boundsMinZ) == 60, "product layout drift: GroomProduct.boundsMinZ");
+static_assert(offsetof(::zen::GroomProduct, boundsMaxX) == 64, "product layout drift: GroomProduct.boundsMaxX");
+static_assert(offsetof(::zen::GroomProduct, boundsMaxY) == 68, "product layout drift: GroomProduct.boundsMaxY");
+static_assert(offsetof(::zen::GroomProduct, boundsMaxZ) == 72, "product layout drift: GroomProduct.boundsMaxZ");
 
 static_assert(sizeof(::zen::InputProductAction) == 32, "product layout drift: InputProductAction");
 static_assert(alignof(::zen::InputProductAction) == 8, "product layout drift: InputProductAction");
@@ -712,6 +777,25 @@ ZEN_BEGIN_REFLECT_CLASS(FoliageScatterComponent)
 	ZEN_REFLECT_FIELD(_impostorFadeWidth)
 	ZEN_REFLECT_FIELD_SETTER(_impostorFadeWidth, SetImpostorFadeWidth)
 ZEN_END_REFLECT(FoliageScatterComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(GroomComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Groom")
+	ZEN_REFLECT_FIELD(_groom)
+	ZEN_REFLECT_FIELD_SETTER(_groom, SetGroom)
+	ZEN_REFLECT_FIELD(_widthScale)
+	ZEN_REFLECT_FIELD_SETTER(_widthScale, SetWidthScale)
+	ZEN_REFLECT_FIELD(_baseColor)
+	ZEN_REFLECT_FIELD_SETTER(_baseColor, SetBaseColor)
+	ZEN_REFLECT_FIELD(_roughness)
+	ZEN_REFLECT_FIELD_SETTER(_roughness, SetRoughness)
+	ZEN_REFLECT_FIELD(_specularScale)
+	ZEN_REFLECT_FIELD_SETTER(_specularScale, SetSpecularScale)
+ZEN_END_REFLECT(GroomComponent)
 }
 
 namespace zen

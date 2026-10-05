@@ -6,6 +6,7 @@
 #include "RayTracingNode.h"
 #include "SkyNode.h"
 #include "SubsurfaceNode.h"
+#include <ZnRenderer/SubsurfaceProfileBuffer.h>
 #include "LightingNode.h"
 
 #include "../../Lighting/ClusteredLightCulling.h"
@@ -108,10 +109,19 @@ namespace zen
 
 		// ---- 肌 SSS(r.SSS): ライティング PS が拡散放射照度を分離して書く UAV。正射影ビューは SSS パス側の
 		//      半径→画素変換(透視前提)が成り立たないので分離しない(肌も通常ライティング)。 ----
-		const bool sssEnabled{ subsurfacePass != nullptr && GCVarSss.Get() != 0 && !IsOrthographicView(view) };
+		// 肌のマテリアルが 1 つも結線されていないシーンでは拡散を分離しない(分離バッファと SSS パスの全画面コストを払わない。
+		// SubsurfaceScattering.md §8.2)。scene 無し(単体のパイプラインテスト等)は従来どおり CVar だけで決める。
+		const bool sceneHasSubsurface{ scene == nullptr || scene->GetSubsurfaceProfiles().Table().HasSubsurfaceMaterials() };
+		const bool sssEnabled{ subsurfacePass != nullptr && GCVarSss.Get() != 0 && !IsOrthographicView(view) && sceneHasSubsurface };
 		const RGTextureHandle sssDiffuse{ sssEnabled
 			? SubsurfaceScatteringPass::CreateDiffuseTexture(graph, ctx.width, ctx.height) : RGTextureHandle{} };
 		const SubsurfaceProfile sssProfile{ SubsurfaceScatteringPass::CurrentProfile() };
+		// 厚みのタップ数は品質段だけで決まる(方式の選択には依らない)。環境光の透過の強さは CVar。
+		const uint32_t sssThicknessTaps{ SubsurfaceScatteringPass::CurrentBlurSettings(true).thicknessTaps };
+		const float sssAmbientTransmission{ SubsurfaceScatteringPass::CurrentAmbientTransmission() };
+		// プロファイルの表(シーンごと。CollectNode::PrepareScene が転送済み)。シーン無し・未転送 = 無効 = パス定数の既定で描く。
+		const uint32_t sssProfileBufferSrv{ scene != nullptr
+			? scene->GetSubsurfaceProfiles().SrvIndex() : rhi::InvalidBindlessIndex };
 
 		// ---- Clustered Deferred: froxel を構築しポイントライトをカリング(r.Lighting.Clustered)。
 		//      scene 有り & ポイントライト有り & CVar ON のみ。無効時はライティングがブルートへフォールバック。 ----
@@ -216,7 +226,7 @@ namespace zen
 			},
 			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa, cloudShadow, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
-				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, debugLightingMode, injectNaN](
+				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, sssProfileBufferSrv, sssThicknessTaps, sssAmbientTransmission, debugLightingMode, injectNaN](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。DeferredLighting.slang の LightingPassConstants の生成ミラー。
@@ -227,6 +237,9 @@ namespace zen
 				// 肌 SSS: 無効 index = 分離なし(ゼロ初期化は有効 index 0 なので必ず明示する)。
 				constants.sssDiffuseUavIndex = passData.sssDiffuse.IsValid()
 					? registry.GetUavIndex(passData.sssDiffuse) : rhi::InvalidBindlessIndex;
+				constants.sssProfileBufferIndex = sssProfileBufferSrv;
+				constants.sssThicknessTaps = sssThicknessTaps;
+				constants.sssAmbientTransmission = sssAmbientTransmission;
 				constants.sssTransmissionScale = sssProfile.transmissionScale;
 				constants.sssThicknessScaleWs = sssProfile.thicknessScaleWs;
 				constants.sssDiffusionDistanceWs = sssProfile.diffusionDistanceWs;

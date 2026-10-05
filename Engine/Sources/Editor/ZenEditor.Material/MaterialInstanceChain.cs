@@ -98,6 +98,9 @@ namespace ZenEditor.Material
             public Dictionary<Guid, MaterialScalarOverride> Scalars { get; } = new();
             public Dictionary<Guid, MaterialVectorOverride> Vectors { get; } = new();
             public Dictionary<Guid, MaterialTextureOverride> Textures { get; } = new();
+
+            /// <summary>サブサーフェスのプロファイルの上書き(無効 = チェーンの誰も上書きしていない = 根の指定のまま)。</summary>
+            public AssetId SubsurfaceProfile { get; set; }
         }
 
         /// <summary>
@@ -121,6 +124,11 @@ namespace ZenEditor.Material
                 foreach (MaterialTextureOverride over in instance.TextureOverrides)
                 {
                     merged.Textures[over.ParameterId] = over;
+                }
+                // プロファイル: 有効な参照だけが上書き(無効 = 親の指定を引き継ぐ)。葉に近いほど後に来るので葉が勝つ。
+                if (instance.SubsurfaceProfile.Value.IsValid)
+                {
+                    merged.SubsurfaceProfile = instance.SubsurfaceProfile.Value;
                 }
             }
             return merged;

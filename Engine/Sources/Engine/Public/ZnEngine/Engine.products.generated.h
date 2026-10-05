@@ -5,6 +5,7 @@
 #include <ZnEngine/Assets/Products/AnimBlendSpaceProduct.h>
 #include <ZnEngine/Assets/Products/CurveProduct.h>
 #include <ZnEngine/Assets/Products/EffectProduct.h>
+#include <ZnEngine/Assets/Products/GroomProduct.h>
 #include <ZnEngine/Assets/Products/InputMappingContextProduct.h>
 #include <ZnEngine/Assets/Products/LevelProduct.h>
 #include <ZnEngine/Assets/Products/MaterialParameterCollectionProduct.h>
@@ -77,6 +78,30 @@ namespace zen
 		static constexpr uint32_t kVersion{ 0xA39DEA11u };
 		static constexpr uint32_t kSize{ 88u };
 		static constexpr uint32_t kTypeKey{ 0xD20B0631u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::GroomProduct> final
+	{
+		static constexpr uint32_t kVersion{ 0x901C197Au };
+		static constexpr uint32_t kSize{ 76u };
+		static constexpr uint32_t kTypeKey{ 0x68017CEBu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::GroomProductCluster> final
+	{
+		static constexpr uint32_t kVersion{ 0x16CEF5D4u };
+		static constexpr uint32_t kSize{ 48u };
+		static constexpr uint32_t kTypeKey{ 0x0BE85DE3u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::GroomProductPoint> final
+	{
+		static constexpr uint32_t kVersion{ 0xE3FD91B4u };
+		static constexpr uint32_t kSize{ 8u };
+		static constexpr uint32_t kTypeKey{ 0x423EF7B3u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
+	};
+	template<> struct ProductTraits<::zen::GroomProductStrand> final
+	{
+		static constexpr uint32_t kVersion{ 0x39B5A197u };
+		static constexpr uint32_t kSize{ 40u };
+		static constexpr uint32_t kTypeKey{ 0x05A28013u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 	};
 	template<> struct ProductTraits<::zen::InputMappingContextProduct> final
 	{

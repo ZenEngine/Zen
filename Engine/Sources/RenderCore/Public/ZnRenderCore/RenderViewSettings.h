@@ -64,6 +64,9 @@ namespace zen
 		// ---- G-Buffer3(GBufferEmissiveAoUnlit.md)----
 		Emissive,            // 40: G-Buffer3 rgb(エミッシブ / Unlit の色)に露出だけ掛けた値
 		MaterialAo,          // 41: G-Buffer3 a(マテリアル AO。白 = 遮蔽なし。SSAO とは別の項)
+		// ---- 肌 SSS(SubsurfaceScattering.md §8.5)----
+		SssProfile,          // 42: プロファイルの枠番号を色分け(明度 = Subsurface Scale。灰 = 肌でない)
+		SssThickness,        // 43: 太陽の透過に使った厚み(シャドウ深度差 + 厚みピン。青 = 薄い → 赤 = 厚い。灰 = 情報なし)
 
 		Count
 	};

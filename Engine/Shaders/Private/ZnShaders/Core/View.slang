@@ -67,3 +67,14 @@ public float2 ScreenVelocityFromClip(float4 curClip, float4 prevClip)
     const float2 prevNdc = prevClip.xy / prevClip.w;
     return (curNdc - prevNdc) * float2(0.5, -0.5);
 }
+
+/**
+* 画素の再投影から velocity を作る(ScreenVelocityFromClip と同じ規約)。ndc / deviceDepth = 現フレームのラスタ(ジッタ入り)の位置。
+* clipToCurClip = ジッタ入りの現クリップ → ジッタ無しの現クリップ、clipToPrevClip = → 前フレームのクリップ(物体の動きを含めてよい)。
+* 同次座標を w で割る前の比だけを使うので、(ndc, depth, 1) をそのまま掛けてよい(現フレームの w は正)。
+*/
+public float2 ScreenVelocityFromReprojection(float2 ndc, float deviceDepth, float4x4 clipToCurClip, float4x4 clipToPrevClip)
+{
+    const float4 clip = float4(ndc, deviceDepth, 1.0);
+    return ScreenVelocityFromClip(mul(clipToCurClip, clip), mul(clipToPrevClip, clip));
+}

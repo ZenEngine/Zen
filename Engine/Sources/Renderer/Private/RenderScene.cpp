@@ -5,6 +5,8 @@
 #include <ZnRenderer/RenderSystem.h>
 #include "RayTracing/GiProbeVolume.h"
 #include "VisBuffer/MeshletScene.h"
+#include <ZnRenderer/SubsurfaceProfileBuffer.h>
+#include <ZnRenderer/HairFeature.h>
 
 namespace zen
 {
@@ -57,6 +59,8 @@ namespace zen
 		, _giProbeVolume{ std::make_unique<GiProbeVolume>(
 			system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache()) }
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice(), &system.GetRenderMeshSystem().Streamer()) }
+		, _subsurfaceProfiles{ std::make_unique<SubsurfaceProfileBuffer>(system.GetDevice()) }
+		, _hair{ std::make_unique<HairFeature>(system.GetDevice(), system.GetUploads()) }
 		, _applier{ std::make_unique<RenderSceneApplier>(*this) }
 		, _epoch{ NextSceneEpoch() }
 		, _system{ system }
@@ -104,6 +108,7 @@ namespace zen
 	void RenderScene::EndRenderFrame()
 	{
 		_meshFeature->EndFrame(); // TAA velocity 用: prevTransform を描いた transform へ追従
+		_hair->EndFrame();        // 髪の速度も同じ(インスタンスの前フレームの変換)
 	}
 
 	RenderScene::~RenderScene()

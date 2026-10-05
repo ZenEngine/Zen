@@ -1,0 +1,195 @@
+#include <ZnRenderer/HairFeature.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRhi/Rhi.h>
+#include <algorithm>
+
+namespace zen
+{
+	HairFeature::HairFeature(rhi::Device& device, GpuUploadManager& uploads)
+		: _device{ device }
+		, _uploads{ uploads }
+	{
+	}
+
+	HairFeature::~HairFeature()
+	{
+		for (uint32_t i{ 0 }; i < _grooms.size(); ++i)
+		{
+			ReleaseGroom(i + 1);
+		}
+	}
+
+	rhi::BufferHandle HairFeature::Upload(const void* data, const size_t bytes, const char8_t* name)
+	{
+		// 不変の資産データ: GPU 専用バッファへ 1 回だけ転送する(メッシュの頂点バッファと同じ経路)。
+		rhi::BufferDesc desc{};
+		desc.sizeInBytes = bytes;
+		desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+		desc.memory = rhi::MemoryAccess::GpuOnly;
+		desc.debugName = name;
+		const rhi::BufferHandle buffer{ _device.CreateBuffer(desc) };
+		if (buffer.IsValid())
+		{
+			_uploads.UploadBuffer(buffer, 0, Span<const std::byte>{ static_cast<const std::byte*>(data), bytes });
+		}
+		return buffer;
+	}
+
+	uint32_t HairFeature::AcquireGroom(const HairGroomDesc& desc)
+	{
+		if (desc.points.size() < 2 || desc.strands.empty() || desc.clusters.empty())
+		{
+			return 0;
+		}
+		// 線分の数 = 最後のストランドの先頭 + (点の数 − 1)。ストランド表は線分の先頭が昇順に詰まっている約束。
+		const HairStrandGpu& last{ desc.strands[desc.strands.size() - 1] };
+		const uint32_t lastPointCount{ last.packed & 0xFFu };
+		if (lastPointCount < 2)
+		{
+			return 0;
+		}
+		Groom groom{};
+		groom.points = Upload(desc.points.data(), desc.points.size() * sizeof(HairPackedPoint), u8"HairGroomPoints");
+		groom.strands = Upload(desc.strands.data(), desc.strands.size() * sizeof(HairStrandGpu), u8"HairGroomStrands");
+		groom.clusters = Upload(desc.clusters.data(), desc.clusters.size() * sizeof(HairClusterBoundsGpu), u8"HairGroomClusters");
+		if (!groom.points.IsValid() || !groom.strands.IsValid() || !groom.clusters.IsValid())
+		{
+			for (const rhi::BufferHandle buffer : { groom.points, groom.strands, groom.clusters })
+			{
+				if (buffer.IsValid())
+				{
+					_uploads.CancelPendingBuffer(buffer);
+					_device.DestroyBuffer(buffer);
+				}
+			}
+			return 0;
+		}
+		groom.alive = true;
+		groom.pointCount = static_cast<uint32_t>(desc.points.size());
+		groom.strandCount = static_cast<uint32_t>(desc.strands.size());
+		groom.segmentCount = last.segmentOffset + lastPointCount - 1;
+		groom.maxRadius = desc.maxRadius;
+		for (uint32_t axis{ 0 }; axis < 3; ++axis)
+		{
+			groom.boundsMin[axis] = desc.clusters[0].boundsMin[axis];
+			groom.boundsMax[axis] = desc.clusters[0].boundsMax[axis];
+			for (const HairClusterBoundsGpu& cluster : desc.clusters)
+			{
+				groom.boundsMin[axis] = (std::min)(groom.boundsMin[axis], cluster.boundsMin[axis]);
+				groom.boundsMax[axis] = (std::max)(groom.boundsMax[axis], cluster.boundsMax[axis]);
+			}
+		}
+		++_groomCount;
+		for (uint32_t i{ 0 }; i < _grooms.size(); ++i)
+		{
+			if (!_grooms[i].alive)
+			{
+				_grooms[i] = groom;
+				return i + 1;
+			}
+		}
+		_grooms.push_back(groom);
+		return static_cast<uint32_t>(_grooms.size());
+	}
+
+	void HairFeature::ReleaseGroom(const uint32_t groom)
+	{
+		if (groom == 0 || groom > _grooms.size() || !_grooms[groom - 1].alive)
+		{
+			return;
+		}
+		Groom& entry{ _grooms[groom - 1] };
+		// 作った同じフレームで手放すと転送がまだ流れていない: 先に取り消す(Flush が破棄済みのハンドルへコピーしない)。
+		for (const rhi::BufferHandle buffer : { entry.points, entry.strands, entry.clusters })
+		{
+			_uploads.CancelPendingBuffer(buffer);
+			_device.DestroyBuffer(buffer); // デバイスが GPU 完了まで遅延破棄する
+		}
+		entry = Groom{};
+		--_groomCount;
+	}
+
+	uint32_t HairFeature::AcquireInstance(const uint32_t groom, const HairInstanceDesc& desc)
+	{
+		if (groom == 0 || groom > _grooms.size() || !_grooms[groom - 1].alive)
+		{
+			return 0;
+		}
+		Instance instance{};
+		instance.alive = true;
+		instance.groom = groom;
+		instance.desc = desc;
+		instance.prevLocalToWorld = desc.localToWorld; // 最初のフレームは動いていない扱い
+		++_instanceCount;
+		for (uint32_t i{ 0 }; i < _instances.size(); ++i)
+		{
+			if (!_instances[i].alive)
+			{
+				_instances[i] = instance;
+				return i + 1;
+			}
+		}
+		_instances.push_back(instance);
+		return static_cast<uint32_t>(_instances.size());
+	}
+
+	void HairFeature::UpdateInstance(const uint32_t instance, const HairInstanceDesc& desc)
+	{
+		if (instance == 0 || instance > _instances.size() || !_instances[instance - 1].alive)
+		{
+			return;
+		}
+		_instances[instance - 1].desc = desc;
+	}
+
+	void HairFeature::ReleaseInstance(const uint32_t instance)
+	{
+		if (instance == 0 || instance > _instances.size() || !_instances[instance - 1].alive)
+		{
+			return;
+		}
+		_instances[instance - 1] = Instance{};
+		--_instanceCount;
+	}
+
+	void HairFeature::CollectInstances(std::vector<HairInstanceView>& out) const
+	{
+		for (const Instance& instance : _instances)
+		{
+			if (!instance.alive || instance.groom == 0 || instance.groom > _grooms.size())
+			{
+				continue;
+			}
+			const Groom& groom{ _grooms[instance.groom - 1] };
+			if (!groom.alive)
+			{
+				continue;
+			}
+			HairInstanceView view{};
+			view.groom = instance.groom;
+			view.points = groom.points;
+			view.strands = groom.strands;
+			view.clusters = groom.clusters;
+			view.pointCount = groom.pointCount;
+			view.strandCount = groom.strandCount;
+			view.segmentCount = groom.segmentCount;
+			view.maxRadius = groom.maxRadius;
+			for (uint32_t axis{ 0 }; axis < 3; ++axis)
+			{
+				view.boundsMin[axis] = groom.boundsMin[axis];
+				view.boundsMax[axis] = groom.boundsMax[axis];
+			}
+			view.desc = instance.desc;
+			view.prevLocalToWorld = instance.prevLocalToWorld;
+			out.push_back(view);
+		}
+	}
+
+	void HairFeature::EndFrame()
+	{
+		for (Instance& instance : _instances)
+		{
+			instance.prevLocalToWorld = instance.desc.localToWorld;
+		}
+	}
+}

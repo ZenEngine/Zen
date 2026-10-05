@@ -27,7 +27,7 @@ namespace zen
 		_opacityMaskClipValue = root._opacityMaskClipValue;
 		_twoSided = root._twoSided;
 		_usesSubsurface = root._usesSubsurface;
-		_subsurfaceProfile = root._subsurfaceProfile;         // 同じブロックのレイアウト = 同じ欄(インスタンスでの差し替えは未対応)
+		_subsurfaceProfile = root._subsurfaceProfile;         // 同じブロックのレイアウト = 同じ欄。インスタンスの上書きは Link が後から載せる
 		_subsurfaceProfileOffset = root._subsurfaceProfileOffset;
 		std::copy(std::begin(root._rtSources), std::end(root._rtSources), std::begin(_rtSources)); // 同じ表 = 同じ所在
 		_hasPixelShader = root._hasPixelShader;
@@ -88,6 +88,21 @@ namespace zen
 			return false;
 		}
 		AdoptRoot(*root);
+		// プロファイルの上書き(有効な参照 = 上書き)。根が枠番号の欄を持たなければ書く場所が無いので、上書きを捨てる
+		// (cook は警告して落とすので、ここへ来るのは根を編集して未再 cook のとき)。
+		if (_cookedSubsurfaceProfile.IsValid())
+		{
+			if (_subsurfaceProfileOffset != kNoSubsurfaceProfileOffset)
+			{
+				_subsurfaceProfile = _cookedSubsurfaceProfile;
+			}
+			else
+			{
+				ZEN_LOG(LogMaterialAsset, Warning,
+					u8"マテリアルインスタンス {Low:x}-{High:x}: 根がプロファイルの欄を持たないので、プロファイルの上書きを飛ばした(根の編集後、未再 cook)",
+					SourceGuid().low, SourceGuid().high);
+			}
+		}
 		_paramBlock = root->_paramBlock; // 根の**今の**既定値に、自分の上書きだけを適用する
 		_textureOverrides.assign(_textures.size(), TextureOverrideSlot{});
 		for (const MaterialProductValueOverride& value : _cookedValueOverrides)
@@ -354,6 +369,7 @@ namespace zen
 			_cookedRootId = product.instanceRoot;
 			_cookedValueOverrides = *values;
 			_cookedTextureOverrides = *textures;
+			_cookedSubsurfaceProfile = product.subsurfaceProfile; // 有効 = プロファイルの上書き(Link で根の指定と差し替える)
 			return true;
 		}
 

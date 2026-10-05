@@ -30,6 +30,7 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreatePostProcessEffectRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateReflectionProbeRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateDecalRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreateGroomRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateEffectRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateTerrainRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateOceanRenderBinder(const RenderBindContext& context);

@@ -26,5 +26,13 @@ namespace ZenEditor.Core.Assets
         /// 型の見分け(Prefab / Static Mesh 等)を一目で付けるための表示専用メタデータ。
         /// </summary>
         public string? AccentColor { get; init; }
+
+        /// <summary>
+        /// プロジェクト内に置けるこの型の資産の数の上限(0 = 上限なし)。ランタイムが固定の枠で持つ型
+        /// (例: サブサーフェスのプロファイル = シーンごとに 255 枠)が、実行時に初めて分かる枠切れを作らないために宣言する。
+        /// 同時にロードされる集合は必ずプロジェクトの部分集合なので、プロジェクト全体で数を抑えれば、どの閉包を重ねて
+        /// ロードしても枠は足りる。検査は <see cref="AssetProjectLimits.Validate"/>(cook の入口が呼ぶ)。
+        /// </summary>
+        public int MaxAssetsPerProject { get; init; }
     }
 }

@@ -183,6 +183,76 @@ namespace ZenEditor.Tests
             Assert.Equal(new[] { parentId }, header.Imports.Select(i => i.Id).ToArray());
         }
 
+        // ===== サブサーフェスのプロファイルの上書き(Docs/Design/SubsurfaceScattering.md §8.1) =====
+
+        [Fact]
+        public void Cook_SubsurfaceProfileOverride_WritesTheReferenceAndImportsIt()
+        {
+            // 根が Shading Model = SubsurfaceProfile(枠番号の欄を持つ)なら、インスタンスのプロファイルの上書きが product に載り、
+            // プロファイルは Hard import になる(ランタイムの汎用ローダが先にロードする)。
+            var profile = new AssetId(0x5555555555555555UL, 0x6666666666666666UL);
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, shadingModel: MaterialShadingModel.SubsurfaceProfile);
+            var instance = new MaterialInstanceAsset
+            {
+                Parent = parentId,
+                SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(profile),
+            };
+            AssetCookResult result = CookInstance(instance, parentId);
+            Assert.Empty(result.Warnings);
+
+            AssertProduct(parentId, subsurfaceProfile: profile);
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.Contains(header.Imports, i => i.Id == profile && i.Kind == AssetRefKind.Hard);
+        }
+
+        [Fact]
+        public void Cook_NoSubsurfaceProfileOverride_InheritsTheRoot()
+        {
+            // 上書きが無い(無効な参照)= 根の指定のまま。product には何も載らず、import も増えない。
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, shadingModel: MaterialShadingModel.SubsurfaceProfile);
+            CookInstance(new MaterialInstanceAsset { Parent = parentId }, parentId);
+            AssertProduct(parentId);
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.Equal(new[] { parentId }, header.Imports.Select(i => i.Id).ToArray());
+        }
+
+        [Theory]
+        [InlineData(MaterialShadingModel.Default)]
+        [InlineData(MaterialShadingModel.Subsurface)]
+        public void Cook_SubsurfaceProfileOverride_OnParentWithoutTheSlot_WarnsAndIsDropped(MaterialShadingModel parentModel)
+        {
+            // 根が枠番号の欄を持たない(Default や、プロファイル無しの Subsurface)なら、上書きはランタイムが書く場所が無い。
+            // 黙って無視せず、警告して落とす(product にも import にも載せない)。
+            var profile = new AssetId(0x5555555555555555UL, 0x6666666666666666UL);
+            AssetId parentId = WriteParent(roughness: 0.25f, tint: 0.5f, shadingModel: parentModel);
+            var instance = new MaterialInstanceAsset
+            {
+                Parent = parentId,
+                SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(profile),
+            };
+            AssetCookResult result = CookInstance(instance, parentId);
+            Assert.Single(result.Warnings);
+
+            AssertProduct(parentId);
+            Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));
+            Assert.DoesNotContain(header.Imports, i => i.Id == profile);
+        }
+
+        [Fact]
+        public void MergeOverrides_SubsurfaceProfile_LeafWinsAndUnsetInherits()
+        {
+            var a = new AssetId(0xAAAAUL, 0x1UL);
+            var b = new AssetId(0xBBBBUL, 0x2UL);
+            var mid = new MaterialInstanceAsset { SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(a) };
+            var leafUnset = new MaterialInstanceAsset();
+            var leafSet = new MaterialInstanceAsset { SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(b) };
+
+            // チェーンは根に近い順。葉が未指定なら祖先の指定を引き継ぎ、葉が指定すれば葉が勝つ。
+            Assert.Equal(a, MaterialInstanceChain.MergeOverrides(new[] { mid, leafUnset }).SubsurfaceProfile);
+            Assert.Equal(b, MaterialInstanceChain.MergeOverrides(new[] { mid, leafSet }).SubsurfaceProfile);
+            Assert.False(MaterialInstanceChain.MergeOverrides(new[] { leafUnset }).SubsurfaceProfile.IsValid);
+        }
+
         [Fact]
         public void Cook_VectorOverride_WritesAllComponents()
         {
@@ -374,9 +444,11 @@ namespace ZenEditor.Tests
         private AssetId WriteParent(
             float roughness, float tint, string roughnessName = "Roughness", AssetId? texture = null,
             ZenEditor.Mathematics.LinearColor? vector = null,
-            TextureSamplerOverride samplerOverride = TextureSamplerOverride.Inherit)
+            TextureSamplerOverride samplerOverride = TextureSamplerOverride.Inherit,
+            MaterialShadingModel shadingModel = MaterialShadingModel.Default)
         {
             var graph = new MaterialGraph();
+            graph.Output.ShadingModel = shadingModel;
             var rough = new ScalarParameterNode
             {
                 ParameterId = _roughnessId, ParameterName = roughnessName, Value = roughness,
@@ -458,9 +530,10 @@ namespace ZenEditor.Tests
         private void AssertProduct(
             AssetId root,
             IEnumerable<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData>? values = null,
-            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>? textures = null)
+            IEnumerable<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>? textures = null,
+            AssetId subsurfaceProfile = default)
         {
-            var expected = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root };
+            var expected = new ZenEditor.Generated.Cpp.MaterialProductWriter { InstanceRoot = root, SubsurfaceProfile = subsurfaceProfile };
             expected.ValueOverrides.AddRange(values ?? Enumerable.Empty<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData>());
             expected.TextureOverrides.AddRange(textures ?? Enumerable.Empty<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData>());
             Assert.True(AssetFile.TryReadHeader(_instanceCooked, out AssetFileHeader header));

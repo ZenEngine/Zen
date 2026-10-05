@@ -74,6 +74,15 @@ namespace ZenEditor.Material.Cook
             List<ZenEditor.Generated.Cpp.MaterialProductValueOverrideData> values = BuildValueOverrides(merged, parameters, warnings);
             List<ZenEditor.Generated.Cpp.MaterialProductTextureOverrideData> textures = BuildTextureOverrides(merged, rootTextures, warnings);
 
+            // プロファイルの上書きは、根が枠番号の欄を持つ(Shading Model = SubsurfaceProfile で有効)ときだけ効く。
+            // 欄の無い根に載せるとランタイムが書く場所が無いので、警告して落とす(黙って無視しない)。
+            AssetId subsurfaceProfile = merged.SubsurfaceProfile;
+            if (subsurfaceProfile.IsValid && !parent.ToGraph().Output.IsSubsurfaceProfileActive)
+            {
+                warnings.Add("Subsurface Profile の上書きは、親マテリアルの Shading Model が SubsurfaceProfile(Opaque / Masked)のときだけ効きます。上書きを無視しました。");
+                subsurfaceProfile = default;
+            }
+
             MaterialBake.WriteInstance(
                 context.OutputPath,
                 src.AssetId,
@@ -82,7 +91,8 @@ namespace ZenEditor.Material.Cook
                 MaterialAssetTypeId,
                 root,
                 values,
-                textures);
+                textures,
+                subsurfaceProfile);
             return AssetCookResult.Ok(warnings.ToArray());
         }
 

@@ -85,6 +85,14 @@ namespace zen
 		[[nodiscard]] bool IsDirty() const noexcept { return _dirty; }
 		void ClearDirty() noexcept { _dirty = false; }
 
+		/**
+		* このシーンに、肌の拡散の分離が要るマテリアル(ResMaterial::UsesSubsurface)が結線されたことを記す(結線層が呼ぶ)。
+		* 一度立ったらシーンの寿命の間立ったまま(結線が消えても下ろさない = 保守側。肌が一度も出ないシーンで
+		* 分離バッファと SSS パスを省くのが目的。SubsurfaceScattering.md §8.2)。
+		*/
+		void MarkSubsurfaceMaterialBound() noexcept { _subsurfaceMaterialBound = true; }
+		[[nodiscard]] bool HasSubsurfaceMaterials() const noexcept { return _subsurfaceMaterialBound; }
+
 		/** 使用中の枠の数(枠 0 を含まない)。 */
 		[[nodiscard]] uint32_t UsedCount() const noexcept { return static_cast<uint32_t>(_slots.size()); }
 		/** 枠切れで枠 0 に落とした回数(累計)。 */
@@ -107,5 +115,6 @@ namespace zen
 		std::unordered_map<Guid, SlotInfo> _slots{};
 		uint32_t _overflowCount{ 0 };
 		bool _dirty{ true };
+		bool _subsurfaceMaterialBound{ false };
 	};
 }

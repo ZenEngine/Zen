@@ -24,6 +24,7 @@ import ZnShaders.Core.View;
 import ZnShaders.Core.Color;
 import ZnShaders.Shading.Brdf;
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Shading.Subsurface; // 肌のプロファイルの表(ランダムウォークの散乱係数の元)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gPathTracerCB)を充填し SetPassConstants で供給する。
 struct PathTracerPassConstants
@@ -51,7 +52,12 @@ struct PathTracerPassConstants
     uint width;
     uint height;
     float radianceClamp;              // パス放射輝度の上限(0 = クランプなし=完全無バイアス)
-    float pad0;
+    uint sssProfileBufferIndex;       // 肌のプロファイルの表(SubsurfaceProfileGpu × 256。無効 = 肌も拡散面)
+
+    uint sssMaxSteps;                 // 肌のランダムウォークの散乱回数の上限(0 = 無効)
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 ConstantBuffer<PathTracerPassConstants> gPathTracer : register(b2);
 
@@ -124,6 +130,8 @@ struct PtSurface
     float3 albedo;     // ベースカラー(テクスチャ込み)
     float roughness;
     float metallic;
+    bool subsurface;   // 肌(体積内のランダムウォークで拡散を解く)
+    uint profileSlot;  // 肌のプロファイルの枠番号
 };
 
 // ヒット点のサーフェス属性を取得する。ベースカラーはテーブルの所在から共有マテリアルバッファを読む
@@ -215,6 +223,10 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         s.metallic = rm.y;
     }
     s.roughness = max(s.roughness, kMinRoughness);
+    // 肌: 表と歩数の上限があるときだけ(無ければ拡散面として描く = ぼかし無しの参照)。
+    s.subsurface = (entry.materialFlags & kRtMaterialSubsurface) != 0
+        && gPathTracer.sssProfileBufferIndex != kInvalidIndex && gPathTracer.sssMaxSteps > 0;
+    s.profileSlot = (entry.materialFlags >> kRtMaterialSubsurfaceSlotShift) & 0xFFu;
     return s;
 }
 
@@ -302,6 +314,84 @@ float3 SampleBsdf(BsdfContext c, float3 n, float3 v, inout uint rng, out float o
     const float3 l = normalize(t * lLocal.x + b * lLocal.y + n * lLocal.z);
     outPdf = BsdfPdf(c, n, v, l);
     return l;
+}
+
+// ===== 肌: 体積内のランダムウォーク(Docs/Design/SubsurfaceScattering.md §8.10)=====
+// 目的は正解比較(画面空間のぼかし + 透過が、同じプロファイルでどれだけ合っているか)。実時間の経路ではない。
+//
+// 媒質の係数はプロファイルの拡散距離 d と表面のアルベド A から決める:
+//  - 平均自由行程 ℓ = d × s(A)、s(A) = 1.85 − A + 7|A − 0.8|³(Christensen & Burley 2015 の、平均自由行程で
+//    指定するときの当てはめ式)。消散係数 σt = 1 / ℓ。
+//  - 単一散乱アルベド α = 1 − (4.09712 + 4.20863 A − √(9.59217 + 41.6808 A + 17.7126 A²))²
+//    (Chiang et al. 2016 "Practical and Controllable Subsurface Scattering for Production Path Tracing" の、
+//    多重散乱後の反射率が A になる α の当てはめ)。
+// 入口と出口は拡散透過(屈折は解かない)。位相関数は等方。距離のサンプルは色チャネルを経路の重みに比例して選び、
+// 3 チャネルの密度の混合で割る(スペクトル MIS)。Subsurface Scale は 1 として扱う(RT 側に Scale の所在が無い)。
+
+float3 SampleUniformSphere(float2 u)
+{
+    const float z = 1.0 - 2.0 * u.x;
+    const float r = sqrt(max(1.0 - z * z, 0.0));
+    const float phi = TWO_PI * u.y;
+    return float3(r * cos(phi), r * sin(phi), z);
+}
+
+// entry から媒質へ入り、出口の面(外向きの法線・二次レイの原点つき)を返す。throughput は媒質内の減衰で更新する。
+// 歩数の上限に達したら、入口から拡散として出す(アルベドを掛ける。打ち切りの偏りは上限を上げれば減る)。
+PtSurface SubsurfaceRandomWalk(RaytracingAccelerationStructure tlas, PtSurface entry, inout uint rng, inout float3 throughput)
+{
+    const SubsurfaceProfileGpu profile = LoadSubsurfaceProfile(gPathTracer.sssProfileBufferIndex, entry.profileSlot);
+    const float3 albedo = clamp(entry.albedo, 0.01, 0.99);
+    const float3 shape = 1.85 - albedo + 7.0 * pow(abs(albedo - 0.8), 3.0);
+    const float3 sigmaT = 1.0 / max(profile.diffusionDistance * shape, 1e-6);
+    const float3 root = 4.09712 + 4.20863 * albedo - sqrt(9.59217 + 41.6808 * albedo + 17.7126 * albedo * albedo);
+    const float3 scatterAlbedo = saturate(1.0 - root * root);
+
+    float3 t, b;
+    BuildOrthonormalBasis(entry.normal, t, b);
+    const float3 inLocal = SampleCosineHemisphere(RandFloat2(rng));
+    float3 dir = -normalize(t * inLocal.x + b * inLocal.y + entry.normal * inLocal.z);
+    float3 origin = entry.position - entry.geoNormal * kRayOffset;
+    float3 weight = float3(1.0, 1.0, 1.0);
+
+    for (uint walkStep = 0; walkStep < gPathTracer.sssMaxSteps; ++walkStep)
+    {
+        // チャネルを経路の重みに比例して選ぶ。
+        const float3 channelWeight = max(throughput * weight, 1e-8);
+        const float3 channelPdf = channelWeight / (channelWeight.x + channelWeight.y + channelWeight.z);
+        const float pick = RandFloat(rng);
+        const float sigmaPick = pick < channelPdf.x ? sigmaT.x : (pick < channelPdf.x + channelPdf.y ? sigmaT.y : sigmaT.z);
+        const float travel = -log(max(1.0 - RandFloat(rng), 1e-12)) / sigmaPick;
+
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = dir;
+        ray.TMin = 0.0;
+        ray.TMax = travel;
+        const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, PtShadeTable(), gPtLinearWrap);
+        if (hit.hit)
+        {
+            // 境界に届いた: 届く確率(チャネルごとの透過率)の混合で割る。
+            const float3 transmittance = exp(-sigmaT * hit.t);
+            weight *= transmittance / max(dot(channelPdf, transmittance), 1e-12);
+            PtSurface exitHit = FetchSurface(hit.instanceId + hit.geometryIndex, hit.primitiveIndex, hit.barycentrics,
+                origin, dir, hit.t, (float3x3)hit.objectToWorld, (float3x3)hit.worldToObject);
+            // FetchSurface は法線をレイの来た側(= 媒質の内側)へ向ける。出口は外側なので反転する。
+            exitHit.normal = -exitHit.normal;
+            exitHit.geoNormal = -exitHit.geoNormal;
+            exitHit.safeOrigin = exitHit.position + exitHit.geoNormal * kRayOffset;
+            throughput *= weight;
+            return exitHit;
+        }
+        // 散乱: 密度 σt e^{−σt t} の混合で割り、単一散乱アルベドを掛ける。
+        const float3 transmittance = exp(-sigmaT * travel);
+        weight *= scatterAlbedo * sigmaT * transmittance / max(dot(channelPdf, sigmaT * transmittance), 1e-12);
+        origin += dir * travel;
+        dir = SampleUniformSphere(RandFloat2(rng));
+    }
+    // 上限: 入口から拡散として出す。
+    throughput *= entry.albedo;
+    return entry;
 }
 
 // ===== 可視性(シャドウレイ)=====
@@ -510,6 +600,65 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
             (float3x3)hit.worldToObject);
         const float3 v = -rayDir;
         const BsdfContext bsdf = MakeBsdfContext(surface);
+
+        if (surface.subsurface)
+        {
+            // ---- 肌: 鏡面は表面で、拡散は体積内のランダムウォークで解く。 ----
+            BsdfContext specular = bsdf; // 拡散を抜いた鏡面だけの BSDF
+            specular.diffuseColor = float3(0.0, 0.0, 0.0);
+            specular.pSpecular = 1.0;
+            radiance += throughput * SampleLightsNee(tlas, specular, surface, v, sunCosThetaMax, sunSolidAngle, rng);
+            if (bounce == gPathTracer.maxBounces)
+            {
+                break;
+            }
+            if (bounce >= 3)
+            {
+                const float q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
+                if (RandFloat(rng) >= q)
+                {
+                    break;
+                }
+                throughput /= q;
+            }
+            // 鏡面で跳ねるか、媒質へ入るか(フレネルで配分)。
+            const float3 fresnel = SpecularF(bsdf.f0, saturate(dot(surface.normal, v)));
+            const float pReflect = clamp(Luminance(fresnel), 0.1, 0.9);
+            if (RandFloat(rng) < pReflect)
+            {
+                float specularPdf;
+                const float3 l = SampleBsdf(specular, surface.normal, v, rng, specularPdf);
+                if (specularPdf <= 1e-8 || dot(surface.geoNormal, l) <= 0.0)
+                {
+                    break;
+                }
+                throughput *= BsdfEval(specular, surface.normal, v, l) * (dot(surface.normal, l) / (specularPdf * pReflect));
+                prevBsdfPdf = specularPdf * pReflect;
+                rayOrigin = surface.safeOrigin;
+                rayDir = l;
+                continue;
+            }
+            throughput *= (1.0 - fresnel) / (1.0 - pReflect);
+            const PtSurface exitSurface = SubsurfaceRandomWalk(tlas, surface, rng, throughput);
+            // 出口は拡散透過(アルベドは媒質の係数に入っている = ここでは 1): 直接光を足し、余弦で次のレイを出す。
+            BsdfContext exitBsdf;
+            exitBsdf.diffuseColor = float3(1.0, 1.0, 1.0);
+            exitBsdf.f0 = float3(0.0, 0.0, 0.0);
+            exitBsdf.alpha = 1.0;
+            exitBsdf.pSpecular = 0.0;
+            radiance += throughput * SampleLightsNee(tlas, exitBsdf, exitSurface, exitSurface.normal, sunCosThetaMax, sunSolidAngle, rng);
+            float exitPdf;
+            const float3 exitDir = SampleBsdf(exitBsdf, exitSurface.normal, exitSurface.normal, rng, exitPdf);
+            if (exitPdf <= 1e-8 || dot(exitSurface.geoNormal, exitDir) <= 0.0)
+            {
+                break;
+            }
+            // Lambert(アルベド 1)× cos / pdf = 1。
+            prevBsdfPdf = exitPdf;
+            rayOrigin = exitSurface.safeOrigin;
+            rayDir = exitDir;
+            continue;
+        }
 
         radiance += throughput * SampleLightsNee(tlas, bsdf, surface, v, sunCosThetaMax, sunSolidAngle, rng);
 

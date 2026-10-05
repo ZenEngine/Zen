@@ -49,6 +49,9 @@ static const uint kDebugViewTextureStreaming = 34;  // テクスチャストリ�
 // ---- G-Buffer3(GBufferEmissiveAoUnlit.md)----
 static const uint kDebugViewEmissive = 35;   // エミッシブ / Unlit の色(露出のみ・トーンマップ無し)
 static const uint kDebugViewMaterialAo = 36; // マテリアル AO(白 = 遮蔽なし)
+// ---- 肌 SSS(SubsurfaceScattering.md §8.5)----
+static const uint kDebugViewSssProfile = 37;   // プロファイルの枠番号の色分け(明度 = Subsurface Scale)
+static const uint kDebugViewSssThickness = 38; // 太陽の透過に使った厚み(ライティングが分離バッファへ書いた値)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -674,6 +677,54 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         {
             color = float3(0.55, 0.55, 0.58); // 既定(不透明 GGX)
         }
+        break;
+    }
+    case kDebugViewSssProfile:
+    {
+        // 肌画素の G-Buffer2 の b(プロファイルの枠番号)を色分けし、a(1 − Subsurface Scale)を明度にする。
+        // 「どの肌がどのプロファイルで描かれているか」「マスクで Scale を落とした所」が見える。
+        //   枠 0(既定のプロファイル)= 白 / それ以外 = 枠番号のハッシュ色 / 灰 = 肌でない / 暗 = 背景
+        const float spDepth = SampleFloatTexture(gDebugViewConstants.depthIndex, pixel).x;
+        if (spDepth <= 0.0)
+        {
+            color = float3(0.02, 0.02, 0.03);
+            break;
+        }
+        if (!IsSubsurfacePixel(SampleFloatTexture(gDebugViewConstants.albedoIndex, pixel).a))
+        {
+            color = float3(0.12, 0.12, 0.13);
+            break;
+        }
+        const float4 spRm = SampleFloatTexture(gDebugViewConstants.rmIndex, pixel);
+        const uint spSlot = DecodeSubsurfaceProfileSlot(spRm.z);
+        const float3 slotColor = spSlot == 0u ? float3(0.9, 0.9, 0.9) : DebugHashColor(spSlot * 2654435761u + 7u) * 0.8 + 0.2;
+        color = slotColor * (0.2 + 0.8 * DecodeSubsurfaceScale(spRm.w));
+        break;
+    }
+    case kDebugViewSssThickness:
+    {
+        // 太陽の透過に使った厚み(シャドウ深度差 × 倍率 + 厚みピン)。ライティングが分離バッファへ
+        // (厚み [m], 情報あり, 肌) を書いている。青 = 薄い(よく透ける)→ 緑 → 赤 = 5cm 以上。
+        //   マゼンタ = 分離バッファなし(r.SSS 0 / 肌のマテリアルなし)/ 暗い灰 = 肌でない / 明るい灰 = 肌だが厚みの情報なし(透過しない)
+        if (gDebugViewConstants.sssIndex == 0xFFFFFFFF)
+        {
+            color = float3(0.25, 0.0, 0.25);
+            break;
+        }
+        const float3 thicknessSample = SampleFloatTexture(gDebugViewConstants.sssIndex, pixel).rgb;
+        if (thicknessSample.b <= 0.0)
+        {
+            color = float3(0.12, 0.12, 0.13);
+            break;
+        }
+        if (thicknessSample.g <= 0.0)
+        {
+            color = float3(0.5, 0.5, 0.5);
+            break;
+        }
+        const float t = saturate(thicknessSample.r / 0.05);
+        color = t < 0.5 ? lerp(float3(0.1, 0.3, 1.0), float3(0.1, 0.9, 0.2), t * 2.0)
+            : lerp(float3(0.1, 0.9, 0.2), float3(1.0, 0.15, 0.1), t * 2.0 - 1.0);
         break;
     }
     case kDebugViewEmissive:

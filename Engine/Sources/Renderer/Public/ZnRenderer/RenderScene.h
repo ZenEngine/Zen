@@ -41,6 +41,8 @@ namespace zen
 	class MaterialShaderCache;
 	class GiProbeVolume;
 	class MeshletScene;
+	class SubsurfaceProfileBuffer;
+	class HairFeature;
 	class RenderSceneApplier;
 	class RenderSystem;
 
@@ -125,6 +127,15 @@ namespace zen
 		* インスタンスから毎フレーム再構築する**シーン寿命**のデータ(パイプラインは view 共有のため持たない)。
 		*/
 		[[nodiscard]] MeshletScene& GetMeshletScene() const noexcept { return *_meshletScene; }
+
+		/**
+		* サブサーフェスのプロファイルの表と GPU バッファ(シーンごと。Docs/Design/SubsurfaceScattering.md §8.1)。
+		* 結線層が枠を Acquire / Release し、CollectNode::PrepareScene が枠 0(既定)を置いて GPU へ転送する。
+		*/
+		[[nodiscard]] SubsurfaceProfileBuffer& GetSubsurfaceProfiles() const noexcept { return *_subsurfaceProfiles; }
+
+		/** ストランドの髪(グルームの GPU 資源とインスタンス。Docs/Design/StrandHair.md §3)。描画は Hair ノード。 */
+		[[nodiscard]] HairFeature& GetHairFeature() const noexcept { return *_hair; }
 
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
@@ -288,6 +299,8 @@ namespace zen
 		std::unique_ptr<RayTracingScene> _rayTracing;
 		std::unique_ptr<GiProbeVolume> _giProbeVolume; // 適応プローブボリューム GI(ベイク結果 = シーンのデータ)
 		std::unique_ptr<MeshletScene> _meshletScene;
+		std::unique_ptr<SubsurfaceProfileBuffer> _subsurfaceProfiles; // 肌のプロファイルの表(枠 0 = 既定)
+		std::unique_ptr<HairFeature> _hair; // ストランドの髪(DrawPacket は出さない。Hair ノードが引く)
 		std::unique_ptr<RenderSceneApplier> _applier; // feature 群より後に宣言 = 先に破棄(対応表のハンドルを feature へ返す)
 		uint64_t _epoch{ 0 };
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)

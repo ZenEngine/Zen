@@ -9,8 +9,10 @@
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/SkyLightFeature.h>
+#include <ZnRenderer/SubsurfaceProfileTable.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Strings/String.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h>
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
@@ -171,6 +173,7 @@ namespace zen::test
 			constants.probeBrickMetaIndex = kInvalid;
 			constants.probePoolIndex = kInvalid;
 			constants.sssDiffuseUavIndex = kInvalid;
+			constants.sssProfileBufferIndex = kInvalid; // プロファイルの表なし = パス定数の既定
 			constants.waterApLutIndex = kInvalid;
 			constants.waterHzbIndex = kInvalid;
 			for (uint32_t i{ 0 }; i < 4; ++i)
@@ -430,7 +433,8 @@ namespace zen::test
 			* G-Buffer 一式を合成する。alpha = 1.0 は標準シェーディングモデル
 			* (Subsurface.slang の符号化で 0.75 以下が肌、[0.5, 0.75] が植生)。
 			*/
-			void BuildGBuffer(float albedo, float metallic, float shadingModelAlpha = 1.0f)
+			void BuildGBuffer(float albedo, float metallic, float shadingModelAlpha = 1.0f,
+				uint8_t gbuffer2B = 0, uint8_t gbuffer2A = 0)
 			{
 				std::vector<uint16_t> baseColorData(static_cast<size_t>(kSize) * kSize * 4);
 				std::vector<uint16_t> normalData(static_cast<size_t>(kSize) * kSize * 2);
@@ -456,6 +460,9 @@ namespace zen::test
 
 						rmData[index * 4 + 0] = static_cast<uint8_t>(PixelRoughness(px) * 255.0f + 0.5f);
 						rmData[index * 4 + 1] = static_cast<uint8_t>(metallic * 255.0f + 0.5f);
+						// b / a: クリアコートの量/粗さ、肌ではプロファイルの枠番号 / 1 − Subsurface Scale。
+						rmData[index * 4 + 2] = gbuffer2B;
+						rmData[index * 4 + 3] = gbuffer2A;
 
 						// reverse-Z 無限遠: depth = near / viewZ。0 は「ジオメトリ無し」で早期 return される。
 						depthData[index] = kNear / 5.0f;
@@ -491,6 +498,12 @@ namespace zen::test
 				_ssao = CreateFilled2D(rhi::TextureFormat::R8_Uint, u8"AnalyticSsao", data.data(), 1);
 			}
 
+			/**
+			* 肌の拡散の分離を有効にする(本番の r.SSS 有効時と同じ: ライティング PS が肌画素の拡散放射照度を UAV へ書く)。
+			* 有効な間、RenderLighting は UAV の中身を _sssDiffusePixels へ読み戻す。肌画素の判定はこの分離が前提。
+			*/
+			void SetSubsurfaceSplit(const bool enabled) { _sssSplit = enabled; }
+
 			void ClearOptionalInputs()
 			{
 				_emissive = rhi::TextureHandle{};
@@ -506,6 +519,11 @@ namespace zen::test
 					.sizeInBytes = static_cast<uint64_t>(kRowPitch) * kSize,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 					.debugName = u8"AnalyticReadback" }) };
+				const bool sssSplit{ _sssSplit };
+				const rhi::BufferHandle sssReadback{ sssSplit ? _device->CreateBuffer({
+					.sizeInBytes = static_cast<uint64_t>(kRowPitch) * kSize,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+					.debugName = u8"AnalyticSssReadback" }) : rhi::BufferHandle{} };
 
 				_device->BeginFrame();
 				{
@@ -529,6 +547,16 @@ namespace zen::test
 					colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 					colorDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 					const RGTextureHandle color{ graph.CreateTexture(u8"AnalyticLit", colorDesc) };
+					RGTextureHandle sssDiffuse{};
+					if (sssSplit)
+					{
+						rhi::TextureDesc sssDesc{};
+						sssDesc.width = kSize;
+						sssDesc.height = kSize;
+						sssDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+						sssDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+						sssDiffuse = graph.CreateTexture(u8"AnalyticSssDiffuse", sssDesc);
+					}
 
 					// PerView(b1)。ワールド座標復元とカメラ位置に使う。解析入力は位置に依存しないが、
 					// シェーダは常に復元するので恒等でない実行列を渡しておく。
@@ -555,6 +583,7 @@ namespace zen::test
 						RGTextureSRV depth{};
 						RGTextureSRV emissive{};
 						RGTextureSRV ssao{};
+						RGTextureUAV sssDiffuse{};
 					};
 					graph.AddRasterPass<LightingPassData>(u8"AnalyticDeferredLighting",
 						[&](RasterPassBuilder& builder, LightingPassData& data)
@@ -570,6 +599,10 @@ namespace zen::test
 							if (ssao.IsValid())
 							{
 								data.ssao = builder.Read(graph.CreateSRV(ssao), rhi::PipelineAccess::SrvPixel);
+							}
+							if (sssDiffuse.IsValid())
+							{
+								data.sssDiffuse = builder.Write(graph.CreateUAV(sssDiffuse), rhi::PipelineAccess::UavGraphics);
 							}
 							(void)builder.UseColorTarget(graph.CreateRTV(color),
 								rhi::RenderTargetAction::Clear_Store);
@@ -590,6 +623,10 @@ namespace zen::test
 							if (data.ssao.IsValid())
 							{
 								constants.ssaoIndex = registry.GetSrvIndex(data.ssao);
+							}
+							if (data.sssDiffuse.IsValid())
+							{
+								constants.sssDiffuseUavIndex = registry.GetUavIndex(data.sssDiffuse);
 							}
 							ctx.SetPipeline(pipeline);
 							SetShaderConstants(ctx, ShaderConstantSlot::View, viewVa);
@@ -616,24 +653,51 @@ namespace zen::test
 							ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(color), 0, 0);
 						});
 
+					if (sssSplit)
+					{
+						const RGBufferHandle sssReadbackHandle{ graph.ImportBuffer(u8"AnalyticSssReadback", sssReadback,
+							rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(kRowPitch) * kSize,
+								.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+							rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+						graph.AddComputePass<CopyData>(u8"AnalyticSssReadbackCopy",
+							[&](ComputePassBuilder& builder, CopyData& data)
+							{
+								data.color = builder.Read(graph.CreateSRV(sssDiffuse), rhi::PipelineAccess::CopySrc);
+								(void)builder.Write(sssReadbackHandle, rhi::PipelineAccess::CopyDst);
+							},
+							[sssReadback, sssDiffuse](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+							{
+								ctx.CopyTextureToBuffer(sssReadback, 0, registry.GetTexture(sssDiffuse), 0, 0);
+							});
+					}
+
 					graph.Compile();
 					_device->WaitCpu(graph.Execute());
 				}
 				_device->EndFrame();
 				_device->WaitIdle();
 
-				std::vector<float> pixels(static_cast<size_t>(kSize) * kSize * 4);
-				const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
-				for (uint32_t y{ 0 }; y < kSize; ++y)
+				const auto decode = [this](const rhi::BufferHandle buffer) -> std::vector<float>
 				{
-					const uint16_t* row{ reinterpret_cast<const uint16_t*>(mapped + static_cast<size_t>(y) * kRowPitch) };
-					for (uint32_t x{ 0 }; x < kSize * 4; ++x)
+					std::vector<float> pixels(static_cast<size_t>(kSize) * kSize * 4);
+					const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(buffer)) };
+					for (uint32_t y{ 0 }; y < kSize; ++y)
 					{
-						pixels[static_cast<size_t>(y) * kSize * 4 + x] = HalfToFloat(row[x]);
+						const uint16_t* row{ reinterpret_cast<const uint16_t*>(mapped + static_cast<size_t>(y) * kRowPitch) };
+						for (uint32_t x{ 0 }; x < kSize * 4; ++x)
+						{
+							pixels[static_cast<size_t>(y) * kSize * 4 + x] = HalfToFloat(row[x]);
+						}
 					}
+					_device->DestroyBuffer(buffer);
+					return pixels;
+				};
+				_sssDiffusePixels.clear();
+				if (sssSplit)
+				{
+					_sssDiffusePixels = decode(sssReadback);
 				}
-				_device->DestroyBuffer(readback);
-				return pixels;
+				return decode(readback);
 			}
 
 			std::unique_ptr<rhi::Device> _device{};
@@ -648,6 +712,8 @@ namespace zen::test
 			rhi::TextureHandle _depth{};
 			rhi::TextureHandle _emissive{}; // 任意(SetGBufferEmissive)
 			rhi::TextureHandle _ssao{};     // 任意(SetSsao)
+			bool _sssSplit{ false };        // 肌の拡散の分離(SetSubsurfaceSplit)
+			std::vector<float> _sssDiffusePixels{}; // 直前の RenderLighting の肌の拡散放射照度(分離が有効なときだけ)
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
 		};
@@ -881,6 +947,402 @@ namespace zen::test
 			ASSERT_EQ(pixels[i + 1], 0.5f) << "画素 " << i / 4;
 			ASSERT_EQ(pixels[i + 2], 0.125f) << "画素 " << i / 4;
 		}
+	}
+
+	namespace
+	{
+		/** 肌のテストの光: 正面と背面(透過)の平行光 + 点光源(ローカルライトの経路)。 */
+		struct SkinLights final
+		{
+			uint32_t directionalSrv{ 0 };
+			uint32_t pointSrv{ 0 };
+		};
+
+		void ApplySkinProfile(LightingConstants& constants, const SubsurfaceProfileGpu& profile)
+		{
+			constants.sssTransmissionScale = profile.transmission;
+			constants.sssThicknessScaleWs = profile.thicknessScale;
+			constants.sssDiffusionDistanceWs = Vector3f{
+				profile.diffusionDistance[0], profile.diffusionDistance[1], profile.diffusionDistance[2] };
+			constants.sssSpecularLobe = Vector3f{ profile.roughness0, profile.roughness1, profile.lobeMix };
+			constants.sssShadowThicknessScale = profile.shadowThickness;
+		}
+
+		/** 肌の G-Buffer0 alpha(厚み 0..1 → 0..127 / 255)。 */
+		[[nodiscard]] float SkinAlpha(const float thickness)
+		{
+			return thickness * 127.0f / 255.0f;
+		}
+
+		[[nodiscard]] float MaxRgb(const std::vector<float>& pixels)
+		{
+			float worst{ 0.0f };
+			for (size_t i{ 0 }; i < pixels.size(); ++i)
+			{
+				if (i % 4 != 3)
+				{
+					worst = (std::max)(worst, pixels[i]);
+				}
+			}
+			return worst;
+		}
+	}
+
+	/**
+	* 肌画素のプロファイルは **G-Buffer2 の b の枠番号で表から引いた値**になる(SubsurfaceScattering.md §8.1)。
+	*
+	* 表の枠 s に置いたプロファイルで描いた結果が、「表なし + パス定数にそのプロファイルを直接入れた」結果と一致することを、
+	* 鏡面(lit)と拡散放射照度(UAV。透過を含む)の両方で確かめる。枠 0 / 1 / 255 で値をすべて変えてあるので、
+	* 枠番号の復号・要素の位置・項目の並び・光の経路(平行光 / ローカルライト / 透過)のどれが違っても落ちる。
+	*/
+	TEST_F(AnalyticLightingTest, SkinPixelsUseTheProfileSelectedByGBufferSlot)
+	{
+		GpuDirectionalLight front{};
+		front.color[0] = 1.0f; front.color[1] = 0.9f; front.color[2] = 0.8f;
+		front.intensity = 3.0f;
+		front.direction[0] = 0.3f; front.direction[1] = -0.9f; front.direction[2] = -0.31622776f;
+		GpuDirectionalLight back{}; // 上向きに進む光 = 法線(上半球)の裏から当たる = 透過の経路
+		back.color[0] = 0.8f; back.color[1] = 0.9f; back.color[2] = 1.0f;
+		back.intensity = 4.0f;
+		back.direction[0] = -0.2f; back.direction[1] = 0.9f; back.direction[2] = 0.3872983f;
+		const GpuDirectionalLight directionals[2]{ front, back };
+		GpuPointLight point{};
+		point.color[0] = 1.0f; point.color[1] = 0.6f; point.color[2] = 0.3f;
+		point.intensity = 20.0f;
+		point.position[0] = 0.5f; point.position[1] = -1.5f; point.position[2] = -3.5f; // 下から = ローカルライトの透過も通す
+		point.radius = 8.0f;
+		point.sourceRadius = 0.1f;
+
+		LightingConstants base{ MakeUnboundLightingConstants() };
+		base.directionalLightBufferIndex = CreateRawBufferSrv(directionals, sizeof(directionals), u8"SkinDirectional");
+		base.directionalLightCount = 2;
+		base.pointLightBufferIndex = CreateRawBufferSrv(&point, sizeof(point), u8"SkinPoint");
+		base.pointLightCount = 1;
+
+		// 表: 使う 3 枠だけ値を変える(他は既定値)。
+		std::vector<SubsurfaceProfileGpu> table(SubsurfaceProfileTable::kCapacity);
+		const uint32_t slots[]{ 0, 1, 255 };
+		for (uint32_t i{ 0 }; i < 3; ++i)
+		{
+			SubsurfaceProfileGpu& profile{ table[slots[i]] };
+			const float k{ static_cast<float>(i) };
+			profile.diffusionDistance[0] = 0.012f + 0.02f * k;
+			profile.diffusionDistance[1] = 0.0042f + 0.012f * k;
+			profile.diffusionDistance[2] = 0.0024f + 0.004f * k;
+			profile.transmission = 1.0f + 0.75f * k;
+			profile.thicknessScale = 0.02f + 0.015f * k;
+			profile.shadowThickness = 1.0f;
+			profile.roughness0 = 0.75f - 0.15f * k;
+			profile.roughness1 = 1.3f + 0.4f * k;
+			profile.lobeMix = 0.85f - 0.3f * k;
+		}
+		const uint32_t tableSrv{ CreateRawBufferSrv(table.data(), table.size() * sizeof(SubsurfaceProfileGpu), u8"SkinProfileTable") };
+
+		SetSubsurfaceSplit(true);
+		std::vector<float> litBySlot[3];
+		std::vector<float> diffuseBySlot[3];
+		for (uint32_t i{ 0 }; i < 3; ++i)
+		{
+			SCOPED_TRACE("slot " + std::to_string(slots[i]));
+			BuildGBuffer(/*albedo=*/0.6f, /*metallic=*/0.0f, SkinAlpha(0.2f), static_cast<uint8_t>(slots[i]), /*1 − Scale*/ 0);
+
+			// 表から引く: パス定数の sss* には**別の値**(枠 2 相当でないもの)を入れておく = 表が使われなければ一致しない。
+			LightingConstants viaTable{ base };
+			ApplySkinProfile(viaTable, SubsurfaceProfileGpu{ .diffusionDistance = { 0.5f, 0.4f, 0.3f }, .transmission = 0.1f,
+				.thicknessScale = 0.5f, .roughness0 = 2.0f, .roughness1 = 3.0f, .lobeMix = 0.2f });
+			viaTable.sssProfileBufferIndex = tableSrv;
+			litBySlot[i] = RenderLighting(viaTable);
+			diffuseBySlot[i] = _sssDiffusePixels;
+
+			// 表なし: パス定数にその枠のプロファイルを直接入れる。
+			LightingConstants direct{ base };
+			ApplySkinProfile(direct, table[slots[i]]);
+			const std::vector<float> litDirect{ RenderLighting(direct) };
+			const std::vector<float> diffuseDirect{ _sssDiffusePixels };
+
+			EXPECT_GT(MaxRgb(litDirect), 0.01f) << "前提: 鏡面が出ている";
+			EXPECT_GT(MaxRgb(diffuseDirect), 0.01f) << "前提: 拡散放射照度が UAV へ出ている";
+			EXPECT_LT(MaxRelativeRgbDifference(litDirect, litBySlot[i]), 2.0e-3f) << "鏡面: 表の枠のプロファイルと一致";
+			EXPECT_LT(MaxRelativeRgbDifference(diffuseDirect, diffuseBySlot[i]), 2.0e-3f) << "拡散+透過: 表の枠のプロファイルと一致";
+		}
+		// 枠ごとに結果が違う(プロファイルが効いていない = 全部同じ、を除く)。
+		EXPECT_GT(MaxRelativeRgbDifference(litBySlot[0], litBySlot[1]), 0.05f);
+		EXPECT_GT(MaxRelativeRgbDifference(litBySlot[1], litBySlot[2]), 0.05f);
+		EXPECT_GT(MaxRelativeRgbDifference(diffuseBySlot[0], diffuseBySlot[1]), 0.05f);
+		EXPECT_GT(MaxRelativeRgbDifference(diffuseBySlot[1], diffuseBySlot[2]), 0.05f);
+
+		// 肌画素の b / a はクリアコートとして読まれない: 表なしなら枠番号を変えても結果は同じ。
+		LightingConstants direct{ base };
+		ApplySkinProfile(direct, table[0]);
+		BuildGBuffer(0.6f, 0.0f, SkinAlpha(0.2f), /*b=*/0, /*a=*/0);
+		const std::vector<float> plain{ RenderLighting(direct) };
+		BuildGBuffer(0.6f, 0.0f, SkinAlpha(0.2f), /*b=*/200, /*a=*/0);
+		const std::vector<float> withSlotBits{ RenderLighting(direct) };
+		EXPECT_EQ(MaxRelativeRgbDifference(plain, withSlotBits), 0.0f) << "肌の枠番号をクリアコートの量として読んでいる";
+	}
+
+	/**
+	* プロファイルの透過の色・法線の歪み・アルベドの掛け方(§8.6)が、表から読まれて効くこと。
+	*  - 透過の色 0 = 透過の強さ 0、透過の色 0.5 = 透過の強さ 0.5(色は透過項にだけ掛かる)
+	*  - 法線の歪みを変えると透過が変わる
+	*  - PrePost は分離バッファへ √アルベドを掛けて書く(lit = 鏡面は変わらない)
+	*/
+	TEST_F(AnalyticLightingTest, SkinProfileTransmissionTintNormalScaleAndAlbedoMode)
+	{
+		constexpr float kAlbedo{ 0.6f };
+		GpuDirectionalLight front{};
+		front.color[0] = 1.0f; front.color[1] = 0.9f; front.color[2] = 0.8f;
+		front.intensity = 3.0f;
+		front.direction[0] = 0.3f; front.direction[1] = -0.9f; front.direction[2] = -0.31622776f;
+		GpuDirectionalLight back{};
+		back.color[0] = 0.8f; back.color[1] = 0.9f; back.color[2] = 1.0f;
+		back.intensity = 4.0f;
+		back.direction[0] = -0.2f; back.direction[1] = 0.9f; back.direction[2] = 0.3872983f;
+		const GpuDirectionalLight directionals[2]{ front, back };
+
+		std::vector<SubsurfaceProfileGpu> table(SubsurfaceProfileTable::kCapacity);
+		table[1].transmissionTint[0] = table[1].transmissionTint[1] = table[1].transmissionTint[2] = 0.0f;
+		table[2].transmission = 0.0f;
+		table[3].transmissionTint[0] = table[3].transmissionTint[1] = table[3].transmissionTint[2] = 0.5f;
+		table[4].transmission = 0.5f;
+		table[5].transmissionNormalScale = 0.9f;
+		table[6].albedoMode = 1; // PrePost
+
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.directionalLightBufferIndex = CreateRawBufferSrv(directionals, sizeof(directionals), u8"TintDirectional");
+		constants.directionalLightCount = 2;
+		ApplySkinProfile(constants, SubsurfaceProfileGpu{});
+		constants.sssProfileBufferIndex = CreateRawBufferSrv(table.data(), table.size() * sizeof(SubsurfaceProfileGpu), u8"TintProfileTable");
+
+		SetSubsurfaceSplit(true);
+		std::vector<float> lit[7];
+		std::vector<float> diffuse[7];
+		for (uint32_t slot{ 0 }; slot < 7; ++slot)
+		{
+			BuildGBuffer(kAlbedo, /*metallic=*/0.0f, SkinAlpha(0.2f), static_cast<uint8_t>(slot), 0);
+			lit[slot] = RenderLighting(constants);
+			diffuse[slot] = _sssDiffusePixels;
+		}
+		EXPECT_GT(MaxRelativeRgbDifference(diffuse[0], diffuse[2]), 0.05f) << "前提: 透過が拡散放射照度に効いている";
+		EXPECT_LT(MaxRelativeRgbDifference(diffuse[2], diffuse[1]), 1.0e-3f) << "透過の色 0 = 透過なし";
+		EXPECT_LT(MaxRelativeRgbDifference(diffuse[4], diffuse[3]), 2.0e-3f) << "透過の色 0.5 = 透過の強さ 0.5";
+		EXPECT_GT(MaxRelativeRgbDifference(diffuse[0], diffuse[5]), 0.01f) << "法線の歪みが透過に効いていない";
+
+		// PrePost: 鏡面は同じ、分離バッファは √アルベド倍。
+		EXPECT_EQ(MaxRelativeRgbDifference(lit[0], lit[6]), 0.0f);
+		const float sqrtAlbedo{ std::sqrt(HalfToFloat(FloatToHalf(kAlbedo))) };
+		std::vector<float> expected(diffuse[0]);
+		for (float& value : expected) { value *= sqrtAlbedo; }
+		EXPECT_GT(MaxRgb(diffuse[6]), 0.01f);
+		EXPECT_LT(MaxRelativeRgbDifference(expected, diffuse[6]), 2.0e-3f) << "PrePost は √アルベドを掛けて分離する";
+	}
+
+	/**
+	* 環境光の透過(§8.3): 厚みピンのある肌は、裏側(−N)の環境光が厚みの透過率ぶんだけ拡散放射照度へ足される。
+	* 一様な環境(どの向きも同じ放射照度 E)・split-sum LUT なし(拡散の重み 1)なら、足される量は閉じた式になる:
+	*   増分 = E × 強さ × Transmission × T(厚み)、T(s) = ¼(e^{−s} + 3e^{−s/3})、s = 厚み / d。
+	* ピン 0・Scale 0・強さ 0 では足されない。
+	*/
+	TEST_F(AnalyticLightingTest, AmbientTransmissionAddsBackSideIrradianceThroughThePinThickness)
+	{
+		constexpr float kStrength{ 0.5f };
+		constexpr float kPin{ 0.25f };
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.skyIrradianceShIndex = CreateUniformIrradianceShSrv(2.0f);
+		const SubsurfaceProfileGpu profile{};
+		ApplySkinProfile(constants, profile);
+
+		SetSubsurfaceSplit(true);
+		const auto render = [&](const float pin, const uint8_t oneMinusScale, const float strength)
+		{
+			constants.sssAmbientTransmission = strength;
+			BuildGBuffer(/*albedo=*/0.6f, /*metallic=*/0.0f, SkinAlpha(pin), /*枠*/ 0, oneMinusScale);
+			(void)RenderLighting(constants);
+			return _sssDiffusePixels;
+		};
+		const std::vector<float> base{ render(kPin, 0, 0.0f) };
+		const std::vector<float> withTransmission{ render(kPin, 0, kStrength) };
+		EXPECT_GT(MaxRgb(base), 0.1f) << "前提: 環境光の拡散が分離バッファへ出ている";
+
+		// 厚み = ピン(G-Buffer の 8bit 相当に量子化された値)× 厚みの基準。
+		const float storedPin{ HalfToFloat(FloatToHalf(SkinAlpha(kPin))) * 255.0f / 127.0f };
+		const float thickness{ storedPin * profile.thicknessScale };
+		float worst{ 0.0f };
+		for (size_t i{ 0 }; i < base.size(); ++i)
+		{
+			if (i % 4 == 3)
+			{
+				continue;
+			}
+			const float d{ profile.diffusionDistance[i % 4] };
+			const float sigma{ thickness / d };
+			const float transmittance{ 0.25f * (std::exp(-sigma) + 3.0f * std::exp(-sigma / 3.0f)) };
+			const float expected{ base[i] * (1.0f + kStrength * profile.transmission * transmittance) };
+			worst = (std::max)(worst, std::abs(withTransmission[i] - expected) / (std::max)(expected, 1.0e-3f));
+		}
+		EXPECT_LT(worst, 5.0e-3f) << "環境光の透過の増分が閉じた式と合わない";
+
+		EXPECT_EQ(MaxRelativeRgbDifference(render(0.0f, 0, 0.0f), render(0.0f, 0, kStrength)), 0.0f) << "ピン 0 は足さない";
+		EXPECT_EQ(MaxRelativeRgbDifference(render(kPin, 255, 0.0f), render(kPin, 255, kStrength)), 0.0f) << "Scale 0 は足さない";
+	}
+
+	/**
+	* 透過の厚みのフィルタ(§8.7): シャドウ深度差の厚みを複数タップで平均すると、影の縁で厚みが段にならない。
+	* 太陽を面の裏から当て(表の拡散は 0 = 分離バッファは透過だけ)、シャドウマップの左 1/4 を「遮るもの無し」、
+	* 残りを「4mm 手前にキャスタ」にする。縁の隣の列は、1 タップでは縁の影響を受けず、9 タップでは受ける
+	* (明るい側は厚みが増えて透過が減り、影の側は厚みが減って透過が増える)。縁から遠い所はタップ数に依らない。
+	*/
+	TEST_F(AnalyticLightingTest, ShadowThicknessTapsSmoothTheTransmissionAcrossAShadowEdge)
+	{
+		constexpr uint32_t kMapSize{ 64 };
+		constexpr float kSurfaceClipZ{ 0.25f };       // 面(view z = −5)の clip.z
+		constexpr float kCasterDistance{ 0.004f };    // キャスタまでの距離(m)
+		// 光は +Z へ進む(面の裏から)。clip = (x / 3, y / 3, (z + 10) / 20, 1): 光源に近い(z が小さい)ほど clip.z が小さい。
+		const Matrix44f shadowMatrix{ Matrix44f::FromRows(
+			Vector4f{ 1.0f / 3.0f, 0.0f, 0.0f, 0.0f },
+			Vector4f{ 0.0f, 1.0f / 3.0f, 0.0f, 0.0f },
+			Vector4f{ 0.0f, 0.0f, 1.0f / 20.0f, 0.5f },
+			Vector4f{ 0.0f, 0.0f, 0.0f, 1.0f }) };
+		std::vector<float> shadowData(static_cast<size_t>(kMapSize) * kMapSize);
+		for (uint32_t y{ 0 }; y < kMapSize; ++y)
+		{
+			for (uint32_t x{ 0 }; x < kMapSize; ++x)
+			{
+				shadowData[static_cast<size_t>(y) * kMapSize + x] = x < kMapSize / 4 ? 1.0f : kSurfaceClipZ - kCasterDistance / 20.0f;
+			}
+		}
+		const rhi::TextureHandle shadowMap{ CreateFilled2D(rhi::TextureFormat::R32_Float, u8"ThicknessShadowMap", shadowData.data(), 4) };
+
+		GpuDirectionalLight sun{};
+		sun.color[0] = 1.0f; sun.color[1] = 1.0f; sun.color[2] = 1.0f;
+		sun.intensity = 5.0f;
+		sun.direction[2] = 1.0f;
+
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.directionalLightBufferIndex = CreateRawBufferSrv(&sun, sizeof(sun), u8"ThicknessSun");
+		constants.directionalLightCount = 1;
+		ApplySkinProfile(constants, SubsurfaceProfileGpu{});
+		constants.shadowCascadeCount = 1;
+		constants.shadowMatrices[0] = shadowMatrix;
+		constants.shadowMapIndices[0] = _device->GetSrvIndex(shadowMap);
+		constants.shadowTexelSizes = Vector4f{ 6.0f / kMapSize, 0.0f, 0.0f, 0.0f };
+		constants.shadowSplits = Vector4f{ 100.0f, 0.0f, 0.0f, 0.0f };
+		constants.shadowInvResolution = 1.0f / kMapSize;
+		constants.shadowDistance = 100.0f;
+		constants.shadowNormalBiasScale = 0.0f;
+		constants.shadowRangeNear = 0.0f;
+
+		SetSubsurfaceSplit(true);
+		BuildGBuffer(/*albedo=*/0.6f, /*metallic=*/0.0f, SkinAlpha(0.1f), 0, 0);
+		const auto render = [&](const uint32_t taps)
+		{
+			constants.sssThicknessTaps = taps;
+			(void)RenderLighting(constants);
+			return _sssDiffusePixels;
+		};
+		const std::vector<float> one{ render(1) };
+		const std::vector<float> four{ render(4) };
+		const std::vector<float> nine{ render(9) };
+
+		// 画素 x の中心のワールド x = (2(x + 0.5) / 64 − 1) × 5 tan(30°)。シャドウマップの 1 テクセル ≒ 1.04 画素。
+		// 列 30 は縁(列 32 の左端)から約 1.4 テクセル明るい側。法線が光に背を向ける(nz > 0)行だけを見る。
+		const auto columnMean = [](const std::vector<float>& pixels, const uint32_t x)
+		{
+			double sum{ 0.0 };
+			uint32_t count{ 0 };
+			for (uint32_t y{ 0 }; y < kSize; ++y)
+			{
+				float nx, ny, nz;
+				PixelNormal(x, y, nx, ny, nz);
+				if (nz > 0.2f)
+				{
+					sum += pixels[(static_cast<size_t>(y) * kSize + x) * 4];
+					++count;
+				}
+			}
+			return count > 0 ? static_cast<float>(sum / count) : 0.0f;
+		};
+		// 縁はシャドウマップのテクセル 16 の左端 = 画素 15.4 付近(1 テクセル ≒ 1.04 画素)。法線が光に背を向ける
+		// (nz > 0.2)行は列 2〜31 にある。
+		//   列 14: 縁から 0.84 テクセル明るい側(1 タップのバイリニアは明るいテクセルだけ / 9 タップの +1.5 は影へ入る)
+		//   列 16: 縁から 1.08 テクセル影の側(1 タップは影のテクセルだけ / 9 タップの −1.5 は明るい側へ入る)
+		for (const uint32_t x : { 8u, 9u, 13u, 14u, 15u, 16u, 17u, 24u })
+		{
+			std::printf("thickness taps: column %2u one=%.5f four=%.5f nine=%.5f\n", x,
+				columnMean(one, x), columnMean(four, x), columnMean(nine, x));
+		}
+		// 前提: 透過が出ていて、影の中は厚いぶん暗い(隣り合う列で比べる。法線の違いは小さい)。
+		ASSERT_GT(columnMean(one, 14), 0.01f) << "前提: 明るい側に透過が出ている";
+		EXPECT_LT(columnMean(one, 16), columnMean(one, 14) * 0.95f) << "前提: 影の側は厚い = 透過が減る";
+
+		// 縁から遠い所: タップ数に依らない(一定の厚みの平均は同じ厚み)。
+		for (const uint32_t x : { 8u, 9u, 24u })
+		{
+			EXPECT_NEAR(columnMean(nine, x), columnMean(one, x), columnMean(one, x) * 2.0e-3f) << "列 " << x;
+			EXPECT_NEAR(columnMean(four, x), columnMean(one, x), columnMean(one, x) * 2.0e-3f) << "列 " << x;
+		}
+		// 縁の隣(明るい側): 9 タップは縁の向こうの厚みを拾って暗くなる。
+		EXPECT_LT(columnMean(nine, 14), columnMean(one, 14) * 0.995f) << "9 タップが縁の厚みを平均していない";
+		// 縁の隣(影の側): 9 タップは明るい側の厚み 0 を拾って明るくなる。
+		EXPECT_GT(columnMean(nine, 16), columnMean(one, 16) * 1.005f);
+	}
+
+	/**
+	* Subsurface Scale = 0(G-Buffer2 の a = 255)の肌画素は、既定のシェーディングモデルと同じ結果になる(§8.4):
+	* 鏡面は単層に戻り、透過は出ず、拡散は「分離された放射照度 × アルベド」を足し戻すと既定の拡散に一致する。
+	* Scale = 1 では違う結果になる(前提)。
+	*/
+	TEST_F(AnalyticLightingTest, SubsurfaceScaleZeroMatchesDefaultShading)
+	{
+		constexpr float kAlbedo{ 0.6f };
+		GpuDirectionalLight front{};
+		front.color[0] = 1.0f; front.color[1] = 0.9f; front.color[2] = 0.8f;
+		front.intensity = 3.0f;
+		front.direction[0] = 0.3f; front.direction[1] = -0.9f; front.direction[2] = -0.31622776f;
+		GpuDirectionalLight back{};
+		back.color[0] = 0.8f; back.color[1] = 0.9f; back.color[2] = 1.0f;
+		back.intensity = 4.0f;
+		back.direction[0] = -0.2f; back.direction[1] = 0.9f; back.direction[2] = 0.3872983f;
+		const GpuDirectionalLight directionals[2]{ front, back };
+
+		LightingConstants constants{ MakeUnboundLightingConstants() };
+		constants.directionalLightBufferIndex = CreateRawBufferSrv(directionals, sizeof(directionals), u8"ScaleDirectional");
+		constants.directionalLightCount = 2;
+		constants.skyIrradianceShIndex = CreateUniformIrradianceShSrv(0.5f);
+		constants.prefilteredEnvIndex = CreateUniformCubeSrv(0.5f);
+		constants.prefilteredMipCount = 1;
+		constants.envBrdfLutIndex = BakeEnvBrdfLut();
+		ApplySkinProfile(constants, SubsurfaceProfileGpu{});
+
+		SetSubsurfaceSplit(true);
+		BuildGBuffer(kAlbedo, /*metallic=*/0.0f); // 既定のシェーディングモデル
+		const std::vector<float> standard{ RenderLighting(constants) };
+		EXPECT_EQ(MaxRgb(_sssDiffusePixels), 0.0f) << "肌でない画素は UAV へ 0 を書く";
+
+		const float storedAlbedo{ HalfToFloat(FloatToHalf(kAlbedo)) };
+		const auto recombine = [storedAlbedo](const std::vector<float>& lit, const std::vector<float>& diffuse)
+		{
+			std::vector<float> out(lit);
+			for (size_t i{ 0 }; i < out.size(); ++i)
+			{
+				if (i % 4 != 3)
+				{
+					out[i] += storedAlbedo * diffuse[i];
+				}
+			}
+			return out;
+		};
+
+		BuildGBuffer(kAlbedo, 0.0f, SkinAlpha(0.2f), /*枠*/ 0, /*1 − Scale = 1*/ 255);
+		const std::vector<float> scaleZeroLit{ RenderLighting(constants) };
+		const std::vector<float> scaleZero{ recombine(scaleZeroLit, _sssDiffusePixels) };
+		// 2 枚の RGBA16F の和(丸め 2 回)ぶんだけ許す。
+		EXPECT_LT(MaxRelativeRgbDifference(standard, scaleZero), 4.0e-3f) << "Scale 0 の肌は既定モデルと一致する";
+
+		BuildGBuffer(kAlbedo, 0.0f, SkinAlpha(0.2f), /*枠*/ 0, /*1 − Scale = 0*/ 0);
+		const std::vector<float> scaleOneLit{ RenderLighting(constants) };
+		const std::vector<float> scaleOne{ recombine(scaleOneLit, _sssDiffusePixels) };
+		EXPECT_GT(MaxRelativeRgbDifference(standard, scaleOne), 0.05f) << "前提: Scale 1 の肌は既定モデルと違う";
 	}
 
 	/**

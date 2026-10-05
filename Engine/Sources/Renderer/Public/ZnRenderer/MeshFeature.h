@@ -138,6 +138,12 @@ namespace zen
 		*/
 		bool rtDefaultMaterialLayout{ false };
 		/**
+		* 肌(拡散の分離が要るマテリアル)か、と、そのプロファイルの枠番号(シーンの表。0 = 既定)。
+		* パストレーサが肌のヒットで体積内のランダムウォークを行う(SubsurfaceScattering.md §8.10)。
+		*/
+		bool rtSubsurface{ false };
+		uint8_t rtSubsurfaceProfileSlot{ 0 };
+		/**
 		* レイトレースで読む値の所在(ブロック内オフセット。ResMaterial::RtSource から MaterialBindingCache が写す。
 		* Docs/Design/RayTracing.md §2.1)。生成マテリアルの式はレイでは実行できないので、cook が形を解析した所在から
 		* 実行時にブロックを読む(値の写しではないのでインスタンス・Dynamic Material Instance・既定テクスチャの差し替えが効く)。

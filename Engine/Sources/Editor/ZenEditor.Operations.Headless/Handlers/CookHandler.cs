@@ -37,6 +37,17 @@ namespace ZenEditor.Operations.Headless.Handlers
             }
             IAssetCooker cooker = ResolveCooker(header.AssetTypeId, out Type type);
 
+            // ランタイム向けの cook(スタンドアロン起動が読む配置・閉包)は、型ごとの「プロジェクト内の数の上限」を先に確かめる
+            // (ランタイムが固定の枠で持つ型。超えたまま進むと、実行時に初めて枠切れが分かる)。
+            if (request.Runtime || request.Closure)
+            {
+                IReadOnlyList<string> limitErrors = AssetProjectLimits.Validate(registry, types);
+                if (limitErrors.Count > 0)
+                {
+                    throw new OperationException("Cook failed: " + string.Join("; ", limitErrors));
+                }
+            }
+
             string outDir = request.Runtime
                 ? RuntimeCookedDirectory()
                 : request.Out ?? EditorPaths.SavedSubDir("Cooked");

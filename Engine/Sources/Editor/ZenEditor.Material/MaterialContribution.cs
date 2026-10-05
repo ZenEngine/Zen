@@ -51,6 +51,9 @@ namespace ZenEditor.Material
                 Cooker = new SubsurfaceProfileCooker(_types),
                 // ランタイム(ResSubsurfaceProfile)は cook 出力(ZPRB)だけを読む。
                 RuntimeUsesCookedOutput = true,
+                // ランタイムの表はシーンごとに 256 枠(枠 0 = 既定)= 資産は 255 個まで(SubsurfaceScattering.md §8.1。
+                // C++ SubsurfaceProfileTable::kCapacity - 1)。超えたら cook が失敗する。
+                MaxAssetsPerProject = SubsurfaceProfileAsset.MaxAssetsPerProject,
             });
 
             _types.RegisterType(new AssetTypeDescriptor

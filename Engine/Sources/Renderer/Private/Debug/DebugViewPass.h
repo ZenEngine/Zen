@@ -60,6 +60,9 @@ namespace zen
 		// ---- G-Buffer3(ViewMode 40-41 と 1:1)----
 		Emissive,            // 35: エミッシブ / Unlit の色(露出のみ)
 		MaterialAo,          // 36: マテリアル AO
+		// ---- 肌 SSS(ViewMode 42-43 と 1:1)----
+		SssProfile,          // 37: プロファイルの枠番号の色分け(明度 = Subsurface Scale)
+		SssThickness,        // 38: 太陽の透過に使った厚み(ライティングが分離バッファへ厚みを書く)
 
 		Count
 	};

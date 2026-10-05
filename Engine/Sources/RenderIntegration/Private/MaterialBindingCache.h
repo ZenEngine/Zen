@@ -15,6 +15,7 @@ namespace zen
 	class TextureResidency;
 	class MaterialCollectionResidency;
 	class MaterialCollectionBuffer;
+	class SubsurfaceProfileTable;
 
 	/**
 	* マテリアル(Guid)→ 描画結線 {PSO, パラメータオフセット, RT 近似} の解決キャッシュ。
@@ -29,7 +30,8 @@ namespace zen
 	public:
 		MaterialBindingCache(ResourceManager& resources, TextureResidency& textures,
 			MaterialSystem& materials, MaterialShaderCache& shaders, SamplerCache& samplers,
-			MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer);
+			MaterialCollectionResidency& collections, MaterialCollectionBuffer& collectionBuffer,
+			SubsurfaceProfileTable& subsurfaceProfiles);
 
 		MaterialBindingCache(const MaterialBindingCache&) = delete;
 		MaterialBindingCache& operator=(const MaterialBindingCache&) = delete;
@@ -82,6 +84,14 @@ namespace zen
 		*/
 		void SyncDynamicMaterials(std::vector<Guid>& outChanged);
 
+		/**
+		* サブサーフェスのプロファイル資産の変化をシーンの表へ写す(フレーム先頭に 1 回。SyncDynamicMaterials の前)。
+		* - 登録済みのプロファイルが再ロードされた(世代が進んだ)= 表の中身を差し替える(枠番号は変わらない = 結線はそのまま)。
+		* - 結線時に未ロードだったプロファイルが使えるようになった = 待っていた通常の材質の結線を捨てて outChanged へ足し
+		*   (呼び側が entity を再同期 = 引き直しで枠番号が入る)、個体には焼き直しの印を立てる。
+		*/
+		void SyncSubsurfaceProfiles(std::vector<Guid>& outChanged);
+
 		~MaterialBindingCache();
 
 	private:
@@ -89,6 +99,12 @@ namespace zen
 		void PatchBlock(const Guid& guid, const ResMaterial& material, std::vector<std::byte>& block);
 		/** 焼いたブロックから結線の派生値(RT のアルベド近似・ストリーミング要求先)を作る(BuildBinding と個体の再焼きで共通)。 */
 		void ApplyBlockDerivedFields(MeshMaterialBinding& binding, const ResMaterial& material, Span<const std::byte> block);
+		/**
+		* 材質が使うプロファイルの枠番号(シーンの表)。未指定 = 枠 0(既定)。初めてのプロファイルは表へ登録する。
+		* 枠は結線の寿命では手放さず、シーンの寿命の間持つ(cook がプロジェクトのプロファイル数を表の枠数以下に保つので
+		* 枠は尽きない。尽きたら枠 0 で描いてエラーを出す)。
+		*/
+		[[nodiscard]] uint32_t ResolveSubsurfaceProfileSlot(const Guid& guid, const ResMaterial& material);
 		/** 待ちの表へ登録する(通常の材質だけ。個体は走査で拾う)。 */
 		void RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource);
 		/** 結線を作って _bindings へ登録する(旧 Resolve の本体)。 */
@@ -131,6 +147,15 @@ namespace zen
 		SamplerCache& _samplers;         // 動的サンプラ(アドレスモード+フィルタ → bindless index。RenderSystem 所有・非所有参照)
 		MaterialCollectionResidency& _collections; // Material Parameter Collection の値 → レジスタ範囲(bridge 所有・非所有参照)
 		MaterialCollectionBuffer& _collectionBuffer; // 参照欄へ焼く SRV(RenderSystem 所有・非所有参照)
+		SubsurfaceProfileTable& _subsurfaceProfileTable; // 肌のプロファイルの枠の表(シーン所有・非所有参照)
+		/** 結線が参照したプロファイル(登録済みか・最後に写した世代・使えるようになるのを待つ通常の材質)。 */
+		struct SubsurfaceProfileEntry final
+		{
+			uint32_t generation{ 0 };
+			bool registered{ false };
+			std::vector<Guid> waitingMaterials{};
+		};
+		std::unordered_map<Guid, SubsurfaceProfileEntry> _subsurfaceProfiles{};
 		std::unordered_map<Guid, MeshMaterialBinding> _bindings{}; // マテリアル Guid → 結線
 		std::unordered_map<Guid, BindingState> _bindingStates{};    // _bindings と同じキー
 		std::unordered_map<Guid, SupersededBinding> _superseded{};  // 旧い組(新しい結線が完全になるまで)

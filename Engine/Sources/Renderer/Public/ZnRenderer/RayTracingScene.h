@@ -80,6 +80,10 @@ namespace zen
 		static constexpr uint32_t kShadeFlagBaseColorUv1{ 1u << 5 };
 		/** materialFlags bit8..9: マスクのテクスチャの成分(0..3)。 */
 		static constexpr uint32_t kShadeOpacityChannelShift{ 8 };
+		/** materialFlags bit6: 肌(サブサーフェス)。パストレーサが体積内のランダムウォークを行う。 */
+		static constexpr uint32_t kShadeFlagSubsurface{ 1u << 6 };
+		/** materialFlags bit16..23: 肌のプロファイルの枠番号(シーンの表。bit6 が立っているときだけ意味を持つ)。 */
+		static constexpr uint32_t kShadeSubsurfaceSlotShift{ 16 };
 
 		/** 直近の Update の収集結果(統計/テスト用)。 */
 		struct Stats final

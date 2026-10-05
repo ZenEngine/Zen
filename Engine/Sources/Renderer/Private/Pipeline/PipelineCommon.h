@@ -138,6 +138,12 @@ namespace zen
 	*/
 	[[nodiscard]] uint32_t TemporalNoiseIndex(const RenderView& view);
 
+	/**
+	* そのビューのそのフレームで時間方向の蓄積が走るか(TemporalNoiseIndex が位相を回すのと同じ条件)。
+	* 乱数を使う手法が「収束させる段がある」前提に立てるかの判定(肌 SSS の方式の選択)。
+	*/
+	[[nodiscard]] bool TemporalAccumulationRuns(const RenderView& view);
+
 	/** TemporalNoiseIndex の判定部分(view を作らずに確かめられる純関数)。 */
 	[[nodiscard]] inline uint32_t TemporalNoiseIndexFor(const AaMode mode, const bool accumulationActive, const uint64_t frameIndex) noexcept
 	{
@@ -175,6 +181,7 @@ namespace zen
 		DetailLighting, // 2: アルベドだけ潰し粗さ/金属度は保つ(法線マップのディテールを見る)
 		DirectOnly,     // 3: 環境光/IBL/GI/SSR を落とす
 		IndirectOnly,   // 4: 直接光の全灯を落とす
+		SssThickness,   // 5: 肌の分離バッファへ、拡散放射照度の代わりに太陽の透過の厚みを書く(viewmode SssThickness が読む)
 	};
 
 	/** view の ViewMode → ライティング内訳モード(Off = 通常のライティング)。 */
