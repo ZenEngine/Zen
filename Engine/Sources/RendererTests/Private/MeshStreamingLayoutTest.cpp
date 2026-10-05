@@ -6,9 +6,11 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZenTesting/TempDirectory.h>
+#include "MeshletBoundsTestUtil.h"
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <set>
@@ -221,6 +223,25 @@ TEST(MeshStreamingLayoutTest, PlacedPagesDecodeToTheOriginalTriangles)
 			}
 		}
 	}
+	// 境界(球・コーン・LOD 球・誤差)は並べ替えただけで、元のクラスタの値とビット一致する。元の値は「描く形」を覆っている
+	// (= ページ化メッシュの境界も量子化後の頂点を覆う。MeshletRevision.md A1)。
+	const auto* const cullInfo{ reinterpret_cast<const MeshletCullInfo*>(pool.data() + layout.root.cullInfoOffset) };
+	for (uint32_t n = 0; n < layout.clusterCount; ++n)
+	{
+		const StaticMeshMeshlet& original{ fixture.mesh.meshlets[newToOld[n]] };
+		ASSERT_EQ(std::memcmp(headers[n].center, original.center, sizeof(original.center)), 0) << "cluster " << n;
+		ASSERT_EQ(AsU32(headers[n].radius), AsU32(original.radius)) << "cluster " << n;
+		ASSERT_EQ(headers[n].coneAxisCutoff, original.coneAxisCutoff) << "cluster " << n;
+		const MeshletCullInfo& originalCull{ fixture.mesh.meshletCullInfo[newToOld[n]] };
+		ASSERT_EQ(std::memcmp(&cullInfo[n], &originalCull, offsetof(MeshletCullInfo, _pad0)), 0) << "cluster " << n;
+	}
+	const zen::test::MeshletBoundsAudit audit{ zen::test::AuditMeshletBounds(fixture.mesh) };
+	EXPECT_EQ(audit.verticesOutsideSphere, 0u);
+	EXPECT_EQ(audit.coneCulledFrontFacing, 0u);
+	EXPECT_EQ(audit.lodSpheresNotNested, 0u);
+	EXPECT_EQ(audit.lodSharedValueMismatch, 0u);
+	EXPECT_EQ(audit.verticesOutsideInstanceSphere, 0u);
+
 	// 頂点ヘッダ(bias/step)は元の量子化と同じ。
 	std::array<std::byte, 32> expectedHeader{};
 	WriteMeshVertexHeader(expectedHeader.data(), quant);

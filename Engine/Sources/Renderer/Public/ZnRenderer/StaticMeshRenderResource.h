@@ -120,6 +120,11 @@ namespace zen
 
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
+		/**
+		* 量子化で頂点が AABB(fp32 の頂点から作った境界)の外へ出うる距離の上界(0 = 量子化なし)。
+		* GPU が描くのは量子化後の頂点なので、カリングの境界球はこの分だけ広げる(MeshletRevision.md A1)。
+		*/
+		[[nodiscard]] float BoundsQuantizationSlack() const { return _boundsQuantizationSlack; }
 
 		//------------------------------------------------------------------
 		// メッシュレット(GPU 駆動描画。cook の schema v2 から。無ければレガシー経路)
@@ -176,6 +181,7 @@ namespace zen
 		std::vector<SubMesh> _subMeshes{};
 		Vector3f _boundsMin{ Vector3f::Zero };
 		Vector3f _boundsMax{ Vector3f::Zero };
+		float _boundsQuantizationSlack{ 0.0f };
 
 		rhi::BufferHandle _meshletBuffer{};
 		uint32_t _meshletCount{ 0 };

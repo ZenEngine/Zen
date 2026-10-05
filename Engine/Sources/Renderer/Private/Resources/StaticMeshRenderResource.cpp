@@ -133,6 +133,22 @@ namespace zen
 			packedVertices.resize(static_cast<size_t>(foliageOffset) + foliageBytes);
 			std::memcpy(packedVertices.data() + foliageOffset, data.foliage.data(), foliageBytes);
 			std::memcpy(packedVertices.data() + 16, &foliageOffset, sizeof(foliageOffset));
+			// ヘッダ +28 = 葉の頂点から要素重心までの最大距離(シェーダ kFoliageLeafReachHeaderOffset)。風で葉が重心まわりに回る
+			// ぶんだけカリングの境界を広げるのに使う。シェーダが読むのと同じ half の復号値で測る。0 は「不明」なので正の値にする。
+			float leafReach{ 0.0f };
+			for (const FoliageVertexData& foliage : data.foliage)
+			{
+				if (foliage.kind != 1)
+				{
+					continue;
+				}
+				const float x{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[0]) };
+				const float y{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[1]) };
+				const float z{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[2]) };
+				leafReach = (std::max)(leafReach, std::sqrt(x * x + y * y + z * z));
+			}
+			leafReach = std::nextafter((std::max)(leafReach, 1e-6f), std::numeric_limits<float>::infinity());
+			std::memcpy(packedVertices.data() + kPackedMeshVertexHeaderFoliageLeafReach, &leafReach, sizeof(leafReach));
 		}
 		// 追加の頂点属性(頂点カラー / UV1。VertexColorUv1.md §2.2): 植生の後ろへ 8B/頂点、ヘッダ +20 = offset / +24 = ビット。
 		AppendPackedMeshVertexAttributes(packedVertices, data.vertexAttributes.data(), data.vertexAttributes.size(),
@@ -146,6 +162,7 @@ namespace zen
 		// 成立しない)。量子化定数は BLAS(TLAS 変換合成)用に保持。
 		mesh._boundsMin = data.boundsMin;
 		mesh._boundsMax = data.boundsMax;
+		mesh._boundsQuantizationSlack = MeshVertexQuantizationSlack(quant, quantMin, quantMax);
 		mesh._positionBias = Vector3f{ quant.bias[0], quant.bias[1], quant.bias[2] };
 		mesh._positionStep = quant.step;
 		mesh._hasFoliageWind = hasFoliage;
@@ -256,6 +273,13 @@ namespace zen
 		mesh._blasVertexCount = streaming.fallbackVertexCount;
 		mesh._boundsMin = data.boundsMin;
 		mesh._boundsMax = data.boundsMax;
+		{
+			// ページ化の頂点は cook が同じ AABB から決めた定数で量子化している(BuildMeshStreamingLayout)。
+			const float quantMin[3]{ data.boundsMin.GetX(), data.boundsMin.GetY(), data.boundsMin.GetZ() };
+			const float quantMax[3]{ data.boundsMax.GetX(), data.boundsMax.GetY(), data.boundsMax.GetZ() };
+			mesh._boundsQuantizationSlack = MeshVertexQuantizationSlack(
+				ComputeMeshVertexQuantization(quantMin, quantMax), quantMin, quantMax);
+		}
 		mesh._positionBias = streaming.positionBias;
 		mesh._positionStep = streaming.positionStep;
 		for (size_t index{ 0 }; index < streaming.fallbackRanges.size(); ++index)

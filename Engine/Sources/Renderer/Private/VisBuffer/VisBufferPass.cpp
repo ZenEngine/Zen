@@ -154,6 +154,10 @@ namespace zen
 			RGBufferWriteAccess overdraw{};
 		};
 		const bool hybrid{ useHybridClass && cull.slotClass.IsValid() };
+		// hybrid でカリングが密リストを [HW 担当][SW 担当] に詰めていれば、HW 担当の数だけ起動する(SW 担当の全数を起動して
+		// 読み飛ばす無駄を無くす。起動端数に見える SW 担当は分類の検査 / Masked のバケット照合で読み飛ばす)。
+		const RGBufferHandle rasterDispatchArgs{
+			hybrid && cull.hwDispatchArgs.IsValid() ? cull.hwDispatchArgs : cull.meshDispatchArgs };
 		const uint32_t hasMaskedBuckets{ scene.HasMaskedBuckets() ? 1u : 0u };
 		const Span<const MaskedBucketDispatch> maskedBuckets{ CollectMaskedBuckets(graph, scene) };
 		graph.AddRasterPass<VisBufferPassData>(u8"VisBufferRaster",
@@ -165,7 +169,7 @@ namespace zen
 				builder.UseDepthTarget(graph.CreateDSV(output.depth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
 				if (hybrid) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvNonPixel); }
-				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				data.meshDispatchArgs = builder.Read(rasterDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 				// クリア済みカウンタへの加算 = ReadWrite(Write 宣言だとクリアパスが自動カリングされる)。
 				if (output.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(output.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},

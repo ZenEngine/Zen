@@ -122,6 +122,12 @@ namespace zen
 		* 同じ式で再評価するため。シーンで 1 つの「前回呼び出し」では複数ビュー・描画の飛びで履歴と食い違う)。
 		*/
 		void SetFoliageWind(const FoliageWindParams& params);
+		/**
+		* 風の振幅 |強さ × (1 + ガスト·sin)| の上界(シェーダ FoliageWindAmplitudeBound と同じ式。0 = 無風 / 未設定)。
+		* カリングが植生の境界を広げる量と、法錐を無効にするかの入力(MeshletRevision.md A2 / A3)。
+		* 前フレームの形(velocity・相1 の遮蔽)も今フレームの強さ・ガストで評価されるので、今の値だけで足りる。
+		*/
+		[[nodiscard]] float FoliageWindAmplitudeBound() const noexcept { return _windAmplitudeBound; }
 		/** 風レコード(32B)の raw SRV(0xFFFFFFFF = 未設定 = シェーダは無風)。Srv() は毎フレーム pull する規約。 */
 		[[nodiscard]] uint32_t FoliageWindSrv() const noexcept
 		{
@@ -359,6 +365,7 @@ namespace zen
 		TGpuSceneArray<SlotGpu> _slots;
 		TGpuSceneArray<uint32_t> _slotTextures; // _slots と同じ index(SlotTexturesSrv)
 		TGpuSceneArray<FoliageWindGpu> _wind; // 1 レコード(植生の風)
+		float _windAmplitudeBound{ 0.0f };
 		Vector3f _impostorCameraPos{ 0.0f, 0.0f, 0.0f }; // インポスタのビルボード基準(メインカメラ)
 		uint32_t _impostorViewsPerAxis{ 0 };
 

@@ -1,8 +1,11 @@
 #pragma once
 #include <ZnMeshCook/RenderMesh.h> // StaticMeshVertex(fp32 position/normal/uv)
+#include <ZnCore/Math/MathUtility.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 // メッシュ頂点の **GPU パックフォーマット**(16B + バッファ先頭 32B ヘッダ)。シェーダ側
 // `ZnShaders.Scene.MeshVertex` のデコードと **1 バイトずつ一致させる契約**(片側だけ変えると壊れる)。
@@ -26,6 +29,8 @@ namespace zen
 	// +20 = 追加の頂点属性ストリームの offset(0 = 無し)/ +24 = そのビット(kMeshVertexAttribute*)。VertexColorUv1.md §2.2。
 	inline constexpr uint32_t kPackedMeshVertexHeaderAttributeOffset = 20;
 	inline constexpr uint32_t kPackedMeshVertexHeaderAttributeFlags = 24;
+	// +28 = 植生の「葉の頂点から要素重心までの最大距離」(float。0 = 不明。シェーダ kFoliageLeafReachHeaderOffset)。
+	inline constexpr uint32_t kPackedMeshVertexHeaderFoliageLeafReach = 28;
 	// GPU の追加属性 = 色 RGBA8 UNORM(4B)+ UV1 half2(4B)。
 	inline constexpr uint32_t kPackedMeshVertexAttributeStride = 8;
 	// 既定の格子指数(step = 2^-11 ≈ 0.49mm)。65535 格子で約 32m のメッシュまで既定 step で収まる。
@@ -42,6 +47,28 @@ namespace zen
 		if (exponent <= 0) { return static_cast<uint16_t>(sign); }            // 非正規/アンダーフロー → 0
 		if (exponent >= 31) { return static_cast<uint16_t>(sign | 0x7C00u); } // オーバーフロー → inf
 		return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10) | (mantissa >> 13));
+	}
+
+	// IEEE half → float(シェーダ f16tof32 と同じ値。頂点ストリームの half を CPU で読むとき用)。
+	inline float MeshVertexHalfToFloat(const uint16_t half)
+	{
+		const uint32_t sign{ static_cast<uint32_t>(half & 0x8000u) << 16 };
+		const int32_t exponent{ static_cast<int32_t>((half >> 10) & 0x1Fu) };
+		const uint32_t mantissa{ static_cast<uint32_t>(half) & 0x3FFu };
+		float magnitude{ 0.0f };
+		if (exponent == 0)
+		{
+			magnitude = std::ldexp(static_cast<float>(mantissa), -24); // 非正規化: mantissa · 2^-24
+		}
+		else if (exponent == 31)
+		{
+			magnitude = mantissa == 0 ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN();
+		}
+		else
+		{
+			magnitude = std::ldexp(static_cast<float>(mantissa | 0x400u), exponent - 25); // (1024 + m) · 2^(e-15-10)
+		}
+		return sign != 0 ? -magnitude : magnitude;
 	}
 
 	// 単位法線 → 八面体スナップ 2×snorm16(シェーダ DecodeOctNormalSnorm16 と対称)。
@@ -136,9 +163,9 @@ namespace zen
 		float angle{ std::atan2(y, x) };
 		if (angle < 0.0f)
 		{
-			angle += 6.28318530717958647692f; // 2π
+			angle += Math::TwoPi;
 		}
-		long q{ std::lround(angle * (32766.0f / 6.28318530717958647692f)) + 1 };
+		int32_t q{ static_cast<int32_t>(std::lround(angle * (32766.0f / Math::TwoPi))) + 1 };
 		if (q > 32767)
 		{
 			q = 1; // 2π 丸め = 0 rad と同一
@@ -172,7 +199,7 @@ namespace zen
 		{
 			const float scale{ std::exp2(static_cast<float>(exponent)) };
 			bool fits{ true };
-			for (int axis{ 0 }; axis < 3; ++axis)
+			for (int32_t axis{ 0 }; axis < 3; ++axis)
 			{
 				const int64_t minQ{ static_cast<int64_t>(std::floor(boundsMin[axis] * scale)) - 1 };
 				const int64_t maxQ{ static_cast<int64_t>(std::ceil(boundsMax[axis] * scale)) + 1 };
@@ -187,13 +214,81 @@ namespace zen
 			{
 				quant.exponent = exponent;
 				quant.step = std::exp2(static_cast<float>(-exponent));
-				for (int axis{ 0 }; axis < 3; ++axis)
+				for (int32_t axis{ 0 }; axis < 3; ++axis)
 				{
 					quant.bias[axis] = static_cast<float>(quant.minQ[axis] + 32768) * quant.step;
 				}
 				return quant;
 			}
 		}
+	}
+
+	/** 位置(fp32)→ 格納値 3×int16(s = q - 32768)。PackMeshVertex の位置部。 */
+	inline void QuantizeMeshVertexPosition(const float position[3], const MeshVertexQuantization& quant, int16_t out[3])
+	{
+		const float scale{ std::exp2(static_cast<float>(quant.exponent)) };
+		for (int32_t axis{ 0 }; axis < 3; ++axis)
+		{
+			const int64_t lattice{ static_cast<int64_t>(std::lround(position[axis] * scale)) };
+			int64_t q{ lattice - quant.minQ[axis] };
+			q = q < 0 ? 0 : (q > 65535 ? 65535 : q); // AABB マージン内なら発生しない(保険クランプ)
+			out[axis] = static_cast<int16_t>(static_cast<int32_t>(q) - 32768); // snorm ビットパターン
+		}
+	}
+
+	/**
+	* 格納値 → 位置。**シェーダ DequantizeMeshVertexPosition(bias + float(s)·step)と同じ式・同じ演算順**
+	* (s·step は 2 冪倍なので丸めが無く、積和の融合の有無で結果は変わらない)。
+	* 「GPU が実際に描く位置」を CPU で得る正典(cook の境界計算・テストはこれを通す。MeshletRevision.md A1)。
+	*/
+	inline void DecodeMeshVertexPosition(const int16_t s[3], const MeshVertexQuantization& quant, float out[3])
+	{
+		for (int32_t axis{ 0 }; axis < 3; ++axis)
+		{
+			out[axis] = quant.bias[axis] + static_cast<float>(s[axis]) * quant.step;
+		}
+	}
+
+	/** fp32 の位置 → GPU が描く位置(量子化 → 復号)。 */
+	inline void SnapMeshVertexPosition(const float position[3], const MeshVertexQuantization& quant, float out[3])
+	{
+		int16_t s[3];
+		QuantizeMeshVertexPosition(position, quant, s);
+		DecodeMeshVertexPosition(s, quant, out);
+	}
+
+	/**
+	* |描く位置 - fp32 の位置| の上界(AABB の内側の頂点について。3 軸合成の長さ)。インスタンスの境界球を広げる量。
+	* 軸ごとに 格子への丸め(step/2)+ bias の float 化の誤差(|minQ + 32768| が 2^24 を超えると出る)+ 復号の加算の丸め(1 ulp で見積もる)。
+	* AABB が 65535 格子に収まらない(格子指数の下限でも足りない巨大なメッシュ。頂点はクランプされる)ときは上界を出せないので、
+	* kMeshVertexQuantizationSlackUnbounded(境界で落とさないための大きな有限値)を返す。
+	*/
+	inline constexpr float kMeshVertexQuantizationSlackUnbounded{ 1.0e30f };
+	[[nodiscard]] inline float MeshVertexQuantizationSlack(const MeshVertexQuantization& quant,
+		const float boundsMin[3], const float boundsMax[3])
+	{
+		const float scale{ std::exp2(static_cast<float>(quant.exponent)) };
+		double sumSq{ 0.0 };
+		for (int32_t axis{ 0 }; axis < 3; ++axis)
+		{
+			// ComputeMeshVertexQuantization と同じ式で「収まっているか」を確かめる(収まらなければクランプが起きる)。
+			const double lowest{ std::floor(static_cast<double>(boundsMin[axis] * scale)) - 1.0 };
+			const double highest{ std::ceil(static_cast<double>(boundsMax[axis] * scale)) + 1.0 };
+			if (!(lowest >= static_cast<double>(quant.minQ[axis])) || !(highest - static_cast<double>(quant.minQ[axis]) <= 65535.0))
+			{
+				return kMeshVertexQuantizationSlackUnbounded;
+			}
+			const int64_t biasIndex{ static_cast<int64_t>(quant.minQ[axis]) + 32768 };
+			const double biasError{ std::fabs(static_cast<double>(static_cast<float>(biasIndex)) - static_cast<double>(biasIndex))
+				* static_cast<double>(quant.step) };
+			const float magnitude{ (std::max)(std::fabs(boundsMin[axis]), std::fabs(boundsMax[axis]))
+				+ 2.0f * quant.step + static_cast<float>(biasError) };
+			const double ulp{ static_cast<double>(std::nextafter(magnitude, std::numeric_limits<float>::infinity()))
+				- static_cast<double>(magnitude) };
+			const double axisError{ 0.5 * static_cast<double>(quant.step) + biasError + ulp };
+			sumSq += axisError * axisError;
+		}
+		return std::nextafter(static_cast<float>(std::sqrt(sumSq)), std::numeric_limits<float>::infinity());
 	}
 
 	/** 頂点バッファ先頭 32B ヘッダを書く(シェーダ LoadPositionQuantized と 1:1)。 */
@@ -237,15 +332,8 @@ namespace zen
 	// StaticMeshVertex(48B fp32)→ 16B パック。out は 16 バイト以上。
 	inline void PackMeshVertex(const StaticMeshVertex& v, const MeshVertexQuantization& quant, std::byte* out)
 	{
-		const float scale{ std::exp2(static_cast<float>(quant.exponent)) };
 		int16_t position[4]{ 0, 0, 0, 0 }; // w = tangent frame(下で充填。RT BLAS の位置直読みは w を無視する)
-		for (int axis{ 0 }; axis < 3; ++axis)
-		{
-			const int64_t lattice{ static_cast<int64_t>(std::lround(v.position[axis] * scale)) };
-			int64_t q{ lattice - quant.minQ[axis] };
-			q = q < 0 ? 0 : (q > 65535 ? 65535 : q); // AABB マージン内なら発生しない(保険クランプ)
-			position[axis] = static_cast<int16_t>(static_cast<int32_t>(q) - 32768); // snorm ビットパターン
-		}
+		QuantizeMeshVertexPosition(v.position, quant, position);
 
 		int16_t normal[2];
 		EncodeOctNormalSnorm16(v.normal, normal);

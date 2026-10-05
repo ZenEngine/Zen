@@ -1,4 +1,5 @@
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/MeshVertexPack.h>
 #include "AggregateSimplify.h"
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
@@ -12,7 +13,10 @@ ZEN_THIRD_PARTY_INCLUDES_END
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numeric>
 #include <vector>
 
 // クラスタ LOD DAG。クラスタ(メッシュレット)をグループ化 → グループ外部境界を固定して
@@ -514,6 +518,141 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		// 仕上げ: 境界を **GPU が描く位置**(最終の量子化定数で pack → 復号した頂点)から作り直す(Docs/Design/MeshletRevision.md A1)。
+		// 位相・誤差は fp32 のまま作ってあり、ここでは球とコーンだけを差し替える。頂点が出そろった後(集合体の追加頂点・
+		// AABB の包み直しの後)に呼ぶ。量子化定数の入力は実行時と同じ mesh.boundsMin/Max。
+		void FinalizeMeshletBoundsForQuantization(RenderMeshData& mesh)
+		{
+			const float quantMin[3]{ mesh.boundsMin.GetX(), mesh.boundsMin.GetY(), mesh.boundsMin.GetZ() };
+			const float quantMax[3]{ mesh.boundsMax.GetX(), mesh.boundsMax.GetY(), mesh.boundsMax.GetZ() };
+			const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(quantMin, quantMax) };
+			std::vector<float> drawn(mesh.vertices.size() * 3);
+			for (size_t i = 0; i < mesh.vertices.size(); ++i)
+			{
+				SnapMeshVertexPosition(mesh.vertices[i].position, quant, &drawn[i * 3]);
+			}
+
+			// クラスタの球とコーン。
+			std::vector<unsigned char> localTriangles{};
+			for (StaticMeshMeshlet& meshlet : mesh.meshlets)
+			{
+				const uint32_t vertexCount{ meshlet.counts & 0xFFu };
+				const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
+				localTriangles.resize(static_cast<size_t>(triangleCount) * 3);
+				for (uint32_t t = 0; t < triangleCount; ++t)
+				{
+					const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+					localTriangles[static_cast<size_t>(t) * 3 + 0] = static_cast<unsigned char>(packed & 0xFFu);
+					localTriangles[static_cast<size_t>(t) * 3 + 1] = static_cast<unsigned char>((packed >> 8) & 0xFFu);
+					localTriangles[static_cast<size_t>(t) * 3 + 2] = static_cast<unsigned char>((packed >> 16) & 0xFFu);
+				}
+				const meshopt_Bounds bounds{ meshopt_computeMeshletBounds(
+					&mesh.meshletVertices[meshlet.vertexOffset], localTriangles.data(), triangleCount,
+					drawn.data(), mesh.vertices.size(), 3 * sizeof(float)) };
+				meshlet.center[0] = bounds.center[0];
+				meshlet.center[1] = bounds.center[1];
+				meshlet.center[2] = bounds.center[2];
+				// 球は float で作られるので、球面上の頂点が丸めでわずかに外へ出うる。描く頂点を必ず含む半径へ広げる。
+				double maxDistanceSq{ 0.0 };
+				for (uint32_t v = 0; v < vertexCount; ++v)
+				{
+					const float* const position{ &drawn[static_cast<size_t>(mesh.meshletVertices[meshlet.vertexOffset + v]) * 3] };
+					const double dx{ static_cast<double>(position[0]) - static_cast<double>(bounds.center[0]) };
+					const double dy{ static_cast<double>(position[1]) - static_cast<double>(bounds.center[1]) };
+					const double dz{ static_cast<double>(position[2]) - static_cast<double>(bounds.center[2]) };
+					maxDistanceSq = std::max(maxDistanceSq, dx * dx + dy * dy + dz * dz);
+				}
+				const float needed{ static_cast<float>(std::sqrt(maxDistanceSq)) };
+				meshlet.radius = needed >= bounds.radius
+					? std::nextafter(needed, std::numeric_limits<float>::infinity()) : bounds.radius;
+				meshlet.coneAxisCutoff =
+					static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[0]))
+					| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[1])) << 8
+					| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_axis_s8[2])) << 16
+					| static_cast<uint32_t>(static_cast<uint8_t>(bounds.cone_cutoff_s8)) << 24;
+			}
+
+			// LOD 球。切り口が鎖を 1 回だけ覆う条件 = 親の LOD 球が子の LOD 球を含む + グループ内で値が同一。
+			// LOD0 は自分の幾何球。粗い段は段の昇順に「members の更新済み LOD 球」を包み、members の parent 球・
+			// generated の LOD 球・グループの記録へ同じ値を書く。誤差には触れない。
+			if (mesh.meshletCullInfo.size() != mesh.meshlets.size() || mesh.meshletChildGroup.size() != mesh.meshlets.size())
+			{
+				return;
+			}
+			for (size_t m = 0; m < mesh.meshlets.size(); ++m)
+			{
+				if (mesh.meshletChildGroup[m] != kNoMeshletDagGroup)
+				{
+					continue;
+				}
+				MeshletCullInfo& info{ mesh.meshletCullInfo[m] };
+				info.lodCenter[0] = mesh.meshlets[m].center[0];
+				info.lodCenter[1] = mesh.meshlets[m].center[1];
+				info.lodCenter[2] = mesh.meshlets[m].center[2];
+				info.lodRadius = mesh.meshlets[m].radius;
+			}
+			std::vector<uint32_t> order(mesh.dagGroups.size());
+			std::iota(order.begin(), order.end(), 0u);
+			std::stable_sort(order.begin(), order.end(),
+				[&](const uint32_t a, const uint32_t b) { return mesh.dagGroups[a].level < mesh.dagGroups[b].level; });
+			std::vector<float> memberCenters{};
+			std::vector<float> memberRadii{};
+			for (const uint32_t g : order)
+			{
+				MeshletDagGroup& group{ mesh.dagGroups[g] };
+				memberCenters.clear();
+				memberRadii.clear();
+				for (const uint32_t member : group.members)
+				{
+					const MeshletCullInfo& info{ mesh.meshletCullInfo[member] };
+					memberCenters.insert(memberCenters.end(), std::begin(info.lodCenter), std::end(info.lodCenter));
+					memberRadii.push_back(info.lodRadius);
+				}
+				if (memberRadii.empty())
+				{
+					continue;
+				}
+				const meshopt_Bounds sphere{ meshopt_computeSphereBounds(
+					memberCenters.data(), memberRadii.size(), 3 * sizeof(float), memberRadii.data(), sizeof(float)) };
+				// 包む球は float で作られる(原点から遠いメッシュでは丸めが mm 級)。member の LOD 球を必ず含む半径へ広げる。
+				double reach{ 0.0 };
+				for (const uint32_t member : group.members)
+				{
+					const MeshletCullInfo& info{ mesh.meshletCullInfo[member] };
+					const double dx{ static_cast<double>(info.lodCenter[0]) - static_cast<double>(sphere.center[0]) };
+					const double dy{ static_cast<double>(info.lodCenter[1]) - static_cast<double>(sphere.center[1]) };
+					const double dz{ static_cast<double>(info.lodCenter[2]) - static_cast<double>(sphere.center[2]) };
+					reach = std::max(reach, std::sqrt(dx * dx + dy * dy + dz * dz) + static_cast<double>(info.lodRadius));
+				}
+				const float neededRadius{ static_cast<float>(reach) };
+				const float groupRadius{ neededRadius >= sphere.radius
+					? std::nextafter(neededRadius, std::numeric_limits<float>::infinity()) : sphere.radius };
+				group.center[0] = sphere.center[0];
+				group.center[1] = sphere.center[1];
+				group.center[2] = sphere.center[2];
+				group.radius = groupRadius;
+				for (const uint32_t member : group.members)
+				{
+					MeshletCullInfo& info{ mesh.meshletCullInfo[member] };
+					info.parentCenter[0] = sphere.center[0];
+					info.parentCenter[1] = sphere.center[1];
+					info.parentCenter[2] = sphere.center[2];
+					info.parentRadius = groupRadius;
+				}
+				for (const uint32_t generated : group.generated)
+				{
+					MeshletCullInfo& info{ mesh.meshletCullInfo[generated] };
+					info.lodCenter[0] = sphere.center[0];
+					info.lodCenter[1] = sphere.center[1];
+					info.lodCenter[2] = sphere.center[2];
+					info.lodRadius = groupRadius;
+				}
+			}
+		}
+	}
+
 	void BuildMeshlets(RenderMeshData& mesh)
 	{
 		BuildMeshlets(mesh, MeshletBuildOptions{});
@@ -632,6 +771,7 @@ namespace zen
 			mesh.boundsMin = Vector3f{ lo[0], lo[1], lo[2] };
 			mesh.boundsMax = Vector3f{ hi[0], hi[1], hi[2] };
 		}
+		FinalizeMeshletBoundsForQuantization(mesh);
 	}
 	MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh)
 	{

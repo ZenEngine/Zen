@@ -185,23 +185,30 @@ namespace zen
 			RGBufferReadAccess slotClass{};
 			RGBufferWriteAccess sw{};
 			RGBufferReadAccess dispatchArgs{};
+			RGBufferReadAccess counters{}; // SW 区画の先頭(2 区画に詰めたときだけ)
 		};
+		// hybrid でカリングが密リストを [HW 担当][SW 担当] に詰めていれば、SW 区画だけを起動する(位置 = counters[byte16] から)。
+		const bool swPartition{ useSlotClass && cull.swDispatchArgs.IsValid() };
 		graph.AddComputePass<RasterData>(u8"VisBufferSwRaster",
 			[&](ComputePassBuilder& builder, RasterData& data)
 			{
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
 				if (useSlotClass) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvCompute); }
 				data.sw = builder.ReadWrite(swBuffer, rhi::PipelineAccess::UavCompute); // クリア済みへ atomic
-				data.dispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				data.dispatchArgs = builder.Read(swPartition ? cull.swDispatchArgs : cull.meshDispatchArgs,
+					rhi::PipelineAccess::IndirectArgs);
+				if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
 			},
 			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(),
 				width, height, viewProj, capacity = cull.capacity,
 				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u,
 				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
-				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
+				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
+				forceClipPath = _forceClipPath ? 1u : 0u](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
 			{
 				SwRasterConstants constants{};
+				constants.forceClipPath = forceClipPath;
 				constants.viewProj = viewProj;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
@@ -210,6 +217,8 @@ namespace zen
 				constants.outputHeight = height;
 				constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
 				constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
+				constants.slotBaseFromCounters = data.counters.IsValid() ? 1u : 0u;
+				constants.countersSrv = data.counters.IsValid() ? registry.GetSrvIndex(data.counters) : 0u;
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
 				// Masked スロットは SW では描かない(HW のマスクラスタが AddMaskedPass で追記する)。
 				constants.slotsSrv = slotsSrv;

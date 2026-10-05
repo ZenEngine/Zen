@@ -101,6 +101,7 @@ namespace zen
 	{
 		// [byte0]=可視インスタンス数 [byte4]=合計スロット数 [byte8]=相1の生存クラスタ数(詰め後。
 		// 相2の追記詰めベース+相2ラスタの slotBase)[byte12]=相2の復活クラスタ数(二相のみ)
+		// [byte16]=HW 担当の数(詰め後。2 区画に詰めたときの SW 区画の先頭。詰めない経路では未定義)。32B。
 		RGBufferHandle counters{};
 		// uint2 {instanceIndex, meshletIndex} × capacity(meshletIndex = 0xFFFFFFFF = 空きスロット)。
 		// 単相・非 debug では**スロット詰め後の密リスト**(生存分が先頭に連続・順序は予約スロット順を保存)。
@@ -115,6 +116,11 @@ namespace zen
 		RGBufferHandle deferredList{};     // uint2 {instanceIndex, meshletIndex} × capacity(相1 で occluded)
 		// ハイブリッド分類(uint/slot: 0=HW, 1=SW)。swPixelThreshold>0 のときだけ確保・書き込み。
 		RGBufferHandle slotClass{};
+		// 2 区画に詰めたとき(hybrid かつ詰める経路)だけ有効: 密リスト = [HW 担当][SW 担当]。HW ラスタは hwDispatchArgs で先頭から、
+		// SW ラスタは swDispatchArgs で counters[byte16] から起動する(担当でない側の全数起動をしない。MeshletRevision.md B4-a)。
+		// 無効なら従来どおり meshDispatchArgs で全数を起動し、分類の検査で読み飛ばす(occlusionDebug = 詰めない経路)。
+		RGBufferHandle hwDispatchArgs{};
+		RGBufferHandle swDispatchArgs{};
 		uint32_t capacity{ 0 };
 	};
 
@@ -191,7 +197,6 @@ namespace zen
 		rhi::PipelineHandle _deferredCullPipeline{};
 		// スロット詰め(compaction): count(ブロック生存数)/ scan(排他プレフィックス+args 上書き)/
 		// scatter(密リストへ順序保存で詰め)。単相・非 debug のときだけ使う。
-		rhi::PipelineHandle _compactCountPipeline{};
 		rhi::PipelineHandle _compactScanPipeline{};
 		rhi::PipelineHandle _compactScatterPipeline{};
 	};
