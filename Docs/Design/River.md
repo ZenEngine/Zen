@@ -132,7 +132,8 @@
 岩の後ろの逆流は残る)・`transitLengths 1.5`(ステップ数の下限 = 全長を 1.5 回流す時間)・`normalizeBySpeed`(流速の大きさの平均で正規化)。
 結果: 泡の平均 0.09・流速 p50 1.05 / max 2.55・水深が浅いほど遅い・上限に当たるセル 1.5% → 0.02%。River* 15 本は緑のまま。
 τ を一律に上げる案(0.55)は障害物の後ろの逆流が消えるので不採用。`--cvars=r.River.DumpFlowDomain=<path>` で起動時の焼きから入力を落とし、
-`RIVER_DOMAIN_FILE` + `RIVER_FLOW_SWEEP=1`(設定の比較)/ `RIVER_FLOW_DUMP=1`(中心線基準の逆流の地図)で診断できる。
+テスト exe の引数 `--river-domain-file=<path>` + `--river-flow-sweep`(設定の比較)/ `--river-flow-dump`(中心線基準の逆流の地図)で診断できる
+(例: `Zen-RendererTests.exe --gtest_filter=RiverFlowBake.DumpedDomainFromRealTerrain --river-domain-file=<path> --river-flow-dump`)。
 
 **計測**: Profile で 3000 セル × 1333 ステップ ≈ 0.2 s、Debug は約 10 倍(実機 Debug 1.7〜2.5 s・ワーカー)。上限 16384 セル ×
 4000 ステップ ≈ Profile 3〜4 s(Debug はその 10 倍 = ワーカーで焼くので描画は止まらない)。
@@ -140,7 +141,7 @@
 **検証**: `Zen-RendererTests.exe --gtest_filter=River*`(15 本 + 実地形の入力があれば `DumpedDomainFromRealTerrain`): 格子の張り方(帯の中だけ・指紋)/ セル上限で粗く /
 直線水路(下流へ・岸が遅い・泡なし)/ 島(後ろに逆流・両脇が速い・後流に泡)/ 曲がり(流れが中心線に沿う)/ 帯の座標への写し /
 凸凹の川底の静水(水面勾配が砕けに届かない)/ 凸凹 + 傾きの流れ・曲がり + 水面勾配 + 凸凹(泡が一部だけ)/ 取り消し /
-実 GPU で焼き → テクスチャ → グラフ実行が検証エラーなし。`RIVER_FLOW_DUMP=1` で流れ・泡・生成の内訳を文字で描く。
+実 GPU で焼き → テクスチャ → グラフ実行が検証エラーなし。テスト exe の引数 `--river-flow-dump` で流れ・泡・生成の内訳を文字で描く。
 実機(2026-09-29・PL_TerrainBaseline に S 字の川 `terrain.spline river`): ワーカーで焼けてログ
 `River flow bake: 3382 cells x 1333 steps -> 17x225`、`r.River.DebugView 1` で曲がりの外側が速く制御点付近の岸に逆流、
 被覆は帯の中で 1。泡は最初のしきい値(砕け 0.004)では水路じゅうが白くなった → 時間平均・生成のならし・流れの枠の巻き込み・
@@ -170,7 +171,7 @@ GDC 2023 Photon Water の水面の作り方(講演は法線テクスチャを使
    η·g/U²(無次元 = 流速に依らない)で別テクスチャ(R32F・流れと同じ座標)へ。PS/VS は × 平均流速² / g で m にし ±0.3 m に抑えて
    頂点へ足す(曲がりの片勾配・障害物の前の盛り上がりと後ろの落ち込み)。傾向を引かないと伸ばした座標の残りの傾きで上流ほど
    1 m 近く高くなった。実地形の急な S 字・1 m/s で −0.5〜+0.33 m。見た目への効果は小さい(数 m で数十 cm の起伏)。
-- 検証: `RiverFoamPattern.TilesSeamlesslyWithBubbleHolesAndPatches`(継ぎ目・穴と濃い所・決定的。`RIVER_FOAM_DUMP=<pgm>` で目視)。
+- 検証: `RiverFoamPattern.TilesSeamlesslyWithBubbleHolesAndPatches`(継ぎ目・穴と濃い所・決定的。テスト exe の引数 `--river-foam-dump=<pgm>` で目視)。
   実機 = §7 の最後。`r.River.DebugView 4` で乱れ(赤 = 急流側)。
 - 残: 泡テクスチャの資産化(アーティストの模様に差し替え)・講演の変位パーティクル(波紋・航跡を変位バッファへ描く = EffectSystem の
   レンダラ)・水しぶき・マテリアル ID マップで水域ごとの FBM パラメータ(講演そのままの形。湖や川の区間ごと)。

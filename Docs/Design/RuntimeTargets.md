@@ -171,7 +171,7 @@ Session を受け取る形へ移す。
   (`EditorLinkSubsystem::ReceivesSceneFromEditor` = purpose editor)だけ。ゲーム実行が待つと永久に Play が始まらない
   (エディタは編集ビューポートにしかシーンを流さない)。
 - Standalone Game(`StandaloneLaunchService`): 保存済みのアクティブなレベルを `zen cook <level> --runtime --closure`
-  (子プロセス。zen.exe は `ZEN_CLI_EXE` か dev レイアウト)で cooked にしてから
+  (子プロセス。zen.exe はエディタと同じフォルダか dev レイアウトから探す。cook 用ツールの構成は `--cook-tools-config` でエディタと同じものを渡す)で cooked にしてから
   `Zen-Entry --project --level --play --editorlink --launch --purpose=game --instance-name=<枠>` を起動。枠は
   Standalone / Standalone-2 …(接続中と重ならない最小。空白なし=引数を引用できないため)。起動したゲームは
   エディタの寿命に縛らない。未保存の変更は反映されない(警告トースト)。

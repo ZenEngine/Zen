@@ -86,7 +86,10 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 ## 3. CLI(`zen.exe`)
 
 - グローバルオプション(コマンドツリー構築前に先取り): `--project <p>` / `--content <dir>`(既存)、`--json`、`--editor-pid <pid>`、
-  実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)。
+  実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)、
+  cook 用ツールの構成 `--cook-tools-config debug|profile` と cook のキャッシュ置き場 `--cook-cache-dir <dir>`(EditorPerfMeasurement.md §9。
+  エディタやベンチの親が子の zen.exe へ渡す。環境変数では渡さない)。ベンチの親が子に付ける `--bench-child` / `--bench-cold-cache <dir>` は内部用。
+  プロジェクト無しのコンテンツルートは `--content` で明示したときだけ(暗黙の既定は無い)。
 - **人間向け**(既定): 診断 Info は stdout、Warning/Error は stderr(`warning: ` / `error: ` 接頭辞)。結果は `Summary` または整形 JSON。
 - **`--json`**: stdout に次の envelope を **1 個だけ**出す。それ以外は 1 文字も出さない。
   ```json

@@ -62,7 +62,7 @@ GoogleTest は描画パイプラインを直接回すので、ゲームの寿命
 ```
 
 - `requires`: `gpu`(GPU デバイス)・`cookedAssets`(実アセット)・`play`(Play 中のランタイム)など。
-  **満たさないときの扱いは選び方で変わる**(黙って緑にしない。`RenderCheck.md` §3 と `Verify.ps1` の `ZEN_REQUIRE_GPU=1` を引き継ぐ):
+  **満たさないときの扱いは選び方で変わる**(黙って緑にしない。`RenderCheck.md` §3 と `Verify.ps1` がテスト exe へ渡す `--require-gpu` を引き継ぐ):
 
   | 選び方 | 前提が満たされない |
   |---|---|
