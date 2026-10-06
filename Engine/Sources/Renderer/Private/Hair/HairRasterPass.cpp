@@ -115,6 +115,7 @@ namespace zen
 		base.depthLinearizeMul = linearize.mul;
 		base.depthLinearizeAdd = linearize.add;
 		base.thickWidth = settings.thickWidth;
+		base.experimentFlags = settings.experimentFlags;
 		base.depthCoverage = settings.depthCoverage;
 		base.keyNear = (std::max)(settings.keyNear, 1.0e-4f);
 		base.keyInvLogRange = 1.0f / std::log((std::max)(settings.keyFar, base.keyNear * 1.001f) / base.keyNear);

@@ -1,6 +1,7 @@
 #include "Hair/HairRasterPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderer/PsoCache.h>
@@ -110,6 +111,7 @@ namespace zen::test
 				}
 				_device->ClearValidationMessages();
 				_pool = std::make_unique<RenderGraphResourcePool>(*_device);
+				_profiler = std::make_unique<RenderGraphProfiler>(*_device);
 				_shaders = std::make_unique<ShaderLibrary>();
 				_psoCache = std::make_unique<PsoCache>(*_device);
 				_pass = std::make_unique<HairRasterPass>(*_device, *_shaders, *_psoCache);
@@ -227,9 +229,25 @@ namespace zen::test
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HairTestColorReadback" }) };
 
 				_device->BeginFrame();
+				_profiler->BeginFrame();
+				// パスごとの GPU 時間(MaxFramesInFlight フレーム前のぶんが回収される)。同じ設定で続けて回す計測のためのもの。
+				_lastRasterGpuMs = 0.0;
+				_lastTotalGpuMs = 0.0;
+				for (const RenderGraphProfiler::PassTiming& timing : _profiler->GetLatestTimings())
+				{
+					const char* name{ AsChar(timing.passName.c_str()) };
+					if (std::strncmp(name, "Hair.", 5) == 0)
+					{
+						_lastTotalGpuMs += timing.milliseconds;
+						if (std::strcmp(name, "Hair.Raster") == 0)
+						{
+							_lastRasterGpuMs = timing.milliseconds;
+						}
+					}
+				}
 				PlatformInstant start{ PlatformInstant::Now() };
 				{
-					RenderGraph graph{ *_device, *_pool };
+					RenderGraph graph{ *_device, *_pool, _profiler.get() };
 					RenderView view{};
 					view.SetDimensions(width, height);
 					view.SetViewTransforms(Matrix44f::Identity, Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f,
@@ -338,6 +356,9 @@ namespace zen::test
 
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
+			std::unique_ptr<RenderGraphProfiler> _profiler{};
+			double _lastRasterGpuMs{ 0.0 }; // 直前の Run で回収できた(MaxFramesInFlight 前の)Hair.Raster の GPU 時間
+			double _lastTotalGpuMs{ 0.0 };  // 同じく Hair.* の合計
 			std::unique_ptr<ShaderLibrary> _shaders{};
 			std::unique_ptr<PsoCache> _psoCache{};
 			std::unique_ptr<HairRasterPass> _pass{};
@@ -906,23 +927,50 @@ namespace zen::test
 				stageLimit, stageNames[stageLimit], median, median - previous, samples.front(), samples.back());
 			previous = median;
 		}
-		// 32bit のアトミックだけの経路(全段。64bit のアトミックが使えない機種向け)。
+		// 切り分け(GPU タイムスタンプ。Hair.Raster の段と Hair.* の合計。送信の固定費を含まない):
+		// 既定 / 端と継ぎ手なし / 走査範囲を締める / タイル判定を厳密に / Wu 型の 2 画素 / 全部 / 32bit の経路。
+		struct Variant final
 		{
-			HairRasterSettings narrow{ settings };
-			narrow.force32BitAtomics = true;
-			std::vector<double> samples{};
-			for (uint32_t frame{ 0 }; frame < 16; ++frame)
+			const char* name;
+			uint32_t flags;
+			bool narrow;
+		};
+		constexpr Variant kVariants[]{
+			{ "baseline        ", 0u, false },
+			{ "no end caps     ", 1u << 0, false },
+			{ "no joints       ", 1u << 4, false },
+			{ "tight reach     ", 1u << 1, false },
+			{ "exact tile test ", 1u << 2, false },
+			{ "wu line (approx)", 1u << 3, false },
+			{ "all of the above", (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3), false },
+			{ "32-bit atomics  ", 0u, true },
+		};
+		for (const Variant& variant : kVariants)
+		{
+			HairRasterSettings variantSettings{ settings };
+			variantSettings.experimentFlags = variant.flags;
+			variantSettings.force32BitAtomics = variant.narrow;
+			std::vector<double> raster{};
+			std::vector<double> total{};
+			std::vector<double> wall{};
+			uint32_t entries{ 0 };
+			for (uint32_t frame{ 0 }; frame < 20; ++frame)
 			{
 				double ms{ 0.0 };
-				(void)Run(buffer, count, kWidth, kHeight, narrow, {}, &ms, /*readback*/ false);
-				if (frame >= 4)
+				const RasterResult frameResult{ Run(buffer, count, kWidth, kHeight, variantSettings, {}, &ms, /*readback*/ false) };
+				entries = frameResult.stats.entryCount;
+				if (frame >= 8) // 回収は MaxFramesInFlight(3)遅れ: 前の変種のぶんを混ぜない
 				{
-					samples.push_back(ms);
+					raster.push_back(_lastRasterGpuMs);
+					total.push_back(_lastTotalGpuMs);
+					wall.push_back(ms);
 				}
 			}
-			std::sort(samples.begin(), samples.end());
-			std::printf("[hairraster] 32-bit atomics path, all stages: median %7.3f ms  min %.3f  max %.3f\n",
-				samples[samples.size() / 2], samples.front(), samples.back());
+			std::sort(raster.begin(), raster.end());
+			std::sort(total.begin(), total.end());
+			std::sort(wall.begin(), wall.end());
+			std::printf("[hairraster] %s: raster GPU %7.3f ms (min %.3f)  all stages GPU %7.3f ms  wall %7.3f ms  entries %u\n",
+				variant.name, raster[raster.size() / 2], raster.front(), total[total.size() / 2], wall[wall.size() / 2], entries);
 		}
 		std::printf("[hairraster] times are submit -> GPU idle wall clock (validation layer on; includes fixed submit overhead)\n");
 		}

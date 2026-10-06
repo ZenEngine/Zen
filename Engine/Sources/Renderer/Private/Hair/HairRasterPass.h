@@ -50,6 +50,8 @@ namespace zen
 		float thickWidth{ 0.0f };
 		// 64bit のアトミックが使える機種でも 32bit の経路(CsHairRaster32)を使う(検証用。使えない機種は常に 32bit)。
 		bool force32BitAtomics{ false };
+		// 計測用の切り分け(HairRaster.slang の kHairExperiment*。見た目が変わるので製品では 0)。
+		uint32_t experimentFlags{ 0 };
 		// 計測用: 何段目まで積むか(1 = クリア … 7 = 全部。段の番号は HairRaster.slang 冒頭)。途中で止めると出力は未定義。
 		uint32_t stageLimit{ 7 };
 	};

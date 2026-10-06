@@ -64,6 +64,9 @@ static const uint kHairStatGlobalLevel = 3;     // 確定した全タイル共�
 static const uint kHairStatLevelTotal = 4;      // [4..11] 全タイル共通の段の下限を J にしたときの合計件数
 static const uint kHairStatCount = 16;
 static const uint kHairNoOffset = 0xFFFFFFFFu;
+// 折れ曲がりの外側の扇形(丸い継ぎ手)を描く最小の面積(画素²)。扇形の面積 ≈ 幅² × 曲がり角 / 2 で、細い毛(幅 < 1 画素)では
+// 見た目に出ない大きさになる(幅 0.6 px・15° で 0.05 画素²)。これより小さい継ぎ目は扇形を飛ばす(走査範囲の広げと次の線分の判定を省く)。
+static const float kHairJointMinArea = 0.02;
 
 struct HairRasterConstants
 {
@@ -98,10 +101,18 @@ struct HairRasterConstants
     uint depthOutputUav;    // RWTexture2D<float>(HairDepth。視点距離。0 = 書かない)
 
     float thickWidth;       // これ以上の幅(画素)の線分はハードウェア経路が描く = ここでは捨てる(0 = 捨てない)
-    uint _pad0;
+    uint experimentFlags;   // 計測の切り分け用(kHairExperiment*。製品の既定は 0)
     uint _pad1;
     uint _pad2;
 };
+
+// 計測の切り分け(どこで時間を払っているかを 1 つずつ外して測る。HairRasterPassTest.DISABLED_FirstMeasurement)。
+// 見た目を変えるものなので製品では使わない(既定 0)。
+static const uint kHairExperimentNoEndCaps = 1u << 0;    // 端の厳密な面積と丸い継ぎ手を使わない(帯の式だけ。次の線分も読まない)
+static const uint kHairExperimentTightReach = 1u << 1;   // 走査する画素の範囲を帯の幅ぴったりに締める(端・継ぎ目のための広げ幅なし)
+static const uint kHairExperimentExactTile = 1u << 2;    // タイルの判定を帯の矩形との分離軸判定にする(タイル中心からの距離ではなく)
+static const uint kHairExperimentWuLine = 1u << 3;
+static const uint kHairExperimentNoJoints = 1u << 4;     // 丸い継ぎ手だけを使わない(端の厳密な面積は残す)       // 被覆を 1 歩 2 画素の線形の重み(Wu のアンチエイリアス線)で近似する
 ConstantBuffer<HairRasterConstants> gHair : register(b2);
 
 static const uint kInvalidResourceIndex = 0xFFFFFFFF;
@@ -156,6 +167,29 @@ bool SegmentTouchesTile(HairScreenSegment s, int2 tile)
 {
     const float2 center = (float2(tile) + 0.5) * float(kHairTileSize);
     const float2 ab = s.p1 - s.p0;
+    if ((gHair.experimentFlags & kHairExperimentExactTile) != 0)
+    {
+        // 帯(線分を幅 + 画素の半対角ぶん広げた矩形)とタイルの矩形の分離軸判定(軸 4 本: x・y・線分の向き・法線)。
+        const float halfTile = float(kHairTileSize) * 0.5;
+        const float pad = s.width * 0.5 + 0.75;
+        const float2 lo = min(s.p0, s.p1) - pad;
+        const float2 hi = max(s.p0, s.p1) + pad;
+        if (center.x + halfTile < lo.x || center.x - halfTile > hi.x || center.y + halfTile < lo.y || center.y - halfTile > hi.y)
+        {
+            return false;
+        }
+        const float invLength = rsqrt(max(dot(ab, ab), 1e-12));
+        const float2 direction = ab * invLength;
+        const float2 normal = float2(-direction.y, direction.x);
+        const float2 relative = center - s.p0;
+        // タイルの矩形を軸へ射影した半幅 = halfTile × (|axis.x| + |axis.y|)。
+        const float tileAlong = halfTile * (abs(direction.x) + abs(direction.y));
+        const float tileAcross = halfTile * (abs(normal.x) + abs(normal.y));
+        const float along = dot(relative, direction);
+        const float across = dot(relative, normal);
+        const float segmentLength = dot(ab, ab) * invLength;
+        return abs(across) <= tileAcross + pad && along >= -pad - tileAlong && along <= segmentLength + pad + tileAlong;
+    }
     const float t = saturate(dot(center - s.p0, ab) / max(dot(ab, ab), 1e-12));
     const float reach = float(kHairTileSize) * 0.70710678 + s.width * 0.5 + 0.75;
     return length(center - (s.p0 + ab * t)) <= reach;
@@ -415,69 +449,114 @@ float StripCoverage(float d, float w, float2 n)
     return SquareProjectionCdf(d + w * 0.5, a, b) - SquareProjectionCdf(d - w * 0.5, a, b);
 }
 
-// 凸多角形(最大 8 頂点)を半平面 dot(n, x) ≤ d で切る(Sutherland–Hodgman)。
-void ClipPolygon(inout float2 polygon[8], inout uint count, float2 n, float d)
+// 凸多角形を半平面 dot(n, x) ≤ d で切る(Sutherland–Hodgman の固定枠版)。
+// 配列を動的な添字で詰め直すとスクラッチメモリに落ちて遅い(wave 全体が待つ)ので、辺ごとに 2 枠へ静的に書く:
+//   内 → 内: (a, a)  /  内 → 外: (a, 出口)  /  外 → 内: (入口, 入口)  /  外 → 外: (入口, 入口)
+// 使わない枠は辺上の点の複製で、出口 → 入口の辺に乗る = 面積(靴ひも公式)を変えない。頂点数は 2 倍になる(静的)。
+void ClipFixed<let N : int>(float2 input[N], float2 n, float d, out float2 output[2 * N])
 {
-    float2 result[8];
-    uint resultCount = 0;
-    for (uint i = 0; i < count; ++i)
+    float side[N];
+    [unroll]
+    for (int i = 0; i < N; ++i)
     {
-        const float2 current = polygon[i];
-        const float2 next = polygon[(i + 1) % count];
-        const float currentSide = dot(n, current) - d;
-        const float nextSide = dot(n, next) - d;
-        if (currentSide <= 0.0 && resultCount < 8)
+        side[i] = dot(n, input[i]) - d;
+    }
+    // 入口(外 → 内)の交点。全部外の辺の枠に置く(無ければ最初の頂点 = 面積 0)。
+    float2 entry = input[0];
+    [unroll]
+    for (int i = 0; i < N; ++i)
+    {
+        const int j = (i + 1) % N;
+        if (side[i] > 0.0 && side[j] <= 0.0)
         {
-            result[resultCount++] = current;
-        }
-        if ((currentSide < 0.0) != (nextSide < 0.0) && currentSide != nextSide && resultCount < 8)
-        {
-            result[resultCount++] = lerp(current, next, currentSide / (currentSide - nextSide));
+            entry = lerp(input[i], input[j], side[i] / (side[i] - side[j]));
         }
     }
-    count = resultCount;
-    for (uint k = 0; k < 8; ++k)
+    [unroll]
+    for (int i = 0; i < N; ++i)
     {
-        polygon[k] = result[min(k, max(resultCount, 1u) - 1u)];
+        const int j = (i + 1) % N;
+        const bool insideA = side[i] <= 0.0;
+        const bool insideB = side[j] <= 0.0;
+        float2 crossing = entry;
+        if (insideA != insideB)
+        {
+            crossing = lerp(input[i], input[j], side[i] / (side[i] - side[j]));
+        }
+        output[2 * i] = insideA ? input[i] : crossing;
+        output[2 * i + 1] = insideA ? (insideB ? input[i] : crossing) : crossing;
     }
 }
 
-// ストランドの端に掛かる画素の被覆(厳密): 正方形を、帯の両側と端面(根: 軸方向 ≥ 0 / 先: 軸方向 ≤ 長さ)で切った多角形の面積。
-// 座標は p0 を原点、画素の正方形の中心 = relative。
-float EndCapCoverage(float2 relative, float2 direction, float2 normal, float width, float segmentLength, bool clipRoot, bool clipTip)
+// 凸多角形と半平面 dot(n, x) ≤ d の共通部分の面積。多角形は作らず、靴ひも公式を「切った辺の寄与 + 出口 → 入口の辺」で直接足す。
+float ClippedArea<let N : int>(float2 polygon[N], float2 n, float d)
 {
-    float2 polygon[8];
-    polygon[0] = relative + float2(-0.5, -0.5);
-    polygon[1] = relative + float2(0.5, -0.5);
-    polygon[2] = relative + float2(0.5, 0.5);
-    polygon[3] = relative + float2(-0.5, 0.5);
-    polygon[4] = polygon[3];
-    polygon[5] = polygon[3];
-    polygon[6] = polygon[3];
-    polygon[7] = polygon[3];
-    uint count = 4;
-    ClipPolygon(polygon, count, normal, width * 0.5);
-    ClipPolygon(polygon, count, -normal, width * 0.5);
-    if (clipRoot)
+    float side[N];
+    [unroll]
+    for (int i = 0; i < N; ++i)
     {
-        ClipPolygon(polygon, count, -direction, 0.0);
-    }
-    if (clipTip)
-    {
-        ClipPolygon(polygon, count, direction, segmentLength);
-    }
-    if (count < 3)
-    {
-        return 0.0;
+        side[i] = dot(n, polygon[i]) - d;
     }
     float twiceArea = 0.0;
-    for (uint i = 0; i < count; ++i)
+    float2 exitPoint = polygon[0];
+    float2 entryPoint = polygon[0];
+    [unroll]
+    for (int i = 0; i < N; ++i)
     {
+        const int j = (i + 1) % N;
         const float2 a = polygon[i];
-        const float2 b = polygon[(i + 1) % count];
-        twiceArea += a.x * b.y - a.y * b.x;
+        const float2 b = polygon[j];
+        const bool insideA = side[i] <= 0.0;
+        const bool insideB = side[j] <= 0.0;
+        if (insideA && insideB)
+        {
+            twiceArea += a.x * b.y - a.y * b.x;
+        }
+        else if (insideA != insideB)
+        {
+            const float2 crossing = lerp(a, b, side[i] / (side[i] - side[j]));
+            if (insideA)
+            {
+                twiceArea += a.x * crossing.y - a.y * crossing.x;
+                exitPoint = crossing;
+            }
+            else
+            {
+                twiceArea += crossing.x * b.y - crossing.y * b.x;
+                entryPoint = crossing;
+            }
+        }
     }
+    twiceArea += exitPoint.x * entryPoint.y - exitPoint.y * entryPoint.x; // 出口 → 入口(切り口の辺。交差が無ければ同じ点 = 0)
     return abs(twiceArea) * 0.5;
+}
+
+// ストランドの端に掛かる画素の被覆(厳密): 正方形を、帯の両側と端面(根: 軸方向 ≥ 0 / 先: 軸方向 ≤ 長さ)で切った多角形の面積。
+// 座標は p0 を原点、画素の正方形の中心 = relative。端面で切った多角形(8 枠。両端なら 16 枠)を作り、
+// 帯の面積は「法線方向 ≤ +幅/2 の面積 − ≤ −幅/2 の面積」で求める(多角形を作らない)。
+float EndCapCoverage(float2 relative, float2 direction, float2 normal, float width, float segmentLength, bool clipRoot, bool clipTip)
+{
+    float2 square[4];
+    square[0] = relative + float2(-0.5, -0.5);
+    square[1] = relative + float2(0.5, -0.5);
+    square[2] = relative + float2(0.5, 0.5);
+    square[3] = relative + float2(-0.5, 0.5);
+    float2 capped[8];
+    if (clipRoot)
+    {
+        ClipFixed<4>(square, -direction, 0.0, capped);
+    }
+    else
+    {
+        ClipFixed<4>(square, direction, segmentLength, capped);
+    }
+    if (clipRoot && clipTip)
+    {
+        float2 both[16];
+        ClipFixed<8>(capped, direction, segmentLength, both);
+        return ClippedArea<16>(both, normal, width * 0.5) - ClippedArea<16>(both, normal, -width * 0.5);
+    }
+    return ClippedArea<8>(capped, normal, width * 0.5) - ClippedArea<8>(capped, normal, -width * 0.5);
 }
 
 // ---- 層の 64bit 表現 ----
@@ -612,18 +691,26 @@ HairSegmentSetup SetupSegment(uint segmentIndex)
     g.direction = g.axis * g.invLength;
     g.normal = float2(-g.direction.y, g.direction.x);
     g.squareHalfAlongAxis = (abs(g.direction.x) + abs(g.direction.y)) * 0.5;
-    g.isRoot = (g.s.packed & kHairSegmentRoot) != 0;
-    g.isTip = (g.s.packed & kHairSegmentTip) != 0;
+    const bool noEndCaps = (gHair.experimentFlags & kHairExperimentNoEndCaps) != 0;
+    g.isRoot = !noEndCaps && (g.s.packed & kHairSegmentRoot) != 0;
+    g.isTip = !noEndCaps && (g.s.packed & kHairSegmentTip) != 0;
     // 折れ曲がりの外側の扇形はこの線分(根側)が受け持つ。次の線分の向きが要る。
     g.nextStart = g.s.p1;
     g.nextAxis = g.axis;
-    if (!g.isTip)
+    if (!g.isTip && !noEndCaps)
     {
         const HairScreenSegment next = LoadSegment(segmentIndex + 1);
         g.nextStart = next.p0;
         g.nextAxis = next.p1 - next.p0;
     }
-    g.hasJoint = !g.isTip && dot(g.nextAxis, g.nextAxis) > 1e-10;
+    g.hasJoint = false;
+    if (!g.isTip && !noEndCaps && (gHair.experimentFlags & kHairExperimentNoJoints) == 0 && dot(g.nextAxis, g.nextAxis) > 1e-10)
+    {
+        // 扇形の面積 ≈ 幅² × 曲がり角 / 2(角は sin で代用 = 小さい角では同じ)。
+        const float2 nextDirection = g.nextAxis * rsqrt(dot(g.nextAxis, g.nextAxis));
+        const float bend = abs(g.direction.x * nextDirection.y - g.direction.y * nextDirection.x);
+        g.hasJoint = g.s.width * g.s.width * bend * 0.5 > kHairJointMinArea;
+    }
     return g;
 }
 
@@ -649,6 +736,15 @@ float FragmentCoverage(HairSegmentSetup g, int2 pixel, float keepInverse, out fl
     const float along = dot(relative, g.direction); // 軸方向の位置(画素)
     t = along * g.invLength;
     float coverage = 0.0;
+    if ((gHair.experimentFlags & kHairExperimentWuLine) != 0)
+    {
+        // 計測用の近似: 中心線からの距離 1 画素で 0 になる線形の重み × 幅(1 歩 2 画素)。帯の式の代わり。
+        if (t >= 0.0 && t < 1.0)
+        {
+            coverage = saturate(1.0 - abs(dot(relative, g.normal))) * g.s.width;
+        }
+        return min(coverage * keepInverse, 1.0);
+    }
     const bool nearRoot = g.isRoot && abs(along) < g.squareHalfAlongAxis;
     const bool nearTip = g.isTip && abs(along - g.segmentLength) < g.squareHalfAlongAxis;
     if (nearRoot || nearTip)
@@ -700,9 +796,23 @@ void WriteTileFragments<TSink : IHairFragmentSink>(TSink sink, uint groupIndex, 
         const float minorStart = xMajor ? g.s.p0.y : g.s.p0.x;
         const float slope = xMajor ? g.axis.y / g.axis.x : g.axis.x / g.axis.y; // |slope| ≤ 1
         const float majorCos = max(abs(xMajor ? g.direction.x : g.direction.y), 0.70710678);
-        const float reach = (g.s.width * 0.5 + 0.70710678) / majorCos;
-        // 端面・継ぎ目の外側の画素(中心の t が範囲外)も見るので、major の範囲を帯の届く距離ぶん広げる。
-        const float majorPad = reach + 0.5;
+        // 被覆が 0 でない画素中心は、中心線から「幅/2 + 画素の正方形を法線へ射影した半幅 (|n.x| + |n.y|)/2」の内側だけ
+        // (StripCoverage の支持幅。軸に平行な線で 0.5、45° で 0.707)。minor の走査はそれを major 1 歩あたりに直した幅。
+        const float support = g.s.width * 0.5 + (abs(g.normal.x) + abs(g.normal.y)) * 0.5;
+        float reach = support / majorCos;
+        // 端面・継ぎ目の外側の画素(中心の t が範囲外)は、端点から support(継ぎ目の扇形も同じ半径)の内側だけ。
+        float majorPad = (g.isRoot || g.isTip || g.hasJoint) ? support : 0.0;
+        if ((gHair.experimentFlags & kHairExperimentTightReach) != 0)
+        {
+            // 計測用: 帯の幅 + 画素の半幅だけ(斜めの画素の角と、端・継ぎ目の外側は落ちる)。
+            reach = (g.s.width * 0.5 + 0.5) / majorCos;
+            majorPad = 0.0;
+        }
+        if ((gHair.experimentFlags & kHairExperimentWuLine) != 0)
+        {
+            reach = 1.0;
+            majorPad = 0.5;
+        }
         const int majorFirst = max(int(floor(min(majorStart, majorEnd) - majorPad)), xMajor ? tileOrigin.x : tileOrigin.y);
         const int majorLast = min(int(floor(max(majorStart, majorEnd) + majorPad)), xMajor ? tileLast.x : tileLast.y);
         const int minorLo = xMajor ? tileOrigin.y : tileOrigin.x;
