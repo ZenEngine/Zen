@@ -1,6 +1,7 @@
 #include "Lighting/SubsurfaceScatteringPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderer/PsoCache.h>
@@ -123,11 +124,11 @@ namespace zen::test
 			}
 
 			[[nodiscard]] rhi::TextureHandle CreateTexture(const char8_t* name, const rhi::TextureFormat format,
-				const void* data, const uint32_t bytesPerPixel)
+				const void* data, const uint32_t bytesPerPixel, const uint32_t width = kSize, const uint32_t height = kSize)
 			{
 				rhi::TextureCreateDesc desc{};
-				desc.width = kSize;
-				desc.height = kSize;
+				desc.width = width;
+				desc.height = height;
 				desc.format = format;
 				desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
 				desc.debugName = name;
@@ -139,11 +140,11 @@ namespace zen::test
 					.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload,
 					.debugName = u8"SssTestStaging" }) };
 				uint8_t* mapped{ static_cast<uint8_t*>(_device->GetMappedAddress(staging)) };
-				for (uint32_t y{ 0 }; y < kSize; ++y)
+				for (uint32_t y{ 0 }; y < height; ++y)
 				{
 					std::memcpy(mapped + y * layout.rowPitchInBytes,
-						static_cast<const uint8_t*>(data) + static_cast<size_t>(y) * kSize * bytesPerPixel,
-						static_cast<size_t>(kSize) * bytesPerPixel);
+						static_cast<const uint8_t*>(data) + static_cast<size_t>(y) * width * bytesPerPixel,
+						static_cast<size_t>(width) * bytesPerPixel);
 				}
 				rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
 				context->TextureLayoutBarrier({ .texture = texture,
@@ -332,6 +333,78 @@ namespace zen::test
 				}
 				_device->DestroyBuffer(readback);
 				return pixels;
+			}
+
+			/**
+			* 計測用: 任意の大きさの入力でパスを走らせ、Passes.SubsurfaceScattering* の GPU 時間の和(MaxFramesInFlight 前の
+			* フレームの回収値)を返す。読み戻しはしない。profiler はフレームをまたいで同じものを使う。
+			*/
+			double RunTimed(RenderGraphProfiler& profiler, const uint32_t width, const uint32_t height, const rhi::TextureHandle diffuse,
+				const rhi::TextureHandle baseColor, const rhi::TextureHandle gbuffer2, const rhi::TextureHandle depth,
+				const uint32_t profileBufferSrv, const SubsurfaceBlurSettings& settings)
+			{
+				_device->BeginFrame();
+				profiler.BeginFrame();
+				double passMs{ 0.0 };
+				for (const RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
+				{
+					if (std::strncmp(AsChar(timing.passName.c_str()), "Passes.SubsurfaceScattering", 27) == 0)
+					{
+						passMs += timing.milliseconds;
+					}
+				}
+				{
+					RenderGraph graph{ *_device, *_pool, &profiler };
+					const auto import = [&](const char8_t* name, const rhi::TextureHandle texture) -> RGTextureHandle
+					{
+						return graph.ImportTexture(name, texture, _device->GetTextureDesc(texture),
+							rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel);
+					};
+					RenderView view{};
+					view.SetDimensions(width, height);
+					view.SetViewTransforms(Matrix44f::Identity, Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f,
+						static_cast<float>(width) / static_cast<float>(height), kNear));
+					const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(1024, 256) };
+					std::memset(viewConstants.cpuAddress, 0, 1024);
+					view.SetViewConstants(viewConstants.gpuAddress);
+					rhi::TextureDesc sceneDesc{};
+					sceneDesc.width = width;
+					sceneDesc.height = height;
+					sceneDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+					sceneDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+					const RGTextureHandle output{ graph.CreateTexture(u8"SssTestSceneColor", sceneDesc) };
+					struct ClearData
+					{
+						RGTextureHandle target{};
+					};
+					graph.AddRasterPass<ClearData>(u8"SssTestClearSceneColor",
+						[&](RasterPassBuilder& builder, ClearData& data)
+						{
+							data.target = builder.UseColorTarget(graph.CreateRTV(output), rhi::RenderTargetAction::Clear_Store);
+						},
+						[](const RenderGraphRegistry&, const ClearData&, rhi::CommandContext&) {});
+					const auto kernel{ _kernelSrvByTable.find(profileBufferSrv) };
+					_pass->AddPass(graph, view, output, import(u8"SssTestDiffuse", diffuse), import(u8"SssTestBaseColor", baseColor),
+						import(u8"SssTestGBuffer2", gbuffer2), import(u8"SssTestDepth", depth), /*temporalNoiseIndex*/ 0, profileBufferSrv,
+						kernel != _kernelSrvByTable.end() ? kernel->second : rhi::InvalidBindlessIndex, settings);
+					// 出力を読む側が無いと合成パスが落とされるので、読む(コピーはしない)パスを 1 つ置く。
+					struct KeepData
+					{
+						RGTextureSRV color{};
+					};
+					graph.AddComputePass<KeepData>(u8"SssTestKeep",
+						[&](ComputePassBuilder& builder, KeepData& data)
+						{
+							data.color = builder.Read(graph.CreateSRV(output), rhi::PipelineAccess::CopySrc);
+							builder.SideEffect(); // 出力を持たないパスはカリングされる(= 上流の合成パスも落ちる)
+						},
+						[](const RenderGraphRegistry&, const KeepData&, rhi::CommandContext&) {});
+					graph.Compile();
+					_device->WaitCpu(graph.Execute());
+				}
+				_device->EndFrame();
+				_device->WaitIdle();
+				return passMs;
 			}
 
 			/**
@@ -672,5 +745,98 @@ namespace zen::test
 		// サンプル数の上書き。
 		EXPECT_EQ(SubsurfaceScatteringPass::ResolveBlurSettings(2, -1, 64, 2.0f, 1.0f, true).maxSamples, 64u);
 		EXPECT_EQ(SubsurfaceScatteringPass::ResolveBlurSettings(2, -1, 9999, 2.0f, 1.0f, true).maxSamples, 128u);
+	}
+
+	/**
+	* 計測(SubsurfaceScattering.md §13): 2560×1440 で、画面の中央に顔ほどの楕円の肌(近接 = 画面の 21% / 中景 = 3.8%)を置き、
+	* 円盤(適応サンプルあり・なし)と分離型(品質段 1〜3)の GPU 時間を出す。合否は付けない = opt-in。
+	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=SubsurfaceScatteringPassTest.DISABLED_Measurement
+	*/
+	TEST_F(SubsurfaceScatteringPassTest, DISABLED_Measurement)
+	{
+		constexpr uint32_t kWidth{ 2560 };
+		constexpr uint32_t kHeight{ 1440 };
+		const uint32_t tableSrv{ CreateProfileTable(MakeTable()) };
+		RenderGraphProfiler profiler{ *_device };
+		struct Scene final
+		{
+			const char* name;
+			float radiusFraction; // 楕円の縦半径(画面の高さに対する割合)
+			float viewZ;          // 顔の半径 0.12m がその大きさに見える視距離
+		};
+		// 1 画素の大きさ(m): 視距離 z・fov 60°・高さ 1440 で z × 2 tan 30° / 1440。
+		for (const Scene scene : { Scene{ "close-up (face 80% of height, 0.5m)", 0.4f, 0.52f }, Scene{ "mid (face 34% of height, 1.2m)", 0.17f, 1.22f } })
+		{
+			// 肌の楕円の中で、左半分だけ光が当たる(拡散放射照度 1 / 0)。外は非肌(G-Buffer2 の a > 127)。
+			// 形式は本番と同じ(拡散 RGBA16F・ベースカラー RGBA8・G-Buffer2 RGBA8・深度 R32F)。
+			const auto toHalf = [](const float value) -> uint16_t
+			{
+				// 0 か 1 だけなので表引き(一般の変換は要らない)。
+				return value >= 1.0f ? uint16_t{ 0x3C00 } : uint16_t{ 0 };
+			};
+			std::vector<uint16_t> diffuse(static_cast<size_t>(kWidth) * kHeight * 4, 0);
+			std::vector<uint8_t> baseColor(static_cast<size_t>(kWidth) * kHeight * 4, static_cast<uint8_t>(kAlbedo * 255.0f));
+			std::vector<float> depth(static_cast<size_t>(kWidth) * kHeight, kNear / scene.viewZ);
+			std::vector<uint8_t> gbuffer2(static_cast<size_t>(kWidth) * kHeight * 4, 0);
+			const float ry{ scene.radiusFraction * static_cast<float>(kHeight) };
+			const float rx{ ry * 0.75f };
+			uint32_t skinPixels{ 0 };
+			for (uint32_t y{ 0 }; y < kHeight; ++y)
+			{
+				for (uint32_t x{ 0 }; x < kWidth; ++x)
+				{
+					const float dx{ (static_cast<float>(x) + 0.5f - static_cast<float>(kWidth) * 0.5f) / rx };
+					const float dy{ (static_cast<float>(y) + 0.5f - static_cast<float>(kHeight) * 0.5f) / ry };
+					const bool skin{ dx * dx + dy * dy <= 1.0f };
+					const size_t i{ (static_cast<size_t>(y) * kWidth + x) * 4 };
+					baseColor[i + 3] = skin ? 25 : 255;
+					gbuffer2[i + 0] = 128;
+					gbuffer2[i + 3] = skin ? 0 : 255;
+					const float lit{ skin && dx < 0.0f ? 1.0f : 0.0f };
+					diffuse[i + 0] = diffuse[i + 1] = diffuse[i + 2] = toHalf(lit);
+					skinPixels += skin ? 1u : 0u;
+				}
+			}
+			const rhi::TextureHandle diffuseTex{ CreateTexture(u8"SssBenchDiffuse", rhi::TextureFormat::R16G16B16A16_Float, diffuse.data(), 8, kWidth, kHeight) };
+			const rhi::TextureHandle baseColorTex{ CreateTexture(u8"SssBenchBaseColor", rhi::TextureFormat::R8G8B8A8_Unorm, baseColor.data(), 4, kWidth, kHeight) };
+			const rhi::TextureHandle depthTex{ CreateTexture(u8"SssBenchDepth", rhi::TextureFormat::R32_Float, depth.data(), 4, kWidth, kHeight) };
+			const rhi::TextureHandle gbuffer2Tex{ CreateTexture(u8"SssBenchGBuffer2", rhi::TextureFormat::R8G8B8A8_Unorm, gbuffer2.data(), 4, kWidth, kHeight) };
+			std::printf("[sss] %s: %ux%u, skin %.1f%% of the screen\n", scene.name, kWidth, kHeight,
+				100.0 * static_cast<double>(skinPixels) / (static_cast<double>(kWidth) * kHeight));
+
+			struct Variant final
+			{
+				const char* name;
+				int32_t quality;
+				int32_t method; // 0 = 円盤 / 1 = 分離型
+				float samplesPerPixel;
+			};
+			constexpr Variant kVariants[]{
+				{ "disk q2, 24 samples (no adaptive)", 2, 0, 0.0f },
+				{ "disk q2, adaptive 2.0/px (default)", 2, 0, 2.0f },
+				{ "disk q3                           ", 3, 0, 0.0f },
+				{ "separable q1                      ", 1, 1, 0.0f },
+				{ "separable q2                      ", 2, 1, 0.0f },
+				{ "separable q3                      ", 3, 1, 0.0f },
+			};
+			for (const Variant& variant : kVariants)
+			{
+				const SubsurfaceBlurSettings settings{ SubsurfaceScatteringPass::ResolveBlurSettings(variant.quality, variant.method,
+					/*samplesOverride*/ 0, variant.samplesPerPixel, /*followSurface*/ 1.0f, /*temporalAccumulation*/ true) };
+				std::vector<double> samples{};
+				for (uint32_t frame{ 0 }; frame < 20; ++frame)
+				{
+					const double ms{ RunTimed(profiler, kWidth, kHeight, diffuseTex, baseColorTex, gbuffer2Tex, depthTex, tableSrv, settings) };
+					if (frame >= 8) // 回収は MaxFramesInFlight(3)遅れ: 前の変種のぶんを混ぜない
+					{
+						samples.push_back(ms);
+					}
+				}
+				std::sort(samples.begin(), samples.end());
+				std::printf("[sss]   %s: GPU %6.3f ms (min %.3f, max %.3f)  samples %u taps %u\n", variant.name,
+					samples[samples.size() / 2], samples.front(), samples.back(), settings.maxSamples, settings.kernelTaps);
+			}
+		}
+		std::printf("[sss] times are GPU timestamps of the Passes.SubsurfaceScattering* passes (validation layer on)\n");
 	}
 }
