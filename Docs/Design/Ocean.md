@@ -240,7 +240,7 @@ bindless で読むため、**最後の宣言読み(OceanVertexGen パス。foam 
   クリップマップ / 連続 LOD(共有辺一致・分割ポップなし)/ ヘッダのグラフごと upload(複数ペイン)/ 時間停止で foam 保持。
 - **済(2026-09-04 AAA 準拠)**: 水パス(深度 + velocity MRT)/ CSM 影・雲影・クラスタライトの共有モジュール化 / 太陽透過率を
   海面高度で評価。
-- **GPU 実測(2026-09-06。`OceanFeatureTest.MeasureFrameCostByResolutionAndQuality` = RenderGraphProfiler のパス別 GPU 時間。Profile・実 GPU)**:
+- **GPU 実測(2026-09-06。`OceanFeatureTest.DISABLED_MeasureFrameCostByResolutionAndQuality`(opt-in) = RenderGraphProfiler のパス別 GPU 時間。Profile・実 GPU)**:
   | 構成 | GPU 合計 | 主項 |
   |---|---|---|
   | N=128・全 126 ノード生成 | 2.28ms | VertexGen 1.63(≈13µs/ノード = 10.4M 頂点/163MiB 書き)・MipChain 0.11 |

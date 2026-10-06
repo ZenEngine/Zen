@@ -50,7 +50,7 @@ namespace zen::test
 	TEST(RenderPipelineBranch, WireframeAndDebugViewBranchesRunAcrossViewportsWithoutViolations)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+			.validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

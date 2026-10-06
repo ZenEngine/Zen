@@ -258,6 +258,14 @@ namespace zen::rhi
 	// エントリポイント
 	//----------------------------------------------------------------------
 
+	namespace
+	{
+		PipelineLibraryStore* g_defaultPipelineLibraryStore{ nullptr }; // Null は使わない(登録だけ受ける)
+	}
+
+	void SetDefaultPipelineLibraryStore(PipelineLibraryStore* store) noexcept { g_defaultPipelineLibraryStore = store; }
+	PipelineLibraryStore* GetDefaultPipelineLibraryStore() noexcept { return g_defaultPipelineLibraryStore; }
+
 	std::unique_ptr<Device> CreateDevice(const DeviceDesc& desc)
 	{
 		auto device{ std::make_unique<DeviceNull>() };

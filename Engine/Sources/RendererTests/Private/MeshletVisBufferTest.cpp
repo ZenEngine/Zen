@@ -118,9 +118,12 @@ namespace zen::test
 		class MeshletVisBufferTest : public ::testing::Test
 		{
 		protected:
+			// 既定はデバッグレイヤだけ(GBV は 1 件あたり数秒増える)。GBV 付きの代表は MeshletVisBufferGbvTest。
+			[[nodiscard]] virtual rhi::ValidationLevel GetValidationLevel() const { return rhi::ValidationLevel::DebugLayer; }
+
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = GetValidationLevel(), .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -323,6 +326,15 @@ namespace zen::test
 			std::unique_ptr<MaterialShaderCache> _materialShaders{};
 			std::unique_ptr<PsoCache> _psoCache{};
 			StaticMeshRenderResource _resource{};
+		};
+
+		// GPU-based validation(GBV)付きで回す代表。GBV でしか拾えないもの(一様でない DescriptorHandle の nonuniform
+		// 付け忘れ = ERROR 1451 など)を、カリング(インスタンスごとのハンドル・HZB 遮蔽・二相の再判定・風の境界)・SW/HW ラスタ・
+		// マスクのラスタ・リゾルブ(画素ごとのマテリアル)・両 G-Buffer writer・デバッグ表示の経路で見る。本番構成の全体は RenderCheck の gpu-validation シナリオが GBV 付きで描く。
+		class MeshletVisBufferGbvTest : public MeshletVisBufferTest
+		{
+		protected:
+			[[nodiscard]] rhi::ValidationLevel GetValidationLevel() const override { return rhi::ValidationLevel::Full; }
 		};
 	}
 
@@ -728,7 +740,7 @@ namespace zen::test
 	}
 
 	/** Masked(アルファテスト)の VisBuffer 統合(内容は ExpectMaskedRasterDiscards)。バケット 0。 */
-	TEST_F(MeshletVisBufferTest, MaskedRasterDiscardsMaskedTexels)
+	TEST_F(MeshletVisBufferGbvTest, MaskedRasterDiscardsMaskedTexels)
 	{
 		ExpectMaskedRasterDiscards(/*paddingBuckets*/ 0);
 	}
@@ -1289,7 +1301,7 @@ namespace zen::test
 	* 巨大にして全クラスタを **SW 側 = 新規マージ経路**へ落とし、結果が純 HW ラスタと一致する(= 各クラスタ
 	* 1 回描き・slot identity 保存・カバレッジ一致)ことを実 GPU で主張する。SW 未書き画素は discard で保持。
 	*/
-	TEST_F(MeshletVisBufferTest, HybridRasterMergesSmallClustersMatchingHw)
+	TEST_F(MeshletVisBufferGbvTest, HybridRasterMergesSmallClustersMatchingHw)
 	{
 		if (!_device->SupportsInt64Atomics())
 		{
@@ -1622,7 +1634,7 @@ namespace zen::test
 	* counters[0] = 可視インスタンス数(インスタンス判定)/ 可視リストの埋まったスロット数(メッシュレット判定。スロットは
 	* インスタンス段で予約され、メッシュレット段で落ちたものは空きマーカー 0xFFFFFFFF のまま)を別々に見る。
 	*/
-	TEST_F(MeshletVisBufferTest, FoliageWindSlackAppliesToOcclusion)
+	TEST_F(MeshletVisBufferGbvTest, FoliageWindSlackAppliesToOcclusion)
 	{
 		RenderMeshData occluderData{ MakeQuadMesh() };
 		BuildMeshlets(occluderData);
@@ -2587,7 +2599,7 @@ namespace zen::test
 	* 二相の経路(退避 → hzb1 → 復活 → **追記詰め**([n1,n1+n2))→ slotBase 付き追記ラスタ)を丸ごと通し、
 	* 相2が実際に働いたこと(counters[byte12] = 復活数 > 0)も主張する(空振りの偽緑を防ぐ)。
 	*/
-	TEST_F(MeshletVisBufferTest, TwoPhaseDepthMatchesNoOcclusion)
+	TEST_F(MeshletVisBufferGbvTest, TwoPhaseDepthMatchesNoOcclusion)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -3607,7 +3619,7 @@ namespace zen::test
 	* 結果(密可視リスト+counters)が、ビュー毎の AddPasses と**バイト一致**することを実 GPU で主張する。
 	* 融合はバリア/パイプライン切替の削減だけで、カーネル・定数・決定的スロット・compaction は同一のはず。
 	*/
-	TEST_F(MeshletVisBufferTest, MultiViewCullMatchesPerViewCull)
+	TEST_F(MeshletVisBufferGbvTest, MultiViewCullMatchesPerViewCull)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -3814,7 +3826,7 @@ namespace zen::test
 	* ことを実 GPU で主張する。特に Overdraw は PS の InterlockedAdd カウンタが実際に 1 を刻んだ証拠
 	* (0 なら背景色 = G>R の主張が落ちる)。
 	*/
-	TEST_F(MeshletVisBufferTest, MphDebugViewsColorCoveredPixels)
+	TEST_F(MeshletVisBufferGbvTest, MphDebugViewsColorCoveredPixels)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -4442,7 +4454,7 @@ namespace zen::test
 	* エミッシブ・マテリアル AO を 4 枚目(RGBA16F)へ、Unlit の印 224 を baseColor.a へ書く。既定マテリアル = 255・エミッシブ 0・AO 1、
 	* Unlit は AO を返しても 1(遮蔽の概念が無い)。テスト材は ZnShaders.Scene.GBufferTestMaterials(パラメータを読まない)。
 	*/
-	TEST_F(MeshletVisBufferTest, GBufferEmissiveAoAndUnlitEncodedByBothWriters)
+	TEST_F(MeshletVisBufferGbvTest, GBufferEmissiveAoAndUnlitEncodedByBothWriters)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -5071,7 +5083,7 @@ namespace zen::test
 	* マテリアル色で 1 回ずつ書かれることを主張する(詰め漏れ = 未書き込み、散布ずれ = 他画素の色)。
 	* async compute(r.VisBuffer.ResolveAsync と同じ AsyncComputeScope)でも同じ結果になること。
 	*/
-	TEST_F(MeshletVisBufferTest, ComputeResolveBinsMixedQuadsAcrossTiles)
+	TEST_F(MeshletVisBufferGbvTest, ComputeResolveBinsMixedQuadsAcrossTiles)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);

@@ -76,9 +76,12 @@ namespace
 	class TerrainEditGpuTest : public ::testing::Test
 	{
 	protected:
+		// 既定はデバッグレイヤだけ(GBV は 1 件あたり数百 ms〜秒増える)。GBV 付きの代表は TerrainEditGbvTest。
+		[[nodiscard]] virtual rhi::ValidationLevel GetValidationLevel() const { return rhi::ValidationLevel::DebugLayer; }
+
 		void SetUp() override
 		{
-			_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+			_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = GetValidationLevel(), .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 			if (!_device)
 			{
 				GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -232,7 +235,15 @@ namespace
 		std::vector<TerrainNodeDesc> _descs{};
 	};
 
-	TEST_F(TerrainEditGpuTest, ComposeWorldDataAndAncestorsMatchCookByteExact)
+	// GPU-based validation(GBV)付きで回す代表。スレッドごとに隣接セクタ / 子ノードの SRV を選ぶ nonuniform 参照
+	// (TerrainBrushApply の Smooth・TerrainEditDownsample・TerrainWorldDataGen)を GBV で見る(ERROR 1451)。
+	class TerrainEditGbvTest : public TerrainEditGpuTest
+	{
+	protected:
+		[[nodiscard]] rhi::ValidationLevel GetValidationLevel() const override { return rhi::ValidationLevel::Full; }
+	};
+
+	TEST_F(TerrainEditGbvTest, ComposeWorldDataAndAncestorsMatchCookByteExact)
 	{
 		const std::vector<float> baseField{ MakeField() };
 		CpuReference base{};
@@ -800,7 +811,7 @@ namespace
 
 	// Smooth(周囲 5×5 の合成高さの平均へ寄せる・隣のセクタを読む)と Erase(差分を 0 へ寄せる・0 方向の切り捨て)が
 	// CPU 参照(BrushApply.h)と一致する。入力 = GPU の読み戻し(差分 / composed)= ブラシの式だけを比べる。
-	TEST_F(TerrainEditGpuTest, SmoothAndEraseMatchCpuReference)
+	TEST_F(TerrainEditGbvTest, SmoothAndEraseMatchCpuReference)
 	{
 		const std::vector<float> baseField{ MakeField() };
 		CpuReference base{};

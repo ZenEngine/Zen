@@ -2,6 +2,7 @@
 #include <ZnRhi/RhiApi.h>
 #include <ZnRhi/VideoMemoryBreakdown.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/PipelineLibraryStore.h>
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/RetireQueue.h>
 #include <ZnRhi/Null/CommandQueueNull.h>
@@ -106,6 +107,9 @@ namespace zen::rhi
 		[[nodiscard]] DescriptorIndex GetSamplerFeedbackUavIndex(SamplerFeedbackHandle) const { return InvalidBindlessIndex; }
 		void GetSamplerFeedbackResolvedSize(SamplerFeedbackHandle, uint32_t& outWidth, uint32_t& outHeight) const { outWidth = 0; outHeight = 0; }
 		/** Null バックエンドにアダプタは無い(名前だけ "Null")。 */
+		/** Null は PSO を作らないので PipelineLibrary は常に無効。 */
+		[[nodiscard]] PipelineLibraryStats GetPipelineLibraryStats() const noexcept { return {}; }
+
 		[[nodiscard]] const AdapterInfo& GetAdapterInfo() const noexcept
 		{
 			static const AdapterInfo info{ .name = u8"Null" };

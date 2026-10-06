@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -12,6 +13,19 @@ namespace zen::shader_compiler
 {
 	namespace
 	{
+		/** DXC へ渡す最適化レベルの引数(DownstreamArgs は 1 行 1 引数)。 */
+		[[nodiscard]] const char* ToDxcOptimizationArg(const ShaderOptimization level) noexcept
+		{
+			switch (level)
+			{
+			case ShaderOptimization::O0: return "-O0";
+			case ShaderOptimization::O1: return "-O1";
+			case ShaderOptimization::O2: return "-O2";
+			case ShaderOptimization::O3: return "-O3";
+			}
+			return "-O3";
+		}
+
 		[[nodiscard]] SlangCompileTarget ToSlangTarget(const BytecodeFormat format)
 		{
 			switch (format)
@@ -116,9 +130,27 @@ namespace zen::shader_compiler
 				macroDescs.push_back({ macroNames.back().c_str(), macroValues.back().c_str() });
 			}
 
+			// 最適化は DXC に -O<n> を明示する(ShaderOptimization。製品は常に O3。構成では分けない)。
+			// Slang 自身の IR 最適化は既定(Default)のまま: High / Maximal にすると VolumetricClouds.NoiseGen の
+			// CsCloudCirrusTex / CsCloudBaseNoise の PSO 生成が 63ms→7.9s / 20ms→4.0s(RTX 3070、2026-10-06)に膨らみ、
+			// GPU 時間は変わらなかった(MeshletPerfBenchmark 1080p で 0.7%)。Slang の -O は DXC の -O1/-O2/-O3 へ写るので、
+			// DXC 側の最適化だけなら DownstreamArgs で直接渡すほうが副作用が無い。
+			// 最適化を切る必要(S2H 等)が出たら ShaderOptimization を CLI 引数にする(ビルドキャッシュの鍵に含めること)。
+			const char* const dxcArgs{ ToDxcOptimizationArg(kShaderOptimization) };
+			const slang::CompilerOptionEntry compilerOptions[]
+			{
+				{ slang::CompilerOptionName::DownstreamArgs,
+					slang::CompilerOptionValue{ .kind = slang::CompilerOptionValueKind::String, .stringValue0 = "dxc", .stringValue1 = dxcArgs } },
+			};
+
 			slang::TargetDesc targetDesc{};
 			targetDesc.format = ToSlangTarget(format);
 			targetDesc.profile = globalSession->findProfile(profile.c_str());
+			if (format == BytecodeFormat::Dxil)
+			{
+				targetDesc.compilerOptionEntries = compilerOptions;
+				targetDesc.compilerOptionEntryCount = static_cast<uint32_t>(std::size(compilerOptions));
+			}
 
 			slang::SessionDesc sessionDesc{};
 			sessionDesc.targets = &targetDesc;

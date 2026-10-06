@@ -278,7 +278,7 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   (`r.Shadow.Meshlet.Async`)をグラフィックスへ戻す。
 - cook: リゾルブチャンク(`resolveShaderChunk`)の中身は CS(`CsMaterialResolve`)。ZnShaders の内容ハッシュが CacheStamp に入るので自動で再 cook される。
   再 cook 前の古い成果物(PS)は `MaterialShaderCache` が DXIL のシェーダ種別を見て無効を返し、レガシー描画に倒す(既定マテリアルの見た目に化けない)。
-- 正しさ: `MeshletVisBufferTest.ComputeResolveBinsMixedQuadsAcrossTiles`(301×203・quad 内のバケット境界・async でも同一)/
+- 正しさ: `MeshletVisBufferGbvTest.ComputeResolveBinsMixedQuadsAcrossTiles`(301×203・quad 内のバケット境界・async でも同一)/
   `ComputeResolveSkipsLegacyAndBackgroundPixels`(レガシー除外 / 相2 payload / 背景不変・async)/ `ResolvePipelineRejectsStalePixelShaderCook`。
 - **実測**(`AsyncComputeBenchmark.VisBufferResolveAsyncOnOffInterleaved`、Sponza cooked 1080p・リゾルブ 24 バケット・交互 4 ラウンド・中央値 n=96、3 回):
   async off 3.32〜3.39ms / on 3.15〜3.16ms(**−0.16〜−0.24ms**)。内訳は VisBufferResolve 0.56ms + 分類(Count)0.07ms、シャドウカスケード計 ~0.4ms。

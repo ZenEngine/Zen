@@ -101,6 +101,6 @@ GltfFeatureTests.md の段 3 の最初の 3 項目(エミッシブ → AO → Un
   - デカールは G-Buffer3 を触らない(デカールのエミッシブ・AO は無い)。インポスタのベイクはエミッシブ・AO を焼かない。パストレーサはエミッシブ非対応のまま。
 - 副作用の修正: `LightingPassConstants` が 1 行(16 B)増え、粒ごとの照明パス(EffectFeature)の Execute ラムダが定数ブロックごと値キャプチャして
   キャプチャ上限(2048 B)を超えたので、照明ブロック以外の小さな値だけをキャプチャする形に変えた。
-- テスト: `MeshletVisBufferTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters`(テスト材 = `ZnShaders.Scene.GBufferTestMaterials`)、
+- テスト: `MeshletVisBufferGbvTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters`(テスト材 = `ZnShaders.Scene.GBufferTestMaterials`)、
   `AnalyticLightingTest` の 3 件(エミッシブ加算・Unlit はライト不変・AO は min で環境光だけ。掛け算に壊すと落ちることを確認済み)、
   C# の `MaterialCookerTests` / `GltfMaterialGraphTests`。

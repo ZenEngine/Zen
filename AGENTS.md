@@ -37,6 +37,10 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
 - **描画・ストリーミング・アセット読み込みを変えたら** `.\Verify.ps1 -SkipTests -RenderChecks` も回す(実アセットで撮影して比べる。
   `Docs/Design/RenderCheck.md`。GPU と cooked のある検証機のみ)。シナリオのしきい値や許可した警告(`allowedWarnings`)を
   緩めて通すのは禁止(緩める必要があるなら理由を書いてユーザーに確認)。将来の Golden 画像の更新も、差分画像を添えてユーザーの承認を得る。
+- **GPU テストの検証レベル**: 既定は `ValidationLevel::DebugLayer`(デバッグレイヤだけ)。`Full`(+ GPU-based validation)は
+  1 件あたり数秒増えるので、安いスイートと代表(例 `MeshletVisBufferGbvTest`)だけに付ける。本番構成の GBV は RenderCheck の
+  `gpu-validation` シナリオが見る。Debug ビルドの検証設定はデバイスファクトリでデバイスごとに閉じている(同じ exe で Full の後に作った
+  Disabled のデバイスへ漏れない。例外 = PIX 選択時・ファクトリや独立デバイスが使えない環境ではプロセス全体に残る。警告ログが出る)。
 - テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
   (assert・未処理例外はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
   未処理例外は環境変数 `ZEN_CRASH_DUMP_DIR` があればそこへミニダンプも書く(Verify.ps1 は `Saved\Verify\<日時>\<exe名>.crash\`、

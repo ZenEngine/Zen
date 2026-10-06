@@ -22,6 +22,7 @@
 */
 namespace zen::rhi
 {
+	class PipelineLibraryStore;
 	//----------------------------------------------------------------------
 	// 定数
 	//----------------------------------------------------------------------
@@ -95,9 +96,19 @@ namespace zen::rhi
 		Count
 	};
 
+	/**
+	* 検証の強さ(Debug ビルドだけで効く。Profile / Retail は常に検証なし)。設定はデバイスファクトリでデバイスごとに閉じる
+	* (例外 = PIX 選択時・ファクトリや独立デバイスが使えない環境ではプロセス全体に残る。DeviceD3D12.cpp の CreateDeviceD3D12)。
+	* - Full: デバッグレイヤ + GPU-based validation(GBV)。シェーダを計測用に書き換えるので PSO 生成も実行も数倍遅い。
+	*   GBV でしか拾えないもの = 一様でない DescriptorHandle の nonuniform 付け忘れ(ERROR 1451)・GPU から見た
+	*   リソース状態 / レイアウトの不一致・範囲外のディスクリプタ参照。
+	* - DebugLayer: デバッグレイヤだけ(API の使い方・バリア・状態の CPU 側検査)。
+	* - Disabled: 検証なし。
+	*/
 	enum class ValidationLevel : uint8_t
 	{
 		Full,
+		DebugLayer,
 		Disabled
 	};
 
@@ -1599,5 +1610,13 @@ namespace zen::rhi
 
 		/** グローバルルートシグネチャの構成(必須)。正典はZnRenderCore/ShaderConstantSlot.h。 */
 		GlobalRootSignatureDesc rootSignature{};
+
+		/**
+		* PSO バイナリの保存先(Docs/Design/PipelineLibrary.md)。null のときは SetDefaultPipelineLibraryStore で登録した
+		* プロセス既定(未登録なら無し)。既定があっても使いたくないデバイスは disablePipelineLibrary = true
+		* (「無効」と「既定を使う」を null で兼ねない)。
+		*/
+		PipelineLibraryStore* pipelineLibraryStore{ nullptr };
+		bool disablePipelineLibrary{ false };
 	};
 }

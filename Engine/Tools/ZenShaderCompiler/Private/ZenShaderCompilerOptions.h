@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,21 @@ namespace zen::shader_compiler
 		Spirv,
 		Hlsl,
 	};
+
+	/**
+	* シェーダの最適化レベル(DXC / clang の -O に合わせた名前)。製品は常に O3。
+	* 最適化を切る(O0)のはシェーダのデバッグ用途だけで、構成(Debug / Profile)では分けない。
+	*/
+	enum class ShaderOptimization : uint8_t
+	{
+		O0,
+		O1,
+		O2,
+		O3,
+	};
+
+	/** 今はコンパイラ全体で固定。切り替えが要るときは CLI 引数にして、ビルドキャッシュの鍵(ShaderBuildHash)に含める。 */
+	inline constexpr ShaderOptimization kShaderOptimization{ ShaderOptimization::O3 };
 
 	struct GenerateOptions
 	{
