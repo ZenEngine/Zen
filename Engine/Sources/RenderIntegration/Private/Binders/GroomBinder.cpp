@@ -116,6 +116,7 @@ namespace zen
 				HairInstanceDesc desc{};
 				desc.localToWorld = state.transform;
 				desc.widthScale = component.GetWidthScale();
+				desc.shadowStrength = component.GetShadowStrength();
 				const LinearColor& color{ component.GetBaseColor() };
 				desc.shading.baseColor = Vector3f{ color.GetR(), color.GetG(), color.GetB() };
 				desc.shading.roughness = component.GetRoughness();

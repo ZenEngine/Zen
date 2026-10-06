@@ -43,7 +43,7 @@ namespace zen
 		builder.Phase(RenderPhase::BeforeLighting, 50)
 			.Requires<GBufferProduct>().Requires<ShadowMapsProduct>().Requires<LightInputsProduct>()
 			.Requires<SunTransmittanceProduct>().Requires<ProbeBakeProduct>()
-			.Optional<SsaoProduct>().Optional<SsrProduct>().Optional<CloudShadowProduct>()
+			.Optional<SsaoProduct>().Optional<SsrProduct>().Optional<CloudShadowProduct>().Optional<HairShadowMapsProduct>()
 			.Produces<SceneColorProduct>().Produces<SceneDepthProduct>().Produces<SssDiffuseProduct>().Produces<ClusterGridProduct>();
 	}
 
@@ -80,6 +80,7 @@ namespace zen
 		const ShadowMapsProduct::Type& shadowMaps{ ctx.Read<ShadowMapsProduct>() };
 		const LightInputsProduct::Type& lightInputs{ ctx.Read<LightInputsProduct>() };
 		const CloudShadowMapOutput cloudShadowProduct{ OptionalProduct<CloudShadowProduct>(ctx) };
+		const HairShadowOutput hairShadow{ OptionalProduct<HairShadowMapsProduct>(ctx).shadow };
 		GiProbeVolume* const probeVolume{ OptionalProduct<ProbeBakeProduct>(ctx).volume };
 		CascadedShadowRenderer* const shadowRenderer{ shadowMaps.csmRenderer };
 		LocalShadowRenderer* const localShadowRenderer{ shadowMaps.localRenderer };
@@ -153,6 +154,8 @@ namespace zen
 			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureSRV cloudShadow{};                // 雲影マップ(valid 時のみ)
+			RGTextureSRV hairShadowDepth{};            // 髪の太陽の影(valid 時のみ)
+			RGTextureSRV hairShadowLayers{};
 			RGTextureUAV sssDiffuse{};                 // 肌の拡散放射照度(r.SSS 有効時のみ。PS から UAV 書き)
 			RGTextureHandle output{};
 			RGBufferReadAccess clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
@@ -214,6 +217,11 @@ namespace zen
 				{
 					passData.ssr = builder.Read(graph.CreateSRV(ssrTerm), rhi::PipelineAccess::SrvPixel);
 				}
+				if (hairShadow.valid)
+				{
+					passData.hairShadowDepth = builder.Read(graph.CreateSRV(hairShadow.depthAtlas));
+					passData.hairShadowLayers = builder.Read(graph.CreateSRV(hairShadow.layersAtlas));
+				}
 				if (cloudShadow.valid)
 				{
 					passData.cloudShadow = builder.Read(graph.CreateSRV(cloudShadow.map));
@@ -224,7 +232,7 @@ namespace zen
 				}
 				passData.output = builder.UseColorTarget(graph.CreateRTV(viewportColor), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa, cloudShadow, sunTransmittance = sunTransmittance.camera,
+			[device = &_device, lightingPipeline, pointLights, spotLights, directionalLights, viewConstantsVa, cloudShadow, hairShadow, sunTransmittance = sunTransmittance.camera,
 				skyIrradianceShSrv, prefilteredEnvSrv, envBrdfLutSrv, reflectionProbeBufferSrv, reflectionProbeCount,
 				probeParams, sunShadow, localShadow, shadowParams, clusterGrid, sssProfile, sssProfileBufferSrv, sssThicknessTaps, sssAmbientTransmission, debugLightingMode, injectNaN](
 				const RenderGraphRegistry& registry, const LightingPassData& passData, rhi::CommandContext& commandContext)
@@ -275,6 +283,19 @@ namespace zen
 					? registry.GetSrvIndex(passData.ssr) : rhi::InvalidBindlessIndex;
 				// ---- 適応プローブボリューム GI(無効 index = 未ベイク=空 SH のまま)。 ----
 				FillProbeVolumeLightingConstants(constants, probeParams);
+				// 髪の太陽の影(タイル数 0 = 無し。無効 index を明示する)。
+				constants.hairShadowTileCount = 0u;
+				constants.hairShadowTilesIndex = rhi::InvalidBindlessIndex;
+				constants.hairShadowDepthIndex = rhi::InvalidBindlessIndex;
+				constants.hairShadowLayersIndex = rhi::InvalidBindlessIndex;
+				if (hairShadow.valid && passData.hairShadowDepth.IsValid() && passData.hairShadowLayers.IsValid())
+				{
+					constants.hairShadowTileCount = hairShadow.tileCount;
+					constants.hairShadowTilesIndex = hairShadow.tilesSrv;
+					constants.hairShadowTilesOffset = hairShadow.tilesOffsetBytes;
+					constants.hairShadowDepthIndex = registry.GetSrvIndex(passData.hairShadowDepth);
+					constants.hairShadowLayersIndex = registry.GetSrvIndex(passData.hairShadowLayers);
+				}
 				constants.cloudShadowMapIndex = rhi::InvalidBindlessIndex;
 				if (cloudShadow.valid && passData.cloudShadow.IsValid())
 				{

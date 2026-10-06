@@ -7,6 +7,7 @@
 module "ZnShaders.Shading.SceneLighting";
 import ZnShaders.Scene.PerView;
 import ZnShaders.Shading.DeferredCommon;
+import ZnShaders.Shading.HairShadow; // 髪の太陽の影(HairSunShadow)
 import ZnShaders.Shading.Subsurface;
 import ZnShaders.Shading.Foliage; // 葉の透過(ポイント/スポット)
 import ZnShaders.Shading.ClearCoat; // クリアコートの 2 つ目の鏡面ローブ + 下地の減衰
@@ -190,6 +191,16 @@ public struct LightingPassConstants
     public uint debugLightingPad0;
     public uint debugLightingPad1;
     public uint debugLightingPad2;
+
+    // ---- 髪の太陽の影(StrandHair.md §6.4。HairShadow ノードの成果。タイル数 0 = 無し。無い経路は 0 と無効 index を明示する)----
+    public uint hairShadowTileCount;
+    public uint hairShadowTilesIndex;   // raw: HairShadowTileGpu[tileCount]
+    public uint hairShadowDepthIndex;   // Texture2D<float>(アトラス。最前面の深度)
+    public uint hairShadowLayersIndex;  // Texture2D<float4>(アトラス。4 層の不透明度)
+    public uint hairShadowTilesOffset;  // 表のチャンク先頭からのオフセット(バイト)
+    public uint hairShadowPad0;
+    public uint hairShadowPad1;
+    public uint hairShadowPad2;
 };
 
 // debugLightingMode の値(C++ PipelineCommon.h の DebugLightingMode と一致させること)。
@@ -1127,7 +1138,7 @@ public AmbientLighting EvaluateAmbientLighting(LightingPassConstants c, SamplerS
 public void EvaluateDirectionalLight(LightingPassConstants c, SamplerState linearClamp, uint lightIndex, float3 worldPos,
     float3 N, float3 viewDir, float shadowViewDepth, float2 pixel,
     out float3 lightDir, out float3 shadowedRadiance, out float3 unshadowedRadiance, out float geomThicknessWs,
-    out float3 specDir, out float specWiden, uint thicknessTaps = 1)
+    out float3 specDir, out float specWiden, uint thicknessTaps = 1, uint excludeHairInstance = kHairShadowNoInstance)
 {
     const GpuDirectionalLight light = LoadDirectionalLight(c.directionalLightBufferIndex, lightIndex);
     lightDir = normalize(-light.direction);
@@ -1137,7 +1148,10 @@ public void EvaluateDirectionalLight(LightingPassConstants c, SamplerState linea
     if (lightIndex == 0u)
     {
         shadow = ComputeSunShadow(c, linearClamp, worldPos, N, shadowViewDepth, pixel, geomThicknessWs, thicknessTaps);
-        cloudShadow = SampleCloudShadow(c, linearClamp, worldPos);
+        // 雲影と髪の影は影つき・影なしの両方に掛ける(影なし = 肌の透過の入射光。髪の陰の耳が髪を無視して透けない)。
+        cloudShadow = SampleCloudShadow(c, linearClamp, worldPos)
+            * HairSunShadow(c.hairShadowTileCount, c.hairShadowTilesIndex, c.hairShadowTilesOffset, c.hairShadowDepthIndex,
+                c.hairShadowLayersIndex, linearClamp, worldPos, excludeHairInstance);
     }
     const float3 lightColor = (lightIndex == 0u) ? light.color * c.sunTransmittance : light.color;
     shadowedRadiance = lightColor * (light.intensity * shadow * cloudShadow);

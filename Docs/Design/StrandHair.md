@@ -451,6 +451,24 @@ Zinke et al. 2008(Dual Scattering)、Tafuri 2019(SIGGRAPH コース "Strand-base
 
 ### 6.3 太陽の層付きシャドウタイル(段 G)
 
+**いまの実装**(2026-10-06。`Passes/HairShadow.slang` / `HairSunShadowPass` / `HairShadowNode` = BeforeLighting+40、
+受ける側 `ZnShaders/Shading/HairShadow.slang` の `HairSunShadow`。テスト `HairSunShadowPassTest` 3 件):
+- タイル = (インスタンス, 太陽)。太陽の進行方向からインスタンスの境界球に合わせた正射影(一辺 = 直径)。アトラスはタイルを横に並べた
+  R32F(最前面の深度)+ RGBA16F(4 層の累積の不透明度 = 1 − exp(−Σα))。層の境界は最前面から `r.Hair.Shadow.LayerDepth`(半径の 1/8)× 1, 2, 4, 8。
+- 作り方: ストランド 1 本 = 1 スレッドで線分を 1 テクセル幅の線として走査(深度の InterlockedMin → 層の固定小数点の InterlockedAdd → 解決)。
+  四角形の描画ではなくコンピュート(設計の「四角形で 2 回描く」から変更: 投影・ラスタと同じ 1 スレッド 1 本の形に揃えた)。
+  幅 1 テクセル未満の毛は幅の比で不透明度を下げる(`r.Hair.Shadow.Opacity` = 幅 1 テクセルの毛 1 本の不透明度。既定 0.6)。
+- タイルの一辺は `r.Hair.Shadow.TileSize`(**既定 256**。頭 0.3m で 1 テクセル 約 1.2mm)。毛の間隔より細かくすると
+  テクセルに毛の無い穴ができて影が抜ける(テストで確認: 間隔 3mm の板を 0.6mm のテクセルで描くと影が出ない)=
+  「テクセルに数本が入る」粒度で使う。上限 `r.Hair.Shadow.MaxTiles`(既定 8。画面上の大きさが大きい順)。
+- 受ける側: 最前面の深度は最も近いテクセル(双線形は無限遠の番兵と混ざる)、層は双線形。受光点が最前面より手前なら影なし。
+  `EvaluateDirectionalLight` の先頭ライトで、雲影と同じく影つき・影なしの両方へ掛ける(`excludeHairInstance` で自分のタイルを除く)。
+- タイルの表は一時割り当て(raw SRV + オフセット)で照明定数に載せる。`FillTranslucentLightingConstants`(半透明・粒・髪)と
+  `LightingNode`(遅延)が充填し、環境キャプチャ・フォグ・水・パストレーサは 0 と無効 index を明示する。
+- グルームの GPU バッファは HairShadow ノードが先に import し、成果(`HairShadowMapsProduct`。POD なので上限 32 グルーム)に載せて
+  Hair ノードが使い回す。
+- 未: PCF、§6.5 の SDSM フィットの合併、ローカルライトのタイル(H4)、計測。ノード経由で絵が変わることの検証(結線テストは走るが差は未確認)。
+
 - タイル = (可視グルーム, 太陽)ごとに 1 枚。太陽方向からグルームの境界にぴったり合わせた正射影。
   アトラス 2048²・タイル 512²(`r.Hair.Shadow.TileSize`)= **最大 16 タイル**(`r.Hair.Shadow.MaxTiles`)。
   割り当ては画面上の大きさが大きい順。あふれたグルームは密度ボリュームへ落ちる + stats。

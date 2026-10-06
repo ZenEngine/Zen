@@ -380,6 +380,10 @@ namespace zen
 				constants.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 				constants.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
 				constants.sssProfileBufferIndex = rhi::InvalidBindlessIndex; // プロファイルの表なし = パス定数の既定
+				constants.hairShadowTileCount = 0u; // 髪の影は非対象(StrandHair.md §6.4)
+				constants.hairShadowTilesIndex = rhi::InvalidBindlessIndex;
+				constants.hairShadowDepthIndex = rhi::InvalidBindlessIndex;
+				constants.hairShadowLayersIndex = rhi::InvalidBindlessIndex;
 				// スカイ IBL + ローカル反射プローブ(遅延と同じ配列 / クラスタ割り当て。水の反射階層 = プローブ > スカイ)。
 				constants.skyIrradianceShIndex = skyIrradianceShSrv;
 				constants.prefilteredEnvIndex = prefilteredEnvSrv;

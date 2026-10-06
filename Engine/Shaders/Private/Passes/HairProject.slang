@@ -5,21 +5,8 @@
 // 隣り合う 2 点から線分を 1 本ずつ書く。書く位置はストランドごとに決まっている(segmentOffset)= 並行する書き込みが重ならない。
 // 視点より手前(near より近い)の点を含む線分は長さ 0 で書く(ラスタが捨てる。件数は変えない)。
 import ZnShaders.Core.Math;
+import ZnShaders.Scene.HairGroom; // 点・ストランド表・クラスタの読み方(影・密度のパスと共有)
 
-// 量子化した点(8B。C++ の HairPackedPoint = GroomProductPoint と同じ並び)。
-//   +0: x(16) | y(16) << 16   +4: z(16) | radius(8) << 16 | u(8) << 24
-static const uint kHairPointStride = 8;
-
-// ストランド(16B。C++ の HairStrandGpu と同じ並び)。
-struct HairStrandGpu
-{
-    uint pointOffset;    // 点バッファの中の先頭(この頂点 LOD)
-    uint segmentOffset;  // 線分バッファの中の先頭(= それより前のストランドの線分の数の和)
-    uint packed;         // bit0..7 = 点の数(2 以上)/ bit8..23 = クラスタ番号
-    float random;        // ストランド乱数 [0, 1)
-};
-static const uint kHairStrandStride = 16;
-static const uint kHairClusterStride = 24; // クラスタの境界箱(float3 min, float3 max)
 
 // 画面へ投影した線分(32B。HairRaster.slang の HairScreenSegment と同じ並び)。
 struct HairScreenSegment
@@ -66,9 +53,8 @@ struct ProjectedPoint
 ProjectedPoint ProjectPoint(uint pointIndex, float3 boundsMin, float3 boundsMax)
 {
     ByteAddressBuffer points = (DescriptorHandle<ByteAddressBuffer>)gHairProject.pointsSrv;
-    const uint2 words = points.Load2(pointIndex * kHairPointStride);
-    const float3 quantized = float3(float(words.x & 0xFFFFu), float(words.x >> 16), float(words.y & 0xFFFFu)) / 65535.0;
-    const float3 local = lerp(boundsMin, boundsMax, quantized);
+    float radiusWs;
+    const float3 local = DecodeHairPoint(points, pointIndex, boundsMin, boundsMax, gHairProject.maxRadius, radiusWs);
     const float4 world = mul(gHairProject.localToWorld, float4(local, 1.0));
     const float4 clip = mul(gHairProject.worldToClip, world);
 
@@ -77,7 +63,7 @@ ProjectedPoint ProjectPoint(uint pointIndex, float3 boundsMin, float3 boundsMax)
     p.valid = clip.w > gHairProject.nearDistance;
     const float2 ndc = clip.xy / max(clip.w, 1e-6);
     p.pixel = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(gHairProject.width, gHairProject.height);
-    p.radiusWs = float((words.y >> 16) & 0xFFu) / 255.0 * gHairProject.maxRadius;
+    p.radiusWs = radiusWs;
     return p;
 }
 
@@ -93,13 +79,12 @@ void CsHairProject(uint3 id : SV_DispatchThreadID)
     ByteAddressBuffer clusters = (DescriptorHandle<ByteAddressBuffer>)gHairProject.clustersSrv;
     RWByteAddressBuffer segments = (DescriptorHandle<RWByteAddressBuffer>)gHairProject.segmentsUav;
 
-    const HairStrandGpu strand = strands.Load<HairStrandGpu>(id.x * kHairStrandStride);
-    const uint pointCount = strand.packed & 0xFFu;
+    const HairStrandGpu strand = LoadHairStrand(strands, id.x);
+    const uint pointCount = HairStrandPointCount(strand);
     // 本数 LOD(遠いグルームほど残す割合を下げる。ラスタが残した毛の被覆を 1 / 割合 倍する)。件数は変えない(長さ 0 で書く)。
     const bool dropped = strand.random >= gHairProject.lodKeep;
-    const uint cluster = (strand.packed >> 8) & 0xFFFFu;
-    const float3 boundsMin = clusters.Load<float3>(cluster * kHairClusterStride);
-    const float3 boundsMax = clusters.Load<float3>(cluster * kHairClusterStride + 12);
+    float3 boundsMin, boundsMax;
+    LoadHairClusterBounds(clusters, HairStrandCluster(strand), boundsMin, boundsMax);
 
     ProjectedPoint previous = ProjectPoint(strand.pointOffset, boundsMin, boundsMax);
     for (uint i = 1; i < pointCount; ++i)

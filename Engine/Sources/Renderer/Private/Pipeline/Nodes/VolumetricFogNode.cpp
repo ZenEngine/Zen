@@ -277,6 +277,10 @@ namespace zen
 				lighting.gbufferEmissiveIndex = rhi::InvalidBindlessIndex; // G-Buffer3 を読まないパス(GBufferEmissiveAoUnlit.md)
 				lighting.sssDiffuseUavIndex = rhi::InvalidBindlessIndex;
 				lighting.sssProfileBufferIndex = rhi::InvalidBindlessIndex; // プロファイルの表なし = パス定数の既定
+				lighting.hairShadowTileCount = 0u; // 髪の影は非対象(StrandHair.md §6.4)
+				lighting.hairShadowTilesIndex = rhi::InvalidBindlessIndex;
+				lighting.hairShadowDepthIndex = rhi::InvalidBindlessIndex;
+				lighting.hairShadowLayersIndex = rhi::InvalidBindlessIndex;
 				lighting.skyIrradianceShIndex = skyIrradianceShSrv;
 				lighting.prefilteredEnvIndex = rhi::InvalidBindlessIndex;
 				lighting.envBrdfLutIndex = rhi::InvalidBindlessIndex;

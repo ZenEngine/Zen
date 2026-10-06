@@ -108,7 +108,7 @@ namespace zen
 		builder.Phase(RenderPhase::BeforeTransparents, 5)
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Optional<PathTracerStateProduct>()
 			.Optional<ShadowMapsProduct>().Optional<LightInputsProduct>().Optional<ClusterGridProduct>().Optional<CloudShadowProduct>()
-			.Optional<SunTransmittanceProduct>().Optional<ProbeBakeProduct>()
+			.Optional<SunTransmittanceProduct>().Optional<ProbeBakeProduct>().Optional<HairShadowMapsProduct>()
 			.Modifies<SceneColorProduct>().ModifiesIfPresent<VelocityProduct>();
 	}
 
@@ -163,15 +163,10 @@ namespace zen
 		const float lodHeight{ GCVarHairLodHeight.Get() };
 		rasterSettings.transmittanceCutoff = (std::max)(GCVarHairTransmittanceCutoff.Get(), 0.0f);
 
-		// 同じグルームのバッファを 1 つのグラフへ 2 回 import しない(別資源扱いになる)。
-		struct ImportedGroom final
-		{
-			uint32_t groom{ 0 };
-			RGBufferHandle points{};
-			RGBufferHandle strands{};
-			RGBufferHandle clusters{};
-		};
-		std::vector<ImportedGroom> imported{};
+		// 同じグルームのバッファを 1 つのグラフへ 2 回 import しない(別資源扱いになる)。HairShadow ノードが先に import していればそれを使う。
+		using ImportedGroom = HairShadowMapsProduct::ImportedGroom;
+		const HairShadowMapsProduct::Type hairShadowProduct{ OptionalProduct<HairShadowMapsProduct>(ctx) };
+		std::vector<ImportedGroom> imported{ hairShadowProduct.grooms, hairShadowProduct.grooms + hairShadowProduct.groomCount };
 		// 転送後の状態(GpuUploadManager が残す読み取り状態)で import する。
 		constexpr rhi::PipelineAccess kGroomAccess{ rhi::PipelineAccess::SrvNonPixel | rhi::PipelineAccess::SrvPixel };
 		const auto importGroom = [&](const HairInstanceView& instance) -> const ImportedGroom&
@@ -191,7 +186,7 @@ namespace zen
 			imported.push_back(entry);
 			return imported.back();
 		};
-		imported.reserve(instances.size()); // importGroom が返す参照を保つ
+		imported.reserve(imported.size() + instances.size()); // importGroom が返す参照を保つ
 
 		for (const HairInstanceView& instance : instances)
 		{
@@ -207,17 +202,17 @@ namespace zen
 			inputs.widthScale = instance.desc.widthScale;
 			inputs.localToWorld = instance.desc.localToWorld;
 			// 本数 LOD: 画面上の大きさに比例して残す割合を下げる(StrandHair.md §7.1)。投影とラスタに同じ値を渡す。
-			inputs.lodKeep = lodHeight > 0.0f ? std::clamp(ProjectedDiameter(view, instance) / lodHeight, 1.0f / 128.0f, 1.0f) : 1.0f;
+			inputs.lodKeep = lodHeight > 0.0f ? std::clamp(HairInstanceProjectedDiameter(view, instance) / lodHeight, 1.0f / 128.0f, 1.0f) : 1.0f;
 			rasterSettings.lodKeep = inputs.lodKeep;
 
 			const RGBufferHandle segments{ _projectPass->AddPass(graph, view, inputs) };
-			const RGBufferHandle colors{ _lightingPass->AddPass(graph, view, inputs, lighting, instance.desc.shading) };
+			const RGBufferHandle colors{ _lightingPass->AddPass(graph, view, inputs, lighting, instance.desc.shading, instance.handle) };
 			const HairMotion motion{ MakeHairMotion(view, instance.desc.localToWorld, instance.prevLocalToWorld) };
 
 			// 太い毛(視点のすぐ近く)は不透明の四角形で先に描く。細い毛はその深度でテストされる。
 			// どの毛もしきい値に届かないインスタンスでは積まない(線分 × 6 頂点を空回ししない)。
 			rasterSettings.thickWidth = 0.0f;
-			if (thickWidth > 0.0f && MaxProjectedWidth(view, instance) >= thickWidth)
+			if (thickWidth > 0.0f && HairInstanceMaxProjectedWidth(view, instance) >= thickWidth)
 			{
 				rasterSettings.thickWidth = thickWidth;
 				_thickPass->AddPass(graph, view, segments, instance.segmentCount, colors, sceneColor, sceneDepth, velocity, thickWidth, motion);

@@ -164,6 +164,7 @@ Private/Pipeline/
 | 700 | Sky | SceneColor, SceneDepth, LightInputs | modifies SceneColor / SkyLuts | |
 | 800 | VolumetricFog | SceneColor, SceneDepth, ShadowMaps, SunTransmittance, ClusterGrid, LightInputs (+CloudShadow, PathTracerState) | modifies SceneColor / FogVolume(**ViewPrepare**) | |
 | 900 | Velocity | DrawLists, SceneDepth, MeshletCull | Velocity | |
+| 450+40 | HairShadow | LightInputs | HairShadowMaps(Lighting / Translucent / Effect / Hair が Optional で受ける。`StrandHair.md` §6.3) | Main |
 | 900+5 | Hair | SceneColor, SceneDepth (+ShadowMaps, LightInputs, ClusterGrid, CloudShadow, SunTransmittance, ProbeBake, PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity(SceneDepth へも書く。`StrandHair.md` §4.1) | Main |
 | 910 | Water | DrawLists, SceneColor, SceneDepth, ShadowMaps, ClusterGrid, SunTransmittance, LightInputs (+FogVolume, CloudShadow, PathTracerState, SkyLuts, ProbeBake) | modifies SceneColor / modifiesIfPresent Velocity | |
 | 920 | Translucent | DrawLists, SceneColor, SceneDepth | modifies SceneColor | |

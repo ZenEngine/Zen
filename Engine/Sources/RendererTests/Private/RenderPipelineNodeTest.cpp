@@ -287,7 +287,7 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 32u); // 標準 30 + Effect(EffectSystem.md)+ Hair(StrandHair.md)
+		EXPECT_EQ(pipeline.Nodes().size(), 33u); // 標準 30 + Effect(EffectSystem.md)+ Hair + HairShadow(StrandHair.md)
 		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Upscale < Tonemap < Fxaa < SceneOverlay < EditorHud。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
@@ -436,7 +436,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 32u);
+			EXPECT_EQ(missing.Nodes().size(), 33u);
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -634,7 +634,7 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 32u); // 標準 30 + Effect(EffectSystem.md)+ Hair(StrandHair.md)
+			EXPECT_EQ(pipeline.Nodes().size(), 33u); // 標準 30 + Effect(EffectSystem.md)+ Hair + HairShadow(StrandHair.md)
 		}
 		{
 			// "Tonemap" を検証に落ちる実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。
@@ -706,6 +706,7 @@ namespace zen::test
 			{ u8"Decal", true, nullptr },
 			{ u8"Effect", true, nullptr },                 // 副作用のみ(半透明パスは Translucent リスト経由で描く)
 			{ u8"Hair", true, nullptr },                   // 副作用のみ(SceneColor / SceneDepth へ重ねる。成果は出さない)
+			{ u8"HairShadow", true, nullptr },             // 成果は Optional 消費のみ
 			{ u8"CloudShadow", true, nullptr },
 			{ u8"Ssao", true, nullptr },
 			{ u8"Ssr", true, nullptr },                    // 公開の差し替え点。Optional 消費のみ

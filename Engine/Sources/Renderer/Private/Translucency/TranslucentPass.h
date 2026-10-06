@@ -28,6 +28,7 @@ namespace zen
 		ShadowOutput sun{};
 		LocalShadowOutput local{};
 		CloudShadowMapOutput cloudShadow{};
+		HairShadowOutput hairShadow{}; // 髪の太陽の影(valid = false ならタイル数 0)
 		ClusteredLightGrid clusterGrid{};
 		const PointLightFeature* pointLights{ nullptr };
 		const SpotLightFeature* spotLights{ nullptr };
@@ -51,6 +52,8 @@ namespace zen
 		RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 		RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 		RGTextureSRV cloudShadow{};
+		RGTextureSRV hairShadowDepth{};
+		RGTextureSRV hairShadowLayers{};
 		RGBufferReadAccess clusterLightCount{};
 		RGBufferReadAccess clusterLightIndices{};
 		RGBufferReadAccess clusterProbeCount{};   // 反射プローブのクラスタ割り当て(probesValid 時のみ)
@@ -84,6 +87,11 @@ namespace zen
 		if (lighting.cloudShadow.valid)
 		{
 			reads.cloudShadow = builder.Read(graph.CreateSRV(lighting.cloudShadow.map), access);
+		}
+		if (lighting.hairShadow.valid)
+		{
+			reads.hairShadowDepth = builder.Read(graph.CreateSRV(lighting.hairShadow.depthAtlas), access);
+			reads.hairShadowLayers = builder.Read(graph.CreateSRV(lighting.hairShadow.layersAtlas), access);
 		}
 		if (lighting.clusterGrid.valid)
 		{

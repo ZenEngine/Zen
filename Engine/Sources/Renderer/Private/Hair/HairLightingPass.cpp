@@ -33,7 +33,7 @@ namespace zen
 	}
 
 	RGBufferHandle HairLightingPass::AddPass(RenderGraph& graph, const RenderView& view, const HairProjectInputs& groom,
-		const TranslucentLightingInputs& lighting, const HairShadingParams& shading)
+		const TranslucentLightingInputs& lighting, const HairShadingParams& shading, const uint32_t instance)
 	{
 		rhi::BufferDesc colorDesc{};
 		colorDesc.sizeInBytes = (std::max)(static_cast<uint64_t>(groom.pointCount), uint64_t{ 1 }) * 16;
@@ -51,8 +51,10 @@ namespace zen
 			HairShadingParams shading{};
 			float width{ 0.0f };
 			float height{ 0.0f };
+			uint32_t instance{ 0xFFFFFFFFu };
 		};
 		Params params{};
+		params.instance = instance;
 		params.localToWorld = groom.localToWorld;
 		params.worldToClip = view.ViewProj();
 		params.cameraWorldPos = view.CameraPosition();
@@ -96,6 +98,7 @@ namespace zen
 				constants.specularScale = params.shading.specularScale;
 				constants.width = params.width;
 				constants.height = params.height;
+				constants.instance = params.instance;
 				// 照明(b2 のネスト。遅延 / 水 / 霧 / 半透明 / 粒と同じ充填)。
 				hairlightgen::gLightingConstantsCB light{};
 				FillTranslucentLightingConstants(light, lighting, data.lighting, registry);

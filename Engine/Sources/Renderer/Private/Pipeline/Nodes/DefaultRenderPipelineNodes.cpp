@@ -20,6 +20,7 @@
 #include "VelocityNode.h"
 #include "WaterNode.h"
 #include "HairNode.h"
+#include "HairShadowNode.h"
 #include "TranslucentNode.h"
 #include "DebugSpheresNode.h"
 #include "TaaNode.h"
@@ -62,6 +63,7 @@ namespace zen
 		registry.RegisterIfAbsent<VolumetricFogNode>();
 		registry.RegisterIfAbsent<VelocityNode>(kSealed);
 		registry.RegisterIfAbsent<HairNode>();
+		registry.RegisterIfAbsent<HairShadowNode>();
 		registry.RegisterIfAbsent<WaterNode>();
 		registry.RegisterIfAbsent<TranslucentNode>();
 		registry.RegisterIfAbsent<DebugSpheresNode>();

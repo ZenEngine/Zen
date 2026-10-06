@@ -46,7 +46,7 @@ struct HairLightingConstants
     float width;         // 画面の大きさ(カスケード境界のディザとクラスタの引き当てに使う画素位置)
     float height;
     float specularScale;
-    float _pad0;
+    uint instance;       // このインスタンスの番号(自分の影を髪の影から除く)
 };
 ConstantBuffer<HairLightingConstants> gHairLighting : register(b2);
 
@@ -102,7 +102,7 @@ float3 ShadeHairPoint(float3 worldPos, float3 tangent)
         float3 specDir;
         float specWiden;
         EvaluateDirectionalLight(gHairLighting.lighting, gLinearClamp, i, worldPos, N, viewDir, viewDistance, clampedPixel,
-            lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, specDir, specWiden);
+            lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, specDir, specWiden, 1u, gHairLighting.instance);
         color += EvaluateHairBsdf(params, tangent, lightDir, viewDir) * shadowedRadiance;
     }
 

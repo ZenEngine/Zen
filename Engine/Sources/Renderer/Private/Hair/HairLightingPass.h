@@ -31,7 +31,7 @@ namespace zen
 
 		/** groom.pointCount ぶんの色を書く。lighting = 半透明 / 粒の照明と同じ照明資源。 */
 		[[nodiscard]] RGBufferHandle AddPass(RenderGraph& graph, const RenderView& view, const HairProjectInputs& groom,
-			const TranslucentLightingInputs& lighting, const HairShadingParams& shading);
+			const TranslucentLightingInputs& lighting, const HairShadingParams& shading, uint32_t instance = 0xFFFFFFFFu);
 
 	private:
 		rhi::Device& _device;

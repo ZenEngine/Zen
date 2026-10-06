@@ -8,6 +8,7 @@
 #include "../Post/VelocityPass.h"             // MeshletVelocityDraw
 #include "../Lighting/ClusteredLightCulling.h" // ClusteredLightGrid
 #include "../Sky/VolumetricCloudsPass.h"      // CloudShadowMapOutput
+#include "../Hair/HairSunShadowPass.h"         // HairShadowOutput
 #include "../RayTracing/GiProbeVolume.h"      // GiProbeVolume
 
 namespace zen
@@ -60,6 +61,29 @@ namespace zen
 	{
 		static constexpr const char8_t* kName{ u8"Internal.CloudShadow" };
 		using Type = CloudShadowMapOutput;
+	};
+
+	/**
+	* 髪の太陽の影(HairShadow ノード。StrandHair.md §6.3)。shadow.valid = false ならタイル数 0(受ける側は従来どおり)。
+	* grooms = このフレームで import したグルームの GPU バッファ(Hair ノードが同じハンドルを使う = 2 回 import しない)。
+	*/
+	struct HairShadowMapsProduct final
+	{
+		static constexpr const char8_t* kName{ u8"Internal.HairShadowMaps" };
+		struct ImportedGroom final
+		{
+			uint32_t groom{ 0 };
+			RGBufferHandle points{};
+			RGBufferHandle strands{};
+			RGBufferHandle clusters{};
+		};
+		static constexpr uint32_t kMaxImportedGrooms{ 32 }; // 成果は POD(ハンドル束)。あふれたグルームは Hair ノードが自分で import する
+		struct Type final
+		{
+			ImportedGroom grooms[kMaxImportedGrooms]{};
+			uint32_t groomCount{ 0 };
+			HairShadowOutput shadow{};
+		};
 	};
 
 	/** Clustered ライトカリングのグリッド(水パスが同じリストでローカルライトを引く)。 */

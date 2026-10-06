@@ -12,7 +12,7 @@ namespace zen
 	*
 	* - 描画側は Renderer の HairFeature + Hair ノード、結線は RenderIntegration の GroomRenderBinder。
 	* - 色と粗さはコンポーネントの値(マテリアル・属性キャッシュが入るまでの仮置き。§5.4)。
-	* - 未: GroomBinding(皮膚への束縛)・シミュレーション・マテリアル上書き・LOD の偏り・影の濃さ・衝突体。
+	* - 未: GroomBinding(皮膚への束縛)・シミュレーション・マテリアル上書き・LOD の偏り・衝突体。
 	*/
 	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Groom")
 	class ZNENGINE_API GroomComponent : public EntityComponent
@@ -24,12 +24,14 @@ namespace zen
 		[[nodiscard]] const LinearColor& GetBaseColor() const noexcept { return _baseColor; }
 		[[nodiscard]] float GetRoughness() const noexcept { return _roughness; }
 		[[nodiscard]] float GetSpecularScale() const noexcept { return _specularScale; }
+		[[nodiscard]] float GetShadowStrength() const noexcept { return _shadowStrength; }
 
 		void SetGroom(const TResourcePtr<ResGroom>& groom) { _groom = groom; MarkChanged(); }
 		void SetWidthScale(float scale) noexcept { _widthScale = scale; MarkChanged(); }
 		void SetBaseColor(const LinearColor& color) noexcept { _baseColor = color; MarkChanged(); }
 		void SetRoughness(float roughness) noexcept { _roughness = roughness; MarkChanged(); }
 		void SetSpecularScale(float scale) noexcept { _specularScale = scale; MarkChanged(); }
+		void SetShadowStrength(float strength) noexcept { _shadowStrength = strength; MarkChanged(); }
 
 	private:
 		// グルーム資産(Zen.Groom)。未設定なら何も描かない。
@@ -47,5 +49,8 @@ namespace zen
 		// 表面の反射(白いハイライト)の倍率。
 		ZNPROPERTY()
 		float _specularScale{ 1.0f };
+		// 髪が落とす太陽の影の濃さ(0 = 影を作らない)。
+		ZNPROPERTY()
+		float _shadowStrength{ 1.0f };
 	};
 }

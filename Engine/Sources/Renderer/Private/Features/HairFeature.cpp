@@ -1,7 +1,9 @@
 #include <ZnRenderer/HairFeature.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/RenderView.h>
 #include <algorithm>
+#include <cmath>
 
 namespace zen
 {
@@ -154,8 +156,9 @@ namespace zen
 
 	void HairFeature::CollectInstances(std::vector<HairInstanceView>& out) const
 	{
-		for (const Instance& instance : _instances)
+		for (uint32_t i{ 0 }; i < _instances.size(); ++i)
 		{
+			const Instance& instance{ _instances[i] };
 			if (!instance.alive || instance.groom == 0 || instance.groom > _grooms.size())
 			{
 				continue;
@@ -166,6 +169,7 @@ namespace zen
 				continue;
 			}
 			HairInstanceView view{};
+			view.handle = i + 1;
 			view.groom = instance.groom;
 			view.points = groom.points;
 			view.strands = groom.strands;
@@ -191,5 +195,58 @@ namespace zen
 		{
 			instance.prevLocalToWorld = instance.desc.localToWorld;
 		}
+	}
+
+	void ComputeHairInstanceBoundingSphere(const HairInstanceView& instance, Vector3f& centerWs, float& radiusWs)
+	{
+		const Vector4f center{ instance.desc.localToWorld * Vector4f{
+			(instance.boundsMin[0] + instance.boundsMax[0]) * 0.5f,
+			(instance.boundsMin[1] + instance.boundsMax[1]) * 0.5f,
+			(instance.boundsMin[2] + instance.boundsMax[2]) * 0.5f, 1.0f } };
+		float halfDiagonalSq{ 0.0f };
+		for (uint32_t axis{ 0 }; axis < 3; ++axis)
+		{
+			const float half{ (instance.boundsMax[axis] - instance.boundsMin[axis]) * 0.5f };
+			halfDiagonalSq += half * half;
+		}
+		float maxScaleSq{ 0.0f };
+		for (int32_t column{ 0 }; column < 3; ++column)
+		{
+			const Vector4f axis{ instance.desc.localToWorld.GetColumn(column) };
+			maxScaleSq = (std::max)(maxScaleSq, axis.GetX() * axis.GetX() + axis.GetY() * axis.GetY() + axis.GetZ() * axis.GetZ());
+		}
+		centerWs = Vector3f{ center.GetX(), center.GetY(), center.GetZ() };
+		radiusWs = std::sqrt(halfDiagonalSq * maxScaleSq);
+	}
+
+	namespace
+	{
+		/** 境界球の視点に一番近い点までの距離と、視点距離 1 での画素/単位。 */
+		void NearestDistanceAndScale(const RenderView& view, const HairInstanceView& instance, float& nearest, float& pixelsPerUnitAtOne, float& radius)
+		{
+			Vector3f center{};
+			ComputeHairInstanceBoundingSphere(instance, center, radius);
+			const Vector3f camera{ view.CameraPosition() };
+			const float dx{ center.GetX() - camera.GetX() };
+			const float dy{ center.GetY() - camera.GetY() };
+			const float dz{ center.GetZ() - camera.GetZ() };
+			nearest = std::sqrt(dx * dx + dy * dy + dz * dz) - radius;
+			pixelsPerUnitAtOne = std::abs(view.ViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.Height()) * 0.5f;
+		}
+	}
+
+	float HairInstanceProjectedDiameter(const RenderView& view, const HairInstanceView& instance)
+	{
+		float nearest{}, pixelsPerUnitAtOne{}, radius{};
+		NearestDistanceAndScale(view, instance, nearest, pixelsPerUnitAtOne, radius);
+		return nearest <= 1.0e-4f ? 3.0e38f : 2.0f * radius * pixelsPerUnitAtOne / nearest;
+	}
+
+	float HairInstanceMaxProjectedWidth(const RenderView& view, const HairInstanceView& instance)
+	{
+		float nearest{}, pixelsPerUnitAtOne{}, radius{};
+		NearestDistanceAndScale(view, instance, nearest, pixelsPerUnitAtOne, radius);
+		const float diameter{ 2.0f * instance.maxRadius * instance.desc.widthScale };
+		return nearest <= 1.0e-4f ? 3.0e38f : diameter * pixelsPerUnitAtOne / nearest;
 	}
 }

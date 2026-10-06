@@ -75,12 +75,14 @@ namespace zen
 	{
 		Matrix44f localToWorld{ Matrix44f::Identity };
 		float widthScale{ 1.0f };
+		float shadowStrength{ 1.0f }; // 髪が落とす影の濃さ(0 = 影を作らない)
 		HairShadingParams shading{};
 	};
 
 	/** 描画側(Hair ノード)が読む、インスタンス 1 つぶんの束。 */
 	struct HairInstanceView final
 	{
+		uint32_t handle{ 0 };            // インスタンスのハンドル(影の除外の番号。0 = 無効)
 		uint32_t groom{ 0 };             // グルームのハンドル(同じグルームのバッファを 1 つのグラフへ 2 回 import しないための鍵)
 		rhi::BufferHandle points{};
 		rhi::BufferHandle strands{};
@@ -94,6 +96,15 @@ namespace zen
 		HairInstanceDesc desc{};
 		Matrix44f prevLocalToWorld{ Matrix44f::Identity }; // 前に描いたフレームの変換(速度の出力)
 	};
+
+	class RenderView;
+
+	/** 境界箱を包む球(ワールド。変換の最大の拡大率で半径を取る)。 */
+	ZNRENDERER_API void ComputeHairInstanceBoundingSphere(const HairInstanceView& instance, Vector3f& centerWs, float& radiusWs);
+	/** 境界球の画面上の直径(画素)。視点に一番近い点で見積もる(球の中に視点があれば無限大)。 */
+	[[nodiscard]] ZNRENDERER_API float HairInstanceProjectedDiameter(const RenderView& view, const HairInstanceView& instance);
+	/** 毛が画面上で取りうる最大の幅(画素)の上界(太い毛の経路を積むかの判定)。 */
+	[[nodiscard]] ZNRENDERER_API float HairInstanceMaxProjectedWidth(const RenderView& view, const HairInstanceView& instance);
 
 	/**
 	* ストランドの髪の描画データの持ち主(シーンごと。Docs/Design/StrandHair.md §3)。

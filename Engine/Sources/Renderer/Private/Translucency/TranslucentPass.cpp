@@ -60,6 +60,19 @@ namespace zen
 	light.pointLightCount = lighting.pointLights != nullptr ? lighting.pointLights->LightCount() : 0u;
 	light.spotLightBufferIndex = lighting.spotLights != nullptr ? lighting.spotLights->BufferSrv() : rhi::InvalidBindlessIndex;
 	light.spotLightCount = lighting.spotLights != nullptr ? lighting.spotLights->LightCount() : 0u;
+	// 髪の太陽の影(タイル数 0 = 無し。ゼロ初期化は有効 index 0 なので無効 index を明示する)。
+	light.hairShadowTileCount = 0u;
+	light.hairShadowTilesIndex = rhi::InvalidBindlessIndex;
+	light.hairShadowDepthIndex = rhi::InvalidBindlessIndex;
+	light.hairShadowLayersIndex = rhi::InvalidBindlessIndex;
+	if (lighting.hairShadow.valid && reads.hairShadowDepth.IsValid() && reads.hairShadowLayers.IsValid())
+	{
+		light.hairShadowTileCount = lighting.hairShadow.tileCount;
+		light.hairShadowTilesIndex = lighting.hairShadow.tilesSrv;
+		light.hairShadowTilesOffset = lighting.hairShadow.tilesOffsetBytes;
+		light.hairShadowDepthIndex = registry.GetSrvIndex(reads.hairShadowDepth);
+		light.hairShadowLayersIndex = registry.GetSrvIndex(reads.hairShadowLayers);
+	}
 	light.cloudShadowMapIndex = rhi::InvalidBindlessIndex;
 	if (lighting.cloudShadow.valid && reads.cloudShadow.IsValid())
 	{
@@ -112,6 +125,7 @@ namespace zen
 		lighting.sun = shadowMaps.sun;
 		lighting.local = shadowMaps.local;
 		lighting.cloudShadow = OptionalProduct<CloudShadowProduct>(ctx);
+		lighting.hairShadow = OptionalProduct<HairShadowMapsProduct>(ctx).shadow;
 		lighting.clusterGrid = OptionalProduct<ClusterGridProduct>(ctx);
 		lighting.pointLights = lightInputs.pointLights;
 		lighting.spotLights = lightInputs.spotLights;
