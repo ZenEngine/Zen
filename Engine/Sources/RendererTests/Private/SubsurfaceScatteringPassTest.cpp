@@ -71,9 +71,11 @@ namespace zen::test
 		class SubsurfaceScatteringPassTest : public ::testing::Test
 		{
 		protected:
+			[[nodiscard]] virtual rhi::ValidationLevel ValidationLevel() const { return rhi::ValidationLevel::Full; }
+
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = ValidationLevel(),
 					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
@@ -449,6 +451,16 @@ namespace zen::test
 			std::vector<rhi::BufferHandle> _buffers{};
 		};
 
+		/**
+		* 計測用の fixture: D3D12 の検証を切る(ValidationLevel::Full は GPU ベース検証を有効にし、シェーダに検査コードが入って
+		* 数倍遅くなる = 計測の値が本番と違う)。合否を見るテストは Full のまま。
+		*/
+		class SubsurfaceScatteringPassBench : public SubsurfaceScatteringPassTest
+		{
+		protected:
+			[[nodiscard]] rhi::ValidationLevel ValidationLevel() const override { return rhi::ValidationLevel::Disabled; }
+		};
+
 		/** 表: 枠 0 = 既定(r.SSS.* の既定値と同じ)、枠 3 = 拡散距離 3 倍、枠 255 = 青が最大(赤が最大でないプロファイル)。 */
 		[[nodiscard]] std::vector<SubsurfaceProfileGpu> MakeTable()
 		{
@@ -794,9 +806,9 @@ namespace zen::test
 	/**
 	* 計測(SubsurfaceScattering.md §13): 2560×1440 で、画面の中央に顔ほどの楕円の肌(近接 = 画面の 21% / 中景 = 3.8%)を置き、
 	* 円盤(適応サンプルあり・なし)と分離型(品質段 1〜3)の GPU 時間を出す。合否は付けない = opt-in。
-	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=SubsurfaceScatteringPassTest.DISABLED_Measurement
+	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=SubsurfaceScatteringPassBench.DISABLED_Measurement
 	*/
-	TEST_F(SubsurfaceScatteringPassTest, DISABLED_Measurement)
+	TEST_F(SubsurfaceScatteringPassBench, DISABLED_Measurement)
 	{
 		constexpr uint32_t kWidth{ 2560 };
 		constexpr uint32_t kHeight{ 1440 };
@@ -883,6 +895,6 @@ namespace zen::test
 					samples[samples.size() / 2], samples.front(), samples.back(), settings.maxSamples, settings.kernelTaps);
 			}
 		}
-		std::printf("[sss] times are GPU timestamps of the Passes.SubsurfaceScattering* passes (validation layer on)\n");
+		std::printf("[sss] times are GPU timestamps of the Passes.SubsurfaceScattering* passes (D3D12 validation off)\n");
 	}
 }

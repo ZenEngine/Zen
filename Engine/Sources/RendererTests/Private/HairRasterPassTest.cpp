@@ -101,9 +101,11 @@ namespace zen::test
 		class HairRasterPassTest : public ::testing::Test
 		{
 		protected:
+			[[nodiscard]] virtual rhi::ValidationLevel ValidationLevel() const { return rhi::ValidationLevel::Full; }
+
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = ValidationLevel(),
 					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
@@ -364,6 +366,16 @@ namespace zen::test
 			std::unique_ptr<HairRasterPass> _pass{};
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
+		};
+
+		/**
+		* 計測用の fixture: D3D12 の検証を切る(ValidationLevel::Full は GPU ベース検証を有効にし、シェーダに検査コードが入って
+		* 数倍遅くなる = 計測の値が本番と違う)。合否を見るテストは Full のまま。
+		*/
+		class HairRasterPassBench : public HairRasterPassTest
+		{
+		protected:
+			[[nodiscard]] rhi::ValidationLevel ValidationLevel() const override { return rhi::ValidationLevel::Disabled; }
 		};
 	}
 
@@ -908,9 +920,9 @@ namespace zen::test
 	/**
 	* 最初の計測(StrandHair.md §4.3 / §13): 300 万線分・2560×1440・画面の約 1/3 を髪が覆う条件の時間を出す。
 	* 合否は付けない(数値を出すだけ)= opt-in。
-	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=HairRasterPassTest.DISABLED_FirstMeasurement
+	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=HairRasterPassBench.DISABLED_FirstMeasurement
 	*/
-	TEST_F(HairRasterPassTest, DISABLED_FirstMeasurement)
+	TEST_F(HairRasterPassBench, DISABLED_FirstMeasurement)
 	{
 		constexpr uint32_t kWidth{ 2560 };
 		constexpr uint32_t kHeight{ 1440 };
@@ -1040,7 +1052,7 @@ namespace zen::test
 			std::printf("[hairraster] %s: raster GPU %7.3f ms (min %.3f)  all stages GPU %7.3f ms  wall %7.3f ms  entries %u  early-out tiles %u\n",
 				variant.name, raster[raster.size() / 2], raster.front(), total[total.size() / 2], wall[wall.size() / 2], entries, earlyOut);
 		}
-		std::printf("[hairraster] times are submit -> GPU idle wall clock (validation layer on; includes fixed submit overhead)\n");
+		std::printf("[hairraster] times are submit -> GPU idle wall clock (D3D12 validation off; includes fixed submit overhead)\n");
 		}
 	}
 }
