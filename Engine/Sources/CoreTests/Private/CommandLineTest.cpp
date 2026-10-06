@@ -1,11 +1,54 @@
 #include <gtest/gtest.h>
 
 #include <ZnCore/Misc/CommandLine.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <array>
+#include <iterator>
 
 namespace
 {
+#if defined(_WIN32)
+	// 生のコマンドライン文字列からの探索(テスト exe・ライブラリの奥が、起動時の指定を環境変数ではなく引数から読むための口)。
+	TEST(CommandLineTest, FindOptionInRawCommandLine)
+	{
+		using zen::PlatformMisc;
+		wchar_t value[64]{};
+
+		// 値なし / 値あり / 無い。
+		const wchar_t* const plain{ L"\"C:\\bin\\Zen-Tests.exe\" --gtest_brief=1 --require-gpu --crash-dump-dir=C:\\out\\crash" };
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(plain, L"--require-gpu", nullptr, 0));
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(plain, L"--require-gpu", value, std::size(value)));
+		EXPECT_STREQ(value, L"");
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(plain, L"--crash-dump-dir", value, std::size(value)));
+		EXPECT_STREQ(value, L"C:\\out\\crash");
+		EXPECT_FALSE(PlatformMisc::FindOptionInCommandLine(plain, L"--require-rt", value, std::size(value)));
+		EXPECT_STREQ(value, L"");
+
+		// 空白を含む値: トークン全体を囲む形と、値だけを囲む形。末尾の \ は値に残る。
+		const wchar_t* const quoted{ L"exe \"--crash-dump-dir=C:\\my out\\crash\" --other=\"a b\\\" tail" };
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(quoted, L"--crash-dump-dir", value, std::size(value)));
+		EXPECT_STREQ(value, L"C:\\my out\\crash");
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(quoted, L"--other", value, std::size(value)));
+		EXPECT_STREQ(value, L"a b\\");
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(L"exe \"--flag\"", L"--flag", nullptr, 0));
+
+		// 前方一致しただけの別のオプション・値の中の文字列・トークンの途中は拾わない。
+		const wchar_t* const lookalike{ L"exe --require-gpu-later --note=--require-gpu x--require-gpu" };
+		EXPECT_FALSE(PlatformMisc::FindOptionInCommandLine(lookalike, L"--require-gpu", nullptr, 0));
+
+		// 収まらない値は false(切り詰めて返さない)。
+		wchar_t small[4]{ L'x', L'x', L'x', L'\0' };
+		EXPECT_FALSE(PlatformMisc::FindOptionInCommandLine(plain, L"--crash-dump-dir", small, std::size(small)));
+		EXPECT_STREQ(small, L"");
+		EXPECT_TRUE(PlatformMisc::FindOptionInCommandLine(L"exe --k=abc", L"--k", small, std::size(small)));
+		EXPECT_STREQ(small, L"abc");
+
+		EXPECT_FALSE(PlatformMisc::FindOptionInCommandLine(nullptr, L"--k", nullptr, 0));
+		EXPECT_FALSE(PlatformMisc::FindOptionInCommandLine(L"exe --k", L"", nullptr, 0));
+	}
+#endif
+
 	TEST(CommandLineTest, ParsesFlagsValuesAndPositionals)
 	{
 		zen::CommandLine commandLine{};

@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <chrono>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #if defined(_WIN32)
 #include <Windows.h>
 #include <DbgHelp.h>
+#include <TlHelp32.h>
 #include <crtdbg.h>
 
 #pragma comment(lib, "dbghelp.lib")
@@ -145,8 +147,8 @@ namespace
 
 	__declspec(noinline) void CrashWithDumpDirectory(const std::filesystem::path& directory)
 	{
-		// 子の中だけで変える(親の値 = Verify.ps1 の出力先は触らない)。
-		(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_DIR", directory.c_str());
+		// 子の中だけで変える(起動引数 --crash-dump-dir = Verify.ps1 の出力先より、ここでの指定が勝つ)。
+		zen::PlatformMisc::SetCrashDumpDirectory(directory.c_str());
 		// 落ちるスレッドに名前を付け、ダンプの例外スレッドが報告スレッドではなくこれであることを親で確かめる。
 		std::thread worker{ []
 		{
@@ -155,6 +157,30 @@ namespace
 			*pointer = 1;
 		} };
 		worker.join();
+	}
+
+	// death test の子(threadsafe)から見た親 = テストを起動した側のプロセス ID。取れなければ 0。
+	[[nodiscard]] DWORD ParentProcessId()
+	{
+		const HANDLE snapshot{ ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+		if (snapshot == INVALID_HANDLE_VALUE)
+		{
+			return 0;
+		}
+		DWORD parent{ 0 };
+		PROCESSENTRY32W entry{};
+		entry.dwSize = sizeof(entry);
+		const DWORD self{ ::GetCurrentProcessId() };
+		for (BOOL more{ ::Process32FirstW(snapshot, &entry) }; more != FALSE; more = ::Process32NextW(snapshot, &entry))
+		{
+			if (entry.th32ProcessID == self)
+			{
+				parent = entry.th32ParentProcessID;
+				break;
+			}
+		}
+		::CloseHandle(snapshot);
+		return parent;
 	}
 
 	__declspec(noinline) void ThrowOnWorkerThread()
@@ -215,18 +241,16 @@ TEST_F(UnattendedDeathTest, StackOverflowIsReportedFromAnotherThread)
 
 TEST_F(UnattendedDeathTest, CrashWritesMiniDumpToRequestedDirectory)
 {
-	// death test の子(threadsafe)はこのテストを最初から別プロセスで走らせるので、出力先は親が決めて環境変数で渡す
-	// (子で pid から作ると親と別のディレクトリになる)。
-	wchar_t inherited[MAX_PATH]{};
-	const DWORD inheritedLength{ ::GetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", inherited, MAX_PATH) };
-	const bool isParent{ inheritedLength == 0 || inheritedLength >= MAX_PATH };
-	const std::filesystem::path directory{ isParent ? std::filesystem::temp_directory_path() /
-			("ZenCrashDumpTest-" + std::to_string(::GetCurrentProcessId()))
-		: std::filesystem::path{ inherited } };
+	// death test の子(threadsafe)はこのテストを最初から別プロセスで走らせる。出力先は親子で同じでなければならないので、
+	// どちらも「親の pid」から作る(親 = 自分の pid、子 = 親プロセスの pid。環境変数では渡さない)。
+	const bool isParent{ !::testing::internal::InDeathTestChild() };
+	const DWORD ownerProcessId{ isParent ? ::GetCurrentProcessId() : ParentProcessId() };
+	ASSERT_NE(ownerProcessId, 0u) << "death test の子が親プロセスの ID を取れない";
+	const std::filesystem::path directory{ std::filesystem::temp_directory_path() /
+		("ZenCrashDumpTest-" + std::to_string(ownerProcessId)) };
 	if (isParent)
 	{
 		std::filesystem::remove_all(directory);
-		(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", directory.c_str());
 	}
 	EXPECT_EXIT(CrashWithDumpDirectory(directory),
 		::testing::ExitedWithCode(static_cast<int32_t>(EXCEPTION_ACCESS_VIOLATION)), "\\.dmp\n");
@@ -256,7 +280,6 @@ TEST_F(UnattendedDeathTest, CrashWritesMiniDumpToRequestedDirectory)
 		EXPECT_EQ(dumped.threadName, std::wstring{ CrashProbeThreadName });
 	}
 	std::filesystem::remove_all(directory, error);
-	(void)::SetEnvironmentVariableW(L"ZEN_CRASH_DUMP_TEST_DIR", nullptr);
 }
 
 TEST_F(UnattendedDeathTest, MiniDumpFailureIsReported)

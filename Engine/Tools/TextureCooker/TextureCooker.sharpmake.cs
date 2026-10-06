@@ -8,7 +8,7 @@ namespace Zen
     {
         public TextureCookerProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "TextureCooker";
         }
 
@@ -18,7 +18,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
-            UseHostToolsTargetPath(conf);
+            UseCookToolsTargetPath(conf, target);
             conf.AddPrivateDependency<CxxoptsProject>(target);
             conf.AddPrivateDependency<TextureCookHostProject>(target); // 符号化本体(Public/TextureCookHost.h + import lib)
             conf.AddPrivateDependency<ImageProject>(target);           // --cube / --decode-image: .hdr/.exr のデコード

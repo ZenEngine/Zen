@@ -103,7 +103,7 @@ namespace ZenEditor.Operations.Contracts
         [Option("play", Description = "Start in play mode (default true; false = editor-style free camera)")]
         public bool Play { get; init; } = true;
 
-        [Option("exe", Description = "Runtime executable (default: ZEN_RUNTIME_EXE or binaries/win64/<config>/Zen-Entry.exe)")]
+        [Option("exe", Description = "Runtime executable (default: binaries/win64/<config>/Zen-Entry.exe found upward from zen.exe)")]
         public string? Exe { get; init; }
 
         [Option("log-lines", Description = "How many warning/error log lines to return (default 40)")]

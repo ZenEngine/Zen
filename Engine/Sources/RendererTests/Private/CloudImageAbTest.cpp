@@ -14,13 +14,13 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h> // gViewParamsCB(PerView 定数のミラー)
 
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
-#include <ZnCore/Windows/WindowsWrapper.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -37,15 +37,16 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 // 雲の **画質 A/B**。シェーダの変更が絵をどれだけ動かすかを、同じ固定シーンの収束画像で比べる。
 //
 // 使い方(1 回の実行で 1 つのラベルぶんを書き出す):
-//   1) 基準側のビルドで  ZEN_CLOUD_AB_LABEL=A  を付けて実行 → A_*.png と A_*.raw を書く
-//   2) シェーダを変えてビルドし、ZEN_CLOUD_AB_LABEL=B  で実行 → B_* を書き、A_* との差を出力する
-//   比較相手は ZEN_CLOUD_AB_REF(既定 "A")で変えられる。
+//   1) 基準側のビルドで、テスト exe の引数  --cloud-ab-label=A  を付けて実行 → A_*.png と A_*.raw を書く
+//   2) シェーダを変えてビルドし、--cloud-ab-label=B  で実行 → B_* を書き、A_* との差を出力する
+//   比較相手は --cloud-ab-ref=<ラベル>(既定 "A")で変えられる。
 //
 // 固定するもの: カメラ / 太陽 / 天候 / 風 / 露出 / 時刻。frameIndex だけを進めて時間再構成を収束させる
 // (低解像度マーチ 4x4 の 1/16 更新なので、履歴が満ちるまで 1 周期では足りない)。
@@ -63,14 +64,16 @@ namespace zen::test
 		/** 収束フレーム数。時間再構成 1 周期 = 16。履歴の重みが十分落ち着くまで 4 周期回す。 */
 		constexpr uint32_t kConvergeFrames{ 64 };
 
-		[[nodiscard]] std::string EnvOr(const wchar_t* name, const char* fallback)
+		/** テスト exe の引数 `--name=value` の値。引数が無い・値が空なら fallback。 */
+		[[nodiscard]] std::string OptionOr(const wchar_t* name, const char* fallback)
 		{
 			wchar_t buffer[256]{};
-			const DWORD length{ ::GetEnvironmentVariableW(name, buffer, static_cast<DWORD>(std::size(buffer))) };
-			if (length == 0 || length >= std::size(buffer)) { return std::string{ fallback }; }
+			if (!PlatformMisc::FindCommandLineOption(name, buffer, std::size(buffer)) || buffer[0] == L'\0')
+			{
+				return std::string{ fallback };
+			}
 			std::string value{};
-			value.reserve(length);
-			for (DWORD i = 0; i < length; ++i) { value.push_back(static_cast<char>(buffer[i])); } // ラベルは ASCII のみ
+			for (size_t i = 0; i < std::size(buffer) && buffer[i] != L'\0'; ++i) { value.push_back(static_cast<char>(buffer[i])); } // ラベルは ASCII のみ
 			return value;
 		}
 
@@ -186,8 +189,8 @@ namespace zen::test
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
-		const std::string label{ EnvOr(L"ZEN_CLOUD_AB_LABEL", "A") };
-		const std::string reference{ EnvOr(L"ZEN_CLOUD_AB_REF", "A") };
+		const std::string label{ OptionOr(L"--cloud-ab-label", "A") };
+		const std::string reference{ OptionOr(L"--cloud-ab-ref", "A") };
 		const std::filesystem::path dir{ OutputDir() };
 
 		RenderSystem system{ std::move(device) };

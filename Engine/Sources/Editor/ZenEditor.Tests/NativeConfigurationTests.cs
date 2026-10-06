@@ -9,19 +9,16 @@ namespace ZenEditor.Tests
 {
     /// <summary>
     /// ネイティブの構成(ランタイム / cook 用ツール。どちらも既定 Profile で独立に選ぶ)と、cook の決定性検査の部品
-    /// (EditorPerfMeasurement.md §9)。環境変数(プロセス全体)を書き換えるので EditorPaths のコレクション(並列実行しない)に入れる。
+    /// (EditorPerfMeasurement.md §9)。EngineTools の構成(プロセス全体の静的な状態)を書き換えるので EditorPaths のコレクション
+    /// (並列実行しない)に入れる。
     /// </summary>
     [Collection("EditorPaths")]
     public sealed class NativeConfigurationTests : IDisposable
     {
-        private readonly string? _savedRuntime = Environment.GetEnvironmentVariable(EngineTools.NativeConfigurationVariable);
-        private readonly string? _savedCookTools = Environment.GetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable);
         private readonly string _root = Path.Combine(Path.GetTempPath(), "ZenNativeConfigurationTests_" + Guid.NewGuid().ToString("N"));
 
         public void Dispose()
         {
-            Environment.SetEnvironmentVariable(EngineTools.NativeConfigurationVariable, _savedRuntime);
-            Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable, _savedCookTools);
             EngineTools.SetConfiguredNativeConfiguration(NativeConfiguration.Profile);
             EngineTools.SetConfiguredCookToolsConfiguration(NativeConfiguration.Profile);
             try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
@@ -31,8 +28,6 @@ namespace ZenEditor.Tests
         [Fact]
         public void RuntimeAndCookToolsConfigurationsAreIndependent()
         {
-            Environment.SetEnvironmentVariable(EngineTools.NativeConfigurationVariable, null);
-            Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable, null);
             EngineTools.SetConfiguredNativeConfiguration(NativeConfiguration.Debug);
             EngineTools.SetConfiguredCookToolsConfiguration(NativeConfiguration.Profile);
 
@@ -48,33 +43,33 @@ namespace ZenEditor.Tests
             Assert.Equal(EngineTools.ToolsDir, EngineTools.CookToolsDir); // Debug = binaries/tools(従来の置き場)
         }
 
+        /// <summary>
+        /// 構成の名前(zen.exe の <c>--cook-tools-config</c> の値)の読み取り。フォルダ名と往復し、知らない名前は false
+        /// (呼び出し側が黙って既定に戻さず失敗させる)。
+        /// </summary>
         [Fact]
-        public void EnvironmentVariablesWinOverTheEditorSettings()
+        public void ConfigurationNames_RoundTripAndRejectUnknownNames()
         {
-            EngineTools.SetConfiguredNativeConfiguration(NativeConfiguration.Profile);
-            EngineTools.SetConfiguredCookToolsConfiguration(NativeConfiguration.Profile);
-            Environment.SetEnvironmentVariable(EngineTools.NativeConfigurationVariable, "debug");
-            Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable, "debug");
-            Assert.Equal(NativeConfiguration.Debug, EngineTools.NativeConfiguration);
-            Assert.Equal(NativeConfiguration.Debug, EngineTools.CookToolsConfiguration);
-        }
+            foreach (NativeConfiguration configuration in new[] { NativeConfiguration.Debug, NativeConfiguration.Profile })
+            {
+                Assert.True(EngineTools.TryParseConfiguration(EngineTools.FolderOf(configuration), out NativeConfiguration parsed));
+                Assert.Equal(configuration, parsed);
+            }
+            Assert.True(EngineTools.TryParseConfiguration(" Debug ", out NativeConfiguration trimmed));
+            Assert.Equal(NativeConfiguration.Debug, trimmed);
 
-        [Fact]
-        public void InvalidEnvironmentValue_FailsInsteadOfFallingBack()
-        {
-            Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable, "release");
-            Assert.Throws<InvalidOperationException>(() => EngineTools.CookToolsConfiguration);
-            Environment.SetEnvironmentVariable(EngineTools.NativeConfigurationVariable, "release");
-            Assert.Throws<InvalidOperationException>(() => EngineTools.NativeConfiguration);
+            Assert.False(EngineTools.TryParseConfiguration("release", out _));
+            Assert.False(EngineTools.TryParseConfiguration(string.Empty, out _));
+            Assert.False(EngineTools.TryParseConfiguration(null, out _));
         }
 
         [Fact]
         public void MissingToolMessage_NamesTheConfigurationAndHowToSwitch()
         {
-            Environment.SetEnvironmentVariable(EngineTools.CookToolsConfigurationVariable, "profile");
+            EngineTools.SetConfiguredCookToolsConfiguration(NativeConfiguration.Profile);
             string message = EngineTools.MissingToolMessage("Zen-MeshCookHost.dll");
             Assert.Contains("Profile", message, StringComparison.Ordinal);
-            Assert.Contains(EngineTools.CookToolsConfigurationVariable, message, StringComparison.Ordinal);
+            Assert.Contains(EngineTools.CookToolsConfigurationOption, message, StringComparison.Ordinal);
         }
 
         /// <summary>決定性検査の比較: product と CAS の実体だけを比べ、記録(.cookmanifest)は比べない。差・片側だけを報告する。</summary>

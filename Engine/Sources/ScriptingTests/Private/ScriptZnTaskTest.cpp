@@ -12,6 +12,7 @@
 #include <ZnCore/Console/Console.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // ZnTask(独自 awaitable)を実 CoreCLR 経由で検証する:
 //  - NextFrame/Delay(ゲーム時間)/WaitUntil の再開タイミング(Update 先頭・ディスパッチ前の契約)
@@ -31,7 +32,7 @@ namespace zen::test
 			void SetUp() override
 			{
 				_host = std::make_unique<ScriptHost>(_world, _scheduler);
-				if (!_host->Initialize(ScriptHostDesc{}))
+				if (!_host->Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					_host.reset();
 					FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";

@@ -10,7 +10,7 @@ namespace Zen
     {
         public TerrainCookerProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "TerrainCooker";
         }
 
@@ -20,7 +20,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Exe;
-            UseHostToolsTargetPath(conf);
+            UseCookToolsTargetPath(conf, target);
             conf.AddPrivateDependency<CxxoptsProject>(target);
             conf.AddPrivateDependency<TerrainCookHostProject>(target); // cook 本体(Public/TerrainCookHost.h + import lib)
             conf.AddPrivateDependency<CoreProject>(target);

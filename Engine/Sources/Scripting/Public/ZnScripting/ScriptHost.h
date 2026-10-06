@@ -19,7 +19,7 @@ namespace zen
 	/** ScriptHost の起動設定。パスは全て UTF-8 絶対パス。 */
 	struct ScriptHostDesc final
 	{
-		/** ZenManaged.dll / runtimeconfig の置き場。空 = 既定解決(env ZEN_MANAGED_DIR → <binaries>/managed)。 */
+		/** ZenManaged.dll / runtimeconfig の置き場。空 = 既定解決(exe の場所から <binaries>/managed)。 */
 		std::u8string managedDirectory{};
 		/** ゲームスクリプトアセンブリ(Game.dll)。空 = 未ロード(ZenManaged 組み込み型のみ)。 */
 		std::u8string gameAssemblyPath{};
@@ -127,8 +127,11 @@ namespace zen
 		*/
 		void SetEntityMutatedCallback(InplaceFunction<void(EntityHandle)> callback);
 
-		/** スクリプト型の schema JSON(エディタ統合用)を書き出す。ホスト未起動は false。 */
-		bool WriteSchemaJson(const char8_t* outPath);
+		/**
+		* スクリプト型の schema JSON(エディタ統合用)を書き出す。ホスト未起動は false。
+		* includeSelfTestTypes = テスト用の組み込み型(ZenManaged.SelfTest*)も出す(schema の形を検証するテストだけ true)。
+		*/
+		bool WriteSchemaJson(const char8_t* outPath, bool includeSelfTestTypes = false);
 
 		/**
 		* アセット API(AssetRef.Load/GetState)の接続先を設定する(合成ルートが注入。非所有)。

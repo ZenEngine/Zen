@@ -31,6 +31,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // ゲームフレームワーク v1 の起動の契約(GameFramework.md §2・§4〜§6・§9)を実 CoreCLR 経由で検証する:
 //  - 準備(GameRules.OnPrepareAsync)が終わるまで通常のスクリプトの OnSimulate / Update が始まらない。準備完了の時点で参加者と初回の Body が揃う
@@ -166,7 +167,7 @@ namespace zen::test
 					// デバッグ用 Pause/Step のゲーム時計(Docs/Design/PlayPause.md)。Tick が BeginFrame / EndSimulation を回す。
 					world.Subsystems().Register<WorldGameClock>();
 				}
-				if (!host.Initialize(ScriptHostDesc{}))
+				if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					return false;
 				}

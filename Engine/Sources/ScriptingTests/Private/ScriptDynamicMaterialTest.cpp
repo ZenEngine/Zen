@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // Dynamic Material Instance の C# 境界(interop v33)の実 CoreCLR 往復: C++ が親マテリアル(golden blob。Roughness=0.5 / Tint=(1,0,0))
 // を ResourceManager にロードし、StaticMeshComponent 付きの "mesh" を用意する。DynamicMaterialProbeScript(別 entity=reporter)が
@@ -84,7 +85,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

@@ -3731,15 +3731,14 @@ namespace zen::rhi
 	namespace
 	{
 		/**
-		* 環境変数 ZEN_REQUIRE_GPU=1 のとき「デバイスが作れない」を失敗として扱う。
+		* コマンドラインに --require-gpu があるとき「デバイスが作れない」を失敗として扱う。
 		* GPU テストは無 GPU 環境(CI)向けにデバイス生成失敗で SKIP するので、GPU のある検証機でも配置やドライバが
-		* 壊れると黙って全部 SKIP = 緑になる。検証機(Verify.ps1 が既定で立てる)ではここで理由付きで止める。
+		* 壊れると黙って全部 SKIP = 緑になる。検証機(Verify.ps1 が既定でテスト exe へ渡す)ではここで理由付きで止める。
+		* 環境変数ではなく引数にしている(起動のコマンド行に残る。AGENTS.md §7)。
 		*/
 		[[nodiscard]] bool IsGpuRequired() noexcept
 		{
-			wchar_t value[8]{};
-			const DWORD length{ ::GetEnvironmentVariableW(L"ZEN_REQUIRE_GPU", value, static_cast<DWORD>(std::size(value))) };
-			return length == 1 && value[0] == L'1';
+			return PlatformMisc::FindCommandLineOption(L"--require-gpu", nullptr, 0);
 		}
 	}
 
@@ -3757,7 +3756,7 @@ namespace zen::rhi
 			agilityPath += L"D3D12\\D3D12Core.dll";
 			const bool agilityPresent{ ::GetFileAttributesW(agilityPath.c_str()) != INVALID_FILE_ATTRIBUTES };
 			ZEN_CHECK_MSG(device != nullptr,
-				u8"ZEN_REQUIRE_GPU=1 なのに RHI デバイスを作れない(exe 隣の D3D12\\D3D12Core.dll: %s)。"
+				u8"--require-gpu なのに RHI デバイスを作れない(exe 隣の D3D12\\D3D12Core.dll: %s)。"
 				u8"Agility SDK の配置・GPU ドライバ・機能フロア(SM6.6/EnhancedBarriers/MeshShader)を確認すること。",
 				reinterpret_cast<const char*>(agilityPresent ? u8"あり" : u8"なし"));
 		}

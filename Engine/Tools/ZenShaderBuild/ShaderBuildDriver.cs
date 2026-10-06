@@ -285,12 +285,6 @@ internal static class ShaderBuildDriver
             return Path.GetFullPath(explicitPath);
         }
 
-        string? env = Environment.GetEnvironmentVariable("ZEN_SHADER_COMPILER");
-        if (!string.IsNullOrWhiteSpace(env))
-        {
-            return Path.GetFullPath(env);
-        }
-
         string baseDir = AppContext.BaseDirectory;
         return Path.Combine(baseDir, "Zen-ShaderCompiler.exe");
     }
@@ -304,10 +298,6 @@ internal static class ShaderBuildDriver
         {
             Console.Error.WriteLine("        lookup: --compiler argument");
         }
-        else if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ZEN_SHADER_COMPILER")))
-        {
-            Console.Error.WriteLine("        lookup: ZEN_SHADER_COMPILER environment variable");
-        }
         else
         {
             Console.Error.WriteLine($"        lookup: next to Zen-ShaderBuild.exe ({AppContext.BaseDirectory})");
@@ -316,7 +306,7 @@ internal static class ShaderBuildDriver
         Console.Error.WriteLine("        Build host tools first from the repository root:");
         Console.Error.WriteLine("          .\\GenerateProjectFiles.bat");
         Console.Error.WriteLine("          .\\Build.bat ZenTools");
-        Console.Error.WriteLine("        Or pass --compiler <path> / set ZEN_SHADER_COMPILER to a valid executable.");
+        Console.Error.WriteLine("        Or pass --compiler <path> to a valid executable.");
     }
 
     private static int RunCompiler(IReadOnlyList<string> args, string compilerPath)

@@ -43,7 +43,7 @@ namespace ZenEditor.Operations.Contracts
         Target = OperationTarget.Headless, TimeoutSeconds = 120, WritesAssets = false)]
     public sealed record EditorStartRequest : IOperationRequest<EditorStartResponse>
     {
-        [Option("exe", Description = "Editor executable (default: ZEN_EDITOR_EXE or the dev layout next to zen.exe)")]
+        [Option("exe", Description = "Editor executable (default: the dev layout next to zen.exe)")]
         public string? Exe { get; init; }
 
         [Option("wait", Description = "Wait until the editor's operation endpoint is up")]

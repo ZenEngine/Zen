@@ -27,19 +27,19 @@ namespace ZenEditor.CLI.Bench
         private readonly Dictionary<string, long> _counters = new(StringComparer.Ordinal);
         private readonly List<(DateTime Start, DateTime End)> _uiIntervals = new();
 
-        // 時系列(任意。環境変数 ZEN_BENCH_TIMELINE = 出力パスのときだけ集める)。Chrome の trace 形式で書き、
+        // 時系列(任意。`zen bench level-open --timeline <出力パス>` のときだけ集める)。Chrome の trace 形式で書き、
         // Perfetto(ui.perfetto.dev)/ chrome://tracing で開く。待ちの連鎖(何がいつ走り、何を待っているか)を見るため
         // (EditorPerfMeasurement.md §11.2)。
-        public const string TimelineVariable = "ZEN_BENCH_TIMELINE";
-        private readonly List<TimelineEvent>? _timeline =
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable(TimelineVariable)) ? null : new List<TimelineEvent>();
+        private readonly List<TimelineEvent>? _timeline;
         private readonly DateTime _origin = DateTime.UtcNow;
 
         private readonly record struct TimelineEvent(string Name, double StartUs, double DurationUs, int ThreadId, string Args);
 
-        public BenchTelemetryRecorder(int uiThreadId)
+        /// <param name="collectTimeline">全 span を時系列でも持つ(<see cref="WriteTimeline"/> で書く)。</param>
+        public BenchTelemetryRecorder(int uiThreadId, bool collectTimeline = false)
         {
             _uiThreadId = uiThreadId;
+            _timeline = collectTimeline ? new List<TimelineEvent>() : null;
             _activities = new ActivityListener
             {
                 // 定数で判定する(EditorTelemetry の静的初期化の途中=ソース生成中にも呼ばれるので、その静的フィールドに触らない)。

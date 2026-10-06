@@ -22,19 +22,13 @@ namespace ZenEditor.CLI.Handlers
     /// プロセスツリーごと止め、**子の終了を確かめてから**一時フォルダを片付ける(残った cook が既定のキャッシュへ書く経路が無い)。
     /// プロセス内のメモリキャッシュの影響も毎回なくなる。成功した回の中央値を出し、失敗した回は中央値に入れず、
     /// 1 回でも失敗があれば非ゼロ終了にする(JSON は書く)。
-    /// 子は環境変数 <see cref="ChildEnvironmentVariable"/> で子だと知る(MCP などから子の動作を直接呼べないようにする)。
+    /// 子は zen.exe の全体オプション <see cref="BenchChildProcess.ChildOption"/> で子だと知る(operation の引数ではないので、
+    /// MCP などから子の動作を直接呼べない)。cold の置き場は <see cref="BenchChildProcess.ColdCacheOption"/> で受け取る。
     /// </summary>
     internal sealed class BenchLevelOpenHandler(IServiceProvider services)
         : IOperationHandler<BenchLevelOpenRequest, BenchLevelOpenResponse>
     {
         private const int FormatVersion = 1;
-
-        /// <summary>親が子プロセスに付ける印(値 = "1")。これがあるときだけ、このプロセスの中で 1 回測る。</summary>
-        internal const string ChildEnvironmentVariable = "ZEN_BENCH_CHILD";
-
-        /// <summary>cold のとき、親が用意した空の cook キャッシュ置き場(子はここへ差し替えて測る)。</summary>
-        internal const string ColdCacheEnvironmentVariable = "ZEN_BENCH_COLD_CACHE";
-
 
         private static readonly JsonSerializerOptions Json = new()
         {
@@ -63,7 +57,7 @@ namespace ZenEditor.CLI.Handlers
                 $"{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}-{mode}.json"));
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
 
-            bool isChild = Environment.GetEnvironmentVariable(ChildEnvironmentVariable) == "1";
+            bool isChild = BenchChildProcess.IsChild;
             if (isChild && request.Repeat != 1)
             {
                 throw new OperationException("internal: a bench child process measures exactly one run.");
@@ -99,16 +93,16 @@ namespace ZenEditor.CLI.Handlers
             string? coldCache = null;
             if (request.Cold)
             {
-                coldCache = Environment.GetEnvironmentVariable(ColdCacheEnvironmentVariable);
+                coldCache = BenchChildProcess.ColdCache;
                 if (string.IsNullOrEmpty(coldCache) || !Directory.Exists(coldCache))
                 {
-                    throw new OperationException($"internal: {ColdCacheEnvironmentVariable} is not an existing directory: '{coldCache}'");
+                    throw new OperationException($"internal: {BenchChildProcess.ColdCacheOption} is not an existing directory: '{coldCache}'");
                 }
                 EditorPaths.OverrideCookCacheDir(coldCache); // このプロセスはこの 1 回で終わる(戻さない)
                 context.Info($"[bench] cold: cook cache -> {coldCache}");
             }
             var runner = new BenchLevelOpenRunner(services);
-            return await runner.RunAsync(request.LevelPath, coldCache, !request.NoTelemetry);
+            return await runner.RunAsync(request.LevelPath, coldCache, !request.NoTelemetry, request.Timeline);
         }
 
         /// <summary>
@@ -131,13 +125,26 @@ namespace ZenEditor.CLI.Handlers
                     Directory.CreateDirectory(coldCache);
                 }
 
-                var args = new List<string> { "--project", EditorPaths.ProjectFile, "bench", "level-open", request.LevelPath,
-                    request.Cold ? "--cold" : "--warm", "--repeat", "1", "--out", childOut };
-                if (request.NoTelemetry) { args.Add("--no-telemetry"); }
-                var environment = new Dictionary<string, string> { [ChildEnvironmentVariable] = "1" };
+                // 子へ渡すものはすべて引数(全体オプション = 子の印・cold の置き場・親と同じ cook 用ツールの構成)。
+                var args = new List<string>
+                {
+                    "--project", EditorPaths.ProjectFile,
+                    BenchChildProcess.ChildOption,
+                    ZenEditor.Core.Assets.EngineTools.CookToolsConfigurationOption,
+                    ZenEditor.Core.Assets.EngineTools.FolderOf(ZenEditor.Core.Assets.EngineTools.CookToolsConfiguration),
+                };
                 if (coldCache != null)
                 {
-                    environment[ColdCacheEnvironmentVariable] = coldCache;
+                    args.Add(BenchChildProcess.ColdCacheOption);
+                    args.Add(coldCache);
+                }
+                args.AddRange(new[] { "bench", "level-open", request.LevelPath,
+                    request.Cold ? "--cold" : "--warm", "--repeat", "1", "--out", childOut });
+                if (request.NoTelemetry) { args.Add("--no-telemetry"); }
+                if (!string.IsNullOrEmpty(request.Timeline))
+                {
+                    args.Add("--timeline");
+                    args.Add(Path.GetFullPath(request.Timeline));
                 }
 
                 context.Info($"[bench] run {index + 1}/{request.Repeat} (new process)");
@@ -147,7 +154,7 @@ namespace ZenEditor.CLI.Handlers
                 {
                     // 子とその子孫は Job で握り、時間切れならツリーごと止め、最後に「中が空」を確かめる(BenchChildProcess)。
                     BenchChildProcess.Result result = await BenchChildProcess.RunSelfAsync(
-                        args, environment, timeout, context.Cancellation);
+                        args, timeout, context.Cancellation);
                     processesGone = result.ProcessesGone;
                     run = result.StopNote != null
                         // 止めた回の結果ファイルは書きかけかもしれないので読まない。

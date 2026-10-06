@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // リッチプロパティ型(Vector3/enum/List/ネスト struct/AssetRef)の ZTFS v2 適用検証。
 // blob はエディタの StructValueTaggedCodec と同一のビット規約でプログラム的に組み立て、
@@ -125,7 +126,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}

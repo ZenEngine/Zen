@@ -24,7 +24,7 @@ namespace ZenEditor.CLI.Handlers
             string exe = ResolveEditorExe(request.Exe);
             if (!File.Exists(exe))
             {
-                throw new OperationException($"Editor executable not found: {exe} (use --exe or set ZEN_EDITOR_EXE).", OperationExitCode.InvalidArguments);
+                throw new OperationException($"Editor executable not found: {exe} (build ZenEditor.App, or pass --exe <path>).", OperationExitCode.InvalidArguments);
             }
 
             // UseShellExecute=true: 子が zen.exe の stdio ハンドルを継承しない(継承すると `zen editor start | …` の
@@ -67,17 +67,12 @@ namespace ZenEditor.CLI.Handlers
                 OperationExitCode.Timeout);
         }
 
-        /// <summary>--exe → ZEN_EDITOR_EXE → dev レイアウト(zen.exe と同じ構成の ZenEditor.App 出力)。</summary>
+        /// <summary>--exe → dev レイアウト(zen.exe と同じ構成の ZenEditor.App 出力)。</summary>
         internal static string ResolveEditorExe(string? explicitPath)
         {
             if (!string.IsNullOrEmpty(explicitPath))
             {
                 return Path.GetFullPath(explicitPath);
-            }
-            string? env = Environment.GetEnvironmentVariable("ZEN_EDITOR_EXE");
-            if (!string.IsNullOrEmpty(env))
-            {
-                return env;
             }
             // <Editor>/ZenEditor.CLI/bin/<Config>/net10.0/zen.exe → <Editor>/ZenEditor.App/bin/<Config>/net10.0/ZenEditor.App.exe
             string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

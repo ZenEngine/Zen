@@ -22,6 +22,28 @@ namespace ZenEditor.CLI.Bench
 
         internal sealed record Result(bool Exited, int ExitCode, string Stdout, string? StopNote, bool ProcessesGone);
 
+        // ===== 親から子への受け渡し(zen.exe の全体オプション。Program が起動時に取り出して ConfigureCurrentProcess へ入れる) =====
+        // operation の引数にしないのは、MCP などの呼び出しから子の動作を直接呼べないようにするため(起動引数でしか立たない)。
+
+        /// <summary>親が子プロセスに付ける印。これがあるときだけ、このプロセスの中で 1 回測る(<c>bench level-open</c>)。</summary>
+        public const string ChildOption = "--bench-child";
+
+        /// <summary>cold のとき、親が用意した空の cook キャッシュ置き場(子はここへ差し替えて測る)。</summary>
+        public const string ColdCacheOption = "--bench-cold-cache";
+
+        /// <summary>このプロセスはベンチの親が起動した子か(<see cref="ChildOption"/>)。</summary>
+        public static bool IsChild { get; private set; }
+
+        /// <summary>このプロセスへ渡された cold の cook キャッシュ置き場(<see cref="ColdCacheOption"/>。無ければ null)。</summary>
+        public static string? ColdCache { get; private set; }
+
+        /// <summary>起動引数から取り出した値を入れる(Program が起動時に 1 回)。</summary>
+        public static void ConfigureCurrentProcess(bool isChild, string? coldCache)
+        {
+            IsChild = isChild;
+            ColdCache = string.IsNullOrEmpty(coldCache) ? null : coldCache;
+        }
+
         /// <summary>自分自身を起動するコマンド(apphost なら exe、<c>dotnet zen.dll</c> なら dotnet + dll)。</summary>
         public static (string Exe, List<string> Args) SelfCommand()
         {
@@ -36,10 +58,12 @@ namespace ZenEditor.CLI.Bench
             return (processPath, new List<string>());
         }
 
-        /// <summary>zen を引数・環境変数付きで起動し、終わるまで(時間切れならツリーごと止めて)待つ。標準エラーは親へそのまま流す。</summary>
+        /// <summary>
+        /// zen を引数付きで起動し、終わるまで(時間切れならツリーごと止めて)待つ。標準エラーは親へそのまま流す。
+        /// 子へ渡すものはすべて引数に書く(全体オプションを含む。環境変数では渡さない = コマンド行に残る)。
+        /// </summary>
         public static async Task<Result> RunSelfAsync(
-            IEnumerable<string> arguments, IReadOnlyDictionary<string, string> environment, TimeSpan timeout,
-            CancellationToken cancellation)
+            IEnumerable<string> arguments, TimeSpan timeout, CancellationToken cancellation)
         {
             (string exe, List<string> args) = SelfCommand();
             args.AddRange(arguments);
@@ -47,10 +71,6 @@ namespace ZenEditor.CLI.Bench
             foreach (string arg in args)
             {
                 start.ArgumentList.Add(arg);
-            }
-            foreach ((string name, string value) in environment)
-            {
-                start.Environment[name] = value;
             }
 
             // 子とその子孫(cooker が起動するシェーダコンパイラ等)を 1 つの Job に入れる。Windows は親の終了で子を止めないので、

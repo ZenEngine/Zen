@@ -12,7 +12,7 @@ namespace Zen
     {
         public TextureCookHostProject()
         {
-            AddTargets(CommonTarget.GetWin64HostToolTargets());
+            AddTargets(CommonTarget.GetWin64CookToolTargets()); // Debug + Profile(エディタの既定は Profile)
             Name = "TextureCookHost";
         }
 
@@ -22,7 +22,7 @@ namespace Zen
 
             conf.SolutionFolder = "Tools";
             conf.Output = Configuration.OutputType.Dll; // binaries/tools/Zen-TextureCookHost.dll
-            UseHostToolsTargetPath(conf);
+            UseCookToolsTargetPath(conf, target);
 
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]\Private");
             conf.IncludePaths.Add(@"[project.SharpmakeCsPath]\Public");

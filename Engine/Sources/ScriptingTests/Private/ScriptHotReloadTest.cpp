@@ -17,6 +17,7 @@
 #include <memory>
 #include <thread>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // Game アセンブリ(collectible ALC)のロードとホットリロードの実地検証。
 // Sandbox の Game.dll(dotnet build Samples/Sandbox/Scripts)を temp へコピーして使い、
@@ -73,7 +74,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		ScriptHostDesc desc{};
+		ScriptHostDesc desc{ zen::test::ScriptTestHostDesc() };
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{

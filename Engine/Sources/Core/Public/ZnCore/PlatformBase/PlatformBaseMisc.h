@@ -35,6 +35,22 @@ namespace zen::detail
 		{
 		}
 
+		// Generic platforms write no crash dumps.
+		static void SetCrashDumpDirectory([[maybe_unused]] const wchar_t* directory) noexcept
+		{
+		}
+
+		// Generic platforms do not expose the process command line here.
+		[[nodiscard]] static bool FindCommandLineOption([[maybe_unused]] const wchar_t* name, wchar_t* outValue,
+			size_t valueCapacity) noexcept
+		{
+			if (outValue != nullptr && valueCapacity > 0)
+			{
+				outValue[0] = L'\0';
+			}
+			return false;
+		}
+
 		// Stable diagnostic id for the calling thread. Generic platforms use a hashed std::thread::id.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept
 		{

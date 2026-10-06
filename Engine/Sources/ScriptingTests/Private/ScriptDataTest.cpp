@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // ScriptData(ScriptData.md §4)を実 CoreCLR 経由で検証する: ResScriptData(型名 + ZTFS の値)を ScriptDataRef<T> から
 // C# のインスタンスとして読める(値の適用・型参照の解決・アセットごとの共有)。schema にクラス階層と参照の型制約が出る。
@@ -107,15 +108,6 @@ namespace zen::test
 			}
 			return JsonValue{};
 		}
-
-		struct ScopedEnvironment final
-		{
-			explicit ScopedEnvironment(const wchar_t* name) : _name{ name } { ::SetEnvironmentVariableW(_name, L"1"); }
-			~ScopedEnvironment() { ::SetEnvironmentVariableW(_name, nullptr); }
-			ScopedEnvironment(const ScopedEnvironment&) = delete;
-			ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
-			const wchar_t* _name;
-		};
 	}
 
 	TEST(ScriptDataTest, ScriptDataRefLoadsSharedInstanceWithAppliedValues)
@@ -123,7 +115,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
@@ -162,17 +154,16 @@ namespace zen::test
 
 	TEST(ScriptDataTest, SchemaCarriesScriptDataHierarchyAndReferenceConstraint)
 	{
-		const ScopedEnvironment includeSelfTest{ L"ZEN_SCRIPT_SCHEMA_SELFTEST" };
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const zen::test::TempDirectory scratch{ "zen-script-schema-scriptdata" };
 		const std::filesystem::path path{ scratch / "zen-script-schema-scriptdata.json" };
-		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str()));
+		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str(), true)); // true = SelfTest の型も出す(検証の対象)
 		host.Shutdown();
 
 		std::ifstream stream{ path, std::ios::binary };

@@ -11,6 +11,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // C# ZnRandom の言語境界 golden(Docs/Design/Random.md §7)。期待値は CoreTests/RandomStreamTest.cpp と同じで、
 // C# 側(SelfTest/RandomProbeScript.cs)が全チェックを走らせて transform.X = 通った数 / transform.Y = 総数 を書く。
@@ -26,7 +27,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

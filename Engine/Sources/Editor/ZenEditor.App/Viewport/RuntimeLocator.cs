@@ -19,7 +19,7 @@ namespace ZenEditor.App.Viewport
         public static string ResolveRuntimeExe(RuntimeSettings settings)
         {
             // 明示パスはエディタ自身のビルド構成ごと。既定のフォルダは Native configuration(既定 Profile。
-            // cook 用ツールと同じ構成 = EngineTools.NativeConfigurationFolder。Settings の Runtime / ZEN_NATIVE_CONFIG)。
+            // cook 用ツールと同じ構成 = EngineTools.NativeConfigurationFolder。Settings の Runtime)。
 #if DEBUG
             string configuredPath = settings.DebugRuntimeExe;
 #else

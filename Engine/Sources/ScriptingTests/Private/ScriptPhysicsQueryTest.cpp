@@ -14,6 +14,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // 物理クエリの C# 境界(interop v32: Physics.CastRay / QueryCastRay / QueryCastBox)の実 CoreCLR 往復:
 // C++ が床("floor")と、その上の静的な箱("box"。種別チャネル 1・Visibility を Ignore)を用意し、
@@ -47,7 +48,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

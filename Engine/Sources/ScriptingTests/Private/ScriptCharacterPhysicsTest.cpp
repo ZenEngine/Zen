@@ -13,6 +13,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // CharacterVirtual の C# 境界(interop v15: SetMoveVelocity/Jump/GroundState)の実 CoreCLR 往復:
 // C++ が床+CharacterControllerComponent 付き "char-player" を用意して接地まで整定し、
@@ -30,7 +31,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

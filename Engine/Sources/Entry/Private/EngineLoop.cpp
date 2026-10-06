@@ -1328,6 +1328,14 @@ namespace zen
 				(void)TryParse(*waitDebugger, seconds);
 				scriptDesc.waitForDebuggerSeconds = seconds > 0 ? seconds : 60;
 			}
+			// --managedDir=<dir>: ZenManaged の置き場の上書き(既定 = <binaries>/managed)。実行中のエディタが既定の出力を
+			// ロックしているあいだ、別ディレクトリへビルドした ZenManaged を読ませる開発導線(csproj の /p:ZenManagedDir と対)。
+			// 環境変数ではなく引数で渡す(AGENTS.md §7)。
+			if (const std::optional<StringView> managedDir{ CommandLine::Get().GetOptionValue(u8"managedDir") };
+				managedDir.has_value() && !managedDir->empty())
+			{
+				scriptDesc.managedDirectory.assign(managedDir->data(), managedDir->size());
+			}
 			if (!_scriptHost->Initialize(scriptDesc))
 			{
 				_scriptHost.reset(); // スクリプト無し運転(sink 未登録=applier は未知型を従来どおり skip)

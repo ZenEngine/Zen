@@ -20,6 +20,7 @@
 #include <memory>
 #include <vector>
 #include <utility>
+#include "ScriptTestManagedDirectory.h"
 
 // C# の ZWorld.SpawnPrefab を実 CoreCLR 経由で検証する: スクリプトが AssetRef(固定 Guid)で spawn し、
 // C++ 側が World に実体化されたエンティティ(名前+ルート TRS)を観測する。
@@ -61,7 +62,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

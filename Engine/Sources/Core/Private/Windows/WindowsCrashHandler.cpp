@@ -24,7 +24,9 @@ namespace zen
 		 *   落ちたスレッドはスタックが尽きている(スタックオーバーフロー)ことがあり、ローダーロックを持っている
 		 *   (DllMain 内)と新しいスレッドは作れないため。落ちたスレッドは合図を送って終わりを待つだけ。
 		 * - ヒープは使わない(壊れていることがある)。書き出す文字列は固定長の静的バッファ。
-		 * - ダンプは環境変数 ZEN_CRASH_DUMP_DIR があるときだけ <dir>\<exe 名>-<pid>.dmp へ書く(Verify.ps1 などが実行ごとに設定)。
+		 * - ダンプは出力先があるときだけ <dir>\<exe 名>-<pid>.dmp へ書く。出力先 = コマンドラインの --crash-dump-dir=<dir>
+		 *   (Verify.ps1 / RenderCheck が実行ごとに渡す。InstallCrashHandler が起動時に読む)か SetCrashDumpDirectory。
+		 *   環境変数は使わない(AGENTS.md §7)。
 		 * - 最後は EXCEPTION_EXECUTE_HANDLER を返し、例外コードを終了コードにしてプロセスを終える(WER は呼ばない)。
 		 * - __fastfail(/GS・STL の堅牢化検査など)は例外フィルタを通らないので拾えない。
 		 * - Tracy はプロファイラが接続した時点で自分のフィルタに差し替える(前のフィルタへは回さない)。
@@ -51,6 +53,8 @@ namespace zen
 			StackFrameSymbol symbols[MaxCrashFrames]{};
 			char text[16 * 1024]{};
 			wchar_t dumpPath[MAX_PATH]{};
+			wchar_t dumpDirectory[MAX_PATH]{}; // 空 = ダンプを書かない。落ちる前に決める(クラッシュ時は読むだけ)
+			bool dumpDirectoryTooLong{ false }; // 指定されたが長すぎて持てなかった(未指定と区別して報告する)
 		};
 
 		CrashState GCrash{};
@@ -139,15 +143,14 @@ namespace zen
 		{
 			failure[0] = '\0';
 			GCrash.dumpPath[0] = L'\0';
-			wchar_t directory[MAX_PATH]{};
-			const DWORD directoryLength{ ::GetEnvironmentVariableW(L"ZEN_CRASH_DUMP_DIR", directory, MAX_PATH) };
-			if (directoryLength == 0)
+			if (GCrash.dumpDirectoryTooLong)
 			{
+				(void)std::snprintf(failure, failureCapacity, "ダンプ先(--crash-dump-dir)が長すぎる(上限 %d 文字)", MAX_PATH - 1);
 				return;
 			}
-			if (directoryLength >= MAX_PATH)
+			const wchar_t* const directory{ GCrash.dumpDirectory };
+			if (directory[0] == L'\0')
 			{
-				(void)std::snprintf(failure, failureCapacity, "ZEN_CRASH_DUMP_DIR が長すぎる(%lu 文字)", directoryLength);
 				return;
 			}
 			const int32_t written{ std::swprintf(GCrash.dumpPath, MAX_PATH, L"%ls\\%ls-%lu.dmp", directory, GCrash.exeName,
@@ -302,11 +305,41 @@ namespace zen
 		}
 	}
 
+	void WindowsMisc::SetCrashDumpDirectory(const wchar_t* const directory) noexcept
+	{
+		GCrash.dumpDirectoryTooLong = false;
+		GCrash.dumpDirectory[0] = L'\0';
+		if (directory == nullptr || directory[0] == L'\0')
+		{
+			return;
+		}
+		if (std::wcslen(directory) >= MAX_PATH)
+		{
+			GCrash.dumpDirectoryTooLong = true;
+			return;
+		}
+		(void)::wcsncpy_s(GCrash.dumpDirectory, directory, _TRUNCATE);
+	}
+
 	void WindowsMisc::InstallCrashHandler() noexcept
 	{
 		if (GCrash.installed.exchange(true, std::memory_order_acq_rel))
 		{
 			return;
+		}
+		// ダンプ先はコマンドラインから(先に SetCrashDumpDirectory で決めてあればそれを残す)。
+		if (GCrash.dumpDirectory[0] == L'\0' && !GCrash.dumpDirectoryTooLong
+			&& FindCommandLineOption(L"--crash-dump-dir", nullptr, 0))
+		{
+			wchar_t directory[MAX_PATH]{};
+			if (FindCommandLineOption(L"--crash-dump-dir", directory, MAX_PATH))
+			{
+				SetCrashDumpDirectory(directory);
+			}
+			else
+			{
+				GCrash.dumpDirectoryTooLong = true;
+			}
 		}
 		wchar_t exePath[MAX_PATH]{};
 		const DWORD exeLength{ ::GetModuleFileNameW(nullptr, exePath, MAX_PATH) };

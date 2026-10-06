@@ -12,10 +12,9 @@ namespace ZenEditor.Scripting
     /// PythonDLL / PythonHome / sys.path を解決する。
     ///
     /// 探索順:
-    ///   1) 環境変数 ZEN_PYTHON_HOME
-    ///   2) 実行ファイル隣の Python\
-    ///   3) このアセンブリ隣の Python\
-    /// 同梱(setup-python.ps1 で配置)を基本とし、開発時は環境変数で差し替え可能にする。
+    ///   1) 実行ファイル隣の Python\
+    ///   2) このアセンブリ隣の Python\
+    /// 同梱(setup-python.ps1 で配置)だけを使う(場所を外から差し替える手段は無い)。
     /// </summary>
     public static class PythonRuntimeLocator
     {
@@ -25,8 +24,8 @@ namespace ZenEditor.Scripting
         {
             string home = FindHome()
                 ?? throw new DirectoryNotFoundException(
-                    "同梱 CPython が見つかりません。setup-python.ps1 を実行して Python\\ を配置するか、" +
-                    "環境変数 ZEN_PYTHON_HOME を CPython のフォルダに設定してください。");
+                    "同梱 CPython が見つかりません。setup-python.ps1 を実行して Python\\ を配置してください。探した場所: " +
+                    string.Join(" ; ", CandidateBaseDirs().Select(d => Path.Combine(d, "Python"))));
 
             string? dll = Directory.EnumerateFiles(home, "python3*.dll")
                 .FirstOrDefault(f => Regex.IsMatch(
@@ -54,12 +53,6 @@ namespace ZenEditor.Scripting
 
         private static string? FindHome()
         {
-            string? env = Environment.GetEnvironmentVariable("ZEN_PYTHON_HOME");
-            if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env))
-            {
-                return env;
-            }
-
             foreach (string baseDir in CandidateBaseDirs())
             {
                 string candidate = Path.Combine(baseDir, "Python");

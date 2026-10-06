@@ -32,6 +32,9 @@ namespace ZenEditor.Operations.Contracts
         [Option("no-telemetry", Description = "Do not attach listeners (measures the overhead of the measurement itself; only the total time is reported)")]
         public bool NoTelemetry { get; init; }
 
+        [Option("timeline", Description = "Also write every span of a run as a Chrome trace (open in Perfetto / chrome://tracing). Each run overwrites the file, so use it with --repeat 1. Ignored with --no-telemetry")]
+        public string? Timeline { get; init; }
+
         [Option("timeout-seconds", Description = "Fail a run that does not finish within this many seconds (its process tree is killed; every run is measured in its own child process)")]
         public int TimeoutSeconds { get; init; } = 1800;
     }

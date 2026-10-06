@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // 画面フェード + 見え方の先読み(interop v37。VideoMemoryBudget.md §8.2 段階 5)が C#(Screen / Camera.*Prefetch*)から
 // native の IViewPresentation まで届くか。C# 側(SelfTest/PresentationProbeScript.cs)が呼び、結果を transform に書く。
@@ -47,7 +48,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

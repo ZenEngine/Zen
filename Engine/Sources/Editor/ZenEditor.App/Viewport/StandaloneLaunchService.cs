@@ -151,7 +151,10 @@ namespace ZenEditor.App.Viewport
             }
         }
 
-        /// <summary><c>zen cook &lt;level&gt; --project &lt;znproj&gt; --runtime --closure</c>(出力は Output Log へ)。</summary>
+        /// <summary>
+        /// <c>zen cook &lt;level&gt; --project &lt;znproj&gt; --runtime --closure</c>(出力は Output Log へ)。
+        /// cook 用ツールの構成はエディタと同じものを引数で渡す(構成が違うと cook のキャッシュが別になり、エディタの cook 結果を使えない)。
+        /// </summary>
         private async Task<bool> CookClosureAsync(string zenExe, string levelPath)
         {
             var start = new ProcessStartInfo(zenExe)
@@ -167,6 +170,8 @@ namespace ZenEditor.App.Viewport
             start.ArgumentList.Add(EditorPaths.ProjectFile);
             start.ArgumentList.Add("--runtime");
             start.ArgumentList.Add("--closure");
+            start.ArgumentList.Add(EngineTools.CookToolsConfigurationOption);
+            start.ArgumentList.Add(EngineTools.FolderOf(EngineTools.CookToolsConfiguration));
 
             using var process = new Process { StartInfo = start };
             process.OutputDataReceived += (_, e) => LogCookLine(e.Data, LogLevel.Info);
@@ -214,28 +219,11 @@ namespace ZenEditor.App.Viewport
         }
 
         /// <summary>
-        /// zen.exe の場所: 環境変数 ZEN_CLI_EXE → dev レイアウト
+        /// zen.exe の場所。MCP の設定(Help メニュー)と同じ探索 = エディタと同じフォルダ → dev レイアウト
         /// (<c>&lt;Editor&gt;/ZenEditor.App/bin/&lt;Config&gt;/&lt;tfm&gt;</c> → <c>&lt;Editor&gt;/ZenEditor.CLI/bin/&lt;Config&gt;/&lt;tfm&gt;/zen.exe</c>)。
         /// </summary>
-        private static string? ResolveZenCli()
-        {
-            string? env = Environment.GetEnvironmentVariable("ZEN_CLI_EXE");
-            if (!string.IsNullOrEmpty(env))
-            {
-                return File.Exists(env) ? env : null;
-            }
-            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string tfm = Path.GetFileName(baseDir);
-            string config = Path.GetFileName(Path.GetDirectoryName(baseDir) ?? string.Empty);
-            string? appProject = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(baseDir))); // …/ZenEditor.App
-            string? editorRoot = appProject == null ? null : Path.GetDirectoryName(appProject);                // …/Editor
-            if (editorRoot == null)
-            {
-                return null;
-            }
-            string candidate = Path.Combine(editorRoot, "ZenEditor.CLI", "bin", config, tfm, "zen.exe");
-            return File.Exists(candidate) ? candidate : null;
-        }
+        private static string? ResolveZenCli() =>
+            ZenEditor.Operations.Headless.McpClientConfig.ResolveZenExeFromEditor(AppContext.BaseDirectory);
 
         private void Fail(string message)
         {

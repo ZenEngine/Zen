@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include "ScriptTestManagedDirectory.h"
 
 // 検証ループ(Docs/Design/GameVerificationLoop.md): simulation tick・seed 付き乱数・状態のハッシュ・入力注入・playtest.run を
 // C# ホストをヘッドレスで動かして確かめる。ZenManaged.dll が無い環境ではスキップ。
@@ -49,7 +50,7 @@ namespace zen
 				world.Subsystems().Register<WorldGameClock>();
 				world.Subsystems().Register<WorldGameSettings>();
 				world.Subsystems().Register<WorldGameplayGate>();
-				if (!host.Initialize(ScriptHostDesc{}))
+				if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					return false;
 				}

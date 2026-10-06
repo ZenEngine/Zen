@@ -12,6 +12,7 @@
 #include <sstream>
 #include <string>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // スクリプト型 schema(<Project>/Intermediate/Reflection/scripts.schema.json と同じ出力)が C# の継承関係を運ぶことを
 // 実 CoreCLR 経由で検証する(ScriptData.md §1)。SelfTest の SchemaProbeBase(抽象)→ SchemaProbeDerived を使う。
@@ -51,32 +52,21 @@ namespace zen::test
 			}
 			return JsonValue{};
 		}
-
-		/** 環境変数をテストの間だけ立てる(CoreCLR はプロセスの環境ブロックを読む)。 */
-		struct ScopedEnvironment final
-		{
-			explicit ScopedEnvironment(const wchar_t* name) : _name{ name } { ::SetEnvironmentVariableW(_name, L"1"); }
-			~ScopedEnvironment() { ::SetEnvironmentVariableW(_name, nullptr); }
-			ScopedEnvironment(const ScopedEnvironment&) = delete;
-			ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
-			const wchar_t* _name;
-		};
 	}
 
 	TEST(ScriptSchemaHierarchyTest, RecordsCarryRealSuperChainAndInheritedDefaults)
 	{
-		const ScopedEnvironment includeSelfTest{ L"ZEN_SCRIPT_SCHEMA_SELFTEST" };
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
 
 		const zen::test::TempDirectory scratch{ "zen-script-schema-hierarchy" };
 		const std::filesystem::path path{ scratch / "zen-script-schema-hierarchy.json" };
-		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str()));
+		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str(), true)); // true = SelfTest の型も出す(検証の対象)
 		host.Shutdown();
 
 		std::ifstream stream{ path, std::ios::binary };

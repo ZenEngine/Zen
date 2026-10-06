@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // C# の Effect サービス(Spawn / SetInput / Stop。interop v25)を実 CoreCLR 経由で検証する(Docs/Design/EffectSystem.md §7)。
 // 描画(EffectFeature)は無い = コンポーネントに載った値(資産参照・Input の上書き・Playing)を World で観測する。
@@ -41,7 +42,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

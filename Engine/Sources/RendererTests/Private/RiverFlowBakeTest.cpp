@@ -1,10 +1,14 @@
 #include <ZnRenderer/RiverFlowBake.h>
 #include <ZnRenderer/RiverFeature.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <iterator>
 #include <numbers>
+#include <string>
 #include <vector>
 
 // 川の流れの焼き込み(Docs/Design/River.md §7): 格子の張り方・LBM-SWE の流れ(直線 / 島の後ろの渦 / 曲がり)・泡・帯の座標への写し。
@@ -73,16 +77,13 @@ namespace zen::test
 			}
 		}
 
-		/** 開発用: along 流速と泡を文字で描く(`RIVER_FLOW_DUMP=1` のときだけ)。 */
+		/** 開発用: along 流速と泡を文字で描く(テスト exe の引数 `--river-flow-dump` があるときだけ)。 */
 		void Dump(const char* title, const RiverFlowDomain& domain, const RiverFlowField& field, float x0, float x1, float z0, float z1, float step)
 		{
-			char* env{ nullptr };
-			size_t len{ 0 };
-			if (_dupenv_s(&env, &len, "RIVER_FLOW_DUMP") != 0 || env == nullptr)
+			if (!PlatformMisc::FindCommandLineOption(L"--river-flow-dump", nullptr, 0))
 			{
 				return;
 			}
-			free(env);
 			std::printf("---- %s (steps=%u fluid=%u cell=%.2f)\n", title, field.steps, field.fluidCells, domain.cellSize);
 			for (float z = z1; z >= z0; z -= step)
 			{
@@ -407,15 +408,14 @@ namespace zen::test
 
 	TEST(RiverFlowBake, DumpedDomainFromRealTerrain)
 	{
-		// 実地形の焼きの入力(r.River.DumpFlowDomain で書いたもの)を RIVER_DOMAIN_FILE で渡すと、同じ焼きを回して診断を出す。
-		char* file{ nullptr };
-		size_t len{ 0 };
-		if (_dupenv_s(&file, &len, "RIVER_DOMAIN_FILE") != 0 || file == nullptr)
+		// 実地形の焼きの入力(r.River.DumpFlowDomain で書いたもの)をテスト exe の引数 --river-domain-file=<path> で渡すと、
+		// 同じ焼きを回して診断を出す。--river-flow-dump = 中心線基準の地図も描く / --river-flow-sweep = 流れの設定の候補も比べる。
+		wchar_t file[1024]{};
+		if (!PlatformMisc::FindCommandLineOption(L"--river-domain-file", file, std::size(file)) || file[0] == L'\0')
 		{
-			GTEST_SKIP() << "RIVER_DOMAIN_FILE が無い";
+			GTEST_SKIP() << "--river-domain-file=<path> が無い";
 		}
-		const std::u8string path{ reinterpret_cast<const char8_t*>(file) };
-		free(file);
+		const std::u8string path{ std::filesystem::path{ file }.u8string() };
 		RiverFlowDomain domain{};
 		std::vector<RiverRibbonSample> samples{};
 		ASSERT_TRUE(LoadRiverFlowDomain(path.c_str(), domain, samples));
@@ -495,12 +495,9 @@ namespace zen::test
 						sp / cells, static_cast<double>(rev) / cells, fm / cells);
 				}
 			}
-			// 中心線基準の地図(RIVER_FLOW_DUMP 時): 'R' = 逆流(along < 0)、それ以外 = 速さ(平均 1 の正規化)の濃淡。
-			char* env{ nullptr };
-			size_t envLen{ 0 };
-			if (_dupenv_s(&env, &envLen, "RIVER_FLOW_DUMP") == 0 && env != nullptr)
+			// 中心線基準の地図(--river-flow-dump 時): 'R' = 逆流(along < 0)、それ以外 = 速さ(平均 1 の正規化)の濃淡。
+			if (PlatformMisc::FindCommandLineOption(L"--river-flow-dump", nullptr, 0))
 			{
-				free(env);
 				const uint32_t stride{ 3 };
 				const uint32_t width{ domain.tilesX * 16 }, height{ domain.tilesZ * 16 };
 				for (int32_t z = static_cast<int32_t>(height) - 1; z >= 0; z -= static_cast<int32_t>(stride))
@@ -519,13 +516,10 @@ namespace zen::test
 				}
 			}
 		}
-		// 流れの設定の候補を比べる(逆流の割合・水際の速さ・芯の速さ・泡)。RIVER_FLOW_SWEEP があるときだけ(重い)。
+		// 流れの設定の候補を比べる(逆流の割合・水際の速さ・芯の速さ・泡)。--river-flow-sweep があるときだけ(重い)。
 		{
-			char* sweepEnv{ nullptr };
-			size_t sweepLen{ 0 };
-			if (_dupenv_s(&sweepEnv, &sweepLen, "RIVER_FLOW_SWEEP") == 0 && sweepEnv != nullptr)
+			if (PlatformMisc::FindCommandLineOption(L"--river-flow-sweep", nullptr, 0))
 			{
-				free(sweepEnv);
 				struct FlowCandidate final { const char* name; float tau, friction, lengths, shallow, froude; bool bySpeed; };
 				for (const FlowCandidate c : {
 					FlowCandidate{ "current", 0.515f, 0.003f, 0.0f, 0.0f, 0.3f, false },

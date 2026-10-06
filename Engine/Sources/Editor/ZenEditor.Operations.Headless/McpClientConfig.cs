@@ -14,9 +14,6 @@ namespace ZenEditor.Operations.Headless
     /// </summary>
     public static class McpClientConfig
     {
-        /// <summary>zen の場所を上書きする環境変数(配布レイアウトが dev と違うとき)。</summary>
-        public const string ZenExeVariable = "ZEN_CLI_EXE";
-
         private static readonly JsonSerializerOptions Indented = new()
         {
             WriteIndented = true,
@@ -55,17 +52,12 @@ namespace ZenEditor.Operations.Headless
         }
 
         /// <summary>
-        /// エディタから見た zen の実行ファイル: 環境変数 → エディタと同じフォルダ → dev レイアウト
+        /// エディタから見た zen の実行ファイル: エディタと同じフォルダ(配布レイアウト)→ dev レイアウト
         /// (<c>&lt;Editor&gt;/ZenEditor.App/bin/&lt;Config&gt;/&lt;tfm&gt;/</c> ↔ <c>&lt;Editor&gt;/ZenEditor.CLI/bin/&lt;Config&gt;/&lt;tfm&gt;/zen.exe</c>)。
         /// 見つからなければ null(呼び手は黙って進まず、何が無いかを出す)。
         /// </summary>
         public static string? ResolveZenExeFromEditor(string editorBaseDirectory)
         {
-            string? env = Environment.GetEnvironmentVariable(ZenExeVariable);
-            if (!string.IsNullOrEmpty(env))
-            {
-                return File.Exists(env) ? Path.GetFullPath(env) : null;
-            }
             string baseDir = editorBaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string exeName = OperatingSystem.IsWindows() ? "zen.exe" : "zen";
             string beside = Path.Combine(baseDir, exeName);

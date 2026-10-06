@@ -62,7 +62,7 @@ namespace ZenEditor.CLI.Handlers
             string exe = ResolveRuntimeExe(request.Exe);
             if (!File.Exists(exe))
             {
-                throw new OperationException($"Runtime executable not found: {exe} (use --exe or set ZEN_RUNTIME_EXE).",
+                throw new OperationException($"Runtime executable not found: {exe} (build the runtime, or pass --exe <path>).",
                     OperationExitCode.InvalidArguments);
             }
 
@@ -224,7 +224,7 @@ namespace ZenEditor.CLI.Handlers
         }
 
         /// <summary>
-        /// --exe → ZEN_RUNTIME_EXE → dev レイアウト(zen.exe から上方向に binaries/win64 を探し、zen.exe と同じ構成
+        /// --exe → dev レイアウト(zen.exe から上方向に binaries/win64 を探し、zen.exe と同じ構成
         /// (Debug→debug / Release→retail)→ 他の構成の順)。エディタ側の RuntimeLocator と同じ規則。
         /// </summary>
         internal static string ResolveRuntimeExe(string? explicitPath)
@@ -232,11 +232,6 @@ namespace ZenEditor.CLI.Handlers
             if (!string.IsNullOrEmpty(explicitPath))
             {
                 return Path.GetFullPath(explicitPath);
-            }
-            string? env = Environment.GetEnvironmentVariable("ZEN_RUNTIME_EXE");
-            if (!string.IsNullOrEmpty(env))
-            {
-                return env;
             }
 #if DEBUG
             string[] configs = { "debug", "profile", "retail" };

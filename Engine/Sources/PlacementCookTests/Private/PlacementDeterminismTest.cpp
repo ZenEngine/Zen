@@ -1,15 +1,16 @@
-#define _CRT_SECURE_NO_WARNINGS // std::getenv(既知値の印字スイッチ)
 #include "TestWorld.h"
 #include <ZnPlacementCook/PlacementBake.h>
 #include <ZnPlacementCook/PlacementHash.h>
 #include <ZnPlacementCook/PlacementViability.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <cstdio>
 #include <cstdlib>
 #include <gtest/gtest.h>
 
 // 環境横断の決定性(§6.2「保証環境」)。固定入力の結果ハッシュを既知値として固定する。
 // Debug/Profile・別 CPU・別 OS で同じ値になることが契約(値が変わる変更 = 焼き結果の破壊 = 意図的なら既知値を更新)。
-// 既知値の取り方: 環境変数 ZEN_PLACEMENT_PRINT_GOLDEN=1 で実行すると値を印字する。
+// 既知値の取り方: テスト exe の引数 --placement-print-golden を付けて実行すると値を印字する
+// (Zen-PlacementCookTests.exe --gtest_filter=PlacementDeterminism.* --placement-print-golden)。
 namespace
 {
 	using namespace zen;
@@ -58,7 +59,7 @@ TEST(PlacementDeterminism, GoldenHashesAreStable)
 	size_t count{ 0 };
 	for (const PlacedSectorResult& s : r.sectors) count += s.instances.size();
 	const uint64_t hash{ HashPlacementResult(r) };
-	if (std::getenv("ZEN_PLACEMENT_PRINT_GOLDEN") != nullptr)
+	if (PlatformMisc::FindCommandLineOption(L"--placement-print-golden", nullptr, 0))
 	{
 		std::printf("golden: count=%zu hash=0x%016llX mix=0x%016llX id=0x%016llX rnd=0x%08X noise=0x%08X\n", count,
 			static_cast<unsigned long long>(hash),
