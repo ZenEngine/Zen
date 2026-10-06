@@ -26,6 +26,7 @@
 //   カメラ追従の窓(中心 dispCenter・半幅 dispExtent。地形ローカル XZ)に R16F 高さ差分を置き、窓内の頂点は
 //   バイリニアで読んだ差分を表示高さに足す。窓外は 0。フラグ R8 は種別用に束ねるだけ(頂点生成は読まない)。
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Terrain.NodeMask;
 
 struct TerrainVertexGenConstants
 {
@@ -241,19 +242,10 @@ void EvaluateDisplayed(int x, int z, out float outHeight, out float3 outNormal)
     outNormal = normalize(normal);
 }
 
-static const uint kHoleMaterialId = 255;
-
-// 頂点 (x,z) が穴(ID 255)か。範囲外は clamp(境界列は隣ノードと共有 = 同じ ID)。
+// 頂点 (x,z) が穴(ID 255)か。規則は ZnShaders.Terrain.NodeMask(遠景影の深度描画と共有)。
 bool IsHoleVertex(int x, int z)
 {
-    if (gTerrainVertexGen.materialIdSrv == kInvalidSrv)
-    {
-        return false;
-    }
-    const int last = int(gTerrainVertexGen.samplesPerNode) - 1;
-    Texture2DArray<float> tex = (DescriptorHandle<Texture2DArray<float>>)gTerrainVertexGen.materialIdSrv;
-    const float v = tex.Load(int4(clamp(x, 0, last), clamp(z, 0, last), 0, 0));
-    return uint(v * 255.0 + 0.5) == kHoleMaterialId;
+    return TerrainIsHoleVertex(gTerrainVertexGen.materialIdSrv, x, z, int(gTerrainVertexGen.samplesPerNode));
 }
 
 // 表面変位バッファ(窓内なら高さ差分をバイリニアで返す。窓外/無効は 0)。
@@ -301,8 +293,8 @@ void CsTerrainVertexGen(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
     const uint px = patch % kPatchesPerSide;
     const uint pz = patch / kPatchesPerSide;
     // 有効範囲外の頂点は境界頂点へ畳む(位置・高さ・法線が境界頂点と完全一致 = 退化三角形 = 描かれない)。
-    int x = min(int(px * 8 + local % kPatchVerticesSide), int(gTerrainVertexGen.validQuadsX));
-    int z = min(int(pz * 8 + local / kPatchVerticesSide), int(gTerrainVertexGen.validQuadsZ));
+    int x = TerrainClampToValidQuads(int(px * 8 + local % kPatchVerticesSide), gTerrainVertexGen.validQuadsX);
+    int z = TerrainClampToValidQuads(int(pz * 8 + local / kPatchVerticesSide), gTerrainVertexGen.validQuadsZ);
 
     // 穴: 同じ主対角線上の穴の連なりの先頭(パッチ内)へ写す(ヘッダの説明)。3 頂点とも穴の三角形は面積 0。
     if (IsHoleVertex(x, z))

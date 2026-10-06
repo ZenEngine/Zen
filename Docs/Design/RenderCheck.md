@@ -176,6 +176,22 @@
 設計 = `GltfFeatureTests.md`。シナリオは生成物(`Engine/Tools/RenderCheck/GltfFeatureTests/Import-GltfFeatureTests.ps1` が書く。手で編集しない)。
 Sandbox はリポジトリ管理外なので、検証機ではまずスクリプトでステージ(レベル)を作ってから回す。
 
+## 6d. 遠景影のシナリオ(`distant-shadows.json`)
+
+設計 = `DistantShadows.md`。レベル `PL_DistantShadows`(合成 2km 地形 + 太陽高度 10°)は生成物(`Engine/Tools/RenderCheck/DistantShadows/make_level.py`
+が .r16 を式から作り、`assets create` / `terrain import-heightmap` / `level entity create` / `level set` / `cook --runtime --closure` で組む)。
+Sandbox は git 管理外なので、検証機ではまずスクリプトで作る(Profile の cook ツールが無い機では `--cook-tools-config debug`)。
+
+| 撮影 | 条件 | 役割 |
+|---|---|---|
+| `cam1_lit` / `cam2_lit` | 既定(`r.Shadow.Far=1`) | 谷底から丘越しに稜線の影の縁を見る / 稜線上から谷(1.2km の影)を見下ろす |
+| `cam*_farOff` | `r.Shadow.Far=0` | 感度の保証(CSM 60m の外に影が無い) |
+| `cam*_visualize` | `r.Shadow.Visualize=1` | 遠景の被覆画素のマゼンタ・ティントが描かれること |
+
+検査と 2026-10-06 の実測: `differs(lit, farOff)` cam1 22.1% / cam2 51.0%(下限 10%)、`differs(lit, visualize)` 54.7% / 52.5%(下限 5%)。
+全撮影 `r.AA=0`: この地形レベルは TAA 有効だと同じフレームで 2 回撮っても全画面に ±1 LSB の差(0.2%)が散る(`r.Shadow.Far=0` でも再現 =
+遠景影とは無関係。`r.AA=0` で完全一致。地形ノードの非同期生成のタイミングが TAA 履歴に残る疑い・未確認)。影の検査にアンチエイリアスは要らない。
+
 ## 7. 採らないもの
 
 - **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、

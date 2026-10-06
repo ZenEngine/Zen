@@ -318,7 +318,8 @@ namespace zen
 						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask);
+							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
+							scene->GetTerrainFeature().SurfaceWrites(graph)); // 地形の合成地表(今フレーム書き)への依存
 					}
 					else
 					{
@@ -342,7 +343,8 @@ namespace zen
 						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask);
+							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
+							scene->GetTerrainFeature().SurfaceWrites(graph)); // 地形の合成地表(今フレーム書き)への依存
 					}
 					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
 					// 次フレームの相1 がこれを prev として引く。オクルーダにレガシーも含める。

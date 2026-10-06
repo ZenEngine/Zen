@@ -67,7 +67,9 @@ namespace
 		}
 	}
 
-	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showPassTimings)
+	// passFilter = stats.GPU.Filter(パス名に含まれる部分文字列。空 = 全パス。1080p では 20 行しか見えないので絞る用)。
+	void DrawStatsOverlay(const zen::RenderGraphProfiler& profiler, uint32_t renderWidth, uint32_t renderHeight, bool showPassTimings,
+		const char* passFilter)
 	{
 		const ImGuiIO& io{ ImGui::GetIO() };
 		const float frameMs{ io.DeltaTime * 1000.0f };
@@ -121,9 +123,13 @@ namespace
 			float y{ top + lineHeight * 4.5f };
 			for (const zen::RenderGraphProfiler::PassTiming& timing : profiler.GetLatestTimings())
 			{
+				const char* passName{ reinterpret_cast<const char*>(timing.passName.GetData()) };
+				if (passFilter != nullptr && passFilter[0] != '\0' && std::strstr(passName, passFilter) == nullptr)
+				{
+					continue;
+				}
 				char passLine[160]{};
-				std::snprintf(passLine, sizeof(passLine), "%-24s %6.3f ms",
-					reinterpret_cast<const char*>(timing.passName.GetData()), timing.milliseconds);
+				std::snprintf(passLine, sizeof(passLine), "%-24s %6.3f ms", passName, timing.milliseconds);
 				drawText(y, passLine, costColor(timing.milliseconds * 8.0)); // 2ms 超で黄、4ms 超で赤
 				y += lineHeight;
 			}
@@ -137,6 +143,7 @@ namespace
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
 	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"FPS/解像度/CPU/GPU(壁時計)を表示" };
 	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"パス別の GPU 時間内訳を表示(合計は stats.FPS 側)" };
+	zen::CVarString g_cvarStatsGpuFilter{ u8"stats.GPU.Filter", u8"", u8"stats.GPU の表示をパス名にこの文字列を含むものだけに絞る(空 = 全パス)" };
 	// 既定 OFF。ウィンドウが複数ある(エディタ+アセットプレビュー等)と、窓ごとの Present が同一スレッドで
 	// 順に vblank 待ちに入り、開いた瞬間にアプリ全体のフレームレートが落ちる。ペーシングは vsync ではなく
 	// フレームリミッタ(r.MaxFPS)が単一の決定として担う。vsync は窓によらず一様に適用する。
@@ -731,7 +738,8 @@ namespace zen
 		{
 			if (g_cvarStatsFps.Get())
 			{
-				DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get());
+				DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get(),
+					reinterpret_cast<const char*>(g_cvarStatsGpuFilter.Get().c_str()));
 			}
 			if (g_cvarShowDemo.Get())
 			{

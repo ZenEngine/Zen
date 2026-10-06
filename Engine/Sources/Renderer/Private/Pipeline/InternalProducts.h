@@ -1,7 +1,8 @@
 #pragma once
 // Renderer 内部の成果タグ(パス私有型を持つ。公開面には出さない)。組み込みノードだけが読む。
 #include <ZnRenderer/Pipeline/RenderPipelineProducts.h>
-#include "../Shadow/CascadedShadowRenderer.h" // ShadowOutput
+#include "../Shadow/CascadedShadowRenderer.h"
+#include "../Shadow/FarTerrainShadowRenderer.h" // ShadowOutput
 #include "../Shadow/LocalShadowRenderer.h"    // LocalShadowOutput
 #include "../Shadow/MeshletShadowPass.h"      // MeshletShadowContext
 #include "../VisBuffer/MeshletCullPass.h"     // MeshletCullOutputs
@@ -31,6 +32,7 @@ namespace zen
 		{
 			ShadowOutput sun{};
 			LocalShadowOutput local{};
+			FarShadowOutput farShadow{};                           // 遠景影(地形カスケード。valid=false = なし)
 			CascadedShadowRenderer* csmRenderer{ nullptr }; // 定数充填(Settings)のためのレンダラ(Shadow ノード所有)
 			LocalShadowRenderer* localRenderer{ nullptr };
 		};

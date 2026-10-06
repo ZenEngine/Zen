@@ -198,4 +198,107 @@ namespace zen
 		output.count = kCount;
 		return output;
 	}
+
+	FarShadowFitOutput FitFarShadow(const FarShadowFitParams& params)
+	{
+		FarShadowFitOutput output{};
+		const float lightLen{ params.lightDirection.Length() };
+		if (params.farDistance <= 0.0f || lightLen <= 1e-6f || params.resolution == 0)
+		{
+			return output;
+		}
+		const Vector3f lightForward{ params.lightDirection * (1.0f / lightLen) };
+		// 太陽が地平線以下(光が上向き・水平)では遠景影を作らない(CSM と同じく呼び手が 1.0 へ落とす)。
+		if (lightForward.GetY() >= -1e-3f)
+		{
+			return output;
+		}
+		// ライト基底(FitCascades と同じ作り方 = 同じ太陽方向なら同じ基底)。
+		const Vector3f seed{ (std::abs(lightForward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
+		const Vector3f lightRight{ Vector3f::Cross(seed, lightForward).NormalizedUnsafe() };
+		const Vector3f lightUp{ Vector3f::Cross(lightForward, lightRight) };
+		const Vector3f lightBack{ -lightForward.GetX(), -lightForward.GetY(), -lightForward.GetZ() };
+
+		// ---- 受光箱: XZ はカメラ中心 ± farDistance、Y は地形 min .. 地形 max + 受光余白。 ----
+		const float minY{ std::fmin(params.terrainMinY, params.terrainMaxY) };
+		const float maxYTerrain{ std::fmax(params.terrainMinY, params.terrainMaxY) };
+		const float maxY{ maxYTerrain + std::fmax(params.receiverHeightMargin, 0.0f) };
+		const float cx{ params.cameraPosition.GetX() };
+		const float cz{ params.cameraPosition.GetZ() };
+		const float r{ params.farDistance };
+		const Vector3f center{ cx, 0.5f * (minY + maxY), cz };
+
+		// ---- ライト空間 XY の半径 = 受光箱 8 隅のライト基底への射影の最大(正方形)。 ----
+		float radius{ 0.0f };
+		float receiverDepthMax{ -1e30f };
+		float receiverDepthMin{ 1e30f };
+		for (uint32_t corner{ 0 }; corner < 8; ++corner)
+		{
+			const Vector3f p{ (corner & 1u) ? cx + r : cx - r, (corner & 2u) ? maxY : minY, (corner & 4u) ? cz + r : cz - r };
+			const Vector3f d{ p - center };
+			radius = std::fmax(radius, std::fmax(std::abs(Dot3(lightRight, d)), std::abs(Dot3(lightUp, d))));
+			const float depth{ Dot3(lightForward, d) }; // 光の進行方向が正(= 光源から遠い)
+			receiverDepthMax = std::fmax(receiverDepthMax, depth);
+			receiverDepthMin = std::fmin(receiverDepthMin, depth);
+		}
+		// スナップで中心が最大 1 テクセル動くので、2 テクセルぶんの余白を足してから量子化(隅が clip の外へ出ない)。
+		radius += 2.0f * (2.0f * radius) / static_cast<float>(params.resolution);
+		radius = std::ceil(radius * 16.0f) / 16.0f;
+		const float texelWorldSize{ (2.0f * radius) / static_cast<float>(params.resolution) };
+
+		// ---- キャスタ箱: 受光箱を太陽の水平方向(光が来る側)へ延ばす。延長 = 高さ幅 / tan(太陽高度)、上限 casterReach。 ----
+		const float horizontalLen{ std::sqrt(lightForward.GetX() * lightForward.GetX() + lightForward.GetZ() * lightForward.GetZ()) };
+		const float heightRange{ std::fmax(maxYTerrain - minY, 0.0f) };
+		float reach{ 0.0f };
+		Vector3f reachDir{ 0.0f, 0.0f, 0.0f };
+		if (horizontalLen > 1e-4f)
+		{
+			// 光は lightForward の向きに進む = 光源は -lightForward 側。水平成分の逆向きが「太陽側」。
+			reachDir = Vector3f{ -lightForward.GetX() / horizontalLen, 0.0f, -lightForward.GetZ() / horizontalLen };
+			const float tanElevation{ -lightForward.GetY() / horizontalLen }; // 高度角の tan(> 0)
+			reach = std::fmin(heightRange / std::fmax(tanElevation, 1e-4f), std::fmax(params.casterReach, 0.0f));
+		}
+		float casterDepthMin{ receiverDepthMin };
+		for (uint32_t corner{ 0 }; corner < 8; ++corner)
+		{
+			const Vector3f base{ (corner & 1u) ? cx + r : cx - r, (corner & 2u) ? maxYTerrain : minY, (corner & 4u) ? cz + r : cz - r };
+			const Vector3f p{ base + reachDir * reach };
+			casterDepthMin = std::fmin(casterDepthMin, Dot3(lightForward, p - center));
+		}
+
+		// ---- 深度幅の下限(平坦地 × 真上の太陽で幅ゼロにしない)。両側へ均等に広げる。 ----
+		float depthNear{ casterDepthMin };
+		float depthFar{ receiverDepthMax };
+		const float minRange{ std::fmax(params.minDepthRange, 1.0f) };
+		if (depthFar - depthNear < minRange)
+		{
+			const float pad{ 0.5f * (minRange - (depthFar - depthNear)) };
+			depthNear -= pad;
+			depthFar += pad;
+		}
+		// 法線オフセット・ラスタのバイアス分の余白(テクセル数個分)。
+		const float depthMargin{ 4.0f * texelWorldSize };
+		depthNear -= depthMargin;
+		depthFar += depthMargin;
+
+		// ---- テクセルスナップ(ライト基底の XY で中心を丸める)。 ----
+		Vector3f snappedCenter{ center };
+		{
+			const float px{ Dot3(lightRight, center) };
+			const float py{ Dot3(lightUp, center) };
+			const float sx{ std::floor(px / texelWorldSize) * texelWorldSize };
+			const float sy{ std::floor(py / texelWorldSize) * texelWorldSize };
+			snappedCenter += lightRight * (sx - px) + lightUp * (sy - py);
+		}
+
+		// ---- ライト view + ortho(標準 Z)。eye = 中心から光源側へ -depthNear 戻した点(depthNear は負)。 ----
+		const Vector3f eye{ snappedCenter + lightForward * depthNear };
+		const float farZ{ depthFar - depthNear };
+		output.viewProj = MakeOrthoStandardZ(radius, farZ) * MakeLightView(lightRight, lightUp, lightBack, eye);
+		output.texelWorldSize = texelWorldSize;
+		output.casterReachXZ = reach;
+		output.casterReachDirXZ = reachDir;
+		output.valid = true;
+		return output;
+	}
 }

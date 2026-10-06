@@ -66,6 +66,9 @@ internal static partial class DependencyScanner
     [GeneratedRegex("#include\\s+\"([^\"]+)\"")]
     private static partial Regex IncludeRegex();
 
-    [GeneratedRegex("^\\s*import\\s+([A-Za-z0-9_.]+)\\s*;", RegexOptions.Multiline)]
+    // `import X;` と `__exported import X;`(再公開)の両方を依存に数える。再公開を拾わないと、間接依存
+    // (例: SceneLighting ← TranslucentPassConstants ← MeshGBuffer)の変更で依存元が再ビルドされず、
+    // C++ の生成ミラー(gLightingConstantsCB のネスト)とレイアウトが食い違う(2026-10-06 に発覚)。
+    [GeneratedRegex("^\\s*(?:__exported\\s+)?import\\s+([A-Za-z0-9_.]+)\\s*;", RegexOptions.Multiline)]
     private static partial Regex ImportRegex();
 }

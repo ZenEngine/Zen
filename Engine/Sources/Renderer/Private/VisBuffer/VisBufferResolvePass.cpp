@@ -206,7 +206,7 @@ namespace zen
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-		const float timeSeconds, const GBufferOutput& target, const RGTextureHandle legacyMask)
+		const float timeSeconds, const GBufferOutput& target, const RGTextureHandle legacyMask, const Span<const RGTextureHandle> extraReads)
 	{
 		const Span<const rhi::PipelineHandle> buckets{ scene.ResolveBuckets() };
 		// バケット数は quad エントリの 16bit 欄に収まる前提(実運用は数十〜数百)。超過分は分類 CS が対象外にする。
@@ -422,6 +422,12 @@ namespace zen
 				data.quadList = builder.Read(quadList, rhi::PipelineAccess::SrvCompute);
 				data.bucketInfo = builder.Read(bucketInfo, rhi::PipelineAccess::SrvCompute);
 				data.dispatchArgs = builder.Read(dispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				// マテリアル評価が bindless で直読みする、このグラフ内で書かれた永続テクスチャ(地形の合成地表)。
+				// 読みの宣言 = 書き手(グラフィックスキューの合成 CS)との依存辺 + SRV レイアウトへの遷移。index は使わない。
+				for (const RGTextureHandle extra : extraReads)
+				{
+					(void)builder.Read(graph.CreateSRV(extra), rhi::PipelineAccess::SrvCompute);
+				}
 				// 画素ごとに 1 回だけ書く(バケット間で重ならない)= dispatch 間の UAV バリアは不要。
 				// 旧内容に依存(クリア値の背景・レガシー描画の画素は書かない)= ReadWrite で生産者を保持する。
 				data.baseColor = builder.ReadWrite(graph.CreateUAV(target.baseColor));

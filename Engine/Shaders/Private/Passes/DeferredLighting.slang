@@ -292,12 +292,22 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     lit += emissiveAo.rgb;
 
     // ---- カスケード可視化(r.Shadow.Visualize): 受け持ちカスケードの色をティントする。 ----
+    //      近景の分割レンジ外で遠景影(地形カスケード)が被覆する画素はマゼンタ(DistantShadows.md)。帯のディザ昇格は描かない。
     if (gLightingConstants.shadowDebugCascades != 0 && gLightingConstants.shadowCascadeCount != 0)
     {
         const uint cascade = SelectShadowCascade(gLightingConstants, shadowViewDepth);
         if (cascade != 0xFFFFFFFF)
         {
             lit = lerp(lit, CascadeTint(cascade) * max(LumaRec601(lit), 0.05), 0.5);
+        }
+        else if (UseFarShadow(gLightingConstants))
+        {
+            float farCoverage;
+            const float farShadowUnused = SampleFarShadow(gLightingConstants, worldPos, N, farCoverage);
+            if (farCoverage < 1.0 && farShadowUnused >= 0.0)
+            {
+                lit = lerp(lit, kFarShadowTint * max(LumaRec601(lit), 0.05), 0.5);
+            }
         }
     }
 

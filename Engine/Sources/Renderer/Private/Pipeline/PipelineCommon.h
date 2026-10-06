@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnCore/Math/Matrix44.h>
 // パイプライン共通(組み込みステージが共有する CVar・純関数ヘルパ・ライティング定数の充填)。
 // RenderPipeline.md §3。ここに置くのは「複数ステージが読む」ものだけ(1 ステージ専用の CVar は各 .cpp)。
 #include <ZnRenderer/Pipeline/RenderFrame.h>
@@ -74,6 +75,11 @@ namespace zen
 	extern CVarInt GCVarOceanSkirt;
 	extern CVarInt GCVarOceanProfileDisable;
 	extern CVarFloat GCVarShadowDistance;
+	extern CVarInt GCVarShadowFar;
+	extern CVarFloat GCVarShadowFarDistance;
+	extern CVarFloat GCVarShadowFarNormalBias;
+	extern CVarFloat GCVarShadowFarReceiverHeight;
+	extern CVarFloat GCVarShadowFarCasterReach;
 	extern CVarInt GCVarShadowVisualize;
 	extern CVarInt GCVarShadowSdsm;
 	extern CVarInt GCVarShadowSdsmGpu;
@@ -194,10 +200,22 @@ namespace zen
 		float spotNormalOffset{ 0.0f };
 		float spotNearZ{ 0.05f };
 		float pointBias{ 0.0f };
+		// 遠景影(FarTerrainShadowRenderer。Docs/Design/DistantShadows.md)。farValid=false なら定数は無効 index(従来どおり)。
+		bool farValid{ false };
+		Matrix44f farViewProj{ Matrix44f::Identity };
+		float farDistance{ 0.0f };
+		float farNormalBiasWorld{ 0.0f };
+		float farInvResolution{ 0.0f };
 	};
 
 	[[nodiscard]] ShadowLightingParams MakeShadowLightingParams(CascadedShadowRenderer& csm,
 		LocalShadowRenderer& local, uint32_t debugCascades);
+	/**
+	* 遠景影(地形カスケード)の定数を足す(DistantShadows.md)。太陽影を引く全パス(遅延ライティング・水・半透明)が呼ぶ =
+	* 受光面の種類で遠景の有無が変わらない。farShadow.valid でなければ何もしない(= 無効 index のまま)。
+	* 呼び手は farShadow.map の Read 宣言と ShadowLightingSrvs::farShadow の充填も対で行う。
+	*/
+	void ApplyFarShadowLightingParams(ShadowLightingParams& params, const FarShadowOutput& farShadow);
 
 	/** シャドウマップの SRV(パスの Read 宣言を registry で解決したもの)。未使用は 0xFFFFFFFF。 */
 	struct ShadowLightingSrvs final
@@ -205,6 +223,7 @@ namespace zen
 		uint32_t cascades[ShadowOutput::kCascadeCount]{
 			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex };
 		uint32_t fit{ rhi::InvalidBindlessIndex };
+		uint32_t farShadow{ rhi::InvalidBindlessIndex }; // 遠景影の深度マップ(無効 = 遠景影なし)
 		uint32_t spots[LocalShadowOutput::kMaxShadowedSpots]{
 			rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex, rhi::InvalidBindlessIndex };
 		uint32_t points[LocalShadowOutput::kPointFaces]{

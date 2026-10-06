@@ -89,6 +89,7 @@ namespace zen
 		shadowSrvs.cascades[i] = registry.GetSrvIndex(reads.shadowMaps[i]);
 	}
 	shadowSrvs.fit = reads.shadowFit.IsValid() ? registry.GetSrvIndex(reads.shadowFit) : rhi::InvalidBindlessIndex;
+	shadowSrvs.farShadow = reads.farShadowMap.IsValid() ? registry.GetSrvIndex(reads.farShadowMap) : rhi::InvalidBindlessIndex;
 	for (uint32_t i{ 0 }; i < lighting.local.spotCount; ++i)
 	{
 		shadowSrvs.spots[i] = registry.GetSrvIndex(reads.spotShadowMaps[i]);
@@ -125,6 +126,8 @@ namespace zen
 		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
 		{
 			lighting.shadowParams = MakeShadowLightingParams(*shadowMaps.csmRenderer, *shadowMaps.localRenderer, 0u);
+			lighting.farShadow = shadowMaps.farShadow;
+			ApplyFarShadowLightingParams(lighting.shadowParams, lighting.farShadow); // 半透明も遠景影を受ける
 		}
 		return lighting;
 	}

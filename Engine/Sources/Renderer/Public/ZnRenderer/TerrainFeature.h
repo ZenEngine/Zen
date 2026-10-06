@@ -9,6 +9,8 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/SlotMap.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
@@ -119,6 +121,16 @@ namespace zen
 		void UpdateLod(const Vector3f& cameraPos, uint64_t frameIndex);
 		/** dirty ノードの頂点生成 CS。フレームで最初のグラフだけが実 dispatch。 */
 		void AddPasses(RenderGraph& graph, uint64_t frameIndex);
+		/**
+		* AddPasses(graph) がそのグラフで**書いた**地表テクスチャ(合成 Albedo / Normal / Params)の import ハンドル。
+		* 地形マテリアルのリゾルブは地表を bindless で直読みするので、これを読み手(VisBuffer リゾルブ)が builder.Read で
+		* 宣言しないと依存辺が張られない = リゾルブが async compute のとき合成(グラフィックスキュー・UAV)と並走して
+		* レイアウト不整合になる(2026-10-06 に GBV で発覚)。別のグラフを渡されたら空。
+		*/
+		[[nodiscard]] Span<const RGTextureHandle> SurfaceWrites(const RenderGraph& graph) const noexcept
+		{
+			return &graph == _surfaceWritesGraph ? Span<const RGTextureHandle>{ _surfaceWrites.data(), _surfaceWrites.size() } : Span<const RGTextureHandle>{};
+		}
 
 		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
 		/**
@@ -127,6 +139,21 @@ namespace zen
 		*/
 		[[nodiscard]] TerrainWorldDataGpu FirstWorldData() const;
 		[[nodiscard]] const TerrainInstance* GetInstance(TerrainHandle handle) const { return _instances.get(handle); }
+		/**
+		* 全インスタンスを走査する(terrain が null の空インスタンスは渡さない)。遠景影(FarTerrainShadowRenderer)が
+		* 常駐ノードの高さテクスチャを直接描くために使う。f(const TerrainInstance&)。
+		*/
+		template<typename TFunc>
+		void ForEachInstance(TFunc&& f) const
+		{
+			for (const TerrainInstance& instance : _instances)
+			{
+				if (instance.terrain != nullptr)
+				{
+					f(instance);
+				}
+			}
+		}
 		[[nodiscard]] uint32_t ActiveNodeCount() const noexcept { return _activeNodeCount; }
 
 		/** 全インスタンスの全ノードの地表を再合成する(層テーブル/ID マップの変更時)。 */
@@ -176,6 +203,8 @@ namespace zen
 		rhi::PipelineHandle _resolvePipeline{};   // 地形 resolve PS(1 バケット)
 		rhi::PipelineHandle _legacyPipeline{};    // MeshletPathSupported 用の有効な既定 PSO(レガシー経路は退化三角形)
 		dod::slot_map<TerrainInstance> _instances{};
+		std::vector<RGTextureHandle> _surfaceWrites{};          // SurfaceWrites()。AddPasses の先頭で空にする
+		const RenderGraph* _surfaceWritesGraph{ nullptr };
 		std::vector<rhi::BufferHandle> _vertexBufferPool{}; // 空きバッファ
 		std::unique_ptr<class TerrainSurfacePool> _surfacePool{};  // 地表合成テクスチャの貸与(Private/Features/TerrainSurfacePool.h)
 		rhi::PipelineHandle _surfaceComposePipeline{};

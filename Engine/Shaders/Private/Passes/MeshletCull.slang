@@ -433,6 +433,11 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
         return;
     }
+    // インスタンスのメッシュレットバッファ。スレッドごとに違う = nonuniform 必須(無いと未定義動作・GPU 検証 1451)。
+    // **この関数ではここで 1 回だけキャストし、以降は資源を渡す。** 同じ index を関数内で複数回キャストすると
+    // Slang がハンドル生成を 1 つに併合し、その際に nonuniform の印が落ちる(2026-10-06 に地形 + 板のシーンの GBV で発覚。
+    // 併合前の無印の生成が DXIL に残る)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
     // 除外フラグ(シャドウビューの hasMasked 等)。該当インスタンスはこのビューでは描かない
     // (レガシー経路が対で描く契約。ラスタステートが吸収していた条件をカリングが先に落とさない、の逆:
     //  ここは「経路ごと描き手を替える」ための明示除外)。
@@ -465,7 +470,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
         // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
         if (IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe)
-            && !IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance))
+            && !IsPagedMesh(meshletData, instance))
         {
             visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
             return;
@@ -479,16 +484,14 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // ページ化メッシュは LOD0 固定(clusterLodEnabled=0)でも DAG の経路(LOD0 の範囲を丸ごと描くと未常駐のクラスタを読む)。
     // ヘッダ読みは clusterLodEnabled=0(切り分け用)のときだけ。
     if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0
-        || IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance)))
+        || IsPagedMesh(meshletData, instance)))
     {
         reserveOffset = 0;
         reserveCount = instance.totalMeshletCount;
     }
     else
     {
-        // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。
-        // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+        // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。meshletData は関数冒頭の 1 回のキャスト。
         uint selectedLod = 0;
         if (gMeshletCull.lodPixelThreshold > 0.0)
         {

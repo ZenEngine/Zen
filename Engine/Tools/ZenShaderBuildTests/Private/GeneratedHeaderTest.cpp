@@ -583,6 +583,58 @@ bytecodeFormat = "dxil"
 	EXPECT_TRUE(Contains(header, "namespace zen::generated_test::targets::windows_dx12"));
 }
 
+// 依存走査は `__exported import`(再公開)も辿る。拾わないと、再公開経由の間接依存(例: SceneLighting ←
+// TranslucentPassConstants ← MeshGBuffer)を変えても依存元が再ビルドされず、C++ の生成ミラーとレイアウトが食い違う。
+TEST(ZenShaderBuildGeneratedHeaderTest, DependencyScanFollowsExportedImports)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+
+	const std::filesystem::path privateDir{ tempDir / "Private" };
+	const std::filesystem::path moduleDir{ privateDir / "Mods" };
+	const std::filesystem::path generatedDir{ tempDir / "Generated" };
+	std::error_code ec{};
+	std::filesystem::create_directories(moduleDir, ec);
+	ASSERT_FALSE(ec);
+
+	// Leaf(値を持つ)← Middle(__exported import で再公開)← Entry(Middle だけを import)
+	ASSERT_TRUE(WriteTextFile(moduleDir / "Leaf.slang", R"(module "Mods.Leaf";
+public static const float kLeafValue = 0.25;
+)"));
+	ASSERT_TRUE(WriteTextFile(moduleDir / "Middle.slang", R"(module "Mods.Middle";
+__exported import Mods.Leaf;
+)"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "ExportedEntry.slang", R"(import Mods.Middle;
+[shader("vertex")]
+float4 main(uint id : SV_VertexID) : SV_POSITION
+{
+	return float4(kLeafValue, 0, 0, 1);
+}
+)"));
+	const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+	ASSERT_TRUE(WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"));
+
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	const std::filesystem::path objDir{ generatedDir / "obj" / "targets" / "windows-dx12" };
+	const std::string deps{ ReadTextFile(objDir / "ExportedEntry.deps.json") };
+	EXPECT_TRUE(Contains(deps, "Middle.slang")) << deps;
+	EXPECT_TRUE(Contains(deps, "Leaf.slang")) << "再公開(__exported import)先が依存に入っていない: " << deps;
+}
+
 TEST(ZenShaderBuildGeneratedHeaderTest, ListShadersDiscoversShaderEntryPointsWithoutBuilding)
 {
 	const std::filesystem::path tempDir{ MakeTempDirectory() };

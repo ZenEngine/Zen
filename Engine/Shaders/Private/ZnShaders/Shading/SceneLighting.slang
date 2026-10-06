@@ -181,6 +181,14 @@ public struct LightingPassConstants
     public uint debugLightingPad0;
     public uint debugLightingPad1;
     public uint debugLightingPad2;
+
+    // ---- 遠景影(FarTerrainShadowRenderer。Docs/Design/DistantShadows.md)。近景 CSM の外側を受ける地形だけの正射影深度。 ----
+    // farShadowMapIndices.x = 深度マップ SRV(無効 = 遠景影なし = 従来どおり)。.y = 予備(M2 の 2 枚目)。.z = 枚数。
+    // farShadowParams = { 受光箱の半径(m), フェード開始距離(m), 法線オフセット(ワールド m), 1/解像度 }。
+    // 有効なとき、近景の shadowDistance 末尾の直線距離フェードは行わない(遠景へつなぐ。末端フェードは遠景側で行う)。
+    public float4x4 farShadowMatrices[2];
+    public uint4 farShadowMapIndices;
+    public float4 farShadowParams;
 };
 
 // debugLightingMode の値(C++ PipelineCommon.h の DebugLightingMode と一致させること)。
@@ -355,6 +363,39 @@ public uint SelectShadowCascade(LightingPassConstants c, float viewDepth)
     return 0xFFFFFFFF; // 分割レンジ外(SDSM の可視レンジ外=描画対象が無いはずの深度)
 }
 
+// 遠景影が有効か(farShadowMapIndices.x が有効 index かつ枚数 > 0)。
+public bool UseFarShadow(LightingPassConstants c)
+{
+    return c.farShadowMapIndices.z != 0u && c.farShadowMapIndices.x != kInvalidResourceIndex;
+}
+
+// 遠景影(地形カスケード)の遮蔽率(1=lit)。受光箱の外・深度範囲外は coverage>=1 で「被覆なし」(呼び手が 1.0 にする)。
+// 末端フェード: カメラからの水平距離が受光箱の半径の 90% から 100% で 1.0 へ線形に戻す(箱の内側に収まる円)。
+// 法線オフセットは定数(ワールド m。= テクセルサイズ × r.Shadow.Far.NormalBias)。
+public float SampleFarShadow(LightingPassConstants c, float3 worldPos, float3 N, out float coverage)
+{
+    const float3 biased = worldPos + N * c.farShadowParams.z;
+    const float4 clip = mul(c.farShadowMatrices[0], float4(biased, 1.0)); // ortho なので w=1
+    coverage = max(abs(clip.x), abs(clip.y));
+    if (clip.z <= 0.0 || clip.z >= 1.0)
+    {
+        // 深度範囲外(地形 max + ReceiverHeight より上 / 地形 min より下)= 遠景マップはこの点に答えられない。XY が箱の
+        // 内側でも「被覆なし」にして呼び手を近景へ戻す(帯のディザ昇格で近景の影が消えないように。Codex 指摘)。
+        coverage = 1.0;
+    }
+    if (coverage >= 1.0)
+    {
+        return 1.0;
+    }
+    const float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
+    const float shadow = SampleShadowPcf(c.farShadowMapIndices.x, uv, clip.z, c.farShadowParams.w);
+    // 末端フェード(水平距離。受光箱 = カメラ中心の正方形なので、その内接円で切る)。
+    const float2 dxz = worldPos.xz - gViewParams.cameraWorldPos.xz;
+    const float dist = length(dxz);
+    const float fade = saturate((c.farShadowParams.x - dist) / max(c.farShadowParams.x - c.farShadowParams.y, 1e-3));
+    return lerp(1.0, shadow, fade);
+}
+
 // 太陽シャドウ(1=lit, 0=全遮蔽)。viewDepth = near/depth(reverse-Z の線形化)。
 // 分割境界の末尾 20% はディザで確率的に次カスケードへ昇格させる(帯の中でブレンド率に応じた
 // 割合のピクセルだけ次カスケードをサンプル)。1 ピクセル 1 カスケードで済み、TAA が均して
@@ -388,17 +429,31 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
     {
         return 1.0;
     }
-    const float dist = length(worldPos - gViewParams.cameraWorldPos);
-    const float fadeRange = max(c.shadowDistance * 0.1, 1e-3);
-    const float distanceFade = saturate((c.shadowDistance - dist) / fadeRange);
-    if (distanceFade <= 0.0)
+    // 近景末端の直線距離フェード(shadowDistance の末尾 10%)。遠景影が有効なときは行わない: フェードで 1.0 へ落とすと
+    // 境界で一度明るくなってから遠景の影が戻る。遠景有効時の末端は遠景側(SampleFarShadow)がフェードする。
+    const bool useFar = UseFarShadow(c);
+    float distanceFade = 1.0;
+    if (!useFar)
     {
-        return 1.0;
+        const float dist = length(worldPos - gViewParams.cameraWorldPos);
+        const float fadeRange = max(c.shadowDistance * 0.1, 1e-3);
+        distanceFade = saturate((c.shadowDistance - dist) / fadeRange);
+        if (distanceFade <= 0.0)
+        {
+            return 1.0;
+        }
     }
 
     uint cascade = SelectShadowCascade(c, viewDepth);
     if (cascade == 0xFFFFFFFF)
     {
+        // 近景の分割レンジ外(最終段の splitFar より深い)= 遠景影を直接引く(無効なら従来どおり 1.0)。
+        if (useFar)
+        {
+            float farCoverage;
+            const float farShadow = SampleFarShadow(c, worldPos, N, farCoverage);
+            return farCoverage >= 1.0 ? 1.0 : farShadow;
+        }
         return 1.0;
     }
 
@@ -411,14 +466,29 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
         const float splitFar = ShadowCascadeSplit(c, cascade);
         const float splitNear = ShadowCascadeSplitNear(c, cascade);
         const float blendStart = lerp(splitNear, splitFar, 0.8);
-        if (viewDepth > blendStart && cascade + 1 < count)
+        // 最終段からの昇格先は遠景影(有効なとき)。帯の規則(末尾 20%・同じ IGN)は近景同士と同じ。
+        const bool canPromote = (cascade + 1 < count) || useFar;
+        if (viewDepth > blendStart && canPromote)
         {
             const float blend = saturate((viewDepth - blendStart) / max(splitFar - blendStart, 1e-4));
             if (ShadowDitherNoise(pixel) < blend)
             {
-                ++cascade;
+                ++cascade; // cascade == count は「遠景」を意味する
             }
         }
+    }
+
+    if (cascade >= count)
+    {
+        // 最終段 → 遠景へ昇格。遠景が被覆しなければ選択段(最終段。構造的に被覆)へ戻す。
+        float farCoverage;
+        const float farShadow = SampleFarShadow(c, worldPos, N, farCoverage);
+        if (farCoverage < 1.0)
+        {
+            thicknessWs = -1.0; // 遠景は透過厚みを持たない(地形のみ)
+            return farShadow;
+        }
+        cascade = selectedCascade;
     }
 
     float coverage;
@@ -435,6 +505,12 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
             // テクセルスナップ等でスライス境界ピクセルが球からわずかに外れた場合の安全フォールバック。
             if (cascade + 1 >= count)
             {
+                if (useFar)
+                {
+                    float farCoverage;
+                    const float farShadow = SampleFarShadow(c, worldPos, N, farCoverage);
+                    return farCoverage >= 1.0 ? 1.0 : farShadow;
+                }
                 return 1.0;
             }
             ++cascade;
@@ -451,6 +527,9 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
 }
 
 // カスケードのティント色(0=赤 1=緑 2=青 3=黄)。
+// 遠景影(地形カスケード)の可視化色(r.Shadow.Visualize)。近景カスケードの赤・緑・青・黄と被らないマゼンタ。
+public static const float3 kFarShadowTint = float3(1.0, 0.2, 1.0);
+
 public float3 CascadeTint(uint cascade)
 {
     switch (cascade)

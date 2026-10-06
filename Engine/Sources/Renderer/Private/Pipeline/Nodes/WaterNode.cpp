@@ -283,7 +283,9 @@ namespace zen
 		const PointLightFeature* const pointLights{ lightInputs.pointLights };
 		const SpotLightFeature* const spotLights{ lightInputs.spotLights };
 		const DirectionalLightFeature* const directionalLights{ lightInputs.directionalLights };
-		const ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer, 0u) };
+		ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer, 0u) };
+		const FarShadowOutput& farShadow{ shadowMaps.farShadow };
+		ApplyFarShadowLightingParams(shadowParams, farShadow); // 水面も遠景影を受ける(不透明面と同じ)
 		const uint32_t skyIrradianceShSrv{ lightInputs.skyIrradianceShSrv };
 		const uint32_t prefilteredEnvSrv{ lightInputs.prefilteredEnvSrv };
 		const uint32_t envBrdfLutSrv{ lightInputs.envBrdfLutSrv };
@@ -298,6 +300,7 @@ namespace zen
 			RGTextureHandle output{};
 			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
 			RGBufferReadAccess shadowFit{};
+			RGTextureSRV farShadowMap{};
 			RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 			RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 			RGTextureSRV cloudShadow{};
@@ -328,6 +331,10 @@ namespace zen
 				if (sunShadow.fitBuffer.IsValid())
 				{
 					passData.shadowFit = builder.Read(sunShadow.fitBuffer, rhi::PipelineAccess::SrvPixel);
+				}
+				if (farShadow.valid) // 遠景影(地形カスケード)
+				{
+					passData.farShadowMap = builder.Read(graph.CreateSRV(farShadow.map), rhi::PipelineAccess::SrvPixel);
 				}
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
@@ -430,6 +437,7 @@ namespace zen
 					shadowSrvs.cascades[i] = registry.GetSrvIndex(passData.shadowMaps[i]);
 				}
 				shadowSrvs.fit = passData.shadowFit.IsValid() ? registry.GetSrvIndex(passData.shadowFit) : rhi::InvalidBindlessIndex;
+				shadowSrvs.farShadow = passData.farShadowMap.IsValid() ? registry.GetSrvIndex(passData.farShadowMap) : rhi::InvalidBindlessIndex;
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
 					shadowSrvs.spots[i] = registry.GetSrvIndex(passData.spotShadowMaps[i]);
