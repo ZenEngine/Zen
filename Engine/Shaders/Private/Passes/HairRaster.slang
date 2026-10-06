@@ -7,8 +7,9 @@
 //   4. CsHairBudgetGlobal : 全タイル共通の段の下限を決める(合計が線分番号バッファに収まる最小の段)
 //   5. CsHairTileAllocate : 段を確定し、タイルごとに線分番号バッファの領域を取る(アトミックな加算)
 //   6. CsHairTileWrite    : 採用した線分(階級 ≥ 段)の番号を書く(数えた集合 = 書く集合)
-//   7. CsHairRaster       : タイル 1 つ = スレッドグループ 1 つ(256 スレッド)。各スレッドがタイルの線分を分担して、
-//                           覆う画素の断片(深度・透過率・色)を**グループ共有メモリの層**へ挿入し、最後に画素ごとに手前から合成する
+//   7. CsHairRaster       : タイル 1 つ = スレッドグループ 1 つ(256 スレッド)。線分 256 本ずつの周回で、線分ごとの走査歩数の
+//                           前置和を取り、歩数の総和を 256 スレッドへ均等に割って(線分の途中から引き継ぐ)、覆う画素の断片
+//                           (深度・透過率・色)を**グループ共有メモリの層**へ挿入し、最後に画素ごとに手前から合成する
 //      CsHairRaster32     : 同じ段の、64bit のアトミックが使えない機種向け(層は鍵だけを持ち、色と被覆は合成で計算し直す)
 //      手前からの打ち切り : タイルの線分を「近い方の端の視点距離」の升(8 枚)で並べ替え、256 本ずつの周回で書く。周回ごとに
 //                           タイルの全画素の透過率がしきい値(transmittanceCutoff)を下回っていれば残りを飛ばす(統計に出す)。
@@ -786,89 +787,253 @@ interface IHairFragmentSink
     void Insert(uint pixelInTile, int2 pixel, uint entry, float z, float coverage, float3 color);
 };
 
-// 並べ替えあり: 1 周回 = スレッド g がタイルの線分 g + 周回 × 256(並べ替えた順位)を 1 本受け持つ。
-// 並べ替えなし: 周回は 1 つで、スレッド g が線分 g, g + 256, … を全部受け持つ(周回ごとの同期を払わない)。
-// 覆う画素の断片を sink へ入れる。
+// 線分 1 本の走査の段取り: 長い方の軸(major)に沿って 1 画素ずつ進み、各位置で短い方の軸(minor)の帯に掛かる画素だけを見る(タイルの中だけ)。
+struct HairScanSetup
+{
+    HairSegmentSetup g;
+    float3 color0;
+    float3 color1;
+    bool xMajor;
+    float majorStart;
+    float minorStart;
+    float slope;      // |slope| ≤ 1
+    float reach;      // minor の走査の半幅(major 1 歩あたり)
+    int majorFirst;   // タイル内の major の範囲
+    int majorLast;
+    int minorLo;
+    int minorHi;
+};
+
+HairScanSetup SetupScan(uint segmentIndex, int2 tileOrigin, int2 tileLast)
+{
+    HairScanSetup sc;
+    sc.g = SetupSegment(segmentIndex);
+    LoadSegmentColors(sc.g, sc.color0, sc.color1);
+    const HairSegmentSetup g = sc.g;
+    sc.xMajor = abs(g.axis.x) >= abs(g.axis.y);
+    sc.majorStart = sc.xMajor ? g.s.p0.x : g.s.p0.y;
+    const float majorEnd = sc.xMajor ? g.s.p1.x : g.s.p1.y;
+    sc.minorStart = sc.xMajor ? g.s.p0.y : g.s.p0.x;
+    sc.slope = sc.xMajor ? g.axis.y / g.axis.x : g.axis.x / g.axis.y;
+    const float majorCos = max(abs(sc.xMajor ? g.direction.x : g.direction.y), 0.70710678);
+    // 被覆が 0 でない画素中心は、中心線から「幅/2 + 画素の正方形を法線へ射影した半幅 (|n.x| + |n.y|)/2」の内側だけ
+    // (StripCoverage の支持幅。軸に平行な線で 0.5、45° で 0.707)。minor の走査はそれを major 1 歩あたりに直した幅。
+    const float support = g.s.width * 0.5 + (abs(g.normal.x) + abs(g.normal.y)) * 0.5;
+    sc.reach = support / majorCos;
+    // 端面・継ぎ目の外側の画素(中心の t が範囲外)は、端点から support(継ぎ目の扇形も同じ半径)の内側だけ。
+    float majorPad = (g.isRoot || g.isTip || g.hasJoint) ? support : 0.0;
+    if ((gHair.experimentFlags & kHairExperimentTightReach) != 0)
+    {
+        // 計測用: 帯の幅 + 画素の半幅だけ(斜めの画素の角と、端・継ぎ目の外側は落ちる)。
+        sc.reach = (g.s.width * 0.5 + 0.5) / majorCos;
+        majorPad = 0.0;
+    }
+    if ((gHair.experimentFlags & kHairExperimentWuLine) != 0)
+    {
+        sc.reach = 1.0;
+        majorPad = 0.5;
+    }
+    sc.majorFirst = max(int(floor(min(sc.majorStart, majorEnd) - majorPad)), sc.xMajor ? tileOrigin.x : tileOrigin.y);
+    sc.majorLast = min(int(floor(max(sc.majorStart, majorEnd) + majorPad)), sc.xMajor ? tileLast.x : tileLast.y);
+    sc.minorLo = sc.xMajor ? tileOrigin.y : tileOrigin.x;
+    sc.minorHi = sc.xMajor ? tileLast.y : tileLast.x;
+    return sc;
+}
+
+// タイル内の major の歩数(走査の仕事量。スレッドへの割り当ての単位)。
+uint ScanSteps(HairScanSetup sc)
+{
+    return uint(max(sc.majorLast - sc.majorFirst + 1, 0));
+}
+
+// 歩数の上界を線分 1 本の読み込みだけで出す(次の線分・色は読まない)。端の広げ幅は常に付ける(継ぎ目の有無を見ない)ので
+// 本当の歩数以上になる。割り当てはこの上界で行い、処理は本当の範囲で打ち切る(余った歩は何もしない)。
+uint ScanStepsUpperBound(uint segmentIndex, int2 tileOrigin, int2 tileLast)
+{
+    const HairScreenSegment s = LoadSegment(segmentIndex);
+    const float2 axis = s.p1 - s.p0;
+    if (dot(axis, axis) < 1e-10)
+    {
+        return 0u;
+    }
+    const bool xMajor = abs(axis.x) >= abs(axis.y);
+    const float2 direction = axis * rsqrt(dot(axis, axis));
+    const float support = s.width * 0.5 + (abs(direction.y) + abs(direction.x)) * 0.5; // 法線の成分の和 = 向きの成分の和
+    float majorPad = support;
+    if ((gHair.experimentFlags & kHairExperimentTightReach) != 0)
+    {
+        majorPad = 0.0;
+    }
+    if ((gHair.experimentFlags & kHairExperimentWuLine) != 0)
+    {
+        majorPad = 0.5;
+    }
+    const float majorStart = xMajor ? s.p0.x : s.p0.y;
+    const float majorEnd = xMajor ? s.p1.x : s.p1.y;
+    const int majorFirst = max(int(floor(min(majorStart, majorEnd) - majorPad)), xMajor ? tileOrigin.x : tileOrigin.y);
+    const int majorLast = min(int(floor(max(majorStart, majorEnd) + majorPad)), xMajor ? tileLast.x : tileLast.y);
+    return uint(max(majorLast - majorFirst + 1, 0));
+}
+
+// major 1 歩: minor の帯に掛かる画素の断片を sink へ入れる。
+void RasterizeStep<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink sink, HairScanSetup sc, int major, uint rank,
+    int2 tileOrigin, float keepInverse, bool useSorted, bool depthTest)
+{
+    const float minorCenter = sc.minorStart + (float(major) + 0.5 - sc.majorStart) * sc.slope;
+    const int minorFirst = max(int(floor(minorCenter - sc.reach)), sc.minorLo);
+    const int minorLast = min(int(floor(minorCenter + sc.reach)), sc.minorHi);
+    for (int minor = minorFirst; minor <= minorLast; ++minor)
+    {
+        const int2 pixel = sc.xMajor ? int2(major, minor) : int2(minor, major);
+        const int2 local = pixel - tileOrigin;
+        const uint pixelInTile = uint(local.y) * kHairTileSize + uint(local.x);
+        if (kEarlyOut && useSorted && asfloat(gHairCommittedTransmittance[pixelInTile]) < gHair.transmittanceCutoff)
+        {
+            continue; // この画素は前の周回までの断片で不透明(奥行き順に書いているので、この断片はその奥)
+        }
+        float t;
+        const float coverage = FragmentCoverage(sc.g, pixel, keepInverse, t);
+        if (coverage <= 0.0)
+        {
+            continue;
+        }
+        const float tClamped = saturate(t);
+        const float z = lerp(sc.g.s.z0, sc.g.s.z1, tClamped);
+        if (depthTest)
+        {
+            // 不透明より奥の断片は捨てる(画素単位)。
+            Texture2D<float> depthTex = (DescriptorHandle<Texture2D<float>>)gHair.depthSrv;
+            const float depth = depthTex.Load(int3(pixel, 0));
+            if (depth > 0.0 && z > gHair.depthLinearizeMul / (gHair.depthLinearizeAdd - depth))
+            {
+                continue;
+            }
+        }
+        if (kEarlyOut)
+        {
+            MultiplyPixelTransmittance(pixelInTile, 1.0 - coverage);
+        }
+        sink.Insert(pixelInTile, pixel, rank, z, coverage, lerp(sc.color0, sc.color1, tClamped) * coverage);
+    }
+}
+
+// 周回(256 本)の中の仕事の均し: 線分ごとの歩数の前置和を取り、歩数の総和を 256 スレッドへ均等に割る
+// (スレッドは線分の途中から引き継ぐ = wave が一番長い線分を待たない)。
+// 共有メモリは最小に(層の 16KB に足すと占有率が落ちる): 前置和は 16bit × 2 で 1 語(1 周回の歩数の和 < 65536)、wave の和は 8 語(lane 数 ≥ 32)。
+groupshared uint gHairStepScan[kHairTilePixels / 2];   // 周回の線分ごとの歩数の包含前置和(16bit × 2)
+groupshared uint gHairWaveTotals[8];                   // wave ごとの歩数の和(下位 16bit)と最大(上位 16bit)
+
+uint StepScan(uint i)
+{
+    return (gHairStepScan[i / 2] >> ((i % 2) * 16)) & 0xFFFFu;
+}
+
+uint LoadRoundEntry(uint entryOffset, uint rank, bool useSorted)
+{
+    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
+    RWByteAddressBuffer sorted = (DescriptorHandle<RWByteAddressBuffer>)gHair.sortedEntriesUav;
+    return useSorted ? sorted.Load((entryOffset + rank) * 4) : entries.Load((entryOffset + rank) * 4);
+}
+
+// 1 周回 = タイルの線分 round × 256 … +255(並べ替えがあればその順位)。覆う画素の断片を sink へ入れる。呼ぶ前後に同期が要る。
 void WriteTileFragments<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink sink, uint groupIndex, uint count, uint entryOffset,
     int2 tileOrigin, int2 tileLast, float keepInverse, bool useSorted, uint round)
 {
-    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
     const bool depthTest = gHair.depthSrv != kInvalidResourceIndex;
-    const uint rankEnd = useSorted ? min(groupIndex + (round + 1) * kHairTilePixels, count) : count;
-    for (uint rank = groupIndex + round * kHairTilePixels; rank < rankEnd; rank += kHairTilePixels)
-    {
-        RWByteAddressBuffer sorted = (DescriptorHandle<RWByteAddressBuffer>)gHair.sortedEntriesUav;
-        const uint segmentIndex = useSorted ? sorted.Load((entryOffset + rank) * 4) : entries.Load((entryOffset + rank) * 4);
-        const HairSegmentSetup g = SetupSegment(segmentIndex);
-        float3 color0, color1;
-        LoadSegmentColors(g, color0, color1);
+    const uint base = round * kHairTilePixels;
+    const uint n = min(count - base, kHairTilePixels);
 
-        // 長い方の軸(major)に沿って 1 画素ずつ進み、各位置で短い方の軸(minor)の帯に掛かる画素だけを見る(タイルの中だけ)。
-        const bool xMajor = abs(g.axis.x) >= abs(g.axis.y);
-        const float majorStart = xMajor ? g.s.p0.x : g.s.p0.y;
-        const float majorEnd = xMajor ? g.s.p1.x : g.s.p1.y;
-        const float minorStart = xMajor ? g.s.p0.y : g.s.p0.x;
-        const float slope = xMajor ? g.axis.y / g.axis.x : g.axis.x / g.axis.y; // |slope| ≤ 1
-        const float majorCos = max(abs(xMajor ? g.direction.x : g.direction.y), 0.70710678);
-        // 被覆が 0 でない画素中心は、中心線から「幅/2 + 画素の正方形を法線へ射影した半幅 (|n.x| + |n.y|)/2」の内側だけ
-        // (StripCoverage の支持幅。軸に平行な線で 0.5、45° で 0.707)。minor の走査はそれを major 1 歩あたりに直した幅。
-        const float support = g.s.width * 0.5 + (abs(g.normal.x) + abs(g.normal.y)) * 0.5;
-        float reach = support / majorCos;
-        // 端面・継ぎ目の外側の画素(中心の t が範囲外)は、端点から support(継ぎ目の扇形も同じ半径)の内側だけ。
-        float majorPad = (g.isRoot || g.isTip || g.hasJoint) ? support : 0.0;
-        if ((gHair.experimentFlags & kHairExperimentTightReach) != 0)
+    // 1) 自分の線分の歩数 → 2) 前置和(wave 内は WavePrefixSum、wave 間は共有メモリ)。
+    uint steps = 0;
+    if (groupIndex < n)
+    {
+        steps = ScanStepsUpperBound(LoadRoundEntry(entryOffset, base + groupIndex, useSorted), tileOrigin, tileLast);
+    }
+    const uint laneCount = max(WaveGetLaneCount(), kHairTilePixels / 8); // lane 数 < 32 の機種は想定外(wave の和の枠が 8)
+    const uint waveIndex = groupIndex / laneCount;
+    const uint wavePrefix = WavePrefixSum(steps);
+    const uint waveTotal = WaveActiveSum(steps);
+    if (groupIndex < kHairTilePixels / 2)
+    {
+        gHairStepScan[groupIndex] = 0u;
+    }
+    const uint waveMax = WaveActiveMax(steps);
+    if (WaveIsFirstLane())
+    {
+        gHairWaveTotals[waveIndex] = (waveTotal & 0xFFFFu) | (waveMax << 16);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint waveBase = 0;
+    uint total = 0;
+    uint maxSteps = 0;
+    for (uint w = 0; w < kHairTilePixels / laneCount; ++w)
+    {
+        const uint t = gHairWaveTotals[w] & 0xFFFFu;
+        waveBase += w < waveIndex ? t : 0u;
+        total += t;
+        maxSteps = max(maxSteps, gHairWaveTotals[w] >> 16);
+    }
+    // 歩数のばらつきが小さい周回(最大 × 256 ≤ 1.5 × 総和)は均さない: 1 スレッド 1 線分(段取りを 2 回しない・二分探索しない)。
+    // ばらつきは全スレッドで同じ値から決まる(分岐は一様)。
+    if (maxSteps * kHairTilePixels <= total + total / 2)
+    {
+        if (groupIndex < n)
         {
-            // 計測用: 帯の幅 + 画素の半幅だけ(斜めの画素の角と、端・継ぎ目の外側は落ちる)。
-            reach = (g.s.width * 0.5 + 0.5) / majorCos;
-            majorPad = 0.0;
-        }
-        if ((gHair.experimentFlags & kHairExperimentWuLine) != 0)
-        {
-            reach = 1.0;
-            majorPad = 0.5;
-        }
-        const int majorFirst = max(int(floor(min(majorStart, majorEnd) - majorPad)), xMajor ? tileOrigin.x : tileOrigin.y);
-        const int majorLast = min(int(floor(max(majorStart, majorEnd) + majorPad)), xMajor ? tileLast.x : tileLast.y);
-        const int minorLo = xMajor ? tileOrigin.y : tileOrigin.x;
-        const int minorHi = xMajor ? tileLast.y : tileLast.x;
-        for (int major = majorFirst; major <= majorLast; ++major)
-        {
-            const float minorCenter = minorStart + (float(major) + 0.5 - majorStart) * slope;
-            const int minorFirst = max(int(floor(minorCenter - reach)), minorLo);
-            const int minorLast = min(int(floor(minorCenter + reach)), minorHi);
-            for (int minor = minorFirst; minor <= minorLast; ++minor)
+            const HairScanSetup sc = SetupScan(LoadRoundEntry(entryOffset, base + groupIndex, useSorted), tileOrigin, tileLast);
+            for (int major = sc.majorFirst; major <= sc.majorLast; ++major)
             {
-                const int2 pixel = xMajor ? int2(major, minor) : int2(minor, major);
-                const int2 local = pixel - tileOrigin;
-                const uint pixelInTile = uint(local.y) * kHairTileSize + uint(local.x);
-                if (kEarlyOut && useSorted && asfloat(gHairCommittedTransmittance[pixelInTile]) < gHair.transmittanceCutoff)
-                {
-                    continue; // この画素は前の周回までの断片で不透明(奥行き順に書いているので、この断片はその奥)
-                }
-                float t;
-                const float coverage = FragmentCoverage(g, pixel, keepInverse, t);
-                if (coverage <= 0.0)
-                {
-                    continue;
-                }
-                const float tClamped = saturate(t);
-                const float z = lerp(g.s.z0, g.s.z1, tClamped);
-                if (depthTest)
-                {
-                    // 不透明より奥の断片は捨てる(画素単位)。
-                    Texture2D<float> depthTex = (DescriptorHandle<Texture2D<float>>)gHair.depthSrv;
-                    const float depth = depthTex.Load(int3(pixel, 0));
-                    if (depth > 0.0 && z > gHair.depthLinearizeMul / (gHair.depthLinearizeAdd - depth))
-                    {
-                        continue;
-                    }
-                }
-                if (kEarlyOut)
-                {
-                    MultiplyPixelTransmittance(pixelInTile, 1.0 - coverage);
-                }
-                sink.Insert(pixelInTile, pixel, rank, z, coverage, lerp(color0, color1, tClamped) * coverage);
+                RasterizeStep<TSink, kEarlyOut>(sink, sc, major, base + groupIndex, tileOrigin, keepInverse, useSorted, depthTest);
             }
+        }
+        return;
+    }
+    InterlockedOr(gHairStepScan[groupIndex / 2], ((waveBase + wavePrefix + steps) & 0xFFFFu) << ((groupIndex % 2) * 16)); // 包含前置和
+    GroupMemoryBarrierWithGroupSync();
+
+    // 3) 自分の受け持ち = 歩数 [lo, hi)。包含前置和 > lo となる最初の線分を二分探索して、順に引き継ぐ。
+    const uint lo = (total * groupIndex) / kHairTilePixels;
+    const uint hi = (total * (groupIndex + 1)) / kHairTilePixels;
+    if (lo >= hi)
+    {
+        return;
+    }
+    uint first = 0;
+    {
+        uint l = 0;
+        uint r = n;
+        while (l < r)
+        {
+            const uint m = (l + r) / 2;
+            if (StepScan(m) > lo)
+            {
+                r = m;
+            }
+            else
+            {
+                l = m + 1;
+            }
+        }
+        first = l;
+    }
+    for (uint i = first; i < n; ++i)
+    {
+        const uint inclusive = StepScan(i);
+        const uint exclusive = i == 0 ? 0u : StepScan(i - 1);
+        if (exclusive >= hi)
+        {
+            break;
+        }
+        if (inclusive == exclusive)
+        {
+            continue; // 歩数 0
+        }
+        const HairScanSetup sc = SetupScan(LoadRoundEntry(entryOffset, base + i, useSorted), tileOrigin, tileLast);
+        const uint from = max(lo, exclusive) - exclusive;
+        // 上界で割り当てたので、本当の歩数(majorFirst は上界と同じ始点)で打ち切る。
+        const uint to = min(min(hi, inclusive) - exclusive, ScanSteps(sc));
+        for (uint k = from; k < to; ++k)
+        {
+            RasterizeStep<TSink, kEarlyOut>(sink, sc, sc.majorFirst + int(k), base + i, tileOrigin, keepInverse, useSorted, depthTest);
         }
     }
 }
@@ -1142,7 +1307,7 @@ void RasterTile64<let kEarlyOut : bool>(uint3 groupId, uint3 groupThreadId, uint
     const uint2 outputPixel = groupId.xy * kHairTileSize + groupThreadId.xy;
     const bool pixelOutside = outputPixel.x >= gHair.width || outputPixel.y >= gHair.height;
     HairLayerSink64 sink;
-    const uint rounds = useSorted ? (count + kHairTilePixels - 1) / kHairTilePixels : 1u;
+    const uint rounds = (count + kHairTilePixels - 1) / kHairTilePixels;
     bool countedOpaque = false;
     for (uint round = 0; round < rounds; ++round)
     {
@@ -1330,7 +1495,7 @@ void RasterTile32<let kEarlyOut : bool>(uint3 groupId, uint3 groupThreadId, uint
     sink.entryOffset = entryOffset;
     sink.keepInverse = keepInverse;
     sink.useSorted = useSorted;
-    const uint rounds = useSorted ? (count + kHairTilePixels - 1) / kHairTilePixels : 1u;
+    const uint rounds = (count + kHairTilePixels - 1) / kHairTilePixels;
     bool countedOpaque = false;
     for (uint round = 0; round < rounds; ++round)
     {
