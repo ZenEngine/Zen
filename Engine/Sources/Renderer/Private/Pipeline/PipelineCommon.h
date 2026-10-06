@@ -49,6 +49,8 @@ namespace zen
 	extern CVarFloat GCVarVisBufferSwPixelThreshold;
 	extern CVarInt GCVarBloom;
 	extern CVarInt GCVarBloomAsync;
+	extern CVarInt GCVarLocalExposure;
+	extern CVarInt GCVarLocalExposureDebugView;
 	extern CVarInt GCVarDof;
 	extern CVarFloat GCVarDofFocusDistance;
 	extern CVarFloat GCVarDofFStop;

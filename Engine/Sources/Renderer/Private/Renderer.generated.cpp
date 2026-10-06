@@ -4,6 +4,7 @@
 #include <ZnRenderer/PostProcess/BloomParams.h>
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
+#include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
 
 namespace zen
@@ -90,6 +91,30 @@ ZEN_BEGIN_REFLECT_STRUCT(ExposureParams)
 	ZEN_REFLECT_FIELD(logLuminanceRange)
 	ZEN_REFLECT_FIELD(middleGray)
 ZEN_END_REFLECT(ExposureParams)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(LocalExposureParams)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_strength, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_shadowContrast, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_highlightContrast, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_maxBrightenEV, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_maxDarkenEV, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_softMix, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_FIELD(strength)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(strength, u8"override_strength")
+	ZEN_REFLECT_FIELD(shadowContrast)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(shadowContrast, u8"override_shadowContrast")
+	ZEN_REFLECT_FIELD(highlightContrast)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(highlightContrast, u8"override_highlightContrast")
+	ZEN_REFLECT_FIELD(maxBrightenEV)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(maxBrightenEV, u8"override_maxBrightenEV")
+	ZEN_REFLECT_FIELD(maxDarkenEV)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(maxDarkenEV, u8"override_maxDarkenEV")
+	ZEN_REFLECT_FIELD(softMix)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(softMix, u8"override_softMix")
+ZEN_END_REFLECT(LocalExposureParams)
 }
 
 namespace zen

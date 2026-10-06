@@ -338,6 +338,36 @@ namespace zen
 	};
 
 	/**
+	* ローカル露出(LocalExposure ノードの成果。Main 分岐)。Tonemap が**任意**で読み、画素ごとの EV 補正を全体露出へ掛ける。
+	* 無効なフレーム(強度 0・中立・ポストプロセス非表示 等)は書かれない = Tonemap は従来どおり。
+	* グリッドは内部解像度の SceneColor(測光と同じ色)から作る。適用は出力解像度の画素の log 輝度をガイドに読む
+	* (設計: Docs/Design/LocalExposureImplementationPlan.md D3 / D4)。値は解決済み(範囲と有限値を保証済み)。
+	*/
+	struct LocalExposureProduct final
+	{
+		static constexpr const char8_t* kName{ u8"LocalExposure" };
+		struct Type final
+		{
+			RGBufferHandle grid{};          // 平滑化後のグリッド(raw・float。形式 = LocalExposureMath.h)。無効 = ローカル露出なし
+			uint32_t gridWidth{ 0 };        // タイル数
+			uint32_t gridHeight{ 0 };
+			uint32_t sourceWidth{ 0 };      // グリッドを作った画像の寸法(内部解像度)
+			uint32_t sourceHeight{ 0 };
+			float middleGray{ 0.18f };      // ピボット用(ExposureParams)
+			float compensationEV{ 0.0f };
+			float strength{ 0.0f };         // LocalExposureParams(Sanitized 済み)
+			float shadowContrast{ 1.0f };
+			float highlightContrast{ 1.0f };
+			float maxBrightenEV{ 0.0f };
+			float maxDarkenEV{ 0.0f };
+			float softMix{ 0.0f };
+			uint32_t debugMode{ 0 };        // r.LocalExposure.DebugView
+
+			[[nodiscard]] bool IsValid() const noexcept { return grid.IsValid(); }
+		};
+	};
+
+	/**
 	* 最終出力。契約 = **LDR・sRGB 符号化**・B8G8R8A8・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
 	* が確定し、Fxaa(BeforeOutput)と AfterOutput のオーバーレイが差し替える。Tonemap を差し替えるノードはこの契約で書く。
 	*

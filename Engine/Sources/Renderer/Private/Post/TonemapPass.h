@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/RenderPipelineProducts.h> // LocalExposureProduct
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -33,9 +34,12 @@ namespace zen
 		* 無効なら `manualExposure`(ExposureNode が ExposureParams から解決した線形露出)を使う。
 		* トーンマッパーは露出の設定を持たない(露出は ExposureParams の 1 グループ。UE / O3DE / HDRP と同じ)。
 		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
+		* `localExposure` が有効(grid あり)なら、画素ごとの EV 補正を全体露出へ掛ける(LocalExposure ノードの成果)。
+		* null / 無効なら従来どおりで、追加の読みもしない。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
+			const LocalExposureProduct::Type* localExposure = nullptr);
 
 		/**
 		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
@@ -43,7 +47,8 @@ namespace zen
 		* プロセス内でピーク別に共有)。露出・画面フェードの扱いは AddPass と同じ。
 		*/
 		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits);
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits,
+			const LocalExposureProduct::Type* localExposure = nullptr);
 
 		/**
 		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。

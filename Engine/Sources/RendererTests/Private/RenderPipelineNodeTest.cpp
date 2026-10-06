@@ -287,7 +287,7 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 31u); // 標準 30 + Effect(EffectSystem.md)
+		EXPECT_EQ(pipeline.Nodes().size(), 32u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure
 		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Upscale < Tonemap < Fxaa < SceneOverlay < EditorHud。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
@@ -436,7 +436,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 31u);
+			EXPECT_EQ(missing.Nodes().size(), 32u);
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -634,7 +634,7 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 31u); // 標準 30 + Effect(EffectSystem.md)
+			EXPECT_EQ(pipeline.Nodes().size(), 32u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure
 		}
 		{
 			// "Tonemap" を検証に落ちる実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。
@@ -715,6 +715,7 @@ namespace zen::test
 			{ u8"Taa", true, nullptr },                    // 公開の差し替え点(XeSS が入れ替える)
 			{ u8"PostProcess", true, nullptr },
 			{ u8"Exposure", false, u8"Exposure" },         // Tonemap / DebugView が Requires
+			{ u8"LocalExposure", true, nullptr },          // Tonemap は Optional 消費(無ければ全体露出だけ)
 			{ u8"Upscale", false, u8"OutputColor" },       // 公開の差し替え点。Tonemap / SceneOverlay が Requires = 解像度の契約
 			{ u8"DebugView", false, u8"FinalColor" },      // DebugView 分岐の FinalColor producer が消える(EditorHud が要求)
 			{ u8"Tonemap", false, u8"FinalColor" },        // 公開の差し替え点。Main の FinalColor producer が消える

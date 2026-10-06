@@ -172,8 +172,9 @@ Private/Pipeline/
 | 1200 | (XeSS.Upscaler: プラグイン) | SceneColor, SceneDepth, Velocity (+PathTracerState) | **UpscaledColor{color}**(出力解像度の HDR。SceneColor は触らない)/ 能力 TemporalJitterProvider | Main |
 | 1200+50 | Exposure | SceneColor(**内部解像度**。両分岐で同じ測光入力) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
 | 1200+100 | Upscale | SceneColor, SceneDepth (+UpscaledColor) | **OutputColor{color, depth}**(出力解像度。UpscaledColor があればその色、無くて内部≠出力ならバイリニア、深度はポイント。内部=出力ならハンドル素通し=**それでも必ず生成**) | Main |
+| 1200+75 | LocalExposure | SceneColor(内部解像度・測光と同じ色), Exposure | LocalExposure(ピボット相対の log 輝度のグリッド。**無効なフレームは書かない**。SceneColor は書き換えない。LocalExposureImplementationPlan.md) | Main |
 | 1200+200 | DebugView | GBuffer, SceneColor, SceneDepth, MeshletCull, LightInputs, Exposure (+Ssao …) | FinalColor | DebugView |
-| 1300+10 | Tonemap | OutputColor, Exposure | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
+| 1300+10 | Tonemap | OutputColor, Exposure (+LocalExposure = 画素ごとの EV 補正を全体露出へ掛ける) | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
 | 1300+20 | Fxaa | — | modifies FinalColor / modifiesIfPresent HdrOutputColor(r.AA=2 のとき。HDR 表示では HdrOutputColor へ掛け、luma は紙白を 1.0 にした sRGB で測る) | Main |
 | 1400 | SceneOverlay | OutputColor(深度), DrawLists | modifies FinalColor(グリッド / 開発アイコン / デバッグ描画 / 履歴検証 = **深度を読む**群。グリッド/アイコンは Desc.editorOverlays のときだけ持つ) | **Main のみ**(明示) |
 | 1400+10 | EditorHud | DrawLists (+GBuffer, MeshletCull) | modifies FinalColor(選択アウトライン / メッシュ統計 / ギズモ / 軸ナビ = 深度を読まない HUD) | All(editorOverlays=false の Recipe は積まない) |
@@ -183,7 +184,8 @@ SceneOverlay を Main に限定するのは、深度 SRV の Read が可視化�
 **解像度は成果名で契約する**: SceneColor / SceneDepth は常に内部解像度、OutputColor だけが出力解像度。出力解像度で動く段(Tonemap / Fxaa /
 SceneOverlay)は OutputColor を Requires するので、Upscale を外すと producer 不在で compile が落ちる(位相順だけでは「順序」は保証できても
 「意味」は保証できない — 2026-09-22 に一度その穴を作って直した)。
-`DefaultRenderPipelineRecipe(settings)`: editorOverlays=false → Picking / EditorHud を外す、enableSsr=false → Ssr を外す(SSS は独立)。
+`DefaultRenderPipelineRecipe(settings)`: editorOverlays=false → Picking / EditorHud を外す、enableSsr=false → Ssr を外す(SSS は独立)、
+enableLocalExposure=false → LocalExposure を外す(アセットプレビュー / サムネイル)。
 末尾で登録簿の **Recipe カスタマイザ**(`RenderPipelineNodeRegistry::AddRecipeCustomizer`)を登録順に適用する = プラグインの介入点
 (XeSS: r.XeSS 有効なら `Disable("Taa")` + `InsertBefore("Upscale", "XeSS.Upscaler")`)。判断材料(CVar)が変わったら
 `NotifyRecipeInputsChanged()` で世代を進める → 標準 Recipe 由来のパイプラインは `RenderSystem::GetOrCreateViewportPipeline` の

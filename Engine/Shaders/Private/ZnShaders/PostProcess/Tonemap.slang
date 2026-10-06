@@ -7,6 +7,7 @@
 // 将来は ACES 変換を 3D LUT へベイクして LUT サンプルに置き換える(同モジュールの関数を焼くだけ)。
 
 import ZnShaders.PostProcess.UcsTonemap; // UcsTonemapParams(定数バッファのメンバ)
+import ZnShaders.PostProcess.LocalExposure; // LocalExposureApplyParams(定数バッファのメンバ)と適用の式
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
@@ -20,6 +21,7 @@ struct TonemapPassConstants
     float hdrPeak;             // HDR 表示のピーク(1.0 = 100 nits の単位)。PsTonemapHdr だけが使う
     uint pad0;
     UcsTonemapParams ucs;      // r.Tonemap 3 のパラメータ(SDR / HDR で別の値。UcsToneMapping.cpp が生成)
+    LocalExposureApplyParams localExposure; // ローカル露出(gridSrv = 0xFFFFFFFF なら掛けない = 追加の読みもしない)
 };
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
 
@@ -106,8 +108,59 @@ float3 LoadExposedScene(FullscreenVsOut input)
     DescriptorHandle<Texture2D<float4>> sceneHandle = (DescriptorHandle<Texture2D<float4>>)gTonemapConstants.sceneColorIndex;
     Texture2D<float4> sceneColor = sceneHandle;
     const int2 pixel = int2(input.position.xy); // 出力と同寸 → 1:1 Load
+    float exposure = ResolveExposure(gTonemapConstants.exposureBufferIndex, gTonemapConstants.exposure);
+    const float3 scene = sceneColor.Load(int3(pixel, 0)).rgb;
+    if (gTonemapConstants.localExposure.gridSrv != 0xFFFFFFFF)
+    {
+        // ローカル露出: 画素ごとの無次元の EV 補正を全体露出へ掛ける(RGB に同じ倍率 = 色の比を保つ)。
+        // グリッドは内部解像度で作ってあり、ここで出力解像度の画素の log 輝度をガイドに読む。
+        exposure *= exp2(LocalExposureEvaluate(gTonemapConstants.localExposure, input.uv, Luminance(scene), exposure).deltaEV);
+    }
+    return scene * exposure;
+}
+
+/**
+* ローカル露出のデバッグ表示(r.LocalExposure.DebugView)。表示リニアの色を返す(呼び出し側がそのまま出力へ)。
+*  1 = 補正量(灰 = 0、明るい = 持ち上げ、暗い = 抑え。±4 EV で白 / 黒。上限で頭打ちの画素は赤)
+*  2 = base(灰 = ピボット。±8 EV)  3 = detail(画素 - base。±2 EV)。統計の無い画素は青。
+*/
+bool TryLocalExposureDebugColor(FullscreenVsOut input, out float3 color)
+{
+    color = float3(0.0, 0.0, 0.0);
+    const LocalExposureApplyParams params = gTonemapConstants.localExposure;
+    if (params.gridSrv == 0xFFFFFFFF || params.debugMode == 0)
+    {
+        return false;
+    }
+    DescriptorHandle<Texture2D<float4>> sceneHandle = (DescriptorHandle<Texture2D<float4>>)gTonemapConstants.sceneColorIndex;
+    Texture2D<float4> sceneColor = sceneHandle;
+    const float3 scene = sceneColor.Load(int3(int2(input.position.xy), 0)).rgb;
     const float exposure = ResolveExposure(gTonemapConstants.exposureBufferIndex, gTonemapConstants.exposure);
-    return sceneColor.Load(int3(pixel, 0)).rgb * exposure;
+    const LocalExposureEvaluation evaluation = LocalExposureEvaluate(params, input.uv, Luminance(scene), exposure);
+    if (!evaluation.valid)
+    {
+        color = float3(0.0, 0.0, 0.25);
+        return true;
+    }
+    float value = 0.5;
+    if (params.debugMode == 1)
+    {
+        value = 0.5 + evaluation.deltaEV / 8.0;
+    }
+    else if (params.debugMode == 2)
+    {
+        value = 0.5 + evaluation.base / 16.0;
+    }
+    else
+    {
+        value = 0.5 + (evaluation.relative - evaluation.base) / 4.0;
+    }
+    color = saturate(value).xxx;
+    if (params.debugMode == 1 && evaluation.clamped)
+    {
+        color = float3(color.x, 0.0, 0.0);
+    }
+    return true;
 }
 
 float3 TonemapAces2Bound(float3 hdr)
@@ -137,6 +190,11 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
     {
         display = saturate(TonemapGT(hdr)); // GT(Uchimura)フォールバック
     }
+    float3 localExposureDebug;
+    if (TryLocalExposureDebugColor(input, localExposureDebug))
+    {
+        display = localExposureDebug;
+    }
     // FinalColor の契約 = LDR・sRGB 符号化・**α 未使用**(後段の FXAA は luma を自前計算する。旧: α に luma を事前計算)。
     // 画面フェード(暗転): 表示値を黒へ寄せる(トーンマップ後 = 露出・色に依らず 1 で完全な黒)。
     const float3 srgb = LinearToSrgb(display) * (1.0 - saturate(gTonemapConstants.screenFade));
@@ -163,6 +221,11 @@ float4 PsTonemapHdr(FullscreenVsOut input) : SV_Target0
     else
     {
         display = clamp(TonemapGTPeak(hdr, peak), 0.0, peak);
+    }
+    float3 localExposureDebug;
+    if (TryLocalExposureDebugColor(input, localExposureDebug))
+    {
+        display = localExposureDebug;
     }
     // 画面フェード: 表示リニアに掛ける(1 で完全な黒。SDR は符号化後に掛けるので途中の明るさの進み方は異なる)。
     return float4(display * (1.0 - saturate(gTonemapConstants.screenFade)), 1.0);

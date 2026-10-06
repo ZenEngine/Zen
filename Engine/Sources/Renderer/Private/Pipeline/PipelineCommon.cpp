@@ -66,6 +66,9 @@ namespace zen
 	// 既定 Off: 同上の交互測定で +0.09ms 悪化(3.05 → 3.13ms)。ピラミッド(0.2ms 級)の重なり利得よりキュー跨ぎの固定費が大きい。
 	CVarInt GCVarBloomAsync(u8"r.Bloom.Async", 0,
 		u8"Bloom のピラミッドを compute キューで DOF/モーションブラーと重ねる: 0=Off(既定。実測で得なし。DOF 後に一括) 1=On(入力は DOF 前の HDR)");
+	CVarInt GCVarLocalExposure(u8"r.LocalExposure", 1, u8"ローカル露出: 0=Off(strength 0 へ) 1=設定に従う 2=強制 On(strength 1。他の値は設定のまま)");
+	CVarInt GCVarLocalExposureDebugView(u8"r.LocalExposure.DebugView", 0,
+		u8"ローカル露出のデバッグ表示: 0=Off 1=補正量(灰=0・上限で頭打ちは赤) 2=base 3=detail(統計の無い画素は青)");
 	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off(amount 0 へ) 1=設定に従う 2=強制 On(amount 1 + r.DOF.* の値)");
 	CVarFloat GCVarDofFocusDistance(u8"r.DOF.FocusDistance", 5.0f, u8"強制 On 時の合焦距離(m)");
 	CVarFloat GCVarDofFStop(u8"r.DOF.FStop", 2.8f, u8"強制 On 時の F 値");
