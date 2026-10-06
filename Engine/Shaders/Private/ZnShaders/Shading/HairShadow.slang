@@ -59,6 +59,43 @@ float InterpolateLayers(float4 layers, float relativeDepth, float layerDepth)
 }
 
 /**
+* 自分のインスタンスのタイルで、受光点より手前にある髪の光学的厚み Σα(= 不透明度 1 − exp(−Σα) の逆)。多重散乱の入力(手前の本数)。
+* 自分のタイルが無ければ found = false(密度ボリュームへ落とす)。
+*/
+public float HairSunOpticalDepth(uint tileCount, uint tilesSrv, uint tilesOffsetBytes, uint depthAtlasSrv, uint layersAtlasSrv,
+    SamplerState linearClamp, float3 worldPos, uint instance, out bool found)
+{
+    found = false;
+    for (uint i = 0; i < min(tileCount, kHairShadowMaxTiles); ++i)
+    {
+        const HairShadowTileGpu tile = LoadHairShadowTile(tilesSrv, tilesOffsetBytes, i);
+        if (tile.instance != instance)
+        {
+            continue;
+        }
+        found = true;
+        const float3 relative = worldPos - tile.origin;
+        const float2 local = float2(dot(relative, tile.axisU), dot(relative, tile.axisV)) * tile.invExtentWs;
+        if (any(local < 0.0) || any(local > 1.0))
+        {
+            return 0.0;
+        }
+        Texture2D<float> depthAtlas = (DescriptorHandle<Texture2D<float>>)depthAtlasSrv;
+        Texture2D<float4> layersAtlas = (DescriptorHandle<Texture2D<float4>>)layersAtlasSrv;
+        const float2 uv = tile.atlasUvOffset + local * tile.atlasUvScale;
+        const float front = depthAtlas.Load(int3(int2(uv / tile.atlasTexelSize), 0)).x;
+        const float relativeDepth = dot(relative, tile.axisW) - front;
+        if (relativeDepth <= 0.0)
+        {
+            return 0.0;
+        }
+        const float opacity = saturate(InterpolateLayers(layersAtlas.SampleLevel(linearClamp, uv, 0.0), relativeDepth, tile.layerDepthWs));
+        return -log(max(1.0 - opacity, 1e-4));
+    }
+    return 0.0;
+}
+
+/**
 * 受光点 worldPos が太陽から受ける光のうち、髪に遮られずに届く割合(0..1)。
 * tileCount = 0 なら 1。excludeInstance = 自分のインスタンス(髪が自分のタイルを除くため。無しは kHairShadowNoInstance)。
 * 最前面の深度は点で(双線形は無限遠の番兵と混ざるため)、層は双線形で引く。

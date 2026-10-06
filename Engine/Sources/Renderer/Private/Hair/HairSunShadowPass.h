@@ -66,6 +66,7 @@ namespace zen
 		uint32_t tilesOffsetBytes{ 0 };
 		uint32_t tileCount{ 0 };
 		uint32_t droppedInstances{ 0 }; // 上限であふれたインスタンス
+		float strandOpacity{ 0.6f };    // 幅 1 テクセルの毛 1 本の不透明度(設定の写し。受ける側が Σα を本数へ直す)
 		bool valid{ false };
 	};
 

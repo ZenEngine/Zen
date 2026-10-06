@@ -26,6 +26,10 @@ namespace zen
 		float maxRadius{ 0.0f };      // 半径の量子化の基準(m)
 		float widthScale{ 1.0f };     // 幅の倍率
 		float lodKeep{ 1.0f };        // 本数 LOD で残すストランドの割合(乱数 < lodKeep を描く)。ラスタの HairRasterSettings::lodKeep と同じ値を渡す
+		RGTextureHandle density{};    // 密度ボリューム(照明が使う。無効 = 密度なし)
+		float boundsMin[3]{};         // グルームの境界箱(ローカル。密度ボリュームの置き方)
+		float boundsMax[3]{};
+		float selfShadowOpacity{ 0.6f }; // 影のタイルの「幅 1 テクセルの毛 1 本の不透明度」(照明が Σα を本数へ直す)
 		Matrix44f localToWorld{ Matrix44f::Identity };
 	};
 

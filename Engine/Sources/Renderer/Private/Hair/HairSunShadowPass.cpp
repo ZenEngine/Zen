@@ -81,6 +81,7 @@ namespace zen
 		output.tilesSrv = tableAllocation.srvIndex;
 		output.tilesOffsetBytes = tableAllocation.offsetInBytes;
 		output.tileCount = tileCount;
+		output.strandOpacity = settings.opacity;
 		output.valid = true;
 
 		const uint64_t texelCount{ static_cast<uint64_t>(tileSize) * tileSize };

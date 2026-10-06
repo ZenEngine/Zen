@@ -8,6 +8,7 @@
 namespace zen
 {
 	class HairSunShadowPass;
+	class HairDensityPass;
 
 	/**
 	* 髪の太陽の層付きシャドウタイル(BeforeLighting+40 = LightInputs(30)の後・Lighting(50)の前。Docs/Design/StrandHair.md §6.3)。
@@ -29,5 +30,6 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		std::unique_ptr<HairSunShadowPass> _pass;
+		std::unique_ptr<HairDensityPass> _densityPass; // グルームごとに 1 回だけ(剛体 = ローカル空間で不変)
 	};
 }

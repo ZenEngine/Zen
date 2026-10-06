@@ -59,6 +59,7 @@ namespace zen
 		Vector3f baseColor{ 0.35f, 0.2f, 0.1f };
 		float roughness{ 0.4f };
 		float specularScale{ 1.0f };
+		float scatter{ 0.0f };        // 多重散乱(Dual Scattering)と自己遮蔽・環境光の強さ(0 = 単一散乱だけ。コンポーネントの既定は 1)
 	};
 
 	/** グルーム 1 つ(1 つの頂点 LOD)の内容。AcquireGroom が GPU バッファへ写す(呼び出しの間だけ生きていればよい)。 */
@@ -87,6 +88,8 @@ namespace zen
 		rhi::BufferHandle points{};
 		rhi::BufferHandle strands{};
 		rhi::BufferHandle clusters{};
+		rhi::TextureHandle density{};    // 密度ボリューム(Texture3D R16F。kDensityResolution³。中身は densityBuilt のときだけ有効)
+		bool densityBuilt{ false };
 		uint32_t pointCount{ 0 };
 		uint32_t strandCount{ 0 };
 		uint32_t segmentCount{ 0 };
@@ -118,6 +121,7 @@ namespace zen
 	{
 	public:
 		static constexpr const char8_t* kFeatureName{ u8"HairFeature" };
+		static constexpr uint32_t kDensityResolution{ 64 }; // 密度ボリュームの一辺(升)
 
 		HairFeature(rhi::Device& device, GpuUploadManager& uploads);
 		~HairFeature();
@@ -132,6 +136,9 @@ namespace zen
 		[[nodiscard]] uint32_t AcquireInstance(uint32_t groom, const HairInstanceDesc& desc);
 		void UpdateInstance(uint32_t instance, const HairInstanceDesc& desc);
 		void ReleaseInstance(uint32_t instance);
+
+		/** 密度ボリュームを作った印(HairShadow ノードが作ったフレームに呼ぶ。以後は使い回す)。 */
+		void MarkDensityBuilt(uint32_t groom);
 
 		[[nodiscard]] uint32_t InstanceCount() const noexcept { return _instanceCount; }
 		[[nodiscard]] uint32_t GroomCount() const noexcept { return _groomCount; }
@@ -151,6 +158,8 @@ namespace zen
 			rhi::BufferHandle points{};
 			rhi::BufferHandle strands{};
 			rhi::BufferHandle clusters{};
+			rhi::TextureHandle density{};
+			bool densityBuilt{ false };
 			uint32_t pointCount{ 0 };
 			uint32_t strandCount{ 0 };
 			uint32_t segmentCount{ 0 };

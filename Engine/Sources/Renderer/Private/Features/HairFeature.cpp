@@ -66,6 +66,16 @@ namespace zen
 			}
 			return 0;
 		}
+		// 密度ボリューム(中身は HairShadow ノードが最初に使うフレームに作る)。
+		rhi::TextureCreateDesc densityDesc{};
+		densityDesc.width = kDensityResolution;
+		densityDesc.height = kDensityResolution;
+		densityDesc.depthOrArraySize = static_cast<uint16_t>(kDensityResolution);
+		densityDesc.dimension = rhi::TextureDimension::Texture3D;
+		densityDesc.format = rhi::TextureFormat::R16_Float;
+		densityDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+		densityDesc.debugName = u8"HairGroomDensity";
+		groom.density = _device.CreateTexture(densityDesc);
 		groom.alive = true;
 		groom.pointCount = static_cast<uint32_t>(desc.points.size());
 		groom.strandCount = static_cast<uint32_t>(desc.strands.size());
@@ -106,6 +116,10 @@ namespace zen
 		{
 			_uploads.CancelPendingBuffer(buffer);
 			_device.DestroyBuffer(buffer); // デバイスが GPU 完了まで遅延破棄する
+		}
+		if (entry.density.IsValid())
+		{
+			_device.DestroyTexture(entry.density);
 		}
 		entry = Groom{};
 		--_groomCount;
@@ -178,6 +192,8 @@ namespace zen
 			view.strandCount = groom.strandCount;
 			view.segmentCount = groom.segmentCount;
 			view.maxRadius = groom.maxRadius;
+			view.density = groom.density;
+			view.densityBuilt = groom.densityBuilt;
 			for (uint32_t axis{ 0 }; axis < 3; ++axis)
 			{
 				view.boundsMin[axis] = groom.boundsMin[axis];
@@ -186,6 +202,14 @@ namespace zen
 			view.desc = instance.desc;
 			view.prevLocalToWorld = instance.prevLocalToWorld;
 			out.push_back(view);
+		}
+	}
+
+	void HairFeature::MarkDensityBuilt(const uint32_t groom)
+	{
+		if (groom != 0 && groom <= _grooms.size() && _grooms[groom - 1].alive)
+		{
+			_grooms[groom - 1].densityBuilt = true;
 		}
 	}
 

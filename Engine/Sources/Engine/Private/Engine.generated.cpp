@@ -797,6 +797,8 @@ ZEN_BEGIN_REFLECT_CLASS(GroomComponent)
 	ZEN_REFLECT_FIELD_SETTER(_specularScale, SetSpecularScale)
 	ZEN_REFLECT_FIELD(_shadowStrength)
 	ZEN_REFLECT_FIELD_SETTER(_shadowStrength, SetShadowStrength)
+	ZEN_REFLECT_FIELD(_scatter)
+	ZEN_REFLECT_FIELD_SETTER(_scatter, SetScatter)
 ZEN_END_REFLECT(GroomComponent)
 }
 

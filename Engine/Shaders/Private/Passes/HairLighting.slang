@@ -9,6 +9,9 @@
 import ZnShaders.Core.Math;
 import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial; // gLinearClamp(s2 の静的サンプラの正典)
+import ZnShaders.Shading.HairShadow;  // HairSunOpticalDepth(自分のタイルの手前の本数)
+import ZnShaders.Shading.HairScatter; // 密度ボリュームと Dual Scattering
+import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(環境光)
 import ZnShaders.Shading.SceneLighting;
 import ZnShaders.Shading.Hair;
 
@@ -46,7 +49,17 @@ struct HairLightingConstants
     float width;         // 画面の大きさ(カスケード境界のディザとクラスタの引き当てに使う画素位置)
     float height;
     float specularScale;
-    uint instance;       // このインスタンスの番号(自分の影を髪の影から除く)
+    uint instance;       // このインスタンスの番号(自分の影を髪の影から除く・自分のタイルの光学的厚みを引く)
+
+    float4x4 worldToLocal;   // 密度ボリューム(ローカルの境界箱)へ
+    float3 densityBoundsMin;
+    float scatter;           // 多重散乱の強さ(0 = 単一散乱だけ)
+    float3 densityBoundsMax;
+    float selfShadowOpacity; // 影のタイルの「幅 1 テクセルの毛 1 本の不透明度」(Σα → 本数の換算)
+    uint densitySrv;         // Texture3D<float>(無効 = 密度なし)
+    uint _pad1;
+    uint _pad2;
+    uint _pad3;
 };
 ConstantBuffer<HairLightingConstants> gHairLighting : register(b2);
 
@@ -64,11 +77,17 @@ struct HairLocalLightVisitor : ILocalLightVisitor
     HairBsdfParams params;
     float3 tangent;
     float3 viewDir;
+    float3 worldPos;
+    HairDensityVolume volume;
+    float scatter;
+    float opacity;
     float3 sum;
 
     [mutating] void Visit(LocalLightSample light)
     {
-        sum += EvaluateHairBsdf(params, tangent, light.lightDir, viewDir) * (light.unshadowed * light.shadow);
+        // 自己遮蔽と多重散乱の入力: 光へ向けて密度を辿った手前の本数。
+        const float n = scatter > 0.0 ? HairDensityOpticalDepth(volume, gLinearClamp, worldPos, light.lightDir, 32) * opacity : 0.0;
+        sum += HairDualScattering(params, tangent, light.lightDir, viewDir, n, scatter) * (light.unshadowed * light.shadow);
     }
 };
 
@@ -91,6 +110,13 @@ float3 ShadeHairPoint(float3 worldPos, float3 tangent)
     const float2 clampedPixel = clamp(pixel, float2(0.0, 0.0), float2(gHairLighting.width - 1.0, gHairLighting.height - 1.0));
 
     float3 color = float3(0.0, 0.0, 0.0);
+    const float scatter = gHairLighting.scatter;
+    const float opacity = max(gHairLighting.selfShadowOpacity, 1e-3);
+    HairDensityVolume volume;
+    volume.worldToLocal = gHairLighting.worldToLocal;
+    volume.boundsMin = gHairLighting.densityBoundsMin;
+    volume.boundsMax = gHairLighting.densityBoundsMax;
+    volume.volumeSrv = gHairLighting.densitySrv;
 
     // ---- 平行光(先頭 = 太陽だけ CSM・雲影・大気透過率)。入射は遅延 / 半透明と共有。----
     for (uint i = 0; i < gHairLighting.lighting.directionalLightCount; ++i)
@@ -103,7 +129,23 @@ float3 ShadeHairPoint(float3 worldPos, float3 tangent)
         float specWiden;
         EvaluateDirectionalLight(gHairLighting.lighting, gLinearClamp, i, worldPos, N, viewDir, viewDistance, clampedPixel,
             lightDir, shadowedRadiance, unshadowedRadiance, geomThicknessWs, specDir, specWiden, 1u, gHairLighting.instance);
-        color += EvaluateHairBsdf(params, tangent, lightDir, viewDir) * shadowedRadiance;
+        // 多重散乱の入力 = 手前の毛の本数: 太陽は自分の層付きタイル(無ければ密度)、2 灯目以降は密度。
+        float n = 0.0;
+        if (scatter > 0.0)
+        {
+            bool found = false;
+            if (i == 0u)
+            {
+                const LightingPassConstants c = gHairLighting.lighting;
+                n = HairSunOpticalDepth(c.hairShadowTileCount, c.hairShadowTilesIndex, c.hairShadowTilesOffset, c.hairShadowDepthIndex,
+                    c.hairShadowLayersIndex, gLinearClamp, worldPos, gHairLighting.instance, found) / opacity;
+            }
+            if (!found)
+            {
+                n = HairDensityOpticalDepth(volume, gLinearClamp, worldPos, lightDir, 32) * opacity;
+            }
+        }
+        color += HairDualScattering(params, tangent, lightDir, viewDir, n, scatter) * shadowedRadiance;
     }
 
     // ---- ローカルライト(クラスタが使えるのは画面内の点だけ。画面外は全件走査)。----
@@ -117,9 +159,21 @@ float3 ShadeHairPoint(float3 worldPos, float3 tangent)
     visitor.params = params;
     visitor.tangent = tangent;
     visitor.viewDir = viewDir;
+    visitor.worldPos = worldPos;
+    visitor.volume = volume;
+    visitor.scatter = scatter;
+    visitor.opacity = opacity;
     visitor.sum = float3(0.0, 0.0, 0.0);
     VisitLocalLights(gHairLighting.lighting, gLinearClamp, clusterIndex, worldPos, N, visitor);
     color += visitor.sum;
+
+    // ---- 環境光(空の放射照度 SH)。髪の中は上(空)へ向けて密度を辿った遮蔽で暗くする。髪色を拡散アルベドの代わりに使う(既知の近似)。----
+    if (scatter > 0.0 && gHairLighting.lighting.skyIrradianceShIndex != 0xFFFFFFFFu)
+    {
+        const float nUp = HairDensityOpticalDepth(volume, gLinearClamp, worldPos, float3(0.0, 1.0, 0.0), 32) * opacity;
+        const float3 irradiance = EvaluateIrradianceSh(gHairLighting.lighting.skyIrradianceShIndex, N);
+        color += irradiance * params.baseColor * exp(-nUp) * scatter;
+    }
     return color;
 }
 

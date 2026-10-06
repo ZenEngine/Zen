@@ -19,6 +19,7 @@
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace zen
@@ -180,6 +181,10 @@ namespace zen
 			}
 			ImportedGroom entry{};
 			entry.groom = instance.groom;
+			if (instance.density.IsValid() && instance.densityBuilt)
+			{
+				entry.density = graph.ImportTexture(u8"HairGroomDensity", instance.density, _device.GetTextureDesc(instance.density), kGroomAccess, kGroomAccess);
+			}
 			entry.points = graph.ImportBuffer(u8"HairGroomPoints", instance.points, _device.GetBufferDesc(instance.points), kGroomAccess, kGroomAccess);
 			entry.strands = graph.ImportBuffer(u8"HairGroomStrands", instance.strands, _device.GetBufferDesc(instance.strands), kGroomAccess, kGroomAccess);
 			entry.clusters = graph.ImportBuffer(u8"HairGroomClusters", instance.clusters, _device.GetBufferDesc(instance.clusters), kGroomAccess, kGroomAccess);
@@ -201,6 +206,10 @@ namespace zen
 			inputs.maxRadius = instance.maxRadius;
 			inputs.widthScale = instance.desc.widthScale;
 			inputs.localToWorld = instance.desc.localToWorld;
+			inputs.density = instance.densityBuilt ? groom.density : RGTextureHandle{};
+			std::memcpy(inputs.boundsMin, instance.boundsMin, sizeof(inputs.boundsMin));
+			std::memcpy(inputs.boundsMax, instance.boundsMax, sizeof(inputs.boundsMax));
+			inputs.selfShadowOpacity = hairShadowProduct.shadow.valid ? hairShadowProduct.shadow.strandOpacity : 0.6f;
 			// 本数 LOD: 画面上の大きさに比例して残す割合を下げる(StrandHair.md §7.1)。投影とラスタに同じ値を渡す。
 			inputs.lodKeep = lodHeight > 0.0f ? std::clamp(HairInstanceProjectedDiameter(view, instance) / lodHeight, 1.0f / 128.0f, 1.0f) : 1.0f;
 			rasterSettings.lodKeep = inputs.lodKeep;

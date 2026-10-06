@@ -76,6 +76,7 @@ namespace zen
 			RGBufferHandle points{};
 			RGBufferHandle strands{};
 			RGBufferHandle clusters{};
+			RGTextureHandle density{}; // 密度ボリューム(作っていなければ無効)
 		};
 		static constexpr uint32_t kMaxImportedGrooms{ 32 }; // 成果は POD(ハンドル束)。あふれたグルームは Hair ノードが自分で import する
 		struct Type final

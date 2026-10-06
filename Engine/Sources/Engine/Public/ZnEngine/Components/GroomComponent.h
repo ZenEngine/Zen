@@ -25,6 +25,7 @@ namespace zen
 		[[nodiscard]] float GetRoughness() const noexcept { return _roughness; }
 		[[nodiscard]] float GetSpecularScale() const noexcept { return _specularScale; }
 		[[nodiscard]] float GetShadowStrength() const noexcept { return _shadowStrength; }
+		[[nodiscard]] float GetScatter() const noexcept { return _scatter; }
 
 		void SetGroom(const TResourcePtr<ResGroom>& groom) { _groom = groom; MarkChanged(); }
 		void SetWidthScale(float scale) noexcept { _widthScale = scale; MarkChanged(); }
@@ -32,6 +33,7 @@ namespace zen
 		void SetRoughness(float roughness) noexcept { _roughness = roughness; MarkChanged(); }
 		void SetSpecularScale(float scale) noexcept { _specularScale = scale; MarkChanged(); }
 		void SetShadowStrength(float strength) noexcept { _shadowStrength = strength; MarkChanged(); }
+		void SetScatter(float scatter) noexcept { _scatter = scatter; MarkChanged(); }
 
 	private:
 		// グルーム資産(Zen.Groom)。未設定なら何も描かない。
@@ -52,5 +54,8 @@ namespace zen
 		// 髪が落とす太陽の影の濃さ(0 = 影を作らない)。
 		ZNPROPERTY()
 		float _shadowStrength{ 1.0f };
+		// 多重散乱(髪の中での光の広がり・色づき)と自己遮蔽・環境光の強さ(0 = 単一散乱だけ)。
+		ZNPROPERTY()
+		float _scatter{ 1.0f };
 	};
 }

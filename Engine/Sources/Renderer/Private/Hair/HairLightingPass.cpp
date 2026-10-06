@@ -52,9 +52,17 @@ namespace zen
 			float width{ 0.0f };
 			float height{ 0.0f };
 			uint32_t instance{ 0xFFFFFFFFu };
+			Matrix44f worldToLocal{ Matrix44f::Identity };
+			float boundsMin[3]{};
+			float boundsMax[3]{};
+			float selfShadowOpacity{ 0.6f };
 		};
 		Params params{};
 		params.instance = instance;
+		params.worldToLocal = groom.localToWorld.InverseFast();
+		std::memcpy(params.boundsMin, groom.boundsMin, sizeof(params.boundsMin));
+		std::memcpy(params.boundsMax, groom.boundsMax, sizeof(params.boundsMax));
+		params.selfShadowOpacity = groom.selfShadowOpacity;
 		params.localToWorld = groom.localToWorld;
 		params.worldToClip = view.ViewProj();
 		params.cameraWorldPos = view.CameraPosition();
@@ -69,6 +77,7 @@ namespace zen
 			RGBufferReadAccess strands{};
 			RGBufferReadAccess clusters{};
 			RGBufferWriteAccess colors{};
+			RGTextureSRV density{};
 			TranslucentLightingReads lighting{};
 		};
 		(void)graph.AddComputePass<LightingData>(u8"Hair.Lighting",
@@ -78,6 +87,10 @@ namespace zen
 				data.strands = builder.Read(groom.strands, rhi::PipelineAccess::SrvCompute);
 				data.clusters = builder.Read(groom.clusters, rhi::PipelineAccess::SrvCompute);
 				data.colors = builder.Write(colors, rhi::PipelineAccess::UavCompute);
+				if (groom.density.IsValid())
+				{
+					data.density = builder.Read(graph.CreateSRV(groom.density), rhi::PipelineAccess::SrvCompute);
+				}
 				DeclareTranslucentLightingReads(builder, graph, lighting, rhi::PipelineAccess::SrvCompute, data.lighting);
 			},
 			[device = &_device, pipeline = _pipeline, params, lighting, viewConstantsVa = view.ViewConstants(),
@@ -99,6 +112,12 @@ namespace zen
 				constants.width = params.width;
 				constants.height = params.height;
 				constants.instance = params.instance;
+				constants.worldToLocal = params.worldToLocal;
+				std::memcpy(&constants.densityBoundsMin, params.boundsMin, sizeof(params.boundsMin));
+				std::memcpy(&constants.densityBoundsMax, params.boundsMax, sizeof(params.boundsMax));
+				constants.scatter = params.shading.scatter;
+				constants.selfShadowOpacity = params.selfShadowOpacity;
+				constants.densitySrv = data.density.IsValid() ? registry.GetSrvIndex(data.density) : rhi::InvalidBindlessIndex;
 				// 照明(b2 のネスト。遅延 / 水 / 霧 / 半透明 / 粒と同じ充填)。
 				hairlightgen::gLightingConstantsCB light{};
 				FillTranslucentLightingConstants(light, lighting, data.lighting, registry);

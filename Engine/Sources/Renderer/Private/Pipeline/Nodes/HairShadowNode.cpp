@@ -2,6 +2,7 @@
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
 #include "../../Hair/HairSunShadowPass.h"
+#include "../../Hair/HairDensityPass.h"
 
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
@@ -13,6 +14,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace zen
@@ -37,6 +39,7 @@ namespace zen
 		: _device{ context.device }
 	{
 		_pass = std::make_unique<HairSunShadowPass>(context.device, context.shaders, context.psoCache);
+		_densityPass = std::make_unique<HairDensityPass>(context.device, context.shaders, context.psoCache);
 	}
 
 	HairShadowNode::~HairShadowNode()
@@ -87,6 +90,28 @@ namespace zen
 			entry.points = graph.ImportBuffer(u8"HairGroomPoints", instance.points, _device.GetBufferDesc(instance.points), kGroomAccess, kGroomAccess);
 			entry.strands = graph.ImportBuffer(u8"HairGroomStrands", instance.strands, _device.GetBufferDesc(instance.strands), kGroomAccess, kGroomAccess);
 			entry.clusters = graph.ImportBuffer(u8"HairGroomClusters", instance.clusters, _device.GetBufferDesc(instance.clusters), kGroomAccess, kGroomAccess);
+			// 密度ボリューム: 最初に使うフレームに作り(ローカル空間 = 剛体なら不変)、以後は読むだけ。
+			if (instance.density.IsValid())
+			{
+				const rhi::PipelineAccess densityAccess{ instance.densityBuilt ? kGroomAccess : rhi::PipelineAccess::Undefined };
+				entry.density = graph.ImportTexture(u8"HairGroomDensity", instance.density, _device.GetTextureDesc(instance.density),
+					densityAccess, kGroomAccess);
+				if (!instance.densityBuilt && _densityPass->IsValid())
+				{
+					HairDensityInputs density{};
+					density.points = entry.points;
+					density.strands = entry.strands;
+					density.clusters = entry.clusters;
+					density.volume = entry.density;
+					density.strandCount = instance.strandCount;
+					density.maxRadius = instance.maxRadius;
+					density.widthScale = instance.desc.widthScale;
+					std::memcpy(density.boundsMin, instance.boundsMin, sizeof(density.boundsMin));
+					std::memcpy(density.boundsMax, instance.boundsMax, sizeof(density.boundsMax));
+					_densityPass->AddPass(graph, density, HairFeature::kDensityResolution);
+					ctx.scene->GetHairFeature().MarkDensityBuilt(instance.groom);
+				}
+			}
 			return &entry;
 		};
 

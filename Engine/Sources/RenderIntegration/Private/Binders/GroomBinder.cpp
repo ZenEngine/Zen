@@ -121,6 +121,7 @@ namespace zen
 				desc.shading.baseColor = Vector3f{ color.GetR(), color.GetG(), color.GetB() };
 				desc.shading.roughness = component.GetRoughness();
 				desc.shading.specularScale = component.GetSpecularScale();
+				desc.shading.scatter = component.GetScatter();
 
 				if (binding.instance == 0)
 				{
