@@ -12,7 +12,7 @@ namespace zen
 	/**
 	* view 種別ごとの**設定**(ノードが読む値)。既定 = フル(エディタ overlay 込み)。
 	* 「どのノードを積むか」は <see cref="RenderPipelineRecipe"/> の責務で、ここには機能 bool を増やさない。
-	* editorOverlays / enableSsr は DefaultRenderPipelineRecipe が Recipe へ写す(Picking / Ssr を外す)。
+	* editorOverlays / enableSsr / enableLocalExposure は DefaultRenderPipelineRecipe が Recipe へ写す(Picking / Ssr / LocalExposure を外す)。
 	*/
 	struct RenderPipelineDesc final
 	{
@@ -36,6 +36,13 @@ namespace zen
 		* 切っても絵は破綻しない。
 		*/
 		bool enableSsr{ true };
+
+		/**
+		* ローカル露出(画素ごとの EV 補正)を積むか。false = ノードを生成しない。
+		* アセットプレビュー / サムネイルは false にする(アセットそのものの明暗を見る view。view の基底を強度 0 にしても
+		* Volume が上から効き得るので、構成で外す)。
+		*/
+		bool enableLocalExposure{ true };
 
 		/**
 		* グローバルなリファレンス・パストレーサ CVar(r.PathTracer)をこの viewport にも適用するか。

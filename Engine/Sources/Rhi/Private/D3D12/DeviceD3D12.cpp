@@ -184,6 +184,9 @@ namespace zen::rhi
 			PipelineStreamSubobject<D3D12_RT_FORMAT_ARRAY, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS> rtvFormats{};
 			PipelineStreamSubobject<DXGI_FORMAT, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT> dsvFormat{};
 			PipelineStreamSubobject<DXGI_SAMPLE_DESC, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC> sampleDesc{};
+			// メッシュ PSO にもトポロジ型はある(省略 = UNDEFINED)。省略すると ID3D12PipelineLibrary::LoadPipeline の照合で
+			// 「記述が一致しない」になり、保存した PSO が当たらない(2026-10-06 実測)。Zen のメッシュシェーダは全部 outputtopology("triangle")。
+			PipelineStreamSubobject<D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY> topology{};
 		};
 #pragma warning(pop)
 
@@ -241,6 +244,20 @@ namespace zen::rhi
 			{
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, true);
 				infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
+			}
+
+			// 971 LOADPIPELINE_NAMENOTFOUND は抑制する: PipelineLibrary の Load は「無ければ作って入れる」の問い合わせなので、
+			// 外れ(名前が無い)は正常な動き(Docs/Design/PipelineLibrary.md)。972 LOADPIPELINE_INVALIDDESC(同名で記述が違う)は残す。
+			{
+				TRefCountPtr<ID3D12InfoQueue> filterQueue{};
+				if (SUCCEEDED(d3d12Device->QueryInterface(filterQueue.GetInitAddress())))
+				{
+					D3D12_MESSAGE_ID denyIds[]{ D3D12_MESSAGE_ID_LOADPIPELINE_NAMENOTFOUND };
+					D3D12_INFO_QUEUE_FILTER filter{};
+					filter.DenyList.NumIDs = static_cast<UINT>(std::size(denyIds));
+					filter.DenyList.pIDList = denyIds;
+					filterQueue->AddStorageFilterEntries(&filter);
+				}
 			}
 
 			// 1356 NON_OPTIMAL_BARRIER_ONLY_EXECUTE_COMMAND_LISTS(バリアだけのコマンドリスト)は抑制しない。RenderGraph のエピローグは
@@ -545,6 +562,7 @@ namespace zen::rhi
 			return;
 		}
 		WaitIdle();
+		WriteBackPipelineLibrary(); // PSO スロットの破棄より前(created が ID3D12PipelineState を持っている間)
 
 #if ZEN_GPU_PROFILER_TRACY
 		// GPUアイドル後に破棄(コンテキストのdtorが残タイムスタンプの完了待ち+回収を行うため、
@@ -578,13 +596,83 @@ namespace zen::rhi
 			u8"リソース生成/破棄/ビュー遅延生成がオーナースレッド以外から呼ばれた(スレッディング契約違反)");
 	}
 
-	ResultCode DeviceD3D12::Init(const DeviceDesc& desc)
+	// PipelineLibrary の補助(実装本体はファイル後半「PipelineLibrary」節)。
+	namespace
+	{
+		PipelineLibraryStore* g_defaultPipelineLibraryStore{ nullptr };
+
+		/** bytes から ID3D12PipelineLibrary1 を作る。bytes は呼び手がライブラリの寿命中保持すること(D3D12 の契約)。 */
+		[[nodiscard]] HRESULT CreatePipelineLibraryFrom(ID3D12Device1& device, const Span<const std::byte> bytes,
+			TRefCountPtr<ID3D12PipelineLibrary1>& outLibrary)
+		{
+			outLibrary = nullptr;
+			return device.CreatePipelineLibrary(bytes.empty() ? nullptr : bytes.data(), bytes.size(), IID_PPV_ARGS(outLibrary.GetInitAddress()));
+		}
+
+		[[nodiscard]] const char8_t* DescribePipelineLibraryError(const HRESULT hr) noexcept
+		{
+			switch (hr)
+			{
+			case D3D12_ERROR_ADAPTER_NOT_FOUND: return u8"別の GPU で作られたデータ";
+			case D3D12_ERROR_DRIVER_VERSION_MISMATCH: return u8"別のドライバで作られたデータ";
+			case E_INVALIDARG: return u8"壊れたデータ";
+			case DXGI_ERROR_UNSUPPORTED: return u8"非対応";
+			default: return u8"不明な失敗";
+			}
+		}
+
+		[[nodiscard]] bool SerializePipelineLibrary(ID3D12PipelineLibrary1& library, TArray<std::byte>& outBytes)
+		{
+			const SIZE_T size{ library.GetSerializedSize() };
+			outBytes.Resize(static_cast<TArray<std::byte>::SizeType>(size));
+			return size == 0 || SUCCEEDED(library.Serialize(outBytes.GetData(), size));
+		}
+
+		void CopyBytes(const Span<const std::byte> source, TArray<std::byte>& out)
+		{
+			out.Resize(static_cast<TArray<std::byte>::SizeType>(source.size()));
+			if (!source.empty())
+			{
+				std::memcpy(out.GetData(), source.data(), source.size());
+			}
+		}
+	}
+
+
+	ResultCode DeviceD3D12::Init(const DeviceDesc& desc, ID3D12DeviceFactory* deviceFactory)
 	{
 		_resourceOwnerThreadId = ::GetCurrentThreadId();
 		_gpuProfilerBackend = desc.gpuProfilerBackend;
 
 		TRefCountPtr<ID3D12Device> device{};
-		if (FAILED(D3D12CreateDevice(_adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device.GetInitAddress()))))
+		HRESULT createResult{ E_FAIL };
+		if (deviceFactory != nullptr)
+		{
+			createResult = deviceFactory->CreateDevice(_adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device.GetInitAddress()));
+			if (createResult == DXGI_ERROR_UNSUPPORTED)
+			{
+				// ドライバが独立デバイス(シングルトンにしないデバイス)に非対応。ファクトリの検証設定をプロセス全体へ写して
+				// 従来の生成に戻す(デバイスは作れるが、設定は後から作るデバイスにも残る)。
+				ZEN_LOG(LogRhiDevice, Warning,
+					u8"ドライバが独立デバイスに非対応。検証設定をプロセス全体に掛けて生成する(後から作る検証なしのデバイスにも残る)");
+				deviceFactory->ApplyToGlobalState();
+				deviceFactory = nullptr;
+			}
+			else if (createResult == DXGI_ERROR_ALREADY_EXISTS)
+			{
+				// 独立デバイス非対応のドライバで、同じアダプタのシングルトンが生存中(上の経路か PIX 選択時に作ったもの)。
+				// 従来どおりそのシングルトンを共有する。設定はプロセス全体のまま変えない(生存中のシングルトンの設定を
+				// 変えると device removed になる)ので、このデバイスの検証レベルは既存のものに従う。
+				ZEN_LOG(LogRhiDevice, Warning,
+					u8"同じアダプタのデバイスが生存中で、ドライバが独立デバイスに非対応。既存のデバイスを共有する(検証レベルは既存のものに従う)");
+				deviceFactory = nullptr;
+			}
+		}
+		if (deviceFactory == nullptr)
+		{
+			createResult = ::D3D12CreateDevice(_adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(device.GetInitAddress()));
+		}
+		if (FAILED(createResult))
 		{
 			return ResultCode::Failure;
 		}
@@ -716,6 +804,7 @@ namespace zen::rhi
 		{
 			return result;
 		}
+		InitPipelineLibrary(desc); // ルートシグネチャの後(シリアライズ結果を名前に混ぜる)・最初の PSO 生成より前
 		if (const ResultCode result{ CreateIndirectSignatures() }; result != ResultCode::Success)
 		{
 			return result;
@@ -848,6 +937,7 @@ namespace zen::rhi
 			return ResultCode::Failure;
 		}
 
+		CopyBytes(Span<const std::byte>{ static_cast<const std::byte*>(blob->GetBufferPointer()), blob->GetBufferSize() }, _globalRootSignatureBlob);
 		if (FAILED(_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(_globalRootSignature.GetInitAddress()))))
 		{
 			return ResultCode::Failure;
@@ -2597,6 +2687,195 @@ namespace zen::rhi
 	}
 
 	//----------------------------------------------------------------------
+	// PipelineLibrary(PSO バイナリの保存・再利用。Docs/Design/PipelineLibrary.md)
+	//----------------------------------------------------------------------
+
+	void SetDefaultPipelineLibraryStore(PipelineLibraryStore* store) noexcept
+	{
+		g_defaultPipelineLibraryStore = store;
+	}
+
+	PipelineLibraryStore* GetDefaultPipelineLibraryStore() noexcept
+	{
+		return g_defaultPipelineLibraryStore;
+	}
+
+	void DeviceD3D12::InitPipelineLibrary(const DeviceDesc& desc)
+	{
+		PipelineLibraryState& state{ _pipelineLibrary };
+		state = {};
+		if (desc.disablePipelineLibrary)
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: 無効(disablePipelineLibrary)");
+			return;
+		}
+		state.store = desc.pipelineLibraryStore != nullptr ? desc.pipelineLibraryStore : g_defaultPipelineLibraryStore;
+		if (state.store == nullptr)
+		{
+			return; // store が無い = 従来どおり(既定が無い普通の起動。ログも出さない)
+		}
+		const char8_t* const storeKind{ desc.pipelineLibraryStore != nullptr ? u8"明示" : u8"プロセス既定" };
+
+		D3D12_FEATURE_DATA_SHADER_CACHE cacheSupport{};
+		if (FAILED(_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_CACHE, &cacheSupport, sizeof(cacheSupport)))
+			|| (cacheSupport.SupportFlags & D3D12_SHADER_CACHE_SUPPORT_LIBRARY) == 0)
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: このデバイスは ID3D12PipelineLibrary に非対応。保存・再利用しない");
+			state.store = nullptr;
+			return;
+		}
+
+		// 名前に混ぜる塩: グローバルルートシグネチャ(PSO の一部だが記述に無い)と、デバイスの検証フラグ
+		// (GBV の派生物が検証なしのデバイスへ混ざらないよう保守的に分ける。混ざるかは未確認)。
+		{
+			PipelineDescHash salt{};
+			salt = salt.Combined(Span<const std::byte>{ _globalRootSignatureBlob.GetData(), _globalRootSignatureBlob.Num() });
+			D3D12_DEVICE_FLAGS deviceFlags{ D3D12_DEVICE_FLAG_NONE };
+			TRefCountPtr<ID3D12DeviceConfiguration> configuration{};
+			if (SUCCEEDED(_device->QueryInterface(IID_PPV_ARGS(configuration.GetInitAddress()))))
+			{
+				deviceFlags = configuration->GetDesc().Flags;
+			}
+			salt = salt.Combined(static_cast<uint64_t>(deviceFlags));
+			state.nameSalt = salt.lo ^ (salt.hi * 0x9E3779B97F4A7C15ull);
+		}
+
+		// store の bytes をコピーして保持し(ライブラリの寿命中有効であること)、ライブラリを作る。
+		CopyBytes(state.store->GetData(), state.initialData);
+		state.loadedGeneration = state.store->GetGeneration();
+		HRESULT hr{ CreatePipelineLibraryFrom(*_device.Get(), Span<const std::byte>{ state.initialData.GetData(), state.initialData.Num() }, state.library) };
+		if (FAILED(hr) && state.initialData.Num() != 0)
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: 保存データを使えない({Reason}。0x{Hr:08X})。空から作り直す",
+				DescribePipelineLibraryError(hr), static_cast<uint32_t>(hr));
+			state.initialData = {};
+			hr = CreatePipelineLibraryFrom(*_device.Get(), {}, state.library);
+		}
+		if (FAILED(hr))
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: 作れない({Reason}。0x{Hr:08X})。保存・再利用しない",
+				DescribePipelineLibraryError(hr), static_cast<uint32_t>(hr));
+			state = {};
+			return;
+		}
+		state.stats.enabled = true;
+		ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: {Kind}の store から {Bytes} バイトを読んだ",
+			storeKind, static_cast<uint64_t>(state.initialData.Num()));
+	}
+
+	std::wstring DeviceD3D12::MakePipelineLibraryName(const PipelineDescHash& hash) const
+	{
+		const PipelineDescHash salted{ hash.Combined(_pipelineLibrary.nameSalt) };
+		wchar_t text[33]{};
+		::swprintf_s(text, L"%016llx%016llx", static_cast<uint64_t>(salted.lo), static_cast<uint64_t>(salted.hi));
+		return std::wstring{ text };
+	}
+
+	template<typename TLoad>
+	bool DeviceD3D12::LoadPipelineFromLibrary(const wchar_t* name, TLoad&& loader, TRefCountPtr<ID3D12PipelineState>& outState)
+	{
+		if (_pipelineLibrary.library == nullptr)
+		{
+			return false;
+		}
+		// 失敗の戻り値は「名前が無い」も「同名で記述が違う」も E_INVALIDARG で区別できない → どれも通常のミスとして扱う。
+		// 記述不一致の疑いは、この後の StorePipeline が同名重複で失敗したときに出す(StorePipelineToLibrary)。
+		ID3D12PipelineState* raw{ nullptr };
+		if (FAILED(loader(name, &raw)) || raw == nullptr)
+		{
+			return false;
+		}
+		outState = TRefCountPtr<ID3D12PipelineState>{ raw, false }; // Load は参照を 1 つ持って返す
+		++_pipelineLibrary.stats.loaded;
+		return true;
+	}
+
+	void DeviceD3D12::StorePipelineToLibrary(const wchar_t* name, ID3D12PipelineState* state, const char8_t* debugName)
+	{
+		if (_pipelineLibrary.library == nullptr || state == nullptr)
+		{
+			return;
+		}
+		const HRESULT hr{ _pipelineLibrary.library->StorePipeline(name, state) };
+		if (hr == E_INVALIDARG)
+		{
+			// Load がミスしたのに同名が既にある = 同じ名前で記述が違う PSO(PipelineDescHash の入力漏れかハッシュ衝突)。
+			ZEN_LOG(LogRhiDevice, Warning, u8"PipelineLibrary: 同じ名前で記述の違う PSO がある({Name} / {Debug})。PipelineDescHash の入力漏れを疑うこと",
+				StrCast<char8_t>(name).Get(), debugName != nullptr ? debugName : u8"(無名)");
+			return;
+		}
+		if (FAILED(hr))
+		{
+			return; // メモリ不足など。キャッシュに入らないだけ
+		}
+		_pipelineLibrary.created.push_back(PipelineLibraryState::Created{ std::wstring{ name }, TRefCountPtr<ID3D12PipelineState>{ state } });
+		++_pipelineLibrary.stats.stored;
+	}
+
+	void DeviceD3D12::WriteBackPipelineLibrary()
+	{
+		PipelineLibraryState& state{ _pipelineLibrary };
+		if (state.library == nullptr || state.store == nullptr)
+		{
+			return;
+		}
+		if (state.created.empty())
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: 当たり {Loaded} / 新規 0。store は変えない", state.stats.loaded);
+			state.library = nullptr;
+			return;
+		}
+
+		TArray<std::byte> serialized{};
+		bool ok{ false };
+		bool triedSerialize{ false }; // Serialize まで到達したか(合流先が作れなかった場合は別のログを出している)
+		const bool storeUnchanged{ state.store->GetGeneration() == state.loadedGeneration };
+		if (storeUnchanged)
+		{
+			// 自分が読んだ内容 + 新規分がこのライブラリに入っている。
+			triedSerialize = true;
+			ok = SerializePipelineLibrary(*state.library.Get(), serialized);
+		}
+		else
+		{
+			// 同時に生きていた別のデバイスが先に書き戻した。store の今の内容から一時ライブラリを作り、自分の新規分を足して合流させる
+			// (D3D12 にライブラリ同士の merge は無い)。current は merged の寿命中有効にする。
+			TArray<std::byte> current{};
+			CopyBytes(state.store->GetData(), current);
+			TRefCountPtr<ID3D12PipelineLibrary1> merged{};
+			const HRESULT hr{ CreatePipelineLibraryFrom(*_device.Get(), Span<const std::byte>{ current.GetData(), current.Num() }, merged) };
+			if (FAILED(hr))
+			{
+				ZEN_LOG(LogRhiDevice, Warning, u8"PipelineLibrary: 合流先の store のデータが使えない({Reason})。新規 {Stored} 本は書き戻さない",
+					DescribePipelineLibraryError(hr), state.stats.stored);
+			}
+			else
+			{
+				for (const PipelineLibraryState::Created& created : state.created)
+				{
+					(void)merged->StorePipeline(created.name.c_str(), created.pipelineState.Get()); // 重複(相手も同じ PSO を作った)は無視
+				}
+				triedSerialize = true;
+				ok = SerializePipelineLibrary(*merged.Get(), serialized);
+			}
+			merged = nullptr; // current より先に解放
+		}
+
+		if (ok)
+		{
+			ZEN_LOG(LogRhiDevice, Info, u8"PipelineLibrary: 当たり {Loaded} / 新規 {Stored}。store へ {Bytes} バイト書き戻す",
+				state.stats.loaded, state.stats.stored, static_cast<uint64_t>(serialized.Num()));
+			state.store->SetData(std::move(serialized));
+		}
+		else if (triedSerialize)
+		{
+			ZEN_LOG(LogRhiDevice, Warning, u8"PipelineLibrary: Serialize に失敗。新規 {Stored} 本は書き戻さない(store は変えない)", state.stats.stored);
+		}
+		state.created.clear();
+		state.library = nullptr; // initialData はメンバ破棄で解放(library より後。宣言順)
+	}
+
+	//----------------------------------------------------------------------
 	// パイプライン
 	//----------------------------------------------------------------------
 
@@ -2665,9 +2944,16 @@ namespace zen::rhi
 
 		// @TODO: 非同期コンパイルとPipeline Libraryによるディスクキャッシュ。
 		TRefCountPtr<ID3D12PipelineState> pipelineState{};
-		if (FAILED(_device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		const std::wstring libraryName{ MakePipelineLibraryName(PipelineDescHash::Of(desc)) };
+		if (!LoadPipelineFromLibrary(libraryName.c_str(),
+			[&](const wchar_t* name, ID3D12PipelineState** out) { return _pipelineLibrary.library->LoadGraphicsPipeline(name, &psoDesc, IID_PPV_ARGS(out)); },
+			pipelineState))
 		{
-			return PipelineHandle{};
+			if (FAILED(_device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+			{
+				return PipelineHandle{};
+			}
+			StorePipelineToLibrary(libraryName.c_str(), pipelineState.Get(), desc.debugName);
 		}
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
 		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
@@ -2739,16 +3025,42 @@ namespace zen::rhi
 			? d3d12::ToDsvFormat(desc.depthFormat)
 			: DXGI_FORMAT_UNKNOWN;
 		stream.sampleDesc.value = DXGI_SAMPLE_DESC{ .Count = desc.numSamples, .Quality = 0 };
+		stream.topology.value = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; // メッシュシェーダの outputtopology("triangle") と一致させる(線は未対応)
 
+		// AS を使わないときは AS サブオブジェクトをストリームに置かない(空のバイトコードを置くと、ID3D12PipelineLibrary::LoadPipeline が
+		// 保存時の記述と一致しないと判定して当たらない。ストリームは「型タグ + 値」の列なので、AS の分だけ抜いて詰める)。
+		alignas(void*) std::byte streamBytes[sizeof(MeshPipelineStream)]{};
+		size_t streamSize{ 0 };
+		{
+			const auto* const source{ reinterpret_cast<const std::byte*>(&stream) };
+			const size_t asOffset{ offsetof(MeshPipelineStream, amplificationShader) };
+			const size_t msOffset{ offsetof(MeshPipelineStream, meshShader) };
+			std::memcpy(streamBytes, source, asOffset);
+			streamSize = asOffset;
+			if (!desc.amplificationShader.empty())
+			{
+				std::memcpy(streamBytes + streamSize, source + asOffset, msOffset - asOffset);
+				streamSize += msOffset - asOffset;
+			}
+			std::memcpy(streamBytes + streamSize, source + msOffset, sizeof(MeshPipelineStream) - msOffset);
+			streamSize += sizeof(MeshPipelineStream) - msOffset;
+		}
 		const D3D12_PIPELINE_STATE_STREAM_DESC streamDesc
 		{
-			.SizeInBytes = sizeof(stream),
-			.pPipelineStateSubobjectStream = &stream
+			.SizeInBytes = streamSize,
+			.pPipelineStateSubobjectStream = streamBytes
 		};
 		TRefCountPtr<ID3D12PipelineState> pipelineState{};
-		if (FAILED(_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		const std::wstring libraryName{ MakePipelineLibraryName(PipelineDescHash::Of(desc)) };
+		if (!LoadPipelineFromLibrary(libraryName.c_str(),
+			[&](const wchar_t* name, ID3D12PipelineState** out) { return _pipelineLibrary.library->LoadPipeline(name, &streamDesc, IID_PPV_ARGS(out)); },
+			pipelineState))
 		{
-			return PipelineHandle{};
+			if (FAILED(_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+			{
+				return PipelineHandle{};
+			}
+			StorePipelineToLibrary(libraryName.c_str(), pipelineState.Get(), desc.debugName);
 		}
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
 		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
@@ -2772,9 +3084,16 @@ namespace zen::rhi
 		};
 
 		TRefCountPtr<ID3D12PipelineState> pipelineState{};
-		if (FAILED(_device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+		const std::wstring libraryName{ MakePipelineLibraryName(PipelineDescHash::Of(desc)) };
+		if (!LoadPipelineFromLibrary(libraryName.c_str(),
+			[&](const wchar_t* name, ID3D12PipelineState** out) { return _pipelineLibrary.library->LoadComputePipeline(name, &psoDesc, IID_PPV_ARGS(out)); },
+			pipelineState))
 		{
-			return PipelineHandle{};
+			if (FAILED(_device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(pipelineState.GetInitAddress()))))
+			{
+				return PipelineHandle{};
+			}
+			StorePipelineToLibrary(libraryName.c_str(), pipelineState.Get(), desc.debugName);
 		}
 		const TStringCast<char8_t> utf8DebugName{ StrCast<char8_t>(desc.debugName) };
 		d3d12::SetDebugObjectName(pipelineState.Get(), desc.debugName ? utf8DebugName.Get() : nullptr);
@@ -3412,15 +3731,14 @@ namespace zen::rhi
 	namespace
 	{
 		/**
-		* 環境変数 ZEN_REQUIRE_GPU=1 のとき「デバイスが作れない」を失敗として扱う。
+		* コマンドラインに --require-gpu があるとき「デバイスが作れない」を失敗として扱う。
 		* GPU テストは無 GPU 環境(CI)向けにデバイス生成失敗で SKIP するので、GPU のある検証機でも配置やドライバが
-		* 壊れると黙って全部 SKIP = 緑になる。検証機(Verify.ps1 が既定で立てる)ではここで理由付きで止める。
+		* 壊れると黙って全部 SKIP = 緑になる。検証機(Verify.ps1 が既定でテスト exe へ渡す)ではここで理由付きで止める。
+		* 環境変数ではなく引数にしている(起動のコマンド行に残る。AGENTS.md §7)。
 		*/
 		[[nodiscard]] bool IsGpuRequired() noexcept
 		{
-			wchar_t value[8]{};
-			const DWORD length{ ::GetEnvironmentVariableW(L"ZEN_REQUIRE_GPU", value, static_cast<DWORD>(std::size(value))) };
-			return length == 1 && value[0] == L'1';
+			return PlatformMisc::FindCommandLineOption(L"--require-gpu", nullptr, 0);
 		}
 	}
 
@@ -3438,7 +3756,7 @@ namespace zen::rhi
 			agilityPath += L"D3D12\\D3D12Core.dll";
 			const bool agilityPresent{ ::GetFileAttributesW(agilityPath.c_str()) != INVALID_FILE_ATTRIBUTES };
 			ZEN_CHECK_MSG(device != nullptr,
-				u8"ZEN_REQUIRE_GPU=1 なのに RHI デバイスを作れない(exe 隣の D3D12\\D3D12Core.dll: %s)。"
+				u8"--require-gpu なのに RHI デバイスを作れない(exe 隣の D3D12\\D3D12Core.dll: %s)。"
 				u8"Agility SDK の配置・GPU ドライバ・機能フロア(SM6.6/EnhancedBarriers/MeshShader)を確認すること。",
 				reinterpret_cast<const char*>(agilityPresent ? u8"あり" : u8"なし"));
 		}
@@ -3470,13 +3788,41 @@ namespace zen::rhi
 		}
 #endif
 
+		// Debug ビルドでは検証(デバッグレイヤ / GPU-based validation)と DRED をデバイスファクトリ(ID3D12DeviceFactory)に
+		// 設定し、そのファクトリで作るデバイスだけに効かせる。D3D12GetDebugInterface 経由の設定はプロセス全体に残る
+		// (EnableDebugLayer は取り消せず、GBV の指定も後のデバイスへ引き継がれる)ため、同じプロセスで後から
+		// ValidationLevel::Disabled で作ったデバイスにも GBV が掛かり数倍遅くなる(デバイスを作り直すテスト exe で起きる)。
+		// PIX 選択時(キャプチャ層はグローバルな生成経路が前提)と、ファクトリを取れないランタイムでは従来のグローバル設定に戻す。
+		TRefCountPtr<ID3D12DeviceFactory> deviceFactory{};
+#if ZEN_BUILD_DEBUG
+		if (effectiveDesc.gpuProfilerBackend != GpuProfilerBackend::Pix)
+		{
+			if (SUCCEEDED(::D3D12GetInterface(CLSID_D3D12DeviceFactory, IID_PPV_ARGS(deviceFactory.GetInitAddress()))))
+			{
+				// 新しいデバイスをシングルトンにしない = 検証設定の違うデバイスを同じプロセスで独立に作れる。
+				deviceFactory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
+			}
+			else
+			{
+				deviceFactory = nullptr;
+				ZEN_LOG(LogRhiDevice, Warning,
+					u8"ID3D12DeviceFactory を取得できない。検証設定をプロセス全体に掛ける(後から作る検証なしのデバイスにも残る)");
+			}
+		}
+#endif
+
 #if ZEN_BUILD_DEBUG || ZEN_BUILD_PROFILE
+		const auto getDebugInterface = [&deviceFactory](REFCLSID clsid, REFIID iid, void** ppv) -> HRESULT
+		{
+			return deviceFactory != nullptr ? deviceFactory->GetConfigurationInterface(clsid, iid, ppv) : ::D3D12GetDebugInterface(iid, ppv);
+		};
+
 		// DRED(Device Removed Extended Data)を有効化する。デバイス生成より前に行う必要がある。
 		// デバイスロスト時に「どのコマンドリストがどこまで実行したか」「どのVAでフォルトしたか」を
 		// 取得できるようになる(CheckDeviceRemovedでレポートされる)。
 		{
 			TRefCountPtr<ID3D12DeviceRemovedExtendedDataSettings1> dredSettings{};
-			if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(dredSettings.GetInitAddress()))))
+			if (SUCCEEDED(getDebugInterface(CLSID_D3D12DeviceRemovedExtendedData, IID_PPV_ARGS(dredSettings.GetInitAddress()))))
 			{
 				dredSettings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 				dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
@@ -3490,7 +3836,7 @@ namespace zen::rhi
 		if (desc.validationLevel != ValidationLevel::Disabled)
 		{
 			TRefCountPtr<ID3D12Debug> debugController{};
-			if (SUCCEEDED(::D3D12GetDebugInterface(IID_PPV_ARGS(debugController.GetInitAddress()))))
+			if (SUCCEEDED(getDebugInterface(CLSID_D3D12Debug, IID_PPV_ARGS(debugController.GetInitAddress()))))
 			{
 				debugController->EnableDebugLayer();
 				if (desc.validationLevel == ValidationLevel::Full)
@@ -3542,7 +3888,7 @@ namespace zen::rhi
 
 			std::unique_ptr<DeviceD3D12> device{ std::make_unique<DeviceD3D12>(factory, std::move(adapter3)) };
 			const AdapterInfo& info{ device->GetAdapterInfo() };
-			const ResultCode result{ device->Init(effectiveDesc) };
+			const ResultCode result{ device->Init(effectiveDesc, deviceFactory.Get()) };
 			if (result == ResultCode::Success)
 			{
 				// どの GPU で動いているかを必ず残す(不具合報告・GPU ごとの差の切り分け)。

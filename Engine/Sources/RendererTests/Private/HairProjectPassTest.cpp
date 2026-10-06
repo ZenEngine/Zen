@@ -111,7 +111,7 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::DebugLayer,
 					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{

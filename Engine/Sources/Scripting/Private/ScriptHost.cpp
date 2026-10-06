@@ -78,7 +78,8 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 37 }; // v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
+		constexpr int32_t kScriptInteropVersion{ 38 }; // v38: writeSchemaJson に includeSelfTest 引数(テスト用の組み込み型を schema へ出すかを呼び出しで渡す)
+		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
 		// v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
 		// v34: simulation tick(FrameContext.tick)+ getGameSeed / collectEntities / getEntityStableKey(GameVerificationLoop.md)
@@ -320,7 +321,7 @@ namespace zen
 			void (*onEntityDestroyed)(uint64_t entityId);
 			int32_t (*isScriptType)(const char* typeNameUtf8);
 			int32_t (*loadGameAssembly)(const char* pathUtf8);
-			int32_t (*writeSchemaJson)(const char* outPathUtf8);
+			int32_t (*writeSchemaJson)(const char* outPathUtf8, int32_t includeSelfTest); // includeSelfTest: 1 = テスト用の組み込み型(ZenManaged.SelfTest*)も出す
 			void (*setPlayMode)(int32_t playing); // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
 			void (*shutdown)();
 			void (*dumpTasks)(); // 未完了 ZnTask の一覧をログする(コンソール script.tasks)
@@ -2124,18 +2125,11 @@ namespace zen
 		};
 
 		/**
-		* 既定の managed ディレクトリ解決。ZEN_MANAGED_DIR 環境変数があればそれを優先する
-		* (開発導線: 実行中プロセスが <binaries>/managed をロックしている間、別ディレクトリへ
-		* ビルドした ZenManaged を指す。ZEN_PIX_ATTACH と同じ env フック流儀)。
-		* 無ければ exe の場所から <binaries>/managed(構成非依存の managed 出力)。
+		* 既定の managed ディレクトリ解決 = exe の場所から <binaries>/managed(構成非依存の managed 出力)。
+		* 別の場所を読ませるときは ScriptHostDesc::managedDirectory で明示する(環境変数では切り替えない)。
 		*/
 		[[nodiscard]] std::filesystem::path DefaultManagedDirectory()
 		{
-			wchar_t envDir[MAX_PATH]{};
-			if (GetEnvironmentVariableW(L"ZEN_MANAGED_DIR", envDir, MAX_PATH) != 0)
-			{
-				return std::filesystem::path{ envDir };
-			}
 			wchar_t exePath[MAX_PATH]{};
 			GetModuleFileNameW(nullptr, exePath, MAX_PATH);
 			// <binaries>/win64/<config>/Zen-*.exe → <binaries>/managed
@@ -2835,13 +2829,13 @@ namespace zen
 		_impl->resources = &resources;
 	}
 
-	bool ScriptHost::WriteSchemaJson(const char8_t* outPath)
+	bool ScriptHost::WriteSchemaJson(const char8_t* outPath, const bool includeSelfTestTypes)
 	{
 		if (!IsRunning() || outPath == nullptr)
 		{
 			return false;
 		}
-		return _impl->managed.writeSchemaJson(reinterpret_cast<const char*>(outPath)) != 0;
+		return _impl->managed.writeSchemaJson(reinterpret_cast<const char*>(outPath), includeSelfTestTypes ? 1 : 0) != 0;
 	}
 
 	IWindowEventListener& ScriptHost::InputListener() noexcept

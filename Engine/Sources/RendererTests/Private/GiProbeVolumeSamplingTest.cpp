@@ -200,4 +200,46 @@ namespace zen::test
 		}
 		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
 	}
+
+	// 準備度(動的更新のプローブの状態。幾何の validity とは別の量。Docs/Design/DynamicGlobalIlluminationPlan.md D5):
+	//   0 = まだ更新していない(ゼロ埋め)→ validity が 1 でも寄与させない(空 SH)。
+	//   途中 = GI の重みが準備度に比例 = 空 SH から GI へ連続に移る(跳ばない)。1 = 従来どおり。
+	TEST(GiProbeVolumeSampling, ReadinessFadesBetweenSkyAndVolume)
+	{
+		AmbientLightingHarness harness{};
+		const HarnessInit init{ InitOrReport(harness) };
+		if (init == HarnessInit::NoDevice)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		const auto uniform = [](const float, const float, const float) { return 1.0f; };
+		const std::vector<AmbientSample> samples{ MakeAmbientSample(3.0f, 3.0f, 3.0f, 0, 1, 0), MakeAmbientSample(1.2f, 4.4f, 2.0f, 1, 0, 0) };
+		const float kSky{ 0.2f };
+		// 準備済み(準備度 1)の GI の重み = 境界フェードなど、準備度と無関係な分。サンプルごとに違う(2 つ目は格子の縁に近い)。
+		const std::vector<AmbientResult> ready{ harness.EvaluateGiVolume(MakeVolume(), uniform, kSky, samples) };
+		ASSERT_EQ(ready.size(), samples.size());
+		for (const AmbientResult& v : ready)
+		{
+			ASSERT_GT(v.second[0], 0.5f) << "前提: 準備済みのボリュームの中では GI が効いている";
+		}
+		std::vector<float> previousWeight(samples.size(), -1.0f);
+		for (const float readiness : { 0.0f, 0.125f, 0.5f, 0.875f, 1.0f })
+		{
+			GiVolumeSpec spec{ MakeVolume() };
+			spec.readiness = readiness; // validity は 1 のまま(有効なプローブ。まだ値が溜まっていないだけ)
+			const std::vector<AmbientResult> r{ harness.EvaluateGiVolume(spec, uniform, kSky, samples) };
+			ASSERT_EQ(r.size(), samples.size());
+			for (size_t i = 0; i < r.size(); ++i)
+			{
+				const float expectedWeight{ ready[i].second[0] * readiness };
+				EXPECT_NEAR(r[i].second[0], expectedWeight, 2.0e-3f) << "GI の重みが準備度に比例していない(readiness = " << readiness << ")";
+				EXPECT_NEAR(r[i].first[0], kSky + (1.0f - kSky) * expectedWeight, 4.0e-3f)
+					<< "空 SH(0.2)と GI(1.0)の間を準備度で連続に補間していない(readiness = " << readiness << ")";
+				EXPECT_GT(r[i].second[0], previousWeight[i]) << "準備度を上げても GI の重みが増えない";
+				previousWeight[i] = r[i].second[0];
+			}
+		}
+		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
+	}
 }

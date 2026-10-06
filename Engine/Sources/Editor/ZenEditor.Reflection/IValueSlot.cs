@@ -21,6 +21,35 @@ namespace ZenEditor.Reflection
         IValueSlot Element(int index);
     }
 
+    /// <summary>
+    /// 値の変更を自分の編集入口で確定させる持ち主(例: エンティティの文書。Docs/Design/SceneEditModel.md §3.2)。
+    /// 持ち主付きのスロット(<see cref="IOwnedValueSlot"/>)を編集する <see cref="PropertyEditSession"/> は、記録を自分で持たずにここへ委ねる。
+    /// </summary>
+    public interface IValueSlotOwner
+    {
+        /// <summary>ライブ編集(スクラブ等)を 1 操作にまとめるトランザクションを開く履歴。</summary>
+        UndoRedo.IUndoRedo History { get; }
+
+        /// <summary>
+        /// <paramref name="slots"/>(全部この持ち主のもの)へ <paramref name="writeLive"/> で書いた結果を、持ち主の編集入口で確定する。
+        /// <paramref name="writeLive"/> はスロットへ直接書く処理。前後の値の写しと Undo・dirty・通知は持ち主が受け持つ。
+        /// <paramref name="notify"/>(編集したハンドルの観測者)は持ち主の記録に添え、適用・Undo・Redo・取り消しのたびに呼ぶ
+        /// (記録を 1 つにしておくと、ライブ編集の連続した確定が 1 つにまとまる)。
+        /// 戻り値 = 何か適用したか(対象が外れていた・値が変わらなかったなら false。そのとき <paramref name="notify"/> は呼ばない)。
+        /// </summary>
+        bool Commit(string label, System.Collections.Generic.IReadOnlyList<IOwnedValueSlot> slots, Action writeLive,
+            Action<UndoRedo.UndoOrigin>? notify);
+    }
+
+    /// <summary>持ち主付きのスロット。<see cref="Child"/> / <see cref="Element"/> も同じ持ち主・同じ対象を引き継ぐ。</summary>
+    public interface IOwnedValueSlot : IValueSlot
+    {
+        IValueSlotOwner Owner { get; }
+
+        /// <summary>このスロットが属する対象(持ち主が確定の単位を決めるための鍵。例: コンポーネント)。</summary>
+        object Target { get; }
+    }
+
     /// <summary>編集対象オブジェクト 1 つ。トップレベルのフィールドごとに <see cref="IValueSlot"/> を供給する。</summary>
     public interface IPropertyTarget
     {

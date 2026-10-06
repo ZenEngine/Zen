@@ -106,10 +106,9 @@ namespace ZenEditor.Prefab
             {
                 state = new DocumentState();
                 _states[document] = state;
-                // 上書きの記録は編集の通知で足す。コマンド経由(ギズモ・配置・リモート)は Changed、詳細パネルの
-                // スロット書き込みは ValuesEdited。履歴の Completed は「1 操作ぶんの増減」を Undo/Redo へ結び付ける。
+                // 上書きの記録は文書の変更通知で足す(詳細パネル・ギズモ・配置・リモートのすべてが Changed を通る。
+                // Docs/Design/SceneEditModel.md)。履歴の Completed は「1 操作ぶんの増減」を Undo/Redo へ結び付ける。
                 document.Changed += batch => OnDocumentChanged(document, batch);
-                document.ValuesEdited += entities => RecordEdits(document, entities);
                 if (_observedHistories.Add(document.Undo))
                 {
                     IUndoRedo history = document.Undo;

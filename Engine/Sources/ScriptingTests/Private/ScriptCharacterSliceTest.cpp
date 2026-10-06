@@ -17,6 +17,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // キャラ縦切り(AnimationModel.md §3-5)のゲームスクリプトを実 Game.dll(Sandbox.Game)で検証する:
 // ThirdPersonCameraScript が対象("Player")を追従して規定のオービット位置へ自エンティティを置き、
@@ -50,7 +51,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		ScriptHostDesc desc{};
+		ScriptHostDesc desc{ zen::test::ScriptTestHostDesc() };
 		desc.gameAssemblyPath = gameDll.u8string();
 		if (!host.Initialize(desc))
 		{

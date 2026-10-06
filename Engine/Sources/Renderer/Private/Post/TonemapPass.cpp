@@ -1,6 +1,7 @@
 #include "TonemapPass.h"
 #include "Aces2OutputTransform.h"
 #include "UcsToneMapping.h"
+#include <ZnRenderer/PostProcess/LocalExposureMath.h> // kTilePixels(uv → タイル座標の倍率)
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -97,13 +98,38 @@ namespace zen
 		{
 			RGTextureSRV sceneColor{};
 			RGBufferReadAccess autoExposure{};
+			RGBufferReadAccess localExposureGrid{};
 			RGTextureHandle output{};
 		};
 
-		// 両エントリ共通のパス記録。constants の sceneColor / exposure 以外は呼び出し側が詰める。
+		/** ローカル露出の適用パラメータ(grid の SRV 以外)。localExposure が無効なら「掛けない」。 */
+		void FillLocalExposure(shadergen::gTonemapConstantsCB& constants, const LocalExposureProduct::Type* const localExposure)
+		{
+			constants.localExposure = {};
+			constants.localExposure.gridSrv = rhi::InvalidBindlessIndex;
+			if (localExposure == nullptr || !localExposure->IsValid())
+			{
+				return;
+			}
+			constants.localExposure.gridWidth = localExposure->gridWidth;
+			constants.localExposure.gridHeight = localExposure->gridHeight;
+			constants.localExposure.strength = localExposure->strength;
+			constants.localExposure.shadowContrast = localExposure->shadowContrast;
+			constants.localExposure.highlightContrast = localExposure->highlightContrast;
+			constants.localExposure.maxBrightenEV = localExposure->maxBrightenEV;
+			constants.localExposure.maxDarkenEV = localExposure->maxDarkenEV;
+			constants.localExposure.softMix = localExposure->softMix;
+			constants.localExposure.tilesPerUvX = static_cast<float>(localExposure->sourceWidth) / static_cast<float>(localexposure::kTilePixels);
+			constants.localExposure.tilesPerUvY = static_cast<float>(localExposure->sourceHeight) / static_cast<float>(localexposure::kTilePixels);
+			constants.localExposure.middleGray = localExposure->middleGray;
+			constants.localExposure.compensationEV = localExposure->compensationEV;
+			constants.localExposure.debugMode = localExposure->debugMode;
+		}
+
+		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド以外は呼び出し側が詰める。
 		[[nodiscard]] RGTextureHandle RecordTonemapPass(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
 			const char8_t* passName, const RGTextureHandle sceneColorHdr, const RGTextureHandle output, const RGBufferHandle autoExposureState,
-			const shadergen::gTonemapConstantsCB& baseConstants)
+			const RGBufferHandle localExposureGrid, const shadergen::gTonemapConstantsCB& baseConstants)
 		{
 			const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
 				passName,
@@ -115,6 +141,11 @@ namespace zen
 						// 自動露出の縮約 CS の出力を読む(依存宣言で UAV 書き → SRV 読みのバリアが引かれる)。
 						passData.autoExposure = builder.Read(autoExposureState, rhi::PipelineAccess::SrvPixel);
 					}
+					if (localExposureGrid.IsValid())
+					{
+						// ローカル露出の平滑化 CS の出力を読む(同上)。
+						passData.localExposureGrid = builder.Read(localExposureGrid, rhi::PipelineAccess::SrvPixel);
+					}
 					passData.output = builder.UseColorTarget(graph.CreateRTV(output), rhi::RenderTargetAction::Clear_Store);
 				},
 				[device = &device, pipeline, baseConstants](
@@ -125,6 +156,9 @@ namespace zen
 					constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
 					constants.exposureBufferIndex = passData.autoExposure.IsValid()
 						? registry.GetSrvIndex(passData.autoExposure)
+						: rhi::InvalidBindlessIndex;
+					constants.localExposure.gridSrv = passData.localExposureGrid.IsValid()
+						? registry.GetSrvIndex(passData.localExposureGrid)
 						: rhi::InvalidBindlessIndex;
 					commandContext.SetPipeline(pipeline);
 					UploadPassConstants(*device, commandContext, constants);
@@ -161,7 +195,8 @@ namespace zen
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade)
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
+		const LocalExposureProduct::Type* const localExposure)
 	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
 		rhi::TextureDesc ldrDesc{};
@@ -179,12 +214,14 @@ namespace zen
 		constants.screenFade = screenFade;
 		constants.hdrPeak = 1.0f;
 		CopyUcsParams(constants, sdrUcs);
-		return RecordTonemapPass(graph, _device, _pipeline, u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState, constants);
+		FillLocalExposure(constants, localExposure);
+		return RecordTonemapPass(graph, _device, _pipeline, u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}
 
 	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const float peakNits)
+		const float peakNits, const LocalExposureProduct::Type* const localExposure)
 	{
 		// ピークは UCS の受け付け範囲に揃える(全演算子で同じ到達点)。1 nit 単位に丸めて ACES 表の作り直しを抑える。
 		const float peak{ std::round(std::clamp(peakNits, ucstonemap::kMinHdrPeakNits, ucstonemap::kMaxHdrPeakNits)) };
@@ -212,7 +249,9 @@ namespace zen
 		constants.screenFade = screenFade;
 		constants.hdrPeak = peak / 100.0f;
 		CopyUcsParams(constants, ucstonemap::MakeHdrParams(peak));
-		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState, constants);
+		FillLocalExposure(constants, localExposure);
+		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState,
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}
 
 	RGTextureHandle TonemapPass::AddTransparentOverlayLayer(RenderGraph& graph, const uint32_t width, const uint32_t height)

@@ -85,6 +85,42 @@ namespace zen
 	/** 透視投影(RH・標準 Z・正方形)。前方(-viewZ)∈[near,far] → z∈[0,1]。スポット/ポイント面用。 */
 	[[nodiscard]] ZNRENDERER_API Matrix44f MakePerspectiveStandardZ(float fovYRadians, float nearZ, float farZ);
 
+	//----------------------------------------------------------------------
+	// 遠景影(Docs/Design/DistantShadows.md): カメラ中心の固定サイズ正方形を太陽方向の正射影で囲う。
+	//----------------------------------------------------------------------
+
+	/** 遠景影フィットの入力(純データ)。 */
+	struct FarShadowFitParams final
+	{
+		Vector3f cameraPosition{};                    // カメラのワールド座標(受光箱の中心 XZ)
+		Vector3f lightDirection{ 0.0f, -1.0f, 0.0f }; // 光の進行方向(正規化不要)
+		float farDistance{ 1500.0f };                 // 受光箱の半径(一辺 = 2 × これ)
+		float terrainMinY{ 0.0f };                    // 地形の高さ範囲(ワールド Y。キャスタと受光面の深度範囲)
+		float terrainMaxY{ 0.0f };
+		float receiverHeightMargin{ 300.0f };         // 地形より高い受光面(建物・橋・木の上)のための余白(地形 max の上)
+		float casterReach{ 8000.0f };                 // キャスタ収集の水平延長の上限(太陽側へ。高さ幅 / tan(高度) をこれで切る)
+		float minDepthRange{ 100.0f };                // ライト深度幅の下限(平坦地 × 真上の太陽で幅ゼロにしない)
+		uint32_t resolution{ 2048 };
+	};
+
+	struct FarShadowFitOutput final
+	{
+		Matrix44f viewProj{ Matrix44f::Identity }; // world→シャドウ clip(ortho・標準 Z)
+		float texelWorldSize{ 0.0f };              // ライト空間のテクセルサイズ(法線オフセットバイアス用)
+		float casterReachXZ{ 0.0f };               // キャスタ収集で受光箱を太陽の水平方向へ延ばす距離(ノード選択用)
+		Vector3f casterReachDirXZ{};               // その方向(XZ 単位。太陽が真上なら 0)
+		bool valid{ false };
+	};
+
+	/**
+	* 遠景影のフィット(純関数)。受光箱 = [camera.xz ± farDistance] × [terrainMinY, terrainMaxY + receiverHeightMargin]。
+	* ライト空間 XY は受光箱の 8 隅を囲う正方形(中心はテクセル格子にスナップ)。正射影なので箱外のキャスタも同じ光線上なら
+	* XY は箱内 = キャスタの延長はライト**深度**の near 側だけに効く(キャスタ箱 = 受光箱を太陽の水平方向へ
+	* min(高さ幅 / tan(太陽高度), casterReach) 延ばしたもの。その 8 隅を near に含める)。深度幅は minDepthRange を下限に広げる。
+	* lightDirection が水平以上(太陽が地平線下)・farDistance <= 0 は valid=false。
+	*/
+	[[nodiscard]] ZNRENDERER_API FarShadowFitOutput FitFarShadow(const FarShadowFitParams& params);
+
 	/** 対称 ortho(RH・標準 Z)。view 空間 [-radius,+radius]²、前方(-viewZ)∈[0,farZ] → z∈[0,1]。 */
 	[[nodiscard]] ZNRENDERER_API Matrix44f MakeOrthoStandardZ(float radius, float farZ);
 }

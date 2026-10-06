@@ -278,8 +278,8 @@ namespace zen
 					(SkyAtmosphereFeature::kSkyViewLutHeight + 7) / 8, 1);
 			});
 
-		// ---- Procedural SkyLight: SkyView LUT からキューブへ展開して IBL(SH9/プリフィルタ)を毎フレーム焼く。
-		//      太陽方向・大気変化に自動追従。 ----
+		// ---- Procedural SkyLight: SkyView LUT からキューブへ展開して IBL(SH9/プリフィルタ)を焼く。
+		//      太陽方向・大気・カメラ高度が変わったフレームだけ焼き直す(止まった空ではキャプチャを丸ごと飛ばす)。 ----
 		if (skyLight != nullptr)
 		{
 			skyLight->CaptureFromSkyView(graph, skyViewLut,

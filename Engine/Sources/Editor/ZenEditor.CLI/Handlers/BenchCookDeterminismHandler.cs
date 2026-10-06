@@ -15,7 +15,7 @@ namespace ZenEditor.CLI.Handlers
 {
     /// <summary>
     /// <c>bench.cook-determinism</c> の headless 実装。Debug と Profile の cook 用ツールで、同じアセットを別々の空の cook キャッシュへ
-    /// cook し(それぞれ新しいプロセス。<c>ZEN_COOK_TOOLS_CONFIG</c> と <c>ZEN_COOK_CACHE_DIR</c> を渡す)、出力を比べる。
+    /// cook し(それぞれ新しいプロセス。zen.exe の全体オプション <c>--cook-tools-config</c> と <c>--cook-cache-dir</c> で渡す)、出力を比べる。
     /// 比べるのは product(<c>Cooked/*.znasset</c>)と CAS の実体(<c>Cooked/cas/*</c>)。記録(<c>.cookmanifest</c>)は比べない
     /// (product のハッシュを持つので product の一致で足りる。依存の記録の順序などで差が出ても出力の正しさには関わらない)。
     /// 一致しなければ非ゼロ終了し、両方の置き場を残す(調査用)。
@@ -40,7 +40,13 @@ namespace ZenEditor.CLI.Handlers
             {
                 string cache = Path.Combine(root, configuration);
                 Directory.CreateDirectory(cache);
-                var arguments = new List<string> { "--project", EditorPaths.ProjectFile, "cook", request.AssetPath, "--runtime" };
+                var arguments = new List<string>
+                {
+                    "--project", EditorPaths.ProjectFile,
+                    EngineTools.CookToolsConfigurationOption, configuration,
+                    EditorPaths.CookCacheDirOption, cache,
+                    "cook", request.AssetPath, "--runtime",
+                };
                 if (request.Closure)
                 {
                     arguments.Add("--closure");
@@ -48,11 +54,6 @@ namespace ZenEditor.CLI.Handlers
                 context.Info($"[cook-determinism] cooking with the {configuration} cook tools -> {cache}");
                 BenchChildProcess.Result result = await BenchChildProcess.RunSelfAsync(
                     arguments,
-                    new Dictionary<string, string>
-                    {
-                        [EngineTools.CookToolsConfigurationVariable] = configuration,
-                        [EditorPaths.CookCacheDirVariable] = cache,
-                    },
                     TimeSpan.FromSeconds(Math.Max(1, request.TimeoutSeconds)),
                     context.Cancellation);
                 if (result.StopNote != null)

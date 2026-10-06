@@ -8,8 +8,9 @@ namespace ZenEditor.Tests
 {
     /// <summary>
     /// エンジン同梱の既定プレビュー環境(Engine/Content/Preview/DefaultEnvironment.znasset)の
-    /// **再生成ツール**(通常のテスト実行では no-op)。実行方法:
-    ///   ZEN_GENERATE_DEFAULT_ENV=1 dotnet test --filter DefaultEnvironmentGenerator
+    /// **再生成ツール**(通常のテスト実行では Skip)。実行方法: 下の <c>[Fact(Skip = …)]</c> の Skip を手元で一時的に外して
+    ///   dotnet test --filter DefaultEnvironmentGenerator
+    /// (リポジトリのファイルを書き換えるので、Skip を外したままコミットしない)。
     /// Default.hdr → TextureCubeAsset(source .znasset。**GUID は固定** = 再生成しても参照が壊れない)
     /// → Zen-TextureCooker --cube → cooked .znasset。ランタイム(PreviewSessionSubsystem)は
     /// cooked を RegisterAssetFile で登録して環境ソースにする(ファイル直読みの例外経路は廃止済み)。
@@ -20,14 +21,9 @@ namespace ZenEditor.Tests
         // 固定 GUID(エンジン既定環境の安定 identity)。変更しないこと。
         private static readonly AssetId DefaultEnvironmentId = new(0x5A454E5F454E5631ul, 0x44454641554C5445ul);
 
-        [Fact]
+        [Fact(Skip = "再生成ツール(Engine/Content/Preview を書き換える)。使うときだけ手元で Skip を外す")]
         public void GenerateDefaultEnvironmentAssets()
         {
-            if (Environment.GetEnvironmentVariable("ZEN_GENERATE_DEFAULT_ENV") != "1")
-            {
-                return; // 通常実行では何もしない(再生成ツール)
-            }
-
             string? toolsDir = EngineTools.ToolsDir;
             Assert.NotNull(toolsDir);
             string engineDir = Path.GetFullPath(Path.Combine(toolsDir!, "..", ".."));

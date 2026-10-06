@@ -6,6 +6,8 @@
 #include "SkyNode.h"
 
 #include "../../Shadow/CascadedShadowRenderer.h"
+#include "../../Shadow/FarTerrainShadowRenderer.h"
+#include <ZnRenderer/TerrainFeature.h>
 #include "../../Shadow/LocalShadowRenderer.h"
 #include "../../Shadow/MeshletShadowPass.h"
 
@@ -41,6 +43,7 @@ namespace zen
 		: _device{ context.device }
 	{
 		_shadowRenderer = std::make_unique<CascadedShadowRenderer>(context.device, context.shaders, context.psoCache);
+		_farShadowRenderer = std::make_unique<FarTerrainShadowRenderer>(context.device, context.shaders, context.psoCache);
 		_localShadowRenderer = std::make_unique<LocalShadowRenderer>(context.device, context.shaders, context.psoCache);
 		_meshletShadowPass = std::make_unique<MeshletShadowPass>(context.device, context.shaders, context.psoCache);
 	}
@@ -92,9 +95,19 @@ namespace zen
 				const RGTextureHandle gpuFitDepth{
 					(GCVarShadowSdsm.Get() != 0 && GCVarShadowSdsmGpu.Get() != 0)
 						? gbufferProduct.textures.depth : RGTextureHandle{} };
-				sunShadow = _shadowRenderer->AddPasses(graph, view,
-					Vector3f{ sun.direction[0], sun.direction[1], sun.direction[2] },
-					shadowPackets, meshletShadow, gpuFitDepth);
+				const Vector3f sunDirection{ sun.direction[0], sun.direction[1], sun.direction[2] };
+				sunShadow = _shadowRenderer->AddPasses(graph, view, sunDirection, shadowPackets, meshletShadow, gpuFitDepth);
+
+				// ---- 遠景影(地形カスケード): 近景の外側。地形が無ければ valid=false(ライティングは従来どおり)。 ----
+				if (GCVarShadowFar.Get() != 0 && sunShadow.count > 0)
+				{
+					FarShadowSettings& farSettings{ _farShadowRenderer->Settings() };
+					farSettings.distance = GCVarShadowFarDistance.Get();
+					farSettings.normalBiasScale = GCVarShadowFarNormalBias.Get();
+					farSettings.receiverHeightMargin = GCVarShadowFarReceiverHeight.Get();
+					farSettings.casterReach = GCVarShadowFarCasterReach.Get();
+					shadowMaps.farShadow = _farShadowRenderer->AddPass(graph, scene->GetTerrainFeature(), view.CameraPosition(), sunDirection);
+				}
 			}
 		}
 

@@ -5,6 +5,7 @@
 #include "../Debug/DebugViewPass.h" // DebugViewMode
 #include <ZnRenderCore/RenderView.h>
 #include <ZnCore/Math/Vector4.h>
+#include <algorithm>
 #include <cstring>
 
 namespace zen
@@ -65,6 +66,9 @@ namespace zen
 	// 既定 Off: 同上の交互測定で +0.09ms 悪化(3.05 → 3.13ms)。ピラミッド(0.2ms 級)の重なり利得よりキュー跨ぎの固定費が大きい。
 	CVarInt GCVarBloomAsync(u8"r.Bloom.Async", 0,
 		u8"Bloom のピラミッドを compute キューで DOF/モーションブラーと重ねる: 0=Off(既定。実測で得なし。DOF 後に一括) 1=On(入力は DOF 前の HDR)");
+	CVarInt GCVarLocalExposure(u8"r.LocalExposure", 1, u8"ローカル露出: 0=Off(strength 0 へ) 1=設定に従う 2=強制 On(strength 1。他の値は設定のまま)");
+	CVarInt GCVarLocalExposureDebugView(u8"r.LocalExposure.DebugView", 0,
+		u8"ローカル露出のデバッグ表示: 0=Off 1=補正量(灰=0・上限で頭打ちは赤) 2=base 3=detail(統計の無い画素は青)");
 	CVarInt GCVarDof(u8"r.DOF", 1, u8"被写界深度: 0=Off(amount 0 へ) 1=設定に従う 2=強制 On(amount 1 + r.DOF.* の値)");
 	CVarFloat GCVarDofFocusDistance(u8"r.DOF.FocusDistance", 5.0f, u8"強制 On 時の合焦距離(m)");
 	CVarFloat GCVarDofFStop(u8"r.DOF.FStop", 2.8f, u8"強制 On 時の F 値");
@@ -97,7 +101,13 @@ namespace zen
 		u8"32=空SH 64=太陽鏡面 128=スペキュラAA / 256=泡レース 512=泡全体 1024=カスケード0のみ 2048=傾き分散表)。見た目は壊れる");
 	CVarFloat GCVarOceanMeshPixelsPerQuad(u8"r.Ocean.MeshPixelsPerQuad", 16.0f, // 1080p/60° で 117 ノード・96 万三角形(12 だと s 1.22 ≈ 320 ノード・260 万)
 		u8"水面メッシュの目標密度(1 quad の投影 px)。LOD の分割距離を解像度/FOV から決める。小さいほど細かく重い。0 = コンポーネントの lodDistanceScale のみ");
-	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード");
+	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード(遠景影が有効なら遠景へつなぐ)");
+	// 遠景影(Docs/Design/DistantShadows.md): 近景 CSM の外側を地形だけの正射影深度 1 枚で受ける。
+	CVarInt GCVarShadowFar(u8"r.Shadow.Far", 1, u8"遠景影(地形カスケード): 0=Off 1=On");
+	CVarFloat GCVarShadowFarDistance(u8"r.Shadow.FarDistance", 1500.0f, u8"遠景影の受光範囲(カメラ中心の半径 m。一辺 = 2 倍)。末尾 10% でフェード");
+	CVarFloat GCVarShadowFarNormalBias(u8"r.Shadow.Far.NormalBias", 1.0f, u8"遠景影の法線オフセット = テクセルサイズ × これ");
+	CVarFloat GCVarShadowFarReceiverHeight(u8"r.Shadow.Far.ReceiverHeight", 300.0f, u8"遠景影で地形より高い受光面(建物・橋)のための深度余白(m)");
+	CVarFloat GCVarShadowFarCasterReach(u8"r.Shadow.Far.CasterReach", 8000.0f, u8"遠景影のキャスタ収集を太陽側へ延ばす上限(m)");
 	CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
 		u8"カスケード可視化(色分けティント 0=赤 1=緑 2=青 3=黄): 0=Off 1=On");
 	CVarInt GCVarShadowSdsm(u8"r.Shadow.SDSM", 1,
@@ -162,6 +172,19 @@ namespace zen
 	}
 
 
+	void ApplyFarShadowLightingParams(ShadowLightingParams& params, const FarShadowOutput& farShadow)
+	{
+		if (!farShadow.valid)
+		{
+			return;
+		}
+		params.farValid = true;
+		params.farViewProj = farShadow.viewProj;
+		params.farDistance = farShadow.distance;
+		params.farNormalBiasWorld = farShadow.normalBiasWorld;
+		params.farInvResolution = 1.0f / static_cast<float>((std::max)(farShadow.resolution, 1u));
+	}
+
 	ShadowLightingParams MakeShadowLightingParams(CascadedShadowRenderer& csm,
 		LocalShadowRenderer& local, const uint32_t debugCascades)
 	{
@@ -210,6 +233,20 @@ namespace zen
 			constants.shadowDistance = params.distance;
 			constants.shadowInvResolution = params.invResolution;
 			constants.shadowDebugCascades = params.debugCascades; // r.Shadow.Visualize
+		}
+		// ---- 遠景影(地形カスケード)。無効 index を必ず書く(生成構造体のゼロ初期化 = 0 は有効 index)。 ----
+		constants.farShadowMapIndices[0] = rhi::InvalidBindlessIndex;
+		constants.farShadowMapIndices[1] = rhi::InvalidBindlessIndex;
+		constants.farShadowMapIndices[2] = 0u;
+		constants.farShadowMapIndices[3] = 0u;
+		if (params.farValid && srvs.farShadow != rhi::InvalidBindlessIndex)
+		{
+			constants.farShadowMatrices[0] = params.farViewProj;
+			constants.farShadowMatrices[1] = Matrix44f::Identity;
+			constants.farShadowMapIndices[0] = srvs.farShadow;
+			constants.farShadowMapIndices[2] = 1u;
+			// { 受光箱の半径, フェード開始(末尾 10%), 法線オフセット(ワールド), 1/解像度 }
+			constants.farShadowParams = Vector4f{ params.farDistance, params.farDistance * 0.9f, params.farNormalBiasWorld, params.farInvResolution };
 		}
 		// ---- ローカルライトシャドウ(スポット先頭 4 灯 / ポイント先頭 1 灯)。 ----
 		for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)

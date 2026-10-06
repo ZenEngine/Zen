@@ -15,6 +15,7 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
 | `Engine/Sources/Editor/` | エディタ(C# / .NET 10 / Avalonia / MVVM) |
 | `Engine/Shaders/Private/` | Slang。`Passes/` = パスのエントリ、`ZnShaders/` = 共有モジュール(パス同士は import 不可) |
 | `Engine/Plugins/` | プラグイン(`.zplugin`) |
+| `Engine/Skills/<name>/SKILL.md` | エージェント向けの手順書(正本)。エディタ / ランタイムを外から操作して確かめるときは `zen-operations` を先に読む |
 | `Docs/Design/` | **設計の真実**。挙動を変えるときは該当ドキュメントも更新する |
 | `Samples/` | サンプルプロジェクト |
 
@@ -23,7 +24,7 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   - `-SkipRegen` / `-SkipBuild` / `-SkipTests` / `-Filter <exe名の一部>` / `-Config Profile`
   - `-SelfTest`: 無人実行の自己検証(窓・クラッシュ・ハングで止まらないか)
   - `-TestTimeoutSec N`: テスト exe ごとの上限(既定 900 秒)。超過はスタック+ミニダンプを残して TIMEOUT
-  - `-AllowGpuSkip`: GPU の無い環境だけ。既定は `ZEN_REQUIRE_GPU=1` で「RHI デバイスが作れない」を失敗にする
+  - `-AllowGpuSkip`: GPU の無い環境だけ。既定はテスト exe へ `--require-gpu` を渡し「RHI デバイスが作れない」を失敗にする
   - 各テストの出力・ハング時の証拠は `Saved\Verify\<日時>\`
   - 先頭で **presubmit**(規約の機械チェック。差分の追加行だけ)が走る。`-PresubmitBase <rev>`(既定 HEAD)/ `-SkipPresubmit`。
     規則は `Engine/Tools/Presubmit/rules.toml`、設計は `Docs/Design/Presubmit.md`。違反を抑止するときは同じ行か直前の行の
@@ -37,12 +38,18 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
 - **描画・ストリーミング・アセット読み込みを変えたら** `.\Verify.ps1 -SkipTests -RenderChecks` も回す(実アセットで撮影して比べる。
   `Docs/Design/RenderCheck.md`。GPU と cooked のある検証機のみ)。シナリオのしきい値や許可した警告(`allowedWarnings`)を
   緩めて通すのは禁止(緩める必要があるなら理由を書いてユーザーに確認)。将来の Golden 画像の更新も、差分画像を添えてユーザーの承認を得る。
-- **計測用のテスト(数値を出すだけで合否判定が無いもの)は `DISABLED_` を付けて opt-in にし、合否のテストと分ける。**
-  デバイスは `CreateBenchDevice()`(`RendererTests/Private/TestBenchDevice.h`。D3D12 の検証なし)で作る。`ValidationLevel::Full` は
-  GPU ベース検証を有効にしてシェーダが数倍遅くなる(髪 1.3 倍・肌 3〜7 倍)ので、合否のテストの fixture を計測に流用しない。
+- **計測用のテスト(数値を出すだけで合否判定が無いもの)は `DISABLED_` を付けて opt-in にする**(全テスト実行の時間を使わない)。
+  動かすとき: `Zen-<Module>Tests.exe --gtest_also_run_disabled_tests --gtest_filter=<Suite>.*`。例: `OceanPerformance` / `AsyncComputeBenchmark` /
+  `MeshletPerfBenchmark` / `CloudPerformance` / `CloudImageAb`。
+- **GPU テストの検証レベル**: 既定は `ValidationLevel::DebugLayer`(デバッグレイヤだけ)。`Full`(+ GPU-based validation)は
+  1 件あたり数秒増えるので、安いスイートと代表(例 `MeshletVisBufferGbvTest`)だけに付ける。本番構成の GBV は RenderCheck の
+  `gpu-validation` シナリオが見る。Debug ビルドの検証設定はデバイスファクトリでデバイスごとに閉じている(同じ exe で Full の後に作った
+  Disabled のデバイスへ漏れない。例外 = PIX 選択時・ファクトリや独立デバイスが使えない環境ではプロセス全体に残る。警告ログが出る)。
+- **計測用のテストは合否のテストと分け、デバイスは `CreateBenchDevice()`(`RendererTests/Private/TestBenchDevice.h`。検証なし)で作る。**
+  合否のテストの fixture(DebugLayer / Full)を計測に流用しない(GBV は髪で 1.3 倍・肌で 3〜7 倍遅く出る)。
 - テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
   (assert・未処理例外はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
-  未処理例外は環境変数 `ZEN_CRASH_DUMP_DIR` があればそこへミニダンプも書く(Verify.ps1 は `Saved\Verify\<日時>\<exe名>.crash\`、
+  未処理例外は起動引数 `--crash-dump-dir=<dir>` があればそこへミニダンプも書く(Verify.ps1 は `Saved\Verify\<日時>\<exe名>.crash\`、
   RenderCheck は撮影ごとに設定)。`__fastfail`(/GS・STL の検査)はフィルタを通らないので終了コード 0xC0000409 だけが残る。
   詳細は `Docs/Design/UnattendedMode.md`。
 
@@ -99,6 +106,10 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   `C:\Program Files\...`、ユーザーのホームや `AppData`、特定のドライブ・作業フォルダ(`E:\Zen`、`D:\Projects\...`)を決め打ちしない。
   代わりに: リポジトリ相対(スクリプトは `$PSScriptRoot` / `%~dp0` から)・exe 相対・環境変数(`%ProgramFiles(x86)%` 等)・
   探索ツール(Visual Studio 系は `vswhere`)・PATH 上のコマンドで引く。見つからなければ黙って進まず、何が無いかを出して失敗する。
+- **挙動の切り替え・場所の指定に独自の環境変数を使わない**(`ZEN_*` などを新設しない。読むのも、子プロセスへ渡すのも)。
+  外から見えない状態で挙動が変わり、ログやコマンド行に残らないので再現できなくなる。代わりに: コマンドライン引数・CVar・設定ファイル・
+  exe 相対 / リポジトリ相対の探索。OS やサードパーティが決めた変数(`%ProgramFiles(x86)%`、`%LOCALAPPDATA%`、Tracy の `TRACY_*` など)を
+  読む / 立てるのは可(presubmit は `presubmit-allow(no-custom-env-var): <理由>` で通す)。既存の `ZEN_*` は順次なくす(増やさない)。
 - **引用の禁止**: GPL プロジェクトのソース、Unreal Engine のソースを参照・引用しない。コードのコメントに「〜風」などの
   製品比較を書かない(機能を直接書く)。論文や設計出典の参照は可。
 - **許諾のある外部コード(MIT 等)を参考にしたら**: 該当範囲を `// @thirdparty Begin - <名前>` 〜 `// @thirdparty End - <名前>` で囲み、

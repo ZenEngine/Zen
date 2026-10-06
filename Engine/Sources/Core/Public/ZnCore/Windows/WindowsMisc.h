@@ -17,9 +17,23 @@ namespace zen
 		static void SuppressErrorDialogs() noexcept;
 
 		// 無人実行用。未処理例外(アクセス違反・スタックオーバーフロー等)で例外コード・スタックを stderr へ書き、
-		// 環境変数 ZEN_CRASH_DUMP_DIR があればそこへミニダンプを残して、例外コードを終了コードに終える。
-		// プロセスに 1 回(2 回目以降は何もしない)。WindowsCrashHandler.cpp。
+		// ダンプ先(コマンドラインの --crash-dump-dir=<dir> か SetCrashDumpDirectory)があればそこへミニダンプを残して、
+		// 例外コードを終了コードに終える。プロセスに 1 回(2 回目以降は何もしない)。WindowsCrashHandler.cpp。
 		static void InstallCrashHandler() noexcept;
+
+		// 未処理例外のミニダンプ先(<dir>\<exe 名>-<pid>.dmp)。nullptr / 空 = 書かない。InstallCrashHandler は
+		// コマンドラインの --crash-dump-dir=<dir> をこれへ入れる。クラッシュ時に読むだけなので、設定は落ちる前に済ませること。
+		static void SetCrashDumpDirectory(const wchar_t* directory) noexcept;
+
+		// プロセスのコマンドライン(GetCommandLineW)から `--name` / `--name=value` を探す。name は先頭の `--` を含む。
+		// あれば true(値は outValue へ。値なしは空文字列。outValue は nullptr 可 = 有無だけ見る)。値が valueCapacity に
+		// 収まらなければ false。空白を含む値は "--name=値" か --name="値" と渡す。ヒープを使わない。
+		// CommandLine::Get() を Parse していないプロセス(テスト exe)や、ライブラリの奥から起動時の指定を読むために使う
+		// (環境変数は使わない。AGENTS.md §7)。
+		[[nodiscard]] static bool FindCommandLineOption(const wchar_t* name, wchar_t* outValue, size_t valueCapacity) noexcept;
+		// 同じ探索を、渡したコマンドライン文字列に対して行う(FindCommandLineOption の本体。テストから直接確かめる)。
+		[[nodiscard]] static bool FindOptionInCommandLine(const wchar_t* commandLine, const wchar_t* name, wchar_t* outValue,
+			size_t valueCapacity) noexcept;
 
 		// OS thread id for diagnostics and logging.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept;

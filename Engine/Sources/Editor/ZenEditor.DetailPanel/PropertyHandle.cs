@@ -61,9 +61,9 @@ namespace ZenEditor.DetailPanel
         public event Action? Changed;
 
         /// <summary>
-        /// 外部(ランタイムのギズモドラッグ等、document 経由)で値が変わったとき。編集子はスロットを
-        /// 読み直して表示だけ更新する。<see cref="Changed"/> とは別系統 — あちらは「ユーザー編集」で
-        /// ランタイムへの再送(ScenePropertyDirtyContribution)まで走るため、外部変更に流用するとエコーする。
+        /// モデル(文書)側で値が変わったとき(ギズモ・Undo / Redo・外からの操作・このハンドル自身の編集の確定後の再読込)。
+        /// 編集子はスロットを読み直して表示だけ更新する(モデル駆動。値が同じでも来るので重い処理は値で比べて守る)。
+        /// <see cref="Changed"/> は「このハンドルからのユーザー編集」の合図で、ホストへのライブ通知に使う。
         /// </summary>
         public event Action? ExternalChanged;
 

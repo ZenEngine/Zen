@@ -12,6 +12,7 @@
 #include <ZnCore/Misc/Guid.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // C# の生成コンポーネントアクセサ(NativeComponents.g.cs)を実 CoreCLR 経由で検証する。
 // スクリプト(ComponentAccessProbeScript)が GetComponent<T> の型付きプロパティで native コンポーネントを
@@ -29,7 +30,7 @@ namespace zen::test
 			void SetUp() override
 			{
 				_host = std::make_unique<ScriptHost>(_world, _scheduler);
-				if (!_host->Initialize(ScriptHostDesc{}))
+				if (!_host->Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					_host.reset();
 					FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";

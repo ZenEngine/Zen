@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnCore/Containers/Span.h>
 #include <ZnRenderer/RendererApi.h>
 #include "../GBuffer/GBufferPass.h" // GBufferOutput / kGBuffer*Format(出力契約を共有)
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
@@ -76,11 +77,16 @@ namespace zen
 		* async compute にするかは呼び出し側の RenderGraph::AsyncComputeScope が決める(このパスのアクセスは全て
 		* コンピュートキュー互換 = 深度は読まない)。
 		*/
+		/**
+		* extraReads = マテリアル評価が bindless で直読みする、**このグラフ内で書かれた**永続テクスチャ(地形の合成地表など)。
+		* 宣言しないと依存辺が出ず、async compute のリゾルブが書き手(グラフィックスキュー)と並走する。
+		*/
 		void AddResolvePasses(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-			float timeSeconds, const GBufferOutput& target, RGTextureHandle legacyMask);
+			float timeSeconds, const GBufferOutput& target, RGTextureHandle legacyMask,
+			Span<const RGTextureHandle> extraReads = {});
 
 		/** CreateTargets(クリア)+ AddResolvePasses(レガシー無し)。 */
 		[[nodiscard]] GBufferOutput AddPass(

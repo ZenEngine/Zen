@@ -13,6 +13,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <memory>
+#include "ScriptTestManagedDirectory.h"
 
 // C# Animation Controller 境界(AnimationModel.md §3-4)を実 CoreCLR 経由で検証する:
 // スクリプト(AnimationProbeScript)が Play/Stop/SetRate/GetStatus と priority/stale の意味論を
@@ -31,7 +32,7 @@ namespace zen::test
 			World world{};
 			TickScheduler scheduler{};
 			ScriptHost host{ world, scheduler };
-			if (!host.Initialize(ScriptHostDesc{}))
+			if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 			{
 				skipped = true;
 				return 0;
@@ -82,7 +83,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

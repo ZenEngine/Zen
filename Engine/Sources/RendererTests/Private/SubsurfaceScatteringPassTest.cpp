@@ -75,7 +75,7 @@ namespace zen::test
 			/** 合否のテストは検証つき。計測(Bench)は CreateBenchDevice(検証なし)で上書きする。 */
 			[[nodiscard]] virtual std::unique_ptr<rhi::Device> CreateDevice() const
 			{
-				return rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
+				return rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::DebugLayer,
 					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
 			}
 

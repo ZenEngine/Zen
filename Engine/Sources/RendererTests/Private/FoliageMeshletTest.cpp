@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/RenderMesh.h>
+#include "MeshletBoundsTestUtil.h"
 
 #include <algorithm>
 #include <array>
@@ -388,4 +389,22 @@ TEST(FoliageMeshletTest, AggregateModeKeepsLeafAreaAtCoarseCuts)
 	}
 	const CutStats coarsest{ EvaluateCut(mesh, tMax) };
 	EXPECT_LT(coarsest.leafTriangles * 4, lod0.leafTriangles) << "葉の三角形が 1/4 未満まで減っていない";
+}
+
+// 集合体の簡約は粗い段で頂点を足し、足した後の AABB で量子化定数が決まる。その最終の定数で描く形を境界が覆う
+// (Docs/Design/MeshletRevision.md A1)。
+TEST(FoliageMeshletTest, AggregateBoundsContainDecodedTriangles)
+{
+	RenderMeshData mesh{ MakeSyntheticTree(700, 0.18f, 23u) };
+	const size_t sourceVertexCount{ mesh.vertices.size() };
+	BuildMeshlets(mesh, MeshletBuildOptions{ .aggregateGeometry = true });
+	ASSERT_FALSE(mesh.meshlets.empty());
+	ASSERT_GT(mesh.vertices.size(), sourceVertexCount) << "粗い段の統合頂点が足されていない(テストの前提)";
+	const zen::test::MeshletBoundsAudit audit{ zen::test::AuditMeshletBounds(mesh) };
+	EXPECT_EQ(audit.verticesOutsideSphere, 0u) << "最大 " << audit.maxSphereExcess << " m";
+	EXPECT_EQ(audit.coneCulledFrontFacing, 0u);
+	EXPECT_EQ(audit.lodSpheresNotNested, 0u);
+	EXPECT_EQ(audit.lodSharedValueMismatch, 0u);
+	EXPECT_EQ(audit.verticesOutsideInstanceSphere, 0u);
+	EXPECT_LE(audit.maxDrawnDeviation, static_cast<double>(audit.quantizationSlack));
 }

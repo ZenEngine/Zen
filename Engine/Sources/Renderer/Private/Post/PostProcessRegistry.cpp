@@ -3,6 +3,7 @@
 #include <ZnRenderer/PostProcess/BloomParams.h>
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
+#include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
 #include <ZnCore/Logging/Log.h>
 #include <cstring>
@@ -71,6 +72,7 @@ namespace zen
 		registry.Register<DepthOfFieldParams>();
 		registry.Register<MotionBlurParams>();
 		registry.Register<BloomParams>();
+		registry.Register<LocalExposureParams>();
 	}
 
 	// ---------------------------------------------------------------------------------------------

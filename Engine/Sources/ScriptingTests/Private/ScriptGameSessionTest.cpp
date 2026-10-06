@@ -32,6 +32,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // GameFramework.md §8 の受け入れシナリオ(徒歩→乗り物 / 死亡→再生成 / Play 停止→再開 / ロード途中で停止)と
 // Body 生成の失敗の区別(開始地点が無ければ原点へ置かない)を
@@ -198,7 +199,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

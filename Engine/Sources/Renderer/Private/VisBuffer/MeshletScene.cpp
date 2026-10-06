@@ -104,8 +104,10 @@ namespace zen
 			record.boundsCenterRadius[0] = center.GetX();
 			record.boundsCenterRadius[1] = center.GetY();
 			record.boundsCenterRadius[2] = center.GetZ();
+			// 描くのは量子化後の頂点なので、fp32 の AABB の外へ出うる分だけ広げる(MeshletRevision.md A1)。
 			record.boundsCenterRadius[3] = std::sqrt(
-				extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+				extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ())
+				+ mesh->BoundsQuantizationSlack();
 
 			float minScale{ 0.0f };
 			float maxScale{ 0.0f };
@@ -333,7 +335,8 @@ namespace zen
 		outTemplate.boundsCenterRadius[1] = center.GetY();
 		outTemplate.boundsCenterRadius[2] = center.GetZ();
 		outTemplate.boundsCenterRadius[3] = std::sqrt(
-			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ());
+			extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ())
+			+ mesh.BoundsQuantizationSlack();
 		outTemplate.cullInfoOffsetBytes = mesh.MeshletCullInfoOffsetBytes();
 		outTemplate.totalMeshletCount = mesh.MeshletCount();
 		outTemplate.vertexBufferSrv = mesh.VertexSrv();
@@ -507,6 +510,7 @@ namespace zen
 		gpu.gust = params.gust;
 		gpu.strength = params.strength;
 		_wind.Set(0, gpu);
+		_windAmplitudeBound = params.strength > 0.0f ? params.strength * (1.0f + std::fabs(params.gust)) : 0.0f;
 	}
 
 	void MeshletScene::ApplyInstance(const MeshHandle handle, const MeshInstance& instance)

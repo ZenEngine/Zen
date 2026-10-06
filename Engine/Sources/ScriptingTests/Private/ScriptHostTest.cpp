@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include "ScriptTestManagedDirectory.h"
 
 // CoreCLR ホスト(ScriptHost)の実ランタイム検証。ZenManaged.dll はテストのビルド前に、テスト専用の
 // <テスト exe の場所>/managed-tests へ作られる(ScriptingTests.sharpmake.cs / ScriptTestManagedDirectory.h)。無ければ失敗。
@@ -120,7 +121,7 @@ namespace zen::test
 			void SetUp() override
 			{
 				_host = std::make_unique<ScriptHost>(_world, _scheduler);
-				if (!_host->Initialize(ScriptHostDesc{}))
+				if (!_host->Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					_host.reset();
 					// ZenManaged.dll は ScriptingTests のビルド前に作られる(ScriptingTests.sharpmake.cs)。無い・初期化できないのは失敗。

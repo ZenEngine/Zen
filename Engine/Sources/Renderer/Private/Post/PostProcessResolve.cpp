@@ -2,6 +2,7 @@
 #include <ZnRenderer/PostProcess/BloomParams.h>
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
+#include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
 #include "../Pipeline/PipelineCommon.h" // 開発用 CVar(r.Bloom / r.DOF* / r.MotionBlur* / r.AutoExposure*)はここでだけ読む
 #include <algorithm>
@@ -84,6 +85,16 @@ namespace zen
 		if (GCVarBloom.Get() == 0)
 		{
 			resolved.Edit<BloomParams>([](BloomParams& bloom) { bloom.strength = 0.0f; });
+		}
+
+		// ---- ローカル露出: r.LocalExposure 0 = strength 0(中立)/ 2 = strength 1(contrast・上限は設定のまま)。 ----
+		if (const int32_t localExposureMode{ GCVarLocalExposure.Get() }; localExposureMode != 1)
+		{
+			resolved.Edit<LocalExposureParams>([localExposureMode](LocalExposureParams& localExposure)
+			{
+				if (localExposureMode == 0) { localExposure.strength = 0.0f; }
+				if (localExposureMode == 2) { localExposure.strength = 1.0f; }
+			});
 		}
 
 		// ---- 被写界深度: r.DOF 0 = amount 0 / 2 = amount 1 + r.DOF.* の光学値。r.DOF.Scatter 0 = 輝点 scatter を切る。 ----

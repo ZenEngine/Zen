@@ -4,6 +4,7 @@
 
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnCore/Misc/Guid.h>
+#include "MeshletBoundsTestUtil.h"
 
 #include <array>
 #include <algorithm>
@@ -416,4 +417,152 @@ TEST(MeshletCookTest, DagMetricsShowHealthyConvergenceOnDenseGrid)
 	// LOD0 は敷き詰め(グリッドなので ~100%)、粗クラスタも 50% 以上の充填。
 	EXPECT_GT(metrics.lod0FillRate, 0.8f);
 	EXPECT_GT(metrics.coarseFillRate, 0.5f) << "粗クラスタの fill rate が低い(細切れ)";
+}
+
+namespace
+{
+	// 格子に乗らない座標の起伏つきグリッド(境界は頂点から正しく作る)。cellSize と origin を振って、
+	// 量子化の格子(既定 step = 2^-11 m)に対する三角形の大きさ・格子 index の大きさを変える。
+	RenderMeshData MakeOffLatticeGridMesh(const uint32_t cells, const float cellSize, const float amplitude, const float origin[3])
+	{
+		RenderMeshData mesh{};
+		uint32_t state{ 0x9E3779B9u };
+		const auto noise{ [&]()
+		{
+			state = state * 1664525u + 1013904223u;
+			return static_cast<float>(state >> 8) / 16777216.0f - 0.5f; // [-0.5, 0.5)
+		} };
+		float lo[3]{ FLT_MAX, FLT_MAX, FLT_MAX };
+		float hi[3]{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for (uint32_t z = 0; z <= cells; ++z)
+		{
+			for (uint32_t x = 0; x <= cells; ++x)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = origin[0] + (static_cast<float>(x) + 0.37f * noise()) * cellSize;
+				v.position[1] = origin[1] + amplitude * (std::sin(static_cast<float>(x) * 0.45f) * std::cos(static_cast<float>(z) * 0.4f) + 0.3f * noise());
+				v.position[2] = origin[2] + (static_cast<float>(z) + 0.37f * noise()) * cellSize;
+				v.normal[1] = 1.0f;
+				v.uv[0] = static_cast<float>(x) / static_cast<float>(cells);
+				v.uv[1] = static_cast<float>(z) / static_cast<float>(cells);
+				for (uint32_t axis = 0; axis < 3; ++axis)
+				{
+					lo[axis] = (std::min)(lo[axis], v.position[axis]);
+					hi[axis] = (std::max)(hi[axis], v.position[axis]);
+				}
+				mesh.vertices.push_back(v);
+			}
+		}
+		for (uint32_t z = 0; z < cells; ++z)
+		{
+			for (uint32_t x = 0; x < cells; ++x)
+			{
+				const uint32_t i00{ z * (cells + 1) + x }, i10{ i00 + 1 };
+				const uint32_t i01{ i00 + cells + 1 }, i11{ i01 + 1 };
+				mesh.indices.insert(mesh.indices.end(), { i00, i01, i10, i10, i01, i11 });
+			}
+		}
+		mesh.subMeshes.push_back(StaticMeshSubMesh{
+			.firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+		mesh.boundsMin = Vector3f{ lo[0], lo[1], lo[2] };
+		mesh.boundsMax = Vector3f{ hi[0], hi[1], hi[2] };
+		return mesh;
+	}
+
+	void ExpectBoundsCoverDrawnGeometry(const RenderMeshData& mesh, const char* const label)
+	{
+		const zen::test::MeshletBoundsAudit audit{ zen::test::AuditMeshletBounds(mesh) };
+		std::printf("[quantbounds] %-14s clusters=%zu cone有効=%u 最大ずれ=%.3gmm slack=%.3gmm\n", label, mesh.meshlets.size(),
+			audit.coneActiveClusters, audit.maxDrawnDeviation * 1000.0, static_cast<double>(audit.quantizationSlack) * 1000.0);
+		EXPECT_EQ(audit.verticesOutsideSphere, 0u) << label << ": 描く頂点がクラスタ球の外(最大 " << audit.maxSphereExcess << " m)";
+		EXPECT_EQ(audit.coneCulledFrontFacing, 0u) << label << ": コーン判定が表向きの三角形を持つクラスタを捨てる";
+		EXPECT_EQ(audit.lodSpheresNotNested, 0u) << label << ": 親の LOD 球が子の LOD 球を含まない";
+		EXPECT_EQ(audit.lodSharedValueMismatch, 0u) << label << ": グループ内で LOD 球の値が一致しない";
+		EXPECT_EQ(audit.verticesOutsideInstanceSphere, 0u) << label << ": 描く頂点がインスタンス球の外";
+		EXPECT_LE(audit.maxDrawnDeviation, static_cast<double>(audit.quantizationSlack)) << label << ": 量子化ずれが上界を超えた";
+	}
+}
+
+// 境界は GPU が描く形(量子化 → 復号した頂点)を覆う(Docs/Design/MeshletRevision.md A1)。球は余白なしで検査する
+// (実行時の視錐台・Hi-Z の判定に余白が無い)。fp32 の頂点から境界を作ると、球面上の頂点が丸めで外へ出て落ちる。
+TEST(MeshletCookTest, BoundsContainDecodedTriangles)
+{
+	struct Case final
+	{
+		const char* label;
+		uint32_t cells;
+		float cellSize;
+		float amplitude;
+		float origin[3];
+	};
+	const Case cases[]{
+		{ "既定格子", 64, 0.137f, 0.9f, { -3.3f, 0.21f, 1.7f } },
+		// 三角形が格子(0.49mm)と同じ大きさ: 丸めで法線が大きく回る・面積 0 になる。
+		{ "微小三角形", 48, 0.0009f, 0.004f, { 0.4f, 1.1f, -0.2f } },
+		// 32m を超える: step が粗くなる(2^-10 以下)。
+		{ "粗い格子", 64, 1.37f, 6.0f, { -40.0f, -2.0f, -41.0f } },
+		// 原点から遠い: 格子 index が 2^24 を超え、bias の float 化が丸まる。
+		{ "原点から遠い", 48, 0.137f, 0.9f, { 20011.3f, -9000.7f, 15003.1f } },
+	};
+	for (const Case& c : cases)
+	{
+		RenderMeshData mesh{ MakeOffLatticeGridMesh(c.cells, c.cellSize, c.amplitude, c.origin) };
+		BuildMeshlets(mesh);
+		ASSERT_FALSE(mesh.meshlets.empty()) << c.label;
+		ExpectBoundsCoverDrawnGeometry(mesh, c.label);
+	}
+}
+
+// 量子化ずれの上界(インスタンス球を広げる量)は、AABB 内のどの点の実測ずれも下回らない。小さすぎもしない
+// (既定格子・原点付近なら √3/2·step を少し上回る程度)。
+TEST(MeshletCookTest, QuantizationSlackBoundsTheDecodeError)
+{
+	struct Box final
+	{
+		float lo[3];
+		float hi[3];
+	};
+	const Box boxes[]{
+		{ { -1.0f, -0.5f, -2.0f }, { 3.0f, 2.5f, 1.0f } },
+		{ { -200.0f, -50.0f, -180.0f }, { 220.0f, 90.0f, 160.0f } },
+		{ { 20000.0f, -9001.0f, 15000.0f }, { 20009.0f, -8995.0f, 15007.0f } },
+		{ { -70000.5f, 3.0f, 3.0f }, { -69990.25f, 9.0f, 9.0f } },
+	};
+	uint32_t state{ 12345u };
+	const auto unit{ [&]()
+	{
+		state = state * 1664525u + 1013904223u;
+		return static_cast<float>(state >> 8) / 16777215.0f; // [0, 1]
+	} };
+	for (const Box& box : boxes)
+	{
+		const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(box.lo, box.hi) };
+		const float slack{ MeshVertexQuantizationSlack(quant, box.lo, box.hi) };
+		double worst{ 0.0 };
+		for (uint32_t i = 0; i < 20000; ++i)
+		{
+			float p[3];
+			for (uint32_t axis = 0; axis < 3; ++axis)
+			{
+				// 端(min / max ちょうど)も踏む。
+				const float t{ i < 8 ? static_cast<float>((i >> axis) & 1u) : unit() };
+				p[axis] = box.lo[axis] + (box.hi[axis] - box.lo[axis]) * t;
+				p[axis] = (std::min)((std::max)(p[axis], box.lo[axis]), box.hi[axis]);
+			}
+			float drawn[3];
+			SnapMeshVertexPosition(p, quant, drawn);
+			const double dx{ static_cast<double>(drawn[0]) - p[0] }, dy{ static_cast<double>(drawn[1]) - p[1] }, dz{ static_cast<double>(drawn[2]) - p[2] };
+			worst = (std::max)(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
+		}
+		EXPECT_LE(worst, static_cast<double>(slack)) << "lo.x=" << box.lo[0] << " step=" << quant.step;
+		EXPECT_GE(slack, 0.8660254f * quant.step) << "丸めの半格子ぶんを下回っている";
+	}
+	// 格子指数の下限でも 65535 格子に収まらない巨大なメッシュ: 頂点がクランプされるので上界は出せない = 「落とさない」値を返す。
+	const float hugeLo[3]{ 1.3743895e11f, 0.0f, 0.0f }; // 2^37
+	const float hugeHi[3]{ 2.7487791e11f, 1.0f, 1.0f }; // 2^38
+	const MeshVertexQuantization hugeQuant{ ComputeMeshVertexQuantization(hugeLo, hugeHi) };
+	EXPECT_EQ(MeshVertexQuantizationSlack(hugeQuant, hugeLo, hugeHi), kMeshVertexQuantizationSlackUnbounded);
+	// 既定格子・原点付近: 上界は √3/2·step(0.42mm)からほとんど膨らまない。
+	const MeshVertexQuantization nearQuant{ ComputeMeshVertexQuantization(boxes[0].lo, boxes[0].hi) };
+	EXPECT_LT(MeshVertexQuantizationSlack(nearQuant, boxes[0].lo, boxes[0].hi), 0.88f * nearQuant.step);
 }

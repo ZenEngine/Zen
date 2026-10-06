@@ -8,6 +8,7 @@ using ZenEditor.Reflection.Mock;
 
 namespace ZenEditor.Tests
 {
+    [Collection("AvaloniaStatics")] // 配列の要素行が MenuItem を作る = Avalonia の静的なプロパティ登録表を触る
     public class DetailPanelTests
     {
         private sealed class NullEditors : IPropertyEditorRegistry

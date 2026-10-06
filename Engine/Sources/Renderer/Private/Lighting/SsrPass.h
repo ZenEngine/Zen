@@ -51,6 +51,12 @@ namespace zen
 			const SsrInputs& inputs, uint32_t width, uint32_t height,
 			HistoryTexture& colorHistory, HistoryTexture& ssrHistory);
 
+		/**
+		* 直前の AddPasses が作ったレイの一覧の引数バッファ({レイ数, グループ数 X, Y, 1}・raw 16B・CopySrc 可)。
+		* 同じグラフの中でだけ有効。検証(トレースした本数の読み戻し)用。
+		*/
+		[[nodiscard]] RGBufferHandle LastRayArgs() const noexcept { return _lastRayArgs; }
+
 		/** フレーム末: 最終 HDR シーンカラーを色履歴へコピーする(翌フレームの SSR 色ソース)。
 		* colorHistory は同一フレームの AddPasses と同じ実体を渡すこと。 */
 		void AddSceneColorCapture(RenderGraph& graph, RGTextureHandle sceneColor,
@@ -58,6 +64,10 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
+		RGBufferHandle _lastRayArgs{};
+		rhi::PipelineHandle _clearRaysPipeline{};
+		rhi::PipelineHandle _classifyPipeline{};
+		rhi::PipelineHandle _buildRayArgsPipeline{};
 		rhi::PipelineHandle _tracePipeline{};
 		rhi::PipelineHandle _resolvePipeline{};
 		rhi::PipelineHandle _temporalPipeline{};

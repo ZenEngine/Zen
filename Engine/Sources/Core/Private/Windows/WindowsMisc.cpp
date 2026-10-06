@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cwchar>
 #include <limits>
 
 namespace zen
@@ -26,6 +27,101 @@ namespace zen
 		::SetErrorMode(::GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 		// __fastfail 等 SetErrorMode を通らない経路でも WER に UI を出させない。
 		::WerSetFlags(WER_FAULT_REPORTING_NO_UI);
+	}
+
+	bool WindowsMisc::FindCommandLineOption(const wchar_t* const name, wchar_t* const outValue, const size_t valueCapacity) noexcept
+	{
+		return FindOptionInCommandLine(::GetCommandLineW(), name, outValue, valueCapacity);
+	}
+
+	bool WindowsMisc::FindOptionInCommandLine(const wchar_t* const commandLine, const wchar_t* const name, wchar_t* const outValue,
+		const size_t valueCapacity) noexcept
+	{
+		if (outValue != nullptr && valueCapacity > 0)
+		{
+			outValue[0] = L'\0';
+		}
+		if (commandLine == nullptr || name == nullptr || name[0] == L'\0')
+		{
+			return false;
+		}
+		const size_t nameLength{ std::wcslen(name) };
+		const auto isSpace = [](const wchar_t c) noexcept { return c == L' ' || c == L'\t'; };
+
+		// トークンの先頭(行頭・引用符の外の空白の直後。引用符で囲んだトークンは開き引用符の直後)だけを name と比べる。
+		// 引用符は「囲みの切り替え」としてだけ扱う(\" のエスケープは解釈しない。値の末尾の \ もそのまま値に入る)。
+		bool inQuotes{ false };
+		bool atTokenStart{ true };
+		for (const wchar_t* cursor{ commandLine }; *cursor != L'\0'; ++cursor)
+		{
+			const wchar_t c{ *cursor };
+			if (c == L'"')
+			{
+				inQuotes = !inQuotes;
+				continue;
+			}
+			if (!inQuotes && isSpace(c))
+			{
+				atTokenStart = true;
+				continue;
+			}
+			if (!atTokenStart)
+			{
+				continue;
+			}
+			atTokenStart = false;
+			if (std::wcsncmp(cursor, name, nameLength) != 0)
+			{
+				continue;
+			}
+			const wchar_t* tail{ cursor + nameLength };
+			if (*tail == L'\0' || *tail == L'"' || (!inQuotes && isSpace(*tail)))
+			{
+				return true; // 値なし(--name)
+			}
+			if (*tail != L'=')
+			{
+				continue; // 前方一致しただけの別のオプション(--name-other)
+			}
+			++tail;
+			bool valueInQuotes{ inQuotes };
+			size_t length{ 0 };
+			for (; *tail != L'\0'; ++tail)
+			{
+				if (*tail == L'"')
+				{
+					valueInQuotes = !valueInQuotes;
+					continue;
+				}
+				if (!valueInQuotes && isSpace(*tail))
+				{
+					break;
+				}
+				if (outValue != nullptr)
+				{
+					if (length + 1 >= valueCapacity)
+					{
+						if (valueCapacity > 0)
+						{
+							outValue[0] = L'\0';
+						}
+						return false; // 収まらない
+					}
+					outValue[length] = *tail;
+				}
+				++length;
+			}
+			if (outValue != nullptr)
+			{
+				if (valueCapacity == 0)
+				{
+					return false;
+				}
+				outValue[length] = L'\0';
+			}
+			return true;
+		}
+		return false;
 	}
 
 	uint64_t WindowsMisc::CurrentThreadId() noexcept

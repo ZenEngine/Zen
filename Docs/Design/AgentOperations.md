@@ -160,7 +160,7 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
   - `session.begin [--label]` が session id を発行し(`$/auth` は変えない)、`session.end` で閉じる。閉じたら開いている txn は rollback。
   - 書き込み op は `--session <id>`(CLI)/ params `session`(JSON-RPC)/ 接続時の既定(MCP。1 プロセス = 1 session を自動で begin)で受ける。
     無ければ「session なし」として来歴に `session: null` を記録する(op は失敗しない)。
-  - CLI は環境変数 `ZEN_SESSION` を既定にする(`zen session begin --export` が値を出す)。
+  - CLI は毎回 `--session <id>` を明示する(`zen session begin` が id を出す)。環境変数を既定にしない(AGENTS.md §7)。
   - 生存: 最後の op から 30 分で timeout(閉じる。txn は rollback)。接続の切断は session を閉じない。
 - 目的: AI の一連の作業を、人の編集と分けて後始末できること。git に頼らない(バイナリ資産は差分が読めない)。
 

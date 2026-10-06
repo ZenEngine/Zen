@@ -215,6 +215,43 @@ namespace ZenEditor.Tests
             Assert.Equal(string.Empty, child.FolderPath);
         }
 
+        [Fact]
+        public void MoveToFolder_RefusesMovingAnEntityUnderItsOwnDescendant()
+        {
+            var f = new Fixture();
+            Entity parent = f.Create("Parent");
+            Entity child = f.Create("Child", parent.Id);
+            int before = f.Undo.AppliedCount;
+
+            // ドラッグでも付け替えの共通判定(EntityEdits.ReparentProblem)を通る: 自分の子孫の下へは入れない(木が循環する)。
+            f.Source.MoveToFolder(new[] { parent }, child.Id, "Loop", index: -1);
+
+            Assert.Equal(new[] { parent }, f.Level.Entities);
+            Assert.Equal(new[] { child }, parent.Children);
+            Assert.Equal(string.Empty, parent.FolderPath);
+            Assert.Equal(before, f.Undo.AppliedCount);
+        }
+
+        [Fact]
+        public void MoveToFolder_DroppingInPlace_IsNoChange()
+        {
+            var f = new Fixture();
+            Entity a = f.Create("A");
+            Entity b = f.Create("B");
+            int before = f.Undo.AppliedCount;
+
+            // B を A の直後(= 今の位置)へ落とす。位置もフォルダも変わらない = Undo・dirty を増やさない(PlanReparent と同じ規則)。
+            f.Source.MoveToFolder(new[] { b }, EntityId.None, string.Empty, index: 1);
+            f.Source.MoveToFolder(new[] { b }, EntityId.None, string.Empty, index: 2);
+            f.Source.MoveToFolder(new[] { a, b }, EntityId.None, string.Empty, index: 0);
+            Entity c = f.Create("C");
+            before = f.Undo.AppliedCount;
+            f.Source.MoveToFolder(new[] { a, b }, EntityId.None, string.Empty, index: 2); // 1 個ずつは動くが全体では元に戻る
+
+            Assert.Equal(new[] { a, b, c }, f.Level.Entities);
+            Assert.Equal(before, f.Undo.AppliedCount);
+        }
+
         // ===== 表示(VM)=====
 
         private static SceneOutlinerViewModel NewOutliner(Fixture f, IEntityVisibilityService? visibility = null) =>

@@ -77,7 +77,7 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -462,7 +462,7 @@ namespace zen::test
 	TEST(PostProcessPipeline, DofAndMotionBlurRunWithoutValidationErrors)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+			.validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

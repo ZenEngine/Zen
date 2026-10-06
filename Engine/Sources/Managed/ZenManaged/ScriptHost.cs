@@ -810,11 +810,12 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-    private static unsafe int WriteSchemaJsonExport(byte* path)
+    private static unsafe int WriteSchemaJsonExport(byte* path, int includeSelfTest)
     {
         try
         {
-            SchemaWriter.Write(Native.FromUtf8(path), CollectEditorVisibleDescriptors(), CollectEditorVisibleTypeEntries());
+            bool withSelfTest = includeSelfTest != 0;
+            SchemaWriter.Write(Native.FromUtf8(path), CollectEditorVisibleDescriptors(withSelfTest), CollectEditorVisibleTypeEntries(withSelfTest));
             return 1;
         }
         catch (Exception e)
@@ -826,11 +827,10 @@ public static class ScriptHost
 
     /// <summary>
     /// schema へ出す型(SelfTest=ScriptingTests 用の組み込みは除外。attach 自体は可能なまま)。
-    /// 環境変数 ZEN_SCRIPT_SCHEMA_SELFTEST=1 のときだけ SelfTest も出す(schema の形を検証するテスト用)。
+    /// includeSelfTest(native の ScriptHost::WriteSchemaJson の引数)が立っているときだけ SelfTest も出す(schema の形を検証するテスト用)。
     /// </summary>
-    private static List<ComponentDescriptor> CollectEditorVisibleDescriptors()
+    private static List<ComponentDescriptor> CollectEditorVisibleDescriptors(bool includeSelfTest)
     {
-        bool includeSelfTest = Environment.GetEnvironmentVariable("ZEN_SCRIPT_SCHEMA_SELFTEST") == "1";
         var descriptors = new List<ComponentDescriptor>();
         foreach (ComponentDescriptor descriptor in _builtinTypes.Values)
         {
@@ -844,9 +844,8 @@ public static class ScriptHost
     }
 
     /// <summary>schema へ出す型参照の候補階層(SelfTest の扱いは <see cref="CollectEditorVisibleDescriptors"/> と同じ)。</summary>
-    private static List<ScriptTypeEntry> CollectEditorVisibleTypeEntries()
+    private static List<ScriptTypeEntry> CollectEditorVisibleTypeEntries(bool includeSelfTest)
     {
-        bool includeSelfTest = Environment.GetEnvironmentVariable("ZEN_SCRIPT_SCHEMA_SELFTEST") == "1";
         return ScriptTypes.All()
             .Where(t => includeSelfTest || !t.TypeName.StartsWith("ZenManaged.SelfTest", StringComparison.Ordinal))
             .ToList();
@@ -1819,7 +1818,8 @@ public static class ScriptHost
         {
             string projectDir = Path.GetFullPath(Path.Combine(managedDir, "..", ".."));
             string schemaPath = Path.Combine(projectDir, "Intermediate", "Reflection", "scripts.schema.json");
-            SchemaWriter.Write(schemaPath, CollectEditorVisibleDescriptors(), CollectEditorVisibleTypeEntries());
+            // エディタ用の schema にはテスト用の組み込み型(SelfTest)を出さない。
+            SchemaWriter.Write(schemaPath, CollectEditorVisibleDescriptors(includeSelfTest: false), CollectEditorVisibleTypeEntries(includeSelfTest: false));
         }
         catch (Exception e)
         {

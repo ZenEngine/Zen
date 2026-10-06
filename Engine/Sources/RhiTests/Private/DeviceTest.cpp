@@ -1,6 +1,7 @@
 ﻿#include "RhiTestFixture.h"
 #include <ZnRhi/RhiTypes.h>
 #include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Memory/RefCountPtr.h>
 
 #if defined(_WIN32)
 #include <Windows.h>
@@ -36,6 +37,76 @@ namespace zen::test
 		expected += L"D3D12\\D3D12Core.dll";
 		EXPECT_EQ(::CompareStringOrdinal(corePath, -1, expected.c_str(), -1, TRUE), CSTR_EQUAL)
 			<< "読み込まれた D3D12Core: " << std::wstring{ corePath };
+	}
+#endif
+
+#if defined(_WIN32) && ZEN_BUILD_DEBUG
+	namespace
+	{
+		// D3D12 が実際にそのデバイスへ適用した検証・DRED の設定(作成時の要求ではなく結果)。
+		[[nodiscard]] D3D12_DEVICE_FLAGS GetAppliedDeviceFlags(rhi::Device& device)
+		{
+			TRefCountPtr<ID3D12DeviceConfiguration> configuration{};
+			if (FAILED(device.GetD3D12Device()->QueryInterface(IID_PPV_ARGS(configuration.GetInitAddress()))))
+			{
+				ADD_FAILURE() << "ID3D12DeviceConfiguration を取得できない";
+				return D3D12_DEVICE_FLAG_NONE;
+			}
+			return configuration->GetDesc().Flags;
+		}
+
+		[[nodiscard]] bool HasFlag(const D3D12_DEVICE_FLAGS flags, const D3D12_DEVICE_FLAGS flag) noexcept
+		{
+			return (flags & flag) == flag;
+		}
+
+		[[nodiscard]] std::unique_ptr<rhi::Device> CreateDeviceAt(const rhi::ValidationLevel level)
+		{
+			return rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = level, .rootSignature = TestRootSignatureDesc() });
+		}
+	}
+
+	// 検証の設定はデバイスごとに閉じる。Full(デバッグレイヤ + GBV)のデバイスを作った後(生存中・破棄後とも)に
+	// 弱いレベルで作ったデバイスへ設定が漏れると、同じプロセスでデバイスを作り直すテスト exe が数倍遅くなる。
+	TEST(RhiDeviceValidation, LevelsApplyPerDeviceWithoutLeaking)
+	{
+		constexpr D3D12_DEVICE_FLAGS kDebugLayer{ D3D12_DEVICE_FLAG_DEBUG_LAYER_ENABLED };
+		constexpr D3D12_DEVICE_FLAGS kGbv{ D3D12_DEVICE_FLAG_GPU_BASED_VALIDATION_ENABLED };
+		constexpr D3D12_DEVICE_FLAGS kDred{ D3D12_DEVICE_FLAG_DRED_AUTO_BREADCRUMBS_ENABLED };
+
+		std::unique_ptr<rhi::Device> full{ CreateDeviceAt(rhi::ValidationLevel::Full) };
+		if (!full)
+		{
+			GTEST_SKIP() << "RHIデバイスを生成できません";
+		}
+		const D3D12_DEVICE_FLAGS fullFlags{ GetAppliedDeviceFlags(*full) };
+		EXPECT_TRUE(HasFlag(fullFlags, kDebugLayer)) << "Full のデバイスにデバッグレイヤが無い";
+		EXPECT_TRUE(HasFlag(fullFlags, kGbv)) << "Full のデバイスに GBV が無い";
+		EXPECT_TRUE(HasFlag(fullFlags, kDred)) << "DRED(自動ブレッドクラム)が掛かっていない";
+
+		{
+			std::unique_ptr<rhi::Device> debugLayer{ CreateDeviceAt(rhi::ValidationLevel::DebugLayer) };
+			ASSERT_NE(debugLayer, nullptr);
+			const D3D12_DEVICE_FLAGS flags{ GetAppliedDeviceFlags(*debugLayer) };
+			EXPECT_TRUE(HasFlag(flags, kDebugLayer)) << "DebugLayer のデバイスにデバッグレイヤが無い";
+			EXPECT_FALSE(HasFlag(flags, kGbv)) << "Full のデバイスの生存中に作った DebugLayer のデバイスに GBV が掛かった";
+		}
+		{
+			std::unique_ptr<rhi::Device> disabled{ CreateDeviceAt(rhi::ValidationLevel::Disabled) };
+			ASSERT_NE(disabled, nullptr);
+			const D3D12_DEVICE_FLAGS flags{ GetAppliedDeviceFlags(*disabled) };
+			EXPECT_FALSE(HasFlag(flags, kDebugLayer)) << "Full のデバイスの生存中に作った Disabled のデバイスにデバッグレイヤが掛かった";
+			EXPECT_FALSE(HasFlag(flags, kGbv)) << "Full のデバイスの生存中に作った Disabled のデバイスに GBV が掛かった";
+			EXPECT_TRUE(HasFlag(flags, kDred)) << "DRED は検証レベルに関係なく掛かる";
+		}
+
+		full->WaitIdle();
+		full.reset();
+		std::unique_ptr<rhi::Device> disabled{ CreateDeviceAt(rhi::ValidationLevel::Disabled) };
+		ASSERT_NE(disabled, nullptr);
+		const D3D12_DEVICE_FLAGS flags{ GetAppliedDeviceFlags(*disabled) };
+		EXPECT_FALSE(HasFlag(flags, kDebugLayer)) << "Full のデバイスの破棄後に作った Disabled のデバイスにデバッグレイヤが掛かった";
+		EXPECT_FALSE(HasFlag(flags, kGbv)) << "Full のデバイスの破棄後に作った Disabled のデバイスに GBV が掛かった";
 	}
 #endif
 

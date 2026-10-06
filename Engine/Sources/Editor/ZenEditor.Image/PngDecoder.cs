@@ -7,10 +7,11 @@ namespace ZenEditor.Image
     /// PNG デコーダ。zlib 解凍は .NET 標準の <see cref="ZLibStream"/> を使うため、
     /// マネージドのみで外部コーデック依存なし(TgaDecoder と同じ方針)。
     ///
-    /// 対応: ビット深度 8/16、カラータイプ 0(gray)/2(RGB)/3(palette)/4(gray+alpha)/6(RGBA)、
-    ///       フィルタ 0-4、tRNS(パレット透過)。
-    /// 非対応: インターレース(Adam7)、1/2/4bit 深度。
+    /// 対応: ビット深度 8/16(全カラータイプ)と 1/2/4(gray・palette。PNG 仕様で許されるのはこの 2 つだけ)、
+    ///       カラータイプ 0(gray)/2(RGB)/3(palette)/4(gray+alpha)/6(RGBA)、フィルタ 0-4、tRNS(パレット透過)。
+    /// 非対応: インターレース(Adam7)。
     /// 出力は左上原点で、<b>元の深度とチャンネル数を保つ</b>(gray=G8/G16・16bit カラー=RGBA16・他=RGBA8)。
+    /// 1/2/4bit の gray は G8 へ伸長する(0..2^n-1 → 0..255。1bit のマスク・メタリック等)。
     /// 8bit 4ch へ潰すのは cook の符号化時点。
     /// </summary>
     public static class PngDecoder
@@ -79,13 +80,17 @@ namespace ZenEditor.Image
                     bitDepth = data[8];
                     colorType = data[9];
                     int interlace = data[12];
-                    if (width <= 0 || height <= 0
-                        || (bitDepth != 8 && bitDepth != 16)
-                        || colorType is not (0 or 2 or 3 or 4 or 6)
-                        || (colorType == 3 && bitDepth != 8)
-                        || interlace != 0)
+                    // PNG 仕様の組み合わせ: gray = 1/2/4/8/16、palette = 1/2/4/8、それ以外 = 8/16。
+                    bool depthAllowed = colorType switch
                     {
-                        return false; // 1/2/4bit・インターレースは未対応(用途上不要)
+                        0 => bitDepth is 1 or 2 or 4 or 8 or 16,
+                        3 => bitDepth is 1 or 2 or 4 or 8,
+                        2 or 4 or 6 => bitDepth is 8 or 16,
+                        _ => false,
+                    };
+                    if (width <= 0 || height <= 0 || !depthAllowed || interlace != 0)
+                    {
+                        return false; // インターレースは未対応(用途上不要)
                     }
                 }
                 else if (type.SequenceEqual("PLTE"u8))
@@ -115,11 +120,31 @@ namespace ZenEditor.Image
                 return false;
             }
 
+            // ---- 出力形式を決める(元の深度/チャンネル数を保つ)。 ----
+            // gray(0)は 1ch のまま G8/G16。gray+alpha(4)と RGB(2)/RGBA(6)は 4ch へ広げ、16bit なら RGBA16。
+            // palette(3)は 8bit RGBA 固定。8bit へ潰すのは cook の符号化時点。
+            TextureSourceFormat outFormat = colorType switch
+            {
+                0 => bitDepth == 16 ? TextureSourceFormat.G16 : TextureSourceFormat.G8,
+                3 => TextureSourceFormat.RGBA8,
+                _ => bitDepth == 16 ? TextureSourceFormat.RGBA16 : TextureSourceFormat.RGBA8,
+            };
+            int outBpp = TextureSourceFormatInfo.BytesPerPixel(outFormat);
+            // 展開後は 1bit パレットで元の 32 倍になる。int で掛けると巡回するので long で上限を見る。
+            long outSize = (long)width * height * outBpp;
+            if (outSize > Array.MaxLength)
+            {
+                return false;
+            }
+
             // ---- IDAT(zlib)を解凍する。 ----
             int channels = colorType switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
-            int bytesPerSample = bitDepth / 8;
-            int bytesPerPixel = channels * bytesPerSample;
-            int stride = width * bytesPerPixel;
+            int bytesPerSample = Math.Max(1, bitDepth / 8);
+            // フィルタの「左の画素」の距離。1 画素が 1 バイトに満たない深度では 1 バイト(PNG 仕様)。
+            int bytesPerPixel = Math.Max(1, channels * bitDepth / 8);
+            // 行のバイト数(1/2/4bit は 1 バイトに複数画素が詰まるので切り上げ)。
+            int stride = (int)(((long)width * channels * bitDepth + 7) / 8);
+            bool subByte = bitDepth < 8;
             long expected = (long)(stride + 1) * height;
             if (expected > int.MaxValue)
             {
@@ -150,19 +175,8 @@ namespace ZenEditor.Image
                 return false;
             }
 
-            // ---- 出力形式を決める(元の深度/チャンネル数を保つ)。 ----
-            // gray(0)は 1ch のまま G8/G16。gray+alpha(4)と RGB(2)/RGBA(6)は 4ch へ広げ、16bit なら RGBA16。
-            // palette(3)は 8bit RGBA 固定。8bit へ潰すのは cook の符号化時点。
-            TextureSourceFormat outFormat = colorType switch
-            {
-                0 => bitDepth == 16 ? TextureSourceFormat.G16 : TextureSourceFormat.G8,
-                3 => TextureSourceFormat.RGBA8,
-                _ => bitDepth == 16 ? TextureSourceFormat.RGBA16 : TextureSourceFormat.RGBA8,
-            };
-            int outBpp = TextureSourceFormatInfo.BytesPerPixel(outFormat);
-
             // ---- スキャンラインのフィルタを解く(0=None 1=Sub 2=Up 3=Average 4=Paeth)。 ----
-            byte[] pixels = new byte[width * height * outBpp];
+            byte[] pixels = new byte[outSize];
             byte[] previous = new byte[stride];
             byte[] current = new byte[stride];
             for (int y = 0; y < height; ++y)
@@ -211,6 +225,33 @@ namespace ZenEditor.Image
                 // ---- 出力形式へ書き出す。PNG のサンプルはビッグエンディアン、こちらはリトルエンディアン。 ----
                 int row = y * width * outBpp;
                 bool wide = bitDepth == 16;
+                if (subByte)
+                {
+                    // 1/2/4bit: 1 バイトに上位ビットから画素が詰まっている。gray は 0..255 へ伸長、palette はインデックス。
+                    int max = (1 << bitDepth) - 1;
+                    for (int x = 0; x < width; ++x)
+                    {
+                        int bit = x * bitDepth;
+                        int sample = (current[bit >> 3] >> (8 - bitDepth - (bit & 7))) & max;
+                        int dst = row + x * outBpp;
+                        if (colorType == 0)
+                        {
+                            pixels[dst] = (byte)(sample * 255 / max);
+                            continue;
+                        }
+                        int p = sample * 3;
+                        if (palette == null || p + 2 >= palette.Length)
+                        {
+                            return false;
+                        }
+                        pixels[dst + 0] = palette[p];
+                        pixels[dst + 1] = palette[p + 1];
+                        pixels[dst + 2] = palette[p + 2];
+                        pixels[dst + 3] = paletteAlpha != null && sample < paletteAlpha.Length ? paletteAlpha[sample] : (byte)255;
+                    }
+                    (previous, current) = (current, previous);
+                    continue;
+                }
                 for (int x = 0; x < width; ++x)
                 {
                     int src = x * bytesPerPixel;

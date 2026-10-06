@@ -211,7 +211,7 @@ namespace zen
 		// environmentBackground=false: 環境は IBL にだけ使い、背景は無地のチェッカーボード
 		// (被写体のシルエットを立てる。ContentBrowser の小さい表示サイズでは写真背景はノイズになる)。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_stage->viewportId.raw,
-			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false,
+			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false,
 				.applyGlobalPathTracer = false, .environmentBackground = false });
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
 		{

@@ -38,8 +38,8 @@ namespace Zen
             // テストが実行時に読む C# の成果物(ZenManaged.dll + SelfTest スクリプト・SourceGen / Zen.StateMachine.dll)を、
             // テストのビルドの前に必ず作る(作れなければビルドが失敗する = テストが黙って SKIP しない)。
             // 出力先は**テスト専用**の <テスト exe の場所>/managed-tests(ZenManagedOutputRoot)。ランタイム・エディタが読む
-            // <Engine>/binaries/managed とは別なので、それらが DLL を読み込み中でもロックに当たらない。テストは Main.cpp で
-            // ZEN_MANAGED_DIR をここへ向ける。差分が無ければ dotnet build はすぐ終わる。
+            // <Engine>/binaries/managed とは別なので、それらが DLL を読み込み中でもロックに当たらない。テストは
+            // ScriptHostDesc::managedDirectory でここを指す(ScriptTestHostDesc()。ScriptTestManagedDirectory.h)。差分が無ければ dotnet build はすぐ終わる。
             // サンプルの Game.dll(Samples/Sandbox)はリポジトリに含まれない(.gitignore)ので作らない = それを使うテストはサンプルが無ければ SKIP。
             // EventPreBuild は Sharpmake が行を並べ替えるので、順序が要るものは 1 行(&&)にまとめる。
             // 出力の根は末尾の \ を付けずに渡す(cmd の引用符の直前の \ を避ける。csproj 側で EnsureTrailingSlash)。

@@ -55,7 +55,7 @@ namespace zen::test
 		protected:
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -344,7 +344,9 @@ namespace zen::test
 		_ocean->Release(handle);
 	}
 
-	TEST_F(OceanFeatureTest, MeasureFrameCostByResolutionAndQuality)
+	// 計測だけで合否判定が無いので opt-in(DISABLED_)。動かすとき: Zen-RendererTests.exe --gtest_also_run_disabled_tests
+	// --gtest_filter=OceanFeatureTest.DISABLED_MeasureFrameCostByResolutionAndQuality。Profile 構成で測る(Debug は検証レイヤ込み)。
+	TEST_F(OceanFeatureTest, DISABLED_MeasureFrameCostByResolutionAndQuality)
 	{
 		// 計測(回帰しきい値なし): FFT 4 カスケード + 泡 + 全ノード頂点生成の 1 フレーム壁時計(Execute + WaitIdle ≈ GPU 時間)。
 		// N=512 は PL_Sponza の設定(1152 → 512 丸め)。数値は stdout(GPU 依存なので assert しない)。

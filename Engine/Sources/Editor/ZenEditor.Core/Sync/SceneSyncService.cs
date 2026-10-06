@@ -242,9 +242,9 @@ namespace ZenEditor.Core.Sync
 
         /// <summary>
         /// 指定エンティティの全コンポーネントを再送し、ランタイム replica のフィールドを更新する。
-        /// detail panel のプロパティ編集(ライト色など)は document の変更コマンドを経由せず値スロットへ直接書くため、
-        /// 差分同期(<see cref="OnLocalChanged"/>)に乗らない。編集検知側(ScenePropertyDirtyContribution)から本メソッドを
-        /// 呼んで即時反映する。ランタイム側の AttachComponent は upsert(同型があれば上書き)なので再送で重複しない。
+        /// 文書の変更として確定する前の途中経過を見せる経路(植生ブラシのストローク中など)が使う。確定した編集は
+        /// 差分同期(<see cref="OnLocalChanged"/>)で送られる(詳細パネルの値編集も含む。Docs/Design/SceneEditModel.md)。
+        /// ランタイム側の AttachComponent は upsert(同型があれば上書き)なので再送で重複しない。
         /// </summary>
         public void ResyncEntityComponents(EntityId owner)
         {

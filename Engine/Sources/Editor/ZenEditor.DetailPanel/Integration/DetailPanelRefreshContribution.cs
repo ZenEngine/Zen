@@ -8,8 +8,8 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.DetailPanel.Integration
 {
     /// <summary>
-    /// document の編集を詳細パネルへ反映する(document → detail panel)。
-    /// <c>ScenePropertyDirtyContribution</c>(detail → document)の鏡像。
+    /// document の編集を詳細パネルへ反映する(document → detail panel)。詳細パネル自身の値編集も document の編集入口で
+    /// 確定するので、その Undo / Redo もここを通って表示へ戻る(Docs/Design/SceneEditModel.md §3.4)。
     ///
     /// 詳細パネルは選択時に値スロットを直接表示するだけで <see cref="EntityDocument.Changed"/> を購読しない。
     /// 「変更した側が Refresh を呼ぶ」規約は抜け漏れが構造的に起きる(ギズモ Undo で 3D は戻るのに

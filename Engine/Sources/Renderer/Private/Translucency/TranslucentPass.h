@@ -27,6 +27,7 @@ namespace zen
 	{
 		ShadowOutput sun{};
 		LocalShadowOutput local{};
+		FarShadowOutput farShadow{};          // 遠景影(地形カスケード。DistantShadows.md)。半透明も不透明と同じく受ける
 		CloudShadowMapOutput cloudShadow{};
 		HairShadowOutput hairShadow{}; // 髪の太陽の影(valid = false ならタイル数 0)
 		ClusteredLightGrid clusterGrid{};
@@ -49,6 +50,7 @@ namespace zen
 	{
 		RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
 		RGBufferReadAccess shadowFit{};
+		RGTextureSRV farShadowMap{};
 		RGTextureSRV spotShadowMaps[LocalShadowOutput::kMaxShadowedSpots]{};
 		RGTextureSRV pointShadowMaps[LocalShadowOutput::kPointFaces]{};
 		RGTextureSRV cloudShadow{};
@@ -72,6 +74,10 @@ namespace zen
 		if (lighting.sun.fitBuffer.IsValid())
 		{
 			reads.shadowFit = builder.Read(lighting.sun.fitBuffer, access);
+		}
+		if (lighting.farShadow.valid) // 遠景影(地形カスケード)
+		{
+			reads.farShadowMap = builder.Read(graph.CreateSRV(lighting.farShadow.map), access);
 		}
 		for (uint32_t i{ 0 }; i < lighting.local.spotCount; ++i)
 		{

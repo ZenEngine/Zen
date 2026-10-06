@@ -606,19 +606,11 @@ namespace ZenEditor.Tests
             return p.ExitCode;
         }
 
+        // 置き場は EngineTools の探索(binaries/tools を上方向)に任せる。binaries/tools 直下 = Debug 構成のホストツール。
         private static string? FindTool(string fileName)
         {
-            string? env = Environment.GetEnvironmentVariable("ZEN_ENGINE_TOOLS_DIR");
-            if (!string.IsNullOrEmpty(env) && File.Exists(Path.Combine(env, fileName)))
-            {
-                return Path.Combine(env, fileName);
-            }
-            for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
-            {
-                string candidate = Path.Combine(dir.FullName, "binaries", "tools", fileName);
-                if (File.Exists(candidate)) { return candidate; }
-            }
-            return null;
+            string? candidate = EngineTools.ToolsDir is { } tools ? Path.Combine(tools, fileName) : null;
+            return candidate != null && File.Exists(candidate) ? candidate : null;
         }
 
         public void Dispose()

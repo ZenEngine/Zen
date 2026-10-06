@@ -186,7 +186,7 @@ public MeshVertexAttributes LoadMeshVertexAttributes(ByteAddressBuffer vertices,
   (範囲外読みの防止。既存の NORMAL / TEXCOORD_0 も同じ規則)。
 - 既定マテリアル(`DefaultMaterial.slang`)も baseColor / alpha に頂点カラーを掛ける(glTF のマテリアル省略 = 白 × COLOR_0。
   頂点カラーを持たないメッシュは白なので従来と同じ)。
-- テスト(RendererTests `MeshVertexAttributes.*` 10 件 + `MeshletVisBufferTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters` の追加分、
+- テスト(RendererTests `MeshVertexAttributes.*` 10 件 + `MeshletVisBufferGbvTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters` の追加分、
   C# `ImportedMeshGeometryTests` / `GltfMaterialGraphTests` / `MaterialCompilerTests` / `MaterialCookerTests` の追加分):
   - 簡約で色を見ないようにすると、粗い段に残る縞の頂点が 382 → 70 に減って落ちる。
   - リゾルブの色の結線・ラスタの UV1 の結線を外すと、G-Buffer の値が 0.75 / 0.375 ずれて落ちる。

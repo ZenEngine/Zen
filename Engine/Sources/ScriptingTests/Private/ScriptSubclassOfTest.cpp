@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <ZenTesting/TempDirectory.h>
+#include "ScriptTestManagedDirectory.h"
 
 // 型参照 SubclassOf<T>(ScriptData.md §2)を実 CoreCLR 経由で検証する:
 //  - ZTFS の文字列(型の正典名)がフィールドへ適用され、名前から型を引ける(派生でなければ引けない・抽象は作れない)
@@ -92,15 +93,6 @@ namespace zen::test
 			}
 			return JsonValue{};
 		}
-
-		struct ScopedEnvironment final
-		{
-			explicit ScopedEnvironment(const wchar_t* name) : _name{ name } { ::SetEnvironmentVariableW(_name, L"1"); }
-			~ScopedEnvironment() { ::SetEnvironmentVariableW(_name, nullptr); }
-			ScopedEnvironment(const ScopedEnvironment&) = delete;
-			ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
-			const wchar_t* _name;
-		};
 	}
 
 	TEST(ScriptSubclassOfTest, TypeNamesApplyFromZtfsAndResolveByName)
@@ -108,7 +100,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
@@ -139,17 +131,16 @@ namespace zen::test
 
 	TEST(ScriptSubclassOfTest, SchemaCarriesTypeRefFieldsAndSubclassHierarchy)
 	{
-		const ScopedEnvironment includeSelfTest{ L"ZEN_SCRIPT_SCHEMA_SELFTEST" };
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
 		const zen::test::TempDirectory scratch{ "zen-script-schema-subclassof" };
 		const std::filesystem::path path{ scratch / "zen-script-schema-subclassof.json" };
-		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str()));
+		ASSERT_TRUE(host.WriteSchemaJson(path.u8string().c_str(), true)); // true = SelfTest の型も出す(検証の対象)
 		host.Shutdown();
 
 		std::ifstream stream{ path, std::ios::binary };
@@ -197,7 +188,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}

@@ -32,8 +32,8 @@ namespace ZenEditor.Core.Assets
             string? exe = EngineTools.ResolveTool(ToolName);
             if (exe == null)
             {
-                error = $"{ToolName} not found. HDR/EXR import needs the native decoder. " +
-                    "Build engine tools or set ZEN_ENGINE_TOOLS_DIR.";
+                error = $"{ToolName} not found. HDR/EXR import needs the native decoder. "
+                    + EngineTools.MissingToolMessage(ToolName);
                 return false;
             }
 

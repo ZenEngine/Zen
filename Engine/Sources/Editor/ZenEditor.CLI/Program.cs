@@ -34,6 +34,32 @@ namespace ZenEditor.CLI
             // 実行方針を厳しくする全体オプション(AgentOperations.md §8。設定の禁止を外すことはできない)。
             bool readOnly = argv.Remove("--read-only");
             IReadOnlyList<string> deny = ZenEditor.Operations.Headless.OperationPolicyBuilder.SplitArgument(TakeOption(argv, "--deny"));
+            // cook 用ツールの構成と cook のキャッシュ置き場(EditorPerfMeasurement.md §9)。エディタや検査の親プロセスが、子の zen.exe を
+            // 自分と同じ構成 / 別の置き場で cook させるために渡す。ツールを解決する前(ここ)に確定する。
+            string? cookToolsConfig = TakeOption(argv, EngineTools.CookToolsConfigurationOption);
+            if (cookToolsConfig != null)
+            {
+                if (!EngineTools.TryParseConfiguration(cookToolsConfig, out NativeConfiguration cookToolsConfiguration))
+                {
+                    Console.Error.WriteLine(
+                        $"error: {EngineTools.CookToolsConfigurationOption} '{cookToolsConfig}' is not a native configuration (use debug or profile).");
+                    return OperationExitCode.InvalidArguments;
+                }
+                EngineTools.SetConfiguredCookToolsConfiguration(cookToolsConfiguration);
+            }
+            string? cookCacheDir = TakeOption(argv, EditorPaths.CookCacheDirOption);
+            if (cookCacheDir != null)
+            {
+                if (string.IsNullOrWhiteSpace(cookCacheDir))
+                {
+                    Console.Error.WriteLine($"error: {EditorPaths.CookCacheDirOption} needs a directory.");
+                    return OperationExitCode.InvalidArguments;
+                }
+                EditorPaths.OverrideCookCacheDir(cookCacheDir.Trim());
+            }
+            // ベンチの親が子プロセスに付ける印(Bench.BenchChildProcess)。起動引数でしか立たない = MCP の呼び出しからは立てられない。
+            bool benchChild = argv.Remove(Bench.BenchChildProcess.ChildOption);
+            Bench.BenchChildProcess.ConfigureCurrentProcess(benchChild, TakeOption(argv, Bench.BenchChildProcess.ColdCacheOption));
 
             // stdout 規律の機械的保証: --json では envelope 以外を stdout に 1 文字も出さない。
             // 生の stdout を退避し、Console.Out(第三者コードの WriteLine 含む)は stderr へ落とす。
@@ -65,7 +91,7 @@ namespace ZenEditor.CLI
             }
             else
             {
-                contentDir ??= DefaultContentDir();
+                // プロジェクト無しのコンテンツルートは --content で明示したときだけ(暗黙の既定は無い)。
                 if (!string.IsNullOrEmpty(contentDir) && Directory.Exists(contentDir))
                 {
                     roots.Add(new PathPair { RootPath = "/Assets", ContentPath = PathHelper.Normalize(contentDir) });
@@ -142,12 +168,6 @@ namespace ZenEditor.CLI
                 return output.WriteParseErrors(parsed);
             }
             return await parsed.InvokeAsync();
-        }
-
-        private static string? DefaultContentDir()
-        {
-            string? engine = Environment.GetEnvironmentVariable("ZEN_ENGINE_DIR");
-            return string.IsNullOrEmpty(engine) ? null : Path.Combine(engine, "Assets");
         }
 
         // 全体オプション(--name value)を取り出して除去する(無ければ null)。--project は ProjectArgs が処理。

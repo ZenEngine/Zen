@@ -18,8 +18,8 @@ namespace ZenEditor.App.Plugins.Contributions
     /// レベルの <c>TerrainSplineComponent</c>(+ 同じ Entity の SplineComponent / Transform)を地形アセットの生成物
     /// <see cref="TerrainAsset.Splines"/> へ写し、ライブ cook で地形に反映する(Docs/Design/ProceduralLandscape.md §13.2)。
     /// <para>
-    /// 起点は文書の変更(<see cref="ISceneService.Edited"/> = 構造/コンポーネント値の変更・Undo・ランタイムからの
-    /// ビューポート編集の書き戻し)と詳細パネルの編集(<see cref="EntityDocument.ValuesEdited"/>)。どれも短くまとめて
+    /// 起点は文書の変更(<see cref="ISceneService.Edited"/> = 構造/コンポーネント値の変更(詳細パネルの編集も含む)・Undo・
+    /// ランタイムからのビューポート編集の書き戻し。Docs/Design/SceneEditModel.md)。短くまとめて
     /// (<see cref="Debounce"/>)レベル全体を読み直す(スプラインは少数なので差分追跡はしない)。
     /// 結果が変わった地形だけ dirty にし、<see cref="TerrainToolState.NotifyTerrainAssetChanged"/> → TerrainEditContribution でライブ cook を予約する。
     /// アセット側には Undo を積まない(文書の Undo が来れば同じ経路で作り直す = 派生物)。
@@ -38,7 +38,6 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ISelectionService? _selection;
         private int _counter;
         private DispatcherTimer? _timer;
-        private EntityDocument? _subscribed;
         private bool _running;
         private bool _pending;
 
@@ -74,29 +73,9 @@ namespace ZenEditor.App.Plugins.Contributions
                 ExternallyInvocable = true,
                 Execute = context => { _ = AddSplineAsync(TerrainSplineKind.Water); },
             });
-            _scene.ActiveSceneChanged += () => Dispatcher.UIThread.Post(() =>
-            {
-                Resubscribe();
-                Schedule();
-            });
+            _scene.ActiveSceneChanged += () => Dispatcher.UIThread.Post(Schedule);
             _scene.Edited += _ => Dispatcher.UIThread.Post(Schedule);
-            Resubscribe();
         }
-
-        private void Resubscribe()
-        {
-            if (_subscribed != null)
-            {
-                _subscribed.ValuesEdited -= OnValuesEdited;
-            }
-            _subscribed = _scene.ActiveDocument;
-            if (_subscribed != null)
-            {
-                _subscribed.ValuesEdited += OnValuesEdited;
-            }
-        }
-
-        private void OnValuesEdited(IReadOnlyList<EntityId> _) => Schedule();
 
         /// <summary>UI スレッド。短い間隔の連続変更(ギズモの Live など)をまとめる。</summary>
         internal void Schedule()

@@ -23,6 +23,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // C# のカーブ資産 hard 参照(`[ZnProperty] public ResCurveFloat Curve;`)を実 CoreCLR 経由で検証する:
 // - 値の適用で hard 参照が集められ、アンカー(ScriptComponent)に自動ロード + ピンが付く(配列の中も含む)
@@ -123,7 +124,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

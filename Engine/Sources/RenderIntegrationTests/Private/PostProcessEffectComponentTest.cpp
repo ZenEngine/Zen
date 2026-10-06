@@ -1,7 +1,10 @@
 #include <ZnRenderIntegration/PostProcess/BloomEffect.h>
 #include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
 #include <ZnRenderIntegration/PostProcess/DepthOfFieldEffect.h>
+#include <ZnRenderIntegration/PostProcess/LocalExposureEffect.h>
 #include <ZnRenderIntegration/PostProcess/MotionBlurEffect.h>
+#include <ZnRenderer/PostProcess/PostProcessRegistry.h>
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnFileSystem/Archive.h>
@@ -118,5 +121,64 @@ namespace zen::test
 		DepthOfFieldParams::BlendOverridden(resolved, dof.Params(), 0.25f); // Volume の縁(alpha 0.25)
 		EXPECT_FLOAT_EQ(resolved.amount, 0.25f);
 		EXPECT_TRUE(resolved.IsActive());
+	}
+
+	// ローカル露出: Effect を付けただけでは効かない(既定 strength 0。見た目を変える値は明示して主張する)。
+	// 入れ子の Params とフラグが保存 → 読み戻しで往復すること。
+	TEST(PostProcessEffectComponent, LocalExposureEffectDefaultsToInactiveAndRoundTrips)
+	{
+		const LocalExposureEffect defaults{};
+		EXPECT_FALSE(defaults.Params().override_strength);
+		EXPECT_FALSE(defaults.Params().IsActive());
+		EXPECT_TRUE(LocalExposureEffect::StaticTypeInfo().DeclaresDisallowMultiple());
+
+		LocalExposureEffect source{};
+		LocalExposureParams params{};
+		params.override_strength = true; // shadowContrast のフラグは立てない
+		params.strength = 0.75f;
+		params.shadowContrast = 0.25f;
+		params.override_maxDarkenEV = true;
+		params.maxDarkenEV = 1.5f;
+		source.SetParams(params);
+
+		BinaryWriter writer{};
+		SaveTagged(writer, &source, LocalExposureEffect::StaticTypeInfo());
+		LocalExposureEffect loaded{};
+		{
+			BinaryReader reader{ MakeReader(writer) };
+			ASSERT_TRUE(LoadTagged(reader, &loaded, LocalExposureEffect::StaticTypeInfo()));
+		}
+		EXPECT_TRUE(loaded.Params().override_strength);
+		EXPECT_FALSE(loaded.Params().override_shadowContrast);
+		EXPECT_TRUE(loaded.Params().override_maxDarkenEV);
+		EXPECT_FLOAT_EQ(loaded.Params().strength, 0.75f);
+		EXPECT_FLOAT_EQ(loaded.Params().shadowContrast, 0.25f);
+		EXPECT_FLOAT_EQ(loaded.Params().maxDarkenEV, 1.5f);
+		EXPECT_FLOAT_EQ(loaded.Params().highlightContrast, LocalExposureParams{}.highlightContrast); // 触っていない値は既定のまま
+	}
+
+	// Effect → 層への書き込み(Binder が呼ぶ口)。登録されていて、ApplyTo が自分の Params を層へ写すこと。
+	TEST(PostProcessEffectComponent, LocalExposureEffectAppliesItsParamsToTheLayer)
+	{
+		RegisterDefaultPostProcessEffects();
+		LocalExposureEffect effect{};
+		ASSERT_GE(effect.ParamsSlot(), 0);
+		EXPECT_EQ(effect.ParamsSlot(), PostProcessRegistry::Get().SlotOf<LocalExposureParams>());
+
+		LocalExposureParams params{};
+		params.override_strength = true;
+		params.strength = 0.6f;
+		params.override_softMix = true;
+		params.softMix = 0.3f;
+		effect.SetParams(params);
+
+		PostProcessSnapshot layer{};
+		layer.Reset();
+		effect.ApplyTo(layer);
+		EXPECT_TRUE(layer.Get<LocalExposureParams>().override_strength);
+		EXPECT_FLOAT_EQ(layer.Get<LocalExposureParams>().strength, 0.6f);
+		EXPECT_TRUE(layer.Get<LocalExposureParams>().override_softMix);
+		EXPECT_FLOAT_EQ(layer.Get<LocalExposureParams>().softMix, 0.3f);
+		EXPECT_FALSE(layer.Get<LocalExposureParams>().override_shadowContrast);
 	}
 }

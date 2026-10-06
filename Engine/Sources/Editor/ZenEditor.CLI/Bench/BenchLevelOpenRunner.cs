@@ -38,7 +38,8 @@ namespace ZenEditor.CLI.Bench
         public BenchLevelOpenRunner(IServiceProvider services) => _services = services;
 
         /// <param name="coldCache">cold のとき、呼び出し側が差し替え済みの cook キャッシュ置き場(記録用)。warm は null。</param>
-        public async Task<BenchRunResult> RunAsync(string levelPath, string? coldCache, bool telemetry)
+        /// <param name="timelinePath">全 span の時系列(Chrome の trace 形式)の出力先。null / 空 = 書かない。<paramref name="telemetry"/> が false なら無視。</param>
+        public async Task<BenchRunResult> RunAsync(string levelPath, string? coldCache, bool telemetry, string? timelinePath = null)
         {
             // ===== 前提条件(欠けていれば測らない。黙って処理が省かれ「速く見える」のを防ぐ。§3.1-6) =====
             var registry = _services.GetRequiredService<IAssetRegistry>();
@@ -52,11 +53,12 @@ namespace ZenEditor.CLI.Bench
             {
                 throw new OperationException("EntityFactory is not registered (reflection schema missing?); refusing to measure.");
             }
-            return await RunCoreAsync(levelPath, levelId, schema, telemetry, coldCache);
+            return await RunCoreAsync(levelPath, levelId, schema, telemetry, coldCache, timelinePath);
         }
 
         private async Task<BenchRunResult> RunCoreAsync(
-            string levelPath, AssetId levelId, ZenEditor.Reflection.TypeRegistry schema, bool telemetry, string? coldCache)
+            string levelPath, AssetId levelId, ZenEditor.Reflection.TypeRegistry schema, bool telemetry, string? coldCache,
+            string? timelinePath)
         {
             var log = _services.GetRequiredService<ILogService>();
             var resolver = new RecordingAssetPathResolver(
@@ -83,7 +85,9 @@ namespace ZenEditor.CLI.Bench
             // 文脈は成功したときだけ閉じる(失敗した回は cook が残っていることがあり、その結果の Post が閉じたキューに
             // 当たらないように。ループスレッドは background で、この後プロセスごと終わる)。
             var context = new SingleThreadSynchronizationContext("BenchUiThread");
-            using BenchTelemetryRecorder? recorder = telemetry ? new BenchTelemetryRecorder(context.ThreadId) : null;
+            using BenchTelemetryRecorder? recorder = telemetry
+                ? new BenchTelemetryRecorder(context.ThreadId, collectTimeline: !string.IsNullOrEmpty(timelinePath))
+                : null;
             ProcessSample before = ProcessSample.Take();
 
             Task<OpenOutcome> work = context.Run(() => OpenAndSettleAsync(levelId, schema, resolver, bridge));
@@ -138,7 +142,7 @@ namespace ZenEditor.CLI.Bench
             }
 
             BenchTelemetrySnapshot? snapshot = recorder?.Snapshot();
-            if (recorder != null && Environment.GetEnvironmentVariable(BenchTelemetryRecorder.TimelineVariable) is { Length: > 0 } timelinePath)
+            if (recorder != null && !string.IsNullOrEmpty(timelinePath))
             {
                 recorder.WriteTimeline(timelinePath);
             }

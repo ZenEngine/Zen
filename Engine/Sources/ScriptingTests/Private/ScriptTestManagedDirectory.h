@@ -1,7 +1,10 @@
 #pragma once
-#include <ZnCore/Windows/WindowsWrapper.h> // GetEnvironmentVariableW / SetEnvironmentVariableW / GetModuleFileNameW
+#include <ZnScripting/ScriptHost.h>
+#include <ZnCore/Hal/PlatformProcess.h>
+#include <ZnCore/Misc/Path.h>
 
 #include <filesystem>
+#include <string>
 
 namespace zen::test
 {
@@ -12,22 +15,22 @@ namespace zen::test
 	*/
 	[[nodiscard]] inline std::filesystem::path ScriptTestManagedDirectory()
 	{
-		wchar_t exePath[MAX_PATH]{};
-		GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-		return std::filesystem::path{ exePath }.parent_path() / L"managed-tests";
+		// Windows ヘッダを各テストへ持ち込まないよう、exe の場所は Core から取る(区切りは OS の形へ揃える)。
+		const Path exeDirectory{ PlatformProcess::ExecutableDirectory() };
+		std::filesystem::path directory{ std::u8string(exeDirectory.GetData(), static_cast<size_t>(exeDirectory.Len())) };
+		directory /= L"managed-tests";
+		directory.make_preferred();
+		return directory;
 	}
 
 	/**
-	* ScriptHost の既定の解決先(ZEN_MANAGED_DIR)をテスト専用の置き場へ向ける。main の最初に 1 回呼ぶ。
-	* 既に ZEN_MANAGED_DIR が設定されていれば、その指定を尊重して何もしない。
+	* テスト用の ScriptHost の起動設定。managedDirectory をテスト専用の置き場(ScriptTestManagedDirectory)へ向けてある。
+	* ScriptingTests は ScriptHostDesc{} を直接使わず、必ずこれから始める(既定解決の <binaries>/managed を読まないため)。
 	*/
-	inline void UseScriptTestManagedDirectory()
+	[[nodiscard]] inline ScriptHostDesc ScriptTestHostDesc()
 	{
-		wchar_t existing[2]{};
-		if (GetEnvironmentVariableW(L"ZEN_MANAGED_DIR", existing, 2) != 0)
-		{
-			return;
-		}
-		SetEnvironmentVariableW(L"ZEN_MANAGED_DIR", ScriptTestManagedDirectory().c_str());
+		ScriptHostDesc desc{};
+		desc.managedDirectory = ScriptTestManagedDirectory().u8string();
+		return desc;
 	}
 }

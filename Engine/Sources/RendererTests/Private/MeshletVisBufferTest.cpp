@@ -118,9 +118,12 @@ namespace zen::test
 		class MeshletVisBufferTest : public ::testing::Test
 		{
 		protected:
+			// 既定はデバッグレイヤだけ(GBV は 1 件あたり数秒増える)。GBV 付きの代表は MeshletVisBufferGbvTest。
+			[[nodiscard]] virtual rhi::ValidationLevel GetValidationLevel() const { return rhi::ValidationLevel::DebugLayer; }
+
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = GetValidationLevel(), .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -324,6 +327,15 @@ namespace zen::test
 			std::unique_ptr<PsoCache> _psoCache{};
 			StaticMeshRenderResource _resource{};
 		};
+
+		// GPU-based validation(GBV)付きで回す代表。GBV でしか拾えないもの(一様でない DescriptorHandle の nonuniform
+		// 付け忘れ = ERROR 1451 など)を、カリング(インスタンスごとのハンドル・HZB 遮蔽・二相の再判定・風の境界)・SW/HW ラスタ・
+		// マスクのラスタ・リゾルブ(画素ごとのマテリアル)・両 G-Buffer writer・デバッグ表示の経路で見る。本番構成の全体は RenderCheck の gpu-validation シナリオが GBV 付きで描く。
+		class MeshletVisBufferGbvTest : public MeshletVisBufferTest
+		{
+		protected:
+			[[nodiscard]] rhi::ValidationLevel GetValidationLevel() const override { return rhi::ValidationLevel::Full; }
+		};
 	}
 
 	TEST_F(MeshletVisBufferTest, CullListsVisibleMeshletAndRasterExecutes)
@@ -473,15 +485,33 @@ namespace zen::test
 		_device->DestroyBuffer(readback);
 	}
 
+	namespace
+	{
+		// 風の最大変位の期待値(シェーダ FoliageWindMaxDisplacement を独立に書いたもの。MeshletRevision.md A2)。
+		// 幹 0.03 + 枝 0.012 × (1 + 垂れ 0.35) = 0.0462、葉 = 弦の長さ 2·ℓ·sin(min(0.06·A, π/2))。A = 強さ × (1 + |ガスト|)。
+		[[nodiscard]] float ExpectedFoliageWindSlack(const float instanceRadius, const float strength, const float gust, const float leafReach)
+		{
+			if (strength <= 0.0f)
+			{
+				return 0.0f;
+			}
+			const float amplitude{ strength * (1.0f + std::fabs(gust)) };
+			return 0.0462f * (std::max)(instanceRadius, 1e-3f) * amplitude
+				+ 2.0f * leafReach * std::sin((std::min)(0.06f * amplitude, Math::HalfPi));
+		}
+	}
+
 	/**
 	* 植生の風(Foliage.md M4)は頂点を球の外へ動かす = カリングはどの判定でも球を風の最大変位ぶん膨らませる
-	* (FoliageWindBoundsSlack = インスタンス半径の 8%)。球が視錐台の外へ半径の 4% だけはみ出した風ありインスタンスは
-	* 残る(インスタンス単位の判定が膨張を足し忘れると、メッシュレット単位の判定より先に落としてしまう)。
-	* 同じ位置の風なしインスタンスは落ちる(テストの前提 = 膨張分だけが差)。
+	* (FoliageWindBoundsSlack。風の強さ・ガストから決まる。MeshletRevision.md A2)。球が視錐台の外へ膨張の半分だけ
+	* はみ出した風ありインスタンスは残る(インスタンス単位の判定が膨張を足し忘れると、メッシュレット単位の判定より先に
+	* 落としてしまう)。同じ位置の風なしインスタンスは落ちる(テストの前提 = 膨張分だけが差)。無風なら膨張しない。
+	* 強い風(旧 = 半径の 8% 固定では足りない設定)では膨張も大きくなる。
 	*/
 	TEST_F(MeshletVisBufferTest, FoliageWindSlackKeepsInstanceJustOutsideFrustum)
 	{
-		const auto countVisibleInstances = [&](const bool wind) -> uint32_t
+		// outsideRatio = 球が視錐台の外へはみ出す量(半径比)。
+		const auto countVisibleInstances = [&](const bool wind, const float strength, const float gust, const float outsideRatio) -> uint32_t
 		{
 			RenderMeshData meshData{ MakeQuadMesh() };
 			if (wind)
@@ -496,17 +526,21 @@ namespace zen::test
 			const MeshHandle handle{ meshes.AcquireMesh(resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
 			MeshletScene scene{ *_device };
 			scene.Update(meshes);
+			FoliageWindParams windParams{};
+			windParams.strength = strength;
+			windParams.gust = gust;
+			scene.SetFoliageWind(windParams);
 
-			// 平面 x >= r + 0.04r 以外は全受理。球(中心 x = 0・半径 r)は 4% だけ外 = 膨張 8% の内側。
+			// 平面 x >= r·(1 + outsideRatio) 以外は全受理。球(中心 x = 0・半径 r)は outsideRatio だけ外。
 			const Vector3f extent{ (resource.BoundsMax() - resource.BoundsMin()) * 0.5f }; // MeshletScene のインスタンス半径と同じ式
-			const float radius{ extent.Length() };
+			const float radius{ extent.Length() + resource.BoundsQuantizationSlack() };
 			MeshletCullViewParams view{};
 			for (float(&plane)[4] : view.frustumPlanes)
 			{
 				plane[3] = 1.0f;
 			}
 			view.frustumPlanes[0][0] = 1.0f;
-			view.frustumPlanes[0][3] = -radius * 1.04f;
+			view.frustumPlanes[0][3] = -radius * (1.0f + outsideRatio);
 			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
 
 			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
@@ -538,8 +572,89 @@ namespace zen::test
 			resource.Destroy(*_device);
 			return counters[0]; // 可視インスタンス数
 		};
-		EXPECT_EQ(countVisibleInstances(false), 0u) << "前提: 風なしは球の外 = 落ちる";
-		EXPECT_EQ(countVisibleInstances(true), 1u) << "風ありの膨張分(8%)の内側なのに落ちた(インスタンス判定が膨張を足していない)";
+		// 既定の風(強さ 1・ガスト 0.5): 膨張 = 半径の 0.0462 × 1.5 = 6.93%。
+		const float defaultRatio{ ExpectedFoliageWindSlack(1.0f, 1.0f, 0.5f, 0.0f) };
+		EXPECT_NEAR(defaultRatio, 0.0693f, 1e-4f);
+		EXPECT_EQ(countVisibleInstances(false, 1.0f, 0.5f, defaultRatio * 0.5f), 0u) << "前提: 風なしは球の外 = 落ちる";
+		EXPECT_EQ(countVisibleInstances(true, 1.0f, 0.5f, defaultRatio * 0.5f), 1u)
+			<< "風ありの膨張分の内側なのに落ちた(インスタンス判定が膨張を足していない)";
+		EXPECT_EQ(countVisibleInstances(true, 1.0f, 0.5f, defaultRatio * 1.5f), 0u) << "膨張分より外なのに残った(膨張が大きすぎる)";
+		// 無風: 風ありのメッシュでも膨張しない。
+		EXPECT_EQ(countVisibleInstances(true, 0.0f, 0.5f, defaultRatio * 0.5f), 0u) << "無風なのに膨張している";
+		// 強い風(強さ 3・ガスト 1 → 振幅 6): 膨張 = 27.7%。半径の 20% 外でも残る(8% 固定では落ちていた)。
+		const float strongRatio{ ExpectedFoliageWindSlack(1.0f, 3.0f, 1.0f, 0.0f) };
+		EXPECT_GT(strongRatio, 0.25f);
+		EXPECT_EQ(countVisibleInstances(true, 3.0f, 1.0f, 0.20f), 1u) << "強い風の変位が届く範囲なのに落ちた(膨張が風の強さに追従していない)";
+	}
+
+	/**
+	* 風で動く植生は法錐(backface cone)でカリングしない(MeshletRevision.md A3)。葉は重心まわりに回り幹は倒れるので、
+	* 静止時のコーンで裏向きと出ても実際は表を向きうる。片面のクアッドを真裏から見て、風なし = コーンで落ちる(前提)/
+	* 風あり = 残る / 風ありのメッシュでも無風 = 落ちる(コーンは有効のまま)を、生存クラスタ数で確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, FoliageWindDisablesConeCulling)
+	{
+		const auto countLiveClusters = [&](const bool wind, const float strength) -> uint32_t
+		{
+			RenderMeshData meshData{ MakeQuadMesh() };
+			if (wind)
+			{
+				meshData.foliageVertices.resize(meshData.vertices.size());
+			}
+			BuildMeshlets(meshData);
+			EXPECT_EQ(meshData.meshlets.size(), 1u);
+			EXPECT_LT(static_cast<int8_t>(meshData.meshlets[0].coneAxisCutoff >> 24), 127) << "前提: クアッドのコーンが有効";
+			StaticMeshRenderResource resource{ StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"WindConeQuad") };
+			_uploads->Flush();
+
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			FoliageWindParams windParams{};
+			windParams.strength = strength;
+			scene.SetFoliageWind(windParams);
+
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0f; // 視錐台は全受理
+			}
+			view.cameraPos = Vector3f{ 0.0f, 0.0f, 6.0f }; // クアッド(法線 -Z)の真裏
+
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"WindConeReadback" }) };
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"WindConeReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess counters{}; };
+			graph.AddComputePass<CopyData>(u8"WindConeCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			uint32_t counters[4]{};
+			std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+			meshes.ReleaseMesh(handle);
+			_device->DestroyBuffer(readback);
+			_device->WaitIdle();
+			resource.Destroy(*_device);
+			EXPECT_EQ(counters[0], 1u) << "前提: インスタンスは視錐台の中";
+			return counters[2]; // 生存クラスタ数(相1)
+		};
+		EXPECT_EQ(countLiveClusters(false, 1.0f), 0u) << "前提: 風なしの片面クアッドは真裏からコーンで落ちる";
+		EXPECT_EQ(countLiveClusters(true, 1.0f), 1u) << "風で動く植生が静止時のコーンで落とされた";
+		EXPECT_EQ(countLiveClusters(true, 0.0f), 0u) << "無風ならコーンは有効のまま";
 	}
 
 	/**
@@ -625,7 +740,7 @@ namespace zen::test
 	}
 
 	/** Masked(アルファテスト)の VisBuffer 統合(内容は ExpectMaskedRasterDiscards)。バケット 0。 */
-	TEST_F(MeshletVisBufferTest, MaskedRasterDiscardsMaskedTexels)
+	TEST_F(MeshletVisBufferGbvTest, MaskedRasterDiscardsMaskedTexels)
 	{
 		ExpectMaskedRasterDiscards(/*paddingBuckets*/ 0);
 	}
@@ -1056,12 +1171,137 @@ namespace zen::test
 	}
 
 	/**
+	* SW ラスタの早道(頂点ごとに 1 回投影した結果を使い、near クリップを通さない。Docs/Design/MeshletRevision.md B4-c)は、
+	* 従来の経路(全三角形を near クリップ → 投影)と**ビット一致**する。同じカリング結果を 2 つの経路で全 SW ラスタし、
+	* payload(R32_UINT)と深度(D32)の両方をバイト比較する。場面には次を全部入れる:
+	*  - 小さい三角形(画面奥の板の束)・画素より小さい三角形(さらに奥)
+	*  - 広がりが 128 画素を超える三角形(大きいクアッド = 面積を 64bit で計算する側)
+	*  - near 平面をまたぐ三角形(傾けて視点へ寄せた板 = 早道を通らない側と、同じクラスタの中で早道を通る三角形の混在)
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterFastPathMatchesClipPathBitExactly)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData gridData{ MakeBumpyGrid(48) };
+		BuildMeshlets(gridData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"SwFastPathGrid");
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"SwFastPathQuad") };
+		_uploads->Flush();
+
+		constexpr uint32_t kSize{ 256 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const auto add = [&](StaticMeshRenderResource& resource, const Vector3f scale, const Quaternion rotation, const Vector3f position)
+		{
+			handles.push_back(meshes.AcquireMesh(resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(scale, rotation, position)));
+		};
+		add(quadResource, Vector3f{ 16.0f, 16.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 9.0f });      // 大きい三角形(いちばん奥の背景)
+		add(_resource, Vector3f{ 0.6f, 0.6f, 0.6f }, Quaternion::Identity, Vector3f{ -0.9f, 0.6f, 2.0f });          // 小さい三角形
+		add(_resource, Vector3f{ 0.15f, 0.15f, 0.15f }, Quaternion::Identity, Vector3f{ 0.8f, 0.7f, 4.0f });         // 画素より小さい三角形
+		add(_resource, Vector3f{ 0.5f, 0.5f, 0.5f }, Quaternion::FromRotationX(1.22f), Vector3f{ 0.0f, -0.3f, -1.9f }); // near をまたぐ
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), 4u);
+
+		MeshletCullViewParams view{};
+		for (float(&plane)[4] : view.frustumPlanes)
+		{
+			plane[3] = 1.0e9f; // 全受理(near をまたぐクラスタを視錐台カリングで落とさない)
+		}
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.coneCullEnabled = false;
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		view.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+		view.lodPixelThreshold = 0.0f;
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass fastRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass clipRaster{ *_device, *_shaders, *_psoCache };
+		clipRaster.SetForceClipPathForTests(true);
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+		const VisBufferOutput fastVis{ fastRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj) };
+		const VisBufferOutput clipVis{ clipRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj) };
+
+		// [早道 payload | 早道 深度 | 従来 payload | 従来 深度](どれも 256x256・4B/画素 = 行 1024B)。
+		constexpr uint64_t kImageBytes{ uint64_t{ kSize } * kSize * 4 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kImageBytes * 4,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwFastPathReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"SwFastPathReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = kImageBytes * 4, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData { RGTextureSRV textures[4]{}; };
+		const RGTextureHandle textures[4]{ fastVis.visBuffer, fastVis.depth, clipVis.visBuffer, clipVis.depth };
+		graph.AddComputePass<CopyData>(u8"SwFastPathCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				for (uint32_t i = 0; i < 4; ++i)
+				{
+					data.textures[i] = builder.Read(graph.CreateSRV(textures[i]), rhi::PipelineAccess::CopySrc);
+				}
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, kImageBytes, t0 = textures[0], t1 = textures[1], t2 = textures[2], t3 = textures[3]](
+				const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(readback, kImageBytes * 0, registry.GetTexture(t0), 0, 0);
+				ctx.CopyTextureToBuffer(readback, kImageBytes * 1, registry.GetTexture(t1), 0, 0);
+				ctx.CopyTextureToBuffer(readback, kImageBytes * 2, registry.GetTexture(t2), 0, 0);
+				ctx.CopyTextureToBuffer(readback, kImageBytes * 3, registry.GetTexture(t3), 0, 0);
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* payload{ reinterpret_cast<const uint32_t*>(bytes) };
+		uint32_t covered{ 0 };
+		for (uint32_t i = 0; i < kSize * kSize; ++i)
+		{
+			covered += payload[i] != 0 ? 1u : 0u;
+		}
+		EXPECT_GT(covered, kSize * kSize * 9u / 10u) << "前提: 背景の大きいクアッドが画面のほぼ全体を覆っている";
+		// 前提: 背景のクアッド以外のクラスタ(板の束・near をまたぐ板)も十分な画素を占めている。
+		const uint32_t backgroundSlot{ (payload[kSize * 8 + 8] - 1) >> 7 }; // 左上の隅 = 背景だけが見える
+		uint32_t nonBackground{ 0 };
+		for (uint32_t i = 0; i < kSize * kSize; ++i)
+		{
+			nonBackground += (payload[i] != 0 && ((payload[i] - 1) >> 7) != backgroundSlot) ? 1u : 0u;
+		}
+		EXPECT_GT(nonBackground, 2000u) << "前提: 板(小さい三角形・near をまたぐ板)が描かれている";
+
+		EXPECT_EQ(0, std::memcmp(bytes, bytes + kImageBytes * 2, kImageBytes))
+			<< "payload が早道と従来の経路で一致しない";
+		EXPECT_EQ(0, std::memcmp(bytes + kImageBytes, bytes + kImageBytes * 3, kImageBytes))
+			<< "深度が早道と従来の経路でビット一致しない";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+	}
+
+	/**
 	* **Stage2 ハイブリッド SW/HW ラスタ**(`r.VisBuffer.SwRaster 2`)。閾値でクラスタを HW(大)/ SW(小)へ
 	* 分類し、SW 分を `AddMergePass` で HW ターゲットへ深度テスト Greater でマージ追記する。ここでは閾値を
 	* 巨大にして全クラスタを **SW 側 = 新規マージ経路**へ落とし、結果が純 HW ラスタと一致する(= 各クラスタ
 	* 1 回描き・slot identity 保存・カバレッジ一致)ことを実 GPU で主張する。SW 未書き画素は discard で保持。
 	*/
-	TEST_F(MeshletVisBufferTest, HybridRasterMergesSmallClustersMatchingHw)
+	TEST_F(MeshletVisBufferGbvTest, HybridRasterMergesSmallClustersMatchingHw)
 	{
 		if (!_device->SupportsInt64Atomics())
 		{
@@ -1394,7 +1634,7 @@ namespace zen::test
 	* counters[0] = 可視インスタンス数(インスタンス判定)/ 可視リストの埋まったスロット数(メッシュレット判定。スロットは
 	* インスタンス段で予約され、メッシュレット段で落ちたものは空きマーカー 0xFFFFFFFF のまま)を別々に見る。
 	*/
-	TEST_F(MeshletVisBufferTest, FoliageWindSlackAppliesToOcclusion)
+	TEST_F(MeshletVisBufferGbvTest, FoliageWindSlackAppliesToOcclusion)
 	{
 		RenderMeshData occluderData{ MakeQuadMesh() };
 		BuildMeshlets(occluderData);
@@ -1406,11 +1646,15 @@ namespace zen::test
 		StaticMeshRenderResource windResource{ StaticMeshRenderResource::Create(*_device, *_uploads, windData, u8"WindOcclusionFoliage") };
 		_uploads->Flush();
 
-		// 風ありの球: インスタンス = AABB の半対角、メッシュレット = cook の球。膨張 = インスタンス半径の 8%(FoliageWindBoundsSlack)。
+		// 風ありの球: インスタンス = AABB の半対角(+ 量子化ずれ)、メッシュレット = cook の球。膨張 = 風の最大変位(FoliageWindBoundsSlack)。
+		// 強さ 1.2・ガスト 0.5 → 振幅 1.8 → インスタンス半径の 8.3%。
+		FoliageWindParams windParams{};
+		windParams.strength = 1.2f;
+		windParams.gust = 0.5f;
 		const Vector3f extent{ (windResource.BoundsMax() - windResource.BoundsMin()) * 0.5f };
-		const float instanceRadius{ extent.Length() };
+		const float instanceRadius{ extent.Length() + windResource.BoundsQuantizationSlack() };
 		const float meshletRadius{ windData.meshlets[0].radius };
-		const float slack{ instanceRadius * 0.08f };
+		const float slack{ ExpectedFoliageWindSlack(instanceRadius, windParams.strength, windParams.gust, 0.0f) };
 		// 遮蔽物の深さ(球の中心からの手前方向の距離)= 両方の球について「膨張なしの手前端 < 遮蔽物 < 膨張ありの手前端」。
 		const float lo{ (std::max)(instanceRadius, meshletRadius) };
 		const float hi{ (std::min)(instanceRadius, meshletRadius) + slack };
@@ -1433,6 +1677,7 @@ namespace zen::test
 		const MeshHandle foliage{ meshes.AcquireMesh(windResource, { MakeDefaultBinding() }, windTransform) };
 		MeshletScene scene{ *_device };
 		scene.Update(meshes);
+		scene.SetFoliageWind(windParams);
 		ASSERT_EQ(scene.InstanceCount(), 2u);
 
 		const auto makeCullView = [&](bool occlusion, RGTextureHandle hzb, uint16_t hzbLevels)
@@ -1488,8 +1733,10 @@ namespace zen::test
 		_device->WaitCpu(graph.Execute());
 		uint32_t counters[12]{};
 		std::memcpy(counters, _device->GetMappedAddress(readback), sizeof(counters));
+		// 密リストは [0, 生存数) だけが有効(全域クリアはしない)。生存数 = counters[8](2 個目のカリングの counters の 3 語目)。
+		const uint32_t liveClusters{ (std::min)(counters[6], 2u) };
 		uint32_t filledSlots{ 0 };
-		for (uint32_t slot = 0; slot < (std::min)(counters[5], 2u); ++slot)
+		for (uint32_t slot = 0; slot < liveClusters; ++slot)
 		{
 			filledSlots += counters[8 + slot * 2 + 1] != 0xFFFFFFFFu ? 1u : 0u; // visibleList.meshletIndex(空き = 0xFFFFFFFF)
 		}
@@ -1504,6 +1751,726 @@ namespace zen::test
 		_device->DestroyBuffer(readback);
 		_device->WaitIdle();
 		windResource.Destroy(*_device);
+	}
+
+	/**
+	* 密リストは全域クリアしない(Docs/Design/MeshletRevision.md B1-a)。読み手(HW / SW ラスタ・影・velocity)は 2D タイル化で
+	* 4,096 グループの倍数ぶん起動され、「起動範囲のうち生存数を超える位置は空きマーカー」を前提にしている。
+	* 同じリソースプールで 1 回目に 8,192 個より多いクラスタを生存させて密リストを空きでない値で埋め、2 回目に生存数を
+	* 4,096〜8,192 の間へ減らす。2 回目の密リストは [0, 生存数) が空きでなく、[生存数, 8,192) がすべて空きマーカーでなければならない
+	* (詰めの走査が起動端数を埋めていないと、1 回目の値が残って余計なクラスタが描かれる)。
+	*/
+	TEST_F(MeshletVisBufferTest, CompactedListPadsDispatchRemainderWithoutFullClear)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(48) };
+		BuildMeshlets(meshData);
+		const uint32_t lod0Clusters{ meshData.meshletLods[0].meshletCount };
+		ASSERT_GT(lod0Clusters, 0u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"PadRemainderGrid");
+		_uploads->Flush();
+
+		constexpr uint32_t kTile{ 4096 }; // MeshletGpuScene.slang の kDispatchTileWidth
+		// 1 回目は 2 タイルを超える数、2 回目は 1 タイルと 2 タイルの間(端数が出る数)。
+		const uint32_t instancesA{ (2 * kTile + 600) / lod0Clusters + 1 };
+		const uint32_t instancesB{ (kTile + 700) / lod0Clusters + 1 };
+		ASSERT_LT(instancesB * lod0Clusters, 2 * kTile - 64) << "前提: 2 回目の生存数が 2 タイルに届かない";
+		constexpr float kSpacing{ 6.0f }; // グリッドの幅 4.8 より広い = 隣と重ならない
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < instancesA; ++i)
+		{
+			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::Identity, Vector3f{ static_cast<float>(i) * kSpacing, 0.0f, 0.0f }) };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, transform));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_EQ(scene.InstanceCount(), instancesA);
+		ASSERT_GE(scene.VisibleMeshletCapacity(), 2 * kTile);
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		constexpr uint64_t kListBytes{ uint64_t{ 2 } * kTile * 8 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kListBytes + 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PadRemainderReadback" }) };
+
+		// keepInstances 個目までを視錐台に入れてカリングし、生存数と密リストの先頭 2 タイルぶんを読み戻す。
+		const auto run = [&](const uint32_t keepInstances, std::vector<uint32_t>& outList) -> uint32_t
+		{
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0e9f; // 全受理
+			}
+			// 平面 x <= (keepInstances - 0.5) × 間隔。それより先のインスタンスは外。
+			view.frustumPlanes[0][0] = -1.0f;
+			view.frustumPlanes[0][3] = (static_cast<float>(keepInstances) - 0.5f) * kSpacing;
+			view.cameraPos = Vector3f{ 0.0f, 0.0f, -50.0f }; // 面(法線 -Z)の表側
+			view.lodScale = 32.0f;
+			view.lodPixelThreshold = 0.0f; // 常に LOD0
+
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PadRemainderReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kListBytes + 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; };
+			graph.AddComputePass<CopyData>(u8"PadRemainderCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, kListBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, kListBytes);
+					ctx.CopyBuffer(readback, kListBytes, registry.GetBuffer(data.counters), 0, 16);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			outList.assign(words, words + 2 * kTile * 2);
+			return words[2 * kTile * 2 + 2]; // counters[8] = 生存クラスタ数
+		};
+
+		std::vector<uint32_t> listA{};
+		const uint32_t liveA{ run(instancesA, listA) };
+		ASSERT_GE(liveA, 2 * kTile) << "前提: 1 回目は先頭 2 タイルを空きでない値で埋める";
+		for (uint32_t slot = 0; slot < 2 * kTile; ++slot)
+		{
+			ASSERT_NE(listA[slot * 2 + 1], 0xFFFFFFFFu) << "1 回目 slot " << slot;
+		}
+
+		std::vector<uint32_t> listB{};
+		const uint32_t liveB{ run(instancesB, listB) };
+		ASSERT_GT(liveB, kTile) << "前提: 2 回目は 1 タイルを超える(起動グループ数が 2 タイルへ切り上がる)";
+		ASSERT_LT(liveB, 2 * kTile) << "前提: 2 回目は 2 タイルに届かない(端数がある)";
+		uint32_t emptyInLive{ 0 };
+		uint32_t staleInRemainder{ 0 };
+		for (uint32_t slot = 0; slot < 2 * kTile; ++slot)
+		{
+			const bool empty{ listB[slot * 2 + 1] == 0xFFFFFFFFu };
+			if (slot < liveB)
+			{
+				emptyInLive += empty ? 1u : 0u;
+			}
+			else
+			{
+				staleInRemainder += empty ? 0u : 1u;
+			}
+		}
+		std::printf("[padremainder] lod0=%u 1 回目 生存 %u / 2 回目 生存 %u 端数 %u\n", lod0Clusters, liveA, liveB, 2 * kTile - liveB);
+		EXPECT_EQ(emptyInLive, 0u) << "密リストの [0, 生存数) に空きが混ざっている";
+		EXPECT_EQ(staleInRemainder, 0u) << "起動端数 [生存数, 8192) に前の値が残っている(余計なクラスタが描かれる)";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* 一括カリング(AddMultiViewPasses。影のカスケード)でも、密リストの起動端数は空きマーカーで埋まる
+	* (CompactedListPadsDispatchRemainderWithoutFullClear の Multi 版。ビューごとのバッファは単相とは別物なので、
+	* 同じプールで 1 回目に全ビューを 2 タイル超で埋めてから、2 回目に端数の出る生存数へ減らす)。
+	*/
+	TEST_F(MeshletVisBufferTest, MultiViewCompactedListPadsDispatchRemainder)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(48) };
+		BuildMeshlets(meshData);
+		const uint32_t lod0Clusters{ meshData.meshletLods[0].meshletCount };
+		ASSERT_GT(lod0Clusters, 0u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MultiPadRemainderGrid");
+		_uploads->Flush();
+
+		constexpr uint32_t kTile{ 4096 };
+		const uint32_t instancesA{ (2 * kTile + 600) / lod0Clusters + 1 };
+		const uint32_t instancesB[2]{ (kTile + 700) / lod0Clusters + 1, (kTile + 1900) / lod0Clusters + 1 };
+		constexpr float kSpacing{ 6.0f };
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < instancesA; ++i)
+		{
+			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::Identity, Vector3f{ static_cast<float>(i) * kSpacing, 0.0f, 0.0f }) };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, transform));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_GE(scene.VisibleMeshletCapacity(), 2 * kTile);
+
+		const auto makeView = [&](const uint32_t keepInstances)
+		{
+			MeshletCullViewParams view{};
+			for (float(&plane)[4] : view.frustumPlanes)
+			{
+				plane[3] = 1.0e9f; // 全受理
+			}
+			view.frustumPlanes[0][0] = -1.0f; // 平面 x <= (keepInstances - 0.5) × 間隔
+			view.frustumPlanes[0][3] = (static_cast<float>(keepInstances) - 0.5f) * kSpacing;
+			view.orthoLod = true;          // 影のビューと同じ設定(距離によらない LOD・コーン無効)
+			view.coneCullEnabled = false;
+			view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
+			view.lodScale = 32.0f;
+			view.lodPixelThreshold = 0.0f; // 常に LOD0
+			return view;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		constexpr uint64_t kListBytes{ uint64_t{ 2 } * kTile * 8 };
+		constexpr uint64_t kViewBytes{ kListBytes + 16 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kViewBytes * 2,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MultiPadRemainderReadback" }) };
+
+		// 2 ビューを一括でカリングし、ビューごとに [密リストの先頭 2 タイル | counters] を読み戻す。
+		const auto run = [&](const uint32_t keep0, const uint32_t keep1, std::vector<uint32_t>& outWords)
+		{
+			const MeshletCullViewParams views[2]{ makeView(keep0), makeView(keep1) };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullOutputs outputs[2]{};
+			cull.AddMultiViewPasses(graph, scene, Span<const MeshletCullViewParams>{ views, 2 }, outputs);
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MultiPadRemainderReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kViewBytes * 2, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess lists[2]{}; RGBufferReadAccess counters[2]{}; };
+			graph.AddComputePass<CopyData>(u8"MultiPadRemainderCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					for (uint32_t v = 0; v < 2; ++v)
+					{
+						data.lists[v] = builder.Read(outputs[v].visibleList, rhi::PipelineAccess::CopySrc);
+						data.counters[v] = builder.Read(outputs[v].counters, rhi::PipelineAccess::CopySrc);
+					}
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, kListBytes, kViewBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					for (uint32_t v = 0; v < 2; ++v)
+					{
+						ctx.CopyBuffer(readback, kViewBytes * v, registry.GetBuffer(data.lists[v]), 0, kListBytes);
+						ctx.CopyBuffer(readback, kViewBytes * v + kListBytes, registry.GetBuffer(data.counters[v]), 0, 16);
+					}
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			outWords.assign(words, words + kViewBytes * 2 / 4);
+		};
+		constexpr uint32_t kViewWords{ static_cast<uint32_t>(kViewBytes / 4) };
+		constexpr uint32_t kLiveWord{ 2 * kTile * 2 + 2 }; // counters[8] = 生存クラスタ数
+
+		std::vector<uint32_t> first{};
+		run(instancesA, instancesA, first);
+		for (uint32_t v = 0; v < 2; ++v)
+		{
+			ASSERT_GE(first[kViewWords * v + kLiveWord], 2 * kTile) << "前提: 1 回目はビュー " << v << " の先頭 2 タイルを埋める";
+		}
+
+		std::vector<uint32_t> second{};
+		run(instancesB[0], instancesB[1], second);
+		for (uint32_t v = 0; v < 2; ++v)
+		{
+			const uint32_t* const list{ second.data() + kViewWords * v };
+			const uint32_t live{ list[kLiveWord] };
+			ASSERT_GT(live, kTile) << "前提: ビュー " << v << " は 1 タイルを超える";
+			ASSERT_LT(live, 2 * kTile) << "前提: ビュー " << v << " は 2 タイルに届かない";
+			uint32_t emptyInLive{ 0 };
+			uint32_t staleInRemainder{ 0 };
+			for (uint32_t slot = 0; slot < 2 * kTile; ++slot)
+			{
+				const bool empty{ list[slot * 2 + 1] == 0xFFFFFFFFu };
+				(slot < live ? emptyInLive : staleInRemainder) += (slot < live) == empty ? 1u : 0u;
+			}
+			EXPECT_EQ(emptyInLive, 0u) << "ビュー " << v << ": 密リストの [0, 生存数) に空きが混ざっている";
+			EXPECT_EQ(staleInRemainder, 0u) << "ビュー " << v << ": 起動端数に前の値が残っている";
+		}
+		EXPECT_NE(second[kLiveWord], second[kViewWords + kLiveWord]) << "前提: 2 ビューの生存数が違う(ビューごとに端数を埋めている)";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* 二相の相2(追記詰め)でも、密リストの起動端数は空きマーカーで埋まる(MeshletRevision.md B1-a)。相2 のラスタは
+	* 復活数 n2 ぶんのグループを、密リストの位置 n1(相1 の生存数)から起動する。n2 が 4,096 を超えると起動数は
+	* 4,096 の倍数へ切り上がるので、[n1 + n2, n1 + 切り上げ位置) が空きマーカーでなければならない。
+	*
+	* 奥行き方向に並べた板(起伏つきグリッド)を、画面の左半分だけ隠す遮蔽物(前フレーム Hi-Z)で判定する:
+	* 相1 = 右半分のクラスタが生存(n1)・左半分は退避 → 相1 の深度から作った今フレーム Hi-Z には左半分が無い → 相2 で左半分が復活(n2)。
+	* 同じプールで先に全クラスタ(遮蔽なし)を生存させ、密リストを空きでない値で埋めておく。
+	* 読み手まで通す: 相2 の追記ラスタ後の深度が、遮蔽なしで描いた深度とバイト一致する(復活分が欠けず、端数の位置から余計な
+	* クラスタも描かれていない。深度を読み戻すので追記ラスタのパスがグラフから除去されない)。
+	*/
+	TEST_F(MeshletVisBufferTest, TwoPhaseAppendPadsDispatchRemainder)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(48) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"AppendPadGrid");
+		RenderMeshData occluderData{ MakeQuadMesh() };
+		BuildMeshlets(occluderData);
+		StaticMeshRenderResource occluderResource{ StaticMeshRenderResource::Create(*_device, *_uploads, occluderData, u8"AppendPadOccluder") };
+		_uploads->Flush();
+
+		constexpr uint32_t kTile{ 4096 };
+		constexpr uint32_t kSize{ 256 };
+		constexpr uint32_t kInstances{ 720 };  // 1 回目(全部)= 密リストを埋める数
+		constexpr uint32_t kTwoPhaseInstances{ 400 }; // 2 回目(二相)で視錐台に入れる数
+		constexpr float kDepthStep{ 0.02f };
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		// 板: 0.2 倍(幅 0.96)を奥行き方向へ並べる。どれも画面の中央に収まる。
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < kInstances; ++i)
+		{
+			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.2f, 0.2f, 0.2f },
+				Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 1.0f + static_cast<float>(i) * kDepthStep }) };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, transform));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GE(capacity, 6 * kTile);
+
+		// 遮蔽物: 画面の左半分(ワールド +X はこのカメラで画面のどちらか片側。x >= 0 を覆う)を手前で塞ぐ。
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(occluderResource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 20.0f, 40.0f, 1.0f }, Quaternion::Identity, Vector3f{ 10.0f, 0.0f, 0.0f })) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+
+		// 視錐台は全受理 + 奥行きの上限(keepInstances 個目まで)。遮蔽は別に prevViewProj と Hi-Z で判定する。
+		const auto makeView = [&](const uint32_t keepInstances, RGTextureHandle hzb, uint16_t levels)
+		{
+			MeshletCullViewParams v{};
+			for (float(&plane)[4] : v.frustumPlanes)
+			{
+				plane[3] = 1.0e9f;
+			}
+			v.frustumPlanes[0][2] = -1.0f; // 平面 z <= 上限
+			v.frustumPlanes[0][3] = 1.0f + (static_cast<float>(keepInstances) - 0.5f) * kDepthStep + 0.1f;
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+			v.lodPixelThreshold = 0.0f; // 常に LOD0
+			v.prevViewProj = viewProj;  // 静止
+			if (hzb.IsValid())
+			{
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kSize);
+				v.hzbHeight = HzbPass::HalfDimension(kSize);
+				v.hzbMipCount = levels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 4;
+			}
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass raster{ *_device, *_shaders, *_psoCache };
+		HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+		HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
+		constexpr uint32_t kReadSlots{ 6 * kTile };
+		constexpr uint64_t kListBytes{ uint64_t{ kReadSlots } * 8 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kListBytes + 16,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"AppendPadReadback" }) };
+		const auto addReadback = [&](RenderGraph& graph, const MeshletCullOutputs& outputs)
+		{
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"AppendPadReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kListBytes + 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; };
+			graph.AddComputePass<CopyData>(u8"AppendPadCopy",
+				[&, readbackHandle](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, kListBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, kListBytes);
+					ctx.CopyBuffer(readback, kListBytes, registry.GetBuffer(data.counters), 0, 16);
+				});
+		};
+
+		// ---- 1 回目: 遮蔽なし・全部 → 密リストの先頭 6 タイルを空きでない値で埋める。 ----
+		{
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs all{ cull.AddPasses(graph, scene, makeView(kInstances, RGTextureHandle{}, 0)) };
+			addReadback(graph, all);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			ASSERT_GE(words[kReadSlots * 2 + 2], kReadSlots) << "前提: 1 回目は読み戻す範囲(先頭 6 タイル)を埋める";
+		}
+
+		// ---- 2 回目: 二相。遮蔽物の Hi-Z → 相1 → 相1 の深度の Hi-Z → 相2(復活 + 追記詰め)→ 追記ラスタ。 ----
+		RenderGraph graph{ *_device, *_pool };
+		// リファレンス: 同じ範囲を遮蔽なしで描いた深度。
+		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene, makeView(kTwoPhaseInstances, RGTextureHandle{}, 0)) };
+		const VisBufferOutput refVis{ raster.AddPass(graph, kSize, kSize, scene, refCull, viewProj) };
+		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, makeView(kInstances, RGTextureHandle{}, 0)) };
+		const VisBufferOutput occVis{ raster.AddPass(graph, kSize, kSize, occScene, occCull, viewProj) };
+		const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, kSize, kSize) };
+		MeshletCullViewParams phase1View{ makeView(kTwoPhaseInstances, prevHzb.texture, prevHzb.mipLevels) };
+		phase1View.twoPhaseDeferred = true;
+		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+		const VisBufferOutput vis1{ raster.AddPass(graph, kSize, kSize, scene, cull1, viewProj) };
+		const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, kSize, kSize) };
+		const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1,
+			makeView(kTwoPhaseInstances, hzb1.texture, hzb1.mipLevels)) };
+		ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+		(void)raster.AddAppendPass(graph, scene, cull1.visibleList, deferredOut.meshDispatchArgs, cull1.counters, capacity, vis1, viewProj);
+		addReadback(graph, cull1);
+		// 深度 2 枚(256x256 D32 = 行 1024B)。追記ラスタの後の vis1.depth を読む = 追記パスが消費される。
+		constexpr uint64_t kDepthBytes{ uint64_t{ kSize } * kSize * 4 };
+		const rhi::BufferHandle depthReadback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes * 2,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"AppendPadDepthReadback" }) };
+		const RGBufferHandle depthReadbackHandle{ graph.ImportBuffer(u8"AppendPadDepthReadback", depthReadback,
+			rhi::BufferDesc{ .sizeInBytes = kDepthBytes * 2, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct DepthCopyData { RGTextureSRV refDepth{}; RGTextureSRV twoPhaseDepth{}; };
+		graph.AddComputePass<DepthCopyData>(u8"AppendPadDepthCopy",
+			[&](ComputePassBuilder& builder, DepthCopyData& data)
+			{
+				data.refDepth = builder.Read(graph.CreateSRV(refVis.depth), rhi::PipelineAccess::CopySrc);
+				data.twoPhaseDepth = builder.Read(graph.CreateSRV(vis1.depth), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(depthReadbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[depthReadback, kDepthBytes, refTex = refVis.depth, twoPhaseTex = vis1.depth](
+				const RenderGraphRegistry& registry, const DepthCopyData&, rhi::CommandContext& ctx)
+			{
+				ctx.CopyTextureToBuffer(depthReadback, 0, registry.GetTexture(refTex), 0, 0);
+				ctx.CopyTextureToBuffer(depthReadback, kDepthBytes, registry.GetTexture(twoPhaseTex), 0, 0);
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		{
+			const auto* depthBytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(depthReadback)) };
+			const auto* refDepth{ reinterpret_cast<const float*>(depthBytes) };
+			uint32_t covered{ 0 };
+			for (uint32_t i = 0; i < kSize * kSize; ++i)
+			{
+				covered += refDepth[i] != 0.0f ? 1u : 0u;
+			}
+			EXPECT_GT(covered, 1000u) << "前提: リファレンス深度に幾何がある";
+			EXPECT_EQ(0, std::memcmp(depthBytes, depthBytes + kDepthBytes, kDepthBytes))
+				<< "二相(追記ラスタ後)の深度が遮蔽なしと不一致(復活分の欠け、または端数の位置から余計なクラスタを描いた)";
+		}
+
+		const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+		const uint32_t n1{ words[kReadSlots * 2 + 2] }; // counters[8] = 相1 の生存数
+		const uint32_t n2{ words[kReadSlots * 2 + 3] }; // counters[12] = 相2 の復活数
+		const uint32_t launched{ (n2 + kTile - 1) / kTile * kTile };
+		std::printf("[appendpad] 相1 生存 %u / 相2 復活 %u → 追記範囲 [%u, %u) 起動端数 [%u, %u)\n", n1, n2, n1, n1 + n2, n1 + n2, n1 + launched);
+		ASSERT_GT(n1, 0u) << "前提: 相1 で生存するクラスタがある(追記の位置が 0 でない)";
+		ASSERT_GT(n2, kTile) << "前提: 復活数が 1 タイルを超える(起動数が切り上がる)";
+		ASSERT_NE(n2 % kTile, 0u) << "前提: 復活数に端数がある";
+		ASSERT_LE(n1 + launched, kReadSlots) << "前提: 読み戻した範囲に起動端数が収まる";
+		uint32_t emptyInPhase1{ 0 };
+		uint32_t emptyInAppended{ 0 };
+		uint32_t staleInRemainder{ 0 };
+		for (uint32_t slot = 0; slot < n1 + launched; ++slot)
+		{
+			const bool empty{ words[slot * 2 + 1] == 0xFFFFFFFFu };
+			if (slot < n1) { emptyInPhase1 += empty ? 1u : 0u; }
+			else if (slot < n1 + n2) { emptyInAppended += empty ? 1u : 0u; }
+			else { staleInRemainder += empty ? 0u : 1u; }
+		}
+		EXPECT_EQ(emptyInPhase1, 0u) << "相1 の範囲 [0, n1) が消されている";
+		EXPECT_EQ(emptyInAppended, 0u) << "追記範囲 [n1, n1 + n2) に空きが混ざっている";
+		EXPECT_EQ(staleInRemainder, 0u) << "相2 の起動端数に前の値が残っている(余計なクラスタが描かれる)";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		occMeshes.ReleaseMesh(occ);
+		_device->DestroyBuffer(readback);
+		_device->DestroyBuffer(depthReadback);
+		_device->WaitIdle();
+		occluderResource.Destroy(*_device);
+	}
+
+	/**
+	* hybrid(SW / HW)のカリングは密リストを **[HW 担当][SW 担当] の 2 区画**に詰め、区画ごとの起動引数を出す
+	* (Docs/Design/MeshletRevision.md B4-a。担当でない側が全数を起動して読み飛ばす無駄を無くす)。
+	* 手前の板の束(投影が大きい = HW 担当)と、横にずらした奥の板の束(投影が小さい = SW 担当)を置き、どちらも 4,096 個を超える
+	* クラスタを生存させる。同じプールで先に全数を単相・分類なしで生存させ、密リストを空きでない値で埋めておく。
+	*  - リスト: [0, H) が全部 HW 担当・[H, n1) が全部 SW 担当・各区画の中は予約スロット順(インスタンス → クラスタの昇順)。
+	*  - counters[16] = H、起動引数 3 つ(全数 / HW / SW)、起動端数 [n1, max(切り上げ(n1), H + 切り上げ(W))) が空きマーカー。
+	*  - 読み手: hybrid のラスタ(HW は H グループ・SW は W グループを位置 H から)の絵が、同じカリング結果を全部 HW で描いた絵と
+	*    共被覆の画素で同じクラスタを指し、SW 担当のクラスタ(slot >= H)の画素が実際に描かれている(SW ラスタの開始位置が合っている)。
+	*/
+	TEST_F(MeshletVisBufferTest, HybridPartitionsCompactedListByRasterClass)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData meshData{ MakeBumpyGrid(48) };
+		BuildMeshlets(meshData);
+		const uint32_t lod0PerInstance{ meshData.meshletLods[0].meshletCount };
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"HybridPartitionGrid");
+		_uploads->Flush();
+
+		constexpr uint32_t kTile{ 4096 };
+		constexpr uint32_t kSize{ 256 };
+		constexpr uint32_t kPerGroup{ 140 }; // 手前 / 奥 それぞれの板の数
+		constexpr float kDepthStep{ 0.01f };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+
+		// 手前の束(z = 1〜、画面中央)と奥の束(z = 30〜、ワールド x = +8 = 画面の端寄り)を**交互に**登録する
+		// (予約スロット順で HW 担当と SW 担当が混ざる = 安定な分割が要る並び)。
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < kPerGroup * 2; ++i)
+		{
+			const bool nearGroup{ (i % 2) == 0 };
+			const float step{ static_cast<float>(i / 2) * kDepthStep };
+			// 奥の束は**後に登録した板ほど手前**に置く: 見える板(束の最前面)が SW 区画の末尾に来る。SW ラスタが位置 0 から
+			// 起動すると(開始位置の加算漏れ)、切り上げた起動範囲 [0, 8192) は SW 区画の末尾に届かず、見える板が描かれない。
+			const float farStep{ static_cast<float>(kPerGroup - 1 - i / 2) * kDepthStep };
+			const Vector3f position{ nearGroup ? Vector3f{ 0.0f, 0.0f, 1.0f + step } : Vector3f{ 8.0f, 0.0f, 30.0f + farStep } };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.2f, 0.2f, 0.2f }, Quaternion::Identity, position)));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GE(capacity, 4 * kTile);
+
+		const auto makeView = [&](const float swPixelThreshold)
+		{
+			MeshletCullViewParams v{};
+			for (float(&plane)[4] : v.frustumPlanes)
+			{
+				plane[3] = 1.0e9f; // 全受理(視錐台の外の板も数に入れる。ラスタはクリップする)
+			}
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+			v.lodPixelThreshold = 0.0f; // 常に LOD0
+			v.swPixelThreshold = swPixelThreshold;
+			return v;
+		};
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
+		constexpr uint32_t kReadSlots{ 4 * kTile };
+		constexpr uint64_t kListBytes{ uint64_t{ kReadSlots } * 8 };
+		constexpr uint64_t kClassBytes{ uint64_t{ kReadSlots } * 4 };
+		constexpr uint64_t kTailBytes{ 32 + 16 * 3 }; // counters + 起動引数 3 つ
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kListBytes + kClassBytes + kTailBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HybridPartitionReadback" }) };
+		const auto importReadback = [&](RenderGraph& graph)
+		{
+			return graph.ImportBuffer(u8"HybridPartitionReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kListBytes + kClassBytes + kTailBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst);
+		};
+
+		// ---- 1 回目: 分類なし・全数 → 密リストの先頭 4 タイルを空きでない値で埋める。 ----
+		{
+			RenderGraph graph{ *_device, *_pool };
+			const MeshletCullOutputs all{ cull.AddPasses(graph, scene, makeView(0.0f)) };
+			EXPECT_FALSE(all.hwDispatchArgs.IsValid()) << "分類なしでは 2 区画の起動引数を出さない";
+			const RGBufferHandle readbackHandle{ importReadback(graph) };
+			struct CopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; };
+			graph.AddComputePass<CopyData>(u8"HybridPartitionPoisonCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(all.visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(all.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, kListBytes, kClassBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, kListBytes);
+					ctx.CopyBuffer(readback, kListBytes + kClassBytes, registry.GetBuffer(data.counters), 0, 32);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			const uint32_t* const counters{ words + (kListBytes + kClassBytes) / 4 };
+			ASSERT_GE(counters[2], 2 * kTile) << "前提: 1 回目で 2 タイル以上が生存";
+			EXPECT_EQ(counters[4], counters[2]) << "分類なしでは HW 担当の数 = 生存数";
+		}
+
+		// ---- 2 回目: hybrid。カリング → [全部 HW の基準] と [hybrid = HW + SW マージ] を描く。 ----
+		constexpr float kThresholdPx{ 3.0f }; // 手前の束のクラスタ(5px 以上)は HW、奥の束(1px 未満)は SW
+		constexpr uint64_t kImageBytes{ uint64_t{ kSize } * kSize * 4 };
+		const rhi::BufferHandle imageReadback{ _device->CreateBuffer({ .sizeInBytes = kImageBytes * 2,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HybridPartitionImages" }) };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, makeView(kThresholdPx)) };
+		ASSERT_TRUE(outputs.hwDispatchArgs.IsValid());
+		ASSERT_TRUE(outputs.swDispatchArgs.IsValid());
+		const VisBufferOutput hwVis{ hwRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj) };
+		const VisBufferOutput hybridVis{ hwRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj, true) };
+		swRaster.AddMergePass(graph, kSize, kSize, scene, outputs, viewProj, hybridVis);
+		const RGBufferHandle readbackHandle{ importReadback(graph) };
+		const RGBufferHandle imageHandle{ graph.ImportBuffer(u8"HybridPartitionImages", imageReadback,
+			rhi::BufferDesc{ .sizeInBytes = kImageBytes * 2, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGBufferReadAccess list{};
+			RGBufferReadAccess slotClass{};
+			RGBufferReadAccess counters{};
+			RGBufferReadAccess args[3]{};
+			RGTextureSRV hw{};
+			RGTextureSRV hybrid{};
+		};
+		graph.AddComputePass<CopyData>(u8"HybridPartitionCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+				data.slotClass = builder.Read(outputs.slotClass, rhi::PipelineAccess::CopySrc);
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				data.args[0] = builder.Read(outputs.meshDispatchArgs, rhi::PipelineAccess::CopySrc);
+				data.args[1] = builder.Read(outputs.hwDispatchArgs, rhi::PipelineAccess::CopySrc);
+				data.args[2] = builder.Read(outputs.swDispatchArgs, rhi::PipelineAccess::CopySrc);
+				data.hw = builder.Read(graph.CreateSRV(hwVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				data.hybrid = builder.Read(graph.CreateSRV(hybridVis.visBuffer), rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				(void)builder.Write(imageHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, imageReadback, kListBytes, kClassBytes, kImageBytes, hwTex = hwVis.visBuffer, hybridTex = hybridVis.visBuffer](
+				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, kListBytes);
+				ctx.CopyBuffer(readback, kListBytes, registry.GetBuffer(data.slotClass), 0, kClassBytes);
+				ctx.CopyBuffer(readback, kListBytes + kClassBytes, registry.GetBuffer(data.counters), 0, 32);
+				for (uint32_t i = 0; i < 3; ++i)
+				{
+					ctx.CopyBuffer(readback, kListBytes + kClassBytes + 32 + 16ull * i, registry.GetBuffer(data.args[i]), 0, 12);
+				}
+				ctx.CopyTextureToBuffer(imageReadback, 0, registry.GetTexture(hwTex), 0, 0);
+				ctx.CopyTextureToBuffer(imageReadback, kImageBytes, registry.GetTexture(hybridTex), 0, 0);
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+		const uint32_t* const list{ words };
+		const uint32_t* const slotClass{ words + kListBytes / 4 };
+		const uint32_t* const counters{ words + (kListBytes + kClassBytes) / 4 };
+		const uint32_t* const args{ counters + 8 };
+		const uint32_t live{ counters[2] };
+		const uint32_t hwCount{ counters[4] };
+		ASSERT_LE(hwCount, live);
+		const uint32_t swCount{ live - hwCount };
+		const auto roundUp = [](const uint32_t n) { return n <= kTile ? n : (n + kTile - 1) / kTile * kTile; };
+		const uint32_t padEnd{ (std::max)(roundUp(live), hwCount + roundUp(swCount)) };
+		std::printf("[hybridpartition] 生存 %u = HW 担当 %u + SW 担当 %u / 起動端数 [%u, %u)\n", live, hwCount, swCount, live, padEnd);
+		ASSERT_GT(hwCount, kTile) << "前提: HW 担当が 1 タイルを超える";
+		ASSERT_GT(swCount, kTile) << "前提: SW 担当が 1 タイルを超える";
+		ASSERT_NE(hwCount % kTile, 0u);
+		ASSERT_NE(swCount % kTile, 0u);
+		ASSERT_LE(padEnd, kReadSlots) << "前提: 読み戻した範囲に起動端数が収まる";
+		ASSERT_GT(live - lod0PerInstance, roundUp(swCount))
+			<< "前提: SW 区画の末尾の板(= 見える板)が、位置 0 から SW の数だけ起動した範囲の外にある";
+
+		// 起動引数(2D タイル: {min(n, 4096), ceil(n / 4096), 1})。
+		const auto expectArgs = [&](const uint32_t* const a, const uint32_t n, const char* const name)
+		{
+			EXPECT_EQ(a[0], (std::min)(n, kTile)) << name;
+			EXPECT_EQ(a[1], (n + kTile - 1) / kTile) << name;
+			EXPECT_EQ(a[2], 1u) << name;
+		};
+		expectArgs(args + 0, live, "全数");
+		expectArgs(args + 4, hwCount, "HW 担当");
+		expectArgs(args + 8, swCount, "SW 担当");
+
+		// 区画: 分類・空き・予約スロット順(インスタンス → クラスタの昇順)。インスタンスは偶数 = 手前(HW)、奇数 = 奥(SW)。
+		uint32_t wrongClass{ 0 };
+		uint32_t emptyInLive{ 0 };
+		uint32_t outOfOrder{ 0 };
+		uint32_t wrongGroup{ 0 };
+		uint32_t staleInRemainder{ 0 };
+		for (uint32_t slot = 0; slot < padEnd; ++slot)
+		{
+			const uint32_t instance{ list[slot * 2] };
+			const uint32_t meshlet{ list[slot * 2 + 1] };
+			if (slot >= live)
+			{
+				staleInRemainder += meshlet != 0xFFFFFFFFu ? 1u : 0u;
+				continue;
+			}
+			const bool swRegion{ slot >= hwCount };
+			emptyInLive += meshlet == 0xFFFFFFFFu ? 1u : 0u;
+			wrongClass += (slotClass[slot] != 0) != swRegion ? 1u : 0u;
+			wrongGroup += ((instance % 2) != 0) != swRegion ? 1u : 0u;
+			const bool regionStart{ slot == 0 || slot == hwCount };
+			if (!regionStart)
+			{
+				const uint32_t prevInstance{ list[(slot - 1) * 2] };
+				const uint32_t prevMeshlet{ list[(slot - 1) * 2 + 1] };
+				outOfOrder += (prevInstance < instance || (prevInstance == instance && prevMeshlet < meshlet)) ? 0u : 1u;
+			}
+		}
+		EXPECT_EQ(emptyInLive, 0u) << "密リストの [0, 生存数) に空きが混ざっている";
+		EXPECT_EQ(wrongClass, 0u) << "区画と分類が合わない([0, H) = HW 担当・[H, n1) = SW 担当)";
+		EXPECT_EQ(wrongGroup, 0u) << "手前の束が HW 区画・奥の束が SW 区画に入っていない(分類の前提が崩れている)";
+		EXPECT_EQ(outOfOrder, 0u) << "区画の中が予約スロット順でない(安定な分割になっていない)";
+		EXPECT_EQ(staleInRemainder, 0u) << "起動端数に前の値が残っている";
+
+		// 読み手: hybrid の絵 = 全部 HW の絵(共被覆の画素で同じクラスタ)。SW 担当(slot >= H)の画素が描かれている。
+		const auto* images{ static_cast<const uint32_t*>(_device->GetMappedAddress(imageReadback)) };
+		const uint32_t* const hw{ images };
+		const uint32_t* const hybrid{ images + kImageBytes / 4 };
+		uint32_t hwCovered{ 0 }, hybridCovered{ 0 }, slotMismatch{ 0 };
+		uint32_t hwSwPixels{ 0 }, hybridSwPixels{ 0 }, hybridHwPixels{ 0 };
+		for (uint32_t i = 0; i < kSize * kSize; ++i)
+		{
+			const bool h{ hw[i] != 0 };
+			const bool y{ hybrid[i] != 0 };
+			hwCovered += h ? 1u : 0u;
+			hybridCovered += y ? 1u : 0u;
+			if (h && ((hw[i] - 1) >> 7) >= hwCount) { ++hwSwPixels; }
+			if (y)
+			{
+				(((hybrid[i] - 1) >> 7) >= hwCount ? hybridSwPixels : hybridHwPixels) += 1u;
+			}
+			if (h && y && ((hw[i] - 1) >> 7) != ((hybrid[i] - 1) >> 7)) { ++slotMismatch; }
+		}
+		std::printf("[hybridpartition] 画素: 全 HW %u(うち SW 担当のクラスタ %u)/ hybrid %u(HW 担当 %u + SW 担当 %u)\n",
+			hwCovered, hwSwPixels, hybridCovered, hybridHwPixels, hybridSwPixels);
+		ASSERT_GT(hwSwPixels, 8u) << "前提: 基準の絵に SW 担当のクラスタが見えている";
+		EXPECT_GT(hybridHwPixels, 100u) << "hybrid で HW 担当のクラスタが描かれていない";
+		EXPECT_GT(hybridSwPixels * 2u, hwSwPixels) << "hybrid で SW 担当のクラスタが描かれていない(SW ラスタの開始位置・起動数)";
+		EXPECT_EQ(slotMismatch, 0u) << "hybrid と全 HW で、共被覆の画素が指すクラスタが食い違う";
+		const uint32_t maxCovered{ (std::max)(hwCovered, hybridCovered) };
+		EXPECT_LE((maxCovered - (std::min)(hwCovered, hybridCovered)) * 20u, maxCovered)
+			<< "hybrid / 全 HW の被覆の差が 5% 超(hw=" << hwCovered << " hybrid=" << hybridCovered << ")";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+		_device->DestroyBuffer(imageReadback);
 	}
 
 	/**
@@ -1632,7 +2599,7 @@ namespace zen::test
 	* 二相の経路(退避 → hzb1 → 復活 → **追記詰め**([n1,n1+n2))→ slotBase 付き追記ラスタ)を丸ごと通し、
 	* 相2が実際に働いたこと(counters[byte12] = 復活数 > 0)も主張する(空振りの偽緑を防ぐ)。
 	*/
-	TEST_F(MeshletVisBufferTest, TwoPhaseDepthMatchesNoOcclusion)
+	TEST_F(MeshletVisBufferGbvTest, TwoPhaseDepthMatchesNoOcclusion)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -2652,7 +3619,7 @@ namespace zen::test
 	* 結果(密可視リスト+counters)が、ビュー毎の AddPasses と**バイト一致**することを実 GPU で主張する。
 	* 融合はバリア/パイプライン切替の削減だけで、カーネル・定数・決定的スロット・compaction は同一のはず。
 	*/
-	TEST_F(MeshletVisBufferTest, MultiViewCullMatchesPerViewCull)
+	TEST_F(MeshletVisBufferGbvTest, MultiViewCullMatchesPerViewCull)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -2738,10 +3705,13 @@ namespace zen::test
 		EXPECT_EQ(counters[2], 2u) << "ビュー0(広窓)の生存クラスタ数";
 		EXPECT_EQ(counters[4 + 2], 1u) << "ビュー1(狭窓)の生存クラスタ数";
 		// 本題: マルチビュー融合の counters と密リストがビュー毎実行とバイト一致。
+		// 密リストで有効なのは [0, 生存数) だけ(全域クリアはしない。MeshletRevision.md B1-a)なので、その範囲を比べる。
 		EXPECT_EQ(0, std::memcmp(counters + 0, counters + 8, 16)) << "ビュー0 の counters が不一致";
 		EXPECT_EQ(0, std::memcmp(counters + 4, counters + 12, 16)) << "ビュー1 の counters が不一致";
-		EXPECT_EQ(0, std::memcmp(bytes + listBytes * 0, bytes + listBytes * 2, listBytes)) << "ビュー0 の可視リストが不一致";
-		EXPECT_EQ(0, std::memcmp(bytes + listBytes * 1, bytes + listBytes * 3, listBytes)) << "ビュー1 の可視リストが不一致";
+		const uint64_t liveBytes0{ (std::min)(uint64_t{ counters[2] } * 8, listBytes) };
+		const uint64_t liveBytes1{ (std::min)(uint64_t{ counters[4 + 2] } * 8, listBytes) };
+		EXPECT_EQ(0, std::memcmp(bytes + listBytes * 0, bytes + listBytes * 2, liveBytes0)) << "ビュー0 の可視リストが不一致";
+		EXPECT_EQ(0, std::memcmp(bytes + listBytes * 1, bytes + listBytes * 3, liveBytes1)) << "ビュー1 の可視リストが不一致";
 
 		meshes.ReleaseMesh(right);
 		meshes.ReleaseMesh(center);
@@ -2856,7 +3826,7 @@ namespace zen::test
 	* ことを実 GPU で主張する。特に Overdraw は PS の InterlockedAdd カウンタが実際に 1 を刻んだ証拠
 	* (0 なら背景色 = G>R の主張が落ちる)。
 	*/
-	TEST_F(MeshletVisBufferTest, MphDebugViewsColorCoveredPixels)
+	TEST_F(MeshletVisBufferGbvTest, MphDebugViewsColorCoveredPixels)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -3385,7 +4355,8 @@ namespace zen::test
 
 		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 
-		// 閾値 threshold で cull → 可視リスト readback → 非空スロット(cut のクラスタ)数を返す。
+		// 閾値 threshold で cull → 生存数(counters[8])と密リストを readback → cut のクラスタ数を返す。
+		// 密リストは [0, 生存数) だけが有効(その先は全域クリアしないので前のグラフの値が残りうる。MeshletRevision.md B1-a)。
 		const auto countCut = [&](const float threshold) -> uint32_t
 		{
 			MeshletCullViewParams view{};
@@ -3398,37 +4369,43 @@ namespace zen::test
 
 			RenderGraph graph{ *_device, *_pool };
 			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
-			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = static_cast<uint64_t>(capacity) * 8,
+			const uint64_t listBytes{ static_cast<uint64_t>(capacity) * 8 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = listBytes + 16,
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"DagCutReadback" }) };
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"DagCutReadback", readback,
-				rhi::BufferDesc{ .sizeInBytes = static_cast<uint64_t>(capacity) * 8,
+				rhi::BufferDesc{ .sizeInBytes = listBytes + 16,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
 				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-			struct CutCopyData { RGBufferReadAccess list{}; };
+			struct CutCopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; };
 			graph.AddComputePass<CutCopyData>(u8"DagCutCopy",
 				[&](ComputePassBuilder& builder, CutCopyData& data)
 				{
 					data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
 					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
 				},
-				[readback, capacity](const RenderGraphRegistry& registry, const CutCopyData& data, rhi::CommandContext& ctx)
+				[readback, listBytes](const RenderGraphRegistry& registry, const CutCopyData& data, rhi::CommandContext& ctx)
 				{
-					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, static_cast<uint64_t>(capacity) * 8);
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
+					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 16);
 				});
 			graph.Compile();
 			_device->WaitCpu(graph.Execute());
 
 			const auto* list{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			const uint32_t live{ list[capacity * 2 + 2] }; // counters[8] = 生存クラスタ数
+			EXPECT_LE(live, capacity);
 			uint32_t nonEmpty{ 0 };
-			for (uint32_t s = 0; s < capacity; ++s)
+			for (uint32_t s = 0; s < (std::min)(live, capacity); ++s)
 			{
 				if (list[s * 2 + 1] != 0xFFFFFFFFu) // meshletIndex 側の空きマーカー
 				{
 					++nonEmpty;
 				}
 			}
+			EXPECT_EQ(nonEmpty, live) << "密リストの [0, 生存数) に空きが混ざっている";
 			_device->DestroyBuffer(readback);
-			return nonEmpty;
+			return live;
 		};
 
 		const uint32_t fine{ countCut(0.5f) };    // 閾値小 = 細かい LOD
@@ -3477,7 +4454,7 @@ namespace zen::test
 	* エミッシブ・マテリアル AO を 4 枚目(RGBA16F)へ、Unlit の印 224 を baseColor.a へ書く。既定マテリアル = 255・エミッシブ 0・AO 1、
 	* Unlit は AO を返しても 1(遮蔽の概念が無い)。テスト材は ZnShaders.Scene.GBufferTestMaterials(パラメータを読まない)。
 	*/
-	TEST_F(MeshletVisBufferTest, GBufferEmissiveAoAndUnlitEncodedByBothWriters)
+	TEST_F(MeshletVisBufferGbvTest, GBufferEmissiveAoAndUnlitEncodedByBothWriters)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
@@ -4106,7 +5083,7 @@ namespace zen::test
 	* マテリアル色で 1 回ずつ書かれることを主張する(詰め漏れ = 未書き込み、散布ずれ = 他画素の色)。
 	* async compute(r.VisBuffer.ResolveAsync と同じ AsyncComputeScope)でも同じ結果になること。
 	*/
-	TEST_F(MeshletVisBufferTest, ComputeResolveBinsMixedQuadsAcrossTiles)
+	TEST_F(MeshletVisBufferGbvTest, ComputeResolveBinsMixedQuadsAcrossTiles)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);

@@ -86,7 +86,10 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 ## 3. CLI(`zen.exe`)
 
 - グローバルオプション(コマンドツリー構築前に先取り): `--project <p>` / `--content <dir>`(既存)、`--json`、`--editor-pid <pid>`、
-  実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)。
+  実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)、
+  cook 用ツールの構成 `--cook-tools-config debug|profile` と cook のキャッシュ置き場 `--cook-cache-dir <dir>`(EditorPerfMeasurement.md §9。
+  エディタやベンチの親が子の zen.exe へ渡す。環境変数では渡さない)。ベンチの親が子に付ける `--bench-child` / `--bench-cold-cache <dir>` は内部用。
+  プロジェクト無しのコンテンツルートは `--content` で明示したときだけ(暗黙の既定は無い)。
 - **人間向け**(既定): 診断 Info は stdout、Warning/Error は stderr(`warning: ` / `error: ` 接頭辞)。結果は `Summary` または整形 JSON。
 - **`--json`**: stdout に次の envelope を **1 個だけ**出す。それ以外は 1 文字も出さない。
   ```json
@@ -330,3 +333,10 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
     `terrain layers --add-paint` / `material create`(新規・`--replace`)/ `material instance` / `effect preset` / `effect apply` がすべて
     `host: editor` で成功、`terrain sample` は `host: headless`、`--read-only` は委譲の手前で拒否、エディタのログに警告なし → `editor stop`。
     未確認: Undo の実機操作(テストでは確認)・ストローク中の拒否の実機・設定画面の見た目・Help のメニュー・プラグインの op。
+- [x] 2026-10-04: `level.set <Level> <Entity> <Component> <json> [--no-save] [--dry-run]`(headless・委譲あり)= レベルのコンポーネントの値を書く。
+  ハンドラ 1 本、ホストの差は確定の窓口 `ILevelEditHost`(zen.exe = ファイルから組んだ文書 / エディタ = 開いている文書へ GUI と同じ経路、
+  開いていなければ `ReplaceAsync`)。値は `PropertyValuePatch`(書いたフィールドだけ・構造体は再帰・名前 / 型 / 範囲を先に検査)。真実 = SceneEditModel.md §4。
+- [x] 2026-10-05: 構造編集 `level.entity.create|delete|reparent`・`level.component.add|remove`(headless・委譲あり。組み立てと検証は GUI と共通の
+  `EntityEdits`。SceneEditModel.md §5)。
+- [x] 2026-10-05: `level.entity.list`(headless の一覧。id・親・経路・コンポーネント、型 / 名前 / 部分木で絞る。開いている文書があれば
+  それを読む = `ILevelEditHost.ReadAsync`。SceneEditModel.md §5)。

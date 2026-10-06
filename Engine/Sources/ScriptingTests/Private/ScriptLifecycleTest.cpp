@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <string_view>
+#include "ScriptTestManagedDirectory.h"
 
 // ライフサイクル(fixed/late/enable/disable)・play mode・World API(スクリプトからの spawn)の検証。
 // LifecycleProbeScript が発火回数を transform に焼く: position=(update,fixed,late) scale=(1+enable,1+disable,1)。
@@ -25,7 +26,7 @@ namespace zen::test
 			void SetUp() override
 			{
 				_host = std::make_unique<ScriptHost>(_world, _scheduler);
-				if (!_host->Initialize(ScriptHostDesc{}))
+				if (!_host->Initialize(zen::test::ScriptTestHostDesc()))
 				{
 					_host.reset();
 					FAIL() << "ZenManaged.dll が見つかりません。";

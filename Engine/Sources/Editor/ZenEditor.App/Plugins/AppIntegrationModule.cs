@@ -48,7 +48,6 @@ namespace ZenEditor.App.Plugins
             services.AddSingleton<IModuleContribution, TerrainPaintContribution>();        // WorldData ペイント(スタンプ → CPU で塗る → GPU へ写す)+ Undo
             services.AddSingleton<IModuleContribution, PlacementLiveBakeContribution>();   // 焼き込み配置を地形の編集に追従(ライブ差分焼き + 保存で確定。§13.17)
             services.AddSingleton<IModuleContribution, FoliageBrushContribution>();        // 植生インスタンスブラシ(置く/消す → FoliagePaintedComponent)
-            services.AddSingleton<IModuleContribution, ScenePropertyDirtyContribution>(); // detail → document
             services.AddSingleton<IModuleContribution, EntityContribution>();
             services.AddSingleton<IModuleContribution, ImportIntoLevelContribution>();
             // インポート設定ダイアログ。Core の契約(IImportOptionsPrompt)の UI 実装。

@@ -12,6 +12,8 @@
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/RayTracingScene.h>
@@ -60,7 +62,6 @@ namespace zen
 		const DirectionalLightFeature* const directionalLights{ &scene->GetDirectionalLightFeature() };
 		const SkyLightFeature* const skyLight{ &scene->GetSkyLightFeature() };
 		const bool skyLightReady{ GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
-		const uint32_t skyOnlyShSrv{ skyLightReady ? skyLight->IrradianceShSrv() : rhi::InvalidBindlessIndex };
 
 		// ---- レイトレースシーン(BLAS/TLAS)+ 適応プローブボリュームベイク(gi.bakevolume)。 ----
 		// TLAS は毎フレーム再ビルド(標準形)。焼けた SH プールを拡散アンビエントへ供給する
@@ -78,7 +79,8 @@ namespace zen
 			}
 			// ベイク要求はレベルのシーンだけが受ける(プレビュー/サムネイルは SetGiProbeBakeEnabled(false))。
 			float bakeSpacing{ 1.0f };
-			if (scene->GiProbeBakeEnabled() && probeVolume.PollBakeRequest(bakeSpacing))
+			// TLAS に載るインスタンスのワールド AABB(静的ベイクの要求と、動的更新の開始が配置の構築に使う)。
+			const auto collectGeometryBounds = [scene]()
 			{
 				// ジオメトリ分布 = 各インスタンスのワールド AABB(メッシュのローカル AABB を transform で
 				// 変換した 8 頂点の AABB)。AABB が重なるセルが高密度ブリック(L0)になる。
@@ -123,14 +125,46 @@ namespace zen
 					}
 					geometryBounds.push_back(world);
 				}
+				return geometryBounds;
+			};
+			bool bakeRequestedThisFrame{ false };
+			if (scene->GiProbeBakeEnabled() && probeVolume.PollBakeRequest(bakeSpacing))
+			{
+				bakeRequestedThisFrame = true;
+				const std::vector<GiProbeVolume::GeometryBounds> geometryBounds{ collectGeometryBounds() };
 				probeVolume.RequestVolumeBake(
 					Span<const GiProbeVolume::GeometryBounds>{ geometryBounds.data(), geometryBounds.size() },
 					bakeSpacing);
 			}
+			// 動的更新(r.GI.Dynamic)。opt-in のシーンで、静的の焼き上がりもベイクの進行も無いときに自動で始める
+			// (gi.bakevolume を打ったら静的のまま。動的へ戻すのは gi.clearprobe か、CVar の入れ直し)。CVar を 0 に戻したら破棄する。
+			const bool wantDynamic{ GiProbeVolume::DynamicRequested() && scene->GiProbeBakeEnabled() };
+			const bool dynamicJustRequested{ probeVolume.NoteDynamicWanted(wantDynamic) };
+			if (!wantDynamic && probeVolume.IsDynamic())
+			{
+				probeVolume.Clear();
+			}
+			else if (dynamicJustRequested && !bakeRequestedThisFrame && !probeVolume.IsDynamic() && !probeVolume.IsEmpty())
+			{
+				// CVar を入れ直した = 静的の焼き上がり(または進行中のベイク)を捨てて動的へ。次のフレームに始まる。
+				// このフレームに受けた明示のベイク要求は捨てない(シーンの最初のフレームは「立ち上がり」に見えるので、
+				// 初回描画の前に打った gi.bakevolume を取り消してしまう)。
+				probeVolume.Clear();
+			}
+			else if (wantDynamic && probeVolume.IsEmpty() && scene->GetRayTracingScene().IsReady())
+			{
+				const std::vector<GiProbeVolume::GeometryBounds> geometryBounds{ collectGeometryBounds() };
+				if (!geometryBounds.empty())
+				{
+					probeVolume.StartDynamic(
+						Span<const GiProbeVolume::GeometryBounds>{ geometryBounds.data(), geometryBounds.size() },
+						GiProbeVolume::DynamicMinSpacing());
+				}
+			}
 			// 毎フレーム: インデックス格子/ブリックメタをトランジェントへ(ライティング/ベイク/デバッグ球が参照)。
 			// トランジェントはフレーム寿命なので、同じフレームなら全 view が同じ SRV を読める。
 			probeVolume.PrepareFrame();
-			if (probeVolume.HasPendingVolumeWork())
+			if (probeVolume.HasPendingVolumeWork() || probeVolume.IsDynamic())
 			{
 				// 太陽 = 先頭 DirectionalLight(無ければゼロ=空のみ)。
 				Vector3f sunDirection{ 0.0f, 0.0f, 0.0f };
@@ -142,12 +176,25 @@ namespace zen
 					sunIlluminance = Vector3f{
 						sun.color[0] * sun.intensity, sun.color[1] * sun.intensity, sun.color[2] * sun.intensity };
 				}
-				// ミス時の空 = SkyLight のソースキューブ(プリフィルタ前の生の放射輝度)。フォールバック SH には
-				// 現在のアンビエント(空 or 前回ボリューム)を渡す=繰り返しベイクで多バウンスへ収束。
+				// ミス時の空 = SkyLight のソースキューブ(プリフィルタ前の生の放射輝度)。空の光はミスしたレイからだけ入る
+				// (ヒット面の間接光へ空 SH は渡さない。ProbeBake.slang 冒頭)。
 				const uint32_t skyCubeSrv{ skyLightReady ? skyLight->SourceCubemapSrv() : rhi::InvalidBindlessIndex };
-				const uint32_t fallbackShSrv{ skyOnlyShSrv };
-				probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
-					skyCubeSrv, fallbackShSrv, sunDirection, sunIlluminance);
+				// 点光源・スポットライトもシーンの feature から直接読む(バッファは Acquire/Update/Release 時に更新済み)。
+				GiProbeVolume::LocalLights localLights{};
+				localLights.pointBufferSrv = scene->GetPointLightFeature().BufferSrv();
+				localLights.pointCount = scene->GetPointLightFeature().LightCount();
+				localLights.spotBufferSrv = scene->GetSpotLightFeature().BufferSrv();
+				localLights.spotCount = scene->GetSpotLightFeature().LightCount();
+				if (probeVolume.IsDynamic())
+				{
+					probeVolume.AddDynamicUpdatePasses(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
+						skyCubeSrv, sunDirection, sunIlluminance, localLights);
+				}
+				else
+				{
+					probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
+						skyCubeSrv, sunDirection, sunIlluminance, localLights);
+				}
 			}
 		}
 	}

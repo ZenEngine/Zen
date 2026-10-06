@@ -63,7 +63,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		ScriptHostDesc desc{};
+		ScriptHostDesc desc{ zen::test::ScriptTestHostDesc() };
 		desc.gameAssemblyPath = tempDll.u8string();
 		if (!host.Initialize(desc))
 		{

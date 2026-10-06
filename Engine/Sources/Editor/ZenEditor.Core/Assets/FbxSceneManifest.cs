@@ -79,6 +79,10 @@ namespace ZenEditor.Core.Assets
         [JsonPropertyName("metallicTexture")] public string MetallicTexture { get; set; } = string.Empty;
         [JsonPropertyName("metallicTextureRelative")] public string MetallicTextureRelative { get; set; } = string.Empty;
 
+        /// <summary>切り抜きのマスク(白 = 不透明。FBX の TransparentColor スロット)。あればマテリアルは Masked・両面になる。</summary>
+        [JsonPropertyName("opacityTexture")] public string OpacityTexture { get; set; } = string.Empty;
+        [JsonPropertyName("opacityTextureRelative")] public string OpacityTextureRelative { get; set; } = string.Empty;
+
         /// <summary>
         /// roughness テクスチャのサンプルチャネル("r"/"g"/"b"/"a")。glTF は metallicRoughness を
         /// 1 枚に G=roughness / B=metallic とパックするため、Gltf2Asset が "g"/"b" を書く。

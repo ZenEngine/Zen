@@ -89,21 +89,15 @@ namespace ZenEditor.Core
         /// cook の成果物・記録・派生キャッシュはすべてここ基準で引く(<c>IntermediateDir</c> を直接使わない)。
         /// リフレクションスキーマ・AssetIndex など cook 以外は <see cref="IntermediateDir"/> のまま。
         /// </summary>
-        public static string CookCacheDir =>
-            _cookCacheDirOverride ?? CookCacheDirFromEnvironment() ?? IntermediateDir;
+        public static string CookCacheDir => _cookCacheDirOverride ?? IntermediateDir;
 
-        /// <summary>cook のキャッシュ置き場を外から指定する環境変数(子プロセスで別の置き場へ cook させる用。例: cook の決定性検査)。</summary>
-        public const string CookCacheDirVariable = "ZEN_COOK_CACHE_DIR";
-
-        private static string? CookCacheDirFromEnvironment()
-        {
-            string? value = Environment.GetEnvironmentVariable(CookCacheDirVariable);
-            return string.IsNullOrWhiteSpace(value) ? null : PathHelper.Normalize(Path.GetFullPath(value.Trim()));
-        }
+        /// <summary>zen.exe の全体オプション: cook のキャッシュ置き場(子プロセスで別の置き場へ cook させる用。例: cook の決定性検査)。</summary>
+        public const string CookCacheDirOption = "--cook-cache-dir";
 
         /// <summary>
-        /// cook のキャッシュ置き場をプロセス全体で差し替える(null で既定へ戻す)。ベンチの <c>--cold</c> が空の一時フォルダへ
-        /// 向けるために使う(既存のキャッシュを触らずに未 cook の状態を測る。EditorPerfMeasurement.md §3.1)。
+        /// cook のキャッシュ置き場をプロセス全体で差し替える(null で既定へ戻す)。zen.exe の <see cref="CookCacheDirOption"/> と、
+        /// ベンチの <c>--cold</c> が空の一時フォルダへ向けるために使う(既存のキャッシュを触らずに未 cook の状態を測る。
+        /// EditorPerfMeasurement.md §3.1)。
         /// </summary>
         public static void OverrideCookCacheDir(string? directory) =>
             _cookCacheDirOverride = string.IsNullOrEmpty(directory) ? null : PathHelper.Normalize(Path.GetFullPath(directory));

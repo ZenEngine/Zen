@@ -6,6 +6,8 @@
 #include "RhiTypes.h"      // IWYU pragma: export
 #include "RhiFwd.h"        // IWYU pragma: export
 #include "GpuCapture.h"    // IWYU pragma: export
+#include "PipelineLibraryStore.h" // IWYU pragma: export
+#include "PipelineDescHash.h"     // IWYU pragma: export
 
 #if defined(ZEN_RHI_D3D12)
 #include "D3D12/DeviceD3D12.h"           // IWYU pragma: export

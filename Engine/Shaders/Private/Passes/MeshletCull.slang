@@ -99,7 +99,15 @@ struct MeshletCullConstants
     uint useListCapacity;
     uint requestListCapacity;
     uint streamingFrame;      // 1 以上・単調増加
-    uint streamingPad;
+    // 植生の風の振幅の上界(FoliageWindAmplitudeBound。0 = 無風)。境界の膨張と法錐の無効化に使う。全ビュー・全判定で同じ値。
+    float foliageWindBound;
+    // 1 = 判定パス(CsMeshletCull)がブロック(64 スロット)の生存数も数えて blockSumsUav へ書く(詰めの計数パスを兼ねる)。
+    // 0 = 詰めない経路(occlusionDebug)。
+    uint countLiveInCull;
+    // 1 = 詰めを HW 担当 → SW 担当の 2 区画にして、区画ごとの起動引数も書く(hybrid かつ詰める経路。MeshletRevision.md B4-a)。
+    uint partitionByRasterClass;
+    uint hwDispatchArgsUav; // RW raw: uint3(HW 担当の数のグループ。2D タイル化)
+    uint swDispatchArgsUav; // RW raw: uint3(SW 担当の数のグループ。2D タイル化)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -366,8 +374,9 @@ void AccumulateOcclusionProbe(HzbProbe probe, bool occluded)
     }
 }
 
-// 可視リストを **空きマーカー {0, kEmptyMeshlet}** でクリアする。スロットは決定的割り当て(下記)なので、
-// メッシュレット単位でカリングされたスロットはこのマーカーのまま残り、ラスタの VS が縮退させる。
+// 可視リストを **空きマーカー {0, kEmptyMeshlet}** でクリアする。**occlusionDebug の経路だけ**が使う(詰めずに疎リストを直に
+// ラスタするので全域が要る。遮蔽フラグと集計の初期化もここ)。通常の経路は全域クリアをしない: 判定パスが予約スロットの全部へ
+// 必ず書き(落ちたら空きマーカー)、詰めの走査が密リストの起動端数だけ空きマーカーで埋める(MeshletRevision.md B1-a)。
 //
 // **マーカーを meshletIndex 側に置く**のが重要: instanceIndex 側の形式を変えると、**cook 済みマテリアルの
 // resolve DXIL(古い規約のまま)がインスタンスをズラして読む**(= 形状は正しいのに法線/UV が壊れ、
@@ -424,6 +433,11 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
         return;
     }
+    // インスタンスのメッシュレットバッファ。スレッドごとに違う = nonuniform 必須(無いと未定義動作・GPU 検証 1451)。
+    // **この関数ではここで 1 回だけキャストし、以降は資源を渡す。** 同じ index を関数内で複数回キャストすると
+    // Slang がハンドル生成を 1 つに併合し、その際に nonuniform の印が落ちる(2026-10-06 に地形 + 板のシーンの GBV で発覚。
+    // 併合前の無印の生成が DXIL に残る)。
+    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
     // 除外フラグ(シャドウビューの hasMasked 等)。該当インスタンスはこのビューでは描かない
     // (レガシー経路が対で描く契約。ラスタステートが吸収していた条件をカリングが先に落とさない、の逆:
     //  ここは「経路ごと描き手を替える」ための明示除外)。
@@ -436,7 +450,8 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // → ページ化か(別バッファのストリーミングヘッダ読み。遮蔽で落とすときだけ要る)。
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
     // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(メッシュレット単位の判定と同じ契約。全判定で同じ膨張を使う)。
-    const float windSlack = FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w);
+    const float windSlack = FoliageWindBoundsSlack(
+        instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv);
     const float radiusWorld = (instance.boundsCenterRadius.w + windSlack) * instance.maxScale;
     if (!SphereInFrustum(centerWorld, radiusWorld))
     {
@@ -455,7 +470,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
         // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
         if (IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe)
-            && !IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance))
+            && !IsPagedMesh(meshletData, instance))
         {
             visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
             return;
@@ -469,16 +484,14 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // ページ化メッシュは LOD0 固定(clusterLodEnabled=0)でも DAG の経路(LOD0 の範囲を丸ごと描くと未常駐のクラスタを読む)。
     // ヘッダ読みは clusterLodEnabled=0(切り分け用)のときだけ。
     if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0
-        || IsPagedMesh(nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv), instance)))
+        || IsPagedMesh(meshletData, instance)))
     {
         reserveOffset = 0;
         reserveCount = instance.totalMeshletCount;
     }
     else
     {
-        // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。
-        // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+        // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。meshletData は関数冒頭の 1 回のキャスト。
         uint selectedLod = 0;
         if (gMeshletCull.lodPixelThreshold > 0.0)
         {
@@ -605,24 +618,18 @@ void CsMeshletCullScan(uint3 gtid : SV_GroupThreadID)
     dispatchArgs.Store3(0, uint3(tileX, tileY, 1));
 }
 
-[numthreads(64, 1, 1)]
-[shader("compute")]
-void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
-{
-    // 1 グループ = 1 インスタンス(不可視は lodCount==0 で空回り)。dispatch は 2D タイル化
-    // (65535 上限対策)。**1 スレッド = 1 スロット**の完全均等割り(スロット総数は scan が
-    // cullDispatchArgs へ書く=DispatchIndirect)。「1 グループ = 1 インスタンス」はメッシュレット数の
-    // インスタンス間格差でワークバランスが崩れる(RE ENGINE 実測 10 倍差)ため廃止。
-    // スロット = base + LOD 内 index の決定的割り当ては不変(処理の分配が変わるだけで書き先は同じ)。
-    // カリングしたメッシュレットのスロットは書かない(クリア済み args = no-op)。
-    const uint slot = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
-    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
-    const uint totalSlots = counters.Load(4);
-    if (slot >= totalSlots)
-    {
-        return; // タイル化の端数スレッド
-    }
+// ブロック = 64 スロット(CsMeshletCull / CsDeferredCull / CsMeshletCompactScatter のグループと 1:1)。
+// 値 = そのスロットのクラスタのラスタ担当(0 = 生存していない)。詰めは担当ごとに順位を取る。
+groupshared uint gCompactFlags[64];
+static const uint kCompactKindNone = 0;
+static const uint kCompactKindHw = 1;
+static const uint kCompactKindSw = 2;
 
+// 予約スロット 1 個の判定。通ったら visibleEntry({instanceIndex, meshletIndex})、二相で遮蔽されたものは deferredEntry へ入れる。
+// 落ちたら何も入れない(呼び出し側の初期値 = 空きマーカーが書かれる)。slot < 合計スロット数 が前提。
+// rasterKind = 通ったクラスタのラスタ担当(kCompactKindHw / kCompactKindSw。hybrid の分類が無ければ常に HW)。
+void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, inout uint rasterKind)
+{
     // スロット → 所有インスタンスの二分探索。scan が baseOffset を**不可視行にも**書く(走査 prefix)ので
     // base は単調非減少。「base <= slot の最後の行」が所有者(count=0 行は次行と同じ base を持ち、
     // 所有行はその後ろに来るため必ず可視行に着地する)。コスト = log2(instanceCount) 回の 4B ロード。
@@ -648,8 +655,6 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
     ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
 
-    RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
-
     {
         const uint meshletIndex = visible.x + m;
         // スキン(変形)は cooked meshlet 球が嘘 → per-meshlet 判定をインスタンス球(swept・毎フレーム
@@ -661,11 +666,12 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
         const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
         // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(相2 と同じ契約)。
-        const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+        const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(
+            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
             * instance.maxScale;
         if (!SphereInFrustum(centerWorld, radiusWorld))
         {
-            return; // frustum 外は常にカリング(空きマーカーのまま残る)
+            return; // frustum 外は常にカリング(空きマーカーが書かれる)
         }
 
         // **クラスタ LOD DAG cut**: 自グループは十分細かい(投影誤差 <= T)が親グループは粗すぎる
@@ -712,7 +718,8 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。
         // 静的シーンでは現 transform と一致するが、動体は前フレーム位置で prev HZB に写っている。
         const float3 centerPrevWorld = TransformPointPrev(prevXf, boundsLocal.xyz);
-        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(
+            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
             * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
         HzbProbe probe;
         const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
@@ -724,12 +731,16 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
         // backface cone(meshoptimizer 規約の判定)。s8=127 は「常に可視」、非一様スケール(bit0)は軸が
         // 歪み、ミラー=負スケール(bit1)は面の向きが反転するので、どちらも省略(保守的に可視)。
+        // 風で動く植生も省略する: 葉は重心まわりに回り幹は倒れるので、静止時のコーンで裏向きでも実際は表を向きうる
+        // (無風なら有効のまま)。
         {
             const int axisX = (int(header.x << 24)) >> 24;
             const int axisY = (int(header.x << 16)) >> 24;
             const int axisZ = (int(header.x << 8)) >> 24;
             const int cutoff = (int(header.x)) >> 24;
-            if (cutoff < 127 && gMeshletCull.coneCullEnabled != 0
+            const bool windDeformed = (instance.flags & kMeshletInstanceFlagFoliageWind) != 0
+                && gMeshletCull.foliageWindBound > 0.0;
+            if (cutoff < 127 && gMeshletCull.coneCullEnabled != 0 && !windDeformed
                 && (instance.flags & (kMeshletInstanceFlagNonUniformScale | kMeshletInstanceFlagMirrored
                     | kMeshletInstanceFlagSkinned)) == 0)
             {
@@ -762,12 +773,12 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // それ以外(可視・または debug で occluded を赤描画)は visibleList へ。
         if (occluded && gMeshletCull.deferredEnabled != 0 && gMeshletCull.occlusionDebug == 0)
         {
-            RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
-            deferred.Store2(slot * 8, uint2(instanceIndex, meshletIndex));
+            deferredEntry = uint2(instanceIndex, meshletIndex);
         }
         else
         {
-            visibleList.Store2(slot * 8, uint2(instanceIndex, meshletIndex));
+            visibleEntry = uint2(instanceIndex, meshletIndex);
+            rasterKind = kCompactKindHw;
 
             // ハイブリッド分類(SW/HW)は**ここで1回だけ**判定する。HW/SW ラスタが同じ式を別コンパイル単位で
             // 再計算すると、FMA 契約の差で閾値ちょうどのクラスタが「両方スキップ(穴)/両方描画」になりうる。
@@ -784,7 +795,9 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 const bool masked = MeshletSlotIsMasked(
                     gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasMaskedBuckets);
                 RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
-                slotClass.Store(slot * 4, (!masked && projectedRadius < gMeshletCull.swPixelThreshold) ? 1u : 0u);
+                const bool sw = !masked && projectedRadius < gMeshletCull.swPixelThreshold;
+                slotClass.Store(slot * 4, sw ? 1u : 0u);
+                rasterKind = sw ? kCompactKindSw : kCompactKindHw;
             }
         }
         if (gMeshletCull.occlusionDebug != 0)
@@ -802,26 +815,77 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 }
 
-// 二相 render-once の相2: 相1 の deferredList(相1 で occluded だったクラスタ)を **今フレーム Hi-Z(hzb1)**
-// で再判定し、生き残り(= disoccluded = 今は見える)を visibleList2 へ書く。相2 ラスタが append で描く。
-// 1 スレッド = 1 スロット。hzb1/現フレーム行列は定数(gMeshletCull.hzbSrv/prevViewProj)で与える。
+// ブロック(= グループ)の生存数 {HW 担当の数, SW 担当の数} を blockSumsUav(8B / ブロック)へ書く。各スレッドが自分の担当
+// (kCompactKind*)を groupshared へ置き、同期の後にスレッド 0 が数える。
+// **グループ内の全スレッドが呼ぶこと**(中で GroupMemoryBarrierWithGroupSync を通る = 手前でスレッドごとの早期 return をしない)。
+void StoreBlockLiveCount(uint block, uint threadInGroup, uint kind)
+{
+    gCompactFlags[threadInGroup] = kind;
+    GroupMemoryBarrierWithGroupSync();
+    if (threadInGroup == 0 && block < (gMeshletCull.visibleMeshletCapacity + 63) / 64)
+    {
+        uint2 sums = uint2(0, 0);
+        for (uint i = 0; i < 64; ++i)
+        {
+            sums.x += gCompactFlags[i] == kCompactKindHw ? 1u : 0u;
+            sums.y += gCompactFlags[i] == kCompactKindSw ? 1u : 0u;
+        }
+        RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+        blockSums.Store2(block * 8, sums);
+    }
+}
+
 [numthreads(64, 1, 1)]
 [shader("compute")]
-void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
-    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
-    const uint slot = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
-    if (slot >= gMeshletCull.visibleMeshletCapacity)
+    // dispatch は 2D タイル化(65535 上限対策)。**1 スレッド = 1 スロット**の完全均等割り(グループ数 = ceil(合計スロット数 / 64)。
+    // scan が cullDispatchArgs へ書く = DispatchIndirect)。「1 グループ = 1 インスタンス」はメッシュレット数の
+    // インスタンス間格差でワークバランスが崩れる(RE ENGINE 実測 10 倍差)ため廃止。
+    // スロット = base + LOD 内 index の決定的割り当ては不変(処理の分配が変わるだけで書き先は同じ)。
+    //
+    // **予約スロットの全部へ必ず書く**(通った = エントリ / 落ちた・ブロックの端数 = 空きマーカー)。先に全域をクリアするパスが
+    // 要らない。同じグループでブロックの生存数も数える(詰めの計数パスを兼ねる)。詰めの走査・散布と相2 は予約スロットの範囲
+    // (counters[4])だけを読むので、その外は未初期化のままでよい。
+    const uint block = FlatTiledGroupIndex(groupId);
+    const uint slot = block * 64 + gtid.x;
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint totalSlots = counters.Load(4);
+    uint2 visibleEntry = uint2(0, kEmptyMeshlet);
+    uint2 deferredEntry = uint2(0, kEmptyMeshlet);
+    uint rasterKind = kCompactKindNone;
+    if (slot < totalSlots)
     {
-        return;
+        CullSlot(slot, visibleEntry, deferredEntry, rasterKind);
     }
-    RWByteAddressBuffer visibleList2 = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleList2Uav;
+    if (slot < gMeshletCull.visibleMeshletCapacity)
+    {
+        RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+        visibleList.Store2(slot * 8, visibleEntry);
+        if (gMeshletCull.deferredEnabled != 0)
+        {
+            RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
+            deferred.Store2(slot * 8, deferredEntry);
+        }
+    }
+    if (gMeshletCull.countLiveInCull != 0) // 定数 = グループ内で一様
+    {
+        // 2 区画に詰めない構成では全部 HW 担当として数える(並びは今までどおり予約スロット順の 1 本)。
+        const uint kind = visibleEntry.y == kEmptyMeshlet ? kCompactKindNone
+            : (gMeshletCull.partitionByRasterClass != 0 ? rasterKind : kCompactKindHw);
+        StoreBlockLiveCount(block, gtid.x, kind);
+    }
+}
+
+// 二相 render-once の相2 の 1 スロット: 相1 の退避リストのエントリを **今フレーム Hi-Z(hzb1)** で再判定する。
+// まだ隠れている = 空きマーカー。今フレームで見える(disoccluded)= エントリを返す(復活)。
+uint2 RecheckDeferredSlot(uint slot)
+{
     ByteAddressBuffer deferred = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.deferredListSrv;
     const uint2 entry = deferred.Load2(slot * 8); // {instanceIndex, meshletIndex}
     if (entry.y == kEmptyMeshlet)
     {
-        visibleList2.Store2(slot * 8, uint2(0, kEmptyMeshlet)); // 相1 で退避されなかったスロット
-        return;
+        return uint2(0, kEmptyMeshlet); // 相1 で退避されなかったスロット
     }
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
@@ -834,15 +898,43 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float4 boundsLocal = skinned
         ? instance.boundsCenterRadius : LoadMeshletBoundsLocal(meshletData, entry.y);
     const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
-    const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance.flags, instance.boundsCenterRadius.w))
+    const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(
+            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
         * instance.maxScale;
 
     HzbProbe probe;
     const bool stillOccluded = IsOccludedByHzb(centerWorld, radiusWorld, probe); // hzb1(定数)で再判定
-    // まだ隠れている = 空き。今フレームで見える(disoccluded)= 復活。
-    // 復活分は**相2 の追記詰め(compactAppendMode)**が相1の密リスト末尾へ載せる(リゾルブ/ラスタは
-    // 密リストだけを読む)ため、ここでの疎リスト merge は不要になった。
-    visibleList2.Store2(slot * 8, stillOccluded ? uint2(0, kEmptyMeshlet) : entry);
+    return stillOccluded ? uint2(0, kEmptyMeshlet) : entry;
+}
+
+// 二相 render-once の相2: 相1 の deferredList(相1 で occluded だったクラスタ)を再判定し、生き残りを visibleList2 へ書く。
+// 復活分は**相2 の追記詰め(compactAppendMode)**が相1の密リスト末尾へ載せる(リゾルブ/ラスタは密リストだけを読む)。
+// 1 スレッド = 1 スロット。hzb1/現フレーム行列は定数(gMeshletCull.hzbSrv/prevViewProj)で与える。
+// 読むのは相1 が書いた予約スロットの範囲(counters[4])だけ。同じグループでブロックの復活数も数える(詰めの計数を兼ねる)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
+    const uint block = FlatTiledGroupIndex(groupId);
+    const uint slot = block * 64 + gtid.x;
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint reservedSlots = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    if (block * 64 >= reservedSlots)
+    {
+        return; // 予約の外のブロック(グループ一様条件なので barrier 前の return が安全)
+    }
+    uint2 result = uint2(0, kEmptyMeshlet);
+    if (slot < reservedSlots)
+    {
+        result = RecheckDeferredSlot(slot);
+    }
+    if (slot < gMeshletCull.visibleMeshletCapacity)
+    {
+        RWByteAddressBuffer visibleList2 = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleList2Uav;
+        visibleList2.Store2(slot * 8, result);
+    }
+    StoreBlockLiveCount(block, gtid.x, result.y != kEmptyMeshlet ? kCompactKindHw : kCompactKindNone); // 復活分は全部 HW 担当
 }
 
 // ============================================================================
@@ -854,44 +946,15 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 // 深度タイの勝者が入れ替わってちらつく — 過去に踏んで決定的スロットへ根治した経緯)。プレフィックス和は
 // **単調写像 = 生存クラスタの相対順序を厳密に保存**するため、詰め後も深度タイの勝者は安定する。
 // 密リストの形式は {instanceIndex, meshletIndex} のまま(cook 済み resolve DXIL と共有する凍結契約)。
-// 二相(deferred)と occlusionDebug は疎 index 前提の合流/フラグがあるため詰めずに従来経路を使う。
+// occlusionDebug は疎 index 前提のフラグがあるため詰めずに従来経路を使う。
+//
+// **密リストは全域クリアしない**。読み手(HW / SW ラスタ・影・velocity)は「起動したグループのうち生存数を超える位置は
+// 空きマーカー」を前提にしている。起動グループ数は 2D タイル化で 4,096 の倍数へ切り上がるので、走査パスが
+// 生存数の直後から切り上げ位置までだけ空きマーカーで埋める(最大 4,095 エントリ)。payload の slot から読む経路
+// (リゾルブ・ピッキング等)は必ず生存スロットを読む。
 // ============================================================================
 
-// ブロック = 64 スロット(CsMeshletCompactCount / Scatter のグループと 1:1)。
-groupshared uint gCompactFlags[64];
-
-// パス1: ブロック(64 スロット)毎の生存数を数える。候補リスト(疎)の空きマーカーで判定。
-[numthreads(64, 1, 1)]
-[shader("compute")]
-void CsMeshletCompactCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
-{
-    const uint block = FlatTiledGroupIndex(groupId);
-    if (block * 64 >= gMeshletCull.visibleMeshletCapacity)
-    {
-        return; // タイル化の端数グループ(グループ一様条件なので barrier 前の return が安全)
-    }
-    const uint slot = block * 64 + gtid.x;
-
-    RWByteAddressBuffer candidates = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
-    uint flag = 0;
-    if (slot < gMeshletCull.visibleMeshletCapacity)
-    {
-        flag = (candidates.Load2(slot * 8).y != kEmptyMeshlet) ? 1u : 0u;
-    }
-    gCompactFlags[gtid.x] = flag;
-    GroupMemoryBarrierWithGroupSync();
-
-    if (gtid.x == 0)
-    {
-        uint sum = 0;
-        for (uint i = 0; i < 64; ++i)
-        {
-            sum += gCompactFlags[i];
-        }
-        RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
-        blockSums.Store(block * 4, sum);
-    }
-}
+// パス1(計数)は無い: ブロック(64 スロット)毎の生存数は判定パス(CsMeshletCull / CsDeferredCull)が blockSums へ書く。
 
 // パス2: ブロック生存数の排他プレフィックス和(in-place)+ **ラスタ dispatch 引数を生存数で上書き**。
 // 1 グループ並列(CsMeshletCullScan と同型)。ブロック数 = ceil(capacity/64)(capacity 2^22 で 65536)。
@@ -901,19 +964,54 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
 {
     const uint tid = gtid.x;
     RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
-    const uint2 range = ScanChunkRange(tid, (gMeshletCull.visibleMeshletCapacity + 63) / 64);
-    uint localSum = 0;
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+    // 判定パスが生存数を書いたのは予約スロットの範囲のブロックだけ(その外は未初期化)。
+    const uint reservedSlots = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    const uint2 range = ScanChunkRange(tid, (reservedSlots + 63) / 64);
+    uint2 localSum = uint2(0, 0); // {HW 担当, SW 担当}
     for (uint b = range.x; b < range.y; ++b)
     {
-        localSum += blockSums.Load(b * 4);
+        localSum += blockSums.Load2(b * 8);
     }
-    uint total;
-    uint prefix = GroupExclusiveScan(tid, localSum, total);
+    // 担当ごとに排他プレフィックス和。GroupExclusiveScan は groupshared を使い回すので、1 本目の結果をローカルへ取り終えてから
+    // 全スレッドで同期して 2 本目へ進む(同期が無いと、先に進んだ wave が 1 本目の合計を読む前の配列を上書きしうる)。
+    uint totalHw;
+    uint prefixHw = GroupExclusiveScan(tid, localSum.x, totalHw);
+    GroupMemoryBarrierWithGroupSync();
+    uint totalSw;
+    uint prefixSw = GroupExclusiveScan(tid, localSum.y, totalSw);
     for (uint b = range.x; b < range.y; ++b)
     {
-        const uint count = blockSums.Load(b * 4);
-        blockSums.Store(b * 4, prefix); // 排他プレフィックス(ブロックの詰め先ベース)。自チャンクだけを書く
-        prefix += count;
+        const uint2 count = blockSums.Load2(b * 8);
+        blockSums.Store2(b * 8, uint2(prefixHw, prefixSw)); // 排他プレフィックス(ブロックの詰め先ベース)。自チャンクだけを書く
+        prefixHw += count.x;
+        prefixSw += count.y;
+    }
+    // 密リストの並び = [HW 担当 totalHw 個][SW 担当 totalSw 個](2 区画に詰めない構成では totalSw = 0)。
+    const uint total = totalHw + totalSw;
+    // 密リストの起動端数を空きマーカーで埋める。読み手は生存数ぶんのグループを 2D タイル(幅 kDispatchTileWidth)で起動する:
+    // 数 <= 幅 ならちょうどその数、超えると幅の倍数へ切り上がる。全数を回す読み手(velocity など)は [0, 切り上げ(total))、
+    // SW ラスタは totalHw から [totalHw, totalHw + 切り上げ(totalSw)) を読むので、total から先の両方の端数を埋める
+    // (どちらも total から始まり長さは幅 - 1 以下 = 1 スレッド 4 エントリ × kScanThreads で足りる)。
+    // HW ラスタの端数 [totalHw, 切り上げ(totalHw)) には SW 担当のエントリが見える。HW ラスタは分類を見て読み飛ばす。
+    // 相2(追記)の密リスト上の位置は相1 の生存数(counters[8])から始まる。
+    {
+        const uint launchedAll = total <= kDispatchTileWidth
+            ? total : (total + kDispatchTileWidth - 1) / kDispatchTileWidth * kDispatchTileWidth;
+        const uint launchedSw = totalSw <= kDispatchTileWidth
+            ? totalSw : (totalSw + kDispatchTileWidth - 1) / kDispatchTileWidth * kDispatchTileWidth;
+        const uint launched = max(launchedAll, totalHw + launchedSw);
+        const uint listBase = gMeshletCull.compactAppendMode != 0 ? counters.Load(8) : 0;
+        RWByteAddressBuffer compacted = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedListUav;
+        for (uint k = 0; k < 4; ++k)
+        {
+            const uint local = total + tid * 4 + k;
+            const uint index = listBase + local;
+            if (local < launched && index < gMeshletCull.visibleMeshletCapacity)
+            {
+                compacted.Store2(index * 8, uint2(0, kEmptyMeshlet));
+            }
+        }
     }
     if (tid != 0)
     {
@@ -924,7 +1022,16 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
     RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
     dispatchArgs.Store3(0, uint3(min(total, kDispatchTileWidth),
         (total + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
-    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+    if (gMeshletCull.partitionByRasterClass != 0)
+    {
+        // 区画ごとの起動引数(HW ラスタ = [0, totalHw)、SW ラスタ = [totalHw, total))。
+        RWByteAddressBuffer hwArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hwDispatchArgsUav;
+        hwArgs.Store3(0, uint3(min(totalHw, kDispatchTileWidth),
+            (totalHw + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        RWByteAddressBuffer swArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swDispatchArgsUav;
+        swArgs.Store3(0, uint3(min(totalSw, kDispatchTileWidth),
+            (totalSw + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+    }
     if (gMeshletCull.compactAppendMode != 0)
     {
         // 相2(追記詰め): counters[8] は相1の生存数のまま**保持**(散布の追記ベース+相2ラスタの
@@ -934,7 +1041,9 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
     else
     {
         // 相1/単相: counters[byte8] = 生存クラスタ数(相2の追記ベース+デバッグ/readback 用)。
+        // counters[byte16] = HW 担当の数(= SW 区画の先頭。散布と SW ラスタが読む。2 区画に詰めない構成では生存数と同じ)。
         counters.Store(8, total);
+        counters.Store(16, totalHw);
     }
 }
 
@@ -945,37 +1054,52 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
 void CsMeshletCompactScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
     const uint block = FlatTiledGroupIndex(groupId);
-    if (block * 64 >= gMeshletCull.visibleMeshletCapacity)
+    // 候補リストと blockSums が有効なのは予約スロットの範囲だけ(判定パスが書いた範囲)。
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint reservedSlots = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    if (block * 64 >= reservedSlots)
     {
-        return; // タイル化の端数グループ(グループ一様条件)
+        return; // 予約の外・タイル化の端数グループ(グループ一様条件)
     }
     const uint slot = block * 64 + gtid.x;
 
     RWByteAddressBuffer candidates = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
     uint2 entry = uint2(0, kEmptyMeshlet);
-    if (slot < gMeshletCull.visibleMeshletCapacity)
+    if (slot < reservedSlots)
     {
         entry = candidates.Load2(slot * 8);
     }
-    gCompactFlags[gtid.x] = (entry.y != kEmptyMeshlet) ? 1u : 0u;
+    // 担当(判定パスが数えたのと同じ規則): 2 区画に詰める構成だけ疎の分類を読む。それ以外は全部 HW 担当。
+    uint kind = kCompactKindNone;
+    if (entry.y != kEmptyMeshlet)
+    {
+        kind = kCompactKindHw;
+        if (gMeshletCull.partitionByRasterClass != 0)
+        {
+            RWByteAddressBuffer sparseClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
+            kind = sparseClass.Load(slot * 4) != 0 ? kCompactKindSw : kCompactKindHw;
+        }
+    }
+    gCompactFlags[gtid.x] = kind;
     GroupMemoryBarrierWithGroupSync();
 
     if (entry.y == kEmptyMeshlet)
     {
         return;
     }
-    uint localPrefix = 0;
+    uint localPrefix = 0; // ブロック内で、自分より前にある同じ担当の数
     for (uint i = 0; i < gtid.x; ++i)
     {
-        localPrefix += gCompactFlags[i];
+        localPrefix += gCompactFlags[i] == kind ? 1u : 0u;
     }
     RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
-    uint outIndex = blockSums.Load(block * 4) + localPrefix;
+    const uint2 blockBase = blockSums.Load2(block * 8); // {HW 担当の先頭, SW 担当の先頭(SW 区画の中での位置)}
+    // 密リスト = [HW 担当][SW 担当]。SW 区画は HW 担当の総数(counters[16])から始まる。区画の中は予約スロット順。
+    uint outIndex = kind == kCompactKindSw ? counters.Load(16) + blockBase.y + localPrefix : blockBase.x + localPrefix;
     if (gMeshletCull.compactAppendMode != 0)
     {
         // 相2(追記詰め): 相1の密リスト末尾へ載せる(outIndex += 相1生存数)。n1+n2 <= 予約スロット総数
         // <= capacity(可視/退避は排他・復活⊆退避)なので溢れない。
-        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
         outIndex += counters.Load(8);
     }
 

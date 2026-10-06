@@ -235,7 +235,7 @@ namespace ZenEditor.Tests
             ComponentInstance transform = inner.Components.Single();
             var link = (PrefabLink)transform.DerivedFrom!;
             using DetailPanelViewModel panel = fx.Panel(inner);
-            var target = new DocumentTarget(transform.Values);
+            var target = new ComponentPropertyTarget(fx.Document, inner.Id, transform); // パネルが組む対象と同じもの
             fx.Document.ClearDirty();
 
             Assert.False(fx.Extension.IsOverridden(fx.Document, link, "_translation"));
@@ -244,13 +244,35 @@ namespace ZenEditor.Tests
             Translation(panel).Set(Vec(99, 0));
 
             Assert.Equal(99.0, GetX(transform), 3);
-            Assert.True(fx.Document.IsDirty); // 未保存マークはパネル自身が立てる(ホストの結線に依らない)
+            Assert.True(fx.Document.IsDirty); // 値の編集は文書の編集入口で確定する(ホストの結線に依らない)
             Assert.True(fx.Extension.IsOverridden(fx.Document, link, "_translation")); // 上書きとして記録された
             Assert.Equal(true, panel.IsOverridden!(target, "_translation"));
             // 元の値 = テンプレート値(1)。行の変更マーク/Reset の基準。
             var baseline = Assert.IsType<StructValue>(
                 panel.Baseline!(target, new Property { Name = "_translation", Type = ZnTypeRef.Struct("Vector3f") }));
             Assert.Equal(1.0, ((ScalarValue)baseline.Field("_x")!).AsDouble(), 3);
+        }
+
+        [Fact]
+        public void PanelRemove_OfANestedComponent_IsHiddenAndRefused_WithThePrefabEditorRule()
+        {
+            var fx = new Fixture();
+            Entity inner = fx.InnerRoot;
+            ComponentInstance transform = inner.Components.Single();
+            using var panel = new DetailPanelViewModel(fx.History, fx.Schema, new SelectionService(),
+                editors: new NullEditors(), document: fx.Document)
+            {
+                CanRemoveComponent = static (_, component) => ZenEditor.PrefabEditor.ViewModels.PrefabEditorViewModel.CanRemoveComponent(component),
+            };
+            panel.SetEntity(inner);
+            int applied = fx.History.AppliedCount;
+
+            // 削除ボタンを出さないだけでなく、コマンドを直接叩いても消えない(表示と実行が同じ判定)。
+            Assert.All(panel.Rows.Where(r => r.Kind == DetailRowKind.ComponentHeader), r => Assert.False(r.CanRemoveComponent));
+            panel.RemoveComponentCommand.Execute(transform);
+
+            Assert.Same(transform, inner.Components.Single());
+            Assert.Equal(applied, fx.History.AppliedCount);
         }
 
         [Fact]
@@ -261,7 +283,7 @@ namespace ZenEditor.Tests
             ComponentInstance transform = inner.Components.Single();
             var link = (PrefabLink)transform.DerivedFrom!;
             using DetailPanelViewModel panel = fx.Panel(inner);
-            var target = new DocumentTarget(transform.Values);
+            var target = new ComponentPropertyTarget(fx.Document, inner.Id, transform);
             Translation(panel).Set(Vec(99, 0));
             Assert.True(fx.Extension.IsOverridden(fx.Document, link, "_translation"));
 

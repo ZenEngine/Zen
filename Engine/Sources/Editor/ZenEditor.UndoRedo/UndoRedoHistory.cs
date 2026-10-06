@@ -16,6 +16,7 @@ public sealed partial class UndoRedoHistory : IUndoRedo
     private bool _executing;
     private bool _notifying;
 
+    public bool IsComposing => _frames.Count > 0;
     public bool CanUndo => !IsFaulted && _frames.Count == 0 && AppliedCount > 0;
     public bool CanRedo => !IsFaulted && _frames.Count == 0 && AppliedCount < _history.Count;
     public bool IsRestoring { get; private set; }

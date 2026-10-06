@@ -174,8 +174,9 @@ Private/Pipeline/
 | 1200 | (XeSS.Upscaler: プラグイン) | SceneColor, SceneDepth, Velocity (+PathTracerState) | **UpscaledColor{color}**(出力解像度の HDR。SceneColor は触らない)/ 能力 TemporalJitterProvider | Main |
 | 1200+50 | Exposure | SceneColor(**内部解像度**。両分岐で同じ測光入力) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
 | 1200+100 | Upscale | SceneColor, SceneDepth (+UpscaledColor) | **OutputColor{color, depth}**(出力解像度。UpscaledColor があればその色、無くて内部≠出力ならバイリニア、深度はポイント。内部=出力ならハンドル素通し=**それでも必ず生成**) | Main |
+| 1200+75 | LocalExposure | SceneColor(内部解像度・測光と同じ色), Exposure | LocalExposure(ピボット相対の log 輝度のグリッド。**無効なフレームは書かない**。SceneColor は書き換えない。LocalExposureImplementationPlan.md) | Main |
 | 1200+200 | DebugView | GBuffer, SceneColor, SceneDepth, MeshletCull, LightInputs, Exposure (+Ssao …) | FinalColor | DebugView |
-| 1300+10 | Tonemap | OutputColor, Exposure | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
+| 1300+10 | Tonemap | OutputColor, Exposure (+LocalExposure = 画素ごとの EV 補正を全体露出へ掛ける) | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
 | 1300+20 | Fxaa | — | modifies FinalColor / modifiesIfPresent HdrOutputColor(r.AA=2 のとき。HDR 表示では HdrOutputColor へ掛け、luma は紙白を 1.0 にした sRGB で測る) | Main |
 | 1400 | SceneOverlay | OutputColor(深度), DrawLists | modifies FinalColor(グリッド / 開発アイコン / デバッグ描画 / 履歴検証 = **深度を読む**群。グリッド/アイコンは Desc.editorOverlays のときだけ持つ) | **Main のみ**(明示) |
 | 1400+10 | EditorHud | DrawLists (+GBuffer, MeshletCull) | modifies FinalColor(選択アウトライン / メッシュ統計 / ギズモ / 軸ナビ = 深度を読まない HUD) | All(editorOverlays=false の Recipe は積まない) |
@@ -185,7 +186,8 @@ SceneOverlay を Main に限定するのは、深度 SRV の Read が可視化�
 **解像度は成果名で契約する**: SceneColor / SceneDepth は常に内部解像度、OutputColor だけが出力解像度。出力解像度で動く段(Tonemap / Fxaa /
 SceneOverlay)は OutputColor を Requires するので、Upscale を外すと producer 不在で compile が落ちる(位相順だけでは「順序」は保証できても
 「意味」は保証できない — 2026-09-22 に一度その穴を作って直した)。
-`DefaultRenderPipelineRecipe(settings)`: editorOverlays=false → Picking / EditorHud を外す、enableSsr=false → Ssr を外す(SSS は独立)。
+`DefaultRenderPipelineRecipe(settings)`: editorOverlays=false → Picking / EditorHud を外す、enableSsr=false → Ssr を外す(SSS は独立)、
+enableLocalExposure=false → LocalExposure を外す(アセットプレビュー / サムネイル)。
 末尾で登録簿の **Recipe カスタマイザ**(`RenderPipelineNodeRegistry::AddRecipeCustomizer`)を登録順に適用する = プラグインの介入点
 (XeSS: r.XeSS 有効なら `Disable("Taa")` + `InsertBefore("Upscale", "XeSS.Upscaler")`)。判断材料(CVar)が変わったら
 `NotifyRecipeInputsChanged()` で世代を進める → 標準 Recipe 由来のパイプラインは `RenderSystem::GetOrCreateViewportPipeline` の
@@ -275,18 +277,28 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   compute キューから読むと GPU-based validation に落ちるため(後に RenderGraph 側でも compute キューの読みを互換部分へ絞る修正をした = §2-1-f。
   マスク化はそのまま = 分類以降が深度を触らない方が遷移も少ない)。二相オクルージョンのインターリーブ順では相2 の後にリゾルブを 1 回だけ走らせ
   (旧: 相1 リゾルブ + 相2 追記リゾルブの 2 回)、深度が変わっていても相2 専用 payload がある画素はリゾルブ対象にする。
-- **`r.VisBuffer.ResolveAsync`**(既定 0): 分類 + リゾルブを compute キューへ。重ねる相手はシャドウのラスタで、そのため Shadow ノードを
+- **`r.VisBuffer.ResolveAsync`**(既定 1。2026-10-05 に 0 → 1): 分類 + リゾルブを compute キューへ。重ねる相手はシャドウのラスタで、そのため Shadow ノードを
   G-Buffer 直後(Decal/SSAO の前)に置く。compute キューは宣言順に直列なので、On のときはシャドウの meshlet カリング
   (`r.Shadow.Meshlet.Async`)をグラフィックスへ戻す。
 - cook: リゾルブチャンク(`resolveShaderChunk`)の中身は CS(`CsMaterialResolve`)。ZnShaders の内容ハッシュが CacheStamp に入るので自動で再 cook される。
   再 cook 前の古い成果物(PS)は `MaterialShaderCache` が DXIL のシェーダ種別を見て無効を返し、レガシー描画に倒す(既定マテリアルの見た目に化けない)。
-- 正しさ: `MeshletVisBufferTest.ComputeResolveBinsMixedQuadsAcrossTiles`(301×203・quad 内のバケット境界・async でも同一)/
+- 正しさ: `MeshletVisBufferGbvTest.ComputeResolveBinsMixedQuadsAcrossTiles`(301×203・quad 内のバケット境界・async でも同一)/
   `ComputeResolveSkipsLegacyAndBackgroundPixels`(レガシー除外 / 相2 payload / 背景不変・async)/ `ResolvePipelineRejectsStalePixelShaderCook`。
 - **実測**(`AsyncComputeBenchmark.VisBufferResolveAsyncOnOffInterleaved`、Sponza cooked 1080p・リゾルブ 24 バケット・交互 4 ラウンド・中央値 n=96、3 回):
   async off 3.32〜3.39ms / on 3.15〜3.16ms(**−0.16〜−0.24ms**)。内訳は VisBufferResolve 0.56ms + 分類(Count)0.07ms、シャドウカスケード計 ~0.4ms。
   SSAO/Bloom の async(悪化)と違い得が出たが、既定は計測環境を増やすまで Off のまま。旧 PS リゾルブとの直接比較は未計測。
+  2026-10-05 再計測(同ベンチ・3 回): async0 7.54〜7.59ms / async1 6.61〜6.73ms(**−0.81〜−0.97ms**)→ 既定 On。
 
 ### 2-1-h. VisBuffer の Hi-Z オクルージョン(二相・粗い mip の閾値。2026-10-01)
+- **カリングのパス構成(2026-10-05。`MeshletRevision.md` B1-a)**: InstanceCull → CullScan → MeshletCull → CompactScan → CompactScatter。
+  可視リストの全域クリアと詰めの計数パスは無い: 判定パスが予約スロットの全部へ必ず書き(落ちたら空きマーカー)、同じグループでブロックの生存数も数える。
+  密リストで有効なのは `[0, 生存数)` と、ラスタの起動端数(4,096 グループの倍数への切り上げ分。走査パスが空きマーカーで埋める)だけ。
+  それより先は未初期化なので、密リストを読む新しい経路は「payload の slot から読む」か「起動範囲を読む」のどちらかに限る。
+  相2(DeferredCull → CompactScan2 → CompactScatter2)と影の一括カリングも同じ。`r.VisBuffer.OcclusionDebug` のときだけ全域クリアを積む。
+- クラスタ・インスタンスの境界は量子化後の頂点(GPU が描く形)から作る(`MeshletRevision.md` A1)。
+- hybrid(`r.VisBuffer.SwRaster 2`)のカリングは、密リストを **[HW 担当][SW 担当] の 2 区画**に詰める(`MeshletRevision.md` B4-a)。
+  HW ラスタは HW 担当の数だけ先頭から、SW ラスタは SW 担当の数だけ `counters[16]` の位置から起動する。区画の中は予約スロット順。
+  hybrid は HW だけ(既定)とほぼ互角の速さで、既定は HW のまま(hybrid は単相で、二相との両立は未実装)。
 - **二相**(`r.VisBuffer.Occlusion.TwoPhase`、既定 1。HW ラスタ = `r.VisBuffer.SwRaster 0` のときだけ):
   相1 = 前フレームの Hi-Z でカリングし、隠れたクラスタは退避 → 描く → 相1 の深度から今フレームの Hi-Z(`hzb1`)→
   相2 = 退避分を `hzb1` で判定し直して追記で描く。次フレームへ渡す Hi-Z は `hzb1`(相2 の復活分は次フレームの遮蔽物に入らない)。
@@ -316,6 +328,36 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
 - メッシュレット経路: `MeshletShadowRaster` は鏡映インスタンスの添字を入れ替え(本描画と同じ)、片面スロット = cull Back の PSO・
   両面スロット = cull None の PSO の 2 回 dispatch(`twoSidedPass`。VisBufferPass と同じ形)。
 - 影響: 片面で作られた一枚板(カーテン・旗・葉)は裏側からの光では影を落とさない。必要なら素材を Two Sided にする(UE と同じ運用)。
+
+### 2-1-j. SSR のレイ一覧と 2×2 の共有(2026-10-05)
+- 構成(`Lighting/SsrPass` + `Passes/Ssr.slang`): ClearRays → **Classify**(1 スレッド = 2×2 画素)→ BuildRayArgs → **Trace**
+  (一覧のレイだけ `DispatchIndirect`。64 本 / グループ、X は 32768 で折り返して Y へ)→ Resolve → Temporal → ColorCapture。
+- 分類: SSR が要る画素(空でなく粗さ ≤ `r.SSR.MaxRoughness`)のレイを一覧へ積み、要らない画素のヒットレコードは空にする。
+  粗い面(`r.SSR.QuadShareRoughness`、既定 0.25 以上)で 4 画素が**同じ 1 枚の面**なら 1 本を共有する(発射元は 2×2 内をフレームごとに巡回)。
+  面の判定は深度だけで行う(G-Buffer 法線は法線マップ込みで揺れる): ① reverse-Z 深度は平面ならスクリーン線形 = 4 隅が平面、
+  ② 左上・右下を頂点とする 2 枚の三角形の幾何法線がどちらも G-Buffer 法線と大きく違わない(段差では視線方向へ倒れる)、③ 法線の折れ目がない。
+  一覧の位置は wave 単位で 1 回の atomic で確保する。共有したレイは 2×2 の全画素へ同じレコードを書く。
+- ヒットレコードは 2 枚: {交点の色, 信頼度}(RGBA16F)と {交点の world(unjittered 復元), pdf}(RGBA32F。pdf 0 = 色なし)。交点の world と
+  前フレーム HDR を交点の再投影位置で引いた色はトレースが**レイ 1 本につき 1 回**求め、Resolve は近傍のレコードを読んで
+  D_local / pdf で重み付けするだけ([Stachowiak 2015] の近傍レイ再利用)。粗さ上限のフェードは Resolve が**出力画素の粗さ**で掛ける
+  (共有レイで 2×2 に段差を出さない)。
+- 実測(Sponza 1080p・Profile・`rendergraph.dump`): SSR 合計 1.32 → 0.79ms(Trace 0.93 → 0.39、Resolve 0.22 → 0.16、Classify +0.06)。
+  共有しない場合でも一覧化だけで Trace 0.93 → 0.60(空・粗すぎる画素を wave から外せる)。
+- 試して取り下げたもの(SSR 項の画像比較で反射が欠けた): 粗いレイの歩数を絞る(0.5 倍で反射の平均 −40%)、粗いレイの交点の最終判定を
+  Hi-Z mip0(半解像度)で行う(−18%)。走査の反復の大半は交点付近の全解像度の詰めで、ここを削ると当たるべきレイが外れる。
+- テスト: `SsrPassTest.QuadSharedRaysMatchPerPixelRaysOnRoughFloor`(共有でレイが 1/4・見た目の平均が変わらない)/
+  `QuadSharingDoesNotCrossNearbyParallelSurfaces`(列の段差)/ `QuadSharingDoesNotCrossASingleCornerPixelSurface`(右下 1 画素の段差)。
+  レイ数は `SsrPass::LastRayArgs()` を読み戻す。
+
+### 2-1-k. 手続きスカイの IBL の焼き直し(2026-10-05)
+- `SkyLightFeature::CaptureFromSkyView`(SkyView LUT → キューブ → SH9 + GGX プリフィルタ)は**空の入力が変わったフレームだけ**焼く。
+  入力 = `SkyAtmosphereConstants` から視線行列・画面解像度・パディング・カメラ位置を除いたもの(大気の媒質・太陽の方向と照度・LUT の寸法)+
+  カメラの高度(焼いたときから 10 m 以上動いたら焼き直す。SkyView LUT は地表の真上と太陽の方向が基準なので、視線の向き・水平位置には依らない)。
+  1 フレームに判定するのは最初のビューだけ(SkyLight はシーンに 1 つ)。外部キューブを焼いたら手続きの記録を無効にする。
+- 止まった空では 1080p で約 0.96ms(プリフィルタ 0.9 + SH + キューブ展開)が消える。時刻を動かすと毎フレーム焼く(従来どおり)。
+- 焼き直しを飛ばしたフレームは import しない。結果は直前のキャプチャが `PublishForBindlessReads` で SRV へ公開した状態のまま読まれる。
+- テスト: `SkyLightUnitsTest.ProceduralSkyRecapturesOnlyWhenTheSkyInputsChange`(LUT だけ差し替えて SH が変わらない = 焼いていない、
+  視線・解像度・水平位置・数 m の上下では焼かない、高度 28 m・太陽・媒質で焼く、同じフレームの 2 つ目のビューでは焼かない)。
 
 ### 2-1-e. ノード登録の定型(2026-09-22)
 

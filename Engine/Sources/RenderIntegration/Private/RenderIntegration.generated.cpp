@@ -4,6 +4,7 @@
 #include <ZnRenderIntegration/PostProcess/BloomEffect.h>
 #include <ZnRenderIntegration/PostProcess/DepthOfFieldEffect.h>
 #include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
+#include <ZnRenderIntegration/PostProcess/LocalExposureEffect.h>
 #include <ZnRenderIntegration/PostProcess/MotionBlurEffect.h>
 #include <ZnRenderIntegration/PostProcess/PostProcessEffectComponent.h>
 
@@ -38,6 +39,17 @@ ZEN_BEGIN_REFLECT_CLASS(ExposureEffect)
 	ZEN_REFLECT_FIELD(_params)
 	ZEN_REFLECT_FIELD_SETTER(_params, SetParams)
 ZEN_END_REFLECT(ExposureEffect)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(LocalExposureEffect)
+	ZEN_REFLECT_SUPER(PostProcessEffectComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Post Process/Local Exposure")
+	ZEN_REFLECT_FIELD(_params)
+	ZEN_REFLECT_FIELD_SETTER(_params, SetParams)
+ZEN_END_REFLECT(LocalExposureEffect)
 }
 
 namespace zen

@@ -344,6 +344,17 @@ public float3 GetAlbedo(float3 scattering, float3 extinction)
     return scattering / max(0.001, extinction);
 }
 
+// 長さ dt の区間で透過率を掛けながら積もる量 ∫0^dt e^(-σt) dt = (1 - e^(-σ dt)) / σ(Frostbite, slide 28 の区間積分)。
+// σ dt が小さいときは級数 dt (1 - σ dt / 2) を使う: 消散係数 0 の大気(真空)で 0/0 = NaN になり、
+// 大気遠近を通じて画面全体が NaN(黒)になっていた。極小の σ で 1 - e^(-σ dt) が桁落ちするのも避ける。
+public float3 SegmentIntegral(float3 extinction, float3 segmentTransmittance, float dt)
+{
+    const float3 opticalDepth = extinction * dt;
+    const float3 series = dt * (1.0 - 0.5 * opticalDepth);
+    const float3 exact = (1.0 - segmentTransmittance) / max(extinction, 1.0e-30);
+    return select(opticalDepth < 1.0e-3, series, exact);
+}
+
 public struct MediumSampleRGB
 {
     public float3 scattering;
@@ -657,12 +668,13 @@ public SingleScatteringResult IntegrateScatteredLuminance(
 
         // 多重散乱伝達関数。等方位相 1/(4π) の球面積分が 1 になる想定で蓄積する。
         // 解析的な区間積分(Frostbite, slide 28)で級数の発散を避ける。
+        const float3 segment = SegmentIntegral(medium.extinction, sampleTransmittance, dt);
         float3 ms = medium.scattering * 1;
-        float3 msInt = (ms - ms * sampleTransmittance) / medium.extinction;
+        float3 msInt = ms * segment;
         result.multiScatAs1 += throughput * msInt;
 
         // 散乱の区間積分(Frostbite, slide 28)。前ステップまでの透過率も乗る。
-        float3 sInt = (S - S * sampleTransmittance) / medium.extinction;
+        float3 sInt = S * segment;
         L += throughput * sInt;
         throughput *= sampleTransmittance;
     }

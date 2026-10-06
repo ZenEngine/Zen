@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "name": "distant-shadows",
+  "description": "遠景影(地形カスケード。Docs/Design/DistantShadows.md)。合成地形 2km 角(Engine/Tools/RenderCheck/DistantShadows/make_level.py が作る PL_DistantShadows)を太陽高度 10° で描き、CSM(60m)の外に落ちる稜線と丘の影が r.Shadow.Far で出る / 消えることと、可視化(マゼンタ)が描かれることを見る。アセットは git 管理外なので、無ければ先に make_level.py を回す。r.AA=0 の理由: この地形レベルは TAA 有効だと同じフレームで 2 回撮っても全画面に ±1 LSB の差(0.2%)が散る(2026-10-06 に r.Shadow.Far=0 でも再現 = 遠景影とは無関係。r.AA=0 で完全一致)。地形ノードの非同期生成のタイミングが TAA 履歴に残るのが疑わしい(未確認)。影の検査にアンチエイリアスは要らないので切る",
+  "project": "Samples/Sandbox",
+  "level": "/Game/AnalyticTest/PL_DistantShadows",
+  "frame": 120,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AutoExposure=0",
+    "r.AA=0",
+    "r.Shadow.Far=1"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "viewport.grid 0"
+  ],
+  "minNonBlackRatio": 0.2,
+  "captures": {
+    "cam1_lit":       { "cvars": [], "setup": ["camera.set 1500 60 200 127 1 60"] },
+    "cam1_farOff":    { "cvars": ["r.Shadow.Far=0"], "setup": ["camera.set 1500 60 200 127 1 60"], "repeat": false },
+    "cam1_visualize": { "cvars": ["r.Shadow.Visualize=1"], "setup": ["camera.set 1500 60 200 127 1 60"], "repeat": false },
+    "cam2_lit":       { "cvars": [], "setup": ["camera.set 1000 290 1600 0 -12 60"] },
+    "cam2_farOff":    { "cvars": ["r.Shadow.Far=0"], "setup": ["camera.set 1000 290 1600 0 -12 60"], "repeat": false },
+    "cam2_visualize": { "cvars": ["r.Shadow.Visualize=1"], "setup": ["camera.set 1000 290 1600 0 -12 60"], "repeat": false }
+  },
+  "checks": [
+    { "type": "differs", "a": "cam1_lit", "b": "cam1_farOff", "minChangedRatio": 0.10,
+      "why": "谷底(1500, 200)から (700, 800) の丘へ向けて斜めに見る(太陽は右手の稜線の向こう)。稜線(z=1600・高さ 220〜260m)の影は太陽高度 10° で約 1250m 伸びて谷床の z ≳ 400 を覆い、画面の中ほどに影の縁が横切る = CSM(60m)の外。丘(高さ 120m)は頂だけが影の上に出て自分の影を落とす。Far OFF ではこの範囲に影が無いので、画面の 1 割以上が変わる" },
+    { "type": "differs", "a": "cam2_lit", "b": "cam2_farOff", "minChangedRatio": 0.10,
+      "why": "稜線の上から -Z の谷を見下ろす。足元の近景は CSM、その先 1.2km までが遠景の影。Far OFF では近景の縁(54m〜60m のフェード)から先が全部日向になる" },
+    { "type": "differs", "a": "cam1_lit", "b": "cam1_visualize", "minChangedRatio": 0.05,
+      "why": "r.Shadow.Visualize が遠景の被覆画素をマゼンタでティントする(近景カスケードは赤・緑・青・黄)。可視化が描かれていること" },
+    { "type": "differs", "a": "cam2_lit", "b": "cam2_visualize", "minChangedRatio": 0.05,
+      "why": "同上(見下ろし)" }
+  ]
+}

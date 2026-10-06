@@ -22,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#include "ScriptTestManagedDirectory.h"
 
 // オブジェクト参照プロパティを C# スクリプトで受ける(Docs/Design/EntityReference.md §2)。
 // C++ の TComponentHandle<T> / EntityHandle に当たるものを、C# では**オブジェクトの参照**
@@ -212,7 +213,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}
@@ -287,7 +288,7 @@ namespace zen::test
 		World editorWorld{};
 		TickScheduler scheduler{};
 		ScriptHost host{ editorWorld, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

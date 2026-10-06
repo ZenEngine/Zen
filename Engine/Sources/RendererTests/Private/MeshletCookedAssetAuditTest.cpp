@@ -1,4 +1,5 @@
 #include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
+#include "MeshletBoundsTestUtil.h"
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshCook.products.generated.h> // ProductTraits<MeshProduct>::kVersion(stale の判定)
 #include <ZnAsset/AssetFile.h>
@@ -9,6 +10,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <array>
+#include <cstring>
+#include <fstream>
+#include <set>
 #include <string>
 #include <system_error>
 
@@ -18,6 +23,46 @@
 // Cooked ディレクトリが無い環境(CI 等)は SKIP。
 namespace zen::test
 {
+	namespace
+	{
+		// アセットファイル(.znasset)の封筒の先頭 32B = "ZNAS" + … + アセットの GUID(+16 から 16B)。
+		// root 以下の全アセットの GUID を集める(Intermediate / Saved は見ない = cooked 自身を数えない)。
+		void CollectSourceAssetGuids(const std::filesystem::path& root, std::set<std::array<char, 16>>& out)
+		{
+			std::error_code ec;
+			if (!std::filesystem::is_directory(root, ec))
+			{
+				return;
+			}
+			for (std::filesystem::recursive_directory_iterator it{ root, std::filesystem::directory_options::skip_permission_denied, ec };
+				!ec && it != std::filesystem::recursive_directory_iterator{}; it.increment(ec))
+			{
+				if (it->is_directory(ec))
+				{
+					const std::wstring folder{ it->path().filename().wstring() };
+					if (folder == L"Intermediate" || folder == L"Saved")
+					{
+						it.disable_recursion_pending();
+					}
+					continue;
+				}
+				if (it->path().extension() != L".znasset")
+				{
+					continue;
+				}
+				std::ifstream file{ it->path(), std::ios::binary };
+				char head[32]{};
+				if (!file.read(head, sizeof(head)) || std::memcmp(head, "ZNAS", 4) != 0)
+				{
+					continue;
+				}
+				std::array<char, 16> guid{};
+				std::memcpy(guid.data(), head + 16, guid.size());
+				out.insert(guid);
+			}
+		}
+	}
+
 	TEST(MeshletCookedAssetAudit, AllCookedMeshesSatisfyInvariants)
 	{
 		const std::filesystem::path cookedDir{ FindSandboxCookedDir() }; // exe 相対(CWD 非依存)
@@ -30,6 +75,29 @@ namespace zen::test
 		uint32_t meshletMeshCount{ 0 };
 		uint32_t pagedMeshCount{ 0 };
 		uint32_t staleCount{ 0 };
+		// 境界(球・コーン)の値は cook し直すまで古いまま(形式の版は同じ)。元アセットのある cooked はすべて検査する
+		// (= 再 cook 漏れは失敗になる)。元アセットがもう無い cooked(取り込み直し・削除で残った孤児。どこからも参照できない)は
+		// 再 cook のしようがないので、件数を出して境界の検査から外す。判定は内容(GUID の有無)だけで、時刻は見ない。
+		std::set<std::array<char, 16>> sourceGuids{};
+		{
+			// cookedDir = <プロジェクト>/Intermediate/Cooked。プロジェクトの下と、その上位にある Engine の内容を集める。
+			const std::filesystem::path projectDir{ cookedDir.parent_path().parent_path() };
+			CollectSourceAssetGuids(projectDir, sourceGuids);
+			for (std::filesystem::path dir{ projectDir.parent_path() }; !dir.empty() && dir != dir.parent_path(); dir = dir.parent_path())
+			{
+				std::error_code ec;
+				if (std::filesystem::is_directory(dir / L"Engine" / L"Shaders", ec))
+				{
+					CollectSourceAssetGuids(dir / L"Engine" / L"Content", sourceGuids);
+					CollectSourceAssetGuids(dir / L"Engine" / L"Assets", sourceGuids);
+					CollectSourceAssetGuids(dir / L"Engine" / L"Plugins", sourceGuids);
+					break;
+				}
+			}
+		}
+		ASSERT_FALSE(sourceGuids.empty()) << "元アセットが 1 つも見つからない(プロジェクトの場所の推定が外れている): " << cookedDir.string();
+		uint32_t boundsAuditedCount{ 0 };
+		uint32_t orphanCount{ 0 };
 		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
 		{
 			if (entry.path().extension() != L".znasset")
@@ -142,9 +210,25 @@ namespace zen::test
 						<< name << " meshlet " << m;
 				}
 			}
+
+			// 境界は GPU が描く形(量子化 → 復号した頂点)を覆う(Docs/Design/MeshletRevision.md A1)。
+			// DAG のグループ構造は書き出されないので、ここで見るのは球・コーン・インスタンス球。
+			std::array<char, 16> assetGuid{};
+			static_assert(sizeof(header->assetGuid) == 16);
+			std::memcpy(assetGuid.data(), &header->assetGuid, assetGuid.size());
+			if (!sourceGuids.contains(assetGuid))
+			{
+				++orphanCount;
+				continue;
+			}
+			++boundsAuditedCount;
+			const MeshletBoundsAudit bounds{ AuditMeshletBounds(mesh) };
+			EXPECT_EQ(bounds.verticesOutsideSphere, 0u) << name << ": 描く頂点がクラスタ球の外(最大 " << bounds.maxSphereExcess << " m)";
+			EXPECT_EQ(bounds.coneCulledFrontFacing, 0u) << name << ": コーン判定が表向きの三角形を持つクラスタを捨てる";
+			EXPECT_EQ(bounds.verticesOutsideInstanceSphere, 0u) << name << ": 描く頂点がインスタンス球の外";
 		}
-		std::printf("[audit] cooked meshes=%u (meshlet 付き=%u / ページ化=%u / 版違い=%u)\n",
-			meshCount, meshletMeshCount, pagedMeshCount, staleCount);
+		std::printf("[audit] cooked meshes=%u (meshlet 付き=%u / ページ化=%u / 版違い=%u) 境界の検査=%u / 元アセット無し(孤児)=%u\n",
+			meshCount, meshletMeshCount, pagedMeshCount, staleCount, boundsAuditedCount, orphanCount);
 		if (meshCount == 0)
 		{
 			// 現行の版のメッシュが 0 = 版の変更直後でキャッシュが全部 stale(次のエディタ起動の cook-on-resolve で
@@ -152,5 +236,9 @@ namespace zen::test
 			GTEST_SKIP() << "現行の版の cooked メッシュなし(版違い " << staleCount << " 件 = 再 cook 待ち)";
 		}
 		EXPECT_GT(meshletMeshCount + pagedMeshCount, 0u) << "meshlet 付き cooked メッシュが 1 つも無い";
+		if (meshletMeshCount > 0)
+		{
+			EXPECT_GT(boundsAuditedCount, 0u) << "境界を検査できた cooked メッシュが 1 つも無い(全部が元アセット無し)";
+		}
 	}
 }

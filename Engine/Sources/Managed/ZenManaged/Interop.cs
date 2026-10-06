@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 37; // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
+    public const int Version = 38; // v38: WriteSchemaJson に includeSelfTest 引数(テスト用の組み込み型を schema へ出すかを呼び出しで渡す)。
+    // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
     // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
     // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
     // v34: v34: simulation tick(FrameContext.Tick)+ GetGameSeed / CollectEntities / GetEntityStableKey / GetSpawnSerial
@@ -214,7 +215,7 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<ulong, void> OnEntityDestroyed;
     public delegate* unmanaged<byte*, int> IsScriptType;
     public delegate* unmanaged<byte*, int> LoadGameAssembly;
-    public delegate* unmanaged<byte*, int> WriteSchemaJson;
+    public delegate* unmanaged<byte*, int, int> WriteSchemaJson; // (path, includeSelfTest: 1 = テスト用の組み込み型も出す)
     public delegate* unmanaged<int, void> SetPlayMode; // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
     public delegate* unmanaged<void> Shutdown;
     public delegate* unmanaged<void> DumpTasks; // 未完了 ZnTask の一覧ログ(コンソール script.tasks)

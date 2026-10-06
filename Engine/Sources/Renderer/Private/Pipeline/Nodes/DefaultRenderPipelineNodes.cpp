@@ -26,6 +26,7 @@
 #include "TaaNode.h"
 #include "PostProcessNode.h"
 #include "ExposureNode.h"
+#include "LocalExposureNode.h"
 #include "UpscaleNode.h"
 #include "DebugViewNode.h"
 #include "TonemapNode.h"
@@ -37,7 +38,7 @@ namespace zen
 {
 	void RegisterDefaultRenderPipelineNodes()
 	{
-		// 標準 30 ノード(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
+		// 標準 30 ノード + Effect + LocalExposure(語彙)。採用構成は DefaultRenderPipelineRecipe。未登録の id だけ登録する(プラグインの同 id 差し替えを上書きしない)。
 		// sealed = 他の標準ノードが具象型(FindNode<T>)で結合しているノード。差し替えると内部結合が壊れるので登録簿が拒否する。
 		// 差し替え可能にしたいものは能力(RenderPipelineCapabilities.h)/ 成果へ昇格させてから sealed を外す。
 		// 公開の差し替え点(Tonemap / Upscale / Taa / Ssr / Picking / EditorHud)は RenderPipeline.md §2-1-b。
@@ -70,6 +71,7 @@ namespace zen
 		registry.RegisterIfAbsent<TaaNode>();
 		registry.RegisterIfAbsent<PostProcessNode>();
 		registry.RegisterIfAbsent<ExposureNode>();
+		registry.RegisterIfAbsent<LocalExposureNode>();
 		registry.RegisterIfAbsent<UpscaleNode>();
 		registry.RegisterIfAbsent<DebugViewNode>();
 		registry.RegisterIfAbsent<TonemapNode>();

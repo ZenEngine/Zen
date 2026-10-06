@@ -465,6 +465,10 @@ namespace zen
 
 	void TerrainFeature::AddPasses(RenderGraph& graph, const uint64_t frameIndex)
 	{
+		// SurfaceWrites はこの呼び出し(= このグラフ)で書く分だけ。先頭で必ず空にする(RenderGraph はスタック上に毎フレーム
+		// 同じアドレスで作られうるので、ポインタの一致だけで「同じグラフ」とは判断できない)。
+		_surfaceWrites.clear();
+		_surfaceWritesGraph = &graph;
 		if (_instances.empty() || !_passGate.Begin(frameIndex))
 		{
 			return;
@@ -689,6 +693,10 @@ namespace zen
 					_device.GetTextureDesc(active.surfaceNormal), current, rhi::PipelineAccess::SrvPixel) };
 				const RGTextureHandle params{ graph.ImportTexture(u8"TerrainSurfaceParams", active.surfaceParams,
 					_device.GetTextureDesc(active.surfaceParams), current, rhi::PipelineAccess::SrvPixel) };
+				// 読み手(VisBuffer リゾルブ)が依存を宣言できるように、このグラフで書く 3 面を覚える(SurfaceWrites)。
+				_surfaceWrites.push_back(albedo);
+				_surfaceWrites.push_back(normal);
+				_surfaceWrites.push_back(params);
 
 				const auto neighbourIdSrv{ [&](int32_t dx, int32_t dz) -> uint32_t {
 					const uint32_t idx{ terrain.NodeAt(node.lod, node.gridX + dx, node.gridZ + dz) };

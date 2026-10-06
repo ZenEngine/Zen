@@ -267,7 +267,7 @@ namespace ZenEditor.App.Plugins.Contributions
             string? zen = ZenEditor.Operations.Headless.McpClientConfig.ResolveZenExeFromEditor(AppContext.BaseDirectory);
             if (zen == null)
             {
-                _toasts?.Show($"zen の実行ファイルが見つかりません(ZenEditor.CLI をビルドするか、環境変数 {ZenEditor.Operations.Headless.McpClientConfig.ZenExeVariable} で場所を指定してください)",
+                _toasts?.Show("zen の実行ファイルが見つかりません(ZenEditor.CLI をエディタと同じ構成でビルドしてください)",
                     ZenEditor.Core.Services.ToastSeverity.Error);
                 return;
             }

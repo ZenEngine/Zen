@@ -95,6 +95,7 @@ namespace zen
 		const RGTextureHandle ssaoTerm{ OptionalProduct<SsaoProduct>(ctx) };
 		const ShadowOutput& sunShadow{ shadowMaps.sun };
 		const LocalShadowOutput& localShadow{ shadowMaps.local };
+		const FarShadowOutput& farShadow{ shadowMaps.farShadow };
 		const CloudShadowMapOutput cloudShadow{ cloudShadowProduct };
 		const PointLightFeature* const pointLights{ lightInputs.pointLights };
 		const SpotLightFeature* const spotLights{ lightInputs.spotLights };
@@ -147,6 +148,7 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV ssao{};
 			RGTextureSRV shadowMaps[ShadowOutput::kCascadeCount]{};
+			RGTextureSRV farShadowMap{};
 			RGBufferReadAccess shadowFit{}; // 真 SDSM: カスケード行列/texel/分割のフィットバッファ(PS 読み)
 			RGBufferReadAccess clusterProbeCount{};   // 反射プローブのクラスタ割り当て(probesValid 時のみ)
 			RGBufferReadAccess clusterProbeIndices{};
@@ -161,8 +163,9 @@ namespace zen
 			RGBufferReadAccess clusterLightCount{};   // Clustered: per-cluster ライト件数(valid 時のみ Read)
 			RGBufferReadAccess clusterLightIndices{}; // Clustered: per-cluster ライトインデックス
 		};
-		const ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer,
+		ShadowLightingParams shadowParams{ MakeShadowLightingParams(*shadowRenderer, *localShadowRenderer,
 			GCVarShadowVisualize.Get() != 0 ? 1u : 0u) };
+		ApplyFarShadowLightingParams(shadowParams, farShadow); // 遠景影(地形カスケード)
 		// ライティング内訳ビュー(ViewMode 30-33)。**per-view** の設定が真実なので、4 分割の各ペインが
 		// 別々の内訳を出せる(グローバル CVar にしない)。Off なら定数 0 = 従来どおりのライティング。
 		const uint32_t debugLightingMode{ static_cast<uint32_t>(
@@ -191,6 +194,10 @@ namespace zen
 				if (sunShadow.fitBuffer.IsValid()) // 真 SDSM: 行列/texel/分割はフィットバッファが真実
 				{
 					passData.shadowFit = builder.Read(sunShadow.fitBuffer, rhi::PipelineAccess::SrvPixel);
+				}
+				if (farShadow.valid) // 遠景影(地形カスケード)
+				{
+					passData.farShadowMap = builder.Read(graph.CreateSRV(farShadow.map));
 				}
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
@@ -328,6 +335,7 @@ namespace zen
 					shadowSrvs.cascades[i] = registry.GetSrvIndex(passData.shadowMaps[i]);
 				}
 				shadowSrvs.fit = passData.shadowFit.IsValid() ? registry.GetSrvIndex(passData.shadowFit) : rhi::InvalidBindlessIndex;
+				shadowSrvs.farShadow = passData.farShadowMap.IsValid() ? registry.GetSrvIndex(passData.farShadowMap) : rhi::InvalidBindlessIndex;
 				for (uint32_t i{ 0 }; i < localShadow.spotCount; ++i)
 				{
 					shadowSrvs.spots[i] = registry.GetSrvIndex(passData.spotShadowMaps[i]);

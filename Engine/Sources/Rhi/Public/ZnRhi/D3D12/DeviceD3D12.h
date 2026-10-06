@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnRhi/PipelineLibraryStore.h>
+#include <ZnRhi/PipelineDescHash.h>
 #include <ZnRhi/HandlePool.h>
 #include <ZnRhi/RetireQueue.h>
 #include <ZnRhi/VideoMemoryBreakdown.h>
@@ -9,6 +11,7 @@
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <ZnCore/Strings/String.h>
+#include <string>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <D3D12MemAlloc.h>
@@ -215,7 +218,8 @@ namespace zen::rhi
 		DeviceD3D12(const DeviceD3D12&) = delete;
 		DeviceD3D12& operator=(const DeviceD3D12&) = delete;
 
-		ResultCode Init(const DeviceDesc& desc);
+		/** deviceFactory が非 null ならそこから作る(検証設定をこのデバイスに閉じる)。null ならプロセス全体の設定で作る。 */
+		ResultCode Init(const DeviceDesc& desc, ID3D12DeviceFactory* deviceFactory);
 
 		//------------------------------------------------------------------
 		// フレームライフサイクル
@@ -573,6 +577,9 @@ namespace zen::rhi
 		//------------------------------------------------------------------
 
 		[[nodiscard]] ID3D12Device10* GetD3D12Device() const noexcept { return _device.Get(); }
+
+		/** PipelineLibrary(PSO バイナリの再利用)の統計。Docs/Design/PipelineLibrary.md。 */
+		[[nodiscard]] PipelineLibraryStats GetPipelineLibraryStats() const noexcept { return _pipelineLibrary.stats; }
 		/** GPU メモリアロケータ(D3D12MA)。committed 相当のリソース確保はすべてこれを通す(内部同期済み)。 */
 		[[nodiscard]] D3D12MA::Allocator* GetAllocator() const noexcept { return _allocator.Get(); }
 
@@ -658,6 +665,31 @@ namespace zen::rhi
 		THandlePool<TextureSlotD3D12, TextureHandle> _textures{};
 		THandlePool<BufferSlotD3D12, BufferHandle> _buffers{};
 		THandlePool<PipelineSlotD3D12, PipelineHandle> _pipelines{};
+
+		/**
+		* PSO バイナリの保存・再利用(ID3D12PipelineLibrary1。Docs/Design/PipelineLibrary.md)。
+		* library に渡した bytes(initialData)はライブラリの寿命中有効でなければならない(D3D12 の契約)ので一緒に持つ。
+		* created = このデバイスで新しく作って Store した PSO(破棄時に store へ合流させるために ID3D12PipelineState を保持)。
+		*/
+		struct PipelineLibraryState final
+		{
+			PipelineLibraryStore* store{ nullptr };
+			TRefCountPtr<ID3D12PipelineLibrary1> library{};
+			TArray<std::byte> initialData{};
+			uint64_t loadedGeneration{ 0 };
+			uint64_t nameSalt{ 0 }; // ルートシグネチャ + 検証フラグ(名前に混ぜる)
+			struct Created final { std::wstring name; TRefCountPtr<ID3D12PipelineState> pipelineState; };
+			std::vector<Created> created{};
+			PipelineLibraryStats stats{};
+		};
+		PipelineLibraryState _pipelineLibrary{};
+		void InitPipelineLibrary(const DeviceDesc& desc);
+		void WriteBackPipelineLibrary();
+		/** library から name の PSO を読む(当たれば true)。loader は Load* を呼ぶ関数。 */
+		template<typename TLoad>
+		bool LoadPipelineFromLibrary(const wchar_t* name, TLoad&& loader, TRefCountPtr<ID3D12PipelineState>& outState);
+		void StorePipelineToLibrary(const wchar_t* name, ID3D12PipelineState* state, const char8_t* debugName);
+		[[nodiscard]] std::wstring MakePipelineLibraryName(const PipelineDescHash& hash) const;
 		THandlePool<HeapSlotD3D12, HeapHandle> _heaps{};
 		THandlePool<AccelStructSlotD3D12, AccelStructHandle> _accelStructs{};
 		THandlePool<SamplerSlotD3D12, SamplerHandle> _samplers{};
@@ -672,6 +704,7 @@ namespace zen::rhi
 		CpuDescriptorAllocatorD3D12 _dsvAllocator{ D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64 };
 
 		TRefCountPtr<ID3D12RootSignature> _globalRootSignature{};
+		TArray<std::byte> _globalRootSignatureBlob{}; // シリアライズ結果(PipelineLibrary の名前に混ぜる)
 		uint32_t _pushConstantDwords{ 0 };  // DeviceDesc::rootSignature由来(実行時検証用)
 		uint32_t _rootCbvCount{ 0 };        // 同上
 

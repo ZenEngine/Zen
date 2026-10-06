@@ -57,26 +57,25 @@ namespace ZenEditor.App.Config
         /// <summary>
         /// ビューポートのランタイム(Zen-Entry)の構成。既定 Profile(最適化あり)。ゲーム / エンジンの C++ をデバッガで追うときに Debug。
         /// cook 用ツールの構成とは独立(ランタイムを Debug にしても cook は Profile のツールのまま = cook し直さない)。
-        /// 環境変数 ZEN_NATIVE_CONFIG があればそちらが優先。
         /// </summary>
         [ObservableProperty]
         [DisplayName("Native configuration")]
         [Category("Runtime")]
         [Description("ビューポートのランタイム(Zen-Entry)の構成。既定 Profile(最適化あり)。ゲーム / エンジンをデバッガで追うときは Debug"
-            + "(binaries/win64/<構成>/Zen-Entry.exe が要る)。cook 用ツールの構成とは独立。環境変数 ZEN_NATIVE_CONFIG があればそちらが優先。")]
+            + "(binaries/win64/<構成>/Zen-Entry.exe が要る)。cook 用ツールの構成とは独立。")]
         [RequiresRestart(RestartScope.Runtime)]
         public partial ZenEditor.Core.Assets.NativeConfiguration NativeConfiguration { get; set; }
 
         /// <summary>
         /// cook 用ツール(binaries/tools/profile または binaries/tools)の構成。既定 Profile。Debug にするのは cooker 自体を追うときだけ
         /// (cook のキャッシュは構成ごとに別 = Debug のツールで cook した結果は Profile と混ざらない)。
-        /// 環境変数 ZEN_COOK_TOOLS_CONFIG があればそちらが優先。
+        /// エディタが起動する zen.exe(Standalone Game の cook)にも同じ構成を引数で渡す。
         /// </summary>
         [ObservableProperty]
         [DisplayName("Cook tools configuration")]
         [Category("Runtime")]
         [Description("cook 用ツールの構成。既定 Profile。Debug は cooker のコードをデバッガで追うときだけ(cook のキャッシュは構成ごとに別なので、"
-            + "切り替えると cook し直す)。環境変数 ZEN_COOK_TOOLS_CONFIG があればそちらが優先。")]
+            + "切り替えると cook し直す)。")]
         [RequiresRestart(RestartScope.RuntimeAndEditor)] // cook 用ツールのパスは起動時に決まる
         public partial ZenEditor.Core.Assets.NativeConfiguration CookToolsConfiguration { get; set; }
 

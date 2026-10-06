@@ -4,6 +4,7 @@
 #include "Shadow/ShadowCascadeFit.h"
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
 
 #include <cmath>
 #include <cstring>
@@ -122,4 +123,119 @@ TEST(ShadowCascadeFitTest, GuardCascadeCoversFullShadowDistance)
 	{
 		EXPECT_FLOAT_EQ(same.splits[i], plain.splits[i]);
 	}
+}
+
+// ---- 遠景影の箱フィット(FitFarShadow。Docs/Design/DistantShadows.md)----
+namespace
+{
+	FarShadowFitParams MakeFarParams()
+	{
+		FarShadowFitParams params{};
+		params.cameraPosition = Vector3f{ 1000.0f, 50.0f, -400.0f };
+		params.lightDirection = Vector3f{ 0.3f, -0.6f, 0.5f };
+		params.farDistance = 1500.0f;
+		params.terrainMinY = -20.0f;
+		params.terrainMaxY = 700.0f;
+		params.resolution = 2048;
+		return params;
+	}
+
+	/** world → シャドウ clip(ortho なので w=1)。 */
+	Vector4f ToShadowClip(const Matrix44f& viewProj, const Vector3f& p)
+	{
+		return viewProj * Vector4f{ p.GetX(), p.GetY(), p.GetZ(), 1.0f };
+	}
+}
+
+TEST(FarShadowFit, ReceiverBoxCornersAreInsideClipAndDepthRange)
+{
+	const FarShadowFitParams params{ MakeFarParams() };
+	const FarShadowFitOutput fit{ FitFarShadow(params) };
+	ASSERT_TRUE(fit.valid);
+	EXPECT_GT(fit.texelWorldSize, 0.0f);
+	// 受光箱の 8 隅(地形 min .. max + 受光余白)が全部 clip の [-1,1]² と深度 (0,1) に入る。
+	const float r{ params.farDistance };
+	const float ys[2]{ params.terrainMinY, params.terrainMaxY + params.receiverHeightMargin };
+	for (uint32_t corner{ 0 }; corner < 8; ++corner)
+	{
+		const Vector3f p{ params.cameraPosition.GetX() + ((corner & 1u) ? r : -r), ys[(corner >> 1) & 1u],
+			params.cameraPosition.GetZ() + ((corner & 4u) ? r : -r) };
+		const Vector4f clip{ ToShadowClip(fit.viewProj, p) };
+		EXPECT_LE(std::abs(clip.GetX()), 1.0f) << "corner " << corner;
+		EXPECT_LE(std::abs(clip.GetY()), 1.0f) << "corner " << corner;
+		EXPECT_GT(clip.GetZ(), 0.0f) << "corner " << corner;
+		EXPECT_LT(clip.GetZ(), 1.0f) << "corner " << corner;
+	}
+}
+
+TEST(FarShadowFit, CasterOutsideBoxTowardSunIsInsideDepthRange)
+{
+	// 箱の外(太陽側)の山頂は、同じ光線上の受光点と同じ clip XY に写り、深度は near 側(0 より大きい)に入る。
+	const FarShadowFitParams params{ MakeFarParams() };
+	const FarShadowFitOutput fit{ FitFarShadow(params) };
+	ASSERT_TRUE(fit.valid);
+	EXPECT_GT(fit.casterReachXZ, 0.0f);
+	// 受光点 = 箱の縁の地面。キャスタ = そこから光源側へ reach の 90% 戻した位置の山頂(高さ max)。
+	const Vector3f receiver{ params.cameraPosition.GetX(), params.terrainMinY, params.cameraPosition.GetZ() + params.farDistance * 0.9f };
+	const Vector3f light{ params.lightDirection.NormalizedUnsafe() };
+	// 光線を逆に辿って地形 max の高さまで上げる。
+	const float t{ (params.terrainMaxY - receiver.GetY()) / -light.GetY() };
+	const Vector3f caster{ receiver - light * t };
+	const Vector4f clipReceiver{ ToShadowClip(fit.viewProj, receiver) };
+	const Vector4f clipCaster{ ToShadowClip(fit.viewProj, caster) };
+	EXPECT_NEAR(clipCaster.GetX(), clipReceiver.GetX(), 1e-3f);
+	EXPECT_NEAR(clipCaster.GetY(), clipReceiver.GetY(), 1e-3f);
+	EXPECT_GT(clipCaster.GetZ(), 0.0f) << "箱外のキャスタが near 平面の手前に落ちた(深度範囲の延長が足りない)";
+	EXPECT_LT(clipCaster.GetZ(), clipReceiver.GetZ());
+}
+
+TEST(FarShadowFit, FlatTerrainUnderZenithSunHasMinimumDepthRange)
+{
+	FarShadowFitParams params{ MakeFarParams() };
+	params.lightDirection = Vector3f{ 0.0f, -1.0f, 0.0f };
+	params.terrainMinY = 10.0f;
+	params.terrainMaxY = 10.0f;
+	params.receiverHeightMargin = 0.0f;
+	params.minDepthRange = 100.0f;
+	const FarShadowFitOutput fit{ FitFarShadow(params) };
+	ASSERT_TRUE(fit.valid);
+	EXPECT_EQ(fit.casterReachXZ, 0.0f);
+	// 地面(y=10)は深度 (0,1) の内側。50m 上と 50m 下も内側(最小幅 100m を両側へ)。
+	for (const float y : { 10.0f, 10.0f + 45.0f, 10.0f - 45.0f })
+	{
+		const Vector4f clip{ ToShadowClip(fit.viewProj, Vector3f{ params.cameraPosition.GetX(), y, params.cameraPosition.GetZ() }) };
+		EXPECT_GT(clip.GetZ(), 0.0f) << "y " << y;
+		EXPECT_LT(clip.GetZ(), 1.0f) << "y " << y;
+	}
+}
+
+TEST(FarShadowFit, CenterIsSnappedToTexelGrid)
+{
+	// カメラをテクセルより小さく動かしても、ライト空間での箱の原点はテクセル境界に乗る(= 影の縁が揺れない)。
+	const FarShadowFitParams a{ MakeFarParams() };
+	FarShadowFitParams b{ a };
+	b.cameraPosition = a.cameraPosition + Vector3f{ 0.37f, 0.0f, 0.11f };
+	const FarShadowFitOutput fa{ FitFarShadow(a) };
+	const FarShadowFitOutput fb{ FitFarShadow(b) };
+	ASSERT_TRUE(fa.valid && fb.valid);
+	EXPECT_FLOAT_EQ(fa.texelWorldSize, fb.texelWorldSize);
+	// 同じワールド点のテクセル座標の小数部が一致する(整数テクセルぶんだけ平行移動)。
+	const Vector3f p{ 1200.0f, 30.0f, -900.0f };
+	const Vector4f ca{ ToShadowClip(fa.viewProj, p) };
+	const Vector4f cb{ ToShadowClip(fb.viewProj, p) };
+	const float texelsA{ (ca.GetX() * 0.5f + 0.5f) * static_cast<float>(a.resolution) };
+	const float texelsB{ (cb.GetX() * 0.5f + 0.5f) * static_cast<float>(b.resolution) };
+	const float fracA{ texelsA - std::floor(texelsA) };
+	const float fracB{ texelsB - std::floor(texelsB) };
+	EXPECT_NEAR(std::fmin(std::abs(fracA - fracB), 1.0f - std::abs(fracA - fracB)), 0.0f, 2e-2f);
+}
+
+TEST(FarShadowFit, SunBelowHorizonYieldsInvalid)
+{
+	FarShadowFitParams params{ MakeFarParams() };
+	params.lightDirection = Vector3f{ 0.5f, 0.1f, 0.5f }; // 光が上向き = 太陽が地平線下
+	EXPECT_FALSE(FitFarShadow(params).valid);
+	params = MakeFarParams();
+	params.farDistance = 0.0f;
+	EXPECT_FALSE(FitFarShadow(params).valid);
 }

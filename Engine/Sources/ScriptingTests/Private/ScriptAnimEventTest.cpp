@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <utility>
+#include "ScriptTestManagedDirectory.h"
 
 // ClipMarker → AnimEventRecord → Dispatcher → C#(§3-6)の実 CoreCLR 往復:
 // procedural な骨格/スキンメッシュ/マーカー付きクリップを ResourceManager へ登録し、
@@ -67,7 +68,7 @@ namespace zen::test
 		World world{};
 		TickScheduler scheduler{};
 		ScriptHost host{ world, scheduler };
-		if (!host.Initialize(ScriptHostDesc{}))
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
 		{
 			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
 		}

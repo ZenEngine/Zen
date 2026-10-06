@@ -8,6 +8,8 @@ public interface IUndoRedo
     bool CanUndo { get; }
     bool CanRedo { get; }
     bool IsRestoring { get; }
+    /// <summary>A scope, batch or transaction is open (an interactive gesture may still be in progress).</summary>
+    bool IsComposing => false;
     bool IsDirty { get; }
     bool IsFaulted { get; }
     IReadOnlyList<HistoryEntry> History { get; }

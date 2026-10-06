@@ -56,16 +56,17 @@
 
 ## 3. ベンチマーク: `zen bench level-open`
 ```
-zen --project Samples/Sandbox/Sandbox.znproj bench level-open /Game/Bistro/PL_Bistro --cold|--warm [--repeat N] [--out <file>]
+zen --project Samples/Sandbox/Sandbox.znproj bench level-open /Game/Bistro/PL_Bistro --cold|--warm [--repeat N] [--out <file>] [--timeline <file>]
 ```
 - ヘッドレス(UI 無し)で、エディタがレベルを開くときと**同じ部品**を順に呼ぶ:
   読み込み → Hydrate → EntityDocument(拡張含む)→ SceneSync スナップショット(送信先 = 何もしない bridge。
   メッセージ数とバイト数だけ数える)→ 参照アセットの解決(cook-on-resolve と同じ経路)を全部終わるまで待つ。
 - **計測は毎回、専用の子プロセスで行う**(`--repeat 1` でも)。コマンドを受けたプロセス(CLI / `zen mcp` のサーバー)は
-  cook キャッシュの置き場を差し替えず、cook も走らせない。子は環境変数 `ZEN_BENCH_CHILD=1` で自分が子だと知り、その中で 1 回測る
-  (MCP などから子の動作を直接呼べない)。理由: 計測中の cook は止める手段が無く、同じプロセスで測ると時間切れや例外の後も
+  cook キャッシュの置き場を差し替えず、cook も走らせない。子は zen.exe の全体オプション `--bench-child` で自分が子だと知り、その中で 1 回測る
+  (operation の引数ではなく起動引数なので、MCP などから子の動作を直接呼べない。環境変数では渡さない = 子のコマンド行に全部残る)。
+  親は自分の cook 用ツールの構成も `--cook-tools-config` で子へ渡す(§9)。理由: 計測中の cook は止める手段が無く、同じプロセスで測ると時間切れや例外の後も
   cook が残り、差し替えを戻した途端に既定のキャッシュへ書く / サーバーに差し替えが残る(Codex 実装レビュー)。
-- **`--cold`**: 親が空の一時フォルダを作り(`Saved/Bench/tmp/<guid>`)、子に `ZEN_BENCH_COLD_CACHE` で渡す。子はそこへ
+- **`--cold`**: 親が空の一時フォルダを作り(`Saved/Bench/tmp/<guid>`)、子に全体オプション `--bench-cold-cache <dir>` で渡す。子はそこへ
   cook のキャッシュ置き場を差し替えて測る(既存の `Intermediate/Cooked` と `DerivedCache` は触らない)。親は**子の終了を確かめてから**
   一時フォルダを消す(`--keep` で残す)。終了を確かめられなければ消さずに残し、失敗理由に書く。
 - **時間切れ**(`--timeout-seconds`、既定 1800)とキャンセル: 親が子を**プロセスツリーごと**止め、その回は失敗。止めた回の
@@ -217,11 +218,13 @@ zen --project Samples/Sandbox/Sandbox.znproj bench level-open /Game/Bistro/PL_Bi
 
 | 対象 | 置き場 | 切り替え | 既定 |
 |---|---|---|---|
-| ランタイム(ビューポートの `Zen-Entry`) | `binaries/win64/<debug\|profile>/` | Preferences › Runtime › Native configuration / `ZEN_NATIVE_CONFIG` | Profile |
-| cook 用ホストツール | Debug = `binaries/tools`、Profile = `binaries/tools/profile` | Preferences › Runtime › Cook tools configuration / `ZEN_COOK_TOOLS_CONFIG` | Profile |
+| ランタイム(ビューポートの `Zen-Entry`) | `binaries/win64/<debug\|profile>/` | Preferences › Runtime › Native configuration | Profile |
+| cook 用ホストツール | Debug = `binaries/tools`、Profile = `binaries/tools/profile` | エディタ = Preferences › Runtime › Cook tools configuration、zen.exe = 全体オプション `--cook-tools-config debug\|profile` | Profile |
 
 - ゲーム / エンジンを追うときはランタイムだけ Debug にする(cook は Profile のツールのまま = cook し直さない)。cook 用ツールを Debug に
-  するのは cooker 自体を追うときだけ。環境変数が設定より優先。選んだ構成のバイナリが無ければ、別の構成へ黙って替えずに失敗する
+  するのは cooker 自体を追うときだけ。環境変数では切り替えない(2026-10-05 廃止。出どころはエディタの設定か zen.exe の引数だけ。
+  エディタが起動する zen.exe = Standalone Game の cook には、エディタが自分の構成を `--cook-tools-config` で渡す。知らない名前は失敗)。
+  選んだ構成のバイナリが無ければ、別の構成へ黙って替えずに失敗する
   (`EngineTools.MissingToolMessage`)。
 - cook 用ホストツール(`CommonTarget.GetWin64CookToolTargets` = Debug + Profile。Fbx2Asset(Host)・Gltf2Asset・MeshCookHost・
   PlacementBakeHost・PrefabCookHost・TerrainCooker(Host)・TextureCooker(Host)・UiLayoutCookHost)は構成ごとに並べて置く。Profile の
@@ -232,7 +235,7 @@ zen --project Samples/Sandbox/Sandbox.znproj bench level-open /Game/Bistro/PL_Bi
 
 ### 9.1 cook の決定性(構成をまたいだ一致)
 検査 = `zen bench cook-determinism <asset> [--closure]`(両構成のツールで別々の空キャッシュへ cook し、product と CAS の実体を比べる。
-不一致なら非ゼロ終了・両方を残す。`ZEN_COOK_TOOLS_CONFIG` と `ZEN_COOK_CACHE_DIR` を子プロセスへ渡す)。Bistro(closure)の結果:
+不一致なら非ゼロ終了・両方を残す。子プロセスへは zen.exe の全体オプション `--cook-tools-config <構成>` と `--cook-cache-dir <置き場>` で渡す)。Bistro(closure)の結果:
 - テクスチャ 405・マテリアルインスタンス 132・その他: **一致**。ただし最初はテクスチャの sRGB の mip が 1 ずれていた
   (`std::pow(float)` が最適化で変わる)→ 変換を定数表(`SrgbTables.inl`。生成 = `Engine/Tools/Python/gen_srgb_tables.py`)にして一致。
 - **メッシュ 1296 中 1295 が不一致**(既知の制限)。接線・簡約・量子化・バウンディング等の浮動小数点が `/fp:fast` の下で最適化により変わる。
@@ -304,7 +307,7 @@ cold 3 回 = **15.6 / 17.8 / 18.8 s**(flush ありと同じ範囲)。メッシ�
 ### 11.2 シェーダコンパイルの合流と時系列(2026-10-03)
 - `MaterialBake.CompileCached` に進行中のコンパイルへの合流を足した → Bistro cold のシェーダコンパイラの起動 **55 → 7 回**(必要な DXIL の種類数)。
   ただし cold は 23.4 / 19.6 / 12.7 s で縮まない(ばらつきが大きい。同じマシンで別の作業が並行している影響の可能性 = 未確認)。
-- 時系列の記録: 環境変数 `ZEN_BENCH_TIMELINE=<path>` で、子プロセスが全 span を Chrome の trace 形式で書く(Perfetto / chrome://tracing で開く)。
+- 時系列の記録: `zen bench level-open … --timeline <path>` で、子プロセスが全 span を Chrome の trace 形式で書く(Perfetto / chrome://tracing で開く)。
   `Cook.Resolve` に `id` tag。0.5 秒ごとの集計(12.7 s の回):
   - 0.5〜3.5 s: **MI の cook 約 20 本が cook の枠を握ったまま、合流先のコンパイルを待つ**(枠が他へ回らない)。
   - 5.0〜6.5 s: 公開(`Cook.Publish` / `Cook.DdcStore`)17 本が 1.5 s 動かない(I/O の詰まり。原因未特定)。

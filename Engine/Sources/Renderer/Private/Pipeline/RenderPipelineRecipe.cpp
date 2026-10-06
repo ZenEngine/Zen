@@ -315,7 +315,7 @@ namespace zen
 			u8"Collect", u8"Wireframe", u8"GBuffer", u8"Decal", u8"Effect", u8"Shadow", u8"CloudShadow", u8"Environment",
 			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"HairShadow", u8"Lighting", u8"Subsurface",
 			u8"PathTracer", u8"Sky", u8"VolumetricFog", u8"Velocity", u8"Hair", u8"Water", u8"Translucent",
-			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"Exposure", u8"Upscale", u8"DebugView", u8"Tonemap", u8"Fxaa",
+			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"Exposure", u8"LocalExposure", u8"Upscale", u8"DebugView", u8"Tonemap", u8"Fxaa",
 			u8"SceneOverlay", u8"EditorHud" })
 		{
 			recipe.Add(id);
@@ -330,6 +330,10 @@ namespace zen
 		if (!settings.enableSsr)
 		{
 			recipe.Disable(u8"Ssr"); // テンポラルが不向きな view。SSS は独立(旧構成の抱き合わせは廃止)
+		}
+		if (!settings.enableLocalExposure)
+		{
+			recipe.Disable(u8"LocalExposure"); // アセットを見る view(プレビュー / サムネイル)。Volume が効いても明るさを局所的に変えない
 		}
 		// プラグインの介入(XeSS 等: Taa を外して自分のノードを挿す)。判断材料が変わったら NotifyRecipeInputsChanged で作り直される。
 		RenderPipelineNodeRegistry::Get().ApplyRecipeCustomizers(recipe, settings);

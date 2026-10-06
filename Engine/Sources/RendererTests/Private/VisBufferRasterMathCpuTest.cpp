@@ -180,6 +180,7 @@ import ZnShaders.Raster.VisBufferRasterMath;
 import ZnShaders.Cull.MeshletCullMath;
 import ZnShaders.Shading.VisBufferBarycentric;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.FoliageWindMath;
 
 RWStructuredBuffer<uint> gIo;
 
@@ -351,6 +352,24 @@ void TestDecodeOctNormal(uint3 tid : SV_DispatchThreadID)
 {
     float3 n = DecodeOctNormalSnorm16(gIo[0]);
     gIo[1] = asuint(n.x); gIo[2] = asuint(n.y); gIo[3] = asuint(n.z);
+}
+
+// 植生の風: in [0..2]=position [3..5]=pivotOffset [6]=phase [7]=kind [8..10]=windLocal [11..14]=boundsCenterRadius
+// [15]=instancePhase [16]=time [17]=speed [18]=gust [19]=strength(倍率込み)[20]=leafReach。
+// out [21..23]=動いた後の位置 [24]=FoliageWindMaxDisplacement(変位の上界)。
+[shader("compute")] [numthreads(1,1,1)]
+void TestFoliageWindDisplace(uint3 tid : SV_DispatchThreadID)
+{
+    const float3 position = float3(asfloat(gIo[0]), asfloat(gIo[1]), asfloat(gIo[2]));
+    const float3 pivotOffset = float3(asfloat(gIo[3]), asfloat(gIo[4]), asfloat(gIo[5]));
+    const float3 windLocal = float3(asfloat(gIo[8]), asfloat(gIo[9]), asfloat(gIo[10]));
+    const float4 bounds = float4(asfloat(gIo[11]), asfloat(gIo[12]), asfloat(gIo[13]), asfloat(gIo[14]));
+    const float gust = asfloat(gIo[18]);
+    const float strength = asfloat(gIo[19]);
+    const float3 moved = FoliageWindDisplace(position, pivotOffset, asfloat(gIo[6]), gIo[7], windLocal, bounds,
+        asfloat(gIo[15]), asfloat(gIo[16]), asfloat(gIo[17]), gust, strength);
+    gIo[21] = asuint(moved.x); gIo[22] = asuint(moved.y); gIo[23] = asuint(moved.z);
+    gIo[24] = asuint(FoliageWindMaxDisplacement(bounds.w, FoliageWindAmplitudeBound(strength, gust), asfloat(gIo[20])));
 }
 
 // DequantizeMeshVertexPosition: in [0..2]=s(int3), [3..5]=bias, [6]=step。out [7..9]=position。
@@ -938,6 +957,102 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 		}
 	}
 
+	// 植生の風: カリングが境界を広げる量(FoliageWindMaxDisplacement)は、変位の本体(FoliageWindDisplace)が頂点を動かす距離を
+	// 必ず上回る(Docs/Design/MeshletRevision.md A2)。強さ・ガスト・インスタンス倍率(最大 3.98)・半径(下限 1e-3 の前後)・
+	// 時刻・位相・高さ・葉の大きさを振る。本体と上界は同じ係数の定数を使うので、片方だけ変えるとここで落ちる。
+	TEST_F(MeshVertexPackCpuTest, FoliageWindDisplacementStaysWithinCullSlack)
+	{
+		uint32_t state{ 0xC0FFEEu };
+		const auto unit{ [&]()
+		{
+			state = state * 1664525u + 1013904223u;
+			return static_cast<float>(state >> 8) / 16777215.0f; // [0, 1]
+		} };
+		const auto range{ [&](const float lo, const float hi) { return lo + (hi - lo) * unit(); } };
+		const float strengths[]{ 0.0f, -1.0f, 0.3f, 1.0f, 1.5f, 3.0f, 8.0f, 8.0f * 3.98f };
+		const float gusts[]{ 0.0f, 0.5f, 1.0f, 2.0f, -1.5f };
+		const float radii[]{ 1e-4f, 1e-3f, 0.02f, 0.6f, 5.0f, 40.0f };
+		double worstRatio{ 0.0 };
+		uint32_t samples{ 0 };
+		for (const float strength : strengths)
+		{
+			for (const float gust : gusts)
+			{
+				for (const float radius : radii)
+				{
+					for (uint32_t i = 0; i < 40; ++i)
+					{
+						const uint32_t kind{ i % 2u };
+						const float center[3]{ range(-3.0f, 3.0f), range(-3.0f, 3.0f), range(-3.0f, 3.0f) };
+						// 頂点は球の中とは限らない(高さ比 h の飽和の両側を踏む)。
+						const float position[3]{ center[0] + range(-1.5f, 1.5f) * radius,
+							center[1] + range(-1.5f, 1.5f) * radius, center[2] + range(-1.5f, 1.5f) * radius };
+						const float leafSize{ kind == 1 ? range(0.0f, 0.6f) * (std::max)(radius, 0.05f) : 0.0f };
+						float pivotOffset[3]{ range(-1.0f, 1.0f), range(-1.0f, 1.0f), range(-1.0f, 1.0f) };
+						const float pivotLength{ std::sqrt(pivotOffset[0] * pivotOffset[0] + pivotOffset[1] * pivotOffset[1] + pivotOffset[2] * pivotOffset[2]) };
+						for (float& component : pivotOffset)
+						{
+							component = pivotLength > 0.0f ? component / pivotLength * leafSize : 0.0f;
+						}
+						const float leafReach{ std::sqrt(pivotOffset[0] * pivotOffset[0] + pivotOffset[1] * pivotOffset[1] + pivotOffset[2] * pivotOffset[2]) };
+						float wind[3]{ range(-1.0f, 1.0f), range(-0.3f, 0.3f), range(-1.0f, 1.0f) };
+						const float windLength{ std::sqrt(wind[0] * wind[0] + wind[1] * wind[1] + wind[2] * wind[2]) };
+						if (windLength < 1e-3f)
+						{
+							continue;
+						}
+						for (float& component : wind)
+						{
+							component /= windLength;
+						}
+						std::vector<uint32_t> io(25, 0);
+						for (uint32_t axis = 0; axis < 3; ++axis)
+						{
+							io[axis] = F2U(position[axis]);
+							io[3 + axis] = F2U(pivotOffset[axis]);
+							io[8 + axis] = F2U(wind[axis]);
+							io[11 + axis] = F2U(center[axis]);
+						}
+						io[6] = F2U(unit());
+						io[7] = kind;
+						io[14] = F2U(radius);
+						io[15] = F2U(range(0.0f, Math::TwoPi));
+						io[16] = F2U(range(0.0f, 5000.0f));
+						io[17] = F2U(range(0.0f, 4.0f));
+						io[18] = F2U(gust);
+						io[19] = F2U(strength);
+						io[20] = F2U(leafReach);
+						ASSERT_TRUE(SlangCpuKernels::Get().Run("TestFoliageWindDisplace", io)) << SlangCpuKernels::Get().Error();
+						if (strength <= 0.0f)
+						{
+							// 無風(本体は呼び出し側が弾くので評価しない)= 上界は 0。
+							ASSERT_EQ(U2F(io[24]), 0.0f);
+							continue;
+						}
+						const double dx{ static_cast<double>(U2F(io[21])) - position[0] };
+						const double dy{ static_cast<double>(U2F(io[22])) - position[1] };
+						const double dz{ static_cast<double>(U2F(io[23])) - position[2] };
+						const double moved{ std::sqrt(dx * dx + dy * dy + dz * dz) };
+						const double bound{ U2F(io[24]) };
+						// 上界は実数演算での変位の上界。動いた距離は「位置 + 変位」を float で足してから引いて測るので、
+						// 座標の大きさに比例する丸め(1 ulp 級)ぶんの余白を見る(この丸めは上界に含めない。MeshletRevision.md A2)。
+						const double rounding{ 4e-7 * (std::fabs(position[0]) + std::fabs(position[1]) + std::fabs(position[2]) + radius + leafReach) };
+						ASSERT_LE(moved, bound + rounding) << "strength=" << strength << " gust=" << gust << " radius=" << radius
+							<< " kind=" << kind << " leafReach=" << leafReach;
+						if (bound > 0.0)
+						{
+							worstRatio = (std::max)(worstRatio, moved / bound);
+						}
+						++samples;
+					}
+				}
+			}
+		}
+		std::printf("[foliagewind] samples=%u 変位 / 上界 の最大 = %.3f\n", samples, worstRatio);
+		// 上界が緩すぎない(最悪で上界の 3 割以上まで実際に動く)。
+		EXPECT_GT(worstRatio, 0.3);
+	}
+
 	// 位置量子化の往復: **C++ の ComputeMeshVertexQuantization/PackMeshVertex(encode)とシェーダの
 	// DequantizeMeshVertexPosition(decode)が一致する**ことを検証(16B フォーマットの凍結契約)。
 	// 誤差上限 = 格子 step の半分(丸め)。格子に正確に乗る座標(テスト用クアッドの ±0.5 等)は**厳密一致**
@@ -945,7 +1060,7 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 	TEST_F(MeshVertexPackCpuTest, QuantizedPositionRoundTripThroughShaderDecode)
 	{
 		const auto roundTrip{ [&](const float boundsMin[3], const float boundsMax[3],
-			float x, float y, float z, bool expectExact)
+			float x, float y, float z, bool expectExact, const float toleranceFloor = 0.0f)
 		{
 			const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(boundsMin, boundsMax) };
 			StaticMeshVertex v{};
@@ -963,7 +1078,13 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 			io[6] = F2U(quant.step);
 			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestDequantizePosition", io)) << SlangCpuKernels::Get().Error();
 			const float decoded[3]{ U2F(io[7]), U2F(io[8]), U2F(io[9]) };
-			const float tolerance{ expectExact ? 1e-6f : quant.step * 0.5f + 1e-5f };
+			// C++ の正典の復号(cook が境界を作るときに使う「描く位置」)はシェーダの復号とビット一致する。
+			float cpuDecoded[3];
+			DecodeMeshVertexPosition(s, quant, cpuDecoded);
+			EXPECT_EQ(std::memcmp(decoded, cpuDecoded, sizeof(decoded)), 0)
+				<< "shader " << decoded[0] << "," << decoded[1] << "," << decoded[2]
+				<< " / cpu " << cpuDecoded[0] << "," << cpuDecoded[1] << "," << cpuDecoded[2];
+			const float tolerance{ expectExact ? 1e-6f : (std::max)(quant.step * 0.5f + 1e-5f, toleranceFloor) };
 			EXPECT_NEAR(decoded[0], x, tolerance) << "step=" << quant.step;
 			EXPECT_NEAR(decoded[1], y, tolerance) << "step=" << quant.step;
 			EXPECT_NEAR(decoded[2], z, tolerance) << "step=" << quant.step;
@@ -989,6 +1110,14 @@ void TestDecodeTangentFrame(uint3 tid : SV_DispatchThreadID)
 		const MeshVertexQuantization hugeQuant{
 			roundTrip(hugeMin, hugeMax, 123.456f, -7.89f, 42.0f, /*expectExact=*/false) };
 		EXPECT_LT(hugeQuant.exponent, kMeshVertexLatticeExponent) << "範囲超過でフォールバックしていない";
+
+		// 原点から遠い小さなメッシュ: 格子 index が 2^24 を超え、bias の float 化が丸まる。往復の誤差は step/2 を超えうるが
+		// (上界は MeshVertexQuantizationSlack)、C++ とシェーダの復号はここでもビット一致する。
+		const float farMin[3]{ 20000.0f, -9001.0f, 15000.0f };
+		const float farMax[3]{ 20009.0f, -8995.0f, 15007.0f };
+		const MeshVertexQuantization farQuant{ ComputeMeshVertexQuantization(farMin, farMax) };
+		roundTrip(farMin, farMax, 20003.141f, -8997.77f, 15004.2f, /*expectExact=*/false,
+			MeshVertexQuantizationSlack(farQuant, farMin, farMax));
 	}
 
 	// VisBuffer リゾルブの透視補正バリセントリック。**near またぎ三角形(w<=0 頂点)でも破綻しない**ことを

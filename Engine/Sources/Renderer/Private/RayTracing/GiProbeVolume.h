@@ -8,6 +8,11 @@
 #include <cstdint>
 #include <vector>
 
+namespace zen::generated::targets::windows_dx12
+{
+	struct gProbeBakeCB; // ZenShaderCompiler 生成のパス定数ミラー(Passes/ProbeBake)
+}
+
 namespace zen
 {
 	class RayTracingScene;
@@ -58,6 +63,8 @@ namespace zen
 			_volumeBaking = false;
 			_poolSweepDone[0] = false;
 			_poolSweepDone[1] = false;
+			_dynamic = false;
+			_dynamicCleared = false;
 		}
 
 		/**
@@ -80,7 +87,7 @@ namespace zen
 		* AABB が重なるセル=L0、近傍=L1、それ以遠=L2 のブリックを配置する。総プローブ数が上限を
 		* 超える場合は最小間隔を自動で広げる。
 		* ベイクは kBounceSweeps 回自動で繰り返す(スイープ n は n-1 の結果をヒット面の間接光源に
-		* 使う=1 コマンドで多バウンス。Unity/UE のベイクと同じ体験)。
+		* 使う=1 コマンドで多バウンス)。
 		*/
 		void RequestVolumeBake(Span<const GeometryBounds> bounds, float minSpacing);
 
@@ -92,13 +99,68 @@ namespace zen
 		void PrepareFrame();
 
 		/**
+		* ヒット面を照らす点光源・スポットライト(シーンのライト feature が持つ GPU バッファと件数)。
+		* 件数は kMaxLocalLightsPerHit で頭打ち(ヒット 1 点につきライトごとにシャドウレイを 1 本撃つため)。超えた分は評価されない。
+		*/
+		struct LocalLights final
+		{
+			uint32_t pointBufferSrv{ 0xFFFFFFFFu };
+			uint32_t pointCount{ 0 };
+			uint32_t spotBufferSrv{ 0xFFFFFFFFu };
+			uint32_t spotCount{ 0 };
+		};
+		static constexpr uint32_t kMaxLocalLightsPerHit{ 16 }; // 点 + スポットの合計
+
+		/**
 		* ボリュームベイクのタイムスライス(1 フレーム kProbesPerFrame 個)。要求消化中のみパスを積む。
 		* materials = ヒットのベースカラー・マスクの所在の読み先(MaterialSystem::GraphRef。無効 = 灰・不透明)。
 		*/
 		void AddVolumePass(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
-			uint32_t skyCubeSrv, uint32_t fallbackShSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance);
+			uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance,
+			const LocalLights& localLights);
 
 		[[nodiscard]] bool HasPendingVolumeWork() const noexcept { return _volumeBaking; }
+
+		// ---- 動的更新(r.GI.Dynamic。Docs/Design/DynamicGlobalIlluminationPlan.md D1〜D7) ----
+		// 静的ベイク(全スイープで焼いて公開)とは別の状態。1 つのボリュームはどちらか一方を取る:
+		//   - 動的: 正本 1 本を毎フレーム少しずつ更新し続ける(巡回)。ライト・形状の変化へ再ベイク操作なしに追従する。
+		//   - 動的の開始 = 配置を構築して凍結し、正本をゼロで埋める。そこから各プローブの準備度が上がり、消費側は空 SH から連続に移る。
+		//   - gi.bakevolume は静的へ切り替える(r.GI.Dynamic が 1 のままでも静的のまま)。動的へ戻すのは gi.clearprobe か、
+		//     r.GI.Dynamic の入れ直し(0 → 1)。どちらも動的が履歴なしで始まり直す。
+		/** r.GI.Dynamic が 1 か(シーンの opt-in = RenderScene::GiProbeBakeEnabled は呼び出し側が見る)。 */
+		[[nodiscard]] static bool DynamicRequested() noexcept;
+		/** 動的更新の配置の最小プローブ間隔(r.GI.Dynamic.MinSpacing)。 */
+		[[nodiscard]] static float DynamicMinSpacing() noexcept;
+		/** 静的の焼き上がりも、静的ベイクの進行も、動的更新も無い(= 動的更新を自動で始めてよい)。 */
+		[[nodiscard]] bool IsEmpty() const noexcept { return !_dynamic && !_volumeBaking && !_volumeReady; }
+		[[nodiscard]] bool IsDynamic() const noexcept { return _dynamic; }
+		/**
+		* 「動的更新を望むか」(CVar × シーンの opt-in)を毎フレーム渡す。偽 → 真へ変わったフレームだけ true を返す
+		* (= r.GI.Dynamic を入れ直した。呼び出し側は静的の焼き上がりを破棄して動的を履歴なしから始める)。
+		*/
+		[[nodiscard]] bool NoteDynamicWanted(const bool wanted) noexcept
+		{
+			const bool risingEdge{ wanted && !_dynamicWantedLastFrame };
+			_dynamicWantedLastFrame = wanted;
+			return risingEdge;
+		}
+		/**
+		* 配置を構築して動的更新を始める(bounds・minSpacing は RequestVolumeBake と同じ)。構築できなければ(ジオメトリ無し・上限超過)
+		* 何も始めない(IsDynamic() は false のまま)。
+		*/
+		void StartDynamic(Span<const GeometryBounds> bounds, float minSpacing);
+		/**
+		* 動的更新の 1 フレームぶん(エンジンフレーム 1 回。view の数に依らない)。初回は正本のゼロ埋めだけを積む。
+		* 以後は「更新(正本を読み、生の結果をステージングへ)→ 反映(ステージングを正本へ混ぜる)」を積む。
+		*/
+		void AddDynamicUpdatePasses(RenderGraph& graph, const RayTracingScene& rtScene, const MaterialBufferRef& materials,
+			uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance, const LocalLights& localLights);
+		/** 診断: 配置を採用した回数(静的ベイクの開始・動的更新の開始のたびに進む。拒否・スキップでは進まない)。 */
+		[[nodiscard]] uint64_t LayoutGeneration() const noexcept { return _layoutGeneration; }
+		/** 診断: 動的更新を積んだ回数(エンジンフレーム単位。複数 view でも増えないことをテストが確かめる)。 */
+		[[nodiscard]] uint64_t DynamicUpdateFrames() const noexcept { return _dynamicUpdateFrames; }
+		/** 診断: 全プローブが 1 回ずつ更新されるまでのフレーム数の上限(巡回の周期)。動的でなければ 0。 */
+		[[nodiscard]] uint32_t DynamicCycleFrames() const noexcept { return _dynamic ? _dynamicCycleFrames : 0; }
 
 		/** ライティングがサンプル可能か(ベイク完了 + フレームデータ準備済み)。 */
 		[[nodiscard]] bool VolumeSampleReady() const noexcept { return _volumeReady && _frameDataValid; }
@@ -127,7 +189,9 @@ namespace zen
 
 	private:
 		static constexpr uint32_t kProbesPerFrame{ 64 };      // タイムスライス(64×16384 レイ/フレーム)
-		static constexpr uint32_t kBounceSweeps{ 2 };         // 1 コマンドの自動バウンス回数
+		// 1 コマンドの自動スイープ回数。1 回目 = 直接光の反射と空だけ(ヒット面の間接光は 0)、2 回目以降が前回の結果を間接光源にする
+		// = 3 回で「空 → 面 → 面」の 2 回反射まで入る(ヒット面へ空 SH を足していた頃の 2 回と同じ次数)。
+		static constexpr uint32_t kBounceSweeps{ 3 };
 		static constexpr uint32_t kProbesPerBrick{ 64 };      // 4×4×4
 		static constexpr uint32_t kMaxIndexCellsPerAxis{ 64 };
 		static constexpr uint32_t kMaxTotalProbes{ 65536 };   // プール上限 65536×416B ≈ 27MB
@@ -142,7 +206,14 @@ namespace zen
 		static_assert(sizeof(BrickMeta) == 16, "BrickMeta must match float4 in shaders");
 
 		rhi::Device& _device;
+		/** ベイクと動的更新が共有するトレースの定数(TLAS・空・太陽・ライト・配置)を詰める。書き先・レイ数・対象範囲は呼び出し側。 */
+		void FillTraceConstants(generated::targets::windows_dx12::gProbeBakeCB& constants, const RayTracingScene& rtScene,
+			uint32_t skyCubeSrv, const Vector3f& sunDirection, const Vector3f& sunIlluminance, const LocalLights& localLights);
+
 		rhi::PipelineHandle _volumePipeline{};        // CsProbeVolumeBake
+		rhi::PipelineHandle _clearPipeline{};         // CsProbeVolumeClear(動的: 正本のゼロ埋め)
+		rhi::PipelineHandle _updatePipeline{};        // CsProbeVolumeUpdate(動的: トレース → ステージング)
+		rhi::PipelineHandle _commitPipeline{};        // CsProbeVolumeCommit(動的: ステージング → 正本)
 		rhi::PipelineHandle _debugSpheresPipeline{};  // GiProbeDebug(デバッグ球・HDR ラスタ)
 
 		// CPU レイアウト(RequestVolumeBake が構築、PrepareFrame が毎フレームトランジェントへ上げる)。
@@ -174,7 +245,19 @@ namespace zen
 		bool _volumeBaking{ false };
 		bool _volumeReady{ false };
 
+		// 動的更新の状態。正本 = _pools[0](_poolFront = 0 固定)。ステージング = 1 フレームの更新上限ぶんの生の結果。
+		// (_pools[1] は静的ベイク用に確保されたまま使わない。動的専用の確保へ分けるのは後続。)
+		bool _dynamic{ false };
+		bool _dynamicWantedLastFrame{ false };  // NoteDynamicWanted の前フレームの値
+		bool _dynamicCleared{ false };          // 正本のゼロ埋めを積んだか(確保直後のメモリは不定 = 必ず埋めてから読む)
+		rhi::BufferHandle _staging{};
+		uint32_t _stagingCapacityProbes{ 0 };
+		uint64_t _dynamicUpdateFrames{ 0 };
+		uint32_t _dynamicCycleFrames{ 0 };      // 総数 ÷ 1 フレームの更新数(切り上げ)。開始時と毎回の更新で更新する
+		uint64_t _layoutGeneration{ 0 };        // 配置を採用するたびに進む(拒否・スキップでは進まない)
+
 		bool _debugSkipLogged{ false }; // デバッグ球を描けない理由の 1 回だけログ(状態が直れば戻る)
+		bool _lightLimitLogged{ false }; // ライト件数が kMaxLocalLightsPerHit を超えたときの 1 回だけログ(収まれば戻る)
 
 		// コンソール要求の消化済み世代(グローバルカウンタと比較する。シーンごとに 1 回ずつ取り込む)。
 		// 生成時にその時点の世代で初期化する(コンストラクタ)= 要求は発行時に存在するシーンだけが受ける。0 で始めると、

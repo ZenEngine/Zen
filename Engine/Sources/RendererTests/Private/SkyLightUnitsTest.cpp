@@ -22,6 +22,7 @@
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h> // gViewParamsCB(PerView 定数のミラー)
+#include <Passes/SkyLightCapture.CsSkyViewToCube.g.h> // SkyAtmosphereConstants(手続きスカイのキャプチャの入力)
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 #include "TestUniformCube.h"
@@ -188,6 +189,151 @@ namespace zen::test
 	}
 
 	// ================================================================================================
+	// 手続きスカイの IBL は**空の入力が変わったときだけ**焼き直す(止まった空で毎フレーム SH9 + プリフィルタを焼かない)。
+	// 入力 = 大気の媒質・太陽・カメラ高度(10 m 刻み)。視線の向き・画面解像度・水平位置では焼き直さない。
+	// 検証: SkyView LUT を赤で焼いた後に LUT だけ青へ差し替える。焼き直さなければ SH は赤のまま、焼き直せば青になる。
+	// ================================================================================================
+	namespace
+	{
+		using SkyAtmosphereConstantsMirror = generated::targets::windows_dx12::SkyAtmosphereConstants;
+
+		[[nodiscard]] SkyAtmosphereConstantsMirror MakeSkyCaptureConstants(const float altitudeKm)
+		{
+			SkyAtmosphereConstantsMirror c{};
+			c.bottomRadiusKm = 6360.0f;
+			c.topRadiusKm = 6460.0f;
+			c.cameraPosKm = Vector3f{ 0.0f, 6360.0f + altitudeKm, 0.0f };
+			c.sunDirection = Vector3f{ 0.0f, 1.0f, 0.0f };
+			c.sunIlluminance = Vector3f{ 1.0f, 1.0f, 1.0f };
+			c.skyViewLutSize = Vector2f{ 192.0f, 108.0f };
+			c.screenResolution = Vector2f{ 1920.0f, 1080.0f };
+			c.skyInvViewProjCol0 = Vector4f{ 1.0f, 0.0f, 0.0f, 0.0f };
+			return c;
+		}
+	}
+
+	TEST_F(SkyLightUnitsTest, ProceduralSkyRecapturesOnlyWhenTheSkyInputsChange)
+	{
+		// 一様な SkyView LUT(192x108・RGBA16F)を色ごとに作る。
+		const auto makeLut = [&](const float r, const float g, const float b) -> rhi::TextureHandle
+		{
+			rhi::TextureCreateDesc desc{};
+			desc.width = 192;
+			desc.height = 108;
+			desc.format = rhi::TextureFormat::R16G16B16A16_Float;
+			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+			desc.debugName = u8"SkyRecaptureTestLut";
+			const rhi::TextureHandle texture{ _device->CreateTexture(desc) };
+			_textures.push_back(texture);
+			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
+			const rhi::BufferHandle staging{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"SkyRecaptureTestStaging" }) };
+			_buffers.push_back(staging);
+			uint8_t* mapped{ static_cast<uint8_t*>(_device->GetMappedAddress(staging)) };
+			const uint16_t texel[4]{ FloatToHalf(r), FloatToHalf(g), FloatToHalf(b), FloatToHalf(1.0f) };
+			for (uint32_t y{ 0 }; y < desc.height; ++y)
+			{
+				for (uint32_t x{ 0 }; x < desc.width; ++x)
+				{
+					std::memcpy(mapped + y * layout.rowPitchInBytes + x * sizeof(texel), texel, sizeof(texel));
+				}
+			}
+			rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
+			context->CopyBufferToTexture(texture, 0, 0, staging, 0);
+			context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvCompute });
+			rhi::CommandContext* contexts[]{ context };
+			_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			return texture;
+		};
+		const rhi::TextureHandle redLut{ makeLut(1.0f, 0.0f, 0.0f) };
+		const rhi::TextureHandle blueLut{ makeLut(0.0f, 0.0f, 1.0f) };
+
+		const auto capture = [&](const rhi::TextureHandle lut, const SkyAtmosphereConstantsMirror& constants)
+		{
+			_device->BeginFrame();
+			RenderGraph graph{ *_device, *_pool };
+			const RGTextureHandle lutHandle{ graph.ImportTexture(u8"SkyRecaptureTestLut", lut, _device->GetTextureDesc(lut),
+				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+			_feature->CaptureFromSkyView(graph, lutHandle,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&constants), sizeof(constants) });
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			_device->EndFrame();
+		};
+		// SH の DC 成分の赤と青の比(> 1 = 赤い LUT から焼いた / < 1 = 青い LUT から焼いた)。
+		const auto redOverBlue = [&]() -> float
+		{
+			constexpr size_t kShBytes{ 9 * 4 * sizeof(float) };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kShBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SkyRecaptureShReadback" }) };
+			_buffers.push_back(readback);
+			rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->CopyBuffer(readback, 0, _feature->IrradianceShBuffer(), 0, kShBytes);
+			rhi::CommandContext* contexts[]{ context };
+			_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			float coefficients[9 * 4]{};
+			std::memcpy(coefficients, _device->GetMappedAddress(readback), kShBytes);
+			std::printf("[sky recapture] SH0 rgb = %g %g %g\n", coefficients[0], coefficients[1], coefficients[2]);
+			return coefficients[0] / (std::max)(coefficients[2], 1.0e-12f);
+		};
+
+		const SkyAtmosphereConstantsMirror base{ MakeSkyCaptureConstants(0.002f) };
+		capture(redLut, base);
+		ASSERT_TRUE(_feature->IsCaptured());
+		ASSERT_GT(redOverBlue(), 10.0f) << "前提: 赤い LUT から焼けている";
+
+		capture(blueLut, base);
+		EXPECT_GT(redOverBlue(), 10.0f) << "空の入力が同じなのに焼き直した";
+
+		SkyAtmosphereConstantsMirror viewOnly{ base };
+		viewOnly.skyInvViewProjCol0 = Vector4f{ 0.0f, 1.0f, 0.0f, 0.0f }; // 視線の向き
+		viewOnly.screenResolution = Vector2f{ 1280.0f, 720.0f };
+		viewOnly.cameraPosKm = Vector3f{ 0.5f, std::sqrt(6360.002f * 6360.002f - 0.25f), 0.0f }; // 水平位置だけ(高度は同じ)
+		capture(blueLut, viewOnly);
+		EXPECT_GT(redOverBlue(), 10.0f) << "視線の向き・解像度・水平位置だけの変化で焼き直した";
+
+		capture(blueLut, MakeSkyCaptureConstants(0.006f)); // +4 m
+		EXPECT_GT(redOverBlue(), 10.0f) << "数 m の上下で焼き直した";
+		capture(blueLut, MakeSkyCaptureConstants(0.0105f)); // +8.5 m(焼いたときから 10 m 未満)
+		EXPECT_GT(redOverBlue(), 10.0f) << "焼いたときから 10 m 未満の上下で焼き直した";
+
+		capture(blueLut, MakeSkyCaptureConstants(0.030f)); // +28 m
+		EXPECT_LT(redOverBlue(), 0.1f) << "カメラ高度が変わったのに焼き直していない";
+
+		capture(redLut, MakeSkyCaptureConstants(0.030f));
+		EXPECT_LT(redOverBlue(), 0.1f) << "(再確認)同じ入力では焼き直さない";
+		SkyAtmosphereConstantsMirror sunMoved{ MakeSkyCaptureConstants(0.030f) };
+		sunMoved.sunDirection = Vector3f{ 0.0f, 0.8f, 0.6f };
+		capture(redLut, sunMoved);
+		EXPECT_GT(redOverBlue(), 10.0f) << "太陽が動いたのに焼き直していない";
+		SkyAtmosphereConstantsMirror mediumChanged{ sunMoved };
+		mediumChanged.rayleighScattering = Vector3f{ 0.0058f, 0.0135f, 0.0331f };
+		capture(blueLut, mediumChanged);
+		EXPECT_LT(redOverBlue(), 0.1f) << "大気の媒質が変わったのに焼き直していない";
+
+		// 同じフレームに高度の違うビューが 2 つ: 最初のビューだけが判定する(2 つ目で焼き直して上書きしない)。
+		{
+			_device->BeginFrame();
+			const SkyAtmosphereConstantsMirror firstView{ MakeSkyCaptureConstants(0.200f) };
+			const SkyAtmosphereConstantsMirror secondView{ MakeSkyCaptureConstants(0.500f) };
+			RenderGraph graph{ *_device, *_pool };
+			const RGTextureHandle redHandle{ graph.ImportTexture(u8"SkyRecaptureTestLutRed", redLut, _device->GetTextureDesc(redLut),
+				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+			const RGTextureHandle blueHandle{ graph.ImportTexture(u8"SkyRecaptureTestLutBlue", blueLut, _device->GetTextureDesc(blueLut),
+				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+			_feature->CaptureFromSkyView(graph, redHandle,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&firstView), sizeof(firstView) });
+			_feature->CaptureFromSkyView(graph, blueHandle,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&secondView), sizeof(secondView) });
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			_device->EndFrame();
+		}
+		EXPECT_GT(redOverBlue(), 10.0f) << "同じフレームの 2 つ目のビュー(別の高度)で焼き直して上書きした";
+	}
+
+	// ================================================================================================
 	// 背景パスの**画素**。IBL 側(上のテスト群)と違い、ここは SkyNode が背景へ渡す係数の取り違え
 	// — 生の環境強度を渡すと背景だけが単位換算のぶんズレ、映り込みと背景が食い違う — を捕まえる。
 	// 実パイプラインを 1 フレーム回し、ジオメトリの無い画素(= 背景)の HDR シーンカラーを読み戻す。
@@ -265,7 +411,7 @@ namespace zen::test
 	TEST(SkyLightUnitsPipeline, EnvironmentBackgroundPixelCarriesTheSameUnitConversionAsTheIbl)
 	{
 		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Full, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+			.validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

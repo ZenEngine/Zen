@@ -53,6 +53,12 @@ namespace zen
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
 			const VisBufferOutput& hwTarget);
 
+		/**
+		* 検証用: true = 全三角形を near クリップの経路で処理する(投影済みの頂点を使う早道を通さない)。
+		* 早道と結果がビット一致することをテストで比べるためのスイッチ。本番は既定(false)のまま。
+		*/
+		void SetForceClipPathForTests(const bool force) noexcept { _forceClipPath = force; }
+
 	private:
 		/**
 		* 共通部: 64bit SW バッファ確保 → 0 クリア → SW ラスタ(DispatchIndirect)。AddPass(全 SW)と
@@ -64,6 +70,7 @@ namespace zen
 			bool useSlotClass, const char8_t* bufferName);
 
 		rhi::Device& _device;
+		bool _forceClipPath{ false };
 		rhi::PipelineHandle _clearPipeline{};      // 64bit バッファ 0 クリア(compute)
 		rhi::PipelineHandle _rasterPipeline{};     // SW ラスタ(compute・InterlockedMax64)
 		rhi::PipelineHandle _materializePipeline{}; // 64bit → R32_UINT + SV_Depth(graphics fullscreen・Always/Clear)
