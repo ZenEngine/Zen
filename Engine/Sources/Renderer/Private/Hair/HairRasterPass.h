@@ -54,7 +54,9 @@ namespace zen
 		float thickWidth{ 0.0f };
 		// 64bit のアトミックが使える機種でも 32bit の経路(CsHairRaster32)を使う(検証用。使えない機種は常に 32bit)。
 		bool force32BitAtomics{ false };
-		// 計測用の切り分け(HairRaster.slang の kHairExperiment*。見た目が変わるので製品では 0)。
+		// 被覆の計算の切り替え(HairRaster.slang の kHairExperiment* と同じビット)。製品で使うのは kCoverageApproximate だけ
+		// (`r.Hair.Coverage 1` = Wu 型の線。他は計測の切り分け用で見た目が崩れる)。
+		static constexpr uint32_t kCoverageApproximate{ 1u << 3 };
 		uint32_t experimentFlags{ 0 };
 		// 計測用: 何段目まで積むか(1 = クリア … 7 = 全部。段の番号は HairRaster.slang 冒頭)。途中で止めると出力は未定義。
 		uint32_t stageLimit{ 7 };

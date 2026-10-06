@@ -1,3 +1,4 @@
+#include "TestBenchDevice.h" // 計測用のデバイス(検証なし)
 #include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -74,8 +75,7 @@ namespace zen::test
 			GTEST_SKIP() << "Cooked ディレクトリなし";
 		}
 
-		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
-			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		std::unique_ptr<rhi::Device> device{ CreateBenchDevice() };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

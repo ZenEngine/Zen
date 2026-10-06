@@ -36,6 +36,8 @@ namespace zen
 			u8"髪のラスタ: 手前からの打ち切り(画素の透過率がこれを下回ったら奥の断片を捨てる)。0 = しない(既定。計測で利得なし)");
 		CVarInt GCVarHairAtomics32(u8"r.Hair.Atomics32", 0,
 			u8"髪のラスタ: 1 = 64bit のアトミックが使える機種でも 32bit の経路を使う(検証用)");
+		CVarInt GCVarHairCoverage(u8"r.Hair.Coverage", 0,
+			u8"髪のラスタの被覆: 0 = 厳密(帯と画素の重なり面積。端と継ぎ手も厳密) 1 = 近似(1 歩 2 画素の線形の重み。約 30% 速いが輪郭が少しぼけ、端と継ぎ手は丸めない)");
 
 		/** 境界箱を包む球の、画面上の直径(画素)の見積もり(視点に一番近い点で)。球の中に視点があれば無限大。 */
 		[[nodiscard]] float ProjectedDiameter(const RenderView& view, const HairInstanceView& instance)
@@ -154,6 +156,7 @@ namespace zen
 		rasterSettings.maxEntries = static_cast<uint32_t>(std::clamp(GCVarHairMaxTileEntries.Get(), 1024, 64'000'000));
 
 		rasterSettings.force32BitAtomics = GCVarHairAtomics32.Get() != 0;
+		rasterSettings.experimentFlags = GCVarHairCoverage.Get() != 0 ? HairRasterSettings::kCoverageApproximate : 0u;
 		// 速度バッファがあるフレーム(TAA 等)だけ、髪の画素の速度を書く。
 		const RGTextureHandle velocity{ OptionalProduct<VelocityProduct>(ctx) };
 		const float thickWidth{ _thickPass->IsValid() ? GCVarHairThickWidth.Get() : 0.0f };

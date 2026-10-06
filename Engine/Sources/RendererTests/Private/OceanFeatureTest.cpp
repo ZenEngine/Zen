@@ -1,3 +1,4 @@
+#include "TestBenchDevice.h" // 計測用のデバイス(検証なし)
 #include <ZnRenderer/OceanFeature.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/RenderScene.h>
@@ -557,8 +558,7 @@ namespace zen::test
 
 	TEST(OceanPerformance, DISABLED_SteadyStateWaterCost)
 	{
-		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		std::unique_ptr<rhi::Device> device{ CreateBenchDevice() };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -789,8 +789,7 @@ namespace zen::test
 	//   負例: magic を壊したブロック = 診断マゼンタ(判定を消すと、壊れたブロックのまま bindless 参照へ進んで普通の水面になり落ちる)。
 	TEST(OceanResolvePipeline, OpaqueVisBufferOceanChecksSlotMagic)
 	{
-		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(
-			rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		std::unique_ptr<rhi::Device> device{ CreateBenchDevice() };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

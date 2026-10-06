@@ -1,3 +1,4 @@
+#include "TestBenchDevice.h" // 計測用のデバイス(検証なし)
 #include <ZnRenderer/RiverFeature.h>
 #include <ZnRenderer/RiverFlowBake.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -54,8 +55,7 @@ namespace zen::test
 
 	TEST(RiverPerformance, DISABLED_SteadyStateWaterCost)
 	{
-		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		std::unique_ptr<rhi::Device> device{ CreateBenchDevice() };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";

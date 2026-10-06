@@ -37,6 +37,9 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
 - **描画・ストリーミング・アセット読み込みを変えたら** `.\Verify.ps1 -SkipTests -RenderChecks` も回す(実アセットで撮影して比べる。
   `Docs/Design/RenderCheck.md`。GPU と cooked のある検証機のみ)。シナリオのしきい値や許可した警告(`allowedWarnings`)を
   緩めて通すのは禁止(緩める必要があるなら理由を書いてユーザーに確認)。将来の Golden 画像の更新も、差分画像を添えてユーザーの承認を得る。
+- **計測用のテスト(数値を出すだけで合否判定が無いもの)は `DISABLED_` を付けて opt-in にし、合否のテストと分ける。**
+  デバイスは `CreateBenchDevice()`(`RendererTests/Private/TestBenchDevice.h`。D3D12 の検証なし)で作る。`ValidationLevel::Full` は
+  GPU ベース検証を有効にしてシェーダが数倍遅くなる(髪 1.3 倍・肌 3〜7 倍)ので、合否のテストの fixture を計測に流用しない。
 - テスト exe は常に無人実行(`EnableUnattendedMode`)。assert/abort/クラッシュで窓を出さず、非ゼロ終了+stderr に診断
   (assert・未処理例外はスタック付き)を残す。窓で止まる・黙って SKIP する経路を作らない。
   未処理例外は環境変数 `ZEN_CRASH_DUMP_DIR` があればそこへミニダンプも書く(Verify.ps1 は `Saved\Verify\<日時>\<exe名>.crash\`、

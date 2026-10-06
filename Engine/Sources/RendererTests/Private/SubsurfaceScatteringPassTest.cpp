@@ -1,3 +1,4 @@
+#include "TestBenchDevice.h" // 計測用のデバイス(検証なし)
 #include "Lighting/SubsurfaceScatteringPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -71,12 +72,16 @@ namespace zen::test
 		class SubsurfaceScatteringPassTest : public ::testing::Test
 		{
 		protected:
-			[[nodiscard]] virtual rhi::ValidationLevel ValidationLevel() const { return rhi::ValidationLevel::Full; }
+			/** 合否のテストは検証つき。計測(Bench)は CreateBenchDevice(検証なし)で上書きする。 */
+			[[nodiscard]] virtual std::unique_ptr<rhi::Device> CreateDevice() const
+			{
+				return rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = rhi::ValidationLevel::Full,
+					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
+			}
 
 			void SetUp() override
 			{
-				_device = rhi::CreateDevice(rhi::DeviceDesc{ .validationLevel = ValidationLevel(),
-					.rootSignature = zen::MakeGlobalRootSignatureDesc() });
+				_device = CreateDevice();
 				if (!_device)
 				{
 					GTEST_SKIP() << "RHI デバイスを生成できません。";
@@ -451,14 +456,11 @@ namespace zen::test
 			std::vector<rhi::BufferHandle> _buffers{};
 		};
 
-		/**
-		* 計測用の fixture: D3D12 の検証を切る(ValidationLevel::Full は GPU ベース検証を有効にし、シェーダに検査コードが入って
-		* 数倍遅くなる = 計測の値が本番と違う)。合否を見るテストは Full のまま。
-		*/
+		/** 計測用の fixture: デバイスは CreateBenchDevice(検証なし。TestBenchDevice.h)。 */
 		class SubsurfaceScatteringPassBench : public SubsurfaceScatteringPassTest
 		{
 		protected:
-			[[nodiscard]] rhi::ValidationLevel ValidationLevel() const override { return rhi::ValidationLevel::Disabled; }
+			[[nodiscard]] std::unique_ptr<rhi::Device> CreateDevice() const override { return CreateBenchDevice(); }
 		};
 
 		/** 表: 枠 0 = 既定(r.SSS.* の既定値と同じ)、枠 3 = 拡散距離 3 倍、枠 255 = 青が最大(赤が最大でないプロファイル)。 */

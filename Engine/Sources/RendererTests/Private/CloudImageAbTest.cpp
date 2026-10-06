@@ -1,3 +1,4 @@
+#include "TestBenchDevice.h" // 計測用のデバイス(検証なし)
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
@@ -180,8 +181,7 @@ namespace zen::test
 	//   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=CloudImageAb.*
 	TEST(CloudImageAb, DISABLED_ConvergedFrameAcrossSunElevations)
 	{
-		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
-			.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		std::unique_ptr<rhi::Device> device{ CreateBenchDevice() };
 		if (!device)
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
