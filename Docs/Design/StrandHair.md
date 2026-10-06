@@ -105,6 +105,20 @@ cook(新モジュール `GroomCook`。MeshCook と同じく DLL でエディタ/
 - **テスト用の手続き生成**(H0): `GroomCook` に「球面から外向きに n 本・長さ・巻き・乱れ」を作る生成器を持つ。
   外部資産無しで cook〜描画〜RenderCheck が回る。
 
+**いまの実装**(2026-10-06。`Engine/Sources/GroomAlembic`。テスト `GroomAlembicTests` 4 件):
+- Alembic 1.8(Ogawa のみ・静的 lib。ZenThirdparty の CMake フローでビルドしたプレビルト = `Engine/Thirdparty/alembic`)。
+  Alembic は例外を使うので、例外を有効にした静的 lib `GroomAlembic` に隔離し、境界関数 `ImportGroomAlembic` だけを公開する
+  (例外は外へ出さず ok / error で返す。ImageExr と同じ形)。cook 側(`ModuleRole.Cook`)だけがリンクする。
+- 読むもの: 全ての `ICurves` を、親の `IXform` を掛けたワールド位置で 1 つの `GroomSource` に集める。幅(widths = 直径)は
+  頂点 / 曲線 / 定数のスコープ。属性は `groom_group_id`(曲線ごとの整数 → グループ)と `groom_root_uv`(曲線ごとの 2 次元)だけ。
+  幅が無ければ設定の既定の半径。単位は設定の倍率(`unitScale`。Maya の既定 = 0.01)。読む時刻を選べる。
+  ファイルは自分でストリームを開いて渡す(Alembic の文字列パスは狭い文字 = 日本語のパスが開けない)。
+- **既知の近似・未**: 3 次の曲線(B スプライン / ベジエ)は制御点を折れ線として読む(数は結果に出す)。軸の変換は無し
+  (Zen と同じ Y 上を前提)。色・粗さ・ガイド印・ガイドの重み・クランプ id・AO の属性は未。頂点ごとの group / UV は未。
+  エディタの資産(`Groom`)と取り込みの入口(.abc → GroomCook → product)は未 = いまはコードから呼べるだけ。
+- 新しい機械でビルドするには、`Engine/Thirdparty/alembic` のプレビルトが要る(ZenThirdparty の zip を作り直して
+  `ZenDeps.json` の URL と SHA512 を更新するまでは、手で置く)。
+
 ### 2.4 GroomBinding(H3)
 
 - cook: 各ストランドの根から対象メッシュ(バインド姿勢)へ最近傍の三角形を探す(根の位置から髪の向きと逆向きにレイ。外れたら

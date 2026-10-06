@@ -63,6 +63,8 @@ Engine/Thirdparty/Imath/*
 !Engine/Thirdparty/Imath/Imath.sharpmake.cs
 Engine/Thirdparty/openexr/*
 !Engine/Thirdparty/openexr/openexr.sharpmake.cs
+Engine/Thirdparty/alembic/*
+!Engine/Thirdparty/alembic/alembic.sharpmake.cs
 Engine/Thirdparty/JoltPhysics/*
 !Engine/Thirdparty/JoltPhysics/JoltPhysics.sharpmake.cs
 Engine/Thirdparty/meshoptimizer/*
