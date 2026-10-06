@@ -11,6 +11,11 @@
 #include <algorithm>
 #include <cstring>
 
+namespace
+{
+	constexpr uint32_t kTileSize{ 16 }; // 肌のあるタイルの大きさ(画素。シェーダの kSssTileSize と同じ)
+}
+
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/SubsurfaceScattering.PsSubsurfaceDisk.g.h>
 #include "../Translucency/TranslucentPass.h" // kSceneColorHdrFormat
@@ -66,7 +71,7 @@ namespace zen
 		const auto makePipeline = [&](const char* pixelEntry, const rhi::TextureFormat format, const bool additive, const char8_t* name)
 		{
 			rhi::GraphicsPipelineDesc desc{};
-			desc.vertexShader = shaders.GetBytecode("Passes.SubsurfaceScattering", "VsSubsurfaceScattering");
+			desc.vertexShader = shaders.GetBytecode("Passes.SubsurfaceScattering", "VsSubsurfaceTile"); // 肌のあるタイルの四角形
 			desc.pixelShader = shaders.GetBytecode("Passes.SubsurfaceScattering", pixelEntry);
 			desc.topology = rhi::PrimitiveTopology::TriangleList;
 			desc.raster.cullMode = rhi::CullMode::None;
@@ -89,10 +94,23 @@ namespace zen
 			desc.debugName = name;
 			return psoCache.GetOrCreate(desc);
 		};
+		const auto makeCompute = [&](const char* entry, const char8_t* name)
+		{
+			rhi::ComputePipelineDesc desc{};
+			desc.computeShader = shaders.GetBytecode("Passes.SubsurfaceScattering", entry);
+			desc.debugName = name;
+			return psoCache.GetOrCreate(desc);
+		};
+		_tilesClearPipeline = makeCompute("CsSubsurfaceTilesClear", u8"SubsurfaceTilesClearPipeline");
+		_tilesPipeline = makeCompute("CsSubsurfaceTiles", u8"SubsurfaceTilesPipeline");
 		_diskPipeline = makePipeline("PsSubsurfaceDisk", kSceneColorHdrFormat, true, u8"SubsurfaceDiskPipeline");
 		_separableHPipeline = makePipeline("PsSubsurfaceSeparableH", rhi::TextureFormat::R16G16B16A16_Float, false,
 			u8"SubsurfaceSeparableHPipeline");
 		_separableVPipeline = makePipeline("PsSubsurfaceSeparableV", kSceneColorHdrFormat, true, u8"SubsurfaceSeparableVPipeline");
+		_diskHalfPipeline = makePipeline("PsSubsurfaceDiskHalf", rhi::TextureFormat::R16G16B16A16_Float, false, u8"SubsurfaceDiskHalfPipeline");
+		_separableVHalfPipeline = makePipeline("PsSubsurfaceSeparableVHalf", rhi::TextureFormat::R16G16B16A16_Float, false,
+			u8"SubsurfaceSeparableVHalfPipeline");
+		_upsamplePipeline = makePipeline("PsSubsurfaceUpsample", kSceneColorHdrFormat, true, u8"SubsurfaceUpsamplePipeline");
 	}
 
 	SubsurfaceScatteringPass::~SubsurfaceScatteringPass()
@@ -119,7 +137,7 @@ namespace zen
 		const int32_t samplesOverride, const float samplesPerPixel, const float followSurface,
 		const bool temporalAccumulation) noexcept
 	{
-		// 段の表(§8.8)。半解像度(段 0)は未実装 = 段 0 もフル解像度で描く。
+		// 段の表(§8.8)。段 0 は半解像度(ぼかしを半解像度で行い、アップサンプルで加算する)。
 		struct Tier final
 		{
 			bool separable;
@@ -146,6 +164,7 @@ namespace zen
 		settings.kernelTaps = lowKernel ? kSubsurfaceKernelTapsLow : kSubsurfaceKernelTapsHigh;
 		settings.followSurface = (std::max)(followSurface, 0.0f);
 		settings.thicknessTaps = tier.thicknessTaps;
+		settings.halfResolution = tierIndex == 0;
 		return settings;
 	}
 
@@ -232,6 +251,69 @@ namespace zen
 		base.kernelBase = settings.kernelBase;
 		base.kernelTaps = settings.kernelTaps;
 		base.followSurface = settings.followSurface;
+		const uint32_t tilesX{ (width + kTileSize - 1) / kTileSize };
+		const uint32_t tilesY{ (height + kTileSize - 1) / kTileSize };
+		base.tilesX = tilesX;
+
+		// 肌のあるタイル(16×16)の一覧と間接描画の引数。ぼかしのパスはこのタイルの四角形だけを描く(肌の無い画面で PS を走らせない)。
+		rhi::BufferDesc tileListDesc{};
+		tileListDesc.sizeInBytes = static_cast<uint64_t>(tilesX) * tilesY * 4;
+		tileListDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource;
+		tileListDesc.memory = rhi::MemoryAccess::GpuOnly;
+		const RGBufferHandle tileList{ graph.CreateBuffer(u8"SssTileList", tileListDesc) };
+		rhi::BufferDesc tileArgsDesc{};
+		tileArgsDesc.sizeInBytes = 16;
+		tileArgsDesc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::Indirect;
+		tileArgsDesc.memory = rhi::MemoryAccess::GpuOnly;
+		const RGBufferHandle tileArgs{ graph.CreateBuffer(u8"SssTileArgs", tileArgsDesc) };
+		struct TilesData
+		{
+			RGTextureSRV baseColor{};
+			RGTextureSRV depth{};
+			RGBufferWriteAccess tileList{};
+			RGBufferWriteAccess tileArgs{};
+		};
+		(void)graph.AddComputePass<TilesData>(u8"Passes.SubsurfaceScattering.TilesClear",
+			[&](ComputePassBuilder& builder, TilesData& passData)
+			{
+				passData.tileArgs = builder.Write(tileArgs, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _tilesClearPipeline, base](
+				const RenderGraphRegistry& registry, const TilesData& passData, rhi::CommandContext& commandContext)
+			{
+				sssgen::gSssCB constants{ base };
+				constants.sssDiffuseIndex = rhi::InvalidBindlessIndex;
+				constants.baseColorIndex = rhi::InvalidBindlessIndex;
+				constants.rmIndex = rhi::InvalidBindlessIndex;
+				constants.depthIndex = rhi::InvalidBindlessIndex;
+				constants.tileListIndex = rhi::InvalidBindlessIndex;
+				constants.tileArgsIndex = registry.GetUavIndex(passData.tileArgs);
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(1, 1, 1);
+			});
+		(void)graph.AddComputePass<TilesData>(u8"Passes.SubsurfaceScattering.Tiles",
+			[&](ComputePassBuilder& builder, TilesData& passData)
+			{
+				passData.baseColor = builder.Read(graph.CreateSRV(gbufferBaseColor), rhi::PipelineAccess::SrvCompute);
+				passData.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvCompute);
+				passData.tileList = builder.Write(tileList, rhi::PipelineAccess::UavCompute);
+				passData.tileArgs = builder.ReadWrite(tileArgs, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _tilesPipeline, base, tilesX, tilesY](
+				const RenderGraphRegistry& registry, const TilesData& passData, rhi::CommandContext& commandContext)
+			{
+				sssgen::gSssCB constants{ base };
+				constants.sssDiffuseIndex = rhi::InvalidBindlessIndex;
+				constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
+				constants.rmIndex = rhi::InvalidBindlessIndex;
+				constants.depthIndex = registry.GetSrvIndex(passData.depth);
+				constants.tileListIndex = registry.GetUavIndex(passData.tileList);
+				constants.tileArgsIndex = registry.GetUavIndex(passData.tileArgs);
+				commandContext.SetPipeline(pipeline);
+				UploadPassConstants(*device, commandContext, constants);
+				commandContext.Dispatch(tilesX, tilesY, 1);
+			});
 
 		struct SssPassData
 		{
@@ -239,10 +321,12 @@ namespace zen
 			RGTextureSRV baseColor{};
 			RGTextureSRV rm{};
 			RGTextureSRV depth{};
+			RGBufferReadAccess tileList{};
+			RGBufferReadAccess tileArgs{};
 		};
 		// 1 回ぶんの全画面パス(input をぼかして target へ描く)。
 		const auto addBlur = [&](const char8_t* name, const rhi::PipelineHandle pipeline, const RGTextureHandle input,
-			const RGTextureHandle target, const rhi::RenderTargetAction action)
+			const RGTextureHandle target, const rhi::RenderTargetAction action, const uint32_t outputScale = 1, const uint32_t inputDivisor = 1)
 		{
 			(void)graph.AddRasterPass<SssPassData>(name,
 				[&](RasterPassBuilder& builder, SssPassData& passData)
@@ -251,41 +335,68 @@ namespace zen
 					passData.baseColor = builder.Read(graph.CreateSRV(gbufferBaseColor), rhi::PipelineAccess::SrvPixel);
 					passData.rm = builder.Read(graph.CreateSRV(gbufferRoughnessMetallic), rhi::PipelineAccess::SrvPixel);
 					passData.depth = builder.Read(graph.CreateSRV(sceneDepth), rhi::PipelineAccess::SrvPixel);
+					passData.tileList = builder.Read(tileList, rhi::PipelineAccess::SrvNonPixel);
+					passData.tileArgs = builder.Read(tileArgs, rhi::PipelineAccess::IndirectArgs);
 					(void)builder.UseColorTarget(graph.CreateRTV(target), action);
 				},
-				[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), base](
+				[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), base, outputScale, inputDivisor](
 					const RenderGraphRegistry& registry, const SssPassData& passData, rhi::CommandContext& commandContext)
 				{
 					sssgen::gSssCB constants{ base };
+					constants.outputScale = outputScale;
+					constants.inputDivisor = inputDivisor;
 					constants.sssDiffuseIndex = registry.GetSrvIndex(passData.input);
 					constants.baseColorIndex = registry.GetSrvIndex(passData.baseColor);
 					constants.rmIndex = registry.GetSrvIndex(passData.rm);
 					constants.depthIndex = registry.GetSrvIndex(passData.depth);
+					constants.tileListIndex = registry.GetSrvIndex(passData.tileList);
+					constants.tileArgsIndex = rhi::InvalidBindlessIndex;
 					commandContext.SetPipeline(pipeline);
 					SetShaderConstants(commandContext, ShaderConstantSlot::View, viewConstantsVa); // b1: PerView
 					UploadPassConstants(*device, commandContext, constants);
-					commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+					commandContext.DrawIndirect(registry.GetBuffer(passData.tileArgs), 0, 1); // 肌のあるタイルの四角形
 				});
 		};
 
 		// 分離型は核(プロファイルごとに CPU で事前積分)が要る。核が無い(表が未転送・scene 無し)なら円盤で描く。
 		const bool separable{ settings.separable && kernelBufferSrv != rhi::InvalidBindlessIndex
 			&& profileBufferSrv != rhi::InvalidBindlessIndex && settings.kernelTaps > 0 };
-		if (!separable)
-		{
-			addBlur(u8"Passes.SubsurfaceScattering", _diskPipeline, sssDiffuse, sceneColor, rhi::RenderTargetAction::Load_Store);
-			return;
-		}
-		// 横: 分離バッファ → 中間(0 でクリア。非肌は discard で 0 のまま)。縦: 中間 → シーンカラーへ加算。
+		// 半解像度(段 0): ぼかしを半解像度の中間へ(アルベドを掛けない。a = 1 = 肌)、アップサンプルで全解像度のアルベドを掛けて加算。
+		// 半解像度の描画先の画素は全解像度の偶数画素を代表にする(width/2 を切り捨てる = 右・下の奇数列は最後のテクセルへ寄る)。
+		const bool half{ settings.halfResolution && width >= 2 && height >= 2 };
+		const uint32_t blurScale{ half ? 2u : 1u };
 		rhi::TextureDesc intermediateDesc{};
-		intermediateDesc.width = width;
-		intermediateDesc.height = height;
+		intermediateDesc.width = width / blurScale;
+		intermediateDesc.height = height / blurScale;
 		intermediateDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		intermediateDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
-		const RGTextureHandle intermediate{ graph.CreateTexture(u8"SssSeparableIntermediate", intermediateDesc) };
-		addBlur(u8"Passes.SubsurfaceScattering.SeparableH", _separableHPipeline, sssDiffuse, intermediate,
-			rhi::RenderTargetAction::Clear_Store);
-		addBlur(u8"Passes.SubsurfaceScattering.SeparableV", _separableVPipeline, intermediate, sceneColor,
-			rhi::RenderTargetAction::Load_Store);
+		RGTextureHandle halfResult{};
+		if (!separable)
+		{
+			if (!half)
+			{
+				addBlur(u8"Passes.SubsurfaceScattering", _diskPipeline, sssDiffuse, sceneColor, rhi::RenderTargetAction::Load_Store);
+				return;
+			}
+			halfResult = graph.CreateTexture(u8"SssHalfResult", intermediateDesc);
+			addBlur(u8"Passes.SubsurfaceScattering.DiskHalf", _diskHalfPipeline, sssDiffuse, halfResult, rhi::RenderTargetAction::Clear_Store, 2, 1);
+		}
+		else
+		{
+			// 横: 分離バッファ → 中間(0 でクリア。非肌は discard で 0 のまま)。縦: 中間 → シーンカラーへ加算(半解像度なら中間へ)。
+			const RGTextureHandle intermediate{ graph.CreateTexture(u8"SssSeparableIntermediate", intermediateDesc) };
+			addBlur(u8"Passes.SubsurfaceScattering.SeparableH", _separableHPipeline, sssDiffuse, intermediate,
+				rhi::RenderTargetAction::Clear_Store, blurScale, 1);
+			if (!half)
+			{
+				addBlur(u8"Passes.SubsurfaceScattering.SeparableV", _separableVPipeline, intermediate, sceneColor,
+					rhi::RenderTargetAction::Load_Store);
+				return;
+			}
+			halfResult = graph.CreateTexture(u8"SssHalfResult", intermediateDesc);
+			addBlur(u8"Passes.SubsurfaceScattering.SeparableVHalf", _separableVHalfPipeline, intermediate, halfResult,
+				rhi::RenderTargetAction::Clear_Store, 2, 2);
+		}
+		addBlur(u8"Passes.SubsurfaceScattering.Upsample", _upsamplePipeline, halfResult, sceneColor, rhi::RenderTargetAction::Load_Store, 1, 2);
 	}
 }

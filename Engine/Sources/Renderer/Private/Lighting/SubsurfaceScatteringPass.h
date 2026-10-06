@@ -39,6 +39,7 @@ namespace zen
 		uint32_t kernelTaps{ 0 };       // 分離型: 片側のタップ数
 		float followSurface{ 1.0f };    // 分離型: 深度差のあるサンプルを中心値へ寄せる強さ
 		uint32_t thicknessTaps{ 1 };    // 透過の厚み(シャドウ深度差)のタップ数(§8.7。ライティングが使う)
+		bool halfResolution{ false };   // ぼかしを半解像度で行い、全解像度でアルベドを掛けながらアップサンプルする(段 0)
 	};
 
 	/**
@@ -100,7 +101,12 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
+		rhi::PipelineHandle _tilesClearPipeline{}; // 肌のあるタイルの一覧(間接描画の引数を空にする → 一覧を作る)
+		rhi::PipelineHandle _tilesPipeline{};
 		rhi::PipelineHandle _diskPipeline{};
+		rhi::PipelineHandle _diskHalfPipeline{};       // 半解像度(アルベドを掛けない中間へ)
+		rhi::PipelineHandle _separableVHalfPipeline{};
+		rhi::PipelineHandle _upsamplePipeline{};       // 半解像度の中間 → 全解像度のシーンカラーへ加算
 		rhi::PipelineHandle _separableHPipeline{};
 		rhi::PipelineHandle _separableVPipeline{};
 	};

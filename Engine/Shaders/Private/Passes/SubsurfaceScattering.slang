@@ -1,6 +1,8 @@
 // スクリーンスペース・サブサーフェス散乱(肌)。ライティングパスが分離した肌の拡散放射照度
 // (アルベド乗算前)をぼかし、アルベドを掛けてシーンカラーへ**加算**する(全画面 PS・加算ブレンド。
 // 非肌は discard = シーンカラーのコピーも出力 UAV も無い。Docs/Design/SubsurfaceScattering.md §8.2)。
+// 描く範囲は肌のある 16×16 画素のタイルだけ(CsSubsurfaceTiles が一覧と間接描画の引数を作り、VsSubsurfaceTile がタイルの
+// 四角形を出す。肌の無い画面の大半で PS を走らせない = 固定費を払わない。§8.11)。
 //
 // ぼかしの方式は 2 つ(§8.8 / §8.9):
 //  - 円盤(PsSubsurfaceDisk): Burley 正規化拡散プロファイルを 2 次元の円盤で重要度サンプリングする。形はプロファイルどおり。
@@ -46,8 +48,14 @@ struct SubsurfaceScatteringConstants
     uint kernelBase;        // 枠の中での核の先頭(核の組 = タップ数ごと)
     uint kernelTaps;        // 片側のタップ数 n(要素は 中心 + n 個)
     float followSurface;    // 分離型: 深度差のあるサンプルの値を中心値へ寄せる強さ(0 = 寄せない)
-    float _pad0;
+    uint tileListIndex;     // RW raw: uint[](肌のあるタイルの番号。CsSubsurfaceTiles が書き、VsSubsurfaceTile が読む)
+
+    uint tileArgsIndex;     // RW raw: uint[4](間接描画の引数: 頂点 6 / インスタンス数 = タイル数 / 0 / 0)
+    uint tilesX;            // 横のタイル数
+    uint outputScale;       // 描画先の 1 画素 = 全解像度の何画素か(1 = 全解像度 / 2 = 半解像度。SV_Position × これ = 全解像度の画素)
+    uint inputDivisor;      // ぼかす入力の 1 テクセル = 全解像度の何画素か(1 = 分離バッファ / 2 = 半解像度の中間)
 };
+static const uint kSssTileSize = 16;
 ConstantBuffer<SubsurfaceScatteringConstants> gSss : register(b2);
 
 static const uint kInvalidResourceIndex = 0xFFFFFFFF;
@@ -163,7 +171,7 @@ float3 NormalizeWithBoundaryBleed(SkinCenter c, float3 sum, float3 weightSum, fl
 float3 BlurDisk(SkinCenter c, int2 pixel)
 {
     Texture2D<float4> diffuseTex = (DescriptorHandle<Texture2D<float4>>)gSss.sssDiffuseIndex;
-    const float3 centerIrradiance = diffuseTex.Load(int3(pixel, 0)).rgb;
+    const float3 centerIrradiance = diffuseTex.Load(int3(pixel / int(gSss.inputDivisor), 0)).rgb;
 
     const float maxRadiusWs = SampleBurleyRadius(c.d0, gSss.maxRadiusU);
     const float maxRadiusPx = maxRadiusWs / min(c.worldPerPixel.x, c.worldPerPixel.y);
@@ -211,7 +219,7 @@ float3 BlurDisk(SkinCenter c, int2 pixel)
             continue;
         }
         const float3 w = wFull * validity;
-        sum += w * diffuseTex.Load(int3(samplePixel, 0)).rgb;
+        sum += w * diffuseTex.Load(int3(samplePixel / int(gSss.inputDivisor), 0)).rgb;
         weightSum += w;
     }
     return NormalizeWithBoundaryBleed(c, sum, weightSum, rejectedSum, centerIrradiance);
@@ -237,7 +245,7 @@ SubsurfaceKernelTap LoadKernelTap(uint slot, uint tap)
 float3 BlurSeparable(SkinCenter c, int2 pixel, int2 axis)
 {
     Texture2D<float4> inputTex = (DescriptorHandle<Texture2D<float4>>)gSss.sssDiffuseIndex;
-    const float3 centerIrradiance = inputTex.Load(int3(pixel, 0)).rgb;
+    const float3 centerIrradiance = inputTex.Load(int3(pixel / int(gSss.inputDivisor), 0)).rgb;
 
     const uint n = gSss.kernelTaps;
     const float worldPerPixel = axis.x != 0 ? c.worldPerPixel.x : c.worldPerPixel.y;
@@ -272,7 +280,7 @@ float3 BlurSeparable(SkinCenter c, int2 pixel, int2 axis)
             // 表面に沿わせる補正: 深度が中心と違うサンプルほど、値を中心値へ寄せる(斜めに見た面で、画面上は近いが
             // 表面上は遠い画素から光がにじみ過ぎるのを抑える)。
             const float follow = saturate(gSss.followSurface * depthDelta / depthRejectWs);
-            const float3 value = lerp(inputTex.Load(int3(samplePixel, 0)).rgb, centerIrradiance, follow);
+            const float3 value = lerp(inputTex.Load(int3(samplePixel / int(gSss.inputDivisor), 0)).rgb, centerIrradiance, follow);
             const float3 w = tap.weight * validity;
             sum += w * value;
             weightSum += w;
@@ -287,11 +295,74 @@ FullscreenVsOut VsSubsurfaceScattering(uint id : SV_VertexID)
     return MakeFullscreenTriangleVertex(id);
 }
 
+// ---- 肌のあるタイルだけを描く ----
+// 間接描画の引数を空にする(1 スレッド)。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsSubsurfaceTilesClear(uint3 id : SV_DispatchThreadID)
+{
+    RWByteAddressBuffer args = (DescriptorHandle<RWByteAddressBuffer>)gSss.tileArgsIndex;
+    args.Store4(0, uint4(6u, 0u, 0u, 0u));
+}
+
+groupshared uint gSssTileHasSkin;
+
+// タイル 1 つ = スレッドグループ 1 つ。肌の画素が 1 つでもあれば一覧へ足す。
+[numthreads(kSssTileSize, kSssTileSize, 1)]
+[shader("compute")]
+void CsSubsurfaceTiles(uint3 groupId : SV_GroupID, uint3 id : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
+{
+    if (groupIndex == 0)
+    {
+        gSssTileHasSkin = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x < gSss.width && id.y < gSss.height)
+    {
+        Texture2D<float4> baseColorTex = (DescriptorHandle<Texture2D<float4>>)gSss.baseColorIndex;
+        Texture2D<float> depthTex = (DescriptorHandle<Texture2D<float>>)gSss.depthIndex;
+        if (IsSubsurfacePixel(baseColorTex.Load(int3(id.xy, 0)).a) && depthTex.Load(int3(id.xy, 0)) > 0.0)
+        {
+            InterlockedOr(gSssTileHasSkin, 1u);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (groupIndex == 0 && gSssTileHasSkin != 0u)
+    {
+        RWByteAddressBuffer args = (DescriptorHandle<RWByteAddressBuffer>)gSss.tileArgsIndex;
+        RWByteAddressBuffer tiles = (DescriptorHandle<RWByteAddressBuffer>)gSss.tileListIndex;
+        uint slot;
+        args.InterlockedAdd(4, 1u, slot); // インスタンス数
+        tiles.Store(slot * 4, groupId.y * gSss.tilesX + groupId.x);
+    }
+}
+
+// タイルの四角形(2 三角形 = 6 頂点)。インスタンス = 一覧の中のタイル。
+[shader("vertex")]
+FullscreenVsOut VsSubsurfaceTile(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+{
+    ByteAddressBuffer tiles = (DescriptorHandle<ByteAddressBuffer>)gSss.tileListIndex;
+    const uint tile = tiles.Load(instanceId * 4);
+    const uint2 origin = uint2(tile % gSss.tilesX, tile / gSss.tilesX) * kSssTileSize;
+    static const uint2 kCorners[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(0, 1), uint2(1, 0), uint2(1, 1) };
+    const float2 pixel = float2(origin + kCorners[vertexId % 6u] * kSssTileSize);
+    FullscreenVsOut output;
+    output.uv = pixel / float2(gSss.width, gSss.height);
+    output.position = float4(output.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return output;
+}
+
+// 描画先の画素 → 全解像度の画素(半解像度の描画先では 2 倍。偶数画素の値を代表にする)。
+int2 FullResolutionPixel(float2 position)
+{
+    return int2(position) * int(gSss.outputScale);
+}
+
 // 円盤: ぼかした拡散 × アルベドをシーンカラーへ加算する(加算ブレンド。非肌は discard)。
 [shader("pixel")]
 float4 PsSubsurfaceDisk(FullscreenVsOut input) : SV_Target0
 {
-    const int2 pixel = int2(input.position.xy);
+    const int2 pixel = FullResolutionPixel(input.position.xy);
     const SkinCenter c = LoadSkinCenter(pixel);
     if (!c.valid)
     {
@@ -300,11 +371,24 @@ float4 PsSubsurfaceDisk(FullscreenVsOut input) : SV_Target0
     return float4(c.albedo * BlurDisk(c, pixel), 0.0);
 }
 
+// 円盤(半解像度): ぼかした拡散(アルベドを掛けない)を半解像度の中間へ書く。a = 1 = 肌(アップサンプルが有効なテクセルを選ぶ)。
+[shader("pixel")]
+float4 PsSubsurfaceDiskHalf(FullscreenVsOut input) : SV_Target0
+{
+    const int2 pixel = FullResolutionPixel(input.position.xy);
+    const SkinCenter c = LoadSkinCenter(pixel);
+    if (!c.valid)
+    {
+        discard;
+    }
+    return float4(BlurDisk(c, pixel), 1.0);
+}
+
 // 分離型の横: 中間バッファ(RGBA16F。0 でクリア済み)へ書く。非肌は discard(0 のまま)。
 [shader("pixel")]
 float4 PsSubsurfaceSeparableH(FullscreenVsOut input) : SV_Target0
 {
-    const int2 pixel = int2(input.position.xy);
+    const int2 pixel = FullResolutionPixel(input.position.xy);
     const SkinCenter c = LoadSkinCenter(pixel);
     if (!c.valid)
     {
@@ -317,11 +401,65 @@ float4 PsSubsurfaceSeparableH(FullscreenVsOut input) : SV_Target0
 [shader("pixel")]
 float4 PsSubsurfaceSeparableV(FullscreenVsOut input) : SV_Target0
 {
-    const int2 pixel = int2(input.position.xy);
+    const int2 pixel = FullResolutionPixel(input.position.xy);
     const SkinCenter c = LoadSkinCenter(pixel);
     if (!c.valid)
     {
         discard;
     }
     return float4(c.albedo * BlurSeparable(c, pixel, int2(0, 1)), 0.0);
+}
+
+// 分離型の縦(半解像度): アルベドを掛けずに半解像度の中間へ(a = 1 = 肌)。
+[shader("pixel")]
+float4 PsSubsurfaceSeparableVHalf(FullscreenVsOut input) : SV_Target0
+{
+    const int2 pixel = FullResolutionPixel(input.position.xy);
+    const SkinCenter c = LoadSkinCenter(pixel);
+    if (!c.valid)
+    {
+        discard;
+    }
+    return float4(BlurSeparable(c, pixel, int2(0, 1)), 1.0);
+}
+
+// アップサンプル(半解像度 → 全解像度): 半解像度のぼかし結果を、肌のテクセル(a = 1)だけの双線形で持ち上げ、全解像度の
+// アルベドを掛けてシーンカラーへ加算する(§8.8 の段 0)。肌の縁で非肌のテクセル(0)を混ぜない。深度差は見ない(既知の近似)。
+[shader("pixel")]
+float4 PsSubsurfaceUpsample(FullscreenVsOut input) : SV_Target0
+{
+    const int2 pixel = int2(input.position.xy);
+    const SkinCenter c = LoadSkinCenter(pixel);
+    if (!c.valid)
+    {
+        discard;
+    }
+    Texture2D<float4> halfTex = (DescriptorHandle<Texture2D<float4>>)gSss.sssDiffuseIndex;
+    // 半解像度のテクセル t の代表 = 全解像度の画素 2t(偶数画素)。画素 p の位置は t = p / 2 の連続座標。
+    const float2 t = float2(pixel) * 0.5;
+    const int2 t0 = int2(floor(t));
+    const float2 f = t - float2(t0);
+    const int2 tMax = int2(gSss.width / 2, gSss.height / 2) - 1;
+    float3 sum = 0.0;
+    float weightSum = 0.0;
+    [unroll]
+    for (int j = 0; j < 2; ++j)
+    {
+        [unroll]
+        for (int i = 0; i < 2; ++i)
+        {
+            const int2 texel = clamp(t0 + int2(i, j), int2(0, 0), tMax);
+            const float4 value = halfTex.Load(int3(texel, 0));
+            const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * value.a;
+            sum += w * value.rgb;
+            weightSum += w;
+        }
+    }
+    if (weightSum <= 0.0)
+    {
+        // 周りの半解像度のテクセルがどれも肌でない(肌の縁の 1 画素): 最も近いテクセルを使う。
+        const float4 nearest = halfTex.Load(int3(clamp(int2(round(t)), int2(0, 0), tMax), 0));
+        return float4(c.albedo * nearest.rgb, 0.0);
+    }
+    return float4(c.albedo * (sum / weightSum), 0.0);
 }

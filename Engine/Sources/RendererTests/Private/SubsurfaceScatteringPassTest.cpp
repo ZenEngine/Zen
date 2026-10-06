@@ -617,7 +617,9 @@ namespace zen::test
 		reference.maxSamples = 128;
 		const std::vector<float> disk{ Run(gbuffer2, tableSrv, reference) };
 		const std::vector<float> high{ Run(gbuffer2, tableSrv, SeparableSettings(1)) };
-		const std::vector<float> low{ Run(gbuffer2, tableSrv, SeparableSettings(0)) };
+		SubsurfaceBlurSettings lowFull{ SeparableSettings(0) };
+		lowFull.halfResolution = false; // ここで比べるのは核(片側 5)。段 0 の半解像度は別のテスト
+		const std::vector<float> low{ Run(gbuffer2, tableSrv, lowFull) };
 
 		EXPECT_TRUE(SeparableSettings(1).separable);
 		EXPECT_EQ(SeparableSettings(1).kernelTaps, kSubsurfaceKernelTapsHigh);
@@ -661,6 +663,48 @@ namespace zen::test
 	}
 
 	/** 分離型でも Scale 0 はぼかさない・別の枠は混ぜない(円盤と同じ規則)。核が無ければ円盤で描く。 */
+	/**
+	* 半解像度(段 0): ぼかしを半解像度で行い、全解像度でアルベドを掛けながらアップサンプルしても、段差の近くの値が
+	* 全解像度の結果と近い(半解像度の代表 = 偶数画素なので、1 画素ぶんの位置ずれ = 段差の勾配 × 1 画素まで)。
+	* 一様な側はアルベドそのまま。円盤と分離型の両方。段 0 は ResolveBlurSettings が半解像度にする。
+	*/
+	TEST_F(SubsurfaceScatteringPassTest, HalfResolutionStaysCloseToFullResolution)
+	{
+		const uint32_t tableSrv{ CreateProfileTable(MakeTable()) };
+		const rhi::TextureHandle gbuffer2{ CreateGBuffer2(0, 0) };
+		EXPECT_TRUE(SeparableSettings(0).halfResolution);
+		EXPECT_FALSE(SeparableSettings(1).halfResolution);
+		for (const bool separable : { false, true })
+		{
+			SubsurfaceBlurSettings full{ separable ? SeparableSettings(1) : DiskSettings() };
+			full.maxSamples = separable ? full.maxSamples : 128u;
+			SubsurfaceBlurSettings half{ full };
+			half.halfResolution = true;
+			const std::vector<float> fullImage{ Run(gbuffer2, tableSrv, full) };
+			const std::vector<float> halfImage{ Run(gbuffer2, tableSrv, half) };
+			float worst{ 0.0f };
+			float steepest{ 0.0f };
+			for (uint32_t x{ kSize / 2 - 10 }; x < kSize / 2 + 10; ++x)
+			{
+				double fullSum{ 0.0 };
+				double halfSum{ 0.0 };
+				double nextSum{ 0.0 };
+				for (uint32_t y{ 24 }; y < 40; ++y)
+				{
+					fullSum += fullImage[(static_cast<size_t>(y) * kSize + x) * 4];
+					halfSum += halfImage[(static_cast<size_t>(y) * kSize + x) * 4];
+					nextSum += fullImage[(static_cast<size_t>(y) * kSize + x + 1) * 4];
+				}
+				worst = (std::max)(worst, static_cast<float>(std::abs(fullSum - halfSum) / 16.0));
+				steepest = (std::max)(steepest, static_cast<float>(std::abs(fullSum - nextSum) / 16.0));
+			}
+			std::printf("half vs full (%s): worst %.4f, steepest gradient %.4f per pixel\n", separable ? "separable" : "disk", worst, steepest);
+			EXPECT_LT(worst, steepest * 1.0f + 0.01f) << (separable ? "分離型" : "円盤");
+			EXPECT_NEAR(halfImage[(static_cast<size_t>(32) * kSize + 2) * 4], kAlbedo, 2.0e-3f) << "一様な側";
+			EXPECT_NEAR(halfImage[(static_cast<size_t>(32) * kSize + kSize - 3) * 4], 0.0f, 2.0e-3f) << "暗い側の遠く";
+		}
+	}
+
 	TEST_F(SubsurfaceScatteringPassTest, SeparableKeepsTheSameRejectionRulesAndFallsBackWithoutKernels)
 	{
 		std::vector<SubsurfaceProfileGpu> table{ MakeTable() };
@@ -812,6 +856,8 @@ namespace zen::test
 				float samplesPerPixel;
 			};
 			constexpr Variant kVariants[]{
+				{ "disk q0 half-res, 24 samples    ", 0, 0, 0.0f },
+				{ "separable q0 half-res           ", 0, 1, 0.0f },
 				{ "disk q2, 24 samples (no adaptive)", 2, 0, 0.0f },
 				{ "disk q2, adaptive 2.0/px (default)", 2, 0, 2.0f },
 				{ "disk q3                           ", 3, 0, 0.0f },
