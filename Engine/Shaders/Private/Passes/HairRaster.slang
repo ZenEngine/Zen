@@ -10,6 +10,9 @@
 //   7. CsHairRaster       : タイル 1 つ = スレッドグループ 1 つ(256 スレッド)。各スレッドがタイルの線分を分担して、
 //                           覆う画素の断片(深度・透過率・色)を**グループ共有メモリの層**へ挿入し、最後に画素ごとに手前から合成する
 //      CsHairRaster32     : 同じ段の、64bit のアトミックが使えない機種向け(層は鍵だけを持ち、色と被覆は合成で計算し直す)
+//      手前からの打ち切り : タイルの線分を「近い方の端の視点距離」の升(8 枚)で並べ替え、256 本ずつの周回で書く。周回ごとに
+//                           タイルの全画素の透過率がしきい値(transmittanceCutoff)を下回っていれば残りを飛ばす(統計に出す)。
+//                           升の中は順不同(層が並べ替える)ので、誤差は 1 升の幅 + 線分の奥行き差。
 //
 // 層(Multi-Layer Alpha Blending。Salvi & Vaidyanathan 2014。持ち方は RE ENGINE の公開講演 = CAPCOM RE:2023 と同じ形):
 //   1 画素 kHairLayerCount 層、1 層 64bit = 深度の鍵 16bit(上位。手前ほど大きい)| 透過率 16bit | 色 R11G11B10F(α 乗算済み)。
@@ -62,6 +65,7 @@ static const uint kHairStatEmptyTiles = 1;      // 最小の割合でも収ま�
 static const uint kHairStatReducedTiles = 2;    // 残す割合 < 1 になったタイルの数
 static const uint kHairStatGlobalLevel = 3;     // 確定した全タイル共通の段の下限(kHairLevelEmpty = 全タイル空)
 static const uint kHairStatLevelTotal = 4;      // [4..11] 全タイル共通の段の下限を J にしたときの合計件数
+static const uint kHairStatEarlyOutTiles = 12;  // 手前からの打ち切りで残りの升を飛ばしたタイルの数
 static const uint kHairStatCount = 16;
 static const uint kHairNoOffset = 0xFFFFFFFFu;
 // 折れ曲がりの外側の扇形(丸い継ぎ手)を描く最小の面積(画素²)。扇形の面積 ≈ 幅² × 曲がり角 / 2 で、細い毛(幅 < 1 画素)では
@@ -102,8 +106,13 @@ struct HairRasterConstants
 
     float thickWidth;       // これ以上の幅(画素)の線分はハードウェア経路が描く = ここでは捨てる(0 = 捨てない)
     uint experimentFlags;   // 計測の切り分け用(kHairExperiment*。製品の既定は 0)
-    uint _pad1;
-    uint _pad2;
+    float lodKeep;          // 本数 LOD で残したストランドの割合(投影が乱数 ≥ lodKeep のストランドを落とす)。被覆を 1/lodKeep 倍する
+    float transmittanceCutoff; // 手前からの打ち切り: 画素の透過率がこれを下回ったら、その画素の奥の断片を捨てる(0 = 捨てない)
+
+    uint sortedEntriesUav;  // RW raw: uint[](タイルごとに奥行き順へ並べ替えた線分番号。entries と同じ大きさ・同じ領域割り)
+    uint _pad3;
+    uint _pad4;
+    uint _pad5;
 };
 
 // 計測の切り分け(どこで時間を払っているかを 1 つずつ外して測る。HairRasterPassTest.DISABLED_FirstMeasurement)。
@@ -777,15 +786,20 @@ interface IHairFragmentSink
     void Insert(uint pixelInTile, int2 pixel, uint entry, float z, float coverage, float3 color);
 };
 
-// スレッド g がタイルの線分 g, g + 256, … を受け持ち、覆う画素の断片を sink へ入れる。
-void WriteTileFragments<TSink : IHairFragmentSink>(TSink sink, uint groupIndex, uint count, uint entryOffset,
-    int2 tileOrigin, int2 tileLast, float keepInverse)
+// 並べ替えあり: 1 周回 = スレッド g がタイルの線分 g + 周回 × 256(並べ替えた順位)を 1 本受け持つ。
+// 並べ替えなし: 周回は 1 つで、スレッド g が線分 g, g + 256, … を全部受け持つ(周回ごとの同期を払わない)。
+// 覆う画素の断片を sink へ入れる。
+void WriteTileFragments<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink sink, uint groupIndex, uint count, uint entryOffset,
+    int2 tileOrigin, int2 tileLast, float keepInverse, bool useSorted, uint round)
 {
     RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
     const bool depthTest = gHair.depthSrv != kInvalidResourceIndex;
-    for (uint e = groupIndex; e < count; e += kHairTilePixels)
+    const uint rankEnd = useSorted ? min(groupIndex + (round + 1) * kHairTilePixels, count) : count;
+    for (uint rank = groupIndex + round * kHairTilePixels; rank < rankEnd; rank += kHairTilePixels)
     {
-        const HairSegmentSetup g = SetupSegment(entries.Load((entryOffset + e) * 4));
+        RWByteAddressBuffer sorted = (DescriptorHandle<RWByteAddressBuffer>)gHair.sortedEntriesUav;
+        const uint segmentIndex = useSorted ? sorted.Load((entryOffset + rank) * 4) : entries.Load((entryOffset + rank) * 4);
+        const HairSegmentSetup g = SetupSegment(segmentIndex);
         float3 color0, color1;
         LoadSegmentColors(g, color0, color1);
 
@@ -825,6 +839,12 @@ void WriteTileFragments<TSink : IHairFragmentSink>(TSink sink, uint groupIndex, 
             for (int minor = minorFirst; minor <= minorLast; ++minor)
             {
                 const int2 pixel = xMajor ? int2(major, minor) : int2(minor, major);
+                const int2 local = pixel - tileOrigin;
+                const uint pixelInTile = uint(local.y) * kHairTileSize + uint(local.x);
+                if (kEarlyOut && useSorted && asfloat(gHairCommittedTransmittance[pixelInTile]) < gHair.transmittanceCutoff)
+                {
+                    continue; // この画素は前の周回までの断片で不透明(奥行き順に書いているので、この断片はその奥)
+                }
                 float t;
                 const float coverage = FragmentCoverage(g, pixel, keepInverse, t);
                 if (coverage <= 0.0)
@@ -843,8 +863,11 @@ void WriteTileFragments<TSink : IHairFragmentSink>(TSink sink, uint groupIndex, 
                         continue;
                     }
                 }
-                const int2 local = pixel - tileOrigin;
-                sink.Insert(uint(local.y) * kHairTileSize + uint(local.x), pixel, e, z, coverage, lerp(color0, color1, tClamped) * coverage);
+                if (kEarlyOut)
+                {
+                    MultiplyPixelTransmittance(pixelInTile, 1.0 - coverage);
+                }
+                sink.Insert(pixelInTile, pixel, rank, z, coverage, lerp(color0, color1, tClamped) * coverage);
             }
         }
     }
@@ -901,8 +924,175 @@ void LoadTile(uint tileIndex, out uint count, out uint entryOffset, out float ke
     RWByteAddressBuffer tileOffset = (DescriptorHandle<RWByteAddressBuffer>)gHair.tileOffsetUav;
     entryOffset = tileOffset.Load(tileIndex * 4);
     count = entryOffset == kHairNoOffset ? 0u : tileCount.Load(tileIndex * 4);
-    // 間引いたタイルでは、残した毛の被覆を 1 / g 倍する(上限 1)。
-    keepInverse = count == 0u ? 1.0 : float(1u << min(TileLevel(tileIndex), kHairLevelCount - 1u));
+    // 間引いたタイルでは、残した毛の被覆を 1 / g 倍する(上限 1)。本数 LOD の間引き(乱数 < lodKeep)も同じ乱数なので、
+    // 残っている割合 = min(lodKeep, 2^-段)。
+    const float budgetKeep = count == 0u ? 1.0 : 1.0 / float(1u << min(TileLevel(tileIndex), kHairLevelCount - 1u));
+    keepInverse = 1.0 / max(min(budgetKeep, saturate(gHair.lodKeep)), 1.0 / 256.0);
+}
+
+// ---- 手前からの打ち切り(奥行き順の周回)----
+// タイルの線分番号をグループ共有メモリで「近い方の端の視点距離」の升(8 枚)ごとに並べ替え(計数ソート)、256 本ずつの周回で書く。
+// 周回ごとに、タイルの全画素の透過率がしきい値を下回っていれば残りの周回を飛ばす。全レーンが毎周回 1 本ずつ持つ(均衡)。
+// 升の中の並びは順不同なので、打ち切りの誤差は 1 升の幅 + 線分の奥行き差(境界をまたぐ線分)。件数が表に入らないタイルは並べ替えない。
+static const uint kHairSlabCount = 8;
+groupshared uint gHairSlabRange[2];                        // 近い方の端の視点距離の min / max(float のビット。正なので整数順)
+groupshared uint gHairSlabCursor[kHairSlabCount];          // 升ごとの件数 → 先頭(前置和)→ 書き込みのカーソル
+groupshared uint gHairOpaquePixels;                        // 透過率がしきい値を下回った画素の数(累積)
+groupshared uint gHairPixelTransmittance[kHairTilePixels]; // 画素ごとの全断片の透過率の積(float のビット。打ち切りの判定)
+groupshared uint gHairCommittedTransmittance[kHairTilePixels]; // 前の周回までの積(画素単位の棄却はこれで判定する。同じ周回の断片は順不同なので見ない)
+// 並べ替えた線分番号はグループ共有メモリではなくグローバルのバッファ(sortedEntriesUav。タイルの領域は自分のグループ専用)へ書く:
+// 共有メモリを増やすと占有率が落ちて 64bit のアトミックの待ちが隠せなくなる(表 8KB で 2 倍遅くなった)。
+
+bool UseSortedRounds(uint count)
+{
+    return gHair.transmittanceCutoff > 0.0 && count > kHairTilePixels;
+}
+
+// 0: 表と範囲を空にする(同期の前)。
+void ResetSort(uint groupIndex)
+{
+    if (groupIndex == 0)
+    {
+        gHairSlabRange[0] = 0xFFFFFFFFu;
+        gHairSlabRange[1] = 0u;
+        gHairOpaquePixels = 0u;
+    }
+    if (groupIndex < kHairSlabCount)
+    {
+        gHairSlabCursor[groupIndex] = 0u;
+    }
+}
+
+float EntryNearDistance(uint entryOffset, uint e)
+{
+    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
+    const HairScreenSegment s = LoadSegment(entries.Load((entryOffset + e) * 4));
+    return max(min(s.z0, s.z1), 0.0);
+}
+
+// 1: 範囲を集める(同期 → 2)。
+void CollectSlabRange(uint groupIndex, uint count, uint entryOffset)
+{
+    for (uint e = groupIndex; e < count; e += kHairTilePixels)
+    {
+        const uint z = asuint(EntryNearDistance(entryOffset, e));
+        InterlockedMin(gHairSlabRange[0], z);
+        InterlockedMax(gHairSlabRange[1], z);
+    }
+}
+
+uint SlabOfDistance(float z)
+{
+    const float zMin = asfloat(gHairSlabRange[0]);
+    const float zMax = asfloat(gHairSlabRange[1]);
+    return min(uint(max(z - zMin, 0.0) * (float(kHairSlabCount) / max(zMax - zMin, 1e-6))), kHairSlabCount - 1u);
+}
+
+// 2: 升ごとの件数(同期 → 3)。
+void CountSlabs(uint groupIndex, uint count, uint entryOffset)
+{
+    for (uint e = groupIndex; e < count; e += kHairTilePixels)
+    {
+        InterlockedAdd(gHairSlabCursor[SlabOfDistance(EntryNearDistance(entryOffset, e))], 1u);
+    }
+}
+
+// 3: 前置和(1 スレッド。同期 → 4)。
+void PrefixSlabs(uint groupIndex)
+{
+    if (groupIndex == 0)
+    {
+        uint running = 0;
+        for (uint slab = 0; slab < kHairSlabCount; ++slab)
+        {
+            const uint n = gHairSlabCursor[slab];
+            gHairSlabCursor[slab] = running;
+            running += n;
+        }
+    }
+}
+
+// 4: 並べ替えた番号を書く(同期 → 周回)。
+void ScatterSorted(uint groupIndex, uint count, uint entryOffset)
+{
+    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
+    RWByteAddressBuffer sorted = (DescriptorHandle<RWByteAddressBuffer>)gHair.sortedEntriesUav;
+    for (uint e = groupIndex; e < count; e += kHairTilePixels)
+    {
+        uint rank;
+        InterlockedAdd(gHairSlabCursor[SlabOfDistance(EntryNearDistance(entryOffset, e))], 1u, rank);
+        sorted.Store((entryOffset + rank) * 4, entries.Load((entryOffset + e) * 4));
+    }
+}
+
+// 画素の透過率に断片の (1 − 被覆) を掛ける(打ち切りの判定用。語ごとの比較交換)。
+void MultiplyPixelTransmittance(uint pixelInTile, float transmittance)
+{
+    uint expected = gHairPixelTransmittance[pixelInTile];
+    for (uint attempt = 0; attempt < 256; ++attempt)
+    {
+        uint original;
+        InterlockedCompareExchange(gHairPixelTransmittance[pixelInTile], expected, asuint(asfloat(expected) * transmittance), original);
+        if (original == expected)
+        {
+            return;
+        }
+        expected = original;
+    }
+}
+
+// 周回を書き終えた後: 自分の画素が不透明になっていれば数える(1 画素 1 回)。全画素が不透明なら true(全スレッドで同じ値)。
+bool NoteOpaqueAndCheckTile(uint groupIndex, inout bool countedOpaque, bool pixelOpaque)
+{
+    gHairCommittedTransmittance[groupIndex] = gHairPixelTransmittance[groupIndex]; // この周回までを確定(次の周回の棄却に使う)
+    if (!countedOpaque && pixelOpaque)
+    {
+        countedOpaque = true;
+        InterlockedAdd(gHairOpaquePixels, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return gHairOpaquePixels >= kHairTilePixels;
+}
+
+void NoteEarlyOut(uint groupIndex)
+{
+    if (groupIndex == 0)
+    {
+        RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gHair.statsUav;
+        stats.InterlockedAdd(kHairStatEarlyOutTiles * 4, 1u);
+    }
+}
+
+// 並べ替えの段取り(同期を含む。useSorted はグループ内で一様)。
+void PrepareSortedRounds(uint groupIndex, uint count, uint entryOffset, bool useSorted)
+{
+    gHairPixelTransmittance[groupIndex] = asuint(1.0);
+    gHairCommittedTransmittance[groupIndex] = asuint(1.0);
+    if (useSorted)
+    {
+        ResetSort(groupIndex);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (useSorted)
+    {
+        CollectSlabRange(groupIndex, count, entryOffset);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (useSorted)
+    {
+        CountSlabs(groupIndex, count, entryOffset);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (useSorted)
+    {
+        PrefixSlabs(groupIndex);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (useSorted)
+    {
+        ScatterSorted(groupIndex, count, entryOffset);
+    }
+    AllMemoryBarrierWithGroupSync(); // 並べ替えた番号はグローバルのバッファ(UAV)に書いた = 共有メモリだけの同期では見えない
 }
 
 // ---- 7. 書き込みと合成(タイル 1 つ = スレッドグループ 1 つ。64bit のアトミック)----
@@ -918,9 +1108,7 @@ struct HairLayerSink64 : IHairFragmentSink
     }
 };
 
-[numthreads(kHairTileSize, kHairTileSize, 1)]
-[shader("compute")]
-void CsHairRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+void RasterTile64<let kEarlyOut : bool>(uint3 groupId, uint3 groupThreadId, uint groupIndex)
 {
     uint count, entryOffset;
     float keepInverse;
@@ -937,17 +1125,43 @@ void CsHairRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThre
             gHairLayers[groupIndex * kHairLayerCount + l] = 0;
         }
     }
-    GroupMemoryBarrierWithGroupSync();
+    // 奥行き順の周回(手前からの打ち切り)。useSorted はグループ内で一様(件数と定数だけで決まる)。
+    // 打ち切りの無いエントリは共有メモリを参照しない(共有メモリが増えると占有率が落ちる)。
+    const bool useSorted = kEarlyOut && UseSortedRounds(count);
+    if (kEarlyOut)
+    {
+        PrepareSortedRounds(groupIndex, count, entryOffset, useSorted);
+    }
+    else
+    {
+        GroupMemoryBarrierWithGroupSync();
+    }
 
     const int2 tileOrigin = int2(groupId.xy * kHairTileSize);
     const int2 tileLast = min(tileOrigin + int(kHairTileSize) - 1, int2(gHair.width, gHair.height) - 1);
+    const uint2 outputPixel = groupId.xy * kHairTileSize + groupThreadId.xy;
+    const bool pixelOutside = outputPixel.x >= gHair.width || outputPixel.y >= gHair.height;
     HairLayerSink64 sink;
-    WriteTileFragments(sink, groupIndex, count, entryOffset, tileOrigin, tileLast, keepInverse);
-    GroupMemoryBarrierWithGroupSync();
+    const uint rounds = useSorted ? (count + kHairTilePixels - 1) / kHairTilePixels : 1u;
+    bool countedOpaque = false;
+    for (uint round = 0; round < rounds; ++round)
+    {
+        WriteTileFragments<HairLayerSink64, kEarlyOut>(sink, groupIndex, count, entryOffset, tileOrigin, tileLast, keepInverse, useSorted, round);
+        GroupMemoryBarrierWithGroupSync();
+        if (kEarlyOut && useSorted && round + 1 < rounds)
+        {
+            // 自分の画素の透過率(全断片の積)。画面外の画素は不透明扱い。
+            const float transmittance = asfloat(gHairPixelTransmittance[groupIndex]);
+            if (NoteOpaqueAndCheckTile(groupIndex, countedOpaque, pixelOutside || transmittance < gHair.transmittanceCutoff))
+            {
+                NoteEarlyOut(groupIndex);
+                break;
+            }
+        }
+    }
 
     // ---- 合成: 自分の画素の層を手前から。----
-    const uint2 outputPixel = groupId.xy * kHairTileSize + groupThreadId.xy;
-    if (outputPixel.x >= gHair.width || outputPixel.y >= gHair.height)
+    if (pixelOutside)
     {
         return;
     }
@@ -971,6 +1185,20 @@ void CsHairRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThre
         }
     }
     StoreResolve(outputPixel, resolve);
+}
+
+[numthreads(kHairTileSize, kHairTileSize, 1)]
+[shader("compute")]
+void CsHairRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+{
+    RasterTile64<false>(groupId, groupThreadId, groupIndex);
+}
+
+[numthreads(kHairTileSize, kHairTileSize, 1)]
+[shader("compute")]
+void CsHairRasterEarlyOut(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+{
+    RasterTile64<true>(groupId, groupThreadId, groupIndex);
 }
 
 // ---- 7'. 書き込みと合成(64bit のアトミックが使えない機種。32bit のアトミックだけ)----
@@ -1015,9 +1243,9 @@ void AtomicMultiplyFloat32(uint index, float value)
 }
 
 // 鍵(順位)から断片の被覆と色(α 乗算済み)を計算し直す。
-void RebuildFragment32(uint key, int2 pixel, uint entryOffset, float keepInverse, out float coverage, out float3 color)
+void RebuildFragment32(uint key, int2 pixel, uint entryOffset, float keepInverse, bool useSorted, out float coverage, out float3 color)
 {
-    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)gHair.entriesUav;
+    RWByteAddressBuffer entries = (DescriptorHandle<RWByteAddressBuffer>)(useSorted ? gHair.sortedEntriesUav : gHair.entriesUav);
     const HairSegmentSetup g = SetupSegment(entries.Load((entryOffset + (key & 0xFFFFu)) * 4));
     float t;
     coverage = FragmentCoverage(g, pixel, keepInverse, t);
@@ -1030,6 +1258,7 @@ struct HairLayerSink32 : IHairFragmentSink
 {
     uint entryOffset;
     float keepInverse;
+    bool useSorted;
 
     void Insert(uint pixelInTile, int2 pixel, uint entry, float z, float coverage, float3 color)
     {
@@ -1050,7 +1279,7 @@ struct HairLayerSink32 : IHairFragmentSink
         float3 overflowColor = color;
         if (carried != own)
         {
-            RebuildFragment32(carried, pixel, entryOffset, keepInverse, overflowCoverage, overflowColor);
+            RebuildFragment32(carried, pixel, entryOffset, keepInverse, useSorted, overflowCoverage, overflowColor);
         }
         const uint words = pixelInTile * kHairOverflowWords32;
         AtomicAddFloat32(words + 0, overflowColor.r);
@@ -1061,9 +1290,7 @@ struct HairLayerSink32 : IHairFragmentSink
     }
 };
 
-[numthreads(kHairTileSize, kHairTileSize, 1)]
-[shader("compute")]
-void CsHairRaster32(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+void RasterTile32<let kEarlyOut : bool>(uint3 groupId, uint3 groupThreadId, uint groupIndex)
 {
     uint count, entryOffset;
     float keepInverse;
@@ -1083,18 +1310,44 @@ void CsHairRaster32(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
         gHairOverflow32[words + 3] = asuint(1.0);
         gHairOverflow32[words + 4] = asuint(0.0);
     }
-    GroupMemoryBarrierWithGroupSync();
+    // 奥行き順の周回(手前からの打ち切り)。useSorted はグループ内で一様(件数と定数だけで決まる)。
+    // 打ち切りの無いエントリは共有メモリを参照しない(共有メモリが増えると占有率が落ちる)。
+    const bool useSorted = kEarlyOut && UseSortedRounds(count);
+    if (kEarlyOut)
+    {
+        PrepareSortedRounds(groupIndex, count, entryOffset, useSorted);
+    }
+    else
+    {
+        GroupMemoryBarrierWithGroupSync();
+    }
 
     const int2 tileOrigin = int2(groupId.xy * kHairTileSize);
     const int2 tileLast = min(tileOrigin + int(kHairTileSize) - 1, int2(gHair.width, gHair.height) - 1);
+    const uint2 outputPixel = groupId.xy * kHairTileSize + groupThreadId.xy;
+    const bool pixelOutside = outputPixel.x >= gHair.width || outputPixel.y >= gHair.height;
     HairLayerSink32 sink;
     sink.entryOffset = entryOffset;
     sink.keepInverse = keepInverse;
-    WriteTileFragments(sink, groupIndex, count, entryOffset, tileOrigin, tileLast, keepInverse);
-    GroupMemoryBarrierWithGroupSync();
+    sink.useSorted = useSorted;
+    const uint rounds = useSorted ? (count + kHairTilePixels - 1) / kHairTilePixels : 1u;
+    bool countedOpaque = false;
+    for (uint round = 0; round < rounds; ++round)
+    {
+        WriteTileFragments<HairLayerSink32, kEarlyOut>(sink, groupIndex, count, entryOffset, tileOrigin, tileLast, keepInverse, useSorted, round);
+        GroupMemoryBarrierWithGroupSync();
+        if (kEarlyOut && useSorted && round + 1 < rounds)
+        {
+            const float transmittance = asfloat(gHairPixelTransmittance[groupIndex]);
+            if (NoteOpaqueAndCheckTile(groupIndex, countedOpaque, pixelOutside || transmittance < gHair.transmittanceCutoff))
+            {
+                NoteEarlyOut(groupIndex);
+                break;
+            }
+        }
+    }
 
-    const uint2 outputPixel = groupId.xy * kHairTileSize + groupThreadId.xy;
-    if (outputPixel.x >= gHair.width || outputPixel.y >= gHair.height)
+    if (pixelOutside)
     {
         return;
     }
@@ -1110,7 +1363,7 @@ void CsHairRaster32(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
             }
             float coverage;
             float3 layerColor;
-            RebuildFragment32(key, int2(outputPixel), entryOffset, keepInverse, coverage, layerColor);
+            RebuildFragment32(key, int2(outputPixel), entryOffset, keepInverse, useSorted, coverage, layerColor);
             resolve.Add(layerColor, 1.0 - coverage, key >> 16);
         }
         const uint words = groupIndex * kHairOverflowWords32;
@@ -1124,4 +1377,18 @@ void CsHairRaster32(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
         }
     }
     StoreResolve(outputPixel, resolve);
+}
+
+[numthreads(kHairTileSize, kHairTileSize, 1)]
+[shader("compute")]
+void CsHairRaster32(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+{
+    RasterTile32<false>(groupId, groupThreadId, groupIndex);
+}
+
+[numthreads(kHairTileSize, kHairTileSize, 1)]
+[shader("compute")]
+void CsHairRaster32EarlyOut(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+{
+    RasterTile32<true>(groupId, groupThreadId, groupIndex);
 }

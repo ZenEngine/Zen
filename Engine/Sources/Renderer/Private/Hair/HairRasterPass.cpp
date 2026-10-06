@@ -43,6 +43,7 @@ namespace zen
 			kTileCursor = 1u << 4,
 			kEntries = 1u << 5,
 			kStats = 1u << 6,
+			kSortedEntries = 1u << 7,
 		};
 	}
 
@@ -66,8 +67,10 @@ namespace zen
 		if (device.SupportsInt64Atomics())
 		{
 			_rasterPipeline = makePipeline("CsHairRaster", u8"HairRasterPipeline");
+			_rasterEarlyOutPipeline = makePipeline("CsHairRasterEarlyOut", u8"HairRasterEarlyOutPipeline");
 		}
 		_raster32Pipeline = makePipeline("CsHairRaster32", u8"HairRaster32Pipeline");
+		_raster32EarlyOutPipeline = makePipeline("CsHairRaster32EarlyOut", u8"HairRaster32EarlyOutPipeline");
 	}
 
 	HairRasterPass::~HairRasterPass()
@@ -90,6 +93,7 @@ namespace zen
 		const RGBufferHandle tileCursors{ graph.CreateBuffer(u8"HairTileCursor", MakeBufferDesc(tileCount * 4)) };
 		const RGBufferHandle entries{ graph.CreateBuffer(u8"HairTileEntries", MakeBufferDesc(static_cast<uint64_t>(settings.maxEntries) * 4)) };
 		const RGBufferHandle stats{ graph.CreateBuffer(u8"HairRasterStats", MakeBufferDesc(sizeof(HairRasterStats))) };
+		const RGBufferHandle sortedEntries{ graph.CreateBuffer(u8"HairTileEntriesSorted", MakeBufferDesc(static_cast<uint64_t>(settings.maxEntries) * 4)) };
 
 		rhi::TextureDesc colorDesc{};
 		colorDesc.width = width;
@@ -116,6 +120,8 @@ namespace zen
 		base.depthLinearizeAdd = linearize.add;
 		base.thickWidth = settings.thickWidth;
 		base.experimentFlags = settings.experimentFlags;
+		base.lodKeep = settings.lodKeep;
+		base.transmittanceCutoff = settings.transmittanceCutoff;
 		base.depthCoverage = settings.depthCoverage;
 		base.keyNear = (std::max)(settings.keyNear, 1.0e-4f);
 		base.keyInvLogRange = 1.0f / std::log((std::max)(settings.keyFar, base.keyNear * 1.001f) / base.keyNear);
@@ -131,6 +137,7 @@ namespace zen
 			RGBufferWriteAccess tileCursor{};
 			RGBufferWriteAccess entries{};
 			RGBufferWriteAccess stats{};
+			RGBufferWriteAccess sortedEntries{};
 			RGTextureSRV depth{};
 			RGTextureUAV output{};
 			RGTextureUAV depthOutput{};
@@ -177,6 +184,7 @@ namespace zen
 					declare(kTileCursor, tileCursors, data.tileCursor);
 					declare(kEntries, entries, data.entries);
 					declare(kStats, stats, data.stats);
+					declare(kSortedEntries, sortedEntries, data.sortedEntries);
 					if (readSegments)
 					{
 						data.segments = builder.Read(segments, rhi::PipelineAccess::SrvCompute);
@@ -217,6 +225,7 @@ namespace zen
 					constants.tileCursorUav = uav(data.tileCursor);
 					constants.entriesUav = uav(data.entries);
 					constants.statsUav = uav(data.stats);
+					constants.sortedEntriesUav = uav(data.sortedEntries);
 					constants.depthSrv = data.depth.IsValid() ? registry.GetSrvIndex(data.depth) : rhi::InvalidBindlessIndex;
 					constants.outputUav = data.output.IsValid() ? registry.GetUavIndex(data.output) : rhi::InvalidBindlessIndex;
 					constants.depthOutputUav = data.depthOutput.IsValid() ? registry.GetUavIndex(data.depthOutput) : rhi::InvalidBindlessIndex;
@@ -236,7 +245,8 @@ namespace zen
 		addStage(u8"Hair.TileAllocate", _allocatePipeline, kTileCount | kTileOffset, kHistogram | kTileLevel | kStats, false, false, true, tileGroups, 1);
 		addStage(u8"Hair.TileWrite", _writePipeline, kEntries, kTileLevel | kTileOffset | kTileCursor, true, false, hasSegments, segmentGroups, 1);
 		// 線分が無いときも最後の段は走らせる(全画素へ「透過率 1」を書く = 出力を未初期化で返さない。全タイルの件数は 0)。
-		addStage(u8"Hair.Raster", atomics32 ? _raster32Pipeline : _rasterPipeline, 0, kTileLevel | kTileCount | kTileOffset | kEntries, hasSegments, true, true, tilesX, tilesY);
+		const bool earlyOut{ settings.transmittanceCutoff > 0.0f };
+		addStage(u8"Hair.Raster", atomics32 ? (earlyOut ? _raster32EarlyOutPipeline : _raster32Pipeline) : (earlyOut ? _rasterEarlyOutPipeline : _rasterPipeline), kSortedEntries, kTileLevel | kTileCount | kTileOffset | kEntries | kStats, hasSegments, true, true, tilesX, tilesY);
 
 		HairRasterOutput output{};
 		output.color = color;

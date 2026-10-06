@@ -46,6 +46,7 @@ namespace zen
 		base.nearDistance = view.NearPlane();
 		base.maxRadius = inputs.maxRadius;
 		base.widthScale = inputs.widthScale;
+		base.lodKeep = inputs.lodKeep;
 		// 視点距離 1 での「ワールド 1 単位 = 何画素」: NDC の縦は 2 で画面の高さぶん = 射影の縦の倍率 × 高さ / 2。
 		base.pixelsPerUnitAtOne = view.ProjectionScaleY() * static_cast<float>(view.Height()) * 0.5f;
 

@@ -30,8 +30,41 @@ namespace zen
 			u8"髪のラスタ: 線分番号バッファの件数の上限(× 4B)。超えるフレームは本数を間引く");
 		CVarFloat GCVarHairThickWidth(u8"r.Hair.ThickWidth", 0.0f,
 			u8"髪: 画面上の幅がこれ以上(画素)の線分を、不透明の四角形としてハードウェアで描く。0 = 使わない(全部ソフトウェアのラスタ)");
+		CVarFloat GCVarHairLodHeight(u8"r.Hair.LodHeight", 300.0f,
+			u8"髪の本数 LOD: グルームの境界球の画面上の直径(画素)がこれ以上なら全部描く。小さいほど本数を比例して減らす(下限 1/128)。0 = 減らさない");
+		CVarFloat GCVarHairTransmittanceCutoff(u8"r.Hair.TransmittanceCutoff", 0.0f,
+			u8"髪のラスタ: 手前からの打ち切り(画素の透過率がこれを下回ったら奥の断片を捨てる)。0 = しない(既定。計測で利得なし)");
 		CVarInt GCVarHairAtomics32(u8"r.Hair.Atomics32", 0,
 			u8"髪のラスタ: 1 = 64bit のアトミックが使える機種でも 32bit の経路を使う(検証用)");
+
+		/** 境界箱を包む球の、画面上の直径(画素)の見積もり(視点に一番近い点で)。球の中に視点があれば無限大。 */
+		[[nodiscard]] float ProjectedDiameter(const RenderView& view, const HairInstanceView& instance)
+		{
+			const Vector4f center{ instance.desc.localToWorld * Vector4f{
+				(instance.boundsMin[0] + instance.boundsMax[0]) * 0.5f,
+				(instance.boundsMin[1] + instance.boundsMax[1]) * 0.5f,
+				(instance.boundsMin[2] + instance.boundsMax[2]) * 0.5f, 1.0f } };
+			float halfDiagonalSq{ 0.0f };
+			for (uint32_t axis{ 0 }; axis < 3; ++axis)
+			{
+				const float half{ (instance.boundsMax[axis] - instance.boundsMin[axis]) * 0.5f };
+				halfDiagonalSq += half * half;
+			}
+			float maxScaleSq{ 0.0f };
+			for (int32_t column{ 0 }; column < 3; ++column)
+			{
+				const Vector4f axis{ instance.desc.localToWorld.GetColumn(column) };
+				maxScaleSq = (std::max)(maxScaleSq, axis.GetX() * axis.GetX() + axis.GetY() * axis.GetY() + axis.GetZ() * axis.GetZ());
+			}
+			const float radius{ std::sqrt(halfDiagonalSq * maxScaleSq) };
+			const Vector3f camera{ view.CameraPosition() };
+			const float dx{ center.GetX() - camera.GetX() };
+			const float dy{ center.GetY() - camera.GetY() };
+			const float dz{ center.GetZ() - camera.GetZ() };
+			const float nearest{ std::sqrt(dx * dx + dy * dy + dz * dz) - radius };
+			const float pixelsPerUnitAtOne{ std::abs(view.ViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.Height()) * 0.5f };
+			return nearest <= 1.0e-4f ? 3.0e38f : 2.0f * radius * pixelsPerUnitAtOne / nearest;
+		}
 
 		/**
 		* このインスタンスの毛が画面上で取りうる最大の幅(画素)の上界。境界箱を包む球の、視点に一番近い点で見積もる
@@ -124,6 +157,8 @@ namespace zen
 		// 速度バッファがあるフレーム(TAA 等)だけ、髪の画素の速度を書く。
 		const RGTextureHandle velocity{ OptionalProduct<VelocityProduct>(ctx) };
 		const float thickWidth{ _thickPass->IsValid() ? GCVarHairThickWidth.Get() : 0.0f };
+		const float lodHeight{ GCVarHairLodHeight.Get() };
+		rasterSettings.transmittanceCutoff = (std::max)(GCVarHairTransmittanceCutoff.Get(), 0.0f);
 
 		// 同じグルームのバッファを 1 つのグラフへ 2 回 import しない(別資源扱いになる)。
 		struct ImportedGroom final
@@ -168,6 +203,9 @@ namespace zen
 			inputs.maxRadius = instance.maxRadius;
 			inputs.widthScale = instance.desc.widthScale;
 			inputs.localToWorld = instance.desc.localToWorld;
+			// 本数 LOD: 画面上の大きさに比例して残す割合を下げる(StrandHair.md §7.1)。投影とラスタに同じ値を渡す。
+			inputs.lodKeep = lodHeight > 0.0f ? std::clamp(ProjectedDiameter(view, instance) / lodHeight, 1.0f / 128.0f, 1.0f) : 1.0f;
+			rasterSettings.lodKeep = inputs.lodKeep;
 
 			const RGBufferHandle segments{ _projectPass->AddPass(graph, view, inputs) };
 			const RGBufferHandle colors{ _lightingPass->AddPass(graph, view, inputs, lighting, instance.desc.shading) };

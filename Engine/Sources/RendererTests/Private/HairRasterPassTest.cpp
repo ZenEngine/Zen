@@ -843,6 +843,69 @@ namespace zen::test
 	}
 
 	/**
+	* 本数 LOD(投影が乱数 ≥ lodKeep のストランドを落とす)で残した毛は、被覆を 1 / lodKeep 倍して見かけの量を保つ。
+	* 予算の縮退(段)と同じ乱数で間引くので、両方掛かるときの倍率は 1 / min(lodKeep, 2^-段)。
+	*/
+	TEST_F(HairRasterPassTest, LodKeepScalesCoverageOfTheRemainingStrands)
+	{
+		HairRasterSettings lod{};
+		lod.lodKeep = 0.5f;
+		const RasterResult result{ RunSegments({ MakeSegment(20.0f, 40.5f, 100.0f, 40.5f, 0.3f) }, 128, lod) };
+		EXPECT_NEAR(result.At(60, 40), 0.6f, 2.0e-3f);
+		EXPECT_NEAR(result.Sum(), 0.6 * 80.0, 0.5);
+	}
+
+	/**
+	* 手前からの打ち切り: タイルの全画素が不透明になったら、奥の升の線分は書かない。
+	* 1 タイル(x 32〜47・y 32〜47)を幅 1 の水平線 16 本(距離 2)で埋め、その奥(距離 5)に赤を 400 本置く。
+	* 奥の赤は手前で隠れるので、打ち切っても絵は変わらない(打ち切り無しと一致)。統計に打ち切ったタイルが出る。
+	* 64bit / 32bit の両方の経路。
+	*/
+	TEST_F(HairRasterPassTest, EarlyOutSkipsSlabsBehindOpaqueTilesWithoutChangingTheImage)
+	{
+		std::vector<float> colors{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f };
+		std::vector<HairScreenSegment> segments{};
+		for (uint32_t row{ 0 }; row < 16; ++row)
+		{
+			segments.push_back(MakeSegment(20.0f, 32.5f + static_cast<float>(row), 60.0f, 32.5f + static_cast<float>(row), 1.0f,
+				2.0f + 0.001f * static_cast<float>(row), 0));
+		}
+		for (uint32_t i{ 0 }; i < 400; ++i) // 1 タイル 256 本を超える(並べ替えと周回が働く条件)
+		{
+			segments.push_back(MakeSegment(20.0f, 32.5f + static_cast<float>(i % 16), 60.0f, 32.5f + static_cast<float>(i % 16), 1.0f,
+				5.0f + 0.001f * static_cast<float>(i), 2));
+		}
+		for (const bool narrow : { false, true })
+		{
+			HairRasterSettings on{};
+			on.force32BitAtomics = narrow;
+			on.transmittanceCutoff = 0.01f;
+			HairRasterSettings off{ on };
+			off.transmittanceCutoff = 0.0f;
+			const RasterResult withCutoff{ RunSegments(segments, 128, on, {}, colors) };
+			const RasterResult without{ RunSegments(segments, 128, off, {}, colors) };
+			EXPECT_GE(withCutoff.stats.earlyOutTiles, 1u) << (narrow ? "32bit" : "64bit") << ": 全画素が不透明なタイルで打ち切っていない";
+			EXPECT_EQ(without.stats.earlyOutTiles, 0u);
+			uint32_t mismatches{ 0 };
+			for (uint32_t y{ 28 }; y < 52; ++y)
+			{
+				for (uint32_t x{ 16 }; x < 64; ++x)
+				{
+					bool differs{ std::abs(withCutoff.At(x, y) - without.At(x, y)) > 1.0e-3f };
+					for (uint32_t c{ 0 }; c < 3; ++c)
+					{
+						differs = differs || std::abs(withCutoff.Color(x, y, c) - without.Color(x, y, c)) > 1.0e-3f;
+					}
+					mismatches += differs ? 1u : 0u;
+				}
+			}
+			EXPECT_EQ(mismatches, 0u) << (narrow ? "32bit" : "64bit") << ": 打ち切りで絵が変わった";
+			EXPECT_NEAR(withCutoff.Color(40, 40, 1), 1.0f, 1.0e-3f) << "手前の白";
+			EXPECT_LT(withCutoff.Color(40, 40, 0) - withCutoff.Color(40, 40, 1), 1.0e-3f) << "奥の赤が漏れた";
+		}
+	}
+
+	/**
 	* 最初の計測(StrandHair.md §4.3 / §13): 300 万線分・2560×1440・画面の約 1/3 を髪が覆う条件の時間を出す。
 	* 合否は付けない(数値を出すだけ)= opt-in。
 	*   Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=HairRasterPassTest.DISABLED_FirstMeasurement
@@ -934,9 +997,11 @@ namespace zen::test
 			const char* name;
 			uint32_t flags;
 			bool narrow;
+			float cutoff{ 0.0f };
 		};
 		constexpr Variant kVariants[]{
 			{ "baseline        ", 0u, false },
+			{ "early-out 0.01  ", 0u, false, 0.01f },
 			{ "no end caps     ", 1u << 0, false },
 			{ "no joints       ", 1u << 4, false },
 			{ "tight reach     ", 1u << 1, false },
@@ -950,15 +1015,18 @@ namespace zen::test
 			HairRasterSettings variantSettings{ settings };
 			variantSettings.experimentFlags = variant.flags;
 			variantSettings.force32BitAtomics = variant.narrow;
+			variantSettings.transmittanceCutoff = variant.cutoff;
 			std::vector<double> raster{};
 			std::vector<double> total{};
 			std::vector<double> wall{};
 			uint32_t entries{ 0 };
+			uint32_t earlyOut{ 0 };
 			for (uint32_t frame{ 0 }; frame < 20; ++frame)
 			{
 				double ms{ 0.0 };
 				const RasterResult frameResult{ Run(buffer, count, kWidth, kHeight, variantSettings, {}, &ms, /*readback*/ false) };
 				entries = frameResult.stats.entryCount;
+				earlyOut = frameResult.stats.earlyOutTiles;
 				if (frame >= 8) // 回収は MaxFramesInFlight(3)遅れ: 前の変種のぶんを混ぜない
 				{
 					raster.push_back(_lastRasterGpuMs);
@@ -969,8 +1037,8 @@ namespace zen::test
 			std::sort(raster.begin(), raster.end());
 			std::sort(total.begin(), total.end());
 			std::sort(wall.begin(), wall.end());
-			std::printf("[hairraster] %s: raster GPU %7.3f ms (min %.3f)  all stages GPU %7.3f ms  wall %7.3f ms  entries %u\n",
-				variant.name, raster[raster.size() / 2], raster.front(), total[total.size() / 2], wall[wall.size() / 2], entries);
+			std::printf("[hairraster] %s: raster GPU %7.3f ms (min %.3f)  all stages GPU %7.3f ms  wall %7.3f ms  entries %u  early-out tiles %u\n",
+				variant.name, raster[raster.size() / 2], raster.front(), total[total.size() / 2], wall[wall.size() / 2], entries, earlyOut);
 		}
 		std::printf("[hairraster] times are submit -> GPU idle wall clock (validation layer on; includes fixed submit overhead)\n");
 		}

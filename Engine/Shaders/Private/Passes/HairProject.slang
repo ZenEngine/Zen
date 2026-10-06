@@ -51,7 +51,7 @@ struct HairProjectConstants
     float maxRadius;         // 半径の量子化の基準(m)
     float widthScale;        // 幅の倍率(GroomComponent)
     float pixelsPerUnitAtOne; // 視点距離 1 での「ワールド 1 単位 = 何画素」(= 射影の縦の倍率 × 高さ / 2)
-    float _pad0;
+    float lodKeep;           // 本数 LOD: ストランド乱数 ≥ lodKeep のストランドは描かない(全線分を長さ 0 で書く)。1 = 全部描く
 };
 ConstantBuffer<HairProjectConstants> gHairProject : register(b2);
 
@@ -95,6 +95,8 @@ void CsHairProject(uint3 id : SV_DispatchThreadID)
 
     const HairStrandGpu strand = strands.Load<HairStrandGpu>(id.x * kHairStrandStride);
     const uint pointCount = strand.packed & 0xFFu;
+    // 本数 LOD(遠いグルームほど残す割合を下げる。ラスタが残した毛の被覆を 1 / 割合 倍する)。件数は変えない(長さ 0 で書く)。
+    const bool dropped = strand.random >= gHairProject.lodKeep;
     const uint cluster = (strand.packed >> 8) & 0xFFFFu;
     const float3 boundsMin = clusters.Load<float3>(cluster * kHairClusterStride);
     const float3 boundsMax = clusters.Load<float3>(cluster * kHairClusterStride + 12);
@@ -106,7 +108,7 @@ void CsHairProject(uint3 id : SV_DispatchThreadID)
         HairScreenSegment s;
         s.packed = ((strand.pointOffset + i - 1) & 0x3FFFFFu) | (i == 1 ? (1u << 22) : 0u) | (i + 1 == pointCount ? (1u << 23) : 0u)
             | (min(uint(strand.random * 256.0), 255u) << 24);
-        if (previous.valid && current.valid)
+        if (previous.valid && current.valid && !dropped)
         {
             s.p0 = previous.pixel;
             s.p1 = current.pixel;

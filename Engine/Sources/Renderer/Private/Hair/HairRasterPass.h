@@ -46,6 +46,10 @@ namespace zen
 		float keyNear{ 0.05f };             // 深度の鍵(16bit・対数)の範囲。範囲外は端へ寄せる
 		float keyFar{ 500.0f };
 		float depthCoverage{ 0.5f };        // 手前からの累積被覆がこれを超えた層の深度を HairDepth へ書く
+		float lodKeep{ 1.0f };              // 本数 LOD で残したストランドの割合(投影と同じ値)。被覆を 1/lodKeep 倍する
+		// 手前からの打ち切り: タイルの線分を視点距離で 8 枚の升に分けて手前から書き、全画素の透過率がこれを下回ったら残りを飛ばす。
+		// 0 = 打ち切らない(既定。計測場面では利得が無く、共有メモリの増加で 6% 遅くなった — StrandHair.md §13.4)。
+		float transmittanceCutoff{ 0.0f };
 		// これ以上の幅(画素)の線分は捨てる(太い毛のハードウェア経路 HairThickPass が描く)。0 = 捨てない。
 		float thickWidth{ 0.0f };
 		// 64bit のアトミックが使える機種でも 32bit の経路(CsHairRaster32)を使う(検証用。使えない機種は常に 32bit)。
@@ -65,7 +69,8 @@ namespace zen
 		uint32_t reducedTiles{ 0 };   // 残す割合 < 1 になったタイルの数
 		uint32_t globalLevel{ 0 };    // 確定した全タイル共通の段の下限(kLevelEmpty = そのフレームは髪を描かない)
 		uint32_t levelTotal[8]{};     // 全タイル共通の段の下限を J にしたときの合計件数
-		uint32_t reserved[4]{};
+		uint32_t earlyOutTiles{ 0 };  // 手前からの打ち切りで残りの升を飛ばしたタイルの数
+		uint32_t reserved[3]{};
 	};
 	static_assert(sizeof(HairRasterStats) == 64);
 
@@ -111,7 +116,9 @@ namespace zen
 		rhi::PipelineHandle _budgetGlobalPipeline{};
 		rhi::PipelineHandle _allocatePipeline{};
 		rhi::PipelineHandle _writePipeline{};
-		rhi::PipelineHandle _rasterPipeline{};   // 64bit のアトミック(使えない機種は無効)
-		rhi::PipelineHandle _raster32Pipeline{}; // 32bit のアトミックだけ
+		rhi::PipelineHandle _rasterPipeline{};           // 64bit のアトミック(使えない機種は無効)
+		rhi::PipelineHandle _rasterEarlyOutPipeline{};   // 同・手前からの打ち切りあり(transmittanceCutoff > 0)
+		rhi::PipelineHandle _raster32Pipeline{};         // 32bit のアトミックだけ
+		rhi::PipelineHandle _raster32EarlyOutPipeline{}; // 同・打ち切りあり
 	};
 }

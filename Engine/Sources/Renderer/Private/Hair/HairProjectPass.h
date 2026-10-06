@@ -25,6 +25,7 @@ namespace zen
 		uint32_t segmentCount{ 0 };   // 全ストランドの (点の数 − 1) の和(= 投影の出力の件数)
 		float maxRadius{ 0.0f };      // 半径の量子化の基準(m)
 		float widthScale{ 1.0f };     // 幅の倍率
+		float lodKeep{ 1.0f };        // 本数 LOD で残すストランドの割合(乱数 < lodKeep を描く)。ラスタの HairRasterSettings::lodKeep と同じ値を渡す
 		Matrix44f localToWorld{ Matrix44f::Identity };
 	};
 

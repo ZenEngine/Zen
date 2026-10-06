@@ -170,7 +170,7 @@ namespace zen::test
 
 			/** ストランドの列(点の列の列)を投影し、線分と、ラスタした被覆を読み戻す。 */
 			[[nodiscard]] Result Run(const std::vector<std::vector<HairPackedPoint>>& strandPoints, const float translation[3],
-				const float widthScale = 1.0f)
+				const float widthScale = 1.0f, const float lodKeep = 1.0f)
 			{
 				std::vector<HairPackedPoint> points{};
 				std::vector<HairStrandGpu> strands{};
@@ -220,6 +220,7 @@ namespace zen::test
 					inputs.segmentCount = segmentCount;
 					inputs.maxRadius = kMaxRadius;
 					inputs.widthScale = widthScale;
+					inputs.lodKeep = lodKeep;
 					// グルーム → ワールド = 平行移動(列ベクトルの規約: 4 列目が移動)。
 					inputs.localToWorld = Matrix44f::FromColumns(Vector4f{ 1.0f, 0.0f, 0.0f, 0.0f }, Vector4f{ 0.0f, 1.0f, 0.0f, 0.0f },
 						Vector4f{ 0.0f, 0.0f, 1.0f, 0.0f }, Vector4f{ translation[0], translation[1], translation[2], 1.0f });
@@ -327,6 +328,27 @@ namespace zen::test
 		// 画素の向き(前提の確認): +X は右、+Y は上(画素の y は小さくなる)。
 		EXPECT_GT(result.segments[0].p1[0], result.segments[0].p0[0]);
 		EXPECT_LT(result.segments[0].p1[1], result.segments[0].p0[1]);
+	}
+
+	/** 本数 LOD: ストランド乱数 ≥ lodKeep のストランドは全線分が長さ 0 で書かれる(件数は変わらない)。乱数 < lodKeep はそのまま。 */
+	TEST_F(HairProjectPassTest, StrandsAtOrAboveTheLodKeepFractionAreDropped)
+	{
+		const float translation[3]{ 0.0f, 0.0f, -5.0f };
+		// 乱数は (i + 0.5) / 4 = 0.125, 0.375, 0.625, 0.875。
+		const std::vector<std::vector<HairPackedPoint>> strands{
+			{ MakePoint(-0.6f, 0.3f, 0.2f, 255), MakePoint(-0.1f, 0.5f, 0.0f, 128) },
+			{ MakePoint(0.7f, -0.8f, 0.9f, 200), MakePoint(0.2f, -0.2f, 0.5f, 200) },
+			{ MakePoint(-0.3f, -0.3f, 0.0f, 200), MakePoint(0.3f, 0.3f, 0.0f, 200) },
+			{ MakePoint(0.5f, 0.5f, 0.1f, 200), MakePoint(0.6f, -0.5f, 0.1f, 200) },
+		};
+		const Result result{ Run(strands, translation, 1.0f, /*lodKeep*/ 0.5f) };
+		ASSERT_EQ(result.segments.size(), 4u);
+		for (size_t i{ 0 }; i < 4; ++i)
+		{
+			const HairScreenSegment& s{ result.segments[i] };
+			const bool dropped{ i >= 2 };
+			EXPECT_EQ(s.width == 0.0f && s.p0[0] == s.p1[0] && s.p0[1] == s.p1[1], dropped) << "strand " << i;
+		}
 	}
 
 	/** 視点より手前(near より近い)に掛かる線分は長さ 0 で書かれ、何も描かれない。件数は変わらない。 */
