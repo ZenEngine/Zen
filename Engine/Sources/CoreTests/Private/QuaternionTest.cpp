@@ -205,4 +205,61 @@ namespace
 		// forward ゼロは単位回転。
 		EXPECT_EQ(zen::Quaternion::FromLookRotation(zen::Vector3f{ 0.0f, 0.0f, 0.0f }, up), zen::Quaternion::Identity);
 	}
+
+	TEST(QuaternionTest, FromAxisAngleMatchesAxisRotationsAndAngle)
+	{
+		// 座標軸まわりは FromRotationX/Y/Z と一致(右手系の正の向き)。
+		const float angle{ 0.7f };
+		const zen::Vector3f probe{ 0.3f, -1.2f, 0.8f };
+		ExpectVector3Near(zen::Quaternion::FromAxisAngle(zen::Vector3f{ 1.0f, 0.0f, 0.0f }, angle).RotateVector(probe),
+			zen::Quaternion::FromRotationX(angle).RotateVector(probe), 1.0e-5f);
+		ExpectVector3Near(zen::Quaternion::FromAxisAngle(zen::Vector3f{ 0.0f, 1.0f, 0.0f }, angle).RotateVector(probe),
+			zen::Quaternion::FromRotationY(angle).RotateVector(probe), 1.0e-5f);
+		ExpectVector3Near(zen::Quaternion::FromAxisAngle(zen::Vector3f{ 0.0f, 0.0f, 1.0f }, angle).RotateVector(probe),
+			zen::Quaternion::FromRotationZ(angle).RotateVector(probe), 1.0e-5f);
+
+		// 斜めの軸: 軸上の点は動かず、軸に垂直な点は angle だけ回る。
+		const zen::Vector3f axis{ zen::Vector3f{ 1.0f, 1.0f, 0.0f }.NormalizedUnsafe() };
+		const zen::Quaternion rotation{ zen::Quaternion::FromAxisAngle(axis, angle) };
+		ExpectVector3Near(rotation.RotateVector(axis * 2.0f), axis * 2.0f, 1.0e-5f);
+		const zen::Vector3f perpendicular{ 0.0f, 0.0f, 1.0f };
+		EXPECT_NEAR(zen::Vector3f::AngleBetween(rotation.RotateVector(perpendicular), perpendicular), angle, 1.0e-4f);
+		EXPECT_NEAR(rotation.AngleRadians(), angle, 1.0e-4f);
+		EXPECT_NEAR(zen::Quaternion::Identity.AngleRadians(), 0.0f, 1.0e-6f);
+		// 大きい角(> π)は最短側の角になる。
+		EXPECT_NEAR(zen::Quaternion::FromAxisAngle(axis, 5.0f).AngleRadians(), 2.0f * zen::Math::Pi - 5.0f, 1.0e-4f);
+	}
+
+	TEST(QuaternionTest, FromToRotatesFromOntoToWithShortestArc)
+	{
+		const zen::Vector3f from{ 1.0f, 2.0f, -0.5f };
+		const zen::Vector3f to{ -0.3f, 0.4f, 2.0f };
+		const zen::Quaternion rotation{ zen::Quaternion::FromTo(from, to) };
+		EXPECT_TRUE(rotation.IsNormalized(1.0e-5f));
+		ExpectVector3Near(rotation.RotateVector(from).NormalizedUnsafe(), to.NormalizedUnsafe(), 1.0e-5f);
+		// 最小回転: 角 = 2 ベクトルのなす角、軸 = from × to(軸上の点は動かない)。
+		EXPECT_NEAR(rotation.AngleRadians(), zen::Vector3f::AngleBetween(from, to), 1.0e-4f);
+		const zen::Vector3f axis{ zen::Vector3f::Cross(from, to) };
+		ExpectVector3Near(rotation.RotateVector(axis), axis, 1.0e-4f);
+
+		// 桁の違う入力(長さの積を作ると正規化の前提や float の範囲を外れる)でも同じ回転。
+		const zen::Quaternion large{ zen::Quaternion::FromTo(zen::Vector3f{ 100.0f, 0.0f, 0.0f }, zen::Vector3f{ 0.0f, 100.0f, 0.0f }) };
+		ExpectVector3Near(large.RotateVector(zen::Vector3f{ 1.0f, 0.0f, 0.0f }), zen::Vector3f{ 0.0f, 1.0f, 0.0f }, 1.0e-5f);
+		// 長さの積は 1e15 × 1e-15 でも、二乗の積(1e30 × 1e-30)を作らないので精度を落とさない。
+		const zen::Quaternion huge{ zen::Quaternion::FromTo(zen::Vector3f{ 1.0e15f, 0.0f, 0.0f }, zen::Vector3f{ 0.0f, 0.0f, 1.0e-15f }) };
+		ExpectVector3Near(huge.RotateVector(zen::Vector3f{ 1.0f, 0.0f, 0.0f }), zen::Vector3f{ 0.0f, 0.0f, 1.0f }, 1.0e-5f);
+
+		// 同じ向き = 単位回転。
+		const zen::Quaternion same{ zen::Quaternion::FromTo(from, from * 3.0f) };
+		ExpectVector3Near(same.RotateVector(to), to, 1.0e-5f);
+
+		// 真逆 = 垂直な軸まわりの 180 度(from が +X と平行でも定まる)。
+		for (const zen::Vector3f& direction : { from, zen::Vector3f{ 2.0f, 0.0f, 0.0f } })
+		{
+			const zen::Quaternion opposite{ zen::Quaternion::FromTo(direction, direction * -1.0f) };
+			EXPECT_TRUE(opposite.IsNormalized(1.0e-5f));
+			ExpectVector3Near(opposite.RotateVector(direction), direction * -1.0f, 1.0e-4f);
+			EXPECT_NEAR(opposite.AngleRadians(), zen::Math::Pi, 1.0e-4f);
+		}
+	}
 }

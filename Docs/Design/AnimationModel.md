@@ -73,7 +73,8 @@
     (WorldObserver 購読=binder と同じ RAII 流儀)が該当ハンドルを Unregister する。
 11. **priority の意味論は最小**(§4 から昇格): 同一 entity への新規 Play が現行再生を
     置換するかの判定のみ — 現行より低い priority の Play は無視(無効ハンドル)、同等以上は
-    置換(旧ハンドル stale)。複数レイヤ合成の前段ではない(レイヤは需要の実証まで作らない)。
+    置換(旧ハンドル stale)。複数レイヤ合成の前段ではない。レイヤー(slot 1..3)は 2026-10-08 に
+    `AnimationLayersIk.md` で足した(priority は slot ごとに同じ最小意味論。ハンドルはこの台帳を共有)。
 12. **位相マップ**(§2-4 の TickGroup への割り当て。正本コメント=AnimPlayback.h 冒頭):
     C# コマンド適用=Update / Gather・Evaluate・Commit=PreRender tick(AnimationEvaluate)内で
     直列。描画反映は EngineLoop の UpdateSkinnedFrames(PreRender 後)が pull。
@@ -130,6 +131,9 @@
    マーカー編集 UI は非目標のまま(テスト/ツールは product へ直接合成)。
 7. **計測後**に Batch API / TaskSystem 並列化 / 必要なら SoA 化(先に作らない)
 8. カーブ共通化は**第 2 の利用者(VFX 等)が現れた時点**で切り出す
+9. **レイヤー+ボーンマスク・2 ボーン IK・Look-at・Foot IK**(ポーズの後処理。段の順はエンジンが固定し、C# は入力だけ)
+   — **C++ 済(2026-10-08)**: `AnimationLayersIk.md`。Evaluate と Commit の間に「レイヤー → IK Gather → EvaluateIk」。
+   C# の interop は同書 §5 の第 2 段
 
 ## 4. 未決定(実装前に決める・上記以外)
 

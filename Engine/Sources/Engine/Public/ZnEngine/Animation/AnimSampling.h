@@ -59,6 +59,13 @@ namespace zen
 	ZNENGINE_API void ComposeModelPose(const SkeletonData& skeleton, AnimPose& pose);
 
 	/**
+	* firstJoint 以降の joint だけ local → model を合成し直す(firstJoint より前の model は不変として使う)。
+	* 1 joint の local を書き換えた後に、その joint と子孫を更新する用(子孫は親より後ろ = スケルトンの不変量)。
+	* model は合成済み(joint 数ぶんある)であること。
+	*/
+	ZNENGINE_API void ComposeModelPoseFrom(const SkeletonData& skeleton, AnimPose& pose, size_t firstJoint);
+
+	/**
 	* 2 ポーズの local ブレンド(純関数)。translation/scale=lerp、rotation=nlerp(最短経路+正規化)。
 	* alpha=0 → a / alpha=1 → b。a と b は同 joint 数であること。outPose は a/b と同一でもよい
 	* (in-place 可)。outPose.model はクリアされる(必要なら ComposeModelPose を呼び直す)。

@@ -142,7 +142,13 @@ namespace zen
 	{
 		ZEN_EXPECTS(pose.local.size() == skeleton.joints.size());
 		pose.model.resize(pose.local.size());
-		for (size_t j = 0; j < pose.local.size(); ++j)
+		ComposeModelPoseFrom(skeleton, pose, 0);
+	}
+
+	void ComposeModelPoseFrom(const SkeletonData& skeleton, AnimPose& pose, const size_t firstJoint)
+	{
+		ZEN_EXPECTS(pose.local.size() == skeleton.joints.size() && pose.model.size() == pose.local.size());
+		for (size_t j = firstJoint; j < pose.local.size(); ++j)
 		{
 			const int32_t parent{ skeleton.joints[j].parentIndex };
 			const AnimTransform& local{ pose.local[j] };

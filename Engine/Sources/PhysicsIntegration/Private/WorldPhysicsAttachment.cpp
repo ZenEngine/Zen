@@ -2,6 +2,7 @@
 #include "ColliderShapeDesc.h" // collider → PhysicsShapeDesc(ボディ無しクエリと共有)
 #include "CollisionProfileResolve.h" // プリセット名 → 衝突プロファイル(CollisionChannels.md)
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Animation/WorldAnimationAttachment.h> // Foot IK の接地レイの口を差し込む相手
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // IsGameplayOpen(ゲーム用シミュレーションの門)
 #include <ZnEngine/Gameplay/WorldGameClock.h>    // WorldDeltaSeconds(ワールド時間。デバッグ Pause/Step)
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -46,6 +47,34 @@ namespace zen
 
 	namespace
 	{
+		/**
+		* Foot IK の接地レイの口(Docs/Design/AnimationLayersIk.md §2-9)= シミュレーションのボディへの PhysicsWorld::CastRay。
+		* キャラクター(CharacterVirtual)はボディを持たないので自分には当たらない。
+		*/
+		class PhysicsAnimGroundProbe final : public IAnimGroundProbe
+		{
+		public:
+			explicit PhysicsAnimGroundProbe(const PhysicsWorld& physics) : _physics{ physics } {}
+
+			bool CastGroundRay(const Vector3f& origin, const Vector3f& unitDirection, const float maxDistance,
+				const AnimGroundTraceFilter& filter, AnimGroundHit& outHit) const override
+			{
+				const PhysicsQueryChannelFilter channelFilter{ .traceChannel = filter.traceChannel,
+					.objectTypeMask = filter.objectTypeMask };
+				PhysicsRayHit hit{};
+				if (!_physics.CastRay(origin, unitDirection, maxDistance, channelFilter, hit))
+				{
+					return false;
+				}
+				outHit.position = hit.position;
+				outHit.normal = hit.normal;
+				return true;
+			}
+
+		private:
+			const PhysicsWorld& _physics;
+		};
+
 		/**
 		* 地形の全 LOD0 セクタの HeightField 形状を構築する(ResourceGenerationSwap.md §2.2 の「準備」= ワールドに触れない。
 		* PhysicsWorld::CookShape は純関数なのでワーカーへ出せる)。physics bulk = lod==0 の record 採番順(z 外側 x 内側)に
@@ -125,6 +154,31 @@ namespace zen
 			_fixedTick.SetDebugName(u8"PhysicsFixedStep");
 			_tickScheduler->Register(_fixedTick);
 		}
+	}
+
+	void WorldPhysicsAttachment::DeclareDependencies(WorldSubsystemDependencyBuilder& builder) const
+	{
+		builder.Optional<WorldAnimationAttachment>(); // 接地レイの口を差し込む相手(先に初期化・後に終了)
+	}
+
+	void WorldPhysicsAttachment::Initialize(WorldSubsystemCollection& collection)
+	{
+		if (WorldAnimationAttachment* const animation{ collection.Get<WorldAnimationAttachment>() })
+		{
+			_animGroundProbe = std::make_unique<PhysicsAnimGroundProbe>(_physics);
+			animation->SetGroundProbe(_animGroundProbe.get());
+			_animation = animation;
+		}
+	}
+
+	void WorldPhysicsAttachment::Deinitialize()
+	{
+		if (_animation != nullptr && _animation->GroundProbe() == _animGroundProbe.get())
+		{
+			_animation->SetGroundProbe(nullptr);
+		}
+		_animation = nullptr;
+		_animGroundProbe.reset();
 	}
 
 	WorldPhysicsAttachment::~WorldPhysicsAttachment()

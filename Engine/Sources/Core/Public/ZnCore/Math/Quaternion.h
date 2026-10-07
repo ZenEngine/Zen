@@ -88,6 +88,22 @@ namespace zen
 		*/
 		[[nodiscard]] static Quaternion FromLookRotation(const Vector3f& forward, const Vector3f& up) noexcept;
 
+		/**
+		* 単位軸 unitAxis まわりに angleRadians 回す回転(右手系 = 軸の先から見て反時計回りが正)。
+		* @pre unitAxis は正規化済み。
+		*/
+		[[nodiscard]] static Quaternion FromAxisAngle(const Vector3f& unitAxis, float angleRadians) noexcept;
+
+		/**
+		* from の向きを to の向きへ重ねる最小回転(最短の弧)。長さは問わない(正規化不要)。
+		* 真逆のときは軸が定まらないので、from に垂直な軸(+X との外積、平行なら +Y との外積)まわりの 180 度。
+		* @pre from / to はゼロでない有限のベクトルで、長さ(Vector3f::Length = 二乗の平方根)が有限に表せること。
+		*/
+		[[nodiscard]] static Quaternion FromTo(const Vector3f& from, const Vector3f& to) noexcept;
+
+		/** 回転角(ラジアン。最短側 = [0, π])。正規化済みであること。 */
+		[[nodiscard]] float AngleRadians() const noexcept;
+
 		/** 内積(4 成分)。同じ回転を表す q と -q は符号が逆になる(最短経路判定に使う)。 */
 		[[nodiscard]] float Dot(const Quaternion& other) const noexcept;
 
@@ -290,6 +306,44 @@ namespace zen
 		}
 		const float s{ std::sqrt(1.0f + m22 - m00 - m11) * 2.0f };
 		return Quaternion{ (m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s };
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::FromAxisAngle(const Vector3f& unitAxis, const float angleRadians) noexcept
+	{
+		ZEN_ASSERT(unitAxis.IsNormalized(1.0e-3f));
+		const auto [s, c] { Math::SinCos(angleRadians * 0.5f) };
+		return Quaternion{ unitAxis.GetX() * s, unitAxis.GetY() * s, unitAxis.GetZ() * s, c };
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::FromTo(const Vector3f& from, const Vector3f& to) noexcept
+	{
+		// 先に単位ベクトルへそろえる(長さの積を作らない = 桁の大きい/小さい入力でも溢れず、正規化の前提も満たす)。
+		const float fromLength{ from.Length() };
+		const float toLength{ to.Length() };
+		ZEN_ASSERT(fromLength > 0.0f && toLength > 0.0f && std::isfinite(fromLength) && std::isfinite(toLength));
+		const Vector3f f{ from / fromLength };
+		const Vector3f t{ to / toLength };
+		const float w{ 1.0f + Vector3f::Dot(f, t) };
+		if (w < 1.0e-6f)
+		{
+			// 真逆: from に垂直な任意の軸まわりの 180 度(w = 0)。
+			Vector3f axis{ Vector3f::Cross(f, Vector3f{ 1.0f, 0.0f, 0.0f }) };
+			if (axis.LengthSquared() < 1.0e-6f)
+			{
+				axis = Vector3f::Cross(f, Vector3f{ 0.0f, 1.0f, 0.0f });
+			}
+			axis = axis / axis.Length();
+			return Quaternion{ axis.GetX(), axis.GetY(), axis.GetZ(), 0.0f };
+		}
+		// q = (f × t, 1 + f·t) を正規化 = 角の半分の回転(半角の公式)。長さ² = 2w ≥ 2e-6 なので正規化は安全。
+		const Vector3f axis{ Vector3f::Cross(f, t) };
+		return Quaternion{ axis.GetX(), axis.GetY(), axis.GetZ(), w }.NormalizedUnsafe();
+	}
+
+	ZEN_FORCEINLINE float Quaternion::AngleRadians() const noexcept
+	{
+		const float w{ Math::Abs(_w) < 1.0f ? Math::Abs(_w) : 1.0f };
+		return 2.0f * std::acos(w);
 	}
 
 	ZEN_FORCEINLINE Vector3f Quaternion::RotateVector(const Vector3f& v) const noexcept

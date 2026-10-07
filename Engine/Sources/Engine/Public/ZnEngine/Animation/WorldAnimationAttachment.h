@@ -2,6 +2,9 @@
 #include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Animation/AnimSampling.h>
 #include <ZnEngine/Animation/AnimPlayback.h>
+#include <ZnEngine/Animation/AnimGroundProbe.h>
+#include <ZnEngine/Animation/AnimIk.h>
+#include <ZnEngine/Animation/AnimLayers.h>
 #include <ZnEngine/Animation/SkinnedPoseSource.h>
 #include <ZnEngine/Assets/Resource.h>
 #include <ZnEngine/Assets/ResAnimClip.h>
@@ -13,6 +16,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/TypeInfo.h>
+#include <array>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +36,8 @@ namespace zen
 	* AnimationComponent の既定クリップを再生する。
 	* ポーズは PreRender tick で評価し、描画への受け渡し(palette/bounds)は生 float API
 	* (BuildPalette/BuildSweptBounds)で binder(RenderIntegration)が引く=Engine は Renderer を知らない。
+	* レイヤーと IK(Docs/Design/AnimationLayersIk.md): Evaluate の後に slot 1..3 のレイヤーを重ね、IK Gather
+	* (接地レイ・ワールド目標の変換)→ EvaluateIk(純関数)を挟んでから Commit する。
 	* 制限(v1): ルートモーションは記録済み・未消費(§2-7)。
 	* ソケット読みは PreRender 評価後の値=Update 位相から読むと前フレーム値。
 	*/
@@ -73,6 +79,34 @@ namespace zen
 		* 資産の追従の時定数があれば、評価で滑らかに近づく(Docs/Design/AnimBlendSpace.md §4)。
 		*/
 		void SetBlendParameter(AnimPlaybackHandle handle, float value);
+
+		/**
+		* レイヤーの再生(AnimationLayersIk.md §2-4)。ハンドルはベースの Play と同じ台帳 = Stop / SetRate /
+		* SetBlendParameter / GetStatus / PollEvents が共通に効く。priority は同じ slot の今の再生とだけ比べる。
+		* 無効ハンドル: slot が範囲外・再生源がちょうど 1 つでない・Additive でブレンドスペース・低い priority。
+		*/
+		[[nodiscard]] AnimPlaybackHandle PlayLayer(EntityHandle id, const AnimLayerRequest& request);
+
+		//--- IK(AnimationLayersIk.md §2-3。entity 単位の持続する指示。毎フレーム Set してよい = 値を置くだけ)---
+
+		/** 2 ボーン IK の目標(slot ごと。重みは blendTime で追従)。範囲外の slot・endJoint 0 は無視。 */
+		void SetTwoBoneIk(EntityHandle id, const AnimTwoBoneIkRequest& request);
+		/** 2 ボーン IK を外す(重みを blendOut 秒で 0 へ。0 に着いたら捨てる)。 */
+		void ClearTwoBoneIk(EntityHandle id, uint32_t slot, float blendOut = 0.0f);
+		void SetLookAt(EntityHandle id, const AnimLookAtRequest& request);
+		void ClearLookAt(EntityHandle id, float blendOut = 0.0f);
+		void SetFootIk(EntityHandle id, const AnimFootIkSettings& settings);
+		void ClearFootIk(EntityHandle id, float blendOut = 0.0f);
+
+		/**
+		* Foot IK の接地レイの口(非所有。null = 無し = Foot IK を掛けない)。物理を持つ側が Initialize で差し込み、
+		* Deinitialize で外す(AnimationLayersIk.md §2-9)。
+		*/
+		void SetGroundProbe(const IAnimGroundProbe* probe) noexcept { _groundProbe = probe; }
+		[[nodiscard]] const IAnimGroundProbe* GroundProbe() const noexcept { return _groundProbe; }
+
+		/** 直近の評価の Foot IK の結果(デバッグ・テスト用)。Foot IK が掛かっていなければ false。 */
+		[[nodiscard]] bool TryGetFootIkDebug(EntityHandle id, AnimFootIkDebug& outDebug) const;
 
 		/** 評価中の全エンティティの再生の内訳をログへ出す(コンソール anim.dump。AnimBlendSpace.md §7)。 */
 		void DumpDebug() const;
@@ -140,6 +174,98 @@ namespace zen
 			Default, // AnimationComponent の既定クリップ
 		};
 
+		/**
+		* レイヤーの slot 1 つ(AnimationLayersIk.md §2-4)。action = 適用待ち/適用済みの要求(ハンドル付き)。
+		* 再生中のインスタンス(playback・マスク・モード・重み)は action の開始時に要求から写す。
+		* 遷移 = 置き換え・Stop の瞬間の「slot を通した後の出力」の snapshot からのフェード。
+		*/
+		struct LayerSlot final
+		{
+			ActionState action{};
+			AnimLayerMode pendingMode{ AnimLayerMode::Override }; // action の要求(開始時にインスタンスへ写す)
+			float pendingWeight{ 1.0f };
+			std::array<AnimBoneMaskEntry, kMaxAnimBoneMaskEntries> pendingMask{};
+			uint32_t pendingMaskCount{ 0 };
+			float pendingPlayFade{ 0.0f }; // 開始時の遷移の秒数(要求の play.fade)
+			bool pendingStop{ false };  // Stop(fadeOut) の持ち越し(次の Gather で snapshot を取ってインスタンスを捨てる)
+			float pendingStopFade{ 0.0f };
+
+			// 再生中のインスタンス
+			bool playing{ false };
+			AnimLayerMode mode{ AnimLayerMode::Override };
+			float weight{ 1.0f };
+			std::array<AnimBoneMaskEntry, kMaxAnimBoneMaskEntries> mask{};
+			uint32_t maskCount{ 0 };
+			std::vector<float> maskWeights{};
+			const SkeletonData* maskSkeleton{ nullptr };
+			bool maskWarned{ false };
+			PlaybackState playback{};
+			TResourcePtr<ResAnimClip> boundClip{ nullptr };
+			TResourcePtr<ResAnimBlendSpace> boundBlendSpace{ nullptr };
+			std::vector<TResourcePtr<ResAnimClip>> boundBlendClips{};
+			AnimEvalOutput eval{};
+			AnimPose reference{}; // Additive の参照(クリップのフレーム 0)
+			const AnimClipData* referenceClip{ nullptr };
+			const SkeletonData* referenceSkeleton{ nullptr };
+
+			// 遷移
+			float fadeDuration{ 0.0f };
+			float fadeElapsed{ 0.0f };
+			bool rampFromEmpty{ false }; // 空の slot への Play = 重みを 0 から上げる(snapshot 無し)
+			bool hasSnapshot{ false };
+			AnimPose snapshot{};
+			std::vector<uint8_t> snapshotAffected{};
+			const SkeletonData* snapshotSkeleton{ nullptr }; // 違うスケルトンでは使わない(joint 番号が変わりうる)
+
+			// 直近の評価の slot の出力(次の遷移の snapshot 元)
+			AnimPose lastOutput{};
+			std::vector<uint8_t> lastAffected{};
+			const SkeletonData* lastSkeleton{ nullptr };
+			bool lastValid{ false };
+			std::vector<float> rampedMask{}; // 評価の作業領域(立ち上がりを掛けたマスク。フレーム間で再利用)
+		};
+
+		/** IK の要求の重み(目標へ線形に追従。active = 状態を持っている)。 */
+		struct IkWeight final
+		{
+			float current{ 0.0f };
+			float target{ 0.0f };
+			float speed{ 0.0f }; // 1 秒あたり(0 以下 = 即時)
+			float lastBlendTime{ -1.0f }; // 直近の Set / Clear の秒数(同じ要求の再送を見分ける)
+			bool active{ false };
+
+			void Set(float targetWeight, float blendTime);
+			void Clear(float blendOut);
+			/** 進める。0 に着いて目標も 0 なら active を落として true(= 状態を捨てる合図)。 */
+			bool Advance(float deltaSeconds);
+		};
+
+		struct TwoBoneIkState final
+		{
+			AnimTwoBoneIkRequest request{};
+			IkWeight weight{};
+			bool warned{ false };
+		};
+
+		struct LookAtState final
+		{
+			AnimLookAtRequest request{};
+			IkWeight weight{};
+			bool warned{ false };
+		};
+
+		struct FootIkState final
+		{
+			AnimFootIkSettings settings{};
+			IkWeight weight{};
+			AnimFootIkState smoothing{};
+			AnimFootIkDebug debug{};
+			bool debugValid{ false };
+			bool warnedJoints{ false };
+			bool warnedProbe{ false };
+			std::array<AnimFootIkGroundSample, kMaxAnimFootIkLegs> ground{};
+		};
+
 		/** entity 1 個ぶんのランタイム状態(コンポーネントには置かない=hot-reload/undo に強い)。 */
 		struct PoseState final
 		{
@@ -157,22 +283,45 @@ namespace zen
 			const SkeletonData* pathSkeleton{ nullptr };
 			std::vector<Vector3f> prevJointPositions{};
 			bool poseValid{ false };
+			std::array<LayerSlot, kMaxAnimLayers> layers{}; // slot 1..kMaxAnimLayers(配列の添字 = slot − 1)
+			std::array<TwoBoneIkState, kMaxAnimTwoBoneIks> twoBoneIk{};
+			LookAtState lookAt{};
+			FootIkState footIk{};
 		};
 
 		//--- 実行位相の実体(§2-4。現状 PreRender tick 内で直列)---
 		/** Gather: リソース解決+コマンド適用+入力構築。World/ResourceManager 参照はここだけ。 */
 		[[nodiscard]] bool GatherState(uint64_t entityRaw, PoseState& state, AnimEvalInput& outInput);
+		/** レイヤーのコマンド適用(Stop の snapshot・新しい再生の開始。Gather の一部)。 */
+		void GatherLayers(PoseState& state);
+		/** レイヤーを重ねる(Evaluate の一部。state だけを触る = World/RM 非参照)。base の pose を書き換える。 */
+		static void EvaluateLayers(PoseState& state, const SkeletonData& skeleton, float deltaSeconds);
+		/**
+		* IK Gather(AnimationLayersIk.md §2-2): 重みを進め、joint を解決し、ワールド目標を model へ写し、接地レイを撃つ。
+		* 掛ける IK が無ければ false。
+		*/
+		[[nodiscard]] bool GatherIk(uint64_t entityRaw, PoseState& state, float deltaSeconds, AnimIkEvalInput& outInput);
+		/** 鎖が不正で掛けなかった IK を要求ごとに 1 回 warning する(黙って掛けないままにしない)。 */
+		void ReportIkResult(uint64_t entityRaw, PoseState& state, const AnimIkEvalResult& result);
 		/** Commit: ポーズ確定(pathToJoint 更新・既定クリップ時刻の退避・poseValid)。 */
 		void CommitState(PoseState& state);
 
 		/** アクションのハンドルを無効化して外す(置換・Stop・entity 破棄の共通経路)。 */
-		void ReleaseAction(PoseState& state);
+		void ReleaseAction(ActionState& action);
+		/** ベースと全レイヤーのハンドルを無効化する(entity 破棄・コンポーネント除去)。 */
+		void ReleaseAllActions(PoseState& state);
+
+		/** ハンドル → (state, action, slot)。slot 0 = ベース、1..kMaxAnimLayers = レイヤー。stale は null。 */
+		[[nodiscard]] ActionState* FindAction(AnimPlaybackHandle handle, PoseState*& outState, uint32_t& outSlot);
+		[[nodiscard]] const ActionState* FindAction(AnimPlaybackHandle handle, const PoseState*& outState, uint32_t& outSlot) const;
 
 		/**
 		* ブレンドスペースのアクションを始められるか調べ、始められるなら playback へ適用する(資産と全サンプルのクリップが
 		* 解決済みのとき)。解決待ちなら false(現行再生を維持 = 遅延適用)。
 		*/
-		[[nodiscard]] bool TryStartBlendAction(PoseState& state);
+		[[nodiscard]] bool TryStartBlendAction(ActionState& action, PlaybackState& playback, const AnimPlaySettings& settings,
+			TResourcePtr<ResAnimClip>& boundClip, TResourcePtr<ResAnimBlendSpace>& boundBlendSpace,
+			std::vector<TResourcePtr<ResAnimClip>>& boundBlendClips);
 
 		[[nodiscard]] const PoseState* FindState(uint64_t entityRaw) const;
 
@@ -181,5 +330,6 @@ namespace zen
 		TickFunction _tick{};
 		std::unordered_map<uint64_t, PoseState> _states{};
 		AnimPlaybackTable _handles{}; // 世代付きハンドル台帳(slot_map 式)
+		const IAnimGroundProbe* _groundProbe{ nullptr }; // 非所有(物理側が差し込む)
 	};
 }

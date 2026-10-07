@@ -37,7 +37,7 @@
 | 試合進行(intro→playing→finish→judge→results)・チーム・リスポーン・スーパージャンプ | GameSession/GameRules/Possess/PlayerStart はある。Match・チームは後回し(GameFramework §11) | **部分** |
 | Bot: モード FSM、1 m 格子ナビ+ジャンプ/落下辺、被覆を見た塗り目標の選択 | ナビ・AI とも無し | **無し** |
 | カメラ: バネ付きピボット、15 本レイの柔らかいブーム衝突、エイム=カメラ向き | CameraDirector はある。リグのパッケージ(ZnCamera)は設計のみ。サンプルの三人称カメラは衝突無し | **部分** |
-| アニメ: 87 骨をバネと IK で手続き駆動・フォーム切替 | 単一クリップ再生+クロスフェード+BlendPoses。IK・レイヤー/マスク・バネ骨・ルートモーション適用は無し | **部分** |
+| アニメ: 87 骨をバネと IK で手続き駆動・フォーム切替 | 単一クリップ再生+クロスフェード+BlendPoses+レイヤー/マスク・2 ボーン IK・Look-at・Foot IK(C++ のみ。`AnimationLayersIk.md`)。バネ骨・ルートモーション適用・C# からの IK は無し | **部分** |
 | VFX: 約 45 のレシピ、着地した液滴が塗る | GPU パーティクル+深度衝突+Channel はある。**着地を CPU/C# に返す口が無い** | **部分** |
 | 音: 手続き合成の SE・シーケンサ BGM・3D 定位・バス・ダッキング | **無し**(エンジンにもサードパーティにも無い) | **無し(最重要)** |
 | HUD: 毎フレームのデータフレーム、ミニマップ、マップのジオラマ表示 | UiCore/UiFramework F1 まで。**C# から UI を動かす口(F4)が無い**。ミニマップ用の 2 つ目のビュー合成は未 | **部分** |
@@ -355,7 +355,7 @@ Zen で同じ水準にするには、次がそろっている必要がある。
 
 | ID | 機能 | Zen の置き場所 | UE で言うと | 現状 | 依存 | 完了の判定 |
 |---|---|---|---|---|---|---|
-| P5-01 | 2 ボーン IK(接地・両手持ち) | `Animation` | Two Bone IK / Foot IK / Control Rig | 無し | — | 斜面で足が地面に付く(撮影+数値) |
+| P5-01 | 2 ボーン IK(接地・両手持ち) | `Animation` | Two Bone IK / Foot IK / Control Rig | C++ 済(`AnimationLayersIk.md`。C# 未・実素材での撮影未) | — | 斜面で足が地面に付く(撮影+数値) |
 | P5-02 | レイヤーとボーンマスク(上半身だけ別のアニメ) | `Animation` | Layered Blend per Bone / Anim Slot | 無し(`BlendPoses` のみ) | — | 走りながら上半身で撃つ |
 | P5-03 | エイムオフセット(ピッチ・ヨー) | `Animation` | Aim Offset | 無し | P5-02 | エイムの角度に上半身が追従 |
 | P5-04 | バネ骨(髪・タンク) | `Animation` | AnimDynamics / Spring Controller | 無し | — | 急停止で揺れが減衰する |

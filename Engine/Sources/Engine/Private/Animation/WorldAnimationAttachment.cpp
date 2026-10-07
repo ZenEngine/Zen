@@ -3,6 +3,7 @@
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // IsGameplayOpen(ゲーム用シミュレーションの門)
 #include <ZnEngine/Gameplay/WorldGameClock.h>    // WorldDeltaSeconds(デバッグ Pause/Step)
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -95,7 +96,7 @@ namespace zen
 		const auto it{ _states.find(id.raw) };
 		if (it != _states.end())
 		{
-			ReleaseAction(it->second); // entity 破棄=該当ハンドル無効化(observer 購読の RAII 流儀)
+			ReleaseAllActions(it->second); // entity 破棄=該当ハンドル無効化(observer 購読の RAII 流儀)
 			_states.erase(it);
 		}
 	}
@@ -107,7 +108,7 @@ namespace zen
 			const auto it{ _states.find(id.raw) };
 			if (it != _states.end())
 			{
-				ReleaseAction(it->second);
+				ReleaseAllActions(it->second);
 				_states.erase(it);
 			}
 		}
@@ -130,7 +131,7 @@ namespace zen
 		{
 			return AnimPlaybackHandle{}; // 低 priority の Play は無視(§2 決定=最小意味論)
 		}
-		ReleaseAction(state); // 同等以上は置換(旧ハンドルは stale)
+		ReleaseAction(state.action); // 同等以上は置換(旧ハンドルは stale)
 		const AnimPlaybackHandle handle{ _handles.Register(id.raw) };
 		state.action.key = handle.key;
 		state.action.clip = request.clip;
@@ -143,67 +144,123 @@ namespace zen
 		return handle;
 	}
 
-	void WorldAnimationAttachment::Stop(const AnimPlaybackHandle handle, const float fadeOut)
+	WorldAnimationAttachment::ActionState* WorldAnimationAttachment::FindAction(const AnimPlaybackHandle handle,
+		PoseState*& outState, uint32_t& outSlot)
 	{
+		const PoseState* constState{ nullptr };
+		const ActionState* const action{ std::as_const(*this).FindAction(handle, constState, outSlot) };
+		outState = const_cast<PoseState*>(constState);
+		return const_cast<ActionState*>(action);
+	}
+
+	const WorldAnimationAttachment::ActionState* WorldAnimationAttachment::FindAction(const AnimPlaybackHandle handle,
+		const PoseState*& outState, uint32_t& outSlot) const
+	{
+		outState = nullptr;
+		outSlot = 0;
 		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
 		if (entityRaw == nullptr)
 		{
-			return; // stale
+			return nullptr; // stale
 		}
 		const auto it{ _states.find(*entityRaw) };
-		if (it == _states.end() || !(it->second.action.key == handle.key))
+		if (it == _states.end())
 		{
-			_handles.Unregister(handle); // 台帳と状態の不整合は台帳側を掃除
+			return nullptr;
+		}
+		const PoseState& state{ it->second };
+		if (state.action.key == handle.key)
+		{
+			outState = &state;
+			return &state.action;
+		}
+		for (uint32_t i = 0; i < kMaxAnimLayers; ++i)
+		{
+			if (state.layers[i].action.key == handle.key)
+			{
+				outState = &state;
+				outSlot = i + 1;
+				return &state.layers[i].action;
+			}
+		}
+		return nullptr;
+	}
+
+	void WorldAnimationAttachment::Stop(const AnimPlaybackHandle handle, const float fadeOut)
+	{
+		PoseState* state{ nullptr };
+		uint32_t slot{ 0 };
+		ActionState* const action{ FindAction(handle, state, slot) };
+		if (action == nullptr)
+		{
+			if (_handles.IsValid(handle))
+			{
+				_handles.Unregister(handle); // 台帳と状態の不整合は台帳側を掃除
+			}
 			return;
 		}
-		ReleaseAction(it->second);
-		it->second.pendingFade = fadeOut; // 次の Gather が既定クリップ/bind へクロスフェード
+		ReleaseAction(*action);
+		if (slot == 0)
+		{
+			state->pendingFade = fadeOut; // 次の Gather が既定クリップ/bind へクロスフェード
+			return;
+		}
+		// レイヤー: 次の Gather で slot の出力を snapshot して再生を捨てる(AnimationLayersIk.md §2-4)。
+		LayerSlot& layer{ state->layers[slot - 1] };
+		layer.pendingStop = true;
+		layer.pendingStopFade = fadeOut;
 	}
 
 	void WorldAnimationAttachment::SetRate(const AnimPlaybackHandle handle, const float rate)
 	{
-		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
-		if (entityRaw == nullptr)
+		PoseState* state{ nullptr };
+		uint32_t slot{ 0 };
+		ActionState* const action{ FindAction(handle, state, slot) };
+		if (action == nullptr)
 		{
 			return;
 		}
-		const auto it{ _states.find(*entityRaw) };
-		if (it == _states.end() || !(it->second.action.key == handle.key))
+		action->settings.rate = rate;
+		if (slot == 0)
 		{
-			return;
+			if (action->started && state->source == PoseSource::Action)
+			{
+				state->playback.SetRate(rate);
+			}
 		}
-		PoseState& state{ it->second };
-		state.action.settings.rate = rate;
-		if (state.action.started && state.source == PoseSource::Action)
+		else if (action->started)
 		{
-			state.playback.SetRate(rate);
+			state->layers[slot - 1].playback.SetRate(rate);
 		}
 	}
 
 	void WorldAnimationAttachment::SetBlendParameter(const AnimPlaybackHandle handle, const float value)
 	{
-		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
-		if (entityRaw == nullptr)
+		PoseState* state{ nullptr };
+		uint32_t slot{ 0 };
+		ActionState* const action{ FindAction(handle, state, slot) };
+		if (action == nullptr || !action->blendSpace.GetResourceId().IsValid())
 		{
 			return;
 		}
-		const auto it{ _states.find(*entityRaw) };
-		if (it == _states.end() || !(it->second.action.key == handle.key)
-			|| !it->second.action.blendSpace.GetResourceId().IsValid())
+		action->blendParameter = value;
+		if (slot == 0)
 		{
-			return;
+			if (action->started && state->source == PoseSource::Action)
+			{
+				state->playback.SetBlendParameter(value);
+			}
 		}
-		PoseState& state{ it->second };
-		state.action.blendParameter = value;
-		if (state.action.started && state.source == PoseSource::Action)
+		else if (action->started)
 		{
-			state.playback.SetBlendParameter(value);
+			state->layers[slot - 1].playback.SetBlendParameter(value);
 		}
 	}
 
-	bool WorldAnimationAttachment::TryStartBlendAction(PoseState& state)
+	bool WorldAnimationAttachment::TryStartBlendAction(ActionState& action, PlaybackState& playback,
+		const AnimPlaySettings& settings, TResourcePtr<ResAnimClip>& boundClip,
+		TResourcePtr<ResAnimBlendSpace>& boundBlendSpace, std::vector<TResourcePtr<ResAnimClip>>& boundBlendClips)
 	{
-		ActionState& action{ state.action };
 		if (!action.blendSpace)
 		{
 			// ロード要求はしない(ブレンドスペースは C# 側の hard 参照がピン済み。クリップはその Hard の依存)。
@@ -237,10 +294,10 @@ namespace zen
 			.rateScaleMin = asset.RateScaleMin(),
 			.rateScaleMax = asset.RateScaleMax(),
 		};
-		state.playback.PlayBlend(Span<const AnimBlendSampleInput>{ inputs.data(), inputs.size() }, blend, action.settings);
-		state.boundClip = TResourcePtr<ResAnimClip>{ nullptr };
-		state.boundBlendSpace = action.blendSpace;
-		state.boundBlendClips = std::move(clips); // playback の生ポインタの寿命保証
+		playback.PlayBlend(Span<const AnimBlendSampleInput>{ inputs.data(), inputs.size() }, blend, settings);
+		boundClip = TResourcePtr<ResAnimClip>{ nullptr };
+		boundBlendSpace = action.blendSpace;
+		boundBlendClips = std::move(clips); // playback の生ポインタの寿命保証
 		return true;
 	}
 
@@ -275,6 +332,46 @@ namespace zen
 					name.c_str(), source, playback.Clip() != nullptr ? 1u : 0u, playback.Time(), playback.Rate(),
 					playback.Loop() ? 1u : 0u, playback.IsFading() ? 1u : 0u);
 			}
+
+			// レイヤーと IK(AnimationLayersIk.md)。
+			for (uint32_t i = 0; i < kMaxAnimLayers; ++i)
+			{
+				const LayerSlot& layer{ state.layers[i] };
+				if (!layer.playing && !layer.hasSnapshot)
+				{
+					continue;
+				}
+				ZEN_LOG(LogAnimation, Info,
+					u8"[anim.dump] {Entity}:   layer {Slot}: playing={Playing} mode={Mode} weight={Weight} mask={MaskCount} "
+					u8"time={Time} transition={Elapsed}/{Duration}s snapshot={Snapshot}",
+					name.c_str(), i + 1, layer.playing ? 1u : 0u,
+					layer.mode == AnimLayerMode::Additive ? u8"Additive" : u8"Override", layer.weight, layer.maskCount,
+					layer.playback.Time(), layer.fadeElapsed, layer.fadeDuration, layer.hasSnapshot ? 1u : 0u);
+			}
+			for (uint32_t i = 0; i < kMaxAnimTwoBoneIks; ++i)
+			{
+				const TwoBoneIkState& ik{ state.twoBoneIk[i] };
+				if (ik.weight.active)
+				{
+					ZEN_LOG(LogAnimation, Info, u8"[anim.dump] {Entity}:   two-bone IK {Slot}: weight={Weight} -> {Target}",
+						name.c_str(), i, ik.weight.current, ik.weight.target);
+				}
+			}
+			if (state.lookAt.weight.active)
+			{
+				ZEN_LOG(LogAnimation, Info, u8"[anim.dump] {Entity}:   look-at: joints={Count} weight={Weight} -> {Target}",
+					name.c_str(), state.lookAt.request.jointCount, state.lookAt.weight.current, state.lookAt.weight.target);
+			}
+			if (state.footIk.weight.active)
+			{
+				const AnimFootIkDebug& debug{ state.footIk.debug };
+				ZEN_LOG(LogAnimation, Info,
+					u8"[anim.dump] {Entity}:   foot IK: weight={Weight} -> {Target} applied={Applied} probe={Probe} pelvis={Pelvis} "
+					u8"legs={Legs} h0={H0} h1={H1}",
+					name.c_str(), state.footIk.weight.current, state.footIk.weight.target, state.footIk.debugValid ? 1u : 0u,
+					_groundProbe != nullptr ? 1u : 0u, debug.pelvisOffset, state.footIk.settings.legCount, debug.height[0],
+					debug.height[1]);
+			}
 		}
 	}
 
@@ -286,47 +383,237 @@ namespace zen
 	AnimPlaybackStatus WorldAnimationAttachment::GetStatus(const AnimPlaybackHandle handle) const
 	{
 		AnimPlaybackStatus status{};
-		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
-		if (entityRaw == nullptr)
+		const PoseState* state{ nullptr };
+		uint32_t slot{ 0 };
+		const ActionState* const action{ FindAction(handle, state, slot) };
+		if (action == nullptr)
 		{
 			return status;
 		}
-		const auto it{ _states.find(*entityRaw) };
-		if (it == _states.end() || !(it->second.action.key == handle.key))
-		{
-			return status;
-		}
-		const PoseState& state{ it->second };
 		status.playing = true;
-		status.rate = state.action.settings.rate;
-		const bool applied{ state.action.started && state.source == PoseSource::Action };
-		status.time = applied ? state.playback.Time() : state.action.settings.startTime;
-		status.fading = applied && state.playback.IsFading();
+		status.rate = action->settings.rate;
+		if (slot == 0)
+		{
+			const bool applied{ action->started && state->source == PoseSource::Action };
+			status.time = applied ? state->playback.Time() : action->settings.startTime;
+			status.fading = applied && state->playback.IsFading();
+		}
+		else
+		{
+			const LayerSlot& layer{ state->layers[slot - 1] };
+			status.time = action->started ? layer.playback.Time() : action->settings.startTime;
+			status.fading = action->started && layer.fadeDuration > 0.0f; // slot の遷移(snapshot / 立ち上がり)中
+		}
 		return status;
 	}
 
 	Span<const AnimEventRecord> WorldAnimationAttachment::PollEvents(const AnimPlaybackHandle handle) const
 	{
-		const uint64_t* const entityRaw{ _handles.Resolve(handle) };
-		if (entityRaw == nullptr)
+		const PoseState* state{ nullptr };
+		uint32_t slot{ 0 };
+		const ActionState* const action{ FindAction(handle, state, slot) };
+		if (action == nullptr)
 		{
 			return {};
 		}
-		const auto it{ _states.find(*entityRaw) };
-		if (it == _states.end() || !(it->second.action.key == handle.key))
+		if (slot == 0)
 		{
-			return {};
+			return state->eval.Events();
 		}
-		return it->second.eval.Events();
+		return action->started ? state->layers[slot - 1].eval.Events() : Span<const AnimEventRecord>{};
 	}
 
-	void WorldAnimationAttachment::ReleaseAction(PoseState& state)
+	void WorldAnimationAttachment::ReleaseAction(ActionState& action)
 	{
-		if (!(state.action.key == AnimPlaybackKey::invalid()))
+		if (!(action.key == AnimPlaybackKey::invalid()))
 		{
-			_handles.Unregister(AnimPlaybackHandle{ state.action.key });
+			_handles.Unregister(AnimPlaybackHandle{ action.key });
 		}
-		state.action = ActionState{};
+		action = ActionState{};
+	}
+
+	void WorldAnimationAttachment::ReleaseAllActions(PoseState& state)
+	{
+		ReleaseAction(state.action);
+		for (LayerSlot& layer : state.layers)
+		{
+			ReleaseAction(layer.action);
+		}
+	}
+
+	//--- レイヤーと IK の Controller(AnimationLayersIk.md §2-3)---
+
+	AnimPlaybackHandle WorldAnimationAttachment::PlayLayer(const EntityHandle id, const AnimLayerRequest& request)
+	{
+		const auto it{ _states.find(id.raw) };
+		const bool hasClip{ request.play.clip.GetResourceId().IsValid() };
+		const bool hasBlendSpace{ request.play.blendSpace.GetResourceId().IsValid() };
+		if (it == _states.end() || request.layer < 1 || request.layer > kMaxAnimLayers || hasClip == hasBlendSpace
+			|| (request.mode == AnimLayerMode::Additive && hasBlendSpace)) // Additive の参照はクリップのフレーム 0
+		{
+			return AnimPlaybackHandle{};
+		}
+		LayerSlot& layer{ it->second.layers[request.layer - 1] };
+		const bool hasAction{ !(layer.action.key == AnimPlaybackKey::invalid()) };
+		if (hasAction && request.play.priority < layer.action.priority)
+		{
+			return AnimPlaybackHandle{}; // slot の今の再生より低い priority は無視
+		}
+		ReleaseAction(layer.action); // 同等以上は置換(旧ハンドルは stale)
+		const AnimPlaybackHandle handle{ _handles.Register(id.raw) };
+		layer.action.key = handle.key;
+		layer.action.clip = request.play.clip;
+		layer.action.blendSpace = request.play.blendSpace;
+		layer.action.blendParameter = request.play.blendParameter;
+		// slot の中の PlaybackState は fade 0 で切り替える(遷移は slot の snapshot が受け持つ。§2-4)。
+		layer.action.settings = AnimPlaySettings{ .loop = request.play.loop, .rate = request.play.rate,
+			.fade = 0.0f, .startTime = request.play.startTime };
+		layer.action.priority = request.play.priority;
+		layer.action.started = false;
+		layer.pendingMode = request.mode;
+		layer.pendingWeight = std::clamp(request.weight, 0.0f, 1.0f);
+		layer.pendingMask = request.mask;
+		layer.pendingMaskCount = std::min(request.maskCount, kMaxAnimBoneMaskEntries);
+		layer.pendingPlayFade = std::max(request.play.fade, 0.0f); // 開始時の遷移の秒数
+		// 未適用の Stop は残す(新しい再生の資産が解決待ちでも、Stop した再生は次の Gather で止まる)。
+		return handle;
+	}
+
+	void WorldAnimationAttachment::IkWeight::Set(const float targetWeight, const float blendTime)
+	{
+		const float clampedTarget{ std::clamp(targetWeight, 0.0f, 1.0f) };
+		if (active && clampedTarget == target && blendTime == lastBlendTime)
+		{
+			return; // 同じ要求の再送(毎フレーム Set)= 進行中のフェードの速度を保つ(残りを引き延ばさない)
+		}
+		if (!active)
+		{
+			current = 0.0f;
+			active = true;
+		}
+		target = clampedTarget;
+		lastBlendTime = blendTime;
+		speed = blendTime > 0.0f ? Math::Abs(target - current) / blendTime : 0.0f;
+	}
+
+	void WorldAnimationAttachment::IkWeight::Clear(const float blendOut)
+	{
+		if (!active || (target == 0.0f && lastBlendTime == blendOut))
+		{
+			return; // 外していない / 同じ Clear の再送(フェードアウトを引き延ばさない)
+		}
+		target = 0.0f;
+		lastBlendTime = blendOut;
+		speed = blendOut > 0.0f ? current / blendOut : 0.0f;
+	}
+
+	bool WorldAnimationAttachment::IkWeight::Advance(const float deltaSeconds)
+	{
+		if (!active)
+		{
+			return false;
+		}
+		if (speed <= 0.0f)
+		{
+			current = target;
+		}
+		else
+		{
+			const float step{ speed * std::max(deltaSeconds, 0.0f) };
+			current = current < target ? std::min(current + step, target) : std::max(current - step, target);
+		}
+		if (target <= 0.0f && current <= 0.0f)
+		{
+			active = false;
+			return true;
+		}
+		return false;
+	}
+
+	void WorldAnimationAttachment::SetTwoBoneIk(const EntityHandle id, const AnimTwoBoneIkRequest& request)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it == _states.end() || request.slot >= kMaxAnimTwoBoneIks || request.endJoint == 0)
+		{
+			return;
+		}
+		TwoBoneIkState& ik{ it->second.twoBoneIk[request.slot] };
+		const bool sameChain{ ik.weight.active && ik.request.endJoint == request.endJoint
+			&& ik.request.midJoint == request.midJoint && ik.request.rootJoint == request.rootJoint };
+		ik.request = request;
+		ik.weight.Set(request.weight, request.blendTime);
+		ik.warned = sameChain && ik.warned; // 鎖が変わったら warning を出し直す
+	}
+
+	void WorldAnimationAttachment::ClearTwoBoneIk(const EntityHandle id, const uint32_t slot, const float blendOut)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it != _states.end() && slot < kMaxAnimTwoBoneIks)
+		{
+			it->second.twoBoneIk[slot].weight.Clear(blendOut);
+		}
+	}
+
+	void WorldAnimationAttachment::SetLookAt(const EntityHandle id, const AnimLookAtRequest& request)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it == _states.end() || request.jointCount == 0)
+		{
+			return;
+		}
+		LookAtState& lookAt{ it->second.lookAt };
+		const bool sameChain{ lookAt.weight.active && lookAt.request.jointCount == request.jointCount
+			&& lookAt.request.joints == request.joints };
+		lookAt.request = request;
+		lookAt.weight.Set(request.weight, request.blendTime);
+		lookAt.warned = sameChain && lookAt.warned;
+	}
+
+	void WorldAnimationAttachment::ClearLookAt(const EntityHandle id, const float blendOut)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it != _states.end())
+		{
+			it->second.lookAt.weight.Clear(blendOut);
+		}
+	}
+
+	void WorldAnimationAttachment::SetFootIk(const EntityHandle id, const AnimFootIkSettings& settings)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it == _states.end() || settings.legCount == 0 || settings.pelvisJoint == 0)
+		{
+			return;
+		}
+		FootIkState& foot{ it->second.footIk };
+		if (!foot.weight.active)
+		{
+			foot.smoothing = AnimFootIkState{}; // 有効になり直したら平滑化は目標値から
+			foot.warnedJoints = false;
+			foot.warnedProbe = false;
+		}
+		foot.settings = settings;
+		foot.weight.Set(settings.weight, settings.blendTime);
+	}
+
+	void WorldAnimationAttachment::ClearFootIk(const EntityHandle id, const float blendOut)
+	{
+		const auto it{ _states.find(id.raw) };
+		if (it != _states.end())
+		{
+			it->second.footIk.weight.Clear(blendOut);
+		}
+	}
+
+	bool WorldAnimationAttachment::TryGetFootIkDebug(const EntityHandle id, AnimFootIkDebug& outDebug) const
+	{
+		const PoseState* const state{ FindState(id.raw) };
+		if (state == nullptr || !state->footIk.debugValid)
+		{
+			return false;
+		}
+		outDebug = state->footIk.debug;
+		return true;
 	}
 
 	//--- 実行位相: Gather → Evaluate(純関数)→ Commit(PreRender tick 内で直列)---
@@ -336,6 +623,8 @@ namespace zen
 		// §2-4 の 4 段のうち後 3 段(コマンド適用は Play/Stop/SetRate 呼び出し=Update 位相)。
 		// EvaluateAnimation は EvalInput 駆動の純関数なので、Worker 化(計測後=§3-7)は
 		// Gather 出力を配列に貯めて fan-out するだけでよい(境界は既に切れている)。
+		// レイヤーと IK(AnimationLayersIk.md §2-2): Evaluate(ベース+レイヤー)→ IK Gather(接地レイ・ワールド目標)
+		// → EvaluateIk(純関数)→ Commit。Worker 化では fan-out が 2 回になる。
 		for (auto& [entityRaw, state] : _states)
 		{
 			AnimEvalInput input{};
@@ -346,6 +635,12 @@ namespace zen
 			}
 			input.deltaSeconds = deltaSeconds;
 			EvaluateAnimation(input, state.eval);
+			EvaluateLayers(state, *input.skeleton, deltaSeconds);
+			AnimIkEvalInput ik{};
+			if (GatherIk(entityRaw, state, deltaSeconds, ik))
+			{
+				ReportIkResult(entityRaw, state, EvaluateIk(ik, state.eval.pose));
+			}
 			CommitState(state);
 		}
 	}
@@ -405,7 +700,8 @@ namespace zen
 				// ブレンドスペース: 資産と全サンプルのクリップが揃ったら始める(揃うまで現行再生を維持)。
 				const bool wasDefault{ state.source == PoseSource::Default };
 				const float defaultTime{ state.playback.Time() };
-				if (TryStartBlendAction(state))
+				if (TryStartBlendAction(state.action, state.playback, state.action.settings,
+					state.boundClip, state.boundBlendSpace, state.boundBlendClips))
 				{
 					if (wasDefault)
 					{
@@ -496,6 +792,19 @@ namespace zen
 			}
 		}
 
+		// joint のパス → 番号(socket/palette と IK の joint 解決が引く。skeleton が変わったら作り直す)。
+		if (state.pathSkeleton != skeleton)
+		{
+			state.pathToJoint.clear();
+			for (size_t j = 0; j < skeleton->joints.size(); ++j)
+			{
+				state.pathToJoint.emplace(skeleton->joints[j].pathHash, static_cast<int32_t>(j));
+			}
+			state.pathSkeleton = skeleton;
+		}
+
+		GatherLayers(state);
+
 		outInput.skeleton = skeleton;
 		outInput.playback = &state.playback;
 		return true;
@@ -508,17 +817,550 @@ namespace zen
 		{
 			state.defaultClipTime = state.playback.Time();
 		}
-		const SkeletonData* const skeleton{ state.skeleton ? state.skeleton->Skeleton() : nullptr };
-		if (skeleton != nullptr && state.pathSkeleton != skeleton)
-		{
-			state.pathToJoint.clear();
-			for (size_t j = 0; j < skeleton->joints.size(); ++j)
-			{
-				state.pathToJoint.emplace(skeleton->joints[j].pathHash, static_cast<int32_t>(j));
-			}
-			state.pathSkeleton = skeleton;
-		}
 		state.poseValid = true;
+	}
+
+	//--- レイヤー(AnimationLayersIk.md §2-4)---
+
+	namespace
+	{
+		/** slot の遷移を始める: 直近の slot の出力を snapshot にする(取れなければ即時)。 */
+		template<class TSlot>
+		void BeginLayerTransition(TSlot& layer, const float fade, const SkeletonData& skeleton)
+		{
+			layer.fadeDuration = 0.0f;
+			layer.fadeElapsed = 0.0f;
+			layer.rampFromEmpty = false;
+			layer.hasSnapshot = false;
+			if (fade <= 0.0f || !layer.lastValid || layer.lastSkeleton != &skeleton
+				|| layer.lastOutput.local.size() != skeleton.joints.size())
+			{
+				return;
+			}
+			layer.snapshot.local = layer.lastOutput.local;
+			layer.snapshot.model.clear();
+			layer.snapshotAffected = layer.lastAffected;
+			layer.snapshotSkeleton = &skeleton;
+			layer.hasSnapshot = true;
+			layer.fadeDuration = fade;
+		}
+
+		/** slot の再生のインスタンスを捨てる(playback と所有を外す)。 */
+		template<class TSlot>
+		void ClearLayerInstance(TSlot& layer)
+		{
+			layer.playing = false;
+			layer.playback = PlaybackState{};
+			layer.boundClip = TResourcePtr<ResAnimClip>{ nullptr };
+			layer.boundBlendSpace = TResourcePtr<ResAnimBlendSpace>{ nullptr };
+			layer.boundBlendClips.clear();
+			layer.eval.events.clear();
+			layer.referenceClip = nullptr;
+			layer.referenceSkeleton = nullptr;
+		}
+	}
+
+	void WorldAnimationAttachment::GatherLayers(PoseState& state)
+	{
+		const SkeletonData& skeleton{ *state.skeleton->Skeleton() };
+		for (uint32_t i = 0; i < kMaxAnimLayers; ++i)
+		{
+			LayerSlot& layer{ state.layers[i] };
+
+			// Stop の持ち越し: slot の出力を snapshot にして再生を捨てる(以後 fadeOut 秒で base へ戻る)。
+			if (layer.pendingStop)
+			{
+				layer.pendingStop = false;
+				BeginLayerTransition(layer, layer.pendingStopFade, skeleton);
+				ClearLayerInstance(layer);
+			}
+
+			// 新しい再生の開始(クリップ / ブレンドスペースが揃うまでは今の再生を続ける = 遅延適用)。
+			ActionState& action{ layer.action };
+			if (action.key == AnimPlaybackKey::invalid() || action.started)
+			{
+				continue;
+			}
+			if (action.clip.GetResourceId().IsValid() && !action.clip)
+			{
+				TResourcePtr<ResAnimClip> freshClip{ _resources.TryGet<ResAnimClip>(ResourceId{ action.clip.GetResourceId() }) };
+				if (freshClip)
+				{
+					action.clip = std::move(freshClip);
+				}
+			}
+			PlaybackState next{};
+			TResourcePtr<ResAnimClip> nextClip{ nullptr };
+			TResourcePtr<ResAnimBlendSpace> nextBlendSpace{ nullptr };
+			std::vector<TResourcePtr<ResAnimClip>> nextBlendClips{};
+			if (action.blendSpace.GetResourceId().IsValid())
+			{
+				if (!TryStartBlendAction(action, next, action.settings, nextClip, nextBlendSpace, nextBlendClips))
+				{
+					continue;
+				}
+			}
+			else if (action.clip && action.clip->Clip() != nullptr)
+			{
+				next.Play(action.clip->Clip(), action.settings);
+				nextClip = action.clip;
+			}
+			else
+			{
+				continue;
+			}
+
+			// 遷移: slot に何か見えていれば(再生中・snapshot のフェード中)その出力から、空なら重みを 0 から上げる。
+			const bool visible{ layer.playing || layer.hasSnapshot };
+			if (visible)
+			{
+				BeginLayerTransition(layer, layer.pendingPlayFade, skeleton);
+			}
+			else
+			{
+				layer.hasSnapshot = false;
+				layer.fadeElapsed = 0.0f;
+				layer.fadeDuration = layer.pendingPlayFade;
+				layer.rampFromEmpty = layer.pendingPlayFade > 0.0f;
+			}
+			ClearLayerInstance(layer);
+			layer.playback = std::move(next);
+			layer.boundClip = std::move(nextClip);
+			layer.boundBlendSpace = std::move(nextBlendSpace);
+			layer.boundBlendClips = std::move(nextBlendClips);
+			layer.playing = true;
+			layer.mode = layer.pendingMode;
+			layer.weight = layer.pendingWeight;
+			layer.mask = layer.pendingMask;
+			layer.maskCount = layer.pendingMaskCount;
+			layer.maskSkeleton = nullptr; // マスクの重みを作り直す
+			layer.maskWarned = false;
+			action.started = true;
+		}
+
+		// マスクの重み(スケルトンかマスクが変わったら作り直す)と Additive の参照ポーズ(クリップのフレーム 0)。
+		for (uint32_t i = 0; i < kMaxAnimLayers; ++i)
+		{
+			LayerSlot& layer{ state.layers[i] };
+			if (!layer.playing)
+			{
+				continue;
+			}
+			if (layer.maskSkeleton != &skeleton)
+			{
+				uint32_t unknown{ 0 };
+				BuildBoneMaskWeights(skeleton, Span<const AnimBoneMaskEntry>{ layer.mask.data(), layer.maskCount },
+					layer.maskWeights, unknown);
+				layer.maskSkeleton = &skeleton;
+				if (unknown > 0 && !layer.maskWarned)
+				{
+					ZEN_LOG(LogAnimation, Warning,
+						u8"レイヤー {Slot} のマスクに、スケルトンに無い joint が {Count} 個あります(その分は無視します)",
+						i + 1, unknown);
+					layer.maskWarned = true;
+				}
+			}
+			if (layer.mode == AnimLayerMode::Additive)
+			{
+				const AnimClipData* const clip{ layer.playback.Clip() };
+				if (clip != nullptr && (layer.referenceClip != clip || layer.referenceSkeleton != &skeleton))
+				{
+					SampleClip(*clip, skeleton, BuildClipRemap(*clip, skeleton), AnimFrameTime{}, layer.reference);
+					layer.referenceClip = clip;
+					layer.referenceSkeleton = &skeleton;
+				}
+			}
+		}
+	}
+
+	void WorldAnimationAttachment::EvaluateLayers(PoseState& state, const SkeletonData& skeleton, const float deltaSeconds)
+	{
+		AnimPose& pose{ state.eval.pose };
+		const size_t jointCount{ skeleton.joints.size() };
+		bool changed{ false };
+		for (LayerSlot& layer : state.layers)
+		{
+			if (layer.hasSnapshot && (layer.snapshotSkeleton != &skeleton || layer.snapshot.local.size() != jointCount))
+			{
+				layer.hasSnapshot = false; // スケルトンが変わった = 旧 joint 番号の snapshot は使えない(即時切り替え)
+			}
+			if (!layer.playing && !layer.hasSnapshot)
+			{
+				layer.lastValid = false;
+				continue;
+			}
+
+			// 遷移の経過(実時間)。
+			float alpha{ 1.0f };
+			if (layer.fadeDuration > 0.0f)
+			{
+				layer.fadeElapsed += std::max(deltaSeconds, 0.0f);
+				alpha = std::min(layer.fadeElapsed / layer.fadeDuration, 1.0f);
+			}
+
+			// 影響範囲は直近の出力の欄へ直接書く(snapshot は Gather で写し終えているので、ここで上書きしてよい)。
+			std::vector<uint8_t>& affected{ layer.lastAffected };
+			affected.assign(jointCount, 0);
+			std::vector<float>& rampedMask{ layer.rampedMask };
+			if (layer.playing)
+			{
+				const AnimEvalInput input{ .skeleton = &skeleton, .playback = &layer.playback, .deltaSeconds = deltaSeconds };
+				EvaluateAnimation(input, layer.eval);
+				const bool maskReady{ layer.maskSkeleton == &skeleton && layer.maskWeights.size() == jointCount };
+				const bool referenceReady{ layer.mode != AnimLayerMode::Additive
+					|| (layer.referenceSkeleton == &skeleton && layer.reference.local.size() == jointCount) };
+				if (maskReady && referenceReady && layer.eval.pose.local.size() == jointCount)
+				{
+					// 立ち上がり: snapshot が影響していない joint は新しい再生を 0 から上げる(§2-4)。
+					rampedMask = layer.maskWeights;
+					for (size_t j = 0; j < jointCount; ++j)
+					{
+						const bool coveredBySnapshot{ layer.hasSnapshot && layer.snapshotAffected[j] != 0 };
+						if (!coveredBySnapshot)
+						{
+							rampedMask[j] *= alpha;
+						}
+						affected[j] = layer.weight * layer.maskWeights[j] > 0.0f ? 1 : 0;
+					}
+					ApplyAnimLayer(layer.eval.pose, layer.mode == AnimLayerMode::Additive ? &layer.reference : nullptr,
+						Span<const float>{ rampedMask.data(), rampedMask.size() }, layer.mode, layer.weight, pose);
+					changed = true;
+				}
+			}
+			if (layer.hasSnapshot)
+			{
+				const float snapshotWeight{ 1.0f - alpha };
+				if (snapshotWeight > 0.0f)
+				{
+					BlendLayerSnapshot(layer.snapshot,
+						Span<const uint8_t>{ layer.snapshotAffected.data(), layer.snapshotAffected.size() }, snapshotWeight, pose);
+					for (size_t j = 0; j < jointCount; ++j)
+					{
+						affected[j] = static_cast<uint8_t>(affected[j] | layer.snapshotAffected[j]); // 残っている寄与も影響範囲
+					}
+					changed = true;
+				}
+			}
+			if (alpha >= 1.0f)
+			{
+				layer.hasSnapshot = false;
+				layer.rampFromEmpty = false;
+				layer.fadeDuration = 0.0f;
+				layer.fadeElapsed = 0.0f;
+			}
+
+			// 次の遷移の snapshot 元(slot を通した後の出力と影響範囲)。
+			layer.lastOutput.local = pose.local;
+			layer.lastSkeleton = &skeleton;
+			layer.lastValid = layer.playing || layer.hasSnapshot;
+		}
+		if (changed)
+		{
+			ComposeModelPose(skeleton, pose);
+		}
+	}
+
+	//--- IK Gather(AnimationLayersIk.md §2-2・§2-5)---
+
+	namespace
+	{
+		/** entity のワールド TRS と、model ⇔ world の写し(§2-5 の量ごとの式)。 */
+		struct ModelWorldMapping final
+		{
+			WorldTransform world{};
+
+			[[nodiscard]] static Vector3f SafeInverse(const Vector3f& scale)
+			{
+				const auto inv{ [](const float s) { return Math::Abs(s) > 1.0e-8f ? 1.0f / s : 1.0f; } };
+				return Vector3f{ inv(scale.GetX()), inv(scale.GetY()), inv(scale.GetZ()) };
+			}
+			[[nodiscard]] static Vector3f Mul(const Vector3f& a, const Vector3f& b)
+			{
+				return Vector3f{ a.GetX() * b.GetX(), a.GetY() * b.GetY(), a.GetZ() * b.GetZ() };
+			}
+			/** 位置 model → world: T + R(S ⊙ p)。 */
+			[[nodiscard]] Vector3f PointToWorld(const Vector3f& p) const
+			{
+				return world.translation + world.rotation.RotateVector(Mul(world.scale, p));
+			}
+			/** 位置 world → model: S⁻¹ ⊙ R⁻¹(p − T)。 */
+			[[nodiscard]] Vector3f PointToModel(const Vector3f& p) const
+			{
+				return Mul(SafeInverse(world.scale), world.rotation.Conjugated().RotateVector(p - world.translation));
+			}
+			/** 変位・方向 world → model: S⁻¹ ⊙ R⁻¹ d。 */
+			[[nodiscard]] Vector3f DirectionToModel(const Vector3f& d) const
+			{
+				return Mul(SafeInverse(world.scale), world.rotation.Conjugated().RotateVector(d));
+			}
+			/** 法線 world → model: S ⊙ R⁻¹ n(逆転置)。 */
+			[[nodiscard]] Vector3f NormalToModel(const Vector3f& n) const
+			{
+				return Mul(world.scale, world.rotation.Conjugated().RotateVector(n));
+			}
+			/** 回転 world → model: R⁻¹ q(スケールは入れない)。 */
+			[[nodiscard]] Quaternion RotationToModel(const Quaternion& q) const
+			{
+				return (world.rotation.Conjugated() * q).NormalizedOr(q);
+			}
+		};
+
+		/** joint のパスハッシュ → 番号(無ければ -1)。 */
+		[[nodiscard]] int32_t LookupJoint(const std::unordered_map<uint64_t, int32_t>& pathToJoint, const uint64_t hash)
+		{
+			const auto it{ pathToJoint.find(hash) };
+			return it != pathToJoint.end() ? it->second : -1;
+		}
+
+		/** 指定(0 = 既定 = child の親)で joint を引く。 */
+		[[nodiscard]] int32_t LookupJointOrParent(const std::unordered_map<uint64_t, int32_t>& pathToJoint,
+			const SkeletonData& skeleton, const uint64_t hash, const int32_t child)
+		{
+			if (hash != 0)
+			{
+				return LookupJoint(pathToJoint, hash);
+			}
+			return child >= 0 ? skeleton.joints[static_cast<size_t>(child)].parentIndex : -1;
+		}
+
+		/** 目標を解決する(World は model へ写す・Joint は joint 番号へ)。Joint の joint が無ければ false。 */
+		[[nodiscard]] bool ResolveTarget(const AnimIkTarget& target, const ModelWorldMapping& mapping,
+			const std::unordered_map<uint64_t, int32_t>& pathToJoint, AnimIkResolvedTarget& out)
+		{
+			out = AnimIkResolvedTarget{};
+			switch (target.space)
+			{
+			case AnimIkSpace::Model:
+				out.position = target.position;
+				out.rotation = target.rotation;
+				return true;
+			case AnimIkSpace::World:
+				out.position = mapping.PointToModel(target.position);
+				out.rotation = mapping.RotationToModel(target.rotation);
+				return true;
+			case AnimIkSpace::Joint:
+				out.joint = LookupJoint(pathToJoint, target.jointPathHash);
+				out.position = target.position;
+				out.rotation = target.rotation;
+				return out.joint >= 0;
+			}
+			return false;
+		}
+	}
+
+	void WorldAnimationAttachment::ReportIkResult(const uint64_t entityRaw, PoseState& state, const AnimIkEvalResult& result)
+	{
+		const Entity* const entity{ _world.GetEntity(EntityHandle{ entityRaw }) };
+		const std::string name{ entity != nullptr ? std::string{ entity->GetName() } : std::string{ "?" } };
+		for (uint32_t slot = 0; slot < kMaxAnimTwoBoneIks; ++slot)
+		{
+			TwoBoneIkState& ik{ state.twoBoneIk[slot] };
+			if (result.twoBoneInvalid[slot] && !ik.warned)
+			{
+				ZEN_LOG(LogAnimation, Warning,
+					u8"2 ボーン IK(slot {Slot})の鎖が不正です(根・中・端が親子の並びでない / 骨の長さが 0。entity={Entity})。"
+					u8"この IK は掛けません", slot, name.c_str());
+				ik.warned = true;
+			}
+		}
+		if (result.lookAtInvalid && !state.lookAt.warned)
+		{
+			ZEN_LOG(LogAnimation, Warning,
+				u8"Look-at の鎖が不正です(joint が親子の並びでない / aimAxis が 0。entity={Entity})。Look-at は掛けません",
+				name.c_str());
+			state.lookAt.warned = true;
+		}
+		if (result.footInvalid)
+		{
+			state.footIk.debugValid = false;
+			if (!state.footIk.warnedJoints)
+			{
+				ZEN_LOG(LogAnimation, Warning,
+					u8"Foot IK の鎖が不正です(骨盤が脚の根の祖先でない / 脚の鎖が不正。entity={Entity})。Foot IK は掛けません",
+					name.c_str());
+				state.footIk.warnedJoints = true;
+			}
+		}
+	}
+
+	bool WorldAnimationAttachment::GatherIk(const uint64_t entityRaw, PoseState& state, const float deltaSeconds,
+		AnimIkEvalInput& outInput)
+	{
+		// 重みを進める(0 に着いた要求は状態を捨てる)。
+		for (TwoBoneIkState& ik : state.twoBoneIk)
+		{
+			(void)ik.weight.Advance(deltaSeconds);
+		}
+		(void)state.lookAt.weight.Advance(deltaSeconds);
+		if (state.footIk.weight.Advance(deltaSeconds))
+		{
+			state.footIk.smoothing = AnimFootIkState{};
+		}
+		state.footIk.debugValid = false;
+
+		bool anyTwoBone{ false };
+		for (const TwoBoneIkState& ik : state.twoBoneIk)
+		{
+			anyTwoBone = anyTwoBone || ik.weight.active;
+		}
+		if (!anyTwoBone && !state.lookAt.weight.active && !state.footIk.weight.active)
+		{
+			return false;
+		}
+
+		const SkeletonData& skeleton{ *state.skeleton->Skeleton() };
+		const AnimPose& pose{ state.eval.pose };
+		if (pose.model.size() != skeleton.joints.size())
+		{
+			return false;
+		}
+		ModelWorldMapping mapping{};
+		mapping.world = ComputeWorldTransform(_world, EntityHandle{ entityRaw });
+		const Vector3f upWorld{ 0.0f, 1.0f, 0.0f };
+		const Vector3f upModel{ mapping.DirectionToModel(upWorld).NormalizedOr(Vector3f{ 0.0f, 1.0f, 0.0f }) };
+
+		outInput = AnimIkEvalInput{};
+		outInput.skeleton = &skeleton;
+		outInput.deltaSeconds = deltaSeconds;
+		outInput.upModel = upModel;
+		const Entity* const entity{ _world.GetEntity(EntityHandle{ entityRaw }) };
+		const auto entityName{ [&] { return entity != nullptr ? std::string{ entity->GetName() } : std::string{ "?" }; } };
+
+		// 2 ボーン IK。
+		for (uint32_t slot = 0; slot < kMaxAnimTwoBoneIks; ++slot)
+		{
+			TwoBoneIkState& ik{ state.twoBoneIk[slot] };
+			if (!ik.weight.active)
+			{
+				continue;
+			}
+			AnimTwoBoneIkInput& in{ outInput.twoBone[slot] };
+			in.chain.end = LookupJoint(state.pathToJoint, ik.request.endJoint);
+			in.chain.mid = LookupJointOrParent(state.pathToJoint, skeleton, ik.request.midJoint, in.chain.end);
+			in.chain.root = LookupJointOrParent(state.pathToJoint, skeleton, ik.request.rootJoint, in.chain.mid);
+			const bool targetOk{ ResolveTarget(ik.request.target, mapping, state.pathToJoint, in.target) };
+			const bool poleOk{ !ik.request.usePole || ResolveTarget(ik.request.pole, mapping, state.pathToJoint, in.pole) };
+			if (in.chain.end < 0 || in.chain.mid < 0 || in.chain.root < 0 || !targetOk || !poleOk)
+			{
+				if (!ik.warned)
+				{
+					ZEN_LOG(LogAnimation, Warning,
+						u8"2 ボーン IK(slot {Slot})の joint がスケルトンに見つかりません(entity={Entity})。この IK は掛けません",
+						slot, entityName().c_str());
+					ik.warned = true;
+				}
+				continue;
+			}
+			in.enabled = true;
+			in.useTargetRotation = ik.request.useTargetRotation;
+			in.usePole = ik.request.usePole;
+			in.bendHint = ik.request.bendHint;
+			in.weight = ik.weight.current;
+		}
+
+		// Look-at。
+		if (state.lookAt.weight.active)
+		{
+			LookAtState& lookAt{ state.lookAt };
+			AnimLookAtInput& in{ outInput.lookAt };
+			const uint32_t count{ std::min(lookAt.request.jointCount, kMaxAnimLookAtJoints) };
+			bool ok{ count > 0 };
+			in.chain.jointCount = count;
+			in.chain.aimAxis = lookAt.request.aimAxis;
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				in.chain.joints[i] = LookupJoint(state.pathToJoint, lookAt.request.joints[i]);
+				in.chain.shares[i] = lookAt.request.shares[i];
+				ok = ok && in.chain.joints[i] >= 0;
+			}
+			ok = ResolveTarget(lookAt.request.target, mapping, state.pathToJoint, in.target) && ok;
+			if (ok)
+			{
+				in.enabled = true;
+				in.maxAngleRadians = lookAt.request.maxAngleRadians;
+				in.weight = lookAt.weight.current;
+			}
+			else if (!lookAt.warned)
+			{
+				ZEN_LOG(LogAnimation, Warning,
+					u8"Look-at の joint がスケルトンに見つかりません(entity={Entity})。Look-at は掛けません", entityName().c_str());
+				lookAt.warned = true;
+			}
+		}
+
+		// Foot IK: 足首(レイヤー適用後・IK 前)の真下へ接地レイ。
+		if (state.footIk.weight.active)
+		{
+			FootIkState& foot{ state.footIk };
+			const AnimFootIkSettings& settings{ foot.settings };
+			AnimFootIkInput& in{ outInput.foot };
+			const uint32_t legCount{ std::min(settings.legCount, kMaxAnimFootIkLegs) };
+			bool jointsOk{ legCount > 0 };
+			in.legCount = legCount;
+			in.pelvis = LookupJoint(state.pathToJoint, settings.pelvisJoint);
+			jointsOk = jointsOk && in.pelvis >= 0;
+			for (uint32_t i = 0; i < legCount; ++i)
+			{
+				AnimTwoBoneIkChain& chain{ in.legs[i] };
+				chain.end = LookupJoint(state.pathToJoint, settings.legs[i].ankleJoint);
+				chain.mid = LookupJointOrParent(state.pathToJoint, skeleton, settings.legs[i].kneeJoint, chain.end);
+				chain.root = LookupJointOrParent(state.pathToJoint, skeleton, settings.legs[i].hipJoint, chain.mid);
+				jointsOk = jointsOk && chain.end >= 0 && chain.mid >= 0 && chain.root >= 0;
+			}
+			if (!jointsOk)
+			{
+				if (!foot.warnedJoints)
+				{
+					ZEN_LOG(LogAnimation, Warning,
+						u8"Foot IK の joint がスケルトンに見つかりません(entity={Entity})。Foot IK は掛けません", entityName().c_str());
+					foot.warnedJoints = true;
+				}
+			}
+			else if (_groundProbe == nullptr)
+			{
+				if (!foot.warnedProbe)
+				{
+					ZEN_LOG(LogAnimation, Warning,
+						u8"Foot IK の接地レイの口がありません(物理の無い World。entity={Entity})。Foot IK は掛けません",
+						entityName().c_str());
+					foot.warnedProbe = true;
+				}
+			}
+			else
+			{
+				const AnimGroundTraceFilter filter{ .traceChannel = settings.traceChannel, .objectTypeMask = settings.objectTypeMask };
+				const float traceUp{ std::max(settings.traceUp, 0.0f) };
+				const float traceLength{ traceUp + std::max(settings.traceDown, 0.0f) };
+				for (uint32_t i = 0; i < legCount; ++i)
+				{
+					AnimFootIkGroundSample& sample{ foot.ground[i] };
+					sample = AnimFootIkGroundSample{};
+					const Vector3f ankleWorld{ mapping.PointToWorld(pose.model[static_cast<size_t>(in.legs[i].end)].translation) };
+					AnimGroundHit hit{};
+					if (traceLength > 0.0f
+						&& _groundProbe->CastGroundRay(ankleWorld + upWorld * traceUp, upWorld * -1.0f, traceLength, filter, hit))
+					{
+						sample.hit = true;
+						sample.position = mapping.PointToModel(hit.position);
+						sample.normal = mapping.NormalToModel(hit.normal).NormalizedOr(upModel);
+					}
+				}
+				in.maxPelvisDrop = settings.maxPelvisDrop;
+				in.maxFootRaise = settings.maxFootRaise;
+				in.maxFootAngleRadians = settings.maxFootAngleRadians;
+				in.smoothingSeconds = settings.smoothingSeconds;
+				in.groundHeight = settings.groundHeight;
+				in.upModel = upModel;
+				in.flatGroundNormalModel = mapping.NormalToModel(upWorld).NormalizedOr(upModel);
+				in.weight = foot.weight.current;
+				outInput.footEnabled = true;
+				outInput.ground = Span<const AnimFootIkGroundSample>{ foot.ground.data(), legCount };
+				outInput.footState = &foot.smoothing;
+				outInput.footDebug = &foot.debug;
+				foot.debugValid = true;
+			}
+		}
+		return true;
 	}
 
 	//--- 描画への受け渡し(binder が pull)---

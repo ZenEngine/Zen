@@ -3,6 +3,7 @@
 #include <ZnPhysicsIntegration/PhysicsShapeCache.h>
 #include <ZnPhysics/PhysicsWorld.h>
 #include <ZnPhysics/PhysicsCharacter.h>
+#include <ZnEngine/Animation/AnimGroundProbe.h> // Foot IK の接地レイの口(実装はこの添付が持つ)
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
@@ -26,6 +27,7 @@ namespace zen
 	class ResourceManager;
 	class ResPlacedInstances;
 	class PlacedInstancesComponent;
+	class WorldAnimationAttachment;
 
 	/**
 	* World に添付する**物理アスペクト一式**(WorldRenderAttachment と同形。合成ルートが添付する)。
@@ -180,6 +182,14 @@ namespace zen
 		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
 		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 
+		//--- WorldSubsystem: アニメの Foot IK へ接地レイの口を差し込む(Docs/Design/AnimationLayersIk.md §2-9)---
+		/** WorldAnimationAttachment があれば先に初期化させる(口を差し込む相手。無くてもよい)。 */
+		void DeclareDependencies(WorldSubsystemDependencyBuilder& builder) const override;
+		/** WorldAnimationAttachment があれば接地レイの口(PhysicsWorld::CastRay)を差し込む。 */
+		void Initialize(WorldSubsystemCollection& collection) override;
+		/** 差し込んだ口を外す(アニメは本添付より後に終了する = 外した後に口を呼ばない)。 */
+		void Deinitialize() override;
+
 	private:
 		struct BodyBinding final
 		{
@@ -271,6 +281,8 @@ namespace zen
 		World& _world;
 		TickScheduler* _tickScheduler{ nullptr };
 		Settings _settings{};
+		std::unique_ptr<IAnimGroundProbe> _animGroundProbe{};      // Foot IK の接地レイの口(PhysicsWorld::CastRay)
+		WorldAnimationAttachment* _animation{ nullptr };            // 口を差し込んだ相手(Deinitialize で外す)
 		PhysicsWorld _physics;
 		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityHandle raw → 剛体
 		// EntityHandle raw → 地形セクタ Body 群。**添字 = LOD0 セクタ採番順**(生成に失敗したセクタも無効 id で枠を残す。
