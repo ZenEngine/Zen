@@ -38,6 +38,8 @@ public static const uint kRtMaterialBaseColorFactorRgb = 1u << 3;
 /** materialFlags bit4 / bit5: マスク / ベースカラーのテクスチャを UV1 で読む。 */
 public static const uint kRtMaterialOpacityUv1 = 1u << 4;
 public static const uint kRtMaterialBaseColorUv1 = 1u << 5;
+/** materialFlags bit7: 両面マテリアル(布・葉)。裏面ヒットも表として扱う(RtHitIsInsideGeometry)。 */
+public static const uint kRtMaterialTwoSided = 1u << 7;
 /** materialFlags bit8..9: マスクのテクスチャの成分。 */
 public static const uint kRtOpacityChannelShift = 8u;
 /** 所在の無いときのベースカラー。 */
@@ -280,4 +282,19 @@ public bool RtTraceOcclusion(RaytracingAccelerationStructure tlas, RayDesc ray, 
         }
     }
     return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+/**
+* ヒットが「ジオメトリの内側」か = 片面マテリアルの裏面(巻き順)に当たった。両面マテリアル(布・葉など薄い 1 枚の面)の裏面は
+* 表として扱う(ラスタの両面描画と同じ定義)。GI プローブの「壁の中」判定(放射輝度 0・validity 減点・距離の短縮・位置補正の押し出し)は
+* これで決める。巻き順だけで決めると、カーテンの裏に置いたプローブが真っ黒な「壁の中」になり、受光面に黒い楕円が出る。
+*/
+public bool RtHitIsInsideGeometry(RtShadeTable table, RtHit hit)
+{
+    if (!hit.hit || hit.frontFace)
+    {
+        return false;
+    }
+    const RtShadeEntry entry = LoadRtShadeEntry(table, hit.instanceId + hit.geometryIndex);
+    return (entry.materialFlags & kRtMaterialTwoSided) == 0;
 }

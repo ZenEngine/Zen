@@ -73,6 +73,10 @@ CVar の入れ直し(0 → 1)で、どちらも履歴なしから始まる。CVa
 **確かめていないもの**: レイ方向の回転を止める故障(検出する専用のテストが無い)、距離モーメントの無効化、未更新領域の巻き戻り、部分更新(巡回が複数フレーム)での追従、
 同じフレームの複数 view、GPU-based validation 付きの動的更新。
 
+両面マテリアル(2026-10-08): RT のヒット表に `twoSided` を載せ、「壁の中」の判定(放射輝度 0・validity 減点・距離 0.2 倍・位置補正)を
+片面マテリアルの裏面だけにした(`RtHitIsInsideGeometry`)。Sponza のカーテン・Bistro の日よけで、布の裏のプローブが黒い楕円になる原因。
+テスト `DynamicGiLocalLight.TwoSidedThinPartitionIsNotTreatedAsWall`。
+
 CVar(動的更新): `r.GI.Dynamic`(既定 0)/ `.ProbesPerFrame`(256)/ `.RaysPerProbe`(64)/ `.Hysteresis`(0.1)/ `.MomentBlend`(0.25)/ `.WarmupUpdates`(8)/ `.MinSpacing`(1.0)。
 
 実測(仕切り部屋・1280 プローブを毎フレーム全更新・64 レイ):

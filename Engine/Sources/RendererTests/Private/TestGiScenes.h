@@ -86,6 +86,28 @@ namespace zen::test
 		return mesh;
 	}
 
+	/** 中心原点・辺 1 の 1 枚の四角形(片面。幾何法線 +Z、巻き順は +Z から見て反時計回り)。薄い布・カーテンの代わり。 */
+	[[nodiscard]] inline RenderMeshData MakeUnitQuad()
+	{
+		RenderMeshData mesh{};
+		for (uint32_t corner = 0; corner < 4; ++corner)
+		{
+			StaticMeshVertex vertex{};
+			vertex.position[0] = (corner & 1u) != 0 ? 0.5f : -0.5f;
+			vertex.position[1] = (corner & 2u) != 0 ? 0.5f : -0.5f;
+			vertex.position[2] = 0.0f;
+			vertex.normal[2] = 1.0f;
+			vertex.uv[0] = (corner & 1u) != 0 ? 1.0f : 0.0f;
+			vertex.uv[1] = (corner & 2u) != 0 ? 1.0f : 0.0f;
+			mesh.vertices.push_back(vertex);
+		}
+		mesh.indices.insert(mesh.indices.end(), { 0, 1, 2, 2, 1, 3 }); // MakeUnitBox の +Z 面と同じ巻き順
+		mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = 6, .materialSlot = 0 });
+		mesh.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+		mesh.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+		return mesh;
+	}
+
 	/** 手動露出(EV100)のポストプロセス。 */
 	[[nodiscard]] inline PostProcessSnapshot MakeManualExposure(const float ev100)
 	{
@@ -159,30 +181,28 @@ namespace zen::test
 			RenderMeshData boxData{ MakeUnitBox() };
 			BuildMeshlets(boxData);
 			_box = StaticMeshRenderResource::Create(system.GetDevice(), system.GetUploads(), boxData, u8"GiTestBox");
+			RenderMeshData quadData{ MakeUnitQuad() };
+			BuildMeshlets(quadData);
+			_quad = StaticMeshRenderResource::Create(system.GetDevice(), system.GetUploads(), quadData, u8"GiTestQuad");
 		}
 
 		GiBoxScene(const GiBoxScene&) = delete;
 		GiBoxScene& operator=(const GiBoxScene&) = delete;
 
-		/** 中心 center・寸法 size の箱(軸平行)を置く。color = 線形のベースカラー。 */
+		/** 中心 center・寸法 size の箱(軸平行)を置く。color = 線形のベースカラー(完全拡散)。 */
 		MeshHandle AddBox(const Vector3f& center, const Vector3f& size, const float r, const float g, const float b)
 		{
-			GpuMaterial material{};
-			material.baseColor[0] = r;
-			material.baseColor[1] = g;
-			material.baseColor[2] = b;
-			material.baseColor[3] = 1.0f;
-			material.roughness = 1.0f;
-			MeshMaterialBinding binding{};
-			binding.pipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::Standard);
-			binding.resolvePipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::VisBufferResolve);
-			binding.rtDefaultMaterialLayout = true;
-			binding.paramOffset = _scene.GetMaterialSystem().RegisterBlock(Span<const std::byte>{
-				reinterpret_cast<const std::byte*>(&material), sizeof(material) });
-			const MeshHandle handle{ _scene.GetMeshFeature().AcquireMesh(_box, { binding },
-				Matrix44f::FromScaleRotationTranslation(size, Quaternion::Identity, center)) };
-			_meshes.push_back(handle);
-			return handle;
+			return AddMesh(_box, center, size, Quaternion::Identity, r, g, b, 1.0f, 0.0f, false);
+		}
+
+		/**
+		* 1 枚の四角形(幅 width・高さ height。幾何法線 = rotation で回した +Z)を置く。twoSided = 両面マテリアル
+		* (ラスタは両面で描き、RT は裏面ヒットを表として扱う)。薄い布・カーテンの代わり。完全拡散。
+		*/
+		MeshHandle AddQuad(const Vector3f& center, const float width, const float height, const Quaternion& rotation,
+			const float r, const float g, const float b, const bool twoSided)
+		{
+			return AddMesh(_quad, center, Vector3f{ width, height, 1.0f }, rotation, r, g, b, 1.0f, 0.0f, twoSided);
 		}
 
 		void Release()
@@ -193,13 +213,38 @@ namespace zen::test
 			_system.GetDevice().WaitIdle();
 			_system.GetUploads().RetireCompleted();
 			_box.Destroy(_system.GetDevice());
+			_quad.Destroy(_system.GetDevice());
 		}
 
 	private:
+		MeshHandle AddMesh(const StaticMeshRenderResource& mesh, const Vector3f& center, const Vector3f& size, const Quaternion& rotation,
+			const float r, const float g, const float b, const float roughness, const float metallic, const bool twoSided)
+		{
+			GpuMaterial material{};
+			material.baseColor[0] = r;
+			material.baseColor[1] = g;
+			material.baseColor[2] = b;
+			material.baseColor[3] = 1.0f;
+			material.roughness = roughness;
+			material.metallic = metallic;
+			MeshMaterialBinding binding{};
+			binding.pipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::Standard);
+			binding.resolvePipeline = _materialShaders.DefaultPipeline(MaterialVertexPath::VisBufferResolve);
+			binding.rtDefaultMaterialLayout = true;
+			binding.twoSided = twoSided;
+			binding.paramOffset = _scene.GetMaterialSystem().RegisterBlock(Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(&material), sizeof(material) });
+			const MeshHandle handle{ _scene.GetMeshFeature().AcquireMesh(mesh, { binding },
+				Matrix44f::FromScaleRotationTranslation(size, rotation, center)) };
+			_meshes.push_back(handle);
+			return handle;
+		}
+
 		RenderSystem& _system;
 		RenderScene& _scene;
 		MaterialShaderCache _materialShaders;
 		StaticMeshRenderResource _box{};
+		StaticMeshRenderResource _quad{};
 		std::vector<MeshHandle> _meshes{};
 	};
 
@@ -208,7 +253,14 @@ namespace zen::test
 	* gapOpen = 仕切りの高さ 2(上に 1 m の隙間 = 左右をつなぐ唯一の光の経路)/ false = 天井まで(経路なし)。albedo = 全面の反射率。
 	* 仕切りの右面(+X 面)は左に置いたライトの反対を向く = 直接光が幾何的に 0 の受光面(MakePartitionReceiverView で撮る)。
 	*/
-	inline void AddPartitionRoom(GiBoxScene& boxes, const float albedo, const bool gapOpen)
+	enum class PartitionKind : uint8_t
+	{
+		Box,           // 厚さ 0.2 の箱(閉じたジオメトリ)
+		QuadTwoSided,  // 厚さ 0 の 1 枚の面。両面マテリアル(布・カーテン)
+		None,
+	};
+
+	inline void AddPartitionRoom(GiBoxScene& boxes, const float albedo, const bool gapOpen, const PartitionKind partition = PartitionKind::Box)
 	{
 		const float a{ albedo };
 		boxes.AddBox(Vector3f{ 0.0f, -0.15f, 0.0f }, Vector3f{ 6.6f, 0.3f, 4.6f }, a, a, a);  // 床
@@ -218,7 +270,19 @@ namespace zen::test
 		boxes.AddBox(Vector3f{ 0.0f, 1.5f, 2.15f }, Vector3f{ 6.6f, 3.0f, 0.3f }, a, a, a);   // +Z の壁
 		boxes.AddBox(Vector3f{ 0.0f, 1.5f, -2.15f }, Vector3f{ 6.6f, 3.0f, 0.3f }, a, a, a);  // -Z の壁
 		const float partitionHeight{ gapOpen ? 2.0f : 3.0f };
-		boxes.AddBox(Vector3f{ 0.0f, partitionHeight * 0.5f, 0.0f }, Vector3f{ 0.2f, partitionHeight, 4.0f }, a, a, a);
+		switch (partition)
+		{
+		case PartitionKind::Box:
+			boxes.AddBox(Vector3f{ 0.0f, partitionHeight * 0.5f, 0.0f }, Vector3f{ 0.2f, partitionHeight, 4.0f }, a, a, a);
+			break;
+		case PartitionKind::QuadTwoSided:
+			// +Z 向きの四角形を Y 軸で -90° 回して法線を -X(ライト側)へ。裏(+X 側)が受光面のカメラから見える面。
+			boxes.AddQuad(Vector3f{ 0.0f, partitionHeight * 0.5f, 0.0f }, 4.0f, partitionHeight,
+				Quaternion::FromRotationY(-Math::Pi * 0.5f), a, a, a, true);
+			break;
+		case PartitionKind::None:
+			break;
+		}
 	}
 
 	/** 仕切り部屋のライトの位置(左の低い位置 = 仕切りの上端より下。右側へ直接届くのは、隙間越しに見える天井の一部だけ)。 */

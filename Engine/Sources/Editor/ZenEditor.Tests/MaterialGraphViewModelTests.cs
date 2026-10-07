@@ -1,6 +1,7 @@
 ﻿using System.Linq;
 using Avalonia;
 using Xunit;
+using ZenEditor.Material;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.MaterialEditor.ViewModels;
@@ -433,6 +434,35 @@ namespace ZenEditor.Tests
             Assert.False(vm.CanDropAssets(payload));
             Assert.False(vm.DropAssets(payload, new Point(0, 0)));
             Assert.Equal(before, vm.Nodes.Count);
+        }
+
+        // 詳細パネル(NativeTarget)と Undo はノードのモデルへ直接書く。保存対象の MaterialAsset.Graph は Compile でしか差し替わらないので、
+        // モデルの変更で再コンパイルしないと、変えた設定が資産に入らず保存しても残らない(出力ノードの Two Sided が開き直すと戻っていた)。
+        [Fact]
+        public void EditingNodeSettings_IsCapturedIntoTheAsset_AndSurvivesSaveAndReload()
+        {
+            var graph = new MaterialGraph();
+            var asset = new MaterialAsset();
+            _ = new MaterialGraphViewModel(graph, validator: null, asset: asset)
+            {
+                Editors = new ZenEditor.DetailPanel.PropertyEditorRegistry(),
+            };
+            Assert.False(asset.Graph.ToGraph().Output.TwoSided);
+
+            graph.Output.TwoSided = true; // 詳細パネル / Undo と同じ = モデルへ直接書く
+            Assert.True(asset.Graph.ToGraph().Output.TwoSided);
+            graph.Output.BlendMode = MaterialBlendMode.Masked;
+            Assert.Equal(MaterialBlendMode.Masked, asset.Graph.ToGraph().Output.BlendMode);
+            Assert.True(asset.Compiled is not null);
+
+            // 保存 → 読み込み(資産の wire を往復)しても残る。
+            var serializer = new ZenEditor.Core.Serialization.FieldTaggedSerializer();
+            MaterialAsset reloaded = serializer.Deserialize<MaterialAsset>(serializer.Serialize(asset));
+            Assert.True(reloaded.Graph.ToGraph().Output.TwoSided);
+            Assert.Equal(MaterialBlendMode.Masked, reloaded.Graph.ToGraph().Output.BlendMode);
+
+            graph.Output.TwoSided = false; // Undo で戻した場合も資産へ写る
+            Assert.False(asset.Graph.ToGraph().Output.TwoSided);
         }
     }
 }

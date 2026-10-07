@@ -23,6 +23,7 @@ namespace zen::test
 			LightKind light{ LightKind::Point };
 			float intensity{ 40.0f };
 			bool gapOpen{ true };   // false = 仕切りが天井まで届く(光の経路なし)
+			PartitionKind partition{ PartitionKind::Box };
 			float albedo{ 0.8f };   // 全面の反射率
 		};
 
@@ -36,7 +37,7 @@ namespace zen::test
 			RenderScene scene{ system };
 
 			GiBoxScene boxes{ system, scene };
-			AddPartitionRoom(boxes, roomCase.albedo, roomCase.gapOpen);
+			AddPartitionRoom(boxes, roomCase.albedo, roomCase.gapOpen, roomCase.partition);
 
 			const Vector3f lightPosition{ kPartitionRoomLight[0], kPartitionRoomLight[1], kPartitionRoomLight[2] };
 			PointLightHandle pointHandle{};
@@ -155,5 +156,38 @@ namespace zen::test
 		std::printf("[dgi local light] スポットライト(仕切りの右面の線形平均): 隙間向き %.5f / 逆向き %.5f\n", toward->Rgb(), away->Rgb());
 		EXPECT_GT(toward->Rgb(), 0.01) << "スポットライトの光が反射で仕切りの裏へ届いていない";
 		EXPECT_LT(away->Rgb(), toward->Rgb() * 0.5) << "円錐の向きを変えても反射光が変わらない(円錐の減衰が効いていない)";
+	}
+
+	// 仕切りが厚さ 0 の 1 枚の布(両面マテリアル)でも、箱の仕切りと同じ桁の反射光が届き、布越しには漏れない。
+	// 両面フラグが RT に届かないと、布の裏(受光面側)に当たったレイが「壁の中」になり、布の裏のプローブが黒く・無効になって
+	// 受光面が暗くなる(Sponza のカーテン・Bistro の日よけに出た黒い楕円)。
+	TEST(DynamicGiLocalLight, TwoSidedThinPartitionIsNotTreatedAsWall)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateRayTracingDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "レイトレース非対応デバイスのためスキップします(GI プローブのベイクに DXR が要る)。";
+		}
+		RenderSystem system{ std::move(device) };
+		RenderGraphResourcePool pool{ system.GetDevice() };
+		ScopedCVars cvars{};
+		SetGiTestCVars(cvars);
+		ASSERT_TRUE(cvars.Set(u8"r.SkyLight", u8"0"));
+		const std::optional<LinearMean> box{ MeasurePartitionReceiver(system, pool, 1, { .light = LightKind::Point }) };
+		const std::optional<LinearMean> cloth{ MeasurePartitionReceiver(system, pool, 2,
+			{ .light = LightKind::Point, .partition = PartitionKind::QuadTwoSided }) };
+		const std::optional<LinearMean> clothClosed{ MeasurePartitionReceiver(system, pool, 3,
+			{ .light = LightKind::Point, .gapOpen = false, .partition = PartitionKind::QuadTwoSided }) };
+		ASSERT_TRUE(box && cloth && clothClosed) << "GI プローブのベイクが始まらない / 終わらない";
+
+		std::printf("[dgi local light] 仕切りの種類(受光面の線形平均): 箱 %.5f / 両面の布 %.5f / 両面の布・隙間なし %.5f\n",
+			box->Rgb(), cloth->Rgb(), clothClosed->Rgb());
+		EXPECT_GT(box->Rgb(), 0.01) << "前提: 箱の仕切りで反射光が届く";
+		// 布は厚さ 0 で、箱(厚さ 0.2)より受光面が光の経路に近く、仕切りの中の無効なプローブも無い = 箱より少し明るくてよい
+		// (2026-10-08 実測 1.5 倍)。布の裏を「壁の中」として扱うと、受光面側のプローブが黒く・無効になり箱より暗くなる。
+		EXPECT_GT(cloth->Rgb(), box->Rgb() * 0.8) << "両面の布の裏が暗い(両面マテリアルの裏面ヒットを壁の中として扱っている)";
+		EXPECT_LT(cloth->Rgb(), box->Rgb() * 3.0) << "両面の布の裏が箱より大幅に明るい";
+		// 布越しの漏れ: 隙間を塞げば(光の経路が布を通り抜ける以外に無い)受光面はほぼ黒い。
+		EXPECT_LT(clothClosed->Rgb(), cloth->Rgb() * 0.1) << "隙間を塞いだ布の裏が明るい(布を通して光が漏れている)";
 	}
 }

@@ -75,7 +75,7 @@ namespace zen::test
 				before.r, before.g, before.b, after.r, after.g, after.b, after.g > 0.0 ? after.r / after.g : 0.0, bakeFrames);
 			EXPECT_LT(before.Rgb(), 0.002) << "前提: 環境光が無いので、ベイク前の庇の下面は黒";
 			EXPECT_GT(after.g, 0.01) << "静的ベイク後も庇の下面が暗いまま(反射光が届いていない)";
-			// 実測(2026-10-06、RTX 3070、静的ベイク 3 スイープ・最小間隔 1 m): RGB = (0.267, 0.170, 0.170)、R/G = 1.57。
+			// 実測(2026-10-08、RTX 3070、静的ベイク 3 スイープ・最小間隔 1 m): RGB = (0.304, 0.181, 0.181)、R/G = 1.68。
 			EXPECT_GT(after.r, after.g * 1.3) << "赤い壁の色が庇の下面へ移っていない";
 
 			scene.GetDirectionalLightFeature().ReleaseLight(sun);
@@ -136,9 +136,10 @@ namespace zen::test
 				darkBefore.Rgb(), darkAfter.Rgb(), brightAfter.Rgb(), leakRatio, bakeFrames);
 			EXPECT_LT(darkBefore.Rgb(), 0.002) << "前提: 環境光が無いので、ベイク前の暗室は黒";
 			EXPECT_GT(brightAfter.Rgb(), 0.01) << "対照: 明るい側の庇の下面に反射光が届いていない(全体が黒いだけでは漏れなしと言えない)";
-			// 実測(2026-10-06、RTX 3070、静的ベイク 3 スイープ・最小間隔 1 m): 暗室 0.0081 / 庇 0.323 = 0.025。しきい値はそれに余裕を足した暫定値で、
-			// 許容する見た目からの基準は未確定(M3 で高サンプル参照から決める)。
-			EXPECT_LT(leakRatio, 0.05) << "閉じた暗室が、薄壁の向こうの光で明るくなっている(漏れ)";
+			// 実測(RTX 3070、静的ベイク 3 スイープ・最小間隔 1 m): 2026-10-08 = 暗室 0.0000 / 庇 0.362。ヒット点の間接光を面の上そのもので
+			// 引いていた頃(2026-10-06)は 0.025(RtSurfaceLighting の法線方向のずらしが無いと、薄壁の向こうの明るさがヒット面へ入る)。
+			// しきい値はその故障を落とせる値。許容する見た目からの基準は未確定(M3 で高サンプル参照から決める)。
+			EXPECT_LT(leakRatio, 0.01) << "閉じた暗室が、薄壁の向こうの光で明るくなっている(漏れ)";
 
 			scene.GetDirectionalLightFeature().ReleaseLight(sun);
 			boxes.Release();

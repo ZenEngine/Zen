@@ -5,13 +5,14 @@
 //
 // リーク対策(ベイク側):
 //   - virtual offset: ベイク前に短いレイで裏面を探し、壁に埋まったプローブは表面の外側へ押し出す。
-//   - validity: メインレイの裏面ヒット率から 1-率 を +144B に書く(サンプル側が重みに使う)。
+//   - validity: メインレイの「壁の中」(片面マテリアルの裏面)ヒット率から 1-率 を +144B に書く(サンプル側が重みに使う)。
+//     両面マテリアル(布・葉)の裏面は表として照明し、減点しない(RtHitIsInsideGeometry)。
 //
 // レイのシェーディング(1 バウンス近似):
 //   ヒット(表面): albedo × ( 太陽・点光源・スポットライトの直接光(シャドウレイ) + 間接光(前回ボリューム × その重み) )
 //                 前回ボリュームが無い / 重み 0 の場所の間接光は 0。無遮蔽の空 SH は足さない(屋内の面が空に照らされた扱いになり、
 //                 再帰の入力へ届いていない光が入るため)。空の光はミスしたレイからだけ入る。
-//   ヒット(裏面): 0(validity 減点のみ)
+//   ヒット(壁の中 = 片面の裏面): 0(validity 減点のみ)
 //   ミス        : 空キューブ(SkyLight のキャプチャ)の放射輝度。
 // 前回ボリュームを間接光源に使うので、スイープを重ねると多バウンスへ収束する(1 スイープ目 = 直接光の反射と空だけ)。
 //
@@ -244,15 +245,20 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     float3 indirect = 0.0;
     if (gProbeBake.fallbackPoolIndex != 0xFFFFFFFF)
     {
+        // サンプル点はレイ側の法線方向へ、画面のライティングと同じ量(最小間隔 × 0.25 = セル寸 / 12。GiProbeVolume::NormalBiasWs)だけ
+        // ずらす。面の上そのもの(バイアス 0)で引くと、厚さ 0 の面(両面の布)では反対側のプローブまでの距離が深度モーメントの平均と
+        // 同じになり、Chebyshev が遮らない = 布の向こうの明るさがヒット面へ入り、多バウンスで布越しに漏れる。
+        // viewDir は法線と同じ向きを渡す(ずらしが法線方向だけになる)。
         float volumeWeight;
         float volumeSkyVisibility;
+        const float normalBiasWs = gProbeBake.cellSizeWs / 12.0;
         const float3 volumeIndirect = SampleProbeVolumeAdaptive(
             gProbeBake.indexGridIndex, gProbeBake.indexGridOffset,
             gProbeBake.brickMetaIndex, gProbeBake.brickMetaOffset,
             gProbeBake.fallbackPoolIndex,
             gProbeBake.gridOriginWs, gProbeBake.cellSizeWs,
             uint3(gProbeBake.gridCountX, gProbeBake.gridCountY, gProbeBake.gridCountZ),
-            hitPos, n, n, /*normalBiasWs=*/0.0, volumeWeight, volumeSkyVisibility); // バイアス 0 なので viewDir は n 代用で無害
+            hitPos, n, n, normalBiasWs, volumeWeight, volumeSkyVisibility);
         indirect = volumeIndirect * volumeWeight;
     }
 
@@ -283,7 +289,7 @@ float3 ApplyVirtualOffset(float3 position, float probeSpacing, float bestT, floa
 }
 
 // 壁に埋まったプローブを表面の外側へ押し出す(virtual offset)。
-// 短いレイで最も近い裏面ヒットを探し、面を貫通した少し先へ移動する。埋まっていなければそのまま。
+// 短いレイで最も近い「壁の中」のヒット(片面の裏面)を探し、面を貫通した少し先へ移動する。埋まっていなければそのまま。
 float3 VirtualOffsetPosition(RaytracingAccelerationStructure tlas, float3 position, float probeSpacing)
 {
     const float searchDistance = probeSpacing * kOffsetSearchScale;
@@ -297,7 +303,7 @@ float3 VirtualOffsetPosition(RaytracingAccelerationStructure tlas, float3 positi
         ray.TMin = 0.0;
         ray.TMax = searchDistance;
         const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, BakeShadeTable(), gBakeLinearWrap);
-        if (hit.hit && !hit.frontFace && hit.t < bestT)
+        if (RtHitIsInsideGeometry(BakeShadeTable(), hit) && hit.t < bestT) // 両面(布)の裏は壁ではない = 押し出さない
         {
             bestT = hit.t;
             bestDir = kOffsetDirs[i];
@@ -340,12 +346,14 @@ float3 TraceProbeRay(RaytracingAccelerationStructure tlas, float3 probePosition,
 
     const RtHit hit = RtTraceClosest(tlas, ray, 0xFF, BakeShadeTable(), gBakeLinearWrap);
 
+    // 「壁の中」= 片面マテリアルの裏面。両面(布・葉)の裏面は表として照明する(ShadeHit が法線をレイ側へ向ける)。
+    const bool insideGeometry = RtHitIsInsideGeometry(BakeShadeTable(), hit);
     float3 radiance;
     if (hit.hit)
     {
-        if (!hit.frontFace)
+        if (insideGeometry)
         {
-            // 裏面ヒット = 壁の中を見ている。放射輝度 0 + validity 減点。
+            // 壁の中を見ている。放射輝度 0 + validity 減点。
             ++backfaceHits;
             radiance = 0.0;
         }
@@ -371,9 +379,9 @@ float3 TraceProbeRay(RaytracingAccelerationStructure tlas, float3 probePosition,
     }
 
     // 深度モーメント集計(Chebyshev 可視性用)。ミスは clampMax(=正規化 1.0)。16.16 固定小数。
-    // 裏面ヒットは距離を 0.2 倍で記録する。壁の中方向の平均距離を意図的に引き下げ、
+    // 壁の中のヒットは距離を 0.2 倍で記録する。壁の中方向の平均距離を意図的に引き下げ、
     // その面の向こう側を Chebyshev が強く遮蔽するようにする(等距離記録だと薄壁でリーク)。
-    const bool momentBackface = hit.hit && !hit.frontFace;
+    const bool momentBackface = insideGeometry;
     const float hitDistance = hit.hit
         ? hit.t * (momentBackface ? 0.2 : 1.0) : depthClampMax;
     const float distNorm = saturate(hitDistance / depthClampMax);
@@ -636,7 +644,7 @@ void CsProbeVolumeUpdate(uint3 groupThreadId : SV_GroupThreadID, uint3 groupId :
             offsetRay.TMin = 0.0;
             offsetRay.TMax = probeSpacing * kOffsetSearchScale;
             const RtHit offsetHit = RtTraceClosest(tlas, offsetRay, 0xFF, BakeShadeTable(), gBakeLinearWrap);
-            if (offsetHit.hit && !offsetHit.frontFace)
+            if (RtHitIsInsideGeometry(BakeShadeTable(), offsetHit)) // 両面(布)の裏は壁ではない = 押し出さない
             {
                 hitT = offsetHit.t;
             }

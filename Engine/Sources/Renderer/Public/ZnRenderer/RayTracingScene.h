@@ -80,6 +80,11 @@ namespace zen
 		static constexpr uint32_t kShadeFlagBaseColorUv1{ 1u << 5 };
 		/** materialFlags bit8..9: マスクのテクスチャの成分(0..3)。 */
 		static constexpr uint32_t kShadeOpacityChannelShift{ 8 };
+		/**
+		* materialFlags bit7: 両面マテリアル(MeshMaterialBinding::twoSided。布・葉など薄い 1 枚の面)。レイが裏面(巻き順)に当たっても
+		* 「ジオメトリの内側」ではなく表として照明する(ラスタの cull None と同じ定義)。GI プローブの validity 減点・位置補正の対象外。
+		*/
+		static constexpr uint32_t kShadeFlagTwoSided{ 1u << 7 };
 		/** materialFlags bit6: 肌(サブサーフェス)。パストレーサが体積内のランダムウォークを行う。 */
 		static constexpr uint32_t kShadeFlagSubsurface{ 1u << 6 };
 		/** materialFlags bit16..23: 肌のプロファイルの枠番号(シーンの表。bit6 が立っているときだけ意味を持つ)。 */

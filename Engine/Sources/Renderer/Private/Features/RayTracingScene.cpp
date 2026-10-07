@@ -64,6 +64,10 @@ namespace zen
 				entry.opacityConstant = binding.rtOpacity.constantScale[0];
 				entry.clipValueRef = binding.rtClipValue.factorOffset;
 			}
+			if (binding.twoSided)
+			{
+				flags |= RayTracingScene::kShadeFlagTwoSided; // 裏面ヒットを「内側」にしない(ラスタの両面描画と同じ定義)
+			}
 			if (binding.rtSubsurface)
 			{
 				flags |= RayTracingScene::kShadeFlagSubsurface;

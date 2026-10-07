@@ -843,8 +843,23 @@ namespace ZenEditor.MaterialEditor.ViewModels
             return -1;
         }
 
+        private bool _compiling; // Compile 中(OnNodeModelChanged の再入防止)
+
         [RelayCommand]
         private void Compile()
+        {
+            _compiling = true;
+            try
+            {
+                CompileCore();
+            }
+            finally
+            {
+                _compiling = false;
+            }
+        }
+
+        private void CompileCore()
         {
             SlangCompileResult result = new SlangMaterialCompiler().Compile(_graph);
             LastCompileResult = result;
@@ -903,6 +918,9 @@ namespace ZenEditor.MaterialEditor.ViewModels
             HookConnectors(vm);
             // 動的ピン(Custom の InputsSpec 等)でピン集合が変わったら、接続と表示を追従させる。
             vm.ConnectorsChanged += OnNodeConnectorsChanged;
+            // ノードの設定(出力ノードの BlendMode / TwoSided、パラメータの既定値、テクスチャの参照 …)が変わったら資産へ写す。
+            // 詳細パネル・Undo・インライン編集のどれでもモデルの INPC が来る(位置 EditorX/Y は通知しないので移動では走らない)。
+            node.PropertyChanged += OnNodeModelChanged;
             if (vm is CommentNodeViewModel commentVm)
             {
                 commentVm.TextEdited = OnCommentTextEdited;
@@ -1106,6 +1124,20 @@ namespace ZenEditor.MaterialEditor.ViewModels
             detailVm.SetObject(schema.Root, target);
 
             return detailVm;
+        }
+
+        /// <summary>
+        /// ノードのモデルが変わった = 資産へ写す。保存対象の <see cref="MaterialAsset.Graph"/> は <see cref="Compile"/> の
+        /// <c>CaptureCompileResult</c> でしか差し替わらない(差し替え = dirty → Save 活性)。写さないと、詳細パネルで変えた値が
+        /// 未保存の印も付かず、保存しても残らない(出力ノードの Two Sided が開き直すと戻っていた)。
+        /// </summary>
+        private void OnNodeModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (_compiling)
+            {
+                return; // Compile 中のモデル変更で再入しない(いまは起きないが、無限再帰を構造的に防ぐ)
+            }
+            Compile();
         }
 
         private void OnSelectedModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
