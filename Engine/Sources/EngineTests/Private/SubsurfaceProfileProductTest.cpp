@@ -93,7 +93,7 @@ namespace
 		EXPECT_FLOAT_EQ(data.lobeMix, product.lobeMix);
 		EXPECT_FLOAT_EQ(data.transmissionNormalScale, product.transmissionNormalScale);
 		EXPECT_EQ(data.albedoMode, product.albedoMode);
-		EXPECT_FLOAT_EQ(data.diffusionDistance[0], 0.012f);
+		EXPECT_FLOAT_EQ(data.diffusionDistance[0], 0.003f);
 	}
 
 	TEST(SubsurfaceProfileProductTest, RejectsCorruptValues)

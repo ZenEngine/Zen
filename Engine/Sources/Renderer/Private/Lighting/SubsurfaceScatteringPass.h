@@ -20,7 +20,7 @@ namespace zen
 	*/
 	struct SubsurfaceProfile final
 	{
-		Vector3f diffusionDistanceWs{ 0.012f, 0.0042f, 0.0024f }; // 色別拡散距離 d。x が最大(半径サンプリングの基準)
+		Vector3f diffusionDistanceWs{ 0.003f, 0.00105f, 0.0006f }; // 色別拡散距離 d。x が最大(半径サンプリングの基準)
 		float transmissionScale{ 1.0f };   // 背面光の透過強度(0 = 透過なし)
 		float thicknessScaleWs{ 0.02f };   // G-Buffer 厚み 1.0 のワールド距離(追加厚み)
 		Vector3f specularLobe{ 0.75f, 1.3f, 0.85f }; // 二層鏡面: 粗さ倍率 0 / 粗さ倍率 1 / ローブ 1 の重み(0 = 単層)

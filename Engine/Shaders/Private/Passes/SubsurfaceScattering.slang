@@ -33,7 +33,7 @@ struct SubsurfaceScatteringConstants
 
     float depthLinearizeMul; // viewZ = mul / (add - depth)(XeGTAO と同じ規約。無限遠 reverse-Z は mul=-near, add=0)
     float depthLinearizeAdd;
-    float maxRadiusU;       // 半径サンプルの u 上限(CDF の裾を切る。0.97 ≈ 3.5d)
+    float maxRadiusU;       // 半径サンプルの u 上限(CDF の裾を切る。0.97 ≈ 9.66d)
     float depthRejectScale; // 深度差の棄却スケール(d0 の倍数。この距離で重み 0)
 
     float2 tanHalfFov;      // (x, y)。1 画素のワールド幅 = viewZ × 2 tanHalfFov / 解像度

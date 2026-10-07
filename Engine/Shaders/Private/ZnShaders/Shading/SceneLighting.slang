@@ -12,6 +12,7 @@ import ZnShaders.Shading.Subsurface;
 import ZnShaders.Shading.Foliage; // 葉の透過(ポイント/スポット)
 import ZnShaders.Shading.ClearCoat; // クリアコートの 2 つ目の鏡面ローブ + 下地の減衰
 import ZnShaders.Core.Sampling; // InterleavedGradientNoise(正典)
+import ZnShaders.Core.Math;     // INV_PI(透過の正規化)
 import ZnShaders.Shading.Brdf;  // ComputeIblEnergySplit / SpecularEnergyCompensation(環境光の分割)
 
 // パス定数(b2)。C++ は生成ミラー(DeferredLighting.*.g.h の gLightingConstantsCB)を充填して
@@ -320,6 +321,15 @@ public float ShadowCascadeSplitNear(LightingPassConstants c, uint cascade)
     return (cascade == 0) ? c.shadowRangeNear : c.shadowSplits[cascade - 1];
 }
 
+// 透過の厚み用にシャドウマップの深度を**補間せずに**読む(SubsurfaceScattering.md §8.12)。
+// 線形補間すると輪郭で物体と背景の深度が混ざり、存在しない中間の深度 = 実際より薄い厚みを作る。
+public float LoadShadowDepthForThickness(Texture2D<float> shadowMap, float2 uv, float invResolution)
+{
+    const int32_t resolution = int32_t(round(1.0 / max(invResolution, 1e-6)));
+    const int2 texel = clamp(int2(floor(uv * float(resolution))), int2(0, 0), int2(resolution - 1, resolution - 1));
+    return shadowMap.Load(int3(texel, 0));
+}
+
 // 透過の厚みを平均するタップの位置(テクセル単位。SubsurfaceScattering.md §8.7)。
 //  1 タップ = 中心 / 4 タップ = 2×2(±0.75)/ 9 タップ = 3×3(−1.5, 0, +1.5)。
 // 影の縁で厚みが 0 と「キャスタまでの距離」の間を 1 テクセルで飛ぶのを、数テクセルの勾配に変える。
@@ -339,6 +349,11 @@ public float2 ShadowThicknessTapOffset(uint index, uint count)
     }
     return float2(0.0, 0.0);
 }
+// タップが中心から届く最大距離(テクセル。対角)。厚みを読む位置はこの分も内側へ縮める(輪郭の外 = 背景を読まない。§8.12)。
+public float ShadowThicknessTapReach(uint count)
+{
+    return count == 9u ? 1.5 * 1.41421356 : (count == 4u ? 0.75 * 1.41421356 : 0.0);
+}
 
 // thicknessWs = 受光点と光源側の最前面キャスタとの距離(ワールド。lit = 0、範囲外 = -1 = 情報なし)。
 // 肌の透過(SkinTransmission)が「光が肉を通った厚み」として使う。格納深度は点サンプルで読み、
@@ -349,29 +364,34 @@ public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, ui
 {
     thicknessWs = -1.0;
     float texelWorld = c.shadowTexelSizes[cascade];
+    const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
     float4 clip;
-    float4 clipSurface;   // バイアス無しの受光点(透過厚みの基準)
+    float4 clipSurface;   // バイアス無しの受光点(透過厚みの受光側の深度)
+    float4 clipShrunk;    // 透過厚みを読む位置 = 受光点を法線の内側へ縮めた点(§8.12)
     float3 depthGradient; // clip.z のワールド勾配(ortho = 光線方向)
     if (UseShadowFit(c))
     {
         ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)c.shadowFitSrv;
         const uint base = cascade * 256;
         texelWorld = asfloat(fit.Load(base + 64));
-        const float3 biasedFit = worldPos + N * (texelWorld * c.shadowNormalBiasScale);
+        const float3 offset = N * (texelWorld * c.shadowNormalBiasScale);
+        const float3 biasedFit = worldPos + offset;
+        const float3 shrunkFit = worldPos - N * (texelWorld * (c.shadowNormalBiasScale + ShadowThicknessTapReach(tapCount)));
         const float4 col0 = asfloat(fit.Load4(base + 0));
         const float4 col1 = asfloat(fit.Load4(base + 16));
         const float4 col2 = asfloat(fit.Load4(base + 32));
         const float4 col3 = asfloat(fit.Load4(base + 48));
         clip = col0 * biasedFit.x + col1 * biasedFit.y + col2 * biasedFit.z + col3;
         clipSurface = col0 * worldPos.x + col1 * worldPos.y + col2 * worldPos.z + col3;
+        clipShrunk = col0 * shrunkFit.x + col1 * shrunkFit.y + col2 * shrunkFit.z + col3;
         depthGradient = float3(col0.z, col1.z, col2.z);
     }
     else
     {
         const float4x4 m = c.shadowMatrices[cascade];
-        const float3 biased = worldPos + N * (texelWorld * c.shadowNormalBiasScale);
-        clip = mul(m, float4(biased, 1.0)); // ortho なので w=1
+        clip = mul(m, float4(worldPos + N * (texelWorld * c.shadowNormalBiasScale), 1.0)); // ortho なので w=1
         clipSurface = mul(m, float4(worldPos, 1.0));
+        clipShrunk = mul(m, float4(worldPos - N * (texelWorld * (c.shadowNormalBiasScale + ShadowThicknessTapReach(tapCount))), 1.0));
         depthGradient = float3(m[2][0], m[2][1], m[2][2]);
     }
     coverage = max(abs(clip.x), abs(clip.y));
@@ -383,11 +403,17 @@ public float SampleCascade(LightingPassConstants c, SamplerState linearClamp, ui
     {
         // cascade は画素ごと(深度による選択・境界のディザ)。
         Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.shadowMapIndices[cascade]);
-        const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
+        // 厚みは影の比較(外側へ押した点)と別の位置で読む: 外側へ押した点の光線は輪郭で物体を外れて背景の深度を読み、
+        // 厚み 0(= 透過率最大)と誤判定する。内側へ縮めた点の光線は物体を通る(Jimenez et al. 2010)。
+        // 受光側の深度は縮める前の点のまま(縮めた深度を使うと、光に正対する薄い所 = 耳で縮めた量だけ薄く測る)。
+        // 輪郭の近くでは縮めた横ずれ × 表面の深度の傾きだけ厚めに測る(透過が減る側 = 光る帯は作らない)。
+        // 縮める量 = 影の法線オフセット + タップの届く範囲(ShadowThicknessTapReach)。
+        const float2 uvShrunk = clipShrunk.xy * float2(0.5, -0.5) + 0.5;
         float depthDifference = 0.0;
         for (uint tap = 0; tap < tapCount; ++tap)
         {
-            const float stored = shadowMap.SampleLevel(linearClamp, uv + ShadowThicknessTapOffset(tap, tapCount) * c.shadowInvResolution, 0);
+            const float stored = LoadShadowDepthForThickness(shadowMap,
+                uvShrunk + ShadowThicknessTapOffset(tap, tapCount) * c.shadowInvResolution, c.shadowInvResolution);
             depthDifference += max(clipSurface.z - stored, 0.0);
         }
         thicknessWs = depthDifference / (float(tapCount) * max(length(depthGradient), 1e-6));
@@ -618,16 +644,24 @@ public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp
     }
     const float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
     {
-        const float4 clipSurface = mul(m, float4(worldPos, 1.0)); // w = 光源からの視線距離
+        // 厚みは内側へ縮めた点の光線で、補間せずに読む。受光側の距離は縮める前の点(SampleCascade と同じ理由。§8.12)。
+        // w = 光源からの視線距離。
+        // 縮める量 = 法線オフセット + タップの届く範囲(受光点の距離での 1 テクセルのワールド幅 = 2w / (解像度 × 行 0 の拡大率))。
+        const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
+        const float4 clipSurface = mul(m, float4(worldPos, 1.0));
+        const float texelWorld = 2.0 * clipSurface.w * c.spotShadowInvResolution / max(length(float3(m[0][0], m[0][1], m[0][2])), 1e-6);
+        const float shrink = c.spotShadowNormalOffset + texelWorld * ShadowThicknessTapReach(tapCount);
+        const float4 clipShrunk = mul(m, float4(worldPos - N * shrink, 1.0));
+        const float2 uvShrunk = (clipShrunk.xy / max(clipShrunk.w, 1e-6)) * float2(0.5, -0.5) + 0.5;
         const float nearZ = max(c.spotShadowNearZ, 1e-3);
         const float farZ = max(radius, 0.5);
         // lightIndex はクラスタのライトリストから画素ごとに読んだもの。
         Texture2D<float> shadowMap = nonuniform((DescriptorHandle<Texture2D<float>>)c.spotShadowMapIndices[lightIndex]);
-        const uint tapCount = ShadowThicknessTapCount(thicknessTaps);
         float distanceDifference = 0.0;
         for (uint tap = 0; tap < tapCount; ++tap)
         {
-            const float stored = shadowMap.SampleLevel(linearClamp, uv + ShadowThicknessTapOffset(tap, tapCount) * c.spotShadowInvResolution, 0);
+            const float stored = LoadShadowDepthForThickness(shadowMap,
+                uvShrunk + ShadowThicknessTapOffset(tap, tapCount) * c.spotShadowInvResolution, c.spotShadowInvResolution);
             const float storedW = nearZ * farZ / max(farZ - stored * (farZ - nearZ), 1e-4);
             distanceDifference += max(clipSurface.w - storedW, 0.0);
         }
@@ -776,9 +810,11 @@ public float3 SkinTransmission(SkinLightParams skin, float3 N, float3 viewDir, f
     {
         return float3(0.0, 0.0, 0.0);
     }
+    // 透過して出る光も拡散(ランバート)なので、表の拡散(Diffuse() = 1/π)と同じく 1/π で正規化する。
+    // 無いと透過だけ π 倍強くなり、明暗境界の影側が表より明るく光る(§8.12)。
     return BurleyTransmittance(thickness, skin.diffusionDistanceWs) * skin.transmissionTint
         * TransmissionGeometry(N, viewDir, lightDir, skin.transmissionNormalScale)
-        * (skin.transmissionScale * radiance);
+        * (skin.transmissionScale * INV_PI * radiance);
 }
 
 // ---- ローカルライトの入射(向き・減衰・影)。BRDF の評価と分けてある: 面の式(ShadePointLight / ShadeSpotLight)と、

@@ -22,13 +22,13 @@ namespace ZenEditor.Tests
         [Fact]
         public void DefaultAsset_MatchesTheBuiltInSkinProfile()
         {
-            // 既定値 = r.SSS.* の既定(赤 1.2cm・緑/青は 0.35 / 0.2 倍・厚み 2cm …)。資産を作った直後は v1 と同じ見え方になる。
+            // 既定値 = r.SSS.* の既定(赤 0.3cm・緑/青は 0.35 / 0.2 倍・厚み 2cm …)。資産を作った直後は既定の肌と同じ見え方になる。
             var warnings = new List<string>();
             SubsurfaceProfileProductWriter writer = SubsurfaceProfileCooker.Build(new SubsurfaceProfileAsset(), warnings);
             Assert.Empty(warnings);
-            Assert.Equal(0.012f, writer.DiffusionDistanceR, 6);
-            Assert.Equal(0.0042f, writer.DiffusionDistanceG, 6);
-            Assert.Equal(0.0024f, writer.DiffusionDistanceB, 6);
+            Assert.Equal(0.003f, writer.DiffusionDistanceR, 6);
+            Assert.Equal(0.00105f, writer.DiffusionDistanceG, 6);
+            Assert.Equal(0.0006f, writer.DiffusionDistanceB, 6);
             Assert.Equal(1.0f, writer.Transmission);
             Assert.Equal(0.02f, writer.ThicknessScale, 6);
             Assert.Equal(1.0f, writer.ShadowThickness);
@@ -71,9 +71,9 @@ namespace ZenEditor.Tests
             var asset = new SubsurfaceProfileAsset { ScatterColor = new LinearColor(0.0f, 0.0f, 0.0f, 1.0f) };
             SubsurfaceProfileProductWriter writer = SubsurfaceProfileCooker.Build(asset, warnings);
             Assert.Single(warnings);
-            Assert.Equal(0.012f, writer.DiffusionDistanceR, 6);
-            Assert.Equal(0.012f, writer.DiffusionDistanceG, 6);
-            Assert.Equal(0.012f, writer.DiffusionDistanceB, 6);
+            Assert.Equal(0.003f, writer.DiffusionDistanceR, 6);
+            Assert.Equal(0.003f, writer.DiffusionDistanceG, 6);
+            Assert.Equal(0.003f, writer.DiffusionDistanceB, 6);
         }
 
         [Fact]
@@ -85,18 +85,18 @@ namespace ZenEditor.Tests
             Assert.Equal(0.02f, SubsurfaceProfileCooker.DiffusionDistanceFromMeanFreePath(0.07f, 0.33f), 6);
             Assert.Equal(0.0f, SubsurfaceProfileCooker.DiffusionDistanceFromMeanFreePath(-1.0f, 0.5f));
 
-            // 既定値の平均自由行程(4.2cm × 色)と代表アルベド 0.33 は、既定の拡散距離(1.2cm × 色)と同じ結果になる。
+            // 既定値の平均自由行程(1.05cm × 色)と代表アルベド 0.33 は、既定の拡散距離(0.3cm × 色)と同じ結果になる。
             var asset = new SubsurfaceProfileAsset { ScatterMode = SubsurfaceScatterMode.MeanFreePath };
             SubsurfaceProfileProductWriter writer = SubsurfaceProfileCooker.Build(asset, new List<string>());
-            Assert.Equal(0.012f, writer.DiffusionDistanceR, 5);
-            Assert.Equal(0.0042f, writer.DiffusionDistanceG, 5);
-            Assert.Equal(0.0024f, writer.DiffusionDistanceB, 5);
+            Assert.Equal(0.003f, writer.DiffusionDistanceR, 6);
+            Assert.Equal(0.00105f, writer.DiffusionDistanceG, 6);
+            Assert.Equal(0.0006f, writer.DiffusionDistanceB, 6);
 
             // 代表アルベドが明るいチャネルほど拡散距離が短くなる(s が大きい)。
             asset.SurfaceAlbedo = new LinearColor(0.83f, 0.33f, 0.33f, 1.0f);
             writer = SubsurfaceProfileCooker.Build(asset, new List<string>());
-            Assert.Equal(0.042f / 9.75f, writer.DiffusionDistanceR, 5);
-            Assert.Equal(0.0042f, writer.DiffusionDistanceG, 5);
+            Assert.Equal(0.0105f / 9.75f, writer.DiffusionDistanceR, 6);
+            Assert.Equal(0.00105f, writer.DiffusionDistanceG, 6);
         }
 
         [Fact]
@@ -114,7 +114,7 @@ namespace ZenEditor.Tests
             };
             SubsurfaceProfileProductWriter writer = SubsurfaceProfileCooker.Build(asset, warnings);
             Assert.Equal(3, warnings.Count);
-            Assert.Equal(0.012f, writer.DiffusionDistanceR, 6);
+            Assert.Equal(0.003f, writer.DiffusionDistanceR, 6);
             Assert.Equal(1.0f, writer.Transmission);
             Assert.Equal(0.02f, writer.ThicknessScale, 6);
             Assert.Equal(1.0f, writer.LobeMix);

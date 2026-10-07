@@ -2,8 +2,8 @@
 // ライティング(DeferredLighting)/ スクリーンスペース SSS パス(SubsurfaceScattering)/ マテリアル
 // テンプレート(Material / VisBufferResolve)で共有する。
 //
-// 設計(Docs: GoW/Horizon 系の特化実装):
-//  - プロファイルは**肌 1 種類固定**(色別の拡散距離 d = CVar)。UE の Subsurface Profile アセット群は持たない。
+// 設計(Docs/Design/SubsurfaceScattering.md):
+//  - プロファイルは表(最大 256 枠。G-Buffer2 の枠番号で画素ごとに引く)。枠 0 = CVar の既定プロファイル。
 //  - シェーディングモデルは G-Buffer0(RGBA8 アルベド)の **alpha** に載せる: 1.0 = 既定(全既存書き手が
 //    書いている値)/ alpha ≤ kSubsurfaceAlphaMax = サブサーフェス。厚み(0..1)を同じ 8bit に量子化する。
 //    デカールは dst alpha を温存するブレンド(DecalPass)なので上書きされない。
@@ -140,16 +140,21 @@ public float3 BurleyTransmittance(float thicknessWs, float3 d)
     return 0.25 * (exp(-s) + 3.0 * exp(-s / 3.0));
 }
 
-// 透過の幾何項(Barré-Brisebois 2011 系): 背面 Lambert(光が裏面へ入る量)と前方散乱ローブ(視線が光の
+// 透過の照度項を明暗境界の手前から始める量(Jimenez et al. 2010 の式 (10): E = max(0.3 + dot(−n, l), 0))。
+// 背面の照度を dot(−n, l) だけにすると、境界では表の N·L も裏の −N·L も 0 になり、反射で照らされる側と
+// 透過だけで照らされる側の間に暗い線が残る(明暗境界が溝に見える。SubsurfaceScattering.md §8.12)。
+// 境界の約 17° 手前から透過を始めて、その線を埋める。境界の先の漏れは厚みの透過率で減衰する
+// (厚みは内側へ縮めた点で測るので、凸形状では境界から離れるほど弦が伸びて急に減る)。
+public static const float kTransmissionTerminatorWrap = 0.3;
+
+// 透過の幾何項(Barré-Brisebois 2011 系): 背面の照度(上の境界の拡張込み)と前方散乱ローブ(視線が光の
 // 進行方向を向くほど強い。法線歪み 0.3・指数 4)の平均。v = 面→カメラ、l = 面→光源、n = 表面法線。
-// 単純なラップ(dot·0.5+0.5)は terminator(dot(-n,l)=0)で 0.5 残り、厚い胴体の明暗境界に帯状の漏れを
-// 作るので使わない。terminator の漏れは前方散乱側(逆光で見たときの縁の透け)だけに限られ、それも
-// シャドウ深度差の厚みで減衰する。
+// 全角度に効くラップ(dot·0.5+0.5)は使わない(厚みの情報が無い表側まで一律に明るくする)。
 // normalScale = 前方散乱ローブの法線の歪み(プロファイルの値。既定 0.3)。
 public float TransmissionGeometry(float3 n, float3 v, float3 l, float normalScale)
 {
-    const float backLambert = saturate(dot(-n, l));
+    const float backIrradiance = max(kTransmissionTerminatorWrap + dot(-n, l), 0.0);
     const float3 h = normalize(l + n * normalScale);
     const float forward = pow(saturate(dot(v, -h)), 4.0);
-    return 0.5 * (backLambert + forward);
+    return 0.5 * (backIrradiance + forward);
 }

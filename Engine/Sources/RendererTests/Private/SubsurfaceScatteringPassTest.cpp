@@ -32,7 +32,7 @@ namespace zen::test
 	{
 		constexpr uint32_t kSize{ 64 };
 		constexpr float kNear{ 0.1f };
-		constexpr float kViewZ{ 0.5f };  // 1 画素 ≒ 9mm(fov 60°)= 既定の肌(d = 12mm)で半径 4〜5 画素
+		constexpr float kViewZ{ 0.125f }; // 1 画素 ≒ 2.25mm(fov 60°)= 既定の肌(d = 3mm)で半径 4〜5 画素
 		constexpr float kAlbedo{ 0.5f };
 
 		[[nodiscard]] float HalfToFloat(const uint16_t half)

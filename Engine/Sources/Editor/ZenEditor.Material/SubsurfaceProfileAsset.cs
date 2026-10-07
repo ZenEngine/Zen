@@ -59,7 +59,7 @@ namespace ZenEditor.Material
         [DisplayName("Scatter Radius (cm)")]
         [Category("Scattering")]
         [ZnProperty]
-        public partial float ScatterRadiusCm { get; set; } = 1.2f;
+        public partial float ScatterRadiusCm { get; set; } = 0.3f;
 
         /// <summary>チャネルごとの拡散距離の比(最大成分で正規化して使う)。ScatterRadius のとき使う。</summary>
         [ObservableProperty]
@@ -80,7 +80,7 @@ namespace ZenEditor.Material
         [DisplayName("Mean Free Path Distance (cm)")]
         [Category("Scattering")]
         [ZnProperty]
-        public partial float MeanFreePathDistanceCm { get; set; } = 4.2f;
+        public partial float MeanFreePathDistanceCm { get; set; } = 1.05f;
 
         /// <summary>
         /// 代表アルベド(MeanFreePath の式に使う)。画素のアルベドではなくプロファイルの代表値
@@ -176,7 +176,8 @@ namespace ZenEditor.Material
     /// </summary>
     public sealed class SubsurfaceProfileCooker : AssetCooker<SubsurfaceProfileAsset>
     {
-        public override string CacheStamp => $"SubsurfaceProfileCooker/1/{SubsurfaceProfileProductWriter.ProductVersion:X8}";
+        // 版 2(2026-10-07): 既定の拡散距離 1.2 → 0.3cm。既定値は資産に保存されないので、旧版で cook した結果を使い回さない。
+        public override string CacheStamp => $"SubsurfaceProfileCooker/2/{SubsurfaceProfileProductWriter.ProductVersion:X8}";
 
         public SubsurfaceProfileCooker(IAssetTypeRegistry types) : base(types) { }
 
@@ -222,7 +223,7 @@ namespace ZenEditor.Material
             float dB;
             if (asset.ScatterMode == SubsurfaceScatterMode.MeanFreePath)
             {
-                float distance = Sanitize(asset.MeanFreePathDistanceCm, 4.2f, "Mean Free Path Distance", warnings) * cmToMeters;
+                float distance = Sanitize(asset.MeanFreePathDistanceCm, 1.05f, "Mean Free Path Distance", warnings) * cmToMeters;
                 dR = DiffusionDistanceFromMeanFreePath(Channel(asset.MeanFreePathColor.R) * distance, asset.SurfaceAlbedo.R);
                 dG = DiffusionDistanceFromMeanFreePath(Channel(asset.MeanFreePathColor.G) * distance, asset.SurfaceAlbedo.G);
                 dB = DiffusionDistanceFromMeanFreePath(Channel(asset.MeanFreePathColor.B) * distance, asset.SurfaceAlbedo.B);
@@ -230,7 +231,7 @@ namespace ZenEditor.Material
             else
             {
                 // 色は「チャネルごとの比」。最大成分で正規化して、Scatter Radius が最も深いチャネルの距離になるようにする。
-                float radius = Sanitize(asset.ScatterRadiusCm, 1.2f, "Scatter Radius", warnings) * cmToMeters;
+                float radius = Sanitize(asset.ScatterRadiusCm, 0.3f, "Scatter Radius", warnings) * cmToMeters;
                 float r = Channel(asset.ScatterColor.R);
                 float g = Channel(asset.ScatterColor.G);
                 float b = Channel(asset.ScatterColor.B);

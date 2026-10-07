@@ -11,7 +11,7 @@ namespace zen
 	*/
 	struct SubsurfaceProfileData final
 	{
-		float diffusionDistance[3]{ 0.012f, 0.0042f, 0.0024f }; // Burley の d(m)。r / g / b
+		float diffusionDistance[3]{ 0.003f, 0.00105f, 0.0006f }; // Burley の d(m)。r / g / b
 		float transmission{ 1.0f };
 		float thicknessScale{ 0.02f };
 		float shadowThickness{ 1.0f };

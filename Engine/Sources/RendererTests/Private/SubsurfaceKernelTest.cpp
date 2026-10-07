@@ -10,7 +10,7 @@ namespace zen::test
 {
 	namespace
 	{
-		constexpr SubsurfaceRgb kSkin{ 0.012f, 0.0042f, 0.0024f }; // 既定の肌(r.SSS.* の既定値。m)
+		constexpr SubsurfaceRgb kSkin{ 0.012f, 0.0042f, 0.0024f }; // 肌の比率の一例(m。2026-10-07 までの既定値。式の検査なので値は任意)
 
 		/** 核の「中心 + 2 × 片側」の和(チャネルごと)。 */
 		[[nodiscard]] double KernelSum(const std::vector<SubsurfaceSeparableTap>& taps, const uint32_t channel)

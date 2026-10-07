@@ -28,12 +28,12 @@ namespace zen::test
 		SubsurfaceProfileTable table{};
 		ASSERT_EQ(table.Entries().size(), static_cast<size_t>(SubsurfaceProfileTable::kCapacity));
 		EXPECT_EQ(table.UsedCount(), 0u);
-		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.012f) << "既定 = 肌";
+		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.003f) << "既定 = 肌";
 
 		// 無効な id(プロファイル未指定のマテリアル)は枠 0。参照数は数えない。
 		EXPECT_EQ(table.Acquire(Guid{}, MakeProfile(0.5f), 1), SubsurfaceProfileTable::kDefaultSlot);
 		EXPECT_EQ(table.UsedCount(), 0u);
-		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.012f) << "無効な id で枠 0 を上書きしない";
+		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.003f) << "無効な id で枠 0 を上書きしない";
 
 		// 枠 0 の中身は SetDefault で置く。同じ値なら「変わった」印は立たない。
 		table.ClearDirty();
@@ -138,7 +138,7 @@ namespace zen::test
 		// 256 個目(枠 0 を除くと 255 個で満杯)。
 		EXPECT_EQ(table.Acquire(MakeId(5000), MakeProfile(5000.0f), 2), SubsurfaceProfileTable::kDefaultSlot);
 		EXPECT_EQ(table.OverflowCount(), 1u);
-		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.012f) << "枠切れで枠 0 の中身を上書きしない";
+		EXPECT_FLOAT_EQ(table.Entries()[0].diffusionDistance[0], 0.003f) << "枠切れで枠 0 の中身を上書きしない";
 		// 既存の枠は無事。
 		for (uint64_t i{ 1 }; i < SubsurfaceProfileTable::kCapacity; ++i)
 		{

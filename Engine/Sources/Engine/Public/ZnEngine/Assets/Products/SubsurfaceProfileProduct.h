@@ -21,11 +21,11 @@ namespace zen
 	{
 		/** Burley の拡散距離 d(m)。チャネルごと。最大のチャネルが半径サンプリングの基準になる。 */
 		ZNPROPERTY(Field = 1)
-		float diffusionDistanceR{ 0.012f };
+		float diffusionDistanceR{ 0.003f };
 		ZNPROPERTY(Field = 2)
-		float diffusionDistanceG{ 0.0042f };
+		float diffusionDistanceG{ 0.00105f };
 		ZNPROPERTY(Field = 3)
-		float diffusionDistanceB{ 0.0024f };
+		float diffusionDistanceB{ 0.0006f };
 
 		/** 背面光の透過の強さ(0 = 透過なし)。 */
 		ZNPROPERTY(Field = 4)

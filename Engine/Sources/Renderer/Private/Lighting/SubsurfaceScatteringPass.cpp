@@ -28,8 +28,9 @@ namespace zen
 	namespace
 	{
 		// チューニング CVar(有効/無効の r.SSS は RenderPipeline 側 = パスを積むか自体のゲート)。
-		// 肌 1 プロファイル固定: 距離はワールド(m)。RadiusCm が赤の拡散距離 d_R、G/B はその比率。
-		static CVarFloat GCVarSssRadiusCm(u8"r.SSS.RadiusCm", 1.2f,
+		// 既定のプロファイル(表の枠 0): 距離はワールド(m)。RadiusCm が赤の拡散距離 d_R、G/B はその比率。
+		// 既定 0.3cm = 実頭部(LeePerrySmith)の目視で合わせた値(SubsurfaceScattering.md §8.12)。
+		static CVarFloat GCVarSssRadiusCm(u8"r.SSS.RadiusCm", 0.3f,
 			u8"肌 SSS の拡散距離(赤チャネル d、cm)。大きいほど広くぼける");
 		static CVarFloat GCVarSssGreenRatio(u8"r.SSS.GreenRatio", 0.35f,
 			u8"緑チャネルの拡散距離 / 赤(肌は赤が最も深く散乱する)");
@@ -46,7 +47,7 @@ namespace zen
 		static CVarFloat GCVarSssSeparableFollowSurface(u8"r.SSS.Separable.FollowSurface", 1.0f,
 			u8"分離型: 深度差のあるサンプルの値を中心値へ寄せる強さ(0 = 寄せない)");
 		static CVarFloat GCVarSssMaxRadiusU(u8"r.SSS.MaxRadiusU", 0.97f,
-			u8"半径サンプルの CDF 上限(裾の切り捨て。0.97 ≈ 3.5d)");
+			u8"半径サンプルの CDF 上限(裾の切り捨て。0.97 ≈ 9.66d = 拡散距離の約 9.7 倍まで集める)");
 		static CVarFloat GCVarSssDepthReject(u8"r.SSS.DepthReject", 3.0f,
 			u8"深度差の棄却距離(d の倍数)。小さいと輪郭で鋭く切れ、大きいと前後の肌が混ざる");
 		static CVarFloat GCVarSssTransmission(u8"r.SSS.Transmission", 1.0f,

@@ -18,7 +18,7 @@ namespace ZenEditor.Operations.Contracts
         [Option("runtime", Description = "Write to the runtime layout <Project>/Intermediate/Cooked/<guid>.znasset (what Zen-Entry --level reads); implies the editor's cooked naming")]
         public bool Runtime { get; init; }
 
-        [Option("closure", Description = "Also cook the Hard-import closure (referenced assets whose type reads cooked output). Skips outputs newer than their source")]
+        [Option("closure", Description = "Also cook the Hard-import closure (referenced assets whose type reads cooked output). Skips outputs whose cook record still matches (source content, cooker stamp, product layout version, recorded dependencies) — file times are not used")]
         public bool Closure { get; init; }
     }
 
