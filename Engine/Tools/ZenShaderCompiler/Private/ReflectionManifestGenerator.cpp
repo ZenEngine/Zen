@@ -441,7 +441,7 @@ namespace zen::shader_compiler
 	bool GenerateReflectionManifest(const ReflectOptions& opts)
 	{
 		ShaderProgram program{};
-		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.defines, opts.searchPaths, program))
+		if (!BuildShaderProgram(opts.inputPath, opts.entryPoint, opts.profile, opts.format, opts.optimization, opts.defines, opts.searchPaths, program))
 		{
 			return false;
 		}

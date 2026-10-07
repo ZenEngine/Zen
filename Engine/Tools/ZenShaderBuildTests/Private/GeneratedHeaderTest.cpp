@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -164,7 +165,8 @@ namespace
 			outputDir / (outputName + ".shaderbin"));
 	}
 
-	[[nodiscard]] bool RunZenShaderBuildManifest(
+	/** ZenShaderBuild build の終了コード(起動できなければ -1)。コンパイラの終了コードはそのまま伝わる。 */
+	[[nodiscard]] intptr_t RunZenShaderBuildManifestExitCode(
 		const std::filesystem::path& manifestPath,
 		const std::filesystem::path& sourceRoot,
 		const std::filesystem::path& generatedDir)
@@ -172,7 +174,7 @@ namespace
 		const std::filesystem::path toolPath{ ZenShaderBuildPath() };
 		if (toolPath.empty())
 		{
-			return false;
+			return -1;
 		}
 
 		const std::wstring command{ L"build" };
@@ -195,7 +197,15 @@ namespace
 			nullptr
 		};
 
-		return _wspawnv(_P_WAIT, toolPath.c_str(), argv.data()) == 0;
+		return _wspawnv(_P_WAIT, toolPath.c_str(), argv.data());
+	}
+
+	[[nodiscard]] bool RunZenShaderBuildManifest(
+		const std::filesystem::path& manifestPath,
+		const std::filesystem::path& sourceRoot,
+		const std::filesystem::path& generatedDir)
+	{
+		return RunZenShaderBuildManifestExitCode(manifestPath, sourceRoot, generatedDir) == 0;
 	}
 
 	[[nodiscard]] bool RunZenShaderBuildManifestForTarget(
@@ -633,6 +643,197 @@ bytecodeFormat = "dxil"
 	const std::string deps{ ReadTextFile(objDir / "ExportedEntry.deps.json") };
 	EXPECT_TRUE(Contains(deps, "Middle.slang")) << deps;
 	EXPECT_TRUE(Contains(deps, "Leaf.slang")) << "再公開(__exported import)先が依存に入っていない: " << deps;
+}
+
+// nonuniform の印の検査(Zen-ShaderCompiler の DxilNonUniformCheck)と最適化レベル。DXC -O1 は、同じ descriptor index の
+// ハンドルを分岐の中と合流後の両方で作ると、合流後のハンドルから nonuniform の印を落とす(全部に nonuniform を付けていても。
+// 2026-10-06 の MeshletCull)。既定は O3、O1 はエントリの指示行でだけ選べ、その場合も検査が掛かる。
+namespace
+{
+	/** Zen-ShaderCompiler を任意の引数で起動して終了コードを返す(起動できなければ -1)。 */
+	[[nodiscard]] intptr_t RunZenShaderCompilerWithArgs(const std::vector<std::wstring>& args)
+	{
+		const std::filesystem::path toolPath{ ZenShaderCompilerPath() };
+		if (toolPath.empty())
+		{
+			return -1;
+		}
+		std::vector<const wchar_t*> argv{};
+		argv.push_back(toolPath.c_str());
+		for (const std::wstring& arg : args)
+		{
+			argv.push_back(arg.c_str());
+		}
+		argv.push_back(nullptr);
+		return _wspawnv(_P_WAIT, toolPath.c_str(), argv.data());
+	}
+
+	constexpr intptr_t kExitNonUniformCheckFailed{ 3 }; // CompilerExitCode::NonUniformCheckFailed
+
+	/** 分岐の中と合流後の両方で、同じ index を**どちらも nonuniform 付きで**読む(ソースとしては正しい)。 */
+	constexpr const char* kMarkedBranchShader = R"(struct Rec { uint srv; uint off; };
+StructuredBuffer<Rec> gRecs;
+RWStructuredBuffer<uint> gOut;
+uint ReadMarked(uint srv, uint off)
+{
+	ByteAddressBuffer b = nonuniform((DescriptorHandle<ByteAddressBuffer>)srv);
+	return b.Load(off);
+}
+%DIRECTIVE%
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMarked(uint3 id : SV_DispatchThreadID)
+{
+	Rec r = gRecs[id.x];
+	uint v = 0;
+	if (r.off != 0)
+	{
+		v = ReadMarked(r.srv, r.off);
+	}
+	gOut[id.x] = v + ReadMarked(r.srv, r.off + 8);
+}
+)";
+
+	[[nodiscard]] std::string MarkedBranchShader(const char* directive)
+	{
+		std::string text{ kMarkedBranchShader };
+		const size_t at{ text.find("%DIRECTIVE%") };
+		text.replace(at, std::strlen("%DIRECTIVE%"), directive);
+		return text;
+	}
+
+	constexpr intptr_t kExitSetupFailed{ -100 }; // テスト側の準備失敗(ツールの終了コードと混ざらない値)
+
+	/** 1 本のシェーダ(Private/Marked.slang)を ZenShaderBuild でビルドし、終了コードを返す。 */
+	[[nodiscard]] intptr_t BuildSingleShader(const std::filesystem::path& tempDir, const std::string& source)
+	{
+		const std::filesystem::path privateDir{ tempDir / "Private" };
+		std::error_code ec{};
+		std::filesystem::create_directories(privateDir, ec);
+		if (ec || !WriteTextFile(privateDir / "Marked.slang", source.c_str()))
+		{
+			return kExitSetupFailed;
+		}
+		const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+		if (!WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"))
+		{
+			return kExitSetupFailed;
+		}
+		return RunZenShaderBuildManifestExitCode(manifestPath, tempDir, tempDir / "Generated");
+	}
+}
+
+// 検査器そのもの(コンパイラの出力の形に依存しない固定テキスト)。
+TEST(ZenShaderBuildGeneratedHeaderTest, NonUniformCheckFindsMarkDroppedAfterBranch)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	// DXC -O1 が実際に出した形(分岐の中の印付きは残り、合流後の phi 経由が無印)。
+	const std::filesystem::path dropped{ tempDir / "dropped.ll" };
+	ASSERT_TRUE(WriteTextFile(dropped, R"(define void @CsMarked() {
+  %6 = extractvalue %dx.types.ResRet.i32 %5, 0
+  %11 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 %6, i1 false, i1 true)  ; CreateHandleFromHeap(index,samplerHeap,nonUniformIndex)
+  %19 = phi i32 [ %6, %10 ], [ %6, %13 ]
+  %21 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 %19, i1 false, i1 false)  ; CreateHandleFromHeap(index,samplerHeap,nonUniformIndex)
+  ret void
+}
+)"));
+	EXPECT_EQ(RunZenShaderCompilerWithArgs({ L"--check-disassembly", dropped.wstring() }), kExitNonUniformCheckFailed);
+
+	// 同じ SSA 名でも関数が違えば別の値(関数ごとに判定する)。
+	const std::filesystem::path twoFunctions{ tempDir / "two_functions.ll" };
+	ASSERT_TRUE(WriteTextFile(twoFunctions, R"(define void @A() {
+  %6 = extractvalue %dx.types.ResRet.i32 %5, 0
+  %7 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 %6, i1 false, i1 true)  ; CreateHandleFromHeap
+  ret void
+}
+define void @B() {
+  %6 = extractvalue %dx.types.ResRet.i32 %5, 0
+  %7 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 %6, i1 false, i1 false)  ; CreateHandleFromHeap
+  ret void
+}
+)"));
+	EXPECT_EQ(RunZenShaderCompilerWithArgs({ L"--check-disassembly", twoFunctions.wstring() }), 0);
+
+	// 定数 index は一様(対象外)。印付きが 1 本だけなら混在ではない。
+	const std::filesystem::path consistent{ tempDir / "consistent.ll" };
+	ASSERT_TRUE(WriteTextFile(consistent, R"(define void @C() {
+  %3 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 0, i1 false, i1 false)  ; CreateHandleFromHeap
+  %8 = call %dx.types.Handle @dx.op.createHandleFromHeap(i32 218, i32 %6, i1 false, i1 true)  ; CreateHandleFromHeap
+  ret void
+}
+)"));
+	EXPECT_EQ(RunZenShaderCompilerWithArgs({ L"--check-disassembly", consistent.wstring() }), 0);
+}
+
+// 既定(O3)では、全部に nonuniform を付けた分岐の形が正しく(印付き 1 本に)コンパイルされる。
+TEST(ZenShaderBuildGeneratedHeaderTest, MarkedNonUniformBranchCompilesAtDefaultOptimization)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	const std::filesystem::path shaderPath{ tempDir / "Marked.slang" };
+	ASSERT_TRUE(WriteTextFile(shaderPath, MarkedBranchShader("").c_str()));
+	const std::filesystem::path bytecodePath{ tempDir / "Marked.dxil" };
+	EXPECT_EQ(RunZenShaderCompilerWithArgs({ L"--input", shaderPath.wstring(), L"--entry", L"CsMarked",
+		L"--out-header", (tempDir / "Marked.h").wstring(), L"--out-reflection", (tempDir / "Marked.shader.json").wstring(),
+		L"--out-bytecode", bytecodePath.wstring() }), 0);
+	EXPECT_TRUE(std::filesystem::exists(bytecodePath));
+}
+
+// O1 では同じソースの印が落ち、検査が拒否する(DXC の不具合の記録。DXC が直ってこのテストが落ちたら、既定と例外を見直す)。
+TEST(ZenShaderBuildGeneratedHeaderTest, MarkedNonUniformBranchIsRejectedAtO1)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	const std::filesystem::path shaderPath{ tempDir / "Marked.slang" };
+	ASSERT_TRUE(WriteTextFile(shaderPath, MarkedBranchShader("").c_str()));
+	const std::filesystem::path bytecodePath{ tempDir / "Marked.dxil" };
+	EXPECT_EQ(RunZenShaderCompilerWithArgs({ L"--input", shaderPath.wstring(), L"--entry", L"CsMarked",
+		L"--out-header", (tempDir / "Marked.h").wstring(), L"--out-reflection", (tempDir / "Marked.shader.json").wstring(),
+		L"--out-bytecode", bytecodePath.wstring(), L"--optimization", L"O1" }), kExitNonUniformCheckFailed);
+	EXPECT_FALSE(std::filesystem::exists(bytecodePath)) << "検査に落ちた DXIL を書いている";
+}
+
+// ZenShaderBuild はエントリ直前の指示行で最適化レベルを選ぶ(O1 にすると上の検査に落ちる = 指示が届いている)。
+// 書式の誤り・置き場所の誤りは発見の段階で失敗(終了コード 1)にし、黙って既定 O3 に戻さない。
+TEST(ZenShaderBuildGeneratedHeaderTest, OptimizationDirectiveSelectsLevelPerEntry)
+{
+	const auto build = [](const std::string& source)
+	{
+		const std::filesystem::path dir{ MakeTempDirectory() };
+		return dir.empty() ? kExitSetupFailed : BuildSingleShader(dir, source);
+	};
+	constexpr intptr_t kExitDiscoveryError{ 1 };
+
+	EXPECT_EQ(build(MarkedBranchShader("")), 0) << "既定(O3)で通るはず";
+	EXPECT_EQ(build(MarkedBranchShader("// zen-shader-optimization: O1 テスト用(印が落ちることの確認)")), kExitNonUniformCheckFailed)
+		<< "指示行の O1 が Zen-ShaderCompiler に届いていない";
+	EXPECT_EQ(build(MarkedBranchShader("// zen-shader-optimization: O3")), kExitDiscoveryError) << "理由の無い指示行を受け付けた";
+	EXPECT_EQ(build(MarkedBranchShader("// zen-shader-optimization:")), kExitDiscoveryError)
+		<< "レベルの無い指示行を既定扱いにした";
+	EXPECT_EQ(build(MarkedBranchShader("// zen-shader-optimization: O7 範囲外")), kExitDiscoveryError) << "O0..O3 以外を受け付けた";
+
+	// [shader] と関数の間の指示行は、エントリの探索から外れる置き場所 = 黙って無視せず誤りにする。
+	std::string misplaced{ MarkedBranchShader("") };
+	const std::string shaderAttribute{ "[shader(\"compute\")]\n" };
+	misplaced.insert(misplaced.find(shaderAttribute) + shaderAttribute.size(), "// zen-shader-optimization: O1 置き場所の誤り\n");
+	// 別の正しいエントリも置く(探索が 0 件で失敗するのではなく、指示行の検査で失敗することを確かめる)。
+	misplaced += "[numthreads(1, 1, 1)]\n[shader(\"compute\")]\nvoid CsOther(uint3 id : SV_DispatchThreadID) { gOut[id.x] = 0; }\n";
+	EXPECT_EQ(build(misplaced), kExitDiscoveryError) << "置き場所を誤った指示行を黙って無視した";
 }
 
 TEST(ZenShaderBuildGeneratedHeaderTest, ListShadersDiscoversShaderEntryPointsWithoutBuilding)

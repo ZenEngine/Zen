@@ -13,17 +13,17 @@ namespace zen::shader_compiler
 {
 	namespace
 	{
-		/** DXC へ渡す最適化レベルの引数(DownstreamArgs は 1 行 1 引数)。 */
-		[[nodiscard]] const char* ToDxcOptimizationArg(const ShaderOptimization level) noexcept
+		/** Slang の最適化レベル(Slang は同じ番号の -O を DXC へ渡す)。 */
+		[[nodiscard]] SlangOptimizationLevel ToSlangOptimizationLevel(const ShaderOptimization level) noexcept
 		{
 			switch (level)
 			{
-			case ShaderOptimization::O0: return "-O0";
-			case ShaderOptimization::O1: return "-O1";
-			case ShaderOptimization::O2: return "-O2";
-			case ShaderOptimization::O3: return "-O3";
+			case ShaderOptimization::O0: return SLANG_OPTIMIZATION_LEVEL_NONE;
+			case ShaderOptimization::O1: return SLANG_OPTIMIZATION_LEVEL_DEFAULT;
+			case ShaderOptimization::O2: return SLANG_OPTIMIZATION_LEVEL_HIGH;
+			case ShaderOptimization::O3: return SLANG_OPTIMIZATION_LEVEL_MAXIMAL;
 			}
-			return "-O3";
+			return SLANG_OPTIMIZATION_LEVEL_DEFAULT;
 		}
 
 		[[nodiscard]] SlangCompileTarget ToSlangTarget(const BytecodeFormat format)
@@ -91,6 +91,7 @@ namespace zen::shader_compiler
 			const std::string& inputPath,
 			const std::string& profile,
 			const BytecodeFormat format,
+			const ShaderOptimization optimization,
 			const std::vector<std::string>& defines,
 			const std::vector<std::string>& extraSearchPaths,
 			Slang::ComPtr<slang::ISession>& session)
@@ -130,17 +131,13 @@ namespace zen::shader_compiler
 				macroDescs.push_back({ macroNames.back().c_str(), macroValues.back().c_str() });
 			}
 
-			// 最適化は DXC に -O<n> を明示する(ShaderOptimization。製品は常に O3。構成では分けない)。
-			// Slang 自身の IR 最適化は既定(Default)のまま: High / Maximal にすると VolumetricClouds.NoiseGen の
-			// CsCloudCirrusTex / CsCloudBaseNoise の PSO 生成が 63ms→7.9s / 20ms→4.0s(RTX 3070、2026-10-06)に膨らみ、
-			// GPU 時間は変わらなかった(MeshletPerfBenchmark 1080p で 0.7%)。Slang の -O は DXC の -O1/-O2/-O3 へ写るので、
-			// DXC 側の最適化だけなら DownstreamArgs で直接渡すほうが副作用が無い。
-			// 最適化を切る必要(S2H 等)が出たら ShaderOptimization を CLI 引数にする(ビルドキャッシュの鍵に含めること)。
-			const char* const dxcArgs{ ToDxcOptimizationArg(kShaderOptimization) };
+			// 最適化レベルは Slang の Optimization 欄で明示する(Slang が DXC へ同じ番号の -O を渡す。DownstreamArgs の -O は
+			// Slang の -O に負けて効かない)。既定と理由は kDefaultShaderOptimization(ZenShaderCompilerOptions.h)。
 			const slang::CompilerOptionEntry compilerOptions[]
 			{
-				{ slang::CompilerOptionName::DownstreamArgs,
-					slang::CompilerOptionValue{ .kind = slang::CompilerOptionValueKind::String, .stringValue0 = "dxc", .stringValue1 = dxcArgs } },
+				{ slang::CompilerOptionName::Optimization,
+					slang::CompilerOptionValue{ .kind = slang::CompilerOptionValueKind::Int,
+						.intValue0 = static_cast<int32_t>(ToSlangOptimizationLevel(optimization)) } },
 			};
 
 			slang::TargetDesc targetDesc{};
@@ -315,6 +312,7 @@ namespace zen::shader_compiler
 		const std::string& entryPoint,
 		const std::string& profile,
 		const BytecodeFormat format,
+		const ShaderOptimization optimization,
 		const std::vector<std::string>& defines,
 		const std::vector<std::string>& searchPaths,
 		ShaderProgram& outProgram)
@@ -323,7 +321,7 @@ namespace zen::shader_compiler
 		{
 			return false;
 		}
-		if (!CreateSession(outProgram.globalSession, inputPath, profile, format, defines, searchPaths, outProgram.session))
+		if (!CreateSession(outProgram.globalSession, inputPath, profile, format, optimization, defines, searchPaths, outProgram.session))
 		{
 			return false;
 		}

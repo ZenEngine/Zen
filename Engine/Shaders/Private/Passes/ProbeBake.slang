@@ -177,11 +177,8 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
     const RtShadeTable shadeTable = BakeShadeTable();
     const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
-    // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
-    ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
-    ByteAddressBuffer indices = nonuniform(ibHandle);
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
 
     // 三角形の 3 頂点(量子化 16B ストライド。デコードは Scene.MeshVertex)。
     const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);

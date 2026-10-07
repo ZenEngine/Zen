@@ -25,6 +25,7 @@ namespace zen::shader_compiler
 		const std::string& entryPoint,
 		const std::string& profile,
 		BytecodeFormat format,
+		ShaderOptimization optimization,
 		const std::vector<std::string>& defines,
 		const std::vector<std::string>& searchPaths,
 		ShaderProgram& outProgram);

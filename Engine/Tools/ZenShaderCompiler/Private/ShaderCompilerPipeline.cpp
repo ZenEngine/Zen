@@ -36,26 +36,26 @@ namespace zen::shader_compiler
 		}
 	}
 
-	bool CompileShaderArtifacts(const CompilerOptions& opts)
+	CompilerExitCode CompileShaderArtifacts(const CompilerOptions& opts)
 	{
 		if (opts.entryPoint.empty())
 		{
 			std::cerr << "[error] Zen-ShaderCompiler requires --entry <name> because bytecode generation needs a single entry point.\n";
-			return false;
+			return CompilerExitCode::Error;
 		}
 		if (opts.headerOutputPath.empty()
 			|| opts.reflectionOutputPath.empty()
 			|| opts.bytecodeOutputPath.empty())
 		{
 			std::cerr << "[error] Zen-ShaderCompiler requires --out-header, --out-reflection, and --out-bytecode.\n";
-			return false;
+			return CompilerExitCode::Error;
 		}
 		if (!EnsureOutputFileDirectory(opts.headerOutputPath)
 			|| !EnsureOutputFileDirectory(opts.reflectionOutputPath)
 			|| !EnsureOutputFileDirectory(opts.bytecodeOutputPath)
 			|| (!opts.shaderBinaryOutputPath.empty() && !EnsureOutputFileDirectory(opts.shaderBinaryOutputPath)))
 		{
-			return false;
+			return CompilerExitCode::Error;
 		}
 
 		GenerateOptions headerOptions{};
@@ -65,6 +65,7 @@ namespace zen::shader_compiler
 		headerOptions.namespaceName = opts.namespaceName;
 		headerOptions.profile = opts.profile;
 		headerOptions.format = opts.format;
+		headerOptions.optimization = opts.optimization;
 		headerOptions.defines = opts.defines;
 		headerOptions.searchPaths = opts.searchPaths;
 
@@ -74,6 +75,7 @@ namespace zen::shader_compiler
 		reflectOptions.entryPoint = opts.entryPoint;
 		reflectOptions.profile = opts.profile;
 		reflectOptions.format = opts.format;
+		reflectOptions.optimization = opts.optimization;
 		reflectOptions.bytecodeFileName = std::filesystem::path(opts.bytecodeOutputPath).filename().string();
 		reflectOptions.defines = opts.defines;
 		reflectOptions.searchPaths = opts.searchPaths;
@@ -84,20 +86,21 @@ namespace zen::shader_compiler
 		compileOptions.entryPoint = opts.entryPoint;
 		compileOptions.profile = opts.profile;
 		compileOptions.format = opts.format;
+		compileOptions.optimization = opts.optimization;
 		compileOptions.defines = opts.defines;
 		compileOptions.searchPaths = opts.searchPaths;
 
 		if (!GenerateHeader(headerOptions))
 		{
-			return false;
+			return CompilerExitCode::Error;
 		}
 		if (!GenerateReflectionManifest(reflectOptions))
 		{
-			return false;
+			return CompilerExitCode::Error;
 		}
-		if (!CompileBytecode(compileOptions))
+		if (const CompilerExitCode compiled{ CompileBytecode(compileOptions) }; compiled != CompilerExitCode::Success)
 		{
-			return false;
+			return compiled;
 		}
 		if (!opts.shaderBinaryOutputPath.empty()
 			&& !WriteShaderBinary(
@@ -105,10 +108,10 @@ namespace zen::shader_compiler
 				opts.reflectionOutputPath,
 				opts.bytecodeOutputPath))
 		{
-			return false;
+			return CompilerExitCode::Error;
 		}
 
 		std::cout << "[done] Compiled shader artifacts for " << opts.inputPath << "\n";
-		return true;
+		return CompilerExitCode::Success;
 	}
 }

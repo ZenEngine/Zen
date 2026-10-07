@@ -115,14 +115,13 @@ ResolvedTriangle FetchTriangle(uint payload)
     const float4 column3 = instance.column3;
     const float4 boundsCenterRadius = instance.boundsCenterRadius; // 植生の風(高さ比・位相)用
 
-    // インスタンスの SRV は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    ByteAddressBuffer meshletData = instance.MeshletData();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y); // {cone, vertexOffset, triangleOffset, counts}
     // 3 頂点のメッシュレット内 index(巻き順はそのまま。鏡映は handednessSign で面の向きにだけ反映する)。
     const uint3 localTriangle = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, triangleIndex, false);
 
     ResolvedTriangle result;
-    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
+    ByteAddressBuffer vertices = instance.Vertices();
     // 鏡映(det<0)インスタンスの符号(インスタンスフラグ。ラスタ側の巻き順反転 i1↔i2 と対)。
     const float handednessSign =
         ((instance.flags & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;

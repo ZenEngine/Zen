@@ -76,6 +76,13 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   RT のヒット)は参照の直前に **`nonuniform(...)`** を付ける。付け忘れは未定義動作(GPU-based validation の ERROR 1451)。
   バッファから読んでも読む位置が一様なもの(固定スロット・描画単位のパラメータ・スレッドグループ = 1 メッシュレットの値)は一様。
   描画を変えたら `.\Verify.ps1 -SkipTests -RenderChecks`(`gpu-validation` シナリオが GBV 付きで本番構成を描く)。
+- nonuniform は**値の出どころで付ける**: レコードの資源 index は欄を非公開にしてアクセサで返す(`MeshletInstanceRecord::MeshletData()` /
+  `Vertices()`、一様な所は `*GroupUniform()`、`RtShadeEntry::Vertices()` / `Indices()`、マテリアルは `ZenMaterial` の解決関数)。
+  使う側で素の index をキャストしない。
+- シェーダの最適化レベルは既定 **O3**。**O1 を既定にしない**: DXC -O1 は、同じ index のハンドルを分岐の中と合流後で作ると、
+  ソースで全部に nonuniform を付けていても合流後の印を落とす。O1 はエントリ直前の `// zen-shader-optimization: O1 <理由>` で、
+  index が一様と分かっているエントリだけ(今は雲ノイズ 2 本 = PSO 生成が O3 で 100 倍重い)。Zen-ShaderCompiler は DXIL を検査し、
+  印の付いたハンドルと付いていないハンドルが同じ index に混在したらコンパイル失敗にする(近似の検査。通れば安全という保証ではない)。
 - 共有の式は `ZnShaders/` の正典モジュール(`Core.Math` / `Core.Sampling` / `Core.Normal` / `Scene.ZenMaterial` …)に置き、
   ローカルに再定義しない(`PI` など)。静的サンプラの宣言は `ZenMaterial` の 1 か所だけ。
 

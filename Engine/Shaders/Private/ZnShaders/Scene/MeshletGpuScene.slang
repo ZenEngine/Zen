@@ -52,15 +52,25 @@ public struct MeshletInstanceRecord
     public float maxScale;            // 列の最大長(球半径のワールド換算)
     public uint lodCount;
     public uint flags;                // bit0 = 非一様スケール / bit1 = ミラー(負の行列式)
-    public uint meshletBufferSrv;
+    uint meshletBufferSrv;            // モジュール外からは MeshletData*() で引く(下)
     public uint lodsOffsetBytes;
     public uint verticesOffsetBytes;
     public uint trianglesOffsetBytes;
-    public uint vertexBufferSrv;
+    uint vertexBufferSrv;             // モジュール外からは Vertices*() で引く(下)
     public uint cullInfoOffsetBytes;  // byte 84: クラスタ LOD DAG(0 = DAG 無し = 従来 LOD 選択)
     public uint totalMeshletCount;    // byte 88: 全クラスタ数(DAG cut 時に [0,total) を予約)
     public uint pickingId;            // byte 92: GPU ピッキング ID(0 = 対象外。抽出 CS が payload から直引き)
     public uint slotTableOffset;      // byte 124: スロットテーブル(要素 index)。materialSlot を足して引く
+
+    // ---- 資源の参照(bindless)。一様性は**ここで**決める(使う側で素の index をキャストさせない = 欄は非公開)。 ----
+    // MeshletData() / Vertices(): スレッド・画素ごとにインスタンスが違う所(VisBuffer リゾルブ・インスタンス/メッシュレット
+    //   カリング・デバッグ表示)。nonuniform 付き。迷ったらこちら(一様な値に付けても結果は同じ)。
+    // *GroupUniform(): スレッドグループ = 1 メッシュレット(= 1 インスタンス)で値が揃う所(メッシュシェーダ・SW ラスタ・
+    //   velocity)。nonuniform を付けない。同じ関数で両方を使わない(ビルド時の DXIL 検査 DxilNonUniformCheck が印の混在を拒否する)。
+    public ByteAddressBuffer MeshletData() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv); }
+    public ByteAddressBuffer Vertices() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)vertexBufferSrv); }
+    public ByteAddressBuffer MeshletDataGroupUniform() { return (DescriptorHandle<ByteAddressBuffer>)meshletBufferSrv; }
+    public ByteAddressBuffer VerticesGroupUniform() { return (DescriptorHandle<ByteAddressBuffer>)vertexBufferSrv; }
 };
 
 // インスタンスフラグ(MeshletScene.cpp が設定)。

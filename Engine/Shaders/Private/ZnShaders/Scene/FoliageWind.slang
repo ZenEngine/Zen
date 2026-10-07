@@ -122,15 +122,16 @@ public static const uint kFoliageLeafReachHeaderOffset = 28;
 /**
 * カリング用: 風の最大変位ぶんの球の膨らみ(オブジェクト空間の長さ。インスタンス球にもクラスタ球にも同じ量を足す)。
 * amplitudeBound = FoliageWindAmplitudeBound(風の強さ, ガスト)(カリング定数。全ビュー・全判定で同じ値)。無風なら 0。
-* vertexBufferSrv はインスタンスごとに違う = wave 内で一様でない。
 */
-public float FoliageWindBoundsSlack(uint flags, float instanceRadius, float amplitudeBound, uint vertexBufferSrv)
+public float FoliageWindBoundsSlack(MeshletInstanceRecord instance, float amplitudeBound)
 {
+    const uint flags = instance.flags;
+    const float instanceRadius = instance.boundsCenterRadius.w;
     if ((flags & kMeshletInstanceFlagFoliageWind) == 0 || amplitudeBound <= 0.0)
     {
         return 0.0;
     }
-    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)vertexBufferSrv);
+    ByteAddressBuffer vertices = instance.Vertices(); // カリングはスレッドごとに別インスタンス
     const float stored = asfloat(vertices.Load(kFoliageLeafReachHeaderOffset));
     // 不明(0)なら、葉もその重心もインスタンス球の中にあることから直径で抑える。
     const float leafReach = stored > 0.0 ? stored : 2.0 * max(instanceRadius, kFoliageWindMinRadius);

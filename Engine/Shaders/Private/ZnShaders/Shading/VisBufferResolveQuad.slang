@@ -44,8 +44,7 @@ public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, 
     const uint2 visible = LoadVisibleListEntry(visibleListSrv, slot); // {instanceIndex, meshletIndex}
     const MeshletInstanceRecord instance = LoadMeshletInstance(instancesSrv, visible.x);
 
-    // meshletBufferSrv は画素ごとのインスタンスから読んだ値 = wave 内で一様でない(nonuniform 必須)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    ByteAddressBuffer meshletData = instance.MeshletData();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);
     return LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)); // {paramOffset, bucketWord}
 }

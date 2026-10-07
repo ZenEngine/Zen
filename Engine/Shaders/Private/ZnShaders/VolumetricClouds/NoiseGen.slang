@@ -245,6 +245,7 @@ uint MipSampleSpread(uint mip)
     return min(1u << mip, 16u); // 各 MIP は連続ノイズ場の箱フィルタ平均(粗い MIP ほどサンプル数を増やして真のローパスに近づける。一度きりのベイク)
 }
 
+// zen-shader-optimization: O1 一度きりのノイズ焼き込み。O3 だと PSO 生成(ドライバのコンパイル)が 20ms→4.0s(RTX 3070、2026-10-06)で GPU 時間は変わらない。descriptor index は定数バッファの固定位置 = 一様(O1 の nonuniform 落ちの対象外)
 [numthreads(8, 8, 8)]
 [shader("compute")]
 void CsCloudBaseNoise(uint3 dispatchThreadId : SV_DispatchThreadID)
@@ -312,6 +313,7 @@ void CsCloudVpLut(uint3 dispatchThreadId : SV_DispatchThreadID)
 
 // ===== cirrus テクスチャ(2022 p65: cr_streaky / cr_wispy / cr_round) =====
 
+// zen-shader-optimization: O1 一度きりのノイズ焼き込み。O3 だと PSO 生成(ドライバのコンパイル)が 63ms→7.9s(RTX 3070、2026-10-06)で GPU 時間は変わらない。descriptor index は定数バッファの固定位置 = 一様(O1 の nonuniform 落ちの対象外)
 [numthreads(8, 8, 1)]
 [shader("compute")]
 void CsCloudCirrusTex(uint3 dispatchThreadId : SV_DispatchThreadID)

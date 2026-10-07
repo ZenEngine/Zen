@@ -433,11 +433,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
         return;
     }
-    // インスタンスのメッシュレットバッファ。スレッドごとに違う = nonuniform 必須(無いと未定義動作・GPU 検証 1451)。
-    // **この関数ではここで 1 回だけキャストし、以降は資源を渡す。** 同じ index を関数内で複数回キャストすると
-    // Slang がハンドル生成を 1 つに併合し、その際に nonuniform の印が落ちる(2026-10-06 に地形 + 板のシーンの GBV で発覚。
-    // 併合前の無印の生成が DXIL に残る)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    ByteAddressBuffer meshletData = instance.MeshletData();
     // 除外フラグ(シャドウビューの hasMasked 等)。該当インスタンスはこのビューでは描かない
     // (レガシー経路が対で描く契約。ラスタステートが吸収していた条件をカリングが先に落とさない、の逆:
     //  ここは「経路ごと描き手を替える」ための明示除外)。
@@ -450,8 +446,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // → ページ化か(別バッファのストリーミングヘッダ読み。遮蔽で落とすときだけ要る)。
     const float3 centerWorld = TransformPoint(instance, instance.boundsCenterRadius.xyz);
     // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(メッシュレット単位の判定と同じ契約。全判定で同じ膨張を使う)。
-    const float windSlack = FoliageWindBoundsSlack(
-        instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv);
+    const float windSlack = FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound);
     const float radiusWorld = (instance.boundsCenterRadius.w + windSlack) * instance.maxScale;
     if (!SphereInFrustum(centerWorld, radiusWorld))
     {
@@ -652,8 +647,7 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, instanceIndex);
     const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex); // occlusion 用(前フレーム空間)
-    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    ByteAddressBuffer meshletData = instance.MeshletData();
 
     {
         const uint meshletIndex = visible.x + m;
@@ -666,8 +660,7 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
 
         const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
         // 植生の風は頂点を動かす = 球を最大変位ぶん膨らませる(相2 と同じ契約)。
-        const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(
-            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
+        const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound))
             * instance.maxScale;
         if (!SphereInFrustum(centerWorld, radiusWorld))
         {
@@ -718,8 +711,7 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
         // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。
         // 静的シーンでは現 transform と一致するが、動体は前フレーム位置で prev HZB に写っている。
         const float3 centerPrevWorld = TransformPointPrev(prevXf, boundsLocal.xyz);
-        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(
-            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
+        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound))
             * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
         HzbProbe probe;
         const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
@@ -889,8 +881,7 @@ uint2 RecheckDeferredSlot(uint slot)
     }
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
-    // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須。無いと未定義動作・GPU 検証 1451)。
-    ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv);
+    ByteAddressBuffer meshletData = instance.MeshletData();
     // 相1(CsMeshletCull)と同じバウンズ契約であること: スキンは cooked meshlet 球が嘘なので
     // インスタンス球(swept)で代用する。相1 と違う球で再判定すると、変形後ジオメトリを含まない
     // 球が「まだ隠れている」と誤判定し、disocclusion フレームでスキンメッシュに穴が開く。
@@ -898,8 +889,7 @@ uint2 RecheckDeferredSlot(uint slot)
     const float4 boundsLocal = skinned
         ? instance.boundsCenterRadius : LoadMeshletBoundsLocal(meshletData, entry.y);
     const float3 centerWorld = TransformPoint(instance, boundsLocal.xyz);
-    const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(
-            instance.flags, instance.boundsCenterRadius.w, gMeshletCull.foliageWindBound, instance.vertexBufferSrv))
+    const float radiusWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound))
         * instance.maxScale;
 
     HzbProbe probe;

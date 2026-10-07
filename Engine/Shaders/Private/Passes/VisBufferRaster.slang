@@ -103,7 +103,7 @@ void MsVisBufferRaster(
 
     const MeshletInstanceRecord instance =
         LoadMeshletInstance(gVisBufferRaster.instancesSrv, empty ? 0 : visible.x);
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
     // ハイブリッド分類はカリング(CsMeshletCull)が1回だけ判定した結果を読む(SW スロットをスキップ)。
@@ -129,7 +129,7 @@ void MsVisBufferRaster(
     if (thread < vertexCount)
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         float2 impostorUv = float2(0.0, 0.0);
         const float3 positionLocal = ApplyImpostorVertexInstance(instance, gVisBufferRaster.cameraPos,
             gVisBufferRaster.impostorViewsPerAxis,
@@ -246,7 +246,7 @@ void MsVisBufferRasterMasked(
 
     const MeshletInstanceRecord instance =
         LoadMeshletInstance(gVisBufferRaster.instancesSrv, empty ? 0 : visible.x);
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
     // このバケットの masked スロットだけを描く(他バケット/opaque は縮退)。masked は SW/hybrid の
@@ -263,7 +263,7 @@ void MsVisBufferRasterMasked(
     if (thread < vertexCount)
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
         float2 uv = LoadMeshVertex(vertices, vertexBase).uv;
         const float3 positionLocal = ApplyImpostorVertexInstance(instance, gVisBufferRaster.cameraPos,

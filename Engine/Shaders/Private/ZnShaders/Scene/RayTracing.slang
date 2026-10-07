@@ -56,9 +56,9 @@ public struct RtShadeTable
 
 public struct RtShadeEntry
 {
-    public uint vertexBufferSrv;
+    uint vertexBufferSrv;             // モジュール外からは Vertices() で引く(下)
     public uint vertexOffsetBytes;
-    public uint indexBufferSrv;
+    uint indexBufferSrv;              // モジュール外からは Indices() で引く(下)
     public uint indexOffsetBytes;
     public uint indexIs16bit;
     public uint materialParamOffset;
@@ -70,6 +70,11 @@ public struct RtShadeEntry
     public uint baseColorTextureRef;
     public uint baseColorFactorRef;
     public float3 baseColorConstant;
+
+    // 資源の参照(bindless)。エントリはヒットごと = レーン間で一様でないので常に nonuniform(使う側で素の index を
+    // キャストさせない = 欄は非公開)。
+    public ByteAddressBuffer Vertices() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)vertexBufferSrv); }
+    public ByteAddressBuffer Indices() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)indexBufferSrv); }
 };
 
 /** entryIndex = InstanceID + GeometryIndex。 */
@@ -100,13 +105,11 @@ public RtShadeEntry LoadRtShadeEntry(RtShadeTable table, uint entryIndex)
     return e;
 }
 
-/** ヒット三角形の UV(重心補間)。テーブル値はヒットごと = レーン間で一様でないので nonuniform。 */
+/** ヒット三角形の UV(重心補間)。 */
 public float2 LoadRtTriangleUv(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics)
 {
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
-    ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
-    ByteAddressBuffer indices = nonuniform(ibHandle);
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
     const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
     const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);
     const uint i2 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 2);
@@ -120,10 +123,8 @@ public float2 LoadRtTriangleUv(RtShadeEntry entry, uint primitiveIndex, float2 b
 /** ヒット三角形の UV1(重心補間。UV1 を持たないメッシュは UV0)。所在が UV1 を読むときだけ呼ぶ。 */
 public float2 LoadRtTriangleUv1(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics)
 {
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
-    ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
-    ByteAddressBuffer indices = nonuniform(ibHandle);
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
     float2 uvs[3];
     for (uint corner = 0; corner < 3; ++corner)
     {

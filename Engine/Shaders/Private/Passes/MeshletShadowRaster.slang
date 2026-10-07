@@ -96,7 +96,7 @@ void MsMeshletShadowRaster(
 
     const MeshletInstanceRecord instance =
         LoadMeshletInstance(gMeshletShadowRaster.instancesSrv, empty ? 0 : visible.x);
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
     // 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
@@ -112,7 +112,7 @@ void MsMeshletShadowRaster(
     if (thread < vertexCount)
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex,
             LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gMeshletShadowRaster.windSrv, true);
         const float3 positionWorld = TransformPoint(instance, positionLocal);

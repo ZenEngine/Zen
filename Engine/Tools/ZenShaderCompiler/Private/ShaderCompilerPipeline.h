@@ -4,5 +4,5 @@
 
 namespace zen::shader_compiler
 {
-	[[nodiscard]] bool CompileShaderArtifacts(const CompilerOptions& opts);
+	[[nodiscard]] CompilerExitCode CompileShaderArtifacts(const CompilerOptions& opts);
 }

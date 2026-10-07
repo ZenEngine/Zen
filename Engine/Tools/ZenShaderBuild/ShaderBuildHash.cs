@@ -20,6 +20,7 @@ internal static class ShaderBuildHash
         text.AppendLine($"profile={job.Profile}");
         text.AppendLine($"format={job.Format}");
         text.AppendLine($"target={job.TargetName}");
+        text.AppendLine($"optimization={job.Optimization}");
         foreach (string define in job.Defines.OrderBy(static value => value, StringComparer.Ordinal))
         {
             text.AppendLine($"define={define}");

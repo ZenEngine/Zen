@@ -1,3 +1,4 @@
+#include "DxilNonUniformCheck.h"
 #include "ShaderCompilerPipeline.h"
 
 #include <cctype>
@@ -26,6 +27,7 @@ namespace
 		Success,
 		ShowedHelp,
 		Error,
+		CheckDisassembly, // --check-disassembly(検査だけ)
 	};
 
 	[[nodiscard]] bool IsHelpArg(const std::string& arg)
@@ -48,6 +50,10 @@ namespace
 			("namespace", "C++ namespace for generated header.", cxxopts::value<std::string>(), "name")
 			("profile", "Slang profile. Default: sm_6_6.", cxxopts::value<std::string>(), "name")
 			("format", "Bytecode format: dxil, spirv, hlsl. Default: dxil.", cxxopts::value<std::string>(), "name")
+			("optimization", "Optimization level O0..O3 (Slang/DXC -O). Default: O3. ZenShaderBuild passes the entry's"
+				" `// zen-shader-optimization:` directive.", cxxopts::value<std::string>(), "level")
+			("check-disassembly", "Only run the nonuniform consistency check on a DXIL disassembly text file"
+				" (exit 0 = consistent, 3 = mixed). For tests.", cxxopts::value<std::string>(), "path")
 			("D,define", "Preprocessor define passed to Slang. Use NAME or NAME=VALUE.", cxxopts::value<std::vector<std::string>>(), "define")
 			("search-path", "Additional import search path (repeatable). e.g. shader source root.", cxxopts::value<std::vector<std::string>>(), "dir")
 			("h,help", "Show this help.");
@@ -246,7 +252,8 @@ namespace
 	[[nodiscard]] ParseResult ParseCompilerInvocation(
 		const int argc,
 		char** argv,
-		zen::shader_compiler::CompilerOptions& opts)
+		zen::shader_compiler::CompilerOptions& opts,
+		std::string& checkDisassemblyPath)
 	{
 		if (argc >= 2 && IsHelpArg(argv[1]))
 		{
@@ -294,6 +301,21 @@ namespace
 				std::cerr << "[error] Unknown bytecode format: " << value << "\n";
 				return ParseResult::Error;
 			}
+		}
+		if (parseResult.count("optimization") > 0)
+		{
+			const std::string value{ parseResult["optimization"].as<std::string>() };
+			if (!zen::shader_compiler::TryParseShaderOptimization(value, opts.optimization))
+			{
+				// presubmit-allow(cpp-no-stderr-direct): Core をリンクしないビルドツール(PlatformMisc が無い。既存の診断と同じく std::cerr)
+				std::cerr << "[error] Unknown optimization level (expected O0..O3): " << value << "\n";
+				return ParseResult::Error;
+			}
+		}
+		if (parseResult.count("check-disassembly") > 0)
+		{
+			checkDisassemblyPath = parseResult["check-disassembly"].as<std::string>();
+			return ParseResult::CheckDisassembly;
 		}
 		if (parseResult.count("define") > 0)
 		{
@@ -367,7 +389,8 @@ int main(int argc, char** argv)
 	}
 
 	zen::shader_compiler::CompilerOptions opts{};
-	const ParseResult parseResult{ ParseCompilerInvocation(static_cast<int>(expandedArgv.size()), expandedArgv.data(), opts) };
+	std::string checkDisassemblyPath{};
+	const ParseResult parseResult{ ParseCompilerInvocation(static_cast<int32_t>(expandedArgv.size()), expandedArgv.data(), opts, checkDisassemblyPath) };
 	if (parseResult == ParseResult::ShowedHelp)
 	{
 		return 0;
@@ -377,5 +400,25 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
-	return zen::shader_compiler::CompileShaderArtifacts(opts) ? 0 : 1;
+	if (parseResult == ParseResult::CheckDisassembly)
+	{
+		// 検査器の単体テスト用: 逆アセンブリのテキストに検査だけを掛ける(コンパイラの出力の形に依存しない)。
+		std::ifstream file{ checkDisassemblyPath, std::ios::binary };
+		if (!file)
+		{
+			// presubmit-allow(cpp-no-stderr-direct): Core をリンクしないビルドツール(PlatformMisc が無い。既存の診断と同じく std::cerr)
+			std::cerr << "[error] Failed to open disassembly: " << checkDisassemblyPath << "\n";
+			return static_cast<int32_t>(zen::shader_compiler::CompilerExitCode::Error);
+		}
+		const std::string text{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+		const std::vector<std::string> mixed{ zen::shader_compiler::FindMixedNonUniformHandles(text) };
+		for (const std::string& index : mixed)
+		{
+			std::cout << "[mixed] " << index << "\n";
+		}
+		return static_cast<int32_t>(mixed.empty()
+			? zen::shader_compiler::CompilerExitCode::Success : zen::shader_compiler::CompilerExitCode::NonUniformCheckFailed);
+	}
+
+	return static_cast<int32_t>(zen::shader_compiler::CompileShaderArtifacts(opts));
 }

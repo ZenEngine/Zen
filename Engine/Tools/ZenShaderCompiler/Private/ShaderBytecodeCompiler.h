@@ -4,5 +4,5 @@
 
 namespace zen::shader_compiler
 {
-	[[nodiscard]] bool CompileBytecode(const CompileOptions& opts);
+	[[nodiscard]] CompilerExitCode CompileBytecode(const CompileOptions& opts);
 }

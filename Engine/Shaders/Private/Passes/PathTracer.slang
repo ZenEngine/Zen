@@ -145,11 +145,8 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
     const RtShadeTable shadeTable = PtShadeTable();
     const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
-    // ヒットごとのシェードテーブル値 = レーン間で一様でない(nonuniform 必須)。
-    DescriptorHandle<ByteAddressBuffer> vbHandle = (DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv;
-    ByteAddressBuffer vertices = nonuniform(vbHandle);
-    DescriptorHandle<ByteAddressBuffer> ibHandle = (DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv;
-    ByteAddressBuffer indices = nonuniform(ibHandle);
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
 
     const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
     const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);

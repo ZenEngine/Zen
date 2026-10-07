@@ -17,6 +17,7 @@ internal sealed class ShaderBuildJob
     public required string TargetName { get; init; }
     public required string TargetNamespaceName { get; init; }
     public required IReadOnlyList<string> Defines { get; init; }
+    public required string Optimization { get; init; } // "O0".."O3"(--optimization。キャッシュの鍵に含める)
 
     public static ShaderBuildJob Create(
         ShaderSource shader,
@@ -36,7 +37,8 @@ internal sealed class ShaderBuildJob
             target.Profile,
             normalizedFormat,
             target.Name,
-            string.Join(",", target.Defines));
+            string.Join(",", target.Defines),
+            shader.Optimization);
 
         return new ShaderBuildJob
         {
@@ -55,6 +57,7 @@ internal sealed class ShaderBuildJob
             TargetName = target.Name,
             TargetNamespaceName = targetNamespaceName,
             Defines = target.Defines.ToArray(),
+            Optimization = shader.Optimization,
         };
     }
 
@@ -79,6 +82,7 @@ internal sealed class ShaderBuildJob
             "--namespace", TargetNamespaceName,
             "--profile", Profile,
             "--format", Format,
+            "--optimization", Optimization,
         ];
         foreach (string define in Defines)
         {

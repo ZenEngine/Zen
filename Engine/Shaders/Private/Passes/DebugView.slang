@@ -529,10 +529,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
         const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
-        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
+        ByteAddressBuffer meshletData = instance.MeshletData();
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
         const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
-        ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
+        ByteAddressBuffer vertices = instance.Vertices();
         const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
         float2 screen[3];
         [unroll] for (uint k = 0; k < 3; ++k)
@@ -573,7 +573,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             color = float3(0.45, 0.45, 0.45); // DAG 無し(離散 LOD の v2 cook)
             break;
         }
-        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
+        ByteAddressBuffer meshletData = instance.MeshletData();
         // MeshletCullInfo(48B): lodCenter(12) lodRadius(4) **lodError(4 @16)** parentCenter/Radius/Error。
         const float lodErrorLocal = asfloat(meshletData.Load(instance.cullInfoOffsetBytes + visible.y * kMeshletCullInfoStrideBytes + 16));
         const float errorWorld = lodErrorLocal * instance.maxScale;
@@ -610,7 +610,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             {
                 const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
                 const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
-                ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // 画素ごとのインスタンス
+                ByteAddressBuffer meshletData = instance.MeshletData();
                 const uint4 header = LoadMeshletHeader(meshletData, visible.y);
                 sw = !MeshletSlotIsMasked(gDebugViewConstants.slotsIndex, instance, header, 1u);
             }
@@ -1002,7 +1002,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             color = float3(0.25, 0.0, 0.25);
             break;
         }
-        ByteAddressBuffer meshletData = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv); // instance は画素の VisBuffer から
+        ByteAddressBuffer meshletData = instance.MeshletData();
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
         const uint2 slotRecord = LoadMeshletSlotRecord(
             gDebugViewConstants.slotsIndex, instance.slotTableOffset, MeshletMaterialSlot(header));
@@ -1049,7 +1049,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         // テクセル辺長 = sqrt(uvArea × W × H / screenArea) = 1px に載るテクセル数。
         // 1.0(緑)= テクスチャ解像度がぴったり / < 1(青)= 過剰(解像度が無駄)/ > 1(赤)= 不足(ぼやける)。
         const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
-        ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv);
+        ByteAddressBuffer vertices = instance.Vertices();
         const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
         float2 screen[3];
         float2 uvs[3];
@@ -1279,9 +1279,8 @@ float4 PsDebugViewRt(FullscreenVsOut input) : SV_Target0
     // シェーディングテーブルから三角形をフェッチ(RayTracingScene::ShadeEntry 64B。正典 = ZnShaders.Scene.RayTracing)。
     const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
-    // エントリはレイのヒット(画素ごと)で引いたシェーディングテーブルの行 = index は一様でない。
-    ByteAddressBuffer vertices = nonuniform((DescriptorHandle<ByteAddressBuffer>)entry.vertexBufferSrv);
-    ByteAddressBuffer indices = nonuniform((DescriptorHandle<ByteAddressBuffer>)entry.indexBufferSrv);
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
     const uint primitiveIndex = hit.primitiveIndex;
     const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
     const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);

@@ -199,7 +199,7 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     }
 
     const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, visible.x);
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);
 
     // Masked スロットは SW では描かない(マスク評価はラスタ PS の契約 = CS では discard 不可)。
@@ -222,7 +222,7 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     if (thread < vertexCount)
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         float2 impostorUv = float2(0.0, 0.0);
         const float3 positionLocal = ApplyImpostorVertexInstance(instance, gSwRaster.cameraPos, gSwRaster.impostorViewsPerAxis,
             ApplyFoliageWind(instance, vertices, globalVertex,

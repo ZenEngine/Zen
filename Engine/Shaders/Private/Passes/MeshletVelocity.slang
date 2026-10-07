@@ -61,7 +61,7 @@ void MsMeshletVelocity(
     // 動いたインスタンスだけ(静的 = velocity 0 = クリア値のまま。カメラ再投影がカバーする)。
     empty = empty || (instance.flags & kMeshletInstanceFlagMoved) == 0;
 
-    ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)instance.meshletBufferSrv;
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
     const uint vertexCount = empty ? 0 : MeshletVertexCount(header);
     const uint triangleCount = empty ? 0 : MeshletTriangleCount(header);
@@ -70,7 +70,7 @@ void MsMeshletVelocity(
     if (thread < vertexCount)
     {
         const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = (DescriptorHandle<ByteAddressBuffer>)instance.vertexBufferSrv;
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const float3 rawPositionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
         const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex, rawPositionLocal,
             gMeshletVelocity.windSrv, true);
