@@ -10,7 +10,9 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MaterialSystem.h>
+#include <ZnRenderer/RtSurfaceBakeCache.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RayTracingScene.h>
@@ -345,6 +347,10 @@ namespace zen::test
 				{
 					skinning->AddPasses(graph, frameIndex);
 				}
+				if (_bakeMaterials != nullptr)
+				{
+					_bakeMaterials->Flush(graph); // 焼いた面のテスト: 焼く CS が読むマテリアルバッファを写す(本番の CollectNode と同じ順)
+				}
 				rayTracing.Update(graph, meshes, skinning);
 				Result result{};
 				result.stats = rayTracing.LastStats();
@@ -398,6 +404,27 @@ namespace zen::test
 				return c[0] <= 10 && c[1] >= 10 && c[1] <= 15 && c[2] >= 23 && c[2] <= 28;
 			}
 
+			/** 焼いた面のテスト: Render が rayTracing.Update の前にこのマテリアルバッファを Flush する。 */
+			void UseBakeMaterials(MaterialSystem* materials) { _bakeMaterials = materials; }
+
+			/** 焼いた面のテスト材質(Passes/RtSurfaceBakeTest.slang の RtSurfaceBakeTestParams と同じ 16B)。 */
+			struct BakeParams final
+			{
+				float tint[3]{ 1.0f, 1.0f, 1.0f };
+				float emissiveScale{ 0.0f };
+			};
+			/** 焼く CS(entryPoint)を持つ結線。所在の解析は張らない(焼く前の RT は灰 / マスクは不透明)。 */
+			[[nodiscard]] MeshMaterialBinding MakeBakedBinding(MaterialSystem& materials, MaterialShaderCache& shaderCache,
+				const char* entryPoint, const BakeParams& params, bool masked)
+			{
+				MeshMaterialBinding binding{};
+				binding.masked = masked;
+				binding.paramOffset = materials.RegisterBlock(Span<const std::byte>{ reinterpret_cast<const std::byte*>(&params), sizeof(params) });
+				binding.rtSurfaceBakePipeline = shaderCache.GetOrCreate(entryPoint,
+					_shaders->GetBytecode("Passes.RtSurfaceBakeTest", entryPoint), MaterialVertexPath::SurfaceBake);
+				return binding;
+			}
+
 			[[nodiscard]] rhi::Device& Device() { return *_device; }
 			[[nodiscard]] GpuUploadManager& Uploads() { return *_uploads; }
 			[[nodiscard]] ShaderLibrary& Shaders() { return *_shaders; }
@@ -415,6 +442,7 @@ namespace zen::test
 			static constexpr uint32_t kBlockBytes{ 32 };
 			rhi::BufferHandle _materialParams{};
 			uint32_t _nextBlockOffset{ 0 };
+			MaterialSystem* _bakeMaterials{ nullptr };
 		};
 	}
 
@@ -665,6 +693,89 @@ namespace zen::test
 		// 画素中心は四角形の中心から半画素ずれる = 双線形の重みが 0.25 から少し動くので許容を広げる(UV1 の 1.0 とは十分離れている)。
 		EXPECT_TRUE(Near(byUv0.center, ExpectedAlbedo(0.25f, 0.0f, 0.0f), 8)) << "UV0: 中心 (" << byUv0.center[0] << "," << byUv0.center[1] << "," << byUv0.center[2] << ")";
 		meshes.ReleaseMesh(handle);
+	}
+
+	// 焼いた面(RtSurfaceBake.md §3.6): 焼く前は所在の解析(無ければ灰)、焼いた後はマテリアルの式を UV 空間で評価した値。
+	// テスト材質はベースカラー = tint × (u, v, 1)。画面中心 = UV (0.5, 0.5) → (0.5, 0.25, 0.25)(灰 0.5 と緑・青で区別できる)。
+	TEST_F(RayTracingRenderTest, BakedSurfaceReplacesAnalyzedAlbedo)
+	{
+		MaterialSystem materials{ Device() };
+		MaterialShaderCache shaderCache{ Device(), Shaders() };
+		RtSurfaceBakeCache bake{ Device(), Shaders(), materials };
+		UseBakeMaterials(&materials);
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f) };
+		MeshFeature meshes{ Device() };
+		const MeshHandle handle{ meshes.AcquireMesh(quad,
+			{ MakeBakedBinding(materials, shaderCache, "CsRtSurfaceBakeTest", BakeParams{ .tint = { 1.0f, 0.5f, 0.25f } }, false) },
+			Matrix44f::Identity) };
+		RenderMeshSystem meshSystem{ Device(), Uploads() };
+		RayTracingScene rayTracing{ Device(), meshSystem };
+		rayTracing.SetSurfaceBake(&bake);
+
+		const Result beforeBake{ Render(rayTracing, meshes, nullptr, 1, DebugViewMode::RtAlbedo) };
+		EXPECT_TRUE(Near(beforeBake.center, ExpectedAlbedo(0.5f, 0.5f, 0.5f)))
+			<< "焼く前: 中心 (" << beforeBake.center[0] << "," << beforeBake.center[1] << "," << beforeBake.center[2] << ")";
+		const Result baked{ Render(rayTracing, meshes, nullptr, 2, DebugViewMode::RtAlbedo) };
+		EXPECT_TRUE(Near(baked.center, ExpectedAlbedo(0.5f, 0.25f, 0.25f), 6))
+			<< "焼いた後: 中心 (" << baked.center[0] << "," << baked.center[1] << "," << baked.center[2] << ")";
+		meshes.ReleaseMesh(handle);
+		UseBakeMaterials(nullptr);
+	}
+
+	// 焼いた面のマスク: 所在の解析が無い Masked でも、焼いた A.a(alphaTestPasses の 0/1)でレイが抜ける / 残る。
+	// 焼く前は不透明(従来どおり)。ブロックを書き換えると焼き直して判定が変わる。
+	TEST_F(RayTracingRenderTest, BakedSurfaceMaskWithoutAnalyzedSource)
+	{
+		MaterialSystem materials{ Device() };
+		MaterialShaderCache shaderCache{ Device(), Shaders() };
+		RtSurfaceBakeCache bake{ Device(), Shaders(), materials };
+		UseBakeMaterials(&materials);
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f) };
+		MeshFeature meshes{ Device() };
+		const MeshMaterialBinding binding{ MakeBakedBinding(materials, shaderCache, "CsRtSurfaceBakeMaskTest",
+			BakeParams{ .emissiveScale = 0.0f }, true) };
+		const MeshHandle handle{ meshes.AcquireMesh(quad, { binding }, Matrix44f::Identity) };
+		RenderMeshSystem meshSystem{ Device(), Uploads() };
+		RayTracingScene rayTracing{ Device(), meshSystem };
+		rayTracing.SetSurfaceBake(&bake);
+
+		const Result beforeBake{ Render(rayTracing, meshes, nullptr, 1) };
+		EXPECT_EQ(beforeBake.stats.alphaTestedInstanceCount, 0u);
+		EXPECT_FALSE(IsMiss(beforeBake.center)) << "焼く前は不透明";
+		const Result cutOut{ Render(rayTracing, meshes, nullptr, 2) };
+		EXPECT_EQ(cutOut.stats.alphaTestedInstanceCount, 1u);
+		EXPECT_TRUE(IsMiss(cutOut.center)) << "焼いた A.a = 0 で抜ける";
+
+		const BakeParams kept{ .emissiveScale = 2.0f };
+		ASSERT_TRUE(materials.UpdateBlock(binding.paramOffset, Span<const std::byte>{ reinterpret_cast<const std::byte*>(&kept), sizeof(kept) }));
+		(void)Render(rayTracing, meshes, nullptr, 3); // 書き換えを写して焼き直す
+		const Result keptResult{ Render(rayTracing, meshes, nullptr, 4) };
+		EXPECT_FALSE(IsMiss(keptResult.center)) << "焼き直した A.a = 1 で残る";
+		meshes.ReleaseMesh(handle);
+		UseBakeMaterials(nullptr);
+	}
+
+	// 半透明はレイが素通りする(ラスタでも影を落とさず G-Buffer に載らないのと揃える。窓のガラスが GI の光を遮らない)。
+	// 後ろの不透明な四角形には当たる。半透明を含むインスタンスは ForceOpaque を外す。
+	TEST_F(RayTracingRenderTest, TranslucentIsTransparentToRays)
+	{
+		const StaticMeshRenderResource& front{ CreateQuad(0.5f) };
+		const StaticMeshRenderResource& back{ CreateQuad(1.0f) };
+		MeshFeature meshes{ Device() };
+		MeshMaterialBinding glass{ MakeColorBinding(ColorBlock{ .factorComponentCount = 3, .factor = { 0.0f, 0.0f, 1.0f } }) };
+		glass.translucent = true;
+		const MeshHandle frontHandle{ meshes.AcquireMesh(front, { glass }, Matrix44f::Identity) };
+		const Result glassOnly{ Render(meshes) };
+		EXPECT_EQ(glassOnly.stats.alphaTestedInstanceCount, 1u);
+		EXPECT_TRUE(IsMiss(glassOnly.center)) << "半透明だけ = ミス";
+
+		const MeshHandle backHandle{ meshes.AcquireMesh(back,
+			{ MakeColorBinding(ColorBlock{ .factorComponentCount = 3, .factor = { 1.0f, 0.0f, 0.0f } }) }, Matrix44f::Identity) };
+		const Result behind{ Render(meshes, DebugViewMode::RtAlbedo) };
+		EXPECT_TRUE(Near(behind.center, ExpectedAlbedo(1.0f, 0.0f, 0.0f)))
+			<< "後ろの赤に当たる: 中心 (" << behind.center[0] << "," << behind.center[1] << "," << behind.center[2] << ")";
+		meshes.ReleaseMesh(frontHandle);
+		meshes.ReleaseMesh(backHandle);
 	}
 
 	// スキンメッシュ: パレット(関節 0 の平行移動)で四角形を動かすと、レイの当たる位置が毎フレーム追従する

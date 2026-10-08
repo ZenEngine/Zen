@@ -363,6 +363,21 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 22)
 		uint32_t subsurfaceProfileOffsetPlusOne{ 0 };
+
+		/**
+		* レイトレのヒット面を UV 空間に焼く CS(MaterialSurfaceBakeComputeStage&lt;GeneratedMaterial&gt;。Docs/Design/RtSurfaceBake.md)の
+		* bulk チャンク。全ブレンドモードで焼くが、コンパイルに失敗したマテリアルと旧 cooked は 0xFFFFFFFF(= 焼かない。RT は
+		* rtSources の解析の値のまま)。インスタンスは根のものを使う。
+		*/
+		ZNPROPERTY(Field = 23)
+		uint32_t surfaceBakeShaderChunk{ 0xFFFFFFFFu };
+
+		/**
+		* グラフが読む画素の文脈(kMaterialSurfaceRead* の組。C# SurfaceContextReads と同じビット)。焼きではこれらを中立の値で
+		* 評価する = 近似になる(RtSurfaceBake.md §5)。実行時は Time を読むマテリアルだけを定期的に焼き直す。旧 cooked は 0。
+		*/
+		ZNPROPERTY(Field = 24)
+		uint8_t surfaceContextReads{ 0 };
 	};
 
 	inline constexpr uint32_t kMaterialRtSourceBaseColor{ 0 };
@@ -372,4 +387,13 @@ namespace zen
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };
 	inline constexpr uint8_t kMaterialProductFlagUsesSubsurface{ 0x2 };
+
+	// MaterialProduct::surfaceContextReads のビット(C# ZenEditor.Material.Compiler.SurfaceContextReads と一致させる)。
+	inline constexpr uint8_t kMaterialSurfaceReadTime{ 1u << 0 };
+	inline constexpr uint8_t kMaterialSurfaceReadVertexColor{ 1u << 1 };
+	inline constexpr uint8_t kMaterialSurfaceReadWorldPosition{ 1u << 2 };
+	inline constexpr uint8_t kMaterialSurfaceReadViewDirection{ 1u << 3 };
+	inline constexpr uint8_t kMaterialSurfaceReadNormal{ 1u << 4 };
+	inline constexpr uint8_t kMaterialSurfaceReadUv0{ 1u << 5 };
+	inline constexpr uint8_t kMaterialSurfaceReadUv1{ 1u << 6 };
 }

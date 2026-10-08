@@ -1,0 +1,320 @@
+# UE シーン比較の所見(Venice)
+
+計画と分類の定義は `UeSceneComparison.md`(§6)。1 件ごとに「どこで・何が・分類・根拠・対応」を書く。
+画像は購入アセットの絵なのでリポジトリに入れない(作業フォルダの `review/` に置き、ここには名前だけ書く)。
+
+| ID | 分類 | 状態 | 概要 |
+|---|---|---|---|
+| F-001 | 不具合 | 修正済み | テクスチャストリーミングが 4K の多いシーンで assert して落ちる |
+| F-002 | 不具合 | 修正済み | `level import-scene` が失敗の理由を捨てる(`ImportSceneAsync` が null を返す) |
+| F-003 | 変換ミス | 対処済み | UE の glTF エクスポータが一部の primitive に NORMAL を出さない |
+| F-004 | 変換ミス | 受け入れ | 窓のメッシュ 12 個で、UE の境界と書き出した形状が 1〜2 cm ずれる |
+| F-005 | 変換ミス | 対処済み(236 / 279 MI) | 色を乗せるマスク(`AlbedoColor` / `AlbedoColorMask`)を写していない |
+| F-006 | 変換ミス | P3 | ベースカラーの無いマテリアル 29 個(ガラス・水・霧・発光・ポスターなど) |
+| F-007 | 観察 | 記録 | この PC では VRAM 予算が約 2.1 GB しかなく、内部解像度が自動で 0.52 倍まで下がる |
+| F-008 | 変換ミス | 対処済み | 半透明(霧の板・ガラス)を不透明の白い板として写していた |
+| F-009 | 変換ミス | P4 | 水面: UE は暗い色・平らな法線、Zen は白・波の法線マップ |
+| F-010 | 変換ミス | 対処済み | ブレンドモードを列挙の文字列(`<BlendMode.BLEND_MASKED: 1>`)で書いていて、Masked・半透明の判定が一度も当たらなかった |
+| F-011 | 不具合(診断) | 未対応 | CLI の想定外の例外が型とメッセージだけを返す。`Access to the path is denied.` がどのパスか追えなかった |
+| F-012 | 不具合(診断) | 未対応 | `assets import` が、取り込み先フォルダが無いだけで「no importer, source error, or folder not writable」とだけ返す |
+| F-013 | 不具合 | 修正済み | Engine 以外のモジュールのコンポーネント(ポストプロセスの効果 5・ナビ 4・SpringArm)を含むレベルを CLI で cook すると「未知の型」で失敗する |
+| F-014 | 機能不足(検証) | 未対応 | Zen に HDR(浮動小数)のスクリーンショットが無い。トーンマップ前の光を 8bit の表示モードでしか取れない |
+| F-015 | 機能不足 | 未対応 | 光源に色温度の項目が無い(UE・HDRP では標準)。比較では換算した RGB を色に入れている |
+| F-016 | 不具合(検出が遅い) | 修正済み | `material create` がグラフの型の誤り(Float3 × Float4)を受け付けて保存し、cook で初めてエラーになる |
+| F-017 | 不具合の疑い | 未確認 | マップ全体でメッシュレットの予約数 4,720,072 が DispatchMesh の上限 2^22 を超え「超過分は描かれない」と警告 |
+| F-018 | 観察(ログ) | 未対応 | `LogRenderSceneBinder` の Info がエンティティごとに 1 行(44,287 行)。ログが読めない量になる |
+| F-019 | 観察 | 原因ではなかった | GI プローブが シーン全体で 49,920 個・最小間隔 17 m。路地の多い街には粗い |
+| F-020 | 機能不足 | 対応済み | マテリアルにカメラの向き(視線ベクトル)のノードが無い。UE のガラスはフレネルで不透明度を変えている |
+| F-021 | 機能不足 | 対応済み(RtSurfaceBake S1〜S3) | レイトレ(GI のプローブ・RT 反射・パストレーサ)は「テクスチャ 1 枚 × パラメータ 1 つ」を超えるマテリアルを一律に灰色 0.5 で扱っていた。焼いた面で実際の色になったが、GI の明るさは 1 割しか下がらず、明るすぎの主因ではなかった(下の S4) |
+| F-022 | 不具合 | 修正済み | レイトレが半透明(ガラス)を不透明な面として当て、ポスターが灰色・窓が GI の光を遮っていた |
+
+## F-001 テクスチャストリーミングが 4K の多いシーンで assert して落ちる(不具合・修正済み)
+
+- 再現: Venice の区画(4K テクスチャ約 400 枚)を `zen runtime run` で開くと、撮影前に終了コード 0xC0000409。
+  ログ: `[Assert] allocation.offset != OffsetAllocator::Allocation::NO_SPACE`(`TextureStreamer.cpp` の `AllocateRange`)。
+- 原因: `OffsetAllocator` は要求を浮動小数風のビン(有効桁 4 bit)へ**切り上げて**探す。`AllocateRange` は新しいヒープを
+  `max(64, count)` タイルで作ってすぐ `allocate(count)` していたので、64 を超える半端な数(例 216 → 224)は作ったばかりの
+  空のヒープにも入らなかった。4K の mip1(256 タイル)を既存ヒープの端数で一部埋めた残りが新しいヒープへ回る経路で起きる。
+  既存のテストは mip0 がちょうど 64 タイル(1024² RGBA8)でこの経路を通っていなかった。
+- 修正: 新しいヒープの大きさをビンの値へ切り上げる(`TextureStreamer::TileHeapSizeFor`。無駄は最大 12.5%)。
+- テスト(`RendererTests/TextureStreamerTest.cpp`): `TextureStreamerTileHeap.FreshHeapAlwaysFitsItsRequest`(1〜8192 タイルの全部)と
+  `TextureStreamerTest.StreamsLargeMipWhoseRestSpillsIntoAnOddSizedHeap`(4096² を最後まで読み込む)。
+  元の式に戻すと前者は `count=65` で、後者は同じ assert で落ちることを確かめた。
+- ついでに: `TextureStreamer.cpp` の「offsetAllocator.hpp は include ガードが無い」というコメントと `RenderGraphPool.h` 経由の
+  回避策を外した(`#pragma once` は 2026-10-01 のコミットで付いていた)。
+
+## F-002 `level import-scene` が失敗の理由を捨てる(不具合・修正済み)
+
+- 再現: Profile 構成の cook ツールに `Zen-Gltf2Asset.exe` が無い状態(この PC ではセキュリティソフトが隔離)で `level import-scene` を
+  実行すると、2 秒で「importer/tool error or no scene manifest」とだけ返る。
+- 原因: `AssetImportService.ImportSceneAsync` がファイル無し・インポータ無し・外部ツールの失敗・マニフェスト無しの 4 経路とも
+  null を返し、`RunExternalAsync` が持っていた理由を捨てていた。
+- 修正: 4 経路とも理由付きの `AssetImportException` にした。CLI は `OperationException` に包み、エディタの Import Into Level はログに出す。
+  exe の名前だけが渡った(cook ツールを解決できなかった)ときは、どの構成のどこを探したかと切り替え方を出す。
+- テスト(`ZenEditor.Tests/SceneImportFailureTests.cs`): 5 経路(ソース無し・拡張子・exe 無し・終了コード + stderr・読めないマニフェスト)。
+
+## F-003 UE の glTF エクスポータが一部の primitive に NORMAL を出さない(変換ミス・対処済み)
+
+- 現象: Zen の取り込みが「NORMAL の有無が primitive で混在」を警告(`sm_Elevation_07_02_Wall_02` ほか)。
+- 対処: `build_gltf_scene.py` が欠けた primitive に面積重みの頂点法線を計算して足す(マップ全体で 12 個)。
+  UE 側の元の法線とは一致しない可能性があるので、法線の層の比較でこれらのメッシュに差が出たらここを疑う。
+
+## F-004 窓のメッシュの境界のずれ(変換ミス・受け入れ)
+
+- 軸の対応は (x, y, z)_UE → (x, z, y)_glTF・倍率 0.01 で、64 メッシュの誤差は 1e-6 m 以下。窓 12 個だけ 1〜2 cm ずれる。
+- 元の解像度(`export_source_model`)で書き出した形状と、UE が持つ境界との差と見ている(未確認)。比較への影響は小さい。
+
+## F-005 / F-006(P3 で扱う)
+
+- 最初の並び(区画 1・c04)で、雨戸が UE では緑・Zen では灰青。`m_BaseMaterial_01_01` の MI 207 個中 225 件が
+  `AlbedoColorMaskTexture` を持ち、色のマスクで `AlbedoColor` を乗せている。変換ツールはまだベースカラーのテクスチャしか写していない。
+- ポスターが Zen では白い(ベースカラーのテクスチャを拾えていない)。
+
+## F-007 VRAM 予算と内部解像度の自動引き下げ(観察)
+
+- 人が開いている UE エディタがある状態で、Zen の VRAM 予算は約 2.1 GB。Venice の区画を開くと予算を超え、
+  `r.RenderScale.VramLimit` が内部解像度を 0.85 → 0.52 倍まで下げた。比較の撮影では `r.RenderScale.VramLimit 0` で止める。
+- 予算の値が妥当か(GPU の実容量に対して小さすぎないか)は未確認。
+
+## 比較の最初の結果(2026-10-08・マップ全体・4 視点・中立モード前)
+
+視点: c01 運河(東西)・c02 運河(南北・バルコニー越し)・c03 俯瞰・c04 壁面。UE は SceneCapture、Zen は表示モード 2 / 3。
+数値は `compare_layers.py`(空 = 両方のベースカラーが 0 の画素は除く)。
+
+| 視点 | 法線 p95 | 法線 30° 超の割合 | ベースカラー p95(sRGB) | 読み |
+|---|---|---|---|---|
+| c04 壁面 | 5.8° | 0.3% | 0.22 | 幾何・法線マップ(G の反転を含む)・テクスチャはほぼ一致。差は色マスク(F-005) |
+| c01 運河 | 32° | 5.8% | 0.92 | 水面(F-009)と霧の板・ガラス(F-008) |
+| c02 運河 | 30° | 5.0% | 0.92 | 同上 |
+| c03 俯瞰 | 43° | 5.9% | 0.72 | 霧の板が白い壁として写る(F-008)・ガラスが黒/白 |
+
+結論: 座標変換(位置・向き・縮尺・鏡映)と法線マップの向きは正しい。残る差はすべてマテリアルの写し方(変換ミス)で、
+Zen の描画の不具合はこの層ではまだ見つかっていない。
+
+## F-008 半透明を不透明として写していた(変換ミス・対処済み)
+
+- 霧の板(`m_Fog_01_01` の動的 MI・`m_LevelEnd_01_01`)とガラス(`m_Glass_01_01_transparent`)は UE では半透明で GBuffer に出ないが、
+  変換ツールが不透明の白(ベースカラー無し)として写していた。c03 で建物の手前に白い壁が立つ。
+- 対処: 半透明は glTF の `BLEND`・不透明度 0.25 で置く(見た目の再現ではなく、ベースカラーの層から外すため)。
+
+## F-009 水面(変換ミス・P4)
+
+- UE の水(`m_RiverWater_01_01`、142 ノード)は GBuffer のベースカラーが暗く、法線は平ら(波は別の仕組みで描いていると推定)。
+  変換ツールは `Normal` 系のテクスチャを拾って波の法線マップを貼り、ベースカラーは白になる。水は P4 で SingleLayerWater への対応を作る。
+
+## F-010 ブレンドモードの判定が当たっていなかった(変換ミス・対処済み)
+
+- `ue_export.py` の `to_plain` が UE の列挙を `str()` で書いていたため、`materials.json` のブレンドモードが `"<BlendMode.BLEND_MASKED: 1>"` の形だった。
+  変換ツールは `"BLEND_MASKED"` と比べていたので、Masked(12 個: 葉・布など)も半透明(22 個)も不透明として写っていた。
+  F-008 の最初の対処が効かなかったのもこれが原因(`translucent_approximated` が 0 件で気づいた)。
+- 対処: 変換ツールは両方の形を受け付ける(`enum_name`)。エクスポータは今後 `.name` で書く。
+
+## F-011 想定外の例外の診断が足りない(不具合・未対応)
+
+- 再現: `/Game/VeniceAll` を消した直後に `level import-scene` を実行したら `UnauthorizedAccessException: Access to the path is denied.`(パス無し)で失敗。
+  直前に消した大量のファイルの削除が Windows 側で終わっていなかったと推定(未確認)。同じ glTF の取り込みは時間を置くと通った。
+- 問題: Operations は `OperationException` 以外の例外を「型 + メッセージ」だけで返し、スタックも診断も付けない。.NET のメッセージに
+  パスが入らない API があるので、どこで拒否されたか追えない。
+- 案: 想定外の例外はスタックの先頭数行(と内側の例外)を `diagnostics` に入れる。ユーザーと相談して決める。
+
+## 比較の 2 回目(F-008 / F-010 の対処後・2026-10-08)
+
+| 視点 | 法線 p95 | ベースカラー p95(sRGB) | 1 回目から |
+|---|---|---|---|
+| c04 壁面 | 5.8° | 0.18 | ほぼ一致のまま |
+| c03 俯瞰 | 18° | 0.57 | 霧の板が消えた(43° → 18°) |
+| c02 運河 | 19° | 0.92 | 改善(30° → 19°) |
+| c01 運河 | 31° | 0.92 | 水面が支配的(F-009) |
+
+残る差: ベースカラーのテクスチャを持たない不透明マテリアルが白い(F-006)・窓の室内表示が黒い(インテリアキューブマップ。
+ワールド/オブジェクト座標のノードが要る = 機能不足の候補)・水面(F-009)。どれも P3 / P4 のマテリアル対応で扱う。
+
+## 機能不足の候補と、他エンジンでの一般性(2026-10-08・Web 調査)
+
+Zen の状況は `UeSceneComparison.md` §5。一般性は Unity(HDRP/URP)・UE5・その他の公開資料で確かめた(【推】は推測)。
+
+| 機能 | Unity | UE5 | 他の例 | 一般性 | Venice での必要性 |
+|---|---|---|---|---|---|
+| ワールド/オブジェクト座標ノード | Shader Graph の Object / Position ノード | ObjectPositionWS・Object Bounds など | — | **標準** | 窓の室内表示・Masked の布(12 MI) |
+| マテリアル関数(サブグラフ) | Sub Graph | Material Functions | Godot も追加中 | **標準** | 全親が使う(Zen では手で展開) |
+| 面光源(Rect)と影 | HDRP: Rectangle(影は EVSM/PCSS)。URP はベイクのみ | Rect Light | Frostbite・Godot 4.7(LTC) | ハイエンドでは標準 | 昼 1 灯 |
+| 光源サイズのソフトシャドウ | HDRP High = PCSS・Contact Shadows | VSM の SMRT | Godot light_size(PCSS) | **標準** | 太陽 0.54°・曇り 4° |
+| 遠景の影 | HDRP の影キャッシュ | Virtual Shadow Maps | CRYENGINE・Cyberpunk 2077・CoD:IW | よくある(オープンワールドでは必須に近い) | 遠くの建物 |
+| 発光面からの間接光 | HDRP SSGI / RTGI | Lumen | Godot SDFGI は静的のみ | よくある(動的は高級寄り) | 夕方の発光板 37 枚 |
+| グレーディング・ビネット・色収差・グレイン | HDRP: Lift Gamma Gain・Film Grain・CA | Color Grading・Vignette・CA・Film Grain | Godot はアドオン | **標準** | 曇り・ビネット(作者の設定のまま) |
+| インテリアマッピング | 公式サンプル「Fake Interior」 | UDK 時代の手順書(UE5 標準は未確認) | Spider-Man(Insomniac) | よくある技法(サンプル提供が普通) | 窓 2 MI。座標ノード+関数があれば作れる |
+| 水面専用のシェーディング | HDRP Water System | Single Layer Water | 未確認 | ハイエンドでは標準 | 運河(Zen には SingleLayerWater がある) |
+| RVT 相当 | 標準には無い【推】 | Runtime Virtual Texturing | Frostbite(BF3)・Far Cry 4 | 一部の高級エンジンのみ | このマップは使っていない |
+| メッシュ距離場 | 照明用は無い【推】(VFX の SDF Bake のみ) | Mesh Distance Fields | Godot SDFGI(シーン単位) | 一部の高級エンジンのみ | 単独では比較に出ない |
+| 光源の色温度 | HDRP: Temperature | Use Temperature | — | **標準**(未調査の他エンジンは未確認) | 昼 5500K・夕方 3000K |
+
+読み: **標準なのに Zen に無い**のは、座標ノード・マテリアル関数・光源サイズのソフトシャドウ・グレーディング類・色温度。
+面光源・遠景の影・水はハイエンドでは当たり前。RVT・メッシュ距離場は後回しでよい。
+出典(抜粋): Unity Object ノード https://docs.unity3d.com/Packages/com.unity.shadergraph@17.1/manual/Object-Node.html /
+UE 座標系の式 https://dev.epicgames.com/documentation/unreal-engine/coordinates-material-expressions-in-unreal-engine /
+HDRP の影 https://docs.unity3d.com/Packages/hdrp/manual/Shadows-in-HDRP.html /
+UE VSM https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine /
+Cyberpunk 2077 の影 https://history.siggraph.org/wp-content/uploads/2022/06/2021-Talks-Dybisz_Shadows-Optimizations-in-Cyberpunk-2077.pdf /
+Godot AreaLight3D https://docs.godotengine.org/ja/4.x/classes/class_arealight3d.html /
+Interior mapping https://gamedeveloper.com/programming/interior-mapping-rendering-real-rooms-without-geometry
+(色温度の行は UE / HDRP の既知の項目として追記。他エンジンの裏付けは未調査)
+
+## F-012 `assets import` が理由を絞らない(不具合・未対応)
+
+- 再現: 存在しない仮想フォルダ(`/Game/VeniceAll/ue_textures`)へ PNG を `zen assets import` すると、
+  「Import failed ... (no importer, source error, or folder not writable)」。フォルダを作ると同じ PNG が通る。
+- F-002 と同じ種類(失敗の理由を 3 択のまま返す)。取り込み側の経路も理由付きの例外にするか、フォルダを作るかを決める。
+
+## F-013 Engine 以外のコンポーネントを含むレベルが CLI で cook できない(不具合・修正済み)
+
+- 再現: レベルに PostProcessVolume + ExposureEffect のエンティティを足して `zen cook <Level> --runtime`(または `runtime run`)。
+  「ZenCookPrefab failed (invalid JSON or unknown component type)」。ExposureEffect だけを外すと通る。
+- 原因(コードを読んで確認): ネイティブの cook ツール(`Tools/PrefabCookHost`)は Engine モジュールだけに依存し、
+  `EntityComponent::StaticTypeInfo()` で Engine の DLL を読み込ませて型を登録している(`PrefabCookHostApi.cpp:413`)。
+  ExposureEffect / BloomEffect などは RenderIntegration モジュールの型なので、エディタを使わない CLI の cook では登録されていない。
+  エディタの中で cook した場合に通るかは未確認(エディタが RenderIntegration を読み込んでいれば登録済みのはず)。
+- 影響: ポストプロセスの効果を置いたレベルは、CLI・自動検証(RenderCheck など)で cook できない。
+- 診断も弱い: 戻り値 3 は「JSON が不正 or 型が未知」のどちらかしか言わず、どの型かを出さない。
+- 回避(比較): 露出はレベルに置かず、撮影時に `r.AutoExposure 0` + `r.AutoExposure.Compensation` で固定する。
+- 修正(2026-10-09): cook ツールの依存に RenderIntegration・Camera・NavigationIntegration を足し、各モジュールの型を 1 つずつ参照して
+  Debug でも DLL を読み込ませる(`EnsureComponentTypesRegistered`)。失敗の理由(未知の型名・生成できない型・プロパティの不一致)を
+  `ZenCookPrefabLastError` で返し、C# の cook のエラー文に入れる。型の問い合わせ口 `ZenCookKnowsComponentType` を足した。
+- テスト: `ZenEditor.Tests/PrefabCookComponentTypesTests`(スキーマにある全コンポーネント型を cook ツールが組めること)。
+  型の参照を外すと BloomEffect / DepthOfFieldEffect / ExposureEffect / LocalExposureEffect / MotionBlurEffect / Nav* 4 種 / SpringArmComponent の
+  10 型で落ちることを確かめた = **ナビゲーションと SpringArm も CLI では cook できなかった**。区画 1 のレベルに ExposureEffect を足して cook が通ることも確認。
+
+## F-014 HDR のスクリーンショットが無い(機能不足・検証基盤)
+
+- `runtime run --screenshot-frame` は 8bit の PNG だけ。トーンマップ前の光の比較は、表示モード 9(露出を掛けて 0..1 に切った sRGB)で
+  取るしかなく、明るい所が切れ、暗い所の精度が足りない。UE は SceneCapture から EXR で取れる。
+
+## F-015 光源の色温度(機能不足・未対応)
+
+- UE の太陽は 5500K(夕方は 3000K)。Zen の DirectionalLight には色の項目しかないので、比較では黒体の色を換算して掛けている
+  (`apply_zen_lighting.py`。輝度 1 に正規化。UE の正規化の仕方は未確認)。
+
+## F-016 `material create` が型の誤りを保存してしまう(不具合・修正済み)
+
+- 再現: 3 成分の色に VectorParameter の RGBA(4 成分)を掛けるグラフを `zen material create --replace` すると成功し、
+  そのマテリアルを使うレベルの cook で「Multiply: 型 Float3 と Float4 は乗算できません」になる。
+- 問題: 作る時点(エディタなら保存時)で型を検査していない。誤りが「レベルの cook」まで遅れて見つかり、236 個を作り直すことになった。
+  AGENTS.md §7「実行時に初めて分かるものを増やさない」に当たる。
+- 回避: 変換ツールは作成直後に `zen cook <Material> --runtime` まで通して確かめる。
+- 修正(2026-10-09): `material create` が書き込む前に cook と同じコンパイラ(`SlangMaterialCompiler.Compile`)を走らせ、エラーなら
+  ノード名つきで拒否する(dry-run でも)。テスト: `MaterialOperationsTests.Create_RejectsGraphThatDoesNotCompileAndWritesNothing`。
+
+## P3: マテリアルの再現(2026-10-08)
+
+- 手順: `ue_material_graph.py` で UE の親マテリアルのノードグラフ(アセットのデータ)を書き出し、同じ計算を Zen のマテリアルグラフで組む
+  (`apply_zen_materials.py` のレシピ)。MI ごとの実効パラメータをノードの既定値に入れ、取り込みが作った `M_<名前>` を ID を保ったまま上書き。
+- 対応済み: `m_BaseMaterial_01_01`(207)と `m_BaseMaterial_01_06_RMA`(29)= 279 個中 236 個。
+  静的スイッチは 0/1 のスカラで lerp に写した(Zen の MI からは静的スイッチを上書きできないため)。彩度落としは `lerp(c, dot(c, 輝度係数), 量)`、
+  詳細法線は Reoriented Normal Mapping、明滅はしない(静止画)、雨の濡れと灯りは昼の MPC が 0 なので素通し。
+- 未対応: Masked(10・布の風 WPO)、発光(2)、窓・ガラス・水・霧・ツタなど。
+- 結果(ベースカラーの差 平均 / p95、前回 → 今回): c04 0.066/0.18 → **0.028/0.09**、c03 0.142/0.57 → **0.082/0.57**、
+  c02 0.134/0.92 → **0.099/0.92**、c01 は水面が支配的(0.315)。
+
+## P3: ライティング(進行中)
+
+- Zen へ写したもの: 太陽(向き・20,000 lux・5500K を換算した色・角半径)、大気(高さ 60 km・Rayleigh 4 km・Mie 1.2 km・地面の反射率)。
+- 写せないもの: SkyLight の強さ(Zen に無い。空の光は大気から)、雲(方式が違う)、高さフォグ(未対応)。
+- 中立モード: UE は範囲なしの PostProcessVolume で露出を EV100 固定・ブルーム等を切る。Zen は CVar で同じ(F-013 の回避)。
+  EV14 では c03 の明るさが UE と Zen でほぼ同じ = 露出の定義(EV100 → ミドルグレー 0.18)は揃っている。
+- 比較の方法の問題: UE の SceneCapture の HDR(`SCS_SCENE_COLOR_HDR`)は撮影ごとに倍率が違い(4〜13 EV)、絶対値の比較に使えない。
+  最終画像と Zen の直接光 / 間接光の層で比べる方針に切り替える(EV12 で撮り直し中)。
+
+## F-017 メッシュレットの予約数が DispatchMesh の上限を超える(不具合の疑い・未確認)
+
+- マップ全体(44,287 インスタンス)を開くと `[MeshletCull] capacity=4720072 が DispatchMesh のグループ総数上限 2^22 を超過(超過分は描かれない)`。
+- `MeshletCullPass.cpp:238` は「可視インスタンスの全クラスタの予約数」で判定している。描くのは詰めた後の可視リストなので、実際に欠けるのは
+  可視数そのものが 2^22 を超えたときだけと読める(未確認)。俯瞰 c03 で Zen の幾何の被覆が UE より 2% 少ないので、関係するか確かめる。
+- 確かめ方の案: 可視リストの実数を診断に出す / 2^22 を超えるときは DispatchMesh を分割する。
+
+## F-018 ログの量(観察)
+
+- 取り込んだ Venice を開くと `LogRenderSceneBinder` の Info がエンティティごとに出て、ログ 44,378 行のうち 44,287 行を占める。警告が埋もれる。
+
+## F-019 GI プローブの密度(機能不足の候補・比較中)
+
+- `gi.bakevolume` の範囲は TLAS の全インスタンスの AABB(約 1.1 km × 1.4 km)。ブリックの上限に収めるため最小間隔が 17 m まで広がり、
+  プローブは 49,920 個(セル 23×3×28)。幅 5〜10 m の路地では、建物の中と外の両側を 1 つのプローブが代表することになる。
+- UE(Lumen)と日陰の色が違う(UE は壁の照り返しで暖色、Zen は空の光だけで青い)。まず焼いた GI で比べてから判断する。
+
+## F-020 カメラの向きのノードが無い(機能不足・対応済み)
+
+- UE のガラス(`m_Glass_01_01_transparent`)は不透明度を `pow(1 - |dot(視線, 頂点法線)|, Fresnel Exp)` で上げている。Zen のマテリアルには
+  視線ベクトルのノードが無く、組めない(F-019 の比較表の「ワールド/オブジェクト座標ノード」と同じ系統。UE・Unity とも標準)。
+
+## P3: GI の比較(2026-10-09)
+
+c04(日陰の壁面)の最終画像の平均輝度(EV12・線形):
+
+| 条件 | 平均 |
+|---|---|
+| UE(Lumen) | 0.0039 |
+| Zen(GI なし = 遮られていない空の SH だけ) | 0.0036 |
+| Zen(gi.bakevolume・マップ全体 = 最小間隔 17 m) | 0.0155 |
+| Zen(gi.bakevolume・区画 1 = 最小間隔 3.4 m) | 0.0272 |
+
+- プローブを細かくすると**さらに明るくなった** = 粗さ(F-019)が原因ではない。GI のプローブは空 SH を置き換える(lerp)ので二重計上でもない
+  (`SceneLighting.slang` の `EvaluateAmbientDiffuseBase`)。
+- 原因(F-021): 表示モード 10(RTAlbedo)で見ると、レイトレのベースカラーが全部同じ灰色。cook の解析(`RtSurfaceAnalysis.cs`)は
+  「テクスチャ 1 枚 × 動的係数 1 つ」しか表せず、それ以外は `kRtFallbackBaseColor = 0.5`(`RayTracing.slang:46`)。Venice の壁の
+  線形の反射率 0.17〜0.25 に対して 2〜3 倍で、照り返しが強すぎる。
+- (訂正)「c01 で GI を焼くと空が白っぽくなる」は縮小画像での見誤り。空の部分を等倍で比べると変わっていない(明るくなったのは建物の日陰側)。
+
+## F-021 レイトレのベースカラーが解析できないマテリアルは灰色(機能不足・影響大)
+
+- 影響: GI のプローブ(照り返しの色と強さ)・RT 反射・パストレーサが、グラフを組んだマテリアルで正しくない。Venice は全マテリアルが該当。
+- 他エンジン: UE の Lumen は面のキャッシュにマテリアルを評価して焼く。Unity HDRP のレイトレはヒットシェーダでマテリアルを評価する。
+  どちらも「実際のマテリアルの色」で照り返す(一般性の調査表の 6 と関係)。
+- 直し方の候補(要相談):
+  1. cook 時に、解析できないマテリアルのベースカラーを UV 空間で評価してテクスチャへ焼き、レイトレはそれを読む
+     (UV だけに依存するグラフなら正確。頂点色・ワールド座標に依存する部分は近似になる)。
+  2. レイトレのヒット面でマテリアルのコードそのものを評価する(生成シェーダをレイトレ側にも出し、マテリアルで分岐)。正確だが重い変更。
+  3. 解析できる形を広げる(pow・lerp・dot などの式を所在の小さな式として持つ)。表せる範囲は限られる。
+
+- 対応(2026-10-09): マテリアルに World Position / View Direction / Vertex Normal のノードを足した(`GeometryNodes.cs`)。
+  表面の評価は全経路(ラスタ・VisBuffer・前方・水・粒子)で使える。マスクでは World Position だけ使える(VisBuffer のマスクの頂点に
+  位置を足した。影のマスクは元から位置を持つ)。マスクの視線・法線、頂点段の 3 つはコンパイルエラー。テスト = `MaterialGeometryNodeTests`。
+  Venice のガラスは UE と同じフレネルの式で写した。オブジェクトの位置・境界(窓の室内表示)は未対応(インスタンスのデータの受け渡しが要る)。
+
+## S4: マテリアルのヒット面の焼き(RtSurfaceBake)の後の GI(2026-10-09)
+
+- RTAlbedo(表示モード 10): 灰一色 → 実際の色(黄色の壁・茶色の鉢・緑の鎧戸)。128² で焼くのでぼやける。
+  掲示板のポスター 2 枚だけ灰のまま(原因は未確認。焼く CS の無い材質か、半透明か)。撮影 `E:TempESCENECOMPARISON
+EVIEWS4`。
+- c04(日陰の壁面・EV12・線形の平均)。区画 1 を cook し直して `gi.bakevolume`:
+
+| 条件 | 平均 | R / G / B |
+|---|---|---|
+| UE(Lumen) | 0.0039 | 0.0066 / 0.0033 / 0.0018 |
+| Zen GI なし(空の SH だけ) | 0.0039 | 0.0023 / 0.0038 / 0.0057 |
+| Zen GI(焼く前 = 灰 0.5) | 0.0269 | 0.0329 / 0.0260 / 0.0216 |
+| Zen GI(焼いた面) | 0.0238 | 0.0317 / 0.0230 / 0.0167 |
+| 同上・GI の焼きをフレーム 200 へ遅らせる(材質の焼きが揃った後) | 0.0238 | 同じ |
+
+- 直接光だけ = 0.0001、間接光だけ = 0.0238(この壁は全部 GI)。色は UE と同じ暖色の向き(R > G > B)になった。
+- 区画 1 だけでは、灰色 0.5(F-021)は明るすぎの主因ではなかった(1 割減)。そこで GI の倍率と比較の条件を切り分けた。
+- **GI の倍率は正しい**: 解析で答えの分かる場面(太陽に照らされた広い床の上の下向きの板。下面 ÷ 日なたの床 = b·(1 − sin²θ))で
+  比 ÷ 期待 = 0.968(`RendererTests/GiEnergyTest.cpp`。許容 ±20%)。
+- **パストレーサ(リファレンス)と比べる**(`r.PathTracer 1`、4 バウンス、同じ EV12):
+
+| レベル | Zen パストレーサ | Zen GI(プローブ) | UE(Lumen) |
+|---|---|---|---|
+| 区画 1(周りの建物を切り落とした一部) | 0.0216 | 0.0238 | — |
+| マップ全体 | **0.0041**(R 0.0065 / G 0.0037 / B 0.0022) | 0.0030 | **0.0039**(0.0066 / 0.0033 / 0.0018) |
+
+- 結論: **「UE の 6 倍明るい」は比較の条件の違い**。区画 1 は周りの建物が無いぶん日なたと空がよく見え、照り返しが実際に強い
+  (Zen 自身のパストレーサも同じ明るさ)。マップ全体では Zen のパストレーサと UE が色まで含めてほぼ一致した。
+  Zen の GI(プローブ)はマップ全体で正解より 27% 暗い(最小間隔 17 m の粗さ。F-019 と同じ系統。未対処)。
+- 以前の表の「マップ全体の GI 0.0155」は、灰色 0.5 と、ガラス(半透明)を不透明として当てていた頃の値。今は 0.0030。
+- 比較の約束: GI の比較は**マップ全体**で、Zen のパストレーサを正解として並べる(区画だけで UE と比べない)。
+
+## F-022 レイトレが半透明を不透明な面として当てていた(不具合・修正済み)
+
+- 再現: RTAlbedo でショーケースのポスターが灰色。ポスターの手前のガラス(`mi_PosterCase_01_02_glass`、半透明)にレイが当たっていた。
+  窓ガラスも同じで、GI・RT 反射・パストレーサの光を遮っていた。ラスタでは半透明は影を落とさず G-Buffer にも載らない。
+- 修正: 半透明のサブメッシュはレイが素通りする(`kShadeFlagTranslucent`。候補として返して確定しない。含むインスタンスは ForceOpaque を外す)。
+- テスト: `RayTracingRenderTest.TranslucentIsTransparentToRays`。
+- Zen はラスタの扱い(影を落とさない)に揃えて「外す」を採った(屈折・色付きガラスの透過は将来)。他エンジンの扱いは未確認。

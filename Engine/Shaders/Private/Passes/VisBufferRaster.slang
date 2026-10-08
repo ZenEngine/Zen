@@ -279,6 +279,7 @@ void MsVisBufferRasterMasked(
         const MeshVertexAttributes attributes = LoadMeshVertexAttributes(vertices, vertexBase, uv);
         vertex.color0 = attributes.color0;
         vertex.uv1 = attributes.uv1;
+        vertex.positionWS = positionWorld; // マスクの World Position
         outVertices[thread] = vertex;
     }
 

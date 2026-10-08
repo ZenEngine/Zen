@@ -3,6 +3,7 @@
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/ShaderConstantSlot.h> // MakeGlobalRootSignatureDesc
+#include <offsetAllocator.hpp>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <gtest/gtest.h>
@@ -24,19 +25,21 @@ namespace zen
 		constexpr uint32_t kSize{ 1024 };
 		constexpr uint32_t kMips{ 11 };
 
-		/** 1024² RGBA8・11 mip。各 mip の全画素を (mip, 0x11, 0x22, 0xFF) で埋める(どの mip を読んだか見分ける)。 */
-		[[nodiscard]] std::vector<std::byte> MakeMipChain()
+		/** size² RGBA8・mips 段。各 mip の全画素を (mip, 0x11, 0x22, 0xFF) で埋める(どの mip を読んだか見分ける)。 */
+		[[nodiscard]] std::vector<std::byte> MakeMipChain(const uint32_t topSize = kSize, const uint32_t mips = kMips)
 		{
 			std::vector<std::byte> pixels{};
-			uint32_t size{ kSize };
-			for (uint32_t mip{ 0 }; mip < kMips; ++mip)
+			uint32_t size{ topSize };
+			for (uint32_t mip{ 0 }; mip < mips; ++mip)
 			{
-				for (uint32_t texel{ 0 }; texel < size * size; ++texel)
+				const size_t begin{ pixels.size() };
+				pixels.resize(begin + static_cast<size_t>(size) * size * 4u);
+				for (size_t offset{ begin }; offset < pixels.size(); offset += 4u)
 				{
-					pixels.push_back(static_cast<std::byte>(mip));
-					pixels.push_back(std::byte{ 0x11 });
-					pixels.push_back(std::byte{ 0x22 });
-					pixels.push_back(std::byte{ 0xFF });
+					pixels[offset + 0] = static_cast<std::byte>(mip);
+					pixels[offset + 1] = std::byte{ 0x11 };
+					pixels[offset + 2] = std::byte{ 0x22 };
+					pixels[offset + 3] = std::byte{ 0xFF };
 				}
 				size = size > 1 ? size / 2 : 1;
 			}
@@ -899,5 +902,44 @@ namespace zen
 		const TextureStreamer::Created created{ Create(pixels, 64, 7) };
 		EXPECT_FALSE(created.texture.IsValid());
 		EXPECT_EQ(_streamer->GetStats().streamedTextures, 0u);
+	}
+
+	// 新しいタイルヒープは、その大きさの要求を必ず 1 範囲で受け取れる。OffsetAllocator は要求をビンへ切り上げるので、
+	// ヒープを要求と同じ大きさにすると 197 のような半端な数が入らない(以前は ZEN_ASSERT で落ちた)。
+	TEST(TextureStreamerTileHeap, FreshHeapAlwaysFitsItsRequest)
+	{
+		{
+			// 前提の確認: 要求と同じ大きさのヒープには入らない数がある(この性質が無くなったらテストの意味も変わる)。
+			OffsetAllocator::Allocator exact{ 197, 16 };
+			EXPECT_EQ(exact.allocate(197).offset, OffsetAllocator::Allocation::NO_SPACE);
+		}
+		for (uint32_t count{ 1 }; count <= 8192; ++count)
+		{
+			const uint32_t heapTiles{ TextureStreamer::TileHeapSizeFor(count) };
+			ASSERT_GE(heapTiles, count);
+			ASSERT_LE(heapTiles, (std::max)(64u, count + count / 8u + 1u)) << "切り上げが大きすぎる: " << count;
+			OffsetAllocator::Allocator allocator{ heapTiles, 16 };
+			ASSERT_NE(allocator.allocate(count).offset, OffsetAllocator::Allocation::NO_SPACE) << "count=" << count;
+		}
+	}
+
+	// 4096² RGBA8(mip 0 = 1024 タイル)を最後まで読み込める。粗い mip が 4 MB のヒープに端数を残すので、mip 1(256 タイル)は
+	// 端数を埋めた残り(216 など半端な数)を新しいヒープへ置く。以前はそのヒープを残りと同じ大きさで作り、ビンへ切り上がった
+	// 要求が入らず AllocateRange の ZEN_ASSERT で落ちた(4K が多いシーンで発生)。
+	TEST_F(TextureStreamerTest, StreamsLargeMipWhoseRestSpillsIntoAnOddSizedHeap)
+	{
+		constexpr uint32_t kLargeSize{ 4096 };
+		constexpr uint32_t kLargeMips{ 13 };
+		const std::vector<std::byte> pixels{ MakeMipChain(kLargeSize, kLargeMips) };
+		const TextureStreamer::Created created{ Create(pixels, kLargeSize, kLargeMips) };
+		ASSERT_TRUE(created.texture.IsValid());
+		ASSERT_TRUE(_streamer->IsStreamed(created.srvIndex));
+		for (int32_t frame{ 0 }; frame < 64 && _streamer->GetTextureState(created.srvIndex).residentTopMip > 0; ++frame)
+		{
+			_streamer->RequestByScreenSize(created.srvIndex, static_cast<float>(kLargeSize));
+			Frame();
+		}
+		ASSERT_EQ(_streamer->GetTextureState(created.srvIndex).residentTopMip, 0u);
+		EXPECT_EQ(ReadMipFirstTexel(created.texture, 0), 0u) << "mip 0 の内容が読み込まれていない";
 	}
 }

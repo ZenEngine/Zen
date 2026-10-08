@@ -58,6 +58,10 @@ namespace zen
 		// エフェクトの粒の帯(Ribbon Renderer)。VS はエンジン共有(Passes.EffectRibbon / VsEffectRibbon)、PS は ParticleSprite と同じ。
 		// ステートは ParticleSprite と同じ(cull None)。
 		ParticleRibbon,
+		// レイトレのヒット面を UV 空間に焼く(Docs/Design/RtSurfaceBake.md)。**コンピュート PSO**(バイトコード =
+		// MaterialSurfaceBakeComputeStage<M> の CS。cook 産・全ブレンドモード)。消費 = RtSurfaceBakeCache。既定 PSO は無い
+		// (焼く CS が無いマテリアルは焼かず、RT は解析の値のまま)。
+		SurfaceBake,
 		Count,
 	};
 

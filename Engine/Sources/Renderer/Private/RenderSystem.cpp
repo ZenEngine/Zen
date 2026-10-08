@@ -216,6 +216,8 @@ namespace zen
 				}
 				if (prefetch.state != ViewPrefetchState::Waiting)
 				{
+		, _rtSurfaceBake{ *_device, _shaders, _materials }
+		, _transientPool{ *_device }
 					const TextureResidencySummary summary{ _renderTextures.GetStreamer().SummarizeResidency(prefetch.gate.Requests()) };
 					ZEN_LOG(LogRenderSystem, Info, u8"[prefetch] チケット {Ticket} 終端 {State}(2=揃/3=失敗混在/4=時間切れ): 要求 {Count} 件 = 揃 {Ready} / 失敗 {Failed} / 待 {Pending}",
 						it->first, static_cast<uint32_t>(prefetch.state), static_cast<uint32_t>(prefetch.gate.Requests().size()),

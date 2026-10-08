@@ -127,6 +127,7 @@ public MeshVertexAttributes LoadMeshVertexAttributes(ByteAddressBuffer vertices,
 | ラスタ(`Material.slang` VS → `MeshVsOut` → `MeshSurfaceContext`) | VS で `LoadMeshVertexAttributes`、補間子 `color0 : COLOR0` / `uv1 : TEXCOORD3`。微分 = ddx/ddy |
 | VisBuffer リゾルブ(`VisBufferResolve.slang`) | 三角形の 3 頂点を取得 → 重心補間。uv1 の微分 = 重心の解析的微分(uv0 と同じ式) |
 | メッシュレットのマスク(`VisBufferRaster.slang` MS → `VisBufferRasterMask.slang`) | MS で取得、マスクの補間子に足す(マスクが頂点カラーの α や UV1 のテクスチャを読めるように) |
+| (2026-10-09 追記)同上のワールド座標 | MS の `positionWorld` をマスクの補間子 `positionWS` に足す(マスクが World Position ノードを読めるように。視線・法線はマスクで使えない = コンパイルエラー。UeSceneComparison_Findings.md F-020) |
 | インポスタのマスク(`ImpostorResolve.slang`) | 既定値(インポスタは焼いた絵) |
 | 粒子(`EffectParticleMaterial.slang`)・水(`WaterMaterial.slang`)・地形(`TerrainResolve.slang`) | 既定値(色 = 白・uv1 = uv0・微分 = uv0 の微分) |
 

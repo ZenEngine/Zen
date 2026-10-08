@@ -7,6 +7,7 @@
 #include <ZnCore/Containers/Span.h>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace zen
@@ -93,6 +94,18 @@ namespace zen
 		}
 
 		/**
+		/**
+		* ブロックの書き換えの版(登録・その場の書き換えのたびに増える。0 = 一度も書かれていない)。
+		* ブロックの中身から作る派生物(RT のヒット面の焼き = RtSurfaceBakeCache)が、作り直しの要否を判定する。
+		*/
+		[[nodiscard]] uint64_t BlockRevision(uint32_t offset) const noexcept
+		{
+			const auto it{ _blockRevisions.find(offset) };
+			return it != _blockRevisions.end() ? it->second : 0;
+		}
+		/** 直近の Flush の時点の版(これ以下の版の書き換えは GPU のバッファへ写すパスが積まれている)。 */
+		[[nodiscard]] uint64_t FlushedRevision() const noexcept { return _flushedRevision; }
+
 		* 追記分(成長時は全量)を DEFAULT ヒープバッファへコピーするパスを graph へ積む。
 		* 読みパスより前に呼ぶこと。追記ゼロなら何も積まない。
 		*/
@@ -152,3 +165,6 @@ namespace zen
 	*/
 	ZNRENDERER_API uint32_t DeclareMaterialBufferRead(RenderGraphBuilder& builder, const MaterialBufferRef& ref);
 }
+		std::unordered_map<uint32_t, uint64_t> _blockRevisions{}; // ブロック先頭 → 版(BlockRevision)
+		uint64_t _revision{ 0 };        // 最後に配った版
+		uint64_t _flushedRevision{ 0 }; // 直近の Flush 時点の _revision

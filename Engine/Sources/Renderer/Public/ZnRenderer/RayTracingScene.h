@@ -12,6 +12,7 @@ namespace zen
 	class SkinningFeature;
 	class RenderGraph;
 	class RenderMeshSystem;
+	class RtSurfaceBakeCache;
 	class StaticMeshRenderResource;
 
 	/**
@@ -40,7 +41,7 @@ namespace zen
 		static constexpr const char8_t* kFeatureName{ u8"RayTracingScene" };
 
 		/**
-		* ヒットシェーディングテーブルの 1 エントリ(GPU 64B)。ZnShaders/Scene/RayTracing.slang の RtShadeEntry と一致させること。
+		* ヒットシェーディングテーブルの 1 エントリ(GPU 80B)。ZnShaders/Scene/RayTracing.slang の RtShadeEntry と一致させること。
 		* *Ref はマテリアルのパラメータブロック(materialParamOffset)からのバイトオフセット(kNoRef = 無し)で、
 		* RT は実行時にブロックを読む(Docs/Design/RayTracing.md §2.1)。
 		*/
@@ -60,8 +61,13 @@ namespace zen
 			uint32_t baseColorTextureRef{ kNoRef };
 			uint32_t baseColorFactorRef{ kNoRef };
 			float baseColorConstant[3]{ 1.0f, 1.0f, 1.0f };
+			// マテリアルのヒット面を焼いたテクスチャ(RtSurfaceBake.md §3.6。kShadeFlagBaked のときだけ有効)。
+			uint32_t bakedBaseSrv{ 0xFFFFFFFFu };       // A: リニアのベースカラー + 不透明度
+			uint32_t bakedEmissiveSrv{ 0xFFFFFFFFu };   // B: 発光
+			uint32_t bakedRoughMetalSrv{ 0xFFFFFFFFu }; // C: 粗さ・金属・AO
+			uint32_t bakedReserved{ 0 };
 		};
-		static_assert(sizeof(ShadeEntry) == 64);
+		static_assert(sizeof(ShadeEntry) == 80);
 
 		static constexpr uint32_t kNoRef{ 0xFFFFFFFFu };
 		/** materialFlags bit0: ブロックが既定マテリアルレイアウト(GpuMaterial 32B)。パストレーサが粗さ・金属度も読む。 */
@@ -87,6 +93,17 @@ namespace zen
 		static constexpr uint32_t kShadeFlagTwoSided{ 1u << 7 };
 		/** materialFlags bit6: 肌(サブサーフェス)。パストレーサが体積内のランダムウォークを行う。 */
 		static constexpr uint32_t kShadeFlagSubsurface{ 1u << 6 };
+		/**
+		* materialFlags bit10: マテリアルのヒット面を焼いたテクスチャがある(bakedBaseSrv 他)。RT はベースカラー・発光・粗さ・金属・
+		* マスクを所在の解析ではなくこれから読む(RtSurfaceBake.md §3.6)。bit11: 焼いた面を UV1 で引く(グラフが UV1 だけを読む)。
+		*/
+		static constexpr uint32_t kShadeFlagBaked{ 1u << 10 };
+		static constexpr uint32_t kShadeFlagBakedUv1{ 1u << 11 };
+		/**
+		* materialFlags bit12: 半透明(Translucent/Additive)。レイは素通りする(候補を確定しない)。ラスタでも半透明は影を落とさず
+		* G-Buffer に載らないので、それと揃える(窓・ショーケースのガラスが GI と RT 反射の光を遮らない)。
+		*/
+		static constexpr uint32_t kShadeFlagTranslucent{ 1u << 12 };
 		/** materialFlags bit16..23: 肌のプロファイルの枠番号(シーンの表。bit6 が立っているときだけ意味を持つ)。 */
 		static constexpr uint32_t kShadeSubsurfaceSlotShift{ 16 };
 
@@ -123,6 +140,14 @@ namespace zen
 		*/
 		void Update(RenderGraph& graph, const MeshFeature& meshes, SkinningFeature* skinning = nullptr);
 
+		/**
+		* マテリアルのヒット面の焼き(RtSurfaceBake.md)。Update がエントリのマテリアルを要求し、焼くパスを積む。
+		* null = 焼かない(RT は解析の値)。RenderScene が RenderSystem の共有キャッシュを渡す。
+		*/
+		void SetSurfaceBake(RtSurfaceBakeCache* bake) noexcept { _surfaceBake = bake; }
+		/** Time を読むマテリアルを焼く時刻(秒。描画の view の時刻。次の Update の焼きから使う)。 */
+		void SetSurfaceBakeTime(float seconds) noexcept;
+
 		/** このフレームの TLAS/テーブルが有効か(非対応デバイス・メッシュ 0 は false)。 */
 		[[nodiscard]] bool IsReady() const noexcept { return _ready; }
 		[[nodiscard]] uint32_t TlasSrv() const noexcept { return _tlasSrv; }
@@ -148,6 +173,7 @@ namespace zen
 
 		rhi::Device& _device;
 		RenderMeshSystem& _meshSystem; // 非所有(RenderSystem が所有)。BLAS ストレージの実体
+		RtSurfaceBakeCache* _surfaceBake{ nullptr }; // 非所有(RenderSystem が所有)
 		rhi::AccelStructHandle _tlas{};
 		uint32_t _tlasCapacity{ 0 };
 		uint32_t _tlasSrv{ 0xFFFFFFFFu };

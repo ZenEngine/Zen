@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Material;
 using ZenEditor.Material.Authoring;
+using ZenEditor.Material.Compiler;
 using ZenEditor.Material.Model;
 using ZenEditor.Material.Model.Nodes;
 using ZenEditor.Operations;
@@ -203,6 +204,17 @@ namespace ZenEditor.Operations.Headless.Handlers
             if (graph == null)
             {
                 throw MaterialOperationFiles.Invalid("invalid graph", errors, context);
+            }
+            // 型の組み立てまで通す(cook と同じコンパイラ)。構造だけの検証では Float3 × Float4 のような型の誤りが保存され、
+            // そのマテリアルを使うレベルの cook で初めて失敗していた(Docs/Design/UeSceneComparison_Findings.md F-016)。
+            SlangCompileResult compiled = new SlangMaterialCompiler().Compile(graph);
+            if (compiled.HasErrors)
+            {
+                List<string> compileErrors = compiled.Diagnostics
+                    .Where(d => d.Severity == DiagnosticSeverity.Error)
+                    .Select(d => d.Node == null ? d.Message : $"{d.Node.Title}: {d.Message}")
+                    .ToList();
+                throw MaterialOperationFiles.Invalid("graph does not compile", compileErrors, context);
             }
 
             AssetId id = AssetId.New();

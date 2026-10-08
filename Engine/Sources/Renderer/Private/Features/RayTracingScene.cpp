@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/MeshStreamer.h>
 #include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/RtSurfaceBakeCache.h>
 #include <ZnMeshCook/MeshVertexPack.h> // kPackedMeshVertexHeaderBytes(量子化頂点バッファのヘッダ)
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -20,10 +21,33 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRayTracingScene, Info, All);
 
-		/** Masked で、マスクとしきい値の所在が分かっている(分からない Masked は RT では不透明 = cook が警告済み)。 */
-		[[nodiscard]] bool IsAlphaTested(const MeshMaterialBinding& binding) noexcept
+		/**
+		* Masked で、マスクを RT で評価できる = 焼いた面がある(A.a = alphaTestPasses の 0/1)か、マスクとしきい値の所在が分かっている。
+		* どちらも無い Masked は RT では不透明(cook が警告済み)。
+		*/
+		[[nodiscard]] bool IsAlphaTested(const MeshMaterialBinding& binding, const RtBakedSurface* baked) noexcept
 		{
-			return binding.masked && binding.rtOpacity.valid && binding.rtClipValue.valid;
+			return binding.masked && (baked != nullptr || (binding.rtOpacity.valid && binding.rtClipValue.valid));
+		}
+
+		/** 焼いた面をエントリへ(RtSurfaceBake.md §3.6)。UV は、グラフが UV1 だけを読むなら UV1、それ以外は UV0。 */
+		void FillBakedSurface(RayTracingScene::ShadeEntry& entry, const MeshMaterialBinding& binding, const RtBakedSurface* baked) noexcept
+		{
+			if (baked == nullptr)
+			{
+				return;
+			}
+			entry.bakedBaseSrv = baked->baseSrv;
+			entry.bakedEmissiveSrv = baked->emissiveSrv;
+			entry.bakedRoughMetalSrv = baked->roughMetalSrv;
+			entry.materialFlags |= RayTracingScene::kShadeFlagBaked;
+			const bool uv1Only{ (binding.rtSurfaceContextReads & kRtSurfaceReadUv1) != 0
+				&& (binding.rtSurfaceContextReads & kRtSurfaceReadUv0) == 0 };
+			entry.materialFlags |= uv1Only ? RayTracingScene::kShadeFlagBakedUv1 : 0u;
+			if (binding.masked)
+			{
+				entry.materialFlags |= RayTracingScene::kShadeFlagAlphaTested; // 所在が分からないマスクも焼いた A.a で抜ける
+			}
 		}
 
 		/** マテリアルの所在をシェーディングテーブルのエントリへ詰める(Docs/Design/RayTracing.md §2.1)。 */
@@ -53,8 +77,8 @@ namespace zen
 				entry.baseColorConstant[2] = baseColor.constantScale[2];
 			}
 
-			// マスクとしきい値(両方の所在が分かっているときだけアルファテストする)。
-			if (IsAlphaTested(binding))
+			// マスクとしきい値(両方の所在が分かっているときだけアルファテストする。焼いた面があれば FillBakedSurface が立てる)。
+			if (binding.masked && binding.rtOpacity.valid && binding.rtClipValue.valid)
 			{
 				flags |= RayTracingScene::kShadeFlagAlphaTested;
 				flags |= binding.rtOpacity.uvSet == 1 ? RayTracingScene::kShadeFlagOpacityUv1 : 0u;
@@ -63,6 +87,10 @@ namespace zen
 				entry.opacityFactorRef = binding.rtOpacity.factorComponentCount != 0 ? binding.rtOpacity.factorOffset : RayTracingScene::kNoRef;
 				entry.opacityConstant = binding.rtOpacity.constantScale[0];
 				entry.clipValueRef = binding.rtClipValue.factorOffset;
+			}
+			if (binding.translucent)
+			{
+				flags |= RayTracingScene::kShadeFlagTranslucent; // レイは素通り(候補として返し、確定しない)
 			}
 			if (binding.twoSided)
 			{
@@ -81,6 +109,14 @@ namespace zen
 		: _device{ device }
 		, _meshSystem{ meshSystem }
 	{
+	}
+
+	void RayTracingScene::SetSurfaceBakeTime(const float seconds) noexcept
+	{
+		if (_surfaceBake != nullptr)
+		{
+			_surfaceBake->SetTimeSeconds(seconds);
+		}
 	}
 
 	RayTracingScene::~RayTracingScene()
@@ -268,11 +304,20 @@ namespace zen
 
 			// TLAS インスタンス。InstanceID = シェーディングテーブルの先頭エントリ index。
 			// マスク(アルファテスト)のサブメッシュを含むインスタンスだけ候補をシェーダへ返す(ZnShaders.Scene.RayTracing)。
+			// 焼いた面の要求もここで行う(焼けていれば所在の分からないマスクも抜ける = ForceOpaque を付けない)。
+			const auto bakedOf = [this](const MeshMaterialBinding& binding) -> const RtBakedSurface*
+			{
+				return _surfaceBake != nullptr ? _surfaceBake->Request(binding) : nullptr;
+			};
 			bool hasAlphaTestedSubMesh{ false };
 			for (const SubMesh& subMesh : mesh->SubMeshes())
 			{
-				hasAlphaTestedSubMesh = hasAlphaTestedSubMesh
-					|| (subMesh.materialSlot < instance.slotMaterials.size() && IsAlphaTested(instance.slotMaterials[subMesh.materialSlot]));
+				if (subMesh.materialSlot < instance.slotMaterials.size())
+				{
+					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+					// 半透明も候補としてシェーダへ返す(素通りさせる)= ForceOpaque を付けない。
+					hasAlphaTestedSubMesh = hasAlphaTestedSubMesh || binding.translucent || IsAlphaTested(binding, bakedOf(binding));
+				}
 			}
 			alphaTestedInstances += hasAlphaTestedSubMesh ? 1u : 0u;
 			rhi::TlasInstance tlasInstance{};
@@ -305,10 +350,18 @@ namespace zen
 				entry.indexIs16bit = (indexSize == 2) ? 1u : 0u;
 				if (subMesh.materialSlot < instance.slotMaterials.size())
 				{
-					FillMaterialSources(entry, instance.slotMaterials[subMesh.materialSlot]);
+					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+					FillMaterialSources(entry, binding);
+					FillBakedSurface(entry, binding, bakedOf(binding)); // 返したポインタは次の Request までなので、すぐ写す
 				}
 				shadeEntries.push_back(entry);
 			}
+		}
+
+		// 要求したマテリアルのうち焼き(直し)の要るものを積む(RT のパスより前 = この graph の後段で読める)。
+		if (_surfaceBake != nullptr)
+		{
+			_surfaceBake->Record(graph);
 		}
 
 		// 参照が途絶えた BLAS の回収は冒頭の BeginBlasUpdate(所有者=RenderMeshSystem)が行う。

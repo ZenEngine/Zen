@@ -11,18 +11,19 @@ module "ZnShaders.Scene.RayTracing";
 // 記録した所在(テクスチャ × 動的係数 × 定数)をマテリアルのパラメータブロックから読み、>= しきい値で判定する
 // (Docs/Design/RayTracing.md §2.1)。ベースカラーも同じ所在の形で読む。
 //
-// テーブル 1 エントリ(64B。C++ RayTracingScene::ShadeEntry と一致):
+// テーブル 1 エントリ(80B。C++ RayTracingScene::ShadeEntry と一致):
 //   +0 vertexBufferSrv, +4 vertexOffsetBytes, +8 indexBufferSrv, +12 indexOffsetBytes,
 //   +16 indexIs16bit, +20 materialParamOffset, +24 materialFlags, +28 clipValueRef,
 //   +32 opacityTextureRef, +36 opacityFactorRef, +40 opacityConstant(float),
-//   +44 baseColorTextureRef, +48 baseColorFactorRef, +52 baseColorConstant(float3)
+//   +44 baseColorTextureRef, +48 baseColorFactorRef, +52 baseColorConstant(float3),
+//   +64 bakedBaseSrv, +68 bakedEmissiveSrv, +72 bakedRoughMetalSrv, +76 予約(焼いた面。kRtMaterialBaked のときだけ有効)
 // *Ref はパラメータブロック先頭(materialParamOffset)からのバイトオフセット(0xFFFFFFFF = 無し)。
 // テクスチャ参照欄の値は u32(0xFFFFFFFF = テクスチャ無し = 項は 1、それ以外は下位 24bit = SRV。上位 8bit は動的サンプラ)。
 
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Scene.TextureStreaming;
 
-public static const uint kRtShadeEntryBytes = 64;
+public static const uint kRtShadeEntryBytes = 80;
 public static const uint kRtInvalidIndex = 0xFFFFFFFF;
 /** materialFlags bit0: ブロックが既定マテリアルレイアウト(GpuMaterial 32B。粗さ +16 / 金属度 +20)。 */
 public static const uint kRtMaterialDefaultLayout = 1u << 0;
@@ -40,6 +41,12 @@ public static const uint kRtMaterialOpacityUv1 = 1u << 4;
 public static const uint kRtMaterialBaseColorUv1 = 1u << 5;
 /** materialFlags bit7: 両面マテリアル(布・葉)。裏面ヒットも表として扱う(RtHitIsInsideGeometry)。 */
 public static const uint kRtMaterialTwoSided = 1u << 7;
+// materialFlags bit10: マテリアルのヒット面を焼いたテクスチャがある(Docs/Design/RtSurfaceBake.md §3.6。C++ kShadeFlagBaked)。
+// ベースカラー・発光・粗さ・金属・マスクを所在の解析ではなく焼いた面から読む。bit11: 焼いた面を UV1 で引く。
+public static const uint kRtMaterialBaked = 1u << 10;
+public static const uint kRtMaterialBakedUv1 = 1u << 11;
+// materialFlags bit12: 半透明。レイは素通りする(C++ kShadeFlagTranslucent。ラスタでも影を落とさず G-Buffer に載らないのと揃える)。
+public static const uint kRtMaterialTranslucent = 1u << 12;
 /** materialFlags bit8..9: マスクのテクスチャの成分。 */
 public static const uint kRtOpacityChannelShift = 8u;
 /** 所在の無いときのベースカラー。 */
@@ -72,11 +79,17 @@ public struct RtShadeEntry
     public uint baseColorTextureRef;
     public uint baseColorFactorRef;
     public float3 baseColorConstant;
+    uint bakedBaseSrv;       // 焼いた面 A(リニアのベースカラー + 不透明度)。モジュール外からは Baked*() で引く
+    uint bakedEmissiveSrv;   // B(発光)
+    uint bakedRoughMetalSrv; // C(粗さ・金属・AO)
 
     // 資源の参照(bindless)。エントリはヒットごと = レーン間で一様でないので常に nonuniform(使う側で素の index を
     // キャストさせない = 欄は非公開)。
     public ByteAddressBuffer Vertices() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)vertexBufferSrv); }
     public ByteAddressBuffer Indices() { return nonuniform((DescriptorHandle<ByteAddressBuffer>)indexBufferSrv); }
+    public Texture2D<float4> BakedBase() { return nonuniform((DescriptorHandle<Texture2D<float4>>)bakedBaseSrv); }
+    public Texture2D<float4> BakedEmissive() { return nonuniform((DescriptorHandle<Texture2D<float4>>)bakedEmissiveSrv); }
+    public Texture2D<float4> BakedRoughMetal() { return nonuniform((DescriptorHandle<Texture2D<float4>>)bakedRoughMetalSrv); }
 };
 
 /** entryIndex = InstanceID + GeometryIndex。 */
@@ -104,6 +117,10 @@ public RtShadeEntry LoadRtShadeEntry(RtShadeTable table, uint entryIndex)
     e.baseColorTextureRef = c.w;
     e.baseColorFactorRef = d.x;
     e.baseColorConstant = asfloat(d.yzw);
+    const uint4 baked = buffer.Load4(offset + 64);
+    e.bakedBaseSrv = baked.x;
+    e.bakedEmissiveSrv = baked.y;
+    e.bakedRoughMetalSrv = baked.z;
     return e;
 }
 
@@ -167,13 +184,55 @@ float4 RtSourceTexture(ByteAddressBuffer materials, uint blockOffset, uint ref, 
     return RtSampleTexture(packedRef & 0x00FFFFFFu, textureSampler, uv, lod);
 }
 
+/** 焼いた面を引く UV(kRtMaterialBakedUv1 なら UV1 を読み直す)。kRtMaterialBaked のエントリだけが呼ぶ。 */
+float2 RtBakedUv(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0)
+{
+    return (entry.materialFlags & kRtMaterialBakedUv1) != 0 ? LoadRtTriangleUv1(entry, primitiveIndex, barycentrics) : uv0;
+}
+
+/** ヒットが焼いた面を持つか(RtSurfaceBake.md)。持たなければ発光 0・粗さ / 金属は呼び出し側の既定。 */
+public bool RtHasBakedSurface(RtShadeEntry entry)
+{
+    return (entry.materialFlags & kRtMaterialBaked) != 0;
+}
+
+/** 焼いた面の発光(シーンの放射輝度)。焼いていなければ 0。 */
+public float3 RtEvaluateEmissive(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0,
+    SamplerState textureSampler, float lod)
+{
+    if (!RtHasBakedSurface(entry))
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    const float2 uv = RtBakedUv(entry, primitiveIndex, barycentrics, uv0);
+    return entry.BakedEmissive().SampleLevel(textureSampler, uv, lod).rgb;
+}
+
+/** 焼いた面の粗さ・金属(x, y)。焼いていなければ fallback をそのまま返す。 */
+public float2 RtEvaluateRoughMetal(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0,
+    SamplerState textureSampler, float lod, float2 fallback)
+{
+    if (!RtHasBakedSurface(entry))
+    {
+        return fallback;
+    }
+    const float2 uv = RtBakedUv(entry, primitiveIndex, barycentrics, uv0);
+    return entry.BakedRoughMetal().SampleLevel(textureSampler, uv, lod).xy;
+}
+
 /**
-* ヒットのベースカラー(テクスチャ.rgb × 動的係数 × 定数)。uv0 = 呼び出し側で補間済みの UV0
-* (UV1 を読む所在なら内部で UV1 を読み直す)。所在が無い・マテリアルバッファ無しは kRtFallbackBaseColor。
+* ヒットのベースカラー。焼いた面があればそれ(マテリアルの式を UV 空間で評価した値。RtSurfaceBake.md)、無ければ所在の解析
+* (テクスチャ.rgb × 動的係数 × 定数)。uv0 = 呼び出し側で補間済みの UV0(UV1 を読むなら内部で読み直す)。
+* どちらも無い・マテリアルバッファ無しは kRtFallbackBaseColor。
 */
 public float3 RtEvaluateBaseColor(RtShadeTable table, RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0,
     SamplerState textureSampler, float lod)
 {
+    if (RtHasBakedSurface(entry))
+    {
+        const float2 bakedUv = RtBakedUv(entry, primitiveIndex, barycentrics, uv0);
+        return entry.BakedBase().SampleLevel(textureSampler, bakedUv, lod).rgb;
+    }
     if ((entry.materialFlags & kRtMaterialBaseColorValid) == 0 || table.materialParamsSrv == kRtInvalidIndex)
     {
         return kRtFallbackBaseColor;
@@ -212,7 +271,21 @@ public bool RtCandidatePassesAlphaTest(RtShadeTable table, uint entryIndex, uint
     SamplerState textureSampler)
 {
     const RtShadeEntry entry = LoadRtShadeEntry(table, entryIndex);
-    if ((entry.materialFlags & kRtMaterialAlphaTested) == 0 || table.materialParamsSrv == kRtInvalidIndex)
+    if ((entry.materialFlags & kRtMaterialTranslucent) != 0)
+    {
+        return false; // 半透明は素通り
+    }
+    if ((entry.materialFlags & kRtMaterialAlphaTested) == 0)
+    {
+        return true;
+    }
+    if (RtHasBakedSurface(entry))
+    {
+        // 焼いた A.a = マスクの判定(alphaTestPasses)の 0/1。mip 0 を双線形で読み、半分で切る。
+        const float2 bakedUv = RtBakedUv(entry, primitiveIndex, barycentrics, LoadRtTriangleUv(entry, primitiveIndex, barycentrics));
+        return entry.BakedBase().SampleLevel(textureSampler, bakedUv, 0.0).a >= 0.5;
+    }
+    if (table.materialParamsSrv == kRtInvalidIndex)
     {
         return true;
     }

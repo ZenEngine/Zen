@@ -18,6 +18,27 @@ namespace ZenEditor.Prefab.Cook
             [MarshalAs(UnmanagedType.LPUTF8Str)] string inputJsonPath,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string outputPayloadPath);
 
+        /// <summary>直前の ZenCookPrefab の失敗理由(UTF-8)。戻り値 = 長さ。buffer が null か小さければ長さだけ返す。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int ZenCookPrefabLastError(byte[]? buffer, int capacity);
+
+        /// <summary>cook ツールがこのコンポーネント型を組めるか(1 = できる)。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenCookKnowsComponentType([MarshalAs(UnmanagedType.LPUTF8Str)] string typeName);
+
+        /// <summary>直前の ZenCookPrefab が失敗した理由(未知の型名など)。無ければ空文字。</summary>
+        public static string LastError()
+        {
+            int length = ZenCookPrefabLastError(null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length + 1];
+            int written = ZenCookPrefabLastError(buffer, buffer.Length);
+            return System.Text.Encoding.UTF8.GetString(buffer, 0, System.Math.Min(written, length));
+        }
+
         // kernel32 の DLL 検索パス設定(P/Invoke)。**[DllImport] を外さないこと** — extern 宣言だけ残ると
         // コンパイルは警告(CS0626)で通るが、呼んだ瞬間に実行時例外になり prefab cook が全滅する
         // (cook-on-resolve が失敗 → RegisterAssetPath 未送信 → Prefab エディタのビューポートが空になる)。
@@ -43,3 +64,16 @@ namespace ZenEditor.Prefab.Cook
         }
     }
 }
+
+    /// <summary>
+    /// cook ツール(Zen-PrefabCookHost.dll)がどのコンポーネント型を組めるかの問い合わせ。エディタのスキーマにある型を
+    /// cook ツールが知らないと、その型を含むレベル / Prefab の cook が「未知の型」で失敗する(テストと診断用)。
+    /// </summary>
+    public static class PrefabCookComponentTypes
+    {
+        /// <summary>cook ツールの DLL が使えるか(無ければ理由)。</summary>
+        public static bool IsAvailable(out string? error) => NativePrefabCook.IsAvailable(out error);
+
+        /// <summary>cook ツールがこの型名のコンポーネントを組めるか。</summary>
+        public static bool IsKnown(string typeName) => NativePrefabCook.ZenCookKnowsComponentType(typeName) != 0;
+    }

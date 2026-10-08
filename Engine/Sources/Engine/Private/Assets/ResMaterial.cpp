@@ -27,6 +27,7 @@ namespace zen
 		_opacityMaskClipValue = root._opacityMaskClipValue;
 		_twoSided = root._twoSided;
 		_usesSubsurface = root._usesSubsurface;
+		_surfaceContextReads = root._surfaceContextReads; // 同じグラフ = 同じ文脈
 		_subsurfaceProfile = root._subsurfaceProfile;         // 同じブロックのレイアウト = 同じ欄。インスタンスの上書きは Link が後から載せる
 		_subsurfaceProfileOffset = root._subsurfaceProfileOffset;
 		std::copy(std::begin(root._rtSources), std::end(root._rtSources), std::begin(_rtSources)); // 同じ表 = 同じ所在
@@ -38,6 +39,7 @@ namespace zen
 		_hasVertexShader = root._hasVertexShader;
 		_hasForwardShader = root._hasForwardShader;
 		_hasParticleShader = root._hasParticleShader;
+		_hasSurfaceBakeShader = root._hasSurfaceBakeShader;
 		_fromProduct = false; // DXIL を持たない = evict 対象外(根の常駐に従う)
 	}
 
@@ -448,6 +450,11 @@ namespace zen
 		{
 			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.particleShaderChunk], _particleShader);
 		}
+		// RT のヒット面を焼く CS(全モード・任意。RtSurfaceBake.md)。無ければ焼かない(RT は解析の値のまま)。
+		if (product.surfaceBakeShaderChunk < ctx.header.bulkChunks.size())
+		{
+			(void)ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.surfaceBakeShaderChunk], _surfaceBakeShader);
+		}
 		// 生成 VS(WPO のみ)。空 = 共有 VS(VsMeshGBufferMaterial)= 従来どおり。
 		if (product.vertexShaderChunk < ctx.header.bulkChunks.size())
 		{
@@ -590,6 +597,7 @@ namespace zen
 		_opacityMaskClipValue = product.opacityMaskClipValue;
 		_twoSided = (product.flags & kMaterialProductFlagTwoSided) != 0;
 		_usesSubsurface = (product.flags & kMaterialProductFlagUsesSubsurface) != 0;
+		_surfaceContextReads = product.surfaceContextReads;
 		_subsurfaceProfile = product.subsurfaceProfile;
 		_subsurfaceProfileOffset = subsurfaceProfileOffset;
 		// チャンク存在フラグを確定する(バイト列の empty() は EvictBulk 後に偽陽性になるため、
@@ -603,6 +611,7 @@ namespace zen
 		_hasVertexShader = !_vertexShader.empty();
 		_hasForwardShader = !_forwardShader.empty();
 		_hasParticleShader = !_particleShader.empty();
+		_hasSurfaceBakeShader = !_surfaceBakeShader.empty();
 		return true;
 	}
 }

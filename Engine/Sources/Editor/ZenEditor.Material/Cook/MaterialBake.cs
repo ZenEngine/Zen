@@ -63,6 +63,9 @@ namespace ZenEditor.Material.Cook
         /// </summary>
         public byte[]? ParticleShader { get; init; }
 
+        /// <summary>レイトレのヒット面を焼く CS(RtSurfaceBake.md)。コンパイルに失敗したら null + 警告(RT は解析の値に戻る)。</summary>
+        public byte[]? SurfaceBakeShader { get; init; }
+
         /// <summary>cook を止めない問題(粒用 PS のコンパイル失敗など)。</summary>
         public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 
@@ -125,6 +128,9 @@ namespace ZenEditor.Material.Cook
 
         // SingleLayerWater のエントリ(OceanWaterPixelStage。product 上は forward chunk に載る)。
         public const string WaterEntryPoint = "PsMaterialWater";
+
+        // レイトレのヒット面を UV 空間に焼く CS(MaterialSurfaceBakeComputeStage。Docs/Design/RtSurfaceBake.md)。全ブレンドモードで焼く。
+        public const string SurfaceBakeEntryPoint = "CsMaterialSurfaceBake";
 
         // 生成ソース+エントリ → DXIL のメモ。同じ親から作られたインスタンスを複数焼くとき、
         // 生成ソースは全て同一(パラメータ値はソースに焼かれない)なので slangc 起動が 1 回で済む。
@@ -235,6 +241,8 @@ namespace ZenEditor.Material.Cook
                     errors = new[] { $"Material water PS のコンパイルに失敗: {waterLog}" };
                     return false;
                 }
+                var waterWarnings = new List<string>(RtSourceWarnings(compiled));
+                byte[]? waterSurfaceBake = CompileSurfaceBake(compiled, waterWarnings);
                 result = new MaterialBakeResult
                 {
                     Compiled = compiled,
@@ -246,6 +254,8 @@ namespace ZenEditor.Material.Cook
                     PixelShader = null,
                     ResolveShader = null,
                     ForwardShader = waterDxil,
+                    SurfaceBakeShader = waterSurfaceBake,
+                    Warnings = waterWarnings,
                     ShadowShader = null,
                     ShadowDistanceShader = null,
                     VisBufferMaskShader = null,
@@ -290,6 +300,7 @@ namespace ZenEditor.Material.Cook
                 {
                     warnings.Add($"Material particle PS のコンパイルに失敗(エフェクトの粒は組み込みスプライトで描かれます): {particleLog}");
                 }
+                byte[]? translucentSurfaceBake = CompileSurfaceBake(compiled, warnings);
                 result = new MaterialBakeResult
                 {
                     Compiled = compiled,
@@ -302,6 +313,7 @@ namespace ZenEditor.Material.Cook
                     ResolveShader = null,
                     ForwardShader = forwardDxil,
                     ParticleShader = particleDxil,
+                    SurfaceBakeShader = translucentSurfaceBake,
                     Warnings = warnings,
                     ShadowShader = null,
                     ShadowDistanceShader = null,
@@ -370,6 +382,8 @@ namespace ZenEditor.Material.Cook
                 }
             }
 
+            var opaqueWarnings = new List<string>(RtSourceWarnings(compiled));
+            byte[]? opaqueSurfaceBake = CompileSurfaceBake(compiled, opaqueWarnings);
             result = new MaterialBakeResult
             {
                 Compiled = compiled,
@@ -378,6 +392,7 @@ namespace ZenEditor.Material.Cook
                 Textures = textures,
                 Collections = collections,
                 SubsurfaceProfileOffset = subsurfaceProfileOffset,
+                SurfaceBakeShader = opaqueSurfaceBake,
                 PixelShader = dxil,
                 ResolveShader = resolveDxil,
                 ForwardShader = null,
@@ -386,7 +401,7 @@ namespace ZenEditor.Material.Cook
                 VisBufferMaskShader = visBufferMaskDxil,
                 VertexShader = vertexDxil,
                 SourceHash = AssetHash.OfStringHex(compiled.Source),
-                Warnings = RtSourceWarnings(compiled),
+                Warnings = opaqueWarnings,
             };
             errors = Array.Empty<string>();
             return true;
@@ -401,13 +416,40 @@ namespace ZenEditor.Material.Cook
             var warnings = new List<string>();
             if (!compiled.RtBaseColor.Supported)
             {
-                warnings.Add($"レイトレースのベースカラーを表せない式です(RT では灰色で描かれます): {compiled.RtBaseColor.Reason}");
+                warnings.Add($"レイトレースのベースカラーを表せない式です(RT のヒット面の焼きが済むまでは灰色): {compiled.RtBaseColor.Reason}");
             }
             if (compiled.BlendMode == MaterialBlendMode.Masked && !compiled.RtOpacity.Supported)
             {
                 warnings.Add($"レイトレースのマスクを表せない式です(RT では不透明として当たります): {compiled.RtOpacity.Reason}");
             }
             return warnings;
+        }
+
+        /// <summary>
+        /// レイトレのヒット面を焼く CS をコンパイルする(RtSurfaceBake.md)。失敗は警告にして null(マテリアル自体は使え、
+        /// RT は解析の値に戻る)。焼きで中立の値になる文脈を読むなら、近似であることも警告に出す(§5)。
+        /// </summary>
+        private static byte[]? CompileSurfaceBake(SlangCompileResult compiled, List<string> warnings)
+        {
+            byte[]? dxil = CompileCached(ComposeSurfaceBakeShaderSource(compiled), SurfaceBakeEntryPoint, out string log);
+            if (dxil == null)
+            {
+                warnings.Add($"RT のヒット面を焼く CS のコンパイルに失敗(RT は解析の値で描かれます): {log}");
+                return null;
+            }
+            var approximated = new List<string>();
+            SurfaceContextReads reads = compiled.ContextReads;
+            if (reads.HasFlag(SurfaceContextReads.Time)) { approximated.Add("Time(焼いた時刻の値)"); }
+            if (reads.HasFlag(SurfaceContextReads.VertexColor)) { approximated.Add("Vertex Color(1)"); }
+            if (reads.HasFlag(SurfaceContextReads.WorldPosition)) { approximated.Add("World Position(原点)"); }
+            if (reads.HasFlag(SurfaceContextReads.ViewDirection)) { approximated.Add("View Direction(+Z)"); }
+            if (reads.HasFlag(SurfaceContextReads.Normal)) { approximated.Add("Vertex Normal(+Z)"); }
+            if (reads.HasFlag(SurfaceContextReads.Uv0) && reads.HasFlag(SurfaceContextReads.Uv1)) { approximated.Add("UV0 と UV1 の両方(同じ座標で焼く)"); }
+            if (approximated.Count > 0)
+            {
+                warnings.Add("RT のヒット面の焼きでは次の文脈を中立の値で評価します(近似): " + string.Join(", ", approximated));
+            }
+            return dxil;
         }
 
         /// <summary>解析結果 → product の所在 1 件(Supported でなければ status = 0)。</summary>
@@ -457,6 +499,7 @@ namespace ZenEditor.Material.Cook
             uint vertexChunk = bake.VertexShader != null ? nextChunk++ : 0xFFFFFFFFu;
             uint forwardChunk = bake.ForwardShader != null ? nextChunk++ : 0xFFFFFFFFu;
             uint particleChunk = bake.ParticleShader != null ? nextChunk++ : 0xFFFFFFFFu;
+            uint surfaceBakeChunk = bake.SurfaceBakeShader != null ? nextChunk++ : 0xFFFFFFFFu;
             var product = new ZenEditor.Generated.Cpp.MaterialProductWriter
             {
                 SourceHash = bake.SourceHash,
@@ -465,6 +508,9 @@ namespace ZenEditor.Material.Cook
                 ResolveShaderChunk = resolveChunk,
                 ForwardShaderChunk = forwardChunk,
                 ParticleShaderChunk = particleChunk,
+                SurfaceBakeShaderChunk = surfaceBakeChunk,
+                // 焼きで中立の値になる文脈の印(C++ kMaterialSurfaceRead*。SurfaceContextReads と同じビット)。
+                SurfaceContextReads = (byte)bake.Compiled.ContextReads,
                 ShadowShaderChunk = shadowChunk,
                 ShadowDistanceShaderChunk = shadowDistanceChunk,
                 VisBufferMaskShaderChunk = visBufferMaskChunk,
@@ -557,6 +603,10 @@ namespace ZenEditor.Material.Cook
             if (bake.ParticleShader != null)
             {
                 bulk.Add(new(bake.ParticleShader, ContentAddressed: true)); // Translucent/Additive のみ(particleChunk。エフェクトの粒)
+            }
+            if (bake.SurfaceBakeShader != null)
+            {
+                bulk.Add(new(bake.SurfaceBakeShader, ContentAddressed: true)); // 全モード(surfaceBakeChunk。RT のヒット面の焼き)
             }
             // CAS の場所は「最終的にこのファイルが置かれるディレクトリ」= outputPath のディレクトリ
             // (atomic publish の temp も同ディレクトリ内で rename されるので一致する)。
@@ -998,6 +1048,21 @@ namespace ZenEditor.Material.Cook
         /// (VisBuffer をデコードしてインターポラントを復元し、同一の evalSurface で G-Buffer を UAV で書く)。
         /// numthreads はテンプレートの kVisBufferResolveGroupSize(64 = 16 quad。コンピュート微分の 1D quad 配置)と一致させる。
         /// </summary>
+        private static string ComposeSurfaceBakeShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.MaterialSurfaceBake;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[numthreads(8, 8, 1)]");
+            sb.AppendLine("[shader(\"compute\")]");
+            sb.AppendLine($"void {SurfaceBakeEntryPoint}(uint3 dispatchThreadId : SV_DispatchThreadID)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    MaterialSurfaceBakeComputeStage<{compiled.MaterialTypeName}>(dispatchThreadId.xy);");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
         private static string ComposeResolveShaderSource(SlangCompileResult compiled)
         {
             var sb = new StringBuilder();

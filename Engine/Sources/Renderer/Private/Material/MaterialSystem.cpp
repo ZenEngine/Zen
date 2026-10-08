@@ -77,6 +77,7 @@ namespace zen
 			desc.debugName = u8"MaterialSystemBuffer";
 			_buffer = _device.CreateBuffer(desc);
 			_capacityBytes = newCapacity;
+		_blockRevisions[offset] = ++_revision;
 			_bufferAccess = rhi::PipelineAccess::Undefined; // 新規バッファ = 未使用
 			_trackedGraphId = 0;                             // 旧バッファの追跡は無効(同一グラフ内で再生成しても再 import)
 			fullUpload = true;
@@ -88,6 +89,7 @@ namespace zen
 		const size_t bytes{ _blob.size() - dstOffset };
 		if (bytes == 0)
 		{
+		_blockRevisions[offset] = ++_revision;
 			return;
 		}
 
@@ -98,6 +100,8 @@ namespace zen
 		{
 			if (staging.buffer.IsValid()) { _device.DestroyBuffer(staging.buffer); }
 			rhi::BufferDesc desc{};
+		// ここまでの書き換えは下のコピーで GPU へ届く(差分 0 で早期に戻る場合も、既に届いている)。
+		_flushedRevision = _revision;
 			desc.sizeInBytes = bytes + bytes / 2;
 			desc.usage = rhi::BufferUsage::CopySrc;
 			desc.memory = rhi::MemoryAccess::Upload;

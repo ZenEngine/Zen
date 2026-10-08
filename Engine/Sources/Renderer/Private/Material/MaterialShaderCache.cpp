@@ -194,6 +194,18 @@ namespace zen
 		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
 		bool mirrored, bool twoSided) const
 	{
+		if (path == MaterialVertexPath::SurfaceBake)
+		{
+			// RT のヒット面の焼き: **コンピュート PSO**(RtSurfaceBakeCache が MI ごとのパラメータブロックで dispatch する)。
+			if (MaterialDxilShaderKind(psBytecode) != kDxilShaderKindCompute)
+			{
+				return rhi::PipelineHandle{}; // 壊れた成果物 = 焼かない(RT は解析の値のまま)
+			}
+			rhi::ComputePipelineDesc computeDesc{};
+			computeDesc.computeShader = psBytecode;
+			computeDesc.debugName = debugName;
+			return _device.CreateComputePipeline(computeDesc);
+		}
 		if (path == MaterialVertexPath::VisBufferResolve)
 		{
 			// VisBuffer マテリアルリゾルブ: **コンピュート PSO**(バイトコード = VisBufferResolveComputeStage<M> の CS)。

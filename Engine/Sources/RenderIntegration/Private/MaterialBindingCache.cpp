@@ -353,6 +353,14 @@ namespace zen
 		binding.usesVertexStage = material.UsesVertexStage();
 		const Span<const std::byte> vertexShader{ material.VertexShader() };
 
+		// RT のヒット面を焼く CS(全ブレンドモード。RtSurfaceBake.md)。DXIL は下の EvictCpuBulk で解放されるのでここで PSO 化する。
+		// 焼くのは RtSurfaceBakeCache(RT のシーンが使うマテリアルだけ、paramOffset のブロックで)。
+		if (material.HasSurfaceBakeShader())
+		{
+			binding.rtSurfaceBakePipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.SurfaceBakeShader(), MaterialVertexPath::SurfaceBake);
+			binding.rtSurfaceContextReads = material.SurfaceContextReads();
+		}
 		// ---- 半透明(Translucent/Additive)と SingleLayerWater: forward PSO だけを結線し、
 		//      G-Buffer 系は作らない(pipeline を無効のままにする = MeshFeature が GBuffer/シャドウ
 		//      提出をスキップし、MeshletPathSupported が false へ倒れる。TranslucencyPass.md §5)。

@@ -85,9 +85,10 @@ namespace ZenEditor.Core.Assets
         /// シーンとしてインポートする(Import Into Level 用)。<see cref="ImportIntoAsync"/> と同じく
         /// 生成メッシュを対象フォルダへ採用するのに加え、ツールが出力したシーンマニフェスト
         /// (scene.json: ノード配置・マテリアル定義)と「出力ファイル名 → 採用仮想パス」の対応を返す。
-        /// 失敗時 null。マニフェスト無しのソース(非 FBX 等)は Manifest=null で採用結果のみ返す。
+        /// 失敗(ソースが無い・インポータが無い・外部ツールの失敗・マニフェストが無い/読めない)は理由付きの
+        /// <see cref="AssetImportException"/>。null は返さない。
         /// </summary>
-        System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
+        System.Threading.Tasks.Task<SceneImportOutcome> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null);
 
         /// <summary>
         /// 対象フォルダの native-opaque アセット(外部ツール出力=C# で round-trip できないもの)を、
@@ -364,11 +365,16 @@ namespace ZenEditor.Core.Assets
             return ImportInto(targetFolderVirtual, sourceAbsolutePath, options);
         }
 
-        public async System.Threading.Tasks.Task<SceneImportOutcome?> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
+        public async System.Threading.Tasks.Task<SceneImportOutcome> ImportSceneAsync(string targetFolderVirtual, string sourceAbsolutePath, object? options = null)
         {
-            if (!File.Exists(sourceAbsolutePath) || _importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
+            if (!File.Exists(sourceAbsolutePath))
             {
-                return null;
+                throw new AssetImportException($"Source file not found: {sourceAbsolutePath}");
+            }
+            if (_importers.FindImporter(sourceAbsolutePath) is not IExternalAssetImporter external)
+            {
+                throw new AssetImportException(
+                    $"No scene importer for '{Path.GetExtension(sourceAbsolutePath)}' files: {sourceAbsolutePath}");
             }
             options = ResolveOptions(external, sourceAbsolutePath, options);
             ExternalImportCommand cmd = external.BuildCommand(new AssetImportContext
@@ -376,17 +382,21 @@ namespace ZenEditor.Core.Assets
                 SourcePath = sourceAbsolutePath,
                 Options = options,
             });
-            if (!(await RunExternalAsync(cmd)).Success)
+            AssetImportResult run = await RunExternalAsync(cmd);
+            if (!run.Success)
             {
-                return null;
+                // 出力ディレクトリは調べられるように残す(場所はメッセージに入れる)
+                throw new AssetImportException(
+                    $"Importer failed for {sourceAbsolutePath}: {string.Join("; ", run.Errors)} (output: {cmd.OutputDirectory})");
             }
 
-            FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(
-                Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName));
+            string manifestPath = Path.Combine(cmd.OutputDirectory, FbxSceneManifest.FileName);
+            FbxSceneManifest? manifest = FbxSceneManifest.TryLoad(manifestPath);
             if (manifest == null)
             {
                 try { Directory.Delete(cmd.OutputDirectory, recursive: true); } catch (IOException) { }
-                return null;
+                throw new AssetImportException(
+                    $"The importer wrote no readable scene manifest ({FbxSceneManifest.FileName}) for {sourceAbsolutePath}");
             }
 
             // skeleton/clip 等の .znasset のみ採用(メッシュは geometry artifact → C# composer)。
@@ -788,7 +798,9 @@ namespace ZenEditor.Core.Assets
             }
             if (!File.Exists(cmd.ExecutablePath))
             {
-                return AssetImportResult.Fail($"Importer executable not found: {cmd.ExecutablePath}");
+                return AssetImportResult.Fail(Path.IsPathRooted(cmd.ExecutablePath)
+                    ? $"Importer executable not found: {cmd.ExecutablePath}"
+                    : EngineTools.MissingToolMessage(cmd.ExecutablePath)); // EngineTools.ResolveTool が解決できなかった
             }
             try
             {
@@ -880,7 +892,9 @@ namespace ZenEditor.Core.Assets
             }
             if (!File.Exists(cmd.ExecutablePath))
             {
-                return AssetImportResult.Fail($"Importer executable not found: {cmd.ExecutablePath}");
+                return AssetImportResult.Fail(Path.IsPathRooted(cmd.ExecutablePath)
+                    ? $"Importer executable not found: {cmd.ExecutablePath}"
+                    : EngineTools.MissingToolMessage(cmd.ExecutablePath)); // EngineTools.ResolveTool が解決できなかった
             }
 
             try

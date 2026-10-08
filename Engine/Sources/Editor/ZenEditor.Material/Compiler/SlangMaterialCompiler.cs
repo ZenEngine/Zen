@@ -91,6 +91,12 @@ namespace ZenEditor.Material.Compiler
         public bool TwoSided { get; init; }
 
         /// <summary>
+        /// 表面の評価(evalSurface ほか頂点段以外)が読む画素の文脈(<see cref="SurfaceContextReads"/> の組)。
+        /// レイトレのヒット面を焼くとき、これらは中立の値で評価される = 近似になる(Docs/Design/RtSurfaceBake.md §5)。
+        /// </summary>
+        public SurfaceContextReads ContextReads { get; init; }
+
+        /// <summary>
         /// 肌の拡散の分離が要るか(Shading Model が Subsurface 系で有効なとき)。ソースには焼かれず product の flags(bit1)へ載る。
         /// ランタイムは、これを持つマテリアルがシーンに無ければ分離バッファも SSS パスも作らない(SubsurfaceScattering.md §8.2)。
         /// </summary>
@@ -278,6 +284,7 @@ namespace ZenEditor.Material.Compiler
                     : graph.Output.IsClearCoatActive ? MaterialShadingModel.ClearCoat
                     : graph.Output.IsUnlitActive ? MaterialShadingModel.Unlit : MaterialShadingModel.Default,
                 UsesVertexStage = positionOffset != null,
+                ContextReads = _contextReads,
                 // 両面は水以外(半透明も cull None + 裏面の法線反転。LitTranslucency.md §2.4)。
                 TwoSided = graph.Output.TwoSided && graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater,
                 UsesSubsurface = graph.Output.IsSubsurfaceActive,
@@ -330,6 +337,25 @@ namespace ZenEditor.Material.Compiler
                 : outputPin.Owner.LowerOutput(outputPin, baseExpr);
             _loweredOutputs[outputPin] = result;
             return result;
+        }
+
+        /// <summary>頂点段以外で読んだ画素の文脈を記録する(RT の焼きの近似の印)。</summary>
+        private void NoteRead(SurfaceContextReads read)
+        {
+            if (!_vertexScope)
+            {
+                _contextReads |= read;
+            }
+        }
+
+        /// <summary>UV 直結のテクスチャは EmitExpr(tex.Uv) を通らない(sampleBindless2D(ctx, …) が ctx.uv0 を読む)ので、ここで記録する。</summary>
+        private bool NoteTextureUv(TextureSampleExpr tex)
+        {
+            if (tex.Uv is TexCoordExpr direct)
+            {
+                NoteRead(direct.Index == 0 ? SurfaceContextReads.Uv0 : SurfaceContextReads.Uv1);
+            }
+            return true;
         }
 
         public void Error(MaterialNode? node, string message) =>
@@ -390,6 +416,11 @@ namespace ZenEditor.Material.Compiler
         private int _bodyLines;
         // 頂点スコープ(evalVertex 本体)を emit 中か。Texture Sample の SampleLevel 切替に使う。
         private bool _vertexScope;
+        // マスク(alphaTestPasses 本体)を emit 中か。マスクの評価経路(VisBuffer マスク・影)は視線と法線を持たないので、
+        // それらのノードをエラーにする。
+        private bool _maskScope;
+        // 頂点段以外で読んだ画素の文脈(RT の焼きの近似の印)。
+        private SurfaceContextReads _contextReads;
 
         // Custom ノードの自由関数(登録順に customN と命名し header へ埋め込む)。
         // 登録は式の emit 順 = DAG 走査順で決定的(同じグラフ → 同じソース)。
@@ -450,6 +481,8 @@ namespace ZenEditor.Material.Compiler
             _customNames.Clear();
             _counter = 0;
             _bodyLines = 0;
+            _contextReads = SurfaceContextReads.None;
+            _maskScope = false;
 
             // ---- WPO: evalVertex の本体を独立スコープで先に出す(alphaTest と同じ流儀。パラメータ/
             //      テクスチャ登録は共有 = パラメータブロックは 1 つ)。頂点ステージには スクリーン微分が
@@ -634,7 +667,9 @@ namespace ZenEditor.Material.Compiler
             Dictionary<int, MaterialNode> alphaTestLineToNode = new();
             if (opacityMaskRoot != null && clipValueRoot != null)
             {
+                _maskScope = true;
                 string mask = EmitExpr(opacityMaskRoot);
+                _maskScope = false;
                 string clip = EmitExpr(clipValueRoot); // ParamExpr → params.pN(インライン)
                 _body.AppendLine($"    return !({mask} < {clip});  // Masked(アルファテスト。NaN は不合格側)");
                 _bodyLines++;
@@ -927,6 +962,7 @@ namespace ZenEditor.Material.Compiler
                         Error(texCoord.Source, "Texture Coordinate (UV1) は Position Offset(頂点段)では使えません。");
                         return "float2(0.0, 0.0)";
                     }
+                    NoteRead(texCoord.Index == 0 ? SurfaceContextReads.Uv0 : SurfaceContextReads.Uv1);
                     return texCoord.Index == 0 ? "ctx.uv0" : "ctx.uv1";
                 case VertexColorExpr vertexColor:
                     if (_vertexScope)
@@ -939,9 +975,39 @@ namespace ZenEditor.Material.Compiler
                             _ => "float4(1.0, 1.0, 1.0, 1.0)",
                         };
                     }
+                    NoteRead(SurfaceContextReads.VertexColor);
                     return vertexColor.Swizzle.Length == 0 ? "ctx.color0" : $"ctx.color0.{vertexColor.Swizzle}";
                 case TimeExpr:
+                    NoteRead(SurfaceContextReads.Time);
                     return "ctx.time";
+                case WorldPositionExpr worldPosition:
+                    if (_vertexScope)
+                    {
+                        Error(worldPosition.Source, "World Position は Position Offset(頂点段)では使えません。");
+                        return "float3(0.0, 0.0, 0.0)";
+                    }
+                    NoteRead(SurfaceContextReads.WorldPosition);
+                    return "ctx.positionWS";
+                case ViewDirectionExpr viewDirection:
+                    if (_vertexScope || _maskScope)
+                    {
+                        Error(viewDirection.Source, _vertexScope
+                            ? "View Direction は Position Offset(頂点段)では使えません。"
+                            : "View Direction は Opacity Mask では使えません(影の段では視点が定まらない)。");
+                        return "float3(0.0, 0.0, 1.0)";
+                    }
+                    NoteRead(SurfaceContextReads.ViewDirection);
+                    return "ctx.viewDirWS";
+                case VertexNormalExpr vertexNormal:
+                    if (_vertexScope || _maskScope)
+                    {
+                        Error(vertexNormal.Source, _vertexScope
+                            ? "Vertex Normal は Position Offset(頂点段)では使えません。"
+                            : "Vertex Normal は Opacity Mask では使えません(マスクの評価経路は法線を持たない)。");
+                        return "float3(0.0, 0.0, 1.0)";
+                    }
+                    NoteRead(SurfaceContextReads.Normal);
+                    return "ctx.normalWS";
                 case WaterInfoExpr water:
                     // 水情報はエンジンの水テンプレート(WaterMaterial.slang)が充填する = SingleLayerWater 限定。
                     if (_graph == null || _graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater)
@@ -964,7 +1030,7 @@ namespace ZenEditor.Material.Compiler
                 // ミップ選択が破綻しない。グラフで加工した UV は従来の暗黙微分版(ラスタでは正確・リゾルブでは
                 // 近似 = ノード微分か SampleLevel 強制が要る既知の残課題。REAC 2025 Capcom スライド 35 の tier 分け)。
                 // 頂点スコープ(evalVertex)には スクリーン微分が存在しないため SampleLevel(mip 0)固定版。
-                TextureSampleExpr tex => _vertexScope
+                TextureSampleExpr tex => NoteTextureUv(tex) && _vertexScope
                     ? $"sampleBindless2DLevel0(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})"
                     : tex.Uv is TexCoordExpr { Index: 0 }
                         ? $"sampleBindless2D(ctx, params.{ResolveTexture(tex)})"
@@ -1159,5 +1225,19 @@ namespace ZenEditor.Material.Compiler
 
         private static string ConvertCode(string operand, MaterialValueType from, MaterialValueType to) =>
             from == to ? operand : $"{to.SlangType()}({operand})"; // スカラ → ベクタのブロードキャスト等
+    }
+
+    /// <summary>マテリアルが読む画素の文脈(<see cref="SlangCompileResult.ContextReads"/>)。product の印と一致させる。</summary>
+    [System.Flags]
+    public enum SurfaceContextReads : byte
+    {
+        None = 0,
+        Time = 1 << 0,
+        VertexColor = 1 << 1,
+        WorldPosition = 1 << 2,
+        ViewDirection = 1 << 3,
+        Normal = 1 << 4,
+        Uv0 = 1 << 5,
+        Uv1 = 1 << 6,
     }
 }

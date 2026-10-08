@@ -142,12 +142,17 @@ namespace ZenEditor.App.Plugins.Contributions
             // 以降のマテリアル/メッシュ組み立ては件数付き確定バーで出す。
             using IProgressHandle op = _progress.Begin($"Import {baseName}");
             op.Report($"FBX を展開中… ({baseName}.fbx)");
-            using SceneImportOutcome? outcome = await _importService.ImportSceneAsync(folderVirtual, sourcePath, options);
-            if (outcome is null)
+            SceneImportOutcome imported;
+            try
             {
-                _log.Log(LogLevel.Error, $"Import Into Level: import failed for {sourcePath}(インポータ実行または採用に失敗)", category: "LogImport");
+                imported = await _importService.ImportSceneAsync(folderVirtual, sourcePath, options);
+            }
+            catch (AssetImportException ex)
+            {
+                _log.Log(LogLevel.Error, $"Import Into Level: {ex.Message}", category: "LogImport");
                 return;
             }
+            using SceneImportOutcome outcome = imported;
 
             FbxSceneManifest? manifest = outcome.Manifest;
             if (manifest is null)

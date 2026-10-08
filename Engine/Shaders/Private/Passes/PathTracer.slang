@@ -128,15 +128,16 @@ struct PtSurface
     float3 normal;     // シェーディング法線(頂点法線の重心補間。レイ側へ反転済み)
     float3 geoNormal;  // 幾何法線(三角形平面。レイ側へ反転済み)
     float3 albedo;     // ベースカラー(テクスチャ込み)
+    float3 emissive;   // 発光(マテリアルのヒット面を焼いた値。焼いていなければ 0。RtSurfaceBake.md)
     float roughness;
     float metallic;
     bool subsurface;   // 肌(体積内のランダムウォークで拡散を解く)
     uint profileSlot;  // 肌のプロファイルの枠番号
 };
 
-// ヒット点のサーフェス属性を取得する。ベースカラーはテーブルの所在から共有マテリアルバッファを読む
-// (ZnShaders.Scene.RayTracing の RtEvaluateBaseColor)。materialFlags bit0=1(既定マテリアルレイアウト
-// GpuMaterial 32B)なら粗さ・金属度もブロックから読み、それ以外(生成マテリアル)は既定の粗さ。
+// ヒット点のサーフェス属性を取得する。生成マテリアルはヒット面を焼いた値(ベースカラー・発光・粗さ・金属。RtSurfaceBake.md)、
+// 焼く前はテーブルの所在から共有マテリアルバッファを読む(ZnShaders.Scene.RayTracing の RtEvaluateBaseColor)。
+// materialFlags bit0=1(既定マテリアルレイアウト GpuMaterial 32B)なら粗さ・金属度もブロックから読み、焼いていない生成マテリアルは既定の粗さ。
 // objectToWorld = 方向(共変。ターミネータ補正の持ち上げベクトル)用 /
 // worldToObject = 法線(反変。row-vector 積 = 逆転置で非一様スケールでも正しい)用。
 PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
@@ -219,6 +220,11 @@ PtSurface FetchSurface(uint entryIndex, uint primitiveIndex, float2 bary,
         s.roughness = rm.x;
         s.metallic = rm.y;
     }
+    const float2 bakedRoughMetal = RtEvaluateRoughMetal(entry, primitiveIndex, bary, uv, gPtLinearWrap, 0.0,
+        float2(s.roughness, s.metallic));
+    s.roughness = bakedRoughMetal.x;
+    s.metallic = bakedRoughMetal.y;
+    s.emissive = RtEvaluateEmissive(entry, primitiveIndex, bary, uv, gPtLinearWrap, 0.0);
     s.roughness = max(s.roughness, kMinRoughness);
     // 肌: 表と歩数の上限があるときだけ(無ければ拡散面として描く = ぼかし無しの参照)。
     s.subsurface = (entry.materialFlags & kRtMaterialSubsurface) != 0
@@ -597,6 +603,8 @@ void CsPathTracer(uint3 dispatchThreadId : SV_DispatchThreadID)
             (float3x3)hit.worldToObject);
         const float3 v = -rayDir;
         const BsdfContext bsdf = MakeBsdfContext(surface);
+        // 発光面(焼いた発光)。発光面への光源サンプリング(NEE)は無いので、BSDF サンプルで当たった分をそのまま足す。
+        radiance += throughput * surface.emissive;
 
         if (surface.subsurface)
         {

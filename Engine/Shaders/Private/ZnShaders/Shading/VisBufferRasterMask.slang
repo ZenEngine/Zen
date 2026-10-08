@@ -26,6 +26,8 @@ public struct VisBufferMaskVertex
     // 頂点カラー / UV1(マスクが頂点カラーの α や UV1 のテクスチャを読めるように。VertexColorUv1.md §3.2)。
     public float4 color0 : MASK_COLOR0;
     public float2 uv1 : MASK_UV1;
+    // ワールド座標(マスクが World Position を読めるように。視線・法線はマスクでは使えない = コンパイラがエラーにする)。
+    public float3 positionWS : MASK_POSITIONWS;
 };
 
 public struct VisBufferMaskPrimitive
@@ -42,7 +44,8 @@ public struct VisBufferMaskPrimitive
 /**
 * マスク評価ピクセルステージ。alphaTestPasses が false の画素を discard し、通過画素は
 * payload(VisBuffer の R32_UINT 契約 = `(slot << 7 | tri) + 1`)をそのまま書く。
-* SurfaceContext は UV 系のみ実値(マスクグラフが position/normal を参照した場合は 0 = 既知の制限)。
+* SurfaceContext は UV 系・頂点カラー・ワールド座標が実値。視線・法線はマスクのグラフから読めない
+* (World Position 以外の幾何ノードはコンパイラが Opacity Mask でエラーにする)ので中立の値。
 */
 public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive)
 {
@@ -51,14 +54,14 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(primitive.paramOffsetBytes);
 
     SurfaceContext ctx;
-    ctx.positionWS = float3(0.0, 0.0, 0.0);
+    ctx.positionWS = vertex.positionWS;
     ctx.normalWS = float3(0.0, 0.0, 1.0);
     ctx.uv0 = vertex.uv0;
     ctx.viewDirWS = float3(0.0, 0.0, 1.0);
     ctx.uv0Ddx = ddx(vertex.uv0);
     ctx.uv0Ddy = ddy(vertex.uv0);
-    ctx.positionDdxWS = float3(0.0, 0.0, 0.0);
-    ctx.positionDdyWS = float3(0.0, 0.0, 0.0);
+    ctx.positionDdxWS = ddx(vertex.positionWS);
+    ctx.positionDdyWS = ddy(vertex.positionWS);
     ctx.time = primitive.timeSeconds;
     ctx.tangentWS = float4(0.0, 0.0, 0.0, 0.0); // マスク評価に接空間は不要(position/normal と同じ 0 契約)
     ctx.color0 = vertex.color0;

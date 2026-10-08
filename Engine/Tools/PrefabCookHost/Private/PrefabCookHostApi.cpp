@@ -21,11 +21,17 @@
 #include <ZnFileSystem/StructuredArchive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnJson/JsonSerializer.h>
+// Engine 以外のモジュールにあるコンポーネント(型登録を読み込ませるために各モジュールの型を 1 つずつ参照する)
+#include <ZnCamera/SpringArmComponent.h>
+#include <ZnNavigationIntegration/NavigationComponents.h>
+#include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <cstring>
 #include <utility>
+#include <string>
 #include <vector>
 
 // ツール DLL のモジュール宣言(DLL 時のメモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
@@ -43,6 +49,33 @@ namespace
 	constexpr std::u8string_view kScriptComponentTypeName{ u8"ScriptComponent" };
 
 	/**
+	/**
+	* コンポーネントを持つモジュールの型登録を確実に読み込ませる。モジュラー(Debug)ではモジュールが DLL で、
+	* シンボルを 1 つも参照しないとリンカが import を落とし、DLL が読まれず型名の解決が全て失敗する
+	* (以前は Engine だけだったため、ExposureEffect などを含むレベルの cook が「未知の型」で失敗した)。
+	* モノリシックでは依存に足した static lib のアンカー(/INCLUDE)が登録 TU を取り込む。
+	* コンポーネントを持つモジュールを増やしたら、PrefabCookHost.sharpmake.cs の依存とここに 1 行ずつ足す
+	* (ZenEditor.Tests の PrefabCookComponentTypesTests がスキーマの全コンポーネント型で確かめる)。
+	*/
+	void EnsureComponentTypesRegistered()
+	{
+		(void)&zen::EntityComponent::StaticTypeInfo();       // Engine
+		(void)&zen::ExposureEffect::StaticTypeInfo();        // RenderIntegration(ポストプロセスの効果)
+		(void)&zen::SpringArmComponent::StaticTypeInfo();    // Camera
+		(void)&zen::NavMeshBoundsComponent::StaticTypeInfo(); // NavigationIntegration
+	}
+
+	/** 直前の ZenCookPrefab が失敗した理由(ZenCookPrefabLastError で取り出す)。成功・開始時に空にする。 */
+	std::string g_lastError{};
+
+	void SetLastError(const std::string& message)
+	{
+		if (g_lastError.empty())
+		{
+			g_lastError = message; // 最初の原因を残す(後続の失敗は連鎖なので上書きしない)
+		}
+	}
+
 	* 参照プロパティ(EntityHandle / ComponentHandle)の id を、cook の 1 往復(JSON → 実体 → SaveTagged)の間だけ
 	* **ハンドルのビットにそのまま載せて運ぶ**変換器。cook host に World は無く、id を解決する相手が居ない。
 	* 読んだ id をそのまま書き戻すだけなので、実体は cook の外へ出ない(直後に破棄する)。
@@ -186,7 +219,11 @@ namespace
 		const zen::TypeInfo* type{ zen::TypeRegistry::Get().FindByName(typeName.ToView()) };
 		if (type == nullptr || !type->CanConstruct())
 		{
-			return false; // 未知型 / 生成不能はエラー(cook がバリデーションを兼ねる)
+			// 未知型 / 生成不能はエラー(cook がバリデーションを兼ねる)。どの型かを呼び出し側へ返す。
+			const std::string name{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() };
+			SetLastError(type == nullptr ? "unknown component type '" + name + "' (not registered in the cook tool)"
+				: "component type '" + name + "' cannot be constructed");
+			return false;
 		}
 
 		// 実体を 1 個組んで、JSON のフィールドを reflection で流し込む。
@@ -224,10 +261,9 @@ extern "C"
 			return 1;
 		}
 
-		// **Engine の DLL を確実にロードさせる**: コンポーネント型(TransformComponent 等)の reflection は
-		// Engine 内の静的登録で入る。Engine のシンボルを 1 つも参照しないとリンカが import を落とし、
-		// DLL がロードされず登録も走らない(= 型名の解決が全て失敗する)。
-		(void)&zen::EntityComponent::StaticTypeInfo();
+		// コンポーネントを持つモジュールの DLL を確実にロードさせる(EnsureComponentTypesRegistered)。
+		EnsureComponentTypesRegistered();
+		g_lastError.clear();
 		const char8_t* in8{ reinterpret_cast<const char8_t*>(inputJsonPath) };
 		const char8_t* out8{ reinterpret_cast<const char8_t*>(outputPayloadPath) };
 
@@ -358,3 +394,35 @@ extern "C"
 		return 0;
 	}
 }
+			if (!ok)
+			{
+				SetLastError("component '" + std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() }
+					+ "': properties do not match the type");
+			}
+
+	/**
+	* 直前の ZenCookPrefab が失敗した理由(UTF-8)を buffer へ書く(終端 NUL を含めて capacity まで)。
+	* 戻り値 = 理由の長さ(NUL を除く)。0 = 理由なし。buffer が null か小さければ長さだけ返す。
+	*/
+	__declspec(dllexport) int32_t ZenCookPrefabLastError(char* buffer, const int32_t capacity)
+	{
+		const int32_t length{ static_cast<int32_t>(g_lastError.size()) };
+		if (buffer != nullptr && capacity > length)
+		{
+			std::memcpy(buffer, g_lastError.data(), g_lastError.size());
+			buffer[length] = '\0';
+		}
+		return length;
+	}
+
+	/** cook ツールがこのコンポーネント型を組めるか(登録済みで生成できる)。1 = できる / 0 = できない。 */
+	__declspec(dllexport) int32_t ZenCookKnowsComponentType(const char* typeName)
+	{
+		if (typeName == nullptr)
+		{
+			return 0;
+		}
+		EnsureComponentTypesRegistered();
+		const zen::TypeInfo* type{ zen::TypeRegistry::Get().FindByName(zen::StringView{ reinterpret_cast<const char8_t*>(typeName) }) };
+		return type != nullptr && type->CanConstruct() ? 1 : 0;
+	}

@@ -145,6 +145,42 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
+    /// 画素のワールド座標(m。<c>ctx.positionWS</c>)。表面の評価とマスクで使える。頂点段(Position Offset)では使えない
+    /// (頂点段のコンテキストはオブジェクト空間の位置だけを持つ)。
+    /// </summary>
+    public sealed class WorldPositionExpr : MaterialExpr
+    {
+        public WorldPositionExpr()
+        {
+            Type = MaterialValueType.Float3;
+        }
+    }
+
+    /// <summary>
+    /// 画素からカメラへ向かう単位ベクトル(ワールド空間。<c>ctx.viewDirWS</c>)。表面の評価だけで使える。
+    /// マスクでは使えない(影の段では視点が定まらない)。頂点段でも使えない。
+    /// </summary>
+    public sealed class ViewDirectionExpr : MaterialExpr
+    {
+        public ViewDirectionExpr()
+        {
+            Type = MaterialValueType.Float3;
+        }
+    }
+
+    /// <summary>
+    /// 補間した頂点法線(ワールド空間・単位。法線マップを掛ける前。両面の裏側は視線側へ反転済み。<c>ctx.normalWS</c>)。
+    /// 表面の評価だけで使える(マスク・頂点段では使えない)。
+    /// </summary>
+    public sealed class VertexNormalExpr : MaterialExpr
+    {
+        public VertexNormalExpr()
+        {
+            Type = MaterialValueType.Float3;
+        }
+    }
+
+    /// <summary>
     /// 水情報(<c>GetWaterInfo().&lt;field&gt;</c>)。SingleLayerWater でのみ有効(他モードは compile error)。
     /// 値はエンジンテンプレート(WaterMaterial.slang OceanWaterPixelStage)が evalSurface の前に充填する。
     /// </summary>

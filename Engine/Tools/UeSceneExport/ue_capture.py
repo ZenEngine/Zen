@@ -1,0 +1,196 @@
+# UE で比較用の画像を撮る(Docs/Design/UeSceneComparison.md §4.3)。
+#
+# 描画が要るのでコマンドレットではなくエディタで動かす(UE の公開 Python API だけを使う):
+#   UnrealEditor.exe <uproject> -ExecutePythonScript="<this.py> --map /Game/... --cameras <cameras.json> --out <dir> [--res 1920x1080] [--warmup 600]"
+# 終わるとエディタを閉じる。人が開いているエディタとは別のプロセスで動かす。
+#
+# cameras.json: [{"name": "c01", "location_cm": [x, y, z], "rotation_deg": [pitch, yaw, roll], "fov_h_deg": 90}](UE のワールド座標)
+# 出力(<out>/<camera>/): base_color / world_normal / scene_color_hdr(SceneCapture2D・float の RT を書き出す)と lit.png(最終画像)
+# --neutral-ev X: 中立モード(露出を EV100 = X に固定・ブルーム等を切る。neutral_settings)。省略すると作者の設定のまま。
+# 失敗は capture_report.json に残す。
+
+import json
+import os
+import sys
+import traceback
+
+import unreal
+
+STATE = {}
+ERRORS = []
+
+SOURCES = [
+    ("base_color", "SCS_BASE_COLOR"),
+    ("world_normal", "SCS_NORMAL"),
+    ("scene_color_hdr", "SCS_SCENE_COLOR_HDR"),
+]
+
+
+def parse_args(argv):
+    args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--map", "--cameras", "--out"):
+            args[a[2:]] = argv[i + 1]
+            i += 2
+        elif a == "--res":
+            w, h = argv[i + 1].lower().split("x")
+            args["res"] = (int(w), int(h))
+            i += 2
+        elif a == "--neutral-ev":
+            args["neutral_ev"] = float(argv[i + 1])
+            i += 2
+        elif a in ("--warmup", "--settle"):
+            args[a[2:]] = int(argv[i + 1])
+            i += 2
+        else:
+            raise SystemExit(f"不明な引数: {a}")
+    for k in ("map", "cameras", "out"):
+        if not args[k]:
+            raise SystemExit("usage: ue_capture.py --map /Game/... --cameras <cameras.json> --out <dir>")
+    return args
+
+
+def world():
+    return unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+
+
+def console(cmd):
+    unreal.SystemLibrary.execute_console_command(world(), cmd)
+
+
+def spawn(cls, cam):
+    loc = unreal.Vector(*cam["location_cm"])
+    p, y, r = cam["rotation_deg"]
+    rot = unreal.Rotator(roll=r, pitch=p, yaw=y)
+    return unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class(cls, loc, rot, True)
+
+
+def neutral_settings(ev):
+    """中立モードの後処理: 露出を EV100 に固定(ヒストグラムの最小 = 最大。ExtendDefaultLuminanceRange が有効なので EV100 単位)、
+    ブルーム・ビネット・モーションブラー・グレイン・色収差・レンズフレアを切り、ローカル露出を中立にする。"""
+    st = unreal.PostProcessSettings()
+    values = {"auto_exposure_method": unreal.AutoExposureMethod.AEM_HISTOGRAM,
+              "auto_exposure_min_brightness": ev, "auto_exposure_max_brightness": ev, "auto_exposure_bias": 0.0,
+              "bloom_intensity": 0.0, "vignette_intensity": 0.0, "motion_blur_amount": 0.0, "film_grain_intensity": 0.0,
+              "scene_fringe_intensity": 0.0, "lens_flare_intensity": 0.0,
+              "local_exposure_highlight_contrast_scale": 1.0, "local_exposure_shadow_contrast_scale": 1.0}
+    for k, v in values.items():
+        try:
+            st.set_editor_property(k, v)
+            st.set_editor_property("override_" + k, True)
+        except Exception as e:
+            ERRORS.append({"what": "neutral " + k, "error": f"{type(e).__name__}: {e}"})
+    return st
+
+
+def spawn_neutral_volume(ev):
+    vol = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class(
+        unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0), True)
+    vol.set_editor_property("unbound", True)
+    vol.set_editor_property("priority", 100000.0)
+    vol.set_editor_property("blend_weight", 1.0)
+    vol.set_editor_property("settings", neutral_settings(ev))
+    return vol
+
+
+def capture_buffers(cam, out_dir, res):
+    actor = spawn(unreal.SceneCapture2D, cam)
+    comp = actor.get_editor_property("capture_component2d")
+    comp.set_editor_property("fov_angle", cam["fov_h_deg"])
+    comp.set_editor_property("capture_every_frame", False)
+    comp.set_editor_property("capture_on_movement", False)
+    if STATE["args"]["neutral_ev"] is not None:
+        comp.set_editor_property("post_process_settings", neutral_settings(STATE["args"]["neutral_ev"]))
+        comp.set_editor_property("post_process_blend_weight", 1.0)
+    for name, source in SOURCES:
+        try:
+            rt = unreal.RenderingLibrary.create_render_target2d(world(), res[0], res[1],
+                                                                unreal.TextureRenderTargetFormat.RTF_RGBA32F,
+                                                                unreal.LinearColor(0, 0, 0, 0), False)
+            comp.set_editor_property("texture_target", rt)
+            comp.set_editor_property("capture_source", getattr(unreal.SceneCaptureSource, source))
+            comp.capture_scene()
+            unreal.RenderingLibrary.export_render_target(world(), rt, out_dir, name)
+        except Exception as e:
+            ERRORS.append({"camera": cam["name"], "what": name, "error": f"{type(e).__name__}: {e}"})
+    unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(actor)
+
+
+def capture_lit(cam, out_dir, res):
+    actor = spawn(unreal.CameraActor, cam)
+    cc = actor.get_editor_property("camera_component")
+    cc.set_editor_property("field_of_view", cam["fov_h_deg"])
+    cc.set_editor_property("aspect_ratio", res[0] / res[1])
+    cc.set_editor_property("constrain_aspect_ratio", True)
+    STATE["lit_actor"] = actor
+    unreal.AutomationLibrary.take_high_res_screenshot(res[0], res[1], os.path.join(out_dir, "lit.png"), actor,
+                                                      False, False, unreal.ComparisonTolerance.LOW, "", 0.0, True)
+
+
+def finish():
+    with open(os.path.join(STATE["args"]["out"], "capture_report.json"), "w", encoding="utf-8") as f:
+        json.dump({"errors": ERRORS, "cameras": [c["name"] for c in STATE["cameras"]]}, f, ensure_ascii=False, indent=1)
+    unreal.unregister_slate_post_tick_callback(STATE["handle"])
+    unreal.log("[ue_capture] done")
+    unreal.SystemLibrary.quit_editor()
+
+
+def tick(_dt):
+    try:
+        STATE["frame"] += 1
+        f = STATE["frame"]
+        args = STATE["args"]
+        if f < args["warmup"]:
+            return
+        idx = STATE["index"]
+        if idx >= len(STATE["cameras"]):
+            if f >= STATE["next"]:
+                finish()
+            return
+        cam = STATE["cameras"][idx]
+        out_dir = os.path.join(args["out"], cam["name"])
+        if STATE["phase"] == "move":
+            os.makedirs(out_dir, exist_ok=True)
+            p, y, r = cam["rotation_deg"]
+            unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).set_level_viewport_camera_info(
+                unreal.Vector(*cam["location_cm"]), unreal.Rotator(roll=r, pitch=p, yaw=y))
+            STATE["phase"] = "settle"
+            STATE["next"] = f + args["settle"]
+        elif STATE["phase"] == "settle" and f >= STATE["next"]:
+            capture_buffers(cam, out_dir, args["res"])
+            capture_lit(cam, out_dir, args["res"])
+            STATE["phase"] = "lit_wait"
+            STATE["next"] = f + 60
+        elif STATE["phase"] == "lit_wait" and f >= STATE["next"]:
+            actor = STATE.pop("lit_actor", None)
+            if actor is not None:
+                unreal.get_editor_subsystem(unreal.EditorActorSubsystem).destroy_actor(actor)
+            STATE["index"] += 1
+            STATE["phase"] = "move"
+            STATE["next"] = f + 30
+    except Exception:
+        ERRORS.append({"error": traceback.format_exc()})
+        finish()
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    os.makedirs(args["out"], exist_ok=True)
+    with open(args["cameras"], encoding="utf-8") as f:
+        cameras = json.load(f)
+    unreal.EditorLoadingAndSavingUtils.load_map(args["map"])
+    # 比較の条件をそろえる: テクスチャは全ミップを読み込む
+    console("r.Streaming.FullyLoadUsedTextures 1")
+    if args["neutral_ev"] is not None:
+        spawn_neutral_volume(args["neutral_ev"])
+    STATE.update({"args": args, "cameras": cameras, "frame": 0, "index": 0, "phase": "move", "next": 0})
+    STATE["handle"] = unreal.register_slate_post_tick_callback(tick)
+
+
+try:
+    main()
+except Exception:
+    unreal.log_error("[ue_capture] failed:\n" + traceback.format_exc())
+    raise

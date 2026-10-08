@@ -96,10 +96,19 @@ namespace ZenEditor.Operations.Headless.Handlers
             bool swapping = false; // 差し替え区間に入った(旧レベル・旧生成物を消し始めた)
             try
             {
-                using SceneImportOutcome? outcome = await import.ImportSceneAsync(staging, source, options);
-                FbxSceneManifest manifest = outcome?.Manifest
-                    ?? throw new OperationException($"Import failed for {source} (importer/tool error or no scene manifest)");
-                SceneAssetComposeResult composed = await pipeline.ComposeAsync(outcome!, source, staging, progress: null);
+                SceneImportOutcome imported;
+                try
+                {
+                    imported = await import.ImportSceneAsync(staging, source, options);
+                }
+                catch (AssetImportException ex)
+                {
+                    throw new OperationException(ex.Message);
+                }
+                using SceneImportOutcome outcome = imported;
+                FbxSceneManifest manifest = outcome.Manifest
+                    ?? throw new OperationException($"Import failed for {source} (no scene manifest)");
+                SceneAssetComposeResult composed = await pipeline.ComposeAsync(outcome, source, staging, progress: null);
                 foreach (string gap in composed.KnownGaps)
                 {
                     context.Warning("known gap: " + gap);

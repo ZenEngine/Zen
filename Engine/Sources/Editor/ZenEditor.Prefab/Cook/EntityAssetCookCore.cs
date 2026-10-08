@@ -114,7 +114,9 @@ namespace ZenEditor.Prefab.Cook
                     // 診断用に中間 JSON を産物の隣へ残す(temp は finally で消える)。
                     string diagnosticPath = context.OutputPath + ".cook.json";
                     try { File.Copy(jsonPath, diagnosticPath, overwrite: true); } catch (IOException) { }
-                    return AssetCookResult.Fail($"ZenCookPrefab failed ({DescribeCode(code)}). Intermediate JSON: {diagnosticPath}");
+                    string detail = NativePrefabCook.LastError(); // どの型か等(native が最初の原因を残す)
+                    return AssetCookResult.Fail(
+                        $"ZenCookPrefab failed ({DescribeCode(code)}{(detail.Length > 0 ? ": " + detail : "")}). Intermediate JSON: {diagnosticPath}");
                 }
 
                 // native cook が吐いたタグ付きバイナリを ZPRB で包む(ロード時の version

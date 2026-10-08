@@ -49,6 +49,11 @@ namespace zen
 	void RayTracingNode::BuildGraph(RenderFrame& ctx)
 	{
 		// view ごとの仕事は無い。焼いたボリュームを後段(ライティング/デバッグ球)へ公開するだけ。
+		// マテリアルのヒット面の焼き(次の PrepareScene)が Time を読むなら、この view の時刻で焼く(RtSurfaceBake.md §3.3)。
+		if (ctx.scene != nullptr)
+		{
+			ctx.scene->GetRayTracingScene().SetSurfaceBakeTime(ctx.view.TimeSeconds());
+		}
 		ctx.Write<ProbeBakeProduct>(ProbeBakeProduct::Type{
 			ctx.scene != nullptr ? &ctx.scene->GetGiProbeVolume() : nullptr });
 	}

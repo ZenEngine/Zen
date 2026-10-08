@@ -30,6 +30,11 @@ namespace Zen
 
             // コンポーネント型(TransformComponent / StaticMeshComponent / Light…)の reflection 登録は Engine。
             conf.AddPrivateDependency<EngineProject>(target);
+            // Engine 以外でコンポーネントを持つモジュール(型登録が cook に要る。PrefabCookHostApi.cpp の
+            // EnsureComponentTypesRegistered と対。無いと ExposureEffect などを含むレベルの cook が「未知の型」で失敗する)
+            conf.AddPrivateDependency<RenderIntegrationProject>(target);
+            conf.AddPrivateDependency<CameraProject>(target);
+            conf.AddPrivateDependency<NavigationIntegrationProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<JsonProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);

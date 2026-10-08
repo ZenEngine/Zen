@@ -48,7 +48,7 @@ namespace ZenEditor.Tests
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             Assert.False(string.IsNullOrEmpty(cooked.SourceHash));
-            Assert.Equal(3, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS(Opaque はシャドウ PS 無し)
+            Assert.Equal(4, header.BulkChunks.Count); // param / GBuffer PS / VisBuffer リゾルブ PS / RT の焼き CS(Opaque はシャドウ PS 無し)
             Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk); // 0xFFFFFFFF = シャドウ PS 不在(Opaque 不変)
             Assert.Equal(0xFFFFFFFFu, cooked.ShadowDistanceShaderChunk);
 
@@ -145,7 +145,7 @@ namespace ZenEditor.Tests
 
             // Masked はシャドウ depth 用 PS(4 本目)+ポイントライト距離マップ用 PS(5 本目)+
             // VisBuffer マスクラスタ用 PS(6 本目)が bulk として焼かれる(いずれも実コンパイル済み DXIL)。
-            Assert.Equal(6, header.BulkChunks.Count);
+            Assert.Equal(7, header.BulkChunks.Count); // + RT の焼き CS(末尾)
             Assert.Equal(3u, cooked.ShadowShaderChunk);
             Assert.Equal(4u, cooked.ShadowDistanceShaderChunk);
             Assert.Equal(5u, cooked.VisBufferMaskShaderChunk);
@@ -175,7 +175,7 @@ namespace ZenEditor.Tests
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
             // bulk: param / PS / resolve + distance PS(3)+ VS(4)= 5 本。
-            Assert.Equal(5, header.BulkChunks.Count);
+            Assert.Equal(6, header.BulkChunks.Count); // + RT の焼き CS(末尾)
             Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk);        // depth-only は PS 不要(Opaque)
             Assert.Equal(3u, cooked.ShadowDistanceShaderChunk);
             Assert.Equal(0xFFFFFFFFu, cooked.VisBufferMaskShaderChunk); // Masked 専用のまま
@@ -211,7 +211,7 @@ namespace ZenEditor.Tests
 
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
-            Assert.Equal(3, header.BulkChunks.Count); // Opaque・WPO 無し = 従来どおり 3 本
+            Assert.Equal(4, header.BulkChunks.Count); // Opaque・WPO 無し = 従来の 3 本 + RT の焼き CS
             byte[] dxil = ReadBulk(header, (int)cooked.PixelShaderChunk);
             Assert.True(dxil.Length > 64);
         }
@@ -250,7 +250,7 @@ namespace ZenEditor.Tests
             // WPO 未接続の Opaque は従来どおり 3 本のまま(vertexShaderChunk = 不在)。
             var graph = new MaterialGraph();
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
-            Assert.Equal(3, header.BulkChunks.Count);
+            Assert.Equal(4, header.BulkChunks.Count); // + RT の焼き CS
             Assert.Equal(0xFFFFFFFFu, cooked.VertexShaderChunk);
         }
 
@@ -970,6 +970,40 @@ namespace ZenEditor.Tests
             }
         }
 
+        /// <summary>
+        /// レイトレのヒット面を焼く CS(Docs/Design/RtSurfaceBake.md)は全モードで焼かれ、bulk の末尾に DXIL が入る。
+        /// グラフが読む画素の文脈は印(surfaceContextReads)に入る(焼きでは中立の値 = 近似になる)。
+        /// </summary>
+        [Fact]
+        public void Cook_BakesSurfaceBakeShader_AndRecordsContextReads()
+        {
+            var graph = new MaterialGraph();
+            var position = new WorldPositionNode();
+            var time = new TimeNode();
+            var frac = new FracNode();
+            var mul = new MultiplyNode();
+            graph.Add(position);
+            graph.Add(time);
+            graph.Add(frac);
+            graph.Add(mul);
+            graph.Connect(position.Outputs[0], frac.Inputs[0]);
+            graph.Connect(frac.Outputs[0], mul.Inputs[0]);
+            graph.Connect(time.Outputs[0], mul.Inputs[1]);
+            graph.Connect(mul.Outputs[0], graph.Output.BaseColor);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal((uint)(header.BulkChunks.Count - 1), cooked.SurfaceBakeShaderChunk); // 末尾
+            byte[] dxil = ReadBulk(header, (int)cooked.SurfaceBakeShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+            Assert.Equal((byte)'X', dxil[1]);
+            Assert.Equal((byte)ZenEditor.Material.Compiler.SurfaceContextReads.Time, (byte)(cooked.SurfaceContextReads & (byte)ZenEditor.Material.Compiler.SurfaceContextReads.Time));
+            Assert.Equal((byte)ZenEditor.Material.Compiler.SurfaceContextReads.WorldPosition,
+                (byte)(cooked.SurfaceContextReads & (byte)ZenEditor.Material.Compiler.SurfaceContextReads.WorldPosition));
+            Assert.Equal(0, cooked.SurfaceContextReads & (byte)ZenEditor.Material.Compiler.SurfaceContextReads.ViewDirection);
+        }
+
         [Fact]
         public void Cook_TranslucentGraph_EmitsForwardShaderOnly()
         {
@@ -986,7 +1020,7 @@ namespace ZenEditor.Tests
 
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
 
-            Assert.Equal(3, header.BulkChunks.Count); // param / forward PS / 粒用 PS のみ
+            Assert.Equal(4, header.BulkChunks.Count); // param / forward PS / 粒用 PS / RT の焼き CS
             Assert.Equal(2, cooked.BlendMode);
             Assert.Equal(0xFFFFFFFFu, cooked.PixelShaderChunk);
             Assert.Equal(0xFFFFFFFFu, cooked.ResolveShaderChunk);
@@ -1142,6 +1176,8 @@ namespace ZenEditor.Tests
             public uint VertexShaderChunk;
             public uint ForwardShaderChunk;
             public uint ParticleShaderChunk;
+            public uint SurfaceBakeShaderChunk; // RT のヒット面の焼き CS(RtSurfaceBake.md)
+            public byte SurfaceContextReads;    // kMaterialSurfaceRead*
             public byte BlendMode;
             public byte Flags; // MaterialProduct::flags(bit0 = TwoSided / bit1 = UsesSubsurface)
             public float OpacityMaskClipValue;
@@ -1208,6 +1244,8 @@ namespace ZenEditor.Tests
                 ForwardShaderChunk = BitConverter.ToUInt32(payload, root + 60),
                 Flags = payload[root + 64],
                 ParticleShaderChunk = BitConverter.ToUInt32(payload, root + 68), // flags(u8)@64 の後の 4B 境界
+                SurfaceBakeShaderChunk = BitConverter.ToUInt32(payload, root + 140), // Field 23(Engine.schema.json の offset)
+                SurfaceContextReads = payload[root + 144],                         // Field 24
             };
             uint texOffset = BitConverter.ToUInt32(payload, root + 20);
             uint texCount = BitConverter.ToUInt32(payload, root + 24);

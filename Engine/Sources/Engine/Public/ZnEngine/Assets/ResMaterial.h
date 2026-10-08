@@ -128,6 +128,7 @@ namespace zen
 			drop(_vertexShader);
 			drop(_forwardShader);
 			drop(_particleShader);
+			drop(_surfaceBakeShader);
 			_bulkEvicted = true;
 		}
 		[[nodiscard]] bool HasBulkResident() const override
@@ -148,6 +149,7 @@ namespace zen
 				_vertexShader = std::move(other._vertexShader);
 				_forwardShader = std::move(other._forwardShader);
 				_particleShader = std::move(other._particleShader);
+				_surfaceBakeShader = std::move(other._surfaceBakeShader);
 				_bulkEvicted = false;
 			}
 		}
@@ -160,6 +162,7 @@ namespace zen
 		[[nodiscard]] bool HasVisBufferMaskPixelShader() const noexcept { return _hasVisBufferMaskShader; }
 		[[nodiscard]] bool HasForwardPixelShader() const noexcept { return _hasForwardShader; }
 		[[nodiscard]] bool HasParticlePixelShader() const noexcept { return _hasParticleShader; }
+		[[nodiscard]] bool HasSurfaceBakeShader() const noexcept { return _hasSurfaceBakeShader; }
 
 		/** 生成 PS の DXIL(空なら既定マテリアルで描く)。動的インスタンスは親のバイト列。 */
 		[[nodiscard]] Span<const std::byte> PixelShader() const
@@ -242,6 +245,19 @@ namespace zen
 			if (_dynamicParent.IsValid()) { return InstanceRoot()->ParticlePixelShader(); }
 			return Span<const std::byte>{ _particleShader.data(), _particleShader.size() };
 		}
+
+		/**
+		* レイトレのヒット面を UV 空間に焼く CS の DXIL(Docs/Design/RtSurfaceBake.md。全ブレンドモード・任意)。
+		* 空 = 焼かない(旧 cooked・コンパイル失敗。RT は rtSources の解析の値のまま)。動的インスタンスは親のバイト列。
+		*/
+		[[nodiscard]] Span<const std::byte> SurfaceBakeShader() const
+		{
+			if (_dynamicParent.IsValid()) { return InstanceRoot()->SurfaceBakeShader(); }
+			return Span<const std::byte>{ _surfaceBakeShader.data(), _surfaceBakeShader.size() };
+		}
+
+		/** グラフが読む画素の文脈(kMaterialSurfaceRead* の組)。焼きでは中立の値になる = 近似(RtSurfaceBake.md §5)。 */
+		[[nodiscard]] uint8_t SurfaceContextReads() const noexcept { return _surfaceContextReads; }
 
 		/** 半透明(Translucent/Additive)か。true なら G-Buffer 系 PS は不在で forward PS が必須。 */
 		[[nodiscard]] bool IsTranslucent() const noexcept
@@ -345,6 +361,7 @@ namespace zen
 		std::vector<std::byte> _vertexShader{};         // bulk チャンク(WPO のみ。生成 VS)
 		std::vector<std::byte> _forwardShader{};        // bulk チャンク(Translucent/Additive のみ)
 		std::vector<std::byte> _particleShader{};       // bulk チャンク(Translucent/Additive のみ・任意。エフェクトの粒用)
+		std::vector<std::byte> _surfaceBakeShader{};    // bulk チャンク(全モード・任意。RT のヒット面の焼き)
 		std::vector<std::byte> _paramBlock{};    // bulk チャンク
 		Span<const MaterialProductTexture> _textures{};     // product blob 内 view(検証済み)
 		Span<const MaterialProductParameter> _parameters{}; // product blob 内 view(検証済み)
@@ -369,6 +386,8 @@ namespace zen
 		bool _hasVertexShader{ false };
 		bool _hasForwardShader{ false };
 		bool _hasParticleShader{ false };
+		bool _hasSurfaceBakeShader{ false };
+		uint8_t _surfaceContextReads{ 0 }; // kMaterialSurfaceRead*(product。旧 cooked は 0)
 		// 根を持つマテリアル(cook 済みのインスタンス・動的インスタンス。MaterialInstance.md / DynamicMaterialInstance.md):
 		// 根(表/DXIL の持ち主・生かす)、テクスチャ上書き(Textures() と同じ並び)、値の世代。
 		ResourcePin _dynamicParent{}; // 根。同型の参照なので TResourcePtr<ResMaterial>(完全型要求)は使えない

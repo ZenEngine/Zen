@@ -57,7 +57,7 @@ RT シェーダはその所在から実行時にパラメータブロックを�
    - 今回より前の cooked(product の版・root サイズが違う)は `ProductView::Open` で弾かれ、マテリアルのロード自体が失敗する
      (product の版の変更 = 自動再 cook の対象)。RT の縮退には進まない。
    - 現形式で `rtSources` が空、または status 0 の所在は無効 = RT では灰(ベースカラー)・不透明(マスク)。
-4. **シェーディングテーブル**(`RayTracingScene::ShadeEntry` 64B = `RtShadeEntry`): `materialParamOffset` 基準の所在
+4. **シェーディングテーブル**(`RayTracingScene::ShadeEntry` 80B = `RtShadeEntry`。+64 以降は焼いた面の SRV = RtSurfaceBake.md §3.6): `materialParamOffset` 基準の所在
    (`clipValueRef` / `opacityTextureRef` / `opacityFactorRef` / `opacityConstant` / `baseColorTextureRef` / `baseColorFactorRef` /
    `baseColorConstant`)と `materialFlags`(既定レイアウト・アルファテスト・ベースカラー有効・係数 rgb・UV1・マスクの成分)。
    既定マテリアル(`GpuMaterial`)は同じ記述へ合成する(係数 = +0 の rgb、テクスチャ = +24)。
@@ -108,9 +108,12 @@ RT シェーダはその所在から実行時にパラメータブロックを�
 
 ## 7. 未対応・既知の差
 
-- §2.1 の形に合わないベースカラー / マスク(頂点カラー・UV の変換・lerp・加算・テクスチャ 2 枚 …)は RT では灰・不透明(cook が警告)。
+- §2.1 の形に合わないベースカラー / マスク(頂点カラー・UV の変換・lerp・加算・テクスチャ 2 枚 …)は、マテリアルのヒット面の焼き
+  (`Docs/Design/RtSurfaceBake.md`。2026-10-09)が焼き上がるまでの間だけ灰・不透明。焼いた後はマテリアルの式を UV 空間で評価した値。
 - RT はマテリアルのサンプラ override(アドレス・フィルタ)を見ない(静的 LinearWrap)。
-- 半透明(Translucent)のマテリアルは RT では不透明として当たる(灰色の板)。
+- 半透明(Translucent/Additive)のサブメッシュはレイが素通りする(`materialFlags` bit12 `kShadeFlagTranslucent`。候補として返して
+  確定しない。含むインスタンスは ForceOpaque を外す)。ラスタで影を落とさず G-Buffer に載らないのと揃える(2026-10-09。それまでは
+  不透明の灰色の板として当たり、窓のガラスが GI の光を遮っていた = UeSceneComparison_Findings F-022)。屈折・色付きの透過は未対応。
 - 両面マテリアル(`MeshMaterialBinding::twoSided`)はヒット表の `materialFlags` bit7(`kShadeFlagTwoSided`)に載る。
   「ジオメトリの内側」の判定は `RtHitIsInsideGeometry`(片面の裏面だけ)で、GI プローブのベイク・更新はこれで validity の減点・
   距離の短縮・位置補正の押し出しを決める(2026-10-08。巻き順だけで判定していた頃は、カーテンの裏のプローブが真っ黒な「壁の中」になり

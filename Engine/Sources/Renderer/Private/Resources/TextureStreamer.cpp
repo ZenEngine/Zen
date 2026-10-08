@@ -9,9 +9,9 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Matrix44.h>
-// offsetAllocator.hpp は include ガードが無い(unity ビルドで二重定義になる)ので、ガード付きの RenderGraphPool.h 経由で読む。
-#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <offsetAllocator.hpp>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -1172,6 +1172,20 @@ namespace zen
 		return allocation;
 	}
 
+	uint32_t TextureStreamer::TileHeapSizeFor(const uint32_t tileCount) noexcept
+	{
+		// OffsetAllocator のビン = 隠れた 1 bit + 仮数 3 bit。8 未満はそのまま、それ以上は上位 4 bit を残して切り上げる
+		// (allocate が使う uintToFloatRoundUp → floatToUint と同じ値)。
+		uint32_t rounded{ tileCount };
+		if (tileCount >= 8)
+		{
+			const uint32_t highestBit{ 31u - static_cast<uint32_t>(std::countl_zero(tileCount)) };
+			const uint32_t lowMask{ (1u << (highestBit - 3u)) - 1u };
+			rounded = (tileCount + lowMask) & ~lowMask;
+		}
+		return (std::max)(kTilesPerHeap, rounded);
+	}
+
 	TextureStreamer::TileRange TextureStreamer::AllocateRange(const uint32_t count, const bool allowNewHeap)
 	{
 		for (uint16_t index{ 0 }; index < _heaps.size(); ++index)
@@ -1195,7 +1209,7 @@ namespace zen
 		}
 
 		// 新しいヒープ(空いたスロットは再利用する)。
-		const uint32_t tileCount{ (std::max)(kTilesPerHeap, count) };
+		const uint32_t tileCount{ TileHeapSizeFor(count) };
 		const rhi::HeapHandle handle{ _device.CreateTileHeap(static_cast<uint64_t>(tileCount) * rhi::ReservedTileSizeInBytes,
 			u8"TextureStreamingTiles") };
 		if (!handle.IsValid())

@@ -260,6 +260,13 @@ namespace zen
 		/** 常駐下限 mip 表の GPU バッファ(テスト/診断用)。 */
 		[[nodiscard]] rhi::BufferHandle MinMipTableBuffer() const noexcept { return _minMipBuffer; }
 
+		/**
+		* tileCount タイルを 1 範囲で置くために新しく作るヒープのタイル数(テスト用に公開)。OffsetAllocator は要求を
+		* 浮動小数風のビン(有効桁 4 bit)へ切り上げて探すので、ヒープをちょうど tileCount にすると 197 → 208 のように
+		* 切り上がった要求が入らない。切り上げたビンの値で作る(無駄は最大 12.5%)。
+		*/
+		[[nodiscard]] static uint32_t TileHeapSizeFor(uint32_t tileCount) noexcept;
+
 	private:
 		// タイルヒープ 1 個 = 4 MB(Snowdrop は 64 MB。確保済みで使っていない領域 = 端数を小さくする。
 		// VidMM にとっても小さいブロックのほうが VRAM に置きやすい)。1 枚の mip は複数のヒープ/範囲に分けて置ける

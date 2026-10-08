@@ -152,6 +152,35 @@ namespace ZenEditor.Tests
             Assert.False(_files.Exists("/Game/M/M_Bad"));
         }
 
+        // 構造は正しいが型が合わないグラフ(3 成分の色 × 4 成分のベクトル)は、書く前に拒否する。以前は保存され、
+        // そのマテリアルを使うレベルの cook で初めて失敗していた(UeSceneComparison_Findings.md F-016)。
+        [Fact]
+        public async Task Create_RejectsGraphThatDoesNotCompileAndWritesNothing()
+        {
+            await SeedTexturesAsync();
+            const string mismatched = """
+                {
+                  "nodes": {
+                    "albedo": { "type": "TextureSample", "ParameterName": "BaseColor", "SamplerKind": "Color", "Texture": "/Game/Tex/T_A" },
+                    "tint":   { "type": "VectorParameter", "ParameterName": "Tint", "Value": [1, 0.5, 0.5, 1] },
+                    "mul":    { "type": "Multiply" }
+                  },
+                  "links": { "mul.A": "albedo.RGB", "mul.B": "tint.RGBA", "Output.Base Color": "mul.Out" }
+                }
+                """;
+            var e = await Assert.ThrowsAsync<OperationException>(() => new MaterialCreateHandler(_files)
+                .HandleAsync(new MaterialCreateRequest { Path = "/Game/M/M_Mismatch", Graph = mismatched }, _context));
+
+            Assert.Equal(OperationExitCode.InvalidArguments, e.ExitCode);
+            Assert.Contains("does not compile", e.Message);
+            Assert.Contains("Multiply", e.Message);
+            Assert.False(_files.Exists("/Game/M/M_Mismatch"));
+
+            // dry-run でも同じく拒否する(検証だけのはずが「通った」と返さない)
+            await Assert.ThrowsAsync<OperationException>(() => new MaterialCreateHandler(_files)
+                .HandleAsync(new MaterialCreateRequest { Path = "/Game/M/M_Mismatch", Graph = mismatched, DryRun = true }, _context));
+        }
+
         [Fact]
         public async Task Create_RefusesToOverwriteUnlessReplace_AndReplaceKeepsTheId()
         {

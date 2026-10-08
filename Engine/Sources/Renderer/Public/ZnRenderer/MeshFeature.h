@@ -153,6 +153,13 @@ namespace zen
 		MaterialRtSourceBinding rtOpacity{};
 		MaterialRtSourceBinding rtClipValue{}; // マスクのしきい値(動的係数 = well-known パラメータ)
 		/**
+		* レイトレのヒット面を UV 空間に焼く CS の PSO(MaterialVertexPath::SurfaceBake。Docs/Design/RtSurfaceBake.md)。
+		* 無効 = 焼かない(旧 cooked・既定マテリアル)。RtSurfaceBakeCache が paramOffset のブロックで焼く。
+		*/
+		rhi::PipelineHandle rtSurfaceBakePipeline{};
+		/** グラフが読む画素の文脈(kMaterialSurfaceRead* の組)。Time を読むなら焼き直しの周期の対象。 */
+		uint8_t rtSurfaceContextReads{ 0 };
+		/**
 		* マテリアル PS のコスト目安(cook 済み G-Buffer PS の DXIL dword 数。0 = エンジン組み込み/既定
 		* マテリアル = 生成 PS なし)。ShaderComplexity デバッグビューの熱図の材料で、描画には使わない。
 		* 命令数ではなくバイト長なので**相対比較用の近似**(逆アセンブルを避けるための割り切り)。

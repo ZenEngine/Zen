@@ -174,7 +174,7 @@ float3 ShadeLocalLightsDiffuse(RaytracingAccelerationStructure tlas, float3 hitP
 float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint primitiveIndex,
     float2 barycentrics, float3 rayOrigin, float3 rayDir, float hitT, float3x3 worldToObject)
 {
-    // シェーディングテーブル(64B/エントリ。正典 = ZnShaders.Scene.RayTracing)。
+    // シェーディングテーブル(80B/エントリ。正典 = ZnShaders.Scene.RayTracing)。
     const RtShadeTable shadeTable = BakeShadeTable();
     const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
 
@@ -213,6 +213,8 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
 
     // アルベド(所在から読む。無ければ中間グレー)。粗い MIP でエイリアスとコストを抑える。
     const float3 albedo = RtEvaluateBaseColor(shadeTable, entry, primitiveIndex, barycentrics, uv, gBakeLinearWrap, 4.0);
+    // マテリアルのヒット面を焼いた発光(Docs/Design/RtSurfaceBake.md。焼いていなければ 0)。
+    const float3 emissive = RtEvaluateEmissive(entry, primitiveIndex, barycentrics, uv, gBakeLinearWrap, 4.0);
 
     const float3 hitPos = rayOrigin + rayDir * hitT;
 
@@ -262,7 +264,7 @@ float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint prim
         indirect = volumeIndirect * volumeWeight;
     }
 
-    return albedo * (direct + indirect);
+    return albedo * (direct + indirect) + emissive;
 }
 
 // virtual offset の探索方向(6 軸 + 8 対角・正規化済み)。

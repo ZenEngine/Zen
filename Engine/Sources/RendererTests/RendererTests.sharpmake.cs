@@ -31,6 +31,7 @@ namespace Zen
             conf.AddPrivateDependency<TerrainCookProject>(target); // 地形編集 GPU テストの CPU 参照(EditLayerCompose/TerrainBuild/WorldDataBuild) // MeshletCookTest(meshlet/LOD 生成の CPU 検証)
             conf.AddPrivateDependency<MeshProject>(target);     // SkinnedMeshCookTest(MeshDescriptor からの溶接検証)
             conf.AddPrivateDependency<AssetProject>(target);    // ConvexHullGenTest(source .znasset の仮組み)
+            conf.AddPrivateDependency<OffsetAllocatorProject>(target); // TextureStreamerTest(タイルヒープの大きさとビンの切り上げ)
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             // Slang CPU(host-callable)ターゲットで純シェーダ関数を CPU 実行して検証する

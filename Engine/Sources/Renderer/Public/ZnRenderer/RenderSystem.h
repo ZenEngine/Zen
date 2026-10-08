@@ -9,6 +9,7 @@
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
+#include <ZnRenderer/RtSurfaceBakeCache.h>
 #include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/VideoMemoryRenderScaleLimit.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -58,6 +59,8 @@ namespace zen
 		[[nodiscard]] PsoCache& GetPsoCache() noexcept { return _psoCache; }
 		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
 		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() noexcept { return _renderMeshes; }
+		/** レイトレのヒット面の焼き(全シーン共有。paramOffset 単位。RtSurfaceBake.md)。 */
+		[[nodiscard]] RtSurfaceBakeCache& GetRtSurfaceBakeCache() noexcept { return _rtSurfaceBake; }
 		[[nodiscard]] RenderTerrainSystem& GetRenderTerrainSystem() noexcept { return _renderTerrains; }
 
 		/**
@@ -251,6 +254,7 @@ namespace zen
 		uint64_t _renderFrameIndex{ 0 };
 		struct ViewPrefetch final
 		{
+		RtSurfaceBakeCache _rtSurfaceBake; // RT のヒット面の焼き(_materials のブロック位置がキー = _materials より後に宣言)
 			TextureResidencyGate gate{};
 			ViewPrefetchState state{ ViewPrefetchState::Waiting };
 			uint64_t settledFrame{ 0 };
