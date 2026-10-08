@@ -10,7 +10,7 @@ public partial class SplashWindow : Window
     public SplashWindow()
     {
         AvaloniaXamlLoader.Load(this);
-        this.FindControl<TextBlock>("VersionLabel")!.Text = $"V {EditorVersionInfo.EditorVersion}";
+        this.FindControl<TextBlock>("VersionLabel")!.Text = EditorVersionInfo.ShortLabel;
     }
 
     public void SetStage(int stage, string message)

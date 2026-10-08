@@ -10,6 +10,23 @@
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
+  <!-- エディタの版 = エンジンのルートの Engine.json の "version"(版の真実は 1 か所。Docs/Design/ProjectLauncher.md §5)。
+       Engine.json はコメント不可(選択ツールの読み取りも拒否する)。"version" キーがちょうど 1 つでなければビルドを止める
+       (別の場所の同名キーを拾って選択ツールと食い違わない。一致は EditorVersionInfoTests が JSON として読んで照合する)。
+       無い・読めないなら止める(既定の 1.0.0 で黙って進まない)。 -->
+  <PropertyGroup>
+    <ZenEngineJson>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', '..', '..', '..', 'Engine.json'))</ZenEngineJson>
+    <ZenEngineVersionPattern>"version"\s*:\s*"([^"]+)"</ZenEngineVersionPattern>
+    <ZenEngineVersionKeys Condition="Exists('$(ZenEngineJson)')">$([System.Text.RegularExpressions.Regex]::Matches($([System.IO.File]::ReadAllText('$(ZenEngineJson)')), '"version"\s*:').Count)</ZenEngineVersionKeys>
+    <ZenEngineVersion Condition="Exists('$(ZenEngineJson)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(ZenEngineJson)')), '$(ZenEngineVersionPattern)').Groups[1].Value)</ZenEngineVersion>
+    <Version Condition="'$(ZenEngineVersion)' != ''">$(ZenEngineVersion)</Version>
+  </PropertyGroup>
+  <Target Name="ZenCheckEngineVersion" BeforeTargets="GetAssemblyVersion;GenerateAssemblyInfo;CoreCompile">
+    <Error Condition="!Exists('$(ZenEngineJson)')" Text="Engine.json がありません: $(ZenEngineJson)(エディタの版の出所)" />
+    <Error Condition="'$(ZenEngineVersionKeys)' != '1'" Text="$(ZenEngineJson) の &quot;version&quot; キーが $(ZenEngineVersionKeys) 個あります(ちょうど 1 つにする。コメント不可)" />
+    <Error Condition="'$(ZenEngineVersion)' == ''" Text="$(ZenEngineJson) に &quot;version&quot; がありません(エディタの版の出所)" />
+  </Target>
+
   <ItemGroup>
     <!-- AssetPathResolver 等の internal をテストから検証する(cook-on-resolve の atomic publish/直列化/循環)。 -->
     <InternalsVisibleTo Include="ZenEditor.Tests" />

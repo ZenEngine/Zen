@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- エンジンの選択(Docs/Design/ProjectLauncher.md)。Engine.json / Engines.json / 個人の上書き / .znproj の版を読み、
+       プロジェクトをどのエンジンで開くかを決める。UI を持たない(ZenVersionSelector とテストが使う)。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- .znproj(TOML)の EngineVersion を読む。エディタと同じ版。 -->
+    <PackageReference Include="Tomlyn" Version="0.17.0" />
+  </ItemGroup>
+
+</Project>

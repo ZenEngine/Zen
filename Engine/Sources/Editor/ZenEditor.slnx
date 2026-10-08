@@ -13,6 +13,10 @@
     <Project Path="ZenEditor.StressGen/ZenEditor.StressGen.csproj" />
     <!-- アーカイブビューア(UE .pak / 将来の .pac)。独立 exe。 -->
     <Project Path="ZenEditor.PakExplorer/ZenEditor.PakExplorer.csproj" />
+    <!-- .znproj の入口とエンジンの選択(Docs/Design/ProjectLauncher.md)。 -->
+    <Project Path="../../Tools/ZenEngineSelection/ZenEngineSelection.csproj" />
+    <Project Path="../../Tools/ZenEngineSelection.Tests/ZenEngineSelection.Tests.csproj" />
+    <Project Path="../../Tools/ZenVersionSelector/ZenVersionSelector.csproj" />
   </Folder>
   <Project Path="ZenEditor.Controls/ZenEditor.Controls.csproj" />
   <Project Path="ZenEditor.Controls.TileView/ZenEditor.Controls.TileView.csproj" />

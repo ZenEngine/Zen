@@ -10,7 +10,8 @@ namespace ZenEditor.App
 {
     /// <summary>
     /// About / バグ報告用のバージョン情報。真実の出所:
-    ///  - エディタ版 = ZenEditor.App の AssemblyInformationalVersion(無ければ AssemblyVersion)
+    ///  - エディタ版 = ZenEditor.App の AssemblyInformationalVersion(無ければ AssemblyVersion)。
+    ///    値の出所はエンジンのルートの Engine.json の "version"(csproj がビルド時に埋め込む)
     ///  - コミット/ブランチ = ビルド時に csproj の Target が git から埋める AssemblyMetadata(ZenGitCommit / ZenGitBranch)。
     ///    InformationalVersion に "+sha" が付いていればそちらを優先。git が無い環境では "-"
     ///  - 構成 = AssemblyConfiguration(Debug / Release)
@@ -41,6 +42,14 @@ namespace ZenEditor.App
         public static DateTime? BuildTimestampUtc { get; } = ReadBuildTimestamp();
 
         public static string EditorDir { get; } = AppContext.BaseDirectory;
+
+        /// <summary>スプラッシュ画面などの短い表示 "V 0.1.0 (281d3a0)"(ソースからビルドするので同じ版でもコミットで見分ける)。</summary>
+        public static string ShortLabel { get; } = FormatShortLabel(EditorVersion, Commit);
+
+        internal static string FormatShortLabel(string version, string commit) =>
+            string.IsNullOrEmpty(commit) || commit == "-"
+                ? $"V {version}"
+                : $"V {version} ({(commit.Length > 7 ? commit[..7] : commit)})";
 
         /// <summary>Copy ボタン用のプレーンテキスト一覧(キー: 値、1 行 1 項目)。</summary>
         public static string FormatReport(ZenProject project)

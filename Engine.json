@@ -1,0 +1,13 @@
+{
+  "fileVersion": 1,
+  "name": "zen",
+  "version": "0.1.0",
+  "projects": [
+    "Samples/Sandbox/Sandbox.znproj"
+  ],
+  "editor": [
+    "Engine/Sources/Editor/ZenEditor.App/bin/Release/net10.0/ZenEditor.App.exe",
+    "Engine/Sources/Editor/ZenEditor.App/bin/Debug/net10.0/ZenEditor.App.exe"
+  ],
+  "generateProjectFiles": "GenerateProjectFiles.bat"
+}
