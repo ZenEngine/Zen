@@ -57,7 +57,8 @@ namespace zen
 						const bool firstResolve{ !mesh.IsValid() };
 						mesh = std::move(fresh);
 						component.SetMesh(mesh);
-						ZEN_LOG(LogRenderSceneBinder, Info,
+						// エンティティごとに 1 行 = 大きなマップでは数万行(UeSceneComparison_Findings.md F-018)なので Debug(既定では出さない)。
+						ZEN_LOG(LogRenderSceneBinder, Debug,
 							u8"StaticMesh を{Action}しました: guid={Guid} defaults={DefaultCount}",
 							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.GetResourceId().ToString().GetData(),
 							static_cast<uint32_t>(mesh->DefaultMaterials().size()));

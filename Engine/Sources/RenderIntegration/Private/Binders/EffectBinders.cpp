@@ -87,7 +87,8 @@ namespace zen
 					if (binding.instance == EffectHandle{})
 					{
 						binding.instance = _feature.Acquire(desc, instance);
-						ZEN_LOG(LogRenderSceneBinder, Info, u8"Effect を結線しました: guid={Guid} parts={Parts}",
+						// エンティティごとに 1 行なので Debug(F-018)。
+						ZEN_LOG(LogRenderSceneBinder, Debug, u8"Effect を結線しました: guid={Guid} parts={Parts}",
 							binding.effectId.ToString().c_str(), static_cast<uint32_t>(parts.size()));
 					}
 					else

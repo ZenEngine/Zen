@@ -66,7 +66,8 @@ namespace zen
 						const bool firstResolve{ !mesh.IsValid() };
 						mesh = std::move(fresh);
 						component.SetMesh(mesh);
-						ZEN_LOG(LogRenderSceneBinder, Info, u8"SkinnedMesh を{Action}しました: guid={Guid}",
+						// エンティティごとに 1 行なので Debug(F-018。StaticMesh と同じ)。
+						ZEN_LOG(LogRenderSceneBinder, Debug, u8"SkinnedMesh を{Action}しました: guid={Guid}",
 							firstResolve ? u8"解決" : u8"差し替え(reload)", mesh.GetResourceId().ToString().GetData());
 					}
 					else if (!fresh)

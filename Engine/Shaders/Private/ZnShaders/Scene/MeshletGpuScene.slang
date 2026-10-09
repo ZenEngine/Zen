@@ -35,6 +35,17 @@ public static const uint kMeshletVertexStrideBytes = 32; // StaticMeshVertex
 // D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION = 65535(compute も同上限)。
 public static const uint kDispatchTileWidth = 4096;
 
+// DispatchMesh のグループ総数の上限(x*y*z <= 2^22。各次元 < 64K とは別の制約)。超える引数は未定義の動作なので、
+// メッシュシェーダの起動引数はここで頭打ちにする(超えた分は描かれない = C++ の警告と対)。
+public static const uint kMaxDispatchMeshGroups = 1u << 22;
+
+/** メッシュシェーダの 2D タイル化した起動引数(groups を kMaxDispatchMeshGroups で頭打ち)。 */
+public uint3 TiledDispatchMeshArgs(uint groups)
+{
+    const uint clamped = min(groups, kMaxDispatchMeshGroups);
+    return uint3(min(clamped, kDispatchTileWidth), (clamped + kDispatchTileWidth - 1) / kDispatchTileWidth, 1);
+}
+
 /** 2D タイル化 dispatch のフラットグループ index。 */
 public uint FlatTiledGroupIndex(uint3 groupId)
 {

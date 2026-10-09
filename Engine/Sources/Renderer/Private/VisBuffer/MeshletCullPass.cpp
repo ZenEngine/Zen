@@ -235,17 +235,30 @@ namespace zen
 					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 			}
 		}
-		// DispatchMesh のグループ総数上限(2^22)。2D タイル化でも積の上限は残るため、超えたら一度だけ警告する
-		// (超過分のスロットは端数ガードで描かれない=絵が欠ける。シーン分割かクラスタ削減が必要)。
+		// DispatchMesh のグループ総数上限(2^22)。起動数はシェーダが TiledDispatchMeshArgs で頭打ちにする(超えた引数は未定義の動作)。
+		// 詰める経路(既定)が起動するのは**カリング後の生存クラスタ数**で、予約数(capacity)ではない = 予約が上限を超えても
+		// 生存数が上限以下なら何も欠けない(UeSceneComparison_Findings.md F-017)。詰めない経路(occlusionDebug)だけは
+		// 予約スロット全部を起動するので、予約が上限を超えた分が実際に描かれない。
 		if (outputs.capacity > (1u << 22))
 		{
 			static bool loggedOnce{ false };
 			if (!loggedOnce)
 			{
 				loggedOnce = true;
-				ZEN_LOG(LogMeshletCull, Warning,
-					u8"[MeshletCull] capacity={Capacity} が DispatchMesh のグループ総数上限 2^22 を超過(超過分は描かれない)",
-					outputs.capacity);
+				if (compact)
+				{
+					ZEN_LOG(LogMeshletCull, Info,
+						u8"[MeshletCull] 予約 capacity={Capacity} が DispatchMesh の総数上限 2^22 を超える。起動するのは生存クラスタ数"
+						u8"(それが上限を超えた分だけ描かれない)",
+						outputs.capacity);
+				}
+				else
+				{
+					ZEN_LOG(LogMeshletCull, Warning,
+						u8"[MeshletCull] 詰めない経路(occlusionDebug)で予約 capacity={Capacity} が DispatchMesh の総数上限 2^22 を超過"
+						u8"(超過分は描かれない)",
+						outputs.capacity);
+				}
 			}
 		}
 

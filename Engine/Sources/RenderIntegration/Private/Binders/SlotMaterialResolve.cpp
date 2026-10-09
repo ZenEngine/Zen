@@ -28,7 +28,8 @@ namespace zen
 				{
 					const bool firstResolve{ !overrides[slot].IsValid() };
 					overrides[slot] = fresh;
-					ZEN_LOG(LogRenderSceneBinder, Info,
+					// エンティティ × スロットごとに 1 行なので Debug(F-018)。
+					ZEN_LOG(LogRenderSceneBinder, Debug,
 						u8"Material を{Action}しました: slot={Slot}/{SlotCount} guid={Guid}",
 						firstResolve ? u8"解決" : u8"差し替え(reload)",
 						slot, slotCount, fresh.GetResourceId().ToString().GetData());

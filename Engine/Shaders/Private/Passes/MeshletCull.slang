@@ -613,9 +613,7 @@ void CsMeshletCullScan(uint3 gtid : SV_GroupThreadID)
     // 2D にタイル化する(スロット = groupId.y * kDispatchTileWidth + groupId.x。端数グループは
     // slot >= capacity ガードで空回り)。空きスロットのグループは MS が即終了する。
     RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
-    const uint tileX = min(totalSlots, kDispatchTileWidth);
-    const uint tileY = (totalSlots + kDispatchTileWidth - 1) / kDispatchTileWidth;
-    dispatchArgs.Store3(0, uint3(tileX, tileY, 1));
+    dispatchArgs.Store3(0, TiledDispatchMeshArgs(totalSlots)); // DispatchMesh の総数上限で頭打ち
 }
 
 // ブロック = 64 スロット(CsMeshletCull / CsDeferredCull / CsMeshletCompactScatter のグループと 1:1)。
@@ -1015,14 +1013,12 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
     // ラスタ(HW DispatchMesh / SW DispatchIndirect)のグループ数 = 生存クラスタ数(2D タイル化)。
     // 相1: CsMeshletCullScan が書いた「予約スロット総数」を上書きする。相2(append)は相2専用 args。
     RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
-    dispatchArgs.Store3(0, uint3(min(total, kDispatchTileWidth),
-        (total + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+    dispatchArgs.Store3(0, TiledDispatchMeshArgs(total)); // DispatchMesh の総数上限で頭打ち
     if (gMeshletCull.partitionByRasterClass != 0)
     {
         // 区画ごとの起動引数(HW ラスタ = [0, totalHw)、SW ラスタ = [totalHw, total))。
         RWByteAddressBuffer hwArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hwDispatchArgsUav;
-        hwArgs.Store3(0, uint3(min(totalHw, kDispatchTileWidth),
-            (totalHw + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        hwArgs.Store3(0, TiledDispatchMeshArgs(totalHw)); // HW ラスタ = DispatchMesh
         RWByteAddressBuffer swArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swDispatchArgsUav;
         swArgs.Store3(0, uint3(min(totalSw, kDispatchTileWidth),
             (totalSw + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
