@@ -1,6 +1,6 @@
 # デカール(マテリアルのグラフで作る G-Buffer デカール)
 
-状態: 段 1 実装(2026-10-09)。既定のデカールマテリアル(§3.5)と Venice への適用(§4)は未。
+状態: 段 1 実装(2026-10-09)。Venice への適用(§4)は配置まで。既定のデカールマテリアル(§3.5)は未。
 
 ## 1. 目的と範囲
 
@@ -85,11 +85,21 @@
 
 ## 4. Venice のデカール(F-025)への適用
 
-- 書き出し: `ue_export.py --decals-only` → decals.json(ワールド行列・decal_size・マテリアル・sortOrder)・decal_materials.json。
-- レシピ: `m_Decal_01_01`(UV のスケール・オフセット、色 × Decal Color、粗さ = R^c × b、不透明度 = A^c × m)と `m_Puddle_01_01`
-  (色 0.03、粗さ = (1 − マスク) × 0.05、不透明度 = saturate(マスク × 2))をグラフに写し、MI ごとにパラメータを入れる。
-- 配置: decals.json → レベルのエンティティ(Transform + DecalComponent)。UE の投影軸(ローカル X)・decal_size(半分の大きさとして扱う)・
-  UV の向きは、窓の室内と同じく**同じ平面に UE と Zen でデカールを置いて撮り比べて**確かめる(推測で決めない)。
+- 書き出し: `ue_export.py --decals-only` → decals.json(ワールド行列・decal_size・マテリアル・sortOrder)・decal_materials.json・
+  decal_textures.json。グラフに埋め込まれた水たまりのマスクは `ue_export_textures.py`。
+- マテリアル: `apply_zen_decals.py`。`m_Decal_01_01`(UV = UV0 × スケール + オフセット、色 = テクスチャ × Decal Color(= Vertex Color)、
+  粗さ = R^c × b、不透明度 = A^c × m)と `m_Puddle_01_01`(色 0.03、粗さ = (1 − マスク) × 0.05、不透明度 = saturate(マスク × 2))を
+  グラフに写し、MI ごとに <folder>/decals/M_<MI> を作る。鏡映のデカール用に u を左右反転して引く版 `_MirrorU` も作る。
+- 配置: `place_zen_decals.py`(レベルの "UeDecals" の下へ 1 個 = 1 エンティティ)。写し方は **1 m 四方の同じ平面に UE と Zen で
+  デカールを置き、向きの分かる画像を貼って撮り比べて確かめた**(2026-10-09。`ue_capture.py --spawn-decal`):
+  - UE の DecalComponent: 投影はローカル +X、UV の u = ローカル +Z・v = ローカル +Y、`decal_size` は半分の大きさ(cm)。
+  - Zen: 投影はローカル -Z、u = ローカル +x・v = ローカル -y。
+  - → Zen の x = UE の Z、y = −(UE の Y)、z = −(UE の X)(UE → Zen の軸の入れ替え (x, z, y) を通したワールドの向き)。
+    extents = (decal_size.z, .y, .x) × 軸のスケール / 100。位置 = (x, z, y) / 100。
+  - 鏡映(負のスケール。Venice では 34 / 280)は、u の軸を反転して回転に直し、`_MirrorU` のマテリアルを使う。
+  - UE のデカールは縁で薄めないので、縁のフェード 1 cm・角度のフェード 85〜90°にする。
+- 1 個ずつ CLI(`level entity create` + `level set` × 2)で置くので、4 万 4 千エンティティのレベルでは 280 個に 30〜40 分かかる。
+  まとめて作る操作(Operations)を足すのが本筋(未)。
 
 ## 5. 検証
 

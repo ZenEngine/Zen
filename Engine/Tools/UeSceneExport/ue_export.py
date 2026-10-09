@@ -1,16 +1,19 @@
 # UE のレベルを「書き出しパッケージ」にする(Docs/Design/UeSceneComparison.md §4.1 / P2)。
 #
 # UE の Python 環境で動かす(uv ではない)。UE の公開 Python API だけを使う。
-#   UnrealEditor-Cmd.exe <uproject> -run=pythonscript -script="<this.py> --map /Game/... --out <dir> [--bounds x0 y0 z0 x1 y1 z1] [--placements-only]"
+#   UnrealEditor-Cmd.exe <uproject> -run=pythonscript -script="<this.py> --map /Game/... --out <dir> [--bounds x0 y0 z0 x1 y1 z1] [--placements-only | --decals-only]"
 #
 # 出力(<out>/):
 #   placements.json  全インスタンス(UE のワールド行列 = 行ベクトル規約の 4x4・cm)+ メッシュ + スロットごとのマテリアル
 #   meshes/<name>.glb  メッシュ単位の glTF(エクスポータの座標変換済み。マテリアルは焼かない)
 #   textures/<name>.png
 #   materials.json   マテリアルごとの親の連鎖と実効パラメータ(スカラー・ベクトル・テクスチャ・静的スイッチ)
+#   decals.json      デカール(DecalComponent): ワールド行列(placements と同じ規約)・decal_size(UE の値そのまま)・マテリアル・描く順
 #   export_report.json  書き出せなかったもの(unsupported / errors)
 # --bounds は UE のワールド座標(cm)の AABB。インスタンスの位置が中に入るものだけを対象にする。
 # --placements-only は placements.json だけを書く(範囲を選ぶ下見用)。
+# --decals-only は decals.json と、デカールのマテリアル(decal_materials.json)・テクスチャ(decal_textures.json と textures/)だけを書く
+#   (メッシュを書き出し直さずにデカールを足す用。materials.json / textures.json は書き換えない)。
 # 出力先に同名の glb / png が既にあれば書き直さない(4K が多く 1 枚 1〜2 秒かかるため。作り直すときはフォルダを消す)。
 
 import json
@@ -33,7 +36,7 @@ def note_error(where, exc):
 
 
 def parse_args(argv):
-    args = {"map": None, "out": None, "bounds": None, "placements_only": False}
+    args = {"map": None, "out": None, "bounds": None, "placements_only": False, "decals_only": False}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -48,6 +51,8 @@ def parse_args(argv):
             i += 7
         elif a == "--placements-only":
             args["placements_only"] = True
+        elif a == "--decals-only":
+            args["decals_only"] = True
             i += 1
         else:
             raise SystemExit(f"不明な引数: {a}")
@@ -123,6 +128,47 @@ def collect_placements(world, bounds):
         except Exception as e:
             note_error(f"actor {path_of(actor)}", e)
     return placements
+
+
+def collect_decals(world, bounds):
+    decals = []
+    for actor in unreal.GameplayStatics.get_all_actors_of_class(world, unreal.Actor):
+        try:
+            if actor.get_editor_property("hidden"):
+                continue
+            level = actor.get_level()
+            level_name = path_of(level.get_outer()) if level else None
+            for comp in actor.get_components_by_class(unreal.DecalComponent):
+                if not comp.is_visible() or comp.get_editor_property("hidden_in_game"):
+                    continue
+                t = comp.get_world_transform()
+                if not inside(bounds, t.translation):
+                    continue
+                size = comp.get_editor_property("decal_size")
+                decal = {"actor": actor.get_actor_label(), "level": level_name,
+                         "material": path_of(comp.get_editor_property("decal_material")),
+                         "matrix": matrix_rows(t), "decal_size": [size.x, size.y, size.z],
+                         "sort_order": comp.get_editor_property("sort_order")}
+                for k in ["fade_screen_size", "fade_start_delay", "fade_duration", "fade_in_start_delay", "fade_in_duration"]:
+                    try:
+                        decal[k] = to_plain(comp.get_editor_property(k))
+                    except Exception:
+                        pass
+                decals.append(decal)
+        except Exception as e:
+            note_error(f"decal actor {path_of(actor)}", e)
+    return decals
+
+
+def load_materials(paths):
+    objs = {}
+    for mp in paths:
+        if mp and mp not in objs:
+            try:
+                objs[mp] = unreal.load_object(None, mp)
+            except Exception as e:
+                note_error(f"load material {mp}", e)
+    return {k: v for k, v in objs.items() if v is not None}
 
 
 # ---------------------------------------------------------------- メッシュ
@@ -280,6 +326,21 @@ def main():
     if world is None:
         raise SystemExit(f"マップを開けない: {args['map']}")
 
+    decals = collect_decals(world, args["bounds"])
+    write_json(os.path.join(out, "decals.json"),
+               {"version": 1, "map": args["map"], "bounds_cm": args["bounds"],
+                "matrix_convention": "placements.json と同じ(UE ワールド行列・行ベクトル規約・cm・左手系 Z 上)",
+                "decal_size_convention": "UE の DecalComponent.decal_size をそのまま(cm)",
+                "decals": decals})
+    if args["decals_only"]:
+        materials, texture_paths = describe_materials(load_materials(d["material"] for d in decals))
+        textures = export_textures(texture_paths, os.path.join(out, "textures"))
+        write_json(os.path.join(out, "decal_materials.json"), materials)
+        write_json(os.path.join(out, "decal_textures.json"), textures)
+        write_json(os.path.join(out, "export_report.json"), {"errors": ERRORS, "unsupported": UNSUPPORTED})
+        unreal.log(f"[ue_export] decals only: {len(decals)} decals, {len(materials)} materials, {len(textures)} textures")
+        return
+
     placements = collect_placements(world, args["bounds"])
     write_json(os.path.join(out, "placements.json"),
                {"version": 1, "map": args["map"], "bounds_cm": args["bounds"],
@@ -293,15 +354,7 @@ def main():
     mesh_paths = {p["mesh"] for p in placements}
     meshes = export_meshes(mesh_paths, os.path.join(out, "meshes"))
 
-    material_objs = {}
-    for p in placements:
-        for mp in p["materials"]:
-            if mp and mp not in material_objs:
-                try:
-                    material_objs[mp] = unreal.load_object(None, mp)
-                except Exception as e:
-                    note_error(f"load material {mp}", e)
-    material_objs = {k: v for k, v in material_objs.items() if v is not None}
+    material_objs = load_materials([mp for p in placements for mp in p["materials"]] + [d["material"] for d in decals])
     materials, texture_paths = describe_materials(material_objs)
     textures = export_textures(texture_paths, os.path.join(out, "textures"))
 

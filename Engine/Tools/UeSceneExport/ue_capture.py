@@ -17,6 +17,8 @@
 # --new-level: --map の代わりに空のレベル(保存しない)で撮る。
 # --spawn-mesh <メッシュのファイル> <マテリアルのパス>: メッシュ(glTF 等)を取り込み(保存しない)、原点に回転なしで置いて
 #   マテリアルを当てる(繰り返し可)。同じ平面を UE と Zen に置いてマテリアルを比べる用。
+# --spawn-decal <マテリアル> <x:y:z(cm)> <pitch:yaw:roll(度)> <decal_size x:y:z>: DecalActor を置く(繰り返し可。保存しない)。
+#   デカールの向き・大きさ・UV の写し方を Zen と同じ平面で比べる用。
 # --mi-file <json>: --mi と同じものを [{"mi": パス, "name": 名前, "value": 値}, ...] で渡す(名前に空白があるとき)。
 # 失敗は capture_report.json に残す。
 
@@ -39,7 +41,8 @@ SOURCES = [
 
 def parse_args(argv):
     args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None,
-            "mpc": [], "mi": [], "replace_texture": [], "new_level": False, "spawn_mesh": []}
+            "mpc": [], "mi": [], "replace_texture": [], "new_level": False, "spawn_mesh": [],
+            "spawn_decal": []}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -60,6 +63,11 @@ def parse_args(argv):
         elif a == "--new-level":
             args["new_level"] = True
             i += 1
+        elif a == "--spawn-decal":
+            # 区切りは ":"(-ExecCmds はカンマでコマンドを分けるので "," は使えない)
+            args["spawn_decal"].append((argv[i + 1], [float(v) for v in argv[i + 2].split(":")],
+                                        [float(v) for v in argv[i + 3].split(":")], [float(v) for v in argv[i + 4].split(":")]))
+            i += 5
         elif a == "--spawn-mesh":
             args["spawn_mesh"].append((argv[i + 1], argv[i + 2]))
             i += 3
@@ -252,6 +260,14 @@ def main():
         actor = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_object(
             meshes[0], unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
         actor.static_mesh_component.set_material(0, material)
+    for material_path, location, rotation, size in args["spawn_decal"]:
+        material = unreal.load_asset(material_path)
+        if material is None:
+            raise RuntimeError(f"デカールのマテリアルを開けない: {material_path}")
+        decal = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_class(
+            unreal.DecalActor, unreal.Vector(*location), unreal.Rotator(pitch=rotation[0], yaw=rotation[1], roll=rotation[2]), True)
+        decal.set_decal_material(material)
+        decal.decal.set_editor_property("decal_size", unreal.Vector(*size))
     for mi_path, name, value in args["mi"]:
         mi = unreal.load_asset(mi_path)
         if mi is None:
