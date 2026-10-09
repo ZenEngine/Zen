@@ -213,6 +213,20 @@ float3 DebugHashColor(uint v)
 }
 
 // VisBuffer payload の復号(リゾルブと同じ規約: payload-1 = slot<<7 | triangleIndex)。payload==0 は未被覆。
+/**
+* 実行で変わらないインスタンスの同一性(色分け用)= 位置(行列の平行移動)+ メッシュの範囲(同じ位置の別メッシュを分ける)のハッシュ。
+* GPU シーンのスロット番号・pickingId はメッシュが届いた順で割り当てる = 非同期の読み込みの順で実行ごとに変わるので色に使わない
+* (同じ設定で撮った 2 枚の色が違うと RenderCheck の決定性が壊れる)。
+*/
+uint DebugStableInstanceKey(MeshletInstanceRecord instance)
+{
+    uint key = PcgHash(asuint(instance.column3.x));
+    key = PcgHash(key ^ asuint(instance.column3.y));
+    key = PcgHash(key ^ asuint(instance.column3.z));
+    key = PcgHash(key ^ asuint(instance.aabbCenter.x) ^ asuint(instance.aabbExtent.y));
+    return PcgHash(key ^ asuint(instance.aabbCenter.z) ^ asuint(instance.aabbExtent.x));
+}
+
 struct DebugVisPayload
 {
     bool covered;
@@ -461,15 +475,18 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const uint packed = payload - 1;
         const uint slot = packed >> 7;
         const uint triangleIndex = packed & 0x7F;
-        // **色はメッシュレットの同一性(instance, meshlet)から引く**。slot は「今フレームの可視リスト内の
-        // 位置」なのでカメラを動かすと変わる = 色がちらつく。同一性で引けばカメラを動かしても色は不変。
+        // **色はメッシュレットの同一性から引く**。slot は「今フレームの可視リスト内の位置」なのでカメラを動かすと変わる。
+        // インスタンスの番号も使わない(DebugStableInstanceKey)。実行で変わらないインスタンスの同一性 + メッシュレット番号から引く。
         // +1 しているのは DebugHashColor(0) が真っ黒になり「描かれていない」と区別できなくなるため。
         uint tint = slot + 1;
-        if (gDebugViewConstants.visibleListIndex != 0xFFFFFFFF)
+        if (gDebugViewConstants.visibleListIndex != 0xFFFFFFFF && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF
+            && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF)
         {
             ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.visibleListIndex;
             const uint2 visible = visibleList.Load2(slot * 8); // {instanceIndex, meshletIndex}
-            tint = visible.x * 8191u + visible.y + 1u;
+            const MeshletInstanceRecord identity = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex,
+                gDebugViewConstants.meshletMeshesIndex, visible.x);
+            tint = PcgHash(DebugStableInstanceKey(identity) ^ visible.y) + 1u;
         }
         color = DebugHashColor(tint) * (0.65 + 0.35 * (float(triangleIndex) / 127.0));
         // debug(r.VisBuffer.OcclusionDebug): このスロットが「occlusion で消される判定」だったら赤く塗る。
@@ -995,9 +1012,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         if (gDebugViewConstants.mode == kDebugViewObjectId)
         {
             // pickingId = 0 は「ピック対象外」(エディタ外のランタイムや装飾ジオメトリ)。灰色で区別する。
+            // 色は pickingId(届いた順の採番 = 実行ごとに変わる)ではなく実行で変わらないインスタンスの同一性から引く。
             // +1 は DebugHashColor(0) が真っ黒になり未被覆と混ざるのを避けるため(Meshlet ビューと同じ理由)。
             color = instance.pickingId == 0 ? float3(0.35, 0.35, 0.38)
-                : DebugHashColor(instance.pickingId + 1u);
+                : DebugHashColor(DebugStableInstanceKey(instance) + 1u);
             break;
         }
 
@@ -1016,9 +1034,18 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
 
         if (gDebugViewConstants.mode == kDebugViewMaterialId)
         {
-            // paramOffset は内容アドレス共有ストア(CAS)のバイトオフセット = マテリアル 1 つに 1 値。
-            // 同じマテリアルを共有するメッシュが同色になる = アトラス化/インスタンス化の確認に使える。
-            color = DebugHashColor(paramOffset + 1u);
+            // paramOffset は内容アドレス共有ストア(CAS)のバイトオフセット = マテリアル 1 つに 1 値。同じマテリアルを共有するメッシュが
+            // 同色になる = アトラス化/インスタンス化の確認に使える。ただしオフセット自体は登録順(= 読み込みの順)で実行ごとに変わるので、
+            // 色はブロックの中身(先頭 16B。CAS なので同じ中身 = 同じマテリアル)とシェーダ(バケットの PS コスト)から引く。
+            uint materialKey = paramOffset + 1u;
+            if (gDebugViewConstants.materialParamsIndex != 0xFFFFFFFF)
+            {
+                ByteAddressBuffer materialParams = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.materialParamsIndex;
+                const uint4 head = materialParams.Load4(paramOffset);
+                const uint shaderInfo = bucket < 32u ? gDebugViewConstants.bucketMaterialInfo[bucket >> 2][bucket & 3u] : 0u;
+                materialKey = PcgHash(PcgHash(PcgHash(PcgHash(head.x) ^ head.y) ^ head.z) ^ head.w ^ shaderInfo) + 1u;
+            }
+            color = DebugHashColor(materialKey);
             break;
         }
 
@@ -1140,13 +1167,21 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.countersIndex;
             ByteAddressBuffer drawArgs = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.drawArgsIndex;
             ByteAddressBuffer visibleList = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.visibleListIndex;
-            ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.meshletInstancesIndex;
             const uint2 counts = counters.Load2(0);
             const uint4 args0 = drawArgs.Load4(0);
             const uint2 list0 = visibleList.Load2(0); // {instanceIndex, meshletIndex}
             const uint instanceIndex = list0.x;
-            const float4 column0 = asfloat(instances.Load4(instanceIndex * 128 + 0));
-            const float4 column3 = asfloat(instances.Load4(instanceIndex * 128 + 48));
+            // レコードは正典ローダで読む(手書きのオフセットはレイアウト変更で黙って壊れる。M1 で 128B → 80B + メッシュ記録)。
+            const bool canReadInstance = gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF
+                && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF;
+            MeshletInstanceRecord instance = (MeshletInstanceRecord)0;
+            if (canReadInstance)
+            {
+                instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex,
+                    instanceIndex);
+            }
+            const float4 column0 = instance.column0;
+            const float4 column3 = instance.column3;
 
             s2h_printLF(s2h);
             s2h_printTxt(s2h, _V, _I, _S, _SPACE);
@@ -1180,28 +1215,30 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             // ---- VS(VisBufferRaster.slang)の頂点フェッチを slot0/三角形0/頂点0 について再現する ----
             // カリングが一切触らない領域(頂点バッファ SRV・meshletVertices/triangles オフセット)を
             // ここで初めて読む。ラスタだけが空になる症状は、この区間で座標が壊れていれば説明がつく。
-            const float4 column1 = asfloat(instances.Load4(instanceIndex * 128 + 16));
-            const float4 column2 = asfloat(instances.Load4(instanceIndex * 128 + 32));
-            const uint4 misc0 = instances.Load4(instanceIndex * 128 + 96);  // {vertexSrv, meshletSrv, lodCount, flags}
-            const uint4 misc1 = instances.Load4(instanceIndex * 128 + 112); // {lodsOff, verticesOff, trianglesOff, slotTableOff}
+            const float4 column1 = instance.column1;
+            const float4 column2 = instance.column2;
 
-            ByteAddressBuffer meshletData = (DescriptorHandle<ByteAddressBuffer>)misc0.y;
-            const uint4 header = meshletData.Load4(list0.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
-            const uint packedTriangle = meshletData.Load(misc1.z + header.z * 4);
-            const uint localVertex = packedTriangle & 0xFF;
-            const uint globalVertex = meshletData.Load(misc1.y + (header.y + localVertex) * 4);
-
-            ByteAddressBuffer meshVertices = (DescriptorHandle<ByteAddressBuffer>)misc0.x;
-            const float3 positionLocal = LoadMeshVertexPosition(meshVertices, globalVertex * kMeshVertexStrideBytes);
+            // 空きスロット(meshIndex 0 = SRV 0)・読めないときは頂点を引かない(無効な SRV を読まない)。
+            uint globalVertex = 0;
+            float3 positionLocal = float3(0.0, 0.0, 0.0);
+            if (canReadInstance && instance.meshIndex != 0)
+            {
+                ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
+                const uint4 header = meshletData.Load4(list0.y * 32 + 16); // {cone, vertexOffset, triangleOffset, counts}
+                const uint packedTriangle = meshletData.Load(instance.trianglesOffsetBytes + header.z * 4);
+                const uint localVertex = packedTriangle & 0xFF;
+                globalVertex = meshletData.Load(instance.verticesOffsetBytes + (header.y + localVertex) * 4);
+                positionLocal = LoadMeshVertexPosition(instance.VerticesGroupUniform(), globalVertex * kMeshVertexStrideBytes);
+            }
             const float3 positionWorld = column0.xyz * positionLocal.x + column1.xyz * positionLocal.y
                 + column2.xyz * positionLocal.z + column3.xyz;
             const float4 clip = mul(gDebugViewConstants.meshletViewProj, float4(positionWorld, 1.0));
 
             s2h_printLF(s2h);
             s2h_printTxt(s2h, _S, _R, _V, _SPACE);
-            s2h_printInt(s2h, int(misc0.x)); // 頂点バッファの bindless index(カリングは使わない)
+            s2h_printInt(s2h, int(instance.meshIndex)); // メッシュ記録の番号(SRV は記録が持つ。0 = 空き)
             s2h_printSpace(s2h, 1.0);
-            s2h_printInt(s2h, int(misc0.y));
+            s2h_printInt(s2h, int(instance.lodCount));
             s2h_printSpace(s2h, 1.0);
             s2h_printInt(s2h, int(globalVertex));
 
