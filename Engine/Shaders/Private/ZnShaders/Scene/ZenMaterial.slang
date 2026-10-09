@@ -92,7 +92,75 @@ public struct VertexContext
     public float3 normalOS;
     public float2 uv0;
     public float time;
+    // オブジェクト → ワールド(アフィン。行 = 出力の x/y/z、列 3 = 平行移動)。Object Position / Transform ノード
+    // (Docs/Design/MaterialObjectContext.md)。持たない経路は単位行列(IdentityLocalToWorld)。
+    public float3x4 localToWorld;
 };
+
+/** オブジェクト → ワールドの単位行列(オブジェクトを持たない経路: 粒子・RT の焼き・VisBuffer マスク)。 */
+public float3x4 IdentityLocalToWorld()
+{
+    return float3x4(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+}
+
+/** 4×4 のモデル行列(列ベクトル規約。上 3 行がアフィン)からオブジェクト → ワールドを取る。 */
+public float3x4 LocalToWorldFromModel(float4x4 model)
+{
+    return float3x4(model[0], model[1], model[2]);
+}
+
+/** オブジェクトの原点のワールド位置(= 行列の平行移動の列)。 */
+public float3 ObjectPositionFromLocalToWorld(float3x4 localToWorld)
+{
+    return float3(localToWorld[0].w, localToWorld[1].w, localToWorld[2].w);
+}
+
+/** オブジェクト空間の方向 → ワールド(3×3 部分。正規化しない)。 */
+public float3 ObjectToWorldVector(float3x4 localToWorld, float3 v)
+{
+    return mul((float3x3)localToWorld, v);
+}
+
+/** オブジェクト空間の位置 → ワールド。 */
+public float3 ObjectToWorldPosition(float3x4 localToWorld, float3 p)
+{
+    return mul(localToWorld, float4(p, 1.0));
+}
+
+/**
+* 3×3 部分の逆行列(余因子の転置 ÷ 行列式)。特異の判定は「行列式 ÷ 3 列の長さの積」(向き・一様スケールに依らない無次元の量)で行い、
+* ほぼ特異(1e-6 未満)なら 0 行列を返す(ゼロスケール等。Docs/Design/MaterialObjectContext.md §3)。
+*/
+public float3x3 InverseLinear(float3x4 localToWorld)
+{
+    const float3x3 m = (float3x3)localToWorld;
+    const float3 c0 = float3(m[0][0], m[1][0], m[2][0]);
+    const float3 c1 = float3(m[0][1], m[1][1], m[2][1]);
+    const float3 c2 = float3(m[0][2], m[1][2], m[2][2]);
+    const float3 r0 = cross(c1, c2);
+    const float3 r1 = cross(c2, c0);
+    const float3 r2 = cross(c0, c1);
+    const float det = dot(c0, r0);
+    const float scale = length(c0) * length(c1) * length(c2);
+    if (!(abs(det) > 1.0e-6 * scale) || scale <= 0.0)
+    {
+        return float3x3(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    // 逆行列の行 i = (列 j, 列 k の外積) / det(行列の列ベクトルとの内積が 1 になる)。
+    return float3x3(r0, r1, r2) / det;
+}
+
+/** ワールドの方向 → オブジェクト空間(一般の逆。正規化しない)。 */
+public float3 WorldToObjectVector(float3x4 localToWorld, float3 v)
+{
+    return mul(InverseLinear(localToWorld), v);
+}
+
+/** ワールドの位置 → オブジェクト空間(A⁻¹(p − t))。 */
+public float3 WorldToObjectPosition(float3x4 localToWorld, float3 p)
+{
+    return mul(InverseLinear(localToWorld), p - ObjectPositionFromLocalToWorld(localToWorld));
+}
 
 // **頂点ステージ用のサンプル**(SampleLevel 固定 mip)。VS には スクリーン微分が存在しないため、
 // 生成マテリアルの evalVertex 内の Texture Sample ノードは全てここへ落ちる(mip 0 固定)。
@@ -131,6 +199,9 @@ public struct SurfaceContext
     public float2 uv1;
     public float2 uv1Ddx;
     public float2 uv1Ddy;
+    // オブジェクト → ワールド(アフィン)。Object Position / Transform ノード(Docs/Design/MaterialObjectContext.md)。
+    // ラスタ = push 定数のモデル行列、VisBuffer リゾルブ = インスタンス記録の列、水 = push 定数、オブジェクトを持たない経路は単位行列。
+    public float3x4 localToWorld;
 };
 
 /** 頂点カラー / UV1 を持たない経路の既定値(uv0 / uv0Ddx / uv0Ddy を先に埋めてから呼ぶ)。 */

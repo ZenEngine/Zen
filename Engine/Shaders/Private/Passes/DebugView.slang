@@ -124,7 +124,7 @@ struct DebugViewPassConstants
     uint materialParamsIndex;   // TexelDensity / RT 系: マテリアルパラメータバッファの raw SRV(実寸読み・所在の読み先)
     uint slotTexturesIndex;     // TextureStreaming: スロットごとの先頭テクスチャ SRV(raw 4B/要素。スロットテーブルと同じ index)
     uint emissiveIndex;         // Emissive / MaterialAo: G-Buffer3(RGBA16F)の SRV。無効 = G-Buffer3 なし
-    uint assetPad2;
+    uint hideLabel;             // 1 = 左上のモード表示(DBG n)を描かない(r.DebugView.Label 0。比較用の撮影など)
 
     // バケット別マテリアル情報(C++ MeshletScene::PackBucketMaterialInfo。bit0..23 = PS DXIL dword 数 /
     // bit24 = パラメータブロックが既定レイアウト)。CB のスカラー配列は 16B ストライドへ膨らむので
@@ -1113,7 +1113,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         break;
     }
 
-    // S2H オーバーレイ: 左上に現在のモード番号(どのビューを見ているかの明示)。
+    // S2H オーバーレイ: 左上に現在のモード番号(どのビューを見ているかの明示)。r.DebugView.Label 0 で消す。
+    if (gDebugViewConstants.hideLabel == 0)
     {
         ContextGather s2h;
         s2h_init(s2h, input.position.xy);

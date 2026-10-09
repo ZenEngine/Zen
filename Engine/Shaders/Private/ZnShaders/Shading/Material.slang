@@ -68,6 +68,7 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
         vctx.normalOS = localNormal;
         vctx.uv0 = uv;
         vctx.time = gTimeSeconds;
+        vctx.localToWorld = LocalToWorldFromModel(gModel); // Object Position / Transform(MaterialObjectContext.md)
 
         M material;
         localPosition += material.evalVertex(vctx, params).positionOffsetOS;
@@ -133,6 +134,7 @@ public SurfaceContext MeshSurfaceContext(MeshVsOut input, bool isFrontFace, bool
     ctx.uv1 = input.uv1;
     ctx.uv1Ddx = ddx(input.uv1);
     ctx.uv1Ddy = ddy(input.uv1);
+    ctx.localToWorld = LocalToWorldFromModel(gModel); // Object Position / Transform(MaterialObjectContext.md)
     return ctx;
 }
 

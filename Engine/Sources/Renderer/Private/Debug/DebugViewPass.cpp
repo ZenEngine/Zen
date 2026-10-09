@@ -24,6 +24,8 @@ namespace zen
 	// TexelDensity ビューで「実寸が読めないマテリアル」に当てる参照テクスチャの辺長。生成マテリアルは
 	// パラメータブロックのレイアウトが不定でアルベド欄の位置が分からないため、この辺長で代用する
 	// (density = 1 が「この解像度でちょうど 1:1」の意味になる)。
+	static CVarInt GCVarDebugViewLabel{ u8"r.DebugView.Label", 1,
+		u8"デバッグ表示の左上にモード番号(DBG n)を描く(0 = 描かない。画像どうしを比べる撮影などで使う)" };
 	static CVarInt GCVarDebugViewTexelReference{ u8"r.DebugView.TexelReference", 1024,
 		u8"TexelDensity ビューの参照テクスチャ辺長(px)。実寸が読めないマテリアルに適用" };
 
@@ -258,6 +260,7 @@ namespace zen
 				// パス定数(b2)。DebugView.slang の DebugViewPassConstants の生成ミラー。
 				shadergen::gDebugViewConstantsCB constants{};
 				constants.mode = static_cast<uint32_t>(mode);
+				constants.hideLabel = GCVarDebugViewLabel.Get() == 0 ? 1u : 0u;
 				// 宣言していない入力は 0xFFFFFFFF(未使用)。選択モードが使う index だけが有効になる。
 				constants.albedoIndex = passData.albedo.IsValid() ? registry.GetSrvIndex(passData.albedo) : 0xFFFFFFFFu;
 				constants.normalIndex = passData.normal.IsValid() ? registry.GetSrvIndex(passData.normal) : 0xFFFFFFFFu;

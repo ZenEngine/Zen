@@ -157,6 +157,47 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
+    /// オブジェクトの原点のワールド位置(<c>ctx.localToWorld</c> の平行移動。Docs/Design/MaterialObjectContext.md)。
+    /// 表面の評価と頂点段で使える。マスクでは使えない(VisBuffer のマスクの PS が行列を持たない)。
+    /// </summary>
+    public sealed class ObjectPositionExpr : MaterialExpr
+    {
+        public ObjectPositionExpr()
+        {
+            Type = MaterialValueType.Float3;
+        }
+    }
+
+    /// <summary>
+    /// ワールド ⇔ オブジェクトの変換(<c>ctx.localToWorld</c> と、その一般の逆)。位置は平行移動込み、ベクトルは 3×3 だけ
+    /// (正規化しない)。使える段は <see cref="ObjectPositionExpr"/> と同じ。
+    /// </summary>
+    public sealed class ObjectTransformExpr : MaterialExpr
+    {
+        public ObjectTransformExpr(MaterialExpr operand, bool isPosition, bool toObject)
+        {
+            Operand = operand;
+            IsPosition = isPosition;
+            ToObject = toObject;
+            Type = MaterialValueType.Float3;
+        }
+
+        public MaterialExpr Operand { get; }
+        public bool IsPosition { get; }
+        /// <summary>true = ワールド → オブジェクト、false = オブジェクト → ワールド。</summary>
+        public bool ToObject { get; }
+
+        /// <summary>ZenMaterial.slang の関数名。</summary>
+        public string Function => (ToObject, IsPosition) switch
+        {
+            (true, true) => "WorldToObjectPosition",
+            (true, false) => "WorldToObjectVector",
+            (false, true) => "ObjectToWorldPosition",
+            _ => "ObjectToWorldVector",
+        };
+    }
+
+    /// <summary>
     /// 画素からカメラへ向かう単位ベクトル(ワールド空間。<c>ctx.viewDirWS</c>)。表面の評価だけで使える。
     /// マスクでは使えない(影の段では視点が定まらない)。頂点段でも使えない。
     /// </summary>

@@ -36,3 +36,11 @@ void CsVisBufferResolveVertexAttributesTest(uint3 groupId : SV_GroupID, uint3 gr
 {
     VisBufferResolveComputeStage<GBufferTestVertexAttributesMaterial>(groupId.x, groupThreadId.x);
 }
+
+// オブジェクトの行列(MaterialObjectContext.md O1)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferResolveObjectContextTest(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    VisBufferResolveComputeStage<GBufferTestObjectContextMaterial>(groupId.x, groupThreadId.x);
+}

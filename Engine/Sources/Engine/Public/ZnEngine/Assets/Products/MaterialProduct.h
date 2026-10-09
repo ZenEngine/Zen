@@ -396,4 +396,5 @@ namespace zen
 	inline constexpr uint8_t kMaterialSurfaceReadNormal{ 1u << 4 };
 	inline constexpr uint8_t kMaterialSurfaceReadUv0{ 1u << 5 };
 	inline constexpr uint8_t kMaterialSurfaceReadUv1{ 1u << 6 };
+	inline constexpr uint8_t kMaterialSurfaceReadObject{ 1u << 7 }; // Object Position / Transform(MaterialObjectContext.md)
 }

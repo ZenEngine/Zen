@@ -20,7 +20,7 @@ import sys
 
 LAYERS = [("lit", 0), ("base_color", 2), ("world_normal", 3), ("rt_albedo", 10)]
 NEUTRAL_LAYERS = [("lit", 0), ("scene_hdr", 9), ("direct_only", 32), ("indirect_only", 33)]
-COMMON = "r.RenderScale.VramLimit 0;stats.FPS 0;viewport.viewaxes 0;viewport.grid 0;viewport.icons 0"
+COMMON = "r.RenderScale.VramLimit 0;stats.FPS 0;viewport.viewaxes 0;viewport.grid 0;viewport.icons 0;r.DebugView.Label 0"
 # 中立モード: 露出を固定し、ブルーム・DOF・モーションブラー・ローカル露出を切る(UE 側は ue_capture.py --neutral-ev が同じものを切る)。
 # 露出は r.AutoExposure 0(Manual。ExposureParams.manualEV100 の既定 16)+ r.AutoExposure.Compensation(16 - EV)で固定する。
 # レベルに ExposureEffect を置くと CLI の cook が失敗するため(Findings F-013)。

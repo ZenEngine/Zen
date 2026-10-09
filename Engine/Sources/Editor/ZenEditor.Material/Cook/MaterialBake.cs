@@ -444,6 +444,7 @@ namespace ZenEditor.Material.Cook
             if (reads.HasFlag(SurfaceContextReads.WorldPosition)) { approximated.Add("World Position(原点)"); }
             if (reads.HasFlag(SurfaceContextReads.ViewDirection)) { approximated.Add("View Direction(+Z)"); }
             if (reads.HasFlag(SurfaceContextReads.Normal)) { approximated.Add("Vertex Normal(+Z)"); }
+            if (reads.HasFlag(SurfaceContextReads.Object)) { approximated.Add("Object Position / Transform(単位行列)"); }
             if (reads.HasFlag(SurfaceContextReads.Uv0) && reads.HasFlag(SurfaceContextReads.Uv1)) { approximated.Add("UV0 と UV1 の両方(同じ座標で焼く)"); }
             if (approximated.Count > 0)
             {

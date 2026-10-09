@@ -54,6 +54,26 @@ GBufferOut PsMeshGBufferVertexAttributesTest(MeshVsOut input, bool isFrontFace :
     return MeshMaterialPixelStage<GBufferTestVertexAttributesMaterial>(input, isFrontFace);
 }
 
+// オブジェクトの行列(MaterialObjectContext.md O1)。
+[shader("pixel")]
+GBufferOut PsMeshGBufferObjectContextTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestObjectContextMaterial>(input, isFrontFace);
+}
+
+// 頂点段のオブジェクトの行列(MaterialObjectContext.md O1)。WPO 付きなので専用 VS。
+[shader("vertex")]
+MeshVsOut VsMeshGBufferObjectOffsetTest(uint vertexId : SV_VertexID)
+{
+    return MeshMaterialVertexStage<GBufferTestObjectOffsetMaterial>(vertexId);
+}
+
+[shader("pixel")]
+GBufferOut PsMeshGBufferObjectOffsetTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestObjectOffsetMaterial>(input, isFrontFace);
+}
+
 // ---- テスト専用(RendererTests LitTranslucencyPipelineTest)。既定マテリアルを半透明の forward で照らす PS。
 //      同じ板を Opaque(G-Buffer + 遅延)と Translucent(opacity 1)で描いて一致を見る = 照明資源の結線漏れの網。 ----
 [shader("pixel")]

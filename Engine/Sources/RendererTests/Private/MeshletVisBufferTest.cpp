@@ -19,6 +19,7 @@
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnCore/Math/Vector4.h>
 #include <ZnRenderer/GpuMaterial.h>
+#include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/MeshFeature.h>
@@ -4548,12 +4549,12 @@ namespace zen::test
 		};
 
 		// VisBuffer リゾルブ(compute)。
-		const auto renderResolve = [&](const rhi::PipelineHandle resolvePipeline) -> Probe
+		const auto renderResolve = [&](const rhi::PipelineHandle resolvePipeline, const Matrix44f& model = Matrix44f::Identity) -> Probe
 		{
 			MeshMaterialBinding binding{ MakeDefaultBinding() };
 			binding.resolvePipeline = resolvePipeline;
 			MeshFeature meshes{ *_device };
-			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
 			MeshletScene scene{ *_device };
 			scene.Update(meshes);
 			MeshletCullViewParams cullView{};
@@ -4573,12 +4574,16 @@ namespace zen::test
 		};
 
 		// ラスタの G-Buffer PS(レガシー経路。MeshFeature の GBuffer リスト → AddGBufferPass)。
-		const auto renderRaster = [&](const rhi::PipelineHandle pipeline) -> Probe
+		// materials: 頂点段がパラメータを読むテスト材(WPO)用。つなぐとグラフの先頭で Flush する。
+		const auto renderRaster = [&](const rhi::PipelineHandle pipeline, const Matrix44f& model = Matrix44f::Identity,
+			MaterialSystem* materials = nullptr, const uint32_t paramOffset = 0) -> Probe
 		{
 			MeshMaterialBinding binding{ MakeDefaultBinding() };
 			binding.pipeline = pipeline;
+			binding.paramOffset = paramOffset;
 			MeshFeature meshes{ *_device };
-			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			meshes.SetMaterialSystem(materials);
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
 			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 			PerViewConstants perView{};
 			perView.viewProj = viewProj;
@@ -4596,9 +4601,15 @@ namespace zen::test
 			DrawListMask mask{};
 			mask.Set(DrawListTags::GBuffer);
 			view.SetDrawListMask(mask);
+			// マテリアルバッファは Flush で作られ、SRV は描画パケットを集める時点で push 定数へ焼かれる = Flush が先。
+			RenderGraph graph{ *_device, *_pool };
+			if (materials != nullptr)
+			{
+				materials->Flush(graph);
+				EXPECT_NE(materials->BufferSrvIndex(), rhi::InvalidBindlessIndex);
+			}
 			meshes.CollectDrawPackets(view);
 			EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
-			RenderGraph graph{ *_device, *_pool };
 			const GBufferOutput gbuffer{ AddGBufferPass(graph, 64, 64, view.GetDrawList(DrawListTags::GBuffer)) };
 			const Probe probe{ readCenter(graph, gbuffer) };
 			meshes.ReleaseMesh(handle);
@@ -4693,6 +4704,51 @@ namespace zen::test
 			EXPECT_NEAR(resolved.emissive[1], rasterized.emissive[1], 2.0e-3f) << "リゾルブとラスタで UV1 が違う";
 			EXPECT_NEAR(resolved.emissive[2], rasterized.emissive[2], resolved.emissive[2] * 0.05f)
 				<< "リゾルブ(解析的微分)とラスタ(ddx)で UV1 の微分が違う";
+		}
+		{
+			// オブジェクトの行列(MaterialObjectContext.md O1): emissive = A⁻¹·(1,0,0) + 原点 + 4。A = Z 軸 30° の回転 × 非一様スケール
+			// (2, 0.5, 1)。転置して渡すと (0.5cos, 0.5sin, 0) になり、正しい (cos/2, −2sin, 0) と区別できる。
+			// クアッドは画面中心(ワールドの原点付近)を覆ったまま(原点に来る局所点 ≈ (−0.09, −0.25))。
+			SCOPED_TRACE("object context: transform");
+			const float angle{ Math::Pi / 6.0f };
+			const Vector3f translation{ 0.1f, 0.2f, 0.3f };
+			const Matrix44f model{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 2.0f, 0.5f, 1.0f }, Quaternion::FromRotationZ(angle), translation) };
+			// 期待値は CPU の逆行列から(手の式 (cos/2, −2sin, 0) は回転の向きの規約に依るので使わない)。
+			const Vector4f inverseX{ model.InverseFast() * Vector4f{ 1.0f, 0.0f, 0.0f, 0.0f } };
+			const Vector4f origin{ model.GetColumn(3) };
+			const float expected[3]{
+				inverseX.GetX() + origin.GetX() + 4.0f,
+				inverseX.GetY() + origin.GetY() + 4.0f,
+				inverseX.GetZ() + origin.GetZ() + 4.0f };
+			const Probe resolved{ renderResolve(resolvePso("CsVisBufferResolveObjectContextTest"), model) };
+			const Probe rasterized{ renderRaster(rasterPso("PsMeshGBufferObjectContextTest"), model) };
+			for (const Probe* probe : { &resolved, &rasterized })
+			{
+				for (uint32_t i = 0; i < 3; ++i)
+				{
+					// G-Buffer3 は RGBA16F(4〜8 の刻み 2^-8)。
+					EXPECT_NEAR(probe->emissive[i], expected[i], 8.0e-3f) << "成分 " << i << "(リゾルブ / ラスタの順)";
+				}
+			}
+		}
+		{
+			// 頂点段(WPO)の行列: ワールド +Z 0.25 の変位をオブジェクト空間へ戻して足す → 画面中心の画素のワールド Z = 板の Z + 0.25。
+			// 頂点段の行列が単位行列のままだと、Z のスケール 2 が掛かって +0.5 になる(WPO は ラスタ経路だけ = VisBuffer に入らない)。
+			SCOPED_TRACE("object context: vertex stage");
+			const Matrix44f model{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 2.0f, 0.5f, 2.0f }, Quaternion::FromRotationZ(Math::Pi / 6.0f), Vector3f{ 0.1f, 0.2f, 0.3f }) };
+			const RenderMeshData quad{ MakeQuadMesh() };
+			const Vector4f plane{ model * Vector4f{ quad.vertices[0].position[0], quad.vertices[0].position[1],
+				quad.vertices[0].position[2], 1.0f } };
+			MaterialSystem materials{ *_device };
+			const uint32_t paramOffset{ materials.Register(GpuMaterial{}) };
+			const rhi::PipelineHandle pipeline{ _materialShaders->GetOrCreate("gbuffer-object-offset-test",
+				_shaders->GetBytecode("Passes.MeshGBuffer", "PsMeshGBufferObjectOffsetTest"), MaterialVertexPath::Standard,
+				_shaders->GetBytecode("Passes.MeshGBuffer", "VsMeshGBufferObjectOffsetTest")) };
+			const Probe rasterized{ renderRaster(pipeline, model, &materials, paramOffset) };
+			// G-Buffer3 は RGBA16F(1〜2 の刻み 2^-10)。
+			EXPECT_NEAR(rasterized.emissive[2], plane.GetZ() + 0.25f, 4.0e-3f) << "頂点段の行列(vctx.localToWorld)が届いていない";
 		}
 		_device->DestroyBuffer(materialParams);
 	}

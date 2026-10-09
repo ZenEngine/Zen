@@ -348,6 +348,17 @@ namespace ZenEditor.Material.Compiler
             }
         }
 
+        /// <summary>オブジェクトの文脈を読んだ印を付ける(式の中で使うため空文字を返す)。</summary>
+        private string NoteObjectRead()
+        {
+            NoteRead(SurfaceContextReads.Object);
+            return string.Empty;
+        }
+
+        // Masked は VisBuffer のマスクの PS も焼き、その PS は行列を持たない(MaterialObjectContext.md O5 まで)。経路で許可を変えない。
+        private static string ObjectInMaskMessage(string node) =>
+            $"{node} は Opacity Mask では使えません(VisBuffer のマスクの評価はオブジェクトの行列を持たない)。";
+
         /// <summary>UV 直結のテクスチャは EmitExpr(tex.Uv) を通らない(sampleBindless2D(ctx, …) が ctx.uv0 を読む)ので、ここで記録する。</summary>
         private bool NoteTextureUv(TextureSampleExpr tex)
         {
@@ -1008,6 +1019,17 @@ namespace ZenEditor.Material.Compiler
                     }
                     NoteRead(SurfaceContextReads.Normal);
                     return "ctx.normalWS";
+                case ObjectPositionExpr objectPosition:
+                    if (_maskScope)
+                    {
+                        Error(objectPosition.Source, ObjectInMaskMessage("Object Position"));
+                        return "float3(0.0, 0.0, 0.0)";
+                    }
+                    NoteRead(SurfaceContextReads.Object);
+                    return "ObjectPositionFromLocalToWorld(ctx.localToWorld)";
+                case ObjectTransformExpr objectTransform when _maskScope:
+                    Error(objectTransform.Source, ObjectInMaskMessage("Transform"));
+                    return "float3(0.0, 0.0, 0.0)";
                 case WaterInfoExpr water:
                     // 水情報はエンジンの水テンプレート(WaterMaterial.slang)が充填する = SingleLayerWater 限定。
                     if (_graph == null || _graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater)
@@ -1026,6 +1048,7 @@ namespace ZenEditor.Material.Compiler
                 BinaryExpr b => $"{EmitExpr(b.Left)} {OpString(b.Op)} {EmitExpr(b.Right)}",
                 CallExpr call => $"{call.Function}({string.Join(", ", call.Args.Select(EmitExpr))})",
                 ConvertExpr cv => ConvertCode(EmitExpr(cv.Operand), cv.Operand.Type, cv.Type),
+                ObjectTransformExpr t => NoteObjectRead() + $"{t.Function}(ctx.localToWorld, {EmitExpr(t.Operand)})",
                 // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad)へ。VisBuffer リゾルブでも三角形境界で
                 // ミップ選択が破綻しない。グラフで加工した UV は従来の暗黙微分版(ラスタでは正確・リゾルブでは
                 // 近似 = ノード微分か SampleLevel 強制が要る既知の残課題。REAC 2025 Capcom スライド 35 の tier 分け)。
@@ -1239,5 +1262,7 @@ namespace ZenEditor.Material.Compiler
         Normal = 1 << 4,
         Uv0 = 1 << 5,
         Uv1 = 1 << 6,
+        /// <summary>Object Position / Transform(オブジェクトの行列。Docs/Design/MaterialObjectContext.md)。</summary>
+        Object = 1 << 7,
     }
 }

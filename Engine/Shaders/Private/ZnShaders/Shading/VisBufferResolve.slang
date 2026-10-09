@@ -93,6 +93,8 @@ struct ResolvedTriangle
     float2 uv1[3];
     // 鏡映(det<0)インスタンスなら -1。ワールド座標の巻き順(面法線の向き)が反転しているので、表裏の判定に掛ける。
     float handednessSign;
+    // オブジェクト → ワールド(インスタンス記録の列を行の形へ組み直したもの。Object Position / Transform)。
+    float3x4 localToWorld;
 };
 
 /** リゾルブ cbuffer の SRV で引く版。 */
@@ -126,6 +128,10 @@ ResolvedTriangle FetchTriangle(uint payload)
     const float handednessSign =
         ((instance.flags & kMeshletInstanceFlagMirrored) != 0) ? -1.0 : 1.0;
     result.handednessSign = handednessSign;
+    result.localToWorld = float3x4(
+        column0.x, column1.x, column2.x, column3.x,
+        column0.y, column1.y, column2.y, column3.y,
+        column0.z, column1.z, column2.z, column3.z);
     // 法線変換は M^-T(反変。位置と同じ 3x3 だと非一様スケールで歪む)。列のクロス積 3 本で余因子行列(det·M^-T)を
     // 逆行列なしに作り(せん断を含む合成変換でも正しい)、**鏡映では余因子が法線を内側へ向けるので det の符号を掛けて**
     // M^-T の向きに戻す(大きさは normalize で消える。Material.slang の頂点ステージと同じ。GltfFeatureTests.md)。
@@ -238,6 +244,7 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
     ctx.uv1 = triangle.uv1[0] * bary.x + triangle.uv1[1] * bary.y + triangle.uv1[2] * bary.z;
     ctx.uv1Ddx = triangle.uv1[0] * baryDx.x + triangle.uv1[1] * baryDx.y + triangle.uv1[2] * baryDx.z;
     ctx.uv1Ddy = triangle.uv1[0] * baryDy.x + triangle.uv1[1] * baryDy.y + triangle.uv1[2] * baryDy.z;
+    ctx.localToWorld = triangle.localToWorld;
 
     ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)gMaterialBufferSrv;
     M.ParameterType params = paramsBuffer.Load<M.ParameterType>(slotRecord.x);

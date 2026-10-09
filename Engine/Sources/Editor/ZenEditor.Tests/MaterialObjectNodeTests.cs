@@ -1,0 +1,169 @@
+using System.Collections.Generic;
+using System.Linq;
+using Xunit;
+using ZenEditor.Material.Compiler;
+using ZenEditor.Material.Model;
+using ZenEditor.Material.Model.Nodes;
+
+namespace ZenEditor.Tests
+{
+    /// <summary>
+    /// Object Position / Transform Position / Transform Vector(Docs/Design/MaterialObjectContext.md O1)。
+    /// 生成コードの形、表面と頂点段で使えること、Opacity Mask では拒否すること、焼きの近似の印(Object)。
+    /// </summary>
+    public sealed class MaterialObjectNodeTests
+    {
+        private static SlangCompileResult Compile(MaterialGraph graph) => new SlangMaterialCompiler().Compile(graph);
+
+        private static string Errors(SlangCompileResult r) => string.Join("; ", r.Diagnostics.Select(d => d.Message));
+
+        [Fact]
+        public void SurfaceUseEmitsTheTransformsAndIsRecorded()
+        {
+            // 室内表現の形: オブジェクト空間の位置(World Position をワールド → オブジェクト)+ 原点 + 方向の変換
+            var graph = new MaterialGraph();
+            var world = new WorldPositionNode();
+            var toObject = new TransformPositionNode();
+            var origin = new ObjectPositionNode();
+            var toWorld = new TransformVectorNode { Direction = ObjectTransformDirection.ObjectToWorld };
+            var add = new AddNode();
+            var frac = new FracNode();
+            foreach (MaterialNode n in new MaterialNode[] { world, toObject, origin, toWorld, add, frac })
+            {
+                graph.Add(n);
+            }
+            graph.Connect(world.Outputs[0], toObject.Inputs[0]);
+            graph.Connect(origin.Outputs[0], toWorld.Inputs[0]);
+            graph.Connect(toObject.Outputs[0], add.Inputs[0]);
+            graph.Connect(toWorld.Outputs[0], add.Inputs[1]);
+            graph.Connect(add.Outputs[0], frac.Inputs[0]);
+            graph.Connect(frac.Outputs[0], graph.Output.BaseColor);
+
+            SlangCompileResult r = Compile(graph);
+
+            Assert.False(r.HasErrors, Errors(r));
+            Assert.Contains("WorldToObjectPosition(ctx.localToWorld, ctx.positionWS)", r.Source);
+            Assert.Contains("ObjectToWorldVector(ctx.localToWorld, ObjectPositionFromLocalToWorld(ctx.localToWorld))", r.Source);
+            Assert.True(r.ContextReads.HasFlag(SurfaceContextReads.Object));
+            Assert.Equal("Transform Vector (Object → World)", toWorld.Title);
+        }
+
+        [Fact]
+        public void ScalarInputIsBroadcastAndOtherWidthsAreRejected()
+        {
+            var graph = new MaterialGraph();
+            var constant = new ConstantNode { Value = 2f };
+            var transform = new TransformVectorNode();
+            graph.Add(constant);
+            graph.Add(transform);
+            graph.Connect(constant.Outputs[0], transform.Inputs[0]);
+            graph.Connect(transform.Outputs[0], graph.Output.BaseColor);
+            SlangCompileResult r = Compile(graph);
+            Assert.False(r.HasErrors, Errors(r));
+            Assert.Contains("WorldToObjectVector(ctx.localToWorld, ", r.Source);
+            Assert.Contains("float3(2", r.Source); // スカラを 3 成分へ広げる(中間の記号に置かれることがある)
+
+            var bad = new MaterialGraph();
+            var uv = new TextureCoordinateNode();
+            var badTransform = new TransformPositionNode();
+            bad.Add(uv);
+            bad.Add(badTransform);
+            bad.Connect(uv.Outputs[0], badTransform.Inputs[0]);
+            bad.Connect(badTransform.Outputs[0], bad.Output.BaseColor);
+            Assert.True(Compile(bad).HasErrors);
+        }
+
+        [Fact]
+        public void PositionOffsetMayUseObjectNodesWithoutMarkingTheSurface()
+        {
+            // 頂点段(VertexContext)も行列を持つ(ラスタの push 定数)。頂点段だけの使用は表面の焼きの印に入れない。
+            var graph = new MaterialGraph();
+            var origin = new ObjectPositionNode();
+            var transform = new TransformVectorNode();
+            graph.Add(origin);
+            graph.Add(transform);
+            graph.Connect(origin.Outputs[0], transform.Inputs[0]);
+            graph.Connect(transform.Outputs[0], graph.Output.PositionOffset);
+
+            SlangCompileResult r = Compile(graph);
+
+            Assert.False(r.HasErrors, Errors(r));
+            Assert.True(r.UsesVertexStage);
+            Assert.Contains("WorldToObjectVector(ctx.localToWorld", r.Source);
+            Assert.False(r.ContextReads.HasFlag(SurfaceContextReads.Object));
+        }
+
+        [Fact]
+        public void OpacityMaskRejectsObjectNodesButMaskedBaseColorMayUseThem()
+        {
+            // マスク: VisBuffer のマスクの PS は行列を持たない(O5 まで)→ 経路に依らず拒否
+            foreach (MaterialNode objectNode in new MaterialNode[] { new ObjectPositionNode(), new TransformPositionNode() })
+            {
+                var bad = new MaterialGraph();
+                bad.Output.BlendMode = MaterialBlendMode.Masked;
+                var dot = new DotNode();
+                bad.Add(objectNode);
+                bad.Add(dot);
+                if (objectNode is TransformPositionNode)
+                {
+                    var world = new WorldPositionNode();
+                    bad.Add(world);
+                    bad.Connect(world.Outputs[0], objectNode.Inputs[0]);
+                }
+                bad.Connect(objectNode.Outputs[0], dot.Inputs[0]);
+                bad.Connect(objectNode.Outputs[0], dot.Inputs[1]);
+                bad.Connect(dot.Outputs[0], bad.Output.OpacityMask);
+                SlangCompileResult badResult = Compile(bad);
+                Assert.True(badResult.HasErrors, objectNode.Title);
+                Assert.Contains(badResult.Diagnostics, d => d.Message.Contains("Opacity Mask"));
+            }
+
+            // Masked でも Base Color での使用は可
+            var ok = new MaterialGraph();
+            ok.Output.BlendMode = MaterialBlendMode.Masked;
+            var origin = new ObjectPositionNode();
+            var frac = new FracNode();
+            var mask = new ConstantNode { Value = 1f };
+            ok.Add(origin);
+            ok.Add(frac);
+            ok.Add(mask);
+            ok.Connect(origin.Outputs[0], frac.Inputs[0]);
+            ok.Connect(frac.Outputs[0], ok.Output.BaseColor);
+            ok.Connect(mask.Outputs[0], ok.Output.OpacityMask);
+            SlangCompileResult okResult = Compile(ok);
+            Assert.False(okResult.HasErrors, Errors(okResult));
+        }
+
+        // 生成コードが ZenMaterial の関数・ctx.localToWorld と実際に噛み合う(表面と頂点段)。slangc で検証する(無ければ失敗)。
+        [Fact]
+        public void GraphUsingObjectNodesPassesSlangValidation()
+        {
+            var graph = new MaterialGraph();
+            var world = new WorldPositionNode();
+            var toObject = new TransformPositionNode();
+            var toWorld = new TransformPositionNode { Direction = ObjectTransformDirection.ObjectToWorld };
+            var origin = new ObjectPositionNode();
+            var vector = new TransformVectorNode();
+            var frac = new FracNode();
+            foreach (MaterialNode n in new MaterialNode[] { world, toObject, toWorld, origin, vector, frac })
+            {
+                graph.Add(n);
+            }
+            graph.Connect(world.Outputs[0], toObject.Inputs[0]);
+            graph.Connect(toObject.Outputs[0], toWorld.Inputs[0]);
+            graph.Connect(toWorld.Outputs[0], frac.Inputs[0]);
+            graph.Connect(frac.Outputs[0], graph.Output.BaseColor);
+            graph.Connect(origin.Outputs[0], vector.Inputs[0]);
+            graph.Connect(vector.Outputs[0], graph.Output.PositionOffset);
+
+            SlangCompileResult compiled = Compile(graph);
+            Assert.False(compiled.HasErrors, Errors(compiled));
+            var validator = new SlangValidator();
+            Assert.True(validator.IsAvailable, "slangc が見つからない(Setup で配置される)");
+            IReadOnlyList<MaterialDiagnostic> diagnostics = validator.Validate(compiled);
+            Assert.DoesNotContain(diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+            // 検証器の起動・一時ファイルの失敗は Warning で返る(= 検証していない)。それも失敗にする。
+            Assert.DoesNotContain(diagnostics, d => d.Message.StartsWith("検証に失敗"));
+        }
+    }
+}
