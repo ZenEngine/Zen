@@ -12,6 +12,8 @@
 #   Intensity_Default_1 = 室内の灯り)はここで与える。
 # --mi <MI のパス> <名前>=<値>: 撮る前に MaterialInstanceConstant のスカラを変える(繰り返し可)。このプロセスの中だけで、
 #   ディスクには保存しない(人が開いているエディタのアセットは変わらない)。比較のための条件をそろえる用。
+# --replace-texture <テクスチャのパス> <画像ファイル>: そのテクスチャを画像ファイルで取り込み直してから撮る(このプロセスの中だけ。
+#   保存しない)。マテリアルのグラフに埋め込まれたテクスチャを、向きの確認用の画像(CubemapAxes.hdr など)に替える用。
 # --mi-file <json>: --mi と同じものを [{"mi": パス, "name": 名前, "value": 値}, ...] で渡す(名前に空白があるとき)。
 # 失敗は capture_report.json に残す。
 
@@ -34,7 +36,7 @@ SOURCES = [
 
 def parse_args(argv):
     args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None,
-            "mpc": [], "mi": []}
+            "mpc": [], "mi": [], "replace_texture": []}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -51,6 +53,9 @@ def parse_args(argv):
         elif a in ("--mpc", "--mi"):
             name, value = argv[i + 2].split("=")
             args[a[2:]].append((argv[i + 1], name, float(value)))
+            i += 3
+        elif a == "--replace-texture":
+            args["replace_texture"].append((argv[i + 1], argv[i + 2]))
             i += 3
         elif a == "--mi-file":
             with open(argv[i + 1], encoding="utf-8") as f:
@@ -205,6 +210,18 @@ def main():
         if mpc is None:
             raise RuntimeError(f"MPC を開けない: {mpc_path}")
         unreal.MaterialLibrary.set_scalar_parameter_value(world(), mpc, name, value)  # UKismetMaterialLibrary
+    for texture_path, source_file in args["replace_texture"]:
+        package = texture_path.split(".")[0]
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", source_file)
+        task.set_editor_property("destination_path", package.rsplit("/", 1)[0])
+        task.set_editor_property("destination_name", package.rsplit("/", 1)[1])
+        task.set_editor_property("replace_existing", True)
+        task.set_editor_property("automated", True)
+        task.set_editor_property("save", False)  # このプロセスの中だけ
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        if not task.get_editor_property("imported_object_paths"):
+            raise RuntimeError(f"テクスチャを取り込み直せない: {texture_path} <- {source_file}")
     for mi_path, name, value in args["mi"]:
         mi = unreal.load_asset(mi_path)
         if mi is None:

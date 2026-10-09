@@ -250,15 +250,6 @@ BLINDS_TEXTURE = "/Game/Venice/Environment/Glass_01/t_Blinds_01_01_bc.t_Blinds_0
 INTERIOR_CUBEMAP = "/Game/Venice/Environment/Glass_01/t_InteriorCubemap_01_01_bc.t_InteriorCubemap_01_01_bc"  # TextureCube
 
 
-def ue_cube_dir_to_zen(g, c):
-    """UE の TextureCube を引く方向 c → UE が書き出した緯度経度の .hdr を Zen で取り込んだキューブを引く方向 (−c.y, c.z, c.x)。
-    UE の .hdr 書き出しは Z が上の緯度経度、Zen の取り込みは Y が上の緯度経度なので、取り込んだキューブを d で引くと
-    UE のキューブを (d.z, −d.x, d.y) で引いた値になる(t_InteriorCubemap_01_01_bc で、書き出した .hdr とソースの 6 面を
-    48 通りの軸の対応で総当たりして確認。誤差 2.8%、次点 57%)。その逆。"""
-    neg_y = g.binary("Multiply", comp(g, c, "G"), g.const(-1.0))
-    return g.binary("Append", g.binary("Append", neg_y, comp(g, c, "B")), comp(g, c, "R"))
-
-
 def comp(g, v, c):
     """Float3 の 1 成分(c = "R" / "G" / "B")。"""
     m = g.node("ComponentMask", R=c == "R", G=c == "G", B=c == "B", A=False)
@@ -294,7 +285,10 @@ def recipe_window_interiors(info, tex):
     写さないもの: 雨の濡れ(MF_RainWetness)。MPC_Lights_01_01 の Intensity_Default_1 は BP_Lights_01_01 が BeginPlay で 1 にする
     (PIE で撮った UE の比較画像と同じ)= スカラ 1 で写す。LevelInstancesRandom は false(両 MI とも)の枝だけ写す。
     軸: UE の (x, y, z) → Zen の (x, z, y)。UE の 120 cm → 1.2 m。
-    キューブマップを引く向きは接線空間の値なのでワールドの入れ替えは当てない。.hdr を経た向きの違いだけ ue_cube_dir_to_zen で直す。"""
+    キューブマップは mf_InteriorCubemap の出力(uvw)でそのまま引く。確かめ方(2026-10-09): 室内キューブを向きの確認用の画像
+    (Engine/Content/Debug/CubemapAxes.hdr)に替え、UE(ue_capture.py --replace-texture。UE が同じ .hdr を取り込む)と Zen で同じ窓を
+    撮って、奥の壁・天井・右の壁に見える面が一致することを見た(UE の書き出しの写像 (d.z, -d.x, d.y) を逆に当てると面が入れ替わる)。
+    UE のグラフの成分の分解・組み立て(ピン名が崩れていた所)で入れ替わっていると読める。"""
     s, v = info.get("scalars", {}), info.get("vectors", {})
     g = GraphBuilder()
     t = g.node("TextureSample", ParameterName="BaseTexture", SamplerKind="Color", Texture=tex(WINDOW_TEXTURE, "Albedo"))
@@ -331,7 +325,7 @@ def recipe_window_interiors(info, tex):
     room_uv = g.binary("Add", g.binary("Append", comp(g, n58, "R"), g.one_minus(comp(g, n58, "G"))), g.const(0.5))
     uvw = interior_cubemap_uvw(g, room_uv, g.const(0.5))
     cube = g.node("TextureCubeSample", ParameterName="InteriorCubemap", SamplerKind="Color", Texture=tex(INTERIOR_CUBEMAP, "InteriorCubemap"))
-    g.link(cube + ".Direction", ue_cube_dir_to_zen(g, uvw))
+    g.link(cube + ".Direction", uvw)
     # 彩度: Desaturation(色, −frac(sin(乱数) × 27.876))(負 = 彩度を上げる)
     lum = g.binary("Dot", cube + ".RGB", g.vec3(*LUMINANCE))
     desat_f = g.binary("Multiply", unary(g, "Frac", g.binary("Multiply", unary(g, "Sin", rnd), g.const(27.876018524169922))), g.const(-1.0))
