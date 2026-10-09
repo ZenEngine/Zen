@@ -14,6 +14,9 @@
 #   ディスクには保存しない(人が開いているエディタのアセットは変わらない)。比較のための条件をそろえる用。
 # --replace-texture <テクスチャのパス> <画像ファイル>: そのテクスチャを画像ファイルで取り込み直してから撮る(このプロセスの中だけ。
 #   保存しない)。マテリアルのグラフに埋め込まれたテクスチャを、向きの確認用の画像(CubemapAxes.hdr など)に替える用。
+# --new-level: --map の代わりに空のレベル(保存しない)で撮る。
+# --spawn-mesh <メッシュのファイル> <マテリアルのパス>: メッシュ(glTF 等)を取り込み(保存しない)、原点に回転なしで置いて
+#   マテリアルを当てる(繰り返し可)。同じ平面を UE と Zen に置いてマテリアルを比べる用。
 # --mi-file <json>: --mi と同じものを [{"mi": パス, "name": 名前, "value": 値}, ...] で渡す(名前に空白があるとき)。
 # 失敗は capture_report.json に残す。
 
@@ -36,7 +39,7 @@ SOURCES = [
 
 def parse_args(argv):
     args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None,
-            "mpc": [], "mi": [], "replace_texture": []}
+            "mpc": [], "mi": [], "replace_texture": [], "new_level": False, "spawn_mesh": []}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -54,6 +57,12 @@ def parse_args(argv):
             name, value = argv[i + 2].split("=")
             args[a[2:]].append((argv[i + 1], name, float(value)))
             i += 3
+        elif a == "--new-level":
+            args["new_level"] = True
+            i += 1
+        elif a == "--spawn-mesh":
+            args["spawn_mesh"].append((argv[i + 1], argv[i + 2]))
+            i += 3
         elif a == "--replace-texture":
             args["replace_texture"].append((argv[i + 1], argv[i + 2]))
             i += 3
@@ -66,7 +75,7 @@ def parse_args(argv):
             i += 2
         else:
             raise SystemExit(f"不明な引数: {a}")
-    for k in ("map", "cameras", "out"):
+    for k in ("cameras", "out") if args["new_level"] else ("map", "cameras", "out"):
         if not args[k]:
             raise SystemExit("usage: ue_capture.py --map /Game/... --cameras <cameras.json> --out <dir>")
     return args
@@ -200,7 +209,10 @@ def main():
     os.makedirs(args["out"], exist_ok=True)
     with open(args["cameras"], encoding="utf-8") as f:
         cameras = json.load(f)
-    unreal.EditorLoadingAndSavingUtils.load_map(args["map"])
+    if args["new_level"]:
+        unreal.EditorLoadingAndSavingUtils.new_blank_map(False)  # 今のレベルは保存しない
+    else:
+        unreal.EditorLoadingAndSavingUtils.load_map(args["map"])
     # 比較の条件をそろえる: テクスチャは全ミップを読み込む
     console("r.Streaming.FullyLoadUsedTextures 1")
     if args["neutral_ev"] is not None:
@@ -222,6 +234,24 @@ def main():
         unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
         if not task.get_editor_property("imported_object_paths"):
             raise RuntimeError(f"テクスチャを取り込み直せない: {texture_path} <- {source_file}")
+    for index, (mesh_file, material_path) in enumerate(args["spawn_mesh"]):
+        task = unreal.AssetImportTask()
+        task.set_editor_property("filename", mesh_file)
+        task.set_editor_property("destination_path", f"/Game/ZenCaptureTemp/Mesh{index}")
+        task.set_editor_property("replace_existing", True)
+        task.set_editor_property("automated", True)
+        task.set_editor_property("save", False)  # このプロセスの中だけ
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        meshes = [m for m in (unreal.load_asset(p) for p in task.get_editor_property("imported_object_paths"))
+                  if isinstance(m, unreal.StaticMesh)]
+        if len(meshes) != 1:
+            raise RuntimeError(f"メッシュを 1 つに決められない: {mesh_file}({len(meshes)} 個)")
+        material = unreal.load_asset(material_path)
+        if material is None:
+            raise RuntimeError(f"マテリアルを開けない: {material_path}")
+        actor = unreal.get_editor_subsystem(unreal.EditorActorSubsystem).spawn_actor_from_object(
+            meshes[0], unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
+        actor.static_mesh_component.set_material(0, material)
     for mi_path, name, value in args["mi"]:
         mi = unreal.load_asset(mi_path)
         if mi is None:

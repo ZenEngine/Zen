@@ -285,10 +285,12 @@ def recipe_window_interiors(info, tex):
     写さないもの: 雨の濡れ(MF_RainWetness)。MPC_Lights_01_01 の Intensity_Default_1 は BP_Lights_01_01 が BeginPlay で 1 にする
     (PIE で撮った UE の比較画像と同じ)= スカラ 1 で写す。LevelInstancesRandom は false(両 MI とも)の枝だけ写す。
     軸: UE の (x, y, z) → Zen の (x, z, y)。UE の 120 cm → 1.2 m。
-    キューブマップは mf_InteriorCubemap の出力(uvw)でそのまま引く。確かめ方(2026-10-09): 室内キューブを向きの確認用の画像
-    (Engine/Content/Debug/CubemapAxes.hdr)に替え、UE(ue_capture.py --replace-texture。UE が同じ .hdr を取り込む)と Zen で同じ窓を
-    撮って、奥の壁・天井・右の壁に見える面が一致することを見た(UE の書き出しの写像 (d.z, -d.x, d.y) を逆に当てると面が入れ替わる)。
-    UE のグラフの成分の分解・組み立て(ピン名が崩れていた所)で入れ替わっていると読める。"""
+    キューブマップは mf_InteriorCubemap の出力(uvw)の水平 2 成分の符号を反転した (-x, y, -z) で引く(UE が書き出した .hdr を
+    Zen で取り込んだキューブに対して)。確かめ方(2026-10-09): 1 m 四方の同じ平面(make_test_plane.py)を UE(ue_capture.py --new-level
+    --spawn-mesh)と Zen に置き、乱数を 0 にそろえ、本物の室内キューブで 5 方向から撮って画素を比べた。
+    (-x, y, -z) = 平均差 0.009、そのまま = 0.037、書き出しの写像の逆 (-y, z, x) = 0.053。
+    注意: 向きの確認用の画像(CubemapAxes)を UE に取り込んで比べると、UE の取り込みの写像が書き出しの逆とは限らないので結論を誤る
+    (実際に一度誤った)。比べるときは UE 側は本物のアセットのままにする。"""
     s, v = info.get("scalars", {}), info.get("vectors", {})
     g = GraphBuilder()
     t = g.node("TextureSample", ParameterName="BaseTexture", SamplerKind="Color", Texture=tex(WINDOW_TEXTURE, "Albedo"))
@@ -325,7 +327,7 @@ def recipe_window_interiors(info, tex):
     room_uv = g.binary("Add", g.binary("Append", comp(g, n58, "R"), g.one_minus(comp(g, n58, "G"))), g.const(0.5))
     uvw = interior_cubemap_uvw(g, room_uv, g.const(0.5))
     cube = g.node("TextureCubeSample", ParameterName="InteriorCubemap", SamplerKind="Color", Texture=tex(INTERIOR_CUBEMAP, "InteriorCubemap"))
-    g.link(cube + ".Direction", uvw)
+    g.link(cube + ".Direction", g.binary("Multiply", uvw, g.vec3(-1.0, 1.0, -1.0)))
     # 彩度: Desaturation(色, −frac(sin(乱数) × 27.876))(負 = 彩度を上げる)
     lum = g.binary("Dot", cube + ".RGB", g.vec3(*LUMINANCE))
     desat_f = g.binary("Multiply", unary(g, "Frac", g.binary("Multiply", unary(g, "Sin", rnd), g.const(27.876018524169922))), g.const(-1.0))
