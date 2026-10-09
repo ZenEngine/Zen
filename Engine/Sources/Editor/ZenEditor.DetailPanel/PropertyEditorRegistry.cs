@@ -62,7 +62,13 @@ namespace ZenEditor.DetailPanel
             RegisterStruct("Vector4f", VectorEditor);
             // Quaternion は内部はクォータニオン(_x/_y/_z/_w)のまま、表示・編集は ZXY オイラー角(度)で行う。
             RegisterStruct("Quaternion", QuaternionEditor);
+            // カラーグレーディングのホイール: 属性 ColorGradingMode の付いた 4 成分(Vector4f = r, g, b, master)。
+            // C++ の ZNPROPERTY(ColorGradingMode = Gain) → SchemaDump "meta" → Property.Meta(Docs/Design/ColorGrading.md §6)。
+            _custom.Add(h => h.Desc.GetMeta(ColorGradingModeMeta) is { } mode && h.Children().Count() == 4 ? ColorWheelEditor(h, mode) : null);
         }
+
+        /// <summary>カラーグレーディングのホイールを出す属性(値 = Lift / Gamma / Gain / Offset)。</summary>
+        public const string ColorGradingModeMeta = "ColorGradingMode";
 
         /// <summary>struct id に専用エディタを登録する(プラグインからも拡張可能)。</summary>
         public void RegisterStruct(TypeId structId, Func<PropertyHandle, Control> factory) =>
@@ -543,6 +549,175 @@ namespace ZenEditor.DetailPanel
             ColorStructEditor(h,
                 toLinear: c => new RgbaF(ColorMath.SrgbToLinear(c.R), ColorMath.SrgbToLinear(c.G), ColorMath.SrgbToLinear(c.B), c.A),
                 fromLinear: c => new RgbaF(ColorMath.LinearToSrgb(c.R), ColorMath.LinearToSrgb(c.G), ColorMath.LinearToSrgb(c.B), c.A));
+
+        /// <summary>
+        /// カラーグレーディングのホイール(属性 ColorGradingMode の付いた 4 成分 = r, g, b, master。子は宣言順に読む)。
+        /// 円の中の点 = rgb の偏り(色相と大きさ。<see cref="ColorWheelMapping"/>)、下の欄 = 明るさ(master)と R / G / B の数値。
+        /// 点のダブルクリックで rgb を中立へ戻す(明るさはそのまま)。中立は mode = Gain だけ 1(掛け算)、他は 0。
+        /// ドラッグ・数値のスクラブは 1 ジェスチャ = Undo 1 件(Begin/EndLiveEdit)。4 成分はまとめて 1 回の Set で書く。
+        /// </summary>
+        private Control ColorWheelEditor(PropertyHandle h, string mode)
+        {
+            // 4 成分は宣言順(Vector4f = _x/_y/_z/_w)を r / g / b / master として読む(名前に依らない)。
+            var children = h.Children().ToList();
+            var byRole = new Dictionary<string, PropertyHandle>(StringComparer.Ordinal)
+            {
+                ["r"] = children[0],
+                ["g"] = children[1],
+                ["b"] = children[2],
+                ["master"] = children[3],
+            };
+            PropertyHandle? Ch(string n) => byRole.TryGetValue(n, out PropertyHandle? child) ? child : null;
+            bool multiplicative = string.Equals(mode, "Gain", StringComparison.Ordinal);
+            double neutral = multiplicative ? 1.0 : 0.0;
+            double range = multiplicative ? 0.5 : 0.25; // 半径 1 の点 = 偏りの幅(最大 − 最小)
+            double Read(string n) => Ch(n)?.GetDouble() ?? neutral;
+
+            var wheel = new HsvWheel { Width = 96, Height = 96, HorizontalAlignment = HorizontalAlignment.Left };
+            NumericBox MakeBox(string tip, double increment)
+            {
+                var box = new NumericBox
+                {
+                    Classes = { EditorClass },
+                    Increment = increment,
+                    Step = increment * 5,
+                    FormatString = NumericBox.DefaultFormat,
+                    MinWidth = VectorComponentWidth * 0.75,
+                    MaxWidth = VectorComponentWidth,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                ToolTip.SetTip(box, tip);
+                return box;
+            }
+            NumericBox master = MakeBox("明るさ(master)", 0.005);
+            NumericBox red = MakeBox("R", 0.005);
+            NumericBox green = MakeBox("G", 0.005);
+            NumericBox blue = MakeBox("B", 0.005);
+            bool syncing = false;
+
+            void Write(double r, double g, double b, double m)
+            {
+                var sv = new StructValue();
+                void Set(string n, double v)
+                {
+                    if (Ch(n) is { } ch)
+                    {
+                        sv.Fields[ch.Desc.Name] = new ScalarValue(v);
+                    }
+                }
+                Set("r", r);
+                Set("g", g);
+                Set("b", b);
+                Set("master", m);
+                h.Set(sv);
+            }
+            void Show()
+            {
+                syncing = true;
+                (double hue, double radius) = ColorWheelMapping.ToWheel(Read("r"), Read("g"), Read("b"), neutral, range);
+                wheel.Hue = hue;
+                wheel.Saturation = radius;
+                master.Value = Read("master");
+                red.Value = Read("r");
+                green.Value = Read("g");
+                blue.Value = Read("b");
+                syncing = false;
+            }
+            Show();
+
+            bool dragging = false;
+            wheel.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+            {
+                if (e.ClickCount >= 2)
+                {
+                    // ダブルクリック = rgb を中立へ(点は中心へ)。ホイール自身の「押した位置へ点を動かす」は止める。
+                    (double r, double g, double b) = ColorWheelMapping.Reset(neutral);
+                    Write(r, g, b, Read("master"));
+                    Show();
+                    e.Handled = true;
+                    return;
+                }
+                // ホイールが押した位置へ点を動かす(OnPointerPressed)より前に始める = ドラッグ全体が Undo 1 件。
+                dragging = true;
+                h.BeginLiveEdit();
+            }, RoutingStrategies.Tunnel);
+            // ドラッグの終わり: 離した・キャプチャを失った(別の窓へ奪われた等)・パネルから外された。どれでも 1 回だけ閉じる
+            // (閉じないと Undo の記録が開いたままになり、その履歴の Undo / Redo ができなくなる)。
+            void EndDrag()
+            {
+                if (dragging)
+                {
+                    dragging = false;
+                    h.EndLiveEdit();
+                }
+            }
+            wheel.AddHandler(InputElement.PointerReleasedEvent, (_, _) => EndDrag(), RoutingStrategies.Bubble, handledEventsToo: true);
+            wheel.AddHandler(InputElement.PointerCaptureLostEvent, (_, _) => EndDrag(), RoutingStrategies.Direct | RoutingStrategies.Bubble,
+                handledEventsToo: true);
+            wheel.DetachedFromVisualTree += (_, _) => EndDrag();
+            wheel.PropertyChanged += (_, e) =>
+            {
+                if (syncing || (e.Property != HsvWheel.HueProperty && e.Property != HsvWheel.SaturationProperty))
+                {
+                    return;
+                }
+                (double r, double g, double b) = ColorWheelMapping.FromWheel(wheel.Hue, wheel.Saturation, Read("r"), Read("g"), Read("b"),
+                    neutral, range);
+                Write(r, g, b, Read("master"));
+                syncing = true;
+                red.Value = r;
+                green.Value = g;
+                blue.Value = b;
+                syncing = false;
+            };
+
+            void WireBox(NumericBox box)
+            {
+                box.ValueChanged += (_, _) =>
+                {
+                    if (syncing)
+                    {
+                        return;
+                    }
+                    Write(red.Value, green.Value, blue.Value, master.Value);
+                    syncing = true;
+                    (double hue, double radius) = ColorWheelMapping.ToWheel(red.Value, green.Value, blue.Value, neutral, range);
+                    wheel.Hue = hue;
+                    wheel.Saturation = radius;
+                    syncing = false;
+                };
+                box.EditStarted += (_, _) => h.BeginLiveEdit();
+                box.EditEnded += (_, _) => h.EndLiveEdit();
+            }
+            WireBox(master);
+            WireBox(red);
+            WireBox(green);
+            WireBox(blue);
+
+            h.ExternalChanged += () =>
+            {
+                if (dragging || master.IsUserEditing || red.IsUserEditing || green.IsUserEditing || blue.IsUserEditing)
+                {
+                    return;
+                }
+                Show();
+            };
+
+            var fields = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            void Labeled(string label, NumericBox box)
+            {
+                fields.Children.Add(new TextBlock { Text = label, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
+                fields.Children.Add(box);
+            }
+            Labeled("Y", master);
+            Labeled("R", red);
+            Labeled("G", green);
+            Labeled("B", blue);
+            var panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4 };
+            panel.Children.Add(wheel);
+            panel.Children.Add(fields);
+            return panel;
+        }
 
         /// <summary>
         /// LinearColor: スウォッチのボタン(<see cref="ColorPickerButton"/>)。クリックでモードレスのピッカー窓が開く。

@@ -28,7 +28,12 @@ internal sealed record ReflectedProperty(
      * `bool name : 1` のビットフィールド。offsetof もアドレスも取れないので、生成コードは
      * ZEN_REFLECT_FIELD ではなく ZEN_REFLECT_BITFIELD(位置を実測して登録)を出す。
      */
-    bool IsBitField = false);
+    bool IsBitField = false,
+    /**
+     * エディタ向けの属性(ZNPROPERTY(Key = Value) のうち EditorMetaKeys にあるもの)。ランタイムは参照しない
+     * (TypeInfo → SchemaDump の "meta" → エディタの Property.Meta)。例: ColorGradingMode = Gain(詳細パネルがカラーホイールを出す)。
+     */
+    List<KeyValuePair<string, string>>? EditorMeta = null);
 
 /** クラス本体で見つけたメンバ関数のシグネチャ(setter 規約の照合に使う)。 */
 internal sealed record MemberFunctionSignature(
@@ -96,6 +101,16 @@ internal sealed class ReflectedType
 internal sealed class HeaderParser
 {
     private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle", "FullMipResidency" };
+
+    /**
+     * エディタ向けの値付き属性(キー → 許す値。値はエディタへそのまま渡り、ランタイムは参照しない)。
+     * - ColorGradingMode: カラーグレーディングのホイール(Vector4f = rgb + master)。詳細パネルがカラーホイールを出し、
+     *   値で中立(Gain = 1、他 = 0)と操作の幅を決める(Docs/Design/ColorGrading.md §6)。
+     */
+    private static readonly Dictionary<string, string[]> EditorMetaKeys = new()
+    {
+        ["ColorGradingMode"] = new[] { "Lift", "Gamma", "Gain", "Offset" },
+    };
 
     private readonly string _filePath;
     private readonly List<Token> _tokens;
@@ -450,6 +465,7 @@ internal sealed class HeaderParser
                 string? explicitSetter = null;
                 bool noSetter = false;
                 string? editCondition = null;
+                var editorMeta = new List<KeyValuePair<string, string>>();
                 foreach (string attribute in rawAttributes)
                 {
                     int equalsIndex = attribute.IndexOf('=');
@@ -516,9 +532,23 @@ internal sealed class HeaderParser
                         editCondition = value;
                         continue;
                     }
+                    if (EditorMetaKeys.TryGetValue(key, out string[]? allowed))
+                    {
+                        if (!allowed.Contains(value))
+                        {
+                            throw Error(token, $"{key}= の値 '{value}' は使えません(既知: {string.Join(", ", allowed)})");
+                        }
+                        if (editorMeta.Any(m => m.Key == key))
+                        {
+                            throw Error(token, $"{key}= が重複しています");
+                        }
+                        editorMeta.Add(new KeyValuePair<string, string>(key, value));
+                        continue;
+                    }
                     if (key != "Field")
                     {
-                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名, EditCondition=bool フィールド名)");
+                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名, EditCondition=bool フィールド名, "
+                            + $"{string.Join(", ", EditorMetaKeys.Keys.Select(k => k + "=値"))})");
                     }
                     if (fieldId != null)
                     {
@@ -553,11 +583,16 @@ internal sealed class HeaderParser
                     throw Error(token, $"EditCondition が自分自身('{fieldName}')を指しています");
                 }
                 result.Properties.Add(new ReflectedProperty(
-                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField));
+                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField,
+                    editorMeta.Count > 0 ? editorMeta : null));
                 continue;
             }
             if (token.Is("ZNFUNCTION"))
             {
+                if (editorMeta.Any(m => m.Key == "ColorGradingMode") && typeText != "Vector4f")
+                {
+                    throw Error(token, $"ColorGradingMode は Vector4f(rgb + master)にだけ付けられます('{fieldName}' は '{typeText}')");
+                }
                 List<string> attributes = ParseAttributeList(token);
                 if (attributes.Count > 0)
                 {

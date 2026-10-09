@@ -8,6 +8,7 @@
 
 import ZnShaders.PostProcess.UcsTonemap; // UcsTonemapParams(定数バッファのメンバ)
 import ZnShaders.PostProcess.LocalExposure; // LocalExposureApplyParams(定数バッファのメンバ)と適用の式
+import ZnShaders.PostProcess.ColorGrade; // ColorGradeConstants / LensConstants(定数バッファのメンバ)と式(Docs/Design/ColorGrading.md)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
@@ -22,8 +23,11 @@ struct TonemapPassConstants
     uint pad0;
     UcsTonemapParams ucs;      // r.Tonemap 3 のパラメータ(SDR / HDR で別の値。UcsToneMapping.cpp が生成)
     LocalExposureApplyParams localExposure; // ローカル露出(gridSrv = 0xFFFFFFFF なら掛けない = 追加の読みもしない)
+    ColorGradeConstants grade; // カラーグレーディング(enabled = 0 なら掛けない)
+    LensConstants lens;        // ビネット・色収差(強さ 0 なら掛けない。色収差 0 ならシーンは従来どおり 1:1 で読む)
 };
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
+import ZnShaders.Scene.ZenMaterial; // gLinearClamp(静的サンプラの単一宣言。色収差でずらして読むときだけ使う)
 
 import ZnShaders.Core.Color;
 import ZnShaders.Core.FullscreenTriangle;
@@ -109,7 +113,14 @@ float3 LoadExposedScene(FullscreenVsOut input)
     Texture2D<float4> sceneColor = sceneHandle;
     const int2 pixel = int2(input.position.xy); // 出力と同寸 → 1:1 Load
     float exposure = ResolveExposure(gTonemapConstants.exposureBufferIndex, gTonemapConstants.exposure);
-    const float3 scene = sceneColor.Load(int3(pixel, 0)).rgb;
+    float3 scene = sceneColor.Load(int3(pixel, 0)).rgb;
+    const float2 chromaticShift = ChromaticShift(gTonemapConstants.lens, input.uv);
+    if (any(chromaticShift != 0.0))
+    {
+        // 色収差: R は内側の点から・B は外側の点から読む(R が外へ・B が内へずれて見える。G はそのまま)。
+        scene.r = sceneColor.SampleLevel(gLinearClamp, input.uv - chromaticShift, 0.0).r;
+        scene.b = sceneColor.SampleLevel(gLinearClamp, input.uv + chromaticShift, 0.0).b;
+    }
     if (gTonemapConstants.localExposure.gridSrv != 0xFFFFFFFF)
     {
         // ローカル露出: 画素ごとの無次元の EV 補正を全体露出へ掛ける(RGB に同じ倍率 = 色の比を保つ)。
@@ -117,6 +128,13 @@ float3 LoadExposedScene(FullscreenVsOut input)
         exposure *= exp2(LocalExposureEvaluate(gTonemapConstants.localExposure, input.uv, Luminance(scene), exposure).deltaEV);
     }
     return scene * exposure;
+}
+
+// 露出の後のシーンへカラーグレーディングとビネットを掛ける(トーンマップの直前。Docs/Design/ColorGrading.md §2)。
+float3 LoadGradedScene(FullscreenVsOut input)
+{
+    const float3 graded = ApplyColorGrade(gTonemapConstants.grade, LoadExposedScene(input));
+    return graded * VignetteFactor(gTonemapConstants.lens, input.uv);
 }
 
 /**
@@ -174,7 +192,7 @@ float3 TonemapAces2Bound(float3 hdr)
 [shader("pixel")]
 float4 PsTonemap(FullscreenVsOut input) : SV_Target0
 {
-    const float3 hdr = LoadExposedScene(input);
+    const float3 hdr = LoadGradedScene(input);
     float3 display;
     if (gTonemapConstants.tonemapOperator == 2)
     {
@@ -206,7 +224,7 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
 [shader("pixel")]
 float4 PsTonemapHdr(FullscreenVsOut input) : SV_Target0
 {
-    const float3 hdr = LoadExposedScene(input);
+    const float3 hdr = LoadGradedScene(input);
     const float peak = gTonemapConstants.hdrPeak;
     float3 display;
     if (gTonemapConstants.tonemapOperator == 2)

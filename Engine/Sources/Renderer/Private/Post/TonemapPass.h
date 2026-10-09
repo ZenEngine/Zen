@@ -1,6 +1,9 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/RenderPipelineProducts.h> // LocalExposureProduct
+#include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
+#include <ZnRenderer/PostProcess/ColorGradingParams.h>
+#include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -10,6 +13,16 @@ namespace zen
 	class RenderGraph;
 	class PsoCache;
 	class ShaderLibrary;
+
+	/**
+	* トーンマップの直前に掛ける見た目の設定(Docs/Design/ColorGrading.md)。既定値 = 何もしない(シーンも従来どおり 1:1 で読む)。
+	*/
+	struct TonemapLook final
+	{
+		ColorGradingParams grading{};
+		VignetteParams vignette{};
+		ChromaticAberrationParams chromaticAberration{};
+	};
 
 	/**
 	* HDR シーンカラー(RGBA16F)を表示用へ変換するフルスクリーンパス。SDR 表示は LDR(B8G8R8A8・sRGB)= AddPass、
@@ -39,7 +52,7 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
-			const LocalExposureProduct::Type* localExposure = nullptr);
+			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
 
 		/**
 		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
@@ -48,7 +61,7 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits,
-			const LocalExposureProduct::Type* localExposure = nullptr);
+			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
 
 		/**
 		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。

@@ -238,6 +238,19 @@ namespace zen
 
 			// リネームの読み互換 alias(ZNPROPERTY(Alias = 旧名))。エディタが旧名の保存データを現行名へ解決する。
 			if (field.aliasCount > 0 && field.aliases != nullptr)
+			// エディタ向けの属性(ZNPROPERTY(ColorGradingMode = Gain) など)。{ キー: 値 } で流し、エディタの Property.Meta へ入る。
+			if (field.editorMetaCount > 0 && field.editorMeta != nullptr)
+			{
+				w.BeginField(u8"meta");
+				w.BeginObject();
+				for (uint32_t i = 0; i < field.editorMetaCount; ++i)
+				{
+					w.BeginField(field.editorMeta[i * 2]); w.WriteString(field.editorMeta[i * 2 + 1]); w.EndField();
+				}
+				w.EndObject();
+				w.EndField();
+			}
+
 			{
 				w.BeginField(u8"aliases");
 				w.BeginArray();

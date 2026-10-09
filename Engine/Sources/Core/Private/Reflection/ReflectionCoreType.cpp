@@ -2,6 +2,7 @@
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Color.h>
 
@@ -19,6 +20,7 @@ namespace zen
 		static_assert(sizeof(Vector2f) == 2 * sizeof(float), "Vector2f の手動 offset 前提(密な float2)が崩れた");
 		static_assert(sizeof(Vector3f) == 3 * sizeof(float), "Vector3f の手動 offset 前提(密な float3)が崩れた");
 		static_assert(sizeof(Quaternion) == 4 * sizeof(float), "Quaternion の手動 offset 前提(密な float4)が崩れた");
+		static_assert(sizeof(Vector4f) == 4 * sizeof(float), "Vector4f の手動 offset 前提(密な float4)が崩れた");
 		static_assert(sizeof(LinearColor) == 4 * sizeof(float), "LinearColor の手動 offset 前提(密な float4 RGBA)が崩れた");
 
 		[[nodiscard]] const TypeInfo& BuildVector2fTypeInfo()
@@ -43,6 +45,21 @@ namespace zen
 				builder.AddField(u8"_x", 0u, static_cast<float*>(nullptr));
 				builder.AddField(u8"_y", 4u, static_cast<float*>(nullptr));
 				builder.AddField(u8"_z", 8u, static_cast<float*>(nullptr));
+				return builder.Build();
+			}() };
+			return info;
+		}
+
+		[[nodiscard]] const TypeInfo& BuildVector4fTypeInfo()
+		{
+			static const TypeInfo info{ []()
+			{
+				TypeInfoBuilder builder{ u8"Vector4f", sizeof(Vector4f), alignof(Vector4f) };
+				builder.SetOps<Vector4f>();
+				builder.AddField(u8"_x", 0u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_y", 4u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_z", 8u, static_cast<float*>(nullptr));
+				builder.AddField(u8"_w", 12u, static_cast<float*>(nullptr));
 				return builder.Build();
 			}() };
 			return info;
@@ -88,6 +105,9 @@ namespace zen
 	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Vector3f>() { return BuildVector3fTypeInfo(); }
 
 	template<>
+	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Vector4f>() { return BuildVector4fTypeInfo(); }
+
+	template<>
 	ZNCORE_API const TypeInfo& GetExternalTypeInfo<Quaternion>() { return BuildQuaternionTypeInfo(); }
 
 	template<>
@@ -98,6 +118,7 @@ namespace zen
 		// 起動時に TypeRegistry へ登録(FindByName/列挙用)。
 		const TypeRegistrar s_vector2fRegistrar{ &GetExternalTypeInfo<Vector2f> };
 		const TypeRegistrar s_vector3fRegistrar{ &GetExternalTypeInfo<Vector3f> };
+		const TypeRegistrar s_vector4fRegistrar{ &GetExternalTypeInfo<Vector4f> };
 		const TypeRegistrar s_quaternionRegistrar{ &GetExternalTypeInfo<Quaternion> };
 		const TypeRegistrar s_linearColorRegistrar{ &GetExternalTypeInfo<LinearColor> };
 	}

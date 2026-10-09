@@ -234,6 +234,13 @@ namespace zen
 		// type.kind == Vector のときの要素型と、void* 越しに配列を操作するための関数(std::vector/TArray 両対応)。
 		ReflectedTypeDesc element{};
 		uint32_t elementSize{ 0 };
+		/**
+		* エディタ向けの属性(ZNPROPERTY(ColorGradingMode = Gain) など)。キーと値を交互に並べた配列(editorMetaCount 組 = 2 倍の要素)。
+		* ランタイムは参照しない(SchemaDump が schema.json の "meta" へ流すだけ)。
+		*/
+		const char8_t* const* editorMeta{ nullptr };
+		uint32_t editorMetaCount{ 0 };
+
 		void* (*vectorDataFn)(void* vector){ nullptr };
 		size_t (*vectorSizeFn)(const void* vector){ nullptr };
 		void (*vectorResizeFn)(void* vector, size_t newSize){ nullptr };
@@ -461,6 +468,16 @@ namespace zen
 		void SetEnum(ReflectedKind underlyingKind) noexcept { _isEnum = true; _underlyingKind = underlyingKind; }
 		void AddEnumValue(ReflectedEnumValue value) { _enumValues.push_back(value); }
 		void AddRequiredComponent(uint32_t typeId) { _requiredComponents.push_back(typeId); }
+		/** 直前に AddField したフィールドへエディタ向けの属性(キーと値の交互の並び・pairCount 組)を付ける(生成コード専用)。 */
+		void SetLastFieldEditorMeta(const char8_t* const* keyValues, uint32_t pairCount) noexcept
+		{
+			if (!_fields.empty())
+			{
+				_fields.back().editorMeta = keyValues;
+				_fields.back().editorMetaCount = pairCount;
+			}
+		}
+
 		void SetDisallowMultiple() { _disallowMultiple = true; }
 		void SetAddComponentMenu(const char8_t* menuPath) noexcept { _addComponentMenu = menuPath; }
 
@@ -956,6 +973,12 @@ namespace zen
 /**
 * ZenHeaderTool用のマーカー(コンパイル上は何もしない)。
 * ZNCLASS()/ZNSTRUCT()を付けた型はツールが走査し、ZNPROPERTY(...)の付いたフィールドと
+		/** 直前に AddField したフィールドのエディタ向けの属性(ZEN_REFLECT_FIELD_EDITOR_META 用)。 */
+		void SetLastFieldEditorMeta(const char8_t* const* keyValues, uint32_t pairCount) noexcept
+		{
+			_info.SetLastFieldEditorMeta(keyValues, pairCount);
+		}
+
 * ZNFUNCTION()の付いたメンバ関数の登録コード(<Module>.generated.cpp)を自動生成する。
 * ZNENUM()は enum 用。属性はツールが既知リストと照合する(タイポは生成時エラー)。
 * ビットフィールドは `bool name : 1` だけ ZNPROPERTY を付けられる(ZEN_REFLECT_BITFIELD で登録。offset = 格納バイト、
@@ -1101,6 +1124,15 @@ namespace zen
 				static_cast<uint32_t>(sizeof(s_zenFieldAliases_##FieldName) / sizeof(s_zenFieldAliases_##FieldName[0]))); }
 
 #define ZEN_REFLECT_FUNCTION(FunctionName) \
+/**
+* 直前の ZEN_REFLECT_FIELD(_FLAGS) のエディタ向けの属性(ZNPROPERTY(ColorGradingMode = Gain) などから生成される)。
+* 可変引数は u8 文字列リテラルのキーと値の交互の並び(例: ZEN_REFLECT_FIELD_EDITOR_META(gain, u8"ColorGradingMode", u8"Gain"))。
+*/
+#define ZEN_REFLECT_FIELD_EDITOR_META(FieldName, ...) \
+			{ static const char8_t* const s_zenFieldEditorMeta_##FieldName[]{ __VA_ARGS__ }; \
+			builder.SetLastFieldEditorMeta(s_zenFieldEditorMeta_##FieldName, \
+				static_cast<uint32_t>(sizeof(s_zenFieldEditorMeta_##FieldName) / sizeof(s_zenFieldEditorMeta_##FieldName[0]) / 2)); }
+
 			builder.AddFunction<&ReflectedType::FunctionName>(ZEN_REFLECT_U8(FunctionName));
 
 /** 終了+TypeRegistryへの静的登録。Typeは単一識別子であること(名前空間は外側で開く)。 */

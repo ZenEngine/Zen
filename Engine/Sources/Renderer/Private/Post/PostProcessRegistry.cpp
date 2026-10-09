@@ -1,10 +1,13 @@
 #include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderer/PostProcess/BloomParams.h>
+#include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
+#include <ZnRenderer/PostProcess/ColorGradingParams.h>
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
+#include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnCore/Logging/Log.h>
 #include <cstring>
 
@@ -73,6 +76,9 @@ namespace zen
 		registry.Register<MotionBlurParams>();
 		registry.Register<BloomParams>();
 		registry.Register<LocalExposureParams>();
+		registry.Register<ColorGradingParams>(); // カラーグレーディング・ビネット・色収差(Docs/Design/ColorGrading.md)
+		registry.Register<VignetteParams>();
+		registry.Register<ChromaticAberrationParams>();
 	}
 
 	// ---------------------------------------------------------------------------------------------

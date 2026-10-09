@@ -231,6 +231,17 @@ namespace ZenEditor.Reflection.Schema
             {
                 meta[Property.EditConditionMeta] = condition;
             }
+            // エディタ向けの属性(ZNPROPERTY(ColorGradingMode = Gain) など → SchemaDump "meta": { キー: 値 })。
+            if (f.TryGetProperty("meta", out JsonElement editorMeta) && editorMeta.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty entry in editorMeta.EnumerateObject())
+                {
+                    if (entry.Value.ValueKind == JsonValueKind.String && entry.Value.GetString() is { } value)
+                    {
+                        meta[entry.Name] = value;
+                    }
+                }
+            }
             return meta;
         }
 

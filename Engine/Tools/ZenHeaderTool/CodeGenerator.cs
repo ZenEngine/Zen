@@ -125,6 +125,12 @@ internal static class CodeGenerator
                     // 直前の AddField に編集条件(同じ型の bool フィールド名)を付ける。SchemaDump → エディタが編集可否 / 埋め込みトグルに使う。
                     builder.AppendLine($"\tZEN_REFLECT_FIELD_EDIT_CONDITION({property.Name}, u8\"{property.EditCondition}\")");
                 }
+                if (property.EditorMeta is { Count: > 0 } editorMeta)
+                {
+                    // 直前の AddField にエディタ向けの属性(キーと値の組の並び)を付ける。SchemaDump の "meta" → エディタの Property.Meta。
+                    string pairs = string.Join(", ", editorMeta.Select(m => $"u8\"{m.Key}\", u8\"{m.Value}\""));
+                    builder.AppendLine($"	ZEN_REFLECT_FIELD_EDITOR_META({property.Name}, {pairs})");
+                }
                 if (property.Aliases.Count > 0)
                 {
                     // 直前の AddField に alias 表を付ける(ZNPROPERTY(Alias = 旧名)→ SchemaDump → エディタの読み互換)。

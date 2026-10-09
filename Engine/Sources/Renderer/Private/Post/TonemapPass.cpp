@@ -2,6 +2,7 @@
 #include "Aces2OutputTransform.h"
 #include "UcsToneMapping.h"
 #include <ZnRenderer/PostProcess/LocalExposureMath.h> // kTilePixels(uv → タイル座標の倍率)
+#include <ZnRenderer/PostProcess/ColorGradeMath.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -126,6 +127,24 @@ namespace zen
 			constants.localExposure.debugMode = localExposure->debugMode;
 		}
 
+		/** グレード・ビネット・色収差の定数(Docs/Design/ColorGrading.md)。Params は Sanitized してから使う。 */
+		void FillLook(shadergen::gTonemapConstantsCB& constants, const TonemapLook& look, const uint32_t width, const uint32_t height)
+		{
+			const colorgrade::ColorGradeGpuConstants grade{ colorgrade::MakeGpuConstants(look.grading) };
+			static_assert(sizeof(constants.grade) == sizeof(grade), "ColorGradeConstants のミラーがずれている");
+			std::memcpy(&constants.grade, &grade, sizeof(grade));
+			const VignetteParams vignette{ look.vignette.Sanitized() };
+			const ChromaticAberrationParams chromatic{ look.chromaticAberration.Sanitized() };
+			constants.lens = {};
+			constants.lens.vignetteIntensity = vignette.intensity;
+			constants.lens.vignetteSize = vignette.size;
+			constants.lens.vignetteFeather = vignette.feather;
+			constants.lens.vignetteRoundness = vignette.roundness;
+			constants.lens.chromaticIntensity = chromatic.intensity;
+			constants.lens.chromaticStart = chromatic.startOffset;
+			constants.lens.aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
+		}
+
 		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド以外は呼び出し側が詰める。
 		[[nodiscard]] RGTextureHandle RecordTonemapPass(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
 			const char8_t* passName, const RGTextureHandle sceneColorHdr, const RGTextureHandle output, const RGBufferHandle autoExposureState,
@@ -196,7 +215,7 @@ namespace zen
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const LocalExposureProduct::Type* const localExposure)
+		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
 	{
 		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
 		rhi::TextureDesc ldrDesc{};
@@ -215,13 +234,14 @@ namespace zen
 		constants.hdrPeak = 1.0f;
 		CopyUcsParams(constants, sdrUcs);
 		FillLocalExposure(constants, localExposure);
+		FillLook(constants, look, width, height);
 		return RecordTonemapPass(graph, _device, _pipeline, u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
 			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}
 
 	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const float peakNits, const LocalExposureProduct::Type* const localExposure)
+		const float peakNits, const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
 	{
 		// ピークは UCS の受け付け範囲に揃える(全演算子で同じ到達点)。1 nit 単位に丸めて ACES 表の作り直しを抑える。
 		const float peak{ std::round(std::clamp(peakNits, ucstonemap::kMinHdrPeakNits, ucstonemap::kMaxHdrPeakNits)) };
@@ -250,6 +270,7 @@ namespace zen
 		constants.hdrPeak = peak / 100.0f;
 		CopyUcsParams(constants, ucstonemap::MakeHdrParams(peak));
 		FillLocalExposure(constants, localExposure);
+		FillLook(constants, look, width, height);
 		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState,
 			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}
