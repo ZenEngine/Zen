@@ -1,12 +1,18 @@
 # UE で比較用の画像を撮る(Docs/Design/UeSceneComparison.md §4.3)。
 #
 # 描画が要るのでコマンドレットではなくエディタで動かす(UE の公開 Python API だけを使う):
-#   UnrealEditor.exe <uproject> -ExecutePythonScript="<this.py> --map /Game/... --cameras <cameras.json> --out <dir> [--res 1920x1080] [--warmup 600]"
+#   UnrealEditor.exe <uproject> -ExecCmds="py <this.py> --map /Game/... --cameras <cameras.json> --out <dir> [--res 1920x1080] [--warmup 600]"
 # 終わるとエディタを閉じる。人が開いているエディタとは別のプロセスで動かす。
 #
 # cameras.json: [{"name": "c01", "location_cm": [x, y, z], "rotation_deg": [pitch, yaw, roll], "fov_h_deg": 90}](UE のワールド座標)
 # 出力(<out>/<camera>/): base_color / world_normal / scene_color_hdr(SceneCapture2D・float の RT を書き出す)と lit.png(最終画像)
 # --neutral-ev X: 中立モード(露出を EV100 = X に固定・ブルーム等を切る。neutral_settings)。省略すると作者の設定のまま。
+# --mpc <MPC のパス> <名前>=<値>: 撮る前にエディタのワールドの MaterialParameterCollection のスカラを設定する(繰り返し可)。
+#   エディタのワールドでは BeginPlay が走らないので、ブループリントが PIE で設定する値(例 MPC_Lights_01_01 の
+#   Intensity_Default_1 = 室内の灯り)はここで与える。
+# --mi <MI のパス> <名前>=<値>: 撮る前に MaterialInstanceConstant のスカラを変える(繰り返し可)。このプロセスの中だけで、
+#   ディスクには保存しない(人が開いているエディタのアセットは変わらない)。比較のための条件をそろえる用。
+# --mi-file <json>: --mi と同じものを [{"mi": パス, "name": 名前, "value": 値}, ...] で渡す(名前に空白があるとき)。
 # 失敗は capture_report.json に残す。
 
 import json
@@ -27,7 +33,8 @@ SOURCES = [
 
 
 def parse_args(argv):
-    args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None}
+    args = {"map": None, "cameras": None, "out": None, "res": (1920, 1080), "warmup": 600, "settle": 120, "neutral_ev": None,
+            "mpc": [], "mi": []}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -40,6 +47,14 @@ def parse_args(argv):
             i += 2
         elif a == "--neutral-ev":
             args["neutral_ev"] = float(argv[i + 1])
+            i += 2
+        elif a in ("--mpc", "--mi"):
+            name, value = argv[i + 2].split("=")
+            args[a[2:]].append((argv[i + 1], name, float(value)))
+            i += 3
+        elif a == "--mi-file":
+            with open(argv[i + 1], encoding="utf-8") as f:
+                args["mi"].extend((e["mi"], e["name"], float(e["value"])) for e in json.load(f))
             i += 2
         elif a in ("--warmup", "--settle"):
             args[a[2:]] = int(argv[i + 1])
@@ -185,6 +200,21 @@ def main():
     console("r.Streaming.FullyLoadUsedTextures 1")
     if args["neutral_ev"] is not None:
         spawn_neutral_volume(args["neutral_ev"])
+    for mpc_path, name, value in args["mpc"]:
+        mpc = unreal.load_asset(mpc_path)
+        if mpc is None:
+            raise RuntimeError(f"MPC を開けない: {mpc_path}")
+        unreal.MaterialLibrary.set_scalar_parameter_value(world(), mpc, name, value)  # UKismetMaterialLibrary
+    for mi_path, name, value in args["mi"]:
+        mi = unreal.load_asset(mi_path)
+        if mi is None:
+            raise RuntimeError(f"MI を開けない: {mi_path}")
+        # 戻り値は当てにならない(設定できても False が返る)ので、読み返して確かめる
+        unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(mi, name, value)
+        got = unreal.MaterialEditingLibrary.get_material_instance_scalar_parameter_value(mi, name)
+        if abs(got - value) > 1e-6:
+            raise RuntimeError(f"MI のスカラを設定できない: {mi_path} {name}(読み返し {got})")
+        unreal.MaterialEditingLibrary.update_material_instance(mi)
     STATE.update({"args": args, "cameras": cameras, "frame": 0, "index": 0, "phase": "move", "next": 0})
     STATE["handle"] = unreal.register_slate_post_tick_callback(tick)
 
@@ -193,4 +223,5 @@ try:
     main()
 except Exception:
     unreal.log_error("[ue_capture] failed:\n" + traceback.format_exc())
+    unreal.SystemLibrary.quit_editor()  # -ExecCmds で起動したエディタを残さない
     raise

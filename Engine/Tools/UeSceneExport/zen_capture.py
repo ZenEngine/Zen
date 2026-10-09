@@ -20,6 +20,7 @@ import sys
 
 LAYERS = [("lit", 0), ("base_color", 2), ("world_normal", 3), ("rt_albedo", 10)]
 NEUTRAL_LAYERS = [("lit", 0), ("scene_hdr", 9), ("direct_only", 32), ("indirect_only", 33)]
+OPTIONAL_LAYERS = [("emissive", 40)]  # --layers で名前を挙げたときだけ撮る
 COMMON = "r.RenderScale.VramLimit 0;stats.FPS 0;viewport.viewaxes 0;viewport.grid 0;viewport.icons 0;r.DebugView.Label 0"
 # 中立モード: 露出を固定し、ブルーム・DOF・モーションブラー・ローカル露出を切る(UE 側は ue_capture.py --neutral-ev が同じものを切る)。
 # 露出は r.AutoExposure 0(Manual。ExposureParams.manualEV100 の既定 16)+ r.AutoExposure.Compensation(16 - EV)で固定する。
@@ -61,8 +62,8 @@ def main():
         os.makedirs(out_dir, exist_ok=True)
         neutral = args.neutral_ev is not None
         prefix = NEUTRAL.format(comp=DEFAULT_MANUAL_EV100 - args.neutral_ev) + ";" if neutral else ""
-        for layer, mode in (NEUTRAL_LAYERS if neutral else LAYERS):
-            if args.layers and layer not in args.layers:
+        for layer, mode in (NEUTRAL_LAYERS if neutral else LAYERS) + OPTIONAL_LAYERS:
+            if (args.layers and layer not in args.layers) or (not args.layers and (layer, mode) in OPTIONAL_LAYERS):
                 continue
             extra = args.extra.strip().rstrip(";")
             at_args = []

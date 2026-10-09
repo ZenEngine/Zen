@@ -246,9 +246,110 @@ def recipe_glass(info, tex):
     return g.spec(output={"BlendMode": "Translucent"})
 
 
+BLINDS_TEXTURE = "/Game/Venice/Environment/Glass_01/t_Blinds_01_01_bc.t_Blinds_01_01_bc"  # 室内の窓のグラフに固定で埋め込み
+INTERIOR_CUBEMAP = "/Game/Venice/Environment/Glass_01/t_InteriorCubemap_01_01_bc.t_InteriorCubemap_01_01_bc"  # TextureCube
+
+
+def ue_cube_dir_to_zen(g, c):
+    """UE の TextureCube を引く方向 c → UE が書き出した緯度経度の .hdr を Zen で取り込んだキューブを引く方向 (−c.y, c.z, c.x)。
+    UE の .hdr 書き出しは Z が上の緯度経度、Zen の取り込みは Y が上の緯度経度なので、取り込んだキューブを d で引くと
+    UE のキューブを (d.z, −d.x, d.y) で引いた値になる(t_InteriorCubemap_01_01_bc で、書き出した .hdr とソースの 6 面を
+    48 通りの軸の対応で総当たりして確認。誤差 2.8%、次点 57%)。その逆。"""
+    neg_y = g.binary("Multiply", comp(g, c, "G"), g.const(-1.0))
+    return g.binary("Append", g.binary("Append", neg_y, comp(g, c, "B")), comp(g, c, "R"))
+
+
+def comp(g, v, c):
+    """Float3 の 1 成分(c = "R" / "G" / "B")。"""
+    m = g.node("ComponentMask", R=c == "R", G=c == "G", B=c == "B", A=False)
+    g.link(m + ".In", v)
+    return m + ".Out"
+
+
+def unary(g, type_, x):
+    nid = g.node(type_)
+    g.link(nid + ".X", x)
+    return nid + ".Out"
+
+
+def interior_cubemap_uvw(g, uv, tiling):
+    """UE の mf_InteriorCubemap(室内のキューブマップ。部屋の箱 [-1,1]^3 と視線の交点)を写したもの。
+    UE の書き出しでピン名が崩れていた所(BreakOutFloat3Components の R/G/B が全部 "B" になっている)は、標準の式
+    (min(min(x, y), z)・MakeFloat3(x, y, z))として読む。Randomize Rotation は既定の false(呼び出し側も渡していない)。"""
+    f = unary(g, "Frac", g.binary("Multiply", uv, tiling))                    # n13 = frac(UVs × Tiling)
+    p2 = g.binary("Subtract", g.binary("Multiply", f, g.node("Vector2", X=2.0, Y=-2.0) + ".Out"),
+                  g.node("Vector2", X=1.0, Y=-1.0) + ".Out")                   # n17 = f × (2, −2) − (1, −1)
+    start = g.binary("Append", p2, g.const(-1.0))                             # n18 = (n17, −1)
+    to_tangent = g.node("TransformVector", Direction="WorldToTangent")        # n10 = World → Tangent(カメラへの向き)
+    g.link(to_tangent + ".In", g.node("ViewDirection") + ".XYZ")
+    d = g.binary("Multiply", g.vec3(-1.0, 1.0, 1.0), to_tangent + ".Out")     # n4
+    inv = g.binary("Divide", g.const(1.0), d)                                 # n6 = 1 / n4
+    dist = g.binary("Subtract", unary(g, "Abs", inv), g.binary("Multiply", inv, start))  # n8 = |n6| − n6 × n18
+    t = g.binary("Min", g.binary("Min", comp(g, dist, "R"), comp(g, dist, "G")), comp(g, dist, "B"))  # n25
+    return g.binary("Add", g.binary("Multiply", t, d), start)                 # n19 = t × n4 + n18
+
+
+def recipe_window_interiors(info, tex):
+    """m_Window_01_01_Interiors(不透明): 窓のベースカラー + ブラインド、発光 = 室内のキューブマップ(インテリアマッピング)。
+    写さないもの: 雨の濡れ(MF_RainWetness)。MPC_Lights_01_01 の Intensity_Default_1 は BP_Lights_01_01 が BeginPlay で 1 にする
+    (PIE で撮った UE の比較画像と同じ)= スカラ 1 で写す。LevelInstancesRandom は false(両 MI とも)の枝だけ写す。
+    軸: UE の (x, y, z) → Zen の (x, z, y)。UE の 120 cm → 1.2 m。
+    キューブマップを引く向きは接線空間の値なのでワールドの入れ替えは当てない。.hdr を経た向きの違いだけ ue_cube_dir_to_zen で直す。"""
+    s, v = info.get("scalars", {}), info.get("vectors", {})
+    g = GraphBuilder()
+    t = g.node("TextureSample", ParameterName="BaseTexture", SamplerKind="Color", Texture=tex(WINDOW_TEXTURE, "Albedo"))
+    base = g.binary("Multiply", g.binary("Multiply", t + ".RGB", g.vector("Color", v.get("Color", [1, 1, 1, 1]))),
+                    g.scalar("Albedo Brightness", s.get("Albedo Brightness", 0.7)))
+    rough = g.binary("Multiply", g.one_minus(t + ".A"), g.scalar("Roughness_Brightness", s.get("Roughness_Brightness", 0.4)))
+
+    # オブジェクト空間の位置と範囲(UE: TransformPosition World → Instance、InstanceLocalBoundsCenter / Extent)
+    local = g.node("TransformPosition", Direction="WorldToObject")
+    g.link(local + ".In", g.node("WorldPosition") + ".XYZ")
+    bounds = g.node("ObjectBounds")
+    lo = g.binary("Subtract", bounds + ".Center", bounds + ".Extent")
+    n24 = g.binary("Divide", g.binary("Subtract", local + ".Out", lo), g.binary("Multiply", bounds + ".Extent", g.const(2.0)))
+
+    # 部屋ごとの乱数(UE: frac(sin(PerInstanceRandom + dot(ObjectPivotPoint, (13, 78, 6))) × 2)。位置の単位・軸が違うので
+    # 値は UE と一致しない = 「部屋ごとに違う」性質だけ写す)
+    rnd = g.node("PerInstanceRandom") + ".Random"
+    pivot = g.binary("Dot", g.node("ObjectPosition") + ".XYZ", g.vec3(13.0, 78.0, 6.0))
+    n69 = unary(g, "Frac", g.binary("Multiply", unary(g, "Sin", g.binary("Add", rnd, pivot)), g.const(2.0)))
+
+    # ブラインド: UV = −(n24.x, n24.上)、上下の位置で切る(ceil(n24.上 − n69))
+    blind_uv = g.binary("Append", g.binary("Multiply", comp(g, n24, "R"), g.const(-1.0)),
+                        g.binary("Multiply", comp(g, n24, "G"), g.const(-1.0)))
+    blinds = g.node("TextureSample", ParameterName="Blinds", SamplerKind="Color", Texture=tex(BLINDS_TEXTURE, "Blinds"))
+    g.link(blinds + ".UV", blind_uv)
+    n16 = g.binary("Multiply", blinds + ".A", unary(g, "Ceil", g.binary("Subtract", comp(g, n24, "G"), n69)))
+    n12 = g.binary("Multiply", g.binary("Multiply", blinds + ".RGB", n16), g.scalar("Blinds Brightness", s.get("Blinds Brightness", 0.2)))
+    g.link("Output.Base Color", g.binary("Add", base, n12))
+    g.link("Output.Roughness", rough)
+    g.link("Output.Metallic", g.const(0.5))
+
+    # 室内: 部屋の中の位置(UE: (local − (center − 120)) / 240 の x と 1 − 上)+ 0.5 を mf_InteriorCubemap へ(Tiling 0.5)
+    n58 = g.binary("Divide", g.binary("Subtract", local + ".Out", g.binary("Subtract", bounds + ".Center", g.const(1.2))), g.const(2.4))
+    room_uv = g.binary("Add", g.binary("Append", comp(g, n58, "R"), g.one_minus(comp(g, n58, "G"))), g.const(0.5))
+    uvw = interior_cubemap_uvw(g, room_uv, g.const(0.5))
+    cube = g.node("TextureCubeSample", ParameterName="InteriorCubemap", SamplerKind="Color", Texture=tex(INTERIOR_CUBEMAP, "InteriorCubemap"))
+    g.link(cube + ".Direction", ue_cube_dir_to_zen(g, uvw))
+    # 彩度: Desaturation(色, −frac(sin(乱数) × 27.876))(負 = 彩度を上げる)
+    lum = g.binary("Dot", cube + ".RGB", g.vec3(*LUMINANCE))
+    desat_f = g.binary("Multiply", unary(g, "Frac", g.binary("Multiply", unary(g, "Sin", rnd), g.const(27.876018524169922))), g.const(-1.0))
+    desat = g.lerp(cube + ".RGB", lum, desat_f)
+    bright = g.scalar("CubeMap Brightness", s.get("CubeMap Brightness", 1.0))
+    level = g.lerp(g.binary("Multiply", bright, g.const(0.2)), bright,
+                   unary(g, "Frac", g.binary("Multiply", unary(g, "Sin", rnd), g.const(5.757005214691162))))
+    on = g.binary("Step", rnd, g.scalar("CubeMap On/Off Random", s.get("CubeMap On/Off Random", 0.8)))  # UE Step(Y = 乱数, X = 確率)
+    n35 = g.binary("Multiply", g.binary("Multiply", desat, g.binary("Multiply", level, on)), g.one_minus(n16))
+    exposure = g.node("Exposure")
+    emissive = g.binary("Multiply", g.binary("Multiply", n35, exposure + ".Inverse"), g.scalar("Intensity_Default_1", 1.0))
+    g.link("Output.Emissive", emissive)
+    return g.spec()
+
+
 RECIPES = {"m_BaseMaterial_01_01": recipe_base_01_01, "m_BaseMaterial_01_06_RMA": recipe_base_01_06_rma,
            "m_RiverWater_01_01": recipe_river_water, "m_Window_01_01": recipe_window,
-           "m_Glass_01_01_transparent": recipe_glass}
+           "m_Glass_01_01_transparent": recipe_glass, "m_Window_01_01_Interiors": recipe_window_interiors}
 # 追加で取り込むテクスチャの役割(Zen の Compression)。パラメータ名で決める
 EXTRA_TEXTURE_ROLE = {"AlbedoColorMaskTexture": "PackedMask", "Roughness": "PackedMask", "MasksRMA": "PackedMask",
                       "EmissiveMask": "PackedMask", "DetailRoughness": "PackedMask", "DetailNormal": "NormalMap"}
@@ -288,6 +389,11 @@ def main():
     pkg = args.package
     materials = json.load(open(os.path.join(pkg, "materials.json"), encoding="utf-8"))
     textures = json.load(open(os.path.join(pkg, "textures.json"), encoding="utf-8"))
+    # グラフに固定で埋め込まれたテクスチャ(ue_export_textures.py の書き出し。TextureCube は緯度経度の .hdr)を足す
+    extra_file = os.path.join(pkg, "extra_textures.json")
+    if os.path.exists(extra_file):
+        for k, val in json.load(open(extra_file, encoding="utf-8")).get("textures", {}).items():
+            textures.setdefault(k, val)
     report = {"applied": [], "skipped_root": {}, "missing_material_asset": [], "missing_texture": [], "imported_textures": [], "errors": []}
 
     existing = {os.path.splitext(f)[0] for f in os.listdir(scene_dir)}
