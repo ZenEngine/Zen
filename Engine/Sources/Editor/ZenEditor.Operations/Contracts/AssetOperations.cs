@@ -110,7 +110,12 @@ namespace ZenEditor.Operations.Contracts
         public string Summary => $"Created {Type}: {AssetPath}";
     }
 
-    /// <summary><c>zen assets import &lt;Folder&gt; &lt;File&gt;</c> — ソースファイルを対象フォルダへインポートする(前回設定 or インポータ既定・無対話)。</summary>
+    /// <summary>
+    /// <c>zen assets import &lt;Folder&gt; &lt;File&gt; [--replace]</c> — ソースファイルを対象フォルダへインポートする(前回設定 or インポータ既定・無対話)。
+    /// 同じ名前のアセットがあると、既定は別名(<c>名前 2</c>)で新しく作る。<c>--replace</c> はそのアセットを同じ AssetId のまま
+    /// 中身と取り込み元だけ差し替える(参照は切れない。アセットに設定した値は残す。型が違う・シーンになるソースは失敗)。
+    /// 無ければ普通に作る。
+    /// </summary>
     [Operation("assets.import", Description = "Import a source file (.fbx/.gltf/.png/...) into a virtual folder with default or last-used options",
         Target = OperationTarget.Headless, TimeoutSeconds = 600, RunsInCallerProcess = true)]
     public sealed record AssetsImportRequest : IOperationRequest<AssetsImportResponse>
@@ -120,11 +125,16 @@ namespace ZenEditor.Operations.Contracts
 
         [Argument(Description = "Absolute path of the source file")]
         public string File { get; init; } = string.Empty;
+
+        [Option("replace", Description = "If an asset with the same name exists in the folder, replace its contents from this file "
+            + "(its asset id and the settings edited on it are kept, so references stay valid; the type must match). "
+            + "Without it, a new asset with a numbered name is created")]
+        public bool Replace { get; init; }
     }
 
-    public sealed record AssetsImportResponse(string AssetPath, string Source) : IHasSummary
+    public sealed record AssetsImportResponse(string AssetPath, string Source, bool Replaced = false) : IHasSummary
     {
-        public string Summary => $"Imported {Source} -> {AssetPath}";
+        public string Summary => $"{(Replaced ? "Replaced" : "Imported")} {Source} -> {AssetPath}";
     }
 
     /// <summary>

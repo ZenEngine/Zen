@@ -73,6 +73,15 @@ namespace ZenEditor.Core.Assets
         bool ReimportInPlace(string assetRealPath);
 
         /// <summary>
+        /// 既存 .znasset(実パス)を<b>別のソースファイル</b>から取り込み直し、同一 AssetId のままその場で差し替える
+        /// (参照は切れない。取り込み元の記録も新しいソースへ付け替える)。インポータの設定は新しいソースの台帳の前回値 → 既定。
+        /// アセットに設定した値(詳細パネルで編集できる欄。テクスチャの Compression など)は既存のものを残す。
+        /// 単一アセット(in-process インポータ)専用。取り込んだ型が既存と違う・外部インポータ(シーン)・取り込み失敗は
+        /// false で、理由を <paramref name="error"/> に入れる(既存ファイルは触らない)。
+        /// </summary>
+        bool ReplaceInPlace(string assetRealPath, string sourceAbsolutePath, out string error);
+
+        /// <summary>
         /// 既存アセット(仮想パス)を、封筒の取り込み記録(ソース)から<b>同一 AssetId のまま</b>再インポートする。
         /// ソースがシーン(FBX 等の外部インポータ=1 ソース→多アセット)なら、そのソースの取り込み先フォルダ
         /// (台帳。無ければアセットの親フォルダ)を <see cref="ReimportSceneInPlaceAsync"/> で焼き直す
@@ -680,6 +689,105 @@ namespace ZenEditor.Core.Assets
                 }
             }
             return true;
+        }
+
+        public bool ReplaceInPlace(string assetRealPath, string sourceAbsolutePath, out string error)
+        {
+            if (!File.Exists(assetRealPath) || !AssetFile.TryReadHeader(assetRealPath, out AssetFileHeader header))
+            {
+                error = $"Not an asset file: {assetRealPath}";
+                return false;
+            }
+            if (!File.Exists(sourceAbsolutePath))
+            {
+                error = $"Source file not found: {sourceAbsolutePath}";
+                return false;
+            }
+            if (_importers.FindImporter(sourceAbsolutePath) is not { } importer)
+            {
+                error = $"No importer for: {Path.GetExtension(sourceAbsolutePath)}";
+                return false;
+            }
+            if (importer is IExternalAssetImporter)
+            {
+                // 外部インポータは 1 ソース → 複数アセット(シーン)になりうるので 1 アセットの差し替えに当てない。
+                error = $"Replacing is supported only for single-asset importers ({Path.GetExtension(sourceAbsolutePath)} produces a scene)";
+                return false;
+            }
+            object? options = ResolveOptions(importer, sourceAbsolutePath, null);
+            AssetImportOutcome outcome = Import(sourceAbsolutePath, options);
+            if (!outcome.Success || outcome.Result.Assets.Count == 0)
+            {
+                error = $"Import failed for {sourceAbsolutePath}: {string.Join("; ", outcome.Result.Errors)}";
+                return false;
+            }
+            Asset replaced = outcome.Result.Assets[0];
+            AssetTypeId newType = AssetTypeId.Of(replaced.GetType());
+            if (newType != header.AssetTypeId)
+            {
+                // 型が変わると参照側(マテリアルのテクスチャ欄など)の期待が崩れる。2D とキューブの取り違えもここで止める。
+                error = $"The source imports as {replaced.GetType().Name}, but the existing asset is another type ({header.AssetTypeId})";
+                return false;
+            }
+            // 既存アセットで編集した設定(詳細パネルに出る欄)は残し、取り込んだ中身(非表示の欄)だけを新しいソースのものにする。
+            Asset? existing;
+            try
+            {
+                existing = _serializer.Read(assetRealPath);
+            }
+            catch (InvalidDataException e)
+            {
+                error = $"Cannot read the existing asset to keep its settings: {e.Message}";
+                return false;
+            }
+            if (existing == null || existing.GetType() != replaced.GetType())
+            {
+                error = $"Cannot read the existing asset to keep its settings: {assetRealPath}";
+                return false;
+            }
+            CopyEditableSettings(existing, replaced);
+            try
+            {
+                byte[] bytes = _serializer.Write(replaced, header.AssetId, AssetImportInfo.SerializeStamped(sourceAbsolutePath, options, _roots));
+                File.WriteAllBytes(assetRealPath, bytes);
+            }
+            catch (IOException e)
+            {
+                error = $"Cannot write {assetRealPath}: {e.Message}";
+                return false;
+            }
+            // ReimportInPlace と同じ事後処理(ロード済みキャッシュの差し替え・dirty 解除・ホットリロード)と台帳の記録。
+            _manager.NotifyExternalOverwrite(header.AssetId, replaced);
+            if (_ledger != null && _content.TryGetVirtualPath(assetRealPath, out string assetVirtual))
+            {
+                RecordLedger(sourceAbsolutePath, ParentVirtualFolder(assetVirtual), isScene: false, options, primaryAssetVirtual: assetVirtual);
+            }
+            error = string.Empty;
+            return true;
+        }
+
+        /// <summary>
+        /// 差し替えで残す設定 = 保存される欄(<see cref="ZenEditor.Core.Serialization.ZnPropertyAttribute"/>)のうち、詳細パネルで
+        /// 編集できるもの(<c>[Browsable(false)]</c> でも <c>[ReadOnly(true)]</c> でもない、公開の setter を持つ欄)。
+        /// 非表示の欄は取り込んだ中身(ソースのピクセル・元ファイル・名前など)なので、新しいソースのものを使う。
+        /// </summary>
+        internal static void CopyEditableSettings(Asset from, Asset to)
+        {
+            foreach (System.Reflection.PropertyInfo property in to.GetType().GetProperties(
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            {
+                if (!property.CanRead || property.SetMethod is not { IsPublic: true }
+                    || property.GetIndexParameters().Length != 0
+                    || !Attribute.IsDefined(property, typeof(ZenEditor.Core.Serialization.ZnPropertyAttribute))
+                    || property.GetCustomAttributes(typeof(System.ComponentModel.BrowsableAttribute), true)
+                        .OfType<System.ComponentModel.BrowsableAttribute>().Any(b => !b.Browsable)
+                    || property.GetCustomAttributes(typeof(System.ComponentModel.ReadOnlyAttribute), true)
+                        .OfType<System.ComponentModel.ReadOnlyAttribute>().Any(r => r.IsReadOnly))
+                {
+                    continue;
+                }
+                property.SetValue(to, property.GetValue(from));
+            }
         }
 
         public async System.Threading.Tasks.Task<bool> ReimportAssetAsync(string assetVirtualPath)
