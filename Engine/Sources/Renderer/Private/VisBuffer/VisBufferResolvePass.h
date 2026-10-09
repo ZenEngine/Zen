@@ -95,8 +95,20 @@ namespace zen
 			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds = 0.0f);
 
+		/**
+		* マテリアルの Exposure ノードが読む露出(MaterialObjectContext.md O4)。状態バッファの SRV + 1(0 = 無し)と Manual の値。
+		* 描画時点では前フレームの確定値(今のフレームの自動露出はこの結果から求める)。AddResolvePasses の前に設定する。
+		*/
+		void SetViewExposure(const uint32_t exposureStateSrvPlusOne, const float manualExposure) noexcept
+		{
+			_exposureStateSrvPlusOne = exposureStateSrvPlusOne;
+			_manualExposure = manualExposure;
+		}
+
 	private:
 		rhi::Device& _device;
+		uint32_t _exposureStateSrvPlusOne{ 0 };
+		float _manualExposure{ 1.0f };
 		rhi::PipelineHandle _clearPipeline{};        // CsResolveBinClear
 		rhi::PipelineHandle _captureDepthPipeline{}; // CsResolveBinCaptureDepth
 		rhi::PipelineHandle _markLegacyPipeline{};   // CsResolveBinMarkLegacy

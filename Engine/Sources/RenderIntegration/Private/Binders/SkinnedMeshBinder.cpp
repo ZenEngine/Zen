@@ -127,6 +127,8 @@ namespace zen
 						binding.pickingId = _context.picking.Allocate(state.entityRaw);
 					}
 					_meshFeature.SetPickingId(binding.mesh, binding.pickingId);
+					// Per-Instance Random の種 = entity から(同じ entity は作り直しても同じ値。永続化はレベルの読み順に依存 = MaterialObjectContext.md §3.2)。
+					_meshFeature.SetInstanceRandomSeed(binding.mesh, MeshFeature::InstanceRandomSeedFrom(state.entityRaw));
 				}
 				else
 				{

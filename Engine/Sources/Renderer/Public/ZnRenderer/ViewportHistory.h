@@ -66,6 +66,16 @@ namespace zen
 		void ResetAutoExposureIfEpochChanged(uint32_t epoch);
 
 		/**
+		* マテリアルの Exposure ノードが状態バッファ(前フレームの確定値)を読んでよいか(Docs/Design/MaterialObjectContext.md O4)。
+		* 適応のやり直し待ち(初回・カメラカット)や履歴世代が変わった最初のフレームは false = 呼び出し側は Manual の値を使う。
+		* ResetAutoExposureIfEpochChanged はマテリアルより後の Exposure ノードで呼ばれるので、世代は自分で比べる。
+		*/
+		[[nodiscard]] bool AutoExposureStateUsableFor(const uint32_t epoch) const noexcept
+		{
+			return autoExposure.exposure.IsValid() && !autoExposure.resetAdaptation && autoExposure.epoch == epoch;
+		}
+
+		/**
 		* 植生の風を**このビューの履歴画像を描いたとき**に使った時刻(動きベクトルの前時刻。Docs/Design/GameTime.md §4.2)。
 		* シーンで 1 つ持つと、同じシーンを複数のビューで描いたとき 2 つ目以降の前時刻が今の時刻になり(動き 0)、
 		* 描画を飛ばしたビューでは履歴画像と食い違う。世代(TemporalEpoch)が変わったら無効 = 前時刻 = 今の時刻。

@@ -1,6 +1,7 @@
 module "ZnShaders.Scene.ZenMaterial";
 
 import ZnShaders.Core.Normal; // UnpackNormalMap(BC5 対応の z 再構成を 1 箇所に集約)
+import ZnShaders.Core.Sampling; // PcgHash(Per-Instance Random)
 import ZnShaders.Scene.TextureStreaming; // 常駐下限 mip 表(サンプルのクランプ)
 
 // bindless サンプル用の静的サンプラ(RhiTests/Shaders/Sampling.slang と同じヒープスロット規約)。
@@ -95,7 +96,17 @@ public struct VertexContext
     // オブジェクト → ワールド(アフィン。行 = 出力の x/y/z、列 3 = 平行移動)。Object Position / Transform ノード
     // (Docs/Design/MaterialObjectContext.md)。持たない経路は単位行列(IdentityLocalToWorld)。
     public float3x4 localToWorld;
+    // Object Bounds(メッシュのローカル AABB。未変形・LOD に依らない)と Per-Instance Random(0〜1)。O2 / O3。
+    public float3 objectBoundsCenter;
+    public float3 objectBoundsExtent;
+    public float instanceRandom;
 };
+
+/** 種(32bit)→ インスタンスごとの乱数 [0, 1)(Per-Instance Random。ラスタと VisBuffer で同じ式)。 */
+public float InstanceRandomFromSeed(uint seed)
+{
+    return float(PcgHash(seed) >> 8) * (1.0 / 16777216.0);
+}
 
 /** オブジェクト → ワールドの単位行列(オブジェクトを持たない経路: 粒子・RT の焼き・VisBuffer マスク)。 */
 public float3x4 IdentityLocalToWorld()
@@ -202,7 +213,23 @@ public struct SurfaceContext
     // オブジェクト → ワールド(アフィン)。Object Position / Transform ノード(Docs/Design/MaterialObjectContext.md)。
     // ラスタ = push 定数のモデル行列、VisBuffer リゾルブ = インスタンス記録の列、水 = push 定数、オブジェクトを持たない経路は単位行列。
     public float3x4 localToWorld;
+    // Object Bounds(メッシュのローカル AABB の中心と半分の大きさ。未変形)/ Per-Instance Random(0〜1)/ Exposure(画面の露出。
+    // 前フレームの確定値 = 今のフレームの自動露出はマテリアルの結果から求めるため)。O2〜O4。持たない経路は 0 / 0 / 1。
+    public float3 objectBoundsCenter;
+    public float3 objectBoundsExtent;
+    public float instanceRandom;
+    public float exposure;
 };
+
+/** オブジェクト・ビューの文脈を持たない経路の中立値(RT の焼き・VisBuffer マスク)。 */
+public void SetNeutralObjectContext(inout SurfaceContext ctx)
+{
+    ctx.localToWorld = IdentityLocalToWorld();
+    ctx.objectBoundsCenter = float3(0.0, 0.0, 0.0);
+    ctx.objectBoundsExtent = float3(0.0, 0.0, 0.0);
+    ctx.instanceRandom = 0.0;
+    ctx.exposure = 1.0;
+}
 
 /** 頂点カラー / UV1 を持たない経路の既定値(uv0 / uv0Ddx / uv0Ddy を先に埋めてから呼ぶ)。 */
 public void SetDefaultVertexAttributes(inout SurfaceContext ctx)

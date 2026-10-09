@@ -15,6 +15,8 @@
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
+#include <ZnRenderer/PostProcess/PostProcessView.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -307,6 +309,16 @@ namespace zen
 					meshletVelocityDraw.meshDispatchArgs = cullOutputs.meshDispatchArgs;
 					meshletVelocityDraw.counters = cullOutputs.counters;
 					meshletVelocityDraw.capacity = cullOutputs.capacity;
+					// マテリアルの Exposure ノード(MaterialObjectContext.md O4): 常駐の自動露出の状態 = 前フレームの確定値。
+					// Manual の view・カメラカットは状態を使わず設定値(前の Auto の値・前のショットの値が残っている。ビュー定数と同じ判定)。
+					{
+						const ExposureParams& exposureSettings{ PostProcessOf(view).Get<ExposureParams>() };
+						const bool useState{ exposureSettings.mode != ExposureMode::Manual
+							&& ctx.state.AutoExposureStateUsableFor(view.TemporalEpoch()) };
+						_visBufferResolvePass->SetViewExposure(
+							useState ? _device.GetSrvIndex(ctx.state.autoExposure.exposure) + 1u : 0u,
+							exposureSettings.ManualExposure());
+					}
 					if (legacyComposited)
 					{
 						// インターリーブ順: レガシーは相1 直後に描き済み。本体 VisBuffer は相1 + 相2 の合流済み。

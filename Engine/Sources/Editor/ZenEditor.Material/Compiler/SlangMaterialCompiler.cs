@@ -1027,6 +1027,18 @@ namespace ZenEditor.Material.Compiler
                     }
                     NoteRead(SurfaceContextReads.Object);
                     return "ObjectPositionFromLocalToWorld(ctx.localToWorld)";
+                case ObjectContextExpr objectContext:
+                    if (_maskScope || (_vertexScope && !objectContext.AllowVertex))
+                    {
+                        Error(objectContext.Source, _maskScope
+                            ? ObjectInMaskMessage(objectContext.NodeTitle)
+                            : $"{objectContext.NodeTitle} は Position Offset(頂点段)では使えません。");
+                        return objectContext.Type == MaterialValueType.Float1 ? "0.0" : "float3(0.0, 0.0, 0.0)";
+                    }
+                    NoteRead(SurfaceContextReads.Object);
+                    return objectContext.Field == "inverseExposure"
+                        ? "(1.0 / max(ctx.exposure, 1.0e-8))"
+                        : $"ctx.{objectContext.Field}";
                 case ObjectTransformExpr objectTransform when _maskScope:
                     Error(objectTransform.Source, ObjectInMaskMessage("Transform"));
                     return "float3(0.0, 0.0, 0.0)";
@@ -1262,7 +1274,10 @@ namespace ZenEditor.Material.Compiler
         Normal = 1 << 4,
         Uv0 = 1 << 5,
         Uv1 = 1 << 6,
-        /// <summary>Object Position / Transform(オブジェクトの行列。Docs/Design/MaterialObjectContext.md)。</summary>
+        /// <summary>
+        /// オブジェクト・ビューの文脈(Object Position / Transform / Bounds / Per-Instance Random / Exposure。
+        /// Docs/Design/MaterialObjectContext.md)。焼きでは単位行列・0・露出 1 = 近似。
+        /// </summary>
         Object = 1 << 7,
     }
 }

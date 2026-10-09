@@ -112,9 +112,30 @@
 - 種の決め方(配列の位置・可視リストの番号は使わない): CPU の個体 = 安定した個体識別子(エンティティ)のハッシュ / 手続き散布 = 散布の種 + ワールドの格子座標 /
   焼き込み配置 = 保存済みの種。メッシュとインポスタで同じ種。ラスタと VisBuffer で同じ値。
 
+**O3 の実装(2026-10-09)**: 上の 2 点目(ラスタの行列の 4 行目)は採らなかった。ラスタは描画ごとの push 定数(`gInstanceSeed`。インスタンスごとの
+GPU の記録ではない)で渡せば、行列を使う全消費側を直さずに済む。
+- VisBuffer: インスタンス記録の列 0 の w(アフィンでは常に 0)に種の 32bit を生のビットで載せる。`LoadMeshletInstance` が整数で読み出し、使う側には
+  w = 0 を見せる(浮動小数として扱わない = 非正規化数・NaN のビットでも壊れない)。CPU は `BuildInstanceRecord`、GPU 散布は `FoliageScatterGen` が書く。
+- 乱数 = `InstanceRandomFromSeed(seed)`(PCG ハッシュの上位 24bit ÷ 2^24)。ラスタと VisBuffer で同じ式。
+- 種: CPU の個体は `MeshFeature::SetInstanceRandomSeed`。既定はハンドルから、静的メッシュ・スキンの binder は entity のハンドル(`EntityRenderState::entityRaw`)の
+  ハッシュ。**制限**: ランタイムのエンティティは永続の識別子を持たない(エディタのドキュメントの identity = コンテナ + 連鎖 + ローカル id は spawn で
+  ハンドルに変わる。`EntityReference.md`)ので、同じレベルを同じ順に読めば同じ値・編集で順が変わると変わる。spawn 時に identity から 64bit の
+  安定キーを導いてエンティティに持たせれば binder の 1 か所を差し替えるだけで済む(未着手・ユーザー判断待ち)。
+- GPU 散布: 種 = 書いたワールド位置のハッシュ(格子がカメラに付いて動いても同じ木は同じ値。メッシュとインポスタも同じ位置 = 同じ値)。
+
 ### 3.3 露出
 - 今のフレームの自動露出はマテリアルを評価した結果(SceneColor)から求めるので、マテリアルからは**前フレームの確定値**を読む。初回・カメラカット・
   Manual への切替では Manual 値。ローカル露出は含まない(単一の値では相殺できない)。Tonemap は今のフレームの値を掛けるので、完全な相殺にはならない(近似と明記)。
+
+**O4 の実装(2026-10-09)**: 常駐の自動露出の状態バッファ(`ViewportHistory::autoExposure.exposure`。描画時点では前フレームの確定値)の SRV を渡し、
+`ResolveExposure`(Tonemap と同じ解決)で読む。宣言なしの bindless 読み = スプライト(EffectNode)・DebugSpheres と同じ扱い。
+- ラスタ・水・粒子: ビュー定数 `PerView.exposureStateSrvPlusOne`(0 = 無し。既定のゼロ初期化を「無し」にするため +1)と `manualExposure`(0 = 1)。
+  ViewportRenderer が詰める(ポストプロセスを今フレームの設定で解決してから = リゾルブ・Tonemap と同じ設定)。
+- VisBuffer リゾルブ: リゾルブの定数(`VisBufferResolvePass::SetViewExposure`。GBufferNode が今フレームの設定から詰める)。
+- Manual の view は状態を使わない(状態バッファには前の Auto の値が残っている)。影の段・焼き・マスクは 1。
+- 初回・カメラカット(履歴世代が変わった)・適応のやり直し待ちは状態を使わず Manual の値(`ViewportHistory::AutoExposureStateUsableFor`。
+  ビュー定数とリゾルブで同じ判定。やり直しはマテリアルより後の Exposure ノードで起きるので世代は自分で比べる)。
+- ラスタの push 定数(`MeshPushConstants`)は 128B(float3 の範囲 2 本 + 種 + 末尾の詰め物。cbuffer の総サイズを 16B の倍数に保つ約束)。
 
 ### 3.4 経路ごとの対応
 | 経路 | 行列・位置・逆変換 | 範囲 | 乱数 | 露出 |
@@ -142,9 +163,9 @@
 |---|---|
 | O1 | Object Position / Transform(行列だけで済むもの。データを足さない)。ラスタ・VisBuffer リゾルブ・WPO・水・粒子・焼き。**実装済み(2026-10-09)** |
 | M1 / M2 | メッシュごとの GPU 記録の表(§3.1。M1 = 境界とインスタンス記録の複製、M2 = 頂点バッファのヘッダ)。**M1 実装済み(2026-10-09)** |
-| O2 | Object Bounds(M1 の表の AABB を読む) |
-| O3 | Per-Instance Random(行列の欄・アフィン復元への移行・種の決め方) |
-| O4 | Exposure(前フレームの確定値) |
+| O2 | Object Bounds(M1 の表の AABB を読む)。ラスタは描画ごとの push 定数(`MeshPushConstants` 96B → 128B)。**実装済み(2026-10-09)** |
+| O3 | Per-Instance Random(§3.2 の実装)。**実装済み(2026-10-09)** |
+| O4 | Exposure(前フレームの確定値。§3.3 の実装)。**実装済み(2026-10-09)** |
 | O5 | VisBuffer マスクの PS へ primitive 属性で渡す |
 
 ### O1 の実装条件(Codex 相談 2 巡目)

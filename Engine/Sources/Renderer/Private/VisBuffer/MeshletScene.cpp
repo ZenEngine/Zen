@@ -160,6 +160,9 @@ namespace zen
 			MeshletInstanceGpu record{};
 			static_assert(sizeof(record.model) == sizeof(Matrix44f));
 			std::memcpy(record.model, &instance.transform, sizeof(record.model));
+			// Per-Instance Random の種を列 0 の w(アフィンでは常に 0 = 空き欄)へ生のビットで載せる。シェーダの
+			// LoadMeshletInstance が取り出して w を 0 に戻す(MaterialObjectContext.md §3.2)。
+			record.model[3] = std::bit_cast<float>(instance.randomSeed);
 			record.meshIndex = meshIndex;
 
 			float minScale{ 0.0f };

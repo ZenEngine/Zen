@@ -68,7 +68,7 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
     ctx.uv1 = vertex.uv1;
     ctx.uv1Ddx = ddx(vertex.uv1);
     ctx.uv1Ddy = ddy(vertex.uv1);
-    ctx.localToWorld = IdentityLocalToWorld(); // マスクの式では Object 系のノードは cook が拒否する(MaterialObjectContext.md O5 まで)
+    SetNeutralObjectContext(ctx); // マスクの式では Object 系・Exposure のノードは cook が拒否する(MaterialObjectContext.md O5 まで)
 
     M material;
     if (!material.alphaTestPasses(ctx, params))

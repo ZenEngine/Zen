@@ -13,6 +13,7 @@ import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Terrain.WorldData; // 接地 = 地形 WorldData(R16 高さノードを world XZ で直接引く)
 import ZnShaders.Placement.Viability; // Runtime tier: viability 命令列(ProceduralLandscape.md §7)
 import ZnShaders.Core.Math;           // TWO_PI(正典)
+import ZnShaders.Core.Sampling;       // PcgHash(Per-Instance Random の種)
 
 struct FoliageScatterGenConstants
 {
@@ -263,13 +264,16 @@ void StoreRecordsColumns(RWByteAddressBuffer instances, RWByteAddressBuffer prev
     const float4 column3 = float4(position, 1.0);
     const uint baseFlags = impostor ? gScatter.impostorBaseFlags : gScatter.baseFlags;
     const uint flags = baseFlags | gScatter.flagsExtra | ((fadeByte & 0xFFu) << 8) | (((fadeByte & 0x100u) != 0) ? 0x80u : 0u);
+    // Per-Instance Random の種 = ワールド位置のハッシュ(散布格子がカメラに付いて動いても同じ木は同じ値。メッシュとインポスタも同じ)。
+    // 列 0 の w に生のビットで載せる(MeshletGpuScene の LoadMeshletInstance が取り出す)。
+    const uint seed = PcgHash(asuint(position.x) ^ PcgHash(asuint(position.z) ^ PcgHash(asuint(position.y))));
     // 個体の欄 {meshIndex, pickingId, flags, slotTableOffset}(maxScale は保存しない = ローダが列の長さから出す)。
     const uint4 own = impostor
         ? uint4(gScatter.impostorMeshIndex, gScatter.pickingId, flags, gScatter.impostorSlotTableOffset)
         : uint4(gScatter.meshIndex, gScatter.pickingId, flags, gScatter.slotTableOffset);
 
     const uint base = slot * kInstanceRecordBytes;
-    instances.Store4(base + 0, asuint(column0));
+    instances.Store4(base + 0, uint4(asuint(column0.xyz), seed));
     instances.Store4(base + 16, asuint(column1));
     instances.Store4(base + 32, asuint(column2));
     instances.Store4(base + 48, asuint(column3));

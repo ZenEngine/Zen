@@ -119,6 +119,31 @@ public struct GBufferTestObjectContextMaterial : IMaterial
     }
 };
 
+// 範囲・乱数・露出の結線検証(MaterialObjectContext.md O2〜O4)。Unlit で emissive = (Extent.x + Center.z, 乱数, 露出)。
+public struct GBufferTestObjectBoundsRandomMaterial : IMaterial
+{
+    public typedef GBufferTestParams ParameterType;
+    public static const bool usesVertexStage = false;
+    public static const bool usesAlphaTest = false;
+
+    public override bool isUnlit()
+    {
+        return true;
+    }
+
+    public MaterialSurface evalSurface(SurfaceContext ctx, GBufferTestParams params)
+    {
+        MaterialSurface surface;
+        surface.baseColor = float3(0.5, 0.5, 0.5);
+        surface.normalWS = ctx.normalWS;
+        surface.roughness = 0.5;
+        surface.metallic = 0.0;
+        surface.emissive = float3(ctx.objectBoundsExtent.x + ctx.objectBoundsCenter.z, ctx.instanceRandom, ctx.exposure);
+        surface.alpha = 1.0;
+        return surface;
+    }
+};
+
 // 頂点段(VertexContext)の行列の結線検証(MaterialObjectContext.md O1)。ワールドで +Z へ 0.25 ずらす変位を
 // オブジェクト空間へ戻して返す(Transform Vector の World → Object を Position Offset へ)。Unlit で emissive.z = 画素のワールド Z。
 // 頂点段の行列が単位行列のままだと、オブジェクト空間の 0.25 がスケールされてずれ量が変わる。

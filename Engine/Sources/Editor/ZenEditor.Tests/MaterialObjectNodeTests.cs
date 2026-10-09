@@ -134,6 +134,86 @@ namespace ZenEditor.Tests
             Assert.False(okResult.HasErrors, Errors(okResult));
         }
 
+        [Fact]
+        public void BoundsRandomAndExposureEmitContextFieldsAndAreRecorded()
+        {
+            // 室内表現: (オブジェクト空間の位置 − 中心) ÷ 半分の大きさ + 乱数、発光は露出で割り戻す
+            var graph = new MaterialGraph();
+            var bounds = new ObjectBoundsNode();
+            var random = new PerInstanceRandomNode();
+            var exposure = new ExposureNode();
+            var div = new DivideNode();
+            var add = new AddNode();
+            var mul = new MultiplyNode();
+            foreach (MaterialNode n in new MaterialNode[] { bounds, random, exposure, div, add, mul })
+            {
+                graph.Add(n);
+            }
+            graph.Connect(bounds.Outputs[0], div.Inputs[0]);  // Center
+            graph.Connect(bounds.Outputs[1], div.Inputs[1]);  // Extent
+            graph.Connect(div.Outputs[0], add.Inputs[0]);
+            graph.Connect(random.Outputs[0], add.Inputs[1]);
+            graph.Connect(add.Outputs[0], graph.Output.BaseColor);
+            graph.Connect(add.Outputs[0], mul.Inputs[0]);
+            graph.Connect(exposure.Outputs[1], mul.Inputs[1]); // Inverse
+            graph.Connect(mul.Outputs[0], graph.Output.Emissive);
+
+            SlangCompileResult r = Compile(graph);
+
+            Assert.False(r.HasErrors, Errors(r));
+            Assert.Contains("ctx.objectBoundsCenter", r.Source);
+            Assert.Contains("ctx.objectBoundsExtent", r.Source);
+            Assert.Contains("ctx.instanceRandom", r.Source);
+            Assert.Contains("(1.0 / max(ctx.exposure, 1.0e-8))", r.Source);
+            Assert.True(r.ContextReads.HasFlag(SurfaceContextReads.Object));
+        }
+
+        [Fact]
+        public void VertexStageAllowsBoundsAndRandomButNotExposure()
+        {
+            var ok = new MaterialGraph();
+            var bounds = new ObjectBoundsNode();
+            var random = new PerInstanceRandomNode();
+            var mul = new MultiplyNode();
+            foreach (MaterialNode n in new MaterialNode[] { bounds, random, mul })
+            {
+                ok.Add(n);
+            }
+            ok.Connect(bounds.Outputs[1], mul.Inputs[0]);
+            ok.Connect(random.Outputs[0], mul.Inputs[1]);
+            ok.Connect(mul.Outputs[0], ok.Output.PositionOffset);
+            SlangCompileResult okResult = Compile(ok);
+            Assert.False(okResult.HasErrors, Errors(okResult));
+            Assert.Contains("ctx.objectBoundsExtent", okResult.Source);
+
+            var bad = new MaterialGraph();
+            var exposure = new ExposureNode();
+            bad.Add(exposure);
+            bad.Connect(exposure.Outputs[0], bad.Output.PositionOffset);
+            SlangCompileResult badResult = Compile(bad);
+            Assert.True(badResult.HasErrors);
+            Assert.Contains(badResult.Diagnostics, d => d.Message.Contains("Exposure") && d.Message.Contains("頂点段"));
+        }
+
+        [Fact]
+        public void OpacityMaskRejectsBoundsRandomAndExposure()
+        {
+            foreach (MaterialNode node in new MaterialNode[] { new ObjectBoundsNode(), new PerInstanceRandomNode(), new ExposureNode() })
+            {
+                var bad = new MaterialGraph();
+                bad.Output.BlendMode = MaterialBlendMode.Masked;
+                var dot = new DotNode();
+                bad.Add(node);
+                bad.Add(dot);
+                bad.Connect(node.Outputs[0], dot.Inputs[0]);
+                bad.Connect(node.Outputs[0], dot.Inputs[1]);
+                bad.Connect(dot.Outputs[0], bad.Output.OpacityMask);
+                SlangCompileResult r = Compile(bad);
+                Assert.True(r.HasErrors, node.Title);
+                Assert.Contains(r.Diagnostics, d => d.Message.Contains("Opacity Mask"));
+            }
+        }
+
         // 生成コードが ZenMaterial の関数・ctx.localToWorld と実際に噛み合う(表面と頂点段)。slangc で検証する(無ければ失敗)。
         [Fact]
         public void GraphUsingObjectNodesPassesSlangValidation()
@@ -155,6 +235,21 @@ namespace ZenEditor.Tests
             graph.Connect(frac.Outputs[0], graph.Output.BaseColor);
             graph.Connect(origin.Outputs[0], vector.Inputs[0]);
             graph.Connect(vector.Outputs[0], graph.Output.PositionOffset);
+            // 範囲・乱数・露出(表面)も同じ検証に載せる。
+            var bounds = new ObjectBoundsNode();
+            var random = new PerInstanceRandomNode();
+            var exposure = new ExposureNode();
+            var mul = new MultiplyNode();
+            var mul2 = new MultiplyNode();
+            foreach (MaterialNode n in new MaterialNode[] { bounds, random, exposure, mul, mul2 })
+            {
+                graph.Add(n);
+            }
+            graph.Connect(bounds.Outputs[1], mul.Inputs[0]);
+            graph.Connect(random.Outputs[0], mul.Inputs[1]);
+            graph.Connect(mul.Outputs[0], mul2.Inputs[0]);
+            graph.Connect(exposure.Outputs[1], mul2.Inputs[1]);
+            graph.Connect(mul2.Outputs[0], graph.Output.Emissive);
 
             SlangCompileResult compiled = Compile(graph);
             Assert.False(compiled.HasErrors, Errors(compiled));

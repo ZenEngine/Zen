@@ -440,7 +440,8 @@ namespace zen
 			},
 			[device = &_device, buckets = Span<const rhi::PipelineHandle>{ bucketCopy.data(), bucketCopy.size() },
 				width, height, viewProj, cameraPos,
-				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(), slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
+				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
+				exposureStateSrvPlusOne = _exposureStateSrvPlusOne, manualExposure = _manualExposure, slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
 				twoSided = Span<const uint8_t>{ twoSidedCopy.data(), twoSidedCopy.size() }, windSrv = scene.FoliageWindSrv(),
 				impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const ResolvePassData& data, rhi::CommandContext& ctx)
@@ -453,6 +454,8 @@ namespace zen
 				constants.gVisibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.gResolveInstancesSrv = instancesSrv;
 				constants.gResolveMeshesSrv = meshesSrv;
+				constants.gResolveExposureStateSrvPlusOne = exposureStateSrvPlusOne;
+				constants.gResolveManualExposure = manualExposure;
 				constants.gSlotsSrv = slotsSrv;
 				constants.gMaterialBufferSrv = materialBufferSrv;
 				constants.gOutputWidth = width;

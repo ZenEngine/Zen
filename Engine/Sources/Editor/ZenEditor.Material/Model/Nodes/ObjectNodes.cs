@@ -28,6 +28,76 @@ namespace ZenEditor.Material.Model.Nodes
             new ObjectPositionExpr { Source = this };
     }
 
+    /// <summary>
+    /// メッシュのローカルの軸平行の範囲(未変形・LOD に依らない。スケール前)。出力 Center / Extent(半分の大きさ)。
+    /// ラスタは描画ごとの定数、VisBuffer はメッシュの記録から。スキンは未変形の範囲(ボーンで動いた後の範囲ではない)。
+    /// 水・粒子・レイトレの焼きでは 0。Extent で割る式は 0 除算に注意。Opacity Mask では使えない。
+    /// </summary>
+    [ZnClass]
+    public sealed class ObjectBoundsNode : MaterialNode
+    {
+        private readonly NodePin _extent;
+
+        public ObjectBoundsNode()
+        {
+            // 出力順は保存済みグラフのピン index 互換のため末尾追加のみ。
+            AddOutput("Center", MaterialValueType.Float3);
+            _extent = AddOutput("Extent", MaterialValueType.Float3);
+        }
+
+        public override string Title => "Object Bounds";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering) =>
+            new ObjectContextExpr("objectBoundsCenter", MaterialValueType.Float3, Title, allowVertex: true) { Source = this };
+
+        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) =>
+            outputPin == _extent
+                ? new ObjectContextExpr("objectBoundsExtent", MaterialValueType.Float3, Title, allowVertex: true) { Source = this }
+                : baseExpr;
+    }
+
+    /// <summary>
+    /// インスタンスごとの乱数(0〜1。フレームをまたいで変わらない)。同じ個体はラスタと VisBuffer で同じ値。
+    /// 種は個体の識別子から(配置した個体 = entity、散布 = ワールド位置)。水・粒子・レイトレの焼きでは 0。Opacity Mask では使えない。
+    /// </summary>
+    [ZnClass]
+    public sealed class PerInstanceRandomNode : MaterialNode
+    {
+        public PerInstanceRandomNode() => AddOutput("Random", MaterialValueType.Float1);
+
+        public override string Title => "Per-Instance Random";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering) =>
+            new ObjectContextExpr("instanceRandom", MaterialValueType.Float1, Title, allowVertex: true) { Source = this };
+    }
+
+    /// <summary>
+    /// 画面の露出(線形。自動露出の結果を含む)と、その逆数。発光に Inverse を掛けると露出に依らない明るさで見える。
+    /// 描画時点では**前フレームの確定値**(今のフレームの自動露出はマテリアルの結果から求めるため)= 露出が変わる間は 1 フレーム遅れる。
+    /// 影の段・レイトレの焼きでは 1。Opacity Mask・頂点段では使えない。
+    /// </summary>
+    [ZnClass]
+    public sealed class ExposureNode : MaterialNode
+    {
+        private readonly NodePin _inverse;
+
+        public ExposureNode()
+        {
+            AddOutput("Exposure", MaterialValueType.Float1);
+            _inverse = AddOutput("Inverse", MaterialValueType.Float1);
+        }
+
+        public override string Title => "Exposure";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering) =>
+            new ObjectContextExpr("exposure", MaterialValueType.Float1, Title, allowVertex: false) { Source = this };
+
+        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) =>
+            outputPin == _inverse
+                ? new ObjectContextExpr("inverseExposure", MaterialValueType.Float1, Title, allowVertex: false) { Source = this }
+                : baseExpr;
+    }
+
     /// <summary>ワールド ⇔ オブジェクトの変換の共通部(入力 Float3。スカラは 3 成分へ広げる)。</summary>
     public abstract partial class ObjectTransformNodeBase : MaterialNode
     {

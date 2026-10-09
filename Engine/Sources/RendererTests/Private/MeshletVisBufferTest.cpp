@@ -4692,12 +4692,15 @@ namespace zen::test
 		};
 
 		// VisBuffer リゾルブ(compute)。
-		const auto renderResolve = [&](const rhi::PipelineHandle resolvePipeline, const Matrix44f& model = Matrix44f::Identity) -> Probe
+		// exposureStateSrvPlusOne / manualExposure: マテリアルの Exposure ノードへ渡す露出(0 = 無し / 0 = 1)。
+		const auto renderResolve = [&](const rhi::PipelineHandle resolvePipeline, const Matrix44f& model = Matrix44f::Identity,
+			const uint32_t seed = 0, const uint32_t exposureStateSrvPlusOne = 0, const float manualExposure = 0.0f) -> Probe
 		{
 			MeshMaterialBinding binding{ MakeDefaultBinding() };
 			binding.resolvePipeline = resolvePipeline;
 			MeshFeature meshes{ *_device };
 			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
+			if (seed != 0) { meshes.SetInstanceRandomSeed(handle, seed); }
 			MeshletScene scene{ *_device };
 			scene.Update(meshes);
 			MeshletCullViewParams cullView{};
@@ -4706,6 +4709,7 @@ namespace zen::test
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
+			resolve.SetViewExposure(exposureStateSrvPlusOne, manualExposure);
 			RenderGraph graph{ *_device, *_pool };
 			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
 			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
@@ -4719,7 +4723,8 @@ namespace zen::test
 		// ラスタの G-Buffer PS(レガシー経路。MeshFeature の GBuffer リスト → AddGBufferPass)。
 		// materials: 頂点段がパラメータを読むテスト材(WPO)用。つなぐとグラフの先頭で Flush する。
 		const auto renderRaster = [&](const rhi::PipelineHandle pipeline, const Matrix44f& model = Matrix44f::Identity,
-			MaterialSystem* materials = nullptr, const uint32_t paramOffset = 0) -> Probe
+			MaterialSystem* materials = nullptr, const uint32_t paramOffset = 0, const uint32_t seed = 0,
+			const uint32_t exposureStateSrvPlusOne = 0, const float manualExposure = 0.0f) -> Probe
 		{
 			MeshMaterialBinding binding{ MakeDefaultBinding() };
 			binding.pipeline = pipeline;
@@ -4727,6 +4732,7 @@ namespace zen::test
 			MeshFeature meshes{ *_device };
 			meshes.SetMaterialSystem(materials);
 			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, model) };
+			if (seed != 0) { meshes.SetInstanceRandomSeed(handle, seed); }
 			using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 			PerViewConstants perView{};
 			perView.viewProj = viewProj;
@@ -4735,6 +4741,8 @@ namespace zen::test
 			perView.prevViewProj = viewProj;
 			perView.prevInvViewProj = perView.invViewProj;
 			perView.invViewProjUnjittered = perView.invViewProj;
+			perView.exposureStateSrvPlusOne = exposureStateSrvPlusOne;
+			perView.manualExposure = manualExposure;
 			const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
 			std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
 			RenderView view{};
@@ -4874,6 +4882,64 @@ namespace zen::test
 					EXPECT_NEAR(probe->emissive[i], expected[i], 8.0e-3f) << "成分 " << i << "(リゾルブ / ラスタの順)";
 				}
 			}
+		}
+		{
+			// 範囲・乱数・露出(MaterialObjectContext.md O2〜O4): emissive = (Extent.x + Center.z, 乱数, 露出)。クアッドの AABB は
+			// 中心 (0, 0, 0.5)・半分 (0.5, 0.5, 0) = 1.0。乱数は CPU で同じ式(PCG ハッシュの上位 24bit)から。露出はテストのビュー定数が
+			// 未設定 = 1。種は列 0 の w(VisBuffer)と push 定数(ラスタ)で別々に運ぶので、両方が同じ値になることを見る。
+			// 列 0 の w を種に使っても行列としては見えない(w を 0 に戻し忘れると変換が壊れて画面中心に何も描かれない)。
+			SCOPED_TRACE("object context: bounds / random / exposure");
+			const uint32_t seed{ 0x9E3779B9u };
+			const auto pcgHash = [](const uint32_t v)
+			{
+				const uint32_t state{ v * 747796405u + 2891336453u };
+				const uint32_t word{ ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u };
+				return (word >> 22u) ^ word;
+			};
+			const float expectedRandom{ static_cast<float>(pcgHash(seed) >> 8) * (1.0f / 16777216.0f) };
+			const Matrix44f model{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 2.0f, 0.5f, 1.0f }, Quaternion::FromRotationZ(Math::Pi / 6.0f), Vector3f{ 0.1f, 0.2f, 0.3f }) };
+			const Probe resolved{ renderResolve(resolvePso("CsVisBufferResolveObjectBoundsRandomTest"), model, seed) };
+			const Probe rasterized{ renderRaster(rasterPso("PsMeshGBufferObjectBoundsRandomTest"), model, nullptr, 0, seed) };
+			for (const Probe* probe : { &resolved, &rasterized })
+			{
+				EXPECT_NEAR(probe->emissive[0], 1.0f, 1.0e-3f) << "Object Bounds(Extent.x + Center.z)(リゾルブ / ラスタの順)";
+				EXPECT_NEAR(probe->emissive[1], expectedRandom, 1.0e-3f) << "Per-Instance Random";
+				EXPECT_NEAR(probe->emissive[2], 1.0f, 1.0e-3f) << "Exposure(未設定 = 1)";
+			}
+			EXPECT_GT(expectedRandom, 0.0f);
+
+			// 露出の受け渡し(ラスタ = ビュー定数 / VisBuffer = リゾルブの定数): Manual の値 → 初期化済みの自動露出の状態(状態が勝つ)。
+			// 状態バッファは AutoExposure の 12B({exposure, ev100, magic})。
+			struct ExposureStateBytes final
+			{
+				float exposure;
+				float ev100;
+				uint32_t magic;
+			};
+			const rhi::BufferHandle exposureState{ _device->CreateBuffer({ .sizeInBytes = sizeof(ExposureStateBytes),
+				.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload, .debugName = u8"MaterialExposureState" }) };
+			const ExposureStateBytes stateBytes{ 0.25f, 10.0f, 0xA1B2C3D4u };
+			std::memcpy(_device->GetMappedAddress(exposureState), &stateBytes, sizeof(stateBytes));
+			const uint32_t statePlusOne{ _device->GetSrvIndex(exposureState) + 1u };
+			struct ExposureCase final
+			{
+				const char* name;
+				uint32_t stateSrvPlusOne;
+				float manual;
+				float expected;
+			};
+			for (const ExposureCase& c : { ExposureCase{ "manual 2", 0u, 2.0f, 2.0f }, ExposureCase{ "auto state 0.25", statePlusOne, 2.0f, 0.25f } })
+			{
+				SCOPED_TRACE(c.name);
+				const Probe resolvedExposure{ renderResolve(resolvePso("CsVisBufferResolveObjectBoundsRandomTest"), model, seed,
+					c.stateSrvPlusOne, c.manual) };
+				const Probe rasterizedExposure{ renderRaster(rasterPso("PsMeshGBufferObjectBoundsRandomTest"), model, nullptr, 0, seed,
+					c.stateSrvPlusOne, c.manual) };
+				EXPECT_NEAR(resolvedExposure.emissive[2], c.expected, 1.0e-3f) << "VisBuffer リゾルブの露出";
+				EXPECT_NEAR(rasterizedExposure.emissive[2], c.expected, 1.0e-3f) << "ラスタ(ビュー定数)の露出";
+			}
+			_device->DestroyBuffer(exposureState);
 		}
 		{
 			// 頂点段(WPO)の行列: ワールド +Z 0.25 の変位をオブジェクト空間へ戻して足す → 画面中心の画素のワールド Z = 板の Z + 0.25。

@@ -24,7 +24,7 @@ import ZnShaders.Shading.SpecularAa; // 幾何スペキュラ AA(未解像の法
 // (別頂点経路の VS が b0 衝突なしで同一署名を生成できるように)。
 __exported import ZnShaders.Shading.MaterialInterpolants;
 
-// b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(96B = 24 dword)。
+// b0: ルート32bit定数。C++ MeshFeature.cpp の push 定数(生成ミラー gMeshPushConstantsCB)と一致(128B = 32 dword)。
 cbuffer MeshPushConstants : register(b0)
 {
     float4x4 gModel;
@@ -40,6 +40,14 @@ cbuffer MeshPushConstants : register(b0)
     // 幾何スペキュラ AA の強度(0 = 無効。CVar r.SpecularAA / r.SpecularAA.Strength)。
     // 旧 _pad0 の位置をそのまま使う = 96B / 24 dword のレイアウトは不変。
     float gSpecularAaStrength;
+    // Object Bounds(メッシュのローカル AABB。O2)と Per-Instance Random の種(O3)。ラスタは描画ごとの定数で渡す
+    // (インスタンスごとの GPU の記録を増やさない。VisBuffer はメッシュ記録とインスタンス記録の列から)。
+    float3 gObjectBoundsCenter;
+    uint gInstanceSeed;
+    float3 gObjectBoundsExtent;
+    // cbuffer の総サイズは 16B の倍数に保つ(生成ミラーは Matrix44f の 16B 境界で全体が 16B の倍数に丸まり、sizeof の検査が
+    // Slang の大きさと食い違う。VisBufferResolve の定数と同じ約束)。128B = 32 dword(上限 36)。
+    float _padObject;
 };
 
 // 頂点ステージ共通処理(bindless 頂点 pull: 16B パック = pos + tangent frame + normal + uv)。
@@ -69,6 +77,9 @@ public MeshVsOut MeshMaterialVertexStage<M : IMaterial>(uint vertexId)
         vctx.uv0 = uv;
         vctx.time = gTimeSeconds;
         vctx.localToWorld = LocalToWorldFromModel(gModel); // Object Position / Transform(MaterialObjectContext.md)
+        vctx.objectBoundsCenter = gObjectBoundsCenter;
+        vctx.objectBoundsExtent = gObjectBoundsExtent;
+        vctx.instanceRandom = InstanceRandomFromSeed(gInstanceSeed);
 
         M material;
         localPosition += material.evalVertex(vctx, params).positionOffsetOS;
@@ -135,6 +146,10 @@ public SurfaceContext MeshSurfaceContext(MeshVsOut input, bool isFrontFace, bool
     ctx.uv1Ddx = ddx(input.uv1);
     ctx.uv1Ddy = ddy(input.uv1);
     ctx.localToWorld = LocalToWorldFromModel(gModel); // Object Position / Transform(MaterialObjectContext.md)
+    ctx.objectBoundsCenter = gObjectBoundsCenter;
+    ctx.objectBoundsExtent = gObjectBoundsExtent;
+    ctx.instanceRandom = InstanceRandomFromSeed(gInstanceSeed);
+    ctx.exposure = withViewDir ? ResolveViewExposure(gViewParams) : 1.0; // 影の段は b1 を viewProj 以外読まない = 1
     return ctx;
 }
 

@@ -50,7 +50,7 @@ public void MaterialSurfaceBakeComputeStage<M : IMaterial>(uint2 texel)
     ctx.uv1 = uv;
     ctx.uv1Ddx = ctx.uv0Ddx;
     ctx.uv1Ddy = ctx.uv0Ddy;
-    ctx.localToWorld = IdentityLocalToWorld(); // オブジェクトは中立(単位行列)= 近似(cook の印 Object)
+    SetNeutralObjectContext(ctx); // オブジェクト・露出は中立(単位行列・0・1)= 近似(cook の印 Object)
     // UV0 と UV1 は同じ座標(どちらの UV で引くかはヒット側が決める。両方を読むグラフは近似 = cook の印)。
 
     ByteAddressBuffer paramsBuffer = (DescriptorHandle<ByteAddressBuffer>)gBakeMaterialBufferSrv;

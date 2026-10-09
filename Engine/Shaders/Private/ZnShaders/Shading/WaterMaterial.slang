@@ -949,6 +949,10 @@ public WaterPsOut OceanWaterPixelStage<M : IWaterMaterial>(WaterVsOut input)
     ctx.tangentWS = input.tangentWS;
     SetDefaultVertexAttributes(ctx); // 水は頂点カラー / UV1 を持たない(VertexColorUv1.md §3.2)
     ctx.localToWorld = LocalToWorldFromModel(gModel); // 海のノードの行列(MaterialObjectContext.md §3.4)
+    ctx.objectBoundsCenter = float3(0.0, 0.0, 0.0); // 水は範囲・乱数を持たない(§3.4)
+    ctx.objectBoundsExtent = float3(0.0, 0.0, 0.0);
+    ctx.instanceRandom = 0.0;
+    ctx.exposure = ResolveViewExposure(gViewParams);
 
     M material;
     M.ParameterType params = LoadWaterMaterialParams<M.ParameterType>(header.materialParamOffset);

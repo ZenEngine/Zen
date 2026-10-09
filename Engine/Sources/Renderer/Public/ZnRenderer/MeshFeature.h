@@ -192,6 +192,9 @@ namespace zen
 		bool prevValid{ false };                           // 初回 acquire 直後は prev 無し(velocity 0 扱い)
 		// ピッキング/選択はインスタンス単位の永続データ(メッシュレット/GPUScene 化でもレコードごと移行できる)。
 		uint32_t pickingId{ 0 };                           // GPU ピッキング ID(0 = ピック対象外。binder が採番)
+		// Per-Instance Random の種(マテリアルの Per-Instance Random ノード。MaterialObjectContext.md O3)。ラスタは push 定数、
+		// VisBuffer はインスタンス記録の列 0 の w で運ぶ(インスタンスごとの記録は増やさない)。既定はハンドルから導く。
+		uint32_t randomSeed{ 0 };
 		bool selected{ false };                            // 選択中(アウトラインのマスク描画対象)
 		/** 半透明ソート深度の上書き(< 0 = 自動 = bounds 中心の視線深度)。カメラを内包する巨大メッシュ
 		* (海の水平線スカート等)は中心深度が小さく「最も手前」に化けるので、+∞ を渡して最初に描かせる。 */
@@ -278,6 +281,24 @@ namespace zen
 
 		/** 選択状態を設定する(アウトラインのマスク描画対象)。無効ハンドルは no-op。 */
 		void SetSelected(MeshHandle handle, bool selected);
+
+		/**
+		* Per-Instance Random の種を設定する(binder が個体の識別子から決める。同じ個体は毎回同じ種にする)。
+		* 未設定のインスタンスはハンドルから導いた種(同じ順に作れば同じ値)。無効ハンドルは no-op。
+		*/
+		void SetInstanceRandomSeed(MeshHandle handle, uint32_t seed);
+
+		/** 64bit の識別子 → Per-Instance Random の種(binder が entity の識別子から作るときの共通の混ぜ方)。 */
+		[[nodiscard]] static uint32_t InstanceRandomSeedFrom(uint64_t key) noexcept
+		{
+			// 64bit の値を 32bit へよく混ぜる(Murmur3 の最終段 fmix64)。
+			key ^= key >> 33;
+			key *= 0xff51afd7ed558ccdull;
+			key ^= key >> 33;
+			key *= 0xc4ceb9fe1a85ec53ull;
+			key ^= key >> 33;
+			return static_cast<uint32_t>(key);
+		}
 
 		/**
 		* スキンメッシュの今フレーム状態を設定する(毎フレーム。binder の SyncSkinnedPoses 経由)。

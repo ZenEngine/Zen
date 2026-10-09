@@ -10,6 +10,7 @@
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Console/Console.h>
@@ -137,6 +138,24 @@ namespace zen
 			view.SetTemporalAccumulationActive(true); // ノイズの時間位相を回すパス(SSAO / 肌 SSS)が読む
 		}
 
+		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5〜§6): 登録既定値 → この view の基底(Override 付き)
+		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
+		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。ビュー定数(露出)が読むので、その前に解決する。
+		{
+			PostProcessResolveInputs resolveInputs{};
+			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
+			resolveInputs.scene = input.scene != nullptr ? &input.scene->GetPostProcessVolumeFeature() : nullptr;
+			resolveInputs.hasPosition = inputCamera != nullptr;
+			if (inputCamera != nullptr)
+			{
+				resolveInputs.position = inputCamera->position;
+				resolveInputs.cameraEntityRaw = inputCamera->sourceEntityRaw;
+			}
+			ResolvePostProcess(resolveInputs, viewState.postProcess);
+			ApplyDevelopmentPostProcessOverrides(viewState.postProcess);
+			view.SetPostProcess(&viewState.postProcess);
+		}
+
 		// per-view 定数(viewProj + invViewProj + cameraWorldPos + 前フレーム行列)を upload し
 		// view へ GpuVirtualAddress を載せる。viewProj/invViewProj はジッタ入り(描画・深度復元と整合)、
 		// prev 行列は unjittered(モーション/再投影をジッタで汚さない)。
@@ -163,6 +182,15 @@ namespace zen
 		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
 		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
 		perView.frameIndex = static_cast<uint32_t>(input.frameCount);
+		// マテリアルの Exposure ノード(MaterialObjectContext.md O4): 常駐の自動露出の状態(= 前フレームの確定値)。設定は今フレームに
+		// 解決したポストプロセス(VisBuffer リゾルブ・Tonemap と同じ)。Manual の view・カメラカット(履歴世代が変わった)は状態を使わない
+		// (前の Auto の値・前のショットの値が残っているため)。
+		{
+			const ExposureParams& exposureSettings{ viewState.postProcess.Get<ExposureParams>() };
+			const bool useState{ exposureSettings.mode != ExposureMode::Manual && viewState.AutoExposureStateUsableFor(history.epoch) };
+			perView.exposureStateSrvPlusOne = useState ? device.GetSrvIndex(viewState.autoExposure.exposure) + 1u : 0u;
+			perView.manualExposure = exposureSettings.ManualExposure();
+		}
 		const float jitter[2]{ jitterX, jitterY };
 		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,
 			history.valid ? history.prevJitterY : jitterY };
@@ -210,23 +238,6 @@ namespace zen
 		view.SetSettings(input.settings);
 		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
 
-		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5〜§6): 登録既定値 → この view の基底(Override 付き)
-		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
-		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。
-		{
-			PostProcessResolveInputs resolveInputs{};
-			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
-			resolveInputs.scene = input.scene != nullptr ? &input.scene->GetPostProcessVolumeFeature() : nullptr;
-			resolveInputs.hasPosition = inputCamera != nullptr;
-			if (inputCamera != nullptr)
-			{
-				resolveInputs.position = inputCamera->position;
-				resolveInputs.cameraEntityRaw = inputCamera->sourceEntityRaw;
-			}
-			ResolvePostProcess(resolveInputs, viewState.postProcess);
-			ApplyDevelopmentPostProcessOverrides(viewState.postProcess);
-			view.SetPostProcess(&viewState.postProcess);
-		}
 
 		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
 		// (ゲーム側は RenderPipeline を直接呼ばない)。

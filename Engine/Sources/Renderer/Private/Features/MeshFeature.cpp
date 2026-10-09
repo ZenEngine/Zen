@@ -22,6 +22,7 @@
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Console/Console.h>
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -30,9 +31,9 @@ namespace zen
 {
 	namespace
 	{
-		// MeshMaterial.slang の MeshPushConstants(96B = 24 dword)。手書きミラー禁止。
+		// MeshMaterial.slang の MeshPushConstants(128B = 32 dword)。手書きミラー禁止。
 		using MeshPushConstants = generated::targets::windows_dx12::MeshPushConstantsCB;
-		static_assert(sizeof(MeshPushConstants) == 96, "push 定数のサイズがシェーダと一致しない");
+		static_assert(sizeof(MeshPushConstants) == 128, "push 定数のサイズがシェーダと一致しない");
 		static_assert(sizeof(Matrix44f) == 64, "Matrix44f は 16 float 連続(列優先)である前提");
 
 		// Masked マテリアルを VisBuffer 経路に乗せるか(0 = 従来どおり全レガシー描画。切り分け用)。
@@ -56,6 +57,8 @@ namespace zen
 		// prev は現在値で初期化(初フレームに velocity を出さない)。
 		const MeshHandle handle{ _instances.emplace(
 			MeshInstance{ &mesh, std::move(slotMaterials), transform, transform, true }) };
+		// Per-Instance Random の既定の種 = ハンドルから(binder が個体の識別子で上書きする)。
+		_instances.get(handle)->randomSeed = InstanceRandomSeedFrom(std::bit_cast<uint64_t>(handle));
 		MarkMeshletDirty(handle); // メッシュレット GPU シーンへの差分通知(追加)
 		return handle;
 	}
@@ -166,6 +169,18 @@ namespace zen
 		}
 		_meshletDirty.released.push_back(handle); // scene 側の handle→slot マップが解決する
 		_instances.erase(handle);
+	}
+
+	void MeshFeature::SetInstanceRandomSeed(const MeshHandle handle, const uint32_t seed)
+	{
+		if (MeshInstance* instance{ _instances.get(handle) })
+		{
+			if (instance->randomSeed != seed)
+			{
+				instance->randomSeed = seed; // インスタンスレコードの列 0 の w(VisBuffer)/ push 定数(ラスタ)
+				MarkMeshletDirty(handle);
+			}
+		}
 	}
 
 	void MeshFeature::SetPickingId(MeshHandle handle, uint32_t pickingId)
@@ -411,6 +426,14 @@ namespace zen
 					push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
 					push.gTimeSeconds = view.TimeSeconds();        // SurfaceContext.time(GBuffer/シャドウ共用 packet)
 					push.gSpecularAaStrength = SpecularAaStrength(); // 幾何スペキュラ AA(PS のみ消費)
+					// Object Bounds(未変形メッシュの AABB。VisBuffer のメッシュ記録と同じ値)と Per-Instance Random の種。
+					{
+						const Vector3f boundsCenter{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
+						const Vector3f boundsExtent{ (mesh.BoundsMax() - mesh.BoundsMin()) * 0.5f };
+						push.gObjectBoundsCenter = boundsCenter;
+						push.gObjectBoundsExtent = boundsExtent;
+						push.gInstanceSeed = instance.randomSeed;
+					}
 
 					// 半透明ソート深度(v0: メッシュ全体 bounds 中心の view 前方距離。SubMesh は AABB を
 					// 持たないため。cook への per-submesh bounds 追加は後続 = TranslucencyPass.md §5)。

@@ -61,6 +61,13 @@ GBufferOut PsMeshGBufferObjectContextTest(MeshVsOut input, bool isFrontFace : SV
     return MeshMaterialPixelStage<GBufferTestObjectContextMaterial>(input, isFrontFace);
 }
 
+// 範囲・乱数・露出(MaterialObjectContext.md O2〜O4)。
+[shader("pixel")]
+GBufferOut PsMeshGBufferObjectBoundsRandomTest(MeshVsOut input, bool isFrontFace : SV_IsFrontFace)
+{
+    return MeshMaterialPixelStage<GBufferTestObjectBoundsRandomMaterial>(input, isFrontFace);
+}
+
 // 頂点段のオブジェクトの行列(MaterialObjectContext.md O1)。WPO 付きなので専用 VS。
 [shader("vertex")]
 MeshVsOut VsMeshGBufferObjectOffsetTest(uint vertexId : SV_VertexID)

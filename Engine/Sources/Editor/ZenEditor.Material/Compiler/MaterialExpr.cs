@@ -198,6 +198,28 @@ namespace ZenEditor.Material.Compiler
     }
 
     /// <summary>
+    /// オブジェクト・ビューの文脈の値(<c>ctx.objectBoundsCenter</c> / <c>objectBoundsExtent</c> / <c>instanceRandom</c> /
+    /// <c>exposure</c>。Docs/Design/MaterialObjectContext.md O2〜O4)。マスクでは使えない。頂点段は <see cref="AllowVertex"/> のものだけ。
+    /// </summary>
+    public sealed class ObjectContextExpr : MaterialExpr
+    {
+        public ObjectContextExpr(string field, MaterialValueType type, string nodeTitle, bool allowVertex)
+        {
+            Field = field;
+            Type = type;
+            NodeTitle = nodeTitle;
+            AllowVertex = allowVertex;
+        }
+
+        /// <summary>SurfaceContext のメンバ名。<c>inverseExposure</c> は 1 / exposure を出す。</summary>
+        public string Field { get; }
+        /// <summary>エラーの文言に出すノード名。</summary>
+        public string NodeTitle { get; }
+        /// <summary>頂点段(Position Offset)でも使えるか(範囲・乱数 = 可 / 露出 = 不可)。</summary>
+        public bool AllowVertex { get; }
+    }
+
+    /// <summary>
     /// 画素からカメラへ向かう単位ベクトル(ワールド空間。<c>ctx.viewDirWS</c>)。表面の評価だけで使える。
     /// マスクでは使えない(影の段では視点が定まらない)。頂点段でも使えない。
     /// </summary>

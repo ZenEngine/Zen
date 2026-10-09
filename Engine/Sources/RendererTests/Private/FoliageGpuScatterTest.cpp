@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -34,6 +35,18 @@ namespace zen
 {
 	namespace
 	{
+		// FoliageScatterGen.slang の種の式(ZnShaders.Core.Sampling の PcgHash でワールド位置を混ぜる)。
+		[[nodiscard]] uint32_t ScatterSeedFromPosition(const float x, const float y, const float z)
+		{
+			const auto pcg = [](const uint32_t v)
+			{
+				const uint32_t state{ v * 747796405u + 2891336453u };
+				const uint32_t word{ ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u };
+				return (word >> 22u) ^ word;
+			};
+			return pcg(std::bit_cast<uint32_t>(x) ^ pcg(std::bit_cast<uint32_t>(z) ^ pcg(std::bit_cast<uint32_t>(y))));
+		}
+
 		// インスタンスレコードは maxScale を持たない(シェーダが列の長さから出す)。同じ式で比べる。
 		[[nodiscard]] float RecordMaxScale(const MeshletInstanceGpu& record)
 		{
@@ -225,6 +238,9 @@ namespace zen
 			if (expectedYaw > 3.14159265f) { expectedYaw -= 6.28318530718f; }
 			EXPECT_NEAR(yaw, expectedYaw, 1e-3f) << "cell " << cell;
 			EXPECT_NEAR(record.model[5], expected[i].scale, 1e-5f);
+			// Per-Instance Random の種(MaterialObjectContext.md O3)= 書いたワールド位置のハッシュ(列 0 の w の生ビット)。
+			EXPECT_EQ(std::bit_cast<uint32_t>(record.model[3]), ScatterSeedFromPosition(record.model[12], record.model[13], record.model[14]))
+				<< "cell " << cell;
 		}
 		for (uint32_t cell = 0; cell < cellCount; ++cell)
 		{

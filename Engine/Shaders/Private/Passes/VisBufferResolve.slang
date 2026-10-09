@@ -37,6 +37,14 @@ void CsVisBufferResolveVertexAttributesTest(uint3 groupId : SV_GroupID, uint3 gr
     VisBufferResolveComputeStage<GBufferTestVertexAttributesMaterial>(groupId.x, groupThreadId.x);
 }
 
+// 範囲・乱数・露出(MaterialObjectContext.md O2〜O4)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferResolveObjectBoundsRandomTest(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    VisBufferResolveComputeStage<GBufferTestObjectBoundsRandomMaterial>(groupId.x, groupThreadId.x);
+}
+
 // オブジェクトの行列(MaterialObjectContext.md O1)。
 [numthreads(64, 1, 1)]
 [shader("compute")]

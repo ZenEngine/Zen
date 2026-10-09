@@ -58,6 +58,7 @@ public struct MeshletInstanceRecord
     public uint flags;                // bit0 = 非一様スケール / bit1 = ミラー(負の行列式)
     public uint pickingId;            // GPU ピッキング ID(0 = 対象外。抽出 CS が payload から直引き)
     public uint slotTableOffset;      // スロットテーブル(要素 index)。materialSlot を足して引く
+    public uint instanceSeed;         // Per-Instance Random の種(列 0 の w に載せて運ぶ。ローダが取り出して w を 0 に戻す)
     // ---- メッシュ(メッシュレコードの値) ----
     public float4 boundsCenterRadius; // ローカル球(カリング用。スキンは毎フレームの swept 境界)
     public float3 aabbCenter;         // ローカル AABB の中心(未変形メッシュ・LOD に依らない。Object Bounds)
@@ -99,7 +100,8 @@ public static const uint kMeshletInstanceFlagFoliageWind = 0x20;
 // (FoliageFade.slang。GPU 生成の範囲が使う)= **フラグに空きビットは無い**。ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3)の
 // 判定はフラグではなく、カリング情報の直後のストリーミングヘッダ(flags bit0)で行う(MeshletCull.slang の IsPagedMesh)。
 
-// インスタンスレコード(80B): [0..63] 列 4 本 / [64] meshIndex / [68] pickingId / [72] flags / [76] slotTableOffset。
+// インスタンスレコード(80B): [0..63] 列 4 本(列 0 の w = Per-Instance Random の種の 32bit。アフィンなので他の列の w は 0 / 1)
+//   / [64] meshIndex / [68] pickingId / [72] flags / [76] slotTableOffset。
 // メッシュレコード(80B): [0] 境界球 / [16] AABB 中心 + cullInfoOffsetBytes / [32] AABB 半分 + totalMeshletCount /
 //   [48] vertexBufferSrv, meshletBufferSrv, lodCount, lodsOffsetBytes / [64] verticesOffsetBytes, trianglesOffsetBytes, 予約 2。
 // 表の 0 番は全ゼロ(空き)= 全ゼロのインスタンスは totalMeshletCount 0 を読み、カリングが素通りさせる。
@@ -109,7 +111,10 @@ public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint meshesS
     ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)instancesSrv;
     const uint base = index * kMeshletInstanceStrideBytes;
     MeshletInstanceRecord record;
-    record.column0 = asfloat(instances.Load4(base + 0));
+    // 列 0 の w は種のビット列(浮動小数として扱わない = 生のまま取り出し、使う側には 0 を見せる)。
+    const uint4 column0Bits = instances.Load4(base + 0);
+    record.instanceSeed = column0Bits.w;
+    record.column0 = float4(asfloat(column0Bits.xyz), 0.0);
     record.column1 = asfloat(instances.Load4(base + 16));
     record.column2 = asfloat(instances.Load4(base + 32));
     record.column3 = asfloat(instances.Load4(base + 48));
