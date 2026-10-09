@@ -22,7 +22,7 @@ struct SelectionVisMaskConstants
     uint visHeight;
 
     uint selectedCount;  // <= 16
-    uint _pad0;
+    uint meshesSrv;      // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
     uint _pad1;
     uint _pad2;
     uint4 selectedIds[4]; // 選択された pickingId(16 個まで)
@@ -53,7 +53,7 @@ void CsSelectionMaskFromVisBuffer(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         return;
     }
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gSelectionVis.instancesSrv, visible.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gSelectionVis.instancesSrv, gSelectionVis.meshesSrv, visible.x);
     const uint pickingId = instance.pickingId;
     if (pickingId == 0)
     {

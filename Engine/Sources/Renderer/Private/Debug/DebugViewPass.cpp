@@ -248,7 +248,7 @@ namespace zen
 			[device = &_device, pipeline, mode, exposure, nearPlane, invViewProj, viewProj, cameraPos,
 				tlasSrv = inputs.tlasSrv, shadeTableSrv = inputs.shadeTableSrv,
 				shadeTableOffset = inputs.shadeTableOffset, ambientShSrv = inputs.ambientShSrv,
-				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv,
+				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv, meshletMeshesSrv = inputs.meshletMeshesSrv,
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
 				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv, swRasterAll = inputs.swRasterAll,
 				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv,
@@ -285,6 +285,7 @@ namespace zen
 				constants.hzbHeight = HzbPass::HalfDimension(height);
 				constants.visBufferIndex = passData.visBuffer.IsValid() ? registry.GetSrvIndex(passData.visBuffer) : 0xFFFFFFFFu;
 				constants.meshletInstancesIndex = meshletInstancesSrv;
+				constants.meshletMeshesIndex = meshletMeshesSrv;
 				constants.countersIndex = passData.counters.IsValid() ? registry.GetSrvIndex(passData.counters) : 0xFFFFFFFFu;
 				constants.drawArgsIndex = passData.drawArgs.IsValid() ? registry.GetSrvIndex(passData.drawArgs) : 0xFFFFFFFFu;
 				constants.visibleListIndex = passData.visibleList.IsValid() ? registry.GetSrvIndex(passData.visibleList) : 0xFFFFFFFFu;

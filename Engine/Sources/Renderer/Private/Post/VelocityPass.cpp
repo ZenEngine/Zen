@@ -77,6 +77,7 @@ namespace zen
 			RGBufferReadAccess meshletCounters{};
 			RGBufferReadAccess meshletDeferredArgs{};
 			uint32_t meshletInstancesSrv{ 0 };
+			uint32_t meshletMeshesSrv{ 0 };
 			uint32_t meshletPrevSrv{ 0 };
 			uint32_t meshletWindSrv{ 0xFFFFFFFFu }; // 植生の風(cur/prev を同じ式で評価)
 			uint32_t meshletCapacity{ 0 };
@@ -100,6 +101,7 @@ namespace zen
 						passData.meshletDeferredArgs = builder.Read(meshlet->deferredArgs, rhi::PipelineAccess::IndirectArgs);
 					}
 					passData.meshletInstancesSrv = meshlet->scene->InstancesSrv();
+					passData.meshletMeshesSrv = meshlet->scene->MeshesSrv();
 					passData.meshletPrevSrv = meshlet->scene->PrevTransformsSrv();
 					passData.meshletWindSrv = meshlet->scene->FoliageWindSrv();
 					passData.meshletCapacity = meshlet->capacity;
@@ -127,6 +129,7 @@ namespace zen
 					MeshletVelocityConstants constants{};
 					constants.visibleListSrv = registry.GetSrvIndex(passData.meshletVisibleList);
 					constants.instancesSrv = passData.meshletInstancesSrv;
+					constants.meshesSrv = passData.meshletMeshesSrv;
 					constants.prevInstancesSrv = passData.meshletPrevSrv;
 					constants.windSrv = passData.meshletWindSrv;
 					constants.visibleMeshletCapacity = passData.meshletCapacity;

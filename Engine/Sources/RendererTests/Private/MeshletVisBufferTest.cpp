@@ -3875,6 +3875,7 @@ namespace zen::test
 		inputs.meshletSlotClass = outputs.slotClass; // 非 hybrid = 無効 → 全 HW 色
 		inputs.overdraw = hwVis.overdraw;
 		inputs.meshletInstancesSrv = scene.InstancesSrv();
+		inputs.meshletMeshesSrv = scene.MeshesSrv();
 		const DebugViewMode modes[4]{ DebugViewMode::TriangleDensity, DebugViewMode::ClusterLod,
 			DebugViewMode::RasterClass, DebugViewMode::Overdraw };
 		RGTextureHandle outputsTex[4]{};
@@ -4202,6 +4203,148 @@ namespace zen::test
 
 		meshes.ReleaseMesh(b);
 		meshes.ReleaseMesh(c);
+	}
+
+	/**
+	* メッシュレコードの表(MaterialObjectContext.md §3.1 M1): 同じメッシュのインスタンスは 1 つの記録を共有し、頂点差し替えの
+	* インスタンスは専用の記録を持つ。参照が無くなった記録は返され、番号は再利用される。記録の中身はメッシュの値
+	* (AABB は未変形メッシュ・差し替えの SRV と球は専用の記録だけ)。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshRecordTableSharesPerMeshAndOwnsOverrides)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshTableQuadA");
+		StaticMeshRenderResource other{ StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshTableQuadB") };
+		_uploads->Flush();
+
+		MeshFeature meshes{ *_device };
+		MeshletScene scene{ *_device };
+
+		// GPU の表(インスタンス・メッシュ)を読み戻し、CPU ミラーと 1 バイトずつ一致することを見る(アップロードの取りこぼしの網)。
+		const auto expectGpuMatchesMirror = [&]()
+		{
+			RenderGraph graph{ *_device, *_pool };
+			scene.FlushUploads(graph);
+			const uint64_t instanceBytes{ static_cast<uint64_t>(scene.InstanceCount()) * sizeof(MeshletInstanceGpu) };
+			const uint64_t meshBytes{ 8u * sizeof(MeshletMeshGpu) }; // テストは 8 件未満しか使わない
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = instanceBytes + meshBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MeshTableReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MeshTableReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = instanceBytes + meshBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess instances{};
+				RGBufferReadAccess meshesTable{};
+			};
+			graph.AddComputePass<CopyData>(u8"MeshTableCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.instances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::CopySrc);
+					data.meshesTable = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, instanceBytes, meshBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), 0, instanceBytes);
+					ctx.CopyBuffer(readback, instanceBytes, registry.GetBuffer(data.meshesTable), 0, meshBytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const uint8_t* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			for (uint32_t slot = 0; slot < scene.InstanceCount(); ++slot)
+			{
+				MeshletInstanceGpu gpu{};
+				std::memcpy(&gpu, bytes + slot * sizeof(MeshletInstanceGpu), sizeof(gpu));
+				// インスタンス自体(meshIndex を含む)が CPU ミラーと一致 = 各ハンドルで確かめた番号が GPU にも届いている。
+				EXPECT_EQ(std::memcmp(&gpu, &scene.InstanceRecordAt(slot), sizeof(gpu)), 0) << "スロット " << slot << " のインスタンスがミラーと違う";
+				ASSERT_LT(gpu.meshIndex, 8u) << "読み戻した範囲の外の番号";
+				const MeshletMeshGpu& mirror{ scene.MeshRecord(gpu.meshIndex) };
+				MeshletMeshGpu gpuMesh{};
+				std::memcpy(&gpuMesh, bytes + instanceBytes + gpu.meshIndex * sizeof(MeshletMeshGpu), sizeof(gpuMesh));
+				EXPECT_EQ(std::memcmp(&gpuMesh, &mirror, sizeof(gpuMesh)), 0) << "スロット " << slot << " の指す GPU の記録がミラーと違う";
+			}
+			_device->DestroyBuffer(readback);
+		};
+		const auto meshIndexOf = [&](const MeshHandle handle) -> uint32_t
+		{
+			const MeshletInstanceGpu* record{ scene.FindInstanceRecord(handle) };
+			EXPECT_NE(record, nullptr);
+			return record != nullptr ? record->meshIndex : 0u;
+		};
+
+		const MeshHandle a{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		const MeshHandle b{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 1u) << "同じメッシュの 2 インスタンスは記録を共有する";
+		const uint32_t shared{ meshIndexOf(a) };
+		EXPECT_NE(shared, 0u);
+		EXPECT_EQ(meshIndexOf(b), shared);
+		EXPECT_EQ(scene.MeshRecord(shared).vertexBufferSrv, _resource.VertexSrv());
+
+		const MeshHandle c{ meshes.AcquireMesh(other, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 2u);
+		EXPECT_NE(meshIndexOf(c), shared);
+		EXPECT_EQ(scene.MeshRecord(meshIndexOf(c)).vertexBufferSrv, other.VertexSrv());
+
+		// 頂点差し替え(地形・海のノードと同じ API)= 専用の記録。SRV と球は差し替え側、AABB はメッシュのまま。
+		const float overrideBounds[4]{ 1.0f, 2.0f, 3.0f, 9.0f };
+		const uint32_t overrideSrv{ other.VertexSrv() };
+		meshes.SetVertexBufferOverride(b, overrideSrv, overrideBounds);
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 3u) << "差し替えのインスタンスは専用の記録を持つ";
+		const uint32_t owned{ meshIndexOf(b) };
+		EXPECT_NE(owned, shared) << "差し替えたインスタンスが共有の記録を指したまま";
+		EXPECT_EQ(meshIndexOf(a), shared) << "差し替えていないインスタンスまで付け替わった";
+		{
+			const MeshletMeshGpu& record{ scene.MeshRecord(owned) };
+			EXPECT_EQ(record.vertexBufferSrv, overrideSrv);
+			EXPECT_EQ(record.boundsCenterRadius[0], 1.0f);
+			EXPECT_EQ(record.boundsCenterRadius[3], 9.0f);
+			EXPECT_NEAR(record.aabbExtent[0], 0.5f, 1e-6f) << "AABB は未変形メッシュ(クアッドは ±0.5)";
+			EXPECT_EQ(record.totalMeshletCount, _resource.MeshletCount());
+		}
+		expectGpuMatchesMirror();
+
+		// 差し替えを外す → 共有へ戻り、専用の記録は返る。
+		meshes.SetVertexBufferOverride(b, 0u, nullptr);
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 2u);
+		EXPECT_EQ(meshIndexOf(b), shared);
+		EXPECT_EQ(scene.MeshRecord(owned).totalMeshletCount, 0u) << "返した記録が全ゼロに戻っていない";
+
+		// 同じアドレスでメッシュを作り直す(Serial が変わる)。c は古い記録を指したまま SetMesh で通知される
+		// → 共有の引き先が新しい記録へ移り、c も付け替わる(古い SRV を読まない)。古い記録は参照 0 で返る。
+		const uint32_t beforeRebuild{ meshIndexOf(c) };
+		_device->WaitIdle();
+		other.Destroy(*_device);
+		other = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MeshTableQuadB2");
+		_uploads->Flush();
+		// MeshFeature はポインタ同値の SetMesh を無視する(資源は不変型)ので、結線も変えて差分通知を起こす
+		// (アドレスの再利用で同じポインタに別の世代が来た場合の守り = Serial の照合を通す)。
+		MeshMaterialBinding rebound{ MakeDefaultBinding() };
+		rebound.paramOffset = 32;
+		meshes.SetMesh(c, other, { rebound });
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 2u) << "古い世代の記録が返っていない";
+		EXPECT_NE(meshIndexOf(c), beforeRebuild) << "作り直したメッシュが古い世代の記録を使い続けている";
+		EXPECT_EQ(scene.MeshRecord(meshIndexOf(c)).vertexBufferSrv, other.VertexSrv()) << "作り直したメッシュの SRV を読んでいない";
+		const MeshHandle d{ meshes.AcquireMesh(other, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		scene.Update(meshes);
+		EXPECT_EQ(meshIndexOf(d), meshIndexOf(c)) << "新しい世代の記録が共有されていない";
+		expectGpuMatchesMirror();
+
+		// 全部外すと 0。
+		meshes.ReleaseMesh(a);
+		meshes.ReleaseMesh(b);
+		meshes.ReleaseMesh(c);
+		meshes.ReleaseMesh(d);
+		scene.Update(meshes);
+		EXPECT_EQ(scene.LiveMeshRecordCount(), 0u);
+		other.Destroy(*_device);
 	}
 
 	/**

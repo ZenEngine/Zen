@@ -23,7 +23,7 @@ struct MeshletCullConstants
     float3 cameraPos;
     uint instanceCount;
 
-    uint instancesSrv;        // MeshletInstanceGpu 配列(128B)raw SRV
+    uint instancesSrv;        // MeshletInstanceGpu 配列(80B)raw SRV
     uint countersUav;         // raw: [byte0]=可視インスタンス数 [byte4]=可視メッシュレット数
     uint visibleInstancesUav; // raw: uint4 {instanceIndex, meshletOffset, meshletCount, 0}
     uint visibleInstancesSrv;
@@ -108,6 +108,11 @@ struct MeshletCullConstants
     uint partitionByRasterClass;
     uint hwDispatchArgsUav; // RW raw: uint3(HW 担当の数のグループ。2D タイル化)
     uint swDispatchArgsUav; // RW raw: uint3(SW 担当の数のグループ。2D タイル化)
+
+    uint meshesSrv;         // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
+    uint _padMeshes0;
+    uint _padMeshes1;
+    uint _padMeshes2;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -425,7 +430,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         return;
     }
     RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, dtid.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, dtid.x);
     // **空きスロットガード**: 永続 GPU シーンの穴(解放済み)は全ゼロレコード。totalMeshletCount==0 で
     // 最初に弾く(ゼロ SRV index を meshletData として読む前に = garbage 予約数の防止)。
     if (instance.totalMeshletCount == 0)
@@ -645,7 +650,7 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
         return; // 保険(単調 base + slot < totalSlots なら来ないはず)
     }
 
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, instanceIndex);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, instanceIndex);
     const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex); // occlusion 用(前フレーム空間)
     ByteAddressBuffer meshletData = instance.MeshletData();
 
@@ -880,7 +885,7 @@ uint2 RecheckDeferredSlot(uint slot)
         return uint2(0, kEmptyMeshlet); // 相1 で退避されなかったスロット
     }
 
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, entry.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, entry.x);
     ByteAddressBuffer meshletData = instance.MeshletData();
     // 相1(CsMeshletCull)と同じバウンズ契約であること: スキンは cooked meshlet 球が嘘なので
     // インスタンス球(swept)で代用する。相1 と違う球で再判定すると、変形後ジオメトリを含まない

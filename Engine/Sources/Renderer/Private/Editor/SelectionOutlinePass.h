@@ -27,6 +27,7 @@ namespace zen
 		RGTextureHandle visBuffer{};
 		RGBufferHandle visibleList{};
 		uint32_t instancesSrv{ 0 };
+		uint32_t meshesSrv{ 0 }; // メッシュレコードの表(MeshletScene::MeshesSrv)
 		uint32_t visWidth{ 0 };
 		uint32_t visHeight{ 0 };
 		Span<const uint32_t> selectedPickingIds{};

@@ -24,6 +24,7 @@
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -33,6 +34,18 @@ namespace zen
 {
 	namespace
 	{
+		// インスタンスレコードは maxScale を持たない(シェーダが列の長さから出す)。同じ式で比べる。
+		[[nodiscard]] float RecordMaxScale(const MeshletInstanceGpu& record)
+		{
+			float result{ 0.0f };
+			for (int32_t column = 0; column < 3; ++column)
+			{
+				const float* c{ &record.model[column * 4] };
+				result = (std::max)(result, std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+			}
+			return result;
+		}
+
 		[[nodiscard]] Fixed F150() noexcept { return kFixedOne + kFixedHalf; }
 	[[nodiscard]] Fixed F075() noexcept { return kFixedHalf + kFixedHalf / 2; }
 
@@ -159,7 +172,7 @@ namespace zen
 		ASSERT_LT(expected.size(), cellCount); // 円外のセルは棄却される(全部採用ではない)
 
 		// グラフ: Flush(ゼロ)→ 生成 CS → 範囲を readback。
-		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 128u };
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * sizeof(MeshletInstanceGpu) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"FoliageScatterReadback" }) };
@@ -182,7 +195,7 @@ namespace zen
 			},
 			[readback, readbackBytes, baseSlot](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
 			{
-				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * 128u, readbackBytes);
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * sizeof(MeshletInstanceGpu), readbackBytes);
 			});
 		graph.Compile();
 		const rhi::SyncPoint syncPoint{ graph.Execute() };
@@ -191,7 +204,7 @@ namespace zen
 		std::vector<MeshletInstanceGpu> records(cellCount);
 		std::memcpy(records.data(), _device->GetMappedAddress(readback), readbackBytes);
 
-		// 採用セル = CPU 参照と同じ位置・スケール・ヨー。棄却セル = 全ゼロ(totalMeshletCount==0)。
+		// 採用セル = CPU 参照と同じ位置・スケール・ヨー。棄却セル = 全ゼロ(meshIndex==0)。
 		std::vector<bool> accepted(cellCount, false);
 		for (size_t i = 0; i < expected.size(); ++i)
 		{
@@ -199,13 +212,13 @@ namespace zen
 			ASSERT_LT(cell, cellCount);
 			accepted[cell] = true;
 			const MeshletInstanceGpu& record{ records[cell] };
-			EXPECT_EQ(record.totalMeshletCount, 1u) << "cell " << cell;
+			EXPECT_NE(record.meshIndex, 0u) << "cell " << cell;
 			EXPECT_EQ(record.pickingId, 77u);
 			EXPECT_EQ(record.slotTableOffset, records[expectedCells[0]].slotTableOffset);
 			EXPECT_NEAR(record.model[12], expected[i].position.GetX(), 1e-4f) << "cell " << cell;
 			EXPECT_NEAR(record.model[13], expected[i].position.GetY(), 1e-4f) << "cell " << cell;
 			EXPECT_NEAR(record.model[14], expected[i].position.GetZ(), 1e-4f) << "cell " << cell;
-			EXPECT_NEAR(record.maxScale, expected[i].scale, 1e-5f) << "cell " << cell;
+			EXPECT_NEAR(RecordMaxScale(record), expected[i].scale, 1e-5f) << "cell " << cell;
 			// 列 0 = (c·s, 0, -s·s)。ヨーは列から復元して比較。
 			const float yaw{ std::atan2(-record.model[2], record.model[0]) };
 			float expectedYaw{ std::fmod(expected[i].yawRadians, 6.28318530718f) };
@@ -217,7 +230,7 @@ namespace zen
 		{
 			if (!accepted[cell])
 			{
-				EXPECT_EQ(records[cell].totalMeshletCount, 0u) << "棄却セル " << cell << " が空きでない";
+				EXPECT_EQ(records[cell].meshIndex, 0u) << "棄却セル " << cell << " が空きでない";
 				EXPECT_EQ(records[cell].flags, 0u);
 			}
 		}
@@ -262,7 +275,7 @@ namespace zen
 		ASSERT_EQ(foliage.CellCount(handle), 4u);
 		ASSERT_EQ(scene.InstanceCount(), 4u);
 
-		const uint64_t readbackBytes{ 4u * 128u };
+		const uint64_t readbackBytes{ 4u * sizeof(MeshletInstanceGpu) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"FoliagePaintedReadback" }) };
@@ -291,24 +304,24 @@ namespace zen
 		std::memcpy(records, _device->GetMappedAddress(readback), readbackBytes);
 
 		// 0: 近 = 不透明(fade 0)、位置/スケール/ヨーがそのまま、風スケール bit(0.5→32, 2.0→128)。
-		EXPECT_EQ(records[0].totalMeshletCount, 1u);
+		EXPECT_NE(records[0].meshIndex, 0u);
 		EXPECT_NEAR(records[0].model[12], 10.0f, 1e-6f);
 		EXPECT_NEAR(records[0].model[13], 1.0f, 1e-6f);
-		EXPECT_NEAR(records[0].maxScale, 1.25f, 1e-6f);
+		EXPECT_NEAR(RecordMaxScale(records[0]), 1.25f, 1e-6f);
 		EXPECT_NEAR(std::atan2(-records[0].model[2], records[0].model[0]), 0.5f, 1e-4f);
 		EXPECT_EQ((records[0].flags >> 8) & 0xFFu, 0u) << "近距離はフェードなし";
 		EXPECT_EQ((records[0].flags >> 16) & 0xFFu, 32u) << "風の強さ 0.5 → 32/64";
 		EXPECT_EQ((records[0].flags >> 24) & 0xFFu, 128u) << "風の速さ 2.0 → 128/64";
 		EXPECT_EQ(records[0].pickingId, 5u);
 		// 1: フェード帯(40m: t = (50-40)/20 = 0.5 → 1..255 の中間)。
-		EXPECT_EQ(records[1].totalMeshletCount, 1u);
+		EXPECT_NE(records[1].meshIndex, 0u);
 		const uint32_t fade{ (records[1].flags >> 8) & 0xFFu };
 		EXPECT_GT(fade, 100u);
 		EXPECT_LT(fade, 160u);
 		// 2: 遠 = 棄却(全ゼロ)。3: スケール 0 = 棄却。
-		EXPECT_EQ(records[2].totalMeshletCount, 0u);
+		EXPECT_EQ(records[2].meshIndex, 0u);
 		EXPECT_EQ(records[2].flags, 0u);
-		EXPECT_EQ(records[3].totalMeshletCount, 0u);
+		EXPECT_EQ(records[3].meshIndex, 0u);
 
 		// 選択: pickingId の集合として見える。
 		foliage.SetSelected(handle, true);
@@ -365,7 +378,7 @@ namespace zen
 		ASSERT_TRUE(handle.IsValid());
 		ASSERT_EQ(foliage.CellCount(handle), 3u);
 
-		const uint64_t readbackBytes{ 3u * 128u };
+		const uint64_t readbackBytes{ 3u * sizeof(MeshletInstanceGpu) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"FoliagePlacedReadback" }) };
@@ -393,11 +406,11 @@ namespace zen
 		MeshletInstanceGpu records[3]{};
 		std::memcpy(records, _device->GetMappedAddress(readback), readbackBytes);
 		// 0: 位置 = origin + base + 量子化(32768/65535 × 128 = 64.0)、y = 5 + 10 + 0.5 × 40 = 35、z = −20 + 0 + 32。
-		EXPECT_EQ(records[0].totalMeshletCount, 1u);
+		EXPECT_NE(records[0].meshIndex, 0u);
 		EXPECT_NEAR(records[0].model[12], 100.0f + 128.0f + 64.0f, 2e-3f);
 		EXPECT_NEAR(records[0].model[13], 35.0f, 2e-3f);
 		EXPECT_NEAR(records[0].model[14], -20.0f + 32.0f, 2e-3f);
-		EXPECT_NEAR(records[0].maxScale, 1.5f, 2e-3f);
+		EXPECT_NEAR(RecordMaxScale(records[0]), 1.5f, 2e-3f);
 		// ヨー 90°: 列 0 = (cos, 0, −sin) × s = (0, 0, −1.5)、列 2 = (sin, 0, cos) × s = (1.5, 0, 0)。
 		EXPECT_NEAR(records[0].model[0], 0.0f, 6e-3f);
 		EXPECT_NEAR(records[0].model[2], -1.5f, 6e-3f);
@@ -406,7 +419,7 @@ namespace zen
 		EXPECT_NEAR(records[0].model[5], 1.5f, 6e-3f);
 		EXPECT_EQ(records[0].pickingId, 9u);
 		// 1: 角(px 0 / pz 65535)・恒等回転・スケール 0.75。
-		EXPECT_EQ(records[1].totalMeshletCount, 1u);
+		EXPECT_NE(records[1].meshIndex, 0u);
 		EXPECT_NEAR(records[1].model[12], 100.0f + 128.0f, 2e-3f);
 		EXPECT_NEAR(records[1].model[13], 15.0f, 2e-3f);
 		EXPECT_NEAR(records[1].model[14], -20.0f + 128.0f, 2e-3f);
@@ -415,7 +428,7 @@ namespace zen
 		EXPECT_NEAR(records[1].model[10], 0.75f, 6e-3f);
 		EXPECT_NEAR(records[1].model[2], 0.0f, 6e-3f);
 		// 2: スケール 0 = 棄却(全ゼロ)。
-		EXPECT_EQ(records[2].totalMeshletCount, 0u);
+		EXPECT_EQ(records[2].meshIndex, 0u);
 		EXPECT_EQ(records[2].flags, 0u);
 
 		foliage.Release(scene, handle);
@@ -463,7 +476,7 @@ namespace zen
 		} };
 		const auto countLive{ [&](const FoliageScatterHandle handle) -> uint32_t {
 			const uint32_t cells{ foliage.CellCount(handle) };
-			const uint64_t readbackBytes{ static_cast<uint64_t>(cells) * 128u };
+			const uint64_t readbackBytes{ static_cast<uint64_t>(cells) * sizeof(MeshletInstanceGpu) };
 			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 				.debugName = u8"FoliageViabilityReadback" }) };
@@ -483,7 +496,7 @@ namespace zen
 				},
 				[readback, readbackBytes, baseSlot](const RenderGraphRegistry& registry, const ReadbackData& data, rhi::CommandContext& ctx)
 				{
-					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * 128u, readbackBytes);
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.instances), static_cast<uint64_t>(baseSlot) * sizeof(MeshletInstanceGpu), readbackBytes);
 				});
 			graph.Compile();
 			const rhi::SyncPoint syncPoint{ graph.Execute() };
@@ -493,7 +506,7 @@ namespace zen
 			uint32_t live{ 0 };
 			for (const MeshletInstanceGpu& r : records)
 			{
-				live += r.totalMeshletCount != 0 ? 1u : 0u;
+				live += r.meshIndex != 0 ? 1u : 0u;
 			}
 			_device->DestroyBuffer(readback);
 			return live;
@@ -567,7 +580,7 @@ namespace zen
 		EXPECT_EQ(scene.InstanceCount(), 2u * cellCount);
 		EXPECT_FALSE(foliage.ImpostorReady(handle));
 
-		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * 128u };
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * sizeof(MeshletInstanceGpu) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"FoliageImpostorReadback" }) };
@@ -604,8 +617,8 @@ namespace zen
 		uint32_t meshLive{ 0 };
 		for (uint32_t cell = 0; cell < cellCount; ++cell)
 		{
-			meshLive += records[cell].totalMeshletCount != 0 ? 1u : 0u;
-			EXPECT_EQ(records[cellCount + cell].totalMeshletCount, 0u) << "焼き中にインポスタが出ている cell " << cell;
+			meshLive += records[cell].meshIndex != 0 ? 1u : 0u;
+			EXPECT_EQ(records[cellCount + cell].meshIndex, 0u) << "焼き中にインポスタが出ている cell " << cell;
 		}
 		ASSERT_GT(meshLive, 0u);
 
@@ -616,15 +629,17 @@ namespace zen
 		uint32_t impostorLive{ 0 };
 		for (uint32_t cell = 0; cell < cellCount; ++cell)
 		{
-			EXPECT_EQ(records[cell].totalMeshletCount, 0u) << "遠景セルがメッシュのまま cell " << cell;
+			EXPECT_EQ(records[cell].meshIndex, 0u) << "遠景セルがメッシュのまま cell " << cell;
 			const MeshletInstanceGpu& record{ records[cellCount + cell] };
-			if (record.totalMeshletCount == 0) { continue; }
+			if (record.meshIndex == 0) { continue; }
 			++impostorLive;
 			EXPECT_EQ(record.flags & 0x40u, 0x40u) << "Impostor フラグ";
 			EXPECT_EQ(record.flags & 0x10u, 0x10u) << "Masked(quad はアルファテスト)";
 			EXPECT_EQ(record.flags & 0x80u, 0u) << "完全遠景は反転ディザなし";
-			EXPECT_EQ(record.vertexBufferSrv, _device->GetSrvIndex(foliage.ImpostorQuad().VertexBuffer()));
-			EXPECT_GT(record.boundsCenterRadius[3], 0.0f) << "境界球は木のもの";
+			// メッシュの値はメッシュレコードの表(範囲専用 = quad の頂点 + 木の境界球)。
+			const MeshletMeshGpu& meshRecord{ scene.MeshRecord(record.meshIndex) };
+			EXPECT_EQ(meshRecord.vertexBufferSrv, _device->GetSrvIndex(foliage.ImpostorQuad().VertexBuffer()));
+			EXPECT_GT(meshRecord.boundsCenterRadius[3], 0.0f) << "境界球は木のもの";
 			EXPECT_EQ(record.pickingId, 9u);
 		}
 		EXPECT_EQ(impostorLive, meshLive) << "採用セル数はメッシュ→インポスタで不変";
@@ -668,7 +683,7 @@ namespace zen
 		const uint32_t impostorBase{ foliage.ImpostorBaseSlot(handle) };
 		ASSERT_NE(impostorBase, 0xFFFFFFFFu);
 
-		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * 128u };
+		const uint64_t readbackBytes{ static_cast<uint64_t>(cellCount) * 2u * sizeof(MeshletInstanceGpu) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"FoliageGhostReadback" }) };
 		std::vector<MeshletInstanceGpu> records(cellCount * 2u);
@@ -703,7 +718,7 @@ namespace zen
 		uint32_t impostorLiveA{ 0 };
 		for (uint32_t cell = 0; cell < cellCount; ++cell)
 		{
-			impostorLiveA += records[cellCount + cell].totalMeshletCount != 0 ? 1u : 0u;
+			impostorLiveA += records[cellCount + cell].meshIndex != 0 ? 1u : 0u;
 		}
 		ASSERT_GT(impostorLiveA, 0u) << "前提: インポスタが出ている";
 
@@ -715,7 +730,7 @@ namespace zen
 		for (uint32_t i = 0; i < cellCount * 2u; ++i)
 		{
 			const MeshletInstanceGpu& record{ records[i] };
-			if (record.totalMeshletCount == 0) { continue; }
+			if (record.meshIndex == 0) { continue; }
 			++live;
 			const float dx{ record.model[12] - cameraB.GetX() };
 			const float dz{ record.model[14] - cameraB.GetZ() };

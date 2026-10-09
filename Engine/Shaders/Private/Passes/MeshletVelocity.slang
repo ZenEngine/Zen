@@ -15,14 +15,14 @@ import ZnShaders.Core.View; // ScreenVelocityFromClip
 struct MeshletVelocityConstants
 {
     uint visibleListSrv;  // raw: uint2 {instanceIndex, meshletIndex}(詰め後の密リスト)
-    uint instancesSrv;    // MeshletInstanceGpu 配列(128B)
+    uint instancesSrv;    // MeshletInstanceGpu 配列(80B)
     uint prevInstancesSrv; // 前フレーム transform 配列(80B。occlusion カリングと共用)
     uint visibleMeshletCapacity;
 
     uint countersSrv;          // byte8 = 相1の生存クラスタ数(相2 追記の slotBase 用)
     uint slotBaseFromCounters; // 1 = slot に counters[byte8] を足す(二相の復活分 [n1,n1+n2) を描く)
     uint windSrv;              // 植生の風(FoliageWindGpu raw SRV。0xFFFFFFFF = 無し)。prev は prevTime で評価
-    uint _pad1;
+    uint meshesSrv;            // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
 };
 ConstantBuffer<MeshletVelocityConstants> gMeshletVelocity : register(b2);
 
@@ -57,7 +57,7 @@ void MsMeshletVelocity(
     bool empty = overflow || (visible.y == kEmptyMeshlet);
 
     const MeshletInstanceRecord instance =
-        LoadMeshletInstance(gMeshletVelocity.instancesSrv, empty ? 0 : visible.x);
+        LoadMeshletInstance(gMeshletVelocity.instancesSrv, gMeshletVelocity.meshesSrv, empty ? 0 : visible.x);
     // 動いたインスタンスだけ(静的 = velocity 0 = クリア値のまま。カメラ再投影がカバーする)。
     empty = empty || (instance.flags & kMeshletInstanceFlagMoved) == 0;
 

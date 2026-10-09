@@ -77,7 +77,7 @@ struct DebugViewPassConstants
     uint hzbIndex;        // Hzb モード: 深度ピラミッド全 mip の SRV(無効=無し)
     uint hzbMip;          // Hzb モード: 表示する mip レベル
     uint visBufferIndex;  // Meshlet モード: VisBuffer(Texture2D<uint>)の SRV(無効=VisBuffer 経路に入っていない)
-    uint meshletInstancesIndex; // Meshlet モード: MeshletInstanceGpu 配列(128B)の raw SRV
+    uint meshletInstancesIndex; // Meshlet モード: MeshletInstanceGpu 配列(80B)の raw SRV
 
     uint countersIndex;    // Meshlet モード: [0]=可視インスタンス数 [4]=合計スロット数
     uint drawArgsIndex;    // Meshlet モード: uint4 = D3D12_DRAW_ARGUMENTS
@@ -144,6 +144,11 @@ struct DebugViewPassConstants
     float terrainHeightScale;
     uint terrainNodeCount;
     uint terrainSlot;            // 表示する層スロット(kTerrainWorldDataSlot*)
+
+    uint meshletMeshesIndex;     // Meshlet モード: メッシュレコードの表(MeshletMeshGpu 80B)の raw SRV
+    uint _padMeshes0;
+    uint _padMeshes1;
+    uint _padMeshes2;
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -520,7 +525,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         // 赤 = 1px 未満(HW ラスタの 2x2 quad が空回り = SW ラスタ / r.VisBuffer.SwPixelThreshold の対象)。
         const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
             && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
-            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF;
         const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
         if (!available || !vis.covered)
         {
@@ -528,7 +533,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             break;
         }
         const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
-        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex, visible.x);
         ByteAddressBuffer meshletData = instance.MeshletData();
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
         const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex, false);
@@ -559,7 +564,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         // 段差(粗 LOD が混じる境目)と、遠景で粗くなっているかが読める。cullInfo 無し(v2 cook)は灰色。
         const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
             && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
-            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF;
         const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
         if (!available || !vis.covered)
         {
@@ -567,7 +572,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             break;
         }
         const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
-        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex, visible.x);
         if (instance.cullInfoOffsetBytes == 0)
         {
             color = float3(0.45, 0.45, 0.45); // DAG 無し(離散 LOD の v2 cook)
@@ -606,10 +611,10 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         {
             sw = true;
             if (gDebugViewConstants.slotsIndex != 0xFFFFFFFF && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
-                && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF)
+                && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF)
             {
                 const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
-                const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+                const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex, visible.x);
                 ByteAddressBuffer meshletData = instance.MeshletData();
                 const uint4 header = LoadMeshletHeader(meshletData, visible.y);
                 sw = !MeshletSlotIsMasked(gDebugViewConstants.slotsIndex, instance, header, 1u);
@@ -977,7 +982,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         //   ShaderComplexity = バケットのマテリアル PS コスト(cook 済み DXIL dword 数)の熱図
         const bool available = gDebugViewConstants.visBufferIndex != 0xFFFFFFFF
             && gDebugViewConstants.visibleListIndex != 0xFFFFFFFF
-            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF;
+            && gDebugViewConstants.meshletInstancesIndex != 0xFFFFFFFF && gDebugViewConstants.meshletMeshesIndex != 0xFFFFFFFF;
         const DebugVisPayload vis = DebugDecodeVisBuffer(pixel);
         if (!available || !vis.covered)
         {
@@ -985,7 +990,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             break;
         }
         const uint2 visible = LoadVisibleListEntry(gDebugViewConstants.visibleListIndex, vis.slot);
-        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, visible.x);
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex, visible.x);
 
         if (gDebugViewConstants.mode == kDebugViewObjectId)
         {

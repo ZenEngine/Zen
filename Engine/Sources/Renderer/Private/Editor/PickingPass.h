@@ -59,7 +59,7 @@ namespace zen
 		*/
 		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
 			RGTextureHandle visBuffer = {}, RGBufferHandle meshletVisibleList = {}, uint32_t meshletInstancesSrv = 0,
-			bool wireframeLines = false);
+			bool wireframeLines = false, uint32_t meshletMeshesSrv = 0);
 
 		/**
 		* 完了したピック結果を取り出す(GPU 完了済み=提出から MaxFramesInFlight 後)。

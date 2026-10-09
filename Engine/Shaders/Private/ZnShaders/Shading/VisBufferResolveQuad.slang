@@ -36,13 +36,13 @@ public uint2 VisBufferResolveQuadPixelOffset(uint index)
 * payload(0 始まり)→ スロットレコード {パラメータブロック offset, バケット語} の**最小ロード**(~5 ロード)。
 * 分類 CS(画素 → バケット)とリゾルブ(パラメータブロック offset)が使う。
 */
-public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, uint slotsSrv, uint payload)
+public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, uint meshesSrv, uint slotsSrv, uint payload)
 {
     const uint slot = payload >> 7;
 
     // レコードの読み方は MeshletGpuScene の正典ローダ(オフセットを手書きしない。使わない欄の Load はコンパイラが消す)。
     const uint2 visible = LoadVisibleListEntry(visibleListSrv, slot); // {instanceIndex, meshletIndex}
-    const MeshletInstanceRecord instance = LoadMeshletInstance(instancesSrv, visible.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(instancesSrv, meshesSrv, visible.x);
 
     ByteAddressBuffer meshletData = instance.MeshletData();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);

@@ -287,7 +287,7 @@ namespace zen::test
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 
 		EXPECT_FALSE(pipeline.HasValidationErrors()) << "標準構成に検証エラー: " << FirstError(pipeline);
-		EXPECT_EQ(pipeline.Nodes().size(), 34u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure + Hair + HairShadow(StrandHair.md)
+		EXPECT_EQ(pipeline.Nodes().size(), 35u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure + Hair + HairShadow(StrandHair.md)+ Reflections(反射の層)
 		// 依存順: Collect < GBuffer < Lighting < Sky < VolumetricFog < Exposure < Upscale < Tonemap < Fxaa < SceneOverlay < EditorHud。
 		const int collect{ IndexOf(pipeline, pipeline.FindNode<CollectNode>()) };
 		const int gbuffer{ IndexOf(pipeline, pipeline.FindNode<GBufferNode>()) };
@@ -436,7 +436,7 @@ namespace zen::test
 			recipe.Add(FogOfWarNode::kNodeId); // 登録簿に無い id = 検証エラー(Fail policy なら落ちるので Lenient)
 			RenderPipeline missing{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
 			EXPECT_EQ(missing.FindNode<FogOfWarNode>(), nullptr);
-			EXPECT_EQ(missing.Nodes().size(), 34u);
+			EXPECT_EQ(missing.Nodes().size(), 35u); // 既定の 35(登録簿に無い FogOfWar は入らない)
 			EXPECT_TRUE(missing.HasValidationErrors());
 			EXPECT_TRUE(AnyErrorContains(missing.LastCompileErrors(), u8"登録簿"));
 		}
@@ -634,7 +634,7 @@ namespace zen::test
 			EXPECT_TRUE(report.SafeToUnload());
 			EXPECT_EQ(pipeline.RegistryGeneration(), RenderPipelineNodeRegistry::Get().Generation());
 			EXPECT_FALSE(pipeline.HasValidationErrors());
-			EXPECT_EQ(pipeline.Nodes().size(), 34u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure + Hair + HairShadow(StrandHair.md)
+			EXPECT_EQ(pipeline.Nodes().size(), 35u); // 標準 30 + Effect(EffectSystem.md)+ LocalExposure + Hair + HairShadow(StrandHair.md)+ Reflections(反射の層)
 		}
 		{
 			// "Tonemap" を検証に落ちる実装に差し替えて Rebuild → 検証に落ちる → 既存のノード/計画がそのまま残る(復旧不要)。

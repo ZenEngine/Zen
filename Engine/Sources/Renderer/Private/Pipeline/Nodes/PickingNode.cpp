@@ -109,7 +109,9 @@ namespace zen
 		pickingPass->AddPasses(graph, pickingPackets, gbuffer.depth, view,
 			gbufferFromVisBuffer ? visBufferTexture : RGTextureHandle{},
 			gbufferFromVisBuffer ? meshletCull.visibleList : RGBufferHandle{},
-			gbufferFromVisBuffer && meshletScene != nullptr ? meshletScene->InstancesSrv() : 0u);
+			gbufferFromVisBuffer && meshletScene != nullptr ? meshletScene->InstancesSrv() : 0u,
+			/*wireframeLines=*/false,
+			gbufferFromVisBuffer && meshletScene != nullptr ? meshletScene->MeshesSrv() : 0u);
 	}
 
 }

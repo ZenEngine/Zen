@@ -61,8 +61,13 @@ struct PickingExtractConstants
 
     uint visBufferSrv;        // VisBuffer(R32_UINT payload)。0xFFFFFFFF = メッシュレット経路なし
     uint visibleListSrv;      // 可視リスト {instanceIndex, meshletIndex}(payload の slot が引く方=詰め後)
-    uint meshletInstancesSrv; // MeshletInstanceGpu 配列(pickingId は byte 92)
+    uint meshletInstancesSrv; // MeshletInstanceGpu 配列(80B)
     uint pickRadiusPx;        // 近傍探索半径(px)。0 = 1 texel 厳密(面ピック)。ワイヤ線ピックの許容用
+
+    uint meshletMeshesSrv;    // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 ConstantBuffer<PickingExtractConstants> gPickingExtract : register(b2);
 
@@ -113,7 +118,7 @@ void CsPickingExtract()
             if (visible.y != kEmptyMeshlet)
             {
                 const MeshletInstanceRecord instance =
-                    LoadMeshletInstance(gPickingExtract.meshletInstancesSrv, visible.x);
+                    LoadMeshletInstance(gPickingExtract.meshletInstancesSrv, gPickingExtract.meshletMeshesSrv, visible.x);
                 pickingId = instance.pickingId;
             }
         }

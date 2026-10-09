@@ -1,10 +1,12 @@
 // メッシュレット GPU シーンの共有データ契約(カリング / HW ラスタ / SW ラスタが共有)。
-// インスタンスレコード(128B)・メッシュレットヘッダ(32B)・可視リスト・前フレーム transform の
+// インスタンスレコード(80B)・メッシュレコード(80B)・メッシュレットヘッダ(32B)・可視リスト・前フレーム transform の
 // レイアウトとローダをここに一元化する(3 シェーダへの重複定義はレイアウト変更時の取りこぼし源)。
+// インスタンスは個体の値(行列・ピッキング・フラグ・スロットテーブル)とメッシュレコードの番号だけを持ち、メッシュの値
+// (境界・SRV・メッシュレットの位置と数・LOD)はメッシュレコードの表に 1 つだけ置く(Docs/Design/MaterialObjectContext.md §3.1 M1)。
 //
-// **凍結契約に注意**: MeshletInstanceRecord(128B)と可視リスト {instanceIndex, meshletIndex} は
+// **凍結契約に注意**: インスタンス / メッシュレコードと可視リスト {instanceIndex, meshletIndex} は
 // cook 済みマテリアルの resolve DXIL(ZnShaders.Shading.VisBufferResolve を焼き込んだもの)とも共有する。
-// レイアウトを変える場合は MaterialCooker の CacheStamp を必ず上げること。
+// MaterialCooker の CacheStamp は ZnShaders の内容のハッシュなので、ここを変えると全マテリアルが焼き直しになる。
 // VisBufferResolve / VisBufferResolveQuad も本モジュールのローダで読む(オフセットを手書きしない)。
 module "ZnShaders.Scene.MeshletGpuScene";
 
@@ -18,7 +20,8 @@ public static const uint kMeshletMaxTriangles = 128;
 public static const uint kEmptyMeshlet = 0xFFFFFFFF;
 
 // バッファストライド(C++ 側 static_assert / 生成レイアウトと一致)。
-public static const uint kMeshletInstanceStrideBytes = 128; // MeshletInstanceGpu
+public static const uint kMeshletInstanceStrideBytes = 80; // MeshletInstanceGpu
+public static const uint kMeshletMeshStrideBytes = 80;     // MeshletMeshGpu(メッシュレコードの表)
 public static const uint kMeshletPrevTransformStrideBytes = 80; // MeshletInstancePrevGpu
 public static const uint kMeshletStrideBytes = 32;   // StaticMeshMeshlet
 public static const uint kMeshletLodStrideBytes = 12; // StaticMeshMeshletLod
@@ -39,28 +42,34 @@ public uint FlatTiledGroupIndex(uint3 groupId)
 }
 
 /**
-* メッシュレット GPU 駆動のインスタンスレコード(128B・C++ MeshletInstanceGpu と 1:1)。
+* インスタンスとそのメッシュレコードを合わせた読み出し結果(LoadMeshletInstance が 2 段で埋める)。
+* GPU 上の配置はインスタンス 80B(C++ MeshletInstanceGpu)+ メッシュ 80B(C++ MeshletMeshGpu)。
 * model は Matrix44f のカラムメジャーそのまま(列の線形結合で変換する)。
 */
 public struct MeshletInstanceRecord
 {
+    // ---- インスタンス(個体の値) ----
     public float4 column0; // model の列(Matrix44f はカラムメジャー)
     public float4 column1;
     public float4 column2;
     public float4 column3;
-    public float4 boundsCenterRadius; // ローカル球
-    public float maxScale;            // 列の最大長(球半径のワールド換算)
-    public uint lodCount;
+    public float maxScale;            // 列の最大長(球半径のワールド換算)。保存せずローダが列から出す
+    public uint meshIndex;            // メッシュレコードの番号(0 = 空き = 全ゼロのレコード)
     public uint flags;                // bit0 = 非一様スケール / bit1 = ミラー(負の行列式)
+    public uint pickingId;            // GPU ピッキング ID(0 = 対象外。抽出 CS が payload から直引き)
+    public uint slotTableOffset;      // スロットテーブル(要素 index)。materialSlot を足して引く
+    // ---- メッシュ(メッシュレコードの値) ----
+    public float4 boundsCenterRadius; // ローカル球(カリング用。スキンは毎フレームの swept 境界)
+    public float3 aabbCenter;         // ローカル AABB の中心(未変形メッシュ・LOD に依らない。Object Bounds)
+    public float3 aabbExtent;         // ローカル AABB の半分の大きさ
+    public uint lodCount;
     uint meshletBufferSrv;            // モジュール外からは MeshletData*() で引く(下)
     public uint lodsOffsetBytes;
     public uint verticesOffsetBytes;
     public uint trianglesOffsetBytes;
     uint vertexBufferSrv;             // モジュール外からは Vertices*() で引く(下)
-    public uint cullInfoOffsetBytes;  // byte 84: クラスタ LOD DAG(0 = DAG 無し = 従来 LOD 選択)
-    public uint totalMeshletCount;    // byte 88: 全クラスタ数(DAG cut 時に [0,total) を予約)
-    public uint pickingId;            // byte 92: GPU ピッキング ID(0 = 対象外。抽出 CS が payload から直引き)
-    public uint slotTableOffset;      // byte 124: スロットテーブル(要素 index)。materialSlot を足して引く
+    public uint cullInfoOffsetBytes;  // クラスタ LOD DAG(0 = DAG 無し = 従来 LOD 選択)
+    public uint totalMeshletCount;    // 全クラスタ数(DAG cut 時に [0,total) を予約)。0 = 空き
 
     // ---- 資源の参照(bindless)。一様性は**ここで**決める(使う側で素の index をキャストさせない = 欄は非公開)。 ----
     // MeshletData() / Vertices(): スレッド・画素ごとにインスタンスが違う所(VisBuffer リゾルブ・インスタンス/メッシュレット
@@ -90,7 +99,12 @@ public static const uint kMeshletInstanceFlagFoliageWind = 0x20;
 // (FoliageFade.slang。GPU 生成の範囲が使う)= **フラグに空きビットは無い**。ページ化メッシュ(Docs/Design/MeshStreaming.md §5.3)の
 // 判定はフラグではなく、カリング情報の直後のストリーミングヘッダ(flags bit0)で行う(MeshletCull.slang の IsPagedMesh)。
 
-public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
+// インスタンスレコード(80B): [0..63] 列 4 本 / [64] meshIndex / [68] pickingId / [72] flags / [76] slotTableOffset。
+// メッシュレコード(80B): [0] 境界球 / [16] AABB 中心 + cullInfoOffsetBytes / [32] AABB 半分 + totalMeshletCount /
+//   [48] vertexBufferSrv, meshletBufferSrv, lodCount, lodsOffsetBytes / [64] verticesOffsetBytes, trianglesOffsetBytes, 予約 2。
+// 表の 0 番は全ゼロ(空き)= 全ゼロのインスタンスは totalMeshletCount 0 を読み、カリングが素通りさせる。
+
+public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint meshesSrv, uint index)
 {
     ByteAddressBuffer instances = (DescriptorHandle<ByteAddressBuffer>)instancesSrv;
     const uint base = index * kMeshletInstanceStrideBytes;
@@ -99,21 +113,31 @@ public MeshletInstanceRecord LoadMeshletInstance(uint instancesSrv, uint index)
     record.column1 = asfloat(instances.Load4(base + 16));
     record.column2 = asfloat(instances.Load4(base + 32));
     record.column3 = asfloat(instances.Load4(base + 48));
-    record.boundsCenterRadius = asfloat(instances.Load4(base + 64));
-    record.maxScale = asfloat(instances.Load(base + 80));
-    record.cullInfoOffsetBytes = instances.Load(base + 84);
-    record.totalMeshletCount = instances.Load(base + 88);
-    record.pickingId = instances.Load(base + 92);
-    const uint4 misc0 = instances.Load4(base + 96);
-    record.vertexBufferSrv = misc0.x;
-    record.meshletBufferSrv = misc0.y;
-    record.lodCount = misc0.z;
-    record.flags = misc0.w;
-    const uint4 misc1 = instances.Load4(base + 112);
-    record.lodsOffsetBytes = misc1.x;
-    record.verticesOffsetBytes = misc1.y;
-    record.trianglesOffsetBytes = misc1.z;
-    record.slotTableOffset = misc1.w;
+    const uint4 own = instances.Load4(base + 64);
+    record.meshIndex = own.x;
+    record.pickingId = own.y;
+    record.flags = own.z;
+    record.slotTableOffset = own.w;
+    record.maxScale = max(length(record.column0.xyz), max(length(record.column1.xyz), length(record.column2.xyz)));
+
+    // メッシュレコード(表の SRV は一様。番号はスレッドごとに違いうるが、読むのは同じバッファの位置だけ)。
+    ByteAddressBuffer meshes = (DescriptorHandle<ByteAddressBuffer>)meshesSrv;
+    const uint meshBase = record.meshIndex * kMeshletMeshStrideBytes;
+    record.boundsCenterRadius = asfloat(meshes.Load4(meshBase + 0));
+    const uint4 m1 = meshes.Load4(meshBase + 16);
+    record.aabbCenter = asfloat(m1.xyz);
+    record.cullInfoOffsetBytes = m1.w;
+    const uint4 m2 = meshes.Load4(meshBase + 32);
+    record.aabbExtent = asfloat(m2.xyz);
+    record.totalMeshletCount = m2.w;
+    const uint4 m3 = meshes.Load4(meshBase + 48);
+    record.vertexBufferSrv = m3.x;
+    record.meshletBufferSrv = m3.y;
+    record.lodCount = m3.z;
+    record.lodsOffsetBytes = m3.w;
+    const uint2 m4 = meshes.Load2(meshBase + 64);
+    record.verticesOffsetBytes = m4.x;
+    record.trianglesOffsetBytes = m4.y;
     return record;
 }
 

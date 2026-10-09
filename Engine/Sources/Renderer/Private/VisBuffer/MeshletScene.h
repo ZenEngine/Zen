@@ -18,28 +18,43 @@ namespace zen
 	class MeshStreamer;
 
 	/**
-	* メッシュレット GPU 駆動のインスタンスレコード(128B・カリング/ラスタシェーダの raw ロードと 1:1)。
-	* model は Matrix44f のカラムメジャーそのまま(シェーダは列の線形結合で変換する)。
-	* **全ゼロ = 空きスロット**(totalMeshletCount==0 を CsInstanceCull がガードする。永続シーンの穴)。
+	* メッシュレット GPU 駆動のインスタンスレコード(80B・シェーダ MeshletGpuScene.slang の LoadMeshletInstance と 1:1)。
+	* 個体の値だけを持ち、メッシュの値はメッシュレコードの表(MeshletMeshGpu)を meshIndex で引く
+	* (Docs/Design/MaterialObjectContext.md §3.1 M1)。model は Matrix44f のカラムメジャーそのまま。
+	* **全ゼロ = 空きスロット**(meshIndex 0 = 表の全ゼロの記録 = totalMeshletCount 0 を CsInstanceCull がガードする)。
+	* maxScale は保存しない(シェーダが列の長さから出す)。
 	*/
 	struct MeshletInstanceGpu final
 	{
-		float model[16];             // byte 0   : Matrix44f(列 4 本)
-		float boundsCenterRadius[4]; // byte 64  : ローカル球(BoundsMin/Max から)
-		float maxScale;              // byte 80  : 列の最大長(半径のワールド換算)
-		uint32_t cullInfoOffsetBytes;// byte 84  : クラスタ LOD DAG(v3)。0 = DAG 無し(v2 = 従来 LOD 選択)
-		uint32_t totalMeshletCount;  // byte 88  : 全クラスタ数(DAG cut 時に [0,total) を予約)。0 = 空きスロット
-		uint32_t pickingId;          // byte 92  : GPU ピッキング ID(0 = 対象外。VisBuffer payload から直引きする)
-		uint32_t vertexBufferSrv;    // byte 96
-		uint32_t meshletBufferSrv;
-		uint32_t lodCount;
-		uint32_t flags;              // bit0=非一様スケール bit1=ミラー bit2=moved bit3=スキン bit4=hasMasked
-		uint32_t lodsOffsetBytes;    // byte 112 : meshlet バッファ内の各セクション
-		uint32_t verticesOffsetBytes;
-		uint32_t trianglesOffsetBytes;
-		uint32_t slotTableOffset;    // byte 124 : スロットテーブル(要素 index)。materialSlot を足して引く
+		float model[16];             // byte 0  : Matrix44f(列 4 本)
+		uint32_t meshIndex;          // byte 64 : メッシュレコードの番号(0 = 空き)
+		uint32_t pickingId;          // byte 68 : GPU ピッキング ID(0 = 対象外。VisBuffer payload から直引きする)
+		uint32_t flags;              // byte 72 : bit0=非一様スケール bit1=ミラー bit2=moved bit3=スキン bit4=hasMasked
+		uint32_t slotTableOffset;    // byte 76 : スロットテーブル(要素 index)。materialSlot を足して引く
 	};
-	static_assert(sizeof(MeshletInstanceGpu) == 128);
+	static_assert(sizeof(MeshletInstanceGpu) == 80);
+
+	/**
+	* メッシュレコード(80B・シェーダ MeshletGpuScene.slang と 1:1)。同じメッシュ(リソースの世代)を使う全インスタンスで 1 つ。
+	* スキン・頂点差し替え(地形・海のノード)のインスタンスは自分用の記録を 1 つ持つ(頂点バッファと境界がインスタンスごと)。
+	* 表の 0 番は全ゼロ(空き)。
+	*/
+	struct MeshletMeshGpu final
+	{
+		float boundsCenterRadius[4]{}; // byte 0  : ローカル球(カリング。スキン = 毎フレームの swept 境界)
+		float aabbCenter[3]{};         // byte 16 : ローカル AABB の中心(未変形メッシュ。Object Bounds)
+		uint32_t cullInfoOffsetBytes{ 0 }; // byte 28 : クラスタ LOD DAG。0 = DAG 無し
+		float aabbExtent[3]{};         // byte 32 : ローカル AABB の半分の大きさ
+		uint32_t totalMeshletCount{ 0 };   // byte 44 : 全クラスタ数。0 = 空き
+		uint32_t vertexBufferSrv{ 0 };     // byte 48
+		uint32_t meshletBufferSrv{ 0 };
+		uint32_t lodCount{ 0 };
+		uint32_t lodsOffsetBytes{ 0 };
+		uint32_t verticesOffsetBytes{ 0 }; // byte 64
+		uint32_t trianglesOffsetBytes{ 0 };
+		uint32_t reserved[2]{};
+	};
+	static_assert(sizeof(MeshletMeshGpu) == 80);
 
 	/**
 	* 前フレームの transform(80B・MeshletInstanceGpu と同 index の並列配列)。occlusion カリングは
@@ -111,6 +126,7 @@ namespace zen
 			: _device{ device }
 			, _streamer{ streamer }
 			, _instances{ device, u8"MeshletSceneInstances" }
+			, _meshes{ device, u8"MeshletSceneMeshes" }
 			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
 			, _slots{ device, u8"MeshletSceneSlotTable" }
 			, _slotTextures{ device, u8"MeshletSceneSlotTexture" }
@@ -163,9 +179,10 @@ namespace zen
 		* = 生成は毎フレーム全セルを書き直す契約)。スロットテーブル(materialSlot → paramOffset/bucket)は
 		* 範囲で 1 組を CPU が持ち、レコードは全員それを参照する。予約容量は count × 予約数(可視リスト/args)。
 		*/
+		/** boundsCenterRadiusOverride: 範囲の境界球を差し替える(インポスタ = quad に木の球)。範囲専用のメッシュレコードになる。 */
 		[[nodiscard]] GpuInstanceRange AcquireGpuInstanceRange(const StaticMeshRenderResource& mesh,
 			Span<const MeshMaterialBinding> slotMaterials, uint32_t count, uint32_t pickingId,
-			GpuInstanceRangeTemplate& outTemplate);
+			GpuInstanceRangeTemplate& outTemplate, const float* boundsCenterRadiusOverride = nullptr);
 		/**
 		* 範囲を解放する(レコードはゼロ = 空き。スロットは空きブロック表へ戻り、範囲/CPU インスタンスの双方が再利用する)。
 		* 予約容量が kMaxVisibleMeshletCapacity を超える要求は Acquire が拒否する(無効範囲を返す = 描かれない)。
@@ -175,6 +192,16 @@ namespace zen
 		/** 穴込みの high water(シェーダの走査上限。空きスロットはシェーダ側ガードで空回り)。 */
 		[[nodiscard]] uint32_t InstanceCount() const noexcept { return _instances.Count(); }
 		[[nodiscard]] uint32_t InstancesSrv() const noexcept { return _instances.Srv(); }
+		/** メッシュレコードの表(MeshletMeshGpu 80B)。インスタンスを読むシェーダは InstancesSrv と組で渡す。 */
+		[[nodiscard]] uint32_t MeshesSrv() const noexcept { return _meshes.Srv(); }
+		/** handle のインスタンスレコードの CPU ミラー(経路に無ければ null。テスト・デバッグ用)。 */
+		[[nodiscard]] const MeshletInstanceGpu* FindInstanceRecord(MeshHandle handle) const;
+		/** スロットのインスタンスレコードの CPU ミラー(slot < InstanceCount()。テスト・デバッグ用)。 */
+		[[nodiscard]] const MeshletInstanceGpu& InstanceRecordAt(const uint32_t slot) const { return _instances.At(slot); }
+		/** メッシュレコードの CPU ミラー(GPU と Flush 済みなら一致。テスト・デバッグ用)。 */
+		[[nodiscard]] const MeshletMeshGpu& MeshRecord(const uint32_t index) const { return _meshes.At(index); }
+		/** 表の生存数(0 番の空きを除く。テスト・統計用)。 */
+		[[nodiscard]] uint32_t LiveMeshRecordCount() const noexcept { return _liveMeshRecords; }
 		/** 前フレーム transform 配列(80B/instance)。occlusion カリングの前フレーム空間判定用。 */
 		[[nodiscard]] uint32_t PrevTransformsSrv() const noexcept { return _prevTransforms.Srv(); }
 		/** スロットテーブル(uint2 = {パラメータブロック offset bytes, バケット index})。リゾルブが引く。 */
@@ -193,6 +220,8 @@ namespace zen
 		* 論理的に非破壊(追跡状態の登録のみ)なので const。
 		*/
 		[[nodiscard]] RGBufferHandle InstancesHandle(RenderGraph& graph) const { return _instances.TrackedHandle(graph); }
+		/** メッシュレコードの表の追跡ハンドル(InstancesHandle と同じ規約。async compute の読みは両方を宣言する)。 */
+		[[nodiscard]] RGBufferHandle MeshesHandle(RenderGraph& graph) const { return _meshes.TrackedHandle(graph); }
 		[[nodiscard]] RGBufferHandle PrevTransformsHandle(RenderGraph& graph) const { return _prevTransforms.TrackedHandle(graph); }
 		[[nodiscard]] RGBufferHandle SlotsHandle(RenderGraph& graph) const { return _slots.TrackedHandle(graph); }
 
@@ -319,8 +348,17 @@ namespace zen
 			uint32_t reservation{ 0 };    // capacity への寄与
 			uint32_t slotTableOffset{ 0 };
 			uint32_t slotTableCount{ 0 };
+			uint32_t meshIndex{ 0 };      // メッシュレコード(0 = 無し。GPU 範囲は先頭だけが持つ)
 			bool live{ false };
 			bool gpuRange{ false };       // GPU 直書き範囲の一員(FreeSlot/self-refresh の対象外)
+		};
+
+		/** メッシュレコードの CPU 台帳(表と同じ index)。共有の記録は (メッシュ, 世代) で引く。 */
+		struct MeshRecordEntry final
+		{
+			const StaticMeshRenderResource* mesh{ nullptr }; // 共有の記録のキー(専用は null)
+			uint64_t serial{ 0 };
+			uint32_t refCount{ 0 };
 		};
 
 		struct SlotTableRange final
@@ -337,6 +375,14 @@ namespace zen
 		};
 
 		void ApplyInstance(MeshHandle handle, const MeshInstance& instance);
+		/** 共有のメッシュレコードを取る(参照 +1。無ければ作る)。 */
+		[[nodiscard]] uint32_t AcquireSharedMeshRecord(const StaticMeshRenderResource& mesh);
+		/** 専用のメッシュレコード(参照 1)を取って record を書く。 */
+		[[nodiscard]] uint32_t AcquireOwnedMeshRecord(const MeshletMeshGpu& record);
+		/** 参照 -1。0 になったら全ゼロへ戻して番号を空きへ(0 番・範囲外は無視)。 */
+		void ReleaseMeshRecord(uint32_t index);
+		/** スロットのメッシュレコードを instance に合わせる(共有 / 専用の切り替え・専用の書き直し)。 */
+		[[nodiscard]] uint32_t ResolveMeshRecord(uint32_t current, const MeshInstance& instance);
 		/** handle にスロットがあれば解放して map から外す(released / 経路離脱の共通経路)。 */
 		void ReleaseHandleSlot(uint64_t handleRaw);
 		/** 永続スロットの解決: 新規 alloc / 形状(予約数・slot 数)が変わったら同 index で realloc。 */
@@ -361,6 +407,11 @@ namespace zen
 		rhi::Device& _device;
 		MeshStreamer* _streamer{ nullptr };
 		TGpuSceneArray<MeshletInstanceGpu> _instances;
+		TGpuSceneArray<MeshletMeshGpu> _meshes;       // メッシュレコードの表(0 番 = 空き)
+		std::vector<MeshRecordEntry> _meshEntries{};  // _meshes と同じ index の台帳
+		std::vector<uint32_t> _freeMeshIndices{};
+		std::unordered_map<const StaticMeshRenderResource*, uint32_t> _sharedMeshRecords{}; // メッシュ → index(世代は台帳で照合)
+		uint32_t _liveMeshRecords{ 0 };
 		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
 		TGpuSceneArray<SlotGpu> _slots;
 		TGpuSceneArray<uint32_t> _slotTextures; // _slots と同じ index(SlotTexturesSrv)

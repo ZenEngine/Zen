@@ -26,7 +26,7 @@ struct VisBufferSwRasterConstants
 {
     float4x4 viewProj;   // ジオメトリを clip へ(HW ラスタと同一)
     uint visibleListSrv; // raw: uint2 {instanceIndex, meshletIndex}(SW 用可視リスト)
-    uint instancesSrv;   // MeshletInstanceGpu 配列(128B)raw SRV
+    uint instancesSrv;   // MeshletInstanceGpu 配列(80B)raw SRV
     uint swVisBufferUav; // raw: width*height 個の uint64(depth<<32 | payload)
     uint outputWidth;
 
@@ -50,7 +50,7 @@ struct VisBufferSwRasterConstants
     // 検証用: 1 = 全三角形を near クリップの経路(ClipTriangleNear → 投影)で処理する。投影済みの頂点を使う早道と
     // 結果がビット一致することをテストで比べるためのスイッチ(本番は常に 0)。
     uint forceClipPath;
-    uint swPad1;
+    uint meshesSrv;         // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
 };
 ConstantBuffer<VisBufferSwRasterConstants> gSwRaster : register(b2);
 
@@ -198,7 +198,7 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
         return; // 大クラスタ(HW 担当)
     }
 
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, visible.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, gSwRaster.meshesSrv, visible.x);
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);
 

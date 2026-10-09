@@ -89,30 +89,82 @@ namespace zen
 			return prevRecord;
 		}
 
-		// インスタンスレコード(128B・凍結契約)の構築。outMoved = bit2(velocity 対象)を立てたか。
-		[[nodiscard]] MeshletInstanceGpu BuildInstanceRecord(
-			const MeshInstance& instance, const uint32_t slotTableOffset, bool& outMoved)
+		// メッシュレコード(80B)のメッシュ由来の値。同じメッシュを使う全インスタンスで共有する。
+		[[nodiscard]] MeshletMeshGpu BuildMeshRecord(const StaticMeshRenderResource& mesh)
 		{
-			const StaticMeshRenderResource* mesh{ instance.mesh };
-			MeshletInstanceGpu record{};
-			static_assert(sizeof(record.model) == sizeof(Matrix44f));
-			std::memcpy(record.model, &instance.transform, sizeof(record.model));
-
+			MeshletMeshGpu record{};
 			// ローカル AABB → 内包球。
-			const Vector3f center{ (mesh->BoundsMin() + mesh->BoundsMax()) * 0.5f };
-			const Vector3f extent{ (mesh->BoundsMax() - mesh->BoundsMin()) * 0.5f };
+			const Vector3f center{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
+			const Vector3f extent{ (mesh.BoundsMax() - mesh.BoundsMin()) * 0.5f };
 			record.boundsCenterRadius[0] = center.GetX();
 			record.boundsCenterRadius[1] = center.GetY();
 			record.boundsCenterRadius[2] = center.GetZ();
 			// 描くのは量子化後の頂点なので、fp32 の AABB の外へ出うる分だけ広げる(MeshletRevision.md A1)。
 			record.boundsCenterRadius[3] = std::sqrt(
 				extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ())
-				+ mesh->BoundsQuantizationSlack();
+				+ mesh.BoundsQuantizationSlack();
+			// Object Bounds(MaterialObjectContext.md O2)は未変形メッシュの AABB(カリング用の膨らみは含めない)。
+			record.aabbCenter[0] = center.GetX();
+			record.aabbCenter[1] = center.GetY();
+			record.aabbCenter[2] = center.GetZ();
+			record.aabbExtent[0] = extent.GetX();
+			record.aabbExtent[1] = extent.GetY();
+			record.aabbExtent[2] = extent.GetZ();
+			record.vertexBufferSrv = mesh.VertexSrv();
+			record.meshletBufferSrv = mesh.MeshletSrv();
+			// ページ化メッシュの印はここに置かない。カリングはメッシュレットバッファのストリーミングヘッダで判定する
+			// (Docs/Design/MeshStreaming.md §5.3)。
+			record.lodCount = static_cast<uint32_t>(mesh.MeshletLods().size());
+			record.lodsOffsetBytes = mesh.MeshletLodsOffsetBytes();
+			record.verticesOffsetBytes = mesh.MeshletVerticesOffsetBytes();
+			record.trianglesOffsetBytes = mesh.MeshletTrianglesOffsetBytes();
+			// クラスタ LOD DAG(v3)。cullInfoOffset!=0 なら CsMeshletCull が全クラスタを per-cluster cut する。
+			record.cullInfoOffsetBytes = mesh.MeshletCullInfoOffsetBytes();
+			record.totalMeshletCount = mesh.MeshletCount();
+			return record;
+		}
+
+		// 頂点バッファか境界がインスタンスごとに違う = 専用のメッシュレコードが要る(スキン・地形 / 海のノード)。
+		[[nodiscard]] bool NeedsOwnedMeshRecord(const MeshInstance& instance)
+		{
+			return instance.skinnedVertexSrv != 0 || instance.vertexBufferOverrideSrv != 0;
+		}
+
+		// 専用のメッシュレコード: メッシュの値に、インスタンスの頂点バッファと境界を重ねる。
+		[[nodiscard]] MeshletMeshGpu BuildOwnedMeshRecord(const MeshInstance& instance)
+		{
+			MeshletMeshGpu record{ BuildMeshRecord(*instance.mesh) };
+			if (instance.skinnedVertexSrv != 0)
+			{
+				// スキン: cooked の球はバインドポーズ由来で嘘 = 毎フレームの swept 境界で置き換える。AABB は未変形のまま。
+				record.vertexBufferSrv = instance.skinnedVertexSrv;
+				std::memcpy(record.boundsCenterRadius, instance.skinnedBounds, sizeof(record.boundsCenterRadius));
+			}
+			else if (instance.vertexBufferOverrideSrv != 0)
+			{
+				// 非スキンの頂点差し替え(地形ノード等の GPU 生成頂点)。球だけ差し替え側の値(mesh の球はダミー頂点由来で嘘)。
+				record.vertexBufferSrv = instance.vertexBufferOverrideSrv;
+				if (instance.hasOverrideBounds)
+				{
+					std::memcpy(record.boundsCenterRadius, instance.overrideBounds, sizeof(record.boundsCenterRadius));
+				}
+			}
+			return record;
+		}
+
+		// インスタンスレコード(80B)の構築。メッシュの値はメッシュレコード(meshIndex)へ。outMoved = bit2(velocity 対象)を立てたか。
+		[[nodiscard]] MeshletInstanceGpu BuildInstanceRecord(
+			const MeshInstance& instance, const uint32_t slotTableOffset, const uint32_t meshIndex, bool& outMoved)
+		{
+			const StaticMeshRenderResource* mesh{ instance.mesh };
+			MeshletInstanceGpu record{};
+			static_assert(sizeof(record.model) == sizeof(Matrix44f));
+			std::memcpy(record.model, &instance.transform, sizeof(record.model));
+			record.meshIndex = meshIndex;
 
 			float minScale{ 0.0f };
 			float maxScale{ 0.0f };
 			ColumnScaleRange(record.model, minScale, maxScale);
-			record.maxScale = maxScale;
 			// bit0 = 非一様スケール: コーン軸が歪む=カリングが誤爆するので、シェーダ側でコーン判定を省略させる。
 			record.flags = (maxScale > minScale * 1.01f) ? 0x1u : 0x0u;
 			// bit1 = ミラー(負の行列式): 巻き順が画面上で反転する。コーン判定を省略し、ラスタは
@@ -144,11 +196,7 @@ namespace zen
 			if (instance.skinnedVertexSrv != 0)
 			{
 				record.flags |= 0x8u | 0x4u;
-				outMoved = true;
-				record.boundsCenterRadius[0] = instance.skinnedBounds[0];
-				record.boundsCenterRadius[1] = instance.skinnedBounds[1];
-				record.boundsCenterRadius[2] = instance.skinnedBounds[2];
-				record.boundsCenterRadius[3] = instance.skinnedBounds[3];
+				outMoved = true; // 境界は専用のメッシュレコード(BuildOwnedMeshRecord)
 			}
 
 			// bit4 = Masked スロットを含む。シャドウビューのカリングが excludeFlagsMask でインスタンスごと
@@ -171,15 +219,8 @@ namespace zen
 				outMoved = true;
 			}
 
-			// 非スキンの頂点差し替え(地形ノード等の GPU 生成頂点)。flags は変えない(静的ジオメトリ扱い)。
-			// インスタンス球だけ差し替え側の値で上書きする(mesh の球はダミー頂点由来で嘘のため)。
-			if (instance.skinnedVertexSrv == 0 && instance.vertexBufferOverrideSrv != 0 && instance.hasOverrideBounds)
-			{
-				record.boundsCenterRadius[0] = instance.overrideBounds[0];
-				record.boundsCenterRadius[1] = instance.overrideBounds[1];
-				record.boundsCenterRadius[2] = instance.overrideBounds[2];
-				record.boundsCenterRadius[3] = instance.overrideBounds[3];
-			}
+			// 非スキンの頂点差し替え(地形ノード等の GPU 生成頂点)は flags を変えない(静的ジオメトリ扱い)。
+			// 頂点バッファと球は専用のメッシュレコード(BuildOwnedMeshRecord)。
 			// 前フレームの override VB あり(海洋等の毎フレーム GPU 生成頂点)= 頂点が動く = velocity 対象。
 			// prev 位置は BuildPrevRecord の prevVertexBufferSrv から読まれる(スキンと同機構)。
 			if (instance.skinnedVertexSrv == 0 && instance.overridePrevVertexSrv != 0)
@@ -187,19 +228,6 @@ namespace zen
 				record.flags |= 0x4u;
 				outMoved = true;
 			}
-			record.vertexBufferSrv = instance.skinnedVertexSrv != 0
-				? instance.skinnedVertexSrv
-				: (instance.vertexBufferOverrideSrv != 0 ? instance.vertexBufferOverrideSrv : mesh->VertexSrv());
-			record.meshletBufferSrv = mesh->MeshletSrv();
-			// ページ化メッシュの印はフラグに置かない(bit 8.. は距離フェード・風のスケール = 空きビットが無い)。カリングは
-			// メッシュレットバッファのストリーミングヘッダで判定する(Docs/Design/MeshStreaming.md §5.3)。
-			record.lodCount = static_cast<uint32_t>(mesh->MeshletLods().size());
-			record.lodsOffsetBytes = mesh->MeshletLodsOffsetBytes();
-			record.verticesOffsetBytes = mesh->MeshletVerticesOffsetBytes();
-			record.trianglesOffsetBytes = mesh->MeshletTrianglesOffsetBytes();
-			// クラスタ LOD DAG(v3)。cullInfoOffset!=0 なら CsMeshletCull が全クラスタを per-cluster cut する。
-			record.cullInfoOffsetBytes = mesh->MeshletCullInfoOffsetBytes();
-			record.totalMeshletCount = mesh->MeshletCount();
 			// GPU ピッキング: メッシュレット経路は ID 再ラスタ(depth EQUAL)が LOD 簡約/変換式差で成立しない
 			// ため、VisBuffer payload → instance → pickingId の直引きで解決する(抽出 CS が読む)。
 			record.pickingId = instance.pickingId;
@@ -262,7 +290,7 @@ namespace zen
 
 	GpuInstanceRange MeshletScene::AcquireGpuInstanceRange(const StaticMeshRenderResource& mesh,
 		const Span<const MeshMaterialBinding> slotMaterials, const uint32_t count, const uint32_t pickingId,
-		GpuInstanceRangeTemplate& outTemplate)
+		GpuInstanceRangeTemplate& outTemplate, const float* boundsCenterRadiusOverride)
 	{
 		GpuInstanceRange range{};
 		if (count == 0 || !mesh.HasMeshlets() || slotMaterials.empty())
@@ -323,7 +351,22 @@ namespace zen
 		}
 		AddReservation(requested);
 
+		// メッシュレコード: 境界の差し替え(インポスタ = quad に木の球)があれば範囲専用、無ければメッシュと共有。
+		uint32_t meshIndex{ 0 };
+		if (boundsCenterRadiusOverride != nullptr)
+		{
+			MeshletMeshGpu owned{ BuildMeshRecord(mesh) };
+			std::memcpy(owned.boundsCenterRadius, boundsCenterRadiusOverride, sizeof(owned.boundsCenterRadius));
+			meshIndex = AcquireOwnedMeshRecord(owned);
+		}
+		else
+		{
+			meshIndex = AcquireSharedMeshRecord(mesh);
+		}
+		_slotMeta[baseSlot].meshIndex = meshIndex; // 解放は先頭が担う(スロットテーブルと同じ)
+
 		range.baseSlot = baseSlot;
+		range.meshIndex = meshIndex;
 		range.count = count;
 		range.slotTableOffset = slotTableOffset;
 		range.reservationPerInstance = reservation;
@@ -345,8 +388,13 @@ namespace zen
 		outTemplate.lodsOffsetBytes = mesh.MeshletLodsOffsetBytes();
 		outTemplate.verticesOffsetBytes = mesh.MeshletVerticesOffsetBytes();
 		outTemplate.trianglesOffsetBytes = mesh.MeshletTrianglesOffsetBytes();
+		if (boundsCenterRadiusOverride != nullptr)
+		{
+			std::memcpy(outTemplate.boundsCenterRadius, boundsCenterRadiusOverride, sizeof(outTemplate.boundsCenterRadius));
+		}
 		outTemplate.slotTableOffset = slotTableOffset;
 		outTemplate.pickingId = pickingId;
+		outTemplate.meshIndex = meshIndex;
 		// bit4 = Masked スロットを含む / bit5 = 植生の風(+bit2 = 常に moved)。一様スケール・非鏡映は生成側の契約。
 		outTemplate.baseFlags = (hasMasked ? 0x10u : 0u) | (mesh.HasFoliageWind() ? (0x20u | 0x4u) : 0u);
 		return range;
@@ -379,6 +427,7 @@ namespace zen
 			}
 			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
 		}
+		ReleaseMeshRecord(first.meshIndex);
 		// メンバを空きへ(全ゼロレコード = totalMeshletCount 0 で CsInstanceCull が素通り)。空きブロック表への返却は
 		// 全メンバを無効化した後にまとめて行う(返却は末尾縮小で _slotMeta を縮め得るため、走査中に返さない)。
 		uint32_t runStart{ 0 };
@@ -488,7 +537,12 @@ namespace zen
 
 	void MeshletScene::FlushUploads(RenderGraph& graph)
 	{
+		if (_meshes.Count() == 0)
+		{
+			_meshes.Set(0, MeshletMeshGpu{}); // 0 番(空き)は常にある = 全ゼロのインスタンスが読んでよい有効な SRV
+		}
 		_instances.Flush(graph);
+		_meshes.Flush(graph);
 		_prevTransforms.Flush(graph);
 		_slots.Flush(graph);
 		_slotTextures.Flush(graph);
@@ -518,10 +572,11 @@ namespace zen
 		const uint32_t reservation{ ComputeReservation(*instance.mesh) };
 		const uint32_t slotCount{ ComputeSlotCount(instance) };
 		const uint32_t slot{ ResolveSlot(handle, reservation, slotCount) };
-		const SlotMeta& meta{ _slotMeta[slot] };
+		SlotMeta& meta{ _slotMeta[slot] };
+		meta.meshIndex = ResolveMeshRecord(meta.meshIndex, instance);
 
 		bool moved{ false };
-		const MeshletInstanceGpu record{ BuildInstanceRecord(instance, meta.slotTableOffset, moved) };
+		const MeshletInstanceGpu record{ BuildInstanceRecord(instance, meta.slotTableOffset, meta.meshIndex, moved) };
 		if (moved)
 		{
 			// 立てたスロットを覚えておき、次の Update で self-refresh して消灯する(EndFrame 後は
@@ -621,6 +676,8 @@ namespace zen
 		}
 		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });
 		_reservedMeshletTotal -= (std::min)(_reservedMeshletTotal, static_cast<uint64_t>(meta.reservation));
+		ReleaseMeshRecord(meta.meshIndex);
+		meta.meshIndex = 0;
 		meta.live = false;
 		meta.reservation = 0;
 		meta.slotTableCount = 0;
@@ -632,6 +689,107 @@ namespace zen
 		{
 			ReturnSlotBlock(slot, 1); // 末尾縮小で _slotMeta が縮み得る = meta 参照はこれ以降使わない
 		}
+	}
+
+	const MeshletInstanceGpu* MeshletScene::FindInstanceRecord(const MeshHandle handle) const
+	{
+		const auto it{ _handleToSlot.find(RawHandle(handle)) };
+		return it != _handleToSlot.end() && it->second < _instances.Count() ? &_instances.At(it->second) : nullptr;
+	}
+
+	uint32_t MeshletScene::AcquireSharedMeshRecord(const StaticMeshRenderResource& mesh)
+	{
+		if (const auto it{ _sharedMeshRecords.find(&mesh) }; it != _sharedMeshRecords.end())
+		{
+			MeshRecordEntry& entry{ _meshEntries[it->second] };
+			if (entry.serial == mesh.Serial())
+			{
+				++entry.refCount;
+				return it->second;
+			}
+			// 同じアドレスに別の世代(作り直し)。古い記録は残りの参照が返すまで生かし、表の引き先だけ新しい記録へ移す。
+		}
+		const uint32_t index{ AcquireOwnedMeshRecord(BuildMeshRecord(mesh)) };
+		_meshEntries[index].mesh = &mesh;
+		_meshEntries[index].serial = mesh.Serial();
+		_sharedMeshRecords[&mesh] = index;
+		return index;
+	}
+
+	uint32_t MeshletScene::AcquireOwnedMeshRecord(const MeshletMeshGpu& record)
+	{
+		if (_meshEntries.empty())
+		{
+			_meshEntries.resize(1); // 0 番 = 空き(配らない)
+			_meshes.Set(0, MeshletMeshGpu{});
+		}
+		uint32_t index{ 0 };
+		if (!_freeMeshIndices.empty())
+		{
+			index = _freeMeshIndices.back();
+			_freeMeshIndices.pop_back();
+		}
+		else
+		{
+			index = static_cast<uint32_t>(_meshEntries.size());
+			_meshEntries.emplace_back();
+		}
+		_meshEntries[index] = MeshRecordEntry{ .mesh = nullptr, .serial = 0, .refCount = 1 };
+		_meshes.Set(index, record);
+		++_liveMeshRecords;
+		return index;
+	}
+
+	void MeshletScene::ReleaseMeshRecord(const uint32_t index)
+	{
+		if (index == 0 || index >= _meshEntries.size() || _meshEntries[index].refCount == 0)
+		{
+			return;
+		}
+		MeshRecordEntry& entry{ _meshEntries[index] };
+		if (--entry.refCount > 0)
+		{
+			return;
+		}
+		if (entry.mesh != nullptr)
+		{
+			// 引き先がこの記録のときだけ外す(作り直しで新しい記録へ移っていれば触らない)。
+			if (const auto it{ _sharedMeshRecords.find(entry.mesh) }; it != _sharedMeshRecords.end() && it->second == index)
+			{
+				_sharedMeshRecords.erase(it);
+			}
+		}
+		entry = MeshRecordEntry{};
+		// 全ゼロへ戻す。同じフレームで番号を再利用しても、記録の書き込みとそれを指すインスタンスの書き込みは同じ
+		// アップロード(FlushUploads)で GPU に届く = 読み手は新旧の混ざった組を見ない(インスタンススロットの再利用と同じ)。
+		_meshes.Set(index, MeshletMeshGpu{});
+		_freeMeshIndices.push_back(index);
+		--_liveMeshRecords;
+	}
+
+	uint32_t MeshletScene::ResolveMeshRecord(const uint32_t current, const MeshInstance& instance)
+	{
+		const bool currentOwned{ current != 0 && current < _meshEntries.size() && _meshEntries[current].mesh == nullptr };
+		if (NeedsOwnedMeshRecord(instance))
+		{
+			const MeshletMeshGpu record{ BuildOwnedMeshRecord(instance) };
+			if (currentOwned)
+			{
+				_meshes.Set(current, record); // 専用は書き直すだけ(スキンの境界は毎フレーム変わる)
+				return current;
+			}
+			ReleaseMeshRecord(current);
+			return AcquireOwnedMeshRecord(record);
+		}
+		const StaticMeshRenderResource& mesh{ *instance.mesh };
+		if (!currentOwned && current != 0 && current < _meshEntries.size()
+			&& _meshEntries[current].mesh == &mesh && _meshEntries[current].serial == mesh.Serial())
+		{
+			return current; // 同じメッシュの共有の記録のまま
+		}
+		const uint32_t next{ AcquireSharedMeshRecord(mesh) }; // 先に取る(同じ記録なら参照 0 を経由しない)
+		ReleaseMeshRecord(current);
+		return next;
 	}
 
 	uint32_t MeshletScene::AllocateSlotTable(const uint32_t count)

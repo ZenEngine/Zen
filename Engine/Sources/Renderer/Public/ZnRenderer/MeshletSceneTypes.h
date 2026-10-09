@@ -11,12 +11,14 @@ namespace zen
 		uint32_t count{ 0 };
 		uint32_t slotTableOffset{ 0 };
 		uint32_t reservationPerInstance{ 0 };
+		uint32_t meshIndex{ 0 }; // 範囲のメッシュレコード(範囲ごとに 1 つ。解放で返す)
 		[[nodiscard]] bool IsValid() const noexcept { return baseSlot != 0xFFFFFFFFu && count > 0; }
 	};
 
 	/**
-	* 範囲の全レコードに共通する欄(メッシュ由来 + スロットテーブル + ピッキング + フラグ)。生成 compute は
-	* これを定数で受け、行列・maxScale だけをセルごとに決めて 128B レコードを書く(MeshletInstanceGpu と同じ配置)。
+	* 範囲の全レコードに共通する欄(メッシュレコードの番号 + スロットテーブル + ピッキング + フラグ)。生成 compute は
+	* meshIndex / baseFlags / slotTableOffset / pickingId を定数で受け、行列だけをセルごとに決めて 80B レコードを書く
+	* (MeshletInstanceGpu と同じ配置)。メッシュ由来の欄は CPU 側の照合(メッシュの作り直しの検出・アトラス)用に残す。
 	*/
 	struct GpuInstanceRangeTemplate final
 	{
@@ -32,5 +34,6 @@ namespace zen
 		uint32_t trianglesOffsetBytes{ 0 };
 		uint32_t slotTableOffset{ 0 };
 		uint32_t pickingId{ 0 };
+		uint32_t meshIndex{ 0 }; // メッシュレコードの番号(GpuInstanceRange::meshIndex と同じ)
 	};
 }

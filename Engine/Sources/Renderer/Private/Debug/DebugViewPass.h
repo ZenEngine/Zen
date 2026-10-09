@@ -116,6 +116,7 @@ namespace zen
 		bool swRasterAll{ false };             // 全 SW ラスタ(r.VisBuffer.SwRaster 1)。RasterClass は masked 以外を SW 色にする
 		RGBufferHandle overdraw{};             // 画素毎ラスタ回数(uint × w×h。Overdraw モード。無効 = 未計上)
 		uint32_t meshletInstancesSrv{ 0xFFFFFFFFu }; // MeshletInstanceGpu 配列(128B)。グラフ外 = bindless index 直渡し
+		uint32_t meshletMeshesSrv{ 0xFFFFFFFFu };    // メッシュレコードの表(MeshletMeshGpu 80B)
 		// ---- グラフ外リソース(bindless index 直渡し) ----
 		uint32_t tlasSrv{ 0xFFFFFFFFu };        // RT モード用(無効 = RT シーン未構築)
 		uint32_t shadeTableSrv{ 0xFFFFFFFFu };

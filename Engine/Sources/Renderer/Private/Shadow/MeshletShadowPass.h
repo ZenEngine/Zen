@@ -67,6 +67,7 @@ namespace zen
 		RGBufferReadAccess visibleList{};
 		RGBufferReadAccess meshDispatchArgs{};
 		uint32_t instancesSrv{ 0 };
+		uint32_t meshesSrv{ 0 };     // メッシュレコードの表(MeshletScene::MeshesSrv)
 		uint32_t capacity{ 0 };
 		uint32_t windSrv{ 0xFFFFFFFFu }; // 植生の風(MeshletScene::FoliageWindSrv。影も同じ変位で描く)
 		// 真 SDSM(GPU フィット): 有効時、MS は viewProj を CPU 定数でなくこのバッファ

@@ -56,7 +56,7 @@ struct VisBufferResolveBinConstants
     // 二相オクルージョンの相2 専用 payload(相2 がレガシー描画の後に深度勝ちした画素だけ非 0。MarkLegacy が読む)。
     // 0xFFFFFFFF = 相2 なし。深度が変わっていても相2 が勝った画素はレガシーではない(リゾルブ対象)。
     uint phase2PayloadSrv;
-    uint _pad0;
+    uint meshesSrv;          // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
     uint _pad1;
     uint _pad2;
 };
@@ -139,7 +139,7 @@ uint ClassifyPixel(uint2 pixel)
         return kEntryNone; // 背景(G-Buffer はクリア値のまま)
     }
     const uint bucket = MeshletSlotBucket(FetchResolveSlotRecordFrom(
-        gBin.visibleListSrv, gBin.instancesSrv, gBin.slotsSrv, payload - 1).y);
+        gBin.visibleListSrv, gBin.instancesSrv, gBin.meshesSrv, gBin.slotsSrv, payload - 1).y);
     return bucket < gBin.bucketCount ? bucket : kEntryNone;
 }
 

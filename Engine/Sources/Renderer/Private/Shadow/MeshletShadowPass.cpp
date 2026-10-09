@@ -73,6 +73,7 @@ namespace zen
 		draw.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
 		draw.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 		draw.instancesSrv = scene.InstancesSrv();
+		draw.meshesSrv = scene.MeshesSrv();
 		draw.windSrv = scene.FoliageWindSrv();
 		draw.capacity = cull.capacity;
 		draw.slotsSrv = scene.SlotsSrv();
@@ -97,6 +98,7 @@ namespace zen
 		}
 		constants.visibleListSrv = registry.GetSrvIndex(draw.visibleList);
 		constants.instancesSrv = draw.instancesSrv;
+		constants.meshesSrv = draw.meshesSrv;
 		constants.windSrv = draw.windSrv;
 		constants.visibleMeshletCapacity = draw.capacity;
 		// 真 SDSM: 有効時のみ SRV index を入れる(0xFFFFFFFF = 無効。生成構造体はゼロ初期化 = 0 は
@@ -146,6 +148,7 @@ namespace zen
 				data.draw.visibleList = builder.Read(phase1.visibleList, rhi::PipelineAccess::SrvNonPixel);
 				data.draw.meshDispatchArgs = builder.Read(deferred.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 				data.draw.instancesSrv = scene.InstancesSrv();
+				data.draw.meshesSrv = scene.MeshesSrv();
 				data.draw.windSrv = scene.FoliageWindSrv();
 				data.draw.capacity = phase1.capacity;
 				data.draw.slotsSrv = scene.SlotsSrv();

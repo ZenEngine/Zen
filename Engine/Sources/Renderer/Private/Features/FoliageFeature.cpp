@@ -421,11 +421,12 @@ namespace zen
 			const uint32_t atlasIndex{ AcquireAtlas(*desc.mesh, desc.slotMaterials, record) };
 			binding.paramOffset = _atlases[atlasIndex].paramOffset;
 			GpuInstanceRangeTemplate impostorRecord{};
+			// 境界球は木のもの(範囲専用のメッシュレコードに入る)。
 			const GpuInstanceRange impostorRange{ scene.AcquireGpuInstanceRange(_quad,
-				Span<const MeshMaterialBinding>{ &binding, 1 }, cellCount, desc.pickingId, impostorRecord) };
+				Span<const MeshMaterialBinding>{ &binding, 1 }, cellCount, desc.pickingId, impostorRecord,
+				record.boundsCenterRadius) };
 			if (impostorRange.IsValid())
 			{
-				std::memcpy(impostorRecord.boundsCenterRadius, record.boundsCenterRadius, sizeof(record.boundsCenterRadius));
 				impostorRecord.baseFlags |= kMeshletInstanceFlagImpostor;
 				scatter.atlasIndex = atlasIndex;
 				scatter.impostorRecord = impostorRecord;
@@ -974,16 +975,8 @@ namespace zen
 			constants.densityWidth = scatter.desc.densityWidth;
 			constants.densityHeight = scatter.desc.densityHeight;
 			const GpuInstanceRangeTemplate& record{ scatter.record };
-			std::memcpy(&constants.boundsCenterRadius, record.boundsCenterRadius, sizeof(record.boundsCenterRadius));
-			constants.cullInfoOffsetBytes = record.cullInfoOffsetBytes;
-			constants.totalMeshletCount = record.totalMeshletCount;
-			constants.vertexBufferSrv = record.vertexBufferSrv;
-			constants.meshletBufferSrv = record.meshletBufferSrv;
-			constants.lodCount = record.lodCount;
+			constants.meshIndex = record.meshIndex; // メッシュの値はメッシュレコードの表(MeshletScene)
 			constants.baseFlags = record.baseFlags;
-			constants.lodsOffsetBytes = record.lodsOffsetBytes;
-			constants.verticesOffsetBytes = record.verticesOffsetBytes;
-			constants.trianglesOffsetBytes = record.trianglesOffsetBytes;
 			constants.slotTableOffset = record.slotTableOffset;
 			constants.pickingId = scatter.desc.pickingId;
 
@@ -998,16 +991,8 @@ namespace zen
 				constants.impostorBaseSlot = scatter.impostorRange.baseSlot;
 				constants.impostorDistance = scatter.desc.impostorDistance;
 				constants.impostorFadeWidth = scatter.desc.impostorFadeWidth;
-				std::memcpy(&constants.impostorBoundsCenterRadius, impostor.boundsCenterRadius, sizeof(impostor.boundsCenterRadius));
-				constants.impostorCullInfoOffsetBytes = impostor.cullInfoOffsetBytes;
-				constants.impostorTotalMeshletCount = impostor.totalMeshletCount;
-				constants.impostorVertexBufferSrv = impostor.vertexBufferSrv;
-				constants.impostorMeshletBufferSrv = impostor.meshletBufferSrv;
-				constants.impostorLodCount = impostor.lodCount;
+				constants.impostorMeshIndex = impostor.meshIndex; // quad + 木の境界球(範囲専用のメッシュレコード)
 				constants.impostorBaseFlags = impostor.baseFlags;
-				constants.impostorLodsOffsetBytes = impostor.lodsOffsetBytes;
-				constants.impostorVerticesOffsetBytes = impostor.verticesOffsetBytes;
-				constants.impostorTrianglesOffsetBytes = impostor.trianglesOffsetBytes;
 				constants.impostorSlotTableOffset = impostor.slotTableOffset;
 			}
 			// 焼き上がるまでは第 2 範囲をゼロで埋める(useImpostor=1 のときと同じスロットを触る)。

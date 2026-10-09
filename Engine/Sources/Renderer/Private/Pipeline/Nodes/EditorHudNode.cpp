@@ -40,6 +40,7 @@ namespace zen
 			mask.visBuffer = gbuffer->visBufferTexture;
 			mask.visibleList = meshletCull->cull.visibleList;
 			mask.instancesSrv = ctx.scene->GetMeshletScene().InstancesSrv();
+			mask.meshesSrv = ctx.scene->GetMeshletScene().MeshesSrv();
 			mask.visWidth = ctx.width;
 			mask.visHeight = ctx.height;
 			return mask;

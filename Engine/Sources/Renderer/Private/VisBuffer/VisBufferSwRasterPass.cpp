@@ -199,7 +199,7 @@ namespace zen
 					rhi::PipelineAccess::IndirectArgs);
 				if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
 			},
-			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(),
+			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
 				width, height, viewProj, capacity = cull.capacity,
 				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u,
 				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
@@ -212,6 +212,7 @@ namespace zen
 				constants.viewProj = viewProj;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
+				constants.meshesSrv = meshesSrv;
 				constants.swVisBufferUav = registry.GetUavIndex(data.sw);
 				constants.outputWidth = width;
 				constants.outputHeight = height;

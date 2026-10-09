@@ -25,7 +25,7 @@ struct MeshletShadowRasterConstants
     float invRange;       // 1 / 減衰半径(距離の正規化)
 
     uint visibleListSrv;  // raw: uint2 {instanceIndex, meshletIndex}(詰め後の密リスト)
-    uint instancesSrv;    // MeshletInstanceGpu 配列(128B)
+    uint instancesSrv;    // MeshletInstanceGpu 配列(80B)
     uint visibleMeshletCapacity; // タイル化 dispatch の端数グループ判定
     uint countersSrv;     // カリングの counters(byte8 = 相1の生存クラスタ数)。相2 追記の slotBase 用
 
@@ -41,7 +41,7 @@ struct MeshletShadowRasterConstants
     uint slotsSrv;           // スロットテーブル(バケットの TwoSided 印)
     uint hasTwoSidedBuckets; // 0 = 両面無し(スロットを読まない)
     uint twoSidedPass;       // 1 = この dispatch は両面スロットだけを描く
-    uint _pad0;
+    uint meshesSrv;          // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
 
@@ -95,7 +95,7 @@ void MsMeshletShadowRaster(
     const bool empty = overflow || (visible.y == kEmptyMeshlet); // カリング済み or 端数グループ
 
     const MeshletInstanceRecord instance =
-        LoadMeshletInstance(gMeshletShadowRaster.instancesSrv, empty ? 0 : visible.x);
+        LoadMeshletInstance(gMeshletShadowRaster.instancesSrv, gMeshletShadowRaster.meshesSrv, empty ? 0 : visible.x);
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 

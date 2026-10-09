@@ -53,7 +53,7 @@ cbuffer VisBufferResolveConstants : register(b2)
     float3 gResolveCameraPos;
     uint gVisBufferSrv;          // Texture2D<uint>
     uint gVisibleListSrv;        // raw: uint2 {instanceIndex, meshletIndex}
-    uint gResolveInstancesSrv;   // MeshletInstanceGpu 配列(128B。MeshletCull.slang と同レイアウト)
+    uint gResolveInstancesSrv;   // MeshletInstanceGpu 配列(80B。MeshletCull.slang と同レイアウト)
     uint gSlotsSrv;              // raw: uint2 = {パラメータブロック offset(bytes), バケット index}
     uint gMaterialBufferSrv;     // 共有マテリアルパラメータバッファ(raw SRV)
     uint gOutputWidth;
@@ -73,7 +73,7 @@ cbuffer VisBufferResolveConstants : register(b2)
     uint gGBufferEmissiveUav;    // RWTexture2D<float4>(GBufferOut.emissive = G-Buffer3。GBufferEmissiveAoUnlit.md)
     // cbuffer の総サイズは 16B の倍数に保つ(生成ミラーの sizeof と Slang レイアウトの
     // static_assert が一致しなくなる)。
-    float _pad1;
+    uint gResolveMeshesSrv;      // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
     float _pad2;
 };
 
@@ -100,7 +100,7 @@ struct ResolvedTriangle
 /** リゾルブ cbuffer の SRV で引く版。 */
 public uint2 FetchResolveSlotRecord(uint payload)
 {
-    return FetchResolveSlotRecordFrom(gVisibleListSrv, gResolveInstancesSrv, gSlotsSrv, payload);
+    return FetchResolveSlotRecordFrom(gVisibleListSrv, gResolveInstancesSrv, gResolveMeshesSrv, gSlotsSrv, payload);
 }
 
 ResolvedTriangle FetchTriangle(uint payload)
@@ -110,7 +110,7 @@ ResolvedTriangle FetchTriangle(uint payload)
 
     // レコードの読み方は MeshletGpuScene の正典ローダ(オフセットを手書きしない。使わない欄の Load はコンパイラが消す)。
     const uint2 visible = LoadVisibleListEntry(gVisibleListSrv, slot); // {instanceIndex, meshletIndex}
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gResolveInstancesSrv, visible.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gResolveInstancesSrv, gResolveMeshesSrv, visible.x);
     const float4 column0 = instance.column0;
     const float4 column1 = instance.column1;
     const float4 column2 = instance.column2;

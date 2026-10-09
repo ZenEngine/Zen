@@ -136,6 +136,7 @@ namespace zen
 			using SelectionVisMaskConstants = generated::targets::windows_dx12::gSelectionVisCB;
 			SelectionVisMaskConstants constants{};
 			constants.instancesSrv = visMask->instancesSrv;
+			constants.meshesSrv = visMask->meshesSrv;
 			constants.maskWidth = width;
 			constants.maskHeight = height;
 			constants.visWidth = visMask->visWidth;

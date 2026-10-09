@@ -25,7 +25,7 @@ struct VisBufferRasterConstants
 {
     float4x4 viewProj;
     uint visibleListSrv; // raw: uint2 {instanceIndex, meshletIndex}
-    uint instancesSrv;   // MeshletInstanceGpu 配列(128B。MeshletGpuScene と同レイアウト)
+    uint instancesSrv;   // MeshletInstanceGpu 配列(80B。MeshletGpuScene と同レイアウト)
     uint slotClassSrv;   // ハイブリッド分類(uint/slot: 0=HW, 1=SW)。カリングが1回だけ判定して書いた結果
     uint useSlotClass;   // 1 = ハイブリッド(slotClassSrv の SW スロットをスキップ)。0=全描画
 
@@ -51,7 +51,7 @@ struct VisBufferRasterConstants
     uint twoSidedPass;       // 1 = この dispatch は TwoSided バケット**だけ**を描く(PSO = cull None)/ 0 = それ以外
     uint windSrv;            // 植生の風(FoliageWindGpu 32B raw SRV。0xFFFFFFFF = 無し)
     uint impostorViewsPerAxis; // インポスタのアトラス分割(N×N。0 = インポスタ無し)
-    uint _pad4;
+    uint meshesSrv;          // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
     float3 cameraPos;        // カメラ(インポスタのビルボード正対)
     float _pad5;
 };
@@ -102,7 +102,7 @@ void MsVisBufferRaster(
     const bool empty = overflow || (visible.y == kEmptyMeshlet); // カリング済み or 端数グループ
 
     const MeshletInstanceRecord instance =
-        LoadMeshletInstance(gVisBufferRaster.instancesSrv, empty ? 0 : visible.x);
+        LoadMeshletInstance(gVisBufferRaster.instancesSrv, gVisBufferRaster.meshesSrv, empty ? 0 : visible.x);
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
@@ -245,7 +245,7 @@ void MsVisBufferRasterMasked(
     const bool empty = overflow || (visible.y == kEmptyMeshlet);
 
     const MeshletInstanceRecord instance =
-        LoadMeshletInstance(gVisBufferRaster.instancesSrv, empty ? 0 : visible.x);
+        LoadMeshletInstance(gVisBufferRaster.instancesSrv, gVisBufferRaster.meshesSrv, empty ? 0 : visible.x);
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 

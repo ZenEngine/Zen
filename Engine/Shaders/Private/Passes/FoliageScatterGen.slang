@@ -75,22 +75,15 @@ struct FoliageScatterGenConstants
     float impostorDistance;   // これより遠い個体はインポスタ(±fade/2 で補完ディザ)
     float impostorFadeWidth;
 
-    float4 impostorBoundsCenterRadius; // 木の境界球(quad の代わりに木の球でカリング)
-
-    uint impostorCullInfoOffsetBytes;
-    uint impostorTotalMeshletCount;
-    uint impostorVertexBufferSrv;
-    uint impostorMeshletBufferSrv;
-
-    uint impostorLodCount;
+    uint impostorMeshIndex;   // メッシュレコードの番号(quad の SRV・メッシュレット + 木の境界球。範囲ごとに MeshletScene が持つ)
     uint impostorBaseFlags;   // hasMasked | kMeshletInstanceFlagImpostor
-    uint impostorLodsOffsetBytes;
-    uint impostorVerticesOffsetBytes;
-
-    uint impostorTrianglesOffsetBytes;
     uint impostorSlotTableOffset;
     uint zeroImpostor;        // 1 = 第 2 範囲をゼロで埋める(アトラス焼き中 = まだ使わない)
+
     uint sourceMode;          // 0 = ハッシュ生成 / 1 = ペイント({x,y,z,yaw,scale})/ 2 = 焼き込み配置(16B PlacedInstanceProduct)
+    uint _padImpostor0;
+    uint _padImpostor1;
+    uint _padImpostor2;
 
     // ---- 焼き込み配置(ProceduralLandscape.md §6.4/§6.6): 16B レコード + セクタ表 + レコード → セクタ index ----
     uint placedSectorSrv;     // FoliagePlacedSectorGpu[](32B: baseX, baseZ, minY, rangeY, ...)
@@ -129,27 +122,15 @@ struct FoliageScatterGenConstants
     uint _padV1;
     uint _padV2;
 
-    // ---- 範囲共通のレコード欄(メッシュ由来。CPU が MeshletScene::AcquireGpuInstanceRange で確定)----
-    float4 boundsCenterRadius;
-
-    uint cullInfoOffsetBytes;
-    uint totalMeshletCount;
-    uint vertexBufferSrv;
-    uint meshletBufferSrv;
-
-    uint lodCount;
+    // ---- 範囲共通のレコード欄(CPU が MeshletScene::AcquireGpuInstanceRange で確定)----
+    uint meshIndex;      // メッシュレコードの番号(メッシュの値は表にある。MeshletGpuScene.slang)
     uint baseFlags;      // hasMasked / foliageWind(+moved)
-    uint lodsOffsetBytes;
-    uint verticesOffsetBytes;
-
-    uint trianglesOffsetBytes;
     uint slotTableOffset;
     uint pickingId;
-    uint _pad0;
 };
 ConstantBuffer<FoliageScatterGenConstants> gScatter : register(b2);
 
-static const uint kInstanceRecordBytes = 128;
+static const uint kInstanceRecordBytes = 80; // MeshletInstanceGpu(MeshletGpuScene.slang の kMeshletInstanceStrideBytes)
 static const uint kPrevRecordBytes = 80;
 
 /** CB の平坦フィールド → WorldData 参照。 */
@@ -282,26 +263,17 @@ void StoreRecordsColumns(RWByteAddressBuffer instances, RWByteAddressBuffer prev
     const float4 column3 = float4(position, 1.0);
     const uint baseFlags = impostor ? gScatter.impostorBaseFlags : gScatter.baseFlags;
     const uint flags = baseFlags | gScatter.flagsExtra | ((fadeByte & 0xFFu) << 8) | (((fadeByte & 0x100u) != 0) ? 0x80u : 0u);
-    const float4 bounds = impostor ? gScatter.impostorBoundsCenterRadius : gScatter.boundsCenterRadius;
-    const uint4 misc0 = impostor
-        ? uint4(asuint(scale), gScatter.impostorCullInfoOffsetBytes, gScatter.impostorTotalMeshletCount, gScatter.pickingId)
-        : uint4(asuint(scale), gScatter.cullInfoOffsetBytes, gScatter.totalMeshletCount, gScatter.pickingId);
-    const uint4 misc1 = impostor
-        ? uint4(gScatter.impostorVertexBufferSrv, gScatter.impostorMeshletBufferSrv, gScatter.impostorLodCount, flags)
-        : uint4(gScatter.vertexBufferSrv, gScatter.meshletBufferSrv, gScatter.lodCount, flags);
-    const uint4 misc2 = impostor
-        ? uint4(gScatter.impostorLodsOffsetBytes, gScatter.impostorVerticesOffsetBytes, gScatter.impostorTrianglesOffsetBytes, gScatter.impostorSlotTableOffset)
-        : uint4(gScatter.lodsOffsetBytes, gScatter.verticesOffsetBytes, gScatter.trianglesOffsetBytes, gScatter.slotTableOffset);
+    // 個体の欄 {meshIndex, pickingId, flags, slotTableOffset}(maxScale は保存しない = ローダが列の長さから出す)。
+    const uint4 own = impostor
+        ? uint4(gScatter.impostorMeshIndex, gScatter.pickingId, flags, gScatter.impostorSlotTableOffset)
+        : uint4(gScatter.meshIndex, gScatter.pickingId, flags, gScatter.slotTableOffset);
 
     const uint base = slot * kInstanceRecordBytes;
     instances.Store4(base + 0, asuint(column0));
     instances.Store4(base + 16, asuint(column1));
     instances.Store4(base + 32, asuint(column2));
     instances.Store4(base + 48, asuint(column3));
-    instances.Store4(base + 64, asuint(bounds));
-    instances.Store4(base + 80, misc0);
-    instances.Store4(base + 96, misc1);
-    instances.Store4(base + 112, misc2);
+    instances.Store4(base + 64, own);
 
     // 前フレーム = 同じ行列(静止。風は prevTime で同式評価)。prevVertexBufferSrv = 0。
     const uint prevBase = slot * kPrevRecordBytes;

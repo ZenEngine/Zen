@@ -176,6 +176,7 @@ namespace zen
 			if (meshletScene != nullptr && meshletScene->InstanceCount() > 0)
 			{
 				inputs.meshletInstancesSrv = meshletScene->InstancesSrv();
+				inputs.meshletMeshesSrv = meshletScene->MeshesSrv();
 				// アセット同定ビュー(29-32): スロットテーブル(paramOffset / bucketIndex)とバケット別
 				// マテリアル情報。どちらも MeshletScene 所有の永続データで、描画は 1 バイトも読まない。
 				inputs.meshletSlotsSrv = meshletScene->SlotsSrv();

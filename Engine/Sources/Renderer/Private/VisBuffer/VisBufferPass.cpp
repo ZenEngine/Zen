@@ -174,7 +174,7 @@ namespace zen
 				if (output.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(output.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
 			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
-				instancesSrv = scene.InstancesSrv(), viewProj,
+				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(), viewProj,
 				capacity = cull.capacity, slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets,
 				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
 				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
@@ -188,6 +188,7 @@ namespace zen
 				constants.overdrawWidth = width;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
+				constants.meshesSrv = meshesSrv;
 				// ハイブリッド分類はカリングが書いた slotClass を読むだけ(SW スロットをスキップ)。
 				constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
 				constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
@@ -278,7 +279,7 @@ namespace zen
 				if (target.overdraw.IsValid()) { data.overdraw = builder.ReadWrite(target.overdraw, rhi::PipelineAccess::UavGraphics); }
 			},
 			[device = &_device, pipeline = _pipeline, pipelineTwoSided = _pipelineTwoSided,
-				instancesSrv = scene.InstancesSrv(), viewProj, capacity,
+				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(), viewProj, capacity,
 				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets, materialBufferSrv, timeSeconds,
 				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
 				width = target.overdrawWidth](
@@ -291,6 +292,7 @@ namespace zen
 				constants.overdrawWidth = width;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
+				constants.meshesSrv = meshesSrv;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
 				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
@@ -383,7 +385,7 @@ namespace zen
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
 				data.meshDispatchArgs = builder.Read(cull.meshDispatchArgs, rhi::PipelineAccess::IndirectArgs);
 			},
-			[device = &_device, instancesSrv = scene.InstancesSrv(), viewProj, capacity = cull.capacity,
+			[device = &_device, instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(), viewProj, capacity = cull.capacity,
 				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets, maskedBuckets, materialBufferSrv, timeSeconds,
 				windSrv = scene.FoliageWindSrv(), impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const VisBufferMaskedData& data, rhi::CommandContext& ctx)
@@ -396,6 +398,7 @@ namespace zen
 				constants.impostorViewsPerAxis = impostorViews;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;
+				constants.meshesSrv = meshesSrv;
 				constants.visibleMeshletCapacity = capacity;
 				constants.slotsSrv = slotsSrv;
 				constants.hasMaskedBuckets = hasMaskedBuckets;

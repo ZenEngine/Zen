@@ -69,7 +69,7 @@ namespace zen
 
 	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
 		const RGTextureHandle visBuffer, const RGBufferHandle meshletVisibleList, const uint32_t meshletInstancesSrv,
-		const bool wireframeLines)
+		const bool wireframeLines, const uint32_t meshletMeshesSrv)
 	{
 		if (!_pending.has_value())
 		{
@@ -168,7 +168,7 @@ namespace zen
 				}
 				passData.output = builder.Write(extractBuffer, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _extractPipeline, pickX, pickY, meshletInstancesSrv, wireframeLines](
+			[device = &_device, pipeline = _extractPipeline, pickX, pickY, meshletInstancesSrv, meshletMeshesSrv, wireframeLines](
 				const RenderGraphRegistry& registry, const ExtractPassData& passData, rhi::CommandContext& commandContext)
 			{
 				constexpr uint32_t kWirePickRadiusPx{ 3 }; // 線ピックの許容(±3px の近傍窓から最近傍 ID)
@@ -183,6 +183,7 @@ namespace zen
 				constants.visibleListSrv = passData.visibleList.IsValid()
 					? registry.GetSrvIndex(passData.visibleList) : 0u;
 				constants.meshletInstancesSrv = meshletInstancesSrv;
+				constants.meshletMeshesSrv = meshletMeshesSrv;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(1, 1, 1);

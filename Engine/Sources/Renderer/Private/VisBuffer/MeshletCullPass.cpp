@@ -255,6 +255,7 @@ namespace zen
 		base.cameraPos = view.cameraPos;
 		base.instanceCount = scene.InstanceCount();
 		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
 		base.prevInstancesSrv = scene.PrevTransformsSrv(); // occlusion の前フレーム空間判定(動体対応)
 		base.visibleMeshletCapacity = outputs.capacity;
 		base.lodScale = view.lodScale;
@@ -299,6 +300,7 @@ namespace zen
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
 			RGBufferReadAccess sceneInstances{};  // 順序フック(シェーダは bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
 			StreamingReads streaming{};
 		};
@@ -307,6 +309,7 @@ namespace zen
 			{
 				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
@@ -421,6 +424,7 @@ namespace zen
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
 			RGBufferReadAccess sceneSlots{};
 			StreamingReads streaming{};
@@ -440,6 +444,7 @@ namespace zen
 					data.requestList = builder.ReadWrite(streamingFeedback.requestList, rhi::PipelineAccess::UavCompute);
 				}
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
@@ -654,6 +659,7 @@ namespace zen
 			base.cameraPos = view.cameraPos;
 			base.instanceCount = scene.InstanceCount();
 			base.instancesSrv = scene.InstancesSrv();
+			base.meshesSrv = scene.MeshesSrv();
 			base.prevInstancesSrv = scene.PrevTransformsSrv();
 			base.visibleMeshletCapacity = capacity;
 			base.lodScale = view.lodScale;
@@ -687,6 +693,7 @@ namespace zen
 			RGTextureSRV hzb[kMaxMultiViews]{};
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
 			StreamingReads streaming{};
 		};
@@ -695,6 +702,7 @@ namespace zen
 			{
 				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
@@ -768,6 +776,7 @@ namespace zen
 			RGTextureSRV hzb[kMaxMultiViews]{};
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
+			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
 			RGBufferReadAccess sceneSlots{};
 			StreamingReads streaming{};
@@ -777,6 +786,7 @@ namespace zen
 			{
 				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
@@ -905,6 +915,7 @@ namespace zen
 		base.cameraPos = hzb1View.cameraPos;
 		base.instanceCount = scene.InstanceCount();
 		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
 		base.visibleMeshletCapacity = phase1.capacity;
 		std::memcpy(&base.prevViewProj, &hzb1View.prevViewProj, sizeof(base.prevViewProj));
 		base.hzbWidth = hzb1View.hzbWidth;
@@ -925,6 +936,7 @@ namespace zen
 			RGBufferWriteAccess blockSums{};  // ブロックの復活数(詰めの計数を兼ねる)
 			RGTextureSRV hzb{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み)
+			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			StreamingReads streaming{};
 		};
 		graph.AddComputePass<DeferredCullData>(u8"MeshletDeferredCull",
@@ -932,6 +944,7 @@ namespace zen
 			{
 				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.deferred = builder.Read(phase1.deferredList, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvCompute);
 				data.visible2 = builder.Write(visibleList2, rhi::PipelineAccess::UavCompute);
