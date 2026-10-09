@@ -174,21 +174,27 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed class ObjectTransformExpr : MaterialExpr
     {
-        public ObjectTransformExpr(MaterialExpr operand, bool isPosition, bool toObject)
+        public ObjectTransformExpr(MaterialExpr operand, bool isPosition, bool toObject, bool tangent = false)
         {
             Operand = operand;
             IsPosition = isPosition;
             ToObject = toObject;
+            IsTangent = tangent;
             Type = MaterialValueType.Float3;
         }
 
         public MaterialExpr Operand { get; }
         public bool IsPosition { get; }
-        /// <summary>true = ワールド → オブジェクト、false = オブジェクト → ワールド。</summary>
+        /// <summary>true = ワールド → オブジェクト(接線)、false = オブジェクト(接線)→ ワールド。</summary>
         public bool ToObject { get; }
 
+        /// <summary>接線空間(オブジェクトではなく画素の接線フレーム)。ベクトルだけ。表面の評価だけで使える。</summary>
+        public bool IsTangent { get; }
+
         /// <summary>ZenMaterial.slang の関数名。</summary>
-        public string Function => (ToObject, IsPosition) switch
+        public string Function => IsTangent
+            ? (ToObject ? "WorldToTangentVector" : "TangentToWorldVector")
+            : (ToObject, IsPosition) switch
         {
             (true, true) => "WorldToObjectPosition",
             (true, false) => "WorldToObjectVector",
@@ -313,8 +319,10 @@ namespace ZenEditor.Material.Compiler
             Model.Nodes.TextureSamplerOverride samplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
             Model.Nodes.TextureSamplerKind samplerKind = Model.Nodes.TextureSamplerKind.Auto,
             Model.Nodes.TextureSamplerOverride samplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
-            Model.Nodes.TextureFilterOverride samplerFilter = Model.Nodes.TextureFilterOverride.Inherit)
+            Model.Nodes.TextureFilterOverride samplerFilter = Model.Nodes.TextureFilterOverride.Inherit,
+            bool isCube = false)
         {
+            IsCube = isCube;
             Id = id;
             Name = name;
             Texture = texture;
@@ -335,8 +343,11 @@ namespace ZenEditor.Material.Compiler
         /// <summary>参照テクスチャ(データ側で bindless index へ解決する)。</summary>
         public AssetId Texture { get; }
 
-        /// <summary>サンプルする UV(未接続なら <see cref="TexCoordExpr"/>)。</summary>
+        /// <summary>サンプルする UV(未接続なら <see cref="TexCoordExpr"/>)。キューブ(<see cref="IsCube"/>)では方向(Float3)。</summary>
         public MaterialExpr Uv { get; }
+
+        /// <summary>キューブ欄(TextureCube Sample ノード)。<see cref="Uv"/> は方向。product の欄の次元 = Cube。</summary>
+        public bool IsCube { get; }
 
         /// <summary>
         /// per-sample のサンプラ override(データ側にだけ流れる = 生成ソース/SourceHash 不変)。

@@ -690,6 +690,8 @@ namespace ZenEditor.Material.Cook
                     FilterOverride = (byte)binding.SamplerFilter,
                     // 欄の役割(読み込み中・欠落のときにランタイムが結線する既定テクスチャ)。
                     Kind = (byte)binding.Kind,
+                    // 欄の次元(2D / キューブ)。ランタイムは資源の型と既定テクスチャをこれで選ぶ。
+                    Dimension = (byte)binding.Dimension,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

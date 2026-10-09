@@ -33,7 +33,18 @@ namespace ZenEditor.Material.Compiler
         Model.Nodes.TextureSamplerOverride SamplerOverride = Model.Nodes.TextureSamplerOverride.Inherit,
         MaterialTextureKind Kind = MaterialTextureKind.Color,
         Model.Nodes.TextureSamplerOverride SamplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
-        Model.Nodes.TextureFilterOverride SamplerFilter = Model.Nodes.TextureFilterOverride.Inherit);
+        Model.Nodes.TextureFilterOverride SamplerFilter = Model.Nodes.TextureFilterOverride.Inherit,
+        MaterialTextureDimension Dimension = MaterialTextureDimension.Texture2D);
+
+    /// <summary>
+    /// product のテクスチャ欄の次元(wire 値。C++ <c>MaterialTextureDimension</c> / <c>MaterialProductTexture::dimension</c> と一致)。
+    /// ランタイムはこれで資源の型(2D / キューブ)と既定テクスチャを選ぶ。生成コードのサンプル関数と必ず揃える。
+    /// </summary>
+    public enum MaterialTextureDimension : byte
+    {
+        Texture2D = 0,
+        Cube = 1,
+    }
 
     /// <summary>
     /// product のテクスチャ欄の役割(wire 値。C++ <c>MaterialTextureKind</c> / <c>MaterialProductTexture::kind</c> と一致)。
@@ -346,6 +357,13 @@ namespace ZenEditor.Material.Compiler
             {
                 _contextReads |= read;
             }
+        }
+
+        /// <summary>法線(接線フレーム)を読んだ印を付ける(式の中で使うため空文字を返す)。</summary>
+        private string NoteNormalRead()
+        {
+            NoteRead(SurfaceContextReads.Normal);
+            return string.Empty;
         }
 
         /// <summary>オブジェクトの文脈を読んだ印を付ける(式の中で使うため空文字を返す)。</summary>
@@ -1039,6 +1057,11 @@ namespace ZenEditor.Material.Compiler
                     return objectContext.Field == "inverseExposure"
                         ? "(1.0 / max(ctx.exposure, 1.0e-8))"
                         : $"ctx.{objectContext.Field}";
+                case ObjectTransformExpr { IsTangent: true } tangentTransform when _maskScope || _vertexScope:
+                    Error(tangentTransform.Source, _vertexScope
+                        ? "Transform Vector の接線空間は Position Offset(頂点段)では使えません(接線フレームは画素の文脈)。"
+                        : ObjectInMaskMessage("Transform Vector の接線空間"));
+                    return "float3(0.0, 0.0, 0.0)";
                 case ObjectTransformExpr objectTransform when _maskScope:
                     Error(objectTransform.Source, ObjectInMaskMessage("Transform"));
                     return "float3(0.0, 0.0, 0.0)";
@@ -1060,11 +1083,17 @@ namespace ZenEditor.Material.Compiler
                 BinaryExpr b => $"{EmitExpr(b.Left)} {OpString(b.Op)} {EmitExpr(b.Right)}",
                 CallExpr call => $"{call.Function}({string.Join(", ", call.Args.Select(EmitExpr))})",
                 ConvertExpr cv => ConvertCode(EmitExpr(cv.Operand), cv.Operand.Type, cv.Type),
+                // 接線空間は画素の接線フレーム(法線・接線)を読む = 焼きの近似の印は Normal。
+                ObjectTransformExpr { IsTangent: true } tt => NoteNormalRead() + $"{tt.Function}(ctx, {EmitExpr(tt.Operand)})",
                 ObjectTransformExpr t => NoteObjectRead() + $"{t.Function}(ctx.localToWorld, {EmitExpr(t.Operand)})",
                 // UV 未接続(= 素の ctx.uv0)は解析的勾配版(SampleGrad)へ。VisBuffer リゾルブでも三角形境界で
                 // ミップ選択が破綻しない。グラフで加工した UV は従来の暗黙微分版(ラスタでは正確・リゾルブでは
                 // 近似 = ノード微分か SampleLevel 強制が要る既知の残課題。REAC 2025 Capcom スライド 35 の tier 分け)。
                 // 頂点スコープ(evalVertex)には スクリーン微分が存在しないため SampleLevel(mip 0)固定版。
+                // キューブ欄(TextureCube Sample): 方向で引く。頂点段は mip 0、表面は暗黙のスクリーン微分(加工 UV の 2D と同じ扱い)。
+                TextureSampleExpr { IsCube: true } cube => _vertexScope
+                    ? $"sampleBindlessCubeLevel0(params.{ResolveTexture(cube)}, {EmitExpr(cube.Uv)})"
+                    : $"sampleBindlessCube(params.{ResolveTexture(cube)}, {EmitExpr(cube.Uv)})",
                 TextureSampleExpr tex => NoteTextureUv(tex) && _vertexScope
                     ? $"sampleBindless2DLevel0(params.{ResolveTexture(tex)}, {EmitExpr(tex.Uv)})"
                     : tex.Uv is TexCoordExpr { Index: 0 }
@@ -1120,13 +1149,19 @@ namespace ZenEditor.Material.Compiler
         // 同一 Guid は「同じパラメータの複数配置」であり、値が割れたら真実は 1 つに揃えるべきという規約)。
         private string ResolveTexture(TextureSampleExpr t)
         {
+            MaterialTextureDimension dimension = t.IsCube ? MaterialTextureDimension.Cube : MaterialTextureDimension.Texture2D;
             if (_textureById.TryGetValue(t.Id, out MaterialTextureBinding? existing))
             {
+                if (existing.Dimension != dimension)
+                {
+                    // 1 欄 = 1 つの型の SRV。2D とキューブを同じパラメータにすると、どちらかの関数が誤った型の SRV を読む。
+                    Error(t.Source, $"テクスチャパラメータ '{t.Name}' を 2D とキューブの両方で使っています(別のパラメータにしてください)。");
+                }
                 return existing.Field;
             }
             string field = $"t{_textures.Count}";
             var binding = new MaterialTextureBinding(t.Id, t.Name, field, t.Texture, t.SamplerOverride, ResolveKind(t),
-                t.SamplerOverrideV, t.SamplerFilter);
+                t.SamplerOverrideV, t.SamplerFilter, dimension);
             _textureById[t.Id] = binding;
             _paramSource[t.Id] = t.Source;
             _textures.Add(binding);

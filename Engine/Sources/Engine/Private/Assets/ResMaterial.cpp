@@ -473,6 +473,7 @@ namespace zen
 				|| texture.addressOverrideV > 3
 				|| texture.filterOverride > 3
 				|| texture.kind > static_cast<uint8_t>(MaterialTextureKind::Normal)
+				|| texture.dimension > static_cast<uint8_t>(MaterialTextureDimension::Cube)
 				|| !view->TryResolve(texture.name))
 			{
 				return false;

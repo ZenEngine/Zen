@@ -39,6 +39,26 @@ Texture2D<float4> materialTexture2D(uint packedRef)
     return nonuniform(handle);
 }
 
+TextureCube<float4> materialTextureCube(uint packedRef)
+{
+    DescriptorHandle<TextureCube<float4>> handle = (DescriptorHandle<TextureCube<float4>>)(packedRef & kMaterialTextureSrvMask);
+    return nonuniform(handle);
+}
+
+// キューブ欄(TextureCube Sample ノード)。方向(正規化しなくてよい)で引く。キューブは全 mip 常駐(ストリーミングしない)
+// なので mip のクランプは通さない。欄が 2D の既定に落ちることは無い(ランタイムはキューブ欄にキューブの既定を結線する)。
+// 表面の評価は暗黙のスクリーン微分(Texture Sample の加工 UV と同じ扱い)。
+public float4 sampleBindlessCube(uint index, float3 direction)
+{
+    return materialTextureCube(index).Sample(materialSampler(index), direction);
+}
+
+// 頂点段(スクリーン微分が無い)は mip 0。
+public float4 sampleBindlessCubeLevel0(uint index, float3 direction)
+{
+    return materialTextureCube(index).SampleLevel(materialSampler(index), direction, 0.0);
+}
+
 // テクスチャストリーミング: 常駐している最も細かい mip でサンプルをクランプする(未マップの mip = 読み出し 0 を
 // サンプラに選ばせない)。表は ZnShaders.Scene.TextureStreaming(ストリーミング対象外は 0 = クランプなし)。
 public float materialTextureMinMip(uint packedRef)
@@ -272,12 +292,20 @@ public struct MaterialSurface
 // 微分は **ctx の解析的スクリーン微分**を使う(暗黙 ddx/ddy だと VisBuffer リゾルブの三角形境界で
 // 隣三角形の復元値が混ざり接空間が壊れる。ラスタ経路は充填側が ddx/ddy を入れる=従来と同値)。
 // encodedNormalTS は**テクスチャ符号化([0,1])**のタンジェント空間法線(サンプル値をそのまま渡す)。
-public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
+public struct TangentFrame
 {
-    // Z はサンプルの B ではなく XY から再構成する(BC5=RG 2ch のノーマルにも対応。単位半球 +Z 前提)。
-    const float3 normalTS = UnpackNormalMap(encodedNormalTS.xy);
-    const float3 n = normalize(ctx.normalWS);
+    public float3 tangent;
+    public float3 bitangent;
+    public float3 normal;
+};
 
+// 接線フレーム(法線マップと Transform Vector の World ⇔ Tangent が共有)。主経路 = MikkTSpace 頂点接線を法線と直交化、
+// フォールバック = cotangent frame(正規直交ではない = 最大の軸で正規化)。UV 退化は tangent / bitangent = 0。
+public TangentFrame BuildTangentFrame(SurfaceContext ctx)
+{
+    TangentFrame frame;
+    const float3 n = normalize(ctx.normalWS);
+    frame.normal = n;
     if (ctx.tangentWS.w != 0.0)
     {
         // MikkTSpace 頂点接線: 補間後に法線と直交化(Gram-Schmidt)し、bitangent は handedness から再構成
@@ -287,8 +315,9 @@ public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
         if (tangentLenSq > 1e-16)
         {
             tangent *= rsqrt(tangentLenSq);
-            const float3 bitangent = ctx.tangentWS.w * cross(n, tangent);
-            return normalize(tangent * normalTS.x + bitangent * normalTS.y + n * normalTS.z);
+            frame.tangent = tangent;
+            frame.bitangent = ctx.tangentWS.w * cross(n, tangent);
+            return frame;
         }
     }
 
@@ -303,13 +332,46 @@ public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
     const float maxLenSq = max(dot(tangent, tangent), dot(bitangent, bitangent));
     if (maxLenSq <= 1e-20)
     {
-        return n; // UV 退化(微分ゼロ)は摂動なし
+        frame.tangent = float3(0.0, 0.0, 0.0); // UV 退化(微分ゼロ)= 摂動なし
+        frame.bitangent = float3(0.0, 0.0, 0.0);
+        return frame;
     }
     const float invMax = rsqrt(maxLenSq);
-    tangent *= invMax;
-    bitangent *= invMax;
-    // world = T*x + B*y + N*z(明示式。mul の行列規約に依存しない)
-    return normalize(tangent * normalTS.x + bitangent * normalTS.y + n * normalTS.z);
+    frame.tangent = tangent * invMax;
+    frame.bitangent = bitangent * invMax;
+    return frame;
+}
+
+// ノーマルマップの法線をタンジェント空間からワールドへ変換する。
+// **主経路 = 頂点の MikkTSpace 接線**(ctx.tangentWS。w = handedness)。ベイカー(Substance 等)と同一の
+// 接空間 = synced workflow で、ベイク済みノーマルマップの補正成分が正しく打ち消される。
+// **フォールバック = cotangent frame**(接線なし: UV 無しメッシュ/スキンド)。スクリーン微分から導出する
+// (出典: [Schüler 2007/2013] "Normal Mapping without Precomputed Tangents")。
+// 微分は **ctx の解析的スクリーン微分**を使う(暗黙 ddx/ddy だと VisBuffer リゾルブの三角形境界で
+// 隣三角形の復元値が混ざり接空間が壊れる。ラスタ経路は充填側が ddx/ddy を入れる=従来と同値)。
+// encodedNormalTS は**テクスチャ符号化([0,1])**のタンジェント空間法線(サンプル値をそのまま渡す)。
+public float3 PerturbNormalFromMap(SurfaceContext ctx, float3 encodedNormalTS)
+{
+    // Z はサンプルの B ではなく XY から再構成する(BC5=RG 2ch のノーマルにも対応。単位半球 +Z 前提)。
+    const float3 normalTS = UnpackNormalMap(encodedNormalTS.xy);
+    const TangentFrame frame = BuildTangentFrame(ctx);
+    // world = T*x + B*y + N*z(明示式。mul の行列規約に依存しない)。UV 退化は T = B = 0 = 摂動なし。
+    return normalize(frame.tangent * normalTS.x + frame.bitangent * normalTS.y + frame.normal * normalTS.z);
+}
+
+// ワールドのベクトル → 接線空間(x = 接線 / y = 従接線 / z = 法線への射影。正規化しない)。MikkTSpace の正規直交フレームでは
+// 厳密な逆。cotangent のフォールバック(正規直交でない)では近似。Transform Vector の World → Tangent(室内のキューブマップなど)。
+public float3 WorldToTangentVector(SurfaceContext ctx, float3 v)
+{
+    const TangentFrame frame = BuildTangentFrame(ctx);
+    return float3(dot(v, frame.tangent), dot(v, frame.bitangent), dot(v, frame.normal));
+}
+
+// 接線空間のベクトル → ワールド(T*x + B*y + N*z。正規化しない)。
+public float3 TangentToWorldVector(SurfaceContext ctx, float3 v)
+{
+    const TangentFrame frame = BuildTangentFrame(ctx);
+    return frame.tangent * v.x + frame.bitangent * v.y + frame.normal * v.z;
 }
 
 // ---- パーティクル(エフェクト)の粒情報(Docs/Design/EffectSystem.md §3-2) ----

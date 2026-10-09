@@ -12,8 +12,16 @@ namespace zen
 	* kind は MaterialProductTexture::kind(ResMaterial のロード時に範囲検証済み)。
 	*/
 	[[nodiscard]] constexpr RenderTextureSystem::DefaultTexture SelectMaterialDefaultTexture(
-		const uint8_t kind, const bool missing, const bool retail) noexcept
+		const uint8_t kind, const bool missing, const bool retail,
+		const uint8_t dimension = static_cast<uint8_t>(MaterialTextureDimension::Texture2D)) noexcept
 	{
+		// キューブ欄はキューブの既定(シェーダが TextureCube として引く = 2D の既定を渡すと型が合わない)。法線のキューブは無い。
+		if (dimension == static_cast<uint8_t>(MaterialTextureDimension::Cube))
+		{
+			return missing && !retail && kind == static_cast<uint8_t>(MaterialTextureKind::Color)
+				? RenderTextureSystem::DefaultTexture::MagentaCube
+				: RenderTextureSystem::DefaultTexture::GrayCube;
+		}
 		if (kind == static_cast<uint8_t>(MaterialTextureKind::Normal))
 		{
 			return RenderTextureSystem::DefaultTexture::FlatNormal;

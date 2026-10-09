@@ -31,13 +31,37 @@ namespace zen
 			{ DefaultTexture::FlatNormal, { 128, 128, 255, 255 }, u8"DefaultTexture.FlatNormal" },
 			{ DefaultTexture::Magenta, { 255, 0, 255, 255 }, u8"DefaultTexture.Magenta" },
 		};
-		static_assert(std::size(kSpecs) == static_cast<size_t>(DefaultTexture::Count));
 		for (const DefaultTextureSpec& spec : kSpecs)
 		{
 			TextureRenderResource resource{ TextureRenderResource::Create(_device, _uploads, 1, 1,
 				rhi::TextureFormat::R8G8B8A8_Unorm,
 				Span<const std::byte>{ reinterpret_cast<const std::byte*>(spec.rgba.data()), spec.rgba.size() },
 				/*srgb*/ false, spec.name) };
+			_defaultTextures[static_cast<size_t>(spec.id)] = resource.Texture();
+			_defaultTextureSrvs[static_cast<size_t>(spec.id)] = resource.SrvIndex();
+		}
+		// キューブの既定(マテリアルのキューブ欄。1x1 × 6 面、RGBA16F の半精度 = 0x3800 は 0.5、0x3C00 は 1.0)。
+		struct DefaultCubeSpec final
+		{
+			DefaultTexture id;
+			std::array<uint16_t, 4> rgba;
+			const char8_t* name;
+		};
+		static constexpr DefaultCubeSpec kCubeSpecs[]{
+			{ DefaultTexture::GrayCube, { 0x3800, 0x3800, 0x3800, 0x3C00 }, u8"DefaultTexture.GrayCube" },
+			{ DefaultTexture::MagentaCube, { 0x3C00, 0x0000, 0x3C00, 0x3C00 }, u8"DefaultTexture.MagentaCube" },
+		};
+		static_assert(std::size(kSpecs) + std::size(kCubeSpecs) == static_cast<size_t>(DefaultTexture::Count));
+		for (const DefaultCubeSpec& spec : kCubeSpecs)
+		{
+			std::array<uint16_t, 4 * 6> faces{};
+			for (size_t face{ 0 }; face < 6; ++face)
+			{
+				std::copy(spec.rgba.begin(), spec.rgba.end(), faces.begin() + face * 4);
+			}
+			TextureRenderResource resource{ TextureRenderResource::CreateCube(_device, _uploads, 1, 1,
+				rhi::TextureFormat::R16G16B16A16_Float,
+				Span<const std::byte>{ reinterpret_cast<const std::byte*>(faces.data()), sizeof(faces) }, spec.name) };
 			_defaultTextures[static_cast<size_t>(spec.id)] = resource.Texture();
 			_defaultTextureSrvs[static_cast<size_t>(spec.id)] = resource.SrvIndex();
 		}

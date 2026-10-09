@@ -1004,6 +1004,35 @@ namespace ZenEditor.Tests
             Assert.Equal(0, cooked.SurfaceContextReads & (byte)ZenEditor.Material.Compiler.SurfaceContextReads.ViewDirection);
         }
 
+        /// <summary>
+        /// キューブ欄(TextureCube Sample)は product のテクスチャ表に次元 = 1(Cube)で載り、2D の欄は 0 のまま。
+        /// ランタイムはこの値で資源の型と既定テクスチャ(キューブ)を選ぶ。
+        /// </summary>
+        [Fact]
+        public void Cook_TextureCubeSample_RecordsCubeDimension()
+        {
+            var cubeId = new AssetId(0x0102030405060708UL, 0x1112131415161718UL);
+            var texId = new AssetId(0x2122232425262728UL, 0x3132333435363738UL);
+            var graph = new MaterialGraph();
+            var cube = new TextureCubeSampleNode { Texture = (HardAssetId<TextureCubeAsset>)cubeId, ParameterId = Guid.NewGuid() };
+            var sample = new TextureSampleNode { Texture = (HardAssetId<Texture2DAsset>)texId, ParameterId = Guid.NewGuid() };
+            var mul = new MultiplyNode();
+            graph.Add(cube);
+            graph.Add(sample);
+            graph.Add(mul);
+            graph.Connect(cube.Outputs[1], mul.Inputs[0]);   // RGB
+            graph.Connect(sample.Outputs[1], mul.Inputs[1]); // RGB
+            graph.Connect(mul.Outputs[0], graph.Output.BaseColor);
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader _);
+
+            Assert.Equal(2, cooked.Textures.Count);
+            ParsedTexture cubeRow = Assert.Single(cooked.Textures, t => t.GuidLow == cubeId.Low);
+            ParsedTexture texRow = Assert.Single(cooked.Textures, t => t.GuidLow == texId.Low);
+            Assert.Equal((byte)1, cubeRow.Dimension);
+            Assert.Equal((byte)0, texRow.Dimension);
+        }
+
         [Fact]
         public void Cook_TranslucentGraph_EmitsForwardShaderOnly()
         {
@@ -1192,6 +1221,7 @@ namespace ZenEditor.Tests
             public byte AddressOverride;
             public byte AddressOverrideV;
             public byte FilterOverride;
+            public byte Dimension; // @52(0 = 2D / 1 = キューブ)
         }
 
         private ParsedMaterial CookGraph(MaterialGraph graph, out AssetFileHeader header)
@@ -1260,6 +1290,7 @@ namespace ZenEditor.Tests
                     AddressOverride = payload[element + 48],
                     AddressOverrideV = payload[element + 50],
                     FilterOverride = payload[element + 51],
+                    Dimension = payload[element + 52],
                 });
             }
             return cooked;

@@ -59,6 +59,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
             new NodeCatalogEntry("Water Info", () => new WaterInfoNode()),
             new NodeCatalogEntry("Particle Color", () => new ParticleColorNode()),
             new NodeCatalogEntry("Texture Sample", () => new TextureSampleNode()),
+            new NodeCatalogEntry("TextureCube Sample", () => new TextureCubeSampleNode()),
             new NodeCatalogEntry("Add", () => new AddNode()),
             new NodeCatalogEntry("Subtract", () => new SubtractNode()),
             new NodeCatalogEntry("Multiply", () => new MultiplyNode()),

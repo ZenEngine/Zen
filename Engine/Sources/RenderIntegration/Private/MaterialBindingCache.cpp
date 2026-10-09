@@ -10,6 +10,7 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MaterialTextureRef.h>
@@ -42,7 +43,7 @@ namespace zen
 		{
 			// サンプラ 0 = SamplerCache の既定 LinearWrap(1x1 なのでアドレスモードは効かない)。
 			return PackMaterialTextureRef(textures.GetDefaultTextureSrv(
-				SelectMaterialDefaultTexture(ref.kind, missing, kRetailBuild)), 0);
+				SelectMaterialDefaultTexture(ref.kind, missing, kRetailBuild, ref.dimension)), 0);
 		}
 
 		void WriteTextureRef(std::vector<std::byte>& block, const MaterialProductTexture& ref, const uint32_t packed)
@@ -290,9 +291,10 @@ namespace zen
 					continue;
 				}
 				const uint32_t srv{ UnpackMaterialTextureSrv(packed) };
-				if (IsDefaultTextureSrv(_textures.System(), srv))
+				if (IsDefaultTextureSrv(_textures.System(), srv)
+					|| ref.dimension == static_cast<uint8_t>(MaterialTextureDimension::Cube))
 				{
-					continue; // 既定テクスチャ(1x1 常駐)はストリーミングしない
+					continue; // 既定テクスチャ(1x1 常駐)・キューブ(全 mip 常駐)はストリーミングしない
 				}
 				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
 				{
@@ -504,6 +506,11 @@ namespace zen
 			// material の Ready(Hard 閉包込み)後に結線されるため通常はヒットする。動的インスタンスの上書き・パス後着の
 			// 参照は未ロードのことがあり、下で読み込みを要求して、使えるようになったら引き直す(DynamicMaterialInstance.md §5)。
 			const ResourceId textureId{ textureGuid };
+			if (ref.dimension == static_cast<uint8_t>(MaterialTextureDimension::Cube))
+			{
+				PatchCubeTexture(guid, material, ref, textureGuid, block);
+				continue;
+			}
 			const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(textureId) };
 			// マテリアルのテクスチャはサンプルが ZenMaterial のクランプを通る = ストリーミング対象にしてよい。
 			// 動的インスタンスの上書きテクスチャは全 mip の常駐要求を結び付ける(焼き直しのたびに要求先一覧が変わりうるため)。
@@ -758,6 +765,49 @@ namespace zen
 				}
 			}
 		}
+	}
+
+	void MaterialBindingCache::PatchCubeTexture(const Guid& materialGuid, const ResMaterial& material,
+		const MaterialProductTexture& ref, const Guid& textureGuid, std::vector<std::byte>& block)
+	{
+		// キューブ欄(TextureCube Sample)。キューブは全 mip を同期で常駐させる(ストリーミングしない = 環境マップと同じ
+		// TextureResidency::EnsureCube)。未ロードは読み込みを要求して既定のキューブで描き、Ready で引き直す
+		// (RenderSceneBinder がキューブの Ready でも OnTextureStateChanged を呼ぶ)。
+		const ResourceId textureId{ textureGuid };
+		const TResourcePtr<ResTextureCube> cube{ _resources.TryGet<ResTextureCube>(textureId) };
+		if (!cube)
+		{
+			_resources.RequestRoots(Span<const ResourceId>{ &textureId, 1 });
+			const ResourceState state{ _resources.GetState(textureId) };
+			const bool loading{ state == ResourceState::Queued || state == ResourceState::Loading
+				|| state == ResourceState::PayloadReady };
+			RegisterWaitingOnTexture(textureGuid, materialGuid, material);
+			_patchIncomplete = true;
+			if (!loading)
+			{
+				ZEN_LOG(LogMaterialBinding, Warning,
+					u8"キューブテクスチャ未解決: material={MatLow}, texture={TexLow}(型が TextureCube でない / パス未登録 / ロード失敗)",
+					materialGuid.low, textureGuid.low);
+			}
+			WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ !loading));
+			return;
+		}
+		const uint32_t srv{ _textures.EnsureCube(*cube) };
+		if (srv == rhi::InvalidBindlessIndex)
+		{
+			// ピクセルが読めない(bulk が退避済み等)= 欠落。bulk を取り直したら次の契機で引き直す。
+			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &textureId, 1 });
+			RegisterWaitingOnTexture(textureGuid, materialGuid, material);
+			_patchIncomplete = true;
+			WriteTextureRef(block, ref, DefaultTextureRef(_textures.System(), ref, /*missing*/ true));
+			return;
+		}
+		// キューブは方向で引く = アドレスモードは継ぎ目でしか効かない。既定はクランプ(override があればそれ)。
+		const TextureAddress address{ ref.addressOverride != 0
+			? static_cast<TextureAddress>(ref.addressOverride - 1) : TextureAddress::Clamp };
+		const uint32_t samplerIndex{ _samplers.GetOrCreate(MakeMaterialSamplerDesc(address, address, ref.filterOverride)) };
+		ZEN_ASSERT(samplerIndex < kMaterialTextureSamplerMax);
+		WriteTextureRef(block, ref, PackMaterialTextureRef(srv, samplerIndex));
 	}
 
 	void MaterialBindingCache::RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource)

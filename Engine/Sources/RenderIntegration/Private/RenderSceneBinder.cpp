@@ -13,6 +13,7 @@
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h> // FlushChangedEntities の計装(ZEN_PROFILE_ZONE_NAMED)
@@ -161,6 +162,11 @@ namespace zen
 		{
 			PrepareDeclaredTexture(id);
 			// 資源が未ロードで既定値のまま結線した材質(上書きテクスチャ・パス後着)を引き直す / 個体に印を立てる。
+			OnTextureStateChanged(id, changes);
+		}
+		else if (typeId == ResTextureCube::kTypeId)
+		{
+			// マテリアルのキューブ欄(TextureCube Sample)も、既定のキューブで結線した材質を引き直す。
 			OnTextureStateChanged(id, changes);
 		}
 		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });

@@ -5,11 +5,16 @@ using ZenEditor.Material.Compiler;
 
 namespace ZenEditor.Material.Model.Nodes
 {
-    /// <summary>Transform Position / Transform Vector の向き。</summary>
+    /// <summary>
+    /// Transform Position / Transform Vector の向き。接線空間(WorldToTangent / TangentToWorld)は Transform Vector だけ
+    /// (位置の接線空間は意味を持たない)。接線フレームは法線マップと同じ(MikkTSpace 頂点接線、無ければ cotangent frame)。
+    /// </summary>
     public enum ObjectTransformDirection
     {
         WorldToObject = 0,
         ObjectToWorld = 1,
+        WorldToTangent = 2,
+        TangentToWorld = 3,
     }
 
     /// <summary>
@@ -130,7 +135,14 @@ namespace ZenEditor.Material.Model.Nodes
                 l.Error(this, $"{Title}: 入力は Float3 が要ります({input.Type} が来ました)。");
                 return new ConstantExpr(0f) { Source = this };
             }
-            return new ObjectTransformExpr(input, IsPosition, Direction == ObjectTransformDirection.WorldToObject) { Source = this };
+            bool tangent = Direction is ObjectTransformDirection.WorldToTangent or ObjectTransformDirection.TangentToWorld;
+            if (tangent && IsPosition)
+            {
+                l.Error(this, $"{Title}: 位置は接線空間へ変換できません(方向は Transform Vector を使ってください)。");
+                return new ConstantExpr(0f) { Source = this };
+            }
+            return new ObjectTransformExpr(input, IsPosition,
+                Direction is ObjectTransformDirection.WorldToObject or ObjectTransformDirection.WorldToTangent, tangent) { Source = this };
         }
     }
 
@@ -151,8 +163,13 @@ namespace ZenEditor.Material.Model.Nodes
     [ZnClass]
     public sealed partial class TransformVectorNode : ObjectTransformNodeBase
     {
-        public override string Title => Direction == ObjectTransformDirection.WorldToObject
-            ? "Transform Vector (World → Object)" : "Transform Vector (Object → World)";
+        public override string Title => Direction switch
+        {
+            ObjectTransformDirection.WorldToObject => "Transform Vector (World → Object)",
+            ObjectTransformDirection.ObjectToWorld => "Transform Vector (Object → World)",
+            ObjectTransformDirection.WorldToTangent => "Transform Vector (World → Tangent)",
+            _ => "Transform Vector (Tangent → World)",
+        };
 
         protected override bool IsPosition => false;
     }

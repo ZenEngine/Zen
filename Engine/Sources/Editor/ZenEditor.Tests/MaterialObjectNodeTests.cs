@@ -214,6 +214,48 @@ namespace ZenEditor.Tests
             }
         }
 
+        [Fact]
+        public void TangentSpaceTransformEmitsFrameFunctionsAndIsSurfaceOnly()
+        {
+            // 室内のキューブマップ: カメラへの向きを接線空間へ(UE の Transform World → Tangent と同じ)
+            var graph = new MaterialGraph();
+            var view = new ViewDirectionNode();
+            var toTangent = new TransformVectorNode { Direction = ObjectTransformDirection.WorldToTangent };
+            var back = new TransformVectorNode { Direction = ObjectTransformDirection.TangentToWorld };
+            foreach (MaterialNode n in new MaterialNode[] { view, toTangent, back })
+            {
+                graph.Add(n);
+            }
+            graph.Connect(view.Outputs[0], toTangent.Inputs[0]);
+            graph.Connect(toTangent.Outputs[0], back.Inputs[0]);
+            graph.Connect(back.Outputs[0], graph.Output.BaseColor);
+            SlangCompileResult r = Compile(graph);
+            Assert.False(r.HasErrors, Errors(r));
+            Assert.Contains("WorldToTangentVector(ctx, ctx.viewDirWS)", r.Source);
+            Assert.Contains("TangentToWorldVector(ctx, ", r.Source);
+            Assert.True(r.ContextReads.HasFlag(SurfaceContextReads.Normal));
+            Assert.Equal("Transform Vector (World → Tangent)", toTangent.Title);
+
+            // 頂点段・位置は不可
+            var vertex = new MaterialGraph();
+            var v3 = new Vector3Node();
+            var vt = new TransformVectorNode { Direction = ObjectTransformDirection.WorldToTangent };
+            vertex.Add(v3);
+            vertex.Add(vt);
+            vertex.Connect(v3.Outputs[0], vt.Inputs[0]);
+            vertex.Connect(vt.Outputs[0], vertex.Output.PositionOffset);
+            Assert.True(Compile(vertex).HasErrors);
+
+            var position = new MaterialGraph();
+            var world = new WorldPositionNode();
+            var pt = new TransformPositionNode { Direction = ObjectTransformDirection.WorldToTangent };
+            position.Add(world);
+            position.Add(pt);
+            position.Connect(world.Outputs[0], pt.Inputs[0]);
+            position.Connect(pt.Outputs[0], position.Output.BaseColor);
+            Assert.True(Compile(position).HasErrors);
+        }
+
         // 生成コードが ZenMaterial の関数・ctx.localToWorld と実際に噛み合う(表面と頂点段)。slangc で検証する(無ければ失敗)。
         [Fact]
         public void GraphUsingObjectNodesPassesSlangValidation()
@@ -250,6 +292,12 @@ namespace ZenEditor.Tests
             graph.Connect(mul.Outputs[0], mul2.Inputs[0]);
             graph.Connect(exposure.Outputs[1], mul2.Inputs[1]);
             graph.Connect(mul2.Outputs[0], graph.Output.Emissive);
+            var tangent = new TransformVectorNode { Direction = ObjectTransformDirection.WorldToTangent };
+            var viewDir = new ViewDirectionNode();
+            graph.Add(tangent);
+            graph.Add(viewDir);
+            graph.Connect(viewDir.Outputs[0], tangent.Inputs[0]);
+            graph.Connect(tangent.Outputs[0], graph.Output.Normal);
 
             SlangCompileResult compiled = Compile(graph);
             Assert.False(compiled.HasErrors, Errors(compiled));

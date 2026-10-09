@@ -157,12 +157,15 @@ namespace zen
 		*  - Gray       : (0.5, 0.5, 0.5, 1)。カラー/リニア欄の読み込み中・未指定
 		*  - FlatNormal : (0.5, 0.5, 1, 1)。法線欄(接空間の +Z。BC5 の xy 復元でも平ら)
 		*  - Magenta    : (1, 0, 1, 1)。カラー欄の欠落(未解決・読み込み失敗)を目立たせる
+		*  - GrayCube / MagentaCube : 同じ値の 1x1 キューブ(RGBA16F × 6 面)。マテリアルのキューブ欄(TextureCube Sample)用
 		*/
 		enum class DefaultTexture : uint8_t
 		{
 			Gray,
 			FlatNormal,
 			Magenta,
+			GrayCube,
+			MagentaCube,
 			Count,
 		};
 		[[nodiscard]] uint32_t GetDefaultTextureSrv(DefaultTexture texture) const noexcept;

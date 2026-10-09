@@ -99,6 +99,21 @@ namespace zen
 		*/
 		ZNPROPERTY(Field = 8)
 		uint8_t filterOverride{ 0 };
+
+		/**
+		* 欄のテクスチャの次元(MaterialTextureDimension: 0 = 2D / 1 = キューブ)。ランタイムはこれで資源の型
+		* (ResTexture / ResTextureCube)と既定テクスチャ(2D / キューブ)を選ぶ。シェーダは生成コードの関数
+		* (sampleBindless2D* / sampleBindlessCube*)で次元を決め打ちするので、ここと食い違うと誤った型の SRV を読む。
+		*/
+		ZNPROPERTY(Field = 9)
+		uint8_t dimension{ 0 };
+	};
+
+	/** MaterialProductTexture::dimension の値(wire)。C# の MaterialTextureDimension と一致させる。 */
+	enum class MaterialTextureDimension : uint8_t
+	{
+		Texture2D = 0,
+		Cube = 1,
 	};
 
 	/** MaterialProductTexture::kind の値(wire)。C# の MaterialTextureKind と一致させる。 */

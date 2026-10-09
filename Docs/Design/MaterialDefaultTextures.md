@@ -35,6 +35,12 @@
 
   欠落は既存の警告ログ(`テクスチャ未解決`)も出る = RenderCheck はログで失敗にする。
   非 Retail ではブロックに無効参照が残らないことを Assert。既定テクスチャはストリーミングの要求先に積まない。
+- **キューブ欄(TextureCube Sample ノード。2026-10-09)**: `MaterialProductTexture::dimension`(`MaterialTextureDimension`: 0 = 2D / 1 = Cube)。
+  キューブ欄にはキューブの既定(`GrayCube` / `MagentaCube`。1x1 × 6 面 RGBA16F)を結線する(2D の既定を渡すとシェーダが
+  `TextureCube` として誤った型の SRV を読む)。法線のキューブは無い(Normal 指定でも灰)。キューブは全 mip を同期で常駐させ
+  (`TextureResidency::EnsureCube`)、ストリーミングの要求先に積まない。未ロードは読み込みを要求して既定で描き、キューブの Ready で
+  引き直す(`RenderSceneBinder` がキューブの Ready でも `OnTextureStateChanged` を呼ぶ)。サンプラは override が無ければクランプ。
+  マテリアルインスタンスの上書きは未対応(パラメータ種別 `textureCube` = 2D の上書きの対象に混ざらない)。
 - 読み込み中は描かない(先送り)方式は採らない: ポップインが出るうえ、表示待ちの間も影・深度が欠ける。
 - シェーダには分岐を入れない(暗黙微分が分岐内で未定義になる・全サンプルに比較が乗る)。
 

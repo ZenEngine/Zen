@@ -30,7 +30,7 @@ namespace ZenEditor.MaterialEditor.ViewModels
         {
             MaterialOutputNode => NodeCategory.Output,
             ConstantNode or Vector2Node or Vector3Node or Vector4Node => NodeCategory.Constant,
-            TextureSampleNode => NodeCategory.Texture, // IParameterNode でもあるが見た目はテクスチャ優先
+            TextureSampleNode or TextureCubeSampleNode => NodeCategory.Texture, // IParameterNode でもあるが見た目はテクスチャ優先
             IParameterNode => NodeCategory.Parameter,
             TextureCoordinateNode or TimeNode => NodeCategory.Input,
             IMathNode or IfNode or StaticSwitchNode or CustomNode => NodeCategory.Math,

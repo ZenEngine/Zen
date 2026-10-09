@@ -234,15 +234,122 @@ namespace ZenEditor.Material.Model.Nodes
         }
 
         // 基底(Float4 サンプル)から各出力ピンをスウィズルで取り出す。RGBA はそのまま共有。
-        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr)
+        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) =>
+            TextureOutputs.Swizzle(this, outputPin, baseExpr, _rgba, _rgb, _r, _g, _b, _a);
+    }
+
+    /// <summary>Texture Sample / TextureCube Sample の出力ピン(RGBA / RGB / R / G / B / A)の取り出し。</summary>
+    internal static class TextureOutputs
+    {
+        public static MaterialExpr Swizzle(MaterialNode node, NodePin outputPin, MaterialExpr baseExpr,
+            NodePin rgba, NodePin rgb, NodePin r, NodePin g, NodePin b, NodePin a)
         {
-            if (outputPin == _rgba) { return baseExpr; }
-            if (outputPin == _rgb) { return new SwizzleExpr(baseExpr, "rgb", MaterialValueType.Float3) { Source = this }; }
-            if (outputPin == _r) { return new SwizzleExpr(baseExpr, "r", MaterialValueType.Float1) { Source = this }; }
-            if (outputPin == _g) { return new SwizzleExpr(baseExpr, "g", MaterialValueType.Float1) { Source = this }; }
-            if (outputPin == _b) { return new SwizzleExpr(baseExpr, "b", MaterialValueType.Float1) { Source = this }; }
-            if (outputPin == _a) { return new SwizzleExpr(baseExpr, "a", MaterialValueType.Float1) { Source = this }; }
+            if (outputPin == rgba) { return baseExpr; }
+            if (outputPin == rgb) { return new SwizzleExpr(baseExpr, "rgb", MaterialValueType.Float3) { Source = node }; }
+            if (outputPin == r) { return new SwizzleExpr(baseExpr, "r", MaterialValueType.Float1) { Source = node }; }
+            if (outputPin == g) { return new SwizzleExpr(baseExpr, "g", MaterialValueType.Float1) { Source = node }; }
+            if (outputPin == b) { return new SwizzleExpr(baseExpr, "b", MaterialValueType.Float1) { Source = node }; }
+            if (outputPin == a) { return new SwizzleExpr(baseExpr, "a", MaterialValueType.Float1) { Source = node }; }
             return baseExpr;
         }
+    }
+
+    /// <summary>
+    /// キューブテクスチャのサンプル(室内のキューブマップ・環境の映り込みなど)。入力 Direction(Float3。正規化しなくてよい)、
+    /// 出力は Texture Sample と同じ RGBA / RGB / R / G / B / A。テクスチャは TextureCube アセット(.hdr / .exr の取り込み)。
+    /// 方向の未接続は +Z。頂点段では mip 0。キューブは全 mip 常駐(ストリーミングしない)。
+    /// 同じパラメータ(Guid)を 2D の Texture Sample と共有するとコンパイルエラー。マテリアルインスタンスの上書きは未対応。
+    /// </summary>
+    [ZnClass]
+    public sealed partial class TextureCubeSampleNode : MaterialNode, IParameterNode
+    {
+        private readonly NodePin _direction;
+        private readonly NodePin _rgba;
+        private readonly NodePin _rgb;
+        private readonly NodePin _r;
+        private readonly NodePin _g;
+        private readonly NodePin _b;
+        private readonly NodePin _a;
+
+        public TextureCubeSampleNode()
+        {
+            // 出力順は保存済みグラフのピン index 互換のため末尾追加のみ。
+            _direction = AddInput("Direction", MaterialValueType.Float3);
+            _rgba = AddOutput("RGBA", MaterialValueType.Float4);
+            _rgb = AddOutput("RGB", MaterialValueType.Float3);
+            _r = AddOutput("R", MaterialValueType.Float1);
+            _g = AddOutput("G", MaterialValueType.Float1);
+            _b = AddOutput("B", MaterialValueType.Float1);
+            _a = AddOutput("A", MaterialValueType.Float1);
+        }
+
+        public override string Title => "TextureCube Sample";
+
+        /// <summary>参照するキューブテクスチャ。データ側で bindless index へ解決される。</summary>
+        [ObservableProperty]
+        [DisplayName("Texture")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial HardAssetId<TextureCubeAsset> Texture { get; set; }
+
+        /// <summary>アドレスモード override(Inherit = クランプ。キューブは方向で引くので継ぎ目でしか効かない)。</summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Override")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureSamplerOverride SamplerOverride { get; set; }
+
+        /// <summary>フィルタ override(Inherit = Linear + 異方性)。</summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Filter")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureFilterOverride SamplerFilter { get; set; }
+
+        /// <summary>欄の役割(読み込み中・欠落のときの既定。Auto / Color = 灰・欠落はマゼンタ、Linear = 灰。法線のキューブは無い)。</summary>
+        [ObservableProperty]
+        [DisplayName("Sampler Kind")]
+        [Category("Texture")]
+        [ZnProperty]
+        public partial TextureSamplerKind SamplerKind { get; set; }
+
+        /// <summary>パラメータの永続的な同一性(<see cref="TextureSampleNode.ParameterId"/> と同じ規約)。</summary>
+        [Browsable(false)]
+        [ZnProperty]
+        public Guid ParameterId { get; set; }
+
+        // インスタンスの上書き(texture 種別)の対象に混ざらないよう別の種別にする(上書きは 2D 前提)。
+        string IParameterNode.ParameterKind => "textureCube";
+
+        /// <summary>表示名。生成シェーダには現れない。</summary>
+        [DisplayName("Name")]
+        [Category("Texture")]
+        [ZnProperty]
+        public string ParameterName { get; set; } = "TextureCube";
+
+        public override MaterialExpr Lower(IMaterialLowering lowering)
+        {
+            MaterialExpr direction = lowering.LowerConnectedInput(_direction) ?? new CallExpr("float3", new MaterialExpr[] { new ConstantExpr(0f), new ConstantExpr(0f), new ConstantExpr(1f) }, MaterialValueType.Float3) { Source = this };
+            if (direction.Type == MaterialValueType.Float1)
+            {
+                direction = new ConvertExpr(direction, MaterialValueType.Float3) { Source = this };
+            }
+            else if (direction.Type != MaterialValueType.Float3)
+            {
+                lowering.Error(this, $"TextureCube Sample: Direction は Float3 が要ります({direction.Type} が来ました)。");
+                direction = new CallExpr("float3", new MaterialExpr[] { new ConstantExpr(0f), new ConstantExpr(0f), new ConstantExpr(1f) }, MaterialValueType.Float3) { Source = this };
+            }
+            // 法線欄のキューブは無い = Normal 指定は Linear 扱い(既定のキューブは灰)。
+            TextureSamplerKind kind = SamplerKind == TextureSamplerKind.Normal ? TextureSamplerKind.Linear : SamplerKind;
+            if (kind == TextureSamplerKind.Auto)
+            {
+                kind = TextureSamplerKind.Color;
+            }
+            return new TextureSampleExpr(ParameterId, ParameterName, Texture.Value, direction, SamplerOverride, kind,
+                TextureSamplerOverride.Inherit, SamplerFilter, isCube: true) { Source = this };
+        }
+
+        public override MaterialExpr LowerOutput(NodePin outputPin, MaterialExpr baseExpr) =>
+            TextureOutputs.Swizzle(this, outputPin, baseExpr, _rgba, _rgb, _r, _g, _b, _a);
     }
 }

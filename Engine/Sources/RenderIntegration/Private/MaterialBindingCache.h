@@ -16,6 +16,7 @@ namespace zen
 	class MaterialCollectionResidency;
 	class MaterialCollectionBuffer;
 	class SubsurfaceProfileTable;
+	struct MaterialProductTexture;
 
 	/**
 	* マテリアル(Guid)→ 描画結線 {PSO, パラメータオフセット, RT 近似} の解決キャッシュ。
@@ -107,6 +108,9 @@ namespace zen
 		[[nodiscard]] uint32_t ResolveSubsurfaceProfileSlot(const Guid& guid, const ResMaterial& material);
 		/** 待ちの表へ登録する(通常の材質だけ。個体は走査で拾う)。 */
 		void RegisterWaitingOnTexture(const Guid& texture, const Guid& material, const ResMaterial& resource);
+		/** キューブ欄(TextureCube Sample)の結線 1 欄(PatchBlock の分岐。既定のキューブ・待ち・同期常駐)。 */
+		void PatchCubeTexture(const Guid& materialGuid, const ResMaterial& material, const MaterialProductTexture& ref,
+			const Guid& textureGuid, std::vector<std::byte>& block);
 		/** 結線を作って _bindings へ登録する(旧 Resolve の本体)。 */
 		MeshMaterialBinding BuildBinding(const Guid& guid, const ResMaterial& material);
 
