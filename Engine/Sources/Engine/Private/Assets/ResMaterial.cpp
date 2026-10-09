@@ -395,10 +395,11 @@ namespace zen
 		case static_cast<uint8_t>(MaterialBlendMode::Additive):    _blendMode = MaterialBlendMode::Additive; break;
 		case static_cast<uint8_t>(MaterialBlendMode::SingleLayerWater):
 			_blendMode = MaterialBlendMode::SingleLayerWater; break;
+		case static_cast<uint8_t>(MaterialBlendMode::Decal):       _blendMode = MaterialBlendMode::Decal; break;
 		default:                                                   _blendMode = MaterialBlendMode::Opaque; break;
 		}
-		// SingleLayerWater は半透明と同じ forward-only の chunk 構成(必須 = forward PS のみ)。
-		const bool translucent{ IsTranslucent() || IsWater() };
+		// SingleLayerWater・Decal は半透明と同じ forward-only の chunk 構成(必須 = forward PS のみ)。
+		const bool translucent{ IsTranslucent() || IsWater() || IsDecal() };
 
 		if (product.paramBlockChunk >= ctx.header.bulkChunks.size()
 			|| !ReadAssetBulkChunk(ctx.path, ctx.header.bulkChunks[product.paramBlockChunk], _paramBlock))

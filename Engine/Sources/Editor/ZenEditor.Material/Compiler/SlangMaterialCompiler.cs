@@ -63,6 +63,21 @@ namespace ZenEditor.Material.Compiler
     /// </summary>
     public sealed record MaterialCollectionBinding(string Field, AssetId Collection, string ParameterName);
 
+    /// <summary>
+    /// デカールが書く出力の組(Docs/Design/Decal.md §3.1)。値はシェーダの kDecalWrite*(ZnShaders.Shading.DecalMaterial)と一致させる。
+    /// </summary>
+    [System.Flags]
+    public enum DecalWrites
+    {
+        None = 0,
+        /// <summary>Base Color → G-Buffer0。</summary>
+        Color = 1,
+        /// <summary>Normal → G-Buffer1。</summary>
+        Normal = 2,
+        /// <summary>Roughness / Metallic → G-Buffer2 の RG(どちらかをつなぐと、つないでいない方はピンの既定値で書く)。</summary>
+        RoughnessMetallic = 4,
+    }
+
     public sealed class SlangCompileResult
     {
         public string Source { get; init; } = string.Empty;
@@ -100,6 +115,12 @@ namespace ZenEditor.Material.Compiler
 
         /// <summary>両面描画(出力ノードのプロパティ)。ソースには焼かれず product の flags へ載る(Foliage.md M1)。</summary>
         public bool TwoSided { get; init; }
+
+        /// <summary>
+        /// デカール(Blend Mode = Decal)が書く出力の組(<see cref="DecalWrites"/>)。つないだピンから決まり、デカールの PS の
+        /// writes 引数に焼かれる(つないでいない出力は書かない。Docs/Design/Decal.md §3.1)。デカール以外は None。
+        /// </summary>
+        public DecalWrites DecalWrites { get; init; }
 
         /// <summary>
         /// 表面の評価(evalSurface ほか頂点段以外)が読む画素の文脈(<see cref="SurfaceContextReads"/> の組)。
@@ -157,6 +178,9 @@ namespace ZenEditor.Material.Compiler
             MaterialParameterIds.Normalize(graph.Nodes);
             CollectNormalTextures(graph);
 
+            bool decal = graph.Output.BlendMode == MaterialBlendMode.Decal;
+            DecalWrites decalWrites = decal ? CheckDecalOutputs(graph) : DecalWrites.None;
+
             // Unlit はライティング入力(Base Color・Roughness・Metallic・Normal)と Alpha を使わない = lower しない(配線は保存したまま
             // 生成ソースから外す。無効表示のピンに繋がった壊れたノードで cook が落ちないように。GBufferEmissiveAoUnlit.md §2.5)。
             bool unlit = graph.Output.IsUnlitActive;
@@ -200,7 +224,7 @@ namespace ZenEditor.Material.Compiler
             // WPO は「接続時のみ」頂点ステージを出す(未接続の生成ソースは従来とバイト同一 =
             // 既存マテリアルの SourceHash/PSO を動かさない)。水は WPO 非対応(頂点変位はエンジン FFT)。
             MaterialExpr? positionOffset =
-                graph.Output.BlendMode == MaterialBlendMode.SingleLayerWater
+                graph.Output.BlendMode is MaterialBlendMode.SingleLayerWater or MaterialBlendMode.Decal
                     ? null
                     : LowerConnectedInput(graph.Output.PositionOffset);
             if (positionOffset != null)
@@ -284,6 +308,11 @@ namespace ZenEditor.Material.Compiler
             {
                 source += $"// BlendMode: {graph.Output.BlendMode}\n";
             }
+            // デカールは書く出力の組がエントリに焼かれる = 組が違えば PS が違う(SourceHash に含める)。
+            if (decal)
+            {
+                source += $"// BlendMode: Decal Writes: {(int)decalWrites}\n";
+            }
             ReportDuplicateDisplayNames();
             return new SlangCompileResult
             {
@@ -297,7 +326,9 @@ namespace ZenEditor.Material.Compiler
                 UsesVertexStage = positionOffset != null,
                 ContextReads = _contextReads,
                 // 両面は水以外(半透明も cull None + 裏面の法線反転。LitTranslucency.md §2.4)。
-                TwoSided = graph.Output.TwoSided && graph.Output.BlendMode != MaterialBlendMode.SingleLayerWater,
+                TwoSided = graph.Output.TwoSided
+                    && graph.Output.BlendMode is not (MaterialBlendMode.SingleLayerWater or MaterialBlendMode.Decal),
+                DecalWrites = decalWrites,
                 UsesSubsurface = graph.Output.IsSubsurfaceActive,
                 UsesSubsurfaceProfileSlot = graph.Output.IsSubsurfaceProfileActive,
                 SubsurfaceProfile = graph.Output.IsSubsurfaceProfileActive ? graph.Output.SubsurfaceProfile.Value : default,
@@ -385,6 +416,44 @@ namespace ZenEditor.Material.Compiler
                 NoteRead(direct.Index == 0 ? SurfaceContextReads.Uv0 : SurfaceContextReads.Uv1);
             }
             return true;
+        }
+
+        /// <summary>
+        /// デカール(Docs/Design/Decal.md §3.1)の出力の検査: 使えないピン(発光・頂点のオフセット・マスク・AO・シェーディングモデル固有・
+        /// 水専用)がつながっていたらエラー(黙って捨てない)。書く出力の組を返す(色 / 法線 / 粗さ・金属のどれもつないでいなければエラー)。
+        /// </summary>
+        private DecalWrites CheckDecalOutputs(MaterialGraph graph)
+        {
+            ZenEditor.Material.Model.Nodes.MaterialOutputNode output = graph.Output;
+            foreach (NodePin pin in output.Inputs)
+            {
+                if (graph.ConnectionTo(pin) != null && !output.IsInputUsable(pin))
+                {
+                    Error(output, $"デカールのマテリアルでは {pin.Name} ピンを使えません(使えるのは Base Color / Roughness / Metallic / Normal / Alpha)。");
+                }
+            }
+            if (output.ShadingModel != MaterialShadingModel.Default)
+            {
+                Error(output, "デカールのマテリアルはシェーディングモデルを持ちません(Shading Model は Default にしてください)。");
+            }
+            DecalWrites writes = DecalWrites.None;
+            if (graph.ConnectionTo(output.BaseColor) != null)
+            {
+                writes |= DecalWrites.Color;
+            }
+            if (graph.ConnectionTo(output.Normal) != null)
+            {
+                writes |= DecalWrites.Normal;
+            }
+            if (graph.ConnectionTo(output.Roughness) != null || graph.ConnectionTo(output.Metallic) != null)
+            {
+                writes |= DecalWrites.RoughnessMetallic;
+            }
+            if (writes == DecalWrites.None)
+            {
+                Error(output, "デカールのマテリアルが何も書きません(Base Color / Normal / Roughness / Metallic のどれかをつないでください)。");
+            }
+            return writes;
         }
 
         public void Error(MaterialNode? node, string message) =>

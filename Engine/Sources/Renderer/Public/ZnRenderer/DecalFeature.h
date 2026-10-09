@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRhi/RhiTypes.h> // rhi::PipelineHandle
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -10,8 +11,9 @@
 namespace zen
 {
 	/**
-	* デカール 1 個の記述(binder が component + transform から充填する純データ)。
-	* SRV は binder が bridge で解決済みの bindless index(未解決 = 0xFFFFFFFF。Renderer は Res* を知らない)。
+	* デカール 1 個の記述(binder が component + transform から充填する純データ。Docs/Design/Decal.md)。
+	* マテリアル(Blend Mode = Decal)は binder が bridge で結線済み: PSO 2 本(箱の外 / 内)とパラメータブロックの位置。
+	* PSO が無効のデカールは描かない(Renderer は Res* を知らない)。
 	*/
 	struct DecalDesc final
 	{
@@ -24,14 +26,15 @@ namespace zen
 		float angleFadeEndDeg{ 80.0f };
 		float tint[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
 		int32_t sortOrder{ 0 };          // 昇順=後勝ち(CPU ソートのみ。GPU レコードには載らない)
-		uint32_t albedoSrv{ 0xFFFFFFFFu };
-		uint32_t normalSrv{ 0xFFFFFFFFu };
-		uint32_t ormSrv{ 0xFFFFFFFFu };
+		rhi::PipelineHandle outsidePipeline{}; // カメラが箱の外: 表面 + 深度テスト(MaterialVertexPath::DecalOutside)
+		rhi::PipelineHandle insidePipeline{};  // カメラが箱の中: 裏面 + テストなし(MaterialVertexPath::DecalInside)
+		uint32_t paramOffset{ 0 };       // マテリアルのパラメータブロックの先頭(bytes)
+		uint32_t instanceSeed{ 0 };      // Per-Instance Random の種(メッシュと同じ規則 = MeshFeature::InstanceRandomSeedFrom)
 	};
 
 	/**
 	* GPU デカールレコード(112B。DecalPass が raw バッファで読む。レイアウトはシェーダ
-	* Decal.slang の LoadDecal と一致必須)。basis* はデカールローカル軸のワールド表現(投影 = -forward)。
+	* ZnShaders.Shading.DecalMaterial の LoadDecal と一致必須)。basis* はデカールローカル軸のワールド表現(投影 = -forward)。
 	*/
 	struct GpuDecal final
 	{
@@ -44,12 +47,12 @@ namespace zen
 		float basisForward[3];
 		float cosAngleEnd;    // cos(angleFadeEndDeg)
 		float halfExtents[3];
-		uint32_t albedoSrv;
-		float tint[4];
-		uint32_t normalSrv;
-		uint32_t ormSrv;
-		float _pad0;
+		uint32_t paramOffset;  // マテリアルのパラメータブロックの先頭(bytes)
+		float tint[4];         // マテリアルからは Vertex Color として見える
+		uint32_t instanceSeed; // Per-Instance Random の種
+		uint32_t _pad0;
 		float _pad1;
+		float _pad2;
 	};
 	static_assert(sizeof(GpuDecal) == 112);
 
@@ -59,6 +62,13 @@ namespace zen
 	};
 
 	using DecalHandle = dod::slot_map_key64<DecalEntry>;
+
+	/** Packed() と同じ並びの、デカールごとの PSO(マテリアルが替わる所で DecalPass が描画を分ける)。 */
+	struct DecalPipelines final
+	{
+		rhi::PipelineHandle outside{};
+		rhi::PipelineHandle inside{};
+	};
 
 	/**
 	* デカールの feature(Acquire/Update/Release ハンドル API。ライト/ReflectionProbe と同型)。
@@ -95,11 +105,18 @@ namespace zen
 			return Span<const GpuDecal>{ _packed.data(), _packed.size() };
 		}
 
+		/** Packed() と同じ並びの PSO。 */
+		[[nodiscard]] Span<const DecalPipelines> PackedPipelines() const noexcept
+		{
+			return Span<const DecalPipelines>{ _packedPipelines.data(), _packedPipelines.size() };
+		}
+
 		[[nodiscard]] uint32_t DecalCount() const noexcept { return static_cast<uint32_t>(_decals.size()); }
 
 	private:
 		dod::slot_map<DecalEntry> _decals{};
 		uint64_t _readyUpdatedFrame{ 0 };  // このフレームで作り直し済み(0 = 未実施。frameIndex + 1 を格納)
 		std::vector<GpuDecal> _packed{}; // sortOrder 昇順(描画順=合成順)
+		std::vector<DecalPipelines> _packedPipelines{}; // _packed と同じ並び
 	};
 }

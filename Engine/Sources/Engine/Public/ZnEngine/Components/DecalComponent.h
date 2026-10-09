@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Assets/Resource.h>
-#include <ZnEngine/Assets/ResTexture.h> // TResourcePtr<ResTexture> は kTypeId/基底に完全型が要る
+#include <ZnEngine/Assets/ResMaterial.h> // TResourcePtr<ResMaterial> は kTypeId/基底に完全型が要る
 #include <ZnCore/Math/Color.h>
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
@@ -11,23 +11,22 @@ namespace zen
 	/**
 	* デカール(deferred G-Buffer デカール)コンポーネント。エンティティ位置/回転(sibling
 	* TransformComponent)を中心とするボックスから**ローカル -Z 方向**へ投影し、G-Buffer の
-	* albedo / 法線 / roughness・metallic を書き換える(emissive は対象外=G-Buffer に置き場が無い)。
+	* 色 / 法線 / 粗さ・金属を書き換える(発光は対象外 = G-Buffer に置き場が無い)。Docs/Design/Decal.md。
 	*
-	* - テクスチャは albedo 必須級(alpha が形状マスク)、normal / ORM(occlusion-roughness-metallic)は任意。
-	*   未設定チャンネルは書き換えない。
+	* - 見た目はマテリアル(Blend Mode = Decal)のグラフで決まる。つないだ出力(Base Color / Normal / Roughness・Metallic)だけを
+	*   書き換え、不透明度 = Alpha ピン。マテリアル未設定・Decal 以外のマテリアルは描かない。
+	* - tint はマテリアルから Vertex Color として見える(a は不透明度にも掛かる)。
 	* - フェード: ボックス縁のエッジフェード(_edgeFade)+ 投影方向と面法線の角度フェード
 	*   (_angleFadeStart/_angleFadeEnd。側面への不自然な引き伸ばし防止)。
 	* - 重なりは _sortOrder 昇順で合成(後勝ち。Unity の Decal Projector と同じ意味論)。
-	* 描画側は Renderer の DecalFeature + DecalPass、結線は RenderSceneBinder::SyncDecal。
+	* 描画側は Renderer の DecalFeature + DecalPass、結線は DecalRenderBinder(VolumeBinders.cpp)。
 	*/
 	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Rendering/Decal")
 	class ZNENGINE_API DecalComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()
 	public:
-		[[nodiscard]] const TResourcePtr<ResTexture>& GetAlbedo() const noexcept { return _albedo; }
-		[[nodiscard]] const TResourcePtr<ResTexture>& GetNormal() const noexcept { return _normal; }
-		[[nodiscard]] const TResourcePtr<ResTexture>& GetOrm() const noexcept { return _orm; }
+		[[nodiscard]] const TResourcePtr<ResMaterial>& GetMaterial() const noexcept { return _material; }
 		[[nodiscard]] const Vector3f& GetExtents() const noexcept { return _extents; }
 		[[nodiscard]] const LinearColor& GetTint() const noexcept { return _tint; }
 		[[nodiscard]] float GetOpacity() const noexcept { return _opacity; }
@@ -36,9 +35,7 @@ namespace zen
 		[[nodiscard]] float GetAngleFadeEnd() const noexcept { return _angleFadeEnd; }
 		[[nodiscard]] int32_t GetSortOrder() const noexcept { return _sortOrder; }
 
-		void SetAlbedo(const TResourcePtr<ResTexture>& texture) { _albedo = texture; MarkChanged(); }
-		void SetNormal(const TResourcePtr<ResTexture>& texture) { _normal = texture; MarkChanged(); }
-		void SetOrm(const TResourcePtr<ResTexture>& texture) { _orm = texture; MarkChanged(); }
+		void SetMaterial(const TResourcePtr<ResMaterial>& material) { _material = material; MarkChanged(); }
 		void SetExtents(const Vector3f& extents) noexcept { _extents = extents; MarkChanged(); }
 		void SetTint(const LinearColor& tint) noexcept { _tint = tint; MarkChanged(); }
 		void SetOpacity(float opacity) noexcept { _opacity = opacity; MarkChanged(); }
@@ -48,23 +45,15 @@ namespace zen
 		void SetSortOrder(int32_t order) noexcept { _sortOrder = order; MarkChanged(); }
 
 	private:
-		// albedo(rgb=色、a=形状マスク)。未設定なら色は書き換えない(normal/ORM 専用デカール)。
+		// デカールのマテリアル(Blend Mode = Decal)。未設定・Decal 以外は描かない。
 		ZNPROPERTY()
-		TResourcePtr<ResTexture> _albedo{};
-
-		// タンジェント空間法線マップ(デカールローカル基底で解釈)。未設定なら法線は書き換えない。
-		ZNPROPERTY()
-		TResourcePtr<ResTexture> _normal{};
-
-		// occlusion-roughness-metallic(g=roughness / b=metallic)。未設定なら R/M は書き換えない。
-		ZNPROPERTY()
-		TResourcePtr<ResTexture> _orm{};
+		TResourcePtr<ResMaterial> _material{};
 
 		// ボックスのハーフエクステント(m)。z が投影の奥行き(ローカル -Z 方向へ投影)。
 		ZNPROPERTY()
 		Vector3f _extents{ 0.5f, 0.5f, 0.5f };
 
-		// albedo に乗算する色(a は不透明度に乗算)。
+		// デカールの色(マテリアルからは Vertex Color として見える。a は不透明度に乗算)。
 		ZNPROPERTY()
 		LinearColor _tint{ 1.0f, 1.0f, 1.0f, 1.0f };
 

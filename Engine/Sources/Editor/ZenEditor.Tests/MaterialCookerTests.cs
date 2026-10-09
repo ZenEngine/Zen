@@ -1069,6 +1069,41 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Cook_DecalGraph_EmitsDecalShaderOnly()
+        {
+            // Decal(Docs/Design/Decal.md §3.3): デカールのテンプレート(DecalMaterialPixelStage<GeneratedMaterial>)の PS だけが
+            // forward chunk に焼かれる(実コンパイル = 生成マテリアルとテンプレートの整合を保証)。メッシュの経路・影・RT の焼きは無い。
+            var graph = new MaterialGraph();
+            var color = new Vector3Node { X = 0.1f, Y = 0.08f, Z = 0.05f };
+            var rough = new ConstantNode { Value = 0.9f };
+            var alpha = new ConstantNode { Value = 0.6f };
+            graph.Add(color);
+            graph.Add(rough);
+            graph.Add(alpha);
+            graph.Connect(color.Outputs[0], graph.Output.BaseColor);
+            graph.Connect(rough.Outputs[0], graph.Output.Roughness);
+            graph.Connect(alpha.Outputs[0], graph.Output.Alpha);
+            graph.Output.BlendMode = MaterialBlendMode.Decal;
+
+            ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
+
+            Assert.Equal(2, header.BulkChunks.Count); // param / decal(forward chunk)のみ
+            Assert.Equal(5, cooked.BlendMode);
+            Assert.Equal(0xFFFFFFFFu, cooked.PixelShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ResolveShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.ShadowShaderChunk);
+            Assert.Equal(0xFFFFFFFFu, cooked.VertexShaderChunk);
+            Assert.Equal(1u, cooked.ForwardShaderChunk);
+
+            byte[] dxil = ReadBulk(header, (int)cooked.ForwardShaderChunk);
+            Assert.True(dxil.Length > 64);
+            Assert.Equal((byte)'D', dxil[0]);
+            Assert.Equal((byte)'X', dxil[1]);
+            Assert.Equal((byte)'B', dxil[2]);
+            Assert.Equal((byte)'C', dxil[3]);
+        }
+
+        [Fact]
         public void Cook_SingleLayerWaterGraph_EmitsWaterForwardShader()
         {
             // SingleLayerWater: 水テンプレート(OceanWaterPixelStage<GeneratedMaterial>)の PS だけが

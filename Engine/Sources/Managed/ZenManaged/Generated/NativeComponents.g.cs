@@ -429,25 +429,11 @@ public sealed class DecalComponent : Component
         NativeTypeId = typeId;
     }
 
-    /// <summary>_albedo(fieldId=0x6BD21187)。不在/型不一致は get=既定値・set=無視。</summary>
-    public ResourceRef Albedo
+    /// <summary>_material(fieldId=0xA75926B3)。不在/型不一致は get=既定値・set=無視。</summary>
+    public ResourceRef Material
     {
-        get { Native.GetResourceRef(this, 1808929159u, out ResourceRef v); return v; }
-        set => Native.SetResourceRef(this, 1808929159u, in value);
-    }
-
-    /// <summary>_normal(fieldId=0x58EA371D)。不在/型不一致は get=既定値・set=無視。</summary>
-    public ResourceRef Normal
-    {
-        get { Native.GetResourceRef(this, 1491744541u, out ResourceRef v); return v; }
-        set => Native.SetResourceRef(this, 1491744541u, in value);
-    }
-
-    /// <summary>_orm(fieldId=0xCBAE95FA)。不在/型不一致は get=既定値・set=無視。</summary>
-    public ResourceRef Orm
-    {
-        get { Native.GetResourceRef(this, 3417216506u, out ResourceRef v); return v; }
-        set => Native.SetResourceRef(this, 3417216506u, in value);
+        get { Native.GetResourceRef(this, 2807637683u, out ResourceRef v); return v; }
+        set => Native.SetResourceRef(this, 2807637683u, in value);
     }
 
     /// <summary>_extents(fieldId=0x64052CE3)。不在/型不一致は get=既定値・set=無視。</summary>

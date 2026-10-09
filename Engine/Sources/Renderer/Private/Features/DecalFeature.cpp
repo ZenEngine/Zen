@@ -37,13 +37,12 @@ namespace zen
 			record.halfExtents[0] = desc.halfExtents.GetX();
 			record.halfExtents[1] = desc.halfExtents.GetY();
 			record.halfExtents[2] = desc.halfExtents.GetZ();
-			record.albedoSrv = desc.albedoSrv;
+			record.paramOffset = desc.paramOffset;
 			record.tint[0] = desc.tint[0];
 			record.tint[1] = desc.tint[1];
 			record.tint[2] = desc.tint[2];
 			record.tint[3] = desc.tint[3];
-			record.normalSrv = desc.normalSrv;
-			record.ormSrv = desc.ormSrv;
+			record.instanceSeed = desc.instanceSeed;
 			return record;
 		}
 	}
@@ -74,21 +73,34 @@ namespace zen
 		}
 		_readyUpdatedFrame = frameIndex + 1;
 
-		// sortOrder 昇順の (order, desc*) 対を作ってから GPU レコード化する(安定した合成順)。
-		std::vector<std::pair<int32_t, const DecalDesc*>> ordered{};
+		// sortOrder 昇順(安定)。同じ sortOrder の中は PSO でまとめる(同じ sortOrder 同士の重なりの順は元々決まっていない
+		// = 並べ替えても意味は変わらない。マテリアルの替わり目が減る = DecalPass の描画の分割が減る)。PSO の無いデカールは描かない。
+		std::vector<const DecalDesc*> ordered{};
 		ordered.reserve(_decals.size());
 		for (const DecalEntry& entry : _decals)
 		{
-			ordered.emplace_back(entry.desc.sortOrder, &entry.desc);
+			if (entry.desc.outsidePipeline.IsValid() && entry.desc.insidePipeline.IsValid())
+			{
+				ordered.push_back(&entry.desc);
+			}
 		}
-		std::stable_sort(ordered.begin(), ordered.end(),
-			[](const auto& a, const auto& b) { return a.first < b.first; });
+		std::stable_sort(ordered.begin(), ordered.end(), [](const DecalDesc* a, const DecalDesc* b)
+		{
+			if (a->sortOrder != b->sortOrder)
+			{
+				return a->sortOrder < b->sortOrder;
+			}
+			return a->outsidePipeline.index < b->outsidePipeline.index;
+		});
 
 		_packed.clear();
+		_packedPipelines.clear();
 		_packed.reserve(ordered.size());
-		for (const auto& [order, desc] : ordered)
+		_packedPipelines.reserve(ordered.size());
+		for (const DecalDesc* desc : ordered)
 		{
 			_packed.push_back(BuildGpuRecord(*desc));
+			_packedPipelines.push_back(DecalPipelines{ desc->outsidePipeline, desc->insidePipeline });
 		}
 	}
 }

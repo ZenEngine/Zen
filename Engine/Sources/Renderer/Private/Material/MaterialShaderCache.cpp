@@ -35,6 +35,9 @@ namespace zen
 				return VertexEntry{ "Passes.EffectMesh", "VsEffectMesh" };
 			case MaterialVertexPath::ParticleRibbon: // エフェクトの粒の帯
 				return VertexEntry{ "Passes.EffectRibbon", "VsEffectRibbon" };
+			case MaterialVertexPath::DecalOutside: // デカールの箱(インスタンス描画)
+			case MaterialVertexPath::DecalInside:
+				return VertexEntry{ "Passes.Decal", "VsDecalBox" };
 			case MaterialVertexPath::ShadowDepth:    // VS は Standard と共用(b1=ライト viewProj 差し替え規約)
 			case MaterialVertexPath::ShadowDistance: // 同上(面ごとの 90° 透視 viewProj)
 			case MaterialVertexPath::TranslucentForward: // VS は Standard と共用(頂点変換は不透明と同一)
@@ -272,6 +275,42 @@ namespace zen
 			desc.numColorTargets = 1;
 			desc.colorFormats[0] = rhi::TextureFormat::R16_Float;
 			desc.depthFormat = rhi::TextureFormat::D32_Float;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
+		if (path == MaterialVertexPath::DecalOutside || path == MaterialVertexPath::DecalInside)
+		{
+			// デカール(Docs/Design/Decal.md): G-Buffer 0〜2 へ Load 合成。RT0 / RT2 = ストレートアルファブレンド(RT の alpha は温存 =
+			// baseColor.a のシェーディングモデルの印を壊さない)、RT2 は RG(粗さ / 金属)だけ(b/a のクリアコートには触らない)。
+			// RT1(oct 法線)はハードウェアで混ぜられない = PS が混ぜて全書き。深度は read-only(書かない)。
+			for (const uint32_t target : { 0u, 2u })
+			{
+				desc.blend[target].blendEnable = true;
+				desc.blend[target].srcColor = rhi::BlendFactor::SrcAlpha;
+				desc.blend[target].dstColor = rhi::BlendFactor::InvSrcAlpha;
+				desc.blend[target].colorOp = rhi::BlendOp::Add;
+				desc.blend[target].srcAlpha = rhi::BlendFactor::Zero;
+				desc.blend[target].dstAlpha = rhi::BlendFactor::One;
+				desc.blend[target].alphaOp = rhi::BlendOp::Add;
+			}
+			desc.blend[2].writeMask = 0x3;
+			if (path == MaterialVertexPath::DecalOutside)
+			{
+				desc.raster.cullMode = rhi::CullMode::Back;
+				desc.depthStencil.depthTestEnable = true;
+				desc.depthStencil.depthCompareOp = rhi::CompareOp::GreaterEqual; // reverse-Z
+			}
+			else
+			{
+				desc.raster.cullMode = rhi::CullMode::Front;
+				desc.depthStencil.depthTestEnable = false;
+			}
+			desc.depthStencil.depthWriteEnable = false;
+			desc.numColorTargets = 3;
+			desc.colorFormats[0] = kGBufferBaseColorFormat;
+			desc.colorFormats[1] = kGBufferNormalFormat;
+			desc.colorFormats[2] = kGBufferRoughnessMetallicFormat;
+			desc.depthFormat = kGBufferDepthFormat;
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}

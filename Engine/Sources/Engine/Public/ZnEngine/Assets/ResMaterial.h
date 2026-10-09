@@ -272,6 +272,13 @@ namespace zen
 			return _blendMode == MaterialBlendMode::SingleLayerWater;
 		}
 
+		/** デカール(Docs/Design/Decal.md)か。chunk 構成は半透明と同じ forward-only(forward chunk = デカールの PS)。
+		* DecalComponent のマテリアル参照からのみ消費される(メッシュには描かれない)。 */
+		[[nodiscard]] bool IsDecal() const noexcept
+		{
+			return _blendMode == MaterialBlendMode::Decal;
+		}
+
 		/** 生成ソースのハッシュ(PSO 共有キー。blob 内 view)。既定マテリアルは空。 */
 		[[nodiscard]] std::string_view SourceHash() const noexcept { return _sourceHash; }
 

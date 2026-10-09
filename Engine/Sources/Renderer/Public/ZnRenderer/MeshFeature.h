@@ -124,6 +124,14 @@ namespace zen
 		*/
 		bool water{ false };
 		/**
+		* デカール(Blend Mode = Decal。Docs/Design/Decal.md)か。true のマテリアルはメッシュの経路を持たない(pipeline 無効)。
+		* DecalComponent の結線が decalOutsidePipeline / decalInsidePipeline と paramOffset を使う。
+		*/
+		bool decal{ false };
+		/** デカールの PSO(カメラが箱の外 = MaterialVertexPath::DecalOutside / 中 = DecalInside)。decal のときだけ有効。 */
+		rhi::PipelineHandle decalOutsidePipeline{};
+		rhi::PipelineHandle decalInsidePipeline{};
+		/**
 		* 半透明 forward の PSO(MaterialVertexPath::TranslucentForward。premultiplied +
 		* depth read-only GreaterEqual)。translucent のときのみ有効。water のときは WaterForward の PSO。
 		*/

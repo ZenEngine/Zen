@@ -143,7 +143,8 @@ namespace ZenEditor.Material.Model.Nodes
 
         /// <summary>Unlit が実際に効く組み合わせか(水以外。半透明も forward が emissive だけを出す = LitTranslucency.md §2.3)。</summary>
         public bool IsUnlitActive =>
-            ShadingModel == MaterialShadingModel.Unlit && BlendMode != MaterialBlendMode.SingleLayerWater;
+            ShadingModel == MaterialShadingModel.Unlit
+            && BlendMode != MaterialBlendMode.SingleLayerWater && BlendMode != MaterialBlendMode.Decal;
 
         /// <summary>Unlit を G-Buffer に描くか(Opaque / Masked。印 224 と G-Buffer3 の色)。</summary>
         public bool IsUnlitGBuffer =>
@@ -151,7 +152,8 @@ namespace ZenEditor.Material.Model.Nodes
 
         /// <summary>マテリアル AO が消費される組み合わせか(水・Unlit 以外。半透明は環境光に掛ける)。</summary>
         public bool IsAmbientOcclusionUsable =>
-            BlendMode != MaterialBlendMode.SingleLayerWater && ShadingModel != MaterialShadingModel.Unlit;
+            BlendMode != MaterialBlendMode.SingleLayerWater && BlendMode != MaterialBlendMode.Decal
+            && ShadingModel != MaterialShadingModel.Unlit;
 
         /// <summary>
         /// 両面描画(Foliage.md M1)。cook は生成ソースを変えず product の flags(bit0)に載せる =
@@ -210,6 +212,11 @@ namespace ZenEditor.Material.Model.Nodes
             if (waterPin)
             {
                 return false; // 水専用ピンは他モードで未使用
+            }
+            if (BlendMode == MaterialBlendMode.Decal)
+            {
+                // デカール: 色・粗さ・金属・法線・不透明度(Alpha)だけ(Docs/Design/Decal.md)。
+                return pin == BaseColor || pin == Roughness || pin == Metallic || pin == Normal || pin == Alpha;
             }
             if (pin == SubsurfaceThickness)
             {

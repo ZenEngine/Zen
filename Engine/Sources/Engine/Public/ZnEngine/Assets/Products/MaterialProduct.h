@@ -159,6 +159,9 @@ namespace zen
 		/** SingleLayerWater(海洋の水マテリアル)。forward chunk に水テンプレート PS が焼かれ、
 		* OceanComponent のマテリアル参照からのみ消費される(通常メッシュに貼ると診断マゼンタ)。 */
 		SingleLayerWater = 4,
+		/** デカール(Docs/Design/Decal.md)。forward chunk にデカールの PS(DecalMaterialPixelStage)が焼かれ、
+		* DecalComponent のマテリアル参照からのみ消費される(メッシュには描かれない)。 */
+		Decal = 5,
 	};
 
 	/**

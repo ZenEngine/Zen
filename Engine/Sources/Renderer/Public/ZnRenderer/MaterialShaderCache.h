@@ -62,6 +62,13 @@ namespace zen
 		// MaterialSurfaceBakeComputeStage<M> の CS。cook 産・全ブレンドモード)。消費 = RtSurfaceBakeCache。既定 PSO は無い
 		// (焼く CS が無いマテリアルは焼かず、RT は解析の値のまま)。
 		SurfaceBake,
+		// デカール(Blend Mode = Decal。Docs/Design/Decal.md)。VS はエンジン共有(Passes.Decal / VsDecalBox = 箱のインスタンス描画)、
+		// PS は DecalMaterialPixelStage<M> の cook 産。ターゲットは G-Buffer の 0〜2(色・法線・粗さ/金属)+ read-only 深度。
+		// RT0 / RT2 はアルファブレンド(RT2 は RG だけ)、法線は PS が混ぜて全書き。既定 PSO は無い(PS の無いデカールは描かない)。
+		// Outside = カメラが箱の外: 表面 + 深度テスト GreaterEqual(reverse-Z。完全に隠れた画素は early-Z で棄てる)。
+		DecalOutside,
+		// Inside = カメラが箱の中(表面が near でクリップされる): 裏面 + 深度テストなし。
+		DecalInside,
 		Count,
 	};
 

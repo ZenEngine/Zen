@@ -32,5 +32,12 @@ namespace ZenEditor.Material.Model
         /// 消費される(通常メッシュに貼ると診断マゼンタ)。cook は forward chunk だけを焼く。
         /// </summary>
         SingleLayerWater = 4,
+
+        /// <summary>
+        /// デカール(Docs/Design/Decal.md)。DecalComponent のマテリアルに使い、G-Buffer の色・法線・粗さ/金属を
+        /// 箱の投影で書き換える。使うピンは Base Color / Roughness / Metallic / Normal / Alpha(不透明度)で、
+        /// **つないだ出力だけを書く**(つないでいない出力は元のまま)。cook はデカールの PS だけを焼く(product 上は forward chunk)。
+        /// </summary>
+        Decal = 5,
     }
 }

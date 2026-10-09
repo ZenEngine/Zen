@@ -369,6 +369,19 @@ namespace zen
 		//      水は通常メッシュに貼られても安全: 生成 PS(OceanWaterPixelStage)がスロット magic
 		//      不一致で診断マゼンタを返す(bindless の誤参照へ踏み込まない)。海(OceanFeature)側は
 		//      この binding の forwardPipeline / paramOffset を SyncOcean 経由で流用する。
+		if (material.IsDecal())
+		{
+			// デカール(Docs/Design/Decal.md): 箱の外 / 中の 2 本だけを結線(forward chunk = デカールの PS)。メッシュの経路は作らない
+			// (pipeline 無効 = メッシュに貼られても G-Buffer・影・半透明のどのリストにも載らない)。cook 失敗 = 無効のまま = 描かない。
+			binding.decal = true;
+			binding.decalOutsidePipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ForwardPixelShader(), MaterialVertexPath::DecalOutside);
+			binding.decalInsidePipeline = _shaders.GetOrCreate(material.SourceHash(),
+				material.ForwardPixelShader(), MaterialVertexPath::DecalInside);
+			_bindings.emplace(guid, binding);
+			_resources.EvictCpuBulk(materialId);
+			return binding;
+		}
 		if (material.IsWater())
 		{
 			// 水面: WaterForward(深度 + velocity MRT)の PSO だけを結線。cook 失敗 = 無効のまま(海側が組み込み

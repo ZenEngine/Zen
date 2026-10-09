@@ -5,7 +5,6 @@
 #include <ZnRenderer/VolumetricFogFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
 #include <ZnRenderer/DecalFeature.h>
-#include <ZnRenderer/TextureRenderResource.h> // デカール直参照テクスチャの SRV 解決
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/DecalComponent.h>
@@ -198,37 +197,8 @@ namespace zen
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
-				binding.textureIds.clear();
-				bool unresolved{ false };
-
-				// テクスチャ直参照 → bindless SRV。staleness 規則はメッシュと同じ(正本を引いて component へ
-				// 書き戻し=reload 追従、未ロードは unresolved マーク=Ready 通知で再同期)。
-				// 未解決チャンネルは InvalidBindlessIndex のまま=シェーダがそのチャンネルを書かない。
-				const auto resolveTexture = [&](TResourcePtr<ResTexture> texture, auto&& writeBack) -> uint32_t
-				{
-					if (!texture.GetResourceId().IsValid())
-					{
-						return rhi::InvalidBindlessIndex; // 参照なし(チャンネル未使用)
-					}
-					binding.textureIds.push_back(texture.GetResourceId());
-					TResourcePtr<ResTexture> fresh{ _context.resources.TryGet<ResTexture>(ResourceId{ texture.GetResourceId() }) };
-					if (fresh && fresh.Get() != texture.Get())
-					{
-						texture = std::move(fresh);
-						writeBack(texture);
-					}
-					else if (!fresh && !texture)
-					{
-						unresolved = true; // ロード要求はルート側の責務(Ready 通知の再同期で完成)
-						return rhi::InvalidBindlessIndex;
-					}
-					const uint32_t srv{ texture ? _context.bridge.ResolveTexture(*texture) : rhi::InvalidBindlessIndex };
-					if (srv == rhi::InvalidBindlessIndex)
-					{
-						unresolved = true; // CPU ピクセル未着/GPU 化失敗 → Ready 通知/再登録で再試行
-					}
-					return srv;
-				};
+				binding.materialId = component.GetMaterial().GetResourceId();
+				binding.unresolved = false;
 
 				DecalDesc desc{};
 				desc.position = state.translation;
@@ -244,14 +214,42 @@ namespace zen
 				desc.tint[2] = tint.GetB();
 				desc.tint[3] = tint.GetA();
 				desc.sortOrder = component.GetSortOrder();
-				desc.albedoSrv = resolveTexture(component.GetAlbedo(),
-					[&](const TResourcePtr<ResTexture>& texture) { component.SetAlbedo(texture); });
-				desc.normalSrv = resolveTexture(component.GetNormal(),
-					[&](const TResourcePtr<ResTexture>& texture) { component.SetNormal(texture); });
-				desc.ormSrv = resolveTexture(component.GetOrm(),
-					[&](const TResourcePtr<ResTexture>& texture) { component.SetOrm(texture); });
+				desc.instanceSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw); // メッシュと同じ規則
 
-				binding.unresolved = unresolved;
+				// ---- デカールのマテリアル(Blend Mode = Decal。Docs/Design/Decal.md)。未設定・未 Ready・Decal 以外 = 描かない
+				//      (PSO 無効のまま = DecalFeature が並べない)。staleness 規則はメッシュ・海と同じ(正本を引き、差し替わったら書き戻す。
+				//      未ロードは Ready 通知で再同期。ロードの要求はルート側の責務)。
+				if (binding.materialId.IsValid())
+				{
+					const ResourceId materialId{ binding.materialId };
+					TResourcePtr<ResMaterial> fresh{ _context.resources.TryGet<ResMaterial>(materialId) };
+					if (!fresh)
+					{
+						binding.unresolved = true;
+					}
+					else
+					{
+						if (fresh.Get() != component.GetMaterial().Get())
+						{
+							component.SetMaterial(fresh);
+						}
+						if (fresh->IsDecal())
+						{
+							const MeshMaterialBinding materialBinding{ _context.bridge.ResolveMaterial(*fresh) };
+							desc.outsidePipeline = materialBinding.decalOutsidePipeline;
+							desc.insidePipeline = materialBinding.decalInsidePipeline;
+							desc.paramOffset = materialBinding.paramOffset;
+						}
+						else if (_nonDecalWarned != materialId)
+						{
+							_nonDecalWarned = materialId; // 毎同期のスパムを避けて 1 回だけ
+							ZEN_LOG(LogRenderSceneBinder, Warning,
+								u8"Decal のマテリアルが Blend Mode = Decal ではありません(このデカールは描きません): guid={Guid}",
+								fresh.GetResourceId().ToString().GetData());
+						}
+					}
+				}
+
 				if (binding.decal == DecalHandle{})
 				{
 					binding.decal = _feature.AcquireDecal(desc);
@@ -289,12 +287,12 @@ namespace zen
 					switch (change.kind)
 					{
 					case RenderAssetChange::Kind::Ready:
-						// 初回解決待ちのデカール**のみ**(mesh 側は material の Ready が別途届く設計)。
-						affected = change.typeId == ResTexture::kTypeId && binding.unresolved
-							&& ContainsGuid(binding.textureIds, change.id);
+						// 初回解決待ちのデカール**のみ**。
+						affected = change.typeId == ResMaterial::kTypeId && binding.unresolved && binding.materialId == change.id;
 						break;
 					case RenderAssetChange::Kind::Reloaded:
-						affected = change.typeId == ResTexture::kTypeId && ContainsGuid(binding.textureIds, change.id);
+						// マテリアルの差し替え・結線の破棄(テクスチャの到着で引き直す等)= パラメータの位置・PSO が変わりうる。
+						affected = change.typeId == ResMaterial::kTypeId && binding.materialId == change.id;
 						break;
 					case RenderAssetChange::Kind::PathRegistered:
 						affected = binding.unresolved;
@@ -313,11 +311,12 @@ namespace zen
 				DecalHandle decal{};
 				bool unresolved{ false };
 				uint64_t entityRaw{ 0 };
-				std::vector<Guid> textureIds{}; // 直参照テクスチャ(albedo/normal/orm)
+				Guid materialId{};
 			};
 
 			const RenderBindContext& _context;
 			DecalFeature& _feature;
+			ResourceId _nonDecalWarned{}; // Decal でないマテリアルの警告を出した material id(1 回だけ)
 			std::unordered_map<uint64_t, State> _bindings{};
 		};
 	}

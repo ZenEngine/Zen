@@ -5,6 +5,7 @@
 #include "../../GBuffer/DecalPass.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
+#include <ZnRenderer/MaterialSystem.h> // デカールのマテリアルのパラメータバッファ
 #include <ZnRenderer/RenderScene.h> // ユニティ再グループで露呈した include 漏れ(DecalPass::AddPass が RenderScene の完全型を要る)
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -37,7 +38,8 @@ namespace zen
 		{
 			return;
 		}
-		_decalPass->AddPass(ctx.graph, gbufferProduct.textures, ctx.view, ctx.scene->GetDecalFeature(), ctx.frameIndex);
+		_decalPass->AddPass(ctx.graph, gbufferProduct.textures, ctx.view, ctx.scene->GetDecalFeature(),
+			ctx.scene->GetMaterialSystem().GraphRef(ctx.graph), ctx.frameIndex);
 	}
 
 }

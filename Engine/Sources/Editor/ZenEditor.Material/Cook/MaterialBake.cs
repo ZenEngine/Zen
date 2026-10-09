@@ -129,6 +129,9 @@ namespace ZenEditor.Material.Cook
         // SingleLayerWater のエントリ(OceanWaterPixelStage。product 上は forward chunk に載る)。
         public const string WaterEntryPoint = "PsMaterialWater";
 
+        // デカールのエントリ(DecalMaterialPixelStage。product 上は forward chunk に載る。Docs/Design/Decal.md)。
+        public const string DecalEntryPoint = "PsMaterialDecal";
+
         // レイトレのヒット面を UV 空間に焼く CS(MaterialSurfaceBakeComputeStage。Docs/Design/RtSurfaceBake.md)。全ブレンドモードで焼く。
         public const string SurfaceBakeEntryPoint = "CsMaterialSurfaceBake";
 
@@ -229,6 +232,39 @@ namespace ZenEditor.Material.Cook
                 out List<ZenEditor.Generated.Cpp.MaterialProductTextureData> textures,
                 out List<ZenEditor.Generated.Cpp.MaterialProductCollectionRefData> collections,
                 out uint subsurfaceProfileOffset);
+
+            // ---- Decal: デカールの PS だけを焼く(product 上は forward chunk = ランタイムのロード契約は半透明と同じ forward-only。
+            //      メッシュの経路・影・RT の焼きは持たない。Docs/Design/Decal.md §3.3)。
+            if (compiled.BlendMode == MaterialBlendMode.Decal)
+            {
+                byte[]? decalDxil = CompileCached(ComposeDecalShaderSource(compiled), DecalEntryPoint, out string decalLog);
+                if (decalDxil == null)
+                {
+                    errors = new[] { $"Material decal PS のコンパイルに失敗: {decalLog}" };
+                    return false;
+                }
+                result = new MaterialBakeResult
+                {
+                    Compiled = compiled,
+                    ParamBlock = paramBlock,
+                    Parameters = parameters,
+                    Textures = textures,
+                    Collections = collections,
+                    SubsurfaceProfileOffset = subsurfaceProfileOffset,
+                    PixelShader = null,
+                    ResolveShader = null,
+                    ForwardShader = decalDxil,
+                    SurfaceBakeShader = null,
+                    Warnings = new List<string>(),
+                    ShadowShader = null,
+                    ShadowDistanceShader = null,
+                    VisBufferMaskShader = null,
+                    VertexShader = null,
+                    SourceHash = AssetHash.OfStringHex(compiled.Source),
+                };
+                errors = Array.Empty<string>();
+                return true;
+            }
 
             // ---- SingleLayerWater: 水テンプレート PS だけを焼く(product 上は forward chunk =
             //      ランタイムのロード契約は半透明と同じ forward-only。WPO 非対応 = 頂点変位はエンジン FFT)。
@@ -1023,6 +1059,24 @@ namespace ZenEditor.Material.Cook
             sb.AppendLine($"float4 {ParticleEntryPoint}(EffectParticleVsOut input) : SV_Target0");
             sb.AppendLine("{");
             sb.AppendLine($"    return EffectParticleMaterialPixelStage<{compiled.MaterialTypeName}>(input, {(additive ? "true" : "false")});");
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// デカール用 PS ソースを組み立てる。エンジンテンプレート(DecalMaterialPixelStage)が箱の投影・フェード・G-Buffer への合成を持ち、
+        /// 生成マテリアルは表面の値だけを返す。書く出力の組(コンパイラがつないだピンから決めた値)を引数に焼く。
+        /// </summary>
+        private static string ComposeDecalShaderSource(SlangCompileResult compiled)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("import ZnShaders.Shading.DecalMaterial;");
+            sb.Append(compiled.Source);
+            sb.AppendLine();
+            sb.AppendLine("[shader(\"pixel\")]");
+            sb.AppendLine($"DecalPsOut {DecalEntryPoint}(DecalVsOut input)");
+            sb.AppendLine("{");
+            sb.AppendLine($"    return DecalMaterialPixelStage<{compiled.MaterialTypeName}>(input, {(int)compiled.DecalWrites}u);");
             sb.AppendLine("}");
             return sb.ToString();
         }
