@@ -12,7 +12,9 @@
 
 struct ShadowReceiverConstants
 {
-    float4x4 reprojMatrix[4]; // cascadeViewProj × invMainViewProj(メイン NDC+depth → カスケード clip)
+    // CPU フィット: cascadeViewProj × invMainViewProj(メイン NDC+depth → カスケード clip)。
+    // GPU フィット SDSM(cascadeFitSrv 有効): [0] = invMainViewProj だけ(カスケード行列はフィットバッファ)。
+    float4x4 reprojMatrix[4];
     uint sceneDepthSrv;       // シーン深度(R32_Float・reverse-Z。0 = 空)
     uint sceneWidth;
     uint sceneHeight;
@@ -20,8 +22,9 @@ struct ShadowReceiverConstants
     uint4 receiverUavs;       // カスケード別 R32_Uint UAV(InterlockedMax 先。asuint(z) 単調)
     uint4 receiverFloatUavs;  // カスケード別 R32_Float UAV(SPD ソース用の変換先)
     uint cascadeCount;
+    // GPU フィット SDSM のフィットバッファ(ShadowCascadeFit.slang。カスケードごと 256B・+0 に viewProj の列 4 本)。0xFFFFFFFF = CPU フィット。
+    uint cascadeFitSrv;
     // C++ ミラー(Matrix44f = alignas16)と sizeof を一致させる 16B 境界パディング。
-    uint pad0;
     uint pad1;
     uint pad2;
 };
@@ -60,9 +63,32 @@ void CsReceiverScatter(uint3 tid : SV_DispatchThreadID)
     }
     const float2 uv = (float2(tid.xy) + 0.5) / float2(gShadowReceiver.sceneWidth, gShadowReceiver.sceneHeight);
     const float4 ndcPos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    const bool fitMode = gShadowReceiver.cascadeFitSrv != 0xFFFFFFFFu;
+    float3 positionWorld = float3(0.0, 0.0, 0.0);
+    if (fitMode)
+    {
+        // GPU フィット: ワールドへ戻してから、フィットバッファのカスケード行列(列 4 本)で投影する。
+        const float4 world = mul(gShadowReceiver.reprojMatrix[0], ndcPos);
+        if (world.w <= 0.0)
+        {
+            return;
+        }
+        positionWorld = world.xyz / world.w;
+    }
     for (uint c = 0; c < gShadowReceiver.cascadeCount; ++c)
     {
-        const float4 clip = mul(gShadowReceiver.reprojMatrix[c], ndcPos);
+        float4 clip;
+        if (fitMode)
+        {
+            ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gShadowReceiver.cascadeFitSrv;
+            const uint base = c * 256; // ShadowCascadeFit.slang の kCascadeBlockBytes
+            clip = asfloat(fit.Load4(base + 0)) * positionWorld.x + asfloat(fit.Load4(base + 16)) * positionWorld.y
+                + asfloat(fit.Load4(base + 32)) * positionWorld.z + asfloat(fit.Load4(base + 48));
+        }
+        else
+        {
+            clip = mul(gShadowReceiver.reprojMatrix[c], ndcPos);
+        }
         if (clip.w <= 0.0)
         {
             continue; // メイン射影の同次除算前係数が合成されている(透視メインビューでは w = 元の視深度)

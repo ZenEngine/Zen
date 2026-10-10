@@ -286,6 +286,7 @@ namespace zen
 		base.viewForward = view.viewForward;                  // 平行投影のコーンカリング視線
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
 		base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;  // シャドウ = ortho 標準 Z の HZB 判定
+		base.occlusionCurrentFrame = view.occlusionCurrentFrame ? 1u : 0u; // 受光面の再投影 = 今フレームの HZB
 		// 真 SDSM(GPU フィット): 平面/lodScale はフィットバッファから読む。SRV index はパス内で確定
 		// (下で Read)。0xFFFFFFFF = 無効(生成構造体はゼロ初期化なので明示必須。0 は有効な index)。
 		const bool cascadeFit{ view.cascadeFit.IsValid() };
@@ -703,6 +704,7 @@ namespace zen
 			base.viewForward = view.viewForward;
 			base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u;
 			base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;
+			base.occlusionCurrentFrame = view.occlusionCurrentFrame ? 1u : 0u;
 			base.cascadeFitSrv = 0xFFFFFFFFu;
 			base.cascadeFitOffsetBytes = view.cascadeFitOffsetBytes;
 			std::memcpy(&base.prevViewProj, &view.prevViewProj, sizeof(base.prevViewProj));

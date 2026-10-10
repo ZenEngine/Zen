@@ -83,6 +83,9 @@ namespace zen
 		// **Max 縮小**の Hi-Z(タイル最遠 = 最大値)を渡すこと。prevViewProj = 前フレームのカスケード
 		// viewProj(SDSM/スナップで毎フレーム動く=リプロジェクションで吸収)。
 		bool occlusionOrtho{ false };
+		// true = hzb は**今フレーム**のもの(影の受光面の再投影)。遮蔽の判定に今フレームの変換を使い、cascadeFit があれば
+		// 球を投影する行列もフィットバッファから読む。false = 前フレームの HZB(履歴二相)= 前フレームの変換と prevViewProj。
+		bool occlusionCurrentFrame{ false };
 		// このビットが立つインスタンスを不可視扱いで除外する(instance flags と AND)。今は全ビューが 0
 		// (かつてシャドウビューが Masked 入りインスタンスを除外していたが、Masked はスロット単位の分担になった =
 		// Docs/Design/MeshletShadowMasked.md §3.1)。

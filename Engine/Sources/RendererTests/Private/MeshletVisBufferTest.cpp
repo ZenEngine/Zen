@@ -173,6 +173,141 @@ namespace zen::test
 				return binding;
 			}
 
+			// 受光面の再投影のテスト共通の入力。fitBuffer が有効なら GPU フィット SDSM の経路(散布・カリングともカスケード行列を
+			// フィットバッファの fitCascade 区画から読む。CPU の prevViewProj には単位行列を入れ、読んでいないことを確かめる)。
+			struct ReceiverReprojRun final
+			{
+				Matrix44f mainViewProj{};
+				Vector3f mainCameraPos{ 0.0f, 0.0f, -2.0f };
+				const MeshletScene* receiverScene{ nullptr };
+				const MeshletScene* casterScene{ nullptr };
+				Matrix44f lightViewProj{};
+				float lodScale{ 0.0f };
+				rhi::BufferHandle fitBuffer{};
+				uint32_t fitCascade{ 0 };
+				bool currentFrame{ true };
+				bool reproject{ true };
+				bool multiView{ false }; // 本番の CSM と同じ一括カリング(AddMultiViewPasses)で回す
+			};
+
+			/**
+			* メインビューで受光面だけを描いた深度を作り、受光面 HZB を積み(CascadedShadowRenderer::AddReceiverHzbPasses)、
+			* キャスターを影のカリングに通して counters の先頭 16B({可視インスタンス, 予約スロット, 生存クラスタ, -})を返す。
+			*/
+			// survivors が非 null なら、生き残ったクラスタのインスタンス番号(昇順)も返す(個数が同じでも入れ替わりを見逃さない)。
+			[[nodiscard]] std::array<uint32_t, 4> RunReceiverReproj(const ReceiverReprojRun& run, const uint32_t mainRes, const uint32_t shadowRes,
+				std::vector<uint32_t>* survivors = nullptr)
+			{
+				MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+				VisBufferPass mainRaster{ *_device, *_shaders, *_psoCache };
+				CascadedShadowRenderer shadowRenderer{ *_device, *_shaders, *_psoCache };
+				shadowRenderer.Settings().resolution = shadowRes;
+				RenderGraph graph{ *_device, *_pool };
+
+				MeshletCullViewParams mainCullView{};
+				BuildMeshletFrustumPlanes(run.mainViewProj, mainCullView.frustumPlanes);
+				mainCullView.cameraPos = run.mainCameraPos;
+				mainCullView.lodScale = 0.5f * static_cast<float>(mainRes);
+				mainCullView.lodPixelThreshold = 0.0f;
+				const MeshletCullOutputs mainCull{ cull.AddPasses(graph, *run.receiverScene, mainCullView) };
+				const VisBufferOutput mainVis{ mainRaster.AddPass(graph, mainRes, mainRes, *run.receiverScene, mainCull, run.mainViewProj) };
+
+				const bool fitMode{ run.fitBuffer.IsValid() };
+				const RGBufferHandle fit{ fitMode
+					? graph.ImportBuffer(u8"ReceiverReprojFit", run.fitBuffer, _device->GetBufferDesc(run.fitBuffer),
+						rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute)
+					: RGBufferHandle{} };
+				MeshletShadowContext context{};
+				context.occlusionReproject = true;
+				context.sceneDepth = mainVis.depth;
+				context.sceneWidth = mainRes;
+				context.sceneHeight = mainRes;
+				context.invMainViewProj = run.mainViewProj.InverseFast();
+				const uint32_t hzbIndex{ fitMode ? run.fitCascade : 0u };
+				const CascadedShadowRenderer::ReceiverHzbSet receivers{ shadowRenderer.AddReceiverHzbPasses(graph, context,
+					hzbIndex + 1, fitMode ? nullptr : &run.lightViewProj, fit) };
+				EXPECT_TRUE(receivers.valid && receivers.hzb[hzbIndex].IsValid()) << "受光面 HZB が積まれていない";
+
+				MeshletCullViewParams view{};
+				BuildMeshletShadowFrustumPlanes(run.lightViewProj, view.frustumPlanes);
+				view.orthoLod = true;
+				view.coneCullEnabled = false;
+				view.lodScale = run.lodScale;
+				view.lodPixelThreshold = 0.0f;
+				if (fitMode)
+				{
+					view.cascadeFit = fit;
+					view.cascadeFitOffsetBytes = run.fitCascade * 256u;
+				}
+				if (run.reproject)
+				{
+					view.hzb = receivers.hzb[hzbIndex];
+					view.hzbWidth = receivers.hzbDim;
+					view.hzbHeight = receivers.hzbDim;
+					view.hzbMipCount = receivers.hzbLevels;
+					view.occlusionEnabled = true;
+					view.occlusionOrtho = true;
+					view.occlusionMinHzbTexels = 4; // 小解像度では粗い mip の保守化を外す
+					view.prevViewProj = fitMode ? Matrix44f::Identity : run.lightViewProj;
+					view.occlusionCurrentFrame = run.currentFrame;
+				}
+				MeshletCullOutputs out{};
+				if (run.multiView)
+				{
+					MeshletCullOutputs outs[1]{};
+					cull.AddMultiViewPasses(graph, *run.casterScene, Span<const MeshletCullViewParams>{ &view, 1 }, outs);
+					out = outs[0];
+				}
+				else
+				{
+					out = cull.AddPasses(graph, *run.casterScene, view);
+				}
+
+				// readback: [counters 16B | 密な可視リスト capacity × 8B({instanceIndex, meshletIndex})]。
+				const uint64_t listBytes{ static_cast<uint64_t>(out.capacity) * 8 };
+				const uint64_t totalBytes{ 16 + listBytes };
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = totalBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ReceiverReprojReadback" }) };
+				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ReceiverReprojReadback", readback,
+					rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CopyData
+				{
+					RGBufferReadAccess counters{};
+					RGBufferReadAccess list{};
+				};
+				graph.AddComputePass<CopyData>(u8"ReceiverReprojCopy",
+					[&](ComputePassBuilder& builder, CopyData& data)
+					{
+						data.counters = builder.Read(out.counters, rhi::PipelineAccess::CopySrc);
+						data.list = builder.Read(out.visibleList, rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, listBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+						ctx.CopyBuffer(readback, 16, registry.GetBuffer(data.list), 0, listBytes);
+					});
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+				const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+				std::array<uint32_t, 4> counters{};
+				std::memcpy(counters.data(), bytes, 16);
+				if (survivors != nullptr)
+				{
+					survivors->clear();
+					const uint32_t live{ (std::min)(counters[2], out.capacity) };
+					const auto* entries{ reinterpret_cast<const uint32_t*>(bytes + 16) };
+					for (uint32_t i = 0; i < live; ++i)
+					{
+						survivors->push_back(entries[i * 2]);
+					}
+					std::sort(survivors->begin(), survivors->end());
+				}
+				_device->DestroyBuffer(readback);
+				return counters;
+			}
+
 			/**
 			* 互いに別のリゾルブ PSO(= 別バケット)を持つ既定マテリアルの結線を count 個作る
 			* (バケット index を押し上げてバケット数の上限を突く用。PSO はキャッシュが所有)。
@@ -1072,7 +1207,7 @@ namespace zen::test
 
 		// 実運用相当のパースペクティブ(HW テストと同じ規約)。中央に 1 枚のクアッド。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -1314,7 +1449,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -1432,7 +1567,7 @@ namespace zen::test
 		// SwRasterMatchesHwRaster と同じ既知の front-facing カメラ。**回転は向きを保つ**のでクアッドを
 		// X 軸で傾けても前面のまま = 巻き方向の再調整不要。傾け + near 近傍へ寄せて near をまたがせる。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -1539,7 +1674,7 @@ namespace zen::test
 		// この単体クアッドは画面の ~13% を覆い occlusion の「粗い mip 保守化」に掛かるため、テストは
 		// occlusionMinHzbTexels を小さくして保守化を無効化する(実シーンは 1 オブジェクト = 多数の小 meshlet)。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -2490,7 +2625,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -2611,7 +2746,7 @@ namespace zen::test
 		const auto makeViewProj = [](float cameraX)
 		{
 			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f),
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi),
 				Vector3f{ cameraX, 0.0f, -2.0f }) };
 			const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
@@ -3492,7 +3627,7 @@ namespace zen::test
 
 		// メインカメラ(既存テストと同じ姿勢)。受光面クアッド(scale 20 = 画面全体・plane z=0.5)だけを描く。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f mainViewProj{ viewToClip * worldToView };
@@ -3613,6 +3748,187 @@ namespace zen::test
 		casterMeshes.ReleaseMesh(behindCaster);
 		receiverMeshes.ReleaseMesh(receiver);
 		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* 受光面の再投影(r.Shadow.Meshlet.Occlusion 2)を **GPU フィット SDSM の経路**で動かす(Docs/Design/ShadowReceiverReprojectionGpuFit.md):
+	* 散布(CsReceiverScatter)と遮蔽判定(IsOccludedByHzb)がカスケード行列をフィットバッファから読み、CPU の行列で動かした結果と一致する。
+	* 読み方の誤り(列の転置・区画の取り違え)を見逃さないよう、光を傾け、受光面は画面の半分(x >= 0)だけ、キャスターは中心から外し、
+	* フィットバッファのカスケード 0 の区画には別の行列を入れてカスケード 1 を使う。
+	* キャスター 4 枚: A = 受光面の奥 / B = 受光面の手前で影が見えている受光面に落ちる / C = 手前だが影が受光面の無い所へ落ちる /
+	* D = 影が右下へ落ちる(行列の x と y を取り違えると受光面が上半分に化けて採否が変わる)。カスケード 0 の区画の行列は大きくずらす。
+	* 消えるもの・残るものの両方がある(自明でない)ことを前提にして、GPU フィットの経路が CPU の行列の経路と一致することを確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowReceiverReprojectionReadsGpuFitCascade)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowReprojFitQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kMainRes{ 64 };
+		constexpr uint32_t kShadowRes{ 64 };
+		constexpr float kOrthoRadius{ 3.0f };
+		constexpr float kFarZ{ 12.0f };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f mainViewProj{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) * cameraToWorld.InverseFast() };
+
+		MeshFeature receiverMeshes{ *_device };
+		const MeshHandle receiver{ receiverMeshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 10.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f{ 5.0f, 0.0f, 0.0f })) }; // z=0.5・x∈[0,10]
+		MeshletScene receiverScene{ *_device };
+		receiverScene.Update(receiverMeshes);
+
+		MeshFeature casterMeshes{ *_device };
+		const auto acquireCaster = [&](const Vector3f& position)
+		{
+			return casterMeshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.4f, 0.4f, 1.0f }, Quaternion::Identity, position));
+		};
+		const MeshHandle casterA{ acquireCaster(Vector3f{ 0.7f, 0.3f, 4.0f }) };    // z=4.5 受光面の奥(傾いた受光面の深さの幅より十分奥)
+		const MeshHandle casterB{ acquireCaster(Vector3f{ 0.7f, 0.3f, -1.5f }) };   // z=-1.0 影は (1.15, 0.6) 付近の受光面へ
+		const MeshHandle casterC{ acquireCaster(Vector3f{ -2.0f, -0.3f, -1.5f }) }; // z=-1.0 影は x≈-1.5(受光面なし・見えている受光面から十分離す)
+		const MeshHandle casterD{ acquireCaster(Vector3f{ 0.9f, -1.0f, -1.5f }) };  // z=-1.0 影は右下(右半分の受光面には落ちるが、x と y を取り違えた上半分には落ちない)
+		MeshletScene casterScene{ *_device };
+		casterScene.Update(casterMeshes);
+
+		// 光は 2 通り: 傾けた光(プローブ側の読み方 = 転置・区画の取り違えを検出)と、軸に沿った光(受光面の右半分がそのまま
+		// 影マップの片側になる = 散布側で x と y の列を取り違えると受光面が化けて C・D の採否が変わる)。
+		const float lodScale{ static_cast<float>(kShadowRes) / (2.0f * kOrthoRadius) };
+		for (const Vector3f& lightDirection : { Vector3f{ 0.3f, 0.2f, 1.0f }, Vector3f{ 0.0f, 0.0f, 1.0f } })
+		{
+			const bool tilted{ lightDirection.GetX() != 0.0f };
+			SCOPED_TRACE(tilted ? "tilted light" : "axis-aligned light");
+			// 右手系の基底(エンジンと同じ作り)。
+			const Vector3f forward{ lightDirection.NormalizedUnsafe() };
+			const Vector3f right{ Vector3f::Cross(forward, Vector3f{ 0.0f, 1.0f, 0.0f }).NormalizedUnsafe() };
+			const Vector3f up{ Vector3f::Cross(right, forward) };
+			const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
+			const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ) * MakeLightView(right, up, back, forward * -6.0f) };
+			const Matrix44f wrongViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+				* MakeLightView(right, up, back, forward * -6.0f + right * 4.0f + up * 4.0f) };
+
+			// フィットバッファ(ShadowCascadeFit.slang のレイアウト: カスケードごと 256B。+0 viewProj / +72 lodScale / +80 平面 6 枚)。
+			std::vector<uint8_t> fitBytes(1024, 0);
+			const auto writeBlock = [&](const uint32_t cascade, const Matrix44f& viewProj)
+			{
+				uint8_t* block{ fitBytes.data() + cascade * 256 };
+				std::memcpy(block, &viewProj, 64);
+				std::memcpy(block + 72, &lodScale, 4);
+				float planes[6][4]{};
+				BuildMeshletShadowFrustumPlanes(viewProj, planes);
+				std::memcpy(block + 80, planes, sizeof(planes));
+			};
+			writeBlock(0, wrongViewProj);
+			writeBlock(1, lightViewProj);
+			const rhi::BufferHandle fitBuffer{ _device->CreateBuffer({ .sizeInBytes = fitBytes.size(),
+				.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly,
+				.debugName = u8"ShadowReprojFitBuffer" }) };
+			{
+				const rhi::BufferHandle staging{ _device->CreateBuffer({ .sizeInBytes = fitBytes.size(),
+					.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ShadowReprojFitStaging" }) };
+				std::memcpy(_device->GetMappedAddress(staging), fitBytes.data(), fitBytes.size());
+				rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+				context->CopyBuffer(fitBuffer, 0, staging, 0, fitBytes.size());
+				context->Barrier(rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::SrvCompute);
+				rhi::CommandContext* contexts[]{ context };
+				_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+				_device->DestroyBuffer(staging);
+			}
+
+			ReceiverReprojRun run{};
+			run.mainViewProj = mainViewProj;
+			run.receiverScene = &receiverScene;
+			run.casterScene = &casterScene;
+			run.lightViewProj = lightViewProj;
+			run.lodScale = lodScale;
+			ReceiverReprojRun offRun{ run };
+			offRun.reproject = false;
+			const std::array<uint32_t, 4> off{ RunReceiverReproj(offRun, kMainRes, kShadowRes) };
+			std::vector<uint32_t> cpuSurvivors{};
+			const std::array<uint32_t, 4> cpu{ RunReceiverReproj(run, kMainRes, kShadowRes, &cpuSurvivors) };
+			run.fitBuffer = fitBuffer;
+			run.fitCascade = 1;
+			std::vector<uint32_t> fitSurvivors{};
+			const std::array<uint32_t, 4> fit{ RunReceiverReproj(run, kMainRes, kShadowRes, &fitSurvivors) };
+			EXPECT_EQ(off[2], 4u) << "前提: 遮蔽なしなら 4 枚とも残る";
+			// 前提: 結果が自明でない(受光面の再投影で消えるものと残るものがある)。傾けた光では受光面の深さが影マップ上で斜めに変わり、
+			// 粗い HZB は保守側(残す側)に倒れるので、個々のキャスターの採否は配置の細部に依存する = CPU の経路を基準にする。
+			EXPECT_LT(cpu[2], off[2]) << "前提: CPU の行列の受光面の再投影で 1 枚も消えない";
+			EXPECT_GT(cpu[2], 0u) << "前提: CPU の行列の受光面の再投影で全部消えた(受光面 HZB が空)";
+			if (!tilted)
+			{
+				// 軸に沿った光: A(奥)と C(影が受光面の無い所)が消え、B と D(影が右半分の受光面)が残る。
+				EXPECT_EQ(cpuSurvivors, (std::vector<uint32_t>{ 1u, 3u })) << "前提: 軸に沿った光では B と D だけが残るはず";
+			}
+			EXPECT_EQ(fit[0], cpu[0]) << "GPU フィットの経路で可視インスタンス数が CPU の行列の経路と違う(行列の読み方・区画の誤り)";
+			EXPECT_EQ(fit[2], cpu[2]) << "GPU フィットの経路で生存クラスタ数が CPU の行列の経路と違う(行列の読み方・区画の誤り)";
+			EXPECT_EQ(fitSurvivors, cpuSurvivors) << "GPU フィットの経路で残ったキャスターが CPU の行列の経路と違う(行列の読み方・区画の誤り)";
+			// 本番の CSM と同じ一括カリング(AddMultiViewPasses)でも同じ結果(定数の受け渡しの漏れを検出)。
+			run.multiView = true;
+			std::vector<uint32_t> multiSurvivors{};
+			(void)RunReceiverReproj(run, kMainRes, kShadowRes, &multiSurvivors);
+			EXPECT_EQ(multiSurvivors, cpuSurvivors) << "一括カリング(AddMultiViewPasses)の GPU フィットの経路で残ったキャスターが違う";
+			_device->DestroyBuffer(fitBuffer);
+		}
+
+		casterMeshes.ReleaseMesh(casterD);
+		casterMeshes.ReleaseMesh(casterC);
+		casterMeshes.ReleaseMesh(casterB);
+		casterMeshes.ReleaseMesh(casterA);
+		receiverMeshes.ReleaseMesh(receiver);
+	}
+
+	/**
+	* 受光面の再投影はキャスターを**今フレームの位置**で判定する(受光面 HZB は今フレームのもの)。前フレームは受光面の奥(影が見えない)・
+	* 今フレームは受光面の手前へ動いたキャスターが残ること。前フレームの位置で判定すると消える(= 修正前の不具合。前提として確かめる)。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowReceiverReprojectionUsesCurrentCasterPosition)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowReprojMoveQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kRes{ 64 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		MeshFeature receiverMeshes{ *_device };
+		const MeshHandle receiver{ receiverMeshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		MeshletScene receiverScene{ *_device };
+		receiverScene.Update(receiverMeshes);
+
+		// 前フレーム: 受光面の奥(z=4.0)。今フレーム: 受光面とライトの間(z=-2.0)。
+		MeshFeature casterMeshes{ *_device };
+		const MeshHandle caster{ casterMeshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 3.5f })) };
+		casterMeshes.EndFrame(); // 前フレームの変換を確定させる
+		casterMeshes.SetTransform(caster,
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.5f }));
+		MeshletScene casterScene{ *_device };
+		casterScene.Update(casterMeshes);
+
+		ReceiverReprojRun run{};
+		run.mainViewProj = Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) * cameraToWorld.InverseFast();
+		run.receiverScene = &receiverScene;
+		run.casterScene = &casterScene;
+		run.lightViewProj = MakeOrthoStandardZ(2.0f, 10.0f)
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f });
+		run.lodScale = static_cast<float>(kRes) / 4.0f;
+		run.currentFrame = false;
+		const std::array<uint32_t, 4> prevPosition{ RunReceiverReproj(run, kRes, kRes) };
+		run.currentFrame = true;
+		const std::array<uint32_t, 4> currentPosition{ RunReceiverReproj(run, kRes, kRes) };
+		EXPECT_EQ(prevPosition[2], 0u) << "前提: 前フレームの位置(受光面の奥)で判定すると消える";
+		EXPECT_EQ(currentPosition[2], 1u) << "今フレームは受光面の手前に来たキャスターが消えた(前フレームの位置で判定している)";
+		run.multiView = true; // 本番の CSM と同じ一括カリングでも今フレームの位置で判定する
+		const std::array<uint32_t, 4> multiCurrent{ RunReceiverReproj(run, kRes, kRes) };
+		EXPECT_EQ(multiCurrent[2], 1u) << "一括カリング(AddMultiViewPasses)で今フレームの位置の印が渡っていない";
+
+		casterMeshes.ReleaseMesh(caster);
+		receiverMeshes.ReleaseMesh(receiver);
 	}
 
 	/**
@@ -4111,7 +4427,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -4246,7 +4562,7 @@ namespace zen::test
 
 		// 実カメラ相当(既存テストと同じ姿勢)。ジッタ 0・prevViewProj = viewProj(カメラ静止)。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -4395,7 +4711,7 @@ namespace zen::test
 
 		// 既存テストと同じ実カメラ姿勢(全インスタンスがフラスタム内)。
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f viewProj{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f)
 			* cameraToWorld.InverseFast() };
 
@@ -4637,7 +4953,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -4760,7 +5076,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
@@ -5983,7 +6299,7 @@ namespace zen::test
 		_uploads->Flush();
 
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
 		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f /*60°*/, 1.0f, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };

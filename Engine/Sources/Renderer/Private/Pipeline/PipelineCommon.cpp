@@ -48,7 +48,7 @@ namespace zen
 	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
 		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
 		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
-		u8"フォワード半透明への影は落とせない・GPU フィット SDSM 時は無効)");
+		u8"フォワード半透明への影は落とせない。GPU フィット SDSM でも動く。1 は GPU フィット SDSM 時は無効)");
 	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
 	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
 		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0");

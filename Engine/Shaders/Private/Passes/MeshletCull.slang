@@ -113,7 +113,9 @@ struct MeshletCullConstants
     // 寄与カリング: 投影した境界球の直径(px。ortho は lodScale 換算 = 影テクセル)がこれ未満のインスタンス / クラスタを描かない
     // (画素にほとんど寄与しない。<=0 で無効)。影のビューが使う。メインビューは 0。
     float minContributionPx;
-    uint _padMeshes1;
+    // 1 = 遮蔽の HZB が**今フレーム**のもの(影の受光面の再投影。r.Shadow.Meshlet.Occlusion 2): 球は今フレームの変換で作り、
+    // GPU フィット SDSM(cascadeFitSrv)なら行列もフィットバッファから読む。0 = 前フレームの HZB(履歴二相)= 前フレームの変換と prevViewProj。
+    uint occlusionCurrentFrame;
     uint _padMeshes2;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
@@ -303,8 +305,18 @@ bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
     // 正射影メインビュー(orthoLod=1・occlusionOrtho=0)は reverse-Z の平行投影版(w=1 なので透視版の
     // near 深度式が使えない)。判定の向き・HZB(Min 縮小)は透視と同じ。
     const bool ortho = gMeshletCull.occlusionOrtho != 0;
+    // 球を投影する行列: 今フレームの HZB(受光面の再投影)かつ GPU フィット SDSM なら、フィットバッファのカスケード行列
+    // (列 4 本 @ +0。影のラスタの TransformToLightClip と同じ = mul(M, p) が列の線形結合になるよう転置して組む)。
+    float4x4 probeViewProj = gMeshletCull.prevViewProj;
+    if (ortho && gMeshletCull.occlusionCurrentFrame != 0 && UseCascadeFit())
+    {
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.cascadeFitSrv;
+        const uint base = gMeshletCull.cascadeFitOffsetBytes;
+        probeViewProj = transpose(float4x4(asfloat(fit.Load4(base + 0)), asfloat(fit.Load4(base + 16)),
+            asfloat(fit.Load4(base + 32)), asfloat(fit.Load4(base + 48))));
+    }
     const HzbProbeSetup setup = ortho
-        ? ComputeHzbProbeOrtho(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+        ? ComputeHzbProbeOrtho(probeViewProj, centerWorld, radiusWorld,
             gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
             gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
         : (gMeshletCull.orthoLod != 0
@@ -484,8 +496,10 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     if (gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
     {
         const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
-        const float3 centerPrevWorld = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
-        const float radiusPrevWorld = (instance.boundsCenterRadius.w + windSlack) * prevXf.maxScale;
+        // 今フレームの HZB(受光面の再投影)なら今フレームの球(前フレームの位置だと、動いて受光面の手前に来た物の影が消える)。
+        const bool currentFrame = gMeshletCull.occlusionCurrentFrame != 0;
+        const float3 centerPrevWorld = currentFrame ? centerWorld : TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
+        const float radiusPrevWorld = currentFrame ? radiusWorld : (instance.boundsCenterRadius.w + windSlack) * prevXf.maxScale;
         HzbProbe instanceProbe;
         // ページ化メッシュはインスタンス単位の遮蔽で落とさない(クラスタ単位の要求は遮蔽の前に出す契約。MeshStreaming.md §5.4)。
         // インスタンスはスレッドごとに違う = ハンドルは wave 内で一様でない(nonuniform 必須)。
@@ -739,9 +753,11 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
 
         // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。
         // 静的シーンでは現 transform と一致するが、動体は前フレーム位置で prev HZB に写っている。
-        const float3 centerPrevWorld = TransformPointPrev(prevXf, boundsLocal.xyz);
-        const float radiusPrevWorld = (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound))
-            * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
+        // 今フレームの HZB(受光面の再投影。occlusionCurrentFrame)なら今フレームの球(視錐台と同じ centerWorld / radiusWorld)。
+        const bool currentFrame = gMeshletCull.occlusionCurrentFrame != 0;
+        const float3 centerPrevWorld = currentFrame ? centerWorld : TransformPointPrev(prevXf, boundsLocal.xyz);
+        const float radiusPrevWorld = currentFrame ? radiusWorld
+            : (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound)) * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
         HzbProbe probe;
         const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
         // 単相(deferred 無し・非 debug): occluded は即カリング。二相/debug は下で振り分け(deferred/赤塗り)。

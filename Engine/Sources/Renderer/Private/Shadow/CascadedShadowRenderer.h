@@ -124,7 +124,9 @@ namespace zen
 		* 公開はテスト用(通常は AddPasses が内部で呼ぶ)。
 		*/
 		[[nodiscard]] ReceiverHzbSet AddReceiverHzbPasses(RenderGraph& graph,
-			const MeshletShadowContext& meshlet, uint32_t cascadeCount, const Matrix44f* cascadeViewProj);
+			const MeshletShadowContext& meshlet, uint32_t cascadeCount, const Matrix44f* cascadeViewProj,
+			RGBufferHandle cascadeFit = {});
+		// cascadeFit が有効(GPU フィット SDSM)なら cascadeViewProj は使わず(null 可)、カスケード行列をフィットバッファから読む。
 
 	private:
 		/** SDSM リソース(初回使用時に遅延生成。パイプライン = 1 viewport 専属なので単一)。 */

@@ -28,6 +28,13 @@ namespace zen
 {
 	namespace shadowgen = generated::targets::windows_dx12;
 
+	namespace
+	{
+		// カスケードごとの深度パスの名前(GPU 時間をカスケード別に見るため。rendergraph.dump / stats.GPU)。
+		constexpr const char8_t* kCascadePassNames[ShadowOutput::kCascadeCount]{
+			u8"ShadowCascade0", u8"ShadowCascade1", u8"ShadowCascade2", u8"ShadowCascade3" };
+	}
+
 	CascadedShadowRenderer::CascadedShadowRenderer(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
@@ -412,18 +419,25 @@ namespace zen
 			output.nearPlane = nearPlane;
 			output.count = ShadowOutput::kCascadeCount; // フィット CS は常に 4 カスケード書く
 
-			// GPU フィットは履歴二相/受光面再投影とも非対応(行列が CPU に無い)= 常にマルチビュー融合可。
+			// GPU フィットは履歴二相に非対応(前フレームの行列の対を CPU で持つ作り)= 常にマルチビュー融合可。
+			// 受光面の再投影(mode 2)は対応: 散布もカリングもカスケード行列をフィットバッファから読む
+			// (Docs/Design/ShadowReceiverReprojectionGpuFit.md)。
 			MeshletCullOutputs gpuFitCullOutputs[ShadowOutput::kCascadeCount]{};
 			if (meshlet != nullptr)
 			{
 				// async: カリングチェーン全体を compute キューへ(フィットバッファ/インスタンスの読みは
 				// 追跡宣言済み = upload/フィット CS との edge は RenderGraph が張る)。
 				const RenderGraph::AsyncComputeScope asyncScope{ graph, meshlet->asyncCompute };
+				ReceiverHzbSet receivers{};
+				if (meshlet->occlusionReproject)
+				{
+					receivers = AddReceiverHzbPasses(graph, *meshlet, output.count, nullptr, output.fitBuffer);
+				}
 				MeshletCullViewParams cullViews[ShadowOutput::kCascadeCount]{};
 				for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
 				{
 					cullViews[cascade] = BuildCascadeCullView(*meshlet, cascade, output.cascades[cascade],
-						output.fitBuffer, nullptr);
+						output.fitBuffer, receivers.valid ? &receivers : nullptr);
 				}
 				meshlet->cullPass->AddMultiViewPasses(graph, *meshlet->scene,
 					Span<const MeshletCullViewParams>{ cullViews, output.count }, gpuFitCullOutputs);
@@ -464,7 +478,7 @@ namespace zen
 					RGBufferReadAccess fit{}; // b1 root CBV(レガシー packet)+ MS のフィット読み
 				};
 				const GpuFitShadowPassData& pass{ graph.AddRasterPass<GpuFitShadowPassData>(
-					u8"ShadowCascade",
+					kCascadePassNames[cascade],
 					[&](RasterPassBuilder& builder, GpuFitShadowPassData& passData)
 					{
 						passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap),
@@ -650,7 +664,7 @@ namespace zen
 				MeshletShadowDraw meshletDraw{};
 			};
 			const ShadowPassData& pass{ graph.AddRasterPass<ShadowPassData>(
-				u8"ShadowCascade",
+				kCascadePassNames[cascade],
 				[&](RasterPassBuilder& builder, ShadowPassData& passData)
 				{
 					passData.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
@@ -735,7 +749,8 @@ namespace zen
 			cullView.occlusionEnabled = true;
 			cullView.occlusionOrtho = true;
 			cullView.occlusionMinHzbTexels = meshlet.occlusionMinHzbTexels;
-			cullView.prevViewProj = cascadeData.viewProj; // 受光面 HZB は**今フレーム**のカスケード空間
+			cullView.prevViewProj = cascadeData.viewProj; // 受光面 HZB は**今フレーム**のカスケード空間(GPU フィットではフィットバッファ)
+			cullView.occlusionCurrentFrame = true;        // キャスターも今フレームの位置で判定する
 		}
 		return cullView;
 	}
@@ -835,10 +850,12 @@ namespace zen
 
 	CascadedShadowRenderer::ReceiverHzbSet CascadedShadowRenderer::AddReceiverHzbPasses(
 		RenderGraph& graph, const MeshletShadowContext& meshlet, const uint32_t cascadeCount,
-		const Matrix44f* cascadeViewProj)
+		const Matrix44f* cascadeViewProj, const RGBufferHandle cascadeFit)
 	{
 		ReceiverHzbSet set{};
-		if (cascadeCount == 0 || !meshlet.sceneDepth.IsValid() || meshlet.sceneWidth == 0 || meshlet.sceneHeight == 0)
+		const bool fitMode{ cascadeFit.IsValid() };
+		if (cascadeCount == 0 || !meshlet.sceneDepth.IsValid() || meshlet.sceneWidth == 0 || meshlet.sceneHeight == 0
+			|| (!fitMode && cascadeViewProj == nullptr))
 		{
 			return set;
 		}
@@ -878,15 +895,18 @@ namespace zen
 		}
 
 		// 再投影行列(カスケード clip ← メイン NDC+depth)を CPU で合成(シェーダは 1 mul)。
+		// GPU フィットではカスケード行列が CPU に無い: [0] = invMainViewProj だけ渡し、シェーダがワールドへ戻して
+		// フィットバッファのカスケード行列で投影する。
 		Matrix44f reproj[ShadowOutput::kCascadeCount]{};
 		for (uint32_t c{ 0 }; c < count; ++c)
 		{
-			reproj[c] = cascadeViewProj[c] * meshlet.invMainViewProj;
+			reproj[c] = fitMode ? meshlet.invMainViewProj : cascadeViewProj[c] * meshlet.invMainViewProj;
 		}
 
 		struct ReceiverPassData
 		{
 			RGTextureSRV sceneDepth{};
+			RGBufferReadAccess cascadeFit{};
 			RGTextureUAV uintUav[ShadowOutput::kCascadeCount]{};
 			RGTextureUAV floatUav[ShadowOutput::kCascadeCount]{};
 		};
@@ -900,6 +920,7 @@ namespace zen
 			constants.sceneHeight = sceneH;
 			constants.receiverDim = receiverDim;
 			constants.cascadeCount = cascades;
+			constants.cascadeFitSrv = 0xFFFFFFFFu; // 0 は有効な index = 明示的に無効(散布パスだけがフィットで上書き)
 			for (uint32_t c{ 0 }; c < cascades; ++c)
 			{
 				constants.receiverUavs[c] = registry.GetUavIndex(data.uintUav[c]);
@@ -928,6 +949,10 @@ namespace zen
 			[&](ComputePassBuilder& builder, ReceiverPassData& data)
 			{
 				data.sceneDepth = builder.Read(graph.CreateSRV(meshlet.sceneDepth), rhi::PipelineAccess::SrvCompute);
+				if (fitMode)
+				{
+					data.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvCompute); // フィット CS → 散布の依存
+				}
 				for (uint32_t c{ 0 }; c < count; ++c)
 				{
 					data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
@@ -945,6 +970,10 @@ namespace zen
 				constants.reprojMatrix[2] = m2;
 				constants.reprojMatrix[3] = m3;
 				constants.sceneDepthSrv = registry.GetSrvIndex(data.sceneDepth);
+				if (data.cascadeFit.IsValid())
+				{
+					constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit);
+				}
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.Dispatch((sceneW + 7) / 8, (sceneH + 7) / 8, 1);
