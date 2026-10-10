@@ -197,13 +197,177 @@ def recipe_base_01_06_rma(info, tex):
     return g.spec()
 
 
+WATER_WPO_NOISE = "/Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/LowResBlurredNoise.LowResBlurredNoise"
+WATER_FOAM_NOISE = "/Engine/MapTemplates/TilingNoise05.TilingNoise05"
+# mf_ChaosMotion_01_01: 同じテクスチャを 4 か所(ずらし)から 4 方向(±0.1, ±0.1)× Time × Speed に流して足し、Divisor(既定 0.25)を掛ける
+CHAOS_TAPS = [((0.0, 0.0), (0.1, 0.1)), ((0.4181, 0.3548), (-0.1, -0.1)),
+              ((0.864861, 0.148384), (-0.1, 0.1)), ((0.65134, 0.751638), (0.1, -0.1))]
+
+
+def mask2(g, x, r, gch):
+    nid = g.node("ComponentMask", R=r, G=gch, B=False, A=False)
+    g.link(nid + ".In", x)
+    return nid + ".Out"
+
+
+def unary_node(g, type_, x):
+    nid = g.node(type_)
+    g.link(nid + ".X", x)
+    return nid + ".Out"
+
+
+def vec2_param(g, name, value, first):
+    """UE の VectorParameter を 2 成分ずつ使う(R,G = 1 つ目 / B,A = 2 つ目)ものを Zen の Vector2 定数で写す。"""
+    v = color(value)
+    x, y = (v[0], v[1]) if first else (v[2], v[3])
+    return g.node("Vector2", X=x, Y=y) + ".Out"
+
+
+def chaos_motion(g, sample, uv, time, speed):
+    """mf_ChaosMotion_01_01 の写し。sample(uv) は 1 回分のテクスチャ参照(出力の文字列)を返す。"""
+    t = g.binary("Multiply", time, speed)
+    acc = None
+    for offset, direction in CHAOS_TAPS:
+        tap_uv = g.binary("Add", g.binary("Add", uv, g.node("Vector2", X=offset[0], Y=offset[1]) + ".Out"),
+                          g.binary("Multiply", g.node("Vector2", X=direction[0], Y=direction[1]) + ".Out", t))
+        value = sample(tap_uv)
+        acc = value if acc is None else g.binary("Add", acc, value)
+    return g.binary("Multiply", acc, g.const(0.25))
+
+
+def decode_normal(g, encoded):
+    """Normal の Texture Sample の値(符号化 0〜1。BC5 は B を持たない)→ 接線空間の単位ベクトル(xy × 2 − 1、z = √(1 − |xy|²))。"""
+    xy = g.binary("Subtract", g.binary("Multiply", mask2(g, encoded, True, True), g.const(2.0)), g.const(1.0))
+    z = g.binary("Power", unary_node(g, "Saturate", g.one_minus(g.binary("Dot", xy, xy))), g.const(0.5))
+    return g.binary("Append", xy, z)
+
+
+def encode_normal(g, n):
+    """接線空間の法線 → Output.Normal が受ける符号化の値(n × 0.5 + 0.5。Zen は xy から z を復元する = PerturbNormalFromMap)。"""
+    return g.binary("Add", g.binary("Multiply", unary_node(g, "Normalize", n), g.const(0.5)), g.const(0.5))
+
+
+def rnm(g, base, detail):
+    """BlendAngleCorrectedNormals の写し = Reoriented Normal Mapping(Barré-Brisebois & Hill 2012)。"""
+    tt = g.binary("Add", base, g.vec3(0.0, 0.0, 1.0))
+    uu = g.binary("Multiply", detail, g.vec3(-1.0, -1.0, 1.0))
+    tz = g.binary("Dot", tt, g.vec3(0.0, 0.0, 1.0))
+    return g.binary("Subtract", g.binary("Divide", g.binary("Multiply", tt, g.binary("Dot", tt, uu)), tz), uu)
+
+
+def flatten(g, n, strength):
+    """FlattenNormal の写し: lerp(n, (0,0,1), 1 − 強さ)。"""
+    return g.lerp(n, g.vec3(0.0, 0.0, 1.0), g.one_minus(strength))
+
+
 def recipe_river_water(info, tex):
-    """m_RiverWater_01_01(UE では不透明の Default Lit): 水の色・粗さ・平らな法線だけを写す簡易版。
-    写さないもの(UeSceneComparison_Findings.md F-009): 岸辺の泡(メッシュ距離場 = Zen に無い)、流れる法線(Time + パン)、
-    WPO の波、空のキューブマップを発光として足す偽の反射(露出の逆数を掛ける)。"""
-    s, v = info.get("scalars", {}), info.get("vectors", {})
+    """m_RiverWater_01_01(UE では不透明の Default Lit。142 ノード)の写し(F-009)。
+    - 共通: UV = UV0 × (Global Tiling X, Y)、T = Time × Global Speed。
+    - 法線: Zen の Output.Normal は符号化した値(0〜1。xy から z を復元)を受けるので、サンプルを復号して計算し、最後に符号化する。
+      小さな波の法線(Normal Texture)を 2 層。層 k の UV = UV × Tiling_k + T × Speed_k を mf_ChaosMotion(4 方向の平均。
+      速さ = Normal Chaos Speed)に通し、FlattenNormal(強さ Normal k Strength)、2 層を角度補正の合成(RNM)で重ねる。
+    - WPO: 頂点法線 × WPO Strength × pow(ChaosMotion(LowResBlurredNoise、層 1 の UV、速さ WPO Speed).R, 3)。
+      Zen の Position Offset はオブジェクト空間・m(川の板はオブジェクトの +Y = 上なので (0, h, 0))。
+    - ベースカラー: 泡 × 泡のマスク × Foam Color + Water Color + 空のキューブ(反射ベクトル)× CubeMap Color。
+      泡 = pow(Desaturation((泡テクスチャ 2 層の平均), Foam Color Desaturation), Foam Color Contrast)。泡の UV は
+      UV × Color Tiling_k + T × Color Global Speed × Color Speed_k + 歪み(Distortion 2 層の法線の xy × Color Distortion Strength)。
+      泡のマスク = saturate(saturate(pow(ノイズ(泡 UV1 × Foam Mask Tiling).R × ノイズ(泡 UV2 × ...).R, 2) × 5) × Foam Mask Strength)。
+    - 発光: 空のキューブ × CubeMap Color × CubeMap Emissive Strength × 露出の逆数。
+    写さないもの: メッシュ距離場の項(岸辺の泡と UV のずらし。Zen に距離場が無い)、雨の波紋(雨のときだけ)、
+    頂点カラーで泡を足す項(R − G。川の板の頂点カラーは全部白 = UE でも 0)、Refraction(不透明では効かない)。
+    反射ベクトルは頂点法線で作る(UE はピクセル法線。波の強さ 0.15 なので差は小さい)。空のキューブは UE が書き出した .hdr を
+    Zen の向き (-z, y, x) で引く(UE の向き u = (x, z, y)_Zen を、UE の .hdr を取り込んだキューブの (d.z, -d.x, d.y) = u から解く)。"""
+    s, v, t = info.get("scalars", {}), info.get("vectors", {}), info.get("textures", {})
     g = GraphBuilder()
-    g.link("Output.Base Color", g.vector("Water Color", v.get("Water Color", [0.0235, 0.0275, 0.0235, 1.0])))
+    uv0 = g.node("TextureCoordinate") + ".UV"
+    gtile = g.binary("Append", g.scalar("Global Tiling X", s.get("Global Tiling X", 1.5)), g.scalar("Global Tiling Y", s.get("Global Tiling Y", 1.0)))
+    uv = g.binary("Multiply", uv0, gtile)
+    time = g.node("Time") + ".Time"
+    tg = g.binary("Multiply", time, g.scalar("Global Speed", s.get("Global Speed", 0.5)))
+
+    def sampler(param, kind, texture_path, role_param, out):
+        def sample(sample_uv):
+            nid = g.node("TextureSample", ParameterName=param, SamplerKind=kind, Texture=tex(texture_path, role_param))
+            g.link(nid + ".UV", sample_uv)
+            return nid + "." + out
+        return sample
+
+    # ---- 法線 ----
+    normal_tex = t.get("Normal Texture")
+    raw_normal_sample = sampler("Normal Texture", "Normal", normal_tex, "NormalMap", "RGB")
+
+    def normal_sample(sample_uv):
+        return decode_normal(g, raw_normal_sample(sample_uv))
+    chaos_speed = g.scalar("Normal Chaos Speed", s.get("Normal Chaos Speed", 0.2))
+    layers = []
+    for k, (key, default) in enumerate((("Normal 1 Tiling and Speed", [1.0, 1.0, 0.01, -0.21]),
+                                        ("Normal 2 Tiling and Speed", [-0.8, -1.05, 0.01, 0.25]))):
+        value = v.get(key, default)
+        layer_uv = g.binary("Add", g.binary("Multiply", uv, vec2_param(g, key, value, True)),
+                            g.binary("Multiply", tg, vec2_param(g, key, value, False)))
+        layers.append(layer_uv)
+        n = chaos_motion(g, normal_sample, layer_uv, time, chaos_speed)
+        strength = g.scalar(f"Normal {k + 1} Strength", s.get(f"Normal {k + 1} Strength", 0.5))
+        layers[k] = (layer_uv, flatten(g, n, strength))
+    g.link("Output.Normal", encode_normal(g, rnm(g, layers[0][1], layers[1][1])))
+
+    # ---- WPO(頂点段: Texture Sample は mip 0 で引かれる) ----
+    noise_sample = sampler("WPO Noise", "Linear", WATER_WPO_NOISE, "WPO Noise", "R")
+    wave = chaos_motion(g, noise_sample, layers[0][0], time, g.scalar("WPO Speed", s.get("WPO Speed", 1.0)))
+    height = g.binary("Multiply", g.binary("Power", wave, g.const(3.0)),
+                      g.scalar("WPO Strength", s.get("WPO Strength", 50.0) * 0.01))  # cm → m
+    g.link("Output.Position Offset", g.binary("Multiply", g.vec3(0.0, 1.0, 0.0), height))
+
+    # ---- 泡の UV(歪みつき) ----
+    distortion = []
+    for k in range(2):
+        dt = vec2_param(g, "Distortion Tiling", v.get("Distortion Tiling", [2, 2, 1, 1]), k == 0)
+        ds = vec2_param(g, "Distortion Speed", v.get("Distortion Speed", [0.01, -0.3, -0.01, -0.4]), k == 0)
+        sample = sampler(f"Distortion {k + 1} Texture", "Normal", t.get(f"Distortion {k + 1} Texture"), "DetailNormal", "RGB")
+        d = decode_normal(g, sample(g.binary("Add", g.binary("Multiply", uv, dt), g.binary("Multiply", tg, ds))))
+        default_strength = 0.5 if k == 0 else 0.2
+        distortion.append(flatten(g, d, g.scalar(f"Distortion {k + 1} Strength", s.get(f"Distortion {k + 1} Strength", default_strength))))
+    distort_xy = g.binary("Multiply", mask2(g, rnm(g, distortion[0], distortion[1]), True, True),
+                          g.scalar("Color Distortion Strength", s.get("Color Distortion Strength", 0.1)))
+    tc = g.binary("Multiply", tg, g.scalar("Color Global Speed", s.get("Color Global Speed", 2.0)))
+    foam_uvs = []
+    for k in range(2):
+        ct = vec2_param(g, "Color Tiling", v.get("Color Tiling", [1, 1, -2, 2]), k == 0)
+        cs = vec2_param(g, "Color Speed", v.get("Color Speed", [0.01, -0.1, -0.01, -0.16]), k == 0)
+        foam_uvs.append(g.binary("Add", g.binary("Add", g.binary("Multiply", uv, ct), g.binary("Multiply", tc, cs)), distort_xy))
+
+    # ---- 泡と泡のマスク ----
+    c = [sampler(f"Color {k + 1} Texture", "Color", t.get(f"Color {k + 1} Texture"), "Albedo", "RGB")(foam_uvs[k]) for k in range(2)]
+    avg = g.binary("Multiply", g.binary("Add", c[0], c[1]), g.const(0.5))
+    lum = g.binary("Dot", avg, g.vec3(*LUMINANCE))
+    foam = g.binary("Power", g.lerp(avg, lum, g.scalar("Foam Color Desaturation", s.get("Foam Color Desaturation", 1.0))),
+                    g.scalar("Foam Color Contrast", s.get("Foam Color Contrast", 2.0)))
+    mask_tiling = g.scalar("Foam Mask Tiling", s.get("Foam Mask Tiling", 0.1))
+    noise = [sampler("Foam Mask Noise", "Color", WATER_FOAM_NOISE, "Albedo", "R")(g.binary("Multiply", foam_uvs[k], mask_tiling)) for k in range(2)]
+    m = unary_node(g, "Saturate", g.binary("Multiply", g.binary("Power", g.binary("Multiply", noise[0], noise[1]), g.const(2.0)), g.const(5.0)))
+    foam_mask = unary_node(g, "Saturate", g.binary("Multiply", m, g.scalar("Foam Mask Strength", s.get("Foam Mask Strength", 2.0))))
+
+    # ---- 空のキューブ(反射ベクトル。頂点法線で作る) ----
+    n_ws = g.node("VertexNormal") + ".XYZ"
+    view = g.node("ViewDirection") + ".XYZ"
+    refl = g.binary("Subtract", g.binary("Multiply", n_ws, g.binary("Multiply", g.binary("Dot", n_ws, view), g.const(2.0))), view)
+    nid = g.node("ComponentMask", R=False, G=False, B=True, A=False)
+    g.link(nid + ".In", refl)
+    rz = nid + ".Out"
+    ry = mask2(g, refl, False, True)
+    rx = mask2(g, refl, True, False)
+    cube_dir = g.binary("Append", g.binary("Append", g.binary("Multiply", rz, g.const(-1.0)), ry), rx)
+    cube = g.node("TextureCubeSample", ParameterName="CubeMap Texture", SamplerKind="Color", Texture=tex(t.get("CubeMap Texture"), "CubeMap Texture"))
+    g.link(cube + ".Direction", cube_dir)
+    sky = g.binary("Multiply", cube + ".RGB", g.vector("CubeMap Color", v.get("CubeMap Color", [0.1, 0.1, 0.1, 1.0])))
+
+    base = g.binary("Add", g.binary("Add", g.binary("Multiply", g.binary("Multiply", foam, foam_mask),
+                                                      g.vector("Foam Color", v.get("Foam Color", [2.0, 2.0, 2.0, 0.0]))),
+                                         g.vector("Water Color", v.get("Water Color", [0.0235, 0.0275, 0.0235, 1.0]))), sky)
+    g.link("Output.Base Color", base)
+    exposure = g.node("Exposure")
+    g.link("Output.Emissive", g.binary("Multiply", g.binary("Multiply", sky, g.scalar("CubeMap Emissive Strength", s.get("CubeMap Emissive Strength", 0.2))),
+                                       exposure + ".Inverse"))
     g.link("Output.Roughness", g.scalar("Roughness", s.get("Roughness", 0.05)))
     g.link("Output.Metallic", g.const(0.0))
     return g.spec()
@@ -348,7 +512,8 @@ RECIPES = {"m_BaseMaterial_01_01": recipe_base_01_01, "m_BaseMaterial_01_06_RMA"
            "m_Glass_01_01_transparent": recipe_glass, "m_Window_01_01_Interiors": recipe_window_interiors}
 # 追加で取り込むテクスチャの役割(Zen の Compression)。パラメータ名で決める
 EXTRA_TEXTURE_ROLE = {"AlbedoColorMaskTexture": "PackedMask", "Roughness": "PackedMask", "MasksRMA": "PackedMask",
-                      "EmissiveMask": "PackedMask", "DetailRoughness": "PackedMask", "DetailNormal": "NormalMap"}
+                      "EmissiveMask": "PackedMask", "DetailRoughness": "PackedMask", "DetailNormal": "NormalMap",
+                      "WPO Noise": "PackedMask"}
 
 
 def run_zen(zen, project, args, check=True):
@@ -389,7 +554,8 @@ def main():
     extra_file = os.path.join(pkg, "extra_textures.json")
     if os.path.exists(extra_file):
         for k, val in json.load(open(extra_file, encoding="utf-8")).get("textures", {}).items():
-            textures.setdefault(k, val)
+            if "file" not in textures.get(k, {}):
+                textures[k] = val
     report = {"applied": [], "skipped_root": {}, "missing_material_asset": [], "missing_texture": [], "imported_textures": [], "errors": []}
 
     existing = {os.path.splitext(f)[0] for f in os.listdir(scene_dir)}
