@@ -55,7 +55,9 @@ struct MeshletShadowRasterConstants
 
     uint binnedListSrv;      // MeshletShadowBin.slang の振り分け先(可視リストの slot index。ビンの区画ごとに連続)
     uint binRangesSrv;       // uint2 {offset, count} × ビン数(ビン = バケット × 2 + ラスタの種類。0 = HW)
-    uint _binPad0;
+    // 共有 MS の起動元: 0xFFFFFFFF = 可視リスト全体(従来。Masked / 片面・両面はグループごとに判定して飛ばす)。
+    // それ以外 = この不透明のビン(片面 or 両面。Docs/Design/ShadowOpaqueBins.md)の区画だけを起動する(判定はビンで済んでいる)。
+    uint opaqueBin;
     uint _binPad1;
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
@@ -96,15 +98,33 @@ void MsMeshletShadowRaster(
 {
     // 相2(二相 render-once の復活分)は密リストの追記領域 [n1, n1+n2) を描くため、slot に
     // counters[byte8](= 相1の生存数 n1)を足す(VisBufferRaster と同じ規約)。
-    uint slotBase = 0;
-    if (gMeshletShadowRaster.slotBaseFromCounters != 0)
-    {
-        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.countersSrv;
-        slotBase = counters.Load(8);
-    }
-    const uint slot = slotBase + FlatTiledGroupIndex(groupId);
     const uint thread = groupThreadId.x;
-    const bool overflow = (slot >= gMeshletShadowRaster.visibleMeshletCapacity);
+    const bool binnedMode = gMeshletShadowRaster.opaqueBin != 0xFFFFFFFFu;
+    uint slot;
+    bool overflow;
+    if (binnedMode)
+    {
+        // 不透明のビンの区画(MeshletShadowBin.slang)。区画の外 = タイル化の端数グループ(隣のビンを読まない)。
+        // slot は可視リストの絶対位置(相 2 でも追記の先頭を足し直さない)。
+        ByteAddressBuffer ranges = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.binRangesSrv;
+        const uint2 range = ranges.Load2(gMeshletShadowRaster.opaqueBin * 8u);
+        const uint flat = FlatTiledGroupIndex(groupId);
+        const bool outside = flat >= range.y;
+        ByteAddressBuffer binned = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.binnedListSrv;
+        slot = outside ? 0 : binned.Load((range.x + flat) * 4u);
+        overflow = outside || (slot >= gMeshletShadowRaster.visibleMeshletCapacity);
+    }
+    else
+    {
+        uint slotBase = 0;
+        if (gMeshletShadowRaster.slotBaseFromCounters != 0)
+        {
+            ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.countersSrv;
+            slotBase = counters.Load(8);
+        }
+        slot = slotBase + FlatTiledGroupIndex(groupId);
+        overflow = (slot >= gMeshletShadowRaster.visibleMeshletCapacity);
+    }
 
     const uint2 visible = LoadVisibleListEntry(gMeshletShadowRaster.visibleListSrv, overflow ? 0 : slot);
     const bool empty = overflow || (visible.y == kEmptyMeshlet); // カリング済み or 端数グループ
@@ -114,13 +134,14 @@ void MsMeshletShadowRaster(
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
-    // 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
-    const bool twoSided = !empty
-        && MeshletSlotIsTwoSided(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasTwoSidedBuckets);
+    // ビンの起動: Masked でないこと・片面 / 両面はビンで決まっている(この dispatch の PSO の cull と一致)= スロット表を読まない。
+    // 全体の起動: 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
     // Masked のスロットは描かない(深度はバケット毎の MsMeshletShadowRasterMasked、距離マップは従来経路が描く)。
-    const bool masked = !empty
+    const bool twoSided = !empty && !binnedMode
+        && MeshletSlotIsTwoSided(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasTwoSidedBuckets);
+    const bool masked = !empty && !binnedMode
         && MeshletSlotIsMasked(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasMaskedBuckets);
-    const bool skip = empty || masked || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0));
+    const bool skip = empty || (!binnedMode && (masked || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0))));
     const uint vertexCount = skip ? 0 : MeshletVertexCount(header);
     const uint triangleCount = skip ? 0 : MeshletTriangleCount(header);
 

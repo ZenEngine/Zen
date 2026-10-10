@@ -31,8 +31,10 @@ struct MeshletShadowBinConstants
 
     uint binnedListUav;         // uint × capacity(可視リストの slot index。ビンの区画ごとに連続)
     uint classifyArgsUav;       // uint3(Dispatch)。Classify / Scatter の起動引数
-    uint _pad0;
-    uint _pad1;
+    // 不透明のビン(Docs/Design/ShadowOpaqueBins.md): 片面 = opaqueBinBase、両面 = opaqueBinBase + 1。
+    // opaqueBinBase = バケット表の全長 × 2(Masked のビンの後ろ)。0xFFFFFFFF = 不透明はビンに入れない(従来の全体起動)。
+    uint opaqueBinBase;
+    uint opaqueHwOnly;          // 1 = カリングが [HW][SW] に詰めている: SW 区画(slot >= counters[byte16])の不透明はビンに入れない
 };
 ConstantBuffer<MeshletShadowBinConstants> gMeshletShadowBin : register(b2);
 
@@ -53,7 +55,7 @@ uint RangeSlotBase()
     return counters.Load(8);
 }
 
-/** 可視リストの要素 flat の Masked のビン(Masked でない・空き・範囲外は 0xFFFFFFFF)と slot。 */
+/** 可視リストの要素 flat のビン(Masked のバケットのビン / 不透明の片面・両面のビン。空き・範囲外・SW 担当は 0xFFFFFFFF)と slot。 */
 uint2 ClassifyElement(uint flat)
 {
     const uint invalid = 0xFFFFFFFFu;
@@ -75,12 +77,54 @@ uint2 ClassifyElement(uint flat)
         LoadMeshletInstance(gMeshletShadowBin.instancesSrv, gMeshletShadowBin.meshesSrv, visible.x);
     const uint4 header = LoadMeshletHeader(instance.MeshletData(), visible.y);
     const uint bucketWord = LoadMeshletSlotRecord(gMeshletShadowBin.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
-    if (bucketWord == kMeshletSlotBucketUnused || (bucketWord & kMeshletSlotBucketMasked) == 0)
+    if (MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketMasked))
+    {
+        const uint bin = MeshletSlotBucket(bucketWord) * kShadowBinRasterKinds + 0u; // 今は HW だけ
+        return uint2(bin < gMeshletShadowBin.binCount ? bin : invalid, slot);
+    }
+    // 不透明(空きバケット = 片面の不透明として描く = 共有 MS の従来の判定と同じ)。
+    if (gMeshletShadowBin.opaqueBinBase == invalid)
     {
         return uint2(invalid, 0);
     }
-    const uint bin = MeshletSlotBucket(bucketWord) * kShadowBinRasterKinds + 0u; // 今は HW だけ
+    if (gMeshletShadowBin.opaqueHwOnly != 0)
+    {
+        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowBin.countersSrv;
+        if (slot >= counters.Load(16))
+        {
+            return uint2(invalid, 0); // SW 担当(SW ラスタが描く)
+        }
+    }
+    const uint bin = gMeshletShadowBin.opaqueBinBase + (MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketTwoSided) ? 1u : 0u);
     return uint2(bin < gMeshletShadowBin.binCount ? bin : invalid, slot);
+}
+
+/** 不透明のビン b(片面 0 / 両面 1)の要素か(wave でまとめる述語)。 */
+bool IsOpaqueBin(uint2 binSlot, uint b)
+{
+    return gMeshletShadowBin.opaqueBinBase != 0xFFFFFFFFu && binSlot.x == gMeshletShadowBin.opaqueBinBase + b;
+}
+
+/**
+* wave でまとめた原子加算(Docs/Design/ShadowOpaqueBins.md §2-2)。pred が真のレーンだけを数え、そのうち最小のレーンが
+* 1 回だけ加算し、返った値を全レーンへ配る。戻り値 = このレーンの位置(pred が真のときだけ意味がある)。
+* 全レーンが通ること(wave の操作の前に抜けない)。
+*/
+uint WaveReserve(RWByteAddressBuffer counters, bool pred, uint bin)
+{
+    const uint count = WaveActiveCountBits(pred);
+    if (count == 0)
+    {
+        return 0; // 一様(count は wave で一様)
+    }
+    const uint prefix = WavePrefixCountBits(pred);
+    const uint leader = WaveActiveMin(pred ? WaveGetLaneIndex() : 0xFFFFFFFFu); // 一様
+    uint base = 0;
+    if (WaveGetLaneIndex() == leader)
+    {
+        counters.InterlockedAdd(bin * 4, count, base);
+    }
+    return WaveReadLaneAt(base, leader) + prefix;
 }
 
 // カウンタを 0 にし、分類 / 振り分けの起動引数(1 スレッド = 1 要素・64 スレッド / グループ)を書く。
@@ -105,12 +149,17 @@ void CsShadowBinPrepare(uint3 dtid : SV_DispatchThreadID)
 void CsShadowBinClassify(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
     const uint2 binSlot = ClassifyElement(FlatTiledGroupIndex(groupId) * 64 + gtid.x);
-    if (binSlot.x == 0xFFFFFFFFu)
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletShadowBin.binCountersUav;
+    // 不透明の 2 ビンは wave でまとめる(可視クラスタの大半 = 同じカウンタへの原子加算が数万回)。全レーンが通る。
+    const bool opaque0 = IsOpaqueBin(binSlot, 0u);
+    const bool opaque1 = IsOpaqueBin(binSlot, 1u);
+    WaveReserve(counters, opaque0, gMeshletShadowBin.opaqueBinBase);
+    WaveReserve(counters, opaque1, gMeshletShadowBin.opaqueBinBase + 1u);
+    if (binSlot.x == 0xFFFFFFFFu || opaque0 || opaque1)
     {
         return;
     }
-    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletShadowBin.binCountersUav;
-    counters.InterlockedAdd(binSlot.x * 4, 1);
+    counters.InterlockedAdd(binSlot.x * 4, 1); // Masked のビン(数が少ない)
 }
 
 // 区画(offset, count)と DispatchMesh 引数を書き、カウンタを書き込みカーソル(= offset)にする。ビン数は数十〜数百なので 1 スレッド。
@@ -138,13 +187,29 @@ void CsShadowBinReserve()
 void CsShadowBinScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
     const uint2 binSlot = ClassifyElement(FlatTiledGroupIndex(groupId) * 64 + gtid.x);
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletShadowBin.binCountersUav;
+    // 不透明の 2 ビンは wave でまとめて区画を取る(全レーンが通る)。カウンタは Reserve 後 = 書き込みカーソル。
+    const bool opaque0 = IsOpaqueBin(binSlot, 0u);
+    const bool opaque1 = IsOpaqueBin(binSlot, 1u);
+    const uint position0 = WaveReserve(counters, opaque0, gMeshletShadowBin.opaqueBinBase);
+    const uint position1 = WaveReserve(counters, opaque1, gMeshletShadowBin.opaqueBinBase + 1u);
     if (binSlot.x == 0xFFFFFFFFu)
     {
         return;
     }
-    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletShadowBin.binCountersUav;
     uint position = 0;
-    counters.InterlockedAdd(binSlot.x * 4, 1, position);
+    if (opaque0)
+    {
+        position = position0;
+    }
+    else if (opaque1)
+    {
+        position = position1;
+    }
+    else
+    {
+        counters.InterlockedAdd(binSlot.x * 4, 1, position); // Masked のビン
+    }
     RWByteAddressBuffer binned = (DescriptorHandle<RWByteAddressBuffer>)gMeshletShadowBin.binnedListUav;
     binned.Store(position * 4, binSlot.y);
 }

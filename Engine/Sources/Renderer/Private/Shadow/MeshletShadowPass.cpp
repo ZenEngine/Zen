@@ -140,6 +140,7 @@ namespace zen
 			draw.binRanges = builder.Read(bins.binRanges, rhi::PipelineAccess::SrvNonPixel);
 			draw.binArgs = builder.Read(bins.binArgs, rhi::PipelineAccess::IndirectArgs);
 			draw.binCount = bins.binCount;
+			draw.opaqueBinBase = bins.opaqueBinBase;
 		}
 		if (sw.IsValid())
 		{
@@ -168,6 +169,7 @@ namespace zen
 		{
 			return;
 		}
+		constants.opaqueBin = 0xFFFFFFFFu; // 0 は有効なビン = 明示的に「全体の起動」(下の不透明のビンの起動だけが上書き)
 		constants.visibleListSrv = registry.GetSrvIndex(draw.visibleList);
 		constants.instancesSrv = draw.instancesSrv;
 		constants.meshesSrv = draw.meshesSrv;
@@ -196,18 +198,38 @@ namespace zen
 			UploadPassConstants(_device, ctx, mergeConstants);
 			ctx.Draw(3, 1, 0, 0);
 		}
-		const rhi::BufferHandle opaqueArgs{ registry.GetBuffer(
-			(maskedBuckets && draw.hwDispatchArgs.IsValid()) ? draw.hwDispatchArgs : draw.meshDispatchArgs) };
-		ctx.SetPipeline(pipeline);
-		UploadPassConstants(_device, ctx, constants);
-		ctx.DispatchMeshIndirect(opaqueArgs, 0);
-		// 両面スロット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が 0 三角形。VisBufferPass と同じ形)。
-		if (draw.hasTwoSidedBuckets)
+		if (maskedBuckets && draw.opaqueBinBase != 0xFFFFFFFFu && draw.binArgs.IsValid())
 		{
-			constants.twoSidedPass = 1u;
-			ctx.SetPipeline(twoSidedPipeline);
+			// 不透明のビン(Docs/Design/ShadowOpaqueBins.md): 片面のビンを片面の PSO、両面のビンを両面の PSO で 1 回ずつ起動する
+			// (各ビンは自分のクラスタだけ = 全体を 2 回起動しない。SW 担当はビンに入っていない)。
+			constants.binnedListSrv = registry.GetSrvIndex(draw.binnedList);
+			constants.binRangesSrv = registry.GetSrvIndex(draw.binRanges);
+			const rhi::BufferHandle binArgs{ registry.GetBuffer(draw.binArgs) };
+			for (uint32_t twoSided{ 0 }; twoSided < 2u; ++twoSided)
+			{
+				constants.opaqueBin = draw.opaqueBinBase + twoSided;
+				constants.twoSidedPass = twoSided;
+				ctx.SetPipeline(twoSided != 0 ? twoSidedPipeline : pipeline);
+				UploadPassConstants(_device, ctx, constants);
+				ctx.DispatchMeshIndirect(binArgs, static_cast<uint64_t>(constants.opaqueBin) * MeshletShadowBins::kArgsStrideBytes);
+			}
+			constants.opaqueBin = 0xFFFFFFFFu;
+		}
+		else
+		{
+			const rhi::BufferHandle opaqueArgs{ registry.GetBuffer(
+				(maskedBuckets && draw.hwDispatchArgs.IsValid()) ? draw.hwDispatchArgs : draw.meshDispatchArgs) };
+			ctx.SetPipeline(pipeline);
 			UploadPassConstants(_device, ctx, constants);
 			ctx.DispatchMeshIndirect(opaqueArgs, 0);
+			// 両面スロット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が 0 三角形。VisBufferPass と同じ形)。
+			if (draw.hasTwoSidedBuckets)
+			{
+				constants.twoSidedPass = 1u;
+				ctx.SetPipeline(twoSidedPipeline);
+				UploadPassConstants(_device, ctx, constants);
+				ctx.DispatchMeshIndirect(opaqueArgs, 0);
+			}
 		}
 		// Masked: 影 PSO のあるバケットごとに、そのビン(Masked のクラスタだけを並べた区画)を自分の DispatchMesh 引数で起動する
 		// (片面/両面はバケットの PSO 側の cull で決まる。0 個のビンは 0 グループ = wave を立てない)。
@@ -247,9 +269,9 @@ namespace zen
 		const MeshletCullOutputs& phase1, const MeshletDeferredCullOutputs& deferred,
 		const RGTextureHandle shadowMap, const Matrix44f& viewProj, const MeshletShadowMaterialInputs& material) const
 	{
-		// 相 2 の追記領域 [n1, n1+n2) の Masked もビンに分ける(範囲 = 相 2 の args・先頭 = counters[byte8])。
-		const MeshletShadowBins bins{ material.materialBufferSrv != 0xFFFFFFFFu
-			? AddBinPasses(graph, scene, phase1, deferred.meshDispatchArgs, /*appendRange*/ true) : MeshletShadowBins{} };
+		// 相 2 の追記領域 [n1, n1+n2) もビンに分ける(範囲 = 相 2 の args・先頭 = counters[byte8])。不透明のビンはマテリアル入力と
+		// 無関係に要る(Masked のビンの起動だけがマテリアル入力を要る = Dispatch が判定する)。
+		const MeshletShadowBins bins{ AddBinPasses(graph, scene, phase1, deferred.meshDispatchArgs, /*appendRange*/ true) };
 		struct AppendPassData
 		{
 			MeshletShadowDraw draw{};
@@ -278,6 +300,7 @@ namespace zen
 					data.draw.binRanges = builder.Read(bins.binRanges, rhi::PipelineAccess::SrvNonPixel);
 					data.draw.binArgs = builder.Read(bins.binArgs, rhi::PipelineAccess::IndirectArgs);
 					data.draw.binCount = bins.binCount;
+					data.draw.opaqueBinBase = bins.opaqueBinBase;
 				}
 				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvNonPixel);
 			},
@@ -310,7 +333,7 @@ namespace zen
 	}
 
 	MeshletShadowBins MeshletShadowPass::AddBinPasses(RenderGraph& graph, const MeshletScene& scene,
-		const MeshletCullOutputs& cull, const RGBufferHandle rangeArgs, const bool appendRange) const
+		const MeshletCullOutputs& cull, const RGBufferHandle rangeArgs, const bool appendRange, const bool opaqueBins) const
 	{
 		MeshletShadowBins bins{};
 		const Span<const rhi::PipelineHandle> buckets{ scene.MaskedShadowBuckets() };
@@ -319,11 +342,18 @@ namespace zen
 		{
 			anyMaskedShadow = anyMaskedShadow || pipeline.IsValid();
 		}
-		if (!anyMaskedShadow || cull.capacity == 0 || !rangeArgs.IsValid() || !cull.visibleList.IsValid())
+		// 不透明のビンは両面があるときだけ(無ければ全体の 1 回の起動が最小 = ビン分けの費用を払わない)。
+		const bool withOpaqueBins{ opaqueBins && scene.HasTwoSidedBuckets() };
+		if ((!anyMaskedShadow && !withOpaqueBins) || cull.capacity == 0 || !rangeArgs.IsValid() || !cull.visibleList.IsValid())
 		{
 			return bins;
 		}
-		bins.binCount = static_cast<uint32_t>(buckets.size()) * MeshletShadowBins::kRasterKinds;
+		// Masked のビン = バケット表の全長(空き・不透明・影 PSO の無い Masked も含む)× 2。不透明の 2 ビンはその後ろ。
+		const uint32_t maskedBinCount{ static_cast<uint32_t>(buckets.size()) * MeshletShadowBins::kRasterKinds };
+		bins.binCount = maskedBinCount + (withOpaqueBins ? 2u : 0u);
+		bins.opaqueBinBase = withOpaqueBins ? maskedBinCount : 0xFFFFFFFFu;
+		// SW ラスタ: カリングが [HW][SW] に詰めている = SW 区画(slot >= counters[byte16])の不透明は SW ラスタが描く。
+		const bool opaqueHwOnly{ withOpaqueBins && cull.swDispatchArgs.IsValid() };
 		bins.binnedList = graph.CreateBuffer(u8"MeshletShadowBinnedList",
 			MakeRawBufferDesc(static_cast<uint64_t>(cull.capacity) * 4, kUavSrv));
 		bins.binRanges = graph.CreateBuffer(u8"MeshletShadowBinRanges",
@@ -343,6 +373,8 @@ namespace zen
 		base.slotBaseFromCounters = appendRange ? 1u : 0u;
 		base.visibleMeshletCapacity = cull.capacity;
 		base.binCount = bins.binCount;
+		base.opaqueBinBase = bins.opaqueBinBase;
+		base.opaqueHwOnly = opaqueHwOnly ? 1u : 0u;
 
 		struct PrepareData
 		{
@@ -387,7 +419,7 @@ namespace zen
 					data.classifyArgs = builder.Read(classifyArgs, rhi::PipelineAccess::IndirectArgs);
 					data.rangeArgs = builder.Read(rangeArgs, rhi::PipelineAccess::SrvCompute);
 					data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
-					if (appendRange)
+					if (appendRange || opaqueHwOnly)
 					{
 						data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute);
 					}

@@ -104,6 +104,8 @@ namespace zen
 		RGBufferHandle binRanges{};  // uint2 {offset, count} × binCount
 		RGBufferHandle binArgs{};    // DispatchMesh 引数 × binCount(16B 間隔)
 		uint32_t binCount{ 0 };
+		// 不透明のビン(片面 = opaqueBinBase、両面 = +1。Docs/Design/ShadowOpaqueBins.md)。0xFFFFFFFF = 不透明はビンに入れない。
+		uint32_t opaqueBinBase{ 0xFFFFFFFFu };
 		[[nodiscard]] bool IsValid() const noexcept { return binCount > 0; }
 	};
 
@@ -133,6 +135,7 @@ namespace zen
 		RGBufferReadAccess binRanges{};
 		RGBufferReadAccess binArgs{};
 		uint32_t binCount{ 0 };
+		uint32_t opaqueBinBase{ 0xFFFFFFFFu }; // 有効なら不透明は片面 / 両面のビンを 1 回ずつ起動する(全体を 2 回起動しない)
 		// SW ラスタの深度(有効なら合成パスで深度へ書く)と、HW 担当だけの起動引数(カリングが 2 区画に詰めたとき)。
 		RGBufferReadAccess swDepth{};
 		uint32_t swWidth{ 0 };
@@ -177,10 +180,13 @@ namespace zen
 		/**
 		* Masked のビン分けのパス(Prepare → Classify → Reserve → Scatter)を積む。深度の経路(CSM・スポット)でシャドウ raster
 		* パスの前に呼び、結果を Declare へ渡す。rangeArgs = 起動範囲の DispatchMesh 引数(相 1 = cull.meshDispatchArgs)、
-		* appendRange = 範囲の先頭を counters[byte8] にする(相 2 の追記領域)。影 PSO のある Masked のバケットが無ければ何も積まない。
+		* appendRange = 範囲の先頭を counters[byte8] にする(相 2 の追記領域)。
+		* 不透明の片面 / 両面のビン(Docs/Design/ShadowOpaqueBins.md)は、opaqueBins かつシーンに両面のバケットがあるときだけ作る
+		* (両面が無ければ全体の 1 回の起動で済む)。影 PSO のある Masked のバケットも不透明のビンも無ければ何も積まない。
+		* opaqueBins = false は比較用(従来の全体 2 回の起動)。
 		*/
 		[[nodiscard]] MeshletShadowBins AddBinPasses(RenderGraph& graph, const MeshletScene& scene,
-			const MeshletCullOutputs& cull, RGBufferHandle rangeArgs, bool appendRange = false) const;
+			const MeshletCullOutputs& cull, RGBufferHandle rangeArgs, bool appendRange = false, bool opaqueBins = true) const;
 
 		/** depth-only 追記(CSM カスケード/スポット)。パスの深度ターゲットへ DispatchMeshIndirect 1 発。 */
 		void ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,

@@ -3418,190 +3418,204 @@ namespace zen::test
 		BuildMeshlets(meshData);
 		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowTwoPhaseQuad");
 		_uploads->Flush();
-
-		constexpr uint32_t kResolution{ 64 };
-		constexpr float kOrthoRadius{ 2.0f };
-		constexpr float kFarZ{ 10.0f };
-		// ライト行列 2 つ: 前フレーム P0(x+0.25 ずれ = 再投影を実際に踏む)・今フレーム P1。
-		const auto makeLightViewProj = [&](float eyeX)
+		// 奥のクアッドは片面と両面の 2 通り: 両面ならシーンに両面のバケットがあり、相 2 の追記(AddDepthAppendPass)が不透明のビン
+		// (Docs/Design/ShadowOpaqueBins.md)を通る。片面なら従来の全体の起動を通る。
+		for (const bool twoSidedBehind : { false, true })
 		{
-			return MakeOrthoStandardZ(kOrthoRadius, kFarZ)
-				* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
-					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ eyeX, 0.0f, -5.0f });
-		};
-		const Matrix44f lightViewProj0{ makeLightViewProj(0.25f) };
-		const Matrix44f lightViewProj1{ makeLightViewProj(0.0f) };
+			SCOPED_TRACE(twoSidedBehind ? "two-sided behind (opaque bins)" : "single-sided behind (whole list)");
 
-		// 前フレームのシーン = ライト窓全面を覆うオクルーダ / 今フレーム = 奥クアッドのみ(オクルーダ消滅)。
-		const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
-		// 奥クアッドは**小さく**: footprint が粗 mip 保守化(occlusionMinHzbTexels)を踏むと「保守的に可視」
-		// で退避されず、二相経路を通らない(scale 2 で実際に踏んだ = counters[byte12]==0)。
-		// scale 0.6 → 球半径 0.42 world → HZB(32²)で mip2〜3 = minTexels 4 を満たし判定が実行される。
-		const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 3.5f } ) };
-
-		MeshFeature occMeshes{ *_device };
-		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
-		MeshletScene occScene{ *_device };
-		occScene.Update(occMeshes);
-
-		MeshFeature meshes{ *_device };
-		const MeshHandle back{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, behindTransform) };
-		MeshletScene scene{ *_device };
-		scene.Update(meshes);
-		ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
-
-		const auto makeView = [&](const Matrix44f& viewProj, RGTextureHandle hzb, uint16_t levels,
-			const Matrix44f& hzbViewProj, const bool twoPhase)
-		{
-			MeshletCullViewParams v{};
-			BuildMeshletFrustumPlanesStandardZ(viewProj, v.frustumPlanes);
-			v.orthoLod = true;
-			v.coneCullEnabled = false;
-			v.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
-			v.lodPixelThreshold = 0.0f;
-			if (hzb.IsValid())
+			constexpr uint32_t kResolution{ 64 };
+			constexpr float kOrthoRadius{ 2.0f };
+			constexpr float kFarZ{ 10.0f };
+			// ライト行列 2 つ: 前フレーム P0(x+0.25 ずれ = 再投影を実際に踏む)・今フレーム P1。
+			const auto makeLightViewProj = [&](float eyeX)
 			{
-				v.hzb = hzb;
-				v.hzbWidth = HzbPass::HalfDimension(kResolution);
-				v.hzbHeight = HzbPass::HalfDimension(kResolution);
-				v.hzbMipCount = levels;
-				v.occlusionEnabled = true;
-				v.occlusionOrtho = true; // 標準 Z: Max 縮小 HZB・nearest > farthest 判定
-				v.occlusionMinHzbTexels = 4;
-				v.prevViewProj = hzbViewProj;
-				v.twoPhaseDeferred = twoPhase;
-			}
-			return v;
-		};
-
-		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
-		MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
-		HzbPass prevHzbPass{ *_device, *_shaders, *_psoCache };
-		HzbPass curHzbPass{ *_device, *_shaders, *_psoCache };
-		RenderGraph graph{ *_device, *_pool };
-
-		const uint16_t hzbLevels{ HzbPass::ComputeLevelCount(kResolution, kResolution) };
-		const auto makeShadowMap = [&](const char8_t* name)
-		{
-			rhi::TextureDesc desc{};
-			desc.width = kResolution;
-			desc.height = kResolution;
-			desc.format = rhi::TextureFormat::D32_Float;
-			desc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
-			desc.clearDepth = 1.0f; // 標準 Z: far=1
-			return graph.CreateTexture(name, desc);
-		};
-		const auto makeHzbTexture = [&](const char8_t* name)
-		{
-			rhi::TextureDesc desc{};
-			desc.width = HzbPass::HalfDimension(kResolution);
-			desc.height = HzbPass::HalfDimension(kResolution);
-			desc.format = rhi::TextureFormat::R32_Float;
-			desc.numMipLevels = static_cast<uint8_t>(hzbLevels);
-			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-			return graph.CreateTexture(name, desc);
-		};
-		const auto addShadowRaster = [&](const MeshletScene& rasterScene, const MeshletCullOutputs& cullOut,
-			const Matrix44f& viewProj, RGTextureHandle shadowMap)
-		{
-			struct PassData
-			{
-				MeshletShadowDraw draw{};
+				return MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+					* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+						Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ eyeX, 0.0f, -5.0f });
 			};
-			graph.AddRasterPass<PassData>(u8"ShadowTwoPhaseRaster",
-				[&](RasterPassBuilder& builder, PassData& data)
+			const Matrix44f lightViewProj0{ makeLightViewProj(0.25f) };
+			const Matrix44f lightViewProj1{ makeLightViewProj(0.0f) };
+
+			// 前フレームのシーン = ライト窓全面を覆うオクルーダ / 今フレーム = 奥クアッドのみ(オクルーダ消滅)。
+			const Matrix44f occluderTransform{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero) };
+			// 奥クアッドは**小さく**: footprint が粗 mip 保守化(occlusionMinHzbTexels)を踏むと「保守的に可視」
+			// で退避されず、二相経路を通らない(scale 2 で実際に踏んだ = counters[byte12]==0)。
+			// scale 0.6 → 球半径 0.42 world → HZB(32²)で mip2〜3 = minTexels 4 を満たし判定が実行される。
+			const Matrix44f behindTransform{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 3.5f } ) };
+
+			MeshFeature occMeshes{ *_device };
+			const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, occluderTransform) };
+			MeshletScene occScene{ *_device };
+			occScene.Update(occMeshes);
+
+			MeshFeature meshes{ *_device };
+			MeshMaterialBinding backBinding{ MakeDefaultBinding() };
+			backBinding.twoSided = twoSidedBehind;
+			const MeshHandle back{ meshes.AcquireMesh(_resource, { backBinding }, behindTransform) };
+			// 前フレームのオクルーダ(z=0.5)より光に近いクアッド(z=-1.0)= 相 1 で生き残る(相 1 の生存数 n1 > 0。相 2 の追記の先頭 = n1 を
+			// 足し忘れると相 1 の区画を読み直して復活分が描かれない = 検出できるように)。
+			const MeshHandle front{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.5f, 0.5f, 1.0f }, Quaternion::Identity, Vector3f{ 1.0f, 0.0f, -1.5f })) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			ASSERT_GT(scene.VisibleMeshletCapacity(), 0u);
+
+			const auto makeView = [&](const Matrix44f& viewProj, RGTextureHandle hzb, uint16_t levels,
+				const Matrix44f& hzbViewProj, const bool twoPhase)
+			{
+				MeshletCullViewParams v{};
+				BuildMeshletFrustumPlanesStandardZ(viewProj, v.frustumPlanes);
+				v.orthoLod = true;
+				v.coneCullEnabled = false;
+				v.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+				v.lodPixelThreshold = 0.0f;
+				if (hzb.IsValid())
 				{
-					(void)builder.UseDepthTarget(graph.CreateDSV(shadowMap),
-						rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
-					data.draw = shadowPass.Declare(builder, rasterScene, cullOut);
+					v.hzb = hzb;
+					v.hzbWidth = HzbPass::HalfDimension(kResolution);
+					v.hzbHeight = HzbPass::HalfDimension(kResolution);
+					v.hzbMipCount = levels;
+					v.occlusionEnabled = true;
+					v.occlusionOrtho = true; // 標準 Z: Max 縮小 HZB・nearest > farthest 判定
+					v.occlusionMinHzbTexels = 4;
+					v.prevViewProj = hzbViewProj;
+					v.twoPhaseDeferred = twoPhase;
+				}
+				return v;
+			};
+
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			MeshletShadowPass shadowPass{ *_device, *_shaders, *_psoCache };
+			HzbPass prevHzbPass{ *_device, *_shaders, *_psoCache };
+			HzbPass curHzbPass{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+
+			const uint16_t hzbLevels{ HzbPass::ComputeLevelCount(kResolution, kResolution) };
+			const auto makeShadowMap = [&](const char8_t* name)
+			{
+				rhi::TextureDesc desc{};
+				desc.width = kResolution;
+				desc.height = kResolution;
+				desc.format = rhi::TextureFormat::D32_Float;
+				desc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+				desc.clearDepth = 1.0f; // 標準 Z: far=1
+				return graph.CreateTexture(name, desc);
+			};
+			const auto makeHzbTexture = [&](const char8_t* name)
+			{
+				rhi::TextureDesc desc{};
+				desc.width = HzbPass::HalfDimension(kResolution);
+				desc.height = HzbPass::HalfDimension(kResolution);
+				desc.format = rhi::TextureFormat::R32_Float;
+				desc.numMipLevels = static_cast<uint8_t>(hzbLevels);
+				desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+				return graph.CreateTexture(name, desc);
+			};
+			const auto addShadowRaster = [&](const MeshletScene& rasterScene, const MeshletCullOutputs& cullOut,
+				const Matrix44f& viewProj, RGTextureHandle shadowMap)
+			{
+				struct PassData
+				{
+					MeshletShadowDraw draw{};
+				};
+				graph.AddRasterPass<PassData>(u8"ShadowTwoPhaseRaster",
+					[&](RasterPassBuilder& builder, PassData& data)
+					{
+						(void)builder.UseDepthTarget(graph.CreateDSV(shadowMap),
+							rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+						data.draw = shadowPass.Declare(builder, rasterScene, cullOut);
+					},
+					[&shadowPass, viewProj](
+						const RenderGraphRegistry& registry, const PassData& data, rhi::CommandContext& ctx)
+					{
+						shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+					});
+			};
+
+			// ---- 前フレーム(P0): オクルーダを描き、prev HZB(Max 縮小)を生成。 ----
+			const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene,
+				makeView(lightViewProj0, RGTextureHandle{}, 0, lightViewProj0, false)) };
+			const RGTextureHandle occMap{ makeShadowMap(u8"ShadowTwoPhaseOccMap") };
+			addShadowRaster(occScene, occCull, lightViewProj0, occMap);
+			const RGTextureHandle prevHzb{ makeHzbTexture(u8"ShadowTwoPhasePrevHzb") };
+			prevHzbPass.AddPassInto(graph, occMap, kResolution, kResolution, prevHzb, hzbLevels, SpdReduction::Max);
+
+			// ---- (a) リファレンス: 今フレーム(P1)・オクルージョン OFF。 ----
+			const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene,
+				makeView(lightViewProj1, RGTextureHandle{}, 0, lightViewProj1, false)) };
+			const RGTextureHandle refMap{ makeShadowMap(u8"ShadowTwoPhaseRefMap") };
+			addShadowRaster(scene, refCull, lightViewProj1, refMap);
+
+			// ---- (b) 二相: 相1(prev HZB × P0)→ hzb1(Max)→ 相2復活+追記詰め → 追記ラスタ。 ----
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene,
+				makeView(lightViewProj1, prevHzb, hzbLevels, lightViewProj0, true)) };
+			const RGTextureHandle twoPhaseMap{ makeShadowMap(u8"ShadowTwoPhaseMap") };
+			addShadowRaster(scene, cull1, lightViewProj1, twoPhaseMap);
+			const RGTextureHandle hzb1{ makeHzbTexture(u8"ShadowTwoPhaseHzb1") };
+			curHzbPass.AddPassInto(graph, twoPhaseMap, kResolution, kResolution, hzb1, hzbLevels, SpdReduction::Max);
+			const MeshletCullViewParams hzb1View{ makeView(lightViewProj1, hzb1, hzbLevels, lightViewProj1, false) };
+			const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, hzb1View) };
+			ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+			shadowPass.AddDepthAppendPass(graph, scene, cull1, deferredOut, twoPhaseMap, lightViewProj1);
+
+			// ---- readback: 深度 2 枚(64x64 D32 = 行 256B ぴったり)+ counters(16B)。 ----
+			constexpr uint64_t kDepthBytes{ 64ull * 256 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes * 2 + 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
+				.debugName = u8"ShadowTwoPhaseReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowTwoPhaseReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kDepthBytes * 2 + 16,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGTextureSRV refDepth{};
+				RGTextureSRV twoPhaseDepth{};
+				RGBufferReadAccess counters{};
+			};
+			graph.AddComputePass<CopyData>(u8"ShadowTwoPhaseCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.refDepth = builder.Read(graph.CreateSRV(refMap), rhi::PipelineAccess::CopySrc);
+					data.twoPhaseDepth = builder.Read(graph.CreateSRV(twoPhaseMap), rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
 				},
-				[&shadowPass, viewProj](
-					const RenderGraphRegistry& registry, const PassData& data, rhi::CommandContext& ctx)
+				[readback, refMap, twoPhaseMap](
+					const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
 				{
-					shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(refMap), 0, 0);
+					ctx.CopyTextureToBuffer(readback, kDepthBytes, registry.GetTexture(twoPhaseMap), 0, 0);
+					ctx.CopyBuffer(readback, kDepthBytes * 2, registry.GetBuffer(data.counters), 0, 16);
 				});
-		};
 
-		// ---- 前フレーム(P0): オクルーダを描き、prev HZB(Max 縮小)を生成。 ----
-		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene,
-			makeView(lightViewProj0, RGTextureHandle{}, 0, lightViewProj0, false)) };
-		const RGTextureHandle occMap{ makeShadowMap(u8"ShadowTwoPhaseOccMap") };
-		addShadowRaster(occScene, occCull, lightViewProj0, occMap);
-		const RGTextureHandle prevHzb{ makeHzbTexture(u8"ShadowTwoPhasePrevHzb") };
-		prevHzbPass.AddPassInto(graph, occMap, kResolution, kResolution, prevHzb, hzbLevels, SpdReduction::Max);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
 
-		// ---- (a) リファレンス: 今フレーム(P1)・オクルージョン OFF。 ----
-		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene,
-			makeView(lightViewProj1, RGTextureHandle{}, 0, lightViewProj1, false)) };
-		const RGTextureHandle refMap{ makeShadowMap(u8"ShadowTwoPhaseRefMap") };
-		addShadowRaster(scene, refCull, lightViewProj1, refMap);
-
-		// ---- (b) 二相: 相1(prev HZB × P0)→ hzb1(Max)→ 相2復活+追記詰め → 追記ラスタ。 ----
-		const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene,
-			makeView(lightViewProj1, prevHzb, hzbLevels, lightViewProj0, true)) };
-		const RGTextureHandle twoPhaseMap{ makeShadowMap(u8"ShadowTwoPhaseMap") };
-		addShadowRaster(scene, cull1, lightViewProj1, twoPhaseMap);
-		const RGTextureHandle hzb1{ makeHzbTexture(u8"ShadowTwoPhaseHzb1") };
-		curHzbPass.AddPassInto(graph, twoPhaseMap, kResolution, kResolution, hzb1, hzbLevels, SpdReduction::Max);
-		const MeshletCullViewParams hzb1View{ makeView(lightViewProj1, hzb1, hzbLevels, lightViewProj1, false) };
-		const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, hzb1View) };
-		ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
-		shadowPass.AddDepthAppendPass(graph, scene, cull1, deferredOut, twoPhaseMap, lightViewProj1);
-
-		// ---- readback: 深度 2 枚(64x64 D32 = 行 256B ぴったり)+ counters(16B)。 ----
-		constexpr uint64_t kDepthBytes{ 64ull * 256 };
-		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kDepthBytes * 2 + 16,
-			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
-			.debugName = u8"ShadowTwoPhaseReadback" }) };
-		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowTwoPhaseReadback", readback,
-			rhi::BufferDesc{ .sizeInBytes = kDepthBytes * 2 + 16,
-				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
-			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-		struct CopyData
-		{
-			RGTextureSRV refDepth{};
-			RGTextureSRV twoPhaseDepth{};
-			RGBufferReadAccess counters{};
-		};
-		graph.AddComputePass<CopyData>(u8"ShadowTwoPhaseCopy",
-			[&](ComputePassBuilder& builder, CopyData& data)
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			const auto* refDepth{ reinterpret_cast<const float*>(bytes) };
+			uint32_t written{ 0 };
+			for (uint32_t i = 0; i < 64 * 64; ++i)
 			{
-				data.refDepth = builder.Read(graph.CreateSRV(refMap), rhi::PipelineAccess::CopySrc);
-				data.twoPhaseDepth = builder.Read(graph.CreateSRV(twoPhaseMap), rhi::PipelineAccess::CopySrc);
-				data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
-				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
-			},
-			[readback, refMap, twoPhaseMap](
-				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
-			{
-				ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(refMap), 0, 0);
-				ctx.CopyTextureToBuffer(readback, kDepthBytes, registry.GetTexture(twoPhaseMap), 0, 0);
-				ctx.CopyBuffer(readback, kDepthBytes * 2, registry.GetBuffer(data.counters), 0, 16);
-			});
+				if (refDepth[i] < 1.0f) { ++written; }
+			}
+			EXPECT_GT(written, 16u) << "リファレンス影に幾何が無い(テストシーンが不成立 = 空振り)";
 
-		graph.Compile();
-		_device->WaitCpu(graph.Execute());
+			const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + kDepthBytes * 2) };
+			EXPECT_GT(counters[3], 0u) << "相2 の復活数(counters[byte12])が 0 = prev HZB が退避させていない(空振り)";
+			EXPECT_GT(counters[2], 0u) << "前提: 相 1 の生存数(counters[byte8])が 0 = 相 2 の追記の先頭が 0 で、先頭の扱いの誤りを検出できない";
 
-		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
-		const auto* refDepth{ reinterpret_cast<const float*>(bytes) };
-		uint32_t written{ 0 };
-		for (uint32_t i = 0; i < 64 * 64; ++i)
-		{
-			if (refDepth[i] < 1.0f) { ++written; }
+			EXPECT_EQ(0, std::memcmp(bytes, bytes + kDepthBytes, kDepthBytes))
+				<< "シャドウ二相の最終深度がオクルージョン OFF と不一致(影の over-cull または二重描画)";
+
+			meshes.ReleaseMesh(front);
+			meshes.ReleaseMesh(back);
+			occMeshes.ReleaseMesh(occ);
+			_device->DestroyBuffer(readback);
 		}
-		EXPECT_GT(written, 16u) << "リファレンス影に幾何が無い(テストシーンが不成立 = 空振り)";
-
-		const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + kDepthBytes * 2) };
-		EXPECT_GT(counters[3], 0u) << "相2 の復活数(counters[byte12])が 0 = prev HZB が退避させていない(空振り)";
-
-		EXPECT_EQ(0, std::memcmp(bytes, bytes + kDepthBytes, kDepthBytes))
-			<< "シャドウ二相の最終深度がオクルージョン OFF と不一致(影の over-cull または二重描画)";
-
-		meshes.ReleaseMesh(back);
-		occMeshes.ReleaseMesh(occ);
-		_device->DestroyBuffer(readback);
 	}
 
 	/**
@@ -5874,9 +5888,24 @@ namespace zen::test
 			return written;
 		}
 
-		/** 影マップの深度(kResolution²)。swRaster = 不透明を SW ラスタで描く(r.Shadow.Meshlet.SwRaster 1 と同じ経路)。 */
+		/** ビン分けの読み戻し(不透明のビンのテスト用)。 */
+		struct BinReadback final
+		{
+			uint32_t live{ 0 };            // 詰め後の生存クラスタ数(counters[byte8])
+			uint32_t hwCount{ 0 };         // HW 担当の数(counters[byte16]。[HW][SW] に詰めていなければ live と同じ)
+			uint32_t opaqueBinBase{ 0xFFFFFFFFu };
+			std::vector<uint32_t> visibleInstance{}; // 可視リストの slot → インスタンス番号
+			std::vector<uint32_t> ranges{};          // {offset, count} × ビン数
+			std::vector<uint32_t> binned{};          // 並べたリスト(slot)
+		};
+
+		/**
+		* 影マップの深度(kResolution²)。swRaster = 不透明を SW ラスタで描く(r.Shadow.Meshlet.SwRaster 1 と同じ経路。swThreshold = 振り分けの
+		* 投影半径の上限 = 既定は全部 SW)。opaqueBins = false は比較用(不透明は従来の全体 2 回の起動)。readback = ビン分けの読み戻し。
+		*/
 		[[nodiscard]] std::vector<float> RenderDepth(const MeshletScene& scene, const MeshletShadowMaterialInputs& material,
-			const bool swRaster, std::vector<uint32_t>* binCounts = nullptr) const
+			const bool swRaster, std::vector<uint32_t>* binCounts = nullptr, const bool opaqueBins = true,
+			BinReadback* readbackOut = nullptr, const float swThreshold = 1.0e9f) const
 		{
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanesStandardZ(_viewProj, cullView.frustumPlanes);
@@ -5885,12 +5914,13 @@ namespace zen::test
 			cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
 			cullView.lodPixelThreshold = 0.0f;
 			// SW: しきい値を十分大きくして全クラスタを SW 担当へ振り分ける(カリングが [HW][SW] の 2 区画に詰める)。
-			cullView.swPixelThreshold = swRaster ? 1.0e9f : 0.0f;
+			cullView.swPixelThreshold = swRaster ? swThreshold : 0.0f;
 			MeshletCullPass cull{ _device, _shaders, _psoCache };
 			MeshletShadowPass shadowPass{ _device, _shaders, _psoCache };
 			RenderGraph graph{ _device, _pool };
 			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
-			const MeshletShadowBins bins{ shadowPass.AddBinPasses(graph, scene, cullOutputs, cullOutputs.meshDispatchArgs) };
+			const MeshletShadowBins bins{ shadowPass.AddBinPasses(graph, scene, cullOutputs, cullOutputs.meshDispatchArgs,
+				/*appendRange*/ false, opaqueBins) };
 			const MeshletShadowSw sw{ swRaster
 				? shadowPass.AddSwRasterPasses(graph, scene, cullOutputs, _viewProj, kResolution, kResolution) : MeshletShadowSw{} };
 			EXPECT_EQ(sw.IsValid(), swRaster) << "SW ラスタが積まれていない(カリングが SW 担当の区画を作っていない)";
@@ -5964,8 +5994,68 @@ namespace zen::test
 						ctx.CopyBuffer(rangeReadback, 0, registry.GetBuffer(data.ranges), 0, rangeBytes);
 					});
 			}
+			// ビン分けの読み戻し: [counters 32B | 可視リスト capacity × 8 | ビンの区画 binCount × 8 | 並べたリスト capacity × 4]。
+			const uint64_t listBytes{ static_cast<uint64_t>(cullOutputs.capacity) * 8 };
+			const uint64_t rangesBytes{ static_cast<uint64_t>(bins.binCount) * 8 };
+			const uint64_t binnedBytes{ static_cast<uint64_t>(cullOutputs.capacity) * 4 };
+			rhi::BufferHandle binReadback{};
+			if (readbackOut != nullptr && bins.IsValid())
+			{
+				const uint64_t totalBytes{ 32 + listBytes + rangesBytes + binnedBytes };
+				binReadback = _device.CreateBuffer({ .sizeInBytes = totalBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ShadowBinReadback" });
+				const RGBufferHandle binReadbackHandle{ graph.ImportBuffer(u8"ShadowBinReadback", binReadback,
+					rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct BinCopyData
+				{
+					RGBufferReadAccess counters{};
+					RGBufferReadAccess visibleList{};
+					RGBufferReadAccess ranges{};
+					RGBufferReadAccess binned{};
+					RGBufferWriteAccess dst{};
+				};
+				graph.AddComputePass<BinCopyData>(u8"ShadowBinReadbackCopy",
+					[&](ComputePassBuilder& builder, BinCopyData& data)
+					{
+						data.counters = builder.Read(cullOutputs.counters, rhi::PipelineAccess::CopySrc);
+						data.visibleList = builder.Read(cullOutputs.visibleList, rhi::PipelineAccess::CopySrc);
+						data.ranges = builder.Read(bins.binRanges, rhi::PipelineAccess::CopySrc);
+						data.binned = builder.Read(bins.binnedList, rhi::PipelineAccess::CopySrc);
+						data.dst = builder.Write(binReadbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[binReadback, listBytes, rangesBytes, binnedBytes](const RenderGraphRegistry& registry, const BinCopyData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(binReadback, 0, registry.GetBuffer(data.counters), 0, 32);
+						ctx.CopyBuffer(binReadback, 32, registry.GetBuffer(data.visibleList), 0, listBytes);
+						ctx.CopyBuffer(binReadback, 32 + listBytes, registry.GetBuffer(data.ranges), 0, rangesBytes);
+						ctx.CopyBuffer(binReadback, 32 + listBytes + rangesBytes, registry.GetBuffer(data.binned), 0, binnedBytes);
+					});
+			}
 			graph.Compile();
 			_device.WaitCpu(graph.Execute());
+			if (readbackOut != nullptr)
+			{
+				*readbackOut = BinReadback{};
+				readbackOut->opaqueBinBase = bins.opaqueBinBase;
+				if (binReadback.IsValid())
+				{
+					const auto* bytes{ static_cast<const uint8_t*>(_device.GetMappedAddress(binReadback)) };
+					const auto* counters{ reinterpret_cast<const uint32_t*>(bytes) };
+					readbackOut->live = (std::min)(counters[2], cullOutputs.capacity);
+					readbackOut->hwCount = cullOutputs.swDispatchArgs.IsValid() ? (std::min)(counters[4], readbackOut->live) : readbackOut->live;
+					const auto* list{ reinterpret_cast<const uint32_t*>(bytes + 32) };
+					for (uint32_t i = 0; i < cullOutputs.capacity; ++i)
+					{
+						readbackOut->visibleInstance.push_back(list[i * 2]);
+					}
+					const auto* ranges{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes) };
+					readbackOut->ranges.assign(ranges, ranges + bins.binCount * 2);
+					const auto* binned{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes + rangesBytes) };
+					readbackOut->binned.assign(binned, binned + cullOutputs.capacity);
+					_device.DestroyBuffer(binReadback);
+				}
+			}
 			if (binCounts != nullptr)
 			{
 				binCounts->clear();
@@ -6212,6 +6302,135 @@ namespace zen::test
 		EXPECT_EQ(countBoth(/*shadowFirst*/ true), expected) << "影 PSO の無い binding が後から来て、ある方の影を消した";
 		EXPECT_EQ(countBoth(/*shadowFirst*/ false), expected) << "影 PSO のある binding が後から来て、無い方まで GPU で描いた(二重)";
 		_device->DestroyBuffer(params);
+	}
+
+	/**
+	* 影の不透明のビン(Docs/Design/ShadowOpaqueBins.md): 片面 / 両面のビンを 1 回ずつ起動した深度が、従来の全体 2 回の起動とバイト一致し、
+	* 並べたリストには HW 担当の不透明の slot がちょうど 1 回ずつ正しいビン(片面 / 両面)に入る(SW 担当は入らない)。
+	* 場面: 起伏グリッド 4 枚 = A 片面・表 / B 片面・裏(影を落とさない)/ C 両面・裏(影を落とす)/ D 鏡映の片面・表。
+	* C と B は小さく(SW 有効時は SW 担当になりやすい)、A と D は大きい(HW 担当)。SW ラスタの有効・無効の両方。
+	* Masked のクアッド 2 枚(E = 影の PSO あり / F = 影の PSO 無し)も混ぜ、不透明のビンに入らず Masked のビンに入ることを確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowOpaqueBinsMatchWholeListDispatch)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(24) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowOpaqueBinsGrid");
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+
+		MeshFeature meshes{ *_device };
+		MeshMaterialBinding singleSided{ MakeDefaultBinding() };
+		MeshMaterialBinding twoSided{ MakeDefaultBinding() };
+		twoSided.twoSided = true;
+		const auto place = [&](const MeshMaterialBinding& binding, const float scale, const Vector3f& position, const bool flip,
+			const bool mirrored)
+		{
+			return meshes.AcquireMesh(_resource, { binding }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ mirrored ? -scale : scale, scale, scale }, flip ? Quaternion::FromRotationY(Math::Pi) : Quaternion::Identity, position));
+		};
+		// インスタンス番号 = 取得順(A=0, B=1, C=2, D=3)。両面は C だけ。
+		const MeshHandle a{ place(singleSided, 0.6f, Vector3f{ -0.9f, 0.9f, 0.0f }, false, false) };
+		const MeshHandle b{ place(singleSided, 0.25f, Vector3f{ 0.9f, 0.9f, 0.0f }, true, false) };
+		const MeshHandle c{ place(twoSided, 0.25f, Vector3f{ -0.9f, -0.9f, 0.0f }, true, false) };
+		const MeshHandle d{ place(singleSided, 0.6f, Vector3f{ 0.9f, -0.9f, 0.0f }, false, true) };
+		// Masked(UV を持つクアッド。マスクは uv.x >= 0.5 を残す検証材)。E = 影の PSO あり(4)/ F = 影の PSO 無し(5)。
+		RenderMeshData quadData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : quadData.vertices)
+		{
+			v.uv[0] = v.position[0] + 0.5f;
+			v.uv[1] = v.position[1] + 0.5f;
+		}
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"ShadowOpaqueBinsMaskedQuad") };
+		_uploads->Flush();
+		const Span<const std::byte> maskPs{ _shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest") };
+		MeshMaterialBinding masked{ MakeDefaultBinding() };
+		masked.masked = true;
+		masked.visBufferMaskPipeline = _materialShaders->GetOrCreate("shadow-opaque-bins-masked", maskPs, MaterialVertexPath::VisBufferMask);
+		masked.meshletShadowMaskPipeline = _materialShaders->GetOrCreate("shadow-opaque-bins-masked", maskPs, MaterialVertexPath::MeshletShadowMask);
+		MeshMaterialBinding maskedNoShadowPso{ masked };
+		maskedNoShadowPso.meshletShadowMaskPipeline = rhi::PipelineHandle{};
+		const MeshHandle e{ meshes.AcquireMesh(quadResource, { masked }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.6f, 0.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.0f })) };
+		const MeshHandle f{ meshes.AcquireMesh(quadResource, { maskedNoShadowPso }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.5f, 0.5f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 1.5f, 0.0f })) };
+		const rhi::BufferHandle params{ CreateShadowMaskParams(*_device, 0.0f, 0.0f) };
+		const MeshletShadowMaterialInputs material{ .materialBufferSrv = _device->GetSrvIndex(params), .timeSeconds = 0.0f };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		ASSERT_TRUE(scene.HasTwoSidedBuckets()) << "前提: 両面のバケットがある(不透明のビンを作る条件)";
+		constexpr uint32_t kTwoSidedInstance{ 2 };
+		const auto isMaskedInstance = [](const uint32_t instance) { return instance == 4u || instance == 5u; };
+
+		for (const bool swRaster : { false, true })
+		{
+			SCOPED_TRACE(swRaster ? "sw raster" : "hw only");
+			constexpr float kSwThreshold{ 4.0f }; // 投影半径(影テクセル)がこれ未満 = SW 担当(小さい B と C のクラスタ ≈ 2.3 が SW・大きい A と D ≈ 5.4 が HW)
+			MeshletShadowMaskedHarness::BinReadback readback{};
+			const std::vector<float> binned{ harness.RenderDepth(scene, material, swRaster, nullptr,
+				/*opaqueBins*/ true, &readback, kSwThreshold) };
+			const std::vector<float> whole{ harness.RenderDepth(scene, material, swRaster, nullptr,
+				/*opaqueBins*/ false, nullptr, kSwThreshold) };
+			ASSERT_EQ(binned.size(), whole.size());
+			uint32_t covered{ 0 };
+			for (const float depth : whole)
+			{
+				covered += depth < 1.0f ? 1u : 0u;
+			}
+			ASSERT_GT(covered, 100u) << "前提: 影が描かれていない";
+			EXPECT_EQ(0, std::memcmp(binned.data(), whole.data(), binned.size() * sizeof(float)))
+				<< "不透明のビンの起動の深度が従来の全体 2 回の起動と違う(二重描画・欠け・片面 / 両面の取り違え)";
+
+			// 並べたリスト: HW 担当の不透明の slot がちょうど 1 回ずつ、正しいビンに入る。
+			ASSERT_NE(readback.opaqueBinBase, 0xFFFFFFFFu) << "前提: 不透明のビンが作られていない";
+			ASSERT_GE(readback.ranges.size(), (readback.opaqueBinBase + 2u) * 2u);
+			ASSERT_GT(readback.live, 0u);
+			if (swRaster)
+			{
+				ASSERT_GT(readback.hwCount, 0u) << "前提: HW 担当がある";
+				ASSERT_LT(readback.hwCount, readback.live) << "前提: SW 担当がある(SW 区画の除外を確かめる)";
+			}
+			std::vector<uint32_t> seen(readback.live, 0u);
+			for (uint32_t b2 = 0; b2 < 2u; ++b2)
+			{
+				const uint32_t offset{ readback.ranges[(readback.opaqueBinBase + b2) * 2u] };
+				const uint32_t count{ readback.ranges[(readback.opaqueBinBase + b2) * 2u + 1u] };
+				ASSERT_LE(offset + count, static_cast<uint32_t>(readback.binned.size()));
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					const uint32_t slot{ readback.binned[offset + i] };
+					ASSERT_LT(slot, readback.hwCount) << "SW 担当・空き・範囲外の slot が不透明のビンに入った";
+					++seen[slot];
+					const bool slotTwoSided{ readback.visibleInstance[slot] == kTwoSidedInstance };
+					EXPECT_EQ(slotTwoSided, b2 == 1u) << "片面 / 両面のビンの取り違え(slot " << slot << ")";
+				}
+			}
+			uint32_t maskedLive{ 0 };
+			for (uint32_t slot = 0; slot < readback.live; ++slot)
+			{
+				const bool maskedSlot{ isMaskedInstance(readback.visibleInstance[slot]) };
+				maskedLive += maskedSlot ? 1u : 0u;
+				EXPECT_EQ(seen[slot], (slot < readback.hwCount && !maskedSlot) ? 1u : 0u) << "slot " << slot << " が不透明のビンに "
+					<< seen[slot] << " 回入った(HW 担当の不透明はちょうど 1 回、SW 担当と Masked は 0 回)";
+			}
+			// Masked のビン(不透明のビンより前)の合計 = Masked の生存クラスタ数(影の PSO の無い F も分類はされる。起動は Dispatch が飛ばす)。
+			uint32_t maskedBinned{ 0 };
+			for (uint32_t bin = 0; bin < readback.opaqueBinBase; ++bin)
+			{
+				maskedBinned += readback.ranges[bin * 2u + 1u];
+			}
+			ASSERT_GT(maskedLive, 0u) << "前提: Masked のクラスタが生き残っている";
+			EXPECT_EQ(maskedBinned, maskedLive) << "Masked のクラスタが Masked のビンに入っていない / 余計に入った";
+		}
+		meshes.ReleaseMesh(f);
+		meshes.ReleaseMesh(e);
+		quadResource.Destroy(*_device);
+		_device->DestroyBuffer(params);
+		meshes.ReleaseMesh(d);
+		meshes.ReleaseMesh(c);
+		meshes.ReleaseMesh(b);
+		meshes.ReleaseMesh(a);
 	}
 
 	/**
