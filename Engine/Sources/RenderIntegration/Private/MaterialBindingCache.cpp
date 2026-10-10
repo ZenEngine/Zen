@@ -484,6 +484,10 @@ namespace zen
 			binding.visBufferMaskPipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::VisBufferMask,
 				Span<const std::byte>{}, /*mirrored*/ false, binding.twoSided);
+			// メッシュレット影の Masked(同じマスク評価 PS を色ターゲット無しの影の PSO に付ける)。
+			binding.meshletShadowMaskPipeline = _shaders.GetOrCreate(
+				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::MeshletShadowMask,
+				Span<const std::byte>{}, /*mirrored*/ false, binding.twoSided);
 		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。

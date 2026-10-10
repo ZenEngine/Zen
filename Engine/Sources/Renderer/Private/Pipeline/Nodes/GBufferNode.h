@@ -9,6 +9,7 @@ namespace zen
 {
 	class HzbPass;
 	class MeshletCullPass;
+	class MeshletStats;
 	class RenderGraph;
 	class ViewportHistory;
 	class VisBufferPass;
@@ -32,6 +33,8 @@ namespace zen
 
 		[[nodiscard]] HzbPass& Hzb() noexcept { return *_hzbPass; }
 		[[nodiscard]] MeshletCullPass& MeshletCull() noexcept { return *_meshletCullPass; }
+		/** 描画量の計数(stats.Meshlet。影の CSM も同じものへ数える)。 */
+		[[nodiscard]] MeshletStats& Stats() noexcept { return *_meshletStats; }
 
 	private:
 		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
@@ -44,5 +47,6 @@ namespace zen
 		std::unique_ptr<VisBufferPass> _visBufferPass;                 // VisBuffer: HW ラスタ(R32_UINT + 深度)
 		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(要 Int64Atomics。未対応 = null)
 		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass;   // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
+		std::unique_ptr<MeshletStats> _meshletStats;                   // 描画量の計数(stats.Meshlet。0 なら何も積まない)
 	};
 }

@@ -367,3 +367,42 @@ uint PsVisBufferRasterVertexAttributeMaskTest(VisBufferMaskVertex vertex, VisBuf
 {
     return VisBufferMaskPixelStage<TestVertexAttributeMaskMaterial>(vertex, primitive);
 }
+
+// パラメータ・時刻・ワールド位置がマスク経路へ届くことの検証材(Docs/Design/MeshletShadowMasked.md §4):
+// positionWS.x < split + time × timeScale の画素だけ残す。パラメータの引き先(paramOffset / materialBufferSrv)・時刻・
+// ワールド位置のどれかが届かないと、残る範囲が期待(split = 0・timeScale = 1・time = 0.25 で x < 0.25)からずれる。
+struct TestParamTimeMaskParams
+{
+    float split;
+    float timeScale;
+    float2 _pad;
+};
+struct TestParamTimeMaskMaterial : IMaterial
+{
+    typedef TestParamTimeMaskParams ParameterType;
+    static const bool usesVertexStage = false;
+    static const bool usesAlphaTest = true;
+
+    override bool alphaTestPasses(SurfaceContext ctx, TestParamTimeMaskParams params)
+    {
+        return ctx.positionWS.x < params.split + ctx.time * params.timeScale;
+    }
+
+    MaterialSurface evalSurface(SurfaceContext ctx, TestParamTimeMaskParams params)
+    {
+        MaterialSurface surface;
+        surface.baseColor = float3(1.0, 1.0, 1.0);
+        surface.normalWS = ctx.normalWS;
+        surface.roughness = 1.0;
+        surface.metallic = 0.0;
+        surface.emissive = float3(0.0, 0.0, 0.0);
+        surface.alpha = 1.0;
+        return surface;
+    }
+};
+
+[shader("pixel")]
+uint PsVisBufferRasterParamTimeMaskTest(VisBufferMaskVertex vertex, VisBufferMaskPrimitive primitive) : SV_Target0
+{
+    return VisBufferMaskPixelStage<TestParamTimeMaskMaterial>(vertex, primitive);
+}

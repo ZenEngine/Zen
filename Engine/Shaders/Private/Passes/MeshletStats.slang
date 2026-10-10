@@ -1,0 +1,81 @@
+// メッシュレットの描画量の計数(デバッグ。stats.Meshlet が有効なときだけ積まれる)。
+// カリング結果の可視リストを走査し、可視クラスタ数・三角形数(内訳: SW 担当・Masked)を数えて 8 uint の結果へ書く。
+// 結果は MeshletStats(C++)が数フレーム遅れで読み戻してログへ出す(UE との描画量の比較用)。
+
+import ZnShaders.Scene.MeshletGpuScene;
+
+struct MeshletStatsConstants
+{
+    uint visibleListSrv;       // uint2 {instanceIndex, meshletIndex}
+    uint instancesSrv;
+    uint meshesSrv;
+    uint slotsSrv;
+
+    uint rangeArgsSrv;         // 走査範囲の DispatchMesh 引数(グループ数 = 要素数)
+    uint countersSrv;          // カリングの counters
+    uint slotBaseFromCounters; // 1 = 範囲の先頭を counters[byte8] にする(相 2 の追記領域)
+    uint swSplit;              // 1 = 可視リストが [HW][SW] の 2 区画(先頭からの index >= counters[byte16] が SW 担当)
+
+    uint hasMaskedBuckets;
+    uint visibleMeshletCapacity;
+    uint statsUav;             // uint × 8: [0] クラスタ [1] 三角形 [2] SW クラスタ [3] SW 三角形 [4] Masked クラスタ [5] Masked 三角形 [6] 可視インスタンス [7] 合計スロット
+    uint _pad0;
+};
+ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
+
+[numthreads(8, 1, 1)]
+[shader("compute")]
+void CsMeshletStatsClear(uint3 dtid : SV_DispatchThreadID)
+{
+    RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
+    stats.Store(dtid.x * 4, 0);
+}
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletStatsCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint flat = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    ByteAddressBuffer args = (DescriptorHandle<ByteAddressBuffer>)gMeshletStats.rangeArgsSrv;
+    const uint3 groups = args.Load3(0);
+    if (flat >= groups.x * groups.y * groups.z)
+    {
+        return;
+    }
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletStats.countersSrv;
+    if (flat == 0)
+    {
+        // [6] 可視インスタンス数(カリングの counters[byte0])/ [7] 可視インスタンスの合計スロット数(counters[byte4])
+        RWByteAddressBuffer statsHeader = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
+        statsHeader.Store2(24, counters.Load2(0));
+    }
+    const uint slot = (gMeshletStats.slotBaseFromCounters != 0 ? counters.Load(8) : 0) + flat;
+    if (slot >= gMeshletStats.visibleMeshletCapacity)
+    {
+        return;
+    }
+    const uint2 visible = LoadVisibleListEntry(gMeshletStats.visibleListSrv, slot);
+    if (visible.y == kEmptyMeshlet)
+    {
+        return;
+    }
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletStats.instancesSrv, gMeshletStats.meshesSrv, visible.x);
+    const uint4 header = LoadMeshletHeader(instance.MeshletData(), visible.y);
+    const uint triangles = MeshletTriangleCount(header);
+    const bool sw = gMeshletStats.swSplit != 0 && slot >= counters.Load(16);
+    const bool masked = MeshletSlotIsMasked(gMeshletStats.slotsSrv, instance, header, gMeshletStats.hasMaskedBuckets);
+
+    RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
+    stats.InterlockedAdd(0, 1);
+    stats.InterlockedAdd(4, triangles);
+    if (sw)
+    {
+        stats.InterlockedAdd(8, 1);
+        stats.InterlockedAdd(12, triangles);
+    }
+    if (masked)
+    {
+        stats.InterlockedAdd(16, 1);
+        stats.InterlockedAdd(20, triangles);
+    }
+}

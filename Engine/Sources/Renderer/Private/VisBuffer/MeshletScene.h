@@ -103,7 +103,7 @@ namespace zen
 
 	/**
 	* メッシュレット対応インスタンスの**永続 GPU シーン**(DEFAULT ヒープ常駐+差分更新。
-	* Nanite/RE ENGINE の GPU シーンと同型)。旧: 毎フレーム全再構築+Upload ヒープ直読み。
+	* レコードは永続配置で、変わったスロットだけを書き戻す)。旧: 毎フレーム全再構築+Upload ヒープ直読み。
 	*
 	* - スロットは**永続**(フリーリスト再利用)。空きスロットは全ゼロレコード(totalMeshletCount==0)で
 	*   シェーダがガードする。InstanceCount() は穴込みの high water(シェーダの走査上限)。
@@ -266,6 +266,16 @@ namespace zen
 		}
 
 		/**
+		* バケットと並列のメッシュレット影の Masked PSO(MaterialVertexPath::MeshletShadowMask)。無効 = opaque バケット、
+		* または Masked でも影の PSO が無い(そのスロットの影は CPU 側が従来経路の packet で描く)。
+		* MeshletShadowPass の深度の経路が有効バケットだけバケット毎 DispatchMeshIndirect する(Docs/Design/MeshletShadowMasked.md)。
+		*/
+		[[nodiscard]] Span<const rhi::PipelineHandle> MaskedShadowBuckets() const noexcept
+		{
+			return Span<const rhi::PipelineHandle>{ _maskedShadowBuckets.data(), _maskedShadowBuckets.size() };
+		}
+
+		/**
 		* スロットテーブルのバケット語(SlotGpu::bucketWord。シェーダ MeshletGpuScene.slang の
 		* MeshletSlotBucket / MeshletSlotIsMasked / MeshletSlotIsTwoSided と対で変更すること):
 		*   bit 0..23 = バケット index(0xFFFFFF = 未使用)
@@ -399,7 +409,7 @@ namespace zen
 		void AddReservation(uint64_t amount);
 		[[nodiscard]] uint32_t AllocateSlotTable(uint32_t count);
 		[[nodiscard]] uint32_t AcquireBucket(rhi::PipelineHandle pipeline, rhi::PipelineHandle maskedRasterPipeline,
-			bool twoSided, uint32_t materialInfo);
+			rhi::PipelineHandle maskedShadowPipeline, bool twoSided, uint32_t materialInfo);
 		void ReleaseBucket(uint32_t index);
 		/** binding のバケットを取り(参照 +1)、スロットテーブルへ書くバケット語(index + masked/TwoSided)を返す。 */
 		[[nodiscard]] uint32_t AcquireSlotBucketWord(const MeshMaterialBinding& binding);
@@ -429,6 +439,7 @@ namespace zen
 
 		std::vector<rhi::PipelineHandle> _resolveBuckets{};
 		std::vector<rhi::PipelineHandle> _maskedRasterBuckets{}; // 並列配列(無効 = opaque バケット)
+		std::vector<rhi::PipelineHandle> _maskedShadowBuckets{}; // 並列配列(無効 = opaque / 影の PSO 無し)
 		std::vector<uint8_t> _twoSidedBuckets{};                 // 並列配列(1 = TwoSided バケット)
 		std::vector<uint32_t> _bucketRefCounts{};
 

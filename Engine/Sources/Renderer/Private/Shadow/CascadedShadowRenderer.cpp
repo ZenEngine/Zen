@@ -1,6 +1,7 @@
 #include "CascadedShadowRenderer.h"
 #include <ZnRenderer/PsoCache.h>
 #include "MeshletShadowPass.h"
+#include "../VisBuffer/MeshletStats.h"
 #include "ShadowCascadeFit.h"
 #include "ShadowDrawSupport.h"
 #include "../Common/HzbPass.h"
@@ -432,6 +433,20 @@ namespace zen
 			{
 				CascadeMeshletState meshletState{};
 				meshletState.cull = gpuFitCullOutputs[cascade];
+				// Masked のビン分け(影のパスの前。各 Masked のバケットは自分のクラスタだけを起動する)。
+				const MeshletShadowBins maskedBins{ (meshlet != nullptr && meshletState.cull.capacity > 0)
+					? meshlet->shadowPass->AddBinPasses(graph, *meshlet->scene, meshletState.cull, meshletState.cull.meshDispatchArgs)
+					: MeshletShadowBins{} };
+				if (meshlet != nullptr && meshlet->stats != nullptr && cascade < 4u)
+				{
+					meshlet->stats->AddCount(graph, *meshlet->scene, meshletState.cull, meshletState.cull.meshDispatchArgs, false,
+						meshletState.cull.swDispatchArgs.IsValid(), static_cast<MeshletStats::Slot>(static_cast<uint32_t>(MeshletStats::Slot::Cascade0) + cascade));
+				}
+				// r.Shadow.Meshlet.SwRaster: 不透明を SW ラスタ(GPU フィット = 行列はフィットバッファ)。
+				const MeshletShadowSw swRaster{ (meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0)
+					? meshlet->shadowPass->AddSwRasterPasses(graph, *meshlet->scene, meshletState.cull, Matrix44f::Identity,
+						_settings.resolution, _settings.resolution, output.fitBuffer, cascade * 256u)
+					: MeshletShadowSw{} };
 
 				rhi::TextureDesc depthDesc{};
 				depthDesc.width = _settings.resolution;
@@ -462,7 +477,7 @@ namespace zen
 						if (meshlet != nullptr && meshletState.cull.capacity > 0)
 						{
 							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene,
-								meshletState.cull, output.fitBuffer, cascade * 256u);
+								meshletState.cull, output.fitBuffer, cascade * 256u, meshlet->material, maskedBins, swRaster);
 						}
 					},
 					[pipelines = _pipelines, device = &_device, fitBuffer = _fitBuffer, cascade,
@@ -601,6 +616,21 @@ namespace zen
 					RGBufferHandle{}, receivers.valid ? &receivers : nullptr);
 			}
 
+			// Masked のビン分け(影のパスの前。各 Masked のバケットは自分のクラスタだけを起動する)。
+			const MeshletShadowBins maskedBins{ (meshlet != nullptr && meshletState.cull.capacity > 0)
+				? meshlet->shadowPass->AddBinPasses(graph, *meshlet->scene, meshletState.cull, meshletState.cull.meshDispatchArgs)
+				: MeshletShadowBins{} };
+			if (meshlet != nullptr && meshlet->stats != nullptr && cascade < 4u)
+			{
+				meshlet->stats->AddCount(graph, *meshlet->scene, meshletState.cull, meshletState.cull.meshDispatchArgs, false,
+					meshletState.cull.swDispatchArgs.IsValid(), static_cast<MeshletStats::Slot>(static_cast<uint32_t>(MeshletStats::Slot::Cascade0) + cascade));
+			}
+			// r.Shadow.Meshlet.SwRaster: 不透明を SW ラスタ。
+			const MeshletShadowSw swRaster{ (meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0)
+				? meshlet->shadowPass->AddSwRasterPasses(graph, *meshlet->scene, meshletState.cull,
+					output.cascades[cascade].viewProj, _settings.resolution, _settings.resolution)
+				: MeshletShadowSw{} };
+
 			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
 			const rhi::GpuVirtualAddress cascadeViewConstants{
 				AllocateShadowViewConstants(_device, output.cascades[cascade].viewProj) };
@@ -627,7 +657,8 @@ namespace zen
 					passData.packets = packets;
 					if (meshlet != nullptr && meshletState.cull.capacity > 0)
 					{
-						passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletState.cull);
+						passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletState.cull,
+							RGBufferHandle{}, 0u, meshlet->material, maskedBins, swRaster);
 					}
 				},
 				[pipelines = _pipelines, cascadeViewConstants,
@@ -679,10 +710,16 @@ namespace zen
 		}
 		cullView.orthoLod = true; // 平行投影 = 距離不変の LOD 誤差
 		cullView.coneCullEnabled = false; // CullMode::None(片面キャスターを拾う)と整合
-		// Masked 入りインスタンスの影はレガシー提出が描く(MeshletShadowPathSupported と対)。
-		cullView.excludeFlagsMask = 0x10u; // kMeshletInstanceFlagHasMasked
+		// Masked のスロットもここで拾う(インスタンスごとは除外しない)。Masked の深度はバケット毎の Masked 影 MS が描き、
+		// 影 PSO の無い Masked のサブメッシュだけ CPU 側の従来経路が描く(Docs/Design/MeshletShadowMasked.md §3.1)。
 		cullView.lodPixelThreshold = meshlet.lodPixelThreshold;
 		cullView.clusterLodEnabled = meshlet.clusterLodEnabled;
+		// r.Shadow.Meshlet.SwRaster: 投影半径(シャドウテクセル)の小さいクラスタを SW 担当へ振り分け、可視リストを
+		// [HW 担当][SW 担当] に詰める(Masked は常に HW)。履歴二相(mode 1)は詰め方が違うので対象外。
+		if (meshlet.swRaster && !meshlet.occlusionEnabled)
+		{
+			cullView.swPixelThreshold = meshlet.swPixelThreshold;
+		}
 
 		// ---- 受光面再投影オクルージョン(mode 2・単相): 今フレームのシーン深度から作った受光面 HZB
 		//      (Max・標準 Z)でカリング。今フレームのデータ = 履歴も二相も不要(disocclusion ラグなし)。
@@ -785,7 +822,7 @@ namespace zen
 			if (deferredOut.meshDispatchArgs.IsValid())
 			{
 				meshlet->shadowPass->AddDepthAppendPass(graph, *meshlet->scene, state.cull,
-					deferredOut, shadowDepth, cascadeData.viewProj);
+					deferredOut, shadowDepth, cascadeData.viewProj, meshlet->material);
 			}
 		}
 		if (state.prevState != nullptr)

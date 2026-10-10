@@ -83,9 +83,9 @@ namespace zen
 		// **Max 縮小**の Hi-Z(タイル最遠 = 最大値)を渡すこと。prevViewProj = 前フレームのカスケード
 		// viewProj(SDSM/スナップで毎フレーム動く=リプロジェクションで吸収)。
 		bool occlusionOrtho{ false };
-		// このビットが立つインスタンスを不可視扱いで除外する(instance flags と AND)。シャドウビューは
-		// kMeshletInstanceFlagHasMasked(0x10)を渡し、Masked 入りインスタンスの影をレガシー提出
-		// (MeshletShadowPathSupported が対で判定)へ委ねる。メインビューは 0。
+		// このビットが立つインスタンスを不可視扱いで除外する(instance flags と AND)。今は全ビューが 0
+		// (かつてシャドウビューが Masked 入りインスタンスを除外していたが、Masked はスロット単位の分担になった =
+		// Docs/Design/MeshletShadowMasked.md §3.1)。
 		uint32_t excludeFlagsMask{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
@@ -169,8 +169,8 @@ namespace zen
 		* (カリングの固定費はディスパッチ間の依存ドレイン = MPH が 6→3 dispatch 削減で攻めたのと同じ項)。
 		* 出力はビュー毎に独立した MeshletCullOutputs(AddPasses と同一契約)= ラスタ側は無改修。
 		*
-		* **制約**(シャドウビュー前提。破ると assert): twoPhaseDeferred なし・occlusionDebug なし・
-		* ハイブリッド分類なし(swPixelThreshold=0)。オクルージョン(単相。受光面再投影 HZB 等)は可。
+		* **制約**(シャドウビュー前提。破ると assert): twoPhaseDeferred なし・occlusionDebug なし。
+		* ハイブリッド分類(swPixelThreshold > 0。影の SW ラスタ)は可。オクルージョン(単相。受光面再投影 HZB 等)は可。
 		* 決定性は AddPasses と同一(ビュー毎に独立の決定的スロット+順序保存 compaction)。
 		*/
 		void AddMultiViewPasses(

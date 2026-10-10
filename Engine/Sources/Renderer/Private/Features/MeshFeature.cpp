@@ -301,20 +301,13 @@ namespace zen
 
 	bool MeshletShadowPathSupported(const MeshInstance& instance)
 	{
-		if (!MeshletPathSupported(instance))
-		{
-			return false;
-		}
-		for (const MeshMaterialBinding& binding : instance.slotMaterials)
-		{
-			if (binding.masked)
-			{
-				// Masked を含むインスタンスの影はレガシー経路が描く(depth-only MS はマスクを評価できない)。
-				// GPU 側の対 = シャドウビューのカリングが excludeFlagsMask(hasMasked)で同集合を除外。
-				return false;
-			}
-		}
-		return true;
+		// Masked はスロット単位で分担する(MeshletShadowSubMeshByLegacy)= インスタンスの判定は描画経路と同じ。
+		return MeshletPathSupported(instance);
+	}
+
+	bool MeshletShadowSubMeshByLegacy(const MeshMaterialBinding& binding)
+	{
+		return binding.masked && !binding.meshletShadowMaskPipeline.IsValid();
 	}
 
 	void MeshFeature::CollectDrawPackets(RenderView& view)
@@ -400,8 +393,8 @@ namespace zen
 				const bool gbufferByMeshletPath{ view.MeshletGBufferSkip() && meshletCapable };
 				// メッシュレットシャドウ有効の view では、対応インスタンスの影は GPU 駆動側
 				// (ライト空間カリング + MS 深度ラスタ)が描く = ShadowDepth 提出をスキップ。
-				// Masked を含むインスタンスは対象外(depth-only MS でマスク不可 → レガシー影を維持し、
-				// GPU 側はシャドウカリングの excludeFlagsMask が同集合を除外する)。
+				// Masked はサブメッシュ単位: 影 PSO があれば GPU のバケット毎 dispatch、無ければそのサブメッシュだけ従来経路
+				// (MeshletShadowSubMeshByLegacy。Docs/Design/MeshletShadowMasked.md §3.1)。
 				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && MeshletShadowPathSupported(instance) };
 
 				// ---- GBuffer / ShadowDepth / Translucent: マテリアル結線がサブメッシュ単位なので同一ループで提出。
@@ -530,7 +523,9 @@ namespace zen
 							packet.SetPushConstants(push);
 							sink.Add(DrawListTags::GBuffer, std::move(packet));
 						}
-						if (wantShadow && !shadowByMeshletPath)
+						// 深度の影を従来経路で描くサブメッシュ: メッシュレット影の対象外、または Masked で影 PSO が無い。
+						const bool shadowDepthByLegacy{ !shadowByMeshletPath || MeshletShadowSubMeshByLegacy(binding) };
+						if (wantShadow && shadowDepthByLegacy)
 						{
 							// Masked は per-draw の shadowPipeline(マスク discard 入り depth PSO)を載せる。
 							// 無効(Opaque)は「洗い済み」= パス側の共通 depth PSO で描く。片面は表面だけが影を落とすので、
@@ -546,10 +541,15 @@ namespace zen
 							packet.arguments.vertexOffset = subMesh.baseVertex;
 							packet.SetPushConstants(push);
 							sink.Add(DrawListTags::ShadowDepth, std::move(packet));
-
-							// Masked / WPO はポイントライト距離マップ用の専用リストへも提出する(距離パスは
-							// ShadowDepth リストの per-material packet をスキップし、こちらの per-material
-							// 距離 PSO(マスク discard / 生成 VS + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
+						}
+						// Masked / WPO はポイントライト距離マップ用の専用リストへも提出する(距離パスは
+						// ShadowDepth リストの per-material packet をスキップし、こちらの per-material
+						// 距離 PSO(マスク discard / 生成 VS + 距離出力)で描く。PSO 無効=共通 PSO で不透明縮退)。
+						// メッシュレット影の対象でも Masked のサブメッシュは出す(距離マップの共有 MS は Masked のスロットを飛ばし、
+						// 距離版のマスク PS は無い = 従来経路が描く。Docs/Design/MeshletShadowMasked.md §3.5)。
+						if (wantShadow && (shadowDepthByLegacy || binding.masked))
+						{
+							const ShadowCullVariant shadowCull{ ShadowCullVariantOf(binding.twoSided, mirrored) };
 							if ((binding.masked || binding.usesVertexStage) && wantShadowDistance)
 							{
 								const rhi::PipelineHandle distancePipeline{

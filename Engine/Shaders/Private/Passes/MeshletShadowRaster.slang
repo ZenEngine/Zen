@@ -6,6 +6,8 @@
 // - depth-only(CSM/スポット): PS 無し(パイプラインが PS を持たない)。
 // - 距離マップ(ポイント 6 面): PsMeshletShadowDistance が正規化距離を R16F へ書く
 //   (レガシー ShadowDistance.slang の PS と同じ量 = ライティング側の比較と互換)。
+// - Masked(Docs/Design/MeshletShadowMasked.md): 共有 MS は Masked のスロットを飛ばし、深度の経路だけ
+//   MsMeshletShadowRasterMasked + マスク評価 PS のバケット毎 dispatch が描く(距離マップの Masked は従来経路)。
 //
 // 出典: REAC 2025 Capcom スライド 51-66(シャドウのメッシュレット化。SW ラスタ+深度再投影の
 // 二相オクルーダまで込みで 6.7ms→2.3ms)。Zen はまず HW MS の depth-only + ライト空間カリング
@@ -15,6 +17,8 @@
 import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.FoliageImpostor; // kMeshletInstanceFlagImpostor(インポスタは影を落とさない)
+import ZnShaders.Shading.VisBufferRasterMask; // Masked の varying(主ビューのマスク PS と同じ凍結契約)
 
 // パス定数(b2)。C++ は生成ミラー(MeshletShadowRaster.MsMeshletShadowRaster.g.h)を充填する。
 struct MeshletShadowRasterConstants
@@ -42,6 +46,17 @@ struct MeshletShadowRasterConstants
     uint hasTwoSidedBuckets; // 0 = 両面無し(スロットを読まない)
     uint twoSidedPass;       // 1 = この dispatch は両面スロットだけを描く
     uint meshesSrv;          // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
+
+    // Masked(マスク評価 PS のバケット毎 dispatch)。hasMaskedBuckets = 0 ならスロットを読まない(Masked の無いシーンは追加コスト無し)。
+    uint hasMaskedBuckets;   // 1 = 共有 MS は Masked のスロットを飛ばす
+    uint maskedShadowBucket; // MsMeshletShadowRasterMasked: このバケットのビン(MeshletShadowBin.slang)を描く
+    uint materialBufferSrv;  // マテリアルパラメータの共有バッファ(マスク PS が per-primitive 属性経由で読む)
+    float timeSeconds;       // マスクの Time
+
+    uint binnedListSrv;      // MeshletShadowBin.slang の振り分け先(可視リストの slot index。ビンの区画ごとに連続)
+    uint binRangesSrv;       // uint2 {offset, count} × ビン数(ビン = バケット × 2 + ラスタの種類。0 = HW)
+    uint _binPad0;
+    uint _binPad1;
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
 
@@ -102,7 +117,10 @@ void MsMeshletShadowRaster(
     // 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
     const bool twoSided = !empty
         && MeshletSlotIsTwoSided(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasTwoSidedBuckets);
-    const bool skip = empty || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0));
+    // Masked のスロットは描かない(深度はバケット毎の MsMeshletShadowRasterMasked、距離マップは従来経路が描く)。
+    const bool masked = !empty
+        && MeshletSlotIsMasked(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasMaskedBuckets);
+    const bool skip = empty || masked || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0));
     const uint vertexCount = skip ? 0 : MeshletVertexCount(header);
     const uint triangleCount = skip ? 0 : MeshletTriangleCount(header);
 
@@ -139,4 +157,83 @@ void MsMeshletShadowRaster(
 float PsMeshletShadowDistance(MeshletShadowVertex vertex) : SV_Target0
 {
     return length(vertex.positionWorld - gMeshletShadowRaster.lightPosition) * gMeshletShadowRaster.invRange;
+}
+
+// ---- Masked(アルファテスト)の深度。Docs/Design/MeshletShadowMasked.md ----
+// バケット毎に「この MS + 主ビューのマスク評価 PS(VisBufferMaskPixelStage<GeneratedMaterial>。cook 産)」の
+// メッシュ PSO(色ターゲット無し = PS の payload 出力は捨てられる)で、**そのバケットのビン**(MeshletShadowBin.slang が
+// 振り分けた区画)だけを起動する。1 グループ = ビンの 1 要素。インポスタ(共有 MS も向きの変換をしないので影を落とさない)は 0 三角形。
+// 距離フェードは影の対象外(共有 MS と同じ)= fade は必ず 0(マスク PS は fade 0 では棄却しない)。
+[numthreads(128, 1, 1)]
+[outputtopology("triangle")]
+[shader("mesh")]
+void MsMeshletShadowRasterMasked(
+    uint3 groupId : SV_GroupID,
+    uint3 groupThreadId : SV_GroupThreadID,
+    OutputVertices<VisBufferMaskVertex, kMeshletMaxVertices> outVertices,
+    OutputIndices<uint3, kMeshletMaxTriangles> outTriangles,
+    OutputPrimitives<VisBufferMaskPrimitive, kMeshletMaxTriangles> outPrimitives)
+{
+    // ビンの区画からこのグループの可視リストの slot を引く(区画の外 = タイル化の端数グループ)。
+    ByteAddressBuffer ranges = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.binRangesSrv;
+    const uint2 range = ranges.Load2((gMeshletShadowRaster.maskedShadowBucket * 2u + 0u) * 8u); // HW のビン
+    const uint flat = FlatTiledGroupIndex(groupId);
+    const uint thread = groupThreadId.x;
+    const bool outside = flat >= range.y;
+    ByteAddressBuffer binned = (DescriptorHandle<ByteAddressBuffer>)gMeshletShadowRaster.binnedListSrv;
+    const uint slot = outside ? 0 : binned.Load((range.x + flat) * 4u);
+    const bool overflow = outside || (slot >= gMeshletShadowRaster.visibleMeshletCapacity);
+
+    const uint2 visible = LoadVisibleListEntry(gMeshletShadowRaster.visibleListSrv, overflow ? 0 : slot);
+    const bool empty = overflow || (visible.y == kEmptyMeshlet);
+
+    const MeshletInstanceRecord instance =
+        LoadMeshletInstance(gMeshletShadowRaster.instancesSrv, gMeshletShadowRaster.meshesSrv, empty ? 0 : visible.x);
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
+    const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
+
+    const uint2 slotRecord = empty ? uint2(0, kMeshletSlotBucketUnused)
+        : LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header));
+    const bool mismatch = empty || slotRecord.y == kMeshletSlotBucketUnused
+        || (MeshletSlotBucket(slotRecord.y) != gMeshletShadowRaster.maskedShadowBucket)
+        || (instance.flags & kMeshletInstanceFlagImpostor) != 0;
+    const uint vertexCount = mismatch ? 0 : MeshletVertexCount(header);
+    const uint triangleCount = mismatch ? 0 : MeshletTriangleCount(header);
+
+    SetMeshOutputCounts(vertexCount, triangleCount);
+
+    if (thread < vertexCount)
+    {
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
+        const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
+        const float2 uv = LoadMeshVertex(vertices, vertexBase).uv;
+        const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex,
+            LoadMeshVertexPosition(vertices, vertexBase), gMeshletShadowRaster.windSrv, true);
+        const float3 positionWorld = TransformPoint(instance, positionLocal);
+
+        VisBufferMaskVertex vertex;
+        vertex.position = TransformToLightClip(positionWorld);
+        vertex.uv0 = uv;
+        const MeshVertexAttributes attributes = LoadMeshVertexAttributes(vertices, vertexBase, uv);
+        vertex.color0 = attributes.color0;
+        vertex.uv1 = attributes.uv1;
+        vertex.positionWS = positionWorld;
+        outVertices[thread] = vertex;
+    }
+
+    if (thread < triangleCount)
+    {
+        const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        outTriangles[thread] = LoadMeshletTriangle(
+            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+
+        VisBufferMaskPrimitive primitive;
+        primitive.payload = 0; // 影は payload を使わない(色ターゲット無し)
+        primitive.paramOffsetBytes = slotRecord.x;
+        primitive.materialBufferSrv = gMeshletShadowRaster.materialBufferSrv;
+        primitive.timeSeconds = gMeshletShadowRaster.timeSeconds;
+        primitive.fade = 0; // 距離フェードは影の対象外
+        outPrimitives[thread] = primitive;
+    }
 }

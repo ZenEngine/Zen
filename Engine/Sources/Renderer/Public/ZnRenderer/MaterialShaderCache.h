@@ -69,6 +69,11 @@ namespace zen
 		DecalOutside,
 		// Inside = カメラが箱の中(表面が near でクリップされる): 裏面 + 深度テストなし。
 		DecalInside,
+		// メッシュレット影の Masked(Docs/Design/MeshletShadowMasked.md)。**メッシュ PSO**: MS はエンジン共有
+		// (Passes.MeshletShadowRaster / MsMeshletShadowRasterMasked)、PS は VisBufferMask と同じ cook 産のマスク評価 PS
+		// (payload の出力は色ターゲット無しで捨てる)。ステートは MeshletShadowPass の深度 PSO と一致
+		// (標準 Z Less・depth clip off・バイアス 32 / 2.5・片面 / 両面・D32)。既定 PSO は無い。
+		MeshletShadowMask,
 		Count,
 	};
 

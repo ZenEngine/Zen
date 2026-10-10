@@ -36,6 +36,11 @@ namespace zen
 		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。0 = LOD0 固定(最も安全)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
+	CVarInt GCVarShadowMeshletSwRaster(u8"r.Shadow.Meshlet.SwRaster", 0,
+		u8"CSM カスケードの不透明クラスタを compute の SW ラスタ(32bit アトミックの深度)で描く: 0=Off(HW メッシュシェーダ) "
+		u8"1=On(小さいクラスタだけ SW・大きいクラスタと Masked は HW。Docs/Design/MeshletShadowMasked.md §3.7)");
+	CVarFloat GCVarShadowMeshletSwPixelThreshold(u8"r.Shadow.Meshlet.SwPixelThreshold", 8.0f,
+		u8"影の SW ラスタへ振り分けるクラスタの投影半径の上限(シャドウテクセル)。これ未満を SW、以上を HW");
 	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
 		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
 		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="

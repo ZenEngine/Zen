@@ -144,6 +144,7 @@ namespace zen
 				const MeshMaterialBinding& y{ b[i] };
 				if (!(x.pipeline == y.pipeline) || !(x.mirroredPipeline == y.mirroredPipeline)
 					|| !(x.resolvePipeline == y.resolvePipeline) || !(x.visBufferMaskPipeline == y.visBufferMaskPipeline)
+					|| !(x.meshletShadowMaskPipeline == y.meshletShadowMaskPipeline)
 					|| !(x.shadowPipeline == y.shadowPipeline) || !(x.shadowDistancePipeline == y.shadowDistancePipeline)
 					|| x.masked != y.masked || x.twoSided != y.twoSided || x.usesVertexStage != y.usesVertexStage
 					|| x.paramOffset != y.paramOffset || x.shaderCostDwords != y.shaderCostDwords

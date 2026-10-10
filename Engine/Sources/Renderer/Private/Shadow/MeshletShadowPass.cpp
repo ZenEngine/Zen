@@ -8,12 +8,30 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <Passes/MeshletShadowRaster.MsMeshletShadowRaster.g.h>
+#include <Passes/MeshletShadowBin.CsShadowBinPrepare.g.h>
+#include <Passes/MeshletShadowSwRaster.CsShadowSwRaster.g.h>
 
 namespace zen
 {
 	namespace
 	{
 		using MeshletShadowRasterConstants = generated::targets::windows_dx12::gMeshletShadowRasterCB;
+		using MeshletShadowBinConstants = generated::targets::windows_dx12::gMeshletShadowBinCB;
+		using MeshletShadowSwConstants = generated::targets::windows_dx12::gShadowSwCB;
+		// HW の深度 PSO と同じ値(SW ラスタが同じバイアスを自前で掛ける)。
+		constexpr int32_t kShadowDepthBias{ 32 };
+		constexpr float kShadowSlopeScaledDepthBias{ 2.5f };
+
+		constexpr rhi::BufferUsage kUavSrv{ rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess };
+
+		[[nodiscard]] rhi::BufferDesc MakeRawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = sizeInBytes;
+			desc.usage = usage;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			return desc;
+		}
 	}
 
 	MeshletShadowPass::MeshletShadowPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -26,8 +44,8 @@ namespace zen
 		desc.meshShader = shaders.GetBytecode("Passes.MeshletShadowRaster", "MsMeshletShadowRaster");
 		ApplyShadowCulling(desc, ShadowCullVariant::SingleSided);
 		desc.raster.depthClipEnable = false;
-		desc.raster.depthBias = 32;
-		desc.raster.slopeScaledDepthBias = 2.5f;
+		desc.raster.depthBias = kShadowDepthBias;
+		desc.raster.slopeScaledDepthBias = kShadowSlopeScaledDepthBias;
 		desc.depthStencil.depthTestEnable = true;
 		desc.depthStencil.depthWriteEnable = true;
 		desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
@@ -55,6 +73,40 @@ namespace zen
 		ApplyShadowCulling(distanceDesc, ShadowCullVariant::TwoSided);
 		distanceDesc.debugName = u8"MeshletShadowDistanceTwoSidedPipeline";
 		_distanceTwoSidedPipeline = psoCache.GetOrCreate(distanceDesc);
+
+		const auto makeBinPipeline = [&](const char* entryPoint, const char8_t* debugName)
+		{
+			rhi::ComputePipelineDesc desc{};
+			desc.computeShader = shaders.GetBytecode("Passes.MeshletShadowBin", entryPoint);
+			desc.debugName = debugName;
+			return psoCache.GetOrCreate(desc);
+		};
+		_binPreparePipeline = makeBinPipeline("CsShadowBinPrepare", u8"MeshletShadowBinPrepare");
+		_binClassifyPipeline = makeBinPipeline("CsShadowBinClassify", u8"MeshletShadowBinClassify");
+		_binReservePipeline = makeBinPipeline("CsShadowBinReserve", u8"MeshletShadowBinReserve");
+		_binScatterPipeline = makeBinPipeline("CsShadowBinScatter", u8"MeshletShadowBinScatter");
+
+		rhi::ComputePipelineDesc swClear{};
+		swClear.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwClear");
+		swClear.debugName = u8"MeshletShadowSwClear";
+		_swClearPipeline = psoCache.GetOrCreate(swClear);
+		rhi::ComputePipelineDesc swRaster{};
+		swRaster.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwRaster");
+		swRaster.debugName = u8"MeshletShadowSwRaster";
+		_swRasterPipeline = psoCache.GetOrCreate(swRaster);
+		// 合成: 全画面三角形 + SV_Depth(深度テスト Less)。バイアスは SW ラスタが掛け済み(PS が深度を書くと HW のバイアスは掛からない)。
+		rhi::GraphicsPipelineDesc merge{};
+		merge.vertexShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "VsShadowSwMerge");
+		merge.pixelShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "PsShadowSwMerge");
+		merge.topology = rhi::PrimitiveTopology::TriangleList;
+		merge.raster.cullMode = rhi::CullMode::None;
+		merge.depthStencil.depthTestEnable = true;
+		merge.depthStencil.depthWriteEnable = true;
+		merge.depthStencil.depthCompareOp = rhi::CompareOp::Less;
+		merge.numColorTargets = 0;
+		merge.depthFormat = rhi::TextureFormat::D32_Float;
+		merge.debugName = u8"MeshletShadowSwMerge";
+		_swMergePipeline = psoCache.GetOrCreate(merge);
 	}
 
 	MeshletShadowPass::~MeshletShadowPass()
@@ -63,7 +115,8 @@ namespace zen
 
 	MeshletShadowDraw MeshletShadowPass::Declare(RasterPassBuilder& builder,
 		const MeshletScene& scene, const MeshletCullOutputs& cull,
-		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes) const
+		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes,
+		const MeshletShadowMaterialInputs& material, const MeshletShadowBins& bins, const MeshletShadowSw& sw) const
 	{
 		MeshletShadowDraw draw{};
 		if (cull.capacity == 0)
@@ -78,6 +131,25 @@ namespace zen
 		draw.capacity = cull.capacity;
 		draw.slotsSrv = scene.SlotsSrv();
 		draw.hasTwoSidedBuckets = scene.HasTwoSidedBuckets();
+		draw.hasMaskedBuckets = scene.HasMaskedBuckets();
+		draw.scene = &scene;
+		draw.material = material;
+		if (bins.IsValid())
+		{
+			draw.binnedList = builder.Read(bins.binnedList, rhi::PipelineAccess::SrvNonPixel);
+			draw.binRanges = builder.Read(bins.binRanges, rhi::PipelineAccess::SrvNonPixel);
+			draw.binArgs = builder.Read(bins.binArgs, rhi::PipelineAccess::IndirectArgs);
+			draw.binCount = bins.binCount;
+		}
+		if (sw.IsValid())
+		{
+			draw.swDepth = builder.Read(sw.depth, rhi::PipelineAccess::SrvPixel);
+			draw.swWidth = sw.width;
+			if (cull.hwDispatchArgs.IsValid())
+			{
+				draw.hwDispatchArgs = builder.Read(cull.hwDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+			}
+		}
 		if (cascadeFit.IsValid()) // 真 SDSM: MS が viewProj をフィットバッファから読む
 		{
 			draw.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvNonPixel);
@@ -90,7 +162,7 @@ namespace zen
 	// グループ数(詰め後の生存クラスタ数・2D タイル)はカリングのスキャンが書く。
 	void MeshletShadowPass::Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
 		rhi::CommandContext& ctx, const rhi::PipelineHandle pipeline, const rhi::PipelineHandle twoSidedPipeline,
-		MeshletShadowRasterConstants& constants) const
+		MeshletShadowRasterConstants& constants, const bool maskedBuckets) const
 	{
 		if (!draw.visibleList.IsValid() || draw.capacity == 0)
 		{
@@ -109,16 +181,57 @@ namespace zen
 		constants.slotsSrv = draw.slotsSrv;
 		constants.hasTwoSidedBuckets = draw.hasTwoSidedBuckets ? 1u : 0u;
 		constants.twoSidedPass = 0u;
+		// 共有 MS は Masked のスロットを飛ばす(深度は下のバケット毎 dispatch、距離マップは従来経路の packet が描く)。
+		constants.hasMaskedBuckets = draw.hasMaskedBuckets ? 1u : 0u;
+		constants.materialBufferSrv = draw.material.materialBufferSrv;
+		constants.timeSeconds = draw.material.timeSeconds;
+		// SW ラスタ済み(深度の経路だけ): SW 担当の深度を合成パスで書き、HW は HW 担当の区画だけを起動する
+		// (カリングが [HW 担当][SW 担当] に詰めている。Masked は常に HW 担当 = 下のビン)。
+		if (maskedBuckets && draw.swDepth.IsValid())
+		{
+			MeshletShadowSwConstants mergeConstants{};
+			mergeConstants.swDepthSrv = registry.GetSrvIndex(draw.swDepth);
+			mergeConstants.outputWidth = draw.swWidth;
+			ctx.SetPipeline(_swMergePipeline);
+			UploadPassConstants(_device, ctx, mergeConstants);
+			ctx.Draw(3, 1, 0, 0);
+		}
+		const rhi::BufferHandle opaqueArgs{ registry.GetBuffer(
+			(maskedBuckets && draw.hwDispatchArgs.IsValid()) ? draw.hwDispatchArgs : draw.meshDispatchArgs) };
 		ctx.SetPipeline(pipeline);
 		UploadPassConstants(_device, ctx, constants);
-		ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+		ctx.DispatchMeshIndirect(opaqueArgs, 0);
 		// 両面スロット: cull None の PSO で同一 args を再 dispatch(片面スロットは MS が 0 三角形。VisBufferPass と同じ形)。
 		if (draw.hasTwoSidedBuckets)
 		{
 			constants.twoSidedPass = 1u;
 			ctx.SetPipeline(twoSidedPipeline);
 			UploadPassConstants(_device, ctx, constants);
-			ctx.DispatchMeshIndirect(registry.GetBuffer(draw.meshDispatchArgs), 0);
+			ctx.DispatchMeshIndirect(opaqueArgs, 0);
+		}
+		// Masked: 影 PSO のあるバケットごとに、そのビン(Masked のクラスタだけを並べた区画)を自分の DispatchMesh 引数で起動する
+		// (片面/両面はバケットの PSO 側の cull で決まる。0 個のビンは 0 グループ = wave を立てない)。
+		// マテリアルのバッファが無い = マスクを評価できない、ビンが無い = 振り分けていない ので描かない。
+		if (maskedBuckets && draw.hasMaskedBuckets && draw.scene != nullptr && draw.binArgs.IsValid()
+			&& draw.material.materialBufferSrv != 0xFFFFFFFFu)
+		{
+			constants.twoSidedPass = 0u;
+			constants.binnedListSrv = registry.GetSrvIndex(draw.binnedList);
+			constants.binRangesSrv = registry.GetSrvIndex(draw.binRanges);
+			const rhi::BufferHandle binArgs{ registry.GetBuffer(draw.binArgs) };
+			const Span<const rhi::PipelineHandle> buckets{ draw.scene->MaskedShadowBuckets() };
+			for (uint32_t bucket{ 0 }; bucket < buckets.size(); ++bucket)
+			{
+				const uint32_t hwBin{ bucket * MeshletShadowBins::kRasterKinds + 0u };
+				if (!buckets[bucket].IsValid() || hwBin >= draw.binCount)
+				{
+					continue;
+				}
+				constants.maskedShadowBucket = bucket;
+				ctx.SetPipeline(buckets[bucket]);
+				UploadPassConstants(_device, ctx, constants);
+				ctx.DispatchMeshIndirect(binArgs, static_cast<uint64_t>(hwBin) * MeshletShadowBins::kArgsStrideBytes);
+			}
 		}
 	}
 
@@ -127,13 +240,16 @@ namespace zen
 	{
 		MeshletShadowRasterConstants constants{};
 		constants.viewProj = viewProj;
-		Dispatch(registry, draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants);
+		Dispatch(registry, draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants, /*maskedBuckets*/ true);
 	}
 
 	void MeshletShadowPass::AddDepthAppendPass(RenderGraph& graph, const MeshletScene& scene,
 		const MeshletCullOutputs& phase1, const MeshletDeferredCullOutputs& deferred,
-		const RGTextureHandle shadowMap, const Matrix44f& viewProj) const
+		const RGTextureHandle shadowMap, const Matrix44f& viewProj, const MeshletShadowMaterialInputs& material) const
 	{
+		// 相 2 の追記領域 [n1, n1+n2) の Masked もビンに分ける(範囲 = 相 2 の args・先頭 = counters[byte8])。
+		const MeshletShadowBins bins{ material.materialBufferSrv != 0xFFFFFFFFu
+			? AddBinPasses(graph, scene, phase1, deferred.meshDispatchArgs, /*appendRange*/ true) : MeshletShadowBins{} };
 		struct AppendPassData
 		{
 			MeshletShadowDraw draw{};
@@ -153,6 +269,16 @@ namespace zen
 				data.draw.capacity = phase1.capacity;
 				data.draw.slotsSrv = scene.SlotsSrv();
 				data.draw.hasTwoSidedBuckets = scene.HasTwoSidedBuckets();
+				data.draw.hasMaskedBuckets = scene.HasMaskedBuckets();
+				data.draw.scene = &scene;
+				data.draw.material = material;
+				if (bins.IsValid())
+				{
+					data.draw.binnedList = builder.Read(bins.binnedList, rhi::PipelineAccess::SrvNonPixel);
+					data.draw.binRanges = builder.Read(bins.binRanges, rhi::PipelineAccess::SrvNonPixel);
+					data.draw.binArgs = builder.Read(bins.binArgs, rhi::PipelineAccess::IndirectArgs);
+					data.draw.binCount = bins.binCount;
+				}
 				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvNonPixel);
 			},
 			[this, viewProj](
@@ -166,7 +292,7 @@ namespace zen
 				constants.viewProj = viewProj;
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.slotBaseFromCounters = 1u; // slot = counters[byte8] + flatGroup(追記領域を描く)
-				Dispatch(registry, data.draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants);
+				Dispatch(registry, data.draw, ctx, _depthPipeline, _depthTwoSidedPipeline, constants, /*maskedBuckets*/ true);
 			});
 	}
 
@@ -178,6 +304,226 @@ namespace zen
 		constants.viewProj = viewProj;
 		constants.lightPosition = lightPosition;
 		constants.invRange = invRange;
-		Dispatch(registry, draw, ctx, _distancePipeline, _distanceTwoSidedPipeline, constants);
+		// 距離マップ: Masked のバケットは描かない(距離版のマスク PS は無い。Masked のサブメッシュは従来経路の
+		// MeshShadowDistanceMasked packet が描く = MeshFeature)。
+		Dispatch(registry, draw, ctx, _distancePipeline, _distanceTwoSidedPipeline, constants, /*maskedBuckets*/ false);
+	}
+
+	MeshletShadowBins MeshletShadowPass::AddBinPasses(RenderGraph& graph, const MeshletScene& scene,
+		const MeshletCullOutputs& cull, const RGBufferHandle rangeArgs, const bool appendRange) const
+	{
+		MeshletShadowBins bins{};
+		const Span<const rhi::PipelineHandle> buckets{ scene.MaskedShadowBuckets() };
+		bool anyMaskedShadow{ false };
+		for (const rhi::PipelineHandle& pipeline : buckets)
+		{
+			anyMaskedShadow = anyMaskedShadow || pipeline.IsValid();
+		}
+		if (!anyMaskedShadow || cull.capacity == 0 || !rangeArgs.IsValid() || !cull.visibleList.IsValid())
+		{
+			return bins;
+		}
+		bins.binCount = static_cast<uint32_t>(buckets.size()) * MeshletShadowBins::kRasterKinds;
+		bins.binnedList = graph.CreateBuffer(u8"MeshletShadowBinnedList",
+			MakeRawBufferDesc(static_cast<uint64_t>(cull.capacity) * 4, kUavSrv));
+		bins.binRanges = graph.CreateBuffer(u8"MeshletShadowBinRanges",
+			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 8, kUavSrv));
+		bins.binArgs = graph.CreateBuffer(u8"MeshletShadowBinArgs",
+			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * MeshletShadowBins::kArgsStrideBytes,
+				kUavSrv | rhi::BufferUsage::Indirect));
+		const RGBufferHandle binCounters{ graph.CreateBuffer(u8"MeshletShadowBinCounters",
+			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 4, kUavSrv)) };
+		const RGBufferHandle classifyArgs{ graph.CreateBuffer(u8"MeshletShadowBinClassifyArgs",
+			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect)) };
+
+		MeshletShadowBinConstants base{};
+		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
+		base.slotsSrv = scene.SlotsSrv();
+		base.slotBaseFromCounters = appendRange ? 1u : 0u;
+		base.visibleMeshletCapacity = cull.capacity;
+		base.binCount = bins.binCount;
+
+		struct PrepareData
+		{
+			RGBufferReadAccess rangeArgs{};
+			RGBufferWriteAccess binCounters{};
+			RGBufferWriteAccess classifyArgs{};
+		};
+		graph.AddComputePass<PrepareData>(u8"MeshletShadowBinPrepare",
+			[&](ComputePassBuilder& builder, PrepareData& data)
+			{
+				data.rangeArgs = builder.Read(rangeArgs, rhi::PipelineAccess::SrvCompute);
+				data.binCounters = builder.Write(binCounters, rhi::PipelineAccess::UavCompute);
+				data.classifyArgs = builder.Write(classifyArgs, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _binPreparePipeline, base](
+				const RenderGraphRegistry& registry, const PrepareData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowBinConstants constants{ base };
+				constants.rangeArgsSrv = registry.GetSrvIndex(data.rangeArgs);
+				constants.binCountersUav = registry.GetUavIndex(data.binCounters);
+				constants.classifyArgsUav = registry.GetUavIndex(data.classifyArgs);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch((constants.binCount + 63u) / 64u, 1, 1);
+			});
+
+		// Classify / Scatter は同じ入力で同じ要素を走査する(Scatter は Reserve 後のカーソルで書く)。
+		struct WalkData
+		{
+			RGBufferReadAccess classifyArgs{};
+			RGBufferReadAccess rangeArgs{};
+			RGBufferReadAccess visibleList{};
+			RGBufferReadAccess counters{};
+			RGBufferWriteAccess binCounters{};
+			RGBufferWriteAccess binnedList{};
+		};
+		const auto addWalk = [&](const char8_t* name, const rhi::PipelineHandle pipeline, const bool scatter)
+		{
+			graph.AddComputePass<WalkData>(name,
+				[&](ComputePassBuilder& builder, WalkData& data)
+				{
+					data.classifyArgs = builder.Read(classifyArgs, rhi::PipelineAccess::IndirectArgs);
+					data.rangeArgs = builder.Read(rangeArgs, rhi::PipelineAccess::SrvCompute);
+					data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
+					if (appendRange)
+					{
+						data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute);
+					}
+					data.binCounters = builder.ReadWrite(binCounters, rhi::PipelineAccess::UavCompute);
+					if (scatter)
+					{
+						data.binnedList = builder.Write(bins.binnedList, rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &_device, pipeline, base](
+					const RenderGraphRegistry& registry, const WalkData& data, rhi::CommandContext& ctx)
+				{
+					MeshletShadowBinConstants constants{ base };
+					constants.rangeArgsSrv = registry.GetSrvIndex(data.rangeArgs);
+					constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
+					constants.countersSrv = data.counters.IsValid() ? registry.GetSrvIndex(data.counters) : 0u;
+					constants.binCountersUav = registry.GetUavIndex(data.binCounters);
+					constants.binnedListUav = data.binnedList.IsValid() ? registry.GetUavIndex(data.binnedList) : 0u;
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchIndirect(registry.GetBuffer(data.classifyArgs), 0);
+				});
+		};
+		addWalk(u8"MeshletShadowBinClassify", _binClassifyPipeline, /*scatter*/ false);
+
+		struct ReserveData
+		{
+			RGBufferWriteAccess binCounters{};
+			RGBufferWriteAccess binRanges{};
+			RGBufferWriteAccess binArgs{};
+		};
+		graph.AddComputePass<ReserveData>(u8"MeshletShadowBinReserve",
+			[&](ComputePassBuilder& builder, ReserveData& data)
+			{
+				data.binCounters = builder.ReadWrite(binCounters, rhi::PipelineAccess::UavCompute);
+				data.binRanges = builder.Write(bins.binRanges, rhi::PipelineAccess::UavCompute);
+				data.binArgs = builder.Write(bins.binArgs, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _binReservePipeline, base](
+				const RenderGraphRegistry& registry, const ReserveData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowBinConstants constants{ base };
+				constants.binCountersUav = registry.GetUavIndex(data.binCounters);
+				constants.binRangesUav = registry.GetUavIndex(data.binRanges);
+				constants.binArgsUav = registry.GetUavIndex(data.binArgs);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch(1, 1, 1);
+			});
+
+		addWalk(u8"MeshletShadowBinScatter", _binScatterPipeline, /*scatter*/ true);
+		return bins;
+	}
+
+	MeshletShadowSw MeshletShadowPass::AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
+		const MeshletCullOutputs& cull, const Matrix44f& viewProj, const uint32_t width, const uint32_t height,
+		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes) const
+	{
+		MeshletShadowSw sw{};
+		if (cull.capacity == 0 || !cull.visibleList.IsValid() || !cull.swDispatchArgs.IsValid() || width == 0 || height == 0)
+		{
+			return sw; // ハイブリッド分類で 2 区画に詰めていない = SW 担当が無い
+		}
+		sw.width = width;
+		sw.height = height;
+		sw.depth = graph.CreateBuffer(u8"MeshletShadowSwDepth",
+			MakeRawBufferDesc(static_cast<uint64_t>(width) * height * 4, kUavSrv));
+
+		MeshletShadowSwConstants base{};
+		base.viewProj = viewProj;
+		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
+		base.slotsSrv = scene.SlotsSrv();
+		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
+		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
+		base.windSrv = scene.FoliageWindSrv();
+		base.visibleMeshletCapacity = cull.capacity;
+		base.outputWidth = width;
+		base.outputHeight = height;
+		base.cascadeFitSrv = 0xFFFFFFFFu;
+		base.cascadeFitOffsetBytes = cascadeFitOffsetBytes;
+		base.depthBias = static_cast<float>(kShadowDepthBias);
+		base.slopeScaledDepthBias = kShadowSlopeScaledDepthBias;
+
+		struct ClearData
+		{
+			RGBufferWriteAccess depth{};
+		};
+		graph.AddComputePass<ClearData>(u8"MeshletShadowSwClear",
+			[&](ComputePassBuilder& builder, ClearData& data)
+			{
+				data.depth = builder.Write(sw.depth, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _swClearPipeline, base](
+				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowSwConstants constants{ base };
+				constants.swDepthUav = registry.GetUavIndex(data.depth);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				DispatchTiled2D(ctx, (constants.outputWidth * constants.outputHeight + 63u) / 64u);
+			});
+
+		struct RasterData
+		{
+			RGBufferReadAccess args{};
+			RGBufferReadAccess visibleList{};
+			RGBufferReadAccess counters{};
+			RGBufferReadAccess cascadeFit{};
+			RGBufferWriteAccess depth{};
+		};
+		graph.AddComputePass<RasterData>(u8"MeshletShadowSwRaster",
+			[&](ComputePassBuilder& builder, RasterData& data)
+			{
+				data.args = builder.Read(cull.swDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
+				data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute);
+				if (cascadeFit.IsValid())
+				{
+					data.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvCompute);
+				}
+				data.depth = builder.ReadWrite(sw.depth, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _swRasterPipeline, base](
+				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowSwConstants constants{ base };
+				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
+				constants.countersSrv = registry.GetSrvIndex(data.counters);
+				constants.swDepthUav = registry.GetUavIndex(data.depth);
+				constants.cascadeFitSrv = data.cascadeFit.IsValid() ? registry.GetSrvIndex(data.cascadeFit) : 0xFFFFFFFFu;
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				// 1 グループ = SW 担当の 1 クラスタ(SW 担当の起動引数 = グループ数 xyz をそのまま compute の起動に使う)。
+				ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
+			});
+		return sw;
 	}
 }

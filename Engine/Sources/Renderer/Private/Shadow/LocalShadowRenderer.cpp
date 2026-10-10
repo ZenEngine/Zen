@@ -88,8 +88,9 @@ namespace zen
 				}
 				cullView.cameraPos = lightPos;
 				cullView.coneCullEnabled = false;
-				// Masked 入りインスタンスの影はレガシー提出が描く(MeshletShadowPathSupported と対)。
-				cullView.excludeFlagsMask = 0x10u; // kMeshletInstanceFlagHasMasked
+				// Masked のスロットもここで拾う(インスタンスごとは除外しない)。スポットの深度はバケット毎の Masked 影 MS、
+				// ポイントの距離マップは従来経路の MeshShadowDistanceMasked packet が Masked のサブメッシュを描く
+				// (共有 MS は Masked のスロットを飛ばす。Docs/Design/MeshletShadowMasked.md §3.5)。
 				cullView.lodScale = lodScale;
 				cullView.lodPixelThreshold = meshlet->lodPixelThreshold;
 				cullView.clusterLodEnabled = meshlet->clusterLodEnabled;
@@ -138,6 +139,10 @@ namespace zen
 				const float spotLodScale{
 					0.5f * static_cast<float>(_settings.spotResolution) / std::tan(fov * 0.5f) };
 				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, spotLodScale, /*pancake=*/true) };
+				// Masked のビン分け(スポットは深度の経路 = Masked のバケットを描く。ポイントの距離マップは描かない)。
+				const MeshletShadowBins maskedBins{ (meshlet != nullptr && meshletCull.capacity > 0)
+					? meshlet->shadowPass->AddBinPasses(graph, *meshlet->scene, meshletCull, meshletCull.meshDispatchArgs)
+					: MeshletShadowBins{} };
 
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
@@ -163,7 +168,8 @@ namespace zen
 						passData.packets = packets;
 						if (meshlet != nullptr && meshletCull.capacity > 0)
 						{
-							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
+							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull,
+								RGBufferHandle{}, 0u, meshlet->material, maskedBins);
 						}
 					},
 					[pipelines = _depthPipelines, viewConstants,
@@ -256,7 +262,8 @@ namespace zen
 						passData.maskedPackets = maskedDistancePackets;
 						if (meshlet != nullptr && meshletCull.capacity > 0)
 						{
-							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull);
+							passData.meshletDraw = meshlet->shadowPass->Declare(builder, *meshlet->scene, meshletCull,
+								RGBufferHandle{}, 0u, meshlet->material);
 						}
 					},
 					[device = &_device, pipelines = _distancePipelines, viewConstants,

@@ -80,6 +80,12 @@ namespace zen
 		*/
 		rhi::PipelineHandle visBufferMaskPipeline{};
 		/**
+		* メッシュレット影の Masked の PSO(MaterialVertexPath::MeshletShadowMask = エンジン MS + visBufferMaskPipeline と
+		* 同じ cook 産マスク評価 PS。Docs/Design/MeshletShadowMasked.md)。**Masked のみ有効**。無効かつメッシュレット経路の
+		* Masked スロットは、影だけそのサブメッシュを従来経路の packet で描く(GPU のバケット毎 dispatch にも乗らない)。
+		*/
+		rhi::PipelineHandle meshletShadowMaskPipeline{};
+		/**
 		* エフェクトの粒の PSO(MaterialVertexPath::ParticleSprite)。Translucent/Additive で粒用 PS を持つときだけ有効。
 		* 無効 = 粒はこのマテリアルで描けない(エフェクトが組み込みスプライトへ倒す)。
 		*/
@@ -241,12 +247,18 @@ namespace zen
 	[[nodiscard]] ZNRENDERER_API bool MeshletPathSupported(const MeshInstance& instance);
 
 	/**
-	* メッシュレット**シャドウ**経路が描けるインスタンスか = MeshletPathSupported かつ Masked スロット無し。
-	* Masked を含むインスタンスの影は v1 ではインスタンス単位でレガシー経路が描く(メッシュレットシャドウは
-	* depth-only MS でマスクを評価できないため、solid 影の artifact を出さない)。GPU 側の対 =
-	* シャドウビューのカリングが excludeFlagsMask(kMeshletInstanceFlagHasMasked)で同じ集合を除外する。
+	* メッシュレット**シャドウ**経路が描けるインスタンスか(= MeshletPathSupported)。Masked のスロットはスロット単位で分担する
+	* (Docs/Design/MeshletShadowMasked.md §3.1): 影 PSO(meshletShadowMaskPipeline)があればバケット毎の Masked 影 MS が描き、
+	* 無ければそのサブメッシュだけ従来経路の packet が描く(MeshletShadowSubMeshByLegacy)。インスタンスごとの除外はしない。
 	*/
 	[[nodiscard]] ZNRENDERER_API bool MeshletShadowPathSupported(const MeshInstance& instance);
+
+	/**
+	* メッシュレット影の対象インスタンスで、このサブメッシュ(マテリアルスロット)の深度の影を従来経路の packet で描くか。
+	* true = Masked で影 PSO が無い(GPU は共有 MS がこのスロットを飛ばし、バケット毎 dispatch も無い = CPU が描かないと欠ける)。
+	* GPU 側の対 = MeshletScene のバケットの影 PSO の有無(同じ binding から決まる。バケットの同一性に含める)。
+	*/
+	[[nodiscard]] ZNRENDERER_API bool MeshletShadowSubMeshByLegacy(const MeshMaterialBinding& binding);
 
 	/**
 	* メッシュ描画の FeatureProcessor(O3DE RPI 流)。mesh が参加できる draw list(GBuffer /

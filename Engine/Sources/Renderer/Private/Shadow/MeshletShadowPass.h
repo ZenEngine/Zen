@@ -17,6 +17,7 @@ namespace zen
 	class MeshletCullPass;
 	class MeshletScene;
 	class MeshletShadowPass;
+	class MeshletStats;
 	class RasterPassBuilder;
 	class RenderGraph;
 	class RenderGraphRegistry;
@@ -24,6 +25,17 @@ namespace zen
 	class ShaderLibrary;
 	struct MeshletCullOutputs;
 	struct MeshletDeferredCullOutputs;
+
+	/**
+	* Masked の影(マスク評価 PS)が読むマテリアルの入力(Docs/Design/MeshletShadowMasked.md)。
+	* materialBufferSrv が無効なら Masked のバケットは描かない(Masked のスロットは共有 MS も飛ばすので、
+	* その影は CPU 側の従来経路の packet が無い限り出ない = 結線の漏れはテストで検出する)。
+	*/
+	struct MeshletShadowMaterialInputs final
+	{
+		uint32_t materialBufferSrv{ 0xFFFFFFFFu }; // MaterialSystem::BufferSrvIndex(graph に Read を宣言しない = DrawPacket と同じ規約)
+		float timeSeconds{ 0.0f };                 // マスクの Time(メインビューと同じ時刻)
+	};
 
 	/**
 	* シャドウレンダラ(CSM/ローカル)へ渡すメッシュレット GPU 駆動の結線一式。nullptr = レガシー packet
@@ -59,6 +71,37 @@ namespace zen
 		uint32_t sceneWidth{ 0 };
 		uint32_t sceneHeight{ 0 };
 		Matrix44f invMainViewProj{ Matrix44f::Identity }; // メイン NDC+depth → world(深度描画と同じジッタ入り行列の逆)
+		MeshletShadowMaterialInputs material{}; // Masked の影のマスク評価(CollectNode が充填)
+		// r.Shadow.Meshlet.SwRaster: CSM カスケードの小さい不透明クラスタを SW ラスタ(32bit アトミックの深度)で描く。
+		// カリングが投影半径 < swPixelThreshold(シャドウテクセル)のクラスタを SW 担当に振り分ける(Masked は常に HW)。
+		bool swRaster{ false };
+		float swPixelThreshold{ 8.0f }; // r.Shadow.Meshlet.SwPixelThreshold
+		MeshletStats* stats{ nullptr };  // 描画量の計数(stats.Meshlet。GBufferNode 所有。null = 数えない)
+	};
+
+	/** SW ラスタの深度(MeshletShadowPass::AddSwRasterPasses の出力)。depth 無効 = SW を使わない(HW だけ)。 */
+	struct MeshletShadowSw final
+	{
+		RGBufferHandle depth{}; // raw: uint × width × height(asuint(深度)。クリア = asuint(1.0))
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+		[[nodiscard]] bool IsValid() const noexcept { return depth.IsValid(); }
+	};
+
+	/**
+	* Masked のビン分け(Passes/MeshletShadowBin.slang)の出力。Masked のクラスタをマテリアルのバケットごとの区画へ並べ、
+	* ビンごとの DispatchMesh 引数を持つ(各ビンは自分のクラスタだけを起動する)。ビン = バケット × 2 + ラスタの種類
+	* (0 = HW メッシュシェーダ / 1 = SW ラスタの枠。今は常に 0 個)。binCount 0 = Masked の影を描くバケットが無い。
+	*/
+	struct MeshletShadowBins final
+	{
+		static constexpr uint32_t kRasterKinds{ 2 };
+		static constexpr uint32_t kArgsStrideBytes{ 16 };
+		RGBufferHandle binnedList{}; // uint × capacity(可視リストの slot index)
+		RGBufferHandle binRanges{};  // uint2 {offset, count} × binCount
+		RGBufferHandle binArgs{};    // DispatchMesh 引数 × binCount(16B 間隔)
+		uint32_t binCount{ 0 };
+		[[nodiscard]] bool IsValid() const noexcept { return binCount > 0; }
 	};
 
 	/** builder 時に Read 宣言した cull 出力(execute でそのまま registry 解決へ渡す)。 */
@@ -77,6 +120,20 @@ namespace zen
 		// 片面/両面の振り分け(片面スロット = cull Back の PSO、両面スロット = cull None の PSO の 2 回 dispatch)。
 		uint32_t slotsSrv{ 0xFFFFFFFFu };
 		bool hasTwoSidedBuckets{ false };
+		// Masked(共有 MS は Masked のスロットを飛ばす。深度の経路だけ影 PSO のあるバケットをバケット毎に描く)。
+		// バケットの PSO は execute で scene から読む(描画シーンは graph の構築〜実行の間は書き換わらない = RenderSceneWriteGate)。
+		bool hasMaskedBuckets{ false };
+		const MeshletScene* scene{ nullptr };
+		MeshletShadowMaterialInputs material{};
+		// Masked のビン(無効 = Masked のバケットは描かない)。
+		RGBufferReadAccess binnedList{};
+		RGBufferReadAccess binRanges{};
+		RGBufferReadAccess binArgs{};
+		uint32_t binCount{ 0 };
+		// SW ラスタの深度(有効なら合成パスで深度へ書く)と、HW 担当だけの起動引数(カリングが 2 区画に詰めたとき)。
+		RGBufferReadAccess swDepth{};
+		uint32_t swWidth{ 0 };
+		RGBufferReadAccess hwDispatchArgs{};
 	};
 
 	/**
@@ -101,7 +158,26 @@ namespace zen
 		*/
 		[[nodiscard]] MeshletShadowDraw Declare(RasterPassBuilder& builder,
 			const MeshletScene& scene, const MeshletCullOutputs& cull,
+			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0,
+			const MeshletShadowMaterialInputs& material = {}, const MeshletShadowBins& bins = {},
+			const MeshletShadowSw& sw = {}) const;
+
+		/**
+		* SW 担当の不透明クラスタの SW ラスタ(クリア → ラスタ)を積む。正射影(CSM)専用(near クリップをしない)。シャドウ raster パスの前に
+		* 呼び、結果を Declare へ渡す(ExecuteDepth が合成パスで深度へ書き、HW は HW 担当だけを描く)。カリングがハイブリッド分類で
+		* 2 区画に詰めていない(cull.swDispatchArgs が無効)なら何も積まない。cascadeFit が有効なら viewProj の代わりにフィットバッファを読む。
+		*/
+		[[nodiscard]] MeshletShadowSw AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
+			const MeshletCullOutputs& cull, const Matrix44f& viewProj, uint32_t width, uint32_t height,
 			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0) const;
+
+		/**
+		* Masked のビン分けのパス(Prepare → Classify → Reserve → Scatter)を積む。深度の経路(CSM・スポット)でシャドウ raster
+		* パスの前に呼び、結果を Declare へ渡す。rangeArgs = 起動範囲の DispatchMesh 引数(相 1 = cull.meshDispatchArgs)、
+		* appendRange = 範囲の先頭を counters[byte8] にする(相 2 の追記領域)。影 PSO のある Masked のバケットが無ければ何も積まない。
+		*/
+		[[nodiscard]] MeshletShadowBins AddBinPasses(RenderGraph& graph, const MeshletScene& scene,
+			const MeshletCullOutputs& cull, RGBufferHandle rangeArgs, bool appendRange = false) const;
 
 		/** depth-only 追記(CSM カスケード/スポット)。パスの深度ターゲットへ DispatchMeshIndirect 1 発。 */
 		void ExecuteDepth(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
@@ -118,18 +194,30 @@ namespace zen
 		*/
 		void AddDepthAppendPass(RenderGraph& graph, const MeshletScene& scene,
 			const MeshletCullOutputs& phase1, const MeshletDeferredCullOutputs& deferred,
-			RGTextureHandle shadowMap, const Matrix44f& viewProj) const;
+			RGTextureHandle shadowMap, const Matrix44f& viewProj, const MeshletShadowMaterialInputs& material = {}) const;
 
 	private:
-		/** 共通経路: draw の SRV/容量を定数へ充填し DispatchMeshIndirect 1 コマンド(無効 draw は no-op)。 */
+		/**
+		* 共通経路: draw の SRV/容量を定数へ充填し DispatchMeshIndirect(無効 draw は no-op)。片面 → 両面 →
+		* maskedBuckets なら影 PSO のある Masked のバケットごと(深度の経路だけ。距離マップの Masked は従来経路)。
+		*/
 		void Dispatch(const RenderGraphRegistry& registry, const MeshletShadowDraw& draw,
 			rhi::CommandContext& ctx, rhi::PipelineHandle pipeline, rhi::PipelineHandle twoSidedPipeline,
-			generated::targets::windows_dx12::gMeshletShadowRasterCB& constants) const;
+			generated::targets::windows_dx12::gMeshletShadowRasterCB& constants, bool maskedBuckets) const;
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _depthPipeline{};          // 片面スロット(表面だけ。ShadowDrawSupport.h)
 		rhi::PipelineHandle _depthTwoSidedPipeline{};  // 両面スロット(cull None)    // depth-only(PS 無し。CSM/スポット)
 		rhi::PipelineHandle _distancePipeline{};
 		rhi::PipelineHandle _distanceTwoSidedPipeline{}; // R16F 正規化距離 + D32(ポイント 6 面)
+		// Masked のビン分け(Passes/MeshletShadowBin.slang)。
+		rhi::PipelineHandle _binPreparePipeline{};
+		rhi::PipelineHandle _binClassifyPipeline{};
+		rhi::PipelineHandle _binReservePipeline{};
+		rhi::PipelineHandle _binScatterPipeline{};
+		// 不透明の SW ラスタ(Passes/MeshletShadowSwRaster.slang)。
+		rhi::PipelineHandle _swClearPipeline{};
+		rhi::PipelineHandle _swRasterPipeline{};
+		rhi::PipelineHandle _swMergePipeline{};
 	};
 }

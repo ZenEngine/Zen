@@ -638,6 +638,10 @@ namespace zen
 		RGBufferHandle cullDispatchArgs[kMaxMultiViews]{};
 		RGBufferHandle blockSums[kMaxMultiViews]{};
 		RGBufferHandle compactedList[kMaxMultiViews]{};
+		// ハイブリッド SW/HW 分類(swPixelThreshold > 0 のビューだけ。AddPasses と同じ: カリングが疎の slotClass へ 1 回だけ判定し、
+		// 詰めで [HW 担当][SW 担当] の 2 区画に並べて区画ごとの起動引数を出す)。
+		RGBufferHandle sparseSlotClass[kMaxMultiViews]{};
+		RGBufferHandle compactedClass[kMaxMultiViews]{};
 		for (uint32_t v{ 0 }; v < viewCount; ++v)
 		{
 			MeshletCullOutputs& outputs{ outResults[v] };
@@ -657,6 +661,18 @@ namespace zen
 			compactedList[v] = graph.CreateBuffer(u8"MeshletVisibleListMv",
 				MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
 			outputs.visibleList = compactedList[v]; // 密リスト(消費側は形式不変で透過)
+			if (views[v].swPixelThreshold > 0.0f)
+			{
+				sparseSlotClass[v] = graph.CreateBuffer(u8"MeshletSlotClassMv",
+					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv));
+				compactedClass[v] = graph.CreateBuffer(u8"MeshletSlotClassCompactedMv",
+					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+				outputs.hwDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsHwMv",
+					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				outputs.swDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsSwMv",
+					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				outputs.slotClass = compactedClass[v];
+			}
 		}
 
 		// ビュー毎の共通定数(SRV/UAV index は execute 時に確定)。execute ラムダのキャプチャ 2KB 制限が
@@ -665,8 +681,8 @@ namespace zen
 		for (uint32_t v{ 0 }; v < viewCount; ++v)
 		{
 			const MeshletCullViewParams& view{ views[v] };
-			// 二相/デバッグ/ハイブリッドは非対応(AddPasses を使うこと)。
-			ZEN_ASSERT(!view.twoPhaseDeferred && !view.occlusionDebug && view.swPixelThreshold <= 0.0f);
+			// 二相/デバッグは非対応(AddPasses を使うこと)。ハイブリッド分類は対応(影の SW ラスタ)。
+			ZEN_ASSERT(!view.twoPhaseDeferred && !view.occlusionDebug);
 			MeshletCullConstants base{};
 			std::memcpy(base.frustumPlanes, view.frustumPlanes, sizeof(base.frustumPlanes));
 			base.cameraPos = view.cameraPos;
@@ -694,6 +710,8 @@ namespace zen
 			base.occlusionMinHzbTexels = view.occlusionMinHzbTexels;
 			base.clusterLodEnabled = view.clusterLodEnabled ? 1u : 0u;
 			base.occlusionEnabled = (view.occlusionEnabled && view.hzb.IsValid()) ? 1u : 0u;
+			base.swPixelThreshold = view.swPixelThreshold > 0.0f ? view.swPixelThreshold : 0.0f;
+			base.partitionByRasterClass = outResults[v].hwDispatchArgs.IsValid() ? 1u : 0u; // [HW][SW] の 2 区画に詰める
 			ApplyStreamingConstants(base, scene); // 影の一括カリング = 要求は出さない(常駐しているもので描く)
 			bases[v] = base;
 		}
@@ -786,6 +804,7 @@ namespace zen
 			RGBufferReadAccess cullDispatchArgs[kMaxMultiViews]{};
 			RGBufferWriteAccess visibleList[kMaxMultiViews]{};
 			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
+			RGBufferWriteAccess slotClass[kMaxMultiViews]{};
 			RGTextureSRV hzb[kMaxMultiViews]{};
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
@@ -809,6 +828,10 @@ namespace zen
 					data.cullDispatchArgs[v] = builder.Read(cullDispatchArgs[v], rhi::PipelineAccess::IndirectArgs);
 					data.visibleList[v] = builder.Write(candidateList[v], rhi::PipelineAccess::UavCompute);
 					data.blockSums[v] = builder.Write(blockSums[v], rhi::PipelineAccess::UavCompute);
+					if (sparseSlotClass[v].IsValid())
+					{
+						data.slotClass[v] = builder.Write(sparseSlotClass[v], rhi::PipelineAccess::UavCompute);
+					}
 					if (bases[v].occlusionEnabled != 0) { data.hzb[v] = builder.Read(graph.CreateSRV(views[v].hzb)); }
 					if (views[v].cascadeFit.IsValid())
 					{
@@ -828,6 +851,8 @@ namespace zen
 					constants.visibleListUav = registry.GetUavIndex(data.visibleList[v]);
 					constants.countLiveInCull = 1u;
 					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);
+					constants.slotClassUav = data.slotClass[v].IsValid() ? registry.GetUavIndex(data.slotClass[v]) : 0u;
+					constants.swPixelThreshold = data.slotClass[v].IsValid() ? baseSpan[v].swPixelThreshold : 0.0f;
 					constants.hzbSrv = data.hzb[v].IsValid() ? registry.GetSrvIndex(data.hzb[v]) : 0xFFFFFFFFu;
 					if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
 					UploadPassConstants(*device, ctx, constants);
@@ -842,6 +867,8 @@ namespace zen
 			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
 			RGBufferWriteAccess counters[kMaxMultiViews]{};
 			RGBufferWriteAccess compacted[kMaxMultiViews]{}; // 起動端数の空きマーカー
+			RGBufferWriteAccess hwDispatchArgs[kMaxMultiViews]{}; // 2 区画に詰めるビューだけ
+			RGBufferWriteAccess swDispatchArgs[kMaxMultiViews]{};
 		};
 		graph.AddComputePass<MultiCompactScanData>(u8"MeshletCompactScanMulti",
 			[&](ComputePassBuilder& builder, MultiCompactScanData& data)
@@ -852,6 +879,11 @@ namespace zen
 					data.meshDispatchArgs[v] = builder.ReadWrite(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
 					data.counters[v] = builder.ReadWrite(outResults[v].counters, rhi::PipelineAccess::UavCompute);
 					data.compacted[v] = builder.Write(compactedList[v], rhi::PipelineAccess::UavCompute);
+					if (outResults[v].hwDispatchArgs.IsValid())
+					{
+						data.hwDispatchArgs[v] = builder.Write(outResults[v].hwDispatchArgs, rhi::PipelineAccess::UavCompute);
+						data.swDispatchArgs[v] = builder.Write(outResults[v].swDispatchArgs, rhi::PipelineAccess::UavCompute);
+					}
 				}
 			},
 			[device = &_device, pipeline = _compactScanPipeline, baseSpan, viewCount](
@@ -865,6 +897,8 @@ namespace zen
 					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
 					constants.countersUav = registry.GetUavIndex(data.counters[v]);
 					constants.compactedListUav = registry.GetUavIndex(data.compacted[v]);
+					constants.hwDispatchArgsUav = data.hwDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.hwDispatchArgs[v]) : 0u;
+					constants.swDispatchArgsUav = data.swDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.swDispatchArgs[v]) : 0u;
 					UploadPassConstants(*device, ctx, constants);
 					ctx.Dispatch(1, 1, 1);
 				}
@@ -876,6 +910,8 @@ namespace zen
 			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
 			RGBufferReadAccess counters[kMaxMultiViews]{};
 			RGBufferWriteAccess compacted[kMaxMultiViews]{};
+			RGBufferWriteAccess slotClass[kMaxMultiViews]{};
+			RGBufferWriteAccess compactedClass[kMaxMultiViews]{};
 		};
 		graph.AddComputePass<MultiCompactScatterData>(u8"MeshletCompactScatterMulti",
 			[&](ComputePassBuilder& builder, MultiCompactScatterData& data)
@@ -886,6 +922,11 @@ namespace zen
 					data.blockSums[v] = builder.ReadWrite(blockSums[v], rhi::PipelineAccess::UavCompute);
 					data.counters[v] = builder.Read(outResults[v].counters, rhi::PipelineAccess::SrvCompute);
 					data.compacted[v] = builder.ReadWrite(compactedList[v], rhi::PipelineAccess::UavCompute);
+					if (sparseSlotClass[v].IsValid())
+					{
+						data.slotClass[v] = builder.ReadWrite(sparseSlotClass[v], rhi::PipelineAccess::UavCompute);
+						data.compactedClass[v] = builder.Write(compactedClass[v], rhi::PipelineAccess::UavCompute);
+					}
 				}
 			},
 			[device = &_device, pipeline = _compactScatterPipeline, baseSpan, viewCount, numBlocks](
@@ -899,6 +940,9 @@ namespace zen
 					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);
 					constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
 					constants.compactedListUav = registry.GetUavIndex(data.compacted[v]);
+					constants.slotClassUav = data.slotClass[v].IsValid() ? registry.GetUavIndex(data.slotClass[v]) : 0u;
+					constants.compactedClassUav = data.compactedClass[v].IsValid() ? registry.GetUavIndex(data.compactedClass[v]) : 0u;
+					constants.swPixelThreshold = data.compactedClass[v].IsValid() ? baseSpan[v].swPixelThreshold : 0.0f;
 					UploadPassConstants(*device, ctx, constants);
 					DispatchTiled2D(ctx, numBlocks);
 				}

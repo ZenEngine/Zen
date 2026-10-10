@@ -237,6 +237,26 @@ namespace zen
 			meshDesc.debugName = debugName;
 			return _device.CreateMeshPipeline(meshDesc);
 		}
+		if (path == MaterialVertexPath::MeshletShadowMask)
+		{
+			// メッシュレット影の Masked: **メッシュ PSO**(MS = エンジン共有の Masked 影、PS = VisBufferMask と同じ cook 産)。
+			// ステートは MeshletShadowPass の深度 PSO と**完全一致**させる(バイアス・面の扱いがずれると Masked の面だけアクネが出る)。
+			// 鏡映は MS が添字を入れ替えるので PSO は片面 / 両面の 2 種だけ(mirrored は使わない)。
+			rhi::MeshPipelineDesc meshDesc{};
+			meshDesc.meshShader = _shaders.GetBytecode("Passes.MeshletShadowRaster", "MsMeshletShadowRasterMasked");
+			meshDesc.pixelShader = psBytecode;
+			ApplyShadowCulling(meshDesc, twoSided ? ShadowCullVariant::TwoSided : ShadowCullVariant::SingleSided);
+			meshDesc.raster.depthClipEnable = false;
+			meshDesc.raster.depthBias = 32;
+			meshDesc.raster.slopeScaledDepthBias = 2.5f;
+			meshDesc.depthStencil.depthTestEnable = true;
+			meshDesc.depthStencil.depthWriteEnable = true;
+			meshDesc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
+			meshDesc.numColorTargets = 0;
+			meshDesc.depthFormat = rhi::TextureFormat::D32_Float;
+			meshDesc.debugName = debugName;
+			return _device.CreateMeshPipeline(meshDesc);
+		}
 
 		// G-Buffer パス固定のステート(MRT 3 枚 + reverse-Z 深度)。パス/ステートの次元を足すときは
 		// キーと一緒にここをパラメータ化する。

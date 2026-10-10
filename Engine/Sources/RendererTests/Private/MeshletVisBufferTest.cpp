@@ -3720,6 +3720,115 @@ namespace zen::test
 	}
 
 	/**
+	* 一括カリング(AddMultiViewPasses)の**ハイブリッド分類**(影の SW ラスタ。r.Shadow.Meshlet.SwRaster)がビュー毎の AddPasses と
+	* バイト一致する: counters(32B。byte16 = HW 担当の数)・[HW][SW] に詰めた密リスト・HW / SW の起動引数。
+	* ビュー 0 はしきい値を大きくして全部 SW、ビュー 1 は小さくして全部 HW(両方の区画の経路を通す)。
+	*/
+	TEST_F(MeshletVisBufferTest, MultiViewCullHybridMatchesPerViewCull)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MultiViewHybridQuad");
+		_uploads->Flush();
+		MeshFeature meshes{ *_device };
+		const MeshHandle center{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		const MeshHandle right{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 3.0f, 0.0f, 0.0f })) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const auto makeView = [&](const float threshold)
+		{
+			const Matrix44f viewProj{ MakeOrthoStandardZ(8.0f, 10.0f)
+				* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
+			MeshletCullViewParams v{};
+			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
+			v.orthoLod = true;
+			v.coneCullEnabled = false;
+			v.lodScale = 64.0f / 16.0f;
+			v.lodPixelThreshold = 0.0f;
+			v.swPixelThreshold = threshold;
+			return v;
+		};
+		const MeshletCullViewParams views[2]{ makeView(1.0e9f), makeView(1.0e-3f) };
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		RenderGraph graph{ *_device, *_pool };
+		const MeshletCullOutputs refs[2]{ cull.AddPasses(graph, scene, views[0]), cull.AddPasses(graph, scene, views[1]) };
+		MeshletCullOutputs multi[2]{};
+		cull.AddMultiViewPasses(graph, scene, Span<const MeshletCullViewParams>{ views, 2 }, multi);
+		for (uint32_t v = 0; v < 2; ++v)
+		{
+			ASSERT_TRUE(refs[v].hwDispatchArgs.IsValid() && refs[v].swDispatchArgs.IsValid());
+			ASSERT_TRUE(multi[v].hwDispatchArgs.IsValid() && multi[v].swDispatchArgs.IsValid()) << "一括カリングが 2 区画の起動引数を出していない";
+		}
+
+		// readback: ビューごと・ref/multi ごとに [list(capacity×8) | counters 32 | hwArgs 16 | swArgs 16]
+		const uint64_t listBytes{ static_cast<uint64_t>(capacity) * 8 };
+		const uint64_t blockBytes{ listBytes + 32 + 16 + 16 };
+		const uint64_t totalBytes{ blockBytes * 4 };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MultiViewHybridReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MultiViewHybridReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			RGBufferReadAccess lists[4]{};
+			RGBufferReadAccess counters[4]{};
+			RGBufferReadAccess hw[4]{};
+			RGBufferReadAccess sw[4]{};
+		};
+		const MeshletCullOutputs* outs[4]{ &refs[0], &multi[0], &refs[1], &multi[1] };
+		graph.AddComputePass<CopyData>(u8"MultiViewHybridCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				for (uint32_t i = 0; i < 4; ++i)
+				{
+					data.lists[i] = builder.Read(outs[i]->visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters[i] = builder.Read(outs[i]->counters, rhi::PipelineAccess::CopySrc);
+					data.hw[i] = builder.Read(outs[i]->hwDispatchArgs, rhi::PipelineAccess::CopySrc);
+					data.sw[i] = builder.Read(outs[i]->swDispatchArgs, rhi::PipelineAccess::CopySrc);
+				}
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, listBytes, blockBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				for (uint32_t i = 0; i < 4; ++i)
+				{
+					const uint64_t base{ blockBytes * static_cast<uint64_t>(i) };
+					ctx.CopyBuffer(readback, base, registry.GetBuffer(data.lists[i]), 0, listBytes);
+					ctx.CopyBuffer(readback, base + listBytes, registry.GetBuffer(data.counters[i]), 0, 32);
+					ctx.CopyBuffer(readback, base + listBytes + 32, registry.GetBuffer(data.hw[i]), 0, 16);
+					ctx.CopyBuffer(readback, base + listBytes + 48, registry.GetBuffer(data.sw[i]), 0, 16);
+				}
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		for (uint32_t v = 0; v < 2; ++v)
+		{
+			SCOPED_TRACE(v == 0 ? "view0 (all SW)" : "view1 (all HW)");
+			const uint8_t* ref{ bytes + blockBytes * (v * 2) };
+			const uint8_t* mv{ bytes + blockBytes * (v * 2 + 1) };
+			const auto* refCounters{ reinterpret_cast<const uint32_t*>(ref + listBytes) };
+			EXPECT_EQ(refCounters[2], 2u) << "前提: 2 クラスタが生存";
+			EXPECT_EQ(refCounters[4], v == 0 ? 0u : 2u) << "前提: HW 担当の数(全部 SW / 全部 HW)";
+			EXPECT_EQ(0, std::memcmp(ref + listBytes, mv + listBytes, 32)) << "counters(HW 担当の数を含む)が不一致";
+			EXPECT_EQ(0, std::memcmp(ref + listBytes + 32, mv + listBytes + 32, 32)) << "HW / SW の起動引数が不一致";
+			const uint64_t liveBytes{ (std::min)(uint64_t{ refCounters[2] } * 8, listBytes) };
+			EXPECT_EQ(0, std::memcmp(ref, mv, liveBytes)) << "[HW][SW] に詰めた可視リストが不一致";
+		}
+		meshes.ReleaseMesh(right);
+		meshes.ReleaseMesh(center);
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
 	* **async compute のカリングが実際に compute キューへ載る**ことの回帰網(r.Shadow.Meshlet.Async の中核)。
 	* AsyncComputeScope 内の AddMultiViewPasses → 出力をシャドウ深度ラスタ(graphics)が消費、という本番と
 	* 同じ形のグラフを Compile → ExportJson で「MeshletCullMulti パスの queue が Compute / ラスタが
@@ -5238,6 +5347,449 @@ namespace zen::test
 				EXPECT_EQ(countWritten(/*lightBehind*/ true, /*twoSided*/ false, mirrored, meshletPath), 0u) << "片面の裏は影を落とさない";
 				EXPECT_GT(countWritten(/*lightBehind*/ true, /*twoSided*/ true, mirrored, meshletPath), 16u) << "両面は裏からも影を落とす";
 			}
+		}
+	}
+
+	/**
+	* メッシュレット影の Masked(Docs/Design/MeshletShadowMasked.md)の共通部品: クアッド(法線 -Z・z = 0.5)を
+	* 正面のライト((0,0,-5) から +Z)の正射影で、メッシュレット影の深度の経路(MeshletShadowPass::ExecuteDepth)だけで描き、
+	* 影マップに書かれた画素数を返す。Masked のバケットは material(マスクのパラメータの引き先と時刻)が有効なときだけ描かれる。
+	*/
+	class MeshletShadowMaskedHarness final
+	{
+	public:
+		static constexpr float kOrthoRadius{ 2.0f };
+		static constexpr float kFarZ{ 10.0f };
+		static constexpr uint32_t kResolution{ 64 };
+
+		MeshletShadowMaskedHarness(rhi::Device& device, RenderGraphResourcePool& pool, ShaderLibrary& shaders, PsoCache& psoCache)
+			: _device{ device }, _pool{ pool }, _shaders{ shaders }, _psoCache{ psoCache }
+		{
+			const Vector3f forward{ 0.0f, 0.0f, 1.0f };
+			const Vector3f seed{ 0.0f, 1.0f, 0.0f };
+			const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
+			const Vector3f up{ Vector3f::Cross(forward, right) };
+			const Vector3f back{ 0.0f, 0.0f, -1.0f };
+			_viewProj = MakeOrthoStandardZ(kOrthoRadius, kFarZ) * MakeLightView(right, up, back, Vector3f{ 0.0f, 0.0f, -5.0f });
+		}
+
+		/**
+		* binCounts(任意)= Masked のビンの要素数(ビン = バケット × 2 + ラスタの種類)の読み戻し。ビン分けを積まなかったら空。
+		*/
+		[[nodiscard]] uint32_t CountWritten(const MeshletScene& scene, const MeshletShadowMaterialInputs& material,
+			std::vector<uint32_t>* binCounts = nullptr) const
+		{
+			const std::vector<float> depth{ RenderDepth(scene, material, /*swRaster*/ false, binCounts) };
+			uint32_t written{ 0 };
+			for (const float d : depth)
+			{
+				if (d < 1.0f)
+				{
+					++written;
+				}
+			}
+			return written;
+		}
+
+		/** 影マップの深度(kResolution²)。swRaster = 不透明を SW ラスタで描く(r.Shadow.Meshlet.SwRaster 1 と同じ経路)。 */
+		[[nodiscard]] std::vector<float> RenderDepth(const MeshletScene& scene, const MeshletShadowMaterialInputs& material,
+			const bool swRaster, std::vector<uint32_t>* binCounts = nullptr) const
+		{
+			MeshletCullViewParams cullView{};
+			BuildMeshletFrustumPlanesStandardZ(_viewProj, cullView.frustumPlanes);
+			cullView.orthoLod = true;
+			cullView.coneCullEnabled = false;
+			cullView.lodScale = static_cast<float>(kResolution) / (2.0f * kOrthoRadius);
+			cullView.lodPixelThreshold = 0.0f;
+			// SW: しきい値を十分大きくして全クラスタを SW 担当へ振り分ける(カリングが [HW][SW] の 2 区画に詰める)。
+			cullView.swPixelThreshold = swRaster ? 1.0e9f : 0.0f;
+			MeshletCullPass cull{ _device, _shaders, _psoCache };
+			MeshletShadowPass shadowPass{ _device, _shaders, _psoCache };
+			RenderGraph graph{ _device, _pool };
+			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
+			const MeshletShadowBins bins{ shadowPass.AddBinPasses(graph, scene, cullOutputs, cullOutputs.meshDispatchArgs) };
+			const MeshletShadowSw sw{ swRaster
+				? shadowPass.AddSwRasterPasses(graph, scene, cullOutputs, _viewProj, kResolution, kResolution) : MeshletShadowSw{} };
+			EXPECT_EQ(sw.IsValid(), swRaster) << "SW ラスタが積まれていない(カリングが SW 担当の区画を作っていない)";
+
+			rhi::TextureDesc mapDesc{};
+			mapDesc.width = kResolution;
+			mapDesc.height = kResolution;
+			mapDesc.format = rhi::TextureFormat::D32_Float;
+			mapDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+			mapDesc.clearDepth = 1.0f;
+			const RGTextureHandle shadowMap{ graph.CreateTexture(u8"ShadowMaskedMap", mapDesc) };
+			struct ShadowPassData
+			{
+				RGTextureHandle depth{};
+				MeshletShadowDraw draw{};
+			};
+			const Matrix44f viewProj{ _viewProj };
+			graph.AddRasterPass<ShadowPassData>(u8"ShadowMaskedPass",
+				[&](RasterPassBuilder& builder, ShadowPassData& data)
+				{
+					data.depth = builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, 1.0f);
+					data.draw = shadowPass.Declare(builder, scene, cullOutputs, RGBufferHandle{}, 0u, material, bins, sw);
+				},
+				[&shadowPass, viewProj](const RenderGraphRegistry& registry, const ShadowPassData& data, rhi::CommandContext& ctx)
+				{
+					shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+				});
+			constexpr uint64_t kBytes{ kResolution * kResolution * 4ull };
+			const rhi::BufferHandle readback{ _device.CreateBuffer({ .sizeInBytes = kBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ShadowMaskedReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowMaskedReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGTextureSRV depth{};
+			};
+			graph.AddComputePass<CopyData>(u8"ShadowMaskedCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.depth = builder.Read(graph.CreateSRV(shadowMap), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, shadowMap](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(shadowMap), 0, 0);
+				});
+			// ビンの区画(uint2 {offset, count} × binCount)の読み戻し。
+			const uint64_t rangeBytes{ static_cast<uint64_t>(bins.binCount) * 8 };
+			rhi::BufferHandle rangeReadback{};
+			if (binCounts != nullptr && bins.IsValid())
+			{
+				rangeReadback = _device.CreateBuffer({ .sizeInBytes = rangeBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ShadowMaskedBinRanges" });
+				const RGBufferHandle rangeReadbackHandle{ graph.ImportBuffer(u8"ShadowMaskedBinRanges", rangeReadback,
+					rhi::BufferDesc{ .sizeInBytes = rangeBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct RangeCopyData
+				{
+					RGBufferReadAccess ranges{};
+					RGBufferWriteAccess dst{};
+				};
+				graph.AddComputePass<RangeCopyData>(u8"ShadowMaskedBinRangesCopy",
+					[&](ComputePassBuilder& builder, RangeCopyData& data)
+					{
+						data.ranges = builder.Read(bins.binRanges, rhi::PipelineAccess::CopySrc);
+						data.dst = builder.Write(rangeReadbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[rangeReadback, rangeBytes](const RenderGraphRegistry& registry, const RangeCopyData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(rangeReadback, 0, registry.GetBuffer(data.ranges), 0, rangeBytes);
+					});
+			}
+			graph.Compile();
+			_device.WaitCpu(graph.Execute());
+			if (binCounts != nullptr)
+			{
+				binCounts->clear();
+				if (rangeReadback.IsValid())
+				{
+					const auto* ranges{ static_cast<const uint32_t*>(_device.GetMappedAddress(rangeReadback)) };
+					for (uint32_t bin = 0; bin < bins.binCount; ++bin)
+					{
+						binCounts->push_back(ranges[bin * 2 + 1]);
+					}
+					_device.DestroyBuffer(rangeReadback);
+				}
+			}
+			const auto* depth{ static_cast<const float*>(_device.GetMappedAddress(readback)) };
+			std::vector<float> result(depth, depth + kResolution * kResolution);
+			_device.DestroyBuffer(readback);
+			return result;
+		}
+
+	private:
+		rhi::Device& _device;
+		RenderGraphResourcePool& _pool;
+		ShaderLibrary& _shaders;
+		PsoCache& _psoCache;
+		Matrix44f _viewProj{ Matrix44f::Identity };
+	};
+
+	/** マスクのパラメータの引き先(テスト材が読む 16B)を作る。 */
+	[[nodiscard]] rhi::BufferHandle CreateShadowMaskParams(rhi::Device& device, const float split, const float timeScale)
+	{
+		const rhi::BufferHandle buffer{ device.CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ShadowMaskParams" }) };
+		const float values[4]{ split, timeScale, 0.0f, 0.0f };
+		std::memcpy(device.GetMappedAddress(buffer), values, sizeof(values));
+		return buffer;
+	}
+
+	/**
+	* メッシュレット影の Masked: (a) 影 PSO のある Masked のスロットはバケット毎の Masked 影 MS がマスクを評価して描く(半分)、
+	* (b) 共有 MS は Masked のスロットを描かない(マテリアルの入力が無い = バケットを描かないと 0)、
+	* (c) 影 PSO が無い Masked のスロットは GPU では描かれない(従来経路の担当)。
+	* GBV 付き: 色ターゲット無しの PSO に主ビューのマスク PS(payload を SV_Target0 に返す)を付けても警告が出ないことも見る。
+	*/
+	TEST_F(MeshletVisBufferGbvTest, MeshletShadowMaskedDrawsByBucketOnly)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices)
+		{
+			v.uv[0] = v.position[0] + 0.5f;
+			v.uv[1] = v.position[1] + 0.5f;
+		}
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowMaskedQuad");
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		const rhi::BufferHandle params{ CreateShadowMaskParams(*_device, 0.0f, 0.0f) };
+		const MeshletShadowMaterialInputs material{ .materialBufferSrv = _device->GetSrvIndex(params), .timeSeconds = 0.0f };
+
+		const auto countFor = [&](const MeshMaterialBinding& binding, const MeshletShadowMaterialInputs& inputs)
+		{
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			const uint32_t written{ harness.CountWritten(scene, inputs) };
+			meshes.ReleaseMesh(handle);
+			return written;
+		};
+
+		const uint32_t full{ countFor(MakeDefaultBinding(), material) };
+		ASSERT_GT(full, 64u) << "不透明のクアッドが影を落としていない(前提が壊れている)";
+
+		const Span<const std::byte> maskPs{ _shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest") };
+		MeshMaterialBinding masked{ MakeDefaultBinding() };
+		masked.masked = true;
+		masked.visBufferMaskPipeline = _materialShaders->GetOrCreate("shadow-masked-test", maskPs, MaterialVertexPath::VisBufferMask);
+		masked.meshletShadowMaskPipeline = _materialShaders->GetOrCreate("shadow-masked-test", maskPs, MaterialVertexPath::MeshletShadowMask);
+		ASSERT_TRUE(masked.visBufferMaskPipeline.IsValid());
+		ASSERT_TRUE(masked.meshletShadowMaskPipeline.IsValid()) << "色ターゲット無しの影の PSO にマスク PS を付けられない";
+
+		const uint32_t half{ countFor(masked, material) };
+		EXPECT_NEAR(static_cast<double>(half), full / 2.0, 16.0) << "Masked の影が uv.x >= 0.5 を落としていない(" << half << " / " << full << ")";
+		EXPECT_EQ(countFor(masked, MeshletShadowMaterialInputs{}), 0u)
+			<< "共有 MS が Masked のスロットをマスク無しで描いている(マテリアルの入力が無い = Masked のバケットは描かない)";
+
+		MeshMaterialBinding noShadowPso{ masked };
+		noShadowPso.meshletShadowMaskPipeline = rhi::PipelineHandle{};
+		EXPECT_EQ(countFor(noShadowPso, material), 0u) << "影 PSO の無い Masked のスロットを GPU が描いた(従来経路と二重になる)";
+		_device->DestroyBuffer(params);
+	}
+
+	/**
+	* Masked の影のマスクへ、パラメータの引き先(paramOffset / materialBufferSrv)・時刻・ワールド位置・頂点カラー・UV1 が届く。
+	* 検証材 1: positionWS.x < split + time × timeScale(split 0・timeScale 1・time 0.25 = x < 0.25 = 3/4 が残る)。
+	* 検証材 2: 頂点 α > 0.5 かつ uv1.y > 0.5(α = x < 0 側 1 / 反対側 0、uv1.y = 1 = 半分が残る)。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowMaskedReadsParamsTimeAndAttributes)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (const StaticMeshVertex& vertex : meshData.vertices)
+		{
+			StaticMeshVertexAttributes attributes{};
+			attributes.color0[3] = vertex.position[0] < 0.0f ? 255 : 0;
+			attributes.uv1[0] = 0.0f;
+			attributes.uv1[1] = 1.0f;
+			meshData.vertexAttributes.push_back(attributes);
+		}
+		meshData.vertexAttributeFlags = kMeshVertexAttributeAll;
+		BuildMeshlets(meshData);
+		ASSERT_EQ(meshData.meshlets.size(), 1u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowMaskedAttributeQuad");
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+
+		const auto countFor = [&](const char* entry, const MeshletShadowMaterialInputs& inputs)
+		{
+			MeshMaterialBinding binding{ MakeDefaultBinding() };
+			const Span<const std::byte> ps{ _shaders->GetBytecode("Passes.VisBufferRaster", entry) };
+			binding.masked = true;
+			binding.visBufferMaskPipeline = _materialShaders->GetOrCreate(entry, ps, MaterialVertexPath::VisBufferMask);
+			binding.meshletShadowMaskPipeline = _materialShaders->GetOrCreate(entry, ps, MaterialVertexPath::MeshletShadowMask);
+			EXPECT_TRUE(binding.meshletShadowMaskPipeline.IsValid());
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			const uint32_t written{ harness.CountWritten(scene, inputs) };
+			meshes.ReleaseMesh(handle);
+			return written;
+		};
+
+		const rhi::BufferHandle params{ CreateShadowMaskParams(*_device, 0.0f, 1.0f) };
+		const MeshletShadowMaterialInputs material{ .materialBufferSrv = _device->GetSrvIndex(params), .timeSeconds = 0.25f };
+		MeshFeature opaqueMeshes{ *_device };
+		const MeshHandle opaqueHandle{ opaqueMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene opaqueScene{ *_device };
+		opaqueScene.Update(opaqueMeshes);
+		const uint32_t full{ harness.CountWritten(opaqueScene, material) };
+		opaqueMeshes.ReleaseMesh(opaqueHandle);
+		ASSERT_GT(full, 64u);
+
+		const uint32_t paramTime{ countFor("PsVisBufferRasterParamTimeMaskTest", material) };
+		EXPECT_NEAR(static_cast<double>(paramTime), full * 0.75, 16.0)
+			<< "パラメータ・時刻・ワールド位置のどれかがマスクへ届いていない(" << paramTime << " / " << full << ")";
+		const uint32_t attributes{ countFor("PsVisBufferRasterVertexAttributeMaskTest", material) };
+		EXPECT_NEAR(static_cast<double>(attributes), full * 0.5, 16.0)
+			<< "頂点カラー / UV1 がマスクへ届いていない(" << attributes << " / " << full << ")";
+		_device->DestroyBuffer(params);
+	}
+
+	/**
+	* 影の担当の一致(Docs/Design/MeshletShadowMasked.md §3.1・§3.3):
+	* - CPU: メッシュレット影の対象で Masked・影 PSO あり = 深度の packet 0 / 影 PSO なし = そのサブメッシュの packet 1。
+	*   距離マップの packet は Masked なら影 PSO の有無に依らず出る(距離マップの共有 MS は Masked を飛ばす)。
+	* - GPU: 同じソース(同じリゾルブ PSO・同じマスク PS)で影 PSO の有無だけ違う binding を 2 つ置いても、バケットが分かれ、
+	*   影 PSO のある方だけが GPU で描かれる(登録順を入れ替えても同じ)。分かれないと後から来た方で担当が変わり、欠落か二重になる。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowMaskedSplitsLegacyBySubMesh)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices)
+		{
+			v.uv[0] = v.position[0] + 0.5f;
+			v.uv[1] = v.position[1] + 0.5f;
+		}
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowMaskedSplitQuad");
+		_uploads->Flush();
+
+		const Span<const std::byte> maskPs{ _shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest") };
+		MeshMaterialBinding withShadow{ MakeDefaultBinding() };
+		withShadow.masked = true;
+		withShadow.visBufferMaskPipeline = _materialShaders->GetOrCreate("shadow-split-test", maskPs, MaterialVertexPath::VisBufferMask);
+		withShadow.meshletShadowMaskPipeline = _materialShaders->GetOrCreate("shadow-split-test", maskPs, MaterialVertexPath::MeshletShadowMask);
+		ASSERT_TRUE(withShadow.meshletShadowMaskPipeline.IsValid());
+		MeshMaterialBinding withoutShadow{ withShadow };
+		withoutShadow.meshletShadowMaskPipeline = rhi::PipelineHandle{};
+
+		// CPU: サブメッシュ単位の packet。
+		const auto packets = [&](const MeshMaterialBinding& binding, const DrawListTag tag)
+		{
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity) };
+			RenderView view{};
+			view.SetDimensions(64, 64);
+			DrawListMask mask{};
+			mask.Set(DrawListTags::ShadowDepth);
+			mask.Set(DrawListTags::ShadowDistance);
+			view.SetDrawListMask(mask);
+			view.SetMeshletShadowSkip(true);
+			meshes.CollectDrawPackets(view);
+			const size_t count{ view.GetDrawPacketCount(tag) };
+			meshes.ReleaseMesh(handle);
+			return count;
+		};
+		EXPECT_EQ(packets(MakeDefaultBinding(), DrawListTags::ShadowDepth), 0u) << "不透明はメッシュレット影が描く";
+		EXPECT_EQ(packets(withShadow, DrawListTags::ShadowDepth), 0u) << "影 PSO のある Masked を従来経路でも描いている(二重)";
+		EXPECT_EQ(packets(withoutShadow, DrawListTags::ShadowDepth), 1u) << "影 PSO の無い Masked の影を誰も描かない";
+		EXPECT_EQ(packets(withShadow, DrawListTags::ShadowDistance), 1u) << "ポイントライトの距離マップで Masked が欠ける";
+		EXPECT_EQ(packets(withoutShadow, DrawListTags::ShadowDistance), 1u);
+
+		// GPU: 同じソースの新旧が混在しても、影 PSO のある方だけを描く。
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		const rhi::BufferHandle params{ CreateShadowMaskParams(*_device, 0.0f, 0.0f) };
+		const MeshletShadowMaterialInputs material{ .materialBufferSrv = _device->GetSrvIndex(params), .timeSeconds = 0.0f };
+		const Matrix44f left{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ -0.75f, 0.0f, 0.0f }) };
+		const Matrix44f right{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.75f, 0.0f, 0.0f }) };
+		const auto countBoth = [&](const bool shadowFirst)
+		{
+			MeshFeature meshes{ *_device };
+			const MeshHandle a{ meshes.AcquireMesh(_resource, { shadowFirst ? withShadow : withoutShadow }, shadowFirst ? left : right) };
+			const MeshHandle b{ meshes.AcquireMesh(_resource, { shadowFirst ? withoutShadow : withShadow }, shadowFirst ? right : left) };
+			// 不透明のクアッドも 1 つ置く(ビンに入らないこと)。
+			const MeshHandle c{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 1.25f, 0.0f })) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			std::vector<uint32_t> binCounts{};
+			const uint32_t written{ harness.CountWritten(scene, material, &binCounts) };
+			uint32_t binned{ 0 };
+			for (const uint32_t count : binCounts)
+			{
+				binned += count;
+			}
+			// Masked のクラスタは 2 つ(影 PSO の有無で別バケット)。ビン分けはバケットの影 PSO を見ない(描かないビンは起動されない)。
+			EXPECT_EQ(binned, 2u) << "ビンに入ったクラスタの数が Masked のクラスタ数と違う(不透明が混ざった / 漏れた)";
+			meshes.ReleaseMesh(c);
+			meshes.ReleaseMesh(a);
+			meshes.ReleaseMesh(b);
+			return written;
+		};
+		// 期待値 = 影 PSO のある Masked(左)+ 不透明(上)だけを置いたときの画素数。
+		MeshFeature single{ *_device };
+		const MeshHandle singleHandle{ single.AcquireMesh(_resource, { withShadow }, left) };
+		const MeshHandle singleOpaque{ single.AcquireMesh(_resource, { MakeDefaultBinding() },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 1.25f, 0.0f })) };
+		MeshletScene singleScene{ *_device };
+		singleScene.Update(single);
+		const uint32_t expected{ harness.CountWritten(singleScene, material) };
+		single.ReleaseMesh(singleHandle);
+		single.ReleaseMesh(singleOpaque);
+		ASSERT_GT(expected, 32u);
+		EXPECT_EQ(countBoth(/*shadowFirst*/ true), expected) << "影 PSO の無い binding が後から来て、ある方の影を消した";
+		EXPECT_EQ(countBoth(/*shadowFirst*/ false), expected) << "影 PSO のある binding が後から来て、無い方まで GPU で描いた(二重)";
+		_device->DestroyBuffer(params);
+	}
+
+	/**
+	* 影の SW ラスタ(r.Shadow.Meshlet.SwRaster。Docs/Design/MeshletShadowMasked.md §3.7)が HW の深度 PSO と同じ影を描く:
+	* 起伏のあるグリッド(64×64 画素に小さい三角形が多い)を、通常・鏡映(片面の裏表の判定)・両面(裏から照らす)で HW と SW の両方で描き、
+	* 被覆が一致し(top-left 規則・同じ固定小数点)、深度の差が深度バイアスの近似の範囲に収まること。
+	* SW は 64bit アトミックを使わない(32bit の最小値)ので、64bit 非対応の GPU でも走る。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowSwRasterMatchesHw)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(24) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowSwGrid");
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+
+		struct Case
+		{
+			const char* name;
+			bool mirrored;
+			bool twoSided;
+			bool flip; // 裏から照らす(両面だけが影を落とす向き)
+		};
+		for (const Case c : { Case{ "front", false, false, false }, Case{ "mirrored", true, false, false },
+			Case{ "two-sided back", false, true, true } })
+		{
+			SCOPED_TRACE(c.name);
+			MeshMaterialBinding binding{ MakeDefaultBinding() };
+			binding.twoSided = c.twoSided;
+			// 裏から照らす = メッシュを Y 軸で 180° 回す(ライトは固定)。
+			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ c.mirrored ? -1.0f : 1.0f, 1.0f, 1.0f },
+				c.flip ? Quaternion::FromRotationY(Math::Pi) : Quaternion::Identity, Vector3f::Zero) };
+			MeshFeature meshes{ *_device };
+			const MeshHandle handle{ meshes.AcquireMesh(_resource, { binding }, transform) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			const std::vector<float> hw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false) };
+			const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true) };
+			meshes.ReleaseMesh(handle);
+			ASSERT_EQ(hw.size(), sw.size());
+			uint32_t hwCovered{ 0 };
+			uint32_t coverageMismatch{ 0 };
+			float maxDepthDiff{ 0.0f };
+			for (size_t i = 0; i < hw.size(); ++i)
+			{
+				const bool hwIn{ hw[i] < 1.0f };
+				const bool swIn{ sw[i] < 1.0f };
+				hwCovered += hwIn ? 1u : 0u;
+				if (hwIn != swIn)
+				{
+					++coverageMismatch;
+				}
+				else if (hwIn)
+				{
+					maxDepthDiff = (std::max)(maxDepthDiff, std::abs(hw[i] - sw[i]));
+				}
+			}
+			ASSERT_GT(hwCovered, 400u) << "HW が影を描いていない(前提が壊れている)";
+			EXPECT_EQ(coverageMismatch, 0u) << "SW と HW の被覆が違う(面の向き・top-left 規則・投影のずれ)";
+			EXPECT_LT(maxDepthDiff, 2.0e-5f) << "SW と HW の深度(バイアス込み)が違う";
 		}
 	}
 

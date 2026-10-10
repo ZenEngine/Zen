@@ -202,8 +202,8 @@ namespace zen
 				outMoved = true; // 境界は専用のメッシュレコード(BuildOwnedMeshRecord)
 			}
 
-			// bit4 = Masked スロットを含む。シャドウビューのカリングが excludeFlagsMask でインスタンスごと
-			// 除外する(depth-only MS はマスクを評価できない。影は CPU 側の対=レガシー提出が描く)。
+			// bit4 = Masked スロットを含む(情報。影はスロット単位で分担するので、カリングでインスタンスごとは除外しない =
+			// Docs/Design/MeshletShadowMasked.md §3.1)。
 			for (const MeshMaterialBinding& binding : instance.slotMaterials)
 			{
 				if (binding.masked)
@@ -819,18 +819,25 @@ namespace zen
 	}
 
 	uint32_t MeshletScene::AcquireBucket(const rhi::PipelineHandle pipeline,
-		const rhi::PipelineHandle maskedRasterPipeline, const bool twoSided, const uint32_t materialInfo)
+		const rhi::PipelineHandle maskedRasterPipeline, const rhi::PipelineHandle maskedShadowPipeline,
+		const bool twoSided, const uint32_t materialInfo)
 	{
-		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)× 両面フラグで決まる
+		// 生存バケットの一致 → 参照追加。バケット同一性は resolve PSO(= マテリアルソース)× 両面フラグ × 影の Masked PSO の有無
 		// (同一ソースで片面/両面が混在し得る = TwoSided はソースに焼かれない product フラグ)。
+		// 影の PSO の有無を同一性に含める理由: 同じソースハッシュでも cook の新旧で有無が違いうる(SourceHash は生成ソースの
+		// ハッシュで成果物の有無を含まない)。上書きで揃えると、後から登録された binding で影の担当(GPU か CPU の packet か)が
+		// 変わり、CPU 側の判定(binding の PSO の有無)とずれて影が欠ける / 二重になる(Docs/Design/MeshletShadowMasked.md §3.3)。
 		// masked ラスタ PSO は同じマテリアル由来なので常に一致する(念のため上書きで揃える)。
 		const uint8_t twoSidedFlag{ twoSided ? uint8_t{ 1 } : uint8_t{ 0 } };
+		const bool hasShadow{ maskedShadowPipeline.IsValid() };
 		for (size_t i = 0; i < _resolveBuckets.size(); ++i)
 		{
-			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline && _twoSidedBuckets[i] == twoSidedFlag)
+			if (_bucketRefCounts[i] > 0 && _resolveBuckets[i] == pipeline && _twoSidedBuckets[i] == twoSidedFlag
+				&& _maskedShadowBuckets[i].IsValid() == hasShadow)
 			{
 				++_bucketRefCounts[i];
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
+				_maskedShadowBuckets[i] = maskedShadowPipeline;
 				_bucketMaterialInfo[i] = materialInfo; // 同一 PSO = 同一マテリアルソース = 同じ値で上書き
 				return static_cast<uint32_t>(i);
 			}
@@ -842,6 +849,7 @@ namespace zen
 			{
 				_resolveBuckets[i] = pipeline;
 				_maskedRasterBuckets[i] = maskedRasterPipeline;
+				_maskedShadowBuckets[i] = maskedShadowPipeline;
 				_twoSidedBuckets[i] = twoSidedFlag;
 				_bucketMaterialInfo[i] = materialInfo;
 				_bucketRefCounts[i] = 1;
@@ -850,6 +858,7 @@ namespace zen
 		}
 		_resolveBuckets.push_back(pipeline);
 		_maskedRasterBuckets.push_back(maskedRasterPipeline);
+		_maskedShadowBuckets.push_back(maskedShadowPipeline);
 		_twoSidedBuckets.push_back(twoSidedFlag);
 		_bucketMaterialInfo.push_back(materialInfo);
 		_bucketRefCounts.push_back(1);
@@ -860,7 +869,8 @@ namespace zen
 	{
 		const bool masked{ binding.masked && binding.visBufferMaskPipeline.IsValid() };
 		const uint32_t bucket{ AcquireBucket(binding.resolvePipeline,
-			masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
+			masked ? binding.visBufferMaskPipeline : rhi::PipelineHandle{},
+			masked ? binding.meshletShadowMaskPipeline : rhi::PipelineHandle{}, binding.twoSided,
 			PackBucketMaterialInfo(binding.shaderCostDwords, binding.rtDefaultMaterialLayout)) };
 		return PackSlotBucketWord(bucket, masked, binding.twoSided);
 	}
@@ -877,6 +887,7 @@ namespace zen
 			// (リゾルブパスは無効ハンドルをスキップ。index は後続の新規マテリアルが再利用)。
 			_resolveBuckets[index] = rhi::PipelineHandle{};
 			_maskedRasterBuckets[index] = rhi::PipelineHandle{};
+			_maskedShadowBuckets[index] = rhi::PipelineHandle{};
 			_twoSidedBuckets[index] = 0;
 			_bucketMaterialInfo[index] = 0;
 		}

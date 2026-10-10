@@ -234,6 +234,13 @@ namespace zen
 			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0 && !VisBufferResolveAsyncEnabled();
 			meshletShadowContext.occlusionMinHzbTexels =
 				static_cast<uint32_t>((std::max)(1, GCVarShadowMeshletOcclusionMinTexels.Get()));
+			// Masked の影のマスク評価(Docs/Design/MeshletShadowMasked.md)。共有バッファの SRV はフレームごとに引く
+			// (再生成で index が変わりうる = DrawPacket と同じ規約)。時刻はメインビューのマスクと同じ。
+			meshletShadowContext.material.materialBufferSrv = scene->GetMaterialSystem().BufferSrvIndex();
+			meshletShadowContext.material.timeSeconds = view.TimeSeconds();
+			meshletShadowContext.swRaster = GCVarShadowMeshletSwRaster.Get() != 0;
+			meshletShadowContext.swPixelThreshold = GCVarShadowMeshletSwPixelThreshold.Get();
+			meshletShadowContext.stats = ctx.pipeline.FindNode<GBufferNode>() != nullptr ? &ctx.pipeline.FindNode<GBufferNode>()->Stats() : nullptr;
 			meshletShadowProduct.valid = true;
 		}
 

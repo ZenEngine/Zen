@@ -8,6 +8,7 @@
 #include "../../GBuffer/GBufferPass.h"
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../VisBuffer/MeshletScene.h"
+#include "../../VisBuffer/MeshletStats.h"
 #include "../../VisBuffer/VisBufferPass.h"
 #include "../../VisBuffer/VisBufferSwRasterPass.h"
 #include "../../VisBuffer/VisBufferResolvePass.h"
@@ -55,6 +56,7 @@ namespace zen
 			_visBufferSwRasterPass = std::make_unique<VisBufferSwRasterPass>(context.device, context.shaders, context.psoCache);
 		}
 		_visBufferResolvePass = std::make_unique<VisBufferResolvePass>(context.device, context.shaders, context.psoCache);
+		_meshletStats = std::make_unique<MeshletStats>(context.device, context.shaders, context.psoCache);
 	}
 
 	GBufferNode::~GBufferNode()
@@ -215,6 +217,8 @@ namespace zen
 
 				MeshletCullOutputs cullOutputs{};
 				VisBufferOutput visBuffer{};
+				// 描画量の計数(stats.Meshlet): MaxFramesInFlight 前の結果を読んで集計・ログ(無効なら何もしない)。
+				_meshletStats->BeginFrame(view.FrameIndex());
 				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
 				bool legacyComposited{ false };   // インターリーブ順 = レガシーを相1 直後に描き済み(リゾルブは相2 の後)
 				RGTextureHandle interleavedPreLegacyDepth{}; // インターリーブ順: レガシー描画前の深度(レガシー無し = 無効)
@@ -234,6 +238,8 @@ namespace zen
 					MeshletCullViewParams phase1View{ cullView };
 					phase1View.twoPhaseDeferred = true;
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, phase1View);
+					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
+						/*appendRange*/ false, /*swSplit*/ false, MeshletStats::Slot::MainPhase1);
 					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
 					if (interleaved && cullOutputs.capacity > 0)
 					{
@@ -270,6 +276,8 @@ namespace zen
 					// 密リスト(cullOutputs.visibleList)の追記領域を slotBase=counters[byte8] で描く。
 					if (deferredOut.meshDispatchArgs.IsValid())
 					{
+						_meshletStats->AddCount(graph, *meshletScene, cullOutputs, deferredOut.meshDispatchArgs,
+							/*appendRange*/ true, /*swSplit*/ false, MeshletStats::Slot::MainPhase2);
 						// インターリーブ順では相2 を専用 payload へ描き、本体へは非 0 画素だけ合流する
 						// (本体 VisBuffer = 相1+相2 の最終状態。ピッキング / デバッグビュー / velocity が読む契約)。
 						const RGTextureHandle phase2Payload{ _visBufferPass->AddAppendPass(graph, *meshletScene,
@@ -287,6 +295,8 @@ namespace zen
 				else
 				{
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, cullView);
+					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
+						/*appendRange*/ false, /*swSplit*/ cullOutputs.swDispatchArgs.IsValid(), MeshletStats::Slot::MainPhase1);
 					visBuffer = rasterize(cullOutputs, view.ViewProj());
 				}
 				// このビューの全カリングの後: 使用 / 要求リストを読み戻しへ(相2 は要求を出さない)。
