@@ -671,8 +671,9 @@ void CsMeshletCullScan(uint3 gtid : SV_GroupThreadID)
     // 出典: REAC 2025 Capcom スライド 23(クラスタカリングをインスタンス16分割の wave 分配にして
     // 0.543ms → 0.051ms = 10.6 倍。同スライド 48 はさらにリングバッファ型ジョブ分配)。Zen は決定的
     // スロット割り当てを維持したまま同じ格差是正を得る「1 スレッド = 1 スロット + 二分探索」変種。
+    // 判定するのは容量までのスロットだけ(容量の外は可視リストに書けない = 判定しても捨てるだけで、slotClass 等は容量ぶんしか無い)。
     RWByteAddressBuffer cullArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.cullDispatchArgsUav;
-    const uint cullGroups = (totalSlots + 63) / 64;
+    const uint cullGroups = (min(totalSlots, gMeshletCull.visibleMeshletCapacity) + 63) / 64;
     cullArgs.Store3(0, uint3(min(cullGroups, kDispatchTileWidth),
         (cullGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
 
@@ -978,9 +979,9 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint block = FlatTiledGroupIndex(groupId);
     const uint slot = block * 64 + gtid.x;
     ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
-    // 順序なしは容量で切る(slotInstance は capacity までしか埋めていない。Docs/Design/MeshletUnorderedSlotAlloc.md §2.5)。
-    const uint totalSlots = gMeshletCull.unorderedSlots != 0
-        ? min(counters.Load(4), gMeshletCull.visibleMeshletCapacity) : counters.Load(4);
+    // 判定するのは容量までのスロットだけ: 予約が容量を超えても、容量の外は可視リストへ書けず(判定しても捨てるだけ)、
+    // slotClass・occludedFlags・slotInstance(順序なし)も容量ぶんしか無い。
+    const uint totalSlots = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
     uint2 visibleEntry = uint2(0, kEmptyMeshlet);
     uint2 deferredEntry = uint2(0, kEmptyMeshlet);
     uint rasterKind = kCompactKindNone;

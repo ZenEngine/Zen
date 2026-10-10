@@ -30,6 +30,8 @@ https://jms55.github.io/posts/2024-11-14-virtual-geometry-bevy-0-15/ の fill cl
    **処理するスロット = min(予約総数, capacity)**(Codex 指摘: 予約が capacity を超えると、埋めていない表の読み・slotClass・
    ブロックの生存数が容量の外へ出る)。起動引数(埋めのグループ 0 が書く)も、CsMeshletCull の判定の範囲もこの数にする。
    counters[byte4] は予約総数のまま(統計・readback の意味を変えない)。
+   **順序ありの経路も同じく容量で切る**(2026-10-10 修正: 以前は予約が容量を超えると、容量の外のスロットも判定して slotClass・
+   occludedFlags の容量の外へ書いていた。判定しても可視リストに書けず捨てるだけ)。
 6. 詰め(CompactScan / Scatter)・ラスタ・二相(相 2 は退避リストを読む)は変えない。密リストの順序はフレームごとに変わりうる。
 7. 単一ビュー(AddPasses)とマルチビュー(AddMultiViewPasses)の両方。マルチビューでは初期化・埋めをビューごとに積む
    (1 パスの中で複数の起動)。
