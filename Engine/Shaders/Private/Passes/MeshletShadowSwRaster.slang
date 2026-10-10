@@ -1,8 +1,9 @@
 // メッシュレット影の SW ラスタ(不透明・CSM の正射影。Docs/Design/MeshletShadowMasked.md §3.7 の 2 段目)。
 // HW のメッシュシェーダは画素 1 個程度の三角形で 2×2 画素単位の無駄が大きいので、影のテクセル程度まで LOD を落とした
 // クラスタを compute でラスタし、**32bit の最小値アトミック**(標準 Z = 近いほど小さい。asuint は非負の float で単調)で
-// 深度だけを書く。結果は全画面パス(PsShadowSwMerge)が SV_Depth で影マップへ合成する(深度テスト Less = HW の描画と
-// 順序に依らず同じ結果)。
+// 深度だけを書く。結果は SW が触れたタイルだけの合成(CsShadowSwTileList → VsShadowSwMerge / PsShadowSwMerge)が SV_Depth で
+// 影マップへ書き(深度テスト Less = HW の描画と順序に依らず同じ結果)、読んだテクセルを空に戻す(SW 深度は全カスケードで 1 枚。
+// Docs/Design/ShadowSwRasterSpeedup.md §5)。
 //
 // HW の深度 PSO(MeshletShadowPass)と同じ規則に揃える:
 // - 面の扱い: 片面は表(固定小数点の符号付き面積が負 = 主ビューと同じ)だけ、両面は両方(ApplyShadowCulling)。鏡映インスタンスは
@@ -18,7 +19,6 @@ import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Scene.FoliageWind;
 import ZnShaders.Scene.MeshVertex;
 import ZnShaders.Raster.VisBufferRasterMath;
-import ZnShaders.Core.FullscreenTriangle;
 
 struct MeshletShadowSwRasterConstants
 {
@@ -46,14 +46,23 @@ struct MeshletShadowSwRasterConstants
 
     // カリングが可視リストを [HW 担当][SW 担当] の 2 区画に詰めている(ハイブリッド分類)= SW 区画の先頭は counters[byte16]。
     uint countersSrv;
+    // 使ったタイルだけ合成する(Docs/Design/ShadowSwRasterSpeedup.md §5)。タイル = kShadowSwTileSize² テクセル。
+    uint tileMarksUav;           // raw: uint × ceil(タイル数 / 32)。SW ラスタが立て、一覧のパスが読んで 0 に戻す
+    uint tilesX;                 // ceil(outputWidth / kShadowSwTileSize)
+    uint tilesY;
+    uint tileListUav;            // 一覧のパスが書く: uint(タイル番号)× タイル数
+
+    uint tileListSrv;            // 合成の VS が読む同じ一覧
+    uint mergeArgsUav;           // 一覧のパスが書く DrawIndirect の引数 {6, タイル数, 0, 0}
     uint _pad0;
-    uint _pad1;
-    uint _pad2;
 };
 ConstantBuffer<MeshletShadowSwRasterConstants> gShadowSw : register(b2);
 
 static const uint kShadowSwClearDepthBits = 0x3F800000u; // asuint(1.0) = 遠(標準 Z)
+static const uint kShadowSwTileSize = 32;                 // 合成のタイル(テクセル)。C++ の kShadowSwTileSize と同じ値
 
+// SW 深度(と印)の初期化。全カスケードで共有する 1 枚をフレームで 1 回だけ(以後は合成が使ったテクセルを、一覧のパスが印を
+// 空に戻す = Docs/Design/ShadowSwRasterSpeedup.md §5)。
 [numthreads(64, 1, 1)]
 [shader("compute")]
 void CsShadowSwClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
@@ -65,12 +74,28 @@ void CsShadowSwClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
     RWByteAddressBuffer depth = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.swDepthUav;
     depth.Store(pixel * 4, kShadowSwClearDepthBits);
+    if (pixel < (gShadowSw.tilesX * gShadowSw.tilesY + 31) / 32)
+    {
+        RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.tileMarksUav;
+        marks.Store(pixel * 4, 0u);
+    }
 }
 
 // world → clip の行列(列 4 本)。GPU フィットでもグループで 1 回だけバッファから読む(頂点ごとに 4 回読み直さない)。
 groupshared float4 gShadowSwClipCols[4];
-groupshared int2 gShadowSwFp[kMeshletMaxVertices];
-groupshared float gShadowSwZ[kMeshletMaxVertices];
+
+// 1 グループ(128 スレッド)= 32 スレッド × kShadowSwClustersPerGroup クラスタ。1 グループ 1 クラスタだと SM に同時に載る
+// クラスタが少なく、前処理(可視リスト → インスタンス → ヘッダ → スロット表の依存した読み出し)の待ちを隠せない
+// (Docs/Design/ShadowSwRasterSpeedup.md §3〜4)。C++ の kShadowSwClustersPerGroup(MeshletShadowPass.h)と同じ値。
+static const uint kShadowSwClustersPerGroup = 4;
+static const uint kShadowSwThreadsPerCluster = 32;
+groupshared int2 gShadowSwFp[kShadowSwClustersPerGroup * kMeshletMaxVertices];
+groupshared float gShadowSwZ[kShadowSwClustersPerGroup * kMeshletMaxVertices];
+// sub ごとのクラスタの頂点の包む矩形(24.8 固定小数点)。タイルの印をクラスタ単位で立てる。
+groupshared int gShadowSwSubFpMinX[kShadowSwClustersPerGroup];
+groupshared int gShadowSwSubFpMinY[kShadowSwClustersPerGroup];
+groupshared int gShadowSwSubFpMaxX[kShadowSwClustersPerGroup];
+groupshared int gShadowSwSubFpMaxY[kShadowSwClustersPerGroup];
 
 // 三角形 1 枚(投影済み)をラスタする。
 void RasterizeShadowTriangle(ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2, bool twoSided,
@@ -136,36 +161,39 @@ void RasterizeShadowTriangle(ProjectedVertex v0, ProjectedVertex v1, ProjectedVe
     }
 }
 
-// 1 グループ = SW 区画の 1 クラスタ(カリングの SW 担当の起動引数 = swDispatchArgs をそのまま compute の起動に使う)。
-// 区画の先頭 = counters[byte16](HW 担当の数)。どのクラスタを SW にするかはカリングが 1 回だけ決めている(投影半径 < しきい値・
-// Masked は常に HW)= ここで再判定しない(HW と SW で式がずれると穴か二重描画になる)。
-[numthreads(128, 1, 1)]
+// 1 グループ = SW 区画の kShadowSwClustersPerGroup クラスタ(32 スレッドずつ)。起動の引数 = カリングの swDispatchArgs
+// (影のカリングは swClustersPerGroup = kShadowSwClustersPerGroup で ceil(SW 担当の数 / 4) グループを書く)。
+// 区画 = [counters[byte16], counters[byte8])(SW ラスタは単相だけ = byte8 は生存数・byte16 は HW 担当の数)。
+// どのクラスタを SW にするかはカリングが 1 回だけ決めている(投影半径 < しきい値・Masked は常に HW)= ここで再判定しない
+// (HW と SW で式がずれると穴か二重描画になる)。
+// sub ごとにクラスタが違う = 資源の index は wave 内で一様と限らない(wave64 では 1 wave に 2 クラスタ)→ nonuniform のアクセサ。
+// barrier を全スレッドが通るよう、無効な sub(区画の外・空・Masked)も return せず、頂点・三角形の数を 0 にして進む。
+[numthreads(kShadowSwClustersPerGroup * kShadowSwThreadsPerCluster, 1, 1)]
 [shader("compute")]
 void CsShadowSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gShadowSw.countersSrv;
-    const uint slot = counters.Load(16) + FlatTiledGroupIndex(groupId);
     const uint thread = groupThreadId.x;
-    if (slot >= gShadowSw.visibleMeshletCapacity)
-    {
-        return;
-    }
-    const uint2 visible = LoadVisibleListEntry(gShadowSw.visibleListSrv, slot);
-    if (visible.y == kEmptyMeshlet)
-    {
-        return;
-    }
+    const uint sub = thread / kShadowSwThreadsPerCluster;
+    const uint lane = thread % kShadowSwThreadsPerCluster;
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gShadowSw.countersSrv;
+    const uint hwCount = counters.Load(16);
+    const uint live = min(counters.Load(8), gShadowSw.visibleMeshletCapacity);
+    const uint swCount = live > hwCount ? live - hwCount : 0u;
+    const uint entry = FlatTiledGroupIndex(groupId) * kShadowSwClustersPerGroup + sub;
+    // 無効な sub は区画の先頭(起動がある = SW 担当が 1 件以上 = 実在するエントリ)を読んで資源の index を有効に保つ。
+    bool active = entry < swCount;
+    const uint2 visible = LoadVisibleListEntry(gShadowSw.visibleListSrv, hwCount + (active ? entry : 0u));
+    active = active && visible.y != kEmptyMeshlet;
     const MeshletInstanceRecord instance = LoadMeshletInstance(gShadowSw.instancesSrv, gShadowSw.meshesSrv, visible.x);
-    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
-    const uint4 header = LoadMeshletHeader(meshletData, visible.y);
-    if (MeshletSlotIsMasked(gShadowSw.slotsSrv, instance, header, gShadowSw.hasMaskedBuckets))
-    {
-        return; // Masked はバケット毎の HW の Masked 影 MS が描く
-    }
+    ByteAddressBuffer meshletData = instance.MeshletData();
+    const uint4 header = LoadMeshletHeader(meshletData, active ? visible.y : 0u);
+    // Masked はバケット毎の HW の Masked 影 MS が描く。
+    active = active && !MeshletSlotIsMasked(gShadowSw.slotsSrv, instance, header, gShadowSw.hasMaskedBuckets);
     const bool twoSided = MeshletSlotIsTwoSided(gShadowSw.slotsSrv, instance, header, gShadowSw.hasTwoSidedBuckets);
-    const uint vertexCount = MeshletVertexCount(header);
-    const uint triangleCount = MeshletTriangleCount(header);
+    const uint vertexCount = active ? MeshletVertexCount(header) : 0u;
+    const uint triangleCount = active ? MeshletTriangleCount(header) : 0u;
     const int2 screenSize = int2(gShadowSw.outputWidth, gShadowSw.outputHeight);
+    const uint vertexBase = sub * kMeshletMaxVertices;
 
     if (thread == 0)
     {
@@ -188,12 +216,21 @@ void CsShadowSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Group
             gShadowSwClipCols[3] = float4(m[0][3], m[1][3], m[2][3], m[3][3]);
         }
     }
+    if (lane == 0)
+    {
+        gShadowSwSubFpMinX[sub] = 0x7FFFFFFF;
+        gShadowSwSubFpMinY[sub] = 0x7FFFFFFF;
+        gShadowSwSubFpMaxX[sub] = (int)0x80000000;
+        gShadowSwSubFpMaxY[sub] = (int)0x80000000;
+    }
     GroupMemoryBarrierWithGroupSync();
 
-    if (thread < vertexCount)
+    ByteAddressBuffer vertices = instance.Vertices();
+    int2 fpMin = int2(0x7FFFFFFF, 0x7FFFFFFF);
+    int2 fpMax = int2((int)0x80000000, (int)0x80000000);
+    for (uint v = lane; v < vertexCount; v += kShadowSwThreadsPerCluster)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
-        ByteAddressBuffer vertices = instance.VerticesGroupUniform();
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, v);
         const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex,
             LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gShadowSw.windSrv, true);
         // 正射影(w = 1)なので near クリップは要らない(z < 0 はパンケーキングで 0 に潰れる = HW の depth clip 無しと同じ)。
@@ -201,16 +238,48 @@ void CsShadowSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Group
         const float4 clip = gShadowSwClipCols[0] * positionWorld.x + gShadowSwClipCols[1] * positionWorld.y
             + gShadowSwClipCols[2] * positionWorld.z + gShadowSwClipCols[3];
         const ProjectedVertex projected = ProjectClip(clip, float2(screenSize));
-        gShadowSwFp[thread] = projected.fp;
-        gShadowSwZ[thread] = projected.z;
+        gShadowSwFp[vertexBase + v] = projected.fp;
+        gShadowSwZ[vertexBase + v] = projected.z;
+        fpMin = min(fpMin, projected.fp);
+        fpMax = max(fpMax, projected.fp);
+    }
+    if (lane < vertexCount)
+    {
+        InterlockedMin(gShadowSwSubFpMinX[sub], fpMin.x);
+        InterlockedMin(gShadowSwSubFpMinY[sub], fpMin.y);
+        InterlockedMax(gShadowSwSubFpMaxX[sub], fpMax.x);
+        InterlockedMax(gShadowSwSubFpMaxY[sub], fpMax.y);
     }
     GroupMemoryBarrierWithGroupSync();
 
+    // クラスタの頂点の包む矩形(画素中心を含む範囲 = 三角形の矩形の和を含む)が触れるタイルに印を立てる。合成はこの印のタイルだけを
+    // 描く(画素の被覆より広い = 安全側)。三角形ごとに立てると同じ uint へのアトミックが集中して遅い(Venice c01 で SW +0.17 ms)。
+    RWByteAddressBuffer tileMarks = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.tileMarksUav;
+    if (vertexCount > 0)
+    {
+        const int2 subFpMin = int2(gShadowSwSubFpMinX[sub], gShadowSwSubFpMinY[sub]);
+        const int2 subFpMax = int2(gShadowSwSubFpMaxX[sub], gShadowSwSubFpMaxY[sub]);
+        const int2 bbMin = max((subFpMin - 128 + 255) >> 8, int2(0, 0));
+        const int2 bbMax = min((subFpMax - 128) >> 8, screenSize - 1);
+        if (bbMin.x <= bbMax.x && bbMin.y <= bbMax.y)
+        {
+            const uint2 tileMin = uint2(bbMin) / kShadowSwTileSize;
+            const uint2 tileMax = uint2(bbMax) / kShadowSwTileSize;
+            const uint tilesWide = tileMax.x - tileMin.x + 1;
+            const uint tileCount = tilesWide * (tileMax.y - tileMin.y + 1);
+            for (uint t = lane; t < tileCount; t += kShadowSwThreadsPerCluster)
+            {
+                const uint tile = (tileMin.y + t / tilesWide) * gShadowSw.tilesX + tileMin.x + t % tilesWide;
+                tileMarks.InterlockedOr((tile / 32) * 4, 1u << (tile % 32));
+            }
+        }
+    }
+
     RWByteAddressBuffer depthBuffer = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.swDepthUav;
     const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
-    for (uint t = thread; t < triangleCount; t += 128)
+    for (uint t = lane; t < triangleCount; t += kShadowSwThreadsPerCluster)
     {
-        const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, t, mirrored);
+        const uint3 tri = vertexBase + LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, t, mirrored);
         ProjectedVertex v0;
         v0.fp = gShadowSwFp[tri.x];
         v0.z = gShadowSwZ[tri.x];
@@ -224,22 +293,103 @@ void CsShadowSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Group
     }
 }
 
-// ---- 合成: SW の深度を影マップへ(全画面三角形 + SV_Depth。深度テスト Less)。 ----
-[shader("vertex")]
-FullscreenVsOut VsShadowSwMerge(uint id : SV_VertexID)
+// ---- 一覧: 印の立ったタイルを詰めて、合成の DrawIndirect の引数を書く(1 グループ。読んだ印は 0 に戻す)。 ----
+// 印の uint は 1 スレッド 1 個ずつ 1024 個単位で全部読む(解像度に依らない)。詰める位置はグループ内の排他プレフィックス和
+// = 一覧の順序は決定的。SW が 0 件でも引数を書く(タイル数 0 = 合成は 1 枚も描かない)。
+static const uint kShadowSwTileListThreads = 1024;
+groupshared uint gShadowSwTileScan[kShadowSwTileListThreads];
+groupshared uint gShadowSwTileBase;
+
+[numthreads(kShadowSwTileListThreads, 1, 1)]
+[shader("compute")]
+void CsShadowSwTileList(uint3 groupThreadId : SV_GroupThreadID)
 {
-    return MakeFullscreenTriangleVertex(id);
+    const uint thread = groupThreadId.x;
+    RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.tileMarksUav;
+    RWByteAddressBuffer list = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.tileListUav;
+    const uint tileCount = gShadowSw.tilesX * gShadowSw.tilesY;
+    const uint wordCount = (tileCount + 31) / 32;
+    if (thread == 0)
+    {
+        gShadowSwTileBase = 0;
+    }
+    for (uint chunk = 0; chunk < wordCount; chunk += kShadowSwTileListThreads)
+    {
+        const uint wordIndex = chunk + thread;
+        uint word = 0;
+        if (wordIndex < wordCount)
+        {
+            word = marks.Load(wordIndex * 4);
+            marks.Store(wordIndex * 4, 0u); // この uint を読む・消すのはこのスレッドだけ
+        }
+        const uint count = countbits(word);
+        gShadowSwTileScan[thread] = count;
+        GroupMemoryBarrierWithGroupSync();
+        // 包含プレフィックス和(Hillis-Steele。wave の幅に依らない)。
+        for (uint offset = 1; offset < kShadowSwTileListThreads; offset <<= 1)
+        {
+            const uint add = thread >= offset ? gShadowSwTileScan[thread - offset] : 0u;
+            GroupMemoryBarrierWithGroupSync();
+            gShadowSwTileScan[thread] += add;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        uint out = gShadowSwTileBase + gShadowSwTileScan[thread] - count;
+        while (word != 0)
+        {
+            const uint bit = firstbitlow(word);
+            word &= word - 1;
+            list.Store(out * 4, wordIndex * 32 + bit);
+            ++out;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (thread == kShadowSwTileListThreads - 1)
+        {
+            gShadowSwTileBase += gShadowSwTileScan[thread];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (thread == 0)
+    {
+        RWByteAddressBuffer args = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.mergeArgsUav;
+        args.Store4(0, uint4(6, gShadowSwTileBase, 0, 0)); // DrawIndirect {頂点数, インスタンス数, 先頭頂点, 先頭インスタンス}
+    }
+}
+
+// ---- 合成: 印の立ったタイルごとの四角形 + SV_Depth(深度テスト Less)。PS が SW 深度を読んだテクセルをクリア値へ戻す
+//      (次のカスケード・次のフレームのために。全面クリアは要らない)。 ----
+struct ShadowSwMergeVsOut
+{
+    float4 position : SV_Position;
+};
+
+[shader("vertex")]
+ShadowSwMergeVsOut VsShadowSwMerge(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+{
+    ByteAddressBuffer list = (DescriptorHandle<ByteAddressBuffer>)gShadowSw.tileListSrv;
+    const uint tile = list.Load(instanceId * 4);
+    const uint2 tileOrigin = uint2(tile % gShadowSw.tilesX, tile / gShadowSw.tilesX) * kShadowSwTileSize;
+    // 2 三角形の角: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1)。画面の端のタイルはビューポートで切れる。
+    const uint2 corner = uint2((vertexId == 1 || vertexId == 4 || vertexId == 5) ? 1u : 0u,
+        (vertexId == 2 || vertexId == 3 || vertexId == 5) ? 1u : 0u);
+    const float2 pixel = float2(tileOrigin + corner * kShadowSwTileSize);
+    const float2 size = float2(gShadowSw.outputWidth, gShadowSw.outputHeight);
+    ShadowSwMergeVsOut output;
+    output.position = float4(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0, 0.0, 1.0);
+    return output;
 }
 
 [shader("pixel")]
-float PsShadowSwMerge(FullscreenVsOut input) : SV_Depth
+float PsShadowSwMerge(ShadowSwMergeVsOut input) : SV_Depth
 {
     const uint2 pixel = uint2(input.position.xy);
-    ByteAddressBuffer depth = (DescriptorHandle<ByteAddressBuffer>)gShadowSw.swDepthSrv;
-    const uint bits = depth.Load((pixel.y * gShadowSw.outputWidth + pixel.x) * 4);
+    RWByteAddressBuffer depth = (DescriptorHandle<RWByteAddressBuffer>)gShadowSw.swDepthUav;
+    const uint address = (pixel.y * gShadowSw.outputWidth + pixel.x) * 4;
+    const uint bits = depth.Load(address);
     if (bits >= kShadowSwClearDepthBits)
     {
         discard; // SW が何も書かなかった画素(クリア値のまま)
     }
+    // 読んだ値を保持してから空に戻す(SV_Depth を書く PS は深度テストが PS の後 = テストに落ちる画素でも戻る)。
+    depth.Store(address, kShadowSwClearDepthBits);
     return asfloat(bits);
 }

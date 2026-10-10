@@ -94,6 +94,9 @@ namespace zen
 		// **orthoLod のビューだけ**(透視は光軸から外れた球の投影を距離の式で小さく見積もるので判定しない)。<=0 で無効。
 		// CSM カスケードが r.Shadow.Meshlet.MinContribution を入れる(Docs/Design/ShadowContributionCulling.md)。
 		float minContributionPx{ 0.0f };
+		// SW ラスタの 1 グループが受け持つクラスタ数(SW 担当の起動引数 = ceil(SW 担当の数 / これ))。主ビューの SW ラスタは 1、
+		// 影の SW ラスタは kShadowSwClustersPerGroup(Docs/Design/ShadowSwRasterSpeedup.md §4)。
+		uint32_t swClustersPerGroup{ 1 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};

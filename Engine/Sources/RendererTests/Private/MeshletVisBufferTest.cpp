@@ -4250,7 +4250,8 @@ namespace zen::test
 			v.swPixelThreshold = threshold;
 			return v;
 		};
-		const MeshletCullViewParams views[2]{ makeView(1.0e9f), makeView(1.0e-3f) };
+		MeshletCullViewParams views[2]{ makeView(1.0e9f), makeView(1.0e-3f) };
+		views[0].swClustersPerGroup = kShadowSwClustersPerGroup; // 影の SW ラスタの起動(ceil(SW 担当 / 4))が一括カリングにも届く
 
 		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 		RenderGraph graph{ *_device, *_pool };
@@ -4317,6 +4318,11 @@ namespace zen::test
 			EXPECT_EQ(refCounters[4], v == 0 ? 0u : 2u) << "前提: HW 担当の数(全部 SW / 全部 HW)";
 			EXPECT_EQ(0, std::memcmp(ref + listBytes, mv + listBytes, 32)) << "counters(HW 担当の数を含む)が不一致";
 			EXPECT_EQ(0, std::memcmp(ref + listBytes + 32, mv + listBytes + 32, 32)) << "HW / SW の起動引数が不一致";
+			const auto* swArgs{ reinterpret_cast<const uint32_t*>(mv + listBytes + 48) };
+			const uint32_t swCount{ refCounters[2] - refCounters[4] };
+			const uint32_t perGroup{ views[v].swClustersPerGroup };
+			EXPECT_EQ(swArgs[0], (swCount + perGroup - 1) / perGroup) << "SW 担当の起動のグループ数(1 グループ " << perGroup << " クラスタ)";
+			EXPECT_EQ(swArgs[1], swCount == 0 ? 0u : 1u);
 			const uint64_t liveBytes{ (std::min)(uint64_t{ refCounters[2] } * 8, listBytes) };
 			EXPECT_EQ(0, std::memcmp(ref, mv, liveBytes)) << "[HW][SW] に詰めた可視リストが不一致";
 		}
@@ -5905,7 +5911,8 @@ namespace zen::test
 		*/
 		[[nodiscard]] std::vector<float> RenderDepth(const MeshletScene& scene, const MeshletShadowMaterialInputs& material,
 			const bool swRaster, std::vector<uint32_t>* binCounts = nullptr, const bool opaqueBins = true,
-			BinReadback* readbackOut = nullptr, const float swThreshold = 1.0e9f) const
+			BinReadback* readbackOut = nullptr, const float swThreshold = 1.0e9f,
+			const uint32_t swClustersPerGroup = kShadowSwClustersPerGroup, void (*editCullView)(MeshletCullViewParams&) = nullptr) const
 		{
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanesStandardZ(_viewProj, cullView.frustumPlanes);
@@ -5915,6 +5922,11 @@ namespace zen::test
 			cullView.lodPixelThreshold = 0.0f;
 			// SW: しきい値を十分大きくして全クラスタを SW 担当へ振り分ける(カリングが [HW][SW] の 2 区画に詰める)。
 			cullView.swPixelThreshold = swRaster ? swThreshold : 0.0f;
+			cullView.swClustersPerGroup = swClustersPerGroup; // 本番の影のカリング(BuildCascadeCullView)と同じ
+			if (editCullView != nullptr)
+			{
+				editCullView(cullView);
+			}
 			MeshletCullPass cull{ _device, _shaders, _psoCache };
 			MeshletShadowPass shadowPass{ _device, _shaders, _psoCache };
 			RenderGraph graph{ _device, _pool };
@@ -5999,7 +6011,9 @@ namespace zen::test
 			const uint64_t rangesBytes{ static_cast<uint64_t>(bins.binCount) * 8 };
 			const uint64_t binnedBytes{ static_cast<uint64_t>(cullOutputs.capacity) * 4 };
 			rhi::BufferHandle binReadback{};
-			if (readbackOut != nullptr && bins.IsValid())
+			// ビン分けが無い(SW だけ等)ときも counters と可視リストは読む(区画の数を前提の確認に使う)。
+			const bool readBins{ bins.IsValid() };
+			if (readbackOut != nullptr)
 			{
 				const uint64_t totalBytes{ 32 + listBytes + rangesBytes + binnedBytes };
 				binReadback = _device.CreateBuffer({ .sizeInBytes = totalBytes,
@@ -6020,16 +6034,22 @@ namespace zen::test
 					{
 						data.counters = builder.Read(cullOutputs.counters, rhi::PipelineAccess::CopySrc);
 						data.visibleList = builder.Read(cullOutputs.visibleList, rhi::PipelineAccess::CopySrc);
-						data.ranges = builder.Read(bins.binRanges, rhi::PipelineAccess::CopySrc);
-						data.binned = builder.Read(bins.binnedList, rhi::PipelineAccess::CopySrc);
+						if (readBins)
+						{
+							data.ranges = builder.Read(bins.binRanges, rhi::PipelineAccess::CopySrc);
+							data.binned = builder.Read(bins.binnedList, rhi::PipelineAccess::CopySrc);
+						}
 						data.dst = builder.Write(binReadbackHandle, rhi::PipelineAccess::CopyDst);
 					},
-					[binReadback, listBytes, rangesBytes, binnedBytes](const RenderGraphRegistry& registry, const BinCopyData& data, rhi::CommandContext& ctx)
+					[binReadback, listBytes, rangesBytes, binnedBytes, readBins](const RenderGraphRegistry& registry, const BinCopyData& data, rhi::CommandContext& ctx)
 					{
 						ctx.CopyBuffer(binReadback, 0, registry.GetBuffer(data.counters), 0, 32);
 						ctx.CopyBuffer(binReadback, 32, registry.GetBuffer(data.visibleList), 0, listBytes);
-						ctx.CopyBuffer(binReadback, 32 + listBytes, registry.GetBuffer(data.ranges), 0, rangesBytes);
-						ctx.CopyBuffer(binReadback, 32 + listBytes + rangesBytes, registry.GetBuffer(data.binned), 0, binnedBytes);
+						if (readBins)
+						{
+							ctx.CopyBuffer(binReadback, 32 + listBytes, registry.GetBuffer(data.ranges), 0, rangesBytes);
+							ctx.CopyBuffer(binReadback, 32 + listBytes + rangesBytes, registry.GetBuffer(data.binned), 0, binnedBytes);
+						}
 					});
 			}
 			graph.Compile();
@@ -6049,10 +6069,13 @@ namespace zen::test
 					{
 						readbackOut->visibleInstance.push_back(list[i * 2]);
 					}
-					const auto* ranges{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes) };
-					readbackOut->ranges.assign(ranges, ranges + bins.binCount * 2);
-					const auto* binned{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes + rangesBytes) };
-					readbackOut->binned.assign(binned, binned + cullOutputs.capacity);
+					if (readBins)
+					{
+						const auto* ranges{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes) };
+						readbackOut->ranges.assign(ranges, ranges + bins.binCount * 2);
+						const auto* binned{ reinterpret_cast<const uint32_t*>(bytes + 32 + listBytes + rangesBytes) };
+						readbackOut->binned.assign(binned, binned + cullOutputs.capacity);
+					}
 					_device.DestroyBuffer(binReadback);
 				}
 			}
@@ -6071,6 +6094,158 @@ namespace zen::test
 			}
 			const auto* depth{ static_cast<const float*>(_device.GetMappedAddress(readback)) };
 			std::vector<float> result(depth, depth + kResolution * kResolution);
+			_device.DestroyBuffer(readback);
+			return result;
+		}
+
+		/** RenderSharedSw の 1 ビュー(カリングのビューの書き換えと SW の振り分けのしきい値)。 */
+		struct SharedSwView
+		{
+			void (*editCullView)(MeshletCullViewParams&){ nullptr };
+			float swThreshold{ 1.0e9f };
+			float clearDepth{ 1.0f }; // 影マップのクリア値(0 = 合成の画素が全部深度テストに落ちる)
+		};
+		/** RenderSharedSw の結果。maps = ビューごとの影マップ(width × height)。swDepth / tileMarks = 全ビューの後の共有の SW 深度と印。 */
+		struct SharedSwResult
+		{
+			std::vector<std::vector<float>> maps{};
+			std::vector<uint32_t> mergeInstances{}; // ビューごとの合成の DrawIndirect のインスタンス数(= 合成したタイル数)
+			std::vector<uint32_t> swDepth{};
+			std::vector<uint32_t> tileMarks{};
+			uint32_t tilesX{ 0 };
+			uint32_t tilesY{ 0 };
+		};
+
+		/**
+		* 1 つのグラフで、1 枚の SW 深度(MeshletShadowPass::CreateSwTarget)を共有して views を順に描く(CSM のカスケードと同じ形。
+		* Docs/Design/ShadowSwRasterSpeedup.md §5)。全ビューが SW の区画を作る(swThreshold > 0)こと。
+		*/
+		[[nodiscard]] SharedSwResult RenderSharedSw(const MeshletScene& scene, const Span<const SharedSwView> views,
+			const uint32_t width, const uint32_t height, const bool asyncCompute = false) const
+		{
+			MeshletCullPass cull{ _device, _shaders, _psoCache };
+			MeshletShadowPass shadowPass{ _device, _shaders, _psoCache };
+			RenderGraph graph{ _device, _pool };
+			// asyncCompute: 本番の CPU フィットの経路と同じく、カリング・SW のラスタ・一覧を compute キューへ
+			// (共有の SW 深度が「合成(graphics)→ 次のビューの SW ラスタ(compute)」でキューを往復する)。
+			// SW 深度の作成(クリア)は graphics に置く: グラフが compute から始まると、プールから借りたバッファの前回の状態が
+			// graphics 専用のとき受け渡し先の graphics のバッチが無く RenderGraph が assert する(本番は影の前に graphics のパスがある)。
+			const MeshletShadowSw target{ shadowPass.CreateSwTarget(graph, width, height) };
+			const uint64_t mapBytes{ uint64_t{ width } * height * 4 };
+			const uint64_t markBytes{ uint64_t{ (target.tilesX * target.tilesY + 31) / 32 } * 4 };
+			const uint64_t viewCount{ views.size() };
+			const uint64_t totalBytes{ viewCount * (mapBytes + 16) + mapBytes + markBytes };
+			const rhi::BufferHandle readback{ _device.CreateBuffer({ .sizeInBytes = totalBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ShadowSharedSwReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ShadowSharedSwReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			const Matrix44f viewProj{ _viewProj };
+			for (uint64_t v = 0; v < viewCount; ++v)
+			{
+				MeshletCullViewParams cullView{};
+				BuildMeshletFrustumPlanesStandardZ(_viewProj, cullView.frustumPlanes);
+				cullView.orthoLod = true;
+				cullView.coneCullEnabled = false;
+				cullView.lodScale = static_cast<float>(width) / (2.0f * kOrthoRadius);
+				cullView.lodPixelThreshold = 0.0f;
+				cullView.swPixelThreshold = views[v].swThreshold;
+				cullView.swClustersPerGroup = kShadowSwClustersPerGroup;
+				if (views[v].editCullView != nullptr)
+				{
+					views[v].editCullView(cullView);
+				}
+				MeshletCullOutputs cullOutputs{};
+				MeshletShadowSw sw{};
+				{
+					const RenderGraph::AsyncComputeScope asyncScope{ graph, asyncCompute };
+					cullOutputs = cull.AddPasses(graph, scene, cullView);
+					sw = shadowPass.AddSwRasterPasses(graph, scene, cullOutputs, _viewProj, target);
+				}
+				const MeshletShadowBins bins{ shadowPass.AddBinPasses(graph, scene, cullOutputs, cullOutputs.meshDispatchArgs) };
+				EXPECT_TRUE(sw.IsValid()) << "ビュー " << v << " が SW の区画を作っていない";
+				rhi::TextureDesc mapDesc{};
+				mapDesc.width = width;
+				mapDesc.height = height;
+				mapDesc.format = rhi::TextureFormat::D32_Float;
+				mapDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+				mapDesc.clearDepth = views[v].clearDepth;
+				const RGTextureHandle shadowMap{ graph.CreateTexture(u8"ShadowSharedSwMap", mapDesc) };
+				struct ShadowPassData
+				{
+					MeshletShadowDraw draw{};
+				};
+				graph.AddRasterPass<ShadowPassData>(u8"ShadowSharedSwPass",
+					[&](RasterPassBuilder& builder, ShadowPassData& data)
+					{
+						(void)builder.UseDepthTarget(graph.CreateDSV(shadowMap), rhi::DepthStencilTargetAction::Clear_Store, views[v].clearDepth);
+						data.draw = shadowPass.Declare(builder, scene, cullOutputs, RGBufferHandle{}, 0u, MeshletShadowMaterialInputs{}, bins, sw);
+					},
+					[&shadowPass, viewProj](const RenderGraphRegistry& registry, const ShadowPassData& data, rhi::CommandContext& ctx)
+					{
+						shadowPass.ExecuteDepth(registry, data.draw, ctx, viewProj);
+					});
+				struct CopyData
+				{
+					RGTextureSRV map{};
+					RGBufferReadAccess args{};
+				};
+				graph.AddComputePass<CopyData>(u8"ShadowSharedSwCopy",
+					[&](ComputePassBuilder& builder, CopyData& data)
+					{
+						data.map = builder.Read(graph.CreateSRV(shadowMap), rhi::PipelineAccess::CopySrc);
+						if (sw.IsValid())
+						{
+							data.args = builder.Read(sw.mergeArgs, rhi::PipelineAccess::CopySrc);
+						}
+						(void)builder.ReadWrite(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, shadowMap, mapBytes, v, viewCount](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(readback, v * mapBytes, registry.GetTexture(shadowMap), 0, 0);
+						if (data.args.IsValid())
+						{
+							ctx.CopyBuffer(readback, viewCount * mapBytes + v * 16, registry.GetBuffer(data.args), 0, 16);
+						}
+					});
+			}
+			struct TargetCopyData
+			{
+				RGBufferReadAccess depth{};
+				RGBufferReadAccess marks{};
+			};
+			graph.AddComputePass<TargetCopyData>(u8"ShadowSharedSwTargetCopy",
+				[&](ComputePassBuilder& builder, TargetCopyData& data)
+				{
+					data.depth = builder.Read(target.depth, rhi::PipelineAccess::CopySrc);
+					data.marks = builder.Read(target.tileMarks, rhi::PipelineAccess::CopySrc);
+					(void)builder.ReadWrite(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, mapBytes, markBytes, viewCount](const RenderGraphRegistry& registry, const TargetCopyData& data, rhi::CommandContext& ctx)
+				{
+					const uint64_t base{ viewCount * (mapBytes + 16) };
+					ctx.CopyBuffer(readback, base, registry.GetBuffer(data.depth), 0, mapBytes);
+					ctx.CopyBuffer(readback, base + mapBytes, registry.GetBuffer(data.marks), 0, markBytes);
+				});
+			graph.Compile();
+			_device.WaitCpu(graph.Execute());
+
+			SharedSwResult result{};
+			result.tilesX = target.tilesX;
+			result.tilesY = target.tilesY;
+			const auto* bytes{ static_cast<const uint8_t*>(_device.GetMappedAddress(readback)) };
+			for (uint64_t v = 0; v < viewCount; ++v)
+			{
+				const auto* map{ reinterpret_cast<const float*>(bytes + v * mapBytes) };
+				result.maps.emplace_back(map, map + uint64_t{ width } * height);
+				const auto* args{ reinterpret_cast<const uint32_t*>(bytes + viewCount * mapBytes + v * 16) };
+				result.mergeInstances.push_back(args[1]);
+			}
+			const uint64_t base{ viewCount * (mapBytes + 16) };
+			const auto* swDepth{ reinterpret_cast<const uint32_t*>(bytes + base) };
+			result.swDepth.assign(swDepth, swDepth + uint64_t{ width } * height);
+			const auto* marks{ reinterpret_cast<const uint32_t*>(bytes + base + mapBytes) };
+			result.tileMarks.assign(marks, marks + markBytes / 4);
 			_device.DestroyBuffer(readback);
 			return result;
 		}
@@ -6472,8 +6647,20 @@ namespace zen::test
 			MeshletScene scene{ *_device };
 			scene.Update(meshes);
 			const std::vector<float> hw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false) };
-			const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true) };
+			MeshletShadowMaskedHarness::BinReadback partition{};
+			const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+				nullptr, true, &partition) };
+			// 1 グループ 1 クラスタ分の起動(余分な sub はシェーダが区画の数で無効にする)でも同じ深度 = グループへの割り当てと
+			// 端数の判定がクラスタを落とさず・重ねず・区画の外を描かない。
+			const std::vector<float> swOnePerGroup{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+				nullptr, true, nullptr, 1.0e9f, /*swClustersPerGroup*/ 1) };
 			meshes.ReleaseMesh(handle);
+			const uint32_t swCount{ partition.live - partition.hwCount };
+			ASSERT_GT(swCount, kShadowSwClustersPerGroup) << "前提: SW 担当が 1 グループより多い";
+			ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループに端数がある(sub の有効判定を通す)";
+			ASSERT_EQ(sw.size(), swOnePerGroup.size());
+			EXPECT_EQ(0, std::memcmp(sw.data(), swOnePerGroup.data(), sw.size() * sizeof(float)))
+				<< "SW の深度が起動の形(1 グループのクラスタ数)で変わった";
 			ASSERT_EQ(hw.size(), sw.size());
 			uint32_t hwCovered{ 0 };
 			uint32_t swCovered{ 0 };
@@ -6506,6 +6693,222 @@ namespace zen::test
 			EXPECT_EQ(coverageMismatch, 0u) << "SW と HW の被覆が違う(面の向き・top-left 規則・投影のずれ)";
 			EXPECT_LT(maxDepthDiff, 2.0e-5f) << "SW と HW の深度(バイアス込み)が違う";
 		}
+	}
+
+	/**
+	* 影の SW ラスタ(1 グループ kShadowSwClustersPerGroup クラスタ)は **SW 区画の数より後ろのエントリを描かない**。
+	* 1 回目に全クラスタを描いて可視リストを埋め(使い回されるバッファに古いエントリが残る)、2 回目は視錐台を半分に狭めて
+	* 生存数を減らす。最後のグループの余った sub が区画の外(= 1 回目の古いエントリ。2 回目は視錐台の外のクラスタ)を描くと、
+	* 同じ視錐台の HW より影が広がる。
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowSwRasterIgnoresStaleListTail)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(64) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowSwStaleTail");
+		// 1 クラスタのクアッドを残る側に足す(格子のクラスタは 4 つずつの列に並び、切っても SW 担当が 4 の倍数になりやすい)。
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"ShadowSwStaleTailQuad") };
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		const MeshHandle quad{ meshes.AcquireMesh(quadResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.4f, 0.4f, 1.0f }, Quaternion::Identity, Vector3f{ -2.0f, -2.0f, 0.4f })) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		// 視錐台の 1 枚を斜めの面 0.8x + 0.6y <= -1(内向きの法線)に替えて、格子の番号の若い側の角だけを残す。区画の後ろに
+		// 残る 1 回目のエントリ(格子の中ほど以降)は 2 回目の視錐台の外 = 描けば HW より影が広がる
+		// (軸に沿った面だとクラスタの列で切れて SW 担当が 4 の倍数になり、余った sub が出ない)。
+		const auto halfView = [](MeshletCullViewParams& view)
+		{
+			view.frustumPlanes[0][0] = -0.8f;
+			view.frustumPlanes[0][1] = -0.6f;
+			view.frustumPlanes[0][2] = 0.0f;
+			view.frustumPlanes[0][3] = -1.0f;
+		};
+		MeshletShadowMaskedHarness::BinReadback full{};
+		(void)harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true, nullptr, true, &full);
+		MeshletShadowMaskedHarness::BinReadback half{};
+		const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+			nullptr, true, &half, 1.0e9f, kShadowSwClustersPerGroup, halfView) };
+		const std::vector<float> hw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false,
+			nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, halfView) };
+		meshes.ReleaseMesh(quad);
+		meshes.ReleaseMesh(handle);
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+
+		const uint32_t swCount{ half.live - half.hwCount };
+		std::printf("[swstaletail] 1 回目の生存 %u / 2 回目の生存 %u(SW 担当 %u)\n", full.live, half.live, swCount);
+		ASSERT_LT(half.live, full.live) << "前提: 2 回目の視錐台がクラスタを落としている";
+		ASSERT_GT(swCount, 0u);
+		ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループに余った sub がある";
+		ASSERT_EQ(sw.size(), hw.size());
+		uint32_t hwCovered{ 0 };
+		uint32_t extra{ 0 };
+		uint32_t missing{ 0 };
+		for (size_t i = 0; i < hw.size(); ++i)
+		{
+			const bool hwIn{ hw[i] < 1.0f };
+			const bool swIn{ sw[i] < 1.0f };
+			hwCovered += hwIn ? 1u : 0u;
+			extra += (swIn && !hwIn) ? 1u : 0u;
+			missing += (hwIn && !swIn) ? 1u : 0u;
+		}
+		ASSERT_GT(hwCovered, 100u) << "前提: 半分の視錐台でも影がある";
+		EXPECT_EQ(extra, 0u) << "SW が区画の外(古いエントリ)のクラスタを描いた";
+		EXPECT_EQ(missing, 0u) << "SW が区画の中のクラスタを落とした";
+	}
+
+	/**
+	* 影の SW 深度を全カスケードで 1 枚にする(Docs/Design/ShadowSwRasterSpeedup.md §5): 印の立ったタイルだけを合成し、合成が SW 深度を、
+	* 一覧のパスが印を空に戻す。1 つのグラフで 3 ビュー(A = 全体・B = 斜めに半分・C = 全部 HW = SW 0 件)を 1 枚の SW 深度で順に描き、
+	* - 全ビューの後の SW 深度が全部クリア値・印が全部 0(戻し忘れは影の比較だけでは discard や別タイルに隠れるので直接見る)
+	* - 各ビューの影マップが、そのビューを単独で描いたものとビット一致(前のビューの SW 深度が漏れない)
+	* - A の被覆 = C(全部 HW)の被覆、深度差 < 2e-5(高さ 72 = 端のタイルが半分だけ画面に入る。タイルの印・四角形の欠け)
+	* - C の合成は 0 枚、A は 1 枚以上
+	*/
+	TEST_F(MeshletVisBufferTest, MeshletShadowSwSharedTargetMergesTilesAndResets)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(64) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowSwSharedGrid");
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		constexpr uint32_t kWidth{ 64 };
+		constexpr uint32_t kHeight{ 72 }; // 32 の倍数でない = 下端のタイルは半分だけ画面に入る(行の 256 バイト揃えは幅 64 で保つ)
+		const auto diagonal = [](MeshletCullViewParams& view)
+		{
+			view.frustumPlanes[0][0] = -0.8f;
+			view.frustumPlanes[0][1] = -0.6f;
+			view.frustumPlanes[0][2] = 0.0f;
+			view.frustumPlanes[0][3] = -0.3f;
+		};
+		using SharedSwView = MeshletShadowMaskedHarness::SharedSwView;
+		const SharedSwView viewA{ nullptr, 1.0e9f };
+		const SharedSwView viewB{ diagonal, 1.0e9f };
+		const SharedSwView viewC{ nullptr, 1.0e-4f }; // 区画は作るが SW 担当は 0 件
+		const SharedSwView viewD{ nullptr, 1.0e9f, 0.0f }; // 影マップを 0 でクリア = 合成の画素が全部深度テストに落ちる(それでも空に戻す)
+		const SharedSwView shared[4]{ viewA, viewB, viewC, viewD };
+		const MeshletShadowMaskedHarness::SharedSwResult all{ harness.RenderSharedSw(scene, Span<const SharedSwView>{ shared, 4 }, kWidth, kHeight) };
+		// 本番の CPU フィットの経路と同じく SW 側を async compute へ(共有の SW 深度がキューを往復する)。結果は同じであること。
+		const MeshletShadowMaskedHarness::SharedSwResult allAsync{ harness.RenderSharedSw(scene, Span<const SharedSwView>{ shared, 4 },
+			kWidth, kHeight, /*asyncCompute*/ true) };
+		const MeshletShadowMaskedHarness::SharedSwResult aloneB{ harness.RenderSharedSw(scene, Span<const SharedSwView>{ &viewB, 1 }, kWidth, kHeight) };
+		const MeshletShadowMaskedHarness::SharedSwResult aloneC{ harness.RenderSharedSw(scene, Span<const SharedSwView>{ &viewC, 1 }, kWidth, kHeight) };
+		meshes.ReleaseMesh(handle);
+
+		ASSERT_EQ(all.maps.size(), 4u);
+		ASSERT_EQ(allAsync.maps.size(), 4u);
+		EXPECT_EQ(all.tilesX, 2u);
+		EXPECT_EQ(all.tilesY, 3u);
+		std::printf("[swshared] 合成したタイル A %u / B %u / C %u(全 %u)\n", all.mergeInstances[0], all.mergeInstances[1],
+			all.mergeInstances[2], all.tilesX * all.tilesY);
+		EXPECT_GT(all.mergeInstances[0], 0u);
+		EXPECT_EQ(all.mergeInstances[2], 0u) << "SW が 0 件のビューが合成を描いた";
+		EXPECT_EQ(all.mergeInstances[3], all.mergeInstances[0]) << "前提: D は A と同じ SW(深度テストに落ちるだけ)";
+
+		uint32_t dirtyTexels{ 0 };
+		for (const uint32_t bits : all.swDepth)
+		{
+			dirtyTexels += bits != 0x3F800000u ? 1u : 0u;
+		}
+		EXPECT_EQ(dirtyTexels, 0u) << "合成が SW 深度を空に戻していない";
+		uint32_t dirtyMarks{ 0 };
+		for (const uint32_t word : all.tileMarks)
+		{
+			dirtyMarks += word != 0 ? 1u : 0u;
+		}
+		EXPECT_EQ(dirtyMarks, 0u) << "一覧のパスが印を 0 に戻していない";
+		for (size_t v = 0; v < 4; ++v)
+		{
+			EXPECT_EQ(0, std::memcmp(all.maps[v].data(), allAsync.maps[v].data(), all.maps[v].size() * sizeof(float)))
+				<< "async compute の経路でビュー " << v << " の影マップが変わった";
+		}
+		EXPECT_EQ(allAsync.swDepth, all.swDepth) << "async compute の経路で SW 深度が空に戻っていない";
+		EXPECT_EQ(allAsync.tileMarks, all.tileMarks);
+
+		const size_t mapBytes{ size_t{ kWidth } * kHeight * sizeof(float) };
+		EXPECT_EQ(0, std::memcmp(all.maps[1].data(), aloneB.maps[0].data(), mapBytes)) << "前のビューの SW 深度が B に漏れた";
+		EXPECT_EQ(0, std::memcmp(all.maps[2].data(), aloneC.maps[0].data(), mapBytes)) << "前のビューの SW 深度が C に漏れた";
+
+		const std::vector<float>& sw{ all.maps[0] };
+		const std::vector<float>& hw{ aloneC.maps[0] };
+		uint32_t hwCovered{ 0 };
+		uint32_t mismatch{ 0 };
+		uint32_t bottomRowCovered{ 0 };
+		float maxDepthDiff{ 0.0f };
+		for (size_t i = 0; i < hw.size(); ++i)
+		{
+			const bool hwIn{ hw[i] < 1.0f };
+			const bool swIn{ sw[i] < 1.0f };
+			hwCovered += hwIn ? 1u : 0u;
+			bottomRowCovered += (swIn && i / kWidth >= 64) ? 1u : 0u;
+			if (hwIn != swIn)
+			{
+				++mismatch;
+			}
+			else if (hwIn)
+			{
+				maxDepthDiff = (std::max)(maxDepthDiff, std::abs(hw[i] - sw[i]));
+			}
+		}
+		ASSERT_GT(hwCovered, 1000u) << "前提: HW が影を描いている";
+		EXPECT_GT(bottomRowCovered, 0u) << "前提: 半分だけ入る下端のタイルにも SW の影がある";
+		EXPECT_EQ(mismatch, 0u) << "SW(タイル合成)と HW の被覆が違う";
+		EXPECT_LT(maxDepthDiff, 2.0e-5f);
+
+		// まばらな場面: クアッド 1 枚(三角形 2 枚)が 4 タイルにまたがる。格子では他の三角形がどのタイルにも印を立てるので、
+		// 三角形の矩形より狭い印(1 タイルだけ)の誤りはここでしか出ない。
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"ShadowSwSharedQuad") };
+		_uploads->Flush();
+		const MeshHandle quad{ meshes.AcquireMesh(quadResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.6f, 1.6f, 1.0f }, Quaternion::Identity, Vector3f{ 0.1f, -0.1f, 0.0f })) };
+		MeshletScene quadScene{ *_device };
+		quadScene.Update(meshes);
+		const MeshletShadowMaskedHarness::SharedSwResult quadSw{ harness.RenderSharedSw(quadScene, Span<const SharedSwView>{ &viewA, 1 }, kWidth, kHeight) };
+		const MeshletShadowMaskedHarness::SharedSwResult quadHw{ harness.RenderSharedSw(quadScene, Span<const SharedSwView>{ &viewC, 1 }, kWidth, kHeight) };
+		meshes.ReleaseMesh(quad);
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+		uint32_t quadCovered{ 0 };
+		uint32_t quadMismatch{ 0 };
+		uint32_t coveredMin[2]{ kWidth, kHeight };
+		uint32_t coveredMax[2]{ 0, 0 };
+		for (size_t i = 0; i < quadHw.maps[0].size(); ++i)
+		{
+			const bool hwIn{ quadHw.maps[0][i] < 1.0f };
+			quadCovered += hwIn ? 1u : 0u;
+			quadMismatch += hwIn != (quadSw.maps[0][i] < 1.0f) ? 1u : 0u;
+			if (hwIn)
+			{
+				const uint32_t x{ static_cast<uint32_t>(i % kWidth) };
+				const uint32_t y{ static_cast<uint32_t>(i / kWidth) };
+				coveredMin[0] = (std::min)(coveredMin[0], x);
+				coveredMin[1] = (std::min)(coveredMin[1], y);
+				coveredMax[0] = (std::max)(coveredMax[0], x);
+				coveredMax[1] = (std::max)(coveredMax[1], y);
+			}
+		}
+		// 軸に沿ったクアッド = 頂点の包む矩形の中の画素中心 = 被覆した画素。合成するタイルはちょうどその矩形が触れるタイル
+		// (空のタイルまで合成すると、画像は同じでも費用が戻る)。
+		const uint32_t expectedTiles{ (coveredMax[0] / kShadowSwTileSize - coveredMin[0] / kShadowSwTileSize + 1)
+			* (coveredMax[1] / kShadowSwTileSize - coveredMin[1] / kShadowSwTileSize + 1) };
+		std::printf("[swshared] クアッド: 合成したタイル %u / HW の被覆 %u\n", quadSw.mergeInstances[0], quadCovered);
+		ASSERT_GT(quadCovered, 400u) << "前提: クアッドの影がある";
+		EXPECT_EQ(expectedTiles, 4u) << "前提: クアッドが 4 タイルにまたがる";
+		EXPECT_EQ(quadSw.mergeInstances[0], expectedTiles) << "合成するタイルの数が、クラスタの矩形が触れるタイルの数と違う";
+		EXPECT_EQ(quadMismatch, 0u) << "タイルの印が三角形の矩形を覆っていない(合成されない画素がある)";
 	}
 
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)

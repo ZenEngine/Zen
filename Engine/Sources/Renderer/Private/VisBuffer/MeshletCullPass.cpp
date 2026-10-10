@@ -279,6 +279,7 @@ namespace zen
 		// スロットテーブル。masked が無ければ hasMaskedBuckets=0 でスロットを読まない。
 		base.excludeFlagsMask = view.excludeFlagsMask;
 		base.minContributionPx = view.minContributionPx;
+		base.swClustersPerGroup = view.swClustersPerGroup;
 		base.slotsSrv = scene.SlotsSrv();
 		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u; // TwoSided スロットはコーンで落とさない
@@ -697,6 +698,7 @@ namespace zen
 			base.lodPixelThreshold = view.lodPixelThreshold;
 			base.excludeFlagsMask = view.excludeFlagsMask;
 			base.minContributionPx = view.minContributionPx;
+			base.swClustersPerGroup = view.swClustersPerGroup;
 			base.slotsSrv = scene.SlotsSrv();
 			base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 			base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;

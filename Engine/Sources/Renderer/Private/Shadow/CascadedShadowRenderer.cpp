@@ -443,6 +443,8 @@ namespace zen
 					Span<const MeshletCullViewParams>{ cullViews, output.count }, gpuFitCullOutputs);
 			}
 
+			// SW 深度は全カスケードで 1 枚(最初に SW を使うカスケードで作り、1 回だけクリア。Docs/Design/ShadowSwRasterSpeedup.md §5)。
+			MeshletShadowSw swTarget{};
 			for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
 			{
 				CascadeMeshletState meshletState{};
@@ -457,9 +459,15 @@ namespace zen
 						meshletState.cull.swDispatchArgs.IsValid(), static_cast<MeshletStats::Slot>(static_cast<uint32_t>(MeshletStats::Slot::Cascade0) + cascade));
 				}
 				// r.Shadow.Meshlet.SwRaster: 不透明を SW ラスタ(GPU フィット = 行列はフィットバッファ)。
-				const MeshletShadowSw swRaster{ (meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0)
+				const bool useSw{ meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0
+					&& meshletState.cull.swDispatchArgs.IsValid() };
+				if (useSw && !swTarget.IsValid())
+				{
+					swTarget = meshlet->shadowPass->CreateSwTarget(graph, _settings.resolution, _settings.resolution);
+				}
+				const MeshletShadowSw swRaster{ useSw
 					? meshlet->shadowPass->AddSwRasterPasses(graph, *meshlet->scene, meshletState.cull, Matrix44f::Identity,
-						_settings.resolution, _settings.resolution, output.fitBuffer, cascade * 256u)
+						swTarget, output.fitBuffer, cascade * 256u)
 					: MeshletShadowSw{} };
 
 				rhi::TextureDesc depthDesc{};
@@ -612,6 +620,8 @@ namespace zen
 				Span<const MeshletCullViewParams>{ cullViews, fit.count }, multiCullOutputs);
 		}
 
+		// SW 深度は全カスケードで 1 枚(最初に SW を使うカスケードで作り、1 回だけクリア。Docs/Design/ShadowSwRasterSpeedup.md §5)。
+		MeshletShadowSw swTarget{};
 		for (uint32_t cascade{ 0 }; cascade < fit.count; ++cascade)
 		{
 			output.cascades[cascade].viewProj = fit.viewProj[cascade];
@@ -640,9 +650,15 @@ namespace zen
 					meshletState.cull.swDispatchArgs.IsValid(), static_cast<MeshletStats::Slot>(static_cast<uint32_t>(MeshletStats::Slot::Cascade0) + cascade));
 			}
 			// r.Shadow.Meshlet.SwRaster: 不透明を SW ラスタ。
-			const MeshletShadowSw swRaster{ (meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0)
+			const bool useSw{ meshlet != nullptr && meshlet->swRaster && meshletState.cull.capacity > 0
+				&& meshletState.cull.swDispatchArgs.IsValid() };
+			if (useSw && !swTarget.IsValid())
+			{
+				swTarget = meshlet->shadowPass->CreateSwTarget(graph, _settings.resolution, _settings.resolution);
+			}
+			const MeshletShadowSw swRaster{ useSw
 				? meshlet->shadowPass->AddSwRasterPasses(graph, *meshlet->scene, meshletState.cull,
-					output.cascades[cascade].viewProj, _settings.resolution, _settings.resolution)
+					output.cascades[cascade].viewProj, swTarget)
 				: MeshletShadowSw{} };
 
 			// ---- 深度パス: b1(カスケード viewProj)を確保し、洗い済み packet をパス側 set-once で実行。 ----
@@ -734,6 +750,7 @@ namespace zen
 		if (meshlet.swRaster && !meshlet.occlusionEnabled)
 		{
 			cullView.swPixelThreshold = meshlet.swPixelThreshold;
+			cullView.swClustersPerGroup = kShadowSwClustersPerGroup; // 影の SW ラスタは 1 グループで 4 クラスタ
 		}
 
 		// ---- 受光面再投影オクルージョン(mode 2・単相): 今フレームのシーン深度から作った受光面 HZB

@@ -116,7 +116,7 @@ struct MeshletCullConstants
     // 1 = 遮蔽の HZB が**今フレーム**のもの(影の受光面の再投影。r.Shadow.Meshlet.Occlusion 2): 球は今フレームの変換で作り、
     // GPU フィット SDSM(cascadeFitSrv)なら行列もフィットバッファから読む。0 = 前フレームの HZB(履歴二相)= 前フレームの変換と prevViewProj。
     uint occlusionCurrentFrame;
-    uint _padMeshes2;
+    uint swClustersPerGroup; // SW ラスタの 1 グループが受け持つクラスタ数(0/1 = 1。影 = 4)。swDispatchArgs = ceil(SW 担当 / これ)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -1062,8 +1062,10 @@ void CsMeshletCompactScan(uint3 gtid : SV_GroupThreadID)
         RWByteAddressBuffer hwArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hwDispatchArgsUav;
         hwArgs.Store3(0, TiledDispatchMeshArgs(totalHw)); // HW ラスタ = DispatchMesh
         RWByteAddressBuffer swArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swDispatchArgsUav;
-        swArgs.Store3(0, uint3(min(totalSw, kDispatchTileWidth),
-            (totalSw + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        const uint swPerGroup = max(gMeshletCull.swClustersPerGroup, 1u);
+        const uint swGroups = (totalSw + swPerGroup - 1) / swPerGroup;
+        swArgs.Store3(0, uint3(min(swGroups, kDispatchTileWidth),
+            (swGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
     }
     if (gMeshletCull.compactAppendMode != 0)
     {

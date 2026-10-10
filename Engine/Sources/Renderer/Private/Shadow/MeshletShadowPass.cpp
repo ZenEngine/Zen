@@ -94,7 +94,11 @@ namespace zen
 		swRaster.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwRaster");
 		swRaster.debugName = u8"MeshletShadowSwRaster";
 		_swRasterPipeline = psoCache.GetOrCreate(swRaster);
-		// 合成: 全画面三角形 + SV_Depth(深度テスト Less)。バイアスは SW ラスタが掛け済み(PS が深度を書くと HW のバイアスは掛からない)。
+		rhi::ComputePipelineDesc swTileList{};
+		swTileList.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwTileList");
+		swTileList.debugName = u8"MeshletShadowSwTileList";
+		_swTileListPipeline = psoCache.GetOrCreate(swTileList);
+		// 合成: 印の立ったタイルの四角形 + SV_Depth(深度テスト Less)。バイアスは SW ラスタが掛け済み(PS が深度を書くと HW のバイアスは掛からない)。
 		rhi::GraphicsPipelineDesc merge{};
 		merge.vertexShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "VsShadowSwMerge");
 		merge.pixelShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "PsShadowSwMerge");
@@ -144,8 +148,13 @@ namespace zen
 		}
 		if (sw.IsValid())
 		{
-			draw.swDepth = builder.Read(sw.depth, rhi::PipelineAccess::SrvPixel);
+			// 合成の PS が読んだテクセルを空に戻す(全カスケードで 1 枚の SW 深度 = Docs/Design/ShadowSwRasterSpeedup.md §5)。
+			draw.swDepth = builder.ReadWrite(sw.depth, rhi::PipelineAccess::UavGraphics);
+			draw.swTileList = builder.Read(sw.tileList, rhi::PipelineAccess::SrvNonPixel);
+			draw.swMergeArgs = builder.Read(sw.mergeArgs, rhi::PipelineAccess::IndirectArgs);
 			draw.swWidth = sw.width;
+			draw.swHeight = sw.height;
+			draw.swTilesX = sw.tilesX;
 			if (cull.hwDispatchArgs.IsValid())
 			{
 				draw.hwDispatchArgs = builder.Read(cull.hwDispatchArgs, rhi::PipelineAccess::IndirectArgs);
@@ -191,12 +200,16 @@ namespace zen
 		// (カリングが [HW 担当][SW 担当] に詰めている。Masked は常に HW 担当 = 下のビン)。
 		if (maskedBuckets && draw.swDepth.IsValid())
 		{
+			// 印の立ったタイルだけを描く(タイル数 = 一覧のパスが書いた DrawIndirect の引数。SW が 0 件なら 0 枚)。
 			MeshletShadowSwConstants mergeConstants{};
-			mergeConstants.swDepthSrv = registry.GetSrvIndex(draw.swDepth);
+			mergeConstants.swDepthUav = registry.GetUavIndex(draw.swDepth);
+			mergeConstants.tileListSrv = registry.GetSrvIndex(draw.swTileList);
 			mergeConstants.outputWidth = draw.swWidth;
+			mergeConstants.outputHeight = draw.swHeight;
+			mergeConstants.tilesX = draw.swTilesX;
 			ctx.SetPipeline(_swMergePipeline);
 			UploadPassConstants(_device, ctx, mergeConstants);
-			ctx.Draw(3, 1, 0, 0);
+			ctx.DrawIndirect(registry.GetBuffer(draw.swMergeArgs), 0, 1);
 		}
 		if (maskedBuckets && draw.opaqueBinBase != 0xFFFFFFFFu && draw.binArgs.IsValid())
 		{
@@ -474,19 +487,77 @@ namespace zen
 		return bins;
 	}
 
+	MeshletShadowSw MeshletShadowPass::CreateSwTarget(RenderGraph& graph, const uint32_t width, const uint32_t height) const
+	{
+		MeshletShadowSw target{};
+		if (width == 0 || height == 0)
+		{
+			return target;
+		}
+		target.width = width;
+		target.height = height;
+		target.tilesX = (width + kShadowSwTileSize - 1) / kShadowSwTileSize;
+		target.tilesY = (height + kShadowSwTileSize - 1) / kShadowSwTileSize;
+		const uint32_t markWords{ (target.tilesX * target.tilesY + 31) / 32 };
+		target.depth = graph.CreateBuffer(u8"MeshletShadowSwDepth",
+			MakeRawBufferDesc(static_cast<uint64_t>(width) * height * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+		target.tileMarks = graph.CreateBuffer(u8"MeshletShadowSwTileMarks",
+			MakeRawBufferDesc(static_cast<uint64_t>(markWords) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+
+		MeshletShadowSwConstants base{};
+		base.outputWidth = width;
+		base.outputHeight = height;
+		base.tilesX = target.tilesX;
+		base.tilesY = target.tilesY;
+		struct ClearData
+		{
+			RGBufferWriteAccess depth{};
+			RGBufferWriteAccess marks{};
+		};
+		graph.AddComputePass<ClearData>(u8"MeshletShadowSwClear",
+			[&](ComputePassBuilder& builder, ClearData& data)
+			{
+				data.depth = builder.Write(target.depth, rhi::PipelineAccess::UavCompute);
+				data.marks = builder.Write(target.tileMarks, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _swClearPipeline, base](
+				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowSwConstants constants{ base };
+				constants.swDepthUav = registry.GetUavIndex(data.depth);
+				constants.tileMarksUav = registry.GetUavIndex(data.marks);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				// 印の uint の数 <= テクセル数(タイル 32² テクセルにつき 1 bit)なので、同じ起動で印も 0 にできる。
+				DispatchTiled2D(ctx, (constants.outputWidth * constants.outputHeight + 63u) / 64u);
+			});
+		return target;
+	}
+
 	MeshletShadowSw MeshletShadowPass::AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
 		const MeshletCullOutputs& cull, const Matrix44f& viewProj, const uint32_t width, const uint32_t height,
 		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes) const
 	{
-		MeshletShadowSw sw{};
-		if (cull.capacity == 0 || !cull.visibleList.IsValid() || !cull.swDispatchArgs.IsValid() || width == 0 || height == 0)
+		if (cull.capacity == 0 || !cull.visibleList.IsValid() || !cull.swDispatchArgs.IsValid())
 		{
-			return sw; // ハイブリッド分類で 2 区画に詰めていない = SW 担当が無い
+			return MeshletShadowSw{}; // ハイブリッド分類で 2 区画に詰めていない = SW 担当が無い(SW 深度も作らない)
 		}
-		sw.width = width;
-		sw.height = height;
-		sw.depth = graph.CreateBuffer(u8"MeshletShadowSwDepth",
-			MakeRawBufferDesc(static_cast<uint64_t>(width) * height * 4, kUavSrv));
+		return AddSwRasterPasses(graph, scene, cull, viewProj, CreateSwTarget(graph, width, height), cascadeFit, cascadeFitOffsetBytes);
+	}
+
+	MeshletShadowSw MeshletShadowPass::AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
+		const MeshletCullOutputs& cull, const Matrix44f& viewProj, const MeshletShadowSw& target,
+		const RGBufferHandle cascadeFit, const uint32_t cascadeFitOffsetBytes) const
+	{
+		if (cull.capacity == 0 || !cull.visibleList.IsValid() || !cull.swDispatchArgs.IsValid() || !target.IsValid())
+		{
+			return MeshletShadowSw{}; // ハイブリッド分類で 2 区画に詰めていない = SW 担当が無い
+		}
+		MeshletShadowSw sw{ target };
+		sw.tileList = graph.CreateBuffer(u8"MeshletShadowSwTileList",
+			MakeRawBufferDesc(static_cast<uint64_t>(sw.tilesX) * sw.tilesY * 4, kUavSrv));
+		sw.mergeArgs = graph.CreateBuffer(u8"MeshletShadowSwMergeArgs",
+			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 
 		MeshletShadowSwConstants base{};
 		base.viewProj = viewProj;
@@ -497,31 +568,14 @@ namespace zen
 		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
 		base.windSrv = scene.FoliageWindSrv();
 		base.visibleMeshletCapacity = cull.capacity;
-		base.outputWidth = width;
-		base.outputHeight = height;
+		base.outputWidth = sw.width;
+		base.outputHeight = sw.height;
+		base.tilesX = sw.tilesX;
+		base.tilesY = sw.tilesY;
 		base.cascadeFitSrv = 0xFFFFFFFFu;
 		base.cascadeFitOffsetBytes = cascadeFitOffsetBytes;
 		base.depthBias = static_cast<float>(kShadowDepthBias);
 		base.slopeScaledDepthBias = kShadowSlopeScaledDepthBias;
-
-		struct ClearData
-		{
-			RGBufferWriteAccess depth{};
-		};
-		graph.AddComputePass<ClearData>(u8"MeshletShadowSwClear",
-			[&](ComputePassBuilder& builder, ClearData& data)
-			{
-				data.depth = builder.Write(sw.depth, rhi::PipelineAccess::UavCompute);
-			},
-			[device = &_device, pipeline = _swClearPipeline, base](
-				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
-			{
-				MeshletShadowSwConstants constants{ base };
-				constants.swDepthUav = registry.GetUavIndex(data.depth);
-				ctx.SetPipeline(pipeline);
-				UploadPassConstants(*device, ctx, constants);
-				DispatchTiled2D(ctx, (constants.outputWidth * constants.outputHeight + 63u) / 64u);
-			});
 
 		struct RasterData
 		{
@@ -530,6 +584,7 @@ namespace zen
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess cascadeFit{};
 			RGBufferWriteAccess depth{};
+			RGBufferWriteAccess marks{};
 		};
 		graph.AddComputePass<RasterData>(u8"MeshletShadowSwRaster",
 			[&](ComputePassBuilder& builder, RasterData& data)
@@ -542,6 +597,7 @@ namespace zen
 					data.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvCompute);
 				}
 				data.depth = builder.ReadWrite(sw.depth, rhi::PipelineAccess::UavCompute);
+				data.marks = builder.ReadWrite(sw.tileMarks, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _swRasterPipeline, base](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
@@ -550,11 +606,39 @@ namespace zen
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.swDepthUav = registry.GetUavIndex(data.depth);
+				constants.tileMarksUav = registry.GetUavIndex(data.marks);
 				constants.cascadeFitSrv = data.cascadeFit.IsValid() ? registry.GetSrvIndex(data.cascadeFit) : 0xFFFFFFFFu;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
-				// 1 グループ = SW 担当の 1 クラスタ(SW 担当の起動引数 = グループ数 xyz をそのまま compute の起動に使う)。
+				// 1 グループ = SW 担当の kShadowSwClustersPerGroup クラスタ(影のカリングが SW 担当の起動引数を ceil(数 / 4) で書く。
+				// それより多く起動されても、シェーダは区画の数で sub を無効にする)。
 				ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
+			});
+
+		// 印の立ったタイルの一覧と合成の DrawIndirect の引数(読んだ印は 0 に戻す = 次のカスケードは印がまっさらで始まる)。
+		struct TileListData
+		{
+			RGBufferWriteAccess marks{};
+			RGBufferWriteAccess list{};
+			RGBufferWriteAccess args{};
+		};
+		graph.AddComputePass<TileListData>(u8"MeshletShadowSwTileList",
+			[&](ComputePassBuilder& builder, TileListData& data)
+			{
+				data.marks = builder.ReadWrite(sw.tileMarks, rhi::PipelineAccess::UavCompute);
+				data.list = builder.Write(sw.tileList, rhi::PipelineAccess::UavCompute);
+				data.args = builder.Write(sw.mergeArgs, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _swTileListPipeline, base](
+				const RenderGraphRegistry& registry, const TileListData& data, rhi::CommandContext& ctx)
+			{
+				MeshletShadowSwConstants constants{ base };
+				constants.tileMarksUav = registry.GetUavIndex(data.marks);
+				constants.tileListUav = registry.GetUavIndex(data.list);
+				constants.mergeArgsUav = registry.GetUavIndex(data.args);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch(1, 1, 1);
 			});
 		return sw;
 	}

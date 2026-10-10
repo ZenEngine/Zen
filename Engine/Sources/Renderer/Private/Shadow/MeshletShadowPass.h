@@ -82,12 +82,30 @@ namespace zen
 		MeshletStats* stats{ nullptr };  // 描画量の計数(stats.Meshlet。GBufferNode 所有。null = 数えない)
 	};
 
-	/** SW ラスタの深度(MeshletShadowPass::AddSwRasterPasses の出力)。depth 無効 = SW を使わない(HW だけ)。 */
+	/**
+	* 影の SW ラスタ(CsShadowSwRaster)の 1 グループが受け持つクラスタ数。影のカリングのビュー(MeshletCullViewParams::swClustersPerGroup)へ
+	* 入れて SW 担当の起動引数を ceil(SW 担当の数 / これ) にする。MeshletShadowSwRaster.slang の同名の定数と同じ値
+	* (Docs/Design/ShadowSwRasterSpeedup.md §4)。
+	*/
+	inline constexpr uint32_t kShadowSwClustersPerGroup{ 4 };
+	/** 影の SW ラスタの合成のタイル(テクセル)。MeshletShadowSwRaster.slang の同名の定数と同じ値(Docs/Design/ShadowSwRasterSpeedup.md §5)。 */
+	inline constexpr uint32_t kShadowSwTileSize{ 32 };
+
+	/**
+	* SW ラスタの深度(MeshletShadowPass::CreateSwTarget / AddSwRasterPasses の出力)。depth 無効 = SW を使わない(HW だけ)。
+	* depth と tileMarks は全カスケードで共有する 1 枚(CreateSwTarget がフレームで 1 回クリアし、以後は合成が使ったテクセルを、
+	* 一覧のパスが印を空に戻す)。tileList / mergeArgs はカスケードごと(AddSwRasterPasses が作る)。
+	*/
 	struct MeshletShadowSw final
 	{
-		RGBufferHandle depth{}; // raw: uint × width × height(asuint(深度)。クリア = asuint(1.0))
+		RGBufferHandle depth{};     // raw: uint × width × height(asuint(深度)。クリア = asuint(1.0))
+		RGBufferHandle tileMarks{}; // raw: uint × ceil(tilesX × tilesY / 32)(SW が触れたタイルのビット)
+		RGBufferHandle tileList{};  // raw: uint × tilesX × tilesY(印の立ったタイルの番号。一覧のパスが詰める)
+		RGBufferHandle mergeArgs{}; // DrawIndirect {6, タイル数, 0, 0}
 		uint32_t width{ 0 };
 		uint32_t height{ 0 };
+		uint32_t tilesX{ 0 };
+		uint32_t tilesY{ 0 };
 		[[nodiscard]] bool IsValid() const noexcept { return depth.IsValid(); }
 	};
 
@@ -136,9 +154,14 @@ namespace zen
 		RGBufferReadAccess binArgs{};
 		uint32_t binCount{ 0 };
 		uint32_t opaqueBinBase{ 0xFFFFFFFFu }; // 有効なら不透明は片面 / 両面のビンを 1 回ずつ起動する(全体を 2 回起動しない)
-		// SW ラスタの深度(有効なら合成パスで深度へ書く)と、HW 担当だけの起動引数(カリングが 2 区画に詰めたとき)。
-		RGBufferReadAccess swDepth{};
+		// SW ラスタの深度(有効なら合成パスで深度へ書き、読んだテクセルを空に戻す = ReadWrite)・合成するタイルの一覧と
+		// DrawIndirect の引数と、HW 担当だけの起動引数(カリングが 2 区画に詰めたとき)。
+		RGBufferWriteAccess swDepth{};
+		RGBufferReadAccess swTileList{};
+		RGBufferReadAccess swMergeArgs{};
 		uint32_t swWidth{ 0 };
+		uint32_t swHeight{ 0 };
+		uint32_t swTilesX{ 0 };
 		RGBufferReadAccess hwDispatchArgs{};
 	};
 
@@ -169,10 +192,22 @@ namespace zen
 			const MeshletShadowSw& sw = {}) const;
 
 		/**
-		* SW 担当の不透明クラスタの SW ラスタ(クリア → ラスタ)を積む。正射影(CSM)専用(near クリップをしない)。シャドウ raster パスの前に
-		* 呼び、結果を Declare へ渡す(ExecuteDepth が合成パスで深度へ書き、HW は HW 担当だけを描く)。カリングがハイブリッド分類で
-		* 2 区画に詰めていない(cull.swDispatchArgs が無効)なら何も積まない。cascadeFit が有効なら viewProj の代わりにフィットバッファを読む。
+		* 全カスケードで共有する SW 深度とタイルの印を作り、1 回だけクリアするパスを積む(フレームで 1 回。width × height は
+		* 全カスケードの影マップの解像度)。
 		*/
+		[[nodiscard]] MeshletShadowSw CreateSwTarget(RenderGraph& graph, uint32_t width, uint32_t height) const;
+
+		/**
+		* SW 担当の不透明クラスタの SW ラスタ(ラスタ → 印の立ったタイルの一覧)を target へ積む。正射影(CSM)専用(near クリップをしない)。
+		* シャドウ raster パスの前に呼び、結果を Declare へ渡す(ExecuteDepth が印のタイルだけを合成して深度へ書き、SW 深度を空に戻す。
+		* HW は HW 担当だけを描く)。同じ target を使う次のカスケードは、このカスケードの raster パスの後に積むこと(RenderGraph の依存で順序が付く)。
+		* カリングがハイブリッド分類で 2 区画に詰めていない(cull.swDispatchArgs が無効)・target が無効なら何も積まない。
+		* cascadeFit が有効なら viewProj の代わりにフィットバッファを読む。
+		*/
+		[[nodiscard]] MeshletShadowSw AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
+			const MeshletCullOutputs& cull, const Matrix44f& viewProj, const MeshletShadowSw& target,
+			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0) const;
+		/** 1 ビューだけの SW ラスタ(CreateSwTarget + 上)。 */
 		[[nodiscard]] MeshletShadowSw AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
 			const MeshletCullOutputs& cull, const Matrix44f& viewProj, uint32_t width, uint32_t height,
 			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0) const;
@@ -227,6 +262,7 @@ namespace zen
 		// 不透明の SW ラスタ(Passes/MeshletShadowSwRaster.slang)。
 		rhi::PipelineHandle _swClearPipeline{};
 		rhi::PipelineHandle _swRasterPipeline{};
+		rhi::PipelineHandle _swTileListPipeline{};
 		rhi::PipelineHandle _swMergePipeline{};
 	};
 }
