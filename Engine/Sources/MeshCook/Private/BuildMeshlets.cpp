@@ -262,30 +262,209 @@ namespace zen
 		}
 
 		// サブメッシュ境界で共有される頂点をロック(マテリアル境界に LOD 亀裂を開けない)。単一サブメッシュは空。
-		[[nodiscard]] std::vector<unsigned char> BuildCrossSubmeshLock(const RenderMeshData& mesh)
+		// サブメッシュ境界(複数のサブメッシュが**同じ位置**を使う頂点)を全段で固定する。サブメッシュごとに別の DAG を
+		// 積むので、固定しないと境界が両側で別々に動いてひび割れる。index の共有では判定しない: 取り込みの溶接は全属性一致の
+		// ときだけなので、実アセットのマテリアル境界は UV や法線の違いで頂点が分かれていることが多い(同じ位置の複製を全部固定)。
+		// 注: 分かれた境界は meshopt 1.2 の分類でも Locked になる(相方の複製が入力に無い継ぎ目)が、その内部の振る舞いに頼らない。
+		[[nodiscard]] std::vector<unsigned char> BuildCrossSubmeshLock(const RenderMeshData& mesh,
+			const std::vector<uint32_t>& positionRemap)
 		{
 			std::vector<unsigned char> lock;
 			if (mesh.subMeshes.size() <= 1)
 			{
 				return lock;
 			}
-			std::vector<uint32_t> owner(mesh.vertices.size(), 0); // 0=未使用 / それ以外=サブメッシュ番号+1
-			lock.assign(mesh.vertices.size(), 0);
+			std::vector<uint32_t> owner(mesh.vertices.size(), 0); // 位置の代表 → 0=未使用 / それ以外=サブメッシュ番号+1
+			std::vector<unsigned char> shared(mesh.vertices.size(), 0);
 			for (size_t s = 0; s < mesh.subMeshes.size(); ++s)
 			{
 				const uint32_t claim{ static_cast<uint32_t>(s) + 1 };
 				const StaticMeshSubMesh& subMesh{ mesh.subMeshes[s] };
 				for (uint32_t i = 0; i < subMesh.indexCount; ++i)
 				{
-					const uint32_t vertex{ mesh.indices[subMesh.firstIndex + i] };
-					if (owner[vertex] != 0 && owner[vertex] != claim)
+					const uint32_t canonical{ positionRemap[mesh.indices[subMesh.firstIndex + i]] };
+					if (owner[canonical] != 0 && owner[canonical] != claim)
 					{
-						lock[vertex] = meshopt_SimplifyVertex_Lock;
+						shared[canonical] = 1;
 					}
-					owner[vertex] = claim;
+					owner[canonical] = claim;
 				}
 			}
+			lock.assign(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				lock[v] = shared[positionRemap[v]] != 0 ? meshopt_SimplifyVertex_Lock : 0;
+			}
 			return lock;
+		}
+
+		// 簡約で守る継ぎ目(meshopt_SimplifyVertex_Protect。Permissive と対)。同じ位置の複製のうち UV(と追加属性の
+		// 頂点カラー / UV1)が食い違う頂点 = テクスチャの継ぎ目は、またいで潰すとテクスチャがずれるので守る。
+		// 法線だけが違う複製(硬いエッジ)は守らない = 面ごとに頂点が分かれたメッシュも簡約が進む(守ると根まで縮まない)。
+		[[nodiscard]] std::vector<unsigned char> BuildSeamProtect(const RenderMeshData& mesh,
+			const std::vector<uint32_t>& positionRemap)
+		{
+			const bool hasExtended{ !mesh.vertexAttributes.empty() && mesh.vertexAttributes.size() == mesh.vertices.size() };
+			const auto sameSeamAttributes = [&](const size_t a, const size_t b)
+			{
+				const StaticMeshVertex& va{ mesh.vertices[a] };
+				const StaticMeshVertex& vb{ mesh.vertices[b] };
+				if (va.uv[0] != vb.uv[0] || va.uv[1] != vb.uv[1])
+				{
+					return false;
+				}
+				if (!hasExtended)
+				{
+					return true;
+				}
+				const StaticMeshVertexAttributes& aa{ mesh.vertexAttributes[a] };
+				const StaticMeshVertexAttributes& ab{ mesh.vertexAttributes[b] };
+				return std::equal(std::begin(aa.color0), std::end(aa.color0), std::begin(ab.color0))
+					&& aa.uv1[0] == ab.uv1[0] && aa.uv1[1] == ab.uv1[1];
+			};
+			std::vector<unsigned char> seamOfCanonical(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				const uint32_t canonical{ positionRemap[v] };
+				if (canonical != v && !sameSeamAttributes(v, canonical))
+				{
+					seamOfCanonical[canonical] = 1;
+				}
+			}
+			std::vector<unsigned char> protect(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				protect[v] = seamOfCanonical[positionRemap[v]] != 0 ? meshopt_SimplifyVertex_Protect : 0;
+			}
+			return protect;
+		}
+
+		// 簡約しても目標の三角形数に届かないとき、**隣と縁を共有しない部品**(位置でつながった塊のうち固定した頂点を
+		// 1 つも持たないもの = グループの内側で閉じている)を小さい順に消して目標に近づける。消した部品の半径を誤差として返す
+		// (遠くで小さい部品が消える = 正しい LOD)。meshopt の Prune は固定した頂点を見ずに部品を消す(隣と共有する縁ごと
+		// 消えて穴になる)ので使わず、ここで固定を見て選ぶ。小さい部品が多いメッシュ(柵・装飾)が根まで縮むために要る。
+		[[nodiscard]] float PruneFreeComponents(const RenderMeshData& mesh, const std::vector<uint32_t>& positionRemap,
+			const std::vector<unsigned char>& lock, const size_t targetIndexCount, std::vector<uint32_t>& indices)
+		{
+			const size_t triangleCount{ indices.size() / 3 };
+			// 位置の代表で union-find。
+			std::vector<uint32_t> parent(mesh.vertices.size());
+			for (const uint32_t vertex : indices)
+			{
+				parent[positionRemap[vertex]] = positionRemap[vertex];
+			}
+			const auto find = [&](uint32_t x)
+			{
+				while (parent[x] != x)
+				{
+					parent[x] = parent[parent[x]];
+					x = parent[x];
+				}
+				return x;
+			};
+			for (size_t t = 0; t < triangleCount; ++t)
+			{
+				const uint32_t a{ find(positionRemap[indices[t * 3 + 0]]) };
+				const uint32_t b{ find(positionRemap[indices[t * 3 + 1]]) };
+				const uint32_t c{ find(positionRemap[indices[t * 3 + 2]]) };
+				parent[b] = a;
+				parent[find(c)] = a;
+			}
+			struct Component
+			{
+				double center[3]{ 0.0, 0.0, 0.0 };
+				uint32_t vertexCount{ 0 };
+				uint32_t triangleCount{ 0 };
+				float radius{ 0.0f };
+				bool locked{ false };
+			};
+			std::vector<uint32_t> componentOf(mesh.vertices.size(), 0xFFFFFFFFu);
+			std::vector<Component> components;
+			std::vector<unsigned char> counted(mesh.vertices.size(), 0);
+			for (const uint32_t vertex : indices)
+			{
+				const uint32_t root{ find(positionRemap[vertex]) };
+				if (componentOf[root] == 0xFFFFFFFFu)
+				{
+					componentOf[root] = static_cast<uint32_t>(components.size());
+					components.emplace_back();
+				}
+				Component& component{ components[componentOf[root]] };
+				component.locked |= (lock[vertex] & meshopt_SimplifyVertex_Lock) != 0;
+				const uint32_t canonical{ positionRemap[vertex] };
+				if (counted[canonical] == 0)
+				{
+					counted[canonical] = 1;
+					const float* p{ mesh.vertices[canonical].position };
+					component.center[0] += p[0];
+					component.center[1] += p[1];
+					component.center[2] += p[2];
+					++component.vertexCount;
+				}
+			}
+			for (Component& component : components)
+			{
+				for (double& axis : component.center)
+				{
+					axis /= static_cast<double>(component.vertexCount);
+				}
+			}
+			for (const uint32_t vertex : indices)
+			{
+				Component& component{ components[componentOf[find(positionRemap[vertex])]] };
+				const float* p{ mesh.vertices[positionRemap[vertex]].position };
+				const double dx{ p[0] - component.center[0] };
+				const double dy{ p[1] - component.center[1] };
+				const double dz{ p[2] - component.center[2] };
+				component.radius = std::max(component.radius, static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz)));
+			}
+			for (size_t t = 0; t < triangleCount; ++t)
+			{
+				++components[componentOf[find(positionRemap[indices[t * 3]])]].triangleCount;
+			}
+			// 消してよい部品を小さい順に、目標に届くまで選ぶ(同じ半径は番号順 = 決定的)。
+			std::vector<uint32_t> order;
+			for (uint32_t c = 0; c < static_cast<uint32_t>(components.size()); ++c)
+			{
+				if (!components[c].locked)
+				{
+					order.push_back(c);
+				}
+			}
+			std::sort(order.begin(), order.end(), [&](const uint32_t a, const uint32_t b)
+			{
+				return components[a].radius != components[b].radius ? components[a].radius < components[b].radius : a < b;
+			});
+			std::vector<unsigned char> removed(components.size(), 0);
+			size_t remaining{ indices.size() };
+			float error{ 0.0f };
+			for (const uint32_t c : order)
+			{
+				if (remaining <= targetIndexCount || components[c].triangleCount * 3 >= remaining)
+				{
+					break; // 目標に届いた / 全部は消さない(グループを空にしない)
+				}
+				removed[c] = 1;
+				remaining -= components[c].triangleCount * 3;
+				error = std::max(error, components[c].radius);
+			}
+			if (error == 0.0f && remaining == indices.size())
+			{
+				return 0.0f;
+			}
+			size_t write{ 0 };
+			for (size_t t = 0; t < triangleCount; ++t)
+			{
+				if (removed[componentOf[find(positionRemap[indices[t * 3]])]] != 0)
+				{
+					continue;
+				}
+				indices[write++] = indices[t * 3 + 0];
+				indices[write++] = indices[t * 3 + 1];
+				indices[write++] = indices[t * 3 + 2];
+			}
+			indices.resize(write);
+			return error;
 		}
 
 		// グループ間境界(位置一致で複数グループに触れる頂点)を lock に立てる。UV シーム複製の片割れだけが
@@ -334,10 +513,12 @@ namespace zen
 			const float simplifyMaxError, const MeshletBuildOptions& options, bool& outAnyProgress)
 		{
 			outAnyProgress = false;
-			// 集合体(葉群)は Prune を外す: 微小な非連結成分 = 葉そのもの(Foliage.md §1/§4 の罠)。
-			const unsigned int simplifyFlags{ options.aggregateGeometry
-				? static_cast<unsigned int>(meshopt_SimplifyErrorAbsolute)
-				: static_cast<unsigned int>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune) };
+			// Prune(非連結成分を消す)は使わない。誤差上限が無い(simplifyMaxError = FLT_MAX)ので、目標の三角形数に届くまで
+			// 連結成分(位置でつながった塊)をまるごと消す。グループ化で同じグループに入った離れた島が、隣と共有する縁
+			// (固定した頂点)ごと消えて穴になる(MeshletCookTest DagKeepsBorderWithStalledRootsWatertight)。
+			// 集合体(葉群)は元から外す(微小な非連結成分 = 葉そのもの。Foliage.md §1/§4)。
+			// Permissive = 属性の継ぎ目もまたいで潰す(守る継ぎ目は BuildSeamProtect の Protect)。
+			const uint32_t simplifyFlags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) };
 
 			// partitionClusters 入力: 全クラスタの index 列(位置 remap 済み)を連結 + per-cluster 数。
 			std::vector<unsigned int> clusterIndices;
@@ -374,12 +555,14 @@ namespace zen
 				std::vector<uint32_t> childMeshlets;
 				std::vector<float> childCenters; // center3/child(連続)
 				std::vector<float> childRadii;
+				std::vector<size_t> memberSlots; // currentLevel 上の位置(持ち越し用)
 				for (size_t c = 0; c < currentLevel.size(); ++c)
 				{
 					if (partition[c] != g)
 					{
 						continue;
 					}
+					memberSlots.push_back(c);
 					groupIndices.insert(groupIndices.end(), currentLevel[c].indices.begin(), currentLevel[c].indices.end());
 					maxChildError = std::max(maxChildError, currentLevel[c].error);
 					childMeshlets.push_back(currentLevel[c].meshletIndex);
@@ -395,8 +578,19 @@ namespace zen
 					childCenters.push_back(ci.lodCenter[2]);
 					childRadii.push_back(ci.lodRadius);
 				}
+				// 簡約が進まなかったグループのクラスタは**次の段へ持ち越す**(ここで根に確定させない)。持ち越したクラスタは
+				// 次の段のグループ化と境界ロック(LockGroupBorders)に参加するので、(1) 隣のグループが後の段で簡約されても
+				// 共有する縁が固定され、ひび割れない (2) 別の相手と組み直して簡約が進む機会が残る。最後まで進まなければ根になる。
+				const auto carryMembers = [&]()
+				{
+					for (const size_t c : memberSlots)
+					{
+						nextLevel.push_back(currentLevel[c]);
+					}
+				};
 				if (groupIndices.size() < 12) // 三角形 4 枚未満は簡約しない
 				{
+					carryMembers();
 					continue;
 				}
 
@@ -441,7 +635,8 @@ namespace zen
 					}
 					if (!merged.progressed && !connectedProgressed)
 					{
-						continue; // どちらも進まない = root のまま
+						carryMembers(); // どちらも進まない = 次の段へ持ち越す
+						continue;
 					}
 					simplified = merged.indices;
 					simplified.insert(simplified.end(), connectedSimplified.begin(), connectedSimplified.end());
@@ -459,11 +654,17 @@ namespace zen
 						attributes.data, attributes.stride, attributes.weights, attributes.count,
 						lock.data(), targetIndexCount, simplifyMaxError,
 						simplifyFlags, &absoluteError) };
-					if (resultCount >= groupIndices.size())
-					{
-						continue; // 簡約が進まない = このグループのクラスタは root のまま(親を付けない)
-					}
 					simplified.resize(resultCount);
+					if (simplified.size() > targetIndexCount)
+					{
+						absoluteError = std::max(absoluteError,
+							PruneFreeComponents(mesh, positionRemap, lock, targetIndexCount, simplified));
+					}
+					if (simplified.size() >= groupIndices.size())
+					{
+						carryMembers(); // 簡約が進まない = 親を付けず次の段へ持ち越す
+						continue;
+					}
 				}
 
 				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
@@ -481,7 +682,8 @@ namespace zen
 					groupCenter, groupBounds.radius, groupError) };
 				if (newClusters.empty())
 				{
-					continue; // 簡約が退化してクラスタを生めなかった = 子は root(親を付けない)のまま
+					carryMembers(); // 簡約が退化してクラスタを生めなかった = 親を付けず次の段へ持ち越す
+					continue;
 				}
 
 				// DAG リンク: 子クラスタの parent = このグループの球/誤差(coarser クラスタが生成できた時のみ)。
@@ -711,11 +913,20 @@ namespace zen
 
 		// **Phase 2: サブメッシュ毎に DAG(グループ→簡約→再クラスタ)を積む**。cullInfo の親を backfill。
 		const float simplifyMaxError{ FLT_MAX }; // 目標 index 数で制御(誤差上限なし。粗 LOD は runtime cut が使う)
-		const std::vector<unsigned char> crossSubmeshLock{ BuildCrossSubmeshLock(mesh) };
 		// 位置 remap はメッシュ不変(レベル/サブメッシュ毎の再計算は無駄)なのでここで 1 回。
 		std::vector<unsigned int> positionRemap(mesh.vertices.size());
 		meshopt_generatePositionRemap(positionRemap.data(),
 			PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex));
+		// 全段で共通の頂点フラグ: サブメッシュ境界の Lock + テクスチャの継ぎ目の Protect。
+		std::vector<unsigned char> crossSubmeshLock{ BuildCrossSubmeshLock(mesh, positionRemap) };
+		{
+			const std::vector<unsigned char> seamProtect{ BuildSeamProtect(mesh, positionRemap) };
+			crossSubmeshLock.resize(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				crossSubmeshLock[v] |= seamProtect[v];
+			}
+		}
 		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh) };
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{

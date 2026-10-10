@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -88,6 +89,102 @@ namespace
 			triangles.push_back(triangle);
 		}
 		return triangles;
+	}
+
+	// ---- DAG グループの外周(ひび割れ検査)----
+	using PositionKey = std::array<float, 3>;
+	using PositionEdge = std::pair<PositionKey, PositionKey>;
+
+	[[nodiscard]] PositionKey PositionOf(const RenderMeshData& mesh, const uint32_t vertex)
+	{
+		const StaticMeshVertex& v{ mesh.vertices[vertex] };
+		return PositionKey{ v.position[0], v.position[1], v.position[2] };
+	}
+
+	[[nodiscard]] PositionEdge MakePositionEdge(const PositionKey& a, const PositionKey& b)
+	{
+		return a < b ? PositionEdge{ a, b } : PositionEdge{ b, a };
+	}
+
+	// 三角形群の外周の辺(位置で比べる。1 枚の三角形にしか使われない辺)。位置の潰れた三角形は数えない。
+	[[nodiscard]] std::set<PositionEdge> BoundaryEdgesOf(const std::vector<std::array<PositionKey, 3>>& triangles)
+	{
+		std::map<PositionEdge, uint32_t> useCount{};
+		for (const std::array<PositionKey, 3>& t : triangles)
+		{
+			if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0])
+			{
+				continue;
+			}
+			for (uint32_t e = 0; e < 3; ++e)
+			{
+				++useCount[MakePositionEdge(t[e], t[(e + 1) % 3])];
+			}
+		}
+		std::set<PositionEdge> boundary{};
+		for (const auto& [edge, count] : useCount)
+		{
+			if (count == 1)
+			{
+				boundary.insert(edge);
+			}
+		}
+		return boundary;
+	}
+
+	[[nodiscard]] std::vector<std::array<PositionKey, 3>> PositionTrianglesOf(
+		const RenderMeshData& mesh, const std::vector<uint32_t>& meshletIndices)
+	{
+		std::vector<std::array<PositionKey, 3>> triangles{};
+		for (const uint32_t m : meshletIndices)
+		{
+			for (const std::array<uint32_t, 3>& t : ExpandTriangles(mesh, mesh.meshlets[m]))
+			{
+				triangles.push_back({ PositionOf(mesh, t[0]), PositionOf(mesh, t[1]), PositionOf(mesh, t[2]) });
+			}
+		}
+		return triangles;
+	}
+
+	/**
+	* ひび割れが起きない条件: DAG の各グループで、まとめた子(members)の外周と簡約した親(generated)の外周が
+	* 位置で完全に一致する(隣のグループ・隣のサブメッシュ・途中で根に確定したクラスタのどれと並んで描かれても縁が合う)。
+	* メッシュ自体の開いた縁(隣が無い)だけで出来た辺は比べない。食い違ったグループ数を返す。
+	*/
+	[[nodiscard]] uint32_t CountDagGroupsWithBoundaryMismatch(const RenderMeshData& mesh)
+	{
+		std::vector<std::array<PositionKey, 3>> lod0{};
+		for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+		{
+			lod0.push_back({ PositionOf(mesh, mesh.indices[i]), PositionOf(mesh, mesh.indices[i + 1]),
+				PositionOf(mesh, mesh.indices[i + 2]) });
+		}
+		std::set<PositionKey> openBorder{};
+		for (const PositionEdge& edge : BoundaryEdgesOf(lod0))
+		{
+			openBorder.insert(edge.first);
+			openBorder.insert(edge.second);
+		}
+		uint32_t mismatched{ 0 };
+		for (const MeshletDagGroup& group : mesh.dagGroups)
+		{
+			const auto filtered = [&](const std::set<PositionEdge>& edges)
+			{
+				std::set<PositionEdge> result{};
+				for (const PositionEdge& edge : edges)
+				{
+					if (!openBorder.contains(edge.first) || !openBorder.contains(edge.second))
+					{
+						result.insert(edge);
+					}
+				}
+				return result;
+			};
+			const std::set<PositionEdge> members{ filtered(BoundaryEdgesOf(PositionTrianglesOf(mesh, group.members))) };
+			const std::set<PositionEdge> generated{ filtered(BoundaryEdgesOf(PositionTrianglesOf(mesh, group.generated))) };
+			mismatched += members == generated ? 0u : 1u;
+		}
+		return mismatched;
 	}
 
 	// ワインディング(巡回順)を保ったまま比較できるよう、最小 index が先頭になるまで回転する。
@@ -417,6 +514,183 @@ TEST(MeshletCookTest, DagMetricsShowHealthyConvergenceOnDenseGrid)
 	// LOD0 は敷き詰め(グリッドなので ~100%)、粗クラスタも 50% 以上の充填。
 	EXPECT_GT(metrics.lod0FillRate, 0.8f);
 	EXPECT_GT(metrics.coarseFillRate, 0.5f) << "粗クラスタの fill rate が低い(細切れ)";
+}
+
+// マテリアル境界の頂点が属性(UV)の違いで分かれている(index を共有しない)メッシュでも、DAG の各グループの外周が
+// 簡約の前後で一致する = 隣のサブメッシュとの境界にひび割れが出ない。実アセットの境界はたいていこの形
+// (取り込みの溶接は全属性一致のときだけ)。index の共有だけで境界を判定すると、境界が固定されず両側で別々に動く。
+TEST(MeshletCookTest, DagKeepsSplitMaterialBorderWatertight)
+{
+	// 分かれ方 2 通り: UV が違う(テクスチャの継ぎ目でもある)/ 法線だけが違う(硬いエッジ。継ぎ目としては守られない)。
+	for (const bool splitByNormal : { false, true })
+	{
+		SCOPED_TRACE(splitByNormal ? "split by normal" : "split by uv");
+		RenderMeshData mesh{ MakeGridMesh(64, 64, 1.5f) };
+		// 後半サブメッシュが使う境界(z = 64/2)の頂点を、属性だけ変えた複製へ付け替える。
+		const uint32_t borderZ{ 32 };
+		std::map<uint32_t, uint32_t> duplicateOf{};
+		const StaticMeshSubMesh& back{ mesh.subMeshes[1] };
+		for (uint32_t i = back.firstIndex; i < back.firstIndex + back.indexCount; ++i)
+		{
+			const uint32_t vertex{ mesh.indices[i] };
+			if (mesh.vertices[vertex].position[2] != static_cast<float>(borderZ))
+			{
+				continue;
+			}
+			auto [it, inserted] = duplicateOf.emplace(vertex, static_cast<uint32_t>(mesh.vertices.size()));
+			if (inserted)
+			{
+				StaticMeshVertex copy{ mesh.vertices[vertex] };
+				if (splitByNormal)
+				{
+					copy.normal[0] = 0.6f;
+					copy.normal[1] = 0.8f;
+				}
+				else
+				{
+					copy.uv[0] += 0.5f;
+				}
+				mesh.vertices.push_back(copy);
+			}
+			mesh.indices[i] = it->second;
+		}
+		ASSERT_EQ(duplicateOf.size(), 65u);
+		BuildMeshlets(mesh);
+		ASSERT_FALSE(mesh.dagGroups.empty());
+		EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u)
+			<< "簡約の前後で DAG グループの外周が変わった(分かれたマテリアル境界が固定されていない = ひび割れ)";
+	}
+}
+
+namespace
+{
+	// 起伏グリッドの x < facetBelowX のセルを、三角形ごとに頂点を複製した「面ごとに頂点が分かれた」領域にする(面法線を持つ)。
+	// uniqueUvPerFace = 三角形ごとに UV もずらす(テクスチャの継ぎ目だらけ = 継ぎ目を守る簡約では潰せない)。
+	RenderMeshData MakeFacetedGrid(const uint32_t cells, const float facetBelowX, const bool uniqueUvPerFace)
+	{
+		const RenderMeshData smooth{ MakeGridMesh(cells, cells, 1.5f) };
+		RenderMeshData mesh{};
+		mesh.vertices = smooth.vertices;
+		for (size_t i = 0; i + 2 < smooth.indices.size(); i += 3)
+		{
+			const uint32_t tri[3]{ smooth.indices[i], smooth.indices[i + 1], smooth.indices[i + 2] };
+			const bool faceted{ smooth.vertices[tri[0]].position[0] < facetBelowX && smooth.vertices[tri[1]].position[0] < facetBelowX
+				&& smooth.vertices[tri[2]].position[0] < facetBelowX };
+			if (!faceted)
+			{
+				mesh.indices.insert(mesh.indices.end(), { tri[0], tri[1], tri[2] });
+				continue;
+			}
+			const Vector3f p0{ smooth.vertices[tri[0]].position[0], smooth.vertices[tri[0]].position[1], smooth.vertices[tri[0]].position[2] };
+			const Vector3f p1{ smooth.vertices[tri[1]].position[0], smooth.vertices[tri[1]].position[1], smooth.vertices[tri[1]].position[2] };
+			const Vector3f p2{ smooth.vertices[tri[2]].position[0], smooth.vertices[tri[2]].position[1], smooth.vertices[tri[2]].position[2] };
+			const Vector3f faceNormal{ Vector3f::Cross(p1 - p0, p2 - p0).NormalizedOr(Vector3f{ 0.0f, 1.0f, 0.0f }) };
+			const float uvOffset{ uniqueUvPerFace ? 0.01f * static_cast<float>((i / 3) % 97) : 0.0f };
+			for (const uint32_t corner : tri)
+			{
+				StaticMeshVertex copy{ smooth.vertices[corner] };
+				copy.normal[0] = faceNormal.GetX();
+				copy.normal[1] = faceNormal.GetY();
+				copy.normal[2] = faceNormal.GetZ();
+				copy.uv[0] += uvOffset;
+				mesh.indices.push_back(static_cast<uint32_t>(mesh.vertices.size()));
+				mesh.vertices.push_back(copy);
+			}
+		}
+		mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+		mesh.boundsMin = smooth.boundsMin;
+		mesh.boundsMax = smooth.boundsMax;
+		return mesh;
+	}
+}
+
+// 簡約が進まないクラスタ(三角形ごとに UV まで分かれた = 守る継ぎ目だらけの領域)と隣り合う領域でも、DAG の各グループの
+// 外周が簡約の前後で一致する。進まなかったクラスタをその段で根に確定させて以後の段から外すと、隣のグループが後の段で
+// 簡約されるときに共有する縁が固定されず動く(ひび割れ)。Prune(非連結成分を消す)も、誤差上限が無いと同じグループに
+// 入った離れた島を固定した縁ごと消して穴を開ける。
+TEST(MeshletCookTest, DagKeepsBorderWithStalledRootsWatertight)
+{
+	RenderMeshData mesh{ MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	// 前提: 簡約が止まって根が残るクラスタがある。
+	const MeshletDagMetrics metrics{ ComputeMeshletDagMetrics(mesh) };
+	ASSERT_GT(metrics.rootClusterCount, 4u) << "前提が壊れた: 簡約が止まって根に残るクラスタが無い";
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u)
+		<< "簡約の前後で DAG グループの外周が変わった(簡約が止まったクラスタとの境界が固定されていない・穴 = ひび割れ)";
+}
+
+// 小さい部品が多いメッシュ(柵・装飾の小物)も根まで縮む: 隣と縁を共有しない部品は、目標の三角形数に届くまで小さい順に
+// 消す(遠くで小さい部品が消える = 正しい LOD。消した部品の半径を誤差に入れる)。消しても外周は変わらない(穴を開けない)。
+TEST(MeshletCookTest, DagPrunesSmallDetachedPartsWithoutHoles)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32, 1.5f) };
+	mesh.subMeshes.assign(1, StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+	// グリッドの上 3m に、0.2m 角の閉じた箱(12 三角形)を 8×8 個、離して浮かべる。面ごとに UV を変える(テクスチャの
+	// 継ぎ目 = 守られるので簡約では潰れない。部品として消すしか縮める手が無い)。
+	constexpr uint32_t kBoxFaces[6][4]{ { 0, 2, 1, 3 }, { 4, 5, 6, 7 }, { 0, 1, 4, 5 }, { 2, 6, 3, 7 }, { 0, 4, 2, 6 }, { 1, 3, 5, 7 } };
+	for (uint32_t z = 0; z < 8; ++z)
+	{
+		for (uint32_t x = 0; x < 8; ++x)
+		{
+			const float ox{ 2.0f + 4.0f * static_cast<float>(x) };
+			const float oz{ 2.0f + 4.0f * static_cast<float>(z) };
+			for (uint32_t face = 0; face < 6; ++face)
+			{
+				const uint32_t base{ static_cast<uint32_t>(mesh.vertices.size()) };
+				for (uint32_t k = 0; k < 4; ++k)
+				{
+					const uint32_t corner{ kBoxFaces[face][k] };
+					StaticMeshVertex v{};
+					v.position[0] = ox + ((corner & 1u) != 0 ? 0.2f : 0.0f);
+					v.position[1] = 3.0f + ((corner & 2u) != 0 ? 0.2f : 0.0f);
+					v.position[2] = oz + ((corner & 4u) != 0 ? 0.2f : 0.0f);
+					v.normal[1] = 1.0f;
+					v.uv[0] = static_cast<float>(face) + static_cast<float>(k & 1u);
+					v.uv[1] = static_cast<float>(k >> 1);
+					mesh.vertices.push_back(v);
+				}
+				// 面の 2 三角形(巻き順はどちらでもよい: 部品として残るか消えるかだけを見る)。
+				mesh.indices.insert(mesh.indices.end(), { base, base + 1, base + 2, base + 2, base + 1, base + 3 });
+			}
+		}
+	}
+	mesh.subMeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
+	mesh.boundsMax = Vector3f{ 32.0f, 3.0f, 32.0f };
+	const size_t lod0Triangles{ mesh.indices.size() / 3 };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	uint64_t rootTriangles{ 0 };
+	for (size_t m = 0; m < mesh.meshletCullInfo.size(); ++m)
+	{
+		if (mesh.meshletCullInfo[m].parentError > 1.0e30f)
+		{
+			rootTriangles += TriCountOf(mesh.meshlets[m]);
+		}
+	}
+	EXPECT_LT(rootTriangles * 20, lod0Triangles) << "小さい部品が消えず根に残る(根に LOD0 の 5% 以上)";
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u) << "部品を消して隣と共有する縁が変わった(穴)";
+}
+
+// 法線だけで頂点が分かれたメッシュ(硬いエッジ。建物などに多い)も根まで縮む。法線の違いは継ぎ目として守らない
+// (meshopt_SimplifyPermissive)ので簡約が進む。守ると根に元の三角形がほぼ全部残り、遠景でも細かいまま描く。
+TEST(MeshletCookTest, DagConvergesOnHardEdgedMesh)
+{
+	RenderMeshData mesh{ MakeFacetedGrid(64, 1.0e9f, /*uniqueUvPerFace*/ false) };
+	const size_t lod0Triangles{ mesh.indices.size() / 3 };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	uint64_t rootTriangles{ 0 };
+	for (size_t m = 0; m < mesh.meshletCullInfo.size(); ++m)
+	{
+		if (mesh.meshletCullInfo[m].parentError > 1.0e30f)
+		{
+			rootTriangles += TriCountOf(mesh.meshlets[m]);
+		}
+	}
+	EXPECT_LE(ComputeMeshletDagMetrics(mesh).rootClusterCount, 8u) << "硬いエッジのメッシュが根まで縮まない";
+	EXPECT_LT(rootTriangles * 20, lod0Triangles) << "根に残る三角形が LOD0 の 5% 以上(簡約が止まっている)";
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u);
 }
 
 namespace

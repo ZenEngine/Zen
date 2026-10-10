@@ -157,9 +157,10 @@ namespace zen
 
 	/**
 	* DAG の分割グループ 1 つ(cook 専用。書き出さない。Docs/Design/MeshStreaming.md §3)。
-	* members = まとめて簡約したクラスタ(この段のクラスタ)、generated = 簡約・再クラスタ化してできた 1 段粗いクラスタ
-	* (= members の parent* と generated の lod* は同じ誤差球)。簡約が進まず親を作れなかったグループは記録しない
-	* (その members は根クラスタ = parentError が FLT_MAX)。
+	* members = まとめて簡約したクラスタ(この段のクラスタ。前の段で簡約が進まず持ち越したクラスタも含みうる)、
+	* generated = 簡約・再クラスタ化してできた 1 段粗いクラスタ(= members の parent* と generated の lod* は同じ誤差球)。
+	* 簡約が進まず親を作れなかったグループは記録せず、その members を次の段へ持ち越す。最後の段まで親が付かなかった
+	* クラスタが根(parentError が FLT_MAX)。
 	*/
 	struct MeshletDagGroup final
 	{
