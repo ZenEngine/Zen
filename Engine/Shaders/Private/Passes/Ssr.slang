@@ -27,6 +27,7 @@ import ZnShaders.Core.Normal;   // OctDecode(G-Buffer 法線)
 import ZnShaders.Core.Math;     // PI(正典)
 import ZnShaders.Core.Sampling; // SampleGgxVndf / SmithG1 / BuildOrthonormalBasis(正典)
 import ZnShaders.Shading.HiZTrace; // Hi-Z 走査(水面の反射と共有)
+import ZnShaders.Shading.ReflectionRay; // 反射レイの方向・pdf・GGX D(RT 反射と共有の正典)
 
 // パス定数(b2)。全エントリ共有の superset(SSAO 方式)。C++ は生成ミラーを充填する。
 struct SsrConstants
@@ -146,17 +147,10 @@ float LinearViewZ(float depth)
 // ZnShaders.Core.Sampling(正典)。ここに残すのは SSR 固有の D(resolve 重みの数値と一体)のみ。
 //----------------------------------------------------------------------
 
+// D と VNDF の pdf は ZnShaders.Shading.ReflectionRay(RT 反射と共有)。
 float GgxD(float noh, float alpha)
 {
-    const float a2 = alpha * alpha;
-    const float d = noh * noh * (a2 - 1.0) + 1.0;
-    return a2 / max(PI * d * d, 1.0e-7);
-}
-
-/** VNDF サンプルの L 方向 pdf = D·G1 / (4·NoV)。 */
-float VndfPdf(float noh, float nov, float alpha)
-{
-    return GgxD(noh, alpha) * SmithG1(alpha, nov) / max(4.0 * nov, 1.0e-7);
+    return ReflectionGgxD(noh, alpha);
 }
 
 //----------------------------------------------------------------------
@@ -213,29 +207,9 @@ SsrHitRecord TraceRay(int2 pixel)
     const float3 normal = LoadNormal(pixel);
     const float3 view = normalize(gSsr.cameraPos - worldPos);
 
-    // レイ方向: VNDF サンプル(ミラー方向まわりの GGX ローブ)or ミラー。
-    float3 rayDir;
-    float pdf = 1.0;
-    if (gSsr.stochastic != 0 && roughness > 0.02)
-    {
-        const float alpha = max(roughness * roughness, 1.0e-3);
-        float3 tangent;
-        float3 bitangent;
-        BuildOrthonormalBasis(normal, tangent, bitangent);
-        const float3 viewTangent = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
-        const float2 u = float2(InterleavedGradientNoise(float2(pixel), gSsr.frameIndex % 64),
-            InterleavedGradientNoise(float2(pixel.yx), (gSsr.frameIndex * 3 + 1) % 64));
-        const float3 halfTangent = SampleGgxVndf(viewTangent, alpha, u);
-        const float3 halfWorld = tangent * halfTangent.x + bitangent * halfTangent.y + normal * halfTangent.z;
-        rayDir = reflect(-view, halfWorld);
-        const float noh = saturate(dot(normal, halfWorld));
-        const float nov = saturate(dot(normal, view));
-        pdf = VndfPdf(noh, nov, alpha);
-    }
-    else
-    {
-        rayDir = reflect(-view, normal);
-    }
+    // レイ方向: VNDF サンプル(ミラー方向まわりの GGX ローブ)or ミラー(正典 = ZnShaders.Shading.ReflectionRay)。
+    float pdf;
+    const float3 rayDir = SampleReflectionDirection(pixel, gSsr.frameIndex, gSsr.stochastic != 0, normal, view, roughness, pdf);
     if (dot(rayDir, normal) <= 1.0e-4) // 面の下へ向かうサンプルは棄却
     {
         return MissRecord();

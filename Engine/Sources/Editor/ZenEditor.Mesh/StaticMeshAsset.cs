@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.ComponentModel;
+using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Material;
 
@@ -40,8 +41,17 @@ namespace ZenEditor.Core.Assets
     }
 
     [AssetType("Zen.StaticMesh")]
-    public sealed class StaticMeshAsset : Asset
+    public sealed class StaticMeshAsset : Asset, IAssetLocalBounds
     {
+        /// <summary>要約(import 時に機械生成)の bounds。World Partition の cook がセルの所属と格子に使う。要約が無ければ false。</summary>
+        public bool TryGetLocalBounds(out System.Numerics.Vector3 min, out System.Numerics.Vector3 max)
+        {
+            MeshSummary s = Summary;
+            min = new System.Numerics.Vector3(s.BoundsMinX, s.BoundsMinY, s.BoundsMinZ);
+            max = new System.Numerics.Vector3(s.BoundsMaxX, s.BoundsMaxY, s.BoundsMaxZ);
+            return !s.IsEmpty;
+        }
+
         [Browsable(false)]
         [ZnProperty]
         public string Name { get; set; } = string.Empty;

@@ -1,0 +1,56 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.Diagnostics.GpuMemory"
+             xmlns:views="clr-namespace:ZenEditor.Diagnostics.GpuMemory.Views"
+             x:Class="ZenEditor.Diagnostics.GpuMemory.Views.GpuMemoryView"
+             x:DataType="vm:GpuMemoryViewModel"
+             Background="#15171A">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.dim">
+            <Setter Property="Foreground" Value="#9AA4AD" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <!-- 上段: 取得・開く・戻る と要約 -->
+        <Border DockPanel.Dock="Top" Background="#1E2225" BorderBrush="#0F1113" BorderThickness="0,0,0,1" Padding="8,4">
+            <StackPanel Spacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="Capture" Command="{Binding CaptureCommand}"
+                            ToolTip.Tip="接続中のランタイムへ gpu.memdump を送り、Saved/GpuMemory/ に書かれたダンプを読む" />
+                    <Button Content="Open..." Command="{Binding OpenCommand}"
+                            ToolTip.Tip="保存済みのダンプ(AI が取ったものを含む)を開く" />
+                    <Button Content="↑ 戻る" Command="{Binding ZoomOutCommand}" ToolTip.Tip="一つ上の階層へ戻る" />
+                    <TextBlock Classes="dim" Text="{Binding Breadcrumb}" Foreground="#D0D6DC" FontSize="12" />
+                </StackPanel>
+                <TextBlock Classes="dim" Text="{Binding Summary}" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <!-- 下段: 乗せた矩形の説明と状態 -->
+        <Border DockPanel.Dock="Bottom" Background="#1E2225" BorderBrush="#0F1113" BorderThickness="0,1,0,0" Padding="8,3">
+            <StackPanel>
+                <TextBlock Classes="dim" Text="{Binding HoverText}" Foreground="#E0E6EC" TextTrimming="CharacterEllipsis" />
+                <TextBlock Classes="dim" Text="{Binding Status}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Border>
+
+        <!-- 右: 選んだ節の説明(一時ヒープなら置いたテクスチャの一覧) -->
+        <Border DockPanel.Dock="Right" Width="340" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="1,0,0,0" Padding="8">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Classes="dim" Text="{Binding SelectedText}" TextWrapping="Wrap" Foreground="#E0E6EC" />
+                <TextBlock DockPanel.Dock="Top" Classes="dim" Margin="0,8,0,2"
+                           Text="置いたテクスチャ(論理サイズ・オフセット。重なるので面積にしない)"
+                           IsVisible="{Binding HasSelectedTransientTextures}" />
+                <ListBox ItemsSource="{Binding SelectedTransientTextures}" Background="Transparent" FontFamily="Consolas" FontSize="11" />
+            </DockPanel>
+        </Border>
+
+        <views:TreemapView x:Name="Treemap" FocusNode="{Binding Focus}"
+                           Hovered="{Binding Hovered, Mode=TwoWay}"
+                           Selected="{Binding Selected}"
+                           ActivateCommand="{Binding ActivateCommand}" />
+    </DockPanel>
+</UserControl>
