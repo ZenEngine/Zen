@@ -52,6 +52,7 @@ namespace ZenEditor.WorldPartition
         private double _cellSize = WorldPartitionGrid.Default.CellSize;
         private double _originX;
         private double _originZ;
+        private bool _streamingEnabled;
         private string _statusText = string.Empty;
         private string _selectionText = "No cells selected";
         private bool _hasCellSelection;
@@ -147,6 +148,22 @@ namespace ZenEditor.WorldPartition
                 if (SetProperty(ref _cellSize, value))
                 {
                     PushGrid();
+                }
+            }
+        }
+
+        /// <summary>
+        /// セルに分けて流す(opt-in。レベルに保存される)。有効なレベルは cook がセル単位の塊へ分け、ランタイムが source の近くだけ出す
+        /// (Docs/Design/WorldPartition.md §14)。無効なら全部が常時常駐(分割しないレベル)。
+        /// </summary>
+        public bool StreamingEnabled
+        {
+            get => _streamingEnabled;
+            set
+            {
+                if (SetProperty(ref _streamingEnabled, value) && !_applyingGrid && _document != null)
+                {
+                    _settings.SetStreamingEnabled(_document, value);
                 }
             }
         }
@@ -260,6 +277,7 @@ namespace ZenEditor.WorldPartition
                 CellSize = grid.CellSize;
                 OriginX = grid.OriginX;
                 OriginZ = grid.OriginZ;
+                StreamingEnabled = _document != null && _settings.Get(_document).Enabled;
             }
             finally
             {

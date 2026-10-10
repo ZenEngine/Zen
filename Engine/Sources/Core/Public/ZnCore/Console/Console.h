@@ -172,6 +172,11 @@ namespace zen
 	class ZNCORE_API CVarString final : public ICVar
 	{
 	public:
+		/** 値が受け付けられたとき(優先度で拒否されなかったとき)に呼ぶ。TCVar の SetOnChanged と同じ契約。 */
+		using ChangedCallback = InplaceFunction<void(const CVarString&)>;
+		/** 値の検証(偽 = 拒否: 値も設定元も変えない = 優先度で拒否されたのと同じ扱い)。 */
+		using Validator = InplaceFunction<bool(StringView)>;
+
 		CVarString(const char8_t* name, StringView defaultValue, const char8_t* help, CVarFlags flags = CVarFlags::None)
 			: ICVar(name, help, flags, CVarType::String)
 			, _value{ defaultValue }
@@ -180,11 +185,18 @@ namespace zen
 
 		[[nodiscard]] const String& Get() const noexcept { return _value; }
 
+		void SetOnChanged(ChangedCallback callback) { _onChanged = std::move(callback); }
+
+		/** 受け付ける値の形を絞る(形式違いの値で設定元だけが強くなるのを防ぐ。例: r.SetRes は "WxH" か空)。 */
+		void SetValidator(Validator validator) { _validator = std::move(validator); }
+
 		[[nodiscard]] String GetValueString() const override { return _value; }
 		bool SetFromString(StringView value, CVarSetBy setBy) override;
 
 	private:
 		String _value;
+		ChangedCallback _onChanged{};
+		Validator _validator{};
 	};
 
 	/** コンソールコマンド。引数は空白区切りの文字列スライス。 */

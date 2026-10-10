@@ -186,6 +186,30 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API uint32_t AddFailedListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveFailedListener(uint32_t token);
 
+		//--- 使われていない資産の解放(World Partition のセル単位の解放。Docs/Design/WorldPartition.md §15)--------------
+
+		/**
+		* candidates のうち、使われていない正本を外す(正本の所有を手放し、行を未ロードへ戻す)。外したものを外した順に返す。
+		* 外す条件(全部):
+		*  - 正本がある・行が終端(Ready / 失敗)= 読み込みの途中ではない・行を待っているリクエストが無い
+		*  - 参照 0(TResourcePtr / ResourcePin / リクエストのピンが 1 つも無い)
+		*  - 依存元が無い(この資産を Hard import する正本・結び付いた正本が残っていない)・再ロード中の旧世代でない
+		* 外した資産の Hard import(依存先)も候補に足して評価し直す = 閉包を上から順に外す(マテリアル → テクスチャ)。
+		* 依存元が残る資産(常時常駐の資産が使うテクスチャ等)は外さない。外した後の Load は普通に読み直す。
+		* 外したことは Unload リスナーへ通知する(描画の結線が GPU 実体を退役させる)。ゲームスレッド専用。
+		*/
+		struct UnloadedEntry final
+		{
+			ResourceId id{};
+			AssetTypeId typeId{};
+		};
+		[[nodiscard]] ZNENGINE_API std::vector<UnloadedEntry> UnloadUnreferenced(Span<const Guid> candidates);
+		/** ロード済みの正本の Hard import を推移的に集める(自分は含めない。未ロードの先は辿らない)。 */
+		ZNENGINE_API void CollectHardClosure(const Guid& id, std::vector<Guid>& outClosure) const;
+		/** UnloadUnreferenced が資産を外した時に呼ばれる(ゲームスレッド。外した後 = TryGet はもう返さない)。 */
+		[[nodiscard]] ZNENGINE_API uint32_t AddUnloadListener(ResourceReadyFn listener);
+		ZNENGINE_API void RemoveUnloadListener(uint32_t token);
+
 		//--- 参照の使われ方の宣言(依存解決時)-----------------------------------------------
 
 		/**
@@ -332,6 +356,8 @@ namespace zen
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _readyListeners{};
 		// 失敗確定リスナー(binder の欠落表示への引き直しトリガ)。
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _failedListeners{};
+		// 解放リスナー(描画の結線が GPU 実体を退役させる)。
+		std::vector<std::pair<uint32_t, ResourceReadyFn>> _unloadListeners{};
 		std::unordered_map<Guid, AssetRefUsage> _declaredUsage{};
 		// 再ロード中の旧世代(Reload 直前に Ready だった正本)。新しい世代が ReadyWithHardDeps で手放す。失敗なら保持を続ける。
 		std::unordered_map<Guid, ResourcePin> _previousGenerations{};

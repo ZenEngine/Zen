@@ -218,12 +218,18 @@ namespace ZenEditor.Prefab
             IEnumerable<PrefabInstanceRecord> instances, TargetRef prefix, Context context,
             List<AssetId> stack, List<Entity> localRoots)
         {
+            // 2 段: 先に全部の配置を展開して宛先(context.Entities)へ登録し、それから親へ差し込む。展開しながら差し込むと、
+            // 親が**後から展開される別の配置の中**にあるとき(A を B の中のエンティティの下へ動かした等)、その時点では親が未登録で
+            // ルートへ落ち、cook の結果だけ親子関係が変わる(エディタの再読込は親が揃うのを待つので正しく繋がる)。
+            var expanded = new List<(PrefabInstanceRecord Record, List<Entity> Roots)>();
             foreach (PrefabInstanceRecord nested in instances)
             {
                 // ネストの記録はこの asset(prefix のドキュメント)に保存されている = その上書きのスコープは prefix のスコープ。
-                List<Entity> nestedRoots = Expand(
-                    nested, prefix.Descend(nested.InstanceId), context, stack, ScopeOf(prefix, context), storingPrefix: prefix);
-
+                expanded.Add((nested, Expand(
+                    nested, prefix.Descend(nested.InstanceId), context, stack, ScopeOf(prefix, context), storingPrefix: prefix)));
+            }
+            foreach ((PrefabInstanceRecord nested, List<Entity> nestedRoots) in expanded)
+            {
                 // ネストの親は **この asset の中の話**(asset-local id)なので、prefix を付けて解決する。
                 TargetRef? parentTarget = nested.Parent.Kind switch
                 {
@@ -233,7 +239,16 @@ namespace ZenEditor.Prefab
                 };
                 foreach (Entity nestedRoot in nestedRoots)
                 {
-                    if (parentTarget is { } target && context.Entities.TryGetValue(target, out Entity? owner))
+                    if (parentTarget is { } target && context.Entities.TryGetValue(target, out Entity? owner)
+                        && Contains(nestedRoot, owner))
+                    {
+                        // 親の指定が循環している(A を B の中へ、B を A の中へ)。差し込むとどちらもルートから外れて消えるので、
+                        // ルートに残して合成エラーにする(cook は失敗する)。
+                        context.Result.Errors.Add(
+                            $"Prefab インスタンスの親が循環しています(インスタンス {nested.InstanceId})。ルートに置きます。");
+                        localRoots.Add(nestedRoot);
+                    }
+                    else if (parentTarget is { } resolved && context.Entities.TryGetValue(resolved, out owner))
                     {
                         owner.Children.Insert(
                             Math.Clamp(nested.Index, 0, owner.Children.Count), nestedRoot);
@@ -245,6 +260,10 @@ namespace ZenEditor.Prefab
                 }
             }
         }
+
+        /// <summary><paramref name="entity"/> が <paramref name="root"/> 自身かその子孫か。</summary>
+        private static bool Contains(Entity root, Entity entity) =>
+            ReferenceEquals(root, entity) || root.Children.Any(child => Contains(child, entity));
 
         /// <summary>
         /// <paramref name="prefix"/> のドキュメントのスコープ = 実体化先から見たインスタンス id の連鎖。
@@ -323,14 +342,8 @@ namespace ZenEditor.Prefab
                         ? previousComponent
                         : context.AllocateComponentId();
                 component.DerivedFrom = new PrefabLink(context.OwnerInstanceId, componentTarget);
-                try
-                {
-                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, Registry, tolerate);
-                }
-                catch
-                {
-                    // 壊れた fields は既定値のまま(テンプレート側の Hydrate と同じ寛容さ)
-                }
+                DecodeOrReport(componentRecord.Fields, component, tolerate, context,
+                    $"Prefab のエンティティ {record.Name} のコンポーネント {componentRecord.TypeName}(id {componentRecord.Id})");
                 // テンプレートの中の参照はテンプレートのスコープで書かれている → このテンプレートのスコープを前置する
                 // (各インスタンスが自分の中を指す。レベル自身のレコード = スコープ空 = 何もしない)。
                 LiftRefs(component, ScopeOf(prefix, context));
@@ -520,14 +533,8 @@ namespace ZenEditor.Prefab
                 {
                     component.Id = new ComponentId(added.Component.Id);
                 }
-                try
-                {
-                    StructValueTaggedCodec.Decode(added.Component.Fields, component.Type, component.Values, Registry);
-                }
-                catch
-                {
-                    // 既定値のまま
-                }
+                DecodeOrReport(added.Component.Fields, component, tolerate: null, context,
+                    $"Prefab {instance.Prefab} のインスタンスで追加したコンポーネント {added.Component.TypeName}(id {added.Component.Id})");
                 LiftRefs(component, storedInScope);
                 owner.AddComponent(component);
                 if (derivedTarget is { } registered)
@@ -552,7 +559,7 @@ namespace ZenEditor.Prefab
                 // 派生(ネストの記録)= 定義元のスコープで通常の派生個体として実体化する(id の引き継ぎ・参照の持ち上げも同じ経路)。
                 Entity entity = storingPrefix is { } definedIn
                     ? Hydrate(added.Entity, definedIn, context)
-                    : HydrateAdded(added.Entity, storedInScope);
+                    : HydrateAdded(added.Entity, storedInScope, context);
                 if (parent != null)
                 {
                     parent.Children.Insert(Math.Clamp(added.Index, 0, parent.Children.Count), entity);
@@ -564,8 +571,27 @@ namespace ZenEditor.Prefab
             }
         }
 
+        /// <summary>
+        /// 保存された値を読む。壊れていたら(不正なヘッダ・途中切れ等)**合成エラー**にする: 値は読めたところまで(残りは既定値)で
+        /// エディタは開けるが、cook は失敗する(不完全な値を黙ってゲームへ出さない)。エディタにも警告を 1 回出す。
+        /// </summary>
+        private void DecodeOrReport(
+            byte[] fields, ComponentInstance component, IReadOnlySet<string>? tolerate, Context context, string where)
+        {
+            try
+            {
+                StructValueTaggedCodec.Decode(fields, component.Type, component.Values, Registry, tolerate);
+            }
+            catch (Exception exception)
+            {
+                string message = $"{where} の保存された値が壊れています({exception.Message})。読めた所まで(残りは既定値)で開きます。";
+                context.Result.Errors.Add(message);
+                SerializationDiagnostics.WarnOnce($"prefab-decode:{where}", message);
+            }
+        }
+
         // 実体化先のドキュメント自身が足したエンティティは派生ではない(DerivedFrom を立てない)。id はブロブに焼かれた値をそのまま使う。
-        private Entity HydrateAdded(EntityRecord record, IReadOnlyList<ulong> storedInScope)
+        private Entity HydrateAdded(EntityRecord record, IReadOnlyList<ulong> storedInScope, Context context)
         {
             var entity = new Entity(record.Name)
             {
@@ -581,20 +607,14 @@ namespace ZenEditor.Prefab
                     continue;
                 }
                 component.Id = new ComponentId(componentRecord.Id);
-                try
-                {
-                    StructValueTaggedCodec.Decode(componentRecord.Fields, component.Type, component.Values, Registry);
-                }
-                catch
-                {
-                    // 既定値のまま
-                }
+                DecodeOrReport(componentRecord.Fields, component, tolerate: null, context,
+                    $"インスタンスで追加したエンティティ {record.Name} のコンポーネント {componentRecord.TypeName}(id {componentRecord.Id})");
                 LiftRefs(component, storedInScope);
                 entity.AddComponent(component);
             }
             foreach (EntityRecord child in record.Children)
             {
-                entity.Children.Add(HydrateAdded(child, storedInScope));
+                entity.Children.Add(HydrateAdded(child, storedInScope, context));
             }
             return entity;
         }

@@ -218,7 +218,8 @@ namespace zen
 				WriteTypeDescAttributes(w, field.type);
 			}
 
-			if (field.IsTransient() || field.IsKeyable() || field.IsInlineEditConditionToggle() || field.IsFullMipResidency())
+			if (field.IsTransient() || field.IsKeyable() || field.IsInlineEditConditionToggle() || field.IsFullMipResidency()
+				|| field.IsFixedSlots())
 			{
 				w.BeginField(u8"flags");
 				w.BeginArray();
@@ -226,6 +227,7 @@ namespace zen
 				if (field.IsKeyable()) { w.WriteString(u8"Keyable"); }
 				if (field.IsInlineEditConditionToggle()) { w.WriteString(u8"InlineEditConditionToggle"); }
 				if (field.IsFullMipResidency()) { w.WriteString(u8"FullMipResidency"); }
+				if (field.IsFixedSlots()) { w.WriteString(u8"FixedSlots"); }
 				w.EndArray();
 				w.EndField();
 			}
@@ -236,8 +238,6 @@ namespace zen
 				w.BeginField(u8"editCondition"); w.WriteString(field.editCondition); w.EndField();
 			}
 
-			// リネームの読み互換 alias(ZNPROPERTY(Alias = 旧名))。エディタが旧名の保存データを現行名へ解決する。
-			if (field.aliasCount > 0 && field.aliases != nullptr)
 			// エディタ向けの属性(ZNPROPERTY(ColorGradingMode = Gain) など)。{ キー: 値 } で流し、エディタの Property.Meta へ入る。
 			if (field.editorMetaCount > 0 && field.editorMeta != nullptr)
 			{
@@ -251,6 +251,8 @@ namespace zen
 				w.EndField();
 			}
 
+			// リネームの読み互換 alias(ZNPROPERTY(Alias = 旧名))。エディタが旧名の保存データを現行名へ解決する。
+			if (field.aliasCount > 0 && field.aliases != nullptr)
 			{
 				w.BeginField(u8"aliases");
 				w.BeginArray();

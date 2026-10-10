@@ -276,6 +276,7 @@ namespace ZenEditor.Reflection.Schema
                         case "Keyable": flags |= PropertyFlags.Keyable; break;
                         case "InlineEditConditionToggle": flags |= PropertyFlags.InlineEditConditionToggle; break;
                         case "FullMipResidency": flags |= PropertyFlags.FullMipResidency; break;
+                        case "FixedSlots": flags |= PropertyFlags.FixedSlots; break;
                     }
                 }
             }

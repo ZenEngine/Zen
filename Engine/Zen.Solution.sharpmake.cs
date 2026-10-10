@@ -61,6 +61,8 @@ namespace Zen
             conf.AddProject<InputTestsProject>(target);
             conf.AddProject<IoTestsProject>(target);
             conf.AddProject<JsonTestsProject>(target);
+            conf.AddProject<NavigationTestsProject>(target);
+            conf.AddProject<WorldPartitionTestsProject>(target);
             conf.AddProject<NetTestsProject>(target);
             conf.AddProject<PhysicsTestsProject>(target);
             conf.AddProject<RenderCoreTestsProject>(target);

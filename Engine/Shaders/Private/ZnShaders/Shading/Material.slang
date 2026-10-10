@@ -189,7 +189,7 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
         subsurfaceThickness, material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
     o.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
     o.normal = OctEncode(normalize(surface.normalWS));
-    // 幾何スペキュラ AA: 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
+    // 幾何スペキュラ AA(マテリアルが opt-in したときだけ。usesSpecularAntiAliasing): 三角形内で法線がこのピクセル幅ぶん振れる量を粗さへ畳む。ラスタ経路の
     // quad はヘルパーレーンも同じプリミティブなので、暗黙 ddx/ddy がそのまま正しい微分になる。
     // 入力は**補間頂点法線**(ctx.normalWS)= VisBuffer リゾルブが解析的に出せるのと同じ量にして
     // 両経路の見た目を一致させる(法線マップ由来の分散は cook 側の mip フィルタで別途扱う)。
@@ -197,8 +197,9 @@ public GBufferOut MeshMaterialPixelStage<M : IMaterial>(MeshVsOut input, bool is
     // 肌は b/a = プロファイルの枠番号 / 1 − Subsurface Scale(既定の肌 = 0/0 = 枠 0・等倍)。
     const float3 normalDdx = ddx(ctx.normalWS);
     const float3 normalDdy = ddy(ctx.normalWS);
+    const float specularAaStrength = material.usesSpecularAntiAliasing() ? gSpecularAaStrength : 0.0;
     o.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdx, normalDdy,
-        gSpecularAaStrength), surface.metallic, FilterClearCoatGeometric(clearCoat, normalDdx, normalDdy, gSpecularAaStrength),
+        specularAaStrength), surface.metallic, FilterClearCoatGeometric(clearCoat, normalDdx, normalDdy, specularAaStrength),
         subsurfaceThickness, material.evalSubsurfaceProfile(ctx, params), material.evalSubsurfaceScale(ctx, params));
     return o;
 }

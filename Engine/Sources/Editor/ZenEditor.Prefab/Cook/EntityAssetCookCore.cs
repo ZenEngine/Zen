@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
+using System.Text.Json.Nodes;
 using ZenEditor.Core.Assets;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -72,7 +74,7 @@ namespace ZenEditor.Prefab.Cook
         /// </summary>
         public static AssetCookResult CookMerged(
             PrefabMergeResult merged, AssetFileHeader source, AssetCookContext context, TypeRegistry registry, string kindLabel,
-            LevelSettings? level = null)
+            LevelSettings? level = null, LevelPartitionInput? partition = null)
         {
             if (!NativePrefabCook.IsAvailable(out string? error))
             {
@@ -122,6 +124,19 @@ namespace ZenEditor.Prefab.Cook
                 // native cook が吐いたタグ付きバイナリを ZPRB で包む(ロード時の version
                 // 照合=fail-loud。他の product と同じ保証)。封筒の SchemaVersion も layout ハッシュへ統一。
                 byte[] entities = File.ReadAllBytes(binaryPath);
+                byte[] manifest = Array.Empty<byte>();
+                HashSet<AssetId> streamedOnly = new(); // セルだけが使う資産(ImportMap で Streaming = 自動では読まない)
+                if (level != null && partition is { Settings.Enabled: true })
+                {
+                    // World Partition(Docs/Design/WorldPartition.md §14.2): 常時常駐の列とセルの目録へ分ける(判定はネイティブで 1 回)。
+                    AssetCookResult? failed = PartitionLevel(binaryPath, tempDirectory, dependencies, merged.Roots, registry, partition, context,
+                        out entities, out manifest, out string[] partitionWarnings, out streamedOnly);
+                    if (failed != null)
+                    {
+                        return failed;
+                    }
+                    warnings = partitionWarnings;
+                }
                 byte[] payload;
                 uint schemaVersion;
                 if (level != null)
@@ -132,6 +147,7 @@ namespace ZenEditor.Prefab.Cook
                         DefaultExperienceChoice = (byte)level.Experience,
                     };
                     product.Entities.AddRange(entities);
+                    product.Partition.AddRange(manifest);
                     payload = product.Build();
                     schemaVersion = ZenEditor.Generated.Cpp.LevelProductWriter.ProductVersion;
                 }
@@ -152,7 +168,7 @@ namespace ZenEditor.Prefab.Cook
                 // ★ 参照アセットをコンテナの ImportMap へ宣言する(cooked=Hard)。ランタイムの汎用ローダが
                 //   これを見て被参照アセットを自動ロードし、ホットリロードの逆引き(DetachDependents)も効く。
                 //   参照の使われ方(ZNPROPERTY(FullMipResidency) 等)も行へ書く = ランタイムは依存解決の時点で要求を出す。
-                header.Imports.AddRange(dependencies.Select(d => new AssetImport(d, AssetRefKind.Hard)
+                header.Imports.AddRange(dependencies.Select(d => new AssetImport(d, streamedOnly.Contains(d) ? AssetRefKind.Streaming : AssetRefKind.Hard)
                 {
                     Usage = referenceUsages.TryGetValue(d, out AssetRefUsage usage) ? usage : AssetRefUsage.None,
                 }));
@@ -184,6 +200,162 @@ namespace ZenEditor.Prefab.Cook
             }
         }
 
+        /// <summary>
+        /// 格子の既定(レベルの cellSize S から): 細かい格子 = S・ロード距離 2S / 粗い格子 = 4S・ロード距離 6S。
+        /// 試験の初期値で、予算から決めた値ではない(Docs/Design/WorldPartition.md §14.1)。
+        /// </summary>
+        private static JsonArray DefaultGrids(WorldPartitionLevelSettings settings)
+        {
+            double s = Math.Max(settings.CellSize, 1.0);
+            return new JsonArray(
+                new JsonObject { ["name"] = "Main", ["cellSize"] = s, ["loadingRange"] = 2 * s, ["block"] = true },
+                new JsonObject { ["name"] = "Large", ["cellSize"] = 4 * s, ["loadingRange"] = 6 * s, ["block"] = false });
+        }
+
+        private static AssetCookResult? PartitionLevel(string cookedPath, string tempDirectory, IReadOnlyList<AssetId> dependencies,
+            IReadOnlyList<Entity> roots, TypeRegistry registry, LevelPartitionInput partition, AssetCookContext context,
+            out byte[] entities, out byte[] manifest, out string[] warnings, out HashSet<AssetId> streamedOnly)
+        {
+            entities = Array.Empty<byte>();
+            manifest = Array.Empty<byte>();
+            warnings = Array.Empty<string>();
+            streamedOnly = new HashSet<AssetId>();
+            // まとまり(ルート)ごとの参照資産(子孫・スクリプトの値を含む。PrefabJsonWriter と同じ集め方)。
+            // ルートの id = cooked の local id(PrefabJsonWriter と同じ「親 → 子の通し番号」。1 から)。
+            var rootAssets = new JsonArray();
+            ulong nextLocalId = 1;
+            static ulong SubtreeSize(Entity entity)
+            {
+                ulong size = 1;
+                foreach (Entity child in entity.Children)
+                {
+                    size += SubtreeSize(child);
+                }
+                return size;
+            }
+            // 依存の閉包(マテリアル → テクスチャ …)を cook で平らにする = 実行時はセルの準備で 1 回にまとめて要求できる
+            // (読んでから次の依存を知る、の往復を無くす。WorldPartition.md §15.5)。閉包はソース資産の ImportMap(Hard)を辿る。
+            // これは「まとめて要求する一覧」で、取りこぼしても実行時の依存の展開(fan-out)が正しさを保つ。
+            var closureCache = new Dictionary<AssetId, List<AssetId>>();
+            List<AssetId> ClosureOf(AssetId id)
+            {
+                if (closureCache.TryGetValue(id, out List<AssetId>? cached))
+                {
+                    return cached;
+                }
+                var result = new List<AssetId>();
+                closureCache[id] = result; // 循環の保険(途中の結果を返す)
+                string? path = context.DependencyPathResolver?.Invoke(id);
+                if (!string.IsNullOrEmpty(path) && AssetFile.TryReadHeader(path, out AssetFileHeader header))
+                {
+                    foreach (AssetImport import in header.Imports)
+                    {
+                        if (import.Kind != AssetRefKind.Hard || !import.Id.IsValid || result.Contains(import.Id))
+                        {
+                            continue;
+                        }
+                        result.Add(import.Id);
+                        foreach (AssetId nested in ClosureOf(import.Id))
+                        {
+                            if (!result.Contains(nested))
+                            {
+                                result.Add(nested);
+                            }
+                        }
+                    }
+                }
+                return result;
+            }
+            foreach (Entity root in roots)
+            {
+                var assets = new JsonArray();
+                var seen = new HashSet<AssetId>();
+                foreach (AssetId direct in PrefabJsonWriter.CollectAssetReferenceUsages(new[] { root }, registry).Keys)
+                {
+                    foreach (AssetId id in ClosureOf(direct).Prepend(direct))
+                    {
+                        if (seen.Add(id))
+                        {
+                            assets.Add(new JsonObject { ["low"] = id.Low, ["high"] = id.High });
+                        }
+                    }
+                }
+                rootAssets.Add(new JsonObject { ["id"] = nextLocalId, ["assets"] = assets });
+                nextLocalId += SubtreeSize(root);
+            }
+            var meshBounds = new JsonArray();
+            foreach (AssetId dependency in dependencies)
+            {
+                if (partition.BoundsOf(dependency, context) is not { } bounds)
+                {
+                    continue; // メッシュでない / 要約が無い(cook は位置の点で数える)
+                }
+                meshBounds.Add(new JsonObject
+                {
+                    ["low"] = dependency.Low,
+                    ["high"] = dependency.High,
+                    ["min"] = new JsonArray(bounds.Min.X, bounds.Min.Y, bounds.Min.Z),
+                    ["max"] = new JsonArray(bounds.Max.X, bounds.Max.Y, bounds.Max.Z),
+                });
+            }
+            var settingsJson = new JsonObject
+            {
+                ["originX"] = partition.Settings.OriginX,
+                ["originZ"] = partition.Settings.OriginZ,
+                ["staticGeometry"] = true,
+                ["grids"] = DefaultGrids(partition.Settings),
+                ["meshBounds"] = meshBounds,
+                ["rootAssets"] = rootAssets,
+            };
+            string settingsPath = Path.Combine(tempDirectory, "partition.json");
+            string entitiesPath = Path.Combine(tempDirectory, "always.bin");
+            string manifestPath = Path.Combine(tempDirectory, "partition.bin");
+            string reportPath = Path.Combine(tempDirectory, "partition-report.json");
+            File.WriteAllText(settingsPath, settingsJson.ToJsonString());
+            int code = NativePrefabCook.ZenPartitionLevel(cookedPath, settingsPath, entitiesPath, manifestPath, reportPath);
+            // レポートは cook の産物の隣に残す(常時常駐にした理由を全件見られる)。
+            if (File.Exists(reportPath))
+            {
+                try { File.Copy(reportPath, context.OutputPath + ".partition.json", overwrite: true); } catch (IOException) { }
+            }
+            if (code != 0)
+            {
+                string detail = File.Exists(reportPath) ? File.ReadAllText(reportPath) : string.Empty;
+                return AssetCookResult.Fail($"ZenPartitionLevel failed (code {code}). {detail}");
+            }
+            entities = File.ReadAllBytes(entitiesPath);
+            manifest = File.ReadAllBytes(manifestPath);
+            if (JsonNode.Parse(File.ReadAllText(reportPath)) is JsonObject report)
+            {
+                // 常時常駐の個体が使う資産は Hard のまま。残り(セルだけが使う資産)は Streaming。
+                var hard = new HashSet<AssetId>();
+                if (report["alwaysLoadedDependencies"] is JsonArray always)
+                {
+                    foreach (JsonNode? node in always)
+                    {
+                        if (node is JsonObject g)
+                        {
+                            hard.Add(new AssetId((ulong)g["low"]!, (ulong)g["high"]!));
+                        }
+                    }
+                }
+                foreach (AssetId id in dependencies)
+                {
+                    if (!hard.Contains(id))
+                    {
+                        streamedOnly.Add(id);
+                    }
+                }
+                int alwaysLoaded = report["alwaysLoaded"] is JsonArray list ? list.Count : 0;
+                warnings = new[]
+                {
+                    $"World Partition: cells {report["cells"]}, static instances {report["staticInstances"]}, entity chunk roots {report["entityChunkRoots"]}, " +
+                    $"always loaded {alwaysLoaded} (reasons: {Path.GetFileName(context.OutputPath)}.partition.json)",
+                };
+            }
+            return null;
+        }
+
         private static string DescribeCode(int code) => code switch
         {
             1 => "invalid arguments",
@@ -204,11 +376,13 @@ namespace ZenEditor.Prefab.Cook
     public sealed class LevelCooker : AssetCooker<LevelAsset>
     {
         private readonly IPrefabSource _source;
+        private readonly IAssetTypeRegistry _types;
         private readonly EntityFactory _entities;
 
         public LevelCooker(IAssetTypeRegistry types, IPrefabSource source, EntityFactory entities)
             : base(types)
         {
+            _types = types;
             _source = source;
             _entities = entities;
         }
@@ -230,8 +404,44 @@ namespace ZenEditor.Prefab.Cook
                 asset,
                 () => new EntityId(++next),
                 () => new ComponentId(++next));
+            var partition = new LevelPartitionInput(WorldPartitionLevelSettings.Read(asset), new AssetSerializer(_types));
             return EntityAssetCookCore.CookMerged(
-                merged, source, context, _entities.Registry, "Level", LevelSettingsExtension.Read(asset));
+                merged, source, context, _entities.Registry, "Level", LevelSettingsExtension.Read(asset), partition);
+        }
+    }
+
+    /// <summary>
+    /// レベルの分割の入力(設定 + メッシュの bounds の引き方)。bounds はメッシュの要約から読み、読んだメッシュは
+    /// cook の依存として記録する(bounds が変われば所属が変わる = 再 cook が要る)。
+    /// </summary>
+    public sealed class LevelPartitionInput
+    {
+        private static readonly AssetTypeId s_staticMesh = AssetTypeId.Hash("Zen.StaticMesh");
+        private readonly AssetSerializer _serializer;
+
+        public LevelPartitionInput(WorldPartitionLevelSettings settings, AssetSerializer serializer)
+        {
+            Settings = settings;
+            _serializer = serializer;
+        }
+
+        public WorldPartitionLevelSettings Settings { get; }
+
+        public (Vector3 Min, Vector3 Max)? BoundsOf(AssetId id, AssetCookContext context)
+        {
+            // 型はヘッダだけで見る(メッシュ以外は開かない = 依存にも記録しない)。
+            string? path = context.DependencyPathResolver?.Invoke(id);
+            if (string.IsNullOrEmpty(path) || !AssetFile.TryReadHeader(path, out AssetFileHeader header) || header.AssetTypeId != s_staticMesh)
+            {
+                return null;
+            }
+            string? opened = context.OpenDependencySource(id);
+            if (opened == null || _serializer.Read(opened) is not IAssetLocalBounds bounds
+                || !bounds.TryGetLocalBounds(out Vector3 min, out Vector3 max))
+            {
+                return null;
+            }
+            return (min, max);
         }
     }
 }

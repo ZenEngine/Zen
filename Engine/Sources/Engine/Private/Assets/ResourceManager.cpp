@@ -1,6 +1,8 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Tasks/ThreadPool.h>
+#include <ZnIo/IoService.h>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -46,6 +48,11 @@ namespace zen
 			std::vector<ImportUsage> importUsages{}; // ImportMap 行の使われ方(宣言のあるものだけ)
 			bool failed{ false };
 			LoadFailure failure{ LoadFailure::None }; // failed=true の理由(ログ用)
+			// I/O の段(worker が書き、I/O の完了通知 → readable キュー経由で decode の段が読む。mutex が順序を作る)。
+			std::optional<AssetFileHeader> header{};
+			ProductStorage payload{};
+			IoRequestHandle read{};  // 読み込み中の要求(完了したら手放す)
+			bool readFailed{ false };
 			std::atomic<bool> started{ false }; // GetState の Queued/Loading 区別(観測用のみ)
 
 			// EnsureCpuBulk: 行状態は変えず、decode 結果を正本へ AdoptBulk する特殊アイテム。
@@ -57,6 +64,8 @@ namespace zen
 		std::condition_variable workCv{}; // worker の起床(投入/停止)
 		std::condition_variable doneCv{}; // Wait() の完了到着待ち
 		std::deque<std::shared_ptr<PendingItem>> queued{};
+		std::deque<std::shared_ptr<PendingItem>> readable{}; // payload を読み終えた(decode 待ち)
+		uint32_t readsInFlight{ 0 };                          // IoService へ出して完了していない読み込みの数
 		std::vector<std::shared_ptr<PendingItem>> completed{};
 		bool stop{ false };
 		// ゲームスレッド専用: 発行済み(未適用)の guid → 最新 item(重複発行防止+GetState 観測)。
@@ -64,80 +73,137 @@ namespace zen
 		// ゲームスレッド専用: bulk 再取得の in-flight(通常ロードと独立に共有する)。
 		std::unordered_map<Guid, std::shared_ptr<PendingItem>> bulkInFlight{};
 		std::thread thread{};
+		// payload の読み込み(I/O)。ヘッダを読んだ資産の payload の範囲を IoService へ出し、複数を同時に読む
+		// (DirectStorage の有無は IoService の backend が吸収する。今は FileSystem のワーカー読み)。decode は thread 1 本のまま。
+		std::unique_ptr<ThreadPool> ioPool{};
+		std::unique_ptr<IoService> io{};
 	};
+
+	namespace
+	{
+		// 同時に読む payload の上限(メモリの山を抑える。読み終えたものから decode する)。
+		constexpr uint32_t kMaxReadsInFlight{ 16 };
+		constexpr uint32_t kIoWorkers{ 4 };
+	}
 
 	ResourceManager::ResourceManager()
 		: _async{ std::make_unique<AsyncLoadState>() }
 	{
+		_async->ioPool = std::make_unique<ThreadPool>(ThreadPoolDesc{ .workerCount = kIoWorkers });
+		_async->io = std::make_unique<IoService>(IoServiceDesc{ .ioWorkerPool = _async->ioPool.get() });
 		_async->thread = std::thread([this]
 			{
 				AsyncLoadState& async{ *_async };
-				for (;;)
+				const auto findFactory = [this](const AssetTypeId typeId) -> ResourceFactoryFn
 				{
-					std::shared_ptr<AsyncLoadState::PendingItem> item{};
+					const std::scoped_lock factoryLock{ _factoryMutex };
+					const auto it{ _factories.find(typeId) };
+					return it != _factories.end() ? it->second : nullptr;
+				};
+				// decode: factory → LoadProduct(payload は I/O の段が読み終えている)。レジストリ/行には触らない
+				// (適用・遷移はゲームスレッドの PumpLoads)。失敗は段階を分類して残す(PumpLoads が理由付きで即時ログ)。
+				const auto decode = [&](AsyncLoadState::PendingItem& item)
+				{
+					std::unique_ptr<Resource> resource{};
+					if (!item.header)
 					{
-						std::unique_lock lock{ async.mutex };
-						async.workCv.wait(lock, [&] { return async.stop || !async.queued.empty(); });
-						if (async.stop)
-						{
-							return;
-						}
-						item = std::move(async.queued.front());
-						async.queued.pop_front();
+						item.failure = AsyncLoadState::LoadFailure::HeaderUnreadable;
 					}
-					item->started.store(true, std::memory_order_relaxed);
-
-					// decode: ヘッダ→factory→payload→LoadProduct。レジストリ/行には触らない
-					// (適用・遷移はゲームスレッドの PumpLoads)。失敗は段階を分類して残す
-					// (PumpLoads が理由付きで即時ログ=「10 秒後の stall 警告まで無言」を作らない)。
-					const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(item->path.c_str()) };
-					ResourceFactoryFn factory{ nullptr };
-					if (header)
+					else if (const ResourceFactoryFn factory{ findFactory(item.header->assetTypeId) }; factory == nullptr)
 					{
-						const std::scoped_lock factoryLock{ _factoryMutex };
-						if (const auto it{ _factories.find(header->assetTypeId) }; it != _factories.end())
-						{
-							factory = it->second;
-						}
+						item.failure = AsyncLoadState::LoadFailure::NoFactory;
 					}
-					std::unique_ptr<Resource> resource{ factory != nullptr ? factory() : nullptr };
-					ProductStorage payload{};
-					if (!header)
+					else if (item.readFailed)
 					{
-						item->failure = AsyncLoadState::LoadFailure::HeaderUnreadable;
-					}
-					else if (!resource)
-					{
-						item->failure = AsyncLoadState::LoadFailure::NoFactory;
-					}
-					else if (!ReadAssetPayload(item->path.c_str(), *header, payload))
-					{
-						item->failure = AsyncLoadState::LoadFailure::PayloadUnreadable;
+						item.failure = AsyncLoadState::LoadFailure::PayloadUnreadable;
 					}
 					else
 					{
-						resource->SetSourceGuid(header->assetGuid.IsValid() ? header->assetGuid : item->guid);
+						resource = factory();
+						resource->SetSourceGuid(item.header->assetGuid.IsValid() ? item.header->assetGuid : item.guid);
 						// payload の所有権は ctx ごと LoadProduct へ渡す(実装が move で奪う=view の裏付け)。
-						ResourceLoadContext loadCtx{ std::move(payload), *header, item->path.c_str() };
+						ResourceLoadContext loadCtx{ std::move(item.payload), *item.header, item.path.c_str() };
 						if (resource->LoadProduct(loadCtx))
 						{
-							item->decoded = std::move(resource);
-							item->hardImports = header->HardImportGuids(); // fan-out は Hard 参照のみ
-							for (const AssetImportRow& row : header->imports)
+							item.decoded = std::move(resource);
+							item.hardImports = item.header->HardImportGuids(); // fan-out は Hard 参照のみ
+							for (const AssetImportRow& row : item.header->imports)
 							{
 								if (row.usage != AssetRefUsage::None)
 								{
-									item->importUsages.push_back({ .guid = row.guid, .usage = row.usage, .kind = row.kind });
+									item.importUsages.push_back({ .guid = row.guid, .usage = row.usage, .kind = row.kind });
 								}
 							}
 						}
 						else
 						{
-							item->failure = AsyncLoadState::LoadFailure::DecodeFailed;
+							item.failure = AsyncLoadState::LoadFailure::DecodeFailed;
 						}
 					}
-					item->failed = (item->decoded == nullptr);
-
+					item.failed = (item.decoded == nullptr);
+					item.read = IoRequestHandle{}; // 完了した要求を手放す(完了通知の捕捉との循環を切る)
+				};
+				for (;;)
+				{
+					std::shared_ptr<AsyncLoadState::PendingItem> item{};
+					bool readDone{ false };
+					{
+						std::unique_lock lock{ async.mutex };
+						async.workCv.wait(lock, [&]
+							{
+								return async.stop || !async.readable.empty()
+									|| (!async.queued.empty() && async.readsInFlight < kMaxReadsInFlight);
+							});
+						if (async.stop)
+						{
+							return;
+						}
+						// 読み終えたもの(decode)が先 = 読み込みの山の間も完成が進む。
+						if (!async.readable.empty())
+						{
+							item = std::move(async.readable.front());
+							async.readable.pop_front();
+							readDone = true;
+						}
+						else
+						{
+							item = std::move(async.queued.front());
+							async.queued.pop_front();
+						}
+					}
+					if (!readDone)
+					{
+						item->started.store(true, std::memory_order_relaxed);
+						// ヘッダは小さいのでここで読む。payload は IoService へ出し、読み終えたら readable へ戻ってくる。
+						item->header = ReadAssetFileHeader(item->path.c_str());
+						const bool canRead{ item->header && findFactory(item->header->assetTypeId) != nullptr };
+						if (canRead && item->header->payloadLength > 0)
+						{
+							const uint64_t length{ item->header->payloadLength };
+							item->payload = ProductStorage::Allocate(static_cast<size_t>(length));
+							IoRequest request{};
+							request.source = IoSource{ Path{ StringView{ item->path.c_str() } }, item->header->payloadOffset, length };
+							request.destination = IoDestination{ IoDestinationType::CpuMemory, item->payload.MutableBytes().data(), length };
+							{
+								const std::scoped_lock lock{ async.mutex };
+								++async.readsInFlight;
+							}
+							item->read = async.io->Read(request);
+							AsyncLoadState* const state{ &async };
+							item->read.OnCompleted([state, item, length](const IoResult& result)
+								{
+									item->readFailed = !result.Succeeded() || result.bytesRead != length;
+									{
+										const std::scoped_lock lock{ state->mutex };
+										--state->readsInFlight;
+										state->readable.push_back(item);
+									}
+									state->workCv.notify_all();
+								});
+							continue;
+						}
+					}
+					decode(*item);
 					{
 						const std::scoped_lock lock{ async.mutex };
 						async.completed.push_back(std::move(item));
@@ -160,6 +226,16 @@ namespace zen
 		if (_async->thread.joinable())
 		{
 			_async->thread.join();
+		}
+		// 読み込み中の payload の I/O を畳む(完了通知は async の mutex / キューへ触るので、async より先に止める)。
+		_async->ioPool->Shutdown();
+		{
+			const std::scoped_lock lock{ _async->mutex };
+			for (const std::shared_ptr<AsyncLoadState::PendingItem>& item : _async->readable)
+			{
+				item->read = IoRequestHandle{}; // 完了通知の捕捉(item)との循環を切る
+			}
+			_async->readable.clear();
 		}
 
 		// 未完了リクエストの waiters(shared_ptr)は行ごと破棄される(Wait 不可は Request 側の契約)。
@@ -549,6 +625,106 @@ namespace zen
 	void ResourceManager::RemoveFailedListener(uint32_t token)
 	{
 		std::erase_if(_failedListeners, [token](const auto& entry) { return entry.first == token; });
+	}
+
+	uint32_t ResourceManager::AddUnloadListener(ResourceReadyFn listener)
+	{
+		const uint32_t token{ _nextListenerToken++ };
+		_unloadListeners.emplace_back(token, std::move(listener));
+		return token;
+	}
+
+	void ResourceManager::RemoveUnloadListener(uint32_t token)
+	{
+		std::erase_if(_unloadListeners, [token](const auto& entry) { return entry.first == token; });
+	}
+
+	void ResourceManager::CollectHardClosure(const Guid& id, std::vector<Guid>& outClosure) const
+	{
+		std::vector<Guid> frontier{ id };
+		while (!frontier.empty())
+		{
+			const Guid current{ frontier.back() };
+			frontier.pop_back();
+			const auto imports{ _imports.find(current) };
+			if (imports == _imports.end())
+			{
+				continue;
+			}
+			for (const Guid& imported : imports->second)
+			{
+				if (imported != id && std::find(outClosure.begin(), outClosure.end(), imported) == outClosure.end())
+				{
+					outClosure.push_back(imported);
+					frontier.push_back(imported);
+				}
+			}
+		}
+	}
+
+	std::vector<ResourceManager::UnloadedEntry> ResourceManager::UnloadUnreferenced(const Span<const Guid> candidates)
+	{
+		std::vector<UnloadedEntry> unloaded{};
+		std::vector<Guid> pending{ candidates.begin(), candidates.end() };
+		// 依存元が先に外れると依存先が外せるようになる = 変化が無くなるまで繰り返す(候補の数で有界)。
+		bool progressed{ true };
+		while (progressed && !pending.empty())
+		{
+			progressed = false;
+			for (size_t index{ 0 }; index < pending.size();)
+			{
+				const Guid id{ pending[index] };
+				const auto canonical{ _resources.find(id) };
+				const auto row{ _rows.find(id) };
+				const bool terminal{ row != _rows.end()
+					&& (row->second.state == ResourceState::ReadyWithHardDeps || row->second.state == ResourceState::FailedDependency) };
+				if (canonical == _resources.end() || !terminal)
+				{
+					pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(index)); // 正本が無い・読み込み中 = 外さない(候補から落とす)
+					continue;
+				}
+				const bool unused{ canonical->second->RefCount() == 0 && row->second.waiters.empty()
+					&& !_dependents.contains(id) && !_linkDependents.contains(id) && !_previousGenerations.contains(id) };
+				if (!unused)
+				{
+					++index; // 依存元が外れた後でもう一度見る
+					continue;
+				}
+				std::vector<Guid> imports{};
+				if (const auto it{ _imports.find(id) }; it != _imports.end())
+				{
+					imports = it->second;
+				}
+				const auto [detached, typeId]{ DetachCanonical(id) }; // 依存先の逆引きもここで外れる
+				Row& state{ row->second };
+				state.state = ResourceState::Unknown;
+				++state.generation; // 走っている decode の結果は世代で捨てる
+				state.pendingHardDeps = 0;
+				state.hardDeps.clear();
+				state.linkPending = false;
+				if (detached)
+				{
+					unloaded.push_back(UnloadedEntry{ ResourceId{ id }, typeId });
+				}
+				pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(index));
+				for (const Guid& imported : imports)
+				{
+					if (std::find(pending.begin(), pending.end(), imported) == pending.end())
+					{
+						pending.push_back(imported);
+					}
+				}
+				progressed = true;
+			}
+		}
+		for (const UnloadedEntry& entry : unloaded)
+		{
+			for (auto& [token, listener] : _unloadListeners)
+			{
+				listener(entry.id, entry.typeId);
+			}
+		}
+		return unloaded;
 	}
 
 	void ResourceManager::QueueLoad(const Guid& id)

@@ -1,5 +1,7 @@
 #include "ShaderBinaryWriter.h"
 
+#include "AtomicFileWrite.h"
+
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -57,19 +59,14 @@ namespace zen::shader_compiler
 		header.reflectionJsonSize = static_cast<uint64_t>(reflectionJson.size());
 		header.bytecodeSize = static_cast<uint64_t>(bytecode.size());
 
-		std::ofstream output{ outputPath, std::ios::binary | std::ios::trunc };
-		if (!output)
+		// 1 つのバッファに組んでから一時ファイル経由で置き換える(書きかけを残さない。AtomicFileWrite.h)。
+		std::string packed{};
+		packed.reserve(sizeof(header) + reflectionJson.size() + bytecode.size());
+		packed.append(reinterpret_cast<const char*>(&header), sizeof(header));
+		packed.append(reflectionJson.data(), reflectionJson.size());
+		packed.append(bytecode.data(), bytecode.size());
+		if (!WriteFileAtomically(outputPath, packed))
 		{
-			std::cerr << "[error] Failed to open output file: " << outputPath << "\n";
-			return false;
-		}
-
-		output.write(reinterpret_cast<const char*>(&header), sizeof(header));
-		output.write(reflectionJson.data(), static_cast<std::streamsize>(reflectionJson.size()));
-		output.write(bytecode.data(), static_cast<std::streamsize>(bytecode.size()));
-		if (!output)
-		{
-			std::cerr << "[error] Failed to write shader binary: " << outputPath << "\n";
 			return false;
 		}
 

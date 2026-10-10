@@ -68,6 +68,11 @@ namespace zen
 		return SpawnCookedEntities(world, resources, level.CookedEntities(), EntityHandle{}, nullptr, true);
 	}
 
+	PrefabSpawnResult SpawnLevelChunk(World& world, ResourceManager& resources, const Span<const std::byte> cookedEntities)
+	{
+		return SpawnCookedEntities(world, resources, cookedEntities, EntityHandle{}, nullptr, true);
+	}
+
 	namespace
 	{
 	PrefabSpawnResult SpawnCookedEntities(

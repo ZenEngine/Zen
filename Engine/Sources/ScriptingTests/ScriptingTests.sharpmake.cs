@@ -29,6 +29,7 @@ namespace Zen
             conf.AddPrivateDependency<MeshCookProject>(target);
             // ScriptCharacterPhysicsTest が WorldPhysicsAttachment(CharacterVirtual)を駆動する。
             conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
+            conf.AddPrivateDependency<NavigationIntegrationProject>(target); // ScriptNavigationTest(C# のナビ)
             // ScriptSchemaHierarchyTest がスクリプト型 schema(JSON)を読む。
             conf.AddPrivateDependency<JsonProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);

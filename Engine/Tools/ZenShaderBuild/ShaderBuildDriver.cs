@@ -126,6 +126,12 @@ internal static class ShaderBuildDriver
                 // ソースルートを import 解決の検索パスとして渡す(サブフォルダのエントリが
                 // `import A.B.C`(= <root>/A/B/C.slang)を解決できるようにする)。
                 List<string> compilerArgs = [.. job.ToCompilerArguments(), "--search-path", shaderSourceDir];
+                // 失敗・中断で新旧の出力が混ざったまま [skip] されないように: 出力を消し、このジョブのキャッシュも外して
+                // 保存してからコンパイルする(後ろのジョブの失敗やプロセスの強制終了でループが途中で止まっても、
+                // ディスク上のキャッシュに「前の鍵 + 新しい出力」の組が残らない)。成功したらすぐ記録して保存する。
+                job.DeleteOutputs();
+                cache.Remove(job.Id);
+                cache.Save();
                 int exitCode = RunCompiler(compilerArgs, compilerPath);
                 if (exitCode != 0)
                 {
@@ -140,6 +146,7 @@ internal static class ShaderBuildDriver
                     Bytecode = job.BytecodeOutputPath,
                     ShaderBinary = job.ShaderBinaryOutputPath,
                 });
+                cache.Save();
                 ++built;
             }
 

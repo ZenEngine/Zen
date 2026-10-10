@@ -12,6 +12,7 @@
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
+#include <ZnWorldPartition/WorldPartitionSubsystem.h>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -249,6 +250,18 @@ namespace zen
 		}
 		ZEN_LOG(LogStandaloneLevel, Info, u8"--level: {Count} エンティティを実体化しました({Id})",
 			static_cast<uint32_t>(spawned.entities.size()), ToEditorGuidString(*guid).c_str());
+		// 分割したレベル(Docs/Design/WorldPartition.md §14): 上の entities は常時常駐の個体だけ。セルは World Partition が
+		// source(既定 = メインの描画カメラ)の近くだけ出す。
+		if (const Span<const std::byte> partition{ level->PartitionManifest() }; !partition.empty())
+		{
+			WorldPartitionSubsystem* const subsystem{ world.Subsystems().Get<WorldPartitionSubsystem>() };
+			WorldPartitionManifest manifest{};
+			if (subsystem == nullptr || !wp::LoadManifest(partition, manifest) || !subsystem->Load(std::move(manifest)))
+			{
+				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: World Partition の目録を読めません({Id})", ToEditorGuidString(*guid).c_str());
+				return false;
+			}
+		}
 		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。
 		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
 		{

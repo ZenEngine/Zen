@@ -80,6 +80,12 @@ namespace ZenEditor.Prefab
 
             /// <summary>履歴の位置(確定後の AppliedCount)→ その操作が起こした記録の増減。</summary>
             public Dictionary<int, OverrideDelta> Deltas { get; } = new();
+
+            /// <summary>
+            /// 履歴の再生(Undo / Redo / Rollback)で値が戻った派生個体。再生の値は過去の時点のもの(伝播の前のテンプレート値を含みうる)
+            /// なので、記録を戻した後に「今のテンプレート + 記録された上書き」で組み直す(<see cref="Rebase"/>)。
+            /// </summary>
+            public HashSet<EntityId> Replayed { get; } = new();
         }
 
         /// <summary>上書きの記録の増減 1 単位(= 1 Undo エントリぶん)。</summary>
@@ -113,6 +119,7 @@ namespace ZenEditor.Prefab
                 {
                     IUndoRedo history = document.Undo;
                     history.Completed += e => OnHistoryCompleted(history, e);
+                    history.Changed += () => OnHistoryChanged(history);
                 }
             }
             return state;
@@ -249,6 +256,20 @@ namespace ZenEditor.Prefab
                     root.FolderPath = EntityFolderPath.Normalize(instance.FolderPath);
                 }
                 pending.Add((instance, result.Roots.ToList()));
+                // 記録のパスを今の規則へ揃える(読み込みの直後 = 履歴がまだ無い時点。保存時に揃えると、その後の Undo の記録の
+                // パスと食い違う)。合成済みの値で、旧形式の位置の記録が実際に要素へ当たったかを確かめてから移す。
+                if (state.Overrides.TryGetValue(instance.InstanceId, out Dictionary<TargetRef, HashSet<string>>? seeded))
+                {
+                    var components = new Dictionary<TargetRef, ComponentInstance>();
+                    CollectDerivedComponents(result.Roots, components);
+                    foreach ((TargetRef target, HashSet<string> paths) in seeded)
+                    {
+                        if (components.TryGetValue(target, out ComponentInstance? merged))
+                        {
+                            CanonicalizePaths(paths, merged.Type, merged.Values);
+                        }
+                    }
+                }
             }
             // 同じ親への配置は同時に挿せるようになる(親が同じ)ので、1 巡ぶんを保存位置の昇順に挿す = 記録の順
             // (作った順)と兄弟の並びが違っていても、保存前の並びに戻る。
@@ -495,6 +516,17 @@ namespace ZenEditor.Prefab
 
             // ① 値の上書き = **記録されているパスの現在値**(葉の粒度)。値がテンプレートと同じでも上書きは上書き。
             DocumentState state = State(document);
+            // 前回保存した記録(宛先が解決できない上書きを値ごと持ち越すため)。キーは記録どおりのパスと、今の規則へ揃えたパスの両方。
+            var previousRecords = new Dictionary<(TargetRef, string), PropertyOverrideRecord>();
+            foreach (PropertyOverrideRecord previous in instance.Properties)
+            {
+                previousRecords.TryAdd((previous.Target, previous.Field), previous);
+                if (liveComponents.TryGetValue(previous.Target, out ComponentInstance? owner)
+                    && FieldPath.Canonicalize(_entities.Registry, owner.Type, previous.Field) is { } canonical)
+                {
+                    previousRecords.TryAdd((previous.Target, canonical), previous);
+                }
+            }
             state.Detached.TryGetValue(instance.InstanceId, out HashSet<TargetRef>? detached);
             foreach ((TargetRef target, ComponentInstance live) in liveComponents)
             {
@@ -503,6 +535,7 @@ namespace ZenEditor.Prefab
                     continue; // テンプレートに無い = 追加コンポーネント(② で拾う)
                 }
                 HashSet<string> paths = PathsOf(state, instance.InstanceId, target);
+                CanonicalizePaths(paths, live.Type, live.Values);
                 // 記録を通らなかった編集を拾い足す(足すだけ)。削除から戻って未だ追い付いていない個体は、値が今の基準に
                 // 対応していないので比べない(比べるとテンプレート側の変更ぶんが上書きとして焼き付く)。
                 if (detached == null || !liveOwners.TryGetValue(target, out TargetRef liveOwner) || !detached.Contains(liveOwner))
@@ -513,11 +546,18 @@ namespace ZenEditor.Prefab
                         paths.Add(over.Path);
                     }
                 }
+                CanonicalizePaths(paths, live.Type, live.Values);
                 foreach (string path in paths.OrderBy(p => p, StringComparer.Ordinal))
                 {
                     if (!FieldPath.TryGet(_entities.Registry, live.Type, live.Values, path, out PropertyValue value, out _))
                     {
-                        continue; // 宛先が消えた(配列が縮んだ等)。記録は残す = 構造が戻れば再び効く
+                        // 宛先が消えた(型が変わった等)。前回保存した記録をそのまま持ち越す(値ごと保存し続ける)= 構造が戻れば再び効く。
+                        // ここで落とすと、テンプレート側を一時的に変えただけで上書きの値が保存から消え、戻しても復元できない。
+                        if (previousRecords.TryGetValue((target, path), out PropertyOverrideRecord? unresolved))
+                        {
+                            captured.Properties.Add(unresolved);
+                        }
+                        continue;
                     }
                     captured.Properties.Add(new PropertyOverrideRecord
                     {
@@ -800,6 +840,53 @@ namespace ZenEditor.Prefab
             return paths;
         }
 
+        /// <summary>
+        /// 記録のパスを今の規則の形へ揃える(alias → 現行名、固定スロットでない配列の要素 → 配列全体)。配列全体の上書きの内側の記録は
+        /// 外側に含まれるので落とす。旧形式の <c>_items[0]</c>(長さが同じ配列を位置で上書きしていた)は、読み込んだ見た目のまま
+        /// 配列全体の上書きへ移る(以後テンプレートの配列の変更はこのインスタンスへ届かない = 位置で別の要素へ当たるよりは安全)。
+        /// 解決できないパス(宛先が消えた)はそのまま残す(保存で持ち越す)。
+        /// </summary>
+        private void CanonicalizePaths(HashSet<string> paths, ZnClass type, StructValue values)
+        {
+            foreach (string path in paths.ToList())
+            {
+                // 宛先が今の値で解決できる記録だけを移す(旧形式の `_items[2]` がテンプレートの縮んだ配列に当たらなかったなら、
+                // 配列全体へ移すと上書きの値が消える = 移さずに残し、保存で値ごと持ち越す)。
+                if (FieldPath.Canonicalize(_entities.Registry, type, path) is { } canonical && canonical != path
+                    && FieldPath.TryGet(_entities.Registry, type, values, path, out _, out _))
+                {
+                    paths.Remove(path);
+                    paths.Add(canonical);
+                }
+            }
+            foreach (string path in paths.ToList())
+            {
+                // 内側の記録を外側(配列全体など)へ吸収する。ただし今の値に当たらない記録は吸収しない(外側へ移したものとは
+                // 別の値を持っている = 保存で前回の記録として値ごと持ち越す)。
+                if (paths.Any(other => other != path && FieldPath.IsSameOrInside(path, other))
+                    && FieldPath.TryGet(_entities.Registry, type, values, path, out _, out _))
+                {
+                    paths.Remove(path);
+                }
+            }
+        }
+
+        /// <summary>合成した木の派生コンポーネント(定義元の TargetRef → コンポーネント)。</summary>
+        private static void CollectDerivedComponents(IEnumerable<Entity> entities, Dictionary<TargetRef, ComponentInstance> components)
+        {
+            foreach (Entity entity in entities)
+            {
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    if (component.DerivedFrom is PrefabLink link)
+                    {
+                        components.TryAdd(link.Target, component);
+                    }
+                }
+                CollectDerivedComponents(entity.Children, components);
+            }
+        }
+
         private static void SeedOverrides(DocumentState state, PrefabInstanceRecord instance)
         {
             foreach (PropertyOverrideRecord over in instance.Properties)
@@ -820,7 +907,7 @@ namespace ZenEditor.Prefab
         /// <summary>
         /// 上書きを外す("Revert to Prefab")。<paramref name="writeBack"/> は値をテンプレート値へ書き戻す本体で、
         /// 呼び出し側(詳細パネル)が持つ ── 値の書き込みは Undo に載るので、記録の増減もその Undo エントリへ結び付く。
-        /// 値が既にテンプレートと同じで書き込みが起きなかった場合は、記録だけが外れる(その分は Undo に載らない)。
+        /// 値が既にテンプレートと同じで書き込みが起きなかった場合は、記録だけを外す 1 操作("Revert to Prefab")を履歴に積む。
         /// </summary>
         public void Revert(EntityDocument document, PrefabLink component, string path, Action writeBack)
         {
@@ -837,11 +924,41 @@ namespace ZenEditor.Prefab
                 }
             }
 
-            int appliedBefore = document.Undo.AppliedCount;
-            writeBack();
-            if (document.Undo.AppliedCount == appliedBefore)
+            // 外す前の上書きの値(記録だけが外れる Revert を Undo したとき、その値へ戻すため。値はその後の伝播で
+            // テンプレートの値へ揃えられている可能性がある)。
+            List<(string Path, PropertyValue Value)> removedValues = new();
+            (Entity Entity, ComponentInstance Component)? owner = FindDerivedComponent(document, component);
+            if (removed && owner is { } found)
             {
-                state.Pending = new OverrideDelta(); // 書き込みが起きなかった = 結び付ける Undo エントリが無い
+                foreach ((ulong instanceId, TargetRef target, string recorded) in state.Pending.Removed)
+                {
+                    if (instanceId != component.InstanceId || target != component.Target)
+                    {
+                        continue;
+                    }
+                    if (FieldPath.TryGet(_entities.Registry, found.Component.Type, found.Component.Values, recorded, out PropertyValue value, out _))
+                    {
+                        removedValues.Add((recorded, value.Clone()));
+                    }
+                }
+            }
+
+            int appliedBefore = document.Undo.AppliedCount;
+            uint revisionBefore = document.Revision;
+            writeBack();
+            bool wrote = document.Undo.AppliedCount != appliedBefore || document.Revision != revisionBefore;
+            if (!wrote && removed)
+            {
+                // 値が既にテンプレートと同じで書き込みが起きなかった。記録だけが外れたが、これも文書の変更(保存内容が変わる)
+                // なので、未保存にし、Undo できる 1 操作として履歴に積む(トランザクションの中ならその単位へ入る = 空の記録として
+                // 消えない)。積むと履歴の Completed が出るので、記録の増減(Pending)はその位置へ結び付き、ライブ伝播も走る。
+                // Undo は外す前の上書きの値へ戻す(その間の伝播で値がテンプレートへ揃っていても、上書きの値が戻る)。
+                document.MarkDirty();
+                document.Undo.Record(new RevertRecordChange(this, document, component, removedValues));
+            }
+            else if (!wrote)
+            {
+                state.Pending = new OverrideDelta(); // 何も変わっていない
             }
             if (removed)
             {
@@ -849,12 +966,117 @@ namespace ZenEditor.Prefab
             }
         }
 
+        /// <summary>
+        /// 値を書かなかった Revert(記録だけが外れる)の履歴の 1 操作。値の書き戻しは再生の本体で(同じ単位の他の変更と
+        /// 再生の順序どおりに)行い、文書の観測者への通知(派生の変更)だけを再生後の通知(<see cref="IUndoChangeNotification"/>)へ
+        /// 分ける ── 観測者の例外を「モデルの復元失敗」として履歴を止めない。通知は Completed(記録の戻し → Rebase)より先に来る。
+        /// </summary>
+        private sealed class RevertRecordChange(
+            PrefabLevelExtension owner, EntityDocument document, PrefabLink component,
+            IReadOnlyList<(string Path, PropertyValue Value)> removedValues)
+            : IUndoChange, IUndoChangeNotification
+        {
+            /// <summary>直前の再生で書いた値(通知で観測者へ出すまでの間だけ持つ)。</summary>
+            private SetComponentValuesChange? _replayed;
+
+            public string Label => "Revert to Prefab";
+            public bool AffectsContent => true;
+
+            public void Undo()
+            {
+                // 外す前の上書きの値へ戻す(その間の伝播で値がテンプレートへ揃っていても、上書きの値が戻る)。
+                document.MarkDirty();
+                _replayed = owner.ApplyValuesSilently(document, component, removedValues.Select(v => (v.Path, (PropertyValue?)v.Value)));
+            }
+
+            public void Redo()
+            {
+                document.MarkDirty();
+                _replayed = owner.ApplyValuesSilently(document, component,
+                    removedValues.Select(v => (v.Path, owner.TemplateValueAt(document, component, v.Path))));
+            }
+
+            public void NotifyApplied(UndoOrigin origin)
+            {
+                if (_replayed is { } replayed)
+                {
+                    _replayed = null;
+                    document.PublishDerivedChanges(new ISceneChange[] { replayed });
+                }
+            }
+        }
+
+        /// <summary>派生コンポーネント(インスタンスと定義元の TargetRef)を文書から探す。</summary>
+        private static (Entity Entity, ComponentInstance Component)? FindDerivedComponent(EntityDocument document, PrefabLink component)
+        {
+            foreach (Entity entity in document.Index.Entities)
+            {
+                foreach (ComponentInstance candidate in entity.Components)
+                {
+                    if (candidate.DerivedFrom is PrefabLink link && link.InstanceId == component.InstanceId && link.Target == component.Target)
+                    {
+                        return (entity, candidate);
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>今のテンプレートでのパスの値(無ければ null)。</summary>
+        private PropertyValue? TemplateValueAt(EntityDocument document, PrefabLink component, string path) =>
+            State(document).Baselines.TryGetValue(component.InstanceId, out BaselineSnapshot? baseline)
+            && baseline.Components.TryGetValue(component.Target, out ComponentInstance? template)
+            && FieldPath.TryGet(_entities.Registry, template.Type, template.Values, path, out PropertyValue value, out _)
+                ? value.Clone()
+                : null;
+
+        /// <summary>
+        /// 派生コンポーネントのパスへ値を書く(Undo に積まない・観測者へはまだ通知しない)。書いた変更を返す(書かなければ null)。
+        /// 値が null のパスは触らない。
+        /// </summary>
+        private SetComponentValuesChange? ApplyValuesSilently(
+            EntityDocument document, PrefabLink component, IEnumerable<(string Path, PropertyValue? Value)> values)
+        {
+            if (FindDerivedComponent(document, component) is not { } found)
+            {
+                return null;
+            }
+            var next = (StructValue)found.Component.Values.Clone();
+            bool changed = false;
+            foreach ((string path, PropertyValue? value) in values)
+            {
+                if (value != null && FieldPath.TrySet(_entities.Registry, found.Component.Type, next, path, value.Clone()))
+                {
+                    changed = true;
+                }
+            }
+            if (!changed || PropertyValueComparer.Equal(next, found.Component.Values))
+            {
+                return null;
+            }
+            var change = new SetComponentValuesChange(found.Entity.Id, found.Component, next);
+            change.Apply(document);
+            return change;
+        }
+
         private void OnDocumentChanged(EntityDocument document, SceneChangeBatch batch)
         {
-            if (!batch.FromDerived) // 伝播そのもの(テンプレート由来の変更)は上書きではない
+            if (batch.FromDerived) // 伝播そのもの(テンプレート由来の変更)は上書きではない
             {
-                RecordEdits(document, batch.Changes.Select(change => change.Entity).ToList());
+                return;
             }
+            if (batch.FromHistory)
+            {
+                // 履歴の再生は新しい編集ではない: 値は過去の時点のもの(伝播の前のテンプレート値を含みうる)なので、今の基準との差を
+                // 上書きとして拾うと、編集していないフィールドまで上書きとして焼き付く。記録は Completed で履歴の増減から戻し、
+                // 値はそのあと今のテンプレート + 記録で組み直す(Rebase)。
+                if (_states.TryGetValue(document, out DocumentState? replayState))
+                {
+                    replayState.Replayed.UnionWith(batch.Changes.Select(change => change.Entity));
+                }
+                return;
+            }
+            RecordEdits(document, batch.Changes.Select(change => change.Entity).ToList());
         }
 
         /// <summary>
@@ -940,10 +1162,85 @@ namespace ZenEditor.Prefab
                             && Apply(state, redone, forward: true);
                         break;
                 }
+                if (e.Origin != UndoOrigin.Edit)
+                {
+                    Rebase(document, state);
+                }
+                state.Replayed.Clear();
                 if (changed)
                 {
                     OverridesChanged?.Invoke(document);
                 }
+            }
+        }
+
+        /// <summary>
+        /// 履歴が閉じたが Completed が出なかった(値だけの記録が A → B → A と戻って空になり、履歴から消えた)。その操作の途中で
+        /// 足した記録(Pending)は結び付ける先が無いので取り消す(値が元に戻った = 編集は無かった。SceneEditModel.md の A → B → A)。
+        /// 残すと次の別の操作の Undo に混ざる。
+        /// </summary>
+        private void OnHistoryChanged(IUndoRedo history)
+        {
+            if (history.IsComposing)
+            {
+                return; // ジェスチャの途中(確定 / 取り消しで Completed が来る)
+            }
+            foreach ((EntityDocument document, DocumentState state) in _states.ToList())
+            {
+                if (!ReferenceEquals(document.Undo, history) || state.Pending.IsEmpty)
+                {
+                    continue;
+                }
+                OverrideDelta dropped = state.Pending;
+                state.Pending = new OverrideDelta();
+                if (Apply(state, dropped, forward: false))
+                {
+                    OverridesChanged?.Invoke(document);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 履歴の再生で値が戻った派生個体を「今のテンプレート + 記録された上書き」で組み直す。記録されたパスは再生後の値を使い、
+        /// それ以外は今のテンプレートの値へ揃える(伝播の後の Undo で、編集していないフィールドが古いテンプレート値へ戻らない)。
+        /// 組み直しは派生の変更(Undo に積まない・dirty にしない)。
+        /// </summary>
+        private void Rebase(EntityDocument document, DocumentState state)
+        {
+            var changes = new List<ISceneChange>();
+            foreach (EntityId id in state.Replayed)
+            {
+                if (!document.Index.TryGetEntity(id, out Entity entity)
+                    || entity.DerivedFrom is not PrefabLink link
+                    || !state.Baselines.TryGetValue(link.InstanceId, out BaselineSnapshot? baseline)
+                    || (state.Detached.TryGetValue(link.InstanceId, out HashSet<TargetRef>? detached) && detached.Contains(link.Target)))
+                {
+                    continue;
+                }
+                foreach (ComponentInstance component in entity.Components)
+                {
+                    if (component.DerivedFrom is not PrefabLink componentLink
+                        || !baseline.Components.TryGetValue(componentLink.Target, out ComponentInstance? template))
+                    {
+                        continue;
+                    }
+                    var rebased = (StructValue)template.Values.Clone();
+                    foreach (string path in PathsOf(state, link.InstanceId, componentLink.Target))
+                    {
+                        if (FieldPath.TryGet(_entities.Registry, component.Type, component.Values, path, out PropertyValue value, out _))
+                        {
+                            _ = FieldPath.TrySet(_entities.Registry, component.Type, rebased, path, value.Clone());
+                        }
+                    }
+                    if (!PropertyValueComparer.Equal(rebased, component.Values))
+                    {
+                        changes.Add(new SetComponentValuesChange(entity.Id, component, rebased));
+                    }
+                }
+            }
+            if (changes.Count > 0)
+            {
+                document.ApplyDerivedChanges(changes);
             }
         }
 

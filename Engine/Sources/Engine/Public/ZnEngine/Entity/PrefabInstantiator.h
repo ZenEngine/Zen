@@ -52,4 +52,14 @@ namespace zen
 		World& world,
 		ResourceManager& resources,
 		const ResPrefab& level);
+
+	/**
+	* レベルの一部(cooked エンティティ列そのもの。World Partition のセルの塊 = Docs/Design/WorldPartition.md §14)を生成する。
+	* SpawnLevel と同じ規則(親なし・cooked のトランスフォーム・local id を安定キー)。塊は同じレベルの cook から切り出したもので、
+	* local id はレベル全体で一意。塊の外への参照は cook が塊へ入れない(常時常駐へ回す)ので、ここでは解決しない。
+	*/
+	[[nodiscard]] ZNENGINE_API PrefabSpawnResult SpawnLevelChunk(
+		World& world,
+		ResourceManager& resources,
+		Span<const std::byte> cookedEntities);
 }

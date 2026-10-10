@@ -25,6 +25,18 @@ namespace ZenEditor.Prefab
         /// <summary>1 つの上書き(葉のパス + 値 + その型)。</summary>
         public readonly record struct Override(string Path, PropertyValue Value, ZnTypeRef Type);
 
+        /// <summary>
+        /// 位置で要素ごとに上書きできる配列か(<c>ZNPROPERTY(FixedSlots)</c>。要素数と順序を持ち主が決める = マテリアルのスロット)。
+        /// それ以外の配列(と集合)は**丸ごと 1 つの上書き**(位置で部分上書きすると、テンプレート側で要素を足し引き・並べ替えたときに
+        /// 別の要素へ当たる。Docs/Design/ContainerSerializationKnownIssues.md)。固定スロットの配列は疎に保存される(末尾の空は詰める)ので、
+        /// 範囲外の要素は「要素の既定値」として読み書きする。
+        /// </summary>
+        private static bool IsFixedSlots(Property? owner) =>
+            owner != null && (owner.Flags & PropertyFlags.FixedSlots) != 0;
+
+        /// <summary>固定スロットの配列を範囲外まで伸ばす上限(壊れた記録で巨大な配列を作らない)。</summary>
+        private const int kMaxFixedSlots = 4096;
+
         /// <summary>baseline(テンプレート)と current(インスタンスの現状)の差分を葉の単位で列挙する。</summary>
         public static IEnumerable<Override> Diff(
             TypeRegistry registry, ZnClass cls, StructValue baseline, StructValue current)
@@ -33,7 +45,7 @@ namespace ZenEditor.Prefab
             {
                 PropertyValue b = baseline.Field(field.Name) ?? DefaultOf(registry, field);
                 PropertyValue c = current.Field(field.Name) ?? DefaultOf(registry, field);
-                foreach (Override result in DiffValue(registry, field.Name, field.Type, b, c))
+                foreach (Override result in DiffValue(registry, field, field.Name, field.Type, b, c))
                 {
                     yield return result;
                 }
@@ -41,7 +53,7 @@ namespace ZenEditor.Prefab
         }
 
         private static IEnumerable<Override> DiffValue(
-            TypeRegistry registry, string path, ZnTypeRef type, PropertyValue baseline, PropertyValue current)
+            TypeRegistry registry, Property? owner, string path, ZnTypeRef type, PropertyValue baseline, PropertyValue current)
         {
             switch (type.Kind)
             {
@@ -52,28 +64,34 @@ namespace ZenEditor.Prefab
                     {
                         PropertyValue b = bs.Field(field.Name) ?? DefaultOf(registry, field);
                         PropertyValue c = cs.Field(field.Name) ?? DefaultOf(registry, field);
-                        foreach (Override result in DiffValue(registry, $"{path}.{field.Name}", field.Type, b, c))
+                        foreach (Override result in DiffValue(registry, field, $"{path}.{field.Name}", field.Type, b, c))
                         {
                             yield return result;
                         }
                     }
                     break;
 
-                case TypeKind.Array or TypeKind.Set when type.Element is { } element:
-                    // 長さが同じなら要素ごとに降りる(片方だけ違う要素を上書きにできる)。
-                    // 長さが違う = 構造が違うので、配列まるごとを 1 つの上書きにする。
-                    if (baseline is ArrayValue ba && current is ArrayValue ca && ba.Items.Count == ca.Items.Count)
+                case TypeKind.Array when IsFixedSlots(owner) && type.Element is { } slotType:
+                    // 固定スロット: スロット番号ごと。疎な保存なので、長い方に合わせて範囲外は要素の既定値と比べる。
                     {
-                        for (int i = 0; i < ca.Items.Count; i++)
+                        var ba = baseline as ArrayValue;
+                        var ca = current as ArrayValue;
+                        int count = Math.Max(ba?.Items.Count ?? 0, ca?.Items.Count ?? 0);
+                        for (int i = 0; i < count; i++)
                         {
-                            foreach (Override result in DiffValue(
-                                registry, $"{path}[{i}]", element, ba.Items[i], ca.Items[i]))
+                            PropertyValue b = ba != null && i < ba.Items.Count ? ba.Items[i] : DefaultValues.ForType(registry, slotType);
+                            PropertyValue c = ca != null && i < ca.Items.Count ? ca.Items[i] : DefaultValues.ForType(registry, slotType);
+                            foreach (Override result in DiffValue(registry, null, $"{path}[{i}]", slotType, b, c))
                             {
                                 yield return result;
                             }
                         }
                     }
-                    else if (!PropertyValueComparer.Equal(baseline, current))
+                    break;
+
+                case TypeKind.Array or TypeKind.Set:
+                    // 位置で識別しない配列 = 丸ごと 1 つの上書き。
+                    if (!PropertyValueComparer.Equal(baseline, current))
                     {
                         yield return new Override(path, current, type);
                     }
@@ -89,9 +107,53 @@ namespace ZenEditor.Prefab
         }
 
         /// <summary>
+        /// 記録されたパスを今の規則の形へ揃える: フィールド名の alias を現行名へ、固定スロットでない配列の要素(<c>_items[0]</c>)を
+        /// 配列全体(<c>_items</c>)へ。解決できなければ null(宛先が消えた = 記録はそのまま持ち越す)。
+        /// 旧形式(長さが同じ配列を位置で要素ごとに上書きしていた)の記録は、読み込んだ見た目のまま配列全体の上書きへ移る。
+        /// </summary>
+        public static string? Canonicalize(TypeRegistry registry, ZnClass cls, string path)
+        {
+            IReadOnlyList<string> tokens = Tokenize(path);
+            if (tokens.Count == 0 || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
+            {
+                return null;
+            }
+            var builder = new System.Text.StringBuilder(field.Name);
+            ZnTypeRef type = field.Type;
+            Property? owner = field;
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                string token = tokens[i];
+                if (token.StartsWith('['))
+                {
+                    if (type.Kind is not (TypeKind.Array or TypeKind.Set) || type.Element is not { } element)
+                    {
+                        return null;
+                    }
+                    if (!IsFixedSlots(owner))
+                    {
+                        return builder.ToString(); // 配列全体の上書きへ
+                    }
+                    builder.Append(token);
+                    type = element;
+                    owner = null;
+                    continue;
+                }
+                if (registry.Resolve(type) is not ZnStruct st || ResolveField(st.Fields, token) is not { } member)
+                {
+                    return null;
+                }
+                builder.Append('.').Append(member.Name);
+                type = member.Type;
+                owner = member;
+            }
+            return builder.ToString();
+        }
+
+        /// <summary>
         /// 上書き(パス + JSON)をコンポーネントの値へ適用する。宛先が解決できなければ false(壊れた上書きは無視)。
-        /// パスのフィールドセグメントは alias(リネームの読み互換)でも解決される — 適用は常に現行名側へ入り、
-        /// 再保存時の <see cref="Diff"/> が現行名でパスを焼き直す。
+        /// パスのフィールドセグメントは alias(リネームの読み互換)でも解決される — 適用は常に現行名側へ入る
+        /// (保存の側は <see cref="Canonicalize"/> で現行名のパスへ揃える)。
         /// </summary>
         /// <param name="transform">
         /// 取り込んだ値を代入する前に通す変換(葉の型つき)。オブジェクト参照のスコープ合成
@@ -101,55 +163,15 @@ namespace ZenEditor.Prefab
             TypeRegistry registry, ZnClass cls, StructValue target, string path, string valueJson,
             Func<ZnTypeRef, PropertyValue, PropertyValue>? transform = null)
         {
-            IReadOnlyList<string> tokens = Tokenize(path);
-            if (tokens.Count == 0
-                || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
+            if (!TryNavigate(registry, cls, target, path, write: true, out Action<PropertyValue>? assign, out _, out ZnTypeRef type))
             {
                 return false;
             }
-
-            ZnTypeRef type = field.Type;
-            PropertyValue current = target.Field(field.Name) ?? DefaultOf(registry, field);
-            target.Fields[field.Name] = current;
-            Action<PropertyValue> assign = value => target.Fields[field.Name] = value;
-
-            for (int i = 1; i < tokens.Count; i++)
-            {
-                string token = tokens[i];
-                if (token.StartsWith('['))
-                {
-                    if (current is not ArrayValue array
-                        || type.Element is not { } element
-                        || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
-                        || index < 0 || index >= array.Items.Count)
-                    {
-                        return false;
-                    }
-                    type = element;
-                    assign = value => array.Items[index] = value;
-                    current = array.Items[index];
-                    continue;
-                }
-
-                if (current is not StructValue structValue
-                    || registry.Resolve(type) is not ZnStruct st
-                    || ResolveField(st.Fields, token) is not { } member)
-                {
-                    return false;
-                }
-                type = member.Type;
-                // alias 経由でも値の置き場は常に現行名(member.Name)。
-                PropertyValue child = structValue.Field(member.Name) ?? DefaultOf(registry, member);
-                structValue.Fields[member.Name] = child;
-                assign = value => structValue.Fields[member.Name] = value;
-                current = child;
-            }
-
             if (PropertyValueJson.Import(valueJson, type, registry) is not { } imported)
             {
                 return false; // 型が変わった等 —— 上書きを捨てて既定のまま(落とさない)
             }
-            assign(transform != null ? transform(type, imported) : imported);
+            assign!(transform != null ? transform(type, imported) : imported);
             return true;
         }
 
@@ -165,61 +187,37 @@ namespace ZenEditor.Prefab
                 return false;
             }
             PropertyValue next = transform(type, current);
-            return ReferenceEquals(next, current) || TryApplyValue(registry, cls, target, path, next);
+            return ReferenceEquals(next, current) || TrySet(registry, cls, target, path, next);
         }
 
-        // パスへ値をそのまま代入する(TryApply の JSON を介さない版)。
-        private static bool TryApplyValue(TypeRegistry registry, ZnClass cls, StructValue target, string path, PropertyValue value)
+        /// <summary>パスへ値をそのまま代入する(TryApply の JSON を介さない版)。宛先が解決できなければ false。</summary>
+        public static bool TrySet(TypeRegistry registry, ZnClass cls, StructValue target, string path, PropertyValue value)
         {
-            IReadOnlyList<string> tokens = Tokenize(path);
-            if (tokens.Count == 0 || ResolveField(registry.GetAllFields(cls), tokens[0]) is not { } field)
+            if (!TryNavigate(registry, cls, target, path, write: true, out Action<PropertyValue>? assign, out _, out _))
             {
                 return false;
             }
-            ZnTypeRef type = field.Type;
-            PropertyValue current = target.Field(field.Name) ?? DefaultOf(registry, field);
-            target.Fields[field.Name] = current;
-            Action<PropertyValue> assign = v => target.Fields[field.Name] = v;
-            for (int i = 1; i < tokens.Count; i++)
-            {
-                string token = tokens[i];
-                if (token.StartsWith('['))
-                {
-                    if (current is not ArrayValue array
-                        || type.Element is not { } element
-                        || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
-                        || index < 0 || index >= array.Items.Count)
-                    {
-                        return false;
-                    }
-                    type = element;
-                    assign = v => array.Items[index] = v;
-                    current = array.Items[index];
-                    continue;
-                }
-                if (current is not StructValue structValue
-                    || registry.Resolve(type) is not ZnStruct st
-                    || ResolveField(st.Fields, token) is not { } member)
-                {
-                    return false;
-                }
-                type = member.Type;
-                PropertyValue child = structValue.Field(member.Name) ?? DefaultOf(registry, member);
-                structValue.Fields[member.Name] = child;
-                assign = v => structValue.Fields[member.Name] = v;
-                current = child;
-            }
-            assign(value);
+            assign!(value);
             return true;
         }
 
         /// <summary>
         /// パスが指す現在値を読む(上書きの書き出し用)。宛先が解決できなければ false(配列が縮んだ・型が変わった等)。
-        /// 欠けているフィールドはスキーマ既定として読む(<see cref="Diff"/> と同じ規則)。
+        /// 欠けているフィールドはスキーマ既定として、固定スロットの範囲外は要素の既定値として読む(<see cref="Diff"/> と同じ規則)。
         /// </summary>
         public static bool TryGet(
-            TypeRegistry registry, ZnClass cls, StructValue source, string path, out PropertyValue value, out ZnTypeRef type)
+            TypeRegistry registry, ZnClass cls, StructValue source, string path, out PropertyValue value, out ZnTypeRef type) =>
+            TryNavigate(registry, cls, source, path, write: false, out _, out value, out type);
+
+        /// <summary>
+        /// パスを辿る。write = 欠けたフィールドを実体化し、固定スロットの配列を範囲外まで既定値で伸ばす(代入できる宛先を作る)。
+        /// write = false は値を変えない(欠け・範囲外は既定値を返す)。
+        /// </summary>
+        private static bool TryNavigate(
+            TypeRegistry registry, ZnClass cls, StructValue target, string path, bool write,
+            out Action<PropertyValue>? assign, out PropertyValue value, out ZnTypeRef type)
         {
+            assign = null;
             value = null!;
             type = default!;
             IReadOnlyList<string> tokens = Tokenize(path);
@@ -228,20 +226,60 @@ namespace ZenEditor.Prefab
                 return false;
             }
             type = field.Type;
-            PropertyValue current = source.Field(field.Name) ?? DefaultOf(registry, field);
+            Property? owner = field;
+            PropertyValue current = target.Field(field.Name) ?? DefaultOf(registry, field);
+            if (write)
+            {
+                target.Fields[field.Name] = current;
+            }
+            Action<PropertyValue> setter = v => target.Fields[field.Name] = v;
             for (int i = 1; i < tokens.Count; i++)
             {
                 string token = tokens[i];
                 if (token.StartsWith('['))
                 {
-                    if (current is not ArrayValue array
-                        || type.Element is not { } element
+                    if (type.Element is not { } element
                         || !int.TryParse(token.AsSpan(1, token.Length - 2), out int index)
-                        || index < 0 || index >= array.Items.Count)
+                        || index < 0)
                     {
                         return false;
                     }
+                    bool fixedSlots = IsFixedSlots(owner);
+                    if (current is not ArrayValue array)
+                    {
+                        if (!fixedSlots)
+                        {
+                            return false;
+                        }
+                        array = new ArrayValue();
+                        if (write)
+                        {
+                            setter(array);
+                        }
+                    }
+                    if (index >= array.Items.Count)
+                    {
+                        if (!fixedSlots || index >= kMaxFixedSlots)
+                        {
+                            return false;
+                        }
+                        if (!write)
+                        {
+                            type = element;
+                            current = DefaultValues.ForType(registry, element); // 疎な保存の範囲外 = 既定
+                            setter = _ => { };
+                            owner = null;
+                            continue;
+                        }
+                        while (array.Items.Count <= index)
+                        {
+                            array.Items.Add(DefaultValues.ForType(registry, element));
+                        }
+                    }
                     type = element;
+                    owner = null;
+                    ArrayValue items = array;
+                    setter = v => items.Items[index] = v;
                     current = array.Items[index];
                     continue;
                 }
@@ -252,8 +290,17 @@ namespace ZenEditor.Prefab
                     return false;
                 }
                 type = member.Type;
-                current = structValue.Field(member.Name) ?? DefaultOf(registry, member);
+                owner = member;
+                // alias 経由でも値の置き場は常に現行名(member.Name)。
+                PropertyValue child = structValue.Field(member.Name) ?? DefaultOf(registry, member);
+                if (write)
+                {
+                    structValue.Fields[member.Name] = child;
+                }
+                setter = v => structValue.Fields[member.Name] = v;
+                current = child;
             }
+            assign = setter;
             value = current;
             return true;
         }

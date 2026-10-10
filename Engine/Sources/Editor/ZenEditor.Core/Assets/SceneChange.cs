@@ -62,5 +62,8 @@ namespace ZenEditor.Core.Assets
         IReadOnlyList<ISceneChange> Changes,
         bool Inverted = false,
         bool FromRemote = false,
-        bool FromDerived = false);
+        bool FromDerived = false,
+        bool FromHistory = false);
+    // FromHistory: 履歴の再生(Undo / Redo / Rollback)= 新しい編集ではない。値は過去の時点のものなので、
+    // 「今の基準との差 = 今編集された所」という推定に使ってはいけない(Prefab の上書きの記録が典型)。
 }

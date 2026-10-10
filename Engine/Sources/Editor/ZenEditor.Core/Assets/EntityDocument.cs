@@ -473,7 +473,7 @@ namespace ZenEditor.Core.Assets
                 List<Exception>? failures = null;
                 try { document._session.MarkDirty(); }
                 catch (Exception exception) { (failures ??= new()).Add(exception); }
-                try { document.RaiseChanged(changes, origin is UndoOrigin.Undo or UndoOrigin.Rollback); }
+                try { document.RaiseChanged(changes, origin is UndoOrigin.Undo or UndoOrigin.Rollback, fromHistory: origin != UndoOrigin.Edit); }
                 catch (Exception exception) { (failures ??= new()).Add(exception); }
                 try { notify?.Invoke(origin); }
                 catch (Exception exception) { (failures ??= new()).Add(exception); }
@@ -531,8 +531,23 @@ namespace ZenEditor.Core.Assets
             {
                 change.Apply(this);
             }
+            PublishDerivedChanges(changes);
+        }
+
+        /// <summary>
+        /// 既にモデルへ書いた**派生変更**を観測者へ通知する(<see cref="ApplyDerivedChanges"/> の通知の半分)。
+        /// Undo の再生の本体で値を書き、通知は再生後(<c>IUndoChangeNotification</c>)へ分ける拡張が使う
+        /// (観測者の例外を「モデルの復元失敗」として履歴を止めないため)。
+        /// </summary>
+        public void PublishDerivedChanges(IReadOnlyList<ISceneChange> appliedChanges)
+        {
+            ArgumentNullException.ThrowIfNull(appliedChanges);
+            if (appliedChanges.Count == 0)
+            {
+                return;
+            }
             Revision++;
-            PublishChanged(new SceneChangeBatch(changes, Inverted: false, FromRemote: false, FromDerived: true));
+            PublishChanged(new SceneChangeBatch(appliedChanges, Inverted: false, FromRemote: false, FromDerived: true));
         }
 
         private void RaiseChanged(ISceneChange change, bool inverted = false, bool fromRemote = false)
@@ -541,10 +556,10 @@ namespace ZenEditor.Core.Assets
             PublishChanged(new SceneChangeBatch(new[] { change }, inverted, fromRemote));
         }
 
-        private void RaiseChanged(IReadOnlyList<ISceneChange> changes, bool inverted = false)
+        private void RaiseChanged(IReadOnlyList<ISceneChange> changes, bool inverted = false, bool fromHistory = false)
         {
             Revision++;
-            PublishChanged(new SceneChangeBatch(changes, inverted));
+            PublishChanged(new SceneChangeBatch(changes, inverted, FromHistory: fromHistory));
         }
 
         private void PublishChanged(SceneChangeBatch batch)

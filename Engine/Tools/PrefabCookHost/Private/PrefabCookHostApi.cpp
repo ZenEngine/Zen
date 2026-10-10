@@ -21,6 +21,7 @@
 #include <ZnFileSystem/StructuredArchive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnJson/JsonSerializer.h>
+#include <ZnWorldPartitionCook/LevelPartitioner.h>
 // Engine 以外のモジュールにあるコンポーネント(型登録を読み込ませるために各モジュールの型を 1 つずつ参照する)
 #include <ZnCamera/SpringArmComponent.h>
 #include <ZnNavigationIntegration/NavigationComponents.h>
@@ -28,10 +29,10 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <cstring>
-#include <utility>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ツール DLL のモジュール宣言(DLL 時のメモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
@@ -48,7 +49,6 @@ namespace
 	// スクリプトのデータアンカー型名(C++ ScriptComponent / C# PrefabJsonWriter.ScriptComponentTypeName と一致)。
 	constexpr std::u8string_view kScriptComponentTypeName{ u8"ScriptComponent" };
 
-	/**
 	/**
 	* コンポーネントを持つモジュールの型登録を確実に読み込ませる。モジュラー(Debug)ではモジュールが DLL で、
 	* シンボルを 1 つも参照しないとリンカが import を落とし、DLL が読まれず型名の解決が全て失敗する
@@ -76,6 +76,7 @@ namespace
 		}
 	}
 
+	/**
 	* 参照プロパティ(EntityHandle / ComponentHandle)の id を、cook の 1 往復(JSON → 実体 → SaveTagged)の間だけ
 	* **ハンドルのビットにそのまま載せて運ぶ**変換器。cook host に World は無く、id を解決する相手が居ない。
 	* 読んだ id をそのまま書き戻すだけなので、実体は cook の外へ出ない(直後に破棄する)。
@@ -166,6 +167,187 @@ namespace
 		return true;
 	}
 
+	[[nodiscard]] bool ReadBinaryFile(const char8_t* path, std::vector<std::byte>& outBytes)
+	{
+		zen::IFileProvider& files{ zen::IFileProvider::GetPhysicalProvider() };
+		const std::unique_ptr<zen::IFileHandle> handle{ files.OpenRead(path) };
+		if (handle == nullptr)
+		{
+			return false;
+		}
+		const int64_t size{ handle->Size() };
+		if (size <= 0)
+		{
+			return false;
+		}
+		outBytes.resize(static_cast<size_t>(size));
+		return handle->ReadExactly(zen::Span<std::byte>{ outBytes.data(), outBytes.size() });
+	}
+
+	[[nodiscard]] bool WriteBinaryFile(const char8_t* path, const zen::Span<const std::byte> bytes)
+	{
+		zen::IFileProvider& files{ zen::IFileProvider::GetPhysicalProvider() };
+		const std::unique_ptr<zen::IFileHandle> handle{ files.OpenWrite(path) };
+		return handle != nullptr && (bytes.empty() || handle->Write(bytes));
+	}
+
+	/** JSON 文字列(" と \ を逃がし、制御文字は空白にする)。 */
+	void AppendJsonString(std::string& out, const zen::StringView text)
+	{
+		out += '"';
+		for (const char8_t ch : text)
+		{
+			if (ch == u8'"' || ch == u8'\\')
+			{
+				out += '\\';
+				out += static_cast<char>(ch);
+			}
+			else if (ch < 0x20)
+			{
+				out += ' ';
+			}
+			else
+			{
+				out += static_cast<char>(ch);
+			}
+		}
+		out += '"';
+	}
+
+	[[nodiscard]] bool ReadVec3(zen::JsonReader& reader, const char8_t* field, zen::Vector3f& out)
+	{
+		if (!reader.BeginField(field))
+		{
+			return false;
+		}
+		size_t count{ 0 };
+		double v[3]{};
+		bool ok{ reader.BeginArray(count) && count == 3 };
+		for (size_t i{ 0 }; ok && i < 3; ++i)
+		{
+			ok = reader.BeginArrayElement(i) && reader.ReadDouble(v[i]);
+			reader.EndArrayElement();
+		}
+		if (ok)
+		{
+			reader.EndArray();
+		}
+		reader.EndField();
+		out = zen::Vector3f{ static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2]) };
+		return ok;
+	}
+
+	/**
+	* 分割の設定 JSON: { "originX", "originZ", "staticGeometry", "grids": [{ "name", "cellSize", "loadingRange", "block" }],
+	* "meshBounds": [{ "low", "high", "min": [x,y,z], "max": [x,y,z] }] }
+	*/
+	[[nodiscard]] bool ReadPartitionSettings(const zen::String& json, zen::wp::LevelPartitionSettings& out)
+	{
+		zen::JsonReadOptions options{};
+		options.allowMissingFields = true;
+		zen::JsonReader reader{ json.ToView(), options };
+		if (!reader.BeginObject())
+		{
+			return false;
+		}
+		double value{ 0.0 };
+		if (reader.BeginField(u8"originX")) { (void)reader.ReadDouble(value); reader.EndField(); out.originX = static_cast<float>(value); }
+		value = 0.0;
+		if (reader.BeginField(u8"originZ")) { (void)reader.ReadDouble(value); reader.EndField(); out.originZ = static_cast<float>(value); }
+		if (reader.BeginField(u8"staticGeometry")) { (void)reader.ReadBool(out.staticGeometry); reader.EndField(); }
+		size_t count{ 0 };
+		if (!reader.BeginField(u8"grids") || !reader.BeginArray(count))
+		{
+			return false;
+		}
+		for (size_t i{ 0 }; i < count; ++i)
+		{
+			if (!reader.BeginArrayElement(i) || !reader.BeginObject())
+			{
+				return false;
+			}
+			zen::wp::GridDesc grid{};
+			double cellSize{ 0.0 };
+			double range{ 0.0 };
+			if (reader.BeginField(u8"name")) { (void)reader.ReadString(grid.name); reader.EndField(); }
+			if (reader.BeginField(u8"cellSize")) { (void)reader.ReadDouble(cellSize); reader.EndField(); }
+			if (reader.BeginField(u8"loadingRange")) { (void)reader.ReadDouble(range); reader.EndField(); }
+			if (reader.BeginField(u8"block")) { (void)reader.ReadBool(grid.blockOnSlowStreaming); reader.EndField(); }
+			grid.cellSize = static_cast<float>(cellSize);
+			grid.loadingRange = static_cast<float>(range);
+			out.grids.push_back(std::move(grid));
+			reader.EndArrayElement();
+		}
+		reader.EndArray();
+		reader.EndField();
+		if (reader.BeginField(u8"rootAssets"))
+		{
+			if (reader.BeginArray(count))
+			{
+				for (size_t i{ 0 }; i < count; ++i)
+				{
+					if (!reader.BeginArrayElement(i) || !reader.BeginObject())
+					{
+						return false;
+					}
+					uint64_t root{ 0 };
+					if (reader.BeginField(u8"id")) { (void)reader.ReadUInt64(root); reader.EndField(); }
+					std::vector<zen::Guid>& assets{ out.rootAssets[root] };
+					size_t assetCount{ 0 };
+					if (reader.BeginField(u8"assets"))
+					{
+						if (reader.BeginArray(assetCount))
+						{
+							for (size_t a{ 0 }; a < assetCount; ++a)
+							{
+								if (!reader.BeginArrayElement(a) || !reader.BeginObject())
+								{
+									return false;
+								}
+								zen::Guid id{};
+								if (reader.BeginField(u8"low")) { (void)reader.ReadUInt64(id.low); reader.EndField(); }
+								if (reader.BeginField(u8"high")) { (void)reader.ReadUInt64(id.high); reader.EndField(); }
+								assets.push_back(id);
+								reader.EndArrayElement();
+							}
+							reader.EndArray();
+						}
+						reader.EndField();
+					}
+					reader.EndArrayElement();
+				}
+				reader.EndArray();
+			}
+			reader.EndField();
+		}
+		if (reader.BeginField(u8"meshBounds"))
+		{
+			if (reader.BeginArray(count))
+			{
+				for (size_t i{ 0 }; i < count; ++i)
+				{
+					if (!reader.BeginArrayElement(i) || !reader.BeginObject())
+					{
+						return false;
+					}
+					zen::Guid id{};
+					zen::wp::Aabb box{};
+					if (reader.BeginField(u8"low")) { (void)reader.ReadUInt64(id.low); reader.EndField(); }
+					if (reader.BeginField(u8"high")) { (void)reader.ReadUInt64(id.high); reader.EndField(); }
+					if (!ReadVec3(reader, u8"min", box.min) || !ReadVec3(reader, u8"max", box.max))
+					{
+						return false;
+					}
+					out.meshBounds[id] = box;
+					reader.EndArrayElement();
+				}
+				reader.EndArray();
+			}
+			reader.EndField();
+		}
+		return !reader.HasError();
+	}
+
 	[[nodiscard]] bool ReadTextFile(const char8_t* path, zen::String& outText)
 	{
 		zen::IFileProvider& files{ zen::IFileProvider::GetPhysicalProvider() };
@@ -236,6 +418,11 @@ namespace
 			// 欠落フィールドは既定値のまま(疎な JSON を許す = スキーマ進化に強い)。
 			ok = zen::ReadReflected(reader, storage.data(), *type, &refs);
 			reader.EndField();
+			if (!ok)
+			{
+				SetLastError("component '" + std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() }
+					+ "': properties do not match the type");
+			}
 		}
 
 		if (ok)
@@ -393,12 +580,6 @@ extern "C"
 		}
 		return 0;
 	}
-}
-			if (!ok)
-			{
-				SetLastError("component '" + std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() }
-					+ "': properties do not match the type");
-			}
 
 	/**
 	* 直前の ZenCookPrefab が失敗した理由(UTF-8)を buffer へ書く(終端 NUL を含めて capacity まで)。
@@ -426,3 +607,80 @@ extern "C"
 		const zen::TypeInfo* type{ zen::TypeRegistry::Get().FindByName(zen::StringView{ reinterpret_cast<const char8_t*>(typeName) }) };
 		return type != nullptr && type->CanConstruct() ? 1 : 0;
 	}
+
+	/**
+	* cook 済みのレベルのエンティティ列を World Partition のセルへ分ける(Docs/Design/WorldPartition.md §14.2)。
+	* 出力: 常時常駐のエンティティ列('ZPFB')/ 目録('ZNWP')/ レポート JSON(常時常駐にした理由・件数)。
+	* 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=設定が不正 / 4=書込失敗 / 5=分割に失敗(理由はレポート)。
+	*/
+	__declspec(dllexport) int32_t ZenPartitionLevel(const char* cookedEntitiesPath, const char* settingsJsonPath,
+		const char* outEntitiesPath, const char* outPartitionPath, const char* outReportPath)
+	{
+		if (cookedEntitiesPath == nullptr || settingsJsonPath == nullptr || outEntitiesPath == nullptr || outPartitionPath == nullptr
+			|| outReportPath == nullptr)
+		{
+			return 1;
+		}
+		EnsureComponentTypesRegistered(); // コンポーネントの型登録を確実にロードさせる(ZenCookPrefab と同じ)
+		std::vector<std::byte> cooked{};
+		zen::String settingsJson{};
+		if (!ReadBinaryFile(reinterpret_cast<const char8_t*>(cookedEntitiesPath), cooked)
+			|| !ReadTextFile(reinterpret_cast<const char8_t*>(settingsJsonPath), settingsJson))
+		{
+			return 2;
+		}
+		zen::wp::LevelPartitionSettings settings{};
+		if (!ReadPartitionSettings(settingsJson, settings))
+		{
+			return 3;
+		}
+		const zen::wp::LevelPartitionResult result{ zen::wp::PartitionCookedLevel({ cooked.data(), cooked.size() }, settings) };
+
+		// レポート(C# の cook が警告へ写す。常時常駐にしたまとまりは全件)
+		std::string report{ "{\"succeeded\":" };
+		report += result.succeeded ? "true" : "false";
+		report += ",\"error\":";
+		AppendJsonString(report, result.error.ToView());
+		report += ",\"cells\":" + std::to_string(result.manifest.cells.size());
+		report += ",\"staticInstances\":" + std::to_string(result.staticInstances);
+		report += ",\"entityChunkRoots\":" + std::to_string(result.entityChunkRoots);
+		report += ",\"alwaysLoadedDependencies\":[";
+		for (size_t i{ 0 }; i < result.alwaysLoadedDependencies.size(); ++i)
+		{
+			const zen::Guid& id{ result.alwaysLoadedDependencies[i] };
+			report += i == 0 ? "{" : ",{";
+			report += "\"low\":" + std::to_string(id.low) + ",\"high\":" + std::to_string(id.high) + "}";
+		}
+		report += "]";
+		report += ",\"alwaysLoaded\":[";
+		for (size_t i{ 0 }; i < result.alwaysLoadedReport.size(); ++i)
+		{
+			const zen::wp::LevelPartitionReportEntry& entry{ result.alwaysLoadedReport[i] };
+			report += i == 0 ? "{" : ",{";
+			report += "\"id\":" + std::to_string(entry.rootLocalId) + ",\"name\":";
+			AppendJsonString(report, entry.rootName.ToView());
+			report += ",\"reason\":";
+			AppendJsonString(report, zen::StringView{ zen::wp::ToString(entry.reason) });
+			report += ",\"detail\":";
+			AppendJsonString(report, entry.detail.ToView());
+			report += "}";
+		}
+		report += "]}";
+		if (!WriteBinaryFile(reinterpret_cast<const char8_t*>(outReportPath),
+				zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(report.data()), report.size() }))
+		{
+			return 4;
+		}
+		if (!result.succeeded)
+		{
+			return 5;
+		}
+		const std::vector<std::byte> manifest{ zen::wp::SaveManifest(result.manifest) };
+		if (!WriteBinaryFile(reinterpret_cast<const char8_t*>(outEntitiesPath), { result.alwaysLoaded.data(), result.alwaysLoaded.size() })
+			|| !WriteBinaryFile(reinterpret_cast<const char8_t*>(outPartitionPath), { manifest.data(), manifest.size() }))
+		{
+			return 4;
+		}
+		return 0;
+	}
+}

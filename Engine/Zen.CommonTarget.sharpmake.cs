@@ -221,7 +221,7 @@ namespace Zen
 
         /// <summary>
         /// エディタ / zen.exe がプロセス内で使う cook・import 用のホストツール(cooker DLL・変換 exe)。
-        /// **Debug と Profile の両方**を作り、エディタは既定で Profile を使う(Debug へは Preferences / ZEN_NATIVE_CONFIG で切り替え)。
+        /// **Debug と Profile の両方**を作り、エディタは既定で Profile を使う(Debug へは Preferences › Runtime › Cook tools configuration / zen.exe の --cook-tools-config で切り替え)。
         /// 理由: Debug の STL イテレータ検査・最適化なしで、並列 cook がプロセス内のロックを取り合って実質直列になっていた
         /// (EditorPerfMeasurement.md §8.1)。出力先は Debug = binaries/tools、Profile = binaries/tools/profile(並べて置く)。
         /// Profile ではエンジンのモジュールが静的 Lib なので、各ホスト DLL は Core 等を内蔵した自己完結の DLL になる。

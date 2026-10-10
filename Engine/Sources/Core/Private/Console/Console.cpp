@@ -126,8 +126,16 @@ namespace zen
 		{
 			return false;
 		}
+		if (_validator && !_validator(value))
+		{
+			return false; // 形式違い: 値も設定元も変えない
+		}
 		_setBy = setBy;
 		_value = String{ value };
+		if (_onChanged)
+		{
+			_onChanged(*this);
+		}
 		return true;
 	}
 

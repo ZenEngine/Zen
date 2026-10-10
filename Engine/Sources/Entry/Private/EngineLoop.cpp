@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include "EffectConsole.h" // effect.spawn / effect.clear(検証用)
@@ -63,6 +64,10 @@
 #include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替えの採用判断(描画+物理 Ready)
 #include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>   // 焼き込み配置の世代切り替えの採用判断(変わったセクタ一式の描画+物理 Ready)
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h>
+#include <ZnNavigationIntegration/WorldNavigation.h>
+#include <ZnRenderIntegration/WorldPartitionRenderSink.h>
+#include <ZnWorldPartition/WorldPartitionSubsystem.h>
+#include "WorldPartitionDebugMap.h"
 #include <ZnCamera/WorldSpringArmAttachment.h> // per-world: SpringArm(ブーム + probe + ラグ)の駆動
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
@@ -645,6 +650,94 @@ namespace zen
 		CVarInt GCVarMaxFps{ u8"r.MaxFPS", 120,
 			u8"フレームレート上限(0=無制限)。ペーシングはこれが担う(r.vsync は既定 OFF)" };
 
+		// メインの窓のクライアント寸法(画素)。"WxH"(例 1280x720)= 枠付きの窓をその大きさにする。空 = ユーザー設定(Settings.toml の
+		// [Display])と既定に任せる。コマンドライン(--cvars r.SetRes=1280x720)で立てると窓を作る前に効き、ユーザー設定より強い
+		// (C# の DisplaySettings の Width / Height / Mode は Locked になる)。コンソールで打てば実行中の窓をその大きさにする。
+		// 自動検証(RenderCheck)はシナリオの解像度をこれで渡す = 撮影寸法がユーザー設定に左右されない。
+		CVarString GCVarSetRes{ u8"r.SetRes", u8"",
+			u8"メインの窓の大きさ \"WxH\"(例 1280x720。枠付きの窓)。空 = ユーザー設定に任せる。コマンドラインで立てるとユーザー設定より強い" };
+
+		/** "WxH" を解析する(幅 320..16384・高さ 240..16384 = DisplaySettings の範囲)。空・形式違い・範囲外は false。 */
+		[[nodiscard]] bool TryParseResolution(const StringView text, int32_t& outWidth, int32_t& outHeight)
+		{
+			const std::string value{ reinterpret_cast<const char*>(text.GetData()), static_cast<size_t>(text.Len()) };
+			const size_t separator{ value.find_first_of("xX") };
+			if (separator == std::string::npos || separator == 0 || separator + 1 >= value.size())
+			{
+				return false;
+			}
+			const auto parse = [](const std::string& digits, int32_t& out) -> bool
+			{
+				if (digits.empty() || digits.size() > 5 || digits.find_first_not_of("0123456789") != std::string::npos)
+				{
+					return false;
+				}
+				out = static_cast<int32_t>(std::stoul(digits));
+				return true;
+			};
+			int32_t width{ 0 };
+			int32_t height{ 0 };
+			if (!parse(value.substr(0, separator), width) || !parse(value.substr(separator + 1), height)
+				|| width < 320 || width > 16384 || height < 240 || height > 16384)
+			{
+				return false;
+			}
+			outWidth = width;
+			outHeight = height;
+			return true;
+		}
+
+		/**
+		* 起動時 CVar 設定(--cvars="name=value,name2=value2,...")を設定元 CommandLine で適用する。
+		* only が空でなければその名前だけ、skip が空でなければその名前を飛ばす(r.SetRes だけ窓を作る前に先に適用するため)。
+		*/
+		void ApplyCommandLineCVars(const std::string_view only, const std::string_view skip)
+		{
+			const std::optional<StringView> cvars{ CommandLine::Get().GetOptionValue(u8"cvars") };
+			if (!cvars)
+			{
+				return;
+			}
+			const String text{ *cvars };
+			const char* data{ reinterpret_cast<const char*>(text.GetData()) };
+			std::string buffer{ data, text.Len() };
+			size_t start{ 0 };
+			while (start <= buffer.size())
+			{
+				const size_t comma{ buffer.find(',', start) };
+				const size_t end{ comma == std::string::npos ? buffer.size() : comma };
+				std::string entry{ buffer.substr(start, end - start) };
+				// "name=value" → "name value"(ConsoleRegistry::Execute の書式)へ変換。
+				const size_t eq{ entry.find('=') };
+				const bool wellFormed{ eq != std::string::npos && eq > 0 && eq + 1 < entry.size() };
+				const std::string_view name{ wellFormed ? std::string_view{ entry }.substr(0, eq) : std::string_view{} };
+				const bool selected{ (only.empty() || name == only) && (skip.empty() || name != skip) };
+				if (!wellFormed && !entry.empty() && only.empty())
+				{
+					// "name=value" 以外(= が無い・名前や値が空)は黙って捨てず警告する(自動検証で条件の不成立を見逃さない)。
+					ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] 形式が違う(name=value): {Entry}",
+						StringView{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() });
+				}
+				if (wellFormed && selected)
+				{
+					entry[eq] = ' ';
+					const String command{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() };
+					const ConsoleRegistry::ExecuteResult result{ ConsoleRegistry::Get().ExecuteWithStatus(command, CVarSetBy::CommandLine) };
+					if (result.succeeded)
+					{
+						ZEN_LOG(LogEngineLoop, Info, u8"[cvars] {Result}", result.message.GetData());
+					}
+					else
+					{
+						// 自動検証で「意図した条件が成立しないまま進む」のを見逃さないよう警告にする(RenderCheck は警告で失敗する)。
+						ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] {Result}", result.message.GetData());
+					}
+				}
+				if (comma == std::string::npos) { break; }
+				start = comma + 1;
+			}
+		}
+
 		// デバッグ用: TaskGroup/ParallelFor を fork せず呼び出しスレッドで inline 実行する
 		// (データ競合の切り分け・決定的な再現用。tick 並列/collect 並列/並列記録が一括で単一スレッド化)。
 		CVarBool GCVarTaskSingleThreaded{ u8"task.SingleThreaded", false,
@@ -976,6 +1069,11 @@ namespace zen
 		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
 		// (破棄は逆順=query が先に死ぬ)。編集操作は結果を即座に使うのでメッシュ形状は同期構築(tasks=null)。
 		world.Subsystems().Register<WorldQueryAttachment>(nullptr);
+		// ナビメッシュ(Docs/Design/Navigation.md N2): `nav.build` で衝突形状から作り直し、`nav.draw 1` で辺を描く。
+		world.Subsystems().Register<WorldNavigation>(&_tickScheduler);
+		// World Partition(Docs/Design/WorldPartition.md §14): 分割したレベルのセルを source(既定 = メインの描画カメラ)の近くだけ
+		// World へ出す。FrameBegin で回る。render の後に登録 = 破棄は render より先(静的ジオメトリの受け手が生きている間に外す)。
+		world.Subsystems().Register<WorldPartitionSubsystem>(&_tickScheduler);
 		// スプリングアーム(Docs/Design/SpringArm.md): Update 位相 priority 200 = 物理の書き戻しの後・カメラ Director の前。
 		// 衝突 probe は同じ World の WorldPhysicsAttachment を引く(登録順は physics の後)。
 		world.Subsystems().Register<WorldSpringArmAttachment>(&_tickScheduler);
@@ -1003,6 +1101,26 @@ namespace zen
 		render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());
 		render.Scene().GetRiverFeature().SetTaskSystem(_taskSystem.get()); // 川の流れの焼き(LBM)をワーカーへ(River.md §7)
 		render.Binding().Bridge().SetTaskSystem(_taskSystem.get()); // 地形の世代切り替え: bulk 読みをワーカーへ(ResourceGenerationSwap.md §2.2)
+		// ナビメッシュの部分更新(動く障害物など)をワーカーへ(Docs/Design/Navigation.md §6)。
+		world.Subsystems().GetRequired<WorldNavigation>().SetTaskSystem(_taskSystem.get());
+		// World Partition: エンティティの塊の spawn に資源、静的ジオメトリ(Entity を作らない個体)を描画へ届ける受け手、
+		// 既定の source(メインの描画カメラ)。
+		{
+			WorldPartitionSubsystem& partition{ world.Subsystems().GetRequired<WorldPartitionSubsystem>() };
+			partition.SetResourceManager(_resourceManager.get());
+			(void)partition.RegisterStaticGeometrySink(&render.PartitionSink());
+			partition.SetViewSourceProvider([this](Vector3f& outPosition)
+			{
+				const ViewportContext* const context{ _viewports.get(_mainViewportId) };
+				const CameraState* const camera{ context != nullptr ? context->Camera() : nullptr };
+				if (camera == nullptr)
+				{
+					return false;
+				}
+				outPosition = camera->position;
+				return true;
+			});
+		}
 		// Dynamic 剛体の transform 書き戻しは TransformComponent::SetLocalTransform(MarkChanged 内蔵)を
 		// 通るため、描画への push 結線(旧 SetEntityMovedCallback → SyncEntity)は不要になった。
 		// binder の PreRender flush(Tick 内)が変更リストを消費して同期する。
@@ -1560,7 +1678,62 @@ namespace zen
 			mainWindowInfo.height = bootSettings.height;
 			mainWindowInfo.displayMode = (bootSettings.windowMode == 1 ? WindowDisplayMode::Borderless : WindowDisplayMode::Windowed);
 		}
+		// r.SetRes(コマンドライン)はユーザー設定より強い。--cvars の他の項目より先に、窓を作る前に適用する。
+		// 受け付けるのは "WxH" か空だけ(形式違いは拒否 = 値も設定元も変えない。設定元だけがコマンドラインになって
+		// ユーザー設定の窓の大きさが Locked になるのを防ぐ。拒否は [cvars] の警告に出る)。
+		GCVarSetRes.SetValidator([](const StringView value)
+		{
+			int32_t width{ 0 };
+			int32_t height{ 0 };
+			return value.Len() == 0 || TryParseResolution(value, width, height);
+		});
+		ApplyCommandLineCVars("r.SetRes", {});
+		if (!mainWindowInfo.offscreen && !GCVarSetRes.Get().empty())
+		{
+			int32_t width{ 0 };
+			int32_t height{ 0 };
+			if (TryParseResolution(GCVarSetRes.Get(), width, height))
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[r.SetRes] メインの窓を {Width}x{Height}(枠付き)で作ります(ユーザー設定 {UserWidth}x{UserHeight} より優先)",
+					width, height, mainWindowInfo.width, mainWindowInfo.height);
+				mainWindowInfo.width = width;
+				mainWindowInfo.height = height;
+				mainWindowInfo.displayMode = WindowDisplayMode::Windowed;
+			}
+			else
+			{
+				ZEN_LOG(LogEngineLoop, Warning, u8"[r.SetRes] 形式が違うので使いません(\"WxH\"、幅 320..16384・高さ 240..16384): {Value}",
+					GCVarSetRes.Get());
+			}
+		}
 		UiApplication::GetInstance()->AddWindow(_mainWindow, mainWindowInfo);
+		// 以後の r.SetRes の変更(コンソール)は実行中の窓へ反映する。埋め込み時は窓の大きさをエディタが決めるので受けない。
+		if (!mainWindowInfo.offscreen)
+		{
+			GCVarSetRes.SetOnChanged([this](const CVarString& cvar)
+			{
+				if (cvar.Get().empty())
+				{
+					return; // 空 = ユーザー設定に任せる(今の窓は変えない)
+				}
+				int32_t width{ 0 };
+				int32_t height{ 0 };
+				PlatformBaseWindow* const window{ _mainWindow != nullptr ? _mainWindow->GetPlatformWindow() : nullptr };
+				if (!TryParseResolution(cvar.Get(), width, height))
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[r.SetRes] 形式が違うので使いません(\"WxH\"、幅 320..16384・高さ 240..16384): {Value}",
+						cvar.Get());
+				}
+				else if (window == nullptr || !window->SetDisplayMode(WindowDisplayMode::Windowed, width, height))
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[r.SetRes] 窓を {Width}x{Height} にできませんでした", width, height);
+				}
+				else
+				{
+					ZEN_LOG(LogEngineLoop, Info, u8"[r.SetRes] 窓を {Width}x{Height}(枠付き)にしました", width, height);
+				}
+			});
+		}
 		if (_scriptHost != nullptr)
 		{
 			// 以後の画面の設定の変更は、実行中の窓へ反映する(ボーダーレス ⇔ 窓・大きさ)。
@@ -1682,6 +1855,13 @@ namespace zen
 				// UiSystem はプロセスに 1 つ(g_uiSystem)。ImGui が矢印のときだけ参照される。
 				return UiSystem::GetCursorForRenderer();
 			});
+			// メイン窓のデバッグ表示(World Partition の格子 = `wp.Debug.Map 1`)。遊んでいる間は game world を出す。
+			renderer->SetWindowImGuiDraw(*_mainWindow, [](ImGuiContext* context, void* user)
+			{
+				EngineLoop* const self{ static_cast<EngineLoop*>(user) };
+				World* const world{ self->GetGameWorld() != nullptr ? self->GetGameWorld() : &self->GetEditorWorld() };
+				DrawWorldPartitionDebugMap(context, world);
+			}, this);
 		}
 
 		// 開発用(--devpreview): 2 個目の World+描画添付+viewport を作り、小窓合成を実証する
@@ -1738,46 +1918,8 @@ namespace zen
 		}
 
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
-		// 例: --cvars="r.cloud.resolutionDivisor=2,r.AutoExposure=0"
-		if (const std::optional<StringView> cvars{ CommandLine::Get().GetOptionValue(u8"cvars") })
-		{
-			const String text{ *cvars };
-			const char* data{ reinterpret_cast<const char*>(text.GetData()) };
-			std::string buffer{ data, text.Len() };
-			size_t start{ 0 };
-			while (start <= buffer.size())
-			{
-				const size_t comma{ buffer.find(',', start) };
-				const size_t end{ comma == std::string::npos ? buffer.size() : comma };
-				std::string entry{ buffer.substr(start, end - start) };
-				// "name=value" → "name value"(ConsoleRegistry::Execute の書式)へ変換。
-				const size_t eq{ entry.find('=') };
-				const bool wellFormed{ eq != std::string::npos && eq > 0 && eq + 1 < entry.size() };
-				if (!wellFormed && !entry.empty())
-				{
-					// "name=value" 以外(= が無い・名前や値が空)は黙って捨てず警告する(自動検証で条件の不成立を見逃さない)。
-					ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] 形式が違う(name=value): {Entry}",
-						StringView{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() });
-				}
-				if (wellFormed)
-				{
-					entry[eq] = ' ';
-					const String command{ reinterpret_cast<const char8_t*>(entry.c_str()), entry.size() };
-					const ConsoleRegistry::ExecuteResult result{ ConsoleRegistry::Get().ExecuteWithStatus(command, CVarSetBy::CommandLine) };
-					if (result.succeeded)
-					{
-						ZEN_LOG(LogEngineLoop, Info, u8"[cvars] {Result}", result.message.GetData());
-					}
-					else
-					{
-						// 自動検証で「意図した条件が成立しないまま進む」のを見逃さないよう警告にする(RenderCheck は警告で失敗する)。
-						ZEN_LOG(LogEngineLoop, Warning, u8"[cvars] {Result}", result.message.GetData());
-					}
-				}
-				if (comma == std::string::npos) { break; }
-				start = comma + 1;
-			}
-		}
+		// 例: --cvars="r.cloud.resolutionDivisor=2,r.AutoExposure=0"。r.SetRes は窓を作る前に適用済み。
+		ApplyCommandLineCVars({}, "r.SetRes");
 
 		_lastTickTime = PlatformInstant::Now();
 
@@ -2441,6 +2583,7 @@ namespace zen
 
 	void EngineLoop::Shutdown()
 	{
+		GCVarSetRes.SetOnChanged({}); // this を捕まえた通知を外す(CVar は静的寿命)
 		// play 中に stop せず終了した場合は先に GameWorld を畳む(サブシステムが Initialized のまま
 		// World dtor に入ると残存 check に当たるため)。ExitPlay は冪等(非 playing は no-op)。
 		ExitPlay();

@@ -206,6 +206,7 @@ namespace ZenEditor.Core.Serialization
                 {
                     continue; // オプトイン: [ZnProperty] の無いプロパティは wire に載らない
                 }
+                ThrowIfUnsupportedCollection(t, property.Name, property.PropertyType);
                 string[] aliases = property.GetCustomAttributes<ZnPropertyAliasAttribute>()
                     .Select(a => a.FormerName).Distinct(StringComparer.Ordinal).ToArray();
                 members.Add(new Member(property.Name, property.PropertyType,
@@ -259,6 +260,52 @@ namespace ZenEditor.Core.Serialization
             return map;
         });
 
+        /// <summary>
+        /// 保存できないコレクション型を拒否する。配列として書けるのは <c>T[]</c> / <c>List&lt;T&gt;</c> だけで、それ以外のコレクション
+        /// (<c>Dictionary</c> / <c>HashSet</c> / <c>IReadOnlyList</c> など)は「入れ子の struct」として書かれ、[ZnProperty] を持たないので
+        /// **中身が黙って空になる**(読み戻すと空)。止まらずにデータが消えるのを防ぐため、型を集める時点で例外にする
+        /// (C++ のリフレクションは同じ型をリンクエラーで止める = 両言語で「保存できないなら止まる」)。
+        /// map を保存したいときは、キーと値の組の <c>List</c> を [ZnProperty] にする(ZTFS の Array = C++ の読み手もそのまま読める)。
+        /// </summary>
+        private static void ThrowIfUnsupportedCollection(Type owner, string member, Type type)
+        {
+            Type? current = type;
+            while (current != null && current != typeof(string))
+            {
+                if (TryGetElementType(current, out Type? element))
+                {
+                    current = element; // T[] / List<T> は要素の型を続けて見る(List<Dictionary<..>> も拒否する)
+                    continue;
+                }
+                if (typeof(IEnumerable).IsAssignableFrom(current))
+                {
+                    throw new InvalidOperationException(
+                        $"{owner.FullName}.{member}: {FriendlyName(current)} は保存できません(配列は T[] / List<T> だけ。"
+                        + "map はキーと値の組の List<T> にしてください)。黙って空で保存されるのを防ぐため止めます。");
+                }
+                break;
+            }
+        }
+
+        /// <summary>
+        /// 文書の最上位は record(クラス・構造体)だけ。コレクション(配列・<c>List</c> を含む)を最上位に渡すと record として書かれ、
+        /// [ZnProperty] を持たないので中身が黙って空になる。保存したいときは record のプロパティにする。
+        /// </summary>
+        private static void ThrowIfCollectionRoot(Type type)
+        {
+            if (type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type))
+            {
+                throw new InvalidOperationException(
+                    $"{FriendlyName(type)} は文書の最上位に置けません(最上位は record だけ。コレクションは record の [ZnProperty] にしてください)。"
+                    + "黙って空で保存されるのを防ぐため止めます。");
+            }
+        }
+
+        private static string FriendlyName(Type type) =>
+            type.IsGenericType
+                ? $"{type.Name[..type.Name.IndexOf('`')]}<{string.Join(", ", type.GetGenericArguments().Select(FriendlyName))}>"
+                : type.Name;
+
         // bulk(AssetBulkData / List<AssetBulkData>)は常に別経路で保存するので payload からは外す(従来規約)。
         private static bool IsBulk(PropertyInfo member) =>
             typeof(AssetBulkData).IsAssignableFrom(member.PropertyType)
@@ -272,6 +319,8 @@ namespace ZenEditor.Core.Serialization
             object value, Type declaredType, object? baseline, FieldTaggedSerializerOptions? options)
         {
             options ??= new FieldTaggedSerializerOptions();
+            ThrowIfCollectionRoot(declaredType);
+            ThrowIfCollectionRoot(value.GetType());
 
             using var writer = new ZtfsWriter();
             ZtfsWireFormat.WriteDocumentHeader(writer);
@@ -397,6 +446,7 @@ namespace ZenEditor.Core.Serialization
         private object DeserializeCore(
             ReadOnlySpan<byte> bytes, Type type, object? target, DeserializeContext context)
         {
+            ThrowIfCollectionRoot(type);
             var reader = new ZtfsReader(bytes);
             ZtfsWireFormat.ReadDocumentHeader(ref reader);
 

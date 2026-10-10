@@ -202,9 +202,10 @@ namespace zen
 		void CaptureScreenshot(rhi::TextureHandle backBuffer);
 		// 読み戻した B8G8R8A8 の画素を PNG へ書き出して通知する(SDR / HDR 両経路の共通の後半)。
 		void WriteScreenshotPng(const uint8_t* mapped, uint32_t rowPitch, uint32_t width, uint32_t height);
+		// RenderGraph の一時リソースのプール(持ち主は RenderSystem。描画は SetRenderSystem の後にしか走らない)。
+		[[nodiscard]] RenderGraphResourcePool& TransientResourcePool() const;
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
 		rhi::Device* _device{ nullptr };
-		std::unique_ptr<RenderGraphResourcePool> _resourcePool{};
 		std::unique_ptr<RenderGraphProfiler> _profiler{};
 		/**
 		* 窓ごとの ImGui。**コンテキストは UiRenderer が所有**し、バックエンド(ImGuiRenderer)は

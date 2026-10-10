@@ -155,15 +155,19 @@ internal static class CodeGenerator
 
     /**
      * `<Module>.products.generated.h`(Public 配下)を生成する。ProductTraits<T> 特殊化
-     * (kVersion=レイアウトハッシュ / kSize)を提供し、ランタイムの View::Open が照合する。
+     * (kVersion=レイアウトハッシュ / kSize / VerifyReferences)を提供し、ランタイムの View::Open が照合・検証する。
      * C# ProductWriter(schema.json 経由生成)と同じ値が焼かれる=不一致は Open 失敗 → 再 cook。
+     *
+     * VerifyReferences(Docs/Design/ProductVerifyOnce.md): root から届く全参照を検証する — span と文字列のフィールド、
+     * `ProductSpan<ProductStringRef>` の各文字列、参照を持つ要素型の span は要素ごと、参照を持つ直埋めの product struct は
+     * その型の VerifyReferences。1 段 tail(span 要素は span を持たない。ProductLayout が強制)なのでループは高々 2 重。
+     * 他の特殊化を呼ぶので、依存される型を先に出す(名前順の中で依存順)。
      */
     public static string GenerateProductsHeader(
         string moduleDir, List<ReflectedType> types, Dictionary<string, ProductTypeLayout> layouts)
     {
-        var products = types.Where(t => t.IsProduct)
-            .OrderBy(t => t.Name, StringComparer.Ordinal)
-            .ToList();
+        var products = OrderByDependency(
+            types.Where(t => t.IsProduct).OrderBy(t => t.Name, StringComparer.Ordinal).ToList(), layouts);
 
         var builder = new StringBuilder(4 * 1024);
         builder.AppendLine("// このファイルはZenHeaderToolによって自動生成されています。手で編集しないでください。");
@@ -186,10 +190,86 @@ internal static class CodeGenerator
             builder.AppendLine($"\t\tstatic constexpr uint32_t kVersion{{ 0x{layout.Version:X8}u }};");
             builder.AppendLine($"\t\tstatic constexpr uint32_t kSize{{ {layout.Size}u }};");
             builder.AppendLine($"\t\tstatic constexpr uint32_t kTypeKey{{ 0x{layout.TypeKey:X8}u }}; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別");
+            AppendVerifyReferences(builder, qualified, layout, layouts);
             builder.AppendLine("\t};");
         }
         builder.AppendLine("}");
         return builder.ToString();
+    }
+
+    private static string Qualified(ProductTypeLayout layout) =>
+        "::" + string.Join("::", layout.Type.NamespaceStack.Append(layout.Type.Name));
+
+    private static void AppendVerifyReferences(
+        StringBuilder builder, string qualified, ProductTypeLayout layout, Dictionary<string, ProductTypeLayout> layouts)
+    {
+        if (!layout.HasReferences)
+        {
+            builder.AppendLine($"\t\t[[nodiscard]] static bool VerifyReferences(ProductVerifier&, const {qualified}&) noexcept {{ return true; }}");
+            return;
+        }
+        builder.AppendLine($"\t\t[[nodiscard]] static bool VerifyReferences(ProductVerifier& verifier, const {qualified}& value) noexcept");
+        builder.AppendLine("\t\t{");
+        foreach (ProductFieldLayout field in layout.Fields)
+        {
+            if (field.TypeText == "ProductStringRef")
+            {
+                builder.AppendLine($"\t\t\tif (!verifier.CheckString(value.{field.Name})) {{ return false; }}");
+            }
+            else if (field.SpanElementType == "ProductStringRef")
+            {
+                builder.AppendLine($"\t\t\tif (!verifier.CheckStrings(value.{field.Name})) {{ return false; }}");
+            }
+            else if (field.SpanElementType != null)
+            {
+                builder.AppendLine($"\t\t\tif (!verifier.CheckSpan(value.{field.Name})) {{ return false; }}");
+                if (layouts.TryGetValue(field.SpanElementType, out ProductTypeLayout? element) && element.HasReferences)
+                {
+                    string elementName = Qualified(element);
+                    builder.AppendLine($"\t\t\tfor (const {elementName}& item : verifier.Elements(value.{field.Name}))");
+                    builder.AppendLine("\t\t\t{");
+                    builder.AppendLine($"\t\t\t\tif (!ProductTraits<{elementName}>::VerifyReferences(verifier, item)) {{ return false; }}");
+                    builder.AppendLine("\t\t\t}");
+                }
+            }
+            else if (field.EmbeddedProductType != null && layouts[field.EmbeddedProductType].HasReferences)
+            {
+                string embeddedName = Qualified(layouts[field.EmbeddedProductType]);
+                builder.AppendLine($"\t\t\tif (!ProductTraits<{embeddedName}>::VerifyReferences(verifier, value.{field.Name})) {{ return false; }}");
+            }
+        }
+        builder.AppendLine("\t\t\treturn true;");
+        builder.AppendLine("\t\t}");
+    }
+
+    /** 依存(span 要素・直埋め)される型を先に並べる。入力の順(名前順)を保てる所は保つ = 出力が決定的。 */
+    private static List<ReflectedType> OrderByDependency(List<ReflectedType> products, Dictionary<string, ProductTypeLayout> layouts)
+    {
+        var ordered = new List<ReflectedType>();
+        var visited = new HashSet<string>();
+        var byName = products.ToDictionary(t => t.Name, t => t);
+        foreach (ReflectedType type in products)
+        {
+            Visit(type);
+        }
+        return ordered;
+
+        void Visit(ReflectedType type)
+        {
+            if (!visited.Add(type.Name))
+            {
+                return; // 循環は ProductLayout が先に拒否している
+            }
+            foreach (ProductFieldLayout field in layouts[type.Name].Fields)
+            {
+                string? dependency = field.SpanElementType ?? field.EmbeddedProductType;
+                if (dependency != null && byName.TryGetValue(dependency, out ReflectedType? dependent))
+                {
+                    Visit(dependent);
+                }
+            }
+            ordered.Add(type);
+        }
     }
 
     /** ヘッダのincludeパスを作る。Public配下は <...>(モジュール公開パス)、Private配下は生成先からの相対。 */

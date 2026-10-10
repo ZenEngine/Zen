@@ -16,6 +16,7 @@ namespace zen
 		{
 			_defaultExperienceChoice = ExperienceChoice::Inherit;
 			_defaultExperience = Guid{};
+			_partition = {};
 			return ResPrefab::LoadProduct(ctx);
 		}
 		const std::optional<Span<const uint8_t>> entities{ view->TryResolve(view->Root().entities) };
@@ -29,7 +30,10 @@ namespace zen
 			? static_cast<ExperienceChoice>(choice)
 			: ExperienceChoice::Inherit; // 未知の値は継承(下の層に任せる)
 		_defaultExperience = view->Root().defaultExperience;
-		AdoptProduct(std::move(ctx.payload)); // blob を保持 = view の裏付け
+		const std::optional<Span<const uint8_t>> partition{ view->TryResolve(view->Root().partition) };
+		_partition = partition ? Span<const std::byte>{ reinterpret_cast<const std::byte*>(partition->data()), partition->size() }
+			: Span<const std::byte>{};
+		AdoptProduct(std::move(ctx.payload)); // blob を保持 = view の裏付け(entities と partition はこの中を指す)
 		SetCookedView(cooked);
 		return true;
 	}

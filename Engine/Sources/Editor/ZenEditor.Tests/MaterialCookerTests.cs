@@ -534,6 +534,7 @@ namespace ZenEditor.Tests
             graph.Output.ShadingModel = MaterialShadingModel.Foliage;
             graph.Output.OpacityMaskClipValue = 0.75f;
             graph.Output.TwoSided = true;
+            graph.Output.SpecularAntiAliasing = true;
             graph.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(AssetId.New());
             var defaults = new MaterialOutputNode();
             // 出力ノード自身が宣言したもの(基底の Id 等はノードの個体情報で、写しの対象ではない)。
@@ -632,6 +633,32 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void SpecularAntiAliasing_OptInOverride_DefaultSourceUnchanged()
+        {
+            // 幾何スペキュラ AA は既定 Off(RenderPipeline.md §2-1-b)。Off のソースには override が無い = 従来とバイト同一。
+            var compiler = new ZenEditor.Material.Compiler.SlangMaterialCompiler();
+            var graph = new MaterialGraph();
+            Assert.False(graph.Output.SpecularAntiAliasing);
+            Assert.DoesNotContain("usesSpecularAntiAliasing", compiler.Compile(graph).Source);
+
+            graph.Output.SpecularAntiAliasing = true;
+            var compiled = compiler.Compile(graph);
+            Assert.False(compiled.HasErrors);
+            Assert.Contains("public override bool usesSpecularAntiAliasing()", compiled.Source);
+            graph.Output.BlendMode = MaterialBlendMode.Translucent; // 半透明の forward も同じ判定を見る
+            Assert.Contains("usesSpecularAntiAliasing", compiler.Compile(graph).Source);
+
+            // 水は常に掛ける(WaterMaterial が自前で見る)・デカールと Unlit は対象外 = override を出さない。
+            graph.Output.BlendMode = MaterialBlendMode.SingleLayerWater;
+            Assert.DoesNotContain("usesSpecularAntiAliasing", compiler.Compile(graph).Source);
+            graph.Output.BlendMode = MaterialBlendMode.Decal;
+            Assert.DoesNotContain("usesSpecularAntiAliasing", compiler.Compile(graph).Source);
+            graph.Output.BlendMode = MaterialBlendMode.Opaque;
+            graph.Output.ShadingModel = MaterialShadingModel.Unlit;
+            Assert.DoesNotContain("usesSpecularAntiAliasing", compiler.Compile(graph).Source);
+        }
+
+        [Fact]
         public void UnlitGraph_DoesNotLowerUnusedLightingInputs()
         {
             // Unlit で無効表示になった Base Color に壊れたノード(空コードの Custom)が繋がったままでも、生成ソースから外れて通る。
@@ -654,7 +681,7 @@ namespace ZenEditor.Tests
         [Fact]
         public void Cook_UnlitAndAmbientOcclusionGraphs_CompileBothGBufferTemplates()
         {
-            // evalAmbientOcclusion / isUnlit の override がラスタ(G-Buffer PS)と VisBuffer リゾルブの両テンプレートで
+            // evalAmbientOcclusion / isUnlit / usesSpecularAntiAliasing の override がラスタ(G-Buffer PS)と VisBuffer リゾルブの両テンプレートで
             // DXIL まで通ること(IMaterial の既定実装とのシグネチャ不一致はソース文字列の検査では拾えない)。
             var aoGraph = new MaterialGraph();
             var ao = new ConstantNode { Value = 0.5f };
@@ -666,7 +693,10 @@ namespace ZenEditor.Tests
             unlitGraph.Add(color);
             unlitGraph.Connect(color.Outputs[0], unlitGraph.Output.Emissive);
 
-            foreach (MaterialGraph graph in new[] { aoGraph, unlitGraph })
+            var specularAaGraph = new MaterialGraph();
+            specularAaGraph.Output.SpecularAntiAliasing = true; // usesSpecularAntiAliasing の override
+
+            foreach (MaterialGraph graph in new[] { aoGraph, unlitGraph, specularAaGraph })
             {
                 ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
                 foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })

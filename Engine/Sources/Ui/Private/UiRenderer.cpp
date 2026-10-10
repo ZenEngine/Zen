@@ -223,7 +223,6 @@ namespace zen
 {
 	UiRenderer::UiRenderer(rhi::Device* device)
 		: _device{ device }
-		, _resourcePool{ std::make_unique<RenderGraphResourcePool>(*device) }
 		, _profiler{ std::make_unique<RenderGraphProfiler>(*device) }
 		, _console{ std::make_unique<ConsoleWindow>() }
 	{
@@ -406,7 +405,7 @@ namespace zen
 
 	void UiRenderer::EndFrame()
 	{
-		_resourcePool->EndFrame();
+		// RenderGraph の一時リソースのプールのフレーム末は RenderSystem::EndRenderFrame(下)が行う(プールの持ち主)。
 		// このフレームの描画中に GPU 完了したものも拾う(ゲーム側の受け取りは次 tick の PreRender = 待ちを 1 フレーム縮める)。
 		HarvestCompletedCaptures();
 		// 全窓の Execute が済んだ = 描画側のフレーム末。prevTransform 追従と retire 済み GPU 実体の破棄は
@@ -540,6 +539,12 @@ namespace zen
 
 		WriteScreenshotPng(static_cast<const uint8_t*>(_device->GetMappedAddress(readback)), layout.rowPitchInBytes, width, height);
 		_device->DestroyBuffer(readback);
+	}
+
+	RenderGraphResourcePool& UiRenderer::TransientResourcePool() const
+	{
+		ZEN_ASSERT_MSG(_renderSystem != nullptr, u8"UiRenderer: SetRenderSystem の前に描画した(RenderGraph の一時リソースのプールは RenderSystem が持つ)");
+		return _renderSystem->GetTransientResourcePool();
 	}
 
 	void UiRenderer::WriteScreenshotPng(const uint8_t* mapped, const uint32_t rowPitch, const uint32_t width, const uint32_t height)
@@ -784,7 +789,7 @@ namespace zen
 		std::optional<RenderSceneFreezeScope> sceneFreeze{};
 		sceneFreeze.emplace();
 
-		RenderGraph renderGraph{ *_device, *_resourcePool, _profiler.get(), _taskSystem };
+		RenderGraph renderGraph{ *_device, TransientResourcePool(), _profiler.get(), _taskSystem };
 
 		// バックバッファをインポートする。前フレームの内容は不要なのでUndefined(破棄)、
 		// グラフ終了時にPresent可能な状態へ遷移させる。

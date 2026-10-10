@@ -34,8 +34,9 @@ public float4 MeshMaterialForwardLitPixelStage<M : IMaterial>(MeshVsOut input, b
     // 値域は G-Buffer と揃える(遅延は UNORM への書き込みで [0,1] に収まる。グラフの演算が範囲外を出しても同じ見た目にする)。
     s.baseColor = saturate(surface.baseColor);
     s.metallic = saturate(surface.metallic);
-    // 幾何スペキュラ AA(G-Buffer と同じ: 補間頂点法線の画面微分で粗さを広げる)。
-    s.roughness = saturate(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS), MeshSpecularAaStrength()));
+    // 幾何スペキュラ AA(G-Buffer と同じ: 補間頂点法線の画面微分で粗さを広げる。マテリアルが opt-in したときだけ)。
+    s.roughness = saturate(FilterRoughnessGeometric(surface.roughness, ddx(ctx.normalWS), ddy(ctx.normalWS),
+        material.usesSpecularAntiAliasing() ? MeshSpecularAaStrength() : 0.0));
     s.ambientOcclusion = material.evalAmbientOcclusion(ctx, params);
     const float3 radiance = ForwardSurfaceRadiance(gTranslucentPass.lighting, gLinearClamp, s, input.position.z, input.position.xy);
     const float3 color = (radiance + max(surface.emissive, 0.0)) * opacity; // emissive の負値は G-Buffer と同じく 0 // premultiplied 契約(鏡面も被覆率で減衰 = glTF の alpha)

@@ -14,27 +14,22 @@ namespace zen
 			ProductView<ProjectSettingsProduct>::Open(ctx.payload.Bytes()) };
 		if (!view)
 		{
-			return false;
-		}
-		std::u8string_view rules{};
-		if (!ResolveInto(*view, view->Root().defaultGameRules, rules))
-		{
-			return false;
+			return false; // 壊れた参照(チャネル・プリセット・名前を含む)は Open が拒否する = 空の設定として成功しない
 		}
 		_defaultExperience = view->Root().defaultExperience;
-		_defaultGameRules = rules;
+		_defaultGameRules = view->Resolve(view->Root().defaultGameRules);
 		// 衝突チャネル/プリセット(名前は所有コピー = product 世代に依らず持てる)。
 		_collisionChannels.clear();
-		for (const ProjectSettingsCollisionChannel& channel : view->ResolveOr(view->Root().collisionChannels))
+		for (const ProjectSettingsCollisionChannel& channel : view->Resolve(view->Root().collisionChannels))
 		{
-			const std::u8string_view name{ view->ResolveOr(channel.name) };
+			const std::u8string_view name{ view->Resolve(channel.name) };
 			_collisionChannels.push_back(CollisionChannelDefinition{
 				channel.bit, String{ StringView{ name.data(), name.size() } }, channel.defaultResponse });
 		}
 		_collisionPresets.clear();
-		for (const ProjectSettingsCollisionPreset& preset : view->ResolveOr(view->Root().collisionPresets))
+		for (const ProjectSettingsCollisionPreset& preset : view->Resolve(view->Root().collisionPresets))
 		{
-			const std::u8string_view name{ view->ResolveOr(preset.name) };
+			const std::u8string_view name{ view->Resolve(preset.name) };
 			_collisionPresets.push_back(CollisionPresetDefinition{
 				String{ StringView{ name.data(), name.size() } }, preset.objectChannel, preset.responses });
 		}

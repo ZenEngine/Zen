@@ -211,4 +211,28 @@ namespace
 		const std::vector<std::byte> overlong{ FromHex("5A544653" "0200" "02C080020102") };
 		EXPECT_FALSE(ParseFieldTagged(Span<const std::byte>{ overlong.data(), overlong.size() }).has_value());
 	}
+
+	std::optional<FieldTaggedValue> ParseHex(const char* hex)
+	{
+		const std::vector<std::byte> bytes{ FromHex(hex) };
+		return ParseFieldTagged(Span<const std::byte>{ bytes.data(), bytes.size() });
+	}
+
+	TEST(FieldTaggedReaderTest, VarIntBoundariesMatchCSharp)
+	{
+		// C# ZtfsReader.ReadVarULong / ReadVarInt32(+ 呼び出し側の「負なら不正」)と同じ判定。フィールド = 名前 "A" /
+		// wire 3(VarIntUnsigned)/ 値の長さ / 値。
+		// 64bit: 10 バイトで UINT64_MAX は有効。10 バイト目が 1 を超える(あふれるビットがある)なら拒否(黙って捨てない)。
+		const std::optional<FieldTaggedValue> max{ ParseHex("5A544653" "0200" "014103" "0A" "FFFFFFFFFFFFFFFFFF01") };
+		ASSERT_TRUE(max.has_value());
+		uint64_t value{};
+		ASSERT_TRUE(max->TryGetUInt(u8"A", value));
+		EXPECT_EQ(value, UINT64_MAX);
+		EXPECT_FALSE(ParseHex("5A544653" "0200" "014103" "0A" "80808080808080808002").has_value());
+
+		// 長さ(32bit): 5 バイトまで。5 バイトで表した小さい値は有効、6 バイトは拒否、0x80000000 以上(C# では負)は拒否。
+		EXPECT_TRUE(ParseHex("5A544653" "0200" "8180808000" "41" "03" "01" "07").has_value());
+		EXPECT_FALSE(ParseHex("5A544653" "0200" "818080808000" "41" "03" "01" "07").has_value());
+		EXPECT_FALSE(ParseHex("5A544653" "0200" "014103" "8080808008" "07").has_value());
+	}
 }

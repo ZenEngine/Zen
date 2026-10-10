@@ -5,7 +5,7 @@ namespace ZenEditor.Diagnostics
 {
     /// <summary>
     /// 診断ツール(ランタイム連携)の貢献を登録するモジュール。
-    /// 今は RenderGraph ダンプのみ。今後の GPU/フレーム診断ツールもここに集約する。
+    /// RenderGraph ダンプと VRAM ビュー。今後の GPU/フレーム診断ツールもここに集約する。
     /// </summary>
     [Module(ModuleKind.Editor)]
     public sealed class DiagnosticsModule : IModule
@@ -13,6 +13,9 @@ namespace ZenEditor.Diagnostics
         public void RegisterServices(IServiceCollection services)
         {
             services.AddSingleton<IModuleContribution, RenderGraphDumpContribution>();
+            // VRAM ビュー(Tools > GPU Memory。Docs/Design/GpuMemoryView.md)。
+            services.AddSingleton<GpuMemory.IGpuMemoryDumpSource, GpuMemory.RuntimeGpuMemoryDumpSource>();
+            services.AddSingleton<IModuleContribution, GpuMemory.GpuMemoryContribution>();
         }
     }
 }

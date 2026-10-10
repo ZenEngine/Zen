@@ -463,4 +463,88 @@ namespace
 		ASSERT_EQ(newL->linked.size(), 1u);
 		EXPECT_EQ(newL->linked[0], _manager.TryGet<TestResA>(guidR).Get()) << "新しい世代の R に結び付いていない";
 	}
+
+	/**
+	* 使われていない資産の解放(World Partition のセル単位の解放): 親(A)を外すと、親だけが使っていた依存(B)も閉包ごと外れる。
+	* 外したことは Unload リスナーへ届き、外した後の Load は新しい実体を読み直す。
+	*/
+	TEST_F(ResourceDependencyTest, UnloadUnreferencedReleasesClosureTopDown)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId));
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId, { guidB.value }));
+		std::vector<zen::Guid> notified{};
+		const uint32_t token{ _manager.AddUnloadListener([&](const zen::ResourceId& id, zen::AssetTypeId) { notified.push_back(id.value); }) };
+		{
+			const zen::TResourcePtr<TestResA> a{ _manager.LoadSync<TestResA>(guidA) };
+			ASSERT_TRUE(a.IsValid());
+			std::vector<zen::Guid> closure{};
+			_manager.CollectHardClosure(guidA.value, closure);
+			ASSERT_EQ(closure.size(), 1u);
+			EXPECT_EQ(closure[0], guidB.value);
+			EXPECT_TRUE(_manager.UnloadUnreferenced({ &guidA.value, 1 }).empty()) << "参照(ピン)があるのに外した";
+		}
+		const auto unloaded{ _manager.UnloadUnreferenced({ &guidA.value, 1 }) };
+		ASSERT_EQ(unloaded.size(), 2u) << "依存先 B も閉包として外れる";
+		EXPECT_EQ(unloaded[0].id, guidA) << "依存元(A)が先";
+		EXPECT_EQ(unloaded[1].id, guidB);
+		EXPECT_EQ(notified.size(), 2u);
+		EXPECT_FALSE(_manager.TryGet<TestResA>(guidA).IsValid());
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::Unknown);
+		_manager.CollectGarbage();
+		EXPECT_EQ(TestResA::liveCount, 0) << "外した実体が回収されていない";
+
+		const zen::TResourcePtr<TestResA> again{ _manager.LoadSync<TestResA>(guidA) };
+		EXPECT_TRUE(again.IsValid()) << "外した後に読み直せない";
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::ReadyWithHardDeps);
+		_manager.RemoveUnloadListener(token);
+	}
+
+	/** 依存元が残っている資産は外さない(常時常駐のマテリアル C も使うテクスチャ B は、A を外しても残る)。 */
+	TEST_F(ResourceDependencyTest, UnloadUnreferencedKeepsDependencyStillImportedByOthers)
+	{
+		const zen::ResourceId guidA{ zen::Guid::Generate() };
+		const zen::ResourceId guidB{ zen::Guid::Generate() };
+		const zen::ResourceId guidC{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(guidB, WriteAsset("b.znasset", guidB.value, TestResB::kTypeId));
+		_manager.RegisterAssetPath(guidA, WriteAsset("a.znasset", guidA.value, TestResA::kTypeId, { guidB.value }));
+		_manager.RegisterAssetPath(guidC, WriteAsset("c.znasset", guidC.value, TestResA::kTypeId, { guidB.value }));
+		(void)_manager.LoadSync<TestResA>(guidA);
+		(void)_manager.LoadSync<TestResA>(guidC); // ピンは外れても正本と依存の辺は残る
+		const zen::Guid candidates[2]{ guidA.value, guidB.value };
+		const auto unloaded{ _manager.UnloadUnreferenced(candidates) };
+		ASSERT_EQ(unloaded.size(), 1u);
+		EXPECT_EQ(unloaded[0].id, guidA);
+		EXPECT_EQ(_manager.GetState(guidB), zen::ResourceState::ReadyWithHardDeps) << "C が使う B を外した";
+		EXPECT_TRUE(_manager.TryGet<TestResA>(guidC).IsValid());
+	}
+
+	/**
+	* payload の読み込みは IoService で複数を同時に読む(上限あり)。上限を超える数を一度に要求しても詰まらず、全部が Ready になる。
+	* 依存の閉包(Hard)を要求に平らに含めても(親と子を同じ要求に入れても)正しく合流する。
+	*/
+	TEST_F(ResourceDependencyTest, ManyLoadsAtOnceAllCompleteThroughIoService)
+	{
+		std::vector<zen::ResourceId> ids{};
+		const zen::ResourceId shared{ zen::Guid::Generate() };
+		_manager.RegisterAssetPath(shared, WriteAsset("shared.znasset", shared.value, TestResB::kTypeId));
+		ids.push_back(shared);
+		for (int32_t i{ 0 }; i < 80; ++i)
+		{
+			const zen::ResourceId id{ zen::Guid::Generate() };
+			const std::string name{ "many" + std::to_string(i) + ".znasset" };
+			_manager.RegisterAssetPath(id, WriteAsset(name.c_str(), id.value, TestResA::kTypeId, { shared.value }));
+			ids.push_back(id);
+		}
+		const zen::ResourceLoadRequestPtr request{ _manager.Load(zen::Span<const zen::ResourceId>{ ids.data(), ids.size() }) };
+		request->Wait();
+		EXPECT_TRUE(request->IsComplete());
+		EXPECT_FALSE(request->HasFailures());
+		for (const zen::ResourceId& id : ids)
+		{
+			EXPECT_EQ(_manager.GetState(id), zen::ResourceState::ReadyWithHardDeps);
+		}
+		EXPECT_EQ(_manager.CountInFlightLoads(), 0u);
+	}
 }

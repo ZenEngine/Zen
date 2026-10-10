@@ -66,8 +66,13 @@ namespace zen::test
 		}
 		ASSERT_EQ(physics.CharacterCount(), 1u);
 
-		// 接地まで整定(スクリプトが OnGround を読める状態にしておく)。
+		// 接地まで整定(スクリプトが OnGround を読める状態にしておく)。エンジンは重力を掛けないので下向きの速度で降ろす。
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
 		for (int i = 0; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, 0.0f, 0.0f }));
+		// 本番と同じ結線: 物理の固定ステップの直前に C# の FixedStep(標準の歩行を含む)が 1:1 で走る。
+		physics.SetPreStepCallback([&host, &world](const float dt) { host.FixedStep(world, dt); });
+		host.SetFixedStepExternallyDriven(true);
 
 		{
 			const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
@@ -94,6 +99,106 @@ namespace zen::test
 
 			sink->OnScriptDetached(reporter, StringView{ kProbeType });
 		}
+		// 固定ステップの駆動元は managed 側の静的な状態(プロセス内のホストで共有)= 後のテストへ持ち越さないよう戻す。
+		physics.SetPreStepCallback({});
+		host.SetFixedStepExternallyDriven(false);
+		world.Subsystems().Deinitialize();
+		host.Shutdown();
+	}
+
+	/**
+	* C# の固定ステップとキャラクターの解き方が 1:1 で対応する(CharacterPhysics.md §2)。1 回の Step で 0 / 1 / 複数の固定ステップが
+	* 進むとき、C# がステップごとに違う速度を渡し、その全部が順に効く。上向きの速度は消されず、重力も足されない。
+	* 結線を外す・二重に駆動する・Y を捨てる、のどれでも落ちる。
+	*/
+	TEST(ScriptCharacterPhysicsTest, FixedStepVelocityAppliesPerSubStep)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		ScriptHost host{ world, scheduler };
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
+		{
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+		}
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		ASSERT_TRUE(world.Subsystems().Initialize());
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		{
+			const EntityHandle floor{ world.CreateEntity("floor") };
+			Entity* const entity{ world.GetEntity(floor) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, -0.5f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			auto* const collider{ new BoxColliderComponent{} };
+			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
+			entity->AddComponent(collider);
+			world.NotifyEntityReady(floor);
+		}
+		const EntityHandle player{ world.CreateEntity("char-player") };
+		{
+			Entity* const entity{ world.GetEntity(player) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, 1.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			entity->AddComponent(new CharacterControllerComponent{});
+			world.NotifyEntityReady(player);
+		}
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
+		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
+
+		int32_t nativeSteps{ 0 }; // 物理が実際に進めた固定ステップの数(C# の回数と 1:1 で一致すること)
+		physics.SetPreStepCallback([&host, &world, &nativeSteps](const float dt)
+			{
+				++nativeSteps;
+				host.FixedStep(world, dt);
+			});
+		host.SetFixedStepExternallyDriven(true);
+		constexpr char8_t kStepProbe[]{ u8"ZenManaged.SelfTest.CharacterStepProbeScript" };
+		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
+		const EntityHandle reporter{ world.CreateEntity("char-step-reporter") };
+		world.GetEntity(reporter)->AddComponent(new TransformComponent{});
+		sink->OnScriptAttached(reporter, StringView{ kStepProbe }, {});
+
+		constexpr float kDt{ 1.0f / 60.0f };
+		WorldPhysicsAttachment::CharacterState start{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, start));
+		const auto stepsSeen = [&]()
+		{
+			return static_cast<int32_t>(world.GetEntity(reporter)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX() + 0.5f);
+		};
+		// プローブは k 回目の固定ステップで速度 (k, 0, 0) を渡す(k = 1..20)= x の移動量は Σk × dt。
+		const auto expectedX = [&](const int32_t steps) { return start.position.GetX() + kDt * static_cast<float>(steps * (steps + 1) / 2); };
+		// 1 回の Step で 0 / 1 / 複数の固定ステップが進む計画(回数は浮動小数のため物理の実数で照合する)。
+		const float plan[]{ kDt, 3.2f * kDt, 0.4f * kDt, 0.7f * kDt, 2.5f * kDt };
+		bool sawZero{ false };
+		bool sawMany{ false };
+		for (size_t i{ 0 }; i < std::size(plan); ++i)
+		{
+			const int32_t before{ nativeSteps };
+			physics.Step(plan[i]);
+			sawZero = sawZero || nativeSteps == before;
+			sawMany = sawMany || nativeSteps - before >= 2;
+			ASSERT_EQ(stepsSeen(), nativeSteps) << "C# の固定ステップの回数が物理のステップと合わない(" << i << ")";
+			WorldPhysicsAttachment::CharacterState state{};
+			ASSERT_TRUE(physics.TryGetCharacterState(player, state));
+			EXPECT_NEAR(state.position.GetX(), expectedX(nativeSteps), 2e-3f) << "ステップごとの速度が順に効いていない(" << i << ")";
+		}
+		EXPECT_TRUE(sawZero) << "前提: 固定ステップが 0 回のフレームを含む";
+		EXPECT_TRUE(sawMany) << "前提: 1 回の Step で複数の固定ステップが進むフレームを含む";
+		while (nativeSteps < 20) { physics.Step(kDt); } // 20 ステップまで
+		ASSERT_EQ(stepsSeen(), 20);
+		WorldPhysicsAttachment::CharacterState beforeUp{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, beforeUp));
+		// 21 ステップ目からプローブは (0, 3, 0) を渡す: 10 ステップで y が 0.5 上がる(重力は足されない)。
+		for (int32_t i{ 0 }; i < 10; ++i) { physics.Step(kDt); }
+		WorldPhysicsAttachment::CharacterState afterUp{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, afterUp));
+		EXPECT_NEAR(afterUp.position.GetY() - beforeUp.position.GetY(), 0.5f, 0.02f) << "上向きの速度が消された / 重力が足された";
+
+		sink->OnScriptDetached(reporter, StringView{ kStepProbe });
+		// 固定ステップの駆動元は managed 側の静的な状態(プロセス内のホストで共有)= 後のテストへ持ち越さないよう戻す。
+		physics.SetPreStepCallback({});
+		host.SetFixedStepExternallyDriven(false);
 		world.Subsystems().Deinitialize();
 		host.Shutdown();
 	}

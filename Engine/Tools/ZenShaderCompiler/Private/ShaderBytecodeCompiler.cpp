@@ -1,5 +1,7 @@
 #include "ShaderBytecodeCompiler.h"
 
+#include "AtomicFileWrite.h"
+
 #include "DxilNonUniformCheck.h"
 #include "ShaderCompiler.h"
 
@@ -17,25 +19,8 @@ namespace zen::shader_compiler
 				return false;
 			}
 
-			std::ofstream ofs(path, std::ios::out | std::ios::binary);
-			if (!ofs)
-			{
-				std::cerr << "[error] Failed to open output file: " << path << "\n";
-				return false;
-			}
-
-			ofs.write(
-				static_cast<const char*>(blob->getBufferPointer()),
-				static_cast<std::streamsize>(blob->getBufferSize()));
-			// 書き込み・閉じる時の失敗(容量不足など)も失敗にする(不完全な DXIL を成功扱いにしない)。
-			ofs.close();
-			if (ofs.fail())
-			{
-				// presubmit-allow(cpp-no-stderr-direct): Core をリンクしないビルドツール(PlatformMisc が無い。既存の診断と同じく std::cerr)
-				std::cerr << "[error] Failed to write output file: " << path << "\n";
-				return false;
-			}
-			return true;
+			// 書き込み・閉じる時の失敗(容量不足など)も失敗にし、書きかけを残さない(AtomicFileWrite.h)。
+			return WriteFileAtomically(path, blob->getBufferPointer(), blob->getBufferSize());
 		}
 	}
 

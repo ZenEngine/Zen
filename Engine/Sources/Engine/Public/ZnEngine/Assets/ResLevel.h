@@ -27,9 +27,12 @@ namespace zen
 		[[nodiscard]] ExperienceChoice DefaultExperienceChoice() const noexcept { return _defaultExperienceChoice; }
 		/** レベル設定: 既定の Experience(<see cref="DefaultExperienceChoice"/> が Use のとき)。 */
 		[[nodiscard]] const Guid& DefaultExperience() const noexcept { return _defaultExperience; }
+		/** World Partition の目録('ZNWP' のバイト列。空 = 分割しないレベル)。読むのは WorldPartitionSubsystem。 */
+		[[nodiscard]] Span<const std::byte> PartitionManifest() const noexcept { return _partition; }
 
 	private:
 		ExperienceChoice _defaultExperienceChoice{ ExperienceChoice::Inherit };
 		Guid _defaultExperience{};
+		Span<const std::byte> _partition{}; // AdoptProduct した blob の中を指す
 	};
 }

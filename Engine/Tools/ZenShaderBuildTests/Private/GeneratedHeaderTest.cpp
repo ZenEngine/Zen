@@ -1116,6 +1116,169 @@ public static const float kLeafValue = 2.0;
 		<< "再エクスポートされたモジュールの変更でシェーダが作り直されていない";
 }
 
+// 途中のジョブが失敗したビルドの後始末: 失敗したビルドはそこで止まるので、後ろのジョブの出力は古いまま残る
+// (2026-10-07 にマージ後の obj で雲のフォグ 4 本だけが古い定数レイアウトのまま残っていた。最も有力な原因)。
+// 次に成功したビルドでは、共有モジュールの変更を受けた後ろのジョブも必ず作り直されること。
+TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestRebuildsJobsLeftStaleByAFailedBuild)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	const std::filesystem::path privateDir{ tempDir / "Private" };
+	const std::filesystem::path moduleDir{ privateDir / "Mods" };
+	const std::filesystem::path generatedDir{ tempDir / "Generated" };
+	std::error_code ec{};
+	std::filesystem::create_directories(moduleDir, ec);
+	ASSERT_FALSE(ec);
+
+	const auto writeCommon = [&](const char* value)
+	{
+		return WriteTextFile(moduleDir / "Common.slang",
+			(std::string{ "module \"Mods.Common\";\npublic static const uint kCommonValue = " } + value + ";\n").c_str());
+	};
+	constexpr const char* kUsesCommon = R"(import Mods.Common;
+RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = kCommonValue; }
+)";
+	constexpr const char* kGood = R"(RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = 7; }
+)";
+	constexpr const char* kBroken = R"(RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = undefinedSymbol; }
+)";
+	// ジョブはパス順(A → B → C)。B が失敗すると C は作られない。
+	ASSERT_TRUE(writeCommon("1"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "A.slang", kUsesCommon));
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kGood));
+	ASSERT_TRUE(WriteTextFile(privateDir / "C.slang", kUsesCommon));
+	const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+	ASSERT_TRUE(WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"));
+	const std::filesystem::path objDir{ generatedDir / "obj" / "targets" / "windows-dx12" };
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	const std::string cBefore{ ReadTextFile(objDir / "C.dxil") };
+	ASSERT_FALSE(cBefore.empty());
+
+	// 共有モジュールを変え、同時に B を壊す → 失敗。C は古いまま(失敗したビルドの出力は信用しない)。
+	ASSERT_TRUE(writeCommon("2"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kBroken));
+	EXPECT_FALSE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	EXPECT_EQ(ReadTextFile(objDir / "C.dxil"), cBefore) << "前提: 失敗したジョブより後ろは作られない";
+
+	// B を直して成功させる → C は新しい Common で作り直される(古いまま [skip] されない)。
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kGood));
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	EXPECT_NE(ReadTextFile(objDir / "C.dxil"), cBefore) << "失敗の後の成功ビルドで、取り残された C が作り直されていない";
+}
+
+// 先のジョブが成功し、後のジョブが失敗したビルドの後で入力を元へ戻す: 先のジョブの出力は「新しい入力」由来のまま。
+// ディスク上のキャッシュがその鍵を持っていなければ、戻した入力(= 前回の成功の鍵)で [skip] されて新しい入力の出力が残る。
+// ドライバはジョブごとにキャッシュを外して保存 → 成功で記録して保存するので、戻した入力では作り直される。
+TEST(ZenShaderBuildGeneratedHeaderTest, RevertingInputsAfterAPartlyFailedBuildRebuildsEarlierJobs)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	const std::filesystem::path privateDir{ tempDir / "Private" };
+	const std::filesystem::path moduleDir{ privateDir / "Mods" };
+	std::error_code ec{};
+	std::filesystem::create_directories(moduleDir, ec);
+	ASSERT_FALSE(ec);
+	const auto writeCommon = [&](const char* value)
+	{
+		return WriteTextFile(moduleDir / "Common.slang",
+			(std::string{ "module \"Mods.Common\";\npublic static const uint kCommonValue = " } + value + ";\n").c_str());
+	};
+	constexpr const char* kUsesCommon = R"(import Mods.Common;
+RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = kCommonValue; }
+)";
+	constexpr const char* kGood = R"(RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = 7; }
+)";
+	constexpr const char* kBroken = R"(RWStructuredBuffer<uint> gOut;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { gOut[id.x] = undefinedSymbol; }
+)";
+	ASSERT_TRUE(writeCommon("1"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "A.slang", kUsesCommon)); // パス順で先(成功する)
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kGood));       // 後(壊す)
+	const std::filesystem::path manifestPath{ tempDir / "Shaders.toml" };
+	ASSERT_TRUE(WriteTextFile(manifestPath, R"(
+[project]
+name = "TestShaders"
+sourceDir = "Private"
+
+[generated]
+cppNamespace = "zen::generated_test"
+
+[build]
+defaultTarget = "windows-dx12"
+
+[target.windows-dx12]
+shaderProfile = "sm_6_6"
+bytecodeFormat = "dxil"
+)"));
+	const std::filesystem::path generatedDir{ tempDir / "Generated" };
+	const std::filesystem::path objDir{ generatedDir / "obj" / "targets" / "windows-dx12" };
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	const std::string aWithOne{ ReadTextFile(objDir / "A.dxil") };
+
+	ASSERT_TRUE(writeCommon("2"));
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kBroken));
+	EXPECT_FALSE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	ASSERT_NE(ReadTextFile(objDir / "A.dxil"), aWithOne) << "前提: A は新しい Common(2)で作り直されている";
+
+	ASSERT_TRUE(writeCommon("1")); // 入力を元へ戻す(A の鍵は最初の成功と同じ)
+	ASSERT_TRUE(WriteTextFile(privateDir / "B.slang", kGood));
+	ASSERT_TRUE(RunZenShaderBuildManifest(manifestPath, tempDir, generatedDir));
+	EXPECT_EQ(ReadTextFile(objDir / "A.dxil"), aWithOne) << "戻した入力で A が [skip] され、Common = 2 の出力が残った";
+}
+
+// 失敗したジョブ自身の出力: コンパイラは Header → Reflection → Bytecode の順に書くので、後段で失敗すると新旧が混ざる。
+// ドライバはコンパイル前にジョブの出力を消す = 失敗後は「出力が無い」になり、入力を戻して鍵が前回の成功と一致しても
+// 混ざった出力を [skip] しない。
+TEST(ZenShaderBuildGeneratedHeaderTest, FailedJobLeavesNoOutputsToSkipLater)
+{
+	const std::filesystem::path tempDir{ MakeTempDirectory() };
+	ASSERT_FALSE(tempDir.empty());
+	const std::string good{ MarkedBranchShader("") };
+	// O1 指示 = ヘッダと反射は書けるが、バイトコードの nonuniform 検査で落ちる(後段の失敗)。
+	const std::string failsLate{ MarkedBranchShader("// zen-shader-optimization: O1 後段で落とすテスト") };
+	ASSERT_EQ(BuildSingleShader(tempDir, good), 0);
+	const std::filesystem::path objDir{ tempDir / "Generated" / "obj" / "targets" / "windows-dx12" };
+	const std::filesystem::path dxil{ objDir / "Marked.CsMarked.dxil" }; // 単一エントリでも main 以外は「パッケージ.エントリ」
+	ASSERT_TRUE(std::filesystem::exists(dxil));
+
+	ASSERT_EQ(BuildSingleShader(tempDir, failsLate), kExitNonUniformCheckFailed);
+	EXPECT_FALSE(std::filesystem::exists(dxil)) << "失敗したジョブの前回の DXIL が残っている(混ざった出力が次で [skip] されうる)";
+
+	ASSERT_EQ(BuildSingleShader(tempDir, good), 0) << "入力を戻したビルドが通らない";
+	EXPECT_TRUE(std::filesystem::exists(dxil)) << "入力を戻したビルドで作り直されていない";
+}
+
 TEST(ZenShaderBuildGeneratedHeaderTest, BuildManifestUsesTargetFormat)
 {
 	const std::filesystem::path tempDir{ MakeTempDirectory() };

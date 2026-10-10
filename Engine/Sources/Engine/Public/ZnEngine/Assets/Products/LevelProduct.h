@@ -23,5 +23,11 @@ namespace zen
 		/** レベル設定: Experience の指定(ExperienceChoice の数値。0 = 継承 / 1 = 指定 / 2 = 構成なし)。 */
 		ZNPROPERTY(Field = 3)
 		uint8_t defaultExperienceChoice{ 0 };
+		/**
+		* World Partition の目録('ZNWP'。Docs/Design/WorldPartition.md §14.2)。空 = 分割しないレベル(entities が全部)。
+		* 分割したレベルでは entities = 常時常駐の個体だけで、残りはセルごとの塊としてここに入る。読み手は WorldPartitionSubsystem。
+		*/
+		ZNPROPERTY(Field = 4)
+		ProductSpan<uint8_t> partition{};
 	};
 }

@@ -236,8 +236,8 @@ namespace zen
 			{
 				return;
 			}
-			if (value < static_cast<int64_t>(std::numeric_limits<T>::min())
-				|| value > static_cast<int64_t>(std::numeric_limits<T>::max()))
+			if (value < static_cast<int64_t>((std::numeric_limits<T>::min)())
+				|| value > static_cast<int64_t>((std::numeric_limits<T>::max)()))
 			{
 				archive.SetError(u8"Integer value is outside the destination type range.");
 				return;
@@ -254,7 +254,7 @@ namespace zen
 			{
 				return;
 			}
-			if (value > static_cast<uint64_t>(std::numeric_limits<T>::max()))
+			if (value > static_cast<uint64_t>((std::numeric_limits<T>::max)()))
 			{
 				archive.SetError(u8"Integer value is outside the destination type range.");
 				return;

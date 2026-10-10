@@ -341,6 +341,34 @@ namespace ZenEditor.Tests
             Assert.Equal(new WorldPartitionGrid(128, 8, -8), extension.GridOf(reopened));
         }
 
+        /// <summary>
+        /// ストリーミングの有効化(opt-in)はレベルに保存され、cook が読む Read(asset) でも同じ値になる。
+        /// 有効化だけ(格子は既定)でもブロブを書く(書かないと cook から見えない)。
+        /// </summary>
+        [Fact]
+        public void LevelExtension_StreamingEnabledIsSavedAndReadByCook()
+        {
+            var extension = new WorldPartitionLevelExtension();
+            var level = new LevelAsset { Name = "L" };
+            var doc = new EntityDocument(level, new UndoRedoHistory(), new[] { extension });
+            Assert.False(WorldPartitionLevelSettings.Read(level).Enabled); // 既定 = 分けない
+
+            Assert.True(extension.SetStreamingEnabled(doc, true));
+            Assert.True(doc.IsDirty);
+            Assert.False(extension.SetStreamingEnabled(doc, true)); // 同値は no-op
+            doc.Session.PrepareForSave();
+            Assert.Single(level.Extensions);
+
+            WorldPartitionLevelSettings read = WorldPartitionLevelSettings.Read(level);
+            Assert.True(read.Enabled);
+            Assert.Equal(WorldPartitionLevelSettings.DefaultCellSize, read.CellSize);
+
+            Assert.True(extension.SetStreamingEnabled(doc, false));
+            doc.Session.PrepareForSave();
+            Assert.Empty(level.Extensions); // 既定値へ戻れば書かない
+            Assert.False(WorldPartitionLevelSettings.Read(level).Enabled);
+        }
+
         [Fact]
         public void LevelExtension_CorruptBlob_FallsBackToDefault()
         {

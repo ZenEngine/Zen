@@ -21,6 +21,7 @@ namespace
 		u8"zentest.complete.hidden", 0, u8"hidden", zen::CVarFlags::Hidden };
 	zen::CVarInt g_callback{ u8"zentest.callback", 1, u8"callback help" };
 	zen::CVarString g_string{ u8"zentest.string", u8"initial", u8"string help" };
+	zen::CVarString g_stringCallback{ u8"zentest.string.callback", u8"initial", u8"string callback help" };
 	zen::CVarString g_readOnlyString{
 		u8"zentest.string.readonly", u8"fixed", u8"ro", zen::CVarFlags::ReadOnly };
 
@@ -229,6 +230,39 @@ namespace
 		EXPECT_EQ(g_callback.GetFlags(), zen::CVarFlags::None);
 		EXPECT_EQ(g_callback.GetValueString(), u8"2");
 		g_callback.SetOnChanged({});
+	}
+
+	TEST(ConsoleTest, StringCallbackFiresOnlyForAcceptedChanges)
+	{
+		// 文字列 CVar の変更通知(r.SetRes が窓の大きさを変える口)。優先度で拒否された設定では呼ばない。
+		int32_t callbackCount{ 0 };
+		zen::String lastValue{};
+		g_stringCallback.SetOnChanged(
+			[&](const zen::CVarString& cvar) { ++callbackCount; lastValue = cvar.Get(); });
+
+		EXPECT_TRUE(g_stringCallback.SetFromString(u8"commandline", CVarSetBy::CommandLine));
+		EXPECT_EQ(callbackCount, 1);
+		EXPECT_EQ(lastValue, u8"commandline");
+		EXPECT_FALSE(g_stringCallback.SetFromString(u8"user", CVarSetBy::UserSettings)); // 弱い設定元は拒否 = 通知なし
+		EXPECT_EQ(callbackCount, 1);
+		(void)ConsoleRegistry::Get().Execute(u8"zentest.string.callback console"); // 結果の文字列ではなく通知と値で確かめる
+		EXPECT_EQ(callbackCount, 2);
+		EXPECT_EQ(lastValue, u8"console");
+		g_stringCallback.SetOnChanged({});
+	}
+
+	TEST(ConsoleTest, StringValidatorRejectsWithoutRaisingPriority)
+	{
+		// 形式違いの値は受け付けない。値も設定元も変わらない = 弱い設定元(ユーザー設定)がその後も設定できる
+		// (r.SetRes に壊れた値を渡しても、ユーザー設定の窓の大きさが固定されない)。
+		zen::CVarString cvar{ u8"zentest.string.validated", u8"", u8"validated help" };
+		cvar.SetValidator([](const zen::StringView value) { return value.Len() == 0 || value == zen::StringView{ u8"ok" }; });
+		EXPECT_FALSE(cvar.SetFromString(u8"bad", CVarSetBy::CommandLine));
+		EXPECT_EQ(cvar.Get(), u8"");
+		EXPECT_EQ(cvar.GetSetBy(), CVarSetBy::Constructor);
+		EXPECT_TRUE(cvar.SetFromString(u8"ok", CVarSetBy::UserSettings));
+		EXPECT_EQ(cvar.Get(), u8"ok");
+		EXPECT_EQ(cvar.GetSetBy(), CVarSetBy::UserSettings);
 	}
 
 	TEST(ConsoleTest, CommandsExecuteAndRegistryEnumeratesEntries)

@@ -20,6 +20,8 @@ internal sealed class ProductFieldLayout
     public required int Align { get; init; }
     /** ProductSpan<T> の要素型(それ以外は null)。 */
     public string? SpanElementType { get; init; }
+    /** 直埋めした同モジュールの product struct の型名(それ以外は null)。 */
+    public string? EmbeddedProductType { get; init; }
 }
 
 internal sealed class ProductTypeLayout
@@ -29,6 +31,12 @@ internal sealed class ProductTypeLayout
     public required int Size { get; init; }
     public required int Align { get; init; }
     public required uint Version { get; init; }
+
+    /** root から届く可変長参照(span / 文字列)を持つか(直埋めした product struct の中も含む)。生成する検証関数の要否。 */
+    public required bool HasReferences { get; init; }
+
+    /** span を持つか(直埋めした product struct の中も含む)。span 要素はこれが false であること(1 段 tail)。 */
+    public required bool HasSpans { get; init; }
 
     /**
      * 型識別キー = 完全修飾名の FNV-1a(レイアウト非依存。リネームしない限り不変)。
@@ -91,7 +99,7 @@ internal static class ProductLayout
             int maxAlign = 1;
             foreach (ReflectedProperty property in type.Properties)
             {
-                (int size, int align, string? spanElement) = SizeOf(type, property);
+                (int size, int align, string? spanElement, string? embedded) = SizeOf(type, property);
                 cursor = AlignUp(cursor, align);
                 fields.Add(new ProductFieldLayout
                 {
@@ -102,6 +110,7 @@ internal static class ProductLayout
                     Size = size,
                     Align = align,
                     SpanElementType = spanElement,
+                    EmbeddedProductType = embedded,
                 });
                 cursor += size;
                 maxAlign = Math.Max(maxAlign, align);
@@ -120,18 +129,22 @@ internal static class ProductLayout
                 Align = maxAlign,
                 Version = ComputeVersion(type, fields, totalSize, element => layouts[element].Version),
                 TypeKey = ComputeTypeKey(type),
+                HasReferences = fields.Any(f => f.SpanElementType != null || f.TypeText == "ProductStringRef"
+                    || (f.EmbeddedProductType != null && layouts[f.EmbeddedProductType].HasReferences)),
+                HasSpans = fields.Any(f => f.SpanElementType != null
+                    || (f.EmbeddedProductType != null && layouts[f.EmbeddedProductType].HasSpans)),
             };
             layouts[type.Name] = layout;
             resolving.Remove(type.Name);
             return layout;
         }
 
-        (int Size, int Align, string? SpanElement) SizeOf(ReflectedType owner, ReflectedProperty property)
+        (int Size, int Align, string? SpanElement, string? Embedded) SizeOf(ReflectedType owner, ReflectedProperty property)
         {
             string typeText = property.TypeText;
             if (Primitives.TryGetValue(typeText, out (int Size, int Align) primitive))
             {
-                return (primitive.Size, primitive.Align, null);
+                return (primitive.Size, primitive.Align, null, null);
             }
             if (typeText.StartsWith("ProductSpan<", StringComparison.Ordinal) && typeText.EndsWith(">", StringComparison.Ordinal))
             {
@@ -143,7 +156,8 @@ internal static class ProductLayout
                 if (byName.TryGetValue(element, out ReflectedType? elementType))
                 {
                     ProductTypeLayout elementLayout = Resolve(elementType);
-                    if (elementLayout.Fields.Any(f => f.SpanElementType != null))
+                    // 直埋めした product struct の中の span も数える(直下のフィールドだけを見ると、埋め込みで 1 段 tail を迂回できる)。
+                    if (elementLayout.HasSpans)
                     {
                         throw new ParseException(owner.HeaderPath, 0,
                             $"'{owner.Name}.{property.Name}': span 要素 '{element}' にネスト span は持てません(1 段 tail のみ)");
@@ -154,12 +168,12 @@ internal static class ProductLayout
                     throw new ParseException(owner.HeaderPath, 0,
                         $"'{owner.Name}.{property.Name}': span 要素型 '{element}' が未知です(固定幅 POD か同モジュールの product struct のみ)");
                 }
-                return (8, 4, element);
+                return (8, 4, element, null);
             }
             if (byName.ContainsKey(typeText))
             {
                 ProductTypeLayout nested = Resolve(byName[typeText]);
-                return (nested.Size, nested.Align, null);
+                return (nested.Size, nested.Align, null, typeText);
             }
             throw new ParseException(owner.HeaderPath, 0,
                 $"'{owner.Name}.{property.Name}': product フィールド型 '{typeText}' が未知です(固定幅 POD / Guid / ProductStringRef / ProductSpan<T> / 同モジュール product struct)");
@@ -206,6 +220,12 @@ internal static class ProductLayout
             if (field.SpanElementType != null && Primitives.ContainsKey(field.SpanElementType) == false)
             {
                 text.Append(":elem=").Append(elementVersion(field.SpanElementType).ToString("X8"));
+            }
+            // 直埋めした product struct も同じ理由で畳む: 親のサイズ・offset が変わらない変更(同じ大きさのフィールドの
+            // 並べ替え等)でも、旧 blob を新しい意味で読まない。
+            if (field.EmbeddedProductType != null)
+            {
+                text.Append(":embed=").Append(elementVersion(field.EmbeddedProductType).ToString("X8"));
             }
         }
         text.Append("|size:").Append(size);

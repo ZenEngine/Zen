@@ -481,6 +481,14 @@ public interface IMaterial
         return false;
     }
 
+    // 幾何スペキュラ AA(ZnShaders.Shading.SpecularAa)を掛けるか。既定 false = マテリアルの粗さのまま(RenderPipeline.md §2-1-b)。
+    // 細い三角形・輪郭・法線の折れ目で粗さを過大に見積もり滑らかな金属の縁が光るので、出力ノードの Specular Anti-Aliasing を
+    // On にした生成マテリアルだけが上書きする。水面(WaterMaterial)はこれを見ず常に掛ける。
+    bool usesSpecularAntiAliasing()
+    {
+        return false;
+    }
+
     MaterialSurface evalSurface(SurfaceContext ctx, ParameterType params);
 }
 

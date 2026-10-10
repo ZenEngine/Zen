@@ -281,8 +281,8 @@ namespace zen
 				int64_t converted{};
 				if (archive.ReadInt64(converted))
 				{
-					if (converted < static_cast<int64_t>(std::numeric_limits<Value>::min())
-						|| converted > static_cast<int64_t>(std::numeric_limits<Value>::max()))
+					if (converted < static_cast<int64_t>((std::numeric_limits<Value>::min)())
+						|| converted > static_cast<int64_t>((std::numeric_limits<Value>::max)()))
 					{
 						archive.SetError(u8"JSON integer is outside the destination type range.");
 						return;
@@ -295,7 +295,7 @@ namespace zen
 				uint64_t converted{};
 				if (archive.ReadUInt64(converted))
 				{
-					if (converted > static_cast<uint64_t>(std::numeric_limits<Value>::max()))
+					if (converted > static_cast<uint64_t>((std::numeric_limits<Value>::max)()))
 					{
 						archive.SetError(u8"JSON integer is outside the destination type range.");
 						return;

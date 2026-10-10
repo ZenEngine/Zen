@@ -100,7 +100,7 @@ internal sealed class ReflectedType
  */
 internal sealed class HeaderParser
 {
-    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle", "FullMipResidency" };
+    private static readonly HashSet<string> KnownAttributes = new() { "Transient", "Keyable", "NoSetter", "InlineEditConditionToggle", "FullMipResidency", "FixedSlots" };
 
     /**
      * エディタ向けの値付き属性(キー → 許す値。値はエディタへそのまま渡り、ランタイムは参照しない)。
@@ -578,9 +578,19 @@ internal sealed class HeaderParser
                 {
                     throw Error(token, $"FullMipResidency はリソース参照(TResourcePtr)にだけ付けられます('{fieldName}' は '{typeText}')");
                 }
+                if (attributes.Contains("FixedSlots")
+                    && !typeText.StartsWith("TArray<", StringComparison.Ordinal)
+                    && !typeText.StartsWith("std::vector<", StringComparison.Ordinal))
+                {
+                    throw Error(token, $"FixedSlots は動的配列(TArray / std::vector)にだけ付けられます('{fieldName}' は '{typeText}')");
+                }
                 if (editCondition == fieldName)
                 {
                     throw Error(token, $"EditCondition が自分自身('{fieldName}')を指しています");
+                }
+                if (editorMeta.Any(m => m.Key == "ColorGradingMode") && typeText != "Vector4f")
+                {
+                    throw Error(token, $"ColorGradingMode は Vector4f(rgb + master)にだけ付けられます('{fieldName}' は '{typeText}')");
                 }
                 result.Properties.Add(new ReflectedProperty(
                     fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField,
@@ -589,10 +599,6 @@ internal sealed class HeaderParser
             }
             if (token.Is("ZNFUNCTION"))
             {
-                if (editorMeta.Any(m => m.Key == "ColorGradingMode") && typeText != "Vector4f")
-                {
-                    throw Error(token, $"ColorGradingMode は Vector4f(rgb + master)にだけ付けられます('{fieldName}' は '{typeText}')");
-                }
                 List<string> attributes = ParseAttributeList(token);
                 if (attributes.Count > 0)
                 {

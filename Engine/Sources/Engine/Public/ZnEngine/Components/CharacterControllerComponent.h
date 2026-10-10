@@ -9,10 +9,9 @@ namespace zen
 	* 剛体系(RigidBody/Collider)とは排他: 本コンポーネントを持つエンティティは仮想キャラクター
 	* (Jolt CharacterVirtual)として結線され、collider は無視される。
 	*
-	* **設計境界(UE CharacterMovementComponent の教訓)**: ここに置くのは「ソルバの寸法/制約
-	* パラメータ」まで。移動モード(歩く/泳ぐ/壁走り)・入力解釈・ネットワーク予測・アニメ連携を
-	* エンジン層(このコンポーネントや WorldPhysicsAttachment)へ足すと UE CMC の神クラス化を
-	* 再演する — それらはゲームプレイ層(C#)の責務(詳細は ZnPhysics/PhysicsCharacter.h の設計境界)。
+	* **設計境界(Docs/Design/CharacterPhysics.md)**: ここに置くのは「ソルバの寸法/制約パラメータ」まで。
+	* 移動モード(歩く/泳ぐ/壁走り)・重力の積分・入力解釈・ネットワーク予測・アニメ連携はゲームプレイ層(C#)の責務
+	* (エンジン層 = このコンポーネントや WorldPhysicsAttachment は、ゲームが決めた速度で衝突を解くだけ)。
 	*/
 	ZNCLASS(RequireComponent = TransformComponent, DisallowMultiple, AddComponentMenu = "Physics/Character Controller") // 1 Entity = 1 キャラクター
 	class ZNENGINE_API CharacterControllerComponent : public EntityComponent

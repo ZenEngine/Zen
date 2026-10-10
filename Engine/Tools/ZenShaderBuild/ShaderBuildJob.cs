@@ -69,6 +69,22 @@ internal sealed class ShaderBuildJob
             && File.Exists(ShaderBinaryOutputPath);
     }
 
+    /// <summary>
+    /// コンパイル前に、このジョブの出力を消す。コンパイラは Header → Reflection → Bytecode → ShaderBinary の順に書くので、
+    /// 途中で失敗・中断すると新旧の出力が混ざる。消しておけば失敗後は「出力が無い」= 次のビルドで必ず作り直す
+    /// (入力を戻してジョブ鍵が前回の成功と一致しても、混ざった出力を [skip] しない)。
+    /// </summary>
+    public void DeleteOutputs()
+    {
+        foreach (string path in new[] { HeaderOutputPath, ReflectionOutputPath, BytecodeOutputPath, ShaderBinaryOutputPath })
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
     public IReadOnlyList<string> ToCompilerArguments()
     {
         List<string> args =

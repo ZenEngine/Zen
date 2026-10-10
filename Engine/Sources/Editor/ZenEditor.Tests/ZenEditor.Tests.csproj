@@ -62,6 +62,7 @@
     <ProjectReference Include="..\ZenEditor.ReferenceViewer\ZenEditor.ReferenceViewer.csproj" />
     <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
     <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
+    <ProjectReference Include="..\ZenEditor.Diagnostics\ZenEditor.Diagnostics.csproj" />
     <!-- PakExplorer の形式リーダ/ライタ round-trip。 -->
     <ProjectReference Include="..\ZenEditor.PakExplorer\ZenEditor.PakExplorer.csproj" />
   </ItemGroup>

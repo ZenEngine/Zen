@@ -1,5 +1,7 @@
 #pragma once
+#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Strings/Utf8.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -18,7 +20,10 @@
 *   [tail data]              … ProductSpan / ProductStringRef が指す可変長データ(offset は blob 先頭基準)
 *
 * - **reflection decode・ヒープ確保・unfreeze パスをしない**: ロード = バイト列を保持して view を開くだけ。
-*   フィールドは root struct の固定オフセット直読み、可変長は Resolve(境界チェック付き)。
+*   フィールドは root struct の固定オフセット直読み、可変長は Resolve。
+* - **開くときに一度だけ全部検証する**(`ProductView::Open`。Docs/Design/ProductVerifyOnce.md): root から届く全参照
+*   (span・文字列・span 要素の中の文字列・直埋めした product struct の中の参照)を HeaderTool が生成した
+*   `ProductTraits<T>::VerifyReferences` で検証する。1 つでも壊れていれば Open 失敗(部分的に読める blob を作らない)。
 * - **migration は存在しない**: productVersion(レイアウトハッシュ。HeaderTool 生成)不一致 = Open 失敗
 *   = 再 cook(source から再生成可能の原則)。
 * - offset は u32(1 blob ≤ 4GB)。大物(ピクセル/頂点/DXIL)は blob に埋めず bulk チャンク参照
@@ -166,6 +171,106 @@ namespace zen
 	};
 	static_assert(sizeof(ProductSpan<uint32_t>) == 8);
 
+	namespace detail
+	{
+		/**
+		* 参照の範囲規則(`ProductView::TryResolve` と `ProductVerifier` の共通 = 規則を 2 系統にしない)。
+		* 空(count / length = 0)は呼び出し側が offset を見ずに正当とする。それ以外は tail の内側・要素整列・終端を超えない。
+		*/
+		[[nodiscard]] inline bool IsProductRangeValid(
+			uint64_t offset, uint64_t bytes, size_t align, uint64_t tailBegin, uint64_t blobSize) noexcept
+		{
+			return offset >= tailBegin && offset % align == 0 && offset <= blobSize && bytes <= blobSize - offset;
+		}
+	}
+
+	/**
+	* `ProductView::Open` が使う一括検証器(生成された `ProductTraits<T>::VerifyReferences` から呼ばれる)。
+	* 範囲は `detail::IsProductRangeValid`、文字列は加えて UTF-8。
+	*
+	* 検証量の上限: 書き手は文字列を共有しないが、規則は共有(複数の参照が同じ区間を指す)を禁じていない。
+	* 要素ごとに文字列を検証するので、共有された長い文字列は参照の数だけ検証し直される(blob の大きさに対して
+	* O(参照数 × 長さ))。そこで UTF-8 を検証したバイト数に上限を置き、超えたら破損として Open を失敗させる。
+	*/
+	class ProductVerifier final
+	{
+	public:
+		ProductVerifier(Span<const std::byte> blob, uint64_t tailBegin) noexcept
+			: _blob{ blob }
+			, _tailBegin{ tailBegin }
+			// @thirdparty Begin - tessera
+			// 上限の式(blob の 16 倍 + 64KiB)は tessera(https://github.com/emrahsungu/tessera、commit 42ac6395)の
+			// cpp/include/tessera/tessera_reader.hpp(Verifier の utf8_left_)に倣った。共有の無い blob では超えない大きさ。
+			// Copyright (c) Tessera contributors. Licensed under the Apache License, Version 2.0
+			// — 全文: Engine/Sources/Core/Private/Strings/tessera.LICENSE.txt(記録は同じフォルダの tessera.tps)。
+			, _utf8BytesLeft{ 16u * static_cast<uint64_t>(blob.size()) + 65536u }
+			// @thirdparty End - tessera
+		{
+		}
+
+		ProductVerifier(const ProductVerifier&) = delete;
+		ProductVerifier& operator=(const ProductVerifier&) = delete;
+
+		template<class T>
+		[[nodiscard]] bool CheckSpan(const ProductSpan<T>& span) const noexcept
+		{
+			return span.count == 0
+				|| detail::IsProductRangeValid(
+					span.offset, static_cast<uint64_t>(span.count) * sizeof(T), alignof(T), _tailBegin, _blob.size());
+		}
+
+		/** `CheckSpan` が通った span の要素(要素の中の参照を検証するため)。 */
+		template<class T>
+		[[nodiscard]] Span<const T> Elements(const ProductSpan<T>& span) const noexcept
+		{
+			if (span.count == 0)
+			{
+				return Span<const T>{};
+			}
+			return Span<const T>{ reinterpret_cast<const T*>(_blob.data() + span.offset), span.count };
+		}
+
+		[[nodiscard]] bool CheckString(const ProductStringRef& text) noexcept
+		{
+			if (text.length == 0)
+			{
+				return true;
+			}
+			if (!detail::IsProductRangeValid(text.offset, text.length, 1, _tailBegin, _blob.size()))
+			{
+				return false;
+			}
+			if (text.length > _utf8BytesLeft)
+			{
+				return false;
+			}
+			_utf8BytesLeft -= text.length;
+			return IsValidUtf8(_blob.data() + text.offset, text.length);
+		}
+
+		/** `ProductSpan<ProductStringRef>` の範囲と、その各文字列。 */
+		[[nodiscard]] bool CheckStrings(const ProductSpan<ProductStringRef>& span) noexcept
+		{
+			if (!CheckSpan(span))
+			{
+				return false;
+			}
+			for (const ProductStringRef& text : Elements(span))
+			{
+				if (!CheckString(text))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+	private:
+		Span<const std::byte> _blob;
+		uint64_t _tailBegin;
+		uint64_t _utf8BytesLeft;
+	};
+
 	/**
 	* **フラット product**(span/string 無し=root のみ)の native 書き手ヘルパ。
 	* C# generator を通らない native cooker(TextureCook 等)用。root 領域はゼロ初期化済みで
@@ -256,8 +361,8 @@ namespace zen
 	};
 
 	/**
-	* product blob の**型付き**読み口。`Open` がヘッダ(magic/version/rootSize/totalSize)と
-	* 整列を検証し、以後は固定オフセット直読み+検証付き `TryResolve`。
+	* product blob の**型付き**読み口。`Open` がヘッダ(magic/version/rootSize/totalSize)・整列・root から届く全参照を
+	* 検証し、以後は固定オフセット直読み + `Resolve`(失敗しない)。
 	*
 	* 型付きである意味: root 型が view に固定されるため `Open<A>` した blob から `Root<B>()` を
 	* 取り出す誤用が**書けない**(旧 `ProductBlobView` は非型付きで、同サイズの別型なら検証も素通りした)。
@@ -272,7 +377,8 @@ namespace zen
 		static_assert(alignof(TRoot) <= kProductAlignment, "product 型の alignof が kProductAlignment を超えている");
 
 		/**
-		* 検証付きで開く。失敗(短い/未整列/magic 不一致/version 不一致/サイズ矛盾)は nullopt = 再 cook 対象。
+		* 検証付きで開く。失敗(短い/未整列/magic 不一致/version 不一致/サイズ矛盾/壊れた参照・不正な UTF-8)は
+		* nullopt = 再 cook 対象(IPC はメッセージを 1 件破棄)。
 		* 期待 version は `ProductTraits<TRoot>::kVersion` を内部で使う(引数で渡さない = 取り違え不能)。
 		*/
 		[[nodiscard]] static std::optional<ProductView> Open(Span<const std::byte> blob)
@@ -296,7 +402,13 @@ namespace zen
 			{
 				return std::nullopt;
 			}
-			return ProductView{ blob };
+			const ProductView view{ blob };
+			ProductVerifier verifier{ blob, TailBegin() };
+			if (!ProductTraits<TRoot>::VerifyReferences(verifier, view.Root()))
+			{
+				return std::nullopt;
+			}
+			return view;
 		}
 
 		/** root struct(POD)。blob 内を指す(コピーしない)。 */
@@ -309,7 +421,31 @@ namespace zen
 		[[nodiscard]] Span<const std::byte> Bytes() const noexcept { return _blob; }
 
 		/**
+		* 参照の解決(**失敗しない**)。`Open` が root から届く全参照を検証済みなので、その参照を渡す限り必ず成功する。
+		* 契約: 渡すのは**この view の blob から読んだ参照**だけ(root のフィールド、またはこの view で解決した要素のフィールド)。
+		* 別の blob の参照・手で作った参照は契約違反で、範囲外なら fatal(`ZEN_CHECK`。黙って範囲外を返さない)。
+		* blob は view の寿命の間に書き換えないこと(検証が無効になる)。
+		*/
+		template<class T>
+		[[nodiscard]] Span<const T> Resolve(const ProductSpan<T>& span) const
+		{
+			const std::optional<Span<const T>> resolved{ TryResolve(span) };
+			ZEN_CHECK_MSG(resolved.has_value(), u8"ProductView::Resolve: この view が検証していない参照です(offset %u, count %u)",
+				span.offset, span.count);
+			return resolved.value_or(Span<const T>{});
+		}
+		[[nodiscard]] std::u8string_view Resolve(const ProductStringRef& text) const
+		{
+			const std::optional<std::u8string_view> resolved{ TryResolve(text) };
+			ZEN_CHECK_MSG(resolved.has_value(), u8"ProductView::Resolve: この view が検証していない参照です(offset %u, length %u)",
+				text.offset, text.length);
+			return resolved.value_or(std::u8string_view{});
+		}
+
+		/**
 		* 配列の解決。**破損(nullopt)と正当な空(空 Span)を区別する**。
+		* 移行中の互換(Docs/Design/ProductVerifyOnce.md P2 で `Resolve` へ移して削除する)。`Open` が検証済みなので、
+		* root から届く参照で nullopt になることはもう無い。
 		* 検証: 要素整列 / tail 領域内(header・root を指す offset を弾く) / 終端超過。
 		*/
 		template<class T>
@@ -321,7 +457,7 @@ namespace zen
 			}
 			const uint64_t begin{ span.offset };
 			const uint64_t bytes{ static_cast<uint64_t>(span.count) * sizeof(T) };
-			if (begin < TailBegin() || begin % alignof(T) != 0 || begin + bytes > _blob.size())
+			if (!detail::IsProductRangeValid(begin, bytes, alignof(T), TailBegin(), _blob.size()))
 			{
 				return std::nullopt;
 			}
@@ -351,7 +487,7 @@ namespace zen
 				return std::u8string_view{};
 			}
 			const uint64_t begin{ text.offset };
-			if (begin < TailBegin() || begin + text.length > _blob.size())
+			if (!detail::IsProductRangeValid(begin, text.length, 1, TailBegin(), _blob.size()))
 			{
 				return std::nullopt;
 			}

@@ -26,6 +26,7 @@
 //              距離は clampMax = spacing×2 で正規化。Chebyshev 可視性テスト用)
 import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Scene.MeshVertex;
+import ZnShaders.Scene.RtSurfaceLighting; // ヒット面の照明(RT 反射と共有の正典)
 import ZnShaders.Scene.RayTracing; // トレース(候補ループ + マスクのアルファテスト)とレイからのテクスチャ読み(正典)
 import ZnShaders.Core.Normal; // OctEncode(深度モーメントの方向→テクセル)
 import ZnShaders.Core.Math;   // PI(正典)
@@ -106,165 +107,34 @@ RtShadeTable BakeShadeTable()
     return table;
 }
 
-// ヒット点が点光源・スポットライトから受ける拡散の出射寄与(反射率を掛ける前。Lambert の 1/π 込み = 太陽の項と同じ形)。
-// 減衰はラスタ・パストレーサと同じ正典の関数(DeferredCommon の PointAttenuation / SpotConeAttenuation)。
-// ライトごとにシャドウレイを 1 本撃つ(件数の上限は C++ 側 = GiProbeVolume::kMaxLocalLightsPerHit)。
-float3 ShadeLocalLightsDiffuse(RaytracingAccelerationStructure tlas, float3 hitPos, float3 n)
-{
-    float3 direct = 0.0;
-    const float3 shadowOrigin = hitPos + n * 0.02;
-    for (uint pointIndex = 0; pointIndex < gProbeBake.pointLightCount; ++pointIndex)
-    {
-        const GpuPointLight light = LoadPointLight(gProbeBake.pointLightBufferIndex, pointIndex);
-        const float3 toLight = light.position - hitPos;
-        const float dist = length(toLight);
-        if (dist <= 1.0e-4)
-        {
-            continue;
-        }
-        const float3 l = toLight / dist;
-        const float nDotL = dot(n, l);
-        const float attenuation = PointAttenuation(dist, light.radius);
-        if (nDotL <= 0.0 || attenuation <= 0.0)
-        {
-            continue;
-        }
-        RayDesc shadowRay;
-        shadowRay.Origin = shadowOrigin;
-        shadowRay.Direction = l;
-        shadowRay.TMin = 0.0;
-        shadowRay.TMax = max(dist - 0.04, 0.0);
-        if (!RtTraceOcclusion(tlas, shadowRay, 0xFF, BakeShadeTable(), gBakeLinearWrap))
-        {
-            direct += light.color * (light.intensity * attenuation * nDotL / PI);
-        }
-    }
-    for (uint spotIndex = 0; spotIndex < gProbeBake.spotLightCount; ++spotIndex)
-    {
-        const GpuSpotLight light = LoadSpotLight(gProbeBake.spotLightBufferIndex, spotIndex);
-        const float3 toLight = light.position - hitPos;
-        const float dist = length(toLight);
-        if (dist <= 1.0e-4)
-        {
-            continue;
-        }
-        const float3 l = toLight / dist;
-        const float nDotL = dot(n, l);
-        const float attenuation = PointAttenuation(dist, light.radius)
-            * SpotConeAttenuation(light.direction, l, light.cosInner, light.cosOuter);
-        if (nDotL <= 0.0 || attenuation <= 0.0)
-        {
-            continue;
-        }
-        RayDesc shadowRay;
-        shadowRay.Origin = shadowOrigin;
-        shadowRay.Direction = l;
-        shadowRay.TMin = 0.0;
-        shadowRay.TMax = max(dist - 0.04, 0.0);
-        if (!RtTraceOcclusion(tlas, shadowRay, 0xFF, BakeShadeTable(), gBakeLinearWrap))
-        {
-            direct += light.color * (light.intensity * attenuation * nDotL / PI);
-        }
-    }
-    return direct;
-}
-
-// ヒット点の放射輝度(1 バウンス近似)。worldToObject は法線変換用(row-vector 積 = 逆転置。
-// 非一様スケールでも正しい)。
+// ヒット点の放射輝度(1 バウンス近似)。式は正典 ZnShaders.Scene.RtSurfaceLighting(RT 反射と共有)。
+// worldToObject は法線変換用(row-vector 積 = 逆転置。非一様スケールでも正しい)。
+// 間接光は前回ボリューム(fallbackPoolIndex)をヒット点で空間サンプル(=スイープごとに多バウンスへ収束)。
 float3 ShadeHit(RaytracingAccelerationStructure tlas, uint entryIndex, uint primitiveIndex,
     float2 barycentrics, float3 rayOrigin, float3 rayDir, float hitT, float3x3 worldToObject)
 {
-    // シェーディングテーブル(80B/エントリ。正典 = ZnShaders.Scene.RayTracing)。
-    const RtShadeTable shadeTable = BakeShadeTable();
-    const RtShadeEntry entry = LoadRtShadeEntry(shadeTable, entryIndex);
+    RtSurfaceLightingParams params;
+    params.table = BakeShadeTable();
+    params.sunDirection = gProbeBake.sunDirection;
+    params.sunIlluminance = gProbeBake.sunIlluminance;
+    params.sunShadowDistance = gProbeBake.maxRayDistance;
+    params.pointLightBufferIndex = gProbeBake.pointLightBufferIndex;
+    params.pointLightCount = gProbeBake.pointLightCount;
+    params.spotLightBufferIndex = gProbeBake.spotLightBufferIndex;
+    params.spotLightCount = gProbeBake.spotLightCount;
+    params.probePoolIndex = gProbeBake.fallbackPoolIndex;
+    params.indexGridIndex = gProbeBake.indexGridIndex;
+    params.indexGridOffset = gProbeBake.indexGridOffset;
+    params.brickMetaIndex = gProbeBake.brickMetaIndex;
+    params.brickMetaOffset = gProbeBake.brickMetaOffset;
+    params.gridOriginWs = gProbeBake.gridOriginWs;
+    params.cellSizeWs = gProbeBake.cellSizeWs;
+    params.gridCount = uint3(gProbeBake.gridCountX, gProbeBake.gridCountY, gProbeBake.gridCountZ);
 
-    ByteAddressBuffer vertices = entry.Vertices();
-    ByteAddressBuffer indices = entry.Indices();
-
-    // 三角形の 3 頂点(量子化 16B ストライド。デコードは Scene.MeshVertex)。
-    const uint i0 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 0);
-    const uint i1 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 1);
-    const uint i2 = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + 2);
-    const MeshVertex v0 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i0 * kMeshVertexStrideBytes);
-    const MeshVertex v1 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i1 * kMeshVertexStrideBytes);
-    const MeshVertex v2 = LoadMeshVertex(vertices, entry.vertexOffsetBytes + i2 * kMeshVertexStrideBytes);
-    const float3 p0 = v0.position;
-    const float3 p1 = v1.position;
-    const float3 p2 = v2.position;
-    const float2 uv0 = v0.uv;
-    const float2 uv1 = v1.uv;
-    const float2 uv2 = v2.uv;
-
-    const float bu = barycentrics.x;
-    const float bv = barycentrics.y;
-    const float2 uv = uv0 * (1.0 - bu - bv) + uv1 * bu + uv2 * bv;
-
-    // 幾何法線(オブジェクト空間)→ ワールドへ。法線は反変なので WorldToObject の row-vector 積
-    // (= 逆転置)で変換する(非一様スケールでも歪まない)。
-    const float3 normalOS = cross(p1 - p0, p2 - p0);
-    float3 n = mul(normalOS, worldToObject);
-    const float normalLength = length(n);
-    n = (normalLength > 1.0e-12) ? n / normalLength : float3(0.0, 1.0, 0.0);
-    // 面をレイ側へ向ける(裏面ヒットは呼び出し側で 0 になるが、保険で両面扱い)。
-    if (dot(n, rayDir) > 0.0)
-    {
-        n = -n;
-    }
-
-    // アルベド(所在から読む。無ければ中間グレー)。粗い MIP でエイリアスとコストを抑える。
-    const float3 albedo = RtEvaluateBaseColor(shadeTable, entry, primitiveIndex, barycentrics, uv, gBakeLinearWrap, 4.0);
-    // マテリアルのヒット面を焼いた発光(Docs/Design/RtSurfaceBake.md。焼いていなければ 0)。
-    const float3 emissive = RtEvaluateEmissive(entry, primitiveIndex, barycentrics, uv, gBakeLinearWrap, 4.0);
-
-    const float3 hitPos = rayOrigin + rayDir * hitT;
-
-    // 太陽直接光(シャドウレイ)。
-    float3 direct = 0.0;
-    const float sunLen = length(gProbeBake.sunDirection);
-    if (sunLen > 0.5)
-    {
-        const float3 sunDir = gProbeBake.sunDirection / sunLen;
-        const float nDotL = saturate(dot(n, sunDir));
-        if (nDotL > 0.0)
-        {
-            RayDesc shadowRay;
-            shadowRay.Origin = hitPos + n * 0.02;
-            shadowRay.Direction = sunDir;
-            shadowRay.TMin = 0.0;
-            shadowRay.TMax = gProbeBake.maxRayDistance;
-            if (!RtTraceOcclusion(tlas, shadowRay, 0xFF, BakeShadeTable(), gBakeLinearWrap))
-            {
-                direct = gProbeBake.sunIlluminance * (nDotL / PI);
-            }
-        }
-    }
-
-    // 点光源・スポットライトの直接光(シャドウレイ)。
-    direct += ShadeLocalLightsDiffuse(tlas, hitPos, n);
-
-    // 間接光。前回ボリューム(fallbackPoolIndex)があればヒット点の位置で空間サンプル
-    // (=スイープごとに床→天井→…の多バウンスへ収束)。無い / 重み 0 なら 0(空 SH で埋めない。冒頭の説明)。
-    float3 indirect = 0.0;
-    if (gProbeBake.fallbackPoolIndex != 0xFFFFFFFF)
-    {
-        // サンプル点はレイ側の法線方向へ、画面のライティングと同じ量(最小間隔 × 0.25 = セル寸 / 12。GiProbeVolume::NormalBiasWs)だけ
-        // ずらす。面の上そのもの(バイアス 0)で引くと、厚さ 0 の面(両面の布)では反対側のプローブまでの距離が深度モーメントの平均と
-        // 同じになり、Chebyshev が遮らない = 布の向こうの明るさがヒット面へ入り、多バウンスで布越しに漏れる。
-        // viewDir は法線と同じ向きを渡す(ずらしが法線方向だけになる)。
-        float volumeWeight;
-        float volumeSkyVisibility;
-        const float normalBiasWs = gProbeBake.cellSizeWs / 12.0;
-        const float3 volumeIndirect = SampleProbeVolumeAdaptive(
-            gProbeBake.indexGridIndex, gProbeBake.indexGridOffset,
-            gProbeBake.brickMetaIndex, gProbeBake.brickMetaOffset,
-            gProbeBake.fallbackPoolIndex,
-            gProbeBake.gridOriginWs, gProbeBake.cellSizeWs,
-            uint3(gProbeBake.gridCountX, gProbeBake.gridCountY, gProbeBake.gridCountZ),
-            hitPos, n, n, normalBiasWs, volumeWeight, volumeSkyVisibility);
-        indirect = volumeIndirect * volumeWeight;
-    }
-
-    return albedo * (direct + indirect) + emissive;
+    // アルベドは粗い MIP(4)で読む(エイリアスとコストを抑える)。
+    const RtSurfaceHit hit = RtLoadSurfaceHit(params.table, entryIndex, primitiveIndex, barycentrics,
+        rayOrigin, rayDir, hitT, worldToObject, gBakeLinearWrap, 4.0);
+    return RtShadeSurfaceDiffuse(tlas, params, hit, gBakeLinearWrap);
 }
 
 // virtual offset の探索方向(6 軸 + 8 対角・正規化済み)。

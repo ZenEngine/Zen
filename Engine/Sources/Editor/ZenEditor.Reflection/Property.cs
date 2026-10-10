@@ -25,6 +25,11 @@ namespace ZenEditor.Reflection
         /// (<c>AssetRefUsage.FullMipResidency</c>)として書き、ランタイムは依存解決の時点で全 mip の常駐要求を出す。
         /// </summary>
         FullMipResidency = 1 << 8,
+        /// <summary>
+        /// 要素数と順序を持ち主が決める配列(ZNPROPERTY(FixedSlots)。マテリアルのスロット)。Prefab の上書きは要素の位置で記録する。
+        /// 付いていない配列の上書きは丸ごと 1 つ。
+        /// </summary>
+        FixedSlots = 1 << 9,
     }
 
     /// <summary>

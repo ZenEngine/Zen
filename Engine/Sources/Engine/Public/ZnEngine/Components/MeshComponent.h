@@ -20,7 +20,8 @@ namespace zen
 		[[nodiscard]] TArray<TResourcePtr<ResMaterial>>& OverrideMaterials() noexcept { return _overrideMaterials; }
 
 	private:
-		ZNPROPERTY()
+		// スロット(メッシュが決める数と順序)ごとの上書き。Prefab の上書きはスロット番号で記録する(FixedSlots)。
+		ZNPROPERTY(FixedSlots)
 		TArray<TResourcePtr<ResMaterial>> _overrideMaterials{};
 	};
 }

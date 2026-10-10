@@ -298,7 +298,7 @@ namespace ZenEditor.Material.Compiler
                 positionOffset, absorption, refractionStrength, sssStrength, foamColor, foamRoughness,
                 foamMask, specularScale, scatterIntensity, subsurfaceThickness, foliageTranslucency,
                 clearCoat, clearCoatRoughness, ambientOcclusion, graph.Output.IsUnlitActive, subsurfaceScale,
-                graph.Output.IsSubsurfaceProfileActive);
+                graph.Output.IsSubsurfaceProfileActive, graph.Output.IsSpecularAntiAliasingActive);
             // 半透明はモードをソースへ焼き込む: Translucent と Additive の差は forward エントリの
             // alpha 出力だけでグラフ本体には現れないため、これが無いと同一グラフの両モードが
             // SourceHash 衝突を起こし、ランタイム PSO キャッシュ(hash × path)が PS を取り違える。
@@ -562,7 +562,8 @@ namespace ZenEditor.Material.Compiler
             MaterialExpr? ambientOcclusionRoot = null,
             bool unlit = false,
             MaterialExpr? subsurfaceScaleRoot = null,
-            bool subsurfaceProfileSlot = false)
+            bool subsurfaceProfileSlot = false,
+            bool specularAntiAliasing = false)
         {
             _body = new StringBuilder();
             _symbols.Clear();
@@ -993,6 +994,15 @@ namespace ZenEditor.Material.Compiler
                 sb.AppendLine();
                 // Unlit(IMaterial の既定実装 = false のオーバーライド。色は evalSurface の emissive)。
                 sb.AppendLine("    public override bool isUnlit()");
+                sb.AppendLine("    {");
+                sb.AppendLine("        return true;");
+                sb.AppendLine("    }");
+            }
+            if (specularAntiAliasing)
+            {
+                sb.AppendLine();
+                // 幾何スペキュラ AA の opt-in(IMaterial の既定実装 = false のオーバーライド。RenderPipeline.md §2-1-b)。
+                sb.AppendLine("    public override bool usesSpecularAntiAliasing()");
                 sb.AppendLine("    {");
                 sb.AppendLine("        return true;");
                 sb.AppendLine("    }");

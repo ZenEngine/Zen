@@ -45,6 +45,11 @@ internal sealed class BuildCache
         _entries[id] = entry;
     }
 
+    public void Remove(string id)
+    {
+        _entries.Remove(id);
+    }
+
     public int RemoveExcept(IReadOnlySet<string> idsToKeep)
     {
         List<string> staleIds = _entries.Keys

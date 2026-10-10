@@ -199,6 +199,8 @@ namespace zen
 		}
 
 		[[nodiscard]] size_t GetRemainingBytes() const noexcept { return _buffer.size() - _position; }
+		/** 今の読み位置(先頭からのバイト数)。記録の境目を控えて、元のバイト列から切り出すときに使う。 */
+		[[nodiscard]] size_t GetPosition() const noexcept { return _position; }
 
 		/** 指定バイト数を読み飛ばす(未知フィールドのスキップ用)。 */
 		void Skip(size_t sizeInBytes)

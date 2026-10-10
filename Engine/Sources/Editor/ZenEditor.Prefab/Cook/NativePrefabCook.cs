@@ -18,6 +18,19 @@ namespace ZenEditor.Prefab.Cook
             [MarshalAs(UnmanagedType.LPUTF8Str)] string inputJsonPath,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string outputPayloadPath);
 
+        /// <summary>
+        /// cook 済みのレベルのエンティティ列を World Partition のセルへ分ける(Docs/Design/WorldPartition.md §14.2)。
+        /// 設定 JSON(格子・静的ジオメトリの有無・メッシュの bounds)→ 常時常駐の列 / 目録('ZNWP')/ レポート JSON。
+        /// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=設定が不正 / 4=書込失敗 / 5=分割に失敗(理由はレポート)。
+        /// </summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenPartitionLevel(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string cookedEntitiesPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string settingsJsonPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outEntitiesPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outPartitionPath,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string outReportPath);
+
         /// <summary>直前の ZenCookPrefab の失敗理由(UTF-8)。戻り値 = 長さ。buffer が null か小さければ長さだけ返す。</summary>
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         private static extern int ZenCookPrefabLastError(byte[]? buffer, int capacity);
@@ -63,7 +76,6 @@ namespace ZenEditor.Prefab.Cook
             return true;
         }
     }
-}
 
     /// <summary>
     /// cook ツール(Zen-PrefabCookHost.dll)がどのコンポーネント型を組めるかの問い合わせ。エディタのスキーマにある型を
@@ -77,3 +89,4 @@ namespace ZenEditor.Prefab.Cook
         /// <summary>cook ツールがこの型名のコンポーネントを組めるか。</summary>
         public static bool IsKnown(string typeName) => NativePrefabCook.ZenCookKnowsComponentType(typeName) != 0;
     }
+}

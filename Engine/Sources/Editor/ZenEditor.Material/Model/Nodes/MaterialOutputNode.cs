@@ -92,6 +92,7 @@ namespace ZenEditor.Material.Model.Nodes
         private MaterialShadingModel _shadingModel = MaterialShadingModel.Default;
         private float _opacityMaskClipValue = 0.3333f;
         private bool _twoSided;
+        private bool _specularAntiAliasing;
         private HardAssetId<SubsurfaceProfileAsset> _subsurfaceProfile;
 
         /// <summary>
@@ -167,6 +168,24 @@ namespace ZenEditor.Material.Model.Nodes
             get => _twoSided;
             set => SetProperty(ref _twoSided, value);
         }
+
+        /// <summary>
+        /// 幾何スペキュラ AA(RenderPipeline.md §2-1-b)。画素内で補間頂点法線が振れる量を粗さへ畳み、遠景・高密度メッシュの
+        /// 鏡面のちらつきを抑える。既定 Off: 細い三角形・輪郭・法線の折れ目で粗さを過大に見積もり、滑らかな金属の縁が光るため
+        /// (glTF NormalTangentTest の金の球)。ちらつきが目立つマテリアルだけ On にする。生成ソースに override が入る(Off は従来とバイト同一)。
+        /// </summary>
+        [ZnProperty]
+        [DisplayName("Specular Anti-Aliasing")]
+        public bool SpecularAntiAliasing
+        {
+            get => _specularAntiAliasing;
+            set => SetProperty(ref _specularAntiAliasing, value);
+        }
+
+        /// <summary>幾何スペキュラ AA が実際に効く組み合わせか(G-Buffer と半透明 forward。水は常に有効・デカールと Unlit は対象外)。</summary>
+        public bool IsSpecularAntiAliasingActive =>
+            SpecularAntiAliasing && !IsUnlitActive
+            && BlendMode is not (MaterialBlendMode.SingleLayerWater or MaterialBlendMode.Decal);
 
         /// <summary>
         /// サブサーフェスのプロファイル資産(Shading Model = SubsurfaceProfile のときだけ有効。SubsurfaceScattering.md §8.1)。

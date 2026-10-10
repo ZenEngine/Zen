@@ -1,5 +1,7 @@
 #include "ReflectionManifestGenerator.h"
 
+#include "AtomicFileWrite.h"
+
 #include "ShaderCompiler.h"
 
 #include <cctype>
@@ -427,14 +429,7 @@ namespace zen::shader_compiler
 
 		[[nodiscard]] bool WriteTextFile(const std::string& path, const std::string& text)
 		{
-			std::ofstream ofs(path, std::ios::out | std::ios::binary);
-			if (!ofs)
-			{
-				std::cerr << "[error] Failed to open output file: " << path << "\n";
-				return false;
-			}
-			ofs << text;
-			return true;
+			return WriteFileAtomically(path, text); // 書きかけを残さない(AtomicFileWrite.h)
 		}
 	}
 

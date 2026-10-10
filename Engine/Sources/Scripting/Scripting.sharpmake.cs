@@ -27,8 +27,9 @@ namespace Zen
 
             conf.AddPublicDependency<CoreProject>(target);
             conf.AddPrivateDependency<EngineProject>(target);
-            // Character interop(characterSetMoveVelocity 等)が WorldPhysicsAttachment へ委譲する。
+            // Character interop(characterSetVelocity 等)が WorldPhysicsAttachment へ委譲する。
             conf.AddPrivateDependency<PhysicsIntegrationProject>(target);
+            conf.AddPrivateDependency<NavigationIntegrationProject>(target); // v39: C# のナビゲーション(Navigation.md N3)
         }
 
         public override void ConfigureWin64(Configuration conf, CommonTarget target)

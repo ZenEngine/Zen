@@ -35,6 +35,8 @@ namespace Zen
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
             conf.AddPrivateDependency<CameraProject>(target);
             conf.AddPrivateDependency<NavigationIntegrationProject>(target);
+            conf.AddPrivateDependency<WorldPartitionCookProject>(target); // レベルのセル分割(ZenPartitionLevel)
+            conf.AddPrivateDependency<WorldPartitionProject>(target);
             conf.AddPrivateDependency<FileSystemProject>(target);
             conf.AddPrivateDependency<JsonProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);

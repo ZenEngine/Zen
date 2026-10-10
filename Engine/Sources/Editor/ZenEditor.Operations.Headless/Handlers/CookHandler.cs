@@ -170,7 +170,8 @@ namespace ZenEditor.Operations.Headless.Handlers
                     foreach (AssetImport import in product.Imports)
                     {
                         // Hard と、使われ方が宣言された Soft(ランタイムが依存解決の時点で先読みする = cook 済みでなければならない)。
-                        bool followed = import.Kind == AssetRefKind.Hard
+                        // Streaming(World Partition のセルだけが使う資産)も辿る: 実行時にセルの準備で読む = cook 済みでなければならない。
+                        bool followed = import.Kind == AssetRefKind.Hard || import.Kind == AssetRefKind.Streaming
                             || (import.Kind == AssetRefKind.Soft && import.Usage != AssetRefUsage.None);
                         if (!followed || !visited.Add(import.Id))
                         {

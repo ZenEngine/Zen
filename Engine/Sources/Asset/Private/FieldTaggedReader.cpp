@@ -1,4 +1,5 @@
 #include <ZnAsset/FieldTaggedReader.h>
+#include <ZnCore/Strings/Utf8.h>
 #include <cstring>
 
 namespace zen
@@ -36,21 +37,42 @@ namespace zen
 			float F32() noexcept { float v{}; Bytes(&v, 4); return v; }
 			double F64() noexcept { double v{}; Bytes(&v, 8); return v; }
 
-			// LEB128 unsigned varint(C# Write7BitEncodedInt / Int64、最大 10 バイト)。
+			// LEB128 の u64(最大 10 バイト。10 バイト目は 1 bit だけ有効)。C# ZtfsReader.ReadVarULong と同じ判定
+			// (あふれるビットを黙って捨てない)。
 			uint64_t Var() noexcept
 			{
 				uint64_t result{ 0 };
-				int shift{ 0 };
-				for (int i = 0; i < 10; ++i)
+				for (uint32_t shift{ 0 }; shift < 63; shift += 7)
 				{
 					if (!Need(1)) { return 0; }
 					const uint8_t b{ static_cast<uint8_t>(*p++) };
 					result |= static_cast<uint64_t>(b & 0x7Fu) << shift;
 					if ((b & 0x80u) == 0) { return result; }
-					shift += 7;
 				}
-				err = true;
-				return 0;
+				if (!Need(1)) { return 0; }
+				const uint8_t last{ static_cast<uint8_t>(*p++) };
+				if (last > 1u) { err = true; return 0; }
+				return result | (static_cast<uint64_t>(last) << 63);
+			}
+
+			// 長さ・個数の 32bit 値(最大 5 バイト)。C# ZtfsReader.ReadVarInt32 + 呼び出し側の「負なら不正」と同じ範囲
+			// (0..INT32_MAX)だけを受ける。
+			uint64_t Var32() noexcept
+			{
+				uint32_t result{ 0 };
+				for (uint32_t shift{ 0 }; shift < 28; shift += 7)
+				{
+					if (!Need(1)) { return 0; }
+					const uint8_t b{ static_cast<uint8_t>(*p++) };
+					result |= static_cast<uint32_t>(b & 0x7Fu) << shift;
+					if ((b & 0x80u) == 0) { return result; }
+				}
+				if (!Need(1)) { return 0; }
+				const uint8_t last{ static_cast<uint8_t>(*p++) };
+				if (last > 0x0Fu) { err = true; return 0; }
+				result |= static_cast<uint32_t>(last) << 28;
+				if (result > 0x7FFFFFFFu) { err = true; return 0; }
+				return result;
 			}
 		};
 
@@ -59,40 +81,6 @@ namespace zen
 			return static_cast<int64_t>(u >> 1) ^ -static_cast<int64_t>(u & 1u);
 		}
 
-		// フィールド名の UTF-8 検証(C# 側 ReadFieldStrict の throwOnInvalidBytes と対称)。
-		// overlong・不正継続バイト・サロゲート・U+10FFFF 超えを拒否する。
-		bool IsValidUtf8(const std::byte* data, size_t size) noexcept
-		{
-			size_t i{ 0 };
-			while (i < size)
-			{
-				const uint8_t b0{ static_cast<uint8_t>(data[i]) };
-				size_t length{};
-				uint32_t code{};
-				if (b0 < 0x80u) { i += 1; continue; }
-				else if ((b0 & 0xE0u) == 0xC0u) { length = 2; code = b0 & 0x1Fu; }
-				else if ((b0 & 0xF0u) == 0xE0u) { length = 3; code = b0 & 0x0Fu; }
-				else if ((b0 & 0xF8u) == 0xF0u) { length = 4; code = b0 & 0x07u; }
-				else { return false; }
-				if (size - i < length) { return false; }
-				for (size_t k = 1; k < length; ++k)
-				{
-					const uint8_t bk{ static_cast<uint8_t>(data[i + k]) };
-					if ((bk & 0xC0u) != 0x80u) { return false; }
-					code = (code << 6) | (bk & 0x3Fu);
-				}
-				if ((length == 2 && code < 0x80u) || (length == 3 && code < 0x800u) || (length == 4 && code < 0x10000u))
-				{
-					return false; // overlong
-				}
-				if (code > 0x10FFFFu || (code >= 0xD800u && code <= 0xDFFFu))
-				{
-					return false; // 範囲外 / サロゲート
-				}
-				i += length;
-			}
-			return true;
-		}
 	}
 
 	// FieldTaggedValue の private を触る parser(ヘッダで friend 宣言済み)。DLL 越境しない(この TU 内のみ)。
@@ -153,11 +141,11 @@ namespace zen
 			case FieldWire::Array:
 			{
 				v._wire = FieldWire::Array;
-				const uint64_t count{ c.Var() };
+				const uint64_t count{ c.Var32() };
 				for (uint64_t i = 0; i < count && !c.err; ++i)
 				{
 					const FieldWire itemWire{ static_cast<FieldWire>(c.U8()) };
-					const uint64_t length{ c.Var() };
+					const uint64_t length{ c.Var32() };
 					if (c.err || c.Remaining() < length) { c.err = true; break; }
 					FieldCursor sub{ Span<const std::byte>{ c.p, static_cast<size_t>(length) } };
 					FieldTaggedValue item{};
@@ -181,7 +169,7 @@ namespace zen
 			v._wire = FieldWire::Struct;
 			while (!c.err && c.Remaining() > 0)
 			{
-				const uint64_t nameLength{ c.Var() };
+				const uint64_t nameLength{ c.Var32() };
 				if (c.err || c.Remaining() < nameLength) { c.err = true; break; }
 				if (!IsValidUtf8(c.p, static_cast<size_t>(nameLength))) { c.err = true; break; }
 				std::u8string name{ reinterpret_cast<const char8_t*>(c.p), static_cast<size_t>(nameLength) };
@@ -193,7 +181,7 @@ namespace zen
 				if (c.err) { break; }
 
 				const FieldWire wire{ static_cast<FieldWire>(c.U8()) };
-				const uint64_t length{ c.Var() };
+				const uint64_t length{ c.Var32() };
 				if (c.err || c.Remaining() < length) { c.err = true; break; }
 
 				FieldCursor sub{ Span<const std::byte>{ c.p, static_cast<size_t>(length) } };

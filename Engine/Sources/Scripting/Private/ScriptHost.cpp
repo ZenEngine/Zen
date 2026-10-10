@@ -27,6 +27,7 @@
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnPhysicsIntegration/WorldQueryAttachment.h> // v32: ボディ無しの空間クエリ(queryCastRay / queryCastBox)
+#include <ZnNavigationIntegration/WorldNavigation.h>     // v39: ナビゲーション(Docs/Design/Navigation.md N3)
 #include <ZnEngine/Camera/WorldCameraAttachment.h> // カメラ(CameraDirector)native api
 #include <ZnEngine/ViewPresentation.h>           // 画面フェード + 見え方の先読み(v37)
 #include <ZnEngine/Entity/ComponentFieldAccess.h>
@@ -78,7 +79,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 38 }; // v38: writeSchemaJson に includeSelfTest 引数(テスト用の組み込み型を schema へ出すかを呼び出しで渡す)
+		constexpr int32_t kScriptInteropVersion{ 40 }; // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
 		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
 		// v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
@@ -171,11 +172,11 @@ namespace zen
 			// 消費は C# Update 位相=「評価→確定位相で配送」(ギズモ/物理書き戻しと同じ流儀)。
 			int32_t (*animPollEvents)(uint64_t handleRaw,
 				uint64_t* outMarkerHashes, float* outClipTimes, float* outWeights, int32_t capacity);
-			//--- キャラクター(CharacterVirtual。AnimationModel.md §2-7: C# が速度を駆動=物理権威)。
-			//    実体は WorldPhysicsAttachment の最小 API へ 1:1 委譲(移動モード/入力解釈は C# 責務=
-			//    境界は ZnPhysics/PhysicsCharacter.h。ここに新造 API は足さない)。未結線=0。 ---
-			int32_t (*characterSetMoveVelocity)(uint64_t entityId, float vx, float vy, float vz); // Y は無視・次の固定ステップから効く
-			int32_t (*characterJump)(uint64_t entityId, float jumpSpeed); // 接地時のみ次の固定ステップで消費
+			//--- キャラクター(CharacterVirtual。Docs/Design/CharacterPhysics.md)。エンジンは移動のロジックを持たない:
+			//    C# が固定ステップごとに速度(3 成分)を決め、エンジンはその速度で解くだけ。未結線=0。 ---
+			int32_t (*characterSetVelocity)(uint64_t entityId, float vx, float vy, float vz); // 次の固定ステップから・次に設定するまで保持
+			// out12 = 位置 3・実効速度 3・接地の法線 3・接地相手の速度 3。outGroundState = PhysicsGroundState の値
+			int32_t (*characterGetState)(uint64_t entityId, float* out12, int32_t* outGroundState);
 			int32_t (*characterGetGroundState)(uint64_t entityId, int32_t* outState); // PhysicsGroundState の値
 			//--- 可視性(Docs/Design/EntityVisibility.md)。永続 Visible の読み書きと階層合成値の読み。
 			//    EditorHidden(エディタの一時非表示)は公開しない。戻り=entity 有効(0=無効 id)。 ---
@@ -308,6 +309,21 @@ namespace zen
 			uint32_t (*cameraPrefetchTarget)(int32_t view, uint64_t entityId, float maxWaitSeconds); // チケット(0 = 出せない)
 			int32_t (*cameraGetPrefetchState)(uint32_t ticket);
 			void (*cameraCancelPrefetch)(uint32_t ticket);
+			//--- v39: ナビゲーション(Docs/Design/Navigation.md N3)。全てゲームスレッド。agent = 歩く人の種類の番号(0 = 既定)。
+			//    navFindPath: 戻り = NavQueryStatus(0 届いた / 1 途中まで / 2 始点に面が無い / 3 終点に面が無い / 4 失敗)、
+			//      -1 = World にナビが無い。outPointsXyz に角の点(xyz × outCount)。capacity を超える点は捨てる(outCount は全点数)。
+			//    navFindNearestPoint: 1 あり / 0 無し / -1 ナビが無い。
+			//    navRaycast: outHit = float[4](fraction / 法線 xyz)。1 縁に当たった / 0 届いた / -1 ナビが無い / -2 始点に面が無い。
+			//    navFindAgentType: 番号 / -1 無い。navRebuild: 1 全種類成功 / 0 どれか失敗 / -1 ナビが無い。 ---
+			int32_t (*navFindPath)(const float* startXyz, const float* endXyz, uint32_t agent, float* outPointsXyz, int32_t capacity,
+				int32_t* outCount);
+			int32_t (*navFindNearestPoint)(const float* pointXyz, uint32_t agent, float* outXyz);
+			int32_t (*navRaycast)(const float* startXyz, const float* endXyz, uint32_t agent, float* outHit);
+			int32_t (*navFindAgentType)(const char* nameUtf8);
+			int32_t (*navRebuild)();
+			//--- v40: キャラクターの瞬間移動・ワールドの重力(標準の歩行が使う)。 ---
+			int32_t (*characterTeleport)(uint64_t entityId, float x, float y, float z);
+			int32_t (*physicsGetGravity)(float* outXyz);
 		};
 
 		struct ScriptManagedApi final
@@ -1813,19 +1829,50 @@ namespace zen
 			return impl->inputContextByIdFn(impl->inputContextByIdUser, playerIndex, guidLow, guidHigh, active);
 		}
 
-		int32_t NativeCharacterSetMoveVelocity(uint64_t entityId, float vx, float vy, float vz)
+		int32_t NativeCharacterSetVelocity(uint64_t entityId, float vx, float vy, float vz)
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
-			return physics != nullptr
-					&& physics->SetCharacterMoveVelocity(EntityHandle{ entityId }, Vector3f{ vx, vy, vz })
-				? 1
-				: 0;
+			return physics != nullptr && physics->SetCharacterVelocity(EntityHandle{ entityId }, Vector3f{ vx, vy, vz }) ? 1 : 0;
 		}
 
-		int32_t NativeCharacterJump(uint64_t entityId, float jumpSpeed)
+		int32_t NativeCharacterGetState(uint64_t entityId, float* out12, int32_t* outGroundState)
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
-			return physics != nullptr && physics->RequestCharacterJump(EntityHandle{ entityId }, jumpSpeed) ? 1 : 0;
+			WorldPhysicsAttachment::CharacterState state{};
+			if (physics == nullptr || out12 == nullptr || outGroundState == nullptr
+				|| !physics->TryGetCharacterState(EntityHandle{ entityId }, state))
+			{
+				return 0;
+			}
+			const Vector3f values[4]{ state.position, state.velocity, state.groundNormal, state.groundVelocity };
+			for (int32_t i{ 0 }; i < 4; ++i)
+			{
+				out12[i * 3 + 0] = values[i].GetX();
+				out12[i * 3 + 1] = values[i].GetY();
+				out12[i * 3 + 2] = values[i].GetZ();
+			}
+			*outGroundState = static_cast<int32_t>(state.groundState);
+			return 1;
+		}
+
+		int32_t NativeCharacterTeleport(uint64_t entityId, float x, float y, float z)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			return physics != nullptr && physics->TeleportCharacter(EntityHandle{ entityId }, Vector3f{ x, y, z }) ? 1 : 0;
+		}
+
+		int32_t NativePhysicsGetGravity(float* outXyz)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || outXyz == nullptr)
+			{
+				return 0;
+			}
+			const Vector3f gravity{ physics->Physics().Gravity() };
+			outXyz[0] = gravity.GetX();
+			outXyz[1] = gravity.GetY();
+			outXyz[2] = gravity.GetZ();
+			return 1;
 		}
 
 		//--- 物理クエリ(native api。v32)。 ---
@@ -2037,6 +2084,102 @@ namespace zen
 			{
 				presentation->CancelPrefetch(ticket);
 			}
+		}
+
+		[[nodiscard]] WorldNavigation* GetNavigation()
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			return impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldNavigation>() : nullptr;
+		}
+
+		int32_t NativeNavFindPath(const float* startXyz, const float* endXyz, const uint32_t agent, float* outPointsXyz,
+			const int32_t capacity, int32_t* outCount)
+		{
+			WorldNavigation* const navigation{ GetNavigation() };
+			if (navigation == nullptr || startXyz == nullptr || endXyz == nullptr)
+			{
+				return -1;
+			}
+			const nav::NavPath path{ navigation->FindPath(Vector3f{ startXyz[0], startXyz[1], startXyz[2] },
+				Vector3f{ endXyz[0], endXyz[1], endXyz[2] }, agent) };
+			const int32_t count{ static_cast<int32_t>(path.points.Num()) };
+			if (outCount != nullptr) { *outCount = count; }
+			if (outPointsXyz != nullptr)
+			{
+				for (int32_t i{ 0 }; i < count && i < capacity; ++i)
+				{
+					const Vector3f& point{ path.points[static_cast<size_t>(i)] };
+					outPointsXyz[i * 3 + 0] = point.GetX();
+					outPointsXyz[i * 3 + 1] = point.GetY();
+					outPointsXyz[i * 3 + 2] = point.GetZ();
+				}
+			}
+			return static_cast<int32_t>(path.status);
+		}
+
+		int32_t NativeNavFindNearestPoint(const float* pointXyz, const uint32_t agent, float* outXyz)
+		{
+			WorldNavigation* const navigation{ GetNavigation() };
+			if (navigation == nullptr || pointXyz == nullptr)
+			{
+				return -1;
+			}
+			Vector3f nearest{};
+			if (!navigation->FindNearestPoint(Vector3f{ pointXyz[0], pointXyz[1], pointXyz[2] }, nearest, agent))
+			{
+				return 0;
+			}
+			if (outXyz != nullptr)
+			{
+				outXyz[0] = nearest.GetX();
+				outXyz[1] = nearest.GetY();
+				outXyz[2] = nearest.GetZ();
+			}
+			return 1;
+		}
+
+		int32_t NativeNavRaycast(const float* startXyz, const float* endXyz, const uint32_t agent, float* outHit)
+		{
+			WorldNavigation* const navigation{ GetNavigation() };
+			if (navigation == nullptr || startXyz == nullptr || endXyz == nullptr)
+			{
+				return -1;
+			}
+			const nav::NavRaycastHit hit{ navigation->Raycast(Vector3f{ startXyz[0], startXyz[1], startXyz[2] },
+				Vector3f{ endXyz[0], endXyz[1], endXyz[2] }, agent) };
+			if (hit.status != nav::NavQueryStatus::Success)
+			{
+				return -2;
+			}
+			if (outHit != nullptr)
+			{
+				outHit[0] = hit.fraction;
+				outHit[1] = hit.normal.GetX();
+				outHit[2] = hit.normal.GetY();
+				outHit[3] = hit.normal.GetZ();
+			}
+			return hit.hit ? 1 : 0;
+		}
+
+		int32_t NativeNavFindAgentType(const char* nameUtf8)
+		{
+			WorldNavigation* const navigation{ GetNavigation() };
+			if (navigation == nullptr || nameUtf8 == nullptr)
+			{
+				return -1;
+			}
+			uint32_t agent{ 0 };
+			return navigation->FindAgentType(StringView{ reinterpret_cast<const char8_t*>(nameUtf8) }, agent) ? static_cast<int32_t>(agent) : -1;
+		}
+
+		int32_t NativeNavRebuild()
+		{
+			WorldNavigation* const navigation{ GetNavigation() };
+			if (navigation == nullptr)
+			{
+				return -1;
+			}
+			return navigation->Rebuild() ? 1 : 0;
 		}
 
 		int32_t NativeCharacterGetGroundState(uint64_t entityId, int32_t* outState)
@@ -2505,8 +2648,8 @@ namespace zen
 		_impl->nativeApi.animSetRate = &NativeAnimSetRate;
 		_impl->nativeApi.animGetStatus = &NativeAnimGetStatus;
 		_impl->nativeApi.animPollEvents = &NativeAnimPollEvents;
-		_impl->nativeApi.characterSetMoveVelocity = &NativeCharacterSetMoveVelocity;
-		_impl->nativeApi.characterJump = &NativeCharacterJump;
+		_impl->nativeApi.characterSetVelocity = &NativeCharacterSetVelocity;
+		_impl->nativeApi.characterGetState = &NativeCharacterGetState;
 		_impl->nativeApi.characterGetGroundState = &NativeCharacterGetGroundState;
 		_impl->nativeApi.setEntityVisible = &NativeSetEntityVisible;
 		_impl->nativeApi.getEntityVisibility = &NativeGetEntityVisibility;
@@ -2560,6 +2703,13 @@ namespace zen
 		_impl->nativeApi.cameraPrefetchTarget = &NativeCameraPrefetchTarget;
 		_impl->nativeApi.cameraGetPrefetchState = &NativeCameraGetPrefetchState;
 		_impl->nativeApi.cameraCancelPrefetch = &NativeCameraCancelPrefetch;
+		_impl->nativeApi.navFindPath = &NativeNavFindPath;
+		_impl->nativeApi.navFindNearestPoint = &NativeNavFindNearestPoint;
+		_impl->nativeApi.navRaycast = &NativeNavRaycast;
+		_impl->nativeApi.navFindAgentType = &NativeNavFindAgentType;
+		_impl->nativeApi.navRebuild = &NativeNavRebuild;
+		_impl->nativeApi.characterTeleport = &NativeCharacterTeleport;
+		_impl->nativeApi.physicsGetGravity = &NativePhysicsGetGravity;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

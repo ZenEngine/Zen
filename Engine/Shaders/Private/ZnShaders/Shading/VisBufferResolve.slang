@@ -282,11 +282,12 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
         subsurfaceThickness, material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
     output.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
     output.normal = OctEncode(normalize(surface.normalWS));
-    // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。
+    // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。マテリアルが opt-in したときだけ。
     // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA(ラスタ経路の MeshMaterialPixelStage と同一)。
+    const float specularAaStrength = material.usesSpecularAntiAliasing() ? gResolveSpecularAaStrength : 0.0;
     output.rm = EncodeGBufferRoughnessMetallic(FilterRoughnessGeometric(surface.roughness, normalDdxWS, normalDdyWS,
-        gResolveSpecularAaStrength), surface.metallic,
-        FilterClearCoatGeometric(clearCoat, normalDdxWS, normalDdyWS, gResolveSpecularAaStrength),
+        specularAaStrength), surface.metallic,
+        FilterClearCoatGeometric(clearCoat, normalDdxWS, normalDdyWS, specularAaStrength),
         // 肌は b/a = プロファイルの枠番号 / 1 − Subsurface Scale(ラスタ経路の MeshMaterialPixelStage と同一)。
         subsurfaceThickness, material.evalSubsurfaceProfile(ctx, params), material.evalSubsurfaceScale(ctx, params));
     return output;

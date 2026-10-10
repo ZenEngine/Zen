@@ -315,7 +315,6 @@ namespace zen
 		{
 			// 固定露出(Manual)。view の基底(Override 付き)へ書く = Volume が入っても基底として下に敷かれる。
 			PostProcessSnapshot& base{ _renderSystem.GetOrCreateViewState(_state->viewportId.raw).postProcessBase };
-			if (!base.IsValid()) { base.Reset(); }
 			base.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
 		}
 		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
