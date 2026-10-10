@@ -721,6 +721,8 @@ namespace zen
 		const ReceiverHzbSet* receivers) const
 	{
 		MeshletCullViewParams cullView{};
+		// 深度だけのビュー = スロットの順序に依らない(同じ深度なら同じ値が残る)= 順序なしの確保でスキャンと二分探索を省く。
+		cullView.unorderedSlots = meshlet.unorderedSlots;
 		if (fitBuffer.IsValid())
 		{
 			// 真 SDSM(GPU フィット): 平面/lodScale は CPU に無い(同フレームのフィット CS が書く)。

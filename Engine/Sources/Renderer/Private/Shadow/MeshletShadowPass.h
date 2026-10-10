@@ -75,6 +75,9 @@ namespace zen
 		// r.Shadow.Meshlet.SwRaster: CSM カスケードの小さい不透明クラスタを SW ラスタ(32bit アトミックの深度)で描く。
 		// カリングが投影半径 < swPixelThreshold(シャドウテクセル)のクラスタを SW 担当に振り分ける(Masked は常に HW)。
 		bool swRaster{ false };
+		// r.Shadow.Meshlet.UnorderedSlots: カスケードのカリングのスロット確保を順序なしにする(深度だけ = 結果は同じ。
+		// Docs/Design/MeshletUnorderedSlotAlloc.md)。
+		bool unorderedSlots{ true };
 		float swPixelThreshold{ 8.0f }; // r.Shadow.Meshlet.SwPixelThreshold
 		// 寄与カリング(r.Shadow.Meshlet.MinContribution): 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス /
 		// クラスタを描かない(影マップの画素にほとんど寄与しない)。<=0 で無効。CSM カスケード(平行投影)だけが使う。

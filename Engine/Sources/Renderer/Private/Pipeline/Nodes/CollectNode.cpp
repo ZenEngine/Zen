@@ -238,6 +238,7 @@ namespace zen
 			// (再生成で index が変わりうる = DrawPacket と同じ規約)。時刻はメインビューのマスクと同じ。
 			meshletShadowContext.material.materialBufferSrv = scene->GetMaterialSystem().BufferSrvIndex();
 			meshletShadowContext.material.timeSeconds = view.TimeSeconds();
+			meshletShadowContext.unorderedSlots = GCVarShadowMeshletUnorderedSlots.Get() != 0;
 			meshletShadowContext.swRaster = GCVarShadowMeshletSwRaster.Get() != 0;
 			meshletShadowContext.swPixelThreshold = GCVarShadowMeshletSwPixelThreshold.Get();
 			meshletShadowContext.minContributionTexels = GCVarShadowMeshletMinContribution.Get();

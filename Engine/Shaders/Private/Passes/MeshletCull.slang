@@ -117,6 +117,12 @@ struct MeshletCullConstants
     // GPU フィット SDSM(cascadeFitSrv)なら行列もフィットバッファから読む。0 = 前フレームの HZB(履歴二相)= 前フレームの変換と prevViewProj。
     uint occlusionCurrentFrame;
     uint swClustersPerGroup; // SW ラスタの 1 グループが受け持つクラスタ数(0/1 = 1。影 = 4)。swDispatchArgs = ceil(SW 担当 / これ)
+    // 1 = スロットの確保を順序なし(CsInstanceCull が wave ごとのアトミックで確保・CsMeshletSlotFill が slotInstance を埋めて
+    // 起動引数を書く・CullSlot は表で引く)。深度だけのビュー(CSM)だけ。Docs/Design/MeshletUnorderedSlotAlloc.md。
+    uint unorderedSlots;
+    uint slotInstanceUav;   // RW raw: uint × capacity(スロット → インスタンス番号)
+    uint slotInstanceSrv;
+    uint _padSlots0;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -445,23 +451,15 @@ void CsMeshletVisibleListClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_Group
     }
 }
 
-[numthreads(64, 1, 1)]
-[shader("compute")]
-void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+// インスタンス 1 個の判定と予約範囲(LOD の範囲か DAG の全クラスタ)。不可視なら予約数 0。
+void ReserveInstanceSlots(uint instanceIndex, out uint reserveOffset, out uint reserveCount)
 {
-    // 2D タイル化 dispatch(65535 上限対策)のフラット index。
-    uint3 dtid = uint3(FlatTiledGroupIndex(groupId) * 64 + gtid.x, 0, 0);
-    if (dtid.x >= gMeshletCull.instanceCount)
-    {
-        return;
-    }
-    RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
-    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, dtid.x);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, instanceIndex);
     // **空きスロットガード**: 永続 GPU シーンの穴(解放済み)は全ゼロレコード。totalMeshletCount==0 で
     // 最初に弾く(ゼロ SRV index を meshletData として読む前に = garbage 予約数の防止)。
     if (instance.totalMeshletCount == 0)
     {
-        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー
+        reserveOffset = 0; reserveCount = 0; // lodCount==0 = 不可視マーカー
         return;
     }
     ByteAddressBuffer meshletData = instance.MeshletData();
@@ -470,7 +468,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     //  ここは「経路ごと描き手を替える」ための明示除外)。
     if ((instance.flags & gMeshletCull.excludeFlagsMask) != 0)
     {
-        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
+        reserveOffset = 0; reserveCount = 0;
         return;
     }
     // 判定は安い順に並べ、落ちたらそこで抜ける: 視錐台(今フレームの変換だけ)→ 遮蔽(前フレームの変換 + Hi-Z)
@@ -481,13 +479,13 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float radiusWorld = (instance.boundsCenterRadius.w + windSlack) * instance.maxScale;
     if (!SphereInFrustum(centerWorld, radiusWorld))
     {
-        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
+        reserveOffset = 0; reserveCount = 0; // lodCount==0 = 不可視マーカー(粗い早期棄却)
         return;
     }
     // 寄与カリング(インスタンス全体が小さい = どのクラスタも小さい)。クラスタの予約と判定を丸ごと省く。
     if (BelowMinContribution(radiusWorld))
     {
-        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
+        reserveOffset = 0; reserveCount = 0;
         return;
     }
     // occlusion は debug/二相(deferred)ではインスタンス単位で落とさない(下流の meshlet cull で判定/記録/退避する)。
@@ -495,7 +493,7 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // occlusion は**前フレーム空間**(prev transform × prevViewProj × prev HZB)で判定する(動体対応)。
     if (gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
     {
-        const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, dtid.x);
+        const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex);
         // 今フレームの HZB(受光面の再投影)なら今フレームの球(前フレームの位置だと、動いて受光面の手前に来た物の影が消える)。
         const bool currentFrame = gMeshletCull.occlusionCurrentFrame != 0;
         const float3 centerPrevWorld = currentFrame ? centerWorld : TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
@@ -506,15 +504,13 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         if (IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, instanceProbe)
             && !IsPagedMesh(meshletData, instance))
         {
-            visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
+            reserveOffset = 0; reserveCount = 0;
             return;
         }
     }
 
     // **クラスタ LOD DAG(v3)**: 全クラスタ [0, totalMeshletCount) を予約し、per-cluster cut は
     // CsMeshletCull が行う(離散 LOD 選択は無し)。cut 外のクラスタは空きスロットのまま残る。
-    uint reserveOffset;
-    uint reserveCount;
     // ページ化メッシュは LOD0 固定(clusterLodEnabled=0)でも DAG の経路(LOD0 の範囲を丸ごと描くと未常駐のクラスタを読む)。
     // ヘッダ読みは clusterLodEnabled=0(切り分け用)のときだけ。
     if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0
@@ -550,7 +546,45 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     // インスタンス index 直書きのテーブル(アトミック追記なし)。スロット割り当ての決定性の要:
     // 追記順(ワープスケジューリング依存=毎フレーム変わる)を持ち込まない。base は Scan が埋める。
-    visibleInstances.Store4(dtid.x * 16, uint4(reserveOffset, reserveCount, 0, 0));
+}
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    // 2D タイル化 dispatch(65535 上限対策)のフラット index。順序なしの確保は wave 演算を全レーンで通すので早期に return しない。
+    const uint instanceIndex = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    const bool inRange = instanceIndex < gMeshletCull.instanceCount;
+    uint reserveOffset = 0;
+    uint reserveCount = 0;
+    if (inRange)
+    {
+        ReserveInstanceSlots(instanceIndex, reserveOffset, reserveCount);
+    }
+    // 順序なし(深度だけのビュー): wave でまとめて 1 回のアトミックで先頭スロットを確保する(スキャンの代わり)。
+    // 順序あり: base は CsMeshletCullScan がインスタンス順のプレフィックス和で書く(スロットの決定性 = 主ビューの深度タイの決定性)。
+    uint base = 0;
+    if (gMeshletCull.unorderedSlots != 0)
+    {
+        const uint waveTotal = WaveActiveSum(reserveCount);
+        const uint waveVisible = WaveActiveCountBits(reserveCount != 0);
+        const uint prefix = WavePrefixSum(reserveCount);
+        uint first = 0;
+        if (WaveIsFirstLane() && waveTotal != 0)
+        {
+            RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+            counters.InterlockedAdd(4, waveTotal, first); // [byte4] = 予約総数
+            uint unused;
+            counters.InterlockedAdd(0, waveVisible, unused); // [byte0] = 可視インスタンス数
+        }
+        base = WaveReadLaneFirst(first) + prefix;
+    }
+    if (inRange)
+    {
+        // インスタンス index 直書きのテーブル(順序ありはアトミック追記なし = 決定性の要)。
+        RWByteAddressBuffer visibleInstances = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleInstancesUav;
+        visibleInstances.Store4(instanceIndex * 16, uint4(reserveOffset, reserveCount, base, 0));
+    }
 }
 
 // 1 グループ並列プレフィックス和(CsMeshletCullScan / CsMeshletCompactScan 共用)。dispatch は (1,1,1) の
@@ -650,6 +684,53 @@ void CsMeshletCullScan(uint3 gtid : SV_GroupThreadID)
     dispatchArgs.Store3(0, TiledDispatchMeshArgs(totalSlots)); // DispatchMesh の総数上限で頭打ち
 }
 
+// ---- 順序なしのスロット確保(深度だけのビュー。Docs/Design/MeshletUnorderedSlotAlloc.md)。 ----
+// CsInstanceCull の前: counters(32 B)を 0 にする(CsInstanceCull がアトミックで足す)。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsMeshletCountersClear()
+{
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.countersUav;
+    counters.Store4(0, uint4(0, 0, 0, 0));
+    counters.Store4(16, uint4(0, 0, 0, 0));
+}
+
+// 1 グループ = 1 インスタンス: 予約したスロットの slotInstance を埋める(capacity まで)。グループ 0 のスレッド 0 が
+// CsMeshletCull と DispatchMesh の起動引数を書く(CsMeshletCullScan の代わり。インスタンスのカリングは全部終わっている)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletSlotFill(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint instanceIndex = FlatTiledGroupIndex(groupId);
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint processed = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    if (instanceIndex == 0 && gtid.x == 0)
+    {
+        RWByteAddressBuffer cullArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.cullDispatchArgsUav;
+        const uint cullGroups = (processed + 63) / 64;
+        cullArgs.Store3(0, uint3(min(cullGroups, kDispatchTileWidth),
+            (cullGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
+        dispatchArgs.Store3(0, TiledDispatchMeshArgs(processed));
+    }
+    if (instanceIndex >= gMeshletCull.instanceCount)
+    {
+        return;
+    }
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
+    const uint3 reservation = visibleInstances.Load3(instanceIndex * 16); // {lodOffset, 予約数, 先頭スロット}
+    RWByteAddressBuffer slotInstance = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotInstanceUav;
+    for (uint k = gtid.x; k < reservation.y; k += 64)
+    {
+        const uint slot = reservation.z + k;
+        if (slot >= processed)
+        {
+            break; // 容量を超えた予約は捨てる(MeshletScene が警告する異常系)
+        }
+        slotInstance.Store(slot * 4, instanceIndex);
+    }
+}
+
 // ブロック = 64 スロット(CsMeshletCull / CsDeferredCull / CsMeshletCompactScatter のグループと 1:1)。
 // 値 = そのスロットのクラスタのラスタ担当(0 = 生存していない)。詰めは担当ごとに順位を取る。
 groupshared uint gCompactFlags[64];
@@ -666,15 +747,25 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
     // base は単調非減少。「base <= slot の最後の行」が所有者(count=0 行は次行と同じ base を持ち、
     // 所有行はその後ろに来るため必ず可視行に着地する)。コスト = log2(instanceCount) 回の 4B ロード。
     ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
-    uint lo = 0;
-    uint hi = gMeshletCull.instanceCount;
-    while (lo < hi)
+    uint instanceIndex;
+    if (gMeshletCull.unorderedSlots != 0)
     {
-        const uint mid = (lo + hi) / 2;
-        if (visibleInstances.Load(mid * 16 + 8) <= slot) { lo = mid + 1; }
-        else { hi = mid; }
+        // 順序なし: CsMeshletSlotFill が埋めた表で引く(base は単調でない。呼び出し側が slot < min(予約総数, capacity) を保証)。
+        ByteAddressBuffer slotInstance = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.slotInstanceSrv;
+        instanceIndex = slotInstance.Load(slot * 4);
     }
-    const uint instanceIndex = lo - 1; // base[0]=0 <= slot なので lo >= 1
+    else
+    {
+        uint lo = 0;
+        uint hi = gMeshletCull.instanceCount;
+        while (lo < hi)
+        {
+            const uint mid = (lo + hi) / 2;
+            if (visibleInstances.Load(mid * 16 + 8) <= slot) { lo = mid + 1; }
+            else { hi = mid; }
+        }
+        instanceIndex = lo - 1; // base[0]=0 <= slot なので lo >= 1
+    }
     const uint4 visible = visibleInstances.Load4(instanceIndex * 16); // {lodOffset, lodCount, baseOffset, 0}
     const uint m = slot - visible.z;
     if (visible.y == 0 || m >= visible.y)
@@ -887,7 +978,9 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint block = FlatTiledGroupIndex(groupId);
     const uint slot = block * 64 + gtid.x;
     ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
-    const uint totalSlots = counters.Load(4);
+    // 順序なしは容量で切る(slotInstance は capacity までしか埋めていない。Docs/Design/MeshletUnorderedSlotAlloc.md §2.5)。
+    const uint totalSlots = gMeshletCull.unorderedSlots != 0
+        ? min(counters.Load(4), gMeshletCull.visibleMeshletCapacity) : counters.Load(4);
     uint2 visibleEntry = uint2(0, kEmptyMeshlet);
     uint2 deferredEntry = uint2(0, kEmptyMeshlet);
     uint rasterKind = kCompactKindNone;

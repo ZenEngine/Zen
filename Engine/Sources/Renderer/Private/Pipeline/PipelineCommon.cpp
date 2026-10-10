@@ -38,6 +38,9 @@ namespace zen
 		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 主ビューの 1 px と同じ基準(既定)。0 = LOD0 固定(切り分け用)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
+	CVarInt GCVarShadowMeshletUnorderedSlots(u8"r.Shadow.Meshlet.UnorderedSlots", 1,
+		u8"CSM カスケードのカリングのスロット確保: 0=決定的なスキャン + 二分探索 1=順序なし(wave のアトミック + スロット表。"
+		u8"深度だけなので結果は同じ。Docs/Design/MeshletUnorderedSlotAlloc.md)");
 	CVarInt GCVarShadowMeshletSwRaster(u8"r.Shadow.Meshlet.SwRaster", 0,
 		u8"CSM カスケードの不透明クラスタを compute の SW ラスタ(32bit アトミックの深度)で描く: 0=Off(HW メッシュシェーダ) "
 		u8"1=On(小さいクラスタだけ SW・大きいクラスタと Masked は HW。Docs/Design/MeshletShadowMasked.md §3.7)");

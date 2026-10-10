@@ -96,6 +96,8 @@ namespace zen
 		_visibleListClearPipeline = makeComputePipeline("CsMeshletVisibleListClear", u8"MeshletVisibleListClear");
 		_instanceCullPipeline = makeComputePipeline("CsInstanceCull", u8"MeshletInstanceCull");
 		_scanPipeline = makeComputePipeline("CsMeshletCullScan", u8"MeshletCullScan");
+		_countersClearPipeline = makeComputePipeline("CsMeshletCountersClear", u8"MeshletCountersClear");
+		_slotFillPipeline = makeComputePipeline("CsMeshletSlotFill", u8"MeshletSlotFill");
 		_meshletCullPipeline = makeComputePipeline("CsMeshletCull", u8"MeshletCull");
 		_deferredCullPipeline = makeComputePipeline("CsDeferredCull", u8"MeshletDeferredCull");
 		_compactScanPipeline = makeComputePipeline("CsMeshletCompactScan", u8"MeshletCompactScan");
@@ -310,9 +312,40 @@ namespace zen
 		const MeshStreamingFeedback streamingFeedback{ view.streamingFeedback };
 		MeshStreamer* const streamer{ scene.Streamer() };
 
+		// 順序なしのスロット確保(深度だけのビュー。Docs/Design/MeshletUnorderedSlotAlloc.md): counters を 0 にしてから
+		// CsInstanceCull が wave ごとのアトミックで確保し、スキャンの代わりに CsMeshletSlotFill が slotInstance と起動引数を書く。
+		// 詰めない経路(occlusionDebug)は対象外。
+		const bool unordered{ view.unorderedSlots && !occlusionDebug };
+		base.unorderedSlots = unordered ? 1u : 0u;
+		RGBufferHandle slotInstance{};
+		if (unordered)
+		{
+			slotInstance = graph.CreateBuffer(u8"MeshletSlotInstance",
+				MakeRawBufferDesc(static_cast<uint64_t>((std::max)(outputs.capacity, 1u)) * 4, kUavSrv));
+			struct CountersClearData
+			{
+				RGBufferWriteAccess counters{};
+			};
+			graph.AddComputePass<CountersClearData>(u8"MeshletCountersClear",
+				[&](ComputePassBuilder& builder, CountersClearData& data)
+				{
+					data.counters = builder.Write(outputs.counters, rhi::PipelineAccess::UavCompute);
+				},
+				[device = &_device, pipeline = _countersClearPipeline, base](
+					const RenderGraphRegistry& registry, const CountersClearData& data, rhi::CommandContext& ctx)
+				{
+					MeshletCullConstants constants{ base };
+					constants.countersUav = registry.GetUavIndex(data.counters);
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.Dispatch(1, 1, 1);
+				});
+		}
+
 		struct InstanceCullPassData
 		{
 			RGBufferWriteAccess visibleInstances{};
+			RGBufferWriteAccess counters{}; // 順序なしだけ(アトミックで予約総数を足す)
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
 			RGBufferReadAccess sceneInstances{};  // 順序フック(シェーダは bindless 直読み。async 時の upload→読み edge)
@@ -328,6 +361,7 @@ namespace zen
 				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
+				if (unordered) { data.counters = builder.ReadWrite(outputs.counters, rhi::PipelineAccess::UavCompute); }
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
 			},
@@ -336,6 +370,7 @@ namespace zen
 			{
 				MeshletCullConstants constants{ base };
 				constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances);
+				if (data.counters.IsValid()) { constants.countersUav = registry.GetUavIndex(data.counters); }
 				constants.hzbSrv = data.hzb.IsValid() ? registry.GetSrvIndex(data.hzb) : 0xFFFFFFFFu;
 				if (data.cascadeFit.IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit); }
 				ctx.SetPipeline(pipeline);
@@ -353,26 +388,62 @@ namespace zen
 			RGBufferWriteAccess meshDispatchArgs{};
 			RGBufferWriteAccess cullDispatchArgs{};
 		};
-		graph.AddComputePass<ScanPassData>(u8"MeshletCullScan",
-			[&](ComputePassBuilder& builder, ScanPassData& data)
-			{
-				data.visibleInstances = builder.ReadWrite(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
-				data.counters = builder.Write(outputs.counters, rhi::PipelineAccess::UavCompute);
-				data.meshDispatchArgs = builder.Write(outputs.meshDispatchArgs, rhi::PipelineAccess::UavCompute);
-				data.cullDispatchArgs = builder.Write(cullDispatchArgs, rhi::PipelineAccess::UavCompute);
-			},
-			[device = &_device, pipeline = _scanPipeline, base](
-				const RenderGraphRegistry& registry, const ScanPassData& data, rhi::CommandContext& ctx)
-			{
-				MeshletCullConstants constants{ base };
-				constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances);
-				constants.countersUav = registry.GetUavIndex(data.counters);
-				constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs);
-				constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs);
-				ctx.SetPipeline(pipeline);
-				UploadPassConstants(*device, ctx, constants);
-				ctx.Dispatch(1, 1, 1);
-			});
+		struct SlotFillPassData
+		{
+			RGBufferReadAccess visibleInstances{};
+			RGBufferReadAccess counters{};
+			RGBufferWriteAccess slotInstance{};
+			RGBufferWriteAccess meshDispatchArgs{};
+			RGBufferWriteAccess cullDispatchArgs{};
+		};
+		if (unordered)
+		{
+			graph.AddComputePass<SlotFillPassData>(u8"MeshletSlotFill",
+				[&](ComputePassBuilder& builder, SlotFillPassData& data)
+				{
+					data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::SrvCompute);
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::SrvCompute);
+					data.slotInstance = builder.Write(slotInstance, rhi::PipelineAccess::UavCompute);
+					data.meshDispatchArgs = builder.Write(outputs.meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+					data.cullDispatchArgs = builder.Write(cullDispatchArgs, rhi::PipelineAccess::UavCompute);
+				},
+				[device = &_device, pipeline = _slotFillPipeline, base](
+					const RenderGraphRegistry& registry, const SlotFillPassData& data, rhi::CommandContext& ctx)
+				{
+					MeshletCullConstants constants{ base };
+					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
+					constants.countersSrv = registry.GetSrvIndex(data.counters);
+					constants.slotInstanceUav = registry.GetUavIndex(data.slotInstance);
+					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs);
+					constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs);
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, (std::max)(base.instanceCount, 1u)); // 1 グループ = 1 インスタンス(0 件でもグループ 0 が引数を書く)
+				});
+		}
+		else
+		{
+			graph.AddComputePass<ScanPassData>(u8"MeshletCullScan",
+				[&](ComputePassBuilder& builder, ScanPassData& data)
+				{
+					data.visibleInstances = builder.ReadWrite(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
+					data.counters = builder.Write(outputs.counters, rhi::PipelineAccess::UavCompute);
+					data.meshDispatchArgs = builder.Write(outputs.meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+					data.cullDispatchArgs = builder.Write(cullDispatchArgs, rhi::PipelineAccess::UavCompute);
+				},
+				[device = &_device, pipeline = _scanPipeline, base](
+					const RenderGraphRegistry& registry, const ScanPassData& data, rhi::CommandContext& ctx)
+				{
+					MeshletCullConstants constants{ base };
+					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances);
+					constants.countersUav = registry.GetUavIndex(data.counters);
+					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs);
+					constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs);
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.Dispatch(1, 1, 1);
+				});
+		}
 
 		// 全域クリアは occlusionDebug のときだけ(詰めずに疎リストを直にラスタするので全域が要る。遮蔽フラグと集計の初期化もここ)。
 		// 通常の経路は積まない: 判定パスが予約スロットの全部へ必ず書き、詰めの走査が密リストの起動端数だけ空きマーカーで埋める
@@ -431,6 +502,7 @@ namespace zen
 			RGBufferReadAccess visibleInstances{};
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess cullDispatchArgs{};
+			RGBufferReadAccess slotInstance{}; // 順序なしだけ
 			RGBufferWriteAccess visibleList{};
 			RGBufferWriteAccess deferredList{};
 			RGBufferWriteAccess slotClass{};
@@ -467,6 +539,7 @@ namespace zen
 				data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::SrvCompute);
 				data.cullDispatchArgs = builder.Read(cullDispatchArgs, rhi::PipelineAccess::IndirectArgs);
+				if (unordered) { data.slotInstance = builder.Read(slotInstance, rhi::PipelineAccess::SrvCompute); }
 				// 予約スロットの全部へ必ず書く(落ちたら空きマーカー)= 最初の書き手。occlusionDebug だけは全域クリアの後に
 				// 重ねて書く = ReadWrite(Write 宣言だと clear パスが自動カリングされる)。
 				if (occlusionDebug)
@@ -502,6 +575,7 @@ namespace zen
 				}
 				constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
+				if (data.slotInstance.IsValid()) { constants.slotInstanceSrv = registry.GetSrvIndex(data.slotInstance); }
 				constants.visibleListUav = registry.GetUavIndex(data.visibleList);
 				constants.deferredEnabled = data.deferredList.IsValid() ? 1u : 0u;
 				constants.deferredListUav = data.deferredList.IsValid() ? registry.GetUavIndex(data.deferredList) : 0u;
@@ -645,9 +719,23 @@ namespace zen
 		// 詰めで [HW 担当][SW 担当] の 2 区画に並べて区画ごとの起動引数を出す)。
 		RGBufferHandle sparseSlotClass[kMaxMultiViews]{};
 		RGBufferHandle compactedClass[kMaxMultiViews]{};
+		// 順序なしのスロット確保(深度だけのビュー。Docs/Design/MeshletUnorderedSlotAlloc.md)のビューだけ: スロット → インスタンスの表。
+		RGBufferHandle slotInstance[kMaxMultiViews]{};
+		bool anyUnordered{ false };
+		bool anyOrdered{ false };
 		for (uint32_t v{ 0 }; v < viewCount; ++v)
 		{
 			MeshletCullOutputs& outputs{ outResults[v] };
+			if (views[v].unorderedSlots)
+			{
+				slotInstance[v] = graph.CreateBuffer(u8"MeshletSlotInstanceMv",
+					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv));
+				anyUnordered = true;
+			}
+			else
+			{
+				anyOrdered = true;
+			}
 			outputs.capacity = capacity;
 			outputs.counters = graph.CreateBuffer(u8"MeshletCountersMv",
 				MakeRawBufferDesc(kCountersBytes, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
@@ -699,6 +787,7 @@ namespace zen
 			base.excludeFlagsMask = view.excludeFlagsMask;
 			base.minContributionPx = view.minContributionPx;
 			base.swClustersPerGroup = view.swClustersPerGroup;
+			base.unorderedSlots = view.unorderedSlots ? 1u : 0u;
 			base.slotsSrv = scene.SlotsSrv();
 			base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 			base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
@@ -723,10 +812,47 @@ namespace zen
 		}
 		const Span<const MeshletCullConstants> baseSpan{ bases.data(), bases.size() };
 
+		// ---- ステージ 0(順序なしのビューだけ): counters を 0 にする(CsInstanceCull がアトミックで足す)。 ----
+		if (anyUnordered)
+		{
+			struct MultiCountersClearData
+			{
+				RGBufferWriteAccess counters[kMaxMultiViews]{};
+			};
+			graph.AddComputePass<MultiCountersClearData>(u8"MeshletCountersClearMulti",
+				[&](ComputePassBuilder& builder, MultiCountersClearData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (slotInstance[v].IsValid())
+						{
+							data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
+						}
+					}
+				},
+				[device = &_device, pipeline = _countersClearPipeline, baseSpan, viewCount](
+					const RenderGraphRegistry& registry, const MultiCountersClearData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (!data.counters[v].IsValid())
+						{
+							continue;
+						}
+						MeshletCullConstants constants{ baseSpan[v] };
+						constants.countersUav = registry.GetUavIndex(data.counters[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(1, 1, 1);
+					}
+				});
+		}
+
 		// ---- ステージ 1: InstanceCull ×N(1 パス = バリア/パイプライン切替は 1 回)。 ----
 		struct MultiInstanceCullData
 		{
 			RGBufferWriteAccess visibleInstances[kMaxMultiViews]{};
+			RGBufferWriteAccess counters[kMaxMultiViews]{}; // 順序なしのビューだけ(アトミックで予約総数を足す)
 			RGTextureSRV hzb[kMaxMultiViews]{};
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
@@ -744,6 +870,10 @@ namespace zen
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
 					data.visibleInstances[v] = builder.Write(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
+					if (slotInstance[v].IsValid())
+					{
+						data.counters[v] = builder.ReadWrite(outResults[v].counters, rhi::PipelineAccess::UavCompute);
+					}
 					if (bases[v].occlusionEnabled != 0) { data.hzb[v] = builder.Read(graph.CreateSRV(views[v].hzb)); }
 					if (views[v].cascadeFit.IsValid())
 					{
@@ -759,6 +889,7 @@ namespace zen
 				{
 					MeshletCullConstants constants{ baseSpan[v] };
 					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
+					if (data.counters[v].IsValid()) { constants.countersUav = registry.GetUavIndex(data.counters[v]); }
 					constants.hzbSrv = data.hzb[v].IsValid() ? registry.GetSrvIndex(data.hzb[v]) : 0xFFFFFFFFu;
 					if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
 					UploadPassConstants(*device, ctx, constants);
@@ -774,32 +905,91 @@ namespace zen
 			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
 			RGBufferWriteAccess cullDispatchArgs[kMaxMultiViews]{};
 		};
-		graph.AddComputePass<MultiScanData>(u8"MeshletCullScanMulti",
-			[&](ComputePassBuilder& builder, MultiScanData& data)
-			{
-				for (uint32_t v{ 0 }; v < viewCount; ++v)
+		struct MultiSlotFillData
+		{
+			RGBufferReadAccess visibleInstances[kMaxMultiViews]{};
+			RGBufferReadAccess counters[kMaxMultiViews]{};
+			RGBufferWriteAccess slotInstance[kMaxMultiViews]{};
+			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
+			RGBufferWriteAccess cullDispatchArgs[kMaxMultiViews]{};
+		};
+		if (anyUnordered)
+		{
+			// 順序なしのビュー: スキャンの代わりに slotInstance を埋めて起動引数を書く(1 グループ = 1 インスタンス)。
+			graph.AddComputePass<MultiSlotFillData>(u8"MeshletSlotFillMulti",
+				[&](ComputePassBuilder& builder, MultiSlotFillData& data)
 				{
-					data.visibleInstances[v] = builder.ReadWrite(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
-					data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
-					data.meshDispatchArgs[v] = builder.Write(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
-					data.cullDispatchArgs[v] = builder.Write(cullDispatchArgs[v], rhi::PipelineAccess::UavCompute);
-				}
-			},
-			[device = &_device, pipeline = _scanPipeline, baseSpan, viewCount](
-				const RenderGraphRegistry& registry, const MultiScanData& data, rhi::CommandContext& ctx)
-			{
-				ctx.SetPipeline(pipeline);
-				for (uint32_t v{ 0 }; v < viewCount; ++v)
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (!slotInstance[v].IsValid())
+						{
+							continue;
+						}
+						data.visibleInstances[v] = builder.Read(outResults[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
+						data.counters[v] = builder.Read(outResults[v].counters, rhi::PipelineAccess::SrvCompute);
+						data.slotInstance[v] = builder.Write(slotInstance[v], rhi::PipelineAccess::UavCompute);
+						data.meshDispatchArgs[v] = builder.Write(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+						data.cullDispatchArgs[v] = builder.Write(cullDispatchArgs[v], rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &_device, pipeline = _slotFillPipeline, baseSpan, viewCount](
+					const RenderGraphRegistry& registry, const MultiSlotFillData& data, rhi::CommandContext& ctx)
 				{
-					MeshletCullConstants constants{ baseSpan[v] };
-					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
-					constants.countersUav = registry.GetUavIndex(data.counters[v]);
-					constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
-					constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs[v]);
-					UploadPassConstants(*device, ctx, constants);
-					ctx.Dispatch(1, 1, 1);
-				}
-			});
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (!data.slotInstance[v].IsValid())
+						{
+							continue;
+						}
+						MeshletCullConstants constants{ baseSpan[v] };
+						constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
+						constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+						constants.slotInstanceUav = registry.GetUavIndex(data.slotInstance[v]);
+						constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
+						constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs[v]);
+						UploadPassConstants(*device, ctx, constants);
+						DispatchTiled2D(ctx, (std::max)(constants.instanceCount, 1u)); // 0 件でもグループ 0 が引数を書く
+					}
+				});
+		}
+		if (anyOrdered)
+		{
+			graph.AddComputePass<MultiScanData>(u8"MeshletCullScanMulti",
+				[&](ComputePassBuilder& builder, MultiScanData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (slotInstance[v].IsValid())
+						{
+							continue; // 順序なしのビューは上の埋めが書く
+						}
+						data.visibleInstances[v] = builder.ReadWrite(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
+						data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
+						data.meshDispatchArgs[v] = builder.Write(outResults[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+						data.cullDispatchArgs[v] = builder.Write(cullDispatchArgs[v], rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &_device, pipeline = _scanPipeline, baseSpan, viewCount](
+					const RenderGraphRegistry& registry, const MultiScanData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						if (!data.counters[v].IsValid())
+						{
+							continue;
+						}
+						MeshletCullConstants constants{ baseSpan[v] };
+						constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
+						constants.countersUav = registry.GetUavIndex(data.counters[v]);
+						constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
+						constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullDispatchArgs[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(1, 1, 1);
+					}
+				});
+		}
 
 		// ---- ステージ 3: MeshletCull ×N(1 スレッド = 1 スロット・DispatchIndirect)。予約スロットの全部へ必ず書き、
 		// ブロックの生存数も数える(全域クリアと詰めの計数パスは無い。AddPasses と同じ)。 ----
@@ -808,6 +998,7 @@ namespace zen
 			RGBufferReadAccess visibleInstances[kMaxMultiViews]{};
 			RGBufferReadAccess counters[kMaxMultiViews]{};
 			RGBufferReadAccess cullDispatchArgs[kMaxMultiViews]{};
+			RGBufferReadAccess slotInstance[kMaxMultiViews]{}; // 順序なしのビューだけ
 			RGBufferWriteAccess visibleList[kMaxMultiViews]{};
 			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
 			RGBufferWriteAccess slotClass[kMaxMultiViews]{};
@@ -832,6 +1023,10 @@ namespace zen
 					data.visibleInstances[v] = builder.Read(outResults[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
 					data.counters[v] = builder.Read(outResults[v].counters, rhi::PipelineAccess::SrvCompute);
 					data.cullDispatchArgs[v] = builder.Read(cullDispatchArgs[v], rhi::PipelineAccess::IndirectArgs);
+					if (slotInstance[v].IsValid())
+					{
+						data.slotInstance[v] = builder.Read(slotInstance[v], rhi::PipelineAccess::SrvCompute);
+					}
 					data.visibleList[v] = builder.Write(candidateList[v], rhi::PipelineAccess::UavCompute);
 					data.blockSums[v] = builder.Write(blockSums[v], rhi::PipelineAccess::UavCompute);
 					if (sparseSlotClass[v].IsValid())
@@ -854,6 +1049,7 @@ namespace zen
 					MeshletCullConstants constants{ baseSpan[v] };
 					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
 					constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+					if (data.slotInstance[v].IsValid()) { constants.slotInstanceSrv = registry.GetSrvIndex(data.slotInstance[v]); }
 					constants.visibleListUav = registry.GetUavIndex(data.visibleList[v]);
 					constants.countLiveInCull = 1u;
 					constants.blockSumsUav = registry.GetUavIndex(data.blockSums[v]);

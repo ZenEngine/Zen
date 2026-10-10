@@ -6692,6 +6692,23 @@ namespace zen::test
 			}
 			EXPECT_EQ(coverageMismatch, 0u) << "SW と HW の被覆が違う(面の向き・top-left 規則・投影のずれ)";
 			EXPECT_LT(maxDepthDiff, 2.0e-5f) << "SW と HW の深度(バイアス込み)が違う";
+
+			// 順序なしのスロット確保(CSM の既定)でも影マップの深度はビット一致(深度だけ = 順序に依らない)。
+			if (c.expectCovered)
+			{
+				const auto unordered = [](MeshletCullViewParams& view) { view.unorderedSlots = true; };
+				MeshFeature meshes2{ *_device };
+				const MeshHandle handle2{ meshes2.AcquireMesh(_resource, { binding }, transform) };
+				MeshletScene scene2{ *_device };
+				scene2.Update(meshes2);
+				const std::vector<float> hwUnordered{ harness.RenderDepth(scene2, MeshletShadowMaterialInputs{}, /*swRaster*/ false,
+					nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, unordered) };
+				const std::vector<float> swUnordered{ harness.RenderDepth(scene2, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+					nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, unordered) };
+				meshes2.ReleaseMesh(handle2);
+				EXPECT_EQ(0, std::memcmp(hw.data(), hwUnordered.data(), hw.size() * sizeof(float))) << "順序なしで HW の影が変わった";
+				EXPECT_EQ(0, std::memcmp(sw.data(), swUnordered.data(), sw.size() * sizeof(float))) << "順序なしで SW の影が変わった";
+			}
 		}
 	}
 
@@ -6909,6 +6926,219 @@ namespace zen::test
 		EXPECT_EQ(expectedTiles, 4u) << "前提: クアッドが 4 タイルにまたがる";
 		EXPECT_EQ(quadSw.mergeInstances[0], expectedTiles) << "合成するタイルの数が、クラスタの矩形が触れるタイルの数と違う";
 		EXPECT_EQ(quadMismatch, 0u) << "タイルの印が三角形の矩形を覆っていない(合成されない画素がある)";
+	}
+
+	/**
+	* **順序なしのスロット確保**(MeshletCullViewParams::unorderedSlots。Docs/Design/MeshletUnorderedSlotAlloc.md)が、決定的なスキャン +
+	* 二分探索と**集合として**同じカリング結果を出す: 生存数・予約総数・HW 担当の数・起動引数が一致し、[HW][SW] の各区画の
+	* {インスタンス, クラスタ} が並べ替えると一致する。単一ビュー(AddPasses)とマルチビュー(順序なし + 順序ありの混在)の両方。
+	* インスタンスは 150 個(wave をまたぐ)・視錐台の外のものを含む・HW と SW が混ざるしきい値。
+	*/
+	TEST_F(MeshletVisBufferTest, UnorderedSlotsMatchOrderedCullAsSets)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(16) };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"UnorderedSlotsGrid");
+		_uploads->Flush();
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < 150; ++i)
+		{
+			// 15 × 10 の格子。x >= 9 の列は視錐台(±8)の外。大きさを変えて HW / SW 担当を混ぜる。
+			const float x{ static_cast<float>(i % 15) * 1.3f - 8.5f };
+			const float y{ static_cast<float>(i / 15) * 1.5f - 7.0f };
+			const float scale{ 0.15f + 0.05f * static_cast<float>(i % 4) };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ scale, scale, scale }, Quaternion::Identity, Vector3f{ x, y, 0.0f })));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const Vector3f forward{ 0.0f, 0.0f, 1.0f };
+		const Vector3f right{ Vector3f::Cross(forward, Vector3f{ 0.0f, 1.0f, 0.0f }).NormalizedUnsafe() };
+		const Vector3f up{ Vector3f::Cross(right, forward) };
+		const Matrix44f viewProj{ MakeOrthoStandardZ(8.0f, 20.0f)
+			* MakeLightView(right, up, Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -10.0f }) };
+		const auto makeView = [&](const bool unordered)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
+			v.orthoLod = true;
+			v.coneCullEnabled = false;
+			v.lodScale = 256.0f / 16.0f;
+			v.lodPixelThreshold = 0.0f; // LOD0 = インスタンスごとに多数のクラスタ(予約の先頭のずれを検出する)
+			v.swPixelThreshold = 3.0f;
+			v.swClustersPerGroup = kShadowSwClustersPerGroup;
+			v.unorderedSlots = unordered;
+			return v;
+		};
+
+		struct CullResult
+		{
+			uint32_t counters[8]{};
+			uint32_t hwArgs[3]{};
+			uint32_t swArgs[3]{};
+			std::vector<uint64_t> hw{};
+			std::vector<uint64_t> sw{};
+			std::vector<uint64_t> raw{}; // 並べ替える前の密リスト(順序ありの決定性の比較用)
+		};
+		// [list(capacity×8) | counters 32 | hwArgs 16 | swArgs 16] をビューごとに読み、区画ごとに並べ替える。
+		const auto readResults = [&](const bool multi, const MeshletCullViewParams* views, const uint32_t viewCount)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullOutputs outs[2]{};
+			if (multi)
+			{
+				cull.AddMultiViewPasses(graph, scene, Span<const MeshletCullViewParams>{ views, viewCount }, outs);
+			}
+			else
+			{
+				for (uint32_t v = 0; v < viewCount; ++v)
+				{
+					outs[v] = cull.AddPasses(graph, scene, views[v]);
+				}
+			}
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const uint64_t blockBytes{ listBytes + 64 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = blockBytes * viewCount,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"UnorderedSlotsReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"UnorderedSlotsReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = blockBytes * viewCount, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess list[2]{};
+				RGBufferReadAccess counters[2]{};
+				RGBufferReadAccess hw[2]{};
+				RGBufferReadAccess sw[2]{};
+			};
+			graph.AddComputePass<CopyData>(u8"UnorderedSlotsCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					for (uint32_t v = 0; v < viewCount; ++v)
+					{
+						data.list[v] = builder.Read(outs[v].visibleList, rhi::PipelineAccess::CopySrc);
+						data.counters[v] = builder.Read(outs[v].counters, rhi::PipelineAccess::CopySrc);
+						data.hw[v] = builder.Read(outs[v].hwDispatchArgs, rhi::PipelineAccess::CopySrc);
+						data.sw[v] = builder.Read(outs[v].swDispatchArgs, rhi::PipelineAccess::CopySrc);
+					}
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes, blockBytes, viewCount](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					for (uint32_t v = 0; v < viewCount; ++v)
+					{
+						const uint64_t base{ blockBytes * v };
+						ctx.CopyBuffer(readback, base, registry.GetBuffer(data.list[v]), 0, listBytes);
+						ctx.CopyBuffer(readback, base + listBytes, registry.GetBuffer(data.counters[v]), 0, 32);
+						ctx.CopyBuffer(readback, base + listBytes + 32, registry.GetBuffer(data.hw[v]), 0, 16);
+						ctx.CopyBuffer(readback, base + listBytes + 48, registry.GetBuffer(data.sw[v]), 0, 16);
+					}
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			std::vector<CullResult> results(viewCount);
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			for (uint32_t v = 0; v < viewCount; ++v)
+			{
+				CullResult& r{ results[v] };
+				const uint8_t* block{ bytes + blockBytes * v };
+				std::memcpy(r.counters, block + listBytes, 32);
+				std::memcpy(r.hwArgs, block + listBytes + 32, 12);
+				std::memcpy(r.swArgs, block + listBytes + 48, 12);
+				const auto* list{ reinterpret_cast<const uint32_t*>(block) };
+				const uint32_t live{ (std::min)(r.counters[2], capacity) };
+				const uint32_t hwCount{ (std::min)(r.counters[4], live) };
+				for (uint32_t i = 0; i < live; ++i)
+				{
+					const uint64_t entry{ (uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1] };
+					(i < hwCount ? r.hw : r.sw).push_back(entry);
+					r.raw.push_back(entry);
+				}
+				std::sort(r.hw.begin(), r.hw.end());
+				std::sort(r.sw.begin(), r.sw.end());
+			}
+			_device->DestroyBuffer(readback);
+			return results;
+		};
+		const auto expectSame = [](const CullResult& ordered, const CullResult& unordered, const char* const label)
+		{
+			SCOPED_TRACE(label);
+			EXPECT_EQ(unordered.counters[0], ordered.counters[0]) << "可視インスタンス数";
+			EXPECT_EQ(unordered.counters[1], ordered.counters[1]) << "予約総数";
+			EXPECT_EQ(unordered.counters[2], ordered.counters[2]) << "生存数";
+			EXPECT_EQ(unordered.counters[4], ordered.counters[4]) << "HW 担当の数";
+			EXPECT_EQ(0, std::memcmp(unordered.hwArgs, ordered.hwArgs, 12)) << "HW の起動引数";
+			EXPECT_EQ(0, std::memcmp(unordered.swArgs, ordered.swArgs, 12)) << "SW の起動引数";
+			EXPECT_TRUE(unordered.hw == ordered.hw) << "HW 区画の {インスタンス, クラスタ} の集合";
+			EXPECT_TRUE(unordered.sw == ordered.sw) << "SW 区画の {インスタンス, クラスタ} の集合";
+		};
+
+		const MeshletCullViewParams orderedView{ makeView(false) };
+		const MeshletCullViewParams unorderedView{ makeView(true) };
+		const std::vector<CullResult> ordered{ readResults(false, &orderedView, 1) };
+		const std::vector<CullResult> unordered{ readResults(false, &unorderedView, 1) };
+		std::printf("[unorderedslots] 可視インスタンス %u / 予約 %u / 生存 %u(HW %u)\n", ordered[0].counters[0], ordered[0].counters[1],
+			ordered[0].counters[2], ordered[0].counters[4]);
+		ASSERT_GT(ordered[0].counters[0], 64u) << "前提: 可視インスタンスが 1 wave を超える";
+		ASSERT_LT(ordered[0].counters[0], 150u) << "前提: 視錐台の外のインスタンスがある";
+		ASSERT_GT(ordered[0].counters[4], 0u) << "前提: HW 担当がある";
+		ASSERT_GT(ordered[0].counters[2], ordered[0].counters[4]) << "前提: SW 担当がある";
+		expectSame(ordered[0], unordered[0], "単一ビュー");
+
+		const MeshletCullViewParams mixed[2]{ unorderedView, orderedView };
+		const std::vector<CullResult> multi{ readResults(true, mixed, 2) };
+		expectSame(ordered[0], multi[0], "マルチビュー(順序なし)");
+		expectSame(ordered[0], multi[1], "マルチビュー(順序あり)");
+		// 順序ありのビューは並べ替える前の並びも単独と同じ(主ビューの深度タイの決定性。順序なしのビューと混ぜても崩れない)。
+		EXPECT_TRUE(multi[1].raw == ordered[0].raw) << "順序ありのビューの密リストの並びが変わった";
+		EXPECT_FALSE(MeshletCullViewParams{}.unorderedSlots) << "既定(主ビュー)は順序あり";
+
+		// 影マップ: 影の中で重なる 100 インスタンス(複数 wave)を順序あり / なしで描き、深度がビット一致(HW / SW)。
+		{
+			const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+			MeshFeature overlapMeshes{ *_device };
+			std::vector<MeshHandle> overlap{};
+			for (uint32_t i = 0; i < 100; ++i)
+			{
+				const float x{ static_cast<float>(i % 10) * 0.3f - 1.4f };
+				const float y{ static_cast<float>(i / 10) * 0.3f - 1.4f };
+				const float z{ 0.1f * static_cast<float>((i * 7) % 5) };
+				overlap.push_back(overlapMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ 0.6f, 0.6f, 0.6f }, Quaternion::Identity, Vector3f{ x, y, z })));
+			}
+			MeshletScene overlapScene{ *_device };
+			overlapScene.Update(overlapMeshes);
+			const auto unorderedEdit = [](MeshletCullViewParams& view) { view.unorderedSlots = true; };
+			for (const bool swRaster : { false, true })
+			{
+				SCOPED_TRACE(swRaster ? "SW" : "HW");
+				const std::vector<float> orderedDepth{ harness.RenderDepth(overlapScene, MeshletShadowMaterialInputs{}, swRaster,
+					nullptr, true, nullptr, 4.0f) };
+				const std::vector<float> unorderedDepth{ harness.RenderDepth(overlapScene, MeshletShadowMaterialInputs{}, swRaster,
+					nullptr, true, nullptr, 4.0f, kShadowSwClustersPerGroup, unorderedEdit) };
+				uint32_t covered{ 0 };
+				for (const float d : orderedDepth)
+				{
+					covered += d < 1.0f ? 1u : 0u;
+				}
+				ASSERT_GT(covered, 1000u) << "前提: 影がある";
+				EXPECT_EQ(0, std::memcmp(orderedDepth.data(), unorderedDepth.data(), orderedDepth.size() * sizeof(float)))
+					<< "順序なしで影マップの深度が変わった";
+			}
+			for (const MeshHandle handle : overlap)
+			{
+				overlapMeshes.ReleaseMesh(handle);
+			}
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
 	}
 
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)

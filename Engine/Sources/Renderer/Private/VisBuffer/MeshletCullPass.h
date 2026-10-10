@@ -97,6 +97,9 @@ namespace zen
 		// SW ラスタの 1 グループが受け持つクラスタ数(SW 担当の起動引数 = ceil(SW 担当の数 / これ))。主ビューの SW ラスタは 1、
 		// 影の SW ラスタは kShadowSwClustersPerGroup(Docs/Design/ShadowSwRasterSpeedup.md §4)。
 		uint32_t swClustersPerGroup{ 1 };
+		// スロットの確保を順序なしにする(wave ごとのアトミック + slotInstance 表。スキャンと二分探索をしない)。深度だけのビュー
+		// (CSM のカスケード)だけ: 主ビューは深度が同じ面の勝者が描画順で決まるので決定的な確保が要る(Docs/Design/MeshletUnorderedSlotAlloc.md)。
+		bool unorderedSlots{ false };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};
@@ -203,6 +206,8 @@ namespace zen
 		rhi::PipelineHandle _visibleListClearPipeline{};
 		rhi::PipelineHandle _instanceCullPipeline{};
 		rhi::PipelineHandle _scanPipeline{};
+		rhi::PipelineHandle _countersClearPipeline{};
+		rhi::PipelineHandle _slotFillPipeline{};
 		rhi::PipelineHandle _meshletCullPipeline{};
 		rhi::PipelineHandle _deferredCullPipeline{};
 		// スロット詰め(compaction): count(ブロック生存数)/ scan(排他プレフィックス+args 上書き)/
