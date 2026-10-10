@@ -15,6 +15,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <vector>
@@ -855,6 +856,233 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		// @thirdparty Begin - meshoptimizer clusterlod
+		// 階層カリングの木: DAG の段ごとに、その段のグループを葉にして meshopt_spatialClusterPoints で空間的に 8 個ずつまとめ、
+		// 1 段ずつ上へ積む(段ごとの森)。基にしたもの: meshoptimizer の demo/clusterlod.h の clodBuildHierarchy(木の作り方)。
+		// Copyright (c) 2016-2026 Arseny Kapoulkine. MIT License(全文: Engine/Thirdparty/meshoptimizer の LICENSE.md)。
+		// Zen 側の変更: 深さ優先の前順 + skip(スタック無しの走査)、メンバー一覧、根のクラスタの葉、包む球の丸めの補正。
+		struct HierarchyBuildNode
+		{
+			float center[3]{ 0.0f, 0.0f, 0.0f };
+			float radius{ 0.0f };
+			float maxParentError{ 0.0f };
+			float minSelfError{ FLT_MAX };
+			uint32_t group{ kNoMeshletDagGroup }; // 葉 = グループ番号(根のクラスタの葉は kNoMeshletDagGroup)
+			bool rootClusters{ false };           // 根のクラスタの葉
+			std::vector<uint32_t> children{};    // 内部ノード = 子(build の番号)
+		};
+
+		constexpr uint32_t kHierarchyNodeWidth{ 8 };
+
+		// 子の球を全部包む球(float の丸めで子がはみ出さないよう、double で測った到達距離まで半径を広げる)。誤差は子の最大。
+		HierarchyBuildNode MergeHierarchyNodes(const std::vector<HierarchyBuildNode>& nodes, const std::vector<uint32_t>& children)
+		{
+			std::vector<float> centers{};
+			std::vector<float> radii{};
+			HierarchyBuildNode merged{};
+			for (const uint32_t c : children)
+			{
+				centers.insert(centers.end(), std::begin(nodes[c].center), std::end(nodes[c].center));
+				radii.push_back(nodes[c].radius);
+				merged.maxParentError = std::max(merged.maxParentError, nodes[c].maxParentError);
+				merged.minSelfError = std::min(merged.minSelfError, nodes[c].minSelfError);
+			}
+			const meshopt_Bounds sphere{ meshopt_computeSphereBounds(
+				centers.data(), radii.size(), 3 * sizeof(float), radii.data(), sizeof(float)) };
+			double reach{ 0.0 };
+			for (const uint32_t c : children)
+			{
+				const double dx{ static_cast<double>(nodes[c].center[0]) - static_cast<double>(sphere.center[0]) };
+				const double dy{ static_cast<double>(nodes[c].center[1]) - static_cast<double>(sphere.center[1]) };
+				const double dz{ static_cast<double>(nodes[c].center[2]) - static_cast<double>(sphere.center[2]) };
+				reach = std::max(reach, std::sqrt(dx * dx + dy * dy + dz * dz) + static_cast<double>(nodes[c].radius));
+			}
+			merged.center[0] = sphere.center[0];
+			merged.center[1] = sphere.center[1];
+			merged.center[2] = sphere.center[2];
+			merged.radius = std::nextafter(static_cast<float>(std::max(reach, static_cast<double>(sphere.radius))), FLT_MAX);
+			merged.children = children;
+			return merged;
+		}
+
+		// 葉の列から 1 本の木を作り、根の build 番号を返す。
+		uint32_t BuildHierarchyTree(std::vector<HierarchyBuildNode>& nodes, std::vector<uint32_t> row)
+		{
+			std::vector<float> centers{};
+			std::vector<uint32_t> order{};
+			while (row.size() > 1)
+			{
+				centers.clear();
+				for (const uint32_t n : row)
+				{
+					centers.insert(centers.end(), std::begin(nodes[n].center), std::end(nodes[n].center));
+				}
+				order.assign(row.size(), 0u);
+				meshopt_spatialClusterPoints(order.data(), centers.data(), row.size(), 3 * sizeof(float), kHierarchyNodeWidth);
+				std::vector<uint32_t> next{};
+				for (size_t i = 0; i < row.size(); i += kHierarchyNodeWidth)
+				{
+					std::vector<uint32_t> children{};
+					for (size_t k = i; k < std::min(row.size(), i + kHierarchyNodeWidth); ++k)
+					{
+						children.push_back(row[order[k]]);
+					}
+					const HierarchyBuildNode merged{ MergeHierarchyNodes(nodes, children) };
+					nodes.push_back(merged);
+					next.push_back(static_cast<uint32_t>(nodes.size() - 1));
+				}
+				row = std::move(next);
+			}
+			return row.front();
+		}
+		// @thirdparty End - meshoptimizer clusterlod
+
+		// 深さ優先の前順で書き出す(skip = 部分木の次)。
+		void EmitHierarchyNode(const std::vector<HierarchyBuildNode>& nodes, const uint32_t buildIndex, const RenderMeshData& mesh,
+			const std::vector<uint32_t>& rootClusters, std::vector<MeshletHierarchyNode>& out, std::vector<uint32_t>& members)
+		{
+			const HierarchyBuildNode& node{ nodes[buildIndex] };
+			const size_t index{ out.size() };
+			out.push_back(MeshletHierarchyNode{});
+			MeshletHierarchyNode emitted{};
+			emitted.center[0] = node.center[0];
+			emitted.center[1] = node.center[1];
+			emitted.center[2] = node.center[2];
+			emitted.radius = node.radius;
+			emitted.maxParentError = node.maxParentError;
+			emitted.minSelfError = node.minSelfError;
+			if (node.children.empty())
+			{
+				const std::vector<uint32_t>& list{ node.rootClusters ? rootClusters : mesh.dagGroups[node.group].members };
+				emitted.memberOffset = static_cast<uint32_t>(members.size());
+				emitted.memberCount = static_cast<uint32_t>(list.size());
+				members.insert(members.end(), list.begin(), list.end());
+			}
+			for (const uint32_t child : node.children)
+			{
+				EmitHierarchyNode(nodes, child, mesh, rootClusters, out, members);
+			}
+			emitted.skip = static_cast<uint32_t>(out.size());
+			out[index] = emitted;
+		}
+
+		// 階層カリングの木(Docs/Design/MeshletHierarchyCull.md §2.1)。FinalizeMeshletBoundsForQuantization の後に呼ぶ
+		// (葉の球・誤差 = 量子化後の members の parent 球・parentError)。グループが無いメッシュは木なし(空)。
+		std::vector<uint32_t> BuildMeshletHierarchy(const RenderMeshData& mesh)
+		{
+			if (mesh.dagGroups.empty() || mesh.meshletGroup.size() != mesh.meshlets.size()
+				|| mesh.meshletCullInfo.size() != mesh.meshlets.size())
+			{
+				return {};
+			}
+			uint32_t maxLevel{ 0 };
+			for (const MeshletDagGroup& group : mesh.dagGroups)
+			{
+				maxLevel = std::max(maxLevel, group.level);
+			}
+			std::vector<HierarchyBuildNode> nodes{};
+			std::vector<uint32_t> roots{};
+			for (uint32_t level = 0; level <= maxLevel; ++level)
+			{
+				std::vector<uint32_t> row{};
+				for (uint32_t g = 0; g < static_cast<uint32_t>(mesh.dagGroups.size()); ++g)
+				{
+					const MeshletDagGroup& group{ mesh.dagGroups[g] };
+					if (group.level != level || group.members.empty())
+					{
+						continue;
+					}
+					// 葉の球と誤差 = members の parent 球・parentError(量子化後に全メンバーで同じ値)。
+					const MeshletCullInfo& info{ mesh.meshletCullInfo[group.members.front()] };
+					HierarchyBuildNode leaf{};
+					leaf.center[0] = info.parentCenter[0];
+					leaf.center[1] = info.parentCenter[1];
+					leaf.center[2] = info.parentCenter[2];
+					leaf.radius = info.parentRadius;
+					leaf.maxParentError = info.parentError;
+					for (const uint32_t member : group.members)
+					{
+						leaf.minSelfError = std::min(leaf.minSelfError, mesh.meshletCullInfo[member].lodError);
+					}
+					leaf.group = g;
+					nodes.push_back(leaf);
+					row.push_back(static_cast<uint32_t>(nodes.size() - 1));
+				}
+				if (!row.empty())
+				{
+					roots.push_back(BuildHierarchyTree(nodes, std::move(row)));
+				}
+			}
+			// 根のクラスタ(グループに属さない = parentError = FLT_MAX)は 1 枚の葉(常に残る)。
+			std::vector<uint32_t> rootClusters{};
+			for (uint32_t m = 0; m < static_cast<uint32_t>(mesh.meshlets.size()); ++m)
+			{
+				if (mesh.meshletGroup[m] == kNoMeshletDagGroup)
+				{
+					rootClusters.push_back(m);
+				}
+			}
+			if (!rootClusters.empty())
+			{
+				// 球は根のクラスタの LOD 球を全部包む(「粗すぎ」の下限の判定は葉の球がメンバーの LOD 球を包むことが前提)。
+				std::vector<HierarchyBuildNode> rootSpheres{};
+				std::vector<uint32_t> rootIndices{};
+				for (const uint32_t cluster : rootClusters)
+				{
+					const MeshletCullInfo& info{ mesh.meshletCullInfo[cluster] };
+					HierarchyBuildNode sphere{};
+					sphere.center[0] = info.lodCenter[0];
+					sphere.center[1] = info.lodCenter[1];
+					sphere.center[2] = info.lodCenter[2];
+					sphere.radius = info.lodRadius;
+					rootIndices.push_back(static_cast<uint32_t>(rootSpheres.size()));
+					rootSpheres.push_back(sphere);
+				}
+				const HierarchyBuildNode enclosing{ MergeHierarchyNodes(rootSpheres, rootIndices) };
+				HierarchyBuildNode leaf{};
+				leaf.center[0] = enclosing.center[0];
+				leaf.center[1] = enclosing.center[1];
+				leaf.center[2] = enclosing.center[2];
+				leaf.radius = enclosing.radius;
+				leaf.maxParentError = FLT_MAX;
+				for (const uint32_t cluster : rootClusters)
+				{
+					leaf.minSelfError = std::min(leaf.minSelfError, mesh.meshletCullInfo[cluster].lodError);
+				}
+				leaf.rootClusters = true;
+				nodes.push_back(leaf);
+				roots.push_back(static_cast<uint32_t>(nodes.size() - 1));
+			}
+
+			std::vector<MeshletHierarchyNode> emitted{};
+			std::vector<uint32_t> members{};
+			std::vector<uint32_t> rootIndices{};
+			for (const uint32_t root : roots)
+			{
+				rootIndices.push_back(static_cast<uint32_t>(emitted.size()));
+				EmitHierarchyNode(nodes, root, mesh, rootClusters, emitted, members);
+			}
+			const uint32_t levelCount{ static_cast<uint32_t>(rootIndices.size()) };
+			const uint32_t nodesOffset{ meshlet_hierarchy::NodesWordOffset(levelCount) };
+			std::vector<uint32_t> words(nodesOffset + emitted.size() * meshlet_hierarchy::kNodeWords + members.size(), 0u);
+			words[0] = levelCount;
+			words[1] = static_cast<uint32_t>(emitted.size());
+			words[2] = static_cast<uint32_t>(members.size());
+			words[3] = meshlet_hierarchy::kFormatVersion;
+			for (uint32_t l = 0; l < levelCount; ++l)
+			{
+				words[meshlet_hierarchy::kHeaderWords + l] = rootIndices[l];
+			}
+			words[meshlet_hierarchy::kHeaderWords + levelCount] = static_cast<uint32_t>(emitted.size());
+			std::memcpy(words.data() + nodesOffset, emitted.data(), emitted.size() * sizeof(MeshletHierarchyNode));
+			std::memcpy(words.data() + nodesOffset + emitted.size() * meshlet_hierarchy::kNodeWords, members.data(),
+				members.size() * sizeof(uint32_t));
+			return words;
+		}
+	}
+
 	void BuildMeshlets(RenderMeshData& mesh)
 	{
 		BuildMeshlets(mesh, MeshletBuildOptions{});
@@ -983,6 +1211,8 @@ namespace zen
 			mesh.boundsMax = Vector3f{ hi[0], hi[1], hi[2] };
 		}
 		FinalizeMeshletBoundsForQuantization(mesh);
+		// 階層カリングの木(量子化後の球・誤差で作る。Docs/Design/MeshletHierarchyCull.md §2.1)。
+		mesh.meshletHierarchy = BuildMeshletHierarchy(mesh);
 	}
 	MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh)
 	{

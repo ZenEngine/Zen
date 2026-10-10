@@ -121,6 +121,7 @@ namespace zen
 			// クラスタ LOD DAG(v3)。cullInfoOffset!=0 なら CsMeshletCull が全クラスタを per-cluster cut する。
 			record.cullInfoOffsetBytes = mesh.MeshletCullInfoOffsetBytes();
 			record.totalMeshletCount = mesh.MeshletCount();
+			record.hierarchyOffsetBytes = mesh.MeshletHierarchyOffsetBytes();
 			return record;
 		}
 

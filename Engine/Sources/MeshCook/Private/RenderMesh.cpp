@@ -6,6 +6,7 @@
 #include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -17,6 +18,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@ namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMeshCook, Info, All);
 		// 溶接キー = 頂点 48B + 追加属性 12B(VertexColorUv1.md §2)。色や UV1 だけが違う角も別頂点のまま残る。
 		// 追加属性を持たないメッシュは属性が全頂点で既定値 = 従来の 48B 比較と同じ結果。
 		struct WeldKey final
@@ -629,8 +632,32 @@ namespace zen
 		* ページ本体を持つ。bulk は全部 CAS(内容アドレス = 再 cook しても読みかけの世代のページは変わらない)。
 		*/
 		[[nodiscard]] bool WritePagedMeshAssetFile(const char8_t* path, const Guid& assetGuid, const RenderMeshData& mesh,
-			const MeshStreamingLayout& layout)
+			const MeshStreamingLayout& layout, std::string* outError)
 		{
+			// 階層カリングの木: クラスタは根 → ページ順に振り直されるので、メンバーを新しい番号へ(MeshletHierarchyCull.md §2.1)。
+			std::vector<uint32_t> hierarchy{ mesh.meshletHierarchy };
+			if (!hierarchy.empty())
+			{
+				std::vector<uint32_t> newIndexOfOld(layout.sourceClusterOf.size(), 0xFFFFFFFFu);
+				for (uint32_t n = 0; n < static_cast<uint32_t>(layout.sourceClusterOf.size()); ++n)
+				{
+					if (layout.sourceClusterOf[n] < newIndexOfOld.size())
+					{
+						newIndexOfOld[layout.sourceClusterOf[n]] = n;
+					}
+				}
+				RemapMeshletHierarchyMembers(hierarchy, Span<const uint32_t>{ newIndexOfOld.data(), newIndexOfOld.size() });
+				const char* reason{ nullptr };
+				if (!ValidateMeshletHierarchy(Span<const uint32_t>{ hierarchy.data(), hierarchy.size() }, layout.clusterCount, &reason))
+				{
+					// 崩れた木を黙って消すと cook の不具合が表に出ない = 書かずに失敗する。
+					if (outError != nullptr)
+					{
+						*outError = std::string{ "ページ化の振り直し後の階層カリングの木が壊れている: " } + reason;
+					}
+					return false;
+				}
+			}
 			ProductBlobBuilder<MeshProduct> builder{};
 			{
 				MeshProduct& product{ builder.Root() };
@@ -677,6 +704,8 @@ namespace zen
 				product.streamingPageChunk = mesh_bulk::kStreamingPages;
 				product.streamingLod0VertexCount = static_cast<uint32_t>(mesh.vertices.size());
 				product.streamingLod0TriangleCount = static_cast<uint32_t>(mesh.indices.size() / 3);
+				product.meshletHierarchyWordCount = static_cast<uint32_t>(hierarchy.size());
+				product.meshletHierarchyChunk = mesh_bulk::kMeshletHierarchy;
 			}
 			const std::vector<std::byte> payloadBytes{ builder.Finish() };
 
@@ -687,6 +716,7 @@ namespace zen
 			bulks[mesh_bulk::kStreamingRoot] = BytesOf(layout.rootBlock);
 			bulks[mesh_bulk::kStreamingFallbackIndices] = BytesOf(layout.fallbackIndices);
 			bulks[mesh_bulk::kStreamingPages] = BytesOf(layout.pageData);
+			bulks[mesh_bulk::kMeshletHierarchy] = BytesOf(hierarchy);
 
 			AssetFileHeader header{};
 			header.assetGuid = assetGuid;
@@ -732,7 +762,7 @@ namespace zen
 			}
 			if (layout.paged)
 			{
-				return WritePagedMeshAssetFile(path, assetGuid, mesh, layout);
+				return WritePagedMeshAssetFile(path, assetGuid, mesh, layout, options.outError);
 			}
 		}
 		ProductBlobBuilder<MeshProduct> builder{};
@@ -777,6 +807,8 @@ namespace zen
 			product.vertexAttributeCount = strip ? 0u : static_cast<uint32_t>(mesh.vertexAttributes.size());
 			product.vertexAttributeChunk = mesh_bulk::kVertexAttributes;
 			product.vertexAttributeFlags = strip || mesh.vertexAttributes.empty() ? 0u : mesh.vertexAttributeFlags;
+			product.meshletHierarchyWordCount = strip ? 0u : static_cast<uint32_t>(mesh.meshletHierarchy.size());
+			product.meshletHierarchyChunk = mesh_bulk::kMeshletHierarchy;
 			product.collisionDefault = mesh.collisionDefault;
 			product.collisionHullPointCount = static_cast<uint32_t>(mesh.collisionHullPoints.size());
 			product.collisionHullPointChunk = mesh_bulk::kCollisionHullPoints;
@@ -801,6 +833,7 @@ namespace zen
 		bulks[mesh_bulk::kFoliage] = renderBytes(mesh.foliageVertices.data(), mesh.foliageVertices.size() * sizeof(FoliageVertexData));
 		bulks[mesh_bulk::kVertexAttributes] = renderBytes(
 			mesh.vertexAttributes.data(), mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
+		bulks[mesh_bulk::kMeshletHierarchy] = renderBytes(mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() * sizeof(uint32_t));
 		bulks[mesh_bulk::kCollisionHullPoints] = { reinterpret_cast<const std::byte*>(mesh.collisionHullPoints.data()), mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint) };
 
 		AssetFileHeader header{};
@@ -808,6 +841,169 @@ namespace zen
 		header.assetTypeId = AssetTypeIds::kStaticMesh;
 		header.schemaVersion = ProductTraits<MeshProduct>::kVersion; // version スロット=ProductVersion(診断用)
 		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, mesh_bulk::kCount });
+	}
+
+	bool ValidateMeshletHierarchy(const Span<const uint32_t> words, const uint32_t clusterCount, const char** outReason,
+		const Span<const MeshletCullInfo> cullInfo)
+	{
+		const auto fail = [outReason](const char* reason)
+		{
+			if (outReason != nullptr)
+			{
+				*outReason = reason;
+			}
+			return false;
+		};
+		using namespace meshlet_hierarchy;
+		if (words.size() < kHeaderWords)
+		{
+			return fail("ヘッダが無い");
+		}
+		const uint32_t levelCount{ words[0] };
+		const uint32_t nodeCount{ words[1] };
+		const uint32_t memberCount{ words[2] };
+		const uint64_t nodesOffset{ NodesWordOffset(levelCount) };
+		if (words[3] != kFormatVersion)
+		{
+			return fail("形式の版が違う(古い cook)");
+		}
+		if (levelCount == 0 || nodeCount == 0 || levelCount > nodeCount
+			|| nodesOffset + uint64_t{ nodeCount } * kNodeWords + memberCount != words.size())
+		{
+			return fail("大きさが合わない");
+		}
+		if (levelCount > kMaxTrees)
+		{
+			return fail("木の数が上限を超える(走査のシェーダが扱えない)");
+		}
+		if (memberCount != clusterCount)
+		{
+			return fail("メンバー数がクラスタ数と違う");
+		}
+		const auto* nodes{ reinterpret_cast<const MeshletHierarchyNode*>(words.data() + nodesOffset) };
+		const uint32_t* members{ words.data() + nodesOffset + uint64_t{ nodeCount } * kNodeWords };
+		std::vector<uint8_t> seen(clusterCount, 0);
+		for (uint32_t level = 0; level < levelCount; ++level)
+		{
+			const uint32_t begin{ words[kHeaderWords + level] };
+			const uint32_t end{ words[kHeaderWords + level + 1] };
+			if (begin >= end || end > nodeCount || (level == 0 && begin != 0) || nodes[begin].skip != end)
+			{
+				return fail("段の木の範囲が合わない");
+			}
+		}
+		if (words[kHeaderWords + levelCount] != nodeCount)
+		{
+			return fail("段の表の最後がノード数でない");
+		}
+		if (!cullInfo.empty() && cullInfo.size() != clusterCount)
+		{
+			return fail("カリング情報の数がクラスタ数と違う");
+		}
+		// 先に全ノードの skip が前へ進み範囲内であることを確かめる(子を skip で辿る下のループが必ず終わる)。
+		for (uint32_t i = 0; i < nodeCount; ++i)
+		{
+			if (nodes[i].skip <= i || nodes[i].skip > nodeCount)
+			{
+				return fail("ノードの skip が前へ進まない・範囲外");
+			}
+		}
+		for (uint32_t i = 0; i < nodeCount; ++i)
+		{
+			const MeshletHierarchyNode& node{ nodes[i] };
+			if (!(node.radius >= 0.0f) || !(node.maxParentError >= 0.0f) || !(node.minSelfError >= 0.0f))
+			{
+				return fail("ノードの球・誤差が不正");
+			}
+			if (node.memberCount > 0)
+			{
+				if (node.skip != i + 1 || uint64_t{ node.memberOffset } + node.memberCount > memberCount)
+				{
+					return fail("葉が不正");
+				}
+				for (uint32_t k = 0; k < node.memberCount; ++k)
+				{
+					const uint32_t cluster{ members[node.memberOffset + k] };
+					if (cluster >= clusterCount || seen[cluster] != 0)
+					{
+						return fail("メンバーが範囲外か重複");
+					}
+					seen[cluster] = 1;
+					if (!cullInfo.empty())
+					{
+						const MeshletCullInfo& info{ cullInfo[cluster] };
+						if (info.lodError < node.minSelfError)
+						{
+							return fail("葉の minSelfError がメンバーの lodError より大きい");
+						}
+						const double lx{ static_cast<double>(info.lodCenter[0]) - node.center[0] };
+						const double ly{ static_cast<double>(info.lodCenter[1]) - node.center[1] };
+						const double lz{ static_cast<double>(info.lodCenter[2]) - node.center[2] };
+						if (std::sqrt(lx * lx + ly * ly + lz * lz) + info.lodRadius > static_cast<double>(node.radius) * (1.0 + 1.0e-6) + 1.0e-6)
+						{
+							return fail("葉の球がメンバーの LOD 球を包まない");
+						}
+						const bool rootLeaf{ node.maxParentError == FLT_MAX };
+						const bool isRoot{ info.parentError > 1.0e30f };
+						if (rootLeaf != isRoot)
+						{
+							return fail("根のクラスタの葉と親の無いクラスタが対応しない");
+						}
+						if (!rootLeaf)
+						{
+							const double dx{ static_cast<double>(info.parentCenter[0]) - node.center[0] };
+							const double dy{ static_cast<double>(info.parentCenter[1]) - node.center[1] };
+							const double dz{ static_cast<double>(info.parentCenter[2]) - node.center[2] };
+							if (info.parentError > node.maxParentError || std::sqrt(dx * dx + dy * dy + dz * dz) + info.parentRadius
+								> static_cast<double>(node.radius) * (1.0 + 1.0e-6) + 1.0e-6)
+							{
+								return fail("葉がメンバーの親の誤差・球を包まない");
+							}
+						}
+					}
+				}
+				continue;
+			}
+			// 内部ノード: 子 = i+1 から skip で辿る部分木の根たち。球は子を包み、誤差は子の最大以上。
+			if (node.skip == i + 1)
+			{
+				return fail("子の無い内部ノード");
+			}
+			for (uint32_t child = i + 1; child < node.skip; child = nodes[child].skip)
+			{
+				const MeshletHierarchyNode& c{ nodes[child] };
+				const double dx{ static_cast<double>(c.center[0]) - node.center[0] };
+				const double dy{ static_cast<double>(c.center[1]) - node.center[1] };
+				const double dz{ static_cast<double>(c.center[2]) - node.center[2] };
+				if (std::sqrt(dx * dx + dy * dy + dz * dz) + c.radius > static_cast<double>(node.radius) * (1.0 + 1.0e-6) + 1.0e-6
+					|| c.maxParentError > node.maxParentError || c.minSelfError < node.minSelfError || c.skip > node.skip)
+				{
+					return fail("内部ノードが子を包まない・誤差が子より小さい");
+				}
+			}
+		}
+		for (const uint8_t s : seen)
+		{
+			if (s == 0)
+			{
+				return fail("メンバーに無いクラスタがある");
+			}
+		}
+		return true;
+	}
+
+	void RemapMeshletHierarchyMembers(std::vector<uint32_t>& words, const Span<const uint32_t> newIndexOfOld)
+	{
+		using namespace meshlet_hierarchy;
+		if (words.size() < kHeaderWords)
+		{
+			return;
+		}
+		const uint64_t membersOffset{ NodesWordOffset(words[0]) + uint64_t{ words[1] } * kNodeWords };
+		for (uint64_t i = membersOffset; i < words.size(); ++i)
+		{
+			words[i] = words[i] < newIndexOfOld.size() ? newIndexOfOld[words[i]] : 0xFFFFFFFFu;
+		}
 	}
 
 	RenderMeshView RenderMeshData::View() const noexcept
@@ -823,6 +1019,7 @@ namespace zen
 		view.meshletTriangles = Span<const uint32_t>{ meshletTriangles.data(), meshletTriangles.size() };
 		view.meshletLods = Span<const StaticMeshMeshletLod>{ meshletLods.data(), meshletLods.size() };
 		view.meshletCullInfo = Span<const MeshletCullInfo>{ meshletCullInfo.data(), meshletCullInfo.size() };
+		view.meshletHierarchy = Span<const uint32_t>{ meshletHierarchy.data(), meshletHierarchy.size() };
 		view.foliage = Span<const FoliageVertexData>{ foliageVertices.data(), foliageVertices.size() };
 		view.vertexAttributes = Span<const StaticMeshVertexAttributes>{ vertexAttributes.data(), vertexAttributes.size() };
 		view.vertexAttributeFlags = vertexAttributes.empty() ? 0u : vertexAttributeFlags;
@@ -855,6 +1052,7 @@ namespace zen
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
 		view.foliage = {};
+		view.meshletHierarchy = {};
 		view.vertexAttributes = {}; // flags は残す(「持つ」は evict 後も真。RenderMeshView::vertexAttributeFlags)
 		for (uint32_t i{ 0 }; i < mesh_bulk::kCount; ++i)
 		{
@@ -907,6 +1105,7 @@ namespace zen
 		view.meshletCullInfo = fresh.view.meshletCullInfo;
 		view.foliage = fresh.view.foliage;
 		view.vertexAttributes = fresh.view.vertexAttributes;
+		view.meshletHierarchy = fresh.view.meshletHierarchy;
 		view.vertexAttributeFlags = fresh.view.vertexAttributeFlags;
 		view.streaming.rootBlock = fresh.view.streaming.rootBlock;
 		view.streaming.fallbackIndices = fresh.view.streaming.fallbackIndices;
@@ -1289,6 +1488,34 @@ namespace zen
 				return false;
 			}
 			view.vertexAttributeFlags = product.vertexAttributeFlags;
+			// 階層カリングの木(MeshletHierarchyCull.md §2.1)。不変条件が崩れていればエラーを出して木なし(描画は続く = 全部を判定する)。
+			if (!ReadBulkSpan(path, header, product.meshletHierarchyChunk, product.meshletHierarchyWordCount,
+				outMesh.bulk[mesh_bulk::kMeshletHierarchy], view.meshletHierarchy))
+			{
+				// 木だけが読めない = 木なしで描く(メッシュのロードは失敗させない)。
+				ZEN_LOG(LogMeshCook, Error, u8"{}: 階層カリングの木のチャンクが読めない。木なしで描く", path);
+				outMesh.bulk[mesh_bulk::kMeshletHierarchy] = {};
+				view.meshletHierarchy = {};
+			}
+			if (!view.meshletHierarchy.empty())
+			{
+				const bool paged{ (product.productFlags & kMeshProductFlagPaged) != 0 };
+				const uint32_t clusterCount{ paged ? view.streaming.clusterCount : static_cast<uint32_t>(view.meshlets.size()) };
+				// カリング情報: 非ページ化は bulk、ページ化は根ブロックの中(クラスタ数ぶん)。
+				Span<const MeshletCullInfo> cullInfo{ view.meshletCullInfo };
+				if (paged && uint64_t{ view.streaming.root.cullInfoOffset } + uint64_t{ clusterCount } * sizeof(MeshletCullInfo)
+					<= view.streaming.rootBlock.size())
+				{
+					cullInfo = Span<const MeshletCullInfo>{ reinterpret_cast<const MeshletCullInfo*>(
+						view.streaming.rootBlock.data() + view.streaming.root.cullInfoOffset), clusterCount };
+				}
+				const char* reason{ nullptr };
+				if (!ValidateMeshletHierarchy(view.meshletHierarchy, clusterCount, &reason, cullInfo))
+				{
+					ZEN_LOG(LogMeshCook, Error, u8"{}: 階層カリングの木が壊れている({})。木なしで描く", path, reason);
+					view.meshletHierarchy = {};
+				}
+			}
 			// 物理グループ(凸包点列・complex)。描画と独立に常駐/解放(Collision.md D2)。
 			if (!ReadBulkSpan(path, header, product.collisionHullPointChunk, product.collisionHullPointCount, outMesh.bulk[mesh_bulk::kCollisionHullPoints], view.collisionHullPoints)
 				|| !ReadBulkSpan(path, header, product.complexPositionChunk, product.complexPositionCount, outMesh.bulk[mesh_bulk::kComplexPositions], view.complexPositions)
@@ -1358,6 +1585,7 @@ namespace zen
 		outMesh.meshletTriangles.assign(view.meshletTriangles.begin(), view.meshletTriangles.end());
 		outMesh.meshletLods.assign(view.meshletLods.begin(), view.meshletLods.end());
 		outMesh.meshletCullInfo.assign(view.meshletCullInfo.begin(), view.meshletCullInfo.end());
+		outMesh.meshletHierarchy.assign(view.meshletHierarchy.begin(), view.meshletHierarchy.end());
 		outMesh.defaultMaterials.assign(view.defaultMaterials.begin(), view.defaultMaterials.end());
 		outMesh.collisionHulls.assign(view.collisionHulls.begin(), view.collisionHulls.end());
 		outMesh.collisionHullPoints.assign(view.collisionHullPoints.begin(), view.collisionHullPoints.end());

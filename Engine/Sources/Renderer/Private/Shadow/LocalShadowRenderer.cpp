@@ -88,6 +88,7 @@ namespace zen
 				}
 				cullView.cameraPos = lightPos;
 				cullView.coneCullEnabled = false;
+				cullView.hierarchyCull = meshlet->hierarchyCull;
 				// Masked のスロットもここで拾う(インスタンスごとは除外しない)。スポットの深度はバケット毎の Masked 影 MS、
 				// ポイントの距離マップは従来経路の MeshShadowDistanceMasked packet が Masked のサブメッシュを描く
 				// (共有 MS は Masked のスロットを飛ばす。Docs/Design/MeshletShadowMasked.md §3.5)。

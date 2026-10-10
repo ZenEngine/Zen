@@ -52,7 +52,10 @@ namespace zen
 		uint32_t lodsOffsetBytes{ 0 };
 		uint32_t verticesOffsetBytes{ 0 }; // byte 64
 		uint32_t trianglesOffsetBytes{ 0 };
-		uint32_t reserved[2]{};
+		// byte 72: 階層カリングの木(メッシュレット SRV からの相対バイト。0 = 木なし。MeshletHierarchyCull.md §2.1)。
+		// 凍結契約の共有ローダは読まない(カリングのシェーダだけが生で読む)。
+		uint32_t hierarchyOffsetBytes{ 0 };
+		uint32_t reserved{ 0 };
 	};
 	static_assert(sizeof(MeshletMeshGpu) == 80);
 

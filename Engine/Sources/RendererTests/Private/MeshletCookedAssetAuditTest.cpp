@@ -241,4 +241,78 @@ namespace zen::test
 			EXPECT_GT(boundsAuditedCount, 0u) << "境界を検査できた cooked メッシュが 1 つも無い(全部が元アセット無し)";
 		}
 	}
+
+	// 計測(合否なし・opt-in): cook 済みメッシュのクラスタ数・根のクラスタ数・階層カリングの木の大きさの合計を出す。cook のアルゴリズムを
+	// 変えたとき(クラスタ分割・簡約の退避など)の前後比較と、木を既定オフで常駐させる費用(MeshletHierarchyCull.md §6)の根拠。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_CookedMeshStatistics
+	TEST(MeshletCookedAssetAudit, DISABLED_CookedMeshStatistics)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		uint64_t meshes{ 0 }, pagedMeshes{ 0 }, clusters{ 0 }, lod0Clusters{ 0 }, rootClusters{ 0 }, tinyClusters{ 0 };
+		uint64_t triangles{ 0 }, lod0Triangles{ 0 }, rootTriangles{ 0 };
+		uint64_t hierarchyBytes{ 0 }, pagedHierarchyBytes{ 0 }, pagedRootBytes{ 0 }, meshesWithHierarchy{ 0 };
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
+		{
+			if (entry.path().extension() != L".znasset")
+			{
+				continue;
+			}
+			const std::u8string path{ entry.path().u8string() };
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh || header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+			{
+				continue;
+			}
+			LoadedRenderMesh loaded{};
+			if (!ReadMeshAssetFile(path.c_str(), loaded))
+			{
+				continue;
+			}
+			++meshes;
+			const uint64_t treeBytes{ loaded.view.meshletHierarchy.size() * sizeof(uint32_t) };
+			hierarchyBytes += treeBytes;
+			meshesWithHierarchy += treeBytes > 0 ? 1u : 0u;
+			if (loaded.view.streaming.paged)
+			{
+				++pagedMeshes;
+				pagedHierarchyBytes += treeBytes;
+				pagedRootBytes += loaded.view.streaming.rootBlock.size();
+				clusters += loaded.view.streaming.clusterCount;
+				continue; // クラスタの表は根ブロック + ページに分かれる(数だけ)
+			}
+			RenderMeshData mesh{};
+			if (!ReadMeshAssetFile(path.c_str(), mesh))
+			{
+				continue;
+			}
+			clusters += mesh.meshlets.size();
+			lod0Clusters += mesh.meshletLods.empty() ? 0u : mesh.meshletLods.front().meshletCount;
+			for (size_t m = 0; m < mesh.meshlets.size(); ++m)
+			{
+				const uint64_t triCount{ (mesh.meshlets[m].counts >> 8) & 0xFFu };
+				triangles += triCount;
+				tinyClusters += triCount < 16 ? 1u : 0u;
+				if (!mesh.meshletLods.empty() && m < mesh.meshletLods.front().meshletCount)
+				{
+					lod0Triangles += triCount;
+				}
+				if (m < mesh.meshletCullInfo.size() && mesh.meshletCullInfo[m].parentError > 1.0e30f)
+				{
+					++rootClusters;
+					rootTriangles += triCount;
+				}
+			}
+		}
+		std::printf("[cookstats] meshes=%llu (paged %llu, 木あり %llu) clusters=%llu (LOD0 %llu, root %llu, tiny<16 %llu) "
+			"triangles=%llu (LOD0 %llu, root %llu) hierarchyBytes=%llu (paged %llu) pagedRootBytes=%llu\n",
+			static_cast<unsigned long long>(meshes), static_cast<unsigned long long>(pagedMeshes), static_cast<unsigned long long>(meshesWithHierarchy),
+			static_cast<unsigned long long>(clusters), static_cast<unsigned long long>(lod0Clusters), static_cast<unsigned long long>(rootClusters),
+			static_cast<unsigned long long>(tinyClusters), static_cast<unsigned long long>(triangles), static_cast<unsigned long long>(lod0Triangles),
+			static_cast<unsigned long long>(rootTriangles), static_cast<unsigned long long>(hierarchyBytes),
+			static_cast<unsigned long long>(pagedHierarchyBytes), static_cast<unsigned long long>(pagedRootBytes));
+	}
 }

@@ -56,6 +56,8 @@ namespace zen
 		uint64_t rootOffsetBytes{ 0 }; // プール内の根ブロックの先頭(= 頂点 SRV の先頭)
 		uint32_t vertexSrv{ 0xFFFFFFFFu };
 		uint32_t meshletSrv{ 0xFFFFFFFFu };
+		// 階層カリングの木(根ブロックと同じ割り当ての、根の直後。メッシュレット SRV からの相対バイト。0 = 木なし)。
+		uint32_t hierarchyOffsetBytes{ 0 };
 	};
 
 	/** ビュー 1 つ分のフィードバック(使用リスト / 要求リスト。カリングが書く一時バッファ)。 */

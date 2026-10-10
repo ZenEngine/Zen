@@ -155,6 +155,7 @@ namespace zen
 	struct RenderMeshData; // 後方定義(cook 産物コンテナ)
 	[[nodiscard]] MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh);
 
+
 	/**
 	* DAG の分割グループ 1 つ(cook 専用。書き出さない。Docs/Design/MeshStreaming.md §3)。
 	* members = まとめて簡約したクラスタ(この段のクラスタ。前の段で簡約が進まず持ち越したクラスタも含みうる)、
@@ -209,6 +210,56 @@ namespace zen
 
 	// GPU セクションへ memcpy 1:1(meshlet バッファの cull-info 区画)。
 	static_assert(sizeof(MeshletCullInfo) == 48);
+
+	/**
+	* 階層カリングの木のノード(48 B。Docs/Design/MeshletHierarchyCull.md §2.1)。DAG の段ごとの木を深さ優先の前順に並べ、
+	* skip = 部分木の次のノード番号(スタック無しで辿れる)。葉 = 1 グループ(memberCount > 0。球 = members の parent 球、
+	* maxParentError = members の parentError、minSelfError = members の lodError の最小)。内部ノード = memberCount 0、
+	* 球は子の球を全部包み、maxParentError は子の最大・minSelfError は子の最小。球は members の LOD 球も包む(グループの球の作り方)。
+	* 根のクラスタ(グループに属さない)は最後の木 = maxParentError = FLT_MAX の葉 1 枚(常に残る)。
+	*/
+	struct MeshletHierarchyNode final
+	{
+		float center[3]{ 0.0f, 0.0f, 0.0f };
+		float radius{ 0.0f };
+		float maxParentError{ 0.0f };
+		float minSelfError{ 0.0f }; // 下のクラスタの lodError の最小(これの投影の下限が閾値を超えたら下は全部粗すぎる)
+		uint32_t skip{ 0 };
+		uint32_t memberOffset{ 0 };
+		uint32_t memberCount{ 0 };
+		uint32_t _pad[3]{ 0, 0, 0 };
+	};
+	static_assert(sizeof(MeshletHierarchyNode) == 48);
+	/**
+	* 階層カリングの木の詰め方(uint の列。GPU へ 1:1 でコピーしてカリングのシェーダが読む)。
+	* [0] = 木の数 L(DAG の段ごと + 根のクラスタの葉)、[1] = ノード数 N、[2] = メンバー数 M、[3] = 形式の版(kFormatVersion)、[4 .. 4+L] = 段ごとの木の根のノード番号(最後 = N)、
+	* 16 B 境界まで 0、ノード N × 8 語、メンバー一覧 M 語(クラスタ番号。全クラスタちょうど 1 回)。
+	*/
+	namespace meshlet_hierarchy
+	{
+		inline constexpr uint32_t kHeaderWords{ 4 };
+		inline constexpr uint32_t kNodeWords{ 12 };
+		inline constexpr uint32_t kFormatVersion{ 2 }; // 2 = 48 B のノード(minSelfError 付き)
+		/** 木の数の上限(走査のシェーダが段の生存をグループ共有メモリ 32 語で持つ。DAG は最大 12 段 + 根の葉)。 */
+		inline constexpr uint32_t kMaxTrees{ 32 };
+		/** ノード列の先頭(語)。 */
+		[[nodiscard]] constexpr uint32_t NodesWordOffset(const uint32_t levelCount) noexcept
+		{
+			return (kHeaderWords + levelCount + 1u + 3u) & ~3u;
+		}
+	}
+
+	/**
+	* 階層カリングの木(meshlet_hierarchy の詰め方)の不変条件を検証する(ロード時とテスト。MeshletHierarchyCull.md §4):
+	* 大きさ、段の木の範囲、skip が部分木の次を指す、内部ノードの球が子を包み誤差が子の最大以上、葉のメンバーが全クラスタちょうど 1 回。
+	* cullInfo(クラスタ番号並列。空 = 省く)を渡すと葉とメンバーの対応も見る: 根のクラスタの葉(誤差 = FLT_MAX)のメンバーは
+	* 親が無い、それ以外の葉のメンバーは parentError ≤ 葉の誤差で、parent 球が葉の球に入る(= 葉を捨ててもメンバーは切り口に入らない)。
+	* 崩れていれば false と理由(静的な文字列)。
+	*/
+	[[nodiscard]] bool ValidateMeshletHierarchy(Span<const uint32_t> words, uint32_t clusterCount, const char** outReason = nullptr,
+		Span<const MeshletCullInfo> cullInfo = {});
+	/** 木のメンバー(クラスタ番号)を振り直す(ページ化でクラスタの番号が変わるとき。newIndexOfOld[旧] = 新)。 */
+	void RemapMeshletHierarchyMembers(std::vector<uint32_t>& words, Span<const uint32_t> newIndexOfOld);
 
 	//--- メッシュのページストリーミング(Docs/Design/MeshStreaming.md §4)---
 	/** ページの最大バイト数(= ページプールのスロットの大きさ)。 */
@@ -278,6 +329,8 @@ namespace zen
 		std::vector<MeshletDagGroup> dagGroups;
 		std::vector<uint32_t> meshletGroup;
 		std::vector<uint32_t> meshletChildGroup;
+		// 階層カリングの木(meshlet_hierarchy の詰め方。空 = 木なし)。BuildMeshlets が作り、ページ化は番号を振り直す。
+		std::vector<uint32_t> meshletHierarchy;
 		// meshletSubMesh[m] = m を作ったサブメッシュの番号(subMeshes の index。materialSlot は重複しうるので別に持つ)。
 		std::vector<uint32_t> meshletSubMesh;
 
@@ -349,6 +402,7 @@ namespace zen
 		Span<const uint32_t> meshletTriangles{};
 		Span<const StaticMeshMeshletLod> meshletLods{};
 		Span<const MeshletCullInfo> meshletCullInfo{};
+		Span<const uint32_t> meshletHierarchy{}; // 階層カリングの木(meshlet_hierarchy の詰め方。空 = 木なし)
 		Span<const FoliageVertexData> foliage{}; // 頂点 index 並列(空 = 植生でない)
 		Span<const StaticMeshVertexAttributes> vertexAttributes{}; // 頂点 index 並列(空 = 持たない)
 		uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*(bulk を evict した後も真)
@@ -392,12 +446,13 @@ namespace zen
 		inline constexpr uint32_t kStreamingFallbackIndices{ 11 };
 		inline constexpr uint32_t kStreamingPages{ 12 };
 		inline constexpr uint32_t kVertexAttributes{ 13 }; // 追加の頂点属性(VertexColorUv1.md §2.3)
-		inline constexpr uint32_t kCount{ 14 };
+		inline constexpr uint32_t kMeshletHierarchy{ 14 }; // 階層カリングの木(MeshletHierarchyCull.md §2.1)
+		inline constexpr uint32_t kCount{ 15 };
 		/** レンダー CPU グループ(GPU 化後に evict 可)。ページ本体は CPU に載らないので含めない。 */
 		[[nodiscard]] constexpr bool IsRenderChunk(uint32_t index) noexcept
 		{
 			return index <= kMeshletCullInfo || index == kFoliage || index == kStreamingRoot || index == kStreamingFallbackIndices
-				|| index == kVertexAttributes;
+				|| index == kVertexAttributes || index == kMeshletHierarchy;
 		}
 		/** 物理グループ(描画と独立に常駐/解放。Collision.md §3-2)。 */
 		[[nodiscard]] constexpr bool IsPhysicsChunk(uint32_t index) noexcept
@@ -542,6 +597,10 @@ namespace zen
 		ZNPROPERTY(Field = 54) uint32_t vertexAttributeCount{ 0 };
 		ZNPROPERTY(Field = 55) uint32_t vertexAttributeChunk{ 0 }; // BulkIndex 行番号(=13)
 		ZNPROPERTY(Field = 56) uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*
+
+		/** 階層カリングの木(uint × meshletHierarchyWordCount。0 = 木なし)。MeshletHierarchyCull.md §2.1。 */
+		ZNPROPERTY(Field = 57) uint32_t meshletHierarchyWordCount{ 0 };
+		ZNPROPERTY(Field = 58) uint32_t meshletHierarchyChunk{ 0 }; // BulkIndex 行番号(=14)
 	};
 
 	/**

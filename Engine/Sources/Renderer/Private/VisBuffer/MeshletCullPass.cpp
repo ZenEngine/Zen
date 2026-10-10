@@ -50,6 +50,282 @@ namespace zen
 		ctx.Dispatch(x, (std::max)(y, 1u), 1);
 	}
 
+	namespace
+	{
+		// 階層カリング(Docs/Design/MeshletHierarchyCull.md)のパイプライン。
+		struct HierarchyPipelines final
+		{
+			rhi::PipelineHandle countersClear{};
+			rhi::PipelineHandle traverse{};
+			rhi::PipelineHandle args{};
+			rhi::PipelineHandle candidateClear{};
+			rhi::PipelineHandle expand{};
+		};
+
+		// ビュー 1 つ分の入出力。入力はカリングの既存のバッファ、出力(workList / hierCounters)は AddHierarchyPasses が作る。
+		struct HierarchyViewIo final
+		{
+			RGBufferHandle counters{};
+			RGBufferHandle visibleInstances{};
+			RGBufferHandle candidateList{};
+			RGBufferHandle deferredList{};  // 二相のときだけ
+			RGBufferHandle blockSums{};
+			RGBufferHandle meshDispatchArgs{};
+			RGBufferHandle cullDispatchArgs{};
+			RGBufferHandle cascadeFit{};    // GPU フィットのときだけ(ortho の lodScale をフィットバッファから読む)
+			RGBufferHandle workList{};
+			RGBufferHandle hierCounters{};
+		};
+
+		constexpr uint32_t kMaxHierarchyViews{ 8 }; // MeshletCullPass::kMaxMultiViews と同じ
+
+		/**
+		* 木の経路のパスを積む(ビューごとに 1 回ずつ、ステージごとに 1 パス): カウンタの初期化 → 走査 → 引数(展開・クリア)→
+		* クリア → 展開 → 引数(判定)。判定のパス(CsMeshletCullWork)は呼び出し側が積む。bases[v].hierarchyListCapacity を使う。
+		*/
+		void AddHierarchyPasses(rhi::Device& device, const HierarchyPipelines& pipelines, RenderGraph& graph, const MeshletScene& scene,
+			const Span<const MeshletCullConstants> bases, HierarchyViewIo* io, const uint32_t viewCount, const bool multi)
+		{
+			RGBufferHandle leafList[kMaxHierarchyViews]{};
+			RGBufferHandle expandArgs[kMaxHierarchyViews]{};
+			RGBufferHandle clearArgs[kMaxHierarchyViews]{};
+			for (uint32_t v{ 0 }; v < viewCount; ++v)
+			{
+				const uint64_t listBytes{ (std::max)(uint64_t{ bases[v].hierarchyListCapacity }, uint64_t{ 1 }) * 8 };
+				io[v].hierCounters = graph.CreateBuffer(u8"MeshletHierarchyCounters", MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::CopySrc));
+				io[v].workList = graph.CreateBuffer(u8"MeshletHierarchyWork", MakeRawBufferDesc(listBytes, kUavSrv));
+				leafList[v] = graph.CreateBuffer(u8"MeshletHierarchyLeaves", MakeRawBufferDesc(listBytes, kUavSrv));
+				expandArgs[v] = graph.CreateBuffer(u8"MeshletHierarchyExpandArgs", MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+				clearArgs[v] = graph.CreateBuffer(u8"MeshletHierarchyClearArgs", MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+			}
+
+			struct ClearCountersData final
+			{
+				RGBufferWriteAccess counters[kMaxHierarchyViews]{};
+			};
+			graph.AddComputePass<ClearCountersData>(multi ? u8"MeshletHierarchyCountersClearMulti" : u8"MeshletHierarchyCountersClear",
+				[&](ComputePassBuilder& builder, ClearCountersData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.counters[v] = builder.Write(io[v].hierCounters, rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &device, pipeline = pipelines.countersClear, bases, viewCount](
+					const RenderGraphRegistry& registry, const ClearCountersData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.hierCountersUav = registry.GetUavIndex(data.counters[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(1, 1, 1);
+					}
+				});
+
+			struct TraverseData final
+			{
+				RGBufferReadAccess visibleInstances[kMaxHierarchyViews]{};
+				RGBufferReadAccess cullCounters[kMaxHierarchyViews]{}; // 予約総数(判定する範囲の外のインスタンスを走査しない)
+				RGBufferReadAccess cascadeFit[kMaxHierarchyViews]{};
+				RGBufferWriteAccess counters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess leaves[kMaxHierarchyViews]{};
+				RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload → 読み edge)
+				RGBufferReadAccess sceneMeshes{};
+			};
+			graph.AddComputePass<TraverseData>(multi ? u8"MeshletHierarchyTraverseMulti" : u8"MeshletHierarchyTraverse",
+				[&](ComputePassBuilder& builder, TraverseData& data)
+				{
+					data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.visibleInstances[v] = builder.Read(io[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
+						data.cullCounters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
+						if (io[v].cascadeFit.IsValid())
+						{
+							data.cascadeFit[v] = builder.Read(io[v].cascadeFit, rhi::PipelineAccess::SrvCompute);
+						}
+						data.counters[v] = builder.ReadWrite(io[v].hierCounters, rhi::PipelineAccess::UavCompute);
+						data.leaves[v] = builder.Write(leafList[v], rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &device, pipeline = pipelines.traverse, bases, viewCount](
+					const RenderGraphRegistry& registry, const TraverseData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
+						constants.countersSrv = registry.GetSrvIndex(data.cullCounters[v]);
+						if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
+						constants.hierCountersUav = registry.GetUavIndex(data.counters[v]);
+						constants.leafListUav = registry.GetUavIndex(data.leaves[v]);
+						UploadPassConstants(*device, ctx, constants);
+						DispatchTiled2D(ctx, constants.instanceCount); // 1 グループ = 1 インスタンス(段の根 → 残った段の葉を手分け)
+					}
+				});
+
+			struct ArgsData final
+			{
+				RGBufferReadAccess counters[kMaxHierarchyViews]{};
+				RGBufferReadAccess hierCounters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess expandArgs[kMaxHierarchyViews]{};
+				RGBufferWriteAccess clearArgs[kMaxHierarchyViews]{};
+				RGBufferWriteAccess meshArgs[kMaxHierarchyViews]{};
+			};
+			graph.AddComputePass<ArgsData>(multi ? u8"MeshletHierarchyArgsMulti" : u8"MeshletHierarchyArgs",
+				[&](ComputePassBuilder& builder, ArgsData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.counters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
+						data.hierCounters[v] = builder.Read(io[v].hierCounters, rhi::PipelineAccess::SrvCompute);
+						data.expandArgs[v] = builder.Write(expandArgs[v], rhi::PipelineAccess::UavCompute);
+						data.clearArgs[v] = builder.Write(clearArgs[v], rhi::PipelineAccess::UavCompute);
+						// 詰めが生存数で上書きする(ReadWrite で順序を保つ)。
+						data.meshArgs[v] = builder.ReadWrite(io[v].meshDispatchArgs, rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &device, pipeline = pipelines.args, bases, viewCount](
+					const RenderGraphRegistry& registry, const ArgsData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.argsMode = 0u;
+						constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+						constants.hierCountersSrv = registry.GetSrvIndex(data.hierCounters[v]);
+						constants.expandArgsUav = registry.GetUavIndex(data.expandArgs[v]);
+						constants.clearArgsUav = registry.GetUavIndex(data.clearArgs[v]);
+						constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshArgs[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(1, 1, 1);
+					}
+				});
+
+			struct ClearData final
+			{
+				RGBufferReadAccess args[kMaxHierarchyViews]{};
+				RGBufferReadAccess counters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess candidates[kMaxHierarchyViews]{};
+				RGBufferWriteAccess deferred[kMaxHierarchyViews]{};
+				RGBufferWriteAccess blockSums[kMaxHierarchyViews]{};
+			};
+			graph.AddComputePass<ClearData>(multi ? u8"MeshletCandidateClearMulti" : u8"MeshletCandidateClear",
+				[&](ComputePassBuilder& builder, ClearData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.args[v] = builder.Read(clearArgs[v], rhi::PipelineAccess::IndirectArgs);
+						data.counters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
+						data.candidates[v] = builder.Write(io[v].candidateList, rhi::PipelineAccess::UavCompute);
+						if (io[v].deferredList.IsValid())
+						{
+							data.deferred[v] = builder.Write(io[v].deferredList, rhi::PipelineAccess::UavCompute);
+						}
+						if (io[v].blockSums.IsValid())
+						{
+							data.blockSums[v] = builder.Write(io[v].blockSums, rhi::PipelineAccess::UavCompute);
+						}
+					}
+				},
+				[device = &device, pipeline = pipelines.candidateClear, bases, viewCount](
+					const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+						constants.visibleListUav = registry.GetUavIndex(data.candidates[v]);
+						constants.deferredEnabled = data.deferred[v].IsValid() ? 1u : 0u;
+						constants.deferredListUav = data.deferred[v].IsValid() ? registry.GetUavIndex(data.deferred[v]) : 0u;
+						constants.countLiveInCull = data.blockSums[v].IsValid() ? 1u : 0u;
+						constants.blockSumsUav = data.blockSums[v].IsValid() ? registry.GetUavIndex(data.blockSums[v]) : 0u;
+						UploadPassConstants(*device, ctx, constants);
+						ctx.DispatchIndirect(registry.GetBuffer(data.args[v]), 0);
+					}
+				});
+
+			struct ExpandData final
+			{
+				RGBufferReadAccess args[kMaxHierarchyViews]{};
+				RGBufferReadAccess leaves[kMaxHierarchyViews]{};
+				RGBufferReadAccess visibleInstances[kMaxHierarchyViews]{};
+				RGBufferReadAccess counters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess hierCounters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess work[kMaxHierarchyViews]{};
+				RGBufferReadAccess sceneInstances{};
+				RGBufferReadAccess sceneMeshes{};
+			};
+			graph.AddComputePass<ExpandData>(multi ? u8"MeshletHierarchyExpandMulti" : u8"MeshletHierarchyExpand",
+				[&](ComputePassBuilder& builder, ExpandData& data)
+				{
+					data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.args[v] = builder.Read(expandArgs[v], rhi::PipelineAccess::IndirectArgs);
+						data.leaves[v] = builder.Read(leafList[v], rhi::PipelineAccess::SrvCompute);
+						data.visibleInstances[v] = builder.Read(io[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
+						data.counters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
+						data.hierCounters[v] = builder.ReadWrite(io[v].hierCounters, rhi::PipelineAccess::UavCompute);
+						data.work[v] = builder.Write(io[v].workList, rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &device, pipeline = pipelines.expand, bases, viewCount](
+					const RenderGraphRegistry& registry, const ExpandData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.leafListSrv = registry.GetSrvIndex(data.leaves[v]);
+						constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
+						constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
+						constants.hierCountersUav = registry.GetUavIndex(data.hierCounters[v]); // 葉の数を読み、仕事の数を足す
+						constants.workListUav = registry.GetUavIndex(data.work[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.DispatchIndirect(registry.GetBuffer(data.args[v]), 0);
+					}
+				});
+
+			struct CullArgsData final
+			{
+				RGBufferReadAccess hierCounters[kMaxHierarchyViews]{};
+				RGBufferWriteAccess cullArgs[kMaxHierarchyViews]{};
+			};
+			graph.AddComputePass<CullArgsData>(multi ? u8"MeshletHierarchyCullArgsMulti" : u8"MeshletHierarchyCullArgs",
+				[&](ComputePassBuilder& builder, CullArgsData& data)
+				{
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						data.hierCounters[v] = builder.Read(io[v].hierCounters, rhi::PipelineAccess::SrvCompute);
+						data.cullArgs[v] = builder.Write(io[v].cullDispatchArgs, rhi::PipelineAccess::UavCompute);
+					}
+				},
+				[device = &device, pipeline = pipelines.args, bases, viewCount](
+					const RenderGraphRegistry& registry, const CullArgsData& data, rhi::CommandContext& ctx)
+				{
+					ctx.SetPipeline(pipeline);
+					for (uint32_t v{ 0 }; v < viewCount; ++v)
+					{
+						MeshletCullConstants constants{ bases[v] };
+						constants.argsMode = 1u;
+						constants.hierCountersSrv = registry.GetSrvIndex(data.hierCounters[v]);
+						constants.cullDispatchArgsUav = registry.GetUavIndex(data.cullArgs[v]);
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(1, 1, 1);
+					}
+				});
+		}
+	}
+
+
 	void BuildMeshletFrustumPlanes(const Matrix44f& viewProj, float outPlanes[6][4])
 	{
 		// 抽出そのものは数学(ZnCore/Math/Frustum.h)。ここは **GPU 定数レイアウトへの書き出し**だけ
@@ -98,6 +374,12 @@ namespace zen
 		_scanPipeline = makeComputePipeline("CsMeshletCullScan", u8"MeshletCullScan");
 		_countersClearPipeline = makeComputePipeline("CsMeshletCountersClear", u8"MeshletCountersClear");
 		_slotFillPipeline = makeComputePipeline("CsMeshletSlotFill", u8"MeshletSlotFill");
+		_hierarchyCountersClearPipeline = makeComputePipeline("CsMeshletHierarchyCountersClear", u8"MeshletHierarchyCountersClear");
+		_hierarchyTraversePipeline = makeComputePipeline("CsMeshletHierarchyTraverse", u8"MeshletHierarchyTraverse");
+		_hierarchyArgsPipeline = makeComputePipeline("CsMeshletHierarchyArgs", u8"MeshletHierarchyArgs");
+		_candidateClearPipeline = makeComputePipeline("CsMeshletCandidateClear", u8"MeshletCandidateClear");
+		_hierarchyExpandPipeline = makeComputePipeline("CsMeshletHierarchyExpand", u8"MeshletHierarchyExpand");
+		_meshletCullWorkPipeline = makeComputePipeline("CsMeshletCullWork", u8"MeshletCullWork");
 		_meshletCullPipeline = makeComputePipeline("CsMeshletCull", u8"MeshletCull");
 		_deferredCullPipeline = makeComputePipeline("CsDeferredCull", u8"MeshletDeferredCull");
 		_compactScanPipeline = makeComputePipeline("CsMeshletCompactScan", u8"MeshletCompactScan");
@@ -317,11 +599,21 @@ namespace zen
 		// 詰めない経路(occlusionDebug)は対象外。
 		const bool unordered{ view.unorderedSlots && !occlusionDebug };
 		base.unorderedSlots = unordered ? 1u : 0u;
+		// 階層カリング(Docs/Design/MeshletHierarchyCull.md): 予約は今のまま、判定する仕事を木で絞る。詰める経路だけ。
+		const bool hierarchy{ view.hierarchyCull != 0 && compact && !occlusionDebug };
+		base.hierarchyMode = hierarchy ? 1u : 0u;
+		base.hierarchyPrune = view.hierarchyCull == 1 ? 1u : 0u;
+		base.hierarchyListCapacity = outputs.capacity + scene.InstanceCount();
 		RGBufferHandle slotInstance{};
 		if (unordered)
 		{
-			slotInstance = graph.CreateBuffer(u8"MeshletSlotInstance",
-				MakeRawBufferDesc(static_cast<uint64_t>((std::max)(outputs.capacity, 1u)) * 4, kUavSrv));
+			// スロット → インスタンスの表は順序なしの従来の判定だけ(木の経路は仕事の一覧がインスタンスを持つ)。
+			// counters の初期化は木の経路でも要る(CsInstanceCull がアトミックで足す)。
+			if (!hierarchy)
+			{
+				slotInstance = graph.CreateBuffer(u8"MeshletSlotInstance",
+					MakeRawBufferDesc(static_cast<uint64_t>((std::max)(outputs.capacity, 1u)) * 4, kUavSrv));
+			}
 			struct CountersClearData
 			{
 				RGBufferWriteAccess counters{};
@@ -396,7 +688,11 @@ namespace zen
 			RGBufferWriteAccess meshDispatchArgs{};
 			RGBufferWriteAccess cullDispatchArgs{};
 		};
-		if (unordered)
+		if (unordered && hierarchy)
+		{
+			// 順序なし + 木: 先頭スロットは CsInstanceCull が書いた。起動引数は下の木の経路が書く(slotInstance は要らない)。
+		}
+		else if (unordered)
 		{
 			graph.AddComputePass<SlotFillPassData>(u8"MeshletSlotFill",
 				[&](ComputePassBuilder& builder, SlotFillPassData& data)
@@ -443,6 +739,25 @@ namespace zen
 					UploadPassConstants(*device, ctx, constants);
 					ctx.Dispatch(1, 1, 1);
 				});
+		}
+
+		HierarchyViewIo hierarchyIo{};
+		if (hierarchy)
+		{
+			hierarchyIo.counters = outputs.counters;
+			hierarchyIo.visibleInstances = outputs.visibleInstances;
+			hierarchyIo.candidateList = candidateList;
+			hierarchyIo.deferredList = twoPhaseDeferred ? outputs.deferredList : RGBufferHandle{};
+			hierarchyIo.blockSums = blockSums;
+			hierarchyIo.meshDispatchArgs = outputs.meshDispatchArgs;
+			hierarchyIo.cullDispatchArgs = cullDispatchArgs;
+			hierarchyIo.cascadeFit = cascadeFit ? view.cascadeFit : RGBufferHandle{};
+			const Span<MeshletCullConstants> hierarchyBases{ graph.AllocateFrameArray<MeshletCullConstants>(1) };
+			hierarchyBases[0] = base;
+			AddHierarchyPasses(_device, HierarchyPipelines{ _hierarchyCountersClearPipeline, _hierarchyTraversePipeline,
+				_hierarchyArgsPipeline, _candidateClearPipeline, _hierarchyExpandPipeline }, graph, scene,
+				Span<const MeshletCullConstants>{ hierarchyBases.data(), 1 }, &hierarchyIo, 1, false);
+			outputs.hierarchyCounters = hierarchyIo.hierCounters;
 		}
 
 		// 全域クリアは occlusionDebug のときだけ(詰めずに疎リストを直にラスタするので全域が要る。遮蔽フラグと集計の初期化もここ)。
@@ -503,6 +818,8 @@ namespace zen
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess cullDispatchArgs{};
 			RGBufferReadAccess slotInstance{}; // 順序なしだけ
+			RGBufferReadAccess workList{};     // 木の経路だけ(判定する仕事の一覧)
+			RGBufferReadAccess hierCounters{};
 			RGBufferWriteAccess visibleList{};
 			RGBufferWriteAccess deferredList{};
 			RGBufferWriteAccess slotClass{};
@@ -539,10 +856,15 @@ namespace zen
 				data.visibleInstances = builder.Read(outputs.visibleInstances, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::SrvCompute);
 				data.cullDispatchArgs = builder.Read(cullDispatchArgs, rhi::PipelineAccess::IndirectArgs);
-				if (unordered) { data.slotInstance = builder.Read(slotInstance, rhi::PipelineAccess::SrvCompute); }
-				// 予約スロットの全部へ必ず書く(落ちたら空きマーカー)= 最初の書き手。occlusionDebug だけは全域クリアの後に
-				// 重ねて書く = ReadWrite(Write 宣言だと clear パスが自動カリングされる)。
-				if (occlusionDebug)
+				if (slotInstance.IsValid()) { data.slotInstance = builder.Read(slotInstance, rhi::PipelineAccess::SrvCompute); }
+				if (hierarchy)
+				{
+					data.workList = builder.Read(hierarchyIo.workList, rhi::PipelineAccess::SrvCompute);
+					data.hierCounters = builder.Read(hierarchyIo.hierCounters, rhi::PipelineAccess::SrvCompute);
+				}
+				// 予約スロットの全部へ必ず書く(落ちたら空きマーカー)= 最初の書き手。occlusionDebug と木の経路(判定する範囲を
+				// 先にクリアし、仕事の一覧の分だけ書く)は重ねて書く = ReadWrite(Write 宣言だとクリアのパスが自動カリングされる)。
+				if (occlusionDebug || hierarchy)
 				{
 					data.visibleList = builder.ReadWrite(candidateList, rhi::PipelineAccess::UavCompute);
 					if (twoPhaseDeferred) { data.deferredList = builder.ReadWrite(outputs.deferredList, rhi::PipelineAccess::UavCompute); }
@@ -552,7 +874,11 @@ namespace zen
 					data.visibleList = builder.Write(candidateList, rhi::PipelineAccess::UavCompute);
 					if (twoPhaseDeferred) { data.deferredList = builder.Write(outputs.deferredList, rhi::PipelineAccess::UavCompute); }
 				}
-				if (compact) { data.blockSums = builder.Write(blockSums, rhi::PipelineAccess::UavCompute); }
+				if (compact)
+				{
+					data.blockSums = hierarchy ? builder.ReadWrite(blockSums, rhi::PipelineAccess::UavCompute)
+						: builder.Write(blockSums, rhi::PipelineAccess::UavCompute);
+				}
 				if (hybridClassify) { data.slotClass = builder.Write(sparseSlotClass, rhi::PipelineAccess::UavCompute); }
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
 				if (occlusionDebug)
@@ -561,11 +887,16 @@ namespace zen
 					data.occlusionProbe = builder.ReadWrite(outputs.occlusionProbe, rhi::PipelineAccess::UavCompute);
 				}
 			},
-			[device = &_device, pipeline = _meshletCullPipeline, base,
+			[device = &_device, pipeline = hierarchy ? _meshletCullWorkPipeline : _meshletCullPipeline, base,
 				useCapacity = streamingFeedback.useCapacity, requestCapacity = streamingFeedback.requestCapacity](
 				const RenderGraphRegistry& registry, const MeshletCullPassData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ base };
+				if (data.workList.IsValid())
+				{
+					constants.workListSrv = registry.GetSrvIndex(data.workList);
+					constants.hierCountersSrv = registry.GetSrvIndex(data.hierCounters);
+				}
 				if (data.useList.IsValid())
 				{
 					constants.useListUav = registry.GetUavIndex(data.useList);
@@ -723,10 +1054,20 @@ namespace zen
 		RGBufferHandle slotInstance[kMaxMultiViews]{};
 		bool anyUnordered{ false };
 		bool anyOrdered{ false };
+		// 階層カリング(Docs/Design/MeshletHierarchyCull.md)のビュー。順序なし + 木は slotInstance・埋めが要らない。
+		bool hierarchyView[kMaxMultiViews]{};
+		for (uint32_t v{ 0 }; v < viewCount; ++v)
+		{
+			hierarchyView[v] = views[v].hierarchyCull != 0;
+		}
 		for (uint32_t v{ 0 }; v < viewCount; ++v)
 		{
 			MeshletCullOutputs& outputs{ outResults[v] };
-			if (views[v].unorderedSlots)
+			if (views[v].unorderedSlots && hierarchyView[v])
+			{
+				anyUnordered = true; // counters の初期化は要る(CsInstanceCull がアトミックで足す)
+			}
+			else if (views[v].unorderedSlots)
 			{
 				slotInstance[v] = graph.CreateBuffer(u8"MeshletSlotInstanceMv",
 					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv));
@@ -788,6 +1129,9 @@ namespace zen
 			base.minContributionPx = view.minContributionPx;
 			base.swClustersPerGroup = view.swClustersPerGroup;
 			base.unorderedSlots = view.unorderedSlots ? 1u : 0u;
+			base.hierarchyMode = hierarchyView[v] ? 1u : 0u;
+			base.hierarchyPrune = view.hierarchyCull == 1 ? 1u : 0u;
+			base.hierarchyListCapacity = capacity + scene.InstanceCount();
 			base.slotsSrv = scene.SlotsSrv();
 			base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 			base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
@@ -824,7 +1168,7 @@ namespace zen
 				{
 					for (uint32_t v{ 0 }; v < viewCount; ++v)
 					{
-						if (slotInstance[v].IsValid())
+						if (views[v].unorderedSlots)
 						{
 							data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
 						}
@@ -870,7 +1214,7 @@ namespace zen
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
 					data.visibleInstances[v] = builder.Write(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
-					if (slotInstance[v].IsValid())
+					if (views[v].unorderedSlots)
 					{
 						data.counters[v] = builder.ReadWrite(outResults[v].counters, rhi::PipelineAccess::UavCompute);
 					}
@@ -913,7 +1257,12 @@ namespace zen
 			RGBufferWriteAccess meshDispatchArgs[kMaxMultiViews]{};
 			RGBufferWriteAccess cullDispatchArgs[kMaxMultiViews]{};
 		};
-		if (anyUnordered)
+		bool anySlotFill{ false };
+		for (uint32_t v{ 0 }; v < viewCount; ++v)
+		{
+			anySlotFill = anySlotFill || slotInstance[v].IsValid();
+		}
+		if (anySlotFill)
 		{
 			// 順序なしのビュー: スキャンの代わりに slotInstance を埋めて起動引数を書く(1 グループ = 1 インスタンス)。
 			graph.AddComputePass<MultiSlotFillData>(u8"MeshletSlotFillMulti",
@@ -960,9 +1309,9 @@ namespace zen
 				{
 					for (uint32_t v{ 0 }; v < viewCount; ++v)
 					{
-						if (slotInstance[v].IsValid())
+						if (views[v].unorderedSlots)
 						{
-							continue; // 順序なしのビューは上の埋めが書く
+							continue; // 順序なしのビューは上の埋め(または木の経路)が書く
 						}
 						data.visibleInstances[v] = builder.ReadWrite(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
 						data.counters[v] = builder.Write(outResults[v].counters, rhi::PipelineAccess::UavCompute);
@@ -991,6 +1340,44 @@ namespace zen
 				});
 		}
 
+		// ---- 階層カリング(木を使うビューだけ): 走査 → 展開 → 仕事の一覧。判定は下のステージ 3 が CsMeshletCullWork で行う。 ----
+		HierarchyViewIo hierarchyIo[kMaxMultiViews]{};
+		{
+			uint32_t hierarchyCount{ 0 };
+			uint32_t hierarchyViewOf[kMaxMultiViews]{};
+			const Span<MeshletCullConstants> hierarchyBases{ graph.AllocateFrameArray<MeshletCullConstants>(viewCount) };
+			HierarchyViewIo packed[kMaxMultiViews]{};
+			for (uint32_t v{ 0 }; v < viewCount; ++v)
+			{
+				if (!hierarchyView[v])
+				{
+					continue;
+				}
+				HierarchyViewIo& io{ packed[hierarchyCount] };
+				io.counters = outResults[v].counters;
+				io.visibleInstances = outResults[v].visibleInstances;
+				io.candidateList = candidateList[v];
+				io.blockSums = blockSums[v];
+				io.meshDispatchArgs = outResults[v].meshDispatchArgs;
+				io.cullDispatchArgs = cullDispatchArgs[v];
+				io.cascadeFit = views[v].cascadeFit;
+				hierarchyBases[hierarchyCount] = bases[v];
+				hierarchyViewOf[hierarchyCount] = v;
+				++hierarchyCount;
+			}
+			if (hierarchyCount > 0)
+			{
+				AddHierarchyPasses(_device, HierarchyPipelines{ _hierarchyCountersClearPipeline, _hierarchyTraversePipeline,
+					_hierarchyArgsPipeline, _candidateClearPipeline, _hierarchyExpandPipeline }, graph, scene,
+					Span<const MeshletCullConstants>{ hierarchyBases.data(), hierarchyCount }, packed, hierarchyCount, true);
+				for (uint32_t h{ 0 }; h < hierarchyCount; ++h)
+				{
+					hierarchyIo[hierarchyViewOf[h]] = packed[h];
+					outResults[hierarchyViewOf[h]].hierarchyCounters = packed[h].hierCounters;
+				}
+			}
+		}
+
 		// ---- ステージ 3: MeshletCull ×N(1 スレッド = 1 スロット・DispatchIndirect)。予約スロットの全部へ必ず書き、
 		// ブロックの生存数も数える(全域クリアと詰めの計数パスは無い。AddPasses と同じ)。 ----
 		struct MultiMeshletCullData
@@ -999,6 +1386,8 @@ namespace zen
 			RGBufferReadAccess counters[kMaxMultiViews]{};
 			RGBufferReadAccess cullDispatchArgs[kMaxMultiViews]{};
 			RGBufferReadAccess slotInstance[kMaxMultiViews]{}; // 順序なしのビューだけ
+			RGBufferReadAccess workList[kMaxMultiViews]{};     // 木を使うビューだけ
+			RGBufferReadAccess hierCounters[kMaxMultiViews]{};
 			RGBufferWriteAccess visibleList[kMaxMultiViews]{};
 			RGBufferWriteAccess blockSums[kMaxMultiViews]{};
 			RGBufferWriteAccess slotClass[kMaxMultiViews]{};
@@ -1027,8 +1416,19 @@ namespace zen
 					{
 						data.slotInstance[v] = builder.Read(slotInstance[v], rhi::PipelineAccess::SrvCompute);
 					}
-					data.visibleList[v] = builder.Write(candidateList[v], rhi::PipelineAccess::UavCompute);
-					data.blockSums[v] = builder.Write(blockSums[v], rhi::PipelineAccess::UavCompute);
+					if (hierarchyView[v])
+					{
+						// 判定する範囲は木の経路のクリアが空にした = 仕事の一覧の分だけ重ねて書く(ReadWrite)。
+						data.workList[v] = builder.Read(hierarchyIo[v].workList, rhi::PipelineAccess::SrvCompute);
+						data.hierCounters[v] = builder.Read(hierarchyIo[v].hierCounters, rhi::PipelineAccess::SrvCompute);
+						data.visibleList[v] = builder.ReadWrite(candidateList[v], rhi::PipelineAccess::UavCompute);
+						data.blockSums[v] = builder.ReadWrite(blockSums[v], rhi::PipelineAccess::UavCompute);
+					}
+					else
+					{
+						data.visibleList[v] = builder.Write(candidateList[v], rhi::PipelineAccess::UavCompute);
+						data.blockSums[v] = builder.Write(blockSums[v], rhi::PipelineAccess::UavCompute);
+					}
 					if (sparseSlotClass[v].IsValid())
 					{
 						data.slotClass[v] = builder.Write(sparseSlotClass[v], rhi::PipelineAccess::UavCompute);
@@ -1040,13 +1440,18 @@ namespace zen
 					}
 				}
 			},
-			[device = &_device, pipeline = _meshletCullPipeline, baseSpan, viewCount](
+			[device = &_device, pipeline = _meshletCullPipeline, workPipeline = _meshletCullWorkPipeline, baseSpan, viewCount](
 				const RenderGraphRegistry& registry, const MultiMeshletCullData& data, rhi::CommandContext& ctx)
 			{
-				ctx.SetPipeline(pipeline);
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
 					MeshletCullConstants constants{ baseSpan[v] };
+					ctx.SetPipeline(data.workList[v].IsValid() ? workPipeline : pipeline);
+					if (data.workList[v].IsValid())
+					{
+						constants.workListSrv = registry.GetSrvIndex(data.workList[v]);
+						constants.hierCountersSrv = registry.GetSrvIndex(data.hierCounters[v]);
+					}
 					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
 					constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
 					if (data.slotInstance[v].IsValid()) { constants.slotInstanceSrv = registry.GetSrvIndex(data.slotInstance[v]); }

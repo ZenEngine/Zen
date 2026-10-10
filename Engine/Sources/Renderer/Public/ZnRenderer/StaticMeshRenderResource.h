@@ -154,6 +154,8 @@ namespace zen
 		// クラスタ LOD DAG(schema v3)。cullInfo が無い(v2 cook)= 0 で、runtime は従来の LOD 選択へ落ちる。
 		[[nodiscard]] uint32_t MeshletCullInfoOffsetBytes() const { return _meshletCullInfoOffsetBytes; }
 		[[nodiscard]] bool HasClusterDag() const { return _meshletCullInfoOffsetBytes != 0; }
+		/** 階層カリングの木(メッシュレット SRV からの相対バイト。0 = 木なし。Docs/Design/MeshletHierarchyCull.md)。 */
+		[[nodiscard]] uint32_t MeshletHierarchyOffsetBytes() const { return _meshletHierarchyOffsetBytes; }
 		/**
 		* 植生頂点ストリーム(Foliage.md M3)を頂点バッファ末尾に持つか。頂点バッファヘッダ +16 に byte offset を
 		* 書いてあり、MeshletScene がインスタンスフラグ(FoliageWind)を立て、シェーダは ApplyFoliageWind で読む。
@@ -189,6 +191,7 @@ namespace zen
 		uint32_t _meshletVerticesOffsetBytes{ 0 };
 		uint32_t _meshletTrianglesOffsetBytes{ 0 };
 		uint32_t _meshletCullInfoOffsetBytes{ 0 }; // 0 = DAG 無し(v2 cook)
+		uint32_t _meshletHierarchyOffsetBytes{ 0 }; // 0 = 階層カリングの木なし
 		std::vector<MeshletLodRange> _meshletLods{};
 		bool _hasFoliageWind{ false };
 	};

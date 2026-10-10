@@ -31,6 +31,8 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnAsset/AssetFile.h> // ページ化メッシュの書き出し / 読み込み(PagedHierarchyCullMatchesFlatCullAndRequests)
+#include <ZenTesting/TempDirectory.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Misc/Path.h>
@@ -7139,6 +7141,684 @@ namespace zen::test
 		{
 			meshes.ReleaseMesh(handle);
 		}
+	}
+
+	/**
+	* 階層カリングの木(Docs/Design/MeshletHierarchyCull.md §2.1)は、非ページ化メッシュではメッシュレットの GPU バッファの末尾
+	* (ストリーミングヘッダの後)に連結され、リソースの位置(メッシュレット SRV からの相対)を読むと cook の木と一致する。
+	*/
+	TEST_F(MeshletVisBufferTest, HierarchyIsAppendedToTheMeshletBuffer)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(64) };
+		BuildMeshlets(meshData);
+		ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: DAG を持つメッシュは木を持つ";
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData.View(), u8"HierarchyFlat");
+		_uploads->Flush();
+		const uint32_t offset{ _resource.MeshletHierarchyOffsetBytes() };
+		ASSERT_NE(offset, 0u) << "木の位置がリソースに載っていない";
+		EXPECT_EQ(offset, _resource.MeshletCullInfoOffsetBytes() + meshData.meshletCullInfo.size() * sizeof(MeshletCullInfo) + 16u)
+			<< "木はストリーミングヘッダの直後";
+		const uint64_t bytes{ meshData.meshletHierarchy.size() * sizeof(uint32_t) };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = bytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyFlatReadback" }) };
+		RenderGraph graph{ *_device, *_pool };
+		const RGBufferHandle source{ graph.ImportBuffer(u8"HierarchyFlatMeshlets", _resource.MeshletBuffer(),
+			_device->GetBufferDesc(_resource.MeshletBuffer()), rhi::PipelineAccess::SrvNonPixel, rhi::PipelineAccess::SrvNonPixel) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyFlatReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData { RGBufferReadAccess source{}; };
+		graph.AddComputePass<CopyData>(u8"HierarchyFlatCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.source = builder.Read(source, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, offset, bytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.source), offset, bytes);
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+		EXPECT_EQ(0, std::memcmp(_device->GetMappedAddress(readback), meshData.meshletHierarchy.data(), bytes))
+			<< "メッシュレットのバッファの木が cook の木と違う";
+		_device->DestroyBuffer(readback);
+	}
+
+	/**
+	* **階層カリング**(MeshletCullViewParams::hierarchyCull。Docs/Design/MeshletHierarchyCull.md)が従来の判定と同じ結果を出す:
+	* 0(従来)/ 2(木の経路・枝を捨てない)/ 1(枝を捨てる)で、順序ありの単一ビューは密リストの並びまでバイト一致、マルチビュー
+	* (順序なし + 順序ありの混在)は集合で一致し、生存数・予約総数・HW 担当の数・起動引数も一致する。モード 1 は木の経路を確かに通り
+	* (仕事の数 > 0)、枝を実際に捨てる(仕事の数 < 予約数)。影マップの深度もビット一致(HW / SW)。
+	*/
+	TEST_F(MeshletVisBufferTest, HierarchyCullMatchesFlatCull)
+	{
+		RenderMeshData meshData{ MakeBumpyGrid(32) };
+		BuildMeshlets(meshData);
+		ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: 木を持つ";
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"HierarchyCullGrid");
+		_uploads->Flush();
+		ASSERT_NE(_resource.MeshletHierarchyOffsetBytes(), 0u);
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < 120; ++i)
+		{
+			// 大きさを変える = 投影の誤差が変わり、切り口の段がインスタンスごとに違う(枝を捨てる場面と捨てない場面)。
+			const float x{ static_cast<float>(i % 12) * 1.3f - 7.5f };
+			const float y{ static_cast<float>(i / 12) * 1.5f - 7.0f };
+			const float scale{ 0.2f + 0.15f * static_cast<float>(i % 5) };
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ scale, scale, scale }, Quaternion::Identity, Vector3f{ x, y, 0.0f })));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const Vector3f forward{ 0.0f, 0.0f, 1.0f };
+		const Vector3f right{ Vector3f::Cross(forward, Vector3f{ 0.0f, 1.0f, 0.0f }).NormalizedUnsafe() };
+		const Vector3f up{ Vector3f::Cross(right, forward) };
+		const Matrix44f viewProj{ MakeOrthoStandardZ(8.0f, 20.0f)
+			* MakeLightView(right, up, Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -10.0f }) };
+		const auto makeView = [&](const uint32_t hierarchyCull, const bool unordered)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
+			v.orthoLod = true;
+			v.coneCullEnabled = false;
+			v.lodScale = 512.0f / 16.0f;
+			v.lodPixelThreshold = 1.0f;
+			v.swPixelThreshold = 24.0f;
+			v.swClustersPerGroup = kShadowSwClustersPerGroup;
+			v.unorderedSlots = unordered;
+			v.hierarchyCull = hierarchyCull;
+			return v;
+		};
+
+		struct CullResult
+		{
+			uint32_t counters[8]{};
+			uint32_t hwArgs[3]{};
+			uint32_t swArgs[3]{};
+			uint32_t hierarchy[4]{};
+			std::vector<uint64_t> raw{};
+			std::vector<uint64_t> sorted{};
+		};
+		const auto readResults = [&](const bool multi, const MeshletCullViewParams* views, const uint32_t viewCount)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullOutputs outs[2]{};
+			if (multi)
+			{
+				cull.AddMultiViewPasses(graph, scene, Span<const MeshletCullViewParams>{ views, viewCount }, outs);
+			}
+			else
+			{
+				for (uint32_t v = 0; v < viewCount; ++v)
+				{
+					outs[v] = cull.AddPasses(graph, scene, views[v]);
+				}
+			}
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const uint64_t blockBytes{ listBytes + 80 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = blockBytes * viewCount,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyCullReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyCullReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = blockBytes * viewCount, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess list[2]{};
+				RGBufferReadAccess counters[2]{};
+				RGBufferReadAccess hw[2]{};
+				RGBufferReadAccess sw[2]{};
+				RGBufferReadAccess hierarchy[2]{};
+			};
+			graph.AddComputePass<CopyData>(u8"HierarchyCullCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					for (uint32_t v = 0; v < viewCount; ++v)
+					{
+						data.list[v] = builder.Read(outs[v].visibleList, rhi::PipelineAccess::CopySrc);
+						data.counters[v] = builder.Read(outs[v].counters, rhi::PipelineAccess::CopySrc);
+						if (outs[v].hwDispatchArgs.IsValid())
+						{
+							data.hw[v] = builder.Read(outs[v].hwDispatchArgs, rhi::PipelineAccess::CopySrc);
+							data.sw[v] = builder.Read(outs[v].swDispatchArgs, rhi::PipelineAccess::CopySrc);
+						}
+						if (outs[v].hierarchyCounters.IsValid())
+						{
+							data.hierarchy[v] = builder.Read(outs[v].hierarchyCounters, rhi::PipelineAccess::CopySrc);
+						}
+					}
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes, blockBytes, viewCount](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					for (uint32_t v = 0; v < viewCount; ++v)
+					{
+						const uint64_t base{ blockBytes * v };
+						ctx.CopyBuffer(readback, base, registry.GetBuffer(data.list[v]), 0, listBytes);
+						ctx.CopyBuffer(readback, base + listBytes, registry.GetBuffer(data.counters[v]), 0, 32);
+						if (data.hw[v].IsValid())
+						{
+							ctx.CopyBuffer(readback, base + listBytes + 32, registry.GetBuffer(data.hw[v]), 0, 16);
+							ctx.CopyBuffer(readback, base + listBytes + 48, registry.GetBuffer(data.sw[v]), 0, 16);
+						}
+						if (data.hierarchy[v].IsValid())
+						{
+							ctx.CopyBuffer(readback, base + listBytes + 64, registry.GetBuffer(data.hierarchy[v]), 0, 16);
+						}
+					}
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			std::vector<CullResult> results(viewCount);
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			for (uint32_t v = 0; v < viewCount; ++v)
+			{
+				CullResult& r{ results[v] };
+				const uint8_t* block{ bytes + blockBytes * v };
+				std::memcpy(r.counters, block + listBytes, 32);
+				if (outs[v].hwDispatchArgs.IsValid()) // ハイブリッドで無いビュー(透視のケース)は起動引数が無い = 0 のまま比べる
+				{
+					std::memcpy(r.hwArgs, block + listBytes + 32, 12);
+					std::memcpy(r.swArgs, block + listBytes + 48, 12);
+				}
+				if (outs[v].hierarchyCounters.IsValid())
+				{
+					std::memcpy(r.hierarchy, block + listBytes + 64, 16);
+				}
+				const auto* list{ reinterpret_cast<const uint32_t*>(block) };
+				const uint32_t live{ (std::min)(r.counters[2], capacity) };
+				for (uint32_t i = 0; i < live; ++i)
+				{
+					r.raw.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+				}
+				r.sorted = r.raw;
+				std::sort(r.sorted.begin(), r.sorted.end());
+			}
+			_device->DestroyBuffer(readback);
+			return results;
+		};
+		const auto expectSame = [](const CullResult& expected, const CullResult& actual, const bool ordered, const char* const label)
+		{
+			SCOPED_TRACE(label);
+			EXPECT_EQ(actual.counters[0], expected.counters[0]) << "可視インスタンス数";
+			EXPECT_EQ(actual.counters[1], expected.counters[1]) << "予約総数";
+			EXPECT_EQ(actual.counters[2], expected.counters[2]) << "生存数";
+			EXPECT_EQ(actual.counters[4], expected.counters[4]) << "HW 担当の数";
+			EXPECT_EQ(0, std::memcmp(actual.hwArgs, expected.hwArgs, 12)) << "HW の起動引数";
+			EXPECT_EQ(0, std::memcmp(actual.swArgs, expected.swArgs, 12)) << "SW の起動引数";
+			if (ordered)
+			{
+				EXPECT_TRUE(actual.raw == expected.raw) << "密リストの並び";
+			}
+			EXPECT_TRUE(actual.sorted == expected.sorted) << "{インスタンス, クラスタ} の集合";
+		};
+
+		// 単一ビュー・順序あり(主ビューと同じ決定的なスロット): 0 / 2 / 1 で並びまで一致。
+		const MeshletCullViewParams flat{ makeView(0, false) };
+		const MeshletCullViewParams noPrune{ makeView(2, false) };
+		const MeshletCullViewParams prune{ makeView(1, false) };
+		const CullResult base{ readResults(false, &flat, 1)[0] };
+		const CullResult all{ readResults(false, &noPrune, 1)[0] };
+		const CullResult pruned{ readResults(false, &prune, 1)[0] };
+		std::printf("[hierarchycull] 可視インスタンス %u / 予約 %u / 生存 %u(HW %u)/ 木: 葉 %u→%u・仕事 %u→%u\n",
+			base.counters[0], base.counters[1], base.counters[2], base.counters[4], all.hierarchy[0], pruned.hierarchy[0],
+			all.hierarchy[1], pruned.hierarchy[1]);
+		ASSERT_GT(base.counters[2], 0u) << "前提: 生存クラスタがある";
+		ASSERT_GT(base.counters[4], 0u) << "前提: HW 担当がある";
+		ASSERT_GT(base.counters[2], base.counters[4]) << "前提: SW 担当がある";
+		EXPECT_EQ(all.hierarchy[1], base.counters[1]) << "枝を捨てない木の経路は予約した全スロットを判定する";
+		EXPECT_GT(pruned.hierarchy[1], 0u) << "木の経路を通っていない";
+		EXPECT_LT(pruned.hierarchy[1], base.counters[1]) << "枝が捨てられていない(仕事の数 = 予約数)";
+		expectSame(base, all, true, "単一ビュー・枝を捨てない");
+		expectSame(base, pruned, true, "単一ビュー・枝を捨てる");
+		const MeshletCullViewParams prunedUnordered{ makeView(1, true) };
+		expectSame(base, readResults(false, &prunedUnordered, 1)[0], false, "単一ビュー・順序なし + 木");
+
+		// マルチビュー: 順序なし + 木 / 順序あり + 木(従来の単一ビューの結果と比べる)。
+		const MeshletCullViewParams mixed[2]{ makeView(1, true), makeView(1, false) };
+		const std::vector<CullResult> multi{ readResults(true, mixed, 2) };
+		expectSame(base, multi[0], false, "マルチビュー・順序なし + 木");
+		expectSame(base, multi[1], true, "マルチビュー・順序あり + 木");
+		EXPECT_LT(multi[0].hierarchy[1], base.counters[1]);
+
+		// 透視投影(主ビューと同じ距離で割る誤差): 近いカメラで距離がインスタンスごとに大きく違う = ノードの球の半径が枝を捨てる
+		// 境界に効く。0 / 2 / 1 で並びまで一致し、枝が捨てられる。
+		{
+			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -4.0f }) };
+			const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.5707963f, 1.0f, 0.1f) };
+			const Matrix44f perspectiveViewProj{ viewToClip * worldToView };
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			const auto makePerspective = [&](const uint32_t hierarchyCull)
+			{
+				MeshletCullViewParams v{};
+				BuildMeshletFrustumPlanes(perspectiveViewProj, v.frustumPlanes);
+				v.cameraPos = Vector3f{ 0.0f, 0.0f, -4.0f };
+				v.lodScale = 0.5f * 512.0f * m[5];
+				v.lodPixelThreshold = 1.0f;
+				v.hierarchyCull = hierarchyCull;
+				return v;
+			};
+			const MeshletCullViewParams pFlat{ makePerspective(0) };
+			const MeshletCullViewParams pAll{ makePerspective(2) };
+			const MeshletCullViewParams pPrune{ makePerspective(1) };
+			const CullResult perspectiveBase{ readResults(false, &pFlat, 1)[0] };
+			const CullResult perspectiveAll{ readResults(false, &pAll, 1)[0] };
+			const CullResult perspectivePruned{ readResults(false, &pPrune, 1)[0] };
+			std::printf("[hierarchycull] 透視: 予約 %u / 生存 %u / 仕事 %u→%u\n", perspectiveBase.counters[1], perspectiveBase.counters[2],
+				perspectiveAll.hierarchy[1], perspectivePruned.hierarchy[1]);
+			ASSERT_GT(perspectiveBase.counters[2], 0u) << "前提: 生存クラスタがある";
+			EXPECT_GT(perspectivePruned.hierarchy[1], 0u);
+			EXPECT_LT(perspectivePruned.hierarchy[1], perspectiveBase.counters[1]) << "透視で枝が捨てられていない";
+			expectSame(perspectiveBase, perspectiveAll, true, "透視・枝を捨てない");
+			expectSame(perspectiveBase, perspectivePruned, true, "透視・枝を捨てる");
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+
+		// 影マップ: 木の経路(順序なし + 枝を捨てる)で HW / SW の深度がビット一致。
+		{
+			const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+			MeshFeature shadowMeshes{ *_device };
+			std::vector<MeshHandle> shadowHandles{};
+			for (uint32_t i = 0; i < 80; ++i)
+			{
+				const float x{ static_cast<float>(i % 10) * 0.35f - 1.6f };
+				const float y{ static_cast<float>(i / 10) * 0.35f - 1.4f };
+				const float scale{ 0.05f + 0.03f * static_cast<float>(i % 4) };
+				shadowHandles.push_back(shadowMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ scale, scale, scale }, Quaternion::Identity, Vector3f{ x, y, 0.1f * static_cast<float>(i % 3) })));
+			}
+			MeshletScene shadowScene{ *_device };
+			shadowScene.Update(shadowMeshes);
+			const auto hierarchyEdit = [](MeshletCullViewParams& view) { view.unorderedSlots = true; view.hierarchyCull = 1; view.lodPixelThreshold = 1.0f; };
+			const auto flatEdit = [](MeshletCullViewParams& view) { view.hierarchyCull = 0; view.lodPixelThreshold = 1.0f; }; // 従来の経路が基準
+			for (const bool swRaster : { false, true })
+			{
+				SCOPED_TRACE(swRaster ? "SW" : "HW");
+				const std::vector<float> flatDepth{ harness.RenderDepth(shadowScene, MeshletShadowMaterialInputs{}, swRaster,
+					nullptr, true, nullptr, 4.0f, kShadowSwClustersPerGroup, flatEdit) };
+				const std::vector<float> hierarchyDepth{ harness.RenderDepth(shadowScene, MeshletShadowMaterialInputs{}, swRaster,
+					nullptr, true, nullptr, 4.0f, kShadowSwClustersPerGroup, hierarchyEdit) };
+				uint32_t covered{ 0 };
+				for (const float d : flatDepth)
+				{
+					covered += d < 1.0f ? 1u : 0u;
+				}
+				ASSERT_GT(covered, 500u) << "前提: 影がある";
+				EXPECT_EQ(0, std::memcmp(flatDepth.data(), hierarchyDepth.data(), flatDepth.size() * sizeof(float)))
+					<< "木の経路で影マップの深度が変わった";
+			}
+			for (const MeshHandle handle : shadowHandles)
+			{
+				shadowMeshes.ReleaseMesh(handle);
+			}
+		}
+	}
+
+	/**
+	* 階層カリングの経路は、判定しないスロット(木で捨てた枝)の**退避リストも空に戻す**(Docs/Design/MeshletHierarchyCull.md §2.2-4)。
+	* 戻さないと、プールから借りた退避リストに前の利用の古いエントリが残り、相 2 がそれを再判定して切り口に無いクラスタを復活させる。
+	* A(従来・LOD0)で多くのスロットに退避エントリを書いてから、B(木・LOD 誤差 1)と C(従来・LOD 誤差 1 = 正解)の相 1 の
+	* 退避リストを判定する範囲で比べる。
+	*/
+	TEST_F(MeshletVisBufferTest, HierarchyCullClearsDeferredListOfUnjudgedSlots)
+	{
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"HierarchyDeferredOccluder");
+		RenderMeshData gridData{ MakeBumpyGrid(32) };
+		BuildMeshlets(gridData);
+		StaticMeshRenderResource gridResource{ StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"HierarchyDeferredGrid") };
+		_uploads->Flush();
+		ASSERT_NE(gridResource.MeshletHierarchyOffsetBytes(), 0u) << "前提: 格子は木を持つ";
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> grids{};
+		for (uint32_t i = 0; i < 4; ++i)
+		{
+			grids.push_back(meshes.AcquireMesh(gridResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.5f, 0.5f, 0.5f }, Quaternion::Identity, Vector3f{ -1.0f + 2.0f * static_cast<float>(i % 2), -1.0f + 2.0f * static_cast<float>(i / 2), 4.0f + static_cast<float>(i) })));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+
+		struct Phase1
+		{
+			uint32_t reserved{ 0 };
+			uint32_t work{ 0 };
+			std::vector<uint64_t> deferred{};
+		};
+		const auto runPhase1 = [&](const uint32_t hierarchyCull, const float lodPixelThreshold)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullViewParams occView{};
+			BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
+			occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+			occView.lodScale = 0.5f * 64.0f * m[5];
+			const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
+			const VisBufferOutput occVis{ visBuffer.AddPass(graph, 64, 64, occScene, occCull, viewProj) };
+			const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, 64, 64) };
+
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.lodScale = 0.5f * 64.0f * m[5];
+			v.lodPixelThreshold = lodPixelThreshold;
+			v.prevViewProj = viewProj;
+			v.hzb = prevHzb.texture;
+			v.hzbWidth = HzbPass::HalfDimension(64);
+			v.hzbHeight = HzbPass::HalfDimension(64);
+			v.hzbMipCount = prevHzb.mipLevels;
+			v.occlusionEnabled = true;
+			v.occlusionMinHzbTexels = 4;
+			v.twoPhaseDeferred = true;
+			v.hierarchyCull = hierarchyCull;
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, v) };
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = listBytes + 48,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyDeferredReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyDeferredReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = listBytes + 48, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess deferred{}; RGBufferReadAccess counters{}; RGBufferReadAccess hierarchy{}; };
+			graph.AddComputePass<CopyData>(u8"HierarchyDeferredCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.deferred = builder.Read(cull1.deferredList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+					if (cull1.hierarchyCounters.IsValid())
+					{
+						data.hierarchy = builder.Read(cull1.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+					}
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.deferred), 0, listBytes);
+					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
+					if (data.hierarchy.IsValid())
+					{
+						ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.hierarchy), 0, 16);
+					}
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			Phase1 result{};
+			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+			result.reserved = (std::min)(words[capacity * 2 + 1], capacity);
+			result.work = words[capacity * 2 + 8 + 1];
+			for (uint32_t i = 0; i < result.reserved; ++i)
+			{
+				result.deferred.push_back((uint64_t{ words[i * 2] } << 32) | words[i * 2 + 1]);
+			}
+			_device->DestroyBuffer(readback);
+			return result;
+		};
+		constexpr uint64_t kEmptyMeshletIndex{ 0xFFFFFFFFu }; // 可視・退避リストの空きの印(meshletIndex 側)
+		const Phase1 a{ runPhase1(0, 0.0f) };
+		const Phase1 b{ runPhase1(1, 1.0f) };
+		const Phase1 c{ runPhase1(0, 1.0f) };
+		uint32_t staleCandidates{ 0 };
+		uint32_t deferredInC{ 0 };
+		for (uint32_t i = 0; i < c.reserved && i < a.reserved; ++i)
+		{
+			const bool aEntry{ (a.deferred[i] & 0xFFFFFFFFull) != kEmptyMeshletIndex };
+			const bool cEntry{ (c.deferred[i] & 0xFFFFFFFFull) != kEmptyMeshletIndex };
+			staleCandidates += (aEntry && !cEntry) ? 1u : 0u;
+			deferredInC += cEntry ? 1u : 0u;
+		}
+		std::printf("[hierarchydeferred] 予約 %u / 木の仕事 %u / 退避 C %u / A にあって C に無い %u\n", c.reserved, b.work, deferredInC, staleCandidates);
+		ASSERT_EQ(b.reserved, c.reserved);
+		ASSERT_GT(deferredInC, 0u) << "前提: 退避されるクラスタがある";
+		ASSERT_GT(staleCandidates, 0u) << "前提: A が C に無い退避エントリを書いた(古い中身が残りうる)";
+		ASSERT_LT(b.work, b.reserved) << "前提: 木が判定しないスロットがある";
+		EXPECT_TRUE(b.deferred == c.deferred) << "木の経路の退避リストに古いエントリが残った(判定しないスロットを空に戻していない)";
+
+		for (const MeshHandle grid : grids)
+		{
+			meshes.ReleaseMesh(grid);
+		}
+		occMeshes.ReleaseMesh(occ);
+		_device->WaitIdle();
+		gridResource.Destroy(*_device);
+	}
+
+	/**
+	* ページ化メッシュ(根だけ常駐)でも、木の経路(0 / 2 / 1)は描く集合・要求ページ・使用ページが従来と一致する
+	* (Docs/Design/MeshletHierarchyCull.md §4)。ページ化で「粗すぎ」の刈り込みを有効にすると、未常駐の細部の代わりに描く粗いクラスタが
+	* 消える(= この比較が落ちる)。LOD の誤差 1 px(細部を要求する)と閾値 0(最細を望む = LOD 固定のページ化と同じ切り口)の両方で比べる。
+	*/
+	TEST_F(MeshletVisBufferTest, PagedHierarchyCullMatchesFlatCullAndRequests)
+	{
+		// ページを読まない読み出し元(常駐は根だけのまま)。
+		class RootOnlyPageSource final : public IMeshPageSource
+		{
+		public:
+			void Request(uint32_t, uint64_t, uint32_t) override {}
+			[[nodiscard]] Poll TryTake(uint32_t, std::vector<std::byte>&) override { return Poll::Failed; }
+			void Cancel(uint32_t) override {}
+		};
+		RenderMeshData meshData{ MakeBumpyGrid(96) };
+		BuildMeshlets(meshData);
+		ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: 木を持つ";
+		const zen::test::TempDirectory scratch{ "ZenPagedHierarchyCull" };
+		const std::filesystem::path file{ scratch / "paged.znasset" };
+		MeshWriteOptions writeOptions{};
+		writeOptions.enableStreaming = true;
+		writeOptions.streamingRootBudgetBytes = 8u * 1024u;
+		ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), meshData, writeOptions));
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		ASSERT_TRUE(loaded.view.streaming.paged) << "前提: ページ化される";
+		ASSERT_FALSE(loaded.view.meshletHierarchy.empty()) << "前提: ページ化の後も木を持つ";
+
+		MeshStreamer::Config config{};
+		config.rootPoolBytes = 1ull << 20;
+		config.pagePoolBytes = 8ull * MeshStreamer::kSlotBytes;
+		config.pageTableCapacity = 4096;
+		config.requestCapacity = 4096;
+		MeshStreamer streamer{ *_device, config };
+		ASSERT_TRUE(streamer.IsAvailable());
+		std::string error;
+		StaticMeshRenderResource paged{ StaticMeshRenderResource::CreatePaged(*_device, *_uploads, streamer, loaded.view,
+			std::make_shared<RootOnlyPageSource>(), &error, u8"PagedHierarchyGrid") };
+		ASSERT_TRUE(paged.IsValid()) << error;
+		ASSERT_NE(paged.MeshletHierarchyOffsetBytes(), 0u) << "木が根ブロックの後に置かれていない";
+		_uploads->Flush();
+		{
+			// 根ブロックをプールへ置く(フレームの最初のグラフのコピー)。
+			streamer.BeginFrame();
+			RenderGraph graph{ *_device, *_pool };
+			streamer.AddUploadPasses(graph);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < 24; ++i)
+		{
+			// 距離と大きさを変える = 近いものは細部(未常駐)を望み、遠いものは根で足りる。
+			const float scale{ 0.3f + 0.2f * static_cast<float>(i % 4) };
+			handles.push_back(meshes.AcquireMesh(paged, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ scale, scale, scale }, Quaternion::Identity,
+				Vector3f{ -2.5f + 1.0f * static_cast<float>(i % 6), -1.5f + 1.0f * static_cast<float>(i / 6), 2.0f + 0.7f * static_cast<float>(i % 5) })));
+		}
+		MeshletScene scene{ *_device, &streamer };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+
+		struct Result
+		{
+			uint32_t counters[8]{};
+			uint32_t hierarchy[4]{};
+			uint32_t requestCount{ 0 };
+			std::vector<uint64_t> visible{};  // {インスタンス, クラスタ}(整列)
+			std::vector<uint64_t> requests{}; // {streamKey, page}(整列)
+			std::vector<uint64_t> uses{};
+		};
+		constexpr uint32_t kFeedbackHeaderBytes{ 16 };
+		constexpr uint32_t kFeedbackRecordBytes{ 12 };
+		const auto run = [&](const uint32_t hierarchyCull, const float lodPixelThreshold)
+		{
+			streamer.BeginFrame(); // 要求の印のフレーム番号を進める(同じページの要求を毎回出す)
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			streamer.AddUploadPasses(graph);
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.lodScale = 0.5f * 512.0f * m[5];
+			v.lodPixelThreshold = lodPixelThreshold;
+			v.hierarchyCull = hierarchyCull;
+			v.streamingFeedback = streamer.BeginFeedback(graph);
+			EXPECT_TRUE(v.streamingFeedback.IsValid()) << "前提: 要求を出す(r.MeshStreaming が有効)";
+			const MeshletCullOutputs outs{ cull.AddPasses(graph, scene, v) };
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const uint64_t requestBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.requestCapacity } * kFeedbackRecordBytes, 16) };
+			const uint64_t useBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.useCapacity } * kFeedbackRecordBytes, 16) };
+			const uint64_t total{ listBytes + 48 + requestBytes + useBytes };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = total,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PagedHierarchyReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PagedHierarchyReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = total, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess list{};
+				RGBufferReadAccess counters{};
+				RGBufferReadAccess hierarchy{};
+				RGBufferReadAccess requests{};
+				RGBufferReadAccess uses{};
+			};
+			graph.AddComputePass<CopyData>(u8"PagedHierarchyCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(outs.visibleList, rhi::PipelineAccess::CopySrc);
+					data.counters = builder.Read(outs.counters, rhi::PipelineAccess::CopySrc);
+					if (outs.hierarchyCounters.IsValid())
+					{
+						data.hierarchy = builder.Read(outs.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+					}
+					data.requests = builder.Read(v.streamingFeedback.requestList, rhi::PipelineAccess::CopySrc);
+					data.uses = builder.Read(v.streamingFeedback.useList, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes, requestBytes, useBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
+					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
+					if (data.hierarchy.IsValid())
+					{
+						ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.hierarchy), 0, 16);
+					}
+					ctx.CopyBuffer(readback, listBytes + 48, registry.GetBuffer(data.requests), 0, requestBytes);
+					ctx.CopyBuffer(readback, listBytes + 48 + requestBytes, registry.GetBuffer(data.uses), 0, useBytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			Result r{};
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			std::memcpy(r.counters, bytes + listBytes, 32);
+			if (outs.hierarchyCounters.IsValid())
+			{
+				std::memcpy(r.hierarchy, bytes + listBytes + 32, 16);
+			}
+			const auto* list{ reinterpret_cast<const uint32_t*>(bytes) };
+			const uint32_t live{ (std::min)(r.counters[2], capacity) };
+			for (uint32_t i = 0; i < live; ++i)
+			{
+				r.visible.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+			}
+			const auto readRecords = [](const uint8_t* block, const uint32_t capacityRecords, std::vector<uint64_t>& out)
+			{
+				uint32_t count{ 0 };
+				std::memcpy(&count, block, 4);
+				const uint32_t stored{ (std::min)(count, capacityRecords) };
+				for (uint32_t i = 0; i < stored; ++i)
+				{
+					uint32_t record[2];
+					std::memcpy(record, block + kFeedbackHeaderBytes + static_cast<size_t>(i) * kFeedbackRecordBytes, 8);
+					out.push_back((uint64_t{ record[0] } << 32) | record[1]);
+				}
+				std::sort(out.begin(), out.end());
+				return count;
+			};
+			r.requestCount = readRecords(bytes + listBytes + 48, v.streamingFeedback.requestCapacity, r.requests);
+			(void)readRecords(bytes + listBytes + 48 + requestBytes, v.streamingFeedback.useCapacity, r.uses);
+			std::sort(r.visible.begin(), r.visible.end());
+			_device->DestroyBuffer(readback);
+			return r;
+		};
+		for (const float threshold : { 1.0f, 0.0f })
+		{
+			SCOPED_TRACE(threshold > 0.0f ? "LOD 誤差 1 px" : "閾値 0(最細を望む)");
+			const Result base{ run(0, threshold) };
+			const Result all{ run(2, threshold) };
+			const Result pruned{ run(1, threshold) };
+			std::printf("[pagedhierarchy] 閾値 %.0f: 予約 %u / 生存 %u / 要求 %u / 仕事 %u→%u\n", threshold, base.counters[1], base.counters[2],
+				base.requestCount, all.hierarchy[1], pruned.hierarchy[1]);
+			ASSERT_GT(base.counters[2], 0u) << "前提: 描くクラスタがある";
+			ASSERT_GT(base.requestCount, 0u) << "前提: 未常駐の細部を要求する";
+			ASSERT_LE(base.requestCount, config.requestCapacity) << "前提: 要求があふれない";
+			EXPECT_EQ(all.hierarchy[1], base.counters[1]) << "枝を捨てない木の経路は予約した全スロットを判定する";
+			EXPECT_GT(pruned.hierarchy[1], 0u) << "木の経路を通っていない";
+			if (threshold > 0.0f)
+			{
+				EXPECT_LT(pruned.hierarchy[1], base.counters[1]) << "細かすぎの枝が捨てられていない";
+			}
+			for (const Result* r : { &all, &pruned })
+			{
+				EXPECT_EQ(r->counters[2], base.counters[2]) << "生存数";
+				EXPECT_TRUE(r->visible == base.visible) << "描く {インスタンス, クラスタ} の集合";
+				EXPECT_EQ(r->requestCount, base.requestCount) << "要求の数";
+				EXPECT_TRUE(r->requests == base.requests) << "要求ページの集合";
+				EXPECT_TRUE(r->uses == base.uses) << "使用ページの集合";
+			}
+		}
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		paged.Destroy(*_device);
 	}
 
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)

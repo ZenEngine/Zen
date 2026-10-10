@@ -103,8 +103,8 @@ namespace zen
 				ZEN_LOG(LogMeshletStats, Info,
 					u8"[MeshletStats] {Frames}f avg {Slot}: clusters {Clusters} triangles {Triangles} "
 					u8"(SW clusters {SwClusters} triangles {SwTriangles} / Masked clusters {MaskedClusters} triangles {MaskedTriangles}) "
-					u8"instances {Instances} slots {Slots}",
-					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7));
+					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves}",
+					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8));
 			}
 			_framesAccumulated = 0;
 			_sums = {};
@@ -194,17 +194,35 @@ namespace zen
 		struct CopyData
 		{
 			RGBufferReadAccess stats{};
+			RGBufferReadAccess hierarchy{}; // 階層カリングの {葉の数, 仕事の数}(木の経路だけ)
 		};
 		graph.AddComputePass<CopyData>(u8"MeshletStatsReadback",
 			[&](ComputePassBuilder& builder, CopyData& data)
 			{
 				data.stats = builder.Read(stats, rhi::PipelineAccess::CopySrc);
+				if (cull.hierarchyCounters.IsValid())
+				{
+					data.hierarchy = builder.Read(cull.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+				}
 				builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
 			},
 			[readback = _readback, offset = (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kSlotBytes](
 				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
 			{
-				ctx.CopyBuffer(readback, offset, registry.GetBuffer(data.stats), 0, kSlotBytes);
+				// [0..7] は計数(MeshletStats.slang は 8 個だけ書く)。[8] [9] は木のカウンタ(無ければ 0 のまま = 下で消す)。
+				ctx.CopyBuffer(readback, offset, registry.GetBuffer(data.stats), 0, 8 * 4);
+				if (data.hierarchy.IsValid())
+				{
+					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);
+				}
 			});
+		if (!cull.hierarchyCounters.IsValid())
+		{
+			// 木を使わないビューは [8] [9] を 0 にする(前のフレームの値が残らないよう CPU 側で消す。読むのは次の周回)。
+			auto* values{ static_cast<uint32_t*>(_device.GetMappedAddress(_readback)) };
+			uint32_t* v{ values + (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kValuesPerSlot };
+			v[8] = 0;
+			v[9] = 0;
+		}
 	}
 }

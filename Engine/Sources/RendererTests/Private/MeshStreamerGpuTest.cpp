@@ -178,6 +178,47 @@ namespace zen::test
 		};
 	}
 
+	// 階層カリングの木(Docs/Design/MeshletHierarchyCull.md §2.1)は根ブロックと同じ割り当ての、根の直後に置かれる。
+	// 登録が返す位置(メッシュレット SRV からの相対)を読むと、cook の木と一致する。
+	TEST_F(MeshStreamerGpuTest, HierarchyIsUploadedRightAfterTheRootBlock)
+	{
+		ASSERT_FALSE(_mesh.view.meshletHierarchy.empty()) << "前提: ページ化メッシュが木を持つ";
+		std::shared_ptr<MemoryPageSource> source;
+		const MeshStreamingRegistration registration{ Register(source) };
+		ASSERT_NE(registration.hierarchyOffsetBytes, 0u) << "木の位置が登録に載っていない";
+		const uint64_t bytes{ _mesh.view.meshletHierarchy.size() * sizeof(uint32_t) };
+		const uint64_t poolOffset{ registration.rootOffsetBytes + _mesh.view.streaming.root.meshletViewOffset
+			+ registration.hierarchyOffsetBytes };
+		EXPECT_GE(registration.hierarchyOffsetBytes + _mesh.view.streaming.root.meshletViewOffset, _mesh.view.streaming.rootBlock.size())
+			<< "木が根ブロックに重なっている";
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = bytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyReadback" }) };
+		_streamer->BeginFrame();
+		{
+			RenderGraph graph{ *_device, *_pool };
+			_streamer->AddUploadPasses(graph);
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData final { RGBufferReadAccess pool{}; };
+			graph.AddComputePass<CopyData>(u8"HierarchyCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.pool = builder.Read(_streamer->PoolHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, poolOffset, bytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.pool), poolOffset, bytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+		EXPECT_EQ(0, std::memcmp(_device->GetMappedAddress(readback), _mesh.view.meshletHierarchy.data(), bytes))
+			<< "プールの木が cook の木と違う";
+		_device->DestroyBuffer(readback);
+	}
+
 	// 公開パス(§6.2): コピーがあるフレームは Upload → Publish、コピーが無いフレームでも Publish はカリングされずに残り、
 	// 宣言した読み手の前でバリアが確定する(読み手自身は追加のバリアを要しない)。
 	TEST_F(MeshStreamerGpuTest, PublishPassSurvivesCullingWithAndWithoutCopies)
@@ -299,7 +340,8 @@ namespace zen::test
 		RenderGraph graph{ *_device, *_pool };
 		_streamer->AddUploadPasses(graph);
 		const uint64_t budget{ 1ull << 20 };
-		const uint64_t rootBytes{ _mesh.view.streaming.rootBlock.size() };
+		// 根ブロックと、根と一緒に送る階層カリングの木(MeshletHierarchyCull.md §2.1)。
+		const uint64_t rootBytes{ _mesh.view.streaming.rootBlock.size() + _mesh.view.meshletHierarchy.size() * sizeof(uint32_t) };
 		EXPECT_EQ(_streamer->GetStats().pageBudgetLastFrame, budget - rootBytes) << "根の量がそのフレームのページの予算から引かれていない";
 		graph.Compile();
 		graph.Execute();

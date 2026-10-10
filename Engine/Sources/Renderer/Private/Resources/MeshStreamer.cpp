@@ -210,7 +210,10 @@ namespace zen
 			return fail("ページ化メッシュでない / 根ブロックが無い / 読み出し元が無い");
 		}
 		const uint32_t pageCount{ static_cast<uint32_t>(streaming.pages.size()) };
-		const uint64_t rootBytes{ streaming.rootBlock.size() };
+		// 階層カリングの木(MeshletHierarchyCull.md §2.1)は根ブロックの直後(16 B 境界)に同じ割り当てで置く(常駐・解放が根と同じ)。
+		const uint64_t rootSpan{ AlignUp(streaming.rootBlock.size(), 16) };
+		const uint64_t hierarchyBytes{ view.meshletHierarchy.size() * sizeof(uint32_t) };
+		const uint64_t rootBytes{ rootSpan + hierarchyBytes };
 		const uint64_t poolBytes{ _device.GetBufferDesc(_pool).sizeInBytes };
 
 		const OffsetAllocator::Allocation rootAllocation{ _rootAllocator->allocate(static_cast<uint32_t>(AlignUp(rootBytes, 16) / 16u)) };
@@ -307,8 +310,12 @@ namespace zen
 		const uint32_t header[4]{ entry.pageTableBase, MakeStreamKey(index, generation), pageCount, kMeshStreamingHeaderFlagPaged };
 		std::memcpy(root.data() + streaming.root.streamHeaderOffset, header, sizeof(header));
 		Stage(0, rootOffset, root.data(), root.size());
+		if (hierarchyBytes > 0)
+		{
+			Stage(0, rootOffset + rootSpan, view.meshletHierarchy.data(), hierarchyBytes);
+		}
 		// 根は登録したフレームに必ず送る(描画・代用形状の前提)。その分はこのフレームのページ導入の予算から引く(MeshStreaming.md §6.2)。
-		_stagedRootBytes += root.size();
+		_stagedRootBytes += root.size() + hierarchyBytes;
 		// このメッシュのページ表の範囲を 0 にする(前の持ち主の常駐・印を引き継がない)。
 		const std::vector<uint32_t> zeros((std::max)(pageCount, 1u), 0u);
 		Stage(1, uint64_t{ entry.pageTableBase } * 4u, zeros.data(), zeros.size() * 4u);
@@ -318,6 +325,7 @@ namespace zen
 
 		out = MeshStreamingRegistration{};
 		out.handle = MeshStreamingHandle{ index, generation };
+		out.hierarchyOffsetBytes = hierarchyBytes > 0 ? static_cast<uint32_t>(rootSpan - streaming.root.meshletViewOffset) : 0u;
 		out.pool = _pool;
 		out.rootOffsetBytes = rootOffset;
 		out.vertexSrv = vertexSrv;

@@ -100,6 +100,9 @@ namespace zen
 		// スロットの確保を順序なしにする(wave ごとのアトミック + slotInstance 表。スキャンと二分探索をしない)。深度だけのビュー
 		// (CSM のカスケード)だけ: 主ビューは深度が同じ面の勝者が描画順で決まるので決定的な確保が要る(Docs/Design/MeshletUnorderedSlotAlloc.md)。
 		bool unorderedSlots{ false };
+		// 階層カリング(Docs/Design/MeshletHierarchyCull.md。既定 0 = 従来。1 の結果は 0 と同じ): 0 = 予約した全スロットを判定 /
+		// 1 = 木で判定する仕事を絞る / 2 = 木の経路だが枝を捨てない(全部の葉を積む。経路の一致の確認用)。詰める経路(occlusionDebug 以外)だけ。
+		uint32_t hierarchyCull{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};
@@ -134,6 +137,8 @@ namespace zen
 		// 無効なら従来どおり meshDispatchArgs で全数を起動し、分類の検査で読み飛ばす(occlusionDebug = 詰めない経路)。
 		RGBufferHandle hwDispatchArgs{};
 		RGBufferHandle swDispatchArgs{};
+		// 階層カリングの経路だけ: {葉の数, 仕事の数(= 判定したスロット数), 0, 0}(統計・テスト用。MeshletHierarchyCull.md)。
+		RGBufferHandle hierarchyCounters{};
 		uint32_t capacity{ 0 };
 	};
 
@@ -208,6 +213,12 @@ namespace zen
 		rhi::PipelineHandle _scanPipeline{};
 		rhi::PipelineHandle _countersClearPipeline{};
 		rhi::PipelineHandle _slotFillPipeline{};
+		rhi::PipelineHandle _hierarchyCountersClearPipeline{};
+		rhi::PipelineHandle _hierarchyTraversePipeline{};
+		rhi::PipelineHandle _hierarchyArgsPipeline{};
+		rhi::PipelineHandle _candidateClearPipeline{};
+		rhi::PipelineHandle _hierarchyExpandPipeline{};
+		rhi::PipelineHandle _meshletCullWorkPipeline{};
 		rhi::PipelineHandle _meshletCullPipeline{};
 		rhi::PipelineHandle _deferredCullPipeline{};
 		// スロット詰め(compaction): count(ブロック生存数)/ scan(排他プレフィックス+args 上書き)/

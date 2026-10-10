@@ -78,6 +78,8 @@ namespace zen
 		// r.Shadow.Meshlet.UnorderedSlots: カスケードのカリングのスロット確保を順序なしにする(深度だけ = 結果は同じ。
 		// Docs/Design/MeshletUnorderedSlotAlloc.md)。
 		bool unorderedSlots{ true };
+		// r.Meshlet.HierarchyCull: 影のカリングの階層カリング(0 / 1 / 2。Docs/Design/MeshletHierarchyCull.md)。
+		uint32_t hierarchyCull{ 0 };
 		float swPixelThreshold{ 8.0f }; // r.Shadow.Meshlet.SwPixelThreshold
 		// 寄与カリング(r.Shadow.Meshlet.MinContribution): 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス /
 		// クラスタを描かない(影マップの画素にほとんど寄与しない)。<=0 で無効。CSM カスケード(平行投影)だけが使う。

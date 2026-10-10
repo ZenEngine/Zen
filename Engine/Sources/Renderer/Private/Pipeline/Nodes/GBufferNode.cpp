@@ -130,6 +130,7 @@ namespace zen
 				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
 				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
+				cullView.hierarchyCull = static_cast<uint32_t>((std::clamp)(GCVarMeshletHierarchyCull.Get(), 0, 2)); // Docs/Design/MeshletHierarchyCull.md
 				// メッシュのページストリーミング(Docs/Design/MeshStreaming.md §7): メインビューのカリングが使用 / 要求リストを書く。
 				// コピーと公開はリストのクリア・カリングより前(グラフごとに 1 回)。
 				MeshStreamer* const meshStreamer{ meshletScene->Streamer() };

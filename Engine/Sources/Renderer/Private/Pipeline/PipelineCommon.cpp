@@ -38,6 +38,9 @@ namespace zen
 		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 主ビューの 1 px と同じ基準(既定)。0 = LOD0 固定(切り分け用)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
+	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 0,
+		u8"メッシュレットの階層カリング(主ビュー・影): 0=予約した全スロットを判定(既定。Venice では木の固定費が判定の削減を上回る) "
+		u8"1=DAG グループの木で判定する仕事を絞る(結果は同じ) 2=木の経路だが枝を捨てない(切り分け用)。Docs/Design/MeshletHierarchyCull.md");
 	CVarInt GCVarShadowMeshletUnorderedSlots(u8"r.Shadow.Meshlet.UnorderedSlots", 1,
 		u8"CSM カスケードのカリングのスロット確保: 0=決定的なスキャン + 二分探索 1=順序なし(wave のアトミック + スロット表。"
 		u8"深度だけなので結果は同じ。Docs/Design/MeshletUnorderedSlotAlloc.md)");

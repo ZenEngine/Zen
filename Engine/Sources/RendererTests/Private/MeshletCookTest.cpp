@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/MeshStreamingLayout.h>
 #include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Logging/Log.h>
 #include "MeshletBoundsTestUtil.h"
 
 #include <array>
@@ -14,6 +16,7 @@
 #include <filesystem>
 #include <map>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <ZenTesting/TempDirectory.h>
@@ -839,4 +842,276 @@ TEST(MeshletCookTest, QuantizationSlackBoundsTheDecodeError)
 	// 既定格子・原点付近: 上界は √3/2·step(0.42mm)からほとんど膨らまない。
 	const MeshVertexQuantization nearQuant{ ComputeMeshVertexQuantization(boxes[0].lo, boxes[0].hi) };
 	EXPECT_LT(MeshVertexQuantizationSlack(nearQuant, boxes[0].lo, boxes[0].hi), 0.88f * nearQuant.step);
+}
+
+namespace
+{
+	// 階層カリングの木(MeshletHierarchyCull.md)を CPU で辿る。ノードの投影誤差 = maxParentError / max(距離 − 半径, 1e-3)(× 1)。
+	// 戻り値 = 捨てられなかった葉のメンバー(候補)。
+	std::set<uint32_t> TraverseHierarchy(const std::vector<uint32_t>& words, const float camera[3], const float threshold)
+	{
+		using namespace meshlet_hierarchy;
+		std::set<uint32_t> candidates{};
+		const uint32_t levelCount{ words[0] };
+		const uint32_t nodeCount{ words[1] };
+		const uint32_t nodesOffset{ NodesWordOffset(levelCount) };
+		const auto* nodes{ reinterpret_cast<const MeshletHierarchyNode*>(words.data() + nodesOffset) };
+		const uint32_t* members{ words.data() + nodesOffset + nodeCount * kNodeWords };
+		uint32_t i{ 0 };
+		while (i < nodeCount)
+		{
+			const MeshletHierarchyNode& node{ nodes[i] };
+			const float dx{ node.center[0] - camera[0] };
+			const float dy{ node.center[1] - camera[1] };
+			const float dz{ node.center[2] - camera[2] };
+			const float centerDistance{ std::sqrt(dx * dx + dy * dy + dz * dz) };
+			const float distance{ std::max(centerDistance - node.radius, 1.0e-3f) };
+			const float farthest{ std::max(centerDistance + node.radius, 1.0e-3f) };
+			if (node.maxParentError / distance <= threshold || node.minSelfError / farthest > threshold)
+			{
+				i = node.skip; // 下のどのグループの親も十分細かい / 下のどのクラスタも粗すぎる = 切り口に入るクラスタが無い
+				continue;
+			}
+			for (uint32_t k = 0; k < node.memberCount; ++k)
+			{
+				candidates.insert(members[node.memberOffset + k]);
+			}
+			++i;
+		}
+		return candidates;
+	}
+
+	float ProjectedError(const float center[3], const float radius, const float error, const float camera[3])
+	{
+		const float dx{ center[0] - camera[0] };
+		const float dy{ center[1] - camera[1] };
+		const float dz{ center[2] - camera[2] };
+		return error / std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - radius, 1.0e-3f);
+	}
+}
+
+// 階層カリングの木: 全クラスタを葉のメンバーでちょうど 1 回覆い(検証)、木で辿った候補が平らな切り口(自分の誤差 ≤ T < 親の誤差)を
+// 1 つも落とさず、遠い視点では実際に枝を捨てる(候補 < 全クラスタ)。
+TEST(MeshletCookTest, HierarchyNeverDropsCutClustersAndPrunes)
+{
+	RenderMeshData mesh{ MakeGridMesh(128, 128, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletHierarchy.empty()) << "DAG を持つメッシュは木を持つ";
+	const char* reason{ nullptr };
+	ASSERT_TRUE(ValidateMeshletHierarchy(Span<const uint32_t>{ mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() },
+		static_cast<uint32_t>(mesh.meshlets.size()), &reason)) << reason;
+	EXPECT_GE(mesh.meshletHierarchy[0], 3u) << "前提: DAG が 3 段以上(段ごとの木 + 根のクラスタ)";
+
+	const float cameras[][3]{ { 64.0f, 30.0f, 64.0f }, { -200.0f, 50.0f, 64.0f }, { 64.0f, 2000.0f, 64.0f }, { 10.0f, 3.0f, 10.0f } };
+	uint32_t prunedViews{ 0 };
+	for (const auto& camera : cameras)
+	{
+		for (const float threshold : { 0.002f, 0.01f })
+		{
+			const std::set<uint32_t> candidates{ TraverseHierarchy(mesh.meshletHierarchy, camera, threshold) };
+			uint32_t cutCount{ 0 };
+			for (uint32_t c = 0; c < static_cast<uint32_t>(mesh.meshlets.size()); ++c)
+			{
+				const MeshletCullInfo& info{ mesh.meshletCullInfo[c] };
+				const bool selfOk{ ProjectedError(info.lodCenter, info.lodRadius, info.lodError, camera) <= threshold };
+				const bool isRoot{ info.parentError > 1.0e30f };
+				const bool parentTooCoarse{ isRoot || ProjectedError(info.parentCenter, info.parentRadius, info.parentError, camera) > threshold };
+				if (selfOk && parentTooCoarse)
+				{
+					++cutCount;
+					EXPECT_TRUE(candidates.count(c) != 0) << "木が切り口のクラスタ " << c << " を捨てた(閾値 " << threshold << ")";
+				}
+			}
+			EXPECT_GT(cutCount, 0u);
+			prunedViews += candidates.size() < mesh.meshlets.size() / 2 ? 1u : 0u;
+		}
+	}
+	EXPECT_GE(prunedViews, 4u) << "遠い視点で枝が捨てられていない(候補が全クラスタの半分以上)";
+}
+
+// 壊れた木は検証が弾く(ロード時はエラー + 木なし。MeshletHierarchyCull.md §4)。
+TEST(MeshletCookTest, HierarchyValidationRejectsBrokenTrees)
+{
+	RenderMeshData mesh{ MakeGridMesh(64, 64, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletHierarchy.empty());
+	const uint32_t clusterCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
+	const auto valid = [clusterCount](const std::vector<uint32_t>& words)
+	{
+		return ValidateMeshletHierarchy(Span<const uint32_t>{ words.data(), words.size() }, clusterCount);
+	};
+	ASSERT_TRUE(valid(mesh.meshletHierarchy));
+	using namespace meshlet_hierarchy;
+	const uint32_t nodesOffset{ NodesWordOffset(mesh.meshletHierarchy[0]) };
+	const uint32_t nodeCount{ mesh.meshletHierarchy[1] };
+	const auto nodeAt = [&](std::vector<uint32_t>& words, const uint32_t i) { return reinterpret_cast<MeshletHierarchyNode*>(words.data() + nodesOffset) + i; };
+	uint32_t internal{ nodeCount };
+	for (uint32_t i = 0; i < nodeCount && internal == nodeCount; ++i)
+	{
+		internal = nodeAt(mesh.meshletHierarchy, i)->memberCount == 0 ? i : nodeCount;
+	}
+	ASSERT_LT(internal, nodeCount) << "前提: 内部ノードがある";
+	{
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		nodeAt(broken, internal)->maxParentError = 0.0f; // 子より小さい誤差
+		EXPECT_FALSE(valid(broken)) << "誤差が子より小さい内部ノード";
+	}
+	{
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		nodeAt(broken, internal)->radius *= 0.5f; // 子を包まない
+		EXPECT_FALSE(valid(broken)) << "子を包まない内部ノード";
+	}
+	{
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		const uint32_t membersOffset{ nodesOffset + nodeCount * kNodeWords };
+		broken[membersOffset + 1] = broken[membersOffset]; // メンバーの重複(と欠落)
+		EXPECT_FALSE(valid(broken)) << "メンバーの重複";
+	}
+	{
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		nodeAt(broken, internal)->skip = internal; // 部分木の次を指さない
+		EXPECT_FALSE(valid(broken)) << "skip が不正";
+	}
+	EXPECT_FALSE(ValidateMeshletHierarchy(Span<const uint32_t>{ mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() }, clusterCount + 1))
+		<< "クラスタ数と合わない";
+	{
+		// 木の数の上限(走査のシェーダの段の生存表 = kMaxTrees 語)。超えた木は黙って落ちるのでロード時に弾く。上限以外の条件は
+		// 全部満たす森(木 = 葉 1 枚ずつ・メンバー 1 個ずつ)を作り、上限ちょうどは通り、1 本多いと落ちることを見る。
+		const auto makeLeafForest = [](const uint32_t trees)
+		{
+			const uint32_t nodesOffset{ NodesWordOffset(trees) };
+			std::vector<uint32_t> words(nodesOffset + trees * kNodeWords + trees, 0u);
+			words[0] = trees;
+			words[1] = trees;
+			words[2] = trees;
+			words[3] = kFormatVersion;
+			for (uint32_t t = 0; t <= trees; ++t)
+			{
+				words[kHeaderWords + t] = t;
+			}
+			auto* nodes{ reinterpret_cast<MeshletHierarchyNode*>(words.data() + nodesOffset) };
+			for (uint32_t t = 0; t < trees; ++t)
+			{
+				nodes[t].radius = 1.0f;
+				nodes[t].maxParentError = 1.0f;
+				nodes[t].minSelfError = 0.5f;
+				nodes[t].skip = t + 1;
+				nodes[t].memberOffset = t;
+				nodes[t].memberCount = 1;
+				words[nodesOffset + trees * kNodeWords + t] = t;
+			}
+			return words;
+		};
+		const std::vector<uint32_t> atLimit{ makeLeafForest(kMaxTrees) };
+		EXPECT_TRUE(ValidateMeshletHierarchy(Span<const uint32_t>{ atLimit.data(), atLimit.size() }, kMaxTrees)) << "前提: 上限ちょうどの森は通る";
+		const std::vector<uint32_t> overLimit{ makeLeafForest(kMaxTrees + 1) };
+		EXPECT_FALSE(ValidateMeshletHierarchy(Span<const uint32_t>{ overLimit.data(), overLimit.size() }, kMaxTrees + 1)) << "木の数が上限を超える";
+	}
+	{
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		nodeAt(broken, internal + 1)->skip = internal + 1; // 子の skip が自分を指す(検証が止まらずに false を返す)
+		EXPECT_FALSE(valid(broken)) << "子の skip の自己参照";
+	}
+	{
+		// 葉とクラスタの対応(カリング情報と突き合わせる): 根のクラスタの葉の誤差を 0 にすると、捨てられうる葉になる。
+		const Span<const MeshletCullInfo> cullInfo{ mesh.meshletCullInfo.data(), mesh.meshletCullInfo.size() };
+		ASSERT_TRUE(ValidateMeshletHierarchy(Span<const uint32_t>{ mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() },
+			clusterCount, nullptr, cullInfo));
+		std::vector<uint32_t> broken{ mesh.meshletHierarchy };
+		const uint32_t lastTree{ broken[kHeaderWords + broken[0] - 1] };
+		ASSERT_EQ(nodeAt(broken, lastTree)->maxParentError, FLT_MAX) << "前提: 最後の木 = 根のクラスタの葉";
+		nodeAt(broken, lastTree)->maxParentError = 0.0f;
+		EXPECT_TRUE(valid(broken)) << "前提: 形だけの検証では通る";
+		EXPECT_FALSE(ValidateMeshletHierarchy(Span<const uint32_t>{ broken.data(), broken.size() }, clusterCount, nullptr, cullInfo))
+			<< "根のクラスタの葉が捨てられうる";
+	}
+}
+
+// 壊れた木を持つファイルもロードは成功し、木なしになる(描画は続く。ロード時の検証 = MeshletHierarchyCull.md §2.1)。
+TEST(MeshletCookTest, BrokenHierarchyLoadsAsNoHierarchy)
+{
+	RenderMeshData mesh{ MakeGridMesh(64, 64, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletHierarchy.empty());
+	using namespace meshlet_hierarchy;
+	auto* nodes{ reinterpret_cast<MeshletHierarchyNode*>(mesh.meshletHierarchy.data() + NodesWordOffset(mesh.meshletHierarchy[0])) };
+	nodes[0].maxParentError = 0.0f; // 最初の木の根(内部ノード)の誤差を子より小さくする
+	const zen::test::TempDirectory scratch{ "ZenMeshletHierarchyBroken" };
+	const std::filesystem::path file{ scratch / "broken.znasset" };
+	MeshWriteOptions options{};
+	options.enableStreaming = false;
+	ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh, options));
+	// ロード中のエラーのログを捕まえる(テストの間だけ受け口を差し替える)。
+	struct Captured { uint32_t hierarchyErrors{ 0 }; };
+	Captured captured{};
+	Logger::SetStructuredSink([](const LogCategoryBase&, const LogLevel level, const Utf8StringView message,
+		const FormatFieldView*, size_t, void* context) noexcept
+	{
+		const std::u8string_view text{ message.data(), message.size() };
+		if (level == LogLevel::Error && text.find(u8"階層カリングの木") != std::u8string_view::npos)
+		{
+			++static_cast<Captured*>(context)->hierarchyErrors;
+		}
+	}, &captured);
+	LoadedRenderMesh loaded{};
+	const bool read{ ReadMeshAssetFile(file.u8string().c_str(), loaded) };
+	Logger::Flush();
+	Logger::SetStructuredSink(nullptr);
+	ASSERT_TRUE(read) << "木が壊れていてもメッシュは読める";
+	EXPECT_TRUE(loaded.view.meshletHierarchy.empty()) << "壊れた木を受け入れた";
+	EXPECT_EQ(captured.hierarchyErrors, 1u) << "壊れた木のエラーのログが出ていない";
+	EXPECT_EQ(loaded.view.meshlets.size(), mesh.meshlets.size());
+}
+
+// 木は product の bulk で往復する(非ページ化は一致、ページ化はクラスタの振り直しに合わせてメンバーの番号が変わる)。
+TEST(MeshletCookTest, HierarchyRoundTripsThroughAssetFile)
+{
+	RenderMeshData mesh{ MakeGridMesh(128, 128, /*amplitude*/ 2.0f) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.meshletHierarchy.empty());
+	const zen::test::TempDirectory scratch{ "ZenMeshletHierarchyRoundTrip" };
+	{
+		const std::filesystem::path file{ scratch / "flat.znasset" };
+		MeshWriteOptions flatOptions{};
+		flatOptions.enableStreaming = false;
+		ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh, flatOptions));
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		ASSERT_FALSE(loaded.view.streaming.paged) << "前提: ページ化していない";
+		EXPECT_EQ(std::vector<uint32_t>(loaded.view.meshletHierarchy.begin(), loaded.view.meshletHierarchy.end()), mesh.meshletHierarchy);
+		// 描画の CPU bulk を解放すると木も消え、読み直したものを引き継ぐと戻る(evict / adopt)。
+		loaded.EvictRenderBulk();
+		EXPECT_TRUE(loaded.view.meshletHierarchy.empty());
+		LoadedRenderMesh fresh{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), fresh));
+		loaded.AdoptRenderBulkFrom(fresh);
+		EXPECT_EQ(std::vector<uint32_t>(loaded.view.meshletHierarchy.begin(), loaded.view.meshletHierarchy.end()), mesh.meshletHierarchy);
+	}
+	{
+		const std::filesystem::path file{ scratch / "paged.znasset" };
+		std::string error;
+		MeshWriteOptions writeOptions{};
+		writeOptions.enableStreaming = true;
+		writeOptions.streamingRootBudgetBytes = 8u * 1024u;
+		writeOptions.outError = &error;
+		ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), mesh, writeOptions)) << error;
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		ASSERT_TRUE(loaded.view.streaming.paged) << "前提: ページ化された";
+		const std::vector<uint32_t> paged(loaded.view.meshletHierarchy.begin(), loaded.view.meshletHierarchy.end());
+		ASSERT_EQ(paged.size(), mesh.meshletHierarchy.size()) << "ページ化で木が落ちた";
+		EXPECT_TRUE(ValidateMeshletHierarchy(Span<const uint32_t>{ paged.data(), paged.size() }, loaded.view.streaming.clusterCount));
+		// メンバー以外(ヘッダ・段の表・ノード)は同じ。メンバーは振り直し後の番号 = 元の番号と 1:1。
+		const uint32_t membersOffset{ meshlet_hierarchy::NodesWordOffset(paged[0]) + paged[1] * meshlet_hierarchy::kNodeWords };
+		EXPECT_TRUE(std::equal(paged.begin(), paged.begin() + membersOffset, mesh.meshletHierarchy.begin()));
+		MeshStreamingLayout layout{};
+		MeshStreamingBuildOptions layoutOptions{};
+		layoutOptions.rootBudgetBytes = 8u * 1024u;
+		ASSERT_TRUE(BuildMeshStreamingLayout(mesh, layoutOptions, layout));
+		for (size_t i = membersOffset; i < paged.size(); ++i)
+		{
+			ASSERT_LT(paged[i], layout.sourceClusterOf.size());
+			EXPECT_EQ(layout.sourceClusterOf[paged[i]], mesh.meshletHierarchy[i]) << "メンバー " << (i - membersOffset);
+		}
+	}
 }

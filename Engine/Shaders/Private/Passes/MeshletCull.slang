@@ -123,6 +123,19 @@ struct MeshletCullConstants
     uint slotInstanceUav;   // RW raw: uint × capacity(スロット → インスタンス番号)
     uint slotInstanceSrv;
     uint _padSlots0;
+    // 階層カリング(Docs/Design/MeshletHierarchyCull.md): 1 = 木で判定する仕事を絞る経路(走査 → 展開 → 仕事の一覧だけ判定)。
+    uint hierarchyMode;
+    uint hierarchyPrune;     // 1 = 木で枝を捨てる(0 = 全部の葉を積む。段階 2 の一致の確認用)
+    uint hierCountersUav;    // RW raw: {葉の数, 仕事の数, 0, 0}
+    uint hierCountersSrv;
+    uint leafListUav;        // RW raw: uint2 {インスタンス, 葉のノード(kHierarchyRangeLeafBit が立つ = 予約範囲の塊)}
+    uint leafListSrv;
+    uint workListUav;        // RW raw: uint2 {インスタンス, クラスタ番号}
+    uint workListSrv;
+    uint expandArgsUav;      // CsMeshletHierarchyExpand の起動引数
+    uint clearArgsUav;       // CsMeshletCandidateClear の起動引数
+    uint argsMode;           // CsMeshletHierarchyArgs: 0 = 展開 + クリア(+ DispatchMesh)/ 1 = 判定
+    uint hierarchyListCapacity; // 葉の一覧・仕事の一覧の容量(要素)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -767,6 +780,13 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
         }
         instanceIndex = lo - 1; // base[0]=0 <= slot なので lo >= 1
     }
+    CullResolvedSlot(slot, instanceIndex, visibleEntry, deferredEntry, rasterKind);
+}
+
+// インスタンスが分かったスロット 1 個の判定(CullSlot と階層カリングの仕事の一覧 CsMeshletCullWork が共有)。
+void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, inout uint2 deferredEntry, inout uint rasterKind)
+{
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
     const uint4 visible = visibleInstances.Load4(instanceIndex * 16); // {lodOffset, lodCount, baseOffset, 0}
     const uint m = slot - visible.z;
     if (visible.y == 0 || m >= visible.y)
@@ -1241,3 +1261,324 @@ void CsMeshletCompactScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
         compactedClass.Store(outIndex * 4, slotClass.Load(slot * 4));
     }
 }
+
+// ============================================================================
+// 階層カリング(Docs/Design/MeshletHierarchyCull.md)。予約(スロット番号)は従来どおり、判定する仕事だけを木で絞る:
+// 走査(1 スレッド = 1 インスタンス)→ 引数 → クリア(判定する範囲の候補・退避・ブロックの生存数)→ 展開(1 グループ = 1 葉)
+// → 引数 → CsMeshletCullWork(仕事 1 件 = 1 スレッド。結果は決まったスロットへ、生存数はアトミック)→ 従来の詰め。
+// ============================================================================
+// 葉の一覧の種別ビット: 立っていれば木を使わないインスタンスの予約範囲の塊(下位 31 bit = 塊の番号)、立っていなければ木のノード番号。
+// 塊の番号は容量(MeshletScene の上限 2^23 スロット)/ 64 < 2^17、ノード番号はクラスタ数未満 = どちらも 31 bit に収まる。
+static const uint kHierarchyRangeLeafBit = 0x80000000u;
+static const uint kHierarchyNodeStrideBytes = 48; // MeshletHierarchyNode(meshlet_hierarchy::kFormatVersion 2)
+
+// 投影誤差の下限(ノードの球の中のどのクラスタの投影誤差もこれ以上): 透視は最も遠い点の距離で割る。平行投影は距離を使わない。
+float ProjectedClusterErrorLowerBound(MeshletInstanceRecord instance, float3 centerLocal, float radiusLocal, float errorLocal)
+{
+    if (gMeshletCull.orthoLod != 0)
+    {
+        return ProjectClusterErrorOrthoPx(ResolveLodScale(), errorLocal * instance.maxScale);
+    }
+    const float3 centerWorld = TransformPoint(instance, centerLocal);
+    const float farthest = length(centerWorld - gMeshletCull.cameraPos) + radiusLocal * instance.maxScale;
+    return errorLocal * instance.maxScale * gMeshletCull.lodScale / max(farthest, 1e-3);
+}
+
+// メッシュの木(メッシュレコードの byte 72 = メッシュレット SRV からの相対。0 = 木なし)。凍結契約の共有ローダは変えずに生で読む。
+uint LoadHierarchyOffset(MeshletInstanceRecord instance)
+{
+    ByteAddressBuffer meshes = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.meshesSrv;
+    return meshes.Load(instance.meshIndex * kMeshletMeshStrideBytes + 72);
+}
+
+// このインスタンスで木を使うか(クラスタ単位の切り口を判定しているときだけ)と、切り口の実効閾値(CullSlot と同じ)。
+bool UsesHierarchy(MeshletInstanceRecord instance, ByteAddressBuffer meshletData, out uint hierarchyOffset, out float threshold)
+{
+    hierarchyOffset = LoadHierarchyOffset(instance);
+    const bool paged = IsPagedMesh(meshletData, instance);
+    threshold = gMeshletCull.clusterLodEnabled != 0 ? max(gMeshletCull.lodPixelThreshold, 0.0) : 0.0;
+    return hierarchyOffset != 0 && instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged);
+}
+
+// 走査の前: 木のカウンタ {葉の数, 仕事の数} を 0 にする。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsMeshletHierarchyCountersClear()
+{
+    RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
+    counters.Store4(0, uint4(0, 0, 0, 0));
+}
+
+// 葉の一覧へ 1 件追記する(wave でまとめて 1 回のアトミック。発散したループの中から呼んでよい = 今いるレーンでまとめる)。
+void AppendLeaf(bool emit, uint2 item)
+{
+    const uint waveCount = WaveActiveCountBits(emit);
+    const uint prefix = WavePrefixCountBits(emit);
+    uint first = 0;
+    if (WaveIsFirstLane() && waveCount != 0)
+    {
+        RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
+        counters.InterlockedAdd(0, waveCount, first);
+    }
+    const uint index = WaveReadLaneFirst(first) + prefix;
+    if (emit && index < gMeshletCull.hierarchyListCapacity)
+    {
+        RWByteAddressBuffer leafList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.leafListUav;
+        leafList.Store2(index * 8, item);
+    }
+}
+
+// 予約範囲を表す葉(木を使わないインスタンス)= 64 クラスタの塊 1 つ(展開が 8 レーンで済む大きさ)。
+static const uint kHierarchyRangeChunk = 64;
+
+// 1 グループ(64 スレッド)= 1 インスタンス: 段ごとの木の根で段を丸ごと捨てるかを判定し、残った段の葉(グループ)を 64 スレッドで
+// 手分けして判定する(段の中を 1 レーンが直列に辿らない)。
+static const uint kHierarchyTraverseThreads = 64;
+groupshared uint gHierarchyTreeAlive[32]; // 段の木が残ったか(1 bit ずつではなく uint。木は最大でも十数本)
+
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletHierarchyTraverse(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint instanceIndex = FlatTiledGroupIndex(groupId);
+    const uint lane = gtid.x;
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
+    // 予約があり、予約の全部が判定する範囲 [0, min(予約総数, capacity)) に入るインスタンスだけ木を使う(容量の境目をまたぐものは
+    // 予約範囲の葉 = 展開がスロットを範囲内に絞る。範囲の外のインスタンスは何も積まない)。グループ一様の条件。
+    ByteAddressBuffer cullCounters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint processed = min(cullCounters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    if (instanceIndex >= gMeshletCull.instanceCount)
+    {
+        return;
+    }
+    const uint2 reservation = visibleInstances.Load2(instanceIndex * 16 + 4); // {予約数, 先頭スロット}
+    if (reservation.x == 0 || reservation.y >= processed)
+    {
+        return;
+    }
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, instanceIndex);
+    ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform(); // 1 グループ = 1 インスタンス
+    uint hierarchyOffset = 0;
+    float threshold = 0.0;
+    const bool useTree = UsesHierarchy(instance, meshletData, hierarchyOffset, threshold) && reservation.y + reservation.x <= processed;
+    if (!useTree)
+    {
+        // 予約範囲のうち判定する範囲に入る分だけを 64 クラスタの塊に分けて積む(スレッドごとに塊を分担)。容量の境目をまたぐ
+        // インスタンスで範囲の外の塊まで積まない = 葉の一覧の上界(容量 + インスタンス数)を守る(あふれた葉は黙って落ちる)。
+        const uint judged = min(reservation.x, processed - reservation.y);
+        const uint chunks = (judged + kHierarchyRangeChunk - 1) / kHierarchyRangeChunk;
+        for (uint chunk0 = 0; chunk0 < chunks; chunk0 += kHierarchyTraverseThreads)
+        {
+            const uint chunk = chunk0 + lane;
+            AppendLeaf(chunk < chunks, uint2(instanceIndex, kHierarchyRangeLeafBit | chunk));
+        }
+        return;
+    }
+    const uint treeCount = min(meshletData.Load(hierarchyOffset + 0), 32u); // ロード時の検証が木の数 <= 32(meshlet_hierarchy::kMaxTrees)を保証
+    const uint nodesOffset = hierarchyOffset + ((4u + meshletData.Load(hierarchyOffset + 0) + 1u + 3u) & ~3u) * 4u;
+    // 「粗すぎ」の枝(下の全部の自分の誤差 > 閾値)を捨てるのはページ化でないメッシュだけ(ページ化は細かいページが未常駐のとき
+    // 粗いクラスタを代わりに描く = EvaluateClusterCut。粗いクラスタも判定に残す)。
+    const bool pruneCoarse = !IsPagedMesh(meshletData, instance);
+    const bool prune = gMeshletCull.hierarchyPrune != 0;
+    // 1) 段ごとの木の根: 段を丸ごと捨てるか(レーン = 木)。
+    if (lane < treeCount)
+    {
+        const uint root = meshletData.Load(hierarchyOffset + (4u + lane) * 4u);
+        const uint base = nodesOffset + root * kHierarchyNodeStrideBytes;
+        const float4 sphere = asfloat(meshletData.Load4(base));
+        const uint2 errors = meshletData.Load2(base + 16); // {maxParentError, minSelfError}
+        const bool tooFine = ProjectedClusterError(instance, sphere.xyz, sphere.w, asfloat(errors.x)) <= threshold;
+        const bool tooCoarse = pruneCoarse && ProjectedClusterErrorLowerBound(instance, sphere.xyz, sphere.w, asfloat(errors.y)) > threshold;
+        gHierarchyTreeAlive[lane] = (!prune || !(tooFine || tooCoarse)) ? 1u : 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // 2) 残った段の葉を 64 スレッドで手分けして判定する(内部ノードは読み飛ばす)。
+    for (uint tree = 0; tree < treeCount; ++tree)
+    {
+        if (gHierarchyTreeAlive[tree] == 0)
+        {
+            continue; // グループ一様
+        }
+        const uint2 range = meshletData.Load2(hierarchyOffset + (4u + tree) * 4u); // {この木の根, 次の木の根}
+        for (uint node0 = range.x; node0 < range.y; node0 += kHierarchyTraverseThreads)
+        {
+            const uint node = node0 + lane;
+            bool emit = false;
+            if (node < range.y)
+            {
+                const uint base = nodesOffset + node * kHierarchyNodeStrideBytes;
+                const uint memberCount = meshletData.Load(base + 32);
+                if (memberCount != 0)
+                {
+                    const float4 sphere = asfloat(meshletData.Load4(base));
+                    const uint2 errors = meshletData.Load2(base + 16);
+                    const bool tooFine = ProjectedClusterError(instance, sphere.xyz, sphere.w, asfloat(errors.x)) <= threshold;
+                    const bool tooCoarse = pruneCoarse
+                        && ProjectedClusterErrorLowerBound(instance, sphere.xyz, sphere.w, asfloat(errors.y)) > threshold;
+                    emit = !prune || !(tooFine || tooCoarse);
+                }
+            }
+            AppendLeaf(emit, uint2(instanceIndex, node));
+        }
+    }
+}
+
+// 起動引数。argsMode 0 = 展開(1 グループ = 1 葉)・判定する範囲のクリア・DispatchMesh(詰めが生存数で上書き)、1 = 判定(仕事 / 64)。
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void CsMeshletHierarchyArgs()
+{
+    ByteAddressBuffer hierCounters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.hierCountersSrv;
+    if (gMeshletCull.argsMode == 0)
+    {
+        ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+        const uint processed = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+        const uint leaves = min(hierCounters.Load(0), gMeshletCull.hierarchyListCapacity);
+        RWByteAddressBuffer expandArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.expandArgsUav;
+        const uint expandGroups = (leaves + 7) / 8; // 8 レーン = 1 葉(1 グループ = 8 葉)
+        expandArgs.Store3(0, uint3(min(expandGroups, kDispatchTileWidth), (expandGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        const uint clearGroups = (processed + 63) / 64;
+        RWByteAddressBuffer clearArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.clearArgsUav;
+        clearArgs.Store3(0, uint3(min(clearGroups, kDispatchTileWidth), (clearGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        RWByteAddressBuffer dispatchArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.meshDispatchArgsUav;
+        dispatchArgs.Store3(0, TiledDispatchMeshArgs(processed));
+    }
+    else
+    {
+        const uint work = min(hierCounters.Load(4), gMeshletCull.hierarchyListCapacity);
+        const uint groups = (work + 63) / 64;
+        RWByteAddressBuffer cullArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.cullDispatchArgsUav;
+        cullArgs.Store3(0, uint3(min(groups, kDispatchTileWidth), (groups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+    }
+}
+
+// 判定する範囲 [0, min(予約, capacity)) の候補・退避リストを空の印に、ブロックの生存数を 0 にする(判定は仕事の一覧の分だけ書く)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletCandidateClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint block = FlatTiledGroupIndex(groupId);
+    const uint slot = block * 64 + gtid.x;
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint processed = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    if (slot >= processed)
+    {
+        return;
+    }
+    RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+    visibleList.Store2(slot * 8, uint2(0, kEmptyMeshlet));
+    if (gMeshletCull.deferredEnabled != 0)
+    {
+        RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
+        deferred.Store2(slot * 8, uint2(0, kEmptyMeshlet));
+    }
+    if (gtid.x == 0 && gMeshletCull.countLiveInCull != 0)
+    {
+        RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+        blockSums.Store2(block * 8, uint2(0, 0));
+    }
+}
+
+// 8 レーン = 葉の一覧の 1 件(1 グループ = 8 件): メンバー(または予約範囲の 64 クラスタの塊)のうちスロットが判定する範囲に入るものを
+// 仕事の一覧へ積む。1 件のメンバーが一覧に 8 個ずつまとまって並ぶ = 判定(CsMeshletCullWork)の読み込みがまとまる。
+static const uint kHierarchyExpandLanes = 8;
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletHierarchyExpand(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint item = FlatTiledGroupIndex(groupId) * (64 / kHierarchyExpandLanes) + gtid.x / kHierarchyExpandLanes;
+    const uint lane = gtid.x % kHierarchyExpandLanes;
+    // 葉の数を読み、仕事の数を足す同じバッファ(UAV で両方)。
+    RWByteAddressBuffer hierCountersRw = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
+    const bool valid = item < min(hierCountersRw.Load(0), gMeshletCull.hierarchyListCapacity);
+    uint2 leaf = uint2(0, kHierarchyRangeLeafBit);
+    if (valid)
+    {
+        ByteAddressBuffer leafList = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.leafListSrv;
+        leaf = leafList.Load2(item * 8); // {インスタンス, 葉のノード / kHierarchyRangeLeafBit | 塊}
+    }
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
+    const uint3 reservation = valid ? visibleInstances.Load3(leaf.x * 16) : uint3(0, 0, 0); // {予約の先頭のクラスタ, 予約数, 先頭スロット}
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+    const uint processed = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
+    const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, leaf.x);
+    ByteAddressBuffer meshletData = instance.MeshletData(); // スレッドごとに違うインスタンス
+    // 葉の種類: 木の葉(ノード番号)か、予約範囲の塊(種別ビット)。
+    const bool rangeLeaf = (leaf.y & kHierarchyRangeLeafBit) != 0;
+    uint count = 0;
+    uint first = 0;          // 塊の先頭のクラスタ(予約範囲の葉)
+    uint membersOffset = 0;  // メンバー一覧の位置(木の葉)
+    if (valid && rangeLeaf)
+    {
+        first = reservation.x + (leaf.y & ~kHierarchyRangeLeafBit) * kHierarchyRangeChunk;
+        count = min(kHierarchyRangeChunk, reservation.x + reservation.y - min(first, reservation.x + reservation.y));
+    }
+    else if (valid)
+    {
+        const uint hierarchyOffset = LoadHierarchyOffset(instance);
+        const uint treeCount = meshletData.Load(hierarchyOffset + 0);
+        const uint nodeCount = meshletData.Load(hierarchyOffset + 4);
+        const uint nodesOffset = hierarchyOffset + ((4u + treeCount + 1u + 3u) & ~3u) * 4u;
+        const uint2 members = meshletData.Load2(nodesOffset + leaf.y * kHierarchyNodeStrideBytes + 28); // {memberOffset, memberCount}
+        membersOffset = nodesOffset + nodeCount * kHierarchyNodeStrideBytes + members.x * 4;
+        count = members.y;
+    }
+    RWByteAddressBuffer workList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.workListUav;
+    for (uint k = lane; k < count; k += kHierarchyExpandLanes) // 発散するループ(wave 演算は今いるレーンでまとめる)
+    {
+        const uint cluster = rangeLeaf ? first + k : meshletData.Load(membersOffset + k * 4);
+        // 予約範囲のクラスタで、スロットが判定する範囲に入るものだけ。
+        const bool emit = cluster >= reservation.x && cluster - reservation.x < reservation.y
+            && reservation.z + (cluster - reservation.x) < processed;
+        const uint waveCount = WaveActiveCountBits(emit);
+        const uint prefix = WavePrefixCountBits(emit);
+        uint base = 0;
+        if (WaveIsFirstLane() && waveCount != 0)
+        {
+            hierCountersRw.InterlockedAdd(4, waveCount, base);
+        }
+        const uint index = WaveReadLaneFirst(base) + prefix;
+        if (emit && index < gMeshletCull.hierarchyListCapacity)
+        {
+            workList.Store2(index * 8, uint2(leaf.x, cluster));
+        }
+    }
+}
+
+// 仕事の一覧の 1 件 = 1 スロットの判定。結果は決まったスロットへ書き(並びは従来どおりスロット順)、ブロックの生存数は担当別に足す。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletCullWork(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint item = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    ByteAddressBuffer hierCounters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.hierCountersSrv;
+    if (item >= min(hierCounters.Load(4), gMeshletCull.hierarchyListCapacity))
+    {
+        return;
+    }
+    ByteAddressBuffer workList = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.workListSrv;
+    const uint2 work = workList.Load2(item * 8); // {インスタンス, クラスタ番号}
+    ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
+    const uint3 reservation = visibleInstances.Load3(work.x * 16);
+    const uint slot = reservation.z + (work.y - reservation.x);
+    uint2 visibleEntry = uint2(0, kEmptyMeshlet);
+    uint2 deferredEntry = uint2(0, kEmptyMeshlet);
+    uint rasterKind = kCompactKindNone;
+    CullResolvedSlot(slot, work.x, visibleEntry, deferredEntry, rasterKind);
+    RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
+    visibleList.Store2(slot * 8, visibleEntry);
+    if (gMeshletCull.deferredEnabled != 0)
+    {
+        RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
+        deferred.Store2(slot * 8, deferredEntry);
+    }
+    if (gMeshletCull.countLiveInCull != 0 && visibleEntry.y != kEmptyMeshlet)
+    {
+        // 担当(判定パス CsMeshletCull と同じ規則): 2 区画に詰める構成だけ分類どおり、それ以外は全部 HW。
+        const uint kind = gMeshletCull.partitionByRasterClass != 0 ? rasterKind : kCompactKindHw;
+        RWByteAddressBuffer blockSums = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.blockSumsUav;
+        uint unused;
+        blockSums.InterlockedAdd((slot / 64) * 8 + (kind == kCompactKindSw ? 4u : 0u), 1u, unused);
+    }
+}
+

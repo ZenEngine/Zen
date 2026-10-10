@@ -183,6 +183,8 @@ namespace zen
 			// DAG を持つメッシュはカリング情報の直後に 16 B のストリーミングヘッダ(ゼロ = ページ化でない)を置く。カリングは
 			// ここの flags でページ化メッシュかを判定する(インスタンスフラグには空きビットが無い。MeshStreaming.md §5.3)。
 			const size_t streamHeaderBytes{ hasCullInfo ? size_t{ 16 } : size_t{ 0 } };
+			// 階層カリングの木(MeshletHierarchyCull.md §2.1)はストリーミングヘッダの後ろ(DAG を持つメッシュだけ)。
+			const size_t hierarchyBytes{ hasCullInfo ? data.meshletHierarchy.size() * sizeof(uint32_t) : size_t{ 0 } };
 
 			mesh._meshletCount = static_cast<uint32_t>(data.meshlets.size());
 			mesh._meshletLodsOffsetBytes = static_cast<uint32_t>(meshletBytes);
@@ -197,7 +199,8 @@ namespace zen
 			}
 
 			rhi::BufferDesc meshletDesc{};
-			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes + streamHeaderBytes;
+			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes + streamHeaderBytes
+				+ hierarchyBytes;
 			meshletDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
 			meshletDesc.memory = rhi::MemoryAccess::GpuOnly;
 			meshletDesc.debugName = debugName;
@@ -216,6 +219,13 @@ namespace zen
 					reinterpret_cast<const std::byte*>(data.meshletCullInfo.data()), cullInfoBytes });
 				const std::byte zeroHeader[16]{};
 				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset + cullInfoBytes, Span<const std::byte>{ zeroHeader, 16 });
+				if (hierarchyBytes > 0)
+				{
+					const size_t hierarchyOffset{ cullInfoOffset + cullInfoBytes + 16 };
+					uploads.UploadBuffer(mesh._meshletBuffer, hierarchyOffset, Span<const std::byte>{
+						reinterpret_cast<const std::byte*>(data.meshletHierarchy.data()), hierarchyBytes });
+					mesh._meshletHierarchyOffsetBytes = static_cast<uint32_t>(hierarchyOffset);
+				}
 			}
 			mesh._meshletSrv = device.GetSrvIndex(mesh._meshletBuffer);
 		}
@@ -295,6 +305,7 @@ namespace zen
 		mesh._meshletVerticesOffsetBytes = 0; // ヘッダの offset はメッシュレット SRV からの絶対位置(4 B 単位)
 		mesh._meshletTrianglesOffsetBytes = 0;
 		mesh._meshletCullInfoOffsetBytes = streaming.root.cullInfoOffset - viewBase;
+		mesh._meshletHierarchyOffsetBytes = registration.hierarchyOffsetBytes;
 		mesh._meshletLods.push_back(MeshletLodRange{ 0, streaming.clusterCount, 0.0f });
 		mesh._serial = NextSerial();
 		return mesh;
