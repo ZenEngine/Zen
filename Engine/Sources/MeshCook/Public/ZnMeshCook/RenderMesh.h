@@ -155,6 +155,14 @@ namespace zen
 	struct RenderMeshData; // 後方定義(cook 産物コンテナ)
 	[[nodiscard]] MeshletDagMetrics ComputeMeshletDagMetrics(const RenderMeshData& mesh);
 
+	/**
+	* sloppy 簡約への退避の採用判定(MeshletCookQuality.md §3)。input(グループの三角形)と candidate(sloppy の結果)を位置で同一視した
+	* 辺の使用回数で比べ、両方が辺多様体(どの辺も 2 回以下)で、外周(1 回しか使われない辺の集合)が完全に一致するときだけ true。
+	* positionRemap は頂点 → 位置の代表 index(meshopt_generatePositionRemap)。BuildMeshlets が使う判定そのもの(テストが負例を直接当てる)。
+	*/
+	[[nodiscard]] bool SloppyCandidateKeepsBoundary(const std::vector<uint32_t>& input, const std::vector<uint32_t>& candidate,
+		const std::vector<uint32_t>& positionRemap);
+
 
 	/**
 	* DAG の分割グループ 1 つ(cook 専用。書き出さない。Docs/Design/MeshStreaming.md §3)。
@@ -684,10 +692,14 @@ namespace zen
 	*   meshopt_SimplifyPrune(微小な非連結成分の削除)は葉を丸ごと消すので外し、細片は
 	*   「近接する細片を統合して 1 枚へ置換(面積保存)」で粗くする。幹・枝のような連結面は通常簡約。
 	*   既定 false = 従来(建築/プロップ向け)。
+	* - sloppyFallback: 通常の簡約が目標に届かないグループを sloppy 簡約(位置だけ・頂点の格子併合)で目標まで落とす
+	*   (MeshletCookQuality.md §3)。グループの外周(位置の辺)が変わる結果は捨てる(ひび割れを作らない)。集合体の経路には掛けない。
+	*   テストが「簡約が止まったクラスタ」を作るために切る以外は既定のまま。
 	*/
 	struct MeshletBuildOptions final
 	{
 		bool aggregateGeometry{ false };
+		bool sloppyFallback{ true };
 	};
 	void BuildMeshlets(RenderMeshData& mesh, const MeshletBuildOptions& options);
 

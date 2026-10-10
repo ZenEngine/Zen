@@ -52,6 +52,20 @@ namespace zen
 		constexpr uint32_t kMaxDagLevels{ 12 };        // 安全上限(幾何級数で通常はもっと早く収束)
 		constexpr size_t kGroupTargetClusters{ 8 };    // 1 グループの目標クラスタ数(partitionClusters)
 		constexpr float kSimplifyTargetRatio{ 0.5f };  // 1 段で三角形を目標半減
+		// 1 段の簡約誤差(の増分)を「元の三角形の辺の長さ × これ」で頭打ちにする(Docs/Design/MeshletCookQuality.md §1)。属性(法線・UV)の
+		// 誤差が大きいグループが細かい段を遠くまで引きずるのを抑える経験的な調整(切り替え距離の保証ではない。最終の誤差は子の累積 +
+		// 増分で、投影はグループ球で割る)。0 で無効。
+		constexpr float kSimplifyErrorEdgeLimit{ 1.0f };
+		// クラスタ分割を Flex(最小 / 最大の三角形数と分割係数)にする(同 §2)。境界の大きいクラスタを min 以上なら分ける = 球が小さくなる。
+		constexpr bool kClusterFlex{ false };
+		constexpr size_t kMeshletMinTriangles{ kMeshletMaxTriangles / 3 };
+		constexpr float kMeshletSplitFactor{ 2.0f };
+		// 簡約が目標に届かないグループを sloppy 簡約(位置だけ・頂点の格子併合)で目標まで落とす(同 §3。切り替えは
+		// MeshletBuildOptions::sloppyFallback)。誤差は ×2(見た目の劣化ぶん)。
+		constexpr float kSloppyErrorFactor{ 2.0f };
+		// クラスタ内の頂点 / 三角形の並びを最適化する(同 §4。level 1 = 三角形の角を回してよい。per-primitive 値は頂点由来でない)。
+		constexpr bool kOptimizeClusters{ false };
+		constexpr int32_t kOptimizeClustersLevel{ 1 };
 		// 集合体モード: 三角形数がこれ以下の連結成分を「葉要素」として統合簡約に回す(それ以上は幹/枝 = 通常簡約)。
 		constexpr size_t kAggregateLeafMaxTriangles{ 12 };
 		// 属性(法線+UV)考慮簡約の重み。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
@@ -221,20 +235,33 @@ namespace zen
 			{
 				return result;
 			}
-			const size_t maxMeshlets{ meshopt_buildMeshletsBound(indices.size(), kMeshletMaxVertices, kMeshletMaxTriangles) };
+			// Flex の最悪値: meshlets は min_triangles で数え、頂点 / 三角形の配列は index 数(meshoptimizer.h の buildMeshletsFlex)。
+			const size_t maxMeshlets{ meshopt_buildMeshletsBound(indices.size(), kMeshletMaxVertices,
+				kClusterFlex ? kMeshletMinTriangles : kMeshletMaxTriangles) };
 			std::vector<meshopt_Meshlet> localMeshlets(maxMeshlets);
-			std::vector<unsigned int> localVertices(maxMeshlets * kMeshletMaxVertices);
-			std::vector<unsigned char> localTriangles(maxMeshlets * kMeshletMaxTriangles * 3);
+			std::vector<uint32_t> localVertices(std::max(maxMeshlets * kMeshletMaxVertices, indices.size()));
+			std::vector<unsigned char> localTriangles(std::max(maxMeshlets * kMeshletMaxTriangles * 3, indices.size()));
 
-			const size_t meshletCount{ meshopt_buildMeshlets(
-				localMeshlets.data(), localVertices.data(), localTriangles.data(),
-				indices.data(), indices.size(),
-				PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
-				kMeshletMaxVertices, kMeshletMaxTriangles, kConeWeight) };
+			const size_t meshletCount{ kClusterFlex
+				? meshopt_buildMeshletsFlex(
+					localMeshlets.data(), localVertices.data(), localTriangles.data(),
+					indices.data(), indices.size(),
+					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+					kMeshletMaxVertices, kMeshletMinTriangles, kMeshletMaxTriangles, kConeWeight, kMeshletSplitFactor)
+				: meshopt_buildMeshlets(
+					localMeshlets.data(), localVertices.data(), localTriangles.data(),
+					indices.data(), indices.size(),
+					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+					kMeshletMaxVertices, kMeshletMaxTriangles, kConeWeight) };
 
 			for (size_t m = 0; m < meshletCount; ++m)
 			{
 				const meshopt_Meshlet& local{ localMeshlets[m] };
+				if (kOptimizeClusters)
+				{
+					meshopt_optimizeMeshletLevel(&localVertices[local.vertex_offset], local.vertex_count,
+						&localTriangles[local.triangle_offset], local.triangle_count, kOptimizeClustersLevel);
+				}
 				float lodCenter[3];
 				float lodRadius;
 				if (groupCenter != nullptr)
@@ -503,6 +530,157 @@ namespace zen
 			}
 		}
 
+		// @thirdparty Begin - meshoptimizer clusterlod
+		// 簡約誤差の辺の長さによる上限: 三角形ごとに max(最短辺, 最長辺 / 2) を取り、その最大 × kSimplifyErrorEdgeLimit。
+		// 最短辺を基準にすると小さい三角形ほど強く抑えられるが、細長い三角形(ワイヤなど)だけは最長辺の半分で下支えする。
+		// 基にしたもの: meshoptimizer の demo/clusterlod.h の simplify()(simplify_error_edge_limit)。
+		// Copyright (c) 2016-2026 Arseny Kapoulkine. MIT License(全文: Engine/Sources/MeshCook/Private/clusterlod.LICENSE.txt)。
+		[[nodiscard]] float ErrorEdgeLimit(const RenderMeshData& mesh, const std::vector<uint32_t>& indices)
+		{
+			const float* const positions{ PositionsOf(mesh) };
+			const size_t stride{ sizeof(StaticMeshVertex) / sizeof(float) };
+			float maxEdgeSq{ 0.0f };
+			for (size_t i = 0; i + 2 < indices.size(); i += 3)
+			{
+				const float* const a{ positions + indices[i + 0] * stride };
+				const float* const b{ positions + indices[i + 1] * stride };
+				const float* const c{ positions + indices[i + 2] * stride };
+				const auto lengthSq = [](const float* p, const float* q)
+				{
+					return (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+				};
+				const float ab{ lengthSq(a, b) };
+				const float ac{ lengthSq(a, c) };
+				const float bc{ lengthSq(b, c) };
+				const float longest{ std::max(std::max(ab, ac), bc) };
+				const float shortest{ std::min(std::min(ab, ac), bc) };
+				maxEdgeSq = std::max(maxEdgeSq, std::max(shortest, longest / 4.0f));
+			}
+			return std::sqrt(maxEdgeSq) * kSimplifyErrorEdgeLimit;
+		}
+
+		// 三角形列の辺の使用回数(位置で同一視。キー = (小さい canonical index << 32) | 大きい方)。outBoundary = 1 回しか使われない辺
+		// (外周。昇順)。戻り値 = 辺多様体か(どの辺も 2 回以下)。表裏を重ねた面(4 回)や T 字の継ぎ目(3 回)は false =
+		// 外周の比較では穴を見分けられない入力。
+		[[nodiscard]] bool PositionEdgeProfile(const std::vector<uint32_t>& indices, const std::vector<uint32_t>& positionRemap,
+			std::vector<uint64_t>& outBoundary)
+		{
+			std::vector<uint64_t> edges{};
+			edges.reserve(indices.size());
+			for (size_t i = 0; i + 2 < indices.size(); i += 3)
+			{
+				for (uint32_t e = 0; e < 3; ++e)
+				{
+					const uint32_t a{ positionRemap[indices[i + e]] };
+					const uint32_t b{ positionRemap[indices[i + (e + 1) % 3]] };
+					if (a != b)
+					{
+						edges.push_back((static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b));
+					}
+				}
+			}
+			std::sort(edges.begin(), edges.end());
+			outBoundary.clear();
+			bool manifold{ true };
+			for (size_t i = 0; i < edges.size();)
+			{
+				size_t j{ i + 1 };
+				while (j < edges.size() && edges[j] == edges[i])
+				{
+					++j;
+				}
+				if (j - i == 1)
+				{
+					outBoundary.push_back(edges[i]);
+				}
+				else if (j - i > 2)
+				{
+					manifold = false;
+				}
+				i = j;
+			}
+			return manifold;
+		}
+
+		// メッシュ自体の開いた縁(LOD0 で 1 回しか使われない辺)の両端の頂点(canonical index ごとに 1)。sloppy 退避ではこの頂点も
+		// 動かさない(縁の辺が置き換わると外周の比較が成り立たない。頂点の印だけで辺を除外すると、縁の頂点どうしを結ぶ内部の辺が
+		// 消えても見逃す)。
+		[[nodiscard]] std::vector<unsigned char> BuildOpenBorderFlags(const RenderMeshData& mesh,
+			const std::vector<uint32_t>& positionRemap)
+		{
+			std::vector<unsigned char> flags(mesh.vertices.size(), 0);
+			std::vector<uint64_t> boundary{};
+			(void)PositionEdgeProfile(mesh.indices, positionRemap, boundary);
+			for (const uint64_t edge : boundary)
+			{
+				flags[static_cast<uint32_t>(edge >> 32)] = 1;
+				flags[static_cast<uint32_t>(edge & 0xFFFFFFFFu)] = 1;
+			}
+			return flags;
+		}
+
+		// 採用判定の本体(公開関数 SloppyCandidateKeepsBoundary から呼ぶ。入力の外周を再利用するために別に持つ)。
+		[[nodiscard]] bool CandidateKeepsBoundary(const std::vector<uint32_t>& candidate, const std::vector<uint32_t>& positionRemap,
+			const std::vector<uint64_t>& inputBoundary)
+		{
+			std::vector<uint64_t> candidateBoundary{};
+			return PositionEdgeProfile(candidate, positionRemap, candidateBoundary) && candidateBoundary == inputBoundary;
+		}
+
+		// sloppy 簡約への退避: 通常の簡約が目標に届かなかったグループの三角形を目標まで落とす。sloppy は疎な入力に対応しないので
+		// (全頂点を渡すと頂点数に比例して重い)グループの index を位置だけの部分集合に振り直して渡し、結果を元の番号へ戻す。
+		// ロックは Lock ビット + メッシュの開いた縁の頂点(どちらも動かない)。ただし sloppy は位相を保たない(ロックした頂点は動かないが、
+		// その間の辺が三角形ごと消えうる)ので、入力が辺多様体(辺の使用回数 ≤ 2)のときだけ試し、結果も辺多様体で、外周(位置の辺の
+		// 集合)が入力と完全に一致したときだけ採用する(違えば空を返し、呼び出し側は通常簡約の結果を残す)。外周が同じ辺多様体 = 新しい
+		// 縁(穴)が無い。折り返しは起きうるが頂点の移動は誤差の範囲。
+		// 誤差は meshopt_simplifyScale で絶対値にし、kSloppyErrorFactor 倍にして返す。
+		// 基にしたもの: meshoptimizer の demo/clusterlod.h の simplifyFallback()。
+		[[nodiscard]] float SimplifySloppyFallback(const RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+			const std::vector<unsigned char>& lock, const std::vector<uint32_t>& positionRemap,
+			const std::vector<unsigned char>& openBorder, const size_t targetIndexCount, std::vector<uint32_t>& outSimplified)
+		{
+			outSimplified.clear();
+			std::vector<uint64_t> inputBoundary{};
+			if (!PositionEdgeProfile(indices, positionRemap, inputBoundary))
+			{
+				return 0.0f; // 辺多様体でない(表裏の面・T 字)= 穴を見分けられないので退避しない
+			}
+			const float* const positions{ PositionsOf(mesh) };
+			const size_t stride{ sizeof(StaticMeshVertex) / sizeof(float) };
+			std::vector<float> subset(indices.size() * 3);
+			std::vector<unsigned char> subsetLock(indices.size(), 0);
+			std::vector<uint32_t> local(indices.size());
+			for (size_t i = 0; i < indices.size(); ++i)
+			{
+				const uint32_t v{ indices[i] };
+				subset[i * 3 + 0] = positions[v * stride + 0];
+				subset[i * 3 + 1] = positions[v * stride + 1];
+				subset[i * 3 + 2] = positions[v * stride + 2];
+				// sloppy のロックは「動かせない = 1」だけ(Protect / Priority の旗は渡さない。継ぎ目は退避では守らない。誤差 ×2 で
+				// 切り替えを遅らせる)。メッシュの開いた縁の頂点も動かさない。
+				const uint32_t canonical{ positionRemap[v] };
+				const bool locked{ (v < lock.size() && (lock[v] & meshopt_SimplifyVertex_Lock) != 0)
+					|| (canonical < openBorder.size() && openBorder[canonical] != 0) };
+				subsetLock[i] = locked ? static_cast<unsigned char>(1) : static_cast<unsigned char>(0);
+				local[i] = static_cast<uint32_t>(i);
+			}
+			float relativeError{ 0.0f };
+			const size_t resultCount{ meshopt_simplifySloppy(local.data(), local.data(), local.size(),
+				subset.data(), indices.size(), 3 * sizeof(float), subsetLock.data(), targetIndexCount, FLT_MAX, &relativeError) };
+			outSimplified.resize(resultCount);
+			for (size_t i = 0; i < resultCount; ++i)
+			{
+				outSimplified[i] = indices[local[i]];
+			}
+			if (!CandidateKeepsBoundary(outSimplified, positionRemap, inputBoundary))
+			{
+				outSimplified.clear(); // 外周が変わった(辺が消えた・新しい縁が出来た)か辺多様体でなくなった = ひび割れ・穴になるので採用しない
+				return 0.0f;
+			}
+			return relativeError * meshopt_simplifyScale(subset.data(), indices.size(), 3 * sizeof(float)) * kSloppyErrorFactor;
+		}
+		// @thirdparty End - meshoptimizer clusterlod
+
 		// このレベルのクラスタ群をグループへ分割し、DAG の 1 段を積む(currentLevel を次レベルへ差し替える)。
 		// crossSubmeshLock はサブメッシュ境界ロック(全頂点サイズ or 空)。positionRemap は UV シーム等の
 		// 重複頂点を同一視する canonical index(呼び出し側がメッシュ毎に 1 回計算)。グルーピングの隣接判定と
@@ -510,8 +688,9 @@ namespace zen
 		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
 		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel, const uint32_t memberLevel,
 			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
-			std::vector<unsigned int>& positionRemap, const ExtendedSimplifyAttributes& extendedAttributes,
-			const float simplifyMaxError, const MeshletBuildOptions& options, bool& outAnyProgress)
+			std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& openBorder,
+			const ExtendedSimplifyAttributes& extendedAttributes, const float simplifyMaxError, const MeshletBuildOptions& options,
+			bool& outAnyProgress)
 		{
 			outAnyProgress = false;
 			// Prune(非連結成分を消す)は使わない。誤差上限が無い(simplifyMaxError = FLT_MAX)ので、目標の三角形数に届くまで
@@ -656,16 +835,38 @@ namespace zen
 						lock.data(), targetIndexCount, simplifyMaxError,
 						simplifyFlags, &absoluteError) };
 					simplified.resize(resultCount);
+					// 今回の段の誤差(Docs/Design/MeshletCookQuality.md §1・§3 の式):
+					//   stepError = max(min(max(簡約の誤差, sloppy の誤差 × 2), 辺の長さの上限), 削除した部品の誤差)
+					// 辺の長さの上限は面と属性の誤差だけに掛ける(消した部品の大きさは三角形の辺とは無関係 = 下限として残す)。
+					float pruneError{ 0.0f };
 					if (simplified.size() > targetIndexCount)
 					{
-						absoluteError = std::max(absoluteError,
-							PruneFreeComponents(mesh, positionRemap, lock, targetIndexCount, simplified));
+						pruneError = PruneFreeComponents(mesh, positionRemap, lock, targetIndexCount, simplified);
+					}
+					if (options.sloppyFallback && simplified.size() > targetIndexCount)
+					{
+						// 通常の簡約(+ 自由な成分の削除)でも目標に届かない = 硬いエッジ・継ぎ目で止まっている。sloppy で目標まで落とす
+						// (誤差は ×2 で粗い段への切り替えを遅らせる)。sloppy が空(外周が変わった)や元より良くない結果を返したら通常の
+						// 簡約の結果を残す(= 既に減らせた分と誤差を捨てない)。それでも進まなければ従来どおり持ち越す。
+						std::vector<uint32_t> sloppy{};
+						const float sloppyError{ SimplifySloppyFallback(mesh, groupIndices, lock, positionRemap, openBorder,
+							targetIndexCount, sloppy) };
+						if (!sloppy.empty() && sloppy.size() < simplified.size())
+						{
+							simplified = std::move(sloppy);
+							absoluteError = std::max(absoluteError, sloppyError);
+						}
 					}
 					if (simplified.size() >= groupIndices.size())
 					{
 						carryMembers(); // 簡約が進まない = 親を付けず次の段へ持ち越す
 						continue;
 					}
+					if (kSimplifyErrorEdgeLimit > 0.0f)
+					{
+						absoluteError = std::min(absoluteError, ErrorEdgeLimit(mesh, groupIndices));
+					}
+					absoluteError = std::max(absoluteError, pruneError);
 				}
 
 				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
@@ -1083,6 +1284,13 @@ namespace zen
 		}
 	}
 
+	bool SloppyCandidateKeepsBoundary(const std::vector<uint32_t>& input, const std::vector<uint32_t>& candidate,
+		const std::vector<uint32_t>& positionRemap)
+	{
+		std::vector<uint64_t> inputBoundary{};
+		return PositionEdgeProfile(input, positionRemap, inputBoundary) && CandidateKeepsBoundary(candidate, positionRemap, inputBoundary);
+	}
+
 	void BuildMeshlets(RenderMeshData& mesh)
 	{
 		BuildMeshlets(mesh, MeshletBuildOptions{});
@@ -1156,6 +1364,9 @@ namespace zen
 			}
 		}
 		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh) };
+		// メッシュの開いた縁(sloppy 退避の外周の検査が比べない辺の印)。LOD0 から 1 回。
+		const std::vector<unsigned char> openBorder{ options.sloppyFallback ? BuildOpenBorderFlags(mesh, positionRemap)
+			: std::vector<unsigned char>{} };
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{
 			std::vector<WorkCluster> currentLevel{ std::move(submeshLevel0[s]) };
@@ -1167,7 +1378,7 @@ namespace zen
 				}
 				bool anyProgress{ false };
 				BuildDagLevel(mesh, currentLevel, level - 1, mesh.subMeshes[s].materialSlot,
-					crossSubmeshLock, positionRemap, extendedAttributes, simplifyMaxError, options, anyProgress);
+					crossSubmeshLock, positionRemap, openBorder, extendedAttributes, simplifyMaxError, options, anyProgress);
 				mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 				if (!anyProgress)
 				{
@@ -1242,7 +1453,7 @@ namespace zen
 			}
 			if (triangleCount < 16)
 			{
-				++metrics.tinyMeshletCount; // 簡約不全の兆候(Bevy 0.16 が METIS で潰した症状)
+				++metrics.tinyMeshletCount; // 簡約不全の兆候(グループ化が小さなクラスタを量産している)
 			}
 		}
 		metrics.lod0FillRate = metrics.lod0MeshletCount > 0

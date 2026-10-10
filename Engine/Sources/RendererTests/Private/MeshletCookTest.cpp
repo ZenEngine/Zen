@@ -611,10 +611,11 @@ namespace
 // 外周が簡約の前後で一致する。進まなかったクラスタをその段で根に確定させて以後の段から外すと、隣のグループが後の段で
 // 簡約されるときに共有する縁が固定されず動く(ひび割れ)。Prune(非連結成分を消す)も、誤差上限が無いと同じグループに
 // 入った離れた島を固定した縁ごと消して穴を開ける。
+// sloppy への退避(MeshletCookQuality.md §3)は位置だけで併合するのでこの領域も縮めてしまい「止まる前提」が作れない。切って試す。
 TEST(MeshletCookTest, DagKeepsBorderWithStalledRootsWatertight)
 {
 	RenderMeshData mesh{ MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true) };
-	BuildMeshlets(mesh);
+	BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false });
 	ASSERT_FALSE(mesh.dagGroups.empty());
 	// 前提: 簡約が止まって根が残るクラスタがある。
 	const MeshletDagMetrics metrics{ ComputeMeshletDagMetrics(mesh) };
@@ -675,6 +676,184 @@ TEST(MeshletCookTest, DagPrunesSmallDetachedPartsWithoutHoles)
 	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u) << "部品を消して隣と共有する縁が変わった(穴)";
 }
 
+// 継ぎ目だらけで通常の簡約が止まる領域(上のテストと同じメッシュ)は、sloppy への退避(MeshletCookQuality.md §3)で根が減る。
+// 退避はグループの外周が変わる結果(辺が消えた・穴で新しい縁が出来た・辺多様体でなくなった)を捨てるので、ひび割れも穴も出ない
+// (上のテストと同じ検査)。退避の採用判定を外すと外周の検査が落ち、退避そのものを外すと根の数の比較が落ちる。
+// 注: sloppy は位相を保たないので採用される結果は一部にとどまり、根まで縮む保証はない。
+TEST(MeshletCookTest, SloppyFallbackReducesRootsOnSeamHeavyMeshWatertight)
+{
+	RenderMeshData withoutFallback{ MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true) };
+	BuildMeshlets(withoutFallback, MeshletBuildOptions{ .sloppyFallback = false });
+	RenderMeshData mesh{ MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true) };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	const uint32_t rootsWithout{ ComputeMeshletDagMetrics(withoutFallback).rootClusterCount };
+	const uint32_t rootsWith{ ComputeMeshletDagMetrics(mesh).rootClusterCount };
+	EXPECT_LT(rootsWith, rootsWithout) << "sloppy への退避で根が減らない(退避が 1 つも採用されていない)";
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u) << "退避の結果でグループの外周が変わった(ひび割れ・穴)";
+}
+
+// 表裏を重ねた面(同じ位置に逆向きの三角形。カード状の葉・布)は辺の使用回数が 4 で、外周の比較では中の穴を見分けられない。
+// 退避はそういう入力(辺多様体でない)には掛からず、DAG は退避なしと同一になる。入力の辺多様体の検査を外すと退避が掛かって根の数が
+// 変わる(= 検出できない穴が入り得る)。
+TEST(MeshletCookTest, SloppyFallbackSkipsDoubleSidedMesh)
+{
+	const auto makeDoubleSided{ []()
+	{
+		RenderMeshData mesh{ MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true) };
+		const size_t singleSided{ mesh.indices.size() };
+		for (size_t i = 0; i + 2 < singleSided; i += 3)
+		{
+			mesh.indices.insert(mesh.indices.end(), { mesh.indices[i], mesh.indices[i + 2], mesh.indices[i + 1] });
+		}
+		mesh.subMeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
+		return mesh;
+	} };
+	RenderMeshData withoutFallback{ makeDoubleSided() };
+	BuildMeshlets(withoutFallback, MeshletBuildOptions{ .sloppyFallback = false });
+	RenderMeshData mesh{ makeDoubleSided() };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	EXPECT_EQ(ComputeMeshletDagMetrics(mesh).rootClusterCount, ComputeMeshletDagMetrics(withoutFallback).rootClusterCount)
+		<< "表裏を重ねた面に sloppy への退避が掛かった(穴を見分けられない入力)";
+	EXPECT_EQ(mesh.meshlets.size(), withoutFallback.meshlets.size());
+	EXPECT_EQ(mesh.meshletVertices, withoutFallback.meshletVertices) << "退避あり / なしで DAG が違う";
+	EXPECT_EQ(mesh.meshletTriangles, withoutFallback.meshletTriangles);
+	ASSERT_EQ(mesh.dagGroups.size(), withoutFallback.dagGroups.size());
+	for (size_t g = 0; g < mesh.dagGroups.size(); ++g)
+	{
+		EXPECT_EQ(mesh.dagGroups[g].members, withoutFallback.dagGroups[g].members) << "グループ " << g;
+		EXPECT_EQ(mesh.dagGroups[g].generated, withoutFallback.dagGroups[g].generated) << "グループ " << g;
+		EXPECT_FLOAT_EQ(mesh.dagGroups[g].error, withoutFallback.dagGroups[g].error) << "グループ " << g;
+	}
+	// 外周の食い違いの数も同じ(表裏の面では通常簡約でも 1 グループ食い違う = 退避とは別の既存の挙動。ここでは差が無いことだけを見る)。
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), CountDagGroupsWithBoundaryMismatch(withoutFallback));
+}
+
+// sloppy の採用判定そのもの(SloppyCandidateKeepsBoundary。MeshletCookQuality.md §3)に負例を直接当てる。テストの
+// CountDagGroupsWithBoundaryMismatch は開いた縁の頂点どうしの辺を比べない(通常簡約が縁をなぞって縮むのを許す)ので、
+// 「縁の頂点どうしを結ぶ内部の辺が消えた」候補はそちらでは見逃す。判定を頂点の印で除外する実装に戻すと (2) が落ちる。
+TEST(MeshletCookTest, SloppyCandidateBoundaryCheckRejectsHolesAndNonManifold)
+{
+	// 位置の代表 = 自分自身(重複頂点なし)。
+	std::vector<uint32_t> remap(16);
+	for (uint32_t i = 0; i < 16; ++i)
+	{
+		remap[i] = i;
+	}
+	// (1) 四角形 ABC + ACD(全頂点が開いた縁の上)。候補 = 同じ 2 枚 → 採用。
+	const std::vector<uint32_t> quad{ 0, 1, 2, 0, 2, 3 };
+	EXPECT_TRUE(SloppyCandidateKeepsBoundary(quad, quad, remap));
+	// (2) 片側 ACD だけ(対角線 AC = 縁の頂点どうしを結ぶ内部の辺が新しい縁になる = 穴)→ 拒否。
+	EXPECT_FALSE(SloppyCandidateKeepsBoundary(quad, std::vector<uint32_t>{ 0, 2, 3 }, remap));
+	// (3) 2×2 の格子(中央の頂点 4)を、中央を囲む 4 枚にまとめた候補 = 外周(8 辺)は同じ → 採用。縁 1 枚を落とした候補 → 拒否。
+	//     頂点: 0 1 2 / 3 4 5 / 6 7 8
+	const std::vector<uint32_t> grid{ 0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2, 3, 6, 7, 3, 7, 4, 4, 7, 8, 4, 8, 5 };
+	const std::vector<uint32_t> fan{ 0, 3, 4, 0, 4, 1, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 8, 4, 8, 5 };
+	EXPECT_TRUE(SloppyCandidateKeepsBoundary(grid, fan, remap));
+	std::vector<uint32_t> fanWithHole{ fan };
+	fanWithHole.resize(fan.size() - 3);
+	EXPECT_FALSE(SloppyCandidateKeepsBoundary(grid, fanWithHole, remap));
+	// (4) 表裏を重ねた 2×2 の格子(辺の使用回数 4 = 辺多様体でない)→ 入力の時点で拒否(候補が同一でも)。
+	std::vector<uint32_t> doubleSided{ grid };
+	for (size_t i = 0; i + 2 < grid.size(); i += 3)
+	{
+		doubleSided.insert(doubleSided.end(), { grid[i], grid[i + 2], grid[i + 1] });
+	}
+	EXPECT_FALSE(SloppyCandidateKeepsBoundary(doubleSided, doubleSided, remap));
+	// (5) 候補が辺多様体でなくなった(同じ三角形を 2 回)→ 拒否。
+	std::vector<uint32_t> folded{ fan };
+	folded.insert(folded.end(), { 0, 3, 4 });
+	folded.insert(folded.end(), { 0, 3, 4 });
+	EXPECT_FALSE(SloppyCandidateKeepsBoundary(grid, folded, remap));
+}
+
+// 削除した部品の誤差(PruneFreeComponents = 消した連結成分の半径)は辺の長さの上限で打ち消されない(MeshletCookQuality.md §1 の式の
+// 下限)。細い棒(長さ 1 m・太さ 0.1 m・10 分割・面ごとの UV = 簡約では潰れない)を小さなセル(0.05 m)の面の上に浮かべると、
+// 辺の上限(最長辺 0.14 m)より部品の半径(約 0.5 m)が大きい。棒がまるごと消えたグループの段の誤差は半径以上になる。
+// 式の max(…, 削除した部品の誤差) を外すと落ちる。
+TEST(MeshletCookTest, PrunedComponentErrorIsNotCappedByEdgeLength)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32, 0.0f) };
+	constexpr float kCell{ 0.05f };
+	for (StaticMeshVertex& v : mesh.vertices)
+	{
+		v.position[0] *= kCell;
+		v.position[2] *= kCell;
+	}
+	mesh.subMeshes.assign(1, StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+	constexpr float kRodLength{ 1.0f };
+	constexpr float kRodThickness{ 0.1f };
+	constexpr uint32_t kRodSegments{ 10 };
+	constexpr float kRodY{ 1.0f };
+	constexpr uint32_t kRodsPerAxis{ 4 };
+	for (uint32_t z = 0; z < kRodsPerAxis; ++z)
+	{
+		for (uint32_t x = 0; x < kRodsPerAxis; ++x)
+		{
+			const float ox{ 0.1f + 0.35f * static_cast<float>(x) };
+			const float oz{ 0.1f + 0.35f * static_cast<float>(z) };
+			// 4 つの側面を長さ方向に kRodSegments 分割(面ごとに UV をずらす = 継ぎ目として守られ、通常の簡約では潰れない)。
+			for (uint32_t side = 0; side < 4; ++side)
+			{
+				for (uint32_t seg = 0; seg < kRodSegments; ++seg)
+				{
+					const uint32_t base{ static_cast<uint32_t>(mesh.vertices.size()) };
+					for (uint32_t k = 0; k < 4; ++k)
+					{
+						const float along{ ox + kRodLength * static_cast<float>(seg + (k & 1u)) / static_cast<float>(kRodSegments) };
+						const float across{ ((k >> 1) != 0 ? kRodThickness : 0.0f) };
+						StaticMeshVertex v{};
+						v.position[0] = along;
+						v.position[1] = kRodY + ((side & 1u) != 0 ? across : ((side & 2u) != 0 ? kRodThickness : 0.0f));
+						v.position[2] = oz + ((side & 1u) != 0 ? ((side & 2u) != 0 ? kRodThickness : 0.0f) : across);
+						v.normal[1] = 1.0f;
+						v.uv[0] = static_cast<float>(side * kRodSegments + seg) + static_cast<float>(k & 1u);
+						v.uv[1] = static_cast<float>(k >> 1);
+						mesh.vertices.push_back(v);
+					}
+					mesh.indices.insert(mesh.indices.end(), { base, base + 1, base + 2, base + 2, base + 1, base + 3 });
+				}
+			}
+		}
+	}
+	mesh.subMeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
+	mesh.boundsMax = Vector3f{ 32.0f * kCell, kRodY + kRodThickness, 32.0f * kCell };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	const auto rodTriangles{ [&](const std::vector<uint32_t>& meshletIndices)
+	{
+		uint32_t count{ 0 };
+		for (const uint32_t m : meshletIndices)
+		{
+			for (const std::array<uint32_t, 3>& t : ExpandTriangles(mesh, mesh.meshlets[m]))
+			{
+				count += mesh.vertices[t[0]].position[1] >= kRodY ? 1u : 0u;
+			}
+		}
+		return count;
+	} };
+	uint32_t prunedGroups{ 0 };
+	for (const MeshletDagGroup& group : mesh.dagGroups)
+	{
+		const uint32_t before{ rodTriangles(group.members) };
+		const uint32_t after{ rodTriangles(group.generated) };
+		// 棒は 80 三角形(4 面 × 10 分割 × 2)。簡約で潰れないので、減るのは部品ごと消えたとき(80 の倍数)。
+		if (before == after || before - after < 80)
+		{
+			continue;
+		}
+		float maxChildError{ 0.0f };
+		for (const uint32_t member : group.members)
+		{
+			maxChildError = (std::max)(maxChildError, mesh.meshletCullInfo[member].lodError);
+		}
+		++prunedGroups;
+		EXPECT_GE(group.error - maxChildError, 0.45f) << "棒(半径 約 0.5 m)が消えたグループの段の誤差が辺の上限(0.14 m)で打ち消されている";
+	}
+	EXPECT_GT(prunedGroups, 0u) << "前提: 棒がまるごと消えたグループが無い(部品の削除が起きていない)";
+}
+
 // 法線だけで頂点が分かれたメッシュ(硬いエッジ。建物などに多い)も根まで縮む。法線の違いは継ぎ目として守らない
 // (meshopt_SimplifyPermissive)ので簡約が進む。守ると根に元の三角形がほぼ全部残り、遠景でも細かいまま描く。
 TEST(MeshletCookTest, DagConvergesOnHardEdgedMesh)
@@ -694,6 +873,59 @@ TEST(MeshletCookTest, DagConvergesOnHardEdgedMesh)
 	EXPECT_LE(ComputeMeshletDagMetrics(mesh).rootClusterCount, 8u) << "硬いエッジのメッシュが根まで縮まない";
 	EXPECT_LT(rootTriangles * 20, lod0Triangles) << "根に残る三角形が LOD0 の 5% 以上(簡約が止まっている)";
 	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u);
+}
+
+// 簡約誤差の辺の長さによる上限(Docs/Design/MeshletCookQuality.md §1): 面は平らで属性(法線)だけが暴れるメッシュでは属性の誤差が
+// 辺の長さを大きく超えるが、段の誤差(グループの誤差 − 子の最大)は「max(最短辺, 最長辺 / 2) の最大 × 1.0」で頭打ちになる。
+// 上限を外す(min を消す)と「段の誤差 ≤ 上限」が落ち、上限が効いたグループの数も検査する(上限が緩すぎて効かない設定を見逃さない)。
+TEST(MeshletCookTest, SimplifyErrorIsCappedByEdgeLength)
+{
+	RenderMeshData mesh{ MakeGridMesh(48, 48, 0.0f) };
+	constexpr float kCell{ 0.05f };
+	for (size_t i = 0; i < mesh.vertices.size(); ++i)
+	{
+		StaticMeshVertex& v{ mesh.vertices[i] };
+		v.position[0] *= kCell;
+		v.position[2] *= kCell;
+		// 頂点ごとに大きく違う法線(決定的な疑似乱数)= 属性の誤差が辺(0.05)よりずっと大きい。
+		const float a{ std::sin(static_cast<float>(i) * 12.9898f) };
+		const float b{ std::cos(static_cast<float>(i) * 78.233f) };
+		const float length{ std::sqrt(a * a + 1.0f + b * b) };
+		v.normal[0] = a / length;
+		v.normal[1] = 1.0f / length;
+		v.normal[2] = b / length;
+	}
+	mesh.boundsMax = Vector3f{ 48.0f * kCell, 0.0f, 48.0f * kCell };
+	BuildMeshlets(mesh);
+	ASSERT_FALSE(mesh.dagGroups.empty());
+	uint32_t capped{ 0 };
+	for (const MeshletDagGroup& group : mesh.dagGroups)
+	{
+		float maxChildError{ 0.0f };
+		float maxEdgeSq{ 0.0f };
+		for (const uint32_t member : group.members)
+		{
+			maxChildError = (std::max)(maxChildError, mesh.meshletCullInfo[member].lodError);
+			for (const std::array<uint32_t, 3>& triangle : ExpandTriangles(mesh, mesh.meshlets[member]))
+			{
+				const auto lengthSq = [&](const uint32_t p, const uint32_t q)
+				{
+					const float* const a{ mesh.vertices[p].position };
+					const float* const b{ mesh.vertices[q].position };
+					return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+				};
+				const float ab{ lengthSq(triangle[0], triangle[1]) };
+				const float ac{ lengthSq(triangle[0], triangle[2]) };
+				const float bc{ lengthSq(triangle[1], triangle[2]) };
+				maxEdgeSq = (std::max)(maxEdgeSq, (std::max)((std::min)((std::min)(ab, ac), bc), (std::max)((std::max)(ab, ac), bc) / 4.0f));
+			}
+		}
+		const float limit{ std::sqrt(maxEdgeSq) }; // × kSimplifyErrorEdgeLimit(1.0)
+		const float stepError{ group.error - maxChildError };
+		EXPECT_LE(stepError, limit * 1.001f + 1.0e-6f) << "段 " << group.level << " の誤差が辺の長さの上限を超える";
+		capped += stepError >= limit * 0.999f ? 1u : 0u;
+	}
+	EXPECT_GT(capped, 0u) << "前提: 上限が効いたグループが無い(属性の誤差が辺より小さい = テストの入力が弱い)";
 }
 
 namespace
