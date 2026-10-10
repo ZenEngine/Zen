@@ -3720,6 +3720,173 @@ namespace zen::test
 	}
 
 	/**
+	* 影の寄与カリング(r.Shadow.Meshlet.MinContribution。CEDEC 2025 p.120 / Jansson 2024): 投影した境界球の直径が
+	* minContributionPx(影テクセル)未満のものを描かない。
+	* (1) インスタンス単位: 大きいクアッドと極小のクアッド → 0 なら両方、1 テクセルなら極小だけ消える(一括カリングも同じ)。
+	* (2) クラスタ単位: インスタンス全体は閾値より大きく、各クラスタは閾値より小さいグリッド → インスタンスは残りクラスタは全部消える
+	*     (インスタンス単位の判定だけでは消えない = クラスタ側の判定を確かめる)。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowCullDropsClustersBelowMinContribution)
+	{
+		constexpr float kOrthoRadius{ 8.0f };
+		constexpr float kLodScale{ 64.0f / (2.0f * kOrthoRadius) }; // 影テクセル / world(64 テクセルの影マップ)
+		const Matrix44f viewProj{ MakeOrthoStandardZ(kOrthoRadius, 10.0f)
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
+		const auto makeView = [&](const float minContribution)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
+			v.orthoLod = true;
+			v.coneCullEnabled = false;
+			v.lodScale = kLodScale;
+			v.lodPixelThreshold = 0.0f; // LOD0 を描く(切り口を固定して数を比べる)
+			v.minContributionPx = minContribution;
+			return v;
+		};
+		// counters の先頭 16B({可視インスタンス, 予約スロット, 生存クラスタ, -})を読む。multi = 一括カリングで回す。
+		const auto runCull = [&](const MeshletScene& scene, const MeshletCullViewParams& view, const bool multi)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullOutputs out{};
+			if (multi)
+			{
+				MeshletCullOutputs outs[1]{};
+				cull.AddMultiViewPasses(graph, scene, Span<const MeshletCullViewParams>{ &view, 1 }, outs);
+				out = outs[0];
+			}
+			else
+			{
+				out = cull.AddPasses(graph, scene, view);
+			}
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MinContributionReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MinContributionReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData
+			{
+				RGBufferReadAccess counters{};
+			};
+			graph.AddComputePass<CopyData>(u8"MinContributionCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(out.counters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.counters), 0, 16);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			std::array<uint32_t, 4> counters{};
+			std::memcpy(counters.data(), _device->GetMappedAddress(readback), 16);
+			_device->DestroyBuffer(readback);
+			return counters;
+		};
+
+		// (1) インスタンス単位: クアッド(直径 √2 = 5.7 テクセル)と 0.02 倍のクアッド(0.11 テクセル)。
+		{
+			RenderMeshData meshData{ MakeQuadMesh() };
+			BuildMeshlets(meshData);
+			_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MinContributionQuad");
+			_uploads->Flush();
+			MeshFeature meshes{ *_device };
+			const MeshHandle big{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+			const MeshHandle tiny{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.02f, 0.02f, 0.02f }, Quaternion::Identity, Vector3f{ 3.0f, 0.0f, 0.0f })) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			const std::array<uint32_t, 4> off{ runCull(scene, makeView(0.0f), false) };
+			EXPECT_EQ(off[0], 2u) << "前提: 寄与カリング無しなら 2 インスタンスとも可視";
+			EXPECT_EQ(off[2], 2u);
+			for (const bool multi : { false, true })
+			{
+				SCOPED_TRACE(multi ? "multi-view" : "per-view");
+				const std::array<uint32_t, 4> on{ runCull(scene, makeView(1.0f), multi) };
+				EXPECT_EQ(on[0], 1u) << "1 テクセル未満のインスタンスが残った";
+				EXPECT_EQ(on[2], 1u);
+			}
+			// 透視のビューでは判定しない(光軸から外れた球の投影を距離の式で小さく見積もって落としすぎるため)。
+			MeshletCullViewParams perspective{ makeView(1.0e6f) };
+			perspective.orthoLod = false;
+			perspective.cameraPos = Vector3f{ 0.0f, 0.0f, -5.0f };
+			const std::array<uint32_t, 4> persp{ runCull(scene, perspective, false) };
+			EXPECT_EQ(persp[2], 2u) << "透視のビューで寄与カリングが効いた(平行投影だけの契約)";
+			meshes.ReleaseMesh(tiny);
+			meshes.ReleaseMesh(big);
+		}
+
+		// (2) クラスタ単位: 6.4 × 6.4 の起伏グリッド(LOD0 は約 64 クラスタ)。閾値をクラスタの最大直径とインスタンスの間に置く。
+		{
+			RenderMeshData meshData{ MakeBumpyGrid(64) };
+			// 三角形を 8×8 セルのタイル順に並べ替える(行の順のままだとクラスタがグリッドの端から端までの細長い帯になり、
+			// クラスタの直径がインスタンスと変わらない)。1 タイル = 128 三角形 = 1 クラスタ。
+			{
+				const std::vector<uint32_t> rowOrder{ meshData.indices };
+				meshData.indices.clear();
+				for (uint32_t ty = 0; ty < 8; ++ty)
+				{
+					for (uint32_t tx = 0; tx < 8; ++tx)
+					{
+						for (uint32_t y = ty * 8; y < ty * 8 + 8; ++y)
+						{
+							for (uint32_t x = tx * 8; x < tx * 8 + 8; ++x)
+							{
+								const size_t cell{ (static_cast<size_t>(y) * 64 + x) * 6 };
+								meshData.indices.insert(meshData.indices.end(), rowOrder.begin() + cell, rowOrder.begin() + cell + 6);
+							}
+						}
+					}
+				}
+			}
+			BuildMeshlets(meshData);
+			ASSERT_FALSE(meshData.meshletLods.empty());
+			const uint32_t lod0Count{ meshData.meshletLods.front().meshletCount };
+			// 閾値はインスタンスの直径より小さく、クラスタの直径(影テクセル)の並びの最大の隙間の中央に置く(境界の丸めに左右されない)。
+			// 期待値 = 直径が閾値以上のクラスタの数(残る)。
+			const float instanceDiameterLowerBound{ (meshData.boundsMax.GetX() - meshData.boundsMin.GetX()) * kLodScale };
+			std::vector<float> diameters{};
+			for (uint32_t m = 0; m < lod0Count; ++m)
+			{
+				diameters.push_back(2.0f * meshData.meshlets[m].radius * kLodScale);
+			}
+			std::sort(diameters.begin(), diameters.end());
+			float threshold{ 0.0f };
+			float bestGap{ 0.0f };
+			for (size_t i = 0; i + 1 < diameters.size(); ++i)
+			{
+				const float gap{ diameters[i + 1] - diameters[i] };
+				if (diameters[i + 1] < instanceDiameterLowerBound && gap > bestGap)
+				{
+					bestGap = gap;
+					threshold = 0.5f * (diameters[i] + diameters[i + 1]);
+				}
+			}
+			const uint32_t expectedSurvivors{ static_cast<uint32_t>(std::count_if(diameters.begin(), diameters.end(),
+				[&](const float d) { return d >= threshold; })) };
+			ASSERT_GT(bestGap, 0.05f) << "前提: クラスタの直径に隙間が無い";
+			ASSERT_LT(threshold, instanceDiameterLowerBound) << "前提: インスタンスは閾値より大きい";
+			ASSERT_LT(expectedSurvivors, lod0Count) << "前提: 閾値未満のクラスタがある";
+			_resource.Destroy(*_device); // (1) のクアッドの資源(上書きすると解放されない)
+			_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MinContributionGrid");
+			_uploads->Flush();
+			MeshFeature meshes{ *_device };
+			const MeshHandle grid{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::Identity) };
+			MeshletScene scene{ *_device };
+			scene.Update(meshes);
+			const std::array<uint32_t, 4> off{ runCull(scene, makeView(0.0f), false) };
+			EXPECT_EQ(off[2], lod0Count) << "前提: 寄与カリング無しなら LOD0 のクラスタが全部残る";
+			const std::array<uint32_t, 4> on{ runCull(scene, makeView(threshold), false) };
+			EXPECT_EQ(on[0], 1u) << "インスタンスは閾値より大きいので残る";
+			EXPECT_EQ(on[2], expectedSurvivors) << "閾値未満のクラスタが残った / 以上のクラスタが消えた(クラスタ単位の寄与カリング)";
+			meshes.ReleaseMesh(grid);
+		}
+	}
+
+	/**
 	* 一括カリング(AddMultiViewPasses)の**ハイブリッド分類**(影の SW ラスタ。r.Shadow.Meshlet.SwRaster)がビュー毎の AddPasses と
 	* バイト一致する: counters(32B。byte16 = HW 担当の数)・[HW][SW] に詰めた密リスト・HW / SW の起動引数。
 	* ビュー 0 はしきい値を大きくして全部 SW、ビュー 1 は小さくして全部 HW(両方の区画の経路を通す)。

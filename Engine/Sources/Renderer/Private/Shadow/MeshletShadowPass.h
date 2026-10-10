@@ -76,6 +76,9 @@ namespace zen
 		// カリングが投影半径 < swPixelThreshold(シャドウテクセル)のクラスタを SW 担当に振り分ける(Masked は常に HW)。
 		bool swRaster{ false };
 		float swPixelThreshold{ 8.0f }; // r.Shadow.Meshlet.SwPixelThreshold
+		// 寄与カリング(r.Shadow.Meshlet.MinContribution): 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス /
+		// クラスタを描かない(影マップの画素にほとんど寄与しない)。<=0 で無効。CSM カスケード(平行投影)だけが使う。
+		float minContributionTexels{ 0.0f };
 		MeshletStats* stats{ nullptr };  // 描画量の計数(stats.Meshlet。GBufferNode 所有。null = 数えない)
 	};
 

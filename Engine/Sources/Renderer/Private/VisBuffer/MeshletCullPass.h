@@ -87,6 +87,10 @@ namespace zen
 		// (かつてシャドウビューが Masked 入りインスタンスを除外していたが、Masked はスロット単位の分担になった =
 		// Docs/Design/MeshletShadowMasked.md §3.1)。
 		uint32_t excludeFlagsMask{ 0 };
+		// 寄与カリング: 投影した境界球の直径(lodScale 換算 = 影テクセル)がこれ未満のインスタンス / クラスタを描かない。
+		// **orthoLod のビューだけ**(透視は光軸から外れた球の投影を距離の式で小さく見積もるので判定しない)。<=0 で無効。
+		// CSM カスケードが r.Shadow.Meshlet.MinContribution を入れる(Docs/Design/ShadowContributionCulling.md)。
+		float minContributionPx{ 0.0f };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};

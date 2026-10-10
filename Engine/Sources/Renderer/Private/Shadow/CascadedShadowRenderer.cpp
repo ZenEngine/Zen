@@ -714,6 +714,7 @@ namespace zen
 		// 影 PSO の無い Masked のサブメッシュだけ CPU 側の従来経路が描く(Docs/Design/MeshletShadowMasked.md §3.1)。
 		cullView.lodPixelThreshold = meshlet.lodPixelThreshold;
 		cullView.clusterLodEnabled = meshlet.clusterLodEnabled;
+		cullView.minContributionPx = meshlet.minContributionTexels; // 寄与カリング(シャドウテクセル)
 		// r.Shadow.Meshlet.SwRaster: 投影半径(シャドウテクセル)の小さいクラスタを SW 担当へ振り分け、可視リストを
 		// [HW 担当][SW 担当] に詰める(Masked は常に HW)。履歴二相(mode 1)は詰め方が違うので対象外。
 		if (meshlet.swRaster && !meshlet.occlusionEnabled)

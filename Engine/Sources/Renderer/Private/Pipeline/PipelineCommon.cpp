@@ -32,8 +32,10 @@ namespace zen
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
-	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 0.0f,
-		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。0 = LOD0 固定(最も安全)");
+	// 既定 1 = 主ビュー(r.VisBuffer.LodPixelError 1 px)と同じ基準を影テクセルで使う。0 は c01 で影の三角形が 4.6 倍
+	// (1 億 5,480 万 vs 3,360 万)・影 34.8 → 9.9 ms(Docs/Design/MeshletShadowMasked.md §3.4)。
+	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 主ビューの 1 px と同じ基準(既定)。0 = LOD0 固定(切り分け用)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
 	CVarInt GCVarShadowMeshletSwRaster(u8"r.Shadow.Meshlet.SwRaster", 0,
@@ -41,6 +43,8 @@ namespace zen
 		u8"1=On(小さいクラスタだけ SW・大きいクラスタと Masked は HW。Docs/Design/MeshletShadowMasked.md §3.7)");
 	CVarFloat GCVarShadowMeshletSwPixelThreshold(u8"r.Shadow.Meshlet.SwPixelThreshold", 8.0f,
 		u8"影の SW ラスタへ振り分けるクラスタの投影半径の上限(シャドウテクセル)。これ未満を SW、以上を HW");
+	CVarFloat GCVarShadowMeshletMinContribution(u8"r.Shadow.Meshlet.MinContribution", 0.0f,
+		u8"影(CSM カスケード)の寄与カリング: 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス / クラスタを描かない。0 = 無効");
 	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
 		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
 		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="

@@ -240,6 +240,7 @@ namespace zen
 			meshletShadowContext.material.timeSeconds = view.TimeSeconds();
 			meshletShadowContext.swRaster = GCVarShadowMeshletSwRaster.Get() != 0;
 			meshletShadowContext.swPixelThreshold = GCVarShadowMeshletSwPixelThreshold.Get();
+			meshletShadowContext.minContributionTexels = GCVarShadowMeshletMinContribution.Get();
 			meshletShadowContext.stats = ctx.pipeline.FindNode<GBufferNode>() != nullptr ? &ctx.pipeline.FindNode<GBufferNode>()->Stats() : nullptr;
 			meshletShadowProduct.valid = true;
 		}

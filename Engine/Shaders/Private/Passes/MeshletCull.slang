@@ -110,7 +110,9 @@ struct MeshletCullConstants
     uint swDispatchArgsUav; // RW raw: uint3(SW 担当の数のグループ。2D タイル化)
 
     uint meshesSrv;         // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
-    uint _padMeshes0;
+    // 寄与カリング: 投影した境界球の直径(px。ortho は lodScale 換算 = 影テクセル)がこれ未満のインスタンス / クラスタを描かない
+    // (画素にほとんど寄与しない。<=0 で無効)。影のビューが使う。メインビューは 0。
+    float minContributionPx;
     uint _padMeshes1;
     uint _padMeshes2;
 };
@@ -242,6 +244,18 @@ float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, 
     const float radiusWorld = radiusLocal * instance.maxScale;
     return ProjectClusterErrorPx(gMeshletCull.cameraPos, gMeshletCull.lodScale,
         centerWorld, radiusWorld, errorLocal * instance.maxScale);
+}
+
+// 寄与カリング: 境界球(ワールド)の投影直径(影テクセル)が minContributionPx 未満なら true(描かない)。
+// **平行投影(orthoLod)だけ**: 直径 = 2r × lodScale は画面のどこでも厳密。透視は光軸から外れた球ほど投影が引き伸ばされ、
+// 距離で割る式では小さく見積もって落としすぎる(Docs/Design/ShadowContributionCulling.md §3)ので判定しない。
+bool BelowMinContribution(float radiusWorld)
+{
+    if (gMeshletCull.minContributionPx <= 0.0 || gMeshletCull.orthoLod == 0)
+    {
+        return false;
+    }
+    return ProjectClusterErrorOrthoPx(ResolveLodScale(), 2.0 * radiusWorld) < gMeshletCull.minContributionPx;
 }
 
 bool SphereInFrustum(float3 center, float radius)
@@ -456,6 +470,12 @@ void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     if (!SphereInFrustum(centerWorld, radiusWorld))
     {
         visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0)); // lodCount==0 = 不可視マーカー(粗い早期棄却)
+        return;
+    }
+    // 寄与カリング(インスタンス全体が小さい = どのクラスタも小さい)。クラスタの予約と判定を丸ごと省く。
+    if (BelowMinContribution(radiusWorld))
+    {
+        visibleInstances.Store4(dtid.x * 16, uint4(0, 0, 0, 0));
         return;
     }
     // occlusion は debug/二相(deferred)ではインスタンス単位で落とさない(下流の meshlet cull で判定/記録/退避する)。
@@ -709,6 +729,12 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
                     return; // この LOD レベルは cut の外(別レベルのクラスタが描く)
                 }
             }
+        }
+
+        // 寄与カリング(クラスタが小さい)。LOD の切り口とストリーミングの印の後に置く(切り口の判定は変えない)。
+        if (BelowMinContribution(radiusWorld))
+        {
+            return;
         }
 
         // occlusion は**前フレーム空間**で判定する(prev transform × prevViewProj × prev HZB)。

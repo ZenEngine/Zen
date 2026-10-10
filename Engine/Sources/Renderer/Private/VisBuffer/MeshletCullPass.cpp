@@ -278,6 +278,7 @@ namespace zen
 		// Masked 統合: 除外フラグ(シャドウビュー = hasMasked 除外)と、SW/hybrid 分類の HW 強制用の
 		// スロットテーブル。masked が無ければ hasMaskedBuckets=0 でスロットを読まない。
 		base.excludeFlagsMask = view.excludeFlagsMask;
+		base.minContributionPx = view.minContributionPx;
 		base.slotsSrv = scene.SlotsSrv();
 		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u; // TwoSided スロットはコーンで落とさない
@@ -694,6 +695,7 @@ namespace zen
 			base.lodScale = view.lodScale;
 			base.lodPixelThreshold = view.lodPixelThreshold;
 			base.excludeFlagsMask = view.excludeFlagsMask;
+			base.minContributionPx = view.minContributionPx;
 			base.slotsSrv = scene.SlotsSrv();
 			base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 			base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
