@@ -47,10 +47,10 @@ namespace zen
 	/**
 	* シャドウ用 PSO 記述へ面の扱いを設定する(CSM・スポット・ポイント・マテリアル別シャドウ PSO・メッシュレットの共通規約)。
 	*
-	* **ライト視点の基底は鏡映**: MakeLightView に渡す (right, up, back) は right × up = forward(= -back)の左手系
-	* (CSM・スポット・ポイント 6 面 = D3D キューブ面の規約とも一致)。そのため画面上の巻き順は本描画と逆になり、
-	* 非鏡映インスタンスの表面は**時計回り**(frontCounterClockwise = false)。鏡映インスタンスはさらに反転して反時計回り。
-	* ライト基底を右手系へ直すときは、ここの符号も反転すること(片面の影が「裏面だけ」になる)。
+	* **ライト視点の基底は右手系**: MakeLightView に渡す (right, up, back) は right × up = back(CSM・スポット・ポイント 6 面の
+	* すべて。基底は right = forward × seed、up = back × right の向き)。そのため画面上の巻き順は本描画と同じで、
+	* 非鏡映インスタンスの表面は**反時計回り**(frontCounterClockwise = true)。鏡映インスタンスは反転して時計回り。
+	* ライト基底の向きを変えるときは、ここの符号も反転すること(片面の影が「裏面だけ」になる)。
 	*/
 	void ApplyShadowCulling(rhi::GraphicsPipelineDesc& desc, ShadowCullVariant variant);
 	void ApplyShadowCulling(rhi::MeshPipelineDesc& desc, ShadowCullVariant variant);

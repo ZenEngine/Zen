@@ -100,8 +100,8 @@ void CsShadowCascadeFit()
     // ---- ライトの正規直交基底(CPU 版と同一のシード規則)。 ----
     const float3 lightForward = gCascadeFit.lightDirection;
     const float3 seed = (abs(lightForward.y) > 0.99) ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
-    const float3 lightRight = normalize(cross(seed, lightForward));
-    const float3 lightUp = cross(lightForward, lightRight);
+    const float3 lightRight = normalize(cross(lightForward, seed)); // right × up = back(右手系。CPU 版と同じ)
+    const float3 lightUp = cross(lightRight, lightForward);
 
     // ---- practical split + ガードカスケード(最終段 = [rangeFar, farPlane])。CPU 版と同一。 ----
     const bool useGuard = farPlane > rangeFar * 1.001;

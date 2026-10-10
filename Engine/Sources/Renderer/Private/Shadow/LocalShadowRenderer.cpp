@@ -121,8 +121,8 @@ namespace zen
 				}
 				const Vector3f forward{ direction * (1.0f / directionLength) };
 				const Vector3f seed{ (std::abs(forward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
-				const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
-				const Vector3f up{ Vector3f::Cross(forward, right) };
+				const Vector3f right{ Vector3f::Cross(forward, seed).NormalizedUnsafe() }; // right × up = back(右手系)
+				const Vector3f up{ Vector3f::Cross(right, forward) };
 				const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
 
 				// 円錐の外角ぴったりの透視(fov = 2·acos(cosOuter))。far = 減衰半径。
@@ -202,14 +202,14 @@ namespace zen
 				Vector3f up;
 				Vector3f forward;
 			};
-			// ライティング側(DeferredLighting.slang の kPointFaces)と**完全一致**させること。
+			// ライティング側(SceneLighting.slang の kPointFace*)と**完全一致**させること。各面は right × up = back(右手系)。
 			static const FaceBasis kFaces[LocalShadowOutput::kPointFaces]{
-				{ { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } },   // +X
-				{ { 0.0f, 0.0f, 1.0f },  { 0.0f, 1.0f, 0.0f }, { -1.0f, 0.0f, 0.0f } },  // -X
-				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f } },  // +Y
-				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 0.0f, 1.0f },  { 0.0f, -1.0f, 0.0f } }, // -Y
-				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, 1.0f } },  // +Z
-				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, -1.0f } }, // -Z
+				{ { 0.0f, 0.0f, 1.0f },  { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } },   // +X
+				{ { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }, { -1.0f, 0.0f, 0.0f } },  // -X
+				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f } },  // +Y
+				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f },  { 0.0f, -1.0f, 0.0f } }, // -Y
+				{ { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, 1.0f } },  // +Z
+				{ { 1.0f, 0.0f, 0.0f },  { 0.0f, 1.0f, 0.0f },  { 0.0f, 0.0f, -1.0f } }, // -Z
 			};
 
 			const Vector3f position{ pointLight.position[0], pointLight.position[1], pointLight.position[2] };

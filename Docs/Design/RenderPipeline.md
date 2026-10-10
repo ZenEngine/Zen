@@ -320,8 +320,8 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   (`MaterialProduct::flags` bit0 = TwoSided)は裏表とも落とす。以前は全キャスターを cull None で描いていたため、
   向こうを向いた片面の板(glTF TextureSettingsTest の single-sided・NegativeScaleTest の back)が影を落としていた。
 - 規約は `Renderer/Private/Shadow/ShadowDrawSupport.h` の `ApplyShadowCulling` 1 か所: 片面 = cull Back / 両面 = cull None。
-  **ライト視点の基底は鏡映**(`MakeLightView` に渡す right × up = forward。CSM・スポット・ポイント 6 面 = D3D キューブ規約)なので
-  表の判定は本描画と逆(非鏡映インスタンスは時計回りが表)。ライト基底を右手系へ直すときはここの符号も反転する。
+  **ライト視点の基底は右手系**(`MakeLightView` に渡す right × up = back。CSM・スポット・ポイント 6 面。2026-10-10 に鏡映から直した)なので
+  表の判定は本描画と同じ(非鏡映インスタンスは反時計回りが表)。ライト基底の向きを変えるときはここの符号も反転する。
 - レガシー経路: 「洗い済み」packet の `sortKey` = `ShadowCullVariant`(片面 / 片面・鏡映 / 両面)。パス側(CSM・スポット・ポイント距離)は
   3 種の共通 PSO(`ShadowPipelineSet`)を切り替える。Masked/WPO のマテリアル別シャドウ PSO も (鏡映, 両面) ごとに作る
   (`MeshMaterialBinding::shadowMirroredPipeline` / `shadowDistanceMirroredPipeline`)。

@@ -3001,7 +3001,7 @@ namespace zen::test
 		constexpr float kFarZ{ 10.0f };
 		constexpr uint32_t kResolution{ 64 };
 		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
-			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
 
 		MeshletCullViewParams cullView{};
@@ -3111,7 +3111,7 @@ namespace zen::test
 		// ライト = (0,0,5) から -Z を見る透視(標準 Z)。クアッド(コーン軸 -Z)の裏側。
 		const Vector3f lightPos{ 0.0f, 0.0f, 5.0f };
 		const Matrix44f lightViewProj{ MakePerspectiveStandardZ(1.0471976f, 0.1f, 20.0f)
-			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 				Vector3f{ 0.0f, 0.0f, 1.0f }, lightPos) };
 
 		const auto runCull = [&](const bool coneCullEnabled) -> uint32_t
@@ -3191,7 +3191,7 @@ namespace zen::test
 		constexpr uint32_t kResolution{ 64 };
 		constexpr float kOrthoRadius{ 2.0f };
 		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, 10.0f)
-			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
 
 		MeshletCullViewParams cullView{};
@@ -3291,7 +3291,7 @@ namespace zen::test
 		const auto makeLightViewProj = [&](float eyeX)
 		{
 			return MakeOrthoStandardZ(kOrthoRadius, kFarZ)
-				* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ eyeX, 0.0f, -5.0f });
 		};
 		const Matrix44f lightViewProj0{ makeLightViewProj(0.25f) };
@@ -3518,7 +3518,7 @@ namespace zen::test
 		ASSERT_GT(casterScene.VisibleMeshletCapacity(), 0u);
 
 		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
-			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
 
 		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
@@ -3641,7 +3641,7 @@ namespace zen::test
 		const auto makeView = [&](const float eyeX, const float radius)
 		{
 			const Matrix44f viewProj{ MakeOrthoStandardZ(radius, 10.0f)
-				* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ eyeX, 0.0f, -5.0f }) };
 			MeshletCullViewParams v{};
 			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
@@ -3742,7 +3742,7 @@ namespace zen::test
 		const auto makeView = [&](const float threshold)
 		{
 			const Matrix44f viewProj{ MakeOrthoStandardZ(8.0f, 10.0f)
-				* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+				* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 					Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
 			MeshletCullViewParams v{};
 			BuildMeshletShadowFrustumPlanes(viewProj, v.frustumPlanes);
@@ -3852,7 +3852,7 @@ namespace zen::test
 		constexpr uint32_t kResolution{ 64 };
 		constexpr float kOrthoRadius{ 2.0f };
 		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, 10.0f)
-			* MakeLightView(Vector3f{ 1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f },
 				Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
 		MeshletCullViewParams cullView{};
 		BuildMeshletShadowFrustumPlanes(lightViewProj, cullView.frustumPlanes);
@@ -5192,8 +5192,8 @@ namespace zen::test
 	/**
 	* 影の面の扱い(RenderPipeline.md §2-1-i): **片面は表面だけが影を落とす**・両面は裏表とも・鏡映インスタンスも同じ結果。
 	* クアッド(法線 -Z・z = 0.5)を、表側(ライト (0,0,-5) から +Z を見る)と裏側((0,0,5) から -Z を見る)から
-	* 正射影の影マップへ描き、書かれた画素数を数える。ライト基底はエンジンと同じ作り(right = cross(seed, forward)・
-	* up = cross(forward, right) = 鏡映の基底)。レガシー経路(MeshFeature の ShadowDepth packet + 共通 PSO 3 種)と
+	* 正射影の影マップへ描き、書かれた画素数を数える。ライト基底はエンジンと同じ作り(right = cross(forward, seed)・
+	* up = cross(right, forward) = right × up = back の右手系)。レガシー経路(MeshFeature の ShadowDepth packet + 共通 PSO 3 種)と
 	* メッシュレット経路(MeshletShadowPass の片面/両面 2 dispatch)の両方で同じ結果になること。
 	*/
 	TEST_F(MeshletVisBufferTest, ShadowCastsFromFrontFacesOnlyForSingleSided)
@@ -5210,8 +5210,8 @@ namespace zen::test
 		const auto lightViewProj = [&](const Vector3f& eye, const Vector3f& forward)
 		{
 			const Vector3f seed{ 0.0f, 1.0f, 0.0f };
-			const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
-			const Vector3f up{ Vector3f::Cross(forward, right) };
+			const Vector3f right{ Vector3f::Cross(forward, seed).NormalizedUnsafe() }; // エンジンと同じ右手系の基底
+			const Vector3f up{ Vector3f::Cross(right, forward) };
 			const Vector3f back{ -forward.GetX(), -forward.GetY(), -forward.GetZ() };
 			return MakeOrthoStandardZ(kOrthoRadius, kFarZ) * MakeLightView(right, up, back, eye);
 		};
@@ -5367,8 +5367,8 @@ namespace zen::test
 		{
 			const Vector3f forward{ 0.0f, 0.0f, 1.0f };
 			const Vector3f seed{ 0.0f, 1.0f, 0.0f };
-			const Vector3f right{ Vector3f::Cross(seed, forward).NormalizedUnsafe() };
-			const Vector3f up{ Vector3f::Cross(forward, right) };
+			const Vector3f right{ Vector3f::Cross(forward, seed).NormalizedUnsafe() }; // エンジンと同じ右手系の基底
+			const Vector3f up{ Vector3f::Cross(right, forward) };
 			const Vector3f back{ 0.0f, 0.0f, -1.0f };
 			_viewProj = MakeOrthoStandardZ(kOrthoRadius, kFarZ) * MakeLightView(right, up, back, Vector3f{ 0.0f, 0.0f, -5.0f });
 		}
@@ -5735,6 +5735,7 @@ namespace zen::test
 	* 影の SW ラスタ(r.Shadow.Meshlet.SwRaster。Docs/Design/MeshletShadowMasked.md §3.7)が HW の深度 PSO と同じ影を描く:
 	* 起伏のあるグリッド(64×64 画素に小さい三角形が多い)を、通常・鏡映(片面の裏表の判定)・両面(裏から照らす)で HW と SW の両方で描き、
 	* 被覆が一致し(top-left 規則・同じ固定小数点)、深度の差が深度バイアスの近似の範囲に収まること。
+	* 片面を裏から照らす場合(通常・鏡映)は HW も SW も何も描かないこと(SW が片面の裏を反転して描く誤りを検出する)。
 	* SW は 64bit アトミックを使わない(32bit の最小値)ので、64bit 非対応の GPU でも走る。
 	*/
 	TEST_F(MeshletVisBufferTest, MeshletShadowSwRasterMatchesHw)
@@ -5751,9 +5752,11 @@ namespace zen::test
 			bool mirrored;
 			bool twoSided;
 			bool flip; // 裏から照らす(両面だけが影を落とす向き)
+			bool expectCovered;
 		};
-		for (const Case c : { Case{ "front", false, false, false }, Case{ "mirrored", true, false, false },
-			Case{ "two-sided back", false, true, true } })
+		for (const Case c : { Case{ "front", false, false, false, true }, Case{ "mirrored", true, false, false, true },
+			Case{ "two-sided back", false, true, true, true }, Case{ "single-sided back", false, false, true, false },
+			Case{ "mirrored single-sided back", true, false, true, false } })
 		{
 			SCOPED_TRACE(c.name);
 			MeshMaterialBinding binding{ MakeDefaultBinding() };
@@ -5771,6 +5774,7 @@ namespace zen::test
 			meshes.ReleaseMesh(handle);
 			ASSERT_EQ(hw.size(), sw.size());
 			uint32_t hwCovered{ 0 };
+			uint32_t swCovered{ 0 };
 			uint32_t coverageMismatch{ 0 };
 			float maxDepthDiff{ 0.0f };
 			for (size_t i = 0; i < hw.size(); ++i)
@@ -5778,6 +5782,7 @@ namespace zen::test
 				const bool hwIn{ hw[i] < 1.0f };
 				const bool swIn{ sw[i] < 1.0f };
 				hwCovered += hwIn ? 1u : 0u;
+				swCovered += swIn ? 1u : 0u;
 				if (hwIn != swIn)
 				{
 					++coverageMismatch;
@@ -5787,7 +5792,15 @@ namespace zen::test
 					maxDepthDiff = (std::max)(maxDepthDiff, std::abs(hw[i] - sw[i]));
 				}
 			}
-			ASSERT_GT(hwCovered, 400u) << "HW が影を描いていない(前提が壊れている)";
+			if (c.expectCovered)
+			{
+				ASSERT_GT(hwCovered, 400u) << "HW が影を描いていない(前提が壊れている)";
+			}
+			else
+			{
+				EXPECT_EQ(hwCovered, 0u) << "HW が片面の裏から影を落とした";
+				EXPECT_EQ(swCovered, 0u) << "SW が片面の裏から影を落とした(表裏の判定・両面の反転の誤り)";
+			}
 			EXPECT_EQ(coverageMismatch, 0u) << "SW と HW の被覆が違う(面の向き・top-left 規則・投影のずれ)";
 			EXPECT_LT(maxDepthDiff, 2.0e-5f) << "SW と HW の深度(バイアス込み)が違う";
 		}

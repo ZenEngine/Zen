@@ -30,8 +30,8 @@ namespace zen
 		void ApplyShadowCullingImpl(Desc& desc, const ShadowCullVariant variant)
 		{
 			desc.raster.cullMode = variant == ShadowCullVariant::TwoSided ? rhi::CullMode::None : rhi::CullMode::Back;
-			// ライト基底が鏡映なので本描画(非鏡映 = 反時計回りが表)と逆。理由はヘッダの ApplyShadowCulling。
-			desc.raster.frontCounterClockwise = variant == ShadowCullVariant::SingleSidedMirrored;
+			// ライト基底は右手系 = 本描画と同じく非鏡映は反時計回りが表、鏡映インスタンスは巻き順が反転するので時計回り。
+			desc.raster.frontCounterClockwise = variant != ShadowCullVariant::SingleSidedMirrored;
 		}
 	}
 

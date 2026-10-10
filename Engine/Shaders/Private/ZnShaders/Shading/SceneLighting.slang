@@ -670,9 +670,9 @@ public float ComputeSpotShadow(LightingPassConstants c, SamplerState linearClamp
     return SampleShadowPcf(c.spotShadowMapIndices[lightIndex], uv, ndc.z, c.spotShadowInvResolution);
 }
 
-// ポイントシャドウの面基底(C++ ShadowRenderer の kFaces と**完全一致**。+X,-X,+Y,-Y,+Z,-Z)。
+// ポイントシャドウの面基底(C++ LocalShadowRenderer の kFaces と**完全一致**。+X,-X,+Y,-Y,+Z,-Z。right × up = back の右手系)。
 static const float3 kPointFaceRight[6] = {
-    float3(0, 0, -1), float3(0, 0, 1), float3(1, 0, 0), float3(1, 0, 0), float3(1, 0, 0), float3(-1, 0, 0) };
+    float3(0, 0, 1), float3(0, 0, -1), float3(-1, 0, 0), float3(-1, 0, 0), float3(-1, 0, 0), float3(1, 0, 0) };
 static const float3 kPointFaceUp[6] = {
     float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0) };
 static const float3 kPointFaceForward[6] = {

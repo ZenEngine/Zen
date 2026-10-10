@@ -5,7 +5,7 @@
 // 順序に依らず同じ結果)。
 //
 // HW の深度 PSO(MeshletShadowPass)と同じ規則に揃える:
-// - 面の扱い: 片面は表(影のライト基底は鏡映 = 固定小数点の符号付き面積が正)だけ、両面は両方(ApplyShadowCulling)。鏡映インスタンスは
+// - 面の扱い: 片面は表(固定小数点の符号付き面積が負 = 主ビューと同じ)だけ、両面は両方(ApplyShadowCulling)。鏡映インスタンスは
 //   添字を入れ替えて非鏡映と同じ向きにする(LoadMeshletTriangle)。
 // - 被覆: top-left 規則・24.8 固定小数点(主ビューの SW ラスタと同じ VisBufferRasterMath)。
 // - 深度: 画面で線形補間 → D32 の深度バイアス(固定 32 × 2^(三角形の最大 z の指数 − 23) + 傾き 2.5 × 最大傾き)→ [0,1] に
@@ -85,23 +85,19 @@ void RasterizeShadowTriangle(ProjectedVertex v0, ProjectedVertex v1, ProjectedVe
         return; // 画素中心を 1 つも含まない・画面外
     }
 
-    // 影の表は**符号付き面積が正**(ライト基底が鏡映なので主ビューの SW ラスタと逆。ApplyShadowCulling の
-    // frontCounterClockwise と同じ規約)。表は頂点 1↔2 を入れ替えて負の面積にそろえ、以降は主ビューと同じ top-left 規則を使う。
+    // 影の表は**符号付き面積が負**(ライト基底は右手系 = 主ビューの SW ラスタと同じ規約。ApplyShadowCulling の
+    // frontCounterClockwise = true と対)。両面の裏は頂点 1↔2 を入れ替えて表と同じ符号にそろえる。
     int64_t area2 = EdgeFixed(v0.fp, v1.fp, v2.fp);
-    if (area2 < 0 && !twoSided)
-    {
-        return; // 裏(片面)
-    }
-    if (area2 > 0)
+    if (area2 > 0 && twoSided)
     {
         const ProjectedVertex swap = v1;
         v1 = v2;
         v2 = swap;
         area2 = -area2;
     }
-    if (area2 == 0)
+    if (area2 >= 0)
     {
-        return; // 退化
+        return; // 裏(片面)or 退化
     }
     const float invArea = 1.0 / (float)area2;
 

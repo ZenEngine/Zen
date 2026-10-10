@@ -111,8 +111,8 @@ namespace zen
 		}
 		const Vector3f lightForward{ params.lightDirection * (1.0f / lightLen) };
 		const Vector3f seed{ (std::abs(lightForward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
-		const Vector3f lightRight{ Vector3f::Cross(seed, lightForward).NormalizedUnsafe() };
-		const Vector3f lightUp{ Vector3f::Cross(lightForward, lightRight) };
+		const Vector3f lightRight{ Vector3f::Cross(lightForward, seed).NormalizedUnsafe() }; // right × up = back(右手系)
+		const Vector3f lightUp{ Vector3f::Cross(lightRight, lightForward) };
 		const Vector3f lightBack{ -lightForward.GetX(), -lightForward.GetY(), -lightForward.GetZ() };
 
 		// ---- practical split scheme(log/uniform を splitLambda でブレンド)。 ----
@@ -215,8 +215,8 @@ namespace zen
 		}
 		// ライト基底(FitCascades と同じ作り方 = 同じ太陽方向なら同じ基底)。
 		const Vector3f seed{ (std::abs(lightForward.GetY()) > 0.99f) ? Vector3f{ 1.0f, 0.0f, 0.0f } : Vector3f{ 0.0f, 1.0f, 0.0f } };
-		const Vector3f lightRight{ Vector3f::Cross(seed, lightForward).NormalizedUnsafe() };
-		const Vector3f lightUp{ Vector3f::Cross(lightForward, lightRight) };
+		const Vector3f lightRight{ Vector3f::Cross(lightForward, seed).NormalizedUnsafe() }; // right × up = back(右手系)
+		const Vector3f lightUp{ Vector3f::Cross(lightRight, lightForward) };
 		const Vector3f lightBack{ -lightForward.GetX(), -lightForward.GetY(), -lightForward.GetZ() };
 
 		// ---- 受光箱: XZ はカメラ中心 ± farDistance、Y は地形 min .. 地形 max + 受光余白。 ----
