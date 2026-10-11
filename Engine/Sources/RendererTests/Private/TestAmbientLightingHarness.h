@@ -94,6 +94,11 @@ namespace zen::test
 		float skyVisibility{ 1.0f }; // 全プローブの空可視率
 		float readiness{ 1.0f };     // 全プローブの準備度(1 = 準備済み / 0 = 未更新。幾何の validity とは別)
 		float normalBias{ 0.0f };
+		float shUp{ 0.0f };          // 全プローブの SH 係数 1(Y1 の y 成分。上向きに偏った光)。0 = 一様
+		float shZz{ 0.0f };          // 全プローブの SH 係数 6(Y2 の 3z²−1。上下の平均では打ち消されない成分)
+		float skyShZz{ 0.0f };       // 空 SH の係数 6(同上)
+		// x > wallX のプローブは「全方向のすぐ近くに面がある」深度モーメント(平均 1/16)= 外の点からは壁越し。既定 = 壁なし
+		float wallX{ 1.0e9f };
 	};
 
 	enum class HarnessInit : uint8_t
@@ -108,6 +113,7 @@ namespace zen::test
 	public:
 		static constexpr const char* kProbeEntry{ "CsReflectionProbeTestEvaluate" };
 		static constexpr const char* kGiEntry{ "CsGiVolumeTestEvaluate" };
+		static constexpr const char* kGiIsotropicEntry{ "CsGiVolumeIsotropicTestEvaluate" };
 
 		[[nodiscard]] HarnessInit Init()
 		{
@@ -121,7 +127,7 @@ namespace zen::test
 			_pool = std::make_unique<RenderGraphResourcePool>(*_device);
 			_shaders = std::make_unique<ShaderLibrary>();
 			_psoCache = std::make_unique<PsoCache>(*_device);
-			for (const char* entry : { kProbeEntry, kGiEntry })
+			for (const char* entry : { kProbeEntry, kGiEntry, kGiIsotropicEntry })
 			{
 				rhi::ComputePipelineDesc desc{};
 				desc.computeShader = _shaders->GetBytecode("Passes.AmbientLightingTest", entry);
@@ -218,10 +224,11 @@ namespace zen::test
 		/**
 		* GI プローブボリュームと空 SH(skyIrradiance < 0 = 空 SH 無し)を置いて EvaluateAmbientDiffuseBase を評価する。
 		* first = (放射照度, 空可視率)、second.x = GI の重み。irradianceAt(x, y, z) = その位置のプローブの一様な放射照度。
+		* entry = kGiIsotropicEntry ならフォグの EvaluateAmbientIsotropicRadiance(first = 立体角平均の放射輝度)。
 		*/
 		template <class IrradianceAt>
 		[[nodiscard]] std::vector<AmbientResult> EvaluateGiVolume(const GiVolumeSpec& spec, IrradianceAt irradianceAt,
-			const float skyIrradiance, const std::vector<AmbientSample>& samples)
+			const float skyIrradiance, const std::vector<AmbientSample>& samples, const char* const entry = kGiEntry)
 		{
 			constexpr float kY0{ 0.282095f };
 			constexpr uint32_t kRecordBytes{ 416 };
@@ -256,12 +263,20 @@ namespace zen::test
 									const float e{ irradianceAt(bo[0] + spacing * static_cast<float>(i),
 										bo[1] + spacing * static_cast<float>(j), bo[2] + spacing * static_cast<float>(k)) };
 									const float l0[4]{ e / kY0, e / kY0, e / kY0, 0.0f };
-									std::memcpy(record, l0, sizeof(l0));                        // SH9 の L0(他の係数 0)
+									std::memcpy(record, l0, sizeof(l0));                        // SH9 の L0
+									const float l1y[3]{ spec.shUp, spec.shUp, spec.shUp };
+									std::memcpy(record + 16, l1y, sizeof(l1y));                 // SH9 の係数 1(y)
+									const float l2zz[3]{ spec.shZz, spec.shZz, spec.shZz };
+									std::memcpy(record + 96, l2zz, sizeof(l2zz));               // SH9 の係数 6(3z²−1)。他の係数 0
 									std::memcpy(record + 60, &spec.readiness, sizeof(float));   // SH[3].w = 準備度(1 = 準備済み)
 									std::memcpy(record + 144, &spec.validity, sizeof(float));
 									std::memcpy(record + 148, &spec.skyVisibility, sizeof(float));
-									// +152 virtual offset = 0(half3 の 0)。+160 深度モーメント: 平均 1・平均² 1 = 遮蔽なし(distNorm ≤ 1)
-									const uint32_t moments{ static_cast<uint32_t>(kHalfOne) | (static_cast<uint32_t>(kHalfOne) << 16) };
+									// +152 virtual offset = 0(half3 の 0)。+160 深度モーメント: 平均 1・平均² 1 = 遮蔽なし(distNorm ≤ 1)。
+									// 壁の向こう(x > wallX)は平均 1/16・平均² 1/256(half 0x2C00 / 0x1C00)= 少し離れた点から見ると遮蔽
+									const bool walled{ bo[0] + spacing * static_cast<float>(i) > spec.wallX };
+									const uint32_t mean{ walled ? 0x2C00u : static_cast<uint32_t>(kHalfOne) };
+									const uint32_t meanSq{ walled ? 0x1C00u : static_cast<uint32_t>(kHalfOne) };
+									const uint32_t moments{ mean | (meanSq << 16) };
 									for (uint32_t t = 0; t < 64; ++t) { std::memcpy(record + 160 + t * 4, &moments, 4); }
 								}
 							}
@@ -284,19 +299,25 @@ namespace zen::test
 			l.probeNormalBiasWs = spec.normalBias;
 			if (skyIrradiance >= 0.0f)
 			{
-				l.skyIrradianceShIndex = CreateUniformShSrv(skyIrradiance);
+				l.skyIrradianceShIndex = CreateUniformShSrv(skyIrradiance, spec.skyShZz);
 			}
-			return Run(kGiEntry, constants, samples);
+			return Run(entry, constants, samples);
 		}
 
-		/** 一様な放射照度 E の SH9(float4 × 9。cosine 畳み込み+1/π 込みの契約 = L0 だけ E / Y0)。 */
-		[[nodiscard]] uint32_t CreateUniformShSrv(const float irradiance)
+		/**
+		* 一様な放射照度 E の SH9(float4 × 9。cosine 畳み込み+1/π 込みの契約 = L0 だけ E / Y0)。
+		* zz = 係数 6(3z²−1)の値(0 = 一様)。
+		*/
+		[[nodiscard]] uint32_t CreateUniformShSrv(const float irradiance, const float zz = 0.0f)
 		{
 			constexpr float kY0{ 0.282095f };
 			float coefficients[9 * 4]{};
 			coefficients[0] = irradiance / kY0;
 			coefficients[1] = irradiance / kY0;
 			coefficients[2] = irradiance / kY0;
+			coefficients[6 * 4 + 0] = zz;
+			coefficients[6 * 4 + 1] = zz;
+			coefficients[6 * 4 + 2] = zz;
 			return UploadRaw(coefficients, sizeof(coefficients), u8"AmbientTestSh");
 		}
 

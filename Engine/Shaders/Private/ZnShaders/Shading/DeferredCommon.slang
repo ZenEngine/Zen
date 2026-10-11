@@ -342,11 +342,42 @@ public float3 SampleProbeVolumeAdaptive(
     float3 worldPos, float3 n, float3 viewDir, float normalBiasWs,
     out float outWeight, out float outSkyVisibility)
 {
+    return SampleProbeVolumeCore(indexGridIndex, indexGridOffsetBytes, brickMetaIndex, brickMetaOffsetBytes, poolIndex,
+        gridOriginWs, cellSizeWs, cellCounts, worldPos, n, viewDir, normalBiasWs, false, outWeight, outSkyVisibility);
+}
+
+/**
+* 適応プローブボリュームの立体角平均の放射輝度(参加媒質の等方 in-scatter 用。IsotropicRadianceSh のボリューム版)。
+* 面が無い点(froxel)を引くので、法線・視線のバイアスと裏面の重みは使わない。validity・Chebyshev・準備度・境界フェードは
+* SampleProbeVolumeAdaptive と同じ。outWeight = 0 なら呼び出し側が空(IsotropicRadianceSh)へフォールバックする。
+*/
+public float3 SampleProbeVolumeIsotropic(
+    uint indexGridIndex, uint indexGridOffsetBytes,
+    uint brickMetaIndex, uint brickMetaOffsetBytes,
+    uint poolIndex,
+    float3 gridOriginWs, float cellSizeWs, uint3 cellCounts,
+    float3 worldPos, out float outWeight)
+{
+    float skyVisibilityUnused;
+    const float3 zero = float3(0.0, 0.0, 0.0);
+    return SampleProbeVolumeCore(indexGridIndex, indexGridOffsetBytes, brickMetaIndex, brickMetaOffsetBytes, poolIndex,
+        gridOriginWs, cellSizeWs, cellCounts, worldPos, zero, zero, 0.0, true, outWeight, skyVisibilityUnused);
+}
+
+// isotropic = true: 面の無い点。バイアスと裏面の重みを使わず、各プローブは放射照度ではなく立体角平均の放射輝度を返す。
+float3 SampleProbeVolumeCore(
+    uint indexGridIndex, uint indexGridOffsetBytes,
+    uint brickMetaIndex, uint brickMetaOffsetBytes,
+    uint poolIndex,
+    float3 gridOriginWs, float cellSizeWs, uint3 cellCounts,
+    float3 worldPos, float3 n, float3 viewDir, float normalBiasWs, bool isotropic,
+    out float outWeight, out float outSkyVisibility)
+{
     outWeight = 0.0;
     outSkyVisibility = 1.0;
     // シェード点バイアスは法線 2 : 視線 8(DDGI 標準)。法線だけだと掠め視線でバイアス点が面上に
     // 残り、Chebyshev の distNorm ≈ mean のノイズ境界でアクネ状の暗斑が出る。viewDir = 面→カメラ。
-    const float3 biased = worldPos + (n * 0.2 + viewDir * 0.8) * normalBiasWs;
+    const float3 biased = isotropic ? worldPos : worldPos + (n * 0.2 + viewDir * 0.8) * normalBiasWs;
     const float3 local = (biased - gridOriginWs) / cellSizeWs; // セル座標
 
     // 境界フェード: 格子端の半セルで 1→0(外は 0)。smoothstep = 両端で傾き 0(線形だと GI の効く範囲の縁で明るさの
@@ -407,7 +438,8 @@ public float3 SampleProbeVolumeAdaptive(
         }
 
         // 面の裏側にあるプローブを減衰(DDGI のスムーズ裏面重み)。薄壁の反対側のプローブは
-        // validity も Chebyshev も通り得るため、この方向項が薄物リークの主防壁になる。
+        // validity も Chebyshev も通り得るため、この方向項が薄物リークの主防壁になる。面の無い点(isotropic)には裏が無い。
+        if (!isotropic)
         {
             const uint2 packedOffsetDir = pool.Load2(byteAddress + 152);
             const float3 probeOffsetDir = float3(
@@ -464,7 +496,7 @@ public float3 SampleProbeVolumeAdaptive(
         geometricWeight += w;
         w *= saturate(asfloat(pool.Load(byteAddress + 60)));
 
-        irradiance += w * EvaluateIrradianceShAt(poolIndex, byteAddress, n);
+        irradiance += w * (isotropic ? IsotropicRadianceShAt(poolIndex, byteAddress) : EvaluateIrradianceShAt(poolIndex, byteAddress, n));
         skyVisibility += w * asfloat(pool.Load(byteAddress + 148));
         totalWeight += w;
     }

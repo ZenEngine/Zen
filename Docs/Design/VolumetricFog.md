@@ -31,7 +31,7 @@
      `σt = globalDensity · exp(−heightFalloff · (y − baseHeight))`(高さフォグ)+ Σ 局所ボリューム(箱。境界フェード)
      × オプションの 3D ノイズ(風で移流)。出力 = FogMaterial。
   2. `CsFogScatter`: 太陽(`ComputeSunShadow` = 不透明と同じ CSM + SDSM フィット、× `SampleCloudShadow`、× 大気透過率)
-     × HG(g)、スカイ環境光(SH0 相当 × 等方位相)、ローカルライト(`ComputeClusterIndex` で froxel の属する
+     × HG(g)、環境光(立体角平均の放射輝度 × 等方位相。GI ボリューム内は `SampleProbeVolumeIsotropic` でその場の照度場、範囲外・無効プローブは空 SH の `IsotropicRadianceSh` へ連続に移る)、ローカルライト(`ComputeClusterIndex` で froxel の属する
      クラスタのリストを走査。距離減衰 × 円錐 × 影 × HG)。**時間再投影**: froxel 中心を `prevViewProj` で前フレームへ
      戻し、履歴を trilinear で読んで 0.9 ブレンド(画面外・深度範囲外は棄却)。出力 = FogScattering。
   3. `CsFogIntegrate`: xy 列ごとに z を前から後ろへ走査。スライス長 d、σt、L から Frostbite の解析積分

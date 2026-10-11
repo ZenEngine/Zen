@@ -1,4 +1,4 @@
-// テスト専用(RendererTests の ReflectionProbeComposition / GiProbeVolumeSampling)。環境光の共有関数(SceneLighting)を、
+// テスト専用(RendererTests の ReflectionProbeComposition / GiProbeVolumeSampling / GiProbeVolumeIsotropic)。環境光の共有関数(SceneLighting)を、
 // 手で置いたプローブレコード・GI ボリューム(格子・ブリック・プール)・入力の並びで評価する。
 // 1 スレッド = 1 標本(位置・法線・方向・粗さ・GI の重み・空可視率)。参照されない限り PSO 化されない。
 import ZnShaders.Shading.SceneLighting;
@@ -85,4 +85,20 @@ void CsGiVolumeTestEvaluate(uint3 dtid : SV_DispatchThreadID)
     const float3 irradiance = EvaluateAmbientDiffuseBase(gAmbientLightingTest.lighting, s.position, s.normal, s.direction,
         skyVisibility, giVolumeWeight);
     StoreTestResult(dtid.x, float4(irradiance, skyVisibility), float4(giVolumeWeight, 0.0, 0.0, 0.0));
+}
+
+// フォグの環境光(EvaluateAmbientIsotropicRadiance = GI ボリューム → 空 SH → 0。面を持たない点)。
+// 出力 = (立体角平均の放射輝度, 0) / (GI の重み, 0, 0, 0)。法線・方向は使わない(読んでも結果に効かないことをテストが見る)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsGiVolumeIsotropicTestEvaluate(uint3 dtid : SV_DispatchThreadID)
+{
+    if (dtid.x >= gAmbientLightingTest.count)
+    {
+        return;
+    }
+    const TestSample s = LoadTestSample(dtid.x);
+    float giVolumeWeight;
+    const float3 radiance = EvaluateAmbientIsotropicRadiance(gAmbientLightingTest.lighting, s.position, giVolumeWeight);
+    StoreTestResult(dtid.x, float4(radiance, 0.0), float4(giVolumeWeight, 0.0, 0.0, 0.0));
 }

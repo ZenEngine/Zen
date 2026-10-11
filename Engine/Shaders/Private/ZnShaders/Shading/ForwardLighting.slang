@@ -2,6 +2,7 @@
 // - ForwardSurfaceRadiance: 半透明メッシュ。遅延ライティングと**同じ共有部品**(SceneLighting の環境光・平行光・ローカルライト)で
 //   不透明と同じ式の出射放射輝度を返す(鏡面・環境反射・ローカルライトの影込み)。
 // - ForwardDiffuseIrradiance: エフェクトの粒。拡散の放射照度だけ(albedo に掛ける値。1/π 込み。粒は拡散体の近似)。
+//   環境光は遅延と同じ EvaluateAmbientDiffuseBase(GI ボリューム → 空 SH)。
 // cbuffer は持たない(呼び側が b2 のネストから LightingPassConstants を渡す。サンプラも呼び側 = 同一レジスタの二重宣言を避ける)。
 module "ZnShaders.Shading.ForwardLighting";
 __exported import ZnShaders.Shading.SceneLighting; // LightingPassConstants を使う側へ再公開
@@ -36,18 +37,18 @@ float3 ForwardSpotLightIrradiance(LightingPassConstants c, uint lightIndex, floa
 }
 
 /**
-* 拡散の放射照度: 太陽(CSM + 雲影)+ スカイ SH + ローカルライト(クラスタ。影なし)。
+* 拡散の放射照度: 太陽(CSM + 雲影)+ 環境光(GI ボリューム → 空 SH)+ ローカルライト(クラスタ。影なし)。
 * deviceDepth / pixel = その点のスクリーン位置(カスケードの選択・ディザ・クラスタ索引に使う)。
 * onScreen = pixel が画面内か(外ならクラスタを引かず全灯を回す = 粒ごとの照明で画面外の粒に使う)。
 */
 public float3 ForwardDiffuseIrradiance(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N,
     float deviceDepth, float2 pixel, bool onScreen)
 {
-    float3 irradiance = float3(0.0, 0.0, 0.0);
-    if (c.skyIrradianceShIndex != kInvalidResourceIndex)
-    {
-        irradiance += EvaluateIrradianceSh(c.skyIrradianceShIndex, N); // cosine 畳み込み + 1/π 込み
-    }
+    // 環境光は遅延・半透明と同じ拡散の基底(cosine 畳み込み + 1/π 込み)。粒は面を持たないので、プローブを引く点の
+    // バイアスは法線方向だけにする(視線の代わりに N を渡す。粒ごとの照明の N はカメラ向き)。
+    float skyVisibilityUnused;
+    float giVolumeWeightUnused;
+    float3 irradiance = EvaluateAmbientDiffuseBase(c, worldPos, N, N, skyVisibilityUnused, giVolumeWeightUnused);
     if (c.directionalLightBufferIndex != kInvalidResourceIndex && c.directionalLightCount > 0u)
     {
         const GpuDirectionalLight sun = LoadDirectionalLight(c.directionalLightBufferIndex, 0u);

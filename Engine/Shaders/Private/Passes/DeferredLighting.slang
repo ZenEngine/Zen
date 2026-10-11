@@ -271,6 +271,7 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
     const bool dropIndirect = debugLighting == kDebugLightingDirectOnly;
     const float3 ambient = dropIndirect ? float3(0.0, 0.0, 0.0)
         : ((diffuseIbl + specularIbl) * coatBaseAttenuation + coatSpecularIbl) * aoVisibility;
+    float3 foliageAmbient = float3(0.0, 0.0, 0.0); // 葉の環境光の透過(下で求める。Direct Only では 0)
     if (!dropIndirect)
     {
         sssIrradiance += ambientDiffuseIrradiance * aoVisibility; // 肌: 環境拡散もぼかし対象(非肌では捨てる)
@@ -286,9 +287,19 @@ float4 PsDeferredLighting(FullscreenVsOut input) : SV_Target0
             sssIrradiance += backIrradiance * BurleyTransmittance(pinThicknessWs, skin.diffusionDistanceWs) * skin.transmissionTint
                 * (skin.transmissionScale * gLightingConstants.sssAmbientTransmission * aoVisibility);
         }
+        // 葉の環境光の透過: 直接光(FoliageTransmission)と同じく裏から抜ける光を、拡散の環境光を裏側(−N)で引いて足す。
+        // 葉は薄いので、引く点は面の裏側へ押し出す(視線も裏返す = −N と −V でバイアス)。AO は表側の値を流用する。
+        if (isFoliage && foliageTranslucency > 0.0)
+        {
+            float backSkyVisibility;
+            float backGiVolumeWeight;
+            const float3 backIrradiance = EvaluateAmbientDiffuseBase(gLightingConstants, worldPos, -N, -viewDir,
+                backSkyVisibility, backGiVolumeWeight);
+            foliageAmbient = FoliageAmbientTransmission(foliageTranslucency, baseColor, backIrradiance) * aoVisibility;
+        }
     }
 
-    float3 lit = ambient;
+    float3 lit = ambient + foliageAmbient;
     float2 sunThicknessDebug = float2(0.0, 0.0); // x = 厚み [m] / y = 情報あり
 
     // ---- 平行光源(太陽)。件数が少ないのでクラスタ化しない(従来どおり全件ブルート)。 ----

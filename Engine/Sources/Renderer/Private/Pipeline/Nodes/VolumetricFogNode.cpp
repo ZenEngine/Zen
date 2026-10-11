@@ -42,6 +42,7 @@ namespace zen
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<ShadowMapsProduct>().Requires<SunTransmittanceProduct>()
 			.Requires<ClusterGridProduct>().Requires<LightInputsProduct>()
 			.Optional<CloudShadowProduct>().Optional<PathTracerStateProduct>()
+			.Optional<ProbeBakeProduct>() /* GI プローブボリューム(環境光の in-scatter。VolumetricFog.md) */
 			.Modifies<SceneColorProduct>().Produces<FogVolumeProduct>(RenderProductPhase::ViewPrepare);
 	}
 
@@ -90,6 +91,7 @@ namespace zen
 		const CloudShadowMapOutput cloudShadowProduct{ OptionalProduct<CloudShadowProduct>(ctx) };
 		const FogVolumeProduct::Type fogVolume{ OptionalProduct<FogVolumeProduct>(ctx) };
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
+		const ProbeVolumeLightingParams probeParams{ MakeProbeVolumeLightingParams(OptionalProduct<ProbeBakeProduct>(ctx).volume) };
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
 		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
 		CascadedShadowRenderer* const shadowRenderer{ shadowMaps.csmRenderer };
@@ -265,7 +267,7 @@ namespace zen
 			},
 			[device, viewConstantsVa, base, pipeline = _volumetricFogPass->ScatterPipeline(), gridX, gridY,
 				pointLights, spotLights, directionalLights, cloudShadow, sunShadow, localShadow, shadowParams, clusterGrid,
-				sunTransmittance = sunTransmittance.camera, skyIrradianceShSrv](
+				sunTransmittance = sunTransmittance.camera, skyIrradianceShSrv, probeParams](
 				const RenderGraphRegistry& registry, const ScatterData& data, rhi::CommandContext& commandContext) mutable
 			{
 				shadergen::gLightingConstantsCB lighting{};
@@ -288,9 +290,7 @@ namespace zen
 				lighting.clusterProbeCountIndex = rhi::InvalidBindlessIndex;
 				lighting.clusterProbeIndicesIndex = rhi::InvalidBindlessIndex;
 				lighting.ssrReflectionIndex = rhi::InvalidBindlessIndex;
-				lighting.probeIndexGridIndex = rhi::InvalidBindlessIndex;
-				lighting.probeBrickMetaIndex = rhi::InvalidBindlessIndex;
-				lighting.probePoolIndex = rhi::InvalidBindlessIndex;
+				FillProbeVolumeLightingConstants(lighting, probeParams); // 無効 = 未ベイク(空 SH のまま)
 				lighting.directionalLightBufferIndex = directionalLights != nullptr ? directionalLights->BufferSrv() : rhi::InvalidBindlessIndex;
 				lighting.directionalLightCount = directionalLights != nullptr ? directionalLights->LightCount() : 0u;
 				lighting.sunTransmittance = sunTransmittance;

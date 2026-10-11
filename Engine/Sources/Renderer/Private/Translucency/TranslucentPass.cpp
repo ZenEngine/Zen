@@ -33,7 +33,7 @@ namespace zen
 		const TranslucentLightingInputs& lighting, const TranslucentLightingReads& reads, const RenderGraphRegistry& registry)
 	{
 		// G-Buffer / SSAO / SSR / 肌は forward では使わない = 無効 index。環境光(空 SH・プリフィルタ・LUT・反射プローブ・GI)は
-		// 半透明メッシュの ForwardSurfaceRadiance が遅延と同じ式で読む(粒子の ForwardDiffuseIrradiance は空 SH だけ読む)。
+		// 半透明メッシュの ForwardSurfaceRadiance が遅延と同じ式で読む(粒子・髪は拡散の基底 = GI ボリューム → 空 SH だけ読む)。
 	light.baseColorIndex = rhi::InvalidBindlessIndex;
 	light.normalIndex = rhi::InvalidBindlessIndex;
 	light.rmIndex = rhi::InvalidBindlessIndex;

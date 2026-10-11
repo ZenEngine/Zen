@@ -324,7 +324,7 @@ RenderGraph 上のパス列(1 つの Effect の compute を 1 本の連鎖とし
     = 波紋・航跡(GDC 2023 Photon Water の displacement particles)。半径 = Size.x × SizeScale / 2、振幅 = Color.a × amplitude。
     マテリアル・ソート・ライティングは使わない。詳細 = River.md §11。
   - **ライティングを受ける粒(2026-09-27・Renderer.Lighting)**: どの Kind でも `Lighting` = **PerParticle / PerPixel** を選ぶと、粒の色を
-    **反射率**として太陽(CSM + 雲影)+ スカイ SH + ローカルライト(クラスタ。影なし)の拡散(wrap 付き Lambert / π)で照らし、シーンの
+    **反射率**として太陽(CSM + 雲影)+ 環境光(GI ボリューム → 空 SH)+ ローカルライト(クラスタ。影なし)の拡散(wrap 付き Lambert / π)で照らし、シーンの
     放射輝度で書く(共通関数 `ZnShaders.Shading.ForwardLighting` の `ForwardDiffuseIrradiance`)。鏡面は持たない。
     - **PerParticle(煙の既定に推奨)**: Evaluate の後の固定カーネル `CsEffectLightParticles` が粒の中心 1 点で照明を計算し、表示属性
       **LitColor**(= Color × 放射照度。Part に PerParticle の Renderer があるときだけ表示 SoA に載る)へ書く。描画は LitColor を

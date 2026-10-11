@@ -13,6 +13,7 @@
 //   2. ブリックの境界をまたいでも値が飛ばず、プローブ間隔ごとの段々(テラス)にならない
 //   3. ボリュームの外側の境界(空 SH へのフェード)に段・逆転・傾きの折れ(マッハバンド)が無い
 //   4. 全プローブが無効(壁の中)なら空 SH へ戻る(重み 0)
+//   5. フォグの環境光(EvaluateAmbientIsotropicRadiance): 立体角平均の放射輝度 = L0 だけ。法線に依らず、範囲外・無効・未準備は空へ戻る
 namespace zen::test
 {
 	namespace
@@ -240,6 +241,117 @@ namespace zen::test
 				previousWeight[i] = r[i].second[0];
 			}
 		}
+		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
+	}
+
+	// フォグの環境光(面を持たない点。VolumetricFog の CsFogScatter が使う)。プローブは上向きに偏った光(SH 係数 1)と、
+	// 上下の平均では打ち消されない L2 の成分(係数 6 = 3z²−1)を持つ: 面の拡散の基底は法線で値が変わる(前提の確認)が、
+	// フォグの等方の入力は L0 = 立体角平均だけで、法線・視線に依らない(旧方式の「上下の放射照度の平均」なら 1 − 0.315 × 0.5)。
+	TEST(GiProbeVolumeIsotropic, UsesSolidAngleAverageAndIgnoresNormal)
+	{
+		AmbientLightingHarness harness{};
+		const HarnessInit init{ InitOrReport(harness) };
+		if (init == HarnessInit::NoDevice)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		GiVolumeSpec spec{ MakeVolume() };
+		spec.shUp = 0.5f;
+		spec.shZz = 0.5f;
+		const auto uniform = [](const float, const float, const float) { return 1.0f; };
+		const std::vector<AmbientSample> samples{ MakeAmbientSample(3.0f, 3.0f, 3.0f, 0, 1, 0), MakeAmbientSample(3.0f, 3.0f, 3.0f, 0, -1, 0),
+			MakeAmbientSample(3.0f, 3.0f, 3.0f, 1, 0, 0) };
+		const std::vector<AmbientResult> surface{ harness.EvaluateGiVolume(spec, uniform, 0.2f, samples) };
+		ASSERT_EQ(surface.size(), samples.size());
+		EXPECT_GT(surface[0].first[0] - surface[1].first[0], 0.4f) << "前提: 面の基底は上向きの法線で明るく、下向きで暗い";
+		const std::vector<AmbientResult> fog{ harness.EvaluateGiVolume(spec, uniform, 0.2f, samples, AmbientLightingHarness::kGiIsotropicEntry) };
+		ASSERT_EQ(fog.size(), samples.size());
+		for (const AmbientResult& v : fog)
+		{
+			EXPECT_NEAR(v.first[0], 1.0f, 2.0e-3f) << "フォグの環境光 = プローブの立体角平均(L0 × Y0)。法線に依らない";
+			EXPECT_NEAR(v.second[0], 1.0f, 1.0e-3f) << "ボリュームの中ほどでは GI の重み 1";
+		}
+		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
+	}
+
+	// 範囲外・全プローブ無効・未準備では空(IsotropicRadianceSh)へ戻り、空も無ければ 0。準備度の途中は空と GI の間を連続に補間する。
+	TEST(GiProbeVolumeIsotropic, FallsBackToSkyOutsideInvalidOrUnready)
+	{
+		AmbientLightingHarness harness{};
+		const HarnessInit init{ InitOrReport(harness) };
+		if (init == HarnessInit::NoDevice)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		const auto uniform = [](const float, const float, const float) { return 1.0f; };
+		const char* const fogEntry{ AmbientLightingHarness::kGiIsotropicEntry };
+		const float kSky{ 0.2f };
+		{
+			// 空 SH にも上下の平均では消えない L2 の成分を入れる(空の等方の入力 = L0 だけ = 0.2)。
+			GiVolumeSpec spec{ MakeVolume() };
+			spec.skyShZz = 0.5f;
+			const std::vector<AmbientSample> outside{ MakeAmbientSample(-4.0f, 3.0f, 3.0f, 0, 1, 0), MakeAmbientSample(3.0f, 9.0f, 3.0f, 0, 1, 0) };
+			for (const AmbientResult& v : harness.EvaluateGiVolume(spec, uniform, kSky, outside, fogEntry))
+			{
+				EXPECT_NEAR(v.first[0], kSky, 2.0e-3f) << "ボリュームの外は空の立体角平均(L0 × Y0)";
+				EXPECT_EQ(v.second[0], 0.0f);
+			}
+		}
+		const std::vector<AmbientSample> center{ MakeAmbientSample(3.0f, 3.0f, 3.0f, 0, 1, 0) };
+		{
+			GiVolumeSpec spec{ MakeVolume() };
+			spec.validity = 0.0f;
+			const std::vector<AmbientResult> r{ harness.EvaluateGiVolume(spec, uniform, kSky, center, fogEntry) };
+			ASSERT_EQ(r.size(), 1u);
+			EXPECT_NEAR(r[0].first[0], kSky, 2.0e-3f) << "全プローブが壁の中なら空";
+			EXPECT_EQ(r[0].second[0], 0.0f);
+			const std::vector<AmbientResult> noSky{ harness.EvaluateGiVolume(spec, uniform, -1.0f, center, fogEntry) };
+			ASSERT_EQ(noSky.size(), 1u);
+			EXPECT_EQ(noSky[0].first[0], 0.0f) << "空も GI も無ければ 0";
+		}
+		for (const float readiness : { 0.0f, 0.5f, 1.0f })
+		{
+			GiVolumeSpec spec{ MakeVolume() };
+			spec.readiness = readiness;
+			const std::vector<AmbientResult> r{ harness.EvaluateGiVolume(spec, uniform, kSky, center, fogEntry) };
+			ASSERT_EQ(r.size(), 1u);
+			EXPECT_NEAR(r[0].second[0], readiness, 2.0e-3f) << "GI の重みが準備度に比例していない(readiness = " << readiness << ")";
+			EXPECT_NEAR(r[0].first[0], kSky + (1.0f - kSky) * readiness, 4.0e-3f)
+				<< "空(0.2)と GI(1.0)の間を準備度で連続に補間していない(readiness = " << readiness << ")";
+		}
+		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
+	}
+
+	// 壁越しの漏れ: x > 3.5 のプローブ(明るい 1.0)は壁の向こう(深度モーメントが「すぐ近くに面」)、手前(暗い 0.1)は遮蔽なし。
+	// 壁の手前の点(x = 3.4。トライリニアでは向こう側の重み 0.4 = 遮蔽を見なければ 0.46)では Chebyshev 可視性で向こう側が
+	// ほぼ効かず、手前の値に近い。面を持たないフォグの経路は裏面の重みを使わないので、ここは Chebyshev だけが守っている。
+	TEST(GiProbeVolumeIsotropic, ProbesBehindWallDoNotLeak)
+	{
+		AmbientLightingHarness harness{};
+		const HarnessInit init{ InitOrReport(harness) };
+		if (init == HarnessInit::NoDevice)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		ASSERT_EQ(init, HarnessInit::Ok) << "Passes.AmbientLightingTest の PSO を作れない(シェーダの欠落・コンパイル失敗)";
+		const auto brightBehindWall = [](const float x, const float, const float) { return x > 3.5f ? 1.0f : 0.1f; };
+		const std::vector<AmbientSample> samples{ MakeAmbientSample(3.4f, 2.5f, 2.5f, 0, 1, 0) };
+		{
+			// 前提: 壁が無ければ、向こう側の明るさがトライリニアの重みどおりに混ざる。
+			const std::vector<AmbientResult> open{ harness.EvaluateGiVolume(MakeVolume(), brightBehindWall, 0.0f, samples,
+				AmbientLightingHarness::kGiIsotropicEntry) };
+			ASSERT_EQ(open.size(), 1u);
+			EXPECT_NEAR(open[0].first[0], 0.46f, 0.02f) << "前提: 壁なしなら 0.6 × 0.1 + 0.4 × 1.0";
+		}
+		GiVolumeSpec spec{ MakeVolume() };
+		spec.wallX = 3.5f;
+		const std::vector<AmbientResult> r{ harness.EvaluateGiVolume(spec, brightBehindWall, 0.0f, samples,
+			AmbientLightingHarness::kGiIsotropicEntry) };
+		ASSERT_EQ(r.size(), 1u);
+		EXPECT_LT(r[0].first[0], 0.13f) << "壁の向こうの明るいプローブが漏れている(手前の値 0.1 に近いはず)";
+		EXPECT_GT(r[0].first[0], 0.09f) << "手前のプローブまで消えている";
 		for (const String& error : harness.ValidationErrors()) { ADD_FAILURE() << AsChar(error.c_str()); }
 	}
 }

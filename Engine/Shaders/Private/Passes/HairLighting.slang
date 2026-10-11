@@ -11,7 +11,7 @@ import ZnShaders.Scene.PerView;
 import ZnShaders.Scene.ZenMaterial; // gLinearClamp(s2 の静的サンプラの正典)
 import ZnShaders.Shading.HairShadow;  // HairSunOpticalDepth(自分のタイルの手前の本数)
 import ZnShaders.Shading.HairScatter; // 密度ボリュームと Dual Scattering
-import ZnShaders.Shading.DeferredCommon; // EvaluateIrradianceSh(環境光)
+import ZnShaders.Shading.DeferredCommon;
 import ZnShaders.Shading.SceneLighting;
 import ZnShaders.Shading.Hair;
 
@@ -167,11 +167,17 @@ float3 ShadeHairPoint(float3 worldPos, float3 tangent)
     VisitLocalLights(gHairLighting.lighting, gLinearClamp, clusterIndex, worldPos, N, visitor);
     color += visitor.sum;
 
-    // ---- 環境光(空の放射照度 SH)。髪の中は上(空)へ向けて密度を辿った遮蔽で暗くする。髪色を拡散アルベドの代わりに使う(既知の近似)。----
-    if (scatter > 0.0 && gHairLighting.lighting.skyIrradianceShIndex != 0xFFFFFFFFu)
+    // ---- 環境光(遅延・半透明と同じ拡散の基底 = GI ボリューム → 空 SH)。髪の中は上(空)へ向けて密度を辿った遮蔽で暗くする。
+    //      髪色を拡散アルベドの代わりに使う(既知の近似)。----
+    const LightingPassConstants ambientLighting = gHairLighting.lighting;
+    if (scatter > 0.0 && (ambientLighting.skyIrradianceShIndex != kInvalidResourceIndex
+        || ambientLighting.probeIndexGridIndex != kInvalidResourceIndex))
     {
         const float nUp = HairDensityOpticalDepth(volume, gLinearClamp, worldPos, float3(0.0, 1.0, 0.0), 32) * opacity;
-        const float3 irradiance = EvaluateIrradianceSh(gHairLighting.lighting.skyIrradianceShIndex, N);
+        float skyVisibilityUnused;
+        float giVolumeWeightUnused;
+        const float3 irradiance = EvaluateAmbientDiffuseBase(ambientLighting, worldPos, N, viewDir,
+            skyVisibilityUnused, giVolumeWeightUnused);
         color += irradiance * params.baseColor * exp(-nUp) * scatter;
     }
     return color;

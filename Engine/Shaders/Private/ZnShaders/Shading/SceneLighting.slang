@@ -1208,6 +1208,27 @@ public float3 EvaluateAmbientDiffuseBase(LightingPassConstants c, float3 worldPo
 }
 
 /**
+* 参加媒質(フォグ)の環境光 = 立体角平均の放射輝度(等方位相の in-scatter の入力)。優先順は EvaluateAmbientDiffuseBase と同じ:
+* ボリューム内 = GI プローブ(SampleProbeVolumeIsotropic。屋内では空でなくその場のプローブを使う。壁越しのプローブは Chebyshev 可視性で抑える。面が無いので裏面の重みは無い)→ 範囲外・無効プローブ = 空 SH
+* (IsotropicRadianceSh)→ どちらも無ければ 0。giVolumeWeight = GI ボリュームが効いている割合。
+*/
+public float3 EvaluateAmbientIsotropicRadiance(LightingPassConstants c, float3 worldPos, out float giVolumeWeight)
+{
+    giVolumeWeight = 0.0;
+    const float3 sky = c.skyIrradianceShIndex != kInvalidResourceIndex
+        ? IsotropicRadianceSh(c.skyIrradianceShIndex) : float3(0.0, 0.0, 0.0);
+    if (c.probeIndexGridIndex == kInvalidResourceIndex)
+    {
+        return sky;
+    }
+    const float3 volume = SampleProbeVolumeIsotropic(
+        c.probeIndexGridIndex, c.probeIndexGridOffset, c.probeBrickMetaIndex, c.probeBrickMetaOffset, c.probePoolIndex,
+        c.probeGridOriginWs, c.probeCellSizeWs, uint3(c.probeGridCountX, c.probeGridCountY, c.probeGridCountZ),
+        worldPos, giVolumeWeight);
+    return lerp(sky, volume, giVolumeWeight);
+}
+
+/**
 * 環境光: 拡散の基底(GI プローブボリューム(gi.bakevolume)→ 空 SH → 0)+ 空のプリフィルタ + 反射プローブ(+ SSR)+ split-sum の分割。
 * clusterIndex = 反射プローブのクラスタ(0xFFFFFFFF = 全件)。ssr = SSR 項(使わない経路は 0)。
 */

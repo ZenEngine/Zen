@@ -1,7 +1,7 @@
 // **Volumetric Fog(froxel 型 統一ボリューメトリック)**(Docs/Design/VolumetricFog.md)。
 // カメラ錐台に沿ったボクセル格子(幅/8 × 高さ/8 × 64 スライス、深度は指数分布)で近〜中距離の大気散乱を扱う。
 //   CsFogInject    : froxel ごとの σt(消散)/σs(散乱)= 高さフォグ + 局所ボリューム(箱)+ 3D ノイズ
-//   CsFogScatter   : 太陽(CSM + SDSM フィット + 雲影 + 大気透過率)× HG 位相、スカイ環境光、ローカルライト
+//   CsFogScatter   : 太陽(CSM + SDSM フィット + 雲影 + 大気透過率)× HG 位相、環境光(GI ボリューム → 空 SH)、ローカルライト
 //                    (クラスタリスト。影込み)を σs に掛けて in-scatter に。前フレームへ再投影して履歴と混合
 //   CsFogIntegrate : 列ごとに前→後ろへ Frostbite 型のエネルギー保存積分(S = L(1−e^{−σt d})/σt、T *= e^{−σt d})
 //   PsFogComposite : 不透明/スカイのピクセルへ color·T + accum(premultiplied ブレンド)
@@ -242,12 +242,11 @@ void CsFogScatter(uint3 dtid : SV_DispatchThreadID)
             const float phase = HenyeyGreensteinPhase(dot(V, L), gFog.anisotropy);
             radiance += sun.color * (sun.intensity * shadow * phase * gFog.sunScale) * c.sunTransmittance;
         }
-        // ---- スカイ環境光(等方近似 = 上下半球の放射照度の平均)----
-        if (c.skyIrradianceShIndex != kInvalidResourceIndex)
+        // ---- 環境光(等方位相 = 立体角平均の放射輝度)。GI ボリューム内はその場の照度場(屋内で空の光をそのまま足さない)、
+        //      範囲外・無効プローブでは空 SH へ連続に移る(面の EvaluateAmbientDiffuseBase と同じ優先順)。----
         {
-            const float3 ambient = 0.5 * (EvaluateIrradianceSh(c.skyIrradianceShIndex, float3(0.0, 1.0, 0.0))
-                + EvaluateIrradianceSh(c.skyIrradianceShIndex, float3(0.0, -1.0, 0.0)));
-            radiance += ambient * gFog.ambientScale;
+            float giVolumeWeightUnused;
+            radiance += EvaluateAmbientIsotropicRadiance(c, world, giVolumeWeightUnused) * gFog.ambientScale;
         }
         // ---- ローカルライト(クラスタリスト or ブルート。影込み)----
         if (c.useClusters != 0)

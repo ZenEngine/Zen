@@ -4,7 +4,7 @@ TranslucencyPass.md の T2(Forward+ lit)。glTF Feature Tests 段 3 の「Lit �
 
 ## 1. 現状と問題
 - cook 産の半透明 PS(`ForwardTranslucent.slang` `MeshMaterialForwardLitPixelStage`)は `baseColor × 拡散放射照度 + emissive`。
-  拡散は `ForwardDiffuseIrradiance`(太陽 CSM + 雲影 + 空 SH + クラスタのローカルライト。**wrap Lambert**・ローカルライトの影なし)。
+  拡散は `ForwardDiffuseIrradiance`(太陽 CSM + 雲影 + 環境光(GI ボリューム → 空 SH)+ クラスタのローカルライト。**wrap Lambert**・ローカルライトの影なし)。
 - 欠けているもの: 鏡面(直接光の GGX・太陽円盤)、環境反射(空のプリフィルタ + 反射プローブ)、split-sum のエネルギー分割、
   GI プローブボリューム、ローカルライトの影、金属度・粗さ・法線マップ(ピンが無効表示)、両面、半透明の Unlit。
 - 不透明と別の式で照らしているので、同じ素材を Opaque ↔ Translucent で切り替えると明るさ・色が変わる。
@@ -59,7 +59,7 @@ TranslucencyPass.md の T2(Forward+ lit)。glTF Feature Tests 段 3 の「Lit �
 - `TranslucentLightingInputs` に、遅延ライティングと同じ環境光の資源を足す: 空のプリフィルタキューブ・mip 数・split-sum LUT・
   反射プローブのバッファと数・クラスタの反射プローブリスト(RG の Read)・GI プローブボリュームの定数(`ProbeVolumeLightingParams`)。
   `GatherTranslucentLightingInputs` が `LightInputsProduct` / `ClusterGridProduct` / プローブボリュームから詰め、
-  `FillTranslucentLightingConstants` が定数へ書く(無いものは無効値 = 今と同じ)。粒子の照明も同じ充填を通るが、粒子の関数は読まない。
+  `FillTranslucentLightingConstants` が定数へ書く(無いものは無効値 = 今と同じ)。粒子の照明(`ForwardDiffuseIrradiance`)と髪の照明も同じ充填を通り、拡散の基底(`EvaluateAmbientDiffuseBase` = GI ボリューム → 空 SH)だけを読む(鏡面・反射プローブは読まない)。
 
 ### 2.6 エディタ
 - `MaterialOutputNode.IsInputUsable`: Translucent / Additive でも Roughness / Metallic / Normal / Ambient Occlusion を有効表示。

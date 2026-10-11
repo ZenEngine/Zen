@@ -13,6 +13,7 @@
 module "ZnShaders.Shading.Foliage";
 
 import ZnShaders.Shading.Subsurface;
+import ZnShaders.Core.Math; // PI(正典)
 
 // ---- G-Buffer0 alpha 符号化(8bit UNORM・sRGB なし = 中間値は生じない)----
 public static const float kFoliageAlphaMin = 128.0 / 255.0;
@@ -64,4 +65,19 @@ public float3 FoliageTransmission(float3 N, float3 V, float3 L, float translucen
     // 前方散乱の鋭いローブ + 広い拡散透過(葉全体がぼんやり光る)。
     const float lobe = viewAlign * 0.6 + 0.4;
     return baseColor * (translucency * backLight * lobe) * radiance;
+}
+
+// ---- 葉の環境光の透過 ----
+// backIrradiance = 裏側(−N)で引いた拡散の基底(GI ボリューム → 空 SH。cosine 畳み込み + 1/π 込み = 一様な放射輝度 L で L)。
+// 係数は FoliageTransmission の拡散の部分(lobe の 0.4)を全球で積分した値: 0.4 × ∫saturate(0.75x + 0.25) dω = 0.4 × 4π/3
+// (x = −N·L、dω = 2π dx)。一様な環境なら直接光の式を全方向から足したのと同じ量になる。視線と光源の一致の鋭いローブは、
+// 方向を持たない環境光では省く。
+public float3 FoliageAmbientTransmission(float translucency, float3 baseColor, float3 backIrradiance)
+{
+    if (translucency <= 0.0)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    const float kDiffuseTransmissionScale = 0.4 * 4.0 * PI / 3.0;
+    return baseColor * (translucency * kDiffuseTransmissionScale) * backIrradiance;
 }
