@@ -33,8 +33,9 @@ namespace zen
 			Cascade3,
 			Count,
 		};
-		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)。
-		static constexpr uint32_t kValuesPerSlot{ 10 };
+		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)、
+		// [10] 根のクラスタ / [11] 根の三角形(MeshletStats.slang)。
+		static constexpr uint32_t kValuesPerSlot{ 12 };
 
 		MeshletStats(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~MeshletStats();

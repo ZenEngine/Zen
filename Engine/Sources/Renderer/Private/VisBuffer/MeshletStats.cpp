@@ -103,8 +103,8 @@ namespace zen
 				ZEN_LOG(LogMeshletStats, Info,
 					u8"[MeshletStats] {Frames}f avg {Slot}: clusters {Clusters} triangles {Triangles} "
 					u8"(SW clusters {SwClusters} triangles {SwTriangles} / Masked clusters {MaskedClusters} triangles {MaskedTriangles}) "
-					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves}",
-					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8));
+					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves} root clusters {RootClusters} triangles {RootTriangles}",
+					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8), avg(10), avg(11));
 			}
 			_framesAccumulated = 0;
 			_sums = {};
@@ -209,8 +209,9 @@ namespace zen
 			[readback = _readback, offset = (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kSlotBytes](
 				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
 			{
-				// [0..7] は計数(MeshletStats.slang は 8 個だけ書く)。[8] [9] は木のカウンタ(無ければ 0 のまま = 下で消す)。
+				// [0..7] [10] [11] は計数(MeshletStats.slang)。[8] [9] は木のカウンタ(無ければ 0 のまま = 下で消す)。
 				ctx.CopyBuffer(readback, offset, registry.GetBuffer(data.stats), 0, 8 * 4);
+				ctx.CopyBuffer(readback, offset + 10 * 4, registry.GetBuffer(data.stats), 10 * 4, 2 * 4);
 				if (data.hierarchy.IsValid())
 				{
 					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);

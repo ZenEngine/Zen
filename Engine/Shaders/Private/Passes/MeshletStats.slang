@@ -18,12 +18,13 @@ struct MeshletStatsConstants
 
     uint hasMaskedBuckets;
     uint visibleMeshletCapacity;
-    uint statsUav;             // uint × 8: [0] クラスタ [1] 三角形 [2] SW クラスタ [3] SW 三角形 [4] Masked クラスタ [5] Masked 三角形 [6] 可視インスタンス [7] 合計スロット
+    uint statsUav;             // uint × 12: [0] クラスタ [1] 三角形 [2] SW クラスタ [3] SW 三角形 [4] Masked クラスタ [5] Masked 三角形 [6] 可視インスタンス [7] 合計スロット
+                               //           [8] [9] は C++ が木のカウンタを写す(ここでは書かない) [10] 根のクラスタ [11] 根の三角形
     uint _pad0;
 };
 ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
 
-[numthreads(8, 1, 1)]
+[numthreads(12, 1, 1)]
 [shader("compute")]
 void CsMeshletStatsClear(uint3 dtid : SV_DispatchThreadID)
 {
@@ -77,5 +78,17 @@ void CsMeshletStatsCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThread
     {
         stats.InterlockedAdd(16, 1);
         stats.InterlockedAdd(20, triangles);
+    }
+    // 根(親で代替できないクラスタ = parentError が無限大)。cullInfo が無いメッシュ(DAG なし)は全部を根と数える。
+    bool root = true;
+    if (instance.cullInfoOffsetBytes != 0)
+    {
+        const uint base = instance.cullInfoOffsetBytes + visible.y * kMeshletCullInfoStrideBytes;
+        root = asfloat(instance.MeshletData().Load(base + 36)) > 1e30;
+    }
+    if (root)
+    {
+        stats.InterlockedAdd(40, 1);
+        stats.InterlockedAdd(44, triangles);
     }
 }

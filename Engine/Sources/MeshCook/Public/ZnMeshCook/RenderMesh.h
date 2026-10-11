@@ -163,6 +163,12 @@ namespace zen
 	[[nodiscard]] bool SloppyCandidateKeepsBoundary(const std::vector<uint32_t>& input, const std::vector<uint32_t>& candidate,
 		const std::vector<uint32_t>& positionRemap);
 
+	/**
+	* 三角形列 from の標本点(頂点・辺の中点・重心)から三角形列 to の面までの距離の最大(片方向。MeshletCookQuality.md §7 の診断用)。
+	* 「標本上の最大距離」で上界ではない。index はどちらも mesh.vertices を指す。どちらかが空なら 0。
+	*/
+	[[nodiscard]] float MaxSampleDistanceToSurface(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to);
+
 
 	/**
 	* DAG の分割グループ 1 つ(cook 専用。書き出さない。Docs/Design/MeshStreaming.md §3)。

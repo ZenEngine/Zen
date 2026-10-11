@@ -15,6 +15,9 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <cmath>
+#include <optional>
+#include <vector>
 #include <system_error>
 
 // cook 済み実アセット(Sandbox の Intermediate/Cooked)の meshlet/LOD 不変条件を監査する。
@@ -245,6 +248,277 @@ namespace zen::test
 	// 計測(合否なし・opt-in): cook 済みメッシュのクラスタ数・根のクラスタ数・階層カリングの木の大きさの合計を出す。cook のアルゴリズムを
 	// 変えたとき(クラスタ分割・簡約の退避など)の前後比較と、木を既定オフで常駐させる費用(MeshletHierarchyCull.md §6)の根拠。
 	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_CookedMeshStatistics
+	namespace
+	{
+		// 1 クラスタ分の診断行(cook 済みのクラスタヘッダ + cullInfo から。ページ化でも非ページ化でも同じ形)。
+		struct ClusterDiag final
+		{
+			uint32_t triangles{ 0 };
+			float lodError{ 0.0f };
+			float lodRadius{ 0.0f };
+			float lodCenter[3]{ 0.0f, 0.0f, 0.0f };
+			float parentError{ 0.0f };
+			float parentRadius{ 0.0f };
+			float parentCenter[3]{ 0.0f, 0.0f, 0.0f };
+		};
+
+		// MeshletCullMath.slang の ProjectClusterErrorPx と同じ式(距離は球面まで)。
+		[[nodiscard]] float ProjectErrorPx(const float* cameraPos, const float lodScale, const float* center, const float radius, const float error)
+		{
+			const float dx{ center[0] - cameraPos[0] };
+			const float dy{ center[1] - cameraPos[1] };
+			const float dz{ center[2] - cameraPos[2] };
+			const float distance{ (std::max)(std::sqrt(dx * dx + dy * dy + dz * dz) - radius, 1.0e-3f) };
+			return error * lodScale / distance;
+		}
+
+		// 1 メッシュの DAG の診断: 誤差の帯(log2)ごとのクラスタ数・三角形数と、カメラをメッシュの境界の中心から距離 D に置いたときに
+		// 切り口(自分 ≤ T < 親)が選ぶクラスタ・三角形数、その内訳(根 / 親の誤差が T を超える / 親の球にカメラが入る)。
+		void DumpDagDiagnostics(const char* label, const std::vector<ClusterDiag>& clusters, const float* boundsMin, const float* boundsMax,
+			const uint32_t lod0Triangles)
+		{
+			constexpr float kLodScale{ 0.5f * 1080.0f * 1.7777f }; // c01: 1080p・縦 fov 58.7°(m11 = 1 / tan(29.36°))
+			constexpr float kThreshold{ 1.0f };
+			uint64_t totalTriangles{ 0 }, rootTriangles{ 0 }, rootClusters{ 0 }, lod0Clusters{ 0 };
+			std::array<uint64_t, 24> bandClusters{};
+			std::array<uint64_t, 24> bandTriangles{};
+			for (const ClusterDiag& c : clusters)
+			{
+				totalTriangles += c.triangles;
+				const bool root{ c.parentError > 1.0e30f };
+				rootClusters += root ? 1u : 0u;
+				rootTriangles += root ? c.triangles : 0u;
+				lod0Clusters += c.lodError == 0.0f ? 1u : 0u;
+				// 帯: 0 = 誤差 0(LOD0)、k = 2^(k-13) m 以上 2^(k-12) m 未満(帯 1 = 2^-12 m 未満 … 帯 13 = 1 m 以上 2 m 未満)。
+				uint32_t band{ 0 };
+				if (c.lodError > 0.0f)
+				{
+					band = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::floor(std::log2(c.lodError))) + 13, 1, 23));
+				}
+				bandClusters[band] += 1;
+				bandTriangles[band] += c.triangles;
+			}
+			const float size[3]{ boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1], boundsMax[2] - boundsMin[2] };
+			std::printf("[dagdiag] %s bounds %.2f x %.2f x %.2f m | clusters %zu (LOD0 %llu, root %llu) triangles %llu (LOD0 %u, root %llu)\n",
+				label, size[0], size[1], size[2], clusters.size(), static_cast<uint64_t>(lod0Clusters),
+				static_cast<uint64_t>(rootClusters), static_cast<uint64_t>(totalTriangles), lod0Triangles,
+				static_cast<uint64_t>(rootTriangles));
+			std::printf("[dagdiag]   error bands (clusters/triangles):");
+			for (uint32_t b = 0; b < 24; ++b)
+			{
+				if (bandClusters[b] == 0)
+				{
+					continue;
+				}
+				if (b == 0)
+				{
+					std::printf(" [0]=%llu/%llu", static_cast<uint64_t>(bandClusters[b]), static_cast<uint64_t>(bandTriangles[b]));
+				}
+				else
+				{
+					std::printf(" [%.4gm]=%llu/%llu", std::exp2(static_cast<float>(static_cast<int32_t>(b) - 13)),
+						static_cast<uint64_t>(bandClusters[b]), static_cast<uint64_t>(bandTriangles[b]));
+				}
+			}
+			std::printf("\n");
+			const float center[3]{ (boundsMin[0] + boundsMax[0]) * 0.5f, (boundsMin[1] + boundsMax[1]) * 0.5f, (boundsMin[2] + boundsMax[2]) * 0.5f };
+			for (const float distance : { 5.0f, 10.0f, 20.0f, 40.0f, 80.0f })
+			{
+				// カメラ = 中心から -Z 方向(壁の正面側とは限らない。球の相対関係だけを見る)。
+				const float cameraPos[3]{ center[0], center[1], center[2] - (size[2] * 0.5f + distance) };
+				uint64_t chosenClusters{ 0 }, chosenTriangles{ 0 }, chosenRoot{ 0 }, chosenRootTriangles{ 0 }, parentInside{ 0 };
+				double sumParentPx{ 0.0 }, sumRd{ 0.0 };
+				uint64_t parentSamples{ 0 };
+				for (const ClusterDiag& c : clusters)
+				{
+					const bool root{ c.parentError > 1.0e30f };
+					const float selfPx{ ProjectErrorPx(cameraPos, kLodScale, c.lodCenter, c.lodRadius, c.lodError) };
+					const float parentPx{ root ? 0.0f : ProjectErrorPx(cameraPos, kLodScale, c.parentCenter, c.parentRadius, c.parentError) };
+					if (!(selfPx <= kThreshold && (root || parentPx > kThreshold)))
+					{
+						continue;
+					}
+					++chosenClusters;
+					chosenTriangles += c.triangles;
+					if (root)
+					{
+						++chosenRoot;
+						chosenRootTriangles += c.triangles;
+						continue;
+					}
+					const float dx{ c.parentCenter[0] - cameraPos[0] };
+					const float dy{ c.parentCenter[1] - cameraPos[1] };
+					const float dz{ c.parentCenter[2] - cameraPos[2] };
+					const float d{ std::sqrt(dx * dx + dy * dy + dz * dz) };
+					parentInside += d <= c.parentRadius ? 1u : 0u;
+					sumParentPx += parentPx;
+					sumRd += d > 0.0f ? c.parentRadius / d : 1.0f;
+					++parentSamples;
+				}
+				std::printf("[dagdiag]   D=%4.0fm: chosen %llu clusters / %llu tris (root %llu / %llu) | parent px avg %.2f, r/d avg %.2f, camera inside parent sphere %llu\n",
+					distance, static_cast<uint64_t>(chosenClusters), static_cast<uint64_t>(chosenTriangles),
+					static_cast<uint64_t>(chosenRoot), static_cast<uint64_t>(chosenRootTriangles),
+					parentSamples > 0 ? sumParentPx / static_cast<double>(parentSamples) : 0.0,
+					parentSamples > 0 ? sumRd / static_cast<double>(parentSamples) : 0.0, static_cast<uint64_t>(parentInside));
+			}
+		}
+
+		[[nodiscard]] std::string GuidHexOf(const std::filesystem::path& path)
+		{
+			std::ifstream file{ path, std::ios::binary };
+			unsigned char head[32]{};
+			if (!file.read(reinterpret_cast<char*>(head), sizeof(head)))
+			{
+				return {};
+			}
+			std::string hex{};
+			for (uint32_t i = 16; i < 32; ++i)
+			{
+				char buf[4]{};
+				std::snprintf(buf, sizeof(buf), "%02x", head[i]);
+				hex += buf;
+			}
+			return hex;
+		}
+	}
+
+	// 三角形数の大きいメッシュ(ページ化 / 非ページ化それぞれ上位)の DAG を診断する(計測用。合否なし)。
+	// 出力の GUID から元アセットの名前を引く: Content 以下の .znasset の先頭 32B の [16..32) が同じもの。
+	TEST(MeshletCookedAssetAudit, DISABLED_DagDiagnosticsOfLargestMeshes)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Sandbox の cooked ディレクトリが無い";
+		}
+		struct Entry final
+		{
+			std::filesystem::path path{};
+			uint64_t lod0Triangles{ 0 };
+			bool paged{ false };
+		};
+		std::vector<Entry> entries{};
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
+		{
+			if (entry.path().extension() != L".znasset")
+			{
+				continue;
+			}
+			const std::u8string path{ entry.path().u8string() };
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh || header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+			{
+				continue;
+			}
+			LoadedRenderMesh loaded{};
+			if (!ReadMeshAssetFile(path.c_str(), loaded))
+			{
+				continue;
+			}
+			Entry e{ entry.path(), 0, loaded.view.streaming.paged };
+			if (e.paged)
+			{
+				e.lod0Triangles = loaded.view.streaming.lod0TriangleCount;
+			}
+			else
+			{
+				e.lod0Triangles = loaded.view.indices.size() / 3;
+			}
+			entries.push_back(e);
+		}
+		std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.lod0Triangles > b.lod0Triangles; });
+		uint32_t pagedShown{ 0 }, plainShown{ 0 };
+		for (const Entry& e : entries)
+		{
+			if ((e.paged && pagedShown >= 6) || (!e.paged && plainShown >= 6))
+			{
+				continue;
+			}
+			(e.paged ? pagedShown : plainShown) += 1;
+			const std::u8string path{ e.path.u8string() };
+			LoadedRenderMesh loaded{};
+			ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), loaded));
+			std::vector<ClusterDiag> clusters{};
+			float boundsMin[3]{ loaded.view.boundsMin.GetX(), loaded.view.boundsMin.GetY(), loaded.view.boundsMin.GetZ() };
+			float boundsMax[3]{ loaded.view.boundsMax.GetX(), loaded.view.boundsMax.GetY(), loaded.view.boundsMax.GetZ() };
+			const auto push = [&](const StaticMeshMeshlet& header, const MeshletCullInfo& cull)
+			{
+				ClusterDiag d{};
+				d.triangles = (header.counts >> 8) & 0xFFu;
+				d.lodError = cull.lodError;
+				d.lodRadius = cull.lodRadius;
+				d.parentError = cull.parentError;
+				d.parentRadius = cull.parentRadius;
+				std::memcpy(d.lodCenter, cull.lodCenter, sizeof(d.lodCenter));
+				std::memcpy(d.parentCenter, cull.parentCenter, sizeof(d.parentCenter));
+				clusters.push_back(d);
+			};
+			if (e.paged)
+			{
+				const MeshStreamingView& sv{ loaded.view.streaming };
+				const std::byte* const root{ sv.rootBlock.data() };
+				for (uint32_t m = 0; m < sv.clusterCount; ++m)
+				{
+					StaticMeshMeshlet header{};
+					MeshletCullInfo cull{};
+					std::memcpy(&header, root + sv.root.meshletViewOffset + static_cast<uint64_t>(m) * sizeof(header), sizeof(header));
+					std::memcpy(&cull, root + sv.root.cullInfoOffset + static_cast<uint64_t>(m) * sizeof(cull), sizeof(cull));
+					push(header, cull);
+				}
+			}
+			else
+			{
+				for (size_t m = 0; m < loaded.view.meshlets.size() && m < loaded.view.meshletCullInfo.size(); ++m)
+				{
+					push(loaded.view.meshlets[m], loaded.view.meshletCullInfo[m]);
+				}
+			}
+			const std::string label{ std::string{ e.paged ? "paged " : "plain " } + GuidHexOf(e.path) };
+			DumpDagDiagnostics(label.c_str(), clusters, boundsMin, boundsMax, static_cast<uint32_t>(e.lod0Triangles));
+			if (!e.paged)
+			{
+				// 誤差の帯ごとに、その帯のクラスタの三角形から LOD0 の面までの実際の距離(標本上の最大)を測り、cook が持つ誤差と並べる。
+				// 「cook の誤差 ≫ 実際のずれ」なら誤差の過大評価、同程度なら簡約そのものが粗くできていない。
+				RenderMeshData mesh{};
+				ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), mesh));
+				std::array<std::vector<uint32_t>, 24> bandIndices{};
+				std::array<float, 24> bandMaxError{};
+				for (size_t m = 0; m < mesh.meshlets.size() && m < mesh.meshletCullInfo.size(); ++m)
+				{
+					const float error{ mesh.meshletCullInfo[m].lodError };
+					uint32_t band{ 0 };
+					if (error > 0.0f)
+					{
+						band = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::floor(std::log2(error))) + 13, 1, 23));
+					}
+					bandMaxError[band] = (std::max)(bandMaxError[band], error);
+					const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+					const uint32_t triCount{ (meshlet.counts >> 8) & 0xFFu };
+					for (uint32_t t = 0; t < triCount; ++t)
+					{
+						const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							bandIndices[band].push_back(mesh.meshletVertices[meshlet.vertexOffset + ((packed >> (8 * k)) & 0xFFu)]);
+						}
+					}
+				}
+				std::printf("[dagdiag]   band: cook error max -> actual max distance to LOD0 (ratio):");
+				for (uint32_t b = 1; b < 24; ++b)
+				{
+					if (bandIndices[b].empty())
+					{
+						continue;
+					}
+					const float actual{ MaxSampleDistanceToSurface(mesh, bandIndices[b], mesh.indices) };
+					std::printf(" [%.4gm] %.4g->%.4g (%.1fx)", std::exp2(static_cast<float>(static_cast<int32_t>(b) - 13)), bandMaxError[b], actual,
+						actual > 0.0f ? bandMaxError[b] / actual : 0.0f);
+				}
+				std::printf("\n");
+			}
+		}
+	}
+
 	TEST(MeshletCookedAssetAudit, DISABLED_CookedMeshStatistics)
 	{
 		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
@@ -278,11 +552,37 @@ namespace zen::test
 			meshesWithHierarchy += treeBytes > 0 ? 1u : 0u;
 			if (loaded.view.streaming.paged)
 			{
+				// クラスタの表は根ブロックにある(全クラスタのヘッダ 32 B と cullInfo 48 B。MeshStreaming.md §4.5)。lods の先頭行は
+				// 互換用に全クラスタを指すので LOD0 の範囲には使えない。LOD0 の三角形数は view の統計値、LOD0 のクラスタ数は
+				// 「自分の誤差が 0」のクラスタ数で近似する(簡約で形が変わらなかった粗い段も含みうる)。
 				++pagedMeshes;
 				pagedHierarchyBytes += treeBytes;
-				pagedRootBytes += loaded.view.streaming.rootBlock.size();
-				clusters += loaded.view.streaming.clusterCount;
-				continue; // クラスタの表は根ブロック + ページに分かれる(数だけ)
+				const MeshStreamingView& sv{ loaded.view.streaming };
+				pagedRootBytes += sv.rootBlock.size();
+				clusters += sv.clusterCount;
+				const std::byte* const root{ sv.rootBlock.data() };
+				const uint64_t headersEnd{ static_cast<uint64_t>(sv.root.meshletViewOffset) + static_cast<uint64_t>(sv.clusterCount) * sizeof(StaticMeshMeshlet) };
+				const uint64_t cullEnd{ static_cast<uint64_t>(sv.root.cullInfoOffset) + static_cast<uint64_t>(sv.clusterCount) * sizeof(MeshletCullInfo) };
+				ASSERT_LE(headersEnd, sv.rootBlock.size());
+				ASSERT_LE(cullEnd, sv.rootBlock.size());
+				lod0Triangles += sv.lod0TriangleCount;
+				for (uint32_t m = 0; m < sv.clusterCount; ++m)
+				{
+					StaticMeshMeshlet clusterHeader{};
+					MeshletCullInfo cullInfo{};
+					std::memcpy(&clusterHeader, root + sv.root.meshletViewOffset + static_cast<uint64_t>(m) * sizeof(clusterHeader), sizeof(clusterHeader));
+					std::memcpy(&cullInfo, root + sv.root.cullInfoOffset + static_cast<uint64_t>(m) * sizeof(cullInfo), sizeof(cullInfo));
+					const uint64_t triCount{ (clusterHeader.counts >> 8) & 0xFFu };
+					triangles += triCount;
+					tinyClusters += triCount < 16 ? 1u : 0u;
+					lod0Clusters += cullInfo.lodError == 0.0f ? 1u : 0u;
+					if (cullInfo.parentError > 1.0e30f)
+					{
+						++rootClusters;
+						rootTriangles += triCount;
+					}
+				}
+				continue;
 			}
 			RenderMeshData mesh{};
 			if (!ReadMeshAssetFile(path.c_str(), mesh))

@@ -17,6 +17,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <vector>
 
@@ -63,6 +64,17 @@ namespace zen
 		// 簡約が目標に届かないグループを sloppy 簡約(位置だけ・頂点の格子併合)で目標まで落とす(同 §3。切り替えは
 		// MeshletBuildOptions::sloppyFallback)。誤差は ×2(見た目の劣化ぶん)。
 		constexpr float kSloppyErrorFactor{ 2.0f };
+		// グループ誤差の積み方(Docs/Design/MeshletCookQuality.md §7)。false = 子の最大 + 今回の増分(従来)、true = max(子の最大, 今回の増分)。
+		// どちらも親 ≥ 子(単調)で、切り口の一意性は球の包含と共有値で保つ。max は「元の形からの累積の変形」の上界ではない。
+		constexpr bool kGroupErrorMax{ false };
+		// LOD 判定用の段の誤差の出どころ(同 §7)。false = 簡約の返り値(属性込み。辺の上限で min)、true = 入力面と出力面の位置の標本距離
+		// (両方向。属性は含まない。辺の上限は掛けない)。どちらも削除した部品の半径を下限にする。簡約の形は変わらない(誤差値だけ)。
+		constexpr bool kLodErrorFromPositions{ false };
+		// LOD 判定用の誤差を「その段の出力と、対応する LOD0 の面(子孫の三角形)との両方向の標本距離」にする(同 §7 E4)。段の増分を
+		// 積まないので、平らな面が粗い段でも誤差が増えない。グループの誤差 = max(子の最大, この距離)。簡約の形は変わらない。
+		constexpr bool kLodErrorFromLod0{ false };
+		// meshoptimizer 1.3 の meshopt_SimplifyErrorClamped を簡約に付ける(同 §7 E5)。
+		constexpr bool kSimplifyErrorClamped{ false };
 		// クラスタ内の頂点 / 三角形の並びを最適化する(同 §4。level 1 = 三角形の角を回してよい。per-primitive 値は頂点由来でない)。
 		constexpr bool kOptimizeClusters{ false };
 		constexpr int32_t kOptimizeClustersLevel{ 1 };
@@ -156,6 +168,8 @@ namespace zen
 			std::vector<uint32_t> indices; // グローバル頂点 index(3/三角形)
 			uint32_t meshletIndex;         // mesh.meshlets / mesh.meshletCullInfo への index(親の backfill 用)
 			float error;                   // このクラスタの lodError
+			// このクラスタが覆う LOD0 の三角形(index 列。kLodErrorFromLod0 の誤差の相手)。同じグループから出たクラスタは同じ列を共有。
+			std::shared_ptr<const std::vector<uint32_t>> lod0{};
 		};
 
 		// 1 個の meshopt メッシュレットをフラット配列へ発行し、32B メッシュレット + cullInfo(親は TBD)を積む。
@@ -530,6 +544,239 @@ namespace zen
 			}
 		}
 
+		// 位置の標本距離: 三角形列 A の標本点(頂点・辺の中点・重心)から三角形列 B の面までの距離の最大。両方向の max を返す。
+		// 「標本上の最大距離」であって上界ではない(標本の間の点はこれより遠くなりうる)。属性は見ない。
+		// B の三角形は AABB の一様格子に登録し、標本点のセルから輪を広げて探す(輪の距離が暫定の最小以上になったら打ち切り)。
+		namespace sample_distance
+		{
+			struct Vec3 final
+			{
+				float x, y, z;
+			};
+			[[nodiscard]] Vec3 Sub(const Vec3& a, const Vec3& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+			[[nodiscard]] Vec3 Add(const Vec3& a, const Vec3& b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+			[[nodiscard]] Vec3 Scale(const Vec3& a, const float s) { return { a.x * s, a.y * s, a.z * s }; }
+			[[nodiscard]] float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+			// 点と三角形の距離の 2 乗(Ericson, Real-Time Collision Detection 5.1.5 の最近点)。
+			[[nodiscard]] float PointTriangleDistanceSq(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c)
+			{
+				const Vec3 ab{ Sub(b, a) };
+				const Vec3 ac{ Sub(c, a) };
+				const Vec3 ap{ Sub(p, a) };
+				const float d1{ Dot(ab, ap) };
+				const float d2{ Dot(ac, ap) };
+				const auto distSq = [&](const Vec3& q) { const Vec3 d{ Sub(p, q) }; return Dot(d, d); };
+				if (d1 <= 0.0f && d2 <= 0.0f)
+				{
+					return distSq(a);
+				}
+				const Vec3 bp{ Sub(p, b) };
+				const float d3{ Dot(ab, bp) };
+				const float d4{ Dot(ac, bp) };
+				if (d3 >= 0.0f && d4 <= d3)
+				{
+					return distSq(b);
+				}
+				const float vc{ d1 * d4 - d3 * d2 };
+				if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+				{
+					const float v{ d1 / (d1 - d3) };
+					return distSq(Add(a, Scale(ab, v)));
+				}
+				const Vec3 cp{ Sub(p, c) };
+				const float d5{ Dot(ab, cp) };
+				const float d6{ Dot(ac, cp) };
+				if (d6 >= 0.0f && d5 <= d6)
+				{
+					return distSq(c);
+				}
+				const float vb{ d5 * d2 - d1 * d6 };
+				if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+				{
+					const float w{ d2 / (d2 - d6) };
+					return distSq(Add(a, Scale(ac, w)));
+				}
+				const float va{ d3 * d6 - d5 * d4 };
+				if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+				{
+					const float w{ (d4 - d3) / ((d4 - d3) + (d5 - d6)) };
+					return distSq(Add(b, Scale(Sub(c, b), w)));
+				}
+				const float denom{ 1.0f / (va + vb + vc) };
+				const float v{ vb * denom };
+				const float w{ vc * denom };
+				return distSq(Add(a, Add(Scale(ab, v), Scale(ac, w))));
+			}
+
+			// 三角形列を一様格子に登録した問い合わせ構造。
+			class TriangleGrid final
+			{
+			public:
+				TriangleGrid(const RenderMeshData& mesh, const std::vector<uint32_t>& indices)
+				{
+					const float* const positions{ PositionsOf(mesh) };
+					const size_t stride{ sizeof(StaticMeshVertex) / sizeof(float) };
+					_triangles.reserve(indices.size() / 3);
+					Vec3 lo{ FLT_MAX, FLT_MAX, FLT_MAX };
+					Vec3 hi{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+					for (size_t i = 0; i + 2 < indices.size(); i += 3)
+					{
+						Triangle t{};
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const float* const p{ positions + indices[i + k] * stride };
+							t.v[k] = { p[0], p[1], p[2] };
+							lo = { std::min(lo.x, p[0]), std::min(lo.y, p[1]), std::min(lo.z, p[2]) };
+							hi = { std::max(hi.x, p[0]), std::max(hi.y, p[1]), std::max(hi.z, p[2]) };
+						}
+						_triangles.push_back(t);
+					}
+					_lo = lo;
+					const Vec3 extent{ Sub(hi, lo) };
+					const float longest{ std::max(std::max(extent.x, extent.y), extent.z) };
+					// セル数: 三角形数の立方根の 2 倍程度(1 セル数三角形)。最長辺で正方セル。
+					const uint32_t cellsPerAxis{ std::clamp<uint32_t>(static_cast<uint32_t>(2.0 * std::cbrt(static_cast<double>(_triangles.size()))), 1u, 48u) };
+					_cell = longest > 0.0f ? longest / static_cast<float>(cellsPerAxis) : 1.0f;
+					_dims[0] = CellCount(extent.x);
+					_dims[1] = CellCount(extent.y);
+					_dims[2] = CellCount(extent.z);
+					_cells.assign(static_cast<size_t>(_dims[0]) * _dims[1] * _dims[2], {});
+					for (uint32_t t = 0; t < static_cast<uint32_t>(_triangles.size()); ++t)
+					{
+						const Triangle& tri{ _triangles[t] };
+						uint32_t c0[3], c1[3];
+						for (uint32_t axis = 0; axis < 3; ++axis)
+						{
+							const float a{ std::min(std::min(Axis(tri.v[0], axis), Axis(tri.v[1], axis)), Axis(tri.v[2], axis)) };
+							const float b{ std::max(std::max(Axis(tri.v[0], axis), Axis(tri.v[1], axis)), Axis(tri.v[2], axis)) };
+							c0[axis] = CellOf(a - Axis(_lo, axis), _dims[axis]);
+							c1[axis] = CellOf(b - Axis(_lo, axis), _dims[axis]);
+						}
+						for (uint32_t z = c0[2]; z <= c1[2]; ++z)
+						{
+							for (uint32_t y = c0[1]; y <= c1[1]; ++y)
+							{
+								for (uint32_t x = c0[0]; x <= c1[0]; ++x)
+								{
+									_cells[Index(x, y, z)].push_back(t);
+								}
+							}
+						}
+					}
+				}
+
+				[[nodiscard]] bool Empty() const { return _triangles.empty(); }
+
+				// 点から最も近い三角形までの距離の 2 乗。
+				[[nodiscard]] float DistanceSq(const Vec3& p) const
+				{
+					const Vec3 rel{ Sub(p, _lo) };
+					const int32_t cx{ static_cast<int32_t>(CellOf(rel.x, _dims[0])) };
+					const int32_t cy{ static_cast<int32_t>(CellOf(rel.y, _dims[1])) };
+					const int32_t cz{ static_cast<int32_t>(CellOf(rel.z, _dims[2])) };
+					float best{ FLT_MAX };
+					const int32_t maxRing{ static_cast<int32_t>(std::max(std::max(_dims[0], _dims[1]), _dims[2])) };
+					for (int32_t ring = 0; ring <= maxRing; ++ring)
+					{
+						// 輪 ring の外側の点は少なくとも (ring − 1) セル分は離れている(点がセルの中のどこにあっても)。
+						if (ring > 0)
+						{
+							const float lower{ static_cast<float>(ring - 1) * _cell };
+							if (lower * lower >= best)
+							{
+								break;
+							}
+						}
+						for (int32_t z = cz - ring; z <= cz + ring; ++z)
+						{
+							for (int32_t y = cy - ring; y <= cy + ring; ++y)
+							{
+								for (int32_t x = cx - ring; x <= cx + ring; ++x)
+								{
+									const bool onRing{ std::max(std::max(std::abs(x - cx), std::abs(y - cy)), std::abs(z - cz)) == ring };
+									if (!onRing || x < 0 || y < 0 || z < 0 || x >= static_cast<int32_t>(_dims[0])
+										|| y >= static_cast<int32_t>(_dims[1]) || z >= static_cast<int32_t>(_dims[2]))
+									{
+										continue;
+									}
+									for (const uint32_t t : _cells[Index(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z))])
+									{
+										const Triangle& tri{ _triangles[t] };
+										best = std::min(best, PointTriangleDistanceSq(p, tri.v[0], tri.v[1], tri.v[2]));
+									}
+								}
+							}
+						}
+					}
+					return best;
+				}
+
+				// 標本点(頂点・辺の中点・重心)を列挙して最大距離の 2 乗を返す。maxTriangles > 0 なら三角形を等間隔に間引いて
+				// その枚数までにする(大きい LOD0 側の近似。間引いた三角形の点は見ない)。
+				[[nodiscard]] float MaxSampleDistanceSqTo(const TriangleGrid& other, const size_t maxTriangles = 0) const
+				{
+					float worst{ 0.0f };
+					const size_t stride{ maxTriangles > 0 && _triangles.size() > maxTriangles ? _triangles.size() / maxTriangles : 1 };
+					for (size_t t = 0; t < _triangles.size(); t += stride)
+					{
+						const Triangle& tri{ _triangles[t] };
+						const Vec3 samples[7]{ tri.v[0], tri.v[1], tri.v[2],
+							Scale(Add(tri.v[0], tri.v[1]), 0.5f), Scale(Add(tri.v[1], tri.v[2]), 0.5f), Scale(Add(tri.v[2], tri.v[0]), 0.5f),
+							Scale(Add(Add(tri.v[0], tri.v[1]), tri.v[2]), 1.0f / 3.0f) };
+						for (const Vec3& s : samples)
+						{
+							worst = std::max(worst, other.DistanceSq(s));
+						}
+					}
+					return worst;
+				}
+
+			private:
+				struct Triangle final
+				{
+					Vec3 v[3];
+				};
+				[[nodiscard]] static float Axis(const Vec3& v, const uint32_t axis) { return axis == 0 ? v.x : (axis == 1 ? v.y : v.z); }
+				[[nodiscard]] uint32_t CellCount(const float extent) const
+				{
+					return std::clamp<uint32_t>(static_cast<uint32_t>(extent / _cell) + 1u, 1u, 48u);
+				}
+				[[nodiscard]] uint32_t CellOf(const float rel, const uint32_t dim) const
+				{
+					const float f{ rel / _cell };
+					if (!(f > 0.0f))
+					{
+						return 0u;
+					}
+					return std::min(static_cast<uint32_t>(f), dim - 1u);
+				}
+				[[nodiscard]] size_t Index(const uint32_t x, const uint32_t y, const uint32_t z) const
+				{
+					return (static_cast<size_t>(z) * _dims[1] + y) * _dims[0] + x;
+				}
+				std::vector<Triangle> _triangles{};
+				std::vector<std::vector<uint32_t>> _cells{};
+				Vec3 _lo{ 0.0f, 0.0f, 0.0f };
+				float _cell{ 1.0f };
+				uint32_t _dims[3]{ 1u, 1u, 1u };
+			};
+		}
+
+		// 入力の三角形列と出力の三角形列の位置の標本距離(両方向の最大)。どちらかが空なら 0(呼び出し側が別に扱う)。
+		// inputMaxTriangles > 0 なら入力側の標本をその枚数まで間引く(LOD0 全体を相手にするときの近似)。
+		[[nodiscard]] float MaxSampleDistance(const RenderMeshData& mesh, const std::vector<uint32_t>& input, const std::vector<uint32_t>& output,
+			const size_t inputMaxTriangles = 0)
+		{
+			const sample_distance::TriangleGrid a{ mesh, input };
+			const sample_distance::TriangleGrid b{ mesh, output };
+			if (a.Empty() || b.Empty())
+			{
+				return 0.0f;
+			}
+			return std::sqrt(std::max(a.MaxSampleDistanceSqTo(b, inputMaxTriangles), b.MaxSampleDistanceSqTo(a)));
+		}
+
 		// @thirdparty Begin - meshoptimizer clusterlod
 		// 簡約誤差の辺の長さによる上限: 三角形ごとに max(最短辺, 最長辺 / 2) を取り、その最大 × kSimplifyErrorEdgeLimit。
 		// 最短辺を基準にすると小さい三角形ほど強く抑えられるが、細長い三角形(ワイヤなど)だけは最長辺の半分で下支えする。
@@ -698,7 +945,14 @@ namespace zen
 			// (固定した頂点)ごと消えて穴になる(MeshletCookTest DagKeepsBorderWithStalledRootsWatertight)。
 			// 集合体(葉群)は元から外す(微小な非連結成分 = 葉そのもの。Foliage.md §1/§4)。
 			// Permissive = 属性の継ぎ目もまたいで潰す(守る継ぎ目は BuildSeamProtect の Protect)。
-			const uint32_t simplifyFlags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) };
+			// ErrorClamped(meshoptimizer 1.3): 属性の変動が大きい所で返す誤差が過大になるのを抑える(LOD 選択が保守的すぎなくなる。
+			// 属性つき簡約には推奨。Docs/Design/MeshletCookQuality.md §7 E5)。
+#if MESHOPTIMIZER_VERSION >= 1030
+			constexpr uint32_t kErrorClampedFlag{ kSimplifyErrorClamped ? static_cast<uint32_t>(meshopt_SimplifyErrorClamped) : 0u };
+#else
+			constexpr uint32_t kErrorClampedFlag{ 0u }; // 1.2 の配布物には無い(ZenDeps.json が 1.3 を指すまで)
+#endif
+			const uint32_t simplifyFlags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) | kErrorClampedFlag };
 
 			// partitionClusters 入力: 全クラスタの index 列(位置 remap 済み)を連結 + per-cluster 数。
 			std::vector<unsigned int> clusterIndices;
@@ -862,17 +1116,43 @@ namespace zen
 						carryMembers(); // 簡約が進まない = 親を付けず次の段へ持ち越す
 						continue;
 					}
-					if (kSimplifyErrorEdgeLimit > 0.0f)
+					if (kLodErrorFromPositions)
+					{
+						// 位置の標本距離(属性を含まない。辺の上限は掛けない。消した部品の半径を下限にする)。
+						absoluteError = MaxSampleDistance(mesh, groupIndices, simplified);
+					}
+					else if (kSimplifyErrorEdgeLimit > 0.0f)
 					{
 						absoluteError = std::min(absoluteError, ErrorEdgeLimit(mesh, groupIndices));
 					}
 					absoluteError = std::max(absoluteError, pruneError);
 				}
 
+				// このグループが覆う LOD0 の三角形(子の列の和。同じ列を共有する子は 1 回)。
+				std::shared_ptr<std::vector<uint32_t>> groupLod0{};
+				if (kLodErrorFromLod0 && !options.aggregateGeometry)
+				{
+					groupLod0 = std::make_shared<std::vector<uint32_t>>();
+					std::vector<const std::vector<uint32_t>*> seen{};
+					for (const size_t c : memberSlots)
+					{
+						const std::vector<uint32_t>* const list{ currentLevel[c].lod0.get() };
+						if (list == nullptr || std::find(seen.begin(), seen.end(), list) != seen.end())
+						{
+							continue;
+						}
+						seen.push_back(list);
+						groupLod0->insert(groupLod0->end(), list->begin(), list->end());
+					}
+					// 出力と LOD0 の面の両方向の標本距離(消えた部品も LOD0 側の標本が遠くなるので含まれる)。LOD0 側は
+					// 出力の三角形数の 8 倍(下限 4096 枚)まで間引く(全部見ると cook が 20 倍以上遅い)。
+					absoluteError = MaxSampleDistance(mesh, *groupLod0, simplified, std::max<size_t>(4096, simplified.size() / 3 * 8));
+				}
 				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
 				// 集合体は max(子, 今回): 統合の重心移動は段ごとに独立で、加算すると段数分だけ過大になり
 				// 葉 LOD が遠景でしか効かなくなる。max でも parent >= child(単調)は保たれる。
-				const float groupError{ options.aggregateGeometry
+				// LOD0 からの距離(kLodErrorFromLod0)は累積ではないので max(子, 距離)で単調にする。
+				const float groupError{ (options.aggregateGeometry || kGroupErrorMax || (kLodErrorFromLod0 && groupLod0 != nullptr))
 					? std::max(maxChildError, absoluteError) : maxChildError + absoluteError };
 				// グループ球 = 子クラスタ球群を包む球(誤差投影用。グループ内の全新クラスタで共有 → 境界一致)。
 				const meshopt_Bounds groupBounds{ meshopt_computeSphereBounds(
@@ -886,6 +1166,13 @@ namespace zen
 				{
 					carryMembers(); // 簡約が退化してクラスタを生めなかった = 親を付けず次の段へ持ち越す
 					continue;
+				}
+				if (groupLod0 != nullptr)
+				{
+					for (WorkCluster& cluster : newClusters)
+					{
+						cluster.lod0 = groupLod0;
+					}
 				}
 
 				// DAG リンク: 子クラスタの parent = このグループの球/誤差(coarser クラスタが生成できた時のみ)。
@@ -1284,6 +1571,17 @@ namespace zen
 		}
 	}
 
+	float MaxSampleDistanceToSurface(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to)
+	{
+		const sample_distance::TriangleGrid a{ mesh, from };
+		const sample_distance::TriangleGrid b{ mesh, to };
+		if (a.Empty() || b.Empty())
+		{
+			return 0.0f;
+		}
+		return std::sqrt(a.MaxSampleDistanceSqTo(b));
+	}
+
 	bool SloppyCandidateKeepsBoundary(const std::vector<uint32_t>& input, const std::vector<uint32_t>& candidate,
 		const std::vector<uint32_t>& positionRemap)
 	{
@@ -1336,6 +1634,13 @@ namespace zen
 			submeshLevel0[s] = BuildAndEmit(mesh, submeshIndices[s], mesh.subMeshes[s].materialSlot,
 				nullptr, 0.0f, 0.0f);
 			mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
+			if (kLodErrorFromLod0 && !options.aggregateGeometry)
+			{
+				for (WorkCluster& cluster : submeshLevel0[s])
+				{
+					cluster.lod0 = std::make_shared<const std::vector<uint32_t>>(cluster.indices);
+				}
+			}
 		}
 		if (mesh.meshlets.empty())
 		{

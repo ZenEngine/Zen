@@ -5,8 +5,10 @@
 module "ZnShaders.Cull.MeshletCullMath";
 
 // 誤差球の投影スクリーン誤差(px)。全てワールド空間で受ける(cameraPos/lodScale も明示)。
-// distance は **球面まで**(中心距離から半径を引く)= 近接クラスタで誤差を過大評価しない。下限 1e-3 で
-// ゼロ除算回避。LOD cut(誤差 <= 閾値なら粗い段を許す)と DAG cut の両方が同じこの式を使う。
+// distance は **球面まで**(中心距離から半径を引く)= 中心距離で割るより誤差を大きく見積もる(安全側。球の中の
+// どの点も中心より近くにあり得る)。親球が子球を包むなら親の距離 ≤ 子の距離で、親の誤差 ≥ 子の誤差と合わせて
+// 投影誤差も親 ≥ 子になる(切り口が一意になる根拠。中心距離では成り立たない)。下限 1e-3 でゼロ除算回避。
+// LOD cut(誤差 <= 閾値なら粗い段を許す)と DAG cut の両方が同じこの式を使う。
 public float ProjectClusterErrorPx(float3 cameraPos, float lodScale, float3 centerWorld, float radiusWorld, float errorWorld)
 {
     const float distance = max(length(centerWorld - cameraPos) - radiusWorld, 1e-3);
@@ -15,8 +17,7 @@ public float ProjectClusterErrorPx(float3 cameraPos, float lodScale, float3 cent
 
 // ortho(平行投影)の投影誤差(px)。平行投影は距離に依存しない: 誤差[world] × lodScale。
 // シャドウカスケード(ortho 標準 Z)では lodScale = 1 / texelWorldSize(シャドウマップ 1 テクセルの
-// ワールドサイズの逆数)= 「誤差がシャドウテクセル何個ぶんか」。Nanite のシャドウ LOD と同じ考え方
-// (LOD 粒度をシャドウマップ解像度に合わせる)。
+// ワールドサイズの逆数)= 「誤差がシャドウテクセル何個ぶんか」(LOD の粒度をシャドウマップの解像度に合わせる)。
 public float ProjectClusterErrorOrthoPx(float lodScale, float errorWorld)
 {
     return errorWorld * lodScale;
