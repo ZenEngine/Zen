@@ -9,6 +9,7 @@
 namespace zen
 {
 	class TaaPass;
+	class TemporalAntiAliasingPass;
 
 	/**
 	* TAA resolve(BeforePostProcess の先頭): 雲/半透明合成後の HDR へ履歴を蓄積し SceneColor を差し替える。
@@ -33,6 +34,7 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
-		std::unique_ptr<TaaPass> _taaPass; // TAA resolve(履歴は ViewportHistory::taaHistory)
+		std::unique_ptr<TaaPass> _taaPass; // 従来の TAA resolve(r.TAA.Method 0。履歴は ViewportHistory::taaHistory)
+		std::unique_ptr<TemporalAntiAliasingPass> _temporalAntiAliasingPass; // 既定の TAA(r.TAA.Method 1)
 	};
 }

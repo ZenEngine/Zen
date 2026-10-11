@@ -31,12 +31,14 @@ namespace zen
 		ViewportHistory& operator=(const ViewportHistory&) = delete;
 
 		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
-		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass)
+		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass / TemporalAntiAliasingPass の色)
+		HistoryTexture taaAccumulationHistory; // TAA の蓄積カウンタ(R8。TemporalAntiAliasingPass。色と同じ key で import する)
 		HistoryTexture cloudsHistory;          // 雲の再投影蓄積(VolumetricCloudsPass)
 		HistoryTexture cloudsDistanceHistory;  // 雲の画素ごと代表距離(km, R16F。再投影/遮蔽判定用)
 		HistoryTexture historyDebugHistory;    // 履歴基盤の検証用(HistoryDebugPass。r.HistoryDebug)
 		HistoryTexture ssrColorHistory;        // 前フレーム最終 HDR(SSR resolve の色ソース)
 		HistoryTexture ssrHistory;             // SSR テンポラル蓄積
+		HistoryTexture reflectionsHistory;     // RT 反射(r.Reflections.Mode 3)のテンポラル蓄積(モードごとに履歴を混ぜない)
 		HistoryTexture visBufferHzbHistory;    // 前フレーム Hi-Z(VisBuffer 二相オクルージョン)
 		HistoryTexture fogHistory;             // Volumetric Fog の froxel 散乱(3D。時間再投影の履歴)
 		HistoryTexture dofFarHistory;          // DOF far 層の時間蓄積(DepthOfFieldPass)

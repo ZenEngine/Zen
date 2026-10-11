@@ -194,7 +194,7 @@ namespace zen
 		_context->outputWidth = outputWidth;
 		_context->outputHeight = outputHeight;
 		_context->quality = quality;
-		_lastFrameIndex = ~0ull; // 履歴は Init で消える = 次の Execute はリセット
+		_history.Invalidate(); // 履歴は Init で消える = 次の Execute はリセット
 		ZEN_LOG(LogXessUpscaler, Info, u8"[XeSS] 初期化: output={W}x{H} quality={Quality}", outputWidth, outputHeight, quality);
 		return true;
 #else
@@ -250,21 +250,13 @@ namespace zen
 		outDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle output{ graph.CreateTexture(u8"XessUpscaledColor", outDesc) };
 
-		// 履歴リセット: 初回 / view 切替 / 入力解像度変化 / フレーム飛び / **履歴世代(epoch)の変化**。
-		// 世代は ViewportContext::InvalidateTemporalHistory(カメラカット・シーン差し替え・ジョブ切替)が進める共通の無効化通知で、
-		// エンジン側の履歴(TAA/SSR/露出)と同じ契約に従う = プラグイン固有の状態でも無効化の口は 1 つ(RenderFrameContextCleanup.md §5-3)。
-		const bool reset{ _lastFrameIndex == ~0ull || view.ViewId() != _lastViewId || view.FrameIndex() != _lastFrameIndex + 1
-			|| inputWidth != _lastInputWidth || inputHeight != _lastInputHeight || view.TemporalEpoch() != _lastEpoch };
-		_lastViewId = view.ViewId();
-		_lastFrameIndex = view.FrameIndex();
-		_lastInputWidth = inputWidth;
-		_lastInputHeight = inputHeight;
-		_lastEpoch = view.TemporalEpoch();
+		// 共通の入口(TemporalUpscalerInputs): 履歴のリセット(初回 / view 切替 / 入力解像度変化 / フレーム飛び / 履歴世代の変化 =
+		// エンジンの履歴と同じ契約)とジッタ(内部解像度ピクセル・y 下向きの描画内容のずれ)。XeSS のジッタの規約はこのずれと同じ向き。
+		const TemporalUpscalerInputs upscalerInputs{ MakeTemporalUpscalerInputs(ctx, _device, _history, sceneColor, sceneDepth, velocity) };
+		const bool reset{ upscalerInputs.resetHistory };
 		_resetLastBuild = reset;
-
-		// ジッタ: view の NDC 値(ndc += 2 * px / size)→ 内部解像度ピクセル。XeSS は [2][1] から減算する規約なので y を反転。
-		const float jitterPixelX{ view.JitterX() * static_cast<float>(inputWidth) * 0.5f };
-		const float jitterPixelY{ -(view.JitterY() * static_cast<float>(inputHeight) * 0.5f) };
+		const float jitterPixelX{ upscalerInputs.jitterPixelX };
+		const float jitterPixelY{ upscalerInputs.jitterPixelY };
 
 		struct PassData final
 		{

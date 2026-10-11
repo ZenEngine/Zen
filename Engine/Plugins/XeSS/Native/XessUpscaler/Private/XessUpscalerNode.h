@@ -3,6 +3,7 @@
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderPhase.h>
 #include <ZnRenderer/Pipeline/RenderPipelineCapabilities.h>
+#include <ZnRenderer/Upscale/TemporalUpscalerInputs.h>
 #include <ZnRhi/RhiFwd.h>
 #include <cstdint>
 #include <memory>
@@ -59,11 +60,7 @@ namespace zen
 		bool _executedLastBuild{ false };
 		// 履歴リセット判定(初回/リサイズ/view 切替/フレーム飛び/履歴世代 = ViewportContext::InvalidateTemporalHistory)。
 		// SDK 固有の状態(コンテキスト内の履歴/重み)はこのノードが所有し、無効化の通知(view の TemporalEpoch)にだけ従う。
-		uint64_t _lastViewId{ 0 };
-		uint64_t _lastFrameIndex{ ~0ull };
-		uint32_t _lastInputWidth{ 0 };
-		uint32_t _lastInputHeight{ 0 };
-		uint32_t _lastEpoch{ 0 };
+		TemporalUpscalerHistory _history{}; // 履歴のリセット判定(エンジンの履歴と同じ条件。共通の入口)
 		bool _resetLastBuild{ false };
 	};
 }

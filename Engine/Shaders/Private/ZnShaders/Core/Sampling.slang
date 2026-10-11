@@ -123,3 +123,39 @@ public float4 SampleCatmullRom9(Texture2D<float4> tex, SamplerState linearClamp,
     result += tex.SampleLevel(linearClamp, float2(texPos3.x, texPos3.y), 0) * w3.x * w3.y;
     return max(result, 0.0);
 }
+
+/**
+* SampleCatmullRom9 の四隅(重みが 2 次の小さい項)を省いた 5 フェッチ版。残りの重みで正規化する。
+* 再サンプルのシャープさは 9 フェッチとほぼ同じで、フェッチが 4 つ減る(既定の TAA の履歴が使う)。
+*/
+public float4 SampleCatmullRom5(Texture2D<float4> tex, SamplerState linearClamp, float2 uv, float2 texelSize)
+{
+    const float2 samplePos = uv / texelSize;
+    const float2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    const float2 f = samplePos - texPos1;
+
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    const float2 w12 = w1 + w2;
+    const float2 offset12 = w2 / w12;
+
+    const float2 texPos0 = (texPos1 - 1.0) * texelSize;
+    const float2 texPos3 = (texPos1 + 2.0) * texelSize;
+    const float2 texPos12 = (texPos1 + offset12) * texelSize;
+
+    const float wTop = w12.x * w0.y;
+    const float wLeft = w0.x * w12.y;
+    const float wCenter = w12.x * w12.y;
+    const float wRight = w3.x * w12.y;
+    const float wBottom = w12.x * w3.y;
+    float4 result = 0.0;
+    result += tex.SampleLevel(linearClamp, float2(texPos12.x, texPos0.y), 0) * wTop;
+    result += tex.SampleLevel(linearClamp, float2(texPos0.x, texPos12.y), 0) * wLeft;
+    result += tex.SampleLevel(linearClamp, float2(texPos12.x, texPos12.y), 0) * wCenter;
+    result += tex.SampleLevel(linearClamp, float2(texPos3.x, texPos12.y), 0) * wRight;
+    result += tex.SampleLevel(linearClamp, float2(texPos12.x, texPos3.y), 0) * wBottom;
+    return max(result / (wTop + wLeft + wCenter + wRight + wBottom), 0.0);
+}

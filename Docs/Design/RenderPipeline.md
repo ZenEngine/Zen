@@ -523,7 +523,8 @@ RenderPipelineNodeRegistry::Get().Register(FilmTonemapNode::kNodeId, &MakeFilmTo
   SDK コンテキストはノード所有(パイプライン = viewport 専属)。出力解像度/品質の変化で `xessD3D12Init` し直し、破棄前に `WaitIdle`。
   RenderGraph の compute パスで入力 3 枚を SrvCompute・出力を UavCompute と宣言し(= SDK が要求する状態)、execute ラムダで
   `GetD3D12Resource` を渡して `xessD3D12Execute` → `RestoreGlobalBindings`。初期化フラグ = INVERTED_DEPTH | ENABLE_AUTOEXPOSURE
-  (HDR の非プリエクスポーズ入力・低解像度 MV・非ジッタ MV)。履歴リセット = 初回/view 切替/入力解像度変化/フレーム飛び。
+  (HDR の非プリエクスポーズ入力・低解像度 MV・非ジッタ MV)。履歴リセット = 初回/view 切替/入力解像度変化/フレーム飛び/履歴世代の変化
+  (判定とジッタの変換は共通の入口 `TemporalUpscalerInputs` / `TemporalUpscalerHistory`。Docs/Design/TemporalAntiAliasing.md §6)。
 - **ジッタ規約の写像**: エンジンの NDC ジッタ(`view.Jitter*`、ndc += 2 * px / size)→ 内部解像度ピクセル。XeSS の jitterOffsetY は
   射影行列 [2][1] から**減算**する規約なので y を反転して渡す。MV は「現在 → 前フレーム(prev = cur + mv)・ピクセル・y 下向き」。
 - **CVar**: `r.XeSS`(0=Off 既定 / 1=On。On で r.AA を 3=External にし、Recipe カスタマイザが Taa → XeSS.Upscaler に差し替える。

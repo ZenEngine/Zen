@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
@@ -25,7 +26,7 @@ namespace zen
 	* (VolumetricClouds と同型)。ジッタの注入と PerView(prevViewProj/jitter)の充填は
 	* ViewportRenderer 側の責務で、本パスは消費するだけ。
 	*/
-	class TaaPass final
+	class ZNRENDERER_API TaaPass final
 	{
 	public:
 		TaaPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);

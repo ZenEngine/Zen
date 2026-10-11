@@ -4,6 +4,7 @@
 #include "VelocityNode.h"
 
 #include "../../Post/TaaPass.h"
+#include "../../Post/TemporalAntiAliasingPass.h"
 #include "../../Post/VelocityPass.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
@@ -14,9 +15,18 @@
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Console/Console.h>
 
 namespace zen
 {
+	namespace
+	{
+		static CVarInt GCVarTaaMethod(u8"r.TAA.Method", 1,
+			u8"TAA の resolve: 0 = 従来(1 パス・固定の混合率)/ 1 = 既定(ディスオクルージョン・蓄積カウンタ・RCAS。Docs/Design/TemporalAntiAliasing.md)");
+		static CVarFloat GCVarTaaSharpness(u8"r.TAA.Sharpness", 0.25f,
+			u8"TAA の後のシャープン(RCAS)の強さ 0..1。0 = 積まない(r.TAA.Method 1 のみ)");
+	}
+
 	void TaaNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		builder.Phase(RenderPhase::BeforePostProcess, 0)
@@ -30,6 +40,7 @@ namespace zen
 		: _device{ context.device }
 	{
 		_taaPass = std::make_unique<TaaPass>(context.device, context.shaders, context.psoCache);
+		_temporalAntiAliasingPass = std::make_unique<TemporalAntiAliasingPass>(context.device, context.shaders, context.psoCache);
 	}
 
 	TaaNode::~TaaNode()
@@ -88,6 +99,18 @@ namespace zen
 		}
 		// 雲合成後の HDR へ履歴を蓄積(トーンマップ前 = 線形色で蓄積が正道)。ジッタの注入と PerView(prevViewProj/jitter)は
 		// ViewportRenderer の責務(ここは消費のみ)。
-		ctx.Write<SceneColorProduct>(_taaPass->AddPass(ctx.graph, sceneColor, sceneDepth, velocity, ctx.view, ctx.state.taaHistory, TaaSettings{}));
+		if (GCVarTaaMethod.Get() == 0)
+		{
+			ctx.Write<SceneColorProduct>(_taaPass->AddPass(ctx.graph, sceneColor, sceneDepth, velocity, ctx.view, ctx.state.taaHistory, TaaSettings{}));
+			return;
+		}
+		TemporalAntiAliasingInputs inputs{};
+		inputs.sceneColor = sceneColor;
+		inputs.sceneDepth = sceneDepth;
+		inputs.velocity = velocity;
+		TemporalAntiAliasingSettings settings{};
+		settings.sharpness = GCVarTaaSharpness.Get();
+		ctx.Write<SceneColorProduct>(_temporalAntiAliasingPass->AddPasses(ctx.graph, inputs, ctx.view, ctx.state.taaHistory,
+			ctx.state.taaAccumulationHistory, settings));
 	}
 }

@@ -6,11 +6,13 @@ namespace zen
 	// steadyAccess は各パスの消費形態に一致させる(旧: パス内メンバの初期化子と同値)。
 	ViewportHistory::ViewportHistory(rhi::Device& device)
 		: taaHistory{ device, u8"TaaHistory" }
+		, taaAccumulationHistory{ device, u8"TaaAccumulationHistory", rhi::PipelineAccess::SrvCompute }
 		, cloudsHistory{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
 		, cloudsDistanceHistory{ device, u8"CloudDistanceHistory", rhi::PipelineAccess::SrvCompute }
 		, historyDebugHistory{ device, u8"HistoryDebug", rhi::PipelineAccess::SrvPixel }
 		, ssrColorHistory{ device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute }
 		, ssrHistory{ device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute }
+		, reflectionsHistory{ device, u8"ReflectionsHistory", rhi::PipelineAccess::SrvCompute }
 		, visBufferHzbHistory{ device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute }
 		, fogHistory{ device, u8"VolumetricFogHistory", rhi::PipelineAccess::SrvCompute }
 		, dofFarHistory{ device, u8"DofFarHistory", rhi::PipelineAccess::SrvCompute }

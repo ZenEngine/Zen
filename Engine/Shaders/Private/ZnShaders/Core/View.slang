@@ -52,6 +52,27 @@ public float3 CameraRayDirection(float4x4 invViewProj, float2 uv)
 }
 
 /**
+* 静止画素の前フレームの UV(カメラの動きだけで再投影する)。velocity が 0 の画素(静止物・空)に使う。
+* 復元・再投影とも unjittered 行列の組で行う(ジッタ入りと混ぜると、再投影誤差がジッタ位相で毎フレーム振動して履歴がぼける)。
+* 空(depth == 0)は無限遠として視線方向だけを前フレーム行列で再投影する(w = 0 で平行移動が消える)。
+* 前フレームでカメラ背面になる点は画面外のセンチネル (2, 2) を返す(同じ位置の無関係な履歴を拾わないよう、呼び出し側の
+* 範囲外判定で必ず捨てられる値。ScreenVelocityFromClip と同じ考え方)。
+*/
+public float2 PreviousUvFromCameraMotion(float4x4 invViewProjUnjittered, float4x4 prevViewProj, float2 uv, float depth)
+{
+    if (depth > 0.0)
+    {
+        const float3 worldPos = WorldPositionFromUv(invViewProjUnjittered, uv, depth);
+        bool valid;
+        const float2 reprojected = UvFromWorldPosition(prevViewProj, worldPos, valid);
+        return valid ? reprojected : float2(2.0, 2.0);
+    }
+    const float3 dirW = CameraRayDirection(invViewProjUnjittered, uv);
+    const float4 prevClip = mul(prevViewProj, float4(dirW, 0.0));
+    return prevClip.w > 0.0 ? NdcToUv(prevClip.xy / prevClip.w) : float2(2.0, 2.0);
+}
+
+/**
 * スクリーン空間の velocity(UV 差分 = cur − prev、y 反転。TAA は prevUv = uv − velocity)を今/前フレームの clip から作る。
 * 前フレームでカメラ背面(w <= 0)は画面上の前位置が定義できない。clamp 除算だと符号反転した NDC が偶然画面内に着地して
 * 誤った履歴を混ぜ得るし、velocity = 0 だと TAA の静的経路(カメラ再投影)が同じ理由で失敗して同位置履歴 = ゴーストになる。
