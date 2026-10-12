@@ -9,7 +9,6 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/TerrainSplineComponent.h>
-#include <ZnCore/Reflection/Cast.h> // 川の水面(River.md): 物理高さが変わったら帯を作り直させる
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
@@ -69,6 +68,70 @@ namespace zen
 				camera.projection == CameraProjection::Orthographic, u, v) };
 			outOrigin = ray.origin;
 			outDir = ray.direction;
+		}
+
+		// ブラシ / 侵食の対象になる地形 = Entity の最初の TerrainComponent で、資産がロード済みかつ GPU 実体(FindTerrain)があるもの。
+		struct UsableTerrain final
+		{
+			Entity* entity{ nullptr };
+			const TerrainComponent* component{ nullptr };
+			const ResTerrain* terrain{ nullptr };
+			const TerrainRenderResource* resource{ nullptr };
+		};
+
+		// component(entity の最初の TerrainComponent)が使えるなら out を埋めて true。
+		// requireAssetId = 資産参照(GUID)が空のコンポーネントを候補にしない(ブラシのセッションの規則。侵食は見ない)。
+		bool TryUsableTerrain(RenderResourceBridge& bridge, Entity& entity, const TerrainComponent& component,
+			const bool requireAssetId, UsableTerrain& out)
+		{
+			if (requireAssetId && !component.Terrain().GetResourceId().IsValid())
+			{
+				return false;
+			}
+			const ResTerrain* terrain{ component.Terrain().Get() };
+			if (terrain == nullptr || !terrain->IsLoaded())
+			{
+				return false;
+			}
+			// 参照だけ(生成しない): GPU 実体は地形 binder の Sync が現行世代で作る。まだ無い / 旧世代 = 次のフレームで張る。
+			const TerrainRenderResource* resource{ bridge.FindTerrain(*terrain) };
+			if (resource == nullptr)
+			{
+				return false;
+			}
+			out = UsableTerrain{ &entity, &component, terrain, resource };
+			return true;
+		}
+
+		// 候補順 = preferred(選択中の地形 → 編集セッションの地形)→ 型索引(ComponentsOf<TerrainComponent>)の順 = 追加順。
+		// 対象は Entity 単位(その Entity の最初の TerrainComponent。CurrentTerrainSerial / FinishStroke / FinishErosion が
+		// Entity から FindComponentByType で引き直すので、2 個目以降を選ぶと照合が合わない)。見つからなければ entity == nullptr。
+		UsableTerrain FindUsableTerrain(World& world, RenderResourceBridge& bridge, const Span<const EntityHandle> preferred,
+			const bool requireAssetId)
+		{
+			UsableTerrain found{};
+			for (const EntityHandle id : preferred)
+			{
+				Entity* entity{ world.GetEntity(id) };
+				const TerrainComponent* component{ entity != nullptr ? entity->FindComponentByType<TerrainComponent>() : nullptr };
+				if (component != nullptr && TryUsableTerrain(bridge, *entity, *component, requireAssetId, found))
+				{
+					return found;
+				}
+			}
+			for (TerrainComponent* component : world.ComponentsOf<TerrainComponent>())
+			{
+				Entity* owner{ world.GetEntity(component->GetOwner()) };
+				if (owner == nullptr || component != owner->FindComponentByType<TerrainComponent>())
+				{
+					continue; // 同じ Entity の 2 個目以降
+				}
+				if (TryUsableTerrain(bridge, *owner, *component, requireAssetId, found))
+				{
+					return found;
+				}
+			}
+			return found;
 		}
 	}
 
@@ -306,73 +369,46 @@ namespace zen
 		{
 			return true;
 		}
-		// 対象 = 選択中の地形 → 無ければ World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。
-		std::vector<EntityHandle> candidates{};
-		if (const EntityHandle selected{ SelectedTerrainEntity() }; selected.raw != 0)
+		// 対象 = 選択中の地形 → 無ければ World 内の最初のロード済み TerrainComponent(型索引の順 = 追加順。
+		// FoliageScatterBinder と同じ規約)。資産参照が空のコンポーネントは候補にしない。
+		const EntityHandle selected{ SelectedTerrainEntity() };
+		const UsableTerrain target{ FindUsableTerrain(_world, _renderBinding.Bridge(),
+			Span<const EntityHandle>{ &selected, selected.raw != 0 ? 1u : 0u }, true) };
+		if (target.entity == nullptr)
 		{
-			candidates.push_back(selected);
+			return false;
 		}
-		for (Entity& entity : _world.Entities())
+		const Span<const float> heights{ target.terrain->PhysicsHeights() };
+		if (!session.Begin(_renderBinding.Bridge().HoldTerrain(*target.resource), heights, _tool.params.heightAlpha, _tool.params.heightUnit))
 		{
-			candidates.push_back(entity.GetId());
+			return false;
 		}
-		for (const EntityHandle candidate : candidates)
+		_sessionLayerId = _tool.layerId;
+		_sessionHeightAlpha = _tool.params.heightAlpha;
+		_sessionHeightUnit = _tool.params.heightUnit;
+		_terrainEntity = target.entity->GetId();
+		_terrainGuid = target.component->Terrain().GetResourceId();
+		_sessionTerrainSerial = target.resource->Serial();
+		_terrainTranslation = ComputeWorldTransform(_world, _terrainEntity).translation;
+		_sampler = std::make_unique<TerrainHeightSampler>(*target.terrain, _terrainTranslation);
+		_sessionActive = true;
+		++_sessionId;
+		if (_sessionId == 0)
 		{
-			Entity* candidateEntity{ _world.GetEntity(candidate) };
-			if (candidateEntity == nullptr)
-			{
-				continue;
-			}
-			Entity& entity{ *candidateEntity };
-			const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
-			if (component == nullptr || !component->Terrain().GetResourceId().IsValid())
-			{
-				continue;
-			}
-			const ResTerrain* terrain{ component->Terrain().Get() };
-			if (terrain == nullptr || !terrain->IsLoaded())
-			{
-				continue;
-			}
-			// 参照だけ(生成しない): GPU 実体は地形 binder の Sync が現行世代で作る。まだ無い / 旧世代 = 次のフレームで張る。
-			const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
-			if (resource == nullptr)
-			{
-				continue;
-			}
-			const Span<const float> heights{ terrain->PhysicsHeights() };
-			if (!session.Begin(_renderBinding.Bridge().HoldTerrain(*resource), heights, _tool.params.heightAlpha, _tool.params.heightUnit))
-			{
-				return false;
-			}
-			_sessionLayerId = _tool.layerId;
-			_sessionHeightAlpha = _tool.params.heightAlpha;
-			_sessionHeightUnit = _tool.params.heightUnit;
-			_terrainEntity = entity.GetId();
-			_terrainGuid = component->Terrain().GetResourceId();
-			_sessionTerrainSerial = resource->Serial();
-			_terrainTranslation = ComputeWorldTransform(_world, entity.GetId()).translation;
-			_sampler = std::make_unique<TerrainHeightSampler>(*terrain, _terrainTranslation);
-			_sessionActive = true;
-			++_sessionId;
-			if (_sessionId == 0)
-			{
-				_sessionId = 1; // 0 は「不明」の予約値(折り返しで使わない)
-			}
-			ZEN_LOG(LogTerrainBrush, Info, u8"地形編集セッション開始: id={Id} sectors={SX}x{SZ}", _sessionId, session.SectorsX(), session.SectorsZ());
-			if (_link != nullptr)
-			{
-				TerrainEditSessionBeganMsg began{};
-				began.terrainGuid = _terrainGuid;
-				began.layerId = _sessionLayerId;
-				began.sectorsX = session.SectorsX();
-				began.sectorsZ = session.SectorsZ();
-				began.sessionId = _sessionId;
-				_link->Send(began);
-			}
-			return true;
+			_sessionId = 1; // 0 は「不明」の予約値(折り返しで使わない)
 		}
-		return false;
+		ZEN_LOG(LogTerrainBrush, Info, u8"地形編集セッション開始: id={Id} sectors={SX}x{SZ}", _sessionId, session.SectorsX(), session.SectorsZ());
+		if (_link != nullptr)
+		{
+			TerrainEditSessionBeganMsg began{};
+			began.terrainGuid = _terrainGuid;
+			began.layerId = _sessionLayerId;
+			began.sectorsX = session.SectorsX();
+			began.sectorsZ = session.SectorsZ();
+			began.sessionId = _sessionId;
+			_link->Send(began);
+		}
+		return true;
 	}
 
 	void TerrainBrushSubsystem::EndSession()
@@ -529,15 +565,16 @@ namespace zen
 		}
 		else
 		{
-			for (Entity& entity : _world.Entities())
+			// セッションが無ければ最初のロード済み地形(型索引の順 = 追加順)で読む。個体単位(同じ Entity の 2 個目以降も候補。
+			// 診断の読み取りだけで Entity キーの状態を持たないので、FindUsableTerrain のような Entity 単位の判定は要らない)。
+			for (TerrainComponent* component : _world.ComponentsOf<TerrainComponent>())
 			{
-				const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
-				const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
+				const ResTerrain* terrain{ component->Terrain().Get() };
 				if (terrain == nullptr || !terrain->IsLoaded())
 				{
 					continue;
 				}
-				const TerrainHeightSampler sampler{ *terrain, ComputeWorldTransform(_world, entity.GetId()).translation };
+				const TerrainHeightSampler sampler{ *terrain, ComputeWorldTransform(_world, component->GetOwner()).translation };
 				Vector3f normal{};
 				cpuHit = sampler.IsValid() && sampler.Sample(x, z, cpuY, normal);
 				break;
@@ -575,44 +612,25 @@ namespace zen
 				FinishStroke(); // 途中のストロークを確定してから(物理高さ = 侵食の入力)
 			}
 			bool started{ false };
-			// 対象 = ブラシと同じ規約(選択中の地形 → 編集セッションの地形 → 最初のロード済み地形)。入力 = 物理高さ。
-			std::vector<EntityHandle> candidates{};
+			// 対象 = ブラシと同じ規約(選択中の地形 → 編集セッションの地形 → 最初のロード済み地形 = 型索引の順)。入力 = 物理高さ。
+			EntityHandle preferred[2]{};
+			uint32_t preferredCount{ 0 };
 			if (const EntityHandle selected{ SelectedTerrainEntity() }; selected.raw != 0)
 			{
-				candidates.push_back(selected);
+				preferred[preferredCount++] = selected;
 			}
 			if (_sessionActive && _terrainEntity.raw != 0)
 			{
-				candidates.push_back(_terrainEntity);
+				preferred[preferredCount++] = _terrainEntity;
 			}
-			for (Entity& e : _world.Entities())
+			const UsableTerrain target{ FindUsableTerrain(_world, _renderBinding.Bridge(),
+				Span<const EntityHandle>{ preferred, preferredCount }, false) };
+			if (target.entity != nullptr)
 			{
-				candidates.push_back(e.GetId());
-			}
-			for (const EntityHandle candidate : candidates)
-			{
-				Entity* candidateEntity{ _world.GetEntity(candidate) };
-				if (candidateEntity == nullptr)
-				{
-					continue;
-				}
-				Entity& entity{ *candidateEntity };
-				const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
-				const ResTerrain* terrain{ component != nullptr ? component->Terrain().Get() : nullptr };
-				if (terrain == nullptr || !terrain->IsLoaded())
-				{
-					continue;
-				}
-				const TerrainRenderResource* resource{ _renderBinding.Bridge().FindTerrain(*terrain) };
-				if (resource == nullptr)
-				{
-					continue;
-				}
-				_erosionEntity = entity.GetId();
-				_erosionTerrainGuid = component->Terrain().GetResourceId();
-				_erosionTerrainSerial = resource->Serial();
-				started = bake.Begin(_renderBinding.Bridge().HoldTerrain(*resource), terrain->PhysicsHeights(), _erosionParams, _erosionHeightUnit);
-				break;
+				_erosionEntity = target.entity->GetId();
+				_erosionTerrainGuid = target.component->Terrain().GetResourceId();
+				_erosionTerrainSerial = target.resource->Serial();
+				started = bake.Begin(_renderBinding.Bridge().HoldTerrain(*target.resource), target.terrain->PhysicsHeights(), _erosionParams, _erosionHeightUnit);
 			}
 			if (!started)
 			{
@@ -1098,10 +1116,11 @@ namespace zen
 	void TerrainBrushSubsystem::UploadWorldData(const Guid& terrainGuid, const uint32_t slot, const uint32_t lod,
 		const uint32_t gridX, const uint32_t gridZ, const Span<const uint8_t> data)
 	{
-		for (Entity& entity : _world.Entities())
+		// 宛先 = 資産 GUID が一致する最初のロード済み地形(型索引の順 = 追加順)。個体単位(同じ Entity の 2 個目以降も候補 =
+		// GUID で宛先を選ぶので Entity 単位に絞る理由が無い。宛先の GPU 実体は FindTerrain が ResTerrain から引く)。
+		for (TerrainComponent* component : _world.ComponentsOf<TerrainComponent>())
 		{
-			const TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
-			if (component == nullptr || component->Terrain().GetResourceId() != terrainGuid)
+			if (component->Terrain().GetResourceId() != terrainGuid)
 			{
 				continue;
 			}
@@ -1273,20 +1292,14 @@ namespace zen
 
 	void TerrainBrushSubsystem::NotifyRiversTerrainChanged()
 	{
-		// 川の水面(River.md §2-2)は物理高さ(川底)から帯を作る = 高さが変わったら binder に作り直させる。
-		for (Entity& entity : _world.Entities())
+		// 川の水面(River.md §2-2)と道路メッシュ(§13.14)= どちらも物理高さから帯を作る = 高さが変わったら binder に
+		// 作り直させる。対象は World 内の全 TerrainSplineComponent(派生型も含む。型索引で引く)。
+		for (TerrainSplineComponent* terrainSpline : _world.ComponentsOf<TerrainSplineComponent>())
 		{
-			entity.ForEachComponent([](EntityComponent& component)
+			if (terrainSpline->Kind() == TerrainSplineKind::River || terrainSpline->Kind() == TerrainSplineKind::Road)
 			{
-				if (TerrainSplineComponent* terrainSpline{ Cast<TerrainSplineComponent>(&component) })
-				{
-					// 川の水面(River.md §2-2)と道路メッシュ(§13.14)= どちらも物理高さから帯を作る。
-					if (terrainSpline->Kind() == TerrainSplineKind::River || terrainSpline->Kind() == TerrainSplineKind::Road)
-					{
-						terrainSpline->NotifyTerrainHeightsChanged();
-					}
-				}
-			});
+				terrainSpline->NotifyTerrainHeightsChanged();
+			}
 		}
 	}
 

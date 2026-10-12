@@ -18,16 +18,17 @@ namespace zen
 
 	void CollectPlayerStarts(World& world, const int32_t playerIndex, TArray<PlayerStartPoint>& outPoints)
 	{
-		for (Entity& entity : world.Entities())
+		// 型索引を追加順に回す(= 置いた順。Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。個体ごとに 1 件。
+		for (const PlayerStartComponent* start : world.ComponentsOf<PlayerStartComponent>())
 		{
-			const PlayerStartComponent* const start{ entity.FindComponentByType<PlayerStartComponent>() };
-			if (start == nullptr || !start->IsEnabled() || !AcceptsPlayer(start->GetPlayerIndex(), playerIndex))
+			if (!start->IsEnabled() || !AcceptsPlayer(start->GetPlayerIndex(), playerIndex))
 			{
 				continue;
 			}
+			const EntityHandle owner{ start->GetOwner() };
 			outPoints.Add(PlayerStartPoint{
-				.entity = entity.GetId(),
-				.transform = ComputeWorldTransform(world, entity.GetId()),
+				.entity = owner,
+				.transform = ComputeWorldTransform(world, owner),
 				.playerIndex = start->GetPlayerIndex() });
 		}
 	}
@@ -35,33 +36,34 @@ namespace zen
 	bool FindPlayerStart(World& world, const int32_t playerIndex, PlayerStartPoint& outPoint)
 	{
 		// 番号一致を優先し、誰でも可は「一致が無かったとき」の控えに回す(1 走査で両方拾う)。
-		Entity* exact{ nullptr };
-		Entity* fallback{ nullptr };
-		for (Entity& entity : world.Entities())
+		// 選んだ**個体**を保持する(Entity を保持して再検索しない = 返す番号は選んだ個体のもの)。
+		const PlayerStartComponent* exact{ nullptr };
+		const PlayerStartComponent* fallback{ nullptr };
+		for (const PlayerStartComponent* start : world.ComponentsOf<PlayerStartComponent>())
 		{
-			const PlayerStartComponent* const start{ entity.FindComponentByType<PlayerStartComponent>() };
-			if (start == nullptr || !start->IsEnabled() || !AcceptsPlayer(start->GetPlayerIndex(), playerIndex))
+			if (!start->IsEnabled() || !AcceptsPlayer(start->GetPlayerIndex(), playerIndex))
 			{
 				continue;
 			}
 			if (start->GetPlayerIndex() != kAnyPlayerStartIndex)
 			{
-				exact = &entity;
+				exact = start;
 				break;
 			}
 			if (fallback == nullptr)
 			{
-				fallback = &entity;
+				fallback = start;
 			}
 		}
-		Entity* const chosen{ exact != nullptr ? exact : fallback };
+		const PlayerStartComponent* const chosen{ exact != nullptr ? exact : fallback };
 		if (chosen == nullptr)
 		{
 			return false;
 		}
-		outPoint.entity = chosen->GetId();
-		outPoint.transform = ComputeWorldTransform(world, chosen->GetId());
-		outPoint.playerIndex = chosen->FindComponentByType<PlayerStartComponent>()->GetPlayerIndex();
+		const EntityHandle owner{ chosen->GetOwner() };
+		outPoint.entity = owner;
+		outPoint.transform = ComputeWorldTransform(world, owner);
+		outPoint.playerIndex = chosen->GetPlayerIndex();
 		return true;
 	}
 }

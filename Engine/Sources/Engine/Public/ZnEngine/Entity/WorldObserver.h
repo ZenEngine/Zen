@@ -18,8 +18,13 @@ namespace zen
 	*    (World より先に解除する契約。World dtor の残存 check が守る)
 	*  - 破棄の通知は**実際に壊す直前**に飛ぶ。遅延 API(DestroyEntity / DestroyComponent)なら同期点
 	*    World::FlushPendingDestroys の中、即時 API(*Immediate)ならその呼び出しの中(Docs/Design/DeferredDestroy.md)
-	*  - コールバック中に World を変更しない・観測者の登録/解除をしない(単一書き手のゲームスレッド前提)。
-	*    例外: 遅延破棄の**要求**は可(キューへ積まれるだけで、同じ flush の続きで処理される)
+	*  - コールバック中に許される World の変更は次の 2 つだけ(単一書き手のゲームスレッド前提):
+	*     - 遅延破棄の**要求**(キューへ積まれるだけで、同じ flush の続きで処理される)
+	*     - **再入の AddComponent**(OnComponentAdded の中で同じ / 別の entity にコンポーネントを足す。ScriptHost の
+	*       RequireComponent 解決が実際に行う)。World はこれに耐える: 型索引は観測者へ配る前に更新を終え、通知ループの間は
+	*       索引コンテナの要素参照・イテレータを握らない(Docs/Design/WorldTypeIndex.md D7 / §3.3)。足したコンポーネントの
+	*       OnComponentAdded は入れ子で先に配られる
+	*    即時破棄(*Immediate)・観測者の登録/解除はコールバック中にしない(通知ループと手元の参照を壊す)
 	*  - World 破棄時(dtor)は通知しない(観読者は既に解除済みの契約)
 	*/
 	class ZNENGINE_API WorldObserver

@@ -54,14 +54,19 @@ namespace zen
 		{
 			return; // 消費者が居ない World(プレビュー等)= 採用判断は無い(binder が従来どおり自分で切り替える)
 		}
-		for (Entity& entity : _world.Entities())
+		// 型索引で TerrainComponent だけを回す(Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。
+		// 要求(_requests = entity raw キー)と消費者の準備(Prepare / Discard / CanAdopt)は Entity 単位なので、同じ Entity に
+		// 同型が複数あっても owner の最初の個体(= FindComponentByType と同じ個体)だけを扱う(DisallowMultiple は
+		// Entity::AddComponent では検査されないので頼らない)。ループ内で AddComponent / Destroy* / CreateEntity は呼ばない
+		// (SetTerrain はコンポーネントの値の書き込みで、構造変更ではない)。
+		for (TerrainComponent* component : _world.ComponentsOf<TerrainComponent>())
 		{
-			TerrainComponent* component{ entity.FindComponentByType<TerrainComponent>() };
-			if (component == nullptr)
+			const EntityHandle id{ component->GetOwner() };
+			Entity* const owner{ _world.GetEntity(id) };
+			if (owner == nullptr || component != owner->FindComponentByType<TerrainComponent>())
 			{
-				continue;
+				continue; // 同じ Entity の 2 個目以降
 			}
-			const EntityHandle id{ entity.GetId() };
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const Guid guid{ component->Terrain().GetResourceId() };
 			const ResTerrain* current{ component->Terrain().Get() };

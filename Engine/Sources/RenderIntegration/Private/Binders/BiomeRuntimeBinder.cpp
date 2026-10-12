@@ -1,4 +1,5 @@
 #include "BinderCommon.h"
+#include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/FoliageFeature.h>
@@ -54,7 +55,7 @@ namespace zen
 		/**
 		* BiomeComponent → FoliageFeature(viability モード。ProceduralLandscape.md §7 Runtime tier)。
 		* バイオーム product(レシピ)の Runtime tier レイヤーごと・種ごとに 1 範囲を予約し、命令列と規則を CS 定数へ渡す。
-		* 地形 = World 内の最初の TerrainComponent(高さ/WorldData の真実)。タイルキャッシュは持たない(毎フレーム
+		* 地形 = World の最初の有効な TerrainComponent(高さ/WorldData の真実。TerrainLookup.h)。タイルキャッシュは持たない(毎フレーム
 		* ハッシュ再生成 = 既存散布と同じ契約。WorldData は全ノード常駐なので §4.4 の保留規則は不要)。
 		*/
 		class BiomeRuntimeRenderBinder final : public IComponentRenderBinder
@@ -175,9 +176,14 @@ namespace zen
 				}
 				binding.unresolved = false;
 
-				// 地形(WorldData)。無ければ生成できない(Tracked のまま Ready を待つ)。
-				Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
-				const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
+				// 地形(WorldData)= World の最初の有効な TerrainComponent(TerrainLookup.h)。無ければ生成できない(Tracked のまま Ready を待つ)。
+				const FirstTerrainLookup terrainLookup{ FindFirstTerrain(_context.world, _context.resources) };
+				if (terrainLookup.component != nullptr)
+				{
+					binding.terrainId = terrainLookup.terrainId; // 有効な参照が 1 つも無いときは前回の id を保つ(従来どおり)
+				}
+				const ResTerrain* terrain{ terrainLookup.terrain };
+				const Vector3f& terrainTranslation{ terrainLookup.translation };
 				const TerrainRenderResource* terrainResource{ terrain != nullptr ? _context.bridge.ResolveTerrain(*terrain) : nullptr };
 				if (terrain == nullptr || terrainResource == nullptr || !terrainResource->WorldData().IsValid())
 				{
@@ -318,33 +324,6 @@ namespace zen
 					_foliage.Release(_meshletScene, range.scatter);
 					range.scatter = FoliageScatterHandle{};
 				}
-			}
-
-			/** World 内の最初のロード済み TerrainComponent(高さの真実)。無ければ null。 */
-			[[nodiscard]] const ResTerrain* FindTerrain(Guid& outTerrainId, Vector3f& outTranslation)
-			{
-				for (Entity& entity : _context.world.Entities())
-				{
-					const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() };
-					if (terrainComponent == nullptr || !terrainComponent->Terrain().GetResourceId().IsValid())
-					{
-						continue;
-					}
-					outTerrainId = terrainComponent->Terrain().GetResourceId();
-					const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
-					if (terrain == nullptr || !terrain->IsLoaded())
-					{
-						const TResourcePtr<ResTerrain> fresh{ _context.resources.TryGet<ResTerrain>(ResourceId{ outTerrainId }, LoadPolicy::SelfOnly) };
-						terrain = fresh ? fresh.Get() : nullptr;
-						if (terrain == nullptr || !terrain->IsLoaded())
-						{
-							return nullptr;
-						}
-					}
-					outTranslation = ComputeWorldTransform(_context.world, entity.GetId()).translation;
-					return terrain;
-				}
-				return nullptr;
 			}
 
 			[[nodiscard]] static bool IsAffected(const BiomeBindingState& binding, const RenderAssetChange& change) noexcept

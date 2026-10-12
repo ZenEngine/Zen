@@ -1,4 +1,5 @@
 #include "BinderCommon.h"
+#include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/FoliageFeature.h>
@@ -192,34 +193,6 @@ namespace zen
 				return true;
 			}
 
-			/** World 内の最初のロード済み TerrainComponent(高さの真実)。無ければ null。 */
-			[[nodiscard]] const ResTerrain* FindTerrain(Guid& outTerrainId, Vector3f& outTranslation)
-			{
-				for (Entity& entity : _context.world.Entities())
-				{
-					const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() };
-					if (terrainComponent == nullptr || !terrainComponent->Terrain().GetResourceId().IsValid())
-					{
-						continue;
-					}
-					outTerrainId = terrainComponent->Terrain().GetResourceId();
-					const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
-					if (terrain == nullptr || !terrain->IsLoaded())
-					{
-						const TResourcePtr<ResTerrain> fresh{
-							_context.resources.TryGet<ResTerrain>(ResourceId{ outTerrainId }, LoadPolicy::SelfOnly) };
-						terrain = fresh ? fresh.Get() : nullptr;
-						if (terrain == nullptr || !terrain->IsLoaded())
-						{
-							return nullptr;
-						}
-					}
-					outTranslation = ComputeWorldTransform(_context.world, entity.GetId()).translation;
-					return terrain;
-				}
-				return nullptr;
-			}
-
 			/**
 			* 接地の高さ場 = 地形の WorldData 参照(ProceduralLandscape.md §4 L0)。GPU 実体(全ノード常駐の R16)を
 			* bridge から引き、entity の平行移動を origin/heightOffset に足して CS へ渡す。R32F の焼き込みは廃止。
@@ -274,7 +247,7 @@ namespace zen
 		* FoliageScatterComponent → FoliageFeature(GPU 生成。Foliage.md M7 第 2 版)。
 		* component 1 個 = MeshletScene のスロット範囲 1 つ。CPU には木が 1 本も存在しない: 結線層は
 		* 「メッシュ/マテリアル結線 + 散布パラメータ + 高さ場(地形を焼いた R32F)+ 密度マップ SRV」を feature へ
-		* 渡すだけで、位置は毎フレーム compute が決める。地形は World 内の最初の TerrainComponent が真実。
+		* 渡すだけで、位置は毎フレーム compute が決める。地形は World の最初の有効な TerrainComponent が真実(TerrainLookup.h)。
 		*/
 		class FoliageScatterRenderBinder final : public FoliageBinderBase
 		{
@@ -371,14 +344,14 @@ namespace zen
 					}
 				}
 
-				// 高さ場: 地形(World 内の最初の TerrainComponent)の WorldData(GPU 常駐ノード)を参照で渡す。
+				// 高さ場: 地形(World の最初の有効な TerrainComponent。TerrainLookup.h)の WorldData(GPU 常駐ノード)を参照で渡す。
 				binding.terrainId = Guid{};
 				binding.usesTerrain = component.AlignToTerrain();
 				if (component.AlignToTerrain())
 				{
-					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
-					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
-					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc, binding.terrainHold))
+					const FirstTerrainLookup terrainLookup{ FindFirstTerrain(_context.world, _context.resources) };
+					binding.terrainId = terrainLookup.terrainId;
+					if (terrainLookup.terrain == nullptr || !BindWorldData(*terrainLookup.terrain, terrainLookup.translation, desc, binding.terrainHold))
 					{
 						binding.unresolved = true; // 地形が後から来たら Ready で再同期して接地し直す
 					}
@@ -446,9 +419,9 @@ namespace zen
 				binding.usesTerrain = desc.alignToNormal > 0.0f;
 				if (binding.usesTerrain)
 				{
-					Vector3f terrainTranslation{ 0.0f, 0.0f, 0.0f };
-					const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation) };
-					if (terrain == nullptr || !BindWorldData(*terrain, terrainTranslation, desc, binding.terrainHold))
+					const FirstTerrainLookup terrainLookup{ FindFirstTerrain(_context.world, _context.resources) };
+					binding.terrainId = terrainLookup.terrainId;
+					if (terrainLookup.terrain == nullptr || !BindWorldData(*terrainLookup.terrain, terrainLookup.translation, desc, binding.terrainHold))
 					{
 						binding.unresolved = true; // 地形が後から来たら Ready で再同期
 					}

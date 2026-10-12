@@ -95,15 +95,10 @@ namespace zen
 		{
 			return _target;
 		}
-		// 自動: 最初に見つかった CameraComponent(ターゲット未指定のレベルがそのまま映る)。
-		for (Entity& entity : world.Entities())
-		{
-			if (entity.FindComponentByType<CameraComponent>() != nullptr)
-			{
-				return entity.GetId();
-			}
-		}
-		return EntityHandle{};
+		// 自動: 最初の CameraComponent の owner(ターゲット未指定のレベルがそのまま映る)。「最初」= 型索引の追加順
+		// (まだ生きている中で最も早く追加されたもの。Docs/Design/WorldTypeIndex.md §4.5)。Entity 数には依存しない。
+		const CameraComponent* const first{ world.ComponentsOf<CameraComponent>().First() };
+		return first != nullptr ? first->GetOwner() : EntityHandle{};
 	}
 
 	void CameraDirector::BeginTransition(World& world, const EntityHandle winner, const CameraTransitionSpec& spec)

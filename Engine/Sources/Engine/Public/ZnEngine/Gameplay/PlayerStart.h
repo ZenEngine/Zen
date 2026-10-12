@@ -26,8 +26,8 @@ namespace zen
 	* ランダム/近い順/空いている所、はゲーム側が決める)。
 	*
 	* 突き合わせ規則: 無効化された地点は除外。`playerIndex` が <see cref="kAnyPlayerStartIndex"/> なら
-	* 全部、そうでなければ「番号が一致」か「地点側が誰でも可」。並びは World のエンティティ登録順
-	* (レベルを読み直しても同じ = 決定的)。
+	* 全部、そうでなければ「番号が一致」か「地点側が誰でも可」。並びは PlayerStartComponent の**追加順**
+	* (World の型索引 `World::ComponentsOf`。Docs/Design/WorldTypeIndex.md §4.5。レベルを読み直しても同じ = 決定的)。
 	*/
 	ZNENGINE_API void CollectPlayerStarts(World& world, int32_t playerIndex, TArray<PlayerStartPoint>& outPoints);
 

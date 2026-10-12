@@ -1,15 +1,19 @@
 #pragma once
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnEngine/Entity/ComponentTypeIndex.h> // 型 → コンポーネント一覧の索引(ComponentTypeList / ComponentRange / EntityView)
 #include <ZnEngine/Entity/WorldObserver.h>
 #include <ZnEngine/Entity/WorldSubsystem.h> // per-world サブシステムのコレクション(ライフサイクル所有)
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
 #include <algorithm>
+#include <atomic>
 #include <concepts>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -18,8 +22,14 @@ namespace zen
 {
 	/**
 	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityHandle(安定ハンドル)で参照/削除する。
-	* エンティティは<b>親子階層</b>を成す(Unity の Transform 親子相当)。階層の真実は本クラスが持ち、
+	* エンティティは<b>親子階層</b>を成す(transform の親子はエンティティの親子で表す)。階層の真実は本クラスが持ち、
 	* Entity の _parent/_children を一貫して更新する。ルートは <see cref="Roots"/>。
+	*
+	* **型索引**(Docs/Design/WorldTypeIndex.md): 「型 T を持つコンポーネントを全部」は <see cref="ComponentsOf"/> が
+	* Entity 数に依存しない費用で返す(追加順・墓石削除・走査中の追加に耐える)。索引は World が追加・削除の 3 点
+	* (NotifyComponentAdded / NotifyComponentRemoving / DestroyEntityImmediate)で維持し、観測者(WorldObserver)とは
+	* 役割を分ける(索引 = 集合、観測者 = 層を跨ぐミラーの通知)。<see cref="Entities"/> は読み取り専用 view を返し、
+	* 維持点を迂回する erase / emplace を API から無くす。
 	*
 	* **per-world サブシステム**: 各層のアスペクト(描画=WorldRenderAttachment 等)は <see cref="Subsystems"/>
 	* (<see cref="WorldSubsystemCollection"/>)が型キーで所有する。規約:
@@ -71,7 +81,7 @@ namespace zen
 		{
 			const EntityHandle id{ _entities.emplace() };
 			// component 追加/削除の通知(Entity 側の API から発火)のために所属を焼き込む。
-			// slot_map の再配置(move)でも値ごと運ばれるので安定。
+			// slot_map はページ固定で要素を動かさない(Entity* は erase まで安定。再配置は起きない)。
 			if (Entity* entity{ GetEntity(id) })
 			{
 				entity->_world = this;
@@ -138,26 +148,28 @@ namespace zen
 		void FlushPendingDestroys()
 		{
 			ZEN_CHECK(!_flushingDestroys);
-			if (_pendingDestroys.empty())
+			if (!_pendingDestroys.empty())
 			{
-				return;
-			}
-			_flushingDestroys = true;
-			// 処理中に要求が増え得るので index で回す(push_back の再配置に備えて要素は値で取る)。
-			for (size_t i{ 0 }; i < _pendingDestroys.size(); ++i)
-			{
-				const PendingDestroy request{ _pendingDestroys[i] };
-				if (!request.component.IsValid())
+				_flushingDestroys = true;
+				// 処理中に要求が増え得るので index で回す(push_back の再配置に備えて要素は値で取る)。
+				for (size_t i{ 0 }; i < _pendingDestroys.size(); ++i)
 				{
-					DestroyEntityImmediate(request.entity);
+					const PendingDestroy request{ _pendingDestroys[i] };
+					if (!request.component.IsValid())
+					{
+						DestroyEntityImmediate(request.entity);
+					}
+					else if (Entity* entity{ GetEntity(request.entity) })
+					{
+						entity->DestroyComponentImmediate(request.component);
+					}
 				}
-				else if (Entity* entity{ GetEntity(request.entity) })
-				{
-					entity->DestroyComponentImmediate(request.component);
-				}
+				_pendingDestroys.clear();
+				_flushingDestroys = false;
 			}
-			_pendingDestroys.clear();
-			_flushingDestroys = false;
+			// 同期点 = 型索引の詰めの回収点。走査中(Range を抱えたまま)で見送った一覧を、キューが空でもここで詰める
+			// (Range を抱えたまま即時削除が溜まった場合も、Range が消えた後の同期点で必ず回収される。D3)。
+			CompactPending();
 		}
 
 		/** 未実行の破棄要求があるか(テスト/診断用)。 */
@@ -184,14 +196,17 @@ namespace zen
 			{
 				DestroyEntityImmediate(child);
 			}
-			// 破棄の直前に通知する(components はまだ読める)。子の破棄で slot_map が動いた可能性が
-			// あるため、ポインタは引き直す。
+			// 破棄の直前に通知する(components はまだ読める)。子の破棄の観測者が親を触った可能性に備えて、
+			// ポインタは引き直す(slot_map はページ固定なので再配置はしないが、erase 済みなら nullptr になる)。
 			if (Entity* dying{ GetEntity(id) })
 			{
 				for (WorldObserver* observer : _observers)
 				{
 					observer->OnEntityDestroyed(id, *dying);
 				}
+				// 型索引から外す(OnEntityDestroyed を配った後・erase の直前 = コールバックの中では索引にまだ居る。D7)。
+				// Entity 破棄では component 単位の OnComponentRemoving は飛ばないので、World 内部でまとめて外す。
+				dying->ForEachComponent([this](EntityComponent& component) { UnindexComponent(component); });
 			}
 			_entities.erase(id);
 		}
@@ -201,7 +216,7 @@ namespace zen
 		* 自分自身/自分の子孫への付け替えは拒否して false(循環を許すと DestroyEntity と
 		* 描画同期のサブツリー再帰が無限再帰するため、階層は常にツリーを不変条件とする)。
 		*/
-		bool SetParent(EntityHandle child, EntityHandle parent, int index = -1)
+		bool SetParent(EntityHandle child, EntityHandle parent, int32_t index = -1)
 		{
 			Entity* childEntity{ GetEntity(child) };
 			if (childEntity == nullptr || child == parent)
@@ -256,8 +271,56 @@ namespace zen
 		/** トップレベル(親なし)エンティティ。 */
 		[[nodiscard]] const std::vector<EntityHandle>& Roots() const noexcept { return _roots; }
 
-		[[nodiscard]] EntityRegistry& Entities() { return _entities; }
-		[[nodiscard]] const EntityRegistry& Entities() const { return _entities; }
+		/**
+		* 全 Entity の**読み取り専用** view(範囲 for / items() / size() / get()。<see cref="EntityView"/>)。走査順は slot index 順
+		* (空き index の再利用が始まると生成順と一致しない)。slot_map そのものは公開しない = 型索引の維持点を迂回する
+		* erase / emplace / Entity の move 代入による差し替えは API から無い(D10)。
+		* 「型 T を持つものを全部」の問い合わせは全走査ではなく <see cref="ComponentsOf"/> を使う(Entity 数に依存しない)。
+		*/
+		[[nodiscard]] EntityView Entities() noexcept { return EntityView{ _entities }; }
+		[[nodiscard]] ConstEntityView Entities() const noexcept { return ConstEntityView{ _entities }; }
+
+		// ----- 型索引(Docs/Design/WorldTypeIndex.md)-----
+		// 「型 T(とその派生)を持つコンポーネントを全部」を O(1) で返す。追加時に祖先鎖の全型へ登録する(D2)ので、
+		// 基底型(LightComponent / ColliderComponent …)で引いても派生型を辿らない。
+		// 契約は ComponentRange を参照(追加順・遅延破棄は同期点まで出続ける・走査中の追加は訪問される・
+		// Range は一時オブジェクトとして使い切る・ゲームスレッドで書き、並列位相からは読み取りのみ)。
+
+		/** T を持つコンポーネントの一覧(T は EntityComponent 派生)。無ければ空の Range(索引に型を挿入しない)。 */
+		template<typename T>
+		[[nodiscard]] ComponentRange<T> ComponentsOf()
+		{
+			static_assert(std::is_base_of_v<EntityComponent, T>, "ComponentsOf<T> の T は EntityComponent 派生であること");
+			return ComponentRange<T>{ FindComponentTypeList(T::StaticTypeInfo()) };
+		}
+
+		/** 型を値で受ける版(managed / 可視化用)。要素は EntityComponent* で返す(実型は type かその派生)。 */
+		[[nodiscard]] ComponentRange<EntityComponent> ComponentsOf(const TypeInfo& type)
+		{
+			return ComponentRange<EntityComponent>{ FindComponentTypeList(type) };
+		}
+
+		/** T を持つコンポーネントの生存数(ComponentsOf<T>().Count() と同じ。const World から引ける)。 */
+		template<typename T>
+		[[nodiscard]] uint32_t ComponentCountOf() const
+		{
+			static_assert(std::is_base_of_v<EntityComponent, T>, "ComponentCountOf<T> の T は EntityComponent 派生であること");
+			return FindComponentTypeList(T::StaticTypeInfo()).live;
+		}
+
+		/** T の一覧のスロット数(生存 + 墓石。詰めの観測用 = テスト/診断)。 */
+		template<typename T>
+		[[nodiscard]] uint32_t ComponentSlotCountOf() const
+		{
+			static_assert(std::is_base_of_v<EntityComponent, T>, "ComponentSlotCountOf<T> の T は EntityComponent 派生であること");
+			return static_cast<uint32_t>(FindComponentTypeList(T::StaticTypeInfo()).items.size());
+		}
+
+		/** 索引に一覧を持つ型の数(問い合わせだけでは増えないことの観測用 = テスト/診断)。 */
+		[[nodiscard]] uint32_t IndexedComponentTypeCount() const noexcept
+		{
+			return static_cast<uint32_t>(_componentsByType.size());
+		}
 
 		// ----- 変更検出(change tick 方式)-----
 		// コンポーネントのセッターが MarkChanged で「今フレームの変更 Entity リスト」へ積み、フレーム消費者
@@ -392,6 +455,10 @@ namespace zen
 
 		void NotifyComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component)
 		{
+			// 観測者へ配る**前**に索引へ入れる(OnComponentAdded の中で ComponentsOf を引くと FindComponentByType と同じものが
+			// 見える)。コールバック中の再入 AddComponent(ScriptHost の RequireComponent 解決)は実在するので、通知ループの間は
+			// 索引コンテナの要素参照・イテレータを握らない(D7 / §3.3)。
+			IndexComponent(component);
 			for (WorldObserver* observer : _observers)
 			{
 				observer->OnComponentAdded(id, entity, component);
@@ -404,6 +471,142 @@ namespace zen
 			{
 				observer->OnComponentRemoving(id, entity, component);
 			}
+			// 観測者へ配った**後**に外す(OnComponentRemoving の中ではまだ索引に居る。D7)。
+			UnindexComponent(component);
+		}
+
+		// ----- 型索引の維持(Docs/Design/WorldTypeIndex.md §4.3)。ゲームスレッドの追加・削除・同期点の中だけで呼ぶ -----
+
+		/** type の深さ(EntityComponent = 0)。GetSuper() を nullptr まで数える。 */
+		[[nodiscard]] static uint32_t ComponentTypeDepthOf(const TypeInfo& type) noexcept
+		{
+			uint32_t depth{ 0 };
+			for (const TypeInfo* super{ type.GetSuper() }; super != nullptr; super = super->GetSuper())
+			{
+				++depth;
+			}
+			return depth;
+		}
+
+		/** type の一覧(無ければ空の一覧。索引に挿入しない)。 */
+		[[nodiscard]] const ComponentTypeList& FindComponentTypeList(const TypeInfo& type) const noexcept
+		{
+			const auto it{ _componentsByType.find(&type) };
+			return it != _componentsByType.end() ? it->second : _emptyComponentList;
+		}
+
+		/** 具象型 → … → EntityComponent の全型の一覧へ末尾追加する(追加順)。NotifyComponentAdded の先頭で呼ぶ。 */
+		void IndexComponent(EntityComponent& component)
+		{
+			const TypeInfo& type{ component.GetTypeInfo() };
+			ZEN_CHECK(ComponentTypeDepthOf(type) < EntityComponent::kMaxTypeDepth); // 鎖が深すぎる型 = kMaxTypeDepth を増やす(テスト §7-11 が全型を見る)
+			for (const TypeInfo* current{ &type }; current != nullptr; current = current->GetSuper())
+			{
+				const uint32_t depth{ ComponentTypeDepthOf(*current) }; // 鎖は短い(≤ 2)ので型ごとに数え直してよい
+				ComponentTypeList& list{ _componentsByType[current] };
+				// 走査中で見送った詰めを、走査が終わっていれば先に済ませる(同期点を持たない headless World 向け)。
+				if (list.pendingCompact && list.iterating.load(std::memory_order_relaxed) == 0)
+				{
+					CompactComponentTypeList(list);
+				}
+				list.depth = depth;
+				component._typeIndexPos[depth] = static_cast<uint32_t>(list.items.size());
+				list.items.push_back(&component);
+				++list.live;
+			}
+		}
+
+		/**
+		* 全型の一覧から外す(墓石 = nullptr。相対順は変わらない)。NotifyComponentRemoving の末尾、および
+		* DestroyEntityImmediate の _entities.erase 直前(dying の全コンポーネント)で呼ぶ。
+		*/
+		void UnindexComponent(EntityComponent& component)
+		{
+			for (const TypeInfo* current{ &component.GetTypeInfo() }; current != nullptr; current = current->GetSuper())
+			{
+				const auto it{ _componentsByType.find(current) };
+				ZEN_CHECK(it != _componentsByType.end()); // 索引に無い = IndexComponent を通っていない(維持点の抜け)
+				ComponentTypeList& list{ it->second };
+				if (list.pendingCompact && list.iterating.load(std::memory_order_relaxed) == 0)
+				{
+					CompactComponentTypeList(list);
+				}
+				const uint32_t pos{ component._typeIndexPos[list.depth] };
+				ZEN_CHECK(pos < list.items.size() && list.items[pos] == &component);
+				list.items[pos] = nullptr;
+				--list.live;
+				++list.tombstones;
+				MaybeCompact(list);
+			}
+		}
+
+		/**
+		* 墓石が生存数を超え(かつ kCompactMinTombstones 以上)たら詰める。走査中(iterating > 0)なら pendingCompact を立てて
+		* 見送る(同期点 FlushPendingDestroys / 次の追加・削除で再試行)。
+		*/
+		void MaybeCompact(ComponentTypeList& list)
+		{
+			if (list.tombstones < kCompactMinTombstones || list.tombstones <= list.live)
+			{
+				return;
+			}
+			if (list.iterating.load(std::memory_order_relaxed) != 0)
+			{
+				list.pendingCompact = true;
+				_anyPendingCompact = true;
+				return;
+			}
+			CompactComponentTypeList(list);
+		}
+
+		/** 安定に詰める(相対順を保つ)。生存要素の _typeIndexPos[list.depth] を書き直す。走査が無いときだけ呼ぶ。 */
+		void CompactComponentTypeList(ComponentTypeList& list)
+		{
+			ZEN_CHECK(list.iterating.load(std::memory_order_relaxed) == 0);
+			uint32_t write{ 0 };
+			const uint32_t count{ static_cast<uint32_t>(list.items.size()) };
+			for (uint32_t read{ 0 }; read < count; ++read)
+			{
+				EntityComponent* component{ list.items[read] };
+				if (component == nullptr)
+				{
+					continue;
+				}
+				component->_typeIndexPos[list.depth] = write;
+				list.items[write] = component;
+				++write;
+			}
+			ZEN_CHECK(write == list.live);
+			list.items.resize(write);
+			list.tombstones = 0;
+			list.pendingCompact = false;
+		}
+
+		/** 同期点(FlushPendingDestroys の末尾)で、見送った詰めを全部試す。まだ走査中の一覧は次の同期点へ持ち越す。 */
+		void CompactPending()
+		{
+			if (!_anyPendingCompact)
+			{
+				return;
+			}
+			bool remaining{ false };
+			for (auto& entry : _componentsByType)
+			{
+				ComponentTypeList& list{ entry.second };
+				if (!list.pendingCompact)
+				{
+					continue;
+				}
+				if (list.iterating.load(std::memory_order_relaxed) == 0)
+				{
+					CompactComponentTypeList(list);
+				}
+				else
+				{
+					remaining = true;
+				}
+			}
+			_anyPendingCompact = remaining;
 		}
 
 		/** 親の階層合成可視性(ルート=親なしは true)。 */
@@ -480,7 +683,7 @@ namespace zen
 			entity._parent = EntityHandle{};
 		}
 
-		static void InsertChild(std::vector<EntityHandle>& siblings, EntityHandle id, int index)
+		static void InsertChild(std::vector<EntityHandle>& siblings, EntityHandle id, int32_t index)
 		{
 			if (index < 0 || static_cast<size_t>(index) >= siblings.size())
 			{
@@ -501,6 +704,13 @@ namespace zen
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		std::vector<PendingDestroy> _pendingDestroys{}; // 遅延破棄の要求キュー(同期点で要求順に実行。dtor では通知なしで捨てる)
 		bool _flushingDestroys{ false };              // FlushPendingDestroys の再入検出
+		// 型索引: 型キー(TypeInfo = 単一実体。GetTypeId はキーに使わない)→ その型(と派生)を持つコンポーネントの一覧。
+		// unordered_map は rehash で要素の参照が無効化されないので、Range が const ComponentTypeList* を持てる。
+		// _subsystems より前に宣言 = サブシステムの Deinitialize 中も引ける。dtor では何もしない(索引は Entity と同時に死ぬ)。
+		std::unordered_map<const TypeInfo*, ComponentTypeList> _componentsByType{};
+		ComponentTypeList _emptyComponentList{};      // 未知の型の問い合わせが返す空の一覧(索引に型を挿入しない)
+		bool _anyPendingCompact{ false };             // pendingCompact の一覧がある(CompactPending の早期 return 用)
+		static constexpr uint32_t kCompactMinTombstones{ 16 }; // この数未満の墓石は詰めない(小さな一覧の詰めの往復を避ける)
 		// 型キー(TypeInfo=単一実体)→ 所有サブシステム(型消去)。順序を持たない=破棄順が要る添付は
 		// 合成ルートが明示 Detach。
 		// per-world サブシステム(所有)。**最後に宣言**=最初に破棄(添付物の dtor が _observers/_entities を
@@ -510,7 +720,8 @@ namespace zen
 	//------------------------------------------------------------------
 	// ComponentHandle / TComponentHandle<T> の解決(宣言は EntityComponent.h)。
 	// owner を slot_map で O(1) に引き(世代照合つき)、その Entity の数要素を serial で走査する。
-	// World にコンポーネントのレジストリは持たない。
+	// World は型 → 一覧の索引(ComponentsOf)は持つが、Resolve は per-entity 走査のまま
+	// (1 Entity の問い合わせに World 単位の索引は関係ない。serial → 位置の表も持たない)。
 	//------------------------------------------------------------------
 	inline const EntityComponent* ComponentHandle::Resolve(const World& world) const
 	{

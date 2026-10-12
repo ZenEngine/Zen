@@ -134,13 +134,12 @@ namespace zen
 		};
 
 		/**
-		* entity のワールド AABB を out へ合成する。静的メッシュはローカル AABB の 8 隅をワールドへ変換
+		* meshComponent(nullptr 可)のワールド AABB を out へ合成する。静的メッシュはローカル AABB の 8 隅をワールドへ変換
 		* (WorldTransform の点変換規則: t + R*(S⊙p))、メッシュ未解決/非メッシュは位置だけ含める。
 		* メッシュの箱を含めたら true(点だけなら false)。
 		*/
-		bool IncludeEntityWorldAabb(Entity& entity, const WorldTransform& xf, WorldAabb& out)
+		bool IncludeMeshWorldAabb(const StaticMeshComponent* meshComponent, const WorldTransform& xf, WorldAabb& out)
 		{
-			StaticMeshComponent* meshComponent{ entity.FindComponentByType<StaticMeshComponent>() };
 			const ResStaticMesh* mesh{
 				(meshComponent != nullptr && meshComponent->Mesh()) ? meshComponent->Mesh().Get() : nullptr };
 			if (mesh == nullptr)
@@ -161,6 +160,12 @@ namespace zen
 				out.Include(xf.translation + xf.rotation.RotateVector(scaled));
 			}
 			return true;
+		}
+
+		/** entity の最初の StaticMeshComponent で <see cref="IncludeMeshWorldAabb"/>(無ければ位置だけ)。 */
+		bool IncludeEntityWorldAabb(Entity& entity, const WorldTransform& xf, WorldAabb& out)
+		{
+			return IncludeMeshWorldAabb(entity.FindComponentByType<StaticMeshComponent>(), xf, out);
 		}
 	}
 
@@ -241,41 +246,82 @@ namespace zen
 			}
 		}
 
-		// 除外 = 選択とその子孫(一緒に動くので床にならない)。AABB 退避の床候補もここで集める。
+		// 除外 = 選択とその子孫(一緒に動くので床にならない)。選択 Entity から子孫を再帰列挙する
+		// (選択済みの子孫は自分の番で列挙するので飛ばす = 1 Entity 1 回)。
+		std::vector<uint64_t> excluded{};
+		const auto addDescendants{ [&](const Entity& entity, const auto& self) -> void
+			{
+				for (const EntityHandle child : entity.GetChildren())
+				{
+					const uint64_t childRaw{ static_cast<uint64_t>(child) };
+					const Entity* childEntity{ _world.GetEntity(child) };
+					if (childEntity == nullptr || isSelected(childRaw))
+					{
+						continue;
+					}
+					excluded.push_back(childRaw);
+					self(*childEntity, self);
+				}
+			} };
+		for (const uint64_t raw : _selectedNatives)
+		{
+			const Entity* entity{ raw != 0 ? _world.GetEntity(EntityHandle{ raw }) : nullptr };
+			if (entity == nullptr)
+			{
+				continue;
+			}
+			excluded.push_back(raw);
+			addDescendants(*entity, addDescendants);
+		}
+
+		// AABB 退避の床候補(クエリ層があるなら不要: 表示状態はレイヤで絞る)。型索引で地形 / 静的メッシュを引き、
+		// owner が除外(選択とその子孫)か非表示なら外す。Entity 単位(その Entity の最初の個体だけ。元の全走査と同じ集合)。
 		struct TerrainCandidate final
 		{
 			const ResTerrain* terrain{ nullptr };
 			Vector3f translation{};
 		};
-		std::vector<uint64_t> excluded{};
 		std::vector<WorldAabb> meshes{};
 		std::vector<TerrainCandidate> terrains{};
-		for (Entity& entity : _world.Entities())
+		if (query == nullptr)
 		{
-			const uint64_t raw{ static_cast<uint64_t>(entity.GetId()) };
-			if (isSelected(raw) || HasSelectedAncestor(entity))
+			const auto isFloorCandidate{ [&](const Entity& owner)
+				{
+					return owner.IsVisibleInHierarchy()
+						&& !isSelected(static_cast<uint64_t>(owner.GetId())) && !HasSelectedAncestor(owner);
+				} };
+			for (TerrainComponent* terrainComponent : _world.ComponentsOf<TerrainComponent>())
 			{
-				excluded.push_back(raw);
-				continue;
-			}
-			if (query != nullptr || !entity.IsVisibleInHierarchy())
-			{
-				continue; // クエリ層があるなら候補集めは不要(表示状態はレイヤで絞る)
-			}
-			if (const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() })
-			{
+				Entity* owner{ _world.GetEntity(terrainComponent->GetOwner()) };
+				if (owner == nullptr || terrainComponent != owner->FindComponentByType<TerrainComponent>()
+					|| !isFloorCandidate(*owner))
+				{
+					continue;
+				}
 				const ResTerrain* terrain{ terrainComponent->Terrain() ? terrainComponent->Terrain().Get() : nullptr };
 				if (terrain != nullptr && terrain->IsLoaded())
 				{
 					terrains.push_back(TerrainCandidate{
-						terrain, ComputeWorldTransform(_world, entity.GetId()).translation });
+						terrain, ComputeWorldTransform(_world, owner->GetId()).translation });
 				}
-				continue;
 			}
-			WorldAabb box{};
-			if (IncludeEntityWorldAabb(entity, ComputeWorldTransform(_world, entity.GetId()), box))
+			for (StaticMeshComponent* meshComponent : _world.ComponentsOf<StaticMeshComponent>())
 			{
-				meshes.push_back(box);
+				Entity* owner{ _world.GetEntity(meshComponent->GetOwner()) };
+				if (owner == nullptr || meshComponent != owner->FindComponentByType<StaticMeshComponent>()
+					|| !isFloorCandidate(*owner))
+				{
+					continue;
+				}
+				if (owner->FindComponentByType<TerrainComponent>() != nullptr)
+				{
+					continue; // 地形を持つ Entity は地形として扱う(メッシュの箱は床にしない)
+				}
+				WorldAabb box{};
+				if (IncludeMeshWorldAabb(meshComponent, ComputeWorldTransform(_world, owner->GetId()), box))
+				{
+					meshes.push_back(box);
+				}
 			}
 		}
 

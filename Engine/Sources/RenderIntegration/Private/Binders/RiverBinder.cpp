@@ -1,7 +1,8 @@
 // TerrainSplineComponent の binder: 川の水面(Docs/Design/River.md §3。kind = River・_waterSurface → RiverFeature)と
 // 道路メッシュ(ProceduralLandscape.md §13.14。kind = Road・_roadMesh → SplineMeshFeature)。どちらも同じ Entity の
-// SplineComponent(形)と World の最初の地形(高さの真実 = 物理高さ)から帯の断面列を作る。
+// SplineComponent(形)と World の最初の有効な地形(高さの真実 = 物理高さ。TerrainLookup.h)から帯の断面列を作る。
 #include "BinderCommon.h"
+#include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RiverFeature.h>
@@ -68,12 +69,13 @@ namespace zen
 
 				State& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
-				binding.terrainId = Guid{};
-				binding.terrainUnresolved = false;
 
-				// 高さの真実 = World の最初の地形の物理高さ。無ければスプラインの Y(地形の無いレベルでも帯は出る)。
-				Vector3f terrainTranslation{};
-				const ResTerrain* terrain{ FindTerrain(binding.terrainId, terrainTranslation, binding.terrainUnresolved) };
+				// 高さの真実 = World の最初の有効な地形(TerrainLookup.h)の物理高さ。無ければスプラインの Y(地形の無いレベルでも帯は出る)。
+				const FirstTerrainLookup terrainLookup{ FindFirstTerrain(_context.world, _context.resources) };
+				binding.terrainId = terrainLookup.terrainId;
+				binding.terrainUnresolved = terrainLookup.unresolved;
+				const ResTerrain* terrain{ terrainLookup.terrain };
+				const Vector3f& terrainTranslation{ terrainLookup.translation };
 				TerrainHeightSampler* sampler{ nullptr };
 				TerrainHeightSampler samplerStorage{ terrain != nullptr ? *terrain : _dummyTerrain, terrainTranslation };
 				if (terrain != nullptr && samplerStorage.IsValid())
@@ -435,35 +437,6 @@ namespace zen
 				std::sort(binding.obstacles.begin(), binding.obstacles.end());
 				binding.obstacles.erase(std::unique(binding.obstacles.begin(), binding.obstacles.end()), binding.obstacles.end());
 				return raised;
-			}
-
-			/** World 内の最初のロード済み TerrainComponent(FoliageScatterBinder と同じ規約)。無ければ null。 */
-			[[nodiscard]] const ResTerrain* FindTerrain(Guid& outTerrainId, Vector3f& outTranslation, bool& outUnresolved)
-			{
-				for (Entity& entity : _context.world.Entities())
-				{
-					const TerrainComponent* terrainComponent{ entity.FindComponentByType<TerrainComponent>() };
-					if (terrainComponent == nullptr || !terrainComponent->Terrain().GetResourceId().IsValid())
-					{
-						continue;
-					}
-					outTerrainId = terrainComponent->Terrain().GetResourceId();
-					const ResTerrain* terrain{ terrainComponent->Terrain().Get() };
-					if (terrain == nullptr || !terrain->IsLoaded())
-					{
-						const TResourcePtr<ResTerrain> fresh{
-							_context.resources.TryGet<ResTerrain>(ResourceId{ outTerrainId }, LoadPolicy::SelfOnly) };
-						terrain = fresh ? fresh.Get() : nullptr;
-						if (terrain == nullptr || !terrain->IsLoaded())
-						{
-							outUnresolved = true;
-							return nullptr;
-						}
-					}
-					outTranslation = ComputeWorldTransform(_context.world, entity.GetId()).translation;
-					return terrain;
-				}
-				return nullptr;
 			}
 
 			/** 制御点ごとの幅倍率を入力キーで線形補間(エディタの同期 TerrainSplineSync.WidthScaleAt と同形)。 */

@@ -35,12 +35,12 @@ namespace zen
 		{
 			return;
 		}
-		for (Entity& entity : GetWorld().Entities())
+		// 型索引で PlayerInputComponent を持つ Entity を全部結線する(Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。
+		// 同じ Entity に 2 個あっても、BindEntity の冪等チェック(同じ Entity・同じプレイヤーなら何もしない)で 1 件に畳まれる。
+		// BindEntity は World の構造(AddComponent / Destroy*)を変えないので走査中に呼んでよい。
+		for (const PlayerInputComponent* component : GetWorld().ComponentsOf<PlayerInputComponent>())
 		{
-			if (entity.FindComponentByType<PlayerInputComponent>() != nullptr)
-			{
-				(void)BindEntity(entity.GetId());
-			}
+			(void)BindEntity(component->GetOwner());
 		}
 		ZEN_LOG(LogWorldInput, Info, u8"[input] play 開始: {Count} コンテキストを積みました", _activated.size());
 	}

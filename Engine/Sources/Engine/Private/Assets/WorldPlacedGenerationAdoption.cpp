@@ -53,14 +53,18 @@ namespace zen
 		{
 			return;
 		}
-		for (Entity& entity : _world.Entities())
+		// 型索引で PlacedInstancesComponent だけを回す(Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。
+		// 要求(_requests = entity raw キー)と消費者の準備(Prepare / Discard)は Entity 単位なので、同じ Entity に同型が
+		// 複数あっても owner の最初の個体(= FindComponentByType と同じ個体)だけを扱う。ループ内で AddComponent / Destroy* /
+		// CreateEntity は呼ばない(SetPlaced はコンポーネントの値の書き込みで、構造変更ではない)。
+		for (PlacedInstancesComponent* component : _world.ComponentsOf<PlacedInstancesComponent>())
 		{
-			PlacedInstancesComponent* component{ entity.FindComponentByType<PlacedInstancesComponent>() };
-			if (component == nullptr)
+			const EntityHandle id{ component->GetOwner() };
+			Entity* const owner{ _world.GetEntity(id) };
+			if (owner == nullptr || component != owner->FindComponentByType<PlacedInstancesComponent>())
 			{
-				continue;
+				continue; // 同じ Entity の 2 個目以降
 			}
-			const EntityHandle id{ entity.GetId() };
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const Guid guid{ component->Placed().GetResourceId() };
 			const ResPlacedInstances* current{ component->Placed().Get() };

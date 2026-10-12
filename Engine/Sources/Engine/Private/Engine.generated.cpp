@@ -286,11 +286,12 @@ static_assert(offsetof(::zen::InputMappingContextProduct, bindings) == 20, "prod
 static_assert(offsetof(::zen::InputMappingContextProduct, modifiers) == 28, "product layout drift: InputMappingContextProduct.modifiers");
 static_assert(offsetof(::zen::InputMappingContextProduct, triggers) == 36, "product layout drift: InputMappingContextProduct.triggers");
 
-static_assert(sizeof(::zen::LevelProduct) == 32, "product layout drift: LevelProduct");
+static_assert(sizeof(::zen::LevelProduct) == 40, "product layout drift: LevelProduct");
 static_assert(alignof(::zen::LevelProduct) == 8, "product layout drift: LevelProduct");
 static_assert(offsetof(::zen::LevelProduct, entities) == 0, "product layout drift: LevelProduct.entities");
 static_assert(offsetof(::zen::LevelProduct, defaultExperience) == 8, "product layout drift: LevelProduct.defaultExperience");
 static_assert(offsetof(::zen::LevelProduct, defaultExperienceChoice) == 24, "product layout drift: LevelProduct.defaultExperienceChoice");
+static_assert(offsetof(::zen::LevelProduct, partition) == 28, "product layout drift: LevelProduct.partition");
 
 static_assert(sizeof(::zen::MaterialParameterCollectionEntry) == 32, "product layout drift: MaterialParameterCollectionEntry");
 static_assert(alignof(::zen::MaterialParameterCollectionEntry) == 8, "product layout drift: MaterialParameterCollectionEntry");
@@ -321,6 +322,7 @@ static_assert(offsetof(::zen::MaterialProductTexture, addressOverride) == 48, "p
 static_assert(offsetof(::zen::MaterialProductTexture, kind) == 49, "product layout drift: MaterialProductTexture.kind");
 static_assert(offsetof(::zen::MaterialProductTexture, addressOverrideV) == 50, "product layout drift: MaterialProductTexture.addressOverrideV");
 static_assert(offsetof(::zen::MaterialProductTexture, filterOverride) == 51, "product layout drift: MaterialProductTexture.filterOverride");
+static_assert(offsetof(::zen::MaterialProductTexture, dimension) == 52, "product layout drift: MaterialProductTexture.dimension");
 
 static_assert(sizeof(::zen::MaterialProductCollectionRef) == 32, "product layout drift: MaterialProductCollectionRef");
 static_assert(alignof(::zen::MaterialProductCollectionRef) == 8, "product layout drift: MaterialProductCollectionRef");
@@ -353,7 +355,7 @@ static_assert(alignof(::zen::MaterialProductTextureOverride) == 8, "product layo
 static_assert(offsetof(::zen::MaterialProductTextureOverride, parameterId) == 0, "product layout drift: MaterialProductTextureOverride.parameterId");
 static_assert(offsetof(::zen::MaterialProductTextureOverride, texture) == 16, "product layout drift: MaterialProductTextureOverride.texture");
 
-static_assert(sizeof(::zen::MaterialProduct) == 144, "product layout drift: MaterialProduct");
+static_assert(sizeof(::zen::MaterialProduct) == 152, "product layout drift: MaterialProduct");
 static_assert(alignof(::zen::MaterialProduct) == 8, "product layout drift: MaterialProduct");
 static_assert(offsetof(::zen::MaterialProduct, sourceHash) == 0, "product layout drift: MaterialProduct.sourceHash");
 static_assert(offsetof(::zen::MaterialProduct, paramBlockChunk) == 8, "product layout drift: MaterialProduct.paramBlockChunk");
@@ -377,6 +379,8 @@ static_assert(offsetof(::zen::MaterialProduct, valueOverrides) == 104, "product 
 static_assert(offsetof(::zen::MaterialProduct, textureOverrides) == 112, "product layout drift: MaterialProduct.textureOverrides");
 static_assert(offsetof(::zen::MaterialProduct, subsurfaceProfile) == 120, "product layout drift: MaterialProduct.subsurfaceProfile");
 static_assert(offsetof(::zen::MaterialProduct, subsurfaceProfileOffsetPlusOne) == 136, "product layout drift: MaterialProduct.subsurfaceProfileOffsetPlusOne");
+static_assert(offsetof(::zen::MaterialProduct, surfaceBakeShaderChunk) == 140, "product layout drift: MaterialProduct.surfaceBakeShaderChunk");
+static_assert(offsetof(::zen::MaterialProduct, surfaceContextReads) == 144, "product layout drift: MaterialProduct.surfaceContextReads");
 
 static_assert(sizeof(::zen::PrefabProduct) == 8, "product layout drift: PrefabProduct");
 static_assert(alignof(::zen::PrefabProduct) == 4, "product layout drift: PrefabProduct");
@@ -643,12 +647,8 @@ ZEN_BEGIN_REFLECT_CLASS(DecalComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Decal")
-	ZEN_REFLECT_FIELD(_albedo)
-	ZEN_REFLECT_FIELD_SETTER(_albedo, SetAlbedo)
-	ZEN_REFLECT_FIELD(_normal)
-	ZEN_REFLECT_FIELD_SETTER(_normal, SetNormal)
-	ZEN_REFLECT_FIELD(_orm)
-	ZEN_REFLECT_FIELD_SETTER(_orm, SetOrm)
+	ZEN_REFLECT_FIELD(_material)
+	ZEN_REFLECT_FIELD_SETTER(_material, SetMaterial)
 	ZEN_REFLECT_FIELD(_extents)
 	ZEN_REFLECT_FIELD_SETTER(_extents, SetExtents)
 	ZEN_REFLECT_FIELD(_tint)
@@ -841,7 +841,7 @@ namespace zen
 ZEN_BEGIN_REFLECT_CLASS(MeshComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
-	ZEN_REFLECT_FIELD(_overrideMaterials)
+	ZEN_REFLECT_FIELD_FLAGS(_overrideMaterials, ::zen::ReflectedFieldFlags::FixedSlots)
 ZEN_END_REFLECT(MeshComponent)
 }
 

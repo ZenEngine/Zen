@@ -95,7 +95,18 @@ namespace zen
 	{
 		ZEN_REFLECT_BODY()
 	public:
+		EntityComponent() = default;
 		virtual ~EntityComponent() = default;
+
+		// 値の複製・代入は**個体の identity を持ち込まない**: ハンドル(_id)・所属(_world/_owner)・変更 tick・型索引内の位置
+		// (_typeIndexPos)は Entity::AddComponent と World の型索引が焼き込む真実で、別の個体や退避した値から
+		// コピーすると「同じ serial が 2 個」「索引位置の巻き戻し(詰めの後に古い位置を持ち込む)」になる。
+		// 派生クラスの暗黙のコピー/ムーブはこの基底の演算子を呼ぶので、フィールド(値)だけが複製される。
+		EntityComponent(const EntityComponent&) noexcept {}
+		EntityComponent& operator=(const EntityComponent&) noexcept { return *this; }
+		EntityComponent(EntityComponent&&) noexcept {}
+		EntityComponent& operator=(EntityComponent&&) noexcept { return *this; }
+
 		/** 自分を指すハンドル(`owner` 込み = World 所属なら `Resolve` できる)。 */
 		[[nodiscard]] ComponentHandle GetComponentHandle() const noexcept { return ComponentHandle{ _id.serial, _owner }; }
 
@@ -123,12 +134,20 @@ namespace zen
 		[[nodiscard]] EntityHandle GetOwner() const noexcept { return _owner; }
 		[[nodiscard]] World* GetWorld() const noexcept { return _world; }
 
+		/**
+		* 反射の祖先鎖の深さの上限(EntityComponent を 0 とする)。World の型索引(Docs/Design/WorldTypeIndex.md D4)が
+		* 深さ別の一覧内位置をコンポーネント側に持つための配列長。登録済みの型は深さ 2 まで。上限以上は World が ZEN_CHECK で止める。
+		*/
+		static constexpr uint32_t kMaxTypeDepth{ 8 };
+
 	private:
-		friend class Entity; // _world/_owner は Entity::AddComponent が焼き込む(slot_map 移動でも値ごと安定)
+		friend class Entity; // _world/_owner は Entity::AddComponent が焼き込む(値なので Entity の格納場所に依存しない)
+		friend class World;  // _typeIndexPos は World の型索引(IndexComponent / UnindexComponent / 詰め)だけが読み書きする
 		ComponentHandle _id{};
 		World* _world{ nullptr };   // 所属 World(未所属=null なら MarkChanged は no-op)
 		EntityHandle _owner{};          // 所有 Entity(変更リストへ積む ID)
 		uint32_t _changedTick{ 0 }; // 最終マーク時の World change tick(World 側は 1 始まり=0 と衝突しない)
+		uint32_t _typeIndexPos[kMaxTypeDepth]{}; // 深さ d の型一覧(World::_componentsByType)内での自分の位置。World 未所属は未使用
 	};
 }
 

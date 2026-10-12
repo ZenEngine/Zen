@@ -75,46 +75,30 @@ namespace zen
 		}
 		const std::vector<const IComponentVisualizer*>& active{ _activeScratch };
 
-		for (const auto& kv : world.Entities().items())
+		// visualizer の対象型ごとに World の型索引を回す(Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。
+		// 索引は祖先鎖の全型に登録されているので、基底型(ColliderComponent / LightComponent …)を対象にした visualizer にも
+		// 派生型の個体が出る(従来の TypeInfo::IsChildOf 照合と同じ集合)。Visualize は線分を積むだけで World の構造は変えない。
+		for (const IComponentVisualizer* visualizer : active)
 		{
-			const EntityHandle id{ kv.first };
-			const uint64_t raw{ static_cast<uint64_t>(id) };
-			const bool selected{ _selected.contains(raw) };
-			if (!anyAllInstances && !selected)
+			const bool everyInstance{ showAll || visualizer->Scope() == ComponentVisualizerScope::AllInstances };
+			if (!everyInstance && _selected.empty())
 			{
-				continue;
+				continue; // 選択中だけ描く visualizer で選択が無い = 回す意味が無い
 			}
-			Entity* entity{ world.GetEntity(id) };
-			if (entity == nullptr)
+			for (const EntityComponent* component : world.ComponentsOf(visualizer->TargetType()))
 			{
-				continue;
-			}
-
-			// world transform は「その entity に対象 component があるとき」だけ計算する(遅延)。
-			bool transformComputed{ false };
-			WorldTransform transform{};
-			entity->ForEachComponent([&](EntityComponent& component)
-			{
-				for (const IComponentVisualizer* visualizer : active)
+				const EntityHandle owner{ component->GetOwner() };
+				const bool selected{ _selected.contains(static_cast<uint64_t>(owner)) };
+				if (!everyInstance && !selected)
 				{
-					if (!selected && !showAll && visualizer->Scope() == ComponentVisualizerScope::SelectedOnly)
-					{
-						continue;
-					}
-					if (!component.GetTypeInfo().IsChildOf(visualizer->TargetType()))
-					{
-						continue;
-					}
-					if (!transformComputed)
-					{
-						transform = ComputeWorldTransform(world, id);
-						transformComputed = true;
-					}
-					// 用途分類で囲む = DebugDrawPass がビューのショーフラグと照合できる。
-					const DebugDrawCategoryScope categoryScope{ visualizer->Category() };
-					visualizer->Visualize(component, transform, selected);
+					continue;
 				}
-			});
+				// world transform は描く個体ごとに計算する(対象の無い Entity には触らない)。
+				const WorldTransform transform{ ComputeWorldTransform(world, owner) };
+				// 用途分類で囲む = DebugDrawPass がビューのショーフラグと照合できる。
+				const DebugDrawCategoryScope categoryScope{ visualizer->Category() };
+				visualizer->Visualize(*component, transform, selected);
+			}
 		}
 	}
 }

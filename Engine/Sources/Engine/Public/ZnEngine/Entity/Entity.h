@@ -2,12 +2,14 @@
 #include "EntityComponent.h"
 #include "EntityHandle.h"
 #include <ZnEngine/EngineApi.h>
+#include <ZnCore/AssertionMacros.h>       // move 構築 / 代入の所属検査(ZEN_CHECK。WorldTypeIndex.md D10)
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/Reflection/Cast.h>       // FindComponentByType<T>(多相 Cast 検索)用
 #include <ZnCore/Reflection/SubclassOf.h> // FindComponentByType(TSubclassOf) 用
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace zen
@@ -16,9 +18,11 @@ namespace zen
 	class World;  // 階層(親子)の張り替えを管理する所有者
 
 	/**
-	* シーンの配置オブジェクト(Unity の GameObject 相当)。コンポーネントの集合を<b>フラット</b>に所有する
+	* シーンの配置オブジェクト。コンポーネントの集合を<b>フラット</b>に所有する
 	* (コンポーネント間の階層は持たない)。transform の親子は<b>エンティティ階層</b>(<see cref="GetChildren"/>)で表し、
-	* 張り替えは <see cref="World"/> が管理する。World が Entity を所有(slot_map)。move-only。
+	* 張り替えは <see cref="World"/> が管理する。World が Entity を所有(slot_map。ページ固定で erase まで動かない)。
+	* move-only だが、World 所属の Entity は move の元にも先にもできない(World の型索引が追従しないので ZEN_CHECK で止める。
+	* Docs/Design/WorldTypeIndex.md D10)。コンポーネントの出入りは AddComponent / DestroyComponent* / World::DestroyEntity* だけ。
 	*/
 	class ZNENGINE_API Entity
 	{
@@ -26,10 +30,50 @@ namespace zen
 		// unique_ptr のコンポーネントを所有するため move-only(暗黙 copy は InplaceVector のシグネチャに引きずられて
 		// 「使うと ill-formed」になり誤検出を招くので明示 delete する)。
 		Entity() = default;
-		Entity(Entity&&) noexcept = default;
-		Entity& operator=(Entity&&) noexcept = default;
 		Entity(const Entity&) = delete;
 		Entity& operator=(const Entity&) = delete;
+
+		/**
+		* move 構築。移動元は **World 未所属**(`_world == nullptr`)に限る(ZEN_CHECK。Docs/Design/WorldTypeIndex.md D10)。
+		* World 所属の個体を移動元にすると、その _components は World の型索引(EntityComponent* を持つ)が追従しないまま
+		* 別の器へ移り、索引が dangling になる。slot_map は in-place 構築で要素を move しないので、実運用では発火しない。
+		* 検査はメンバの移動より前(最初のメンバ初期化子の中)で行う。= default にできないのはこのため。
+		* **メンバを足したら、この move 構築と下の move 代入の両方に足す**(メンバ単位で書いているので漏れると移らない)。
+		*/
+		Entity(Entity&& other) noexcept
+			: _name{ std::move(CheckMoveSource(other)._name) } // 宣言順で最初のメンバ = ここで検査が先に走る
+			, _flags{ other._flags }
+			, _parent{ other._parent }
+			, _children{ std::move(other._children) }
+			, _world{ other._world }
+			, _id{ other._id }
+			, _stableKind{ other._stableKind }
+			, _stableValue{ other._stableValue }
+			, _components{ std::move(other._components) }
+		{
+		}
+
+		/**
+		* move 代入。移動元・移動先の**両方が World 未所属**のときだけ許す(ZEN_CHECK。D10)。`*world.GetEntity(id) = Entity{}`
+		* のような所属個体の上書きは、旧 _components が索引から外れずに破棄されるので弾く。検査はメンバの移動・破棄より前。
+		*/
+		Entity& operator=(Entity&& other) noexcept
+		{
+			ZEN_CHECK(_world == nullptr && other._world == nullptr);
+			if (this != &other)
+			{
+				_name = std::move(other._name);
+				_flags = other._flags;
+				_parent = other._parent;
+				_children = std::move(other._children);
+				_world = other._world;
+				_id = other._id;
+				_stableKind = other._stableKind;
+				_stableValue = other._stableValue;
+				_components = std::move(other._components);
+			}
+			return *this;
+		}
 
 		// ----- 名前(GameObject 名相当)-----
 		[[nodiscard]] const std::string& GetName() const noexcept { return _name; }
@@ -83,12 +127,16 @@ namespace zen
 		template<typename T>
 		[[nodiscard]] T* FindComponentByType()
 		{
-			T* found{ nullptr };
-			ForEachComponent([&found](EntityComponent& component)
+			// 最初の一致で止める(追加順 = World の型索引と同じ順。Docs/Design/WorldTypeIndex.md §4.5 の「Entity 単位の呼び手」が
+			// 索引の要素ごとにこれを呼ぶので、全要素を回さない)。
+			for (const std::unique_ptr<EntityComponent>& component : _components)
 			{
-				if (found == nullptr) { found = Cast<T>(&component); }
-			});
-			return found;
+				if (T* found{ Cast<T>(component.get()) })
+				{
+					return found;
+				}
+			}
+			return nullptr;
 		}
 
 		/**
@@ -137,6 +185,13 @@ namespace zen
 	private:
 		friend class World; // _name/_parent/_children/_world/_id は World(階層と所属の真実)が更新する
 
+		/** move 構築の移動元の所属検査(D10)。メンバ初期化子から呼ぶので、メンバの移動より前に走る。 */
+		[[nodiscard]] static Entity& CheckMoveSource(Entity& other) noexcept
+		{
+			ZEN_CHECK(other._world == nullptr);
+			return other;
+		}
+
 		static constexpr uint8_t kFlagVisible{ 1u << 0 };
 		static constexpr uint8_t kFlagEditorHidden{ 1u << 1 };
 		static constexpr uint8_t kFlagVisibleInHierarchy{ 1u << 2 };
@@ -150,7 +205,8 @@ namespace zen
 		StableKeyKind _stableKind{ StableKeyKind::Spawned }; // 安定キー(World が採番 / レベル読み込みが差し替え)
 		uint64_t _stableValue{ 0 };
 
-		// 所有(フラット)。inline 容量 4 = Transform + Mesh + Collider(+ RigidBody)までヒープ無し(Collision.md D8)。
+		// 所有(フラット)。容量引数 4 は Transform + Mesh + Collider(+ RigidBody)までヒープ無しの意図(Collision.md D8)だが、
+		// 現状の InplaceVector は std::vector の別名なので inline 格納は効いていない(要素の順は追加順で、World の型索引と同じ)。
 		InplaceVector<std::unique_ptr<EntityComponent>, 4> _components{};
 	};
 }

@@ -77,12 +77,12 @@ namespace zen
 		// 依存コンポーネントを同期する時点で sibling(Transform 等)が既に居る)。
 		ResolveRequiredComponents(*this, component->GetTypeInfo());
 		component->_id = ComponentHandle{ g_nextComponentHandle.fetch_add(1, std::memory_order_relaxed) };
-		// 所属の焼き込み(MarkChanged 用)。Entity 本体は slot_map で move するが、component は unique_ptr の
-		// 実体が動かず、World*/EntityHandle は値として安定なので dangle しない。
+		// 所属の焼き込み(MarkChanged 用)。Entity 本体は slot_map のページに固定され(erase まで動かない)、component は
+		// unique_ptr の実体なので、どちらも World*/EntityHandle を値で持てば dangle しない。
 		component->_world = _world;
 		component->_owner = _id;
 		_components.push_back(std::unique_ptr<EntityComponent>(component)); // フラット(階層なし)
-		// World 所属エンティティなら観測者へ通知する(World 未所属=単体構築のテスト等は無通知)。
+		// World 所属エンティティなら型索引へ入れて観測者へ通知する(World 未所属=単体構築のテスト等は索引外・無通知)。
 		if (_world != nullptr)
 		{
 			_world->NotifyComponentAdded(_id, *this, *component);

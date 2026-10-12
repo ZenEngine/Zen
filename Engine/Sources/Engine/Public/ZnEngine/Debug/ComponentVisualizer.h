@@ -93,7 +93,8 @@ namespace zen
 	* - 駆動: EngineLoop が毎フレーム <see cref="VisualizeWorld"/> を呼ぶ(描画フラッシュより前)。
 	*   発行は visualizer の <see cref="IComponentVisualizer::Category"/> のスコープで囲む
 	*   (= ビューポートのショーフラグで per-view に消せる)。
-	*   World を走査し、`viz.Mode`(0=Off / 1=各 visualizer の方針(<see cref="IComponentVisualizer::Scope"/>)/
+	*   visualizer の対象型ごとに World の型索引(`World::ComponentsOf(type)`。Docs/Design/WorldTypeIndex.md §6。Entity 数に
+	*   依存しない)を回し、`viz.Mode`(0=Off / 1=各 visualizer の方針(<see cref="IComponentVisualizer::Scope"/>)/
 	*   2=全個体)・型別トグル・表示中の分類(<see cref="ComponentVisualizeContext"/>)で絞って発行する。
 	* - 選択: エディタの選択セット(EntityHandle raw)を <see cref="SetSelectedEntities"/> で受ける
 	*   (SceneSync が binder への通知と同じ場所で push)。
