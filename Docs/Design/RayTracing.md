@@ -1,7 +1,8 @@
 # レイトレースのシーン表現(BLAS / TLAS)
 
 インライン RayQuery(DXR Tier 1.1)だけを使う。RT パイプライン・シェーダテーブルは持たない。
-使うパス: PathTracer / ProbeBake(GI プローブの焼き)/ DebugView の RT 検証ビュー。
+使うパス: PathTracer / ProbeBake(GI プローブの焼き・動的更新)/ RT 反射(`r.Reflections.Mode 3`)/ DebugView の RT 検証ビュー。
+これらの読み手がいないフレームは TLAS を作らない(§1.1 消費者ゲート)。
 
 ## 1. 持ち主と寿命
 
@@ -9,11 +10,67 @@
 |---|---|---|
 | 静的メッシュの BLAS | `RenderMeshSystem`(全シーン共有。`BlasEntry`) | メッシュ GPU 実体と一体。参照が途絶えたら tick 猶予後に破棄 |
 | スキンメッシュの BLAS | `SkinningFeature`(スキンインスタンスごと。`SkinnedInstance::rayTracingBlas`) | スキンインスタンスと一体。LOD 切替で作り直し |
-| TLAS + ヒットシェーディングテーブル | `RayTracingScene`(シーンごと) | TLAS は毎フレーム作り直し、テーブルはフレームトランジェント |
+| TLAS + ヒットシェーディングテーブル | `RayTracingScene`(シーンごと) | TLAS は読み手のいるフレームごとに作り直し(本体の確保は保持)、テーブルはフレームトランジェント |
 
-`RayTracingScene::Update(graph, meshes, skinning)` が毎フレーム(`RayTracingNode::PrepareScene`、RT 対応 GPU のみ)
+`RayTracingScene::Update(graph, meshes, skinning)` が読み手のいるフレームに(`RayTracingNode::PrepareScene`、RT 対応 GPU のみ)
 インスタンスを集め、1 つのパス `RayTracingSceneBuild` に BLAS のビルド / refit / 詰め直しと TLAS のビルドを積む。
 スキニングのパス(`CollectNode::PrepareScene`)はこれより前に積まれる(RenderGraph は宣言順に実行する)。
+
+### 1.1 消費者ゲート(需要が無いフレームは TLAS を作らない。2026-10-13)
+
+TLAS とシェーディング表とマテリアルの面の焼き(`Docs/Design/RtSurfaceBake.md`)は、そのフレームに読み手がいるときだけ作る。
+読み手がいなければ `RayTracingScene::SkipFrame()` = 収集・`RayTracingSceneBuild`・`RtSurfaceBake` のパスを積まず、`IsReady()` は偽
+(各読み手は既存の縮退へ落ちる)。Venice c01 のように読み手が 0 のレベルでは、4.4 万インスタンスの収集・4.8 MB の表の写し・
+TLAS のフルビルド(GPU)・BLAS 584 個ぶんの VRAM が丸ごと要らなくなる。
+
+- 判定は `RayTracingNode::PrepareScene`(scene につきフレーム 1 回。view より前)。需要 `RayTracingScene::Demand` は次のどれか:
+  | 読み手 | 判定 | 開くフレーム |
+  |---|---|---|
+  | RT 反射 | `r.Reflections.Mode 3`(`ReflectionsNode::RequestedModeTracesRays`。Hybrid を実装したらそこへ足す) | CVar を入れたフレームから |
+  | パストレーサ | `r.PathTracer != 0`(プレビュー等の `applyGlobalPathTracer = false` の view しか描かないシーンでも作る = 従来と同じ) | 同上 |
+  | GI プローブ | 静的ベイクの進行中(`HasPendingVolumeWork`)・このフレームのベイク要求・動的更新中・動的の開始待ち(`r.GI.Dynamic` かつ空) | 要求のフレームから |
+  | DebugView の RT 表示(8〜10) | `DebugViewNode::BuildGraph` が `NoteViewDemand()` を立てる → 次のフレームの判定が `ConsumeViewDemand()` で読む(latch) | 切り替えた**次の**フレームから(最初のフレームは「RT シーン未構築」の暗い赤) |
+  | (戻し用) | `r.RayTracing.ConsumerGate 0` = 従来どおり毎フレーム作る | — |
+- GI の要求の処理(クリア・ベイク要求の取り込み・動的の入り切り)は `Update` より前に置く(どれも TLAS を読まない)。動的の開始
+  (`StartDynamic`)だけは同じフレームの `IsReady()` を見るので `Update` の後。静的を捨てて動的へ切り替えたフレームは従来どおり
+  次のフレームから始める。
+- 需要の無いフレームも**回収は止めない**: `SkipFrame` は `RenderMeshSystem::BeginBlasUpdate` を `Update` と同じく 1 回呼ぶ
+  (tick が同じだけ進む = 他のシーンの BLAS の猶予を変えない。scratch の返却・詰め直し前の BLAS の破棄も進む)。このシーンは印を
+  付けないので、需要の無いフレームが `kBlasRetireTicks` 続くと、このシーンだけが使っていた BLAS は回収される。面の焼きのキャッシュも
+  `RtSurfaceBakeCache::AdvanceWithoutRequests`(要求 0 件の `Record` と同じ数え)で長く要求されないものを解放する。TLAS 本体は保持する。
+- 再開のフレーム: `IsReady()` が真になるのは `Update` が走った同じフレーム(CVar の読み手は縮退のフレームが無い)。BLAS が回収済みなら
+  そのフレームにまとめて作ってビルドする(ロード直後と同じ規模の山。詰め直しは数フレーム後)。実測(2026-10-13・Sponza・BLAS 377 個):
+  開けたフレームの `RtCollect`(BLAS の生成を含む)= Profile 280 ms / Debug 107〜265 ms、数フレーム後の詰め直しのフレーム = Profile 56 ms。
+  定常(開いている間)は Profile で `RtCollect` 0.03 ms + `RtBuildTlasRecord` 0.03 ms(378 インスタンス)。従来はこの山をロード時に
+  払っていた。DebugView の RT 表示や RT 反射を 8 フレーム以上空けて入れ直すたびにこの山が出る(閉じている間の VRAM を返す代わり)。
+- 面の焼きの追いつき: 開けた直後は面がまだ焼けていない(1 フレーム `r.RtSurfaceBake.MaxPerFrame` 個ずつ焼く)。閉じている間に
+  ブロックが書き換わった焼き済みの面も、上限を超えた分は古い焼きのまま残る(`Stats::staleSurfaceCount` = Record の後も焼いた版が古い
+  マテリアル数。上限内なら同じフレームに焼き直し、表は同じテクスチャを指すのでそのフレームから新しい値)。毎フレーム撃ち直す読み手
+  (反射・DebugView・動的 GI)は数フレームで追いつくが、**結果が残る読み手**は、未焼き・焼き直し待ちの面が表にある間
+  (`RayTracingScene::SurfacesPending`)は結果を確定しない:
+  - 静的な GI ベイク: `AddVolumePass` を積まない(`RayTracingScene::SurfaceBakeSettled`)。
+  - パストレーサ: その間のフレームを蓄積に残さない(`PathTracerInputs::provisionalScene`。暫定のフレームは 1 サンプル目として描き、
+    暫定が明けた最初のフレームで蓄積を 0 からやり直す)。残すと、開けた最初のフレームの発光 0 の面が平均に入り、焼けた後も
+    1/N で残る(RendererTests `RayTracingConsumerGate.PathTracerDiscardsProvisionalFrames`。外すと最大差 243)。
+  焼けないマテリアルで止まり続けないよう、`kMaxSurfaceBakeWaitFrames`(240)フレームで諦めて進める(警告 1 回)。上限を超えて
+  蓄積を始めた後に残りが焼き上がったときは、パストレーサは `RayTracingScene::SurfaceSettleSerial`(未焼き・焼き直し待ちの数が減った
+  フレームで進む)の変化で蓄積をやり直す(`PathTracerRestartsWhenSurfacesLandAfterWaitLimit`。外すと最大差 211)。静的ベイクは上限の後は
+  そのまま進む(焼き上がりを待ってやり直すことはしない。次の `gi.bakevolume` で撃ち直す)。
+  待たない場合の害は小さい: ベイクはスイープ(既定 3)ごとに全プローブを撃ち直すので、解析の値で焼いたプローブが残るのは 1 スイープ目の
+  公開の間と、バウンス(前のスイープを間接光源に使う)へ持ち越す分だけ(`RtSurfaceBakeGi` の部屋で天井の明るさ 0.2% 差。2026-10-13)。
+  待つ費用はベイクの開始が焼く材質数 ÷ `MaxPerFrame` フレーム遅れるだけなので、ゲート前(ロード直後から焼き上がっていた)と同じ結果を選ぶ。
+- ログ: 開閉・需要が変わったフレームだけ `[RT] 消費者ゲート: 開(需要: …)` / `閉(読み手なし)`。レベルのシーン(GI のベイクを受ける)
+  は Info、プレビュー・サムネイルは Debug。
+- 計測: `stats.RenderPhases N` の `RtGate` / `RtBlasSweep` / `RtCollect` / `RtSurfaceBake` / `RtTable` / `RtPass` / `RtBuildTlasRecord`
+  (`Docs/Design/RenderPhaseStats.md`)。
+- 実測(2026-10-13・Profile・Venice c01・ゲート 0 / 1 の ABBA 4 往復の中央値。`VeniceGpuGapPlan.md` §9): 描画の CPU(Render 位相)
+  11.95 → 4.92 ms(PrepareScene 6.76 → 0.003・うち RtCollect 6.32 / RtTable 0.31・記録時の RtBuildTlasRecord 0.28 が消える)、
+  GPU 壁時計 16.67 → 16.05 ms(`RayTracingSceneBuild` 0.61 ms が消える)。c01 は GPU 律速になり、フレームは 16.74 → 16.09 ms。
+- 撮影の検証: RenderChecks の `gpu-validation` は既定構成では TLAS を作らなくなったので、`rayTracingBuild` の撮影
+  (`r.RayTracing.ConsumerGate=0`)で従来の TLAS / 面の焼きの経路を GPU-based validation に通し続ける。
+- 次の段(未実装): 読み手がいて静的なシーンでも、変化(MeshFeature の変更・BLAS の世代・焼き上がり)が無ければ収集とビルドを据え置く
+  (`render_thread_assess` の段 2)。差分の口が読み手 1 人用(MeshletScene)であること・BLAS の寿命が毎フレームの全件の印に
+  依存していることが前提を崩すので、ゲートとは別に設計する。
 
 ## 2. アルファテスト(Masked マテリアル)
 
@@ -98,7 +155,10 @@ RT シェーダはその所在から実行時にパラメータブロックを�
 
 - RhiTests: `GoldenRayTracingTest`(インスタンスのフラグ・refit・コンパクションを含む。`Docs/Design/RhiGoldenTests.md`)。
 - RendererTests: `RayTracingRenderTest`(RT 検証ビューで、マスクのアルファテスト・スキンの refit・コンパクションを実 GPU で確かめる)、
-  `RayTracingSceneTest`(BLAS キャッシュの寿命)。アルファテストは §2.1 の所在の形で: しきい値・係数・定数倍率、参照の上位 8bit(動的サンプラ)、
+  `RayTracingSceneTest`(BLAS キャッシュの寿命)、`RayTracingConsumerGate`(§1.1: 読み手ごとの開閉・DebugView の latch・需要の無い
+  フレームで `RayTracingSceneBuild` / `RtSurfaceBake` のパスが積まれないこと・BLAS の回収が進むこと・閉じた後に開けた RT 反射 /
+  パストレーサの画がゲート無効と一致すること・静的ベイクが未焼き / 焼き直し待ちの面を待つこと・パストレーサが暫定のフレームを
+  蓄積に残さないこと・待ちの上限の後に焼き上がったら蓄積をやり直すこと)、`RtSurfaceBakeGi`(静的ベイクが面の焼きの追いつきを待つこと)。アルファテストは §2.1 の所在の形で: しきい値・係数・定数倍率、参照の上位 8bit(動的サンプラ)、
   テクスチャ欄 = 無効値(係数だけ)、所在の無い Masked = 不透明、結線を変えずにブロックを書き換えると次のフレームから効く。
   ベースカラーは RtAlbedo の画素で: テクスチャ × rgb / スカラ係数 × 定数、所在無し = 灰、既定マテリアルの合成、UV0 / UV1 の選択。
 - C#: `RtSurfaceAnalysisTests`(受ける形 / 受けない形、テクスチャ表の先頭がベースカラーでない場合の index、glTF インポータの MASK の形)、

@@ -84,7 +84,7 @@ namespace zen
 		}
 	}
 
-	const RtBakedSurface* RtSurfaceBakeCache::Request(const MeshMaterialBinding& binding)
+	const RtBakedSurface* RtSurfaceBakeCache::Request(const MeshMaterialBinding& binding, bool* const outPending)
 	{
 		if (!binding.rtSurfaceBakePipeline.IsValid() || GCVarRtSurfaceBake.Get() == 0)
 		{
@@ -103,6 +103,10 @@ namespace zen
 			entry.lastRequestSerial = _requestSerial;
 			_requested.push_back(binding.paramOffset);
 		}
+		if (!entry.baked && outPending != nullptr)
+		{
+			*outPending = true;
+		}
 		return entry.baked ? &entry.srvs : nullptr;
 	}
 
@@ -116,6 +120,7 @@ namespace zen
 		}
 		_stats.bakedLastFrame = 0;
 		_stats.pendingLastFrame = 0;
+		_stats.staleLastFrame = 0;
 
 		const uint32_t resolution{ CurrentResolution() };
 		const uint32_t maxPerFrame{ static_cast<uint32_t>((std::max)(GCVarRtSurfaceBakeMaxPerFrame.Get(), 1)) };
@@ -203,8 +208,33 @@ namespace zen
 			++_stats.bakedLastFrame;
 			++_stats.totalBakes;
 		}
+		// 焼いた結果がブロックの今の版より古いまま残った要求(上限で次へ回した・書き換えがまだ GPU へ写っていない)。このフレームの
+		// RT はその面を古い焼きで描く(未焼きの面は Request の outPending が数える。ここは焼いたことのある面だけ)。
+		for (const uint32_t offset : _requested)
+		{
+			const auto it{ _entries.find(offset) };
+			if (it != _entries.end() && it->second.pipeline.IsValid() && it->second.baked
+				&& it->second.bakedRevision != _materials.BlockRevision(offset))
+			{
+				++_stats.staleLastFrame;
+			}
+		}
 		_requested.clear();
+		AdvanceSerialAndEvict();
+	}
 
+	void RtSurfaceBakeCache::AdvanceWithoutRequests()
+	{
+		// 要求が 0 件の Record と同じ(焼くものが無い = パスは積まない)。前のフレームの要求が残っていれば捨てる。
+		_requested.clear();
+		_stats.bakedLastFrame = 0;
+		_stats.pendingLastFrame = 0;
+		_stats.staleLastFrame = 0;
+		AdvanceSerialAndEvict();
+	}
+
+	void RtSurfaceBakeCache::AdvanceSerialAndEvict()
+	{
 		// 長く要求されないものを解放する(テクスチャの破棄は GPU の完了まで RHI が遅らせる)。
 		++_requestSerial;
 		for (auto it{ _entries.begin() }; it != _entries.end();)

@@ -4,6 +4,7 @@
 #include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h> // Device::FrameCount(PrepareScene のフレーム境界)
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
@@ -329,6 +330,7 @@ namespace zen
 			return;
 		}
 		ZEN_PROFILE_ZONE_NAMED("RenderPipeline::PrepareScene");
+		const RenderPhaseScope phaseScope{ RenderPhaseZone::PrepareScene }; // stats.RenderPhases
 		RenderScenePrepareContext ctx{ *this, graph, scene, frameIndex };
 		for (IRenderPipelineNode* node : _plan->order)
 		{
@@ -572,6 +574,8 @@ namespace zen
 		{
 			PrepareScene(graph, *scene);
 		}
+		// stats.RenderPhases: ここから関数の終わりまで = この view の PrepareView / BuildGraph(scene の準備を除く)。
+		const RenderPhaseScope viewBuildPhase{ RenderPhaseZone::ViewBuild };
 
 		// 実行状態は view(state)所有 = 別 state の view は並列に構築できる。計画の配置が変わっていれば bind し直す。
 		RenderPipelineExecution& execution{ state.pipelineExecution };

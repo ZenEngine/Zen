@@ -2,6 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <atomic>
 #include <cstdint>
 #include <unordered_map>
 
@@ -22,7 +23,9 @@ namespace zen
 	*   メッシュ GPU 実体と一体のため)。ここは per-scene の収集で必要な BLAS を引き、未生成なら
 	*   生成してビルドパスを積むだけ。参照が消えたエントリの回収は system 側の tick sweep
 	*   (RenderMeshSystem::BeginBlasUpdate)。
-	* - TLAS は毎フレーム全インスタンスで再ビルド(標準形。静的シーンでもビルドは安価)。
+	* - TLAS は**需要のあるフレームだけ**全インスタンスで再ビルドする(標準形。静的シーンでもビルドは安価)。需要 = 読み手
+	*   (RT 反射・パストレーサ・GI プローブのベイク / 動的更新・DebugView の RT 表示)のどれかがそのフレームに読むこと
+	*   (消費者ゲート。RayTracingNode が判定して Update か SkipFrame を呼ぶ。Docs/Design/RayTracing.md §1.1)。
 	* - ヒットシェーディングテーブル: TLAS の InstanceID = そのインスタンスの先頭エントリ index、
 	*   シェーダは InstanceID + GeometryIndex で 1 エントリ(64B)を引く。エントリは頂点/インデックス
 	*   バッファの bindless SRV と、ベースカラー・マスク・しきい値の所在(パラメータブロック内オフセット)。
@@ -32,7 +35,7 @@ namespace zen
 	*   レイでは実行できないので、cook が形を解析した所在を使う)。
 	*   テーブル本体はフレームトランジェント(毎フレーム書き直し)。
 	*
-	* デバイスがレイトレース非対応、またはメッシュ 0 のフレームは IsReady()=false(消費側はスキップ)。
+	* デバイスがレイトレース非対応・メッシュ 0・需要の無いフレームは IsReady()=false(消費側はスキップ = 既存の縮退)。
 	*/
 	class ZNRENDERER_API RayTracingScene final
 	{
@@ -117,7 +120,33 @@ namespace zen
 			uint32_t blasBuildCount{ 0 };  // このフレームに記録した BLAS のビルド数(新規・作り直し)
 			uint32_t blasUpdateCount{ 0 }; // このフレームに記録した BLAS の refit 数(スキンメッシュ)
 			uint32_t blasCompactCount{ 0 }; // このフレームに記録した BLAS の詰め直し数(静的メッシュ。ビルドの数フレーム後に 1 回)
+			/** 焼く対象なのにまだ焼けていない面を指したシェーディングエントリ数(このフレームは解析の値で描く)。 */
+			uint32_t unbakedSurfaceCount{ 0 };
+			/**
+			* 焼いた結果がブロックの今の版より古いまま残ったマテリアル数(このフレームは古い焼きで描く。上限で焼き直しを次へ回した・
+			* 書き換えがまだ GPU へ写っていない。RtSurfaceBakeCache::Stats::staleLastFrame)。単位はマテリアル(エントリではない)。
+			*/
+			uint32_t staleSurfaceCount{ 0 };
 		};
+
+		/**
+		* 1 フレームの RT の需要(消費者ゲート。Docs/Design/RayTracing.md §1.1)。Any() が偽のフレームは TLAS を作らない
+		* (SkipFrame。IsReady = false → 各消費者は既存の縮退 = SSR / 非 RT / 「RT シーン未構築」の表示へ落ちる)。
+		*/
+		struct Demand final
+		{
+			bool gateDisabled{ false }; // r.RayTracing.ConsumerGate 0(従来どおり毎フレーム作る。A/B と戻し用)
+			bool reflections{ false };  // r.Reflections.Mode 3(RT 反射)
+			bool pathTracer{ false };   // r.PathTracer != 0
+			bool giVolume{ false };     // GI プローブ: 静的ベイクの進行中・このフレームの要求・動的更新(開始待ちを含む)
+			bool viewLatch{ false };    // 前のフレームに view の消費者(DebugView の RT 表示)が需要を出した
+
+			[[nodiscard]] bool Any() const noexcept { return gateDisabled || reflections || pathTracer || giVolume || viewLatch; }
+			[[nodiscard]] bool operator==(const Demand&) const noexcept = default;
+		};
+
+		/** 焼きの追いつきを待つ上限(フレーム。SurfaceBakeSettled)。焼けないマテリアルで静的ベイクが止まり続けないため。 */
+		static constexpr uint32_t kMaxSurfaceBakeWaitFrames{ 240 };
 
 		/**
 		* このインスタンスが TLAS に載るか(= レイが当たり得るか)。**レイトレースの対象範囲を決める側は
@@ -148,7 +177,53 @@ namespace zen
 		/** Time を読むマテリアルを焼く時刻(秒。描画の view の時刻。次の Update の焼きから使う)。 */
 		void SetSurfaceBakeTime(float seconds) noexcept;
 
-		/** このフレームの TLAS/テーブルが有効か(非対応デバイス・メッシュ 0 は false)。 */
+		/**
+		* view の消費者(DebugView の RT 表示など、view の BuildGraph で初めて分かるもの)が需要を出す。ゲートの判定(PrepareScene)は
+		* view より前に走るので、次のフレームの判定で使う(latch。表示を切り替えた最初のフレームだけ「RT シーン未構築」になる)。
+		* どのスレッドから呼んでもよい。
+		*/
+		void NoteViewDemand() noexcept { _viewDemand.store(true, std::memory_order_relaxed); }
+		/** 前のフレームまでに出た view の需要を取り出して消す(ゲートの判定 = scene につきフレーム 1 回)。 */
+		[[nodiscard]] bool ConsumeViewDemand() noexcept { return _viewDemand.exchange(false, std::memory_order_relaxed); }
+
+		/** ゲートの判定を記録する(開閉が変わったフレームだけログ。quietLog = true は Debug レベル = プレビュー / サムネイル)。 */
+		void RecordDemand(const Demand& demand, bool quietLog);
+		/** 直近に記録した需要(テスト・診断用)。 */
+		[[nodiscard]] const Demand& LastDemand() const noexcept { return _lastDemand; }
+
+		/**
+		* 需要の無いフレーム: 収集・TLAS のビルドパス・焼きのパスを積まない(IsReady = false)。共有の回収だけは Update と同じ数え方で
+		* 進める(RenderMeshSystem::BeginBlasUpdate = 参照の途絶えた BLAS の破棄・scratch の返却・詰め直し前の BLAS の破棄、
+		* RtSurfaceBakeCache::AdvanceWithoutRequests = 長く要求されない焼きの解放)。tick は Update と同じく 1 進む(他のシーンの BLAS の
+		* 猶予を変えない)ので、需要の無いフレームが kBlasRetireTicks 続くとこのシーンだけが使っていた BLAS は回収される(再開のフレームで
+		* まとめて作り直す)。TLAS 本体は保持する(再開のフレームで中身を全部書き直す)。
+		*/
+		void SkipFrame();
+
+		/**
+		* このフレームのシェーディング表が、焼く対象の面をすべて今の版で焼いた結果で指しているか(Stats::unbakedSurfaceCount == 0
+		* かつ staleSurfaceCount == 0)。静的な GI ベイクはこれが真になるまで進めない(ゲートを開けた直後は焼きが 1 フレーム
+		* r.RtSurfaceBake.MaxPerFrame 個ずつしか追いつかない。閉じている間にブロックが書き換わったマテリアルの焼き直しも同じ。進めると、
+		* その間のプローブは解析の値・古い焼きで焼かれ、次のスイープで撃ち直されるまで 1 スイープ目の公開に見え、バウンスへも持ち越される)。
+		* 焼けないマテリアルで止まり続けないよう、偽が kMaxSurfaceBakeWaitFrames フレーム続いたら真を返す
+		* (そのとき警告を 1 回出す = 静的ベイクを進める側だけが呼ぶこと)。
+		*/
+		[[nodiscard]] bool SurfaceBakeSettled();
+
+		/**
+		* このフレームの表に、未焼きの面・焼き直し待ちの面が残っているか(SurfaceBakeSettled の否定と同じ条件・同じ上限。警告は出さない)。
+		* 結果を積み重ねる読み手(パストレーサの蓄積)が、焼きが追いつくまでの暫定のフレームを蓄積に残さないために使う。
+		*/
+		[[nodiscard]] bool SurfacesPending() const noexcept;
+
+		/**
+		* 表の面が焼けて変わった回数。未焼き・焼き直し待ちの面の数(unbakedSurfaceCount + staleSurfaceCount)が前の Update より減った
+		* フレームで 1 進む(待ちの上限を超えた後に焼き上がった場合も進む)。結果を積み重ねる読み手(パストレーサ)は、値が変わったら
+		* それまでの結果を捨てる。Time の周期の焼き直しでは進まない(時間で変わる材質は蓄積の対象外 = 従来どおり)。
+		*/
+		[[nodiscard]] uint64_t SurfaceSettleSerial() const noexcept { return _surfaceSettleSerial; }
+
+		/** このフレームの TLAS/テーブルが有効か(非対応デバイス・メッシュ 0・需要の無いフレームは false)。 */
 		[[nodiscard]] bool IsReady() const noexcept { return _ready; }
 		[[nodiscard]] uint32_t TlasSrv() const noexcept { return _tlasSrv; }
 		[[nodiscard]] uint32_t ShadeTableSrv() const noexcept { return _shadeTableSrv; }
@@ -184,5 +259,13 @@ namespace zen
 		// 統計ログ用(構成が変わったフレームだけ出す)。
 		uint32_t _loggedInstanceCount{ 0xFFFFFFFFu };
 		uint32_t _loggedBlasCount{ 0xFFFFFFFFu };
+		// 消費者ゲート。
+		std::atomic<bool> _viewDemand{ false }; // view の消費者の需要(次のフレームの判定で消費する latch)
+		Demand _lastDemand{};
+		bool _demandRecorded{ false };          // 一度でも RecordDemand した(最初の判定もログに出す)
+		uint32_t _surfaceBakeWaitFrames{ 0 };   // 未焼き・焼き直し待ちが続いたフレーム数(SurfacesPending / SurfaceBakeSettled の上限用)
+		bool _surfaceBakeWaitWarned{ false };
+		uint32_t _lastPendingSurfaces{ 0 };     // 前の Update の unbakedSurfaceCount + staleSurfaceCount(SurfaceSettleSerial 用)
+		uint64_t _surfaceSettleSerial{ 0 };
 	};
 }

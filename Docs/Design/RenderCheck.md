@@ -146,6 +146,9 @@
 撮影が失敗 = シナリオ失敗。本番の既定構成(雲・フォグ・SSR・AA 等を切らない)と VisBuffer のデバッグビュー
 (テクセル密度・クラスタ LOD = 画素ごとのインスタンスを引く経路)を撮る。GBV は遅いので `captureTimeoutSec` を延ばす。
 比較は「デバッグビューが実際に切り替わった」の確認だけで、本題は撮影の成否。
+`rayTracingBuild`(`r.RayTracing.ConsumerGate=0`)は、RT の消費者ゲート(`RayTracing.md` §1.1。2026-10-13)で既定構成が TLAS・
+シェーディング表・面の焼きを作らなくなったため、それらの経路(BLAS / TLAS のビルド・`RtSurfaceBake` のマテリアルの CS)を
+従来どおり GPU-based validation に通すための撮影(絵は `lit` と同じ。比較は無い)。
 
 2026-09-30 にこのシナリオの元になった実行で見つけて直したもの: nonuniform の付け忘れ(シャドウ選択・反射プローブ・DebugView)/
 生成マテリアルが未解決テクスチャ欄の 0xFFFFFFFF を読む(MaterialDefaultTextures.md)/ 毎フレーム焼く SkyLight の IBL を

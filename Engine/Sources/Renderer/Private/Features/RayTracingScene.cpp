@@ -9,10 +9,12 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace zen
@@ -162,7 +164,11 @@ namespace zen
 			return;
 		}
 		// tick を進める(このシーンの収集で参照する BLAS のマーク値)+ 参照が途絶えた BLAS の回収。
-		const uint64_t blasTick{ _meshSystem.BeginBlasUpdate() };
+		uint64_t blasTick{ 0 };
+		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtBlasSweep, "RayTracingScene::BlasSweep");
+			blasTick = _meshSystem.BeginBlasUpdate();
+		}
 
 		// ---- 収集: インスタンス→BLAS(キャッシュ)+ TLAS インスタンス + シェーディングテーブル。 ----
 		std::vector<rhi::TlasInstance> instances{};
@@ -170,199 +176,229 @@ namespace zen
 		std::vector<BlasJob> blasJobs{};                 // このフレームに記録する BLAS のビルド/refit
 		std::vector<rhi::BlasVertexSource> vertexSources{}; // blasJobs の頂点の差し替え(スキン済み頂点の cur)
 		uint32_t alphaTestedInstances{ 0 };
+		uint32_t unbakedSurfaces{ 0 }; // 焼く対象なのにまだ焼けていない面を指したエントリ(このフレームは解析の値)
 
-		for (const MeshInstance& instance : meshes.Instances())
 		{
-			const StaticMeshRenderResource* mesh{ instance.mesh };
-			if (!IsTraceableInstance(instance))
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtCollect, "RayTracingScene::Collect");
+			for (const MeshInstance& instance : meshes.Instances())
 			{
-				continue;
-			}
+				const StaticMeshRenderResource* mesh{ instance.mesh };
+				if (!IsTraceableInstance(instance))
+				{
+					continue;
+				}
 
-			rhi::AccelStructHandle blasHandle{};
-			// 量子化頂点は BLAS が snorm 生値(p_q = s/32767 ∈ [-1,1])のままなので、復元
-			// p = bias + s·step = bias + p_q·(32767·step) を **TLAS 変換へ合成**する
-			// (worldFromQuant = model × translate(bias) × scale(32767·step)。ゼロコピーで BLAS 共有)。
-			Matrix44f worldFromVertex{ instance.transform };
-			uint32_t vertexSrv{ mesh->VertexSrv() };
-			uint32_t vertexStride{ mesh->VertexStride() };
-			if (instance.skinnedVertexSrv != 0)
-			{
-				// スキンメッシュ: BLAS は SkinningFeature が持つ(更新可能)。初回はビルド、以後は今フレームのスキン済み頂点(cur)で refit。
-				// cur の量子化窓はフレームごとに変わるので、逆量子化も cur のもの(SkinningFeature が返す)を合成する。
-				if (skinning == nullptr)
+				rhi::AccelStructHandle blasHandle{};
+				// 量子化頂点は BLAS が snorm 生値(p_q = s/32767 ∈ [-1,1])のままなので、復元
+				// p = bias + s·step = bias + p_q·(32767·step) を **TLAS 変換へ合成**する
+				// (worldFromQuant = model × translate(bias) × scale(32767·step)。ゼロコピーで BLAS 共有)。
+				Matrix44f worldFromVertex{ instance.transform };
+				uint32_t vertexSrv{ mesh->VertexSrv() };
+				uint32_t vertexStride{ mesh->VertexStride() };
+				if (instance.skinnedVertexSrv != 0)
 				{
-					continue;
-				}
-				const SkinningFeature::RayTracingBlas skinned{ skinning->AcquireRayTracingBlas(instance.skinning, *mesh) };
-				if (!skinned.blas.IsValid())
-				{
-					continue;
-				}
-				const uint32_t sourceOffset{ static_cast<uint32_t>(vertexSources.size()) };
-				for (const SubMesh& subMesh : mesh->SubMeshes())
-				{
-					vertexSources.push_back(rhi::BlasVertexSource{ .vertexBuffer = skinned.vertexBuffer,
-						.vertexOffsetBytes = kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(subMesh.baseVertex) * kPackedMeshVertexStride });
-				}
-				blasJobs.push_back(BlasJob{ .blas = skinned.blas, .sourceOffset = sourceOffset,
-					.sourceCount = static_cast<uint32_t>(mesh->SubMeshes().size()), .update = !skinned.needsBuild });
-				blasHandle = skinned.blas;
-				worldFromVertex = instance.transform * skinned.dequantTransform;
-				vertexSrv = _device.GetSrvIndex(skinned.vertexBuffer);
-				vertexStride = kPackedMeshVertexStride;
-			}
-			else
-			{
-				// ページ化メッシュは根ブロックを公開したフレームより後にだけ BLAS を作る(MeshStreaming.md §6.2。代用形状の頂点は根ブロックにある)。
-				if (mesh->IsPaged() && !_meshSystem.Streamer().IsRootPublished(mesh->StreamingHandle()))
-				{
-					continue;
-				}
-				// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代と resource の通し番号で検出して作り直す。
-				// ページ化メッシュの頂点バッファは全メッシュ共有のプールなのでハンドルでは見分けられない)。
-				RenderMeshSystem::BlasEntry& blasEntry{ _meshSystem.AccessBlas(*mesh) };
-				blasEntry.lastUsedTick = blasTick; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
-				if (blasEntry.handle.IsValid()
-					&& (!(blasEntry.vertexBuffer == mesh->VertexBuffer()) || blasEntry.resourceSerial != mesh->Serial()))
-				{
-					_meshSystem.ResetBlas(blasEntry);
-				}
-				if (!blasEntry.handle.IsValid())
-				{
-					const uint32_t indexSize{ mesh->GetIndexFormat() == rhi::IndexFormat::Uint16 ? 2u : 4u };
-					const uint32_t meshVertexStride{ mesh->VertexStride() };
-					// 量子化頂点(step>0)はバッファ先頭 32B がヘッダ(bias/step)。BLAS は頂点配列本体を
-					// R16G16B16A16_SNORM で直読みし、復元は TLAS インスタンス変換に合成する(下)。
-					const bool quantized{ mesh->PositionStep() > 0.0f };
-					// 頂点配列の先頭 = バッファ内の頂点ヘッダの位置(ページ化メッシュ = プール内の根ブロック)+ ヘッダ。
-					const uint64_t vertexArrayOffset{ mesh->VertexBufferOffsetBytes() + (quantized ? kPackedMeshVertexHeaderBytes : 0u) };
-					const uint32_t totalVertexCount{ mesh->BlasVertexCount() };
-
-					std::vector<rhi::BlasTriangleGeometry> geometries{};
-					geometries.reserve(mesh->SubMeshes().size());
+					// スキンメッシュ: BLAS は SkinningFeature が持つ(更新可能)。初回はビルド、以後は今フレームのスキン済み頂点(cur)で refit。
+					// cur の量子化窓はフレームごとに変わるので、逆量子化も cur のもの(SkinningFeature が返す)を合成する。
+					if (skinning == nullptr)
+					{
+						continue;
+					}
+					const SkinningFeature::RayTracingBlas skinned{ skinning->AcquireRayTracingBlas(instance.skinning, *mesh) };
+					if (!skinned.blas.IsValid())
+					{
+						continue;
+					}
+					const uint32_t sourceOffset{ static_cast<uint32_t>(vertexSources.size()) };
 					for (const SubMesh& subMesh : mesh->SubMeshes())
 					{
-						rhi::BlasTriangleGeometry geometry{};
-						geometry.vertexBuffer = mesh->VertexBuffer();
-						geometry.snorm16Positions = quantized;
-						geometry.vertexOffsetBytes = vertexArrayOffset
-							+ static_cast<uint64_t>(subMesh.baseVertex) * meshVertexStride;
-						// index 値は baseVertex 基準の相対。上限はバッファ全体(範囲はドライバが index で引く)。
-						geometry.vertexCount = totalVertexCount - static_cast<uint32_t>(subMesh.baseVertex);
-						geometry.vertexStrideBytes = meshVertexStride;
-						geometry.indexBuffer = mesh->IndexBuffer();
-						geometry.indexOffsetBytes = static_cast<uint64_t>(subMesh.firstIndex) * indexSize;
-						geometry.indexCount = subMesh.indexCount;
-						geometry.uint16Indices = (indexSize == 2);
-						// 不透明かどうかはインスタンスのマテリアルで決まる(BLAS はメッシュ単位で共有)ので、ジオメトリは
-						// 非不透明で作り、マスクを含まないインスタンスに TLAS の ForceOpaque を付けてハードウェアで確定させる。
-						geometry.opaque = false;
-						geometries.push_back(geometry);
+						vertexSources.push_back(rhi::BlasVertexSource{ .vertexBuffer = skinned.vertexBuffer,
+							.vertexOffsetBytes = kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(subMesh.baseVertex) * kPackedMeshVertexStride });
 					}
-					rhi::BlasDesc blasDesc{};
-					blasDesc.geometries = geometries.data();
-					blasDesc.geometryCount = static_cast<uint32_t>(geometries.size());
-					// 静的メッシュの BLAS は作り直さないので、ビルド後に必要量へ詰め直す(下の圧縮後サイズが分かったフレーム)。
-					blasDesc.allowCompaction = true;
-					blasDesc.debugName = u8"MeshBlas";
-					blasEntry.handle = _device.CreateBlas(blasDesc);
-					blasEntry.vertexBuffer = mesh->VertexBuffer();
-					blasEntry.resourceSerial = mesh->Serial();
-					blasEntry.built = false;
+					blasJobs.push_back(BlasJob{ .blas = skinned.blas, .sourceOffset = sourceOffset,
+						.sourceCount = static_cast<uint32_t>(mesh->SubMeshes().size()), .update = !skinned.needsBuild });
+					blasHandle = skinned.blas;
+					worldFromVertex = instance.transform * skinned.dequantTransform;
+					vertexSrv = _device.GetSrvIndex(skinned.vertexBuffer);
+					vertexStride = kPackedMeshVertexStride;
+				}
+				else
+				{
+					// ページ化メッシュは根ブロックを公開したフレームより後にだけ BLAS を作る(MeshStreaming.md §6.2。代用形状の頂点は根ブロックにある)。
+					if (mesh->IsPaged() && !_meshSystem.Streamer().IsRootPublished(mesh->StreamingHandle()))
+					{
+						continue;
+					}
+					// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代と resource の通し番号で検出して作り直す。
+					// ページ化メッシュの頂点バッファは全メッシュ共有のプールなのでハンドルでは見分けられない)。
+					RenderMeshSystem::BlasEntry& blasEntry{ _meshSystem.AccessBlas(*mesh) };
+					blasEntry.lastUsedTick = blasTick; // sweep のマーク(生成失敗エントリも参照中は保持=毎フレーム再生成を試みる)
+					if (blasEntry.handle.IsValid()
+						&& (!(blasEntry.vertexBuffer == mesh->VertexBuffer()) || blasEntry.resourceSerial != mesh->Serial()))
+					{
+						_meshSystem.ResetBlas(blasEntry);
+					}
 					if (!blasEntry.handle.IsValid())
 					{
-						continue; // 生成失敗(サイズ 0 等)はこのメッシュをスキップ
+						const uint32_t indexSize{ mesh->GetIndexFormat() == rhi::IndexFormat::Uint16 ? 2u : 4u };
+						const uint32_t meshVertexStride{ mesh->VertexStride() };
+						// 量子化頂点(step>0)はバッファ先頭 32B がヘッダ(bias/step)。BLAS は頂点配列本体を
+						// R16G16B16A16_SNORM で直読みし、復元は TLAS インスタンス変換に合成する(下)。
+						const bool quantized{ mesh->PositionStep() > 0.0f };
+						// 頂点配列の先頭 = バッファ内の頂点ヘッダの位置(ページ化メッシュ = プール内の根ブロック)+ ヘッダ。
+						const uint64_t vertexArrayOffset{ mesh->VertexBufferOffsetBytes() + (quantized ? kPackedMeshVertexHeaderBytes : 0u) };
+						const uint32_t totalVertexCount{ mesh->BlasVertexCount() };
+
+						std::vector<rhi::BlasTriangleGeometry> geometries{};
+						geometries.reserve(mesh->SubMeshes().size());
+						for (const SubMesh& subMesh : mesh->SubMeshes())
+						{
+							rhi::BlasTriangleGeometry geometry{};
+							geometry.vertexBuffer = mesh->VertexBuffer();
+							geometry.snorm16Positions = quantized;
+							geometry.vertexOffsetBytes = vertexArrayOffset
+								+ static_cast<uint64_t>(subMesh.baseVertex) * meshVertexStride;
+							// index 値は baseVertex 基準の相対。上限はバッファ全体(範囲はドライバが index で引く)。
+							geometry.vertexCount = totalVertexCount - static_cast<uint32_t>(subMesh.baseVertex);
+							geometry.vertexStrideBytes = meshVertexStride;
+							geometry.indexBuffer = mesh->IndexBuffer();
+							geometry.indexOffsetBytes = static_cast<uint64_t>(subMesh.firstIndex) * indexSize;
+							geometry.indexCount = subMesh.indexCount;
+							geometry.uint16Indices = (indexSize == 2);
+							// 不透明かどうかはインスタンスのマテリアルで決まる(BLAS はメッシュ単位で共有)ので、ジオメトリは
+							// 非不透明で作り、マスクを含まないインスタンスに TLAS の ForceOpaque を付けてハードウェアで確定させる。
+							geometry.opaque = false;
+							geometries.push_back(geometry);
+						}
+						rhi::BlasDesc blasDesc{};
+						blasDesc.geometries = geometries.data();
+						blasDesc.geometryCount = static_cast<uint32_t>(geometries.size());
+						// 静的メッシュの BLAS は作り直さないので、ビルド後に必要量へ詰め直す(下の圧縮後サイズが分かったフレーム)。
+						blasDesc.allowCompaction = true;
+						blasDesc.debugName = u8"MeshBlas";
+						blasEntry.handle = _device.CreateBlas(blasDesc);
+						blasEntry.vertexBuffer = mesh->VertexBuffer();
+						blasEntry.resourceSerial = mesh->Serial();
+						blasEntry.built = false;
+						if (!blasEntry.handle.IsValid())
+						{
+							continue; // 生成失敗(サイズ 0 等)はこのメッシュをスキップ
+						}
 					}
-				}
-				if (!blasEntry.built)
-				{
-					blasJobs.push_back(BlasJob{ .blas = blasEntry.handle });
-					blasEntry.built = true; // このフレームのパスでビルドされる
-					blasEntry.builtFrame = _device.FrameCount(); // このフレームが終われば scratch を返せる
-				}
-				else if (!blasEntry.compacted && !blasEntry.retiringSource.IsValid())
-				{
-					// コンパクション: GPU がビルドを終えると圧縮後サイズが分かる(それまでは 0)。分かったフレームで詰め直した
-					// BLAS を作り、このフレームのパスでコピーして TLAS は新しい方を指す。元はこのフレームが終わってから破棄する。
-					const rhi::AccelStructHandle compacted{ _device.CreateCompactedBlas(blasEntry.handle, u8"MeshBlasCompacted") };
-					if (compacted.IsValid())
+					if (!blasEntry.built)
 					{
-						blasJobs.push_back(BlasJob{ .blas = compacted, .compactSource = blasEntry.handle });
-						blasEntry.retiringSource = blasEntry.handle;
-						blasEntry.retireFrame = _device.FrameCount();
-						blasEntry.handle = compacted;
-						blasEntry.compacted = true;
+						blasJobs.push_back(BlasJob{ .blas = blasEntry.handle });
+						blasEntry.built = true; // このフレームのパスでビルドされる
+						blasEntry.builtFrame = _device.FrameCount(); // このフレームが終われば scratch を返せる
+					}
+					else if (!blasEntry.compacted && !blasEntry.retiringSource.IsValid())
+					{
+						// コンパクション: GPU がビルドを終えると圧縮後サイズが分かる(それまでは 0)。分かったフレームで詰め直した
+						// BLAS を作り、このフレームのパスでコピーして TLAS は新しい方を指す。元はこのフレームが終わってから破棄する。
+						const rhi::AccelStructHandle compacted{ _device.CreateCompactedBlas(blasEntry.handle, u8"MeshBlasCompacted") };
+						if (compacted.IsValid())
+						{
+							blasJobs.push_back(BlasJob{ .blas = compacted, .compactSource = blasEntry.handle });
+							blasEntry.retiringSource = blasEntry.handle;
+							blasEntry.retireFrame = _device.FrameCount();
+							blasEntry.handle = compacted;
+							blasEntry.compacted = true;
+						}
+					}
+					blasHandle = blasEntry.handle;
+					if (mesh->PositionStep() > 0.0f)
+					{
+						worldFromVertex = instance.transform * mesh->PositionDequantTransform();
 					}
 				}
-				blasHandle = blasEntry.handle;
-				if (mesh->PositionStep() > 0.0f)
-				{
-					worldFromVertex = instance.transform * mesh->PositionDequantTransform();
-				}
-			}
 
-			// TLAS インスタンス。InstanceID = シェーディングテーブルの先頭エントリ index。
-			// マスク(アルファテスト)のサブメッシュを含むインスタンスだけ候補をシェーダへ返す(ZnShaders.Scene.RayTracing)。
-			// 焼いた面の要求もここで行う(焼けていれば所在の分からないマスクも抜ける = ForceOpaque を付けない)。
-			const auto bakedOf = [this](const MeshMaterialBinding& binding) -> const RtBakedSurface*
-			{
-				return _surfaceBake != nullptr ? _surfaceBake->Request(binding) : nullptr;
-			};
-			bool hasAlphaTestedSubMesh{ false };
-			for (const SubMesh& subMesh : mesh->SubMeshes())
-			{
-				if (subMesh.materialSlot < instance.slotMaterials.size())
+				// TLAS インスタンス。InstanceID = シェーディングテーブルの先頭エントリ index。
+				// マスク(アルファテスト)のサブメッシュを含むインスタンスだけ候補をシェーダへ返す(ZnShaders.Scene.RayTracing)。
+				// 焼いた面の要求もここで行う(焼けていれば所在の分からないマスクも抜ける = ForceOpaque を付けない)。
+				const auto bakedOf = [this](const MeshMaterialBinding& binding) -> const RtBakedSurface*
 				{
-					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
-					// 半透明も候補としてシェーダへ返す(素通りさせる)= ForceOpaque を付けない。
-					hasAlphaTestedSubMesh = hasAlphaTestedSubMesh || binding.translucent || IsAlphaTested(binding, bakedOf(binding));
-				}
-			}
-			alphaTestedInstances += hasAlphaTestedSubMesh ? 1u : 0u;
-			rhi::TlasInstance tlasInstance{};
-			tlasInstance.flags = hasAlphaTestedSubMesh ? rhi::TlasInstanceFlags::None : rhi::TlasInstanceFlags::ForceOpaque;
-			tlasInstance.instanceId = static_cast<uint32_t>(shadeEntries.size());
-			tlasInstance.blas = blasHandle;
-			// Matrix44f は列優先ストレージ(m[c*4+r])・列ベクトル規約。TLAS は数学行列の上 3 行を
-			// 行優先 float[12] で要求するため転置して詰める。
-			float m[16];
-			std::memcpy(m, &worldFromVertex, sizeof(m));
-			for (uint32_t row{ 0 }; row < 3; ++row)
-			{
-				for (uint32_t col{ 0 }; col < 4; ++col)
+					return _surfaceBake != nullptr ? _surfaceBake->Request(binding) : nullptr;
+				};
+				bool hasAlphaTestedSubMesh{ false };
+				for (const SubMesh& subMesh : mesh->SubMeshes())
 				{
-					tlasInstance.transform[row * 4 + col] = m[col * 4 + row];
+					if (subMesh.materialSlot < instance.slotMaterials.size())
+					{
+						const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+						// 半透明も候補としてシェーダへ返す(素通りさせる)= ForceOpaque を付けない。
+						hasAlphaTestedSubMesh = hasAlphaTestedSubMesh || binding.translucent || IsAlphaTested(binding, bakedOf(binding));
+					}
 				}
-			}
-			instances.push_back(tlasInstance);
+				alphaTestedInstances += hasAlphaTestedSubMesh ? 1u : 0u;
+				rhi::TlasInstance tlasInstance{};
+				tlasInstance.flags = hasAlphaTestedSubMesh ? rhi::TlasInstanceFlags::None : rhi::TlasInstanceFlags::ForceOpaque;
+				tlasInstance.instanceId = static_cast<uint32_t>(shadeEntries.size());
+				tlasInstance.blas = blasHandle;
+				// Matrix44f は列優先ストレージ(m[c*4+r])・列ベクトル規約。TLAS は数学行列の上 3 行を
+				// 行優先 float[12] で要求するため転置して詰める。
+				float m[16];
+				std::memcpy(m, &worldFromVertex, sizeof(m));
+				for (uint32_t row{ 0 }; row < 3; ++row)
+				{
+					for (uint32_t col{ 0 }; col < 4; ++col)
+					{
+						tlasInstance.transform[row * 4 + col] = m[col * 4 + row];
+					}
+				}
+				instances.push_back(tlasInstance);
 
-			// サブメッシュごとのシェーディングエントリ(GeometryIndex 順 = SubMeshes 順)。
-			// スキンメッシュの頂点は今フレームのスキン済み頂点(ヘッダの量子化窓 = TLAS へ合成したものと同じ)。
-			const uint32_t indexSize{ mesh->GetIndexFormat() == rhi::IndexFormat::Uint16 ? 2u : 4u };
-			for (const SubMesh& subMesh : mesh->SubMeshes())
-			{
-				ShadeEntry entry{};
-				entry.vertexBufferSrv = vertexSrv;
-				entry.vertexOffsetBytes = static_cast<uint32_t>(subMesh.baseVertex) * vertexStride;
-				entry.indexBufferSrv = _device.GetSrvIndex(mesh->IndexBuffer());
-				entry.indexOffsetBytes = subMesh.firstIndex * indexSize;
-				entry.indexIs16bit = (indexSize == 2) ? 1u : 0u;
-				if (subMesh.materialSlot < instance.slotMaterials.size())
+				// サブメッシュごとのシェーディングエントリ(GeometryIndex 順 = SubMeshes 順)。
+				// スキンメッシュの頂点は今フレームのスキン済み頂点(ヘッダの量子化窓 = TLAS へ合成したものと同じ)。
+				const uint32_t indexSize{ mesh->GetIndexFormat() == rhi::IndexFormat::Uint16 ? 2u : 4u };
+				for (const SubMesh& subMesh : mesh->SubMeshes())
 				{
-					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
-					FillMaterialSources(entry, binding);
-					FillBakedSurface(entry, binding, bakedOf(binding)); // 返したポインタは次の Request までなので、すぐ写す
+					ShadeEntry entry{};
+					entry.vertexBufferSrv = vertexSrv;
+					entry.vertexOffsetBytes = static_cast<uint32_t>(subMesh.baseVertex) * vertexStride;
+					entry.indexBufferSrv = _device.GetSrvIndex(mesh->IndexBuffer());
+					entry.indexOffsetBytes = subMesh.firstIndex * indexSize;
+					entry.indexIs16bit = (indexSize == 2) ? 1u : 0u;
+					if (subMesh.materialSlot < instance.slotMaterials.size())
+					{
+						const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+						FillMaterialSources(entry, binding);
+						bool unbaked{ false };
+						const RtBakedSurface* const baked{ _surfaceBake != nullptr ? _surfaceBake->Request(binding, &unbaked) : nullptr };
+						FillBakedSurface(entry, binding, baked); // 返したポインタは次の Request までなので、すぐ写す
+						unbakedSurfaces += unbaked ? 1u : 0u;
+					}
+					shadeEntries.push_back(entry);
 				}
-				shadeEntries.push_back(entry);
 			}
 		}
 
 		// 要求したマテリアルのうち焼き(直し)の要るものを積む(RT のパスより前 = この graph の後段で読める)。
+		// 焼いたことのある面は表が同じテクスチャを指すので、このフレームに焼き直せばこのフレームの RT から新しい値になる。
+		// 上限で次へ回したもの・書き換えがまだ GPU へ写っていないものは古い焼きのまま(staleSurfaces)。
+		uint32_t staleSurfaces{ 0 };
 		if (_surfaceBake != nullptr)
 		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtSurfaceBake, "RtSurfaceBakeCache::Record");
 			_surfaceBake->Record(graph);
+			staleSurfaces = _surfaceBake->LastStats().staleLastFrame;
 		}
+
+		// 焼きの追いつき待ちの長さ(SurfacesPending / SurfaceBakeSettled の上限)。
+		if (unbakedSurfaces > 0 || staleSurfaces > 0)
+		{
+			++_surfaceBakeWaitFrames;
+		}
+		else
+		{
+			_surfaceBakeWaitFrames = 0;
+			_surfaceBakeWaitWarned = false;
+		}
+		// 面が焼けて表が変わった(待ちの数が減った)= 積み重ねた結果を捨てる合図(待ちの上限の後に焼き上がった場合も)。
+		const uint32_t pendingSurfaces{ unbakedSurfaces + staleSurfaces };
+		if (pendingSurfaces < _lastPendingSurfaces)
+		{
+			++_surfaceSettleSerial;
+		}
+		_lastPendingSurfaces = pendingSurfaces;
 
 		// 参照が途絶えた BLAS の回収は冒頭の BeginBlasUpdate(所有者=RenderMeshSystem)が行う。
 		// hot-reload の旧実体は Invalidate が即時破棄し、全インスタンス release は tick 猶予後に回収される。
@@ -373,13 +409,16 @@ namespace zen
 				[](const BlasJob& job) { return !job.update && !job.compactSource.IsValid(); })),
 			.blasUpdateCount = static_cast<uint32_t>(std::count_if(blasJobs.begin(), blasJobs.end(), [](const BlasJob& job) { return job.update; })),
 			.blasCompactCount = static_cast<uint32_t>(std::count_if(blasJobs.begin(), blasJobs.end(),
-				[](const BlasJob& job) { return job.compactSource.IsValid(); })) };
+				[](const BlasJob& job) { return job.compactSource.IsValid(); })),
+			.unbakedSurfaceCount = unbakedSurfaces,
+			.staleSurfaceCount = staleSurfaces };
 		if (instances.empty())
 		{
 			return;
 		}
 
 		// ---- TLAS(容量不足なら作り直し)。 ----
+		RenderPhaseScope tablePhase{ RenderPhaseZone::RtTable }; // stats.RenderPhases: TLAS の確保〜フレーム配列への写し
 		const uint32_t instanceCount{ static_cast<uint32_t>(instances.size()) };
 		if (!_tlas.IsValid() || instanceCount > _tlasCapacity)
 		{
@@ -418,7 +457,9 @@ namespace zen
 		{
 			std::memcpy(frameVertexSources.data(), vertexSources.data(), vertexSources.size() * sizeof(rhi::BlasVertexSource));
 		}
+		tablePhase.Stop();
 
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtPass, "RayTracingScene::AddBuildPass");
 		struct RayTracingBuildPassData final
 		{
 		};
@@ -472,7 +513,11 @@ namespace zen
 					}
 					commandContext.Barrier(rhi::PipelineAccess::AccelStructBuild, rhi::PipelineAccess::AccelStructBuild);
 				}
-				commandContext.BuildTlas(tlas, instances);
+				{
+					// 記録時の記述子への変換(インスタンス全件。記録を並列にしたときはワーカー上)。
+					ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtBuildTlasRecord, "RayTracingScene::BuildTlasRecord");
+					commandContext.BuildTlas(tlas, instances);
+				}
 				commandContext.Barrier(rhi::PipelineAccess::AccelStructBuild, rhi::PipelineAccess::AccelStructRead);
 			});
 
@@ -488,5 +533,106 @@ namespace zen
 		}
 
 		_ready = true;
+	}
+
+	void RayTracingScene::SkipFrame()
+	{
+		_ready = false;
+		_stats = Stats{};
+		_surfaceBakeWaitFrames = 0;
+		_surfaceBakeWaitWarned = false;
+		_lastPendingSurfaces = 0; // 閉じている間は読み手がいない(開けたフレームの待ちは増加 = 合図にしない)
+		if (!_device.SupportsRayTracing())
+		{
+			return;
+		}
+		// 回収だけは Update と同じ数え方で進める(tick を 1 進める = 他のシーンの BLAS の猶予を変えない。scratch の返却と
+		// 詰め直し前の BLAS の破棄も保留しない)。このシーンは何も印を付けないので、ここだけが使っていた BLAS は猶予の後に消える。
+		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtBlasSweep, "RayTracingScene::BlasSweep");
+			(void)_meshSystem.BeginBlasUpdate();
+		}
+		if (_surfaceBake != nullptr)
+		{
+			_surfaceBake->AdvanceWithoutRequests(); // 長く要求されない焼きの解放(要求 0 件の Record と同じ)
+		}
+	}
+
+	void RayTracingScene::RecordDemand(const Demand& demand, const bool quietLog)
+	{
+		const bool changed{ !_demandRecorded || !(demand == _lastDemand) };
+		_lastDemand = demand;
+		_demandRecorded = true;
+		if (!changed)
+		{
+			return;
+		}
+		if (!demand.Any())
+		{
+			if (quietLog)
+			{
+				ZEN_LOG(LogRayTracingScene, Debug,
+					u8"[RT] 消費者ゲート: 閉(読み手なし)。TLAS・シェーディング表・面の焼きを作らない");
+			}
+			else
+			{
+				ZEN_LOG(LogRayTracingScene, Info,
+					u8"[RT] 消費者ゲート: 閉(読み手なし)。TLAS・シェーディング表・面の焼きを作らない(このシーンだけが使う BLAS は {Ticks} フレーム後に回収)",
+					RenderMeshSystem::kBlasRetireTicks);
+			}
+			return;
+		}
+		std::u8string reasons{};
+		const auto add = [&reasons](const bool on, const char8_t* text)
+		{
+			if (on)
+			{
+				if (!reasons.empty())
+				{
+					reasons += u8" / ";
+				}
+				reasons += text;
+			}
+		};
+		add(demand.gateDisabled, u8"ゲート無効(r.RayTracing.ConsumerGate 0)");
+		add(demand.reflections, u8"RT 反射(r.Reflections.Mode 3)");
+		add(demand.pathTracer, u8"パストレーサ(r.PathTracer)");
+		add(demand.giVolume, u8"GI プローブ(ベイク / 動的更新)");
+		add(demand.viewLatch, u8"DebugView の RT 表示(前のフレーム)");
+		if (quietLog)
+		{
+			ZEN_LOG(LogRayTracingScene, Debug, u8"[RT] 消費者ゲート: 開(需要: {Reasons})", reasons.c_str());
+		}
+		else
+		{
+			ZEN_LOG(LogRayTracingScene, Info, u8"[RT] 消費者ゲート: 開(需要: {Reasons})", reasons.c_str());
+		}
+	}
+
+	bool RayTracingScene::SurfacesPending() const noexcept
+	{
+		return (_stats.unbakedSurfaceCount > 0 || _stats.staleSurfaceCount > 0) && _surfaceBakeWaitFrames <= kMaxSurfaceBakeWaitFrames;
+	}
+
+	bool RayTracingScene::SurfaceBakeSettled()
+	{
+		if (_stats.unbakedSurfaceCount == 0 && _stats.staleSurfaceCount == 0)
+		{
+			return true;
+		}
+		if (_surfaceBakeWaitFrames <= kMaxSurfaceBakeWaitFrames)
+		{
+			return false;
+		}
+		// 待ちの上限を超えた = 焼けない・焼き直しが追いつかないマテリアルがある(静的ベイクはこれを待たずに進める)。1 回だけ知らせる。
+		if (!_surfaceBakeWaitWarned)
+		{
+			_surfaceBakeWaitWarned = true;
+			ZEN_LOG(LogRayTracingScene, Warning,
+				u8"[RT] 面の焼きが {Frames} フレーム追いつきません(未焼きのエントリ {Count} 件・焼き直し待ちのマテリアル {Stale} 件)。"
+				u8"静的 GI ベイクは焼けていない面を解析の値・古い焼きのまま進めます",
+				_surfaceBakeWaitFrames, _stats.unbakedSurfaceCount, _stats.staleSurfaceCount);
+		}
+		return true;
 	}
 }

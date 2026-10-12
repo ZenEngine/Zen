@@ -2,6 +2,7 @@
 #include "../PipelineCommon.h"
 #include "../InternalProducts.h"
 #include "GBufferNode.h"
+#include "ReflectionsNode.h"
 #include "RayTracingNode.h"
 #include "SkyNode.h"
 
@@ -20,6 +21,8 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector3.h>
 #include <algorithm>
@@ -29,6 +32,14 @@
 
 namespace zen
 {
+	namespace
+	{
+		// RT の消費者ゲート(Docs/Design/RayTracing.md §1.1)。読み手のいないフレームに TLAS・シェーディング表・面の焼きを作らない。
+		CVarInt GCVarRayTracingConsumerGate{ u8"r.RayTracing.ConsumerGate", 1,
+			u8"RT の消費者ゲート: 1=読み手(RT 反射 / パストレーサ / GI プローブのベイク・動的更新 / DebugView の RT 表示)の無いフレームは "
+			u8"TLAS・シェーディング表・面の焼きを作らない(既定) 0=従来どおり毎フレーム作る(A/B と戻し用)" };
+	}
+
 	void RayTracingNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		// 入力成果は無い(scene 側の仕事は PrepareScene で済ませる)。BuildGraph は成果の公開だけ。
@@ -69,15 +80,17 @@ namespace zen
 		const bool skyLightReady{ GCVarSkyLight.Get() != 0 && skyLight->IsReadyForSampling() };
 
 		// ---- レイトレースシーン(BLAS/TLAS)+ 適応プローブボリュームベイク(gi.bakevolume)。 ----
-		// TLAS は毎フレーム再ビルド(標準形)。焼けた SH プールを拡散アンビエントへ供給する
-		// (レイが可視性を運ぶので屋内で空の寄与が正しく消える。鏡面(prefilteredEnv)は従来のまま)。
+		// TLAS は**読み手のいるフレームだけ**再ビルドする(標準形 + 消費者ゲート。Docs/Design/RayTracing.md §1.1)。焼けた SH プールを
+		// 拡散アンビエントへ供給する(レイが可視性を運ぶので屋内で空の寄与が正しく消える。鏡面(prefilteredEnv)は従来のまま)。
 		// どちらも scene の仕事なので**エンジンフレーム 1 回**(core が PrepareScene を 1 回に絞る)。
 		if (_device.SupportsRayTracing())
 		{
+			RenderPhaseScope gatePhase{ RenderPhaseZone::RtGate }; // stats.RenderPhases: ゲートと GI の要求(Update の前まで)
 			GiProbeVolume& probeVolume{ scene->GetGiProbeVolume() };
-			// スキンメッシュの BLAS refit はスキニング(CollectNode::PrepareScene が先に積む)より後に記録される。
-			scene->GetRayTracingScene().Update(graph, scene->GetMeshFeature(), &scene->GetSkinningFeature());
+			RayTracingScene& rayTracing{ scene->GetRayTracingScene() };
 
+			// GI の要求(クリア・静的ベイク・動的更新の入り切り)は Update より前に処理する = このフレームに要る TLAS を
+			// ゲートが知ってから作る(どれも TLAS を読まない。読むのは下の StartDynamic とパスだけ)。
 			if (probeVolume.PollClearRequest())
 			{
 				probeVolume.Clear();
@@ -145,6 +158,7 @@ namespace zen
 			// (gi.bakevolume を打ったら静的のまま。動的へ戻すのは gi.clearprobe か、CVar の入れ直し)。CVar を 0 に戻したら破棄する。
 			const bool wantDynamic{ GiProbeVolume::DynamicRequested() && scene->GiProbeBakeEnabled() };
 			const bool dynamicJustRequested{ probeVolume.NoteDynamicWanted(wantDynamic) };
+			bool switchingToDynamic{ false }; // 静的を捨てたフレーム(動的は次のフレームから始める)
 			if (!wantDynamic && probeVolume.IsDynamic())
 			{
 				probeVolume.Clear();
@@ -155,8 +169,34 @@ namespace zen
 				// このフレームに受けた明示のベイク要求は捨てない(シーンの最初のフレームは「立ち上がり」に見えるので、
 				// 初回描画の前に打った gi.bakevolume を取り消してしまう)。
 				probeVolume.Clear();
+				switchingToDynamic = true;
 			}
-			else if (wantDynamic && probeVolume.IsEmpty() && scene->GetRayTracingScene().IsReady())
+
+			// ---- 消費者ゲート: このフレームに TLAS の読み手がいるか。 ----
+			// view の消費者(DebugView の RT 表示)は view の BuildGraph で初めて分かる = 前のフレームの需要(latch)。
+			// 反射とパストレーサはグローバル CVar(view より前に決まる)なので、切り替えたフレームから作る(縮退のフレームを増やさない)。
+			RayTracingScene::Demand demand{};
+			demand.gateDisabled = GCVarRayTracingConsumerGate.Get() == 0;
+			demand.reflections = ReflectionsNode::RequestedModeTracesRays();
+			demand.pathTracer = GCVarPathTracer.Get() != 0;
+			demand.giVolume = bakeRequestedThisFrame || probeVolume.HasPendingVolumeWork() || probeVolume.IsDynamic()
+				|| (wantDynamic && !switchingToDynamic && probeVolume.IsEmpty()); // 動的の開始(下の StartDynamic が同じフレームの TLAS を読む)
+			demand.viewLatch = rayTracing.ConsumeViewDemand();
+			// ログはレベルのシーン(GI のベイクを受けるシーン)だけ Info。プレビュー / サムネイルは Debug。
+			rayTracing.RecordDemand(demand, /*quietLog*/ !scene->GiProbeBakeEnabled());
+			gatePhase.Stop();
+			if (demand.Any())
+			{
+				// スキンメッシュの BLAS refit はスキニング(CollectNode::PrepareScene が先に積む)より後に記録される。
+				rayTracing.Update(graph, scene->GetMeshFeature(), &scene->GetSkinningFeature());
+			}
+			else
+			{
+				// 読み手なし: 収集・TLAS・面の焼きを積まない(IsReady = false)。BLAS / 焼きの回収だけ進める。
+				rayTracing.SkipFrame();
+			}
+
+			if (wantDynamic && !switchingToDynamic && probeVolume.IsEmpty() && rayTracing.IsReady())
 			{
 				const std::vector<GiProbeVolume::GeometryBounds> geometryBounds{ collectGeometryBounds() };
 				if (!geometryBounds.empty())
@@ -192,14 +232,17 @@ namespace zen
 				localLights.spotCount = scene->GetSpotLightFeature().LightCount();
 				if (probeVolume.IsDynamic())
 				{
-					probeVolume.AddDynamicUpdatePasses(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
+					probeVolume.AddDynamicUpdatePasses(graph, rayTracing, scene->GetMaterialSystem().GraphRef(graph),
 						skyCubeSrv, sunDirection, sunIlluminance, localLights);
 				}
-				else
+				else if (rayTracing.SurfaceBakeSettled())
 				{
-					probeVolume.AddVolumePass(graph, scene->GetRayTracingScene(), scene->GetMaterialSystem().GraphRef(graph),
+					probeVolume.AddVolumePass(graph, rayTracing, scene->GetMaterialSystem().GraphRef(graph),
 						skyCubeSrv, sunDirection, sunIlluminance, localLights);
 				}
+				// else: 静的ベイクは面の焼きが追いつくまで進めない(ゲートを開けた直後は焼きが 1 フレーム r.RtSurfaceBake.MaxPerFrame 個
+				// ずつしか進まない。焼けていない面を解析の値で撃ったプローブは、次のスイープで撃ち直されるまで 1 スイープ目の公開に
+				// 見え、その値はバウンス(前のスイープを間接光源に使う)へ持ち越される。上限は RayTracingScene が持つ)。
 			}
 		}
 	}

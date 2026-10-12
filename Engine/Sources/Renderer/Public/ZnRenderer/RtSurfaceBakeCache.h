@@ -49,14 +49,21 @@ namespace zen
 		/**
 		* このフレームに RT で使うマテリアルを知らせる。焼いた結果があれば返す(無ければ null。焼く CS が無い binding も null)。
 		* 返したポインタは次の Request / Record までしか有効でない。
+		* outPending(任意): 焼く対象なのにまだ焼けていない(= このフレームは解析の値で描く)とき true を書く(それ以外は触らない)。
 		*/
-		[[nodiscard]] const RtBakedSurface* Request(const MeshMaterialBinding& binding);
+		[[nodiscard]] const RtBakedSurface* Request(const MeshMaterialBinding& binding, bool* outPending = nullptr);
 
 		/**
 		* 焼き(直し)の要るものを graph へ積む。上限(r.RtSurfaceBake.MaxPerFrame)は graph ごと(同じ graph で複数のシーンが
 		* 呼んでも共有し、同じエントリを 1 つの graph で 2 回焼かない = 同じテクスチャを 2 回 import しない)。
 		*/
 		void Record(RenderGraph& graph);
+
+		/**
+		* RT の需要が無くて Request / Record を呼ばないフレーム(RT の消費者ゲート。Docs/Design/RayTracing.md §1.1)に、長く要求されない
+		* エントリの解放だけを Record と同じ数え方で進める。パスは積まない(要求が 0 件の Record と同じ)。
+		*/
+		void AdvanceWithoutRequests();
 
 		/** Time を読むマテリアルを焼く時刻(秒。描画の view の時刻)。焼き直しの周期もこの時刻で数える。 */
 		void SetTimeSeconds(float seconds) noexcept { _timeSeconds = seconds; }
@@ -66,6 +73,11 @@ namespace zen
 			uint32_t entryCount{ 0 };      // テクスチャを持っているエントリ
 			uint32_t bakedLastFrame{ 0 };  // 直近の Record で焼いた数
 			uint32_t pendingLastFrame{ 0 }; // 直近の Record で上限のため次へ回した数
+			/**
+			* 直近の Record の後も、焼いた結果がブロックの今の版より古いまま残った要求の数(上限で次へ回した・書き換えがまだ GPU へ
+			* 写っていない = このフレームの RT は古い焼きで描く)。焼いたことの無い面は数えない(Request の outPending)。
+			*/
+			uint32_t staleLastFrame{ 0 };
 			uint64_t totalBakes{ 0 };
 		};
 		[[nodiscard]] const Stats& LastStats() const noexcept { return _stats; }
@@ -105,6 +117,8 @@ namespace zen
 		void CreateTextures(Entry& entry, uint32_t resolution);
 		void DestroyTextures(Entry& entry);
 		void RecordBake(RenderGraph& graph, uint32_t paramOffset, Entry& entry);
+		/** Record 1 回ぶん数えを進め、長く要求されないエントリを解放し、統計のエントリ数を数え直す。 */
+		void AdvanceSerialAndEvict();
 
 		rhi::Device& _device;
 		MaterialSystem& _materials;

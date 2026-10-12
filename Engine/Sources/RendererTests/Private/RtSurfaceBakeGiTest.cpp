@@ -76,9 +76,13 @@ namespace zen::test
 			uint64_t frameCounter{ 0 };
 
 			const LinearMean before{ MeanLinearRgb(CapturePipelineFrames(system, scene, pool, view, 6, frameCounter)) };
-			EXPECT_GT(system.GetRtSurfaceBakeCache().BakeCount(binding.paramOffset), 0u) << "発光する箱の面が焼かれていない";
+			// RT の読み手(GI のベイク)が来るまでは面を焼かない(RT の消費者ゲート。Docs/Design/RayTracing.md §1.1)。
+			EXPECT_EQ(system.GetRtSurfaceBakeCache().BakeCount(binding.paramOffset), 0u) << "RT の読み手が無いのに面を焼いた";
+			// ベイクの要求で開いた最初のフレームはまだ焼けていない = 静的ベイクは焼きが追いつくまで進まない
+			// (検査は RayTracingConsumerGate.StaticBakeWaitsForSurfaceBake。ここの天井の明るさは待たなくても 0.2% しか変わらない)。
 			const uint32_t bakeFrames{ BakeStaticGiVolume(system, scene, pool, view, frameCounter, u8"gi.bakevolume 1") };
 			ASSERT_NE(bakeFrames, 0u) << "GI プローブのベイクが始まらない / 終わらない";
+			EXPECT_GT(system.GetRtSurfaceBakeCache().BakeCount(binding.paramOffset), 0u) << "発光する箱の面が焼かれていない";
 			const LinearMean after{ MeanLinearRgb(CapturePipelineFrames(system, scene, pool, view, 6, frameCounter)) };
 
 			std::printf("[rt surface bake gi] 天井: ベイク前 RGB = (%.5f, %.5f, %.5f) / 静的ベイク後 RGB = (%.5f, %.5f, %.5f) / ベイク %u フレーム\n",

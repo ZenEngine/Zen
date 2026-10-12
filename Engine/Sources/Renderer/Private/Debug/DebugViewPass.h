@@ -67,6 +67,12 @@ namespace zen
 		Count
 	};
 
+	/** RT 検証のモード(TLAS / シェーディング表を読む = RT の消費者。PsDebugViewRt で描く)。 */
+	[[nodiscard]] constexpr bool DebugViewModeUsesRayTracing(const DebugViewMode mode) noexcept
+	{
+		return mode == DebugViewMode::RtAlbedo || mode == DebugViewMode::RtNormal || mode == DebugViewMode::RtInstance;
+	}
+
 	/** VisBuffer 系のモード(payload の復号が要る)。DebugViewPass が VisBuffer を Read 宣言するモードの集合。 */
 	[[nodiscard]] constexpr bool DebugViewModeUsesVisBuffer(const DebugViewMode mode) noexcept
 	{

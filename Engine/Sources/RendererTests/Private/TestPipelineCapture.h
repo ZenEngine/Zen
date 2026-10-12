@@ -11,6 +11,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphDebugSnapshot.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnRhi/Rhi.h>
@@ -35,6 +36,7 @@ namespace zen::test
 		uint32_t viewId{ 1 };
 		const PostProcessSnapshot* postProcess{ nullptr };
 		double timeSeconds{ -1.0 }; // 負 = フレーム番号 / 60(時間で動く)。0 以上 = 固定(比較する撮影同士で波を揃える)
+		ViewMode viewMode{ ViewMode::Lit }; // view の表示モード(DebugView の分岐を撮るとき)
 	};
 
 	/** 撮影結果(行詰め BGRA8)と平均。 */
@@ -56,9 +58,12 @@ namespace zen::test
 		[[nodiscard]] double MeanRgb() const { return (MeanR() + MeanG() + MeanB()) / 3.0; }
 	};
 
-	/** frames フレーム描いて最後を返す。frameCounter はフレーム番号の通し(履歴・ジッタの決定性のため呼び手が持つ)。 */
+	/**
+	* frames フレーム描いて最後を返す。frameCounter はフレーム番号の通し(履歴・ジッタの決定性のため呼び手が持つ)。
+	* lastSnapshot(任意)= 最後のフレームのグラフのコンパイル結果(積まれたパスの名前を調べる用)。
+	*/
 	[[nodiscard]] inline PipelineCapture CapturePipelineFrames(RenderSystem& system, RenderScene& scene, RenderGraphResourcePool& pool,
-		const PipelineCaptureDesc& desc, const uint32_t frames, uint64_t& frameCounter)
+		const PipelineCaptureDesc& desc, const uint32_t frames, uint64_t& frameCounter, RenderGraphDebugSnapshot* const lastSnapshot = nullptr)
 	{
 		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 		rhi::Device& device{ system.GetDevice() };
@@ -80,6 +85,7 @@ namespace zen::test
 			view.SetTimeSeconds(desc.timeSeconds >= 0.0 ? desc.timeSeconds : static_cast<double>(frame) / 60.0);
 			RenderViewSettings viewSettings{};
 			viewSettings.showGrid = false;
+			viewSettings.viewMode = desc.viewMode;
 			view.SetSettings(viewSettings);
 			view.SetFrameIndex(frame);
 			view.SetPostProcess(desc.postProcess);
@@ -113,6 +119,10 @@ namespace zen::test
 					ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(color), 0, 0);
 				});
 			graph.Compile();
+			if (lastSnapshot != nullptr && i + 1 == frames)
+			{
+				graph.BuildDebugSnapshot(*lastSnapshot);
+			}
 			device.WaitCpu(graph.Execute());
 			device.EndFrame();
 		}

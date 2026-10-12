@@ -10,7 +10,7 @@
 
 | 項目 | 内容 |
 |---|---|
-| c01 は CPU 律速 | Sim 9.6 + Render 18.2 ms > GPU 20.15 ms。GPU 側の利得は**フレーム時間に出ない**。見るのは GPU 壁時計(`RenderGraphProfiler::GetLatestGpuFrameMs`)とパスの和 |
+| c01 は CPU 律速 | Sim 9.6 + Render 18.2 ms > GPU 20.15 ms。GPU 側の利得は**フレーム時間に出ない**。見るのは GPU 壁時計(`RenderGraphProfiler::GetLatestGpuFrameMs`)とパスの和。**2026-10-13 の描画 CPU 第 1 段(RT の消費者ゲート・見積もりの並列化)の後は GPU 律速**(Render 4.92 ms < GPU 16.05 ms・RenderWait 10.86 ms。§9)= 以後は GPU 側の利得がフレーム時間に出る |
 | 単発ダンプの床 | 0.37〜0.57 ms、任意のパスに +0.5 ms のスパイク。0.5 ms 級の差は単発では順位が付かない(精査 §1.3) |
 | 計測の約束 | **交互 A/B(4 往復以上)・N フレーム中央値(n ≥ 96)・`stats.Meshlet 0`**。`stats.Meshlet 100` は MeshletStatsCount 0.08 ms × 6 ≈ 0.5 ms 混入する。数を取る run と時間を取る run を分ける。他の GPU アプリを閉じる。ビルド・cook・テストと同時に回さない |
 | 交互化できている道具 | `E:/Temp/tb/hier_measure.py`(h1/h0 × 2)だけ。c01 の他のスクリプトは 1 構成 1 回・5 フレーム目の単発 → **先に交互化**(§5 #0) |
@@ -364,6 +364,7 @@ run ごとの GpuFrame 中央値: wp1 20.046 / 20.245 / 20.099 / 20.079、wp0 20
 重なった区間では各パスが伸びる(compute リゾルブ 0.615 → 0.780、`MeshletHierarchyLevelMulti` 0.526 → 0.783、`VisBufferResolve` 0.505 → 0.603 ms)。
 **パス和は +0.35〜0.5 ms 増えるが、壁時計は −0.40 ms = 正味の利得**。パス和で採否を判断すると逆の結論になる(採否は壁時計で)。
 見込み(§1「上限 −0.6 ms」)に対して: 実利得 −0.40 ms は確定。PIX での重なりの目視は未実施。
+再計測(2026-10-12 22:16〜22:21、第 3 段後の修正を含む 21:49 の Profile ビルド、cook A、ABBA 4 往復 n 16): wp1 23.071(21.902..23.501)/ wp0 23.767(23.417..24.147 → 24.137)ms = **−0.696 ms**(再現。run の中央値は重ならない)。絶対値は VRAM 逼迫で +3 ms 高い(`MeshletBoundaryPricing.md` §9.2 / §9.4)。
 
 ### 8.3 影カリング async の A/B(c01)
 
@@ -487,3 +488,50 @@ c1 = resolve のみ / c2 = 影カリングのみ。
   サブメッシュ境界を属性誤差で値段づけする設計(`MeshletBoundaryPricing.md` 段階 1・2)へ進む。§6 の 8 を更新。
 - (e) **計測**: AsyncComputeBenchmark の中央値は、定常化待ちの修正後は採否に使える(§6 の 13)。
 - (f) **`RenderPipeline.md` §2-1-g の「Sponza −0.8 ms」の記述は見直し対象**。ただし同書はユーザーの未コミット作業中のため編集していない(保留)。
+
+## 9. 描画 CPU 第 1 段の結果(2026-10-13。c01 の CPU 側)
+
+§0 の「c01 は CPU 律速」のうち Sim は World 型索引で 0.04 ms になった(`WorldTypeIndex.md`)。残る Render 位相(描画の CPU)を、
+RT の消費者ゲート(`RayTracing.md` §1.1)・テクスチャストリーミングの見積もりの並列化(`VideoMemoryBudget.md` §8.7)・EndFrame の差分化
+(`TemporalAntiAliasing.md` の表)で削った。区間の数え方は `RenderPhaseStats.md`。
+
+条件: Profile(2026-10-13 のビルド)・Venice `PL_Venice` c01・1920x1080・cook V3(`Samples/Sandbox/Intermediate/Cooked`)・
+`r.VisBuffer.LodPixelError` 既定 0.8・`r.Streaming.PoolSizeMB 512`・`stats.FramePhases 100` + `stats.RenderPhases 100`(`stats.Meshlet` なし)・
+700 フレーム・最初の 2 区間を捨てる・3 構成を ABBA(新 → 旧 → gate0、次の往復は逆順)で 4 往復 = 構成ごとに 16 区間の中央値。
+道具 `c01_ab.py`、出力 `E:/Temp/UeSceneComparison/all/perf_zen_x/cpu1_gate_est_ab`。計測中、他のアプリ(デスクトップ・ブラウザ等)が
+GPU を 13〜24 % 使っていた(閉じられなかった)。
+
+- **旧** = `r.RayTracing.ConsumerGate 0` + `r.Streaming.EstimateMode 0`(EndFrame は切り替え口が無いので新のまま。全件を写す版は同じ条件の
+  一時計測で 0.32 ms = 旧の真の Render はこの表より約 0.3 ms 大きい。推定)
+- **gate0** = `r.RayTracing.ConsumerGate 0` だけ(見積もりは新)
+- **新** = 既定(ゲート 1・見積もり 1)
+
+| 項目(ms・中央値) | 旧 | gate0 | 新 |
+|---|---|---|---|
+| フレーム(`[FramePhases]` の全項目の和) | 17.127 | 16.739 | **16.089** |
+| Render(描画の CPU。待ちを除く) | 16.655 | 11.945 | **4.924** |
+| RenderWait(GPU 待ち) | 0.181 | 4.547 | 10.864 |
+| BeginFrame / Sim | 0.234 / 0.039 | 0.227 / 0.038 | 0.216 / 0.035 |
+| `[GpuFrame]` GPU 壁時計 | 16.594 | 16.673 | **16.047** |
+| PrepareScene | 6.739 | 6.755 | 0.003 |
+| ⊃ RtCollect / RtTable / RtBlasSweep / RtSurfaceBake | 6.325 / 0.314 / 0.056 / 0.044 | 6.321 / 0.314 / 0.053 / 0.046 | 0 / 0 / 0 / 0 |
+| StreamAccumulate | 5.417 | 0.665 | 0.605 |
+| ViewBuild(⊃ CollectDrawParallel / CollectDrawSerial) | 3.375(2.926 / 0.175) | 3.400(2.965 / 0.179) | 3.430(2.958 / 0.222) |
+| GraphRecord(⊃ RtBuildTlasRecord) | 0.601(0.287) | 0.605(0.284) | 0.407(0) |
+| GraphSubmit / GraphCompile | 0.322 / 0.118 | 0.307 / 0.120 | 0.285 / 0.112 |
+| StreamBeginFrame(BeginFrame 位相の中) / MeshEndFrame | 0.096 / 0.000 | 0.092 / 0.000 | 0.088 / 0.000 |
+
+読み方:
+- **旧は CPU 律速**(Render 16.66 ≥ GPU 16.59・RenderWait 0.18)→ **新は GPU 律速**(Render 4.92 < GPU 16.05・RenderWait 10.86)。
+  フレームは **17.13 → 16.09 ms(−1.04 ms・−6.1%。run ごとの fps は旧 57.8〜58.7(4 run)→ 新 62.0〜62.2(外れ値の r3 を除く 3 run))**。
+- Render の減り −11.73 ms の内訳: 見積もり −4.71 ms(旧 → gate0。StreamAccumulate 5.42 → 0.67)・ゲート −7.02 ms(gate0 → 新。PrepareScene
+  6.75 → 0.003 と記録時の TLAS 0.28)。ただし旧の時点で GPU とほぼ釣り合っていたので、フレーム時間に出るのは GPU に下がる分だけ。
+- **GPU もゲートで −0.63 ms**(gate0 16.67 → 新 16.05。単発ダンプでは `RayTracingSceneBuild` 0.61 ms と `RtSurfaceBake*` 0.06 ms が消える)。
+  GPU 律速になったので、これがそのままフレームの差(gate0 16.74 → 新 16.09)。見積もりは GPU に効かない(旧 16.59 / gate0 16.67 = 誤差の内)。
+- 外れ値: 新の最後の run(r3)だけ GPU 13.59 ms(他の 3 run は 16.04〜16.07)。単発ダンプでは `ShadowCascade1〜3` が −0.3〜−0.9 ms・
+  `VisBufferRaster` −0.32 ms。原因は未特定(他のアプリの GPU 使用の変化か、ストリーミング・影の状態か)。16 区間中 12 区間は 16.0x ms で、
+  中央値には効かない。
+- 見積もりの旧(`EstimateMode 0`)は、ゲートを開いた構成では 5.42 ms(前段の計測 = ゲートを閉じた構成では 4.70 ms)。差の理由は未確認
+  (見積もりは view ごとに `pipeline.Render` = PrepareScene の前に走る。RtCollect が全インスタンスを走査してキャッシュを入れ替える影響かは調べていない)。
+- 残る描画 CPU 4.92 ms の最大は `CollectDrawParallel` 2.96 ms(DrawPacket の収集)。GPU 律速の間は CPU を減らしてもフレームは縮まない
+  (RenderWait が増えるだけ)。次の利得は GPU 側(§2〜§4・影)か、GPU と CPU の並行化。

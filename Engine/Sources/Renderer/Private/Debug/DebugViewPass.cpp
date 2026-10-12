@@ -64,8 +64,7 @@ namespace zen
 	{
 		// RT モードは専用 PSO(RayQuery 入り)。非対応デバイスで RT モードが選ばれたら基本 PSO
 		// (未知モード=マゼンタ)へフォールバックして落ちないようにする。
-		const bool isRtMode{ mode == DebugViewMode::RtAlbedo || mode == DebugViewMode::RtNormal
-			|| mode == DebugViewMode::RtInstance };
+		const bool isRtMode{ DebugViewModeUsesRayTracing(mode) };
 		const rhi::PipelineHandle pipeline{ (isRtMode && _rtPipeline.IsValid()) ? _rtPipeline : _pipeline };
 
 		// バケット別マテリアル情報はパス定数へ値コピーする(実行ラムダは MeshletScene を掴まない)。

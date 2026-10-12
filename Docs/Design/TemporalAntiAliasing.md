@@ -19,6 +19,7 @@
 | 履歴 | RGBA16F 1 枚(`ViewportHistory::taaHistory`)。view の epoch(カメラカット)で自動的に無効 | `RenderView::HistoryKey`、`HistoryTexture` |
 | ジッタ | Halton(2,3) 8 位相。NDC で `+2px/W`・`+2py/H`(画面 = y 下向きでは `(+px, −py)` ピクセルずれる) | `ViewportRenderer.cpp:104-135`、`TaaNode::ResolveTemporalSetup` |
 | velocity | RG16F・UV 空間・`prevUv = uv − velocity`。動く物だけ書く(静止画素は 0 = カメラ再投影)。スキン(前フレームのスキン済み VB)・植生の風を含む。半透明・粒は書かない | `MeshletVelocity.slang`、`MeshletScene.cpp:86`、`HairComposite.slang`、`OceanForward.slang` |
+| 前フレームの変換 | `MeshInstance::prevTransform` = 前の描画フレームに描いた transform。描画フレーム末の `MeshFeature::EndFrame` が追従させる。追従させるのは前回の EndFrame から `SetTransform` で transform が変わったインスタンスだけ(SetTransform が重複を除いて列に積む。2026-10-13〜)。transform の書き手は `AcquireMesh`(prev も同じ値で始まる)と `SetTransform` だけなので、**EndFrame の後は全インスタンスで prev == transform**(全件を写していたときと同じ)。解放後に列に残ったハンドルは版が違うので飛ばす | `MeshFeature.cpp` の `SetTransform` / `EndFrame`、RendererTests `MeshFeatureEndFrameTest`(全件を写す模型との乱数突き合わせ) |
 | 露出 | TAA は Exposure ノード(AfterPostProcess 50)より前。前フレームの確定値は `ResolveViewExposure(gViewParams)` で読める | `ZnShaders/Scene/PerView.slang` |
 | 外部アップスケーラ | XeSS プラグイン(`r.AA 3`)。密なモーションベクトル(`UpscalerVelocity`)を作って渡す | `Docs/Design/RenderPipeline.md` §7 |
 | 品質の検査 | TAA の品質を測るテストは無い | `RendererTests` を grep |

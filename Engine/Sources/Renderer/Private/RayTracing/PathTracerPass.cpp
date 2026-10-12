@@ -49,14 +49,20 @@ namespace zen
 
 		// カメラが動いたら蓄積をリセットする(unjittered viewProj のビット比較。パストレーサ有効時は
 		// TAA ジッタが注入されない=静止カメラで完全一致する)。リサイズは HistoryTexture が自動検出。
+		// RT シーンの面が暫定のフレーム(未焼き・焼き直し待ち)と、暫定の結果が入った蓄積もやり直す(暫定が明けた最初のフレームから
+		// 0 で数え直す = 面が焼けた後の結果だけを平均する)。待ちの上限を超えて蓄積を始めた後に焼き上がったときも、表が変わった
+		// フレーム(surfaceSettleSerial が進んだ)でやり直す(Docs/Design/RayTracing.md §1.1)。
 		const Matrix44f& viewProj{ view.ViewProj() };
-		if (!state.hasLast || std::memcmp(&viewProj, &state.lastViewProj, sizeof(Matrix44f)) != 0)
+		if (!state.hasLast || std::memcmp(&viewProj, &state.lastViewProj, sizeof(Matrix44f)) != 0
+			|| inputs.provisionalScene || state.provisional || inputs.surfaceSettleSerial != state.surfaceSettleSerial)
 		{
 			state.accumulation.Invalidate();
 			state.sampleCount = 0;
 			state.lastViewProj = viewProj;
 			state.hasLast = true;
 		}
+		state.provisional = inputs.provisionalScene;
+		state.surfaceSettleSerial = inputs.surfaceSettleSerial;
 
 		rhi::TextureDesc accumDesc{};
 		accumDesc.width = width;

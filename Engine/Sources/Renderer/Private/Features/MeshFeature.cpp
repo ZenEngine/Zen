@@ -10,6 +10,7 @@
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include "../Pipeline/PipelineCommon.h" // SpecularAaStrength()(VisBuffer リゾルブと同じ値を使う)
 // シェーダ MeshMaterial.slang の push 定数(b0)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/MeshGBuffer.VsMeshGBufferMaterial.g.h>
@@ -71,6 +72,12 @@ namespace zen
 			if (std::memcmp(&instance->transform, &transform, sizeof(Matrix44f)) != 0)
 			{
 				instance->transform = transform;
+				if (!instance->prevPending)
+				{
+					// EndFrame が prevTransform を追従させる列へ(1 フレームに何度動いても 1 回)。
+					instance->prevPending = true;
+					_prevPending.push_back(handle);
+				}
 				MarkMeshletDirty(handle);
 			}
 		}
@@ -338,10 +345,13 @@ namespace zen
 		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る
 		// (O(n)・8B×N。チャンク境界=この配列の区間で、順序はページ走査順=逐次収集と同一)。
 		std::vector<const MeshInstance*> instancePtrs{};
-		instancePtrs.reserve(_instances.size());
-		for (const MeshInstance& instance : _instances)
 		{
-			instancePtrs.push_back(&instance);
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::CollectDrawSerial, "MeshFeature::CollectDrawPackets.Pointers");
+			instancePtrs.reserve(_instances.size());
+			for (const MeshInstance& instance : _instances)
+			{
+				instancePtrs.push_back(&instance);
+			}
 		}
 		const size_t count{ instancePtrs.size() };
 		if (count == 0)
@@ -635,6 +645,8 @@ namespace zen
 		}
 
 		std::vector<CollectChunk> chunks(chunkCount);
+		// stats.RenderPhases の並列部 = チャンクの収集(fork から join までの壁時計。逐次になったときも同じ区間)。
+		RenderPhaseScope parallelPhase{ RenderPhaseZone::CollectDrawParallel };
 		if (chunkCount == 1)
 		{
 			collectRange(chunks[0], 0, count);
@@ -659,8 +671,11 @@ namespace zen
 			}
 			group.Wait();
 		}
+		parallelPhase.Stop();
 
-		// チャンク順に view へ連結(=インスタンス順。逐次収集と同一の決定的な並び)。
+		// チャンク順に view へ連結(=インスタンス順。逐次収集と同一の決定的な並び)。直列部の続き(回数はポインタ配列の側で数えた)。
+		ZEN_PROFILE_ZONE_NAMED("MeshFeature::CollectDrawPackets.Concat");
+		const RenderPhaseScope concatPhase{ RenderPhaseZone::CollectDrawSerial, /*countCall*/ false };
 		for (size_t tagIndex{ 0 }; tagIndex < kDrawListTagCapacity; ++tagIndex)
 		{
 			const DrawListTag tag{ static_cast<uint8_t>(tagIndex) };
@@ -686,10 +701,20 @@ namespace zen
 
 	void MeshFeature::EndFrame()
 	{
-		for (MeshInstance& instance : _instances)
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::MeshEndFrame, "MeshFeature::EndFrame");
+		// 前回の EndFrame から transform が変わったインスタンスだけを追従させる。列に無いインスタンスは前回の EndFrame
+		// (または AcquireMesh = prev も同じ値で始まる)から transform が変わっていない = 既に prevTransform == transform。
+		// 全件を写していたときと結果は同じ(EndFrame の後は全インスタンスで prev == transform)。
+		for (const MeshHandle handle : _prevPending)
 		{
-			instance.prevTransform = instance.transform;
-			instance.prevValid = true;
+			if (MeshInstance* const instance{ _instances.get(handle) })
+			{
+				instance->prevTransform = instance->transform;
+				instance->prevValid = true;
+				instance->prevPending = false;
+			}
+			// 引けない = 列に積んだ後に解放された(スロットが再利用されていても版が違うので別物として飛ばす)。
 		}
+		_prevPending.clear();
 	}
 }

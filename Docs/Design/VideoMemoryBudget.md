@@ -196,7 +196,7 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
 | 予約テクスチャ | RHI `CreateReservedTexture` / `GetReservedTextureTiling` / `CreateTileHeap` / `UpdateReservedTextureMappings` | 仮想アドレスだけ確保し、mip 単位(と mip tail 全体)で 64 KB タイルをマップ。SRV の bindless index は生存中不変 |
 | 既知の固定番号 | RHI `WellKnownSrv` / `BindWellKnownBufferSrv` | bindless の先頭 4 個を予約。0 = 常駐下限 mip 表。結ぶ前は null SRV(読み出し 0) |
 | ストリーマ | Renderer `TextureStreamer`(RenderTextureSystem 所有) | 登録・要求の集約・読み込み/追い出し・タイルヒープ(4 MB 単位・mip を複数範囲へ分割配置・OffsetAllocator)・常駐下限 mip 表 |
-| 見積もり | `TextureStreamer::AccumulateView`(ViewportRenderer がビューごとに呼ぶ) | インスタンスの距離 × 画面解像度 × **サブメッシュの UV 密度(cook 時)** → そのスロットのマテリアルのテクスチャへ要求(`MeshMaterialBinding::streamingTextureSrvs`) |
+| 見積もり | `TextureStreamer::AccumulateView`(ViewportRenderer がビューごとに呼ぶ) | インスタンスの距離 × 画面解像度 × **サブメッシュの UV 密度(cook 時)** → そのスロットのマテリアルのテクスチャへ要求(`MeshMaterialBinding::streamingTextureSrvs`)。既定は密な番号の表 + チャンク並列(§8.7) |
 | mip の取り出し | `ITextureMipSource`(Renderer)/ `CookedTextureMipSource` + `TextureMipReader`(RenderIntegration) | cooked テクスチャの mip ごとの bulk チャンクを専用スレッドで読む |
 | シェーダ | `ZnShaders/Scene/TextureStreaming.slang` + `ZenMaterial.slang` のサンプルヘルパー | 常駐下限 mip でクランプ(SampleGrad/Sample の clamp、SampleLevel は max)。マテリアルのサンプルは全てここを通る |
 
@@ -368,6 +368,7 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
 | `r.Streaming.MaxUploadMBPerFrame` | 32 | 1 フレームの読み込み上限 |
 | `r.Streaming.PoolSizeMB` | 0 | 常駐タイルの上限(0 = なし) |
 | `r.Streaming.ForceTopMip` | -1 | 診断: 全テクスチャの要求を固定(-1 = 無効) |
+| `r.Streaming.EstimateMode` | 1 | 見積もりの実装(§8.7)。1 = 密な番号の表 + チャンク並列、0 = 従来の逐次(要求ごとに表を引いて mip を求める)。結果は同じ = 比較・計測用 |
 | `gpu.memory [N]` | — | 内訳の最後にストリーミングの統計(枚数・常駐タイル・ヒープ・直近の読み込み/追い出し・解放待ち) |
 
 ### 8.4 ビューモード 39 "Texture Streaming Mip"(要 `r.VisBuffer 1`)
@@ -404,6 +405,41 @@ Sponza の効果: 常駐 26.7 MB → 19.3 MB(MipBias 0 時)/ タイルヒープ 
 3. **マテリアルの UV 倍率**: マテリアル cook でテクスチャごとの UV 変換(タイリング係数)を記録して見積もりへ掛ける。
 4. **先読みとゲート**: シーケンスのカメラ軌道の先読み・暗転明けのゲート API・カメラカットでの優先度引き上げ。
 5. **Virtual Texture**(§7)。
+
+### 8.7 見積もりの実装: 密な番号の表 + チャンク並列(2026-10-13)
+
+`AccumulateView` は全インスタンス × サブメッシュ × テクスチャ(最大 8)を回す(Venice c01 で 4.4 万インスタンス・5.9 万サブメッシュ)。
+従来は要求 1 回ごとに `_entries`(unordered_map。Entry 1 件 約 3 KB)を引き、`log2` で mip を求めて `requestedTop` の最小を書いていた
+(逐次・描画スレッド)。今の既定(`r.Streaming.EstimateMode 1`)は次の形。
+
+- **密な番号**: ストリーミング中のテクスチャに 0.. の番号を振り、SRV → 番号の表(`uint16` × BindlessResourceCapacity)と
+  番号 → Entry* の表を持つ(`TryCreate` で足し、`Release` で末尾と入れ替えて外す。unordered_map の要素は再ハッシュでも動かない)。
+- **チャンク並列**: インスタンスの走査順を固定したポインタ配列を作り、64 件以上のチャンクに分けて `TaskGroup` で集める
+  (`MeshFeature::CollectDrawPackets` と同じ規則。TaskSystem は `RenderSystem::SetTaskSystem` 経由で EngineLoop が渡す。無い・ワーカー上
+  = 逐次)。チャンクは自分の区画(番号ごとの float)だけに書く。
+- **ppu の最大を残して mip は 1 回**: 要求ごとに mip を求めず、テクスチャごとに「画面上の UV 1 単位のピクセル数(ppu)」の**最大**だけを残す
+  (サブメッシュで 1 回求めた ppu を、テクスチャごとに max するだけ = ハッシュ検索もテクスチャごとの `log2` も無い)。チャンクを max で
+  合わせ、テクスチャごとに `MipForPixelsPerUv(最大の ppu)` を 1 回求めて `requestedTop` と最小を取る(view をまたぐ最小は従来どおり)。
+- **結果が従来と同じ理由**: `MipForPixelsPerUv` は ppu について単調(ppu が大きいほど細かい mip)なので、ppu の最大の mip = 要求ごとの
+  mip の最小。max は順序に依らない = 分け方(チャンク数)に依らず同じ。
+  - 単調の根は `log2(float)` の単調性(CRT の実装の性質)。RendererTests `TextureStreamerEstimate.Log2fIsMonotoneOverStreamingRange` が
+    mip の境目が来うる範囲(2^-4〜2^26)の全 float(約 2.5 億個)を調べる(違反 0・Debug で約 1 秒)。
+    `MipForPixelsPerUvIsMonotoneAroundEveryStep` が境目ごとの ±1024 ulp と全域を調べる。
+  - 下限: `MipForPixelsPerUv` は `max(ppu, 1e-3)` で読むので、集める値も同じ式で丸める(同じ値を渡す = 同じ mip)。
+  - **NaN**(壊れた変換): 最大に混ぜられないので、番号ごとに「NaN の要求があった」印だけを持ち、合わせた後に `MipForPixelsPerUv(NaN)` と
+    最小を取る。NaN の mip は整数への変換に依る(エンジンは **/fp:fast** で、Debug では最も粗い mip になった)= 値を決め打ちしない。
+  - **/fp:fast**: 同じ式でもインライン展開先ごとに丸めが変わりうるので、見積もりの式の関数(`MakeViewEstimate` / `EstimateInstance` /
+    `SubMeshPixelsPerUv`)と `MipForPixelsPerUv` はインライン展開しない(両経路が同じ機械語を通る)。「従来と同じ」は同じビルドの中の
+    逐次の経路(`EstimateMode 0`)との一致で確かめる(`DenseParallelEstimateMatchesSequentialReference`: 24 枚・約 2800 インスタンス・
+    1〜3 view の合算・非一様 / 鏡映 / 大きさ 0 / NaN の変換・範囲外のスロット・対象外 / 無効な SRV・TaskSystem あり / なし・
+    テクスチャの解放と再作成 = 番号の入れ替え。672 件を比べて全一致、要る mip は 8 種に散らばる)。
+- 見送った案(2026-10-13 の描画 CPU の調査): `log2(a/b)` を `log2a − log2b` に分けてテクスチャごとに引き算する形は、floor の境目で値が
+  変わりうるので採らない(最大を残す形なら分けずに済む)。`pipeline.Render` と並行に走らせる(非同期)のは、地形・海・川の LOD が
+  freeze 中に `MeshFeature` の slot_map を書き換えるのでしない。先読み(`PrefetchView`)は受け入れの順(予算の先着)を変えないよう従来の逐次のまま。
+- 実測(2026-10-13・Profile・Venice c01・1920x1080・`r.Streaming.PoolSizeMB 512`・`stats.RenderPhases 100`・`EstimateMode` 1 / 0 を
+  ABBA で 4 往復・各 16 区間の中央値・論理 24 コアの機械。ワーカー数はログに出ないので未確認): `StreamAccumulate` **4.70 → 0.60 ms**、Render 位相(待ちを除く CPU)8.98 → 4.94 ms。
+  GPU の壁時計は 16.1 ms で変わらない(c01 は GPU 律速になり、減った分は RenderWait へ移る)。残りの 0.60 ms の内訳(ポインタ配列の作成・
+  fork-join・合わせ)は未計測。計測中、他のアプリ(デスクトップ・ブラウザ)が GPU を 14〜20 % 使っていた(CPU の区間には影響が小さい)。
 
 ## 9. 分析しやすさ(計画・未実装。2026-09-30)
 

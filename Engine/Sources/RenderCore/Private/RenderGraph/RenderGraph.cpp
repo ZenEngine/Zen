@@ -6,6 +6,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRhi/RhiGpuProfiling.h>
 #include <ZnCore/AssertionMacros.h>
@@ -736,6 +737,7 @@ namespace zen
 	void RenderGraph::Compile()
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Compile");
+		const RenderPhaseScope phaseScope{ RenderPhaseZone::GraphCompile }; // stats.RenderPhases
 		ZEN_EXPECTS(IsBuilding());
 		_waitAtDependency = GCVarWaitAtDependency.Get() != 0; // 1 回だけ読む(AddWaitEdge と Execute で同じ値)
 		CullPasses();
@@ -1534,6 +1536,8 @@ namespace zen
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Execute");
 		ZEN_EXPECTS(_lifecycle == Lifecycle::Compiled);
 		_executeEvents.clear(); // 提出・待ちの列(DebugExecuteEvents)はこの Execute のものだけ
+		// stats.RenderPhases: フェーズ 0〜2(実体化・区間分け・記録)= GraphRecord、フェーズ 3 以降(待ち・提出・後始末)= GraphSubmit。
+		RenderPhaseScope recordPhase{ RenderPhaseZone::GraphRecord };
 
 		// ---- フェーズ0(単一スレッド): 全ビューをデバイスへ実体化する。 ----
 		// デバイス側の遅延生成(bindless 割当/ディスクリプタ確保)は非スレッドセーフのため、記録の
@@ -1641,6 +1645,9 @@ namespace zen
 					*segment.context, segment.lastOfBatch);
 			}
 		}
+
+		recordPhase.Stop();
+		const RenderPhaseScope submitPhase{ RenderPhaseZone::GraphSubmit };
 
 		// ---- フェーズ3(単一スレッド): バッチ順に GPU 依存を積み、区間コンテキストを順に Submit する。 ----
 		// waitPoints / waitBatches は常に前方のバッチを指すため、順に Submit すれば依存先の syncPoint は確定済み

@@ -37,6 +37,7 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector3.h>
 #include <algorithm>
@@ -78,6 +79,7 @@ namespace zen
 	void CollectNode::PrepareScene(RenderScenePrepareContext& ctx)
 	{
 		// scene につきエンジンフレーム 1 回(複数 view が同じ scene を描いても最初だけ。core が絞る)。view は無い。
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::CollectPrepareScene, "CollectNode::PrepareScene");
 		// マテリアルパラメータバッファ(DEFAULT ヒープ常駐)の追記分コピーを最初に積む
 		// (以降の G-Buffer/リゾルブ/PT が record 時に SRV を pull して読む)。追記ゼロなら no-op。
 		ctx.scene.GetMaterialSystem().Flush(ctx.graph);

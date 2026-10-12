@@ -69,6 +69,11 @@ namespace zen
 		return static_cast<ReflectionsMode>(std::clamp(GCVarReflectionsMode.Get(), 0, 4));
 	}
 
+	bool ReflectionsNode::RequestedModeTracesRays() noexcept
+	{
+		return RequestedMode() == ReflectionsMode::RtOnly;
+	}
+
 	ReflectionsMode ReflectionsNode::EffectiveMode(const RenderFrame& ctx)
 	{
 		const ReflectionsMode requested{ RequestedMode() };

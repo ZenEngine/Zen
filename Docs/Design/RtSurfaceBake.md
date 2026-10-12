@@ -42,7 +42,14 @@ GTC 2019「Ray-Traced Reflections in Battlefield V」/ Ray Tracing Gems II ch.46
   `RayTracingScene::Update` がシェーディングテーブルを詰めるたびに、そのマテリアルを `RtSurfaceBakeCache`(RenderSystem 所有・
   `paramOffset` 単位 = 全シーン共有)へ要求する。= **RT のシーンが実際に使うマテリアルだけ**を焼く。1 フレームに
   `r.RtSurfaceBake.MaxPerFrame`(既定 8)個まで。焼き上がるまでの間は、今の解析の値(所在 or 灰)を使う。
-- 長く(600 回の Record)要求されないエントリはテクスチャを解放する(レベルを離れた後の常駐を消す)。
+- RT の読み手がいないフレーム(RT の消費者ゲート。`Docs/Design/RayTracing.md` §1.1。2026-10-13)は `Update` を呼ばない = 要求も焼きも
+  無い。読み手が来たフレームから焼き始めるので、開けた直後の数フレームは解析の値で撃つ。閉じている間にブロックが書き換わった
+  焼き済みの面も、開けたフレームに上限を超えた分は古い焼きのまま残る(`Stats::staleLastFrame` = Record の後も焼いた版がブロックの
+  今の版より古い要求の数)。結果が残る読み手は、表に未焼き・焼き直し待ちの面が残る間(`RayTracingScene::SurfacesPending`)は
+  結果を確定しない: 静的 GI ベイクは進めない(`SurfaceBakeSettled`。上限 240 フレーム)、パストレーサは蓄積に残さない
+  (上限の後に焼き上がったときも `SurfaceSettleSerial` の変化でやり直す。`RayTracing.md` §1.1)。
+- 長く(600 回の Record)要求されないエントリはテクスチャを解放する(レベルを離れた後の常駐を消す)。ゲートで飛ばしたフレームも
+  `AdvanceWithoutRequests`(要求 0 件の Record と同じ)で数える。
 - 将来、読み込み時の負荷が問題になれば、焼いた結果を cook の product に入れる(cook で GPU を使う方針を決めてから)。
 
 ### 3.3 焼き直しのきっかけ
@@ -103,7 +110,7 @@ GTC 2019「Ray-Traced Reflections in Battlefield V」/ Ray Tracing Gems II ch.46
 cook(C#)                                  実行時
  MaterialBake                              MaterialBindingCache(binding 作成 / DMI 世代)
   ├ CsMaterialSurfaceBake の DXIL ──┐        └→ binding.rtSurfaceBakePipeline(PSO 化)+ rtSurfaceContextReads
-  └ 印: SurfaceContextReads        │        RayTracingScene::Update(毎フレーム)
+  └ 印: SurfaceContextReads        │        RayTracingScene::Update(RT の読み手がいるフレーム)
        (Time / VertexColor /       │          └→ RtSurfaceBakeCache::Request(paramOffset 単位。焼けていれば SRV)
         WorldPosition / Normal /   │          └→ RtSurfaceBakeCache::Record: 1 フレーム N 個 A/B/C を焼く → mip
         View / Uv0 / Uv1)          └→ product        └→ (S3)ShadeEntry に SRV → RtEvaluateSurface(GI / 反射 / PT / デバッグ)

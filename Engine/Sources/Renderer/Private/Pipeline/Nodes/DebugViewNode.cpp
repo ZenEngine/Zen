@@ -112,6 +112,12 @@ namespace zen
 			inputs.sceneColorHdr = sceneColor;
 			// RT 検証(8-10)/アンビエント SH(11)用のグラフ外リソース。RT シーン未構築は invalid のまま
 			// (シェーダが暗い赤で明示)。ambientSh は baked 差し替え後の最終値(=ライティングと同じもの)。
+			// RT 検証は TLAS の読み手: 需要を出す(RT の消費者ゲートは view より前に判定するので次のフレームから作られる =
+			// 切り替えた最初のフレームだけ「RT シーン未構築」の表示。Docs/Design/RayTracing.md §1.1)。
+			if (scene != nullptr && DebugViewModeUsesRayTracing(static_cast<DebugViewMode>(debugViewValue)))
+			{
+				scene->GetRayTracingScene().NoteViewDemand();
+			}
 			if (scene != nullptr && scene->GetRayTracingScene().IsReady())
 			{
 				inputs.tlasSrv = scene->GetRayTracingScene().TlasSrv();

@@ -39,6 +39,12 @@ namespace zen
 		/** 要求モード(r.Reflections.Mode を 0..4 へ丸めた値)。 */
 		[[nodiscard]] static ReflectionsMode RequestedMode() noexcept;
 
+		/**
+		* 要求モードがレイを撃つか(= TLAS の読み手。RT の消費者ゲートが PrepareScene で使う。view より前なので CVar だけで決める)。
+		* 未実装で従来 SSR へ落とすモード(Hybrid)は撃たない。Hybrid を実装したらここへ足すこと。
+		*/
+		[[nodiscard]] static bool RequestedModeTracesRays() noexcept;
+
 		/** このフレームの実効モード(実行できない要求は Legacy へ落ちる)。 */
 		[[nodiscard]] static ReflectionsMode EffectiveMode(const RenderFrame& ctx);
 

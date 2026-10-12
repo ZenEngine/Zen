@@ -4,16 +4,21 @@
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Hal/Platform.h> // ZEN_NOINLINE
 #include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Profiling/Profiler.h>
+#include <ZnCore/Tasks/TaskSystem.h>
 #include <offsetAllocator.hpp>
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace zen
 {
@@ -35,8 +40,108 @@ namespace zen
 			u8"ストリーミングで常駐させるタイルの上限[MB](0 = 上限なし。OS の VRAM 予算超過時は別途落とす)");
 		CVarInt GCVarStreamingForceTopMip(u8"r.Streaming.ForceTopMip", -1,
 			u8"診断: 全テクスチャの要求をこの mip に固定する(-1 = 無効。0 = 全部最高解像度)");
+		CVarInt GCVarStreamingEstimateMode(u8"r.Streaming.EstimateMode", 1,
+			u8"見積もり(AccumulateView)の実装: 1 = 密な番号の表 + チャンク並列(テクスチャごとに ppu の最大を残し mip を 1 回求める)、"
+			u8"0 = 従来の逐次(要求ごとに表を引いて mip を求める)。結果は同じ(比較・計測用の切り替え)");
 
 		constexpr uint32_t kIdleHeapReleaseFrames{ 300 };
+
+		// MipForPixelsPerUv が ppu の下限として使う値(これ以下の ppu は全て同じ mip)。
+		constexpr float kMinPixelsPerUvUnit{ 1.0e-3f };
+
+		//------------------------------------------------------------------
+		// 見積もりの式(逐次の ForEachViewTexture と並列の AccumulateViewDense が同じ関数を通る = ppu は同じ値)。
+		// エンジンは /fp:fast なので、同じ式でもインライン展開先ごとに丸めが変わりうる。両経路が同じ機械語を通るよう、
+		// 式の関数(と MipForPixelsPerUv)はインライン展開しない(呼び出しはインスタンス・サブメッシュごとに 1 回 = 安い)。
+		//------------------------------------------------------------------
+
+		/** view ごとの定数。 */
+		struct ViewEstimate final
+		{
+			float pixelsPerUnitAtUnitDistance{ 0.0f }; // 画面上の 1 ワールド単位 = 距離 1 のとき何ピクセルか
+			bool orthographic{ false };
+			Vector3f camera{};
+		};
+
+		[[nodiscard]] ZEN_NOINLINE ViewEstimate MakeViewEstimate(const RenderView& view) noexcept
+		{
+			// 画面上の 1 ワールド単位 = 距離 1 のとき何ピクセルか(透視は ÷距離。正射影は距離によらない)。
+			return ViewEstimate{
+				.pixelsPerUnitAtUnitDistance = 0.5f * static_cast<float>(view.OutputHeight()) * ProjectionScaleY(view.ViewToClip()),
+				.orthographic = view.IsOrthographic(),
+				.camera = view.CameraPosition() };
+		}
+
+		/** インスタンスごとの値(サブメッシュの ppu の材料)。 */
+		struct InstanceEstimate final
+		{
+			float pixelsPerWorldUnit{ 0.0f };
+			float maxScale{ 0.0f };
+			float fallbackPixelsPerUvUnit{ 0.0f };
+		};
+
+		/** インスタンスの距離から画面上の大きさを出す。false = 要求しない(メッシュ無し・大きさ 0)。 */
+		[[nodiscard]] ZEN_NOINLINE bool EstimateInstance(const ViewEstimate& view, const MeshInstance& instance, InstanceEstimate& out) noexcept
+		{
+			if (instance.mesh == nullptr)
+			{
+				return false;
+			}
+			// インスタンスのワールド球(メッシュの AABB を行列で運ぶ。半径は最大スケールで膨らませる)。
+			const Vector3f boundsMin{ instance.mesh->BoundsMin() };
+			const Vector3f boundsMax{ instance.mesh->BoundsMax() };
+			const Vector3f localCenter{ (boundsMin + boundsMax) * 0.5f };
+			const float localRadius{ ((boundsMax - boundsMin) * 0.5f).Length() };
+			const Vector4f worldCenter4{ instance.transform * Vector4f{ localCenter.GetX(), localCenter.GetY(), localCenter.GetZ(), 1.0f } };
+			const Vector3f worldCenter{ worldCenter4.GetX(), worldCenter4.GetY(), worldCenter4.GetZ() };
+			float maxScale{ 0.0f };
+			for (int32_t column{ 0 }; column < 3; ++column)
+			{
+				const Vector4f axis{ instance.transform.GetColumn(column) };
+				maxScale = (std::max)(maxScale, Vector3f{ axis.GetX(), axis.GetY(), axis.GetZ() }.Length());
+			}
+			const float radius{ localRadius * maxScale };
+			if (radius <= 0.0f)
+			{
+				return false;
+			}
+			// 最も近い点までの距離(内側にいれば極近 = 最高解像度を要求)。
+			const float distance{ (std::max)((worldCenter - view.camera).Length() - radius, 0.05f) };
+			out.pixelsPerWorldUnit = view.orthographic ? view.pixelsPerUnitAtUnitDistance : view.pixelsPerUnitAtUnitDistance / distance;
+			out.maxScale = maxScale;
+			// UV 密度が不明なときの近似: UV の 1 単位がメッシュ全体(直径)に広がると仮定する。タイリング(UV > 1)なら
+			// 実際より細かい mip を要求する側(= 安全側)に倒れ、アトラス(UV の一部だけ)は粗く見積もりうる(MipBias で補う)。
+			out.fallbackPixelsPerUvUnit = out.pixelsPerWorldUnit * radius * 2.0f;
+			return true;
+		}
+
+		/**
+		* サブメッシュの「画面上の UV 1 単位のピクセル数」。cook 時の UV 密度(物体空間 1 単位あたりの UV 単位)があれば
+		* 「UV 1 単位 = 1/密度 物体単位 = maxScale/密度 ワールド単位」で画面上の大きさが決まる(非一様スケールは最大軸で見る =
+		* 細かい側へ倒す)。マテリアル内の UV の倍率(タイリング係数)はまだ見ない。
+		*/
+		[[nodiscard]] ZEN_NOINLINE float SubMeshPixelsPerUv(const InstanceEstimate& instance, const SubMesh& subMesh) noexcept
+		{
+			return subMesh.uvDensity > 0.0f
+				? instance.pixelsPerWorldUnit * instance.maxScale / subMesh.uvDensity
+				: instance.fallbackPixelsPerUvUnit;
+		}
+
+		/**
+		* テクスチャごとに最大を取る値(AccumulateViewDense。NaN 以外)。MipForPixelsPerUv は max(ppu, kMinPixelsPerUvUnit) で読むので
+		* 先に同じ式で丸める(同じ値を渡す = 同じ mip。以後 0 を「要求なし」の印に使える)。NaN はここへ来ない(別の印で数え、
+		* MipForPixelsPerUv(NaN) をそのまま使う。NaN の mip は整数への変換に依る = ビルドの作りで決まるので、値を決め打ちしない)。
+		*/
+		[[nodiscard]] float RequestKey(const float pixelsPerUvUnit) noexcept
+		{
+			return (std::max)(pixelsPerUvUnit, kMinPixelsPerUvUnit);
+		}
+
+		/** NaN か(ビットで見る。/fp:fast では x != x や isnan が畳まれうる)。 */
+		[[nodiscard]] bool IsNanBits(const float value) noexcept
+		{
+			return (std::bit_cast<uint32_t>(value) & 0x7FFFFFFFu) > 0x7F800000u;
+		}
 	}
 
 	bool TextureStreamer::IsEnabled() noexcept
@@ -50,6 +155,7 @@ namespace zen
 	{
 		// 常駐下限 mip 表: bindless SRV index ごとに 1 バイト。GpuOnly は非ゼロ初期化なので全体を 0 で書く(= クランプなし)。
 		_minMipTable.assign(rhi::BindlessResourceCapacity, 0u);
+		_denseBySrv.assign(rhi::BindlessResourceCapacity, kNoDense);
 		_minMipBuffer = _device.CreateBuffer(rhi::BufferDesc{
 			.sizeInBytes = rhi::BindlessResourceCapacity,
 			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst,
@@ -68,6 +174,7 @@ namespace zen
 			_uploads.CancelPendingTexture(entry.texture); // 積み残しのコピーが破棄済みハンドルを指さないように
 			_device.DestroyTexture(entry.texture);         // RHI が GPU 完了まで遅延する
 		}
+		_denseEntries.clear();
 		_entries.clear();
 		for (const TileHeap& heap : _heaps)
 		{
@@ -209,7 +316,14 @@ namespace zen
 		SetMinMip(entry.srvIndex, static_cast<uint8_t>(entry.residentTop | kMinMipStreamedFlag));
 
 		const Created created{ .texture = texture, .srvIndex = entry.srvIndex };
-		_entries.emplace(entry.srvIndex, std::move(entry));
+		const auto [inserted, added]{ _entries.emplace(entry.srvIndex, std::move(entry)) };
+		if (added)
+		{
+			// 見積もりの密な番号(bindless の先頭は固定番号の予約なので、番号は kNoDense に届かない)。
+			ZEN_ASSERT(_denseEntries.size() < kNoDense);
+			_denseBySrv[created.srvIndex] = static_cast<uint16_t>(_denseEntries.size());
+			_denseEntries.push_back(&inserted->second);
+		}
 		return created;
 	}
 
@@ -546,6 +660,7 @@ namespace zen
 			}
 			_uploads.CancelPendingTexture(texture); // 積み残しの mip アップロード(同フレームの読み込み)を取り消す
 			_device.DestroyTexture(texture);
+			RemoveDense(entry.srvIndex); // erase の前(密な番号の表が Entry* を持っている)
 			_entries.erase(it);
 			return;
 		}
@@ -556,11 +671,12 @@ namespace zen
 	// 要求(見積もり)
 	//----------------------------------------------------------------------
 
-	uint8_t TextureStreamer::MipForPixelsPerUv(const uint32_t width, const uint32_t height, const uint32_t mipCount,
+	// インライン展開しない: 見積もりの両経路(と診断・テスト)が同じ機械語で mip を求める(/fp:fast の丸めの違いを持ち込まない)。
+	ZEN_NOINLINE uint8_t TextureStreamer::MipForPixelsPerUv(const uint32_t width, const uint32_t height, const uint32_t mipCount,
 		const float pixelsPerUvUnit, const float mipBias) noexcept
 	{
 		const float size{ static_cast<float>((std::max)(width, height)) };
-		const float mipF{ std::log2(size / (std::max)(pixelsPerUvUnit, 1.0e-3f)) + mipBias };
+		const float mipF{ std::log2(size / (std::max)(pixelsPerUvUnit, kMinPixelsPerUvUnit)) + mipBias };
 		return static_cast<uint8_t>(std::clamp(static_cast<int32_t>(std::floor(mipF)), 0, static_cast<int32_t>(mipCount) - 1));
 	}
 
@@ -582,7 +698,189 @@ namespace zen
 
 	void TextureStreamer::AccumulateView(const RenderView& view, const MeshFeature& meshes)
 	{
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::StreamAccumulate, "TextureStreamer::AccumulateView");
+		if (GCVarStreamingEstimateMode.Get() != 0)
+		{
+			AccumulateViewDense(view, meshes);
+			return;
+		}
+		// 従来の逐次(比較・計測用): 要求ごとに表を引いて mip を求め、最小を取る。
 		ForEachViewTexture(view, meshes, [this](const uint32_t srv, const float pixelsPerUvUnit) { RequestByScreenSize(srv, pixelsPerUvUnit); });
+	}
+
+	void TextureStreamer::AccumulateViewDense(const RenderView& view, const MeshFeature& meshes)
+	{
+		const size_t textureCount{ _denseEntries.size() };
+		if (textureCount == 0 || view.Height() == 0)
+		{
+			return;
+		}
+		const ViewEstimate viewEstimate{ MakeViewEstimate(view) };
+
+		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る(CollectDrawPackets と同じ)。
+		_estimateInstances.clear();
+		_estimateInstances.reserve(meshes.Instances().size());
+		for (const MeshInstance& instance : meshes.Instances())
+		{
+			if (instance.mesh != nullptr)
+			{
+				_estimateInstances.push_back(&instance);
+			}
+		}
+		const size_t count{ _estimateInstances.size() };
+		if (count == 0)
+		{
+			return;
+		}
+
+		// チャンク数(CollectDrawPackets と同じ規則)。TaskSystem 未設定・少数インスタンス・ワーカー上(ネスト)では 1 = 逐次。
+		size_t chunkCount{ 1 };
+		if (_taskSystem != nullptr && !TaskSystem::IsWorkerThread())
+		{
+			constexpr size_t kMinInstancesPerChunk{ 64 }; // 1 チャンクの最低粒度(タスク発行コストの回収ライン)
+			const size_t maxChunks{ (std::max)(static_cast<size_t>(_taskSystem->GetWorkerCount()), size_t{ 1 }) };
+			chunkCount = std::clamp<size_t>(count / kMinInstancesPerChunk, size_t{ 1 }, maxChunks);
+		}
+		const size_t perChunk{ (count + chunkCount - 1) / chunkCount };
+		chunkCount = (count + perChunk - 1) / perChunk; // 空のチャンクを作らない
+		_estimateScratch.resize(chunkCount * textureCount);
+		_estimateNanScratch.resize(chunkCount * textureCount);
+
+		// チャンクごとに「テクスチャ(密な番号)ごとの ppu の最大」と「NaN の要求があったか」を作る。ワーカーが書くのは自分の
+		// 区画だけで、読むのは描画中に変わらないもの(インスタンス・メッシュ・密な番号の表)だけ。
+		const uint16_t* const denseBySrv{ _denseBySrv.data() };
+		const uint32_t srvCapacity{ static_cast<uint32_t>(_denseBySrv.size()) };
+		float* const scratch{ _estimateScratch.data() };
+		uint8_t* const nanScratch{ _estimateNanScratch.data() };
+		const MeshInstance* const* const instances{ _estimateInstances.data() };
+		const auto gather = [&viewEstimate, denseBySrv, srvCapacity, scratch, nanScratch, instances, textureCount](
+			const size_t chunk, const size_t rangeBegin, const size_t rangeEnd)
+		{
+			ZEN_PROFILE_ZONE_NAMED("TextureStreamer::AccumulateView.Gather");
+			float* const maxKey{ scratch + chunk * textureCount };
+			uint8_t* const nanSeen{ nanScratch + chunk * textureCount };
+			std::fill_n(maxKey, textureCount, 0.0f); // 0 = 要求なし(RequestKey は kMinPixelsPerUvUnit 以上)
+			std::fill_n(nanSeen, textureCount, uint8_t{ 0 });
+			for (size_t index{ rangeBegin }; index < rangeEnd; ++index)
+			{
+				const MeshInstance& instance{ *instances[index] };
+				InstanceEstimate estimate{};
+				if (!EstimateInstance(viewEstimate, instance, estimate))
+				{
+					continue;
+				}
+				for (const SubMesh& subMesh : instance.mesh->SubMeshes())
+				{
+					if (subMesh.materialSlot >= instance.slotMaterials.size())
+					{
+						continue;
+					}
+					const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+					const uint32_t textureRefs{ (std::min)(static_cast<uint32_t>(binding.streamingTextureCount),
+						MeshMaterialBinding::kMaxStreamingTextures) };
+					if (textureRefs == 0)
+					{
+						continue;
+					}
+					// サブメッシュで 1 回(テクスチャごとに log2 を払わない。mip は合わせた後にテクスチャごとに 1 回)。
+					// NaN(壊れた変換など)は最大に混ぜられないので印だけ付ける(合わせた後に MipForPixelsPerUv(NaN) と最小を取る)。
+					const float pixelsPerUvUnit{ SubMeshPixelsPerUv(estimate, subMesh) };
+					const bool isNan{ IsNanBits(pixelsPerUvUnit) };
+					const float key{ RequestKey(pixelsPerUvUnit) };
+					for (uint32_t textureIndex{ 0 }; textureIndex < textureRefs; ++textureIndex)
+					{
+						const uint32_t srv{ binding.streamingTextureSrvs[textureIndex] };
+						if (srv >= srvCapacity)
+						{
+							continue;
+						}
+						const uint16_t dense{ denseBySrv[srv] };
+						if (dense == kNoDense)
+						{
+							continue; // ストリーミング対象外
+						}
+						if (isNan)
+						{
+							nanSeen[dense] = 1u;
+						}
+						else
+						{
+							maxKey[dense] = (std::max)(maxKey[dense], key);
+						}
+					}
+				}
+			}
+		};
+		if (chunkCount == 1)
+		{
+			gather(0, 0, count);
+		}
+		else
+		{
+			TaskGroup group{ *_taskSystem };
+			for (size_t chunk{ 0 }; chunk < chunkCount; ++chunk)
+			{
+				const size_t rangeBegin{ chunk * perChunk };
+				const size_t rangeEnd{ (std::min)(rangeBegin + perChunk, count) };
+				group.Launch(TaskDesc{ .name = u8"TextureStreamer.Estimate" }, [&gather, chunk, rangeBegin, rangeEnd]
+					{
+						gather(chunk, rangeBegin, rangeEnd);
+					});
+			}
+			group.Wait();
+		}
+
+		// チャンクを合わせる(最大は順序に依らない = 分け方に依らず同じ)。
+		ZEN_PROFILE_ZONE_NAMED("TextureStreamer::AccumulateView.Merge");
+		for (size_t chunk{ 1 }; chunk < chunkCount; ++chunk)
+		{
+			const float* const part{ scratch + chunk * textureCount };
+			const uint8_t* const nanPart{ nanScratch + chunk * textureCount };
+			for (size_t dense{ 0 }; dense < textureCount; ++dense)
+			{
+				scratch[dense] = (std::max)(scratch[dense], part[dense]);
+				nanScratch[dense] |= nanPart[dense];
+			}
+		}
+		// テクスチャごとに mip を 1 回求める。MipForPixelsPerUv は ppu について単調(大きいほど細かい mip)なので、
+		// ppu の最大の mip = 要求ごとの mip の最小(従来の結果と同じ。RendererTests TextureStreamerEstimate)。
+		// view をまたぐ最小は requestedTop で取る。
+		const float mipBias{ GCVarStreamingMipBias.Get() };
+		for (size_t dense{ 0 }; dense < textureCount; ++dense)
+		{
+			const float key{ scratch[dense] };
+			const bool nanSeen{ nanScratch[dense] != 0u };
+			if (key <= 0.0f && !nanSeen)
+			{
+				continue; // 要求なし
+			}
+			Entry& entry{ *_denseEntries[dense] };
+			if (key > 0.0f)
+			{
+				entry.requestedTop = (std::min)(entry.requestedTop,
+					MipForPixelsPerUv(entry.width, entry.height, entry.mipCount, key, mipBias));
+			}
+			if (nanSeen)
+			{
+				entry.requestedTop = (std::min)(entry.requestedTop, MipForPixelsPerUv(entry.width, entry.height, entry.mipCount,
+					std::numeric_limits<float>::quiet_NaN(), mipBias));
+			}
+		}
+	}
+
+	void TextureStreamer::RemoveDense(const uint32_t srvIndex)
+	{
+		const uint16_t dense{ _denseBySrv[srvIndex] };
+		ZEN_ASSERT(dense != kNoDense && dense < _denseEntries.size());
+		const size_t last{ _denseEntries.size() - 1 };
+		if (dense != last)
+		{
+			Entry* const moved{ _denseEntries[last] };
+			_denseEntries[dense] = moved;
+			_denseBySrv[moved->srvIndex] = dense;
+		}
+		_denseEntries.pop_back();
+		_denseBySrv[srvIndex] = kNoDense;
 	}
 
 	void TextureStreamer::PrefetchView(const RenderView& view, const MeshFeature& meshes, std::vector<TextureResidencyRequest>& outRequests)
@@ -650,55 +948,23 @@ namespace zen
 		{
 			return;
 		}
-		// 画面上の 1 ワールド単位 = 距離 1 のとき何ピクセルか(透視は ÷距離。正射影は距離によらない)。
-		const float pixelsPerUnitAtUnitDistance{ 0.5f * static_cast<float>(view.OutputHeight()) * ProjectionScaleY(view.ViewToClip()) };
-		const bool orthographic{ view.IsOrthographic() };
-		const Vector3f camera{ view.CameraPosition() };
-
+		const ViewEstimate viewEstimate{ MakeViewEstimate(view) };
 		for (const MeshInstance& instance : meshes.Instances())
 		{
-			if (instance.mesh == nullptr)
+			InstanceEstimate estimate{};
+			if (!EstimateInstance(viewEstimate, instance, estimate))
 			{
 				continue;
 			}
-			// インスタンスのワールド球(メッシュの AABB を行列で運ぶ。半径は最大スケールで膨らませる)。
-			const Vector3f boundsMin{ instance.mesh->BoundsMin() };
-			const Vector3f boundsMax{ instance.mesh->BoundsMax() };
-			const Vector3f localCenter{ (boundsMin + boundsMax) * 0.5f };
-			const float localRadius{ ((boundsMax - boundsMin) * 0.5f).Length() };
-			const Vector4f worldCenter4{ instance.transform * Vector4f{ localCenter.GetX(), localCenter.GetY(), localCenter.GetZ(), 1.0f } };
-			const Vector3f worldCenter{ worldCenter4.GetX(), worldCenter4.GetY(), worldCenter4.GetZ() };
-			float maxScale{ 0.0f };
-			for (int32_t column{ 0 }; column < 3; ++column)
-			{
-				const Vector4f axis{ instance.transform.GetColumn(column) };
-				maxScale = (std::max)(maxScale, Vector3f{ axis.GetX(), axis.GetY(), axis.GetZ() }.Length());
-			}
-			const float radius{ localRadius * maxScale };
-			if (radius <= 0.0f)
-			{
-				continue;
-			}
-			// 最も近い点までの距離(内側にいれば極近 = 最高解像度を要求)。
-			const float distance{ (std::max)((worldCenter - camera).Length() - radius, 0.05f) };
-			const float pixelsPerWorldUnit{ orthographic ? pixelsPerUnitAtUnitDistance : pixelsPerUnitAtUnitDistance / distance };
-			// UV 密度が不明なときの近似: UV の 1 単位がメッシュ全体(直径)に広がると仮定する。タイリング(UV > 1)なら
-			// 実際より細かい mip を要求する側(= 安全側)に倒れ、アトラス(UV の一部だけ)は粗く見積もりうる(MipBias で補う)。
-			const float fallbackPixelsPerUvUnit{ pixelsPerWorldUnit * radius * 2.0f };
-			// サブメッシュごとにそのスロットのマテリアルのテクスチャへ要求する。cook 時の UV 密度(物体空間 1 単位あたりの
-			// UV 単位)があれば「UV 1 単位 = 1/密度 物体単位 = maxScale/密度 ワールド単位」で画面上の大きさが決まる
-			// (非一様スケールは最大軸で見る = 細かい側へ倒す)。マテリアル内の UV の倍率(タイリング係数)はまだ見ない。
-			const auto& subMeshes{ instance.mesh->SubMeshes() };
-			for (const SubMesh& subMesh : subMeshes)
+			// サブメッシュごとにそのスロットのマテリアルのテクスチャへ要求する。
+			for (const SubMesh& subMesh : instance.mesh->SubMeshes())
 			{
 				if (subMesh.materialSlot >= instance.slotMaterials.size())
 				{
 					continue;
 				}
 				const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
-				const float pixelsPerUvUnit{ subMesh.uvDensity > 0.0f
-					? pixelsPerWorldUnit * maxScale / subMesh.uvDensity
-					: fallbackPixelsPerUvUnit };
+				const float pixelsPerUvUnit{ SubMeshPixelsPerUv(estimate, subMesh) };
 				for (uint32_t index{ 0 }; index < binding.streamingTextureCount; ++index)
 				{
 					fn(binding.streamingTextureSrvs[index], pixelsPerUvUnit);
@@ -713,6 +979,7 @@ namespace zen
 
 	void TextureStreamer::BeginFrame()
 	{
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::StreamBeginFrame, "TextureStreamer::BeginFrame");
 		ProcessPendingReleases(/*force*/ false);
 		PublishCompleted();
 		_mipsStreamedInLastFrame = 0;

@@ -25,6 +25,7 @@
   ],
   "captures": {
     "lit": { "cvars": [], "repeat": false },
+    "rayTracingBuild": { "cvars": ["r.RayTracing.ConsumerGate=0"], "repeat": false },
     "texelDensity": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 36"], "nonBlackExempt": true, "repeat": false },
     "clusterLod": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 18"], "nonBlackExempt": true, "repeat": false },
     "numericCheck": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false },

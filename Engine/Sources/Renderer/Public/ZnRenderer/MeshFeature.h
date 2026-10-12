@@ -204,6 +204,9 @@ namespace zen
 		Matrix44f transform{ Matrix44f::Identity };
 		Matrix44f prevTransform{ Matrix44f::Identity };    // 前フレームの transform(TAA velocity 用。EndFrame で追従)
 		bool prevValid{ false };                           // 初回 acquire 直後は prev 無し(velocity 0 扱い)
+		// transform が前回の EndFrame から変わり、prevTransform の追従待ちの列(MeshFeature::_prevPending)に入っている
+		// (列の重複除去用。EndFrame が追従させて下ろす)。
+		bool prevPending{ false };
 		// ピッキング/選択はインスタンス単位の永続データ(メッシュレット/GPUScene 化でもレコードごと移行できる)。
 		uint32_t pickingId{ 0 };                           // GPU ピッキング ID(0 = ピック対象外。binder が採番)
 		// Per-Instance Random の種(マテリアルの Per-Instance Random ノード。MaterialObjectContext.md O3)。ラスタは push 定数、
@@ -381,8 +384,14 @@ namespace zen
 		* 描画フレーム末に 1 回(RenderSystem::EndRenderFrame → RenderScene::EndRenderFrame。ビュー数非依存):
 		* prevTransform を現 transform へ追従させる。
 		* これを呼ばないと velocity が出続ける/出ないので、呼び忘れは TAA のゴーストとして現れる。
+		* 追従させるのは前回の EndFrame から transform が変わったインスタンスだけ(SetTransform が積む列。transform の
+		* 書き手は AcquireMesh = prev も同じ値で始まる と SetTransform だけ)。不変条件「EndFrame の後は全インスタンスで
+		* prevTransform == transform」は全件を写していたときと同じ(Docs/Design/TemporalAntiAliasing.md §2 の velocity)。
 		*/
 		void EndFrame();
+
+		/** prevTransform の追従待ち(前回の EndFrame から transform が変わったインスタンス)の数(テスト・診断用)。 */
+		[[nodiscard]] size_t PrevPendingCount() const noexcept { return _prevPending.size(); }
 
 		/**
 		* メッシュレット GPU シーン(MeshletScene)への差分通知キュー。feature は「何が変わったか」だけを
@@ -414,5 +423,8 @@ namespace zen
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
 		mutable MeshletDirtyQueues _meshletDirty{};  // メッシュレット GPU シーンの差分キュー(上記 doc 参照)
+		// prevTransform の追従待ち(SetTransform で transform が変わったハンドル。MeshInstance::prevPending で重複除去)。
+		// 解放されたハンドルは残ってよい(EndFrame が引けないものを飛ばす。slot_map の版で再利用のスロットとも区別される)。
+		std::vector<MeshHandle> _prevPending{};
 	};
 }

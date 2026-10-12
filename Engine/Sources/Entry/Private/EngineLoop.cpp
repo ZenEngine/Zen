@@ -53,6 +53,7 @@
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnScripting/ScriptHost.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnEngine/RenderViewBuilder.h> // ギズモの Update 用に担当 view の行列を組む
@@ -1497,6 +1498,8 @@ namespace zen
 			.gpuProfilerBackend = ResolveGpuProfilerBackend(CommandLine::Get()),
 			.rootSignature = MakeGlobalRootSignatureDesc() }));
 		rhi::Device& device{ _renderSystem->GetDevice() };
+		// シーン共通の描画の全件処理(テクスチャストリーミングの見積もり)をワーカーへ分ける(null なら逐次)。
+		_renderSystem->SetTaskSystem(_taskSystem.get());
 
 		UiApplication::Initialize(std::make_shared<UiRenderer>(&device));
 
@@ -2569,6 +2572,8 @@ namespace zen
 			_renderSystem->EndRenderFrame();
 		}
 		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
+		// 描画の CPU 内訳(stats.RenderPhases。Render 位相の中身。Docs/Design/RenderPhaseStats.md)も同じフレーム境界で締める。
+		RenderPhaseStats::EndFrame();
 		ReportOutOfWindowSceneWrites(_frameCount);
 
 		// フレームペーシング(r.MaxFPS)。vsync ではなくここで 1 回だけ待つので、ウィンドウが

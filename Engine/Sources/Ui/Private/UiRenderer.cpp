@@ -17,6 +17,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRenderCore/PassConstants.h>
 // Fullscreen.slang の CompositePassConstants(b2)の生成ミラー。
 #include <Passes/Fullscreen.PsComposite.g.h>
@@ -1125,6 +1126,7 @@ namespace zen
 		// 1 フレーム遅着し、初回は未初期化ヘッダ(頂点が潰れる)・スロット再利用は旧量子化範囲で復号する。
 		if (_renderSystem != nullptr)
 		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::UploadsFlush, "UiRenderer::UploadsFlush");
 			_renderSystem->GetUploads().Flush();
 		}
 

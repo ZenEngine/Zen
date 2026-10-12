@@ -6,6 +6,7 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/Span.h>
@@ -454,6 +455,7 @@ namespace zen
 
 	void GiProbeVolume::PrepareFrame()
 	{
+		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::GiPrepareFrame, "GiProbeVolume::PrepareFrame");
 		_frameDataValid = false;
 		if (_bricks.empty() || _indexGrid.empty())
 		{

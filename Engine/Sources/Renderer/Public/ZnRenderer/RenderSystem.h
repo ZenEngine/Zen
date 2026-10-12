@@ -24,6 +24,7 @@
 namespace zen
 {
 	class RenderScene;
+	class TaskSystem;
 
 	/**
 	* レンダラのグローバルサービス(device 寿命で1個)。**device と、シーン非依存の共有資源の所有者**:
@@ -64,6 +65,13 @@ namespace zen
 		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
 		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() noexcept { return _renderMeshes; }
 		[[nodiscard]] RenderTerrainSystem& GetRenderTerrainSystem() noexcept { return _renderTerrains; }
+
+		/**
+		* 描画側のシーン共通の全件処理を fork-join で分けるときの TaskSystem(非所有。EngineLoop が注入。null = 逐次)。
+		* 今はテクスチャストリーミングの見積もり(TextureStreamer::AccumulateView)へ渡す。シーンごとの feature
+		* (MeshFeature の DrawPacket 収集など)は従来どおり World の描画添付ごとに注入する。
+		*/
+		void SetTaskSystem(TaskSystem* taskSystem) noexcept { _renderTextures.GetStreamer().SetTaskSystem(taskSystem); }
 
 		/**
 		* viewport 毎の RenderPipeline(O3DE の per-view パイプライン同型)。PSO 実体は PsoCache で

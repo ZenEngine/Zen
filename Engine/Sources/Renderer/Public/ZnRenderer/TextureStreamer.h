@@ -18,7 +18,9 @@ namespace zen
 {
 	class GpuUploadManager;
 	class MeshFeature;
+	struct MeshInstance;
 	class RenderView;
+	class TaskSystem;
 
 	/** mip の取り出し結果。 */
 	enum class MipAcquireResult : uint8_t
@@ -212,8 +214,19 @@ namespace zen
 		*/
 		void RequestByScreenSize(uint32_t srvIndex, float pixelsPerUvUnit);
 
-		/** 1 view ぶんの見積もり(インスタンスの距離と画面解像度 → マテリアルのテクスチャへ要求)。 */
+		/**
+		* 1 view ぶんの見積もり(インスタンスの距離と画面解像度 → マテリアルのテクスチャへ要求)。
+		* 既定(r.Streaming.EstimateMode 1)はインスタンスをチャンクに分けてワーカーで集め、テクスチャごとに「画面上の UV 1 単位の
+		* ピクセル数」の最大だけを残してから mip を 1 回求める(MipForPixelsPerUv は ppu について単調 = 要求ごとに求めて最小を取る
+		* 従来の結果と同じ。VideoMemoryBudget.md §8.7)。0 = 従来の逐次(要求ごとに mip を求める。比較・計測用)。
+		*/
 		void AccumulateView(const RenderView& view, const MeshFeature& meshes);
+
+		/**
+		* 見積もりを分けるのに使う TaskSystem(非所有。RenderSystem::SetTaskSystem 経由で EngineLoop が注入。null = 逐次)。
+		* ワーカー上から呼ばれたとき(ネスト)も逐次。結果は分け方に依らない(テクスチャごとの最大 = 順序に依らない)。
+		*/
+		void SetTaskSystem(TaskSystem* taskSystem) noexcept { _taskSystem = taskSystem; }
 
 		/**
 		* 1 描画フレームに 1 回(RenderSystem::BeginRenderFrame)。前フレームの要求から読み込み/追い出しを決め、
@@ -398,9 +411,16 @@ namespace zen
 		* してはいけない)。戻せたら true。
 		*/
 		[[nodiscard]] bool TryRestorePending(Entry& entry, uint8_t mip);
-		/** view から見えるマテリアルのテクスチャごとに fn(srv, 画面上の UV 1 単位のピクセル数)(AccumulateView / PrefetchView 共通)。 */
+		/**
+		* view から見えるマテリアルのテクスチャごとに fn(srv, 画面上の UV 1 単位のピクセル数)(逐次。PrefetchView と
+		* r.Streaming.EstimateMode 0 の AccumulateView。ppu の式は AccumulateViewDense と共通の関数 = 同じ値)。
+		*/
 		template<typename Fn>
 		void ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Fn&& fn) const;
+		/** AccumulateView の既定の経路(密な番号の表 + チャンク並列。上の AccumulateView の説明)。 */
+		void AccumulateViewDense(const RenderView& view, const MeshFeature& meshes);
+		/** 密な番号の表から srv の登録を外す(末尾と入れ替える。Release から)。 */
+		void RemoveDense(uint32_t srvIndex);
 		/** 画面上の UV 1 単位のピクセル数 → 要る mip。 */
 		[[nodiscard]] uint8_t MipForScreenSize(const Entry& entry, float pixelsPerUvUnit) const noexcept;
 		/** mip の読み込みを始める(タイル確保 + マップ + コピー要求)。常駐に数えるのはコピー完了後(PublishCompleted)。 */
@@ -432,6 +452,15 @@ namespace zen
 		uint32_t _dirtyBegin{ 0xFFFFFFFFu };
 		uint32_t _dirtyEnd{ 0 };
 		std::unordered_map<uint32_t, Entry> _entries{}; // srv index → 状態
+		// 見積もりの密な番号(ストリーミング中のテクスチャに 0.. を振る。登録順ではない = Release で末尾と入れ替える)。
+		// unordered_map の要素は再ハッシュでも動かないので Entry* を持てる(消すのは Release だけで、先に RemoveDense する)。
+		static constexpr uint16_t kNoDense{ 0xFFFF };
+		std::vector<Entry*> _denseEntries{};   // 密な番号 → 登録
+		std::vector<uint16_t> _denseBySrv{};   // srv index → 密な番号(kNoDense = 対象外)。BindlessResourceCapacity 個
+		std::vector<float> _estimateScratch{}; // チャンク × 密な番号 の ppu の最大(フレームをまたいで使い回す)
+		std::vector<uint8_t> _estimateNanScratch{}; // チャンク × 密な番号 の「NaN の要求があった」印(同上)
+		std::vector<const MeshInstance*> _estimateInstances{}; // 走査順を固定したインスタンスの配列(使い回す)
+		TaskSystem* _taskSystem{ nullptr };
 		std::vector<TileHeap> _heaps{};
 		std::vector<PendingRelease> _pendingReleases{};
 		std::vector<uint32_t> _displayChanges{};

@@ -96,6 +96,9 @@ namespace zen
 			ptInputs.pointLights = pointLights;
 			ptInputs.spotLights = spotLights;
 			ptInputs.subsurfaceProfileSrv = scene->GetSubsurfaceProfiles().SrvIndex();
+			// RT の消費者ゲートで開けた直後などは面の焼きが追いついていない = その間の結果を蓄積に残さない。
+			ptInputs.provisionalScene = scene->GetRayTracingScene().SurfacesPending();
+			ptInputs.surfaceSettleSerial = scene->GetRayTracingScene().SurfaceSettleSerial(); // 上限の後に焼き上がったときもやり直す
 			sceneColor = _pathTracerPass->AddPass(graph, ptInputs, view, ptSettings);
 			ctx.Write<SceneColorProduct>(sceneColor);
 			}
