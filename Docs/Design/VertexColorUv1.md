@@ -97,7 +97,22 @@ CPU・製品(`StaticMeshVertexAttributes` 12B)と GPU(8B)で形が違う。UV0 �
 - **簡約**: `BuildMeshlets` の `meshopt_simplifyWithAttributes` は今、法線 3 + UV0 2 の 5 成分を見る(`StaticMeshVertex` から
   直接)。追加属性を持つメッシュでは、属性の配列を別に作って **color0 4 成分 + uv1 2 成分**を足す(重みは UV0 と同じ考え方:
   色は 0..1 の差がそのまま見た目の差、UV1 は UV0 と同じ重み)。持たないメッシュは今と同じ 5 成分のまま(結果のバイト列が
-  変わらない)。テストは粗い LOD でも色の境界が残ること(色だけが違う 2 領域の板を簡約し、境界の頂点が消えないこと)。
+  変わらない)。
+- **色の境界・UV1 の継ぎ目は固定しない**(2026-10-12 変更。`MeshletBoundaryPricing.md` 段階 1 D1 / D2 / D2'。それまでは同じ位置の複製で
+  色 / UV1 が違う位置を `meshopt_SimplifyVertex_Protect` で全段固定していた): 継ぎ目は `meshopt_SimplifyPermissive` でまたいで潰せる。
+  またいで潰すときは、またいだ分の色 / UV1 の飛び(重み付き)が縮約の費用と段の誤差に入り(meshoptimizer の返り値。辺の長さで頭打ち)、
+  **境界線のずれ**(入力と出力の不連続線を種類ごと・端点を共有する連結成分ごとに対応させた二方向の標本距離 `DiscontinuityDeviation`)が
+  段の誤差の**下限**に入る(辺の長さで頭打ちにしない)。
+  保証の形は幾何と同じ: 動いた境界線(入力と出力で端点を共有する成分)のずれの投影がしきい値(`r.VisBuffer.LodPixelError`、既定 1 px)を
+  超える距離ではその段を選ばない。消えた境界線はその成分の半径(消えた領域の大きさの代用)、端点を共有しない「跳び」は新しい線から元の線までの
+  距離で受ける(いずれも標本上の最大距離で上界ではない)。追加属性を持つメッシュはページ化しない(§4)ので常に常駐。UV0 の継ぎ目も同じ契約で、
+  ページ化メッシュでは必要なページが常駐しているとき(非常駐なら常駐している粗いクラスタで代用する `MeshletCullMath.slang` の
+  `selfOk || !childResident`。`MeshStreaming.md` §5.4)。「境界が残る」保証ではなく「ずれが見えない距離まで粗い段を選ばない」保証
+  (`MeshletCookQuality.md` §1 の辺の上限は上限であって下限ではない)。色 / UV1 を継ぎ目として比べるのは `vertexAttributeFlags` が
+  立っているときだけ(簡約が見る属性と同じ)。
+  テスト: (a) 色を見る簡約が粗い段でも縞を 2 倍超残す(`MeshVertexAttributes.SimplificationKeepsColorFeatures`。色を見ない簡約との相対比較)、
+  (b) 色の境界線が動いた / 消えたグループの段の誤差 ≥ テストが独立に測った境界線のずれ × 0.9(`MeshletCookTest.DiscontinuityDeviationEntersStepError`)、
+  (c) 属性の飛びが meshoptimizer の返り値に入る(`MeshletCookTest.MeshoptAttributeErrorEntersResultError`)。
 - **集合体 cook**: §1 の対象外(追加属性を捨てて警告)。頂点数が追加ストリームと合わない製品を作らない。
 - **テクスチャストリーミングの密度**: `subMeshUvDensity` は UV0 だけから求めている。UV1 を持つメッシュは UV1 の密度も求め、
   **低い方**(= 細かい mip を要求する側。今の 10 パーセンタイルの考え方と同じ安全側)をサブメッシュの密度にする。
@@ -189,7 +204,14 @@ public MeshVertexAttributes LoadMeshVertexAttributes(ByteAddressBuffer vertices,
   頂点カラーを持たないメッシュは白なので従来と同じ)。
 - テスト(RendererTests `MeshVertexAttributes.*` 10 件 + `MeshletVisBufferGbvTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters` の追加分、
   C# `ImportedMeshGeometryTests` / `GltfMaterialGraphTests` / `MaterialCompilerTests` / `MaterialCookerTests` の追加分):
-  - 簡約で色を見ないようにすると、粗い段に残る縞の頂点が 382 → 70 に減って落ちる。
+  - 簡約で色を見ないようにすると、粗い段に残る縞の頂点が減って落ちる(`SimplificationKeepsColorFeatures`。色を見る > 色を見ない × 2 の
+    相対比較。2026-10-02 の実測 382 → 70 は継ぎ目を Protect で固定していた当時の値。2026-10-12 に色の重み `kColorAttributeWeight` を 0 にして
+    79 vs 79 × 2 で落ちることを再確認 = `MeshletBoundaryPricing.md` §5.3 M5)。
+  - (2026-10-12 追加。§2.5 の継ぎ目の契約)`MeshletCookTest.DiscontinuityDeviationEntersStepError`: 平らな格子の中央の色の島(6×6 セル。
+    境界は位置を共有し色だけ違う複製)が段ごとに縮んで消えるとき、境界線が動いた / 消えたグループの段の誤差 ≥ テストが自前で測った境界線の
+    ずれ × 0.9。`max(…, discontinuityDeviation)` を外すと落ちる。`MeshletCookTest.MeshoptAttributeErrorEntersResultError`: 疑似乱数の頂点カラーの
+    板を `meshopt_simplifyWithAttributes` に直接掛け、色の重み 0.5 の `result_error` が属性なしの 100 倍超(重み 0 は 2 倍以下)= 属性の飛びが
+    返り値に入る。色の重みを 0 にすると落ちる。
   - リゾルブの色の結線・ラスタの UV1 の結線を外すと、G-Buffer の値が 0.75 / 0.375 ずれて落ちる。
   - 頂点ごとに違う値の補間(「頂点 0 だけ読む」で落ちる)・UV1 の微分(0 にすると落ちる)・リゾルブとラスタの一致。
   - `MeshletVisBufferTest.MaskedRasterReadsVertexColorAndUv1`: マスク経路へ色 / UV1 が届く(色を渡さないと落ちる)。

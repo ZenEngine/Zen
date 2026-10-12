@@ -7240,7 +7240,7 @@ namespace zen::test
 			uint32_t counters[8]{};
 			uint32_t hwArgs[3]{};
 			uint32_t swArgs[3]{};
-			uint32_t hierarchy[4]{};
+			uint32_t hierarchy[64]{}; // 256 B(MeshletHierarchyCull.md §8.2。[24..39] = 段ごとの完了グループ数)
 			std::vector<uint64_t> raw{};
 			std::vector<uint64_t> sorted{};
 		};
@@ -7261,7 +7261,7 @@ namespace zen::test
 				}
 			}
 			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
-			const uint64_t blockBytes{ listBytes + 80 };
+			const uint64_t blockBytes{ listBytes + 64 + 256 };
 			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = blockBytes * viewCount,
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyCullReadback" }) };
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyCullReadback", readback,
@@ -7308,7 +7308,7 @@ namespace zen::test
 						}
 						if (data.hierarchy[v].IsValid())
 						{
-							ctx.CopyBuffer(readback, base + listBytes + 64, registry.GetBuffer(data.hierarchy[v]), 0, 16);
+							ctx.CopyBuffer(readback, base + listBytes + 64, registry.GetBuffer(data.hierarchy[v]), 0, 256);
 						}
 					}
 				});
@@ -7328,7 +7328,7 @@ namespace zen::test
 				}
 				if (outs[v].hierarchyCounters.IsValid())
 				{
-					std::memcpy(r.hierarchy, block + listBytes + 64, 16);
+					std::memcpy(r.hierarchy, block + listBytes + 64, 256);
 				}
 				const auto* list{ reinterpret_cast<const uint32_t*>(block) };
 				const uint32_t live{ (std::min)(r.counters[2], capacity) };
@@ -7378,6 +7378,31 @@ namespace zen::test
 		expectSame(base, pruned, true, "単一ビュー・枝を捨てる");
 		const MeshletCullViewParams prunedUnordered{ makeView(1, true) };
 		expectSame(base, readResults(false, &prunedUnordered, 1)[0], false, "単一ビュー・順序なし + 木");
+
+		// 全部が見えないビュー(視錐台が全部を落とす = 段の一覧が空): 空の段でも連鎖が途切れず(次の段と判定の引数が書かれ)、生存 0 で一致。
+		{
+			MeshletCullViewParams nothing{ makeView(1, false) };
+			for (float* plane : { nothing.frustumPlanes[0], nothing.frustumPlanes[1] })
+			{
+				plane[0] = 0.0f; plane[1] = 0.0f; plane[2] = 0.0f; plane[3] = -1.0e30f; // dot + w < -r を常に満たす = 全部外
+			}
+			const CullResult emptyTree{ readResults(false, &nothing, 1)[0] };
+			nothing.hierarchyCull = 0;
+			const CullResult emptyFlat{ readResults(false, &nothing, 1)[0] };
+			EXPECT_EQ(emptyTree.counters[0], 0u) << "前提: 可視インスタンスが無い";
+			EXPECT_EQ(emptyTree.hierarchy[1], 0u) << "仕事が無い";
+			expectSame(emptyFlat, emptyTree, true, "全部が見えないビュー(空の段の連鎖)");
+			// 連鎖が途切れていないこと: 予定した全部の段(1..木の深さ)が「空でも 1 グループ」完了している(段ごとの完了数 = byte 96 + 4 × 段)。
+			const uint32_t depth{ _resource.MeshletHierarchyDepth() };
+			ASSERT_GE(depth, 1u) << "前提: 木に内部ノードがある";
+			for (uint32_t level = 1; level <= depth; ++level)
+			{
+				EXPECT_EQ(emptyTree.hierarchy[24 + level], 1u) << "段 " << level << " が起動していない(空の段で連鎖が途切れた)";
+			}
+			EXPECT_EQ(emptyTree.hierarchy[24 + depth + 1], 0u) << "予定の外の段が起動した";
+			// 空のフレームの後の普通のフレーム(プールの再利用で前の引数が残らない)。
+			expectSame(base, readResults(false, &prune, 1)[0], true, "空のフレームの後");
+		}
 
 		// マルチビュー: 順序なし + 木 / 順序あり + 木(従来の単一ビューの結果と比べる)。
 		const MeshletCullViewParams mixed[2]{ makeView(1, true), makeView(1, false) };
@@ -7467,12 +7492,12 @@ namespace zen::test
 	}
 
 	/**
-	* 階層カリングの経路は、判定しないスロット(木で捨てた枝)の**退避リストも空に戻す**(Docs/Design/MeshletHierarchyCull.md §2.2-4)。
-	* 戻さないと、プールから借りた退避リストに前の利用の古いエントリが残り、相 2 がそれを再判定して切り口に無いクラスタを復活させる。
-	* A(従来・LOD0)で多くのスロットに退避エントリを書いてから、B(木・LOD 誤差 1)と C(従来・LOD 誤差 1 = 正解)の相 1 の
-	* 退避リストを判定する範囲で比べる。
+	* 階層カリングの経路の相 1 の退避(二相)が従来と同じ集合になる(Docs/Design/MeshletHierarchyCull.md §8.2)。木の経路の退避は密の一覧
+	* (件数 = hierarchyCounters[byte12])、従来は疎(スロット = index)なので {インスタンス, クラスタ} の集合で比べる。
+	* A(従来・LOD0)で多くのスロットに退避エントリを書いてから(プールの再利用で古い中身が残る状況)、B(木・LOD 誤差 1)と
+	* C(従来・LOD 誤差 1 = 正解)を比べる。
 	*/
-	TEST_F(MeshletVisBufferTest, HierarchyCullClearsDeferredListOfUnjudgedSlots)
+	TEST_F(MeshletVisBufferTest, HierarchyCullDeferredListMatchesFlatCull)
 	{
 		RenderMeshData quadData{ MakeQuadMesh() };
 		BuildMeshlets(quadData);
@@ -7511,7 +7536,8 @@ namespace zen::test
 		{
 			uint32_t reserved{ 0 };
 			uint32_t work{ 0 };
-			std::vector<uint64_t> deferred{};
+			std::vector<uint64_t> deferred{}; // {インスタンス, クラスタ}(整列)
+			std::vector<uint32_t> sparse{};   // 従来の経路だけ: 疎の退避リストの生の値(予約の範囲)
 		};
 		const auto runPhase1 = [&](const uint32_t hierarchyCull, const float lodPixelThreshold)
 		{
@@ -7575,32 +7601,211 @@ namespace zen::test
 			const auto* words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
 			result.reserved = (std::min)(words[capacity * 2 + 1], capacity);
 			result.work = words[capacity * 2 + 8 + 1];
-			for (uint32_t i = 0; i < result.reserved; ++i)
+			constexpr uint64_t kEmptyMeshletIndex{ 0xFFFFFFFFu }; // 疎の退避リストの空きの印(meshletIndex 側)
+			if (cull1.deferredListIsCompact)
 			{
-				result.deferred.push_back((uint64_t{ words[i * 2] } << 32) | words[i * 2 + 1]);
+				// 木の経路: 密の一覧(件数 = hierarchyCounters[byte12] = words[.. + 8 + 3])。
+				const uint32_t count{ (std::min)(words[capacity * 2 + 8 + 3], capacity) };
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					result.deferred.push_back((uint64_t{ words[i * 2] } << 32) | words[i * 2 + 1]);
+				}
 			}
+			else
+			{
+				result.sparse.assign(words, words + static_cast<size_t>(result.reserved) * 2);
+				for (uint32_t i = 0; i < result.reserved; ++i)
+				{
+					if (words[i * 2 + 1] != kEmptyMeshletIndex)
+					{
+						result.deferred.push_back((uint64_t{ words[i * 2] } << 32) | words[i * 2 + 1]);
+					}
+				}
+			}
+			std::sort(result.deferred.begin(), result.deferred.end());
 			_device->DestroyBuffer(readback);
 			return result;
 		};
-		constexpr uint64_t kEmptyMeshletIndex{ 0xFFFFFFFFu }; // 可視・退避リストの空きの印(meshletIndex 側)
+		constexpr uint32_t kEmptyMeshletIndex{ 0xFFFFFFFFu };
 		const Phase1 a{ runPhase1(0, 0.0f) };
 		const Phase1 b{ runPhase1(1, 1.0f) };
 		const Phase1 c{ runPhase1(0, 1.0f) };
 		uint32_t staleCandidates{ 0 };
-		uint32_t deferredInC{ 0 };
 		for (uint32_t i = 0; i < c.reserved && i < a.reserved; ++i)
 		{
-			const bool aEntry{ (a.deferred[i] & 0xFFFFFFFFull) != kEmptyMeshletIndex };
-			const bool cEntry{ (c.deferred[i] & 0xFFFFFFFFull) != kEmptyMeshletIndex };
+			const bool aEntry{ a.sparse[i * 2 + 1] != kEmptyMeshletIndex };
+			const bool cEntry{ c.sparse[i * 2 + 1] != kEmptyMeshletIndex };
 			staleCandidates += (aEntry && !cEntry) ? 1u : 0u;
-			deferredInC += cEntry ? 1u : 0u;
 		}
-		std::printf("[hierarchydeferred] 予約 %u / 木の仕事 %u / 退避 C %u / A にあって C に無い %u\n", c.reserved, b.work, deferredInC, staleCandidates);
+		std::printf("[hierarchydeferred] 予約 %u / 木の仕事 %u / 退避 C %zu / A にあって C に無い %u\n", c.reserved, b.work, c.deferred.size(), staleCandidates);
 		ASSERT_EQ(b.reserved, c.reserved);
-		ASSERT_GT(deferredInC, 0u) << "前提: 退避されるクラスタがある";
+		ASSERT_FALSE(c.deferred.empty()) << "前提: 退避されるクラスタがある";
 		ASSERT_GT(staleCandidates, 0u) << "前提: A が C に無い退避エントリを書いた(古い中身が残りうる)";
 		ASSERT_LT(b.work, b.reserved) << "前提: 木が判定しないスロットがある";
-		EXPECT_TRUE(b.deferred == c.deferred) << "木の経路の退避リストに古いエントリが残った(判定しないスロットを空に戻していない)";
+		EXPECT_TRUE(b.deferred == c.deferred) << "木の経路の退避の集合が従来と違う";
+
+		for (const MeshHandle grid : grids)
+		{
+			meshes.ReleaseMesh(grid);
+		}
+		occMeshes.ReleaseMesh(occ);
+		_device->WaitIdle();
+		gridResource.Destroy(*_device);
+	}
+
+	/**
+	* 二相 render-once の相 2 も木の経路(Docs/Design/MeshletHierarchyCull.md §8.2)で従来と同じ: 相 1 の密リスト [0, n1) と相 2 の追記
+	* [n1, n1 + n2) が並びまで一致し、生存数 n1・復活数 n2・相 2 の起動引数も一致する。相 1 は前フレームの Hi-Z(遮蔽物)、相 2 は
+	* 相 1 の深度の Hi-Z で再判定する(遮蔽物の無い面が復活する)。
+	*/
+	TEST_F(MeshletVisBufferTest, HierarchyTwoPhaseMatchesFlatCull)
+	{
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"HierarchyTwoPhaseOccluder");
+		RenderMeshData gridData{ MakeBumpyGrid(32) };
+		BuildMeshlets(gridData);
+		StaticMeshRenderResource gridResource{ StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"HierarchyTwoPhaseGrid") };
+		_uploads->Flush();
+		ASSERT_NE(gridResource.MeshletHierarchyOffsetBytes(), 0u) << "前提: 格子は木を持つ";
+
+		constexpr uint32_t kSize{ 64 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+
+		// 遮蔽物(画面全体を覆う板。z = 0.5)。手前(z = −0.8)の小さな格子 1 つは相 1 で見え、奥(z ≥ 4)の格子 6 つは退避 →
+		// 相 2 で(相 1 の深度 = 手前の格子だけの Hi-Z で。奥の格子は画面の別の場所)復活する。
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> grids{};
+		grids.push_back(meshes.AcquireMesh(gridResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.1f, 0.1f, 0.1f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -0.8f })));
+		for (uint32_t i = 0; i < 6; ++i)
+		{
+			grids.push_back(meshes.AcquireMesh(gridResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.4f, 0.4f, 0.4f }, Quaternion::Identity,
+				Vector3f{ -2.4f + 4.8f * static_cast<float>(i % 2), -0.8f + 0.8f * static_cast<float>(i / 2), 4.0f + 0.5f * static_cast<float>(i) })));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		struct Result
+		{
+			uint32_t counters[8]{};
+			uint32_t args2[3]{};
+			uint32_t hierarchy[8]{};
+			std::vector<uint64_t> list{}; // 密リスト [0, n1 + n2)(並びのまま)
+		};
+		const auto run = [&](const uint32_t hierarchyCull)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+			HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			const auto makeView = [&](const RGTextureHandle hzb, const uint32_t mips)
+			{
+				MeshletCullViewParams v{};
+				BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+				v.cameraPos = CameraPositionFromWorldToView(worldToView);
+				v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+				v.lodPixelThreshold = 0.0f; // 最細のクラスタ(球が小さい = 半分を覆う遮蔽物に丸ごと隠れるクラスタができる)
+				v.prevViewProj = viewProj;
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kSize);
+				v.hzbHeight = HzbPass::HalfDimension(kSize);
+				v.hzbMipCount = mips;
+				v.occlusionEnabled = hzb.IsValid();
+				v.occlusionMinHzbTexels = 1;
+				v.hierarchyCull = hierarchyCull;
+				return v;
+			};
+			// 遮蔽物の深度 → 前フレームの Hi-Z。
+			const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, makeView(RGTextureHandle{}, 0)) };
+			const VisBufferOutput occVis{ visBuffer.AddPass(graph, kSize, kSize, occScene, occCull, viewProj) };
+			const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, kSize, kSize) };
+			// 相 1(二相)→ 相 1 の深度の Hi-Z → 相 2。
+			MeshletCullViewParams phase1View{ makeView(prevHzb.texture, prevHzb.mipLevels) };
+			phase1View.twoPhaseDeferred = true;
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+			const VisBufferOutput vis1{ visBuffer.AddPass(graph, kSize, kSize, scene, cull1, viewProj) };
+			const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, kSize, kSize) };
+			const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, makeView(hzb1.texture, hzb1.mipLevels)) };
+			EXPECT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const uint64_t total{ listBytes + 32 + 16 + 32 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = total,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyTwoPhaseReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"HierarchyTwoPhaseReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = total, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; RGBufferReadAccess args2{}; RGBufferReadAccess hierarchy{}; };
+			graph.AddComputePass<CopyData>(u8"HierarchyTwoPhaseCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(cull1.visibleList, rhi::PipelineAccess::CopySrc); // 相 2 の追記の後
+					data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+					data.args2 = builder.Read(deferredOut.meshDispatchArgs, rhi::PipelineAccess::CopySrc);
+					if (cull1.hierarchyCounters.IsValid())
+					{
+						data.hierarchy = builder.Read(cull1.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+					}
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
+					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
+					ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.args2), 0, 16);
+					if (data.hierarchy.IsValid())
+					{
+						ctx.CopyBuffer(readback, listBytes + 48, registry.GetBuffer(data.hierarchy), 0, 32);
+					}
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			Result r{};
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			std::memcpy(r.counters, bytes + listBytes, 32);
+			std::memcpy(r.args2, bytes + listBytes + 32, 12);
+			if (cull1.hierarchyCounters.IsValid())
+			{
+				std::memcpy(r.hierarchy, bytes + listBytes + 48, 32);
+			}
+			const auto* list{ reinterpret_cast<const uint32_t*>(bytes) };
+			const uint32_t n{ (std::min)(r.counters[2] + r.counters[3], capacity) };
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				r.list.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+			}
+			_device->DestroyBuffer(readback);
+			return r;
+		};
+		const Result flat{ run(0) };
+		const Result tree{ run(1) };
+		std::printf("[hierarchytwophase] 予約 %u / 相 1 生存 %u / 復活 %u / 木: 仕事 %u・生存 %u・退避 %u・復活 %u\n",
+			flat.counters[1], flat.counters[2], flat.counters[3], tree.hierarchy[1], tree.hierarchy[2], tree.hierarchy[3], tree.hierarchy[4]);
+		ASSERT_GT(flat.counters[2], 0u) << "前提: 相 1 で描くクラスタがある";
+		ASSERT_GT(flat.counters[3], 0u) << "前提: 相 2 で復活するクラスタがある";
+		EXPECT_LT(tree.hierarchy[1], flat.counters[1]) << "木が枝を捨てていない";
+		EXPECT_EQ(tree.counters[1], flat.counters[1]) << "予約総数";
+		EXPECT_EQ(tree.counters[2], flat.counters[2]) << "相 1 の生存数";
+		EXPECT_EQ(tree.counters[3], flat.counters[3]) << "相 2 の復活数";
+		EXPECT_EQ(tree.counters[4], flat.counters[4]) << "HW 担当の数";
+		EXPECT_EQ(tree.hierarchy[4], flat.counters[3]) << "木の復活の一覧の件数";
+		EXPECT_EQ(0, std::memcmp(tree.args2, flat.args2, 12)) << "相 2 の起動引数";
+		EXPECT_TRUE(tree.list == flat.list) << "密リスト(相 1 + 相 2 の追記)の並び";
 
 		for (const MeshHandle grid : grids)
 		{

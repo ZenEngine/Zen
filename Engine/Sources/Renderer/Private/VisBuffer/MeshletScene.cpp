@@ -360,6 +360,7 @@ namespace zen
 		if (boundsCenterRadiusOverride != nullptr)
 		{
 			MeshletMeshGpu owned{ BuildMeshRecord(mesh) };
+			_maxHierarchyDepth = (std::max)(_maxHierarchyDepth, mesh.MeshletHierarchyDepth());
 			std::memcpy(owned.boundsCenterRadius, boundsCenterRadiusOverride, sizeof(owned.boundsCenterRadius));
 			meshIndex = AcquireOwnedMeshRecord(owned);
 		}
@@ -714,6 +715,7 @@ namespace zen
 			// 同じアドレスに別の世代(作り直し)。古い記録は残りの参照が返すまで生かし、表の引き先だけ新しい記録へ移す。
 		}
 		const uint32_t index{ AcquireOwnedMeshRecord(BuildMeshRecord(mesh)) };
+		_maxHierarchyDepth = (std::max)(_maxHierarchyDepth, mesh.MeshletHierarchyDepth());
 		_meshEntries[index].mesh = &mesh;
 		_meshEntries[index].serial = mesh.Serial();
 		_sharedMeshRecords[&mesh] = index;

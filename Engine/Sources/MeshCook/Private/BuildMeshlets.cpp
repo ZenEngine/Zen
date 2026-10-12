@@ -1,11 +1,14 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshVertexPack.h>
 #include "AggregateSimplify.h"
+#include "QuadricSimplify.h"
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <cstddef>
 #include <iterator>
 #include <utility>
+
+#include <ZnMeshCook/ClusterPartition.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <meshoptimizer.h>
@@ -52,6 +55,7 @@ namespace zen
 		constexpr float kConeWeight{ 0.25f };
 		constexpr uint32_t kMaxDagLevels{ 12 };        // 安全上限(幾何級数で通常はもっと早く収束)
 		constexpr size_t kGroupTargetClusters{ 8 };    // 1 グループの目標クラスタ数(partitionClusters)
+		constexpr uint32_t kGroupLockedBorderWeightMax{ 1u << 16 }; // MeshletBuildOptions::groupLockedBorderWeight の上限(重みの和が uint32 に収まる)
 		constexpr float kSimplifyTargetRatio{ 0.5f };  // 1 段で三角形を目標半減
 		// 1 段の簡約誤差(の増分)を「元の三角形の辺の長さ × これ」で頭打ちにする(Docs/Design/MeshletCookQuality.md §1)。属性(法線・UV)の
 		// 誤差が大きいグループが細かい段を遠くまで引きずるのを抑える経験的な調整(切り替え距離の保証ではない。最終の誤差は子の累積 +
@@ -61,6 +65,12 @@ namespace zen
 		constexpr bool kClusterFlex{ false };
 		constexpr size_t kMeshletMinTriangles{ kMeshletMaxTriangles / 3 };
 		constexpr float kMeshletSplitFactor{ 2.0f };
+		// クラスタ分割を空間分割(`meshopt_buildMeshletsSpatial` = SAH + 埋まり具合の費用の再帰二分割。nv_cluster_builder 由来)にする
+		// (同 §10)。同じ三角形数で差分画素 −28% だが、クラスタ +12%・予約 +32% でカリング +0.5 ms(木の経路でも)= 既定は従来のまま(ユーザー判断待ち)。
+		// 最小 96 / fill 0.5(sp1)と 112 / 1.0(sp2)でクラスタ数は変わらない(小さいサブメッシュの端数が支配的)。
+		constexpr bool kClusterSpatial{ false };
+		constexpr size_t kSpatialMinTriangles{ kMeshletMaxTriangles * 7 / 8 };
+		constexpr float kSpatialFillWeight{ 1.0f };
 		// 簡約が目標に届かないグループを sloppy 簡約(位置だけ・頂点の格子併合)で目標まで落とす(同 §3。切り替えは
 		// MeshletBuildOptions::sloppyFallback)。誤差は ×2(見た目の劣化ぶん)。
 		constexpr float kSloppyErrorFactor{ 2.0f };
@@ -82,6 +92,35 @@ namespace zen
 		constexpr size_t kAggregateLeafMaxTriangles{ 12 };
 		// 属性(法線+UV)考慮簡約の重み。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
 		constexpr float kAttributeWeights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
+		// 尺度不変の重み付け(MeshletCookQuality.md §9 の 2): 属性の重みはグループの「平均辺長」に対する比率として掛ける。
+		// 絶対単位(m)のままだと、三角形が cm 級の資産では属性誤差が幾何誤差を桁違いに上回り、資産の大きさや段で釣り合いが変わる。
+		// 有効な重み = kAttributeWeights × (平均辺長 / kAttributeWeightReferenceEdge)。基準辺長で従来と同じ値。
+		constexpr float kAttributeWeightReferenceEdge{ 0.05f }; // Venice の LOD0 の典型的な辺長(1〜5 cm)。ここで従来の重みと一致
+		constexpr float kAttributeWeightScaleMin{ 1.0e-3f };
+		constexpr float kAttributeWeightScaleMax{ 1.0e3f };
+
+		// グループの平均辺長(三角形の平均面積から。辺 ≈ sqrt(2 × 面積))に基づく属性の重みの係数。
+		[[nodiscard]] float AttributeWeightScaleOf(const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const bool enabled)
+		{
+			if (!enabled || indices.size() < 3)
+			{
+				return 1.0f;
+			}
+			double area{ 0.0 };
+			for (size_t i = 0; i + 2 < indices.size(); i += 3)
+			{
+				const float* const a{ mesh.vertices[indices[i]].position };
+				const float* const b{ mesh.vertices[indices[i + 1]].position };
+				const float* const c{ mesh.vertices[indices[i + 2]].position };
+				const double ux{ static_cast<double>(b[0]) - a[0] }, uy{ static_cast<double>(b[1]) - a[1] }, uz{ static_cast<double>(b[2]) - a[2] };
+				const double vx{ static_cast<double>(c[0]) - a[0] }, vy{ static_cast<double>(c[1]) - a[1] }, vz{ static_cast<double>(c[2]) - a[2] };
+				const double nx{ uy * vz - uz * vy }, ny{ uz * vx - ux * vz }, nz{ ux * vy - uy * vx };
+				area += 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+			}
+			const double meanArea{ area / static_cast<double>(indices.size() / 3) };
+			const double meanEdge{ std::sqrt(2.0 * meanArea) };
+			return std::clamp(static_cast<float>(meanEdge / kAttributeWeightReferenceEdge), kAttributeWeightScaleMin, kAttributeWeightScaleMax);
+		}
 
 		[[nodiscard]] const float* PositionsOf(const RenderMeshData& mesh)
 		{
@@ -91,7 +130,8 @@ namespace zen
 		/**
 		* 簡約が見る頂点属性(meshopt_simplifyWithAttributes の入力)。追加の頂点属性を持たないメッシュは StaticMeshVertex の
 		* 法線 + UV0(5 成分)を直接指す = 従来と同じ結果。持つメッシュは法線 + UV0 に色(4)/ UV1(2)を足した別配列
-		* (VertexColorUv1.md §2.5。色の境界・UV1 のシームが粗い LOD でも残る)。
+		* (VertexColorUv1.md §2.5)。継ぎ目(UV0 / 色 / UV1 の境界)は固定しない: またいで潰した分の属性の飛びが縮約の費用と段の誤差に入り
+		* (重み付き・辺の上限あり)、不連続線のずれが段の誤差の下限に入る(MeshletBoundaryPricing.md D1 / D2 / D2')。
 		*/
 		struct SimplifyAttributeView final
 		{
@@ -239,10 +279,50 @@ namespace zen
 			return out;
 		}
 
+		// クラスタ分割を空間分割にするか(MeshletBuildOptions::clusterPartitioning。Default = 定数 kClusterSpatial。Flex の定数が true なら Flex が優先)。
+		[[nodiscard]] bool UseSpatialClusters(const MeshletBuildOptions& options)
+		{
+			switch (options.clusterPartitioning)
+			{
+			case MeshletClusterPartitioning::Greedy:
+				return false;
+			case MeshletClusterPartitioning::Spatial:
+				return true;
+			default:
+				return kClusterSpatial;
+			}
+		}
+
+		// 診断: 発行した 1 クラスタを段の表へ足す(三角形 / 一意頂点のヒストグラムと葉の停止理由。MeshletCookQuality.md §12)。
+		void TallyEmittedCluster(MeshletBuildLevelDiagnostics& diag, const uint32_t triangleCount, const uint32_t vertexCount)
+		{
+			constexpr uint32_t kBins{ MeshletBuildLevelDiagnostics::kHistogramBins };
+			constexpr uint32_t kWidth{ MeshletBuildLevelDiagnostics::kHistogramBinWidth };
+			++diag.clusters;
+			diag.emittedTriangles += triangleCount;
+			diag.emittedVertices += vertexCount;
+			++diag.triangleHistogram[std::min(triangleCount / kWidth, kBins - 1u)];
+			++diag.vertexHistogram[std::min(vertexCount / kWidth, kBins - 1u)];
+			if (triangleCount >= MeshletBuildLevelDiagnostics::kTriangleBoundMinTriangles)
+			{
+				++diag.clustersTriangleBound;
+			}
+			else if (vertexCount >= MeshletBuildLevelDiagnostics::kVertexBoundMinVertices)
+			{
+				++diag.clustersVertexBound;
+			}
+			else
+			{
+				++diag.clustersPartial;
+			}
+		}
+
 		// index 列をメッシュレット化して発行し、WorkCluster 群を返す。groupCenter!=nullptr なら lodBounds に
 		// それを使う(粗レベル=グループ共有球)。nullptr は LOD0(各クラスタ自身の球)。
+		// spatial = 空間分割(UseSpatialClusters)。diagnostics(null 可)= 発行したクラスタを足す段の表。
 		[[nodiscard]] std::vector<WorkCluster> BuildAndEmit(RenderMeshData& mesh, const std::vector<uint32_t>& indices,
-			const uint32_t materialSlot, const float* groupCenter, const float groupRadius, const float lodError)
+			const uint32_t materialSlot, const float* groupCenter, const float groupRadius, const float lodError,
+			const bool spatial, MeshletBuildLevelDiagnostics* const diagnostics)
 		{
 			std::vector<WorkCluster> result;
 			if (indices.size() < 3)
@@ -251,7 +331,7 @@ namespace zen
 			}
 			// Flex の最悪値: meshlets は min_triangles で数え、頂点 / 三角形の配列は index 数(meshoptimizer.h の buildMeshletsFlex)。
 			const size_t maxMeshlets{ meshopt_buildMeshletsBound(indices.size(), kMeshletMaxVertices,
-				kClusterFlex ? kMeshletMinTriangles : kMeshletMaxTriangles) };
+				kClusterFlex ? kMeshletMinTriangles : (spatial ? kSpatialMinTriangles : kMeshletMaxTriangles)) };
 			std::vector<meshopt_Meshlet> localMeshlets(maxMeshlets);
 			std::vector<uint32_t> localVertices(std::max(maxMeshlets * kMeshletMaxVertices, indices.size()));
 			std::vector<unsigned char> localTriangles(std::max(maxMeshlets * kMeshletMaxTriangles * 3, indices.size()));
@@ -262,6 +342,12 @@ namespace zen
 					indices.data(), indices.size(),
 					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
 					kMeshletMaxVertices, kMeshletMinTriangles, kMeshletMaxTriangles, kConeWeight, kMeshletSplitFactor)
+				: spatial
+				? meshopt_buildMeshletsSpatial(
+					localMeshlets.data(), localVertices.data(), localTriangles.data(),
+					indices.data(), indices.size(),
+					PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+					kMeshletMaxVertices, kSpatialMinTriangles, kMeshletMaxTriangles, kSpatialFillWeight)
 				: meshopt_buildMeshlets(
 					localMeshlets.data(), localVertices.data(), localTriangles.data(),
 					indices.data(), indices.size(),
@@ -297,6 +383,10 @@ namespace zen
 				}
 				const uint32_t meshletIndex{ EmitMeshlet(mesh, local, localVertices.data(), localTriangles.data(),
 					materialSlot, lodCenter, lodRadius, lodError) };
+				if (diagnostics != nullptr)
+				{
+					TallyEmittedCluster(*diagnostics, local.triangle_count, local.vertex_count);
+				}
 				result.push_back(WorkCluster{
 					ExtractIndices(local, localVertices.data(), localTriangles.data()), meshletIndex, lodError });
 			}
@@ -340,45 +430,62 @@ namespace zen
 			return lock;
 		}
 
-		// 簡約で守る継ぎ目(meshopt_SimplifyVertex_Protect。Permissive と対)。同じ位置の複製のうち UV(と追加属性の
-		// 頂点カラー / UV1)が食い違う頂点 = テクスチャの継ぎ目は、またいで潰すとテクスチャがずれるので守る。
-		// 法線だけが違う複製(硬いエッジ)は守らない = 面ごとに頂点が分かれたメッシュも簡約が進む(守ると根まで縮まない)。
-		[[nodiscard]] std::vector<unsigned char> BuildSeamProtect(const RenderMeshData& mesh,
-			const std::vector<uint32_t>& positionRemap)
+		// 簡約が見る継ぎ目の属性(UV0 と、vertexAttributeFlags が立っていれば色 / UV1)。法線だけの違い(硬いエッジ)は継ぎ目ではない。
+		struct SeamAttributeView final
 		{
-			const bool hasExtended{ !mesh.vertexAttributes.empty() && mesh.vertexAttributes.size() == mesh.vertices.size() };
-			const auto sameSeamAttributes = [&](const size_t a, const size_t b)
+			const RenderMeshData& mesh;
+			bool color;
+			bool uv1;
+
+			explicit SeamAttributeView(const RenderMeshData& m)
+				: mesh{ m }
+				, color{ !m.vertexAttributes.empty() && m.vertexAttributes.size() == m.vertices.size() && (m.vertexAttributeFlags & kMeshVertexAttributeColor0) != 0 }
+				, uv1{ !m.vertexAttributes.empty() && m.vertexAttributes.size() == m.vertices.size() && (m.vertexAttributeFlags & kMeshVertexAttributeUv1) != 0 }
 			{
+			}
+
+			// 頂点 a と b の継ぎ目の属性が違う種類(kMeshDiscontinuity* の OR。0 = 同じ)。
+			[[nodiscard]] uint32_t DifferingKinds(const uint32_t a, const uint32_t b) const
+			{
+				uint32_t kinds{ 0 };
 				const StaticMeshVertex& va{ mesh.vertices[a] };
 				const StaticMeshVertex& vb{ mesh.vertices[b] };
 				if (va.uv[0] != vb.uv[0] || va.uv[1] != vb.uv[1])
 				{
-					return false;
+					kinds |= kMeshDiscontinuityUv0;
 				}
-				if (!hasExtended)
+				if (color || uv1)
 				{
-					return true;
+					const StaticMeshVertexAttributes& aa{ mesh.vertexAttributes[a] };
+					const StaticMeshVertexAttributes& ab{ mesh.vertexAttributes[b] };
+					if (color && !std::equal(std::begin(aa.color0), std::end(aa.color0), std::begin(ab.color0)))
+					{
+						kinds |= kMeshDiscontinuityColor;
+					}
+					if (uv1 && (aa.uv1[0] != ab.uv1[0] || aa.uv1[1] != ab.uv1[1]))
+					{
+						kinds |= kMeshDiscontinuityUv1;
+					}
 				}
-				const StaticMeshVertexAttributes& aa{ mesh.vertexAttributes[a] };
-				const StaticMeshVertexAttributes& ab{ mesh.vertexAttributes[b] };
-				return std::equal(std::begin(aa.color0), std::end(aa.color0), std::begin(ab.color0))
-					&& aa.uv1[0] == ab.uv1[0] && aa.uv1[1] == ab.uv1[1];
-			};
+				return kinds;
+			}
+		};
+
+		// 診断用(MeshletBoundaryPricing.md D13-1): 位置の代表ごとの「継ぎ目か」= 複製のうち UV0 / 色 / UV1 が代表と違うものがある(固定ではない。
+		// 継ぎ目は値段づけで守る = D1 / D2')。
+		[[nodiscard]] std::vector<unsigned char> BuildSeamPositions(const RenderMeshData& mesh, const std::vector<uint32_t>& positionRemap)
+		{
+			const SeamAttributeView attributes{ mesh };
 			std::vector<unsigned char> seamOfCanonical(mesh.vertices.size(), 0);
 			for (size_t v = 0; v < mesh.vertices.size(); ++v)
 			{
 				const uint32_t canonical{ positionRemap[v] };
-				if (canonical != v && !sameSeamAttributes(v, canonical))
+				if (canonical != v && attributes.DifferingKinds(static_cast<uint32_t>(v), canonical) != 0)
 				{
 					seamOfCanonical[canonical] = 1;
 				}
 			}
-			std::vector<unsigned char> protect(mesh.vertices.size(), 0);
-			for (size_t v = 0; v < mesh.vertices.size(); ++v)
-			{
-				protect[v] = seamOfCanonical[positionRemap[v]] != 0 ? meshopt_SimplifyVertex_Protect : 0;
-			}
-			return protect;
+			return seamOfCanonical;
 		}
 
 		// 簡約しても目標の三角形数に届かないとき、**隣と縁を共有しない部品**(位置でつながった塊のうち固定した頂点を
@@ -511,12 +618,14 @@ namespace zen
 
 		// グループ間境界(位置一致で複数グループに触れる頂点)を lock に立てる。UV シーム複製の片割れだけが
 		// 別グループに居るケースでも、同位置の**全複製**をロックしないと簡約が片側だけ動かして亀裂になる。
+		// outCanonicalBorder = 位置の代表ごとの境界の印(次の段のグループ化の重み。§11)。
 		void LockGroupBorders(const RenderMeshData& mesh, const std::vector<WorkCluster>& currentLevel,
 			const std::vector<unsigned int>& partition, const std::vector<unsigned int>& positionRemap,
-			std::vector<unsigned char>& lock)
+			std::vector<unsigned char>& lock, std::vector<unsigned char>& outCanonicalBorder)
 		{
 			std::vector<uint32_t> canonicalGroup(mesh.vertices.size(), 0xFFFFFFFFu);
-			std::vector<unsigned char> canonicalBorder(mesh.vertices.size(), 0);
+			std::vector<unsigned char>& canonicalBorder{ outCanonicalBorder };
+			canonicalBorder.assign(mesh.vertices.size(), 0);
 			for (size_t c = 0; c < currentLevel.size(); ++c)
 			{
 				for (const uint32_t vertex : currentLevel[c].indices)
@@ -903,8 +1012,9 @@ namespace zen
 				subset[i * 3 + 0] = positions[v * stride + 0];
 				subset[i * 3 + 1] = positions[v * stride + 1];
 				subset[i * 3 + 2] = positions[v * stride + 2];
-				// sloppy のロックは「動かせない = 1」だけ(Protect / Priority の旗は渡さない。継ぎ目は退避では守らない。誤差 ×2 で
-				// 切り替えを遅らせる)。メッシュの開いた縁の頂点も動かさない。
+				// sloppy のロックは「動かせない = 1」だけ(Priority の旗は渡さない)。sloppy は位置だけで併合するので継ぎ目の属性の飛びは
+				// 測られない(誤差 ×2 で代用 = MeshletBoundaryPricing.md D4 c。不連続線のずれは呼び出し側が出力から測る)。メッシュの開いた縁の
+				// 頂点も動かさない。
 				const uint32_t canonical{ positionRemap[v] };
 				const bool locked{ (v < lock.size() && (lock[v] & meshopt_SimplifyVertex_Lock) != 0)
 					|| (canonical < openBorder.size() && openBorder[canonical] != 0) };
@@ -928,25 +1038,112 @@ namespace zen
 		}
 		// @thirdparty End - meshoptimizer clusterlod
 
-		// このレベルのクラスタ群をグループへ分割し、DAG の 1 段を積む(currentLevel を次レベルへ差し替える)。
-		// crossSubmeshLock はサブメッシュ境界ロック(全頂点サイズ or 空)。positionRemap は UV シーム等の
-		// 重複頂点を同一視する canonical index(呼び出し側がメッシュ毎に 1 回計算)。グルーピングの隣接判定と
-		// 境界ロックの両方に使う: index ベースの隣接だと UV シームで複製された頂点が「共有なし」になり、
-		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
-		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel, const uint32_t memberLevel,
-			const uint32_t materialSlot, const std::vector<unsigned char>& crossSubmeshLock,
-			std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& openBorder,
-			const ExtendedSimplifyAttributes& extendedAttributes, const float simplifyMaxError, const MeshletBuildOptions& options,
-			bool& outAnyProgress)
+		// 診断(MeshletCookQuality.md §12): 段の誤差 stepError を決めた項と、グループを持ち越した理由。
+		enum class StepErrorSource : uint8_t
 		{
+			Simplify,      // 通常簡約の返り値がそのまま
+			Sloppy,        // sloppy の誤差(× 2)が上回った
+			EdgeCapped,    // 辺の長さの上限で頭打ち
+			Prune,         // 消した部品の半径が下限として勝った
+			Discontinuity, // 不連続線のずれ(MeshletBoundaryPricing.md D2')が下限として勝った
+			Other,         // 集合体の経路 / 位置の標本距離
+		};
+		enum class CarryReason : uint8_t
+		{
+			TooSmall,   // 三角形 4 枚未満
+			NoProgress, // 簡約が進まない
+			EmptyEmit,  // 簡約が退化してクラスタを生めない
+		};
+		void TallyStepError(MeshletBuildLevelDiagnostics& diag, const StepErrorSource source, const float stepError, const float groupError)
+		{
+			switch (source)
+			{
+			case StepErrorSource::Simplify:
+				++diag.stepErrorFromSimplify;
+				break;
+			case StepErrorSource::Sloppy:
+				++diag.stepErrorFromSloppy;
+				break;
+			case StepErrorSource::EdgeCapped:
+				++diag.stepErrorEdgeCapped;
+				break;
+			case StepErrorSource::Prune:
+				++diag.stepErrorFromPrune;
+				break;
+			case StepErrorSource::Discontinuity:
+				++diag.stepErrorFromDiscontinuity;
+				break;
+			case StepErrorSource::Other:
+				++diag.stepErrorOther;
+				break;
+			}
+			diag.stepErrorSum += static_cast<double>(stepError);
+			diag.stepErrorMax = std::max(diag.stepErrorMax, stepError);
+			diag.groupErrorMax = std::max(diag.groupErrorMax, groupError);
+		}
+		// 診断: LOD 球の肥大の比(VeniceGpuGapPlan.md §4 P0(1))。退化(分母 0)は、分子も 0 なら比 1、そうでなければ +∞(最後の箱)。
+		[[nodiscard]] float LodSphereRatio(const float radius, const float denominator)
+		{
+			if (denominator > 0.0f)
+			{
+				return radius / denominator;
+			}
+			return radius > 0.0f ? std::numeric_limits<float>::infinity() : 1.0f;
+		}
+		// 診断: グループの入力三角形(メンバーの三角形の和)の AABB の対角の半分。グループ球をこれで割ると「幾何の広がりに対する球の肥大」になる。
+		[[nodiscard]] float HalfAabbDiagonalOf(const RenderMeshData& mesh, const std::vector<uint32_t>& indices)
+		{
+			if (indices.empty())
+			{
+				return 0.0f;
+			}
+			float boxMin[3]{ FLT_MAX, FLT_MAX, FLT_MAX };
+			float boxMax[3]{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			for (const uint32_t vertex : indices)
+			{
+				const float* const p{ mesh.vertices[vertex].position };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					boxMin[k] = std::min(boxMin[k], p[k]);
+					boxMax[k] = std::max(boxMax[k], p[k]);
+				}
+			}
+			const float dx{ boxMax[0] - boxMin[0] };
+			const float dy{ boxMax[1] - boxMin[1] };
+			const float dz{ boxMax[2] - boxMin[2] };
+			return 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+		}
+
+		// このレベルのクラスタ群をグループへ分割し、DAG の 1 段を積む(currentLevel を次レベルへ差し替える)。
+		// permanentLock は全段で固定する頂点の Lock(サブメッシュ境界 + テスト専用の pinnedVertexLock。全頂点サイズ or 空)。
+		// positionRemap は UV シーム等の重複頂点を同一視する canonical index(呼び出し側がメッシュ毎に 1 回計算)。グルーピングの
+		// 隣接判定と境界ロックの両方に使う: index ベースの隣接だと UV シームで複製された頂点が「共有なし」になり、
+		// 連続サーフェスが DAG 上で分断される(Bevy 0.15/0.16 の教訓 = 位置のみでグルーピング)。
+		// seamOfCanonical = 診断用の継ぎ目の印(位置の代表ごと。診断なしなら空)。
+		void BuildDagLevel(RenderMeshData& mesh, std::vector<WorkCluster>& currentLevel, const uint32_t memberLevel,
+			const uint32_t materialSlot, const std::vector<unsigned char>& permanentLock,
+			std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& openBorder,
+			const std::vector<unsigned char>& seamOfCanonical,
+			const ExtendedSimplifyAttributes& extendedAttributes, const float simplifyMaxError, const MeshletBuildOptions& options,
+			std::vector<unsigned char>& groupBorder, MeshletBuildLevelDiagnostics* const levelDiag, bool& outAnyProgress)
+		{
+			// groupBorder(入出力)= 位置の代表ごとの「前の段のグループ境界」の印(段 1 は空)。このレベルのグループ化の重みに使い、
+			// このレベルの境界で置き換えて返す。levelDiag(null 可)= この段(= 発行するクラスタの段)の診断の行。null なら何も数えない。
 			outAnyProgress = false;
+			const bool spatial{ UseSpatialClusters(options) };
+			if (levelDiag != nullptr)
+			{
+				levelDiag->inputClusters += currentLevel.size();
+			}
 			// Prune(非連結成分を消す)は使わない。誤差上限が無い(simplifyMaxError = FLT_MAX)ので、目標の三角形数に届くまで
 			// 連結成分(位置でつながった塊)をまるごと消す。グループ化で同じグループに入った離れた島が、隣と共有する縁
 			// (固定した頂点)ごと消えて穴になる(MeshletCookTest DagKeepsBorderWithStalledRootsWatertight)。
 			// 集合体(葉群)は元から外す(微小な非連結成分 = 葉そのもの。Foliage.md §1/§4)。
-			// Permissive = 属性の継ぎ目もまたいで潰す(守る継ぎ目は BuildSeamProtect の Protect)。
+			// Permissive = 属性の継ぎ目(UV0 / 色 / UV1。法線だけの硬いエッジも)をまたいで潰す。継ぎ目は固定しない(Protect は立てない =
+			// MeshletBoundaryPricing.md D1): またいだ分の属性の飛びは meshoptimizer の返り値(属性の二次誤差)に入り(D2)、不連続線のずれは
+			// 下の DiscontinuityDeviation で段の誤差の下限に入れる(D2')。
 			// ErrorClamped(meshoptimizer 1.3): 属性の変動が大きい所で返す誤差が過大になるのを抑える(LOD 選択が保守的すぎなくなる。
-			// 属性つき簡約には推奨。Docs/Design/MeshletCookQuality.md §7 E5)。
+			// 属性つき簡約には推奨。Docs/Design/MeshletCookQuality.md §7 E5。段階 1 では付けない = D5)。
 #if MESHOPTIMIZER_VERSION >= 1030
 			constexpr uint32_t kErrorClampedFlag{ kSimplifyErrorClamped ? static_cast<uint32_t>(meshopt_SimplifyErrorClamped) : 0u };
 #else
@@ -965,20 +1162,110 @@ namespace zen
 				}
 				clusterIndexCounts[c] = static_cast<unsigned int>(currentLevel[c].indices.size());
 			}
+			// 前の段でグループ境界だった頂点(固定されて簡約できなかった。位置の代表)を共有する隣接を優先する重み(Docs/Design/MeshletCookQuality.md
+			// §11): 古い境界をグループの内側に入れて、この段で簡約できるようにする。段 1 は境界が無いので重み無し。
+			// 全段で固定される位置(permanentLock の Lock ビット = サブメッシュ境界・テスト専用の固定)は内側に入れても簡約できないので重みに入れない
+			// (診断も数えない)。継ぎ目は固定しない(MeshletBoundaryPricing.md D1)ので重みと解放率の母数に入る(D13-1)。
+			std::vector<unsigned char> permanentCanonical(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < permanentLock.size() && v < positionRemap.size(); ++v)
+			{
+				if ((permanentLock[v] & meshopt_SimplifyVertex_Lock) != 0)
+				{
+					permanentCanonical[positionRemap[v]] = 1;
+				}
+			}
+			std::vector<uint32_t> vertexWeights;
+			if (options.groupLockedBorderWeight > 0 && !groupBorder.empty())
+			{
+				// 重みの和は uint32 に収まる契約(ClusterPartition.h)。1 クラスタの頂点 ≤ 256 なので重み ≤ 2^16 に抑える。
+				const uint32_t borderWeight{ 1u + std::min<uint32_t>(options.groupLockedBorderWeight, kGroupLockedBorderWeightMax) };
+				vertexWeights.assign(mesh.vertices.size(), 1u);
+				for (size_t v = 0; v < groupBorder.size() && v < vertexWeights.size(); ++v)
+				{
+					if (groupBorder[v] != 0 && permanentCanonical[v] == 0)
+					{
+						vertexWeights[v] = borderWeight;
+					}
+				}
+			}
 			std::vector<unsigned int> partition(currentLevel.size());
-			const size_t groupCount{ meshopt_partitionClusters(
-				partition.data(), clusterIndices.data(), clusterIndices.size(),
-				clusterIndexCounts.data(), currentLevel.size(),
-				PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex), kGroupTargetClusters) };
+			const size_t groupCount{ PartitionClustersWeighted(partition.data(), ClusterPartitionInput{
+				.clusterIndices = clusterIndices.data(),
+				.totalIndexCount = clusterIndices.size(),
+				.clusterIndexCounts = clusterIndexCounts.data(),
+				.clusterCount = currentLevel.size(),
+				.vertexPositions = PositionsOf(mesh),
+				.vertexCount = mesh.vertices.size(),
+				.vertexPositionsStride = sizeof(StaticMeshVertex),
+				.vertexWeights = vertexWeights.empty() ? nullptr : vertexWeights.data(),
+				.minSharedVertices = options.groupMinSharedVertices,
+				.targetPartitionSize = kGroupTargetClusters }) };
 			if (groupCount >= currentLevel.size())
 			{
+				if (levelDiag != nullptr)
+				{
+					levelDiag->clustersUngroupable += currentLevel.size();
+				}
 				return; // 全部が単独グループ = これ以上グループ化できない(各クラスタは root)
+			}
+			if (levelDiag != nullptr)
+			{
+				levelDiag->groups += groupCount;
 			}
 
 			// このレベルの inter-group ロック: 2 つ以上のグループに触れる頂点(= グループ間境界)を固定。
-			std::vector<unsigned char> lock{ crossSubmeshLock };
+			std::vector<unsigned char> lock{ permanentLock };
 			lock.resize(mesh.vertices.size(), 0); // 空(単一サブメッシュ)も、集合体で伸びた頂点分も 0 で埋める
-			LockGroupBorders(mesh, currentLevel, partition, positionRemap, lock);
+			const std::vector<unsigned char> previousBorder{ options.diagnostics != nullptr ? groupBorder : std::vector<unsigned char>{} };
+			LockGroupBorders(mesh, currentLevel, partition, positionRemap, lock, groupBorder);
+			if (options.diagnostics != nullptr && !previousBorder.empty())
+			{
+				// 診断: 前の段の境界のうち、この段のクラスタが参照した頂点と、そのうちグループの内側に入った(この段で簡約できる)頂点。
+				std::vector<unsigned char> referenced(mesh.vertices.size(), 0);
+				for (const uint32_t canonical : clusterIndices)
+				{
+					referenced[canonical] = 1;
+				}
+				for (size_t v = 0; v < previousBorder.size() && v < referenced.size(); ++v)
+				{
+					if (previousBorder[v] == 0 || referenced[v] == 0 || permanentCanonical[v] != 0)
+					{
+						continue;
+					}
+					++options.diagnostics->previousBorderVertices;
+					options.diagnostics->releasedBorderVertices += groupBorder[v] == 0 ? 1u : 0u;
+				}
+			}
+			if (levelDiag != nullptr)
+			{
+				// 診断: この段のクラスタが参照する一意位置(位置の代表)のうち、固定されるものの内訳(1 位置は 1 つの欄だけ: サブメッシュ境界 >
+				// グループ境界)と、Lock の内訳とは独立に数える継ぎ目(複製間で UV0 / 色 / UV1 が違う位置。固定ではない = MeshletBoundaryPricing.md D13-1)。
+				// Lock の印は複製の全部に同じ値が立つので代表で見てよい(BuildCrossSubmeshLock / pinnedVertexLock は位置ではなく頂点ごとなので代表の
+				// 値を見る)。簡約で足した頂点(permanentLock より後ろ)は印なし。
+				std::vector<unsigned char> seen(mesh.vertices.size(), 0);
+				for (const uint32_t canonical : clusterIndices)
+				{
+					if (seen[canonical] != 0)
+					{
+						continue;
+					}
+					seen[canonical] = 1;
+					++levelDiag->uniquePositions;
+					const unsigned char permanent{ canonical < permanentLock.size() ? permanentLock[canonical] : static_cast<unsigned char>(0) };
+					if ((permanent & meshopt_SimplifyVertex_Lock) != 0)
+					{
+						++levelDiag->lockedSubmeshBorder;
+					}
+					else if (groupBorder[canonical] != 0)
+					{
+						++levelDiag->lockedGroupBorder;
+					}
+					if (canonical < seamOfCanonical.size() && seamOfCanonical[canonical] != 0)
+					{
+						++levelDiag->seamPositions;
+					}
+				}
+			}
 
 			std::vector<WorkCluster> nextLevel;
 			for (uint32_t g = 0; g < groupCount; ++g)
@@ -1015,21 +1302,39 @@ namespace zen
 				// 簡約が進まなかったグループのクラスタは**次の段へ持ち越す**(ここで根に確定させない)。持ち越したクラスタは
 				// 次の段のグループ化と境界ロック(LockGroupBorders)に参加するので、(1) 隣のグループが後の段で簡約されても
 				// 共有する縁が固定され、ひび割れない (2) 別の相手と組み直して簡約が進む機会が残る。最後まで進まなければ根になる。
-				const auto carryMembers = [&]()
+				const auto carryMembers = [&](const CarryReason reason)
 				{
 					for (const size_t c : memberSlots)
 					{
 						nextLevel.push_back(currentLevel[c]);
 					}
+					if (levelDiag != nullptr)
+					{
+						levelDiag->clustersCarried += memberSlots.size();
+						levelDiag->carriedTriangles += groupIndices.size() / 3;
+						switch (reason)
+						{
+						case CarryReason::TooSmall:
+							++levelDiag->groupsCarriedTooSmall;
+							break;
+						case CarryReason::NoProgress:
+							++levelDiag->groupsCarriedNoProgress;
+							break;
+						case CarryReason::EmptyEmit:
+							++levelDiag->groupsCarriedEmptyEmit;
+							break;
+						}
+					}
 				};
 				if (groupIndices.size() < 12) // 三角形 4 枚未満は簡約しない
 				{
-					carryMembers();
+					carryMembers(CarryReason::TooSmall);
 					continue;
 				}
 
 				std::vector<uint32_t> simplified;
 				float absoluteError{ 0.0f };
+				StepErrorSource stepSource{ StepErrorSource::Simplify }; // 診断: stepError を決めた項
 				if (options.aggregateGeometry)
 				{
 					// 集合体: 連結成分に分け、葉要素(小成分)は統合置換、それ以外(幹/枝)は通常簡約。
@@ -1067,36 +1372,77 @@ namespace zen
 						connectedSimplified.resize(connectedCount);
 						connectedProgressed = connectedCount < connected.size();
 					}
+					if (levelDiag != nullptr)
+					{
+						// 診断: 集合体の経路は目標 / prune / sloppy を持たないので、目標は足さず、簡約後 / 削除後 / 最終の 3 欄に同じ最終の値を入れる
+						// (入力 ≥ 簡約後 ≥ 削除後 ≥ 最終 の並びを保つ。最終 = 進まなければ入力のまま。RenderMesh.h の恒等式の注記)。
+						const uint64_t inputTriangleCount{ groupIndices.size() / 3 };
+						const uint64_t finalTriangleCount{ (!merged.progressed && !connectedProgressed)
+							? inputTriangleCount : (merged.indices.size() + connectedSimplified.size()) / 3 };
+						levelDiag->inputTriangles += inputTriangleCount;
+						levelDiag->simplifiedTriangles += finalTriangleCount;
+						levelDiag->prunedTriangles += finalTriangleCount;
+						levelDiag->finalTriangles += finalTriangleCount;
+					}
 					if (!merged.progressed && !connectedProgressed)
 					{
-						carryMembers(); // どちらも進まない = 次の段へ持ち越す
+						carryMembers(CarryReason::NoProgress); // どちらも進まない = 次の段へ持ち越す
 						continue;
 					}
 					simplified = merged.indices;
 					simplified.insert(simplified.end(), connectedSimplified.begin(), connectedSimplified.end());
 					absoluteError = std::max(merged.maxError, connectedError);
+					stepSource = StepErrorSource::Other;
 				}
 				else
 				{
 					const size_t targetIndexCount{ std::max<size_t>(
 						3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
-					simplified.assign(groupIndices.size(), 0);
-					const SimplifyAttributeView attributes{ SimplifyAttributesOf(mesh, extendedAttributes) };
-					const size_t resultCount{ meshopt_simplifyWithAttributes(
-						simplified.data(), groupIndices.data(), groupIndices.size(),
-						PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
-						attributes.data, attributes.stride, attributes.weights, attributes.count,
-						lock.data(), targetIndexCount, simplifyMaxError,
-						simplifyFlags, &absoluteError) };
-					simplified.resize(resultCount);
-					// 今回の段の誤差(Docs/Design/MeshletCookQuality.md §1・§3 の式):
-					//   stepError = max(min(max(簡約の誤差, sloppy の誤差 × 2), 辺の長さの上限), 削除した部品の誤差)
-					// 辺の長さの上限は面と属性の誤差だけに掛ける(消した部品の大きさは三角形の辺とは無関係 = 下限として残す)。
+					// 属性の重み(尺度不変の係数つき。両経路で同じ)。
+					std::vector<float> weights{ extendedAttributes.values.empty()
+						? std::vector<float>(std::begin(kAttributeWeights), std::end(kAttributeWeights)) : extendedAttributes.weights };
+					{
+						const float scale{ AttributeWeightScaleOf(mesh, groupIndices, options.scaleInvariantWeights) };
+						for (float& w : weights)
+						{
+							w *= scale;
+						}
+					}
+					if (options.quadricSimplify) // 同 §8。集合体モードと sloppy の退避は meshoptimizer のまま
+					{
+						// 動いた頂点は mesh.vertices の末尾へ足される(positionRemap も伸びる)。lock はこの後の prune が引くので伸ばす。
+						QuadricSimplifyResult quadric{ SimplifyQuadric(mesh, positionRemap, lock, groupIndices, weights, targetIndexCount) };
+						simplified = std::move(quadric.indices);
+						absoluteError = quadric.error;
+						lock.resize(mesh.vertices.size(), 0);
+					}
+					else
+					{
+						simplified.assign(groupIndices.size(), 0);
+						const SimplifyAttributeView attributes{ SimplifyAttributesOf(mesh, extendedAttributes) };
+						const size_t resultCount{ meshopt_simplifyWithAttributes(
+							simplified.data(), groupIndices.data(), groupIndices.size(),
+							PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+							attributes.data, attributes.stride, weights.data(), attributes.count,
+							lock.data(), targetIndexCount, simplifyMaxError,
+							simplifyFlags, &absoluteError) };
+						simplified.resize(resultCount);
+					}
+					// 今回の段の誤差(Docs/Design/MeshletCookQuality.md §1・§3 と MeshletBoundaryPricing.md D2' の式):
+					//   stepError = max(min(max(簡約の誤差, sloppy の誤差 × 2), 辺の長さの上限), 削除した部品の誤差, 不連続線のずれ)
+					// 辺の長さの上限は面と属性の誤差だけに掛ける(消した部品の大きさと不連続線のずれは実際に測った距離 = 下限として残す)。
+					// 診断用の途中の値(simplifyError / 三角形数)は式を変えない(足し込むだけ)。
+					const float simplifyError{ absoluteError };
+					// 不連続線(継ぎ目)の入力側の辺。出力側は簡約 / 部品の削除 / sloppy の採用の後に測る(経路に依らず出力から)。
+					const std::vector<MeshDiscontinuityEdge> inputDiscontinuity{ DiscontinuityEdges(mesh, groupIndices, positionRemap) };
+					const size_t simplifiedTriangleCount{ simplified.size() / 3 };
 					float pruneError{ 0.0f };
 					if (simplified.size() > targetIndexCount)
 					{
 						pruneError = PruneFreeComponents(mesh, positionRemap, lock, targetIndexCount, simplified);
 					}
+					const size_t prunedTriangleCount{ simplified.size() / 3 };
+					bool sloppyAdopted{ false };
 					if (options.sloppyFallback && simplified.size() > targetIndexCount)
 					{
 						// 通常の簡約(+ 自由な成分の削除)でも目標に届かない = 硬いエッジ・継ぎ目で止まっている。sloppy で目標まで落とす
@@ -1109,23 +1455,54 @@ namespace zen
 						{
 							simplified = std::move(sloppy);
 							absoluteError = std::max(absoluteError, sloppyError);
+							sloppyAdopted = true;
 						}
+					}
+					if (levelDiag != nullptr)
+					{
+						levelDiag->inputTriangles += groupIndices.size() / 3;
+						levelDiag->targetTriangles += targetIndexCount / 3;
+						levelDiag->simplifiedTriangles += simplifiedTriangleCount;
+						levelDiag->prunedTriangles += prunedTriangleCount;
+						levelDiag->finalTriangles += simplified.size() / 3;
+						levelDiag->groupsPruned += prunedTriangleCount < simplifiedTriangleCount ? 1u : 0u;
+						levelDiag->groupsSloppyAdopted += sloppyAdopted ? 1u : 0u;
 					}
 					if (simplified.size() >= groupIndices.size())
 					{
-						carryMembers(); // 簡約が進まない = 親を付けず次の段へ持ち越す
+						carryMembers(CarryReason::NoProgress); // 簡約が進まない = 親を付けず次の段へ持ち越す
 						continue;
 					}
+					// 診断: max(簡約, sloppy) で sloppy が勝った = 簡約の返り値より大きい(std::max は a < b のとき b)。
+					stepSource = sloppyAdopted && simplifyError < absoluteError ? StepErrorSource::Sloppy : StepErrorSource::Simplify;
 					if (kLodErrorFromPositions)
 					{
 						// 位置の標本距離(属性を含まない。辺の上限は掛けない。消した部品の半径を下限にする)。
 						absoluteError = MaxSampleDistance(mesh, groupIndices, simplified);
+						stepSource = StepErrorSource::Other;
 					}
 					else if (kSimplifyErrorEdgeLimit > 0.0f)
 					{
-						absoluteError = std::min(absoluteError, ErrorEdgeLimit(mesh, groupIndices));
+						const float edgeLimit{ ErrorEdgeLimit(mesh, groupIndices) };
+						if (edgeLimit < absoluteError) // std::min が上限側を返す条件そのもの
+						{
+							stepSource = StepErrorSource::EdgeCapped;
+						}
+						absoluteError = std::min(absoluteError, edgeLimit);
+					}
+					if (absoluteError < pruneError) // std::max が部品の誤差を返す条件そのもの
+					{
+						stepSource = StepErrorSource::Prune;
 					}
 					absoluteError = std::max(absoluteError, pruneError);
+					// 不連続線のずれ(D2')。辺の上限は掛けない(実際に測った距離)。累積(子の最大 + stepError)はそのまま = 単調。
+					const float discontinuityDeviation{ DiscontinuityDeviation(mesh, inputDiscontinuity,
+						DiscontinuityEdges(mesh, simplified, positionRemap)) };
+					if (absoluteError < discontinuityDeviation)
+					{
+						stepSource = StepErrorSource::Discontinuity;
+					}
+					absoluteError = std::max(absoluteError, discontinuityDeviation);
 				}
 
 				// このグループが覆う LOD0 の三角形(子の列の和。同じ列を共有する子は 1 回)。
@@ -1147,6 +1524,7 @@ namespace zen
 					// 出力と LOD0 の面の両方向の標本距離(消えた部品も LOD0 側の標本が遠くなるので含まれる)。LOD0 側は
 					// 出力の三角形数の 8 倍(下限 4096 枚)まで間引く(全部見ると cook が 20 倍以上遅い)。
 					absoluteError = MaxSampleDistance(mesh, *groupLod0, simplified, std::max<size_t>(4096, simplified.size() / 3 * 8));
+					stepSource = StepErrorSource::Other;
 				}
 				// 誤差は単調増加を保証(子の最大 + 今回の簡約誤差)。runtime の cut(parent>child)の前提。
 				// 集合体は max(子, 今回): 統合の重心移動は段ごとに独立で、加算すると段数分だけ過大になり
@@ -1158,13 +1536,24 @@ namespace zen
 				const meshopt_Bounds groupBounds{ meshopt_computeSphereBounds(
 					childCenters.data(), childRadii.size(), 3 * sizeof(float), childRadii.data(), sizeof(float)) };
 				const float groupCenter[3]{ groupBounds.center[0], groupBounds.center[1], groupBounds.center[2] };
+				// 診断: LOD 球の肥大の比(VeniceGpuGapPlan.md §4 P0(1))。グループ球 ÷ 子の LOD 球の最大半径(この段のグループ化で膨らんだ分)と
+				// グループ球 ÷ 入力三角形の AABB の対角の半分(幾何の広がりに対する肥大 = 下の段から持ち込んだ分も含む)。ここで比を出し、
+				// 足すのは親を作れたグループだけ(下の groupsProgressed と同じ所。発行が空で持ち越すグループは数えない = 合計が groupsProgressed に一致)。
+				float lodSphereToChild{ 1.0f };
+				float lodSphereToExtent{ 1.0f };
+				if (levelDiag != nullptr)
+				{
+					const float maxChildRadius{ *std::max_element(childRadii.begin(), childRadii.end()) };
+					lodSphereToChild = LodSphereRatio(groupBounds.radius, maxChildRadius);
+					lodSphereToExtent = LodSphereRatio(groupBounds.radius, HalfAabbDiagonalOf(mesh, groupIndices));
+				}
 
 				// 簡約結果を再クラスタ化して発行(新クラスタの lodBounds = グループ球・lodError = groupError)。
 				std::vector<WorkCluster> newClusters{ BuildAndEmit(mesh, simplified, materialSlot,
-					groupCenter, groupBounds.radius, groupError) };
+					groupCenter, groupBounds.radius, groupError, spatial, levelDiag) };
 				if (newClusters.empty())
 				{
-					carryMembers(); // 簡約が退化してクラスタを生めなかった = 親を付けず次の段へ持ち越す
+					carryMembers(CarryReason::EmptyEmit); // 簡約が退化してクラスタを生めなかった = 親を付けず次の段へ持ち越す
 					continue;
 				}
 				if (groupLod0 != nullptr)
@@ -1200,6 +1589,31 @@ namespace zen
 				record.center[2] = groupCenter[2];
 				record.radius = groupBounds.radius;
 				mesh.dagGroups.push_back(std::move(record));
+				if (levelDiag != nullptr)
+				{
+					++levelDiag->groupsProgressed;
+					levelDiag->clustersParented += childMeshlets.size();
+					TallyStepError(*levelDiag, stepSource, absoluteError, groupError);
+					++levelDiag->lodSphereToChildHistogram[MeshletBuildLevelDiagnostics::LodSphereRatioBin(lodSphereToChild)];
+					++levelDiag->lodSphereToExtentHistogram[MeshletBuildLevelDiagnostics::LodSphereRatioBin(lodSphereToExtent)];
+					// 和は有限の比だけ。有限でない比(+∞ / NaN)は箱(5+。LodSphereRatioBin が同じ判定)と件数に入れる(平均 = 和 ÷ 有限の件数。印字側が件数を引く)。
+					if (std::isfinite(lodSphereToChild))
+					{
+						levelDiag->lodSphereToChildSum += static_cast<double>(lodSphereToChild);
+					}
+					else
+					{
+						++levelDiag->lodSphereToChildDegenerate;
+					}
+					if (std::isfinite(lodSphereToExtent))
+					{
+						levelDiag->lodSphereToExtentSum += static_cast<double>(lodSphereToExtent);
+					}
+					else
+					{
+						++levelDiag->lodSphereToExtentDegenerate;
+					}
+				}
 
 				nextLevel.insert(nextLevel.end(),
 					std::make_move_iterator(newClusters.begin()), std::make_move_iterator(newClusters.end()));
@@ -1350,7 +1764,7 @@ namespace zen
 		// 階層カリングの木: DAG の段ごとに、その段のグループを葉にして meshopt_spatialClusterPoints で空間的に 8 個ずつまとめ、
 		// 1 段ずつ上へ積む(段ごとの森)。基にしたもの: meshoptimizer の demo/clusterlod.h の clodBuildHierarchy(木の作り方)。
 		// Copyright (c) 2016-2026 Arseny Kapoulkine. MIT License(全文: Engine/Thirdparty/meshoptimizer の LICENSE.md)。
-		// Zen 側の変更: 深さ優先の前順 + skip(スタック無しの走査)、メンバー一覧、根のクラスタの葉、包む球の丸めの補正。
+		// Zen 側の変更: 幅優先の番号付け(子が連続 = 段のカーネルがレーン = 子で読む)、メンバー一覧、根のクラスタの葉、包む球の丸めの補正。
 		struct HierarchyBuildNode
 		{
 			float center[3]{ 0.0f, 0.0f, 0.0f };
@@ -1427,33 +1841,42 @@ namespace zen
 		}
 		// @thirdparty End - meshoptimizer clusterlod
 
-		// 深さ優先の前順で書き出す(skip = 部分木の次)。
-		void EmitHierarchyNode(const std::vector<HierarchyBuildNode>& nodes, const uint32_t buildIndex, const RenderMeshData& mesh,
+		// 幅優先で書き出す(子は [firstChild, firstChild + childCount) に連続。形式の版 4)。
+		void EmitHierarchyTree(const std::vector<HierarchyBuildNode>& nodes, const uint32_t rootBuildIndex, const RenderMeshData& mesh,
 			const std::vector<uint32_t>& rootClusters, std::vector<MeshletHierarchyNode>& out, std::vector<uint32_t>& members)
 		{
-			const HierarchyBuildNode& node{ nodes[buildIndex] };
-			const size_t index{ out.size() };
+			std::vector<uint32_t> queue{ rootBuildIndex }; // build の番号。out の番号 = 木の先頭 + queue の位置
+			const size_t base{ out.size() };
 			out.push_back(MeshletHierarchyNode{});
-			MeshletHierarchyNode emitted{};
-			emitted.center[0] = node.center[0];
-			emitted.center[1] = node.center[1];
-			emitted.center[2] = node.center[2];
-			emitted.radius = node.radius;
-			emitted.maxParentError = node.maxParentError;
-			emitted.minSelfError = node.minSelfError;
-			if (node.children.empty())
+			for (size_t q = 0; q < queue.size(); ++q)
 			{
-				const std::vector<uint32_t>& list{ node.rootClusters ? rootClusters : mesh.dagGroups[node.group].members };
-				emitted.memberOffset = static_cast<uint32_t>(members.size());
-				emitted.memberCount = static_cast<uint32_t>(list.size());
-				members.insert(members.end(), list.begin(), list.end());
+				const HierarchyBuildNode& node{ nodes[queue[q]] };
+				MeshletHierarchyNode emitted{};
+				emitted.center[0] = node.center[0];
+				emitted.center[1] = node.center[1];
+				emitted.center[2] = node.center[2];
+				emitted.radius = node.radius;
+				emitted.maxParentError = node.maxParentError;
+				emitted.minSelfError = node.minSelfError;
+				if (node.children.empty())
+				{
+					const std::vector<uint32_t>& list{ node.rootClusters ? rootClusters : mesh.dagGroups[node.group].members };
+					emitted.memberOffset = static_cast<uint32_t>(members.size());
+					emitted.memberCount = static_cast<uint32_t>(list.size());
+					members.insert(members.end(), list.begin(), list.end());
+				}
+				else
+				{
+					emitted.firstChild = static_cast<uint32_t>(base + queue.size());
+					emitted.childCount = static_cast<uint32_t>(node.children.size());
+					for (const uint32_t child : node.children)
+					{
+						queue.push_back(child);
+						out.push_back(MeshletHierarchyNode{});
+					}
+				}
+				out[base + q] = emitted;
 			}
-			for (const uint32_t child : node.children)
-			{
-				EmitHierarchyNode(nodes, child, mesh, rootClusters, out, members);
-			}
-			emitted.skip = static_cast<uint32_t>(out.size());
-			out[index] = emitted;
 		}
 
 		// 階層カリングの木(Docs/Design/MeshletHierarchyCull.md §2.1)。FinalizeMeshletBoundsForQuantization の後に呼ぶ
@@ -1482,13 +1905,36 @@ namespace zen
 					{
 						continue;
 					}
-					// 葉の球と誤差 = members の parent 球・parentError(量子化後に全メンバーで同じ値)。
+					// 葉の誤差 = members の parentError(量子化後に全メンバーで同じ値)。球 = members の parent 球(= LOD 球を包む)と
+					// members の描画の球を全部包む球(形式の版 3。ノード単位の視錐台・寄与の刈り込みの前提。§8.1)。
 					const MeshletCullInfo& info{ mesh.meshletCullInfo[group.members.front()] };
 					HierarchyBuildNode leaf{};
-					leaf.center[0] = info.parentCenter[0];
-					leaf.center[1] = info.parentCenter[1];
-					leaf.center[2] = info.parentCenter[2];
-					leaf.radius = info.parentRadius;
+					{
+						std::vector<HierarchyBuildNode> spheres{};
+						std::vector<uint32_t> indices{};
+						HierarchyBuildNode parent{};
+						parent.center[0] = info.parentCenter[0];
+						parent.center[1] = info.parentCenter[1];
+						parent.center[2] = info.parentCenter[2];
+						parent.radius = info.parentRadius;
+						indices.push_back(static_cast<uint32_t>(spheres.size()));
+						spheres.push_back(parent);
+						for (const uint32_t member : group.members)
+						{
+							HierarchyBuildNode drawn{};
+							drawn.center[0] = mesh.meshlets[member].center[0];
+							drawn.center[1] = mesh.meshlets[member].center[1];
+							drawn.center[2] = mesh.meshlets[member].center[2];
+							drawn.radius = mesh.meshlets[member].radius;
+							indices.push_back(static_cast<uint32_t>(spheres.size()));
+							spheres.push_back(drawn);
+						}
+						const HierarchyBuildNode enclosing{ MergeHierarchyNodes(spheres, indices) };
+						leaf.center[0] = enclosing.center[0];
+						leaf.center[1] = enclosing.center[1];
+						leaf.center[2] = enclosing.center[2];
+						leaf.radius = enclosing.radius;
+					}
 					leaf.maxParentError = info.parentError;
 					for (const uint32_t member : group.members)
 					{
@@ -1514,7 +1960,7 @@ namespace zen
 			}
 			if (!rootClusters.empty())
 			{
-				// 球は根のクラスタの LOD 球を全部包む(「粗すぎ」の下限の判定は葉の球がメンバーの LOD 球を包むことが前提)。
+				// 球は根のクラスタの LOD 球(「粗すぎ」の下限の判定は葉の球がメンバーの LOD 球を包むことが前提)と描画の球(形式の版 3)を全部包む。
 				std::vector<HierarchyBuildNode> rootSpheres{};
 				std::vector<uint32_t> rootIndices{};
 				for (const uint32_t cluster : rootClusters)
@@ -1527,6 +1973,13 @@ namespace zen
 					sphere.radius = info.lodRadius;
 					rootIndices.push_back(static_cast<uint32_t>(rootSpheres.size()));
 					rootSpheres.push_back(sphere);
+					HierarchyBuildNode drawn{};
+					drawn.center[0] = mesh.meshlets[cluster].center[0];
+					drawn.center[1] = mesh.meshlets[cluster].center[1];
+					drawn.center[2] = mesh.meshlets[cluster].center[2];
+					drawn.radius = mesh.meshlets[cluster].radius;
+					rootIndices.push_back(static_cast<uint32_t>(rootSpheres.size()));
+					rootSpheres.push_back(drawn);
 				}
 				const HierarchyBuildNode enclosing{ MergeHierarchyNodes(rootSpheres, rootIndices) };
 				HierarchyBuildNode leaf{};
@@ -1544,13 +1997,20 @@ namespace zen
 				roots.push_back(static_cast<uint32_t>(nodes.size() - 1));
 			}
 
+			// 森(段ごとの木 + 根のクラスタの葉)を 1 本の木にまとめる(超根。§8.1: seed がインスタンスごとに判定する根は 1 つ。
+			// 超根の誤差は子の最大 / 最小、球は子を包む = 段ごとの LOD の刈り込みは部分木ごとに落ちる)。
+			if (roots.size() > 1)
+			{
+				const uint32_t superRoot{ BuildHierarchyTree(nodes, roots) };
+				roots.assign(1, superRoot);
+			}
 			std::vector<MeshletHierarchyNode> emitted{};
 			std::vector<uint32_t> members{};
 			std::vector<uint32_t> rootIndices{};
 			for (const uint32_t root : roots)
 			{
 				rootIndices.push_back(static_cast<uint32_t>(emitted.size()));
-				EmitHierarchyNode(nodes, root, mesh, rootClusters, emitted, members);
+				EmitHierarchyTree(nodes, root, mesh, rootClusters, emitted, members);
 			}
 			const uint32_t levelCount{ static_cast<uint32_t>(rootIndices.size()) };
 			const uint32_t nodesOffset{ meshlet_hierarchy::NodesWordOffset(levelCount) };
@@ -1571,6 +2031,296 @@ namespace zen
 		}
 	}
 
+	std::vector<MeshDiscontinuityEdge> DiscontinuityEdges(const RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+		const std::vector<uint32_t>& positionRemap)
+	{
+		// 位置の辺ごとに「その辺を使う三角形の端点の wedge(頂点 index)」を集め、同じ辺の使用どうしで継ぎ目の属性を比べる。
+		// 比べる相手は先頭の使用だけでよい(等しさは推移的 = どれか 2 枚が違う ⇔ どれかが先頭と違う)= 集合で決まり走査順に依らない。
+		struct Use final
+		{
+			uint64_t key;      // (小さい代表 << 32) | 大きい代表
+			uint32_t wedgeLow; // 小さい代表の側の頂点 index
+			uint32_t wedgeHigh;
+		};
+		std::vector<Use> uses{};
+		uses.reserve(indices.size());
+		for (size_t i = 0; i + 2 < indices.size(); i += 3)
+		{
+			for (uint32_t e = 0; e < 3; ++e)
+			{
+				const uint32_t v0{ indices[i + e] };
+				const uint32_t v1{ indices[i + (e + 1) % 3] };
+				const uint32_t c0{ positionRemap[v0] };
+				const uint32_t c1{ positionRemap[v1] };
+				if (c0 == c1)
+				{
+					continue; // 位置の潰れた辺
+				}
+				uses.push_back(c0 < c1 ? Use{ (static_cast<uint64_t>(c0) << 32) | c1, v0, v1 } : Use{ (static_cast<uint64_t>(c1) << 32) | c0, v1, v0 });
+			}
+		}
+		std::sort(uses.begin(), uses.end(), [](const Use& a, const Use& b) { return a.key < b.key; });
+		const SeamAttributeView attributes{ mesh };
+		std::vector<MeshDiscontinuityEdge> out{};
+		for (size_t i = 0; i < uses.size();)
+		{
+			size_t j{ i + 1 };
+			while (j < uses.size() && uses[j].key == uses[i].key)
+			{
+				++j;
+			}
+			uint32_t kinds{ 0 };
+			for (size_t k = i + 1; k < j; ++k)
+			{
+				kinds |= attributes.DifferingKinds(uses[i].wedgeLow, uses[k].wedgeLow) | attributes.DifferingKinds(uses[i].wedgeHigh, uses[k].wedgeHigh);
+			}
+			if (kinds != 0)
+			{
+				out.push_back(MeshDiscontinuityEdge{ static_cast<uint32_t>(uses[i].key >> 32), static_cast<uint32_t>(uses[i].key & 0xFFFFFFFFu), kinds });
+			}
+			i = j;
+		}
+		return out;
+	}
+
+	namespace
+	{
+		namespace discontinuity
+		{
+			using sample_distance::Vec3;
+
+			// 1 種類の不連続線のグラフ: 端点(位置の代表。昇順で一意)と辺(端点の局所番号)と、端点の共有で結んだ連結成分。
+			struct Graph final
+			{
+				std::vector<uint32_t> endpoints{};                  // 位置の代表 index(昇順)
+				std::vector<std::array<uint32_t, 2>> edges{};       // 端点の局所番号
+				std::vector<uint32_t> componentOfEndpoint{};        // 端点 → 成分
+				std::vector<uint32_t> componentOfEdge{};
+				uint32_t componentCount{ 0 };
+
+				// 位置の代表 → 端点の局所番号(無ければ UINT32_MAX)。
+				[[nodiscard]] uint32_t LocalOf(const uint32_t canonical) const
+				{
+					const auto it{ std::lower_bound(endpoints.begin(), endpoints.end(), canonical) };
+					return it != endpoints.end() && *it == canonical ? static_cast<uint32_t>(it - endpoints.begin()) : UINT32_MAX;
+				}
+			};
+
+			[[nodiscard]] Graph BuildGraph(const std::vector<MeshDiscontinuityEdge>& all, const uint32_t kind)
+			{
+				Graph g{};
+				for (const MeshDiscontinuityEdge& edge : all)
+				{
+					if ((edge.kinds & kind) != 0)
+					{
+						g.endpoints.push_back(edge.a);
+						g.endpoints.push_back(edge.b);
+					}
+				}
+				std::sort(g.endpoints.begin(), g.endpoints.end());
+				g.endpoints.erase(std::unique(g.endpoints.begin(), g.endpoints.end()), g.endpoints.end());
+				std::vector<uint32_t> parent(g.endpoints.size());
+				std::iota(parent.begin(), parent.end(), 0u);
+				const auto find = [&](uint32_t x)
+				{
+					while (parent[x] != x)
+					{
+						parent[x] = parent[parent[x]];
+						x = parent[x];
+					}
+					return x;
+				};
+				for (const MeshDiscontinuityEdge& edge : all)
+				{
+					if ((edge.kinds & kind) == 0)
+					{
+						continue;
+					}
+					const uint32_t a{ g.LocalOf(edge.a) };
+					const uint32_t b{ g.LocalOf(edge.b) };
+					g.edges.push_back({ a, b });
+					parent[find(b)] = find(a);
+				}
+				g.componentOfEndpoint.assign(g.endpoints.size(), UINT32_MAX);
+				for (uint32_t v = 0; v < static_cast<uint32_t>(g.endpoints.size()); ++v)
+				{
+					const uint32_t root{ find(v) };
+					if (g.componentOfEndpoint[root] == UINT32_MAX)
+					{
+						g.componentOfEndpoint[root] = g.componentCount++;
+					}
+					g.componentOfEndpoint[v] = g.componentOfEndpoint[root];
+				}
+				g.componentOfEdge.reserve(g.edges.size());
+				for (const std::array<uint32_t, 2>& edge : g.edges)
+				{
+					g.componentOfEdge.push_back(g.componentOfEndpoint[edge[0]]);
+				}
+				return g;
+			}
+
+			[[nodiscard]] Vec3 PositionOf(const RenderMeshData& mesh, const uint32_t canonical)
+			{
+				const float* const p{ mesh.vertices[canonical].position };
+				return Vec3{ p[0], p[1], p[2] };
+			}
+
+			// 点と線分の距離の 2 乗。
+			[[nodiscard]] float PointSegmentDistanceSq(const Vec3& p, const Vec3& a, const Vec3& b)
+			{
+				const Vec3 ab{ sample_distance::Sub(b, a) };
+				const Vec3 ap{ sample_distance::Sub(p, a) };
+				const float lengthSq{ sample_distance::Dot(ab, ab) };
+				const float t{ lengthSq > 0.0f ? std::clamp(sample_distance::Dot(ap, ab) / lengthSq, 0.0f, 1.0f) : 0.0f };
+				const Vec3 d{ sample_distance::Sub(p, sample_distance::Add(a, sample_distance::Scale(ab, t))) };
+				return sample_distance::Dot(d, d);
+			}
+
+			// 成分 c の標本(端点と辺の中点)から、target の辺のうち targetComponents が立っている成分の線分までの距離の最大(2 乗)。
+			// targetComponents が空なら target の全ての辺が相手。
+			[[nodiscard]] float MaxSampleDistanceSq(const RenderMeshData& mesh, const Graph& source, const uint32_t c, const Graph& target,
+				const std::vector<unsigned char>& targetComponents)
+			{
+				const auto nearestSq = [&](const Vec3& p)
+				{
+					float best{ FLT_MAX };
+					for (size_t e = 0; e < target.edges.size(); ++e)
+					{
+						if (!targetComponents.empty() && targetComponents[target.componentOfEdge[e]] == 0)
+						{
+							continue;
+						}
+						best = std::min(best, PointSegmentDistanceSq(p, PositionOf(mesh, target.endpoints[target.edges[e][0]]),
+							PositionOf(mesh, target.endpoints[target.edges[e][1]])));
+					}
+					return best;
+				};
+				float worst{ 0.0f };
+				for (uint32_t v = 0; v < static_cast<uint32_t>(source.endpoints.size()); ++v)
+				{
+					if (source.componentOfEndpoint[v] == c)
+					{
+						worst = std::max(worst, nearestSq(PositionOf(mesh, source.endpoints[v])));
+					}
+				}
+				for (size_t e = 0; e < source.edges.size(); ++e)
+				{
+					if (source.componentOfEdge[e] == c)
+					{
+						const Vec3 mid{ sample_distance::Scale(sample_distance::Add(PositionOf(mesh, source.endpoints[source.edges[e][0]]),
+							PositionOf(mesh, source.endpoints[source.edges[e][1]])), 0.5f) };
+						worst = std::max(worst, nearestSq(mid));
+					}
+				}
+				return worst;
+			}
+
+			// 成分の半径: 端点の重心からの最大距離(PruneFreeComponents と同じ式)。
+			[[nodiscard]] float ComponentRadius(const RenderMeshData& mesh, const Graph& g, const uint32_t c)
+			{
+				double center[3]{ 0.0, 0.0, 0.0 };
+				uint32_t count{ 0 };
+				for (uint32_t v = 0; v < static_cast<uint32_t>(g.endpoints.size()); ++v)
+				{
+					if (g.componentOfEndpoint[v] == c)
+					{
+						const Vec3 p{ PositionOf(mesh, g.endpoints[v]) };
+						center[0] += p.x;
+						center[1] += p.y;
+						center[2] += p.z;
+						++count;
+					}
+				}
+				if (count == 0)
+				{
+					return 0.0f;
+				}
+				for (double& axis : center)
+				{
+					axis /= static_cast<double>(count);
+				}
+				float radius{ 0.0f };
+				for (uint32_t v = 0; v < static_cast<uint32_t>(g.endpoints.size()); ++v)
+				{
+					if (g.componentOfEndpoint[v] == c)
+					{
+						const Vec3 p{ PositionOf(mesh, g.endpoints[v]) };
+						const double dx{ p.x - center[0] };
+						const double dy{ p.y - center[1] };
+						const double dz{ p.z - center[2] };
+						radius = std::max(radius, static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz)));
+					}
+				}
+				return radius;
+			}
+
+			// 片方向: source の各成分について、端点を共有する target の成分(対応)があれば標本距離、無ければ fallback(消えた線 = 半径 / 跳び =
+			// target の全辺までの距離、target に辺が無ければ半径)。
+			[[nodiscard]] float OneWayDeviation(const RenderMeshData& mesh, const Graph& source, const Graph& target, const bool vanishedIsRadius)
+			{
+				float worst{ 0.0f };
+				std::vector<unsigned char> corresponding(target.componentCount, 0);
+				std::vector<unsigned char> none{};
+				for (uint32_t c = 0; c < source.componentCount; ++c)
+				{
+					std::fill(corresponding.begin(), corresponding.end(), static_cast<unsigned char>(0));
+					bool any{ false };
+					for (uint32_t v = 0; v < static_cast<uint32_t>(source.endpoints.size()); ++v)
+					{
+						if (source.componentOfEndpoint[v] != c)
+						{
+							continue;
+						}
+						const uint32_t local{ target.LocalOf(source.endpoints[v]) };
+						if (local != UINT32_MAX)
+						{
+							corresponding[target.componentOfEndpoint[local]] = 1;
+							any = true;
+						}
+					}
+					if (any)
+					{
+						worst = std::max(worst, std::sqrt(MaxSampleDistanceSq(mesh, source, c, target, corresponding)));
+					}
+					else if (vanishedIsRadius || target.edges.empty())
+					{
+						worst = std::max(worst, ComponentRadius(mesh, source, c));
+					}
+					else
+					{
+						worst = std::max(worst, std::sqrt(MaxSampleDistanceSq(mesh, source, c, target, none)));
+					}
+				}
+				return worst;
+			}
+		}
+	}
+
+	float DiscontinuityDeviation(const RenderMeshData& mesh, const std::vector<MeshDiscontinuityEdge>& input,
+		const std::vector<MeshDiscontinuityEdge>& output)
+	{
+		if (input.empty() && output.empty())
+		{
+			return 0.0f;
+		}
+		float worst{ 0.0f };
+		for (const uint32_t kind : { static_cast<uint32_t>(kMeshDiscontinuityUv0), static_cast<uint32_t>(kMeshDiscontinuityColor),
+			static_cast<uint32_t>(kMeshDiscontinuityUv1) })
+		{
+			const discontinuity::Graph in{ discontinuity::BuildGraph(input, kind) };
+			const discontinuity::Graph out{ discontinuity::BuildGraph(output, kind) };
+			if (in.edges.empty() && out.edges.empty())
+			{
+				continue;
+			}
+			// (1) 入力 → 出力: 対応があれば頭打ちなしのずれ、無ければ消えた線 = 半径。
+			worst = std::max(worst, discontinuity::OneWayDeviation(mesh, in, out, /*vanishedIsRadius*/ true));
+			// (2) 出力 → 入力: 対応があれば同じ式、無ければ跳び = 入力の同種の全辺までの距離(入力に無ければ半径)。
+			worst = std::max(worst, discontinuity::OneWayDeviation(mesh, out, in, /*vanishedIsRadius*/ false));
+		}
+		return worst;
+	}
+
 	float MaxSampleDistanceToSurface(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to)
 	{
 		const sample_distance::TriangleGrid a{ mesh, from };
@@ -1587,6 +2337,19 @@ namespace zen
 	{
 		std::vector<uint64_t> inputBoundary{};
 		return PositionEdgeProfile(input, positionRemap, inputBoundary) && CandidateKeepsBoundary(candidate, positionRemap, inputBoundary);
+	}
+
+	std::vector<uint32_t> SimplifySloppyIndices(const RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+		const std::vector<unsigned char>& lock, const std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& openBorder,
+		const size_t targetIndexCount, float* const outError)
+	{
+		std::vector<uint32_t> result{};
+		const float error{ SimplifySloppyFallback(mesh, indices, lock, positionRemap, openBorder, targetIndexCount, result) };
+		if (outError != nullptr)
+		{
+			*outError = error;
+		}
+		return result;
 	}
 
 	void BuildMeshlets(RenderMeshData& mesh)
@@ -1628,11 +2391,12 @@ namespace zen
 		}
 
 		// **Phase 1: 全サブメッシュの LOD0 を先頭に連結発行**(現ランタイムが meshletLods[0] で全描画する互換)。
+		const bool spatial{ UseSpatialClusters(options) };
 		std::vector<std::vector<WorkCluster>> submeshLevel0(subMeshCount);
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{
 			submeshLevel0[s] = BuildAndEmit(mesh, submeshIndices[s], mesh.subMeshes[s].materialSlot,
-				nullptr, 0.0f, 0.0f);
+				nullptr, 0.0f, 0.0f, spatial, options.diagnostics != nullptr ? &options.diagnostics->Level(0) : nullptr);
 			mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 			if (kLodErrorFromLod0 && !options.aggregateGeometry)
 			{
@@ -1658,16 +2422,20 @@ namespace zen
 		std::vector<unsigned int> positionRemap(mesh.vertices.size());
 		meshopt_generatePositionRemap(positionRemap.data(),
 			PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex));
-		// 全段で共通の頂点フラグ: サブメッシュ境界の Lock + テクスチャの継ぎ目の Protect。
-		std::vector<unsigned char> crossSubmeshLock{ BuildCrossSubmeshLock(mesh, positionRemap) };
+		// 全段で共通の頂点フラグ: サブメッシュ境界の Lock + テスト専用の固定(pinnedVertexLock)。継ぎ目は固定しない(値段づけ =
+		// MeshletBoundaryPricing.md D1 / D2 / D2')。
+		std::vector<unsigned char> permanentLock{ BuildCrossSubmeshLock(mesh, positionRemap) };
+		if (!options.pinnedVertexLock.empty())
 		{
-			const std::vector<unsigned char> seamProtect{ BuildSeamProtect(mesh, positionRemap) };
-			crossSubmeshLock.resize(mesh.vertices.size(), 0);
-			for (size_t v = 0; v < mesh.vertices.size(); ++v)
+			permanentLock.resize(mesh.vertices.size(), 0);
+			for (size_t v = 0; v < mesh.vertices.size() && v < options.pinnedVertexLock.size(); ++v)
 			{
-				crossSubmeshLock[v] |= seamProtect[v];
+				permanentLock[v] |= static_cast<unsigned char>(options.pinnedVertexLock[v] & meshopt_SimplifyVertex_Lock);
 			}
 		}
+		// 診断用の継ぎ目の印(D13-1。診断なしなら数えない)。
+		const std::vector<unsigned char> seamOfCanonical{ options.diagnostics != nullptr ? BuildSeamPositions(mesh, positionRemap)
+			: std::vector<unsigned char>{} };
 		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh) };
 		// メッシュの開いた縁(sloppy 退避の外周の検査が比べない辺の印)。LOD0 から 1 回。
 		const std::vector<unsigned char> openBorder{ options.sloppyFallback ? BuildOpenBorderFlags(mesh, positionRemap)
@@ -1675,6 +2443,7 @@ namespace zen
 		for (size_t s = 0; s < subMeshCount; ++s)
 		{
 			std::vector<WorkCluster> currentLevel{ std::move(submeshLevel0[s]) };
+			std::vector<unsigned char> groupBorder{}; // 前の段のグループ境界(§11 の重み)。段 1 は無し
 			for (uint32_t level = 1; level < kMaxDagLevels; ++level)
 			{
 				if (currentLevel.size() <= 1)
@@ -1682,12 +2451,18 @@ namespace zen
 					break; // グループ化できない = 最粗(root)に到達
 				}
 				bool anyProgress{ false };
+				// 診断の行 = 発行するクラスタの段(level)。段の表はサブメッシュをまたいで足す。
 				BuildDagLevel(mesh, currentLevel, level - 1, mesh.subMeshes[s].materialSlot,
-					crossSubmeshLock, positionRemap, openBorder, extendedAttributes, simplifyMaxError, options, anyProgress);
+					permanentLock, positionRemap, openBorder, seamOfCanonical, extendedAttributes, simplifyMaxError, options, groupBorder,
+					options.diagnostics != nullptr ? &options.diagnostics->Level(level) : nullptr, anyProgress);
 				mesh.meshletSubMesh.resize(mesh.meshlets.size(), static_cast<uint32_t>(s));
 				if (!anyProgress)
 				{
 					break;
+				}
+				if (options.diagnostics != nullptr)
+				{
+					options.diagnostics->dagLevels = std::max(options.diagnostics->dagLevels, level);
 				}
 			}
 		}
@@ -1710,9 +2485,13 @@ namespace zen
 		// 集合体モードは統合四角形の頂点を末尾に追加する(面積等価の正方形は元要素の外へ僅かにはみ出す)。
 		// インスタンス球/AABB の外に出た頂点はカリングで消えるので、境界を全頂点で包み直す。
 		// 併せて植生頂点ストリーム(風の要素重心/位相/種別)を全メッシュレットの連結成分から作る(M3)。
-		if (options.aggregateGeometry)
+		// QEM 簡約も動かした頂点を末尾に足す(局所 AABB に閉じ込めるが float への丸めで僅かに外へ出うる)。
+		if (options.aggregateGeometry || options.quadricSimplify)
 		{
-			BuildFoliageVertexStream(mesh, positionRemap, kAggregateLeafMaxTriangles);
+			if (options.aggregateGeometry)
+			{
+				BuildFoliageVertexStream(mesh, positionRemap, kAggregateLeafMaxTriangles);
+			}
 			float lo[3]{ mesh.boundsMin.GetX(), mesh.boundsMin.GetY(), mesh.boundsMin.GetZ() };
 			float hi[3]{ mesh.boundsMax.GetX(), mesh.boundsMax.GetY(), mesh.boundsMax.GetZ() };
 			for (const StaticMeshVertex& v : mesh.vertices)
@@ -1775,6 +2554,68 @@ namespace zen
 			}
 		}
 		return metrics;
+	}
+
+	void AccumulateMeshletBuildDiagnostics(MeshletBuildDiagnostics& into, const MeshletBuildDiagnostics& from)
+	{
+		into.previousBorderVertices += from.previousBorderVertices;
+		into.releasedBorderVertices += from.releasedBorderVertices;
+		into.dagLevels = std::max(into.dagLevels, from.dagLevels);
+		for (uint32_t level = 0; level < static_cast<uint32_t>(from.levels.size()); ++level)
+		{
+			const MeshletBuildLevelDiagnostics& a{ from.levels[level] };
+			MeshletBuildLevelDiagnostics& b{ into.Level(level) };
+			b.inputClusters += a.inputClusters;
+			b.clustersUngroupable += a.clustersUngroupable;
+			b.groups += a.groups;
+			b.groupsProgressed += a.groupsProgressed;
+			b.groupsCarriedTooSmall += a.groupsCarriedTooSmall;
+			b.groupsCarriedNoProgress += a.groupsCarriedNoProgress;
+			b.groupsCarriedEmptyEmit += a.groupsCarriedEmptyEmit;
+			b.clustersParented += a.clustersParented;
+			b.clustersCarried += a.clustersCarried;
+			b.inputTriangles += a.inputTriangles;
+			b.targetTriangles += a.targetTriangles;
+			b.simplifiedTriangles += a.simplifiedTriangles;
+			b.prunedTriangles += a.prunedTriangles;
+			b.finalTriangles += a.finalTriangles;
+			b.carriedTriangles += a.carriedTriangles;
+			b.groupsPruned += a.groupsPruned;
+			b.groupsSloppyAdopted += a.groupsSloppyAdopted;
+			b.uniquePositions += a.uniquePositions;
+			b.lockedSubmeshBorder += a.lockedSubmeshBorder;
+			b.lockedGroupBorder += a.lockedGroupBorder;
+			b.seamPositions += a.seamPositions;
+			b.stepErrorFromSimplify += a.stepErrorFromSimplify;
+			b.stepErrorFromSloppy += a.stepErrorFromSloppy;
+			b.stepErrorEdgeCapped += a.stepErrorEdgeCapped;
+			b.stepErrorFromPrune += a.stepErrorFromPrune;
+			b.stepErrorFromDiscontinuity += a.stepErrorFromDiscontinuity;
+			b.stepErrorOther += a.stepErrorOther;
+			b.stepErrorSum += a.stepErrorSum;
+			b.stepErrorMax = std::max(b.stepErrorMax, a.stepErrorMax);
+			b.groupErrorMax = std::max(b.groupErrorMax, a.groupErrorMax);
+			for (uint32_t bin = 0; bin < MeshletBuildLevelDiagnostics::kLodSphereRatioBins; ++bin)
+			{
+				b.lodSphereToChildHistogram[bin] += a.lodSphereToChildHistogram[bin];
+				b.lodSphereToExtentHistogram[bin] += a.lodSphereToExtentHistogram[bin];
+			}
+			b.lodSphereToChildSum += a.lodSphereToChildSum;
+			b.lodSphereToExtentSum += a.lodSphereToExtentSum;
+			b.lodSphereToChildDegenerate += a.lodSphereToChildDegenerate;
+			b.lodSphereToExtentDegenerate += a.lodSphereToExtentDegenerate;
+			b.clusters += a.clusters;
+			b.emittedTriangles += a.emittedTriangles;
+			b.emittedVertices += a.emittedVertices;
+			for (uint32_t bin = 0; bin < MeshletBuildLevelDiagnostics::kHistogramBins; ++bin)
+			{
+				b.triangleHistogram[bin] += a.triangleHistogram[bin];
+				b.vertexHistogram[bin] += a.vertexHistogram[bin];
+			}
+			b.clustersTriangleBound += a.clustersTriangleBound;
+			b.clustersVertexBound += a.clustersVertexBound;
+			b.clustersPartial += a.clustersPartial;
+		}
 	}
 
 }

@@ -223,19 +223,29 @@ S・G はクランプ無し)。膨張量は半径の 8% 固定で、既定値(A 
   最後まで進まなければ根になる。グループの記録の `level` は「グループを作った段」なので、ページ分けの「段の降順 = 粗い側が先」は崩れない。
 - **Prune を使わない**。代わりに `PruneFreeComponents` を使う。簡約しても目標に届かないとき、固定した頂点を 1 つも持たない部品
   (グループの内側で閉じている)だけを小さい順に消し、消した部品の半径を誤差に入れる。
-- **継ぎ目をまたぐ簡約**: `meshopt_SimplifyPermissive`。テクスチャの継ぎ目(同じ位置の複製で UV・頂点カラー・UV1 が違う頂点)は
-  `meshopt_SimplifyVertex_Protect` で守る。法線だけが違う継ぎ目(硬いエッジ)は守らない。
+- **継ぎ目をまたぐ簡約**: `meshopt_SimplifyPermissive`。継ぎ目(同じ位置の複製で UV・頂点カラー・UV1 が違う頂点)は守らず
+  (2026-10-12 まで `meshopt_SimplifyVertex_Protect` で全段固定していた)、またいだ分の属性差が縮約の費用と段の誤差に(meshoptimizer の
+  返り値。辺の上限あり)、不連続線のずれ(`DiscontinuityDeviation`。種類ごと・連結成分ごとの二方向の標本距離。動いた線は頭打ちなし、
+  消えた線は成分の半径)が段の誤差の下限に入る(`MeshletBoundaryPricing.md` 段階 1 D1 / D2 / D2')。法線だけが違う継ぎ目(硬いエッジ)も
+  同じ(以前から守っていない)。材質の境界(サブメッシュ境界)は次の項 = 段階 2 まで固定のまま。
 - **サブメッシュ境界は位置で固定する**(index の共有ではなく)。meshopt 1.2 でも分かれた境界は Locked に分類されるが、その内部の振る舞いに頼らない。
 
 **テスト**(`MeshletCookTest`):
 - `DagKeepsSplitMaterialBorderWatertight`(UV / 法線で分かれたマテリアル境界)
-- `DagKeepsBorderWithStalledRootsWatertight`(簡約が止まる領域の隣)
+- `DagKeepsBorderWithStalledRootsWatertight`(簡約が止まる領域の隣。止まる領域は 2026-10-12 から `MeshletBuildOptions::pinnedVertexLock`
+  = テスト専用の固定で作る: 継ぎ目を固定しなくなったので「面ごとに UV が分かれた領域」では止まらない)
 - `DagPrunesSmallDetachedPartsWithoutHoles`
 - `DagConvergesOnHardEdgedMesh`
 
 検査は「DAG の各グループで、子の外周と親の外周が位置で完全に一致する」こと(メッシュ自体の開いた縁は除く)。
-わざと壊して落ちることを確かめた(持ち越しを外す・Prune を戻す・Permissive を外す・Protect を外す・部品を消す処理を外す・
-部品を消すときに固定を無視する)。サブメッシュ境界を index で判定する版は、meshopt の分類で守られるので落ちない(二重の守り)。
+わざと壊して落ちることを確かめた(2026-10-10: 持ち越しを外す・Prune を戻す・Permissive を外す・部品を消す処理を外す・
+部品を消すときに固定を無視する)。「Protect を外す」は段階 1(2026-10-12)で Protect 自体を無くしたので壊し方から外した。
+段階 1 の壊し方と実測(`MeshletBoundaryPricing.md` §5.3): `max(…, discontinuityDeviation)` を外す → `DiscontinuityDeviationEntersStepError`
+(段の誤差 2.9e-5〜5.7e-4 vs ずれ 0.043〜0.096 m)・持ち越しを外す → `DagKeepsBorderWithStalledRootsWatertight`(外周不一致 5 グループ)・
+Permissive を外す → `DagConvergesOnHardEdgedMesh`(根 49 > 8)・`max(…, pruneError)` を外す / 部品の削除を外す →
+`PrunedComponentErrorIsNotCappedByEdgeLength`。段階 1 では `DagKeepsSplitMaterialBorderWatertight` と `DagPrunesSmallDetachedPartsWithoutHoles` は
+「持ち越しを外す」「部品の削除を外す」では落ちない(サブメッシュ境界は全段 Lock で守られる・面ごと UV の箱は Permissive の縮約で潰れて消える)。
+サブメッシュ境界を index で判定する版は、meshopt の分類で守られるので落ちない(二重の守り)。
 
 **結果**(Venice。メッシュごとの数は配置数で重み付け):
 

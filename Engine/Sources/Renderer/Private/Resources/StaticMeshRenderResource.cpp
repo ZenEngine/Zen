@@ -54,7 +54,7 @@ namespace zen
 			{
 				float p[3];
 				std::memcpy(p, vertexData.data() + v * vertexStride, sizeof(p));
-				for (int axis{ 0 }; axis < 3; ++axis)
+				for (int32_t axis{ 0 }; axis < 3; ++axis)
 				{
 					boundsMin[axis] = (std::min)(boundsMin[axis], p[axis]);
 					boundsMax[axis] = (std::max)(boundsMax[axis], p[axis]);
@@ -225,6 +225,7 @@ namespace zen
 					uploads.UploadBuffer(mesh._meshletBuffer, hierarchyOffset, Span<const std::byte>{
 						reinterpret_cast<const std::byte*>(data.meshletHierarchy.data()), hierarchyBytes });
 					mesh._meshletHierarchyOffsetBytes = static_cast<uint32_t>(hierarchyOffset);
+					mesh._meshletHierarchyDepth = ::zen::MeshletHierarchyDepth(data.meshletHierarchy);
 				}
 			}
 			mesh._meshletSrv = device.GetSrvIndex(mesh._meshletBuffer);
@@ -306,6 +307,7 @@ namespace zen
 		mesh._meshletTrianglesOffsetBytes = 0;
 		mesh._meshletCullInfoOffsetBytes = streaming.root.cullInfoOffset - viewBase;
 		mesh._meshletHierarchyOffsetBytes = registration.hierarchyOffsetBytes;
+		mesh._meshletHierarchyDepth = registration.hierarchyOffsetBytes != 0 ? ::zen::MeshletHierarchyDepth(data.meshletHierarchy) : 0u;
 		mesh._meshletLods.push_back(MeshletLodRange{ 0, streaming.clusterCount, 0.0f });
 		mesh._serial = NextSerial();
 		return mesh;

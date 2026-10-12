@@ -100,8 +100,9 @@ namespace zen
 		// スロットの確保を順序なしにする(wave ごとのアトミック + slotInstance 表。スキャンと二分探索をしない)。深度だけのビュー
 		// (CSM のカスケード)だけ: 主ビューは深度が同じ面の勝者が描画順で決まるので決定的な確保が要る(Docs/Design/MeshletUnorderedSlotAlloc.md)。
 		bool unorderedSlots{ false };
-		// 階層カリング(Docs/Design/MeshletHierarchyCull.md。既定 0 = 従来。1 の結果は 0 と同じ): 0 = 予約した全スロットを判定 /
-		// 1 = 木で判定する仕事を絞る / 2 = 木の経路だが枝を捨てない(全部の葉を積む。経路の一致の確認用)。詰める経路(occlusionDebug 以外)だけ。
+		// 階層カリング(Docs/Design/MeshletHierarchyCull.md §8 = 段ごとの走査と bit の詰め。既定 0 = 従来。1 の結果は 0 と同じ):
+		// 0 = 予約した全スロットを判定 / 1 = 木で判定する仕事を絞る / 2 = 木の経路だが枝を捨てない(全部の葉を積む。経路の一致の確認用)。
+		// 詰める経路(occlusionDebug 以外)だけ。
 		uint32_t hierarchyCull{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
@@ -129,7 +130,10 @@ namespace zen
 		RGBufferHandle occlusionProbe{};   // debug: per-slot occlusion 判定ダンプ 32B(occlusionDebug 時のみ)
 		// 二相(Phase B render-once): 相1で occluded だったクラスタ(相2 で hzb1 再判定する候補)。
 		// deferred が有効(twoPhaseDeferred)なときだけ確保・書き込み。
+		// 従来の経路は疎(スロット = index・空きは meshletIndex = 0xFFFFFFFF)。木の経路(§8)は密(件数 = hierarchyCounters[byte12])。
 		RGBufferHandle deferredList{};     // uint2 {instanceIndex, meshletIndex} × capacity(相1 で occluded)
+		bool deferredListIsCompact{ false };
+		RGBufferHandle hierarchyDeferredArgs{}; // 木の経路の二相だけ: 相 2(退避の一覧の再判定)の起動引数(相 1 の BitScan が書く)
 		// ハイブリッド分類(uint/slot: 0=HW, 1=SW)。swPixelThreshold>0 のときだけ確保・書き込み。
 		RGBufferHandle slotClass{};
 		// 2 区画に詰めたとき(hybrid かつ詰める経路)だけ有効: 密リスト = [HW 担当][SW 担当]。HW ラスタは hwDispatchArgs で先頭から、
@@ -137,7 +141,8 @@ namespace zen
 		// 無効なら従来どおり meshDispatchArgs で全数を起動し、分類の検査で読み飛ばす(occlusionDebug = 詰めない経路)。
 		RGBufferHandle hwDispatchArgs{};
 		RGBufferHandle swDispatchArgs{};
-		// 階層カリングの経路だけ: {葉の数, 仕事の数(= 判定したスロット数), 0, 0}(統計・テスト用。MeshletHierarchyCull.md)。
+		// 階層カリングの経路だけ(256 B。MeshletHierarchyCull.md §8.2): [byte0] 葉の数 [byte4] 仕事の数(= 判定したスロット数)
+		// [byte8] 生存 [byte12] 退避 [byte16] 復活(相 2)。統計・テスト用。
 		RGBufferHandle hierarchyCounters{};
 		uint32_t capacity{ 0 };
 	};
@@ -145,7 +150,8 @@ namespace zen
 	/** 二相 render-once の相2(AddDeferredCullPass)の出力。 */
 	struct MeshletDeferredCullOutputs final
 	{
-		// 復活クラスタの疎リスト(スロット = 相1の予約 index。デバッグ/テスト用。ラスタは密リストを使う)。
+		// 復活クラスタのリスト(デバッグ/テスト用。ラスタは密リストを使う)。従来の経路は疎(スロット = 相1の予約 index)、
+		// 木の経路は密(件数 = 相 1 の hierarchyCounters[byte16]。{インスタンス, クラスタ})。
 		RGBufferHandle revivedList{};
 		// 相2 ラスタ用 dispatch 引数(グループ数 = 復活クラスタ数・2D タイル)。無効 = 相2なし。
 		RGBufferHandle meshDispatchArgs{};
@@ -207,18 +213,25 @@ namespace zen
 			const MeshletCullViewParams& hzb1View);
 
 	private:
+		/** 相 1 が木の経路(deferredListIsCompact)のときの相 2(退避の一覧の再判定 + bit の詰めの追記)。 */
+		[[nodiscard]] MeshletDeferredCullOutputs AddDeferredCullListPasses(
+			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1, const MeshletCullViewParams& hzb1View);
+
 		rhi::Device& _device;
 		rhi::PipelineHandle _visibleListClearPipeline{};
 		rhi::PipelineHandle _instanceCullPipeline{};
 		rhi::PipelineHandle _scanPipeline{};
 		rhi::PipelineHandle _countersClearPipeline{};
 		rhi::PipelineHandle _slotFillPipeline{};
-		rhi::PipelineHandle _hierarchyCountersClearPipeline{};
-		rhi::PipelineHandle _hierarchyTraversePipeline{};
-		rhi::PipelineHandle _hierarchyArgsPipeline{};
-		rhi::PipelineHandle _candidateClearPipeline{};
-		rhi::PipelineHandle _hierarchyExpandPipeline{};
+		// 段ごとの走査と bit の詰め(Docs/Design/MeshletHierarchyCull.md §8)。
+		rhi::PipelineHandle _hierarchyClearPipeline{};
+		rhi::PipelineHandle _hierarchySeedPipeline{};
+		rhi::PipelineHandle _hierarchyLevelPipeline{};
 		rhi::PipelineHandle _meshletCullWorkPipeline{};
+		rhi::PipelineHandle _deferredCullListPipeline{};
+		rhi::PipelineHandle _bitBlockScanPipeline{};
+		rhi::PipelineHandle _bitScanPipeline{};
+		rhi::PipelineHandle _bitScatterPipeline{};
 		rhi::PipelineHandle _meshletCullPipeline{};
 		rhi::PipelineHandle _deferredCullPipeline{};
 		// スロット詰め(compaction): count(ブロック生存数)/ scan(排他プレフィックス+args 上書き)/

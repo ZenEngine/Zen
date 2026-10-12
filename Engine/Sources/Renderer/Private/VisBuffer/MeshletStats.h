@@ -69,5 +69,10 @@ namespace zen
 		std::array<std::array<uint64_t, kValuesPerSlot>, kSlotCount> _sums{};
 		std::array<uint32_t, kSlotCount> _samples{};
 		uint32_t _framesAccumulated{ 0 };
+		// MeshletScene のバケット構成(AddCount が最後に見た値。ログは BeginFrame で出すので持ち越す)。
+		// masked = VisBufferRaster が opaque に加えて起動するバケット毎の DispatchMeshIndirect の本数、twoSided = cull None の別起動の有無。
+		uint32_t _liveBucketCount{ 0 };
+		uint32_t _maskedBucketCount{ 0 };
+		bool _hasTwoSidedBuckets{ false };
 	};
 }

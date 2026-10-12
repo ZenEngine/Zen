@@ -8,7 +8,9 @@
 #include <ZnCore/Reflection/TypeInfo.h> // ZNSTRUCT/ZNPROPERTY マーカー(product 宣言)
 #include <ZnMesh/MeshTypes.h> // MeshValidationIssue(cook 入口の診断)
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -164,10 +166,62 @@ namespace zen
 		const std::vector<uint32_t>& positionRemap);
 
 	/**
+	* sloppy 簡約への退避(MeshletCookQuality.md §3)を index 列に直接掛ける(テスト用。BuildMeshlets が使う関数そのもの = 止まるグループを
+	* DAG で作らなくても退避の本体を検査できる)。lock = 頂点ごとの meshopt_SimplifyVertex_Lock(短ければ残りは 0)、openBorder = 位置の代表ごとの
+	* 「メッシュの開いた縁の上」の印(短ければ残りは 0。どちらも sloppy では動かない)。返り値 = 採用した結果(空 = 入力が辺多様体でない /
+	* 結果の外周が入力と違う / 結果が辺多様体でない = 採用しない)。outError(null 可)= 誤差(絶対値 × 2。採用しなければ 0)。
+	*/
+	[[nodiscard]] std::vector<uint32_t> SimplifySloppyIndices(const RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+		const std::vector<unsigned char>& lock, const std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& openBorder,
+		size_t targetIndexCount, float* outError);
+
+	/**
 	* 三角形列 from の標本点(頂点・辺の中点・重心)から三角形列 to の面までの距離の最大(片方向。MeshletCookQuality.md §7 の診断用)。
 	* 「標本上の最大距離」で上界ではない。index はどちらも mesh.vertices を指す。どちらかが空なら 0。
 	*/
 	[[nodiscard]] float MaxSampleDistanceToSurface(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to);
+
+	/**
+	* 不連続線の種類(MeshletBoundaryPricing.md D2')。ビット。材質の境界(段階 2)は将来ここに足す。
+	*/
+	enum MeshDiscontinuityKind : uint32_t
+	{
+		kMeshDiscontinuityUv0 = 1u << 0,
+		kMeshDiscontinuityColor = 1u << 1,
+		kMeshDiscontinuityUv1 = 1u << 2,
+	};
+	/** 位置で同一視した不連続の辺(a < b = 位置の代表 index)と、その辺で不連続な属性の種類(kMeshDiscontinuity* の OR)。 */
+	struct MeshDiscontinuityEdge final
+	{
+		uint32_t a{ 0 };
+		uint32_t b{ 0 };
+		uint32_t kinds{ 0 };
+	};
+	/**
+	* 三角形列の不連続の辺(MeshletBoundaryPricing.md D2')。位置で同一視した辺のうち、それを共有する三角形(3 枚以上 = 表裏・T 字も含む)の
+	* どれか 2 枚が、その辺の端点で参照する wedge の UV0 / 色 / UV1(色と UV1 は vertexAttributeFlags が立っているときだけ)のどれかで違う辺。
+	* 集合として決めるので走査順に依らない。開いた縁(1 枚しか使わない辺)は対象外。昇順(a, b)で返す。positionRemap は頂点 → 位置の代表 index。
+	*/
+	[[nodiscard]] std::vector<MeshDiscontinuityEdge> DiscontinuityEdges(const RenderMeshData& mesh, const std::vector<uint32_t>& indices,
+		const std::vector<uint32_t>& positionRemap);
+	/**
+	* 不連続線のずれ(MeshletBoundaryPricing.md D2'。段の誤差の下限)。種類ごとに、端点(位置の代表)を共有する辺をつないだ連結成分を作り、
+	* 入力の成分と出力の同種の成分を「端点を 1 つでも共有する」で対応させ、二方向の標本距離(成分の端点と辺の中点から相手の線分までの距離の最大)を取る。
+	* 対応があれば頭打ちなし(動いた線のずれそのもの)。対応の無い入力の成分(消えた線)= その成分の半径(端点の重心からの最大距離 = PruneFreeComponents と
+	* 同じ式)。対応の無い出力の成分(跳び)= 入力の同種の全ての辺までの距離の最大(入力に同種の辺が無ければ半径)。返り値 = 全種類・全成分・両方向の最大。
+	* 「標本上の最大距離」で上界ではない。BuildMeshlets が使う量そのもの(テストは独立に自前で測る)。
+	*/
+	[[nodiscard]] float DiscontinuityDeviation(const RenderMeshData& mesh, const std::vector<MeshDiscontinuityEdge>& input,
+		const std::vector<MeshDiscontinuityEdge>& output);
+
+	/**
+	* QEM 簡約(MeshletCookQuality.md §8)を index 列に直接掛ける(診断用。cook は BuildMeshlets 経由)。動いた頂点は mesh.vertices の末尾へ足し、
+	* positionRemap を同じ長さへ伸ばす。weights は属性の重み(法線 3・UV0 2・[色 4]・[UV1 2])。lock は頂点ごとの meshopt_SimplifyVertex_*。
+	* 返り値 = 出力の index 列。outError に行った縮約の二次誤差の最大の平方根。
+	*/
+	[[nodiscard]] std::vector<uint32_t> SimplifyQuadricIndices(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap,
+		const std::vector<unsigned char>& lock, const std::vector<uint32_t>& indices, const std::vector<float>& weights,
+		size_t targetIndexCount, float* outError);
 
 
 	/**
@@ -226,11 +280,13 @@ namespace zen
 	static_assert(sizeof(MeshletCullInfo) == 48);
 
 	/**
-	* 階層カリングの木のノード(48 B。Docs/Design/MeshletHierarchyCull.md §2.1)。DAG の段ごとの木を深さ優先の前順に並べ、
-	* skip = 部分木の次のノード番号(スタック無しで辿れる)。葉 = 1 グループ(memberCount > 0。球 = members の parent 球、
+	* 階層カリングの木のノード(48 B。Docs/Design/MeshletHierarchyCull.md §2.1 / §8.1)。幅優先で番号を振り、子は
+	* [firstChild, firstChild + childCount) に連続して並ぶ(段のカーネルがレーン = 子で読む)。葉 = 1 グループ(memberCount > 0。球 = members の parent 球、
 	* maxParentError = members の parentError、minSelfError = members の lodError の最小)。内部ノード = memberCount 0、
 	* 球は子の球を全部包み、maxParentError は子の最大・minSelfError は子の最小。球は members の LOD 球も包む(グループの球の作り方)。
 	* 根のクラスタ(グループに属さない)は最後の木 = maxParentError = FLT_MAX の葉 1 枚(常に残る)。
+	* 形式の版 3: 葉の球は members の**描画の球**(StaticMeshMeshlet の bounds)も包む = ノードの球の外にある平面・寄与の判定で
+	* 枝を捨てても、平らな判定(クラスタの描画の球)で落ちるクラスタしか捨てない(§8.1)。
 	*/
 	struct MeshletHierarchyNode final
 	{
@@ -238,10 +294,11 @@ namespace zen
 		float radius{ 0.0f };
 		float maxParentError{ 0.0f };
 		float minSelfError{ 0.0f }; // 下のクラスタの lodError の最小(これの投影の下限が閾値を超えたら下は全部粗すぎる)
-		uint32_t skip{ 0 };
+		uint32_t firstChild{ 0 };   // 子の先頭(内部ノード。幅優先なので自分より後ろ)
+		uint32_t childCount{ 0 };   // 子の数(葉 = 0)
 		uint32_t memberOffset{ 0 };
 		uint32_t memberCount{ 0 };
-		uint32_t _pad[3]{ 0, 0, 0 };
+		uint32_t _pad[2]{ 0, 0 };
 	};
 	static_assert(sizeof(MeshletHierarchyNode) == 48);
 	/**
@@ -253,9 +310,13 @@ namespace zen
 	{
 		inline constexpr uint32_t kHeaderWords{ 4 };
 		inline constexpr uint32_t kNodeWords{ 12 };
-		inline constexpr uint32_t kFormatVersion{ 2 }; // 2 = 48 B のノード(minSelfError 付き)
+		inline constexpr uint32_t kFormatVersion{ 4 }; // 2 = 48 B のノード(minSelfError 付き)、3 = 葉の球が描画の球も包む(§8)、4 = 子が連続(幅優先)
 		/** 木の数の上限(走査のシェーダが段の生存をグループ共有メモリ 32 語で持つ。DAG は最大 12 段 + 根の葉)。 */
 		inline constexpr uint32_t kMaxTrees{ 32 };
+		/** 木の深さの上限(根 = 0。段ごとの走査の段数 = 深さ + 1 ≤ 15 < シェーダの kHierarchyMaxLevels 16。8 分木なら 8^14 ノード = 実質無制限)。 */
+		inline constexpr uint32_t kMaxDepth{ 14 };
+		/** 子の数の上限(段のカーネルは 8 レーン = 1 件でレーン = 子。超えた子は読まれない = ロード時の検証が拒否する)。 */
+		inline constexpr uint32_t kMaxChildren{ 8 };
 		/** ノード列の先頭(語)。 */
 		[[nodiscard]] constexpr uint32_t NodesWordOffset(const uint32_t levelCount) noexcept
 		{
@@ -265,13 +326,17 @@ namespace zen
 
 	/**
 	* 階層カリングの木(meshlet_hierarchy の詰め方)の不変条件を検証する(ロード時とテスト。MeshletHierarchyCull.md §4):
-	* 大きさ、段の木の範囲、skip が部分木の次を指す、内部ノードの球が子を包み誤差が子の最大以上、葉のメンバーが全クラスタちょうど 1 回。
+	* 大きさ、段の木の範囲、子が自分より後ろに連続して重ならない(全ノードの親がちょうど 1 つ)、内部ノードの球が子を包み誤差が子の最大以上、
+	* 葉のメンバーが全クラスタちょうど 1 回。
 	* cullInfo(クラスタ番号並列。空 = 省く)を渡すと葉とメンバーの対応も見る: 根のクラスタの葉(誤差 = FLT_MAX)のメンバーは
 	* 親が無い、それ以外の葉のメンバーは parentError ≤ 葉の誤差で、parent 球が葉の球に入る(= 葉を捨ててもメンバーは切り口に入らない)。
+	* meshlets(クラスタ番号並列。空 = 省く)を渡すと、葉の球がメンバーの描画の球を包むことも見る(形式の版 3 の契約)。深さは kMaxDepth 以下。
 	* 崩れていれば false と理由(静的な文字列)。
 	*/
 	[[nodiscard]] bool ValidateMeshletHierarchy(Span<const uint32_t> words, uint32_t clusterCount, const char** outReason = nullptr,
-		Span<const MeshletCullInfo> cullInfo = {});
+		Span<const MeshletCullInfo> cullInfo = {}, Span<const StaticMeshMeshlet> meshlets = {});
+	/** 木の最大の深さ(根 = 0。葉だけの森は 0)。検証に通った詰め方を渡すこと(空・壊れた詰め方は 0)。 */
+	[[nodiscard]] uint32_t MeshletHierarchyDepth(Span<const uint32_t> words);
 	/** 木のメンバー(クラスタ番号)を振り直す(ページ化でクラスタの番号が変わるとき。newIndexOfOld[旧] = 新)。 */
 	void RemapMeshletHierarchyMembers(std::vector<uint32_t>& words, Span<const uint32_t> newIndexOfOld);
 
@@ -702,10 +767,175 @@ namespace zen
 	*   (MeshletCookQuality.md §3)。グループの外周(位置の辺)が変わる結果は捨てる(ひび割れを作らない)。集合体の経路には掛けない。
 	*   テストが「簡約が止まったクラスタ」を作るために切る以外は既定のまま。
 	*/
+	/**
+	* BuildMeshlets の診断の 1 段分(MeshletCookQuality.md §12。合否には使わない)。段 0 = LOD0 のクラスタ化(グループは無い = 発行の欄だけ)、
+	* 段 L ≥ 1 = 段 L−1 のクラスタをグループ化して簡約し、段 L のクラスタを発行した結果。全サブメッシュの和(サブメッシュごとに別の DAG を積むが、
+	* 表は段で足す)。三角形の欄(入力 … 最終)は「簡約を試みたグループ」(三角形 4 枚以上)の和(集合体の経路の扱いは下の注記)。
+	* 恒等式(テスト `MeshletCookTest.DagLevelDiagnosticsMatchCookOutput` が確かめる): Σ clusters = クラスタ数、[0].clusters = LOD0 の数、
+	* クラスタ数 − Σ clustersParented = 根の数、Σ groupsProgressed = dagGroups の数、inputClusters = clustersParented + clustersCarried + clustersUngroupable、
+	* Σ lodSphereToChildHistogram = Σ lodSphereToExtentHistogram = groupsProgressed、箱の下端 × 件数 ≤ 比の和 ≤ 上端 × 件数。
+	* lodSphereToChildHistogram[0](比 < 1)は親球が子球を包むので原理的には空だが、float の球計算の丸めで 1 ulp 下回る余地はある
+	* (MeshletCookQuality.md §12.4。テストは決定的な合成の格子で 0 を見る。実アセットでも 0 件 = §12.4)。
+	* 集合体(aggregateGeometry)の経路は目標 / 部品の削除 / sloppy を持たないので targetTriangles は足さず、simplified / pruned / final の
+	* 3 欄に同じ最終の三角形数を入れる(入力 ≥ 簡約後 ≥ 削除後 ≥ 最終 の並びを保つため。集合体と通常の経路を同じ段で混ぜて読まない)。
+	*/
+	struct MeshletBuildLevelDiagnostics final
+	{
+		/** 三角形数 / 一意頂点数のヒストグラムの箱(16 刻み。最後の箱は上限 128 を含む)。 */
+		static constexpr uint32_t kHistogramBins{ 8 };
+		static constexpr uint32_t kHistogramBinWidth{ kMeshletMaxTriangles / kHistogramBins };
+		/**
+		* LOD 球の肥大の比(VeniceGpuGapPlan.md §4 P0(1))のヒストグラムの箱。箱 b = kLodSphereRatioLowerEdges[b] ≤ 比 < kLodSphereRatioLowerEdges[b+1]
+		* (最後の箱は上限なし)。箱 0 = 比 < 1(「親球 ÷ 子球」は単調性から入らない。「÷ 広がり」は丸い形状で入る)、残りの 6 箱が 1.0〜1.25 / 1.25〜1.5 /
+		* 1.5〜2 / 2〜3 / 3〜5 / 5+ の対数的な刻み。
+		*/
+		static constexpr uint32_t kLodSphereRatioBins{ 7 };
+		static constexpr float kLodSphereRatioLowerEdges[kLodSphereRatioBins]{ 0.0f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 5.0f };
+		/**
+		* 比 → 箱の index。有限でない比(+∞ = 分母 0、NaN = 入力に NaN がある場合)は最後の箱(5+)= lodSphereTo*Degenerate と同じ集合。
+		* constexpr にしない: constexpr + `x != x` の判定では MSVC(Debug)で NaN が箱 0 になった(定数評価の NaN 比較が偽になる、と推定。
+		* テスト LodSphereRatioBinBoundaries が検出)。std::isnan は /fp:precise(既定)で正しい。
+		*/
+		[[nodiscard]] static uint32_t LodSphereRatioBin(const float ratio)
+		{
+			if (std::isnan(ratio))
+			{
+				return kLodSphereRatioBins - 1;
+			}
+			uint32_t bin{ 0 };
+			for (uint32_t b = 1; b < kLodSphereRatioBins; ++b)
+			{
+				bin = ratio >= kLodSphereRatioLowerEdges[b] ? b : bin;
+			}
+			return bin;
+		}
+		/**
+		* 発行したクラスタ(葉)の停止理由の境目: 三角形 ≥ kTriangleBoundMinTriangles = 三角形律速、そうでなく一意頂点 ≥ kVertexBoundMinVertices =
+		* 頂点律速(あと 1 枚足すと最大 3 頂点増えて 128 を超えうる)、どちらでもない = 端数(入力が尽きた / 隣接が無く育てられなかった)。
+		*/
+		static constexpr uint32_t kTriangleBoundMinTriangles{ kMeshletMaxTriangles * 7 / 8 };
+		static constexpr uint32_t kVertexBoundMinVertices{ kMeshletMaxVertices - 3 };
+
+		//--- グループ化(段 ≥ 1)---
+		uint64_t inputClusters{ 0 };          // この段に入ったクラスタ(前の段の発行 + 持ち越し)
+		uint64_t clustersUngroupable{ 0 };    // 分割で全部が単独になり、この段で根に確定したクラスタ(グループは数えない)
+		uint64_t groups{ 0 };                 // グループ数(分割の結果)
+		uint64_t groupsProgressed{ 0 };       // 親を作れたグループ(= dagGroups に記録される)
+		uint64_t groupsCarriedTooSmall{ 0 };  // 三角形 4 枚未満で持ち越したグループ
+		uint64_t groupsCarriedNoProgress{ 0 }; // 簡約が進まず持ち越したグループ
+		uint64_t groupsCarriedEmptyEmit{ 0 }; // 簡約が退化してクラスタを生めず持ち越したグループ
+		uint64_t clustersParented{ 0 };       // 親が付いたクラスタ(groupsProgressed の members)
+		uint64_t clustersCarried{ 0 };        // 次の段へ持ち越したクラスタ
+		//--- 三角形(簡約を試みたグループの和)---
+		uint64_t inputTriangles{ 0 };
+		uint64_t targetTriangles{ 0 };        // 目標(入力 × 1/2)
+		uint64_t simplifiedTriangles{ 0 };    // 通常簡約の直後
+		uint64_t prunedTriangles{ 0 };        // 自由な部品の削除の後
+		uint64_t finalTriangles{ 0 };         // sloppy 退避の後(= 簡約の最終。持ち越したグループの分も含む)
+		uint64_t carriedTriangles{ 0 };       // 持ち越したグループの入力三角形(理由を問わず)
+		uint64_t groupsPruned{ 0 };           // 部品を消したグループ
+		uint64_t groupsSloppyAdopted{ 0 };    // sloppy の結果を採用したグループ
+		//--- 一意位置(この段のクラスタが参照する位置の代表)。Lock の内訳は 1 位置 1 欄(サブメッシュ境界 > グループ境界)。継ぎ目は固定ではないので
+		//    Lock の内訳とは独立に数える(MeshletBoundaryPricing.md D13-1)---
+		uint64_t uniquePositions{ 0 };
+		uint64_t lockedSubmeshBorder{ 0 };    // サブメッシュ境界(全段で Lock。テスト専用の固定 pinnedVertexLock もここに入る)
+		uint64_t lockedGroupBorder{ 0 };      // この段のグループ境界(Lock)
+		uint64_t seamPositions{ 0 };          // 継ぎ目 = 複製間で UV0 / 色 / UV1 が違う位置(固定ではない。Lock の内訳と重なりうる)
+		//--- 段の誤差 stepError を決めた項(親を作れたグループ。§1 の式 max(min(max(簡約, sloppy × 2), 辺の上限), 部品, 不連続線のずれ))---
+		uint64_t stepErrorFromSimplify{ 0 };  // 通常簡約の返り値がそのまま
+		uint64_t stepErrorFromSloppy{ 0 };    // sloppy の誤差(× 2)が簡約の返り値を上回った
+		uint64_t stepErrorEdgeCapped{ 0 };    // 辺の長さの上限で頭打ち
+		uint64_t stepErrorFromPrune{ 0 };     // 消した部品の半径が下限として勝った
+		uint64_t stepErrorFromDiscontinuity{ 0 }; // 不連続線のずれ(D2')が下限として勝った
+		uint64_t stepErrorOther{ 0 };         // 集合体の経路 / 位置の標本距離(実験の定数)
+		double stepErrorSum{ 0.0 };           // 平均 = stepErrorSum / groupsProgressed
+		float stepErrorMax{ 0.0f };
+		float groupErrorMax{ 0.0f };          // 累積(子の最大 + stepError)の最大
+		//--- LOD 球の肥大(親を作れたグループ。グループ球 = 子の LOD 球を包む球 = 発行するクラスタの LOD 球。VeniceGpuGapPlan.md §4 P0(1))---
+		uint64_t lodSphereToChildHistogram[kLodSphereRatioBins]{};  // グループ球の半径 ÷ メンバー(子)の LOD 球の最大半径
+		uint64_t lodSphereToExtentHistogram[kLodSphereRatioBins]{}; // グループ球の半径 ÷ (グループの入力三角形の AABB の対角 ÷ 2)
+		double lodSphereToChildSum{ 0.0 };    // 有限の比の和(平均 = ÷ (groupsProgressed − *Degenerate))。有限でない比は箱(5+)と下の件数に入れる
+		double lodSphereToExtentSum{ 0.0 };
+		uint64_t lodSphereToChildDegenerate{ 0 };  // 比が有限でないグループ(+∞ = 子球の最大半径が 0 でグループ球の半径 > 0、NaN = 入力に NaN)。箱 5+ に含まれる
+		uint64_t lodSphereToExtentDegenerate{ 0 }; // 同(+∞ = AABB の対角が 0)
+		//--- 発行したクラスタ(段 0 = LOD0)---
+		uint64_t clusters{ 0 };
+		uint64_t emittedTriangles{ 0 };
+		uint64_t emittedVertices{ 0 };        // 一意頂点数の和(平均 = emittedVertices / clusters)
+		uint64_t triangleHistogram[kHistogramBins]{};
+		uint64_t vertexHistogram[kHistogramBins]{};
+		uint64_t clustersTriangleBound{ 0 };  // 三角形律速
+		uint64_t clustersVertexBound{ 0 };    // 頂点律速
+		uint64_t clustersPartial{ 0 };        // 端数
+	};
+
+	/** BuildMeshlets の診断(合否には使わない。MeshletBuildOptions::diagnostics に渡すと足し込まれる。既定の nullptr では一切数えない)。 */
+	struct MeshletBuildDiagnostics final
+	{
+		/** 前の段のグループ境界だった頂点(位置の代表)のうち、この段のクラスタが参照したもの / そのうちこの段のグループの内側に入ったもの(全段の和)。 */
+		uint64_t previousBorderVertices{ 0 };
+		uint64_t releasedBorderVertices{ 0 };
+		uint32_t dagLevels{ 0 }; // 積んだ段の数の最大(サブメッシュ間)
+		/** 段ごとの表(index = 段。[0] = LOD0、[L] = 段 L。足し込んだ段まで伸びる。MeshletCookQuality.md §12)。 */
+		std::vector<MeshletBuildLevelDiagnostics> levels{};
+		/** 段 level の行(無ければそこまで伸ばす)。 */
+		[[nodiscard]] MeshletBuildLevelDiagnostics& Level(const uint32_t level)
+		{
+			if (levels.size() <= level)
+			{
+				levels.resize(static_cast<size_t>(level) + 1);
+			}
+			return levels[level];
+		}
+	};
+	/**
+	* 診断を足し込む(複数メッシュの合計。段の表は段ごとに足し、最大値の欄は最大を取る、dagLevels は最大)。
+	* 欄を足したらここにも足す(テスト `MeshletCookTest.AccumulateMeshletBuildDiagnosticsCoversEveryField` が全バイトで漏れを見る)。
+	*/
+	void AccumulateMeshletBuildDiagnostics(MeshletBuildDiagnostics& into, const MeshletBuildDiagnostics& from);
+
+	/**
+	* クラスタ分割の方式(MeshletCookQuality.md §10)。Default = BuildMeshlets.cpp の定数(kClusterSpatial)に従う = cook の既定。
+	* 診断の A/B(§12 の `MeshletCookedAssetAudit.DISABLED_DagLevelStatistics*`)がこれで従来 / 空間分割を並べる。cook 形式は変わらない。
+	*/
+	enum class MeshletClusterPartitioning : uint8_t
+	{
+		Default,
+		Greedy,  // meshopt_buildMeshlets(球とコーン。今の既定)
+		Spatial, // meshopt_buildMeshletsSpatial(軸平行の再帰二分割。最小 112 三角形・fill 1.0)
+	};
+
 	struct MeshletBuildOptions final
 	{
 		bool aggregateGeometry{ false };
 		bool sloppyFallback{ true };
+		/**
+		* グループ化の重み(MeshletCookQuality.md §11): 前の段のグループ境界だった頂点を共有する隣接の重み = 1 + これ(通常の共有頂点は 1)。
+		* 0 = 従来(meshopt_partitionClusters と同じ重み)。groupMinSharedVertices 未満しか共有しない隣接(角で触れるだけ)は相手にしない(0 = 切らない)。
+		* 既定は両方 0(従来): Venice では境界の解放が 62% → 73% に増えても根・三角形・差分画素は変わらないか少し悪い(§11.3)。実験用の opt-in。
+		*/
+		uint32_t groupLockedBorderWeight{ 0 };
+		uint32_t groupMinSharedVertices{ 0 };
+		/** 診断の出力先(null 可)。 */
+		MeshletBuildDiagnostics* diagnostics{ nullptr };
+		/**
+		* 通常簡約を属性込み QEM + 最適配置(QuadricSimplify)で行う(MeshletCookQuality.md §8)。既定 false = meshoptimizer(既存の頂点へ潰すだけ)。
+		* Venice c01 では同じ三角形数で画質が meshoptimizer に届かなかった(§8 の表)ので実験用の opt-in。
+		*/
+		bool quadricSimplify{ false };
+		/**
+		* 属性の重みをグループの平均辺長に対する比率として掛ける(尺度不変。MeshletCookQuality.md §9 の 2)。false = 絶対単位(m)の重み。
+		* テストが絶対単位の重みの前提(辺の長さの上限が効く入力)を見るときだけ切る。
+		*/
+		bool scaleInvariantWeights{ true };
+		/** クラスタ分割の方式(全段)。既定 Default = BuildMeshlets.cpp の定数に従う。診断の A/B 以外では変えない。 */
+		MeshletClusterPartitioning clusterPartitioning{ MeshletClusterPartitioning::Default };
+		/**
+		* テスト専用の固定(MeshletBoundaryPricing.md §4.1 の 5): 頂点ごとの meshopt_SimplifyVertex_Lock ビット(mesh.vertices と同じ長さ。短ければ
+		* 残りは 0)。全段の lock の初期値に OR する = その頂点は簡約・部品の削除・sloppy で動かない。「簡約が止まる領域」をテストが決定的に作るための入口で、
+		* cook ホストは渡さない(継ぎ目は固定しない = D1)。診断では lockedSubmeshBorder に数える。
+		*/
+		std::span<const unsigned char> pinnedVertexLock{};
 	};
 	void BuildMeshlets(RenderMeshData& mesh, const MeshletBuildOptions& options);
 

@@ -92,6 +92,11 @@ namespace zen
 
 		if (_framesAccumulated >= interval)
 		{
+			// シーンのバケット構成(スロット共通。VisBufferRaster の全数再起動の本数 = 1 + twoSided + masked。
+			// Docs/Design/VeniceGpuGapPlan.md §3 C2-a: 空グループの単価を測る前に本数 K を確定する)。
+			ZEN_LOG(LogMeshletStats, Info,
+				u8"[MeshletStats] buckets: live {Live} masked {Masked} twoSided {TwoSided}",
+				_liveBucketCount, _maskedBucketCount, _hasTwoSidedBuckets ? 1u : 0u);
 			for (uint32_t slot{ 0 }; slot < kSlotCount; ++slot)
 			{
 				if (_samples[slot] == 0)
@@ -127,6 +132,10 @@ namespace zen
 		}
 		const uint32_t ring{ static_cast<uint32_t>(_frameIndex % rhi::MaxFramesInFlight) };
 		_writtenMask[ring] |= 1u << static_cast<uint32_t>(slot);
+		// バケット構成はログ(BeginFrame)で出す。同じフレームの全スロットで同じ scene = 最後の値で足りる。
+		_liveBucketCount = scene.LiveBucketCount();
+		_maskedBucketCount = scene.MaskedBucketCount();
+		_hasTwoSidedBuckets = scene.HasTwoSidedBuckets();
 
 		rhi::BufferDesc statsDesc{};
 		statsDesc.sizeInBytes = kSlotBytes;

@@ -844,7 +844,7 @@ namespace zen
 	}
 
 	bool ValidateMeshletHierarchy(const Span<const uint32_t> words, const uint32_t clusterCount, const char** outReason,
-		const Span<const MeshletCullInfo> cullInfo)
+		const Span<const MeshletCullInfo> cullInfo, const Span<const StaticMeshMeshlet> meshlets)
 	{
 		const auto fail = [outReason](const char* reason)
 		{
@@ -887,7 +887,7 @@ namespace zen
 		{
 			const uint32_t begin{ words[kHeaderWords + level] };
 			const uint32_t end{ words[kHeaderWords + level + 1] };
-			if (begin >= end || end > nodeCount || (level == 0 && begin != 0) || nodes[begin].skip != end)
+			if (begin >= end || end > nodeCount || (level == 0 && begin != 0))
 			{
 				return fail("段の木の範囲が合わない");
 			}
@@ -900,12 +900,61 @@ namespace zen
 		{
 			return fail("カリング情報の数がクラスタ数と違う");
 		}
-		// 先に全ノードの skip が前へ進み範囲内であることを確かめる(子を skip で辿る下のループが必ず終わる)。
-		for (uint32_t i = 0; i < nodeCount; ++i)
+		if (!meshlets.empty() && meshlets.size() != clusterCount)
 		{
-			if (nodes[i].skip <= i || nodes[i].skip > nodeCount)
+			return fail("クラスタの数が合わない");
+		}
+		// 子は自分より後ろに連続し、どのノードの親もちょうど 1 つ(木の根は段の表のもの)。深さ(根 = 0)は段ごとの走査の段数になる
+		// (MeshletHierarchyCull.md §8.1)= 幅優先で親から伝える。
+		{
+			std::vector<uint32_t> parentCount(nodeCount, 0u);
+			std::vector<uint32_t> depth(nodeCount, 0u);
+			for (uint32_t i = 0; i < nodeCount; ++i)
 			{
-				return fail("ノードの skip が前へ進まない・範囲外");
+				const MeshletHierarchyNode& node{ nodes[i] };
+				if (node.childCount == 0)
+				{
+					continue;
+				}
+				if (node.firstChild <= i || uint64_t{ node.firstChild } + node.childCount > nodeCount)
+				{
+					return fail("子の範囲が前へ進まない・範囲外");
+				}
+				if (node.childCount > kMaxChildren)
+				{
+					return fail("子の数が上限(段のカーネルのレーン数)を超える");
+				}
+				for (uint32_t c = node.firstChild; c < node.firstChild + node.childCount; ++c)
+				{
+					if (parentCount[c]++ != 0)
+					{
+						return fail("親が 2 つあるノード");
+					}
+					depth[c] = depth[i] + 1;
+					if (depth[c] > kMaxDepth)
+					{
+						return fail("木が深すぎる(段ごとの走査の段数の上限)");
+					}
+				}
+			}
+			for (uint32_t level = 0; level < levelCount; ++level)
+			{
+				if (parentCount[words[kHeaderWords + level]] != 0)
+				{
+					return fail("段の木の根に親がある");
+				}
+			}
+			for (uint32_t i = 0; i < nodeCount; ++i)
+			{
+				bool isRoot{ false };
+				for (uint32_t level = 0; level < levelCount && !isRoot; ++level)
+				{
+					isRoot = words[kHeaderWords + level] == i;
+				}
+				if (!isRoot && parentCount[i] == 0)
+				{
+					return fail("親の無いノード(根でない)");
+				}
 			}
 		}
 		for (uint32_t i = 0; i < nodeCount; ++i)
@@ -917,7 +966,7 @@ namespace zen
 			}
 			if (node.memberCount > 0)
 			{
-				if (node.skip != i + 1 || uint64_t{ node.memberOffset } + node.memberCount > memberCount)
+				if (node.childCount != 0 || uint64_t{ node.memberOffset } + node.memberCount > memberCount)
 				{
 					return fail("葉が不正");
 				}
@@ -929,6 +978,18 @@ namespace zen
 						return fail("メンバーが範囲外か重複");
 					}
 					seen[cluster] = 1;
+					if (!meshlets.empty())
+					{
+						// 形式の版 3: 葉の球は描画の球も包む(ノード単位の視錐台・寄与の刈り込みの前提。§8.1)。
+						const StaticMeshMeshlet& m{ meshlets[cluster] };
+						const double bx{ static_cast<double>(m.center[0]) - node.center[0] };
+						const double by{ static_cast<double>(m.center[1]) - node.center[1] };
+						const double bz{ static_cast<double>(m.center[2]) - node.center[2] };
+						if (std::sqrt(bx * bx + by * by + bz * bz) + m.radius > static_cast<double>(node.radius) * (1.0 + 1.0e-6) + 1.0e-6)
+						{
+							return fail("葉の球がメンバーの描画の球を包まない");
+						}
+					}
 					if (!cullInfo.empty())
 					{
 						const MeshletCullInfo& info{ cullInfo[cluster] };
@@ -964,19 +1025,19 @@ namespace zen
 				}
 				continue;
 			}
-			// 内部ノード: 子 = i+1 から skip で辿る部分木の根たち。球は子を包み、誤差は子の最大以上。
-			if (node.skip == i + 1)
+			// 内部ノード: 子 = [firstChild, firstChild + childCount)。球は子を包み、誤差は子の最大以上。
+			if (node.childCount == 0)
 			{
 				return fail("子の無い内部ノード");
 			}
-			for (uint32_t child = i + 1; child < node.skip; child = nodes[child].skip)
+			for (uint32_t child = node.firstChild; child < node.firstChild + node.childCount; ++child)
 			{
 				const MeshletHierarchyNode& c{ nodes[child] };
 				const double dx{ static_cast<double>(c.center[0]) - node.center[0] };
 				const double dy{ static_cast<double>(c.center[1]) - node.center[1] };
 				const double dz{ static_cast<double>(c.center[2]) - node.center[2] };
 				if (std::sqrt(dx * dx + dy * dy + dz * dz) + c.radius > static_cast<double>(node.radius) * (1.0 + 1.0e-6) + 1.0e-6
-					|| c.maxParentError > node.maxParentError || c.minSelfError < node.minSelfError || c.skip > node.skip)
+					|| c.maxParentError > node.maxParentError || c.minSelfError < node.minSelfError)
 				{
 					return fail("内部ノードが子を包まない・誤差が子より小さい");
 				}
@@ -990,6 +1051,40 @@ namespace zen
 			}
 		}
 		return true;
+	}
+
+	uint32_t MeshletHierarchyDepth(const Span<const uint32_t> words)
+	{
+		using namespace meshlet_hierarchy;
+		if (words.size() < kHeaderWords)
+		{
+			return 0;
+		}
+		const uint32_t levelCount{ words[0] };
+		const uint32_t nodeCount{ words[1] };
+		const uint64_t nodesOffset{ NodesWordOffset(levelCount) };
+		if (nodesOffset + uint64_t{ nodeCount } * kNodeWords > words.size())
+		{
+			return 0;
+		}
+		const auto* nodes{ reinterpret_cast<const MeshletHierarchyNode*>(words.data() + nodesOffset) };
+		// 幅優先の番号なので、親から子へ深さを伝えるだけでよい(子は親より後ろ)。
+		std::vector<uint32_t> depth(nodeCount, 0u);
+		uint32_t result{ 0 };
+		for (uint32_t i = 0; i < nodeCount; ++i)
+		{
+			const MeshletHierarchyNode& node{ nodes[i] };
+			if (node.childCount == 0 || node.firstChild <= i || uint64_t{ node.firstChild } + node.childCount > nodeCount)
+			{
+				continue; // 葉(壊れた詰め方は検証が弾く)
+			}
+			for (uint32_t c = node.firstChild; c < node.firstChild + node.childCount; ++c)
+			{
+				depth[c] = depth[i] + 1;
+				result = (std::max)(result, depth[c]);
+			}
+		}
+		return result;
 	}
 
 	void RemapMeshletHierarchyMembers(std::vector<uint32_t>& words, const Span<const uint32_t> newIndexOfOld)
@@ -1509,8 +1604,16 @@ namespace zen
 					cullInfo = Span<const MeshletCullInfo>{ reinterpret_cast<const MeshletCullInfo*>(
 						view.streaming.rootBlock.data() + view.streaming.root.cullInfoOffset), clusterCount };
 				}
+				// 描画の球(クラスタヘッダ): 非ページ化は meshlets、ページ化は根ブロックの先頭(全クラスタのヘッダ)。
+				Span<const StaticMeshMeshlet> meshlets{ paged ? Span<const StaticMeshMeshlet>{} : view.meshlets };
+				if (paged && uint64_t{ view.streaming.root.meshletViewOffset } + uint64_t{ clusterCount } * sizeof(StaticMeshMeshlet)
+					<= view.streaming.rootBlock.size())
+				{
+					meshlets = Span<const StaticMeshMeshlet>{ reinterpret_cast<const StaticMeshMeshlet*>(
+						view.streaming.rootBlock.data() + view.streaming.root.meshletViewOffset), clusterCount };
+				}
 				const char* reason{ nullptr };
-				if (!ValidateMeshletHierarchy(view.meshletHierarchy, clusterCount, &reason, cullInfo))
+				if (!ValidateMeshletHierarchy(view.meshletHierarchy, clusterCount, &reason, cullInfo, meshlets))
 				{
 					ZEN_LOG(LogMeshCook, Error, u8"{}: 階層カリングの木が壊れている({})。木なしで描く", path, reason);
 					view.meshletHierarchy = {};
@@ -1576,6 +1679,10 @@ namespace zen
 		}
 		const RenderMeshView& view{ loaded.view };
 		outMesh.vertices.assign(view.vertices.begin(), view.vertices.end());
+		// 追加の頂点属性(頂点カラー / UV1)も複製する: 落とすと cook し直し(テストの計測)で継ぎ目の判定と属性誤差が元と変わり、
+		// 描画(StaticMeshRenderResource)でも属性が無いメッシュとして積まれる。
+		outMesh.vertexAttributes.assign(view.vertexAttributes.begin(), view.vertexAttributes.end());
+		outMesh.vertexAttributeFlags = view.vertexAttributes.empty() ? 0u : view.vertexAttributeFlags;
 		outMesh.indices.assign(view.indices.begin(), view.indices.end());
 		outMesh.subMeshes.assign(view.subMeshes.begin(), view.subMeshes.end());
 		outMesh.boundsMin = view.boundsMin;

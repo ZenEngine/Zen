@@ -315,6 +315,30 @@ namespace zen
 			}
 			return false;
 		}
+		/**
+		* 生存バケットのうち masked ラスタ PSO が有効なものの数 = VisBufferRaster が opaque の起動に加えて出すバケット毎の
+		* DispatchMeshIndirect の本数(VisBufferPass::CollectMaskedBuckets と同じ条件)。stats.Meshlet のログ用。描画側は
+		* HasMaskedBuckets / MaskedRasterBuckets を使う。
+		*/
+		[[nodiscard]] uint32_t MaskedBucketCount() const noexcept
+		{
+			uint32_t count{ 0 };
+			for (size_t i = 0; i < _maskedRasterBuckets.size(); ++i)
+			{
+				count += (_bucketRefCounts[i] > 0 && _maskedRasterBuckets[i].IsValid()) ? 1u : 0u;
+			}
+			return count;
+		}
+		/** 生存バケット(参照 > 0)の数。stats.Meshlet のログ用(masked の数を全体に対して読むため)。 */
+		[[nodiscard]] uint32_t LiveBucketCount() const noexcept
+		{
+			uint32_t count{ 0 };
+			for (const uint32_t refCount : _bucketRefCounts)
+			{
+				count += refCount > 0 ? 1u : 0u;
+			}
+			return count;
+		}
 		/** 生存バケットに TwoSided が 1 つでもあるか(Foliage.md M1。false なら cull None の別 dispatch を出さない)。 */
 		[[nodiscard]] bool HasTwoSidedBuckets() const noexcept
 		{
@@ -338,6 +362,12 @@ namespace zen
 		* 超える要求自体を拒否し、CPU インスタンスの合計が超えた場合は公開値だけを丸める(警告は 1 回)。
 		*/
 		static constexpr uint32_t kMaxVisibleMeshletCapacity{ 1u << 23 };
+
+		/**
+		* 登録されたメッシュの階層カリングの木の最大の深さ(根 = 0)。段ごとの走査(MeshletHierarchyCull.md §8.1)が積む段数 = これ + 1。
+		* 単調に増える(メッシュを外しても下げない。段が余るだけで結果は変わらない)。
+		*/
+		[[nodiscard]] uint32_t MaxHierarchyDepth() const noexcept { return _maxHierarchyDepth; }
 
 		/** 可視リスト/args の容量(生存インスタンスの予約数合計。差分で増減。kMaxVisibleMeshletCapacity で頭打ち)。 */
 		[[nodiscard]] uint32_t VisibleMeshletCapacity() const noexcept
@@ -449,5 +479,6 @@ namespace zen
 		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)
 		uint64_t _reservedMeshletTotal{ 0 }; // 生存スロットの予約数合計(桁あふれしないよう 64bit)
 		bool _capacityWarned{ false };
+		uint32_t _maxHierarchyDepth{ 0 }; // 登録されたメッシュの木の最大の深さ(単調増加)
 	};
 }
