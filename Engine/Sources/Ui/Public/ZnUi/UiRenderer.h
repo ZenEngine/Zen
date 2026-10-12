@@ -7,6 +7,7 @@
 #include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
 #include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h> // LatestGpuFrameMs をインラインで引くため(完全型が要る)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Vector2.h>
 #include <ZnUiCore/Text/UiFontAtlas.h>
@@ -28,7 +29,6 @@ namespace zen
 	class TaskSystem;
 	class UiWindow;
 	class RenderGraphResourcePool;
-	class RenderGraphProfiler;
 	class ImGuiRenderer;
 	class ConsoleWindow;
 	class RenderGraphDebugWindow;
@@ -165,6 +165,14 @@ namespace zen
 			_blockedSeconds = 0.0;
 			return seconds;
 		}
+
+		/**
+		* 直近に回収できた描画フレームの GPU 壁時計(ms。graphics キューの先頭→末尾のタイムスタンプ差 =
+		* RenderGraphProfiler::GetLatestGpuFrameMs)。回収は BeginFrame(UiApplication::Tick の中)で行うので、
+		* Tick の後に読むと「このフレームで回収した値」になる。0 = このフレームで回収できたものが無い
+		* (MaxFramesInFlight 前の計測が無い・描画していない)。stats.FramePhases の [GpuFrame] 行用。
+		*/
+		[[nodiscard]] double LatestGpuFrameMs() const { return _profiler ? _profiler->GetLatestGpuFrameMs() : 0.0; }
 
 		/** ヘッドレス viewport capture の結果(ピクセルはパイプライン最終出力 B8G8R8A8_Unorm・行は rowPitch 詰め)。 */
 		struct ViewportCaptureResult final

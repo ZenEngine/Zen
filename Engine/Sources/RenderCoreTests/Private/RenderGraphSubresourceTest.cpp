@@ -502,6 +502,38 @@ namespace zen::test
 			return desc;
 		}
 
+		// アクセストークンの有効 = 添字と生成元グラフの世代の両方が入っている(builder.Read/Write が作ったもの)。
+		// 添字だけの手作りトークンは無効(registry 解決の世代照合まで素通りさせない)。
+		TEST_F(RenderGraphSubresourceTest, BufferAccessTokenNeedsIndexAndGeneration)
+		{
+			EXPECT_FALSE(RGBufferReadAccess{}.IsValid());
+			EXPECT_FALSE((RGBufferReadAccess{ .bufferIndex = 0 }.IsValid()));
+			EXPECT_FALSE((RGBufferWriteAccess{ .bufferIndex = 0 }.IsValid()));
+			EXPECT_FALSE((RGBufferReadAccess{ .graphGeneration = 1 }.IsValid()));
+
+			RenderGraph graph{ Device(), Pool() };
+			const RGBufferHandle buffer{ graph.CreateBuffer(u8"TokenBuf", UavBufferDesc(u8"TokenBuf")) };
+			RGBufferReadAccess read{};
+			RGBufferWriteAccess write{};
+			graph.AddComputePass<int>(u8"TokenWrite",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					write = builder.Write(buffer, rhi::PipelineAccess::UavCompute);
+					builder.SideEffect();
+				}, kNoopExecute);
+			graph.AddComputePass<int>(u8"TokenRead",
+				[&](ComputePassBuilder& builder, int&)
+				{
+					read = builder.Read(buffer, rhi::PipelineAccess::SrvCompute);
+					builder.SideEffect();
+				}, kNoopExecute);
+			EXPECT_TRUE(write.IsValid());
+			EXPECT_TRUE(read.IsValid());
+			EXPECT_EQ(read.bufferIndex, 0u); // 添字 0 は有効(無効は 0xFFFF)
+			EXPECT_NE(read.graphGeneration, RGBufferReadAccess::InvalidGeneration);
+			EXPECT_EQ(read.graphGeneration, write.graphGeneration);
+		}
+
 		TEST_F(RenderGraphSubresourceTest, BufferReadWriteSamePassIsValidationError)
 		{
 			RenderGraph graph{ Device(), Pool() };

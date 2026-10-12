@@ -5,12 +5,14 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h> // r.RenderGraph.WaitAtDependency を一時的に変える
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h>
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 // RenderGraph の部分領域コピーパス(RenderGraphCopy.h)と GpuUploadManager の部分領域アップロードを
@@ -359,5 +361,208 @@ namespace zen::test
 		{
 			Device().DestroyBuffer(buffer);
 		}
+	}
+
+	namespace
+	{
+		/** r.RenderGraph.WaitAtDependency をテストの間だけ変える(終了時に値と優先度を戻す)。 */
+		class ScopedWaitAtDependencyCvar final
+		{
+		public:
+			explicit ScopedWaitAtDependencyCvar(const char8_t* value)
+				: _cvar{ ConsoleRegistry::Get().FindCVar(u8"r.RenderGraph.WaitAtDependency") }
+			{
+				EXPECT_NE(_cvar, nullptr) << "r.RenderGraph.WaitAtDependency が登録されていない";
+				if (_cvar != nullptr)
+				{
+					_saved = _cvar->CaptureState();
+					EXPECT_TRUE(_cvar->SetFromString(value, CVarSetBy::Console));
+				}
+			}
+			~ScopedWaitAtDependencyCvar()
+			{
+				if (_cvar != nullptr)
+				{
+					(void)_cvar->RestoreState(_saved);
+				}
+			}
+			ScopedWaitAtDependencyCvar(const ScopedWaitAtDependencyCvar&) = delete;
+			ScopedWaitAtDependencyCvar& operator=(const ScopedWaitAtDependencyCvar&) = delete;
+		private:
+			ICVar* _cvar{ nullptr };
+			CVarState _saved{};
+		};
+
+		/** 提出列の期待値(バッチの提出・待ちだけ。エピローグ・合流の batchIndex = 0xFFFF は除く)。 */
+		struct ExpectedExecuteEvent final
+		{
+			RenderGraph::ExecuteEvent::Kind kind{ RenderGraph::ExecuteEvent::Kind::Submit };
+			uint16_t batchIndex{ 0 };
+			uint16_t firstPassOffset{ 0 }; // Submit のみ
+			uint16_t passCount{ 0 };       // Submit のみ
+			uint16_t waitBatch{ 0xFFFF };  // WaitGpu のみ
+		};
+
+		[[nodiscard]] ExpectedExecuteEvent ExpectSubmit(const uint16_t batchIndex, const uint16_t firstPassOffset, const uint16_t passCount)
+		{
+			return ExpectedExecuteEvent{ .kind = RenderGraph::ExecuteEvent::Kind::Submit, .batchIndex = batchIndex,
+				.firstPassOffset = firstPassOffset, .passCount = passCount };
+		}
+
+		[[nodiscard]] ExpectedExecuteEvent ExpectWaitGpu(const uint16_t batchIndex, const uint16_t waitBatch)
+		{
+			return ExpectedExecuteEvent{ .kind = RenderGraph::ExecuteEvent::Kind::WaitGpu, .batchIndex = batchIndex, .waitBatch = waitBatch };
+		}
+
+		[[nodiscard]] std::string DescribeExecuteEvent(const RenderGraph::ExecuteEvent& event)
+		{
+			return event.kind == RenderGraph::ExecuteEvent::Kind::Submit
+				? "Submit(batch " + std::to_string(event.batchIndex) + ", passes [" + std::to_string(event.firstPassOffset) + ", +"
+					+ std::to_string(event.passCount) + "))"
+				: "WaitGpu(batch " + std::to_string(event.batchIndex) + " <- batch " + std::to_string(event.waitBatch) + ")";
+		}
+
+		/** バッチの提出・待ちの列が期待どおりか(順序も見る)。 */
+		void ExpectBatchExecuteEvents(const RenderGraph& graph, const std::vector<ExpectedExecuteEvent>& expected, const char* label)
+		{
+			std::vector<RenderGraph::ExecuteEvent> actual{};
+			std::string actualText{};
+			for (const RenderGraph::ExecuteEvent& event : graph.DebugExecuteEvents())
+			{
+				if (event.batchIndex == 0xFFFF)
+				{
+					continue; // エピローグ・合流
+				}
+				actual.push_back(event);
+				actualText += "  " + DescribeExecuteEvent(event) + "\n";
+			}
+			ASSERT_EQ(actual.size(), expected.size()) << label << ": 提出列が違う:\n" << actualText;
+			for (size_t i{ 0 }; i < expected.size(); ++i)
+			{
+				EXPECT_EQ(actual[i].kind, expected[i].kind) << label << " [" << i << "]:\n" << actualText;
+				EXPECT_EQ(actual[i].batchIndex, expected[i].batchIndex) << label << " [" << i << "]:\n" << actualText;
+				if (expected[i].kind == RenderGraph::ExecuteEvent::Kind::Submit)
+				{
+					EXPECT_EQ(actual[i].firstPassOffset, expected[i].firstPassOffset) << label << " [" << i << "]:\n" << actualText;
+					EXPECT_EQ(actual[i].passCount, expected[i].passCount) << label << " [" << i << "]:\n" << actualText;
+				}
+				else
+				{
+					EXPECT_EQ(actual[i].waitBatch, expected[i].waitBatch) << label << " [" << i << "]:\n" << actualText;
+				}
+			}
+		}
+	}
+
+	// 待ち点で提出が分かれる(Docs/Design/RenderGraphQueueWaitPoints.md §2.3)ことを、実機の提出・待ちの列(DebugExecuteEvents)で確かめる:
+	//   graphics A(gSrc → gDst)→ async compute C(gDst → cDst)→ graphics B(bSrc → bDst。独立)→ graphics D(cDst → pDst)。
+	//   CVar 1: batch2 = {B, D} は B を先に Submit → batch1(C)を WaitGpu → D を Submit(B は C と並走できる)。
+	//   CVar 0: batch2 は先頭で待ってから {B, D} を 1 回で Submit(従来)。
+	// どちらも内容(pDst = 赤・bDst = 緑)は同じ。Execute を「全部先頭で待つ」に戻す退行は CVar 1 の列(Submit → WaitGpu → Submit)で落ちる。
+	// 待ちを落とす退行は WaitGpu の件数で落ちる(内容は小さなコピーなのでタイミング次第で通ってしまう = 列で見る)。
+	TEST_F(RenderGraphCopyTest, WaitPointSplitsSubmissionBeforeFirstDependentPass)
+	{
+		for (const bool waitAtDependencyOn : { true, false })
+		{
+			const char* const label{ waitAtDependencyOn ? "WaitAtDependency 1" : "WaitAtDependency 0" };
+			const ScopedWaitAtDependencyCvar waitAtDependency{ waitAtDependencyOn ? u8"1" : u8"0" };
+			const rhi::TextureHandle gSrc{ CreateSolid(kRed, u8"RgWaitPointGraphicsSrc") };
+			const rhi::TextureHandle gDst{ CreateSolid(kBlue, u8"RgWaitPointGraphicsDst") };
+			const rhi::TextureHandle cDst{ CreateSolid(kBlue, u8"RgWaitPointComputeDst") };
+			const rhi::TextureHandle bSrc{ CreateSolid(kGreen, u8"RgWaitPointIndependentSrc") };
+			const rhi::TextureHandle bDst{ CreateSolid(kBlue, u8"RgWaitPointIndependentDst") };
+			const rhi::TextureHandle pDst{ CreateSolid(kBlue, u8"RgWaitPointFinalDst") };
+			{
+				RenderGraph graph{ Device(), Pool() };
+				const auto import = [&](const char8_t* name, const rhi::TextureHandle texture,
+					const rhi::PipelineAccess initial, const rhi::PipelineAccess final)
+				{
+					return graph.ImportTexture(name, texture, Device().GetTextureDesc(texture), initial, final);
+				};
+				const RGTextureHandle rgGSrc{ import(u8"GraphicsSrc", gSrc, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+				// gDst は最後にコンピュート(C の CopySrc)が使う = 最終状態はコンピュートキューで扱えるもの。
+				const RGTextureHandle rgGDst{ import(u8"GraphicsDst", gDst, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvCompute) };
+				// cDst は最初にコンピュート(C の CopyDst)が使う = 初期状態はコンピュートキューで扱えるもの。最後は graphics D。
+				const RGTextureHandle rgCDst{ import(u8"ComputeDst", cDst, rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvPixel) };
+				const RGTextureHandle rgBSrc{ import(u8"IndependentSrc", bSrc, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+				const RGTextureHandle rgBDst{ import(u8"IndependentDst", bDst, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+				const RGTextureHandle rgPDst{ import(u8"FinalDst", pDst, rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+				const rhi::TextureCopyRegion whole{ .width = kSize, .height = kSize };
+				AddCopyTextureRegionPass(graph, u8"A_GraphicsCopy", rgGDst, rhi::TextureCopyRegion{}, rgGSrc, whole);
+				{
+					const RenderGraph::AsyncComputeScope async{ graph };
+					AddCopyTextureRegionPass(graph, u8"C_AsyncCopyFromGraphics", rgCDst, rhi::TextureCopyRegion{}, rgGDst, whole);
+				}
+				AddCopyTextureRegionPass(graph, u8"B_IndependentCopy", rgBDst, rhi::TextureCopyRegion{}, rgBSrc, whole);
+				AddCopyTextureRegionPass(graph, u8"D_CopyFromCompute", rgPDst, rhi::TextureCopyRegion{}, rgCDst, whole);
+				graph.Compile();
+				EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+				Device().WaitCpu(graph.Execute());
+
+				// batch0 = {A}(graphics)/ batch1 = {C}(compute。先頭で batch0 を待つ)/ batch2 = {B, D}(graphics)。
+				if (waitAtDependencyOn)
+				{
+					ExpectBatchExecuteEvents(graph, {
+						ExpectSubmit(0, 0, 1),
+						ExpectWaitGpu(1, 0), ExpectSubmit(1, 0, 1),
+						ExpectSubmit(2, 0, 1), ExpectWaitGpu(2, 1), ExpectSubmit(2, 1, 1) }, label);
+				}
+				else
+				{
+					ExpectBatchExecuteEvents(graph, {
+						ExpectSubmit(0, 0, 1),
+						ExpectWaitGpu(1, 0), ExpectSubmit(1, 0, 1),
+						ExpectWaitGpu(2, 1), ExpectSubmit(2, 0, 2) }, label);
+				}
+			}
+
+			ExpectPixel(Readback(pDst, rhi::PipelineAccess::SrvPixel), 3, 3, kRed);
+			ExpectPixel(Readback(bDst, rhi::PipelineAccess::SrvPixel), 3, 3, kGreen);
+			(void)Readback(gDst, rhi::PipelineAccess::SrvCompute);
+			(void)Readback(cDst, rhi::PipelineAccess::SrvPixel);
+			(void)Readback(gSrc, rhi::PipelineAccess::SrvPixel);
+			(void)Readback(bSrc, rhi::PipelineAccess::SrvPixel);
+
+			Device().DestroyTexture(gSrc);
+			Device().DestroyTexture(gDst);
+			Device().DestroyTexture(cDst);
+			Device().DestroyTexture(bSrc);
+			Device().DestroyTexture(bDst);
+			Device().DestroyTexture(pDst);
+		}
+	}
+
+	// 先頭にグラフィックスバッチが無いグラフ(コンピュートだけ)は、グラフィックスキューの最後の提出(= 前のグラフの末尾)を先頭で待つ
+	// (前のフレームがまだ読んでいる資源をコンピュートが上書きしない。RenderGraphQueueWaitPoints.md §2.1)。CreateSolid のアップロードが
+	// グラフィックスキューへ提出済みなので待つ相手がある。待ちは提出列の先頭に WaitGpu(batch0 ← 外 = 0xFFFF)として現れる。
+	// この待ちを落とす退行は提出列(WaitGpu が無い)で落ちる。
+	TEST_F(RenderGraphCopyTest, ComputeFirstGraphWaitsForPreviousGraphicsSubmission)
+	{
+		const rhi::TextureHandle source{ CreateSolid(kGreen, u8"RgPreviousGraphicsSrc") };
+		const rhi::TextureUploadLayout layout{ Device().GetTextureUploadLayout(source, 0) };
+		const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = layout.totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"RgPreviousGraphicsReadback" }) };
+		{
+			RenderGraph graph{ Device(), Pool() };
+			const RGTextureHandle rgSource{ graph.ImportTexture(u8"Src", source, Device().GetTextureDesc(source),
+				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+			const RGBufferHandle rgReadback{ graph.ImportBuffer(u8"Readback", readback, Device().GetBufferDesc(readback),
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			{
+				const RenderGraph::AsyncComputeScope async{ graph };
+				AddCopyTextureToBufferRegionPass(graph, u8"AsyncReadback", rgReadback, 0, rgSource,
+					rhi::TextureCopyRegion{ .width = kSize, .height = kSize });
+			}
+			graph.Compile();
+			EXPECT_EQ(graph.ValidationErrorCount(), 0u);
+			Device().WaitCpu(graph.Execute());
+			ExpectBatchExecuteEvents(graph, { ExpectWaitGpu(0, 0xFFFF), ExpectSubmit(0, 0, 1) }, "compute first");
+		}
+		const uint8_t* mapped{ static_cast<const uint8_t*>(Device().GetMappedAddress(readback)) };
+		ASSERT_NE(mapped, nullptr);
+		const uint8_t* pixel{ mapped + static_cast<size_t>(3) * layout.rowPitchInBytes + 3u * 4u };
+		EXPECT_EQ(pixel[1], kGreen[1]);
+		Device().DestroyBuffer(readback);
+		Device().DestroyTexture(source);
 	}
 }

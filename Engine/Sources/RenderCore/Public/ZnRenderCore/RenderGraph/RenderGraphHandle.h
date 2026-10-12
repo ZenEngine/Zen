@@ -36,11 +36,17 @@ namespace zen
 	{
 		static constexpr uint16_t InvalidIndex{ 0xFFFF };
 
-		uint16_t bufferIndex{ InvalidIndex };
-		rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
-		uint32_t graphGeneration{ 0 }; // 0 = 無効(実グラフの世代は 1 以上)
+		static constexpr uint32_t InvalidGeneration{ 0 }; // どのグラフにも属さない(RenderGraph の世代は 1 から採番)
 
-		[[nodiscard]] constexpr bool IsValid() const noexcept { return bufferIndex != InvalidIndex; }
+		uint16_t bufferIndex{ InvalidIndex };   // グラフ内のバッファの添字(0 は有効な添字なので無効は 0xFFFF)
+		rhi::PipelineAccess access{ rhi::PipelineAccess::Undefined };
+		uint32_t graphGeneration{ InvalidGeneration }; // 生成元グラフの世代(registry 解決時に一致を確かめる)
+
+		/** builder.Read/Write が作ったトークンか(添字と世代の両方が入っている)。 */
+		[[nodiscard]] constexpr bool IsValid() const noexcept
+		{
+			return bufferIndex != InvalidIndex && graphGeneration != InvalidGeneration;
+		}
 	};
 
 	using RGBufferReadAccess = TRGBufferAccess<struct RGBufferReadTag>;   // Read が返す(GetSrvIndex/GetBuffer)

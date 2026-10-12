@@ -113,7 +113,22 @@ namespace zen
 		TransientHeap& heap{ _heaps[heapIndex] };
 		++heap.liveAllocations;
 		heap.usedThisFrame = true;
+		heap.usedPages += NarrowCast<uint32_t>(numPages);
+		heap.peakPagesThisFrame = (std::max)(heap.peakPagesThisFrame, heap.usedPages);
 		const uint64_t offsetInBytes{ AlignUp(static_cast<uint64_t>(allocation.offset) * PageSizeInBytes, requirements.alignment) };
+
+		// 診断用にこの取得を記録する(論理リソース単位。見出しのキャッシュとは別)。
+		{
+			const StringView nameView{ name != nullptr ? StringView{ name } : StringView{} };
+			FrameAcquisitionLog& log{ _thisFrameAcquisitions };
+			log.entries.push_back(FrameAcquisition{
+				.nameOffset = NarrowCast<uint32_t>(log.nameChars.size()),
+				.nameLength = NarrowCast<uint32_t>(nameView.size()),
+				.heapIndex = heapIndex,
+				.offsetInBytes = offsetInBytes,
+				.sizeInBytes = requirements.sizeInBytes });
+			log.nameChars.insert(log.nameChars.end(), nameView.begin(), nameView.end());
+		}
 
 		// 割り当てIDを発行する。
 		uint32_t allocationId;
@@ -127,18 +142,35 @@ namespace zen
 			allocationId = NarrowCast<uint32_t>(_allocations.size());
 			_allocations.emplace_back();
 		}
-		_allocations[allocationId] = TextureAllocation{ .heapIndex = heapIndex, .allocation = allocation, .active = true };
+		_allocations[allocationId] = TextureAllocation{ .heapIndex = heapIndex, .allocation = allocation,
+			.numPages = NarrowCast<uint32_t>(numPages), .active = true };
 
 		// このメモリの先行アクセス(今フレームの解放済みリソース + 前フレーム以前)。
 		// 範囲単位ではなくヒープ単位の和集合なので保守的だが、常に安全。
 		const rhi::PipelineAccess aliasingBefore{ heap.frameAccessUnion | heap.lastFrameAccessUnion };
 
+		// 今グラフ内でこの割り当てとページ範囲が重なる解放のうち、キューごとに最後のバッチ(同じヒープの別範囲は含めない)。
+		// バッチ index は単調(後の解放ほど大きい)なので最大値 = 「最後に解放したバッチ」。
+		uint16_t releaseBatch[2]{ 0xFFFF, 0xFFFF };
+		const uint32_t firstPage{ allocation.offset };
+		const uint32_t lastPageExclusive{ firstPage + NarrowCast<uint32_t>(numPages) };
+		for (const ReleasedRange& released : _releasedRanges)
+		{
+			if (released.heapIndex != heapIndex
+				|| released.firstPage >= lastPageExclusive || firstPage >= released.firstPage + released.numPages)
+			{
+				continue;
+			}
+			uint16_t& slot{ releaseBatch[released.queue == rhi::CommandQueueType::Compute ? 1 : 0] };
+			slot = (slot == 0xFFFF) ? released.batchIndex : (std::max)(slot, released.batchIndex);
+		}
+
 		return TransientTexture
 		{
-			.handle = GetOrCreatePlacedTexture(desc, name, heapIndex, offsetInBytes),
+			.handle = GetOrCreatePlacedTexture(desc, name, heapIndex, offsetInBytes, requirements.sizeInBytes),
 			.aliasingBefore = aliasingBefore,
 			.allocationId = allocationId,
-			.releaseBatch = { heap.releaseBatch[0], heap.releaseBatch[1] },
+			.releaseBatch = { releaseBatch[0], releaseBatch[1] },
 			.heapIndex = heapIndex,
 			.offsetInBytes = offsetInBytes,
 			.sizeInBytes = requirements.sizeInBytes
@@ -147,14 +179,11 @@ namespace zen
 
 	void RenderGraphResourcePool::ResetReleaseBatches()
 	{
-		for (TransientHeap& heap : _heaps)
-		{
-			heap.releaseBatch[0] = 0xFFFF;
-			heap.releaseBatch[1] = 0xFFFF;
-		}
+		_releasedRanges.clear(); // 容量は残す(定常状態で確保しない)
 	}
 
-	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char8_t* name, uint16_t heapIndex, uint64_t offsetInBytes)
+	rhi::TextureHandle RenderGraphResourcePool::GetOrCreatePlacedTexture(const rhi::TextureDesc& desc, const char8_t* name, uint16_t heapIndex,
+		uint64_t offsetInBytes, const uint64_t sizeInBytes)
 	{
 		for (PlacedTextureEntry& entry : _placedTextures)
 		{
@@ -178,7 +207,9 @@ namespace zen
 				.heapIndex = heapIndex,
 				.offsetInBytes = offsetInBytes,
 				.handle = handle,
-				.framesSinceUse = 0
+				.framesSinceUse = 0,
+				.sizeInBytes = sizeInBytes,
+				.name = String{ name != nullptr ? name : u8"" }
 			});
 		return handle;
 	}
@@ -193,12 +224,20 @@ namespace zen
 		heap.allocator->free(textureAllocation.allocation);
 		ZEN_ASSERT(heap.liveAllocations > 0);
 		--heap.liveAllocations;
+		ZEN_ASSERT(heap.usedPages >= textureAllocation.numPages);
+		heap.usedPages -= textureAllocation.numPages;
 		heap.frameAccessUnion |= accessUnion;
 		if (releaseBatchIndex != 0xFFFF)
 		{
-			// バッチ index は単調(後の解放ほど大きい)なので最大値を保持 = 「最後に解放したバッチ」。
-			uint16_t& slot{ heap.releaseBatch[releaseQueue == rhi::CommandQueueType::Compute ? 1 : 0] };
-			slot = (slot == 0xFFFF) ? releaseBatchIndex : (std::max)(slot, releaseBatchIndex);
+			// 範囲(ページ)付きで積む。後続の Acquire が重なる範囲だけを releaseBatch として受け取る。
+			_releasedRanges.push_back(ReleasedRange
+				{
+					.heapIndex = textureAllocation.heapIndex,
+					.firstPage = textureAllocation.allocation.offset,
+					.numPages = textureAllocation.numPages,
+					.queue = releaseQueue,
+					.batchIndex = releaseBatchIndex,
+				});
 		}
 
 		textureAllocation.active = false;
@@ -229,7 +268,8 @@ namespace zen
 				.handle = handle,
 				.lastAccess = rhi::PipelineAccess::Undefined,
 				.framesSinceUse = 0,
-				.inUse = true
+				.inUse = true,
+				.name = String{ name != nullptr ? name : u8"" }
 			});
 		return AcquiredBuffer{ .handle = handle, .lastAccess = rhi::PipelineAccess::Undefined };
 	}
@@ -251,6 +291,11 @@ namespace zen
 
 	void RenderGraphResourcePool::EndFrame()
 	{
+		// 取得の記録を「直近に終わったフレーム」へ回す(clear は容量を残す = 定常状態で確保しない)。
+		std::swap(_thisFrameAcquisitions, _lastFrameAcquisitions);
+		_thisFrameAcquisitions.entries.clear();
+		_thisFrameAcquisitions.nameChars.clear();
+
 		// アクセス履歴を繰り越す(累積。保守的だが安全で安定)。
 		for (TransientHeap& heap : _heaps)
 		{
@@ -294,6 +339,9 @@ namespace zen
 			}
 			const bool used{ heap.usedThisFrame || heap.liveAllocations > 0 };
 			heap.usedThisFrame = false;
+			// ピークは「直近に終わったフレーム」の値として残し、次のフレームは生き残っている割り当てから数え始める。
+			heap.peakPagesLastFrame = heap.peakPagesThisFrame;
+			heap.peakPagesThisFrame = heap.usedPages;
 			heap.idleFrames = used ? 0 : heap.idleFrames + 1;
 			if (heap.idleFrames < FramesUntilHeapRelease)
 			{
@@ -313,6 +361,56 @@ namespace zen
 			_device.DestroyHeap(heap.heap);
 			heap = TransientHeap{};
 		}
+	}
+
+	RenderGraphResourcePool::MemoryStats RenderGraphResourcePool::CollectMemoryStats() const
+	{
+		MemoryStats stats{};
+		stats.framesUntilHeapRelease = FramesUntilHeapRelease;
+		stats.framesUntilEviction = FramesUntilEviction;
+		for (uint32_t heapIndex{ 0 }; heapIndex < _heaps.size(); ++heapIndex)
+		{
+			const TransientHeap& heap{ _heaps[heapIndex] };
+			if (!heap.IsLive())
+			{
+				continue;
+			}
+			stats.heaps.push_back(HeapMemoryStats{
+				.heapIndex = heapIndex,
+				.sizeBytes = static_cast<uint64_t>(heap.sizeInPages) * PageSizeInBytes,
+				.peakUsedBytes = static_cast<uint64_t>(heap.peakPagesLastFrame) * PageSizeInBytes,
+				.liveAllocations = heap.liveAllocations,
+				.idleFrames = heap.idleFrames });
+		}
+		stats.textures.reserve(_lastFrameAcquisitions.entries.size());
+		for (const FrameAcquisition& acquisition : _lastFrameAcquisitions.entries)
+		{
+			stats.textures.push_back(TransientTextureMemoryStats{
+				.name = String{ StringView{ _lastFrameAcquisitions.nameChars.data() + acquisition.nameOffset, acquisition.nameLength } },
+				.heapIndex = acquisition.heapIndex,
+				.offsetInBytes = acquisition.offsetInBytes,
+				.sizeBytes = acquisition.sizeInBytes });
+		}
+		stats.placedTextures.reserve(_placedTextures.size());
+		for (const PlacedTextureEntry& entry : _placedTextures)
+		{
+			stats.placedTextures.push_back(PlacedTextureMemoryStats{
+				.name = entry.name,
+				.heapIndex = entry.heapIndex,
+				.offsetInBytes = entry.offsetInBytes,
+				.sizeBytes = entry.sizeInBytes,
+				.framesSinceUse = entry.framesSinceUse });
+		}
+		stats.buffers.reserve(_buffers.size());
+		for (const BufferEntry& entry : _buffers)
+		{
+			stats.buffers.push_back(BufferMemoryStats{
+				.name = entry.name,
+				.sizeBytes = entry.desc.sizeInBytes,
+				.inUse = entry.inUse,
+				.framesSinceUse = entry.framesSinceUse });
+		}
+		return stats;
 	}
 
 	uint32_t RenderGraphResourcePool::DebugLiveHeapCount() const noexcept

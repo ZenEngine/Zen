@@ -751,6 +751,8 @@ namespace zen
 		// フレーム位相の CPU 時間内訳(ゲームスレッド上の壁時計)。sim/render パイプライン化の利得見積り用:
 		// 重ねられる上限は min(Sim, Render)。N>0 で N フレームごとに平均/最大をログへ出す(全構成で有効)。
 		// Tracy 有効時は同じ値をフレームごとに plot する("Phase * ms")。
+		// 同じ間隔で GPU 壁時計(RenderGraphProfiler::GetLatestGpuFrameMs)も [GpuFrame] 行に出す。CPU 律速のシーンでは
+		// GPU 側の利得がフレーム時間に出ないため、GPU は別に見る(Docs/Design/VeniceGpuGapPlan.md §0)。
 		CVarInt GCVarStatsFramePhases{ u8"stats.FramePhases", 0,
 			u8"フレーム位相の CPU 時間内訳を N フレームごとにログ出力(0=Off)" };
 
@@ -780,6 +782,19 @@ namespace zen
 			{
 				_frameMs[static_cast<size_t>(from)] -= ms;
 				_frameMs[static_cast<size_t>(to)] += ms;
+			}
+
+			// このフレームで回収できた GPU 壁時計(ms)を足す。0 = 未回収(描画していない・MaxFramesInFlight 前の計測が無い)は
+			// 平均の分母に入れない(位相のフレーム数とは別に数える)。
+			void AddGpuFrameMs(const double ms)
+			{
+				if (ms <= 0.0)
+				{
+					return;
+				}
+				_gpuSumMs += ms;
+				_gpuMaxMs = (std::max)(_gpuMaxMs, ms);
+				++_gpuFrames;
 			}
 
 			// 最終位相を閉じて集計する。intervalFrames<=0 なら蓄積を捨てる(CVar を切った後に古い値を残さない)。
@@ -824,6 +839,13 @@ namespace zen
 					avg(FramePhase::Render), peak(FramePhase::Render),
 					avg(FramePhase::RenderWait), peak(FramePhase::RenderWait),
 					avg(FramePhase::PostRender), peak(FramePhase::PostRender));
+				// GPU 壁時計は回収できたフレームだけで平均する(N は位相の {Frames} と一致しないことがある)。
+				// 1 つも回収できなかった区間(ヘッドレス・全窓非表示)は行を出さない。
+				if (_gpuFrames > 0)
+				{
+					ZEN_LOG(LogEngineLoop, Info, u8"[GpuFrame] {N}f avg(max) ms: {Avg:.3f}({Max:.3f})",
+						_gpuFrames, _gpuSumMs / static_cast<double>(_gpuFrames), _gpuMaxMs);
+				}
 				Reset();
 			}
 
@@ -844,6 +866,9 @@ namespace zen
 					_sumMs[i] = 0.0;
 					_maxMs[i] = 0.0;
 				}
+				_gpuFrames = 0;
+				_gpuSumMs = 0.0;
+				_gpuMaxMs = 0.0;
 			}
 
 			static constexpr size_t kCount{ static_cast<size_t>(FramePhase::Count) };
@@ -853,6 +878,10 @@ namespace zen
 			double _frameMs[kCount]{};
 			double _sumMs[kCount]{};
 			double _maxMs[kCount]{};
+			// GPU 壁時計(回収できたフレームだけ)。位相とは別の分母。
+			uint32_t _gpuFrames{ 0 };
+			double _gpuSumMs{ 0.0 };
+			double _gpuMaxMs{ 0.0 };
 		};
 
 		FramePhaseTimer g_framePhaseTimer{};
@@ -2517,6 +2546,9 @@ namespace zen
 		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{
 			g_framePhaseTimer.Move(FramePhase::Render, FramePhase::RenderWait, renderer->ConsumeBlockedSeconds() * 1000.0);
+			// GPU 壁時計: UiRenderer::BeginFrame(Tick の中)が MaxFramesInFlight 前のフレームの計測を回収した値。
+			// Tick の後に読む = 今フレームで回収した値(0 = 未回収。平均に数えない)。
+			g_framePhaseTimer.AddGpuFrameMs(renderer->LatestGpuFrameMs());
 		}
 		_tickScheduler.Tick(TickGroup::PostRender, tickInfo);
 

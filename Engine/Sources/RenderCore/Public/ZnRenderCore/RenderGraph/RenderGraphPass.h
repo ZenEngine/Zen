@@ -132,6 +132,8 @@ namespace zen
 		bool _hasSideEffect{ false };
 		bool _culled{ false };
 		uint16_t _batchIndex{ 0xFFFF };
+		/** バッチ内の位置(Batch::passIndices の index)。待ち点(WaitPoint::passOffset)の単位。 */
+		uint16_t _batchOffset{ 0xFFFF };
 
 		// Setupで宣言されたアクセス。
 		std::pmr::vector<TextureAccess> _textureAccesses;

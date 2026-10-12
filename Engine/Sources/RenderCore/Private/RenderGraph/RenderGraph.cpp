@@ -446,6 +446,9 @@ namespace zen
 		// バッチ単位の並列コマンド記録(TaskSystem が配線されている場合のみ効く)。切り分け用に off 可。
 		CVarBool GCVarParallelRecording{ u8"r.ParallelRecording", true,
 			u8"RenderGraph のコマンド記録をバッチ単位で並列化: 0=Off(逐次) 1=On" };
+		// キュー間の待ちの位置(Docs/Design/RenderGraphQueueWaitPoints.md)。同一ビルドで交互 A/B するための切り替え。
+		CVarInt GCVarWaitAtDependency{ u8"r.RenderGraph.WaitAtDependency", 1,
+			u8"RenderGraph のキュー間 GPU 待ちの位置: 0=バッチ先頭で全部待つ(従来) 1=依存する最初のパスの直前(提出を待ち点で分ける)" };
 	}
 
 	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler,
@@ -734,11 +737,13 @@ namespace zen
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Compile");
 		ZEN_EXPECTS(IsBuilding());
+		_waitAtDependency = GCVarWaitAtDependency.Get() != 0; // 1 回だけ読む(AddWaitEdge と Execute で同じ値)
 		CullPasses();
 		ComputeLastUses();
 		BuildBatches();
-		_pool.ResetReleaseBatches(); // releaseBatch はグラフローカルなバッチ index(前グラフの値を持ち越さない)
+		_pool.ResetReleaseBatches(); // 解放範囲の一覧はグラフローカルなバッチ index(前グラフの値を持ち越さない)
 		CompileBarriers();
+		AnchorComputeBatchesToGraphics(); // 待ち点が出揃ってから(足すのはコンピュートの先頭の待ちだけ = split の降格には関係しない)
 		ResolveSplitBarrierConflicts();
 		CompileEpilogue();
 		_lifecycle = Lifecycle::Compiled;
@@ -770,6 +775,23 @@ namespace zen
 				passIndex < pending.endPassIndex && !conflict; ++passIndex)
 			{
 				conflict = hasAnyBarrier[passIndex] != 0;
+			}
+			// 待ち点を跨ぐペア(begin < 待ち点のパス ≤ end)も降格する。待ち点では提出(ExecuteCommandLists)が分かれるため、
+			// begin と end が別の提出に入る。Enhanced Barriers の仕様上は提出を跨ぐ split も許されるが、GBV の実挙動
+			// (上のコメント)に合わせて正しさへ倒す(待ち点の手前は別キューの完了を待つ区間 = 隠す遅延も無い)。
+			// 待ち点 == begin のパスは、begin がそのパスの実行後に出るので同じ提出に収まる(降格しない)。
+			if (!conflict)
+			{
+				const Batch& batch{ _batches[_passes[pending.beginPassIndex]->_batchIndex] };
+				for (const Batch::WaitPoint& waitPoint : batch.waitPoints)
+				{
+					const uint16_t waitPassIndex{ batch.passIndices[waitPoint.passOffset] };
+					if (pending.beginPassIndex < waitPassIndex && waitPassIndex <= pending.endPassIndex)
+					{
+						conflict = true;
+						break;
+					}
+				}
 			}
 			if (!conflict)
 			{
@@ -921,23 +943,45 @@ namespace zen
 				Batch& batch{ _batches.emplace_back(_allocator) };
 				batch.queue = queue;
 			}
+			pass._batchOffset = ToIndex16(_batches.back().passIndices.size());
 			_batches.back().passIndices.push_back(passIndex);
 			pass._batchIndex = ToIndex16(_batches.size() - 1);
 		}
 	}
 
-	void RenderGraph::AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex)
+	void RenderGraph::AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex, const RenderGraphPass& pass,
+		const WaitReasonKind reasonKind, const uint16_t reasonResource)
 	{
 		if (batchIndex == waitOnBatchIndex)
 		{
 			return;
 		}
 		ZEN_ASSERT(waitOnBatchIndex < batchIndex);
-		std::pmr::vector<uint16_t>& waits{ _batches[batchIndex].waitBatches };
-		if (std::find(waits.begin(), waits.end(), waitOnBatchIndex) == waits.end())
+		ZEN_ASSERT(pass._batchIndex == batchIndex && pass._batchOffset < _batches[batchIndex].passIndices.size());
+		Batch& batch{ _batches[batchIndex] };
+		std::pmr::vector<uint16_t>& waits{ batch.waitBatches };
+		if (std::find(waits.begin(), waits.end(), waitOnBatchIndex) != waits.end())
 		{
-			waits.push_back(waitOnBatchIndex);
+			// 同じバッチへの 2 回目以降 = 既にそれより前(以下)のパスに待ち点がある(CompileBarriers はパス昇順)。
+			return;
 		}
+		waits.push_back(waitOnBatchIndex);
+		// 待ち点を依存するパスの直前へ下げるのは**グラフィックスのバッチだけ**。コンピュートのバッチは従来どおり先頭で待つ:
+		// 待ち点より前のコンピュートパスは、このグラフのどのグラフィックスバッチとも同期しない = 前のフレームのグラフィックスの
+		// 末尾と並走しうる(フレームの合流はグラフィックスがコンピュートを待つ向きだけ。コンピュートが前のフレームのグラフィックスより
+		// 後になるのは、このグラフのグラフィックスバッチへの待ちを介した間接的なものしか無い)。プールの使い回し(同じ desc の
+		// バッファ・同じ範囲のトランジェント)は毎フレーム同じ割り当てになるので、前のフレームのグラフィックスがまだ読んでいる資源
+		// (例: 影のカリングの counters を読む影ビン / stats)を先頭のクリアが上書きする。グラフィックスのバッチは、同じキューの
+		// 前のバッチが前のフレームの合流より後なので、待ち点を下げても前のフレームとは競合しない(同じグラフ内の並走は宣言が守る)。
+		// 従来(CVar 0)は全部バッチ先頭 = 全部の待ちを最初の Submit より前に積む。
+		const bool atDependency{ _waitAtDependency && batch.queue == rhi::CommandQueueType::Graphics };
+		batch.waitPoints.push_back(Batch::WaitPoint
+			{
+				.passOffset = atDependency ? pass._batchOffset : uint16_t{ 0 },
+				.waitBatch = waitOnBatchIndex,
+				.reasonKind = reasonKind,
+				.reasonResource = reasonResource,
+			});
 	}
 
 	void RenderGraph::AddGlobalTransition(RenderGraphPass& pass, rhi::PipelineAccess before, rhi::PipelineAccess after)
@@ -1022,7 +1066,9 @@ namespace zen
 						: lastGraphicsBatch };
 					ZEN_ASSERT(handoffBatch != InvalidIndex16);
 					_batches[handoffBatch].handoffTextureBarriers.push_back(barrier);
-					AddWaitEdge(batchIndex, handoffBatch);
+					// record は _textures の要素(連続格納)= 差分が index。
+					AddWaitEdge(batchIndex, handoffBatch, pass, WaitReasonKind::TextureHandoff,
+						ToIndex16(static_cast<size_t>(&record - _textures.data())));
 				}
 				else if (!crossQueue && !discard
 					&& record.state.lastTouchPassIndex != InvalidIndex16
@@ -1066,15 +1112,16 @@ namespace zen
 					// エイリアス元のアクセスを遷移元として、最初の使用時にdiscardで有効化する。
 					std::fill(record.subAccess.begin(), record.subAccess.end(), acquired.aliasingBefore);
 					record.state.pendingDiscard = true;
-					// **エイリアスのクロスキュー同期**: このメモリを今グラフで最後に解放したバッチが別キューなら
-					// GPU 待機を張る。バリアはキュー内順序しか保証しないので、待機なしだと並走する他キューが
-					// 前リソースを使用中のメモリへ書き込む。同一キューはサブミット順で安全(edge 不要)。
+					// **エイリアスのクロスキュー同期**: この割り当てと**範囲が重なる**メモリを今グラフで最後に解放したバッチが
+					// 別キューなら GPU 待機を張る(待ち点 = このパスの直前)。バリアはキュー内順序しか保証しないので、待機なしだと
+					// 並走する他キューが前リソースを使用中のメモリへ書き込む。同一キューはサブミット順で安全(edge 不要)。
+					// 範囲単位なのは、同じヒープの別範囲を解放しただけのバッチを待つと待ち点が不要に早まるため(プールが範囲で照合する)。
 					for (const uint16_t releaseBatch : acquired.releaseBatch)
 					{
 						if (releaseBatch != 0xFFFF && releaseBatch < batchIndex
 							&& _batches[releaseBatch].queue != _batches[batchIndex].queue)
 						{
-							AddWaitEdge(batchIndex, releaseBatch);
+							AddWaitEdge(batchIndex, releaseBatch, pass, WaitReasonKind::Alias, access.textureIndex);
 						}
 					}
 				}
@@ -1084,7 +1131,7 @@ namespace zen
 				if (record.state.lastBatchIndex != InvalidIndex16 && record.state.lastBatchIndex != batchIndex
 					&& _batches[record.state.lastBatchIndex].queue != _batches[batchIndex].queue)
 				{
-					AddWaitEdge(batchIndex, record.state.lastBatchIndex);
+					AddWaitEdge(batchIndex, record.state.lastBatchIndex, pass, WaitReasonKind::TextureDependency, access.textureIndex);
 					crossQueue = true;
 				}
 
@@ -1228,7 +1275,8 @@ namespace zen
 			// バッファ(レイアウトがないため、同一キュー内はグローバルバリアのみ)
 			//------------------------------------------------------------------
 
-			const auto emitBufferTransition = [&](rhi::PipelineAccess before, rhi::PipelineAccess after, bool crossQueue, uint16_t lastBatch)
+			const auto emitBufferTransition = [&](rhi::PipelineAccess before, rhi::PipelineAccess after, bool crossQueue, uint16_t lastBatch,
+				uint16_t bufferIndex)
 			{
 				if (crossQueue)
 				{
@@ -1246,7 +1294,7 @@ namespace zen
 					batch.handoffGlobalBarrier.before |= before;
 					batch.handoffGlobalBarrier.after |= after;
 					batch.hasHandoffGlobalBarrier = true;
-					AddWaitEdge(batchIndex, handoffBatch);
+					AddWaitEdge(batchIndex, handoffBatch, pass, WaitReasonKind::BufferHandoff, bufferIndex);
 					return;
 				}
 				AddGlobalTransition(pass, before, after);
@@ -1268,13 +1316,13 @@ namespace zen
 				if (record.state.lastBatchIndex != InvalidIndex16 && record.state.lastBatchIndex != batchIndex
 					&& _batches[record.state.lastBatchIndex].queue != _batches[batchIndex].queue)
 				{
-					AddWaitEdge(batchIndex, record.state.lastBatchIndex);
+					AddWaitEdge(batchIndex, record.state.lastBatchIndex, pass, WaitReasonKind::BufferDependency, access.bufferIndex);
 					crossQueue = true;
 				}
 
 				if (access.write)
 				{
-					emitBufferTransition(record.state.currentAccess, access.access, crossQueue, record.state.lastBatchIndex);
+					emitBufferTransition(record.state.currentAccess, access.access, crossQueue, record.state.lastBatchIndex, access.bufferIndex);
 					record.state.currentAccess = access.access;
 					record.state.accessUnion |= access.access;
 				}
@@ -1284,7 +1332,7 @@ namespace zen
 					const rhi::PipelineAccess target{ readTargetForQueue(version.readUnion, access.access) };
 					if (record.state.currentAccess != target)
 					{
-						emitBufferTransition(record.state.currentAccess, target, crossQueue, record.state.lastBatchIndex);
+						emitBufferTransition(record.state.currentAccess, target, crossQueue, record.state.lastBatchIndex, access.bufferIndex);
 						record.state.currentAccess = target;
 					}
 					record.state.accessUnion |= target;
@@ -1312,6 +1360,50 @@ namespace zen
 					record.poolAllocationId = InvalidPoolAllocationId;
 				}
 			}
+		}
+	}
+
+	void RenderGraph::AnchorComputeBatchesToGraphics()
+	{
+		// 前のフレームのグラフィックスとの順序はフェンスでしか作れない(フレームの合流は「グラフィックスがコンピュートを待つ」向きだけ)。
+		// 宣言された依存(資源・handoff・範囲の重なるエイリアス)が無いコンピュートバッチは待ちを 1 つも持たず、前のフレームの
+		// グラフィックスの末尾と並走する = 毎フレーム同じ割り当てになるプールの資源(範囲が重ならないので同じグラフ内では安全な
+		// トランジェント)や import を、前のフレームがまだ読んでいる間に書きうる。ヒープ単位の解放追跡(旧)はこの待ちを偶然作っていた。
+		// 待ち先は常に前方のバッチなので、バッチ順に「グラフィックスの後ろに置かれているか」を伝播できる。
+		std::pmr::vector<uint8_t> anchored{ &_memoryResource };
+		anchored.resize(_batches.size(), 0);
+		uint16_t lastGraphicsBatch{ InvalidIndex16 };
+		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
+		{
+			const Batch& batch{ _batches[batchIndex] };
+			if (batch.queue == rhi::CommandQueueType::Graphics)
+			{
+				lastGraphicsBatch = batchIndex;
+				anchored[batchIndex] = 1;
+				continue;
+			}
+			for (const uint16_t waitBatch : batch.waitBatches)
+			{
+				if (anchored[waitBatch] != 0)
+				{
+					anchored[batchIndex] = 1; // 直接か、グラフィックスの後ろに置かれたコンピュートバッチ経由で順序が付いている
+					break;
+				}
+			}
+			if (anchored[batchIndex] != 0 || batch.passIndices.empty())
+			{
+				continue;
+			}
+			if (lastGraphicsBatch == InvalidIndex16)
+			{
+				// 先頭にグラフィックスバッチが無いグラフ(コンピュートが batch0)は、このグラフの中には順序を付ける相手が無い。
+				// Execute がグラフィックスキューの最後に提出した SyncPoint(= 前のグラフの末尾)を先頭で待つ(フェーズ 3)。
+				_batches[batchIndex].waitsPreviousGraphics = true;
+				anchored[batchIndex] = 1;
+				continue;
+			}
+			AddWaitEdge(batchIndex, lastGraphicsBatch, *_passes[batch.passIndices[0]], WaitReasonKind::FrameOrder, InvalidIndex16);
+			anchored[batchIndex] = 1;
 		}
 	}
 
@@ -1441,6 +1533,7 @@ namespace zen
 	{
 		ZEN_PROFILE_ZONE_NAMED("RenderGraph::Execute");
 		ZEN_EXPECTS(_lifecycle == Lifecycle::Compiled);
+		_executeEvents.clear(); // 提出・待ちの列(DebugExecuteEvents)はこの Execute のものだけ
 
 		// ---- フェーズ0(単一スレッド): 全ビューをデバイスへ実体化する。 ----
 		// デバイス側の遅延生成(bindless 割当/ディスクリプタ確保)は非スレッドセーフのため、記録の
@@ -1452,6 +1545,7 @@ namespace zen
 		// バッチ(キュー連続区間)をさらにパス連続区間へ分割する。同一キューへ区間順に Submit すれば
 		// 単一コンテキストと同じコマンド列になるので、区間ごとに別コンテキストで並列記録できる。
 		// 全パスが単一キュー=単一バッチでも並列になるのはこの分割のおかげ。
+		// 待ち点(Batch::waitPoints)の passOffset は必ず区間境界にする(フェーズ 3 が待ち点の手前までを先に Submit するため)。
 		struct Segment final
 		{
 			uint16_t batchIndex{ 0 };
@@ -1466,6 +1560,7 @@ namespace zen
 		const uint32_t workerCount{ parallel ? _taskSystem->GetWorkerCount() : 0 };
 
 		std::pmr::vector<Segment> segments{ &_memoryResource };
+		std::pmr::vector<uint16_t> boundaries{ &_memoryResource }; // 区間の先頭 offset(昇順・重複なし)+ 末尾 = passCount
 		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
 		{
 			const Batch& batch{ _batches[batchIndex] };
@@ -1481,10 +1576,23 @@ namespace zen
 				}
 			}
 			const uint16_t perSegment{ static_cast<uint16_t>((passCount + segmentCount - 1) / segmentCount) };
+			boundaries.clear();
 			for (uint16_t first{ 0 }; first < passCount; first = static_cast<uint16_t>(first + perSegment))
 			{
-				const uint16_t count{ static_cast<uint16_t>(
-					(first + perSegment < passCount) ? perSegment : passCount - first) };
+				boundaries.push_back(first); // 並列記録の分割(従来)
+			}
+			for (const Batch::WaitPoint& waitPoint : batch.waitPoints)
+			{
+				ZEN_ASSERT(waitPoint.passOffset < passCount);
+				boundaries.push_back(waitPoint.passOffset); // 待ち点 = 提出の切れ目
+			}
+			boundaries.push_back(passCount);
+			std::sort(boundaries.begin(), boundaries.end());
+			boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+			for (size_t i{ 0 }; i + 1 < boundaries.size(); ++i)
+			{
+				const uint16_t first{ boundaries[i] };
+				const uint16_t count{ static_cast<uint16_t>(boundaries[i + 1] - first) };
 				segments.push_back(Segment
 					{
 						.batchIndex = batchIndex,
@@ -1535,7 +1643,8 @@ namespace zen
 		}
 
 		// ---- フェーズ3(単一スレッド): バッチ順に GPU 依存を積み、区間コンテキストを順に Submit する。 ----
-		// waitBatches は常に前方のバッチを指すため、順に Submit すれば依存先の syncPoint は確定済み。
+		// waitPoints / waitBatches は常に前方のバッチを指すため、順に Submit すれば依存先の syncPoint は確定済み
+		// (待つのは依存先バッチの**最後の** Submit の値 = そのバッチ全体の完了)。
 		uint16_t lastComputeBatch{ InvalidIndex16 };
 		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
 		{
@@ -1629,26 +1738,74 @@ namespace zen
 
 		rhi::SyncPoint lastGraphicsSync{};
 		size_t segmentCursor{ 0 };
+		// 先頭にグラフィックスバッチが無いグラフのコンピュートバッチ(Batch::waitsPreviousGraphics)が先頭で待つ相手 = グラフィックス
+		// キューが**この Execute より前に**最後に提出した SyncPoint(前のフレーム・同じフレームの別グラフの末尾)。このグラフの提出より
+		// 前に取る。0(まだ何も提出していない)なら待つ相手が無い。
+		const rhi::SyncPoint previousGraphicsSync{ .queue = rhi::CommandQueueType::Graphics,
+			.fenceValue = _device.GetQueue(rhi::CommandQueueType::Graphics).GetLastSubmittedFenceValue() };
 
 		for (uint16_t batchIndex{ 0 }; batchIndex < _batches.size(); ++batchIndex)
 		{
 			Batch& batch{ _batches[batchIndex] };
 			rhi::CommandQueue& queue{ _device.GetQueue(batch.queue) };
-
-			// 依存するバッチをGPU側で待機する(サブミットより先に積む)。
-			for (const uint16_t waitBatch : batch.waitBatches)
+			if (batch.waitsPreviousGraphics && previousGraphicsSync.IsValid())
 			{
-				ZEN_ASSERT(waitBatch < batchIndex);
-				queue.WaitGpu(_batches[waitBatch].syncPoint);
+				queue.WaitGpu(previousGraphicsSync);
+				_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::WaitGpu, .batchIndex = batchIndex }); // waitBatch = 0xFFFF = 前のグラフ
 			}
 
-			// このバッチの区間コンテキストを記録順に集めて 1 回で Submit する。
+			// このバッチの区間コンテキストを記録順に集める。区間の先頭に待ち点があれば、溜めた区間を先に Submit してから
+			// 依存するバッチを GPU 側で待機し(サブミットより先に積む)、続きを溜め直す。空の提出は作らない
+			// (待ち点が先頭 = 従来どおり最初の Submit の前に全部待つ)。
 			std::pmr::vector<rhi::CommandContext*> contexts{ &_memoryResource };
+			uint16_t pendingFirstPass{ 0 };  // 溜めた区間の先頭 offset とパス数(DebugExecuteEvents 用)
+			uint16_t pendingPassCount{ 0 };
+			const auto submitPending = [&]()
+			{
+				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
+				batch.syncPoint = queue.Submit(Span{ contexts.data(), contexts.size() });
+				_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::Submit, .batchIndex = batchIndex,
+					.firstPassOffset = pendingFirstPass, .passCount = pendingPassCount });
+				contexts.clear();
+				pendingPassCount = 0;
+			};
+			[[maybe_unused]] size_t waitedPoints{ 0 }; // ZEN_ASSERT 専用(Retail では未参照)
 			while (segmentCursor < segments.size() && segments[segmentCursor].batchIndex == batchIndex)
 			{
-				contexts.push_back(segments[segmentCursor].context);
+				const Segment& segment{ segments[segmentCursor] };
+				bool waitHere{ false };
+				for (const Batch::WaitPoint& waitPoint : batch.waitPoints)
+				{
+					waitHere = waitHere || waitPoint.passOffset == segment.firstPass;
+				}
+				if (waitHere)
+				{
+					if (!contexts.empty())
+					{
+						submitPending();
+					}
+					for (const Batch::WaitPoint& waitPoint : batch.waitPoints)
+					{
+						if (waitPoint.passOffset != segment.firstPass)
+						{
+							continue;
+						}
+						ZEN_ASSERT(waitPoint.waitBatch < batchIndex);
+						queue.WaitGpu(_batches[waitPoint.waitBatch].syncPoint);
+						_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::WaitGpu, .batchIndex = batchIndex,
+							.waitBatch = waitPoint.waitBatch });
+						++waitedPoints;
+					}
+				}
+				if (contexts.empty())
+				{
+					pendingFirstPass = segment.firstPass;
+				}
+				contexts.push_back(segment.context);
+				pendingPassCount = static_cast<uint16_t>(pendingPassCount + segment.passCount);
 				++segmentCursor;
 			}
+			ZEN_ASSERT(waitedPoints == batch.waitPoints.size()); // 待ち点は必ず区間境界(フェーズ 1)
 			if (mergeEpilogue && batchIndex + 1u == _batches.size())
 			{
 				ZEN_ASSERT(!contexts.empty()); // 空バッチでも区間は最低 1 つある(フェーズ1)
@@ -1666,10 +1823,7 @@ namespace zen
 					recordLane(*contexts.back(), EpilogueLane::AfterCompute, /*afterJoin*/ false);
 				}
 			}
-			{
-				ZEN_PROFILE_ZONE_NAMED("Queue::Submit");
-				batch.syncPoint = queue.Submit(Span{ contexts.data(), contexts.size() });
-			}
+			submitPending(); // 最後の区間 = batch.syncPoint はこの値
 
 			if (batch.queue == rhi::CommandQueueType::Graphics)
 			{
@@ -1685,6 +1839,7 @@ namespace zen
 			if (needsJoin)
 			{
 				graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
+				_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::WaitGpu, .waitBatch = lastComputeBatch });
 			}
 
 			rhi::CommandContext* commandContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
@@ -1703,6 +1858,7 @@ namespace zen
 			{
 				ZEN_PROFILE_ZONE_NAMED("Queue::Submit(Graphics)");
 				lastGraphicsSync = graphicsQueue.Submit(contexts);
+				_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::Submit }); // エピローグ(batchIndex = 0xFFFF)
 			}
 		}
 		else if (needsJoin)
@@ -1710,6 +1866,7 @@ namespace zen
 			// フレームジョイン: 以降のグラフィックス投入(次フレームを含む)がコンピュート完了後になる。
 			// これによりフレームを跨ぐメモリエイリアスもグラフィックスタイムライン上で安全になる。
 			graphicsQueue.WaitGpu(_batches[lastComputeBatch].syncPoint);
+			_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::WaitGpu, .waitBatch = lastComputeBatch });
 			// **合成 SyncPoint**: 戻り値はコンピュート完了も含まなければならない(呼び出し側の WaitCpu /
 			// readback / リソース再利用が「グラフ全体の完了」を意味する契約)。WaitGpu だけでは戻り値の
 			// フェンス値が末尾コンピュートより前を指す = 末尾が async のグラフで CPU が早すぎる。
@@ -1717,6 +1874,7 @@ namespace zen
 			rhi::CommandContext* joinContext{ _device.AcquireContext(rhi::CommandQueueType::Graphics) };
 			rhi::CommandContext* contexts[]{ joinContext };
 			lastGraphicsSync = graphicsQueue.Submit(contexts);
+			_executeEvents.push_back(ExecuteEvent{ .kind = ExecuteEvent::Kind::Submit }); // 合流(batchIndex = 0xFFFF)
 		}
 		// needsJoin が偽 = コンピュートは既にグラフィックスバッチが待っている(lastGraphicsSync がその完了を含む)。
 

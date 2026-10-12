@@ -55,6 +55,9 @@ namespace zen
 	* 非同期コンピュート:
 	* - AddAsyncComputePassのパスはコンピュートキューの「バッチ」(連続する非同期パス群)として
 	*   独立したサブミットになり、依存するバッチ間にのみGPU待機(SyncPoint)が挿入される。
+	*   グラフィックスのバッチでは待機は「依存する最初のパスの直前」(待ち点 = Batch::WaitPoint)に置かれ、バッチの提出は
+	*   待ち点で分かれる。コンピュートのバッチは先頭で待つ(前のフレームのグラフィックスの末尾との並走を防ぐ)。
+	*   (Docs/Design/RenderGraphQueueWaitPoints.md。r.RenderGraph.WaitAtDependency 0 で全部バッチ先頭に戻る)。
 	* - 非同期パスが宣言できるアクセスはIsComputeQueueCompatibleを満たすものだけ。
 	*   グラフィックス専用ステート(Rtv等)からの遷移は、直前のグラフィックスバッチ末尾に自動で移される。
 	* - フレーム終端で、グラフィックスキューが最後のコンピュートバッチを待つ(ジョイン)。
@@ -253,6 +256,31 @@ namespace zen
 		*/
 		void BuildDebugSnapshot(struct RenderGraphDebugSnapshot& out) const;
 
+		/**
+		* 直近の Execute が発行した提出(Submit)と GPU 待ち(WaitGpu)の列(テスト・診断用)。待ち点で提出が分かれること・
+		* 待ちが提出の間に入ることを実機で確かめるためのもの。バッチの提出は batchIndex と提出したパスの区間
+		* [firstPassOffset, firstPassOffset + passCount)(バッチ内の offset)、待ちは batchIndex(待つ側)と waitBatch。
+		* エピローグ・フレームの合流の提出 / 待ちは batchIndex = 0xFFFF(グラフィックスキュー)。先頭のコンピュートバッチが
+		* 前のグラフのグラフィックスの末尾を待つもの(Batch::waitsPreviousGraphics)は batchIndex = そのバッチ、waitBatch = 0xFFFF。
+		*/
+		struct ExecuteEvent final
+		{
+			enum class Kind : uint8_t
+			{
+				Submit,
+				WaitGpu,
+			};
+			Kind kind{ Kind::Submit };
+			uint16_t batchIndex{ 0xFFFF };
+			uint16_t firstPassOffset{ 0 };
+			uint16_t passCount{ 0 };
+			uint16_t waitBatch{ 0xFFFF };
+		};
+		[[nodiscard]] Span<const ExecuteEvent> DebugExecuteEvents() const noexcept
+		{
+			return Span<const ExecuteEvent>{ _executeEvents.data(), _executeEvents.size() };
+		}
+
 	private:
 		friend class ZNRENDERCORE_API RenderGraphBuilder;
 		friend class ZNRENDERCORE_API RasterPassBuilder; // UseColorTarget/UseDepthTarget が _textureViews を参照する
@@ -377,22 +405,63 @@ namespace zen
 			explicit BufferRecord(std::pmr::polymorphic_allocator<> allocator) : versions{ allocator } {}
 		};
 
-		/** 同一キューで連続するパスのまとまり。1バッチ = 1コマンドコンテキスト = 1サブミット。 */
+		/** 待ち点の根拠(ダンプ用。資源の依存か、エイリアスの範囲か)。 */
+		enum class WaitReasonKind : uint8_t
+		{
+			TextureDependency, // 別キューのバッチが最後に触ったテクスチャを使う
+			BufferDependency,  // 同、バッファ
+			TextureHandoff,    // コンピュートキューで扱えない遷移を直前のグラフィックスバッチ末尾に預けた(テクスチャ)
+			BufferHandoff,     // 同、バッファ(グローバルバリア)
+			Alias,             // 別キューのバッチが解放したメモリ範囲と重なるトランジェントテクスチャを取得した
+			FrameOrder,        // 宣言された依存が無いコンピュートバッチを、直前のグラフィックスバッチの後ろに置く(前のフレームとの順序。AnchorComputeBatchesToGraphics)
+		};
+
+		/**
+		* 同一キューで連続するパスのまとまり。1 バッチ = 1 キューの連続区間。提出は待ち点(waitPoints)で分かれる:
+		* 「待ち点より前の区間を Submit → WaitGpu → 続き」。待ち点が無ければ(または全部が先頭なら)従来どおり 1 回の Submit。
+		* handoff バリアは最後の区間(= 最後の Submit)の末尾、syncPoint は最後の Submit の値。
+		*/
 		struct Batch final
 		{
+			/**
+			* 待ち点: passIndices[passOffset] のパスの**直前**で waitBatch の完了(syncPoint)を待つ。
+			* 1 つの waitBatch につき 1 件(最初に依存したパス = 最小の passOffset。CompileBarriers はパス昇順に走査する)。
+			* passOffset が 0 でないのはグラフィックスのバッチだけ。コンピュートのバッチは常に 0(先頭で待つ。AddWaitEdge の注記)。
+			* コンピュートのバッチは、このグラフのグラフィックスバッチへの待ち(直接または他のコンピュートバッチ経由)を必ず 1 つ持つ
+			* (無ければ直前のグラフィックスバッチへ FrameOrder の待ち点を足す = 前のフレームのグラフィックスより後にする。AnchorComputeBatchesToGraphics)。
+			* r.RenderGraph.WaitAtDependency 0 のときは passOffset が常に 0(= バッチ先頭で全部待つ = 従来)。
+			*/
+			struct WaitPoint final
+			{
+				uint16_t passOffset{ 0 };
+				uint16_t waitBatch{ 0xFFFF };
+				WaitReasonKind reasonKind{ WaitReasonKind::TextureDependency };
+				/** 根拠の資源(Texture* / Alias = _textures の index、Buffer* = _buffers の index)。 */
+				uint16_t reasonResource{ 0xFFFF };
+			};
+
 			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
 			std::pmr::vector<uint16_t> passIndices;
-			/** このバッチのサブミット前にGPUで待機するバッチ。 */
+			/** このバッチが(どこかの待ち点で)GPU 待機するバッチの集合(ダンプの waitsOn / 合流判定用。待つ位置は waitPoints)。 */
 			std::pmr::vector<uint16_t> waitBatches;
+			/** 待ち点(waitBatches と同じ集合。位置付き。passOffset 昇順とは限らない)。 */
+			std::pmr::vector<WaitPoint> waitPoints;
 			/** バッチ末尾で発行する、後続の非同期パスへの引き渡し遷移。 */
 			std::pmr::vector<rhi::TextureBarrier> handoffTextureBarriers;
 			rhi::GlobalBarrier handoffGlobalBarrier{};
 			bool hasHandoffGlobalBarrier{ false };
+			/** 最後の Submit の値(後続バッチの待ち・フレームの合流が使う)。 */
 			rhi::SyncPoint syncPoint{};
+			/**
+			* コンピュートのバッチで、このグラフの中に順序を付ける相手のグラフィックスバッチが無い(先頭にグラフィックスが無い)とき true。
+			* Execute がグラフィックスキューの**最後に提出した SyncPoint**(= 前のグラフの末尾)を先頭で待つ(AnchorComputeBatchesToGraphics)。
+			*/
+			bool waitsPreviousGraphics{ false };
 
 			explicit Batch(std::pmr::polymorphic_allocator<> allocator)
 				: passIndices{ allocator }
 				, waitBatches{ allocator }
+				, waitPoints{ allocator }
 				, handoffTextureBarriers{ allocator }
 			{
 			}
@@ -423,6 +492,16 @@ namespace zen
 		* ため、全パスのコンパイル後にここで解決する。
 		*/
 		void ResolveSplitBarrierConflicts();
+		/**
+		* コンピュートのバッチを、このグラフのグラフィックスバッチの後ろに必ず置く(CompileBarriers の後): 待ち先に
+		* グラフィックスバッチが(直接にも、待ち先のコンピュートバッチ経由でも)無いコンピュートバッチは、直前のグラフィックス
+		* バッチへ先頭で待つ(WaitReasonKind::FrameOrder)。グラフィックスキューは in-order なので、このグラフのどれかの
+		* グラフィックスバッチの完了を待てば前のフレームのグラフィックス全部の完了も含む = 前のフレームがまだ使っている
+		* プールの資源(毎フレーム同じ割り当て)や import をコンピュートが上書きしない。先頭にグラフィックスバッチが無い
+		* (コンピュートが batch0 の)グラフでは Batch::waitsPreviousGraphics を立て、Execute がグラフィックスキューの最後の提出
+		* (= 前のグラフの末尾)を先頭で待つ(Docs/Design/RenderGraphQueueWaitPoints.md §2.1)。
+		*/
+		void AnchorComputeBatchesToGraphics();
 		void CompileEpilogue();
 		void ExecutePass(RenderGraphPass& pass, rhi::CommandContext& commandContext);
 		void MaterializeViews(); // Execute 冒頭(fork 前): 全ビュー/RTV/DSV を単一スレッドで実体化(並列記録の前提)
@@ -436,7 +515,12 @@ namespace zen
 			rhi::CommandContext& context, bool emitHandoff);
 		void ReleaseTransients();
 
-		void AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex);
+		/**
+		* バッチ間の GPU 待ちを張る。待ち点は pass(依存した側)の直前。同じ waitOnBatchIndex への 2 回目以降は無視する
+		* (= 最初に依存したパスが待ち点になる)。reason は dump 用の根拠(資源 index は kind に応じて _textures / _buffers)。
+		*/
+		void AddWaitEdge(uint16_t batchIndex, uint16_t waitOnBatchIndex, const RenderGraphPass& pass,
+			WaitReasonKind reasonKind, uint16_t reasonResource);
 		void AddGlobalTransition(RenderGraphPass& pass, rhi::PipelineAccess before, rhi::PipelineAccess after);
 
 		rhi::Device& _device;
@@ -485,6 +569,11 @@ namespace zen
 
 		// AsyncComputeScope が立てる: true の間は AddComputePass / AddCopyPass が compute キューへ積まれる。
 		bool _asyncComputeDefault{ false };
+		// Compile 冒頭で r.RenderGraph.WaitAtDependency を写す(コンパイルと実行で同じ値を使う。ダンプにも出す)。
+		// true = 待ち点は依存する最初のパスの直前 / false = バッチ先頭(従来)。
+		bool _waitAtDependency{ true };
+		// 直近の Execute の提出・待ちの列(DebugExecuteEvents。Execute 冒頭で空にする。要素数はバッチ数 + 待ち点数程度)。
+		std::pmr::vector<ExecuteEvent> _executeEvents{ &_memoryResource };
 
 		[[nodiscard]] static uint64_t NextGraphId() noexcept
 		{

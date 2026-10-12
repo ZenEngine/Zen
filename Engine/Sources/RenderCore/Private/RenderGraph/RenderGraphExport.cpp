@@ -552,9 +552,18 @@ namespace zen
 
 		//------------------------------------------------------------------
 		// gpuTimings (MaxFramesInFlight前のフレームの計測値。パスとは表示名で対応付ける)
+		// gpuFrameMs = 同じフレームの GPU 壁時計(グラフィックスキューの先頭→末尾タイムスタンプ。async compute で重なった分を
+		// 二重に数えない。パスの和と比べて重なりの利得を見る)。
 		//------------------------------------------------------------------
 		if (_profiler)
 		{
+			{
+				char milliseconds[32];
+				std::snprintf(milliseconds, sizeof(milliseconds), "%.4f", _profiler->GetLatestGpuFrameMs());
+				json += u8"\"gpuFrameMs\": ";
+				json += AsUtf8(milliseconds);
+				json += u8",\n";
+			}
 			json += u8"\"gpuTimings\": [\n";
 			const std::vector<RenderGraphProfiler::PassTiming>& timings{ _profiler->GetLatestTimings() };
 			for (size_t i{ 0 }; i < timings.size(); ++i)
@@ -575,8 +584,43 @@ namespace zen
 
 		//------------------------------------------------------------------
 		// queueSyncs
+		//  - waitsOn    = バッチが(どこかで)待つバッチの集合(従来互換)
+		//  - waitPoints = 待つ位置: beforePass のパスの直前で waitBatch の完了を待つ(提出はここで分かれる)。
+		//                 reason = 根拠(資源 id。alias は取得したテクスチャとその配置、handoff は預けた遷移の資源)
+		//  - waitAtDependency = コンパイル時の r.RenderGraph.WaitAtDependency(0 なら全部の beforePass がバッチ先頭)
 		//------------------------------------------------------------------
-		json += u8"\"queueSyncs\": {\n  \"batches\": [\n";
+		json += u8"\"queueSyncs\": {\n  \"waitAtDependency\": ";
+		json += _waitAtDependency ? u8"true" : u8"false";
+		json += u8",\n  \"batches\": [\n";
+		const auto waitReasonJson = [&](const Batch::WaitPoint& waitPoint) -> String
+		{
+			switch (waitPoint.reasonKind)
+			{
+			case WaitReasonKind::BufferDependency:
+				return bufferId(waitPoint.reasonResource);
+			case WaitReasonKind::BufferHandoff:
+				return String{ u8"handoff " } + bufferId(waitPoint.reasonResource);
+			case WaitReasonKind::TextureHandoff:
+				return String{ u8"handoff " } + textureId(waitPoint.reasonResource);
+			case WaitReasonKind::Alias:
+			{
+				String text{ String{ u8"alias " } + textureId(waitPoint.reasonResource) };
+				if (waitPoint.reasonResource < _textures.size() && _textures[waitPoint.reasonResource].placement.valid)
+				{
+					const PlacementInfo& placement{ _textures[waitPoint.reasonResource].placement };
+					text += String{ u8" heap " } + ToStr(placement.heapIndex);
+					text += String{ u8" offset " } + ToStr(placement.offsetInBytes);
+					text += String{ u8" size " } + ToStr(placement.sizeInBytes);
+				}
+				return text;
+			}
+			case WaitReasonKind::FrameOrder:
+				return String{ u8"frame-order" }; // 宣言された依存は無い(前のフレームのグラフィックスとの順序付け)
+			case WaitReasonKind::TextureDependency:
+			default:
+				return textureId(waitPoint.reasonResource);
+			}
+		};
 		for (size_t i{ 0 }; i < _batches.size(); ++i)
 		{
 			const Batch& batch{ _batches[i] };
@@ -600,7 +644,22 @@ namespace zen
 					json += u8", ";
 				}
 			}
-			json += u8"]}";
+			json += u8"], \"waitPoints\": [";
+			for (size_t w{ 0 }; w < batch.waitPoints.size(); ++w)
+			{
+				const Batch::WaitPoint& waitPoint{ batch.waitPoints[w] };
+				json += String{ u8"{\"waitBatch\": \"" } + batchId(waitPoint.waitBatch) + u8"\"";
+				json += String{ u8", \"beforePass\": \"" } + passId(batch.passIndices[waitPoint.passOffset]) + u8"\"";
+				json += String{ u8", \"reason\": \"" } + waitReasonJson(waitPoint) + u8"\"}";
+				if (w + 1 < batch.waitPoints.size())
+				{
+					json += u8", ";
+				}
+			}
+			// waitsPreviousGraphics = 先頭にグラフィックスが無いグラフのコンピュートバッチ(前のグラフのグラフィックスの末尾を先頭で待つ)
+			json += u8"], \"waitsPreviousGraphics\": ";
+			json += batch.waitsPreviousGraphics ? u8"true" : u8"false";
+			json += u8"}";
 			json += (i + 1 < _batches.size()) ? u8",\n" : u8"\n";
 		}
 		json += u8"  ]\n}\n";
