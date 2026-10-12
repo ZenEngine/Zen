@@ -2,6 +2,7 @@
 #include <ZnMeshCook/MeshVertexPack.h>
 #include "AggregateSimplify.h"
 #include "QuadricSimplify.h"
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Memory/Memory.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 #include <cstddef>
@@ -83,18 +84,18 @@ namespace zen
 		// LOD 判定用の誤差を「その段の出力と、対応する LOD0 の面(子孫の三角形)との両方向の標本距離」にする(同 §7 E4)。段の増分を
 		// 積まないので、平らな面が粗い段でも誤差が増えない。グループの誤差 = max(子の最大, この距離)。簡約の形は変わらない。
 		constexpr bool kLodErrorFromLod0{ false };
-		// meshoptimizer 1.3 の meshopt_SimplifyErrorClamped を簡約に付ける(同 §7 E5)。
-		constexpr bool kSimplifyErrorClamped{ false };
+		// meshoptimizer 1.3 の meshopt_SimplifyErrorClamped を簡約に付けるか(同 §7 E5)は MeshletBuildOptions::simplifyErrorClamped(既定 false)。
 		// クラスタ内の頂点 / 三角形の並びを最適化する(同 §4。level 1 = 三角形の角を回してよい。per-primitive 値は頂点由来でない)。
 		constexpr bool kOptimizeClusters{ false };
 		constexpr int32_t kOptimizeClustersLevel{ 1 };
 		// 集合体モード: 三角形数がこれ以下の連結成分を「葉要素」として統合簡約に回す(それ以上は幹/枝 = 通常簡約)。
 		constexpr size_t kAggregateLeafMaxTriangles{ 12 };
-		// 属性(法線+UV)考慮簡約の重み。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
-		constexpr float kAttributeWeights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
+		// 属性(法線+UV)考慮簡約の重みは MeshletBuildOptions の normal / uv0 / color / uv1AttributeWeight(既定 0.5 / 0.25 / 0.5 / 0.25。
+		// BuildExtendedSimplifyAttributes が組む)。StaticMeshVertex は position(0) の後に normal+uv が連続 5 float(12)。
+		constexpr size_t kBaseSimplifyAttributeCount{ 5 };
 		// 尺度不変の重み付け(MeshletCookQuality.md §9 の 2): 属性の重みはグループの「平均辺長」に対する比率として掛ける。
 		// 絶対単位(m)のままだと、三角形が cm 級の資産では属性誤差が幾何誤差を桁違いに上回り、資産の大きさや段で釣り合いが変わる。
-		// 有効な重み = kAttributeWeights × (平均辺長 / kAttributeWeightReferenceEdge)。基準辺長で従来と同じ値。
+		// 有効な重み = MeshletBuildOptions の重み × (平均辺長 / kAttributeWeightReferenceEdge)。基準辺長で従来と同じ値。
 		constexpr float kAttributeWeightReferenceEdge{ 0.05f }; // Venice の LOD0 の典型的な辺長(1〜5 cm)。ここで従来の重みと一致
 		constexpr float kAttributeWeightScaleMin{ 1.0e-3f };
 		constexpr float kAttributeWeightScaleMax{ 1.0e3f };
@@ -143,31 +144,29 @@ namespace zen
 
 		struct ExtendedSimplifyAttributes final
 		{
-			std::vector<float> values{};  // 頂点ごとに count 成分
-			std::vector<float> weights{};
+			std::vector<float> values{};  // 頂点ごとに count 成分(追加の頂点属性を持たないメッシュは空 = StaticMeshVertex を直接指す)
+			std::vector<float> weights{}; // 常に埋まる(法線 3・UV0 2・[色 4]・[UV1 2])。尺度不変の係数は掛けていない
 		};
 
-		// 色の重みは法線と同じ(0..1 の差がそのまま見た目の差)、UV1 は UV0 と同じ。
-		constexpr float kColorAttributeWeight{ 0.5f };
-		constexpr float kUv1AttributeWeight{ 0.25f };
-
-		[[nodiscard]] ExtendedSimplifyAttributes BuildExtendedSimplifyAttributes(const RenderMeshData& mesh)
+		// 重みは MeshletBuildOptions から作る(既定: 色は法線と同じ 0.5 = 0..1 の差がそのまま見た目の差、UV1 は UV0 と同じ 0.25)。
+		[[nodiscard]] ExtendedSimplifyAttributes BuildExtendedSimplifyAttributes(const RenderMeshData& mesh, const MeshletBuildOptions& options)
 		{
 			ExtendedSimplifyAttributes out{};
+			out.weights.assign(3, options.normalAttributeWeight);
+			out.weights.insert(out.weights.end(), 2, options.uv0AttributeWeight);
 			if (mesh.vertexAttributes.empty() || mesh.vertexAttributes.size() != mesh.vertices.size())
 			{
 				return out;
 			}
 			const bool color{ (mesh.vertexAttributeFlags & kMeshVertexAttributeColor0) != 0 };
 			const bool uv1{ (mesh.vertexAttributeFlags & kMeshVertexAttributeUv1) != 0 };
-			out.weights.assign(std::begin(kAttributeWeights), std::end(kAttributeWeights));
 			if (color)
 			{
-				out.weights.insert(out.weights.end(), 4, kColorAttributeWeight);
+				out.weights.insert(out.weights.end(), 4, options.colorAttributeWeight);
 			}
 			if (uv1)
 			{
-				out.weights.insert(out.weights.end(), 2, kUv1AttributeWeight);
+				out.weights.insert(out.weights.end(), 2, options.uv1AttributeWeight);
 			}
 			out.values.reserve(mesh.vertices.size() * out.weights.size());
 			for (size_t v = 0; v < mesh.vertices.size(); ++v)
@@ -199,7 +198,7 @@ namespace zen
 					extended.weights.data(), extended.weights.size() };
 			}
 			return SimplifyAttributeView{ &mesh.vertices[0].normal[0], sizeof(StaticMeshVertex),
-				kAttributeWeights, std::size(kAttributeWeights) };
+				extended.weights.data(), kBaseSimplifyAttributeCount };
 		}
 
 		// DAG 構築中のクラスタ表現(グローバル頂点 index 列 + 発行済みメッシュレット index + 自誤差)。
@@ -1143,13 +1142,13 @@ namespace zen
 			// MeshletBoundaryPricing.md D1): またいだ分の属性の飛びは meshoptimizer の返り値(属性の二次誤差)に入り(D2)、不連続線のずれは
 			// 下の DiscontinuityDeviation で段の誤差の下限に入れる(D2')。
 			// ErrorClamped(meshoptimizer 1.3): 属性の変動が大きい所で返す誤差が過大になるのを抑える(LOD 選択が保守的すぎなくなる。
-			// 属性つき簡約には推奨。Docs/Design/MeshletCookQuality.md §7 E5。段階 1 では付けない = D5)。
+			// 属性つき簡約には推奨。Docs/Design/MeshletCookQuality.md §7 E5)。MeshletBuildOptions::simplifyErrorClamped(既定 false = 段階 1 では付けない = D5)。
 #if MESHOPTIMIZER_VERSION >= 1030
-			constexpr uint32_t kErrorClampedFlag{ kSimplifyErrorClamped ? static_cast<uint32_t>(meshopt_SimplifyErrorClamped) : 0u };
+			const uint32_t errorClampedFlag{ options.simplifyErrorClamped ? static_cast<uint32_t>(meshopt_SimplifyErrorClamped) : 0u };
 #else
-			constexpr uint32_t kErrorClampedFlag{ 0u }; // 1.2 の配布物には無い(ZenDeps.json が 1.3 を指すまで)
+			const uint32_t errorClampedFlag{ 0u }; // 1.2 の配布物には無い(ZenDeps.json が 1.3 を指すまで)。指定されたら BuildMeshlets の入口で警告する
 #endif
-			const uint32_t simplifyFlags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) | kErrorClampedFlag };
+			const uint32_t simplifyFlags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) | errorClampedFlag };
 
 			// partitionClusters 入力: 全クラスタの index 列(位置 remap 済み)を連結 + per-cluster 数。
 			std::vector<unsigned int> clusterIndices;
@@ -1398,9 +1397,8 @@ namespace zen
 				{
 					const size_t targetIndexCount{ std::max<size_t>(
 						3, static_cast<size_t>(static_cast<float>(groupIndices.size()) * kSimplifyTargetRatio) / 3 * 3) };
-					// 属性の重み(尺度不変の係数つき。両経路で同じ)。
-					std::vector<float> weights{ extendedAttributes.values.empty()
-						? std::vector<float>(std::begin(kAttributeWeights), std::end(kAttributeWeights)) : extendedAttributes.weights };
+					// 属性の重み(MeshletBuildOptions の重み + 尺度不変の係数。両経路で同じ)。
+					std::vector<float> weights{ extendedAttributes.weights };
 					{
 						const float scale{ AttributeWeightScaleOf(mesh, groupIndices, options.scaleInvariantWeights) };
 						for (float& w : weights)
@@ -1431,10 +1429,14 @@ namespace zen
 					// 今回の段の誤差(Docs/Design/MeshletCookQuality.md §1・§3 と MeshletBoundaryPricing.md D2' の式):
 					//   stepError = max(min(max(簡約の誤差, sloppy の誤差 × 2), 辺の長さの上限), 削除した部品の誤差, 不連続線のずれ)
 					// 辺の長さの上限は面と属性の誤差だけに掛ける(消した部品の大きさと不連続線のずれは実際に測った距離 = 下限として残す)。
+					// 不連続線のずれの項は MeshletBuildOptions::discontinuityBound で変わる: Full = そのまま / EdgeCapped = min(ずれ, 辺の長さの上限)/
+					// Off = 入れない(測らない)。どれでも簡約の結果は同じ(誤差の値だけ)。
 					// 診断用の途中の値(simplifyError / 三角形数)は式を変えない(足し込むだけ)。
 					const float simplifyError{ absoluteError };
 					// 不連続線(継ぎ目)の入力側の辺。出力側は簡約 / 部品の削除 / sloppy の採用の後に測る(経路に依らず出力から)。
-					const std::vector<MeshDiscontinuityEdge> inputDiscontinuity{ DiscontinuityEdges(mesh, groupIndices, positionRemap) };
+					const bool measureDiscontinuity{ options.discontinuityBound != MeshletDiscontinuityBound::Off };
+					const std::vector<MeshDiscontinuityEdge> inputDiscontinuity{ measureDiscontinuity
+						? DiscontinuityEdges(mesh, groupIndices, positionRemap) : std::vector<MeshDiscontinuityEdge>{} };
 					const size_t simplifiedTriangleCount{ simplified.size() / 3 };
 					float pruneError{ 0.0f };
 					if (simplified.size() > targetIndexCount)
@@ -1495,14 +1497,22 @@ namespace zen
 						stepSource = StepErrorSource::Prune;
 					}
 					absoluteError = std::max(absoluteError, pruneError);
-					// 不連続線のずれ(D2')。辺の上限は掛けない(実際に測った距離)。累積(子の最大 + stepError)はそのまま = 単調。
-					const float discontinuityDeviation{ DiscontinuityDeviation(mesh, inputDiscontinuity,
-						DiscontinuityEdges(mesh, simplified, positionRemap)) };
-					if (absoluteError < discontinuityDeviation)
+					// 不連続線のずれ(D2')。Full は辺の上限を掛けない(実際に測った距離)。累積(子の最大 + stepError)はそのまま = 単調。
+					if (measureDiscontinuity)
 					{
-						stepSource = StepErrorSource::Discontinuity;
+						float discontinuityDeviation{ DiscontinuityDeviation(mesh, inputDiscontinuity,
+							DiscontinuityEdges(mesh, simplified, positionRemap)) };
+						// EdgeCapped: 簡約の誤差と同じ辺の上限で頭打ち。辺の上限が無効(kSimplifyErrorEdgeLimit = 0)なら頭打ちも無い = Full と同じ。
+						if (options.discontinuityBound == MeshletDiscontinuityBound::EdgeCapped && kSimplifyErrorEdgeLimit > 0.0f)
+						{
+							discontinuityDeviation = std::min(discontinuityDeviation, ErrorEdgeLimit(mesh, groupIndices));
+						}
+						if (absoluteError < discontinuityDeviation)
+						{
+							stepSource = StepErrorSource::Discontinuity;
+						}
+						absoluteError = std::max(absoluteError, discontinuityDeviation);
 					}
-					absoluteError = std::max(absoluteError, discontinuityDeviation);
 				}
 
 				// このグループが覆う LOD0 の三角形(子の列の和。同じ列を共有する子は 1 回)。
@@ -2436,7 +2446,14 @@ namespace zen
 		// 診断用の継ぎ目の印(D13-1。診断なしなら数えない)。
 		const std::vector<unsigned char> seamOfCanonical{ options.diagnostics != nullptr ? BuildSeamPositions(mesh, positionRemap)
 			: std::vector<unsigned char>{} };
-		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh) };
+		const ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh, options) };
+#if MESHOPTIMIZER_VERSION < 1030
+		if (options.simplifyErrorClamped)
+		{
+			// 黙って無視しない(MeshletBuildOptions::simplifyErrorClamped の契約)。1.2 には meshopt_SimplifyErrorClamped が無い。
+			PlatformMisc::WriteToStdErr(u8"[BuildMeshlets] 警告: simplifyErrorClamped は meshoptimizer 1.3 以降が要る(このビルドは古い)ので付けずに簡約した\n");
+		}
+#endif
 		// メッシュの開いた縁(sloppy 退避の外周の検査が比べない辺の印)。LOD0 から 1 回。
 		const std::vector<unsigned char> openBorder{ options.sloppyFallback ? BuildOpenBorderFlags(mesh, positionRemap)
 			: std::vector<unsigned char>{} };

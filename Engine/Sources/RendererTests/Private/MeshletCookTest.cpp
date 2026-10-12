@@ -1418,6 +1418,108 @@ namespace
 		}
 		return worst;
 	}
+
+	// T1 の入力(下の DiscontinuityDeviationEntersStepError の説明): 平らな格子(cells × cells、セル kColorIslandCell)の中央に閉じた島
+	// (セル [islandMin, islandMax) の正方形。既定 64 格子の 6×6)を置き、島の内側だけ頂点カラーを小さく変える(境界の位置は共有し属性だけ違う
+	// 複製 = 継ぎ目)。頂点 [0, (cells + 1)²) は格子の頂点(index = z × (cells + 1) + x)、その後ろが島の輪の複製。
+	constexpr float kColorIslandCell{ 0.05f };
+	[[nodiscard]] RenderMeshData MakeColorIslandGrid(const uint32_t cells = 64, const uint32_t islandMin = 29, const uint32_t islandMax = 35)
+	{
+		constexpr float kCell{ kColorIslandCell };
+		constexpr uint8_t kOutsideGray{ 128 };
+		constexpr uint8_t kInsideGray{ 154 };
+		RenderMeshData mesh{};
+		const auto setColor{ [&](StaticMeshVertexAttributes& a, const uint8_t gray) { a.color0[0] = gray; a.color0[1] = gray; a.color0[2] = gray; a.color0[3] = 255; } };
+		for (uint32_t z = 0; z <= cells; ++z)
+		{
+			for (uint32_t x = 0; x <= cells; ++x)
+			{
+				StaticMeshVertex v{};
+				v.position[0] = static_cast<float>(x) * kCell;
+				v.position[2] = static_cast<float>(z) * kCell;
+				v.normal[1] = 1.0f;
+				v.uv[0] = static_cast<float>(x) / static_cast<float>(cells);
+				v.uv[1] = static_cast<float>(z) / static_cast<float>(cells);
+				mesh.vertices.push_back(v);
+				StaticMeshVertexAttributes a{};
+				// 島の内側(境界の輪を除く)は内側の色。輪は外側の色のまま(島の三角形は内側の色の複製を使う)。
+				const bool interior{ x > islandMin && x < islandMax && z > islandMin && z < islandMax };
+				setColor(a, interior ? kInsideGray : kOutsideGray);
+				mesh.vertexAttributes.push_back(a);
+			}
+		}
+		const auto vertexAt{ [&](const uint32_t x, const uint32_t z) { return z * (cells + 1) + x; } };
+		std::map<uint32_t, uint32_t> duplicateOf{};
+		const auto islandVertexAt{ [&](const uint32_t x, const uint32_t z)
+		{
+			const uint32_t original{ vertexAt(x, z) };
+			const bool ring{ x == islandMin || x == islandMax || z == islandMin || z == islandMax };
+			if (!ring)
+			{
+				return original;
+			}
+			auto [it, inserted] = duplicateOf.emplace(original, static_cast<uint32_t>(mesh.vertices.size()));
+			if (inserted)
+			{
+				mesh.vertices.push_back(mesh.vertices[original]);
+				StaticMeshVertexAttributes a{};
+				setColor(a, kInsideGray);
+				mesh.vertexAttributes.push_back(a);
+			}
+			return it->second;
+		} };
+		for (uint32_t z = 0; z < cells; ++z)
+		{
+			for (uint32_t x = 0; x < cells; ++x)
+			{
+				const bool island{ x >= islandMin && x < islandMax && z >= islandMin && z < islandMax };
+				const auto corner{ [&](const uint32_t cx, const uint32_t cz) { return island ? islandVertexAt(cx, cz) : vertexAt(cx, cz); } };
+				const uint32_t i00{ corner(x, z) }, i10{ corner(x + 1, z) }, i01{ corner(x, z + 1) }, i11{ corner(x + 1, z + 1) };
+				mesh.indices.insert(mesh.indices.end(), { i00, i01, i10, i10, i01, i11 });
+			}
+		}
+		EXPECT_EQ(duplicateOf.size(), 4u * (islandMax - islandMin)) << "島の境界の輪の頂点数(既定 7 × 4 − 4)";
+		mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
+		mesh.vertexAttributeFlags = kMeshVertexAttributeColor0;
+		mesh.boundsMin = Vector3f{ 0.0f, 0.0f, 0.0f };
+		mesh.boundsMax = Vector3f{ static_cast<float>(cells) * kCell, 0.0f, static_cast<float>(cells) * kCell };
+		return mesh;
+	}
+
+	// グループの段の誤差(グループの誤差 − 子の最大)。
+	[[nodiscard]] float GroupStepErrorOf(const RenderMeshData& mesh, const MeshletDagGroup& group)
+	{
+		float maxChildError{ 0.0f };
+		for (const uint32_t member : group.members)
+		{
+			maxChildError = (std::max)(maxChildError, mesh.meshletCullInfo[member].lodError);
+		}
+		return group.error - maxChildError;
+	}
+
+	// グループの入力(子クラスタの三角形)の辺の長さの上限 = 三角形ごとの max(最短辺, 最長辺 / 2) の最大(BuildMeshlets.cpp の ErrorEdgeLimit と
+	// 同じ量。kSimplifyErrorEdgeLimit = 1.0)。
+	[[nodiscard]] float GroupEdgeLimitOf(const RenderMeshData& mesh, const MeshletDagGroup& group)
+	{
+		float maxEdgeSq{ 0.0f };
+		for (const uint32_t member : group.members)
+		{
+			for (const std::array<uint32_t, 3>& triangle : ExpandTriangles(mesh, mesh.meshlets[member]))
+			{
+				const auto lengthSq = [&](const uint32_t p, const uint32_t q)
+				{
+					const float* const a{ mesh.vertices[p].position };
+					const float* const b{ mesh.vertices[q].position };
+					return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+				};
+				const float ab{ lengthSq(triangle[0], triangle[1]) };
+				const float ac{ lengthSq(triangle[0], triangle[2]) };
+				const float bc{ lengthSq(triangle[1], triangle[2]) };
+				maxEdgeSq = (std::max)(maxEdgeSq, (std::max)((std::min)((std::min)(ab, ac), bc), (std::max)((std::max)(ab, ac), bc) / 4.0f));
+			}
+		}
+		return std::sqrt(maxEdgeSq);
+	}
 }
 
 // 不連続線のずれが段の誤差の下限に入る(MeshletBoundaryPricing.md D2'。T1)。平らな格子(セル 0.05 m = 尺度不変の重みの基準辺 → 色の重み
@@ -1430,68 +1532,11 @@ namespace
 // sloppy は切る(通常経路の出力を見る)。全段で外周一致(継ぎ目を固定しなくても水密)。
 TEST(MeshletCookTest, DiscontinuityDeviationEntersStepError)
 {
-	constexpr uint32_t kCells{ 64 };
-	constexpr float kCell{ 0.05f };
-	constexpr uint32_t kIslandMin{ 29 };
-	constexpr uint32_t kIslandMax{ 35 }; // セル [29, 35) = 6×6、頂点 [29, 35]。境界の輪 = x または z が 29 / 35
-	constexpr uint8_t kOutsideGray{ 128 };
-	constexpr uint8_t kInsideGray{ 154 };
-	RenderMeshData mesh{};
-	const auto setColor{ [&](StaticMeshVertexAttributes& a, const uint8_t gray) { a.color0[0] = gray; a.color0[1] = gray; a.color0[2] = gray; a.color0[3] = 255; } };
-	for (uint32_t z = 0; z <= kCells; ++z)
-	{
-		for (uint32_t x = 0; x <= kCells; ++x)
-		{
-			StaticMeshVertex v{};
-			v.position[0] = static_cast<float>(x) * kCell;
-			v.position[2] = static_cast<float>(z) * kCell;
-			v.normal[1] = 1.0f;
-			v.uv[0] = static_cast<float>(x) / static_cast<float>(kCells);
-			v.uv[1] = static_cast<float>(z) / static_cast<float>(kCells);
-			mesh.vertices.push_back(v);
-			StaticMeshVertexAttributes a{};
-			// 島の内側(境界の輪を除く)は内側の色。輪は外側の色のまま(島の三角形は内側の色の複製を使う)。
-			const bool interior{ x > kIslandMin && x < kIslandMax && z > kIslandMin && z < kIslandMax };
-			setColor(a, interior ? kInsideGray : kOutsideGray);
-			mesh.vertexAttributes.push_back(a);
-		}
-	}
-	const auto vertexAt{ [&](const uint32_t x, const uint32_t z) { return z * (kCells + 1) + x; } };
-	std::map<uint32_t, uint32_t> duplicateOf{};
-	const auto islandVertexAt{ [&](const uint32_t x, const uint32_t z)
-	{
-		const uint32_t original{ vertexAt(x, z) };
-		const bool ring{ x == kIslandMin || x == kIslandMax || z == kIslandMin || z == kIslandMax };
-		if (!ring)
-		{
-			return original;
-		}
-		auto [it, inserted] = duplicateOf.emplace(original, static_cast<uint32_t>(mesh.vertices.size()));
-		if (inserted)
-		{
-			mesh.vertices.push_back(mesh.vertices[original]);
-			StaticMeshVertexAttributes a{};
-			setColor(a, kInsideGray);
-			mesh.vertexAttributes.push_back(a);
-		}
-		return it->second;
-	} };
-	for (uint32_t z = 0; z < kCells; ++z)
-	{
-		for (uint32_t x = 0; x < kCells; ++x)
-		{
-			const bool island{ x >= kIslandMin && x < kIslandMax && z >= kIslandMin && z < kIslandMax };
-			const auto corner{ [&](const uint32_t cx, const uint32_t cz) { return island ? islandVertexAt(cx, cz) : vertexAt(cx, cz); } };
-			const uint32_t i00{ corner(x, z) }, i10{ corner(x + 1, z) }, i01{ corner(x, z + 1) }, i11{ corner(x + 1, z + 1) };
-			mesh.indices.insert(mesh.indices.end(), { i00, i01, i10, i10, i01, i11 });
-		}
-	}
-	ASSERT_EQ(duplicateOf.size(), 24u) << "島の境界の輪の頂点数(7 × 4 − 4)";
-	mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = 0, .indexCount = static_cast<uint32_t>(mesh.indices.size()), .materialSlot = 0 });
-	mesh.vertexAttributeFlags = kMeshVertexAttributeColor0;
-	mesh.boundsMin = Vector3f{ 0.0f, 0.0f, 0.0f };
-	mesh.boundsMax = Vector3f{ static_cast<float>(kCells) * kCell, 0.0f, static_cast<float>(kCells) * kCell };
-	BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false });
+	RenderMeshData mesh{ MakeColorIslandGrid() };
+	ASSERT_FALSE(::testing::Test::HasFailure()) << "入力の前提(島の輪の頂点数)";
+	// 段の誤差の形を明示する(既定が後で変わってもこの検査が残るように): 不連続線のずれはそのまま下限(Full)、色の重みは 0.5(尺度不変の基準辺 = セル)。
+	BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false, .scaleInvariantWeights = true, .colorAttributeWeight = 0.5f,
+		.discontinuityBound = MeshletDiscontinuityBound::Full });
 	ASSERT_FALSE(mesh.dagGroups.empty());
 	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u) << "継ぎ目を固定しない簡約でグループの外周が変わった(ひび割れ)";
 	uint32_t movedGroups{ 0 };
@@ -1521,8 +1566,294 @@ TEST(MeshletCookTest, DiscontinuityDeviationEntersStepError)
 		EXPECT_GE(static_cast<double>(stepError), d * 0.9) << "グループ " << g << "(段 " << group.level << ")の段の誤差が不連続線のずれ " << d
 			<< "(入力の辺 " << input.size() << " / 出力の辺 " << output.size() << ")より小さい";
 	}
-	std::printf("[discontinuity] 色の境界が動いた / 消えたグループ %u、ずれの最大 %.4f m(セル %.3f m)\n", movedGroups, maxDeviation, kCell);
+	std::printf("[discontinuity] 色の境界が動いた / 消えたグループ %u、ずれの最大 %.4f m(セル %.3f m)\n", movedGroups, maxDeviation, static_cast<double>(kColorIslandCell));
 	EXPECT_GT(movedGroups, 0u) << "前提: 色の境界が動いた / 消えたグループが無い(島が全段で動いていない)";
+}
+
+// 不連続線のずれの下限の切り替え(MeshletBuildOptions::discontinuityBound。MeshletCookQuality.md §13.3 の実験 3)。同じ入力を
+// Full / EdgeCapped / Off で cook して比べる。入力は 2 つ: (a) T1 と同じ島の格子(島は段ごとに 1〜2 セルずつ縮む = ずれは辺の上限以下)、
+// (b) 小さい格子(16 × 16)の中央の 3×3 セルの色の島で、島の位置以外を全部固定したもの(pinnedVertexLock)。(b) の簡約は島の中でしか進めず、
+// 目標(半分)に届かないまま島を潰しきる = 不連続線が消え、ずれ = 島の輪の半径(≈ 0.106 m)> 辺の上限(セル 0.05 m)= 頭打ちが効く入力。
+// (1) 簡約の結果(クラスタ・三角形・グループの構成)は 3 つとも同じ(切り替えは誤差の値だけ)。
+// (2) Off: 段の誤差 ≤ Full。テストが自前で測った不連続線のずれ d > 0 のグループのうち、段の誤差 < d × 0.9 のものがある(= ずれが下限に
+//     入っていない。T1 の前提 = 色の属性の費用 ≈ 0.008 m < 1 セルのずれ)。診断の stepErrorFromDiscontinuity は全段 0(Full は > 0)。
+// (3) EdgeCapped: 段の誤差 = max(Off の段の誤差, min(Full の段の誤差, 辺の上限 E))。cook の式 stepError = max(A, min(ずれ, E))、A = Off の段の誤差、
+//     Full = max(A, ずれ) から導ける恒等式(E = グループの入力三角形の辺の長さの上限 = GroupEdgeLimitOf)。前提: Full の段の誤差が E を超える
+//     グループがある(無ければ頭打ちを検査できない。(b) が作る)。
+// Off を Full と同じ式にすると (2) が、EdgeCapped を Full / Off と同じ式にすると (3) が落ちる。
+TEST(MeshletCookTest, DiscontinuityBoundOptionsChangeOnlyStepError)
+{
+	struct Input final
+	{
+		const char* name;
+		uint32_t cells;
+		uint32_t islandMin;
+		uint32_t islandMax;
+		bool pinOutsideIsland;
+	};
+	const Input inputs[]{
+		{ "island 64 (T1)", 64, 29, 35, false },
+		{ "pinned island 16", 16, 6, 9, true },
+	};
+	uint32_t totalOffBelowDeviation{ 0 };
+	uint32_t totalFullAboveEdgeLimit{ 0 };
+	uint32_t totalCappedLowered{ 0 };
+	for (const Input& input : inputs)
+	{
+		SCOPED_TRACE(input.name);
+		const auto cook{ [&](const MeshletDiscontinuityBound bound, MeshletBuildDiagnostics& diagnostics)
+		{
+			RenderMeshData mesh{ MakeColorIslandGrid(input.cells, input.islandMin, input.islandMax) };
+			std::vector<unsigned char> pinned{};
+			if (input.pinOutsideIsland)
+			{
+				// 格子の頂点のうち島の正方形(輪を含む)の外を固定する。輪の複製(格子の頂点の後ろ)は固定しない。
+				pinned.assign(mesh.vertices.size(), 0);
+				for (uint32_t z = 0; z <= input.cells; ++z)
+				{
+					for (uint32_t x = 0; x <= input.cells; ++x)
+					{
+						const bool inside{ x >= input.islandMin && x <= input.islandMax && z >= input.islandMin && z <= input.islandMax };
+						pinned[z * (input.cells + 1) + x] = inside ? static_cast<unsigned char>(0) : static_cast<unsigned char>(meshopt_SimplifyVertex_Lock);
+					}
+				}
+			}
+			BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false, .diagnostics = &diagnostics, .scaleInvariantWeights = true,
+				.colorAttributeWeight = 0.5f, .discontinuityBound = bound, .pinnedVertexLock = pinned });
+			return mesh;
+		} };
+		MeshletBuildDiagnostics fullDiag{}, cappedDiag{}, offDiag{};
+		const RenderMeshData full{ cook(MeshletDiscontinuityBound::Full, fullDiag) };
+		const RenderMeshData capped{ cook(MeshletDiscontinuityBound::EdgeCapped, cappedDiag) };
+		const RenderMeshData off{ cook(MeshletDiscontinuityBound::Off, offDiag) };
+		ASSERT_EQ(full.vertices.size(), (input.cells + 1u) * (input.cells + 1u) + 4u * (input.islandMax - input.islandMin)) << "入力の前提(島の輪の複製の数)";
+		ASSERT_FALSE(full.dagGroups.empty());
+
+		// (1) 簡約の結果は同じ(違えば以下のグループごとの比較が成り立たないので、この入力はここで打ち切る)。
+		bool sameSimplification{ true };
+		for (const RenderMeshData* const other : { &capped, &off })
+		{
+			sameSimplification = sameSimplification && other->meshlets.size() == full.meshlets.size()
+				&& std::memcmp(other->meshlets.data(), full.meshlets.data(), full.meshlets.size() * sizeof(StaticMeshMeshlet)) == 0
+				&& other->meshletVertices == full.meshletVertices && other->meshletTriangles == full.meshletTriangles
+				&& other->dagGroups.size() == full.dagGroups.size();
+			for (size_t g = 0; sameSimplification && g < full.dagGroups.size(); ++g)
+			{
+				sameSimplification = other->dagGroups[g].members == full.dagGroups[g].members && other->dagGroups[g].generated == full.dagGroups[g].generated;
+			}
+		}
+		if (!sameSimplification)
+		{
+			ADD_FAILURE() << "下限の切り替えで簡約の結果(クラスタ・三角形・グループの構成)が変わった";
+			continue;
+		}
+
+		const auto discontinuityDecided{ [](const MeshletBuildDiagnostics& diagnostics)
+		{
+			uint64_t count{ 0 };
+			for (const MeshletBuildLevelDiagnostics& level : diagnostics.levels)
+			{
+				count += level.stepErrorFromDiscontinuity;
+			}
+			return count;
+		} };
+		EXPECT_GT(discontinuityDecided(fullDiag), 0u) << "前提: Full で不連続線のずれが段の誤差を決めたグループが無い";
+		EXPECT_EQ(discontinuityDecided(offDiag), 0u) << "Off なのに不連続線のずれが段の誤差を決めた";
+
+		uint32_t offBelowDeviation{ 0 };
+		uint32_t movedGroups{ 0 };
+		uint32_t fullAboveEdgeLimit{ 0 };
+		uint32_t cappedLowered{ 0 };
+		float maxFullOverEdge{ 0.0f };
+		for (size_t g = 0; g < full.dagGroups.size(); ++g)
+		{
+			const float stepFull{ GroupStepErrorOf(full, full.dagGroups[g]) };
+			const float stepCapped{ GroupStepErrorOf(capped, capped.dagGroups[g]) };
+			const float stepOff{ GroupStepErrorOf(off, off.dagGroups[g]) };
+			const float edgeLimit{ GroupEdgeLimitOf(full, full.dagGroups[g]) };
+			const float tolerance{ 1.0e-5f + 1.0e-4f * stepFull };
+			EXPECT_LE(stepOff, stepFull + tolerance) << "グループ " << g << ": Off の段の誤差が Full より大きい";
+			const float expectedCapped{ (std::max)(stepOff, (std::min)(stepFull, edgeLimit)) };
+			EXPECT_NEAR(stepCapped, expectedCapped, tolerance) << "グループ " << g << "(段 " << full.dagGroups[g].level << "): EdgeCapped の段の誤差が "
+				<< "max(Off " << stepOff << ", min(Full " << stepFull << ", 辺の上限 " << edgeLimit << "))と違う";
+			fullAboveEdgeLimit += stepFull > edgeLimit * 1.01f ? 1u : 0u;
+			cappedLowered += stepCapped < stepFull - tolerance ? 1u : 0u;
+			if (edgeLimit > 0.0f)
+			{
+				maxFullOverEdge = (std::max)(maxFullOverEdge, stepFull / edgeLimit);
+			}
+			const std::set<PositionEdge> inputLines{ ColorDiscontinuityEdgesOf(off, off.dagGroups[g].members) };
+			const std::set<PositionEdge> outputLines{ ColorDiscontinuityEdgesOf(off, off.dagGroups[g].generated) };
+			if (inputLines.empty() && outputLines.empty())
+			{
+				continue;
+			}
+			const double d{ LineDeviationOf(inputLines, outputLines) };
+			if (d > 0.0)
+			{
+				++movedGroups;
+				offBelowDeviation += static_cast<double>(stepOff) < d * 0.9 ? 1u : 0u;
+			}
+		}
+		std::printf("[discontinuity-bound] %s: groups %zu、色の境界が動いた %u(うち Off の段の誤差 < ずれ × 0.9: %u)/ Full の段の誤差 > 辺の上限 %u"
+			"(Full ÷ 上限の最大 %.3f)/ EdgeCapped で下がった %u\n", input.name, full.dagGroups.size(), movedGroups, offBelowDeviation,
+			fullAboveEdgeLimit, static_cast<double>(maxFullOverEdge), cappedLowered);
+		EXPECT_GT(movedGroups, 0u) << "前提: 色の境界が動いた / 消えたグループが無い";
+		totalOffBelowDeviation += offBelowDeviation;
+		totalFullAboveEdgeLimit += fullAboveEdgeLimit;
+		totalCappedLowered += cappedLowered;
+	}
+	EXPECT_GT(totalOffBelowDeviation, 0u) << "Off でも段の誤差が不連続線のずれ以上(ずれが下限に入っている)";
+	EXPECT_GT(totalFullAboveEdgeLimit, 0u) << "前提: Full の段の誤差が辺の上限を超えるグループが無い(頭打ちを検査できない入力)";
+	EXPECT_GT(totalCappedLowered, 0u) << "EdgeCapped で段の誤差が下がったグループが無い(頭打ちが効いていない)";
+}
+
+namespace
+{
+	// 1 種類の属性だけ頂点ごとに決定的な疑似乱数にした平らな格子(セル 1 m、起伏なし = 位置の誤差は lib の下限だけ)。
+	// 追加の頂点属性(色・UV1)を持たせると簡約は法線 + UV0 + 色 + UV1 の別配列の経路、持たせなければ StaticMeshVertex を直接指す経路を通る。
+	enum class RandomAttribute : uint8_t
+	{
+		Normal,
+		Uv0,
+		Color,
+		Uv1,
+	};
+	[[nodiscard]] RenderMeshData MakeRandomAttributeGrid(const RandomAttribute random, const bool extendedAttributes)
+	{
+		RenderMeshData mesh{ MakeGridMesh(32, 32, 0.0f) };
+		const auto hash{ [](const size_t i, const float k)
+		{
+			const float s{ std::sin(static_cast<float>(i) * k) * 43758.5453f };
+			return s - std::floor(s);
+		} };
+		if (extendedAttributes)
+		{
+			mesh.vertexAttributes.resize(mesh.vertices.size());
+			mesh.vertexAttributeFlags = kMeshVertexAttributeColor0 | kMeshVertexAttributeUv1;
+		}
+		for (size_t i = 0; i < mesh.vertices.size(); ++i)
+		{
+			StaticMeshVertex& v{ mesh.vertices[i] };
+			switch (random)
+			{
+			case RandomAttribute::Normal:
+			{
+				const float a{ hash(i, 12.9898f) * 2.0f - 1.0f };
+				const float b{ hash(i, 78.233f) * 2.0f - 1.0f };
+				const float length{ std::sqrt(a * a + 1.0f + b * b) };
+				v.normal[0] = a / length;
+				v.normal[1] = 1.0f / length;
+				v.normal[2] = b / length;
+				break;
+			}
+			case RandomAttribute::Uv0:
+				v.uv[0] = hash(i, 12.9898f);
+				v.uv[1] = hash(i, 78.233f);
+				break;
+			case RandomAttribute::Color:
+				for (uint32_t c = 0; c < 4; ++c)
+				{
+					mesh.vertexAttributes[i].color0[c] = static_cast<uint8_t>(hash(i, 12.9898f + static_cast<float>(c) * 7.0f) * 255.0f);
+				}
+				break;
+			case RandomAttribute::Uv1:
+				mesh.vertexAttributes[i].uv1[0] = hash(i, 12.9898f);
+				mesh.vertexAttributes[i].uv1[1] = hash(i, 78.233f);
+				break;
+			}
+		}
+		return mesh;
+	}
+
+	[[nodiscard]] float MaxGroupStepErrorOf(const RenderMeshData& mesh)
+	{
+		float worst{ 0.0f };
+		for (const MeshletDagGroup& group : mesh.dagGroups)
+		{
+			worst = (std::max)(worst, GroupStepErrorOf(mesh, group));
+		}
+		return worst;
+	}
+}
+
+// 属性の重みの欄(MeshletBuildOptions の normal / uv0 / color / uv1AttributeWeight。MeshletCookQuality.md §13.1 A1)が簡約のその属性に届く。
+// 1 種類の属性だけ疑似乱数にした平らな格子を、(a) 重みを全部 0、(b) その属性の重みだけ 0.5(他 0)、(c) その属性の重みだけ 0(他 0.5)で cook し、
+// 段の誤差の最大が (b) で (a) の 10 倍以上、(c) で (a) の 2 倍以下になる(他の属性は一定 / 一次なので重みを付けても誤差が出ない)。
+// 欄を別の属性へ配線する・固定値のままにすると (c) が、欄が届かないと (b) が落ちる。法線と UV0 は追加の頂点属性の有無の 2 経路で見る。
+// 絶対単位の重み(scaleInvariantWeights = false)・不連続線の項なし(Off。継ぎ目は無い)・sloppy なし。辺の上限(セル 1 m)は (a) の下限より十分大きい。
+TEST(MeshletCookTest, AttributeWeightOptionsReachSimplifier)
+{
+	struct Case final
+	{
+		const char* name;
+		RandomAttribute random;
+		bool extended;
+	};
+	const Case cases[]{
+		{ "normal / plain", RandomAttribute::Normal, false },
+		{ "uv0 / plain", RandomAttribute::Uv0, false },
+		{ "normal / extended", RandomAttribute::Normal, true },
+		{ "uv0 / extended", RandomAttribute::Uv0, true },
+		{ "color / extended", RandomAttribute::Color, true },
+		{ "uv1 / extended", RandomAttribute::Uv1, true },
+	};
+	const auto cookWith{ [](const Case& c, const std::array<float, 4>& weights)
+	{
+		RenderMeshData mesh{ MakeRandomAttributeGrid(c.random, c.extended) };
+		BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false, .scaleInvariantWeights = false,
+			.normalAttributeWeight = weights[0], .uv0AttributeWeight = weights[1], .colorAttributeWeight = weights[2], .uv1AttributeWeight = weights[3],
+			.discontinuityBound = MeshletDiscontinuityBound::Off });
+		EXPECT_FALSE(mesh.dagGroups.empty());
+		return MaxGroupStepErrorOf(mesh);
+	} };
+	for (const Case& c : cases)
+	{
+		SCOPED_TRACE(c.name);
+		const size_t slot{ static_cast<size_t>(c.random) };
+		std::array<float, 4> only{ 0.0f, 0.0f, 0.0f, 0.0f };
+		only[slot] = 0.5f;
+		std::array<float, 4> allBut{ 0.5f, 0.5f, 0.5f, 0.5f };
+		allBut[slot] = 0.0f;
+		const float zero{ cookWith(c, { 0.0f, 0.0f, 0.0f, 0.0f }) };
+		const float withOnly{ cookWith(c, only) };
+		const float withAllBut{ cookWith(c, allBut) };
+		std::printf("[attr-weight] %s: 段の誤差の最大 重み 0 → %.6g / この属性だけ 0.5 → %.6g / この属性だけ 0 → %.6g\n",
+			c.name, static_cast<double>(zero), static_cast<double>(withOnly), static_cast<double>(withAllBut));
+		EXPECT_GT(withOnly, (std::max)(zero, 1.0e-6f) * 10.0f) << "この属性の重みの欄が簡約に届いていない";
+		EXPECT_LE(withAllBut, zero * 2.0f + 1.0e-6f) << "この属性の重みを 0 にしても属性の誤差が出る(欄が別の属性へ配線されている?)";
+	}
+}
+
+// simplifyErrorClamped(meshopt_SimplifyErrorClamped。MeshletCookQuality.md §7 E5 / §13.1 A2)が簡約に届く。法線を疑似乱数にした平らな格子
+// (属性の誤差が位置の誤差を桁違いに上回る = クランプが効く入力)を、重み 1.0(絶対単位)で ErrorClamped なし / ありの 2 回 cook し、結果
+// (段の誤差か三角形)が違う。欄が meshopt の flags に届かないと同じになって落ちる。meshoptimizer 1.3 未満のヘッダでは検査しない(付けられない)。
+TEST(MeshletCookTest, SimplifyErrorClampedOptionReachesSimplifier)
+{
+#if MESHOPTIMIZER_VERSION >= 1030
+	const auto cookWith{ [](const bool clamped)
+	{
+		RenderMeshData mesh{ MakeRandomAttributeGrid(RandomAttribute::Normal, false) };
+		BuildMeshlets(mesh, MeshletBuildOptions{ .sloppyFallback = false, .scaleInvariantWeights = false, .normalAttributeWeight = 1.0f,
+			.discontinuityBound = MeshletDiscontinuityBound::Off, .simplifyErrorClamped = clamped });
+		return mesh;
+	} };
+	const RenderMeshData plain{ cookWith(false) };
+	const RenderMeshData clamped{ cookWith(true) };
+	ASSERT_FALSE(plain.dagGroups.empty());
+	ASSERT_FALSE(clamped.dagGroups.empty());
+	bool sameErrors{ plain.meshletCullInfo.size() == clamped.meshletCullInfo.size() };
+	for (size_t m = 0; sameErrors && m < plain.meshletCullInfo.size(); ++m)
+	{
+		sameErrors = plain.meshletCullInfo[m].lodError == clamped.meshletCullInfo[m].lodError;
+	}
+	const bool sameTriangles{ plain.meshletTriangles == clamped.meshletTriangles && plain.meshletVertices == clamped.meshletVertices };
+	std::printf("[error-clamped] 段の誤差の最大 なし %.6g / あり %.6g、三角形の列 %s\n", static_cast<double>(MaxGroupStepErrorOf(plain)),
+		static_cast<double>(MaxGroupStepErrorOf(clamped)), sameTriangles ? "同じ" : "違う");
+	EXPECT_FALSE(sameErrors && sameTriangles) << "simplifyErrorClamped を立てても結果が変わらない(meshopt の flags に届いていない)";
+#else
+	GTEST_FAIL() << "meshoptimizer 1.3 未満 = meshopt_SimplifyErrorClamped が無い(simplifyErrorClamped は BuildMeshlets が警告して付けない)";
+#endif
 }
 
 // 属性の飛びが meshoptimizer の返り値(result_error)に入る(MeshletBoundaryPricing.md D2 = lib の確認。T1b)。平らな 8×8 の板の外周を Lock
@@ -1589,6 +1920,131 @@ TEST(MeshletCookTest, MeshoptAttributeErrorEntersResultError)
 	EXPECT_LT(noAttributes, 1.0e-3f) << "平らな板の内側の縮約で位置の誤差が出ている(外周の Lock が効いていない?)";
 	EXPECT_LE(withoutColor, noAttributes * 2.0f + 1.0e-6f) << "重み 0 の属性が result_error に入っている";
 	EXPECT_GT(withColor, noAttributes * 100.0f) << "属性の飛びが result_error に入っていない(lib が upstream と別ビルド?)";
+}
+
+// 計測(合否なし。MeshletCookQuality.md §13.1 A1 注 = 属性誤差の単位の確認): T1b と同じ板(8×8 セル、外周 Lock、内側の頂点に決定的な疑似乱数の
+// 頂点カラー、ErrorAbsolute | Permissive、目標 = 半分)で、meshopt_simplifyWithAttributes の result_error が何に比例するかを印字する。
+// - 板の一辺の倍率 s(辺長も広がりも s 倍): 同じ重みで result_error が s 倍なら「属性の誤差は長さの単位を持つ」(重み 1 の偏差 1 ≈ 長さ L)。
+// - 板は s = 1 のまま、使わない頂点を 1 つ遠く(板の 10 倍先)に置いて頂点配列の広がりだけ 10 倍にする: result_error が変わらなければ比例するのは
+//   局所の辺長、10 倍なら頂点配列の広がり(Zen の cook はグループの簡約にメッシュ全体の頂点配列を渡す = 非 Sparse)。Sparse を付けた版も並べる
+//   (Sparse は参照される頂点の広がりで正規化する = README)。
+// - 尺度係数(BuildMeshlets.cpp の AttributeWeightScaleOf と同じ式 = clamp(平均辺長 / 0.05, 1e-3, 1e3)、平均辺長 = sqrt(2 × 三角形の平均面積))を
+//   重みに掛けた実効の倍率も並べる(cook はこの値を meshopt に渡す)。
+// 動かし方: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookTest.DISABLED_MeshoptAttributeErrorUnit
+TEST(MeshletCookTest, DISABLED_MeshoptAttributeErrorUnit)
+{
+	constexpr uint32_t kCells{ 8 };
+	constexpr float kWeight{ 0.5f };
+	constexpr float kReferenceEdge{ 0.05f }; // BuildMeshlets.cpp の kAttributeWeightReferenceEdge
+	struct Plate final
+	{
+		std::vector<float> positions{};
+		std::vector<float> colors{};
+		std::vector<unsigned char> lock{};
+		std::vector<uint32_t> indices{};
+	};
+	// scale = 板の一辺の倍率(セル = scale m)。farVertex > 0 なら使わない頂点を (farVertex, 0, farVertex) に 1 つ足す。
+	const auto makePlate{ [&](const float scale, const float farVertex)
+	{
+		Plate p{};
+		for (uint32_t z = 0; z <= kCells; ++z)
+		{
+			for (uint32_t x = 0; x <= kCells; ++x)
+			{
+				p.positions.insert(p.positions.end(), { static_cast<float>(x) * scale, 0.0f, static_cast<float>(z) * scale });
+				const uint32_t i{ z * (kCells + 1) + x };
+				const auto hash{ [i](const float k) { const float s{ std::sin(static_cast<float>(i) * k) * 43758.5453f }; return s - std::floor(s); } };
+				p.colors.insert(p.colors.end(), { hash(12.9898f), hash(78.233f), hash(37.719f) });
+				p.lock.push_back(x == 0 || x == kCells || z == 0 || z == kCells ? static_cast<unsigned char>(meshopt_SimplifyVertex_Lock) : static_cast<unsigned char>(0));
+			}
+		}
+		if (farVertex > 0.0f)
+		{
+			p.positions.insert(p.positions.end(), { farVertex, 0.0f, farVertex });
+			p.colors.insert(p.colors.end(), { 0.0f, 0.0f, 0.0f });
+			p.lock.push_back(0);
+		}
+		for (uint32_t z = 0; z < kCells; ++z)
+		{
+			for (uint32_t x = 0; x < kCells; ++x)
+			{
+				const uint32_t i00{ z * (kCells + 1) + x }, i10{ i00 + 1 }, i01{ i00 + kCells + 1 }, i11{ i01 + 1 };
+				p.indices.insert(p.indices.end(), { i00, i01, i10, i10, i01, i11 });
+			}
+		}
+		return p;
+	} };
+	// 位置だけ = 重み 0 の属性つき(T1b の「重み 0」= lib の下限。外周の Lock は同じ)。
+	const auto resultError{ [](const Plate& p, const float weight, const uint32_t flags)
+	{
+		const float weights[3]{ weight, weight, weight };
+		std::vector<uint32_t> destination(p.indices.size(), 0u);
+		float error{ -1.0f };
+		const size_t count{ meshopt_simplifyWithAttributes(destination.data(), p.indices.data(), p.indices.size(), p.positions.data(),
+			p.positions.size() / 3, 3 * sizeof(float), p.colors.data(), 3 * sizeof(float), weights, 3, p.lock.data(), p.indices.size() / 2, FLT_MAX,
+			flags, &error) };
+		return std::pair<float, size_t>{ error, count / 3 };
+	} };
+	// AttributeWeightScaleOf と同じ式(三角形の平均面積から平均辺長)。
+	const auto scaleFactorOf{ [&](const Plate& p)
+	{
+		double area{ 0.0 };
+		for (size_t i = 0; i + 2 < p.indices.size(); i += 3)
+		{
+			const float* const a{ &p.positions[p.indices[i] * 3] };
+			const float* const b{ &p.positions[p.indices[i + 1] * 3] };
+			const float* const c{ &p.positions[p.indices[i + 2] * 3] };
+			const double ux{ static_cast<double>(b[0]) - a[0] }, uy{ static_cast<double>(b[1]) - a[1] }, uz{ static_cast<double>(b[2]) - a[2] };
+			const double vx{ static_cast<double>(c[0]) - a[0] }, vy{ static_cast<double>(c[1]) - a[1] }, vz{ static_cast<double>(c[2]) - a[2] };
+			const double nx{ uy * vz - uz * vy }, ny{ uz * vx - ux * vz }, nz{ ux * vy - uy * vx };
+			area += 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+		}
+		const double meanEdge{ std::sqrt(2.0 * area / static_cast<double>(p.indices.size() / 3)) };
+		return std::clamp(static_cast<float>(meanEdge / kReferenceEdge), 1.0e-3f, 1.0e3f);
+	} };
+	constexpr uint32_t kFlags{ meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive };
+	struct Row final
+	{
+		const char* name;
+		float scale;
+		float farVertex;
+		uint32_t flags;
+	};
+	const Row rows[]{
+		{ "s=0.05(Venice の LOD0 の辺)", 0.05f, 0.0f, kFlags },
+		{ "s=0.5", 0.5f, 0.0f, kFlags },
+		{ "s=1(T1b と同じ)", 1.0f, 0.0f, kFlags },
+		{ "s=10", 10.0f, 0.0f, kFlags },
+		{ "s=1 + 遠い頂点 80 m(広がりだけ 10 倍)", 1.0f, 80.0f, kFlags },
+		{ "s=1 + 遠い頂点 80 m + Sparse", 1.0f, 80.0f, kFlags | meshopt_SimplifySparse },
+		{ "s=1 + Sparse", 1.0f, 0.0f, kFlags | meshopt_SimplifySparse },
+	};
+	const Plate reference{ makePlate(1.0f, 0.0f) };
+	const float referenceError{ resultError(reference, kWeight, kFlags).first };
+	const float referenceScaled{ resultError(reference, kWeight * scaleFactorOf(reference), kFlags).first };
+	std::printf("[attr-unit] 重み %.2f、板 %u×%u セル。比 = s=1 の値に対する倍率\n", static_cast<double>(kWeight), kCells, kCells);
+	std::printf("[attr-unit] %-44s | %10s | %12s %8s | %12s | %8s | %12s %8s | %s\n", "条件", "重み 0", "重み 0.5", "比",
+		"÷ セル", "尺度係数", "×係数の重み", "比", "三角形(位置 / 重み / ×係数)");
+	for (const Row& row : rows)
+	{
+		const Plate plate{ makePlate(row.scale, row.farVertex) };
+		const auto positionOnly{ resultError(plate, 0.0f, row.flags) };
+		const auto weighted{ resultError(plate, kWeight, row.flags) };
+		const float factor{ scaleFactorOf(plate) };
+		const auto scaled{ resultError(plate, kWeight * factor, row.flags) };
+		std::printf("[attr-unit] %-44s | %10.4g | %12.6g %8.3f | %12.6g | %8.3g | %12.6g %8.3f | %zu / %zu / %zu\n", row.name,
+			static_cast<double>(positionOnly.first), static_cast<double>(weighted.first), static_cast<double>(weighted.first / referenceError),
+			static_cast<double>(weighted.first / row.scale), static_cast<double>(factor),
+			static_cast<double>(scaled.first), static_cast<double>(scaled.first / referenceScaled),
+			positionOnly.second, weighted.second, scaled.second);
+	}
+	// 重みに対する線形性(s = 1): 重みを 2 倍・10 倍にして result_error が何倍か(属性の誤差が支配なら重みに比例)。
+	for (const float weight : { 0.25f, 0.5f, 1.0f, 5.0f, 16.0f })
+	{
+		std::printf("[attr-unit] s=1 重み %5.2f → result_error %.6g(重み 0.5 の %.3f 倍)\n", static_cast<double>(weight),
+			static_cast<double>(resultError(reference, weight, kFlags).first),
+			static_cast<double>(resultError(reference, weight, kFlags).first / referenceError));
+	}
 }
 
 namespace

@@ -905,6 +905,17 @@ namespace zen
 		Spatial, // meshopt_buildMeshletsSpatial(軸平行の再帰二分割。最小 112 三角形・fill 1.0)
 	};
 
+	/**
+	* 不連続線(継ぎ目)のずれを段の誤差の下限に入れる方式(MeshletBoundaryPricing.md D2'、MeshletCookQuality.md §13.3 の実験 3)。
+	* 段の誤差の形が変わるだけで、簡約の結果(クラスタ・三角形)は変わらない。
+	*/
+	enum class MeshletDiscontinuityBound : uint8_t
+	{
+		Full,       // 不連続線のずれをそのまま下限にする(段階 1 の既定)
+		EdgeCapped, // 下限を辺の長さの上限(簡約の誤差と同じ ErrorEdgeLimit)で頭打ちにする = min(ずれ, 辺の上限)
+		Off,        // 下限に入れない(不連続線を測らない)
+	};
+
 	struct MeshletBuildOptions final
 	{
 		bool aggregateGeometry{ false };
@@ -928,6 +939,22 @@ namespace zen
 		* テストが絶対単位の重みの前提(辺の長さの上限が効く入力)を見るときだけ切る。
 		*/
 		bool scaleInvariantWeights{ true };
+		/**
+		* 簡約が見る属性の重み(meshopt_simplifyWithAttributes の attribute_weights。MeshletCookQuality.md §13.1 A1)。法線は 3 成分、UV0 は 2 成分、
+		* 頂点カラーは 4 成分、UV1 は 2 成分に同じ値を使う(色 / UV1 は追加の頂点属性を持つメッシュだけ)。scaleInvariantWeights が true なら
+		* さらにグループの平均辺長の係数を掛ける。0 の属性は誤差に入らない。既定は段階 1 の値(法線 0.5・UV0 0.25・色 0.5・UV1 0.25)。
+		*/
+		float normalAttributeWeight{ 0.5f };
+		float uv0AttributeWeight{ 0.25f };
+		float colorAttributeWeight{ 0.5f };
+		float uv1AttributeWeight{ 0.25f };
+		/** 不連続線のずれの下限(MeshletDiscontinuityBound)。既定 Full = 段階 1 の挙動。 */
+		MeshletDiscontinuityBound discontinuityBound{ MeshletDiscontinuityBound::Full };
+		/**
+		* 簡約に meshopt_SimplifyErrorClamped を付ける(MeshletCookQuality.md §7 E5 / §13.1 A2。meshoptimizer 1.3 以降)。既定 false。
+		* 1.3 より古いヘッダでは付けられないので、true なら BuildMeshlets が stderr に警告を出して付けずに進む。
+		*/
+		bool simplifyErrorClamped{ false };
 		/** クラスタ分割の方式(全段)。既定 Default = BuildMeshlets.cpp の定数に従う。診断の A/B 以外では変えない。 */
 		MeshletClusterPartitioning clusterPartitioning{ MeshletClusterPartitioning::Default };
 		/**

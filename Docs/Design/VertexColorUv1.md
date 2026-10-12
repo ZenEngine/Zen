@@ -100,19 +100,28 @@ CPU・製品(`StaticMeshVertexAttributes` 12B)と GPU(8B)で形が違う。UV0 �
   変わらない)。
 - **色の境界・UV1 の継ぎ目は固定しない**(2026-10-12 変更。`MeshletBoundaryPricing.md` 段階 1 D1 / D2 / D2'。それまでは同じ位置の複製で
   色 / UV1 が違う位置を `meshopt_SimplifyVertex_Protect` で全段固定していた): 継ぎ目は `meshopt_SimplifyPermissive` でまたいで潰せる。
-  またいで潰すときは、またいだ分の色 / UV1 の飛び(重み付き)が縮約の費用と段の誤差に入り(meshoptimizer の返り値。辺の長さで頭打ち)、
-  **境界線のずれ**(入力と出力の不連続線を種類ごと・端点を共有する連結成分ごとに対応させた二方向の標本距離 `DiscontinuityDeviation`)が
-  段の誤差の**下限**に入る(辺の長さで頭打ちにしない)。
-  保証の形は幾何と同じ: 動いた境界線(入力と出力で端点を共有する成分)のずれの投影がしきい値(`r.VisBuffer.LodPixelError`、既定 1 px)を
-  超える距離ではその段を選ばない。消えた境界線はその成分の半径(消えた領域の大きさの代用)、端点を共有しない「跳び」は新しい線から元の線までの
-  距離で受ける(いずれも標本上の最大距離で上界ではない)。追加属性を持つメッシュはページ化しない(§4)ので常に常駐。UV0 の継ぎ目も同じ契約で、
-  ページ化メッシュでは必要なページが常駐しているとき(非常駐なら常駐している粗いクラスタで代用する `MeshletCullMath.slang` の
-  `selfOk || !childResident`。`MeshStreaming.md` §5.4)。「境界が残る」保証ではなく「ずれが見えない距離まで粗い段を選ばない」保証
-  (`MeshletCookQuality.md` §1 の辺の上限は上限であって下限ではない)。色 / UV1 を継ぎ目として比べるのは `vertexAttributeFlags` が
-  立っているときだけ(簡約が見る属性と同じ)。
+  またいで潰すときは、またいだ分の色 / UV1 の飛び(重み付き)が縮約の費用と段の誤差に入る(meshoptimizer の返り値。辺の長さで頭打ち)。
+  **境界線のずれを段の誤差の下限に入れる経路(D2')は opt-in の実験経路(既定 Off)**(2026-10-13 に cook の既定から外した。
+  `MeshletBoundaryPricing.md` §9.7): `MeshletBuildOptions::discontinuityBound`。cook の既定(`MeshCookHostApi.cpp` の `kCookMeshletOptions`)は
+  `Off`。構造体の既定は `Full` のまま(cook ホストを通らない生成 = テスト・エディタのプレビュー・植生のランタイム生成)。外した理由: Venice c01 で
+  参照(LOD0)との差分画素を揃えて比べると、D2' を入れた cook は同じ画質に要る三角形(主ビュー・影)と GPU 時間が多かった(同 §9.6 / §9.7)。
+  したがって cook の既定では、境界線の**形**のずれ(三角形の中で色 / UV1 が一定の塗り分けの線が動く・消える)は段の誤差に入らない
+  (属性二次形式は同じ値の wedge への移動を 0 と数える = `MeshletBoundaryPricing.md` D2)。保証は幾何の誤差と属性の飛びの分だけで、
+  「境界線のずれが見えない距離まで粗い段を選ばない」保証は D2' を有効にしたとき(`Full`)だけ。
+  D2' を有効にしたときの形: **境界線のずれ**(入力と出力の不連続線を種類ごと・端点を共有する連結成分ごとに対応させた二方向の標本距離
+  `DiscontinuityDeviation`)が段の誤差の**下限**に入る(辺の長さで頭打ちにしない。`EdgeCapped` は辺の上限で頭打ち)。動いた境界線
+  (入力と出力で端点を共有する成分)のずれの投影がしきい値(`r.VisBuffer.LodPixelError`、既定 0.8 px)を超える距離ではその段を選ばない。
+  消えた境界線はその成分の半径(消えた領域の大きさの代用)、端点を共有しない「跳び」は新しい線から元の線までの距離で受ける(いずれも標本上の
+  最大距離で上界ではない)。
+  追加属性を持つメッシュはページ化しない(§4)ので常に常駐。UV0 の継ぎ目も同じ契約で、ページ化メッシュでは必要なページが常駐しているとき
+  (非常駐なら常駐している粗いクラスタで代用する `MeshletCullMath.slang` の `selfOk || !childResident`。`MeshStreaming.md` §5.4)。
+  「境界が残る」保証ではない(`MeshletCookQuality.md` §1 の辺の上限は上限であって下限ではない)。色 / UV1 を継ぎ目として比べるのは
+  `vertexAttributeFlags` が立っているときだけ(簡約が見る属性と同じ)。
   テスト: (a) 色を見る簡約が粗い段でも縞を 2 倍超残す(`MeshVertexAttributes.SimplificationKeepsColorFeatures`。色を見ない簡約との相対比較)、
-  (b) 色の境界線が動いた / 消えたグループの段の誤差 ≥ テストが独立に測った境界線のずれ × 0.9(`MeshletCookTest.DiscontinuityDeviationEntersStepError`)、
-  (c) 属性の飛びが meshoptimizer の返り値に入る(`MeshletCookTest.MeshoptAttributeErrorEntersResultError`)。
+  (b) D2' を有効にした(`Full`)とき、色の境界線が動いた / 消えたグループの段の誤差 ≥ テストが独立に測った境界線のずれ × 0.9
+  (`MeshletCookTest.DiscontinuityDeviationEntersStepError`)と、`Off` / `EdgeCapped` が段の誤差だけを変えて簡約の結果を変えない
+  (`MeshletCookTest.DiscontinuityBoundOptionsChangeOnlyStepError`)、(c) 属性の飛びが meshoptimizer の返り値に入る
+  (`MeshletCookTest.MeshoptAttributeErrorEntersResultError`)。
 - **集合体 cook**: §1 の対象外(追加属性を捨てて警告)。頂点数が追加ストリームと合わない製品を作らない。
 - **テクスチャストリーミングの密度**: `subMeshUvDensity` は UV0 だけから求めている。UV1 を持つメッシュは UV1 の密度も求め、
   **低い方**(= 細かい mip を要求する側。今の 10 パーセンタイルの考え方と同じ安全側)をサブメッシュの密度にする。
@@ -207,7 +216,8 @@ public MeshVertexAttributes LoadMeshVertexAttributes(ByteAddressBuffer vertices,
   - 簡約で色を見ないようにすると、粗い段に残る縞の頂点が減って落ちる(`SimplificationKeepsColorFeatures`。色を見る > 色を見ない × 2 の
     相対比較。2026-10-02 の実測 382 → 70 は継ぎ目を Protect で固定していた当時の値。2026-10-12 に色の重み `kColorAttributeWeight` を 0 にして
     79 vs 79 × 2 で落ちることを再確認 = `MeshletBoundaryPricing.md` §5.3 M5)。
-  - (2026-10-12 追加。§2.5 の継ぎ目の契約)`MeshletCookTest.DiscontinuityDeviationEntersStepError`: 平らな格子の中央の色の島(6×6 セル。
+  - (2026-10-12 追加。§2.5 の継ぎ目の契約。2026-10-13 から D2' は opt-in なので、このテストは `discontinuityBound = Full` を明示して
+    その経路を見る)`MeshletCookTest.DiscontinuityDeviationEntersStepError`: 平らな格子の中央の色の島(6×6 セル。
     境界は位置を共有し色だけ違う複製)が段ごとに縮んで消えるとき、境界線が動いた / 消えたグループの段の誤差 ≥ テストが自前で測った境界線の
     ずれ × 0.9。`max(…, discontinuityDeviation)` を外すと落ちる。`MeshletCookTest.MeshoptAttributeErrorEntersResultError`: 疑似乱数の頂点カラーの
     板を `meshopt_simplifyWithAttributes` に直接掛け、色の重み 0.5 の `result_error` が属性なしの 100 倍超(重み 0 は 2 倍以下)= 属性の飛びが

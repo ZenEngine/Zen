@@ -32,10 +32,11 @@ namespace zen
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
-	// 既定 1 = 主ビュー(r.VisBuffer.LodPixelError 1 px)と同じ基準を影テクセルで使う。0 は c01 で影の三角形が 4.6 倍
+	// 既定 1 = 1 影テクセル(2026-10-10 に主ビューの 1 px と同じ基準として決めた。主ビューの既定は 2026-10-13 に 0.8 へ下げたが、影は
+	// 深度だけで、同じ画質の比較(MeshletBoundaryPricing.md §9.7)も影を 1 のまま測ったので変えない)。0 は c01 で影の三角形が 4.6 倍
 	// (1 億 5,480 万 vs 3,360 万)・影 34.8 → 9.9 ms(Docs/Design/MeshletShadowMasked.md §3.4)。
 	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
-		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 主ビューの 1 px と同じ基準(既定)。0 = LOD0 固定(切り分け用)");
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 1 影テクセル(既定)。0 = LOD0 固定(切り分け用)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
 	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 1,
@@ -57,8 +58,12 @@ namespace zen
 		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
 		u8"フォワード半透明への影は落とせない。GPU フィット SDSM でも動く。1 は GPU フィット SDSM 時は無効)");
 	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
-	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
-		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0");
+	// 既定 0.8(2026-10-13 に 1 から下げた): cook の既定を「不連続線の下限なし・属性の重みに辺長の係数を掛けない」に変えた
+	// (MeshCookHostApi.cpp の kCookMeshletOptions)ので、段の誤差が小さく出て同じ T でより粗い段を選ぶ。Venice c01 で参照(LOD0)との
+	// 差分画素が段階 1 の前の cook の T 1 と同じになるのが T ≈ 0.8(Docs/Design/MeshletBoundaryPricing.md §9.7)= 画質をそこへ揃える値。
+	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 0.8f,
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 0.8 = 今の cook で段階 1 の前の cook の 1 px と同じ画質になる値"
+		u8"(Venice c01。MeshletBoundaryPricing.md §9.7)");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,

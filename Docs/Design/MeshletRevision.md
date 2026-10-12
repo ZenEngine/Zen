@@ -224,10 +224,12 @@ S・G はクランプ無し)。膨張量は半径の 8% 固定で、既定値(A 
 - **Prune を使わない**。代わりに `PruneFreeComponents` を使う。簡約しても目標に届かないとき、固定した頂点を 1 つも持たない部品
   (グループの内側で閉じている)だけを小さい順に消し、消した部品の半径を誤差に入れる。
 - **継ぎ目をまたぐ簡約**: `meshopt_SimplifyPermissive`。継ぎ目(同じ位置の複製で UV・頂点カラー・UV1 が違う頂点)は守らず
-  (2026-10-12 まで `meshopt_SimplifyVertex_Protect` で全段固定していた)、またいだ分の属性差が縮約の費用と段の誤差に(meshoptimizer の
-  返り値。辺の上限あり)、不連続線のずれ(`DiscontinuityDeviation`。種類ごと・連結成分ごとの二方向の標本距離。動いた線は頭打ちなし、
-  消えた線は成分の半径)が段の誤差の下限に入る(`MeshletBoundaryPricing.md` 段階 1 D1 / D2 / D2')。法線だけが違う継ぎ目(硬いエッジ)も
-  同じ(以前から守っていない)。材質の境界(サブメッシュ境界)は次の項 = 段階 2 まで固定のまま。
+  (2026-10-12 まで `meshopt_SimplifyVertex_Protect` で全段固定していた)、またいだ分の属性差が縮約の費用と段の誤差に入る(meshoptimizer の
+  返り値。辺の上限あり。`MeshletBoundaryPricing.md` 段階 1 D1 / D2)。不連続線のずれ(`DiscontinuityDeviation`。種類ごと・連結成分ごとの
+  二方向の標本距離。動いた線は頭打ちなし、消えた線は成分の半径)を段の誤差の下限に入れる経路(D2')は **opt-in の実験経路(既定 Off)**
+  (`MeshletBuildOptions::discontinuityBound`。2026-10-13 に cook の既定 = `MeshCookHostApi.cpp` の `kCookMeshletOptions` を Off にした。
+  同じ画質に要る三角形と GPU 時間が D2' なしの方が少ない = `MeshletBoundaryPricing.md` §9.7。構造体の既定はテスト・プレビュー用に Full のまま)。
+  法線だけが違う継ぎ目(硬いエッジ)も同じ(以前から守っていない)。材質の境界(サブメッシュ境界)は次の項 = 段階 2 まで固定のまま。
 - **サブメッシュ境界は位置で固定する**(index の共有ではなく)。meshopt 1.2 でも分かれた境界は Locked に分類されるが、その内部の振る舞いに頼らない。
 
 **テスト**(`MeshletCookTest`):
