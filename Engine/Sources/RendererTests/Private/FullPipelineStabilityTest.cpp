@@ -185,10 +185,9 @@ namespace zen::test
 
 			// 露出は Manual に固定する(決定性の検証。Auto だと適応が毎フレーム進み、全画素が ±1 LSB ずつ動く =
 			// 「安定」を測れない)。露出は view のポストプロセス Snapshot が真実で、r.AutoExposure は同期点で畳み込まれる
-			// (テストは同期点を通らない)ので、Snapshot を直接組んで view に差す。登録簿は最初のパイプライン生成で埋まる。
+			// (テストは同期点を通らない)ので、Snapshot を直接組んで view に差す。
 			(void)system.GetOrCreateViewportPipeline(1);
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset();
 			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
 
 			rhi::SyncPoint lastSync{};

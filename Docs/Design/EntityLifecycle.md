@@ -65,6 +65,9 @@ world.Detach(h);                                   // 同上(現 DestroyEntity �
 
 階層はサブツリー単位で Attach する(Prefab / Level を丸ごと外で組み、最後に 1 回)。
 
+World の型索引(`WorldTypeIndex.md` D9)は World 所属のコンポーネントだけを持ち、外で組み立て中の Entity は索引外。
+Attach を実装するときは、Attach 点でその Entity(サブツリー)の全コンポーネントを索引へ一括登録する(同書 §9)。
+
 ## 4. 採らないもの
 
 | REDengine の規則 | 採らない理由 |
@@ -91,7 +94,8 @@ world.Detach(h);                                   // 同上(現 DestroyEntity �
 全面的な作り直しは不要。Zen には World 未所属の `Entity` を単体で構築できる仕組みが既にある
 (`Entity::DestroyComponent` の `_world == nullptr` 経路・`WorldObserverTest.StandaloneEntityDoesNotNotify`)。
 
-1. `World::Attach(Entity&&)` を現行 API の**隣に**追加(同期点で slot_map へ入れ、`_world`/`_id` を焼き込み、完成通知を 1 回飛ばす)
+1. `World::Attach(Entity&&)` を現行 API の**隣に**追加(同期点で slot_map へ入れ、`_world`/`_id` を焼き込み、全コンポーネントを
+   型索引へ登録し(§3)、完成通知を 1 回飛ばす)
 2. `PrefabInstantiator` を最初に移行(Level / Prefab を外で丸ごと組み、最後に 1 回 Attach)。将来の非同期ストリーミングの入口になる
 3. `WorldClone` / プレビュー / SceneSync を順次移行し、`NotifyEntityReady` の呼び出し元が 0 になったら撤去
 4. ワーカーからの Spawn が要件になったら、ハンドルの並行予約(アトミック採番)を slot_map の外側に足す

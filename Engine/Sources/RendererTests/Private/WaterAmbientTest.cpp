@@ -81,7 +81,6 @@ namespace zen::test
 		[[nodiscard]] PostProcessSnapshot MakeManualExposure(const float ev100)
 		{
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset();
 			(void)postProcess.Edit<ExposureParams>([ev100](ExposureParams& exposure)
 			{
 				exposure.mode = ExposureMode::Manual;

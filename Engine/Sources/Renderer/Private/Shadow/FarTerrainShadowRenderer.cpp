@@ -27,6 +27,12 @@ namespace zen
 		constexpr uint32_t kFarShadowQuadsPerSide{ 128 };
 		constexpr uint32_t kFarShadowSampleStep{ kTerrainRenderQuadsPerNode / kFarShadowQuadsPerSide };
 		static_assert(kFarShadowSampleStep * kFarShadowQuadsPerSide == kTerrainRenderQuadsPerNode);
+		/**
+		* 格子 1 quad の最小幅(遠景のテクセル何個ぶんか)。1 テクセル前後の quad は三角形が 1 画素級になり、ラスタライズの
+		* 効率が極端に落ちる(2026-10-07、RTX 3070・PL_DistantShadows: quad 1.9 テクセル = 0.371ms → 3.8 テクセル = 0.035ms。
+		* 影の見た目の差は画面の 0.004%)。テクセルより細かい格子は影の解像度にも寄与しない。
+		*/
+		constexpr float kFarShadowMinQuadTexels{ 2.0f };
 
 		/** 1 ノードぶんの描画(push 定数 + 頂点数)。 */
 		struct FarShadowNodeDraw final
@@ -142,11 +148,12 @@ namespace zen
 			const float originX{ resource.Origin().GetX() + translation.GetX() };
 			const float originY{ resource.Origin().GetY() + translation.GetY() };
 			const float originZ{ resource.Origin().GetZ() + translation.GetZ() };
-			// 格子 1 quad のワールド幅 = ノードのサンプル間隔 × step。これがテクセル以上になる最も細かい LOD を選ぶ
-			// (テクセルより細かい格子は影の解像度に寄与しない)。上限はルート段。
+			// 格子 1 quad のワールド幅 = ノードのサンプル間隔 × step。これが kFarShadowMinQuadTexels テクセル以上になる
+			// 最も細かい LOD を選ぶ(1 画素級の三角形を作らない)。上限はルート段。
 			uint32_t lod{ 0 };
 			while (lod + 1 < resource.LodCount()
-				&& resource.SampleSpacing() * static_cast<float>(1u << lod) * static_cast<float>(kFarShadowSampleStep) < fit.texelWorldSize)
+				&& resource.SampleSpacing() * static_cast<float>(1u << lod) * static_cast<float>(kFarShadowSampleStep)
+					< fit.texelWorldSize * kFarShadowMinQuadTexels)
 			{
 				++lod;
 			}

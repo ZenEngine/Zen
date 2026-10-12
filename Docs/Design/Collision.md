@@ -263,12 +263,17 @@ D7 を守ったまま「編集中に真下の床は何か」に答える層。�
     組み直し(遅延)、SetTransform = 葉と祖先を広げる refit(広げた回数 > 生存数で組み直し)、Remove = 葉の無効化。
     Jolt の木をそのまま被せない理由: `QuadTree` はボディ(BodyManager)前提、`StaticCompoundShape` は SubShapeID
     32bit を地形セクタ(257 サンプル=17bit)+インスタンス数(1 万=14bit)で使い切り、変更のたびに全再構築になる。
-- `WorldQueryAttachment`(PhysicsIntegration・WorldSubsystem): World のコリジョン源(ColliderComponent 派生/
-  TerrainComponent/StaticMeshComponent 内包)をクエリシーンへ写す。`WorldPhysicsAttachment` の形状登録簿を共有し
-  (Required 依存・登録順は physics の後=先に死ぬ)、メッシュは専用 `PhysicsShapeCache` で参照カウント、
-  地形セクタ/プリミティブは自前所有。
-  - 同期は**遅延**(クエリ直前に World を走査。追加/姿勢/表示状態/削除を反映)。エディタ world は
-    `NotifyEntityReady` を発火しないので observer に頼らない。削除だけは observer で即時。
+- `WorldQueryAttachment`(PhysicsIntegration・WorldSubsystem): World のコリジョン源(ColliderComponent 派生 =
+  Box/Sphere/Capsule/MeshCollider / TerrainComponent。StaticMeshComponent 単独は対象外 = D4)をクエリシーンへ写す。
+  `WorldPhysicsAttachment` の形状登録簿を共有し(Required 依存・登録順は physics の後=先に死ぬ)、メッシュは専用
+  `PhysicsShapeCache` で参照カウント、地形セクタ/プリミティブは自前所有。
+  - 同期は**遅延**(クエリ直前に同期。追加/姿勢/表示状態/削除を反映)。候補は World の型索引から引く
+    (`ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner を dedupe。`WorldTypeIndex.md` §6)
+    ので、費用は形状源を持つ entity 数に比例し World 全体の entity 数に依らない。候補順 = Collider の追加順 → Terrain の
+    追加順(同じ entity は最初に現れた位置に 1 回)で、これが Bind の順 = クエリシーンのインスタンス採番の順(全 entity 走査
+    だった頃の slot 順ではない)。追加/変更は observer ではなくこの候補走査で
+    拾う(エディタ world も今は `NotifyEntityReady` を発火するが、遅延走査は姿勢/表示状態の追従を兼ねるので据え置き)。
+    削除だけは observer で即時。
   - レイヤ: `kLayerVisible`(階層的に表示中)/`kLayerHidden`。エディタ操作は Visible のみを対象にする。
   - 形状の出どころ(コンポーネント値/アセット世代/スケール)を signature に畳み、変化時だけ作り直す。
     メッシュはスケールをインスタンス側で持つので姿勢更新だけで追従する。

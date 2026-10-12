@@ -201,7 +201,6 @@ namespace zen::test
 		const auto run = [&room](const LocalExposureParams& localExposure, const uint32_t viewId, PipelineCapture& capture)
 		{
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset();
 			(void)postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Auto; });
 			(void)postProcess.Edit<LocalExposureParams>([&localExposure](LocalExposureParams& params) { params = localExposure; });
 			capture = room.Capture(postProcess, viewId);

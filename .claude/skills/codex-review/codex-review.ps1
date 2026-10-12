@@ -11,6 +11,7 @@
 #   codex-review.ps1 -Topic cloud-sungrid -Resume -ReplyFile Saved\CodexReview\reply.md
 # Model: -Tier standard (default: gpt-6-astra, reasoning medium) | -Tier light (gpt-6-luna, medium; clearly simple reviews).
 #        A resumed round keeps the topic's tier unless -Tier is given. -Model overrides the tier's model.
+#        -Effort <medium|high|ultra|...> sets the reasoning effort (default medium; not kept across rounds).
 # Other: -Focus "<extra>"  -TimeoutMin 30  -New (discard the topic's session and start over)
 #
 # Sessions: Saved\CodexReview\sessions.json (topic -> Codex thread id). Outputs: Saved\CodexReview\<topic>\<round>\.
@@ -31,7 +32,9 @@ param(
 	[int]$TimeoutMin = 30,
 	[ValidateSet('standard', 'light')]
 	[string]$Tier = 'standard',
-	[string]$Model = ''
+	[string]$Model = '',
+	# Reasoning effort passed to codex (model_reasoning_effort). Default medium; e.g. high / ultra for hard design questions.
+	[string]$Effort = 'medium'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -164,7 +167,7 @@ else
 if ($session -and -not $PSBoundParameters.ContainsKey('Tier') -and $session.tier) { $Tier = $session.tier }
 $tierModels = @{ standard = 'gpt-6-astra'; light = 'gpt-6-luna' }
 $effectiveModel = if ($Model -ne '') { $Model } else { $tierModels[$Tier] }
-$reasoningEffort = 'medium'
+$reasoningEffort = $Effort
 
 $round = if ($session) { [int]$session.rounds + 1 } else { 1 }
 $outDir = Join-Path $reviewRoot ("$Topic\" + ('{0:D2}' -f $round) + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))

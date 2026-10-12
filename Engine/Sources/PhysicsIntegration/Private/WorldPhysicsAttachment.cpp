@@ -1417,28 +1417,11 @@ namespace zen
 
 	void WorldPhysicsAttachment::UpdateCharacters(float fixedDeltaSeconds)
 	{
-		const Vector3f gravity{ _physics.Gravity() };
-		for (auto& [entityRaw, binding] : _characters)
+		// 移動のロジックは持たない: ゲームが決めた速度で解くだけ(重力・接地・ジャンプはゲーム層。CharacterPhysics.md §2)。
+		for (auto& [entityRaw, binding] : _characters) // Entity の順(std::map)
 		{
-			PhysicsCharacter& character{ *binding.character };
-			// **ここが本添付の「移動ロジック」の上限**(境界の詳細は PhysicsCharacter.h):
-			// 水平 = 希望速度そのまま、垂直 = 接地で 0(+要求ジャンプ)/空中は重力積分。
-			// 歩行/水泳/壁走り等の移動モードはゲームプレイ層(C#)が希望速度の計算で表現する。
-			const Vector3f current{ character.GetLinearVelocity() };
-			float vertical{ current.GetY() };
-			const bool grounded{ character.GetGroundState() == PhysicsGroundState::OnGround };
-			if (grounded)
-			{
-				vertical = binding.pendingJumpSpeed > 0.0f ? binding.pendingJumpSpeed : 0.0f;
-			}
-			else
-			{
-				vertical += gravity.GetY() * fixedDeltaSeconds;
-			}
-			binding.pendingJumpSpeed = 0.0f;
-			character.SetLinearVelocity(Vector3f{
-				binding.moveVelocity.GetX(), vertical, binding.moveVelocity.GetZ() });
-			character.Update(fixedDeltaSeconds);
+			binding.character->SetLinearVelocity(binding.velocity);
+			binding.character->Update(fixedDeltaSeconds);
 		}
 	}
 
@@ -1504,25 +1487,60 @@ namespace zen
 		}
 	}
 
-	bool WorldPhysicsAttachment::SetCharacterMoveVelocity(EntityHandle id, const Vector3f& horizontalVelocity)
+	bool WorldPhysicsAttachment::SetCharacterVelocity(EntityHandle id, const Vector3f& velocity)
 	{
 		const auto it{ _characters.find(static_cast<uint64_t>(id)) };
 		if (it == _characters.end())
 		{
 			return false;
 		}
-		it->second.moveVelocity = Vector3f{ horizontalVelocity.GetX(), 0.0f, horizontalVelocity.GetZ() };
+		it->second.velocity = velocity;
 		return true;
 	}
 
-	bool WorldPhysicsAttachment::RequestCharacterJump(EntityHandle id, float jumpSpeed)
+	bool WorldPhysicsAttachment::TryGetCharacterState(EntityHandle id, CharacterState& outState) const
 	{
 		const auto it{ _characters.find(static_cast<uint64_t>(id)) };
 		if (it == _characters.end())
 		{
 			return false;
 		}
-		it->second.pendingJumpSpeed = (std::max)(jumpSpeed, 0.0f);
+		const PhysicsCharacter& character{ *it->second.character };
+		outState.position = character.GetPosition();
+		outState.velocity = character.GetLinearVelocity();
+		outState.groundState = character.GetGroundState();
+		outState.groundNormal = character.GetGroundNormal();
+		outState.groundVelocity = character.GetGroundVelocity();
+		return true;
+	}
+
+	bool WorldPhysicsAttachment::TeleportCharacter(EntityHandle id, const Vector3f& position)
+	{
+		const auto it{ _characters.find(static_cast<uint64_t>(id)) };
+		if (it == _characters.end())
+		{
+			return false;
+		}
+		it->second.character->SetPosition(position);
+		WriteBackEntityTransform(id, position, nullptr); // 次のステップを待たずに見た目も移す
+		return true;
+	}
+
+	std::vector<uint8_t> WorldPhysicsAttachment::SaveCharacterState(EntityHandle id) const
+	{
+		const auto it{ _characters.find(static_cast<uint64_t>(id)) };
+		return it != _characters.end() ? it->second.character->SaveState() : std::vector<uint8_t>{};
+	}
+
+	bool WorldPhysicsAttachment::RestoreCharacterState(EntityHandle id, const Span<const uint8_t> bytes)
+	{
+		const auto it{ _characters.find(static_cast<uint64_t>(id)) };
+		if (it == _characters.end() || !it->second.character->RestoreState(bytes))
+		{
+			return false;
+		}
+		it->second.velocity = it->second.character->GetLinearVelocity(); // 復元した速度で続ける
+		WriteBackEntityTransform(id, it->second.character->GetPosition(), nullptr);
 		return true;
 	}
 

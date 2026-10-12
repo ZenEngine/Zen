@@ -138,6 +138,11 @@ namespace zen
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 		/**
+		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: メッシュ(全世代・BLAS)・テクスチャ(全世代。置き換え待ちを作らない)・
+		* 材質の結線(旧い組を残さない)。GPU 実体の破棄は既存の退役の順(RenderSystem::EndRenderFrame の DrainRetired → RHI のフェンス)。
+		*/
+		void EvictUnloaded(const Guid& guid);
+		/**
 		* サンプラ設定(r.Material.MaxAnisotropy)の変更を拾い、全材質結線を破棄して破棄した Guid を返す
 		* (呼び側 = RenderSceneBinder::BeginFrame がそれらの使用箇所を再同期する)。変更が無ければ空。
 		*/

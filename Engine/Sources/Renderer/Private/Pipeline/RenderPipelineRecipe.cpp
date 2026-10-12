@@ -313,7 +313,7 @@ namespace zen
 		RenderPipelineRecipe recipe{};
 		for (const char8_t* id : {
 			u8"Collect", u8"Wireframe", u8"GBuffer", u8"Decal", u8"Effect", u8"Shadow", u8"CloudShadow", u8"Environment",
-			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"HairShadow", u8"Lighting", u8"Subsurface",
+			u8"Ssao", u8"Ssr", u8"Picking", u8"LightInputs", u8"RayTracing", u8"Reflections", u8"HairShadow", u8"Lighting", u8"Subsurface",
 			u8"PathTracer", u8"Sky", u8"VolumetricFog", u8"Velocity", u8"Hair", u8"Water", u8"Translucent",
 			u8"DebugSpheres", u8"Taa", u8"PostProcess", u8"Exposure", u8"LocalExposure", u8"Upscale", u8"DebugView", u8"Tonemap", u8"Fxaa",
 			u8"SceneOverlay", u8"EditorHud" })
@@ -330,6 +330,7 @@ namespace zen
 		if (!settings.enableSsr)
 		{
 			recipe.Disable(u8"Ssr"); // テンポラルが不向きな view。SSS は独立(旧構成の抱き合わせは廃止)
+			recipe.Disable(u8"Reflections"); // 反射の層の新経路も同じ理由で積まない
 		}
 		if (!settings.enableLocalExposure)
 		{

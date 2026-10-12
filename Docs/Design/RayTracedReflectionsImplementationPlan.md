@@ -10,6 +10,29 @@ Codex との相互レビュー(トピック `rt-reflections-impl-plan`)に基づ
 `ZnShaders/Shading/{SceneLighting,ForwardLighting}.slang`(環境光の合成)、`Passes/PathTracer.slang`(マテリアル読み)、`Docs/Design/RayTracing.md`、
 `DynamicGlobalIlluminationImplementationPlan.md`、`Verify.ps1`。それ以外は「未確認」と明記している。
 
+## 実装状況(2026-10-07)
+
+順序はユーザーの了承で入れ替えた: R0-3 の土台(モード・ノード・product)→ **モード 3(RT だけ)** を先に通し、新しいレコード形式と
+SSR の作り直し(モード 2・4)は後で入れる。
+
+| 済 | 内容 | 実体 |
+|---|---|---|
+| ✓ | `r.Reflections.Mode`(0..4)・`r.Reflections.MaxDistance`(200 m)・`r.Reflections.MaxRoughness`(0.6) | `Pipeline/Nodes/ReflectionsNode.cpp`、`Lighting/ReflectionsPass.cpp` |
+| ✓ | `ReflectionsNode`(BeforeLighting 45)・`ReflectionsProduct`。Lighting は `ReflectionsProduct` を `SsrProduct` より優先。モード 1〜4 では `SsrNode` が退く。実行できない要求(モード 2・4 = 未実装、RT 非対応)は**従来 SSR へ落とし 1 回警告**(計画の「2 へ落とす」は 2 の実装後)。TLAS 未準備のフレームも従来へ | 同上・`SsrNode.cpp`・`LightingNode.cpp`・`RenderPipelineRecipe.cpp` |
+| ✓ | モード 3: 1 画素 1 本・VNDF(SSR と同じ方向・pdf)・`RtTraceClosest`。ヒット面は共有の照明(下)。空は SkyLight のソースキューブ(無ければ信頼度 0)。履歴は `ViewportHistory::reflectionsHistory`(モードごとに混ぜない) | `Passes/Reflections.slang` |
+| ✓ | resolve / テンポラルは SSR のものをそのまま使う(`SsrPass::AddResolveAndTemporal` に切り出し。SSR の挙動は不変) | `Lighting/SsrPass.cpp` |
+| ✓ | 共有の正典: ヒット面の照明 `ZnShaders.Scene.RtSurfaceLighting`(ProbeBake の `ShadeHit` を移設 = GI のベイクと同じ式)、レイ生成 `ZnShaders.Shading.ReflectionRay`(SSR から移設) | 既存の SSR・GI・RT のテスト 41 件が不変で通過 |
+| ✓ | **既存の不具合の修正**: 空も反射プローブも無いと環境 BRDF の LUT が渡らず、鏡面の環境光ごと 0 = SSR / RT の反射の層が黙って捨てられていた。反射の層があるときは LUT を渡す | `LightingNode.cpp` |
+| ✓ | テスト: 鏡の床 + 画面外の赤い壁で、RT だけが壁を映す(従来 SSR・プローブだけは 0)。色履歴の無い最初のフレームでも映る | `RendererTests/ReflectionsTest.cpp` |
+
+**仮の扱い(後で直す)**:
+- 空へのミスは「遠方の交点(方向 × 1e5 m)」で表す(D2 の状態付きレコードはモード 2・4 と同時)。
+- ヒット面は拡散だけ(粗さ・金属度・発光は読まない = R1-1)。金属の物体は反射の中で拡散面に見える。
+- ヒット面のベースカラーは mip 2 固定(レイ微分なし)。
+- 半透明はレイから除外していない(R1-3)。
+
+未着手: R0-1(基準の再取得)、R0-2(RT 必須の失敗化)、モード 2・4、R1-1、R1-3、R3、R4。
+
 ## 0. 現状の事実
 
 | 事実 | 根拠 |

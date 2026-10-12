@@ -75,7 +75,17 @@ namespace
 		const EntityHandle player{ Fixture::GameIdOf(remap, fixture.editorPlayer) };
 		ASSERT_FALSE(player == EntityHandle::invalid());
 		ASSERT_EQ(physics.CharacterCount(), 1u) << "複製されたキャラクターが物理に結線されていない(起動順の退行)";
-		EXPECT_TRUE(physics.SetCharacterMoveVelocity(player, Vector3f{ 0.0f, 0.0f, 0.0f }));
+		// 移動のロジックはゲーム層(エンジンは与えた速度で解くだけ)= テストが重力を積分して落とす(標準の歩行と同じ式)。
+		physics.SetPreStepCallback([&physics, player](const float dt)
+			{
+				WorldPhysicsAttachment::CharacterState state{};
+				if (physics.TryGetCharacterState(player, state))
+				{
+					const float vertical{ state.groundState == PhysicsGroundState::OnGround
+						? 0.0f : state.velocity.GetY() + physics.Physics().Gravity().GetY() * dt };
+					(void)physics.SetCharacterVelocity(player, Vector3f{ 0.0f, vertical, 0.0f });
+				}
+			});
 
 		for (int i = 0; i < 120; ++i) { physics.Step(1.0f / 60.0f); }
 

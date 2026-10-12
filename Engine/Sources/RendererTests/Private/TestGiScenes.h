@@ -112,7 +112,6 @@ namespace zen::test
 	[[nodiscard]] inline PostProcessSnapshot MakeManualExposure(const float ev100)
 	{
 		PostProcessSnapshot postProcess{};
-		postProcess.Reset();
 		(void)postProcess.Edit<ExposureParams>([ev100](ExposureParams& exposure)
 		{
 			exposure.mode = ExposureMode::Manual;
@@ -189,10 +188,11 @@ namespace zen::test
 		GiBoxScene(const GiBoxScene&) = delete;
 		GiBoxScene& operator=(const GiBoxScene&) = delete;
 
-		/** 中心 center・寸法 size の箱(軸平行)を置く。color = 線形のベースカラー(完全拡散)。 */
-		MeshHandle AddBox(const Vector3f& center, const Vector3f& size, const float r, const float g, const float b)
+		/** 中心 center・寸法 size の箱(軸平行)を置く。color = 線形のベースカラー。粗さ・金属度は既定で完全拡散(反射の検証は鏡を作る)。 */
+		MeshHandle AddBox(const Vector3f& center, const Vector3f& size, const float r, const float g, const float b,
+			const float roughness = 1.0f, const float metallic = 0.0f)
 		{
-			return AddMesh(_box, center, size, Quaternion::Identity, r, g, b, 1.0f, 0.0f, false);
+			return AddMesh(_box, center, size, Quaternion::Identity, r, g, b, roughness, metallic, false);
 		}
 
 		/**

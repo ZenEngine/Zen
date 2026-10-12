@@ -23,6 +23,15 @@
 
 namespace zen::rhi
 {
+	/** ビルドに組み込んだバックエンドの名前(診断の出力に載せる表示用。読み手は値で分岐しない)。 */
+#if defined(ZEN_RHI_D3D12)
+	inline constexpr const char8_t* kBackendName{ u8"d3d12" };
+#elif defined(ZEN_RHI_NULL)
+	inline constexpr const char8_t* kBackendName{ u8"null" };
+#else
+	inline constexpr const char8_t* kBackendName{ u8"unknown" };
+#endif
+
 	/**
 	* デバイスを作成します。
 	* アダプタ列挙はバックエンド内部で行われ、最も高性能なものが選択されます。

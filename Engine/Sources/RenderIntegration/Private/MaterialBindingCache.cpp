@@ -347,6 +347,7 @@ namespace zen
 
 		MeshMaterialBinding binding{};
 		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
+		_paramBlocks[guid] = ParamBlock{ binding.paramOffset, static_cast<uint32_t>(block.size()) };
 		if (material.IsDynamicInstance())
 		{
 			_dynamic[guid] = DynamicEntry{ .paramOffset = binding.paramOffset, .generation = material.DynamicGeneration() };
@@ -354,7 +355,6 @@ namespace zen
 		// WPO(生成 VS)を持つマテリアルは G-Buffer/シャドウ系 PSO の VS を cook 産へ差し替える。
 		binding.usesVertexStage = material.UsesVertexStage();
 		const Span<const std::byte> vertexShader{ material.VertexShader() };
-
 		// RT のヒット面を焼く CS(全ブレンドモード。RtSurfaceBake.md)。DXIL は下の EvictCpuBulk で解放されるのでここで PSO 化する。
 		// 焼くのは RtSurfaceBakeCache(RT のシーンが使うマテリアルだけ、paramOffset のブロックで)。
 		if (material.HasSurfaceBakeShader())
@@ -363,6 +363,7 @@ namespace zen
 				material.SurfaceBakeShader(), MaterialVertexPath::SurfaceBake);
 			binding.rtSurfaceContextReads = material.SurfaceContextReads();
 		}
+
 		// ---- 半透明(Translucent/Additive)と SingleLayerWater: forward PSO だけを結線し、
 		//      G-Buffer 系は作らない(pipeline を無効のままにする = MeshFeature が GBuffer/シャドウ
 		//      提出をスキップし、MeshletPathSupported が false へ倒れる。TranslucencyPass.md §5)。
@@ -968,6 +969,28 @@ namespace zen
 		binding.paramOffset = _materials.GetFallbackParamOffset();
 		// resolvePipeline は無効のまま=フォールバック中はレガシー経路で描く(MeshletPathSupported が弾く)。
 		return binding;
+	}
+
+	void MaterialBindingCache::Evict(const Guid& guid)
+	{
+		// 定数ブロックを返す(資産が外れた = この材質で描く結線は残っていない。描画の登録は 2 回の Update 前に外れている)。
+		if (const auto block{ _paramBlocks.find(guid) }; block != _paramBlocks.end())
+		{
+			_materials.ReleaseBlock(block->second.offset, block->second.size);
+			_paramBlocks.erase(block);
+		}
+		if (const auto state{ _bindingStates.find(guid) }; state != _bindingStates.end())
+		{
+			ReleaseHolds(state->second.heldTextures);
+			_bindingStates.erase(state);
+		}
+		if (const auto old{ _superseded.find(guid) }; old != _superseded.end())
+		{
+			ReleaseHolds(old->second.heldTextures);
+			_superseded.erase(old);
+		}
+		_bindings.erase(guid);
+		_dynamic.erase(guid);
 	}
 
 	bool MaterialBindingCache::Invalidate(const Guid& guid)

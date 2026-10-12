@@ -71,8 +71,19 @@ namespace zen
 		MaterialSystem(const MaterialSystem&) = delete;
 		MaterialSystem& operator=(const MaterialSystem&) = delete;
 
-		/** パラメータブロックを登録し、バッファ内バイトオフセットを返す(CPU 蓄積。GPU 反映は Flush)。 */
+		/**
+		* パラメータブロックを登録し、バッファ内バイトオフセットを返す(CPU 蓄積。GPU 反映は Flush)。
+		* 返した空き(ReleaseBlock)に収まれば先にそこを使う(first fit。余りは空きに残す)。再利用はその場の書き換え
+		* (UpdateBlock と同じ = 次の Flush が書き換え位置から写す。同一キューでは前フレームの読みより後に並ぶ)。
+		*/
 		[[nodiscard]] uint32_t RegisterBlock(Span<const std::byte> block);
+		/**
+		* 使わなくなったブロックを空きへ返す(資産の解放。Docs/Design/WorldPartition.md §15)。呼び出し側の約束: 返すブロックを参照する
+		* 描画(結線)が残っていないこと。末尾は縮めない(SRV index と既存のオフセットを変えない)。
+		*/
+		void ReleaseBlock(uint32_t offset, uint32_t size);
+		/** 空きの合計バイト数(試験・統計)。 */
+		[[nodiscard]] size_t FreeBytes() const noexcept;
 
 		/** 既定マテリアル(32B GpuMaterial = DefaultMaterialParams)を登録する糖衣。返り値はバイトオフセット。 */
 		[[nodiscard]] uint32_t Register(const GpuMaterial& record);
@@ -83,17 +94,6 @@ namespace zen
 		*/
 		bool UpdateBlock(uint32_t offset, Span<const std::byte> block);
 
-		/** CPU 正本の [offset, offset+size) を読む(診断・テスト用。範囲外は空)。 */
-		[[nodiscard]] Span<const std::byte> ReadBlock(uint32_t offset, uint32_t size) const noexcept
-		{
-			if (static_cast<uint64_t>(offset) + size > _blob.size())
-			{
-				return {};
-			}
-			return Span<const std::byte>{ _blob.data() + offset, size };
-		}
-
-		/**
 		/**
 		* ブロックの書き換えの版(登録・その場の書き換えのたびに増える。0 = 一度も書かれていない)。
 		* ブロックの中身から作る派生物(RT のヒット面の焼き = RtSurfaceBakeCache)が、作り直しの要否を判定する。
@@ -106,6 +106,17 @@ namespace zen
 		/** 直近の Flush の時点の版(これ以下の版の書き換えは GPU のバッファへ写すパスが積まれている)。 */
 		[[nodiscard]] uint64_t FlushedRevision() const noexcept { return _flushedRevision; }
 
+		/** CPU 正本の [offset, offset+size) を読む(診断・テスト用。範囲外は空)。 */
+		[[nodiscard]] Span<const std::byte> ReadBlock(uint32_t offset, uint32_t size) const noexcept
+		{
+			if (static_cast<uint64_t>(offset) + size > _blob.size())
+			{
+				return {};
+			}
+			return Span<const std::byte>{ _blob.data() + offset, size };
+		}
+
+		/**
 		* 追記分(成長時は全量)を DEFAULT ヒープバッファへコピーするパスを graph へ積む。
 		* 読みパスより前に呼ぶこと。追記ゼロなら何も積まない。
 		*/
@@ -142,7 +153,13 @@ namespace zen
 		};
 
 		rhi::Device& _device;
-		std::vector<std::byte> _blob{};    // CPU 正本(append-only)
+		std::vector<std::byte> _blob{};    // CPU 正本(追記 + 空きの再利用)
+		struct FreeBlock final
+		{
+			uint32_t offset{ 0 };
+			uint32_t size{ 0 }; // 16B 単位
+		};
+		std::vector<FreeBlock> _freeBlocks{}; // ReleaseBlock で返った枠(RegisterBlock が first fit で使う)
 		rhi::BufferHandle _buffer{};       // DEFAULT ヒープ常駐(GpuOnly)
 		mutable rhi::PipelineAccess _bufferAccess{ rhi::PipelineAccess::Undefined }; // graph import 用の現在アクセス(TrackedHandle が更新)
 		size_t _capacityBytes{ 0 };        // 確保済み容量(bytes)。within なら追記分コピーのみ
@@ -151,6 +168,9 @@ namespace zen
 		Staging _staging[rhi::MaxFramesInFlight]{};
 		uint32_t _stagingCursor{ 0 };
 		uint32_t _fallbackParamOffset{ 0 }; // 既定マテリアル(未セット時は先頭ブロック)
+		std::unordered_map<uint32_t, uint64_t> _blockRevisions{}; // ブロック先頭 → 版(BlockRevision)
+		uint64_t _revision{ 0 };        // 最後に配った版
+		uint64_t _flushedRevision{ 0 }; // 直近の Flush 時点の _revision
 		mutable uint64_t _trackedGraphId{ 0 };   // 0 = 未追跡(RenderGraph::Id は 1 始まり)
 		mutable RGBufferHandle _trackedHandle{}; // _trackedGraphId のグラフでのみ有効
 	};
@@ -165,6 +185,3 @@ namespace zen
 	*/
 	ZNRENDERER_API uint32_t DeclareMaterialBufferRead(RenderGraphBuilder& builder, const MaterialBufferRef& ref);
 }
-		std::unordered_map<uint32_t, uint64_t> _blockRevisions{}; // ブロック先頭 → 版(BlockRevision)
-		uint64_t _revision{ 0 };        // 最後に配った版
-		uint64_t _flushedRevision{ 0 }; // 直近の Flush 時点の _revision

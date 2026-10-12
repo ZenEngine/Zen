@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <type_traits>
 #include <fstream>
+#include <unordered_set>
 #include <vector>
 
 namespace zen
@@ -235,14 +236,46 @@ namespace zen
 				++sector;
 			}
 		}
+
+		/**
+		* 型 T(とその派生)を持つコンポーネントの所有 Entity を、索引の順(追加順)で outEntities の末尾へ足す。
+		* 同じ Entity は最初に現れた位置に 1 回だけ(seen で畳む)。Range はこの関数の中で使い切る。
+		*/
+		template<typename T>
+		void AppendOwners(World& world, std::vector<Entity*>& outEntities, std::unordered_set<uint64_t>& seen)
+		{
+			for (T* component : world.ComponentsOf<T>())
+			{
+				Entity* owner{ world.GetEntity(component->GetOwner()) };
+				if (owner != nullptr && seen.insert(static_cast<uint64_t>(owner->GetId())).second)
+				{
+					outEntities.push_back(owner);
+				}
+			}
+		}
 	}
 
 	void CollectWorldNavGeometry(World& world, nav::NavGeometry& outGeometry, TArray<nav::NavBounds>& outBounds, NavGeometryStats& outStats)
 	{
 		outStats = NavGeometryStats{};
 		outBounds.Reset();
-		for (Entity& entity : world.Entities())
+		// 候補 Entity = ナビに関わるコンポーネント(範囲・リンク・障害物・Modifier・地形・ColliderComponent 派生)の所有者。
+		// World の型索引(Docs/Design/WorldTypeIndex.md §6)で集めるので Entity 数には依存しない。同じ Entity は最初に現れた
+		// 位置に 1 回だけ置き、並びは型の順 × 各型の追加順で決定的(全 Entity 走査だった頃の slot 順とは違うが、Recast へ渡す
+		// 形の集合は同じ)。Entity ごとの処理は従来どおり(範囲・リンク・障害物・地形は その Entity の最初の個体、Collider は全個体)。
+		// NavModifier だけの Entity(形を持たない)も候補に入れる = IgnoreFromBuild の個数(skippedByModifier)が全走査の頃と同じ
+		// 意味(Modifier で外した Entity の数)のまま(形が無いので出力には何も積まない)。
+		std::vector<Entity*> candidates{};
+		std::unordered_set<uint64_t> seen{};
+		AppendOwners<NavMeshBoundsComponent>(world, candidates, seen);
+		AppendOwners<NavLinkComponent>(world, candidates, seen);
+		AppendOwners<NavObstacleComponent>(world, candidates, seen);
+		AppendOwners<NavModifierComponent>(world, candidates, seen);
+		AppendOwners<TerrainComponent>(world, candidates, seen);
+		AppendOwners<ColliderComponent>(world, candidates, seen);
+		for (Entity* candidate : candidates)
 		{
+			Entity& entity{ *candidate };
 			if (const NavMeshBoundsComponent* boundsComponent{ entity.FindComponentByType<NavMeshBoundsComponent>() })
 			{
 				// 範囲は軸平行(回転は掛けない)。半径 = halfExtents × |拡縮|。
@@ -557,12 +590,16 @@ namespace zen
 	{
 		std::unordered_map<uint64_t, nav::NavBounds> current{};
 		World& world{ GetWorld() };
-		for (Entity& entity : world.Entities())
+		// 障害物は World の型索引で引く(Entity 数に依存しない)。箱は Entity 単位(_obstacleBoxes のキー = entity raw)なので、
+		// 同じ Entity に 2 個以上あればその Entity の最初の個体だけを見る(CollectWorldNavGeometry が入れる障害物と同じ個体)。
+		for (NavObstacleComponent* obstacle : world.ComponentsOf<NavObstacleComponent>())
 		{
-			if (const NavObstacleComponent* obstacle{ entity.FindComponentByType<NavObstacleComponent>() })
+			Entity* owner{ world.GetEntity(obstacle->GetOwner()) };
+			if (owner == nullptr || obstacle != owner->FindComponentByType<NavObstacleComponent>())
 			{
-				current[static_cast<uint64_t>(entity.GetId())] = ObstacleBoxOf(ComputeWorldTransform(world, entity.GetId()), *obstacle);
+				continue;
 			}
+			current[static_cast<uint64_t>(owner->GetId())] = ObstacleBoxOf(ComputeWorldTransform(world, owner->GetId()), *obstacle);
 		}
 		if (snapshotOnly)
 		{

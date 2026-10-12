@@ -27,10 +27,12 @@ namespace Zen
             conf.AddPrivateDependency<RendererProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<MeshCookProject>(target);
+            conf.AddPrivateDependency<MeshoptimizerProject>(target); // 簡約器の比較テスト(MeshletCookedAssetAudit)が meshopt_simplify を直接呼ぶ
             conf.AddPrivateDependency<PlacementCookProject>(target); // PlacementViabilityGpuTest(GPU 命令列評価の CPU 参照)
             conf.AddPrivateDependency<TerrainCookProject>(target); // 地形編集 GPU テストの CPU 参照(EditLayerCompose/TerrainBuild/WorldDataBuild) // MeshletCookTest(meshlet/LOD 生成の CPU 検証)
             conf.AddPrivateDependency<MeshProject>(target);     // SkinnedMeshCookTest(MeshDescriptor からの溶接検証)
             conf.AddPrivateDependency<AssetProject>(target);    // ConvexHullGenTest(source .znasset の仮組み)
+            conf.AddPrivateDependency<JsonProject>(target);     // GpuMemoryDumpTest(ダンプの JSON を読み返す)
             conf.AddPrivateDependency<OffsetAllocatorProject>(target); // TextureStreamerTest(タイルヒープの大きさとビンの切り上げ)
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h

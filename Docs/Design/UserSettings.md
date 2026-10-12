@@ -263,6 +263,9 @@ PreInit
 
 - **CVar の優先度**: 設定元の順を `Constructor < Config(プロジェクト)< UserSettings < CommandLine < Console` にする。コマンドラインは
   ユーザー設定より強い(テスト・計測で固定できる)。
+- **窓の大きさは `r.SetRes`("WxH"。C++ EngineLoop)で固定できる**(2026-10-07): コマンドライン(`--cvars r.SetRes=1280x720`)は窓を作る前に効き、
+  `DisplaySettings` の `Width` / `Height` / `Mode` は Locked、固定中は設定の読み直しでも窓を動かさない。コンソールで打てば実行中の窓を
+  その大きさ(枠付き)にする。空(既定)= ユーザー設定に任せる。RenderCheck は撮影寸法を必ずこれで渡す。
 - **デバイスの作り直しが要る設定**(GPU の選択・描画の API・HDR の出力形式など)はエンジンの `DisplaySettings` の中で「再起動が要る」と
   印を付け(エンジンの内部の属性。ゲームの API には出さない)、反映は次の起動にする。
   PC では「保存して再起動する」口(`Application.RestartToApply()`)を用意する。コンシューマーではデバイスの設定を出さない(プラットフォームが

@@ -153,8 +153,11 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 	$shotPath = Join-Path $shotsDir "$shotName.png"
 	if (Test-Path $shotPath) { Remove-Item -LiteralPath $shotPath -Force } # 古い画像を誤って使わない
 
+	# 撮影寸法は必ず r.SetRes で渡す(シナリオの resolution、無ければ窓の既定 1280x720)。ユーザー設定(Settings.toml の [Display])より強いので、
+	# 開発者の表示設定で撮影寸法が変わらない。先頭に置く = シナリオ側で r.SetRes を書いたらそちらが勝つ(後勝ち)。
+	$resolution = if ($null -ne $scenario.resolution) { @($scenario.resolution) } else { @(1280, 720) }
 	# 撮影側の CVar・コンソール行は共通分の後ろ(同じ CVar なら撮影側が勝つ)。
-	$cvars = @(ConvertTo-StringArray $scenario.cvars) + @(ConvertTo-StringArray $capture.cvars)
+	$cvars = @("r.SetRes=$([int]$resolution[0])x$([int]$resolution[1])") + @(ConvertTo-StringArray $scenario.cvars) + @(ConvertTo-StringArray $capture.cvars)
 	$setup = @(ConvertTo-StringArray $scenario.setup) + @(ConvertTo-StringArray $capture.setup)
 	foreach ($cvar in $cvars) { if ($cvar -match '[,"]') { throw "CVar に ',' か '`"' は使えません(--cvars の区切り): $cvar" } }
 	foreach ($line in $setup) { if ($line -match '[;"]') { throw "コンソール行に ';' か '`"' は使えません(--exec-at の区切り): $line" } }
@@ -172,22 +175,13 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 		$(if ($scenario.gpuValidation -eq $true) { ' --gpuvalidation' } else { '' }) # D3D12 の ERROR は無人実行で Check 失敗 = 撮影失敗
 	$timeoutSec = [int](Get-OrDefault $scenario.captureTimeoutSec $CaptureTimeoutSec) # GPU-based validation は遅い
 	$log = Join-Path $scenarioDir "$captureName$suffix.log"
+	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが起動引数から読む。環境変数では渡さない = AGENTS.md §7)。
+	$crashDir = Join-Path $scenarioDir "$captureName$suffix.crash"
+	$arguments += " `"--crash-dump-dir=$crashDir`""
 	[System.IO.File]::WriteAllText("$log.args", $arguments, $utf8NoBom)
 
-	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが見る)。子へ継承させたら元に戻す。
-	$crashDir = Join-Path $scenarioDir "$captureName$suffix.crash"
-	$previousCrashDumpDir = $env:ZEN_CRASH_DUMP_DIR
-	$env:ZEN_CRASH_DUMP_DIR = $crashDir
-	try
-	{
-		$proc = Start-Process -FilePath $entryExe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
-			-RedirectStandardOutput $log -RedirectStandardError "$log.err"
-	}
-	finally
-	{
-		if ($null -eq $previousCrashDumpDir) { Remove-Item Env:ZEN_CRASH_DUMP_DIR -ErrorAction SilentlyContinue }
-		else { $env:ZEN_CRASH_DUMP_DIR = $previousCrashDumpDir }
-	}
+	$proc = Start-Process -FilePath $entryExe -ArgumentList $arguments -WorkingDirectory $bin -NoNewWindow -PassThru `
+		-RedirectStandardOutput $log -RedirectStandardError "$log.err"
 	$null = $proc.Handle # 先にハンドルを掴まないと終了後の ExitCode が取れない(Start-Process の既知の罠)
 	if (-not $proc.WaitForExit($timeoutSec * 1000))
 	{

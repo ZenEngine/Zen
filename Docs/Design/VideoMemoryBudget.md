@@ -16,7 +16,7 @@ Windows の VidMM は、プロセスが OS の予算を超えて VRAM を確保�
 | 予算の真実 | OS(`IDXGIAdapter3::QueryVideoMemoryInfo` LOCAL)。`Device::GetVideoMemoryStatus()` が BeginFrame で確定した値を返す。Null デバイスは不明(budgetBytes = 0)= 反応する側は何もしない |
 | 予算変更 | `RegisterVideoMemoryBudgetChangeNotificationEvent`。通知が来たフレームは DXGI を直接照会し `budgetChangeCount` を進める |
 | 常駐優先度 | `rhi::ResidencyPriority`。**GPU が毎フレーム書くメモリは High**: RenderGraph のトランジェントヒープ(`CreateHeap(size, High)`)と、D3D12MA 経由の RT/DSV/UAV テクスチャ(High のカスタムプール `GpuWrittenTextures`)。Tier2 の用途フラグ無しヒープは OS から中身が見えず Normal 扱いになるため明示する。読み取り専用テクスチャ・バッファは既定プール(Normal) |
-| RenderGraph ヒープの回収 | `RenderGraphResourcePool`: 割り当ての無いフレームが `FramesUntilHeapRelease`(64)続いたヒープを破棄。空いた index は次の新規ヒープが再利用する |
+| RenderGraph ヒープの回収 | `RenderGraphResourcePool`(持ち主は `RenderSystem`。全窓・全ビューポートで 1 つ。フレーム末は `RenderSystem::EndRenderFrame`): 割り当ての無いフレームが `FramesUntilHeapRelease`(64)続いたヒープを破棄。空いた index は次の新規ヒープが再利用する。使われているヒープは縮めない(最小 128 MB)。大きさ・ピーク・論理サイズの内訳は `gpu.memdump`(`Docs/Design/GpuMemoryView.md`) |
 | 大きい確保の警告 | 32 MB 以上の確保で予算を超えるなら `LogRhiMemory` Warning に名前とサイズを出す(溢れさせた犯人の特定用) |
 | 内部解像度の自動制限 | `VideoMemoryRenderScaleLimit`(RenderSystem 所有・BeginRenderFrame で更新)。超過中は 120 フレームごとに上限を 0.85 倍(下限 `r.RenderScale.VramLimitMin` = 0.5)、空き 10% 以上で 1 段戻す。戻した直後の再超過で戻す待ちを倍にする。ViewportRenderer が `r.RenderScale` をこの上限でクランプ。`r.RenderScale.VramLimit 0` で無効。アップスケーラが自前の比を返す構成ではそちらが優先 |
 

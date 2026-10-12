@@ -72,7 +72,7 @@ namespace zen::test
 		feature.UpsertVolume(2, BoxAt(Vector3f{}, Vector3f{ 5.0f, 5.0f, 5.0f }, 0.0f, 1, 0.5f));
 		AddBloomEffect(feature, 2, 0.0f);
 
-		PostProcessSnapshot base{}; base.Reset();
+		PostProcessSnapshot base{};
 		base.Edit<BloomParams>([](BloomParams& b) { b.override_strength = true; b.strength = 0.0f; });
 
 		PostProcessResolveInputs inputs{};

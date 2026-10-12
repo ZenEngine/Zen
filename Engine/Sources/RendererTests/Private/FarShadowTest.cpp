@@ -186,7 +186,6 @@ namespace zen::test
 		[[nodiscard]] PostProcessSnapshot MakeManualExposure(const float ev100)
 		{
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset(); // 全 slot を既定で構築(しないと Get が未構築で止まる)
 			(void)postProcess.Edit<ExposureParams>([ev100](ExposureParams& exposure)
 			{
 				exposure.mode = ExposureMode::Manual;
@@ -267,7 +266,6 @@ namespace zen::test
 				_binding.rtDefaultMaterialLayout = true;
 				_binding.paramOffset = _scene->GetMaterialSystem().RegisterBlock(Span<const std::byte>{
 					reinterpret_cast<const std::byte*>(&material), sizeof(material) });
-				// 既定のポストプロセス効果(露出)の登録は RenderSystem の生成が行うので、その後に作る(ムーブ代入)。
 				_postProcess = MakeManualExposure(12.0f);
 			}
 			~FarShadowScene()
@@ -298,9 +296,10 @@ namespace zen::test
 				(void)_scene->GetMeshFeature().AcquireMesh(*_planes.back(), { _binding }, Matrix44f::Identity);
 			}
 			/** fovDeg: 板が中央 8×8 画素(画面の 1/4)に収まる画角を選ぶ(既定 15° = 500m 先の 60m 板向け)。 */
-			[[nodiscard]] PipelineCapture Capture(const Vector3f& camera, const Vector3f& target, const float fovDeg = 15.0f, const uint32_t frames = 2)
+			[[nodiscard]] PipelineCapture Capture(const Vector3f& camera, const Vector3f& target, const float fovDeg = 15.0f, const uint32_t frames = 2,
+				const uint32_t size = 32)
 			{
-				const PipelineCaptureDesc desc{ MakeLookAt(camera, target, _postProcess, Math::DegreesToRadians(fovDeg)) };
+				const PipelineCaptureDesc desc{ MakeLookAt(camera, target, _postProcess, Math::DegreesToRadians(fovDeg), size) };
 				return CapturePipelineFrames(*_system, *_scene, *_pool, desc, frames, _frameCounter);
 			}
 			[[nodiscard]] std::vector<String> DrainValidation() { return _system->GetDevice().DrainValidationMessages(); }
@@ -496,6 +495,115 @@ namespace zen::test
 		const PipelineCapture off{ scene.Capture(camera, target) };
 		ASSERT_EQ(on.bgra.size(), off.bgra.size());
 		EXPECT_TRUE(on.bgra == off.bgra) << "地形なしでは遠景影の有無で絵が変わらないはず";
+		ExpectNoValidationErrors(scene);
+	}
+
+	namespace
+	{
+		/** 行ごとの「日向」画素の割合(輝度が dark と lit の中点より明るい画素)。 */
+		[[nodiscard]] std::vector<double> LitFractionPerRow(const PipelineCapture& capture, const double dark, const double lit)
+		{
+			const double threshold{ 0.5 * (dark + lit) };
+			std::vector<double> fractions(capture.height, 0.0);
+			for (uint32_t y{ 0 }; y < capture.height; ++y)
+			{
+				uint32_t litCount{ 0 };
+				for (uint32_t x{ 0 }; x < capture.width; ++x)
+				{
+					const size_t i{ (static_cast<size_t>(y) * capture.width + x) * 4 };
+					const double luma{ (capture.bgra[i] + capture.bgra[i + 1] + capture.bgra[i + 2]) / 3.0 };
+					litCount += luma > threshold ? 1u : 0u;
+				}
+				fractions[y] = static_cast<double>(litCount) / static_cast<double>(capture.width);
+			}
+			return fractions;
+		}
+
+		[[nodiscard]] double RowsMean(const PipelineCapture& capture, const uint32_t row0, const uint32_t row1)
+		{
+			double sum{ 0.0 };
+			for (uint32_t y{ row0 }; y < row1; ++y)
+			{
+				for (uint32_t x{ 0 }; x < capture.width; ++x)
+				{
+					const size_t i{ (static_cast<size_t>(y) * capture.width + x) * 4 };
+					sum += (capture.bgra[i] + capture.bgra[i + 1] + capture.bgra[i + 2]) / 3.0;
+				}
+			}
+			return sum / static_cast<double>((row1 - row0) * capture.width);
+		}
+
+		struct BandProfile final
+		{
+			uint32_t partialRows{ 0 };     // 日向の割合が 15〜85% の行(ディザの帯)
+			int32_t firstLitRowFromBottom{ -1 }; // 下(手前)から見て最初に 15% 以上が日向になる行
+		};
+
+		/**
+		* 屋根(メッシュ)の影の下の受光面を、手前(画面下)から奥へ見る。屋根の影は近景カスケードにだけある(遠景は地形だけ)
+		* = 画素が近景を引けば影、遠景を引けば日向。最終段の末尾 20% の帯では IGN で確率的に遠景へ昇格するので、
+		* 行(= ビュー深度)ごとの日向の割合が 0 → 1 へ段階的に上がる。分割の外は遠景を直接引くので日向。
+		*/
+		[[nodiscard]] BandProfile CaptureBandProfile(FarShadowScene& scene, const float baseY)
+		{
+			constexpr uint32_t kSize{ 256 };
+			const Vector3f camera{ 256.0f, baseY + 12.0f, 20.0f };
+			const Vector3f target{ 256.0f, baseY, 57.0f }; // 画面中央 ≒ 37m 先(帯のあたり)
+			const PipelineCapture capture{ scene.Capture(camera, target, 30.0f, 2, kSize) };
+			// 参照: 画面最下部(手前 18m 前後 = 影)と、中央より上(70m 以遠 = 分割の外 = 日向)。
+			const double dark{ RowsMean(capture, kSize - 12, kSize) };
+			const double lit{ RowsMean(capture, 40, 56) };
+			BandProfile profile{};
+			if (!(lit > dark + 10.0))
+			{
+				ADD_FAILURE() << "前提: 影と日向の明るさの差が無い(dark " << dark << " / lit " << lit << ")";
+				return profile;
+			}
+			const std::vector<double> fractions{ LitFractionPerRow(capture, dark, lit) };
+			for (uint32_t y{ kSize - 1 }; y >= 60; --y)
+			{
+				const double f{ fractions[y] };
+				if (f >= 0.15 && f <= 0.85) { ++profile.partialRows; }
+				if (profile.firstLitRowFromBottom < 0 && f >= 0.15) { profile.firstLitRowFromBottom = static_cast<int32_t>(kSize - 1 - y); }
+			}
+			return profile;
+		}
+	}
+
+	// 最終段 → 遠景の昇格帯(DistantShadows.md §検証の「最終段 → 遠景の昇格」)と、深度範囲外の受光面の戻し。
+	//   地面の受光面: 遠景が被覆する = 帯の中は IGN で確率昇格 → 日向の割合が段階的に上がる行が複数ある。
+	//   高い受光面(遠景の深度範囲より上): 遠景の深度範囲外 = 被覆なしとして近景へ戻す → 帯の中も影のまま、
+	//   分割の外(遠景を直接引いて被覆なし = 1.0)で段差になる。戻しを外すと高い受光面でも帯で日向が混ざる = 落ちる。
+	TEST(FarShadowTest, LastCascadePromotesToFarInBandAndFallsBackOutsideFarDepthRange)
+	{
+		// 太陽はほぼ真上(85°。光は +Z へ傾く = 稜線の影は z > 260 で受光面に掛からない)。真上に近いと、高い受光面がライト空間の
+		// XY でずれない(高さ × cos(高度) = 700m で 61m)= XY は遠景の被覆内のまま、深度だけが範囲外になる。
+		FarShadowScene scene{ SunDirection(85.0f, true) };
+		if (!scene.Valid()) { GTEST_SKIP() << "RHI デバイスを生成できません。"; }
+		TestTerrain terrain{};
+		terrain.Build(false);
+		scene.AddTerrain(terrain);
+		// 地面の組(受光面 y=0.2・屋根 y=25)と、高い組(+700m)。遠景の深度範囲は受光箱(カメラ中心・半径 FarDistance)の 8 隅で
+		// 決まる。上面は地形の最高 300m + ReceiverHeight 300m = 600m、太陽が傾くと箱の太陽側の隅がライト空間で「上」に来るが、
+		// 85° / FarDistance 300 ではその上乗せは約 30m = 上端およそ 630m。700m は深度だけ範囲外。
+		scene.AddPlane(256.0f, 0.2f, 120.0f, 260.0f);
+		scene.AddPlane(256.0f, 25.0f, 110.0f, 300.0f);
+		constexpr float kHigh{ 700.0f };
+		scene.AddPlane(256.0f, kHigh + 0.2f, 120.0f, 260.0f);
+		scene.AddPlane(256.0f, kHigh + 25.0f, 110.0f, 300.0f);
+		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"1"));
+		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.SDSM", u8"0"));       // 分割を固定(深度で動かさない)
+		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Distance", u8"40"));
+		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.FarDistance", u8"300"));
+
+		const BandProfile ground{ CaptureBandProfile(scene, 0.0f) };
+		const BandProfile high{ CaptureBandProfile(scene, kHigh) };
+		EXPECT_GE(ground.partialRows, 3u) << "地面: 帯の中で遠景への確率昇格が起きていない(段差になっている)";
+		EXPECT_LE(high.partialRows, 1u) << "高い受光面: 遠景の深度範囲外なのに帯で遠景へ昇格している(近景へ戻していない)";
+		ASSERT_GE(ground.firstLitRowFromBottom, 0);
+		ASSERT_GE(high.firstLitRowFromBottom, 0);
+		EXPECT_GT(high.firstLitRowFromBottom, ground.firstLitRowFromBottom + 2)
+			<< "高い受光面の影は帯を越えて分割の端まで続くはず(帯の始まりで日向が混ざり始めている)";
 		ExpectNoValidationErrors(scene);
 	}
 }

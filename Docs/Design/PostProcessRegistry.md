@@ -71,9 +71,13 @@ struct PostProcessEffectDesc final
 };
 ```
 
-- 登録は明示・起動時のみ(`RegisterDefaultPostProcessEffects()` を `RenderSystem` 生成時と `RenderPipeline` 生成時に呼ぶ =
-  `RegisterDefaultRenderPipelineNodes()` と同じ 2 箇所。プラグインは `StartupModule` で `Register<T>()` 1 行 = Bevy の `add_plugins`)。
-- 最初の `Table()` で確定。以後の `Register` はエラーログで拒否。解除・世代なし(native の実行中 unload 経路が無い。Live++ でも不要)。
+- 組み込みは**登録簿の構築時**(`PostProcessRegistry::Get()` の初回)に入る(2026-10-07 変更。以前は `RenderSystem` / `RenderPipeline`
+  の生成時に `RegisterDefaultPostProcessEffects()` を呼んでいて、それより前に作った Snapshot が使えない見えない順序依存があった)。
+  プラグインは `StartupModule` で `Register<T>()` 1 行 = Bevy の `add_plugins`。`RegisterDefaultPostProcessEffects()` は
+  `ResetForTests` で空にした登録簿を戻すテスト用に残す(冪等)。
+- Snapshot の作成より後の `Register` は受け付けて警告する(以前は拒否)。作成済みの Snapshot は構築した slot 数(`_slotCount`)だけを持ち、
+  後から足された型は `Reset` するまで持たない(`TryGet` = null / `Edit` = false)。slot は追加だけなので既存の slot は壊れない。
+  解除・世代なし(native の実行中 unload 経路が無い。Live++ でも不要)。
 - 同じ型の再登録は no-op(冪等)。slot 順は typeId 昇順(登録順 = DLL ロード順に依存しない)。
 - concept で形を縛る(継承は使わない):
   `PostProcessParams<T>` = `ReflectedStruct<T>` + 既定構築可 + `T::BlendOverridden(T&, const T&, float)` + `T::IsActive() -> bool`。
@@ -96,7 +100,7 @@ struct PostProcessEffectDesc final
 ```cpp
 struct PostProcessEffectDesc final { const TypeInfo* type; void (*blend)(void*, const void*, float); uint32_t offset; };
 
-class PostProcessRegistry final          // プロセスに 1 つ。起動時に Register<T>()。描画開始後の登録はエラーログ
+class PostProcessRegistry final          // プロセスに 1 つ。組み込みは構築時。Snapshot 作成後の登録は警告(作成済みは持たない)
 {
     template<PostProcessParams T> void Register();       // 同型は no-op。offset を採番
     Span<const PostProcessEffectDesc> Effects() const;
@@ -105,7 +109,8 @@ class PostProcessRegistry final          // プロセスに 1 つ。起動時に
 
 class PostProcessSnapshot final          // 登録型ごとの Params を 1 バッファに持つ値の器。コピー禁止・ムーブ可
 {
-    void Reset();                                        // 全 slot を T{}(登録既定値)で構築し直す
+    PostProcessSnapshot();                               // 作った時点で全 slot が T{}(半構築の状態は無い)
+    void Reset();                                        // 全 slot を T{}(登録既定値)へ戻す(その時点の登録で組み直す)
     void Blend(int32_t slot, const void* params, float alpha);   // レイヤ 1 段(src のフラグが立った項目だけ)
     void BlendAll(const PostProcessSnapshot& layer, float alpha); // 全 slot
     template<T> const T& Get() const;  template<T> const T* TryGet() const;

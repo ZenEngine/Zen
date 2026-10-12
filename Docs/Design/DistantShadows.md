@@ -134,7 +134,7 @@ HZD(Decima)と同じ構成で埋める: **近景は今の CSM、その先は「�
   `r.Shadow.Far.ReceiverHeight` 300、`r.Shadow.Far.CasterReach` 8000。
   - 描画: `Renderer/Private/Shadow/FarTerrainShadowRenderer.*`(`ShadowNode` が `ShadowMapsProduct::farShadow` として積む。地形が無い /
     太陽が地平線下なら無効)。シェーダ `Passes/FarTerrainShadow.slang`(VS が R16 高さ・R8 MaterialID を直読み。穴・端の退化は
-    `ZnShaders/Terrain/NodeMask.slang` = `TerrainVertexGen.slang` と共有)。LOD は「サンプル間隔 × 間引き ≥ texel」を満たす最も細かい段、
+    `ZnShaders/Terrain/NodeMask.slang` = `TerrainVertexGen.slang` と共有)。LOD は「サンプル間隔 × 間引き ≥ 2 texel」(`kFarShadowMinQuadTexels`)を満たす最も細かい段、
     ノード選択はキャスタ箱(受光箱 + 太陽側延長)との交差。頂点は 128² quad × 6。
   - フィット: `ShadowCascadeFit.h` の `FitFarShadow`(受光箱 8 隅 → 半径 + 2 texel 余白 → texel 量子化、キャスタ延長 = 高さ幅 / tan(高度)、
     深度最小幅 100m、中心スナップ)。`RendererTests FarShadowFit.*`。
@@ -152,8 +152,16 @@ HZD(Decima)と同じ構成で埋める: **近景は今の CSM、その先は「�
   - 受光側の結線: `ApplyFarShadowLightingParams`(`PipelineCommon`)を遅延ライティング・水(`WaterNode`)・半透明(`TranslucentPass`)の
     3 か所が呼ぶ(プローブキャプチャとフォグは渡していない)。`SampleFarShadow` は深度範囲外も「被覆なし」(近景へ戻す)。
     地形の高さ範囲は LOD0 の全ノードから取る(粗い段は点サンプルの間引きで極値を落とす)。
-- **性能(2026-10-06、Debug・1080p・RTX 3070・`stats.GPU.Filter=Shadow`)**: `FarTerrainShadow` **0.375ms**(目標 0.2ms 未達)。
-  近景 4 段は計 0.1ms。削る候補: ノードの texel 密度に合わせた間引き段の見直し(現状 128² quad 固定)、受光箱と交わらない
-  キャスタ延長部のノード除外、深度のみの描画で PS を外す。Profile 構成で再計測してから決める。
-- **未実施**: 帯(最終段 → 遠景の IGN 昇格)の画素単位の検証(§検証の「最終段 → 遠景の昇格」。近景だけに映るキャスタ = メッシュが要る)、
-  深度範囲外 → 近景へ戻す経路のテスト、タイムラプス(スナップのチラつき・SkyLight 再キャプチャのコスト)、基準画像の承認、M2。
+- **性能(2026-10-07、Debug ビルド・RTX 3070・PL_DistantShadows cam2・`stats.GPU.Filter=FarTerrain`)**: `FarTerrainShadow`
+  **0.371ms → 約 0.1ms**(目標 0.2ms を達成。1 フレームの読みで 0.035〜0.095ms とぶれる)。原因は 1 画素級の三角形: 格子 1 quad が
+  1.9 テクセルだった(LOD は「quad ≥ 1 テクセル」で選んでいた)。`kFarShadowMinQuadTexels = 2` で「quad ≥ 2 テクセル」にすると
+  1 段粗い LOD(8m quad = 3.8 テクセル)になる。穴の判定(頂点ごとに MaterialID 4 読み)を外しても 0.369ms で変わらず = 頂点の読みは
+  原因ではなかった。見た目の差は cam1 で画面の 0.004%(最大差 12/255)。
+  **代わりに失うもの(仮の判断・要確認)**: 粗い LOD の MaterialID はサンプルの間引きなので、格子 1 quad(この構成で 8m)より狭い穴は
+  遠景の影で塞がる(以前の 4m から倍)。直すなら cook で粗い段の MaterialID を「子のどれかが穴なら穴」で縮小する(別タスク)。
+- **検証の追加(2026-10-07)**: `FarShadowTest.LastCascadePromotesToFarInBandAndFallsBackOutsideFarDepthRange` — 屋根(メッシュ)の影は
+  近景にしか無い = 近景を引けば影・遠景を引けば日向、を使い、行(= ビュー深度)ごとの日向の割合を見る。地面の受光面は帯の中で
+  段階的(15〜85% の行が 3 行以上)、遠景の深度範囲より上の受光面(太陽 85°・+700m)は帯でも近景へ戻る(段階的な行 ≤ 1、影が分割の端まで続く)。
+  `SampleFarShadow` の「深度範囲外は被覆なし」を外すとこのテストは落ちる(確認済み)。§検証の「IGN の値を CPU で再現して画素ごとに一致」
+  ではなく行ごとの割合で見ている(IGN の再現は帯の位置・幅の固定値に依存して壊れやすいため)。
+- **未実施**: タイムラプス(太陽を回したときのスナップのチラつき・SkyLight 再キャプチャのコスト)、基準画像(Golden)の承認、M2。

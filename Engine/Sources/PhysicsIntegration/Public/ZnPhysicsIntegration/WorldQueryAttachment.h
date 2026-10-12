@@ -30,11 +30,13 @@ namespace zen
 	*    StaticMeshComponent 単独は対象外(Collision.md D4: 明示コライダーがあるときだけ当たる)。
 	*  - 形状は WorldPhysicsAttachment の形状登録簿(PhysicsWorld)を**共有**する(D6 の共有形状と同じ実体。
 	*    メッシュは専用の PhysicsShapeCache で参照カウント。地形/プリミティブは本添付物が所有)。
-	*  - 同期は**遅延**: クエリ(CastRay/CastBox/Refresh)の直前に World を走査し、追加/姿勢変更/表示状態/
-	*    削除を反映する。編集操作(キー 1 回)向けで、走査は entity 数に線形。高頻度化する段階で
-	*    World の変更リストによる差分更新へ置き換える(API 不変)。
-	*  - observer には頼らず走査で拾う(エディタ world も今は NotifyEntityReady を発火するが、遅延走査は
-	*    編集操作の姿勢/表示状態の追従を兼ねるので据え置き)。
+	*  - 同期は**遅延**: クエリ(CastRay/CastBox/Refresh)の直前に、World の型索引から形状源を持つ entity
+	*    (`ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner を dedupe。
+	*    Docs/Design/WorldTypeIndex.md §6)を集め、追加/姿勢変更/表示状態/削除を反映する。費用は形状源を持つ
+	*    entity 数(signature と WorldTransform の計算)に比例し、World 全体の entity 数には依存しない。
+	*    編集操作(キー 1 回)向けで、高頻度化する段階で World の変更リストによる差分更新へ置き換える(API 不変)。
+	*  - 追加/変更は observer ではなく上の候補走査で拾う(エディタ world も今は NotifyEntityReady を発火するが、
+	*    遅延走査は編集操作の姿勢/表示状態の追従を兼ねるので据え置き)。削除だけは observer で即時に外す。
 	*
 	* レイヤ: kLayerVisible = 階層的に表示中 / kLayerHidden = 非表示(Visible=false か EditorHidden)。
 	* エディタ操作は Visible のみ、ゲームプレイ側は必要に応じて両方を対象にする。
@@ -75,7 +77,7 @@ namespace zen
 		/** 形状構築待ち(ワーカー構築時)の entity 数。同期構築なら常に 0。 */
 		[[nodiscard]] size_t PendingCount() const noexcept { return _pendingCount; }
 
-		// WorldObserver(削除は即時に外す。追加/変更は Refresh の走査で拾う)
+		// WorldObserver(削除は即時に外す。追加/変更は Refresh の候補走査で拾う)
 		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
 		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 

@@ -148,4 +148,32 @@ namespace zen
 		EXPECT_FALSE(materials.UpdateBlock(0, Span<const std::byte>{}));
 		EXPECT_FALSE(materials.UpdateBlock(1000, Span<const std::byte>{ four, 4 }));
 	}
+
+	/** 返した枠(ReleaseBlock)は次の登録が使い(first fit・余りは空きに残る)、再利用した中身も Flush で GPU に届く。 */
+	TEST_F(MaterialSystemUpdateBlockTest, ReleasedBlockIsReusedAndUploaded)
+	{
+		MaterialSystem materials{ *_device };
+		const std::vector<std::byte> a{ Pattern(0x10, 48) };
+		const std::vector<std::byte> b{ Pattern(0x50) };
+		const uint32_t offsetA{ materials.RegisterBlock(Span<const std::byte>{ a.data(), a.size() }) };
+		const uint32_t offsetB{ materials.RegisterBlock(Span<const std::byte>{ b.data(), b.size() }) };
+		ASSERT_EQ(offsetA, 0u);
+		ASSERT_EQ(offsetB, 48u);
+		(void)FlushAndRead(materials, 80);
+
+		materials.ReleaseBlock(offsetA, 48);
+		EXPECT_EQ(materials.FreeBytes(), 48u);
+		const std::vector<std::byte> c{ Pattern(0x90) }; // 32B = A の枠の先頭へ。余り 16B は空きに残る
+		const uint32_t offsetC{ materials.RegisterBlock(Span<const std::byte>{ c.data(), c.size() }) };
+		EXPECT_EQ(offsetC, 0u) << "返した枠を使っていない";
+		EXPECT_EQ(materials.FreeBytes(), 16u);
+		const std::vector<std::byte> d{ Pattern(0x30) }; // 32B は余り(16B)に入らない = 末尾へ
+		const uint32_t offsetD{ materials.RegisterBlock(Span<const std::byte>{ d.data(), d.size() }) };
+		EXPECT_EQ(offsetD, 80u);
+
+		const std::vector<std::byte> gpu{ FlushAndRead(materials, 112) };
+		EXPECT_EQ(std::memcmp(gpu.data(), c.data(), 32), 0) << "再利用した枠の中身が GPU に届いていない";
+		EXPECT_EQ(std::memcmp(gpu.data() + 48, b.data(), 32), 0) << "隣のブロックを壊した";
+		EXPECT_EQ(std::memcmp(gpu.data() + 80, d.data(), 32), 0);
+	}
 }

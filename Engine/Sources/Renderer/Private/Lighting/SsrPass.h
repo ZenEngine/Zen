@@ -52,6 +52,16 @@ namespace zen
 			HistoryTexture& colorHistory, HistoryTexture& ssrHistory);
 
 		/**
+		* ヒットレコード 2 枚(intersect = RGBA16F {交点の色, 信頼度} / hitWorld = RGBA32F {交点の world, pdf。0 = 色なし})から
+		* resolve(近傍の D_local / pdf_neighbor の比推定)→ テンポラル蓄積を積み、ライティングが読む term(= history の cur)を返す。
+		* SSR の AddPasses の後段と同じもの。RT 反射(ReflectionsPass)も同じ形のレコードを書いてここへ流す
+		* (Docs/Design/RayTracedReflectionsImplementationPlan.md D3)。maxRoughness = 粗さのフェードの上限(各画素の粗さで掛ける)。
+		*/
+		[[nodiscard]] RGTextureHandle AddResolveAndTemporal(RenderGraph& graph, const RenderView& view,
+			const SsrInputs& inputs, RGTextureHandle intersect, RGTextureHandle hitWorld,
+			uint32_t width, uint32_t height, HistoryTexture& history, float maxRoughness);
+
+		/**
 		* 直前の AddPasses が作ったレイの一覧の引数バッファ({レイ数, グループ数 X, Y, 1}・raw 16B・CopySrc 可)。
 		* 同じグラフの中でだけ有効。検証(トレースした本数の読み戻し)用。
 		*/

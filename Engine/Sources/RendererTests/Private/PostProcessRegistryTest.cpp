@@ -64,6 +64,51 @@ namespace zen::test
 		EXPECT_GE(registry.TotalBytes(), registry.Effects()[1].offset + sizeof(ExposureParams));
 	}
 
+	// Snapshot を作った後の登録(プラグインの起動が遅い場合): 拒否せず受け付ける。作成済みの Snapshot はその型を
+	// 持たない(TryGet = null / Edit = false)が、既存の slot はそのまま使え、Reset すれば持つ。
+	TEST(PostProcessRegistry, LateRegistrationIsAcceptedAndOlderSnapshotsLackItUntilReset)
+	{
+		RestoreRegistry restore{};
+		PostProcessRegistry& registry{ PostProcessRegistry::Get() };
+		registry.ResetForTests();
+		registry.Register<BloomParams>();
+
+		PostProcessSnapshot early{}; // ここで登録簿は「使用中」になる
+		ASSERT_TRUE(early.Edit<BloomParams>([](BloomParams& bloom) { bloom.strength = 0.25f; }));
+
+		registry.Register<NamedParams>(); // 後からの登録(警告ログ)
+		EXPECT_GE(registry.SlotOf<NamedParams>(), 0) << "後からの登録が拒否された";
+		EXPECT_EQ(early.TryGet<NamedParams>(), nullptr) << "作成時に無かった型を持っている扱いになっている";
+		EXPECT_FALSE(early.Edit<NamedParams>([](NamedParams&) {}));
+		EXPECT_FLOAT_EQ(early.Get<BloomParams>().strength, 0.25f) << "既存の slot が壊れた";
+
+		PostProcessSnapshot later{};
+		ASSERT_NE(later.TryGet<NamedParams>(), nullptr);
+		EXPECT_EQ(later.Get<NamedParams>().label, String{ u8"default" });
+		later.BlendAll(early, 1.0f); // early が持たない slot は重ねない(範囲外を読まない)
+		EXPECT_EQ(later.Get<NamedParams>().label, String{ u8"default" });
+
+		early.Reset();
+		EXPECT_NE(early.TryGet<NamedParams>(), nullptr) << "Reset で新しい型を持つはず";
+	}
+
+	// Defaults() も後からの登録に追従する(古い既定への参照は壊れない)。
+	TEST(PostProcessSnapshot, DefaultsFollowLateRegistration)
+	{
+		RestoreRegistry restore{};
+		PostProcessRegistry& registry{ PostProcessRegistry::Get() };
+		registry.ResetForTests();
+		registry.Register<BloomParams>();
+		const PostProcessSnapshot& before{ PostProcessSnapshot::Defaults() };
+		EXPECT_EQ(before.TryGet<NamedParams>(), nullptr);
+
+		registry.Register<NamedParams>();
+		const PostProcessSnapshot& after{ PostProcessSnapshot::Defaults() };
+		ASSERT_NE(after.TryGet<NamedParams>(), nullptr) << "Defaults() が後からの登録を持たない";
+		EXPECT_EQ(after.Get<NamedParams>().label, String{ u8"default" });
+		EXPECT_FLOAT_EQ(before.Get<BloomParams>().strength, BloomParams{}.strength) << "古い既定への参照が壊れた";
+	}
+
 	TEST(PostProcessSnapshot, ResetGivesDefaultsAndBlendMovesOnlyOverriddenFields)
 	{
 		RestoreRegistry restore{};
@@ -72,10 +117,7 @@ namespace zen::test
 		registry.Register<BloomParams>();
 		registry.Register<NamedParams>();
 
-		PostProcessSnapshot resolved{};
-		EXPECT_FALSE(resolved.IsValid());
-		EXPECT_EQ(resolved.TryGet<BloomParams>(), nullptr);
-		resolved.Reset();
+		PostProcessSnapshot resolved{}; // 作った時点で既定値(Reset 不要)
 		ASSERT_TRUE(resolved.IsValid());
 		EXPECT_FLOAT_EQ(resolved.Get<BloomParams>().strength, BloomParams{}.strength);
 		EXPECT_EQ(resolved.Get<NamedParams>().label, String{ u8"default" });
@@ -109,14 +151,14 @@ namespace zen::test
 		registry.Register<BloomParams>();
 
 		// PostProcessVolume.md §6 の例: 基底 0 → A: 値 1・α0.5 → B: 値 0・α0.5 = 0.25(重みの正規化ではなく逐次補間)。
-		PostProcessSnapshot base{}; base.Reset();
+		PostProcessSnapshot base{};
 		base.Edit<BloomParams>([](BloomParams& b) { b.override_strength = true; b.strength = 0.0f; });
-		PostProcessSnapshot a{}; a.Reset();
+		PostProcessSnapshot a{};
 		a.Edit<BloomParams>([](BloomParams& b) { b.override_strength = true; b.strength = 1.0f; });
-		PostProcessSnapshot b{}; b.Reset();
+		PostProcessSnapshot b{};
 		b.Edit<BloomParams>([](BloomParams& p) { p.override_strength = true; p.strength = 0.0f; });
 
-		PostProcessSnapshot resolved{}; resolved.Reset();
+		PostProcessSnapshot resolved{};
 		resolved.BlendAll(base, 1.0f);
 		resolved.BlendAll(a, 0.5f);
 		resolved.BlendAll(b, 0.5f);
@@ -127,18 +169,39 @@ namespace zen::test
 		EXPECT_FLOAT_EQ(resolved.Get<BloomParams>().strength, BloomParams{}.strength);
 
 		// フラグの立っていない基底は no-op。
-		PostProcessSnapshot empty{}; empty.Reset();
+		PostProcessSnapshot empty{};
 		resolved.BlendAll(empty, 1.0f);
 		EXPECT_FLOAT_EQ(resolved.Get<BloomParams>().strength, BloomParams{}.strength);
 	}
 
 	TEST(PostProcessSnapshot, DefaultsHoldBuiltInEffects)
 	{
-		// Defaults() は組み込みを自分で登録して既定値を構築する(RenderSystem を通らないミニ view / テストのフォールバック)。
+		// Defaults() は既定値だけの Snapshot(RenderSystem を通らないミニ view / テストのフォールバック)。
 		const PostProcessSnapshot& defaults{ PostProcessSnapshot::Defaults() };
 		ASSERT_TRUE(defaults.IsValid());
 		EXPECT_FLOAT_EQ(defaults.Get<BloomParams>().strength, BloomParams{}.strength);
 		EXPECT_EQ(defaults.Get<ExposureParams>().mode, ExposureMode::Auto);
 		EXPECT_TRUE(defaults.Get<BloomParams>().IsActive());
+	}
+
+	// 作った時点で使える: RenderSystem の生成も、登録関数の呼び出しも、Reset() も要らない(順序の約束が無い)。
+	// 組み込みは登録簿の構築時に入っている。
+	TEST(PostProcessSnapshot, DefaultConstructedIsUsableWithoutRegistrationOrReset)
+	{
+		const PostProcessRegistry& registry{ PostProcessRegistry::Get() };
+		EXPECT_GE(registry.SlotOf<ExposureParams>(), 0);
+		EXPECT_GE(registry.SlotOf<BloomParams>(), 0);
+
+		PostProcessSnapshot snapshot{};
+		ASSERT_TRUE(snapshot.IsValid());
+		EXPECT_EQ(snapshot.Get<ExposureParams>().mode, ExposureMode::Auto);
+		EXPECT_FLOAT_EQ(snapshot.Get<ExposureParams>().manualEV100, ExposureParams{}.manualEV100);
+		EXPECT_TRUE(snapshot.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
+		EXPECT_EQ(snapshot.Get<ExposureParams>().mode, ExposureMode::Manual);
+
+		// ムーブ元は空(使えば ZEN_CHECK)、ムーブ先が値を持つ。
+		PostProcessSnapshot moved{ std::move(snapshot) };
+		EXPECT_FALSE(snapshot.IsValid()); // NOLINT(bugprone-use-after-move): ムーブ元の状態を確かめる
+		EXPECT_EQ(moved.Get<ExposureParams>().mode, ExposureMode::Manual);
 	}
 }

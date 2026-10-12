@@ -1,4 +1,5 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnRenderIntegration/WorldPartitionRenderSink.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnEngine/Entity/World.h>
@@ -16,8 +17,11 @@ namespace zen
 		, _bridge{ resources, _scene,
 			renderSystem.GetRenderTextureSystem(), renderSystem.GetRenderMeshSystem(), renderSystem.GetRenderTerrainSystem() }
 		, _binding{ world, _scene, resources, _bridge }
+		, _partitionSink{ std::make_unique<WorldPartitionRenderSink>(*this) }
 	{
 	}
+
+	WorldRenderAttachment::~WorldRenderAttachment() = default;
 
 	WorldRenderAttachment& GetWorldRenderAttachment(World& world)
 	{

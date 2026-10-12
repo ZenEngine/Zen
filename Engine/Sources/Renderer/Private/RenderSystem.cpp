@@ -1,11 +1,17 @@
 #include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/Diagnostics/GpuMemoryDump.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <cstdio>
+#include <ZnCore/DateTime.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/FileHandle.h>
+#include <ZnFileSystem/IFileProvider.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -76,6 +82,95 @@ namespace zen
 					streaming.mipsStreamedInLastFrame, streaming.mipsDroppedLastFrame, streaming.pendingReleases);
 			}
 		};
+
+		// ファイル名に使える文字だけを残す(パスの区切り・空白は受けない = 出力先は ProjectSaved/GpuMemory/ に固定)。
+		[[nodiscard]] String SanitizeDumpFileName(const StringView name)
+		{
+			String result{};
+			for (const char8_t c : name)
+			{
+				const bool allowed{ (c >= u8'a' && c <= u8'z') || (c >= u8'A' && c <= u8'Z') || (c >= u8'0' && c <= u8'9')
+					|| c == u8'_' || c == u8'-' || c == u8'.' };
+				if (allowed && result.Len() < 120)
+				{
+					result += c;
+				}
+			}
+			return result;
+		}
+
+		ConsoleCommand g_cmdGpuMemoryDump{
+			u8"gpu.memdump",
+			u8"GPU メモリの内訳(全リソース・RenderGraph の一時ヒープとピーク・ストリーミング)を JSON で ProjectSaved/GpuMemory/ へ書く"
+			u8"(描画フレームの末尾に 1 回。書いたパスはログに出る。形式は Docs/Design/GpuMemoryView.md)。 gpu.memdump [ファイル名](省略でタイムスタンプ名)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleRenderSystem == nullptr)
+				{
+					ZEN_LOG(LogRenderSystem, Warning, u8"[gpu.memdump] RenderSystem 未初期化");
+					return;
+				}
+				g_consoleRenderSystem->RequestGpuMemoryDump(args.empty() ? StringView{} : args[0]);
+			}
+		};
+	}
+
+	void RenderSystem::RequestGpuMemoryDump(const StringView fileName)
+	{
+		_gpuMemoryDumpFileName = SanitizeDumpFileName(fileName);
+		_gpuMemoryDumpRequested = true;
+	}
+
+	void RenderSystem::WriteGpuMemoryDump(const StringView fileName)
+	{
+		const DateTime now{ DateTime::Now() };
+		const rhi::VideoMemoryBreakdown breakdown{ _device->CollectVideoMemoryBreakdown(UINT32_MAX) }; // 全件
+		const RenderGraphResourcePool::MemoryStats transient{ _transientPool.CollectMemoryStats() };
+		const TextureStreamer::Stats streaming{ _renderTextures.GetStreamer().GetStats() };
+		GpuMemoryDumpInput input{};
+		input.breakdown = &breakdown;
+		input.transient = &transient;
+		input.streaming = &streaming;
+		input.frameIndex = _renderFrameIndex;
+		input.capturedAt = now;
+		input.backend = String{ rhi::kBackendName };
+		const String json{ BuildGpuMemoryDumpJson(input) };
+		if (json.Len() == 0)
+		{
+			ZEN_LOG(LogRenderSystem, Error, u8"[gpu.memdump] JSON を組み立てられませんでした");
+			return;
+		}
+
+		String name{ fileName };
+		if (name.Len() == 0)
+		{
+			char buffer[64]{};
+			std::snprintf(buffer, sizeof(buffer), "GpuMemory_%04d%02u%02u_%02u%02u%02u.json",
+				now.year, now.month, now.day, now.hour, now.minute, now.second);
+			name = String{ reinterpret_cast<const char8_t*>(buffer) };
+		}
+		else if (!name.ToView().EndsWith(StringView{ u8".json" }))
+		{
+			name += StringView{ u8".json" };
+		}
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		const Path directory{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"GpuMemory") };
+		files.MakeDirectoryTree(directory);
+		const Path outPath{ PathOps::Combine(directory, name.ToView()) };
+		const std::unique_ptr<IFileHandle> handle{ files.OpenWrite(outPath.ToView()) };
+		const bool written{ handle != nullptr && handle->Write(Span<const std::byte>{
+			reinterpret_cast<const std::byte*>(json.GetData()), json.Len() }) };
+		if (handle != nullptr)
+		{
+			handle->Flush();
+		}
+		if (!written)
+		{
+			ZEN_LOG(LogRenderSystem, Error, u8"[gpu.memdump] 書き出せません: {Path}", StringView{ outPath.c_str() });
+			return;
+		}
+		ZEN_LOG(LogRenderSystem, Info, u8"[gpu.memdump] GPU メモリのダンプを書きました: {Path}(OS の使用量 {Usage} MB / 予算 {Budget} MB)",
+			StringView{ outPath.c_str() }, breakdown.status.usageBytes >> 20, breakdown.status.budgetBytes >> 20);
 	}
 
 	void RenderSystem::DumpViewportPipelines(const uint64_t viewportId) const
@@ -121,9 +216,10 @@ namespace zen
 		, _renderTerrains{ *_device, _uploads, _materials }
 		, _materialShaders{ *_device, _shaders }
 		, _psoCache{ *_device }
+		, _rtSurfaceBake{ *_device, _shaders, _materials }
+		, _transientPool{ *_device }
 	{
 		RegisterDefaultRenderPipelineNodes(); // 語彙(未登録の id だけ。プラグインの差し替えは上書きしない)
-		RegisterDefaultPostProcessEffects();  // ポストプロセスの Params 型(同型は no-op)
 		if (g_consoleRenderSystem == nullptr)
 		{
 			g_consoleRenderSystem = this; // renderpipeline.dump の対象
@@ -216,7 +312,6 @@ namespace zen
 				}
 				if (prefetch.state != ViewPrefetchState::Waiting)
 				{
-		, _rtSurfaceBake{ *_device, _shaders, _materials }
 					const TextureResidencySummary summary{ _renderTextures.GetStreamer().SummarizeResidency(prefetch.gate.Requests()) };
 					ZEN_LOG(LogRenderSystem, Info, u8"[prefetch] チケット {Ticket} 終端 {State}(2=揃/3=失敗混在/4=時間切れ): 要求 {Count} 件 = 揃 {Ready} / 失敗 {Failed} / 待 {Pending}",
 						it->first, static_cast<uint32_t>(prefetch.state), static_cast<uint32_t>(prefetch.gate.Requests().size()),
@@ -319,6 +414,13 @@ namespace zen
 		ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
 			u8"EndRenderFrame は全窓の Execute 後(freeze 解除後)に呼ぶこと");
 		ZEN_ASSERT_MSG(_inRenderFrame, u8"EndRenderFrame が BeginRenderFrame と対になっていない");
+		// RenderGraph の一時リソースのプール: キャッシュのエージング・使われないヒープの破棄(全窓の Execute の後 = 1 フレーム 1 回)。
+		_transientPool.EndFrame();
+		if (_gpuMemoryDumpRequested)
+		{
+			_gpuMemoryDumpRequested = false;
+			WriteGpuMemoryDump(_gpuMemoryDumpFileName.ToView()); // 一時ヒープのピーク = いま終わったフレームの値
+		}
 		// 描いた状態が次フレームの prev になる。描かれなかったシーン(非表示のプレビュー等)も進める =
 		// 再表示の初回に古い prev との差分が velocity に出ない。
 		for (RenderScene* scene : _scenes)

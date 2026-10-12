@@ -5,6 +5,7 @@
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
 namespace zen
@@ -91,5 +92,52 @@ namespace zen
 			return Vector3f{ 0.0f, 1.0f, 0.0f };
 		}
 		return FromJph(_impl->character->GetGroundNormal());
+	}
+
+	Vector3f PhysicsCharacter::GetGroundVelocity() const
+	{
+		if (GetGroundState() == PhysicsGroundState::InAir)
+		{
+			return Vector3f{ 0.0f, 0.0f, 0.0f };
+		}
+		return FromJph(_impl->character->GetGroundVelocity());
+	}
+
+	std::vector<uint8_t> PhysicsCharacter::SaveState() const
+	{
+		JPH::StateRecorderImpl recorder{};
+		_impl->character->SaveState(recorder);
+		const std::string data{ recorder.GetData() };
+		return std::vector<uint8_t>{ reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size() };
+	}
+
+	bool PhysicsCharacter::RestoreState(const Span<const uint8_t> bytes)
+	{
+		if (bytes.empty())
+		{
+			return false;
+		}
+		// 先に同じ設定の一時のキャラクターへ読んで、壊れていないか(読み切れる・余りが無い)を確かめる
+		// = 途中まで読んだ状態を本体に残さない。
+		JPH::StateRecorderImpl probe{};
+		probe.WriteBytes(bytes.data(), bytes.size());
+		const JPH::CharacterVirtualSettings settings{ _impl->character->GetCharacterVirtualSettings() };
+		JPH::Ref<JPH::CharacterVirtual> scratch{ new JPH::CharacterVirtual(&settings, _impl->character->GetPosition(),
+			_impl->character->GetRotation(), 0, &_impl->world->system) };
+		scratch->RestoreState(probe);
+		if (probe.IsFailed())
+		{
+			return false;
+		}
+		uint8_t extra{ 0 };
+		probe.ReadBytes(&extra, 1);
+		if (!probe.IsFailed() && !probe.IsEOF())
+		{
+			return false; // 余りがある = 別のものの保存
+		}
+		JPH::StateRecorderImpl recorder{};
+		recorder.WriteBytes(bytes.data(), bytes.size());
+		_impl->character->RestoreState(recorder);
+		return true;
 	}
 }

@@ -2,6 +2,7 @@
 
 状態: **実装済(2026-09-27)・実機目視未**。UE の SpringArmComponent と同形。`Camera` モジュール(`Engine/Sources/Camera` =
 CameraModel.md §12-1 で "ZnCamera" と呼んでいた置き場)の最初の住人。PhysicsTests `SpringArmTest` 5 本。
+2026-10-12: 駆動の走査を全 Entity 走査から World の型索引(`World::ComponentsOf<SpringArmComponent>()`。WorldTypeIndex.md §6)へ置き換え。
 
 ## 0. 何か
 
@@ -26,7 +27,7 @@ UE の `bUsePawnControlRotation` は無い(コントローラ回転という概�
 | 層 | 実体 |
 |---|---|
 | コンポーネント | `ZnCamera/SpringArmComponent.h`(ZNCLASS・純データ。`RequireComponent = TransformComponent`・追加メニュー "Camera/Spring Arm")。 |
-| 駆動 | `ZnCamera/WorldSpringArmAttachment.h`(WorldSubsystem + WorldObserver)。**Update 位相 priority 200** = ゲームロジック(0)・物理の書き戻し(100)の後、カメラ Director(PreRender)の前。編集中の World でも動く。ラグの時間はワールド時間(`WorldDeltaSeconds`)。 |
+| 駆動 | `ZnCamera/WorldSpringArmAttachment.h`(WorldSubsystem + WorldObserver)。**Update 位相 priority 200** = ゲームロジック(0)・物理の書き戻し(100)の後、カメラ Director(PreRender)の前。編集中の World でも動く。ラグの時間はワールド時間(`WorldDeltaSeconds`)。走査は World の型索引 `World::ComponentsOf<SpringArmComponent>()`(WorldTypeIndex.md。追加順・Entity 数に依存しない。Range は Update の中で使い切る)。同じ Entity に SpringArm が 2 個あっても処理するのは最初の個体(`FindComponentByType` と同じ個体)だけ = ラグ状態は Entity 単位。 |
 | 書き先 | 直接の子 Entity の **local transform**(`ToLocalTransform(アームの world, 先端の world)`。スケールは子のまま)。変化が無ければ書かない(MarkChanged を撒かない)。 |
 | probe | `PhysicsWorld::CastSphere`(新設。Jolt CastShape + SphereShape。レイと同じチャネルフィルタ)。同じ World の `WorldPhysicsAttachment` が無ければ probe なし。 |
 | 登録 | `EngineLoop::RegisterWorldSubsystems`(physics/query の後)。`Entry` と `PhysicsTests` が `CameraProject` に依存。 |
@@ -39,7 +40,7 @@ UE の `bUsePawnControlRotation` は無い(コントローラ回転という概�
 | S1 | アームは **Entity 階層**で表す(この Entity = アーム、子 = カメラ)。UE の「コンポーネント階層のソケット」は Zen に無い(コンポーネントはフラット) | カメラ Entity 側に SpringArm を置いて自分の親を根元にする(向きの供給元が曖昧) |
 | S2 | 新モジュール `Camera`(Engine 公開依存 + PhysicsIntegration 非公開依存) | PhysicsIntegration に置く(物理の層にカメラの振る舞いが混ざる)/ Engine に置く(Engine は Physics を知らない) |
 | S3 | probe は球スイープ(UE と同じ) | レイ(細いと縁で抜ける) |
-| S4 | ラグ状態は駆動側が Entity ごとに持つ(コンポーネントは純データ)。Entity 破棄/コンポーネント除去で捨てる | コンポーネントに mutable 状態 |
+| S4 | ラグ状態は駆動側が Entity ごとに持つ(コンポーネントは純データ)。Entity 破棄/コンポーネント除去で捨てる。後始末は WorldObserver(`OnEntityDestroyed` / `OnComponentRemoving`)だけ: コンポーネントが World から出る経路は `Entity::DestroyComponentImmediate` と `World::DestroyEntityImmediate` の 2 点で、どちらも無条件に観測者へ配る(WorldTypeIndex.md §3.2)ので、Update 側で状態を走査して消すスイープ(seen マーク)は持たない | コンポーネントに mutable 状態 / 毎フレームの seen スイープ(観測者と二重で、Entity 数の走査を残す) |
 
 ## 3. 罠
 

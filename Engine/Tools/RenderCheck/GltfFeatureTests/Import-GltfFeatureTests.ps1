@@ -6,12 +6,12 @@
 #   4. glTF の AABB からカメラを計算し、Scenarios/gltf-feature-tests.json を書く(既知の差は取り込み結果から)
 #
 # Sandbox はリポジトリ管理外なので、レベルではなくこのスクリプトとシナリオがリポジトリの真実。
-# サンプルの置き場所は環境ごとに違うので、引数か環境変数 ZEN_GLTF_SAMPLES(glTF-Sample-Models の 2.0 フォルダ)で渡す。
+# サンプルの置き場所は環境ごとに違うので、引数 -SamplesRoot(glTF-Sample-Models の 2.0 フォルダ)で渡す(必須)。
 #
-# 使い方: Engine\Tools\RenderCheck\GltfFeatureTests\Import-GltfFeatureTests.ps1 [-SamplesRoot <2.0 フォルダ>] [-Models A,B] [-SkipImport]
+# 使い方: Engine\Tools\RenderCheck\GltfFeatureTests\Import-GltfFeatureTests.ps1 -SamplesRoot <2.0 フォルダ> [-Models A,B] [-SkipImport]
 
 param(
-	[string]$SamplesRoot = $env:ZEN_GLTF_SAMPLES,
+	[string]$SamplesRoot = '',
 	[string[]]$Models = @(),
 	[switch]$SkipImport
 )
@@ -37,7 +37,7 @@ $allModels = @(
 
 if ([string]::IsNullOrWhiteSpace($SamplesRoot) -or -not (Test-Path $SamplesRoot))
 {
-	throw "glTF サンプルの 2.0 フォルダがありません(-SamplesRoot か環境変数 ZEN_GLTF_SAMPLES): '$SamplesRoot'"
+	throw "glTF サンプルの 2.0 フォルダがありません(-SamplesRoot <glTF-Sample-Models の 2.0 フォルダ> で渡す): '$SamplesRoot'"
 }
 if (-not (Test-Path $projectFile)) { throw "Sandbox プロジェクトがありません: $projectFile" }
 $selected = if ($Models.Count -gt 0) { $Models } else { $allModels }

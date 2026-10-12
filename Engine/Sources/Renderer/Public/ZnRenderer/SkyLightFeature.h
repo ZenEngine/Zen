@@ -50,9 +50,9 @@ namespace zen
 
 		/**
 		* 必要なパス群を graph へ積む。環境 BRDF LUT は未焼き込みのときだけ compute パスを 1 回積み、
-		* 以後のフレームは何もしない(毎フレーム呼んでよい)。
+		* 以後のフレームは何もしない(毎フレーム呼んでよい)。frameIndex = device のフレーム番号(RenderFrame::frameIndex)。
 		*/
-		void AddPasses(RenderGraph& graph);
+		void AddPasses(RenderGraph& graph, uint64_t frameIndex);
 
 		/**
 		* cooked TextureCube(ResTextureCube の TextureCube ビュー SRV)を外部ソースとして設定する。
@@ -101,6 +101,16 @@ namespace zen
 		* フレームのライティングが読むと UAV 状態のまま読む競合になる(1 フレーム遅延で回避)。
 		*/
 		[[nodiscard]] bool IsReadyForSampling() const noexcept { return _readyForSampling; }
+
+		/**
+		* device のフレーム frameIndex で環境 BRDF の LUT を読めるか(焼いたフレームより後 = 焼いたグラフの終端の SRV 遷移が済んでいる)。
+		* 焼いたフレームでは、同じグラフに積んだ他の view も含めて読めない(LUT は bindless 直読みで、グラフの依存を宣言しない)。
+		* 空の準備(IsReadyForSampling)とは独立(空もプローブも無いシーンで反射の層だけが LUT を使う場合の判定)。
+		*/
+		[[nodiscard]] bool IsEnvBrdfLutReadyForSampling(const uint64_t frameIndex) const noexcept
+		{
+			return _envBrdfBaked && frameIndex > _envBrdfBakedFrame;
+		}
 
 		/** キャプチャ済みか(未キャプチャの間、消費側はスカイライト項をスキップする)。 */
 		[[nodiscard]] bool IsCaptured() const noexcept { return _captured; }
@@ -154,6 +164,7 @@ namespace zen
 		rhi::DescriptorIndex _prefilteredCubemapSrv{ rhi::InvalidBindlessIndex };
 
 		bool _envBrdfBaked{ false };
+		uint64_t _envBrdfBakedFrame{ 0 }; // LUT を焼いた device のフレーム番号
 		bool _captured{ false };
 
 		// 手続きスカイのキャプチャに効く入力(大気の媒質・太陽・カメラ高度)の、最後に焼いたときの値。同じなら焼き直さない

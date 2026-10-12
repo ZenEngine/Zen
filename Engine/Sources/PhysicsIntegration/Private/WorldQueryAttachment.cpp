@@ -16,8 +16,11 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Reflection/Cast.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_set>
+#include <vector>
 
 namespace zen
 {
@@ -377,15 +380,49 @@ namespace zen
 			binding.seen = false;
 		}
 
-		for (Entity& entity : _world.Entities())
+		// 候補 = 形状源を持ち得る entity だけを World の型索引から引く(WorldTypeIndex.md §6。World 全体の entity 数に依存しない)。
+		// ColliderComponent は基底型で引く(Box/Sphere/Capsule/MeshCollider が追加順で混ざる)。同じ entity に collider が
+		// 複数ある・collider と地形が同居することがあるので owner を seen で畳み(最初に現れた位置に 1 回)、以降は従来どおり
+		// entity 単位で扱う(ComputeSignature / Bind がその entity の全 collider を畳む = Collision.md §3-5)。
+		// 候補順 = Collider の追加順 → Terrain の追加順(索引の順。WorldTypeIndex.md §4.5)。これが Bind の順 = クエリシーンの
+		// インスタンス採番の順になる(全 Entity 走査だった頃の slot 順ではない。ハンドル値の順でもない)。
+		// Range はこの関数の中で使い切る(走査中に AddComponent / Destroy* / CreateEntity は呼ばない)。
+		const size_t candidateCapacity{ static_cast<size_t>(_world.ComponentCountOf<ColliderComponent>())
+			+ static_cast<size_t>(_world.ComponentCountOf<TerrainComponent>()) };
+		std::vector<EntityHandle> candidates{};
+		candidates.reserve(candidateCapacity);
+		std::unordered_set<uint64_t> seenCandidates{};
+		seenCandidates.reserve(candidateCapacity);
+		const auto appendCandidate{ [&candidates, &seenCandidates](const EntityHandle owner)
 		{
-			const EntityHandle id{ entity.GetId() };
+			if (seenCandidates.insert(static_cast<uint64_t>(owner)).second)
+			{
+				candidates.push_back(owner);
+			}
+		} };
+		for (const ColliderComponent* collider : _world.ComponentsOf<ColliderComponent>())
+		{
+			appendCandidate(collider->GetOwner());
+		}
+		for (const TerrainComponent* terrain : _world.ComponentsOf<TerrainComponent>())
+		{
+			appendCandidate(terrain->GetOwner());
+		}
+
+		for (const EntityHandle id : candidates)
+		{
+			Entity* entityPtr{ _world.GetEntity(id) };
+			if (entityPtr == nullptr)
+			{
+				continue; // 索引は Entity 破棄の erase 直前に外れるので通常ここには来ない(念のため)
+			}
+			Entity& entity{ *entityPtr };
 			const uint64_t raw{ static_cast<uint64_t>(id) };
 			const WorldTransform world{ ComputeWorldTransform(_world, id) };
 			uint64_t signature{ 0 };
 			if (!ComputeSignature(_world, entity, world, signature))
 			{
-				continue; // 形状源なし(既存 binding は走査後に外れる)
+				continue; // 形状源にならない(地形の衝突 off / 資産未指定など。既存 binding は走査後に外れる)
 			}
 			const uint32_t layers{ entity.IsVisibleInHierarchy() ? kLayerVisible : kLayerHidden };
 

@@ -14,6 +14,8 @@
 #include <ZnRenderer/VideoMemoryRenderScaleLimit.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/SamplerCache.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
+#include <ZnCore/Strings/String.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 #include <unordered_map>
@@ -57,10 +59,10 @@ namespace zen
 		[[nodiscard]] SamplerCache& GetSamplerCache() noexcept { return _samplers; }
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() noexcept { return _materialShaders; }
 		[[nodiscard]] PsoCache& GetPsoCache() noexcept { return _psoCache; }
-		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
-		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() noexcept { return _renderMeshes; }
 		/** レイトレのヒット面の焼き(全シーン共有。paramOffset 単位。RtSurfaceBake.md)。 */
 		[[nodiscard]] RtSurfaceBakeCache& GetRtSurfaceBakeCache() noexcept { return _rtSurfaceBake; }
+		[[nodiscard]] RenderTextureSystem& GetRenderTextureSystem() noexcept { return _renderTextures; }
+		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() noexcept { return _renderMeshes; }
 		[[nodiscard]] RenderTerrainSystem& GetRenderTerrainSystem() noexcept { return _renderTerrains; }
 
 		/**
@@ -187,6 +189,19 @@ namespace zen
 		/** 直近のカット後の先読み(無ければ 0)。 */
 		[[nodiscard]] uint32_t LastCutPrefetch(uint64_t viewportId) const noexcept;
 
+		/**
+		* RenderGraph の一時リソースのプール(全窓・全ビューポート・全シーンで 1 つ。描画側 = UiRenderer が毎フレームの
+		* RenderGraph に渡す)。描画の資源なので device と同じ寿命の RenderSystem が持ち、フレームは EndRenderFrame が進める。
+		*/
+		[[nodiscard]] RenderGraphResourcePool& GetTransientResourcePool() noexcept { return _transientPool; }
+		[[nodiscard]] const RenderGraphResourcePool& GetTransientResourcePool() const noexcept { return _transientPool; }
+
+		/**
+		* GPU メモリのダンプ(gpu.memdump。Docs/Design/GpuMemoryView.md)を要求する。次の EndRenderFrame(プールのフレーム末の後)で
+		* ProjectSaved/GpuMemory/<fileName> へ書く。fileName はファイル名に使える文字だけを残す(空 = タイムスタンプ名)。
+		*/
+		void RequestGpuMemoryDump(StringView fileName);
+
 		/** 今の(開いていなければ次に開く)描画フレームの番号。EndRenderFrame で進む。 */
 		[[nodiscard]] uint64_t RenderFrameIndex() const noexcept { return _renderFrameIndex; }
 
@@ -222,6 +237,8 @@ namespace zen
 	private:
 		/** 1 パイプラインを Recipe から作り直す(失敗なら標準 Recipe へフォールバック)。report に計上する。 */
 		void RebuildPipeline(uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report);
+		/** GPU メモリのダンプを書く(EndRenderFrame から。RequestGpuMemoryDump の説明)。 */
+		void WriteGpuMemoryDump(StringView fileName);
 
 	private:
 		// 宣言順が初期化順・破棄は逆順: device を先頭に置き、サービス群より後に破棄されるようにする
@@ -237,6 +254,10 @@ namespace zen
 		RenderTerrainSystem _renderTerrains; // 地形 GPU 実体の所有者(全シーン共有。ノード param を _materials へ登録)
 		MaterialShaderCache _materialShaders;
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
+		RtSurfaceBakeCache _rtSurfaceBake; // RT のヒット面の焼き(_materials のブロック位置がキー = _materials より後に宣言)
+		RenderGraphResourcePool _transientPool; // RenderGraph の一時リソース(device より後に宣言 = device より先に破棄)
+		bool _gpuMemoryDumpRequested{ false };
+		String _gpuMemoryDumpFileName{};
 		struct PickRequest final
 		{
 			uint64_t viewportId{ 0 };
@@ -254,7 +275,6 @@ namespace zen
 		uint64_t _renderFrameIndex{ 0 };
 		struct ViewPrefetch final
 		{
-		RtSurfaceBakeCache _rtSurfaceBake; // RT のヒット面の焼き(_materials のブロック位置がキー = _materials より後に宣言)
 			TextureResidencyGate gate{};
 			ViewPrefetchState state{ ViewPrefetchState::Waiting };
 			uint64_t settledFrame{ 0 };

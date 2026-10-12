@@ -22,14 +22,62 @@ namespace zen
 		}
 	}
 
+	void MaterialSystem::ReleaseBlock(const uint32_t offset, const uint32_t size)
+	{
+		const uint32_t aligned{ (size + 15u) & ~15u };
+		if (aligned == 0 || static_cast<size_t>(offset) + aligned > ((_blob.size() + 15) & ~size_t{ 15 }) || (offset % 16u) != 0)
+		{
+			return; // 範囲外・不整列(登録していない枠)は無視
+		}
+		_freeBlocks.push_back(FreeBlock{ offset, aligned });
+	}
+
+	size_t MaterialSystem::FreeBytes() const noexcept
+	{
+		size_t bytes{ 0 };
+		for (const FreeBlock& block : _freeBlocks)
+		{
+			bytes += block.size;
+		}
+		return bytes;
+	}
+
 	uint32_t MaterialSystem::RegisterBlock(Span<const std::byte> block)
 	{
+		// 返った空きに収まれば使う(first fit。余りは空きに残す)。書き換えは UpdateBlock と同じ経路で GPU へ届く。
+		const uint32_t needed{ (static_cast<uint32_t>(block.size()) + 15u) & ~15u };
+		for (size_t index{ 0 }; needed > 0 && index < _freeBlocks.size(); ++index)
+		{
+			FreeBlock& free{ _freeBlocks[index] };
+			if (free.size < needed)
+			{
+				continue;
+			}
+			const uint32_t offset{ free.offset };
+			if (free.size == needed)
+			{
+				_freeBlocks.erase(_freeBlocks.begin() + static_cast<std::ptrdiff_t>(index));
+			}
+			else
+			{
+				free.offset += needed;
+				free.size -= needed;
+			}
+			if (static_cast<size_t>(offset) + block.size() > _blob.size())
+			{
+				_blob.resize(static_cast<size_t>(offset) + block.size()); // 末尾の整列の余白へ入った場合
+			}
+			(void)UpdateBlock(offset, block);
+			return offset;
+		}
+
 		// 各ブロックは 16B 境界へ揃える(Load<T> のアライメント要求と、部分コピーの単位)。
 		const size_t aligned{ (_blob.size() + 15) & ~size_t{ 15 } };
 		_blob.resize(aligned);
 
 		const uint32_t offset{ static_cast<uint32_t>(_blob.size()) };
 		_blob.insert(_blob.end(), block.begin(), block.end());
+		_blockRevisions[offset] = ++_revision;
 		return offset;
 	}
 
@@ -41,6 +89,7 @@ namespace zen
 		}
 		std::memcpy(_blob.data() + offset, block.data(), block.size());
 		_dirtyBegin = (std::min)(_dirtyBegin, static_cast<size_t>(offset));
+		_blockRevisions[offset] = ++_revision;
 		return true;
 	}
 
@@ -51,6 +100,8 @@ namespace zen
 
 	void MaterialSystem::Flush(RenderGraph& graph)
 	{
+		// ここまでの書き換えは下のコピーで GPU へ届く(差分 0 で早期に戻る場合も、既に届いている)。
+		_flushedRevision = _revision;
 		if (_blob.empty())
 		{
 			return;
@@ -77,7 +128,6 @@ namespace zen
 			desc.debugName = u8"MaterialSystemBuffer";
 			_buffer = _device.CreateBuffer(desc);
 			_capacityBytes = newCapacity;
-		_blockRevisions[offset] = ++_revision;
 			_bufferAccess = rhi::PipelineAccess::Undefined; // 新規バッファ = 未使用
 			_trackedGraphId = 0;                             // 旧バッファの追跡は無効(同一グラフ内で再生成しても再 import)
 			fullUpload = true;
@@ -89,7 +139,6 @@ namespace zen
 		const size_t bytes{ _blob.size() - dstOffset };
 		if (bytes == 0)
 		{
-		_blockRevisions[offset] = ++_revision;
 			return;
 		}
 
@@ -100,8 +149,6 @@ namespace zen
 		{
 			if (staging.buffer.IsValid()) { _device.DestroyBuffer(staging.buffer); }
 			rhi::BufferDesc desc{};
-		// ここまでの書き換えは下のコピーで GPU へ届く(差分 0 で早期に戻る場合も、既に届いている)。
-		_flushedRevision = _revision;
 			desc.sizeInBytes = bytes + bytes / 2;
 			desc.usage = rhi::BufferUsage::CopySrc;
 			desc.memory = rhi::MemoryAccess::Upload;

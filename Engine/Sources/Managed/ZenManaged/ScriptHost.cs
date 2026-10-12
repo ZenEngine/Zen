@@ -381,6 +381,16 @@ public static class ScriptHost
             UpdatePhase.FixedStep,
             new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
             "fixed-update");
+        // 標準の歩行(Character.SetMoveVelocity / Jump を使ったキャラクター)の速度を決める。この直後に物理のステップが解く
+        // (物理の前の 1:1 の結線。CharacterPhysics.md §2)。スクリプトの FixedStep が先 = 同じステップの希望が効く。
+        try
+        {
+            Character.StepStandardWalking(deltaSeconds);
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"Character standard walking failed: {e}");
+        }
     }
 
     [UnmanagedCallersOnly]
@@ -452,6 +462,7 @@ public static class ScriptHost
             }
             _playing = play;
             _fixedAccumulator = 0.0f;
+            Character.ResetStandardWalking(); // 前の play の希望速度・ジャンプの予約を持ち越さない
             // デバッグ Pause の状態は Play ごと(停止すれば保留も捨てる。Stop は Pause 中でも通常どおり後始末を走らせる)。
             Halted = false;
             _pauseRequested = false;

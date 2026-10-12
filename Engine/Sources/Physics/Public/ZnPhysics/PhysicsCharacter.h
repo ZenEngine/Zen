@@ -1,7 +1,11 @@
 #pragma once
 #include <ZnPhysics/PhysicsApi.h>
 #include <ZnPhysics/PhysicsTypes.h>
+#include <ZnCore/Containers/Span.h>
+
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -34,10 +38,9 @@ namespace zen
 	* collide & slide を自前で解く仮想キャラクター: 壁沿いスライド・階段の昇り(walk stairs)・
 	* 接地吸着(stick to floor)・斜面判定・Dynamic 剛体の押し合いを含む。
 	*
-	* **設計境界(UE CharacterMovementComponent の教訓)**: UE の CMC は「collide & slide ソルバ」に
-	* 移動モード(Walk/Swim/Fly)・入力解釈・ネットワーク予測(SavedMove)・アニメ(root motion)が
-	* 20 年分堆積して 1 万行超の神クラスになり、Epic 自身が直せず Mover 2.0 を新造する羽目になった。
-	* 本クラスは CMC の**最下層(ソルバ)だけ**であり、この層に以下を足してはならない:
+	* **設計境界(Docs/Design/CharacterPhysics.md)**: 本クラスは衝突を解く層(ソルバ)だけ。移動モード・入力の解釈・
+	* ネットワーク予測・アニメーション連携を同じ層へ積むと、互いの都合が絡んで直せない巨大な塊になる。
+	* この層に以下を足してはならない:
 	*  - 移動モードのステートマシン(歩く/泳ぐ/壁走り等)→ ゲームプレイ層(C#)
 	*  - 入力の解釈・カメラ相対変換 → ゲームプレイ層
 	*  - ネットワーク予測/巻き戻し → 将来の外付け層(本クラスの Update は
@@ -77,6 +80,16 @@ namespace zen
 
 		/** 接地面のワールド法線(InAir では上向きを返す)。 */
 		[[nodiscard]] Vector3f GetGroundNormal() const;
+		/** 接地している相手の速度(動く足場。静止・空中は 0)。前の Update の時点の値。 */
+		[[nodiscard]] Vector3f GetGroundVelocity() const;
+
+		/**
+		* 状態の保存と復元(決定的な再実行の口。Docs/Design/CharacterPhysics.md §3)。保存するのはこのキャラクターだけ
+		* (位置・速度・接地と接触の状態)。物理の世界(足場・押した剛体)は含まない = 世界の巻き戻しではない。
+		* 復元は同じ設定で作ったキャラクターへだけ行う。読めなければ false(状態は変えない)。
+		*/
+		[[nodiscard]] std::vector<uint8_t> SaveState() const;
+		bool RestoreState(Span<const uint8_t> bytes);
 
 	private:
 		struct Impl;

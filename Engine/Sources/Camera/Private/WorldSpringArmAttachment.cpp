@@ -38,7 +38,7 @@ namespace zen
 		}
 
 		/**
-		* アームの向き: 親を継ぐ軸はワールド回転、継がない軸はこの Entity のローカル回転(UE の bInheritPitch/Yaw/Roll)。
+		* アームの向き: 親を継ぐ軸(InheritPitch / Yaw / Roll = true)はワールド回転、継がない軸はこの Entity のローカル回転。
 		* 全部継ぐ(既定)ならワールド回転そのまま。
 		*/
 		[[nodiscard]] Quaternion ResolveArmRotation(const SpringArmComponent& arm, const Quaternion& world, const Quaternion& local)
@@ -80,42 +80,39 @@ namespace zen
 
 	void WorldSpringArmAttachment::Update(const float deltaSeconds)
 	{
-		for (auto& [raw, state] : _states)
+		World& world{ GetWorld() };
+		// World の型索引(Docs/Design/WorldTypeIndex.md)で SpringArm だけを追加順に回す(Entity 数に依存しない)。
+		// Range はこの関数内で使い切り、走査中に AddComponent / Destroy* / CreateEntity はしない。
+		for (SpringArmComponent* arm : world.ComponentsOf<SpringArmComponent>())
 		{
-			state.seen = false;
-		}
-		for (Entity& entity : GetWorld().Entities())
-		{
-			if (entity.FindComponentByType<SpringArmComponent>() == nullptr)
+			Entity* entity{ world.GetEntity(arm->GetOwner()) }; // 索引に居る = owner は生きている(破棄の erase 直前に外れる)
+			if (entity == nullptr || arm != entity->FindComponentByType<SpringArmComponent>())
 			{
+				// ラグ状態は Entity 単位なので、同じ Entity の 2 個目以降は処理しない(FindComponentByType と同じ個体を選ぶ。
+				// DisallowMultiple は Entity::AddComponent では検査されないので頼らない)。
 				continue;
 			}
-			const EntityHandle id{ entity.GetId() };
-			ArmState& state{ _states[static_cast<uint64_t>(id)] };
-			state.seen = true;
-			UpdateArm(entity, id, state, deltaSeconds);
+			const EntityHandle id{ entity->GetId() };
+			UpdateArm(*entity, *arm, id, _states[static_cast<uint64_t>(id)], deltaSeconds);
 		}
-		// コンポーネントが外れた/Entity が消えたアームの状態を捨てる(observer で拾えない経路の保険)。
-		for (auto it{ _states.begin() }; it != _states.end();)
-		{
-			it = it->second.seen ? std::next(it) : _states.erase(it);
-		}
+		// ラグ状態の後始末は観測者(OnEntityDestroyed / OnComponentRemoving)だけで行う。コンポーネントが World から出る経路は
+		// Entity::DestroyComponentImmediate(NotifyComponentRemoving)と World::DestroyEntityImmediate(OnEntityDestroyed)の
+		// 2 点で、どちらも無条件に観測者へ配るので、ここで _states を走査して消すスイープは持たない。
 	}
 
-	void WorldSpringArmAttachment::UpdateArm(Entity& entity, const EntityHandle id, ArmState& state, const float deltaSeconds)
+	void WorldSpringArmAttachment::UpdateArm(Entity& entity, const SpringArmComponent& arm, const EntityHandle id, ArmState& state, const float deltaSeconds)
 	{
-		const SpringArmComponent* arm{ entity.FindComponentByType<SpringArmComponent>() };
 		const TransformComponent* transform{ entity.FindComponentByType<TransformComponent>() };
-		if (arm == nullptr || transform == nullptr)
+		if (transform == nullptr)
 		{
-			return;
+			return; // RequireComponent = TransformComponent なので通常は無い(外された直後の 1 フレームだけ)
 		}
 		World& world{ GetWorld() };
 		const WorldTransform armWorld{ ComputeWorldTransform(world, id) };
 
 		// 1. 根元と向き(ラグはワールド空間で。初回はスナップ)。
-		const Vector3f targetOrigin{ armWorld.translation + arm->TargetOffset() };
-		const Quaternion targetRotation{ ResolveArmRotation(*arm, armWorld.rotation, transform->GetLocalRotation()) };
+		const Vector3f targetOrigin{ armWorld.translation + arm.TargetOffset() };
+		const Quaternion targetRotation{ ResolveArmRotation(arm, armWorld.rotation, transform->GetLocalRotation()) };
 		if (!state.initialized)
 		{
 			state.laggedOrigin = targetOrigin;
@@ -123,33 +120,33 @@ namespace zen
 			state.initialized = true;
 		}
 		Vector3f origin{ targetOrigin };
-		if (arm->EnableCameraLag())
+		if (arm.EnableCameraLag())
 		{
-			origin = Vector3f::Lerp(state.laggedOrigin, targetOrigin, LagAlpha(arm->CameraLagSpeed(), deltaSeconds));
-			if (arm->CameraLagMaxDistance() > 0.0f)
+			origin = Vector3f::Lerp(state.laggedOrigin, targetOrigin, LagAlpha(arm.CameraLagSpeed(), deltaSeconds));
+			if (arm.CameraLagMaxDistance() > 0.0f)
 			{
 				const Vector3f lag{ origin - targetOrigin };
 				const float distance{ lag.Length() };
-				if (distance > arm->CameraLagMaxDistance())
+				if (distance > arm.CameraLagMaxDistance())
 				{
-					origin = targetOrigin + lag * (arm->CameraLagMaxDistance() / distance);
+					origin = targetOrigin + lag * (arm.CameraLagMaxDistance() / distance);
 				}
 			}
 		}
 		Quaternion rotation{ targetRotation };
-		if (arm->EnableCameraRotationLag())
+		if (arm.EnableCameraRotationLag())
 		{
-			rotation = Quaternion::Nlerp(state.laggedRotation, targetRotation, LagAlpha(arm->CameraRotationLagSpeed(), deltaSeconds));
+			rotation = Quaternion::Nlerp(state.laggedRotation, targetRotation, LagAlpha(arm.CameraRotationLagSpeed(), deltaSeconds));
 		}
 		state.laggedOrigin = origin;
 		state.laggedRotation = rotation;
 
 		// 2. 先端 = 根元から後方(Forward = -Z の反対)へ長さぶん + アーム空間の SocketOffset。
 		const Vector3f back{ rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
-		Vector3f endpoint{ origin + back * arm->TargetArmLength() + rotation.RotateVector(arm->SocketOffset()) };
+		Vector3f endpoint{ origin + back * arm.TargetArmLength() + rotation.RotateVector(arm.SocketOffset()) };
 
 		// 3. 衝突 probe: 根元→先端へ球をスイープし、当たれば手前へ(ProbeChannel のトレース = 相手の応答が Block の物だけ)。
-		if (arm->DoCollisionTest() && arm->ProbeSize() > 0.0f)
+		if (arm.DoCollisionTest() && arm.ProbeSize() > 0.0f)
 		{
 			if (WorldPhysicsAttachment* physics{ world.Subsystems().Get<WorldPhysicsAttachment>() })
 			{
@@ -158,9 +155,9 @@ namespace zen
 				if (distance > kPositionEpsilon)
 				{
 					PhysicsQueryChannelFilter filter{};
-					filter.traceChannel = arm->ProbeChannel();
+					filter.traceChannel = arm.ProbeChannel();
 					PhysicsRayHit hit{};
-					if (physics->Physics().CastSphere(origin, arm->ProbeSize(), sweep * (1.0f / distance), distance, filter, hit))
+					if (physics->Physics().CastSphere(origin, arm.ProbeSize(), sweep * (1.0f / distance), distance, filter, hit))
 					{
 						endpoint = origin + sweep * hit.fraction; // 球の中心が止まる位置(表面から probe 半径ぶん手前)
 					}

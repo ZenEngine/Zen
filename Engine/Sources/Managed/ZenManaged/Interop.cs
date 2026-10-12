@@ -10,7 +10,7 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 38; // v38: WriteSchemaJson に includeSelfTest 引数(テスト用の組み込み型を schema へ出すかを呼び出しで渡す)。
+    public const int Version = 40; // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
     // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
     // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
     // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
@@ -102,9 +102,9 @@ internal unsafe struct NativeApiTable
     // ClipMarker イベントの pull(直近評価=前フレーム PreRender の AnimEventRecord を SoA で受ける)。
     // (handle, outMarkerHashes, outClipTimes, outWeights, capacity) → 実個数(超過分は切り捨て)。
     public delegate* unmanaged<ulong, ulong*, float*, float*, int, int> AnimPollEvents;
-    // キャラクター(CharacterVirtual)。C# が速度を駆動=物理権威(§2-7)。未結線は 0。
-    public delegate* unmanaged<ulong, float, float, float, int> CharacterSetMoveVelocity; // (entity, vx, vy, vz)。Y は無視
-    public delegate* unmanaged<ulong, float, int> CharacterJump;                          // (entity, jumpSpeed)。接地時のみ
+    // キャラクター(CharacterVirtual。Docs/Design/CharacterPhysics.md)。エンジンは移動のロジックを持たない。未結線は 0。
+    public delegate* unmanaged<ulong, float, float, float, int> CharacterSetVelocity;    // (entity, vx, vy, vz)。保持・次の固定ステップから
+    public delegate* unmanaged<ulong, float*, int*, int> CharacterGetState;              // (entity, out12, outGroundState)
     public delegate* unmanaged<ulong, int*, int> CharacterGetGroundState;                 // (entity, outState)。戻り=結線有無
     // 可視性(Docs/Design/EntityVisibility.md)。永続 Visible の読み書き+階層合成値の読み。戻り=entity 有効。
     public delegate* unmanaged<ulong, int, int> SetEntityVisible;                          // (entity, visible)
@@ -192,6 +192,15 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int, ulong, float, uint> CameraPrefetchTarget;   // (view, entity, maxWaitSeconds) → チケット(0 = 出せない)
     public delegate* unmanaged<uint, int> CameraGetPrefetchState;               // (ticket) → CameraPrefetchState
     public delegate* unmanaged<uint, void> CameraCancelPrefetch;                // (ticket)
+    // v39: ナビゲーション(Docs/Design/Navigation.md N3)。agent = 歩く人の種類の番号(0 = 既定)。
+    public delegate* unmanaged<float*, float*, uint, float*, int, int*, int> NavFindPath; // (start, end, agent, outPoints, capacity, outCount) → 状態 / -1
+    public delegate* unmanaged<float*, uint, float*, int> NavFindNearestPoint;           // (point, agent, out) → 1 / 0 / -1
+    public delegate* unmanaged<float*, float*, uint, float*, int> NavRaycast;             // (start, end, agent, outHit[4]) → 1 / 0 / -1 / -2
+    public delegate* unmanaged<byte*, int> NavFindAgentType;                             // (name) → 番号 / -1
+    public delegate* unmanaged<int> NavRebuild;                                          // → 1 / 0 / -1
+    // v40: キャラクターの瞬間移動・ワールドの重力。
+    public delegate* unmanaged<ulong, float, float, float, int> CharacterTeleport;       // (entity, x, y, z)
+    public delegate* unmanaged<float*, int> PhysicsGetGravity;                           // (outXyz)
 }
 
 /// <summary>起動時の窓の作り方(C++ ScriptBootSettings とレイアウト完全一致。v36)。</summary>

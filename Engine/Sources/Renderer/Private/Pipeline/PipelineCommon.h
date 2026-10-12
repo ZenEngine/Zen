@@ -28,6 +28,7 @@ namespace zen
 	extern CVarInt GCVarSsaoQuality;
 	extern CVarInt GCVarSsaoAsync;
 	extern CVarInt GCVarSsr;
+	extern CVarInt GCVarReflectionsMode; // r.Reflections.Mode(ReflectionsNode.cpp。SsrNode が 0 以外で退く)
 	extern CVarInt GCVarDecal;
 	extern CVarInt GCVarSss;
 	extern CVarInt GCVarSpecularAa;

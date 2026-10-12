@@ -839,7 +839,6 @@ namespace zen::test
 			// 露出は view のポストプロセス(このハーネスには解決役が無い)。無いと露出が掛からず白飛びし、トーンマップが色相を
 			// 白へ寄せてマゼンタと水の色が見分けられない。手動露出(既定の EV100)で日中の明るさにする。
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset();
 			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
 
 			struct ImageStats final

@@ -80,7 +80,7 @@ namespace zen
 		// ---- スカイライト: 環境 BRDF LUT を永続テクスチャへ初回のみ焼く(以後のフレームは no-op)。 ----
 		if (scene != nullptr)
 		{
-			scene->GetSkyLightFeature().AddPasses(graph);
+			scene->GetSkyLightFeature().AddPasses(graph, ctx.frameIndex);
 
 			// ---- ReflectionProbe: ready ラッチ + GPU リスト更新 + キャプチャ FIFO(1 フレーム 1 個)。 ----
 			// キャプチャ要求は ReflectionProbeComponent の配置/移動で binder が積む。

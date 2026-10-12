@@ -211,6 +211,16 @@ namespace zen
 		using Type = RGTextureHandle;
 	};
 
+	/**
+	* 反射の層(r.Reflections.Mode 1〜4 の経路。ReflectionsNode)。SsrProduct と同じ契約(rgb = プリフィルタ済み放射輝度、
+	* a = 信頼度)。ライティングはこちらを SsrProduct より優先して読む(同じフレームに両方は作られない)。
+	*/
+	struct ReflectionsProduct final
+	{
+		static constexpr const char8_t* kName{ u8"Reflections" };
+		using Type = RGTextureHandle;
+	};
+
 	/** ライト/IBL 入力(scene の feature から解決した SRV/件数/ready)。 */
 	struct LightInputsProduct final
 	{

@@ -122,6 +122,24 @@ public sealed class UserSettingsTests : IDisposable
     }
 
     [Fact]
+    public void Set_WindowSizeAndMode_LockedWhenSetResFixedByCommandLine()
+    {
+        // r.SetRes(--cvars r.SetRes=1280x720)は自動検証が撮影寸法を固定する口。ユーザー設定の窓の大きさ・画面モードより強い。
+        UserSettingsTestHost.Reset(applyToEngine: true);
+        UserSettingsTestHost.LockedCVars.Add("r.SetRes");
+        UserSettingsTestHost.MarkWindowCreated();
+        DisplaySettings d = UserSettings.Get<DisplaySettings>();
+        SetResult width = UserSettings.Set(d with { Width = 1920 });
+        Assert.Equal(SetOutcome.Locked, width.Outcome);
+        Assert.Contains("Width", width.Reason);
+        Assert.Equal(SetOutcome.Locked, UserSettings.Set(d with { Height = 1080 }).Outcome);
+        Assert.Equal(SetOutcome.Locked, UserSettings.Set(d with { Mode = WindowMode.Borderless }).Outcome);
+        Assert.Equal(SetOutcome.Applied, UserSettings.Set(d with { VSync = !d.VSync }).Outcome); // 窓の大きさ以外は変えられる
+        UserSettingsTestHost.Frame();
+        Assert.Empty(UserSettingsTestHost.WindowChanges); // 固定中は窓を動かさない(VSync の反映でも)
+    }
+
+    [Fact]
     public void Set_WithExpected_ConflictsWhenChangedBySomeoneElse()
     {
         AccessibilitySettings opened = UserSettings.Get<AccessibilitySettings>();

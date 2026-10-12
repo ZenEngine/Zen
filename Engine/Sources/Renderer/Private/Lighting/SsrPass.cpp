@@ -39,6 +39,25 @@ namespace zen
 		// 共有するときの発射元(2×2 内)の巡回。4 フレームで全画素を 1 回ずつ発射元にする(対角を先に)。
 		constexpr uint32_t kQuadOffsets[4][2]{ { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 } };
 
+		/** SSR の定数のうち、トレース以外(resolve / temporal)も使う共通部。 */
+		[[nodiscard]] ssrgen::gSsrCB MakeBaseConstants(const RenderView& view, const uint32_t width, const uint32_t height,
+			const float maxRoughness)
+		{
+			ssrgen::gSsrCB base{};
+			base.viewProj = view.ViewProj();
+			base.invViewProj = view.ViewProj().InverseFast();
+			base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast(); // prevViewProj との再投影組
+			base.prevViewProj = view.PrevViewProj();
+			base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
+			base.nearPlane = view.NearPlane();
+			base.width = width;
+			base.height = height;
+			base.frameIndex = static_cast<uint32_t>(view.FrameIndex() % 64);
+			base.stochastic = GCVarSsrStochastic.Get() != 0 ? 1u : 0u;
+			base.maxRoughness = maxRoughness;
+			return base;
+		}
+
 		[[nodiscard]] rhi::BufferDesc RawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
 		{
 			rhi::BufferDesc desc{};
@@ -89,22 +108,11 @@ namespace zen
 		}
 
 		// ---- 定数の共通部(SRV/UAV index は execute で確定)。 ----
-		ssrgen::gSsrCB base{};
-		base.viewProj = view.ViewProj();
-		base.invViewProj = view.ViewProj().InverseFast();
-		base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast(); // prevViewProj との再投影組
-		base.prevViewProj = view.PrevViewProj();
-		base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
-		base.nearPlane = view.NearPlane();
-		base.width = width;
-		base.height = height;
+		ssrgen::gSsrCB base{ MakeBaseConstants(view, width, height, GCVarSsrMaxRoughness.Get()) };
 		base.hzbWidth = HzbPass::HalfDimension(width);
 		base.hzbHeight = HzbPass::HalfDimension(height);
 		base.hzbMipCount = HzbPass::ComputeLevelCount(width, height);
-		base.frameIndex = static_cast<uint32_t>(view.FrameIndex() % 64);
-		base.stochastic = GCVarSsrStochastic.Get() != 0 ? 1u : 0u;
 		base.thickness = (std::max)(GCVarSsrThickness.Get(), 0.01f);
-		base.maxRoughness = GCVarSsrMaxRoughness.Get();
 		base.maxSteps = static_cast<uint32_t>(std::clamp(GCVarSsrMaxSteps.Get(), 8, 256));
 		base.quadShareRoughness = GCVarSsrQuadShareRoughness.Get();
 		const uint32_t* quadOffset{ kQuadOffsets[view.FrameIndex() % 4] };
@@ -137,13 +145,6 @@ namespace zen
 		rhi::TextureDesc hitWorldDesc{ makeTermDesc() };
 		hitWorldDesc.format = rhi::TextureFormat::R32G32B32A32_Float;
 		const RGTextureHandle hitWorld{ graph.CreateTexture(u8"SsrHitWorld", hitWorldDesc) };
-		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", makeTermDesc()) };
-		const HistoryTextureHandles ssrHistoryHandles{ ssrHistory.Import(graph, makeTermDesc(), view.HistoryKey()) };
-		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;
-
-		const uint32_t groupsX{ (width + 7) / 8 };
-		const uint32_t groupsY{ (height + 7) / 8 };
-
 		// ---- 0. 分類: 2×2 ごとにトレースするレイを一覧へ積む(要らない画素のレコードは空にする)。 ----
 		// 一覧は最悪 1 画素 1 本。{レイ数, グループ数 X, Y, 1} の後ろ 3 語がそのまま DispatchIndirect の引数。
 		const RGBufferHandle rayList{ graph.CreateBuffer(u8"SsrRayList",
@@ -265,6 +266,26 @@ namespace zen
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchIndirect(registry.GetBuffer(data.rayArgs), 4); // 先頭語はレイ数・後ろ 3 語が引数
 			});
+
+		return AddResolveAndTemporal(graph, view, inputs, intersect, hitWorld, width, height, ssrHistory, base.maxRoughness);
+	}
+
+	RGTextureHandle SsrPass::AddResolveAndTemporal(RenderGraph& graph, const RenderView& view,
+		const SsrInputs& inputs, const RGTextureHandle intersect, const RGTextureHandle hitWorld,
+		const uint32_t width, const uint32_t height, HistoryTexture& history, const float maxRoughness)
+	{
+		ssrgen::gSsrCB base{ MakeBaseConstants(view, width, height, maxRoughness) };
+		rhi::TextureDesc termDesc{};
+		termDesc.width = width;
+		termDesc.height = height;
+		termDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		termDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", termDesc) };
+		const HistoryTextureHandles ssrHistoryHandles{ history.Import(graph, termDesc, view.HistoryKey()) };
+		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;
+
+		const uint32_t groupsX{ (width + 7) / 8 };
+		const uint32_t groupsY{ (height + 7) / 8 };
 
 		// ---- 2. 近傍レイ再利用(交点の色はトレースが取得済み)。 ----
 		struct ResolvePassData

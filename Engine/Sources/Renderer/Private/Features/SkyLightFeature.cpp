@@ -77,7 +77,7 @@ namespace zen
 		if (_envBrdfLut.IsValid()) { _device.DestroyTexture(_envBrdfLut); }
 	}
 
-	void SkyLightFeature::AddPasses(RenderGraph& graph)
+	void SkyLightFeature::AddPasses(RenderGraph& graph, const uint64_t frameIndex)
 	{
 		// キャプチャ翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。ヘッダ参照)。
 		_readyForSampling = _captured;
@@ -87,6 +87,7 @@ namespace zen
 			return; // 焼き込み済み(LUT はビュー/シーン非依存。SrvPixel 状態で安定)
 		}
 		_envBrdfBaked = true;
+		_envBrdfBakedFrame = frameIndex;
 
 		// 永続テクスチャを import して 1 回だけ焼く。終了状態を SrvPixel にしておけば、
 		// 以後の消費(ライティング PS)は import もバリアも不要で bindless 読みできる。

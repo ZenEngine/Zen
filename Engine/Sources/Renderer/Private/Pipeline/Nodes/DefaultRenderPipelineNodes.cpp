@@ -12,6 +12,7 @@
 #include "PickingNode.h"
 #include "LightInputsNode.h"
 #include "RayTracingNode.h"
+#include "ReflectionsNode.h"
 #include "LightingNode.h"
 #include "SubsurfaceNode.h"
 #include "PathTracerNode.h"
@@ -57,6 +58,7 @@ namespace zen
 		registry.RegisterIfAbsent<PickingNode>(kSealed);
 		registry.RegisterIfAbsent<LightInputsNode>();
 		registry.RegisterIfAbsent<RayTracingNode>(kSealed);
+		registry.RegisterIfAbsent<ReflectionsNode>(kSealed);
 		registry.RegisterIfAbsent<LightingNode>(kSealed);
 		registry.RegisterIfAbsent<SubsurfaceNode>(kSealed);
 		registry.RegisterIfAbsent<PathTracerNode>(kSealed);

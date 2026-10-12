@@ -563,3 +563,15 @@ C# アセット型には [ZnPropertyAlias]/[ZnClassAlias]+IPostDeserialize が�
 wire 追加が要るため別途)。④C# スクリプト型(SchemaExport)の aliases 出力。
 ⑤prefab 葉上書きの「型変更のパス書き換え」(_speed → _speed._z)は救済しない方針
 (頻度×価値が低い。警告で可視化し再設定)。
+
+### 追記(2026-10-07): 保存できないコレクション型は止める(map は未対応のまま)
+
+`FieldTaggedSerializer` が配列として書けるのは `T[]` / `List<T>` だけ。それ以外のコレクション(`Dictionary` / `HashSet` /
+`IReadOnlyList` など)を `[ZnProperty]` に付けると、従来は「入れ子の struct」として書かれ、`[ZnProperty]` を持たないので
+**中身が黙って空になっていた**(読み戻すと空。例外も警告も無い)。型を集める時点(`GetMembers`)で `InvalidOperationException` に
+した(配列・`List` の要素の型も辿る)。C++ のリフレクションは同じ型(`std::unordered_map` 等)をリンクエラーで止める = 両言語で
+「保存できないなら止まる」。テスト: `ZenEditor.Tests/FieldTaggedUnsupportedCollectionTests.cs`。
+map を保存したいときは、キーと値の組の `List<T>` を `[ZnProperty]` にする(ZTFS の Array = C++ の読み手もそのまま読める)。
+map を一級で持つ(書式の種類・C++ リフレクションの種類を足す)かは未決。
+
+既知の課題(map を一級で持たない・Prefab の上書きでコンテナの要素を識別できない)と他エンジンの調査は `ContainerSerializationKnownIssues.md`。

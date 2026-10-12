@@ -11,6 +11,8 @@
 #   .\Verify.ps1 -SkipBuild -SelfTest # 無人実行の自己検証(death test + ハング監視の検証)だけ
 #   .\Verify.ps1 -AllowGpuSkip        # GPU の無い環境: デバイスが作れない GPU テストを SKIP のままにする
 #   .\Verify.ps1 -SkipBuild -SkipTests -RenderChecks  # 実アセットで撮影して比べる(Docs/Design/RenderCheck.md。検証機のみ)
+#   .\Verify.ps1 -PresubmitBase origin/main  # 規約チェックの差分の基準(既定 HEAD = 今の作業の変更だけ)
+#   .\Verify.ps1 -SkipPresubmit       # 規約チェック(Docs/Design/Presubmit.md)を飛ばす
 #
 # 各テストの出力・タイムアウト時のスタック/ダンプは Saved\Verify\<日時>\ に残す(自動ループの証拠)。
 #
@@ -28,22 +30,53 @@ param(
 	[int]$TestTimeoutSec = 900,
 	# 無人実行の自己検証だけを走らせる(通常テストの代わり)。窓・クラッシュ・ハングで止まらず証拠が残るか。
 	[switch]$SelfTest,
-	# GPU の無い環境で回すときだけ付ける。既定は ZEN_REQUIRE_GPU=1 で「RHI デバイスが作れない」を失敗にする
+	# GPU の無い環境で回すときだけ付ける。既定はテスト exe へ --require-gpu を渡し「RHI デバイスが作れない」を失敗にする
 	# (GPU テストはデバイス生成失敗で SKIP するので、配置やドライバが壊れても黙って緑になるのを防ぐ)。
 	[switch]$AllowGpuSkip,
 	# 実アセットの経路で撮影して比べる RenderCheck(Engine/Tools/RenderCheck)も回す。cooked の無い環境では失敗になる。
 	[switch]$RenderChecks,
-	[string]$RenderCheckFilter = ''
+	[string]$RenderCheckFilter = '',
+	# 規約の機械チェック(presubmit)を飛ばす。既定は毎回、ビルドより前に走る(数秒)。
+	[switch]$SkipPresubmit,
+	# presubmit の差分の基準。既定 HEAD = 未コミットの変更(+未追跡の新規ファイル)だけを見る。
+	[string]$PresubmitBase = 'HEAD'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
+$runDir = Join-Path $root ("Saved\Verify\" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
 function Fail([string]$message)
 {
 	Write-Host "`n[Verify] FAILED: $message" -ForegroundColor Red
 	exit 1
+}
+
+# ---- 0) Presubmit(規約の機械チェック。差分の追加行だけ。Docs/Design/Presubmit.md)----
+# ビルドより前・ビルドに依存しない(ビルドが壊れていても、エディタ起動中の LNK1104 でも回る)。
+# 先に自分たちのテスト(差分の取得・clang-tidy ランナー・presubmit)を回し、壊れた検査で緑にしない。
+if (-not $SkipPresubmit)
+{
+	$uv = "$root\Engine\Thirdparty\uv\uv.exe"
+	if (-not (Test-Path $uv)) { Fail "uv が見つかりません: $uv(Setup.bat を実行してください)" }
+	New-Item -ItemType Directory -Force $runDir | Out-Null
+	$presubmitSteps = @(
+		@{ Name = 'Presubmit.ZenDiffTests'; Script = 'Engine\Tools\Python\test_zen_diff.py'; Arguments = '' },
+		@{ Name = 'Presubmit.ClangTidyDiffTests'; Script = 'Engine\Tools\ClangTidy\test_clang_tidy_diff.py'; Arguments = '' },
+		@{ Name = 'Presubmit.SelfTests'; Script = 'Engine\Tools\Presubmit\test_presubmit.py'; Arguments = '' },
+		@{ Name = 'Presubmit'; Script = 'Engine\Tools\Presubmit\presubmit.py'; Arguments = "--base `"$PresubmitBase`"" }
+	)
+	foreach ($step in $presubmitSteps)
+	{
+		Write-Host "[Verify] $($step.Name)..." -ForegroundColor Cyan
+		# 出力は UTF-8 のファイルへ落としてから読む(PS 5.1 は native の stdout を CP932 として読み、stderr を ErrorRecord 化するため)。
+		$log = Join-Path $runDir "$($step.Name).log"
+		cmd /d /s /c "`"`"$uv`" run --script `"$root\$($step.Script)`" $($step.Arguments) > `"$log`" 2>&1`""
+		$code = $LASTEXITCODE
+		if (Test-Path $log) { Get-Content $log -Encoding UTF8 | Out-Host }
+		if ($code -ne 0) { Fail "$($step.Name)(終了コード $code。ログ: $log)" }
+	}
 }
 
 # ---- 1) プロジェクト再生成(数秒。新規/移動ソースの拾い漏れを防ぐため既定で毎回)----
@@ -97,10 +130,13 @@ function Invoke-ZenTest([System.IO.FileInfo]$exe, [string]$name, [string]$argume
 	Write-Host "[Verify] $name..." -ForegroundColor Cyan
 	$t = [System.Diagnostics.Stopwatch]::StartNew()
 	$log = Join-Path $runDir "$name.log"
-	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが見る。WindowsCrashHandler.cpp)。exe ごとに分け、
+	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが起動引数から読む。WindowsCrashHandler.cpp)。exe ごとに分け、
 	# 落ちたときだけ結果に載せる(death test の子が意図的に落ちて書くダンプは PASS なら無視)。
+	# 起動時の指定は環境変数ではなく引数で渡す(AGENTS.md §7)。GoogleTest は知らない引数を無視し、death test の子へも引き継ぐ。
 	$crashDir = Join-Path $runDir "$name.crash"
-	$env:ZEN_CRASH_DUMP_DIR = $crashDir
+	$arguments += " `"--crash-dump-dir=$crashDir`""
+	# rhi::CreateDevice が見る(DeviceD3D12.cpp)。-AllowGpuSkip のときは渡さない。
+	if (-not $AllowGpuSkip) { $arguments += ' --require-gpu' }
 	# cmd 経由で stderr を同じファイルへ時系列どおりマージする(PS5.1 は native の stderr を
 	# ErrorRecord 化し、意図的な [Check] 出力のテストでも止まってしまうため直接は受けない)。
 	$proc = Start-Process -FilePath $env:ComSpec -NoNewWindow -PassThru `
@@ -162,7 +198,6 @@ $results = @()
 if (-not $SkipTests -or $SelfTest)
 {
 	$binDir = "$root\Engine\binaries\win64\$($Config.ToLower())"
-	$runDir = Join-Path $root ("Saved\Verify\" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 	New-Item -ItemType Directory -Force $runDir | Out-Null
 
 	# エラーモードは子プロセスへ継承される。テスト exe の main より前(DLL 不在など)の OS の窓もここで止める
@@ -171,11 +206,8 @@ if (-not $SkipTests -or $SelfTest)
 	Add-Type -Namespace ZenVerify -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
 	[void][ZenVerify.Native]::SetErrorMode(0x8003)
 
-	# 子プロセス(テスト exe)へ継承される。rhi::CreateDevice が見る(DeviceD3D12.cpp)。
 	# 呼び出し元のセッションに残さないよう、終わったら元の値へ戻す(下の finally)。
-	$previousRequireGpu = $env:ZEN_REQUIRE_GPU
 	$previousPath = $env:PATH
-	$previousCrashDumpDir = $env:ZEN_CRASH_DUMP_DIR
 
 	# ASan 構成のテスト exe は ASan ランタイム DLL を要求する。場所は vswhere で引く
 	# (Visual Studio のエディション・インストール先を決め打ちしない)。PATH も終わったら戻す。
@@ -187,7 +219,6 @@ if (-not $SkipTests -or $SelfTest)
 		if (-not $asanDll) { Fail 'ASan ランタイム DLL(clang_rt.asan_dynamic-x86_64.dll)が見つかりません(vswhere)' }
 		$env:PATH = (Split-Path $asanDll) + ';' + $env:PATH
 	}
-	if ($AllowGpuSkip) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue } else { $env:ZEN_REQUIRE_GPU = '1' }
 
 	# ハング時の証拠取り(全スレッドのスタック + ミニダンプ)。cdb は PATH、無ければ Windows Kits のインストール先
 	# (レジストリの KitsRoot10。場所を決め打ちしない)から探す。無ければ証拠無しで落とすだけ。
@@ -248,11 +279,7 @@ if (-not $SkipTests -or $SelfTest)
 	finally
 	{
 		Pop-Location
-		if ($null -eq $previousRequireGpu) { Remove-Item Env:ZEN_REQUIRE_GPU -ErrorAction SilentlyContinue }
-		else { $env:ZEN_REQUIRE_GPU = $previousRequireGpu }
 		$env:PATH = $previousPath
-		if ($null -eq $previousCrashDumpDir) { Remove-Item Env:ZEN_CRASH_DUMP_DIR -ErrorAction SilentlyContinue }
-		else { $env:ZEN_CRASH_DUMP_DIR = $previousCrashDumpDir }
 	}
 }
 

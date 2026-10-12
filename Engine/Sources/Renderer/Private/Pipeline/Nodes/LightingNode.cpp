@@ -43,7 +43,7 @@ namespace zen
 		builder.Phase(RenderPhase::BeforeLighting, 50)
 			.Requires<GBufferProduct>().Requires<ShadowMapsProduct>().Requires<LightInputsProduct>()
 			.Requires<SunTransmittanceProduct>().Requires<ProbeBakeProduct>()
-			.Optional<SsaoProduct>().Optional<SsrProduct>().Optional<CloudShadowProduct>().Optional<HairShadowMapsProduct>()
+			.Optional<SsaoProduct>().Optional<SsrProduct>().Optional<ReflectionsProduct>().Optional<CloudShadowProduct>().Optional<HairShadowMapsProduct>()
 			.Produces<SceneColorProduct>().Produces<SceneDepthProduct>().Produces<SssDiffuseProduct>().Produces<ClusterGridProduct>();
 	}
 
@@ -102,10 +102,18 @@ namespace zen
 		const DirectionalLightFeature* const directionalLights{ lightInputs.directionalLights };
 		const uint32_t skyIrradianceShSrv{ lightInputs.skyIrradianceShSrv };
 		const uint32_t prefilteredEnvSrv{ lightInputs.prefilteredEnvSrv };
-		const uint32_t envBrdfLutSrv{ lightInputs.envBrdfLutSrv };
 		const uint32_t reflectionProbeBufferSrv{ lightInputs.reflectionProbeBufferSrv };
 		const uint32_t reflectionProbeCount{ lightInputs.reflectionProbeCount };
-		const RGTextureHandle ssrTerm{ OptionalProduct<SsrProduct>(ctx) };
+		// 反射の層: r.Reflections の経路(ReflectionsNode)があればそれを、無ければ従来 SSR を読む(同じ契約・同じ合成)。
+		const RGTextureHandle reflectionsTerm{ OptionalProduct<ReflectionsProduct>(ctx) };
+		const RGTextureHandle ssrTerm{ reflectionsTerm.IsValid() ? reflectionsTerm : OptionalProduct<SsrProduct>(ctx) };
+		// 環境 BRDF の LUT(split-sum)。LightInputs は空かプローブがあるときだけ渡す(どちらも無ければ鏡面の環境光は 0)。
+		// 反射の層(SSR / RT)は空やプローブが無くても映すべき光を持つので、そのときも LUT を渡す
+		// (渡さないと鏡面の環境光ごと 0 になり、反射の層が黙って捨てられる)。LUT は焼いたフレームの終端まで UAV なので、
+		// 焼いたフレームより後だけ渡す(LUT は bindless 直読みで、グラフの依存を宣言していない。同じグラフの他の view も同じ)。
+		const bool reflectionLayerNeedsLut{ lightInputs.envBrdfLutSrv == rhi::InvalidBindlessIndex && ssrTerm.IsValid()
+			&& lightInputs.skyLight != nullptr && lightInputs.skyLight->IsEnvBrdfLutReadyForSampling(ctx.frameIndex) };
+		const uint32_t envBrdfLutSrv{ reflectionLayerNeedsLut ? lightInputs.skyLight->EnvBrdfLutSrv() : lightInputs.envBrdfLutSrv };
 		const rhi::PipelineHandle lightingPipeline{ _lightingPipeline };
 		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
 

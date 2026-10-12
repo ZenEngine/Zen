@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
@@ -10,6 +11,7 @@ namespace zen
 {
 	class RenderSystem;
 	class ResourceManager;
+	class WorldPartitionRenderSink;
 	class World;
 
 	/**
@@ -28,6 +30,7 @@ namespace zen
 
 	public:
 		WorldRenderAttachment(World& world, RenderSystem& renderSystem, ResourceManager& resources);
+		~WorldRenderAttachment() override;
 
 		WorldRenderAttachment(const WorldRenderAttachment&) = delete;
 		WorldRenderAttachment& operator=(const WorldRenderAttachment&) = delete;
@@ -36,6 +39,8 @@ namespace zen
 		[[nodiscard]] const RenderScene& Scene() const noexcept { return _scene; }
 		[[nodiscard]] RenderResourceBridge& Bridge() noexcept { return _bridge; }
 		[[nodiscard]] RenderSceneBinder& Binding() noexcept { return _binding; }
+		/** World Partition の静的ジオメトリの受け手(合成ルートが WorldPartitionSubsystem へ登録する)。 */
+		[[nodiscard]] WorldPartitionRenderSink& PartitionSink() noexcept { return *_partitionSink; }
 
 		// フレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)は描画側の
 		// RenderSystem::EndRenderFrame が駆動する(ゲーム側から描画シーンへの窓外書き込みを無くすため)。
@@ -45,6 +50,7 @@ namespace zen
 		RenderScene _scene;           // render features の所有者
 		RenderResourceBridge _bridge; // Guid→GPU 実体のキャッシュ群
 		RenderSceneBinder _binding;   // World⇄Scene の結線(保持 handle の side table)
+		std::unique_ptr<WorldPartitionRenderSink> _partitionSink; // binding より先に死ぬ(保持 handle を scene へ返す)
 	};
 
 	/**

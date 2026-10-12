@@ -62,6 +62,9 @@ namespace zen
 		RenderSceneBinder& operator=(const RenderSceneBinder&) = delete;
 		~RenderSceneBinder() override;
 
+		/** binder へ渡している共有サービス(Entity を介さない producer = World Partition の静的ジオメトリも同じものを使う)。 */
+		[[nodiscard]] const RenderBindContext& BindContext() const noexcept { return _context; }
+
 		/**
 		* World の変更リスト(セッターの MarkChanged / 構造変更の AddChangedEntity が積む)を消費して
 		* <see cref="SyncEntity"/> する(毎フレーム PreRender・描画発行より前に 1 回。所有側が呼ぶ)。
@@ -193,7 +196,7 @@ namespace zen
 		*/
 		struct PendingAssetEvent final
 		{
-			enum class Kind : uint8_t { Ready, Failed, PathRegistered };
+			enum class Kind : uint8_t { Ready, Failed, PathRegistered, Unloaded };
 			Kind kind{ Kind::Ready };
 			Guid guid{};
 			AssetTypeId typeId{};                     // Ready / Failed のみ
@@ -240,6 +243,7 @@ namespace zen
 		uint32_t _registryGeneration{ 0 };          // _binders を生成した registry 世代(後着登録の取り込み用)
 		std::unordered_map<const TypeInfo*, IComponentRenderBinder*> _binderByType{}; // 型解決キャッシュ
 		uint32_t _resourceFailedToken{ 0 };         // ResourceManager の失敗リスナー(ctor 登録・dtor 解除)
+		uint32_t _resourceUnloadToken{ 0 };         // ResourceManager の解放リスナー(World Partition のセル単位の解放)
 		uint32_t _resourceReadyToken{ 0 };          // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
 		/**

@@ -50,12 +50,22 @@ namespace zen
 		// ロード失敗の確定で、読み込み中の既定値で描いていた消費側を欠落の表示へ引き直す。
 		_resourceFailedToken = _resources.AddFailedListener(
 			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceFailed(id.value, typeId); });
+		// 使われていない資産が外れた(World Partition のセル単位の解放)= GPU 実体を退役させる(同期点まで繰り延べる)。
+		_resourceUnloadToken = _resources.AddUnloadListener([this](const ResourceId& id, AssetTypeId typeId)
+		{
+			PendingAssetEvent event{};
+			event.kind = PendingAssetEvent::Kind::Unloaded;
+			event.guid = id.value;
+			event.typeId = typeId;
+			_pendingAssetEvents.push_back(std::move(event));
+		});
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
 	{
 		_resources.RemoveReadyListener(_resourceReadyToken);
 		_resources.RemoveFailedListener(_resourceFailedToken);
+		_resources.RemoveUnloadListener(_resourceUnloadToken);
 		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
@@ -367,6 +377,14 @@ namespace zen
 				{
 					ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 				}
+			}
+			else if (event.kind == PendingAssetEvent::Kind::Unloaded)
+			{
+				// 外れた資産は誰も使っていない(参照 0・依存元なし)。GPU 実体を退役させ、念のため参照している結線を引き直す
+				// (残っていれば未解決 = 読み込み待ちの既定値へ。Reloaded と同じ経路)。
+				_bridge.EvictUnloaded(event.guid);
+				const RenderAssetChange change{ RenderAssetChange::Kind::Reloaded, event.guid, event.typeId };
+				ResyncAffectedEntities(Span<const RenderAssetChange>{ &change, 1 });
 			}
 			else
 			{

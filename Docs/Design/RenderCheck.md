@@ -105,6 +105,9 @@
   起動前に失敗。repeat も同じレベル。解決したレベルは `report.json` の `captures.<名前>.level`。
 - 撮影の `knownGaps`: その撮影で既知の「エンジンが表現できない」差(文字列配列)。`report.json` に載せるだけで合否には使わない。
 - シナリオの `resolution`: `[幅, 高さ]`。撮った画像の寸法が違えば失敗(カメラの構図を計算した前提が崩れている)。
+  撮影寸法は Invoke-RenderCheck が `--cvars` の先頭に `r.SetRes=<幅>x<高さ>`(`resolution` が無ければ 1280x720)を足して**指定する**。
+  `r.SetRes` はコマンドラインで立てるとユーザー設定(`%LOCALAPPDATA%\Zen\<Project>\Settings.toml` の `[Display]`)より強い
+  (窓を作る前に効き、`DisplaySettings` の大きさ・画面モードは Locked)= 開発者の表示設定で撮影寸法が変わらない(2026-10-07 まで設定を退避する必要があった)。
 
 ## 5. テクスチャストリーミングのシナリオ(`texture-streaming.json`)
 

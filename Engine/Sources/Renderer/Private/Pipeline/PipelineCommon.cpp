@@ -26,7 +26,7 @@ namespace zen
 	CVarInt GCVarDecal(u8"r.Decal", 1, u8"G-Buffer デカール: 0=Off 1=On");
 	CVarInt GCVarSss(u8"r.SSS", 1, u8"肌のサブサーフェス散乱: 0=Off 1=On");
 	CVarInt GCVarSpecularAa(u8"r.SpecularAA", 1,
-		u8"幾何スペキュラ AA(未解像の法線分散を粗さへ畳む): 0=Off 1=On");
+		u8"幾何スペキュラ AA(未解像の法線分散を粗さへ畳む)の全体スイッチ: 0=Off 1=On(掛けるのは出力ノードの Specular Anti-Aliasing を On にしたマテリアルと水面だけ)");
 	CVarFloat GCVarSpecularAaStrength(u8"r.SpecularAA.Strength", 1.0f,
 		u8"幾何スペキュラ AA の強度(1 = 論文どおり。上げるとちらつきは減るが遠景が鈍る)");
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
@@ -38,9 +38,10 @@ namespace zen
 		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 主ビューの 1 px と同じ基準(既定)。0 = LOD0 固定(切り分け用)");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
-	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 0,
-		u8"メッシュレットの階層カリング(主ビュー・影): 0=予約した全スロットを判定(既定。Venice では木の固定費が判定の削減を上回る) "
-		u8"1=DAG グループの木で判定する仕事を絞る(結果は同じ) 2=木の経路だが枝を捨てない(切り分け用)。Docs/Design/MeshletHierarchyCull.md");
+	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 1,
+		u8"メッシュレットの階層カリング(主ビュー・影): 0=予約した全スロットを判定(従来) "
+		u8"1=木の段ごとの走査で判定する仕事を絞り、スロットの bit から詰める(既定。結果は 0 と同じ。Venice c01 で −0.4 ms) "
+		u8"2=木の経路だが枝を捨てない(切り分け用)。Docs/Design/MeshletHierarchyCull.md §8");
 	CVarInt GCVarShadowMeshletUnorderedSlots(u8"r.Shadow.Meshlet.UnorderedSlots", 1,
 		u8"CSM カスケードのカリングのスロット確保: 0=決定的なスキャン + 二分探索 1=順序なし(wave のアトミック + スロット表。"
 		u8"深度だけなので結果は同じ。Docs/Design/MeshletUnorderedSlotAlloc.md)");

@@ -1,6 +1,6 @@
 # World Partition(セルストリーミング + 静的ジオメトリチャンク + HLOD)
 
-2026-09-29。状態: **計画。未実装**。同日改訂(レビュー反映): 資源の解放を W2 へ、HLOD の部分切替(§7.2)、
+2026-09-29 起草。状態: **第 1 段を実装(2026-10-08。§14)**。§1〜§13 は計画(未実装の段を含む)。同日改訂(レビュー反映): 資源の解放を W2 へ、HLOD の部分切替(§7.2)、
 締切の検査と実測の分離(§6)、HLOD の常駐量の計測(§7.4)、進入制限の契約(§5.5)。
 前提整理 = `RenderThread_WorldPartition_FastGeo_Review.md`(以下 Review)§5 / §6 / §7-4 / §8.3。
 エディタ GUI = `WorldPartitionEditor.md`(実装済)。本書はランタイムと cook の設計と段階計画を 1 本にまとめる。
@@ -761,3 +761,175 @@ LOD 選択、ページ再利用時の同期が関わる。後付けが小さい�
 | 8 | 静的チャンクが対応する機能の最初の表(§11.3) | W1 は StaticMesh + 材質の上書き + 影の有無だけ。デカール・ライト・衝突は段ごとに足す |
 | 6 | エディタ接続時の扱い(SceneSync は個体単位で送る) | 推奨: 編集中は今のまま全個体を Entity で持つ。PIE と cooked だけ分割を通す |
 | 7 | Data Layer(条件で出し入れする集合) | W7。ただしセルの鍵に層の欄を最初から持たせる |
+
+## 14. 実装(第 1 段。2026-10-08)
+
+計画(§8)との対応: W1 の一部(cook のセル分割・目録・静的ジオメトリの描画)と W2 の一部(source・状態遷移・予算・完了の観測・同期実行・
+終了のバリア)。**資産のセル単位の読み込みと解放(§5.6)・衝突の静的ジオメトリ・進入制限の強制・HLOD は未実装**(§14.8)。
+
+| 場所 | 中身 |
+|---|---|
+| `Engine/Sources/WorldPartition`(Game) | 型(`WorldPartitionTypes.h`)・目録の形式(`WorldPartitionManifest`、'ZNWP')・状態遷移(`WorldStreamer`)・World のサブシステム(`WorldPartitionSubsystem`)・静的ジオメトリの受け手の口(`IStaticGeometrySink`) |
+| `Engine/Sources/WorldPartitionCook`(Cook) | cook の分割 `PartitionCookedLevel`(cooked のレベル 'ZPFB' → 常時常駐の列 + セル) |
+| `Tools/PrefabCookHost` | `ZenPartitionLevel`(C ABI。C# の LevelCooker が呼ぶ) |
+| `RenderIntegration` | `WorldPartitionRenderSink`(静的ジオメトリ → MeshFeature。FastGeo 相当) |
+| `Entry` | 登録(EngineLoop)・既定の source(メインの描画カメラ)・スタンドアロン起動での目録の読み込み・デバッグ表示 `wp.Debug.Map` |
+| エディタ | WP タブの「Streaming」(opt-in。`WorldPartitionLevelSettings.Enabled`。設定の型は cook も読むので Core) |
+| テスト | `WorldPartitionTests`(12。状態遷移・分割・World への出し入れ)/ `ZenEditor.Tests` の WorldPartition(設定の保存と cook からの読み) |
+
+### 14.1 レベルの型は 1 つ(分割は opt-in の設定)
+
+- 通常のレベルと WP のレベルを型で分けない。分割しないレベル = 目録が空(`LevelProduct::partition` が空)= 全部が常時常駐。
+  ランタイムの経路と完了の API は同じ。小さいレベルが育っても型の変換は要らない(設定 1 つ)。
+- 違いは「分割の設定」「cook の検査」「保存の粒度(個体ごとのファイル。別の設計書)」で表す。
+- 格子の既定(レベルの cellSize S から): 細かい格子 = S・ロード距離 2S(遅れたら止める指定)/ 粗い格子 = 4S・ロード距離 6S。
+  **試験の初期値**で、予算から決めた値ではない(§6.3 の実測で決める)。格子をレベルごとに編集する UI は未。
+
+### 14.2 cook の分割(`PartitionCookedLevel`)
+
+- 入力 = cook 済みのエンティティ列('ZPFB' v4)と、メッシュのローカルの bounds(C# がメッシュの要約から渡す。読んだメッシュは cook の依存に記録 =
+  bounds が変われば再 cook)。**判定はここで 1 回だけ**(ランタイムは判定しない。§11.4)。
+- 単位 = ルートとその子孫のまとまり。所属 = まとまりの bounds の中心。格子 = 水平の大きさが cellSize 以下の最も細かい格子(AC Shadows の
+  距離帯の格子・UE の階層格子と同じ考え方)。どれにも収まらなければ常時常駐。
+- **常時常駐へ回す理由**(許可リスト。理由は全件レポート `<出力>.partition.json`): スクリプト・参照(持つ側と宛先の両方。セルをまたぐ参照は未対応)・
+  許可リストに無い型(セルへ入れてよい型 = Transform / StaticMesh / 各 Collider / Static の RigidBody / Point・Spot ライト / Decal)・Static でない剛体・
+  位置が無い・大きすぎる。
+- **静的ジオメトリ(FastGeo 相当)**: 子の無い個体で、コンポーネントが Transform + StaticMesh だけ・表示・参照なし。Entity を作らず
+  {メッシュ・マテリアルの上書き・世界の TRS・安定 id} のレコードになる。**コライダーを持つ個体はエンティティの塊のまま**
+  (衝突の受け手が無い間に静的へ回すと衝突が黙って消える = §11.3 の型 C)。`staticGeometry = false` で全部をエンティティの塊へ(同等性の試験の入口)。
+- 個体の local id(安定キー)は分けても変わらない。記録は元のバイト列をそのまま並べ直す(再シリアライズしない)。
+
+### 14.3 状態遷移(`WorldStreamer`)
+
+- `Unloaded → Preparing → Prepared → Active`(+ `Failed`)。Prepare = 失敗し得る段(資産を待つ)、Activate = 失敗しない公開、
+  Deactivate = 取り外し、Release = 準備の結果を捨てる。準備中の取り消しは Release だけ(公開していないものを外す処理は走らない。§11.1)。
+- 目標 = source ごとに `距離(水平・セルの四角 ∪ 中身の bounds)≤ 格子の loadingRange × rangeScale` なら source の目標(Loaded / Activated)。
+  複数の source は高い方。要っているセルは余白(`unloadMargin`)まで外さない。
+- 順序 = source の priority → 到達までの時間(距離 ÷ セルへ近づく速さ。下限あり)= 進行方向が先。外す・捨てるを先に(常駐量を空けてから読む)。
+- Failed は目標が Unloaded になるまでやり直さない。Shutdown(World の終了・Unload)は通常の順(Deactivate → Release)を通る。
+- 計算は毎回全セル × 全 source(8 km / 64 m で 1.6 万セル程度までは問題ない見込み。**未計測**)。
+
+### 14.4 予算と観測
+
+- 予算は 1 本(`StreamingBudget`): 同時準備数・1 回の公開数 / 取り外し数・公開と取り外しの時間(最低 1 件は進める)。値は初期値(実測で決める)。
+- 観測(§11.6): `IsStreamingCompleted` / `IsRegionActive(箱)` / `GetCellState` / 統計(状態ごとの数・待ち・止められた source・受け手の無い静的ジオメトリ)。
+- `wp.Streaming.Synchronous 1` = 毎回目標まで全部進める(準備も待つ)。`FlushStreaming()` = 瞬間移動・読み込み画面・試験用の同期。
+
+### 14.5 source
+
+- 位置・速度・目標(Loaded / Activated)・rangeScale・priority・`blockOnSlowStreaming`(UE の source と同じ項目。§2.2)。
+- ゲームが `SetSources` で渡す(渡している間はそれだけ)。渡していなければ既定の source = メインの描画カメラ(合成ルートが注入。速度は前フレームとの差)。
+- `IsSourceBlocked` = 止める指定の source の足元の「止める格子」のセルが Active でない。**止める処理(進入制限の強制。§5.5)は未実装**
+  (`WorldGameplayGate` は 1 つの持ち主の開閉しか無い = 複数の理由で閉じられる門にしてから入れる)。
+
+### 14.6 World への出し入れ
+
+- エンティティの塊: 公開 = `SpawnLevelChunk`(Engine。SpawnLevel と同じ規則)、取り外し = ルートの `DestroyEntity`(遅延。子も一緒)。
+  描画・物理は既存の結線がそのまま追従する。
+- 静的ジオメトリ: 受け手の表(`IStaticGeometrySink`)へ。PrepareCell(資産が使えるまで待つ・初回はロード要求)→ AddCell(失敗しない)→ RemoveCell → ReleaseCell。
+  受け手は目録の採用前にだけ登録できる(準備を通らないセルへ公開だけが届くのを防ぐ)。受け手が無いのに中身があれば数えて警告(黙って描かない、をしない)。
+- 描画の受け手(`WorldPartitionRenderSink`): StaticMesh の結線と同じ境界(`MeshFeature::AcquireMesh` / `ReleaseMesh`、`ResolveSlotMaterials`)を
+  同期窓の中で呼ぶ。描画の内部に専用の分岐は無い(§11.7)。メッシュの個体なので TLAS にも入る。
+  **対象外**: ピッキング id(Entity が無い = 選択できない)、ホットリロードへの追従。
+
+### 14.7 デバッグ表示(`wp.Debug.Map 1`)
+
+真上から見たセルの格子(ImGui の窓。メイン窓の ImGui フック)。右 = +X・上 = +Z。
+緑 = アクティブ / 青 = 読み込み済み(Prepared)/ 黄 = 準備中 / 赤 = 失敗 / 灰の枠 = 未ロード / 白い枠 = 目標と今の状態が違う。
+source の位置(止める指定は赤)・速度(1 秒ぶん)・格子ごとのロード距離の円、状態ごとの数・待ち・このフレームの公開 / 取り外し・止められた source・
+受け手の無い静的ジオメトリ。格子の選択・縮尺(ホイール)・ドラッグで移動・source を追う。**実機での目視は未**(分割したレベルの cook → 起動の通し確認が未。§14.8)。
+
+### 14.8 未実装・次の段
+
+| 項目 | 内容 |
+|---|---|
+| 通しの確認 | エディタで Streaming を有効にしたレベルを `zen cook --runtime --closure` → `--level` 起動 → `wp.Debug.Map 1` で目視。試験レベルの生成器(W0) |
+| セル単位の資産 | **§15 で実装**(資産の読み込みと解放)。セルのバイト列(目録)は今も product の中で常駐 |
+| **DirectStorage** | I/O 層には受け口(`IoBackendKind::DirectStorageCpu/Gpu`、能力の問い合わせ)があり、実装は未(`IoService.cpp` はワーカー読みへ落ちる)。WP 側の決まり: (1) セルの塊はレベルの product と**別の bulk チャンク**にし、準備の段で `IoService` へ要求する(セル 1 個 = 要求 1 束・優先度 = WP の優先度)。(2) 静的ジオメトリの塊は **CPU で解釈せず GPU へ置ける並び**(固定長レコード・整列)にして、GPU 展開(GDeflate)の行き先にできるようにする。エンティティの塊は CPU 行き。(3) 依存資産(メッシュのページ・テクスチャの mip)も同じ束に入れ、締切と予算を 1 本で数える(§6.1) |
+| 予算の関門 | cook がセルごとに「常時常駐 + そのセルの周りで読む分」を数え、上限を超えたらビルドで落とす。レポートは重い順の上位 N 件 + 参照元(JSON も)。計算式の版を上げるときは差分を通知する(UEFN のメモリ計算: cook 済みのデータから・セルごと・publish の関門・上位 100 件。版の更新で値が約 35% 変わって publish できなくなった報告あり = 二次) |
+| 衝突 | 静的ジオメトリの物理の受け手(`PublishBodies` の producer)。それまでコライダー付きはエンティティの塊 |
+| 進入制限 | 門を複数の理由で閉じられる形にしてから `IsSourceBlocked` で止める(§5.5) |
+| HLOD | §7。UE の HLOD Layer(個体ごとに方式・格子・距離・親を割り当てる資産)は採らず、方式は cook の閉じた表・段は 4 分木の切り口で固定。上書きは例外だけ |
+| Data Layer | 要る(条件で入れ替える集合: 破壊前後・クエスト前後・同時に持てない場所)。ただし実行時の集合だけ(エディタの整理はアウトライナー)・1 個体 = 1 層・切り替えは「要求 → 準備完了を待つ → 1 回で入れ替え」・層の組み合わせの常駐量を cook で数える。**セルの鍵に層の欄を入れるのは次の段**(形式が変わるので早めに) |
+| 格子の編集 | レベルごとの格子(名前・大きさ・距離・止めるか)をエディタで編集する。今は cellSize からの既定だけ |
+| 編集の衝突 | 方針は AssetSystemV2.md §12(バイナリ + 排他ロック・マージしない)。レベルを個体ごとのファイルへ分けてロックの粒度を細かくする(別の設計書)。セル・目録・HLOD は cook の派生物 = VCS に入れない |
+
+### 14.9 資料(2026-10-08 追加)
+
+- FastGeo: cook 時の Runtime Cell Transformer がセルのレベルを変換。対象はアクタ / コンポーネントのクラスの許可 / 禁止(Allow / Reject / Discard)。
+  実行時はアクタもコンポーネントも作らず、当たりのコールバック(OnComponentHit)は出ない = 当たりが要る物は変換から外す(Epic 社員の回答)。
+  物理は代理のコンポーネントを作る設定がある。完了を外から知る専用の手段は無い(`IsAllStreamingCompleted` だけ)。
+  一次: dev.epicgames.com の FastGeoStreaming API(`UFastGeoWorldPartitionRuntimeCellTransformer` / `UFastGeoTransformerSettings` / `EFastGeoTransform`)。
+  Witcher 4 の講演(Unreal Fest 2025)は字幕を取得できず未読。
+- UE の source(`FWorldPartitionStreamingSource`): 位置・向き・目標(Loaded / Activated)・優先度・速度・形・遅れたら止めるか・対象の格子。
+  複数の source はセルの優先度も目標も高い方(一次: UE の API と WP の文書)。5.6 で非同期ロードとレベルの出し入れの時間予算を 1 本に(二次)。
+- Spider-Man(GDC 2019): スライドは会員限定・動画の字幕は取れず、数値は二次情報のまま(§2.1)。Assassin's Creed のワールドのストリーミングを主題にした
+  公開講演は Shadows の描画の講演(§12.6)以外に見つからない。
+- UEFN: ストリーミングは opt-in(島が 1 km を超えると有効にするか聞く)、格子は変更可、HLOD は手動ビルド・差分、Data Layer は使える、メモリ予算は上の表。
+  一次: dev.epicgames.com の「Streaming and HLODs in UEFN」「Memory Management in UEFN」。
+
+## 15. セル単位の資産の読み込みと解放(2026-10-08)
+
+§5.6 の最小版。**DirectStorage が無くても動く**: 資産の読み込みは ResourceManager の既存のローダ(通常のファイル読み)を通る。
+DirectStorage は I/O の層の中で吸収する(§15.5)。
+
+### 15.1 cook: 依存を常時常駐とセルに分ける
+
+- C# の LevelCooker が、まとまり(ルート)ごとの参照資産(子孫・スクリプトの値を含む。`PrefabJsonWriter.CollectAssetReferenceUsages`)を
+  分割へ渡す。まとまりの id = cooked の local id(親 → 子の通し番号)。
+- 分割は、常時常駐のまとまりの資産 = `alwaysLoadedDependencies`、セルのまとまりの資産 = `CellDesc::dependencies`(目録 v2)に振り分ける。
+- レベルの ImportMap: 常時常駐が使う資産 = **Hard**、セルだけが使う資産 = **Streaming**(`AssetRefKind::Streaming`。予約だった値を使う)。
+  ランタイムは Streaming を自動では読まない(fan-out は Hard だけ・先読みは使われ方つきの Soft だけ)。`zen cook --runtime --closure` は
+  Streaming も辿る(スタンドアロンで後から読む = cook 済みでなければならない)。
+
+### 15.2 ランタイム: 借り(lease)
+
+- 準備(Prepare): `ResourceManager::Load(セルの依存)` を出し、終わるまで Pending。読み終えたら、依存 + その Hard 閉包(`CollectHardClosure`。
+  マテリアル → テクスチャ)を**借りる**(資産ごとの借り手の数)。要求のピンが根を守る。依存の一部が読めなくてもセルは出す
+  (欠けた資産は既定値で描く = 通常のレベルと同じ)。数えて警告する(`AssetStats::failedLoads`)。
+- 解放(Release): 借りを返す。借り手が 0 になった資産を「外す候補」にする。要求のピンも返す。
+
+### 15.3 外す順序
+
+1. 取り外し(Deactivate): 静的ジオメトリの描画登録を外す(同期窓)・Entity を遅延破棄
+2. Release: 借りを返す → 候補(この時点では外さない)
+3. **2 回の Update の後**(`SetUnloadDelayUpdates`): その間に Entity の破棄(World の同期点)と、取り外したフレームの描画の記録が終わり、
+   コンポーネントの資産参照(TResourcePtr のピン)が外れる。待ちの間に別のセルが借り直した候補は捨てる(二重の守り。下の注)
+4. `ResourceManager::UnloadUnreferenced(候補)`: 正本が有り・行が終端・**参照 0**・**依存元なし**(この資産を Hard import する正本・結び付いた正本が無い)・
+   旧世代でない、ものだけ外す。外した資産の依存先も候補にして繰り返す(閉包を上から: マテリアルが外れてからテクスチャ)。
+   常時常駐の資産が使うテクスチャは依存元が残るので外れない。外したら Unload リスナーへ通知
+5. 描画の結線(RenderSceneBinder)が通知を同期点まで繰り延べ、`RenderResourceBridge::EvictUnloaded`: メッシュ(全世代・BLAS)・テクスチャ
+   (全世代。置き換え待ちを作らない)・材質の結線(旧い組を残さず、テクスチャの保持を返す = `MaterialBindingCache::Evict`)を退役させる
+6. GPU 実体の破棄は既存の退役の順(`RenderSystem::EndRenderFrame` の DrainRetired → RHI のフェンス)。CPU の正本は参照 0 の非正本として
+   `CollectGarbage`(フレーム末)が消す
+
+注: 待ちの間に戻ってきたセルは読み込み要求のピンを張り直すので、借り直しの確認を外しても `UnloadUnreferenced` の参照 0 の確認が止める
+(変異テストで確認。借り直しの確認は単独では効いていない二重の守り)。
+
+### 15.4 残り
+
+| 項目 | 内容 |
+|---|---|
+| 材質の定数ブロック | **2026-10-08 直した**: `MaterialSystem::ReleaseBlock` + 空きの first fit(余りは空きに残す・再利用はその場の書き換え = 次の Flush が写す)。外した材質(`MaterialBindingCache::Evict`)が自分のブロックを返す。ホットリロードの旧いブロック(superseded)は今も返さない(描画中のフレームが参照し得る) |
+| 依存の閉包を cook で平らに | **2026-10-08 直した**: LevelCooker がソース資産の ImportMap(Hard)を辿ってまとまりの資産を閉包まで広げ、セルの依存に書く = 準備で 1 回にまとめて要求する。閉包は「まとめて要求する一覧」(取りこぼしても実行時の fan-out が正しさを保つ。cook の依存には記録しない = 鮮度は根の参照だけ) |
+| 読み込みの優先度・取り消し | `ResourceLoadRequest` に取り消しが無い(要らなくなったセルの読み込みも最後まで走る。結果は借りずに捨てる)。優先度は WP の順に要求を出すだけ |
+| セルのバイト列 | 目録は product の中で常駐(個体レコードと 'ZPFB')。セルの塊を別の bulk チャンクへ分け、準備で読む(§14.8 の DirectStorage の決まり 1) |
+| 物理形状・地形・植生の常駐 | 物理形状のキャッシュ・地形ノード・配置セクタは別の経路(W6) |
+| 通しの目視 | cook → `--level` 起動 → `wp.Debug.Map 1` の資産の行(借りている数・外す待ち・外した累計)で確かめる。未 |
+
+### 15.5 読み込みの仕組みについて(UE / Unity との比較。2026-10-08)
+
+UE5 は旧ローダ(イベント駆動ローダ)を Zen Loader(AsyncLoading2 + IoStore)へ置き換えた。私の理解では(**一次資料での裏取りは未**)、
+直した問題は「依存を実行時に芋づる式に見つける」「資産ごとの小さなファイルとパスの解決」「読み込みスレッドでの逐次処理」「GC の走査での解放」。
+Zen の ResourceManager は前 3 つが**同じ形**(ヘッダの ImportMap を読んでから次を積む・1 資産 1 ファイル・専用スレッド 1 本で同期読み + decode)。
+解放は明示の参照数 + 依存元の確認で、GC の走査は無い(避けている)。Unity の AssetBundle の失敗(バンドル単位でしか解放できない・資産の重複)は、
+資産単位の解放と Guid の共有で避けている。
+
+方針(WP の締切に効く順)と状態:
+1. **依存の閉包を cook で確定**し、セルの目録に平らに書く → 1 回でまとめて要求 — **済(2026-10-08)**
+2. **payload の読み込みを `IoService` へ載せ替え** — **済(2026-10-08)**。ローダはヘッダを読んだら payload の範囲を IoService へ出し
+   (同時に最大 16。I/O のワーカー 4 本)、読み終えた順に decode する。DirectStorage は IoService の backend の差し替えで入る
+   (今は FileSystem のワーカー読み = DirectStorage が無くても同じ経路で動く)。**decode の並列化は未**: 各資産型の `LoadProduct` が
+   スレッド安全かの監査が先(共有の表へ触る実装が無いことを確かめてから decode のスレッドを増やす)
+3. セルの塊と依存資産のコンテナ化(1 セル = 連続した範囲)は、計測してから決める(未)
+4. IoService の優先度(要求に渡しているが backend が使っていない)・要求の取り消し(ResourceLoadRequest に無い)は未

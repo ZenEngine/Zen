@@ -396,6 +396,15 @@ bindless index で直読みするため、**graph に読みを宣言しないと
 `OceanShading.WaterEffectiveRoughness`(未解像の傾き分散)と同じ考え方で、分散の出どころがスペクトルカスケードの
 mip ではなくスクリーン空間微分になっただけ。
 
+- **マテリアル単位の opt-in・既定 Off(2026-10-10)**: 出力ノードの `Specular Anti-Aliasing`(bool)を On にした生成マテリアルだけが
+  `IMaterial.usesSpecularAntiAliasing()` を上書きし、G-Buffer の 2 経路と半透明 forward はそれが true のときだけ強度を渡す
+  (Off のソースは従来とバイト同一。既定マテリアル・glTF 取り込みは Off)。水面は従来どおり常に掛ける。`r.SpecularAA` は全体のキルスイッチ。
+  - 理由: glTF NormalTangentTest の金の球(実ジオメトリの球冠)で、外周の画面上 1px 未満の細い三角形が法線の画面微分を大きくし、
+    粗さが 0.19 → 0.46 前後に上がって太陽の鏡面が縁に乗る(撮り分けで直接光だけに出ること・`r.SpecularAA=0` で消えることを確認)。
+    画素内の実際の法線の広がりは一方向だけなのに等方 GGX(裾が長い)として扱う、この手法の近似の限界。強度 0.25 でも残った。
+  - 他の実装: Filament はマテリアル単位で既定 Off(`MaterialBuilder` の `specularAntiAliasing`。ただし gltfio は glTF で On)、
+    Unity HDRP・UE(Normal Curvature to Roughness)もマテリアル単位の設定(既定値はドキュメントに記載なし)。Khronos glTF Sample Viewer は持たない。
+    TAA 前提の遅延描画ではちらつきの多くを TAA が均すので、遠景の細かい法線でちらつくマテリアルにだけ入れる。
 - 実体は `ZnShaders.Shading.SpecularAa.FilterRoughnessGeometric`。出典は同モジュール冒頭に明記
   ([Kaplanyan et al. 2016] HPG / [Tokuyoshi, Kaplanyan 2019] I3D + JCGT 8(2))。
 - **G-Buffer を書く 2 経路が同じ量・同じ式を使う**こと。ラスタ(`Material.MeshMaterialPixelStage`)は

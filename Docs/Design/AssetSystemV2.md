@@ -25,6 +25,11 @@
    小さなメタデータとして payload を開かずに読める。重い bulk は不変チャンクとして別置。
 3. **wire に焼かれるものは永続 ID のみ** — 型は TypeId、フィールドは FieldId、参照は AssetId+SubId。
    言語の型名・プロパティ名・path を wire に入れない(rename 耐性)。
+   > **実装との差(2026-10-08 追記)**: source(ZTFS v2)は**フィールド名をキー**に書き、改名は alias(`ZNPROPERTY(Alias = 旧名)` /
+   > `[ZnPropertyAlias]`)で読む。未知フィールドは保持せず警告付きで捨てる(`FieldTaggedSerializer`・C++ `FieldTaggedReader`)。
+   > FieldId(`ZNPROPERTY(Field = N)`)が残っているのは product(ZPRB)の宣言とレイアウトの版のハッシュ入力だけで、**廃止予定**
+   > (ユーザー方針)。Prefab の上書きのパスも名前(`FieldPath`。alias は保存時に現行名へ揃える)。本節の FieldId の記述は当初の計画で、
+   > 現行の真実ではない。
 4. **source は編集可搬性、product は実行速度** — 同じ schema から用途別 codec を生成する。
    source = タグ付き(未知フィールド保持・migration 可)、product = relocatable blob(reflection 不要)。
 5. **派生物は常に再構築可能** — cooked / index / キャッシュはいつでも捨てて作り直せる。
@@ -186,6 +191,7 @@ RefKind はアノテーションで指定しない(**型 = 意味**)。所有す
 ```
 
 - FieldId の一意性・tombstone は生成時に検証(重複・再利用はビルドエラー)。
+  (当初の計画。現行の source codec は名前キー + alias・未知フィールドは破棄。§0 原則 3 の追記を参照。)
 - 型の同定は現行 TypeId(明示 wire ID)を継続。`std::any::type_name` 型の言語依存名は使わない(Bevy P 課題)。
 
 ### migration 筋肉を初日から作る(fixture corpus 規律)

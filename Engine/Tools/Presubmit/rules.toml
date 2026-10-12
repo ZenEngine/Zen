@@ -1,0 +1,315 @@
+# Presubmit の規則表(設計: Docs/Design/Presubmit.md)。
+#
+# - 規則は差分の追加行だけに当たる(既存の負債では落ちない)。
+# - 各規則は hit(当たるべき例)と miss(当たってはいけない例)を持つ。presubmit は起動のたびに全例を検証し、
+#   合わなければツールエラー(終了コード 2)。規則を足す・直すときは例も足す。
+# - view: raw = 生の行 / code = コメントと文字列を除く / code_strings = コメントだけ除く / comments = コメントだけ
+# - 抑止: 同じ行か直前の行のコメントに `presubmit-allow(<規則ID>): <理由>`。理由が空・ID が不明なら違反。
+# - AGENTS.md の規約を足したら、機械で拾えるものはここにも足す。ここに無い規約(nonuniform 等)はレビュー・GBV の担当。
+#
+# 保証範囲の外(機械では拾えない。規約の適用範囲は狭めない):
+# - PowerShell 5.1 の Get-Content/Set-Content によるソース書き換え(AGENTS.md §6)のうち、両側に -Encoding を付けたもの・
+#   その場のコマンドで正しい UTF-8 のまま化けたもの。
+# - 一覧に無い Win32 の A 版 API、2 行に分かれた EditorTabWindow.Find(..) → .Document。
+
+[settings]
+exclude = [
+    "Engine/Thirdparty/**",
+    "Engine/Tools/Sharpmake/**",
+    "Engine/Sources/Editor/Avalonia.Controls.TreeDataGrid/**",
+    "**/*.generated.*",
+    "Engine/binaries/**",
+    "Engine/Intermediate/**",
+    "Saved/**",
+    ".codex-build/**",
+    # 規則の例(違反の見本)を中身に持つので、自分自身は検査しない。
+    "Engine/Tools/Presubmit/rules.toml",
+    "Engine/Tools/Presubmit/test_presubmit.py",
+]
+text_extensions = [
+    ".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl", ".ixx", ".slang", ".hlsl",
+    ".cs", ".xaml", ".axaml", ".csproj", ".props", ".targets",
+    ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".sh", ".py",
+    ".toml", ".json", ".yml", ".yaml", ".md", ".txt",
+]
+
+# ---- C++(自前の C++ 全部: Docs/Design/Presubmit.md §4.5)-------------------------------------------------------------
+
+[[rule]]
+id = "cpp-no-plain-int"
+message = "素の int / short / long / unsigned を使わない。int32_t / uint32_t / int64_t などサイズ付きの型にする(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**"]
+exclude = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\b(?:int|short)\b|\blong\b(?!\s+double\b)|\b(?:unsigned|signed)\b(?!\s+char\b)'
+hit = [
+    "int count = 0;",
+    "for (int i = 0; i < n; ++i)",
+    "std::atomic<unsigned long long> sites;",
+    "short s;",
+    "unsigned x = 1;",
+    "long y;",
+]
+miss = [
+    "int32_t count = 0;",
+    "uint64_t hash = 0;",
+    "// int はやめる",
+    'Log(u8"int");',
+    "long double precise = 0;",
+    "static_cast<unsigned char>(c);",
+    "int32_t WINAPI f(int x); // presubmit-allow(cpp-no-plain-int): Win32 コールバックの署名",
+]
+
+[[rule]]
+id = "cpp-no-std-function"
+message = "std::function を使わない(heap)。InplaceFunction<Sig, Cap> か TDelegate にする。テストの一時引数だけは理由付きで抑止(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Samples/**"]
+exclude = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\bstd::function\b'
+hit = ["std::function<void()> callback;", "void Run(std::function<void(int32_t)> fn);"]
+miss = [
+    "InplaceFunction<void(), 32> callback;",
+    "// std::function は使わない",
+    'Log(u8"std::function");',
+    "RunAll(std::function<void()>([] {})); // presubmit-allow(cpp-no-std-function): テストの一時引数",
+]
+
+[[rule]]
+id = "cpp-no-std-clock"
+message = "std::chrono の時計を使わない。経過時間は PlatformInstant + Duration、壁時計は zen::DateTime(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**"]
+exclude = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\b(?:steady|system|high_resolution)_clock\b'
+hit = [
+    "auto t = std::chrono::steady_clock::now();",
+    "using Clock = std::chrono::high_resolution_clock;",
+    "const auto now = system_clock::now();",
+]
+miss = ["const PlatformInstant start = PlatformInstant::Now();", "// steady_clock は使わない"]
+
+[[rule]]
+id = "cpp-no-stderr-direct"
+message = "stderr へは PlatformMisc::WriteToStdErr で書く(コンソールでは UTF-16 で書くので化けない)(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**"]
+exclude = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\bstderr\b|\bstd::(?:cerr|clog)\b'
+hit = ['std::fprintf(stderr, "x\n");', "std::cerr << value;", "    stderr,"]
+miss = ['PlatformMisc::WriteToStdErr(u8"x");', "// stderr に出す", 'Log(u8"stderr");']
+
+[[rule]]
+id = "cpp-no-win32-a-api"
+message = "Win32 は W 版を使う(A 版は日本語が化ける)(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**"]
+exclude = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\b(?:CreateFileA|CreateFile2A|LoadLibraryA|LoadLibraryExA|GetModuleFileNameA|GetModuleHandleA|GetModuleHandleExA|MessageBoxA|OutputDebugStringA|CreateProcessA|GetEnvironmentVariableA|SetEnvironmentVariableA|FindFirstFileA|FindFirstFileExA|FindNextFileA|GetFileAttributesA|GetFileAttributesExA|CreateDirectoryA|RemoveDirectoryA|DeleteFileA|MoveFileA|MoveFileExA|CopyFileA|GetTempPathA|GetTempFileNameA|GetFullPathNameA|GetCurrentDirectoryA|SetCurrentDirectoryA|RegOpenKeyExA|RegQueryValueExA|RegGetValueA|ShellExecuteA|ShellExecuteExA|FormatMessageA|GetCommandLineA|CreateWindowExA|RegisterClassExA|DefWindowProcA|SetWindowTextA|CreateEventA|CreateMutexA|CreateSemaphoreA|CreateFileMappingA|OpenFileMappingA|GetComputerNameA|GetUserNameA)\s*\('
+hit = ['HMODULE module = LoadLibraryA("x.dll");', "::OutputDebugStringA(text);"]
+miss = ["LoadLibraryW(path);", "GetProcAddress(module, name);", "// CreateFileA は使わない"]
+
+# ---- C++ / Slang ------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "no-local-pi"
+message = "円周率・角度変換をローカル定義しない。C++ は zen::Math(MathUtility.h)、Slang は ZnShaders の Core.Math を使う(AGENTS.md §3/§4)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl", ".slang", ".hlsl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Shaders/**", "Engine/Tools/**", "Samples/**"]
+exclude = [
+    "Engine/Sources/Editor/**",
+    "Engine/Sources/Core/Public/ZnCore/Math/MathUtility.h",
+    "Engine/Shaders/Private/ZnShaders/Core/Math.slang",
+]
+view = "code"
+pattern = '3\.14159|\bM_PI\b|\b(?:k?PI|kPi|Pi|PI_F|TWO_PI|TwoPi|kTwoPi|HALF_PI|HalfPi|kHalfPi|INV_PI|InvPi|kInvPi)\s*(?:=(?!=)|\{)|#\s*define\s+(?:k?PI|Pi|TWO_PI|HALF_PI|INV_PI)\b'
+hit = [
+    "static const float PI = 3.14159265f;",
+    "constexpr float kPi{3.1415926f};",
+    "#define PI 3.14",
+    "const float a = x * M_PI;",
+    "static const float TWO_PI = 6.2831853;",
+]
+miss = [
+    "const float a = zen::Math::Pi * 2.0f;",
+    "float angle = PI * 0.5;",
+    "if (PI == x) {}",
+    "// PI = 3.14159 をローカル定義しない",
+]
+
+# ---- 環境由来の固定パス(コード・スクリプト・CI・テスト。コメントは見ない)-------------------------------------------------
+
+[[rule]]
+id = "no-env-fixed-path"
+message = "環境由来の固定パスを書かない。リポジトリ相対・exe 相対・環境変数・vswhere 等の探索で引く(AGENTS.md §7)"
+extensions = [
+    ".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl", ".slang", ".hlsl", ".cs",
+    ".ps1", ".psm1", ".bat", ".cmd", ".py", ".sh", ".yml", ".yaml", ".json", ".toml",
+    ".csproj", ".props", ".targets",
+]
+# テストの C++ / C# ソースは、パス処理の入力として架空のパス("C:/Zen"、"E:/virtual/...")を大量に使うので
+# 下の no-env-fixed-path-test-source(マシン固有の場所だけ)で見る。テストのスクリプト(.ps1 / .bat)はここで見る。
+exclude = [
+    "**/*Tests/**/*.h", "**/*Tests/**/*.hpp", "**/*Tests/**/*.cpp", "**/*Tests/**/*.inl", "**/*Tests/**/*.cs",
+]
+view = "code_strings"
+pattern = '(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\(?!")|/)|Program Files|\bAppData\b|\\Users\\|/Users/'
+hit = [
+    'const char8_t* path = u8"E:\\Zen\\file";',
+    'auto path = "D:/Work/Zen/file";',
+    { text = '$tool = "C:\Program Files\Foo\foo.exe"', ext = ".ps1" },
+    { text = 'set "OUT=%USERPROFILE%\AppData\Local\Zen"', ext = ".bat" },
+    { text = 'var p = @"C:\Users\someone\x.txt";', ext = ".cs" },
+]
+miss = [
+    { text = '$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"', ext = ".ps1" },
+    { text = '& "$PSScriptRoot\Engine\binaries\tools\Sharpmake.Application.exe"', ext = ".ps1" },
+    { text = "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots'", ext = ".ps1" },
+    { text = "# 例: E:\\Zen を決め打ちしない", ext = ".ps1" },
+    'Paths::ConvertToAbsolutePath(u8"Saved/Logs");',
+    '// 例: E:\Zen は決め打ちしない',
+    'Download(u8"https://example.com/a.zip");',
+    { text = '[Option("select", Description = "prefix (e.g. \"L:\" or \"S:\")")]', ext = ".cs" },
+    'EXPECT_EQ(PathOps::Normalize(u8"C:\\Zen\\Engine"), x); // presubmit-allow(no-env-fixed-path): パス正規化そのもののテスト入力',
+]
+
+[[rule]]
+id = "no-env-fixed-path-test-source"
+message = "テストでもマシン固有の場所(Program Files・AppData・ユーザーのホーム)を決め打ちしない(AGENTS.md §7)"
+extensions = [".h", ".hpp", ".cpp", ".inl", ".cs"]
+paths = ["**/*Tests/**"]
+view = "code_strings"
+pattern = 'Program Files|\bAppData\b|\\Users\\|/Users/'
+hit = [
+    'auto dir = u8"C:/Users/someone/AppData/Local/Zen";',
+    { text = 'var exe = @"C:\Program Files\Foo\foo.exe";', ext = ".cs" },
+]
+miss = [
+    'EXPECT_EQ(PathOps::Parent(u8"C:/Zen/Engine/Saved"), u8"C:/Zen/Engine");',
+    { text = 'const string path = "E:/virtual/Effects/W.slang";', ext = ".cs" },
+]
+
+[[rule]]
+id = "no-env-fixed-path-msys"
+message = "MSYS 形式のドライブ固定パス(/c/... など)を書かない(AGENTS.md §7)"
+extensions = [".sh"]
+view = "code_strings"
+pattern = '(?<![\w.~/-])/[a-zA-Z]/(?=[\w ])'
+hit = ["cd /e/Zen", 'TOOL="/c/Program Files/x"']
+miss = ['cd "$(dirname "$0")/../Engine"', "ls ./a/b", "# cd /e/Zen はしない"]
+
+# ---- 独自の環境変数(AGENTS.md §7)。OS / サードパーティが決めた変数は理由付きで抑止する ----------------------------------------
+
+[[rule]]
+id = "no-custom-env-var"
+message = "環境変数で挙動や場所を切り替えない。コマンドライン引数・CVar・設定ファイル・exe 相対の探索にする。OS / サードパーティの変数は presubmit-allow(no-custom-env-var): <理由>(AGENTS.md §7)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl", ".cs", ".ps1", ".psm1", ".py", ".bat", ".cmd"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**", "*.ps1", "*.bat"]
+view = "code_strings"
+pattern = '\b(?:GetEnvironmentVariable[AW]?|SetEnvironmentVariable[AW]?|ExpandEnvironmentVariables|_?w?getenv(?:_s)?|_w?dupenv_s|_w?putenv(?:_s)?)\s*\(|\.Environment(?:Variables)?\s*\[|\bos\.environ\b|(?i:\benv:ZEN_\w+)|%ZEN_\w+%'
+hit = [
+    'const DWORD length{ ::GetEnvironmentVariableW(L"ZEN_REQUIRE_GPU", value, 8) };',
+    'string? env = Environment.GetEnvironmentVariable("ZEN_ENGINE_TOOLS_DIR");',
+    'Environment.SetEnvironmentVariable(name, value);',
+    'if (std::getenv("ZEN_PLACEMENT_PRINT_GOLDEN") != nullptr)',
+    'if (_dupenv_s(&path, &len, "RIVER_FOAM_DUMP") == 0 && path != nullptr)',
+    'start.Environment[name] = value;',
+    "$env:ZEN_REQUIRE_GPU = '1'",
+    'Remove-Item Env:ZEN_CRASH_DUMP_DIR -ErrorAction SilentlyContinue',
+    'set OUT=%ZEN_ENGINE_DIR%\out',
+    'path = os.environ["ZEN_PYTHON_HOME"]',
+]
+miss = [
+    '& $exe --require-gpu --crash-dump-dir $crashDir',
+    'string? engine = options.EngineDir;',
+    '// 環境変数 ZEN_REQUIRE_GPU は廃止した',
+    '$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"',
+    'const DWORD n{ ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), size) }; // presubmit-allow(no-custom-env-var): OS が決めたユーザーデータの場所',
+    'const EnvironmentSettings settings{};',
+]
+
+# ---- コメントの製品比較(AGENTS.md §7)---------------------------------------------------------------------------------
+
+[[rule]]
+id = "no-product-style-comment"
+message = "コメントに製品比較(〜風・〜相当など)を書かない。機能を直接書く(AGENTS.md §7)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl", ".slang", ".hlsl", ".cs", ".py", ".ps1"]
+view = "comments"
+pattern = '(?:UE[0-9]?|Unreal(?:\s*Engine)?|Unity|Godot|O3DE|Frostbite|CryEngine)\s*[0-9.]*\s*(?:風|ライク|流の|相当|(?i:-?like\b|-?style\b))'
+hit = ["// UE風のアクタモデル", "// Unity-like なコンポーネント", "/* Unreal 相当の挙動 */"]
+miss = ["// Unity build でまとめる", 'Log(u8"UE風");', "// .pak(v1〜v11)を読む"]
+
+# ---- エディタ(C#)------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "cs-no-view-vm-backdoor"
+message = "View から VM を掘り出さない(EditorTabWindow.Find(..).Document は禁止)。DI のサービス / Operations / コマンドを使う(AGENTS.md §5)"
+extensions = [".cs"]
+paths = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = 'EditorTabWindow\.Find\s*\(.*\)\s*\??\.\s*Document\b'
+hit = ['var vm = EditorTabWindow.Find("Tool:X")?.Document as FooViewModel;']
+miss = [
+    'Assert.Same(tab, EditorTabWindow.Find("Tool:X"));',
+    '/// 既存タブの再利用時(<see cref="EditorTabWindow.Find"/>)の Document',
+]
+
+[[rule]]
+id = "cs-observable-property-partial"
+message = "[ObservableProperty] は partial プロパティに付ける(フィールドに付けない)(AGENTS.md §5)"
+kind = "next_decl"
+extensions = [".cs"]
+paths = ["Engine/Sources/Editor/**"]
+view = "code"
+pattern = '\[\s*ObservableProperty\b'
+require_next = '\bpartial\b'
+hit = [
+    "[ObservableProperty]\nprivate string _name;",
+    "[ObservableProperty]\n[NotifyPropertyChangedFor(nameof(Title))]\nprivate int _count;",
+]
+miss = [
+    "[ObservableProperty]\npublic partial string Name { get; set; }",
+    "[ObservableProperty] public partial int Count { get; set; }",
+    "[ObservableProperty]\n\n[NotifyPropertyChangedFor(nameof(Title))]\npublic partial int Count { get; set; }",
+    "[ObservableProperty]\n[Description(\"a\"\n    + \"b\")]\npublic partial int Count { get; set; }",
+    "// [ObservableProperty] はプロパティに付ける",
+]
+
+# ---- PowerShell(AGENTS.md §6)----------------------------------------------------------------------------------------
+
+[[rule]]
+id = "ps-write-encoding"
+message = "Set-Content / Add-Content / Out-File には -Encoding を付ける(5.1 の既定は ANSI = CP932 で日本語が壊れる)(AGENTS.md §6)"
+extensions = [".ps1", ".psm1"]
+view = "code"
+pattern = '\b(?:Set-Content|Add-Content|Out-File)\b'
+unless = '-Encoding\b'
+hit = ["Set-Content -Path $p -Value $text", "$text | Out-File $p"]
+miss = [
+    "Set-Content -Path $p -Value $text -Encoding utf8",
+    "Set-Content -Path $p `\n    -Encoding utf8 -Value $text",
+    "# Set-Content には -Encoding を付ける",
+]
+
+[[rule]]
+id = "ps-read-encoding"
+message = "Get-Content には -Encoding を付ける(5.1 は既定で ANSI = CP932 として読み、UTF-8 のソースを誤読する)(AGENTS.md §6)"
+extensions = [".ps1", ".psm1"]
+view = "code"
+pattern = '\bGet-Content\b'
+unless = '-Encoding\b'
+hit = ["$lines = Get-Content $log", "Get-Content -LiteralPath $p -Raw"]
+miss = ["$lines = Get-Content $log -Encoding UTF8", "# Get-Content には -Encoding を付ける"]
+
+# ---- 文字コード(既知のテキスト拡張子)-------------------------------------------------------------------------------------
+
+[[rule]]
+id = "text-utf8"
+message = "テキストは UTF-8 で保存する(CP932・UTF-16 で保存しない)(AGENTS.md §6)"
+kind = "encoding"
+extensions = "text"

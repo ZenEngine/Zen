@@ -180,3 +180,36 @@ foreach ($headerName in $headers.Keys)
     Write-Host "generated: $outPath"
 }
 Remove-Item $tmp -ErrorAction SilentlyContinue
+
+# Work Graph(SM 6.8 のノードシェーダ)は Slang に組み込みが無いので、HLSL を dxc で直接コンパイルして別ヘッダへ埋め込む。
+# (ファイル, プロファイル, エントリ(lib は無し), 追加引数, 変数名)
+$dxc = Join-Path $dxcDir 'dxc.exe'
+if (-not (Test-Path -LiteralPath $dxc)) { throw "dxc.exe が見つかりません: $dxcDir" }
+$dxcEntries = @(
+    @{ File = 'WorkGraph.hlsl'; Profile = 'lib_6_8'; Entry = '';       Args = @('-D', 'ZEN_WORK_GRAPH_LIB'); Var = 'g_WorkGraphLib' },
+    @{ File = 'WorkGraph.hlsl'; Profile = 'cs_6_6';  Entry = 'CsFlat'; Args = @();                            Var = 'g_CsWorkGraphFlat' }
+)
+$sb = New-Object System.Text.StringBuilder
+[void]$sb.Append("// このファイルはCompileShaders.ps1によって自動生成されています。手で編集しないでください。`r`n#pragma once`r`n#include <cstdint>`r`n`r`nnamespace zen::test::shaders`r`n{`r`n")
+foreach ($e in $dxcEntries)
+{
+    $inputPath = Join-Path $shaderDir $e.File
+    $dxcArgs = @('-T', $e.Profile, '-O3', '-Fo', $tmp) + $e.Args
+    if ($e.Entry -ne '') { $dxcArgs += @('-E', $e.Entry) }
+    & $dxc @dxcArgs $inputPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "dxc failed: $($e.File):$($e.Profile)" }
+    $bytes = [System.IO.File]::ReadAllBytes($tmp)
+    [void]$sb.Append("`tinline constexpr uint8_t $($e.Var)[] = {`r`n")
+    for ($i = 0; $i -lt $bytes.Length; $i += 16)
+    {
+        $slice = $bytes[$i..([Math]::Min($i + 15, $bytes.Length - 1))]
+        [void]$sb.Append("`t`t" + (($slice | ForEach-Object { "0x{0:x2}" -f $_ }) -join ', ') + ",`r`n")
+    }
+    [void]$sb.Append("`t};`r`n`r`n")
+    Write-Host "compiled(dxc): $($e.File):$($e.Profile) -> $($bytes.Length) bytes"
+}
+[void]$sb.Append("}`r`n")
+$outPath = Join-Path $genDir 'WorkGraphShaders.h'
+[System.IO.File]::WriteAllText($outPath, $sb.ToString(), $utf8NoBom)
+Write-Host "generated: $outPath"
+Remove-Item $tmp -ErrorAction SilentlyContinue

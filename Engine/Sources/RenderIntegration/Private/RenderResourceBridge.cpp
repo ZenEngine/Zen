@@ -486,6 +486,13 @@ namespace zen
 		_materials->MarkDynamicInstancesUsingTexture(texture);
 	}
 
+	void RenderResourceBridge::EvictUnloaded(const Guid& guid)
+	{
+		(void)_renderMeshes.Invalidate(guid);
+		_renderTextures.Invalidate(guid);
+		_materials->Evict(guid);
+	}
+
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)
 	{
 		_renderTextures.Supersede(guid); // 新しい世代が表示できるまで旧世代で描く(再ロードで既定値に戻さない)

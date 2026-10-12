@@ -192,7 +192,6 @@ namespace zen::test
 
 			(void)system.GetOrCreateViewportPipeline(1);
 			PostProcessSnapshot postProcess{};
-			postProcess.Reset();
 			ASSERT_TRUE(postProcess.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.mode = ExposureMode::Manual; }));
 
 			const auto renderImage = [&](const MeshMaterialBinding& binding)

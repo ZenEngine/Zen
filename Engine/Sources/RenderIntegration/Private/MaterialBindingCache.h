@@ -53,6 +53,12 @@ namespace zen
 		* 既定のマテリアル/既定値へ一時的に落とさない。旧い結線が焼き込んだテクスチャの世代も保持する)。
 		*/
 		bool Invalidate(const Guid& guid);
+		/**
+		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの破棄: 結線・旧い組(superseded)・動的の写しを全部捨て、
+		* テクスチャの保持も返す(Invalidate と違い、次の結線を待つ旧い組を残さない = 解放を妨げない)。
+		* 材質の定数ブロック(MaterialSystem)は追記のみで返せない(既知の残り。Docs/Design/WorldPartition.md §15)。
+		*/
+		void Evict(const Guid& guid);
 
 		/**
 		* サンプラ設定(r.Material.MaxAnisotropy 等)が前回の呼び出し以降に変わっていたら、全結線を破棄して
@@ -124,6 +130,13 @@ namespace zen
 			bool complete{ true };
 			std::vector<RenderAssetKey> heldTextures{};
 		};
+		/** 材質ごとに最後に登録した定数ブロック(Evict で MaterialSystem へ返す。ホットリロードの旧いブロックは返さない)。 */
+		struct ParamBlock final
+		{
+			uint32_t offset{ 0 };
+			uint32_t size{ 0 };
+		};
+		std::unordered_map<Guid, ParamBlock> _paramBlocks{};
 		/** 旧い組(Invalidate 時点で完全だった結線)。新しい結線が完全になるまで代わりに返す。 */
 		struct SupersededBinding final
 		{

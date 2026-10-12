@@ -12,6 +12,9 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnAsset/AssetFile.h>
 #include <gtest/gtest.h>
+
+#include <array>
+#include <vector>
 #include <filesystem>
 #include <ZenTesting/TempDirectory.h>
 
@@ -351,6 +354,39 @@ namespace zen
 		world.Subsystems().Deinitialize();
 	}
 
+	/**
+	* 標準の歩行(C# の Character.StepStandardWalking と同じ式)をテストの中で固定ステップの前に回す。
+	* エンジンは移動のロジックを持たない(CharacterPhysics.md §2)ので、C# の無いテストはこれで駆動する。
+	*/
+	struct TestWalker final
+	{
+		Vector3f move{ 0.0f, 0.0f, 0.0f };
+		float pendingJump{ 0.0f };
+	};
+
+	void InstallTestWalker(WorldPhysicsAttachment& physics, const EntityHandle id, TestWalker& walker)
+	{
+		physics.SetPreStepCallback([&physics, id, &walker](const float dt)
+			{
+				WorldPhysicsAttachment::CharacterState state{};
+				if (!physics.TryGetCharacterState(id, state))
+				{
+					return;
+				}
+				float vertical{ state.velocity.GetY() };
+				if (state.groundState == PhysicsGroundState::OnGround)
+				{
+					vertical = walker.pendingJump > 0.0f ? walker.pendingJump : 0.0f;
+				}
+				else
+				{
+					vertical += physics.Physics().Gravity().GetY() * dt;
+				}
+				walker.pendingJump = 0.0f;
+				(void)physics.SetCharacterVelocity(id, Vector3f{ walker.move.GetX(), vertical, walker.move.GetZ() });
+			});
+	}
+
 	TEST(WorldPhysicsAttachmentTest, CharacterWalksJumpsAndWritesBackTransform)
 	{
 		World world{};
@@ -371,10 +407,12 @@ namespace zen
 			world.NotifyEntityReady(player);
 		}
 		EXPECT_EQ(physics.CharacterCount(), 1u);
+		TestWalker walker{};
+		InstallTestWalker(physics, player, walker);
 
 		// 着地 → 前進 1 秒(2 m/s)。
 		for (int i = 0; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
-		ASSERT_TRUE(physics.SetCharacterMoveVelocity(player, Vector3f{ 2.0f, 0.0f, 0.0f }));
+		walker.move = Vector3f{ 2.0f, 0.0f, 0.0f };
 		for (int i = 0; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
 
 		const TransformComponent* transform{
@@ -386,8 +424,8 @@ namespace zen
 		EXPECT_EQ(ground, PhysicsGroundState::OnGround);
 
 		// ジャンプ → 空中 → 着地。
-		ASSERT_TRUE(physics.SetCharacterMoveVelocity(player, Vector3f{ 0.0f, 0.0f, 0.0f }));
-		ASSERT_TRUE(physics.RequestCharacterJump(player, 5.0f));
+		walker.move = Vector3f{ 0.0f, 0.0f, 0.0f };
+		walker.pendingJump = 5.0f;
 		for (int i = 0; i < 10; ++i) { physics.Step(1.0f / 60.0f); }
 		ASSERT_TRUE(physics.TryGetCharacterGroundState(player, ground));
 		EXPECT_EQ(ground, PhysicsGroundState::InAir);
@@ -403,6 +441,149 @@ namespace zen
 		EXPECT_EQ(physics.CharacterCount(), 0u);
 
 		world.Subsystems().Deinitialize();
+	}
+
+	namespace
+	{
+		/** 途中の ASSERT で抜けても World のサブシステムを必ず畳む(畳まずに抜けると World の破棄の検査で落ち、失敗の報告が埋もれる)。 */
+		struct SubsystemScope final
+		{
+			World& world;
+			~SubsystemScope() { world.Subsystems().Deinitialize(); }
+		};
+
+		/** 床(上面 y = 0)とキャラクター(中心 y = spawnY)を置く。 */
+		EntityHandle SpawnCharacterOnFloor(World& world, const float spawnY = 1.0f, const float x = 0.0f)
+		{
+			const EntityHandle player{ world.CreateEntity("Player") };
+			Entity* entity{ world.GetEntity(player) };
+			auto* transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ x, spawnY, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			entity->AddComponent(new CharacterControllerComponent{});
+			world.NotifyEntityReady(player);
+			return player;
+		}
+	}
+
+	/**
+	* エンジンは移動のロジックを持たない: 与えた速度(3 成分)でそのまま解く。接地中でも上向きの速度を消さず、重力も足さない
+	* (バネで斜め上へ打ち出す = 以前は「接地で垂直 0・水平だけ」に作り替えられていた)。
+	*/
+	TEST(WorldPhysicsAttachmentTest, CharacterUsesGivenVelocityAsIs)
+	{
+		World world{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		(void)world.Subsystems().Initialize();
+		const SubsystemScope scope{ world };
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
+		const EntityHandle player{ SpawnCharacterOnFloor(world) };
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f })); // 着地させる
+		for (int32_t i{ 0 }; i < 30; ++i) { physics.Step(1.0f / 60.0f); }
+		WorldPhysicsAttachment::CharacterState start{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, start));
+		ASSERT_EQ(start.groundState, PhysicsGroundState::OnGround);
+		EXPECT_NEAR(start.groundNormal.GetY(), 1.0f, 1e-3f);
+		EXPECT_NEAR(start.groundVelocity.GetX(), 0.0f, 1e-5f) << "静止した床の速度は 0";
+
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 3.0f, 6.0f, 0.0f })); // バネ: 斜め上
+		for (int32_t i{ 0 }; i < 30; ++i) { physics.Step(1.0f / 60.0f); } // 0.5 秒
+		WorldPhysicsAttachment::CharacterState after{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, after));
+		EXPECT_NEAR(after.position.GetX() - start.position.GetX(), 1.5f, 0.02f);
+		EXPECT_NEAR(after.position.GetY() - start.position.GetY(), 3.0f, 0.05f) << "上向きの速度が消された / 重力が足された";
+		EXPECT_EQ(after.groundState, PhysicsGroundState::InAir);
+	}
+
+	/** 状態を保存して復元すると、同じ入力から同じ結果に戻る(決定的な再実行の口。CharacterPhysics.md §3)。 */
+	TEST(WorldPhysicsAttachmentTest, CharacterSaveRestoreReplaysIdentically)
+	{
+		World world{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		(void)world.Subsystems().Initialize();
+		const SubsystemScope scope{ world };
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
+		(void)SpawnBoxEntity(world, Vector3f{ 3.0f, 0.5f, 0.0f }, Vector3f{ 0.5f, 0.5f, 2.0f }, false); // 当たる壁
+		const EntityHandle player{ SpawnCharacterOnFloor(world) };
+		TestWalker walker{};
+		InstallTestWalker(physics, player, walker);
+		for (int32_t i{ 0 }; i < 30; ++i) { physics.Step(1.0f / 60.0f); }
+
+		const std::vector<uint8_t> saved{ physics.SaveCharacterState(player) };
+		ASSERT_FALSE(saved.empty());
+		const auto run = [&]()
+		{
+			walker.move = Vector3f{ 4.0f, 0.0f, 0.5f };
+			walker.pendingJump = 4.0f;
+			for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(1.0f / 60.0f); } // 壁へぶつかりながら跳ぶ
+			WorldPhysicsAttachment::CharacterState state{};
+			EXPECT_TRUE(physics.TryGetCharacterState(player, state));
+			return state;
+		};
+		const WorldPhysicsAttachment::CharacterState first{ run() };
+		ASSERT_TRUE(physics.RestoreCharacterState(player, { saved.data(), saved.size() }));
+		walker = TestWalker{};
+		const WorldPhysicsAttachment::CharacterState second{ run() };
+		EXPECT_EQ(first.position.GetX(), second.position.GetX());
+		EXPECT_EQ(first.position.GetY(), second.position.GetY());
+		EXPECT_EQ(first.position.GetZ(), second.position.GetZ());
+		EXPECT_EQ(first.velocity.GetY(), second.velocity.GetY());
+
+		std::vector<uint8_t> broken{ saved };
+		broken.resize(broken.size() / 2);
+		EXPECT_FALSE(physics.RestoreCharacterState(player, { broken.data(), broken.size() })) << "壊れた保存を受け入れた";
+		std::vector<uint8_t> extra{ saved };
+		extra.push_back(0x7F);
+		EXPECT_FALSE(physics.RestoreCharacterState(player, { extra.data(), extra.size() })) << "余りのある保存を受け入れた";
+	}
+
+	/** 2 体を同じ入力で 2 回(別の World で)回すと、結果がビット一致する(更新の順が Entity の順で決まる)。 */
+	TEST(WorldPhysicsAttachmentTest, CharactersAreDeterministicAcrossRuns)
+	{
+		const auto runOnce = []()
+		{
+			World world{};
+			world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+			(void)world.Subsystems().Initialize();
+			const SubsystemScope scope{ world };
+			WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+			(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
+			const EntityHandle a{ SpawnCharacterOnFloor(world, 1.0f, 0.0f) };
+			const EntityHandle b{ SpawnCharacterOnFloor(world, 1.0f, 1.0f) }; // 押し合う距離
+			for (int32_t i{ 0 }; i < 90; ++i)
+			{
+				(void)physics.SetCharacterVelocity(a, Vector3f{ 2.0f, -1.0f, 0.0f });
+				(void)physics.SetCharacterVelocity(b, Vector3f{ -2.0f, -1.0f, 0.3f });
+				physics.Step(1.0f / 60.0f);
+			}
+			WorldPhysicsAttachment::CharacterState sa{};
+			WorldPhysicsAttachment::CharacterState sb{};
+			EXPECT_TRUE(physics.TryGetCharacterState(a, sa));
+			EXPECT_TRUE(physics.TryGetCharacterState(b, sb));
+				return std::array<float, 6>{ sa.position.GetX(), sa.position.GetY(), sa.position.GetZ(), sb.position.GetX(), sb.position.GetY(),
+				sb.position.GetZ() };
+		};
+		EXPECT_EQ(runOnce(), runOnce());
+	}
+
+	/** 瞬間移動は位置と Entity の Transform をその場で移す(次のステップを待たない)。 */
+	TEST(WorldPhysicsAttachmentTest, CharacterTeleportMovesImmediately)
+	{
+		World world{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		(void)world.Subsystems().Initialize();
+		const SubsystemScope scope{ world };
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		const EntityHandle player{ SpawnCharacterOnFloor(world) };
+		ASSERT_TRUE(physics.TeleportCharacter(player, Vector3f{ 10.0f, 5.0f, -3.0f }));
+		WorldPhysicsAttachment::CharacterState state{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, state));
+		EXPECT_FLOAT_EQ(state.position.GetX(), 10.0f);
+		const TransformComponent* transform{ world.GetEntity(player)->FindComponentByType<TransformComponent>() };
+		EXPECT_FLOAT_EQ(transform->GetLocalTranslation().GetZ(), -3.0f);
+		EXPECT_FALSE(physics.TeleportCharacter(EntityHandle{}, Vector3f{}));
 	}
 
 	TEST(WorldPhysicsAttachmentTest, RaycastHitsBoundEntity)

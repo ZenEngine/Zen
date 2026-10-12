@@ -16,6 +16,7 @@
 #include <ZnCore/Reflection/TypeInfo.h> // ZEN_REFLECT_BODY(WorldSubsystem の型キー=TypeInfo)
 
 #include <ZnCore/Functional/InplaceFunction.h>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -147,19 +148,36 @@ namespace zen
 		*/
 		void SetPreStepCallback(InplaceFunction<void(float)> callback) { _onPreStep = std::move(callback); }
 
-		//--- キャラクター(CharacterControllerComponent で結線されたエンティティ)の操作。
-		//    **意図して最小**: 水平の希望速度 + ジャンプ + 接地状態の読み出しだけ。移動モードの
-		//    ステートマシン・入力解釈をここへ足すと UE CMC の神クラス化を再演する(境界の詳細は
-		//    ZnPhysics/PhysicsCharacter.h)。それらはゲームプレイ層(C#)の責務。 ---
+		//--- キャラクター(CharacterControllerComponent で結線されたエンティティ)の操作(Docs/Design/CharacterPhysics.md)。
+		//    **この層は移動のロジックを持たない**: ゲーム(C# の固定ステップ)が決めた速度で 1 ステップ解くだけ。
+		//    重力の積分・接地・ジャンプ・移動モードはゲーム層(標準の歩行は C# の Character が持つ)。 ---
 
-		/** 水平の希望速度(ワールド m/s。Y 成分は無視)。次の固定ステップから効く。未結線 = false。 */
-		bool SetCharacterMoveVelocity(EntityHandle id, const Vector3f& horizontalVelocity);
+		/**
+		* そのキャラクターを解く速度(ワールド m/s。3 成分とも)。次の固定ステップから効き、次に設定するまで保たれる
+		* (重力は掛からない = 掛けるのはゲーム)。未結線 = false。
+		*/
+		bool SetCharacterVelocity(EntityHandle id, const Vector3f& velocity);
 
-		/** 接地していれば次の固定ステップで上向き初速 jumpSpeed を与える。未結線 = false。 */
-		bool RequestCharacterJump(EntityHandle id, float jumpSpeed);
+		/** キャラクターの今の状態(前の固定ステップの結果)。 */
+		struct CharacterState final
+		{
+			Vector3f position{ 0.0f, 0.0f, 0.0f };       // カプセル中心
+			Vector3f velocity{ 0.0f, 0.0f, 0.0f };       // ソルバが補正した実効速度
+			PhysicsGroundState groundState{ PhysicsGroundState::InAir };
+			Vector3f groundNormal{ 0.0f, 1.0f, 0.0f };
+			Vector3f groundVelocity{ 0.0f, 0.0f, 0.0f }; // 動く足場の速度
+		};
+		bool TryGetCharacterState(EntityHandle id, CharacterState& outState) const;
 
 		/** キャラクターの接地状態(未結線 = false)。 */
 		bool TryGetCharacterGroundState(EntityHandle id, PhysicsGroundState& outState) const;
+
+		/** 瞬間移動(位置だけ。速度はそのまま)。Entity の Transform もその場で書き換える。未結線 = false。 */
+		bool TeleportCharacter(EntityHandle id, const Vector3f& position);
+
+		/** キャラクターの状態の保存と復元(PhysicsCharacter::SaveState。決定的な再実行の口)。 */
+		[[nodiscard]] std::vector<uint8_t> SaveCharacterState(EntityHandle id) const;
+		bool RestoreCharacterState(EntityHandle id, Span<const uint8_t> bytes);
 
 		/**
 		* 剛体 → 結線元の Entity(レイキャストのヒットをゲームプレイへ返す口。CollisionChannels.md)。
@@ -203,13 +221,12 @@ namespace zen
 		struct CharacterBinding final
 		{
 			std::unique_ptr<PhysicsCharacter> character{};
-			Vector3f moveVelocity{ 0.0f, 0.0f, 0.0f }; // 水平の希望速度(毎ステップ適用・保持)
-			float pendingJumpSpeed{ 0.0f };            // 次ステップで消費(接地時のみ)
+			Vector3f velocity{ 0.0f, 0.0f, 0.0f }; // ゲームが決めた速度(毎ステップ適用・次の設定まで保持)
 		};
 
 		/**
-		* キャラクターの 1 固定ステップ: 速度合成(水平=希望速度・垂直=重力積分/接地で 0/ジャンプ)
-		* → collide & slide。**この速度合成が本添付の「移動ロジック」の上限**(CMC 化防止の境界)。
+		* キャラクターの 1 固定ステップ: ゲームが決めた速度で collide & slide を解く(速度の合成はしない)。
+		* 順序は Entity の順(_characters は順序つき)= 同じ入力から同じ結果。
 		*/
 		void UpdateCharacters(float fixedDeltaSeconds);
 
@@ -359,7 +376,7 @@ namespace zen
 		WorldPlacedGenerationAdoption* _placedAdoption{ nullptr };   // 非所有(無ければ null = 正本へ自分で切り替える)
 		PlacedCommitStats _placedCommitStats{};
 		ResourceManager* _resources{ nullptr };
-		std::unordered_map<uint64_t, CharacterBinding> _characters{}; // EntityHandle raw → 仮想キャラクター
+		std::map<uint64_t, CharacterBinding> _characters{}; // EntityHandle raw → 仮想キャラクター(順序つき = 更新の順が決まる)
 		std::unordered_set<uint64_t> _pendingMeshBindings{};          // メッシュロード/形状構築待ちの結線
 		std::unordered_map<uint64_t, std::vector<PhysicsShapeKey>> _pendingShapeKeys{}; // 形状構築待ちで参照を握っている key 群
 		std::unordered_set<uint64_t> _pendingTerrainBindings{};       // ResTerrain ロード待ちの地形結線

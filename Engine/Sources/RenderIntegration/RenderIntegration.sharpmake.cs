@@ -32,6 +32,7 @@ namespace Zen
             // RenderScene/MeshHandle 等(Renderer)を公開ヘッダに出す → 両方 public。
             conf.AddPublicDependency<EngineProject>(target);
             conf.AddPublicDependency<RendererProject>(target);
+            conf.AddPublicDependency<WorldPartitionProject>(target); // 静的ジオメトリの受け手(IStaticGeometrySink)
             conf.AddPrivateDependency<CoreProject>(target);
             // ブリッジが RenderMeshData(cooked CPU payload)を RenderMeshSystem へ渡して GPU 化する(.cpp のみ)。
             conf.AddPrivateDependency<MeshCookProject>(target);

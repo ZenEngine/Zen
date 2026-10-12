@@ -6,8 +6,22 @@
       "properties": {
         "_spacing": 10.0,
         "_layoutParams": {
-          "margin": { "left": 32.0, "top": 32.0, "right": 32.0, "bottom": 32.0 },
-          "anchors": { "min": { "_x": 0.0, "_y": 0.0 }, "max": { "_x": 0.0, "_y": 0.0 } }
+          "margin": {
+            "left": 32.0,
+            "top": 32.0,
+            "right": 32.0,
+            "bottom": 32.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "max": {
+              "_x": 0.0,
+              "_y": 0.0
+            }
+          }
         }
       },
       "children": [
@@ -15,31 +29,67 @@
           "type": "UiTextBlock",
           "properties": {
             "_text": "ホットリロードで差し替え済み",
-            "_font": { "size": 34.0 },
-            "_color": { "r": 0.55, "g": 1.0, "b": 0.75, "a": 1.0 }
+            "_font": {
+              "size": 34.0
+            },
+            "_color": {
+              "_r": 0.26327340845612224,
+              "_g": 1.0,
+              "_b": 0.5225215539683921,
+              "_a": 1.0
+            }
           }
         },
         {
           "type": "UiProgressBar",
           "properties": {
-            "_preferredSize": { "_x": 340.0, "_y": 20.0 },
+            "_preferredSize": {
+              "_x": 340.0,
+              "_y": 20.0
+            },
             "_cornerRadius": 8.0,
-            "_fillColor": { "r": 0.95, "g": 0.4, "b": 0.35, "a": 1.0 },
-            "_backgroundColor": { "r": 0.05, "g": 0.05, "b": 0.08, "a": 0.9 }
+            "_fillColor": {
+              "_r": 0.8900054069935289,
+              "_g": 0.13286832155381798,
+              "_b": 0.10048150993772331,
+              "_a": 1.0
+            },
+            "_backgroundColor": {
+              "_r": 0.003935939504088967,
+              "_g": 0.003935939504088967,
+              "_b": 0.007194409291082934,
+              "_a": 0.9
+            }
           }
         },
         {
           "type": "UiButton",
           "properties": {
-            "_preferredSize": { "_x": 220.0, "_y": 48.0 },
+            "_preferredSize": {
+              "_x": 220.0,
+              "_y": 48.0
+            },
             "_cornerRadius": 10.0,
             "_hoverScale": 1.05,
             "_pressedScale": 0.97,
-            "_normalColor": { "r": 0.18, "g": 0.30, "b": 0.42, "a": 0.95 },
+            "_normalColor": {
+              "_r": 0.027211780951381357,
+              "_g": 0.07323895587840543,
+              "_b": 0.147318999244498,
+              "_a": 0.95
+            },
             "_shadow": {
               "size": 14.0,
-              "offset": { "_x": 0.0, "_y": 4.0 },
-              "color": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 0.55 }
+              "offset": {
+                "_x": 0.0,
+                "_y": 4.0
+              },
+              "color": {
+                "_r": 0.0,
+                "_g": 0.0,
+                "_b": 0.0,
+                "_a": 0.55
+              }
             }
           },
           "children": [
@@ -47,9 +97,12 @@
               "type": "UiTextBlock",
               "properties": {
                 "_text": "ホットリロード可",
-                "_font": { "size": 20.0 },
+                "_font": {
+                  "size": 20.0
+                },
                 "_layoutParams": {
-                  "anchors": { "min": { "_x": 0.5, "_y": 0.5 }, "max": { "_x": 0.5, "_y": 0.5 } }
+                  "horizontalAlignment": 1,
+                  "verticalAlignment": 1
                 }
               }
             }
@@ -61,11 +114,32 @@
       "type": "UiTextBlock",
       "properties": {
         "_text": "ui.load / ui.hotreload",
-        "_font": { "size": 18.0 },
-        "_color": { "r": 0.7, "g": 0.8, "b": 1.0, "a": 1.0 },
+        "_font": {
+          "size": 18.0
+        },
+        "_color": {
+          "_r": 0.44798841244188325,
+          "_g": 0.6038273388553378,
+          "_b": 1.0,
+          "_a": 1.0
+        },
         "_layoutParams": {
-          "margin": { "left": 24.0, "top": 24.0, "right": 24.0, "bottom": 24.0 },
-          "anchors": { "min": { "_x": 1.0, "_y": 1.0 }, "max": { "_x": 1.0, "_y": 1.0 } }
+          "margin": {
+            "left": 24.0,
+            "top": 24.0,
+            "right": 24.0,
+            "bottom": 24.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 1.0,
+              "_y": 1.0
+            },
+            "max": {
+              "_x": 1.0,
+              "_y": 1.0
+            }
+          }
         }
       }
     }

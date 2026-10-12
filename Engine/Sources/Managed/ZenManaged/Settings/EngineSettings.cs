@@ -105,6 +105,12 @@ internal static class EngineSettingsAppliers
 
     private const int SetByUserSettings = 2;
 
+    /// <summary>メインの窓の大きさの CVar(C++ EngineLoop)。ユーザー設定より強い設定元で立っていれば、窓の大きさ・画面モードはそちらが決める。</summary>
+    private const string WindowSizeCVar = "r.SetRes";
+
+    /// <summary>窓の大きさが r.SetRes(コマンドライン / コンソール)で固定されているか。</summary>
+    private static bool WindowSizeLocked => GetCVarSetBySink(WindowSizeCVar) > SetByUserSettings;
+
     internal static void Register()
     {
         if (_registered)
@@ -114,9 +120,13 @@ internal static class EngineSettingsAppliers
         _registered = true;
         UserSettings.RegisterApplier<DisplaySettings>(ApplyDisplay);
         UserSettings.RegisterApplier<GraphicsSettings>(ApplyGraphics);
+        // 窓の大きさ・画面モードは r.SetRes(コマンドライン / コンソール)で固定できる(自動検証が撮影寸法を固定する口)。
         UserSettings.RegisterLockCheck<DisplaySettings>(static (current, proposed) =>
             (current.VSync != proposed.VSync ? LockedCVar("r.vsync", nameof(DisplaySettings.VSync)) : null)
-            ?? (current.FrameRateLimit != proposed.FrameRateLimit ? LockedCVar("r.MaxFPS", nameof(DisplaySettings.FrameRateLimit)) : null));
+            ?? (current.FrameRateLimit != proposed.FrameRateLimit ? LockedCVar("r.MaxFPS", nameof(DisplaySettings.FrameRateLimit)) : null)
+            ?? (current.Width != proposed.Width ? LockedCVar(WindowSizeCVar, nameof(DisplaySettings.Width)) : null)
+            ?? (current.Height != proposed.Height ? LockedCVar(WindowSizeCVar, nameof(DisplaySettings.Height)) : null)
+            ?? (current.Mode != proposed.Mode ? LockedCVar(WindowSizeCVar, nameof(DisplaySettings.Mode)) : null));
         UserSettings.RegisterLockCheck<GraphicsSettings>(static (current, proposed) =>
             (current.RenderScale != proposed.RenderScale ? LockedCVar("r.RenderScale", nameof(GraphicsSettings.RenderScale)) : null)
             ?? (current.AntiAliasing != proposed.AntiAliasing ? LockedCVar("r.AA", nameof(GraphicsSettings.AntiAliasing)) : null)
@@ -140,7 +150,8 @@ internal static class EngineSettingsAppliers
         }
         SetCVar("r.vsync", s.VSync ? "1" : "0");
         SetCVar("r.MaxFPS", s.FrameRateLimit.ToString(CultureInfo.InvariantCulture));
-        if (_windowCreated)
+        // r.SetRes で固定されているときは窓を動かさない(設定の読み直し settings.reload でも撮影寸法を崩さない)。
+        if (_windowCreated && !WindowSizeLocked)
         {
             _ = SetWindowModeSink(s.Mode, s.Width, s.Height);
         }

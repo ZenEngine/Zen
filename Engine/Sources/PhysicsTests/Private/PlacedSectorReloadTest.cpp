@@ -122,8 +122,13 @@ namespace zen
 		{
 		public:
 			GenerationPrepareState state{ GenerationPrepareState::Ready };
+			uint32_t prepares{ 0 };
 			uint32_t discards{ 0 };
-			[[nodiscard]] GenerationPrepareState PreparePlacedGeneration(EntityHandle, const ResPlacedInstances&) override { return state; }
+			[[nodiscard]] GenerationPrepareState PreparePlacedGeneration(EntityHandle, const ResPlacedInstances&) override
+			{
+				++prepares;
+				return state;
+			}
 			void DiscardPlacedGeneration(EntityHandle) override { ++discards; }
 		};
 
@@ -352,6 +357,39 @@ namespace zen
 		EXPECT_EQ(_physics->PlacedBoundGeneration(_entity), v3);
 		EXPECT_EQ(_adoption->GetStats().rejected, 1u);
 		EXPECT_EQ(_physics->Physics().BodyCount(), bodiesBefore);
+		_adoption->UnregisterConsumer(gate);
+	}
+
+	// 同じ Entity に PlacedInstancesComponent が 2 個: 採用判断は Entity 単位(_requests のキー = entity raw)なので、消費者の
+	// Prepare と採用は最初の個体の分だけ(WorldTypeIndex.md §4.5 / §7-15)。Poll の
+	// `component != owner->FindComponentByType<PlacedInstancesComponent>()` のガードを消すと 2 個目にも Prepare が走って落ちる。
+	TEST_F(PlacedSectorReloadTest, SecondPlacedComponentOnSameEntityIsNotAdoptedSeparately)
+	{
+		Build(2, 2, true);
+		ASSERT_NE(_adoption, nullptr);
+		GateConsumer gate{};
+		_adoption->RegisterConsumer(gate);
+		const uint32_t v1{ _current->Generation() };
+
+		// 2 個目(同じ資産の同じ世代を参照)。物理側も Entity 単位(FindComponentByType)なので Body は増えない。
+		auto* second{ new PlacedInstancesComponent{} };
+		second->SetPlaced(_current);
+		_world->GetEntity(_entity)->AddComponent(second);
+		ASSERT_EQ(_world->ComponentCountOf<PlacedInstancesComponent>(), 2u);
+		_physics->Step(0.0f);
+		EXPECT_EQ(_physics->PlacedBodyCount(), static_cast<size_t>(4u * kPerSector));
+
+		LoadVersion(1, 3.0f); // 新世代(セクタ 1 が変わる)
+		const uint32_t v2{ _current->Generation() };
+		ASSERT_NE(v2, v1);
+		_adoption->Poll();
+		EXPECT_EQ(gate.prepares, 1u) << "Prepare は Entity ごとに 1 回(最初の個体の分だけ)";
+		EXPECT_EQ(_adoption->GetStats().adopted, 1u);
+		EXPECT_EQ(_component->Placed()->Generation(), v2) << "最初の個体は採用された";
+		EXPECT_EQ(second->Placed()->Generation(), v1) << "2 個目は触らない";
+		_adoption->Poll();
+		EXPECT_EQ(gate.prepares, 1u) << "採用済み = 次の Poll で再要求しない(2 個目が居ても)";
+		EXPECT_EQ(_adoption->GetStats().adopted, 1u);
 		_adoption->UnregisterConsumer(gate);
 	}
 }

@@ -4,6 +4,7 @@
 #include "SsrNode.h"
 
 #include "../../Lighting/SsrPass.h"
+#include "ReflectionsNode.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h> // ユニティ再グループで露呈した include 漏れ
@@ -39,6 +40,12 @@ namespace zen
 		// ローカルプローブ→スカイへフォールバックするので、有効化しても絵が破綻しない層構造。
 		// ssrPass == nullptr は enableSsr=false のパイプライン(プレビュー等)。
 		// 正射影ビューは Hi-Z 行進の線形化(near÷depth)・近平面クリップ・厚み判定が透視前提なので積まない。
+		// r.Reflections.Mode が 0 以外なら ReflectionsNode が反射の層を作る(同じフレームに両方は走らせない)。
+		// 実効モードが従来経路へ落ちたとき(未実装のモード・RT 非対応)は ReflectionsNode::UsesLegacySsr が真を返す。
+		if (!ReflectionsNode::UsesLegacySsr(ctx))
+		{
+			return;
+		}
 		if (ssrPass == nullptr || ctx.scene == nullptr || GCVarSsr.Get() == 0
 			|| !ctx.view.Settings().IsShown(ShowFlags::Ssr) || IsOrthographicView(ctx.view))
 		{

@@ -36,7 +36,9 @@ Entity / Component の破棄を「要求」と「実行」に分け、実行を�
 ### 要求から同期点までの状態
 
 **フラグは持たない。対象は完全に生きている。** `GetEntity` で引け、`Roots()` / `FindComponentByType` /
-`ForEachComponent` に出て、観測者への通知も飛んでいない。「死にかけ」を読む側が意識する必要は無い
+`ForEachComponent` に出て、World の型索引(`World::ComponentsOf<T>()`。`WorldTypeIndex.md` D6)にも出続け、
+観測者への通知も飛んでいない。索引から外れるのは即時破棄(`DestroyComponentImmediate` / `DestroyEntityImmediate`)の
+時点で、`FindComponentByType` の可視性と一致する。「死にかけ」を読む側が意識する必要は無い
 (フラグ型=「生きているが死にかけ」の判定がコード全体に散る負債を避けた)。
 
 ### 同期点で起きること
@@ -102,7 +104,11 @@ component は `OnComponentRemoving` → 取り外し → 変更マーク)。
   (`EntityLifecycle.md`。作った直後に触る現行のコードスタイルを保てる)。
   World に mutex を入れる案は採らない(`GetEntity` の読み取り経路がロック対象になる)。
 - **entity 破棄時の component 単位通知**: 既存契約(entity 全体の破棄に含意)を維持。購読者は entity 単位で
-  後始末する。
+  後始末する。World の型索引(`WorldTypeIndex.md` D7)だけは観測者とは別に World 内部で外す(`OnEntityDestroyed` を
+  配った後・`_entities.erase` の直前に、その Entity の全コンポーネントを一覧から除く)。
+- **即時 API の「反復中は呼ばない」(§4)の緩和**: `World::ComponentsOf<T>()` の `ComponentRange` を走査している間も
+  同じ禁止がそのまま適用される。索引は墓石で走査が壊れないように作ってあるが、それは誤って呼ばれたときの被害を
+  限定するだけで許可ではない(`WorldTypeIndex.md` §4.5)。
 - **`ComponentHandle` の廃止**: 遅延破棄はフレーム内の安全、ハンドルはフレーム間の安全で、守る範囲が違う。
   binder は遅延 diff のために「既に無いものを名指せる・再利用されない値」を必要とする。
 

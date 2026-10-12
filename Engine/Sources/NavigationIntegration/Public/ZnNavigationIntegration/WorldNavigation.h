@@ -3,6 +3,7 @@
 #include <ZnNavigation/NavMesh.h>
 #include <ZnNavigation/NavMeshBuilder.h>
 #include <ZnNavigation/NavigationTypes.h>
+#include <ZnEngine/Entity/EntityHandle.h> // TryGetTrackedObstacleBox(テスト用の読み取り口)
 #include <ZnEngine/Entity/WorldSubsystem.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -99,6 +100,19 @@ namespace zen
 		[[nodiscard]] const nav::NavMesh& GetNavMesh(uint32_t agent = kDefaultAgent) const;
 		[[nodiscard]] bool HasNavMesh(uint32_t agent = kDefaultAgent) const noexcept;
 		[[nodiscard]] const NavGeometryStats& GetLastStats() const noexcept { return _lastStats; }
+		/** 追跡中の障害物の箱の数(Entity 単位 = 同じ Entity の 2 個目以降の NavObstacleComponent は数えない。統計/テスト用)。 */
+		[[nodiscard]] size_t TrackedObstacleCount() const noexcept { return _obstacleBoxes.size(); }
+		/** その Entity の追跡中の箱(基準 = 最後に作り直したときの箱。無ければ false。テスト用)。 */
+		[[nodiscard]] bool TryGetTrackedObstacleBox(const EntityHandle id, nav::NavBounds& outBox) const
+		{
+			const auto it{ _obstacleBoxes.find(static_cast<uint64_t>(id)) };
+			if (it == _obstacleBoxes.end())
+			{
+				return false;
+			}
+			outBox = it->second;
+			return true;
+		}
 
 		/** ゲームスレッド用の経路クエリ(その種類のナビメッシュが無ければ status = Failed)。 */
 		[[nodiscard]] nav::NavPath FindPath(const Vector3f& start, const Vector3f& end, uint32_t agent = kDefaultAgent) const;
