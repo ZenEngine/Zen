@@ -198,6 +198,29 @@ Sandbox は git 管理外なので、検証機ではまずスクリプトで作�
 全撮影 `r.AA=0`: この地形レベルは TAA 有効だと同じフレームで 2 回撮っても全画面に ±1 LSB の差(0.2%)が散る(`r.Shadow.Far=0` でも再現 =
 遠景影とは無関係。`r.AA=0` で完全一致。地形ノードの非同期生成のタイミングが TAA 履歴に残る疑い・未確認)。影の検査にアンチエイリアスは要らない。
 
+## 6e. 影の受光面カリングの同値のシナリオ(`shadow-occlusion-equivalence.json`。2026-10-13)
+
+設計 = `ShadowReceiverReprojectionGpuFit.md` §7。受光面の再投影(`r.Shadow.Meshlet.Occlusion 2` = 既定)が遮蔽なし(0)と**同じ影**を描くこと。
+レベル `PL_ShadowReceivers`(と体積霧の測定用 `PL_ShadowReceiversFog`)は生成物(`Engine/Tools/RenderCheck/ShadowReceivers/make_level.py` が
+1m 角のクアッドの glTF を合成して取り込み、海・立てた半透明のガラス(`M_MatBlend` = gltf-feature-tests の資産)・画面外の上空の小板の
+キャスター・不透明の桟橋を置いて cook する)。キャスターは**画面の外**なので、深度にある受光面だけで判定すると「受光面ゼロ」で消え、
+水面とガラスの影が欠ける = 印が効いていることの負例が作れる。キャスターは 0.6m 角の小板(大きい板は `MinHzbTexels 32` の粗い mip の
+保守化で判定されず、印が無くても消えない)。
+
+| 撮影 | 条件 | 役割 |
+|---|---|---|
+| `sponzaOcc0` / `sponzaOcc2` / `sponzaOcc2FineHzb` | Sponza。Occlusion 0 / 2 / 2 + `MinHzbTexels=1` | 不透明だけの場面の同値(GPU フィット SDSM)。FineHzb = 細かい mip まで判定させて厳しく見る |
+| `sponzaCpuFitOcc0` / `sponzaCpuFitOcc2` | `r.Shadow.SDSM.Gpu=0` | CPU フィットの経路 |
+| `sponzaNoShadow` | `r.Shadow=0` | 感度の保証(Sponza の絵に影が効いている) |
+| `receiversOcc0` / `receiversOcc2` / `receiversOcc2FineHzb` / `receiversCpuFitOcc0` / `receiversCpuFitOcc2` | PL_ShadowReceivers | 深度に無い受光面(海の水面・ガラス)の同値 |
+| `receiversAsyncOcc0` / `receiversAsyncOcc2` | `r.VisBuffer.ResolveAsync=0` + `r.Shadow.Meshlet.Async=1` | 影のカリングを async compute で回す構成(既定の ResolveAsync 1 では影はグラフィックス)。印 → 散布のキュー間の待ちを通す |
+| `receiversUnmarked` | `ForwardReceivers=0` | 負例: 印を止めると水面とガラスの影が消える |
+| `glassOcc0` / `glassOcc2` / `glassUnmarked` | `r.Ocean=0` | 半透明のガラスだけ(packet のラスタ単独)の同値と負例 |
+
+検査と 2026-10-13 の実測(1 回目): exact はすべて差分 0。`differs(sponzaOcc0, sponzaNoShadow)` 48.7%、`differs(receiversOcc0, receiversUnmarked)`
+2.5%(下限 0.5%)、`differs(glassOcc0, glassUnmarked)` 1.1%(下限 0.2%)。
+検出力: 負例の 2 つ(印を止める)がそのまま「印が壊れたとき」の検出(exact が落ち、differs が通る)。
+
 ## 7. 採らないもの
 
 - **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、

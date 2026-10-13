@@ -1,10 +1,13 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RtSurfaceBakeCache.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace zen
 {
@@ -13,8 +16,8 @@ namespace zen
 	class SkinningFeature;
 	class RenderGraph;
 	class RenderMeshSystem;
-	class RtSurfaceBakeCache;
 	class StaticMeshRenderResource;
+	template<typename TRecord> class TGpuUploadArray;
 
 	/**
 	* シーンのレイトレース表現(TLAS + ヒットシェーディングテーブル)。RenderScene が所有する。
@@ -23,9 +26,14 @@ namespace zen
 	*   メッシュ GPU 実体と一体のため)。ここは per-scene の収集で必要な BLAS を引き、未生成なら
 	*   生成してビルドパスを積むだけ。参照が消えたエントリの回収は system 側の tick sweep
 	*   (RenderMeshSystem::BeginBlasUpdate)。
-	* - TLAS は**需要のあるフレームだけ**全インスタンスで再ビルドする(標準形。静的シーンでもビルドは安価)。需要 = 読み手
-	*   (RT 反射・パストレーサ・GI プローブのベイク / 動的更新・DebugView の RT 表示)のどれかがそのフレームに読むこと
-	*   (消費者ゲート。RayTracingNode が判定して Update か SkipFrame を呼ぶ。Docs/Design/RayTracing.md §1.1)。
+	* - TLAS は**需要のあるフレームだけ**作る。需要 = 読み手(RT 反射・パストレーサ・GI プローブのベイク / 動的更新・DebugView の
+	*   RT 表示)のどれかがそのフレームに読むこと(消費者ゲート。RayTracingNode が判定して Update か SkipFrame を呼ぶ。
+	*   Docs/Design/RayTracing.md §1.1)。
+	* - 需要のあるフレームでも、前の Update から RT シーンの中身が変わりうる変化が無ければ収集も TLAS のビルドもせず、前の TLAS と
+	*   シェーディング表をそのまま使う(据え置き。r.RayTracing.Retain。§1.2)。変化があれば全インスタンスで作り直す。変化 =
+	*   MeshFeature::RayTracingChangeSerial / RenderMeshSystem::InvalidateSerial の前進、使う BLAS の作り直し・回収、根ブロックの公開、
+	*   詰め直しの用意ができた BLAS、面の焼きの結果の変化。スキンの載るシーン(毎フレーム refit)と BLAS を作れないメッシュのある
+	*   シーンは据え置かない。
 	* - ヒットシェーディングテーブル: TLAS の InstanceID = そのインスタンスの先頭エントリ index、
 	*   シェーダは InstanceID + GeometryIndex で 1 エントリ(64B)を引く。エントリは頂点/インデックス
 	*   バッファの bindless SRV と、ベースカラー・マスク・しきい値の所在(パラメータブロック内オフセット)。
@@ -33,7 +41,8 @@ namespace zen
 	*   TLAS の ForceOpaque を付ける。マスクを含むインスタンスの三角形は候補としてシェーダへ返り、
 	*   ZnShaders.Scene.RayTracing がマスクの所在から読んだ値で採否を決める(生成マテリアルのマスク式は
 	*   レイでは実行できないので、cook が形を解析した所在を使う)。
-	*   テーブル本体はフレームトランジェント(毎フレーム書き直し)。
+	*   テーブル本体は Upload の常駐バッファ(TGpuUploadArray。作り直したフレームだけ書き、据え置くフレームは Touch で使い続ける。
+	*   r.RayTracing.Retain 0 では従来どおりフレームトランジェントへ毎フレーム書く)。
 	*
 	* デバイスがレイトレース非対応・メッシュ 0・需要の無いフレームは IsReady()=false(消費側はスキップ = 既存の縮退)。
 	*/
@@ -127,6 +136,11 @@ namespace zen
 			* 書き換えがまだ GPU へ写っていない。RtSurfaceBakeCache::Stats::staleLastFrame)。単位はマテリアル(エントリではない)。
 			*/
 			uint32_t staleSurfaceCount{ 0 };
+			/**
+			* このフレームは収集も TLAS のビルドもせず、前の Update の TLAS とシェーディング表をそのまま使った(据え置き。§1.2)。
+			* そのとき instanceCount 等は前の Update の値、BLAS の数は 0。
+			*/
+			bool retained{ false };
 		};
 
 		/**
@@ -166,8 +180,13 @@ namespace zen
 		* 毎フレーム、G-Buffer より前(頂点アップロードと同キューなら順序で安全)に呼ぶ。
 		* skinning を渡すとスキンメッシュも載せる(BLAS は SkinningFeature が持ち、スキニングのパスより後に積むこと)。
 		* null ならスキンメッシュは載せない。
+		* 前の Update から変化が無ければ(r.RayTracing.Retain 1)収集とビルドパスを省き、前の TLAS と表を使う(LastStats().retained)。
+		* 面の焼きのパス(Record)は据え置くフレームも積む。
 		*/
 		void Update(RenderGraph& graph, const MeshFeature& meshes, SkinningFeature* skinning = nullptr);
+
+		/** r.RayTracing.Retain(据え置きを使うか。既定 1)。 */
+		[[nodiscard]] static bool RetainEnabled() noexcept;
 
 		/**
 		* マテリアルのヒット面の焼き(RtSurfaceBake.md)。Update がエントリのマテリアルを要求し、焼くパスを積む。
@@ -246,6 +265,36 @@ namespace zen
 			rhi::AccelStructHandle compactSource{}; // 有効 = blas へ詰め直してコピーする(CopyBlasCompacted)
 		};
 
+		/**
+		* 据え置き(§1.2)の判定に使う、最後に作り直したときの入力。valid = 次のフレームで据え置いてよい形で作った
+		* (スキン・BLAS の生成失敗が無く、インスタンスが 1 つ以上ある)。SkipFrame・作り直せなかった Update で偽に戻す。
+		*/
+		struct RetainState final
+		{
+			/** TLAS が指す静的メッシュの BLAS(固有メッシュごとに 1 件)。据え置くフレームは毎フレーム印を付ける(S2: 回収させない)。 */
+			struct UsedBlas final
+			{
+				const StaticMeshRenderResource* mesh{ nullptr };
+				rhi::AccelStructHandle handle{};
+			};
+			bool valid{ false };
+			const MeshFeature* meshes{ nullptr };
+			const RtSurfaceBakeCache* surfaceBake{ nullptr };
+			uint64_t meshSerial{ 0 };       // MeshFeature::RayTracingChangeSerial
+			uint64_t invalidateSerial{ 0 }; // RenderMeshSystem::InvalidateSerial
+			std::vector<UsedBlas> usedBlas{};
+			std::vector<rhi::AccelStructHandle> uncompacted{}; // まだ詰め直していない BLAS(用意ができたら作り直して詰める)
+			std::vector<const StaticMeshRenderResource*> pendingRoots{}; // 根ブロックの公開待ちで載せなかったページ化メッシュ
+			RtSurfaceBakeCache::RequestSnapshot bakeRequests{};
+			uint32_t unbakedSurfaces{ 0 };
+			Stats stats{};
+		};
+
+		/** 据え置けるか確かめ、据え置けるならこのフレームの仕事(BLAS の印・焼きの要求と Record・表の Touch)をして true。 */
+		[[nodiscard]] bool TryRetain(RenderGraph& graph, const MeshFeature& meshes, uint64_t blasTick);
+		/** 焼きの追いつき待ちの数え(SurfacesPending / SurfaceBakeSettled / SurfaceSettleSerial)を進める(作り直し・据え置きの共通)。 */
+		void AdvanceSurfaceWait(uint32_t unbakedSurfaces, uint32_t staleSurfaces);
+
 		rhi::Device& _device;
 		RenderMeshSystem& _meshSystem; // 非所有(RenderSystem が所有)。BLAS ストレージの実体
 		RtSurfaceBakeCache* _surfaceBake{ nullptr }; // 非所有(RenderSystem が所有)
@@ -267,5 +316,8 @@ namespace zen
 		bool _surfaceBakeWaitWarned{ false };
 		uint32_t _lastPendingSurfaces{ 0 };     // 前の Update の unbakedSurfaceCount + staleSurfaceCount(SurfaceSettleSerial 用)
 		uint64_t _surfaceSettleSerial{ 0 };
+		// 据え置き(§1.2)。
+		RetainState _retain{};
+		std::unique_ptr<TGpuUploadArray<ShadeEntry>> _shadeTable{}; // シェーディング表の常駐(r.RayTracing.Retain 1 のときに使う)
 	};
 }

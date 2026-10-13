@@ -734,6 +734,9 @@ namespace zen
 		// Masked 統合: 除外フラグ(シャドウビュー = hasMasked 除外)と、SW/hybrid 分類の HW 強制用の
 		// スロットテーブル。masked が無ければ hasMaskedBuckets=0 でスロットを読まない。
 		base.excludeFlagsMask = view.excludeFlagsMask;
+		// 影のキャッシュの層(Docs/Design/ShadowCache.md §4.1)。0 = 層で選ばない。
+		base.layerSelect = view.layerBits.IsValid() ? view.layerSelect : 0u;
+		base.layerBitsSrv = base.layerSelect != 0 ? view.layerBitsSrv : 0xFFFFFFFFu;
 		base.minContributionPx = view.minContributionPx;
 		base.swClustersPerGroup = view.swClustersPerGroup;
 		base.slotsSrv = scene.SlotsSrv();
@@ -817,6 +820,7 @@ namespace zen
 			RGBufferReadAccess sceneInstances{};  // 順序フック(シェーダは bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
+			RGBufferReadAccess layerBits{}; // 影のキャッシュの層ビット(順序フック。シェーダは bindless 直読み)
 			StreamingReads streaming{};
 		};
 		graph.AddComputePass<InstanceCullPassData>(u8"MeshletInstanceCull",
@@ -830,6 +834,7 @@ namespace zen
 				if (unordered) { data.counters = builder.ReadWrite(outputs.counters, rhi::PipelineAccess::UavCompute); }
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
+				if (base.layerSelect != 0) { data.layerBits = builder.Read(view.layerBits, rhi::PipelineAccess::SrvCompute); }
 			},
 			[device = &_device, pipeline = _instanceCullPipeline, base](
 				const RenderGraphRegistry& registry, const InstanceCullPassData& data, rhi::CommandContext& ctx)
@@ -1409,6 +1414,8 @@ namespace zen
 			base.lodScale = view.lodScale;
 			base.lodPixelThreshold = view.lodPixelThreshold;
 			base.excludeFlagsMask = view.excludeFlagsMask;
+			base.layerSelect = view.layerBits.IsValid() ? view.layerSelect : 0u;
+			base.layerBitsSrv = base.layerSelect != 0 ? view.layerBitsSrv : 0xFFFFFFFFu;
 			base.minContributionPx = view.minContributionPx;
 			base.swClustersPerGroup = view.swClustersPerGroup;
 			base.unorderedSlots = view.unorderedSlots ? 1u : 0u;
@@ -1486,6 +1493,7 @@ namespace zen
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
 			RGBufferReadAccess sceneMeshes{};    // 同上(メッシュレコードの表)
 			RGBufferReadAccess scenePrev{};
+			RGBufferReadAccess layerBits{}; // 影のキャッシュの層ビット(全ビューで同じバッファ = 1 回だけ宣言)
 			StreamingReads streaming{};
 		};
 		graph.AddComputePass<MultiInstanceCullData>(u8"MeshletInstanceCullMulti",
@@ -1506,6 +1514,10 @@ namespace zen
 					if (views[v].cascadeFit.IsValid())
 					{
 						data.cascadeFit[v] = builder.Read(views[v].cascadeFit, rhi::PipelineAccess::SrvCompute);
+					}
+					if (bases[v].layerSelect != 0 && !data.layerBits.IsValid())
+					{
+						data.layerBits = builder.Read(views[v].layerBits, rhi::PipelineAccess::SrvCompute);
 					}
 				}
 			},

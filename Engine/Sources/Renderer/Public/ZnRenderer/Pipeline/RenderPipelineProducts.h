@@ -168,6 +168,8 @@ namespace zen
 			Span<const DrawPacket> editorIcon{};     // エディタ開発アイコン(奥→手前ソート済み)
 			Span<const DrawPacket> translucent{};    // 半透明 forward(遠→手前ソート済み)
 			Span<const DrawPacket> water{};          // 水面 forward(Water リスト)
+			// 影の受光面の印(r.Shadow.Meshlet.Occlusion 2 のときだけ。半透明・水面の洗い済み packet。ShadowReceiver リスト)
+			Span<const DrawPacket> shadowReceiver{};
 		};
 	};
 

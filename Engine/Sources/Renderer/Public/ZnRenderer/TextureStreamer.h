@@ -148,6 +148,11 @@ namespace zen
 		* 非同期の読み込みはそのまま、全テクスチャの目標を mip 0 にし、落とさない(予算超過でも)。切り替えは即座に効く。
 		*/
 		[[nodiscard]] static bool IsEnabled() noexcept;
+		/**
+		* 常駐下限 mip 表のどこかが変わった回数(プロセスの全ストリーマの通算。単調増加)。影のキャッシュが Masked の静的な
+		* キャスターを描き直す契機(粗い mip はマスクの細部を消しうる。Docs/Design/ShadowCache.md §4.3)。
+		*/
+		[[nodiscard]] static uint64_t MinMipChangeSerial() noexcept;
 
 		/**
 		* ストリーミング対象として作る(予約テクスチャ + mip tail を常駐)。対象外(形式・寸法・mip 数・無効化)なら

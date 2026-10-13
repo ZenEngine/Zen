@@ -18,6 +18,20 @@ namespace zen
 	class MeshStreamer;
 
 	/**
+	* 影のキャッシュ(Docs/Design/ShadowCache.md §4.1)がスロットを静的 / 動的に分けるための情報(MeshletScene::TryGetShadowCacheSlot)。
+	* volatileShape = 形が毎フレーム変わりうる(スキン・植生の風・頂点の差し替え・GPU 直書き範囲・Time を読む Masked)= 常に動的。
+	*/
+	struct MeshletShadowCacheSlot final
+	{
+		float aabbMin[3]{};  // ワールドの AABB(未変形メッシュの AABB × transform)
+		float aabbMax[3]{};
+		uint64_t transformKey{ 0 };          // transform(列 4 本)のハッシュ。変われば「動いた」(境界が同じでも)
+		uint32_t streamIndex{ 0xFFFFFFFFu }; // ページ化メッシュの登録番号(MeshStreamingHandle::index。0xFFFFFFFF = ページ化でない)
+		bool volatileShape{ false };
+		bool masked{ false };                // Masked のスロットを含む(マスクの値・テクスチャで形が変わる)
+	};
+
+	/**
 	* メッシュレット GPU 駆動のインスタンスレコード(80B・シェーダ MeshletGpuScene.slang の LoadMeshletInstance と 1:1)。
 	* 個体の値だけを持ち、メッシュの値はメッシュレコードの表(MeshletMeshGpu)を meshIndex で引く
 	* (Docs/Design/MaterialObjectContext.md §3.1 M1)。model は Matrix44f のカラムメジャーそのまま。
@@ -191,6 +205,50 @@ namespace zen
 		* 予約容量が kMaxVisibleMeshletCapacity を超える要求は Acquire が拒否する(無効範囲を返す = 描かれない)。
 		*/
 		void ReleaseGpuInstanceRange(const GpuInstanceRange& range);
+
+		/**
+		* スロットの変化の記録(影のキャッシュの無効化。Docs/Design/ShadowCache.md §4.1)。適用・解放・GPU 直書き範囲の取得 / 解放の
+		* たびにスロット番号を 1 件積む(同じスロットが何度も載りうる)。番号は単調な通し番号(ChangeSequence)で、消費者は
+		* 前回読んだ位置から ReadChanges で読む。古い記録は上限を超えると捨てる(false = 読み落とし = 消費者は全部を数え直す)。
+		*/
+		[[nodiscard]] uint64_t ChangeSequence() const noexcept { return _changeLogBase + _changeLog.size(); }
+		[[nodiscard]] bool ReadChanges(uint64_t fromSequence, Span<const uint32_t>& outSlots) const noexcept
+		{
+			if (fromSequence < _changeLogBase || fromSequence > ChangeSequence())
+			{
+				outSlots = {};
+				return false;
+			}
+			const size_t offset{ static_cast<size_t>(fromSequence - _changeLogBase) };
+			outSlots = Span<const uint32_t>{ _changeLog.data() + offset, _changeLog.size() - offset };
+			return true;
+		}
+		/** 変化の記録の上限(超えたら古い半分を捨てる)。テストが小さくして読み落としの経路を踏む。 */
+		void SetChangeLogLimitForTest(const size_t limit) noexcept { _changeLogLimit = (std::max)(limit, size_t{ 2 }); }
+		/** スロットの影のキャッシュの情報。生存していない(空き)スロットは false。 */
+		[[nodiscard]] bool TryGetShadowCacheSlot(uint32_t slot, MeshletShadowCacheSlot& out) const;
+		/** スロットの Masked のマテリアルのパラメータブロック(paramOffset)を列挙する(影のキャッシュがブロックの版を見る)。 */
+		template<typename TFunc>
+		void ForEachMaskedParamOffset(const uint32_t slot, TFunc&& func) const
+		{
+			if (slot >= _slotMeta.size() || !_slotMeta[slot].live)
+			{
+				return;
+			}
+			const SlotMeta& meta{ _slotMeta[slot] };
+			for (uint32_t i = 0; i < meta.slotTableCount; ++i)
+			{
+				const uint32_t tableIndex{ meta.slotTableOffset + i };
+				if (tableIndex < _slots.Count())
+				{
+					const SlotGpu& entry{ _slots.At(tableIndex) };
+					if (entry.bucketWord != kSlotBucketUnused && (entry.bucketWord & kSlotBucketMasked) != 0)
+					{
+						func(entry.paramOffset);
+					}
+				}
+			}
+		}
 
 		/** 穴込みの high water(シェーダの走査上限。空きスロットはシェーダ側ガードで空回り)。 */
 		[[nodiscard]] uint32_t InstanceCount() const noexcept { return _instances.Count(); }
@@ -394,6 +452,7 @@ namespace zen
 			uint32_t meshIndex{ 0 };      // メッシュレコード(0 = 無し。GPU 範囲は先頭だけが持つ)
 			bool live{ false };
 			bool gpuRange{ false };       // GPU 直書き範囲の一員(FreeSlot/self-refresh の対象外)
+			bool shadowVolatile{ false }; // 影のキャッシュで常に動的(頂点の差し替え・Time を読む Masked。ApplyInstance が決める)
 		};
 
 		/** メッシュレコードの CPU 台帳(表と同じ index)。共有の記録は (メッシュ, 世代) で引く。 */
@@ -477,6 +536,11 @@ namespace zen
 		std::vector<uint32_t> _bucketRefCounts{};
 
 		std::vector<uint32_t> _movedSlots{}; // moved(bit2)を立てたスロット(次 Update で self-refresh)
+		/** スロットの変化を 1 件積む(ChangeSequence)。上限を超えたら古い半分を捨てる。 */
+		void LogSlotChange(uint32_t slot);
+		std::vector<uint32_t> _changeLog{};  // 変化したスロット(_changeLogBase からの通し番号)
+		uint64_t _changeLogBase{ 0 };
+		size_t _changeLogLimit{ size_t{ 1 } << 20 };
 		uint64_t _reservedMeshletTotal{ 0 }; // 生存スロットの予約数合計(桁あふれしないよう 64bit)
 		bool _capacityWarned{ false };
 		uint32_t _maxHierarchyDepth{ 0 }; // 登録されたメッシュの木の最大の深さ(単調増加)

@@ -72,7 +72,7 @@ namespace zen
 		// ---- SDSM: 今フレームの深度を min/max リダクションして readback リングへ(結果は
 		//      MaxFramesInFlight 遅延で次回以降のカスケードフィットに使う)。真 SDSM(GPU フィット)が
 		//      走ったフレームは不要(同フレームでリダクション済み。minMax の二重 import も避ける)。 ----
-		if (scene != nullptr && GCVarShadow.Get() != 0 && !shadowMaps.sun.gpuFit)
+		if (scene != nullptr && GCVarShadow.Get() != 0 && !shadowMaps.sun.gpuFit && !shadowMaps.sun.clipmap)
 		{
 			shadowRenderer->AddDepthReducePasses(graph, gbuffer.depth, view); // リソースは ViewId ごと(複数ビュー安全)
 		}

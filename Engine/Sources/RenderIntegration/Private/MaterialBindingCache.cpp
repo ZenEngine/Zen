@@ -390,6 +390,11 @@ namespace zen
 			binding.water = true;
 			binding.forwardPipeline = _shaders.GetOrCreate(material.SourceHash(),
 				material.ForwardPixelShader(), MaterialVertexPath::WaterForward, vertexShader);
+			// 影の受光面の印(WPO の水 = 同じ生成 VS で変位後の面を印す。DXIL は下で解放されるのでここで作る)。
+			if (binding.usesVertexStage)
+			{
+				binding.shadowReceiverMarkPipeline = _shaders.GetOrCreateShadowReceiverMark(material.SourceHash(), vertexShader);
+			}
 			_bindings.emplace(guid, binding);
 			_resources.EvictCpuBulk(materialId);
 			return binding;
@@ -412,6 +417,11 @@ namespace zen
 				binding.forwardPipeline = _shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward);
 				binding.forwardMirroredPipeline =
 					_shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward, /*mirrored*/ true);
+			}
+			// 影の受光面の印(WPO の半透明 = 同じ生成 VS で変位後の面を印す。ShadowReceiverReprojectionGpuFit.md §7)。
+			if (binding.usesVertexStage)
+			{
+				binding.shadowReceiverMarkPipeline = _shaders.GetOrCreateShadowReceiverMark(material.SourceHash(), vertexShader);
 			}
 			// エフェクトの粒用 PSO も同時に作る(DXIL は下で解放される)。粒用 PS が無い旧 cooked は無効のまま。
 			if (material.HasParticlePixelShader())

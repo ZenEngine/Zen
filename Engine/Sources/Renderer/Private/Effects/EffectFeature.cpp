@@ -608,6 +608,51 @@ namespace zen
 		return static_cast<uint32_t>(_entries.size());
 	}
 
+	void EffectFeature::CollectWorldBounds(std::vector<BoxSphereBounds>& out) const
+	{
+		for (const std::unique_ptr<EffectEntry>& entryPtr : _entries)
+		{
+			if (!entryPtr || !entryPtr->simulated)
+			{
+				continue; // CollectDrawPackets と同じ: 未シミュレーションは描かない
+			}
+			const EffectEntry& entry{ *entryPtr };
+			bool drawn{ false };
+			for (const EffectRendererDesc& renderer : entry.renderers)
+			{
+				const bool hidden{ renderer.part < _hiddenParts.size() && _hiddenParts[renderer.part] != 0 };
+				if (!hidden && renderer.kind != kRendererKindWaterDisplacement)
+				{
+					drawn = true; // 画面に描く Renderer がある(水面変位は画面に描かない)
+					break;
+				}
+			}
+			if (!drawn)
+			{
+				continue;
+			}
+			// 境界箱の 8 隅を世界へ置いて包む(回転・拡大を含む localToWorld)。
+			Vector3f worldMin{ 3.0e38f, 3.0e38f, 3.0e38f };
+			Vector3f worldMax{ -3.0e38f, -3.0e38f, -3.0e38f };
+			for (uint32_t corner{ 0 }; corner < 8; ++corner)
+			{
+				const Vector4f local{ (corner & 1u) != 0 ? entry.boundsMax.GetX() : entry.boundsMin.GetX(),
+					(corner & 2u) != 0 ? entry.boundsMax.GetY() : entry.boundsMin.GetY(),
+					(corner & 4u) != 0 ? entry.boundsMax.GetZ() : entry.boundsMin.GetZ(), 1.0f };
+				const Vector4f world{ entry.state.localToWorld * local };
+				worldMin = Vector3f{ (std::min)(worldMin.GetX(), world.GetX()), (std::min)(worldMin.GetY(), world.GetY()),
+					(std::min)(worldMin.GetZ(), world.GetZ()) };
+				worldMax = Vector3f{ (std::max)(worldMax.GetX(), world.GetX()), (std::max)(worldMax.GetY(), world.GetY()),
+					(std::max)(worldMax.GetZ(), world.GetZ()) };
+			}
+			BoxSphereBounds bounds{};
+			bounds.center = (worldMin + worldMax) * 0.5f;
+			bounds.boxHalfExtent = (worldMax - worldMin) * 0.5f;
+			bounds.sphereRadius = bounds.boxHalfExtent.Length();
+			out.push_back(bounds);
+		}
+	}
+
 	void EffectFeature::AddSimulationPasses(RenderGraph& graph, const RenderView& view, const RGTextureHandle sceneDepth,
 		const uint64_t frameIndex, const TranslucentLightingInputs* lighting)
 	{

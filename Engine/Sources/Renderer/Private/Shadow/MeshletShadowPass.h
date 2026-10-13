@@ -1,6 +1,9 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/DrawPacket.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/BoxSphereBound.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -59,9 +62,18 @@ namespace zen
 		// シーン深度再投影オクルージョン(r.Shadow.Meshlet.Occlusion 2。CSM カスケードのみ):
 		// 今フレームのシーン深度をカスケード空間へ散布した「受光面 HZB」でカリングする。シャドウマップの
 		// SPD(2048²×4)が不要 = 二相 HZB 生成の固定費なし・単相で完結(履歴/前フレーム行列も不要)。
-		// 制限: 深度に無い受光面(フォワード半透明)への影は落とせない/GPU フィット(真 SDSM)時は無効。
+		// 深度に無い受光面は forwardReceivers / receiverBounds で散布の前に格子へ印す(下)。GPU フィット SDSM でも動く。
 		// 出典: GDC2026 Anvil MicroPoly p48(scene depth reprojection into shadow HZB)。
 		bool occlusionReproject{ false };
+		// 深度に無い受光面(Docs/Design/ShadowReceiverReprojectionGpuFit.md §7。どちらも graph 寿命のメモリ):
+		// - forwardReceivers: 半透明・水面のサブメッシュの洗い済み packet(DrawListTags::ShadowReceiver。sortKey =
+		//   ShadowReceiverPacketKind)。主ビューで深度テスト付きにラスタし、画素のワールド位置を印す(面そのもの = 正確)。
+		// - receiverBounds: 粒・髪の世界の境界箱(主ビューの視錐台と交わるものだけ)。箱の矩形を箱の最遠 z で印す(保守的)。
+		Span<const DrawPacket> forwardReceivers{};
+		Span<const BoxSphereBounds> receiverBounds{};
+		// 受光面の印を広げる距離(影テクセル。r.Shadow.Meshlet.Occlusion.ReceiverReachTexels)。影の参照は受光点から
+		// 法線オフセット(1.5)+ PCF のタップ(半径 2)+ 比較の双線形(1)≈ 4.5 影テクセル横へ届くので、その分だけ受光面を広げる。
+		uint32_t receiverReachTexels{ 5 };
 		// async compute(r.Shadow.Meshlet.Async): カスケードのカリングチェーン(マルチビュー融合)と
 		// 受光面 HZB を compute キューへ回し、グラフィックス(G-Buffer 残り/SSAO 等)と並走させる。
 		// 履歴二相(mode 1)はシャドウ深度の SPD がグラフィックス記録に依存するため対象外。

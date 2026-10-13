@@ -3,18 +3,23 @@
 #include "MeshletShadowPass.h"
 #include "../VisBuffer/MeshletStats.h"
 #include "ShadowCascadeFit.h"
+#include "ShadowCache.h"
 #include "ShadowDrawSupport.h"
 #include "../Common/HzbPass.h"
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
 #include "../Common/SpdPass.h"
 #include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderer/RendererDrawListTags.h>        // ShadowReceiverPacketKind
+#include <ZnRenderer/Pipeline/SceneTextures.h>      // kGBufferDepthFormat(受光面の印の深度テスト)
 #include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRhi/Rhi.h>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 // SDSM 深度リダクションのパス定数ミラー。
 #include <Passes/DepthReduce.CsDepthReduce.g.h>
@@ -94,6 +99,55 @@ namespace zen
 			_receiverClearPipeline = makeReceiverPipeline("CsReceiverClear", u8"ShadowReceiverClear");
 			_receiverScatterPipeline = makeReceiverPipeline("CsReceiverScatter", u8"ShadowReceiverScatter");
 			_receiverConvertPipeline = makeReceiverPipeline("CsReceiverConvert", u8"ShadowReceiverConvert");
+			_receiverMarkBoundsPipeline = makeReceiverPipeline("CsReceiverMarkBounds", u8"ShadowReceiverMarkBounds");
+
+			// 深度に無い受光面(半透明・水面)の印: 主ビューの深度に read-only でテスト(GreaterEqual = reverse-Z で不透明に
+			// 隠れた画素を捨てる)し、色は書かず PS が格子へ UAV で印す。面の表裏とも受光面になりうるので cull しない
+			// (余分に印すのは保守側)。VS は頂点の経路ごと(ShadowReceiverPacketKind)、PS は共有。
+			const auto makeMarkPipeline = [&](const char* vsModule, const char* vsEntry, const char8_t* debugName)
+			{
+				rhi::GraphicsPipelineDesc markDesc{};
+				markDesc.vertexShader = shaders.GetBytecode(vsModule, vsEntry);
+				markDesc.pixelShader = shaders.GetBytecode("Passes.ShadowReceiverHzb", "PsReceiverMark");
+				markDesc.topology = rhi::PrimitiveTopology::TriangleList;
+				markDesc.raster.cullMode = rhi::CullMode::None;
+				markDesc.depthStencil.depthTestEnable = true;
+				markDesc.depthStencil.depthWriteEnable = false;
+				markDesc.depthStencil.depthCompareOp = rhi::CompareOp::GreaterEqual; // reverse-Z(シーン深度は書かない)
+				markDesc.numColorTargets = 0;
+				markDesc.depthFormat = kGBufferDepthFormat;
+				markDesc.debugName = debugName;
+				return psoCache.GetOrCreate(markDesc);
+			};
+			_receiverMarkMeshPipeline = makeMarkPipeline("Passes.ShadowReceiverHzb", "VsReceiverMarkMesh", u8"ShadowReceiverMarkMesh");
+			_receiverMarkWaterDisplacedPipeline = makeMarkPipeline("Passes.RiverForward", "VsRiverReceiverMark",
+				u8"ShadowReceiverMarkWaterDisplaced");
+		}
+
+		// ---- 影のキャッシュ(Docs/Design/ShadowCache.md §3.3): 展開(全画面の PS が SV_Depth を書く。深度テスト ALWAYS = クリアの上へ
+		//      そのまま置く)・書き戻し・汚れたタイルの合成 HZB。 ----
+		{
+			rhi::GraphicsPipelineDesc expand{};
+			expand.vertexShader = shaders.GetBytecode("Passes.ShadowCache", "VsShadowCacheExpand");
+			expand.pixelShader = shaders.GetBytecode("Passes.ShadowCache", "PsShadowCacheExpand");
+			expand.topology = rhi::PrimitiveTopology::TriangleList;
+			expand.raster.cullMode = rhi::CullMode::None;
+			expand.depthStencil.depthTestEnable = true;
+			expand.depthStencil.depthWriteEnable = true;
+			expand.depthStencil.depthCompareOp = rhi::CompareOp::Always;
+			expand.numColorTargets = 0;
+			expand.depthFormat = rhi::TextureFormat::D32_Float;
+			expand.debugName = u8"ShadowCacheExpand";
+			_cacheExpandPipeline = psoCache.GetOrCreate(expand);
+			const auto makeCachePipeline = [&](const char* entryPoint, const char8_t* debugName)
+			{
+				rhi::ComputePipelineDesc csDesc{};
+				csDesc.computeShader = shaders.GetBytecode("Passes.ShadowCache", entryPoint);
+				csDesc.debugName = debugName;
+				return psoCache.GetOrCreate(csDesc);
+			};
+			_cacheWritebackPipeline = makeCachePipeline("CsShadowCacheWriteback", u8"ShadowCacheWriteback");
+			_cacheTileHzbPipeline = makeCachePipeline("CsShadowCacheTileHzb", u8"ShadowCacheTileHzb");
 		}
 	}
 
@@ -868,6 +922,22 @@ namespace zen
 		}
 	}
 
+	uint32_t CascadedShadowRenderer::ReceiverGridDimension(const uint32_t resolution) noexcept
+	{
+		// 散布格子 = シャドウ解像度の 1/4(2 冪)。粗くても Max 縮小では保守側(受光面が太る = カリングが減るだけで欠けない)。
+		return (std::max)(64u, std::bit_ceil((std::max)(1u, resolution)) / 4u);
+	}
+
+	uint32_t CascadedShadowRenderer::ReceiverDilationRadius(const uint32_t resolution, const uint32_t reachTexels) noexcept
+	{
+		// 受光点は格子のテクセルのどこにでもあるので、届く先の格子のテクセルは最大 ceil(届く距離 / 格子 1 テクセルの影テクセル数) 隣まで
+		// = ceil(届く距離 × 格子の一辺 / 影の実解像度)。影テクスチャは実解像度(2 冪とは限らない)で作るので、切り上げた解像度で割らない
+		// (Codex 実装レビュー 3 巡目: 1025 で 2 になる = 3 が要る)。
+		const uint64_t dim{ ReceiverGridDimension(resolution) };
+		const uint64_t res{ (std::max)(1u, resolution) };
+		return static_cast<uint32_t>((uint64_t{ reachTexels } * dim + res - 1) / res);
+	}
+
 	CascadedShadowRenderer::ReceiverHzbSet CascadedShadowRenderer::AddReceiverHzbPasses(
 		RenderGraph& graph, const MeshletShadowContext& meshlet, const uint32_t cascadeCount,
 		const Matrix44f* cascadeViewProj, const RGBufferHandle cascadeFit)
@@ -882,9 +952,10 @@ namespace zen
 		const uint32_t count{ (std::min)(cascadeCount, ShadowOutput::kCascadeCount) };
 		// 散布格子 = シャドウ解像度の 1/4(2 冪)。粗くても Max 縮小では保守側(受光面が太る =
 		// カリングが減るだけで欠けない)。HZB mip0 はさらに半分(HzbPass の契約)。
-		const uint32_t receiverDim{ (std::max)(64u, std::bit_ceil((std::max)(1u, _settings.resolution)) / 4u) };
+		const uint32_t receiverDim{ ReceiverGridDimension(_settings.resolution) };
 		set.hzbDim = HzbPass::HalfDimension(receiverDim);
 		set.hzbLevels = HzbPass::ComputeLevelCount(receiverDim, receiverDim);
+		const uint32_t receiverDilation{ ReceiverDilationRadius(_settings.resolution, meshlet.receiverReachTexels) };
 
 		// カスケード別: 散布先(uint)+ SPD ソース(float)+ HZB ピラミッド。
 		RGTextureHandle uintTex[ShadowOutput::kCascadeCount]{};
@@ -947,6 +1018,17 @@ namespace zen
 			}
 		};
 
+		// ---- 深度に無い受光面の印(Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。散布と同じ格子へ散布の前に印す。
+		//      印のラスタはグラフィックス専用なので、印があるときはクリアと印をグラフィックスキューに置く(async の散布は
+		//      印の後で 1 回待つ)。印が無いときは従来どおり(クリアも呼び出し側の async のまま)。 ----
+		const bool markPackets{ !meshlet.forwardReceivers.empty() };
+		const bool markBounds{ !meshlet.receiverBounds.empty() };
+		std::optional<RenderGraph::AsyncComputeScope> markOnGraphics{};
+		if (markPackets || markBounds)
+		{
+			markOnGraphics.emplace(graph, false);
+		}
+
 		graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverClear",
 			[&](ComputePassBuilder& builder, ReceiverPassData& data)
 			{
@@ -964,6 +1046,117 @@ namespace zen
 				UploadPassConstants(*device, ctx, constants);
 				ctx.Dispatch((receiverDim + 7) / 8, (receiverDim + 7) / 8, count);
 			});
+
+		// 印の定数: CPU フィット = reprojMatrix[c] にカスケードの viewProj(ワールド → カスケード clip)/ GPU フィット = フィットバッファ。
+		Matrix44f markMatrix[ShadowOutput::kCascadeCount]{};
+		for (uint32_t c{ 0 }; c < count; ++c)
+		{
+			markMatrix[c] = fitMode ? Matrix44f::Identity : cascadeViewProj[c];
+		}
+		if (markPackets)
+		{
+			// 半透明・水面: 主ビューでラスタ(シーン深度に read-only でテスト = 不透明に隠れた画素は印さない)。洗い済み packet(PSO 無効)は
+			// sortKey の頂点の経路で共有 PSO を選び、WPO のマテリアルの packet は自分の印の PSO を運ぶ。b1 = packet が運ぶ主ビュー、
+			// b0 = packet の push 定数、b2 = 印の定数。
+			struct MarkPassData
+			{
+				RGBufferReadAccess cascadeFit{};
+				RGTextureUAV uintUav[ShadowOutput::kCascadeCount]{};
+			};
+			graph.AddRasterPass<MarkPassData>(u8"ShadowReceiverMarkForward",
+				[&](RasterPassBuilder& builder, MarkPassData& data)
+				{
+					(void)builder.UseDepthTarget(graph.CreateDSV(meshlet.sceneDepth), rhi::DepthStencilTargetAction::Load_Store,
+						0.0f, /*readOnly=*/true);
+					if (fitMode)
+					{
+						data.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvPixel); // フィット CS → 印の依存
+					}
+					for (uint32_t c{ 0 }; c < count; ++c)
+					{
+						data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
+					}
+				},
+				[device = &_device, meshPipeline = _receiverMarkMeshPipeline, displacedPipeline = _receiverMarkWaterDisplacedPipeline,
+					packets = meshlet.forwardReceivers, receiverDim, count,
+					m0 = markMatrix[0], m1 = markMatrix[1], m2 = markMatrix[2], m3 = markMatrix[3]](
+					const RenderGraphRegistry& registry, const MarkPassData& data, rhi::CommandContext& ctx)
+				{
+					shadowgen::gShadowReceiverCB constants{};
+					constants.receiverDim = receiverDim;
+					constants.cascadeCount = count;
+					constants.cascadeFitSrv = data.cascadeFit.IsValid() ? registry.GetSrvIndex(data.cascadeFit) : 0xFFFFFFFFu;
+					constants.reprojMatrix[0] = m0;
+					constants.reprojMatrix[1] = m1;
+					constants.reprojMatrix[2] = m2;
+					constants.reprojMatrix[3] = m3;
+					for (uint32_t c{ 0 }; c < count; ++c)
+					{
+						constants.receiverUavs[c] = registry.GetUavIndex(data.uintUav[c]);
+					}
+					// b2 はルート CBV = PSO の差し替え(同じルートシグネチャ)を跨いで保持される。
+					ctx.SetPipeline(meshPipeline);
+					UploadPassConstants(*device, ctx, constants);
+					rhi::PipelineHandle current{ meshPipeline };
+					for (const DrawPacket& packet : packets)
+					{
+						if (packet.state.pipeline.IsValid())
+						{
+							// WPO のマテリアル: packet が運ぶ印の PSO(cook 産の VS + 印の PS)を Execute が設定する。
+							packet.Execute(ctx);
+							current = rhi::PipelineHandle{}; // 次の洗い済み packet で共有 PSO を設定し直す
+							continue;
+						}
+						const rhi::PipelineHandle wanted{ packet.sortKey == ShadowReceiverPacketKind::WaterDisplaced
+							? displacedPipeline : meshPipeline };
+						if (wanted != current)
+						{
+							ctx.SetPipeline(wanted);
+							current = wanted;
+						}
+						packet.Execute(ctx); // 洗い済み(PSO 無効)= 上の PSO のまま、b1・push・index を設定して描く
+					}
+				});
+		}
+		if (markBounds)
+		{
+			// 粒・髪: 世界の境界箱 1 つにつき 1 dispatch(x = カスケード)。箱の矩形を箱の最遠 z で印す(保守的)。
+			graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverMarkBounds",
+				[&](ComputePassBuilder& builder, ReceiverPassData& data)
+				{
+					if (fitMode)
+					{
+						data.cascadeFit = builder.Read(cascadeFit, rhi::PipelineAccess::SrvCompute);
+					}
+					for (uint32_t c{ 0 }; c < count; ++c)
+					{
+						data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
+					}
+				},
+				[device = &_device, pipeline = _receiverMarkBoundsPipeline, bounds = meshlet.receiverBounds, count, fillCommon,
+					m0 = markMatrix[0], m1 = markMatrix[1], m2 = markMatrix[2], m3 = markMatrix[3]](
+					const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
+				{
+					shadowgen::gShadowReceiverCB constants{};
+					fillCommon(constants, registry, data, count);
+					constants.cascadeFitSrv = data.cascadeFit.IsValid() ? registry.GetSrvIndex(data.cascadeFit) : 0xFFFFFFFFu;
+					constants.reprojMatrix[0] = m0;
+					constants.reprojMatrix[1] = m1;
+					constants.reprojMatrix[2] = m2;
+					constants.reprojMatrix[3] = m3;
+					ctx.SetPipeline(pipeline);
+					for (const BoxSphereBounds& box : bounds)
+					{
+						const Vector3f boxMin{ box.center - box.boxHalfExtent };
+						const Vector3f boxMax{ box.center + box.boxHalfExtent };
+						constants.markBoundsMin = Vector4f{ boxMin.GetX(), boxMin.GetY(), boxMin.GetZ(), 0.0f };
+						constants.markBoundsMax = Vector4f{ boxMax.GetX(), boxMax.GetY(), boxMax.GetZ(), 0.0f };
+						UploadPassConstants(*device, ctx, constants);
+						ctx.Dispatch(count, 1, 1);
+					}
+				});
+		}
+		markOnGraphics.reset(); // 以降(散布・変換・SPD)は呼び出し側の async 設定に戻す
 
 		graph.AddComputePass<ReceiverPassData>(u8"ShadowReceiverScatter",
 			[&](ComputePassBuilder& builder, ReceiverPassData& data)
@@ -1008,11 +1201,12 @@ namespace zen
 					data.floatUav[c] = builder.Write(graph.CreateUAV(floatTex[c]));
 				}
 			},
-			[device = &_device, pipeline = _receiverConvertPipeline, receiverDim, count, fillCommon](
+			[device = &_device, pipeline = _receiverConvertPipeline, receiverDim, count, fillCommon, receiverDilation](
 				const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
 			{
 				shadowgen::gShadowReceiverCB constants{};
 				fillCommon(constants, registry, data, count);
+				constants.receiverDilation = receiverDilation;
 				for (uint32_t c{ 0 }; c < count; ++c)
 				{
 					constants.receiverFloatUavs[c] = registry.GetUavIndex(data.floatUav[c]);

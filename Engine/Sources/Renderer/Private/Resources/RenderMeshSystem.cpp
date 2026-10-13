@@ -187,6 +187,10 @@ namespace zen
 				++it;
 			}
 		}
+		if (any)
+		{
+			++_invalidateSerial; // 据え置いた TLAS を使わせない(RayTracingScene の据え置き)
+		}
 		return any;
 	}
 
@@ -251,5 +255,22 @@ namespace zen
 			entry.lastUsedTick = _blasTick; // 新規スロットは現 tick 起点(即 sweep されない)
 		}
 		return entry;
+	}
+
+	bool RenderMeshSystem::TouchBlas(const StaticMeshRenderResource& mesh, const rhi::AccelStructHandle expected, const uint64_t tick)
+	{
+		const auto it{ _blas.find(&mesh) };
+		if (it == _blas.end())
+		{
+			return false;
+		}
+		BlasEntry& entry{ it->second };
+		if (!entry.handle.IsValid() || !(entry.handle == expected)
+			|| !(entry.vertexBuffer == mesh.VertexBuffer()) || entry.resourceSerial != mesh.Serial())
+		{
+			return false;
+		}
+		entry.lastUsedTick = tick;
+		return true;
 	}
 }

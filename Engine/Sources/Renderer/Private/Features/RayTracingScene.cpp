@@ -8,9 +8,11 @@
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderer/GpuUploadArray.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderPhaseStats.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <algorithm>
 #include <cstring>
@@ -22,6 +24,12 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRayTracingScene, Info, All);
+
+		// RT シーンの据え置き(Docs/Design/RayTracing.md §1.2)。
+		CVarInt GCVarRayTracingRetain{ u8"r.RayTracing.Retain", 1,
+			u8"RT シーンの据え置き: 1=前のフレームから変化(インスタンスの追加・解除・移動・結線、BLAS の作り直し・回収、根ブロックの公開、"
+			u8"詰め直し、面の焼きの結果)が無ければ収集も TLAS のビルドもせず前の TLAS とシェーディング表を使う(既定) "
+			u8"0=需要のあるフレームは毎回作り直す(A/B と戻し用)" };
 
 		/**
 		* Masked で、マスクを RT で評価できる = 焼いた面がある(A.a = alphaTestPasses の 0/1)か、マスクとしきい値の所在が分かっている。
@@ -110,7 +118,13 @@ namespace zen
 	RayTracingScene::RayTracingScene(rhi::Device& device, RenderMeshSystem& meshSystem)
 		: _device{ device }
 		, _meshSystem{ meshSystem }
+		, _shadeTable{ std::make_unique<TGpuUploadArray<ShadeEntry>>(device) }
 	{
+	}
+
+	bool RayTracingScene::RetainEnabled() noexcept
+	{
+		return GCVarRayTracingRetain.Get() != 0;
 	}
 
 	void RayTracingScene::SetSurfaceBakeTime(const float seconds) noexcept
@@ -169,6 +183,16 @@ namespace zen
 			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtBlasSweep, "RayTracingScene::BlasSweep");
 			blasTick = _meshSystem.BeginBlasUpdate();
 		}
+		// 前の Update から変化が無ければ前の TLAS と表をそのまま使う(据え置き。Docs/Design/RayTracing.md §1.2)。
+		if (TryRetain(graph, meshes, blasTick))
+		{
+			return;
+		}
+		_retain.valid = false; // 作り直す(途中で抜けても前の状態を据え置きに使わない)
+		const bool retainEnabled{ RetainEnabled() };
+		RetainState next{};               // 作り直した結果を次のフレームの据え置きの判定へ渡す
+		uint32_t skinnedInstances{ 0 };   // TLAS に載せようとしたスキン(毎フレーム refit = 据え置かない)
+		bool blasCreationFailed{ false }; // BLAS を作れなかったメッシュ(毎フレーム作り直しを試す = 据え置かない)
 
 		// ---- 収集: インスタンス→BLAS(キャッシュ)+ TLAS インスタンス + シェーディングテーブル。 ----
 		std::vector<rhi::TlasInstance> instances{};
@@ -199,6 +223,7 @@ namespace zen
 				{
 					// スキンメッシュ: BLAS は SkinningFeature が持つ(更新可能)。初回はビルド、以後は今フレームのスキン済み頂点(cur)で refit。
 					// cur の量子化窓はフレームごとに変わるので、逆量子化も cur のもの(SkinningFeature が返す)を合成する。
+					++skinnedInstances;
 					if (skinning == nullptr)
 					{
 						continue;
@@ -226,6 +251,7 @@ namespace zen
 					// ページ化メッシュは根ブロックを公開したフレームより後にだけ BLAS を作る(MeshStreaming.md §6.2。代用形状の頂点は根ブロックにある)。
 					if (mesh->IsPaged() && !_meshSystem.Streamer().IsRootPublished(mesh->StreamingHandle()))
 					{
+						next.pendingRoots.push_back(mesh); // 公開されたら据え置きをやめて載せる
 						continue;
 					}
 					// BLAS を取得/生成する(リソースポインタ再利用は頂点バッファハンドルの世代と resource の通し番号で検出して作り直す。
@@ -281,6 +307,7 @@ namespace zen
 						blasEntry.built = false;
 						if (!blasEntry.handle.IsValid())
 						{
+							blasCreationFailed = true;
 							continue; // 生成失敗(サイズ 0 等)はこのメッシュをスキップ
 						}
 					}
@@ -305,6 +332,16 @@ namespace zen
 						}
 					}
 					blasHandle = blasEntry.handle;
+					if (blasEntry.listedTick != blasTick)
+					{
+						// この TLAS が使う BLAS の一覧(固有メッシュごとに 1 件)。据え置くフレームはこれだけに印を付け、作り直し・回収を見張る。
+						blasEntry.listedTick = blasTick;
+						next.usedBlas.push_back(RetainState::UsedBlas{ .mesh = mesh, .handle = blasEntry.handle });
+						if (!blasEntry.compacted)
+						{
+							next.uncompacted.push_back(blasEntry.handle); // 圧縮後サイズが分かったら作り直して詰める
+						}
+					}
 					if (mesh->PositionStep() > 0.0f)
 					{
 						worldFromVertex = instance.transform * mesh->PositionDequantTransform();
@@ -377,28 +414,15 @@ namespace zen
 		uint32_t staleSurfaces{ 0 };
 		if (_surfaceBake != nullptr)
 		{
+			if (retainEnabled)
+			{
+				_surfaceBake->CaptureRequests(next.bakeRequests); // 表が指した焼きの結果(据え置くフレームが同じ要求を繰り返して比べる)
+			}
 			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtSurfaceBake, "RtSurfaceBakeCache::Record");
 			_surfaceBake->Record(graph);
 			staleSurfaces = _surfaceBake->LastStats().staleLastFrame;
 		}
-
-		// 焼きの追いつき待ちの長さ(SurfacesPending / SurfaceBakeSettled の上限)。
-		if (unbakedSurfaces > 0 || staleSurfaces > 0)
-		{
-			++_surfaceBakeWaitFrames;
-		}
-		else
-		{
-			_surfaceBakeWaitFrames = 0;
-			_surfaceBakeWaitWarned = false;
-		}
-		// 面が焼けて表が変わった(待ちの数が減った)= 積み重ねた結果を捨てる合図(待ちの上限の後に焼き上がった場合も)。
-		const uint32_t pendingSurfaces{ unbakedSurfaces + staleSurfaces };
-		if (pendingSurfaces < _lastPendingSurfaces)
-		{
-			++_surfaceSettleSerial;
-		}
-		_lastPendingSurfaces = pendingSurfaces;
+		AdvanceSurfaceWait(unbakedSurfaces, staleSurfaces);
 
 		// 参照が途絶えた BLAS の回収は冒頭の BeginBlasUpdate(所有者=RenderMeshSystem)が行う。
 		// hot-reload の旧実体は Invalidate が即時破棄し、全インスタンス release は tick 猶予後に回収される。
@@ -435,12 +459,23 @@ namespace zen
 		}
 		_tlasSrv = _device.GetSrvIndex(_tlas);
 
-		// ---- シェーディングテーブル(フレームトランジェント)。 ----
-		const uint64_t tableBytes{ shadeEntries.size() * sizeof(ShadeEntry) };
-		const rhi::TransientAllocation tableAllocation{ _device.AllocateTransient(tableBytes, 16) };
-		std::memcpy(tableAllocation.cpuAddress, shadeEntries.data(), tableBytes);
-		_shadeTableSrv = tableAllocation.srvIndex;
-		_shadeTableOffsetBytes = tableAllocation.offsetInBytes;
+		// ---- シェーディングテーブル。 ----
+		if (retainEnabled)
+		{
+			// Upload の常駐バッファ(据え置くフレームは書き直さずに Touch で使い続ける。書くのは GPU が読み終えたスロットだけ)。
+			_shadeTable->Upload(shadeEntries.data(), static_cast<uint32_t>(shadeEntries.size()));
+			_shadeTableSrv = _shadeTable->Srv();
+			_shadeTableOffsetBytes = 0;
+		}
+		else
+		{
+			// フレームトランジェント(毎フレーム書き直す従来の形)。
+			const uint64_t tableBytes{ shadeEntries.size() * sizeof(ShadeEntry) };
+			const rhi::TransientAllocation tableAllocation{ _device.AllocateTransient(tableBytes, 16) };
+			std::memcpy(tableAllocation.cpuAddress, shadeEntries.data(), tableBytes);
+			_shadeTableSrv = tableAllocation.srvIndex;
+			_shadeTableOffsetBytes = tableAllocation.offsetInBytes;
+		}
 
 		// ---- ビルドパス(グラフリソース非依存の SideEffect パス)。 ----
 		// execute ラムダのキャプチャは trivially destructible 必須のため、
@@ -533,12 +568,118 @@ namespace zen
 		}
 
 		_ready = true;
+
+		// 次のフレームの据え置きの判定の入力。スキン(毎フレーム refit)と BLAS を作れないメッシュがあれば据え置かない。
+		if (retainEnabled && skinnedInstances == 0 && !blasCreationFailed)
+		{
+			std::sort(next.pendingRoots.begin(), next.pendingRoots.end());
+			next.pendingRoots.erase(std::unique(next.pendingRoots.begin(), next.pendingRoots.end()), next.pendingRoots.end());
+			next.valid = true;
+			next.meshes = &meshes;
+			next.surfaceBake = _surfaceBake;
+			next.meshSerial = meshes.RayTracingChangeSerial();
+			next.invalidateSerial = _meshSystem.InvalidateSerial();
+			next.unbakedSurfaces = unbakedSurfaces;
+			next.stats = _stats;
+			_retain = std::move(next);
+		}
+	}
+
+	bool RayTracingScene::TryRetain(RenderGraph& graph, const MeshFeature& meshes, const uint64_t blasTick)
+	{
+		if (!_retain.valid || !RetainEnabled())
+		{
+			return false;
+		}
+		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtRetainCheck, "RayTracingScene::RetainCheck");
+			// インスタンスの追加・解除・移動・結線、hot reload の Invalidate(一覧のメッシュのポインタはこれが変わらない間だけ辿れる)。
+			if (_retain.meshes != &meshes || _retain.surfaceBake != _surfaceBake
+				|| _retain.meshSerial != meshes.RayTracingChangeSerial() || _retain.invalidateSerial != _meshSystem.InvalidateSerial())
+			{
+				return false;
+			}
+			// 根ブロックの公開待ちで載せなかったページ化メッシュが公開された。
+			const MeshStreamer& streamer{ _meshSystem.Streamer() };
+			for (const StaticMeshRenderResource* const mesh : _retain.pendingRoots)
+			{
+				if (streamer.IsRootPublished(mesh->StreamingHandle()))
+				{
+					return false;
+				}
+			}
+			// TLAS が指す BLAS がまだ同じ実体か(回収・作り直し・詰め直しされていない)。同じなら回収の印を付ける(据え置いている間も
+			// 使用中の BLAS を回収させない)。
+			for (const RetainState::UsedBlas& used : _retain.usedBlas)
+			{
+				if (!_meshSystem.TouchBlas(*used.mesh, used.handle, blasTick))
+				{
+					return false;
+				}
+			}
+			// 圧縮後サイズが分かった BLAS がある = 作り直して詰める(詰め直しは収集の中で行う)。
+			for (const rhi::AccelStructHandle handle : _retain.uncompacted)
+			{
+				if (_device.GetBlasCompactedSize(handle) != 0)
+				{
+					return false;
+				}
+			}
+			// 面の焼きの結果(焼き上がり・焼き先の作り直し・r.RtSurfaceBake の切り替え)。同じ要求を出し直して比べる。
+			if (_surfaceBake != nullptr && !_surfaceBake->ReplayRequests(_retain.bakeRequests))
+			{
+				return false;
+			}
+		}
+
+		// ---- 据え置く: 収集も TLAS のビルドもしない。焼き(直し)のパスと待ちの数えだけ進める。 ----
+		uint32_t staleSurfaces{ 0 };
+		if (_surfaceBake != nullptr)
+		{
+			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::RtSurfaceBake, "RtSurfaceBakeCache::Record");
+			_surfaceBake->Record(graph);
+			staleSurfaces = _surfaceBake->LastStats().staleLastFrame;
+		}
+		AdvanceSurfaceWait(_retain.unbakedSurfaces, staleSurfaces);
+		_stats = _retain.stats;
+		_stats.blasBuildCount = 0;
+		_stats.blasUpdateCount = 0;
+		_stats.blasCompactCount = 0;
+		_stats.staleSurfaceCount = staleSurfaces;
+		_stats.retained = true;
+		_shadeTable->Touch(); // このフレームも同じスロットを GPU に読ませる
+		_shadeTableSrv = _shadeTable->Srv();
+		_shadeTableOffsetBytes = 0;
+		_ready = true;
+		return true;
+	}
+
+	void RayTracingScene::AdvanceSurfaceWait(const uint32_t unbakedSurfaces, const uint32_t staleSurfaces)
+	{
+		// 焼きの追いつき待ちの長さ(SurfacesPending / SurfaceBakeSettled の上限)。
+		if (unbakedSurfaces > 0 || staleSurfaces > 0)
+		{
+			++_surfaceBakeWaitFrames;
+		}
+		else
+		{
+			_surfaceBakeWaitFrames = 0;
+			_surfaceBakeWaitWarned = false;
+		}
+		// 面が焼けて表が変わった(待ちの数が減った)= 積み重ねた結果を捨てる合図(待ちの上限の後に焼き上がった場合も)。
+		const uint32_t pendingSurfaces{ unbakedSurfaces + staleSurfaces };
+		if (pendingSurfaces < _lastPendingSurfaces)
+		{
+			++_surfaceSettleSerial;
+		}
+		_lastPendingSurfaces = pendingSurfaces;
 	}
 
 	void RayTracingScene::SkipFrame()
 	{
 		_ready = false;
 		_stats = Stats{};
+		_retain.valid = false; // 閉じている間は BLAS に印を付けない・焼きを要求しない = 開けたフレームは作り直す
 		_surfaceBakeWaitFrames = 0;
 		_surfaceBakeWaitWarned = false;
 		_lastPendingSurfaces = 0; // 閉じている間は読み手がいない(開けたフレームの待ちは増加 = 合図にしない)

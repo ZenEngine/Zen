@@ -38,6 +38,8 @@ namespace zen
 	extern CVarFloat GCVarShadowMeshletLodError;
 	extern CVarInt GCVarShadowMeshletAsync;
 	extern CVarInt GCVarShadowMeshletOcclusion;
+	extern CVarInt GCVarShadowMeshletOcclusionForwardReceivers;
+	extern CVarInt GCVarShadowMeshletOcclusionReceiverReach;
 	extern CVarInt GCVarMeshletHierarchyCull;
 	extern CVarInt GCVarShadowMeshletUnorderedSlots;
 	extern CVarInt GCVarShadowMeshletSwRaster;
@@ -91,6 +93,11 @@ namespace zen
 	extern CVarInt GCVarShadowVisualize;
 	extern CVarInt GCVarShadowSdsm;
 	extern CVarInt GCVarShadowSdsmGpu;
+	extern CVarInt GCVarShadowCache;
+	extern CVarInt GCVarShadowCacheForceRebuild;
+	extern CVarInt GCVarShadowCacheInvalidate;
+	extern CVarInt GCVarShadowCacheSettleFrames;
+	extern CVarInt GCVarShadowCacheDebugSkipStaticRedraw;
 	extern CVarInt GCVarDebugLightingSpheres;
 	extern CVarInt GCVarDebugInjectNaN;
 	extern CVarInt GCVarAA;

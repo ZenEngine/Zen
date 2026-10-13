@@ -60,7 +60,12 @@ namespace zen
 		{
 			return;
 		}
-		std::memcpy(_registers.data() + static_cast<size_t>(baseRegister) * 4, values.data(), count * sizeof(float));
+		float* const destination{ _registers.data() + static_cast<size_t>(baseRegister) * 4 };
+		if (std::memcmp(destination, values.data(), count * sizeof(float)) != 0)
+		{
+			++_valueChangeSerial; // 値が変わった(同じ値の書き直しは影のキャッシュを汚さない。GPU へは従来どおり写す)
+		}
+		std::memcpy(destination, values.data(), count * sizeof(float));
 		const uint32_t end{ baseRegister + static_cast<uint32_t>((count + 3) / 4) };
 		_dirtyBegin = (std::min)(_dirtyBegin, baseRegister);
 		_dirtyEnd = (std::max)(_dirtyEnd, end);

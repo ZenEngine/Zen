@@ -186,6 +186,29 @@ namespace zen
 		}
 	}
 
+	bool ReflectionProbeFeature::WillBeginCapture(const uint64_t frameIndex) const
+	{
+		if (_captureStartedFrame == frameIndex + 1)
+		{
+			return false; // このフレームは開始済み(TryBeginPendingCapture と同じ判定)
+		}
+		// このフレームの UpdateReady(キャプチャの前に呼ばれる)が解像度の変更を反映すると、全プローブが FIFO へ積み直される
+		// (ApplyResolutionCVar)。照会はその前に来るので、変更待ちもキャプチャありとみなす(Codex 実装レビュー 2 巡目)。
+		if (_readyUpdatedFrame != frameIndex + 1 && SanitizeResolution(GCVarProbeResolution.Get()) != _cubemapSize
+			&& _probes.size() > 0)
+		{
+			return true;
+		}
+		for (const ReflectionProbeHandle handle : _captureQueue)
+		{
+			if (_probes.get(handle) != nullptr)
+			{
+				return true; // 解放済み(stale)は TryBeginPendingCapture も読み飛ばす
+			}
+		}
+		return false;
+	}
+
 	bool ReflectionProbeFeature::TryBeginPendingCapture(const uint64_t frameIndex,
 		ReflectionProbeHandle& outHandle, Vector3f& outPosition)
 	{

@@ -193,6 +193,36 @@ namespace zen
 		return pipeline;
 	}
 
+	rhi::PipelineHandle MaterialShaderCache::GetOrCreateShadowReceiverMark(std::string_view sourceHash,
+		Span<const std::byte> vsBytecode)
+	{
+		if (sourceHash.empty())
+		{
+			return rhi::PipelineHandle{};
+		}
+		// キャッシュ照合を先に(DXIL は PSO 化後に evict される = GetOrCreate と同じ規約)。
+		PipelineKey key{ std::string{ sourceHash }, MaterialVertexPath::ShadowReceiverMark, false, false };
+		const auto it{ _pipelines.find(key) };
+		if (it != _pipelines.end())
+		{
+			return it->second;
+		}
+		if (vsBytecode.empty())
+		{
+			return rhi::PipelineHandle{}; // WPO 無し = 共有の印 PSO で描く
+		}
+		TInlineString<char8_t, 64> debugName{ u8"ShadowReceiverMarkMaterial_" };
+		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(sourceHash.data()),
+			sourceHash.size() < 16 ? sourceHash.size() : 16 });
+		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(MaterialVertexPath::ShadowReceiverMark,
+			_shaders.GetBytecode("Passes.ShadowReceiverHzb", "PsReceiverMarkMaterial"), debugName.c_str(), vsBytecode) };
+		if (pipeline.IsValid())
+		{
+			_pipelines.emplace(std::move(key), pipeline);
+		}
+		return pipeline;
+	}
+
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(MaterialVertexPath path,
 		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
 		bool mirrored, bool twoSided) const
@@ -281,6 +311,19 @@ namespace zen
 			desc.depthStencil.depthCompareOp = rhi::CompareOp::Less; // 標準 Z(クリア=1)
 			desc.numColorTargets = 0;
 			desc.depthFormat = rhi::TextureFormat::D32_Float;
+			desc.debugName = debugName;
+			return _device.CreateGraphicsPipeline(desc);
+		}
+		if (path == MaterialVertexPath::ShadowReceiverMark)
+		{
+			// 影の受光面の印(WPO の半透明・水): CascadedShadowRenderer の共有の印 PSO と同じステート(色なし・シーン深度に
+			// read-only で GreaterEqual = reverse-Z で不透明に隠れた画素を捨てる・cull None = 表裏とも受光面)。PS は UAV へ印す。
+			desc.raster.cullMode = rhi::CullMode::None;
+			desc.depthStencil.depthTestEnable = true;
+			desc.depthStencil.depthWriteEnable = false;
+			desc.depthStencil.depthCompareOp = rhi::CompareOp::GreaterEqual;
+			desc.numColorTargets = 0;
+			desc.depthFormat = kGBufferDepthFormat;
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);
 		}

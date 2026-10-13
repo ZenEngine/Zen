@@ -130,6 +130,13 @@ namespace zen
 		*/
 		[[nodiscard]] bool TryBeginPendingCapture(uint64_t frameIndex, ReflectionProbeHandle& outHandle, Vector3f& outPosition);
 
+		/**
+		* このフレームの TryBeginPendingCapture がキャプチャを開始するか(FIFO を進めない照会)。キャプチャは主ビューのカスケード影を
+		* 借りる(EnvironmentNode)ので、キャプチャするフレームは影の受光面カリング(主ビューの受光面だけで間引く)を止めるのに使う
+		* (Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。
+		*/
+		[[nodiscard]] bool WillBeginCapture(uint64_t frameIndex) const;
+
 		/** キャプチャ開始: 共有ソースキューブを import して書き込み先ハンドルを返す。 */
 		[[nodiscard]] RGTextureHandle BeginCapture(RenderGraph& graph);
 

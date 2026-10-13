@@ -16,7 +16,10 @@
 namespace zen
 {
 	class HzbPass;
+	class MaterialCollectionBuffer;
+	class MaterialSystem;
 	class RenderGraph;
+	class ShadowClipmapCache;
 	class RenderView;
 	class PsoCache;
 	class ShaderLibrary;
@@ -60,6 +63,32 @@ namespace zen
 		// フィットバッファ。ライティングは shadowFitSrv 経由で読むこと)。
 		bool gpuFit{ false };
 		RGBufferHandle fitBuffer{}; // 256B × kCascadeCount + ヒステリシス状態(ShadowCascadeFit.slang)
+		// 世界固定のクリップマップ(r.Shadow.Cache 1 / 2。Docs/Design/ShadowCache.md)。有効時 cascades は段の行列・テクセル、
+		// splits[k] は段の選択の範囲(clip の max(|x|, |y|) の上限)。ライティングは段を「点を含む最も細かい段」で選ぶ(§4.5)。
+		bool clipmap{ false };
+	};
+
+	/** クリップマップの影の 1 フレームの統計(stats.ShadowCache)。 */
+	struct ShadowClipmapFrameStats final
+	{
+		uint32_t dirtyTiles[4]{};      // 段ごとの汚れたタイル(256 枚中)
+		uint32_t dirtyAabbs{ 0 };      // 汚した境界の数
+		uint32_t staticInstances{ 0 };
+		uint32_t settlingInstances{ 0 };
+		bool fullInvalidate{ false };
+		bool useCache{ false };
+	};
+
+	/** クリップマップの影(AddClipmapPasses)の入力。 */
+	struct ShadowClipmapPassInputs final
+	{
+		uint32_t mode{ 2 };                // 1 = クリップマップだけ(毎フレーム全部描く)/ 2 = 静的層をキャッシュ
+		bool forceRebuild{ false };        // 毎フレーム全タイルを汚す(同値の比較用)
+		uint32_t invalidateCounter{ 0 };   // 値が変わったフレームに全段を捨てる
+		uint32_t settleFrames{ 60 };       // 動いた物を静的へ戻すまでのフレーム数
+		bool debugSkipStaticRedraw{ false }; // 故障の注入: 汚れたタイルを空にするだけで静的を描かない(検査の感度の確認)
+		const MaterialSystem* materials{ nullptr };
+		const MaterialCollectionBuffer* collections{ nullptr };
 	};
 
 	/**
@@ -104,6 +133,20 @@ namespace zen
 			RGTextureHandle gpuFitSceneDepth = {});
 
 		/**
+		* 世界固定のクリップマップ(Docs/Design/ShadowCache.md。r.Shadow.Cache 1 / 2)。段の行列は CPU が決める(縮尺固定・中心はタイル単位)。
+		* mode 2 では静的なキャスターの深度を段ごとの永続キャッシュに持ち、毎フレームの深度 = 展開 → 汚れたタイルだけ静的を描き直し →
+		* 書き戻し → 動的なキャスターと従来経路の packet。meshlet が null(メッシュレット経路が無い)なら packet だけを毎フレーム描く。
+		* 受光面カリング(meshlet->occlusionReproject)は動的層だけに掛ける(静的層は全深度 = 受光面に依らない。段階 2 で上限 bound と合成)。
+		*/
+		[[nodiscard]] ShadowOutput AddClipmapPasses(RenderGraph& graph, const RenderView& mainView,
+			const Vector3f& lightDirection, Span<const DrawPacket> packets, const MeshletShadowContext* meshlet,
+			const ShadowClipmapPassInputs& inputs);
+		/** 直近の AddClipmapPasses の統計(stats.ShadowCache)。 */
+		[[nodiscard]] const ShadowClipmapFrameStats& LastClipmapStats() const noexcept { return _lastClipmapStats; }
+		/** クリップマップのキャッシュ(試験が故障を注入する・状態を読む)。AddClipmapPasses を一度呼ぶまで null。 */
+		[[nodiscard]] ShadowClipmapCache* ClipmapCache() noexcept { return _clipmapCache.get(); }
+
+		/**
 		* SDSM の深度リダクション(min/max CS → readback リングへコピー)を積む。G-Buffer の後に呼ぶ。
 		* 結果は MaxFramesInFlight 遅延で以後の AddPasses が分割レンジに使う(sdsm=false なら no-op)。
 		*/
@@ -119,14 +162,24 @@ namespace zen
 		};
 
 		/**
-		* シーン深度→カスケード空間の受光面 HZB(Max)を積む(クリア→散布→float 変換→カスケード毎 SPD)。
-		* SPD は _cascadeHzbPasses を再利用する(再投影モードでは二相 HZB を作らない = 空いている)。
+		* シーン深度→カスケード空間の受光面 HZB(Max)を積む(クリア→深度に無い受光面の印→散布→float 変換→カスケード毎 SPD)。
+		* 深度に無い受光面 = meshlet.forwardReceivers(半透明・水面の packet を主ビューでラスタ)と meshlet.receiverBounds
+		* (粒・髪の境界箱)。印があるときはクリアと印をグラフィックスキューに置く(印のラスタはグラフィックス専用 = 散布だけが
+		* async の待ちを 1 回受ける)。SPD は _cascadeHzbPasses を再利用する(再投影モードでは二相 HZB を作らない = 空いている)。
 		* 公開はテスト用(通常は AddPasses が内部で呼ぶ)。
 		*/
 		[[nodiscard]] ReceiverHzbSet AddReceiverHzbPasses(RenderGraph& graph,
 			const MeshletShadowContext& meshlet, uint32_t cascadeCount, const Matrix44f* cascadeViewProj,
 			RGBufferHandle cascadeFit = {});
 		// cascadeFit が有効(GPU フィット SDSM)なら cascadeViewProj は使わず(null 可)、カスケード行列をフィットバッファから読む。
+
+		/** 受光面の格子の一辺(影の解像度の 1/4 を 2 冪に切り上げ。下限 64)。 */
+		[[nodiscard]] static uint32_t ReceiverGridDimension(uint32_t resolution) noexcept;
+		/**
+		* 受光面を広げる半径(格子のテクセル)= ceil(届く距離(影テクセル)× 格子の一辺 / 影の実解像度)。影の参照(法線オフセット + PCF +
+		* 双線形)が受光点から横へ届く分(MeshletShadowContext::receiverReachTexels)を格子へ換算する。公開はテスト用。
+		*/
+		[[nodiscard]] static uint32_t ReceiverDilationRadius(uint32_t resolution, uint32_t reachTexels) noexcept;
 
 	private:
 		/** SDSM リソース(初回使用時に遅延生成。パイプライン = 1 viewport 専属なので単一)。 */
@@ -227,5 +280,17 @@ namespace zen
 		rhi::PipelineHandle _receiverClearPipeline{};
 		rhi::PipelineHandle _receiverScatterPipeline{};
 		rhi::PipelineHandle _receiverConvertPipeline{};
+		// 深度に無い受光面の印(Docs/Design/ShadowReceiverReprojectionGpuFit.md §7): 半透明・水面の packet を主ビューで
+		// ラスタする PSO(頂点の経路 = ShadowReceiverPacketKind ごと)と、粒・髪の境界箱の CS。
+		rhi::PipelineHandle _receiverMarkMeshPipeline{};
+		rhi::PipelineHandle _receiverMarkWaterDisplacedPipeline{};
+		rhi::PipelineHandle _receiverMarkBoundsPipeline{};
+
+		// ---- 世界固定のクリップマップ + 影のキャッシュ(Docs/Design/ShadowCache.md)。 ----
+		std::unique_ptr<ShadowClipmapCache> _clipmapCache{}; // 初回の AddClipmapPasses で作る
+		ShadowClipmapFrameStats _lastClipmapStats{};
+		rhi::PipelineHandle _cacheExpandPipeline{};    // 展開(全画面の PS → SV_Depth。深度テスト ALWAYS)
+		rhi::PipelineHandle _cacheWritebackPipeline{}; // 書き戻し(CS)
+		rhi::PipelineHandle _cacheTileHzbPipeline{};   // 汚れたタイルの合成 HZB(CS)
 	};
 }

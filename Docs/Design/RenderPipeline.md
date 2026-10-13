@@ -313,7 +313,8 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     全フレームの深度が OFF とバイト一致。判定の走査で最後の行・列を読まない変異で落ちる)。
     未検証: 動くカメラ・動体、SW / hybrid(単相)、正射影ビューでの閾値 1 の実描画。旧不具合そのもの(粗い mip × 巨大な範囲 ×
     画面端)は合成シーンで再現できていない(Hi-Z を非 2 冪へ戻してもこのテストは落ちない)。
-  - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(シャドウのオクルージョン自体が既定 Off で、閾値 1 は未検証)。
+  - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(閾値 1 は未検証。シャドウのオクルージョンは 2026-10-13 に既定 2 =
+    受光面の再投影になった = `ShadowReceiverReprojectionGpuFit.md` §7・§8。32 はその既定化の検証の前提のまま)。
 
 ### 2-1-i. 影の面の扱い(2026-10-01)
 - **片面マテリアルは表面だけが影を落とす**(UE / Unity の既定・glTF の doubleSided = false と同じ)。両面マテリアル

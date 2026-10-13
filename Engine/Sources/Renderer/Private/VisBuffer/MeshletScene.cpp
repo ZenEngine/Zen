@@ -1,4 +1,6 @@
 #include "MeshletScene.h"
+#include <ZnRenderer/RtSurfaceBakeCache.h> // kRtSurfaceReadTime(影のキャッシュ: Time を読む Masked は常に動的)
+#include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
@@ -352,6 +354,7 @@ namespace zen
 			_slotMeta[baseSlot + i] = meta;
 			_instances.Set(baseSlot + i, MeshletInstanceGpu{});
 			_prevTransforms.Set(baseSlot + i, MeshletInstancePrevGpu{});
+			LogSlotChange(baseSlot + i);
 		}
 		AddReservation(requested);
 
@@ -455,6 +458,7 @@ namespace zen
 			meta = SlotMeta{};
 			_instances.Set(slot, MeshletInstanceGpu{});
 			_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
+			LogSlotChange(slot);
 			if (runCount == 0)
 			{
 				runStart = slot;
@@ -591,6 +595,81 @@ namespace zen
 		WriteSlotTable(meta, instance);
 		_instances.Set(slot, record);
 		_prevTransforms.Set(slot, BuildPrevRecord(instance));
+		// 影のキャッシュ(Docs/Design/ShadowCache.md §4.1): 形が毎フレーム変わりうるものは常に動的。
+		bool shadowVolatile{ instance.skinnedVertexSrv != 0 || instance.vertexBufferOverrideSrv != 0
+			|| instance.overridePrevVertexSrv != 0 };
+		for (const MeshMaterialBinding& binding : instance.slotMaterials)
+		{
+			shadowVolatile = shadowVolatile || (binding.masked && (binding.rtSurfaceContextReads & kRtSurfaceReadTime) != 0);
+		}
+		meta.shadowVolatile = shadowVolatile;
+		LogSlotChange(slot);
+	}
+
+	void MeshletScene::LogSlotChange(const uint32_t slot)
+	{
+		_changeLog.push_back(slot);
+		if (_changeLog.size() > _changeLogLimit)
+		{
+			// 古い半分を捨てる(読み落とした消費者は ReadChanges が false = 全部を数え直す)。
+			const size_t drop{ _changeLog.size() / 2 };
+			_changeLog.erase(_changeLog.begin(), _changeLog.begin() + static_cast<std::ptrdiff_t>(drop));
+			_changeLogBase += drop;
+		}
+	}
+
+	bool MeshletScene::TryGetShadowCacheSlot(const uint32_t slot, MeshletShadowCacheSlot& out) const
+	{
+		out = MeshletShadowCacheSlot{};
+		if (slot >= _slotMeta.size() || !_slotMeta[slot].live)
+		{
+			return false;
+		}
+		const SlotMeta& meta{ _slotMeta[slot] };
+		if (meta.gpuRange)
+		{
+			// GPU 直書き範囲(植生の散布・インポスタ): 形が主カメラの距離で変わる = 常に動的。境界は使わない。
+			out.volatileShape = true;
+			return true;
+		}
+		const MeshletInstanceGpu& record{ _instances.At(slot) };
+		if (record.meshIndex == 0 || meta.meshIndex >= _meshes.Count())
+		{
+			return false;
+		}
+		// transform のハッシュ(FNV-1a。ビット列で比べる = 同じ値なら同じ)。
+		uint64_t key{ 14695981039346656037ull };
+		const auto* modelBytes{ reinterpret_cast<const unsigned char*>(record.model) };
+		for (size_t i = 0; i < sizeof(record.model); ++i)
+		{
+			key = (key ^ modelBytes[i]) * 1099511628211ull;
+		}
+		out.transformKey = key;
+		constexpr uint32_t kFlagSkinned{ 0x8u };
+		constexpr uint32_t kFlagHasMasked{ 0x10u };
+		constexpr uint32_t kFlagFoliageWind{ 0x20u };
+		const MeshRecordEntry* const entry{ meta.meshIndex < _meshEntries.size() ? &_meshEntries[meta.meshIndex] : nullptr };
+		// 専用のメッシュレコード(スキン・頂点の差し替え)は頂点がインスタンスごと = 常に動的。
+		out.volatileShape = meta.shadowVolatile || (record.flags & (kFlagSkinned | kFlagFoliageWind)) != 0
+			|| entry == nullptr || entry->mesh == nullptr;
+		out.masked = (record.flags & kFlagHasMasked) != 0;
+		if (entry != nullptr && entry->mesh != nullptr && entry->mesh->IsPaged())
+		{
+			out.streamIndex = entry->mesh->StreamingHandle().index;
+		}
+		// ワールドの AABB = |M| × ローカルの半分の大きさ(中心は M × 中心)。model は列優先(m[c * 4 + r])。
+		const MeshletMeshGpu& mesh{ _meshes.At(meta.meshIndex) };
+		const float* m{ record.model };
+		for (uint32_t r = 0; r < 3; ++r)
+		{
+			const float center{ m[0 * 4 + r] * mesh.aabbCenter[0] + m[1 * 4 + r] * mesh.aabbCenter[1]
+				+ m[2 * 4 + r] * mesh.aabbCenter[2] + m[3 * 4 + r] };
+			const float extent{ std::fabs(m[0 * 4 + r]) * mesh.aabbExtent[0] + std::fabs(m[1 * 4 + r]) * mesh.aabbExtent[1]
+				+ std::fabs(m[2 * 4 + r]) * mesh.aabbExtent[2] };
+			out.aabbMin[r] = center - extent;
+			out.aabbMax[r] = center + extent;
+		}
+		return true;
 	}
 
 	void MeshletScene::ReleaseHandleSlot(const uint64_t handleRaw)
@@ -690,6 +769,7 @@ namespace zen
 		// 不可視マーカーを書く = 以降のパスから完全に見えない(garbage SRV を読まない)。
 		_instances.Set(slot, MeshletInstanceGpu{});
 		_prevTransforms.Set(slot, MeshletInstancePrevGpu{});
+		LogSlotChange(slot);
 		if (returnToFreeList)
 		{
 			ReturnSlotBlock(slot, 1); // 末尾縮小で _slotMeta が縮み得る = meta 参照はこれ以降使わない

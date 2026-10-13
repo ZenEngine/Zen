@@ -68,6 +68,11 @@ namespace zen
 		void Flush(RenderGraph& graph);
 		/** bindless raw SRV index(固定。ctor で生成済み)。 */
 		[[nodiscard]] uint32_t SrvIndex() const;
+		/**
+		* 値が実際に変わった Write の回数(同じ値の書き直しは数えない。単調増加)。影のキャッシュが Masked の静的なキャスターを
+		* 描き直す契機(マスクがコレクションを読みうる。Docs/Design/ShadowCache.md §4.1)。
+		*/
+		[[nodiscard]] uint64_t ValueChangeSerial() const noexcept { return _valueChangeSerial; }
 		/** 確保済みレジスタ数(統計/テスト用)。 */
 		[[nodiscard]] uint32_t AllocatedRegisters() const noexcept { return _allocated; }
 		/** CPU 正本の読み口(テスト/デバッグ用。float × 4 × 確保数)。 */
@@ -90,6 +95,7 @@ namespace zen
 		uint32_t _allocated{ 0 };
 		uint32_t _dirtyBegin{ 0xFFFFFFFFu }; // dirty レジスタ範囲 [begin, end)。begin > end = なし
 		uint32_t _dirtyEnd{ 0 };
+		uint64_t _valueChangeSerial{ 0 };
 		Staging _staging[rhi::MaxFramesInFlight]{};
 		uint32_t _stagingCursor{ 0 };
 		mutable uint64_t _trackedGraphId{ 0 };

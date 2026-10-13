@@ -5,6 +5,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/BoxSphereBound.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
 #include <ZnRhi/RhiFwd.h>
@@ -237,6 +238,13 @@ namespace zen
 		void SetViewExposure(uint64_t viewId, uint32_t exposureStateSrv, float manualExposure);
 
 		void CollectDrawPackets(RenderView& view) override;
+
+		/**
+		* 画面に描かれる Effect(シミュレーション済みで、描く Renderer が 1 つ以上ある)の世界の境界箱を足す
+		* (EffectDesc の境界箱 × localToWorld の 8 隅を包む箱)。影の受光面の印(r.Shadow.Meshlet.Occlusion 2。粒は深度に無い
+		* 受光面。Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。境界箱は作者が決めた値 = 粒がはみ出せば印も漏れる。
+		*/
+		void CollectWorldBounds(std::vector<BoxSphereBounds>& out) const;
 
 		[[nodiscard]] uint32_t InstanceCount() const noexcept;
 

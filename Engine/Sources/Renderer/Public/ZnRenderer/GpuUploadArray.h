@@ -86,6 +86,18 @@ namespace zen
 			_current = static_cast<uint32_t>(slotIndex);
 		}
 
+		/**
+		* 最後に書いたスロットをこのフレームも GPU に読ませる(書き直さずに使い続ける側が毎フレーム呼ぶ。回収の判定をこのフレームから
+		* 数え直す)。呼ばないと、MaxFramesInFlight フレーム後の Upload が読み中のスロットへ書く。
+		*/
+		void Touch() noexcept
+		{
+			if (!_slots.empty() && _slots[_current].used)
+			{
+				_slots[_current].lastFrame = _device.FrameCount();
+			}
+		}
+
 		[[nodiscard]] uint32_t Srv() const noexcept
 		{
 			return _slots.empty() ? rhi::InvalidBindlessIndex : _slots[_current].srv;
@@ -98,7 +110,7 @@ namespace zen
 			rhi::BufferHandle buffer{};
 			uint32_t srv{ rhi::InvalidBindlessIndex };
 			uint32_t capacity{ 0 };
-			uint64_t lastFrame{ 0 }; // 最後に書いた(= GPU へ渡した)フレーム番号
+			uint64_t lastFrame{ 0 }; // 最後に書いた・Touch した(= GPU へ渡した)フレーム番号
 			bool used{ false };
 		};
 

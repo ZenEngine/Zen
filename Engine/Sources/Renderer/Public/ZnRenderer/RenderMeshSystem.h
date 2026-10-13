@@ -89,6 +89,9 @@ namespace zen
 			// 詰め直す前の BLAS。コピーを記録したフレーム(retireFrame)が終わってから BeginBlasUpdate が破棄する。
 			rhi::AccelStructHandle retiringSource{};
 			uint64_t retireFrame{ 0 };
+			// RayTracingScene の収集が「このシーンの TLAS が使う BLAS の一覧」へ載せた tick(1 回の収集で 1 回だけ載せる重複除去。
+			// tick は収集ごとに一意 = シーンごとに別の値なので、複数シーンが同じエントリを使っても互いに邪魔しない)。
+			uint64_t listedTick{ 0 };
 		};
 
 		/**
@@ -105,6 +108,20 @@ namespace zen
 
 		/** BLAS スロットを取得する(無ければ空スロットを作る)。 */
 		[[nodiscard]] BlasEntry& AccessBlas(const StaticMeshRenderResource& mesh);
+
+		/**
+		* 据え置いた TLAS(RayTracingScene の据え置き。Docs/Design/RayTracing.md §1.2)が使う BLAS がまだ同じ実体かを確かめ、同じなら
+		* sweep の印(lastUsedTick = tick)を付ける。false = エントリが無い(回収・Invalidate 済み)・BLAS が作り直された(ResetBlas・
+		* 詰め直し)・頂点バッファが変わった = 据え置いた TLAS は使えない(呼び側は収集し直す)。エントリは作らない。
+		* mesh は InvalidateSerial が収集のときから変わっていない間だけ有効(Invalidate の後は DrainRetired で破棄されうる)。
+		*/
+		[[nodiscard]] bool TouchBlas(const StaticMeshRenderResource& mesh, rhi::AccelStructHandle expected, uint64_t tick);
+
+		/**
+		* Invalidate(hot reload の即時回収)が実体を retire した回数。据え置いた TLAS は、収集のときと値が違えば使わない
+		* (retire した実体の BLAS は即時破棄され、実体も DrainRetired で消える = 一覧のポインタを辿れない)。
+		*/
+		[[nodiscard]] uint64_t InvalidateSerial() const noexcept { return _invalidateSerial; }
 
 		/** 生存 BLAS 数(統計/テスト用)。 */
 		[[nodiscard]] size_t BlasCount() const noexcept { return _blas.size(); }
@@ -123,6 +140,7 @@ namespace zen
 		std::vector<std::unique_ptr<SkinnedMeshRenderResource>> _retiredSkinned{};
 		std::unordered_map<const StaticMeshRenderResource*, BlasEntry> _blas{};
 		uint64_t _blasTick{ 0 };
+		uint64_t _invalidateSerial{ 0 };
 		std::unique_ptr<MeshStreamer> _streamer{};
 		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedPaged{}; // 登録に失敗したページ化メッシュ(繰り返さない)
 	};

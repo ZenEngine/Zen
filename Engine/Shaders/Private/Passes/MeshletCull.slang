@@ -122,7 +122,9 @@ struct MeshletCullConstants
     uint unorderedSlots;
     uint slotInstanceUav;   // RW raw: uint × capacity(スロット → インスタンス番号)
     uint slotInstanceSrv;
-    uint _padSlots0;
+    // 影のキャッシュの層(Docs/Design/ShadowCache.md §4.1): 0 = 全部 / 1 = 静的(層ビット 1)だけ / 2 = 動的(層ビット 0)だけ。
+    // 層ビットはインスタンスのスロットごとに 1 bit(layerBitsSrv の raw。範囲外の読みは 0 = 動的)。
+    uint layerSelect;
     // 階層カリング(Docs/Design/MeshletHierarchyCull.md §8。段ごとの走査と bit の詰め): 1 = 木の経路。
     uint hierarchyMode;
     uint hierarchyPrune;        // 1 = 枝を捨てる(0 = 全部の葉を積む。経路の一致の確認用)
@@ -144,6 +146,10 @@ struct MeshletCullConstants
     uint hierarchyLevel;        // 今の段(seed = 0)
     uint hierarchyListCapacity; // 一覧の容量(要素。段の一覧・仕事・生存・退避)
     uint hierarchyPruneContribution; // 1 = ノードを寄与で捨ててよい(寄与の判定があり、このビューは要求を出さない。§8.1)
+    uint layerBitsSrv;          // 影のキャッシュの層ビット(layerSelect != 0 のときだけ読む)
+    uint _padLayer0;
+    uint _padLayer1;
+    uint _padLayer2;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -491,6 +497,17 @@ void ReserveInstanceSlots(uint instanceIndex, out uint reserveOffset, out uint r
     {
         reserveOffset = 0; reserveCount = 0;
         return;
+    }
+    // 影のキャッシュの層(静的 / 動的。Docs/Design/ShadowCache.md §4.1)。ハンドルは定数 = 一様。
+    if (gMeshletCull.layerSelect != 0)
+    {
+        ByteAddressBuffer layerBits = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.layerBitsSrv;
+        const bool isStatic = ((layerBits.Load((instanceIndex >> 5) * 4) >> (instanceIndex & 31)) & 1u) != 0;
+        if (isStatic != (gMeshletCull.layerSelect == 1))
+        {
+            reserveOffset = 0; reserveCount = 0;
+            return;
+        }
     }
     // 判定は安い順に並べ、落ちたらそこで抜ける: 視錐台(今フレームの変換だけ)→ 遮蔽(前フレームの変換 + Hi-Z)
     // → ページ化か(別バッファのストリーミングヘッダ読み。遮蔽で落とすときだけ要る)。

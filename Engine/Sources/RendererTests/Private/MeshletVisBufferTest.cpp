@@ -23,6 +23,7 @@
 #include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RendererDrawListTags.h> // DrawListTags::ShadowReceiver / ShadowReceiverPacketKind
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -54,6 +55,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -190,6 +192,14 @@ namespace zen::test
 				bool currentFrame{ true };
 				bool reproject{ true };
 				bool multiView{ false }; // 本番の CSM と同じ一括カリング(AddMultiViewPasses)で回す
+				// 深度に無い受光面の印(MeshletShadowContext::forwardReceivers / receiverBounds。ShadowReceiverReprojectionGpuFit.md §7)。
+				Span<const DrawPacket> forwardReceivers{};
+				Span<const BoxSphereBounds> receiverBounds{};
+				// 本番の r.Shadow.Meshlet.Async と同じく、受光面 HZB とカリングを async compute のスコープで積む
+				// (印のラスタはグラフィックス、散布以降は compute = キュー間の待ちを通す)。
+				bool asyncCompute{ false };
+				// 受光面を広げる距離(影テクセル。本番の既定 = r.Shadow.Meshlet.Occlusion.ReceiverReachTexels 5)。
+				uint32_t receiverReachTexels{ 5 };
 			};
 
 			/**
@@ -225,6 +235,14 @@ namespace zen::test
 				context.sceneWidth = mainRes;
 				context.sceneHeight = mainRes;
 				context.invMainViewProj = run.mainViewProj.InverseFast();
+				context.forwardReceivers = run.forwardReceivers;
+				context.receiverBounds = run.receiverBounds;
+				context.receiverReachTexels = run.receiverReachTexels;
+				std::optional<RenderGraph::AsyncComputeScope> asyncScope{};
+				if (run.asyncCompute)
+				{
+					asyncScope.emplace(graph, true);
+				}
 				const uint32_t hzbIndex{ fitMode ? run.fitCascade : 0u };
 				const CascadedShadowRenderer::ReceiverHzbSet receivers{ shadowRenderer.AddReceiverHzbPasses(graph, context,
 					hzbIndex + 1, fitMode ? nullptr : &run.lightViewProj, fit) };
@@ -264,6 +282,7 @@ namespace zen::test
 				{
 					out = cull.AddPasses(graph, *run.casterScene, view);
 				}
+				asyncScope.reset(); // 読み戻しはグラフィックス(compute → graphics の待ちも通す)
 
 				// readback: [counters 16B | 密な可視リスト capacity × 8B({instanceIndex, meshletIndex})]。
 				const uint64_t listBytes{ static_cast<uint64_t>(out.capacity) * 8 };
@@ -3945,6 +3964,274 @@ namespace zen::test
 
 		casterMeshes.ReleaseMesh(caster);
 		receiverMeshes.ReleaseMesh(receiver);
+	}
+
+	/**
+	* 受光面の再投影で、**深度に無い受光面**(半透明・水面・粒・髪)を格子へ印す(Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。
+	* 半透明のクアッド(深度に入らない)の手前のキャスター A は、印が無いと「受光面ゼロ」で消える(= 半透明に落ちる影が欠ける)。
+	* 印すと残る。半透明の奥のキャスター B は印しても消える(= 印は面の位置で、カリングを丸ごと止めてはいない)。
+	* 不透明の受光面の手前のキャスター C は常に残る(散布の経路はそのまま)。
+	* 印の経路 3 つを同じ期待で確かめる: (1) MeshFeature が ShadowReceiver リストへ出した packet を主ビューでラスタ(CPU の行列)、
+	* (2) 同じ packet を GPU フィット SDSM の経路(フィットバッファのカスケード 1。カスケード 0 には別の行列)、(3) 境界箱(粒・髪の経路)。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowReceiverReprojectionMarksForwardReceivers)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"ShadowReprojForwardQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kRes{ 64 };
+		constexpr float kOrthoRadius{ 2.0f };
+		constexpr float kFarZ{ 10.0f };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f mainViewProj{ viewToClip * worldToView };
+		const MeshMaterialBinding opaqueBinding{ MakeDefaultBinding() }; // _materialShaders を作る
+
+		// 不透明の受光面(深度に入る): 右寄りの小さいクアッド(plane z=4・x∈[1.2,1.6])。
+		MeshFeature receiverMeshes{ *_device };
+		const MeshHandle opaqueReceiver{ receiverMeshes.AcquireMesh(_resource, { opaqueBinding },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.4f, 0.4f, 1.0f }, Quaternion::Identity, Vector3f{ 1.4f, 0.0f, 3.5f })) };
+		MeshletScene receiverScene{ *_device };
+		receiverScene.Update(receiverMeshes);
+
+		// 半透明の受光面(深度に入らない): 左寄りのクアッド(plane z=2・x∈[-1.4,-0.6])。本番と同じく MeshFeature の収集で packet を作る。
+		MeshMaterialBinding translucentBinding{};
+		translucentBinding.translucent = true;
+		translucentBinding.forwardPipeline = _materialShaders->DefaultPipeline(MaterialVertexPath::TranslucentForward);
+		ASSERT_TRUE(translucentBinding.forwardPipeline.IsValid());
+		MeshFeature translucentMeshes{ *_device };
+		const MeshHandle translucentReceiver{ translucentMeshes.AcquireMesh(_resource, { translucentBinding },
+			Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.8f, 0.8f, 1.0f }, Quaternion::Identity, Vector3f{ -1.0f, 0.0f, 1.5f })) };
+		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+		PerViewConstants perView{};
+		perView.viewProj = mainViewProj;
+		perView.invViewProj = mainViewProj.InverseFast();
+		perView.cameraWorldPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		perView.prevViewProj = mainViewProj;
+		perView.prevInvViewProj = perView.invViewProj;
+		perView.invViewProjUnjittered = perView.invViewProj;
+		// b1(主ビュー)は packet が運ぶ GPU アドレス。グラフを何度も回すので transient リングではなく専用の upload バッファに置く。
+		const rhi::BufferHandle viewConstants{ _device->CreateBuffer({ .sizeInBytes = (sizeof(PerViewConstants) + 255) / 256 * 256,
+			.usage = rhi::BufferUsage::Constant, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ShadowReprojForwardView" }) };
+		std::memcpy(_device->GetMappedAddress(viewConstants), &perView, sizeof(PerViewConstants));
+		RenderView view{};
+		view.SetDimensions(kRes, kRes);
+		view.SetViewTransforms(worldToView, viewToClip);
+		view.SetViewConstants(_device->GetGpuAddress(viewConstants));
+		DrawListMask mask{};
+		mask.Set(DrawListTags::ShadowReceiver);
+		view.SetDrawListMask(mask);
+		translucentMeshes.CollectDrawPackets(view);
+		ASSERT_EQ(view.GetDrawPacketCount(DrawListTags::ShadowReceiver), 1u) << "半透明のサブメッシュが ShadowReceiver リストに出ていない";
+		EXPECT_EQ(view.GetDrawList(DrawListTags::ShadowReceiver)[0].sortKey, ShadowReceiverPacketKind::Mesh);
+
+		// キャスター(メイン深度には入れない)。ライトは z=-5 から +Z を見る(z が大きいほど奥)。
+		MeshFeature casterMeshes{ *_device };
+		const auto acquireCaster = [&](const Vector3f& position)
+		{
+			return casterMeshes.AcquireMesh(_resource, { opaqueBinding },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.3f, 0.3f, 1.0f }, Quaternion::Identity, position));
+		};
+		const MeshHandle casterA{ acquireCaster(Vector3f{ -1.0f, 0.0f, 0.5f }) }; // z=1 半透明の手前(影は半透明に落ちる)
+		const MeshHandle casterB{ acquireCaster(Vector3f{ -1.0f, 0.0f, 2.5f }) }; // z=3 半透明の奥
+		const MeshHandle casterC{ acquireCaster(Vector3f{ 1.4f, 0.0f, 2.5f }) };  // z=3 不透明の受光面(z=4)の手前
+		MeshletScene casterScene{ *_device };
+		casterScene.Update(casterMeshes);
+
+		const Matrix44f lightViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+			* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 0.0f, 0.0f, -5.0f }) };
+		const float lodScale{ static_cast<float>(kRes) / (2.0f * kOrthoRadius) };
+		ReceiverReprojRun run{};
+		run.mainViewProj = mainViewProj;
+		run.receiverScene = &receiverScene;
+		run.casterScene = &casterScene;
+		run.lightViewProj = lightViewProj;
+		run.lodScale = lodScale;
+
+		ReceiverReprojRun offRun{ run };
+		offRun.reproject = false;
+		const std::array<uint32_t, 4> off{ RunReceiverReproj(offRun, kRes, kRes) };
+		EXPECT_EQ(off[2], 3u) << "前提: 遮蔽なしなら 3 枚とも残る";
+
+		std::vector<uint32_t> unmarked{};
+		(void)RunReceiverReproj(run, kRes, kRes, &unmarked);
+		EXPECT_EQ(unmarked, (std::vector<uint32_t>{ 2u })) << "前提: 印が無いと半透明の手前の A も消える(C だけ残る)";
+
+		const std::vector<uint32_t> expected{ 0u, 2u }; // A と C(B は半透明の奥なので消える)
+		run.forwardReceivers = view.GetDrawList(DrawListTags::ShadowReceiver);
+		std::vector<uint32_t> packetMarked{};
+		(void)RunReceiverReproj(run, kRes, kRes, &packetMarked);
+		EXPECT_EQ(packetMarked, expected) << "半透明の面の印(packet のラスタ・CPU の行列)が効いていない / 面より奥まで印している";
+		// 本番の async(r.Shadow.Meshlet.Async 1): 印のラスタ(グラフィックス)→ 散布・変換・SPD・カリング(compute)。
+		ReceiverReprojRun asyncRun{ run };
+		asyncRun.asyncCompute = true;
+		asyncRun.multiView = true;
+		std::vector<uint32_t> asyncMarked{};
+		(void)RunReceiverReproj(asyncRun, kRes, kRes, &asyncMarked);
+		EXPECT_EQ(asyncMarked, expected) << "async compute の経路(印 = グラフィックス → 散布 = compute)で印が散布・カリングへ届いていない";
+
+		// GPU フィット SDSM の経路: 印の PS がフィットバッファのカスケード 1 の行列を読む(カスケード 0 には別の行列)。
+		{
+			const Matrix44f wrongViewProj{ MakeOrthoStandardZ(kOrthoRadius, kFarZ)
+				* MakeLightView(Vector3f{ -1.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, -1.0f }, Vector3f{ 3.0f, 3.0f, -5.0f }) };
+			std::vector<uint8_t> fitBytes(1024, 0);
+			const auto writeBlock = [&](const uint32_t cascade, const Matrix44f& viewProj)
+			{
+				uint8_t* block{ fitBytes.data() + cascade * 256 };
+				std::memcpy(block, &viewProj, 64);
+				std::memcpy(block + 72, &lodScale, 4);
+				float planes[6][4]{};
+				BuildMeshletShadowFrustumPlanes(viewProj, planes);
+				std::memcpy(block + 80, planes, sizeof(planes));
+			};
+			writeBlock(0, wrongViewProj);
+			writeBlock(1, lightViewProj);
+			const rhi::BufferHandle fitBuffer{ _device->CreateBuffer({ .sizeInBytes = fitBytes.size(),
+				.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::GpuOnly,
+				.debugName = u8"ShadowReprojForwardFitBuffer" }) };
+			const rhi::BufferHandle staging{ _device->CreateBuffer({ .sizeInBytes = fitBytes.size(),
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"ShadowReprojForwardFitStaging" }) };
+			std::memcpy(_device->GetMappedAddress(staging), fitBytes.data(), fitBytes.size());
+			rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->CopyBuffer(fitBuffer, 0, staging, 0, fitBytes.size());
+			context->Barrier(rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::SrvCompute);
+			rhi::CommandContext* contexts[]{ context };
+			_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			_device->DestroyBuffer(staging);
+
+			ReceiverReprojRun fitRun{ run };
+			fitRun.fitBuffer = fitBuffer;
+			fitRun.fitCascade = 1;
+			std::vector<uint32_t> fitMarked{};
+			(void)RunReceiverReproj(fitRun, kRes, kRes, &fitMarked);
+			EXPECT_EQ(fitMarked, expected) << "GPU フィットの経路で半透明の面の印がフィットバッファの行列で投影されていない";
+			_device->DestroyBuffer(fitBuffer);
+		}
+
+		// 境界箱の経路(粒・髪): 半透明クアッドを包む薄い箱。箱の最遠 z = 2.05 < B の手前の z(≈2.79)= B は消えたまま。
+		const BoxSphereBounds box{ .center = Vector3f{ -1.0f, 0.0f, 2.0f }, .boxHalfExtent = Vector3f{ 0.4f, 0.4f, 0.05f },
+			.sphereRadius = 0.57f };
+		ReceiverReprojRun boundsRun{ run };
+		boundsRun.forwardReceivers = {};
+		boundsRun.receiverBounds = Span<const BoxSphereBounds>{ &box, 1 };
+		std::vector<uint32_t> boundsMarked{};
+		(void)RunReceiverReproj(boundsRun, kRes, kRes, &boundsMarked);
+		EXPECT_EQ(boundsMarked, expected) << "境界箱の印(粒・髪の経路)が効いていない / 箱より奥まで印している";
+
+		// 受光面を広げる距離(影の参照 = 法線オフセット + PCF + 双線形が受光点から横へ届く分): 不透明の受光面(x ≤ 1.6)の縁から
+		// 0.1(1.6 影テクセル)外にある小さいキャスター E は、footprint に受光面が無いので広げないと消える。届く距離 5 影テクセル
+		// (0.31)まで広げると残る(受光面の縁の画素の PCF が E のテクセルを読む = 消すと影の縁が変わる)。
+		{
+			MeshFeature edgeCasterMeshes{ *_device };
+			const MeshHandle casterE{ edgeCasterMeshes.AcquireMesh(_resource, { opaqueBinding },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.05f, 0.05f, 0.05f }, Quaternion::Identity, Vector3f{ 1.735f, 0.0f, 2.975f })) };
+			MeshletScene edgeCasterScene{ *_device };
+			edgeCasterScene.Update(edgeCasterMeshes);
+			ReceiverReprojRun edgeRun{ run };
+			edgeRun.casterScene = &edgeCasterScene;
+			edgeRun.receiverReachTexels = 0;
+			std::vector<uint32_t> notDilated{};
+			(void)RunReceiverReproj(edgeRun, kRes, kRes, &notDilated);
+			EXPECT_TRUE(notDilated.empty()) << "前提: 受光面を広げなければ縁の外のキャスター E は消える";
+			edgeRun.receiverReachTexels = 5;
+			std::vector<uint32_t> dilated{};
+			(void)RunReceiverReproj(edgeRun, kRes, kRes, &dilated);
+			EXPECT_EQ(dilated, (std::vector<uint32_t>{ 0u })) << "受光面を影の参照の届く距離だけ広げていない(縁の PCF が読むキャスター E が消えた)";
+			edgeCasterMeshes.ReleaseMesh(casterE);
+		}
+
+		// WPO のマテリアル(cook 産の頂点ステージ = 頂点オフセット): packet が運ぶ印の PSO(生成 VS + PsReceiverMarkMaterial)で
+		// 変位後の面を印す。テストの VS(VsMeshGBufferObjectOffsetTest)はワールド +Z へ 0.25 ずらす = 半透明の面は z=2 → 2.25。
+		// 小さいキャスター D(z=2.15。境界球の手前 ≈ 2.12)は、変位前の面(z=2)で印すと「受光面の奥」で消え、変位後の面なら残る。
+		{
+			MaterialSystem materials{ *_device };
+			const uint32_t paramOffset{ materials.Register(GpuMaterial{}) };
+			{
+				RenderGraph flushGraph{ *_device, *_pool };
+				materials.Flush(flushGraph); // バッファは Flush で作られる(SRV は packet の収集時に push へ焼かれる)
+				flushGraph.Compile();
+				_device->WaitCpu(flushGraph.Execute());
+			}
+			ASSERT_NE(materials.BufferSrvIndex(), rhi::InvalidBindlessIndex);
+			MeshMaterialBinding wpoBinding{ translucentBinding };
+			wpoBinding.paramOffset = paramOffset;
+			wpoBinding.usesVertexStage = true;
+			wpoBinding.shadowReceiverMarkPipeline = _materialShaders->GetOrCreateShadowReceiverMark("shadow-receiver-wpo-test",
+				_shaders->GetBytecode("Passes.MeshGBuffer", "VsMeshGBufferObjectOffsetTest"));
+			ASSERT_TRUE(wpoBinding.shadowReceiverMarkPipeline.IsValid());
+			MeshFeature wpoMeshes{ *_device };
+			wpoMeshes.SetMaterialSystem(&materials);
+			const MeshHandle wpoReceiver{ wpoMeshes.AcquireMesh(_resource, { wpoBinding },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.8f, 0.8f, 1.0f }, Quaternion::Identity, Vector3f{ -1.0f, 0.0f, 1.5f })) };
+			RenderView wpoView{};
+			wpoView.SetDimensions(kRes, kRes);
+			wpoView.SetViewTransforms(worldToView, viewToClip);
+			wpoView.SetViewConstants(_device->GetGpuAddress(viewConstants));
+			wpoView.SetDrawListMask(mask);
+			wpoMeshes.CollectDrawPackets(wpoView);
+			ASSERT_EQ(wpoView.GetDrawPacketCount(DrawListTags::ShadowReceiver), 1u);
+			EXPECT_EQ(wpoView.GetDrawList(DrawListTags::ShadowReceiver)[0].state.pipeline, wpoBinding.shadowReceiverMarkPipeline)
+				<< "WPO の半透明の packet が印の PSO を運んでいない";
+
+			MeshFeature smallCasterMeshes{ *_device };
+			const MeshHandle casterD{ smallCasterMeshes.AcquireMesh(_resource, { opaqueBinding },
+				// z も 0.05 倍(境界球の半径は最大のスケールで決まる = z が 1 だと半径 0.7 で手前が 2 より前に出る)。plane z = 2.125 + 0.025。
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.05f, 0.05f, 0.05f }, Quaternion::Identity, Vector3f{ -1.0f, 0.0f, 2.125f })) };
+			MeshletScene smallCasterScene{ *_device };
+			smallCasterScene.Update(smallCasterMeshes);
+			ReceiverReprojRun wpoRun{ run };
+			wpoRun.casterScene = &smallCasterScene;
+			wpoRun.forwardReceivers = wpoView.GetDrawList(DrawListTags::ShadowReceiver);
+			std::vector<uint32_t> wpoMarked{};
+			(void)RunReceiverReproj(wpoRun, kRes, kRes, &wpoMarked);
+			EXPECT_EQ(wpoMarked, (std::vector<uint32_t>{ 0u })) << "WPO の変位後の面(z=2.25)で印していない(変位前の z=2 なら D は消える)";
+			// 前提: 同じ面を共有の印 PSO(変位なし)で印すと D は消える = 上の一致は変位の分を見ている。
+			MeshMaterialBinding noWpoBinding{ wpoBinding };
+			noWpoBinding.shadowReceiverMarkPipeline = rhi::PipelineHandle{};
+			MeshFeature noWpoMeshes{ *_device };
+			noWpoMeshes.SetMaterialSystem(&materials);
+			const MeshHandle noWpoReceiver{ noWpoMeshes.AcquireMesh(_resource, { noWpoBinding },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.8f, 0.8f, 1.0f }, Quaternion::Identity, Vector3f{ -1.0f, 0.0f, 1.5f })) };
+			RenderView noWpoView{};
+			noWpoView.SetDimensions(kRes, kRes);
+			noWpoView.SetViewTransforms(worldToView, viewToClip);
+			noWpoView.SetViewConstants(_device->GetGpuAddress(viewConstants));
+			noWpoView.SetDrawListMask(mask);
+			noWpoMeshes.CollectDrawPackets(noWpoView);
+			wpoRun.forwardReceivers = noWpoView.GetDrawList(DrawListTags::ShadowReceiver);
+			std::vector<uint32_t> undisplacedMarked{};
+			(void)RunReceiverReproj(wpoRun, kRes, kRes, &undisplacedMarked);
+			EXPECT_TRUE(undisplacedMarked.empty()) << "前提: 変位前の面で印すと D は消えるはず";
+			noWpoMeshes.ReleaseMesh(noWpoReceiver);
+			smallCasterMeshes.ReleaseMesh(casterD);
+			wpoMeshes.ReleaseMesh(wpoReceiver);
+		}
+
+		casterMeshes.ReleaseMesh(casterC);
+		casterMeshes.ReleaseMesh(casterB);
+		casterMeshes.ReleaseMesh(casterA);
+		translucentMeshes.ReleaseMesh(translucentReceiver);
+		receiverMeshes.ReleaseMesh(opaqueReceiver);
+		_device->DestroyBuffer(viewConstants);
+	}
+
+	/**
+	* 受光面を広げる半径の換算(影テクセル → 格子のテクセル)。影テクスチャは実解像度で作るので、2 冪でない解像度でも
+	* ceil(届く距離 × 格子の一辺 / 実解像度)(切り上げた解像度で割ると足りなくなる = 1025 で 2 になる)。
+	*/
+	TEST(CascadedShadowReceiverGrid, DilationRadiusUsesActualShadowResolution)
+	{
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverGridDimension(2048), 512u);
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverDilationRadius(2048, 5), 2u);  // 影テクセル 4 つ = 格子 1 → ceil(5 / 4)
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverGridDimension(1025), 512u);
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverDilationRadius(1025, 5), 3u);  // 格子 1 = 影テクセル 2.002 → ceil(2.497)
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverDilationRadius(1536, 5), 2u);  // 格子 512 → 1 = 3 影テクセル → ceil(1.67)
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverDilationRadius(64, 5), 5u);    // 格子 64 = 影と同じ大きさ
+		EXPECT_EQ(CascadedShadowRenderer::ReceiverDilationRadius(2048, 0), 0u);  // 広げない
 	}
 
 	/**

@@ -130,6 +130,16 @@ namespace zen
 		*/
 		bool water{ false };
 		/**
+		* water の VS が頂点を変位させるか(川の FBM 波 = Passes.RiverForward の VsRiverWater。RiverFeature が立てる)。
+		* 影の受光面の印(DrawListTags::ShadowReceiver)をこの変位と同じ VS で描く(ShadowReceiverPacketKind::WaterDisplaced)。
+		*/
+		bool waterVertexDisplacement{ false };
+		/**
+		* 影の受光面の印の PSO(MaterialVertexPath::ShadowReceiverMark = cook 産の WPO の VS + 印の PS)。WPO を持つ半透明・水だけ有効。
+		* 有効なら ShadowReceiver リストの packet にこれを載せる(印も変位後の面になる)。無効 = 共有の印 PSO(sortKey の経路)。
+		*/
+		rhi::PipelineHandle shadowReceiverMarkPipeline{};
+		/**
 		* デカール(Blend Mode = Decal。Docs/Design/Decal.md)か。true のマテリアルはメッシュの経路を持たない(pipeline 無効)。
 		* DecalComponent の結線が decalOutsidePipeline / decalInsidePipeline と paramOffset を使う。
 		*/
@@ -357,6 +367,15 @@ namespace zen
 		[[nodiscard]] const dod::slot_map<MeshInstance>& Instances() const noexcept { return _instances; }
 
 		/**
+		* RT シーン(TLAS・シェーディング表)の中身が変わりうる変更の通し番号(RayTracingScene の据え置き。Docs/Design/RayTracing.md §1.2)。
+		* 追加・解除・transform・mesh / マテリアル結線・スキンの入り切り・頂点差し替えの入り切りで進む。RT が読まないもの
+		* (ピッキング ID・Per-Instance Random の種・選択・半透明のソート深度・前フレームの差し替え VB)では進まない。
+		* 頂点差し替えのインスタンス(地形・海。TLAS に載らない)の transform と解除でも進まない。
+		* インスタンスの書き手はすべてこのクラスの API を通る(_instances は非公開)ので、描画側の内部の書き手もここで拾われる。
+		*/
+		[[nodiscard]] uint64_t RayTracingChangeSerial() const noexcept { return _rayTracingSerial; }
+
+		/**
 		* 共有マテリアルパラメータバッファの所有者(MaterialSystem・非所有参照)。SRV index は **record 時に
 		* 毎フレーム pull する**(index をキャッシュすると、バッファ再生成=SRV 変化で stale index を焼き込み
 		* 無効 descriptor 読み → DEVICE_HUNG になる。ライトが RenderViewport から pull されるのと同じ規約)。
@@ -422,6 +441,7 @@ namespace zen
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
+		uint64_t _rayTracingSerial{ 0 };             // RT シーンの中身が変わりうる変更の通し番号(RayTracingChangeSerial)
 		mutable MeshletDirtyQueues _meshletDirty{};  // メッシュレット GPU シーンの差分キュー(上記 doc 参照)
 		// prevTransform の追従待ち(SetTransform で transform が変わったハンドル。MeshInstance::prevPending で重複除去)。
 		// 解放されたハンドルは残ってよい(EndFrame が引けないものを飛ばす。slot_map の版で再利用のスロットとも区別される)。

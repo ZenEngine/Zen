@@ -2,7 +2,7 @@
 
 インライン RayQuery(DXR Tier 1.1)だけを使う。RT パイプライン・シェーダテーブルは持たない。
 使うパス: PathTracer / ProbeBake(GI プローブの焼き・動的更新)/ RT 反射(`r.Reflections.Mode 3`)/ DebugView の RT 検証ビュー。
-これらの読み手がいないフレームは TLAS を作らない(§1.1 消費者ゲート)。
+これらの読み手がいないフレームは TLAS を作らない(§1.1 消費者ゲート)。読み手がいても変化が無ければ前の TLAS を使う(§1.2 据え置き)。
 
 ## 1. 持ち主と寿命
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | 静的メッシュの BLAS | `RenderMeshSystem`(全シーン共有。`BlasEntry`) | メッシュ GPU 実体と一体。参照が途絶えたら tick 猶予後に破棄 |
 | スキンメッシュの BLAS | `SkinningFeature`(スキンインスタンスごと。`SkinnedInstance::rayTracingBlas`) | スキンインスタンスと一体。LOD 切替で作り直し |
-| TLAS + ヒットシェーディングテーブル | `RayTracingScene`(シーンごと) | TLAS は読み手のいるフレームごとに作り直し(本体の確保は保持)、テーブルはフレームトランジェント |
+| TLAS + ヒットシェーディングテーブル | `RayTracingScene`(シーンごと) | TLAS は読み手がいて変化のあったフレームに作り直し(本体の確保は保持。§1.2)、テーブルは Upload の常駐バッファ(作り直したフレームだけ書く。`r.RayTracing.Retain 0` ではフレームトランジェント) |
 
 `RayTracingScene::Update(graph, meshes, skinning)` が読み手のいるフレームに(`RayTracingNode::PrepareScene`、RT 対応 GPU のみ)
 インスタンスを集め、1 つのパス `RayTracingSceneBuild` に BLAS のビルド / refit / 詰め直しと TLAS のビルドを積む。
@@ -68,9 +68,50 @@ TLAS のフルビルド(GPU)・BLAS 584 個ぶんの VRAM が丸ごと要らな�
   GPU 壁時計 16.67 → 16.05 ms(`RayTracingSceneBuild` 0.61 ms が消える)。c01 は GPU 律速になり、フレームは 16.74 → 16.09 ms。
 - 撮影の検証: RenderChecks の `gpu-validation` は既定構成では TLAS を作らなくなったので、`rayTracingBuild` の撮影
   (`r.RayTracing.ConsumerGate=0`)で従来の TLAS / 面の焼きの経路を GPU-based validation に通し続ける。
-- 次の段(未実装): 読み手がいて静的なシーンでも、変化(MeshFeature の変更・BLAS の世代・焼き上がり)が無ければ収集とビルドを据え置く
-  (`render_thread_assess` の段 2)。差分の口が読み手 1 人用(MeshletScene)であること・BLAS の寿命が毎フレームの全件の印に
-  依存していることが前提を崩すので、ゲートとは別に設計する。
+- 次の段: 読み手がいて静的なシーンは据え置く(§1.2)。
+
+### 1.2 据え置き(変化が無ければ収集もビルドもしない。2026-10-13)
+
+読み手のいるフレームでも、前の `Update` から RT シーンの中身が変わりうる変化が無ければ、収集(全インスタンスの走査)も
+`RayTracingSceneBuild` のパスも積まず、前の TLAS とシェーディング表をそのまま使う(`Stats::retained`)。変化があれば従来どおり
+全インスタンスで作り直す(差分の適用・TLAS の refit・GPU バッファ入力の BuildTlas はしない = 段 3。§7)。`r.RayTracing.Retain`
+(既定 1。0 = 需要のあるフレームは毎回作り直す = 従来の形。A/B と戻し用)。
+
+- 判定(`RayTracingScene::TryRetain`。`BeginBlasUpdate` の後・収集の前)。次のどれかなら作り直す:
+  | 変化 | 見るもの |
+  |---|---|
+  | インスタンスの追加・解除・移動・mesh / マテリアル結線の差し替え・スキンの入り切り・頂点差し替えの入り切り | `MeshFeature::RayTracingChangeSerial()`(各 API が進める。ピッキング ID・種・選択・ソート深度・前フレームの差し替え VB では進まない。頂点差し替えのインスタンス = 地形・海は TLAS に載らないので、その移動・解除でも進まない) |
+  | hot reload(`RenderMeshSystem::Invalidate`。BLAS を即時破棄し、実体は `DrainRetired` で消える) | `RenderMeshSystem::InvalidateSerial()` |
+  | TLAS が指す BLAS の回収・作り直し(`ResetBlas`)・詰め直し・頂点バッファの差し替え | 使う BLAS の一覧(固有メッシュごとに {mesh, handle})を `RenderMeshSystem::TouchBlas` で照合(エントリが無い・ハンドルが違う・頂点バッファ / 通し番号が違う = 偽) |
+  | 詰め直しの用意ができた BLAS(ビルドを GPU が終えた) | 未圧縮の BLAS の一覧の `Device::GetBlasCompactedSize != 0`(作り直しのフレームの収集が詰め直す) |
+  | 根ブロックの公開(ページ化メッシュ) | 公開待ちで載せなかったメッシュの一覧の `MeshStreamer::IsRootPublished` |
+  | 面の焼きの結果(焼き上がり・焼き先の作り直し・結線の差し替え・`r.RtSurfaceBake` の切り替え) | 作り直したフレームの要求と結果(`RtSurfaceBakeCache::CaptureRequests`。`Record` の前)を `ReplayRequests` で同じ順に出し直して比べる |
+  | ゲートが閉じた(`SkipFrame`) | 据え置きの状態を捨てる(閉じている間は BLAS に印を付けず、焼きも要求しない) |
+- 据え置かないシーン: TLAS に載せようとしたスキン(毎フレーム refit)があるとき・BLAS を作れなかったメッシュ(毎フレーム作り直しを
+  試す)があるとき・インスタンス 0。
+- **BLAS の寿命(S2)**: 据え置いている間も、TLAS が使う BLAS(固有メッシュの数 = Venice で数百)に毎フレーム印を付ける
+  (`TouchBlas` が `lastUsedTick` を進める)。全インスタンスに触らずに、使用中の BLAS が tick 猶予で回収されない。照合に失敗した
+  (= 誰かが破棄した)ら同じフレームで作り直すので、据え置いた TLAS が破棄済みの BLAS を指す経路は無い。
+  一覧のメッシュのポインタを辿るのは `InvalidateSerial` と `RayTracingChangeSerial` が変わっていない間だけ(その間は実体が生きている)。
+- **シェーディング表**: 作り直したフレームだけ Upload の常駐バッファ(`TGpuUploadArray<ShadeEntry>`。GPU が読み終えたスロットへ書く)へ
+  書き、据え置くフレームは `Touch()`(同じスロットをこのフレームも読ませる = 回収の判定を延ばす)だけ。`r.RayTracing.Retain 0` では
+  従来どおりフレームトランジェント。
+- 面の焼き(`Record`)は据え置くフレームも積む(Time の周期・ブロックの書き換えの焼き直しは表を変えない = 同じテクスチャへ書く)。
+  焼きの追いつき待ち(`SurfacesPending` / `SurfaceBakeSettled` / `SurfaceSettleSerial`)は、未焼きの数 = 作り直したフレームの値、
+  焼き直し待ちの数 = そのフレームの `Record` の値で同じように数える。
+- 変化の判定は「中身が変わりうる」で保守的に倒す(例: 頂点差し替えのインスタンスの `AcquireMesh` は差し替えを付ける前なので進む =
+  地形の LOD の入れ替えのフレームは作り直す)。漏れると古い表・古い ForceOpaque・破棄済みの BLAS を読むので、迷ったら進める側に寄せる。
+- 計測: `stats.RenderPhases` の `RtRetainCheck`(判定 + 印付け + 焼きの要求の繰り返し)。据え置いたフレームの RT は
+  `RtBlasSweep` + `RtRetainCheck` + `RtSurfaceBake` だけになる。
+- 実測(2026-10-13・Profile・Venice c01・`r.Reflections.Mode 3`・`r.Streaming.PoolSizeMB 512`・Retain 0 / 1 の ABBA 4 往復の中央値):
+  描画の CPU(Render 位相)12.22 → 5.14 ms(PrepareScene 6.6〜7.3 → 0.12〜0.15 ms。うち RtRetainCheck 0.03 ms = 固有メッシュ 584 の照合)、
+  GPU 壁時計 13.46 → 12.86 ms(`RayTracingSceneBuild` 0.58 ms が消える)。定常では 1 フレームも作り直さない。
+- 検証: RendererTests `RayTracingRetainTest`(GPU-based validation 付き。移動・マテリアル・解除・追加・面の焼き上がり・Invalidate・
+  詰め直し・ゲートの再開・根の公開の各フレームで作り直し、定常で据え置き、毎フレームの RtAlbedo / RtInstance の全画素が
+  `r.RayTracing.Retain 0` の実行と一致。据え置きが `kBlasRetireTicks` を超えて続いても BLAS が回収されない。`TouchKeepsSlotFromReuse` /
+  `RetainedSceneKeepsTableSlotAlive` = 据え置き中の表のスロットを読み終わる前に上書きしない)、
+  `RayTracingRetainPipeline.ReflectionsMatchFullRebuild`(実パイプラインの RT 反射で、壁を動かしたフレームから映り込みが動き、
+  画が毎回作り直す実行と一致)。
 
 ## 2. アルファテスト(Masked マテリアル)
 
@@ -158,7 +199,8 @@ RT シェーダはその所在から実行時にパラメータブロックを�
   `RayTracingSceneTest`(BLAS キャッシュの寿命)、`RayTracingConsumerGate`(§1.1: 読み手ごとの開閉・DebugView の latch・需要の無い
   フレームで `RayTracingSceneBuild` / `RtSurfaceBake` のパスが積まれないこと・BLAS の回収が進むこと・閉じた後に開けた RT 反射 /
   パストレーサの画がゲート無効と一致すること・静的ベイクが未焼き / 焼き直し待ちの面を待つこと・パストレーサが暫定のフレームを
-  蓄積に残さないこと・待ちの上限の後に焼き上がったら蓄積をやり直すこと)、`RtSurfaceBakeGi`(静的ベイクが面の焼きの追いつきを待つこと)。アルファテストは §2.1 の所在の形で: しきい値・係数・定数倍率、参照の上位 8bit(動的サンプラ)、
+  蓄積に残さないこと・待ちの上限の後に焼き上がったら蓄積をやり直すこと)、`RayTracingRetainTest` / `RayTracingRetainPipeline`(§1.2 の
+  据え置き)、`RtSurfaceBakeGi`(静的ベイクが面の焼きの追いつきを待つこと)。アルファテストは §2.1 の所在の形で: しきい値・係数・定数倍率、参照の上位 8bit(動的サンプラ)、
   テクスチャ欄 = 無効値(係数だけ)、所在の無い Masked = 不透明、結線を変えずにブロックを書き換えると次のフレームから効く。
   ベースカラーは RtAlbedo の画素で: テクスチャ × rgb / スカラ係数 × 定数、所在無し = 灰、既定マテリアルの合成、UV0 / UV1 の選択。
 - C#: `RtSurfaceAnalysisTests`(受ける形 / 受けない形、テクスチャ表の先頭がベースカラーでない場合の index、glTF インポータの MASK の形)、
@@ -180,4 +222,7 @@ RT シェーダはその所在から実行時にパラメータブロックを�
   受光面に黒い楕円が出た)。パストレーサ・DebugView は未対応(裏面の扱いは従来のまま)。
 
 - 地形ノード・海のクリップマップ(頂点差し替えのインスタンス)は TLAS から除外(per-node BLAS は未実装)。
+- 変化のあったフレームは全インスタンスで作り直す(§1.2)。変わったインスタンスだけを直す差分の適用(handle → TLAS の行の常駐表・
+  BLAS の参照カウント・GPU バッファ入力の BuildTlas・TLAS の refit)は未実装(動くものの多いシーン・スキンのあるシーンで効く。
+  DGI の D8 と同じ土台)。
 - プロシージャル AABB の BLAS、加速構造の GPU アドレス、外部スクラッチは持たない。

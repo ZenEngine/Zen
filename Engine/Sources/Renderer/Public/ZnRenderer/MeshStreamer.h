@@ -184,6 +184,25 @@ namespace zen
 		/** ページのスロット 1 つの大きさ(= kMeshStreamingPageBytes)。 */
 		static constexpr uint32_t kSlotBytes{ 64u * 1024u };
 
+		/**
+		* 常駐の変化の記録(影のキャッシュの無効化。Docs/Design/ShadowCache.md §4.3): ページの導入・追い出しを積んだ登録の番号
+		* (MeshStreamingHandle::index)を 1 件ずつ積む。通し番号は単調(ResidencyChangeSequence)で、消費者は前回の位置から読む。
+		* 古い記録は上限を超えると捨てる(false = 読み落とし = 消費者は全部をやり直す)。記録は導入を決めたフレーム(AddUploadPasses)に
+		* 積まれ、同じフレームのカリングより前に常駐表のコピーが並ぶ。
+		*/
+		[[nodiscard]] uint64_t ResidencyChangeSequence() const noexcept { return _residencyLogBase + _residencyLog.size(); }
+		[[nodiscard]] bool ReadResidencyChanges(uint64_t fromSequence, Span<const uint32_t>& outEntries) const noexcept
+		{
+			if (fromSequence < _residencyLogBase || fromSequence > ResidencyChangeSequence())
+			{
+				outEntries = {};
+				return false;
+			}
+			const size_t offset{ static_cast<size_t>(fromSequence - _residencyLogBase) };
+			outEntries = Span<const uint32_t>{ _residencyLog.data() + offset, _residencyLog.size() - offset };
+			return true;
+		}
+
 	private:
 		struct Entry;
 		struct CopyOp final
@@ -268,6 +287,10 @@ namespace zen
 		uint64_t _uploadedBytesLastFrame{ 0 };
 		uint32_t _registrationFailures{ 0 };
 		uint32_t _loadFailures{ 0 };
+		// 常駐の変化の記録(ResidencyChangeSequence)。
+		void LogResidencyChange(uint32_t entryIndex);
+		std::vector<uint32_t> _residencyLog{};
+		uint64_t _residencyLogBase{ 0 };
 		uint32_t _requestOverflows{ 0 };
 		uint32_t _lostFeedbacks{ 0 };
 		uint64_t _feedbackFramesProcessed{ 0 };

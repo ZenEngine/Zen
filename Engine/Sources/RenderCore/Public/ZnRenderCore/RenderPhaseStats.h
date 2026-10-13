@@ -23,6 +23,7 @@ namespace zen
 		CollectPrepareScene, // CollectNode::PrepareScene(マテリアル / MPC / 肌のプロファイルの Flush・スキニング)
 		RtGate,              // RayTracingNode の消費者ゲートの判定と GI の要求の処理(RayTracingScene::Update を除く)
 		RtBlasSweep,         // RenderMeshSystem::BeginBlasUpdate(BLAS の回収・scratch の返却。ゲートで飛ばしたフレームも走る)
+		RtRetainCheck,       // RayTracingScene の据え置きの判定(使う BLAS の印・根の公開・詰め直し・面の焼きの要求の繰り返し)
 		RtCollect,           // RayTracingScene::Update の収集(インスタンス全件。RtSurfaceBakeCache::Request を含む)
 		RtSurfaceBake,       // RtSurfaceBakeCache::Record(焼きのパスを積む)
 		RtTable,             // TLAS の確保・シェーディング表のトランジェントへの写し・フレーム配列への写し

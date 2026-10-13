@@ -230,7 +230,12 @@ namespace zen
 			meshletShadowContext.lodPixelThreshold = GCVarShadowMeshletLodError.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() == 1;
-			meshletShadowContext.occlusionReproject = GCVarShadowMeshletOcclusion.Get() == 2;
+			// 反射プローブのキャプチャは主ビューのカスケード影を借りる(EnvironmentNode)。キャプチャの視点は主ビューに隠れた面も
+			// 見るので、キャプチャを始めるフレームは受光面カリングを止める(0 と同じ影を焼く。ShadowReceiverReprojectionGpuFit.md §7)。
+			const bool probeCaptureThisFrame{ scene->GetReflectionProbeFeature().WillBeginCapture(ctx.frameIndex) };
+			meshletShadowContext.occlusionReproject = GCVarShadowMeshletOcclusion.Get() == 2 && !probeCaptureThisFrame;
+			meshletShadowContext.receiverReachTexels =
+				static_cast<uint32_t>((std::max)(0, GCVarShadowMeshletOcclusionReceiverReach.Get()));
 			// VisBuffer リゾルブを async にしたときはシャドウのカリングをグラフィックスへ戻す(compute キューは宣言順に
 			// 直列 = リゾルブの後ろに並んだカリングをシャドウのラスタが待ち、重なりが消える)。
 			meshletShadowContext.asyncCompute = GCVarShadowMeshletAsync.Get() != 0 && !VisBufferResolveAsyncEnabled();
@@ -299,6 +304,13 @@ namespace zen
 		drawListMask.Set(DrawListTags::Water);       // 水面(海が無ければ空リスト)
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
+			// 影の受光面の印(深度に無い受光面 = 半透明・水面。r.Shadow.Meshlet.Occlusion 2 のときだけ。
+			// Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。半透明・水が無ければ空リスト。
+			if (meshletShadowEnabled && meshletShadowContext.occlusionReproject
+				&& GCVarShadowMeshletOcclusionForwardReceivers.Get() != 0)
+			{
+				drawListMask.Set(DrawListTags::ShadowReceiver);
+			}
 			drawListMask.Set(DrawListTags::ShadowDepth);
 			// Masked マテリアル用のポイントライト距離マップ提出(Masked が無ければ空リスト=コストなし)。
 			drawListMask.Set(DrawListTags::ShadowDistance);
@@ -356,6 +368,7 @@ namespace zen
 		drawLists.editorIcon = copyList(DrawListTags::EditorIcon);
 		drawLists.translucent = copyList(DrawListTags::Translucent);
 		drawLists.water = copyList(DrawListTags::Water);
+		drawLists.shadowReceiver = copyList(DrawListTags::ShadowReceiver);
 
 		// 成果(以降のノードが読む)。
 		drawLists.visBufferEnabled = visBufferEnabled;

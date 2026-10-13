@@ -53,10 +53,21 @@ namespace zen
 		u8"影の SW ラスタへ振り分けるクラスタの投影半径の上限(シャドウテクセル)。これ未満を SW、以上を HW");
 	CVarFloat GCVarShadowMeshletMinContribution(u8"r.Shadow.Meshlet.MinContribution", 0.0f,
 		u8"影(CSM カスケード)の寄与カリング: 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス / クラスタを描かない。0 = 無効");
-	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 0,
-		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり) "
-		u8"2=シーン深度再投影(GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。注意: 深度に無い受光面="
-		u8"フォワード半透明への影は落とせない。GPU フィット SDSM でも動く。1 は GPU フィット SDSM 時は無効)");
+	// 既定 2(2026-10-13 に 0 から変えた): Venice c01 で影の三角形 3,097 万 → 1,168 万・ShadowCascade −5 ms。深度に無い受光面
+	// (半透明・水面・粒・髪)は散布の前に格子へ印す(r.Shadow.Meshlet.Occlusion.ForwardReceivers)= 0 と 2 で影が同じになる
+	// (RenderCheck shadow-occlusion-equivalence。Docs/Design/ShadowReceiverReprojectionGpuFit.md §7・§8)。
+	CVarInt GCVarShadowMeshletOcclusion(u8"r.Shadow.Meshlet.Occlusion", 2,
+		u8"CSM カスケードのメッシュレットオクルージョン: 0=Off 1=二相(前フレームシャドウ HZB。SPD 固定費あり。GPU フィット SDSM 時は無効) "
+		u8"2=シーン深度再投影(既定。GDC2026 Anvil 型。単相・SPD はシャドウの 1/16 面積。GPU フィット SDSM でも動く。"
+		u8"深度に無い受光面 = 半透明・水面・粒・髪は r.Shadow.Meshlet.Occlusion.ForwardReceivers で格子へ印す。体積霧は印さない)");
+	CVarInt GCVarShadowMeshletOcclusionForwardReceivers(u8"r.Shadow.Meshlet.Occlusion.ForwardReceivers", 1,
+		u8"r.Shadow.Meshlet.Occlusion 2 で深度に無い受光面を受光面の格子へ印す: 0=印さない(切り分け用。半透明・水面・粒・髪に"
+		u8"落ちるはずの影が欠ける) 1=印す(既定。半透明・水面 = 主ビューで面をラスタ / 粒・髪 = 境界箱)");
+	// 既定 5: 影の参照が受光点から横へ届く距離 = 法線オフセット 1.5(r.Shadow の normalBiasScale)+ PCF のタップ半径 2 + 比較の双線形 1 ≈ 4.5
+	// 影テクセル。0 では Venice の c01 で 9 画素・c03 で 7 画素(最大 16/255)が Occlusion 0 と違った(ShadowReceiverReprojectionGpuFit.md §8)。
+	CVarInt GCVarShadowMeshletOcclusionReceiverReach(u8"r.Shadow.Meshlet.Occlusion.ReceiverReachTexels", 5,
+		u8"r.Shadow.Meshlet.Occlusion 2 の受光面を広げる距離(影テクセル)。影の参照(法線オフセット + PCF + 双線形)が受光点から横へ届く分。"
+		u8"0 = 広げない(切り分け用。影の縁が 0 と違いうる)");
 	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
 	// 既定 0.8(2026-10-13 に 1 から下げた): cook の既定を「不連続線の下限なし・属性の重みに辺長の係数を掛けない」に変えた
 	// (MeshCookHostApi.cpp の kCookMeshletOptions)ので、段の誤差が小さく出て同じ T でより粗い段を選ぶ。Venice c01 で参照(LOD0)との
@@ -135,6 +146,19 @@ namespace zen
 		u8"SDSM(深度リダクションでカスケードを可視深度へタイトフィット): 0=Off 1=On");
 	CVarInt GCVarShadowSdsmGpu(u8"r.Shadow.SDSM.Gpu", 1,
 		u8"真 SDSM(GPU カスケードフィット・遅延ゼロ): 0=CPU readback(3F 遅延+ガード) 1=GPU フィット");
+	// 影のキャッシュ(Docs/Design/ShadowCache.md。段階 1 = 2026-10-13)。既定 0 = 今の SDSM(クリップマップは解像度が違う = 既存の
+	// Golden に差が出るので、既定の切り替えは差分画像を添えてユーザーが決める)。
+	CVarInt GCVarShadowCache(u8"r.Shadow.Cache", 0,
+		u8"太陽の影: 0=カスケード(SDSM。既定) 1=世界固定のクリップマップ(毎フレーム全部描く) "
+		u8"2=クリップマップ + 静的なキャスターのキャッシュ(汚れたタイルだけ描き直す。Docs/Design/ShadowCache.md)");
+	CVarInt GCVarShadowCacheForceRebuild(u8"r.Shadow.Cache.ForceRebuild", 0,
+		u8"r.Shadow.Cache 2 で毎フレーム全タイルを汚して描き直す(キャッシュあり / なしの同値の比較用): 0=Off 1=On");
+	CVarInt GCVarShadowCacheInvalidate(u8"r.Shadow.Cache.Invalidate", 0,
+		u8"値を変えたフレームに影のキャッシュの全段を一度捨てる(値そのものに意味は無い。例: 1 → 2 → 3)");
+	CVarInt GCVarShadowCacheSettleFrames(u8"r.Shadow.Cache.SettleFrames", 60,
+		u8"動いた物を静的な層へ戻すまでの、動かなかったフレーム数");
+	CVarInt GCVarShadowCacheDebugSkipStaticRedraw(u8"r.Shadow.Cache.Debug.SkipStaticRedraw", 0,
+		u8"検査の自己検証: 1 = 汚れたタイルを空にするだけで静的なキャスターを描かない(静的な影が消える = 同値の検査が働くことの確認)");
 	CVarInt GCVarDebugInjectNaN(u8"r.Debug.InjectNaN", 0,
 		u8"検査の自己検証: 1 = 遅延ライティングが画面中央の 1 画素に NaN を書く(RenderCheck gpu-validation の numericCheckInjected)");
 	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
@@ -246,6 +270,8 @@ namespace zen
 				sunShadow.splits[0], sunShadow.splits[1], sunShadow.splits[2], sunShadow.splits[3] };
 			constants.shadowRangeNear = sunShadow.rangeNear;
 			constants.shadowNearPlane = sunShadow.nearPlane;
+			// 世界固定のクリップマップ(Docs/Design/ShadowCache.md §4.5): splits は段の選択の範囲(clip の上限)。
+			constants.shadowClipmap = sunShadow.clipmap ? 1u : 0u;
 			// 正射影ビュー(線形 reverse-Z)の距離復元。透視は 0 のまま(= near/depth)。
 			constants.shadowOrthoFar = sunShadow.orthoFar;
 			constants.shadowOrthoRange = sunShadow.orthoRange;

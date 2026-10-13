@@ -74,6 +74,11 @@ namespace zen
 		// (payload の出力は色ターゲット無しで捨てる)。ステートは MeshletShadowPass の深度 PSO と一致
 		// (標準 Z Less・depth clip off・バイアス 32 / 2.5・片面 / 両面・D32)。既定 PSO は無い。
 		MeshletShadowMask,
+		// 影の受光面の印(WPO を持つ半透明・水。Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。VS は cook 産の生成 VS(VsMaterial =
+		// 頂点オフセット込み・出力 MeshVsOut)、PS はエンジン共有の Passes.ShadowReceiverHzb / PsReceiverMarkMaterial(UAV へ印すだけ。
+		// GetOrCreateShadowReceiverMark が引く)。ステート: 色なし + シーン深度 read-only GreaterEqual + cull None。既定 PSO は無い
+		// (WPO の無いマテリアルは CascadedShadowRenderer の共有の印 PSO で描く)。
+		ShadowReceiverMark,
 		Count,
 	};
 
@@ -131,6 +136,12 @@ namespace zen
 			Span<const std::byte> vsBytecode = Span<const std::byte>{},
 			bool mirrored = false,
 			bool twoSided = false);
+
+		/**
+		* 影の受光面の印の PSO(MaterialVertexPath::ShadowReceiverMark)。WPO を持つ半透明・水のマテリアルの生成 VS(vsBytecode)と
+		* エンジン共有の印の PS を組む。vsBytecode が空(WPO 無し)なら無効を返す(共有の印 PSO で描く)。キャッシュは GetOrCreate と同じ。
+		*/
+		[[nodiscard]] rhi::PipelineHandle GetOrCreateShadowReceiverMark(std::string_view sourceHash, Span<const std::byte> vsBytecode);
 
 	private:
 		/** PSO キー(ソースハッシュ × 頂点経路 × 鏡映 winding)。 */

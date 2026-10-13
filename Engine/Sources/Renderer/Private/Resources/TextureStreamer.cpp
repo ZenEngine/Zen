@@ -15,6 +15,7 @@
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <offsetAllocator.hpp>
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -1541,12 +1542,23 @@ namespace zen
 	// 常駐下限 mip 表
 	//----------------------------------------------------------------------
 
+	namespace
+	{
+		std::atomic<uint64_t> GMinMipChangeSerial{ 0 };
+	}
+
+	uint64_t TextureStreamer::MinMipChangeSerial() noexcept
+	{
+		return GMinMipChangeSerial.load(std::memory_order_relaxed);
+	}
+
 	void TextureStreamer::SetMinMip(const uint32_t srvIndex, const uint8_t mip)
 	{
 		if (srvIndex >= _minMipTable.size() || _minMipTable[srvIndex] == mip)
 		{
 			return;
 		}
+		GMinMipChangeSerial.fetch_add(1, std::memory_order_relaxed);
 		_minMipTable[srvIndex] = mip;
 		_dirtyBegin = (std::min)(_dirtyBegin, srvIndex);
 		_dirtyEnd = (std::max)(_dirtyEnd, srvIndex + 1);

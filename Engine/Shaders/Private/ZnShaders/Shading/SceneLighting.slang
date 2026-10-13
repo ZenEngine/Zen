@@ -57,7 +57,9 @@ public struct LightingPassConstants
     // スポットライト(GpuSpotLight 配列 SRV=64B)。ポイントと同型でクラスタ/ブルート走査する。
     public uint spotLightBufferIndex;
     public uint spotLightCount;
-    public uint pad2; // 16B 境界合わせ(C++ ミラーの sizeof 一致条件)
+    // 1 = 太陽の影は世界固定のクリップマップ(Docs/Design/ShadowCache.md。r.Shadow.Cache 1 / 2): 段は「点を含む最も細かい段」で選び
+    // (shadowSplits[k] = 段 k の選択の範囲 = clip の max(|x|, |y|) の上限)、shadowSplits を距離として使わない。0 = カスケード(SDSM)。
+    public uint shadowClipmap;
 
     // ---- CSM(太陽=先頭 DirectionalLight のみ)。shadowCascadeCount==0 でシャドウ無効。 ----
     // 行列は world→シャドウ clip(ortho・標準 Z: 近=0)。カスケード選択は **ビュー深度 vs 分割距離**
@@ -439,6 +441,50 @@ public uint SelectShadowCascade(LightingPassConstants c, float viewDepth)
     return 0xFFFFFFFF; // 分割レンジ外(SDSM の可視レンジ外=描画対象が無いはずの深度)
 }
 
+// ---- 世界固定のクリップマップ(Docs/Design/ShadowCache.md §4.5)。段はどれもカメラを含む入れ子の正方形なので、
+//      「点を含む最も細かい段」で選んでも見下ろしで割当が崩れない(SDSM の球がカメラを含まないのとは違う)。 ----
+// 段 cascade の被覆(バイアス無しの点の clip の max(|x|, |y|))。光の軸の深度の範囲外は 2(被覆なし)。
+public float ShadowClipmapCoverage(LightingPassConstants c, uint cascade, float3 worldPos)
+{
+    const float4 clip = mul(c.shadowMatrices[cascade], float4(worldPos, 1.0)); // ortho なので w=1
+    if (clip.z <= 0.0 || clip.z >= 1.0)
+    {
+        return 2.0;
+    }
+    return max(abs(clip.x), abs(clip.y));
+}
+
+// 点を選択の範囲(shadowSplits[k])に含む最も細かい段。無ければ 0xFFFFFFFF。coverage = 選んだ段の被覆。
+public uint SelectShadowClipmapLevel(LightingPassConstants c, float3 worldPos, out float coverage)
+{
+    coverage = 2.0;
+    [unroll]
+    for (uint cascade = 0; cascade < 4; ++cascade)
+    {
+        if (cascade < c.shadowCascadeCount)
+        {
+            const float levelCoverage = ShadowClipmapCoverage(c, cascade, worldPos);
+            if (levelCoverage <= c.shadowSplits[cascade])
+            {
+                coverage = levelCoverage;
+                return cascade;
+            }
+        }
+    }
+    return 0xFFFFFFFF;
+}
+
+// カスケードの可視化(r.Shadow.Visualize)などが使う選択(クリップマップ = 被覆 / カスケード = ビュー深度)。帯のディザ昇格は含まない。
+public uint SelectShadowCascadeAt(LightingPassConstants c, float3 worldPos, float viewDepth)
+{
+    if (c.shadowClipmap != 0)
+    {
+        float coverage;
+        return SelectShadowClipmapLevel(c, worldPos, coverage);
+    }
+    return SelectShadowCascade(c, viewDepth);
+}
+
 // 遠景影が有効か(farShadowMapIndices.x が有効 index かつ枚数 > 0)。
 public bool UseFarShadow(LightingPassConstants c)
 {
@@ -470,6 +516,64 @@ public float SampleFarShadow(LightingPassConstants c, float3 worldPos, float3 N,
     const float dist = length(dxz);
     const float fade = saturate((c.farShadowParams.x - dist) / max(c.farShadowParams.x - c.farShadowParams.y, 1e-3));
     return lerp(1.0, shadow, fade);
+}
+
+// クリップマップの太陽の影(ComputeSunShadow の shadowClipmap 経路)。帯のディザは選択の範囲の末尾 20%(中心基準)で次の段へ昇格する
+// (段 k+1 は段 k の選択の範囲を必ず含む = 最終段以外の昇格先は被覆する。§4.5)。最終段からの昇格先は遠景影。
+float ComputeSunShadowClipmap(LightingPassConstants c, SamplerState linearClamp, float3 worldPos, float3 N, float2 pixel, bool useFar,
+    float distanceFade, out float thicknessWs, uint thicknessTaps)
+{
+    thicknessWs = -1.0;
+    const uint count = c.shadowCascadeCount;
+    float coverage;
+    uint cascade = SelectShadowClipmapLevel(c, worldPos, coverage);
+    if (cascade == 0xFFFFFFFF)
+    {
+        if (useFar)
+        {
+            float farCoverage;
+            const float farShadow = SampleFarShadow(c, worldPos, N, farCoverage);
+            return farCoverage >= 1.0 ? 1.0 : farShadow;
+        }
+        return 1.0;
+    }
+    const uint selectedCascade = cascade;
+    {
+        const float limit = c.shadowSplits[cascade];
+        const float blendStart = 0.8 * limit;
+        const bool canPromote = (cascade + 1 < count) || useFar;
+        if (coverage > blendStart && canPromote)
+        {
+            const float blend = saturate((coverage - blendStart) / max(limit - blendStart, 1e-4));
+            if (ShadowDitherNoise(pixel) < blend)
+            {
+                ++cascade;
+            }
+        }
+    }
+    if (cascade >= count)
+    {
+        float farCoverage;
+        const float farShadow = SampleFarShadow(c, worldPos, N, farCoverage);
+        if (farCoverage < 1.0)
+        {
+            return farShadow;
+        }
+        cascade = selectedCascade;
+    }
+    float sampleCoverage;
+    float shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, sampleCoverage, thicknessWs, thicknessTaps);
+    if (sampleCoverage >= 1.0 && cascade != selectedCascade)
+    {
+        cascade = selectedCascade;
+        shadow = SampleCascade(c, linearClamp, cascade, worldPos, N, sampleCoverage, thicknessWs, thicknessTaps);
+    }
+    if (sampleCoverage >= 1.0)
+    {
+        thicknessWs = -1.0;
+        return 1.0;
+    }
+    return lerp(1.0, shadow, distanceFade);
 }
 
 // 太陽シャドウ(1=lit, 0=全遮蔽)。viewDepth = near/depth(reverse-Z の線形化)。
@@ -519,6 +623,11 @@ public float ComputeSunShadow(LightingPassConstants c, SamplerState linearClamp,
         {
             return 1.0;
         }
+    }
+
+    if (c.shadowClipmap != 0)
+    {
+        return ComputeSunShadowClipmap(c, linearClamp, worldPos, N, pixel, useFar, distanceFade, thicknessWs, thicknessTaps);
     }
 
     uint cascade = SelectShadowCascade(c, viewDepth);

@@ -32,6 +32,7 @@ Zen-Entry ... --exec-at "60:stats.FramePhases 300" --exec-at "60:stats.RenderPha
 | CollectPrepareScene | `CollectNode::PrepareScene` | マテリアル・MPC・肌のプロファイルの Flush、スキニングのパス |
 | RtGate | `RayTracingNode::PrepareScene` | RT の消費者ゲートの判定と GI の要求の処理(`RayTracingScene::Update` の前まで。`RayTracing.md` §1.1) |
 | RtBlasSweep | `RenderMeshSystem::BeginBlasUpdate`(`RayTracingScene::Update` / `SkipFrame`) | BLAS の回収・scratch の返却 |
+| RtRetainCheck | `RayTracingScene::TryRetain`(据え置きの判定。`Docs/Design/RayTracing.md` §1.2) | 通し番号の比較・使う BLAS の照合と印(固有メッシュ数)・根の公開と詰め直しの見張り・面の焼きの要求の繰り返し(固有マテリアル数)。据え置いたフレームは RtCollect / RtTable / RtPass が 0 回 |
 | RtCollect | `RayTracingScene::Update` の収集 | インスタンス全件(`RtSurfaceBakeCache::Request` をサブメッシュごとに 2 回含む。Request だけを分けるとインスタンスごとに時刻を読む = 計測が重くなるので分けない) |
 | RtSurfaceBake | `RtSurfaceBakeCache::Record` | 面の焼きのパスを積む |
 | RtTable | 同 | TLAS の確保・シェーディング表のトランジェントへの写し・フレーム配列への写し |

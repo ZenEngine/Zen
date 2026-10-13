@@ -111,6 +111,12 @@ namespace zen
 		// メッシュのページストリーミングの使用 / 要求リスト(Docs/Design/MeshStreaming.md §7)。有効なビュー(メインビュー)だけ
 		// カリングが書く。無効 = 要求を出さない(影など。常駐しているものだけで描く)。
 		MeshStreamingFeedback streamingFeedback{};
+		// 影のキャッシュの層(Docs/Design/ShadowCache.md §4.1): 0 = 全部 / 1 = 静的(層ビット 1)だけ / 2 = 動的(層ビット 0)だけ。
+		// layerBits = インスタンスのスロットごとに 1 bit の raw バッファ(永続。読みの順序を張るため追跡ハンドルを渡す)、
+		// layerBitsSrv = その bindless SRV。layerSelect 0 なら読まない。
+		uint32_t layerSelect{ 0 };
+		RGBufferHandle layerBits{};
+		uint32_t layerBitsSrv{ 0xFFFFFFFFu };
 	};
 
 	/** カリングの出力(後段 = VisBuffer ラスタが消費)。 */

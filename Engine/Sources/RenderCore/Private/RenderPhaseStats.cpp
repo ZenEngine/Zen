@@ -24,7 +24,7 @@ namespace zen
 		constexpr size_t kRenderPhaseZoneCount{ static_cast<size_t>(RenderPhaseZone::Count) };
 
 		constexpr const char8_t* kRenderPhaseZoneNames[]{
-			u8"PrepareScene", u8"CollectPrepareScene", u8"RtGate", u8"RtBlasSweep", u8"RtCollect", u8"RtSurfaceBake", u8"RtTable",
+			u8"PrepareScene", u8"CollectPrepareScene", u8"RtGate", u8"RtBlasSweep", u8"RtRetainCheck", u8"RtCollect", u8"RtSurfaceBake", u8"RtTable",
 			u8"RtPass", u8"RtBuildTlasRecord", u8"GiPrepareFrame", u8"ViewBuild", u8"CollectDrawSerial", u8"CollectDrawParallel",
 			u8"StreamAccumulate", u8"StreamBeginFrame", u8"UploadsFlush", u8"GraphCompile", u8"GraphRecord", u8"GraphSubmit",
 			u8"MeshEndFrame" };
@@ -32,7 +32,7 @@ namespace zen
 
 		// Tracy の plot 名は寿命の続く文字列が要る(リテラルの表)。
 		constexpr const char* kRenderPhasePlotNames[]{
-			"Render PrepareScene ms", "Render CollectPrepareScene ms", "Render RtGate ms", "Render RtBlasSweep ms", "Render RtCollect ms",
+			"Render PrepareScene ms", "Render CollectPrepareScene ms", "Render RtGate ms", "Render RtBlasSweep ms", "Render RtRetainCheck ms", "Render RtCollect ms",
 			"Render RtSurfaceBake ms", "Render RtTable ms", "Render RtPass ms", "Render RtBuildTlasRecord ms", "Render GiPrepareFrame ms",
 			"Render ViewBuild ms", "Render CollectDrawSerial ms", "Render CollectDrawParallel ms", "Render StreamAccumulate ms",
 			"Render StreamBeginFrame ms", "Render UploadsFlush ms", "Render GraphCompile ms", "Render GraphRecord ms",

@@ -26,6 +26,7 @@ namespace zen
 		// Renderer モジュールのタグ payout(static init。提出側/消費側はこの const で合流する)。
 		const DrawListTag Translucent{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"translucent" }) };
 		const DrawListTag Water{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"water" }) };
+		const DrawListTag ShadowReceiver{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"shadowReceiver" }) };
 	}
 
 

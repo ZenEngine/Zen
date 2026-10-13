@@ -61,6 +61,7 @@ namespace zen
 		// Per-Instance Random の既定の種 = ハンドルから(binder が個体の識別子で上書きする)。
 		_instances.get(handle)->randomSeed = InstanceRandomSeedFrom(std::bit_cast<uint64_t>(handle));
 		MarkMeshletDirty(handle); // メッシュレット GPU シーンへの差分通知(追加)
+		++_rayTracingSerial;      // TLAS に載りうる(この時点では頂点差し替えが無い)
 		return handle;
 	}
 
@@ -79,6 +80,10 @@ namespace zen
 					_prevPending.push_back(handle);
 				}
 				MarkMeshletDirty(handle);
+				if (instance->vertexBufferOverrideSrv == 0)
+				{
+					++_rayTracingSerial; // TLAS の変換が変わる(頂点差し替えのインスタンスは TLAS に載らない)
+				}
 			}
 		}
 	}
@@ -99,6 +104,7 @@ namespace zen
 			instance->mesh = &mesh;
 			instance->slotMaterials = std::move(slotMaterials);
 			MarkMeshletDirty(handle); // 予約数/スロットテーブル/SRV が変わり得る
+			++_rayTracingSerial;      // BLAS・シェーディング表のエントリが変わりうる
 		}
 	}
 
@@ -107,6 +113,12 @@ namespace zen
 	{
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
+			// RT に効くのはスキンの入り切りと供給元だけ(TLAS に載るスキンは毎フレーム refit するので据え置かない。SRV の ping-pong は
+			// RT シーンの変化に数えない)。
+			if (!(instance->skinning == skinning) || (instance->skinnedVertexSrv == 0) != (curSrv == 0))
+			{
+				++_rayTracingSerial;
+			}
 			instance->skinning = skinning;
 			instance->skinnedVertexSrv = curSrv;
 			instance->skinnedPrevVertexSrv = prevSrv;
@@ -143,6 +155,10 @@ namespace zen
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
 			bool changed{ instance->vertexBufferOverrideSrv != srv };
+			if ((instance->vertexBufferOverrideSrv == 0) != (srv == 0))
+			{
+				++_rayTracingSerial; // TLAS に載る / 載らないが入れ替わる(差し替えの SRV と球は RT に効かない)
+			}
 			instance->vertexBufferOverrideSrv = srv;
 			if (boundsLocal != nullptr)
 			{
@@ -175,6 +191,10 @@ namespace zen
 			--_selectedCount; // 選択中のまま消えるインスタンスのぶんカウントを戻す
 		}
 		_meshletDirty.released.push_back(handle); // scene 側の handle→slot マップが解決する
+		if (instance->vertexBufferOverrideSrv == 0)
+		{
+			++_rayTracingSerial; // TLAS から消える(頂点差し替えのインスタンスは元から載らない)
+		}
 		_instances.erase(handle);
 	}
 
@@ -328,6 +348,9 @@ namespace zen
 		const bool wantWireframe{ view.NeedsDrawList(DrawListTags::Wireframe) };
 		const bool wantTranslucent{ view.NeedsDrawList(DrawListTags::Translucent) };
 		const bool wantWater{ view.NeedsDrawList(DrawListTags::Water) };
+		// 影の受光面の印(r.Shadow.Meshlet.Occlusion 2): 半透明・水面のサブメッシュを別の packet で出す(洗い済み。WPO のマテリアルは
+		// 印の PSO 付き。深度に無い受光面。Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。
+		const bool wantShadowReceiver{ view.NeedsDrawList(DrawListTags::ShadowReceiver) };
 
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
 		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
@@ -409,7 +432,7 @@ namespace zen
 
 				// ---- GBuffer / ShadowDepth / Translucent: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
-				if (wantGBuffer || wantShadow || wantTranslucent || wantWater)
+				if (wantGBuffer || wantShadow || wantTranslucent || wantWater || wantShadowReceiver)
 				{
 					MeshPushConstants push{};
 					std::memcpy(&push.gModel, &instance.transform, sizeof(push.gModel));
@@ -465,12 +488,29 @@ namespace zen
 						//      GBuffer/ShadowDepth へは載せない(影も落とさない。TranslucencyPass.md §3/§5)。
 						// ---- 水面サブメッシュ: Water リストへ WaterForward PSO で提出(深度 + velocity を書く準不透明)。
 						//      前フレーム頂点(ping-pong VB)は push 定数で VS へ。ソートは不要(ノードは重ならない)。
+						// 影の受光面の印の packet(push は水 / 半透明の packet と同じ値を使う)。WPO のマテリアルは cook 産の VS と組んだ
+						// 印の PSO を載せる(変位後の面を印す)。それ以外は洗い済み(PSO 無効 = パスが sortKey の経路の共有 PSO で描く)。
+						const auto emitShadowReceiver = [&](const uint64_t kind)
+						{
+							DrawPacket packet{ DrawPacket::CreateDrawIndexed(
+								StringId{ u8"MeshShadowReceiver" }, binding.shadowReceiverMarkPipeline,
+								indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
+								subMesh.indexCount, kind) };
+							packet.state.viewConstants = viewConstants;
+							packet.arguments.firstIndex = subMesh.firstIndex;
+							packet.arguments.vertexOffset = subMesh.baseVertex;
+							packet.SetPushConstants(push);
+							sink.Add(DrawListTags::ShadowReceiver, std::move(packet));
+						};
 						if (binding.water)
 						{
-							if (wantWater && binding.forwardPipeline.IsValid())
+							if ((wantWater || wantShadowReceiver) && binding.forwardPipeline.IsValid())
 							{
 								push.gMaterialParamOffset = binding.paramOffset;
 								push.gPrevVertexBufferIndex = instance.overridePrevVertexSrv;
+							}
+							if (wantWater && binding.forwardPipeline.IsValid())
+							{
 								const uint32_t stableId{
 									static_cast<uint32_t>((index << 8) | (currentSubMesh & 0xFFu)) };
 								DrawPacket packet{ DrawPacket::CreateDrawIndexed(
@@ -483,14 +523,26 @@ namespace zen
 								packet.SetPushConstants(push);
 								sink.Add(DrawListTags::Water, std::move(packet));
 							}
+							if (wantShadowReceiver && binding.forwardPipeline.IsValid())
+							{
+								emitShadowReceiver(binding.waterVertexDisplacement
+									? ShadowReceiverPacketKind::WaterDisplaced : ShadowReceiverPacketKind::Mesh);
+							}
 							continue;
 						}
 						if (binding.translucent)
 						{
-							if (wantTranslucent && binding.forwardPipeline.IsValid())
+							if ((wantTranslucent || wantShadowReceiver) && binding.forwardPipeline.IsValid())
 							{
 								push.gMaterialParamOffset = binding.paramOffset;
 								push.gMaterialFlags = binding.twoSided ? 1u : 0u; // bit0 = TwoSided(PS が裏面で法線反転。push は使い回すので必ず書く)
+							}
+							if (wantShadowReceiver && binding.forwardPipeline.IsValid())
+							{
+								emitShadowReceiver(ShadowReceiverPacketKind::Mesh);
+							}
+							if (wantTranslucent && binding.forwardPipeline.IsValid())
+							{
 								// 安定 ID = インスタンス順×サブメッシュ順(同深度バケットの順序を
 								// フレーム間で固定する。TranslucentSortKey.h)。
 								const uint32_t stableId{

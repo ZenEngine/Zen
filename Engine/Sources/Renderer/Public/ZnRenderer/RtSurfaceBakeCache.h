@@ -65,6 +65,34 @@ namespace zen
 		*/
 		void AdvanceWithoutRequests();
 
+		/**
+		* 1 フレームに要求した面とその時点の結果(RT シーンの据え置き。Docs/Design/RayTracing.md §1.2)。CaptureRequests が Record の前に
+		* 取り、据え置くフレームは ReplayRequests で同じ要求を繰り返して結果が変わっていないか(焼き上がり・焼き先の作り直し・
+		* 結線の差し替え・r.RtSurfaceBake の切り替え)を確かめる。
+		*/
+		struct RequestRecord final
+		{
+			uint32_t paramOffset{ 0 };
+			rhi::PipelineHandle pipeline{};
+			bool readsTime{ false };
+			bool baked{ false };   // Request が焼いた結果を返した(= 表は bakedSrvs を指した)
+			RtBakedSurface srvs{}; // baked のときだけ意味を持つ
+		};
+		struct RequestSnapshot final
+		{
+			bool enabled{ false }; // r.RtSurfaceBake(0 の間は Request が何も記録しない)
+			std::vector<RequestRecord> records{};
+		};
+
+		/** このフレームに Request された面(重複なし・要求順)とその結果を out へ写す。Record の前に呼ぶ。 */
+		void CaptureRequests(RequestSnapshot& out) const;
+
+		/**
+		* snapshot と同じ要求をもう一度出す(Request と同じ記録 = 要求の印・焼き直しの候補・解放の猶予)。どれかの結果が snapshot と
+		* 違えば false(そこで止める = 呼び側は収集し直して Request を出し直す。同じフレームの重複要求は無視される)。
+		*/
+		[[nodiscard]] bool ReplayRequests(const RequestSnapshot& snapshot);
+
 		/** Time を読むマテリアルを焼く時刻(秒。描画の view の時刻)。焼き直しの周期もこの時刻で数える。 */
 		void SetTimeSeconds(float seconds) noexcept { _timeSeconds = seconds; }
 

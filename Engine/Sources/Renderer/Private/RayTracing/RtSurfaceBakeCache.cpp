@@ -110,6 +110,58 @@ namespace zen
 		return entry.baked ? &entry.srvs : nullptr;
 	}
 
+	void RtSurfaceBakeCache::CaptureRequests(RequestSnapshot& out) const
+	{
+		out.enabled = GCVarRtSurfaceBake.Get() != 0;
+		out.records.clear();
+		out.records.reserve(_requested.size());
+		for (const uint32_t offset : _requested)
+		{
+			const auto it{ _entries.find(offset) };
+			if (it == _entries.end())
+			{
+				continue; // Request は必ずエントリを作る(ここへは来ない)
+			}
+			const Entry& entry{ it->second };
+			out.records.push_back(RequestRecord{ .paramOffset = offset, .pipeline = entry.pipeline, .readsTime = entry.readsTime,
+				.baked = entry.baked, .srvs = entry.baked ? entry.srvs : RtBakedSurface{} });
+		}
+	}
+
+	bool RtSurfaceBakeCache::ReplayRequests(const RequestSnapshot& snapshot)
+	{
+		if (snapshot.enabled != (GCVarRtSurfaceBake.Get() != 0))
+		{
+			return false; // r.RtSurfaceBake を切り替えた = 表の焼いた面の有無が変わる
+		}
+		for (const RequestRecord& record : snapshot.records)
+		{
+			// Request(binding) と同じ記録(結線は収集のときと同じ = pipeline と Time の読みは記録の値)。
+			Entry& entry{ _entries[record.paramOffset] };
+			if (entry.pipeline != record.pipeline)
+			{
+				entry.pipeline = record.pipeline; // 焼き先を作れずに外した(Record)= Request と同じく試し直す
+				entry.baked = false;
+			}
+			entry.readsTime = record.readsTime;
+			if (entry.lastRequestSerial != _requestSerial)
+			{
+				entry.lastRequestSerial = _requestSerial;
+				_requested.push_back(record.paramOffset);
+			}
+			if (entry.baked != record.baked)
+			{
+				return false; // 焼き上がった(または焼いた結果を失った)
+			}
+			if (entry.baked && (entry.srvs.baseSrv != record.srvs.baseSrv || entry.srvs.emissiveSrv != record.srvs.emissiveSrv
+				|| entry.srvs.roughMetalSrv != record.srvs.roughMetalSrv))
+			{
+				return false; // 焼き先を作り直した(解像度の変更)
+			}
+		}
+		return true;
+	}
+
 	void RtSurfaceBakeCache::Record(RenderGraph& graph)
 	{
 		const uint64_t graphId{ graph.Id() };

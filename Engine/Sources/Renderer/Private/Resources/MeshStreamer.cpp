@@ -188,6 +188,18 @@ namespace zen
 		Stage(1, (uint64_t{ entry.pageTableBase } + page) * 4u, &value, sizeof(value));
 	}
 
+	void MeshStreamer::LogResidencyChange(const uint32_t entryIndex)
+	{
+		constexpr size_t kLimit{ size_t{ 1 } << 16 };
+		_residencyLog.push_back(entryIndex);
+		if (_residencyLog.size() > kLimit)
+		{
+			const size_t drop{ _residencyLog.size() / 2 };
+			_residencyLog.erase(_residencyLog.begin(), _residencyLog.begin() + static_cast<std::ptrdiff_t>(drop));
+			_residencyLogBase += drop;
+		}
+	}
+
 	bool MeshStreamer::Register(const RenderMeshView& view, std::shared_ptr<IMeshPageSource> source,
 		MeshStreamingRegistration& out, std::string* outError)
 	{
@@ -615,6 +627,7 @@ namespace zen
 		{
 			const Entry& entry{ *_entries[_entryOfPolicyMesh[eviction.page.mesh]] };
 			StageResidency(entry, eviction.page.page, 0u);
+			LogResidencyChange(_entryOfPolicyMesh[eviction.page.mesh]);
 		}
 		for (const MeshStreamingPolicy::Install& install : installs)
 		{
@@ -635,6 +648,7 @@ namespace zen
 			Stage(0, entry.rootOffset + entry.meshletViewOffset + uint64_t{ page.firstCluster } * sizeof(StaticMeshMeshlet),
 				headers.data(), headers.size() * sizeof(StaticMeshMeshlet));
 			StageResidency(entry, install.page.page, 1u);
+			LogResidencyChange(_entryOfPolicyMesh[install.page.mesh]);
 			bytes = {};
 			_lastInstallFrame = _frame;
 		}

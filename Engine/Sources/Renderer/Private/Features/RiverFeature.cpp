@@ -895,6 +895,7 @@ namespace zen
 		}
 		MeshMaterialBinding binding{};
 		binding.water = true;
+		binding.waterVertexDisplacement = true; // VsRiverWater の FBM 波(影の受光面の印も同じ変位で描く)
 		binding.forwardPipeline = _forwardPipeline;
 		binding.paramOffset = _slotParamOffsets[instance.slot];
 		std::vector<MeshMaterialBinding> slots{ binding };
