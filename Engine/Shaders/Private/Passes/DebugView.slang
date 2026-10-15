@@ -146,7 +146,7 @@ struct DebugViewPassConstants
     uint terrainSlot;            // 表示する層スロット(kTerrainWorldDataSlot*)
 
     uint meshletMeshesIndex;     // Meshlet モード: メッシュレコードの表(MeshletMeshGpu 80B)の raw SRV
-    uint _padMeshes0;
+    uint meshletIdEncode;        // Meshlet モード: 1 = 色にメッシュレット番号 + 1 をそのまま書く(r.DebugView.MeshletId。計測用。0 = 未被覆)
     uint _padMeshes1;
     uint _padMeshes2;
 };
@@ -469,7 +469,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const uint payload = visBuffer.Load(int3(pixel, 0));
         if (payload == 0)
         {
-            color = float3(0.02, 0.02, 0.03); // クリア値 = **ラスタが 1 画素も書いていない**(黒に見える絵の直接の証拠)
+            // クリア値 = **ラスタが 1 画素も書いていない**(黒に見える絵の直接の証拠)。番号の書き出しでは 0 = 未被覆。
+            color = gDebugViewConstants.meshletIdEncode != 0 ? float3(0.0, 0.0, 0.0) : float3(0.02, 0.02, 0.03);
             break;
         }
         const uint packed = payload - 1;
@@ -487,6 +488,13 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const MeshletInstanceRecord identity = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex,
                 gDebugViewConstants.meshletMeshesIndex, visible.x);
             tint = PcgHash(DebugStableInstanceKey(identity) ^ visible.y) + 1u;
+            if (gDebugViewConstants.meshletIdEncode != 0)
+            {
+                // 計測用(MeshletCookQuality.md §28): メッシュレット番号 + 1 を 24 bit で RGB8 にそのまま書く(画素をクラスタへ帰属させる)。
+                const uint id = visible.y + 1u;
+                color = float3(float(id & 0xFFu), float((id >> 8) & 0xFFu), float((id >> 16) & 0xFFu)) / 255.0;
+                break;
+            }
         }
         color = DebugHashColor(tint) * (0.65 + 0.35 * (float(triangleIndex) / 127.0));
         // debug(r.VisBuffer.OcclusionDebug): このスロットが「occlusion で消される判定」だったら赤く塗る。

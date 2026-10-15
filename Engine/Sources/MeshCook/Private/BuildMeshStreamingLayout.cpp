@@ -326,7 +326,11 @@ namespace zen
 		rl.lodsOffset = rl.meshletViewOffset + clusterCount * static_cast<uint32_t>(sizeof(StaticMeshMeshlet));
 		rl.cullInfoOffset = Align16(rl.lodsOffset + static_cast<uint32_t>(sizeof(StaticMeshMeshletLod)));
 		rl.streamHeaderOffset = rl.cullInfoOffset + clusterCount * static_cast<uint32_t>(sizeof(MeshletCullInfo));
-		rl.clusterDataOffset = rl.streamHeaderOffset + 16u;
+		// クラスタの遮蔽の箱(RenderPipeline.md §2-1-h): ストリーミングヘッダの直後(16 B 境界まで)。ヘッダの flags bit1 で有無を示す。
+		// 根の予算はクラスタデータだけを数える(上で決め済み)ので、箱の有無でページ分けは変わらない。
+		const bool clusterBoxes{ mesh.meshletBoxes.size() == mesh.meshlets.size() };
+		rl.clusterDataOffset = rl.streamHeaderOffset + 16u
+			+ (clusterBoxes ? static_cast<uint32_t>(MeshletOcclusionBoxSectionBytes(clusterCount)) : 0u);
 		rl.vertexDataOffset = rl.clusterDataOffset + root.VertexDataOffset();
 		rl.vertexCount = static_cast<uint32_t>(root.vertices.size());
 		const uint64_t rootBytes{ static_cast<uint64_t>(rl.clusterDataOffset) + root.ByteSize() };
@@ -390,8 +394,18 @@ namespace zen
 		const StaticMeshMeshletLod lod{ .meshletOffset = 0, .meshletCount = clusterCount, .error = 0.0f };
 		std::memcpy(block + rl.lodsOffset, &lod, sizeof(lod));
 		// ストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags}(前 2 つは実行時に書く)。
-		const uint32_t streamHeader[4]{ 0u, 0u, pageCount, kMeshStreamingHeaderFlagPaged };
+		const uint32_t streamHeader[4]{ 0u, 0u, pageCount,
+			kMeshStreamingHeaderFlagPaged | (clusterBoxes ? kMeshStreamingHeaderFlagClusterBoxes : 0u) };
 		std::memcpy(block + rl.streamHeaderOffset, streamHeader, sizeof(streamHeader));
+		if (clusterBoxes)
+		{
+			// 新しいクラスタ番号の順(newIndexOf)。区画の端数は 0 のまま。
+			auto* const boxes{ reinterpret_cast<MeshletOcclusionBox*>(block + rl.streamHeaderOffset + 16u) };
+			for (uint32_t oldIndex = 0; oldIndex < static_cast<uint32_t>(mesh.meshlets.size()); ++oldIndex)
+			{
+				std::memcpy(&boxes[newIndexOf[oldIndex]], &mesh.meshletBoxes[oldIndex], sizeof(MeshletOcclusionBox));
+			}
+		}
 
 		// ページ本体(頂点参照はページ内の頂点番号 = 実行時にスロットの頂点の先頭番号を足す)。
 		uint64_t pageBytesTotal{ 0 };
@@ -531,7 +545,8 @@ namespace zen
 		return true;
 	}
 
-	bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, const uint32_t clusterCount, const uint64_t rootSize)
+	bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, const uint32_t clusterCount, const uint64_t rootSize,
+		const bool clusterBoxes)
 	{
 		const uint64_t viewOffset{ root.meshletViewOffset };
 		const uint64_t lodsOffset{ root.lodsOffset };
@@ -547,7 +562,7 @@ namespace zen
 			&& lodsOffset == headersEnd
 			&& cullInfoOffset >= lodsOffset + sizeof(StaticMeshMeshletLod) && (cullInfoOffset % 16u) == 0
 			&& streamHeaderOffset == cullInfoEnd
-			&& clusterDataOffset == streamHeaderOffset + 16u
+			&& clusterDataOffset == streamHeaderOffset + 16u + (clusterBoxes ? MeshletOcclusionBoxSectionBytes(clusterCount) : 0u)
 			&& vertexDataOffset >= clusterDataOffset && (vertexDataOffset % 16u) == 0
 			&& vertexDataEnd == rootSize
 			&& (rootSize % 16u) == 0

@@ -353,6 +353,12 @@ namespace zen
 	[[nodiscard]] SkinnedRenderMeshData BuildSkinnedRenderMesh(
 		const MeshDescriptor& mesh, std::vector<MeshValidationIssue>* outIssues = nullptr);
 
+	/**
+	* SkinnedMesh のメッシュレット / LOD DAG を作る(BuildMeshlets(mesh.base, options) の入口)。頂点を動かす簡約
+	* (MeshletBuildOptions::vertexUpdateFromLevel)は頂点を足してウェイトの並列配列(weights)と数が合わなくなるので、指定に依らず使わない。
+	*/
+	void BuildSkinnedMeshlets(SkinnedRenderMeshData& mesh, const MeshletBuildOptions& options);
+
 	//--- .znasset 入出力(RenderMesh.h の Write/ReadMeshAssetFile と同じ流儀)---
 
 	struct AssetFileHeader;

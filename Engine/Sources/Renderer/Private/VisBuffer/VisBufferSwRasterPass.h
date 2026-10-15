@@ -17,6 +17,13 @@ namespace zen
 	struct VisBufferOutput;
 
 	/**
+	* 主ビューの SW ラスタの wave 詰め版(CsVisBufferSwRasterPacked)の 1 グループが受け持つクラスタ数。VisBufferSwRaster.slang の
+	* kSwPackClustersPerGroup と同じ値。wave 詰めのときは主ビューのカリングのビュー(MeshletCullViewParams::swClustersPerGroup)へ入れ、
+	* SW 担当の起動引数を ceil(SW 担当の数 / これ) にする(Docs/Design/RenderPipeline.md §2-1-l)。
+	*/
+	inline constexpr uint32_t kVisBufferSwPackClustersPerGroup{ 4 };
+
+	/**
 	* VisBuffer ソフトウェアラスタ(Nanite 型・要 64bit アトミック)。小メッシュレットをコンピュートで
 	* ラスタし、スクリーンサイズの 64bit バッファ(`depth<<32 | payload`)へ `InterlockedMax64` で書く。
 	* materialize パスが payload を R32_UINT VisBuffer へ、depth を D32(reverse-Z)へ展開する
@@ -59,6 +66,28 @@ namespace zen
 		*/
 		void SetForceClipPathForTests(const bool force) noexcept { _forceClipPath = force; }
 
+		/**
+		* wave 詰め(r.VisBuffer.SwRaster.WavePack): true = ハイブリッドの SW 区画を 1 グループ kVisBufferSwPackClustersPerGroup
+		* クラスタの wave 詰め版でラスタする(結果は旧版とバイト一致)。カリングの前に設定し、同じフレームのカリングのビューへ
+		* SwClustersPerGroup() を入れること(起動の引数の割り算と対)。全 SW(AddPass)は常に旧版。
+		*/
+		void SetWavePack(const bool wavePack) noexcept { _wavePack = wavePack; }
+		/** ハイブリッドのカリングのビューへ入れる MeshletCullViewParams::swClustersPerGroup(wave 詰めなら 4、旧版は 1)。 */
+		[[nodiscard]] uint32_t SwClustersPerGroup() const noexcept { return _wavePack ? kVisBufferSwPackClustersPerGroup : 1u; }
+
+		/**
+		* スキャンライン版(r.VisBuffer.SwRaster.Scanline): true = CsVisBufferSwRasterScanline(wave の中に x 幅のある三角形があれば
+		* 行ごとの x の区間だけを書く。結果は矩形版とバイト一致。Docs/Design/RenderPipeline.md §2-1-l)。全 SW・ハイブリッドの両方で効く。
+		* ハイブリッドで wave 詰め(SetWavePack)が立っていればそちらが優先(wave 詰め版は矩形版のまま)。
+		*/
+		void SetScanline(const bool scanline) noexcept { _scanline = scanline; }
+
+		/**
+		* 検証用: 有効なら、SW ラスタが三角形を描いたループを数える(uint 2 個: [0] = スキャンライン版、[1] = 矩形版。同じグラフの
+		* バッファ・8 B 以上・0 クリア済み)。次の AddPass / AddMergePass から効く。本番は使わない(無効 = 数えない)。
+		*/
+		void SetTestCountersForTests(const RGBufferHandle counters) noexcept { _testCounters = counters; }
+
 	private:
 		/**
 		* 共通部: 64bit SW バッファ確保 → 0 クリア → SW ラスタ(DispatchIndirect)。AddPass(全 SW)と
@@ -71,8 +100,13 @@ namespace zen
 
 		rhi::Device& _device;
 		bool _forceClipPath{ false };
+		bool _wavePack{ false };
+		bool _scanline{ false };
+		RGBufferHandle _testCounters{};
 		rhi::PipelineHandle _clearPipeline{};      // 64bit バッファ 0 クリア(compute)
 		rhi::PipelineHandle _rasterPipeline{};     // SW ラスタ(compute・InterlockedMax64)
+		rhi::PipelineHandle _rasterPackedPipeline{}; // 同上の wave 詰め版(ハイブリッドの SW 区画だけ)
+		rhi::PipelineHandle _rasterScanlinePipeline{}; // 同上のスキャンライン版
 		rhi::PipelineHandle _materializePipeline{}; // 64bit → R32_UINT + SV_Depth(graphics fullscreen・Always/Clear)
 		rhi::PipelineHandle _mergePipeline{};       // 同上だが深度テスト Greater(HW ターゲットへマージ追記)
 	};

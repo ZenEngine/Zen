@@ -58,8 +58,11 @@ namespace zen
 	/**
 	* 根ブロックの区画の並び(MeshStreaming.md §4.5)が cook の規則どおりで、どの区画も根ブロックの中に収まるか。
 	* 計算は 64 bit(壊れた offset の 32 bit の折り返しで範囲外を指したまま通さない)。読み手はこれを通ってから区画を指す。
+	* clusterBoxes = ストリーミングヘッダの flags の bit1(kMeshStreamingHeaderFlagClusterBoxes)。立っていればヘッダの直後に箱の区画
+	* (MeshletOcclusionBoxSectionBytes)があること、立っていなければ無いこと(bit と並びの食い違い = 破損)。
 	*/
-	[[nodiscard]] bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, uint32_t clusterCount, uint64_t rootSize);
+	[[nodiscard]] bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, uint32_t clusterCount, uint64_t rootSize,
+		bool clusterBoxes);
 
 	/**
 	* 読み込んだページ本体(書き換え前)の中身を検証する(fail-loud。壊れたページを GPU に置かない)。

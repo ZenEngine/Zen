@@ -8,8 +8,13 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <Passes/MeshletStats.CsMeshletStatsCount.g.h>
 
 namespace zen
@@ -20,6 +25,11 @@ namespace zen
 
 		CVarInt GCVarStatsMeshlet(u8"stats.Meshlet", 0,
 			u8"メッシュレットの描画量(可視クラスタ数・三角形数。主ビュー相 1/2・CSM カスケード)を N フレームごとの平均でログ出力(0=Off)");
+
+		CVarString GCVarStatsMeshletDump(u8"stats.Meshlet.DumpVisible", u8"",
+			u8"stats.Meshlet のログを出すたびに、主ビューの可視クラスタ・インスタンス・メッシュレコードをこのパスへ書き出す(空=Off。上書き)");
+
+		constexpr uint32_t kNoDumpUav{ 0xFFFFFFFFu };
 
 		using MeshletStatsConstants = generated::targets::windows_dx12::gMeshletStatsCB;
 
@@ -47,6 +57,57 @@ namespace zen
 		{
 			_device.DestroyBuffer(_readback);
 		}
+		for (const rhi::BufferHandle buffer : _dumpReadback)
+		{
+			if (buffer.IsValid())
+			{
+				_device.DestroyBuffer(buffer);
+			}
+		}
+	}
+
+	void MeshletStats::WriteVisibleDump()
+	{
+		const String& pathValue{ GCVarStatsMeshletDump.Get() };
+		if (pathValue.empty())
+		{
+			return;
+		}
+		const std::filesystem::path path{ std::u8string{ pathValue.c_str() } };
+		std::ofstream out{ path, std::ios::binary | std::ios::trunc };
+		if (!out)
+		{
+			ZEN_LOG(LogMeshletStats, Warning, u8"[MeshletStats] 可視リストを書き出せません: {Path}", pathValue.c_str());
+			return;
+		}
+		out << "# MeshletStats visible dump frame " << (_dumpFrame - 1) << "\n";
+		out << _dumpSnapshot;
+		uint64_t total{ 0 };
+		for (uint32_t phase{ 0 }; phase < 2; ++phase)
+		{
+			if ((_dumpSlotMask & (1u << phase)) == 0 || !_dumpReadback[phase].IsValid())
+			{
+				continue;
+			}
+			const auto* values{ static_cast<const uint32_t*>(_device.GetMappedAddress(_dumpReadback[phase])) };
+			const uint32_t count{ (std::min)(values[0], _dumpCapacity[phase]) };
+			out << "P " << (phase + 1) << " " << values[0] << " " << count << "\n";
+			std::string line{};
+			for (uint32_t i{ 0 }; i < count; ++i)
+			{
+				line.clear();
+				line += "V ";
+				line += std::to_string(phase + 1);
+				line += ' ';
+				line += std::to_string(values[4 + i * 2]);
+				line += ' ';
+				line += std::to_string(values[4 + i * 2 + 1]);
+				line += '\n';
+				out << line;
+			}
+			total += count;
+		}
+		ZEN_LOG(LogMeshletStats, Info, u8"[MeshletStats] 可視リストを書き出しました: {Count} 件 → {Path}", total, pathValue.c_str());
 	}
 
 	bool MeshletStats::Enabled()
@@ -57,6 +118,15 @@ namespace zen
 	void MeshletStats::BeginFrame(const uint64_t frameIndex)
 	{
 		_frameIndex = frameIndex;
+		// 可視リストの書き出し: 写したフレームから MaxFramesInFlight 後(GPU は完了済み)に書く。要求は 1 フレームだけ生きる。
+		_dumpRequested = false;
+		if (_dumpFrame != 0 && frameIndex >= (_dumpFrame - 1) + rhi::MaxFramesInFlight)
+		{
+			WriteVisibleDump();
+			_dumpFrame = 0;
+			_dumpSlotMask = 0;
+			_dumpSnapshot.clear();
+		}
 		const uint32_t interval{ static_cast<uint32_t>((std::max)(GCVarStatsMeshlet.Get(), 0)) };
 		if (interval == 0)
 		{
@@ -110,10 +180,21 @@ namespace zen
 					u8"(SW clusters {SwClusters} triangles {SwTriangles} / Masked clusters {MaskedClusters} triangles {MaskedTriangles}) "
 					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves} root clusters {RootClusters} triangles {RootTriangles}",
 					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8), avg(10), avg(11));
+				if (_sums[slot][2] != 0)
+				{
+					// SW 担当のレーンの埋まり方(SW ラスタの wave 詰めの見積もり。Docs/Design/RenderPipeline.md §2-1-l)。
+					// lanes32 = Σ32·ceil(三角形/32)、hist = 三角形数の度数(16 刻み)、verts / vlanes32 = 頂点の同じ値。
+					ZEN_LOG(LogMeshletStats, Info,
+						u8"[MeshletStatsSw] {Frames}f avg {Slot}: clusters {Clusters} triangles {Triangles} lanes32 {Lanes32} "
+						u8"hist {H0} {H1} {H2} {H3} {H4} {H5} {H6} {H7} verts {Verts} vlanes32 {VLanes32}",
+						_samples[slot], kSlotNames[slot], avg(2), avg(3), avg(12), avg(13), avg(14), avg(15), avg(16), avg(17), avg(18),
+						avg(19), avg(20), avg(21), avg(22));
+				}
 			}
 			_framesAccumulated = 0;
 			_sums = {};
 			_samples = {};
+			_dumpRequested = !GCVarStatsMeshletDump.Get().empty() && _dumpFrame == 0;
 		}
 	}
 
@@ -151,21 +232,92 @@ namespace zen
 		base.swSplit = swSplit ? 1u : 0u;
 		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 		base.visibleMeshletCapacity = cull.capacity;
+		base.dumpUav = kNoDumpUav;
+		base.dumpCapacity = 0;
+
+		// 可視リストの書き出し(主ビューの相 1 / 相 2 だけ)。
+		const int32_t dumpPhase{ slot == Slot::MainPhase1 ? 0 : (slot == Slot::MainPhase2 ? 1 : -1) };
+		const uint64_t dumpBytes{ 16 + static_cast<uint64_t>(cull.capacity) * 8 };
+		RGBufferHandle dump{};
+		if (_dumpRequested && dumpPhase >= 0)
+		{
+			if (!_dumpReadback[dumpPhase].IsValid() || _dumpReadbackBytes[dumpPhase] < dumpBytes)
+			{
+				if (_dumpReadback[dumpPhase].IsValid())
+				{
+					_device.DestroyBuffer(_dumpReadback[dumpPhase]);
+				}
+				_dumpReadback[dumpPhase] = _device.CreateBuffer({ .sizeInBytes = dumpBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback, .debugName = u8"MeshletStatsDumpReadback" });
+				_dumpReadbackBytes[dumpPhase] = dumpBytes;
+			}
+			_dumpCapacity[dumpPhase] = cull.capacity;
+			_dumpSlotMask |= 1u << static_cast<uint32_t>(dumpPhase);
+			if (_dumpFrame == 0)
+			{
+				// 写したときのメッシュレコード(共有の記録 = 資産)と、使用中のインスタンスの控え。
+				_dumpFrame = _frameIndex + 1;
+				_dumpSnapshot.clear();
+				char buffer[512];
+				for (uint32_t m{ 0 }; m < scene.MeshRecordCount(); ++m)
+				{
+					const StaticMeshRenderResource* const mesh{ scene.MeshRecordResource(m) };
+					if (mesh == nullptr)
+					{
+						continue;
+					}
+					const Vector3f& lo{ mesh->BoundsMin() };
+					const Vector3f& hi{ mesh->BoundsMax() };
+					std::snprintf(buffer, sizeof(buffer), "M %u %u %u %zu %.9g %.9g %.9g %.9g %.9g %.9g\n", m, mesh->MeshletCount(),
+						mesh->IsPaged() ? 1u : 0u, mesh->SubMeshes().size(), static_cast<double>(lo.GetX()), static_cast<double>(lo.GetY()),
+						static_cast<double>(lo.GetZ()), static_cast<double>(hi.GetX()), static_cast<double>(hi.GetY()), static_cast<double>(hi.GetZ()));
+					_dumpSnapshot += buffer;
+				}
+				for (uint32_t i{ 0 }; i < scene.InstanceCount(); ++i)
+				{
+					const MeshletInstanceGpu& record{ scene.InstanceRecordAt(i) };
+					if (record.meshIndex == 0)
+					{
+						continue;
+					}
+					int32_t written{ std::snprintf(buffer, sizeof(buffer), "I %u %u", i, record.meshIndex) };
+					for (uint32_t k{ 0 }; k < 16 && written > 0 && written < static_cast<int32_t>(sizeof(buffer)); ++k)
+					{
+						written += std::snprintf(buffer + written, sizeof(buffer) - static_cast<size_t>(written), " %.7g",
+							static_cast<double>(record.model[k]));
+					}
+					_dumpSnapshot += buffer;
+					_dumpSnapshot += '\n';
+				}
+			}
+			rhi::BufferDesc dumpDesc{};
+			dumpDesc.sizeInBytes = dumpBytes;
+			dumpDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc;
+			dumpDesc.memory = rhi::MemoryAccess::GpuOnly;
+			dump = graph.CreateBuffer(u8"MeshletStatsDump", dumpDesc);
+			base.dumpCapacity = cull.capacity;
+		}
 
 		struct ClearData
 		{
 			RGBufferWriteAccess stats{};
+			RGBufferWriteAccess dump{};
 		};
 		graph.AddComputePass<ClearData>(u8"MeshletStatsClear",
 			[&](ComputePassBuilder& builder, ClearData& data)
 			{
 				data.stats = builder.Write(stats, rhi::PipelineAccess::UavCompute);
+				if (dump.IsValid())
+				{
+					data.dump = builder.Write(dump, rhi::PipelineAccess::UavCompute);
+				}
 			},
 			[device = &_device, pipeline = _clearPipeline, base](
 				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
 			{
 				MeshletStatsConstants constants{ base };
 				constants.statsUav = registry.GetUavIndex(data.stats);
+				constants.dumpUav = data.dump.IsValid() ? registry.GetUavIndex(data.dump) : kNoDumpUav;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.Dispatch(1, 1, 1);
@@ -177,6 +329,7 @@ namespace zen
 			RGBufferReadAccess visibleList{};
 			RGBufferReadAccess counters{};
 			RGBufferWriteAccess stats{};
+			RGBufferWriteAccess dump{};
 		};
 		graph.AddComputePass<CountData>(u8"MeshletStatsCount",
 			[&](ComputePassBuilder& builder, CountData& data)
@@ -185,6 +338,10 @@ namespace zen
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
 				data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute);
 				data.stats = builder.ReadWrite(stats, rhi::PipelineAccess::UavCompute);
+				if (dump.IsValid())
+				{
+					data.dump = builder.ReadWrite(dump, rhi::PipelineAccess::UavCompute);
+				}
 			},
 			[device = &_device, pipeline = _countPipeline, base](
 				const RenderGraphRegistry& registry, const CountData& data, rhi::CommandContext& ctx)
@@ -194,6 +351,7 @@ namespace zen
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.statsUav = registry.GetUavIndex(data.stats);
+				constants.dumpUav = data.dump.IsValid() ? registry.GetUavIndex(data.dump) : kNoDumpUav;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				// 範囲の要素数の上限 = 容量(GPU で決まる要素数を超えたスレッドは何もしない。デバッグ専用なので起動数は気にしない)。
@@ -204,6 +362,7 @@ namespace zen
 		{
 			RGBufferReadAccess stats{};
 			RGBufferReadAccess hierarchy{}; // 階層カリングの {葉の数, 仕事の数}(木の経路だけ)
+			RGBufferReadAccess dump{};
 		};
 		graph.AddComputePass<CopyData>(u8"MeshletStatsReadback",
 			[&](ComputePassBuilder& builder, CopyData& data)
@@ -213,17 +372,26 @@ namespace zen
 				{
 					data.hierarchy = builder.Read(cull.hierarchyCounters, rhi::PipelineAccess::CopySrc);
 				}
+				if (dump.IsValid())
+				{
+					data.dump = builder.Read(dump, rhi::PipelineAccess::CopySrc);
+				}
 				builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
 			},
-			[readback = _readback, offset = (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kSlotBytes](
+			[dumpReadback = dumpPhase >= 0 ? _dumpReadback[dumpPhase] : rhi::BufferHandle{}, dumpBytes,
+				readback = _readback, offset = (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kSlotBytes](
 				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
 			{
 				// [0..7] [10] [11] は計数(MeshletStats.slang)。[8] [9] は木のカウンタ(無ければ 0 のまま = 下で消す)。
 				ctx.CopyBuffer(readback, offset, registry.GetBuffer(data.stats), 0, 8 * 4);
-				ctx.CopyBuffer(readback, offset + 10 * 4, registry.GetBuffer(data.stats), 10 * 4, 2 * 4);
+				ctx.CopyBuffer(readback, offset + 10 * 4, registry.GetBuffer(data.stats), 10 * 4, (kValuesPerSlot - 10) * 4);
 				if (data.hierarchy.IsValid())
 				{
 					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);
+				}
+				if (data.dump.IsValid())
+				{
+					ctx.CopyBuffer(dumpReadback, 0, registry.GetBuffer(data.dump), 0, dumpBytes);
 				}
 			});
 		if (!cull.hierarchyCounters.IsValid())

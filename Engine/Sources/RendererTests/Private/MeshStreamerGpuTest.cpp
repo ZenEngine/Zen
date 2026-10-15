@@ -219,6 +219,46 @@ namespace zen::test
 		_device->DestroyBuffer(readback);
 	}
 
+	// クラスタの遮蔽の箱(RenderPipeline.md §2-1-h): ストリーマが根ブロックのストリーミングヘッダを実値に書き直しても、cook の bit1
+	// (ヘッダの直後に箱がある)は残り、箱の区画は cook のままプールに載る(カリングのシェーダはこの bit で箱の有無を見る)。
+	TEST_F(MeshStreamerGpuTest, ClusterBoxFlagAndSectionSurviveRootUpload)
+	{
+		const MeshStreamingView& streaming{ _mesh.view.streaming };
+		ASSERT_EQ(streaming.clusterBoxes.size(), streaming.clusterCount) << "前提: ページ化メッシュが箱を持つ";
+		std::shared_ptr<MemoryPageSource> source;
+		const MeshStreamingRegistration registration{ Register(source) };
+		const uint64_t bytes{ 16u + uint64_t{ streaming.clusterCount } * sizeof(MeshletOcclusionBox) };
+		const uint64_t poolOffset{ registration.rootOffsetBytes + streaming.root.streamHeaderOffset };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = bytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"ClusterBoxReadback" }) };
+		_streamer->BeginFrame();
+		{
+			RenderGraph graph{ *_device, *_pool };
+			_streamer->AddUploadPasses(graph);
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"ClusterBoxReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData final { RGBufferReadAccess pool{}; };
+			graph.AddComputePass<CopyData>(u8"ClusterBoxCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.pool = builder.Read(_streamer->PoolHandle(graph), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, poolOffset, bytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.pool), poolOffset, bytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+		const auto* const words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
+		EXPECT_EQ(words[3], kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagClusterBoxes) << "実行時のヘッダが箱の bit を落とした";
+		EXPECT_EQ(0, std::memcmp(words + 4, streaming.clusterBoxes.data(), streaming.clusterCount * sizeof(MeshletOcclusionBox)))
+			<< "プールの箱が cook の箱と違う";
+		_device->DestroyBuffer(readback);
+	}
+
 	// 公開パス(§6.2): コピーがあるフレームは Upload → Publish、コピーが無いフレームでも Publish はカリングされずに残り、
 	// 宣言した読み手の前でバリアが確定する(読み手自身は追加のバリアを要しない)。
 	TEST_F(MeshStreamerGpuTest, PublishPassSurvivesCullingWithAndWithoutCopies)

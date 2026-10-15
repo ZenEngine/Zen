@@ -6,6 +6,7 @@
 #include "VisBuffer/MeshletScene.h"
 #include "VisBuffer/VisBufferPass.h"
 #include "VisBuffer/VisBufferSwRasterPass.h"
+#include "SwRasterTestCounters.h"
 #include "VisBuffer/VisBufferResolvePass.h"
 #include "Common/HzbPass.h"
 #include "Shadow/CascadedShadowRenderer.h"
@@ -125,6 +126,36 @@ namespace zen::test
 		protected:
 			// 既定はデバッグレイヤだけ(GBV は 1 件あたり数秒増える)。GBV 付きの代表は MeshletVisBufferGbvTest。
 			[[nodiscard]] virtual rhi::ValidationLevel GetValidationLevel() const { return rhi::ValidationLevel::DebugLayer; }
+			// 静止カメラの遮蔽がオクルージョン OFF の深度とバイト一致に収束するか(probeBits = HZB の矩形の bit。主ビューの既定は両方 On)。
+			// vertexRefine = 頂点の矩形の判定(r.VisBuffer.Occlusion.VertexRefine)。survivors = 単相の最終フレームの生存クラスタ数、
+			// phase2Revived = 二相の最終フレームの相 2 の復活クラスタ数(任意)。
+			// ortho = 正射影のメインビュー(オクルーダは透視と同じ奥の範囲を隠す大きさにし、その縁のすぐ内側に隠れた小クアッドを足す)。
+			// clusterBox = クラスタの箱の判定(r.VisBuffer.Occlusion.ClusterBox)、stripBoxes = 箱を持たないメッシュ(古い cook と同じ)で描く。
+			void RunStaticCameraOcclusionConvergence(uint32_t probeBits, bool vertexRefine = false, uint32_t* survivors = nullptr,
+				uint32_t* phase2Revived = nullptr, bool ortho = false, bool clusterBox = false, bool stripBoxes = false);
+			// カメラが動き、前フレームの画面の外だった部分が見える場面で、ClampToScreen の相1 が落とした物を相2 が拾い直すか(ortho = 正射影)。
+			// probeTexels = 読むテクセルの 1 辺の上限(r.VisBuffer.Occlusion.ProbeTexels。bit 24..29)。
+			void RunTwoPhaseRescueOnPan(bool ortho, bool vertexRefine = false, uint32_t probeTexels = 0, bool clusterBox = false);
+			// SW ラスタの wave 詰め(r.VisBuffer.SwRaster.WavePack)と旧版(1 グループ 1 クラスタ)の hybrid の VisBuffer・深度の
+			// 比較の結果。poison = 先に全受理・分類なしのカリングで密リストを空きでない値で埋めたビュー。
+			struct SwWavePackComparison final
+			{
+				uint32_t live{ 0 };
+				uint32_t hwCount{ 0 };
+				uint32_t staleAfterSw{ 0 };   // 新版のカリングの密リストで、SW 区画の後ろ(新版の起動範囲の中)に残っている空きでない値の数
+				uint32_t swPixels{ 0 };       // 旧版の絵で SW 担当のクラスタ(slot >= hwCount)が描いた画素
+				uint32_t swPixelsLeft{ 0 };   // そのうち画面の左半分 / 右半分
+				uint32_t swPixelsRight{ 0 };
+				uint32_t maxTriangleIndex{ 0 };
+				uint32_t swInstances{ 0 };    // SW の画素を描いたインスタンスの数
+				uint32_t payloadMismatch{ 0 };
+				uint32_t depthMismatch{ 0 };
+			};
+			// 比べる新しい版(旧版 = 1 グループ 1 クラスタの矩形版)。WavePack = r.VisBuffer.SwRaster.WavePack、Scanline = r.VisBuffer.SwRaster.Scanline。
+			enum class SwVariant : uint32_t { WavePack, Scanline };
+			[[nodiscard]] SwWavePackComparison RunSwWavePackComparison(const MeshletScene& scene, const Matrix44f& viewProj,
+				const MeshletCullViewParams& poisonView, const MeshletCullViewParams& view, uint32_t size, bool forceClipPath,
+				SwVariant variant = SwVariant::WavePack);
 
 			void SetUp() override
 			{
@@ -2630,6 +2661,584 @@ namespace zen::test
 		_device->DestroyBuffer(imageReadback);
 	}
 
+	namespace
+	{
+		/**
+		* 三角形の数を指定したクラスタで組んだ格子(SW ラスタの wave 詰めのテスト用)。MakeBumpyGrid の三角形を並び順のまま、
+		* counts を巡回した数ずつ切り分けて 1 段(LOD0 だけ・DAG なし)のメッシュレットにする。コーンは使わない(ビューで切る)。
+		*/
+		[[nodiscard]] RenderMeshData MakeSizedClusterGrid(const uint32_t cells, const std::vector<uint32_t>& counts)
+		{
+			RenderMeshData mesh{ MakeBumpyGrid(cells) };
+			const uint32_t triangleCount{ static_cast<uint32_t>(mesh.indices.size() / 3) };
+			uint32_t next{ 0 };
+			for (size_t k{ 0 }; next < triangleCount; ++k)
+			{
+				const uint32_t count{ (std::min)(counts[k % counts.size()], triangleCount - next) };
+				StaticMeshMeshlet meshlet{};
+				meshlet.vertexOffset = static_cast<uint32_t>(mesh.meshletVertices.size());
+				meshlet.triangleOffset = static_cast<uint32_t>(mesh.meshletTriangles.size());
+				std::vector<uint32_t> local{};
+				for (uint32_t t{ next }; t < next + count; ++t)
+				{
+					uint32_t packed{ 0 };
+					for (uint32_t c{ 0 }; c < 3; ++c)
+					{
+						const uint32_t vertex{ mesh.indices[t * 3 + c] };
+						const auto found{ std::find(local.begin(), local.end(), vertex) };
+						const uint32_t index{ static_cast<uint32_t>(found - local.begin()) };
+						if (found == local.end())
+						{
+							local.push_back(vertex);
+						}
+						packed |= index << (8 * c);
+					}
+					mesh.meshletTriangles.push_back(packed);
+				}
+				float lo[3]{ 1.0e30f, 1.0e30f, 1.0e30f };
+				float hi[3]{ -1.0e30f, -1.0e30f, -1.0e30f };
+				for (const uint32_t vertex : local)
+				{
+					for (uint32_t a{ 0 }; a < 3; ++a)
+					{
+						lo[a] = (std::min)(lo[a], mesh.vertices[vertex].position[a]);
+						hi[a] = (std::max)(hi[a], mesh.vertices[vertex].position[a]);
+					}
+				}
+				for (uint32_t a{ 0 }; a < 3; ++a)
+				{
+					meshlet.center[a] = 0.5f * (lo[a] + hi[a]);
+				}
+				float radius{ 0.0f };
+				for (const uint32_t vertex : local)
+				{
+					float d2{ 0.0f };
+					for (uint32_t a{ 0 }; a < 3; ++a)
+					{
+						const float d{ mesh.vertices[vertex].position[a] - meshlet.center[a] };
+						d2 += d * d;
+					}
+					radius = (std::max)(radius, std::sqrt(d2));
+				}
+				meshlet.radius = radius * 1.001f + 1.0e-4f;
+				meshlet.coneAxisCutoff = 0;
+				meshlet.counts = static_cast<uint32_t>(local.size()) | (count << 8);
+				mesh.meshletVertices.insert(mesh.meshletVertices.end(), local.begin(), local.end());
+				mesh.meshlets.push_back(meshlet);
+				next += count;
+			}
+			mesh.meshletLods = { StaticMeshMeshletLod{ .meshletOffset = 0, .meshletCount = static_cast<uint32_t>(mesh.meshlets.size()), .error = 0.0f } };
+			return mesh;
+		}
+	}
+
+	MeshletVisBufferTest::SwWavePackComparison MeshletVisBufferTest::RunSwWavePackComparison(const MeshletScene& scene,
+		const Matrix44f& viewProj, const MeshletCullViewParams& poisonView, const MeshletCullViewParams& view, const uint32_t size,
+		const bool forceClipPath, const SwVariant variant)
+	{
+		SwWavePackComparison result{};
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass oldRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass newRaster{ *_device, *_shaders, *_psoCache };
+		newRaster.SetWavePack(variant == SwVariant::WavePack);
+		newRaster.SetScanline(variant == SwVariant::Scanline);
+		oldRaster.SetForceClipPathForTests(forceClipPath);
+		newRaster.SetForceClipPathForTests(forceClipPath);
+		EXPECT_EQ(oldRaster.SwClustersPerGroup(), 1u);
+		EXPECT_EQ(newRaster.SwClustersPerGroup(), variant == SwVariant::WavePack ? kVisBufferSwPackClustersPerGroup : 1u);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		const uint64_t imageBytes{ uint64_t{ size } * size * 4 };
+		const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+		// [旧 payload | 旧 深度 | 新 payload | 新 深度 | counters 32B | SW の起動引数 16B | 新版のカリングの密リスト]
+		const uint64_t tailOffset{ imageBytes * 4 };
+		const uint64_t totalBytes{ tailOffset + 48 + listBytes };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwWavePackReadback" }) };
+		const auto importReadback = [&](RenderGraph& graph)
+		{
+			return graph.ImportBuffer(u8"SwWavePackReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst);
+		};
+		for (uint32_t pass{ 0 }; pass < 2; ++pass)
+		{
+			const bool wavePack{ pass == 1 };
+			// 先に全受理・分類なしのカリングで、同じプールの密リストを空きでない値で埋める(SW 区画の後ろを読む故障が見えるように)。
+			{
+				RenderGraph graph{ *_device, *_pool };
+				const MeshletCullOutputs poison{ cull.AddPasses(graph, scene, poisonView) };
+				const RGBufferHandle readbackHandle{ importReadback(graph) };
+				struct PoisonData { RGBufferReadAccess list{}; };
+				graph.AddComputePass<PoisonData>(u8"SwWavePackPoisonCopy",
+					[&](ComputePassBuilder& builder, PoisonData& data)
+					{
+						data.list = builder.Read(poison.visibleList, rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, tailOffset, listBytes](const RenderGraphRegistry& registry, const PoisonData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(readback, tailOffset + 48, registry.GetBuffer(data.list), 0, listBytes);
+					});
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+			}
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullViewParams cullView{ view };
+			cullView.swClustersPerGroup = (wavePack ? newRaster : oldRaster).SwClustersPerGroup();
+			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
+			EXPECT_TRUE(outputs.swDispatchArgs.IsValid()) << "hybrid の 2 区画になっていない";
+			const VisBufferOutput hybrid{ hwRaster.AddPass(graph, size, size, scene, outputs, viewProj, true) };
+			(wavePack ? newRaster : oldRaster).AddMergePass(graph, size, size, scene, outputs, viewProj, hybrid);
+			const RGBufferHandle readbackHandle{ importReadback(graph) };
+			struct CopyData
+			{
+				RGBufferReadAccess counters{};
+				RGBufferReadAccess swArgs{};
+				RGBufferReadAccess list{};
+				RGTextureSRV vis{};
+				RGTextureSRV depth{};
+			};
+			graph.AddComputePass<CopyData>(u8"SwWavePackCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+					data.swArgs = builder.Read(outputs.swDispatchArgs, rhi::PipelineAccess::CopySrc);
+					data.list = builder.Read(outputs.visibleList, rhi::PipelineAccess::CopySrc);
+					data.vis = builder.Read(graph.CreateSRV(hybrid.visBuffer), rhi::PipelineAccess::CopySrc);
+					data.depth = builder.Read(graph.CreateSRV(hybrid.depth), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, imageBytes, tailOffset, listBytes, pass, visTex = hybrid.visBuffer, depthTex = hybrid.depth](
+					const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyTextureToBuffer(readback, imageBytes * (pass * 2 + 0), registry.GetTexture(visTex), 0, 0);
+					ctx.CopyTextureToBuffer(readback, imageBytes * (pass * 2 + 1), registry.GetTexture(depthTex), 0, 0);
+					ctx.CopyBuffer(readback, tailOffset, registry.GetBuffer(data.counters), 0, 32);
+					ctx.CopyBuffer(readback, tailOffset + 32, registry.GetBuffer(data.swArgs), 0, 12);
+					ctx.CopyBuffer(readback, tailOffset + 48, registry.GetBuffer(data.list), 0, listBytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* oldPayload{ reinterpret_cast<const uint32_t*>(bytes) };
+		const auto* oldDepth{ reinterpret_cast<const uint32_t*>(bytes + imageBytes) };
+		const auto* newPayload{ reinterpret_cast<const uint32_t*>(bytes + imageBytes * 2) };
+		const auto* newDepth{ reinterpret_cast<const uint32_t*>(bytes + imageBytes * 3) };
+		const auto* tail{ reinterpret_cast<const uint32_t*>(bytes + tailOffset) };
+		result.live = (std::min)(tail[2], capacity);
+		result.hwCount = tail[4];
+		const uint32_t launchedGroups{ tail[8] * tail[9] * tail[10] };
+		const uint32_t* const list{ tail + 12 };
+		const uint64_t launchedEnd{ (std::min)(uint64_t{ capacity },
+			uint64_t{ result.hwCount } + uint64_t{ launchedGroups } * newRaster.SwClustersPerGroup()) };
+		for (uint64_t slot{ result.live }; slot < launchedEnd; ++slot)
+		{
+			result.staleAfterSw += list[slot * 2 + 1] != 0xFFFFFFFFu ? 1u : 0u;
+		}
+		std::vector<uint32_t> swInstances{}; // SW の画素を描いたインスタンス(前提の確認用。新版のカリングの密リストで引く = 旧版と同じ並び)
+		for (uint64_t i{ 0 }; i < uint64_t{ size } * size; ++i)
+		{
+			if (oldPayload[i] != 0 && ((oldPayload[i] - 1) >> 7) >= result.hwCount)
+			{
+				++result.swPixels;
+				((i % size) < size / 2 ? result.swPixelsLeft : result.swPixelsRight) += 1u;
+				result.maxTriangleIndex = (std::max)(result.maxTriangleIndex, (oldPayload[i] - 1) & 127u);
+				const uint32_t slot{ (oldPayload[i] - 1) >> 7 };
+				if (slot < capacity)
+				{
+					swInstances.push_back(list[slot * 2]);
+				}
+			}
+			result.payloadMismatch += oldPayload[i] != newPayload[i] ? 1u : 0u;
+			result.depthMismatch += oldDepth[i] != newDepth[i] ? 1u : 0u;
+		}
+		std::sort(swInstances.begin(), swInstances.end());
+		result.swInstances = static_cast<uint32_t>(std::unique(swInstances.begin(), swInstances.end()) - swInstances.begin());
+		std::printf("[swwavepack] %s clip %u 生存 %u(HW 担当 %u)SW の起動 %u グループ / SW の画素 %u(インスタンス %u)/ 区画の後ろの古い値 %u / 不一致 payload %u 深度 %u\n",
+			variant == SwVariant::WavePack ? "wave 詰め" : "スキャンライン", forceClipPath ? 1u : 0u, result.live, result.hwCount, launchedGroups, result.swPixels, result.swInstances, result.staleAfterSw,
+			result.payloadMismatch, result.depthMismatch);
+		_device->DestroyBuffer(readback);
+		return result;
+	}
+
+	/**
+	* SW ラスタの wave 詰めのテストのシーン: 三角形の数が 1・2・17・31・32・33・63・64・65・96・127・128 のクラスタを混ぜた格子を、
+	* 大きさ・鏡映・両面(裏向き)を変えて置き、背景の大きい板 1 枚だけを HW 担当にする。tinyColumns × tinyRows の小さい格子で
+	* SW 担当の数を増やし、offscreen 個を視錐台の外(カメラの後ろ)へ置く(全受理のカリングだけが生かす = 密リストを埋める側)。
+	*/
+	namespace
+	{
+	struct SwWavePackScene final
+	{
+		std::vector<MeshHandle> handles{};
+		Matrix44f viewProj{};
+		MeshletCullViewParams poisonView{};
+		MeshletCullViewParams view{};
+	};
+	void BuildSwWavePackScene(MeshFeature& meshes, StaticMeshRenderResource& grid, StaticMeshRenderResource& quad,
+		const MeshMaterialBinding& binding, const uint32_t size, const uint32_t tinyColumns, const uint32_t tinyRows,
+		const uint32_t offscreen, SwWavePackScene& out)
+	{
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		out.viewProj = viewToClip * worldToView;
+		MeshMaterialBinding twoSided{ binding };
+		twoSided.twoSided = true;
+		const auto add = [&](StaticMeshRenderResource& resource, const MeshMaterialBinding& b, const Vector3f scale,
+			const Quaternion rotation, const Vector3f position)
+		{
+			out.handles.push_back(meshes.AcquireMesh(resource, { b }, Matrix44f::FromScaleRotationTranslation(scale, rotation, position)));
+		};
+		add(quad, binding, Vector3f{ 120.0f, 120.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 30.0f }); // HW 担当の背景(小さい格子の束より奥)
+		add(quad, binding, Vector3f{ 0.3f, 0.3f, 1.0f }, Quaternion::Identity, Vector3f{ -1.5f, 1.0f, 6.0f }); // SW 担当の 1 クラスタ(数を 4 の倍数からずらす)
+		add(grid, binding, Vector3f{ 0.6f, 0.6f, 0.6f }, Quaternion::Identity, Vector3f{ -0.9f, 0.6f, 2.0f });
+		add(grid, binding, Vector3f{ -0.5f, 0.5f, 0.5f }, Quaternion::Identity, Vector3f{ 0.9f, 0.5f, 3.0f }); // 鏡映
+		add(grid, twoSided, Vector3f{ 0.5f, 0.5f, 0.5f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.9f, -0.6f, 2.5f }); // 両面の裏
+		add(grid, binding, Vector3f{ 0.4f, 0.4f, 0.4f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ -0.9f, -0.6f, 2.5f }); // 片面の裏(描かない)
+		for (uint32_t y{ 0 }; y < tinyRows; ++y)
+		{
+			for (uint32_t x{ 0 }; x < tinyColumns; ++x)
+			{
+				add(grid, (x + y) % 5 == 0 ? twoSided : binding, Vector3f{ 0.05f, 0.05f, 0.05f }, Quaternion::Identity,
+					Vector3f{ -1.7f + 3.2f * static_cast<float>(x) / static_cast<float>(tinyColumns),
+						-1.6f + 3.2f * static_cast<float>(y) / static_cast<float>(tinyRows), 1.0f + 0.003f * static_cast<float>(x + y) }); // 板の束より手前(距離 3 前後 = 三角形は 1 画素弱)
+			}
+		}
+		for (uint32_t i{ 0 }; i < offscreen; ++i)
+		{
+			add(grid, binding, Vector3f{ 0.05f, 0.05f, 0.05f }, Quaternion::Identity, Vector3f{ 0.1f * static_cast<float>(i), 0.0f, -20.0f });
+		}
+
+		for (float(&plane)[4] : out.poisonView.frustumPlanes)
+		{
+			plane[3] = 1.0e9f;
+		}
+		out.poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		out.poisonView.coneCullEnabled = false;
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		out.poisonView.lodScale = 0.5f * static_cast<float>(size) * m[5];
+		out.poisonView.lodPixelThreshold = 0.0f;
+		out.poisonView.swPixelThreshold = 150.0f; // 背景の板(投影半径 ~1,000px 超)だけ HW
+		out.view = out.poisonView;
+		BuildMeshletFrustumPlanes(out.viewProj, out.view.frustumPlanes);
+		// 視錐台の 1 枚を「ワールドの x <= 0.5」(内向きの法線)に替え、画面に写る右寄りの板を落とす。埋める側(全受理・同じ分類)の
+		// 密リストでは、それらが SW 区画の後ろに SW 担当として残る = 区画の後ろを読むと画面に写る古いクラスタが描かれて落ちる。
+		out.view.frustumPlanes[0][0] = -1.0f;
+		out.view.frustumPlanes[0][1] = 0.0f;
+		out.view.frustumPlanes[0][2] = 0.0f;
+		out.view.frustumPlanes[0][3] = 0.5f;
+	}
+	}
+
+	/**
+	* **SW ラスタの wave 詰め**(`r.VisBuffer.SwRaster.WavePack`。Docs/Design/RenderPipeline.md §2-1-l)は旧版(1 グループ 1 クラスタ)と
+	* VisBuffer・深度がバイト一致する(三角形の数を混ぜた格子 ~300 個。SW 担当を 4,096 × 4 個超 = 詰めた版の起動も 2D タイル化する)。
+	* 近道を使わない near クリップの経路(SetForceClipPathForTests)も同じく比べる(本番の hybrid では near をまたぐクラスタは投影半径が
+	* 大きく HW に回るので、経路を強制しないと通らない)。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterWavePackMatchesPerClusterKernel)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		const std::vector<uint32_t> counts{ 1, 31, 32, 33, 64, 96, 128, 2, 63, 65, 127, 17 };
+		RenderMeshData gridData{ MakeSizedClusterGrid(48, counts) };
+		std::vector<uint32_t> seen{};
+		for (const StaticMeshMeshlet& meshlet : gridData.meshlets)
+		{
+			ASSERT_LE(meshlet.counts & 0xFFu, 128u) << "前提: クラスタの頂点が 128 以下";
+			seen.push_back((meshlet.counts >> 8) & 0xFFu);
+		}
+		for (const uint32_t count : counts)
+		{
+			ASSERT_NE(std::find(seen.begin(), seen.end(), count), seen.end()) << "前提: 三角形 " << count << " のクラスタがある";
+		}
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"SwWavePackGrid");
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"SwWavePackQuad") };
+		_uploads->Flush();
+
+		constexpr uint32_t kSize{ 512 };
+		MeshFeature meshes{ *_device };
+		SwWavePackScene setup{};
+		BuildSwWavePackScene(meshes, _resource, quadResource, MakeDefaultBinding(), kSize, 30, 15, 60, setup);
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		for (const bool clipPath : { false, true })
+		{
+			const SwWavePackComparison r{ RunSwWavePackComparison(scene, setup.viewProj, setup.poisonView, setup.view, kSize, clipPath) };
+			ASSERT_GT(r.hwCount, 0u) << "前提: HW 担当がある(SW 区画の先頭が 0 でない)";
+			ASSERT_GT(r.live - r.hwCount, 4u * 4096u) << "前提: 詰めた版の起動が 2D タイル化する数の SW 担当";
+			ASSERT_NE((r.live - r.hwCount) % kVisBufferSwPackClustersPerGroup, 0u) << "前提: 最後のグループが端数";
+			ASSERT_GT(r.staleAfterSw, 0u) << "前提: SW 区画の後ろ(起動範囲の中)に古いクラスタが残っている";
+			ASSERT_GT(r.swPixels, kSize * kSize / 8) << "前提: SW 担当のクラスタが十分な画素を描いている";
+			ASSERT_EQ(r.maxTriangleIndex, 127u) << "前提: 128 三角形のクラスタの最後の三角形まで描かれている";
+			ASSERT_GT(r.swInstances, 100u) << "前提: 小さい格子の束(SW 担当の大半)が画面に写っている";
+			EXPECT_EQ(r.payloadMismatch, 0u) << "wave 詰めと旧版で payload が一致しない(clip " << clipPath << ")";
+			EXPECT_EQ(r.depthMismatch, 0u) << "wave 詰めと旧版で深度がビット一致しない(clip " << clipPath << ")";
+		}
+
+		for (const MeshHandle handle : setup.handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+	}
+
+	/**
+	* **SW ラスタのスキャンライン版**(`r.VisBuffer.SwRaster.Scanline`。Docs/Design/RenderPipeline.md §2-1-l)は hybrid の SW 区画で矩形版と
+	* VisBuffer・深度がバイト一致する。場面は wave 詰めのテストと同じ(三角形の数を混ぜた格子・鏡映・両面の裏・SW 担当 2.7 万)。
+	* SW 担当のしきい値 150px なので、手前の大きい格子(三角形の x 幅が数〜数十画素)もスキャンライン版で描かれる。near クリップの経路も。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterScanlineMatchesPerClusterKernel)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		const std::vector<uint32_t> counts{ 1, 31, 32, 33, 64, 96, 128, 2, 63, 65, 127, 17 };
+		RenderMeshData gridData{ MakeSizedClusterGrid(48, counts) };
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"SwScanlineGrid");
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"SwScanlineQuad") };
+		_uploads->Flush();
+
+		constexpr uint32_t kSize{ 512 };
+		MeshFeature meshes{ *_device };
+		SwWavePackScene setup{};
+		BuildSwWavePackScene(meshes, _resource, quadResource, MakeDefaultBinding(), kSize, 30, 15, 60, setup);
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		for (const bool clipPath : { false, true })
+		{
+			const SwWavePackComparison r{ RunSwWavePackComparison(scene, setup.viewProj, setup.poisonView, setup.view, kSize, clipPath,
+				SwVariant::Scanline) };
+			ASSERT_GT(r.hwCount, 0u) << "前提: HW 担当がある";
+			ASSERT_GT(r.swPixels, kSize * kSize / 8) << "前提: SW 担当のクラスタが十分な画素を描いている";
+			ASSERT_EQ(r.maxTriangleIndex, 127u) << "前提: 128 三角形のクラスタの最後の三角形まで描かれている";
+			EXPECT_EQ(r.payloadMismatch, 0u) << "スキャンライン版と矩形版で payload が一致しない(clip " << clipPath << ")";
+			EXPECT_EQ(r.depthMismatch, 0u) << "スキャンライン版と矩形版で深度がビット一致しない(clip " << clipPath << ")";
+		}
+
+		for (const MeshHandle handle : setup.handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+	}
+
+	/**
+	* SW ラスタの wave 詰めを GPU-based validation 付きで。詰めた後は 1 つの wave に別クラスタの資源の index が混ざる。頂点・メッシュレットの
+	* バッファが別の 2 つのメッシュ(どちらも 3 クラスタ)を交互に並べ、1 グループ 4 クラスタの中に必ず両方が入るようにして、資源が混ざった
+	* wave で GBV のエラーが無いことと旧版とのバイト一致を見る(小さいシーン = GBV は遅い)。
+	* **nonuniform の付け忘れの検出は保証しない**: 詰めた版から nonuniform を外す故障を入れても、RTX 3070(ドライバ 576.02)の GBV は
+	* エラーを出さず、このテストは通った(Docs/Design/RenderPipeline.md §2-1-l)。
+	*/
+	TEST_F(MeshletVisBufferGbvTest, SwRasterWavePackNonUniformAndMatches)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		RenderMeshData gridA{ MakeSizedClusterGrid(8, { 33, 64, 31 }) };  // 128 三角形 = 3 クラスタ
+		RenderMeshData gridB{ MakeSizedClusterGrid(6, { 1, 40, 31 }) };   // 72 三角形 = 3 クラスタ
+		ASSERT_EQ(gridA.meshlets.size(), 3u);
+		ASSERT_EQ(gridB.meshlets.size(), 3u);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridA, u8"SwWavePackGbvGridA");
+		StaticMeshRenderResource resourceB{ StaticMeshRenderResource::Create(*_device, *_uploads, gridB, u8"SwWavePackGbvGridB") };
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"SwWavePackGbvQuad") };
+		_uploads->Flush();
+
+		constexpr uint32_t kSize{ 256 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		handles.push_back(meshes.AcquireMesh(quadResource, { binding }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 40.0f, 40.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 9.0f }))); // HW 担当の背景
+		// A と B を交互に(A と B は画面の左右の半分に分かれる。どちらも SW で描かれていることを半分ずつ数えて確かめる)。
+		for (uint32_t i{ 0 }; i < 16; ++i)
+		{
+			const bool isA{ (i % 2) == 0 };
+			const float row{ static_cast<float>(i / 2) };
+			const float x{ isA ? -1.2f : 0.6f };
+			handles.push_back(meshes.AcquireMesh(isA ? _resource : resourceB, { binding }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.6f, 0.6f, 0.6f }, Quaternion::Identity, Vector3f{ x, -1.6f + 0.45f * row, 4.0f + 0.01f * row })));
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletCullViewParams poisonView{};
+		for (float(&plane)[4] : poisonView.frustumPlanes)
+		{
+			plane[3] = 1.0e9f;
+		}
+		poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		poisonView.coneCullEnabled = false;
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		poisonView.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+		poisonView.lodPixelThreshold = 0.0f;
+		MeshletCullViewParams view{ poisonView };
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.swPixelThreshold = 150.0f; // 背景の板だけ HW
+
+		const SwWavePackComparison r{ RunSwWavePackComparison(scene, viewProj, poisonView, view, kSize, false) };
+		ASSERT_EQ(r.hwCount, 1u) << "前提: 背景の板だけが HW 担当";
+		ASSERT_EQ(r.live, 1u + 16u * 3u) << "前提: A と B の全クラスタが SW 担当";
+		ASSERT_GT(r.swPixelsLeft, 500u) << "前提: 画面の左半分(A か B)が SW で描かれている";
+		ASSERT_GT(r.swPixelsRight, 500u) << "前提: 画面の右半分(A か B)が SW で描かれている";
+		EXPECT_EQ(r.payloadMismatch, 0u);
+		EXPECT_EQ(r.depthMismatch, 0u);
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+		resourceB.Destroy(*_device);
+	}
+
+	/**
+	* SW ラスタの wave 詰めを cook 済みの実アセット(Sandbox の Intermediate/Cooked。名前順の先頭から meshlet 付きの非ページ化メッシュ
+	* 96 個 × 6 つの距離)で旧版と比べる。DAG の切り口(既定の T 0.8)と既定の SW のしきい値 8px で、実際の三角形数の分布のクラスタを SW に回す。
+	* Cooked ディレクトリが無い環境(CI 等)は SKIP(MeshletCookedAssetAudit と同じ)。
+	*/
+	TEST_F(MeshletVisBufferTest, SwRasterWavePackMatchesOnCookedAssets)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		std::vector<std::filesystem::path> files{};
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
+		{
+			if (entry.path().extension() == L".znasset")
+			{
+				files.push_back(entry.path());
+			}
+		}
+		std::sort(files.begin(), files.end());
+		std::vector<StaticMeshRenderResource> resources{};
+		std::vector<float> radii{};
+		for (const std::filesystem::path& path : files)
+		{
+			if (resources.size() >= 96)
+			{
+				break;
+			}
+			RenderMeshData meshData{};
+			if (!ReadMeshAssetFile(path.u8string().c_str(), meshData) || meshData.meshletLods.empty() || meshData.meshlets.empty()
+				|| meshData.meshletCullInfo.empty())
+			{
+				continue;
+			}
+			const Vector3f extent{ (meshData.boundsMax - meshData.boundsMin) * 0.5f };
+			const float radius{ std::sqrt(extent.GetX() * extent.GetX() + extent.GetY() * extent.GetY() + extent.GetZ() * extent.GetZ()) };
+			if (!(radius > 1.0e-3f) || !(radius < 1.0e4f))
+			{
+				continue;
+			}
+			resources.push_back(StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwWavePackCooked"));
+			if (!resources.back().HasMeshlets())
+			{
+				resources.back().Destroy(*_device);
+				resources.pop_back();
+				continue;
+			}
+			radii.push_back(radius);
+		}
+		_uploads->Flush();
+		ASSERT_GE(resources.size(), 8u) << "前提: meshlet 付きの cooked メッシュが 8 個以上ある";
+
+		// 8 列に並べ、各メッシュを半径 1 に正規化して手前から奥へ(近いものは HW、遠いものは SW に回る)。
+		constexpr uint32_t kSize{ 1024 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		// 画面を 8 × 6 のマスに分け、各メッシュを 3 つの距離(手前は HW と SW が混ざり、奥ほど SW)に置く。
+		for (size_t i{ 0 }; i < resources.size(); ++i)
+		{
+			const float scale{ 1.0f / radii[i] };
+			const float column{ static_cast<float>(i % 8) - 3.5f };
+			const float row{ static_cast<float>((i / 8) % 6) - 2.5f };
+			for (const float depth : { 5.0f, 8.0f, 12.0f, 18.0f, 27.0f, 40.0f })
+			{
+				handles.push_back(meshes.AcquireMesh(resources[i], { binding }, Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ scale, scale, scale }, Quaternion::FromRotationY(0.7f * static_cast<float>(i) + depth),
+					Vector3f{ column * 0.14f * depth, row * 0.18f * depth, depth })));
+			}
+		}
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletCullViewParams poisonView{};
+		for (float(&plane)[4] : poisonView.frustumPlanes)
+		{
+			plane[3] = 1.0e9f;
+		}
+		poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+		poisonView.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+		poisonView.lodPixelThreshold = 0.0f;
+		MeshletCullViewParams view{ poisonView };
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.lodPixelThreshold = 0.8f; // 既定の T
+		view.swPixelThreshold = 8.0f;  // 既定の SW のしきい値
+
+		// wave 詰めとスキャンライン版(r.VisBuffer.SwRaster.Scanline)の両方を旧版(矩形版)と比べる。
+		for (const SwVariant variant : { SwVariant::WavePack, SwVariant::Scanline })
+		{
+			const SwWavePackComparison r{ RunSwWavePackComparison(scene, viewProj, poisonView, view, kSize, false, variant) };
+			ASSERT_GT(r.hwCount, 0u) << "前提: HW 担当がある";
+			ASSERT_GT(r.live, r.hwCount + 100u) << "前提: SW 担当が 100 個以上";
+			ASSERT_GT(r.swPixels, 1000u) << "前提: SW 担当のクラスタが描かれている";
+			EXPECT_EQ(r.payloadMismatch, 0u) << "新しい版と旧版で payload が一致しない(variant " << static_cast<uint32_t>(variant) << ")";
+			EXPECT_EQ(r.depthMismatch, 0u) << "新しい版と旧版で深度がビット一致しない(variant " << static_cast<uint32_t>(variant) << ")";
+		}
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		for (StaticMeshRenderResource& resource : resources)
+		{
+			resource.Destroy(*_device);
+		}
+	}
+
 	/**
 	* **二相オクルージョン(Phase B)が disocclusion を同フレームで復活させる**回帰網。
 	* 前フレームにオクルーダが居た(= prev HZB はそれで奥を隠す)が、今フレームでオクルーダが消えた
@@ -2912,10 +3521,15 @@ namespace zen::test
 	* 単相で実際に隠れたインスタンスが落ちていること(空振りでないこと)も確かめる。
 	* 検出力: IsOccludedByHzb の走査で範囲の最後の行・列を読まない変異で落ちる(2026-10-01 確認)。
 	*/
-	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold)
+	void MeshletVisBufferTest::RunStaticCameraOcclusionConvergence(const uint32_t probeBits, const bool vertexRefine, uint32_t* const survivors,
+		uint32_t* const phase2Revived, const bool ortho, const bool clusterBox, const bool stripBoxes)
 	{
 		RenderMeshData meshData{ MakeQuadMesh() };
 		BuildMeshlets(meshData);
+		if (stripBoxes)
+		{
+			meshData.meshletBoxes.clear(); // 古い cook と同じ(箱の区画なし = ヘッダの bit1 なし)
+		}
 		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"OcclusionConvergeQuad");
 		_uploads->Flush();
 
@@ -2926,7 +3540,11 @@ namespace zen::test
 		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
 			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
 		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
-		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, aspect, 0.1f) };
+		// 正射影: 縦 ±3.75・横 ±8.82(透視の奥 z = 4.5 の可視範囲とほぼ同じ)。
+		constexpr float kOrthoHalfHeight{ 3.75f };
+		const Matrix44f viewToClip{ ortho
+			? Matrix44f::OrthographicReverseRh(kOrthoHalfHeight * aspect, kOrthoHalfHeight, 0.1f, 100.0f)
+			: Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, aspect, 0.1f) };
 		const Matrix44f viewProj{ viewToClip * worldToView };
 
 		// 中央のオクルーダ(world z=0.5)・その後ろに完全に隠れる小クアッド・画面の端(一部は画面外へはみ出す)と
@@ -2939,7 +3557,15 @@ namespace zen::test
 				Matrix44f::FromScaleRotationTranslation(Vector3f{ sx, sy, 1.0f }, Quaternion::Identity, Vector3f{ x, y, z })));
 		};
 		// オクルーダは画面の約 74%×69%(world z=0.5 の可視範囲は ±3.39×±1.44)。奥(z=4.5)へ投影すると ±6.5×±2.6 を隠す。
-		add(0.0f, 0.0f, 0.0f, 5.0f, 2.0f);
+		// 正射影は陰が平行なので、同じ ±6.5×±2.6 を隠す大きさにする。
+		if (ortho)
+		{
+			add(0.0f, 0.0f, 0.0f, 13.0f, 5.2f);
+		}
+		else
+		{
+			add(0.0f, 0.0f, 0.0f, 5.0f, 2.0f);
+		}
 		uint32_t hiddenCount{ 0 };
 		for (int32_t ix = -2; ix <= 2; ++ix)
 		{
@@ -2966,6 +3592,22 @@ namespace zen::test
 		add(6.5f, 0.0f, 4.0f, 1.0f, 1.0f);
 		add(0.0f, 2.6f, 4.0f, 1.0f, 1.0f);
 		add(0.0f, -2.6f, 4.0f, 1.0f, 1.0f);
+		// オクルーダのすぐ後ろ(z = 0.3)の隠れた小クアッド: 球の最近点(中心 − 半径)はオクルーダより手前なので球では落ちず、
+		// 頂点(全部 z = 0.3)の矩形なら落ちる(r.VisBuffer.Occlusion.VertexRefine の効きの確かめ。MeshletCookQuality.md §31)。
+		add(0.5f, 0.2f, 0.3f, 0.6f, 0.6f);
+		// 正射影: オクルーダの左右の縁(x = ±6.5)の内側に隠れた小クアッド(奥 z = 4.0。中心を縁から 0.4〜2.2 内側へずらして並べる)。
+		// 従来の mip(矩形が 1 辺 1〜2 テクセルに収まる粗い mip)では矩形のテクセルがオクルーダの外へかかって 1 つも落ちず、
+		// 1 辺 4 テクセルの細かい mip(r.VisBuffer.Occlusion.ProbeTexels 4)なら一部が落ちる(2026-10-15 の実測: 生存 44 → 36。
+		// MeshletCookQuality.md §31)。インスタンス単位の判定は従来の mip のままなので、hiddenCount(インスタンスで落ちる数)には数えない。
+		if (ortho)
+		{
+			const float ys[10]{ -2.2f, -1.71f, -1.22f, -0.73f, -0.24f, 0.24f, 0.73f, 1.22f, 1.71f, 2.2f };
+			for (int32_t k = 0; k < 10; ++k)
+			{
+				add(6.1f - 0.2f * static_cast<float>(k), ys[k], 3.5f, 0.5f, 0.5f);
+				add(-6.1f + 0.2f * static_cast<float>(k), ys[k], 3.5f, 0.5f, 0.5f);
+			}
+		}
 		MeshletScene scene{ *_device };
 		scene.Update(meshes);
 		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
@@ -2982,6 +3624,8 @@ namespace zen::test
 			v.lodScale = 0.5f * static_cast<float>(kHeight) * m[5];
 			v.lodPixelThreshold = 0.0f;
 			v.prevViewProj = viewProj; // 静止
+			v.orthoLod = ortho; // 正射影のメインビュー(GBufferNode と同じ = IsOrthographicProjection で orthoLod・視線 = カメラの前)
+			v.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			if (hzb.IsValid())
 			{
 				v.hzb = hzb;
@@ -2989,7 +3633,9 @@ namespace zen::test
 				v.hzbHeight = HzbPass::HalfDimension(kHeight);
 				v.hzbMipCount = levels;
 				v.occlusionEnabled = true;
-				v.occlusionMinHzbTexels = 1; // 粗い mip の保守化なし(最も積極的)
+				v.occlusionMinHzbTexels = 1u | probeBits; // 粗い mip の保守化なし(最も積極的)+ 矩形の bit(上位 bit)
+				v.occlusionVertexRefine = vertexRefine;
+				v.occlusionClusterBox = clusterBox;
 			}
 			return v;
 		};
@@ -3023,6 +3669,7 @@ namespace zen::test
 		}
 
 		// 二相: 相1(前フレームの Hi-Z)→ hzb1 → 相2(復活 + 追記)。次フレームへは hzb1 を渡す(本番と同じ)。
+		RGBufferHandle twoPhaseCounters{}; // 最終フレームの相1 の counters([byte12] = 相2 の復活数)
 		{
 			HzbResult prevHzb{};
 			for (uint32_t frame = 0; frame < kFrames; ++frame)
@@ -3047,6 +3694,7 @@ namespace zen::test
 					(void)raster.AddAppendPass(graph, scene, cull1.visibleList, deferredOut.meshDispatchArgs,
 						cull1.counters, capacity, vis, viewProj);
 					prevHzb = hzb1;
+					twoPhaseCounters = cull1.counters;
 				}
 				frameDepths.push_back(vis.depth);
 			}
@@ -3054,10 +3702,11 @@ namespace zen::test
 
 		constexpr uint64_t kDepthBytes{ static_cast<uint64_t>(kWidth) * 4 * kHeight };
 		const uint64_t depthCount{ 1 + frameDepths.size() };
-		const uint64_t readbackBytes{ kDepthBytes * depthCount + 16 };
+		const uint64_t readbackBytes{ kDepthBytes * depthCount + 32 };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
 			.debugName = u8"OcclusionConvergeReadback" }) };
+		ASSERT_TRUE(twoPhaseCounters.IsValid());
 		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OcclusionConvergeReadback", readback,
 			rhi::BufferDesc{ .sizeInBytes = readbackBytes,
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
@@ -3070,6 +3719,7 @@ namespace zen::test
 		struct CopyData
 		{
 			RGBufferReadAccess counters{};
+			RGBufferReadAccess twoPhaseCounters{};
 		};
 		graph.AddComputePass<CopyData>(u8"OcclusionConvergeCopy",
 			[&](ComputePassBuilder& builder, CopyData& data)
@@ -3079,6 +3729,7 @@ namespace zen::test
 					(void)builder.Read(graph.CreateSRV(depth), rhi::PipelineAccess::CopySrc);
 				}
 				data.counters = builder.Read(singleCull.counters, rhi::PipelineAccess::CopySrc);
+				data.twoPhaseCounters = builder.Read(twoPhaseCounters, rhi::PipelineAccess::CopySrc);
 				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
 			},
 			[readback, copyDepths](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
@@ -3088,6 +3739,7 @@ namespace zen::test
 					ctx.CopyTextureToBuffer(readback, kDepthBytes * i, registry.GetTexture(copyDepths[i]), 0, 0);
 				}
 				ctx.CopyBuffer(readback, kDepthBytes * copyDepths.size(), registry.GetBuffer(data.counters), 0, 16);
+				ctx.CopyBuffer(readback, kDepthBytes * copyDepths.size() + 16, registry.GetBuffer(data.twoPhaseCounters), 0, 16);
 			});
 
 		graph.Compile();
@@ -3107,6 +3759,14 @@ namespace zen::test
 			<< "単相の最終フレームで隠れたインスタンスが落ちていない(オクルージョンが効いていない = 空振り)。可視 "
 			<< counters[0] << " / 全 " << instanceCount;
 		EXPECT_GT(counters[0], 0u);
+		if (survivors != nullptr)
+		{
+			*survivors = counters[2]; // [byte8] = 生存クラスタ数(詰め後)
+		}
+		if (phase2Revived != nullptr)
+		{
+			*phase2Revived = counters[4 + 3]; // 二相の最終フレームの [byte12] = 相2 の復活クラスタ数
+		}
 
 		const auto countDiff = [&](const uint8_t* depth)
 		{
@@ -3131,6 +3791,322 @@ namespace zen::test
 			meshes.ReleaseMesh(handle);
 		}
 		_device->DestroyBuffer(readback);
+	}
+
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold)
+	{
+		RunStaticCameraOcclusionConvergence(0u);
+	}
+
+	// 同じ主張を、遮蔽の判定の矩形の 2 つの bit(主ビューの既定。画面にかかる部分だけで判定 + 球の厳密な矩形。r.VisBuffer.Occlusion.ClampToScreen /
+	// ExactSphere。MeshletCookQuality.md §28)を両方立てて確かめる。シーンには画面の端からはみ出すクアッドがある(ClampToScreen の対象)。
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionWithScreenClampAndExactSphereConverges)
+	{
+		RunStaticCameraOcclusionConvergence(0x80000000u | 0x40000000u);
+	}
+
+	// 同じ主張を、遮蔽の判定の opt-in 2 つ(MeshletCookQuality.md §31)を立てて確かめる:
+	// 頂点の矩形の判定(r.VisBuffer.Occlusion.VertexRefine)+ 読むテクセルの 1 辺 16(r.VisBuffer.Occlusion.ProbeTexels。bit 24..29)。
+	// 深度は全フレームで遮蔽なしとバイト一致し、単相の最終フレームの生存クラスタは opt-in なし(既定の 2 bit だけ)より少ない
+	// (オクルーダのすぐ後ろの小クアッドは球では落ちず頂点の矩形で落ちる = 空振りでない)。
+	// 二相の静止の最終フレームでは相2 が何も復活させない(相2 も頂点の矩形で判定し直す。相2 が球だけなら、相1 が頂点の矩形で退避した
+	// 小クアッドを毎フレーム復活させる)。
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionWithVertexRefineAndProbeTexelsConverges)
+	{
+		constexpr uint32_t kDefaultBits{ 0x80000000u | 0x40000000u };
+		uint32_t baseline{ 0 };
+		uint32_t baselineRevived{ 0xFFFFFFFFu };
+		RunStaticCameraOcclusionConvergence(kDefaultBits, false, &baseline, &baselineRevived);
+		uint32_t refined{ 0 };
+		uint32_t refinedRevived{ 0xFFFFFFFFu };
+		RunStaticCameraOcclusionConvergence(kDefaultBits | (16u << 24), true, &refined, &refinedRevived);
+		EXPECT_GT(baseline, 0u);
+		EXPECT_GT(refined, 0u);
+		EXPECT_LT(refined, baseline) << "頂点の矩形の判定が球で落ちないクラスタを落としていない(空振り)";
+		EXPECT_EQ(baselineRevived, 0u) << "静止の二相で相2 が復活させた(既定)";
+		EXPECT_EQ(refinedRevived, 0u) << "静止の二相で相2 が復活させた(相2 が頂点の矩形で判定し直していない)";
+	}
+
+	// 主ビューの既定の組み合わせ(画面の中の部分 + 球の厳密な矩形 + 読むテクセルの 1 辺 4 = r.VisBuffer.Occlusion.ProbeTexels の既定)で、
+	// 静止カメラの単相・二相の全フレームの深度が遮蔽なしとバイト一致し、二相の相2 が何も復活させない。
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionWithDefaultProbeTexelsConverges)
+	{
+		uint32_t revived{ 0xFFFFFFFFu };
+		RunStaticCameraOcclusionConvergence(0x80000000u | 0x40000000u | (4u << 24), false, nullptr, &revived);
+		EXPECT_EQ(revived, 0u) << "静止の二相で相2 が復活させた";
+	}
+
+	// 正射影のメインビューでも読むテクセルの 1 辺の上限(ProbeTexels 4)が効く(IsOccludedByRefinement が ComputeHzbProbeOrthoReverseZ で
+	// 判定し直す。影のビューには効かない)。深度は全フレームで遮蔽なしとバイト一致し、単相の最終フレームの生存クラスタは bit なしより
+	// 少ない(オクルーダの縁のすぐ内側の小クアッドが細かい mip で落ちる = 空振りでない)。二相の静止では相2 が何も復活させない。
+	TEST_F(MeshletVisBufferTest, OrthoStaticCameraOcclusionWithProbeTexelsConverges)
+	{
+		constexpr uint32_t kDefaultBits{ 0x80000000u | 0x40000000u };
+		uint32_t baseline{ 0 };
+		uint32_t baselineRevived{ 0xFFFFFFFFu };
+		RunStaticCameraOcclusionConvergence(kDefaultBits, false, &baseline, &baselineRevived, true);
+		uint32_t refined{ 0 };
+		uint32_t refinedRevived{ 0xFFFFFFFFu };
+		RunStaticCameraOcclusionConvergence(kDefaultBits | (4u << 24), false, &refined, &refinedRevived, true);
+		EXPECT_GT(refined, 0u);
+		EXPECT_LT(refined, baseline) << "正射影で細かい mip の判定が従来の mip で落ちないクラスタを落としていない(空振り)";
+		EXPECT_EQ(baselineRevived, 0u) << "静止の二相で相2 が復活させた(bit なし)";
+		EXPECT_EQ(refinedRevived, 0u) << "静止の二相で相2 が復活させた(相2 が細かい mip で判定し直していない)";
+	}
+
+	/**
+	* **ClampToScreen の安全性は二相の相2 が支える**ことの確かめ(MeshletCookQuality.md §28)。
+	* フレーム 0: 画面の左の縁にかかるクアッド(奥 z = 4.5)の、画面の中の部分だけが手前のオクルーダに隠れている。
+	* フレーム 1: カメラが左へ動き、そのクアッドが全部見える(前フレームの画面の外だった部分も、オクルーダの外へ出る)。
+	* ClampToScreen では相1(前フレームの Hi-Z)がそのクアッドを落とし(相1 だけの深度は遮蔽なしと違う = 空振りでない)、
+	* 相2(今フレームの Hi-Z)が拾い直して、最終の深度は遮蔽なしとバイト一致する。bit なし(従来)は相1 で判定しない(reason 4)ので
+	* 相1 だけでも一致する。相2 の復活を外す変異で最後の主張が落ちる。
+	* ortho = true は同じ主張を正射影のメインビュー(エディタの上・横の視点。HZB は ComputeHzbProbeOrthoReverseZ。ExactSphere の
+	* bit は透視の式なので使われず、8 隅の矩形のまま)で確かめる。正射影はオクルーダの陰が平行なので、オクルーダは対象の
+	* 画面の外の部分(奥の x < -9.2)を隠さない大きさにする。
+	*/
+	void MeshletVisBufferTest::RunTwoPhaseRescueOnPan(const bool ortho, const bool vertexRefine, const uint32_t probeTexels, const bool clusterBox)
+	{
+		RenderMeshData meshData{ MakeQuadMesh() };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"OcclusionPanQuad");
+		_uploads->Flush();
+
+		constexpr uint32_t kWidth{ 320 };
+		constexpr uint32_t kHeight{ 136 };
+		// kHzbProbeClampToScreen | kHzbProbeExactSphere | 読むテクセルの 1 辺の上限(kHzbProbeSpanShift = 24)
+		const uint32_t kProbeBits{ 0x80000000u | 0x40000000u | (probeTexels << 24) };
+		const float aspect{ static_cast<float>(kWidth) / static_cast<float>(kHeight) };
+		// 正射影: 縦 ±3.8・横 ±8.94(奥でも手前でも同じ)。カメラ x = 0 で画面の横の範囲は ±8.94、x = -1.5 で [-10.44, 7.44]。
+		constexpr float kOrthoHalfHeight{ 3.8f };
+		const Matrix44f viewToClip{ ortho
+			? Matrix44f::OrthographicReverseRh(kOrthoHalfHeight * aspect, kOrthoHalfHeight, 0.1f, 100.0f)
+			: Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f, aspect, 0.1f) };
+		const auto worldToViewAt = [&](const float cameraX)
+		{
+			return Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ cameraX, 0.0f, -2.0f }).InverseFast();
+		};
+		const Matrix44f worldToView0{ worldToViewAt(0.0f) };
+		const Matrix44f worldToView1{ worldToViewAt(-1.5f) };
+		const Matrix44f viewProj0{ viewToClip * worldToView0 };
+		const Matrix44f viewProj1{ viewToClip * worldToView1 };
+
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const auto add = [&](const float x, const float y, const float z, const float sx, const float sy)
+		{
+			handles.push_back(meshes.AcquireMesh(_resource, { MakeDefaultBinding() },
+				Matrix44f::FromScaleRotationTranslation(Vector3f{ sx, sy, 1.0f }, Quaternion::Identity, Vector3f{ x, y, z })));
+		};
+		// オクルーダ(world z = 0.5・x ∈ [-4, 0]・y ∈ [-1.5, 1.5])。カメラ x = 0 から奥(z = 4.5)へ投影すると x ∈ [-10.4, 0]、
+		// カメラ x = -1.5 からは x ∈ [-8.0, 2.4] を隠す。奥の画面の横の範囲は x = 0 で ±8.8、x = -1.5 で [-10.3, 7.3]。
+		// 正射影のオクルーダ(world z = 0.5・x ∈ [-9.2, -4]・y ∈ [-2, 2])は、フレーム 0 の画面の中の対象(x ∈ [-8.94, -8.5])と
+		// その球の矩形(x ∈ [-8.94, -8.29]・y ∈ ±0.71)を隠し、対象の x ∈ [-9.5, -9.2] は隠さない(フレーム 1 で見える)。
+		if (ortho)
+		{
+			add(-6.6f, 0.0f, 0.0f, 5.2f, 4.0f);
+		}
+		else
+		{
+			add(-2.0f, 0.0f, 0.0f, 4.0f, 3.0f);
+		}
+		// 対象: 奥の x ∈ [-9.5, -8.5]。フレーム 0 は左の縁(透視 -8.8・正射影 -8.94)をまたぎ、画面の中の部分はオクルーダの陰。
+		// フレーム 1 は全部見える(正射影はオクルーダの外の x ∈ [-9.5, -9.2] が見える)。
+		add(-9.0f, 0.0f, 4.0f, 1.0f, 1.0f);
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		const auto makeView = [&](const Matrix44f& viewProj, const Matrix44f& worldToView, const Matrix44f& prevViewProj,
+			RGTextureHandle hzb, const uint16_t levels, const uint32_t probeBits)
+		{
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+			v.lodScale = 0.5f * static_cast<float>(kHeight) * m[5];
+			v.lodPixelThreshold = 0.0f;
+			v.prevViewProj = prevViewProj;
+			// 正射影のメインビュー(GBufferNode と同じ = IsOrthographicProjection で orthoLod・視線 = カメラの前)。
+			v.orthoLod = ortho;
+			v.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
+			if (hzb.IsValid())
+			{
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kWidth);
+				v.hzbHeight = HzbPass::HalfDimension(kHeight);
+				v.hzbMipCount = levels;
+				v.occlusionEnabled = true;
+				v.occlusionMinHzbTexels = 1u | probeBits;
+				v.occlusionVertexRefine = vertexRefine && probeBits != 0u; // bit なし(従来)の相1 は従来の判定のまま比べる
+				v.occlusionClusterBox = clusterBox && probeBits != 0u;
+			}
+			return v;
+		};
+		ASSERT_EQ(IsOrthographicProjection(viewToClip), ortho);
+
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass raster{ *_device, *_shaders, *_psoCache };
+		std::vector<std::unique_ptr<HzbPass>> hzbPasses{};
+		const auto buildHzb = [&](RenderGraph& graph, RGTextureHandle depth)
+		{
+			hzbPasses.push_back(std::make_unique<HzbPass>(*_device, *_shaders, *_psoCache));
+			return hzbPasses.back()->AddPass(graph, depth, kWidth, kHeight);
+		};
+		RenderGraph graph{ *_device, *_pool };
+
+		// フレーム 0(遮蔽なし)→ 前フレームの Hi-Z。フレーム 1 の遮蔽なし = 参照。
+		const MeshletCullOutputs cull0{ cull.AddPasses(graph, scene, makeView(viewProj0, worldToView0, viewProj0, RGTextureHandle{}, 0, 0u)) };
+		const VisBufferOutput vis0{ raster.AddPass(graph, kWidth, kHeight, scene, cull0, viewProj0) };
+		const HzbResult hzb0{ buildHzb(graph, vis0.depth) };
+		const MeshletCullOutputs refCull{ cull.AddPasses(graph, scene, makeView(viewProj1, worldToView1, viewProj1, RGTextureHandle{}, 0, 0u)) };
+		const VisBufferOutput refVis{ raster.AddPass(graph, kWidth, kHeight, scene, refCull, viewProj1) };
+
+		// フレーム 1: 相1 だけ(bit あり / なし)と、二相の最終(bit あり)。
+		const auto phase1Only = [&](const uint32_t bits)
+		{
+			const MeshletCullOutputs c{ cull.AddPasses(graph, scene,
+				makeView(viewProj1, worldToView1, viewProj0, hzb0.texture, hzb0.mipLevels, bits)) };
+			return raster.AddPass(graph, kWidth, kHeight, scene, c, viewProj1);
+		};
+		const VisBufferOutput phase1Clamp{ phase1Only(kProbeBits) };
+		const VisBufferOutput phase1Plain{ phase1Only(0u) };
+		VisBufferOutput twoPhase{};
+		{
+			MeshletCullViewParams v{ makeView(viewProj1, worldToView1, viewProj0, hzb0.texture, hzb0.mipLevels, kProbeBits) };
+			v.twoPhaseDeferred = true;
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, v) };
+			twoPhase = raster.AddPass(graph, kWidth, kHeight, scene, cull1, viewProj1);
+			const HzbResult hzb1{ buildHzb(graph, twoPhase.depth) };
+			const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1,
+				makeView(viewProj1, worldToView1, viewProj1, hzb1.texture, hzb1.mipLevels, kProbeBits)) };
+			ASSERT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+			(void)raster.AddAppendPass(graph, scene, cull1.visibleList, deferredOut.meshDispatchArgs, cull1.counters, capacity, twoPhase, viewProj1);
+		}
+
+		constexpr uint64_t kDepthBytes{ static_cast<uint64_t>(kWidth) * 4 * kHeight };
+		const std::array<RGTextureHandle, 4> copyDepths{ refVis.depth, phase1Clamp.depth, phase1Plain.depth, twoPhase.depth };
+		const uint64_t readbackBytes{ kDepthBytes * copyDepths.size() };
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = readbackBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"OcclusionPanReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"OcclusionPanReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData
+		{
+			uint32_t unused{ 0 };
+		};
+		graph.AddComputePass<CopyData>(u8"OcclusionPanCopy",
+			[&](ComputePassBuilder& builder, CopyData&)
+			{
+				for (const RGTextureHandle depth : copyDepths)
+				{
+					(void)builder.Read(graph.CreateSRV(depth), rhi::PipelineAccess::CopySrc);
+				}
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, copyDepths](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+			{
+				for (size_t i = 0; i < copyDepths.size(); ++i)
+				{
+					ctx.CopyTextureToBuffer(readback, kDepthBytes * i, registry.GetTexture(copyDepths[i]), 0, 0);
+				}
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto depthAt = [&](const size_t index) { return reinterpret_cast<const float*>(bytes + kDepthBytes * index); };
+		const auto countDiff = [&](const size_t index)
+		{
+			uint32_t diff{ 0 };
+			for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+			{
+				if (depthAt(index)[i] != depthAt(0)[i]) { ++diff; }
+			}
+			return diff;
+		};
+		uint32_t covered{ 0 };
+		for (uint32_t i = 0; i < kWidth * kHeight; ++i)
+		{
+			if (depthAt(0)[i] != 0.0f) { ++covered; }
+		}
+		EXPECT_GT(covered, 0u) << "参照の深度に幾何が無い(シーンが不成立)";
+		EXPECT_GT(countDiff(1), 0u) << "ClampToScreen の相1 が対象を落としていない(この主張の空振り)";
+		EXPECT_EQ(countDiff(2), 0u) << "bit なし(従来)の相1 が対象を落とした(画面からはみ出す物は判定しないはず)";
+		EXPECT_EQ(countDiff(3), 0u) << "二相の最終の深度が遮蔽なしと不一致(相2 が拾い直していない)";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->DestroyBuffer(readback);
+	}
+
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenCameraPans)
+	{
+		RunTwoPhaseRescueOnPan(false);
+	}
+
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenOrthoCameraPans)
+	{
+		RunTwoPhaseRescueOnPan(true);
+	}
+
+	// 同じ主張を主ビューの既定の読むテクセルの 1 辺 4(r.VisBuffer.Occlusion.ProbeTexels 4。MeshletCookQuality.md §31)で、透視と正射影の両方。
+	// 相1 も相2 も細かい mip で判定し直すが、相2 は今フレームの Hi-Z で判定するので、相1 が落とした見える物を拾い直す。
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithProbeTexels)
+	{
+		RunTwoPhaseRescueOnPan(false, false, 4u);
+	}
+
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenOrthoCameraPansWithProbeTexels)
+	{
+		RunTwoPhaseRescueOnPan(true, false, 4u);
+	}
+
+	// 同じ主張を頂点の矩形の判定(r.VisBuffer.Occlusion.VertexRefine。MeshletCookQuality.md §31)を立てて: 相2 も頂点の矩形で判定し直すが、
+	// 今フレームの変換と Hi-Z で判定するので、相1 が落とした見える物を拾い直す。
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithVertexRefine)
+	{
+		RunTwoPhaseRescueOnPan(false, true);
+	}
+
+	// クラスタの箱の判定(r.VisBuffer.Occlusion.ClusterBox。RenderPipeline.md §2-1-h)を主ビューの既定の組み合わせ(画面の中の部分 + 球の厳密な矩形 +
+	// ProbeTexels 4)に足して、静止カメラの単相・二相の全フレームの深度が遮蔽なしとバイト一致し、単相の最終フレームの生存クラスタは箱なしより
+	// 少なく(オクルーダのすぐ後ろの小クアッドは球では落ちず、平らな箱なら落ちる = 空振りでない)、二相の静止では相2 が何も復活させない
+	// (相2 も箱で判定し直す)。箱を持たないメッシュ(古い cook)では ClusterBox を立てても既定と同じ数(球だけ)。透視と正射影。
+	TEST_F(MeshletVisBufferTest, StaticCameraOcclusionWithClusterBoxConverges)
+	{
+		constexpr uint32_t kDefaultBits{ 0x80000000u | 0x40000000u | (4u << 24) };
+		for (const bool ortho : { false, true })
+		{
+			uint32_t baseline{ 0 };
+			uint32_t baselineRevived{ 0xFFFFFFFFu };
+			RunStaticCameraOcclusionConvergence(kDefaultBits, false, &baseline, &baselineRevived, ortho);
+			uint32_t boxed{ 0 };
+			uint32_t boxedRevived{ 0xFFFFFFFFu };
+			RunStaticCameraOcclusionConvergence(kDefaultBits, false, &boxed, &boxedRevived, ortho, true);
+			uint32_t stripped{ 0 };
+			uint32_t strippedRevived{ 0xFFFFFFFFu };
+			RunStaticCameraOcclusionConvergence(kDefaultBits, false, &stripped, &strippedRevived, ortho, true, true);
+			EXPECT_GT(boxed, 0u) << (ortho ? "正射影" : "透視");
+			EXPECT_LT(boxed, baseline) << (ortho ? "正射影" : "透視") << ": 箱の判定が球で落ちないクラスタを落としていない(空振り)";
+			EXPECT_EQ(stripped, baseline) << (ortho ? "正射影" : "透視") << ": 箱を持たないメッシュで結果が変わった(球だけのはず)";
+			EXPECT_EQ(baselineRevived, 0u);
+			EXPECT_EQ(boxedRevived, 0u) << (ortho ? "正射影" : "透視") << ": 静止の二相で相2 が復活させた(相2 が箱で判定し直していない)";
+			EXPECT_EQ(strippedRevived, 0u);
+		}
+	}
+
+	// カメラが動いたとき、箱の判定を立てても相2 が相1 の落とした見える物を拾い直す(透視・正射影)。
+	TEST_F(MeshletVisBufferTest, TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithClusterBox)
+	{
+		RunTwoPhaseRescueOnPan(false, false, 4u, true);
+		RunTwoPhaseRescueOnPan(true, false, 4u, true);
 	}
 
 	/**
@@ -6201,7 +7177,8 @@ namespace zen::test
 		[[nodiscard]] std::vector<float> RenderDepth(const MeshletScene& scene, const MeshletShadowMaterialInputs& material,
 			const bool swRaster, std::vector<uint32_t>* binCounts = nullptr, const bool opaqueBins = true,
 			BinReadback* readbackOut = nullptr, const float swThreshold = 1.0e9f,
-			const uint32_t swClustersPerGroup = kShadowSwClustersPerGroup, void (*editCullView)(MeshletCullViewParams&) = nullptr) const
+			const uint32_t swClustersPerGroup = kShadowSwClustersPerGroup, void (*editCullView)(MeshletCullViewParams&) = nullptr,
+			const bool swWavePack = false, const bool swScanline = false, std::array<uint32_t, 2>* swLoops = nullptr) const
 		{
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanesStandardZ(_viewProj, cullView.frustumPlanes);
@@ -6218,13 +7195,25 @@ namespace zen::test
 			}
 			MeshletCullPass cull{ _device, _shaders, _psoCache };
 			MeshletShadowPass shadowPass{ _device, _shaders, _psoCache };
+			shadowPass.SetSwWavePack(swWavePack); // r.Shadow.Meshlet.SwRaster.WavePack
+			shadowPass.SetSwScanline(swScanline); // r.Shadow.Meshlet.SwRaster.Scanline
 			RenderGraph graph{ _device, _pool };
+			// 検証用カウンタ(描いたループ {スキャンライン版, 矩形版})。
+			SwRasterTestCounters loopCounters{};
+			if (swLoops != nullptr)
+			{
+				shadowPass.SetSwTestCountersForTests(loopCounters.Begin(_device, graph, u8"ShadowSwLoops"));
+			}
 			const MeshletCullOutputs cullOutputs{ cull.AddPasses(graph, scene, cullView) };
 			const MeshletShadowBins bins{ shadowPass.AddBinPasses(graph, scene, cullOutputs, cullOutputs.meshDispatchArgs,
 				/*appendRange*/ false, opaqueBins) };
 			const MeshletShadowSw sw{ swRaster
 				? shadowPass.AddSwRasterPasses(graph, scene, cullOutputs, _viewProj, kResolution, kResolution) : MeshletShadowSw{} };
 			EXPECT_EQ(sw.IsValid(), swRaster) << "SW ラスタが積まれていない(カリングが SW 担当の区画を作っていない)";
+			if (swLoops != nullptr)
+			{
+				loopCounters.AddReadback(graph);
+			}
 
 			rhi::TextureDesc mapDesc{};
 			mapDesc.width = kResolution;
@@ -6343,6 +7332,10 @@ namespace zen::test
 			}
 			graph.Compile();
 			_device.WaitCpu(graph.Execute());
+			if (swLoops != nullptr)
+			{
+				*swLoops = loopCounters.ReadAndDestroy();
+			}
 			if (readbackOut != nullptr)
 			{
 				*readbackOut = BinReadback{};
@@ -6943,7 +7936,12 @@ namespace zen::test
 			// 端数の判定がクラスタを落とさず・重ねず・区画の外を描かない。
 			const std::vector<float> swOnePerGroup{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
 				nullptr, true, nullptr, 1.0e9f, /*swClustersPerGroup*/ 1) };
+			// スキャンライン版(r.Shadow.Meshlet.SwRaster.Scanline)は矩形版とビット一致 = 下の HW との比較もそのまま成り立つ。
+			const std::vector<float> swScanline{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+				nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, nullptr, false, /*swScanline*/ true) };
 			meshes.ReleaseMesh(handle);
+			ASSERT_EQ(sw.size(), swScanline.size());
+			EXPECT_EQ(0, std::memcmp(sw.data(), swScanline.data(), sw.size() * sizeof(float))) << "影の SW のスキャンライン版が矩形版と違う";
 			const uint32_t swCount{ partition.live - partition.hwCount };
 			ASSERT_GT(swCount, kShadowSwClustersPerGroup) << "前提: SW 担当が 1 グループより多い";
 			ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループに端数がある(sub の有効判定を通す)";
@@ -7035,38 +8033,185 @@ namespace zen::test
 			view.frustumPlanes[0][2] = 0.0f;
 			view.frustumPlanes[0][3] = -1.0f;
 		};
-		MeshletShadowMaskedHarness::BinReadback full{};
-		(void)harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true, nullptr, true, &full);
-		MeshletShadowMaskedHarness::BinReadback half{};
-		const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
-			nullptr, true, &half, 1.0e9f, kShadowSwClustersPerGroup, halfView) };
-		const std::vector<float> hw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false,
-			nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, halfView) };
+		// 旧版(32 レーンで 1 クラスタ)と wave 詰め版(r.Shadow.Meshlet.SwRaster.WavePack)の両方。
+		for (const bool wavePack : { false, true })
+		{
+			MeshletShadowMaskedHarness::BinReadback full{};
+			(void)harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true, nullptr, true, &full);
+			MeshletShadowMaskedHarness::BinReadback half{};
+			const std::vector<float> sw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+				nullptr, true, &half, 1.0e9f, kShadowSwClustersPerGroup, halfView, wavePack) };
+			const std::vector<float> hw{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false,
+				nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, halfView) };
+
+			const uint32_t swCount{ half.live - half.hwCount };
+			std::printf("[swstaletail] 1 回目の生存 %u / 2 回目の生存 %u(SW 担当 %u)\n", full.live, half.live, swCount);
+			ASSERT_LT(half.live, full.live) << "前提: 2 回目の視錐台がクラスタを落としている";
+			ASSERT_GT(swCount, 0u);
+			ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループに余った sub がある";
+			ASSERT_EQ(sw.size(), hw.size());
+			uint32_t hwCovered{ 0 };
+			uint32_t extra{ 0 };
+			uint32_t missing{ 0 };
+			for (size_t i = 0; i < hw.size(); ++i)
+			{
+				const bool hwIn{ hw[i] < 1.0f };
+				const bool swIn{ sw[i] < 1.0f };
+				hwCovered += hwIn ? 1u : 0u;
+				extra += (swIn && !hwIn) ? 1u : 0u;
+				missing += (hwIn && !swIn) ? 1u : 0u;
+			}
+			ASSERT_GT(hwCovered, 100u) << "前提: 半分の視錐台でも影がある";
+			EXPECT_EQ(extra, 0u) << "SW が区画の外(古いエントリ)のクラスタを描いた(wavePack " << wavePack << ")";
+			EXPECT_EQ(missing, 0u) << "SW が区画の中のクラスタを落とした(wavePack " << wavePack << ")";
+		}
 		meshes.ReleaseMesh(quad);
 		meshes.ReleaseMesh(handle);
 		_device->WaitIdle();
 		quadResource.Destroy(*_device);
+	}
 
-		const uint32_t swCount{ half.live - half.hwCount };
-		std::printf("[swstaletail] 1 回目の生存 %u / 2 回目の生存 %u(SW 担当 %u)\n", full.live, half.live, swCount);
-		ASSERT_LT(half.live, full.live) << "前提: 2 回目の視錐台がクラスタを落としている";
-		ASSERT_GT(swCount, 0u);
-		ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループに余った sub がある";
-		ASSERT_EQ(sw.size(), hw.size());
-		uint32_t hwCovered{ 0 };
-		uint32_t extra{ 0 };
-		uint32_t missing{ 0 };
-		for (size_t i = 0; i < hw.size(); ++i)
+	/**
+	* **影の SW ラスタの wave 詰め**(`r.Shadow.Meshlet.SwRaster.WavePack`。Docs/Design/RenderPipeline.md §2-1-l)は旧版(32 レーンで 1 クラスタ)と
+	* 合成後の影マップがビット一致する(タイルの印の範囲・深度の両方が合成に出る)。三角形の数が 1・2・17・31・32・33・63・64・65・96・127・128 の
+	* クラスタを混ぜた格子を、大きさ・鏡映・両面(裏向き)を変えて置く。最後のグループが端数になる数にする。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowSwRasterWavePackMatchesPerClusterKernel)
+	{
+		const std::vector<uint32_t> counts{ 1, 31, 32, 33, 64, 96, 128, 2, 63, 65, 127, 17 };
+		RenderMeshData gridData{ MakeSizedClusterGrid(48, counts) };
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"ShadowSwWavePackGrid");
+		RenderMeshData quadData{ MakeQuadMesh() }; // 1 クラスタ(SW 担当の数を 4 の倍数からずらす)
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"ShadowSwWavePackQuad") };
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		MeshFeature meshes{ *_device };
+		MeshMaterialBinding twoSided{ MakeDefaultBinding() };
+		twoSided.twoSided = true;
+		std::vector<MeshHandle> handles{};
+		const auto add = [&](const MeshMaterialBinding& binding, const Vector3f scale, const Quaternion rotation, const Vector3f position)
 		{
-			const bool hwIn{ hw[i] < 1.0f };
-			const bool swIn{ sw[i] < 1.0f };
-			hwCovered += hwIn ? 1u : 0u;
-			extra += (swIn && !hwIn) ? 1u : 0u;
-			missing += (hwIn && !swIn) ? 1u : 0u;
+			handles.push_back(meshes.AcquireMesh(_resource, { binding }, Matrix44f::FromScaleRotationTranslation(scale, rotation, position)));
+		};
+		add(MakeDefaultBinding(), Vector3f{ 0.4f, 0.4f, 0.4f }, Quaternion::Identity, Vector3f{ -1.0f, -1.0f, 1.0f });
+		add(MakeDefaultBinding(), Vector3f{ -0.4f, 0.4f, 0.4f }, Quaternion::Identity, Vector3f{ 1.0f, -1.0f, 1.5f }); // 鏡映
+		add(twoSided, Vector3f{ 0.4f, 0.4f, 0.4f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ -1.0f, 1.0f, 2.0f }); // 両面の裏
+		add(MakeDefaultBinding(), Vector3f{ 0.3f, 0.3f, 0.3f }, Quaternion::FromRotationX(0.9f), Vector3f{ 1.0f, 1.0f, 2.5f });
+		add(MakeDefaultBinding(), Vector3f{ 0.1f, 0.1f, 0.1f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.5f });
+		handles.push_back(meshes.AcquireMesh(quadResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.3f, 0.3f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 1.5f, 0.2f })));
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletShadowMaskedHarness::BinReadback oldReadback{};
+		const std::vector<float> oldDepth{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+			nullptr, true, &oldReadback, 1.0e9f, kShadowSwClustersPerGroup, nullptr, /*swWavePack*/ false) };
+		MeshletShadowMaskedHarness::BinReadback newReadback{};
+		const std::vector<float> newDepth{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+			nullptr, true, &newReadback, 1.0e9f, kShadowSwClustersPerGroup, nullptr, /*swWavePack*/ true) };
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
 		}
-		ASSERT_GT(hwCovered, 100u) << "前提: 半分の視錐台でも影がある";
-		EXPECT_EQ(extra, 0u) << "SW が区画の外(古いエントリ)のクラスタを描いた";
-		EXPECT_EQ(missing, 0u) << "SW が区画の中のクラスタを落とした";
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+
+		const uint32_t swCount{ oldReadback.live - oldReadback.hwCount };
+		std::printf("[shadowswwavepack] 生存 %u(SW 担当 %u)\n", oldReadback.live, swCount);
+		ASSERT_GT(swCount, 4u * kShadowSwClustersPerGroup) << "前提: SW 担当が複数グループ";
+		ASSERT_NE(swCount % kShadowSwClustersPerGroup, 0u) << "前提: 最後のグループが端数";
+		ASSERT_EQ(oldReadback.live, newReadback.live);
+		ASSERT_EQ(oldDepth.size(), newDepth.size());
+		uint32_t covered{ 0 };
+		uint32_t mismatch{ 0 };
+		for (size_t i = 0; i < oldDepth.size(); ++i)
+		{
+			covered += oldDepth[i] < 1.0f ? 1u : 0u;
+			uint32_t a{ 0 };
+			uint32_t b{ 0 };
+			std::memcpy(&a, &oldDepth[i], 4);
+			std::memcpy(&b, &newDepth[i], 4);
+			mismatch += a != b ? 1u : 0u;
+		}
+		ASSERT_GT(covered, oldDepth.size() / 4) << "前提: SW の影が影マップの 1/4 以上を覆う";
+		EXPECT_EQ(mismatch, 0u) << "影の SW ラスタの wave 詰めと旧版で影マップがビット一致しない";
+	}
+
+	/**
+	* **影の SW ラスタのスキャンライン版**(`r.Shadow.Meshlet.SwRaster.Scanline`。Docs/Design/RenderPipeline.md §2-1-l)は矩形版と合成後の
+	* 影マップがビット一致し、HW と被覆が一致する。64×64 の影マップ(1 単位 = 16 テクセル)に、x 幅 5〜50 テクセルの三角形(クアッド 0.4〜3 倍)・
+	* 辺が 64 テクセルを超える三角形(5 倍 = 矩形版へ戻る)・三角形の数を混ぜた格子(鏡映・両面の裏・傾けた面)を置く。
+	*/
+	TEST_F(MeshletVisBufferTest, ShadowSwRasterScanlineMatchesRectKernel)
+	{
+		const std::vector<uint32_t> counts{ 1, 31, 32, 33, 64, 96, 128, 2, 63, 65, 127, 17 };
+		RenderMeshData gridData{ MakeSizedClusterGrid(12, counts) };
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"ShadowSwScanlineGrid");
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		StaticMeshRenderResource quadResource{ StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"ShadowSwScanlineQuad") };
+		_uploads->Flush();
+		const MeshletShadowMaskedHarness harness{ *_device, *_pool, *_shaders, *_psoCache };
+		MeshFeature meshes{ *_device };
+		MeshMaterialBinding twoSided{ MakeDefaultBinding() };
+		twoSided.twoSided = true;
+		std::vector<MeshHandle> handles{};
+		const auto add = [&](StaticMeshRenderResource& resource, const MeshMaterialBinding& binding, const Vector3f scale,
+			const Quaternion rotation, const Vector3f position)
+		{
+			handles.push_back(meshes.AcquireMesh(resource, { binding }, Matrix44f::FromScaleRotationTranslation(scale, rotation, position)));
+		};
+		add(_resource, MakeDefaultBinding(), Vector3f{ 1.2f, 1.2f, 1.2f }, Quaternion::Identity, Vector3f{ -0.9f, -0.9f, 1.0f });
+		add(_resource, MakeDefaultBinding(), Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::FromRotationZ(0.3f), Vector3f{ 0.9f, -0.9f, 1.5f }); // 鏡映
+		add(_resource, twoSided, Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ -0.9f, 0.9f, 2.0f }); // 両面の裏
+		add(_resource, MakeDefaultBinding(), Vector3f{ 0.8f, 0.8f, 0.8f }, Quaternion::FromRotationX(0.9f), Vector3f{ 0.9f, 0.9f, 2.5f });
+		add(quadResource, MakeDefaultBinding(), Vector3f{ 0.4f, 0.3f, 1.0f }, Quaternion::FromRotationZ(0.2f), Vector3f{ 0.0f, 0.0f, 0.3f });
+		add(quadResource, MakeDefaultBinding(), Vector3f{ 1.5f, 0.6f, 1.0f }, Quaternion::FromRotationZ(-0.4f), Vector3f{ 0.2f, 1.3f, 0.4f });
+		add(quadResource, MakeDefaultBinding(), Vector3f{ 3.0f, 2.0f, 1.0f }, Quaternion::FromRotationZ(0.7f), Vector3f{ 0.0f, 0.0f, 3.0f });
+		add(quadResource, MakeDefaultBinding(), Vector3f{ 5.0f, 5.0f, 1.0f }, Quaternion::FromRotationZ(0.1f), Vector3f{ 0.0f, 0.0f, 4.0f }); // 辺 64 テクセル超
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		MeshletShadowMaskedHarness::BinReadback rectReadback{};
+		std::array<uint32_t, 2> rectLoops{};
+		std::array<uint32_t, 2> scanLoops{};
+		const std::vector<float> rectDepth{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+			nullptr, true, &rectReadback, 1.0e9f, kShadowSwClustersPerGroup, nullptr, false, /*swScanline*/ false, &rectLoops) };
+		const std::vector<float> scanDepth{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ true,
+			nullptr, true, nullptr, 1.0e9f, kShadowSwClustersPerGroup, nullptr, false, /*swScanline*/ true, &scanLoops) };
+		const std::vector<float> hwDepth{ harness.RenderDepth(scene, MeshletShadowMaterialInputs{}, /*swRaster*/ false) };
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		_device->WaitIdle();
+		quadResource.Destroy(*_device);
+
+		ASSERT_GT(rectReadback.live - rectReadback.hwCount, 8u) << "前提: SW 担当が複数グループ";
+		ASSERT_EQ(rectDepth.size(), scanDepth.size());
+		ASSERT_EQ(rectDepth.size(), hwDepth.size());
+		uint32_t covered{ 0 };
+		uint32_t mismatch{ 0 };
+		uint32_t hwCoverageMismatch{ 0 };
+		for (size_t i = 0; i < rectDepth.size(); ++i)
+		{
+			covered += rectDepth[i] < 1.0f ? 1u : 0u;
+			mismatch += std::memcmp(&rectDepth[i], &scanDepth[i], 4) != 0 ? 1u : 0u;
+			hwCoverageMismatch += (hwDepth[i] < 1.0f) != (scanDepth[i] < 1.0f) ? 1u : 0u;
+		}
+		std::printf("[shadowswscanline] SW 担当 %u・被覆 %u / %zu・矩形版との差 %u・HW との被覆の差 %u\n",
+			rectReadback.live - rectReadback.hwCount, covered, rectDepth.size(), mismatch, hwCoverageMismatch);
+		ASSERT_GT(covered, rectDepth.size() / 2) << "前提: SW の影が影マップの半分以上を覆う";
+		// スキャンライン版が実際に選ばれた(検証用カウンタ = 描いたループ {スキャンライン版, 矩形版})。
+		std::printf("[shadowswscanline] 描いたループ: 矩形版 {%u, %u} / スキャンライン版 {%u, %u}\n", rectLoops[0], rectLoops[1], scanLoops[0], scanLoops[1]);
+		EXPECT_EQ(rectLoops[0], 0u) << "矩形版のエントリがスキャンラインのループを通った";
+		// 幅のある三角形 = 64 テクセル以内のクアッド 3 枚 × 2(格子の三角形は x 幅 5 テクセル未満)。辺 64 テクセル超のクアッドの 2 枚は矩形版。
+		EXPECT_GE(scanLoops[0], 6u) << "幅のある三角形(クアッド)がスキャンライン版で描かれていない(wave の選択)";
+		EXPECT_GE(scanLoops[1], 2u) << "辺 64 テクセル超の三角形が矩形版へ戻っていない";
+		EXPECT_EQ(scanLoops[0] + scanLoops[1], rectLoops[1]) << "描いた三角形の数が版で違う";
+		EXPECT_EQ(mismatch, 0u) << "影の SW ラスタのスキャンライン版と矩形版で影マップがビット一致しない";
+		EXPECT_EQ(hwCoverageMismatch, 0u) << "影の SW ラスタのスキャンライン版と HW で被覆が違う";
 	}
 
 	/**
@@ -7443,8 +8588,10 @@ namespace zen::test
 		_uploads->Flush();
 		const uint32_t offset{ _resource.MeshletHierarchyOffsetBytes() };
 		ASSERT_NE(offset, 0u) << "木の位置がリソースに載っていない";
-		EXPECT_EQ(offset, _resource.MeshletCullInfoOffsetBytes() + meshData.meshletCullInfo.size() * sizeof(MeshletCullInfo) + 16u)
-			<< "木はストリーミングヘッダの直後";
+		ASSERT_EQ(meshData.meshletBoxes.size(), meshData.meshlets.size()) << "前提: クラスタの遮蔽の箱を持つ";
+		EXPECT_EQ(offset, _resource.MeshletCullInfoOffsetBytes() + meshData.meshletCullInfo.size() * sizeof(MeshletCullInfo) + 16u
+			+ meshData.meshletBoxes.size() * sizeof(MeshletOcclusionBox))
+			<< "木はストリーミングヘッダとクラスタの遮蔽の箱(RenderPipeline.md §2-1-h)の直後";
 		const uint64_t bytes{ meshData.meshletHierarchy.size() * sizeof(uint32_t) };
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = bytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"HierarchyFlatReadback" }) };

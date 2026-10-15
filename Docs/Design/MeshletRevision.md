@@ -228,7 +228,7 @@ S・G はクランプ無し)。膨張量は半径の 8% 固定で、既定値(A 
   返り値。辺の上限あり。`MeshletBoundaryPricing.md` 段階 1 D1 / D2)。不連続線のずれ(`DiscontinuityDeviation`。種類ごと・連結成分ごとの
   二方向の標本距離。動いた線は頭打ちなし、消えた線は成分の半径)を段の誤差の下限に入れる経路(D2')は **opt-in の実験経路(既定 Off)**
   (`MeshletBuildOptions::discontinuityBound`。2026-10-13 に cook の既定 = `MeshCookHostApi.cpp` の `kCookMeshletOptions` を Off にした。
-  同じ画質に要る三角形と GPU 時間が D2' なしの方が少ない = `MeshletBoundaryPricing.md` §9.7。構造体の既定はテスト・プレビュー用に Full のまま)。
+  同じ画質に要る三角形と GPU 時間が D2' なしの方が少ない = `MeshletBoundaryPricing.md` §9.7。構造体の既定も同じ日に Off に揃えた = 既定値の出どころは構造体の 1 か所)。
   法線だけが違う継ぎ目(硬いエッジ)も同じ(以前から守っていない)。材質の境界(サブメッシュ境界)は次の項 = 段階 2 まで固定のまま。
 - **サブメッシュ境界は位置で固定する**(index の共有ではなく)。meshopt 1.2 でも分かれた境界は Locked に分類されるが、その内部の振る舞いに頼らない。
 

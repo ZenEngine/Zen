@@ -319,7 +319,9 @@ namespace zen
 
 		// 根ブロック: ストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags} を実値にして置く。
 		std::vector<std::byte> root(streaming.rootBlock.begin(), streaming.rootBlock.end());
-		const uint32_t header[4]{ entry.pageTableBase, MakeStreamKey(index, generation), pageCount, kMeshStreamingHeaderFlagPaged };
+		// flags は cook の bit1(クラスタの遮蔽の箱がヘッダの直後にある。RenderPipeline.md §2-1-h)を保つ。
+		const uint32_t header[4]{ entry.pageTableBase, MakeStreamKey(index, generation), pageCount,
+			kMeshStreamingHeaderFlagPaged | (streaming.clusterBoxes.empty() ? 0u : kMeshStreamingHeaderFlagClusterBoxes) };
 		std::memcpy(root.data() + streaming.root.streamHeaderOffset, header, sizeof(header));
 		Stage(0, rootOffset, root.data(), root.size());
 		if (hierarchyBytes > 0)

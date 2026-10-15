@@ -37,6 +37,28 @@
 
 namespace zen
 {
+	namespace
+	{
+		CVarInt GCVarVisBufferOcclusionClampToScreen(u8"r.VisBuffer.Occlusion.ClampToScreen", 1,
+			u8"メインビューの遮蔽の判定で、画面に一部かかるクラスタも画面の中の部分の矩形で判定する(1 = 既定)。0 = 画面からはみ出す物は判定せず可視"
+			u8"(旧既定)。二相のときだけ効く(MeshletCookQuality.md §28)");
+		CVarInt GCVarVisBufferOcclusionExactSphere(u8"r.VisBuffer.Occlusion.ExactSphere", 1,
+			u8"メインビューの遮蔽の判定で、クラスタの球の画面の矩形を球の接線から厳密に求める(1 = 既定。透視だけ。正射影は 8 隅のまま)。"
+			u8"0 = 球を包む立方体の 8 隅の矩形(旧既定・広い)。MeshletCookQuality.md §28");
+		CVarInt GCVarVisBufferOcclusionVertexRefine(u8"r.VisBuffer.Occlusion.VertexRefine", 0,
+			u8"メインビューの遮蔽の判定で、球で隠れていないクラスタを頂点を投影した矩形と最も近い頂点の深度で判定し直す(1 = On。既定 0)。"
+			u8"透視だけ。スキン・風・インポスタは球のまま。相 2 も同じ判定。MeshletCookQuality.md §31");
+		CVarInt GCVarVisBufferOcclusionProbeTexels(u8"r.VisBuffer.Occlusion.ProbeTexels", 4,
+			u8"メインビューの遮蔽の判定で読む Hi-Z のテクセルの 1 辺の上限(4 = 既定 = 矩形が 4×4 テクセル以内に収まる最も細かい mip。"
+			u8"1〜63 = 1 辺がこの数以内に収まる限り細かい mip へ下げる。0 = 従来(2×2 の mip、1 段細かい mip で 4×4 に収まればそちら)。"
+			u8"透視・正射影の主ビュー(影は対象外)。従来の mip で隠れなかった物だけを細かい mip で判定し直す)。MeshletCookQuality.md §31");
+		CVarInt GCVarVisBufferOcclusionClusterBox(u8"r.VisBuffer.Occlusion.ClusterBox", 0,
+			u8"メインビューの遮蔽の判定で、球で隠れていないクラスタを cook のクラスタの箱(8 隅)で判定し直す(1 = On。既定 0)。"
+			u8"透視・正射影の主ビュー。箱の無い古い cook・スキン・インポスタは球のまま。相 2 も同じ判定。RenderPipeline.md §2-1-h");
+		CVarInt GCVarVisBufferConeCull(u8"r.VisBuffer.ConeCull", 1,
+			u8"メインビューのクラスタの背面の法錐カリング(1 = 既定)。0 = しない(遮蔽の効きを法錐なしで数える計測用。MeshletCookQuality.md §31)");
+	}
+
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogVisBuffer, Info, All);
 
 	void GBufferNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
@@ -170,21 +192,34 @@ namespace zen
 					}
 				}
 
-				// **二相オクルージョン(Phase B)**: occlusion 有効かつ debug でなく、HW ラスタ(SwRaster 0)のとき
+				// **二相オクルージョン(Phase B)**: occlusion 有効かつ debug でなく、HW ラスタ(SwRaster 0)か hybrid(2)のとき
 				// (r.VisBuffer.Occlusion.TwoPhase。既定 1)。
 				//   相1: 前フレーム Hi-Z でカリング → ラスタ(depth1 のみ使う)。安定オクルーダが全部入る。
 				//   相2: depth1 から今フレーム Hi-Z を作り、それで再カリング → ラスタ(最終)。
-				// SW / hybrid は単相(Phase A)。単相は動いて新たに見えたものが 1 フレーム遅れて出る。
+				// hybrid は相1 を HW + SW(合成まで)で描き、相2 の復活は全部 HW で追記する(RenderPipeline.md §2-1-l「hybrid の二相」)。
+				// 全 SW(1)は単相(Phase A)。単相は動いて新たに見えたものが 1 フレーム遅れて出る。
 				// HW(メッシュシェーダ)か SW(Nanite 型 64bit アトミック)でラスタする。SW は
 				// r.VisBuffer.SwRaster かつ対応 GPU のときだけ(未対応は _visBufferSwRasterPass が nullptr)。
 				//   0=HW / 1=全 SW / 2=ハイブリッド(小クラスタ=SW・大クラスタ=HW を投影半径閾値で分類しマージ)。
-				const int swRasterMode{ _visBufferSwRasterPass != nullptr ? GCVarVisBufferSwRaster.Get() : 0 };
+				const int32_t swRasterMode{ _visBufferSwRasterPass != nullptr ? static_cast<int32_t>(GCVarVisBufferSwRaster.Get()) : 0 };
 				const bool swRasterAll{ swRasterMode == 1 };
 				meshletCullProduct.swRasterAll = swRasterAll; // RasterClass デバッグビューの色分け
 				const bool hybrid{ swRasterMode == 2 };
 				// ハイブリッド分類はカリング(CsMeshletCull)が slotClass へ1回だけ書き、両ラスタは読むだけ
 				// (HW/SW で式を再計算すると FMA 契約差で閾値ちょうどのクラスタが食い違う=穴/二重描画)。
 				cullView.swPixelThreshold = hybrid ? GCVarVisBufferSwPixelThreshold.Get() : 0.0f;
+				// SW ラスタの wave 詰め(r.VisBuffer.SwRaster.WavePack): ラスタの版とカリングの起動の引数(ceil(SW 担当 / 1 グループのクラスタ数))を
+				// 同じフレームでそろえる(Docs/Design/RenderPipeline.md §2-1-l)。
+				if (_visBufferSwRasterPass != nullptr)
+				{
+					// スキャンライン版(r.VisBuffer.SwRaster.Scanline。結果は矩形版とバイト一致。全 SW・ハイブリッドの両方)。
+					_visBufferSwRasterPass->SetScanline(GCVarVisBufferSwRasterScanline.Get() != 0);
+				}
+				if (hybrid)
+				{
+					_visBufferSwRasterPass->SetWavePack(GCVarVisBufferSwRasterWavePack.Get() != 0);
+					cullView.swClustersPerGroup = _visBufferSwRasterPass->SwClustersPerGroup();
+				}
 				const MaterialBufferRef materialBuffer{ scene->GetMaterialSystem().GraphRef(graph) };
 				// Overdraw 可視化のときだけ HW ラスタ PS が画素毎カウンタを計上する(他モードはコストゼロ)。
 				const bool countOverdraw{ view.Settings().viewMode == ViewMode::Overdraw };
@@ -212,9 +247,40 @@ namespace zen
 					return hw;
 				};
 				// **二相 render-once(Phase B)**: 各クラスタ 1 回描き。相1=最終ターゲットへ・相2=落選分だけ追記。
-				// append/merge は経路が複雑なので二相は純 HW(mode 0)のときだけ(SW/hybrid は単相へ落とす)。
-				const bool twoPhase{ cullView.occlusionEnabled && !cullView.occlusionDebug && swRasterMode == 0
+				// HW(mode 0)と hybrid(mode 2)。hybrid の相1 は rasterize の中で SW を合成まで済ませる = 下の hzb1(とインターリーブ順の
+				// 深度の写し)は合成の後の深度から作る(相1 の SW を Hi-Z に入れる。入らないと相2 で過剰に残る)。相2 の復活は全部 HW
+				// (AddAppendPass。SW の合成を 2 回にしない)。全 SW(mode 1)は単相のまま。
+				const bool twoPhase{ cullView.occlusionEnabled && !cullView.occlusionDebug && swRasterMode != 1
 					&& GCVarVisBufferOcclusionTwoPhase.Get() != 0 };
+				// 画面に一部かかるクラスタも、画面の中の部分で遮蔽を判定する(既定 On。二相のときだけ = 相1 で落ちた物は相2 が今フレームの
+				// Hi-Z で判定し直す。MeshletCookQuality.md §28)。値は粗さの閾値の最上位 bit(kHzbProbeClampToScreen)で運ぶ。
+				if (twoPhase && GCVarVisBufferOcclusionClampToScreen.Get() != 0)
+				{
+					cullView.occlusionMinHzbTexels |= 0x80000000u;
+				}
+				if (GCVarVisBufferOcclusionExactSphere.Get() != 0)
+				{
+					cullView.occlusionMinHzbTexels |= 0x40000000u; // kHzbProbeExactSphere
+				}
+				// 遮蔽の判定の opt-in と診断(MeshletCookQuality.md §31)。粗さの閾値は下位 24 bit(上は bit の置き場)。
+				cullView.occlusionMinHzbTexels = (cullView.occlusionMinHzbTexels & 0xC0000000u)
+					| (std::min)(cullView.occlusionMinHzbTexels & 0x3FFFFFFFu, 0x00FFFFFFu);
+				cullView.occlusionMinHzbTexels |= static_cast<uint32_t>((std::clamp)(GCVarVisBufferOcclusionProbeTexels.Get(), 0, 63)) << 24; // kHzbProbeSpanShift
+				cullView.occlusionVertexRefine = GCVarVisBufferOcclusionVertexRefine.Get() != 0;
+				cullView.occlusionClusterBox = GCVarVisBufferOcclusionClusterBox.Get() != 0;
+				cullView.coneCullEnabled = GCVarVisBufferConeCull.Get() != 0;
+				// r.VisBuffer.OcclusionDebug 2 = 分類の診断: 二相の既定と同じ判定(画面の中の部分の矩形)で、代わりの判定の結果も数える。
+				const bool occlusionClassify{ cullView.occlusionDebug && GCVarVisBufferOcclusionDebug.Get() == 2 };
+				if (occlusionClassify)
+				{
+					cullView.occlusionClassify = true;
+					cullView.classifyWidth = width;
+					cullView.classifyHeight = height;
+					if (GCVarVisBufferOcclusionClampToScreen.Get() != 0)
+					{
+						cullView.occlusionMinHzbTexels |= 0x80000000u; // kHzbProbeClampToScreen
+					}
+				}
 
 				MeshletCullOutputs cullOutputs{};
 				VisBufferOutput visBuffer{};
@@ -240,8 +306,8 @@ namespace zen
 					phase1View.twoPhaseDeferred = true;
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, phase1View);
 					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
-						/*appendRange*/ false, /*swSplit*/ false, MeshletStats::Slot::MainPhase1);
-					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持)
+						/*appendRange*/ false, /*swSplit*/ cullOutputs.swDispatchArgs.IsValid(), MeshletStats::Slot::MainPhase1);
+					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持。hybrid は SW の合成まで)
 					if (interleaved && cullOutputs.capacity > 0)
 					{
 						// レガシー(非メッシュレット)を相1 ラスタ直後に描く(深度テストで手前勝ち。相2 のオクルーダに入る)。
@@ -299,6 +365,11 @@ namespace zen
 					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
 						/*appendRange*/ false, /*swSplit*/ cullOutputs.swDispatchArgs.IsValid(), MeshletStats::Slot::MainPhase1);
 					visBuffer = rasterize(cullOutputs, view.ViewProj());
+					if (occlusionClassify)
+					{
+						// 診断: 遮蔽なしで描いた VisBuffer の画素を持つスロットに印を付けて度数を数える(読み戻しは AddOcclusionProbeReadback)。
+						_meshletCullPass->AddOcclusionClassifyPasses(graph, *meshletScene, cullOutputs, visBuffer.visBuffer, width, height);
+					}
 				}
 				// このビューの全カリングの後: 使用 / 要求リストを読み戻しへ(相2 は要求を出さない)。
 				if (meshStreamer != nullptr)
@@ -399,7 +470,7 @@ namespace zen
 			return;
 		}
 		constexpr uint32_t kSlots{ 4 };
-		constexpr uint32_t kBytes{ 256 };
+		constexpr uint32_t kBytes{ kMeshletOcclusionProbeBytes };
 		ViewportHistory::OcclusionProbeState& probeState{ state.occlusionProbe };
 		if (!probeState.readback.IsValid())
 		{
@@ -450,6 +521,49 @@ namespace zen
 				ZEN_LOG(LogVisBuffer, Info,
 					u8"[OcclusionProbe] sample{Idx}: reason={Reason} mip={Mip} near={Near} far={Far} uv=[{UMinX},{UMinY}..{UMaxX},{UMaxY}]",
 					i, r[0], r[1], asF(r[2]), asF(r[3]), asF(r[4]), asF(r[5]), asF(r[6]), asF(r[7]));
+			}
+			// 診断(r.VisBuffer.OcclusionDebug 2。MeshletCookQuality.md §31): 分類の度数(MeshletCull.slang の kClsHistoBase 以降)。
+			// 区分 = bit0 球で隠れる / bit1 球・細かい mip / bit2 頂点の矩形 / bit3 頂点の矩形・細かい mip / bit4 頂点の AABB /
+			// bit5 判定しない / bit6 マスク / bit7 画素を持つ。インスタンスの区分 = bit0 今の判定で残る / bit1 画素 / bit2 頂点・細かい mip で残る /
+			// bit3 インスタンスの球で隠れる / bit4 インスタンスの AABB で隠れる / bit5 頂点・今の mip で残る。30 フレームおき。
+			const uint32_t* histo{ u + 256 / 4 };
+			const uint32_t* instanceHisto{ u + 2304 / 4 };
+			const uint32_t* misc{ u + 2560 / 4 };
+			bool anyClass{ false };
+			for (uint32_t bin = 0; bin < 256 && !anyClass; ++bin) { anyClass = histo[bin * 2] != 0; }
+			if (anyClass && probeState.frame % 30 == 0)
+			{
+				ZEN_LOG(LogVisBuffer, Info, u8"[OcclusionClass] frame={Frame} noVertexClusters={NoVertex} noVertexTriangles={NoVertexTris} "
+					u8"pixelButAllBackfacing={PixBack} pixelButNoPixelCenter={PixNoCenter}",
+					probeState.frame, misc[0], misc[1], misc[2], misc[3]);
+				const uint32_t* residual{ u + 2576 / 4 }; // kClsResidualBase: bit0 全部裏向き / bit1 画素中心なし / bit2 マスク / bit3 両面
+				const uint32_t* combo{ u + 2720 / 4 }; // kClsComboBase: ProbeTexels 4 の組み合わせで残る数
+				ZEN_LOG(LogVisBuffer, Info,
+					u8"[OcclusionClass] p4 sphere={C0}/{T0} sphereAabb={C1}/{T1} sphereVertex={C2}/{T2} aabbOnly={C3}/{T3}",
+					combo[0], combo[1], combo[2], combo[3], combo[4], combo[5], combo[6], combo[7]);
+				for (uint32_t bin = 0; bin < 16; ++bin)
+				{
+					if (residual[bin * 2] != 0)
+					{
+						ZEN_LOG(LogVisBuffer, Info, u8"[OcclusionClass] residualBin={Bin} clusters={Clusters} triangles={Triangles}",
+							bin, residual[bin * 2], residual[bin * 2 + 1]);
+					}
+				}
+				for (uint32_t bin = 0; bin < 256; ++bin)
+				{
+					if (histo[bin * 2] != 0)
+					{
+						ZEN_LOG(LogVisBuffer, Info, u8"[OcclusionClass] bin={Bin} clusters={Clusters} triangles={Triangles}",
+							bin, histo[bin * 2], histo[bin * 2 + 1]);
+					}
+				}
+				for (uint32_t bin = 0; bin < 64; ++bin)
+				{
+					if (instanceHisto[bin] != 0)
+					{
+						ZEN_LOG(LogVisBuffer, Info, u8"[OcclusionClass] instanceBin={Bin} instances={Instances}", bin, instanceHisto[bin]);
+					}
+				}
 			}
 		}
 		++probeState.frame;

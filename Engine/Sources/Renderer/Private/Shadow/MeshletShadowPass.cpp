@@ -94,6 +94,12 @@ namespace zen
 		swRaster.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwRaster");
 		swRaster.debugName = u8"MeshletShadowSwRaster";
 		_swRasterPipeline = psoCache.GetOrCreate(swRaster);
+		swRaster.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwRasterPacked");
+		swRaster.debugName = u8"MeshletShadowSwRasterPacked";
+		_swRasterPackedPipeline = psoCache.GetOrCreate(swRaster);
+		swRaster.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwRasterScanline");
+		swRaster.debugName = u8"MeshletShadowSwRasterScanline";
+		_swRasterScanlinePipeline = psoCache.GetOrCreate(swRaster);
 		rhi::ComputePipelineDesc swTileList{};
 		swTileList.computeShader = shaders.GetBytecode("Passes.MeshletShadowSwRaster", "CsShadowSwTileList");
 		swTileList.debugName = u8"MeshletShadowSwTileList";
@@ -585,6 +591,7 @@ namespace zen
 			RGBufferReadAccess cascadeFit{};
 			RGBufferWriteAccess depth{};
 			RGBufferWriteAccess marks{};
+			RGBufferWriteAccess testCounters{}; // 検証用(SetSwTestCountersForTests)
 		};
 		graph.AddComputePass<RasterData>(u8"MeshletShadowSwRaster",
 			[&](ComputePassBuilder& builder, RasterData& data)
@@ -598,8 +605,9 @@ namespace zen
 				}
 				data.depth = builder.ReadWrite(sw.depth, rhi::PipelineAccess::UavCompute);
 				data.marks = builder.ReadWrite(sw.tileMarks, rhi::PipelineAccess::UavCompute);
+				if (_swTestCounters.IsValid()) { data.testCounters = builder.ReadWrite(_swTestCounters, rhi::PipelineAccess::UavCompute); }
 			},
-			[device = &_device, pipeline = _swRasterPipeline, base](
+			[device = &_device, pipeline = _swWavePack ? _swRasterPackedPipeline : (_swScanline ? _swRasterScanlinePipeline : _swRasterPipeline), base](
 				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
 			{
 				MeshletShadowSwConstants constants{ base };
@@ -608,6 +616,7 @@ namespace zen
 				constants.swDepthUav = registry.GetUavIndex(data.depth);
 				constants.tileMarksUav = registry.GetUavIndex(data.marks);
 				constants.cascadeFitSrv = data.cascadeFit.IsValid() ? registry.GetSrvIndex(data.cascadeFit) : 0xFFFFFFFFu;
+				constants.testCountersUav = data.testCounters.IsValid() ? registry.GetUavIndex(data.testCounters) : 0xFFFFFFFFu;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				// 1 グループ = SW 担当の kShadowSwClustersPerGroup クラスタ(影のカリングが SW 担当の起動引数を ceil(数 / 4) で書く。

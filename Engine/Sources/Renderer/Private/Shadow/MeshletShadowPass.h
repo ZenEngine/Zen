@@ -224,6 +224,21 @@ namespace zen
 		[[nodiscard]] MeshletShadowSw AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
 			const MeshletCullOutputs& cull, const Matrix44f& viewProj, const MeshletShadowSw& target,
 			RGBufferHandle cascadeFit = {}, uint32_t cascadeFitOffsetBytes = 0) const;
+		/**
+		* SW ラスタの wave 詰め(r.Shadow.Meshlet.SwRaster.WavePack): true = CsShadowSwRasterPacked(1 グループ 64 スレッドで同じ
+		* kShadowSwClustersPerGroup クラスタを wave 内で詰める。起動の引数は同じ・結果は旧版とバイト一致。Docs/Design/RenderPipeline.md §2-1-l)。
+		*/
+		void SetSwWavePack(const bool wavePack) noexcept { _swWavePack = wavePack; }
+		/**
+		* SW ラスタのスキャンライン版(r.Shadow.Meshlet.SwRaster.Scanline): true = CsShadowSwRasterScanline(wave の中に x 幅のある三角形が
+		* あれば行ごとの x の区間だけを書く。結果は矩形版とバイト一致。Docs/Design/RenderPipeline.md §2-1-l)。wave 詰め(SetSwWavePack)が優先。
+		*/
+		void SetSwScanline(const bool scanline) noexcept { _swScanline = scanline; }
+		/**
+		* 検証用: 有効なら、影の SW ラスタが三角形を描いたループを数える(uint 2 個: [0] = スキャンライン版、[1] = 矩形版。同じグラフの
+		* バッファ・0 クリア済み)。本番は使わない。
+		*/
+		void SetSwTestCountersForTests(const RGBufferHandle counters) noexcept { _swTestCounters = counters; }
 		/** 1 ビューだけの SW ラスタ(CreateSwTarget + 上)。 */
 		[[nodiscard]] MeshletShadowSw AddSwRasterPasses(RenderGraph& graph, const MeshletScene& scene,
 			const MeshletCullOutputs& cull, const Matrix44f& viewProj, uint32_t width, uint32_t height,
@@ -279,6 +294,11 @@ namespace zen
 		// 不透明の SW ラスタ(Passes/MeshletShadowSwRaster.slang)。
 		rhi::PipelineHandle _swClearPipeline{};
 		rhi::PipelineHandle _swRasterPipeline{};
+		rhi::PipelineHandle _swRasterPackedPipeline{}; // 同上の wave 詰め版
+		rhi::PipelineHandle _swRasterScanlinePipeline{}; // 同上のスキャンライン版
+		bool _swWavePack{ false };
+		bool _swScanline{ false };
+		RGBufferHandle _swTestCounters{};
 		rhi::PipelineHandle _swTileListPipeline{};
 		rhi::PipelineHandle _swMergePipeline{};
 	};

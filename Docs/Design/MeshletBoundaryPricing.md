@@ -5,6 +5,7 @@ Zen-EngineTests 355 PASS・Zen-RenderIntegrationTests 29 PASS・presubmit は本
 §3 の契約変更は段階 1 分を 3 文書へ反映済。計測 = §6 の 1〜2(再 cook・cook 診断)済 → §9.1。3〜7(t_sweep・差分画素・c01 の A/B・RenderChecks・全テスト)は未)。段階 2 は設計のみ(未実装・未計測)。
 **2026-10-13**: VRAM の退避を避ける条件で A/B を取り直すと段階 1(B)は段階 1 の前(A)より +0.53 ms 遅い(§9.5)。cook の変種の曲線(§9.6)と同じ画質での
 GPU 比較(§9.7)で、cook の既定を **V3 = D2' Off(opt-in の実験経路に)+ 属性の重みに辺長の係数を掛けない** に決め、主ビューの既定 T を 0.8 にした
+(2026-10-14 に主ビューの既定 T をいったん 1.0 にしたが、**同日に 0.8 へ戻した**。ユーザー決定。AA 無しの比較で diff8 と diff32 の両方が UE の既定以下になる最も粗い点 = `MeshletCookQuality.md` §27・§28.8)
 (同じ画質で A 比 GPU −2.8 ms・影の三角形 −14%)。D2' の契約文(`VertexColorUv1.md` §2.5・`MeshletCookQuality.md` §1・`MeshletRevision.md` A4)は opt-in に直した。
 RenderChecks は §9.8。
 Codex 設計レビュー 1〜3 巡目の指摘を反映 = D2' の追加(連結成分ごと・端点の共有で対応を取り、動いた線は頭打ちなし・消えた線は
@@ -828,9 +829,14 @@ GPU は 19.61 ms で A と差が無い(範囲が重なる)。V1 より +2.84 ms�
    (テストは `lodPixelThreshold` を明示、シナリオは T を設定しない = grep で確認)。計測用の `MeshletPerfBenchmark` の「LOD 既定」は 0.8 に合わせた。
    確認(cook し直した後、Profile の Zen-Entry に `r.VisBuffer.LodPixelError 0.8` を明示。pool 512): capacity 5,330,158、主ビュー 45,633 / 4,379,659、影 27,768,534、
    > 8 = 54,620(目標 55,413 の −1.4%)、> 32 = 6,099、位置合わせ (0, 0)(`curve/final_V3_T0.8/`)。
+   **2026-10-14 に既定を 1.0 へ戻した**(ユーザー決定。`MeshletCookQuality.md` §27: AA 無し同士で UE の既定 MaxPixelsPerEdge 1 と diff8・差の総量で同じ水準、主ビューの三角形 −11% = 4.38M → 3.89M)。`MeshletPerfBenchmark` の「LOD 既定」も 1 に合わせた。**同日に 0.8 へ戻した**(ユーザー決定。§28.8 で diff32 も含めると T 1.0 は UE より大きな差を許していた。`MeshletPerfBenchmark` も 0.8 に戻した)。
 3. **D2' は opt-in の実験経路(cook の既定 Off)**。契約文を直した: `VertexColorUv1.md` §2.5 / §7、`MeshletCookQuality.md` §0 / §1 / §3、`MeshletRevision.md` A4。
    重みの係数は `MeshletCookQuality.md` §9 / §13.5。`MeshletBuildOptions` の構造体の既定(D2' Full・係数あり)は変えない(cook ホストを通らない生成 =
    テスト・エディタのプレビュー `EffectPreviewController` / `MaterialPreviewController`・植生のランタイム生成 `FoliageFeature` が段階 1 の値のまま。揃えるかはユーザー判断)。
+   → **(2026-10-13 追記)揃えた**: 構造体の既定を V3 にし、`kCookMeshletOptions` は既定そのまま(`{}`。実験の上書きだけ書く)= 既定値の出どころは構造体の 1 か所。
+   cook ツールを作り直して Venice の closure を cook し直した結果は揃える前とバイト一致(§9.8 の注)。段階 1 の値で cook するには `kCookMeshletOptions` に
+   `.scaleInvariantWeights = true, .discontinuityBound = zen::MeshletDiscontinuityBound::Full` を書く。既定に頼っていたテストのうち段階 1 の前提を見るものは
+   options を明示した(§9.8 の注)。
 4. cook し直し: Profile の cook ツールをビルドし、Venice の closure(584 cooked / 751 up to date)と RenderCheck の 26 レベルの closure(`PL_Sponza` 377 cooked、
    `PL_DistantShadows` 0、`GltfFeatureTests` の 24 レベル 計 238)を cook(`curve/final_V3_T0.8/cook_*.log`)。他のレベルのメッシュは古い cook のまま(混在。§9.1 と同じ)。
 5. **次の手(実装はしない)**: 影の LOD に属性込みの誤差を使っている問題 = 位置だけの誤差を影用に持つ(cook で重み 0 の簡約の誤差も取る、または誤差を 2 本持つ。
@@ -848,9 +854,15 @@ cook し直した後(§9.7 の 4)。Debug ビルド。
 - テスト(Debug、`--require-gpu`): `Zen-RendererTests` の cook 関係(`MeshletCookTest.*:FoliageMeshletTest.*:MeshVertexAttributes.*:MeshStreamingLayoutTest.*:MeshletCookedAssetAudit.*`)
   62 PASS(cook し直した Sandbox の cooked を `MeshletCookedAssetAudit.AllCookedMeshesSatisfyInvariants` が監査)、全件 656 件 = 655 PASS / 1 SKIP
   (`RiverFlowBake.DumpedDomainFromRealTerrain` = 既存の SKIP)、`Zen-EngineTests` 355 PASS、`Zen-RenderIntegrationTests` 29 PASS。presubmit 違反 0 件。
-- 片付け: 計測用に退避した cook B(`Samples/Sandbox/Intermediate/Cooked_B_stage1`)は消した(段階 1 の値 = `MeshletBuildOptions` の構造体の既定を
-  `kCookMeshletOptions` に書いて cook すれば作り直せる。既定のまま cook し直した結果が cook B とバイト一致することは §9.6 で確認済み)。
-  cook A(`Cooked_A_stage1`。段階 1 の前のコードでしか作れない)は残す。`Cooked` の Venice と RenderCheck の closure は V3、他のレベルは古い cook のまま。
+- 片付け: 計測用に退避した cook B(`Samples/Sandbox/Intermediate/Cooked_B_stage1`)は消した(段階 1 の値 = 当時の `MeshletBuildOptions` の構造体の既定。2026-10-13 に構造体の既定を V3 に
+  揃えたので、今は `kCookMeshletOptions` に `.scaleInvariantWeights = true, .discontinuityBound = Full` を書いて cook すれば作り直せる。既定のまま cook し直した結果が cook B とバイト一致することは §9.6 で確認済み)。
+  cook A(`Cooked_A_stage1`。段階 1 の前のコードでしか作れない)は残す。
+- **注(2026-10-13・構造体の既定を cook の既定に揃えた)**: `MeshletBuildOptions` の既定を V3(`discontinuityBound = Off`・`scaleInvariantWeights = false`)にし、
+  `kCookMeshletOptions` を `{}` にした。Profile の cook ツールを作り直して Venice の closure を cook し直した(584 cooked)結果、書き換わった `.znasset` 585 件
+  (メッシュ + プロジェクト設定)の SHA-1 が揃える前の cook と全件一致。テスト(Debug、`--require-gpu`): cook 関係の 5 スイート 66 PASS、`Zen-RendererTests`
+  全件 678 = 677 PASS / 1 SKIP(`RiverFlowBake` の既存の SKIP)、`Zen-EngineTests` 355 PASS、`Zen-RenderIntegrationTests` 29 PASS。段階 1 の挙動を見るテスト
+  (`DiscontinuityDeviationEntersStepError` / `DiscontinuityBoundOptionsChangeOnlyStepError` / `SimplifyErrorIsCappedByEdgeLength` / 属性の重みのテスト)は
+  元から options を明示していたので書き換えは不要だった(既定に頼るテストは既定が変わっても前提の ASSERT ごと通った)。`Cooked` の Venice と RenderCheck の closure は V3、他のレベルは古い cook のまま。
 
 ## 付録 A. 段階 3(多マテリアルクラスタ)で変える箇所(保留。見積りは日の粗さ)
 

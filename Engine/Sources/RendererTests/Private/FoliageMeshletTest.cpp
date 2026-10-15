@@ -337,6 +337,47 @@ TEST(FoliageMeshletTest, AggregateModeBuildsFoliageVertexStream)
 	}
 }
 
+// 頂点を動かす簡約(MeshletBuildOptions::vertexUpdateFromLevel。MeshletCookQuality.md §16)は集合体の経路では使わない
+// (統合四角形と植生頂点ストリームが頂点の並びを前提にする)。指定しても指定しない cook とバイト一致する = 集合体の経路は
+// 頂点を動かす簡約にも、足した頂点を詰める後処理にも入らない。
+TEST(FoliageMeshletTest, AggregateModeIgnoresVertexUpdate)
+{
+	RenderMeshData plain{ MakeSyntheticTree(2000, 0.18f, 5u) };
+	RenderMeshData updated{ plain };
+	BuildMeshlets(plain, MeshletBuildOptions{ .aggregateGeometry = true });
+	MeshletBuildOptions options{ .aggregateGeometry = true };
+	options.vertexUpdateFromLevel = 1;
+	BuildMeshlets(updated, options);
+	ASSERT_EQ(updated.vertices.size(), plain.vertices.size());
+	EXPECT_EQ(0, std::memcmp(updated.vertices.data(), plain.vertices.data(), plain.vertices.size() * sizeof(StaticMeshVertex)));
+	ASSERT_EQ(updated.meshlets.size(), plain.meshlets.size());
+	EXPECT_EQ(0, std::memcmp(updated.meshlets.data(), plain.meshlets.data(), plain.meshlets.size() * sizeof(StaticMeshMeshlet)));
+	EXPECT_EQ(updated.meshletVertices, plain.meshletVertices);
+	EXPECT_EQ(updated.meshletTriangles, plain.meshletTriangles);
+	ASSERT_EQ(updated.foliageVertices.size(), plain.foliageVertices.size());
+}
+
+// 属性の取り直し(MeshletBuildOptions::attributeResolve。MeshletCookQuality.md §18)も集合体の経路では使わない(頂点を足さない)。
+// 指定しても指定しない cook とバイト一致する。
+TEST(FoliageMeshletTest, AggregateModeIgnoresAttributeResolve)
+{
+	for (const MeshletAttributeResolve mode : { MeshletAttributeResolve::Point, MeshletAttributeResolve::Fit })
+	{
+		RenderMeshData plain{ MakeSyntheticTree(2000, 0.18f, 5u) };
+		RenderMeshData resolved{ plain };
+		BuildMeshlets(plain, MeshletBuildOptions{ .aggregateGeometry = true });
+		MeshletBuildOptions options{ .aggregateGeometry = true };
+		options.attributeResolve = mode;
+		BuildMeshlets(resolved, options);
+		ASSERT_EQ(resolved.vertices.size(), plain.vertices.size());
+		EXPECT_EQ(0, std::memcmp(resolved.vertices.data(), plain.vertices.data(), plain.vertices.size() * sizeof(StaticMeshVertex)));
+		ASSERT_EQ(resolved.meshlets.size(), plain.meshlets.size());
+		EXPECT_EQ(0, std::memcmp(resolved.meshlets.data(), plain.meshlets.data(), plain.meshlets.size() * sizeof(StaticMeshMeshlet)));
+		EXPECT_EQ(resolved.meshletVertices, plain.meshletVertices);
+		EXPECT_EQ(resolved.meshletTriangles, plain.meshletTriangles);
+	}
+}
+
 TEST(FoliageMeshletTest, AggregateModeReducesLeavesGradually)
 {
 	// 統合は段ごとに要素数を半減する = cut 閾値を上げると葉の三角形数が単調に減り、面積は保たれる。

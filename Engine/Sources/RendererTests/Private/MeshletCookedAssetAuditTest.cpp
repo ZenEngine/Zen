@@ -2,6 +2,7 @@
 #include <ZnMeshCook/ClusterPartition.h>
 #include "MeshletBoundsTestUtil.h"
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/MeshCook.products.generated.h> // ProductTraits<MeshProduct>::kVersion(stale の判定)
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
@@ -19,12 +20,14 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <cmath>
 #include <optional>
 #include <vector>
 #include <system_error>
+#include <tuple>
 
 // cook 済み実アセット(Sandbox の Intermediate/Cooked)の meshlet/LOD 不変条件を監査する。
 // GPU カリング/ラスタは cook データの整合(範囲・ローカル index・LOD 単調性)を前提にしており、
@@ -870,6 +873,7 @@ namespace zen::test
 		}
 		uint64_t meshes{ 0 }, pagedMeshes{ 0 }, clusters{ 0 }, lod0Clusters{ 0 }, rootClusters{ 0 }, tinyClusters{ 0 };
 		uint64_t triangles{ 0 }, lod0Triangles{ 0 }, rootTriangles{ 0 };
+		uint64_t vertices{ 0 }; // 頂点バッファの頂点数(頂点を動かす簡約 = MeshletCookQuality.md §16 が足した頂点を含む)
 		uint64_t hierarchyBytes{ 0 }, pagedHierarchyBytes{ 0 }, pagedRootBytes{ 0 }, meshesWithHierarchy{ 0 };
 		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
 		{
@@ -908,6 +912,7 @@ namespace zen::test
 				ASSERT_LE(headersEnd, sv.rootBlock.size());
 				ASSERT_LE(cullEnd, sv.rootBlock.size());
 				lod0Triangles += sv.lod0TriangleCount;
+				vertices += sv.lod0VertexCount; // 書き出し時の mesh.vertices の数(足した頂点を含む)
 				for (uint32_t m = 0; m < sv.clusterCount; ++m)
 				{
 					StaticMeshMeshlet clusterHeader{};
@@ -932,6 +937,7 @@ namespace zen::test
 				continue;
 			}
 			clusters += mesh.meshlets.size();
+			vertices += mesh.vertices.size();
 			lod0Clusters += mesh.meshletLods.empty() ? 0u : mesh.meshletLods.front().meshletCount;
 			for (size_t m = 0; m < mesh.meshlets.size(); ++m)
 			{
@@ -950,11 +956,11 @@ namespace zen::test
 			}
 		}
 		std::printf("[cookstats] meshes=%llu (paged %llu, 木あり %llu) clusters=%llu (LOD0 %llu, root %llu, tiny<16 %llu) "
-			"triangles=%llu (LOD0 %llu, root %llu) hierarchyBytes=%llu (paged %llu) pagedRootBytes=%llu\n",
+			"triangles=%llu (LOD0 %llu, root %llu) vertices=%llu hierarchyBytes=%llu (paged %llu) pagedRootBytes=%llu\n",
 			static_cast<unsigned long long>(meshes), static_cast<unsigned long long>(pagedMeshes), static_cast<unsigned long long>(meshesWithHierarchy),
 			static_cast<unsigned long long>(clusters), static_cast<unsigned long long>(lod0Clusters), static_cast<unsigned long long>(rootClusters),
 			static_cast<unsigned long long>(tinyClusters), static_cast<unsigned long long>(triangles), static_cast<unsigned long long>(lod0Triangles),
-			static_cast<unsigned long long>(rootTriangles), static_cast<unsigned long long>(hierarchyBytes),
+			static_cast<unsigned long long>(rootTriangles), static_cast<unsigned long long>(vertices), static_cast<unsigned long long>(hierarchyBytes),
 			static_cast<unsigned long long>(pagedHierarchyBytes), static_cast<unsigned long long>(pagedRootBytes));
 	}
 
@@ -1074,10 +1080,11 @@ namespace zen::test
 		{
 			using Level = MeshletBuildLevelDiagnostics;
 			// %llu の引数は uint64_t のまま渡す(この環境では unsigned long long。ファイル内の他の印字と同じ)。
-			std::printf("[daglevel] %s: meshes %llu clusters %llu (LOD0 %llu, root %llu) triangles %llu (root %llu) levels %u\n", label, r.meshes,
-				r.clusters, r.lod0Clusters, r.roots, r.triangles, r.rootTriangles, r.diagnostics.dagLevels);
+			std::printf("[daglevel] %s: meshes %llu clusters %llu (LOD0 %llu, root %llu) triangles %llu (root %llu) levels %u"
+				" vertex-update kept %llu\n", label, r.meshes,
+				r.clusters, r.lod0Clusters, r.roots, r.triangles, r.rootTriangles, r.diagnostics.dagLevels, r.diagnostics.vertexUpdateKeptVertices);
 			std::printf("[daglevel]   L |  in-cl  groups  prog  carry(small/stall/empty) parented carried single"
-				" | tris: in -> target -> simp -> prune -> final (carried) [pruned/sloppy grp]"
+				" | tris: in -> target -> simp -> prune -> final (carried) [pruned/sloppy/update grp] +verts"
 				" | positions lock: submesh%% / border%% | seam%%"
 				" | stepErr: simp/sloppy/edge/prune/disc/other avg max (groupMax)"
 				" | emitted: clusters (tri-bound/vert-bound/partial) tris tri/cl vert/cl\n");
@@ -1087,14 +1094,14 @@ namespace zen::test
 				const double positions{ a.uniquePositions > 0 ? 100.0 / static_cast<double>(a.uniquePositions) : 0.0 };
 				const double clusters{ a.clusters > 0 ? 1.0 / static_cast<double>(a.clusters) : 0.0 };
 				std::printf("[daglevel]  %2zu | %6llu %7llu %5llu %6llu/%5llu/%4llu %8llu %7llu %6llu"
-					" | %9llu -> %9llu -> %9llu -> %9llu -> %9llu (%8llu) [%5llu/%5llu]"
+					" | %9llu -> %9llu -> %9llu -> %9llu -> %9llu (%8llu) [%5llu/%5llu/%5llu] %8llu"
 					" | %9llu %5.1f%% / %5.1f%% | %5.1f%%"
 					" | %5llu/%5llu/%5llu/%5llu/%5llu/%5llu %.3g %.3g (%.3g)"
 					" | %7llu (%6llu/%6llu/%6llu) %9llu %5.1f %5.1f\n",
 					L, a.inputClusters, a.groups, a.groupsProgressed, a.groupsCarriedTooSmall, a.groupsCarriedNoProgress,
 					a.groupsCarriedEmptyEmit, a.clustersParented, a.clustersCarried, a.clustersUngroupable,
 					a.inputTriangles, a.targetTriangles, a.simplifiedTriangles, a.prunedTriangles, a.finalTriangles, a.carriedTriangles,
-					a.groupsPruned, a.groupsSloppyAdopted,
+					a.groupsPruned, a.groupsSloppyAdopted, a.groupsVertexUpdated, a.vertexUpdateAppendedVertices,
 					a.uniquePositions, static_cast<double>(a.lockedSubmeshBorder) * positions, static_cast<double>(a.lockedGroupBorder) * positions,
 					static_cast<double>(a.seamPositions) * positions,
 					a.stepErrorFromSimplify, a.stepErrorFromSloppy, a.stepErrorEdgeCapped, a.stepErrorFromPrune, a.stepErrorFromDiscontinuity, a.stepErrorOther,
@@ -1238,5 +1245,728 @@ namespace zen::test
 			const std::string label{ std::string{ "total of all plain meshes " } + PartitioningName(kDagLevelVariants[v]) };
 			PrintDagLevelTable(label.c_str(), totals[v]);
 		}
+	}
+
+	// クラスタ分割の掃引(MeshletCookQuality.md §14。合否なし・opt-in): 非ページ化の全メッシュを cook の既定(MeshCookHostApi.cpp の
+	// kCookMeshletOptions = V3: 不連続線の下限 Off・属性の重みに辺長の係数なし)+ 分割の変種で cook し直し、クラスタ数・端数・下限との差を
+	// 段ごとと入力の大きさごとに印字する。変種ごとに別のテスト(並列のプロセスで回せる)。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=*MeshletClusterSweep*<変種名>*
+	namespace
+	{
+		struct ClusterSweepVariant final
+		{
+			const char* name;
+			MeshletClusterPartitioning partitioning; // 親の段(と、lod0 が Default なら LOD0)
+			MeshletClusterPartitioning lod0;
+			uint32_t spatialMinTriangles;
+			float spatialFillWeight;
+			float fillAwareFillWeight{ 1.0f };
+			float fillAwareConnectivityWeight{ 0.0f };
+			uint32_t fillAwareGreedyLeafClusters{ 0 };
+		};
+
+		constexpr MeshletClusterPartitioning kSweepGreedy{ MeshletClusterPartitioning::Greedy };
+		constexpr MeshletClusterPartitioning kSweepSpatial{ MeshletClusterPartitioning::Spatial };
+		constexpr MeshletClusterPartitioning kSweepSame{ MeshletClusterPartitioning::Default };
+		constexpr MeshletClusterPartitioning kSweepFill{ MeshletClusterPartitioning::FillAware };
+
+		const ClusterSweepVariant kClusterSweepVariants[]{
+			{ "greedy", kSweepGreedy, kSweepSame, 0, -1.0f },
+			{ "sp112_f100", kSweepSpatial, kSweepSame, 112, 1.0f },
+			{ "sp112_f075", kSweepSpatial, kSweepSame, 112, 0.75f },
+			{ "sp112_f050", kSweepSpatial, kSweepSame, 112, 0.5f },
+			{ "sp112_f025", kSweepSpatial, kSweepSame, 112, 0.25f },
+			{ "sp96_f050", kSweepSpatial, kSweepSame, 96, 0.5f },
+			{ "sp64_f050", kSweepSpatial, kSweepSame, 64, 0.5f },
+			{ "sp120_f050", kSweepSpatial, kSweepSame, 120, 0.5f },
+			{ "sp64_f100", kSweepSpatial, kSweepSame, 64, 1.0f },
+			{ "lod0sp112_f100", kSweepGreedy, kSweepSpatial, 112, 1.0f },
+			{ "parentsp112_f100", kSweepSpatial, kSweepGreedy, 112, 1.0f },
+			{ "fa_w000_c000", kSweepFill, kSweepSame, 0, -1.0f, 0.0f, 0.0f },
+			{ "fa_w025_c000", kSweepFill, kSweepSame, 0, -1.0f, 0.25f, 0.0f },
+			{ "fa_w100_c000", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.0f },
+			{ "fa_w400_c000", kSweepFill, kSweepSame, 0, -1.0f, 4.0f, 0.0f },
+			{ "fa_w100_c025", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.25f },
+			{ "fa_w100_c100", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 1.0f },
+			{ "fa_w400_c100", kSweepFill, kSweepSame, 0, -1.0f, 4.0f, 1.0f },
+			{ "fa_w100_k2", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.0f, 2 },
+			{ "fa_w100_k4", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.0f, 4 },
+			{ "fa_w100_k8", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.0f, 8 },
+			{ "fa_w100_k16", kSweepFill, kSweepSame, 0, -1.0f, 1.0f, 0.0f, 16 },
+		};
+
+		class MeshletClusterSweep : public testing::TestWithParam<ClusterSweepVariant>
+		{
+		};
+
+		void PrintClusterSweep(const ClusterSweepVariant& variant, const DagLevelCookResult& r)
+		{
+			using Level = MeshletBuildLevelDiagnostics;
+			uint64_t partial{ 0 }, lowerBound{ 0 };
+			for (const Level& a : r.diagnostics.levels)
+			{
+				partial += a.clustersPartial;
+				for (uint32_t b = 0; b < Level::kEmitCallSizeBins; ++b)
+				{
+					lowerBound += a.clustersLowerBoundBySize[b];
+				}
+			}
+			const Level empty{};
+			const Level& l0{ r.diagnostics.levels.empty() ? empty : r.diagnostics.levels.front() };
+			const auto percent = [](const uint64_t a, const uint64_t b) { return b > 0 ? 100.0 * static_cast<double>(a) / static_cast<double>(b) : 0.0; };
+			std::printf("[sweep] %s: meshes %llu clusters %llu (LOD0 %llu, parents %llu, root %llu) triangles %llu (root %llu) partial %.1f%% (LOD0 %.1f%%)"
+				" lowerBound %llu (excess %+.1f%%) levels %u\n",
+				variant.name, r.meshes, r.clusters, r.lod0Clusters, r.clusters - r.lod0Clusters, r.roots, r.triangles, r.rootTriangles,
+				percent(partial, r.clusters), percent(l0.clustersPartial, l0.clusters), lowerBound,
+				percent(r.clusters, lowerBound) - 100.0, r.diagnostics.dagLevels);
+			// 段ごと: 発行 / 端数 / 下限 / 平均の三角形と頂点。
+			for (size_t L = 0; L < r.diagnostics.levels.size(); ++L)
+			{
+				const Level& a{ r.diagnostics.levels[L] };
+				uint64_t lb{ 0 }, calls{ 0 };
+				for (uint32_t b = 0; b < Level::kEmitCallSizeBins; ++b)
+				{
+					lb += a.clustersLowerBoundBySize[b];
+					calls += a.emitCallsBySize[b];
+				}
+				std::printf("[sweep] %s L%zu calls %llu clusters %llu lowerBound %llu (excess %+.1f%%) partial %llu (%.1f%%) tri/cl %.1f vert/cl %.1f\n",
+					variant.name, L, calls, a.clusters, lb, percent(a.clusters, lb) - 100.0, a.clustersPartial, percent(a.clustersPartial, a.clusters),
+					a.clusters > 0 ? static_cast<double>(a.emittedTriangles) / static_cast<double>(a.clusters) : 0.0,
+					a.clusters > 0 ? static_cast<double>(a.emittedVertices) / static_cast<double>(a.clusters) : 0.0);
+			}
+			// 未充填の三角形スロット(Σ (128 − 三角形))の出どころとカリング球の半径の和(LOD0 / 親の段の和)。
+			for (uint32_t part = 0; part < 2; ++part)
+			{
+				Level sum{};
+				uint64_t clusters{ 0 };
+				for (size_t L = (part == 0 ? 0 : 1); L < (part == 0 ? std::min<size_t>(1, r.diagnostics.levels.size()) : r.diagnostics.levels.size()); ++L)
+				{
+					const Level& a{ r.diagnostics.levels[L] };
+					sum.unfilledSlots += a.unfilledSlots;
+					sum.unfilledSmallInput += a.unfilledSmallInput;
+					sum.unfilledSmallInputSameMaterial += a.unfilledSmallInputSameMaterial;
+					sum.unfilledVertexBound += a.unfilledVertexBound;
+					sum.unfilledSmallParts += a.unfilledSmallParts;
+					sum.unfilledRounding += a.unfilledRounding;
+					sum.unfilledCut += a.unfilledCut;
+					sum.clusterRadiusSum += a.clusterRadiusSum;
+					clusters += a.clusters;
+				}
+				std::printf("[sweep] %s %s unfilled %llu (%.1f%% of slots) smallInput %llu (%.1f%%; same material %llu = %.1f%%) vertexBound %llu (%.1f%%)"
+					" smallParts %llu (%.1f%%) rounding %llu (%.1f%%) cut %llu (%.1f%%) | radiusSum %.6g\n", variant.name, part == 0 ? "LOD0" : "parents",
+					sum.unfilledSlots, percent(sum.unfilledSlots, clusters * kMeshletMaxTriangles),
+					sum.unfilledSmallInput, percent(sum.unfilledSmallInput, sum.unfilledSlots),
+					sum.unfilledSmallInputSameMaterial, percent(sum.unfilledSmallInputSameMaterial, sum.unfilledSlots),
+					sum.unfilledVertexBound, percent(sum.unfilledVertexBound, sum.unfilledSlots),
+					sum.unfilledSmallParts, percent(sum.unfilledSmallParts, sum.unfilledSlots),
+					sum.unfilledRounding, percent(sum.unfilledRounding, sum.unfilledSlots),
+					sum.unfilledCut, percent(sum.unfilledCut, sum.unfilledSlots), sum.clusterRadiusSum);
+			}
+			// 入力の大きさごと(LOD0 = サブメッシュの大きさ / 親の段の和 = グループの簡約結果の大きさ)。
+			for (uint32_t part = 0; part < 2; ++part)
+			{
+				for (uint32_t b = 0; b < Level::kEmitCallSizeBins; ++b)
+				{
+					uint64_t calls{ 0 }, clusters{ 0 }, lb{ 0 }, partialClusters{ 0 };
+					for (size_t L = (part == 0 ? 0 : 1); L < (part == 0 ? std::min<size_t>(1, r.diagnostics.levels.size()) : r.diagnostics.levels.size()); ++L)
+					{
+						const Level& a{ r.diagnostics.levels[L] };
+						calls += a.emitCallsBySize[b];
+						clusters += a.clustersBySize[b];
+						lb += a.clustersLowerBoundBySize[b];
+						partialClusters += a.clustersPartialBySize[b];
+					}
+					std::printf("[sweep] %s %s size>=%u calls %llu clusters %llu lowerBound %llu (excess %llu) partial %llu\n", variant.name,
+						part == 0 ? "LOD0" : "parents", Level::kEmitCallSizeLowerEdges[b], calls, clusters, lb, clusters - std::min(clusters, lb), partialClusters);
+				}
+			}
+		}
+	}
+
+	TEST_P(MeshletClusterSweep, DISABLED_AllPlainMeshes)
+	{
+		const ClusterSweepVariant& variant{ GetParam() };
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		const std::vector<DagLevelEntry> entries{ CollectPlainMeshEntries(cookedDir) };
+		if (entries.empty())
+		{
+			GTEST_SKIP() << "対象(非ページ化・描画データあり・現行の schema 版)の StaticMesh が 0 件";
+		}
+		DagLevelCookResult total{};
+		for (const DagLevelEntry& e : entries)
+		{
+			RenderMeshData source{};
+			const std::u8string path{ e.path.u8string() };
+			ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), source));
+			RenderMeshData mesh{ source };
+			DagLevelCookResult r{};
+			// cook の既定 = 構造体の既定(MeshCookHostApi.cpp の kCookMeshletOptions は既定のまま。実験の上書きを入れたらここも合わせる)。
+			MeshletBuildOptions options{};
+			options.clusterPartitioning = variant.partitioning;
+			options.lod0ClusterPartitioning = variant.lod0;
+			options.spatialMinTriangles = variant.spatialMinTriangles;
+			options.spatialFillWeight = variant.spatialFillWeight;
+			options.fillAwareFillWeight = variant.fillAwareFillWeight;
+			options.fillAwareConnectivityWeight = variant.fillAwareConnectivityWeight;
+			options.fillAwareGreedyLeafClusters = variant.fillAwareGreedyLeafClusters;
+			options.diagnostics = &r.diagnostics;
+			BuildMeshlets(mesh, options);
+			r.meshes = 1;
+			r.clusters = mesh.meshlets.size();
+			r.lod0Clusters = mesh.meshletLods.empty() ? 0u : mesh.meshletLods.front().meshletCount;
+			for (size_t m = 0; m < mesh.meshlets.size(); ++m)
+			{
+				const uint64_t triCount{ (mesh.meshlets[m].counts >> 8) & 0xFFu };
+				r.triangles += triCount;
+				if (m < mesh.meshletCullInfo.size() && mesh.meshletCullInfo[m].parentError > 1.0e30f)
+				{
+					++r.roots;
+					r.rootTriangles += triCount;
+				}
+			}
+			AccumulateDagLevelResult(total, r);
+		}
+		PrintClusterSweep(variant, total);
+	}
+
+	INSTANTIATE_TEST_SUITE_P(MeshletCookedAssetAudit, MeshletClusterSweep, testing::ValuesIn(kClusterSweepVariants),
+		[](const testing::TestParamInfo<ClusterSweepVariant>& info) { return std::string{ info.param.name }; });
+
+	// 頂点を動かす簡約(MeshletCookQuality.md §16)の誤差の監査(合否なし・opt-in)。cook 済みの StaticMesh(植生を除く)を LOD0 の三角形数の
+	// 降順に選び、元の資産(Assets の取り込み済みジオメトリ)から変種ごとに cook し直して、DAG の段ごとに:
+	//   (1) グループの誤差(累積。LOD 選択に使う値)÷ 実際のずれ(グループが作った三角形の標本から、グループが覆う LOD0 の三角形の面までの
+	//       距離の P99。段 2 以上の「覆う LOD0」は子のグループの覆う範囲の和 = 上位集合なので、逆向きは段 1 だけ測って並べる)
+	//   (2) 段の誤差を決めた項(簡約 / sloppy / 辺の上限 / 部品)の件数(cook 診断)
+	//   (3) 固定された位置の割合(サブメッシュ境界 + グループ境界)と、足した頂点の数(cook 診断)
+	// を印字する。標本は 1 方向 1 グループあたり最大 kMaxSamples 点、最近傍は一様格子(セル数は三角形数の 2 倍まで・各軸 48 まで)。メッシュは 1 つずつ。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_VertexUpdateErrorAudit*
+	namespace vertex_update_audit
+	{
+		constexpr size_t kMaxSamples{ 4000 };
+		constexpr uint64_t kMaxLod0Triangles{ 200000 };
+
+		struct V3d final
+		{
+			double x, y, z;
+		};
+		[[nodiscard]] V3d Sub(const V3d& a, const V3d& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+		[[nodiscard]] double Dot(const V3d& a, const V3d& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+		// 点 p から三角形 abc への距離の 2 乗(最近点。Ericson "Real-Time Collision Detection" 5.1.5)。
+		[[nodiscard]] double PointTriangleDistanceSq(const V3d& p, const V3d& a, const V3d& b, const V3d& c)
+		{
+			const V3d ab{ Sub(b, a) }, ac{ Sub(c, a) }, ap{ Sub(p, a) };
+			const double d1{ Dot(ab, ap) }, d2{ Dot(ac, ap) };
+			const auto distSq = [&](const V3d& q) { const V3d d{ Sub(p, q) }; return Dot(d, d); };
+			if (d1 <= 0.0 && d2 <= 0.0)
+			{
+				return distSq(a);
+			}
+			const V3d bp{ Sub(p, b) };
+			const double d3{ Dot(ab, bp) }, d4{ Dot(ac, bp) };
+			if (d3 >= 0.0 && d4 <= d3)
+			{
+				return distSq(b);
+			}
+			const double vc{ d1 * d4 - d3 * d2 };
+			if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0)
+			{
+				const double v{ d1 / (d1 - d3) };
+				return distSq({ a.x + v * ab.x, a.y + v * ab.y, a.z + v * ab.z });
+			}
+			const V3d cp{ Sub(p, c) };
+			const double d5{ Dot(ab, cp) }, d6{ Dot(ac, cp) };
+			if (d6 >= 0.0 && d5 <= d6)
+			{
+				return distSq(c);
+			}
+			const double vb{ d5 * d2 - d1 * d6 };
+			if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0)
+			{
+				const double w{ d2 / (d2 - d6) };
+				return distSq({ a.x + w * ac.x, a.y + w * ac.y, a.z + w * ac.z });
+			}
+			const double va{ d3 * d6 - d5 * d4 };
+			if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0)
+			{
+				const double w{ (d4 - d3) / ((d4 - d3) + (d5 - d6)) };
+				return distSq({ b.x + w * (c.x - b.x), b.y + w * (c.y - b.y), b.z + w * (c.z - b.z) });
+			}
+			const double denom{ 1.0 / (va + vb + vc) };
+			const double v{ vb * denom }, w{ vc * denom };
+			return distSq({ a.x + ab.x * v + ac.x * w, a.y + ab.y * v + ac.y * w, a.z + ab.z * v + ac.z * w });
+		}
+
+		[[nodiscard]] V3d PositionOf(const RenderMeshData& mesh, const uint32_t v)
+		{
+			const float* const p{ mesh.vertices[v].position };
+			return { p[0], p[1], p[2] };
+		}
+
+		// 三角形列(index 3 つ組)の一様格子。
+		class TriangleGrid final
+		{
+		public:
+			TriangleGrid(const RenderMeshData& mesh, const std::vector<uint32_t>& indices) : _mesh{ mesh }, _indices{ indices }
+			{
+				const size_t triangles{ indices.size() / 3 };
+				_lo = { DBL_MAX, DBL_MAX, DBL_MAX };
+				V3d hi{ -DBL_MAX, -DBL_MAX, -DBL_MAX };
+				for (const uint32_t v : indices)
+				{
+					const V3d p{ PositionOf(mesh, v) };
+					_lo = { std::min(_lo.x, p.x), std::min(_lo.y, p.y), std::min(_lo.z, p.z) };
+					hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+				}
+				const double ext[3]{ std::max(hi.x - _lo.x, 1.0e-6), std::max(hi.y - _lo.y, 1.0e-6), std::max(hi.z - _lo.z, 1.0e-6) };
+				const double volume{ ext[0] * ext[1] * ext[2] };
+				const double targetCells{ std::max<double>(1.0, 2.0 * static_cast<double>(triangles)) };
+				double cell{ std::cbrt(volume / targetCells) };
+				cell = std::max(cell, std::max({ ext[0], ext[1], ext[2] }) / 48.0);
+				_cell = cell;
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					_dims[k] = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(ext[k] / cell)), 1, 48);
+				}
+				_cells.resize(static_cast<size_t>(_dims[0]) * _dims[1] * _dims[2]);
+				for (uint32_t t = 0; t < triangles; ++t)
+				{
+					V3d tlo{ DBL_MAX, DBL_MAX, DBL_MAX }, thi{ -DBL_MAX, -DBL_MAX, -DBL_MAX };
+					for (uint32_t c = 0; c < 3; ++c)
+					{
+						const V3d p{ PositionOf(mesh, indices[t * 3 + c]) };
+						tlo = { std::min(tlo.x, p.x), std::min(tlo.y, p.y), std::min(tlo.z, p.z) };
+						thi = { std::max(thi.x, p.x), std::max(thi.y, p.y), std::max(thi.z, p.z) };
+					}
+					const std::array<int32_t, 3> a{ CellOf(tlo) }, b{ CellOf(thi) };
+					for (int32_t z = a[2]; z <= b[2]; ++z)
+					{
+						for (int32_t y = a[1]; y <= b[1]; ++y)
+						{
+							for (int32_t x = a[0]; x <= b[0]; ++x)
+							{
+								_cells[Index(x, y, z)].push_back(t);
+							}
+						}
+					}
+				}
+			}
+
+			[[nodiscard]] double DistanceTo(const V3d& p) const
+			{
+				const std::array<int32_t, 3> c{ CellOf(p) };
+				// リング r のセルの点は p から (r − 1) × セル以上離れている(p が格子の外でもこの下限は成り立つ)。
+				double best{ DBL_MAX };
+				const int32_t maxRing{ std::max({ _dims[0], _dims[1], _dims[2] }) };
+				for (int32_t r = 0; r <= maxRing; ++r)
+				{
+					const double ringMin{ std::max(0.0, static_cast<double>(r - 1)) * _cell };
+					if (best < DBL_MAX && std::sqrt(best) <= ringMin)
+					{
+						break;
+					}
+					for (int32_t z = c[2] - r; z <= c[2] + r; ++z)
+					{
+						for (int32_t y = c[1] - r; y <= c[1] + r; ++y)
+						{
+							for (int32_t x = c[0] - r; x <= c[0] + r; ++x)
+							{
+								if (std::max({ std::abs(x - c[0]), std::abs(y - c[1]), std::abs(z - c[2]) }) != r)
+								{
+									continue;
+								}
+								if (x < 0 || y < 0 || z < 0 || x >= _dims[0] || y >= _dims[1] || z >= _dims[2])
+								{
+									continue;
+								}
+								for (const uint32_t t : _cells[Index(x, y, z)])
+								{
+									best = std::min(best, PointTriangleDistanceSq(p, PositionOf(_mesh, _indices[t * 3]), PositionOf(_mesh, _indices[t * 3 + 1]),
+										PositionOf(_mesh, _indices[t * 3 + 2])));
+								}
+							}
+						}
+					}
+				}
+				return best < DBL_MAX ? std::sqrt(best) : 0.0;
+			}
+
+		private:
+			[[nodiscard]] std::array<int32_t, 3> CellOf(const V3d& p) const
+			{
+				const double d[3]{ p.x - _lo.x, p.y - _lo.y, p.z - _lo.z };
+				std::array<int32_t, 3> out{};
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					out[k] = std::clamp<int32_t>(static_cast<int32_t>(std::floor(d[k] / _cell)), 0, _dims[k] - 1);
+				}
+				return out;
+			}
+			[[nodiscard]] size_t Index(const int32_t x, const int32_t y, const int32_t z) const
+			{
+				return (static_cast<size_t>(z) * _dims[1] + y) * _dims[0] + x;
+			}
+
+			const RenderMeshData& _mesh;
+			const std::vector<uint32_t>& _indices;
+			V3d _lo{};
+			double _cell{ 1.0 };
+			int32_t _dims[3]{ 1, 1, 1 };
+			std::vector<std::vector<uint32_t>> _cells{};
+		};
+
+		// from の標本(頂点・辺の中点・重心。三角形を間引いて最大 kMaxSamples 点)から to の面までの距離。
+		void SampleDistances(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const TriangleGrid& to, std::vector<double>& out)
+		{
+			const size_t triangles{ from.size() / 3 };
+			const size_t stride{ std::max<size_t>(1, triangles * 7 / kMaxSamples + 1) };
+			for (size_t t = 0; t < triangles; t += stride)
+			{
+				const V3d a{ PositionOf(mesh, from[t * 3]) }, b{ PositionOf(mesh, from[t * 3 + 1]) }, c{ PositionOf(mesh, from[t * 3 + 2]) };
+				const V3d samples[7]{ a, b, c, { (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5 }, { (b.x + c.x) * 0.5, (b.y + c.y) * 0.5, (b.z + c.z) * 0.5 },
+					{ (c.x + a.x) * 0.5, (c.y + a.y) * 0.5, (c.z + a.z) * 0.5 }, { (a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0 } };
+				for (const V3d& s : samples)
+				{
+					out.push_back(to.DistanceTo(s));
+				}
+			}
+		}
+
+		[[nodiscard]] double Percentile(std::vector<double> v, const double q)
+		{
+			if (v.empty())
+			{
+				return 0.0;
+			}
+			const size_t k{ std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size()))) };
+			std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(k), v.end());
+			return v[k];
+		}
+
+		// 監査の対象: cook 済みの StaticMesh(植生を除く。LOD0 の三角形数の降順)と、元の資産(Assets/ の .znasset。ヘッダの asset GUID で対応づける)。
+		struct AuditEntry final
+		{
+			std::filesystem::path cooked{};
+			uint64_t lod0Triangles{ 0 };
+			Guid guid{};
+		};
+		struct AuditSources final
+		{
+			std::vector<AuditEntry> entries{};
+			std::map<std::string, std::filesystem::path> sourceOf{};
+		};
+		[[nodiscard]] AuditSources CollectAuditSources(const std::filesystem::path& cookedDir)
+		{
+			// cook 済み → 元の資産(Assets/ の .znasset。ヘッダの asset GUID で対応づける)。
+			const std::filesystem::path assetsDir{ cookedDir.parent_path().parent_path() / "Assets" };
+			AuditSources out{};
+			std::vector<AuditEntry>& entries{ out.entries };
+			for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
+			{
+				if (entry.path().extension() != L".znasset")
+				{
+					continue;
+				}
+				const std::u8string path{ entry.path().u8string() };
+				const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+				if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh || header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+				{
+					continue;
+				}
+				LoadedRenderMesh loaded{};
+				if (!ReadMeshAssetFile(path.c_str(), loaded) || !loaded.view.foliage.empty())
+				{
+					continue; // 植生(集合体)は頂点を動かす簡約を使わない
+				}
+				entries.push_back(AuditEntry{ entry.path(), loaded.view.streaming.paged ? loaded.view.streaming.lod0TriangleCount : loaded.view.indices.size() / 3,
+					header->assetGuid });
+			}
+			std::sort(entries.begin(), entries.end(), [](const AuditEntry& a, const AuditEntry& b) { return a.lod0Triangles > b.lod0Triangles; });
+			std::map<std::string, std::filesystem::path>& sourceOf{ out.sourceOf };
+			std::error_code ec{};
+			for (std::filesystem::recursive_directory_iterator it{ assetsDir, ec }, end{}; it != end; it.increment(ec))
+			{
+				if (ec || !it->is_regular_file() || it->path().extension() != L".znasset")
+				{
+					continue;
+				}
+				const std::u8string path{ it->path().u8string() };
+				const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+				if (header)
+				{
+					sourceOf[GuidHexOf(it->path())] = it->path();
+				}
+			}
+			return out;
+		}
+
+		void Run(const size_t meshCount)
+		{
+			const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+			if (cookedDir.empty())
+			{
+				GTEST_SKIP() << "Cooked ディレクトリなし";
+			}
+			const AuditSources sources{ CollectAuditSources(cookedDir) };
+			const std::vector<AuditEntry>& entries{ sources.entries };
+			const std::map<std::string, std::filesystem::path>& sourceOf{ sources.sourceOf };
+			struct Variant final
+			{
+				const char* name;
+				uint32_t fromLevel;
+				float normalWeight;
+			};
+			const Variant variants[]{ { "V3", 0, 0.25f }, { "U1n50", 1, 0.5f }, { "U1n25", 1, 0.25f } };
+			constexpr uint32_t kLevels{ 12 };
+			struct LevelSum final
+			{
+				uint64_t groups{ 0 };
+				uint64_t triangles{ 0 };
+				uint64_t coverageTriangles{ 0 }; // グループが覆う LOD0 の三角形の和(段ごとに LOD0 全体と同程度になるはず)
+				std::vector<double> genToCov99{}; // 作った三角形 → 覆う LOD0 の P99 ÷ 半径
+				std::vector<double> covToGen99{}; // 覆う LOD0 → 作った三角形の P99 ÷ 半径
+				std::vector<double> ratio99{};  // グループの誤差 ÷ 実際の P99
+				std::vector<double> ratioMax{}; // グループの誤差 ÷ 実際の最大
+				std::vector<double> actual99{}; // 実際の P99 ÷ グループ球の半径
+				std::vector<double> reported{}; // グループの誤差 ÷ グループ球の半径
+			};
+			std::map<std::string, std::array<LevelSum, kLevels>> sums{};
+			std::map<std::string, MeshletBuildDiagnostics> diags{};
+			size_t done{ 0 };
+			for (const AuditEntry& e : entries)
+			{
+				if (done >= meshCount)
+				{
+					break;
+				}
+				if (e.lod0Triangles > kMaxLod0Triangles)
+				{
+					continue; // 作業メモリを 1 GB 前後に抑える(200 万三角形級で 2 GB を超えた)
+				}
+				const std::string hex{ GuidHexOf(e.cooked) };
+				std::printf("[vuaudit] start %s LOD0 %llu tris\n", hex.c_str(), e.lod0Triangles);
+				std::fflush(stdout);
+				const auto source{ sourceOf.find(hex) };
+				if (source == sourceOf.end())
+				{
+					std::printf("[vuaudit] %s: 元の資産が見つからない(飛ばす)\n", hex.c_str());
+					continue;
+				}
+				++done;
+				for (const Variant& variant : variants)
+				{
+					RenderMeshData mesh{};
+					const std::u8string sourcePath{ source->second.u8string() };
+					ASSERT_TRUE(ReadImportedMeshGeometryFromAsset(sourcePath.c_str(), mesh)) << reinterpret_cast<const char*>(sourcePath.c_str());
+					MeshletBuildOptions options{};
+					options.vertexUpdateFromLevel = variant.fromLevel;
+					options.vertexUpdateNormalWeight = variant.normalWeight;
+					options.diagnostics = &diags[variant.name];
+					std::printf("[vuaudit]   %s read: vertices %zu triangles %zu\n", variant.name, mesh.vertices.size(), mesh.indices.size() / 3);
+					std::fflush(stdout);
+					BuildMeshlets(mesh, options);
+					std::printf("[vuaudit]   %s built: groups %zu clusters %zu\n", variant.name, mesh.dagGroups.size(), mesh.meshlets.size());
+					std::fflush(stdout);
+					const uint32_t lod0Count{ mesh.meshletLods.empty() ? 0u : mesh.meshletLods.front().meshletCount };
+					const auto clusterTriangles = [&](const uint32_t m, std::vector<uint32_t>& out)
+					{
+						const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+						const uint32_t triCount{ (meshlet.counts >> 8) & 0xFFu };
+						for (uint32_t t = 0; t < triCount; ++t)
+						{
+							const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+							for (uint32_t k = 0; k < 3; ++k)
+							{
+								out.push_back(mesh.meshletVertices[meshlet.vertexOffset + ((packed >> (8 * k)) & 0xFFu)]);
+							}
+						}
+					};
+					// グループが覆う LOD0 の三角形(子のグループは親より前に積まれる)。
+					// グループが覆う LOD0 のクラスタ(番号の集合。子のグループの集合の和を重複なしで持つ = DAG が分かれて再び合流しても同じクラスタを
+					// 二重に数えない)。距離を測るときだけ三角形に展開する。
+					std::vector<std::vector<uint32_t>> coverageClusters(mesh.dagGroups.size());
+					for (uint32_t g = 0; g < static_cast<uint32_t>(mesh.dagGroups.size()); ++g)
+					{
+						std::vector<uint32_t>& clusters{ coverageClusters[g] };
+						for (const uint32_t member : mesh.dagGroups[g].members)
+						{
+							if (member < lod0Count)
+							{
+								clusters.push_back(member);
+							}
+							else if (const uint32_t child{ mesh.meshletChildGroup[member] }; child != kNoMeshletDagGroup && child < g)
+							{
+								clusters.insert(clusters.end(), coverageClusters[child].begin(), coverageClusters[child].end());
+							}
+						}
+						std::sort(clusters.begin(), clusters.end());
+						clusters.erase(std::unique(clusters.begin(), clusters.end()), clusters.end());
+						std::vector<uint32_t> coverage{};
+						for (const uint32_t cluster : clusters)
+						{
+							clusterTriangles(cluster, coverage);
+						}
+						const MeshletDagGroup& group{ mesh.dagGroups[g] };
+						std::vector<uint32_t> generated{};
+						for (const uint32_t m : group.generated)
+						{
+							clusterTriangles(m, generated);
+						}
+						std::vector<double> distances{};
+						std::vector<double> genToCov{};
+						std::vector<double> covToGen{};
+						{
+							const TriangleGrid toCoverage{ mesh, coverage };
+							SampleDistances(mesh, generated, toCoverage, genToCov);
+						}
+						// 逆向き(覆う LOD0 → 作った三角形)は段 1 だけ測る: 段 2 以上の「覆う LOD0」は子のグループの覆う範囲の和 = 実際より広い上位集合
+						// (子のグループが作ったクラスタの一部だけがこのグループに入る)ので、逆向きは過大になる。順向きは上位集合の面までの距離 = LOD0 の
+						// 近くの面までの距離で、元の面からのずれとして使える。
+						if (group.level == 0)
+						{
+							const TriangleGrid toGenerated{ mesh, generated };
+							SampleDistances(mesh, coverage, toGenerated, covToGen);
+						}
+						distances = genToCov;
+						const double p99{ Percentile(distances, 0.99) };
+						const double maxDistance{ distances.empty() ? 0.0 : *std::max_element(distances.begin(), distances.end()) };
+						LevelSum& s{ sums[variant.name][std::min<uint32_t>(group.level + 1, kLevels - 1)] };
+						++s.groups;
+						s.triangles += generated.size() / 3;
+						s.coverageTriangles += coverage.size() / 3;
+						const double radius{ std::max(static_cast<double>(group.radius), 1.0e-9) };
+						s.genToCov99.push_back(Percentile(genToCov, 0.99) / radius);
+						s.covToGen99.push_back(Percentile(covToGen, 0.99) / radius);
+						s.actual99.push_back(p99 / radius);
+						s.reported.push_back(group.error / radius);
+						if (p99 > 0.0)
+						{
+							s.ratio99.push_back(group.error / p99);
+						}
+						if (maxDistance > 0.0)
+						{
+							s.ratioMax.push_back(group.error / maxDistance);
+						}
+					}
+					std::printf("[vuaudit] %s %s LOD0 %llu tris groups %zu vertices +%llu\n", variant.name, hex.c_str(), e.lod0Triangles, mesh.dagGroups.size(),
+						options.diagnostics->vertexUpdateKeptVertices);
+					std::fflush(stdout);
+				}
+			}
+			for (const Variant& variant : variants)
+			{
+				const MeshletBuildDiagnostics& diagnostics{ diags[variant.name] };
+				std::printf("[vuaudit] == %s(%zu メッシュ)頂点の増分 %llu ==\n", variant.name, done, diagnostics.vertexUpdateKeptVertices);
+				for (uint32_t L = 1; L < kLevels; ++L)
+				{
+					const LevelSum& s{ sums[variant.name][L] };
+					if (s.groups == 0)
+					{
+						continue;
+					}
+					const MeshletBuildLevelDiagnostics a{ L < diagnostics.levels.size() ? diagnostics.levels[L] : MeshletBuildLevelDiagnostics{} };
+					const double positions{ a.uniquePositions > 0 ? 100.0 / static_cast<double>(a.uniquePositions) : 0.0 };
+					std::printf("[vuaudit] %s L%u coverage tris %llu | P99/r gen->cov med %.4g cov->gen med %.4g\n", variant.name, L, s.coverageTriangles,
+						Percentile(s.genToCov99, 0.5), Percentile(s.covToGen99, 0.5));
+					std::printf("[vuaudit] %s L%u groups %llu tris %llu | err/P99 med %.2f (p10 %.2f p90 %.2f) err/max med %.2f | P99/r med %.4g err/r med %.4g"
+						" | stepErr simp/sloppy/edge/prune/disc/other %llu/%llu/%llu/%llu/%llu/%llu | lock submesh %.1f%% border %.1f%% | upd grp %llu +verts %llu (%.1f%% of positions)\n",
+						variant.name, L, s.groups, s.triangles, Percentile(s.ratio99, 0.5), Percentile(s.ratio99, 0.1), Percentile(s.ratio99, 0.9),
+						Percentile(s.ratioMax, 0.5), Percentile(s.actual99, 0.5), Percentile(s.reported, 0.5),
+						a.stepErrorFromSimplify, a.stepErrorFromSloppy, a.stepErrorEdgeCapped, a.stepErrorFromPrune, a.stepErrorFromDiscontinuity, a.stepErrorOther,
+						static_cast<double>(a.lockedSubmeshBorder) * positions, static_cast<double>(a.lockedGroupBorder) * positions,
+						a.groupsVertexUpdated, a.vertexUpdateAppendedVertices, static_cast<double>(a.vertexUpdateAppendedVertices) * positions);
+				}
+			}
+		}
+	}
+
+	// 頂点を動かす簡約の cook 診断(合否なし・opt-in。§16): cook 済みの StaticMesh(植生を除く)全部を元の資産から cook し直し、頂点の増分と、
+	// メッシュの開いた縁の頂点が動いた資産の数・最大移動量(縁は固定しない = 2026-10-13 ユーザー決定。参考の数字)を変種ごとに印字する。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_VertexUpdateCookStatistics
+	TEST(MeshletCookedAssetAudit, DISABLED_VertexUpdateCookStatistics)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		const vertex_update_audit::AuditSources sources{ vertex_update_audit::CollectAuditSources(cookedDir) };
+		for (const auto& [name, fromLevel, normalWeight] : { std::tuple<const char*, uint32_t, float>{ "U1n50", 1u, 0.5f },
+			std::tuple<const char*, uint32_t, float>{ "U1n25", 1u, 0.25f } })
+		{
+			uint64_t meshes{ 0 }, sourceVertices{ 0 }, keptVertices{ 0 }, meshesWithBorderMoves{ 0 }, borderMoved{ 0 }, missing{ 0 };
+			struct Worst final
+			{
+				double move{ 0.0 };
+				double diagonal{ 0.0 };
+				std::string hex{};
+			};
+			std::vector<Worst> worst{};
+			for (const vertex_update_audit::AuditEntry& e : sources.entries)
+			{
+				const std::string hex{ GuidHexOf(e.cooked) };
+				const auto source{ sources.sourceOf.find(hex) };
+				if (source == sources.sourceOf.end())
+				{
+					++missing;
+					continue;
+				}
+				RenderMeshData mesh{};
+				const std::u8string sourcePath{ source->second.u8string() };
+				if (!ReadImportedMeshGeometryFromAsset(sourcePath.c_str(), mesh))
+				{
+					++missing;
+					continue;
+				}
+				MeshletBuildDiagnostics diagnostics{};
+				MeshletBuildOptions options{};
+				options.vertexUpdateFromLevel = fromLevel;
+				options.vertexUpdateNormalWeight = normalWeight;
+				options.diagnostics = &diagnostics;
+				const size_t before{ mesh.vertices.size() };
+				BuildMeshlets(mesh, options);
+				++meshes;
+				sourceVertices += before;
+				keptVertices += diagnostics.vertexUpdateKeptVertices;
+				uint64_t moved{ 0 };
+				double maxMove{ 0.0 };
+				for (const MeshletBuildLevelDiagnostics& level : diagnostics.levels)
+				{
+					moved += level.vertexUpdateOpenBorderMoved;
+					maxMove = std::max(maxMove, level.vertexUpdateOpenBorderMaxMove);
+				}
+				borderMoved += moved;
+				if (moved > 0)
+				{
+					++meshesWithBorderMoves;
+					const double dx{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX() }, dy{ mesh.boundsMax.GetY() - mesh.boundsMin.GetY() },
+						dz{ mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+					worst.push_back(Worst{ maxMove, std::sqrt(dx * dx + dy * dy + dz * dz), hex });
+				}
+			}
+			std::sort(worst.begin(), worst.end(), [](const Worst& a, const Worst& b) { return a.move > b.move; });
+			std::printf("[vucook] %s: meshes %llu (元の資産なし %llu) 頂点 %llu → +%llu (%.1f%%) | 開いた縁の頂点が動いた資産 %llu(頂点 %llu)\n", name, meshes, missing,
+				sourceVertices, keptVertices, sourceVertices > 0 ? 100.0 * static_cast<double>(keptVertices) / static_cast<double>(sourceVertices) : 0.0,
+				meshesWithBorderMoves, borderMoved);
+			for (size_t i = 0; i < worst.size() && i < 10; ++i)
+			{
+				std::printf("[vucook] %s   縁の最大移動 %.4g m(対角 %.4g m の %.3f%%)%s\n", name, worst[i].move, worst[i].diagonal,
+					worst[i].diagonal > 0.0 ? 100.0 * worst[i].move / worst[i].diagonal : 0.0, worst[i].hex.c_str());
+			}
+		}
+	}
+
+	TEST(MeshletCookedAssetAudit, DISABLED_VertexUpdateErrorAuditOne)
+	{
+		vertex_update_audit::Run(1);
+	}
+
+	TEST(MeshletCookedAssetAudit, DISABLED_VertexUpdateErrorAuditTop10)
+	{
+		vertex_update_audit::Run(10);
 	}
 }

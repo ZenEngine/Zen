@@ -18,18 +18,35 @@ struct MeshletStatsConstants
 
     uint hasMaskedBuckets;
     uint visibleMeshletCapacity;
-    uint statsUav;             // uint × 12: [0] クラスタ [1] 三角形 [2] SW クラスタ [3] SW 三角形 [4] Masked クラスタ [5] Masked 三角形 [6] 可視インスタンス [7] 合計スロット
+    uint statsUav;             // uint × 23: [0] クラスタ [1] 三角形 [2] SW クラスタ [3] SW 三角形 [4] Masked クラスタ [5] Masked 三角形 [6] 可視インスタンス [7] 合計スロット
                                //           [8] [9] は C++ が木のカウンタを写す(ここでは書かない) [10] 根のクラスタ [11] 根の三角形
+                               //           SW 担当の内訳(SW ラスタのレーンの埋まり方。Docs/Design/RenderPipeline.md §2-1-l):
+                               //           [12] Σ32·ceil(三角形/32) [13..20] 三角形数の度数(16 刻み: 1〜16, 17〜32, …, 113〜128)
+                               //           [21] Σ頂点 [22] Σ32·ceil(頂点/32)
+    uint dumpUav;              // 可視リストの書き出し(stats.Meshlet.DumpVisible)。0xFFFFFFFF = 書かない。[0] 件数、byte 16 から uint2 {instance, meshlet}
+    uint dumpCapacity;         // 書き出しの最大件数
     uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
 
-[numthreads(12, 1, 1)]
+static const uint kMeshletStatsValues = 23; // C++ の MeshletStats::kValuesPerSlot と同じ
+
+[numthreads(32, 1, 1)]
 [shader("compute")]
 void CsMeshletStatsClear(uint3 dtid : SV_DispatchThreadID)
 {
     RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
-    stats.Store(dtid.x * 4, 0);
+    if (dtid.x < kMeshletStatsValues)
+    {
+        stats.Store(dtid.x * 4, 0);
+    }
+    if (dtid.x == 0 && gMeshletStats.dumpUav != 0xFFFFFFFFu)
+    {
+        RWByteAddressBuffer dump = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.dumpUav;
+        dump.Store(0, 0);
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -73,6 +90,12 @@ void CsMeshletStatsCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThread
     {
         stats.InterlockedAdd(8, 1);
         stats.InterlockedAdd(12, triangles);
+        // SW ラスタのレーンの埋まり方(32 レーン単位で回したときに要るレーン数・三角形数の度数・頂点)。
+        const uint vertices = MeshletVertexCount(header);
+        stats.InterlockedAdd(48, (triangles + 31) / 32 * 32);
+        stats.InterlockedAdd(52 + min((max(triangles, 1u) - 1) / 16, 7u) * 4, 1);
+        stats.InterlockedAdd(84, vertices);
+        stats.InterlockedAdd(88, (vertices + 31) / 32 * 32);
     }
     if (masked)
     {
@@ -90,5 +113,15 @@ void CsMeshletStatsCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThread
     {
         stats.InterlockedAdd(40, 1);
         stats.InterlockedAdd(44, triangles);
+    }
+    if (gMeshletStats.dumpUav != 0xFFFFFFFFu)
+    {
+        RWByteAddressBuffer dump = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.dumpUav;
+        uint index;
+        dump.InterlockedAdd(0, 1, index);
+        if (index < gMeshletStats.dumpCapacity)
+        {
+            dump.Store2(16 + index * 8, visible);
+        }
     }
 }

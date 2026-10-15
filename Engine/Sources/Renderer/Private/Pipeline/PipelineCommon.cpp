@@ -32,7 +32,7 @@ namespace zen
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
-	// 既定 1 = 1 影テクセル(2026-10-10 に主ビューの 1 px と同じ基準として決めた。主ビューの既定は 2026-10-13 に 0.8 へ下げたが、影は
+	// 既定 1 = 1 影テクセル(2026-10-10 に主ビューの 1 px と同じ基準として決めた。主ビューの既定は 2026-10-13 に 0.8 へ下げ 2026-10-14 に 1 へ戻した。影は
 	// 深度だけで、同じ画質の比較(MeshletBoundaryPricing.md §9.7)も影を 1 のまま測ったので変えない)。0 は c01 で影の三角形が 4.6 倍
 	// (1 億 5,480 万 vs 3,360 万)・影 34.8 → 9.9 ms(Docs/Design/MeshletShadowMasked.md §3.4)。
 	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
@@ -49,6 +49,12 @@ namespace zen
 	CVarInt GCVarShadowMeshletSwRaster(u8"r.Shadow.Meshlet.SwRaster", 0,
 		u8"CSM カスケードの不透明クラスタを compute の SW ラスタ(32bit アトミックの深度)で描く: 0=Off(HW メッシュシェーダ) "
 		u8"1=On(小さいクラスタだけ SW・大きいクラスタと Masked は HW。Docs/Design/MeshletShadowMasked.md §3.7)");
+	CVarInt GCVarShadowMeshletSwRasterWavePack(u8"r.Shadow.Meshlet.SwRaster.WavePack", 0,
+		u8"影の SW ラスタ(r.Shadow.Meshlet.SwRaster 1): 0=32 レーンで 1 クラスタ(既定) 1=1 グループ 4 クラスタを wave 内で詰める"
+		u8"(結果はバイト一致。Docs/Design/RenderPipeline.md §2-1-l)");
+	CVarInt GCVarShadowMeshletSwRasterScanline(u8"r.Shadow.Meshlet.SwRaster.Scanline", 0,
+		u8"影の SW ラスタ(r.Shadow.Meshlet.SwRaster 1): 0=三角形の矩形の全テクセルを辺関数で判定(既定) 1=wave の中に x 幅 5 テクセル以上の"
+		u8"三角形があれば行ごとの x の区間だけを書く(結果はバイト一致。Docs/Design/RenderPipeline.md §2-1-l)");
 	CVarFloat GCVarShadowMeshletSwPixelThreshold(u8"r.Shadow.Meshlet.SwPixelThreshold", 8.0f,
 		u8"影の SW ラスタへ振り分けるクラスタの投影半径の上限(シャドウテクセル)。これ未満を SW、以上を HW");
 	CVarFloat GCVarShadowMeshletMinContribution(u8"r.Shadow.Meshlet.MinContribution", 0.0f,
@@ -69,12 +75,13 @@ namespace zen
 		u8"r.Shadow.Meshlet.Occlusion 2 の受光面を広げる距離(影テクセル)。影の参照(法線オフセット + PCF + 双線形)が受光点から横へ届く分。"
 		u8"0 = 広げない(切り分け用。影の縁が 0 と違いうる)");
 	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
-	// 既定 0.8(2026-10-13 に 1 から下げた): cook の既定を「不連続線の下限なし・属性の重みに辺長の係数を掛けない」に変えた
-	// (MeshCookHostApi.cpp の kCookMeshletOptions)ので、段の誤差が小さく出て同じ T でより粗い段を選ぶ。Venice c01 で参照(LOD0)との
-	// 差分画素が段階 1 の前の cook の T 1 と同じになるのが T ≈ 0.8(Docs/Design/MeshletBoundaryPricing.md §9.7)= 画質をそこへ揃える値。
+	// 既定 0.8(2026-10-14 ユーザー決定。同日にいったん 1.0 にしたが 0.8 に戻した): AA 無し同士で Venice c01 を参照
+	// (Zen = LOD0 / UE = 最細)と比べると、diff8(8/255 超の画素)と diff32(32/255 超)の両方が UE の既定(MaxPixelsPerEdge 1)
+	// 以下になる最も粗い点が T 0.8(T 1.0 は diff8 では同水準だが diff32 が UE より 22% 多い。MeshletCookQuality.md §27・§28.8)。
+	// 経緯: 2026-10-13 に cook の既定を V3 に変えたとき、段階 1 の前の cook の T 1 と同じ画質に揃えて 0.8 にしていた(MeshletBoundaryPricing.md §9.7)。
 	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 0.8f,
-		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 0.8 = 今の cook で段階 1 の前の cook の 1 px と同じ画質になる値"
-		u8"(Venice c01。MeshletBoundaryPricing.md §9.7)");
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 0.8 = AA 無しの比較で diff8 と diff32 の両方が UE の既定"
+		u8"(MaxPixelsPerEdge 1)以下になる最も粗い点(Venice c01。MeshletCookQuality.md §27・§28.8)");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
@@ -92,6 +99,12 @@ namespace zen
 		u8"クラスタ LOD DAG cut: 0=LOD0固定(全細) 1=per-cluster cut(近細/遠粗)");
 	CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,
 		u8"VisBuffer ソフトウェアラスタ(Nanite 型・要 Int64Atomics): 0=Off(HW) 1=全 SW 2=ハイブリッド(小=SW/大=HW)");
+	CVarInt GCVarVisBufferSwRasterWavePack(u8"r.VisBuffer.SwRaster.WavePack", 0,
+		u8"ハイブリッド(r.VisBuffer.SwRaster 2)の SW ラスタ: 0=1 グループ 1 クラスタ(既定) 1=1 グループ 4 クラスタを wave 内で詰める"
+		u8"(三角形の少ないクラスタでレーンを遊ばせない。結果はバイト一致。Docs/Design/RenderPipeline.md §2-1-l)");
+	CVarInt GCVarVisBufferSwRasterScanline(u8"r.VisBuffer.SwRaster.Scanline", 0,
+		u8"SW ラスタ(r.VisBuffer.SwRaster 1 / 2): 0=三角形の矩形の全画素を辺関数で判定(既定) 1=wave の中に x 幅 5 画素以上の三角形があれば"
+		u8"行ごとの x の区間だけを書く(結果はバイト一致。Docs/Design/RenderPipeline.md §2-1-l)");
 	CVarFloat GCVarVisBufferSwPixelThreshold(u8"r.VisBuffer.SwPixelThreshold", 8.0f,
 		u8"ハイブリッド SW/HW 分類閾値(px)。投影半径がこれ未満のクラスタは SW ラスタ、以上は HW");
 	CVarInt GCVarBloom(u8"r.Bloom", 1, u8"Bloom(しきい値なしピラミッド): 0=Off(strength 0 へ) 1=設定に従う");

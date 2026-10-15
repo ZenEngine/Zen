@@ -11,6 +11,8 @@
 // 共有モジュールに一元化(HW/SW ラスタと同一定義)。
 import ZnShaders.Scene.MeshletGpuScene;
 import ZnShaders.Scene.FoliageWind; // 植生の風(エンジン側頂点プログラム。Foliage.md M4)
+import ZnShaders.Scene.FoliageImpostor; // kMeshletInstanceFlagImpostor(頂点の矩形の判定から除く)
+import ZnShaders.Scene.MeshVertex;      // 頂点の位置(r.VisBuffer.Occlusion.VertexRefine・遮蔽の診断)
 // 純粋数学(投影誤差・フラスタム球)は CPU 単体テスト可能にするため別モジュールへ分離
 // (RendererTests が Slang CPU ターゲットで検証)。cbuffer 読みの本体はこれへ委譲する。
 import ZnShaders.Cull.MeshletCullMath;
@@ -147,9 +149,24 @@ struct MeshletCullConstants
     uint hierarchyListCapacity; // 一覧の容量(要素。段の一覧・仕事・生存・退避)
     uint hierarchyPruneContribution; // 1 = ノードを寄与で捨ててよい(寄与の判定があり、このビューは要求を出さない。§8.1)
     uint layerBitsSrv;          // 影のキャッシュの層ビット(layerSelect != 0 のときだけ読む)
-    uint _padLayer0;
-    uint _padLayer1;
-    uint _padLayer2;
+    // 遮蔽の判定(MeshletCookQuality.md §31):
+    // 1 = 球で隠れていないクラスタを、頂点を投影した矩形と最も近い頂点の深度で判定し直す(r.VisBuffer.Occlusion.VertexRefine。透視の主ビューだけ。
+    // 変形する物 = スキン・風・インポスタは球のまま)。
+    uint occlusionVertexRefine;
+    // 診断(r.VisBuffer.OcclusionDebug 2。occlusionDebug のときだけ): 1 = 代わりの判定も計算してスロットごとの分類の bit を occlusionClassUav へ書く。
+    uint occlusionClassify;
+    uint occlusionClassUav;          // RW raw: uint2 × capacity {分類の bit | 三角形数 << 16, インスタンス番号}
+    uint occlusionInstanceFlagsUav;  // RW raw: uint × instanceCount(インスタンスごとの OR)
+    uint visBufferSrv;               // 診断: 遮蔽なしで描いた VisBuffer(画素を持つスロットの印)
+    uint visBufferWidth;
+    uint visBufferHeight;
+    // 1 = 球で隠れていないクラスタを、cook のクラスタの箱(8 隅)で判定し直す(r.VisBuffer.Occlusion.ClusterBox。主ビューの透視・正射影だけ。
+    // 箱の無いメッシュ・スキン・インポスタは球のまま。RenderPipeline.md §2-1-h)。
+    uint occlusionClusterBox;
+    // 16 B 境界までの詰め物(C++ の生成ミラーは float4x4 の整列で大きさを 16 の倍数へ切り上げるので、Slang 側の大きさも合わせる)。
+    uint _padTail0;
+    uint _padTail1;
+    uint _padTail2;
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -334,6 +351,9 @@ bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
 {
     // テクスチャに触れない全計算(射影・near深度・mip選択・画面外/粗mip判定)は MeshletCullMath の
     // ComputeHzbProbe / ComputeHzbProbeOrtho(CPU 単体テスト済み)へ委譲。残るのは HZB サンプリングだけ。
+    // mip は常に従来の選び方(span の bit = r.VisBuffer.Occlusion.ProbeTexels は外す)。細かい mip は、ここで隠れなかった物だけを
+    // IsOccludedByRefinement が判定し直す(細かい mip の範囲は粗い mip の範囲の部分集合 = 最遠は同じか手前にならない = 結果は
+    // 初めから細かい mip で判定したのと同じで、読むテクセルの多い判定を生き残りだけにする)。
     // ortho(シャドウ)= 標準 Z: HZB は Max 縮小(タイル最遠 = 最大値)・判定は nearest > farthest。
     // 正射影メインビュー(orthoLod=1・occlusionOrtho=0)は reverse-Z の平行投影版(w=1 なので透視版の
     // near 深度式が使えない)。判定の向き・HZB(Min 縮小)は透視と同じ。
@@ -351,14 +371,14 @@ bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
     const HzbProbeSetup setup = ortho
         ? ComputeHzbProbeOrtho(probeViewProj, centerWorld, radiusWorld,
             gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
-            gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
+            gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels & ~kHzbProbeSpanMask)
         : (gMeshletCull.orthoLod != 0
             ? ComputeHzbProbeOrthoReverseZ(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
                 gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
-                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels)
+                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels & ~kHzbProbeSpanMask)
             : ComputeHzbProbe(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
                 gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight,
-                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels));
+                gMeshletCull.hzbMipCount, gMeshletCull.occlusionMinHzbTexels & ~kHzbProbeSpanMask));
     probe.nearestDepth = setup.nearestDepth;
     probe.farthest = 0.0;
     probe.uvMin = setup.uvMin;
@@ -395,6 +415,347 @@ bool IsOccludedByHzb(float3 centerWorld, float radiusWorld, out HzbProbe probe)
     probe.farthest = farthest;
 
     return setup.nearestDepth < farthest; // 球の最近点が最遠オクルーダより奥 = 隠れている
+}
+
+// ---- 頂点の矩形の判定(r.VisBuffer.Occlusion.VertexRefine)と遮蔽の診断(r.VisBuffer.OcclusionDebug 2)。MeshletCookQuality.md §31 ----
+
+// 透視 reverse-Z の主ビュー(Min 縮小の HZB)で、判定の準備 setup の範囲が隠れているか。
+bool IsOccludedBySetupReverseZ(HzbProbeSetup setup)
+{
+    if (!setup.proceed)
+    {
+        return false;
+    }
+    Texture2D<float4> hzb = (DescriptorHandle<Texture2D<float4>>)gMeshletCull.hzbSrv;
+    float farthest = 1.0;
+    for (int y = setup.texelMin.y; y <= setup.texelMax.y; ++y)
+    {
+        for (int x = setup.texelMin.x; x <= setup.texelMax.x; ++x)
+        {
+            farthest = min(farthest, hzb.Load(int3(x, y, (int)setup.mip)).x);
+        }
+    }
+    return setup.nearestDepth < farthest;
+}
+
+// 頂点の矩形の判定が使えるビュー(透視の主ビュー)とインスタンス(頂点が cook の位置のまま = スキン・風・インポスタでない)か。
+bool VertexBoundsUsable(MeshletInstanceRecord instance)
+{
+    return gMeshletCull.orthoLod == 0 && gMeshletCull.occlusionOrtho == 0
+        && (instance.flags & (kMeshletInstanceFlagSkinned | kMeshletInstanceFlagFoliageWind | kMeshletInstanceFlagImpostor)) == 0;
+}
+
+// クラスタの頂点を変換(列 c0..c3)して viewProj で投影した矩形と最も近い深度。localMin / localMax = ローカルの AABB(診断用)。
+ProjectedPointBounds ClusterVertexBounds(MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint4 header,
+    float3 c0, float3 c1, float3 c2, float3 c3, float4x4 viewProj, out float3 localMin, out float3 localMax)
+{
+    ProjectedPointBounds b = MakeProjectedPointBounds();
+    localMin = float3(1e30, 1e30, 1e30);
+    localMax = float3(-1e30, -1e30, -1e30);
+    ByteAddressBuffer vertices = instance.Vertices(); // スレッドごとに違うインスタンス(nonuniform のアクセサ)
+    const uint count = MeshletVertexCount(header);
+    for (uint i = 0; i < count; ++i)
+    {
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, i);
+        const float3 p = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+        localMin = min(localMin, p);
+        localMax = max(localMax, p);
+        const float3 world = c0 * p.x + c1 * p.y + c2 * p.z + c3;
+        AccumulateProjectedPoint(b, mul(viewProj, float4(world, 1.0)));
+    }
+    return b;
+}
+
+// ローカルの箱(中心 ± 半分)の 8 隅を変換して投影した矩形と最も近い深度(箱の凸包 = 隅の極値)。
+ProjectedPointBounds BoxPointBounds(float3 center, float3 extent, float3 c0, float3 c1, float3 c2, float3 c3, float4x4 viewProj)
+{
+    ProjectedPointBounds b = MakeProjectedPointBounds();
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+    {
+        const float3 p = center + extent * float3((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0, (i & 4) != 0 ? 1.0 : -1.0);
+        const float3 world = c0 * p.x + c1 * p.y + c2 * p.z + c3;
+        AccumulateProjectedPoint(b, mul(viewProj, float4(world, 1.0)));
+    }
+    return b;
+}
+
+// 点の矩形で隠れているか(flags = occlusionMinHzbTexels と同じ形の bit。ProbeTexels を差し替えて細かい判定にも使う)。
+bool IsOccludedByPointBounds(ProjectedPointBounds b, uint flags)
+{
+    return IsOccludedBySetupReverseZ(ComputeHzbProbeFromPointBounds(b, gMeshletCull.occlusionEnabled,
+        gMeshletCull.hzbWidth, gMeshletCull.hzbHeight, gMeshletCull.hzbMipCount, flags));
+}
+
+// 球の判定(透視)を flags を差し替えて行う(診断: 細かい mip)。
+bool IsSphereOccludedWithFlags(float3 centerWorld, float radiusWorld, uint flags)
+{
+    return IsOccludedBySetupReverseZ(ComputeHzbProbe(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+        gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight, gMeshletCull.hzbMipCount, flags));
+}
+
+// 1 辺のテクセル数の上限を差し替えた flags(診断の「細かい mip」= 32 × 32 テクセルまで)。
+uint WithProbeSpan(uint flags, uint span)
+{
+    return (flags & ~kHzbProbeSpanMask) | (span << kHzbProbeSpanShift);
+}
+
+// 頂点の矩形の判定(r.VisBuffer.Occlusion.VertexRefine)をグループ(64 スレッド)で協調して行う。pending のスレッドのクラスタを
+// groupshared の一覧に集め、8 スレッドで 1 クラスタ(スレッド k が頂点 k, k + 8, …)を受け持って 8 クラスタずつ並べて処理する
+// (1 スレッドが最大 128 頂点を直列に読む待ちを、1 スレッドあたり最大 16 頂点・独立の読みにする)。8 スレッドの矩形と深度は groupshared で畳む。
+// entry = {インスタンス, クラスタ}。usePrevTransform = 前フレームの変換(相 1)/ 今フレーム(相 2)。
+// **グループの全スレッドが同じ所で呼ぶこと**(中でグループ同期する。分岐の中・スレッドごとの早期 return の後から呼ばない)。
+// 使えないビュー(正射影・影)・インスタンス(スキン・風・インポスタ)は false(球の結果のまま)。
+static const uint kRefineLanes = 8;
+groupshared uint gRefineCount;
+groupshared uint2 gRefineEntry[64];
+groupshared float4 gRefineRect[64];
+groupshared float gRefineDepth[64];
+groupshared uint gRefineValid[64];
+groupshared uint gRefineResult[64];
+
+bool IsOccludedByVertexRefineGroup(bool pending, uint2 entry, bool usePrevTransform, uint threadInGroup)
+{
+    if (gMeshletCull.occlusionVertexRefine == 0 || gMeshletCull.occlusionEnabled == 0
+        || gMeshletCull.orthoLod != 0 || gMeshletCull.occlusionOrtho != 0)
+    {
+        return false; // 定数バッファの値 = グループ内で一様(同期の手前で抜けても全スレッドが同じ)
+    }
+    if (threadInGroup == 0)
+    {
+        gRefineCount = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint myIndex = 0;
+    if (pending)
+    {
+        InterlockedAdd(gRefineCount, 1u, myIndex);
+        gRefineEntry[myIndex] = entry;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const uint count = gRefineCount; // グループ内で一様
+    for (uint base = 0; base < count; base += 64 / kRefineLanes)
+    {
+        const uint item = base + threadInGroup / kRefineLanes;
+        const uint sub = threadInGroup % kRefineLanes;
+        ProjectedPointBounds b = MakeProjectedPointBounds();
+        bool usable = false;
+        if (item < count)
+        {
+            const uint2 target = gRefineEntry[item];
+            const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, target.x);
+            usable = VertexBoundsUsable(instance);
+            if (usable)
+            {
+                ByteAddressBuffer meshletData = instance.MeshletData(); // 8 スレッドごとに違うインスタンス(nonuniform のアクセサ)
+                const uint4 header = LoadMeshletHeader(meshletData, target.y);
+                float3 c0 = instance.column0.xyz;
+                float3 c1 = instance.column1.xyz;
+                float3 c2 = instance.column2.xyz;
+                float3 c3 = instance.column3.xyz;
+                if (usePrevTransform)
+                {
+                    const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, target.x);
+                    c0 = prevXf.column0.xyz;
+                    c1 = prevXf.column1.xyz;
+                    c2 = prevXf.column2.xyz;
+                    c3 = prevXf.column3.xyz;
+                }
+                ByteAddressBuffer vertices = instance.Vertices();
+                const uint vertexCount = MeshletVertexCount(header);
+                for (uint i = sub; i < vertexCount; i += kRefineLanes)
+                {
+                    const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, i);
+                    const float3 p = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
+                    AccumulateProjectedPoint(b, mul(gMeshletCull.prevViewProj, float4(c0 * p.x + c1 * p.y + c2 * p.z + c3, 1.0)));
+                }
+            }
+        }
+        gRefineRect[threadInGroup] = float4(b.ndcMin, b.ndcMax);
+        gRefineDepth[threadInGroup] = b.nearestDepth;
+        gRefineValid[threadInGroup] = (usable && b.valid) ? 1u : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        if (sub == 0 && item < count)
+        {
+            ProjectedPointBounds merged = MakeProjectedPointBounds();
+            bool valid = true;
+            for (uint k = 0; k < kRefineLanes; ++k)
+            {
+                const float4 rect = gRefineRect[threadInGroup + k];
+                merged.ndcMin = min(merged.ndcMin, rect.xy);
+                merged.ndcMax = max(merged.ndcMax, rect.zw);
+                merged.nearestDepth = max(merged.nearestDepth, gRefineDepth[threadInGroup + k]);
+                valid = valid && gRefineValid[threadInGroup + k] != 0;
+            }
+            merged.valid = valid;
+            gRefineResult[item] = (valid && IsOccludedByPointBounds(merged, gMeshletCull.occlusionMinHzbTexels)) ? 1u : 0u;
+        }
+        GroupMemoryBarrierWithGroupSync(); // 次の回が gRefineRect を書く前に / 最後の回の結果を読む前に
+    }
+    return pending && gRefineResult[myIndex] != 0;
+}
+
+// 球(従来の mip)で隠れなかったクラスタの二度目の判定(主ビューだけ。透視と正射影): 細かい mip の球(r.VisBuffer.Occlusion.ProbeTexels)。
+// centerWorld / radiusWorld = 判定の HZB と同じ時刻の球。bit が無ければ何もしない。影のビュー(occlusionOrtho = 標準 Z・Max 縮小の HZB)は
+// 判定しない(影は span の bit を立てない契約。IsOccludedByHzb も bit を外す)。正射影の主ビューは IsOccludedByHzb と同じ
+// ComputeHzbProbeOrthoReverseZ(8 隅の矩形・隅の最大深度)で、mip の選び方は透視と共通の FinishHzbProbeRect(UV の矩形の大きさで選ぶ =
+// 投影によらない)。頂点の矩形(VertexRefine)はカーネルが判定の後にグループで協調して行う(IsOccludedByVertexRefineGroup)。
+bool IsOccludedByRefinement(float3 centerWorld, float radiusWorld)
+{
+    if (gMeshletCull.occlusionEnabled == 0 || gMeshletCull.occlusionOrtho != 0
+        || (gMeshletCull.occlusionMinHzbTexels & kHzbProbeSpanMask) == 0)
+    {
+        return false;
+    }
+    if (gMeshletCull.orthoLod != 0)
+    {
+        return IsOccludedBySetupReverseZ(ComputeHzbProbeOrthoReverseZ(gMeshletCull.prevViewProj, centerWorld, radiusWorld,
+            gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight, gMeshletCull.hzbMipCount,
+            gMeshletCull.occlusionMinHzbTexels));
+    }
+    return IsSphereOccludedWithFlags(centerWorld, radiusWorld, gMeshletCull.occlusionMinHzbTexels);
+}
+
+// クラスタの遮蔽の箱(r.VisBuffer.Occlusion.ClusterBox。RenderPipeline.md §2-1-h)。メッシュレットバッファの「カリング情報の直後の 16 B の
+// ストリーミングヘッダ」の flags bit1 が立っていれば、その直後に MeshletOcclusionBox(8 B)× クラスタ数がある(C++ kMeshStreamingHeaderFlagClusterBoxes)。
+static const uint kStreamHeaderFlagClusterBoxes = 2u;
+
+// 球(従来の mip → ProbeTexels)で隠れなかったクラスタを、cook のクラスタの箱の 8 隅で判定し直す(主ビューの透視・正射影)。
+// boundsLocal = cook の描画の球(箱の格子の基準)、c0..c3 = 判定の HZB と同じ時刻の変換の列(相1 = 前フレーム、相2 = 今フレーム)。
+// 箱の無いメッシュ(古い cook・DAG なし)・箱なしのクラスタ・スキン(球はインスタンス球で代用)・インポスタ・影のビューは false(球の結果のまま)。
+// 風の植生は箱を変位の上界(球に足すのと同じローカルの量)だけ広げる。
+bool IsOccludedByClusterBox(MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint meshletIndex, float4 boundsLocal,
+    float3 c0, float3 c1, float3 c2, float3 c3)
+{
+    if (gMeshletCull.occlusionClusterBox == 0 || gMeshletCull.occlusionEnabled == 0 || gMeshletCull.occlusionOrtho != 0
+        || instance.cullInfoOffsetBytes == 0
+        || (instance.flags & (kMeshletInstanceFlagSkinned | kMeshletInstanceFlagImpostor)) != 0)
+    {
+        return false;
+    }
+    const uint headerOffset = instance.cullInfoOffsetBytes + instance.totalMeshletCount * kMeshletCullInfoStrideBytes;
+    if ((meshletData.Load(headerOffset + 12) & kStreamHeaderFlagClusterBoxes) == 0)
+    {
+        return false;
+    }
+    const uint2 packed = meshletData.Load2(headerOffset + 16 + meshletIndex * 8);
+    const ClusterBox box = DecodeClusterBox(boundsLocal, packed, FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound));
+    return IsOccludedBySetupReverseZ(ComputeHzbProbeFromClusterBox(box, c0, c1, c2, c3, gMeshletCull.prevViewProj,
+        gMeshletCull.occlusionEnabled, gMeshletCull.hzbWidth, gMeshletCull.hzbHeight, gMeshletCull.hzbMipCount,
+        gMeshletCull.occlusionMinHzbTexels));
+}
+
+// 診断の分類の bit(occlusionClassUav の 1 語目。bit 16..23 = 三角形数)。
+static const uint kClsOccSphere = 1u << 0;       // 今の判定(球・今の flags)で隠れている
+static const uint kClsOccSphereFine = 1u << 1;   // 球・細かい mip(32 × 32 テクセルまで)
+static const uint kClsOccVertex = 1u << 2;       // 頂点の矩形・今の mip の選び方
+static const uint kClsOccVertexFine = 1u << 3;   // 頂点の矩形・細かい mip
+static const uint kClsOccAabb = 1u << 4;         // 頂点から作ったローカルの AABB の 8 隅(cook で持てる箱)・今の mip
+static const uint kClsNotTested = 1u << 5;       // 球の判定をしなかった(near・画面外・粗い mip)
+static const uint kClsMasked = 1u << 6;          // マスク(アルファテスト)のスロット
+static const uint kClsNoVertex = 1u << 7;        // 頂点の判定が使えない(スキン・風・インポスタ)= 頂点・AABB の bit は球と同じ
+static const uint kClsInstOccSphere = 1u << 8;   // インスタンスの球で隠れている
+static const uint kClsInstOccBox = 1u << 9;      // インスタンスの AABB で隠れている
+static const uint kClsAllBackfacing = 1u << 10;  // 全部の三角形が裏向き(カメラから。両面のスロットは立てない)= ラスタが 1 画素も描かない
+static const uint kClsNoPixelCenter = 1u << 11;  // 頂点の矩形が画素中心を 1 つも含まない = ラスタが 1 画素も描かない
+static const uint kClsTwoSided = 1u << 12;       // 両面のスロット
+static const uint kClsOccSphereP4 = 1u << 13;    // 球・1 辺 4 テクセル以内の最も細かい mip(ProbeTexels 4)
+static const uint kClsOccAabbP4 = 1u << 14;      // 頂点から作ったローカルの AABB・ProbeTexels 4
+static const uint kClsOccVertexP4 = 1u << 15;    // 頂点の矩形・ProbeTexels 4
+static const uint kClsJudged = 1u << 30;         // 遮蔽の判定まで来た(視錐台・LOD・法錐を通った = 遮蔽なしで描く)
+static const uint kClsHasPixel = 1u << 31;       // 遮蔽なしの VisBuffer に画素を持つ(CsOcclusionClassifyMark)
+// 遮蔽の集計のバッファ(occlusionProbeUav。4 KiB)の中の位置。
+static const uint kClsHistoBase = 256;           // 256 区分 × {数, 三角形}(区分 = bit 0..6 + 画素 << 7)
+static const uint kClsInstanceHistoBase = 2304;  // 64 区分 × 数(区分 = インスタンスの OR の bit 1..6)
+static const uint kClsMiscBase = 2560;           // [0] 頂点の判定が使えないクラスタ [4] その三角形 [8] 画素ありで全部裏向き [12] 画素ありで画素中心なし
+// 残る無駄(今の判定で残る・画素なし)のうち、球・頂点・細かい mip のどれでも落ちないもの: 16 区分 × {数, 三角形}
+// (区分 = bit0 全部裏向き / bit1 画素中心なし / bit2 マスク / bit3 両面)。
+static const uint kClsResidualBase = 2576;
+// ProbeTexels 4 の組み合わせで残る数 {数, 三角形} × 4: [0] 球 + 球 P4 / [1] 球 + 球 P4 + AABB P4 / [2] 球 + 球 P4 + 頂点 P4 / [3] AABB P4 だけ
+static const uint kClsComboBase = 2720;
+
+// 診断: 遮蔽の判定まで来たスロットの分類の bit を書く(occlusionDebug かつ occlusionClassify のときだけ呼ぶ)。
+void WriteOcclusionClass(uint slot, uint instanceIndex, MeshletInstanceRecord instance, MeshletPrevTransform prevXf,
+    ByteAddressBuffer meshletData, uint4 header, float3 centerPrevWorld, float radiusPrevWorld, bool occluded, uint reason)
+{
+    const uint flags = gMeshletCull.occlusionMinHzbTexels;
+    const uint fine = WithProbeSpan(flags, 32u);
+    const uint p4 = WithProbeSpan(flags, 4u);
+    uint bits = kClsJudged | (MeshletTriangleCount(header) << 16);
+    if (occluded) { bits |= kClsOccSphere; }
+    if (reason != 0) { bits |= kClsNotTested; }
+    if (MeshletSlotIsMasked(gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasMaskedBuckets)) { bits |= kClsMasked; }
+    if (IsSphereOccludedWithFlags(centerPrevWorld, radiusPrevWorld, fine)) { bits |= kClsOccSphereFine; }
+    if (IsSphereOccludedWithFlags(centerPrevWorld, radiusPrevWorld, p4)) { bits |= kClsOccSphereP4; }
+    const float3 c0 = prevXf.column0.xyz;
+    const float3 c1 = prevXf.column1.xyz;
+    const float3 c2 = prevXf.column2.xyz;
+    const float3 c3 = prevXf.column3.xyz;
+    if (VertexBoundsUsable(instance))
+    {
+        float3 localMin, localMax;
+        const ProjectedPointBounds b = ClusterVertexBounds(instance, meshletData, header, c0, c1, c2, c3,
+            gMeshletCull.prevViewProj, localMin, localMax);
+        if (IsOccludedByPointBounds(b, flags)) { bits |= kClsOccVertex; }
+        if (IsOccludedByPointBounds(b, fine)) { bits |= kClsOccVertexFine; }
+        const ProjectedPointBounds box = BoxPointBounds(0.5 * (localMin + localMax), 0.5 * (localMax - localMin), c0, c1, c2, c3,
+            gMeshletCull.prevViewProj);
+        if (IsOccludedByPointBounds(box, flags)) { bits |= kClsOccAabb; }
+        if (IsOccludedByPointBounds(box, p4)) { bits |= kClsOccAabbP4; }
+        if (IsOccludedByPointBounds(b, p4)) { bits |= kClsOccVertexP4; }
+        // 画素中心を含まない矩形(画素の座標 = (ndc.x · 0.5 + 0.5) · 幅、y は反転。中心 = 整数 + 0.5)。
+        if (b.valid && gMeshletCull.visBufferWidth != 0)
+        {
+            const float2 size = float2(gMeshletCull.visBufferWidth, gMeshletCull.visBufferHeight);
+            const float2 pMin = float2(b.ndcMin.x * 0.5 + 0.5, -b.ndcMax.y * 0.5 + 0.5) * size;
+            const float2 pMax = float2(b.ndcMax.x * 0.5 + 0.5, -b.ndcMin.y * 0.5 + 0.5) * size;
+            if (any(floor(pMax - 0.5) < ceil(pMin - 0.5))) { bits |= kClsNoPixelCenter; }
+        }
+        // 全部の三角形が裏向きか(前フレームの変換・今のカメラ位置。静止カメラの診断用)。両面のスロットは描くので数えない。
+        const bool twoSided = MeshletSlotIsTwoSided(gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasTwoSidedBuckets);
+        if (twoSided) { bits |= kClsTwoSided; }
+        else
+        {
+            const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+            ByteAddressBuffer vertices = instance.Vertices();
+            bool anyFront = false;
+            const uint triangleCount = MeshletTriangleCount(header);
+            for (uint t = 0; t < triangleCount && !anyFront; ++t)
+            {
+                const uint3 tri = LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, t, mirrored);
+                float3 p[3];
+                [unroll]
+                for (int k = 0; k < 3; ++k)
+                {
+                    const uint gv = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, tri[k]);
+                    const float3 q = LoadMeshVertexPosition(vertices, gv * kMeshVertexStrideBytes);
+                    p[k] = c0 * q.x + c1 * q.y + c2 * q.z + c3;
+                }
+                // 反時計回り(鏡映は添字の入れ替えで補正済み)が表: 法線 = (p1 − p0) × (p2 − p0) がカメラの側を向く。
+                anyFront = dot(cross(p[1] - p[0], p[2] - p[0]), gMeshletCull.cameraPos - p[0]) > 0.0;
+            }
+            if (!anyFront) { bits |= kClsAllBackfacing; }
+        }
+    }
+    else
+    {
+        bits |= kClsNoVertex;
+        if (occluded) { bits |= kClsOccVertex | kClsOccAabb; }
+        if ((bits & kClsOccSphereFine) != 0) { bits |= kClsOccVertexFine; }
+        if ((bits & kClsOccSphereP4) != 0) { bits |= kClsOccVertexP4 | kClsOccAabbP4; }
+    }
+    // インスタンスの判定(インスタンスの境界。前フレームの変換)。
+    const float3 instanceCenter = TransformPointPrev(prevXf, instance.boundsCenterRadius.xyz);
+    const float instanceRadius = (instance.boundsCenterRadius.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound))
+        * prevXf.maxScale;
+    if (IsSphereOccludedWithFlags(instanceCenter, instanceRadius, flags)) { bits |= kClsInstOccSphere; }
+    if (VertexBoundsUsable(instance)
+        && IsOccludedByPointBounds(BoxPointBounds(instance.aabbCenter, instance.aabbExtent, c0, c1, c2, c3, gMeshletCull.prevViewProj), flags))
+    {
+        bits |= kClsInstOccBox;
+    }
+    RWByteAddressBuffer cls = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionClassUav;
+    cls.Store2(slot * 8, uint2(bits, instanceIndex));
 }
 
 // occlusion 判定の集計(occlusionDebug のみ)。固定 256B バッファへアトミック蓄積。
@@ -467,15 +828,141 @@ void CsMeshletVisibleListClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_Group
     {
         RWByteAddressBuffer occludedFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occludedFlagsUav;
         occludedFlags.Store(dtid.x * 4, 0u);
-        // occlusion 集計(固定 256B)は先頭スレッドだけが初期化する(カウンタ 0・min は 0xFFFFFFFF)。
+        // occlusion 集計(固定 4 KiB。先頭 256B が集計・残りは診断の分類)は先頭スレッドだけが初期化する(カウンタ 0・min は 0xFFFFFFFF)。
         if (dtid.x == 0 && gMeshletCull.occlusionProbeUav != 0)
         {
             RWByteAddressBuffer buf = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionProbeUav;
-            for (uint i = 0; i < 64; ++i) { buf.Store(i * 4, 0u); } // 256B クリア
+            for (uint i = 0; i < 1024; ++i) { buf.Store(i * 4, 0u); } // 4 KiB クリア
             buf.Store(24, 0xFFFFFFFFu); // minFarthest
             buf.Store(32, 0xFFFFFFFFu); // minNearest
         }
+        // 診断(r.VisBuffer.OcclusionDebug 2): スロットの分類とインスタンスの OR を 0 に。
+        if (gMeshletCull.occlusionClassify != 0)
+        {
+            RWByteAddressBuffer cls = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionClassUav;
+            cls.Store2(dtid.x * 8, uint2(0u, 0u));
+            RWByteAddressBuffer instanceFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionInstanceFlagsUav;
+            for (uint i = dtid.x; i < gMeshletCull.instanceCount; i += gMeshletCull.visibleMeshletCapacity)
+            {
+                instanceFlags.Store(i * 4, 0u);
+            }
+        }
     }
+}
+
+// 診断(r.VisBuffer.OcclusionDebug 2)1/3: 遮蔽なしで描いた VisBuffer の画素を持つスロットに印(kClsHasPixel)を付ける。1 スレッド = 1 画素。
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void CsOcclusionClassifyMark(uint3 dtid : SV_DispatchThreadID)
+{
+    if (dtid.x >= gMeshletCull.visBufferWidth || dtid.y >= gMeshletCull.visBufferHeight)
+    {
+        return;
+    }
+    Texture2D<uint> visBuffer = (DescriptorHandle<Texture2D<uint>>)gMeshletCull.visBufferSrv;
+    const uint payload = visBuffer.Load(int3(dtid.xy, 0));
+    if (payload == 0)
+    {
+        return;
+    }
+    const uint slot = (payload - 1) >> 7;
+    if (slot >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return;
+    }
+    RWByteAddressBuffer cls = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionClassUav;
+    uint unused;
+    cls.InterlockedOr(slot * 8, kClsHasPixel, unused);
+}
+
+// 診断 2/3: スロットの分類の度数(数と三角形)と、インスタンスごとの OR。1 スレッド = 1 スロット。
+// インスタンスの OR の bit: 1 = 判定まで来たクラスタがある / 2 = 今の判定で残る / 4 = 画素を持つ / 8 = 頂点の矩形・細かい mip で残る /
+// 16 = インスタンスの球で隠れている / 32 = インスタンスの AABB で隠れている / 64 = 頂点の矩形・今の mip で残る。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsOcclusionClassifyHisto(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint slot = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (slot >= gMeshletCull.visibleMeshletCapacity)
+    {
+        return;
+    }
+    RWByteAddressBuffer cls = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionClassUav;
+    const uint2 entry = cls.Load2(slot * 8);
+    if ((entry.x & kClsJudged) == 0)
+    {
+        return;
+    }
+    const uint triangles = (entry.x >> 16) & 0xFFu;
+    const bool hasPixel = (entry.x & kClsHasPixel) != 0;
+    const uint bin = (entry.x & 0x7Fu) | (hasPixel ? 0x80u : 0u);
+    RWByteAddressBuffer probe = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionProbeUav;
+    uint unused;
+    probe.InterlockedAdd(kClsHistoBase + bin * 8, 1u, unused);
+    probe.InterlockedAdd(kClsHistoBase + bin * 8 + 4, triangles, unused);
+    if ((entry.x & kClsNoVertex) != 0)
+    {
+        probe.InterlockedAdd(kClsMiscBase + 0, 1u, unused);
+        probe.InterlockedAdd(kClsMiscBase + 4, triangles, unused);
+    }
+    // ProbeTexels 4 の組み合わせ(区分には入れない bit)。
+    {
+        const bool s0 = (entry.x & (kClsOccSphere | kClsOccSphereP4)) == 0;
+        const bool survive[4] = { s0, s0 && (entry.x & kClsOccAabbP4) == 0, s0 && (entry.x & kClsOccVertexP4) == 0,
+            (entry.x & kClsOccAabbP4) == 0 };
+        [unroll]
+        for (uint c = 0; c < 4; ++c)
+        {
+            if (survive[c])
+            {
+                probe.InterlockedAdd(kClsComboBase + c * 8, 1u, unused);
+                probe.InterlockedAdd(kClsComboBase + c * 8 + 4, triangles, unused);
+            }
+        }
+    }
+    // 確かめ: 画素を持つのに「全部裏向き」「画素中心なし」と判定したクラスタ(どちらも 0 のはず。向きの符号・矩形の検算)。
+    if (hasPixel && (entry.x & kClsAllBackfacing) != 0) { probe.InterlockedAdd(kClsMiscBase + 8, 1u, unused); }
+    if (hasPixel && (entry.x & kClsNoPixelCenter) != 0) { probe.InterlockedAdd(kClsMiscBase + 12, 1u, unused); }
+    if (!hasPixel && (entry.x & (kClsOccSphere | kClsOccSphereFine | kClsOccVertex | kClsOccVertexFine | kClsNotTested)) == 0)
+    {
+        const uint residual = ((entry.x & kClsAllBackfacing) != 0 ? 1u : 0u) | ((entry.x & kClsNoPixelCenter) != 0 ? 2u : 0u)
+            | ((entry.x & kClsMasked) != 0 ? 4u : 0u) | ((entry.x & kClsTwoSided) != 0 ? 8u : 0u);
+        probe.InterlockedAdd(kClsResidualBase + residual * 8, 1u, unused);
+        probe.InterlockedAdd(kClsResidualBase + residual * 8 + 4, triangles, unused);
+    }
+    uint instanceBits = 1u;
+    if ((entry.x & kClsOccSphere) == 0) { instanceBits |= 2u; }
+    if (hasPixel) { instanceBits |= 4u; }
+    if ((entry.x & kClsOccVertexFine) == 0) { instanceBits |= 8u; }
+    if ((entry.x & kClsInstOccSphere) != 0) { instanceBits |= 16u; }
+    if ((entry.x & kClsInstOccBox) != 0) { instanceBits |= 32u; }
+    if ((entry.x & kClsOccVertex) == 0) { instanceBits |= 64u; }
+    if (entry.y < gMeshletCull.instanceCount)
+    {
+        RWByteAddressBuffer instanceFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionInstanceFlagsUav;
+        instanceFlags.InterlockedOr(entry.y * 4, instanceBits, unused);
+    }
+}
+
+// 診断 3/3: インスタンスの OR の度数。1 スレッド = 1 インスタンス。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsOcclusionClassifyInstances(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint instanceIndex = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (instanceIndex >= gMeshletCull.instanceCount)
+    {
+        return;
+    }
+    RWByteAddressBuffer instanceFlags = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionInstanceFlagsUav;
+    const uint bits = instanceFlags.Load(instanceIndex * 4);
+    if ((bits & 1u) == 0)
+    {
+        return;
+    }
+    RWByteAddressBuffer probe = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.occlusionProbeUav;
+    uint unused;
+    probe.InterlockedAdd(kClsInstanceHistoBase + ((bits >> 1) & 0x3Fu) * 4, 1u, unused);
 }
 
 // インスタンス 1 個の判定と予約範囲(LOD の範囲か DAG の全クラスタ)。不可視なら予約数 0。
@@ -896,7 +1383,22 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
         const float radiusPrevWorld = currentFrame ? radiusWorld
             : (boundsLocal.w + FoliageWindBoundsSlack(instance, gMeshletCull.foliageWindBound)) * prevXf.maxScale; // 植生の風の膨張(視錐台・相2 と同じ契約)
         HzbProbe probe;
-        const bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
+        bool occluded = IsOccludedByHzb(centerPrevWorld, radiusPrevWorld, probe);
+        // 球で隠れていなければ細かい mip で判定し直す(r.VisBuffer.Occlusion.ProbeTexels。既定 4。debug は球の判定のまま)。
+        // 頂点の矩形(VertexRefine)は呼び出し側のカーネルが、生き残りをグループで協調して判定する(ApplyVertexRefinePhase1)。
+        if (!occluded && gMeshletCull.occlusionDebug == 0)
+        {
+            occluded = IsOccludedByRefinement(centerPrevWorld, radiusPrevWorld);
+            // まだ隠れていなければ cook のクラスタの箱で(r.VisBuffer.Occlusion.ClusterBox)。変換は球と同じ時刻(currentFrame は今フレーム)。
+            if (!occluded && gMeshletCull.occlusionClusterBox != 0)
+            {
+                occluded = currentFrame
+                    ? IsOccludedByClusterBox(instance, meshletData, meshletIndex, boundsLocal,
+                        instance.column0.xyz, instance.column1.xyz, instance.column2.xyz, instance.column3.xyz)
+                    : IsOccludedByClusterBox(instance, meshletData, meshletIndex, boundsLocal,
+                        prevXf.column0.xyz, prevXf.column1.xyz, prevXf.column2.xyz, prevXf.column3.xyz);
+            }
+        }
         // 単相(deferred 無し・非 debug): occluded は即カリング。二相/debug は下で振り分け(deferred/赤塗り)。
         if (occluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
         {
@@ -984,7 +1486,29 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
             //   20=sampleCount 24=minFarthest 28=maxFarthest 32=minNearest 36=maxNearest
             //   40..87=mip histogram[0..11](occluded のみ) 96..=sample record×4(各32B)
             AccumulateOcclusionProbe(probe, occluded);
+            // 診断(r.VisBuffer.OcclusionDebug 2): 代わりの判定の結果も書く(透視の主ビューだけ)。
+            if (gMeshletCull.occlusionClassify != 0 && gMeshletCull.orthoLod == 0 && gMeshletCull.occlusionOrtho == 0)
+            {
+                WriteOcclusionClass(slot, instanceIndex, instance, prevXf, meshletData, header,
+                    centerPrevWorld, radiusPrevWorld, occluded, probe.reason);
+            }
         }
+    }
+}
+
+// 相 1 の生き残りを頂点の矩形で判定し直す(r.VisBuffer.Occlusion.VertexRefine。グループの全スレッドが呼ぶ)。隠れていれば、二相は退避へ移し
+// (相 2 が今フレームの Hi-Z で判定し直す)、単相は落とす。debug は判定を記録するだけなので触らない。
+void ApplyVertexRefinePhase1(inout uint2 visibleEntry, inout uint2 deferredEntry, inout uint rasterKind, uint threadInGroup)
+{
+    const bool pending = visibleEntry.y != kEmptyMeshlet && gMeshletCull.occlusionDebug == 0;
+    if (IsOccludedByVertexRefineGroup(pending, visibleEntry, gMeshletCull.occlusionCurrentFrame == 0, threadInGroup))
+    {
+        if (gMeshletCull.deferredEnabled != 0)
+        {
+            deferredEntry = visibleEntry;
+        }
+        visibleEntry = uint2(0, kEmptyMeshlet);
+        rasterKind = kCompactKindNone;
     }
 }
 
@@ -1033,6 +1557,7 @@ void CsMeshletCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         CullSlot(slot, visibleEntry, deferredEntry, rasterKind);
     }
+    ApplyVertexRefinePhase1(visibleEntry, deferredEntry, rasterKind, gtid.x); // グループの全スレッド(分岐の外)
     if (slot < gMeshletCull.visibleMeshletCapacity)
     {
         RWByteAddressBuffer visibleList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.visibleListUav;
@@ -1075,7 +1600,19 @@ bool RecheckDeferredEntry(uint2 entry)
         * instance.maxScale;
 
     HzbProbe probe;
-    const bool stillOccluded = IsOccludedByHzb(centerWorld, radiusWorld, probe); // hzb1(定数)で再判定
+    bool stillOccluded = IsOccludedByHzb(centerWorld, radiusWorld, probe); // hzb1(定数)で再判定
+    // 相1 と同じ判定の段(細かい mip)を今フレームの球で(相1 で落とした物を、従来の球で全部復活させない)。頂点の矩形は呼び出し側の
+    // カーネルがグループで協調して判定する。
+    if (!stillOccluded)
+    {
+        stillOccluded = IsOccludedByRefinement(centerWorld, radiusWorld);
+    }
+    // 相1 と同じ段の箱の判定を今フレームの変換で(r.VisBuffer.Occlusion.ClusterBox)。
+    if (!stillOccluded && gMeshletCull.occlusionClusterBox != 0)
+    {
+        stillOccluded = IsOccludedByClusterBox(instance, meshletData, entry.y, boundsLocal,
+            instance.column0.xyz, instance.column1.xyz, instance.column2.xyz, instance.column3.xyz);
+    }
     return !stillOccluded;
 }
 
@@ -1112,6 +1649,11 @@ void CsDeferredCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     if (slot < reservedSlots)
     {
         result = RecheckDeferredSlot(slot);
+    }
+    // 復活した物を頂点の矩形で判定し直す(今フレームの変換。グループの全スレッド)。
+    if (IsOccludedByVertexRefineGroup(result.y != kEmptyMeshlet, result, false, gtid.x))
+    {
+        result = uint2(0, kEmptyMeshlet);
     }
     if (slot < gMeshletCull.visibleMeshletCapacity)
     {
@@ -1296,7 +1838,13 @@ void CsMeshletCompactScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
 
     RWByteAddressBuffer compacted = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedListUav;
     compacted.Store2(outIndex * 8, entry);
-    if (gMeshletCull.swPixelThreshold > 0.0)
+    if (gMeshletCull.swPixelThreshold > 0.0 && gMeshletCull.compactAppendMode != 0)
+    {
+        // hybrid の二相の相2: 復活は全部 HW 担当(RenderPipeline.md §2-1-l)。疎の分類は退避のスロットに書かれていないので読まない。
+        RWByteAddressBuffer compactedClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedClassUav;
+        compactedClass.Store(outIndex * 4, 0u);
+    }
+    else if (gMeshletCull.swPixelThreshold > 0.0)
     {
         RWByteAddressBuffer slotClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.slotClassUav;
         RWByteAddressBuffer compactedClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedClassUav;
@@ -1686,6 +2234,7 @@ void CsMeshletCullWork(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID
         slot = reservation.z + (work.y - reservation.x);
         CullResolvedSlot(slot, work.x, visibleEntry, deferredEntry, rasterKind);
     }
+    ApplyVertexRefinePhase1(visibleEntry, deferredEntry, rasterKind, gtid.x); // グループの全スレッド(分岐の外)
     // 担当(平らな判定と同じ規則): 2 区画に詰める構成だけ分類どおり、それ以外は全部 HW。
     const bool visible = visibleEntry.y != kEmptyMeshlet;
     const bool sw = visible && gMeshletCull.partitionByRasterClass != 0 && rasterKind == kCompactKindSw;
@@ -1735,6 +2284,11 @@ void CsDeferredCullList(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
         const uint3 reservation = visibleInstances.Load3(entry.x * 16);
         slot = reservation.z + (entry.y - reservation.x);
         revived = RecheckDeferredEntry(entry);
+    }
+    // 復活した物を頂点の矩形で判定し直す(今フレームの変換。グループの全スレッド)。
+    if (IsOccludedByVertexRefineGroup(revived, entry, false, gtid.x))
+    {
+        revived = false;
     }
     if (revived)
     {

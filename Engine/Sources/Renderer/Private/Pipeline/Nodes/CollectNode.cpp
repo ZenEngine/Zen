@@ -226,6 +226,8 @@ namespace zen
 		{
 			meshletShadowContext.cullPass = meshletCullPass;
 			meshletShadowContext.shadowPass = meshletShadowPass;
+			meshletShadowPass->SetSwWavePack(GCVarShadowMeshletSwRasterWavePack.Get() != 0); // Docs/Design/RenderPipeline.md §2-1-l
+			meshletShadowPass->SetSwScanline(GCVarShadowMeshletSwRasterScanline.Get() != 0);
 			meshletShadowContext.scene = meshletScene;
 			meshletShadowContext.lodPixelThreshold = GCVarShadowMeshletLodError.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;

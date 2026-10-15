@@ -41,6 +41,106 @@ public bool IsTopLeftEdge(int2 a, int2 b)
     return (a.y == b.y && b.x < a.x) || (b.y > a.y);
 }
 
+// ---- スキャンライン版(r.VisBuffer.SwRaster.Scanline / r.Shadow.Meshlet.SwRaster.Scanline。Docs/Design/RenderPipeline.md §2-1-l) ----
+// 包む矩形の全画素を辺関数で判定する代わりに、行ごとに 3 辺の不等式から x の区間を解いて区間の画素だけを書く
+// (手法の出典: Karis 2021 "A Deep Dive into Nanite Virtualized Geometry" の SW ラスタのスキャンライン版)。
+// 区間は割り算の見積もりを**同じ辺関数の整数の値で 1 段だけ補正**して求めるので、区間の画素の集合は矩形版の判定
+// (EdgeFixed + top-left のバイアス)とちょうど同じ = 共有辺の画素はちょうど一方の三角形に入る(継ぎ目の扱いは矩形版と同じ規則で決まる)。
+// 浮動小数の交点をそのまま使う形(Nanite・Kenzel ら 2018 "A High-Performance Software Graphics Pipeline Architecture for the GPU" 5 章は
+// 共有辺で同じ演算列にそろえて交点を一致させる)は、ここでは補正が交点の丸めを消すので要らない。
+// 区画の値は int32: 矩形の辺が kScanlineMaxSpanFp 未満なら、矩形の中の画素中心での辺関数は |Δ| < 2^14 の積の差 < 2^29 に収まる。
+// それより大きい三角形(ハイブリッドの SW 担当ではまず無い)は矩形版で描く。
+public static const int kScanlineMaxSpanFp = 16384; // 64 画素(24.8)
+
+// EdgeFixed の int32 版(|b - a|・|p - a| が kScanlineMaxSpanFp 未満のときだけ。値は EdgeFixed と同じ)。
+public int EdgeFixed32(int2 a, int2 b, int2 p)
+{
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// 三角形の 3 辺(e0 = v1→v2、e1 = v2→v0、e2 = v0→v1。矩形版と同じ番号)の、矩形の左上の画素中心からの辺関数と増分。
+public struct ScanlineEdges
+{
+    public int3 rowStart; // 今の行の左端(bbMin.x)の画素中心での辺関数
+    public int3 stepX;    // 右へ 1 画素の増分 = -(b.y - a.y)·256
+    public int3 stepY;    // 下へ 1 画素の増分 = (b.x - a.x)·256
+    public int3 bias;     // top-left 規則のバイアス(top / left の辺 = 0、他 = 1。条件は e + bias <= 0)
+    public float3 invStepX; // 1 / stepX(区間の見積もりだけに使う。stepX = 0 の辺は使わない)
+};
+
+// 前面の向きにそろえた三角形(符号付き面積 < 0)から行の走査の準備をする。bbMin = 矩形版と同じ画素の矩形の左上。
+public ScanlineEdges SetupScanlineEdges(ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2, int2 bbMin)
+{
+    const int2 p = bbMin * 256 + 128;
+    ScanlineEdges s;
+    s.rowStart = int3(EdgeFixed32(v1.fp, v2.fp, p), EdgeFixed32(v2.fp, v0.fp, p), EdgeFixed32(v0.fp, v1.fp, p));
+    s.stepX = int3(v1.fp.y - v2.fp.y, v2.fp.y - v0.fp.y, v0.fp.y - v1.fp.y) * 256;
+    s.stepY = int3(v2.fp.x - v1.fp.x, v0.fp.x - v2.fp.x, v1.fp.x - v0.fp.x) * 256;
+    s.bias = int3(IsTopLeftEdge(v1.fp, v2.fp) ? 0 : 1, IsTopLeftEdge(v2.fp, v0.fp) ? 0 : 1, IsTopLeftEdge(v0.fp, v1.fp) ? 0 : 1);
+    s.invStepX = float3(1.0, 1.0, 1.0) / float3(s.stepX);
+    return s;
+}
+
+// 辺 1 本の区間の端: stepX·k <= c を満たす k の範囲を [0, width - 1] の中で返す(x = bbMin.x + k)。
+// 見積もり c / stepX の誤差は |k| <= 64 の範囲で 2^-15 未満(c は float への変換、1/stepX は除算で各々相対 2^-23 程度)=
+// floor / ceil が外れても高々 1 なので、整数の積で 1 段だけ補正すれば正確な値になる(範囲の外の値は端へ寄せてから補正する)。
+// stepX > 0: 条件を満たす最大の k(無ければ -1)。
+public int ScanlineEdgeUpper(int c, int stepX, float invStepX, int width)
+{
+    int k = int(clamp(floor(float(c) * invStepX), -1.0, float(width - 1)));
+    if (k >= 0 && stepX * k > c)
+    {
+        k -= 1; // 見積もりが 1 大きい
+    }
+    else if (k < width - 1 && stepX * (k + 1) <= c)
+    {
+        k += 1; // 見積もりが 1 小さい
+    }
+    return k;
+}
+
+// stepX < 0: 条件を満たす最小の k(無ければ width)。
+public int ScanlineEdgeLower(int c, int stepX, float invStepX, int width)
+{
+    int k = int(clamp(ceil(float(c) * invStepX), 0.0, float(width)));
+    if (k > 0 && stepX * (k - 1) <= c)
+    {
+        k -= 1; // 見積もりが 1 大きい
+    }
+    else if (k < width && stepX * k > c)
+    {
+        k += 1; // 見積もりが 1 小さい
+    }
+    return k;
+}
+
+// 今の行(s.rowStart)の被覆の区間 [lo, hi](bbMin.x からのずれ。lo > hi は空)。width = 矩形の幅(画素)。
+// 区間の画素 = 矩形版で「3 辺とも e + bias <= 0」の画素(辺関数は x に 1 次なので、各辺の条件は半直線 = 3 本の共通部分は区間)。
+public int2 ScanlineRowSpan(ScanlineEdges s, int width)
+{
+    int lo = 0;
+    int hi = width - 1;
+    [unroll]
+    for (uint i = 0; i < 3; ++i)
+    {
+        const int c = -(s.rowStart[i] + s.bias[i]);
+        const int stepX = s.stepX[i];
+        if (stepX > 0)
+        {
+            hi = min(hi, ScanlineEdgeUpper(c, stepX, s.invStepX[i], width));
+        }
+        else if (stepX < 0)
+        {
+            lo = max(lo, ScanlineEdgeLower(c, stepX, s.invStepX[i], width));
+        }
+        else if (c < 0)
+        {
+            hi = -1; // 水平な辺の外側の行
+        }
+    }
+    return int2(lo, hi);
+}
+
 // clip 空間頂点を透視除算 → ガードバンドへクランプ → 24.8 固定小数点へスナップ。
 // near クリップ後は w>=near>0 が保証されるので除算は安全。丸めは **round() = round-to-nearest-even**
 // (D3D 仕様の HW ラスタ固定小数点変換と同一。GDC2026 Anvil 実測: floor(+0.5)→round() 化で SW/HW

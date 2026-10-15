@@ -261,6 +261,13 @@ namespace zen
 		[[nodiscard]] const MeshletInstanceGpu& InstanceRecordAt(const uint32_t slot) const { return _instances.At(slot); }
 		/** メッシュレコードの CPU ミラー(GPU と Flush 済みなら一致。テスト・デバッグ用)。 */
 		[[nodiscard]] const MeshletMeshGpu& MeshRecord(const uint32_t index) const { return _meshes.At(index); }
+		/** 共有のメッシュレコードのメッシュ(専用の記録・空き・範囲外は null。stats.Meshlet の可視リストの書き出し用)。 */
+		[[nodiscard]] const StaticMeshRenderResource* MeshRecordResource(const uint32_t index) const
+		{
+			return index < _meshEntries.size() && _meshEntries[index].refCount > 0 ? _meshEntries[index].mesh : nullptr;
+		}
+		/** メッシュレコードの表の high water(空きを含む)。 */
+		[[nodiscard]] uint32_t MeshRecordCount() const noexcept { return static_cast<uint32_t>(_meshEntries.size()); }
 		/** 表の生存数(0 番の空きを除く。テスト・統計用)。 */
 		[[nodiscard]] uint32_t LiveMeshRecordCount() const noexcept { return _liveMeshRecords; }
 		/** 前フレーム transform 配列(80B/instance)。occlusion カリングの前フレーム空間判定用。 */

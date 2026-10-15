@@ -102,8 +102,8 @@ CPU・製品(`StaticMeshVertexAttributes` 12B)と GPU(8B)で形が違う。UV0 �
   色 / UV1 が違う位置を `meshopt_SimplifyVertex_Protect` で全段固定していた): 継ぎ目は `meshopt_SimplifyPermissive` でまたいで潰せる。
   またいで潰すときは、またいだ分の色 / UV1 の飛び(重み付き)が縮約の費用と段の誤差に入る(meshoptimizer の返り値。辺の長さで頭打ち)。
   **境界線のずれを段の誤差の下限に入れる経路(D2')は opt-in の実験経路(既定 Off)**(2026-10-13 に cook の既定から外した。
-  `MeshletBoundaryPricing.md` §9.7): `MeshletBuildOptions::discontinuityBound`。cook の既定(`MeshCookHostApi.cpp` の `kCookMeshletOptions`)は
-  `Off`。構造体の既定は `Full` のまま(cook ホストを通らない生成 = テスト・エディタのプレビュー・植生のランタイム生成)。外した理由: Venice c01 で
+  `MeshletBoundaryPricing.md` §9.7): `MeshletBuildOptions::discontinuityBound`。cook の既定(`MeshletBuildOptions` の構造体の既定 =
+  `MeshCookHostApi.cpp` の `kCookMeshletOptions`)は `Off`(cook ホストを通らない生成 = テスト・エディタのプレビュー・植生のランタイム生成も同じ。2026-10-13 に揃えた)。外した理由: Venice c01 で
   参照(LOD0)との差分画素を揃えて比べると、D2' を入れた cook は同じ画質に要る三角形(主ビュー・影)と GPU 時間が多かった(同 §9.6 / §9.7)。
   したがって cook の既定では、境界線の**形**のずれ(三角形の中で色 / UV1 が一定の塗り分けの線が動く・消える)は段の誤差に入らない
   (属性二次形式は同じ値の wedge への移動を 0 と数える = `MeshletBoundaryPricing.md` D2)。保証は幾何の誤差と属性の飛びの分だけで、

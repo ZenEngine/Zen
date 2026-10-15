@@ -459,7 +459,10 @@ namespace zen
 						data.compactedList[v] = builder.ReadWrite(io[v].compactedList, rhi::PipelineAccess::UavCompute); // 走査が端数を埋めた後の部分書き込み
 						if (io[v].compactedClass.IsValid())
 						{
-							data.compactedClass[v] = builder.Write(io[v].compactedClass, rhi::PipelineAccess::UavCompute);
+							// 相2 の追記は相1 の分類 [0, n1) を残したまま末尾へ書く = ReadWrite。
+							data.compactedClass[v] = io[v].append
+								? builder.ReadWrite(io[v].compactedClass, rhi::PipelineAccess::UavCompute)
+								: builder.Write(io[v].compactedClass, rhi::PipelineAccess::UavCompute);
 						}
 					}
 				},
@@ -548,6 +551,9 @@ namespace zen
 		_deferredCullPipeline = makeComputePipeline("CsDeferredCull", u8"MeshletDeferredCull");
 		_compactScanPipeline = makeComputePipeline("CsMeshletCompactScan", u8"MeshletCompactScan");
 		_compactScatterPipeline = makeComputePipeline("CsMeshletCompactScatter", u8"MeshletCompactScatter");
+		_classifyMarkPipeline = makeComputePipeline("CsOcclusionClassifyMark", u8"OcclusionClassifyMark");
+		_classifyHistoPipeline = makeComputePipeline("CsOcclusionClassifyHisto", u8"OcclusionClassifyHisto");
+		_classifyInstancesPipeline = makeComputePipeline("CsOcclusionClassifyInstances", u8"OcclusionClassifyInstances");
 	}
 
 	MeshletCullPass::~MeshletCullPass()
@@ -647,9 +653,18 @@ namespace zen
 		// debug: per-slot occluded フラグ(occlusionDebug 時のみ書き込む。可視化用)。
 		outputs.occludedFlags = graph.CreateBuffer(u8"MeshletOccludedFlags",
 			MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
-		// debug: occlusion 判定の集計(固定 256B。occlusionDebug 時のみ。CPU が readback してログ)。
+		// debug: occlusion 判定の集計(固定 4 KiB。occlusionDebug 時のみ。CPU が readback してログ。256B 以降は診断の分類の度数)。
 		outputs.occlusionProbe = graph.CreateBuffer(u8"MeshletOcclusionProbe",
-			MakeRawBufferDesc(256, kUavSrv | rhi::BufferUsage::CopySrc));
+			MakeRawBufferDesc(kMeshletOcclusionProbeBytes, kUavSrv | rhi::BufferUsage::CopySrc));
+		// 診断(r.VisBuffer.OcclusionDebug 2): スロットの分類 uint2 とインスタンスの OR(MeshletCookQuality.md §31)。
+		const bool occlusionClassify{ view.occlusionClassify && view.occlusionDebug && view.occlusionEnabled && view.hzb.IsValid() };
+		if (occlusionClassify)
+		{
+			outputs.occlusionClass = graph.CreateBuffer(u8"MeshletOcclusionClass",
+				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kUavSrv));
+			outputs.occlusionInstanceFlags = graph.CreateBuffer(u8"MeshletOcclusionInstanceFlags",
+				MakeRawBufferDesc(static_cast<uint64_t>((std::max)(scene.InstanceCount(), 1u)) * 4, kUavSrv));
+		}
 		// 二相 render-once: 相1 で occluded だったクラスタの退避先(相2 が hzb1 再判定する)。
 		const bool twoPhaseDeferred{ view.twoPhaseDeferred && view.occlusionEnabled && view.hzb.IsValid() };
 		if (twoPhaseDeferred && !hierarchy) // 木の経路の退避は密の一覧(AddHierarchyTraversal が作る)
@@ -765,6 +780,11 @@ namespace zen
 		// debug 可視化: occlusion が有効かつ debug 指定のときだけ「カリングせず判定を記録」する。
 		const bool occlusionDebug{ occlusion && view.occlusionDebug };
 		base.occlusionDebug = occlusionDebug ? 1u : 0u;
+		base.occlusionClassify = occlusionClassify ? 1u : 0u;
+		base.visBufferWidth = occlusionClassify ? view.classifyWidth : 0u;
+		base.visBufferHeight = occlusionClassify ? view.classifyHeight : 0u;
+		base.occlusionVertexRefine = (occlusion && view.occlusionVertexRefine) ? 1u : 0u; // 透視の主ビューだけ効く(シェーダが判定)
+		base.occlusionClusterBox = (occlusion && view.occlusionClusterBox) ? 1u : 0u; // 主ビュー(透視・正射影)だけ効く(シェーダが判定)
 		ApplyStreamingConstants(base, scene);
 		const MeshStreamingFeedback streamingFeedback{ view.streamingFeedback };
 		MeshStreamer* const streamer{ scene.Streamer() };
@@ -951,6 +971,8 @@ namespace zen
 			RGBufferWriteAccess deferredList{};
 			RGBufferWriteAccess occludedFlags{};
 			RGBufferWriteAccess occlusionProbe{};
+			RGBufferWriteAccess occlusionClass{};
+			RGBufferWriteAccess occlusionInstanceFlags{};
 		};
 		if (occlusionDebug)
 		{
@@ -966,6 +988,11 @@ namespace zen
 					{
 						data.occludedFlags = builder.Write(outputs.occludedFlags, rhi::PipelineAccess::UavCompute);
 						data.occlusionProbe = builder.Write(outputs.occlusionProbe, rhi::PipelineAccess::UavCompute);
+						if (occlusionClassify)
+						{
+							data.occlusionClass = builder.Write(outputs.occlusionClass, rhi::PipelineAccess::UavCompute);
+							data.occlusionInstanceFlags = builder.Write(outputs.occlusionInstanceFlags, rhi::PipelineAccess::UavCompute);
+						}
 					}
 				},
 				[device = &_device, pipeline = _visibleListClearPipeline, base](
@@ -977,6 +1004,11 @@ namespace zen
 					constants.deferredListUav = data.deferredList.IsValid() ? registry.GetUavIndex(data.deferredList) : 0u;
 					constants.occludedFlagsUav = data.occludedFlags.IsValid() ? registry.GetUavIndex(data.occludedFlags) : 0u;
 					constants.occlusionProbeUav = data.occlusionProbe.IsValid() ? registry.GetUavIndex(data.occlusionProbe) : 0u;
+					if (data.occlusionClass.IsValid())
+					{
+						constants.occlusionClassUav = registry.GetUavIndex(data.occlusionClass);
+						constants.occlusionInstanceFlagsUav = registry.GetUavIndex(data.occlusionInstanceFlags);
+					}
 					ctx.SetPipeline(pipeline);
 					UploadPassConstants(*device, ctx, constants);
 					DispatchTiled2D(ctx, (base.visibleMeshletCapacity + 63) / 64);
@@ -987,6 +1019,7 @@ namespace zen
 						constants.deferredEnabled = 0u;
 						constants.occludedFlagsUav = 0u;
 						constants.occlusionDebug = 0u;
+						constants.occlusionClassify = 0u;
 						UploadPassConstants(*device, ctx, constants);
 						DispatchTiled2D(ctx, (base.visibleMeshletCapacity + 63) / 64);
 					}
@@ -1087,6 +1120,7 @@ namespace zen
 			RGBufferWriteAccess blockSums{};     // ブロックの生存数(詰めの計数を兼ねる。詰める経路だけ)
 			RGBufferWriteAccess occludedFlags{};
 			RGBufferWriteAccess occlusionProbe{};
+			RGBufferWriteAccess occlusionClass{}; // 診断(OcclusionDebug 2)
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
 			RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload→読み edge)
@@ -1140,6 +1174,7 @@ namespace zen
 				{
 					data.occludedFlags = builder.ReadWrite(outputs.occludedFlags, rhi::PipelineAccess::UavCompute);
 					data.occlusionProbe = builder.ReadWrite(outputs.occlusionProbe, rhi::PipelineAccess::UavCompute);
+					if (occlusionClassify) { data.occlusionClass = builder.ReadWrite(outputs.occlusionClass, rhi::PipelineAccess::UavCompute); }
 				}
 			},
 			[device = &_device, pipeline = _meshletCullPipeline, base,
@@ -1167,6 +1202,8 @@ namespace zen
 				constants.hzbSrv = data.hzb.IsValid() ? registry.GetSrvIndex(data.hzb) : 0xFFFFFFFFu;
 				constants.occludedFlagsUav = data.occludedFlags.IsValid() ? registry.GetUavIndex(data.occludedFlags) : 0u;
 				constants.occlusionProbeUav = data.occlusionProbe.IsValid() ? registry.GetUavIndex(data.occlusionProbe) : 0u;
+				if (data.occlusionClass.IsValid()) { constants.occlusionClassUav = registry.GetUavIndex(data.occlusionClass); }
+				else { constants.occlusionClassify = 0u; }
 				if (data.cascadeFit.IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit); }
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
@@ -1954,6 +1991,8 @@ namespace zen
 		base.hzbMipCount = hzb1View.hzbMipCount;
 		base.occlusionMinHzbTexels = hzb1View.occlusionMinHzbTexels;
 		base.occlusionEnabled = 1u;
+		base.occlusionVertexRefine = hzb1View.occlusionVertexRefine ? 1u : 0u; // 相1 と同じ判定の段(透視の主ビューだけ効く)
+		base.occlusionClusterBox = hzb1View.occlusionClusterBox ? 1u : 0u; // 相1 と同じ判定の段(クラスタの箱)
 		base.occlusionOrtho = hzb1View.occlusionOrtho ? 1u : 0u; // シャドウ二相の相2 も ortho 判定
 		base.orthoLod = hzb1View.orthoLod ? 1u : 0u;             // 正射影メインビュー = reverse-Z 平行投影プローブ
 		base.cascadeFitSrv = 0xFFFFFFFFu; // 相2 は occlusion 判定のみ(平面/LOD 不使用。0 は有効 index なので明示)
@@ -2036,7 +2075,10 @@ namespace zen
 			RGBufferWriteAccess blockSums{}; // 読みだけだが UAV bind
 			RGBufferWriteAccess compactedList{};
 			RGBufferReadAccess counters{};
+			RGBufferWriteAccess compactedClass{}; // hybrid の二相だけ: 追記範囲の密な slotClass へ 0(HW)
 		};
+		// hybrid の二相(RenderPipeline.md §2-1-l): 復活は全部 HW 担当。密な slotClass の追記範囲へ 0 を書く([0, n1 + n2) で有効に揃える)。
+		const bool hybridAppend{ phase1.hwDispatchArgs.IsValid() && phase1.slotClass.IsValid() };
 		graph.AddComputePass<AppendScatterData>(u8"MeshletCompactScatter2",
 			[&](ComputePassBuilder& builder, AppendScatterData& data)
 			{
@@ -2045,6 +2087,10 @@ namespace zen
 				// 相1の密リスト([0,n1) 書き込み済み)の末尾への部分書き込み = ReadWrite。
 				data.compactedList = builder.ReadWrite(phase1.visibleList, rhi::PipelineAccess::UavCompute);
 				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvCompute);
+				if (hybridAppend)
+				{
+					data.compactedClass = builder.ReadWrite(phase1.slotClass, rhi::PipelineAccess::UavCompute); // 相1 の [0, n1) を残す
+				}
 			},
 			[device = &_device, pipeline = _compactScatterPipeline, base, numBlocks](
 				const RenderGraphRegistry& registry, const AppendScatterData& data, rhi::CommandContext& ctx)
@@ -2055,6 +2101,8 @@ namespace zen
 				constants.compactedListUav = registry.GetUavIndex(data.compactedList);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
 				constants.compactAppendMode = 1u;
+				constants.compactedClassUav = data.compactedClass.IsValid() ? registry.GetUavIndex(data.compactedClass) : 0u;
+				constants.swPixelThreshold = data.compactedClass.IsValid() ? 1.0f : 0.0f; // 分類を書く印(値は使わない)
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				DispatchTiled2D(ctx, numBlocks);
@@ -2099,6 +2147,8 @@ namespace zen
 		base.hzbMipCount = hzb1View.hzbMipCount;
 		base.occlusionMinHzbTexels = hzb1View.occlusionMinHzbTexels;
 		base.occlusionEnabled = 1u;
+		base.occlusionVertexRefine = hzb1View.occlusionVertexRefine ? 1u : 0u; // 相1 と同じ判定の段(透視の主ビューだけ効く)
+		base.occlusionClusterBox = hzb1View.occlusionClusterBox ? 1u : 0u; // 相1 と同じ判定の段(クラスタの箱)
 		base.occlusionOrtho = hzb1View.occlusionOrtho ? 1u : 0u;
 		base.orthoLod = hzb1View.orthoLod ? 1u : 0u;
 		base.cascadeFitSrv = 0xFFFFFFFFu;
@@ -2187,10 +2237,87 @@ namespace zen
 		io.meshDispatchArgs = outputs.meshDispatchArgs;
 		io.compactedList = phase1.visibleList;
 		io.append = true;
+		// hybrid の二相(RenderPipeline.md §2-1-l): 復活は全部 HW 担当(生存の一覧に SW の印が無い)。密な slotClass の追記範囲 [n1, n1 + n2) へ
+		// 0 を書き、「密な slotClass は [0, n1 + n2) で有効」に揃える(散布は swPixelThreshold > 0 のときだけ分類を書く = 値は印にだけ使う)。
+		const bool hybridAppend{ phase1.hwDispatchArgs.IsValid() && phase1.slotClass.IsValid() };
+		if (hybridAppend)
+		{
+			io.compactedClass = phase1.slotClass;
+		}
 		const Span<MeshletCullConstants> bitBases{ graph.AllocateFrameArray<MeshletCullConstants>(1) };
 		bitBases[0] = base;
 		bitBases[0].compactAppendMode = 1u;
+		bitBases[0].swPixelThreshold = hybridAppend ? 1.0f : 0.0f;
 		AddBitCompaction(_device, _bitBlockScanPipeline, _bitScanPipeline, _bitScatterPipeline, graph, Span<const MeshletCullConstants>{ bitBases.data(), 1 }, &io, 1, false);
 		return outputs;
+	}
+	void MeshletCullPass::AddOcclusionClassifyPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+		RGTextureHandle visBuffer, uint32_t width, uint32_t height)
+	{
+		if (!cull.occlusionClass.IsValid() || !cull.occlusionInstanceFlags.IsValid() || !cull.occlusionProbe.IsValid()
+			|| !visBuffer.IsValid() || cull.capacity == 0)
+		{
+			return;
+		}
+		MeshletCullConstants base{};
+		base.instanceCount = scene.InstanceCount();
+		base.visibleMeshletCapacity = cull.capacity;
+		base.visBufferWidth = width;
+		base.visBufferHeight = height;
+		base.occlusionClassify = 1u;
+
+		// 1/3: 画素を持つスロットに印(1 スレッド = 1 画素)。
+		struct MarkData
+		{
+			RGTextureSRV visBuffer{};
+			RGBufferWriteAccess occlusionClass{};
+		};
+		graph.AddComputePass<MarkData>(u8"OcclusionClassifyMark",
+			[&](ComputePassBuilder& builder, MarkData& data)
+			{
+				data.visBuffer = builder.Read(graph.CreateSRV(visBuffer));
+				data.occlusionClass = builder.ReadWrite(cull.occlusionClass, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, pipeline = _classifyMarkPipeline, base](
+				const RenderGraphRegistry& registry, const MarkData& data, rhi::CommandContext& ctx)
+			{
+				MeshletCullConstants constants{ base };
+				constants.visBufferSrv = registry.GetSrvIndex(data.visBuffer);
+				constants.occlusionClassUav = registry.GetUavIndex(data.occlusionClass);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch((base.visBufferWidth + 7) / 8, (base.visBufferHeight + 7) / 8, 1);
+			});
+
+		// 2/3: スロットの度数とインスタンスの OR(1 スレッド = 1 スロット)。3/3: インスタンスの度数(1 スレッド = 1 インスタンス)。
+		struct HistoData
+		{
+			RGBufferWriteAccess occlusionClass{};
+			RGBufferWriteAccess occlusionInstanceFlags{};
+			RGBufferWriteAccess occlusionProbe{};
+		};
+		graph.AddComputePass<HistoData>(u8"OcclusionClassifyHisto",
+			[&](ComputePassBuilder& builder, HistoData& data)
+			{
+				data.occlusionClass = builder.ReadWrite(cull.occlusionClass, rhi::PipelineAccess::UavCompute);
+				data.occlusionInstanceFlags = builder.ReadWrite(cull.occlusionInstanceFlags, rhi::PipelineAccess::UavCompute);
+				data.occlusionProbe = builder.ReadWrite(cull.occlusionProbe, rhi::PipelineAccess::UavCompute);
+			},
+			[device = &_device, histoPipeline = _classifyHistoPipeline, instancesPipeline = _classifyInstancesPipeline, base](
+				const RenderGraphRegistry& registry, const HistoData& data, rhi::CommandContext& ctx)
+			{
+				MeshletCullConstants constants{ base };
+				constants.occlusionClassUav = registry.GetUavIndex(data.occlusionClass);
+				constants.occlusionInstanceFlagsUav = registry.GetUavIndex(data.occlusionInstanceFlags);
+				constants.occlusionProbeUav = registry.GetUavIndex(data.occlusionProbe);
+				ctx.SetPipeline(histoPipeline);
+				UploadPassConstants(*device, ctx, constants);
+				DispatchTiled2D(ctx, (base.visibleMeshletCapacity + 63) / 64);
+				// 2/3 のインスタンスの OR を 3/3 が読む(同じ UAV の書き → 読み)。
+				ctx.Barrier(rhi::PipelineAccess::UavCompute, rhi::PipelineAccess::UavCompute);
+				ctx.SetPipeline(instancesPipeline);
+				UploadPassConstants(*device, ctx, constants);
+				DispatchTiled2D(ctx, (base.instanceCount + 63) / 64);
+			});
 	}
 }

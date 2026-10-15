@@ -50,26 +50,13 @@ namespace
 	}
 
 	// cook のメッシュレット設定(StaticMesh / SkinnedMesh の全メッシュ共通。集合体かどうかだけ呼び出しごと)。
-	// **cook の変種の切り替え口はここ 1 か所**(MeshletCookQuality.md §13.3 の実験・MeshletBoundaryPricing.md §9): 値を書き換えて
+	// **cook の既定 = RenderMesh.h の MeshletBuildOptions の構造体の既定**(既定値の出どころは構造体の 1 か所。2026-10-13 の V3 =
+	// MeshletBoundaryPricing.md §9.7: 不連続線のずれを段の誤差の下限に入れない・属性の重みに辺長の係数を掛けない・重み 法線 0.5 / UV0 0.25 /
+	// 色 0.5 / UV1 0.25・ErrorClamped なし。同じ画質になる主ビューの T は 0.8 = r.VisBuffer.LodPixelError の既定。PipelineCommon.cpp)。
+	// **cook の変種の実験はここに上書きを書く**(MeshletCookQuality.md §13.3・MeshletBoundaryPricing.md §9。例 `.discontinuityBound = ...`):
 	// MeshCookHost_Win64.vcxproj を Profile で再ビルドすれば、cook ツールのソース閉包スタンプが変わり、次の cook で全メッシュが cook し直しになる。
-	// RenderMesh.h の MeshletBuildOptions の既定値は変えない(全モジュールの再ビルドになり、エディタのプレビューやテストの前提も動くため)。
-	// 今の値 = cook の既定(2026-10-13 決定。MeshletBoundaryPricing.md §9.7): 不連続線のずれを段の誤差の下限に入れない(discontinuityBound = Off)+
-	// 属性の重みに辺長の係数を掛けない(scaleInvariantWeights = false。meshoptimizer 1.3 の属性誤差は既に局所の辺長に比例するので、係数を掛けると
-	// 辺長の 2 乗になる = MeshletCookQuality.md §13.5)。重みは段階 1 と同じ 法線 0.5 / UV0 0.25 / 色 0.5 / UV1 0.25、ErrorClamped なし。
-	// Venice c01 で参照との差分画素を揃えた比較で、三角形(主ビュー −1%・影 −14%)と GPU 壁時計が段階 1 の前の cook より少ない。
-	// 同じ画質になる主ビューの T は 0.8(r.VisBuffer.LodPixelError の既定。PipelineCommon.cpp)。
-	constexpr zen::MeshletBuildOptions kCookMeshletOptions{
-		.sloppyFallback = true,
-		.quadricSimplify = false,
-		.scaleInvariantWeights = false,
-		.normalAttributeWeight = 0.5f,
-		.uv0AttributeWeight = 0.25f,
-		.colorAttributeWeight = 0.5f,
-		.uv1AttributeWeight = 0.25f,
-		.discontinuityBound = zen::MeshletDiscontinuityBound::Off,
-		.simplifyErrorClamped = false,
-		.clusterPartitioning = zen::MeshletClusterPartitioning::Default,
-	};
+	// 既定そのものを変えるなら構造体の既定を変える(エディタのプレビュー・植生のランタイム生成・テストも同じ既定になる)。
+	constexpr zen::MeshletBuildOptions kCookMeshletOptions{};
 
 	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const bool aggregateGeometry)
 	{
@@ -257,7 +244,7 @@ extern "C"
 		mesh.base.defaultMaterials = DecodeGuids(materialGuids, materialCount);
 		mesh.skeletonGuid = skeleton;
 
-		zen::BuildMeshlets(mesh.base, CookMeshletOptions(false));
+		zen::BuildSkinnedMeshlets(mesh, CookMeshletOptions(false)); // 頂点を動かす簡約は使わない(ウェイトの並列配列)
 
 		// 離散 LOD(bulk[1..] = GeometryLod1..。SkinnedMeshLod.md)。LOD も同じ remap+meshlet 生成を通す
 		// (slot は LOD0 と同じ imported 空間で焼かれている=同一 slotMap が正)。
@@ -276,7 +263,7 @@ extern "C"
 			{
 				return 6;
 			}
-			zen::BuildMeshlets(lod.base, CookMeshletOptions(false));
+			zen::BuildSkinnedMeshlets(lod, CookMeshletOptions(false));
 		}
 
 		zen::Guid guid{ zen::Guid::Generate() };

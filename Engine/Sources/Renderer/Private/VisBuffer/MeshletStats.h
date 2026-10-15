@@ -5,6 +5,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <array>
 #include <cstdint>
+#include <string>
 
 namespace zen
 {
@@ -34,8 +35,8 @@ namespace zen
 			Count,
 		};
 		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)、
-		// [10] 根のクラスタ / [11] 根の三角形(MeshletStats.slang)。
-		static constexpr uint32_t kValuesPerSlot{ 12 };
+		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方(MeshletStats.slang)。
+		static constexpr uint32_t kValuesPerSlot{ 23 };
 
 		MeshletStats(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~MeshletStats();
@@ -74,5 +75,17 @@ namespace zen
 		uint32_t _liveBucketCount{ 0 };
 		uint32_t _maskedBucketCount{ 0 };
 		bool _hasTwoSidedBuckets{ false };
+
+		// 可視リストの書き出し(stats.Meshlet.DumpVisible = 書き出し先のパス。空 = しない。MeshletCookQuality.md §17)。
+		// ログを出したフレームの次のフレームで主ビューの相 1 / 相 2 の可視クラスタ {インスタンス, クラスタ} を専用の readback へ写し、
+		// MaxFramesInFlight フレーム後に、写したときのインスタンスとメッシュレコードの控えと一緒にテキストへ書く(上書き)。
+		void WriteVisibleDump();
+		bool _dumpRequested{ false };
+		uint64_t _dumpFrame{ 0 };      // 写したフレーム + 1(0 = 書き出し待ちなし)
+		uint32_t _dumpSlotMask{ 0 };   // 写したスロット(MainPhase1 / MainPhase2)
+		std::array<rhi::BufferHandle, 2> _dumpReadback{};
+		std::array<uint64_t, 2> _dumpReadbackBytes{};
+		std::array<uint32_t, 2> _dumpCapacity{};
+		std::string _dumpSnapshot{};   // 写したときのインスタンス / メッシュレコードの控え(テキスト)
 	};
 }

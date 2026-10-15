@@ -43,6 +43,9 @@ namespace zen
 	*/
 	ZNRENDERER_API void DispatchTiled2D(rhi::CommandContext& ctx, uint32_t groupCount);
 
+	/** 遮蔽の判定の集計バッファ(occlusionDebug)の大きさ。先頭 256 B = 集計、以降 = 診断の分類の度数(MeshletCull.slang の kCls*Base)。 */
+	inline constexpr uint32_t kMeshletOcclusionProbeBytes{ 4096 };
+
 	/** カリングのビューパラメータ(フラスタム平面はワールド空間・法線内向き)。 */
 	struct MeshletCullViewParams final
 	{
@@ -62,6 +65,16 @@ namespace zen
 		// この mip で HZB がこの値未満なら occlusion スキップ(保守化)。1 = 常に判定(メインビューの既定。
 		// r.VisBuffer.Occlusion.MinHzbTexels)。シャドウは r.Shadow.Meshlet.Occlusion.MinHzbTexels(既定 32)。
 		uint32_t occlusionMinHzbTexels{ 1 };
+		// 球で隠れていないクラスタを頂点の矩形で判定し直す(r.VisBuffer.Occlusion.VertexRefine。透視の主ビューだけ効く。
+		// 相 2(AddDeferredCullPass の hzb1View)にも同じ値を渡すこと。MeshletCookQuality.md §31)。
+		bool occlusionVertexRefine{ false };
+		// 球で隠れていないクラスタを cook のクラスタの箱(8 隅)で判定し直す(r.VisBuffer.Occlusion.ClusterBox。主ビューの透視・正射影だけ効く。
+		// 相 2 にも同じ値を渡すこと。RenderPipeline.md §2-1-h)。
+		bool occlusionClusterBox{ false };
+		// 診断(r.VisBuffer.OcclusionDebug 2。occlusionDebug のときだけ): 代わりの判定の分類をスロットごとに書く(AddOcclusionClassifyPasses が集計)。
+		bool occlusionClassify{ false };
+		uint32_t classifyWidth{ 0 };  // 診断: 画面の大きさ(画素中心を含まない矩形の判定)
+		uint32_t classifyHeight{ 0 };
 		// クラスタ LOD DAG cut を使うか(切り分け用)。false = v3 でも従来 LOD 選択(LOD0)へ落ちる。
 		bool clusterLodEnabled{ true };
 		// 二相 render-once(Phase B): true で相1が occluded クラスタを deferredList へ退避(相2 の候補)。
@@ -133,7 +146,9 @@ namespace zen
 		RGBufferHandle meshDispatchArgs{}; // D3D12_DISPATCH_MESH_ARGUMENTS 1 個(グループ数 = 詰め後は生存クラスタ数)
 		RGBufferHandle visibleInstances{}; // インスタンス index 直引きテーブル uint4 {lodOffset, lodCount(0=不可視), baseOffset, 0}
 		RGBufferHandle occludedFlags{};    // debug: per-slot occluded フラグ(occlusionDebug 時のみ有効)
-		RGBufferHandle occlusionProbe{};   // debug: per-slot occlusion 判定ダンプ 32B(occlusionDebug 時のみ)
+		RGBufferHandle occlusionProbe{};   // debug: occlusion 判定の集計 4 KiB(occlusionDebug 時のみ。256B 以降は診断の分類の度数)
+		RGBufferHandle occlusionClass{};   // 診断: スロットごとの分類 uint2(occlusionClassify 時のみ)
+		RGBufferHandle occlusionInstanceFlags{}; // 診断: インスタンスごとの OR uint(occlusionClassify 時のみ)
 		// 二相(Phase B render-once): 相1で occluded だったクラスタ(相2 で hzb1 再判定する候補)。
 		// deferred が有効(twoPhaseDeferred)なときだけ確保・書き込み。
 		// 従来の経路は疎(スロット = index・空きは meshletIndex = 0xFFFFFFFF)。木の経路(§8)は密(件数 = hierarchyCounters[byte12])。
@@ -218,6 +233,13 @@ namespace zen
 			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1,
 			const MeshletCullViewParams& hzb1View);
 
+		/**
+		* 診断(r.VisBuffer.OcclusionDebug 2。MeshletCookQuality.md §31): 遮蔽なしで描いた VisBuffer の画素を持つスロットに印を付け、
+		* スロットの分類(数・三角形)とインスタンスの OR の度数を cull.occlusionProbe へ足す。cull.occlusionClass が無効なら何もしない。
+		*/
+		void AddOcclusionClassifyPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+			RGTextureHandle visBuffer, uint32_t width, uint32_t height);
+
 	private:
 		/** 相 1 が木の経路(deferredListIsCompact)のときの相 2(退避の一覧の再判定 + bit の詰めの追記)。 */
 		[[nodiscard]] MeshletDeferredCullOutputs AddDeferredCullListPasses(
@@ -244,5 +266,8 @@ namespace zen
 		// scatter(密リストへ順序保存で詰め)。単相・非 debug のときだけ使う。
 		rhi::PipelineHandle _compactScanPipeline{};
 		rhi::PipelineHandle _compactScatterPipeline{};
+		rhi::PipelineHandle _classifyMarkPipeline{};
+		rhi::PipelineHandle _classifyHistoPipeline{};
+		rhi::PipelineHandle _classifyInstancesPipeline{};
 	};
 }

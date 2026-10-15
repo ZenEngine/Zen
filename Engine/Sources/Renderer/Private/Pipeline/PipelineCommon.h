@@ -43,6 +43,8 @@ namespace zen
 	extern CVarInt GCVarMeshletHierarchyCull;
 	extern CVarInt GCVarShadowMeshletUnorderedSlots;
 	extern CVarInt GCVarShadowMeshletSwRaster;
+	extern CVarInt GCVarShadowMeshletSwRasterWavePack;
+	extern CVarInt GCVarShadowMeshletSwRasterScanline;
 	extern CVarFloat GCVarShadowMeshletSwPixelThreshold;
 	extern CVarFloat GCVarShadowMeshletMinContribution;
 	extern CVarInt GCVarVisBuffer;
@@ -54,6 +56,8 @@ namespace zen
 	extern CVarInt GCVarShadowMeshletOcclusionMinTexels;
 	extern CVarInt GCVarVisBufferClusterLod;
 	extern CVarInt GCVarVisBufferSwRaster;
+	extern CVarInt GCVarVisBufferSwRasterWavePack;
+	extern CVarInt GCVarVisBufferSwRasterScanline;
 	extern CVarFloat GCVarVisBufferSwPixelThreshold;
 	extern CVarInt GCVarBloom;
 	extern CVarInt GCVarBloomAsync;

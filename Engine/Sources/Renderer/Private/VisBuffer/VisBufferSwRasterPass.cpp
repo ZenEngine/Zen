@@ -32,6 +32,8 @@ namespace zen
 		};
 		_clearPipeline = makeCompute("CsVisBufferSwClear", u8"VisBufferSwClear");
 		_rasterPipeline = makeCompute("CsVisBufferSwRaster", u8"VisBufferSwRaster");
+		_rasterPackedPipeline = makeCompute("CsVisBufferSwRasterPacked", u8"VisBufferSwRasterPacked");
+		_rasterScanlinePipeline = makeCompute("CsVisBufferSwRasterScanline", u8"VisBufferSwRasterScanline");
 
 		// materialize: フルスクリーン。PS が payload(R32_UINT)と SV_Depth(D32)を無条件に書く。
 		rhi::GraphicsPipelineDesc desc{};
@@ -186,9 +188,13 @@ namespace zen
 			RGBufferWriteAccess sw{};
 			RGBufferReadAccess dispatchArgs{};
 			RGBufferReadAccess counters{}; // SW 区画の先頭(2 区画に詰めたときだけ)
+			RGBufferWriteAccess testCounters{}; // 検証用(SetTestCountersForTests)
 		};
 		// hybrid でカリングが密リストを [HW 担当][SW 担当] に詰めていれば、SW 区画だけを起動する(位置 = counters[byte16] から)。
 		const bool swPartition{ useSlotClass && cull.swDispatchArgs.IsValid() };
+		// wave 詰め版は SW 区画だけを読む(区画 = [counters[byte16], counters[byte8]))。起動の引数はカリングが
+		// ceil(SW 担当 / kVisBufferSwPackClustersPerGroup) で書いている(SetWavePack と SwClustersPerGroup の対)。
+		const bool wavePack{ swPartition && _wavePack };
 		graph.AddComputePass<RasterData>(u8"VisBufferSwRaster",
 			[&](ComputePassBuilder& builder, RasterData& data)
 			{
@@ -198,8 +204,9 @@ namespace zen
 				data.dispatchArgs = builder.Read(swPartition ? cull.swDispatchArgs : cull.meshDispatchArgs,
 					rhi::PipelineAccess::IndirectArgs);
 				if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
+				if (_testCounters.IsValid()) { data.testCounters = builder.ReadWrite(_testCounters, rhi::PipelineAccess::UavCompute); }
 			},
-			[device = &_device, pipeline = _rasterPipeline, instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
+			[device = &_device, pipeline = wavePack ? _rasterPackedPipeline : (_scanline ? _rasterScanlinePipeline : _rasterPipeline), instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
 				width, height, viewProj, capacity = cull.capacity,
 				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u,
 				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
@@ -209,6 +216,7 @@ namespace zen
 			{
 				SwRasterConstants constants{};
 				constants.forceClipPath = forceClipPath;
+				constants.testCountersUav = data.testCounters.IsValid() ? registry.GetUavIndex(data.testCounters) : 0xFFFFFFFFu;
 				constants.viewProj = viewProj;
 				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
 				constants.instancesSrv = instancesSrv;

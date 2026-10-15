@@ -177,6 +177,11 @@
 `exact(clustersFull, clustersStreamed)` が失敗する(変化 0.241%。カーテンが消えていた当時の値)。通常の絵の `similar` はこの壊れ方を検出しない(0.092% < 0.1%)ので、
 検出はクラスタの色分けの `exact` が担う。
 
+撮り直しの不一致(2026-10-13): `clustersFull` が間欠的に INVALID(0.015〜0.317%)になった原因は、ビューモード 15 の左上のラベル
+(`DebugView.slang` の S2H。`LST` = 可視リストの先頭スロット、`SRV` / `POS` / `CLP` = そのクラスタの値)。可視リストは GPU の原子演算の順で
+詰まるので先頭スロットの中身が実行ごとに変わる(差分画像は文字の部分だけ)。クラスタの色そのものは一致していた。シナリオの共通 CVar に
+`r.DebugView.Label=0` を足した(§2 の「開発用の表示を消す」と同じ扱い)。
+
 ## 6c. glTF Feature Tests のシナリオ(`gltf-feature-tests.json`)
 
 設計 = `GltfFeatureTests.md`。シナリオは生成物(`Engine/Tools/RenderCheck/GltfFeatureTests/Import-GltfFeatureTests.ps1` が書く。手で編集しない)。
@@ -197,6 +202,19 @@ Sandbox は git 管理外なので、検証機ではまずスクリプトで作�
 検査と 2026-10-06 の実測: `differs(lit, farOff)` cam1 22.1% / cam2 51.0%(下限 10%)、`differs(lit, visualize)` 54.7% / 52.5%(下限 5%)。
 全撮影 `r.AA=0`: この地形レベルは TAA 有効だと同じフレームで 2 回撮っても全画面に ±1 LSB の差(0.2%)が散る(`r.Shadow.Far=0` でも再現 =
 遠景影とは無関係。`r.AA=0` で完全一致。地形ノードの非同期生成のタイミングが TAA 履歴に残る疑い・未確認)。影の検査にアンチエイリアスは要らない。
+
+**未解決(2026-10-13 調査)**: `r.AA=0` でも `cam1_lit` の撮り直しが間欠的に一致しない(INVALID。0.001%〜0.92%)。同じ条件を 8〜16 回撮ると画像は
+数個の決まった版に分かれる(版の間の差 = 空全体の ±1 の点 + 地形の遠端(2km)の 1 行で最大 24〜26/255、それ以外の地表は数画素〜数十画素の ±1)。
+版の出方は 1/16〜1/2 で実行ごとに変わる。切り分けの結果(Debug、PL_DistantShadows、撮影 1 条件ごとに 8〜16 回):
+- `r.Shadow=0` だけが常に一致(20/20)。`r.Shadow.Far=0` でも不一致(版の片方は `r.Shadow=0` の絵と完全に同じ)。
+- 効かなかった: `r.Shadow.SDSM=0` / `r.Shadow.SDSM.Gpu=0`(絵のハッシュ自体が変わらない)・`r.Shadow.Cache=0`・`r.Shadow.Meshlet=0`・
+  `r.Shadow.Meshlet.UnorderedSlots=0`・`r.VisBuffer=0`・async compute を全部切る・`r.Bloom=0`・`r.SkyLight=0`・`r.VolumetricClouds=0` /
+  `r.VolumetricFog=0`(このレベルでは絵が変わらない)・撮影フレームを 200 / 400 に・settle を 120 フレームに。
+- G-Buffer は一致: ビューモードの深度・法線・Unlit は 12/12 一致。SceneColorHdr(ビューモード 9)と AmbientSh(13)は割れる。
+- 空の画素は遅延ライティングを通らない(`DeferredLighting.slang` は深度 0 で G-Buffer の色を返す)のに、影の有無で空の値が変わる。
+  推定(未確認): 影を描くと増えるトランジェントの配置が変わり、空の LUT(SkyView / AerialPerspective はグラフのトランジェント)などが
+  別のリソースとメモリを共有したときの競合・未初期化の読み。次の手 = 2 つの版で PIX キャプチャを取り、SkyViewLut / AerialPerspectiveLut /
+  影の深度を比べる、または GPU-based validation 付きで回す。
 
 ## 6e. 影の受光面カリングの同値のシナリオ(`shadow-occlusion-equivalence.json`。2026-10-13)
 

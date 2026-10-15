@@ -298,11 +298,11 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
 - クラスタ・インスタンスの境界は量子化後の頂点(GPU が描く形)から作る(`MeshletRevision.md` A1)。
 - hybrid(`r.VisBuffer.SwRaster 2`)のカリングは、密リストを **[HW 担当][SW 担当] の 2 区画**に詰める(`MeshletRevision.md` B4-a)。
   HW ラスタは HW 担当の数だけ先頭から、SW ラスタは SW 担当の数だけ `counters[16]` の位置から起動する。区画の中は予約スロット順。
-  hybrid は HW だけ(既定)とほぼ互角の速さで、既定は HW のまま(hybrid は単相で、二相との両立は未実装)。
-- **二相**(`r.VisBuffer.Occlusion.TwoPhase`、既定 1。HW ラスタ = `r.VisBuffer.SwRaster 0` のときだけ):
+  既定は HW のまま。hybrid も二相に対応した(2026-10-15。§2-1-l「hybrid の二相」。相2 の復活は全部 HW)。
+- **二相**(`r.VisBuffer.Occlusion.TwoPhase`、既定 1。HW ラスタ = `r.VisBuffer.SwRaster 0` と hybrid(2)。全 SW(1)は単相):
   相1 = 前フレームの Hi-Z でカリングし、隠れたクラスタは退避 → 描く → 相1 の深度から今フレームの Hi-Z(`hzb1`)→
   相2 = 退避分を `hzb1` で判定し直して追記で描く。次フレームへ渡す Hi-Z は `hzb1`(相2 の復活分は次フレームの遮蔽物に入らない)。
-  SW / hybrid は単相で、動いて新たに見えたものが 1 フレーム遅れて出る。
+  全 SW は単相で、動いて新たに見えたものが 1 フレーム遅れて出る(hybrid は 2026-10-15 から二相 = 相1 の SW の合成後の深度から `hzb1`)。
 - **粗い mip の閾値**: 判定に使う mip の Hi-Z がこのテクセル数未満なら判定せず可視とする。
   - メインビュー `r.VisBuffer.Occlusion.MinHzbTexels`: **既定 1**(常に判定)。旧既定 32 は 2026-07-16 の過剰カリング(超横長の
     解像度で、粗い mip の判定に落ちた可視物が深度・次フレームの Hi-Z から欠けて消え続ける)の緩和策だった。その後 07-19 に Hi-Z を
@@ -315,6 +315,95 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     画面端)は合成シーンで再現できていない(Hi-Z を非 2 冪へ戻してもこのテストは落ちない)。
   - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(閾値 1 は未検証。シャドウのオクルージョンは 2026-10-13 に既定 2 =
     受光面の再投影になった = `ShadowReceiverReprojectionGpuFit.md` §7・§8。32 はその既定化の検証の前提のまま)。
+- **判定の矩形の 2 つの修正**(2026-10-14。メインビューだけ。**既定 1**(2026-10-14 ユーザー決定で 0 → 1)。`MeshletCookQuality.md` §28・§28.8):
+  - 値は粗さの閾値 `occlusionMinHzbTexels` の上位 2 bit で運ぶ(`kHzbProbeClampToScreen` = bit31 / `kHzbProbeExactSphere` = bit30。
+    下位 bit が閾値のまま。`MeshletCullMath.slang` の `FinishHzbProbeSetup` / `ComputeHzbProbe`)。影のビューは立てない。
+  - `r.VisBuffer.Occlusion.ClampToScreen 1`: 球の矩形が画面からはみ出すクラスタも、画面の中の部分の矩形で判定する(従来は reason 4 =
+    判定せず可視)。**二相のときだけ立てる**: 相1(前フレームの Hi-Z)で、前フレームの画面の外の部分が今フレームに見えていても、相1 で
+    落ちた物は相2 が今フレームの Hi-Z(画面の外 = 視錐台の外)で判定し直す。全部が画面の外なら従来どおり判定しない。
+  - `r.VisBuffer.Occlusion.ExactSphere 1`: 透視の球の画面の矩形を、球を包む立方体の 8 隅ではなく球の接線から厳密に求める
+    (`SphereNdcBounds`。x / w の極値 = 2 次方程式の根。行列の行は基底ベクトルとの mul で取る)。球が w > 0 の側に収まらないときは 8 隅へ戻る。
+    正射影のメインビュー(`orthoLod`)は `ComputeHzbProbeOrthoReverseZ` を通り、この bit を見ない(8 隅のまま。軸に沿った正射影では 8 隅の矩形 = 球の厳密な矩形)。
+    ClampToScreen は透視・正射影で共通の尾部(`FinishHzbProbeSetup`)で効く。影のビュー(`occlusionOrtho`)には立てない。
+  - Venice c01(AA 無し・T 1)で主ビューの三角形 3.88M → 2.80M(両方)、遮蔽なしとの画の差は既定と同じ。
+    テスト `MeshletCullMathCpuTest.ComputeHzbProbeExactSphereAndClampToScreen` と
+    `MeshletVisBufferTest.StaticCameraOcclusionWithScreenClampAndExactSphereConverges`(既存の収束テストを両方の bit で)、
+    `TwoPhaseRescuesScreenClampedClusterWhenCameraPans` / `...WhenOrthoCameraPans`(相2 の拾い直し。透視・正射影)、
+    `MeshletCullMathCpuTest.ComputeHzbProbeOrthoReverseZWithScreenClampAndExactSphereBits`。
+    既定化の前の確認(§28.8): c01 の動くカメラ 161 フレームで 0/0 と 1/1 の画が全フレーム一致(固定の時間刻み・AA 無し)、RenderChecks 通過。
+    未検証: 正射影ビューの実アセットでの撮影(ランタイムに正射影へ切り替えるコンソールの入口が無い。GPU テストの合成シーンだけ)、SW / hybrid(単相 = ClampToScreen は立たない)。
+- **判定の細かさと分類の診断**(2026-10-15。主ビューだけ。`MeshletCookQuality.md` §31):
+  - `r.VisBuffer.Occlusion.ProbeTexels N`(0〜63。**既定 4**。2026-10-15 にユーザー決定で 0 → 4。0 = 従来):
+    - 「矩形が 1 辺 N テクセル以内に収まる最も細かい mip」で判定し直す。値は `occlusionMinHzbTexels` の bit 24..29(`kHzbProbeSpanShift`。粗さの閾値は下位 24 bit)。
+    - `IsOccludedByHzb` は常に従来の mip で判定し、隠れなかった物だけを `IsOccludedByRefinement` が N の mip で判定し直す(相1・相2 とも)。細かい mip の範囲は粗い範囲の部分集合なので、結果は初めから N で判定したのと同じ。
+    - 透視と正射影の主ビューで効く。正射影は `ComputeHzbProbeOrthoReverseZ`(8 隅の矩形・隅の最大深度)で判定し直す。mip の選び方は投影によらない共通の尾部(`FinishHzbProbeRect` = UV の矩形の大きさで選ぶ)。
+      影のビュー(`occlusionOrtho`)は対象外: bit を立てるのは GBufferNode だけで、シェーダも `IsOccludedByHzb` で bit を外し、`IsOccludedByRefinement` は影では判定しない。
+    - N = 4 は Nanite の「4×4 以下になる最も細かい mip」(Karis 2021)に当たる。c01 で三角形 −8.2%・GPU −0.09 ms・画は不変。
+  - `r.VisBuffer.Occlusion.VertexRefine 1`:
+    - 判定のカーネルの最後で、球で隠れなかった生き残りを、頂点を投影した矩形と最も近い頂点の深度で判定し直す。グループの 64 スレッドを 8 スレッド × 8 クラスタに分けて頂点を分担し、groupshared で畳む(`IsOccludedByVertexRefineGroup`。グループの全スレッドが分岐の外で呼ぶ)。
+    - 相1 は退避へ移し(単相は落とす)、相2 は復活させない。スキン・風・インポスタと正射影・影は球のまま。
+    - 矩形は Hi-Z の mip 0 の 1 テクセル + 相対 1e-3 だけ外へ広げる(TAA のジッタ。Hi-Z の元の深度はジッタ付き、判定はジッタなし)。深度は相対 2^-10 手前へ広げる。
+    - c01 で三角形を ProbeTexels 4 と合わせて −21% にするが、頂点を読む費用(+0.3 ms)がラスタの得(−0.2 ms)を上回る。
+    - クラスタの AABB を cook で持つ形(Nanite と同じ)が次の候補(未実装)。
+    - **VertexRefine は opt-in のまま**(2026-10-15 ユーザー決定。三角形 −21% だがカリング +0.31 ms で GPU 赤字)。代案 = cook でクラスタの AABB を持つ方式は未決定。
+  - `r.VisBuffer.ConeCull 0`: 計測用。主ビューの法錐カリングを切る。
+  - `r.VisBuffer.OcclusionDebug 2`: 分類の診断。debug の経路で、遮蔽の判定まで来たクラスタごとに次を記録し、度数を `[OcclusionClass]` のログへ出す。
+    - 今の判定と代わりの判定(細かい mip・頂点の矩形・頂点の AABB・インスタンスの球 / AABB)の結果。
+    - 遮蔽なしの VisBuffer に画素を持つか。
+  - テスト:
+    - CPU: `MeshletCullMathCpuTest.ComputeHzbProbeTexelSpanBits` / `ComputeHzbProbeOrthoReverseZTexelSpanBits`(正射影) / `ComputeHzbProbeFromPointBoundsContainsPointsAndNearestDepth`。
+    - GPU: `MeshletVisBufferTest.StaticCameraOcclusionWithVertexRefineAndProbeTexelsConverges`(収束テストのシーンにオクルーダのすぐ後ろの隠れた小クアッドを足した) / `TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithVertexRefine`。
+    - GPU(既定 4 の確かめ): `StaticCameraOcclusionWithDefaultProbeTexelsConverges` / `OrthoStaticCameraOcclusionWithProbeTexelsConverges`(正射影。オクルーダの縁のすぐ内側の小クアッドが 4 で落ち、bit なしでは落ちない) /
+      `TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithProbeTexels` / `...WhenOrthoCameraPansWithProbeTexels`。
+- **クラスタの箱による遮蔽の判定**(`r.VisBuffer.Occlusion.ClusterBox`。2026-10-15 設計。opt-in・**既定 0**。結果は `MeshletCookQuality.md` §32):
+  - 狙い: 球が保守的で残るクラスタ(§31.2 の「球が保守的」「両方が要る」)を、頂点を読む VertexRefine ではなく、cook で持つクラスタの箱の 8 隅で落とす
+    (Karis 2021 の Nanite もクラスタの箱で遮蔽を判定する)。変えるのは**遮蔽の判定の境界だけ**。LOD 選択の球(誤差の投影)・視錐台・法錐・寄与は球のまま。
+  - **cook のデータ** `MeshletOcclusionBox`(8 B / クラスタ。クラスタ番号並列):
+    - 中身: 量子化後の頂点(GPU が描く位置。`FinalizeMeshletBoundsForQuantization` が球を作るのと同じ `drawn`)のローカル AABB を、そのクラスタの描画の球
+      (`StaticMeshMeshlet` の center c / radius r)の外接立方体 [c − r, c + r] を各軸 255 等分した格子へ**外向きに**丸めた u8 × 6。
+      word0 = minX | minY << 8 | minZ << 16 | maxX << 24、word1 = maxY | maxZ << 8(上位 16 bit は 0 = 予約)。
+    - 復号: `lo = c + r·(q·(2/255) − 1)`(cook と GPU で同じ式)。cook は復号した箱が全頂点を含むことを float の同じ式で確かめ、足りない軸は 1 段外へ。
+      端(q = 0 / 255)でも含めない(球の外に頂点がある)クラスタは minX > maxX の「箱なし」= 球だけで判定。GPU は演算の丸めの差(FMA の有無)の分として
+      r·2^-12 + max(|lo|, |hi|)·2^-18(軸ごと。原点から遠いローカル座標では 8 隅の変換 c0·x + c1·y + c2·z + c3 が大きな項の打ち消しになり、
+      ラスタの頂点の変換も独立に同じ大きさの丸めを受けるので、その数 ulp を局所の箱で先に覆う。Codex 実装レビューの指摘)だけ外へ広げる。
+      GPU は復号した lo / hi を**中心・半幅へ変換しない**(遠い座標の細い箱で丸めにより縮む = Codex 設計レビューの指摘)。8 隅は lo / hi の成分を選んで作る。
+    - 精度: 1 段 = 球の直径の 1/255。サイズ: 8 B / クラスタ(ヘッダ 32 B + カリング情報 48 B の 1 割。頂点・三角形を含むメッシュ全体での割合は §32 で実測)。
+    - 置き場所(凍結の 32 B ヘッダ・48 B のカリング情報・`MeshProduct` / `MeshStreamingRootLayout` のレイアウトは変えない = ProductVersion は変わらず、他の資産の再 cook は要らない):
+      - 非ページ化: 新しい bulk の行 `mesh_bulk::kMeshletBoxes`(15。`kCount` 16。描画グループ)。要素数 = メッシュレット数。行が無い(古い cook)= 箱なし。
+        数が合わない行は破損としてエラーを出し、箱なしで描く(メッシュのロードは失敗させない。階層の木と同じ扱い)。
+      - ページ化: 根ブロックのストリーミングヘッダの直後(N × 8 B を 16 B 境界へ)。cook がヘッダの flags の bit1(`kMeshStreamingHeaderFlagClusterBoxes`)を立て、
+        `clusterDataOffset = streamHeaderOffset + 16 + Align16(N × 8)`。古い cook は bit1 なし・従来の配置。ロード時の検証(`ValidateMeshStreamingRootLayout`)は
+        bit と区画の大きさの一致を確かめ、食い違いは破損(ロード失敗)。ストリーマが実行時にヘッダを書き直すときも bit1 を保つ。
+        根の予算はクラスタデータだけを数えるので、箱を足してもページ分けは変わらない(ページ本体はバイト一致)。
+      - GPU のメッシュレットバッファ: どちらも「カリング情報の直後の 16 B のストリーミングヘッダ」の**直後**に置き、ヘッダの bit1 で有無を示す
+        (非ページ化は `StaticMeshRenderResource` がヘッダ {0, 0, 0, bit1} と箱を書き、階層の木はその後ろへずらす。木の位置はメッシュレコードが持つ)。
+        シェーダは `cullInfoOffsetBytes + N·48 + 16 + m·8` で読む。メッシュレコード・インスタンスレコード・`MeshletGpuScene.slang` は変えない(マテリアルの再 cook は要らない)。
+  - **判定**(`MeshletCull.slang`。主ビューの透視と正射影。純関数は `MeshletCullMath.slang`):
+    - 球の判定(従来の mip → ProbeTexels の細かい mip)で隠れなかったクラスタだけ、箱を判定と同じ時刻の変換(相1 = 前フレームの変換と prevViewProj、
+      相2 = 今フレームの変換と今フレームの行列)で 8 隅を変換・投影し、矩形と最も近い深度を出す。隅は復号した lo / hi の成分の組(8 通り)をそれぞれ変換する。
+    - 正しさの根拠: アフィン変換(非一様スケール・せん断・鏡映を含む)は箱を平行六面体へ写し、その中の点の投影は隅の投影の凸包に入る(w > 0 の側で射影は凸性を保つ)。
+      reverse-Z の z/w(透視)・z(正射影)は w > 0 の側で 1 次分数 = 平行六面体の上の最大は隅。隅のどれかが w ≤ 1e-6 なら箱では判定しない(球の結果のまま)。
+    - 矩形と深度の余裕・尾部は VertexRefine と同じ `ComputeHzbProbeFromPointBounds`(Hi-Z の 1 テクセル + 相対 1e-3 の余裕 = TAA のジッタ、深度は相対 2^-10 手前)→
+      `FinishHzbProbeSetup`(ClampToScreen・ProbeTexels・粗さの閾値の bit がそのまま効く)。mip は ProbeTexels の細かい mip で 1 回だけ読む。
+    - 相1 で箱で隠れた物は、二相なら退避(相2 が今フレームの Hi-Z で球 → 箱の順に判定し直す)、単相は落とす。debug(`OcclusionDebug`)の経路では使わない。
+    - 対象外(球のまま): スキン(インスタンス球で代用している)・インポスタ・影のビュー(`occlusionOrtho`)。風の植生は箱の各辺を風の変位の上界
+      (`FoliageWindBoundsSlack`。球に足すのと同じローカルの量)だけ広げて使う。箱の無いメッシュ(古い cook・DAG なし)と箱なしのクラスタは球だけ。
+    - 球と箱の組み合わせは「どちらかで隠れれば隠れている」(どちらも幾何を包む)。矩形の共通部分で 1 回だけ判定する形は今回入れない。
+  - CVar `r.VisBuffer.Occlusion.ClusterBox`(0 / 1。既定 0)= 定数 `occlusionClusterBox`。GBufferNode が主ビューだけ立てる。
+  - 結果(Venice c01・T 0.95・AA 無し。`MeshletCookQuality.md` §32): 主ビューの三角形 −12.3%(既定 = ProbeTexels 4 に対して)、画は既定と一致、
+    GPU は差なし(カリング +0.04 ms・ラスタ −0.04 ms)。cook の増分は箱を持つメッシュの 0.21%(8 B / クラスタ)。
+  - 合否のテスト(Codex 設計レビューの指摘で明記。わざと壊して落ちることも確かめる):
+    - cook(CPU): 復号した箱が量子化後の全頂点を含み、格子 1 段より緩くない / 原点から遠い細い箱・半径 0・球の外の点(箱なし)/ cook の決定性 /
+      非ページ化の書き出し → 読み込みの一致・行の無い・空の行は箱なし / ページ化の番号の振り直し(箱[新] = 元の箱[元の番号])・ヘッダの bit1・ページ本体と箱なしの並びとの一致 /
+      並びと bit の食い違いの拒否 / ストリーマが実行時に書き直すヘッダでも bit1 が残る。
+    - 判定(CPU、Slang の純関数): 8 隅の矩形が箱の中の全点(頂点)の投影を含み、最も近い深度が全点の深度以上(reverse-Z)/ 非一様スケール・鏡映・せん断 /
+      正射影 / 隅が w ≤ 0 なら判定しない / 遠い座標の細い箱でも縮まない。
+    - GPU: 収束テスト(全フレームの深度が遮蔽なしとバイト一致)で、球では落ちず箱で落ちるクラスタがあり ClusterBox で生存が減る(空振りでない)/
+      カメラが動いたとき相2 が拾い直す / 箱の無いメッシュ(古い cook)は球だけで同じ結果。
+    - 実装したテスト: `MeshletOcclusionBoxTest.*`(cook・読み書き・15 行の古い形式・ページ化)、`MeshletCullMathCpuTest.ClusterBoxCornersContainVerticesAndNearestDepth` /
+      `ClusterBoxEdgeCases`、`MeshletVisBufferTest.StaticCameraOcclusionWithClusterBoxConverges`(透視・正射影・箱なしのメッシュ)/
+      `TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithClusterBox`、`MeshStreamerGpuTest.ClusterBoxFlagAndSectionSurviveRootUpload`、
+      計測用 `MeshletOcclusionBoxAudit.DISABLED_CookedBoxSizeAndCoverage`。
 
 ### 2-1-i. 影の面の扱い(2026-10-01)
 - **片面マテリアルは表面だけが影を落とす**(UE / Unity の既定・glTF の doubleSided = false と同じ)。両面マテリアル
@@ -359,6 +448,146 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
 - 焼き直しを飛ばしたフレームは import しない。結果は直前のキャプチャが `PublishForBindlessReads` で SRV へ公開した状態のまま読まれる。
 - テスト: `SkyLightUnitsTest.ProceduralSkyRecapturesOnlyWhenTheSkyInputsChange`(LUT だけ差し替えて SH が変わらない = 焼いていない、
   視線・解像度・水平位置・数 m の上下では焼かない、高度 28 m・太陽・媒質で焼く、同じフレームの 2 つ目のビューでは焼かない)。
+
+### 2-1-l. SW ラスタの wave 詰め(2026-10-15。opt-in・既定 Off)
+- **CVar**: `r.VisBuffer.SwRaster.WavePack`(主ビュー hybrid の SW ラスタ)/ `r.Shadow.Meshlet.SwRaster.WavePack`(影の SW ラスタ)。どちらも既定 0。
+  そもそも SW ラスタ自体が既定 Off(`r.VisBuffer.SwRaster 0` / `r.Shadow.Meshlet.SwRaster 0`)なので、既定の描画には効かない。
+- **問題**: 主ビューの `CsVisBufferSwRaster` は 1 グループ 128 スレッド = 1 クラスタ・1 スレッド 1 三角形。三角形が 128 より少ないクラスタでは
+  レーンが遊び、4 本の wave がそれぞれ同じ前処理(可視リスト → インスタンス → ヘッダ → スロット表)を繰り返す。影の `CsShadowSwRaster` は
+  32 レーンで 1 クラスタ(1 グループ 4 クラスタ)を回すので、遊ぶのは 32 の倍数に満たない最後の周回だけ。
+- **手法**(出典: Brian Karis "Variable sized work"(2026)の wave 内の仕事の再配分。コードは写していない): 1 グループ 64 スレッドで 4 クラスタ。
+  持ち主 = `thread % 16 == 0` のスレッド(クラスタ c = thread / 16。wave のレーンの並びに依らない = wave32 なら 1 wave に 2 クラスタ、wave64 なら 4、
+  wave16 なら 1)。持ち主だけが前処理をして仕事の数(頂点・三角形・影はタイルの印も)と小さい状態(ヘッダ・スロット・ラスタのフラグ)をレジスタに持ち、
+  インスタンスのレコード(資源の参照を含む)だけ groupshared へ置く。wave 内の包含プレフィックス和(`WavePrefixSum`)で仕事に通し番号を振り、
+  持ち主の包含和と状態はループの前に一度だけ `WaveReadLaneAt`(一様な lane)で全レーンへ配る。通し番号 item の持ち主は包含和との比較(高々 3 回)。
+  持ち主のレーンは `WaveActiveBallot` 1 回のビットから求める。頂点の変換結果はクラスタごとに groupshared(主ビューは {固定小数点の位置, z} 12B +
+  near より奥の 1 bit。near をまたぐ三角形は頂点の段と同じ関数で clip 位置を計算し直す)。
+- **一致**: ラスタ・投影・near クリップ・payload・タイルの印は旧版と同じ関数で、64bit 最大値 / 32bit 最小値 / OR のアトミックは順序に依らない
+  = VisBuffer・深度・影マップは旧版とバイト一致(下のテスト)。詰めた後は 1 つの wave に別クラスタの資源の index が混ざるので、
+  `MeshletData()` / `Vertices()`(nonuniform)を使う。起動の引数: 主ビューはカリングのビューの `swClustersPerGroup = 4`(GBufferNode が
+  `VisBufferSwRasterPass::SwClustersPerGroup()` をラスタの版と同じフレームで入れる)、影は旧版も 4 なので同じ。全 SW(`r.VisBuffer.SwRaster 1`)は常に旧版。
+- **踏んだ罠**(DXC の最適化と wave 演算): 「持ち主ならレーン + 1、でなければ 0」を `WaveActiveMax` で取ると、`&&`(Slang は短絡評価)や条件から
+  DXC が分岐を作り、wave 演算を分岐の両側へ複製した = 持ち主でないレーンは片側のレーンだけの結果(0)を受け取り、旧版と全く違う絵になった
+  (`dxc -dumpbin` で確認。バイト一致のテストで検出)。wave 演算の引数に分岐を生む条件を入れず、`WaveActiveBallot` 1 回にした。
+- **事前の計測**(Venice c01・AA 無し・既定の T と遮蔽・pool 512・起動時から固定の時間刻み。主ビュー hybrid + 影 SW。`[MeshletStatsSw]` = stats.Meshlet の
+  SW 担当の内訳): 主ビューの SW 担当 8,360 クラスタ / 847,550 三角形(平均 101.4。113〜128 三角形が 58%)。旧版のレーンの埋まり方は
+  三角形の段で 79%(128 レーン中)、仕事のある wave32 の中では 94%。頂点の段は 75%(平均 95.5 頂点)。影の SW 担当(カスケード 0〜3)は
+  950 / 2,480 / 6,546 / 6,987 クラスタで、32 レーン単位の埋まり方は 94〜96%。GPU(rendergraph.dump × 10 の中央値): `VisBufferSwRaster` 0.130 ms
+  (+ `VisBufferSwClear` 0.042 + `VisBufferSwMerge` 0.047)、`MeshletShadowSwRaster` 4 カスケード計 0.231 ms(+ クリア 0.048 + タイル一覧 0.035)。
+  GpuFrame(~11.0 ms)に対して主ビューの SW 一式 2.0%・影の SW 一式 2.8%。
+- **結果**(同条件の ABBA 4 往復 = 各構成 8 run。GpuFrame は二峰なので峰ごとの run の中央値。生データ `E:/Temp/tb/swp_abba/`):
+
+  | 構成 | GpuFrame 高い峰(n)| 低い峰(n)| SW ラスタのパス |
+  |---|---|---|---|
+  | A 既定(HW だけ・二相) | 11.036(7)| 10.159(1)| — |
+  | B 主ビュー hybrid・WavePack 0 | 11.081(7)| 9.925(1)| 0.130 ms |
+  | C 主ビュー hybrid・WavePack 1 | 11.147(8)| —(0)| 0.166 ms |
+  | D 影 SW・WavePack 0 | 11.152(7)| 10.075(1)| 0.231 ms(4 カスケード計)|
+  | E 影 SW・WavePack 1 | 11.291(7)| 10.191(1)| 0.337 ms |
+
+  wave 詰めは主ビュー +0.036 ms(+28%)・影 +0.106 ms(+46%)で**遅い**。最初の版(仕事ごとに二分探索 + 毎回のシャッフル、主ビューは clip 位置も
+  groupshared に置いて 1 グループ 16KB)は主ビュー 0.414 ms・影 0.364 ms だった(`E:/Temp/tb/swp_abba_v1/`)。状態の配布をループの外へ出し、
+  groupshared を 6KB に減らして縮めたが、旧版には届かない。→ **既定は変えない**(opt-in のまま残す)。
+- **遅い理由の見立て**(未検証の推定を含む): SW 担当の三角形の大半は画素中心を 1 つも含まず矩形の判定で終わる = 1 三角形の仕事がごく小さいので、
+  仕事の再配分の手間(持ち主の選択・groupshared のインスタンスのレコードの読み・nonuniform の資源の読み)がレーンの遊びの解消より大きい。
+  旧版はクラスタ = グループなので資源の参照・行列が一様(スカラー)で済み、頂点の段で 1 wave がまるごと遊んでもすぐ抜ける。
+  wave 内で仕事を詰める手法が効くのは、仕事 1 つが重く(画素の多い三角形など)、遊ぶレーンの割合が大きい場合と見ている。
+- **hybrid が HW だけより遅い理由の見立て**: 主因は **hybrid が単相の遮蔽になること**(二相は `r.VisBuffer.SwRaster 0` のときだけ)。
+  c01 の描画量(stats.Meshlet): A(HW・二相)= 33,728 クラスタ / 3.20M 三角形、B(hybrid・単相)= 42,400 / 4.07M(+26% / +27%)。
+  B の HW 担当は 34,040 / 3.22M = A の全量とほぼ同じで、B の SW 担当(8,360 / 0.85M)は二相なら遮蔽で落ちていた分にほぼ相当する。
+  そのため B の HW のラスタ(`VisBufferRaster`)は 1.165 ms で A(1.143 ms)より減らず、SW 側の 0.22 ms(ラスタ 0.130 + 64bit バッファの
+  全画面クリア 0.042 + 合成 0.047)がそのまま上乗せになる(GpuFrame は高い峰で +0.04 ms・範囲は重なる)。加えて、HW のメッシュシェーダにとって
+  投影半径 8px 未満のクラスタはもともと安い(推定。RTX 3070。`meshlet-revision-traps` の「全部 SW は HW と同等か遅い」と同じ向き)。
+  SW を得にする順は、(1) hybrid を二相に対応させる(SW を相 2 の追記にも使う)、(2) クリアと合成の固定費を減らす、(3) しきい値を下げて画素より
+  小さい三角形のクラスタだけを SW に回す、と見ている(いずれも未検証)。影は単相・二相の差が無い(カスケードの描画量は A と同じ)が、
+  HW のカスケード計が −0.25 ms 減るのに SW 一式が +0.31 ms(GpuFrame +0.12 ms。`ShadowSwRasterSpeedup.md` §4.1 の「得失ほぼ 0」と同じ)。
+- **c01 の実機での一致の確認**: 主ビュー B / C を Meshlet 表示(`viewport.viewmode 15` = payload のクラスタで色分け)で撮ると PNG がバイト一致。
+  通常表示と LightingOnly(30)は同じ構成の撮り直しでも 372〜19,106 画素が最大 8/255 以内で揺れる(固定の時間刻みでも決定的でない)ため、
+  B / C・D / E の差(同じく最大 8/255 以内)はこの揺れと区別できない = 影の一致は実機の画では示せていない(GPU テストで見ている)。
+- テスト: `MeshletVisBufferTest.SwRasterWavePackMatchesPerClusterKernel`(三角形 1・2・17・31・32・33・63・64・65・96・127・128 のクラスタを混ぜた
+  格子 ~520 個、鏡映・両面の裏、SW 担当 2.7 万 = 起動の 2D タイル化・最後のグループの端数。視錐台の 1 面を替えて画面に写る格子の一部を落とし、
+  埋める側のカリングの密リストではそれが SW 区画の後ろに残る。near クリップの経路を強制した版も。SW の画素 17 万・インスタンス 332)/
+  `SwRasterWavePackMatchesOnCookedAssets`(cook 済みの実メッシュ 96 個 × 6 距離・T 0.8・しきい値 8px。SW 担当 1,256 クラスタ)/
+  `MeshletVisBufferGbvTest.SwRasterWavePackNonUniformAndMatches`(GBV 付き・頂点 / メッシュレットのバッファが別の 2 メッシュを 1 グループに混ぜる)/
+  `ShadowSwRasterWavePackMatchesPerClusterKernel`(影マップのビット一致)/ `MeshletShadowSwRasterIgnoresStaleListTail`(両方の版)。
+- わざと壊して落ちること(Profile): 持ち主の取り違え(境界の比較を `>` に)・三角形の最後の半端な周回を描かない・SW 区画の後ろを読む
+  (区画の上限を外す / 分類の確認も外す)→ 主ビューのテストが落ちる。影の持ち主の取り違え・三角形の端数 → 影のテストが落ちる。
+  頂点の最後の半端な周回を変換しない故障は**落ちない**: 投影されなかった頂点は「near より奥」の印が立たず、その三角形は clip 位置を計算し直す
+  経路で正しく描かれる(結果は同じで遅くなるだけ = 正しさの故障ではない)。nonuniform を外す故障も落ちない(下)。
+- 未検証: wave64 / wave16 の GPU での実行(RTX 3070 = wave32 だけで確かめた)。影のタイルの印そのもの(合成後の影マップで比べている。
+  余分な空タイルの印は検出できない = 合成が何も書かないので絵は同じ)。**nonuniform の付け忘れは GBV のテストでは検出できない**: 詰めた版から
+  nonuniform を外す(一様のアクセサにする)故障を入れても、この環境(RTX 3070・ドライバ 576.02)の GBV はエラーを出さず結果も一致した。
+- **hybrid の二相**(2026-10-15 設計。上の見立ての (1)。主ビューの `r.VisBuffer.SwRaster 2` だけ。既定の描画 = HW だけは変わらない):
+  - **組み立て**(GBufferNode): 二相の条件の「`r.VisBuffer.SwRaster 0` のときだけ」を「全 SW(1)以外」にする。順序:
+    1. 相1 のカリング(前フレームの Hi-Z。隠れたクラスタは退避。生存は [HW 担当][SW 担当] の 2 区画 = 単相の hybrid と同じ詰め)。
+    2. 相1 のラスタ = HW(HW 区画)→ SW のクリア → SW(SW 区画)→ **合成**(深度テスト Greater で HW のターゲットへ)。単相の hybrid と同じ 3 + 1 パス。
+    3. (インターリーブ順なら)レガシーの描画。
+    4. 今フレームの Hi-Z(`hzb1`)を**合成後の深度**から作る = 相1 の HW・SW(とレガシー)が全部入る。次フレームへ渡す Hi-Z も同じ `hzb1`。
+    5. 相2 = 退避を `hzb1` で判定し直し、復活分を密リストの末尾へ追記して **HW で**追記描画する(今の `AddAppendPass` のまま。深度テストが
+       相1 の SW の画素とも正しく前後を決める = 合成後の深度に対して描くので)。
+  - **相2 は HW だけ**(SW 担当の大きさでも HW で描く)にする。理由:
+    - 相2 でも SW を使うと、相2 の SW の画素を本体へ入れる**合成がもう 1 回**要る(全画面の固定費 = c01 で 0.047 ms。64bit バッファのクリアは
+      相1 のバッファへ追記すれば 1 回で済むが、合成は相1 の後と相2 の後の 2 回)。合成を相2 の後の 1 回へまとめると、`hzb1` の元の深度に
+      相1 の SW が入らない(Hi-Z が 64bit バッファも読む形にしない限り)うえ、インターリーブ順のレガシーの描画と「レガシーが勝った画素」の
+      判定(深度の比較・相2 の payload)が SW の画素を知らない。
+    - 相2 の復活数は静止カメラでは 0 に近く、動くときも相1 の生存より十分少ない(c01 の動くカメラで実測して記録する)。SW 担当の大きさのクラスタを
+      HW で描く費用は、今の既定(全部 HW)と同じ。
+    - 相2 の再判定(カリングのシェーダ・木の経路の散布)に分類を足さずに済む(相2 の生存は今も全部 HW 担当として詰めている)。
+    - → SW の固定費(クリア 1 回 + 合成 1 回)は単相の hybrid と同じで、二相で倍にならない。
+  - **密な slotClass の追記範囲**: 相2 が追記したスロット [n1, n1 + n2) の密な slotClass は今は書かれない(未初期化)。読むのは RasterClass の
+    デバッグ表示だけ(ラスタは区画の起動範囲・追記の起動範囲しか読まない)なので絵は壊れないが、追記の詰め(木の経路 = bit の詰めの散布、
+    平らな経路 = `MeshletCompactScatter2`)が hybrid のとき 0(HW)を書くようにする(「密な slotClass は [0, n1 + n2) で有効」に揃える)。
+  - **統計**(stats.Meshlet): 相1 は `swSplit`(SW 区画の内訳)を立て、相2 は全部 HW として数える。
+  - **ClampToScreen**(二相のときだけ立てる bit)は hybrid の二相でも立つ(相1 で落ちた物は相2 が拾い直すので、§2-1-h と同じ前提が成り立つ)。
+  - **旧動作へ戻す入口**: `r.VisBuffer.Occlusion.TwoPhase 0` で hybrid も単相(旧と同じ: ClampToScreen も立たない)。hybrid だけの opt-out は足さない
+    (hybrid 自体が opt-in。TwoPhase 0 は HW の経路も単相にするが、比べるときは同じ CVar で揃う)。
+  - **全 SW(`r.VisBuffer.SwRaster 1`)は単相のまま**: 相2 を HW に回すと「全部 SW」でなくなる(計測・比較用のモード)。
+  - 既知の制限(従来どおり): velocity は MS の再ラスタで描くので、SW の画素の深度と一致しない画素で欠ける(hybrid の既知の制限。二相でも同じ)。
+  - **テスト**(GPU。GBufferNode と同じ順序をパスで組む = 既存の二相のテストと同じ形。木の経路と平らな経路の両方):
+    - 静止カメラの収束: SW 担当の小さいクラスタの壁の後ろに HW 担当の大きい板、HW 担当の壁の後ろに SW 担当の小さい板、見える HW / SW の両方を置き、
+      hybrid・二相の全フレームの深度が遮蔽なしの hybrid とバイト一致、VisBuffer の画素が同じ {インスタンス, クラスタ, 三角形} を指す。
+      最終フレームで SW の壁の後ろの板が 1 つも描かれていない(相1 の SW が `hzb1` と次フレームの Hi-Z に入っている)。
+    - カメラが動く: 前フレームで隠れていた SW 担当・HW 担当の物が見える場面で、二相の VisBuffer の画素が遮蔽なしと同じ {インスタンス, クラスタ, 三角形} を指し、
+      相2 の復活が 0 でなく、復活に SW 担当の大きさの物を含む。深度は**許容差つき**で比べる(復活した SW 担当の大きさの物を、遮蔽なしでは SW、二相では HW が
+      描く = 被覆は一致するが補間の深度のビット一致は保証されない。Codex 設計レビューの指摘)。同じ場面の単相の hybrid は一致しない(場面が空振りでない)。
+    - 追記範囲の slotClass: 同じプールで先に「全部 SW 担当」のカリングを流して密な slotClass を 1 で汚しておき、`n2 > 0` を確かめてから
+      [n1, n1 + n2) の全部が 0 であることを読み戻して見る(汚さないと、書かない故障でも偶然 0 で通る。Codex の指摘)。
+    - わざと壊して落ちること: `hzb1` を合成の前の深度(HW だけ)から作る / 相2 の追記を飛ばす / 追記範囲の slotClass を書かない。
+      GBufferNode の組み立ての順序そのものはパスのテストでは通らない(テストが同じ順序を組む)ので、c01 で「`hzb1` を合成の前の深度から作る」故障を
+      入れて相2 の復活と主ビューの描画量が増えることも 1 回確かめる。
+    - 未検証のまま残すもの(Codex の指摘): インターリーブ順のレガシーの判定。深度の写し(`AddCaptureDepthPass`)は `rasterize`(HW + SW の合成)の後に
+      置かれていて、この変更で順序は変えない。順序を壊す故障を検出する GPU テストは作らない(レガシーの描画・マスク・リゾルブを組む大きなハーネスが要る)。
+      c01 の遮蔽なしとの画の差で見る。
+  - **計測**(c01・AA 無し・起動時から時間刻み固定・pool 512・既定の T と遮蔽): (a) HW だけ(既定)/ (b) hybrid・単相(旧)/ (c) hybrid・二相の ABBA 4 往復
+    (GpuFrame は峰ごと・SW / HW のラスタ・カリングのパス)、主ビューのクラスタ / 三角形(HW / SW 別、相2 の復活)、遮蔽なしとの画の差、動くカメラ。
+    (c) が (a) より速ければ、hybrid・二相を既定にする提案をユーザーへ上げる(条件 = テスト・RenderChecks 通過)。
+  - **結果**(2026-10-15 実装。詳細は `MeshletCookQuality.md` §33):
+    - 描画量: (c) の主ビューは (a) と同じ 31,077 クラスタ / 2.95M 三角形(うち SW 6,730 / 0.69M)。(b) は 39,895 / 3.82M。
+    - GPU(ABBA 4 往復): GpuFrame の中央値 (a) 11.015 / (b) 11.002 / (c) 11.060 ms(run の範囲は重なる)。(c) は HW のラスタが 1.044 → 0.843 ms と減るが、
+      SW 一式(ラスタ 0.101 + クリア 0.042 + 合成 0.047)が足されて互角。→ **既定化は提案しない**(既定は HW だけのまま。hybrid は opt-in)。
+    - 画: 遮蔽なしとの差は (a) と同じ水準。動くカメラ 161 フレームで (c) は遮蔽なしの hybrid と(経路の始めへの瞬間移動の 1 フレームを除き)一致、(b) は 108 フレームで差。
+    - テスト `MeshletHybridTwoPhaseTest.*`。わざと壊した 3 種(`hzb1` を合成の前から / 相2 の追記なし / 追記範囲の slotClass を書かない)で落ちることを確かめた。
+      テストの場面の前提は「SW の壁の後ろの板の範囲の 98% 以上を SW 担当が描く」(格子の端のいびつなクラスタが HW になり 1 画素かかる場合がある)。
+    - c01 で GBufferNode の順序の故障(`hzb1` の後に合成)を入れると主ビューが +3.7% のクラスタを描く(戻した)。
+- **スキャンライン版**(2026-10-15。opt-in・**既定 0**。結果は `MeshletCookQuality.md` §34):
+  - CVar `r.VisBuffer.SwRaster.Scanline`(主ビューの全 SW・hybrid)/ `r.Shadow.Meshlet.SwRaster.Scanline`(影)。別エントリ `CsVisBufferSwRasterScanline` /
+    `CsShadowSwRasterScanline`(使わない側のループのレジスタを矩形版の PSO に載せない)。wave 詰め(WavePack)が立っていればそちらが優先(詰めた版は矩形版のまま)。
+  - 手法(Karis 2021 の SW ラスタのスキャンライン版): wave の中に包む矩形の x 幅 5 画素以上の三角形があれば(`WaveActiveAnyTrue`。引数は uint の積で畳み、
+    分岐を作らない = 上の DXC の罠)、その wave は行ごとに 3 辺の不等式から x の区間を解いて区間の画素だけを書く。それ以外の wave は矩形版。
+  - 区間(`VisBufferRasterMath` の `SetupScanlineEdges` / `ScanlineRowSpan`): 辺関数を int32 で持つ(矩形の辺が 64 画素 = 24.8 で 16384 未満のときだけ。
+    それ以上の三角形と near クリップの経路は矩形版)。端は `c / stepX` の float の見積もり(誤差 < 1)を整数の積で 1 段だけ補正する = **矩形版の判定
+    (EdgeFixed + top-left のバイアス)と同じ画素の集合**。浮動小数の交点を共有辺で同じ演算列にそろえる形(Kenzel ら 2018 §5)は、この補正で交点の丸めが
+    消えるので要らない。
+  - 深度: 画素の書き込み(`WriteSwPixel` / `WriteShadowSwTexel`)を両版で共有し、補間の式を `precise` にした。fast-math のままだと DXC が
+    `(Σ e·z)·invArea` へ並べ替え、和の順がループの形で変わって深度のビットが食い違った(DXIL で確認)。`precise` は矩形版の深度も ulp 単位で変えうる(SW は opt-in)。
+  - 結果: VisBuffer・深度・影マップは矩形版とバイト一致(テスト)。c01 の SW ラスタのパスは閾値 16 で −9%・32 で −25%(8 は変わらず)。GpuFrame は
+    主ビュー hybrid・閾値 16 + スキャンラインが HW だけより −0.04 ms(0.4%)で最良、影の SW はどの閾値でも HW だけより遅い → 既定は変えない。
+  - 検証用カウンタ(テストだけ): `SetTestCountersForTests` / `SetSwTestCountersForTests` で、三角形を描いたループ {スキャンライン, 矩形} を数える(画は同じなので画では見えない)。
+  - テスト: `VisBufferRasterMathCpuTest.ScanlineSpansMatchRectRule*`(CPU で出荷の関数。閉じたメッシュで二重塗り・穴 0、矩形版の判定と不一致 0)/
+    `SwRasterScanlineTest.ClosedMeshesCoverEachPixelOnceAndMatchRectAndHw`(画素に正確に乗る正射影・三角形ごとに z を変えて z の順を反転した 2 回。
+    C++ の神託・矩形版・HW と全画素一致)/ `SwRasterScanlineGbvTest.*`(GBV)/ `MeshletVisBufferTest.SwRasterScanlineMatchesPerClusterKernel`(hybrid・near クリップの経路)/
+    `SwRasterWavePackMatchesOnCookedAssets`(スキャンライン版も)/ `ShadowSwRasterScanlineMatchesRectKernel` / `MeshletShadowSwRasterMatchesHw`(スキャンライン版も)。
+  - わざと壊して落ちること: 端の補正を外す / 上端の丸めを floor → round / top-left のバイアスを無視 / 区間のループを 1 画素短く(主ビュー・影)/ wave の選択を常に矩形版。
 
 ### 2-1-e. ノード登録の定型(2026-09-22)
 

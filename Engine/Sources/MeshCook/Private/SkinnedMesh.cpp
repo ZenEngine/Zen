@@ -883,4 +883,13 @@ namespace zen
 		}
 		return true;
 	}
+
+	void BuildSkinnedMeshlets(SkinnedRenderMeshData& mesh, const MeshletBuildOptions& options)
+	{
+		MeshletBuildOptions skinned{ options };
+		skinned.vertexUpdateFromLevel = 0; // 頂点を足すと weights(頂点と同じ index の並列配列)と数が合わなくなる
+		skinned.attributeResolve = MeshletAttributeResolve::Off; // 同じ理由(取り直しも頂点を末尾へ足す。MeshletCookQuality.md §18)
+		skinned.simplifier = MeshletSimplifier::Meshopt; // 同じ理由(ウェッジごとの簡約も頂点を末尾へ足す。§19)
+		BuildMeshlets(mesh.base, skinned);
+	}
 }

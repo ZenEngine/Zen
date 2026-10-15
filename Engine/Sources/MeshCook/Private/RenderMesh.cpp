@@ -17,6 +17,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include <string>
 #include <utility>
@@ -621,6 +622,83 @@ namespace zen
 
 	namespace
 	{
+		// 箱の格子の 1 軸の復号(GPU の DecodeClusterBox と同じ式・同じ演算順)。
+		[[nodiscard]] float DecodeOcclusionBoxCoord(const float center, const float radius, const uint32_t q) noexcept
+		{
+			return center + radius * (static_cast<float>(q) * (2.0f / 255.0f) - 1.0f);
+		}
+	}
+
+	MeshletOcclusionBox BuildMeshletOcclusionBox(const float center[3], const float radius, const Span<const float> pointsXyz)
+	{
+		if (pointsXyz.empty() || (pointsXyz.size() % 3) != 0 || !std::isfinite(radius) || radius < 0.0f
+			|| !std::isfinite(center[0]) || !std::isfinite(center[1]) || !std::isfinite(center[2]))
+		{
+			return kMeshletNoOcclusionBox;
+		}
+		uint32_t qMin[3]{};
+		uint32_t qMax[3]{};
+		for (uint32_t axis = 0; axis < 3; ++axis)
+		{
+			float lo{ std::numeric_limits<float>::infinity() };
+			float hi{ -std::numeric_limits<float>::infinity() };
+			for (size_t i = axis; i < pointsXyz.size(); i += 3)
+			{
+				if (!std::isfinite(pointsXyz[i]))
+				{
+					return kMeshletNoOcclusionBox;
+				}
+				lo = (std::min)(lo, pointsXyz[i]);
+				hi = (std::max)(hi, pointsXyz[i]);
+			}
+			// 格子の位置の見積もり(double)→ 復号の式(float)で確かめて外へずらす。
+			double tLo{ 0.0 };
+			double tHi{ 255.0 };
+			if (radius > 0.0f)
+			{
+				const double origin{ static_cast<double>(center[axis]) - static_cast<double>(radius) };
+				const double scale{ 255.0 / (2.0 * static_cast<double>(radius)) };
+				tLo = std::floor((static_cast<double>(lo) - origin) * scale);
+				tHi = std::ceil((static_cast<double>(hi) - origin) * scale);
+			}
+			uint32_t a{ static_cast<uint32_t>(std::clamp(tLo, 0.0, 255.0)) };
+			uint32_t b{ static_cast<uint32_t>(std::clamp(tHi, 0.0, 255.0)) };
+			while (a > 0 && DecodeOcclusionBoxCoord(center[axis], radius, a) > lo)
+			{
+				--a;
+			}
+			while (b < 255 && DecodeOcclusionBoxCoord(center[axis], radius, b) < hi)
+			{
+				++b;
+			}
+			if (DecodeOcclusionBoxCoord(center[axis], radius, a) > lo || DecodeOcclusionBoxCoord(center[axis], radius, b) < hi || a > b)
+			{
+				return kMeshletNoOcclusionBox; // 球の格子で包めない(点が球の外)
+			}
+			qMin[axis] = a;
+			qMax[axis] = b;
+		}
+		return MeshletOcclusionBox{ qMin[0] | (qMin[1] << 8) | (qMin[2] << 16) | (qMax[0] << 24), qMax[1] | (qMax[2] << 8) };
+	}
+
+	bool DecodeMeshletOcclusionBox(const float center[3], const float radius, const MeshletOcclusionBox& box, float outMin[3], float outMax[3])
+	{
+		const uint32_t qMin[3]{ box.minXyzMaxX & 0xFFu, (box.minXyzMaxX >> 8) & 0xFFu, (box.minXyzMaxX >> 16) & 0xFFu };
+		const uint32_t qMax[3]{ box.minXyzMaxX >> 24, box.maxYz & 0xFFu, (box.maxYz >> 8) & 0xFFu };
+		if (qMin[0] > qMax[0])
+		{
+			return false;
+		}
+		for (uint32_t axis = 0; axis < 3; ++axis)
+		{
+			outMin[axis] = DecodeOcclusionBoxCoord(center[axis], radius, qMin[axis]);
+			outMax[axis] = DecodeOcclusionBoxCoord(center[axis], radius, qMax[axis]);
+		}
+		return true;
+	}
+
+	namespace
+	{
 		template <typename T>
 		[[nodiscard]] Span<const std::byte> BytesOf(const std::vector<T>& values) noexcept
 		{
@@ -834,6 +912,11 @@ namespace zen
 		bulks[mesh_bulk::kVertexAttributes] = renderBytes(
 			mesh.vertexAttributes.data(), mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
 		bulks[mesh_bulk::kMeshletHierarchy] = renderBytes(mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() * sizeof(uint32_t));
+		// クラスタの遮蔽の箱(メッシュレットと同数のときだけ。数の合わない箱は書かない = 箱なし)。
+		if (mesh.meshletBoxes.size() == mesh.meshlets.size())
+		{
+			bulks[mesh_bulk::kMeshletBoxes] = renderBytes(mesh.meshletBoxes.data(), mesh.meshletBoxes.size() * sizeof(MeshletOcclusionBox));
+		}
 		bulks[mesh_bulk::kCollisionHullPoints] = { reinterpret_cast<const std::byte*>(mesh.collisionHullPoints.data()), mesh.collisionHullPoints.size() * sizeof(CollisionHullPoint) };
 
 		AssetFileHeader header{};
@@ -1114,6 +1197,7 @@ namespace zen
 		view.meshletTriangles = Span<const uint32_t>{ meshletTriangles.data(), meshletTriangles.size() };
 		view.meshletLods = Span<const StaticMeshMeshletLod>{ meshletLods.data(), meshletLods.size() };
 		view.meshletCullInfo = Span<const MeshletCullInfo>{ meshletCullInfo.data(), meshletCullInfo.size() };
+		view.meshletBoxes = Span<const MeshletOcclusionBox>{ meshletBoxes.data(), meshletBoxes.size() };
 		view.meshletHierarchy = Span<const uint32_t>{ meshletHierarchy.data(), meshletHierarchy.size() };
 		view.foliage = Span<const FoliageVertexData>{ foliageVertices.data(), foliageVertices.size() };
 		view.vertexAttributes = Span<const StaticMeshVertexAttributes>{ vertexAttributes.data(), vertexAttributes.size() };
@@ -1146,6 +1230,8 @@ namespace zen
 		view.streaming.fallbackIndices = {};
 		view.meshletTriangles = {};
 		view.meshletCullInfo = {};
+		view.meshletBoxes = {};
+		view.streaming.clusterBoxes = {};
 		view.foliage = {};
 		view.meshletHierarchy = {};
 		view.vertexAttributes = {}; // flags は残す(「持つ」は evict 後も真。RenderMeshView::vertexAttributeFlags)
@@ -1198,6 +1284,8 @@ namespace zen
 		view.meshletVertices = fresh.view.meshletVertices;
 		view.meshletTriangles = fresh.view.meshletTriangles;
 		view.meshletCullInfo = fresh.view.meshletCullInfo;
+		view.meshletBoxes = fresh.view.meshletBoxes;
+		view.streaming.clusterBoxes = fresh.view.streaming.clusterBoxes;
 		view.foliage = fresh.view.foliage;
 		view.vertexAttributes = fresh.view.vertexAttributes;
 		view.meshletHierarchy = fresh.view.meshletHierarchy;
@@ -1345,12 +1433,23 @@ namespace zen
 			const uint32_t clusterCount{ product.streamingClusterCount };
 			const uint64_t rootSize{ rootStorage.size() };
 			// 区画の並び・終端は 64 bit で確かめる(壊れた offset の 32 bit 折り返しで範囲外を指したまま通さない)。
+			// ストリーミングヘッダの flags(bit1 = 直後にクラスタの遮蔽の箱。無い = 古い cook = 箱なし)。並びの検証が bit と区画の一致も見る。
+			uint32_t streamFlags{ 0 };
+			if (uint64_t{ root.streamHeaderOffset } + 16u <= rootSize)
+			{
+				std::memcpy(&streamFlags, rootStorage.data() + root.streamHeaderOffset + 12u, sizeof(streamFlags));
+			}
+			const bool clusterBoxes{ (streamFlags & kMeshStreamingHeaderFlagClusterBoxes) != 0 };
 			const bool rootOk{ product.streamingRootClusterCount <= clusterCount
-				&& ValidateMeshStreamingRootLayout(root, clusterCount, rootSize) };
+				&& ValidateMeshStreamingRootLayout(root, clusterCount, rootSize, clusterBoxes) };
 			if (!rootOk)
 			{
 				return false;
 			}
+			streaming.clusterBoxes = clusterBoxes
+				? Span<const MeshletOcclusionBox>{ reinterpret_cast<const MeshletOcclusionBox*>(rootStorage.data() + root.streamHeaderOffset + 16u),
+					clusterCount }
+				: Span<const MeshletOcclusionBox>{};
 			const uint64_t pageDataSize{ header.bulkChunks[product.streamingPageChunk].rawSize };
 			uint32_t expectedCluster{ product.streamingRootClusterCount };
 			for (size_t p = 0; p < streaming.pages.size(); ++p)
@@ -1557,6 +1656,26 @@ namespace zen
 			{
 				return false;
 			}
+			// クラスタの遮蔽の箱(非ページ化。RenderPipeline.md §2-1-h)。行が無い(古い cook)・空 = 箱なし。数が合わない行は破損として
+			// エラーを出して箱なしで描く(箱は遮蔽の判定を細かくするだけ = 無くても描画は正しい)。
+			outMesh.bulk[mesh_bulk::kMeshletBoxes].clear();
+			view.meshletBoxes = {};
+			if (product.meshletCount != 0 && mesh_bulk::kMeshletBoxes < header.bulkChunks.size()
+				&& header.bulkChunks[mesh_bulk::kMeshletBoxes].rawSize != 0)
+			{
+				std::vector<std::byte>& storage{ outMesh.bulk[mesh_bulk::kMeshletBoxes] };
+				if (!ReadAssetBulkChunk(path, header.bulkChunks[mesh_bulk::kMeshletBoxes], storage)
+					|| storage.size() != static_cast<size_t>(product.meshletCount) * sizeof(MeshletOcclusionBox))
+				{
+					ZEN_LOG(LogMeshCook, Error, u8"{}: クラスタの遮蔽の箱のチャンクが読めないか数が合わない。箱なしで描く", path);
+					storage.clear();
+				}
+				else
+				{
+					view.meshletBoxes = Span<const MeshletOcclusionBox>{
+						reinterpret_cast<const MeshletOcclusionBox*>(storage.data()), product.meshletCount };
+				}
+			}
 			// 植生頂点ストリーム(集合体 cook のみ非空。頂点数と一致しないものは無視 = 風なし)。
 			if (!ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[mesh_bulk::kFoliage], view.foliage))
 			{
@@ -1692,6 +1811,7 @@ namespace zen
 		outMesh.meshletTriangles.assign(view.meshletTriangles.begin(), view.meshletTriangles.end());
 		outMesh.meshletLods.assign(view.meshletLods.begin(), view.meshletLods.end());
 		outMesh.meshletCullInfo.assign(view.meshletCullInfo.begin(), view.meshletCullInfo.end());
+		outMesh.meshletBoxes.assign(view.meshletBoxes.begin(), view.meshletBoxes.end());
 		outMesh.meshletHierarchy.assign(view.meshletHierarchy.begin(), view.meshletHierarchy.end());
 		outMesh.defaultMaterials.assign(view.defaultMaterials.begin(), view.defaultMaterials.end());
 		outMesh.collisionHulls.assign(view.collisionHulls.begin(), view.collisionHulls.end());

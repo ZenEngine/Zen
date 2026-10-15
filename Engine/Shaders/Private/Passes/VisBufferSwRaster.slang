@@ -51,6 +51,10 @@ struct VisBufferSwRasterConstants
     // 結果がビット一致することをテストで比べるためのスイッチ(本番は常に 0)。
     uint forceClipPath;
     uint meshesSrv;         // メッシュレコードの表(MeshletMeshGpu 80B)raw SRV。インスタンスの meshIndex で引く
+    // 検証用: 0xFFFFFFFF 以外 = 三角形を描いたループを数える raw UAV(byte 0 = スキャンライン版、byte 4 = 矩形版。面の向き・矩形の判定を
+    // 通った三角形だけ)。テストがスキャンライン版が実際に選ばれたことを確かめる(結果の画はどちらの版でも同じなので画では見えない)。本番は常に 0xFFFFFFFF。
+    uint testCountersUav;
+    uint3 _pad0; // C++ の構造体(Matrix44f で 16 B 境界)と大きさをそろえる
 };
 ConstantBuffer<VisBufferSwRasterConstants> gSwRaster : register(b2);
 
@@ -64,17 +68,67 @@ groupshared int2 gProjectedFp[kMeshletMaxVertices];
 groupshared float gProjectedZ[kMeshletMaxVertices];
 groupshared uint gProjectedInside[kMeshletMaxVertices];
 
+// 画素 1 つを書く(距離フェードのディザ → 深度補間 → 64bit atomic)。矩形版とスキャンライン版で共通 = 同じ辺関数の値なら同じ結果。
+// e = バイアス無しの辺関数(被覆の判定は呼び出し側)。
+void WriteSwPixel(int x, int y, float3 e, float invArea, ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2,
+    uint payload, uint fadeByte, RWByteAddressBuffer swVisBuffer)
+{
+    if (FoliageFadeDiscard(fadeByte, float2(x, y) + 0.5))
+    {
+        return;
+    }
+    // スクリーン線形バリセントリックで深度補間(z_ndc は screen 空間で線形)。負/負 = 正の重み・総和 1。
+    // precise: fast-math のままだと DXC が式を (e·z の和)·invArea へ並べ替え、和の順が呼び出し側のループの形(矩形版 / スキャンライン版)で
+    // 変わって深度のビットが食い違った(2026-10-15。DXIL で確認)。演算の順を書いたとおりに固定し、どちらの版でも同じ深度にする。
+    precise float3 bary = e * invArea;
+    precise float depth = bary.x * v0.z + bary.y * v1.z + bary.z * v2.z;
+
+    const uint64_t packed = ((uint64_t)asuint(depth) << 32) | (uint64_t)payload;
+    const uint pixelIndex = (uint(y) * gSwRaster.outputWidth + uint(x)) * 8;
+    uint64_t original;
+    swVisBuffer.InterlockedMax64(pixelIndex, packed, original);
+}
+
+// スキャンライン版を選ぶ三角形の x 幅(画素)。包む矩形の x 幅がこれ以上の三角形が wave にあれば、その wave はスキャンライン版で描く
+// (Karis 2021 の講演の「x のループが 4 画素を超えたら」の条件)。
+static const int kSwScanlineMinWidth = 5;
+
+// 投影済みの三角形の包む矩形(画素中心を含む整数の画素の範囲・画面内へクランプ)。矩形版・スキャンライン版・wave の選択で共通。
+// 算術右シフトは負値も floor 除算になるので (a+255)>>8 = ceil(a/256) が全域で成立する。
+void SwTriangleBox(ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2, float2 screenSize, out int2 bbMin, out int2 bbMax)
+{
+    const int2 fpMin = min(min(v0.fp, v1.fp), v2.fp);
+    const int2 fpMax = max(max(v0.fp, v1.fp), v2.fp);
+    bbMin = max((fpMin - 128 + 255) >> 8, int2(0, 0));
+    bbMax = min((fpMax - 128) >> 8, int2(screenSize) - 1);
+}
+
+// スキャンライン版で描ける三角形か(矩形に画素があり、x 幅が kSwScanlineMinWidth 以上、辺関数が int32 に収まる)。
+// wave の選択(WaveActiveAnyTrue)の入力。分岐を作らないよう比較を uint の積で畳む(RenderPipeline.md §2-1-l の DXC の罠)。
+uint SwTriangleWantsScanline(ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2, float2 screenSize)
+{
+    int2 bbMin;
+    int2 bbMax;
+    SwTriangleBox(v0, v1, v2, screenSize, bbMin, bbMax);
+    const int2 span = max(max(v0.fp, v1.fp), v2.fp) - min(min(v0.fp, v1.fp), v2.fp);
+    return uint(bbMax.x - bbMin.x + 1 >= kSwScanlineMinWidth) * uint(bbMin.y <= bbMax.y)
+        * uint(span.x < kScanlineMaxSpanFp) * uint(span.y < kScanlineMaxSpanFp);
+}
+
 // 投影済みの三角形 1 枚をラスタする(面の向き・top-left 規則・深度補間・64bit atomic)。
+// scanline = true なら、辺関数が int32 に収まる三角形を行ごとの x の区間で書く(VisBufferRasterMath の ScanlineRowSpan。
+// 書く画素の集合と深度は矩形版と同じ = 結果の VisBuffer はバイト一致する)。wave の中で一様に選ぶ(呼び出し側)。
 void RasterizeProjectedTriangle(ProjectedVertex v0, ProjectedVertex v1, ProjectedVertex v2, bool twoSided,
-    uint payload, uint fadeByte, float2 screenSize, RWByteAddressBuffer swVisBuffer)
+    uint payload, uint fadeByte, float2 screenSize, RWByteAddressBuffer swVisBuffer, bool scanline = false)
 {
     // スクリーン bbox: ピクセル中心(x*256+128)が頂点範囲に入る整数ピクセル範囲(画面内へクランプ)。
     // 算術右シフトは負値も floor 除算になるので (a+255)>>8 = ceil(a/256) が全域で成立する。
     // 面の向きより先に見る: 画素より小さい三角形の大半は画素中心を 1 つも含まず、ここで終わる(頂点の入れ替えで bbox は変わらない)。
     const int2 fpMin = min(min(v0.fp, v1.fp), v2.fp);
     const int2 fpMax = max(max(v0.fp, v1.fp), v2.fp);
-    const int2 bbMin = max((fpMin - 128 + 255) >> 8, int2(0, 0));
-    const int2 bbMax = min((fpMax - 128) >> 8, int2(screenSize) - 1);
+    int2 bbMin;
+    int2 bbMax;
+    SwTriangleBox(v0, v1, v2, screenSize, bbMin, bbMax);
     if (bbMin.x > bbMax.x || bbMin.y > bbMax.y)
     {
         return; // 画素中心を 1 つも含まない・画面外
@@ -111,6 +165,33 @@ void RasterizeProjectedTriangle(ProjectedVertex v0, ProjectedVertex v1, Projecte
     }
     const float invArea = 1.0 / (float)area2; // 負
 
+    const bool useScanline = scanline && span.x < kScanlineMaxSpanFp && span.y < kScanlineMaxSpanFp;
+    if (gSwRaster.testCountersUav != 0xFFFFFFFFu)
+    {
+        RWByteAddressBuffer testCounters = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.testCountersUav;
+        uint previous;
+        testCounters.InterlockedAdd(useScanline ? 0u : 4u, 1u, previous);
+    }
+    if (useScanline)
+    {
+        // スキャンライン版: 行ごとに 3 辺の不等式から x の区間を解き、区間の画素だけを書く。区間の中の辺関数は左端の値に
+        // stepX を足していく(整数 = 矩形版の EdgeFixed と同じ値。float への変換は int32 / int64 で同じ値 = 正確に丸める)。
+        ScanlineEdges s = SetupScanlineEdges(v0, v1, v2, bbMin);
+        const int width = bbMax.x - bbMin.x + 1;
+        for (int y = bbMin.y; y <= bbMax.y; ++y)
+        {
+            const int2 run = ScanlineRowSpan(s, width);
+            int3 e = s.rowStart + s.stepX * run.x;
+            for (int k = run.x; k <= run.y; ++k)
+            {
+                WriteSwPixel(bbMin.x + k, y, float3(e), invArea, v0, v1, v2, payload, fadeByte, swVisBuffer);
+                e += s.stepX;
+            }
+            s.rowStart += s.stepY;
+        }
+        return;
+    }
+
     // top-left 規則のバイアス: top/left エッジは e==0(エッジ上のピクセル中心)を含め、
     // right/bottom は除外(bias=1 で e<=-1 すなわち e<0 のみ)。共有エッジのピクセルが
     // 必ずちょうど一方の三角形に入る = watertight(HW と同じ規則)。
@@ -131,19 +212,8 @@ void RasterizeProjectedTriangle(ProjectedVertex v0, ProjectedVertex v1, Projecte
             {
                 continue;
             }
-            if (FoliageFadeDiscard(fadeByte, float2(x, y) + 0.5))
-            {
-                continue;
-            }
-            // スクリーン線形バリセントリックで深度補間(z_ndc は screen 空間で線形)。
-            // バイアス無しの e を使う(バイアスは被覆判定のみ)。負/負 = 正の重み・総和 1。
-            const float3 bary = float3((float)e0, (float)e1, (float)e2) * invArea;
-            const float depth = bary.x * v0.z + bary.y * v1.z + bary.z * v2.z;
-
-            const uint64_t packed = ((uint64_t)asuint(depth) << 32) | (uint64_t)payload;
-            const uint pixelIndex = (uint(y) * gSwRaster.outputWidth + uint(x)) * 8;
-            uint64_t original;
-            swVisBuffer.InterlockedMax64(pixelIndex, packed, original);
+            // バイアス無しの e を使う(バイアスは被覆判定のみ)。
+            WriteSwPixel(x, y, float3((float)e0, (float)e1, (float)e2), invArea, v0, v1, v2, payload, fadeByte, swVisBuffer);
         }
     }
 }
@@ -170,6 +240,21 @@ void CsVisBufferSwClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
 [numthreads(128, 1, 1)]
 [shader("compute")]
 void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    SwRasterCluster(groupId, groupThreadId, false);
+}
+
+// スキャンライン版(r.VisBuffer.SwRaster.Scanline。Docs/Design/RenderPipeline.md §2-1-l)。上と同じ本体で、wave の中のどれかの三角形の
+// x 幅が kSwScanlineMinWidth 以上なら、その wave は行ごとの x の区間で書く(それ以外の wave は矩形版)。結果は上とバイト一致する。
+// 別のエントリにするのは、使わない側のループのレジスタを矩形版の PSO に載せないため。
+[numthreads(128, 1, 1)]
+[shader("compute")]
+void CsVisBufferSwRasterScanline(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    SwRasterCluster(groupId, groupThreadId, true);
+}
+
+void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
 {
     // 2D タイル化 dispatch(65535 上限対策)。端数グループ(slot >= capacity)は空回り。
     uint slotBase = 0;
@@ -260,18 +345,28 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
 
         // 3 頂点とも near より奥(ほぼ全部)= 頂点フェーズで投影済みの値をそのまま使う。near クリップは「切れなし」のとき
         // 入力の 3 頂点をそのまま返すので、下の従来経路と同じ関数・同じ入力 = 結果はビット一致する。
-        if (gSwRaster.forceClipPath == 0 && (gProjectedInside[i0] & gProjectedInside[i1] & gProjectedInside[i2]) != 0)
+        // 条件は短絡評価(&&)にしない: 下の wave 演算の前に分岐を作らない(RenderPipeline.md §2-1-l の DXC の罠)。
+        const uint fast = uint(gSwRaster.forceClipPath == 0) * (gProjectedInside[i0] & gProjectedInside[i1] & gProjectedInside[i2]);
+        ProjectedVertex v0;
+        v0.fp = gProjectedFp[i0];
+        v0.z = gProjectedZ[i0];
+        ProjectedVertex v1;
+        v1.fp = gProjectedFp[i1];
+        v1.z = gProjectedZ[i1];
+        ProjectedVertex v2;
+        v2.fp = gProjectedFp[i2];
+        v2.z = gProjectedZ[i2];
+        // スキャンライン版のエントリだけ: wave の中のどれかの三角形の x 幅が kSwScanlineMinWidth 以上なら、wave ごと行の区間で書く
+        // (Karis 2021。矩形を回すと幅のある三角形では最良でも半分の画素しか当たらない)。どちらでも結果は同じ。
+        // near をまたぐ三角形(fast = 0。頂点の投影値は無効)は数えず、下の near クリップの経路で矩形版のまま描く。
+        bool scanline = false;
+        if (scanlineKernel)
         {
-            ProjectedVertex v0;
-            v0.fp = gProjectedFp[i0];
-            v0.z = gProjectedZ[i0];
-            ProjectedVertex v1;
-            v1.fp = gProjectedFp[i1];
-            v1.z = gProjectedZ[i1];
-            ProjectedVertex v2;
-            v2.fp = gProjectedFp[i2];
-            v2.z = gProjectedZ[i2];
-            RasterizeProjectedTriangle(v0, v1, v2, twoSided, payload, fadeByte, screenSize, swVisBuffer);
+            scanline = WaveActiveAnyTrue(fast * SwTriangleWantsScanline(v0, v1, v2, screenSize) != 0);
+        }
+        if (fast != 0)
+        {
+            RasterizeProjectedTriangle(v0, v1, v2, twoSided, payload, fadeByte, screenSize, swVisBuffer, scanline);
             continue;
         }
 
@@ -286,6 +381,262 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
         {
             RasterizeProjectedTriangle(ProjectClip(poly[0], screenSize), ProjectClip(poly[f + 1], screenSize),
                 ProjectClip(poly[f + 2], screenSize), twoSided, payload, fadeByte, screenSize, swVisBuffer);
+        }
+    }
+}
+
+// ---- wave 詰め(r.VisBuffer.SwRaster.WavePack。Docs/Design/RenderPipeline.md §2-1-l) ----
+// 上の CsVisBufferSwRaster は 1 グループ(128 スレッド)= 1 クラスタ・1 スレッド 1 三角形なので、三角形が 128 より少ない
+// クラスタではレーンが遊び、同じクラスタの前処理(可視リスト → インスタンス → ヘッダ → スロット表)を 4 本の wave がそれぞれ
+// 繰り返す。こちらは 1 グループ(64 スレッド)で kSwPackClustersPerGroup 個のクラスタを受け持ち、**wave の中で**複数クラスタの
+// 頂点・三角形を通し番号に並べ直して全レーンへ配る(手法の出典: Brian Karis "Variable sized work" 2026。wave 内の仕事の再配分)。
+// - 持ち主 = thread % kSwPackThreadsPerOwner == 0 のスレッド(クラスタ c = thread / kSwPackThreadsPerOwner)。持ち主だけが
+//   前処理をして、仕事の数(頂点・三角形)と小さい状態(ヘッダ・スロット・ラスタのフラグ)をレジスタに持つ。wave のレーンの並びに
+//   依らない(wave32 なら 1 wave に 2 クラスタ、wave64 なら 4、wave16 なら 1)。
+// - 仕事の割り当て: 持ち主ごとの仕事の数の wave 内の包含プレフィックス和(WavePrefixSum)。1 つの wave の持ち主は高々
+//   kSwPackClustersPerGroup 個なので、持ち主の包含和と状態をループの前に一度だけ WaveReadLaneAt(一様な lane)で全レーンへ配り、
+//   通し番号 item の持ち主は包含和との比較(高々 3 回)で決める(仕事ごとに探索・シャッフルをしない = 1 三角形の仕事が小さくても
+//   割り当ての手間が勝たない)。インスタンスのレコード(資源の参照を含む)だけは持ち主が groupshared へ置く。
+// - 頂点: 投影済みの {固定小数点の位置, z}(12B)と near より奥の印(1 bit)をクラスタごとに groupshared へ置く(4 クラスタ 6KB。
+//   clip 空間の位置(16B)も置くと 1 グループ 14KB 超で SM に載るグループが減り遅い)。near をまたぐ三角形(hybrid ではまず無い)は
+//   同じ関数(PackedVertexClip)で 3 頂点の clip 位置を計算し直す(頂点の段で保存した値と同じ式・同じ入力 = テストで旧版と比べる)。
+// - 詰めた後は 1 つの wave に別クラスタの仕事が混ざる = クラスタ由来の資源の index は wave 内で一様でない
+//   → MeshletData() / Vertices()(nonuniform のアクセサ)。
+// - ラスタ(RasterizeProjectedTriangle)・投影・near クリップ・payload は上と同じ関数。64bit の最大値アトミックは順序に
+//   依らないので、結果の VisBuffer は上とバイト一致する(テスト MeshletVisBufferTest.SwRasterWavePack*)。
+// - 対象はハイブリッドの 2 区画(SW 区画 = [counters[byte16], counters[byte8]))だけ。起動の引数はカリングが
+//   ceil(SW 担当の数 / kSwPackClustersPerGroup) グループで書く(MeshletCullViewParams::swClustersPerGroup)。
+// - barrier を全スレッドが通るよう、早期の return はしない(無効なクラスタは仕事の数 0)。
+static const uint kSwPackThreads = 64;
+static const uint kSwPackClustersPerGroup = 4; // C++ の kVisBufferSwPackClustersPerGroup(VisBufferSwRasterPass.h)と同じ値
+static const uint kSwPackThreadsPerOwner = kSwPackThreads / kSwPackClustersPerGroup;
+static const uint kSwPackVertexCapacity = kSwPackClustersPerGroup * kMeshletMaxVertices;
+
+groupshared MeshletInstanceRecord gPackInstance[kSwPackClustersPerGroup];
+groupshared int2 gPackProjectedFp[kSwPackVertexCapacity];
+groupshared float gPackProjectedZ[kSwPackVertexCapacity];
+groupshared uint gPackInsideBits[kSwPackVertexCapacity / 32]; // 頂点ごとの「near より奥」(1 bit)
+
+// cond の成分を fill に置き換える(成分ごとの三項演算。select の引数の順を処理系に頼らない)。
+uint4 ReplaceOwners(bool4 cond, uint fill, uint4 value)
+{
+    return uint4(cond.x ? fill : value.x, cond.y ? fill : value.y, cond.z ? fill : value.z, cond.w ? fill : value.w);
+}
+
+// wave の中の持ち主(高々 4 個)のレーン(レーン順)。存在しない番の持ち主は lane 0(読んでも使わない値を返す有効なレーン)。
+// 一様な制御フローで、wave の全レーンがそろって呼ぶ。wave 演算は WaveActiveBallot 1 回だけで、引数に条件を含めない:
+// 「持ち主なら自分のレーン、でなければ 0」を WaveActiveMax で取る形にしたら、DXC の最適化が条件の分岐の中へ wave 演算を
+// 複製し、持ち主でないレーンが片側だけの結果(0)を受け取った(2026-10-15。旧版とのバイト一致のテストで検出)。
+uint4 PackedOwnerLanes(bool owner, out uint ownerCount)
+{
+    uint4 bits = WaveActiveBallot(owner);
+    ownerCount = min(countbits(bits.x) + countbits(bits.y) + countbits(bits.z) + countbits(bits.w), 4u);
+    uint4 lanes = uint4(0, 0, 0, 0);
+    [unroll]
+    for (uint k = 0; k < 4; ++k)
+    {
+        // bits は wave 内で一様 = 分岐も一様。
+        uint found = 0;
+        if (bits.x != 0)
+        {
+            found = firstbitlow(bits.x);
+            bits.x &= bits.x - 1;
+        }
+        else if (bits.y != 0)
+        {
+            found = 32 + firstbitlow(bits.y);
+            bits.y &= bits.y - 1;
+        }
+        else if (bits.z != 0)
+        {
+            found = 64 + firstbitlow(bits.z);
+            bits.z &= bits.z - 1;
+        }
+        else if (bits.w != 0)
+        {
+            found = 96 + firstbitlow(bits.w);
+            bits.w &= bits.w - 1;
+        }
+        lanes[k] = found;
+    }
+    return lanes;
+}
+
+// 持ち主のレーンの値を全レーンへ(一様な lane の WaveReadLaneAt)。
+uint4 ReadOwners(uint value, uint4 ownerLanes)
+{
+    return uint4(WaveReadLaneAt(value, ownerLanes.x), WaveReadLaneAt(value, ownerLanes.y),
+        WaveReadLaneAt(value, ownerLanes.z), WaveReadLaneAt(value, ownerLanes.w));
+}
+
+// 持ち主の包含和(存在しない番は 0xFFFFFFFF)から、通し番号 item の持ち主の番。仕事 0 の持ち主は直前と同じ包含和なので飛ばされる。
+uint PackedOwnerIndex(uint4 inclusive, uint item)
+{
+    return (item >= inclusive.x ? 1u : 0u) + (item >= inclusive.y ? 1u : 0u) + (item >= inclusive.z ? 1u : 0u);
+}
+
+uint PickOwner(uint4 values, uint index)
+{
+    return index == 0 ? values.x : (index == 1 ? values.y : (index == 2 ? values.z : values.w));
+}
+
+// 頂点 1 つの clip 空間の位置(植生の風・インポスタ・行列。上の CsVisBufferSwRaster の頂点の段と同じ式)。
+float4 PackedVertexClip(MeshletInstanceRecord instance, uint vertexOffset, uint localVertex)
+{
+    const uint globalVertex = LoadMeshletGlobalVertex(instance.MeshletData(), instance.verticesOffsetBytes,
+        uint4(0, vertexOffset, 0, 0), localVertex);
+    ByteAddressBuffer vertices = instance.Vertices();
+    float2 impostorUv = float2(0.0, 0.0);
+    const float3 positionLocal = ApplyImpostorVertexInstance(instance, gSwRaster.cameraPos, gSwRaster.impostorViewsPerAxis,
+        ApplyFoliageWind(instance, vertices, globalVertex,
+            LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gSwRaster.windSrv, true),
+        impostorUv);
+    return mul(gSwRaster.viewProj, float4(TransformPoint(instance, positionLocal), 1.0));
+}
+
+static const uint kSwPackFlagTwoSided = 0x100; // ラスタのフラグ(持ち主のレジスタ): bit0..7 = 距離フェードのバイト
+static const uint kSwPackFlagMirrored = 0x200;
+
+[numthreads(kSwPackThreads, 1, 1)]
+[shader("compute")]
+void CsVisBufferSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    const uint thread = groupThreadId.x;
+    // wave がグループより広い(128 レーン)なら、グループの外のレーンは非活性 = 周回の幅に入れない。
+    const uint laneCount = min(WaveGetLaneCount(), kSwPackThreads);
+    const uint lane = WaveGetLaneIndex();
+    const bool owner = (thread % kSwPackThreadsPerOwner) == 0;
+    const uint cluster = thread / kSwPackThreadsPerOwner;
+
+    // SW 区画 = [HW 担当の数, 生存数)。区画の外(最後のグループの端数・2D タイル化の端数)は無効。
+    ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gSwRaster.countersSrv;
+    const uint hwCount = counters.Load(16);
+    const uint live = min(counters.Load(8), gSwRaster.visibleMeshletCapacity);
+    const uint swCount = live > hwCount ? live - hwCount : 0u;
+    const uint entry = FlatTiledGroupIndex(groupId) * kSwPackClustersPerGroup + cluster;
+    const uint slot = hwCount + entry;
+
+    // ---- 前処理(持ち主だけ): 上の CsVisBufferSwRaster と同じ判定。 ----
+    uint vertexCount = 0;
+    uint triangleCount = 0;
+    uint4 header = uint4(0, 0, 0, 0);
+    uint rasterFlags = 0;
+    if (owner && entry < swCount)
+    {
+        const uint2 visible = LoadVisibleListEntry(gSwRaster.visibleListSrv, slot);
+        if (visible.y != kEmptyMeshlet && (gSwRaster.useSlotClass == 0 || MeshletSlotIsSw(gSwRaster.slotClassSrv, slot)))
+        {
+            const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, gSwRaster.meshesSrv, visible.x);
+            header = LoadMeshletHeader(instance.MeshletData(), visible.y);
+            if (!MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.hasMaskedBuckets))
+            {
+                const bool twoSided = MeshletSlotIsTwoSided(gSwRaster.slotsSrv, instance, header, gSwRaster.hasTwoSidedBuckets);
+                const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+                rasterFlags = FoliageFadeByte(instance.flags) | (twoSided ? kSwPackFlagTwoSided : 0u)
+                    | (mirrored ? kSwPackFlagMirrored : 0u);
+                vertexCount = MeshletVertexCount(header);
+                triangleCount = MeshletTriangleCount(header);
+                gPackInstance[cluster] = instance;
+            }
+        }
+    }
+    if (owner)
+    {
+        for (uint w = 0; w < kMeshletMaxVertices / 32; ++w)
+        {
+            gPackInsideBits[cluster * (kMeshletMaxVertices / 32) + w] = 0;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // 持ち主の状態をループの前に全レーンへ配る(存在しない番の包含和は 0xFFFFFFFF = どの item もその番へ進まない)。
+    uint ownerCount;
+    const uint4 ownerLanes = PackedOwnerLanes(owner, ownerCount);
+    const bool4 ownerMissing = uint4(0, 1, 2, 3) >= ownerCount;
+    const uint4 ownerCluster = ReadOwners(cluster, ownerLanes);
+    const uint4 ownerVertexOffset = ReadOwners(header.y, ownerLanes);
+    const float2 screenSize = float2(gSwRaster.outputWidth, gSwRaster.outputHeight);
+
+    // ---- 頂点: wave の持ち主のクラスタの頂点を通し番号に並べ、レーンへ詰めて変換・投影する。 ----
+    {
+        const uint vertexInclusive = WavePrefixSum(vertexCount) + vertexCount;
+        const uint vertexTotal = WaveActiveSum(vertexCount);
+        const uint4 ownerInclusive = ReplaceOwners(ownerMissing, 0xFFFFFFFFu,
+            ReadOwners(vertexInclusive, ownerLanes));
+        const uint4 ownerFirst = ReadOwners(vertexInclusive - vertexCount, ownerLanes);
+        for (uint item = lane; item < vertexTotal; item += laneCount)
+        {
+            const uint index = PackedOwnerIndex(ownerInclusive, item);
+            const uint c = PickOwner(ownerCluster, index);
+            const uint v = item - PickOwner(ownerFirst, index);
+            const float4 clip = PackedVertexClip(gPackInstance[c], PickOwner(ownerVertexOffset, index), v);
+            const uint packedIndex = c * kMeshletMaxVertices + v;
+            // near より奥(ClipTriangleNear の可視側と同じ条件 d = w - z >= 0)なら、ここで 1 回だけ投影しておく。
+            if ((clip.w - clip.z) >= 0.0)
+            {
+                const ProjectedVertex projected = ProjectClip(clip, screenSize);
+                gPackProjectedFp[packedIndex] = projected.fp;
+                gPackProjectedZ[packedIndex] = projected.z;
+                InterlockedOr(gPackInsideBits[packedIndex / 32], 1u << (packedIndex % 32));
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // ---- 三角形: 同じく通し番号に並べてレーンへ詰め、上と同じ規則でラスタする。 ----
+    RWByteAddressBuffer swVisBuffer = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.swVisBufferUav;
+    const uint triangleInclusive = WavePrefixSum(triangleCount) + triangleCount;
+    const uint triangleTotal = WaveActiveSum(triangleCount);
+    const uint4 ownerInclusive = ReplaceOwners(ownerMissing, 0xFFFFFFFFu,
+        ReadOwners(triangleInclusive, ownerLanes));
+    const uint4 ownerFirst = ReadOwners(triangleInclusive - triangleCount, ownerLanes);
+    const uint4 ownerTriangleOffset = ReadOwners(header.z, ownerLanes);
+    const uint4 ownerSlot = ReadOwners(slot, ownerLanes);
+    const uint4 ownerFlags = ReadOwners(rasterFlags, ownerLanes);
+    for (uint item = lane; item < triangleTotal; item += laneCount)
+    {
+        const uint index = PackedOwnerIndex(ownerInclusive, item);
+        const uint c = PickOwner(ownerCluster, index);
+        const uint t = item - PickOwner(ownerFirst, index);
+        const uint flags = PickOwner(ownerFlags, index);
+        const bool mirrored = (flags & kSwPackFlagMirrored) != 0;
+        const bool twoSided = (flags & kSwPackFlagTwoSided) != 0;
+        const uint fadeByte = flags & 0xFF;
+        const MeshletInstanceRecord instance = gPackInstance[c];
+        const uint3 local = LoadMeshletTriangle(instance.MeshletData(), instance.trianglesOffsetBytes,
+            uint4(0, 0, PickOwner(ownerTriangleOffset, index), 0), t, mirrored);
+        const uint3 tri = c * kMeshletMaxVertices + local;
+        const uint payload = ((PickOwner(ownerSlot, index) << 7) | t) + 1;
+        const uint inside0 = (gPackInsideBits[tri.x / 32] >> (tri.x % 32)) & 1u;
+        const uint inside1 = (gPackInsideBits[tri.y / 32] >> (tri.y % 32)) & 1u;
+        const uint inside2 = (gPackInsideBits[tri.z / 32] >> (tri.z % 32)) & 1u;
+
+        if (gSwRaster.forceClipPath == 0 && (inside0 & inside1 & inside2) != 0)
+        {
+            ProjectedVertex v0;
+            v0.fp = gPackProjectedFp[tri.x];
+            v0.z = gPackProjectedZ[tri.x];
+            ProjectedVertex v1;
+            v1.fp = gPackProjectedFp[tri.y];
+            v1.z = gPackProjectedZ[tri.y];
+            ProjectedVertex v2;
+            v2.fp = gPackProjectedFp[tri.z];
+            v2.z = gPackProjectedZ[tri.z];
+            RasterizeProjectedTriangle(v0, v1, v2, twoSided, payload, fadeByte, screenSize, swVisBuffer);
+        }
+        else
+        {
+            // near 平面クリップ(上と同じ)。clip 位置は保存していないので、頂点の段と同じ関数で計算し直す。
+            const uint vertexOffset = PickOwner(ownerVertexOffset, index);
+            float4 poly[4];
+            const int nv = ClipTriangleNear(PackedVertexClip(instance, vertexOffset, local.x),
+                PackedVertexClip(instance, vertexOffset, local.y), PackedVertexClip(instance, vertexOffset, local.z), poly);
+            [loop]
+            for (int f = 0; f + 2 < nv; ++f)
+            {
+                RasterizeProjectedTriangle(ProjectClip(poly[0], screenSize), ProjectClip(poly[f + 1], screenSize),
+                    ProjectClip(poly[f + 2], screenSize), twoSided, payload, fadeByte, screenSize, swVisBuffer);
+            }
         }
     }
 }

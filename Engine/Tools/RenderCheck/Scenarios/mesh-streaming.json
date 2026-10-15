@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "mesh-streaming",
-  "description": "メッシュのページストリーミング: 収束した絵 ≈ 全ページ常駐、根だけとは違う(Docs/Design/MeshStreaming.md §12 S7 / RenderCheck.md §6)",
+  "description": "メッシュのページストリーミング: 収束した絵 ≈ 全ページ常駐、根だけとは違う(Docs/Design/MeshStreaming.md §12 S7 / RenderCheck.md §6)。r.DebugView.Label=0 の理由: クラスタ表示(ビューモード 15)の左上のラベルは可視リストの先頭スロット(LST)など GPU が原子演算の順で書いた値を印字するので、同じ撮影でも実行ごとに変わる(2026-10-13 の撮り直し不一致の原因。RenderCheck.md §2)",
   "project": "Samples/Sandbox",
   "level": "/Game/Sponza/PL_Sponza",
   "frame": 300,
@@ -17,7 +17,8 @@
     "r.VolumetricFog=0",
     "r.SSR=0",
     "r.VisBuffer.Occlusion=0",
-    "r.Streaming.Enabled=0"
+    "r.Streaming.Enabled=0",
+    "r.DebugView.Label=0"
   ],
   "setup": [
     "viewport.icons 0",

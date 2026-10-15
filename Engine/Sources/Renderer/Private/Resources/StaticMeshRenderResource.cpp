@@ -183,6 +183,9 @@ namespace zen
 			// DAG を持つメッシュはカリング情報の直後に 16 B のストリーミングヘッダ(ゼロ = ページ化でない)を置く。カリングは
 			// ここの flags でページ化メッシュかを判定する(インスタンスフラグには空きビットが無い。MeshStreaming.md §5.3)。
 			const size_t streamHeaderBytes{ hasCullInfo ? size_t{ 16 } : size_t{ 0 } };
+			// クラスタの遮蔽の箱(RenderPipeline.md §2-1-h)はストリーミングヘッダの直後(ヘッダの flags bit1 で有無を示す。DAG を持つメッシュだけ)。
+			const bool hasBoxes{ hasCullInfo && data.meshletBoxes.size() == data.meshlets.size() };
+			const size_t boxBytes{ hasBoxes ? data.meshletBoxes.size() * sizeof(MeshletOcclusionBox) : size_t{ 0 } };
 			// 階層カリングの木(MeshletHierarchyCull.md §2.1)はストリーミングヘッダの後ろ(DAG を持つメッシュだけ)。
 			const size_t hierarchyBytes{ hasCullInfo ? data.meshletHierarchy.size() * sizeof(uint32_t) : size_t{ 0 } };
 
@@ -200,7 +203,7 @@ namespace zen
 
 			rhi::BufferDesc meshletDesc{};
 			meshletDesc.sizeInBytes = meshletBytes + lodBytes + vertexIndexBytes + triangleBytes + cullInfoBytes + streamHeaderBytes
-				+ hierarchyBytes;
+				+ boxBytes + hierarchyBytes;
 			meshletDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
 			meshletDesc.memory = rhi::MemoryAccess::GpuOnly;
 			meshletDesc.debugName = debugName;
@@ -217,11 +220,18 @@ namespace zen
 			{
 				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset, Span<const std::byte>{
 					reinterpret_cast<const std::byte*>(data.meshletCullInfo.data()), cullInfoBytes });
-				const std::byte zeroHeader[16]{};
-				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset + cullInfoBytes, Span<const std::byte>{ zeroHeader, 16 });
+				// ストリーミングヘッダ {0, 0, 0, flags}(ページ化でない = bit0 は 0。bit1 = 直後に箱)。
+				const uint32_t streamHeader[4]{ 0u, 0u, 0u, hasBoxes ? kMeshStreamingHeaderFlagClusterBoxes : 0u };
+				uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset + cullInfoBytes, Span<const std::byte>{
+					reinterpret_cast<const std::byte*>(streamHeader), sizeof(streamHeader) });
+				if (hasBoxes)
+				{
+					uploads.UploadBuffer(mesh._meshletBuffer, cullInfoOffset + cullInfoBytes + 16, Span<const std::byte>{
+						reinterpret_cast<const std::byte*>(data.meshletBoxes.data()), boxBytes });
+				}
 				if (hierarchyBytes > 0)
 				{
-					const size_t hierarchyOffset{ cullInfoOffset + cullInfoBytes + 16 };
+					const size_t hierarchyOffset{ cullInfoOffset + cullInfoBytes + 16 + boxBytes };
 					uploads.UploadBuffer(mesh._meshletBuffer, hierarchyOffset, Span<const std::byte>{
 						reinterpret_cast<const std::byte*>(data.meshletHierarchy.data()), hierarchyBytes });
 					mesh._meshletHierarchyOffsetBytes = static_cast<uint32_t>(hierarchyOffset);
