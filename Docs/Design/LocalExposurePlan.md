@@ -26,7 +26,7 @@ Claude Code 向けの引き継ぎ。2026年10月5日のコード確認に基づ�
 | 設定経路 | `Docs/Design/PostProcessRegistry.md`、`PostProcessVolume.md`。Params／Effect／登録／Snapshot／解決済み値の既存経路に追加する |
 | パイプライン統合 | `Engine/Sources/Renderer/Private/Pipeline/Nodes/TonemapNode.cpp`、`Private/Post/TonemapPass.cpp`。実際の入出力と解像度を再確認する |
 
-着手時に `AGENTS.md`、対象ディレクトリの追加指示、`RenderPipeline.md`、`RenderCheck.md` を読む。未コミット変更が多数あるため、既存差分を退避・上書き・巻き戻ししない。エディタ／ランタイムを外部操作するときは先に `Engine/Skills/zen-operations/SKILL.md` を読む。
+着手時に `AGENTS.md`、対象ディレクトリの追加指示、`RenderPipeline.md`、`RenderCheck.md` を読む。未コミット変更が多数あるため、既存差分を退避・上書き・巻き戻ししない。エディタ／ランタイムを外部操作するときは先に `.claude/skills/zen-operations/SKILL.md` を読む。
 
 ## L0 基準画像と物理量の契約
 
