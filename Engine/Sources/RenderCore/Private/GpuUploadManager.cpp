@@ -150,7 +150,7 @@ namespace zen
 		const rhi::TextureDesc& desc{ _device.GetTextureDesc(dst) };
 		const rhi::ResolvedTextureCopyRegion resolved{ rhi::ResolveTextureCopyRegion(desc, region) };
 		const rhi::TextureUploadLayout layout{ _device.GetTextureUploadLayout(dst, region) };
-		const uint64_t denseSlice{ layout.rowSizeInBytes * layout.numRows * resolved.depth };
+		[[maybe_unused]] const uint64_t denseSlice{ layout.rowSizeInBytes * layout.numRows * resolved.depth }; // 検査だけに使う(Retail では検査が消える)
 		ZEN_EXPECTS(data.size() == denseSlice * resolved.sliceCount);
 
 		const StagingAllocation staging{ Allocate(layout.totalBytes, kTexturePlacementAlignment) };

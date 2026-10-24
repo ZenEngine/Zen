@@ -780,7 +780,7 @@ namespace zen
 
 	bool WriteAnimClipAssetFile(const char8_t* path, const Guid& assetGuid, const AnimClipData& clip)
 	{
-		const size_t samples{ static_cast<size_t>(clip.frameCount) * clip.jointPathHashes.size() };
+		[[maybe_unused]] const size_t samples{ static_cast<size_t>(clip.frameCount) * clip.jointPathHashes.size() }; // 検査だけに使う(Retail では検査が消える)
 		ZEN_EXPECTS(clip.rotations.size() == samples * 4);
 		ZEN_EXPECTS(clip.translations.size() == samples * 3);
 		ZEN_EXPECTS(clip.scales.size() == samples);
