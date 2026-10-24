@@ -53,7 +53,7 @@ namespace zen
 		WorldAnimationAttachment(const WorldAnimationAttachment&) = delete;
 		WorldAnimationAttachment& operator=(const WorldAnimationAttachment&) = delete;
 
-		/** SkinnedMeshComponent を持つ entity を評価対象にする(冪等)。OnEntityReady からも呼ばれる。 */
+		/** SkinnedMeshComponent を持つ entity を評価対象にする(冪等)。OnEntityReady と OnComponentAdded からも呼ばれる。 */
 		void BindEntity(EntityHandle id, Entity& entity);
 
 		/** 全対象を Gather→Evaluate→Commit する(PreRender tick 本体。テストは直接呼べる)。 */
@@ -150,6 +150,7 @@ namespace zen
 
 		//--- WorldObserver ---
 		void OnEntityReady(EntityHandle id, Entity& entity) override;
+		void OnComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component) override;
 		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
 		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
 

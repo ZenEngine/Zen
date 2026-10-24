@@ -91,6 +91,15 @@ namespace zen
 		BindEntity(id, entity);
 	}
 
+	void WorldAnimationAttachment::OnComponentAdded(const EntityHandle id, Entity& entity, EntityComponent& component)
+	{
+		// World::CreateEntity は OnEntityReady を出さないので、後から足したスキンメッシュはここで拾う(スクリプトの AddComponent など)。
+		if (Cast<SkinnedMeshComponent>(&component) != nullptr)
+		{
+			BindEntity(id, entity);
+		}
+	}
+
 	void WorldAnimationAttachment::OnEntityDestroyed(const EntityHandle id, Entity& /*entity*/)
 	{
 		const auto it{ _states.find(id.raw) };
