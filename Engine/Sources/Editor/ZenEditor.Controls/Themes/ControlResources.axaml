@@ -29,7 +29,7 @@
     <SolidColorBrush x:Key="ZenControlsAxisWBrush" Color="#9A9A9A" />
     <!-- 検索一致のハイライト(HighlightTextBlock)。半透明でテキスト色を殺さない。 -->
     <SolidColorBrush x:Key="ZenControlsHighlightBrush" Color="#66FFC107" />
-    <!-- NumericBox のスライダ(範囲があるときの値の割合)。UE/Blender 型の無彩色コントラスト:
+    <!-- FloatBox のスライダ(範囲があるときの値の割合)。UE/Blender 型の無彩色コントラスト:
          下地は欄より一段暗く、塗りは欄より一段明るい灰(アクセント色は使わない=文字も欄の並びも殺さない)。 -->
     <SolidColorBrush x:Key="ZenControlsSliderTrackBrush" Color="#202020" />
     <SolidColorBrush x:Key="ZenControlsSliderFillBrush" Color="#3C3C3C" />

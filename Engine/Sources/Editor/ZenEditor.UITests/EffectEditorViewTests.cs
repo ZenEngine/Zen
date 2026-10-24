@@ -86,7 +86,7 @@ namespace ZenEditor.UITests
         }
 
         /// <summary>
-        /// 1 列のインスペクター: モジュール行の中にパラメータが並び、値の欄は共通の詳細パネルの部品(数値 = NumericBox)。
+        /// 1 列のインスペクター: モジュール行の中にパラメータが並び、値の欄は共通の詳細パネルの部品(数値 = FloatBox)。
         /// 編集は Document の Undo 1 件、ライブ編集(ドラッグ)は何回書いても 1 件。
         /// </summary>
         [AvaloniaFact]
@@ -97,7 +97,7 @@ namespace ZenEditor.UITests
             Assert.True(drag.ShowsParams);
             EffectParamEditor param = Assert.Single(drag.Params);
             Reveal(vm, view, window, "Zen.Drag");
-            Assert.IsType<NumericBox>(PresenterOf(view, param.ValueField).Content);
+            Assert.IsType<FloatBox>(PresenterOf(view, param.ValueField).Content);
 
             double before = param.ValueField!.Handle.GetDouble();
             Assert.Equal(0.5, before, 5);
@@ -191,7 +191,7 @@ namespace ZenEditor.UITests
             EffectParamEditor color = ParamOf(vm, "Zen.InitialColor", "color");
             EffectPropertyPresenter presenter = PresenterOf(view, color.ValueField);
             ColorPickerButton button = presenter.GetVisualDescendants().OfType<ColorPickerButton>().Single();
-            NumericBox intensity = presenter.GetVisualDescendants().OfType<NumericBox>().Single();
+            FloatBox intensity = presenter.GetVisualDescendants().OfType<FloatBox>().Single();
             Assert.Equal(4.0, intensity.Value, 5);
             Assert.Equal(0.5f, button.Color.G, 5);
 

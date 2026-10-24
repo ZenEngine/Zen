@@ -4,12 +4,12 @@
                     xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks">
     <!--
       ChannelValueBox の既定テーマ。[◇][軸色][  12.5 ] を行の高さ(18px)に収める。
-      値は NumericBox だが枠・スライダ塗りを持たない「ホットテキスト」(hover で薄い下地、編集中だけ欄らしくなる)。
+      値は FloatBox だが枠・スライダ塗りを持たない「ホットテキスト」(hover で薄い下地、編集中だけ欄らしくなる)。
       キーマークはひし形の Path: 中抜き(無し)/ 塗り(キーあり)/ 半塗り(一部)/ 警告色(未確定)。
     -->
-    <!-- 値欄の見た目: NumericBox の既定テーマを継承し、TextBox の枠と下地を外した「ホットテキスト」。
+    <!-- 値欄の見た目: FloatBox の既定テーマを継承し、TextBox の枠と下地を外した「ホットテキスト」。
          (ControlTemplate 内のスタイルは template セレクタを 1 段しか持てないので、入れ子ではなく専用テーマで指定する) -->
-    <ControlTheme x:Key="ZenHotNumericBox" TargetType="c:NumericBox" BasedOn="{x:Static c:NumericBox.DefaultTheme}">
+    <ControlTheme x:Key="ZenHotNumericBox" TargetType="c:FloatBox" BasedOn="{x:Static c:NumericBoxBase.DefaultTheme}">
         <Setter Property="MinHeight" Value="18" />
         <Setter Property="MinWidth" Value="40" />
         <Setter Property="CornerRadius" Value="2" />
@@ -56,7 +56,7 @@
                             Background="{TemplateBinding AxisBrush}"
                             IsVisible="{TemplateBinding AxisBrush, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <Panel Grid.Column="2">
-                        <c:NumericBox Name="PART_Value" Theme="{StaticResource ZenHotNumericBox}"
+                        <c:FloatBox Name="PART_Value" Theme="{StaticResource ZenHotNumericBox}"
                                       FormatString="{TemplateBinding FormatString}" Increment="{TemplateBinding Increment}"
                                       FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" />
                         <!-- トグル / 選択: 同じホットテキストの見た目で、クリックで On/Off か項目メニュー。 -->
@@ -95,7 +95,7 @@
         </Setter>
 
         <!-- 入力の形: トグル / 選択のときは数値欄を隠してボタンを出す。 -->
-        <Style Selector="^:toggle /template/ c|NumericBox#PART_Value, ^:choice /template/ c|NumericBox#PART_Value">
+        <Style Selector="^:toggle /template/ c|FloatBox#PART_Value, ^:choice /template/ c|FloatBox#PART_Value">
             <Setter Property="IsVisible" Value="False" />
         </Style>
         <Style Selector="^:toggle /template/ Button#PART_Choice, ^:choice /template/ Button#PART_Choice">

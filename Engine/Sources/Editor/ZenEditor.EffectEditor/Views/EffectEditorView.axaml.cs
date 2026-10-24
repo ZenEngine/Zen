@@ -22,10 +22,10 @@ namespace ZenEditor.EffectEditor.Views
         public EffectEditorView()
         {
             InitializeComponent();
-            // 数値欄の編集ジェスチャ(NumericBox / VectorBox はどちらもバブルで上げる。VectorBox の中の NumericBox も上がるので
+            // 数値欄の編集ジェスチャ(FloatBox / VectorBox はどちらもバブルで上げる。VectorBox の中の FloatBox も上がるので
             // 開始は重複し得るが、Document 側で 1 つにまとまる)。
-            AddHandler(NumericBox.EditStartedEvent, (_, _) => ViewModel?.BeginGesture(), RoutingStrategies.Bubble);
-            AddHandler(NumericBox.EditEndedEvent, (_, _) => ViewModel?.EndGesture(), RoutingStrategies.Bubble);
+            AddHandler(FloatBox.EditStartedEvent, (_, _) => ViewModel?.BeginGesture(), RoutingStrategies.Bubble);
+            AddHandler(FloatBox.EditEndedEvent, (_, _) => ViewModel?.EndGesture(), RoutingStrategies.Bubble);
             AddHandler(VectorBox.EditStartedEvent, (_, _) => ViewModel?.BeginGesture(), RoutingStrategies.Bubble);
             AddHandler(VectorBox.EditEndedEvent, (_, _) => ViewModel?.EndGesture(), RoutingStrategies.Bubble);
         }

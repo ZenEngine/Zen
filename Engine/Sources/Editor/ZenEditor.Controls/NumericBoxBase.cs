@@ -1,108 +1,48 @@
 using System;
-using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
-using Avalonia.Controls.Primitives;
-using Avalonia.VisualTree;
 using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.VisualTree;
 
 namespace ZenEditor.Controls
 {
-    /// <summary><see cref="NumericBox.ValueChanged"/> の引数(ユーザー操作による確定値)。</summary>
-    public sealed class NumericValueChangedEventArgs : RoutedEventArgs
-    {
-        public NumericValueChangedEventArgs(RoutedEvent routedEvent, double oldValue, double newValue)
-            : base(routedEvent)
-        {
-            OldValue = oldValue;
-            NewValue = newValue;
-        }
-
-        public double OldValue { get; }
-        public double NewValue { get; }
-    }
-
     /// <summary>
-    /// 数値入力(lookless)。横ドラッグでスクラブ、クリックで直接編集(四則演算可)、Up/Down・ホイールでステップ
+    /// 数値入力(lookless)の、値の型に依らない部分。横ドラッグでスクラブ、クリックで直接編集、Up/Down・ホイールでステップ
     /// (Shift = ×10、Ctrl = ×0.1)、Enter 確定 / Esc 取消。アップダウンボタンやスライダは持たない。
+    /// 値・範囲・解析・書式は型ごとの <see cref="NumericBox{T}"/> が持ち、ここは見た目の状態とジェスチャだけを持つ。
     /// <para>
-    /// スクラブの手触り(Unity/Blender 流):
-    ///  - 1px の変化量 = <see cref="Increment"/> × max(1, √|開始値|)。小さい値は細かく、大きい値は粗く動く。
-    ///    ドラッグ中の Shift = ×10(粗く)、Ctrl = ×0.1(細かく)。整数モードで Ctrl はさらに <see cref="Step"/> の倍数へ吸着。
-    ///  - 値は「開始値 + 累積変位」で決める(毎ムーブの丸め誤差が溜まらず、修飾キーを途中で切り替えても安定)。
-    ///  - カーソルは隠さない。画面端に達したら反対側へ巻く(無制限ドラッグ)。
-    ///  - スクラブは soft range(<see cref="SoftMinimum"/>/<see cref="SoftMaximum"/>)で止まり、
-    ///    入力/ステップは hard range(<see cref="Minimum"/>/<see cref="Maximum"/>)だけで止まる。
+    /// スクラブの手触り(Unity/Blender 流): 値は「開始値 + 累積変位」で決める(毎ムーブの丸め誤差が溜まらず、修飾キーを途中で
+    /// 切り替えても安定)。カーソルは隠さない。画面端に達したら反対側へ巻く(無制限ドラッグ)。
     /// </para>
     /// <para>
-    /// 値(<see cref="Value"/>)と表示(<see cref="Text"/>)を分ける。<see cref="ValueChanged"/> は**ユーザー操作**でだけ
-    /// 発火し、プログラムからの <see cref="Value"/> 代入はエコーしない(外部変更の再読込に安全)。
-    /// 1 ジェスチャ(スクラブ 1 回・編集 1 回・キー 1 押下)は <see cref="EditStarted"/>/<see cref="EditEnded"/> で
-    /// 括られる(ホストの Undo 集約用)。
+    /// 値と表示(<see cref="Text"/>)を分ける。値の変更の通知はユーザー操作でだけ出し、プログラムからの代入はエコーしない
+    /// (外部変更の再読込に安全)。1 ジェスチャ(スクラブ 1 回・編集 1 回・キー 1 押下)は <see cref="EditStarted"/>/
+    /// <see cref="EditEnded"/> で括られる(ホストの Undo 集約用)。
     /// </para>
     /// <para>
-    /// スライダ表示(UE の SSpinBox 流): 範囲が分かるとき(<see cref="SoftMinimum"/>/<see cref="SoftMaximum"/> が両方、
-    /// 無ければ <see cref="Minimum"/>/<see cref="Maximum"/> が両方)は、箱の背景に値の割合ぶんの塗り(<c>PART_Fill</c>)を
-    /// 出し、ドラッグは「箱の幅 = 範囲全体」の写像になる(√スケール無し・修飾キーは効く)。
-    /// <see cref="IsSliderFillEnabled"/>=false で塗りもこの写像も無効(隣にグラデーション帯がある ColorView 等)。
+    /// スライダ表示(UE の SSpinBox 流): 範囲が分かるときは、箱の背景に値の割合ぶんの塗り(<c>PART_Fill</c>)を出し、
+    /// ドラッグは「箱の幅 = 範囲全体」の写像になる。<see cref="IsSliderFillEnabled"/>=false で塗りもこの写像も無効。
     /// </para>
     /// <para>
     /// テンプレート部品: <c>PART_TextBox</c>(TextBox)。任意: <c>PART_Axis</c>(軸色の縦線。<see cref="AxisBrush"/> が
     /// null なら非表示)/<c>PART_Fill</c>(スライダの塗り。幅はコードが <see cref="SliderFraction"/> から決める)。
-    /// 擬似クラス: <c>:editing</c>(直接編集中)/<c>:scrubbing</c>(ドラッグ中)/
-    /// <c>:invalid</c>(編集中の文字列が評価不能)/<c>:unset</c>(値未確定 = プレースホルダ表示)/
-    /// <c>:slider</c>(<see cref="HasSliderRange"/>)。
+    /// 擬似クラス: <c>:editing</c> / <c>:scrubbing</c> / <c>:invalid</c>(編集中の文字列が評価不能)/
+    /// <c>:unset</c>(値未確定 = プレースホルダ表示)/ <c>:slider</c>(<see cref="HasSliderRange"/>)。
     /// </para>
     /// </summary>
     [TemplatePart(PartTextBox, typeof(TextBox))]
     [TemplatePart(PartFill, typeof(Border), IsRequired = false)]
     [PseudoClasses(":editing", ":scrubbing", ":invalid", ":unset", ":slider")]
-    public class NumericBox : TemplatedControl
+    public abstract class NumericBoxBase : TemplatedControl
     {
         public const string PartTextBox = "PART_TextBox";
         public const string PartFill = "PART_Fill";
-
-        public static readonly StyledProperty<double> ValueProperty =
-            AvaloniaProperty.Register<NumericBox, double>(nameof(Value),
-                defaultBindingMode: Avalonia.Data.BindingMode.TwoWay);
-
-        /// <summary>1px ドラッグあたりの値変化量(スクラブ速度)。</summary>
-        public static readonly StyledProperty<double> IncrementProperty =
-            AvaloniaProperty.Register<NumericBox, double>(nameof(Increment), 0.1);
-
-        /// <summary>Up/Down キー 1 押下の変化量(Shift で ×10、Ctrl で ×0.1)。</summary>
-        public static readonly StyledProperty<double> StepProperty =
-            AvaloniaProperty.Register<NumericBox, double>(nameof(Step), 1.0);
-
-        public static readonly StyledProperty<double?> MinimumProperty =
-            AvaloniaProperty.Register<NumericBox, double?>(nameof(Minimum));
-
-        public static readonly StyledProperty<double?> MaximumProperty =
-            AvaloniaProperty.Register<NumericBox, double?>(nameof(Maximum));
-
-        /// <summary>スクラブで止まる下限(soft)。未指定なら <see cref="Minimum"/>。入力/ステップはこれを超えられる。</summary>
-        public static readonly StyledProperty<double?> SoftMinimumProperty =
-            AvaloniaProperty.Register<NumericBox, double?>(nameof(SoftMinimum));
-
-        /// <summary>スクラブで止まる上限(soft)。未指定なら <see cref="Maximum"/>。入力/ステップはこれを超えられる。</summary>
-        public static readonly StyledProperty<double?> SoftMaximumProperty =
-            AvaloniaProperty.Register<NumericBox, double?>(nameof(SoftMaximum));
-
-        /// <summary>表示の書式(<see cref="double.ToString(string, IFormatProvider)"/>・不変カルチャ)。</summary>
-        public static readonly StyledProperty<string> FormatStringProperty =
-            AvaloniaProperty.Register<NumericBox, string>(nameof(FormatString), DefaultFormat);
-
-        /// <summary>既定の書式: 小数は最低 1 桁・末尾の 0 は省く(1.0 / 2.3 / 0.6667)。整数モードは "0"。</summary>
-        public const string DefaultFormat = "0.0###";
-
-        /// <summary>整数モード(確定値を丸め、既定書式 "0")。</summary>
-        public static readonly StyledProperty<bool> IsIntegerProperty =
-            AvaloniaProperty.Register<NumericBox, bool>(nameof(IsInteger));
 
         /// <summary>
         /// 読み取り専用(表示のみ)。クリック編集/スクラブ/Up・Down/ホイールの全ジェスチャを受け付けず、
@@ -110,65 +50,55 @@ namespace ZenEditor.Controls
         /// 表示に使う。IsEnabled=false と違い淡色化しない。
         /// </summary>
         public static readonly StyledProperty<bool> IsReadOnlyProperty =
-            AvaloniaProperty.Register<NumericBox, bool>(nameof(IsReadOnly));
+            AvaloniaProperty.Register<NumericBoxBase, bool>(nameof(IsReadOnly));
 
         /// <summary>値未確定(複数選択で割れている等)のときに表示するプレースホルダ。</summary>
         public static readonly StyledProperty<string?> PlaceholderTextProperty =
-            AvaloniaProperty.Register<NumericBox, string?>(nameof(PlaceholderText));
+            AvaloniaProperty.Register<NumericBoxBase, string?>(nameof(PlaceholderText));
 
         /// <summary>値未確定 = 数値を表示せずプレースホルダのみ。ユーザーが確定すると false に戻る。</summary>
         public static readonly StyledProperty<bool> IsValueUnsetProperty =
-            AvaloniaProperty.Register<NumericBox, bool>(nameof(IsValueUnset));
+            AvaloniaProperty.Register<NumericBoxBase, bool>(nameof(IsValueUnset));
 
         /// <summary>左端の軸色ストライプ(Vector の X/Y/Z 表示)。null なら描かない。</summary>
         public static readonly StyledProperty<IBrush?> AxisBrushProperty =
-            AvaloniaProperty.Register<NumericBox, IBrush?>(nameof(AxisBrush));
+            AvaloniaProperty.Register<NumericBoxBase, IBrush?>(nameof(AxisBrush));
 
         /// <summary>
         /// 範囲があるときにスライダ表示(背景の塗り + 幅=範囲のドラッグ写像)にするか。既定 true。
         /// 隣にグラデーション帯を持つ ColorView の行などは false にする。
         /// </summary>
         public static readonly StyledProperty<bool> IsSliderFillEnabledProperty =
-            AvaloniaProperty.Register<NumericBox, bool>(nameof(IsSliderFillEnabled), true);
+            AvaloniaProperty.Register<NumericBoxBase, bool>(nameof(IsSliderFillEnabled), true);
 
         /// <summary>スライダ表示中(範囲が決まり、かつ <see cref="IsSliderFillEnabled"/>)。擬似クラス :slider と同じ。</summary>
-        public static readonly DirectProperty<NumericBox, bool> HasSliderRangeProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, bool>(nameof(HasSliderRange), o => o.HasSliderRange);
+        public static readonly DirectProperty<NumericBoxBase, bool> HasSliderRangeProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, bool>(nameof(HasSliderRange), o => o.HasSliderRange);
 
         /// <summary>スライダ範囲内での値の位置(0..1・クランプ済み)。範囲が無ければ 0。</summary>
-        public static readonly DirectProperty<NumericBox, double> SliderFractionProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, double>(nameof(SliderFraction), o => o.SliderFraction);
+        public static readonly DirectProperty<NumericBoxBase, double> SliderFractionProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, double>(nameof(SliderFraction), o => o.SliderFraction);
 
-        /// <summary>表示文字列(テンプレートの TextBox と双方向)。編集中以外は <see cref="Value"/> から導出。</summary>
-        public static readonly DirectProperty<NumericBox, string> TextProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, string>(nameof(Text), o => o.Text, (o, v) => o.Text = v);
+        /// <summary>表示文字列(テンプレートの TextBox と双方向)。編集中以外は値から導出。</summary>
+        public static readonly DirectProperty<NumericBoxBase, string> TextProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, string>(nameof(Text), o => o.Text, (o, v) => o.Text = v);
 
-        public static readonly DirectProperty<NumericBox, bool> IsEditingProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, bool>(nameof(IsEditing), o => o.IsEditing);
+        public static readonly DirectProperty<NumericBoxBase, bool> IsEditingProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, bool>(nameof(IsEditing), o => o.IsEditing);
 
-        public static readonly DirectProperty<NumericBox, bool> IsScrubbingProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, bool>(nameof(IsScrubbing), o => o.IsScrubbing);
+        public static readonly DirectProperty<NumericBoxBase, bool> IsScrubbingProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, bool>(nameof(IsScrubbing), o => o.IsScrubbing);
 
-        public static readonly DirectProperty<NumericBox, bool> HasAxisProperty =
-            AvaloniaProperty.RegisterDirect<NumericBox, bool>(nameof(HasAxis), o => o.HasAxis);
-
-        /// <summary>ユーザー操作で値が確定したとき(スクラブ中は 1px ごと)。</summary>
-        public static readonly RoutedEvent<NumericValueChangedEventArgs> ValueChangedEvent =
-            RoutedEvent.Register<NumericBox, NumericValueChangedEventArgs>(nameof(ValueChanged), RoutingStrategies.Bubble);
+        public static readonly DirectProperty<NumericBoxBase, bool> HasAxisProperty =
+            AvaloniaProperty.RegisterDirect<NumericBoxBase, bool>(nameof(HasAxis), o => o.HasAxis);
 
         /// <summary>編集ジェスチャ開始(スクラブ開始/編集モード入り/キー押下)。</summary>
         public static readonly RoutedEvent<RoutedEventArgs> EditStartedEvent =
-            RoutedEvent.Register<NumericBox, RoutedEventArgs>(nameof(EditStarted), RoutingStrategies.Bubble);
+            RoutedEvent.Register<NumericBoxBase, RoutedEventArgs>(nameof(EditStarted), RoutingStrategies.Bubble);
 
         /// <summary>編集ジェスチャ終了(スクラブ終了/確定/取消)。</summary>
         public static readonly RoutedEvent<RoutedEventArgs> EditEndedEvent =
-            RoutedEvent.Register<NumericBox, RoutedEventArgs>(nameof(EditEnded), RoutingStrategies.Bubble);
-
-        public event EventHandler<NumericValueChangedEventArgs>? ValueChanged
-        {
-            add => AddHandler(ValueChangedEvent, value);
-            remove => RemoveHandler(ValueChangedEvent, value);
-        }
+            RoutedEvent.Register<NumericBoxBase, RoutedEventArgs>(nameof(EditEnded), RoutingStrategies.Bubble);
 
         public event EventHandler<RoutedEventArgs>? EditStarted
         {
@@ -182,12 +112,21 @@ namespace ZenEditor.Controls
             remove => RemoveHandler(EditEndedEvent, value);
         }
 
+        /// <summary>
+        /// 塗り(PART_Fill)を欄の外周から内側へ寄せる量(px)。枠 1px + 下地の隙間 1px。隙間に下地(暗)が
+        /// 見えることで、枠と塗り(灰)の境界がはっきりする。位置もここから与える(テンプレートと二重に持たない)。
+        /// </summary>
+        public const double FillInset = 2.0;
+
         private static readonly Cursor ScrubCursor = new(StandardCursorType.SizeWestEast);
         private static readonly Cursor EditCursor = new(StandardCursorType.Ibeam);
 
         /// <summary>画面端の巻き戻し判定の余白(px)と、反対側へ置き直すときの端からの距離(px)。</summary>
         private const int EdgeWrapMargin = 2;
         private const int EdgeWrapInset = 4;
+
+        /// <summary>押してからスクラブとみなすまでの横の移動量(DIP)。</summary>
+        private const double ScrubThreshold = 4;
 
         private TextBox? _textBox;
         private Border? _fill;
@@ -199,36 +138,25 @@ namespace ZenEditor.Controls
         private bool _pressed;
         private bool _syncingText;
         private Point _pressPoint;
-        private double _scrubStartValue;  // スクラブ開始時の値(感度の基準・累積の起点)
         private double _scrubAccum;       // 修飾キー込みの累積変位(DIP)。値 = 開始値 + 累積 × 感度
         private double _scrubLastLocalX;  // 直前ムーブの control ローカル X(DIP)。画面端で巻いたら同量ずらす
 
-        public NumericBox()
+        protected NumericBoxBase()
         {
             ControlResources.Ensure();
             SetCurrentValue(ThemeProperty, DefaultTheme);
             Focusable = true;
             Cursor = ScrubCursor;
-            UpdateText();
             // 表示モードのクリック/ドラッグは内側の TextBox より先に(トンネルで)受け取る。
             AddHandler(PointerPressedEvent, OnPreviewPointerPressed, RoutingStrategies.Tunnel);
             AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
         }
 
-        /// <summary><c>Themes/NumericBox.axaml</c> の ControlTheme。</summary>
+        /// <summary><c>Themes/NumericBox.axaml</c> の ControlTheme(全部の数値の型で共通)。</summary>
         public static Avalonia.Styling.ControlTheme DefaultTheme =>
-            ControlResources.LoadTheme(typeof(NumericBox), nameof(NumericBox));
+            ControlResources.LoadTheme(typeof(NumericBoxBase), "NumericBox");
 
-        public double Value { get => GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
-        public double Increment { get => GetValue(IncrementProperty); set => SetValue(IncrementProperty, value); }
         public bool IsReadOnly { get => GetValue(IsReadOnlyProperty); set => SetValue(IsReadOnlyProperty, value); }
-        public double Step { get => GetValue(StepProperty); set => SetValue(StepProperty, value); }
-        public double? Minimum { get => GetValue(MinimumProperty); set => SetValue(MinimumProperty, value); }
-        public double? Maximum { get => GetValue(MaximumProperty); set => SetValue(MaximumProperty, value); }
-        public double? SoftMinimum { get => GetValue(SoftMinimumProperty); set => SetValue(SoftMinimumProperty, value); }
-        public double? SoftMaximum { get => GetValue(SoftMaximumProperty); set => SetValue(SoftMaximumProperty, value); }
-        public string FormatString { get => GetValue(FormatStringProperty); set => SetValue(FormatStringProperty, value); }
-        public bool IsInteger { get => GetValue(IsIntegerProperty); set => SetValue(IsIntegerProperty, value); }
         public string? PlaceholderText { get => GetValue(PlaceholderTextProperty); set => SetValue(PlaceholderTextProperty, value); }
         public bool IsValueUnset { get => GetValue(IsValueUnsetProperty); set => SetValue(IsValueUnsetProperty, value); }
         public IBrush? AxisBrush { get => GetValue(AxisBrushProperty); set => SetValue(AxisBrushProperty, value); }
@@ -247,7 +175,7 @@ namespace ZenEditor.Controls
             {
                 if (SetAndRaise(TextProperty, ref _text, value ?? string.Empty) && _editing && !_syncingText)
                 {
-                    PseudoClasses.Set(":invalid", !string.IsNullOrWhiteSpace(_text) && Evaluate(_text) == null);
+                    PseudoClasses.Set(":invalid", !string.IsNullOrWhiteSpace(_text) && !CanParse(_text));
                 }
             }
         }
@@ -272,7 +200,7 @@ namespace ZenEditor.Controls
             }
             SetEditing(true);
             Cursor = EditCursor;
-            SyncText(IsValueUnset ? string.Empty : Format(Value));
+            SyncText(IsValueUnset ? string.Empty : FormatValue());
             PseudoClasses.Set(":invalid", false);
             RaiseEvent(new RoutedEventArgs(EditStartedEvent));
             if (_textBox != null)
@@ -287,6 +215,110 @@ namespace ZenEditor.Controls
 
         /// <summary>編集を取り消す(Esc 相当)。</summary>
         public void CancelEdit() => ExitEdit(commit: false);
+
+        /// <summary>Up/Down・ホイール 1 押下ぶんの変化(Shift ×10・Ctrl ×0.1)。1 押下 = 1 ジェスチャ。hard range で止まる。</summary>
+        public void StepBy(int direction, KeyModifiers modifiers = KeyModifiers.None)
+        {
+            if (IsReadOnly)
+            {
+                return;
+            }
+            bool wasEditing = _editing;
+            RaiseEvent(new RoutedEventArgs(EditStartedEvent));
+            CommitStep(wasEditing ? Text : null, direction, ModifierMultiplier(modifiers), modifiers);
+            if (wasEditing)
+            {
+                SyncText(FormatValue()); // 編集中の文字列も追従させる(確定済みなので :invalid は消える)
+                PseudoClasses.Set(":invalid", false);
+                _textBox?.SelectAll();
+            }
+            RaiseEvent(new RoutedEventArgs(EditEndedEvent));
+        }
+
+        // ===== 型ごとの部分(NumericBox<T>) =====
+
+        /// <summary>今の値を表示の文字列にする。</summary>
+        protected abstract string FormatValue();
+
+        /// <summary>編集中の文字列が値として読めるか(:invalid の判定)。</summary>
+        protected abstract bool CanParse(string text);
+
+        /// <summary>文字列を読んで値を確定する。読めなければ何もせず false。</summary>
+        protected abstract bool TryCommitText(string text);
+
+        /// <summary>スライダの範囲での今の値の位置(0..1・クランプ済み)。範囲が無ければ false。</summary>
+        protected abstract bool TryGetSliderFraction(out double fraction);
+
+        /// <summary>スクラブを始める(今の値を開始値として覚える)。</summary>
+        protected abstract void BeginScrub();
+
+        /// <summary>
+        /// スクラブの累積変位(DIP。修飾キーの倍率込み)から値を確定する。<paramref name="trackWidth"/> = スライダ表示中の
+        /// 「箱の幅 = 範囲全体」の写像に使う幅。
+        /// </summary>
+        protected abstract void ScrubTo(double accumulatedDip, double trackWidth, KeyModifiers modifiers);
+
+        /// <summary>
+        /// 1 ステップぶん値を動かして確定する。<paramref name="editingText"/> は編集中ならその文字列(読めればそれを起点にする)。
+        /// <paramref name="multiplier"/> は修飾キーの倍率。
+        /// </summary>
+        protected abstract void CommitStep(string? editingText, int direction, double multiplier, KeyModifiers modifiers);
+
+        /// <summary>値・書式が変わったときに、編集中でなければ表示を値から作り直し、スライダを更新する(型ごとの側から呼ぶ)。</summary>
+        protected void OnValueOrFormatChanged()
+        {
+            if (!_editing)
+            {
+                UpdateText();
+            }
+            UpdateSlider();
+        }
+
+        /// <summary>範囲が変わったときにスライダを更新する(型ごとの側から呼ぶ)。</summary>
+        protected void UpdateSlider()
+        {
+            double fraction = 0.0;
+            bool has = IsSliderFillEnabled && TryGetSliderFraction(out fraction);
+            double newFraction = has ? fraction : 0.0;
+            bool hadRange = _hasSliderRange;
+            double oldFraction = _sliderFraction;
+            _hasSliderRange = has;
+            _sliderFraction = newFraction;
+            if (hadRange != has)
+            {
+                PseudoClasses.Set(":slider", has);
+                RaisePropertyChanged(HasSliderRangeProperty, hadRange, has);
+                ApplyInnerChrome();
+            }
+            if (oldFraction != newFraction)
+            {
+                RaisePropertyChanged(SliderFractionProperty, oldFraction, newFraction);
+            }
+            UpdateFillWidth();
+        }
+
+        /// <summary>ユーザー操作の確定の前処理(未確定の印を外す)と後処理(表示の更新)。値の代入は型ごとの側。</summary>
+        protected void BeforeUserCommit() => SetCurrentValue(IsValueUnsetProperty, false);
+
+        /// <summary><see cref="BeforeUserCommit"/> の対。編集中でなければ表示を値から作り直す。</summary>
+        protected void AfterUserCommit()
+        {
+            if (!_editing)
+            {
+                UpdateText();
+            }
+        }
+
+        /// <summary>修飾キーの倍率(Shift ×10・Ctrl ×0.1・両方 ×1)。スクラブ/ステップ/ホイールで共通。</summary>
+        protected static double ModifierMultiplier(KeyModifiers modifiers)
+        {
+            double mul = 1.0;
+            if (modifiers.HasFlag(KeyModifiers.Shift)) mul *= 10;
+            if (modifiers.HasFlag(KeyModifiers.Control)) mul *= 0.1;
+            return mul;
+        }
+
+        // ===== テンプレート・見た目 =====
 
         protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
         {
@@ -353,53 +385,6 @@ namespace ZenEditor.Controls
             return found;
         }
 
-        // ===== スライダ表示 =====
-
-        /// <summary>スライダの範囲: soft が両方あればそれ、無ければ hard が両方あればそれ。</summary>
-        private bool TryGetSliderRange(out double min, out double max)
-        {
-            if (SoftMinimum is { } smin && SoftMaximum is { } smax && smax > smin)
-            {
-                (min, max) = (smin, smax);
-                return true;
-            }
-            if (Minimum is { } hmin && Maximum is { } hmax && hmax > hmin)
-            {
-                (min, max) = (hmin, hmax);
-                return true;
-            }
-            (min, max) = (0, 0);
-            return false;
-        }
-
-        /// <summary>HasSliderRange / SliderFraction / :slider / 塗りの幅を現在の値と範囲から更新する。</summary>
-        private void UpdateSlider()
-        {
-            bool has = TryGetSliderRange(out double min, out double max) && IsSliderFillEnabled;
-            double fraction = has ? Math.Clamp((Value - min) / (max - min), 0.0, 1.0) : 0.0;
-            bool hadRange = _hasSliderRange;
-            double oldFraction = _sliderFraction;
-            _hasSliderRange = has;
-            _sliderFraction = fraction;
-            if (hadRange != has)
-            {
-                PseudoClasses.Set(":slider", has);
-                RaisePropertyChanged(HasSliderRangeProperty, hadRange, has);
-                ApplyInnerChrome();
-            }
-            if (oldFraction != fraction)
-            {
-                RaisePropertyChanged(SliderFractionProperty, oldFraction, fraction);
-            }
-            UpdateFillWidth();
-        }
-
-        /// <summary>
-        /// 塗り(PART_Fill)を欄の外周から内側へ寄せる量(px)。枠 1px + 下地の隙間 1px。隙間に下地(暗)が
-        /// 見えることで、枠と塗り(灰)の境界がはっきりする。位置もここから与える(テンプレートと二重に持たない)。
-        /// </summary>
-        public const double FillInset = 2.0;
-
         /// <summary>塗り(PART_Fill)の幅 = 割合 × TextBox の内側幅(<see cref="FillInset"/> ぶんを両側で除く)。</summary>
         private void UpdateFillWidth()
         {
@@ -418,40 +403,25 @@ namespace ZenEditor.Controls
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
-            if (change.Property == ValueProperty || change.Property == FormatStringProperty
-                || change.Property == IsValueUnsetProperty || change.Property == IsIntegerProperty)
+            if (change.Property == IsValueUnsetProperty)
             {
-                if (change.Property == IsValueUnsetProperty)
-                {
-                    PseudoClasses.Set(":unset", IsValueUnset);
-                }
+                PseudoClasses.Set(":unset", IsValueUnset);
                 if (!_editing)
                 {
                     UpdateText();
-                }
-                if (change.Property == ValueProperty)
-                {
-                    UpdateSlider();
                 }
             }
             else if (change.Property == AxisBrushProperty)
             {
                 RaisePropertyChanged(HasAxisProperty, change.OldValue != null, HasAxis);
             }
-            else if (change.Property == MinimumProperty || change.Property == MaximumProperty
-                || change.Property == SoftMinimumProperty || change.Property == SoftMaximumProperty
-                || change.Property == IsSliderFillEnabledProperty)
+            else if (change.Property == IsSliderFillEnabledProperty)
             {
                 UpdateSlider();
             }
         }
 
-        // ===== 値 =====
-
-        private string Format(double v) =>
-            v.ToString(IsInteger && FormatString == DefaultFormat ? "0" : FormatString, CultureInfo.InvariantCulture);
-
-        private void UpdateText() => SyncText(IsValueUnset ? string.Empty : Format(Value));
+        private void UpdateText() => SyncText(IsValueUnset ? string.Empty : FormatValue());
 
         private void SyncText(string text)
         {
@@ -464,48 +434,6 @@ namespace ZenEditor.Controls
             {
                 _syncingText = false;
             }
-        }
-
-        private double Clamp(double v)
-        {
-            if (IsInteger)
-            {
-                v = Math.Round(v);
-            }
-            if (Minimum is { } min && v < min) v = min;
-            if (Maximum is { } max && v > max) v = max;
-            return v;
-        }
-
-        /// <summary>スクラブ用の範囲: soft range(未指定なら hard range)。</summary>
-        private double ClampSoft(double v)
-        {
-            if ((SoftMinimum ?? Minimum) is { } min && v < min) v = min;
-            if ((SoftMaximum ?? Maximum) is { } max && v > max) v = max;
-            return v;
-        }
-
-        /// <summary>修飾キーの倍率(Shift ×10・Ctrl ×0.1・両方 ×1)。スクラブ/ステップ/ホイールで共通。</summary>
-        private static double ModifierMultiplier(KeyModifiers modifiers)
-        {
-            double mul = 1.0;
-            if (modifiers.HasFlag(KeyModifiers.Shift)) mul *= 10;
-            if (modifiers.HasFlag(KeyModifiers.Control)) mul *= 0.1;
-            return mul;
-        }
-
-        /// <summary>ユーザー操作の確定値を反映し <see cref="ValueChanged"/> を発火する。</summary>
-        private void Commit(double v)
-        {
-            v = Clamp(v);
-            double old = Value;
-            SetCurrentValue(IsValueUnsetProperty, false);
-            SetCurrentValue(ValueProperty, v);
-            if (!_editing)
-            {
-                UpdateText();
-            }
-            RaiseEvent(new NumericValueChangedEventArgs(ValueChangedEvent, old, v));
         }
 
         private void SetEditing(bool editing)
@@ -546,13 +474,9 @@ namespace ZenEditor.Controls
             SetEditing(false);
             Cursor = ScrubCursor;
             PseudoClasses.Set(":invalid", false);
-            if (commit && Evaluate(Text) is { } result)
+            if (!commit || !TryCommitText(Text))
             {
-                Commit(result);
-            }
-            else
-            {
-                UpdateText(); // 失効した入力は元に戻す
+                UpdateText(); // 取り消し・失効した入力は元に戻す
             }
             RaiseEvent(new RoutedEventArgs(EditEndedEvent));
         }
@@ -586,10 +510,10 @@ namespace ZenEditor.Controls
             }
             Point local = e.GetPosition(this);
             double x = local.X;
-            if (!_scrubbing && Math.Abs(x - _pressPoint.X) > 4)
+            if (!_scrubbing && Math.Abs(x - _pressPoint.X) > ScrubThreshold)
             {
                 SetScrubbing(true);
-                _scrubStartValue = Value;
+                BeginScrub();
                 _scrubAccum = 0;
                 _scrubLastLocalX = x;
                 RaiseEvent(new RoutedEventArgs(EditStartedEvent));
@@ -602,24 +526,7 @@ namespace ZenEditor.Controls
                 {
                     // 修飾キーは「その区間の変位」に掛ける(途中で切り替えても値が跳ばない)。
                     _scrubAccum += dx * ModifierMultiplier(e.KeyModifiers);
-                    double sensitivity;
-                    if (_hasSliderRange && TryGetSliderRange(out double rmin, out double rmax))
-                    {
-                        // スライダ表示中: 箱の幅 = 範囲全体(√スケール無し)。UE の SSpinBox と同じ写像。
-                        double width = _textBox?.Bounds.Width ?? Bounds.Width;
-                        sensitivity = (rmax - rmin) / Math.Max(1.0, width);
-                    }
-                    else
-                    {
-                        sensitivity = Increment * Math.Max(1.0, Math.Sqrt(Math.Abs(_scrubStartValue)));
-                    }
-                    double v = _scrubStartValue + (_scrubAccum * sensitivity);
-                    if (IsInteger && e.KeyModifiers.HasFlag(KeyModifiers.Control))
-                    {
-                        double snap = Math.Max(1, Math.Round(Step)); // 整数 + Ctrl = Step の倍数へ吸着
-                        v = Math.Round(v / snap) * snap;
-                    }
-                    Commit(ClampSoft(v));
+                    ScrubTo(_scrubAccum, _textBox?.Bounds.Width ?? Bounds.Width, e.KeyModifiers);
                 }
                 WrapAtScreenEdge(local);
             }
@@ -704,7 +611,7 @@ namespace ZenEditor.Controls
         }
 
         /// <summary>
-        /// ホイール 1 ノッチ = <see cref="Step"/>(Shift ×10・Ctrl ×0.1)。詳細パネルのスクロールを奪わないよう、
+        /// ホイール 1 ノッチ = 1 ステップ(Shift ×10・Ctrl ×0.1)。詳細パネルのスクロールを奪わないよう、
         /// フォーカスがあるか Ctrl を押している時だけ反応する。ノッチごとに 1 ジェスチャ。
         /// </summary>
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -741,133 +648,6 @@ namespace ZenEditor.Controls
                     StepBy(e.Key == Key.Up ? 1 : -1, e.KeyModifiers);
                     e.Handled = true;
                     break;
-            }
-        }
-
-        /// <summary>Up/Down・ホイール 1 押下ぶんの変化(Shift ×10・Ctrl ×0.1)。1 押下 = 1 ジェスチャ。hard range で止まる。</summary>
-        public void StepBy(int direction, KeyModifiers modifiers = KeyModifiers.None)
-        {
-            if (IsReadOnly)
-            {
-                return;
-            }
-            double step = Step * ModifierMultiplier(modifiers);
-            if (IsInteger)
-            {
-                step = Math.Max(1, Math.Round(step));
-            }
-            double basis = _editing && Evaluate(Text) is { } typed ? typed : Value;
-            bool wasEditing = _editing;
-            RaiseEvent(new RoutedEventArgs(EditStartedEvent));
-            Commit(basis + (direction * step));
-            if (wasEditing)
-            {
-                SyncText(Format(Value)); // 編集中の文字列も追従させる(確定済みなので :invalid は消える)
-                PseudoClasses.Set(":invalid", false);
-                _textBox?.SelectAll();
-            }
-            RaiseEvent(new RoutedEventArgs(EditEndedEvent));
-        }
-
-        // ===== 四則演算(+ - * / と括弧、小数)対応の簡易評価器 =====
-
-        /// <summary>入力文字列を評価する(評価不能なら null)。テストとホストから使えるよう公開。</summary>
-        public static double? Evaluate(string? text)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return null;
-            }
-            int pos = 0;
-            try
-            {
-                double v = ParseExpr(text, ref pos);
-                SkipWs(text, ref pos);
-                return pos == text.Length ? v : (double?)null;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static double ParseExpr(string s, ref int pos)
-        {
-            double v = ParseTerm(s, ref pos);
-            while (true)
-            {
-                SkipWs(s, ref pos);
-                if (pos < s.Length && (s[pos] == '+' || s[pos] == '-'))
-                {
-                    char op = s[pos++];
-                    double r = ParseTerm(s, ref pos);
-                    v = op == '+' ? v + r : v - r;
-                }
-                else
-                {
-                    return v;
-                }
-            }
-        }
-
-        private static double ParseTerm(string s, ref int pos)
-        {
-            double v = ParseFactor(s, ref pos);
-            while (true)
-            {
-                SkipWs(s, ref pos);
-                if (pos < s.Length && (s[pos] == '*' || s[pos] == '/'))
-                {
-                    char op = s[pos++];
-                    double r = ParseFactor(s, ref pos);
-                    v = op == '*' ? v * r : v / r;
-                }
-                else
-                {
-                    return v;
-                }
-            }
-        }
-
-        private static double ParseFactor(string s, ref int pos)
-        {
-            SkipWs(s, ref pos);
-            if (pos >= s.Length)
-            {
-                throw new FormatException();
-            }
-            char c = s[pos];
-            if (c == '+') { pos++; return ParseFactor(s, ref pos); }
-            if (c == '-') { pos++; return -ParseFactor(s, ref pos); }
-            if (c == '(')
-            {
-                pos++;
-                double v = ParseExpr(s, ref pos);
-                SkipWs(s, ref pos);
-                if (pos >= s.Length || s[pos] != ')')
-                {
-                    throw new FormatException();
-                }
-                pos++;
-                return v;
-            }
-            int start = pos;
-            while (pos < s.Length && (char.IsDigit(s[pos]) || s[pos] == '.'))
-            {
-                pos++;
-            }
-            if (pos == start)
-            {
-                throw new FormatException();
-            }
-            return double.Parse(s.AsSpan(start, pos - start), CultureInfo.InvariantCulture);
-        }
-
-        private static void SkipWs(string s, ref int pos)
-        {
-            while (pos < s.Length && char.IsWhiteSpace(s[pos]))
-            {
-                pos++;
             }
         }
     }

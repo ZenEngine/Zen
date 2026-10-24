@@ -14,7 +14,7 @@ namespace ZenEditor.Controls.Timeline
     /// <see cref="Playhead"/> はユーザー操作(ボタン・数値欄)で変わると <see cref="PlayheadChanged"/> を出す(コードからの代入では出ない)。
     /// 範囲 <see cref="RangeStart"/>..<see cref="RangeEnd"/> は先頭/末尾ボタンと数値欄のクランプに使う。
     /// テンプレート部品: PART_ToStart / PART_StepBack / PART_PlayPause / PART_StepForward / PART_ToEnd(Button)、
-    /// PART_Loop(ToggleButton)、PART_Frame(NumericBox)。いずれも任意。擬似クラス: <c>:playing</c>。
+    /// PART_Loop(ToggleButton)、PART_Frame(FloatBox)。いずれも任意。擬似クラス: <c>:playing</c>。
     /// </summary>
     [TemplatePart(PartToStart, typeof(Button), IsRequired = false)]
     [TemplatePart(PartStepBack, typeof(Button), IsRequired = false)]
@@ -22,7 +22,7 @@ namespace ZenEditor.Controls.Timeline
     [TemplatePart(PartStepForward, typeof(Button), IsRequired = false)]
     [TemplatePart(PartToEnd, typeof(Button), IsRequired = false)]
     [TemplatePart(PartLoop, typeof(ToggleButton), IsRequired = false)]
-    [TemplatePart(PartFrame, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartFrame, typeof(FloatBox), IsRequired = false)]
     [PseudoClasses(":playing")]
     public class TransportBar : TemplatedControl
     {
@@ -54,7 +54,7 @@ namespace ZenEditor.Controls.Timeline
 
         private Button? _toStart, _stepBack, _playPause, _stepForward, _toEnd;
         private ToggleButton? _loop;
-        private NumericBox? _frame;
+        private FloatBox? _frame;
         private bool _syncing;
 
         static TransportBar()
@@ -89,7 +89,7 @@ namespace ZenEditor.Controls.Timeline
         }
 
         public Button? PlayPauseButton => _playPause;
-        public NumericBox? FrameBox => _frame;
+        public FloatBox? FrameBox => _frame;
 
         protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
         {
@@ -101,7 +101,7 @@ namespace ZenEditor.Controls.Timeline
             _stepForward = e.NameScope.Find<Button>(PartStepForward);
             _toEnd = e.NameScope.Find<Button>(PartToEnd);
             _loop = e.NameScope.Find<ToggleButton>(PartLoop);
-            _frame = e.NameScope.Find<NumericBox>(PartFrame);
+            _frame = e.NameScope.Find<FloatBox>(PartFrame);
             if (_toStart != null) { _toStart.Click += OnToStart; }
             if (_stepBack != null) { _stepBack.Click += OnStepBack; }
             if (_playPause != null) { _playPause.Click += OnPlayPause; }
@@ -137,7 +137,7 @@ namespace ZenEditor.Controls.Timeline
             IsLooping = _loop.IsChecked == true;
         }
 
-        private void OnFrameChanged(object? sender, NumericValueChangedEventArgs e)
+        private void OnFrameChanged(object? sender, NumericValueChangedEventArgs<double> e)
         {
             if (_syncing) { return; }
             MoveTo((long)Math.Round(e.NewValue));
