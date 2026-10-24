@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core.Assets;
@@ -55,6 +56,24 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public async Task LogCapture_FollowsTheAsyncFlow_AndEndsOnDispose()
+        {
+            var log = new LogService();
+            var captured = new List<string>();
+            Assert.False(LogCapture.IsCapturing);
+            using (LogCapture.Begin(log, entry => captured.Add(entry.Message)))
+            {
+                Assert.True(LogCapture.IsCapturing);
+                await Task.Yield();
+                log.Log(LogLevel.Warning, "after await");                  // await の後も同じ流れ
+                await Task.Run(() => log.Log(LogLevel.Warning, "in task")); // Task.Run の中へも続く
+            }
+            Assert.False(LogCapture.IsCapturing);
+            log.Log(LogLevel.Warning, "after dispose");
+            Assert.Equal(new[] { "after await", "in task" }, captured);
+        }
+
+        [Fact]
         public void ComposeGaps_AreLoggedAsImportWarnings()
         {
             var log = new LogService();
@@ -77,6 +96,11 @@ namespace ZenEditor.Tests
                 if (targetMethod?.Name != nameof(IAssetImportService.ImportIntoAsync))
                 {
                     throw new InvalidOperationException($"想定外の呼び出し: {targetMethod?.Name}");
+                }
+                // 同時に動く別の処理(実行の文脈を引き継がない別スレッド)のログは、この取り込みの診断に混ぜない。
+                using (ExecutionContext.SuppressFlow())
+                {
+                    Task.Run(() => Log!.Log(LogLevel.Warning, "unrelated background warning", category: "LogThumbnail")).Wait();
                 }
                 Log!.Log(LogLevel.Info, "progress", category: "LogImport");
                 Log.Log(LogLevel.Warning, "FBX import: texture not found: T_Hero.png", category: "LogImport");

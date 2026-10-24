@@ -111,9 +111,10 @@ namespace ZenEditor.CLI
 
             // 取り込み・cook の警告(テクスチャが見つからない等)は ILogService にしか出ない。エディタならログ窓に出るが、
             // CLI では誰も読まないまま「劣化した結果で成功」になるので stderr へ流す。
+            // 操作が自分の診断へ写しているログ(LogCapture の途中)は、応答の診断として出るのでここでは出さない(二重にしない)。
             provider.GetRequiredService<ZenEditor.Core.Services.ILogService>().Added += static entry =>
             {
-                if (entry.Level >= ZenEditor.Core.Services.LogLevel.Warning)
+                if (entry.Level >= ZenEditor.Core.Services.LogLevel.Warning && !ZenEditor.Core.Services.LogCapture.IsCapturing)
                 {
                     string level = entry.Level == ZenEditor.Core.Services.LogLevel.Warning ? "warning" : "error";
                     Console.Error.WriteLine(string.IsNullOrEmpty(entry.Category)

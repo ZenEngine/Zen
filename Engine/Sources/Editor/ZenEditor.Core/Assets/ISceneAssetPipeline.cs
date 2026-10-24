@@ -29,8 +29,8 @@ namespace ZenEditor.Core.Assets
         }
 
         /// <summary>
-        /// 運べなかったものを警告としてログへ出す(カテゴリ LogImport)。<c>assets import</c> のように合成の結果を返さない経路でも、
-        /// ログを拾う側(CLI の応答の診断・エディタのログ窓)へ届くようにする。
+        /// 運べなかったものを警告としてログへ出す(カテゴリ LogImport)。合成の結果を返さない取り込みの経路
+        /// (<see cref="IAssetImportService.ImportIntoAsync"/>)でも、ログを拾う側(CLI の応答の診断・エディタのログ窓)へ届くようにする。
         /// </summary>
         public void LogGaps(ILogService log)
         {

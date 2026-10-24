@@ -106,7 +106,6 @@ namespace ZenEditor.Core.Assets
             }
             ComposeMeshAssets(outcome, manifest, materialIds, folderVirtual, sourceAbsolutePath, progress, result);
             BindClipsToSkeleton(outcome, manifest);
-            result.LogGaps(_log);
             return result;
         }
 
