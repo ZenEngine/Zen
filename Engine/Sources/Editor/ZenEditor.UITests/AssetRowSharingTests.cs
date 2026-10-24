@@ -138,6 +138,8 @@ namespace ZenEditor.UITests
             services.AddSingleton<ZenEditor.Operations.Hosting.IUiThreadInvoker>(bridge);
             services.AddSingleton<ZenEditor.Operations.Editor.IEditorLifetime>(bridge);
             services.AddSingleton<ZenEditor.Settings.IConfigService>(config); // 後勝ち
+            // ランタイムが生成するスキーマのファイルに頼らない(無い環境では型の表の解決が例外になる)。
+            services.AddSingleton<ZenEditor.Reflection.TypeRegistry>(ZenEditor.Reflection.Mock.MockSchemaProvider.Build());
             return services.BuildServiceProvider();
         }
 
