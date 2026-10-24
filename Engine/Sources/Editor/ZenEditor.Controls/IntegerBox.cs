@@ -60,12 +60,7 @@ namespace ZenEditor.Controls
             Int128 s = Int128.CreateTruncating(start);
             if (modifiers.HasFlag(KeyModifiers.Control) && Step > T.One)
             {
-                // Ctrl = Step の倍数へ吸着。「開始値 + 変位」を Step で割った値を、変位の小数を残したまま偶数丸めする
-                // (先に整数へ丸めると、境界の手前で次の倍数へ吸着してしまう)。開始値の商と余りに分けて、大きな値でも精度を落とさない。
-                Int128 step = Int128.CreateTruncating(Step);
-                (Int128 quotient, Int128 remainder) = Int128.DivRem(s, step);
-                Int128 units = ClampSteps(Math.Round(((double)remainder + offset) / (double)step), StepLimit / step + 2);
-                return Saturate((quotient + units) * step);
+                return Saturate(SnapToNearestMultiple(s, offset, Int128.CreateTruncating(Step)));
             }
             return AddSaturating(s, RoundHalfToEven(s, offset));
         }
@@ -103,6 +98,34 @@ namespace ZenEditor.Controls
                 steps += 1;
             }
             return steps;
+        }
+
+        /// <summary>
+        /// start + offset に最も近い step の倍数(真ん中ちょうどなら倍数の番号が偶数の側)。変位の小数を残したまま判定し
+        /// (先に整数へ丸めると、境界の手前で次の倍数へ吸着してしまう)、double を使うのは変位の小数部だけ(大きな値・Step でも精度を落とさない)。
+        /// </summary>
+        private static Int128 SnapToNearestMultiple(Int128 start, double offset, Int128 step)
+        {
+            double floor = Math.Floor(offset);
+            double fraction = offset - floor; // 0 ≤ fraction < 1
+            Int128 whole = start + ClampSteps(floor, StepLimit);
+            (Int128 quotient, Int128 remainder) = Int128.DivRem(whole, step);
+            if (remainder < 0)
+            {
+                quotient -= 1; // 床へそろえる(余りを 0 ≤ remainder < step にする)
+                remainder += step;
+            }
+            // 倍数の間での位置 (remainder + fraction) と、半分 (step / 2) を、2 倍して整数で比べる。
+            Int128 gap = step - remainder * 2; // > 0 なら下の倍数の側、ただし fraction の分(< 2)を考える
+            int comparison = gap > 1 ? -1
+                : gap < 0 ? 1
+                : gap == 0 ? (fraction > 0.0 ? 1 : 0)
+                : (2.0 * fraction).CompareTo(1.0); // gap == 1
+            if (comparison > 0 || (comparison == 0 && !Int128.IsEvenInteger(quotient)))
+            {
+                quotient += 1;
+            }
+            return quotient * step;
         }
 
         private static Int128 DivideHalfToEven(Int128 value, Int128 divisor)

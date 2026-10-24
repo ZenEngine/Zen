@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Headless;
@@ -232,6 +233,21 @@ namespace ZenEditor.UITests
             IntegerBox right = Remount(w1, new IntegerBox { Value = 0, Increment = 1, Step = 10 });
             Scrub(w1, 10, 66, RawInputModifiers.Control); // 51px → 5.1 → 10
             Assert.Equal(10, right.Value);
+
+            // 真ん中ちょうどは倍数の番号が偶数の側(開始値の商が奇数でも、最終の番号で決める)。
+            // 開始値 9(感度 = Increment × √9 = 1)+ 120px × 0.1 = 12 → 21 = 6 × 3.5 → 番号 4(偶数)= 24。
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 9, Increment = 1.0 / 3.0, Step = 6 });
+            Scrub(w1, 10, 135, RawInputModifiers.Control);
+            Assert.Equal(24, tie.Value);
+
+            // Step が ulong の最大でも、double を経由せずに最も近い倍数(ulong の最大)へ。
+            const ulong start = 9223372036854775809;
+            UnsignedIntegerBox huge = Remount(w1, new UnsignedIntegerBox
+            {
+                Value = start, Step = ulong.MaxValue, Increment = 1.0 / Math.Sqrt(start),
+            });
+            Scrub(w1, 10, 25, RawInputModifiers.Control); // 10px × 0.1 ≈ 1
+            Assert.Equal(ulong.MaxValue, huge.Value);
         }
 
         /// <summary>途方もない変位でも、型の端で止まる(Int128 の足し算が先に溢れて反対の端へ折り返さない)。</summary>
