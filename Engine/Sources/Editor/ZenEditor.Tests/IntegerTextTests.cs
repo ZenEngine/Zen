@@ -31,6 +31,11 @@ namespace ZenEditor.Tests
         [InlineData("9223372036854775808", IntegerType.Int64)]     // long の最大 + 1(負の数として取り込まない)
         [InlineData("abc", IntegerType.Int64)]
         [InlineData("", IntegerType.Int64)]
+        [InlineData("1e-29", IntegerType.Int64)]                          // 丸めて 0 にしない
+        [InlineData("1.00000000000000000000000000001", IntegerType.Int64)] // 丸めて 1 にしない
+        [InlineData("1e400", IntegerType.Int64)]
+        [InlineData("NaN", IntegerType.Int64)]
+        [InlineData("1e99999999999", IntegerType.Int64)]                  // 指数が int に入らない
         public void RejectsNonIntegersAndOutOfRange(string text, IntegerType type)
         {
             Assert.False(IntegerText.TryParse(text, type, out _));
