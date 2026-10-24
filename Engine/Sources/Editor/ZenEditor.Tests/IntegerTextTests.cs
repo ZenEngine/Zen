@@ -11,41 +11,59 @@ namespace ZenEditor.Tests
     {
         private const long AllBlock = unchecked((long)0xAAAA_AAAA_AAAA_AAAAul);
 
-        [Theory]
-        [InlineData("12297829382473034410", IntegerType.UInt64, AllBlock)]
-        [InlineData("12297829382473034410.0", IntegerType.UInt64, AllBlock)]
-        [InlineData("18446744073709551615", IntegerType.UInt64, -1L)]
-        [InlineData("9007199254740993", IntegerType.Int64, 9007199254740993L)] // 2^53 + 1(double では 2^53 に丸まる)
-        [InlineData("-9223372036854775808", IntegerType.Int64, long.MinValue)]
-        [InlineData("1e3", IntegerType.Int32, 1000L)]
-        [InlineData(".1e1", IntegerType.Int32, 1L)]                          // 整数部の無い表記
-        [InlineData("1000000000000000000000e-3", IntegerType.Int64, 1000000000000000000L)]
-        [InlineData("-0.0e30", IntegerType.UInt64, 0L)]
-        public void ParsesExactly(string text, IntegerType type, long expected)
+        [Fact]
+        public void ParsesExactly()
         {
-            Assert.True(IntegerText.TryParse(text, type, out long value));
-            Assert.Equal(expected, value);
+            (string Text, IntegerType Type, long Expected)[] cases =
+            {
+                ("12297829382473034410", IntegerType.UInt64, AllBlock),
+                ("12297829382473034410.0", IntegerType.UInt64, AllBlock),
+                ("18446744073709551615", IntegerType.UInt64, -1L),
+                ("9007199254740993", IntegerType.Int64, 9007199254740993L), // 2^53 + 1(double では 2^53 に丸まる)
+                ("-9223372036854775808", IntegerType.Int64, long.MinValue),
+                ("1e3", IntegerType.Int32, 1000L),
+                ("1E+003", IntegerType.Int32, 1000L),
+                (".1e1", IntegerType.Int32, 1L),                            // 整数部の無い表記
+                ("1000000000000000000000e-3", IntegerType.Int64, 1000000000000000000L),
+                ("-0.0e30", IntegerType.UInt64, 0L),
+                (" 42 ", IntegerType.Int32, 42L),                            // 前後の空白は無視する
+            };
+            foreach ((string text, IntegerType type, long expected) in cases)
+            {
+                Assert.True(IntegerText.TryParse(text, type, out long value), $"読めるはず: \"{text}\" ({type})");
+                Assert.Equal(expected, value);
+            }
         }
 
-        [Theory]
-        [InlineData("1.5", IntegerType.Int32)]                     // 整数でない
-        [InlineData("-1", IntegerType.UInt64)]                     // 符号なしに負の数
-        [InlineData("18446744073709551616", IntegerType.UInt64)]   // ulong の最大 + 1
-        [InlineData("9223372036854775808", IntegerType.Int64)]     // long の最大 + 1(負の数として取り込まない)
-        [InlineData("abc", IntegerType.Int64)]
-        [InlineData("", IntegerType.Int64)]
-        [InlineData("1e-29", IntegerType.Int64)]                          // 丸めて 0 にしない
-        [InlineData("1.00000000000000000000000000001", IntegerType.Int64)] // 丸めて 1 にしない
-        [InlineData("1e400", IntegerType.Int64)]
-        [InlineData("NaN", IntegerType.Int64)]
-        [InlineData("1e99999999999", IntegerType.Int64)]                  // 指数が int に入らない
-        [InlineData("1e-2147483648", IntegerType.Int64)]                  // 指数の下端(例外にしない)
-        [InlineData("1e-99999999999999999999", IntegerType.Int64)]        // 指数が long にも入らない
-        [InlineData("１", IntegerType.Int64)]                         // 全角の数字(例外にしない)
-        [InlineData(".", IntegerType.Int64)]
-        public void RejectsNonIntegersAndOutOfRange(string text, IntegerType type)
+        [Fact]
+        public void RejectsNonIntegersAndOutOfRange()
         {
-            Assert.False(IntegerText.TryParse(text, type, out _));
+            (string Text, IntegerType Type)[] cases =
+            {
+                ("1.5", IntegerType.Int32),                            // 整数でない
+                ("-1", IntegerType.UInt64),                            // 符号なしに負の数
+                ("18446744073709551616", IntegerType.UInt64),          // ulong の最大 + 1
+                ("9223372036854775808", IntegerType.Int64),            // long の最大 + 1(負の数として取り込まない)
+                ("abc", IntegerType.Int64),
+                ("", IntegerType.Int64),
+                ("1e-29", IntegerType.Int64),                          // 丸めて 0 にしない
+                ("1.00000000000000000000000000001", IntegerType.Int64), // 丸めて 1 にしない
+                ("1e400", IntegerType.Int64),
+                ("NaN", IntegerType.Int64),
+                ("1e99999999999", IntegerType.Int64),                  // 指数が int に入らない
+                ("1e-2147483648", IntegerType.Int64),                  // 指数の下端(例外にしない)
+                ("1e-99999999999999999999", IntegerType.Int64),        // 指数が long にも入らない
+                ("１", IntegerType.Int64),                         // 全角の数字(例外にしない)
+                (".", IntegerType.Int64),
+                ("1e", IntegerType.Int64),                             // 指数の数字が無い
+                ("1e+", IntegerType.Int64),
+                ("--1", IntegerType.Int64),
+                ("1 2", IntegerType.Int64),
+            };
+            foreach ((string text, IntegerType type) in cases)
+            {
+                Assert.False(IntegerText.TryParse(text, type, out _), $"弾くはず: \"{text}\" ({type})");
+            }
         }
 
         [Fact]
