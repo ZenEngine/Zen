@@ -325,11 +325,23 @@ namespace ZenEditor.Tests
         [Fact]
         public void Patch_AcceptsUInt64LiteralsAboveLongMax_AsTheSameBitPattern()
         {
-            // schema.json と C++ が出す符号なしの字面(全 Block)。以前は double へ回って「expected an integer」で弾かれた。
-            (StructValue values, PropertyValuePatch.Result result) = Patch("""{ "_mask": 12297829382473034410 }""");
-            Assert.True(result.Validated, string.Join("; ", result.Errors));
-            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), ((ScalarValue)values.Field("_mask")!).AsInt());
-            Assert.True(Patch("""{ "_mask": 18446744073709551615 }""").Result.Validated); // ulong の最大
+            // schema.json と C++ が出す符号なしの字面(全 Block など)。以前は double へ回って「expected an integer」で弾かれた。
+            // 既定値(全 Block)と区別するため、適用の前に 0 を入れておき、適用の後の値まで見る。
+            long Applied(string literal)
+            {
+                ZnClass cls = _registry.FindClass("LightComponent")!;
+                StructValue values = DefaultValues.ForClass(_registry, cls);
+                values.Fields["_mask"] = new ScalarValue(0L);
+                PropertyValuePatch.Result result = PropertyValuePatch.Apply(
+                    _registry, _registry.GetAllFields(cls), values, (JsonObject)JsonNode.Parse($$"""{ "_mask": {{literal}} }""")!);
+                Assert.True(result.Validated, string.Join("; ", result.Errors));
+                return ((ScalarValue)values.Field("_mask")!).AsInt();
+            }
+
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("12297829382473034410"));
+            Assert.Equal(long.MaxValue, Applied("9223372036854775807"));
+            Assert.Equal(long.MinValue, Applied("9223372036854775808")); // long の最大 + 1 = 最上位ビットだけ
+            Assert.Equal(-1L, Applied("18446744073709551615"));          // ulong の最大
             Assert.Contains(Patch("""{ "_mask": 18446744073709551616 }""").Result.Errors, e => e.Contains("expected an integer"));
             // 符号付きの Int64 は従来どおり long の範囲だけ。
             Assert.Contains(Patch("""{ "_seed": 12297829382473034410 }""").Result.Errors, e => e.Contains("expected an integer"));
