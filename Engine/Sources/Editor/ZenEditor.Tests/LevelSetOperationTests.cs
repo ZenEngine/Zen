@@ -43,7 +43,7 @@ namespace ZenEditor.Tests
             { "name":"_lod", "kind":"UInt8" },
             { "name":"_bias", "kind":"Int32" },
             { "name":"_layers", "kind":"Vector", "element":{ "kind":"UInt16" } },
-            { "name":"_mask", "kind":"UInt64" } ] }
+            { "name":"_mask", "kind":"UInt64", "default":12297829382473034410 } ] }
         ] }
         """;
 
@@ -323,6 +323,19 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Patch_AcceptsUInt64LiteralsAboveLongMax_AsTheSameBitPattern()
+        {
+            // schema.json と C++ が出す符号なしの字面(全 Block)。以前は double へ回って「expected an integer」で弾かれた。
+            (StructValue values, PropertyValuePatch.Result result) = Patch("""{ "_mask": 12297829382473034410 }""");
+            Assert.True(result.Validated, string.Join("; ", result.Errors));
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), ((ScalarValue)values.Field("_mask")!).AsInt());
+            Assert.True(Patch("""{ "_mask": 18446744073709551615 }""").Result.Validated); // ulong の最大
+            Assert.Contains(Patch("""{ "_mask": 18446744073709551616 }""").Result.Errors, e => e.Contains("expected an integer"));
+            // 符号付きの Int64 は従来どおり long の範囲だけ。
+            Assert.Contains(Patch("""{ "_seed": 12297829382473034410 }""").Result.Errors, e => e.Contains("expected an integer"));
+        }
+
+        [Fact]
         public void SchemaLoader_KeepsTheIntegerWidth()
         {
             ZnClass cls = _registry.FindClass("LightComponent")!;
@@ -333,6 +346,14 @@ namespace ZenEditor.Tests
             Assert.Equal((0L, 255L), (min, max));
             Assert.Equal(IntegerType.UInt16, Type("_layers").Element!.IntegerType); // 配列の要素型にも載る
             Assert.False(Type("_seed").TryGetIntegerRange(out _, out _));           // Int64 = long 全域
+        }
+
+        [Fact]
+        public void SchemaLoader_ReadsUInt64DefaultsAboveLongMax()
+        {
+            // 衝突の応答表の既定(全 Block)。long に入らないので以前は 0(全部無視)になり、CLI で作ったコライダーが何とも当たらなかった。
+            StructValue values = DefaultValues.ForClass(_registry, _registry.FindClass("LightComponent")!);
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), ((ScalarValue)values.Field("_mask")!).AsInt());
         }
 
         [Fact]
