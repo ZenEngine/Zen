@@ -146,7 +146,7 @@ namespace ZenEditor.SequenceEditor.ViewModels
 
         /// <summary>シーケンス長(tick)。編集は Document.SetDuration(Undo 可)。</summary>
         [ObservableProperty]
-        public partial double DurationTicks { get; set; }
+        public partial long DurationTicks { get; set; }
 
         /// <summary>選択中のアニメ区間のクリップ(単一選択のときだけ有効。変更で差し替え)。</summary>
         [ObservableProperty]
@@ -317,11 +317,10 @@ namespace ZenEditor.SequenceEditor.ViewModels
             OnPropertyChanged(nameof(CurrentTimeText));
         }
 
-        partial void OnDurationTicksChanged(double value)
+        partial void OnDurationTicksChanged(long value)
         {
             if (Document == null || _applyingUndo) { return; }
-            long ticks = (long)Math.Round(value);
-            if (ticks > 0 && ticks != Document.Asset.Duration) { Document.SetDuration(ticks); }
+            if (value > 0 && value != Document.Asset.Duration) { Document.SetDuration(value); }
         }
 
         // ===== 再生ヘッドの時計(エディタ内) =====

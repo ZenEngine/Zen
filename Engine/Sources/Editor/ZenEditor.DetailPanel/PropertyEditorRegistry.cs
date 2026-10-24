@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -109,8 +110,7 @@ namespace ZenEditor.DetailPanel
                 editor = t.Kind switch
                 {
                     TypeKind.Bool => BoolEditor(handle),
-                    TypeKind.Int => NumberEditor(handle, isInt: true),
-                    TypeKind.Float or TypeKind.Double => NumberEditor(handle, isInt: false),
+                    TypeKind.Int or TypeKind.Float or TypeKind.Double => NumberEditor(handle),
                     TypeKind.String or TypeKind.Name => handle.Desc.GetMeta("FilePath") != null ? FilePathEditor(handle) : TextEditor(handle),
                     TypeKind.Enum => EnumEditor(handle),
                     _ => null,
@@ -157,43 +157,72 @@ namespace ZenEditor.DetailPanel
         }
 
         /// <summary>
-        /// 数値行 = <see cref="FloatBox"/>(lookless)。PropertyHandle への結線だけをここで行う:
-        /// ValueChanged → Set(int は丸め)、EditStarted/EditEnded → ライブ編集(1 ジェスチャ = Undo 1 件)、
-        /// ExternalChanged → 編集中でなければ再読込(Value 代入はエコーしない)。
+        /// 数値行。型で欄を選ぶ: 小数 = <see cref="FloatBox"/>、UInt64 = <see cref="UnsignedIntegerBox"/>(上半分も正確に)、
+        /// それ以外の整数 = <see cref="IntegerBox"/>(型の幅を hard の範囲にする)。整数は double を経由せずに読み書きする。
         /// </summary>
-        private static FloatBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
+        private static Control MakeNumber(PropertyHandle h, double width, string multiPlaceholder)
+        {
+            ZnTypeRef type = h.Desc.Type;
+            if (type.Kind != TypeKind.Int)
+            {
+                var floatBox = new FloatBox
+                {
+                    FormatString = FloatBox.DefaultFormat, // 1.0 / 2.3(末尾 0 省略・小数 1 桁は必ず出す)
+                    Increment = 0.02, // 1px あたりの基準変化量(√|開始値| で自動スケール)
+                    Step = 0.1,       // Up/Down 1 押下
+                };
+                return SetUpNumber(floatBox, h, width, multiPlaceholder, h.GetDouble, h.SetDouble, (meta, _) => meta, typeRange: null);
+            }
+            if (type.IntegerType == IntegerType.UInt64)
+            {
+                // UInt64 は long のビットパターンで持つ(PropertyValue の整数の表現)。
+                return SetUpNumber(new UnsignedIntegerBox(), h, width, multiPlaceholder,
+                    () => unchecked((ulong)h.GetInt()), v => h.SetInt(unchecked((long)v)), IntegerBound<ulong>, typeRange: null);
+            }
+            // 整数は型の幅(UInt8 なら 0..255)も hard の範囲(ランタイムは下位バイトだけ写すので、超えると黙って化ける)。
+            (long, long)? range = type.TryGetIntegerRange(out long imin, out long imax) ? (imin, imax) : null;
+            return SetUpNumber(new IntegerBox(), h, width, multiPlaceholder, h.GetInt, h.SetInt, IntegerBound<long>, range);
+        }
+
+        /// <summary>
+        /// メタデータの範囲(double)を整数の境界にする。下限は切り上げ・上限は切り下げ(1.9 を下限にしたら 1 を許さない)。型の範囲で飽和。
+        /// </summary>
+        private static T IntegerBound<T>(double meta, bool isLower) where T : struct, INumber<T> =>
+            T.CreateSaturating(isLower ? Math.Ceiling(meta) : Math.Floor(meta));
+
+        /// <summary>
+        /// 数値の欄を PropertyHandle へ結線する(型に依らない部分)。ValueChanged → Set、EditStarted/EditEnded → ライブ編集
+        /// (1 ジェスチャ = Undo 1 件)、ExternalChanged → 編集中でなければ再読込(Value 代入はエコーしない)。
+        /// <paramref name="fromMeta"/> = メタデータの範囲(double)を値の型へ直す(第 2 引数 = 下限か)。<paramref name="typeRange"/> = 型の幅(整数のみ)。
+        /// </summary>
+        private static TBox SetUpNumber<TBox, T>(TBox box, PropertyHandle h, double width, string multiPlaceholder,
+            Func<T> read, Action<T> write, Func<double, bool, T> fromMeta, (T Min, T Max)? typeRange)
+            where TBox : NumericBox<T>
+            where T : struct, INumber<T>
         {
             bool multi = h.HasMultipleValues();
-            var box = new FloatBox
-            {
-                MinWidth = width, // 幅は呼び出し側の文脈(単独 EditorWidth / ベクトル成分 VectorComponentWidth)。高さはテーマ
-                Classes = { EditorClass },
-                IsInteger = isInt,
-                FormatString = isInt ? "0" : FloatBox.DefaultFormat, // 1.0 / 2.3(末尾 0 省略・小数 1 桁は必ず出す)
-                Increment = isInt ? 0.25 : 0.02, // 1px あたりの基準変化量(FloatBox が √|開始値| で自動スケール)
-                Step = isInt ? 1 : 0.1,          // Up/Down 1 押下
-                Value = h.GetDouble(),
-                PlaceholderText = multiPlaceholder,
-                IsValueUnset = multi,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+            box.MinWidth = width; // 幅は呼び出し側の文脈(単独 EditorWidth / ベクトル成分 VectorComponentWidth)。高さはテーマ
+            box.Classes.Add(EditorClass);
+            box.Value = read();
+            box.PlaceholderText = multiPlaceholder;
+            box.IsValueUnset = multi;
+            box.VerticalAlignment = VerticalAlignment.Center;
             // 範囲は 2 段(UE と同じ): ClampMin/Max = hard(入力も超えられない)、UIMin/Max = soft(スクラブが止まる
             // だけで、入力/ステップでは超えられる)。UI* しか無ければ soft のみ。
             if (h.Desc.TryGetMetaFloat("ClampMin", out double cmin))
             {
-                box.Minimum = cmin;
+                box.Minimum = fromMeta(cmin, true);
             }
             if (h.Desc.TryGetMetaFloat("ClampMax", out double cmax))
             {
-                box.Maximum = cmax;
+                box.Maximum = fromMeta(cmax, false);
             }
-            // 整数は型の幅(UInt8 なら 0..255)も hard の範囲(ランタイムは下位バイトだけ写すので、超えると黙って化ける)。
             // 型の幅だけで両端が決まったときはスライダにしない(Int32 で幅 40 億のスライダになる)。
-            if (isInt && h.Desc.Type.TryGetIntegerRange(out long imin, out long imax))
+            if (typeRange is { } tr)
             {
                 bool rangeFromMeta = box.HasSliderRange;
-                box.Minimum = box.Minimum is { } lo ? Math.Max(lo, imin) : imin;
-                box.Maximum = box.Maximum is { } hi ? Math.Min(hi, imax) : imax;
+                box.Minimum = box.Minimum is { } lo ? T.Max(lo, tr.Min) : tr.Min;
+                box.Maximum = box.Maximum is { } hi ? T.Min(hi, tr.Max) : tr.Max;
                 if (!rangeFromMeta)
                 {
                     box.IsSliderFillEnabled = false;
@@ -201,27 +230,17 @@ namespace ZenEditor.DetailPanel
             }
             if (h.Desc.TryGetMetaFloat("UIMin", out double umin))
             {
-                box.SoftMinimum = umin;
+                box.SoftMinimum = fromMeta(umin, true);
             }
             if (h.Desc.TryGetMetaFloat("UIMax", out double umax))
             {
-                box.SoftMaximum = umax;
+                box.SoftMaximum = fromMeta(umax, false);
             }
             // 幅は UE の詳細パネルと同じく列幅いっぱいにはしない: 左寄せで上限を持つ(桁数に依らず読みやすい幅)。
             // スライダ範囲(UIMin/UIMax か Clamp 両方)があれば「箱幅 = 範囲全体」の操作面として少し広く取る。
             box.HorizontalAlignment = HorizontalAlignment.Left;
             box.MaxWidth = box.HasSliderRange ? SliderMaxWidth : ScalarMaxWidth;
-            box.ValueChanged += (_, e) =>
-            {
-                if (isInt)
-                {
-                    h.SetInt((long)Math.Round(e.NewValue));
-                }
-                else
-                {
-                    h.SetDouble(e.NewValue);
-                }
-            };
+            box.ValueChanged += (_, e) => write(e.NewValue);
             // 1ジェスチャ(スクラブ/編集/キー)= ライブ編集。ドラッグ中もランタイムへ反映する。
             // 変更をスコープ内へ即時記録し、確定時(EditEnded)に「開始前→確定値」の1件へまとめる。
             box.EditStarted += (_, _) => h.BeginLiveEdit();
@@ -235,15 +254,15 @@ namespace ZenEditor.DetailPanel
                     box.IsValueUnset = m;
                     if (!m)
                     {
-                        box.Value = h.GetDouble();
+                        box.Value = read();
                     }
                 }
             };
             return box;
         }
 
-        private static Control NumberEditor(PropertyHandle h, bool isInt) =>
-            MakeNumber(h, isInt, width: EditorWidth, multiPlaceholder: MultiText);
+        private static Control NumberEditor(PropertyHandle h) =>
+            MakeNumber(h, width: EditorWidth, multiPlaceholder: MultiText);
 
         /// <summary>
         /// パス編集子([FilePath] メタ): テキスト欄 + 「…」ボタン。ボタンは OS のファイル/フォルダ選択
@@ -413,7 +432,7 @@ namespace ZenEditor.DetailPanel
                 var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
                 foreach (PropertyHandle child in children)
                 {
-                    panel.Children.Add(MakeNumber(child, isInt: false, width: VectorComponentWidth, multiPlaceholder: "—"));
+                    panel.Children.Add(MakeNumber(child, width: VectorComponentWidth, multiPlaceholder: "—"));
                     h.ExternalChanged += child.NotifyExternalChanged;
                 }
                 return panel;

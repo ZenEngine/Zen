@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Headless;
@@ -17,7 +18,7 @@ namespace ZenEditor.UITests
     /// </summary>
     public sealed class NumericBoxTests
     {
-        private static (Window Window, FloatBox Box) Mount(FloatBox box)
+        private static (Window Window, TBox Box) Mount<TBox>(TBox box) where TBox : NumericBoxBase
         {
             var window = new Window { Content = box, Width = 200, Height = 60 };
             window.Show();
@@ -81,9 +82,9 @@ namespace ZenEditor.UITests
             box.StepBy(-1);
             Assert.Equal(0, box.Value);
 
-            (_, FloatBox intBox) = Mount(new FloatBox { Value = 3, IsInteger = true, Step = 0.4 });
-            intBox.StepBy(+1);
-            Assert.Equal(4, intBox.Value); // 整数モードは最小 1 ステップ
+            (_, IntegerBox intBox) = Mount(new IntegerBox { Value = 3, Step = 1 });
+            intBox.StepBy(+1, KeyModifiers.Control);
+            Assert.Equal(4, intBox.Value); // 整数は Ctrl ×0.1 でも最小 1 ステップ
             Assert.Equal("4", intBox.Text);
         }
 
@@ -168,7 +169,7 @@ namespace ZenEditor.UITests
 
         // 窓(高さ 60)の中で箱は縦中央(y≈19..41)に置かれるので y=30 を叩く。
         // ヘッドレスは 2 つ目の窓へポインタを配らないことがあるので、1 テスト 1 窓で中身だけ差し替える。
-        private static FloatBox Remount(Window window, FloatBox box)
+        private static TBox Remount<TBox>(Window window, TBox box) where TBox : NumericBoxBase
         {
             window.Content = box;
             window.UpdateLayout();
@@ -215,11 +216,71 @@ namespace ZenEditor.UITests
             Scrub(w1, 10, 65, RawInputModifiers.Control);
             Assert.Equal(0.1, ctrl.Value, 6); // ×0.1
 
-            FloatBox intBox = Remount(w1, new FloatBox { Value = 0, Increment = 0.25, IsInteger = true, Step = 5 });
+            IntegerBox intBox = Remount(w1, new IntegerBox { Value = 0, Increment = 0.25, Step = 5 });
             Scrub(w1, 10, 65, RawInputModifiers.Control); // 50px × 0.25 × 0.1 = 1.25 → Step=5 の倍数へ吸着 → 0
             Assert.Equal(0, intBox.Value);
             Scrub(w1, 10, 165, RawInputModifiers.Control); // 150px → 3.75 → 5
             Assert.Equal(5, intBox.Value);
+        }
+
+        /// <summary>整数の Ctrl の吸着は、変位の小数を残したまま最も近い Step の倍数へ(先に整数へ丸めて境界の手前で次の倍数へ行かない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_CtrlSnapKeepsTheFractionUntilTheStepBoundary()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 61, RawInputModifiers.Control); // 46px × 1 × 0.1 = 4.6 → 最も近い 10 の倍数は 0
+            Assert.Equal(0, box.Value);
+            IntegerBox right = Remount(w1, new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 66, RawInputModifiers.Control); // 51px → 5.1 → 10
+            Assert.Equal(10, right.Value);
+
+            // 真ん中ちょうどは倍数の番号が偶数の側(開始値の商が奇数でも、最終の番号で決める)。
+            // 開始値 9(感度 = Increment × √9 = 1)+ 120px × 0.1 = 12 → 21 = 6 × 3.5 → 番号 4(偶数)= 24。
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 9, Increment = 1.0 / 3.0, Step = 6 });
+            Scrub(w1, 10, 135, RawInputModifiers.Control);
+            Assert.Equal(24, tie.Value);
+
+            // Step が ulong の最大でも、double を経由せずに最も近い倍数(ulong の最大)へ。
+            const ulong start = 9223372036854775809;
+            UnsignedIntegerBox huge = Remount(w1, new UnsignedIntegerBox
+            {
+                Value = start, Step = ulong.MaxValue, Increment = 1.0 / Math.Sqrt(start),
+            });
+            Scrub(w1, 10, 25, RawInputModifiers.Control); // 10px × 0.1 ≈ 1
+            Assert.Equal(ulong.MaxValue, huge.Value);
+        }
+
+        /// <summary>途方もない変位でも、型の端で止まる(Int128 の足し算が先に溢れて反対の端へ折り返さない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_HugeScrubSaturatesInsteadOfWrapping()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(long.MaxValue, box.Value);
+            UnsignedIntegerBox unsigned = Remount(w1, new UnsignedIntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(ulong.MaxValue, unsigned.Value);
+            IntegerBox negative = Remount(w1, new IntegerBox { Value = -1, Increment = 1e40 });
+            Scrub(w1, 60, 20); // 左へ
+            Assert.Equal(long.MinValue, negative.Value);
+        }
+
+        /// <summary>整数のステップは double を経由しない(2^53 + 1 の Step・long の端)。Ctrl ×0.1 は偶数丸め。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_StepsStayExact()
+        {
+            (Window w1, IntegerBox big) = Mount(new IntegerBox { Value = 0, Step = 9007199254740993 });
+            big.StepBy(+1);
+            Assert.Equal(9007199254740993, big.Value);
+            IntegerBox edge = Remount(w1, new IntegerBox { Value = long.MinValue, Step = long.MaxValue });
+            edge.StepBy(+1);
+            Assert.Equal(-1, edge.Value);
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 0, Step = 25 });
+            tie.StepBy(+1, KeyModifiers.Control); // 2.5 → 2(偶数丸め)
+            Assert.Equal(2, tie.Value);
+            IntegerBox up = Remount(w1, new IntegerBox { Value = 0, Step = 35 });
+            up.StepBy(+1, KeyModifiers.Control); // 3.5 → 4
+            Assert.Equal(4, up.Value);
         }
 
         /// <summary>スライダ範囲 = soft が両方 → それ、無ければ hard が両方 → それ、どちらも無ければ無し。</summary>

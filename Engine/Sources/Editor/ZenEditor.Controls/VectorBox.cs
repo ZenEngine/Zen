@@ -86,8 +86,6 @@ namespace ZenEditor.Controls
         /// <summary>読み取り専用(全成分へ転送。<see cref="FloatBox.IsReadOnly"/> 参照)。</summary>
         public static readonly StyledProperty<bool> IsReadOnlyProperty =
             AvaloniaProperty.Register<VectorBox, bool>(nameof(IsReadOnly));
-        public static readonly StyledProperty<bool> IsIntegerProperty =
-            AvaloniaProperty.Register<VectorBox, bool>(nameof(IsInteger));
         public static readonly StyledProperty<double?> MinimumProperty =
             AvaloniaProperty.Register<VectorBox, double?>(nameof(Minimum));
         public static readonly StyledProperty<double?> MaximumProperty =
@@ -158,7 +156,6 @@ namespace ZenEditor.Controls
         public double Increment { get => GetValue(IncrementProperty); set => SetValue(IncrementProperty, value); }
         public double Step { get => GetValue(StepProperty); set => SetValue(StepProperty, value); }
         public string FormatString { get => GetValue(FormatStringProperty); set => SetValue(FormatStringProperty, value); }
-        public bool IsInteger { get => GetValue(IsIntegerProperty); set => SetValue(IsIntegerProperty, value); }
         public bool IsReadOnly { get => GetValue(IsReadOnlyProperty); set => SetValue(IsReadOnlyProperty, value); }
         public double? Minimum { get => GetValue(MinimumProperty); set => SetValue(MinimumProperty, value); }
         public double? Maximum { get => GetValue(MaximumProperty); set => SetValue(MaximumProperty, value); }
@@ -215,7 +212,7 @@ namespace ZenEditor.Controls
                 }
             }
             else if (change.Property == IncrementProperty || change.Property == StepProperty
-                || change.Property == FormatStringProperty || change.Property == IsIntegerProperty
+                || change.Property == FormatStringProperty
                 || change.Property == IsReadOnlyProperty
                 || change.Property == MinimumProperty || change.Property == MaximumProperty
                 || change.Property == SoftMinimumProperty || change.Property == SoftMaximumProperty
@@ -233,7 +230,6 @@ namespace ZenEditor.Controls
             box.Increment = Increment;
             box.Step = Step;
             box.FormatString = FormatString;
-            box.IsInteger = IsInteger;
             box.IsReadOnly = IsReadOnly;
             box.Minimum = Minimum;
             box.Maximum = Maximum;

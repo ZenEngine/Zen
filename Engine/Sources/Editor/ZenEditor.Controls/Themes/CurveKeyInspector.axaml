@@ -13,8 +13,11 @@
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Time" VerticalAlignment="Center" Margin="0,0,2,0"
                                Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
-                    <c:FloatBox Name="PART_Time" Width="56" IsInteger="True" Step="1" Increment="0.25"
-                                  PlaceholderText="—" ToolTip.Tip="Key time (frames)" />
+                    <c:IntegerBox Name="PART_TimeFrames" Width="56" Step="1" Increment="0.25" PlaceholderText="—"
+                                  ToolTip.Tip="Key time (frames). With several keys selected, moves the earliest key here and keeps the spacing" />
+                    <c:FloatBox Name="PART_TimeSeconds" Width="56" Step="0.1" Increment="0.005" FormatString="0.###" PlaceholderText="—"
+                                IsVisible="False"
+                                ToolTip.Tip="Key time (seconds). With several keys selected, moves the earliest key here and keeps the spacing" />
                     <TextBlock Text="Value" VerticalAlignment="Center" Margin="6,0,2,0"
                                Foreground="{DynamicResource ZenControlsDimForegroundBrush}" />
                     <c:FloatBox Name="PART_Value" Width="72" Step="0.1" Increment="0.01" FormatString="0.###"

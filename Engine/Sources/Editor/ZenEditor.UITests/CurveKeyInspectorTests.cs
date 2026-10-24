@@ -53,7 +53,8 @@ namespace ZenEditor.UITests
             s.Select(new KeyRef(0, a));
             Assert.DoesNotContain(":empty", ins.Classes);
             Assert.True(ins.TimeBox!.IsEnabled);
-            Assert.Equal(20, ins.TimeBox.Value);
+            Assert.Same(ins.TimeFramesBox, ins.TimeBox); // フレーム表示 = 整数の欄
+            Assert.Equal(20, ins.TimeFramesBox!.Value);
             Assert.Equal(1.5, ins.ValueBox!.Value, 6);
             Assert.Equal(2, ins.InSlopeBox!.Value, 6);
             Assert.False(ins.InSlopeBox.IsValueUnset);
@@ -61,7 +62,7 @@ namespace ZenEditor.UITests
             s.Select(new KeyRef(0, b), additive: true);
             Assert.Contains(":multi", ins.Classes);
             Assert.True(ins.TimeBox.IsEnabled);           // 複数でも編集できる(選択全体をずらす)
-            Assert.Equal(20, ins.TimeBox.Value);          // 最も早いキー
+            Assert.Equal(20, ins.TimeFramesBox.Value);    // 最も早いキー
             Assert.False(ins.ValueBox.IsValueUnset); // 1.5 で揃っている
             Assert.True(ins.InSlopeBox.IsValueUnset); // 2 と 3
         }
@@ -194,8 +195,10 @@ namespace ZenEditor.UITests
             c.AddKey(90, 2);
             s.Select(new KeyRef(0, a));
             s.Select(new KeyRef(0, b), additive: true);
-            Assert.False(ins.TimeBox!.IsInteger);
-            Assert.Equal(0.5, ins.TimeBox.Value, 6);      // 15 tick = 0.5 秒
+            Assert.Same(ins.TimeSecondsBox, ins.TimeBox); // 秒表示 = 小数の欄だけを出す
+            Assert.True(ins.TimeSecondsBox!.IsVisible);
+            Assert.False(ins.TimeFramesBox!.IsVisible);
+            Assert.Equal(0.5, ins.TimeSecondsBox.Value, 6); // 15 tick = 0.5 秒
 
             ins.TimeBox.BeginEdit();
             ins.TimeBox.Text = "0.5+0.2";                 // 式 = 相対移動
@@ -207,7 +210,7 @@ namespace ZenEditor.UITests
             ins.TimeBox.Text = "2";                       // 60 tick → 2 つ目が 90 に重なる
             ins.TimeBox.CommitEdit();
             Assert.Equal(new long[] { 21, 51, 90 }, c.Keys.Select(k => k.Tick));
-            Assert.Equal(0.7, ins.TimeBox.Value, 6);
+            Assert.Equal(0.7, ins.TimeSecondsBox.Value, 6);
         }
     }
 }
