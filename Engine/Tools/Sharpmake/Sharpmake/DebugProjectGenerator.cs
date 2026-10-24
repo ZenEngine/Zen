@@ -1,4 +1,4 @@
-// Copyright (c) Ubisoft. All Rights Reserved.
+﻿// Copyright (c) Ubisoft. All Rights Reserved.
 // Licensed under the Apache 2.0 License. See LICENSE.md in the project root for license information.
 
 using System;
@@ -340,6 +340,7 @@ namespace Sharpmake
             ResourceFiles.Clear();
             NoneExtensions.Clear();
             VsctExtension.Clear();
+            ShaderFilesExtensions.Clear();
 
             // nor removed
             SourceFilesExcludeRegex.Clear();

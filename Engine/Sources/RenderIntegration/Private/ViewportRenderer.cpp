@@ -1,0 +1,258 @@
+﻿#include <ZnRenderer/PostProcess/PostProcessResolve.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderIntegration/ViewportRenderer.h>
+#include <ZnEngine/ViewportContext.h>
+#include <ZnEngine/CameraState.h>
+#include <ZnEngine/RenderViewBuilder.h>
+#include <ZnRenderCore/RenderView.h>
+#include <ZnRenderCore/TemporalJitter.h>
+#include <ZnRenderer/RenderPipeline.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/PostProcess/ExposureParams.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Console/Console.h>
+#include <algorithm>
+#include <cmath>
+// PerView.slang の PerView(b1)の生成ミラー(gViewParamsCB)。PerView を import する任意のエントリの .g.h に含まれる。
+#include <Passes/DeferredLighting.PsDeferredLighting.g.h>
+#include <cstring>
+
+namespace zen
+{
+	namespace
+	{
+		// 手書きミラーは廃止。レイアウトは .g.h の static_assert が保証する。
+		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
+
+		// 内部解像度 / 出力解像度(通常描画の分岐のみ。置き換え表示(ワイヤ/バッファ可視化)は等倍)。
+		// アップスケーラ(FSR/XeSS ノード)が無い構成では Output がバイリニアでフォールバックする。
+		// アップスケーラノードが品質段階から内部解像度を決めるときは、その希望(ITemporalJitterProvider)が優先される。
+		CVarFloat GCVarRenderScale(u8"r.RenderScale", 1.0f, u8"内部解像度の比(0.25..1。1 = 等倍)。Main 分岐のみ。アップスケーラが希望を持てばそちらが優先");
+
+		[[nodiscard]] uint32_t ScaledExtent(const uint32_t extent, const float scale) noexcept
+		{
+			return (std::max)(1u, static_cast<uint32_t>(std::lround(static_cast<float>(extent) * scale)));
+		}
+
+	}
+
+	// 結線層の責務は **view の準備だけ**: ViewportContext(camera/size・Engine)から RenderView を組み、
+	// per-view 定数を upload する。パス構成(G-Buffer → ライティング)の実行は Renderer の RenderPipeline。
+	// context は非 const: fill 後に今フレームの視点行列を ViewHistory へ保存する(次フレームの prev 行列)。
+	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context)
+	{
+		return RenderViewport(graph, system, context, DisplayOutput{}).color;
+	}
+
+	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context, const DisplayOutput& display)
+	{
+		rhi::Device& device{ system.GetDevice() };
+
+		// 視点・設定・時刻・scene は**同期点で確定したスナップショット**だけを読む(client の CameraState や
+		// Settings() の生状態を描画中に覗かない)。未確定はフレーム駆動側の Capture 漏れ: 描画中(freeze)なら
+		// 契約違反として assert し、その場で確定して描く(テスト等の単発描画は freeze 外 = 自動確定のみ)。
+		if (!context.IsCapturedViewCurrent())
+		{
+			ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
+				u8"描画入力が未確定の viewport を描こうとした(同期点での ViewportContext::CaptureView 漏れ)");
+			context.CaptureView();
+		}
+		const ViewportContext::CapturedView& input{ context.GetCapturedView() };
+		const CameraState* const inputCamera{ input.hasCamera ? &input.camera : nullptr };
+
+		const uint32_t width{ context.GetViewport().Width() };
+		const uint32_t height{ context.GetViewport().Height() };
+
+		// viewport 専属のパイプライン(パス構成)と view 状態(テンポラル履歴・露出適応の所有者)。
+		// 状態は ViewportId 対応で pipeline と別管理=パイプライン再生成でも履歴を失わない。
+		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline/DestroyViewState。
+		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
+		ViewportHistory& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
+
+		// テンポラル設定(内部解像度比 + ジッタ)はパイプラインの provider(Taa / アップスケーラノード)が決める。
+		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。
+		ITemporalJitterProvider::Request temporalRequest{};
+		temporalRequest.frameIndex = input.frameCount;
+		temporalRequest.outputWidth = width;
+		temporalRequest.outputHeight = height;
+		// ビデオメモリ予算超過時は RenderSystem が上限を下げる(r.RenderScale.VramLimit)。アップスケーラが
+		// 品質段階から自前の比を返す構成ではそちらが優先される(既に内部解像度が低い)。
+		temporalRequest.requestedRenderScale = std::clamp(
+			(std::min)(GCVarRenderScale.Get(), system.VideoMemoryRenderScaleLimitValue()), 0.25f, 1.0f);
+		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(input.settings, temporalRequest) };
+
+		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。
+		const float renderScale{ std::clamp(temporal.renderScale, 0.25f, 1.0f) };
+		const uint32_t renderWidth{ width > 0 ? ScaledExtent(width, renderScale) : 0 };
+		const uint32_t renderHeight{ height > 0 ? ScaledExtent(height, renderScale) : 0 };
+
+		// ローカル RenderView を組む(サイズ確定後=初回/リサイズで不正にならない)。
+		RenderView view{};
+		if (inputCamera != nullptr)
+		{
+			view = BuildRenderView(*inputCamera, renderWidth, renderHeight);
+		}
+		else
+		{
+			view.SetDimensions(renderWidth, renderHeight);
+		}
+		view.SetOutputDimensions(width, height);
+
+		// ---- テンポラルジッタ注入(系列は provider: TAA = Halton(2,3) 8 位相 / アップスケーラ = 比に応じた長い系列)。 ----
+		// prev 行列と velocity は **unjittered** で計算するため、注入前の viewProj を控えてから
+		// viewToClip の列 2 x/y を書き換える(ndc.x = ... - m[8] なので +jitter するには減算)。
+		const Matrix44f unjitteredViewProj{ view.ViewProj() };
+		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
+		float jitterX{ 0.0f };
+		float jitterY{ 0.0f };
+		if (temporal.active && inputCamera != nullptr && width > 0 && height > 0)
+		{
+			// ピクセル単位([-0.5, 0.5]・内部解像度)→ NDC 単位(ndc += 2 * pixel / renderSize)。
+			jitterX = temporal.pixelX * 2.0f / static_cast<float>(renderWidth);
+			jitterY = temporal.pixelY * 2.0f / static_cast<float>(renderHeight);
+			Matrix44f jitteredProj{ view.ViewToClip() };
+			float m[16];
+			std::memcpy(m, &jitteredProj, sizeof(m));
+			if (inputCamera->projection == CameraProjection::Orthographic)
+			{
+				// 正射影は w'=1 で列 2 は z 係数 — 列 2 に書くと NDC オフセットが深度比例のシアーになる。
+				// 平行移動列(列 3)へ加算すれば ndc.xy += jitter(velocity 側の unjitter `-= jitter*w` は
+				// w'=1 なので透視と同じ式のまま相殺する)。
+				m[12] += jitterX;
+				m[13] += jitterY;
+			}
+			else
+			{
+				// 透視(無限遠 reverse-Z)は w' = -z_view(列 2 の w 行 = -1)。列 2 x/y の減算で
+				// clip.xy += jitter·w' = NDC 定数オフセットになる。
+				m[8] -= jitterX;
+				m[9] -= jitterY;
+			}
+			std::memcpy(&jitteredProj, m, sizeof(m));
+			view.SetViewTransforms(view.WorldToView(), jitteredProj);
+			view.SetUnjitteredViewProj(unjitteredViewProj); // テンポラル再投影(TAA/SSR/雲)用
+			view.SetJitter(jitterX, jitterY); // GPU カリング側が unjittered を復元するための控え
+			view.SetTemporalAccumulationActive(true); // ノイズの時間位相を回すパス(SSAO / 肌 SSS)が読む
+		}
+
+		// ポストプロセスの解決(Docs/Design/PostProcessRegistry.md §5〜§6): 登録既定値 → この view の基底(Override 付き)
+		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
+		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。ビュー定数(露出)が読むので、その前に解決する。
+		{
+			PostProcessResolveInputs resolveInputs{};
+			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
+			resolveInputs.scene = input.scene != nullptr ? &input.scene->GetPostProcessVolumeFeature() : nullptr;
+			resolveInputs.hasPosition = inputCamera != nullptr;
+			if (inputCamera != nullptr)
+			{
+				resolveInputs.position = inputCamera->position;
+				resolveInputs.cameraEntityRaw = inputCamera->sourceEntityRaw;
+			}
+			ResolvePostProcess(resolveInputs, viewState.postProcess);
+			ApplyDevelopmentPostProcessOverrides(viewState.postProcess);
+			view.SetPostProcess(&viewState.postProcess);
+		}
+
+		// per-view 定数(viewProj + invViewProj + cameraWorldPos + 前フレーム行列)を upload し
+		// view へ GpuVirtualAddress を載せる。viewProj/invViewProj はジッタ入り(描画・深度復元と整合)、
+		// prev 行列は unjittered(モーション/再投影をジッタで汚さない)。
+		PerViewConstants perView{};
+		perView.viewProj = view.ViewProj();
+		perView.invViewProj = view.ViewProj().InverseFast();
+		perView.invViewProjUnjittered = unjitteredInvViewProj; // prevViewProj(unjittered)との再投影組
+
+		if (inputCamera != nullptr)
+		{
+			std::memcpy(&perView.cameraWorldPos, &inputCamera->position, sizeof(perView.cameraWorldPos));
+		}
+
+		// 前フレーム行列(テンポラルリプロジェクション用)。初回/カメラカット(valid=false)は現在値で
+		// 代用し、再投影を恒等にする=ゴーストを出さない。
+		ViewportContext::ViewHistory& history{ context.History() };
+		// カメラカット等でテンポラル履歴が切れた = 新しいショットの見え方。見積もり(1 フレーム遅れ・要求は優先度なし)を
+		// 待たずに先読みの要求を出す(前のショットの先読みは打ち切る。60 フレームで開くので待ち続けない)。
+		if (!history.valid && inputCamera != nullptr && input.scene != nullptr)
+		{
+			system.PrefetchAfterCut(static_cast<uint64_t>(context.Id()), view, input.scene->GetMeshFeature());
+		}
+		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
+		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
+		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
+		perView.frameIndex = static_cast<uint32_t>(input.frameCount);
+		// マテリアルの Exposure ノード(MaterialObjectContext.md O4): 常駐の自動露出の状態(= 前フレームの確定値)。設定は今フレームに
+		// 解決したポストプロセス(VisBuffer リゾルブ・Tonemap と同じ)。Manual の view・カメラカット(履歴世代が変わった)は状態を使わない
+		// (前の Auto の値・前のショットの値が残っているため)。
+		{
+			const ExposureParams& exposureSettings{ viewState.postProcess.Get<ExposureParams>() };
+			const bool useState{ exposureSettings.mode != ExposureMode::Manual && viewState.AutoExposureStateUsableFor(history.epoch) };
+			perView.exposureStateSrvPlusOne = useState ? device.GetSrvIndex(viewState.autoExposure.exposure) + 1u : 0u;
+			perView.manualExposure = exposureSettings.ManualExposure();
+		}
+		const float jitter[2]{ jitterX, jitterY };
+		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,
+			history.valid ? history.prevJitterY : jitterY };
+		std::memcpy(&perView.jitter, jitter, sizeof(jitter));
+		std::memcpy(&perView.prevJitter, prevJitter, sizeof(prevJitter));
+
+		const rhi::TransientAllocation viewConstants{ device.AllocateTransient(sizeof(PerViewConstants), 256) };
+		std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+		view.SetViewConstants(viewConstants.gpuAddress);
+
+		// TAA 後のオーバーレイ(グリッド/ギズモ/アイコン等)用の unjittered 版。ジッタ入りで描くと蓄積を
+		// 受けない絵が毎フレーム ±0.5px 揺れる。ジッタ無しフレームは同一内容なので upload しない(= 同 VA)。
+		if (jitterX != 0.0f || jitterY != 0.0f)
+		{
+			PerViewConstants perViewUnjittered{ perView };
+			perViewUnjittered.viewProj = unjitteredViewProj;
+			perViewUnjittered.invViewProj = unjitteredInvViewProj;
+			const float zeroJitter[2]{ 0.0f, 0.0f };
+			std::memcpy(&perViewUnjittered.jitter, zeroJitter, sizeof(zeroJitter));
+			const rhi::TransientAllocation unjittered{ device.AllocateTransient(sizeof(PerViewConstants), 256) };
+			std::memcpy(unjittered.cpuAddress, &perViewUnjittered, sizeof(PerViewConstants));
+			view.SetViewConstantsUnjittered(unjittered.gpuAddress);
+		}
+		else
+		{
+			view.SetViewConstantsUnjittered(0);
+		}
+
+		// 今フレームの行列を保存する(次フレームの prev になる)。**unjittered** を保存すること。
+		history.prevViewProj = unjitteredViewProj;
+		history.prevInvViewProj = unjitteredInvViewProj;
+		history.prevJitterX = jitterX;
+		history.prevJitterY = jitterY;
+		history.valid = true;
+
+		// 視点依存リソース(履歴テクスチャ等)のキーと時刻。Renderer 層を Engine 層(ViewportId)に
+		// 依存させないため素の uint64 で運ぶ。
+		view.SetViewId(static_cast<uint64_t>(context.Id()));
+		view.SetFrameIndex(input.frameCount);
+		view.SetTemporalEpoch(history.epoch); // 履歴テクスチャ/露出が世代差で一括無効化するためのキー
+		view.SetTimeSeconds(input.timeSeconds);
+
+		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのは同期点で
+		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
+		view.SetSettings(input.settings);
+		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
+
+
+		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
+		// (ゲーム側は RenderPipeline を直接呼ばない)。
+		system.DispatchViewportRequests(static_cast<uint64_t>(context.Id()), pipeline);
+
+		// テクスチャストリーミングの見積もり(このビューの距離と解像度 → マテリアルのテクスチャへ要求)。
+		// 決定は次の描画フレームの先頭(RenderSystem::BeginRenderFrame)= 1 フレーム遅れ。
+		if (input.scene != nullptr)
+		{
+			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, input.scene->GetMeshFeature());
+		}
+
+		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
+		ViewportRenderOutput output{};
+		output.color = pipeline.Render(graph, input.scene, view, viewState, &output.hdrColor);
+		return output;
+	}
+}

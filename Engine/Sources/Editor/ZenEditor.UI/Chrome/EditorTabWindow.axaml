@@ -1,0 +1,17 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctrl="clr-namespace:ZenEditor.UI"
+        x:Class="ZenEditor.UI.EditorTabWindow"
+        Width="1140" Height="720"
+        Background="#1E2225"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="34">
+    <!-- MainWindow と同じ並び: タイトルバー(メニュー+キャプションボタン)→ タブ列 → コンテンツ。
+         ドッキング⇔切り離しでメニューとタブの位置が入れ替わらないよう、行構成を揃える。
+         アクティブタブのメニューはタイトルバーへ(ShowMenuRow=False で行は増やさない)。 -->
+    <DockPanel x:Name="Root">
+        <ctrl:EditorTitleBar x:Name="TitleBar" DockPanel.Dock="Top" />
+        <ctrl:EditorTabHostPanel x:Name="HostPanel" ShowMenuRow="False" />
+    </DockPanel>
+</Window>

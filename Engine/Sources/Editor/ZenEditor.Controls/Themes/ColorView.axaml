@@ -1,0 +1,139 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ctrl="clr-namespace:ZenEditor.Controls">
+    <!--
+      ColorView の既定テーマ。コントロールが自分でロードする(ColorView.DefaultTheme)ので、
+      ホスト App のリソース登録は不要。差し替えたい場合は Theme プロパティ/スタイルで上書きする。
+      内部の派生値(R/G/B/A/Hue/Sat/Val/HexSrgb/HexLinear/SwatchColor)は $parent[ctrl:ColorView] で結線する。
+    -->
+    <ControlTheme x:Key="{x:Type ctrl:ColorView}" TargetType="ctrl:ColorView">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Grid ColumnDefinitions="Auto,12,*" Margin="10">
+                    <Grid.Styles>
+                        <!-- 行: ラベル + グラデーション帯スライダ + 数値。 -->
+                        <Style Selector="Grid.row">
+                            <Setter Property="Margin" Value="0,2" />
+                        </Style>
+                        <Style Selector="Grid.row > TextBlock.lbl">
+                            <Setter Property="VerticalAlignment" Value="Center" />
+                            <Setter Property="Foreground" Value="{DynamicResource ZenControlsForegroundBrush}" />
+                            <Setter Property="FontSize" Value="11" />
+                        </Style>
+                        <!-- 数値は NumericBox(スクラブ/Up・Down/式評価)。帯との間は 12px 空ける。 -->
+                        <Style Selector="Grid.row > ctrl|NumericBox.num">
+                            <Setter Property="Grid.Column" Value="2" />
+                            <Setter Property="FontSize" Value="11" />
+                            <Setter Property="MinHeight" Value="20" />
+                            <Setter Property="Margin" Value="12,0,0,0" />
+                        </Style>
+                        <Style Selector="Grid.row > ctrl|ColorGradientSlider">
+                            <Setter Property="Grid.Column" Value="1" />
+                            <Setter Property="Height" Value="14" />
+                            <Setter Property="VerticalAlignment" Value="Center" />
+                        </Style>
+                        <Style Selector="TextBlock.section">
+                            <Setter Property="Foreground" Value="{DynamicResource ZenControlsAccentBrush}" />
+                            <Setter Property="FontSize" Value="11" />
+                        </Style>
+                        <Style Selector="TextBlock.swatchLbl">
+                            <Setter Property="HorizontalAlignment" Value="Center" />
+                            <Setter Property="Foreground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
+                            <Setter Property="FontSize" Value="10" />
+                        </Style>
+                    </Grid.Styles>
+
+                    <!-- 左: 円形 HSV + 縦の S / V 帯 + Old/New スウォッチ -->
+                    <StackPanel Grid.Column="0" Spacing="8">
+                        <Grid ColumnDefinitions="160,6,14,6,14" Height="160">
+                            <ctrl:HsvWheel Grid.Column="0"
+                                           IsSrgbEncoded="{Binding $parent[ctrl:ColorView].IsSrgbPreview}"
+                                           Hue="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}"
+                                           Saturation="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}"
+                                           Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" />
+                            <ctrl:ColorGradientSlider Name="PART_WheelSBar" Grid.Column="2" Orientation="Vertical"
+                                                      ToolTip.Tip="彩度"
+                                                      Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" />
+                            <ctrl:ColorGradientSlider Name="PART_WheelVBar" Grid.Column="4" Orientation="Vertical"
+                                                      ToolTip.Tip="明度"
+                                                      Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,26">
+                            <TextBlock Classes="swatchLbl" Text="Old" />
+                            <TextBlock Classes="swatchLbl" Grid.Column="1" Text="New" />
+                            <ctrl:ColorSwatch Name="PART_OldSwatch" Grid.Row="1" Cursor="Hand"
+                                              ToolTip.Tip="クリックで編集前の色に戻す"
+                                              Color="{Binding $parent[ctrl:ColorView].OldSwatchColor}" />
+                            <ctrl:ColorSwatch Grid.Row="1" Grid.Column="1"
+                                              Color="{Binding $parent[ctrl:ColorView].SwatchColor}" />
+                        </Grid>
+                        <!-- UE の sRGB Preview: OFF で Old/New を線形値そのまま(符号化なし)で見せる。 -->
+                        <CheckBox Content="sRGB Preview" FontSize="11" MinHeight="0" Padding="4,0"
+                                  Foreground="{DynamicResource ZenControlsForegroundBrush}"
+                                  ToolTip.Tip="スウォッチを sRGB 符号化して表示(OFF = 線形値をそのまま表示)"
+                                  IsChecked="{Binding $parent[ctrl:ColorView].IsSrgbPreview, Mode=TwoWay}" />
+                    </StackPanel>
+
+                    <!-- 右: RGBA(線形)/ HSV / Hex / スポイト。帯の背景=その軸で得られる色。 -->
+                    <StackPanel Grid.Column="2" Spacing="0">
+                        <TextBlock Classes="section" Text="RGBA (Linear 0–1)" Margin="0,0,0,2" />
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="R" />
+                            <ctrl:ColorGradientSlider Name="PART_RBar" Value="{Binding $parent[ctrl:ColorView].R, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].R, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="G" />
+                            <ctrl:ColorGradientSlider Name="PART_GBar" Value="{Binding $parent[ctrl:ColorView].G, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].G, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="B" />
+                            <ctrl:ColorGradientSlider Name="PART_BBar" Value="{Binding $parent[ctrl:ColorView].B, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].B, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+                        <Grid Classes="row" ColumnDefinitions="14,*,60"
+                              IsVisible="{Binding $parent[ctrl:ColorView].IsAlphaEnabled}">
+                            <TextBlock Classes="lbl" Text="A" />
+                            <ctrl:ColorGradientSlider Name="PART_ABar" ShowCheckerboard="True"
+                                                      Value="{Binding $parent[ctrl:ColorView].A, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].A, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+
+                        <TextBlock Classes="section" Text="HSV" Margin="0,6,0,2" />
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="H" />
+                            <ctrl:ColorGradientSlider Name="PART_HBar" Maximum="360"
+                                                      Value="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}" Minimum="0" Maximum="360" Step="1" Increment="0.5" FormatString="0.0" />
+                        </Grid>
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="S" />
+                            <ctrl:ColorGradientSlider Name="PART_SBar" Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+                        <Grid Classes="row" ColumnDefinitions="14,*,60">
+                            <TextBlock Classes="lbl" Text="V" />
+                            <ctrl:ColorGradientSlider Name="PART_VBar" Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" />
+                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                        </Grid>
+
+                        <!-- Hex は RRGGBBAA・'#' 無し・アルファ省略なし。表示は "Hex sRGB"(Web のカラーチャート基準)のみ。
+                             線形 Hex(HexLinear プロパティ)は API としては残すが欄は出さない(混乱の元)。 -->
+                        <Grid ColumnDefinitions="64,*,Auto" Margin="0,8,0,0">
+                            <TextBlock Grid.Column="0" Text="Hex sRGB" ToolTip.Tip="sRGB(Web のカラーチャートと同じ基準)" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource ZenControlsForegroundBrush}" FontSize="11" />
+                            <TextBox Grid.Column="1" Text="{Binding $parent[ctrl:ColorView].HexSrgb, Mode=TwoWay}"
+                                     ToolTip.Tip="sRGB 符号化した 8bit(RRGGBBAA)"
+                                     FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                                     Padding="4,2" VerticalContentAlignment="Center" />
+                            <Button Grid.Column="2" Name="PART_Eyedropper" Margin="6,0,0,0"
+                                    Padding="6,2" ToolTip.Tip="画面からスポイトで色を拾う"
+                                    Content="🖈" />
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+</ResourceDictionary>

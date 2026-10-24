@@ -1,0 +1,156 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:c="clr-namespace:ZenEditor.Controls"
+                    xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks">
+    <!--
+      ChannelValueBox の既定テーマ。[◇][軸色][  12.5 ] を行の高さ(18px)に収める。
+      値は NumericBox だが枠・スライダ塗りを持たない「ホットテキスト」(hover で薄い下地、編集中だけ欄らしくなる)。
+      キーマークはひし形の Path: 中抜き(無し)/ 塗り(キーあり)/ 半塗り(一部)/ 警告色(未確定)。
+    -->
+    <!-- 値欄の見た目: NumericBox の既定テーマを継承し、TextBox の枠と下地を外した「ホットテキスト」。
+         (ControlTemplate 内のスタイルは template セレクタを 1 段しか持てないので、入れ子ではなく専用テーマで指定する) -->
+    <ControlTheme x:Key="ZenHotNumericBox" TargetType="c:NumericBox" BasedOn="{x:Static c:NumericBox.DefaultTheme}">
+        <Setter Property="MinHeight" Value="18" />
+        <Setter Property="MinWidth" Value="40" />
+        <Setter Property="CornerRadius" Value="2" />
+        <Setter Property="Padding" Value="3,0" />
+        <Setter Property="IsSliderFillEnabled" Value="False" />
+        <Style Selector="^ /template/ TextBox#PART_TextBox">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="3,0" />
+        </Style>
+        <Style Selector="^:editing /template/ TextBox#PART_TextBox">
+            <Setter Property="Background" Value="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+        </Style>
+    </ControlTheme>
+
+    <ControlTheme x:Key="{x:Type tk:ChannelValueBox}" TargetType="tk:ChannelValueBox">
+        <Setter Property="Height" Value="18" />
+        <Setter Property="MinWidth" Value="48" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Foreground" Value="{DynamicResource ZenControlsForegroundBrush}" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Grid ColumnDefinitions="Auto,Auto,*" VerticalAlignment="Center">
+                    <Button Name="PART_Key" Grid.Column="0" Width="14" Height="14" Padding="0" Margin="0,0,2,0"
+                            Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                            IsVisible="{TemplateBinding IsKeyButtonVisible}" ToolTip.Tip="Add / remove key at playhead (K)">
+                        <Button.Template>
+                            <ControlTemplate>
+                                <Panel Background="Transparent">
+                                    <Path Name="PART_Diamond" Data="M5,0.5 L9.5,5 L5,9.5 L0.5,5 Z" Width="10" Height="10"
+                                          Stretch="None" StrokeThickness="1"
+                                          Stroke="{DynamicResource ZenControlsDimForegroundBrush}"
+                                          Fill="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <!-- 半塗り(左半分)。:partial でだけ表示。 -->
+                                    <Path Name="PART_Half" Data="M5,0.5 L5,9.5 L0.5,5 Z" Width="10" Height="10" Stretch="None"
+                                          Fill="{DynamicResource ZenControlsAccentBrush}" IsVisible="False"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Panel>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                    <Border Name="PART_Axis" Grid.Column="1" Width="2" Margin="0,3,3,3" CornerRadius="1"
+                            Background="{TemplateBinding AxisBrush}"
+                            IsVisible="{TemplateBinding AxisBrush, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                    <Panel Grid.Column="2">
+                        <c:NumericBox Name="PART_Value" Theme="{StaticResource ZenHotNumericBox}"
+                                      FormatString="{TemplateBinding FormatString}" Increment="{TemplateBinding Increment}"
+                                      FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" />
+                        <!-- トグル / 選択: 同じホットテキストの見た目で、クリックで On/Off か項目メニュー。 -->
+                        <Button Name="PART_Choice" IsVisible="False" Background="Transparent" BorderThickness="0" Padding="3,0"
+                                MinHeight="0" Height="18" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                VerticalContentAlignment="Center" FontSize="{TemplateBinding FontSize}"
+                                Foreground="{TemplateBinding Foreground}">
+                            <Button.Template>
+                                <ControlTemplate>
+                                    <Border Name="PART_ChoiceFace" Background="Transparent" CornerRadius="2" Padding="{TemplateBinding Padding}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <!-- トグルの印(:toggle のときだけ): 角丸の小さな四角、:on で塗り。 -->
+                                            <Border Name="PART_ToggleMark" Width="9" Height="9" CornerRadius="2" BorderThickness="1"
+                                                    BorderBrush="{TemplateBinding Foreground}" IsVisible="False" VerticalAlignment="Center" />
+                                            <TextBlock Name="PART_ChoiceLabel" VerticalAlignment="Center"
+                                                       Text="{Binding ChoiceText, RelativeSource={RelativeSource AncestorType=tk:ChannelValueBox}}" />
+                                            <!-- 選択の印(:choice のときだけ): 小さな下向き三角。 -->
+                                            <Path Name="PART_Chevron" Data="M0,0 L6,0 L3,4 Z" Fill="{TemplateBinding Foreground}" Opacity="0.7"
+                                                  IsVisible="False" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                        <!-- ホットテキストの下線: 静止 = 点線(中立色)、ホバー = 実線、編集中 = 非表示(欄が出る)。
+                             Stretch=Fill で幅に追従させる(破線のピッチはストローク単位なので伸びない)。 -->
+                        <Path Name="PART_UnderlineDotted" Data="M0,0 L1,0" Stretch="Fill" Height="1" Margin="3,0,3,2"
+                              VerticalAlignment="Bottom" HorizontalAlignment="Stretch" StrokeThickness="1" StrokeDashArray="1,2"
+                              Stroke="{DynamicResource ZenControlsDimForegroundBrush}" Opacity="0.7" IsHitTestVisible="False" />
+                        <Path Name="PART_UnderlineSolid" Data="M0,0 L1,0" Stretch="Fill" Height="1" Margin="3,0,3,2"
+                              VerticalAlignment="Bottom" HorizontalAlignment="Stretch" StrokeThickness="1"
+                              Stroke="{DynamicResource ZenControlsDimForegroundBrush}" IsVisible="False" IsHitTestVisible="False" />
+                    </Panel>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+
+        <!-- 入力の形: トグル / 選択のときは数値欄を隠してボタンを出す。 -->
+        <Style Selector="^:toggle /template/ c|NumericBox#PART_Value, ^:choice /template/ c|NumericBox#PART_Value">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:toggle /template/ Button#PART_Choice, ^:choice /template/ Button#PART_Choice">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:toggle /template/ Border#PART_ToggleMark">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:toggle:on /template/ Border#PART_ToggleMark">
+            <Setter Property="Background" Value="{DynamicResource ZenControlsAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+        </Style>
+        <Style Selector="^:choice /template/ Path#PART_Chevron">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+
+        <!-- 下線の状態: ホバーで実線、編集中は消す。 -->
+        <Style Selector="^:pointerover /template/ Path#PART_UnderlineDotted">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:pointerover /template/ Path#PART_UnderlineSolid">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:editing /template/ Path#PART_UnderlineDotted">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:editing /template/ Path#PART_UnderlineSolid">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+
+        <!-- 状態色: 文字色とキーマーク。 -->
+        <Style Selector="^:animated">
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsAxisYBrush}" />
+        </Style>
+        <Style Selector="^:animated /template/ Path#PART_Diamond">
+            <Setter Property="Stroke" Value="{DynamicResource ZenControlsAxisYBrush}" />
+        </Style>
+        <Style Selector="^:keyed">
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsAccentBrush}" />
+        </Style>
+        <Style Selector="^:keyed /template/ Path#PART_Diamond">
+            <Setter Property="Stroke" Value="{DynamicResource ZenControlsAccentBrush}" />
+            <Setter Property="Fill" Value="{DynamicResource ZenControlsAccentBrush}" />
+        </Style>
+        <Style Selector="^:partial /template/ Path#PART_Diamond">
+            <Setter Property="Stroke" Value="{DynamicResource ZenControlsAccentBrush}" />
+        </Style>
+        <Style Selector="^:partial /template/ Path#PART_Half">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:dirty">
+            <Setter Property="Foreground" Value="{DynamicResource ZenControlsHighlightBrush}" />
+        </Style>
+        <Style Selector="^:dirty /template/ Path#PART_Diamond">
+            <Setter Property="Stroke" Value="{DynamicResource ZenControlsHighlightBrush}" />
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

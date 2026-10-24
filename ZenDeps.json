@@ -25,9 +25,80 @@
             "Name": "AgilitySDK",
             "Entries" : {
                 "Windows" : {
-                    "Url": "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.619.1",
-                    "SHA512": "fd6ed5a200c1589d91c85b35bb0018117695ac2c3858e8dd4fb3247e4cba94bc3c09325ccbf246aac9a37754f0bf9fb69f94199dc9a2ad42d534ad6e2d367770",
+                    "Url": "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.619.5",
+                    "SHA512": "f7c0a819610066d7cf03d18a4349f51b4f1e9b4f1b3f8ff5f7fbd9490e683471696e6fe50a11f8639efe3247c16ae18799f30bd36096160797dd880a0fceb47f",
                     "ExtractTo": "Engine/Thirdparty/Windows/AgilitySDK"
+                }
+            }
+        },
+        {
+            "//": "Intel XeSS SDK (super resolution only). Archive ROOT holds inc/ lib/ bin/ doc/. Only the SR pieces are extracted (inc/xess, libxess.lib, libxess.dll, license, SR guide); XeSS-FG / XeLL / DX11 / Vulkan are filtered out. Consumed via Engine/Thirdparty/XeSS/XeSS.sharpmake.cs (XeSSProject).",
+            "Name": "XeSS",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+                    "SHA512": "cadfc4b5a3c87851befbb78c701502c7b5f0f35219c76abd1d497fda8ffc63e969f35a9f8e53bc1df28c26ace69f9f0f3260c7167435898516df1e5f9ddafd79",
+                    "ExtractTo": "Engine/Thirdparty/XeSS",
+                    "Filter": [ "inc/xess/**", "lib/libxess.lib", "bin/libxess.dll", "LICENSE.txt", "third-party-programs.txt", "README.md", "doc/xess_sr_developer_guide_english.md" ]
+                }
+            }
+        },
+        {
+            "//": "AMD FSR SDK 2.3.0 (FidelityFX; upscaler only = FSR 4 / 3.1 / 2 providers in one signed DLL). GitHub tag source archive; only Kits/FidelityFX/{api/include, upscalers/include, signedbin loader dll+lib + upscaler dll, license/docs} are extracted with the top folder + Kits/FidelityFX stripped (3 components), so ExtractTo holds api/, upscalers/, signedbin/, docs/. FSR 4 is DLL-only (no source build), so it is fetched here instead of via ZenThirdparty. Frame generation / denoiser / radiance cache DLLs are filtered out. Consumed via Engine/Thirdparty/FidelityFX/FidelityFX.sharpmake.cs (FidelityFXProject).",
+            "Name": "FidelityFX",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.3.0.zip",
+                    "SHA512": "79c75c9f8a536427631daa5333d060daac248dad1c4b260a2379a57c150119231d76082225595745354ec11c8f642439c571ac43fd89a579738ad3894c924ce3",
+                    "ExtractTo": "Engine/Thirdparty/FidelityFX",
+                    "StripComponents": 3,
+                    "Filter": [
+                        "*/Kits/FidelityFX/api/include/**",
+                        "*/Kits/FidelityFX/upscalers/include/**",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.lib",
+                        "*/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+                        "*/Kits/FidelityFX/readme.md",
+                        "*/Kits/FidelityFX/docs/license.md",
+                        "*/Kits/FidelityFX/docs/getting-started/ffx-api.md",
+                        "*/Kits/FidelityFX/docs/techniques/super-resolution-ml.md",
+                        "*/Kits/FidelityFX/docs/techniques/super-resolution-upscaler.md"
+                    ]
+                }
+            }
+        },
+        {
+            "Name": "Llvm",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz",
+                    "SHA512": "821D83CB6011B3DC6D3AEC7B8D699BFC88AB81B99733A93EE4C0180191F78504F4248DD88B774FFD976DF0A9A36DD39140F17542D3F9B61DDC843F8C568ED65D",
+                    "ExtractTo": "Engine/Thirdparty/Llvm",
+                    "StripComponents": 1,
+                    "Filter": [ "*/bin/clang-tidy.exe", "*/lib/clang/**" ]
+                }
+            }
+        },
+        {
+            "//": "uv (Python runner for repo scripts: presubmit / clang_tidy_diff). Only uv.exe is extracted. The CI presubmit job reads the uv version from this Url (single source of truth). See Docs/Design/Presubmit.md.",
+            "Name": "uv",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://github.com/astral-sh/uv/releases/download/0.12.22/uv-x86_64-pc-windows-msvc.zip",
+                    "SHA512": "442B7165FCE46B24A690C6920670CC8153EFA9910E70CB6AE190EDB58FC83C5FF09C009D000CE4DBC5369E8D5C6CDEFD12395C57BBBBA0AEC6631F2494BC44F0",
+                    "ExtractTo": "Engine/Thirdparty/uv",
+                    "Filter": [ "uv.exe" ]
+                }
+            }
+        },
+        {
+            "//": "ZenThirdparty prebuilt bundle (all libs in one archive). Archive ROOT holds per-lib folders (zlib/, libpng/, GoogleTest/, bc7e/, ispc_texcomp/, TomlPlusPlus/, MikkTSpace/, xxHash/, Imath/, openexr/, JoltPhysics/, meshoptimizer/, xatlas/, freetype/, harfbuzz/, ufbx/, ...), each with include/ and lib/ (TomlPlusPlus is header-only). Extracts onto Engine/Thirdparty without touching the committed <lib>.sharpmake.cs. Build with ZenThirdparty/BuildThirdparty.bat -Zip; update Url+SHA512 after uploading the new zip.",
+            "Name": "ZenThirdparty",
+            "Entries": {
+                "Windows": {
+                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.3.0/ZenThirdparty-win64.zip",
+                    "SHA512": "523165ADE148812203E0553302F7C82ECCC879C39FBF5E2A53E5F1010703C41E9246D6C8E5F4CCA8BFABFFE5B468D018BC594D8D3A51E11BED446ACAAE0A2BA7",
+                    "ExtractTo": "Engine/Thirdparty"
                 }
             }
         }

@@ -1,9 +1,13 @@
+#include <ZnMesh/MeshTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshDescriptor.h>
 
 #include <ZnCore/AssertionMacros.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -92,10 +96,44 @@ namespace zen
 
         [[nodiscard]] bool ShouldSmoothAcrossEdge(const MeshPolygon& polygon0, const MeshPolygon& polygon1, const Vector3f& normal0, const Vector3f& normal1, const MeshNormalGenerationOptions& options, float cosCrease) noexcept
         {
-            if (options.useSmoothingGroups && polygon0.smoothingGroup != 0 && polygon1.smoothingGroup != 0)
-                return (polygon0.smoothingGroup & polygon1.smoothingGroup) != 0;
+            if (options.useSmoothingGroups)
+            {
+                // 明示的ハードエッジ指定は角度に関係なく平滑化しない(値 0 の smoothingGroup が
+                // 「情報なし」なのか「明示 hard」なのかは smoothingMode で区別する)。
+                if (polygon0.smoothingMode == MeshSmoothingMode::Hard || polygon1.smoothingMode == MeshSmoothingMode::Hard)
+                    return false;
+
+                if (polygon0.smoothingMode == MeshSmoothingMode::GroupMask && polygon1.smoothingMode == MeshSmoothingMode::GroupMask)
+                    return (polygon0.smoothingGroup & polygon1.smoothingGroup) != 0;
+            }
 
             return Vector3f::Dot(normal0, normal1) >= cosCrease;
+        }
+
+        /**
+         * polygon が point に持つ角の内角(ラジアン)を返します。縮退角は 0。
+         * 法線平均の重みに使う: 細長い三角形や分割密度の差で平均が偏るのを防ぐ
+         * (等重みだと同一平面を細分しただけで法線が引っ張られる)。
+         */
+        [[nodiscard]] float CornerAngleAtPoint(const MeshPolygon& polygon, MeshPointId point, const std::vector<MeshPointId>& faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
+        {
+            const uint32_t localIndex = FindLocalFaceVertexIndex(polygon, point, faceVertexPoints);
+            if (localIndex == kInvalidMeshElementIndex)
+                return 0.0f;
+
+            const uint32_t count = polygon.faceVertexCount;
+            const uint32_t first = polygon.firstFaceVertex.GetValue();
+            const Vector3f& corner = positions[faceVertexPoints[first + localIndex].GetValue()];
+            const Vector3f& previous = positions[faceVertexPoints[first + (localIndex + count - 1) % count].GetValue()];
+            const Vector3f& next = positions[faceVertexPoints[first + (localIndex + 1) % count].GetValue()];
+            const Vector3f toPrevious = previous - corner;
+            const Vector3f toNext = next - corner;
+            const float lengthSqProduct = toPrevious.LengthSquared() * toNext.LengthSquared();
+            if (lengthSqProduct < 1e-24f)
+                return 0.0f;
+
+            const float cosAngle = std::clamp(Vector3f::Dot(toPrevious, toNext) / std::sqrt(lengthSqProduct), -1.0f, 1.0f);
+            return std::acos(cosAngle);
         }
 
         void AddIncidentEdge(
@@ -223,7 +261,9 @@ namespace zen
                     const uint32_t currentPolygonIndex = stack.back();
                     stack.pop_back();
 
-                    normalSum += polygonNormals[currentPolygonIndex];
+                    // corner angle weighting: この point に持つ内角で面法線を重み付けする。
+                    normalSum += polygonNormals[currentPolygonIndex]
+                        * CornerAngleAtPoint(_polygons[currentPolygonIndex], point, _faceVertexPoints, _pointPositions);
                     AddSoftConnectedPolygons(
                         currentPolygonIndex,
                         point,

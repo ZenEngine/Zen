@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Tomlyn" Version="0.17.0" />
+    <!-- content/cache ハッシュの xxHash128(AssetHash)。Microsoft 第一級・AOT 対応(cooker exe と両立)。 -->
+    <PackageReference Include="System.IO.Hashing" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <ProjectReference Include="..\ZenEditor.Primitives\ZenEditor.Primitives.csproj" />
+  </ItemGroup>
+
+  <!-- AssetSystemV2 言語境界: ZenHeaderTool が出す schema.json(ビルド成果物・コミットしない)を
+       source generator が消費して C++ enum ミラー等を生成する。ビルド順は Tools → Engine → Editor。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.SchemaGen\ZenEditor.SchemaGen.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- EditorRuntime.schema.json は IPC メッセージ専用(ZenEditor.Ipc が internal 生成)なので除外。 -->
+    <AdditionalFiles Include="..\..\..\Intermediate\Generated\Schema\*.schema.json"
+                     Exclude="..\..\..\Intermediate\Generated\Schema\EditorRuntime.schema.json" />
+  </ItemGroup>
+
+  <!-- サービス実装を internal にしてもユニットテストから直接 new できるよう公開する。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+</Project>

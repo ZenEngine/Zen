@@ -1,0 +1,81 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.AboutView"
+             x:DataType="vm:AboutViewModel"
+             Width="560"
+             Background="{DynamicResource ZenBgWindowBrush}">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.key">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="0,2,16,2" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="TextBlock.value">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="0,2" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style Selector="TextBlock.section">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,12,0,4" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <!-- ヘッダ: 製品名 + 版 -->
+        <Border DockPanel.Dock="Top" Background="{DynamicResource ZenBgToolbarBrush}"
+                BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,0,1"
+                Padding="16,12">
+            <StackPanel>
+                <TextBlock Text="Zen Editor" FontSize="20" FontWeight="Bold"
+                           Foreground="{DynamicResource ZenTextBrush}" />
+                <TextBlock Text="{Binding VersionLine}" FontSize="12" Margin="0,2,0,0"
+                           Foreground="{DynamicResource ZenTextDimBrush}" />
+            </StackPanel>
+        </Border>
+
+        <!-- フッタ(Copy / Close)は ZenDialogWindow が持つ = 余白とボタン幅が全ダイアログで揃う。 -->
+
+        <!-- 本文: キー/値の 2 列 -->
+        <ScrollViewer>
+            <StackPanel Margin="16,8,16,12">
+                <TextBlock Classes="section" Text="EDITOR" />
+                <ItemsControl ItemsSource="{Binding EditorEntries}" Grid.IsSharedSizeScope="True">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:AboutEntry">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Key" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Classes="key" Text="{Binding Key}" />
+                                <TextBlock Grid.Column="1" Classes="value" Text="{Binding Value}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock Classes="section" Text="PROJECT" />
+                <ItemsControl ItemsSource="{Binding ProjectEntries}" Grid.IsSharedSizeScope="True">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:AboutEntry">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Key" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Classes="key" Text="{Binding Key}" />
+                                <TextBlock Grid.Column="1" Classes="value" Text="{Binding Value}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

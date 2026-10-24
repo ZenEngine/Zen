@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Data Table エディタ(タブ)。編集表現(ZenEditor.DataTable)を TreeDataGrid の平坦ソースへ写す
+    DataTableDocument(UI 非依存)+ VM + View + 開く経路。列は表の列定義から動的に組む。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
+    <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
+  </ItemGroup>
+
+</Project>

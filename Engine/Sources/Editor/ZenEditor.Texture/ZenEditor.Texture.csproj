@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- TextureAsset の [ObservableProperty] partial(詳細パネル write-through)。 -->
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- ドメインは Content 基盤の契約(Asset/IAssetCooker/IAssetImporter/registry/cook基盤)だけに依存する。 -->
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- import のデコード(TGA/PNG)と正規化ピクセル(TextureSourceFormat/Thumbnail)。 -->
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+    <!-- TextureAsset の [Min]/[Max] 等の Config 属性。 -->
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+  </ItemGroup>
+
+  <!-- internal(TextureCooker 等)をユニットテストから検証する。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+</Project>

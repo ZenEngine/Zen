@@ -1,0 +1,227 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+        xmlns:vm="clr-namespace:ZenEditor.PakExplorer.ViewModels"
+        x:Class="ZenEditor.PakExplorer.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Width="1200" Height="760"
+        MinWidth="720" MinHeight="420"
+        Title="{Binding WindowTitle}"
+        DragDrop.AllowDrop="True"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="34">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+O" Command="{Binding OpenFileCommand}" />
+        <KeyBinding Gesture="Ctrl+W" Command="{Binding CloseArchiveCommand}" />
+        <KeyBinding Gesture="Back" Command="{Binding NavigateUpCommand}" />
+    </Window.KeyBindings>
+    <Window.Styles>
+        <Style Selector="TextBlock.label">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="TextBlock.value">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style Selector="TextBlock.sectionTitle">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+        </Style>
+        <!-- パンくず: フラットなボタン。 -->
+        <Style Selector="Button.crumb">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+        <Style Selector="Button.crumb:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenHoverBrush}" />
+        </Style>
+        <Style Selector="TextBlock.crumbSep">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="2,0" />
+        </Style>
+    </Window.Styles>
+
+    <Panel>
+        <DockPanel Margin="{Binding $parent[Window].OffScreenMargin}">
+            <!-- タイトルバー(エディタ共通クローム)。メニューはここに統合。 -->
+            <zui:EditorTitleBar x:Name="TitleBar" DockPanel.Dock="Top">
+                <zui:EditorTitleBar.RightContent>
+                    <TextBlock Text="{Binding Title}" FontSize="12" Opacity="0.75" VerticalAlignment="Center" />
+                </zui:EditorTitleBar.RightContent>
+            </zui:EditorTitleBar>
+
+            <!-- ステータスバー -->
+            <Border DockPanel.Dock="Bottom" Height="26" Background="#1A1D1F"
+                    BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,1,0,0">
+                <DockPanel Margin="10,0" VerticalAlignment="Center">
+                    <ProgressBar DockPanel.Dock="Right" IsIndeterminate="True" Width="120" Height="6"
+                                 IsVisible="{Binding IsBusy}" Margin="10,0,0,0" />
+                    <TextBlock Text="{Binding StatusText}" FontSize="11" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+            </Border>
+
+            <!-- エラー帯(あるときだけ) -->
+            <Border DockPanel.Dock="Top" Background="#3A2323" BorderBrush="#6E3A3A" BorderThickness="0,0,0,1"
+                    Padding="10,4" IsVisible="{Binding ErrorText, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <TextBlock Text="{Binding ErrorText}" Foreground="#F0B0B0" FontSize="12" TextWrapping="Wrap" />
+            </Border>
+
+            <Grid ColumnDefinitions="260,4,*" IsEnabled="{Binding HasDocument}">
+                <!-- 左: フォルダツリー -->
+                <DockPanel Grid.Column="0" Background="{DynamicResource ZenBgPanelBrush}">
+                    <TextBlock DockPanel.Dock="Top" Text="Folders" Classes="sectionTitle" Margin="10,8,10,4" />
+                    <TreeView x:Name="FolderTree"
+                              ItemsSource="{Binding TreeRoots}"
+                              SelectedItem="{Binding SelectedFolder, Mode=TwoWay}"
+                              SelectionMode="Single">
+                        <TreeView.Styles>
+                            <Style Selector="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                            </Style>
+                        </TreeView.Styles>
+                        <TreeView.ItemTemplate>
+                            <TreeDataTemplate DataType="vm:FolderNodeViewModel" ItemsSource="{Binding Children}">
+                                <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent">
+                                    <!-- 右クリック: このフォルダ配下を丸ごと unpack(CommandParameter=右クリックしたノード)。 -->
+                                    <StackPanel.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Extract Folder to…"
+                                                      Command="{Binding $parent[Window].DataContext.ExtractFolderCommand}"
+                                                      CommandParameter="{Binding}" />
+                                        </ContextMenu>
+                                    </StackPanel.ContextMenu>
+                                    <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                                               FontSize="13" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource ZenTextDimBrush}" />
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding CountText}" Classes="label" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </TreeDataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
+                </DockPanel>
+
+                <GridSplitter Grid.Column="1" ResizeDirection="Columns" Background="{DynamicResource ZenBorderDarkBrush}" />
+
+                <!-- 右: ツールバー + 一覧 + 詳細 -->
+                <Grid Grid.Column="2" RowDefinitions="Auto,*,4,220">
+                    <Border Grid.Row="0" Background="{DynamicResource ZenBgToolbarBrush}"
+                            BorderBrush="{DynamicResource ZenBorderDarkBrush}" BorderThickness="0,0,0,1" Padding="6,4">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Left" Content="&#xE74A;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                                    ToolTip.Tip="Up (Backspace)" Command="{Binding NavigateUpCommand}" Width="30" Padding="0" />
+                            <TextBox DockPanel.Dock="Right" Classes="search" Width="220" Watermark="Search in this folder"
+                                     Text="{Binding SearchText, Mode=TwoWay}" Margin="8,0,0,0" />
+                            <Button DockPanel.Dock="Right" Content="Extract Selection…" Margin="8,0,0,0"
+                                    ToolTip.Tip="Unpack the selected files/folders into a folder (keeps relative paths)"
+                                    Command="{Binding ExtractToFolderCommand}" />
+                            <!-- パンくず -->
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="6,0,0,0">
+                                <ItemsControl ItemsSource="{Binding Breadcrumbs}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="vm:FolderNodeViewModel">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="&#xE76C;" Classes="crumbSep"
+                                                           FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="9" />
+                                                <Button Classes="crumb" Content="{Binding Name}"
+                                                        Command="{Binding $parent[Window].DataContext.NavigateToCommand}"
+                                                        CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+
+                    <TreeDataGrid Grid.Row="1" x:Name="Rows" Source="{Binding RowsSource}"
+                                  ShowColumnHeaders="True" CanUserResizeColumns="True" CanUserSortColumns="True"
+                                  DoubleTapped="OnRowsDoubleTapped" KeyDown="OnRowsKeyDown">
+                        <!-- 右クリック: 選択行(複数可)の unpack。右クリックで未選択行を選ぶのはコードビハインド。 -->
+                        <TreeDataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Extract Selection to Folder…" Command="{Binding ExtractToFolderCommand}" />
+                                <MenuItem Header="Extract File As…" Command="{Binding ExtractSelectedCommand}" />
+                                <Separator />
+                                <MenuItem Header="Copy Path" Click="OnCopyPathClick" IsEnabled="{Binding HasSelectedRows}" />
+                            </ContextMenu>
+                        </TreeDataGrid.ContextMenu>
+                    </TreeDataGrid>
+
+                    <GridSplitter Grid.Row="2" ResizeDirection="Rows" Background="{DynamicResource ZenBorderDarkBrush}" />
+
+                    <!-- 詳細: アーカイブ情報 / 選択エントリ / hex プレビュー -->
+                    <Grid Grid.Row="3" ColumnDefinitions="*,4,*,4,1.4*" Background="{DynamicResource ZenBgPanelBrush}">
+                        <DockPanel Grid.Column="0" Margin="10,8">
+                            <TextBlock DockPanel.Dock="Top" Text="Archive" Classes="sectionTitle" />
+                            <ScrollViewer>
+                                <ItemsControl ItemsSource="{Binding ArchiveProperties}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnDefinitions="130,*" Margin="0,1">
+                                                <TextBlock Grid.Column="0" Text="{Binding Key}" Classes="label" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Value}" Classes="value" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="1" ResizeDirection="Columns" Background="{DynamicResource ZenBorderDarkBrush}" />
+                        <DockPanel Grid.Column="2" Margin="10,8">
+                            <TextBlock DockPanel.Dock="Top" Text="Selection" Classes="sectionTitle" />
+                            <ScrollViewer>
+                                <ItemsControl ItemsSource="{Binding EntryDetails}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnDefinitions="100,*" Margin="0,1">
+                                                <TextBlock Grid.Column="0" Text="{Binding Key}" Classes="label" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Value}" Classes="value" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="3" ResizeDirection="Columns" Background="{DynamicResource ZenBorderDarkBrush}" />
+                        <DockPanel Grid.Column="4" Margin="10,8">
+                            <TextBlock DockPanel.Dock="Top" Text="Preview (first 512 bytes)" Classes="sectionTitle" />
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto">
+                                <TextBlock Text="{Binding PreviewText}" FontFamily="Cascadia Mono,Consolas,monospace" FontSize="11" />
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </DockPanel>
+
+        <!-- 空状態のドロップ案内(文書が無いときだけ) -->
+        <Border IsVisible="{Binding !HasDocument}" IsHitTestVisible="False"
+                HorizontalAlignment="Center" VerticalAlignment="Center"
+                BorderBrush="{DynamicResource ZenBorderLightBrush}" BorderThickness="2" CornerRadius="8" Padding="40,28">
+            <StackPanel Spacing="8" HorizontalAlignment="Center">
+                <TextBlock Text="&#xE8B5;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" FontSize="40"
+                           HorizontalAlignment="Center" Foreground="{DynamicResource ZenTextDimBrush}" />
+                <TextBlock Text="Drop a .pak file here" FontSize="16" HorizontalAlignment="Center" />
+                <TextBlock Text="or File > Open (Ctrl+O)" Classes="label" HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
+        <!-- ドラッグ中のハイライト -->
+        <Border x:Name="DropHighlight" IsVisible="False" IsHitTestVisible="False"
+                Background="#2A3E50" Opacity="0.35" />
+    </Panel>
+</Window>

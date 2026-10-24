@@ -1,0 +1,44 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             x:Class="ZenEditor.SceneOutliner.Views.OutlinerItemCell">
+    <!-- アウトライナー「Name」セル。バインドはすべて XAML 側で定義する(VM/コードビハインドに置かない)。 -->
+    <UserControl.Styles>
+        <!-- Prefab インスタンス由来の派生行は名前を水色に。 -->
+        <Style Selector="ui|HighlightTextBlock.derived">
+            <Setter Property="Foreground" Value="#6FB6FF" />
+        </Style>
+        <!-- 階層合成で隠れている行は薄く、永続フラグ(Visible=false)は斜体で「一時非表示」と区別する。 -->
+        <Style Selector="ui|HighlightTextBlock.hidden">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+        <Style Selector="ui|HighlightTextBlock.persistentHidden">
+            <Setter Property="FontStyle" Value="Italic" />
+        </Style>
+    </UserControl.Styles>
+    <DockPanel>
+        <!-- フォルダ行のアイコン(Docs/Design/OutlinerFolders.md)。 -->
+        <Path DockPanel.Dock="Left"
+              IsVisible="{Binding IsFolder}"
+              Width="14" Height="11" Margin="0,0,5,0" VerticalAlignment="Center" Stretch="Uniform"
+              Fill="#D8B45A"
+              Data="M0,1 L0,11 L14,11 L14,2.5 L6.5,2.5 L5,1 Z" />
+        <Panel>
+        <!-- 通常表示: 検索語ハイライト付き。編集中(IsEditing)は隠す。
+             検索語はグリッドの DataContext(VM)の SearchText を祖先バインドで読む。 -->
+        <ui:HighlightTextBlock VerticalAlignment="Center"
+                               Text="{Binding DisplayName}"
+                               Classes.derived="{Binding IsDerived}"
+                               Classes.hidden="{Binding IsHiddenInHierarchy}"
+                               Classes.persistentHidden="{Binding IsPersistentlyHidden}"
+                               IsVisible="{Binding !IsEditing}"
+                               SearchText="{Binding DataContext.SearchText,
+                                                    RelativeSource={RelativeSource AncestorType=TreeDataGrid}}" />
+        <!-- リネーム編集欄: IsEditing のときだけ表示。確定/取消は code-behind のイベントで Model へ。 -->
+        <ui:InlineEditTextBox Name="Editor"
+                              Padding="2,0" MinHeight="0" VerticalAlignment="Center"
+                              IsVisible="{Binding IsEditing}"
+                              Text="{Binding EditingName, Mode=TwoWay}" />
+        </Panel>
+    </DockPanel>
+</UserControl>

@@ -1,0 +1,355 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:nodify="clr-namespace:Nodify;assembly=Nodify"
+             xmlns:vm="clr-namespace:ZenEditor.MaterialEditor.ViewModels"
+             xmlns:local="clr-namespace:ZenEditor.MaterialEditor.Views"
+             xmlns:uictl="clr-namespace:ZenEditor.UI.Controls;assembly=ZenEditor.UI"
+             xmlns:uish="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             xmlns:ae="using:AvaloniaEdit"
+             xmlns:beh="using:ZenEditor.MaterialEditor.Behaviors"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.MaterialEditor.Views.MaterialEditorView"
+             x:DataType="vm:MaterialGraphViewModel">
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    </UserControl.KeyBindings>
+
+    <!-- NodifyAvalonia 6.x のコントロールテーマ。名前空間/assembly はともに Nodify(フラット)。
+         6.x は Controls.xaml も ResourceDictionary(1.0.2 の Styles と違う)なので Resources へ取り込む。 -->
+    <UserControl.Styles>
+        <!-- AvaloniaEdit(生成 Slang プレビュー)の Fluent テーマ。 -->
+        <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
+        <!-- ノード座標はコンテナの Location に双方向バインド(暗黙テーマに上乗せ)。
+             ノード上(=動かせる位置)では移動カーソル(四方向矢印)。子の TextBox/コネクタは各自上書き。 -->
+        <Style Selector="nodify|ItemContainer">
+            <Setter Property="Location" Value="{Binding Location, Mode=TwoWay}" />
+            <Setter Property="Cursor" Value="SizeAll" />
+        </Style>
+        <!-- コメント枠のリサイズ用グリップ。見た目は透明だが当たり判定だけ持つ。 -->
+        <Style Selector="Thumb.grip">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="Transparent" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.shelf">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="#2A2F34" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.shelf:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#3A4046" />
+        </Style>
+        <!-- Reroute の In/Out コネクタは見た目を消す(点だけ見せる)。アンカーは中心から計算される。 -->
+        <Style Selector="nodify|NodeInput.dot, nodify|NodeOutput.dot">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="Transparent" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- 6.x の集約テーマ(Controls の ControlTheme + 色を正しい順序でまとめた入口)。 -->
+                <ResourceInclude Source="avares://Nodify/Themes/Generic.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- ===== ダークパレットで Nodify の色キーを上書き =====
+                 既定は紫×オレンジでエディタ(暗いスレート)と合わないため、ニュートラルなダークへ。 -->
+            <Color x:Key="NodifyEditor.BackgroundColor">#FF15171A</Color>
+            <Color x:Key="NodifyEditor.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodifyEditor.SelectionRectangleColor">#66F0A020</Color>
+            <Color x:Key="NodifyEditor.PushedAreaColor">#33FFFFFF</Color>
+            <Color x:Key="ItemContainer.BorderColor">#FF4A525A</Color>
+            <Color x:Key="ItemContainer.SelectedColor">#FFF0A020</Color>
+            <Color x:Key="Node.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ContentColor">#FF2B2F33</Color>
+            <Color x:Key="Node.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="Node.HeaderForegroundColor">#FFF2F2F2</Color>
+            <Color x:Key="Node.HeaderColor">#FF3A4148</Color>
+            <Color x:Key="Node.FooterColor">#FF3A4148</Color>
+            <Color x:Key="Node.BorderColor">#FF4A525A</Color>
+            <Color x:Key="GroupingNode.BackgroundColor">#552B2F33</Color>
+            <Color x:Key="GroupingNode.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="GroupingNode.HeaderColor">#FF3A4148</Color>
+            <Color x:Key="GroupingNode.BorderColor">#FF5A626A</Color>
+            <Color x:Key="KnotNode.ForegroundColor">#FFB0B7BE</Color>
+            <Color x:Key="Connector.ForegroundColor">#FFD0D0D0</Color>
+            <Color x:Key="Connector.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeInput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeInput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeInput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="NodeOutput.BackgroundColor">#FF2B2F33</Color>
+            <Color x:Key="NodeOutput.ForegroundColor">#FFE6E6E6</Color>
+            <Color x:Key="NodeOutput.BorderColor">#FFC8C8C8</Color>
+            <Color x:Key="Connection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="LineConnection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="CircuitConnection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="StepConnection.StrokeColor">#FFB0B7BE</Color>
+            <Color x:Key="PendingConnection.StrokeColor">#FFF0A020</Color>
+            <local:LinearColorToBrushConverter x:Key="LinearToBrush" />
+            <DataTemplate x:Key="ConnectionTemplate" DataType="vm:ConnectionViewModel">
+                <!-- Ctrl+左ドラッグの切断線 / DisconnectCommand=Alt+左クリック /
+                     SplitCommand=ダブルクリックで Reroute 挿入。DataContext 直結。
+                     OutlineBrush=Transparent + 太い OutlineThickness は**当たり判定を広げるため**。
+                     見た目は Stroke のままで、細い線を正確に狙わなくても掴める。 -->
+                <nodify:CircuitConnection Source="{Binding Output.Anchor}" Target="{Binding Input.Anchor}"
+                                          Stroke="{Binding StrokeBrush}"
+                                          OutlineBrush="Transparent"
+                                          OutlineThickness="10"
+                                          DisconnectCommand="{Binding Disconnect}"
+                                          SplitCommand="{Binding Split}" />
+            </DataTemplate>
+
+            <!-- 入出力コネクタのテンプレート(通常ノードと Texture ノードで共有)。 -->
+            <DataTemplate x:Key="NodeInputConnectorTemplate" DataType="vm:ConnectorViewModel">
+                <!-- 現在のノード設定(出力ノードの Blend Mode 等)で消費されないピンはグレーアウト
+                     (接続は許す = 設定を戻せば配線が復活する)。出力ノードは未接続の不使用ピンを隠す(IsShown)。 -->
+                <nodify:NodeInput IsConnected="{Binding IsConnected}"
+                                  Anchor="{Binding Anchor, Mode=TwoWay}"
+                                  IsVisible="{Binding IsShown}"
+                                  Opacity="{Binding PinOpacity}"
+                                  ToolTip.Tip="{Binding UnusableHint}">
+                    <nodify:NodeInput.Header>
+                        <!-- 未接続スカラ入力は固定値の TextBox を表示(ノード接続が無くても値を入れられる)。 -->
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                            <TextBox Width="52" Height="22" Padding="3,0" FontSize="11"
+                                     VerticalContentAlignment="Center"
+                                     IsVisible="{Binding ShowDefaultEditor}"
+                                     IsEnabled="{Binding IsUsable}"
+                                     Text="{Binding DefaultValue, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                        </StackPanel>
+                    </nodify:NodeInput.Header>
+                </nodify:NodeInput>
+            </DataTemplate>
+            <DataTemplate x:Key="NodeOutputConnectorTemplate" DataType="vm:ConnectorViewModel">
+                <nodify:NodeOutput Header="{Binding Title}"
+                                   IsConnected="{Binding IsConnected}"
+                                   Anchor="{Binding Anchor, Mode=TwoWay}" />
+            </DataTemplate>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <!-- メニューバー(File / Edit / Add)は窓のタイトルバー(EditorTitleBar)側。
+             ランチャが VM の MenuBarItems をクロームへバインドする。 -->
+
+        <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。
+             エディタ固有(Compile)は ShelfContent に足す。 -->
+        <uish:AssetEditorShelf DockPanel.Dock="Top"
+                               IsDirty="{Binding IsDirty}"
+                               SaveCommand="{Binding SaveCommand}"
+                               TargetAsset="{Binding AssetId}">
+            <uish:AssetEditorShelf.ShelfContent>
+                <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
+                        ToolTip.Tip="Compile" Command="{Binding CompileCommand}" />
+            </uish:AssetEditorShelf.ShelfContent>
+        </uish:AssetEditorShelf>
+
+        <!-- 中央: ノードグラフ(可変)| ドラッグ可能な仕切り | 右: Details + Slang(px・可変)。 -->
+        <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="340" MinWidth="240" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ドラッグ可能な仕切り(ノードグラフ ⇔ 詳細パネルの幅を調整)。 -->
+        <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 右: マテリアルプレビュー(ランタイム第 2 窓の埋め込み) + Details(選択ノード) + 生成 Slang プレビュー -->
+        <Grid Grid.Column="2" Background="#1E2123">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="220" MinHeight="120" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" MinHeight="120" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="2*" MinHeight="120" />
+            </Grid.RowDefinitions>
+            <!-- プレビュー: ランタイムのプレビューセッション(第 2 窓)を埋め込む。
+                 cooked Material をプレビュー球で表示する(Prefab エディタと同じ経路)。 -->
+            <Panel Grid.Row="0" Background="#15181A">
+                <uish:ExternalHwndHost x:Name="PreviewHost" />
+                <TextBlock Text="PREVIEW"
+                           FontSize="13" Opacity="0.4"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+            </Panel>
+            <!-- ドラッグ可能な仕切り(プレビュー ⇔ Details の高さを調整)。 -->
+            <GridSplitter Grid.Row="1" Height="5" Background="#0F1113"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+            <!-- 選択ノードの詳細。VM(NodeDetails)を DataTemplate で DetailPanel として表示する。 -->
+            <ContentControl Grid.Row="2" Content="{Binding NodeDetails}">
+                <ContentControl.ContentTemplate>
+                    <DataTemplate DataType="dpvm:DetailPanelViewModel">
+                        <dpv:DetailPanel />
+                    </DataTemplate>
+                </ContentControl.ContentTemplate>
+            </ContentControl>
+            <!-- ドラッグ可能な仕切り(Details ⇔ Slang プレビューの高さを調整)。 -->
+            <GridSplitter Grid.Row="3" Height="5" Background="#0F1113"
+                          ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+            <!-- 生成 Slang プレビュー(AvaloniaEdit)。Text/ハイライトは添付プロパティで VM とバインド。 -->
+            <ae:TextEditor Grid.Row="4" IsReadOnly="True"
+                           beh:AvaloniaEditHelper.Text="{Binding CompiledSlang}"
+                           beh:AvaloniaEditHelper.SyntaxHighlightingName="C++"
+                           ShowLineNumbers="True" WordWrap="False" Margin="6,0,6,6"
+                           FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                           Background="#15171A" Foreground="#E6E6E6"
+                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+        </Grid>
+
+        <!-- 中央: グリッド背景 + ノードグラフ(Nodify)。エディタは透明背景にして下のグリッドを透かす。 -->
+        <Panel Grid.Column="0" Background="#15171A">
+            <uictl:GridBackground CellSize="16" MajorEvery="4"
+                                  LineBrush="#1F2429" MajorLineBrush="#2A3138"
+                                  ViewportLocation="{Binding #Editor.ViewportLocation}"
+                                  ViewportZoom="{Binding #Editor.ViewportZoom}" />
+            <nodify:NodifyEditor x:Name="Editor"
+                                 ItemsSource="{Binding Nodes}"
+                                 Connections="{Binding Connections}"
+                                 SelectedItems="{Binding SelectedNodes}"
+                                 ConnectionTemplate="{StaticResource ConnectionTemplate}"
+                                 ConnectionCompletedCommand="{Binding CompleteConnectionCommand}"
+                                 ItemsDragStartedCommand="{Binding ItemsDragStartedCommand}"
+                                 ItemsDragCompletedCommand="{Binding ItemsDragCompletedCommand}"
+                                 Background="Transparent"
+                                 GridCellSize="16">
+
+                <!-- ドラッグ中のプレビュー線。6.x の editor は PendingConnection(中身)を
+                     ContentControl でホストし PendingConnectionTemplate で描く。**両方**必要:
+                     中身が null だと presenter が空でテンプレートが実体化せず、線が出ない。
+                     ここで作られたコントロールが editor のコネクタイベントを購読して線を引く
+                     (中身自体に PendingConnection を置くと購読側と表示側が別物になり出ない)。
+                     接続の成立は editor の ConnectionCompletedCommand が担うのでコマンドは不要。
+                     EnablePreview=近くのコネクタを候補表示。 -->
+                <nodify:NodifyEditor.PendingConnection>
+                    <sys:Object />
+                </nodify:NodifyEditor.PendingConnection>
+                <nodify:NodifyEditor.PendingConnectionTemplate>
+                    <DataTemplate>
+                        <nodify:PendingConnection AllowOnlyConnectors="True" EnablePreview="True" />
+                    </DataTemplate>
+                </nodify:NodifyEditor.PendingConnectionTemplate>
+
+                <!-- ノードの見た目を VM 型で振り分け(派生が先。CommentNodeViewModel は MaterialNodeViewModel の派生)。 -->
+                <nodify:NodifyEditor.DataTemplates>
+                    <!-- コメント枠: GroupingNode。MovementMode=Group で枠内のノードも一緒に動く。 -->
+                    <DataTemplate DataType="vm:CommentNodeViewModel">
+                        <!-- データ(サイズ/色/テキスト)はモデル(observable)へ直接束縛=単一の真実。
+                             CanResize=False にして自前のグリップで「上・下・右下・左下」をリサイズ(方向別カーソル)。 -->
+                        <nodify:GroupingNode Header="{Binding}"
+                                             Width="{Binding Comment.Width, Mode=TwoWay}"
+                                             Height="{Binding Comment.Height, Mode=TwoWay}"
+                                             HeaderBrush="{Binding Comment.CommentColor, Converter={StaticResource LinearToBrush}}"
+                                             MovementMode="Group" CanResize="False">
+                            <!-- ヘッダ(上部)をダブルクリック or F2 でインライン編集。モデルの Text に TwoWay。 -->
+                            <nodify:GroupingNode.HeaderTemplate>
+                                <DataTemplate DataType="vm:CommentNodeViewModel">
+                                    <ctrl:EditableLabel Text="{Binding Text, Mode=TwoWay}" />
+                                </DataTemplate>
+                            </nodify:GroupingNode.HeaderTemplate>
+                            <!-- 本体(ヘッダ下)にリサイズ用の透明グリップを重ねる。Tag でハンドラが向きを判別。 -->
+                            <Panel>
+                                <Thumb Tag="T" Height="8" Margin="12,0"
+                                       VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                                       Cursor="SizeNorthSouth" Classes="grip" />
+                                <Thumb Tag="B" Height="8" Margin="12,0"
+                                       VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                                       Cursor="SizeNorthSouth" Classes="grip" />
+                                <Thumb Tag="BL" Width="16" Height="16"
+                                       VerticalAlignment="Bottom" HorizontalAlignment="Left"
+                                       Cursor="BottomLeftCorner" Classes="grip" />
+                                <!-- 右下: リサイズ可能を示す斜線(見た目)。実操作は上に重ねた透明 Thumb。 -->
+                                <Path Data="M 16,0 L 16,16 L 0,16 M 16,6 L 6,16 M 16,12 L 12,16"
+                                      Stroke="#80FFFFFF" StrokeThickness="1.5"
+                                      Width="16" Height="16" Margin="0,0,2,2"
+                                      VerticalAlignment="Bottom" HorizontalAlignment="Right"
+                                      IsHitTestVisible="False" />
+                                <Thumb Tag="BR" Width="18" Height="18"
+                                       VerticalAlignment="Bottom" HorizontalAlignment="Right"
+                                       Cursor="BottomRightCorner" Classes="grip" />
+                            </Panel>
+                        </nodify:GroupingNode>
+                    </DataTemplate>
+                    <!-- Reroute: 見た目はただの点。In/Out コネクタは透明テンプレート(.dot)で隠し、
+                         点の左右端にアンカーだけ置く(線が点に集まって見える)。中央の点クリックで選択。 -->
+                    <DataTemplate DataType="vm:RerouteNodeViewModel">
+                        <Grid Width="22" Height="16" Background="Transparent"
+                              ColumnDefinitions="5,*,5" ToolTip.Tip="Reroute">
+                            <nodify:NodeInput Grid.Column="0" Classes="dot"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                              IsConnected="{Binding Input[0].IsConnected}"
+                                              Anchor="{Binding Input[0].Anchor, Mode=TwoWay}" />
+                            <!-- 見た目の点(値型の色)。クリックは下の透明グリッド=コンテナへ抜けて選択になる。 -->
+                            <Ellipse Grid.Column="1" Width="11" Height="11" Fill="{Binding Output[0].TypeBrush}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+                            <nodify:NodeOutput Grid.Column="2" Classes="dot"
+                                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                               IsConnected="{Binding Output[0].IsConnected}"
+                                               Anchor="{Binding Output[0].Anchor, Mode=TwoWay}" />
+                        </Grid>
+                    </DataTemplate>
+                    <!-- Texture Sample: 通常ノード + 選択テクスチャのサムネイルを本体に表示(派生なので基底より前)。 -->
+                    <DataTemplate DataType="vm:TextureSampleNodeViewModel">
+                        <nodify:Node Header="{Binding Title}"
+                                     HeaderBrush="{Binding HeaderBrush}"
+                                     Input="{Binding Input}"
+                                     Output="{Binding Output}"
+                                     InputConnectorTemplate="{StaticResource NodeInputConnectorTemplate}"
+                                     OutputConnectorTemplate="{StaticResource NodeOutputConnectorTemplate}"
+                                     ToolTip.Tip="{Binding ErrorMessage}">
+                            <Border Width="96" Height="96" Margin="4" CornerRadius="3"
+                                    Background="#15171A" BorderBrush="#3A4148" BorderThickness="1"
+                                    HorizontalAlignment="Center">
+                                <Panel>
+                                    <Image Source="{Binding Thumbnail}" Stretch="Uniform" />
+                                    <TextBlock Text="No Texture" Foreground="#66FFFFFF" FontSize="10"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               IsVisible="{Binding !HasThumbnail}" />
+                                </Panel>
+                            </Border>
+                        </nodify:Node>
+                    </DataTemplate>
+                    <!-- 通常ノード。HeaderBrush はノード種別で決まる(演算ノードは緑系)。コネクタは共有リソース。 -->
+                    <DataTemplate DataType="vm:MaterialNodeViewModel">
+                        <nodify:Node Header="{Binding Title}"
+                                     HeaderBrush="{Binding HeaderBrush}"
+                                     Input="{Binding Input}"
+                                     Output="{Binding Output}"
+                                     InputConnectorTemplate="{StaticResource NodeInputConnectorTemplate}"
+                                     OutputConnectorTemplate="{StaticResource NodeOutputConnectorTemplate}"
+                                     ToolTip.Tip="{Binding ErrorMessage}" />
+                    </DataTemplate>
+                </nodify:NodifyEditor.DataTemplates>
+
+                <nodify:NodifyEditor.KeyBindings>
+                    <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectionCommand}" />
+                    <KeyBinding Gesture="Ctrl+C" Command="{Binding CopySelectionCommand}" />
+                    <KeyBinding Gesture="Ctrl+D" Command="{Binding DuplicateCommand}" />
+                    <!-- Ctrl+V は「表示中心へ貼る」ため code-behind で処理(ViewportLocation+Size/2)。 -->
+                </nodify:NodifyEditor.KeyBindings>
+            </nodify:NodifyEditor>
+        </Panel>
+        </Grid>
+    </DockPanel>
+</UserControl>

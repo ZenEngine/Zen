@@ -1,19 +1,104 @@
 _build/
 Intermediate/
+Saved/
+
+bin/
+obj/
+lib/
 
 .vs
-*.sln
+Engine/*.sln
+Engine/Sharpmake.*.csproj
+Engine/Properties/launchSettings.json
+Engine/sharpmakeautocleanupdb_debugsolution.json
 
 Engine/binaries/tools/*
 !Engine/binaries/tools/ZenDependencies.exe
+!Engine/binaries/tools/dxc.exe
+!Engine/binaries/tools/dxil.dll
+!Engine/binaries/tools/dxil.dll
+!Engine/binaries/tools/dxcompiler.dll
 
 Engine/binaries/win64/
 
 Engine/Thirdparty/Slang/*
 !Engine/Thirdparty/Slang/Slang.sharpmake.cs
 
+# clang-tidy 本体(ZenDependencies が LLVM から取得。git管理外)
+Engine/Thirdparty/Llvm/
+
+# uv(リポジトリの Python スクリプトの起動用。ZenDependencies が取得。git管理外)
+Engine/Thirdparty/uv/
+__pycache__/
+
+# Linux クロスコンパイル用 sysroot(ZenDependencies が取得。git管理外)
+Engine/Thirdparty/LinuxSysroot/
+
 Engine/Thirdparty/Windows/AgilitySDK/*
 !Engine/Thirdparty/Windows/AgilitySDK/AgilitySDK.sharpmake.cs
 
 Engine/Thirdparty/Windows/Pix/*
 !Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
+
+Engine/Thirdparty/FbxSdk/include
+
+# ZenThirdparty プレビルド(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/zlib/*
+!Engine/Thirdparty/zlib/zlib.sharpmake.cs
+Engine/Thirdparty/libpng/*
+!Engine/Thirdparty/libpng/libpng.sharpmake.cs
+Engine/Thirdparty/bc7e/*
+!Engine/Thirdparty/bc7e/bc7e.sharpmake.cs
+Engine/Thirdparty/ispc_texcomp/*
+!Engine/Thirdparty/ispc_texcomp/ispc_texcomp.sharpmake.cs
+Engine/Thirdparty/GoogleTest/*
+!Engine/Thirdparty/GoogleTest/GoogleTest.sharpmake.cs
+Engine/Thirdparty/TomlPlusPlus/*
+!Engine/Thirdparty/TomlPlusPlus/TomlPlusPlus.sharpmake.cs
+Engine/Thirdparty/MikkTSpace/*
+!Engine/Thirdparty/MikkTSpace/MikkTSpace.sharpmake.cs
+Engine/Thirdparty/xxHash/*
+!Engine/Thirdparty/xxHash/xxHash.sharpmake.cs
+Engine/Thirdparty/Imath/*
+!Engine/Thirdparty/Imath/Imath.sharpmake.cs
+Engine/Thirdparty/openexr/*
+!Engine/Thirdparty/openexr/openexr.sharpmake.cs
+Engine/Thirdparty/alembic/*
+!Engine/Thirdparty/alembic/alembic.sharpmake.cs
+Engine/Thirdparty/JoltPhysics/*
+!Engine/Thirdparty/JoltPhysics/JoltPhysics.sharpmake.cs
+Engine/Thirdparty/meshoptimizer/*
+!Engine/Thirdparty/meshoptimizer/meshoptimizer.sharpmake.cs
+Engine/Thirdparty/xatlas/*
+!Engine/Thirdparty/xatlas/xatlas.sharpmake.cs
+Engine/Thirdparty/recastnavigation/*
+!Engine/Thirdparty/recastnavigation/recastnavigation.sharpmake.cs
+Engine/Thirdparty/freetype/*
+!Engine/Thirdparty/freetype/freetype.sharpmake.cs
+Engine/Thirdparty/harfbuzz/*
+!Engine/Thirdparty/harfbuzz/harfbuzz.sharpmake.cs
+Engine/Thirdparty/ufbx/*
+!Engine/Thirdparty/ufbx/ufbx.sharpmake.cs
+
+Engine/Thirdparty/D3D12MemoryAllocator/*
+!Engine/Thirdparty/D3D12MemoryAllocator/D3D12MemoryAllocator.sharpmake.cs
+Engine/Thirdparty/mimalloc/*
+!Engine/Thirdparty/mimalloc/mimalloc.sharpmake.cs
+
+
+# material cook temp slang (MaterialPixelShaderCompiler writes into Shaders/Private; leftovers from aborted runs)
+Engine/Shaders/Private/__zen_mat_cook_*.slang
+
+# Intel XeSS SDK(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/XeSS/*
+!Engine/Thirdparty/XeSS/XeSS.sharpmake.cs
+
+# AMD FSR SDK / FidelityFX(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
+Engine/Thirdparty/FidelityFX/*
+!Engine/Thirdparty/FidelityFX/FidelityFX.sharpmake.cs
+
+# プラグインの Editor モジュールのビルド出力(Docs/Design/Plugins.md §2)
+Engine/Plugins/*/Binaries/
+output
+*.log
+Samples/Sandbox

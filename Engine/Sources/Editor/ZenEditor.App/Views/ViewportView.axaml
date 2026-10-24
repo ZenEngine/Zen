@@ -1,0 +1,138 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             x:Class="ZenEditor.App.Views.ViewportView"
+             x:DataType="vm:ViewportViewModel">
+    <UserControl.Styles>
+        <!-- ギズモモードボタンのアクティブ表示(排他ハイライト。状態は VM の計算プロパティ)。 -->
+        <Style Selector="Button.shelf.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource ZenAccentBrush}" />
+        </Style>
+        <Style Selector="TextBlock.blocked">
+            <Setter Property="Foreground" Value="#FF7A6E" />
+        </Style>
+    </UserControl.Styles>
+    <DockPanel>
+        <!-- ツールバー: 表示モード(viewport.viewmode = per-view ViewMode。可視化含む単一系統。
+             Path Traced のみ別系統 r.PathTracer)。ネイティブ埋め込み窓の上にはオーバーレイできない
+             (airspace)ため、ホストの外側=上部バーに置く。 -->
+        <Border DockPanel.Dock="Top" Background="#1E2225" BorderBrush="#0F1113"
+                BorderThickness="0,0,0,1" Padding="6,3">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- ビューモード(Lit/Unlit/MPH ▸ …)。ラベル無し=ドロップダウン自身が現在値を示す(UE 同型)。 -->
+                <views:ViewModeDropDown DataContext="{Binding ViewModeMenu}" VerticalAlignment="Center" />
+                <!-- 表示フラグ(Show Flags: グリッド/アイコン等)。ビューモードとは別物なので目アイコンで区別する。
+                     中身は右クリックメニューと同じ共通メニュー(カテゴリ見出し・チェックは押しても閉じない)。項目は VM が組む。 -->
+                <DropDownButton x:Name="ShowFlagsButton" Classes="shelf" VerticalAlignment="Center" Click="OnShowFlagsClick"
+                        ToolTip.Tip="表示フラグ(グリッド・アイコン等の ON/OFF)。メニュー Viewport → Show Grid と状態を共有">
+                    <TextBlock Text="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" VerticalAlignment="Center" />
+                </DropDownButton>
+                <!-- ギズモ操作モード(選択/移動/回転/スケール = ビューポート内 Q/W/E/R と同じ状態を共有)。 -->
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <!-- 選択はマウスカーソル(矢印)。Segoe Fluent に確実な矢印カーソル字形が無いので Path で描く。 -->
+                    <Button Classes="shelf" Classes.active="{Binding IsGizmoSelect}"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="3"
+                            ToolTip.Tip="選択 (Q)。ギズモを出さずにクリック選択のみ">
+                        <PathIcon Width="13" Height="13" Foreground="{Binding $parent[Button].Foreground}"
+                                  Data="M3,1 L3,17 L7,13.2 L9.6,19 L12.2,17.9 L9.6,12.3 L14.5,12.3 Z" />
+                    </Button>
+                    <!-- フォントに依存しない DCC の操作記号。色はボタンの状態・テーマへ追従する。 -->
+                    <Button x:Name="TranslateToolButton" Classes="shelf" Classes.active="{Binding IsGizmoTranslate}"
+                            AutomationProperties.Name="移動"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="0"
+                            ToolTip.Tip="移動 (W)">
+                        <PathIcon Width="18" Height="18" Foreground="{Binding $parent[Button].Foreground}"
+                                  Data="M12 2 L16 6 H13 V11 H18 V8 L22 12 L18 16 V13 H13 V18 H16 L12 22 L8 18 H11 V13 H6 V16 L2 12 L6 8 V11 H11 V6 H8 Z" />
+                    </Button>
+                    <Button x:Name="RotateToolButton" Classes="shelf" Classes.active="{Binding IsGizmoRotate}"
+                            AutomationProperties.Name="回転"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="1"
+                            ToolTip.Tip="回転 (E)">
+                        <PathIcon Width="18" Height="18" Foreground="{Binding $parent[Button].Foreground}"
+                                  Data="M20 12 A8 8 0 1 1 12 4 V2 L17 5 L12 8 V6 A6 6 0 1 0 18 12 Z" />
+                    </Button>
+                    <Button x:Name="ScaleToolButton" Classes="shelf" Classes.active="{Binding IsGizmoScale}"
+                            AutomationProperties.Name="スケール"
+                            Command="{Binding SetGizmoModeCommand}" CommandParameter="2"
+                            ToolTip.Tip="スケール (R)。軸は常にローカル">
+                        <PathIcon Width="18" Height="18" Foreground="{Binding $parent[Button].Foreground}"
+                                  Data="M3 15 H9 V21 H3 Z M5 17 V19 H7 V17 Z M9 13 L17 5 H13 V3 H21 V11 H19 V7 L11 15 Z" />
+                    </Button>
+                </StackPanel>
+                <ToggleButton Classes="shelf wide" IsChecked="{Binding IsGizmoLocal}" Content="ローカル"
+                          VerticalAlignment="Center"
+                          ToolTip.Tip="ギズモ軸空間(gizmo.space)。ON=選択物のローカル軸 / OFF=ワールド軸。ビューポート内 X キーでも切替。Scale は常にローカル" />
+                <!-- カメラ速度段階(camera.speed 1..8 = UE のカメラ速度スライダ)。フライ(RMB+WASD)の速度だけに効く
+                     (オービット/パン/ホイールは注視距離に比例)。ビューポート内 RMB+ホイールでも変わり、ここへ追従する。 -->
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                            ToolTip.Tip="カメラ速度(camera.speed 1..8)。RMB+WASD フライの速さ。4 = 4 m/s、1 段で 2 倍。ビューポート内 RMB+ホイールでも変更">
+                    <TextBlock Text="&#xE7C1;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" VerticalAlignment="Center" />
+                    <!-- 見た目(高さ・トラック・つまみ)はテーマが持つ。ここでは幅と値の範囲だけ決める。 -->
+                    <Slider Minimum="1" Maximum="8" TickFrequency="1" IsSnapToTickEnabled="True" Width="96"
+                            Value="{Binding CameraSpeed}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding CameraSpeed, StringFormat={}{0:0}}" Width="12"
+                               VerticalAlignment="Center" TextAlignment="Right" />
+                </StackPanel>
+                <!-- 地形ブラシ(ProceduralLandscape.md §3.3)。ON の間、素の LMB ドラッグは地形の Paint 層を編集する。 -->
+                <ToggleButton Classes="shelf" IsChecked="{Binding IsTerrainBrushEnabled}"
+                              Content="&#xE7B8;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="地形ブラシ。ON の間は LMB ドラッグで地形を彫る。道具・レイヤー・ブラシ設定は Terrain パネル(Window ▸ Terrain)。カメラは Alt/RMB/MMB" />
+                <!-- 道具・レイヤー・ブラシ設定・侵食ベイクは Terrain パネル(ProceduralLandscape.md §8.2 (g))。ここは ON/OFF だけ。 -->
+                <!-- 4 分割(2x2)。ON=アクセント(ToggleButton の checked スタイル)。 -->
+                <ToggleButton Classes="shelf" IsChecked="{Binding IsViewportSplit}"
+                              Content="&#xE8A9;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="ビューポート 4 分割(2x2)。各ペインは独立カメラ(クリックでフォーカス)" />
+                <!-- メインビューの最大化/2x2 へ戻す(分割中のみ)。 -->
+                <Button Classes="shelf" Content="{Binding MainMaximizeGlyph}"
+                        FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        Command="{Binding ToggleMainMaximizeCommand}" VerticalAlignment="Center"
+                        IsVisible="{Binding IsViewportSplit}"
+                        ToolTip.Tip="メインビューを最大化 / 2x2 へ戻す" />
+                <!-- スクリーンショット(ランタイムの TakeScreenShot を送る。F9 と同じ)。 -->
+                <Button Classes="shelf" Content="&#xE722;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        Command="{Binding TakeScreenshotCommand}" VerticalAlignment="Center"
+                        ToolTip.Tip="スクリーンショット (F9)。ランタイムの画面を原寸・UI 込みの PNG で保存(TakeScreenShot。保存先: Saved/ScreenShots)" />
+                <Button Classes="shelf wide" Content="PIX" Command="{Binding CapturePixCommand}"
+                        VerticalAlignment="Center"
+                        ToolTip.Tip="現在フレームの GPU キャプチャ(gpu.capture。--attachPIX 起動時のみ有効。保存先: Saved/Captures)" />
+            </StackPanel>
+        </Border>
+
+        <!-- ペインレイアウト: 単面=メインが全面 / 4 分割=2x2+GridSplitter(スパン/可視は
+             コードビハインドの UpdatePaneLayout が IsViewportSplit に追従して切り替える)。 -->
+        <Grid x:Name="PaneGrid" RowDefinitions="*,Auto,*" ColumnDefinitions="*,Auto,*">
+            <!-- メインペイン(左上)。AllowDrop: コンテンツブラウザからのアセットドロップ(Prefab 実体化)。 -->
+            <Panel x:Name="MainPaneCell" Background="#15181A" DragDrop.AllowDrop="True"
+                   Grid.Row="0" Grid.Column="0" Grid.RowSpan="3" Grid.ColumnSpan="3">
+                <zui:NativeAppHost x:Name="Host" />
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="6"
+                            IsHitTestVisible="False"
+                            IsVisible="{Binding IsPlaceholderVisible}">
+                    <TextBlock Text="VIEWPORT"
+                               FontSize="13"
+                               Opacity="0.5"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding PlaceholderText}"
+                               Opacity="0.4"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+            </Panel>
+            <GridSplitter x:Name="SplitterVertical" Grid.Row="0" Grid.RowSpan="3" Grid.Column="1"
+                          Width="4" Background="#0F1113" ResizeDirection="Columns" IsVisible="False" />
+            <GridSplitter x:Name="SplitterHorizontal" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
+                          Height="4" Background="#0F1113" ResizeDirection="Rows" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneTopRightView" Grid.Row="0" Grid.Column="2"
+                                         DataContext="{Binding PaneTopRight}" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneBottomLeftView" Grid.Row="2" Grid.Column="0"
+                                         DataContext="{Binding PaneBottomLeft}" IsVisible="False" />
+            <views:SceneViewportPaneView x:Name="PaneBottomRightView" Grid.Row="2" Grid.Column="2"
+                                         DataContext="{Binding PaneBottomRight}" IsVisible="False" />
+        </Grid>
+    </DockPanel>
+</UserControl>

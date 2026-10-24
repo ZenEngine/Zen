@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ScriptData 資産のドメイン層: 編集表現 ScriptDataAsset(型名 + ZTFS の値)+ 作成(型の選択)+ cook(ScriptDataCooker →
+    ZPRB product = ScriptDataProduct)。UI 非依存(Avalonia を含まない)。設計の真実は Docs/Design/ScriptData.md。
+    エディタ(ZenEditor.ScriptDataEditor)・zen CLI の cook・ヘッドレス検証が同じこの層を使う。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- プロジェクト設定(GameProjectSettings: Config/Game.toml)の保存と設定画面への表示 -->
+    <ProjectReference Include="..\ZenEditor.Settings\ZenEditor.Settings.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+</Project>

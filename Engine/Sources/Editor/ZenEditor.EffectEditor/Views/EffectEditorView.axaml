@@ -1,0 +1,490 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.EffectEditor.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls;assembly=ZenEditor.AssetTools"
+             xmlns:v="clr-namespace:ZenEditor.EffectEditor.Views"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.EffectEditor.Views.EffectEditorView"
+             x:DataType="vm:EffectEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+    <KeyBinding Gesture="F7" Command="{Binding CompileCommand}" />
+  </UserControl.KeyBindings>
+
+  <UserControl.DataTemplates>
+    <!--
+      パラメータ 1 つ = 1 行(名前 | 値 | ⋯ | ↺)。名前の列は全モジュールで同じ幅。値の欄は共通の詳細パネルの部品。
+      値の出どころ(定数 / 乱数範囲 / Input)・取り込み方・リセットは「⋯」のメニュー。型名はツールチップ、既定値のままなら名前が薄い。
+      ランプは要約ボタンで、押すと行の下に編集子が開く。
+    -->
+    <DataTemplate DataType="vm:EffectParamEditor">
+      <StackPanel>
+        <Grid ColumnDefinitions="100,*,Auto,Auto" MinHeight="24" Margin="0,1">
+          <TextBlock Text="{Binding Name}" Classes="param-name" Classes.default="{Binding !IsOverridden}" ToolTip.Tip="{Binding Tip}" />
+          <Panel Grid.Column="1" VerticalAlignment="Center">
+            <!-- 定数 / 乱数範囲(min – max。入らなければ折り返す) -->
+            <WrapPanel IsVisible="{Binding ShowsValueOrRange}">
+              <v:EffectPropertyPresenter Field="{Binding ValueField}" />
+              <TextBlock Text="–" IsVisible="{Binding ShowsRange}" Margin="3,0" VerticalAlignment="Center" Opacity="0.6" />
+              <v:EffectPropertyPresenter Field="{Binding MaxField}" IsVisible="{Binding ShowsRange}" />
+            </WrapPanel>
+            <!-- Input に結び付いている -->
+            <Border Classes="chip" IsVisible="{Binding IsInput}" HorizontalAlignment="Left"
+                    ToolTip.Tip="Bound to an effect input (change it from the ⋯ menu)">
+              <TextBlock Text="{Binding InputSummary}" FontSize="11" />
+            </Border>
+            <!-- Channel -->
+            <ComboBox IsVisible="{Binding IsChannel}" ItemsSource="{Binding ChannelChoices}" SelectedItem="{Binding ChannelName, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" FontSize="11" PlaceholderText="(none — add a channel on the Effect row)" />
+            <!-- ランプ -->
+            <ToggleButton Classes="ramp" IsVisible="{Binding IsRamp}" IsChecked="{Binding IsRampOpen}" Content="{Binding RampSummary}"
+                          HorizontalAlignment="Left" ToolTip.Tip="Show / hide the ramp editor (value over normalized age)" />
+          </Panel>
+          <Button Grid.Column="2" Classes="icon" Content="&#x22EF;" Tag="{Binding}" Click="OnParamMenu"
+                  ToolTip.Tip="Value source (constant / random range / input) and reset" />
+          <Button Grid.Column="3" Classes="icon" Content="&#x21BA;" Command="{Binding ResetCommand}"
+                  IsVisible="{Binding IsOverridden}" ToolTip.Tip="Reset to the module default" />
+        </Grid>
+        <!-- ランプの編集子(行の下・全幅) -->
+        <StackPanel Spacing="1" Margin="0,1,0,4" IsVisible="{Binding ShowsRampEditor}">
+          <!-- ColorRamp: グラデーション(色と不透明度のストップ。下の数値の制御点と同じ中身。1 を超える色は数値で入れる) -->
+          <c:ColorGradientEditor IsVisible="{Binding IsColorRamp}" Gradient="{Binding Gradient}" ShowAlpha="True"
+                                 AttachedToVisualTree="OnColorEditorAttached" DetachedFromVisualTree="OnColorEditorDetached" />
+          <ItemsControl ItemsSource="{Binding Stops}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="vm:EffectRampStopItem">
+                <Grid ColumnDefinitions="64,*,Auto" Margin="0,1">
+                  <c:NumericBox Value="{Binding Time}" Minimum="0" Maximum="1" Step="0.05" Increment="0.005" ToolTip.Tip="Normalized age (0 = born, 1 = dies)" />
+                  <c:VectorBox Grid.Column="1" Dimension="{Binding Dimension}" X="{Binding X}" Y="{Binding Y}" Z="{Binding Z}" W="{Binding W}" Margin="4,0" />
+                  <Button Grid.Column="2" Classes="icon" Content="&#x2715;" Command="{Binding RemoveCommand}" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Button Classes="tool" Content="+ Key" Command="{Binding AddStopCommand}" HorizontalAlignment="Left" />
+        </StackPanel>
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.DataTemplates>
+
+  <UserControl.Styles>
+    <!-- 部品の寸法は共通の詳細パネルと同じ(単一の真実 = DetailEditors.axaml。行高 22・チェックは縮小)。 -->
+    <StyleInclude Source="avares://ZenEditor.DetailPanel/Themes/DetailEditors.axaml" />
+    <!-- このエディタが自分で置く部品も同じ密度にする(テキストタブの本文 = .code は除く)。 -->
+    <Style Selector="TextBox:not(.code)">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="Padding" Value="4,0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ComboBox">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="Padding" Value="6,0" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="CheckBox">
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="2,0,0,0" />
+    </Style>
+    <Style Selector="c|NumericBox">
+      <Setter Property="MinHeight" Value="22" />
+    </Style>
+    <!-- Hide / Solo の小さな押しボタン(押した = 隠す / Solo 中。薄い地に文字だけ)。 -->
+    <Style Selector="ToggleButton.eye">
+      <Setter Property="MinWidth" Value="18" />
+      <Setter Property="MinHeight" Value="18" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="Padding" Value="3,0" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Opacity" Value="0.45" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.eye:checked">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ToggleButton.eye:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="#3A5F8A" />
+    </Style>
+    <Style Selector="TabControl.compact TabItem">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="Padding" Value="10,0" />
+    </Style>
+    <Style Selector="TabControl.compact /template/ ItemsPresenter#PART_ItemsPresenter">
+      <Setter Property="Margin" Value="4,0" />
+    </Style>
+    <Style Selector="TextBlock.section">
+      <Setter Property="Opacity" Value="0.6" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Margin" Value="0,6,0,1" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="Opacity" Value="0.75" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tool">
+      <Setter Property="Padding" Value="6,0" />
+      <Setter Property="MinWidth" Value="22" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Height" Value="22" />
+    </Style>
+    <!-- パラメータの行: 名前(既定値のままは薄く)・小さなアイコンボタン・Input の札・ランプの要約 -->
+    <Style Selector="TextBlock.param-name">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+      <Setter Property="Margin" Value="0,0,6,0" />
+    </Style>
+    <Style Selector="TextBlock.param-name.default">
+      <Setter Property="Opacity" Value="0.55" />
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Padding" Value="3,0" />
+      <Setter Property="MinWidth" Value="20" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Foreground" Value="#9AA1A7" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Margin" Value="2,0,0,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.chip">
+      <Setter Property="Background" Value="#2B3A4A" />
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="Padding" Value="6,2" />
+    </Style>
+    <Style Selector="ToggleButton.ramp">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Padding" Value="6,0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Height" Value="20" />
+    </Style>
+    <!-- モジュール行の開閉(▸ 閉 / ▾ 開。記号は状態から。押し込み色は付けない) -->
+    <Style Selector="ToggleButton.expander">
+      <Setter Property="Content" Value="&#x25B8;" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Width" Value="16" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="#C8CDD2" />
+    </Style>
+    <Style Selector="ToggleButton.expander:checked">
+      <Setter Property="Content" Value="&#x25BE;" />
+    </Style>
+    <Style Selector="ToggleButton.expander:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="ListBox#StackList > ListBoxItem">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*">
+
+    <!-- シェルフ: アセットエディタ共通(Save + ● + Browse)+ 検査。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="shelf" Content="&#x25B6;" Foreground="#6FCF7F"
+                  ToolTip.Tip="Compile shaders and check (F7)" Command="{Binding CompileCommand}" />
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="Effect" Opacity="0.6" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding DiagnosticsSummary}" Opacity="0.8" VerticalAlignment="Center" Margin="12,0,0,0" />
+          <TextBlock Text="compiling…" Opacity="0.6" VerticalAlignment="Center" IsVisible="{Binding IsCompiling}" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="440" MinWidth="280" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" MinWidth="240" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="400" MinWidth="260" />
+      </Grid.ColumnDefinitions>
+
+      <!-- ===== 左: スタック ===== -->
+      <DockPanel Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="4" Margin="6,4">
+          <Button Classes="tool" Content="+ Part" Command="{Binding AddPartCommand}" ToolTip.Tip="Add a part (a group of particles)" />
+          <Button Classes="tool" Content="+ Effect" Command="{Binding AddReferenceCommand}"
+                  ToolTip.Tip="Reference another effect (reuse it here; the same effect can be added many times)" />
+          <Button Classes="tool" Content="&#x25B2;" Command="{Binding MoveSelectedUpCommand}" ToolTip.Tip="Move up (within its lane)" />
+          <Button Classes="tool" Content="&#x25BC;" Command="{Binding MoveSelectedDownCommand}" ToolTip.Tip="Move down (within its lane)" />
+          <Button Classes="tool" Content="Dup" Command="{Binding DuplicateSelectedCommand}" ToolTip.Tip="Duplicate the selected part" />
+          <Button Classes="tool" Content="&#x2715;" Command="{Binding RemoveSelectedCommand}" ToolTip.Tip="Remove the selected row (Delete)" />
+        </StackPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" Margin="6,0,6,4">
+          <TextBox Text="{Binding StackFilter}" Watermark="Search modules / parameters" FontSize="12" ui:SearchBox.IsClearable="True" />
+          <Button Grid.Column="1" Classes="tool" Content="&#x229E;" Command="{Binding ExpandAllModulesCommand}" Margin="4,0,0,0"
+                  ToolTip.Tip="Expand every module (show its parameters)" />
+          <Button Grid.Column="2" Classes="tool" Content="&#x229F;" Command="{Binding CollapseAllModulesCommand}" Margin="2,0,0,0"
+                  ToolTip.Tip="Collapse every module" />
+        </Grid>
+        <ListBox x:Name="StackList" ItemsSource="{Binding Stack}" SelectedItem="{Binding SelectedNode, Mode=TwoWay}"
+                 Background="Transparent">
+          <ListBox.KeyBindings>
+            <KeyBinding Gesture="Delete" Command="{Binding RemoveSelectedCommand}" />
+          </ListBox.KeyBindings>
+          <ListBox.DataTemplates>
+            <DataTemplate DataType="vm:EffectRootNode">
+              <Grid ColumnDefinitions="Auto,*,Auto" Margin="6,2" MinHeight="22">
+                <TextBlock Text="&#x2726;" Margin="0,0,6,0" Opacity="0.7" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                  <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
+                  <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
+                  <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
+                </StackPanel>
+              </Grid>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectPartNode">
+              <Border Background="#262A2E" Margin="0,3,0,0">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="4,1" MinHeight="22">
+                  <Button Classes="tool" Content="&#x25BE;" Padding="2,0" Background="Transparent" Tag="{Binding}"
+                          Click="OnToggleExpanded" ToolTip.Tip="Collapse / expand" />
+                  <LayoutTransformControl Grid.Column="1" Classes="detail-editor" Margin="2,0">
+                    <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" ToolTip.Tip="Enable / disable this part" />
+                  </LayoutTransformControl>
+                  <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <!-- プレビューの Hide / Solo(保存されない。描画だけを絞る = シミュレーションは続く)。 -->
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsHidden, Mode=TwoWay}" Content="&#x25C9;"
+                                  ToolTip.Tip="Hide in the preview (the simulation keeps running)" />
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsSolo, Mode=TwoWay}" Content="S"
+                                  ToolTip.Tip="Solo: draw only this in the preview" />
+                    <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectLaneNode">
+              <Grid ColumnDefinitions="*,Auto" Margin="18,3,6,0" MinHeight="20" ToolTip.Tip="{Binding Tip}">
+                <TextBlock Text="{Binding Title}" Classes="section" Margin="0" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="tool" Content="+" Padding="6,0" Tag="{Binding}"
+                        IsVisible="{Binding CanAdd}" Click="OnAddToLane" ToolTip.Tip="Add…" />
+              </Grid>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectSpawnerNode">
+              <Grid ColumnDefinitions="Auto,*" Margin="26,0,6,0" MinHeight="22">
+                <LayoutTransformControl Classes="detail-editor" Margin="0,0,4,0">
+                  <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" />
+                </LayoutTransformControl>
+                <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center" />
+              </Grid>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectModuleNode">
+              <StackPanel Margin="12,0,6,0">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" MinHeight="22">
+                  <ToggleButton Classes="expander" IsChecked="{Binding IsExpanded}" IsVisible="{Binding HasParams}"
+                                ToolTip.Tip="Show / hide the parameters" />
+                  <LayoutTransformControl Grid.Column="1" Classes="detail-editor" Margin="2,0,4,0">
+                    <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" />
+                  </LayoutTransformControl>
+                  <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" ToolTip.Tip="{Binding Tip}" />
+                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <TextBlock Text="{Binding Summary}" Opacity="0.45" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+                <ItemsControl ItemsSource="{Binding Params}" IsVisible="{Binding ShowsParams}" Margin="16,0,0,2" />
+              </StackPanel>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectRendererNode">
+              <Grid ColumnDefinitions="Auto,*" Margin="26,0,6,0" MinHeight="22">
+                <LayoutTransformControl Classes="detail-editor" Margin="0,0,4,0">
+                  <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" ToolTip.Tip="Draw with this renderer (the simulation keeps running)" />
+                </LayoutTransformControl>
+                <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center" />
+              </Grid>
+            </DataTemplate>
+            <DataTemplate DataType="vm:EffectReferenceNode">
+              <Border Background="#23282E" Margin="0,3,0,0">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="4,1" MinHeight="22">
+                  <TextBlock Text="&#x29C9;" Margin="4,0,2,0" Opacity="0.7" VerticalAlignment="Center" ToolTip.Tip="Referenced effect" />
+                  <LayoutTransformControl Grid.Column="1" Classes="detail-editor" Margin="2,0">
+                    <CheckBox IsChecked="{Binding IsEnabled, Mode=TwoWay}" MinWidth="0" ToolTip.Tip="Enable / disable this reference" />
+                  </LayoutTransformControl>
+                  <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsHidden, Mode=TwoWay}" Content="&#x25C9;"
+                                  ToolTip.Tip="Hide in the preview (the simulation keeps running)" />
+                    <ToggleButton Classes="eye" IsChecked="{Binding IsSolo, Mode=TwoWay}" Content="S"
+                                  ToolTip.Tip="Solo: draw only this in the preview" />
+                    <TextBlock Text="{Binding Summary}" Opacity="0.5" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0605A" IsVisible="{Binding HasError}" VerticalAlignment="Center" />
+                    <TextBlock Text="&#x25CF;" Foreground="#E0B050" IsVisible="{Binding HasWarning}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.DataTemplates>
+        </ListBox>
+      </DockPanel>
+
+      <GridSplitter Grid.Column="1" Width="5" Background="#0F1113" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+      <!-- ===== 中央: プレビュー(ランタイムのプレビューセッションを埋め込む)+ 指標 ===== -->
+      <Grid Grid.Column="2" RowDefinitions="*,Auto,Auto">
+        <Panel Background="#15181A">
+          <ui:ExternalHwndHost x:Name="PreviewHost" />
+          <TextBlock x:Name="PreviewPlaceholder" Text="PREVIEW" FontSize="13" Opacity="0.4"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+        </Panel>
+        <!--
+          属性スプレッドシート(粒 = 行 / 属性の成分 = 列。EffectSystem.md §6)。プレビューの窓はネイティブなので重ねず、
+          下に並べる。上端のつまみで高さを変える(見た目だけの状態 = コードビハインド)。
+        -->
+        <Border Grid.Row="1" x:Name="ParticleSheet" Height="260" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="0,1,0,0"
+                IsVisible="{Binding Preview.ShowParticles, FallbackValue=False}">
+          <DockPanel DataContext="{Binding Particles}" x:DataType="vm:EffectParticleSheetViewModel">
+            <Thumb DockPanel.Dock="Top" Height="5" Cursor="SizeNorthSouth" Background="#0F1113" DragDelta="OnParticleSheetResize"
+                   ToolTip.Tip="Drag to resize" />
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="8,3">
+              <ComboBox Classes="detail-editor" ItemsSource="{Binding PartNames}" SelectedIndex="{Binding SelectedPart}" MinWidth="140"
+                        ToolTip.Tip="Part to show" />
+              <TextBlock Text="{Binding Summary}" Opacity="0.7" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock DockPanel.Dock="Top" Text="{Binding Problem}" IsVisible="{Binding HasProblem}" Foreground="#E0B050"
+                       Margin="8,2" TextWrapping="Wrap" />
+            <TreeDataGrid x:Name="ParticleGrid" Source="{Binding Source}" CanUserResizeColumns="True" CanUserSortColumns="True" FontSize="11" />
+          </DockPanel>
+        </Border>
+        <!-- プレビューの操作と指標(ランタイムから約 4 回 / 秒)。 -->
+        <Border Grid.Row="2" Background="#1A1D20" BorderBrush="#0F1113" BorderThickness="0,1,0,0"
+                IsVisible="{Binding Preview, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <StackPanel DataContext="{Binding Preview}" Margin="8,4" Spacing="2" x:DataType="vm:EffectPreviewViewModel">
+            <!-- 操作が増えたので、中央が狭いときは折り返す(切れて見えなくならない)。 -->
+            <WrapPanel Orientation="Horizontal" ItemSpacing="10" LineSpacing="2">
+              <Button Classes="tool" Content="&#x21BB; Restart" Command="{Binding RestartCommand}" ToolTip.Tip="Play from the beginning" />
+              <CheckBox Content="Loop" IsChecked="{Binding Loop}" ToolTip.Tip="Restart 1 s after every particle is gone" />
+              <CheckBox Content="Floor" IsChecked="{Binding Floor}" ToolTip.Tip="Show a floor at y = 0 (depth collision / soft fade)" />
+              <CheckBox Content="Move" IsChecked="{Binding Move}" ToolTip.Tip="Move the emitter in a 1.5 m circle (per-distance spawners, trails)" />
+              <CheckBox Content="Live" IsChecked="{Binding Live}" ToolTip.Tip="Show edits without saving (cooks to a temporary file)" />
+              <CheckBox Content="Pause" IsChecked="{Binding Paused}" ToolTip.Tip="Stop the simulation (the particles stay as they are) and capture them" />
+              <CheckBox Content="Particles" IsChecked="{Binding ShowParticles}" ToolTip.Tip="Show every live particle's attributes in a table" />
+              <Button Classes="tool" Content="Capture" Command="{Binding CaptureCommand}" IsVisible="{Binding ShowParticles}"
+                      ToolTip.Tip="Read the particles as they are now" />
+              <TextBlock Text="{Binding Time}" Opacity="0.6" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding Status}" Opacity="0.6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </WrapPanel>
+            <Grid ColumnDefinitions="120,160,70,60,70,*" Opacity="0.55" Margin="0,2,0,0">
+              <TextBlock Text="Part" FontSize="11" />
+              <TextBlock Grid.Column="1" Text="Alive / max" FontSize="11" />
+              <TextBlock Grid.Column="2" Text="Born" FontSize="11" />
+              <TextBlock Grid.Column="3" Text="Peak" FontSize="11" />
+              <TextBlock Grid.Column="4" Text="GPU mem" FontSize="11" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Parts}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="vm:EffectPartStatsRow">
+                  <Grid ColumnDefinitions="120,160,70,60,70,*">
+                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <Grid Grid.Column="1" Margin="0,0,8,0">
+                      <ProgressBar Minimum="0" Maximum="1" Value="{Binding Fill}" MinHeight="14" Opacity="0.5" />
+                      <TextBlock Text="{Binding Alive}" HorizontalAlignment="Center" FontSize="11" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock Grid.Column="2" Text="{Binding Spawned}" />
+                    <TextBlock Grid.Column="3" Text="{Binding Peak}" />
+                    <TextBlock Grid.Column="4" Text="{Binding Memory}" Opacity="0.7" />
+                    <TextBlock Grid.Column="5" Text="{Binding Problems}" Foreground="#E0B050" IsVisible="{Binding HasProblems}" TextTrimming="CharacterEllipsis" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <ItemsControl ItemsSource="{Binding Channels}" IsVisible="{Binding HasChannels}" Margin="0,2,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate DataType="vm:EffectChannelStatsRow">
+                  <Grid ColumnDefinitions="120,*">
+                    <TextBlock Text="{Binding Name, StringFormat='&#x21E2; {0}'}" Opacity="0.8" />
+                    <TextBlock Grid.Column="1" Text="{Binding Text}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Text}" Foreground="#E0B050" IsVisible="{Binding HasProblems}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <GridSplitter Grid.Column="3" Width="5" Background="#0F1113" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+      <!--
+        ===== 右: 詳細(共通の DetailPanel = レベルの Details と同じ)/ 下: 診断・テキスト =====
+        詳細は選んだ行の VM を EffectDetailSpecs でフィールドに写し、独自の行(Input の表・ピッカー・Detach)は
+        EffectDetailCustomizations が足す。
+      -->
+      <Grid Grid.Column="4" Background="#1E2123">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="2*" MinHeight="160" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" MinHeight="80" />
+        </Grid.RowDefinitions>
+
+        <ContentControl Grid.Row="0" Content="{Binding DetailsPanel}">
+          <ContentControl.ContentTemplate>
+            <DataTemplate DataType="dpvm:DetailPanelViewModel">
+              <dpv:DetailPanel />
+            </DataTemplate>
+          </ContentControl.ContentTemplate>
+        </ContentControl>
+
+        <GridSplitter Grid.Row="1" Height="5" Background="#0F1113" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 下: 診断(ダブルクリックで該当の行へ)/ テキスト(TOML)。見出しはパネルのツールタブと同じ小ささ。 -->
+        <TabControl Grid.Row="2" Classes="compact" Padding="0">
+          <TabItem Header="Diagnostics">
+            <ListBox x:Name="DiagnosticList" ItemsSource="{Binding Diagnostics}" Background="Transparent" DoubleTapped="OnDiagnosticDoubleTapped">
+              <ListBox.ItemTemplate>
+                <DataTemplate DataType="vm:EffectDiagnosticItem">
+                  <Grid ColumnDefinitions="Auto,*">
+                    <TextBlock Text="&#x25CF;" Margin="0,2,6,0" VerticalAlignment="Top" Foreground="#8A9096" />
+                    <TextBlock Text="&#x25CF;" Margin="0,2,6,0" VerticalAlignment="Top" Foreground="#E0605A" IsVisible="{Binding IsError}" />
+                    <TextBlock Text="&#x25CF;" Margin="0,2,6,0" VerticalAlignment="Top" Foreground="#E0B050" IsVisible="{Binding IsWarning}" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
+                      <TextBlock Text="{Binding Location}" Opacity="0.55" FontSize="11" />
+                      <TextBlock Text="{Binding FileLine}" Opacity="0.55" FontSize="11" />
+                      <TextBlock Text="{Binding Hint}" Opacity="0.7" FontSize="11" TextWrapping="Wrap" IsVisible="{Binding HasHint}" />
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </TabItem>
+          <TabItem Header="Text">
+            <DockPanel Margin="6">
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="4" Margin="0,0,0,4">
+                <Button Classes="tool" Content="Apply" Command="{Binding ApplyTextCommand}" ToolTip.Tip="Replace the effect with this text (one undo step)" />
+                <Button Classes="tool" Content="Reload" Command="{Binding RefreshTextCommand}" ToolTip.Tip="Discard text edits and show the current effect" />
+              </StackPanel>
+              <TextBlock DockPanel.Dock="Bottom" Text="{Binding TextStatus}" TextWrapping="Wrap" Opacity="0.8" Margin="0,4,0,0" />
+              <TextBox Classes="code" Text="{Binding Text}" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+                       FontFamily="Cascadia Mono,Consolas,monospace" FontSize="12"
+                       ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+            </DockPanel>
+          </TabItem>
+        </TabControl>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

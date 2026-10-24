@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    UI レイアウトエディタ(UMG 相当・タブ)。パレット / 階層 / 詳細パネル。設計 = Docs/Design/UiLayoutEditor.md。
+    ウィジェットの型・プロパティの真実は C++ の TypeInfo(reflection schema)、作法(子の数・Slot・パレット)の
+    真実は C++ のウィジェット自身(IUiWidgetCatalog 経由)なので、この層は型も表も C# で再定義しない。
+    保存はオーサリング JSON(C++ UiLayoutSerializer と同形)。cook はアセットパイプライン側。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- 編集対象の UiLayoutAsset(ドメイン)。UiLayout は UiLayoutEditor を参照しない=非循環。 -->
+    <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <!-- ライブプレビュー(ランタイムのプレビューセッションを埋め込む)。トランスポート(Ipc)は RuntimePreview の
+         IUiLayoutPreviewChannel の背後 = 機能エディタは Ipc を参照しない(FeatureEditorTransportIsolationTests)。 -->
+    <ProjectReference Include="..\ZenEditor.RuntimePreview\ZenEditor.RuntimePreview.csproj" />
+    <!-- TreeDataGrid は NuGet(11.3+ は商用ライセンス必須)でなく、ローカルの MIT 版 11.1.0 ソースを参照。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+</Project>

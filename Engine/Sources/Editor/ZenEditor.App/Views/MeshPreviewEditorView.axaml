@@ -1,0 +1,108 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.App.Views.MeshPreviewEditorView"
+             x:DataType="vm:MeshPreviewViewModel"
+             Background="#15181A">
+    <!-- アセットエディタ流: StaticMesh ダブルクリックで EditorTabWindow のタブとして開く(1 枚共有)。
+         メニューバー(コリジョン生成等)は VM の MenuBarItems をタブ(EditorTab.MenuItems)経由で
+         タブ窓が表示する。左 = ビューポート(ランタイム第 2 窓の埋め込み)+ ツールバー、
+         右 = MaterialSlots 詳細(明示 Save)。 -->
+    <DockPanel>
+        <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。 -->
+        <ui:AssetEditorShelf DockPanel.Dock="Top"
+                             IsDirty="{Binding IsDirty}"
+                             SaveCommand="{Binding SaveCommand}"
+                             TargetAsset="{Binding AssetId}" />
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <!-- ビューポート(可変)| ドラッグ可能な仕切り | 詳細パネル(px・可変)。 -->
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="340" MinWidth="240" />
+        </Grid.ColumnDefinitions>
+        <DockPanel Grid.Column="0">
+            <!-- viewport ツールバー: ViewMode のみ(preview.viewmode)。
+                 HDR 環境 / コリジョン表示のトグルはメニューバーの「表示」にある。
+                 各コントロールの高さはシェルフ/メインビューポートのツールバーと同じ 26px へ揃える
+                 (既定の Button/ComboBox は 32px で一段大きい。ViewModeDropDown.axaml と同じ規約)。 -->
+            <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,4">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
+                    <ComboBox MinWidth="150" Height="26" MinHeight="0" FontSize="11" Padding="8,0"
+                              ItemsSource="{Binding ViewModes}"
+                              SelectedItem="{Binding SelectedViewMode}"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center" />
+                    <!-- SkinnedMesh 離散 LOD(チェーンを持つアセットのみ表示): Auto=画面被覆率/固定。 -->
+                    <ComboBox MinWidth="110" IsVisible="{Binding HasLods}"
+                              Height="26" MinHeight="0" FontSize="11" Padding="8,0"
+                              ItemsSource="{Binding LodOptions}"
+                              SelectedItem="{Binding SelectedLod}"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center"
+                              ToolTip.Tip="スキンメッシュ離散 LOD(Auto=画面被覆率で自動選択)" />
+                    <TextBlock Text="{Binding LodStatus}" VerticalAlignment="Center"
+                               Opacity="0.6" FontSize="12" />
+                    <!-- HDR 環境の表示設定(UE の Preview Scene Settings 相当)。値の真実はユーザー設定
+                         (Preferences → Preview Environment)で、ここでの変更は即時反映+保存される。 -->
+                    <DropDownButton Content="環境" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                                    Height="26" MinHeight="0" FontSize="11" Padding="8,0"
+                                    ToolTip.Tip="HDR 環境の向き / 強度 / 背景表示 / ぼかし(ユーザー設定として保存)">
+                        <DropDownButton.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft">
+                                <StackPanel Width="260" Spacing="6">
+                                    <TextBlock Text="{Binding EnvironmentCubeLabel}" Opacity="0.6" FontSize="11"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip.Tip="環境キューブ(変更は Preferences → Preview Environment)" />
+                                    <CheckBox Content="背景に環境を表示" IsChecked="{Binding EnvironmentBackgroundVisible}"
+                                              ToolTip.Tip="OFF = 環境は IBL にだけ使い、背景はチェッカーボード" />
+                                    <Grid ColumnDefinitions="60,*,44" RowDefinitions="Auto,Auto,Auto">
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="回転" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="360" TickFrequency="15"
+                                                Value="{Binding EnvironmentRotation}" />
+                                        <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding EnvironmentRotation, StringFormat={}{0:0}°}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="強度" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="4" TickFrequency="0.25"
+                                                Value="{Binding EnvironmentIntensity}" />
+                                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding EnvironmentIntensity, StringFormat={}{0:0.00}}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="ぼかし" VerticalAlignment="Center" FontSize="12" />
+                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="8" TickFrequency="0.5"
+                                                Value="{Binding EnvironmentBlur}" />
+                                        <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding EnvironmentBlur, StringFormat={}{0:0.0}}"
+                                                   VerticalAlignment="Center" FontSize="12" TextAlignment="Right" />
+                                    </Grid>
+                                    <Button Content="既定に戻す" HorizontalAlignment="Right" Padding="8,2"
+                                            Command="{Binding ResetEnvironmentSettingsCommand}" />
+                                </StackPanel>
+                            </Flyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                </StackPanel>
+            </Border>
+            <views:MeshPreviewView />
+        </DockPanel>
+
+        <!-- ドラッグ可能な仕切り(ビューポート ⇔ 詳細パネルの幅を調整)。 -->
+        <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 詳細パネル(MaterialSlots 等)。編集 → タブ見出しに * → シェルフの Save で反映(明示保存)。 -->
+        <Border Grid.Column="2" Background="#1A1D20">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,6">
+                    <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </Border>
+                <!-- Collision 状態表示(生成/削除の操作はメニューバーの「コリジョン」から)。 -->
+                <Border DockPanel.Dock="Bottom" Background="#1C2023" Padding="8,6"
+                        BorderBrush="#33000000" BorderThickness="0,1,0,0">
+                    <TextBlock Text="{Binding CollisionStatus}" TextWrapping="Wrap" Foreground="#B8BCC0" />
+                </Border>
+                <ContentControl Content="{Binding DetailsView}" />
+            </DockPanel>
+        </Border>
+    </Grid>
+    </DockPanel>
+</UserControl>

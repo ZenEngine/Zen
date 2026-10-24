@@ -1,0 +1,4 @@
+FindFirstFileExW
+FindFirstFileW
+FindNextFileW
+FindClose

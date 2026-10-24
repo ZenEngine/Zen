@@ -1,0 +1,47 @@
+{
+  "date": "2026-09-06",
+  "gitHead": "b986fe140",
+  "level": "/Game/AnalyticTest/PL_TerrainBaseline.znasset",
+  "terrain": "/Game/AnalyticTest/T_Saddle.znasset (saddle_513.r16, heightScale 100, offset 0, origin 0)",
+  "note": "PL_TerrainBaseline = T_Saddle(原点)+ Sun(intensity 100000, quaternion (-0.5,0,0,0.866) = X 軸 -60°)+ SkyAtmosphere のみ。FBX メッシュや他の地形は含めない。",
+  "cvars": [
+    "r.VisBuffer 1",
+    "r.TAA 1",
+    "r.DOF 0",
+    "r.MotionBlur 0",
+    "r.Bloom 1",
+    "r.AutoExposure 1",
+    "viewport.grid 0",
+    "viewport.icons 0"
+  ],
+  "viewModes": {
+    "lit": 0,
+    "normal": 3,
+    "wire": 6
+  },
+  "cameraFormat": "camera.set x y z yawDeg pitchDeg fovDeg (yaw 0 = -Z 向き)",
+  "cameras": [
+    {
+      "name": "cam1_far_oblique",
+      "pose": "128 160 420 0 -25 60"
+    },
+    {
+      "name": "cam2_high_corner",
+      "pose": "-54.59 193.32 127.48 -79.01 -41.91 60"
+    },
+    {
+      "name": "cam3_near_low",
+      "pose": "128 40 330 0 -12 60"
+    },
+    {
+      "name": "cam4_top_down",
+      "pose": "128 420 128 0 -89 60"
+    },
+    {
+      "name": "cam5_morph_band",
+      "pose": "128 90 180 0 -30 60"
+    }
+  ],
+  "captureSize": "1141x629(エディタ窓のビューポート実サイズ)。比較時は同じ窓サイズで撮ること",
+  "captureScript": "scratchpad/capture_loop.ps1 相当: 各カメラ×モードで camera.set → viewport.viewmode → 3 秒待ち → zen viewport screenshot"
+}

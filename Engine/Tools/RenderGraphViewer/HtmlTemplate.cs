@@ -13,7 +13,19 @@ internal static class HtmlTemplate
 <meta charset="utf-8">
 <title>RenderGraph Viewer</title>
 <style>
-  body { margin:0; font-family:'Segoe UI', sans-serif; background:#1e1e1e; color:#ddd; display:flex; height:100vh; }
+  body { margin:0; font-family:'Segoe UI', sans-serif; background:#1e1e1e; color:#ddd; display:flex; flex-direction:column; height:100vh; }
+  #tabbar { display:flex; align-items:center; gap:2px; padding:0 12px; background:#252526; border-bottom:1px solid #444; flex:0 0 auto; }
+  .tabbtn { font:inherit; font-size:12.5px; color:#bbb; background:none; border:none; border-bottom:2px solid transparent; padding:11px 18px; cursor:pointer; }
+  .tabbtn:hover { color:#fff; }
+  .tabbtn.active { color:#4fc1ff; border-bottom-color:#4fc1ff; }
+  .statbar { margin-left:auto; display:flex; gap:16px; font-size:11px; color:#8f8f8f; font-variant-numeric:tabular-nums; }
+  .statbar b { color:#e0e0e0; font-weight:600; }
+  .statbar .hero { color:#4fc1ff; font-weight:600; }
+  #content { flex:1 1 auto; position:relative; overflow:hidden; }
+  .tab { display:none; position:absolute; inset:0; }
+  .tab.active { display:block; }
+  .scroll { height:100%; overflow:auto; padding:18px 22px 48px; }
+  .top { display:flex; height:100%; overflow:hidden; }
   #graph { flex:1; overflow:auto; position:relative; }
   #side { width:380px; border-left:1px solid #444; padding:12px; overflow:auto; background:#252526; }
   h2 { font-size:12px; margin:12px 0 4px; color:#9cdcfe; border-bottom:1px solid #444; }
@@ -65,9 +77,37 @@ internal static class HtmlTemplate
   .tag.discard { background:#7a3030; }
   .tag.split { background:#306a7a; }
   .hint { color:#777; font-size:10.5px; margin:4px 12px; }
+
+  /* ===== タブ内: メモリ/寿命パネル ===== */
+  .panel { margin-bottom:22px; }
+  .panel > h3 { font-size:12px; color:#9cdcfe; margin:0 0 8px; border-bottom:1px solid #444; padding-bottom:5px; display:flex; justify-content:space-between; align-items:baseline; font-weight:600; }
+  .panel > h3 span { color:#777; font-weight:400; font-size:11px; }
+  .pbody { overflow-x:auto; }
+  .gantt { min-width:700px; font-size:11px; }
+  .grow { display:grid; grid-template-columns:210px 1fr; align-items:center; height:20px; }
+  .grow:hover { background:rgba(255,255,255,.035); }
+  .glabel { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:10px; color:#cfcfcf; }
+  .glabel .dot { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:7px; vertical-align:middle; }
+  .gtrack { position:relative; height:20px; border-left:1px solid #444; }
+  .bar { position:absolute; top:4px; height:12px; border-radius:2px; box-shadow:inset 0 0 0 1px rgba(255,255,255,.2); }
+  .bar.imp { background-image:repeating-linear-gradient(45deg, transparent, transparent 3px, rgba(0,0,0,.4) 3px, rgba(0,0,0,.4) 6px); }
+  .heap { margin-bottom:16px; }
+  .heap h4 { font-size:11px; color:#aaa; margin:0 0 6px; display:flex; justify-content:space-between; font-weight:600; }
+  .heap h4 b { color:#e0e0e0; }
+  .heap canvas { width:100%; display:block; border:1px solid #444; border-radius:6px; background:#161616; }
+  #tt { position:fixed; z-index:50; pointer-events:none; background:#2d2d30; color:#eee; border:1px solid #555; border-radius:6px; padding:6px 9px; font-size:11px; box-shadow:0 6px 20px rgba(0,0,0,.55); opacity:0; transition:opacity .08s; max-width:280px; white-space:pre-line; }
 </style>
 </head>
 <body>
+<div id="tabbar">
+  <button class="tabbtn active" data-tab="graph">依存グラフ</button>
+  <button class="tabbtn" data-tab="life">リソース寿命</button>
+  <button class="tabbtn" data-tab="heap">ヒープ・エイリアシング</button>
+  <div class="statbar" id="stats"></div>
+</div>
+<div id="content">
+<div class="tab active" id="tab-graph">
+<div class="top">
 <div id="graph">
   <div id="legend">
     <b style="color:#9cdcfe">RenderGraph</b>
@@ -88,6 +128,16 @@ internal static class HtmlTemplate
   <h2>キュー同期 (queueSyncs)</h2><div id="syncs"></div>
   <h2>Raw JSON</h2><details><summary>表示</summary><pre id="raw"></pre></details>
 </div>
+</div><!-- .top -->
+</div><!-- #tab-graph -->
+<div class="tab" id="tab-life">
+  <div class="scroll"><div class="panel"><h3>リソース寿命 (lifetimes)<span>バー = first→last access · 縞 = imported · 色 = 同一メモリ群</span></h3><div class="pbody"><div class="gantt" id="gantt"></div></div></div></div>
+</div>
+<div class="tab" id="tab-heap">
+  <div class="scroll"><div class="panel"><h3>ヒープ・エイリアシング (aliases)<span>x = pass タイムライン · y = heap bytes · 同色の矩形 = 同じメモリを時分割で再利用</span></h3><div class="pbody" id="heaps"></div></div></div>
+</div>
+</div><!-- #content -->
+<div id="tt"></div>
 <script>
 const GRAPH = __RENDER_GRAPH_JSON__;
 
@@ -416,6 +466,96 @@ document.getElementById('syncs').innerHTML = batches.map(b =>
   `<div>${b.id} (${b.queue}): [${b.passes.join(', ')}]` +
   ((b.waitsOn && b.waitsOn.length) ? ` waits on [${b.waitsOn.join(', ')}]` : '') + '</div>').join('');
 document.getElementById('raw').textContent = JSON.stringify(GRAPH, null, 2);
+
+// ===== 下段パネル: 統計 + 寿命Gantt + ヒープ・エイリアシング(既存の GRAPH/passIndex/resById/aliasGroups/groupColor を再利用)=====
+(function(){
+  const N = GRAPH.passes.length || 1;
+  const px = id => passIndex[id];
+  // 色はエイリアスグループ(同一メモリ群)で統一。非エイリアスは id から安定 hue、imported は灰。
+  function resColor(id){
+    if (aliasGroups[id] !== undefined) return groupColor(aliasGroups[id]);
+    const r = resById[id]; if (r && r.imported) return '#8a8a8a';
+    let h = 0; for (let i = 0; i < id.length; ++i) h = (h * 31 + id.charCodeAt(i)) % 360;
+    return 'hsl(' + h + ' 40% 44%)';
+  }
+  function fmtBytes(b){ if(b==null) return '-'; if(b<1024) return b+' B'; const u=['KB','MB','GB']; let i=-1,v=b; do{v/=1024;i++;}while(v>=1024&&i<u.length-1); return v.toFixed(v>=100?0:v>=10?1:2)+' '+u[i]; }
+  const tt = document.getElementById('tt');
+  function showTT(e,t){ tt.textContent=t; tt.style.opacity=1; let x=e.clientX+14,y=e.clientY+14; if(x+tt.offsetWidth>innerWidth)x=e.clientX-tt.offsetWidth-14; if(y+tt.offsetHeight>innerHeight)y=e.clientY-tt.offsetHeight-14; tt.style.left=x+'px'; tt.style.top=y+'px'; }
+  function hideTT(){ tt.style.opacity=0; }
+
+  const lifetimes = GRAPH.lifetimes || [], aliases = GRAPH.aliases || [];
+  // ---- stats ----
+  const active = GRAPH.passes.filter(p=>!p.culled).length, culled = GRAPH.passes.length-active;
+  const transient = lifetimes.filter(l=>l.transient).length;
+  const heapPeak={}; let placed=0; aliases.forEach(a=>{ heapPeak[a.heap]=Math.max(heapPeak[a.heap]||0,a.offset+a.size); placed+=a.size; });
+  const physical = Object.values(heapPeak).reduce((s,v)=>s+v,0);
+  const saved = placed>0 ? Math.max(0,1-physical/placed) : 0;
+  document.getElementById('stats').innerHTML =
+    '<span><b>'+active+'</b> passes'+(culled?' <span style="color:#666">+'+culled+' culled</span>':'')+'</span>'
+    +'<span><b>'+transient+'</b> transient</span>'
+    +'<span><b>'+Object.keys(heapPeak).length+'</b> heaps</span>'
+    +'<span><b>'+fmtBytes(physical)+'</b> resident</span>'
+    +'<span class="hero"><b>'+(saved*100).toFixed(0)+'%</b> saved by aliasing</span>';
+
+  // ---- lifetimes Gantt ----
+  const rows = lifetimes.filter(l=>px(l.firstUsePass)!=null).slice()
+    .sort((a,b)=>(px(a.firstUsePass)-px(b.firstUsePass))||(px(a.lastUsePass)-px(b.lastUsePass)));
+  let gh='';
+  for(const l of rows){
+    const r=resById[l.resource]||{name:l.resource}, f=px(l.firstUsePass), t=px(l.lastUsePass);
+    const left=f/N*100, w=(t-f+1)/N*100, c=resColor(l.resource);
+    gh+='<div class="grow"><div class="glabel" title="'+r.name+'"><span class="dot" style="background:'+c+'"></span>'+r.name+'</div>'
+      +'<div class="gtrack"><div class="bar'+(l.transient?'':' imp')+'" style="left:'+left+'%;width:'+w+'%;background:'+c+'" '
+      +'data-tt="'+r.name+' ['+l.resource+']\n'+(l.transient?'transient':'imported')+'\n'+GRAPH.passes[f].name+' → '+GRAPH.passes[t].name+' ('+(t-f+1)+' pass)"></div></div></div>';
+  }
+  const gEl=document.getElementById('gantt'); gEl.innerHTML=gh;
+  gEl.querySelectorAll('.bar').forEach(b=>{ b.onmousemove=e=>showTT(e,b.dataset.tt); b.onmouseleave=hideTT; });
+
+  // ---- heap aliasing map ----
+  const byHeap={}; aliases.forEach(a=>{ (byHeap[a.heap]=byHeap[a.heap]||[]).push(a); });
+  const heapsEl=document.getElementById('heaps'); const canvases=[];
+  if(!Object.keys(byHeap).length){ heapsEl.innerHTML='<div style="color:#777;font-size:11px">このダンプにエイリアス配置はありません</div>'; }
+  Object.keys(byHeap).sort((a,b)=>a-b).forEach(h=>{
+    const items=byHeap[h], cap=items.reduce((m,a)=>Math.max(m,a.offset+a.size),0);
+    const d=document.createElement('div'); d.className='heap';
+    d.innerHTML='<h4><b>heap '+h+'</b><span>'+fmtBytes(cap)+' resident · '+items.length+' placements</span></h4><canvas></canvas>';
+    heapsEl.appendChild(d); canvases.push([d.querySelector('canvas'), items, cap]);
+  });
+  function rr(ctx,x,y,w,h,r){ r=Math.min(r,w/2,h/2); ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+  function drawHeaps(){
+    for(const [cv,items,cap] of canvases){
+      const dpr=Math.min(devicePixelRatio||1,2), W=cv.clientWidth||900, H=240;
+      cv.width=W*dpr; cv.height=H*dpr; cv.style.height=H+'px';
+      const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+      const pL=58,pR=8,pT=8,pB=18, gw=W-pL-pR, ghh=H-pT-pB;
+      const X=i=>pL+(i/N)*gw, Y=b=>pT+(cap?b/cap:0)*ghh;
+      ctx.strokeStyle='rgba(255,255,255,.08)'; ctx.fillStyle='#888'; ctx.font='10px ui-monospace,Consolas,monospace'; ctx.textBaseline='middle';
+      for(let k=0;k<=4;k++){ const b=cap*k/4, yy=Y(b); ctx.beginPath(); ctx.moveTo(pL,yy); ctx.lineTo(W-pR,yy); ctx.stroke(); ctx.textAlign='right'; ctx.fillText(fmtBytes(b),pL-6,yy); }
+      cv._hits=[];
+      for(const a of items){
+        const l=lifetimeByRes[a.resource]; if(!l) continue;
+        const f=px(l.firstUsePass), t=px(l.lastUsePass); if(f==null||t==null) continue;
+        const rx=X(f), rw=X(t+1)-X(f), ry=Y(a.offset), rh=(cap?a.size/cap:0)*ghh, c=resColor(a.resource);
+        ctx.fillStyle=c; ctx.globalAlpha=.85; rr(ctx,rx+1,ry+1,Math.max(rw-2,2),Math.max(rh-2,1),2); ctx.fill(); ctx.globalAlpha=1;
+        const nm=(resById[a.resource]||{}).name||a.resource;
+        if(rh>12&&rw>46){ ctx.fillStyle='#fff'; ctx.shadowColor='rgba(0,0,0,.8)'; ctx.shadowBlur=2; ctx.textAlign='left'; ctx.fillText(nm,rx+6,ry+rh/2); ctx.shadowBlur=0; }
+        cv._hits.push({x:rx+1,y:ry+1,w:Math.max(rw-2,2),h:Math.max(rh-2,1),tt:nm+'\noffset '+fmtBytes(a.offset)+' · '+fmtBytes(a.size)+'\n'+(GRAPH.passes[f]||{}).name+' → '+(GRAPH.passes[t]||{}).name});
+      }
+      cv.onmousemove=e=>{ const rc=cv.getBoundingClientRect(), mx=e.clientX-rc.left, my=e.clientY-rc.top; const hit=(cv._hits||[]).find(h=>mx>=h.x&&mx<=h.x+h.w&&my>=h.y&&my<=h.y+h.h); if(hit)showTT(e,hit.tt); else hideTT(); };
+      cv.onmouseleave=hideTT;
+    }
+  }
+  // タブ切替。canvas は非表示だと幅0になるので、ヒープタブを開いた時に描画する。
+  document.querySelectorAll('.tabbtn').forEach(btn=>{
+    btn.onclick=()=>{
+      const t=btn.dataset.tab;
+      document.querySelectorAll('.tabbtn').forEach(b=>b.classList.toggle('active', b===btn));
+      document.querySelectorAll('.tab').forEach(p=>p.classList.toggle('active', p.id==='tab-'+t));
+      if(t==='heap') drawHeaps();
+    };
+  });
+  let rt; addEventListener('resize',()=>{ clearTimeout(rt); rt=setTimeout(()=>{ if(document.getElementById('tab-heap').classList.contains('active')) drawHeaps(); },120); });
+})();
 </script>
 </body>
 </html>

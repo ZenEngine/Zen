@@ -1,0 +1,30 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+      ZenDialogWindow 専用の見た目(窓のローカルスタイル)。色は ZenControls* のリソースキーだけを引き、
+      ここに直書きしない(ホスト App が同じキーを上書きしてパレットに合わせる)。
+    -->
+
+    <!-- タイトル帯の閉じるボタン: 既定は透明、ホバーで赤(Windows のキャプションと同じ作法)。 -->
+    <Style Selector="Button.dialogCaptionClose:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsCaptionCloseHoverBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.dialogCaptionClose:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsCaptionCloseHoverBrush}" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <!-- 主操作ボタン(Enter): アクセント背景。フッタ内で 1 つだけ。 -->
+    <Style Selector="Button.dialogPrimary /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsAccentBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+    </Style>
+    <Style Selector="Button.dialogPrimary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsAccentHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ZenControlsAccentHoverBrush}" />
+    </Style>
+    <Style Selector="Button.dialogPrimary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Opacity" Value="0.5" />
+    </Style>
+</Styles>

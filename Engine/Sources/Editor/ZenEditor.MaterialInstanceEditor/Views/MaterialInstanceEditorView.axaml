@@ -1,0 +1,94 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.MaterialInstanceEditor.ViewModels"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.MaterialInstanceEditor.Views.MaterialInstanceEditorView"
+             x:DataType="vm:MaterialInstanceEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
+
+  <UserControl.DataTemplates>
+
+    <!-- 設定 UI 本体は詳細パネル共通ビュー(VM が組む DetailPanelViewModel を Content バインドで表示)。 -->
+    <DataTemplate DataType="dpvm:DetailPanelViewModel">
+      <dpv:DetailPanel />
+    </DataTemplate>
+
+    <!-- 孤立 override 行: 親側で消えた/作り直されたパラメータ。cook は無視するので手で掃除できるようにする。 -->
+    <DataTemplate DataType="vm:OrphanOverrideRowViewModel">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="4,2">
+        <TextBlock Text="{Binding Kind}" Opacity="0.5" VerticalAlignment="Center" Width="52" />
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding ParameterId}" FontSize="10" Opacity="0.4" />
+        </StackPanel>
+        <Button Grid.Column="2" Content="Remove" Command="{Binding RemoveCommand}"
+                VerticalAlignment="Center" />
+      </Grid>
+    </DataTemplate>
+  </UserControl.DataTemplates>
+
+  <Grid RowDefinitions="Auto,*">
+
+    <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。
+         エディタ固有(タイトル表示 / AutoApply)は ShelfContent に足す。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <CheckBox Content="Auto Apply" IsChecked="{Binding AutoApply}" VerticalAlignment="Center"
+                    ToolTip.Tip="編集を自動保存してプレビューへ即反映する" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <Grid Grid.Row="1" ColumnDefinitions="360,4,*">
+
+      <!-- 左: 親 + パラメータ override(詳細パネル共通 UI)。override 行は変更マーク付き・Reset で解除。 -->
+      <Grid Grid.Column="0" RowDefinitions="Auto,*,Auto" Background="#1A1D20">
+        <TextBlock Grid.Row="0" Text="{Binding ParentError}" Foreground="#E06060" TextWrapping="Wrap"
+                   Margin="8,6" IsVisible="{Binding ParentError, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+        <ContentControl Grid.Row="1" Content="{Binding Details}" />
+
+        <Expander Grid.Row="2" Header="Orphaned Overrides" IsExpanded="True" Margin="4"
+                  IsVisible="{Binding HasOrphans}">
+          <ItemsControl ItemsSource="{Binding OrphanRows}" />
+        </Expander>
+      </Grid>
+
+      <GridSplitter Grid.Column="1" Background="#20FFFFFF" />
+
+      <!-- 右: viewport ツールバー + ランタイム第 2 窓の埋め込み(プレビュー球にこのインスタンスが乗る)。 -->
+      <DockPanel Grid.Column="2">
+        <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,4">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
+            <ComboBox MinWidth="150"
+                      ItemsSource="{Binding ViewModes}"
+                      SelectedItem="{Binding SelectedViewMode}"
+                      VerticalAlignment="Center" VerticalContentAlignment="Center" />
+            <CheckBox Content="Environment" IsChecked="{Binding EnvironmentEnabled}"
+                      ToolTip.Tip="HDR 環境マップ表示(OFF = devsky)" />
+          </StackPanel>
+        </Border>
+        <Panel Background="#15181A">
+          <ui:ExternalHwndHost x:Name="ViewportHost" />
+          <TextBlock Text="PREVIEW"
+                     FontSize="13" Opacity="0.4"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                     IsHitTestVisible="False" />
+        </Panel>
+      </DockPanel>
+    </Grid>
+  </Grid>
+</UserControl>

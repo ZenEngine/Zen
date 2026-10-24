@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!--
+    アセットを「ツールとして扱う」層(UE の AssetTools 相当): アセットエディタの振り分け・サムネイル。
+    Core(アセットモデル)と UI(Avalonia 基盤)の両方に依存する。UI 基盤(Command/Menu/Keymap)は
+    Core 非依存で ZenEditor.UI 側に置く —— この境界だけがモジュール分割の理由。
+  -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls.TileView\ZenEditor.Controls.TileView.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+</Project>

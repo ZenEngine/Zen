@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 共通設定(出力先・動的ロード)は Engine/Plugins/Directory.Build.props。 -->
+
+  <ItemGroup>
+    <ProjectReference Include="$(ZenEditorSourceDir)ZenEditor.UI\ZenEditor.UI.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+    <!-- アセット型/インポータを登録するため Core を参照(本体同梱のため runtime は出力しない)。 -->
+    <ProjectReference Include="$(ZenEditorSourceDir)ZenEditor.Core\ZenEditor.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+</Project>

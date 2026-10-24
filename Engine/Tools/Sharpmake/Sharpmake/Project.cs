@@ -1,4 +1,4 @@
-// Copyright (c) Ubisoft. All Rights Reserved.
+﻿// Copyright (c) Ubisoft. All Rights Reserved.
 // Licensed under the Apache 2.0 License. See LICENSE.md in the project root for license information.
 
 using System;
@@ -174,6 +174,9 @@ namespace Sharpmake
         public Strings NoneFilesCopyIfNewer = new Strings();
         public Strings NoneExtensionsCopyIfNewer = new Strings();
 
+        public Strings ShaderFiles = new Strings();
+        public Strings ShaderFilesExtensions = new Strings(".hlsl");
+
         // .Net builds support protofiles, https://docs.microsoft.com/en-us/aspnet/core/grpc/dotnet-grpc?view=aspnetcore-5.0
         public Strings ProtoFiles = new Strings();
         public Strings ProtoExtensions = new Strings();
@@ -242,6 +245,8 @@ namespace Sharpmake
         public string NasmExePath = "";
         public Strings NasmPreIncludedFiles = new Strings();
 
+        public string ShaderCompilerExePath = "";
+
         public Strings LibraryPathsExcludeFromWarningRegex = new Strings();                 // Library paths where we want to ignore the path doesn't exist warning
         public Strings IncludePathsExcludeFromWarningRegex = new Strings();                 // Include paths where we want to ignore the path doesn't exist warning
 
@@ -254,6 +259,7 @@ namespace Sharpmake
 
         public bool ContainsASM = false;
         public bool ContainsNASM = false;
+        public bool ContainsShader = false;
 
         // Some projects don't support changelist filter. and will generate build errors when trying to compile the resulting projects.
         public bool SkipProjectWhenFiltersActive = false;
@@ -908,7 +914,8 @@ namespace Sharpmake
                 NatvisFilesExtensions,
                 NoneExtensions,
                 NoneExtensionsCopyIfNewer,
-                ProtoExtensions
+                ProtoExtensions,
+                ShaderFiles
             };
 
             // The code below does an expensive glob to get source files, which when generating the
@@ -959,6 +966,7 @@ namespace Sharpmake
                     AddMatchExtensionFiles(additionalFiles, NoneFiles, NoneExtensions);
                     AddMatchExtensionFiles(additionalFiles, NoneFilesCopyIfNewer, NoneExtensionsCopyIfNewer);
                     AddMatchExtensionFiles(additionalFiles, ProtoFiles, ProtoExtensions);
+                    AddMatchExtensionFiles(additionalFiles, ShaderFiles, ShaderFilesExtensions);
                 }
 
                 // Apply Filters 
@@ -1271,6 +1279,10 @@ namespace Sharpmake
                 if (sourceFile.EndsWith(".nasm", StringComparison.OrdinalIgnoreCase))
                 {
                     ContainsNASM = true;
+                }
+                if (sourceFile.EndsWith(".slang", StringComparison.OrdinalIgnoreCase))
+                {
+                    ContainsShader = true;
                 }
             }
 

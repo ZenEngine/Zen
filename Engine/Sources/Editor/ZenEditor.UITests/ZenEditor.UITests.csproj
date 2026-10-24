@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <!--
+    Avalonia ヘッドレスUIテスト専用プロジェクト。
+    [AvaloniaFact] は Avalonia の Dispatcher.UIThread を専用スレッドへ束縛するため、
+    純ロジック/コントロール生成系の通常 [Fact](ZenEditor.Tests)と同居させると
+    「Call from invalid thread」で衝突する。アセンブリを分けてグローバル状態を隔離する。
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Avalonia.Headless.XUnit" Version="11.3.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.App\ZenEditor.App.csproj" />
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <ProjectReference Include="..\ZenEditor.MaterialEditor\ZenEditor.MaterialEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTable\ZenEditor.DataTable.csproj" />
+    <ProjectReference Include="..\ZenEditor.DataTableEditor\ZenEditor.DataTableEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.SequenceEditor\ZenEditor.SequenceEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
+    <ProjectReference Include="..\ZenEditor.CurveEditor\ZenEditor.CurveEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
+    <ProjectReference Include="..\ZenEditor.EffectEditor\ZenEditor.EffectEditor.csproj" />
+    <ProjectReference Include="..\ZenEditor.PropertyMatrix\ZenEditor.PropertyMatrix.csproj" />
+    <ProjectReference Include="..\ZenEditor.WorldPartition\ZenEditor.WorldPartition.csproj" />
+    <ProjectReference Include="..\ZenEditor.Diagnostics\ZenEditor.Diagnostics.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- UI レイアウトエディタのテスト用スキーマ/作法は ZenEditor.Tests と共有する(C++ の宣言を写すのは 1 か所)。 -->
+    <Compile Include="..\ZenEditor.Tests\UiLayout\UiLayoutTestFixture.cs" Link="UiLayout\UiLayoutTestFixture.cs" />
+  </ItemGroup>
+</Project>

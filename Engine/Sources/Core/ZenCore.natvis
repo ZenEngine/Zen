@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="zen::TArray&lt;*,*&gt;">
+    <DisplayString>{{ Num={_size}, Capacity={_capacity} }}</DisplayString>
+    <Expand>
+      <Item Name="[Num]">_size</Item>
+      <Item Name="[Capacity]">_capacity</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TString&lt;char8_t,*&gt;">
+    <DisplayString Condition="_data == 0">""</DisplayString>
+    <DisplayString>{_data,[_size]s8}</DisplayString>
+    <StringView>_data,[_size]s8</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Capacity]">_capacity</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TStringView&lt;char8_t&gt;">
+    <DisplayString Condition="_data == 0">""</DisplayString>
+    <DisplayString>{_data,[_size]s8}</DisplayString>
+    <StringView>_data,[_size]s8</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TString&lt;char,*&gt;">
+    <DisplayString Condition="_data == 0">""</DisplayString>
+    <DisplayString>{_data,[_size]s}</DisplayString>
+    <StringView>_data,[_size]s</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Capacity]">_capacity</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TStringView&lt;char&gt;">
+    <DisplayString Condition="_data == 0">""</DisplayString>
+    <DisplayString>{_data,[_size]s}</DisplayString>
+    <StringView>_data,[_size]s</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TString&lt;wchar_t,*&gt;">
+    <DisplayString Condition="_data == 0">L""</DisplayString>
+    <DisplayString>{_data,[_size]su}</DisplayString>
+    <StringView>_data,[_size]su</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Capacity]">_capacity</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+
+  <Type Name="zen::TStringView&lt;wchar_t&gt;">
+    <DisplayString Condition="_data == 0">L""</DisplayString>
+    <DisplayString>{_data,[_size]su}</DisplayString>
+    <StringView>_data,[_size]su</StringView>
+    <Expand>
+      <Item Name="[Len]">_size</Item>
+      <Item Name="[Data]">_data</Item>
+      <ArrayItems>
+        <Size>_size</Size>
+        <ValuePointer>_data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+</AutoVisualizer>

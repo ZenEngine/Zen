@@ -1,6 +1,11 @@
+#include <ZnMesh/MeshTypes.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Color.h>
 #include <ZnMesh/MeshDescriptor.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

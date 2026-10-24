@@ -7,6 +7,11 @@
     <Nullable>enable</Nullable>
     <AssemblyName>RenderGraphViewer</AssemblyName>
     <RootNamespace>Zen.Tools.RenderGraphViewer</RootNamespace>
+    <!-- ホストツールは Engine/binaries/tools へデプロイ(Sharpmake.Application.exe 等と同じ場所)。
+         エディタ(RenderGraphDumpContribution)はここから RenderGraphViewer.exe を実行する。
+         config/tfm サブフォルダは付けない(単一デプロイ)。 -->
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\binaries\tools\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
 </Project>

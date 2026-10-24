@@ -1,11 +1,11 @@
 #pragma once
+#include <ZnAppCore/AppCoreApi.h>
 #include <ZnCore/Hal/PlatformInstant.h>
-#include <chrono>
 #include <cstdint>
 
 namespace zen
 {
-    class FrameRateLimiter final
+    class ZNAPPCORE_API FrameRateLimiter final
     {
     public:
         explicit FrameRateLimiter(uint32_t maxFps);

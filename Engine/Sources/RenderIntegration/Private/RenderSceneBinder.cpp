@@ -1,0 +1,798 @@
+#include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
+#include "Binders/BinderCommon.h" // LogRenderSceneBinder(extern 宣言)
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneApplier.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnEngine/Debug/EditorIconRegistry.h> // 型 → アイコンの宣言的登録(可視化層と同居)
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResTexture.h>
+#include <ZnEngine/Assets/ResTextureCube.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnCore/Logging/Log.h>
+#include <ZnCore/Profiling/Profiler.h> // FlushChangedEntities の計装(ZEN_PROFILE_ZONE_NAMED)
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <algorithm>
+#include <utility>
+
+namespace zen
+{
+	ZEN_DEFINE_LOG_CATEGORY(LogRenderSceneBinder);
+
+	RenderSceneBinder::RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
+		RenderResourceBridge& bridge)
+		: _world{ world }
+		, _scene{ scene }
+		, _resources{ resources }
+		, _bridge{ bridge }
+		, _editorIcons{ scene.GetEditorIconFeature() }
+		, _context{ world, scene, resources, bridge, _picking, _pendingUpdate, _objectIds }
+	{
+		_pendingUpdate.sceneEpoch = scene.Epoch();
+		// 登録済み binder を自分用に生成する(登録は起動時の RegisterEngineComponentRenderBinders)。
+		// 後着の登録は FindBinder が registry 世代で検知して取り込む。
+		(void)FindBinder(EntityComponent::StaticTypeInfo());
+		if (_binders.empty())
+		{
+			ZEN_LOG(LogRenderSceneBinder, Warning,
+				u8"描画 binder が 1 つも登録されていません(RegisterEngineComponentRenderBinders 未呼び出し?)。描画 component は同期されません");
+		}
+		_world.AddObserver(*this); // 直接操作(destroy/detach)の自動後始末(解除は dtor=RAII)
+		// 非同期ロードの完了(ReadyWithHardDeps 昇格)で消費側を再解決する(fallback → 完成の遷移)。
+		_resourceReadyToken = _resources.AddReadyListener(
+			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceReady(id.value, typeId); });
+		// ロード失敗の確定で、読み込み中の既定値で描いていた消費側を欠落の表示へ引き直す。
+		_resourceFailedToken = _resources.AddFailedListener(
+			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceFailed(id.value, typeId); });
+		// 使われていない資産が外れた(World Partition のセル単位の解放)= GPU 実体を退役させる(同期点まで繰り延べる)。
+		_resourceUnloadToken = _resources.AddUnloadListener([this](const ResourceId& id, AssetTypeId typeId)
+		{
+			PendingAssetEvent event{};
+			event.kind = PendingAssetEvent::Kind::Unloaded;
+			event.guid = id.value;
+			event.typeId = typeId;
+			_pendingAssetEvents.push_back(std::move(event));
+		});
+	}
+
+	RenderSceneBinder::~RenderSceneBinder()
+	{
+		_resources.RemoveReadyListener(_resourceReadyToken);
+		_resources.RemoveFailedListener(_resourceFailedToken);
+		_resources.RemoveUnloadListener(_resourceUnloadToken);
+		_world.RemoveObserver(*this);
+		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
+		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
+		ApplyPendingUpdate(); // binder の dtor が積んだ Remove を流す(packet 経路の binder は自分で feature を呼ばない)
+	}
+
+	void RenderSceneBinder::ApplyPendingUpdate()
+	{
+		if (!_pendingUpdate.IsEmpty())
+		{
+			_pendingUpdate.sequence = ++_updateSequence;
+			const RenderSceneUpdateResult result{ _scene.Applier().Apply(_pendingUpdate) };
+			ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
+			_pendingUpdate.removes.clear();
+			_pendingUpdate.lights.clear();
+		}
+		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
+	}
+
+	IComponentRenderBinder* RenderSceneBinder::FindBinder(const TypeInfo& type)
+	{
+		const ComponentRenderBinderRegistry& registry{ ComponentRenderBinderRegistry::Get() };
+		if (_registryGeneration != registry.Generation())
+		{
+			// 後着登録の取り込み: 登録は append-only(同型の再登録は上書き)なので、未生成の index だけ生成する。
+			// 既存 index の factory 差し替えは反映しない(起動後の再登録はテスト専用の運用)。
+			const std::vector<ComponentRenderBinderRegistration>& registrations{ registry.Registrations() };
+			if (registrations.size() < _binders.size())
+			{
+				_binders.clear(); // Clear 後の再登録(テスト): 作り直す
+			}
+			for (size_t i{ _binders.size() }; i < registrations.size(); ++i)
+			{
+				_binders.push_back(registrations[i].factory != nullptr ? registrations[i].factory(_context) : nullptr);
+			}
+			_binderByType.clear();
+			_registryGeneration = registry.Generation();
+		}
+		if (const auto it{ _binderByType.find(&type) }; it != _binderByType.end())
+		{
+			return it->second;
+		}
+		const int32_t index{ registry.FindIndex(type) };
+		IComponentRenderBinder* binder{ index >= 0 && static_cast<size_t>(index) < _binders.size()
+			? _binders[static_cast<size_t>(index)].get() : nullptr };
+		_binderByType.emplace(&type, binder);
+		return binder;
+	}
+
+	void RenderSceneBinder::OnResourceReady(const Guid& id, const AssetTypeId typeId)
+	{
+		// 通知は PumpLoads(フレーム先頭)から届く。描画シーンへの反映は同期点(FlushChangedEntities)まで
+		// 繰り延べる = ゲーム側の書き込みを 1 か所へ集める(RenderSceneWriteGate)。描画はその後なので
+		// 見え方は即時反映と同じ。
+		PendingAssetEvent event{};
+		event.kind = PendingAssetEvent::Kind::Ready;
+		event.guid = id;
+		event.typeId = typeId;
+		_pendingAssetEvents.push_back(std::move(event));
+	}
+
+	void RenderSceneBinder::OnResourceFailed(const Guid& id, const AssetTypeId typeId)
+	{
+		// RequestRoots の中(カタログ未登録の即確定)からも届く = 結線の途中でも積むだけ(適用は同期点)。
+		PendingAssetEvent event{};
+		event.kind = PendingAssetEvent::Kind::Failed;
+		event.guid = id;
+		event.typeId = typeId;
+		_pendingAssetEvents.push_back(std::move(event));
+	}
+
+	void RenderSceneBinder::OnTextureStateChanged(const Guid& textureId, std::vector<RenderAssetChange>& outChanges)
+	{
+		_waitingMaterialsScratch.clear();
+		_bridge.TakeMaterialsWaitingOnTexture(textureId, _waitingMaterialsScratch);
+		for (const Guid& materialId : _waitingMaterialsScratch)
+		{
+			if (_bridge.InvalidateMaterialBinding(materialId))
+			{
+				outChanges.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, materialId, ResMaterial::kTypeId });
+			}
+		}
+		_bridge.MarkDynamicMaterialsUsingTexture(textureId); // 焼き直しは BeginFrame の SyncDynamicMaterials
+	}
+
+	void RenderSceneBinder::ApplyResourceReady(const Guid& id, const AssetTypeId typeId)
+	{
+		// Hard 閉包込みの Ready なので、ここで再解決すれば参照(material→texture 等)は必ずヒットする。
+		// **通知は資産 1 個ごとに届く**ため、再同期は必ず「その guid を参照する entity」へ絞る
+		// (全再同期は初期ロードで O(資産数×エンティティ数×子孫) のストーム=メインスレッドが固まる)。
+		// 絞り込みは各 binder が自分の binding の参照で判定する(CollectAffectedEntities)。
+		std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+		changes.clear();
+		if (typeId == ResMaterial::kTypeId && _bridge.InvalidateMaterialBinding(id))
+		{
+			// 生きた結線(PSO/パラメータ)を retire した = 新世代で引き直す必要がある。通常は Reloaded
+			// (OnAssetPathRegistered)側で既に fallback へ戻っており結線は無いが、結線が残っていた場合も
+			// 参照 entity を漏れなく引き直す(retire 済み offset を使い続けない)。
+			changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, id, typeId });
+		}
+		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, id, typeId });
+		// 依存解決で使われ方が宣言されたテクスチャ(例: 植生の密度マップ = 全 mip)は、結線より先に要求を出す。
+		if (typeId == ResTexture::kTypeId)
+		{
+			PrepareDeclaredTexture(id);
+			// 資源が未ロードで既定値のまま結線した材質(上書きテクスチャ・パス後着)を引き直す / 個体に印を立てる。
+			OnTextureStateChanged(id, changes);
+		}
+		else if (typeId == ResTextureCube::kTypeId)
+		{
+			// マテリアルのキューブ欄(TextureCube Sample)も、既定のキューブで結線した材質を引き直す。
+			OnTextureStateChanged(id, changes);
+		}
+		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+	}
+
+	void RenderSceneBinder::PrepareDeclaredTexture(const Guid& id)
+	{
+		const ResourceId resourceId{ id };
+		const AssetRefUsage usage{ _resources.GetDeclaredUsage(resourceId) };
+		if (usage == AssetRefUsage::None)
+		{
+			return;
+		}
+		if (const TResourcePtr<ResTexture> texture{ _resources.TryGet<ResTexture>(resourceId, LoadPolicy::SelfOnly) })
+		{
+			_bridge.PrepareDeclaredTexture(*texture, usage);
+		}
+	}
+
+	void RenderSceneBinder::OnAssetPathRegistered(const Guid& guid)
+	{
+		// 再登録(エディタの保存→再 cook →パス再送)はホットリロード: `Reload` 1 トランザクション
+		// (対象+それを import する全ロード済み Resource を detach し、新世代の再ロードをキューへ積む)。
+		// 旧世代は残った参照が生かし、Ready 通知(OnResourceReady)の再バインドで自然死する。
+		//
+		// Resource 側の detach だけ即時に行い(以後の Resolve が新世代を引く)、描画シーン側(GPU 実体の
+		// retire と影響 entity の再同期)は同期点(FlushChangedEntities)まで繰り延べる。
+		PendingAssetEvent event{};
+		event.kind = PendingAssetEvent::Kind::PathRegistered;
+		event.guid = guid;
+		const std::vector<ResourceManager::ReloadedEntry> reloaded{ _resources.Reload(ResourceId{ guid }) };
+		if (!reloaded.empty())
+		{
+			ZEN_LOG(LogRenderSceneBinder, Info,
+				u8"Reload {GuidLow}: {Count} 件 detach(新世代を非同期ロード中)",
+				guid.low, static_cast<uint64_t>(reloaded.size()));
+		}
+		event.reloaded.reserve(reloaded.size());
+		for (const ResourceManager::ReloadedEntry& entry : reloaded)
+		{
+			event.reloaded.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, entry.id.value, entry.typeId });
+		}
+		_pendingAssetEvents.push_back(std::move(event));
+	}
+
+	void RenderSceneBinder::ApplyAssetPathRegistered(const Guid& guid, const std::vector<RenderAssetChange>& reloaded)
+	{
+		// GPU 実体キャッシュの retire(新結線は Ready 通知で完成する)。
+		// テクスチャは全世代 retire(新世代は Guid+世代キーで次の Resolve が再常駐する。VRAM 即時回収)。
+		_bridge.InvalidateTexture(guid);
+		(void)_bridge.InvalidateMesh(guid);
+		(void)_bridge.InvalidateSkinnedMesh(guid);
+		// 地形は「置き換え予定」にするだけ(ResourceGenerationSwap.md §2.6): 旧世代は保持者(インスタンス / 編集セッション /
+		// 植生の結線)が新世代へ付け替えるまで描画・編集に使い続け、保持 0 になった世代からフレーム末に退役する。
+		// 即時 retire(旧 InvalidateTerrain)は新世代の Ready まで地形が消える = ちらつきの原因だった(2026-09-27)。
+		(void)_bridge.SupersedeTerrain(guid);
+
+		// detach された Resource ごとに Reloaded を配り(結線の引き直し)、最後に PathRegistered
+		// (attach 時に解決できなかった参照の再試行。wire 順は path→attach だが、別コンポーネントの
+		// 後着 path や再接続の順序ずれに寛容にする)。
+		std::vector<RenderAssetChange> changes{};
+		changes.reserve(reloaded.size() + 1);
+		for (const RenderAssetChange& entry : reloaded)
+		{
+			// 材質の結線はここでは捨てない: 新しい世代が Hard 閉包ごと Ready になるまで ResourceManager が旧世代を返し、
+			// 結線も旧い組のまま描く(既定のマテリアルへ一時的に落とさない)。新しい世代の Ready で ApplyResourceReady が
+			// 引き直し、新しい結線が完全(テクスチャが表示できる)になるまで MaterialBindingCache が旧い組を返す。
+			changes.push_back(entry);
+		}
+		changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::PathRegistered, guid, AssetTypeId{} });
+		ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+	}
+
+	void RenderSceneBinder::ResyncAffectedEntities(const Span<const RenderAssetChange> changes)
+	{
+		// SyncEntity は binding 群を書き換えるので、先に対象 entity を集めてから同期し直す。
+		std::vector<uint64_t>& affected{ _affectedScratch };
+		affected.clear();
+		for (const RenderAssetChange& change : changes)
+		{
+			for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+			{
+				if (binder)
+				{
+					binder->CollectAffectedEntities(change, affected);
+				}
+			}
+		}
+		if (affected.empty())
+		{
+			return;
+		}
+		std::sort(affected.begin(), affected.end());
+		affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+		for (const uint64_t raw : affected)
+		{
+			const EntityHandle id{ raw };
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				SyncEntity(*entity, id, true);
+			}
+		}
+	}
+
+	void RenderSceneBinder::OnEntityDestroyed(EntityHandle id, Entity& /*entity*/)
+	{
+		// 遅延破棄の通知は同期点(FlushPendingDestroys)から届く。*Immediate 経由(オーケストレーション層)は
+		// 窓外になり得る = ゲートが数える。解放自体は entity の寿命に合わせて即時でなければならない。
+		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
+		ApplyPendingUpdate(); // 解放は寿命に縛られる = 積んだ Remove をその場で流す
+		// 他の entity の結果に効いていた entity(川の障害物の岩など)の破棄 = 影響先を次の同期点で再同期する。
+		const uint64_t destroyedRaw{ static_cast<uint64_t>(id) };
+		std::vector<uint64_t> affected{};
+		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+		{
+			if (binder)
+			{
+				binder->CollectAffectedByEntityChanges(Span<const uint64_t>{}, Span<const uint64_t>{ &destroyedRaw, 1 }, affected);
+			}
+		}
+		for (const uint64_t raw : affected)
+		{
+			if (raw != destroyedRaw)
+			{
+				_world.AddChangedEntity(EntityHandle{ raw });
+			}
+		}
+	}
+
+	void RenderSceneBinder::OnEntityReady(EntityHandle id, Entity& /*entity*/)
+	{
+		// Engine 内で組み立てられた entity(Prefab の実体化など)を描画へ乗せる。Ready は Update 位相の
+		// 任意の点から届くので、ここでは**マークだけ**して同期点(FlushChangedEntities)に任せる
+		// (描画シーンへの書き込みを 1 か所へ集める。flush は描画より前なので同フレームで載る)。
+		// Subtree = 旧来の即時 SyncEntity(propagate=true)と同じ範囲。
+		_world.AddChangedEntity(id);
+	}
+
+	void RenderSceneBinder::OnComponentRemoving(EntityHandle /*id*/, Entity& /*entity*/, EntityComponent& component)
+	{
+		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
+		// ComponentHandle は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
+		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::OnComponentRemoving");
+		ReleaseComponent(component.GetComponentHandle().serial);
+		ApplyPendingUpdate(); // 同上
+	}
+
+	void RenderSceneBinder::ApplyPendingAssetEvents()
+	{
+		// 既にロード済みの資産へ後から使われ方の宣言が来た(別のレベル/プレハブが同じテクスチャを全 mip で参照した)。
+		// まだロードされていない資産は Ready の時点で ApplyResourceReady が拾う。
+		_usageDeclarationScratch.clear();
+		_usageDeclarationSequence = _resources.CollectUsageDeclarationsSince(_usageDeclarationSequence, _usageDeclarationScratch);
+		for (const Guid& id : _usageDeclarationScratch)
+		{
+			PrepareDeclaredTexture(id);
+		}
+
+		// テクスチャの状態が変わった(表示できるようになった / 失敗が確定した / 全 mip の常駐要求が Ready・Failed)
+		// = 待っていた結線を引き直す。表示待ちで既定値のまま結線した材質は結線を捨てて引き直し(Reloaded と同じ)、
+		// テクスチャを直接参照する binder へは Ready と同じ扱いで配る(自分の参照で絞り込む)。まとめて 1 回で再同期する。
+		_fullResidencyScratch.clear();
+		_fullResidencySequence = _bridge.CollectTextureResidencyChangesSince(_fullResidencySequence, _fullResidencyScratch);
+		if (!_fullResidencyScratch.empty())
+		{
+			std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+			changes.clear();
+			for (const Guid& textureId : _fullResidencyScratch)
+			{
+				OnTextureStateChanged(textureId, changes);
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, textureId, ResTexture::kTypeId });
+				_bridge.RefreshTerrainLayerTextures(textureId); // 地形の層テーブル(結線ではなく GPU 実体の行)
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
+		if (_pendingAssetEvents.empty())
+		{
+			return;
+		}
+		// 適用中の再入(Resolve がロードを起こし、同期完了の Ready が積まれる等)に備えて引き取ってから回す。
+		// 適用中に積まれた分は次の flush が拾う。
+		std::vector<PendingAssetEvent> events{};
+		events.swap(_pendingAssetEvents);
+		for (const PendingAssetEvent& event : events)
+		{
+			if (event.kind == PendingAssetEvent::Kind::Ready)
+			{
+				ApplyResourceReady(event.guid, event.typeId);
+			}
+			else if (event.kind == PendingAssetEvent::Kind::Failed)
+			{
+				// 失敗は型に依らず Guid で引く(カタログ未登録の即失敗は型が分からない)。読み込み中の既定値 → 欠落の既定値。
+				std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+				changes.clear();
+				OnTextureStateChanged(event.guid, changes);
+				if (!changes.empty())
+				{
+					ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+				}
+			}
+			else if (event.kind == PendingAssetEvent::Kind::Unloaded)
+			{
+				// 外れた資産は誰も使っていない(参照 0・依存元なし)。GPU 実体を退役させ、念のため参照している結線を引き直す
+				// (残っていれば未解決 = 読み込み待ちの既定値へ。Reloaded と同じ経路)。
+				_bridge.EvictUnloaded(event.guid);
+				const RenderAssetChange change{ RenderAssetChange::Kind::Reloaded, event.guid, event.typeId };
+				ResyncAffectedEntities(Span<const RenderAssetChange>{ &change, 1 });
+			}
+			else
+			{
+				ApplyAssetPathRegistered(event.guid, event.reloaded);
+			}
+		}
+	}
+
+	void RenderSceneBinder::FlushChangedEntities()
+	{
+		ZEN_PROFILE_ZONE_NAMED("FlushChangedEntities");
+		// ここが World → 描画の同期点そのもの(所有側が外側で窓を開いていれば入れ子になるだけ)。
+		const RenderSceneSyncWindowScope syncWindow{};
+
+		// 繰り延べた資産イベント(Ready / パス登録)を先に適用する: GPU 実体の retire が先、その後の
+		// SyncEntity(下の変更リスト分も含む)が新世代を引く。
+		ApplyPendingAssetEvents();
+		FlushChangedEntityList();
+		ApplyPendingSelection();
+		ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
+	}
+
+	void RenderSceneBinder::FlushChangedEntityList()
+	{
+		// 引き取り(swap)→ tick 前進の順。前進を先にすると「引き取り後〜前進まで」のマークが
+		// 旧 tick で dedup され取り零すため、必ずこの順で行う。以後のマーク(flush 中の解決書き戻し=
+		// SetMesh 等や PostRender の書き込み)は新 tick で積まれ、次フレームの flush が拾う。
+		_world.TakeChangedEntities(_changedFlushScratch, _subtreeFlushScratch);
+		_world.AdvanceChangeTick();
+		if (_changedFlushScratch.empty())
+		{
+			return;
+		}
+		// 重複除去(同一 entity の複数コンポーネントが別々にマークした場合など)。順序は SyncEntity が
+		// 冪等かつ per-entity 再導出なので意味を持たない=raw でソートしてよい。
+		const auto byRaw{ [](const EntityHandle a, const EntityHandle b)
+			{ return static_cast<uint64_t>(a) < static_cast<uint64_t>(b); } };
+		std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
+		// 子孫伝播が要る側も同じ順に整えて二分探索できるようにする(部分集合なので必ず小さい)。
+		std::sort(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), byRaw);
+		_subtreeFlushScratch.erase(
+			std::unique(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end()),
+			_subtreeFlushScratch.end());
+		_changedFlushScratch.erase(
+			std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
+			_changedFlushScratch.end());
+		// 他の entity の変更に依存する binder(川の焼きの障害物など)の影響先を同じ同期点で足す。
+		{
+			std::vector<uint64_t>& changedRaw{ _affectedScratch };
+			changedRaw.clear();
+			for (const EntityHandle id : _changedFlushScratch)
+			{
+				changedRaw.push_back(static_cast<uint64_t>(id));
+			}
+			std::vector<uint64_t> extra{};
+			for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+			{
+				if (binder)
+				{
+					binder->CollectAffectedByEntityChanges(Span<const uint64_t>{ changedRaw.data(), changedRaw.size() },
+						Span<const uint64_t>{}, extra);
+				}
+			}
+			changedRaw.clear();
+			if (!extra.empty())
+			{
+				for (const uint64_t raw : extra)
+				{
+					_changedFlushScratch.push_back(EntityHandle{ raw });
+				}
+				std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
+				_changedFlushScratch.erase(
+					std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
+					_changedFlushScratch.end());
+			}
+		}
+		for (const EntityHandle id : _changedFlushScratch)
+		{
+			// 破棄済み entity はスキップ(破棄の後始末は WorldObserver 経由で完了している)。
+			if (Entity* entity{ _world.GetEntity(id) })
+			{
+				// 子孫まで再導出するのは Subtree でマークされた entity だけ。それ以外(component に閉じた
+				// 値の変更)は当該 entity で止める = 兄弟 mesh の結線再導出とサブツリー走査が丸ごと減る。
+				const bool propagate{ std::binary_search(
+					_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), id, byRaw) };
+				SyncEntity(*entity, id, propagate);
+			}
+		}
+		_changedFlushScratch.clear();
+		_subtreeFlushScratch.clear();
+	}
+
+	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const bool propagateToDescendants)
+	{
+		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
+
+		// 可視性の漏斗: 階層合成済みの可視性(World が導出)が偽なら「描画 component を持たない entity」と
+		// 同一に扱う=binding を解放し、binder には届かない。子孫も同じ規則で落ちる(子の合成値も偽)。
+		// 再表示は通常の upsert で戻る(RemoveEntity は冪等)。
+		if (!entity.IsVisibleInHierarchy())
+		{
+			RemoveEntity(id);
+			const std::vector<EntityHandle> hiddenChildren{ entity.GetChildren() };
+			for (const EntityHandle child : hiddenChildren)
+			{
+				if (Entity* childEntity{ _world.GetEntity(child) })
+				{
+					// 解放は scope に関わらずサブツリー全体で行う(子孫の binding を残さない)。
+					SyncEntity(*childEntity, child, true);
+				}
+			}
+			return;
+		}
+
+		// transform は**エンティティ階層のワールド合成**(親チェーンの TRS 合成)。親の移動/回転/スケールが
+		// 子へ伝播するため、本関数は末尾で子孫も再帰同期する(push 粒度=サブツリー)。
+		const WorldTransform world{ ComputeWorldTransform(_world, id) };
+		EntityRenderState state{};
+		state.entityRaw = entityRaw;
+		state.transform = world.ToMatrix();
+		state.translation = world.translation;
+		state.rotation = world.rotation;
+
+		// 現況 component を upsert し、追跡中の ComponentHandle を集める。作業領域は使い回しのスタックで、
+		// 自分の区間は [presentBase, size())。入れ子の SyncEntity は自分より上へ積んで戻すので区間は不動
+		// (再確保に備えて、区間の指定は常に添字 presentBase から取り直す)。
+		const size_t presentBase{ _presentScratch.size() };
+		entity.ForEachComponent([&](EntityComponent& component)
+		{
+			if (SyncComponent(component, state))
+			{
+				_presentScratch.push_back(component.GetComponentHandle().serial);
+			}
+		});
+		const auto presentBegin{ [this, presentBase]
+			{ return _presentScratch.begin() + static_cast<std::ptrdiff_t>(presentBase); } };
+
+		// 消えた component の binding を解放する(diff)。ReleaseComponent は _entities / _presentScratch を
+		// 触らないので、走査中のイテレータは有効なまま。
+		if (const auto it{ _entities.find(entityRaw) }; it != _entities.end())
+		{
+			for (const uint64_t componentHandle : it->second)
+			{
+				if (std::find(presentBegin(), _presentScratch.end(), componentHandle) == _presentScratch.end())
+				{
+					ReleaseComponent(componentHandle);
+				}
+			}
+		}
+
+		if (_presentScratch.size() == presentBase)
+		{
+			_entities.erase(entityRaw);
+		}
+		else
+		{
+			// 既存エントリへ assign する(vector ごと差し替えると毎フレーム解放+確保になる)。
+			_entities[entityRaw].assign(presentBegin(), _presentScratch.end());
+		}
+		_presentScratch.resize(presentBase); // 自分の区間を必ず戻してから先へ進む(以降に return がある)
+
+		// 子孫へ伝播する(親の transform 変更が子の world transform を変えるため)。子の binding が
+		// 無ければ各 SyncComponent が改めて upsert するだけ(冪等)。階層はツリー=循環しない。
+		if (!propagateToDescendants)
+		{
+			return;
+		}
+		const std::vector<EntityHandle> children{ entity.GetChildren() }; // 途中の変更に備えてコピー
+		for (const EntityHandle child : children)
+		{
+			if (Entity* childEntity{ _world.GetEntity(child) })
+			{
+				SyncEntity(*childEntity, child, true);
+			}
+		}
+	}
+
+	bool RenderSceneBinder::SyncComponent(EntityComponent& component, const EntityRenderState& state)
+	{
+		const uint64_t componentHandle{ component.GetComponentHandle().serial };
+		IComponentRenderBinder* binder{ FindBinder(component.GetTypeInfo()) };
+		bool tracked{ false };
+		if (binder != nullptr)
+		{
+			tracked = binder->Sync(component, state) == ComponentSyncResult::Tracked;
+			if (!tracked)
+			{
+				binder->Release(component.GetComponentHandle()); // 参照なし等で結線が外れた(冪等)
+			}
+		}
+
+		// エディタ開発アイコン(型 → グリフの宣言的登録)。上の型別結線とは独立の側面データで、
+		// 登録の無い型はここで終わり(TransformComponent 等は従来どおり非追跡)。
+		const EditorIconRegistration* icon{ EditorIconRegistry::Get().Find(component.GetTypeInfo()) };
+		if (!tracked && icon == nullptr)
+		{
+			ReleaseComponent(componentHandle); // 追跡していたが外れた(既存なら側面データも解放)
+			return false;
+		}
+
+		ComponentRecord& record{ _components[componentHandle] }; // 既存 or 新規
+		record.binder = tracked ? binder : nullptr;
+		record.entityRaw = state.entityRaw;
+		if (icon != nullptr)
+		{
+			SyncEditorIcon(record, *icon, state);
+		}
+		return true;
+	}
+
+	void RenderSceneBinder::SyncEditorIcon(ComponentRecord& record, const EditorIconRegistration& registration,
+		const EntityRenderState& state)
+	{
+		const EditorIconDesc desc{ state.translation, registration.icon, registration.tint };
+		if (record.icon == EditorIconHandle{})
+		{
+			record.icon = _editorIcons.AcquireIcon(desc);
+			// アイコンにも GPU ピッキング ID を採番して entity と対応づける(クリック = entity 選択。
+			// メッシュの pickingId とは別採番 = ID の解決先はどちらも同じ entity)。
+			record.iconPickingId = _picking.Allocate(state.entityRaw);
+			_editorIcons.SetPickingId(record.icon, record.iconPickingId);
+		}
+		else
+		{
+			_editorIcons.UpdateIcon(record.icon, desc); // transform 変更等の全部を上書きで吸収
+		}
+	}
+
+	void RenderSceneBinder::ReleaseComponent(const uint64_t componentHandle)
+	{
+		const auto it{ _components.find(componentHandle) };
+		if (it == _components.end())
+		{
+			return; // 未登録は no-op(冪等)
+		}
+		if (it->second.icon != EditorIconHandle{})
+		{
+			_editorIcons.ReleaseIcon(it->second.icon);
+			_picking.Free(it->second.iconPickingId);
+		}
+		if (it->second.binder != nullptr)
+		{
+			it->second.binder->Release(ComponentHandle{ componentHandle });
+		}
+		_components.erase(it);
+	}
+
+	void RenderSceneBinder::RemoveEntity(EntityHandle id)
+	{
+		const auto it{ _entities.find(static_cast<uint64_t>(id)) };
+		if (it == _entities.end())
+		{
+			return; // 未登録(描画対象を持たない entity / Reset 済み)は no-op(冪等)
+		}
+		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::RemoveEntity");
+		for (const uint64_t componentHandle : it->second)
+		{
+			ReleaseComponent(componentHandle);
+		}
+		_entities.erase(it);
+	}
+
+	void RenderSceneBinder::Reset()
+	{
+		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::Reset");
+		// 繰り延べ中の選択は対象 entity ごと消える。資産イベントは**捨てない**(GPU 実体キャッシュの retire を
+		// 含む = 捨てると旧世代が bridge に残る。次の flush で影響 entity 0 件として適用される)。
+		_pendingSelection.clear();
+		_hasPendingSelection = false;
+		for (auto& [componentHandle, record] : _components)
+		{
+			if (record.icon != EditorIconHandle{})
+			{
+				_editorIcons.ReleaseIcon(record.icon);
+			}
+		}
+		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+		{
+			if (binder)
+			{
+				binder->ReleaseAll();
+			}
+		}
+		_components.clear();
+		_entities.clear();
+		_picking.Clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
+		ApplyPendingUpdate(); // ReleaseAll が積んだ Remove を流す(全消しは即時 = レベルロードの前提)
+	}
+
+	bool RenderSceneBinder::IsEntityBound(EntityHandle id) const
+	{
+		return _entities.find(static_cast<uint64_t>(id)) != _entities.end();
+	}
+
+	void RenderSceneBinder::BeginFrame(const uint64_t frameIndex, const ISkinnedPoseSource* animation,
+		const SkinnedLodView& lodView)
+	{
+		// フレーム駆動側が描画より前に呼ぶ同期点の一部(FlushChangedEntities と同じ窓)。
+		const RenderSceneSyncWindowScope syncWindow{};
+
+		// サンプラ設定(r.Material.MaxAnisotropy)の変更: 破棄された結線を使う entity を Reloaded と同じ経路で
+		// 引き直す(ホットリロードと同形。結線を捨てるだけで済み、アセットの再ロードは無い)。
+		std::vector<Guid>& invalidated{ _invalidatedMaterialsScratch };
+		invalidated.clear();
+		_bridge.CollectMaterialSamplerChanges(invalidated);
+		if (!invalidated.empty())
+		{
+			std::vector<RenderAssetChange> changes;
+			changes.reserve(invalidated.size());
+			for (const Guid& guid : invalidated)
+			{
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, guid, ResMaterial::kTypeId });
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
+		// Material Parameter Collection の値(スクリプトの書き換え)を GPU 側の正本へ写す(コピーは CollectNode の Flush)。
+		_bridge.SyncMaterialParameterCollections();
+		// Dynamic Material Instance の値(スクリプトの Set*ParameterValue)と、使っているテクスチャが使えるようになった個体
+		// (印)を登録済みブロックへその場で写す。描画側の写しが変わった材質は Reloaded と同じ経路で entity を引き直す
+		// (結線は捨てない = Resolve はキャッシュの新しい値を返す。DynamicMaterialInstance.md §5)。
+		std::vector<Guid>& dynamicChanged{ _invalidatedMaterialsScratch };
+		dynamicChanged.clear();
+		_bridge.SyncDynamicMaterials(dynamicChanged);
+		if (!dynamicChanged.empty())
+		{
+			std::vector<RenderAssetChange> changes;
+			changes.reserve(dynamicChanged.size());
+			for (const Guid& guid : dynamicChanged)
+			{
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Reloaded, guid, ResMaterial::kTypeId });
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
+		RenderFrameContext frame{};
+		frame.frameIndex = frameIndex;
+		frame.animation = animation;
+		frame.lodView = lodView;
+		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+		{
+			if (binder)
+			{
+				binder->BeginFrame(frame);
+			}
+		}
+	}
+
+	uint64_t RenderSceneBinder::ResolvePickingId(const uint32_t pickingId) const
+	{
+		return _picking.Resolve(pickingId);
+	}
+
+	void RenderSceneBinder::SetSelectedEntities(Span<const uint64_t> entityRaws)
+	{
+		// 要求は FrameBegin(エディタメッセージの pump)から届く。フラグの書き込みは同期点まで繰り延べる
+		// (後勝ち。同フレームの flush が変更リストの後に適用する = 同フレームに生成された entity にも効く)。
+		_pendingSelection.assign(entityRaws.begin(), entityRaws.end());
+		_hasPendingSelection = true;
+	}
+
+	void RenderSceneBinder::ApplyPendingSelection()
+	{
+		if (!_hasPendingSelection)
+		{
+			return;
+		}
+		_hasPendingSelection = false;
+		const Span<const uint64_t> entityRaws{ _pendingSelection.data(), _pendingSelection.size() };
+
+		// 選択セットの差し替え(複数選択)。全解除 → 指定 entity の binding/アイコンへフラグを立てる。
+		// (コンポーネントギズモの選択強調は WorldDebugVisualizer(Engine)側 = ここでは扱わない)
+		_editorIcons.ClearSelection();
+		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
+		{
+			if (binder)
+			{
+				binder->ClearSelection();
+			}
+		}
+		uint32_t flagged{ 0 };
+		for (const uint64_t raw : entityRaws)
+		{
+			const auto entityIt{ _entities.find(raw) };
+			if (entityIt == _entities.end())
+			{
+				continue; // 描画結線の無い entity は選択表示なし
+			}
+			for (const uint64_t componentHandle : entityIt->second)
+			{
+				const auto it{ _components.find(componentHandle) };
+				if (it == _components.end())
+				{
+					continue;
+				}
+				if (it->second.binder != nullptr)
+				{
+					it->second.binder->SetSelected(ComponentHandle{ componentHandle }, true);
+					++flagged;
+				}
+				if (it->second.icon != EditorIconHandle{})
+				{
+					_editorIcons.SetSelected(it->second.icon, true); // アイコンも選択アウトライン対象
+					++flagged;
+				}
+			}
+		}
+		ZEN_LOG(LogRenderSceneBinder, Info, u8"[Selection] {In} 件中 {Flagged} 件の binding へ選択フラグ",
+			entityRaws.size(), flagged);
+	}
+}

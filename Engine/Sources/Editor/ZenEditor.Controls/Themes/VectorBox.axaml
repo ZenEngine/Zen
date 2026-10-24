@@ -1,0 +1,19 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ctrl="clr-namespace:ZenEditor.Controls">
+    <!--
+      VectorBox の既定テーマ。PART_Panel に成分の NumericBox がコード側から Dimension 個生成される
+      (成分数が動的なのでテンプレートは並べ方だけを持つ)。
+      成分は UniformGrid で**等幅**にし、コントロール自体は幅いっぱいに伸びる —— 値の桁数で成分幅が
+      変わらない(UE の SVectorInputBox と同じ見え方)。ComponentWidth は各成分の下限。
+    -->
+    <ControlTheme x:Key="{x:Type ctrl:VectorBox}" TargetType="ctrl:VectorBox">
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <UniformGrid Name="PART_Panel" Rows="1" />
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+</ResourceDictionary>

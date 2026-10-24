@@ -1,0 +1,78 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ctrl="clr-namespace:ZenEditor.Controls">
+    <!--
+      ColorGradientEditor の既定テーマ。コントロールが自分でロードする(ColorGradientEditor.DefaultTheme)ので
+      ホスト App のリソース登録は不要。上段 = ランプ、下段 = 選択ストップの欄(位置 / 色 or 不透明度 / 削除)+ 補間。
+      内部の派生値(StopPosition / StopColor / StopAlpha / InterpolationIndex / CanDeleteStop)は $parent で結線する。
+      :empty = 選択なし(欄は無効)、:color / :alpha = 選択軌道(色欄と不透明度欄を出し分ける)。
+    -->
+    <ControlTheme x:Key="{x:Type ctrl:ColorGradientEditor}" TargetType="ctrl:ColorGradientEditor">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <StackPanel Spacing="4">
+                    <ctrl:ColorGradientRamp Name="PART_Ramp" Height="46"
+                                            Gradient="{TemplateBinding Gradient}"
+                                            ShowAlpha="{TemplateBinding ShowAlpha}"
+                                            IsSrgbPreview="{TemplateBinding IsSrgbPreview}"
+                                            SelectedStop="{Binding $parent[ctrl:ColorGradientEditor].SelectedStop, Mode=TwoWay}" />
+                    <Grid ColumnDefinitions="Auto,64,8,Auto,*,Auto,8,Auto,90" Name="PART_Row">
+                        <Grid.Styles>
+                            <Style Selector="TextBlock.lbl">
+                                <Setter Property="VerticalAlignment" Value="Center" />
+                                <Setter Property="FontSize" Value="11" />
+                                <Setter Property="Margin" Value="0,0,4,0" />
+                                <Setter Property="Foreground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
+                            </Style>
+                            <Style Selector="ctrl|NumericBox">
+                                <Setter Property="FontSize" Value="11" />
+                                <Setter Property="MinHeight" Value="20" />
+                            </Style>
+                        </Grid.Styles>
+                        <TextBlock Grid.Column="0" Classes="lbl" Text="Pos" />
+                        <ctrl:NumericBox Grid.Column="1" Name="PART_Position" Minimum="0" Maximum="1" Step="0.01" Increment="0.001"
+                                         FormatString="0.###" ToolTip.Tip="Stop position (0..1)"
+                                         Value="{Binding $parent[ctrl:ColorGradientEditor].StopPosition, Mode=TwoWay}" />
+                        <ctrl:ColorPickerButton Grid.Column="3" Name="PART_Color" Width="40" Height="20" IsAlphaEnabled="False"
+                                                PickerTitle="Stop color" ToolTip.Tip="Stop color (double-click a stop to open)"
+                                                IsSrgbPreview="{TemplateBinding IsSrgbPreview}"
+                                                ScreenColorProvider="{TemplateBinding ScreenColorProvider}"
+                                                Color="{Binding $parent[ctrl:ColorGradientEditor].StopColor, Mode=TwoWay}" />
+                        <StackPanel Grid.Column="3" Name="PART_AlphaRow" Orientation="Horizontal">
+                            <TextBlock Classes="lbl" Text="Alpha" />
+                            <ctrl:NumericBox Name="PART_Alpha" Width="64" Minimum="0" Maximum="1" SoftMinimum="0" SoftMaximum="1"
+                                             Step="0.01" Increment="0.001" FormatString="0.###" ToolTip.Tip="Stop opacity (0..1)"
+                                             Value="{Binding $parent[ctrl:ColorGradientEditor].StopAlpha, Mode=TwoWay}" />
+                        </StackPanel>
+                        <Button Grid.Column="5" Name="PART_Delete" Content="Delete" Height="20" Padding="8,0" FontSize="11"
+                                VerticalContentAlignment="Center" ToolTip.Tip="Delete the selected stop (Del)"
+                                IsEnabled="{Binding $parent[ctrl:ColorGradientEditor].CanDeleteStop}" />
+                        <TextBlock Grid.Column="7" Classes="lbl" Text="Interp" />
+                        <ComboBox Grid.Column="8" Name="PART_Interpolation" Height="20" MinHeight="20" Padding="6,0" FontSize="11"
+                                  HorizontalAlignment="Stretch" VerticalContentAlignment="Center"
+                                  SelectedIndex="{Binding $parent[ctrl:ColorGradientEditor].InterpolationIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="Linear" />
+                            <ComboBoxItem Content="Constant" />
+                        </ComboBox>
+                    </Grid>
+                </StackPanel>
+            </ControlTemplate>
+        </Setter>
+        <!-- 選択軌道で色欄 / 不透明度欄を出し分ける。選択なしは色欄(無効)を見せて幅を安定させる。 -->
+        <Style Selector="^ /template/ StackPanel#PART_AlphaRow">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:alpha /template/ StackPanel#PART_AlphaRow">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:alpha /template/ ctrl|ColorPickerButton#PART_Color">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="^:empty /template/ ctrl|NumericBox#PART_Position">
+            <Setter Property="IsEnabled" Value="False" />
+        </Style>
+        <Style Selector="^:empty /template/ ctrl|ColorPickerButton#PART_Color">
+            <Setter Property="IsEnabled" Value="False" />
+        </Style>
+    </ControlTheme>
+</ResourceDictionary>

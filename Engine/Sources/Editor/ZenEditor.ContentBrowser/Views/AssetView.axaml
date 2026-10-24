@@ -1,0 +1,165 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.ContentBrowser.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:assets="clr-namespace:ZenEditor.Core.Assets;assembly=ZenEditor.Core"
+             xmlns:ctrl="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls.TileView"
+             xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls;assembly=ZenEditor.AssetTools"
+             x:Class="ZenEditor.ContentBrowser.Views.AssetView">
+    <UserControl.Styles>
+        <!-- 名前編集中、使用不可文字・重複などで無効なときは枠を赤くする。
+             :is(TextBox) で派生の InlineEditTextBox にも適用する。 -->
+        <Style Selector=":is(TextBox).error /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <Style Selector=":is(TextBox).error:focus /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <Style Selector=":is(TextBox).error:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#E5484D" />
+            <Setter Property="BorderThickness" Value="1.5" />
+        </Style>
+        <!-- 選択ハイライトの色分け: フォーカスがコンテンツブラウザ内にある間はテーマのアクセント(青)、
+             外れたら白グレーへ落とす。色はアプリテーマの ZenAccentColor(#3D7EAF)に揃える(独自色を持たない)。「Delete 等のキーが効くのはフォーカス中のパネルだけ」という
+             ルーティング規則を色で可視化する(ビューポートへ D&D した直後の誤削除防止)。 -->
+        <Style Selector="ListBox ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#38FFFFFF" />
+        </Style>
+        <Style Selector="ListBox ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#46FFFFFF" />
+        </Style>
+        <Style Selector="ListBox:focus-within ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#B33D7EAF" />
+        </Style>
+        <Style Selector="ListBox:focus-within ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#CC4C8EBF" />
+        </Style>
+        <!-- タイル(ListBoxItem)は枠いっぱいにカードを敷けるよう、内容をストレッチし既定パディングを消す。
+             カード本体(背景色・角丸・間隔)はテンプレート内の Border で描く。 -->
+        <Style Selector="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.Resources>
+        <!-- リスト表示の行 = 共有の AssetRow(詳細パネルのアセットピッカーと同じ見た目)。画像と名前(検索ハイライト・
+             F2 のその場編集)はタイルと同じ部品を差し込む。切り替えはコードビハインド(TileView はパネルを
+             コンストラクタで直に持つので、スタイルでは差し替えられない)。 -->
+        <DataTemplate x:Key="ListItemTemplate" DataType="vm:AssetViewItem">
+            <at:AssetRow Margin="6,1" Subtitle="{Binding RowSubtitle}"
+                         IconSize="{Binding $parent[views:AssetView].DataContext.RowIconSize}"
+                         ToolTip.Tip="{Binding Tooltip}" ToolTip.ShowDelay="600">
+                <at:AssetRow.Icon>
+                    <at:AssetThumbnail ImageSize="{Binding $parent[views:AssetView].DataContext.RowIconSize}" TypeBarHeight="2"
+                                       Source="{Binding Thumbnail}"
+                                       Glyph="{Binding Glyph}"
+                                       FallbackIcon="{Binding FallbackIcon}"
+                                       TypeColor="{Binding TypeColor}"
+                                       ShowTypeBar="False"
+                                       IsDirty="{Binding IsDirty}" />
+                </at:AssetRow.Icon>
+                <at:AssetRow.Title>
+                    <Panel>
+                        <c:HighlightTextBlock Text="{Binding DisplayName}"
+                                   SearchText="{Binding $parent[views:ContentBrowser].DataContext.SearchText}"
+                                   TextTrimming="CharacterEllipsis"
+                                   IsVisible="{Binding !IsEditing}" />
+                        <c:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                                 ForbiddenCharacters="{x:Static assets:AssetNaming.ForbiddenCharacters}"
+                                 IsVisible="{Binding IsEditing}"
+                                 Classes.error="{Binding HasError}"
+                                 Padding="2,0"
+                                 MinHeight="0"
+                                 Committed="OnRenameCommitted"
+                                 Cancelled="OnRenameCancelled" />
+                    </Panel>
+                </at:AssetRow.Title>
+            </at:AssetRow>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid RowDefinitions="*,Auto" DragDrop.AllowDrop="True">
+        <!-- 仮想化タイルビュー(可視分だけ実体化)。寸法はテンプレートに合わせて調整可。 -->
+        <ctrl:TileView Grid.Row="0"
+                 x:Name="Tiles"
+                 ItemsSource="{Binding FilteredAssetItems}"
+                 SelectedItems="{Binding SelectedItems}"
+                 SelectionMode="Multiple"
+                 AutoScrollToSelectedItem="False"
+                 ItemWidth="{Binding TileWidth}" ItemHeight="{Binding TileHeight}"
+                 DoubleTapped="OnItemDoubleTapped"
+                 ui:InputScope.Name="ContentBrowser"
+                 ui:MenuExtensions.ContextMenuId="ContentBrowser.ContextMenu"
+                 ui:MenuExtensions.SearchThreshold="0">
+            <!-- ▼ A/B 切り替え用 ▼
+                 下の ItemsPanel を有効化(コメント解除)すると「非仮想化(WrapPanel=以前の挙動)」になり、
+                 大量(5万件等)フォルダで全件実体化して固まる。
+                 コメントアウトのまま(既定)なら TileView の VirtualizingTilePanel で仮想化される。 -->
+            <!--
+            <ctrl:TileView.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel />
+                </ItemsPanelTemplate>
+            </ctrl:TileView.ItemsPanel>
+            -->
+            <ctrl:TileView.ItemTemplate>
+                <DataTemplate DataType="vm:AssetViewItem">
+                    <!-- カード: 背景より少し明るい半透明地 + 角丸 + 3px マージン(隣接タイル間で 6px の間隔)。
+                         半透明なので選択/ホバーのハイライト(ListBoxItem)が透けて機能する。
+                         ホバーで簡易情報(名前+型 / パス / サイズ+更新日時)。null(作成中の仮アイテム)は出ない。 -->
+                    <Border Margin="3" Padding="4" CornerRadius="4"
+                            Background="#22FFFFFF" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                            ToolTip.Tip="{Binding Tooltip}" ToolTip.ShowDelay="600">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top">
+                        <!-- 画像(VM が遅延ロード・弱参照で管理する Thumbnail を Source で渡す)+ 型識別バー + 未保存バッジ。
+                             合成は AssetThumbnail(詳細パネルの参照欄・ピッカーと同じウィジェット)。フォルダはバー無し。 -->
+                        <at:AssetThumbnail ImageSize="{Binding $parent[views:AssetView].DataContext.TileImageSize}"
+                                           Source="{Binding Thumbnail}"
+                                           Glyph="{Binding Glyph}"
+                                           FallbackIcon="{Binding FallbackIcon}"
+                                           TypeColor="{Binding TypeColor}"
+                                           ShowTypeBar="False"
+                                           IsDirty="{Binding IsDirty}" />
+                        <Panel>
+                            <!-- 通常時は表示のみ。F2 でインライン編集に切り替わる。検索語に一致した文字をハイライトする。 -->
+                            <c:HighlightTextBlock Text="{Binding DisplayName}"
+                                       SearchText="{Binding $parent[views:ContentBrowser].DataContext.SearchText}"
+                                       TextAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       MaxLines="2"
+                                       TextTrimming="CharacterEllipsis"
+                                       IsVisible="{Binding !IsEditing}" />
+                            <!-- OS 等で使えない文字(AssetNaming の禁止集合)は入力時点で弾く。 -->
+                            <c:InlineEditTextBox Text="{Binding EditingName, Mode=TwoWay}"
+                                     ForbiddenCharacters="{x:Static assets:AssetNaming.ForbiddenCharacters}"
+                                     IsVisible="{Binding IsEditing}"
+                                     Classes.error="{Binding HasError}"
+                                     TextAlignment="Center"
+                                     Padding="2,0"
+                                     MinHeight="0"
+                                     Committed="OnRenameCommitted"
+                                     Cancelled="OnRenameCancelled" />
+                        </Panel>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ctrl:TileView.ItemTemplate>
+        </ctrl:TileView>
+
+        <!-- D&D インポートのオーバーレイ。ドロップ可否を色と文言で明示する(可=緑/不可=赤)。
+             色・文言・表示は code-behind が DragOver で設定する。入力は透過させる。 -->
+        <Border Grid.Row="0" Name="DropOverlay" IsVisible="False" IsHitTestVisible="False"
+                BorderThickness="2" CornerRadius="3" Margin="2">
+            <TextBlock Name="DropHint" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       FontSize="15" FontWeight="SemiBold" TextAlignment="Center" />
+        </Border>
+
+        <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#33000000" Padding="6,2">
+            <TextBlock Text="{Binding StatusText}" />
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.AssetTools\ZenEditor.AssetTools.csproj" />
+    <ProjectReference Include="..\ZenEditor.ContentBrowser\ZenEditor.ContentBrowser.csproj" />
+    <ProjectReference Include="..\ZenEditor.DetailPanel\ZenEditor.DetailPanel.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+    <!-- 行×列の表は TreeDataGrid(SceneOutliner / PakExplorer と同じローカル MIT 版)。 -->
+    <ProjectReference Include="..\Avalonia.Controls.TreeDataGrid\src\Avalonia.Controls.TreeDataGrid\Avalonia.Controls.TreeDataGrid.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- コマンド/スキーマ結合/選択→詳細の結線をユニットテストする(internal な Contribution へアクセス)。 -->
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+</Project>

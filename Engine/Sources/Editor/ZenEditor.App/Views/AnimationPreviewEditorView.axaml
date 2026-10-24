@@ -1,0 +1,221 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline;assembly=ZenEditor.Controls"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.AnimationPreviewEditorView"
+             x:DataType="vm:AnimationPreviewViewModel"
+             Background="#15181A">
+    <!-- Skeleton('SKEL')/ AnimClip('ANIM')ビューア。read-only product なので Save/dirty は無い。
+         左 = joint 階層(検索付き)、中央 = ビューポート(ランタイム第 2 窓の埋め込み。ボーンは
+         DebugDraw の八面体表示)+ タイムライン(ANIM)、右 = 詳細パネル(選択 joint の Transform 等)。 -->
+    <DockPanel>
+    <!-- シェルフ: アセットエディタ共通(Save は無い=常に非活性。Browse/Reimport は固定部)。 -->
+    <zui:AssetEditorShelf DockPanel.Dock="Top" TargetAsset="{Binding AssetId}" />
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <!-- 階層 | 仕切り | ビューポート(可変) | 仕切り | 詳細。 -->
+            <ColumnDefinition Width="260" MinWidth="180" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="300" MinWidth="220" />
+        </Grid.ColumnDefinitions>
+
+        <!-- 左: joint 階層(検索 → ツリー)。選択 → ビューポートのボーン強調+右の詳細。 -->
+        <Border Grid.Column="0" Background="#1A1D20">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,6">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Skeleton" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding JointCountText}" Opacity="0.5" FontSize="11" />
+                    </StackPanel>
+                </Border>
+                <Border DockPanel.Dock="Top" Padding="8,6">
+                    <TextBox Watermark="joint を検索…" Text="{Binding SearchText}" />
+                </Border>
+                <!-- TreeView ベース(選択/キーボードは標準のまま)。テンプレート差し替えで
+                     ゼブラ行(RowBackground)・浅いインデント+ガイド線(TreeGuideControl が描画=
+                     既定の Level×16px マージンは使わない)・コンパクトなシェブロンにする。 -->
+                <TreeView ItemsSource="{Binding RootJoints}"
+                          SelectedItem="{Binding SelectedJoint}"
+                          Background="Transparent">
+                    <TreeView.Styles>
+                        <Style Selector="TreeViewItem" x:DataType="vm:AnimJointNodeViewModel">
+                            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+                            <Setter Property="IsVisible" Value="{Binding IsVisible}" />
+                            <Setter Property="Template">
+                                <ControlTemplate>
+                                    <StackPanel>
+                                        <!-- Background はテンプレート内で直接張らない(直バインドは優先度が高く、
+                                             :selected/:pointerover の style が上書きできなくなる)。下の通常 style で張る。 -->
+                                        <Border Name="PART_LayoutRoot"
+                                                MinHeight="22"
+                                                Padding="4,0"
+                                                HorizontalAlignment="Stretch">
+                                            <StackPanel Orientation="Horizontal" Spacing="0">
+                                                <views:TreeGuideControl Node="{Binding}"
+                                                                        VerticalAlignment="Stretch" />
+                                                <Panel Width="14" VerticalAlignment="Stretch">
+                                                    <!-- 既定 ToggleButton テーマ(checked=アクセント色の箱)を使わず、
+                                                         素のグリフだけの最小テンプレート(押せる範囲=14px 全高)。 -->
+                                                    <ToggleButton Name="PART_ExpandCollapseChevron"
+                                                                  IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"
+                                                                  IsVisible="{Binding HasChildren}"
+                                                                  Width="14" VerticalAlignment="Stretch">
+                                                        <ToggleButton.Template>
+                                                            <ControlTemplate>
+                                                                <Border Background="Transparent">
+                                                                    <TextBlock Text="{Binding Chevron}"
+                                                                               FontSize="10"
+                                                                               Foreground="#A0A6AC"
+                                                                               HorizontalAlignment="Center"
+                                                                               VerticalAlignment="Center" />
+                                                                </Border>
+                                                            </ControlTemplate>
+                                                        </ToggleButton.Template>
+                                                    </ToggleButton>
+                                                </Panel>
+                                                <ContentPresenter Name="PART_HeaderPresenter"
+                                                                  Content="{TemplateBinding Header}"
+                                                                  ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                                                  VerticalAlignment="Center"
+                                                                  Margin="2,0,0,0" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ItemsPresenter Name="PART_ItemsPresenter"
+                                                        ItemsPanel="{TemplateBinding ItemsPanel}"
+                                                        IsVisible="{TemplateBinding IsExpanded}" />
+                                    </StackPanel>
+                                </ControlTemplate>
+                            </Setter>
+                        </Style>
+                        <!-- ゼブラ行(通常 style=最弱優先度)。疑似クラス(下 2 つ)が必ず勝つ。 -->
+                        <Style Selector="TreeViewItem /template/ Border#PART_LayoutRoot"
+                               x:DataType="vm:AnimJointNodeViewModel">
+                            <Setter Property="Background" Value="{Binding RowBackground}" />
+                        </Style>
+                        <Style Selector="TreeViewItem:not(:selected) /template/ Border#PART_LayoutRoot:pointerover">
+                            <Setter Property="Background" Value="#262B30" />
+                        </Style>
+                        <Style Selector="TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+                            <Setter Property="Background" Value="#2D4F6B" />
+                        </Style>
+                    </TreeView.Styles>
+                    <TreeView.ItemTemplate>
+                        <TreeDataTemplate ItemsSource="{Binding Children}"
+                                          x:DataType="vm:AnimJointNodeViewModel">
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                        </TreeDataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
+            </DockPanel>
+        </Border>
+
+        <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 中央: ビューポート(埋め込み)+ タイムライン(ANIM のみ)。 -->
+        <DockPanel Grid.Column="2">
+            <!-- タイムライン: 再生制御 / スクラブ(marker tick 付き)/ 時刻・フレーム表示。 -->
+            <Border DockPanel.Dock="Bottom" Background="#1C2023" Padding="8,6"
+                    IsVisible="{Binding IsClip}">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="4"
+                                VerticalAlignment="Center">
+                        <!-- 再生操作は共通の TransportBar(ベクタアイコン)。フレーム欄はスクラブ、Loop はトグル。 -->
+                        <tl:TransportBar Playhead="{Binding PlayheadFrame, Mode=TwoWay}"
+                                         IsPlaying="{Binding IsPlaying, Mode=TwoWay}"
+                                         IsLooping="{Binding IsLooping, Mode=TwoWay}"
+                                         RangeStart="0" RangeEnd="{Binding LastFrame}" />
+                        <ComboBox ItemsSource="{Binding PlaybackRates}"
+                                  SelectedItem="{Binding PlaybackRate}" MinWidth="70"
+                                  VerticalAlignment="Center" ToolTip.Tip="再生レート" />
+                    </StackPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding TimeText}"
+                               VerticalAlignment="Center" Margin="10,0,0,0" Opacity="0.8"
+                               FontFamily="Consolas,Menlo,monospace" FontSize="11" />
+                    <!-- タイムライン: フレーム定規(目盛+番号)+再生ヘッド+ClipMarker tick。
+                         スクラブはフレームスナップ(Scrubbed → VM.Seek)。 -->
+                    <views:AnimTimelineControl x:Name="Timeline" Margin="8,0" Height="34"
+                                               VerticalAlignment="Center"
+                                               Duration="{Binding Duration}"
+                                               FrameRate="{Binding FrameRate}"
+                                               CurrentTime="{Binding CurrentTime}" />
+                </DockPanel>
+            </Border>
+            <Panel Background="#15181A">
+                <zui:ExternalHwndHost x:Name="Host" />
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6"
+                            IsHitTestVisible="False"
+                            IsVisible="{Binding IsPlaceholderVisible}">
+                    <TextBlock Text="ANIMATION PREVIEW" FontSize="13" Opacity="0.5"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding PlaceholderText}" Opacity="0.4" HorizontalAlignment="Center" />
+                </StackPanel>
+            </Panel>
+        </DockPanel>
+
+        <GridSplitter Grid.Column="3" Width="5" Background="#0F1113"
+                      ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+        <!-- 右: 詳細パネル(アセット情報 / 状態・診断 / 選択 joint の Transform)。 -->
+        <Border Grid.Column="4" Background="#1A1D20">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,6">
+                    <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" />
+                </Border>
+
+                <!-- 状態(Skeleton 未解決等)。 -->
+                <Border DockPanel.Dock="Top" Background="#4A3A1E" Padding="8,6"
+                        IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Foreground="#F0C674" />
+                </Border>
+
+                <!-- 結合診断(matched/missing)。欠けがあるときは警告色で目立たせる。 -->
+                <Border DockPanel.Dock="Top" Padding="8,6"
+                        Background="{Binding DiagnosticsBackground}"
+                        IsVisible="{Binding DiagnosticsText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding DiagnosticsText}" TextWrapping="Wrap"
+                               Foreground="{Binding DiagnosticsForeground}" />
+                </Border>
+
+                <!-- 選択 joint の詳細(Transform)。未選択時はプレースホルダ。
+                     Transform は TransformComponent の詳細パネルと同じ VectorBox(読み取り専用)。
+                     値は bind pose で始まり、ランタイムの時刻便(AnimPreviewTimeMsg)が届くと評価ポーズへ
+                     置き換わる=再生中はリアルタイムに動く(見出しの bind/pose が由来を示す)。 -->
+                <ScrollViewer>
+                    <StackPanel Margin="8">
+                        <TextBlock Text="joint を選択すると Transform を表示します"
+                                   Opacity="0.4" TextWrapping="Wrap"
+                                   IsVisible="{Binding SelectedJoint, Converter={x:Static ObjectConverters.IsNull}}" />
+                        <StackPanel Spacing="2"
+                                    IsVisible="{Binding SelectedJoint, Converter={x:Static ObjectConverters.IsNotNull}}">
+                            <TextBlock Text="{Binding SelectedJoint.Name}" FontWeight="SemiBold" FontSize="14" />
+                            <TextBlock Text="{Binding SelectedJoint.CanonicalPath}" Opacity="0.6" FontSize="11"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding SelectedJoint.PathHashText}" Opacity="0.6" FontSize="11"
+                                       FontFamily="Consolas,Menlo,monospace" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,0,2">
+                                <TextBlock Text="Local" Opacity="0.5" FontSize="11" />
+                                <TextBlock Text="{Binding TransformSourceText, StringFormat='{}({0})'}"
+                                           Opacity="0.5" FontSize="11" />
+                            </StackPanel>
+                            <views:TransformDisplayView DataContext="{Binding LocalTransform}" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,0,2">
+                                <TextBlock Text="Model" Opacity="0.5" FontSize="11" />
+                                <TextBlock Text="{Binding TransformSourceText, StringFormat='{}({0})'}"
+                                           Opacity="0.5" FontSize="11" />
+                            </StackPanel>
+                            <views:TransformDisplayView DataContext="{Binding ModelTransform}" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+    </Grid>
+    </DockPanel>
+</UserControl>

@@ -1,0 +1,18 @@
+<Project>
+  <Import Project="build\SharedVersion.props" />
+  <Import Project="build\SourceLink.props" Condition="'$(DisableSourceLink)' == ''" />
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsAsErrors>nullable</WarningsAsErrors>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <!-- https://github.com/dotnet/msbuild/issues/2661 -->
+    <AddSyntheticProjectReferencesForSolutionDependencies>false</AddSyntheticProjectReferencesForSolutionDependencies>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- ZenEditor 本体に合わせる(元は 11.0.0)。同一 Avalonia バージョンで整合。 -->
+    <AvaloniaVersion>11.3.0</AvaloniaVersion>
+  </PropertyGroup>
+</Project>

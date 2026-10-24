@@ -1,0 +1,104 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.PrefabEditor.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:dpvm="clr-namespace:ZenEditor.DetailPanel.ViewModels;assembly=ZenEditor.DetailPanel"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.PrefabEditor.Views.PrefabEditorView"
+             x:DataType="vm:PrefabEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
+
+  <UserControl.DataTemplates>
+    <!-- 選択コンポーネントの詳細(VM が組む DetailPanelViewModel を Content バインドで表示)。 -->
+    <DataTemplate DataType="dpvm:DetailPanelViewModel">
+      <dpv:DetailPanel />
+    </DataTemplate>
+  </UserControl.DataTemplates>
+
+  <Grid ColumnDefinitions="300,4,*,4,360" RowDefinitions="Auto,*">
+
+    <!-- シェルフ: アセットエディタ共通(Save+●+Browse は AssetEditorShelf の固定部)。
+         固有ボタン(Undo/Redo/エンティティ追加/削除)は ShelfContent に足す。
+         コンポーネント追加は詳細パネル上部の「+ コンポーネントを追加」(レベルと同じ)。 -->
+    <ui:AssetEditorShelf Grid.Row="0" Grid.ColumnSpan="5"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="2">
+          <Button Classes="shelf" Content="&#xE7A7;"
+                  FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                  ToolTip.Tip="Undo (Ctrl+Z)" Command="{Binding UndoEditCommand}" />
+          <Button Classes="shelf" Content="&#xE7A6;"
+                  FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                  ToolTip.Tip="Redo (Ctrl+Y)" Command="{Binding RedoEditCommand}" />
+          <Button Classes="shelf" Content="&#xE710;"
+                  FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                  ToolTip.Tip="エンティティ追加" Command="{Binding AddEntityCommand}" />
+          <Button Classes="shelf" Content="&#xE74D;"
+                  FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                  ToolTip.Tip="選択を削除" Command="{Binding DeleteSelectedCommand}" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <!-- 階層: エンティティ + コンポーネント -->
+    <TreeView Grid.Row="1" Grid.Column="0" Name="Hierarchy"
+              ItemsSource="{Binding Nodes}"
+              SelectedItem="{Binding Selected, Mode=TwoWay}"
+              DragDrop.AllowDrop="True">
+      <TreeView.Styles>
+        <!-- 展開状態は行 VM(PrefabTreeNode.IsExpanded)に束ねる。ネスト Prefab のルートだけ既定で畳む。 -->
+        <Style Selector="TreeViewItem">
+          <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+        </Style>
+        <!-- テンプレート由来(ネスト Prefab の中身)はアウトライナーと同じ水色。 -->
+        <Style Selector="TextBlock.derived">
+          <Setter Property="Foreground" Value="#6FB6FF" />
+        </Style>
+      </TreeView.Styles>
+      <TreeView.ItemTemplate>
+        <TreeDataTemplate ItemsSource="{Binding Children}" DataType="vm:PrefabTreeNode">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="{Binding Label}" Classes.derived="{Binding IsDerived}" />
+            <TextBlock Text="{Binding TypeLabel}" Opacity="0.5" />
+          </StackPanel>
+        </TreeDataTemplate>
+      </TreeView.ItemTemplate>
+    </TreeView>
+
+    <GridSplitter Grid.Row="1" Grid.Column="1" Background="#20FFFFFF" />
+
+    <!-- ビューポート: ランタイムのプレビューセッション(第 2 窓)を埋め込む。
+         cooked Prefab をインスタンス化して表示する(StaticMesh ビューアと同じ経路)。 -->
+    <DockPanel Grid.Row="1" Grid.Column="2">
+      <!-- viewport ツールバー: ViewMode(preview.viewmode。StaticMesh ビューアと同じ)。 -->
+      <Border DockPanel.Dock="Top" Background="#1C2023" Padding="8,4">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <TextBlock Text="View Mode" VerticalAlignment="Center" Opacity="0.6" FontSize="12" />
+          <ComboBox MinWidth="150"
+                    ItemsSource="{Binding ViewModes}"
+                    SelectedItem="{Binding SelectedViewMode}"
+                    VerticalAlignment="Center" VerticalContentAlignment="Center" />
+        </StackPanel>
+      </Border>
+      <Panel Background="#15181A">
+        <ui:ExternalHwndHost x:Name="ViewportHost" />
+        <TextBlock Text="PREVIEW"
+                   FontSize="13" Opacity="0.4"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   IsHitTestVisible="False" />
+      </Panel>
+    </DockPanel>
+
+    <GridSplitter Grid.Row="1" Grid.Column="3" Background="#20FFFFFF" />
+
+    <!-- 詳細: 選択コンポーネントのプロパティ(reflection schema 駆動。中身は VM の Details が真実) -->
+    <ContentControl Grid.Row="1" Grid.Column="4" Content="{Binding Details}" />
+  </Grid>
+</UserControl>

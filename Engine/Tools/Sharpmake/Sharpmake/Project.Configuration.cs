@@ -3765,7 +3765,13 @@ namespace Sharpmake
                             {
                                 var configTasks = GetConfigurationTasks(dependency.Platform);
 
-                                if (dependency.ExportDllSymbols && (isImmediate || hasPublicPathToRoot || !goesThroughDLL))
+                                // [Zen patch] UBT(UnrealBuildTool)流の伝播に合わせる:
+                                // 「直接依存の public 依存の閉包は、自分のリンクに必ず入る(private 辺はそこで止まる)」。
+                                // 既定の Sharpmake は経路に private 辺 + DLL が挟まると public 依存(import lib)を伝播しない
+                                // (hasPublicPathToRoot が false になる)が、hasPublicPathToImmediate=「ある immediate 依存から
+                                // public 辺だけで辿れる」を許可することで UBT 相当になる。例: Ui→AppCore(private)→Core(public)
+                                // で Ui が Core を自動リンクできる。これにより各モジュールは「直接 include して使う依存」だけ宣言すればよい。
+                                if (dependency.ExportDllSymbols && (isImmediate || hasPublicPathToRoot || hasPublicPathToImmediate || !goesThroughDLL))
                                 {
                                     if (explicitDependenciesGlobal || !compile || (IsFastBuild && Util.IsDotNet(dependency)))
                                         configTasks.SetupDynamicLibraryPaths(this, dependencySetting, dependency);

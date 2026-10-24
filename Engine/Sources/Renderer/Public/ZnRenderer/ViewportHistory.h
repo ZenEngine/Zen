@@ -1,0 +1,116 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/RenderPipelineExecution.h>
+#include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+#include <cstdint>
+
+namespace zen
+{
+	/**
+	* view(安定 ViewportId)単位の GPU 常駐状態 = テンポラル履歴と適応状態の所有者。
+	* パイプライン(パス構成)から分離することで:
+	*  - パイプラインの再生成/構成替えで履歴(TAA 蓄積・露出適応など)を失わない
+	*  - パスは stateless に近づく(AddPass が状態参照を受け取り Import/更新するだけ)
+	*
+	* 生成/所有は RenderSystem(GetOrCreateViewState。key = ViewportId raw)。viewport 生成時に
+	* 明示生成し(初回フレームから状態が存在する)、閉鎖時に DestroyViewState で破棄する。
+	* 前フレームの視点行列(previous matrix)は ViewportContext::ViewHistory が持つ(視点の時系列記述で
+	* あって GPU リソースではないため)。カメラカット等の細粒度 invalidation フラグは、
+	* 消費者(呼び出し側)が出来た時に足す — 投機 API は持たない。
+	*/
+	class ZNRENDERER_API ViewportHistory final
+	{
+	public:
+		explicit ViewportHistory(rhi::Device& device);
+		~ViewportHistory();
+
+		ViewportHistory(const ViewportHistory&) = delete;
+		ViewportHistory& operator=(const ViewportHistory&) = delete;
+
+		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
+		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass / TemporalAntiAliasingPass の色)
+		HistoryTexture taaAccumulationHistory; // TAA の蓄積カウンタ(R8。TemporalAntiAliasingPass。色と同じ key で import する)
+		HistoryTexture cloudsHistory;          // 雲の再投影蓄積(VolumetricCloudsPass)
+		HistoryTexture cloudsDistanceHistory;  // 雲の画素ごと代表距離(km, R16F。再投影/遮蔽判定用)
+		HistoryTexture historyDebugHistory;    // 履歴基盤の検証用(HistoryDebugPass。r.HistoryDebug)
+		HistoryTexture ssrColorHistory;        // 前フレーム最終 HDR(SSR resolve の色ソース)
+		HistoryTexture ssrHistory;             // SSR テンポラル蓄積
+		HistoryTexture reflectionsHistory;     // RT 反射(r.Reflections.Mode 3)のテンポラル蓄積(モードごとに履歴を混ぜない)
+		HistoryTexture visBufferHzbHistory;    // 前フレーム Hi-Z(VisBuffer 二相オクルージョン)
+		HistoryTexture fogHistory;             // Volumetric Fog の froxel 散乱(3D。時間再投影の履歴)
+		HistoryTexture dofFarHistory;          // DOF far 層の時間蓄積(DepthOfFieldPass)
+		HistoryTexture dofNearHistory;         // DOF near 層の時間蓄積
+
+		//--- 自動露出の適応状態(GPU 常駐 { exposure, ev100, magic } + CPU 側の適応タイマ)。 ---
+		//    バッファの desc/生成は AutoExposurePass(知識はパス)、所有と寿命はここ。
+		struct AutoExposureState final
+		{
+			rhi::BufferHandle exposure{};
+			/** 前回の適応で使った時刻(秒。負 = まだ無い)。適応の経過時間 = この差(AutoExposurePass::AddPasses の timeSeconds)。 */
+			double lastTimeSeconds{ -1.0 };
+			uint32_t epoch{ 0 }; // 最後に適応を初期化した履歴世代(TemporalHistoryKey::epoch)
+			/**
+			* 次のフレームは適応をやり直す(初回 / カメラカット)。AutoExposurePass が 1 回だけ消費する。
+			* バッファを作り直すのではなくフラグで伝える — 破棄して再確保すると、解放直後の 12B が
+			* 次の確保で再利用されやすく、捨てたいはずの前シーンの状態を読み戻す確率が最大化するため。
+			*/
+			bool resetAdaptation{ true };
+		};
+		AutoExposureState autoExposure{};
+
+		/**
+		* 履歴世代が変わっていたら露出適応をやり直す(状態バッファを破棄 = 次の AutoExposurePass が初期化から
+		* 始める)。カメラカット・シーン差し替えで前シーンの露出へ引きずられないための、色履歴と同じ世代判定。
+		*/
+		void ResetAutoExposureIfEpochChanged(uint32_t epoch);
+
+		/**
+		* マテリアルの Exposure ノードが状態バッファ(前フレームの確定値)を読んでよいか(Docs/Design/MaterialObjectContext.md O4)。
+		* 適応のやり直し待ち(初回・カメラカット)や履歴世代が変わった最初のフレームは false = 呼び出し側は Manual の値を使う。
+		* ResetAutoExposureIfEpochChanged はマテリアルより後の Exposure ノードで呼ばれるので、世代は自分で比べる。
+		*/
+		[[nodiscard]] bool AutoExposureStateUsableFor(const uint32_t epoch) const noexcept
+		{
+			return autoExposure.exposure.IsValid() && !autoExposure.resetAdaptation && autoExposure.epoch == epoch;
+		}
+
+		/**
+		* 植生の風を**このビューの履歴画像を描いたとき**に使った時刻(動きベクトルの前時刻。Docs/Design/GameTime.md §4.2)。
+		* シーンで 1 つ持つと、同じシーンを複数のビューで描いたとき 2 つ目以降の前時刻が今の時刻になり(動き 0)、
+		* 描画を飛ばしたビューでは履歴画像と食い違う。世代(TemporalEpoch)が変わったら無効 = 前時刻 = 今の時刻。
+		*/
+		struct FoliageWindHistory final
+		{
+			float time{ 0.0f };
+			uint32_t epoch{ 0 };
+			bool valid{ false };
+		};
+		FoliageWindHistory foliageWind{};
+
+		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。r.VisBuffer.OcclusionDebug)。 ---
+		struct OcclusionProbeState final
+		{
+			rhi::BufferHandle readback{};
+			uint64_t frame{ 0 };
+		};
+		OcclusionProbeState occlusionProbe{};
+
+		//--- ポストプロセス(Docs/Design/PostProcessRegistry.md §5)。 ---
+		/**
+		* この view の**基底**(Override フラグ付きの Params)。書き手はサムネイル / プレビュー(Manual 露出)等の view の持ち主。
+		* 初回の Reset は結線層が行う(未 Reset = 基底なし)。Volume / カメラ層はここではなく解決時に重ねる。
+		*/
+		PostProcessSnapshot postProcessBase{};
+		/** 解決結果(既定値 → 基底 → Volume → カメラ → runtime 層)。ViewportRenderer が毎フレーム組み、RenderView がこれを指す。描画中は不変。 */
+		PostProcessSnapshot postProcess{};
+
+		//--- パイプラインの実行状態(成果ストア・診断)。view ごとに独立 = 複数 view の並列構築を許す。 ---
+		RenderPipelineExecution pipelineExecution{};
+
+	private:
+		rhi::Device& _device;
+	};
+}

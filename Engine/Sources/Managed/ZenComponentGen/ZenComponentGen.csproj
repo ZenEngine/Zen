@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- schema.json(Zen-Entry ‐‐run=SchemaDump)→ ZenManaged/Generated/NativeComponents.g.cs の生成ツール。
+       実行は Sources/Managed/generate-components.ps1(C++ 側のコンポーネント/フィールド追加後に手動再生成
+       = HeaderTool と同じ運用)。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

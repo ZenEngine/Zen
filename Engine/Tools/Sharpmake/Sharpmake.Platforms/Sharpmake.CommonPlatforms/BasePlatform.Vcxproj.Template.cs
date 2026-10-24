@@ -313,5 +313,10 @@ del ""[options.OutputDirectory]\[conf.TargetFileFullName].pdb"" &gt;NUL 2&gt;NUL
       <PreIncludeFiles>[PreIncludedFiles]</PreIncludeFiles>
     </NASM>
 ";
+        private const string _projectConfigurationsShaderCompilerTemplate =
+    @"    <ZSCTask>
+      <Path>[ExePath]</Path>
+    </ZSCTask>
+";
     }
 }

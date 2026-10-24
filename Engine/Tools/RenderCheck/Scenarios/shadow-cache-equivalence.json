@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "name": "shadow-cache-equivalence",
+  "description": "太陽の影のキャッシュ(r.Shadow.Cache 2 = 世界固定のクリップマップ + 静的なキャスターのキャッシュ)が、毎フレーム全部描き直す(ForceRebuild)のと同じ絵を描くこと。窓が動かない止まった視点で比べる(Docs/Design/ShadowCache.md §7.3)。キャッシュなしのクリップマップ(1)とも同じ(静的層は受光面カリングを掛けない = 受光点の結果が同じ)。負例: 静的を描き直さない・SDSM・影なしは違う",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "resolution": [1280, 720],
+  "frame": 300,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=3",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer.Occlusion=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "viewport.grid 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    { "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponza がソースの無い StaticMesh 2 つ(21f22305-… / 5afac268-…)を参照していて、古い cooked が decode できない。レベル側の参照をどうするかはユーザー判断待ち。解消したらこの許可を外す" }
+  ],
+  "captures": {
+    "sponzaCache": { "cvars": ["r.Shadow.Cache=2"] },
+    "sponzaRebuild": { "cvars": ["r.Shadow.Cache=2", "r.Shadow.Cache.ForceRebuild=1"] },
+    "sponzaClipmap": { "cvars": ["r.Shadow.Cache=1"] },
+    "sponzaCacheSkipStatic": { "cvars": ["r.Shadow.Cache=2", "r.Shadow.Cache.Debug.SkipStaticRedraw=1"], "repeat": false },
+    "sponzaSdsm": { "cvars": ["r.Shadow.Cache=0"], "repeat": false },
+    "sponzaNoShadow": { "cvars": ["r.Shadow=0"], "repeat": false },
+    "receiversCache": { "level": "/Game/AnalyticTest/PL_ShadowReceivers", "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Cache=2"],
+      "setup": ["camera.set 0 6 12 0 -35 60"] },
+    "receiversRebuild": { "level": "/Game/AnalyticTest/PL_ShadowReceivers",
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Cache=2", "r.Shadow.Cache.ForceRebuild=1"], "setup": ["camera.set 0 6 12 0 -35 60"] },
+    "receiversClipmap": { "level": "/Game/AnalyticTest/PL_ShadowReceivers", "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Cache=1"],
+      "setup": ["camera.set 0 6 12 0 -35 60"] }
+  },
+  "checks": [
+    { "type": "exact", "a": "sponzaRebuild", "b": "sponzaCache",
+      "why": "止まった視点で、キャッシュから展開した静的層 + 動的層が、毎フレーム全部描き直した影と同じ(§7.2 (M) の最終画像版)" },
+    { "type": "exact", "a": "sponzaClipmap", "b": "sponzaCache",
+      "why": "キャッシュなしのクリップマップ(受光面カリングを全キャスターに掛ける)と同じ = 静的層を全深度で描いても受光点の結果は変わらない(§7.2 (R))" },
+    { "type": "differs", "a": "sponzaCache", "b": "sponzaCacheSkipStatic", "minChangedRatio": 0.01,
+      "why": "負例: 静的なキャスターを描き直さない(汚れたタイルを空にするだけ)と影が消える。消えなければ上の一致は静的層を比べていない" },
+    { "type": "differs", "a": "sponzaCache", "b": "sponzaSdsm", "minChangedRatio": 0.0003,
+      "why": "感度の保証: クリップマップ(r.Shadow.Cache 2)が実際に使われている(SDSM と解像度が違う = 影の縁が違う。2026-10-13 実測 0.069%)" },
+    { "type": "differs", "a": "sponzaCache", "b": "sponzaNoShadow", "minChangedRatio": 0.05,
+      "why": "感度の保証: Sponza の絵に影が効いている" },
+    { "type": "exact", "a": "receiversRebuild", "b": "receiversCache",
+      "why": "深度に無い受光面(海の水面・半透明のガラス)に落ちる影も、キャッシュあり = 全部描き直しと同じ" },
+    { "type": "exact", "a": "receiversClipmap", "b": "receiversCache",
+      "why": "同上(キャッシュなしのクリップマップと同じ)" }
+  ]
+}

@@ -1,0 +1,100 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.PropertyMatrix"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.PropertyMatrix.PropertyMatrixView"
+             x:DataType="vm:PropertyMatrixViewModel"
+             Background="#15171A">
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveAllCommand}" />
+        <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+        <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+    </UserControl.KeyBindings>
+    <UserControl.Styles>
+        <!-- セル内編集子(Text/Enum/Bool/数値/色)の寸法は詳細パネルと同じテーマが単一の真実。 -->
+        <StyleInclude Source="avares://ZenEditor.DetailPanel/Themes/DetailEditors.axaml" />
+        <Style Selector="TextBlock.toolbar-label">
+            <Setter Property="Foreground" Value="#B0B7BE" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Styles>
+
+    <DockPanel>
+        <!-- 上段ツールバー: 列の選択 / 行フィルタ / 保存。 -->
+        <Border DockPanel.Dock="Top" Height="36" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,0,0,1">
+            <DockPanel Margin="8,0" VerticalAlignment="Center">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Classes="toolbar-label" Text="{Binding DirtyText}" FontSize="11" />
+                    <Button Content="Save Selected" Command="{Binding SaveSelectedCommand}"
+                            ToolTip.Tip="選択行のうち未保存のアセットを保存" />
+                    <Button Content="Save All" Command="{Binding SaveAllCommand}"
+                            ToolTip.Tip="この表の未保存アセットをすべて保存 (Ctrl+S)" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <DropDownButton Content="Columns" ToolTip.Tip="表に出すプロパティ列を選ぶ">
+                        <DropDownButton.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft">
+                                <DockPanel Width="260">
+                                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+                                        <Button Content="All" Command="{Binding PinAllColumnsCommand}" />
+                                        <Button Content="None" Command="{Binding UnpinAllColumnsCommand}" />
+                                        <TextBlock Classes="toolbar-label" FontSize="11"
+                                                   Text="チェック = 列に表示(編集は詳細パネルでも可)" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ScrollViewer MaxHeight="420">
+                                        <ItemsControl ItemsSource="{Binding ColumnOptions}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:PropertyMatrixColumnOption">
+                                                    <CheckBox IsChecked="{Binding IsPinned, Mode=TwoWay}" Margin="0,1">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <TextBlock Text="{Binding Header}" />
+                                                            <TextBlock Text="{Binding Category}" FontSize="10" Opacity="0.5"
+                                                                       VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </CheckBox>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </DockPanel>
+                            </Flyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <TextBox Width="220" Watermark="Filter rows (name / path / type)" ui:SearchBox.IsClearable="True"
+                             Text="{Binding SearchText, Mode=TwoWay}" />
+                    <TextBlock Classes="toolbar-label" FontSize="11"
+                               Text="行を複数選択すると右の詳細パネルで一括編集 / 名前ダブルクリックでエディタを開く" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- 下段ステータス。 -->
+        <Border DockPanel.Dock="Bottom" Height="26" Background="#1E2225"
+                BorderBrush="#0F1113" BorderThickness="0,1,0,0">
+            <DockPanel Margin="8,0">
+                <ProgressBar DockPanel.Dock="Right" Width="120" IsIndeterminate="True"
+                             IsVisible="{Binding IsLoading}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Status}" Foreground="#B0B7BE" FontSize="11"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+
+        <!-- 表(可変)| 仕切り | 詳細パネル(px・可変)。 -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="320" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="360" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+            <TreeDataGrid x:Name="Grid" Grid.Column="0" Source="{Binding Source}"
+                          CanUserResizeColumns="True" CanUserSortColumns="True" />
+            <GridSplitter Grid.Column="1" Width="5" Background="#0F1113"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+            <Border Grid.Column="2" BorderThickness="1,0,0,0" BorderBrush="#404040">
+                <dpv:DetailPanel DataContext="{Binding Details}" />
+            </Border>
+        </Grid>
+    </DockPanel>
+</UserControl>

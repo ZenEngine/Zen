@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:zui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             xmlns:views="clr-namespace:ZenEditor.App.Views"
+             x:Class="ZenEditor.App.Views.SceneViewportPaneView"
+             x:DataType="vm:SceneViewportPaneViewModel">
+    <DockPanel>
+        <!-- ペイン専用ツールバー(per-view 設定。真実はエディタ側 → 宣言的全量をランタイムへ)。 -->
+        <Border DockPanel.Dock="Top" Background="#1E2225" BorderBrush="#0F1113"
+                BorderThickness="0,0,0,1" Padding="6,3">
+            <DockPanel>
+                <!-- このビューを最大化/2x2 へ戻す(右端。レイアウトの真実は ViewportService)。 -->
+                <Button DockPanel.Dock="Right" Classes="shelf"
+                        Content="{Binding MaximizeGlyph}" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets"
+                        Command="{Binding ToggleMaximizeCommand}" VerticalAlignment="Center"
+                        ToolTip.Tip="このビューを最大化 / 2x2 へ戻す" />
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <views:ViewModeDropDown DataContext="{Binding ViewModeMenu}" VerticalAlignment="Center" />
+                    <TextBlock Text="視点" VerticalAlignment="Center" Foreground="#9AA1A7" FontSize="11" />
+                    <ComboBox ItemsSource="{Binding AxisViews}"
+                              SelectedIndex="{Binding SelectedAxisViewIndex}"
+                              MinWidth="100" FontSize="11"
+                              VerticalAlignment="Center" VerticalContentAlignment="Center"
+                              ToolTip.Tip="Perspective=自由カメラ / Top・Front 等=軸固定の正射影(回転不可・パン+ホイールズーム)" />
+                    <ToggleButton Classes="shelf wide" IsChecked="{Binding IsGridVisible}" Content="グリッド"
+                                  VerticalAlignment="Center" ToolTip.Tip="床グリッド表示" />
+                    <ToggleButton Classes="shelf wide" IsChecked="{Binding IsEditorIconsVisible}" Content="アイコン"
+                                  VerticalAlignment="Center" ToolTip.Tip="ライト/プローブ等のエディタアイコン表示" />
+                    <!-- 描画機能のショーフラグ(ポストプロセス/ライティング機能)。**このペインだけ**に効く。
+                         中身は右クリックメニューと同じ共通メニュー(カテゴリ見出し・チェックは押しても閉じない)。 -->
+                    <DropDownButton x:Name="ShowFlagsButton" Classes="shelf" VerticalAlignment="Center" Click="OnShowFlagsClick"
+                            ToolTip.Tip="表示フラグ(Bloom・被写界深度・SSR 等の ON/OFF)。このペインのみ。PIE 中は効かない">
+                        <TextBlock Text="&#xE7B3;" FontFamily="Segoe Fluent Icons,Segoe MDL2 Assets" VerticalAlignment="Center" />
+                    </DropDownButton>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Panel Background="#15181A">
+            <zui:ExternalHwndHost x:Name="Host" />
+        </Panel>
+    </DockPanel>
+</UserControl>

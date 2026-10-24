@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    画像デコードの独立モジュール。依存ゼロ・リフレクションゼロ・Span ベースで、
+    エディタ(JIT)からも Native AOT な cooker exe からも同じコードで使える。
+    IsAotCompatible=true で trim/AOT アナライザを有効化し、AOT 非互換コードをビルド時に弾く。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+</Project>

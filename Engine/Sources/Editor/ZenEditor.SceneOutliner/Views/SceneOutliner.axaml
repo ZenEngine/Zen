@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.SceneOutliner.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.SceneOutliner.Views.SceneOutliner">
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="4,3">
+            <!-- 新しいフォルダ(右クリック「New Folder」と同じ。選択中のルートエンティティを中へ移す)。 -->
+            <Button DockPanel.Dock="Right" Margin="4,0,0,0" Padding="5,3"
+                    ToolTip.Tip="New Folder"
+                    Command="{Binding CreateFolderCommand}"
+                    IsEnabled="{Binding CanCreateFolder}">
+                <Path Width="15" Height="12" Stretch="Uniform" Fill="#D8B45A"
+                      Data="M0,1 L0,11 L14,11 L14,2.5 L6.5,2.5 L5,1 Z M9,4.5 L9,6 L7.5,6 L7.5,7 L9,7 L9,8.5 L10,8.5 L10,7 L11.5,7 L11.5,6 L10,6 L10,4.5 Z" />
+            </Button>
+            <TextBox Classes="search" Watermark="Search" Text="{Binding SearchText}" />
+        </DockPanel>
+        <Panel>
+            <TreeDataGrid x:Name="Tree"
+                          Source="{Binding Source}"
+                          ShowColumnHeaders="True"
+                          AutoDragDropRows="True"
+                          RowDragStarted="OnRowDragStarted"
+                          RowDragOver="OnRowDragOver"
+                          RowDrop="OnRowDrop"
+                          ui:InputScope.Name="Outliner"
+                          ui:MenuExtensions.ContextMenuId="Outliner.ContextMenu" />
+            <TextBlock Text="(No scene loaded)"
+                       Foreground="#80808080"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       IsHitTestVisible="False"
+                       IsVisible="{Binding IsEmpty}" />
+        </Panel>
+    </DockPanel>
+</UserControl>

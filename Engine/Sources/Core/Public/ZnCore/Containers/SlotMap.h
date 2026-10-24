@@ -5,12 +5,25 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <stdint.h>
+#include <utility>
 #include <vector>
 
 #include <inttypes.h>
 #define PRIslotkey PRIu64
+
+// ページ確保をプロセス共有アロケータ(zen::Memory=ZnCore 単一実体)へ配線する。既定の _mm_malloc/_mm_free は
+// モジュールごとの静的 CRT ヒープに落ちるため、確保モジュールと破棄モジュールが違うと debug heap assert
+// (release では他モジュールヒープの解放=破損)になる ── 例: DLL 内で CreateEntity した World(slot_map)を
+// EXE 側が破棄する形。operator new/delete の override(ZEN_IMPLEMENT_MODULE_MEMORY_OVERRIDES)は
+// malloc 系を素通しするので、ここは明示配線が必要。
+#if !defined(SLOT_MAP_ALLOC) && !defined(SLOT_MAP_FREE)
+#include <ZnCore/Memory/Memory.h>
+#define SLOT_MAP_ALLOC(sizeInBytes, alignment) ::zen::Memory::Allocate(sizeInBytes, alignment)
+#define SLOT_MAP_FREE(ptr) ::zen::Memory::Deallocate(ptr)
+#endif
 
 // You could override memory allocator by defining SLOT_MAP_ALLOC/SLOT_MAP_FREE macroses
 #if !defined(SLOT_MAP_ALLOC) || !defined(SLOT_MAP_FREE)
@@ -42,7 +55,7 @@ namespace stl
 {
 // STL compatible allocator
 // Note: some platforms (macOS) does not support alignments smaller than `alignof(void*)`
-template <class T, size_t Alignment = std::max(alignof(T), alignof(void*))> struct Allocator
+template <class T, size_t Alignment = (std::max)(alignof(T), alignof(void*))> struct Allocator
 {
   public:
     using value_type = T;
@@ -71,7 +84,7 @@ template <class T, size_t Alignment = std::max(alignof(T), alignof(void*))> stru
     pointer allocate(size_type n, [[maybe_unused]] const void* hint = 0)
     {
         size_t alignment = Alignment;
-        n = std::max(n, alignment);
+        n = (std::max)(n, alignment);
         pointer p = reinterpret_cast<pointer>(SLOT_MAP_ALLOC((sizeof(value_type) * n), alignment));
         SLOT_MAP_ASSERT(p);
         return p;
@@ -79,7 +92,7 @@ template <class T, size_t Alignment = std::max(alignof(T), alignof(void*))> stru
 
     void deallocate(pointer p, size_type /* n */) { SLOT_MAP_FREE(p); }
 
-    size_type max_size() const noexcept { return std::numeric_limits<size_type>::max() / sizeof(value_type); }
+    size_type max_size() const noexcept { return (std::numeric_limits<size_type>::max)() / sizeof(value_type); }
 
     template <class U, class... Args> void construct(U* p, Args&&... args)
     {
@@ -470,10 +483,10 @@ template <typename T, typename TKeyType = slot_map_key64<T>, size_t PAGESIZE = 4
             size_type metaSize = static_cast<size_type>(sizeof(Meta)) * kPageSize;
             size_type dataSize = static_cast<size_type>(sizeof(ValueStorage)) * kPageSize;
             size_type alignedDataSize = align(dataSize, static_cast<size_type>(alignof(Meta)));
-            size_type alignment = std::max(static_cast<size_type>(alignof(Meta)), static_cast<size_type>(alignof(T)));
+            size_type alignment = (std::max)(static_cast<size_type>(alignof(Meta)), static_cast<size_type>(alignof(T)));
             // some platforms (macOS) does not support alignments smaller than `alignof(void*)`
             // and 16 bytes seem like a nice compromise
-            alignment = std::max(alignment, 16u);
+            alignment = (std::max)(alignment, 16u);
             size_type numBytes = alignedDataSize + metaSize;
 
             /*
@@ -979,7 +992,7 @@ template <typename T, typename TKeyType = slot_map_key64<T>, size_t PAGESIZE = 4
 
         // allocate new item
         index_t index = appendElement();
-        maxValidIndex = std::max(maxValidIndex, index);
+        maxValidIndex = (std::max)(maxValidIndex, index);
 
         PageAddr addr = getAddrFromIndex(index);
         const Meta& m = getMetaByAddr(addr);

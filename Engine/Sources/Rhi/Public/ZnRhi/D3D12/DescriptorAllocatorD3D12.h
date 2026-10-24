@@ -58,13 +58,25 @@ namespace zen::rhi
 
 		bool Init(ID3D12Device* device);
 
-		/** bindlessインデックスを割り当てる。対応するCPUハンドルにディスクリプタを書き込んで使う。 */
+		/** bindlessインデックスを割り当てる。対応するCPUハンドルにディスクリプタを書き込んで使う。満杯はアサート(HasFreeSlot で事前判定できる)。 */
 		[[nodiscard]] uint32_t AllocateIndex();
 		void FreeIndex(uint32_t index);
+
+		/** 先頭 count 個を AllocateIndex の対象から外す(既知の固定番号用。Init 直後・割り当て前に 1 回だけ呼ぶ)。 */
+		void ReserveLeadingIndices(uint32_t count);
+
+		/** 次の AllocateIndex が成功するか(容量の小さいサンプラヒープで、満杯を無効ハンドルとして返すための事前判定)。 */
+		[[nodiscard]] bool HasFreeSlot() const noexcept { return !_freeIndices.empty() || _nextUnusedIndex < _capacity; }
 
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE GetCpuHandle(uint32_t index) const
 		{
 			return D3D12_CPU_DESCRIPTOR_HANDLE{ _cpuBase.ptr + static_cast<uint64_t>(index) * _descriptorSizeInBytes };
+		}
+
+		/** GPU ハンドル(ClearUnorderedAccessView* のようにシェーダ可視ヒープ側のハンドルを要求する API 用)。 */
+		[[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE GetGpuHandle(uint32_t index) const
+		{
+			return D3D12_GPU_DESCRIPTOR_HANDLE{ _heap->GetGPUDescriptorHandleForHeapStart().ptr + static_cast<uint64_t>(index) * _descriptorSizeInBytes };
 		}
 
 		[[nodiscard]] ID3D12DescriptorHeap* GetHeap() const noexcept { return _heap.Get(); }

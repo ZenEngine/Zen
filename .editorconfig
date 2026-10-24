@@ -4,3 +4,8 @@ root = true
 charset = utf-8
 end_of_line = lf
 
+[*.cs]
+# 不要な using ディレクティブを検出。suggestion なので通常ビルド(App/Core は warnings-as-errors)は
+# 割れない。まとめて削除するとき: dotnet format <proj> --diagnostics IDE0005 --severity info
+dotnet_diagnostic.IDE0005.severity = suggestion
+

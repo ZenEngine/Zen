@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zen エディタ用の数学ライブラリ。C++ 側 ZnCore/Math の C# ミラー。
+    依存なし(純 C#)。Vector/Color/Matrix は「単一成分の直接更新」を可能にするため
+    あえて参照型(class)で実装する。値比較(Equals/==)と Clone を備える。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

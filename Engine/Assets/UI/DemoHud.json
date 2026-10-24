@@ -1,0 +1,727 @@
+{
+  "type": "UiOverlay",
+  "properties": {
+    "_semanticRole": 0,
+    "_semanticName": "",
+    "_layoutParams": {
+      "margin": {
+        "left": 0.0,
+        "top": 0.0,
+        "right": 0.0,
+        "bottom": 0.0
+      },
+      "anchors": {
+        "min": {
+          "_x": 0.0,
+          "_y": 0.0
+        },
+        "max": {
+          "_x": 0.0,
+          "_y": 0.0
+        }
+      },
+      "anchorOffset": {
+        "_x": 0.0,
+        "_y": 0.0
+      },
+      "crossAlignment": 0,
+      "flexGrow": 0.0
+    },
+    "_preferredSize": {
+      "_x": 0.0,
+      "_y": 0.0
+    },
+    "_visibility": 1,
+    "_enabled": true,
+    "_focusable": false,
+    "_renderPivot": {
+      "_x": 0.5,
+      "_y": 0.5
+    }
+  },
+  "children": [
+    {
+      "type": "UiStackPanel",
+      "properties": {
+        "_semanticRole": 0,
+        "_semanticName": "",
+        "_layoutParams": {
+          "margin": {
+            "left": 24.0,
+            "top": 24.0,
+            "right": 24.0,
+            "bottom": 24.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "max": {
+              "_x": 0.0,
+              "_y": 0.0
+            }
+          },
+          "anchorOffset": {
+            "_x": 0.0,
+            "_y": 0.0
+          },
+          "crossAlignment": 0,
+          "flexGrow": 0.0
+        },
+        "_preferredSize": {
+          "_x": 0.0,
+          "_y": 0.0
+        },
+        "_visibility": 1,
+        "_enabled": true,
+        "_focusable": false,
+        "_renderPivot": {
+          "_x": 0.5,
+          "_y": 0.5
+        },
+        "_direction": 0,
+        "_spacing": 8.0
+      },
+      "children": [
+        {
+          "type": "UiTextBlock",
+          "properties": {
+            "_semanticRole": 2,
+            "_semanticName": "",
+            "_layoutParams": {
+              "margin": {
+                "left": 0.0,
+                "top": 0.0,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "anchors": {
+                "min": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                },
+                "max": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                }
+              },
+              "anchorOffset": {
+                "_x": 0.0,
+                "_y": 0.0
+              },
+              "crossAlignment": 0,
+              "flexGrow": 0.0
+            },
+            "_preferredSize": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "_visibility": 1,
+            "_enabled": true,
+            "_focusable": false,
+            "_renderPivot": {
+              "_x": 0.5,
+              "_y": 0.5
+            },
+            "_text": "HP 100",
+            "_font": {
+              "size": 28.0
+            },
+            "_color": {
+              "_r": 1.0,
+              "_g": 1.0,
+              "_b": 1.0,
+              "_a": 1.0
+            }
+          }
+        },
+        {
+          "type": "UiProgressBar",
+          "properties": {
+            "_semanticRole": 7,
+            "_semanticName": "",
+            "_layoutParams": {
+              "margin": {
+                "left": 0.0,
+                "top": 0.0,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "anchors": {
+                "min": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                },
+                "max": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                }
+              },
+              "anchorOffset": {
+                "_x": 0.0,
+                "_y": 0.0
+              },
+              "crossAlignment": 0,
+              "flexGrow": 0.0
+            },
+            "_preferredSize": {
+              "_x": 320.0,
+              "_y": 18.0
+            },
+            "_visibility": 0,
+            "_enabled": true,
+            "_focusable": false,
+            "_renderPivot": {
+              "_x": 0.5,
+              "_y": 0.5
+            },
+            "_fillColor": {
+              "_r": 0.692071100622968,
+              "_g": 0.03310476749944876,
+              "_b": 0.03310476749944876,
+              "_a": 1.0
+            },
+            "_backgroundColor": {
+              "_r": 0.007194409062378824,
+              "_g": 0.007194409062378824,
+              "_b": 0.010022825806123346,
+              "_a": 0.8999999761581421
+            },
+            "_cornerRadius": 6.0
+          }
+        },
+        {
+          "type": "UiStackPanel",
+          "properties": {
+            "_semanticRole": 0,
+            "_semanticName": "",
+            "_layoutParams": {
+              "margin": {
+                "left": 0.0,
+                "top": 0.0,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "anchors": {
+                "min": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                },
+                "max": {
+                  "_x": 0.0,
+                  "_y": 0.0
+                }
+              },
+              "anchorOffset": {
+                "_x": 0.0,
+                "_y": 0.0
+              },
+              "crossAlignment": 0,
+              "flexGrow": 0.0
+            },
+            "_preferredSize": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "_visibility": 1,
+            "_enabled": true,
+            "_focusable": false,
+            "_renderPivot": {
+              "_x": 0.5,
+              "_y": 0.5
+            },
+            "_direction": 1,
+            "_spacing": 8.0
+          },
+          "children": [
+            {
+              "type": "UiButton",
+              "properties": {
+                "_semanticRole": 4,
+                "_semanticName": "",
+                "_layoutParams": {
+                  "margin": {
+                    "left": 0.0,
+                    "top": 0.0,
+                    "right": 0.0,
+                    "bottom": 0.0
+                  },
+                  "anchors": {
+                    "min": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    },
+                    "max": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    }
+                  },
+                  "anchorOffset": {
+                    "_x": 0.0,
+                    "_y": 0.0
+                  },
+                  "crossAlignment": 0,
+                  "flexGrow": 0.0
+                },
+                "_preferredSize": {
+                  "_x": 130.0,
+                  "_y": 36.0
+                },
+                "_visibility": 0,
+                "_enabled": true,
+                "_focusable": true,
+                "_renderPivot": {
+                  "_x": 0.5,
+                  "_y": 0.5
+                },
+                "_normalColor": {
+                  "_r": 0.03310476749944876,
+                  "_g": 0.03968190906568652,
+                  "_b": 0.05925352581183165,
+                  "_a": 0.8999999761581421
+                },
+                "_hoveredColor": {
+                  "_r": 0.07323896178089384,
+                  "_g": 0.0946296286508036,
+                  "_b": 0.1473189894838384,
+                  "_a": 0.949999988079071
+                },
+                "_pressedColor": {
+                  "_r": 0.01738910249605443,
+                  "_g": 0.01960664988441072,
+                  "_b": 0.0272117829391311,
+                  "_a": 1.0
+                },
+                "_disabledColor": {
+                  "_r": 0.021980946202380315,
+                  "_g": 0.02451501417111153,
+                  "_b": 0.030074103444201892,
+                  "_a": 0.550000011920929
+                },
+                "_focusBorderColor": {
+                  "_r": 1.0,
+                  "_g": 1.0,
+                  "_b": 1.0,
+                  "_a": 0.800000011920929
+                },
+                "_shadow": {
+                  "size": 0.0,
+                  "offset": {
+                    "_x": 0.0,
+                    "_y": 0.0
+                  },
+                  "color": {
+                    "_r": 0.0,
+                    "_g": 0.0,
+                    "_b": 0.0,
+                    "_a": 0.5
+                  }
+                },
+                "_cornerRadius": 6.0,
+                "_hoverScale": 1.0,
+                "_pressedScale": 1.0
+              },
+              "children": [
+                {
+                  "type": "UiTextBlock",
+                  "properties": {
+                    "_semanticRole": 2,
+                    "_semanticName": "",
+                    "_layoutParams": {
+                      "margin": {
+                        "left": 0.0,
+                        "top": 0.0,
+                        "right": 0.0,
+                        "bottom": 0.0
+                      },
+                      "crossAlignment": 0,
+                      "flexGrow": 0.0,
+                      "horizontalAlignment": 1,
+                      "verticalAlignment": 1
+                    },
+                    "_preferredSize": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    },
+                    "_visibility": 1,
+                    "_enabled": true,
+                    "_focusable": false,
+                    "_renderPivot": {
+                      "_x": 0.5,
+                      "_y": 0.5
+                    },
+                    "_text": "ダメージ",
+                    "_font": {
+                      "size": 18.0
+                    },
+                    "_color": {
+                      "_r": 1.0,
+                      "_g": 1.0,
+                      "_b": 1.0,
+                      "_a": 1.0
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "UiButton",
+              "properties": {
+                "_semanticRole": 4,
+                "_semanticName": "",
+                "_layoutParams": {
+                  "margin": {
+                    "left": 0.0,
+                    "top": 0.0,
+                    "right": 0.0,
+                    "bottom": 0.0
+                  },
+                  "anchors": {
+                    "min": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    },
+                    "max": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    }
+                  },
+                  "anchorOffset": {
+                    "_x": 0.0,
+                    "_y": 0.0
+                  },
+                  "crossAlignment": 0,
+                  "flexGrow": 0.0
+                },
+                "_preferredSize": {
+                  "_x": 130.0,
+                  "_y": 36.0
+                },
+                "_visibility": 0,
+                "_enabled": true,
+                "_focusable": true,
+                "_renderPivot": {
+                  "_x": 0.5,
+                  "_y": 0.5
+                },
+                "_normalColor": {
+                  "_r": 0.03310476749944876,
+                  "_g": 0.03968190906568652,
+                  "_b": 0.05925352581183165,
+                  "_a": 0.8999999761581421
+                },
+                "_hoveredColor": {
+                  "_r": 0.07323896178089384,
+                  "_g": 0.0946296286508036,
+                  "_b": 0.1473189894838384,
+                  "_a": 0.949999988079071
+                },
+                "_pressedColor": {
+                  "_r": 0.01738910249605443,
+                  "_g": 0.01960664988441072,
+                  "_b": 0.0272117829391311,
+                  "_a": 1.0
+                },
+                "_disabledColor": {
+                  "_r": 0.021980946202380315,
+                  "_g": 0.02451501417111153,
+                  "_b": 0.030074103444201892,
+                  "_a": 0.550000011920929
+                },
+                "_focusBorderColor": {
+                  "_r": 1.0,
+                  "_g": 1.0,
+                  "_b": 1.0,
+                  "_a": 0.800000011920929
+                },
+                "_shadow": {
+                  "size": 0.0,
+                  "offset": {
+                    "_x": 0.0,
+                    "_y": 0.0
+                  },
+                  "color": {
+                    "_r": 0.0,
+                    "_g": 0.0,
+                    "_b": 0.0,
+                    "_a": 0.5
+                  }
+                },
+                "_cornerRadius": 6.0,
+                "_hoverScale": 1.0,
+                "_pressedScale": 1.0
+              },
+              "children": [
+                {
+                  "type": "UiTextBlock",
+                  "properties": {
+                    "_semanticRole": 2,
+                    "_semanticName": "",
+                    "_layoutParams": {
+                      "margin": {
+                        "left": 0.0,
+                        "top": 0.0,
+                        "right": 0.0,
+                        "bottom": 0.0
+                      },
+                      "crossAlignment": 0,
+                      "flexGrow": 0.0,
+                      "horizontalAlignment": 1,
+                      "verticalAlignment": 1
+                    },
+                    "_preferredSize": {
+                      "_x": 0.0,
+                      "_y": 0.0
+                    },
+                    "_visibility": 1,
+                    "_enabled": true,
+                    "_focusable": false,
+                    "_renderPivot": {
+                      "_x": 0.5,
+                      "_y": 0.5
+                    },
+                    "_text": "回復",
+                    "_font": {
+                      "size": 18.0
+                    },
+                    "_color": {
+                      "_r": 1.0,
+                      "_g": 1.0,
+                      "_b": 1.0,
+                      "_a": 1.0
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "UiTextBlock",
+      "properties": {
+        "_semanticRole": 2,
+        "_semanticName": "",
+        "_layoutParams": {
+          "margin": {
+            "left": 24.0,
+            "top": 24.0,
+            "right": 24.0,
+            "bottom": 24.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 1.0,
+              "_y": 1.0
+            },
+            "max": {
+              "_x": 1.0,
+              "_y": 1.0
+            }
+          },
+          "anchorOffset": {
+            "_x": 0.0,
+            "_y": 0.0
+          },
+          "crossAlignment": 0,
+          "flexGrow": 0.0
+        },
+        "_preferredSize": {
+          "_x": 0.0,
+          "_y": 0.0
+        },
+        "_visibility": 1,
+        "_enabled": true,
+        "_focusable": false,
+        "_renderPivot": {
+          "_x": 0.5,
+          "_y": 0.5
+        },
+        "_text": "12 / 48",
+        "_font": {
+          "size": 22.0
+        },
+        "_color": {
+          "_r": 1.0,
+          "_g": 1.0,
+          "_b": 1.0,
+          "_a": 1.0
+        }
+      }
+    },
+    {
+      "type": "UiButton",
+      "properties": {
+        "_semanticRole": 4,
+        "_semanticName": "",
+        "_layoutParams": {
+          "margin": {
+            "left": 24.0,
+            "top": 24.0,
+            "right": 24.0,
+            "bottom": 24.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 1.0,
+              "_y": 0.0
+            },
+            "max": {
+              "_x": 1.0,
+              "_y": 0.0
+            }
+          },
+          "anchorOffset": {
+            "_x": 0.0,
+            "_y": 0.0
+          },
+          "crossAlignment": 0,
+          "flexGrow": 0.0
+        },
+        "_preferredSize": {
+          "_x": 130.0,
+          "_y": 36.0
+        },
+        "_visibility": 0,
+        "_enabled": true,
+        "_focusable": true,
+        "_renderPivot": {
+          "_x": 0.5,
+          "_y": 0.5
+        },
+        "_normalColor": {
+          "_r": 0.03310476749944876,
+          "_g": 0.03968190906568652,
+          "_b": 0.05925352581183165,
+          "_a": 0.8999999761581421
+        },
+        "_hoveredColor": {
+          "_r": 0.07323896178089384,
+          "_g": 0.0946296286508036,
+          "_b": 0.1473189894838384,
+          "_a": 0.949999988079071
+        },
+        "_pressedColor": {
+          "_r": 0.01738910249605443,
+          "_g": 0.01960664988441072,
+          "_b": 0.0272117829391311,
+          "_a": 1.0
+        },
+        "_disabledColor": {
+          "_r": 0.021980946202380315,
+          "_g": 0.02451501417111153,
+          "_b": 0.030074103444201892,
+          "_a": 0.550000011920929
+        },
+        "_focusBorderColor": {
+          "_r": 1.0,
+          "_g": 1.0,
+          "_b": 1.0,
+          "_a": 0.800000011920929
+        },
+        "_shadow": {
+          "size": 0.0,
+          "offset": {
+            "_x": 0.0,
+            "_y": 0.0
+          },
+          "color": {
+            "_r": 0.0,
+            "_g": 0.0,
+            "_b": 0.0,
+            "_a": 0.5
+          }
+        },
+        "_cornerRadius": 6.0,
+        "_hoverScale": 1.0,
+        "_pressedScale": 1.0
+      },
+      "children": [
+        {
+          "type": "UiTextBlock",
+          "properties": {
+            "_semanticRole": 2,
+            "_semanticName": "",
+            "_layoutParams": {
+              "margin": {
+                "left": 0.0,
+                "top": 0.0,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "crossAlignment": 0,
+              "flexGrow": 0.0,
+              "horizontalAlignment": 1,
+              "verticalAlignment": 1
+            },
+            "_preferredSize": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "_visibility": 1,
+            "_enabled": true,
+            "_focusable": false,
+            "_renderPivot": {
+              "_x": 0.5,
+              "_y": 0.5
+            },
+            "_text": "ポーズ",
+            "_font": {
+              "size": 18.0
+            },
+            "_color": {
+              "_r": 1.0,
+              "_g": 1.0,
+              "_b": 1.0,
+              "_a": 1.0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "UiShow",
+      "properties": {
+        "_semanticRole": 0,
+        "_semanticName": "",
+        "_layoutParams": {
+          "margin": {
+            "left": 0.0,
+            "top": 0.0,
+            "right": 0.0,
+            "bottom": 0.0
+          },
+          "anchors": {
+            "min": {
+              "_x": 0.0,
+              "_y": 0.0
+            },
+            "max": {
+              "_x": 1.0,
+              "_y": 1.0
+            }
+          },
+          "anchorOffset": {
+            "_x": 0.0,
+            "_y": 0.0
+          },
+          "crossAlignment": 0,
+          "flexGrow": 0.0
+        },
+        "_preferredSize": {
+          "_x": 0.0,
+          "_y": 0.0
+        },
+        "_visibility": 1,
+        "_enabled": true,
+        "_focusable": false,
+        "_renderPivot": {
+          "_x": 0.5,
+          "_y": 0.5
+        }
+      }
+    }
+  ]
+}

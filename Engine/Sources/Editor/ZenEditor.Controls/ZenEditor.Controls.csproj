@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zen 非依存の汎用 Avalonia ウィジェット集(依存 = Avalonia のみ)。コマンド/メニュー/入力の
+    フレームワーク統合(= ZenEditor.UI)や Zen の型(Core/Mathematics/AssetTools)には依存しない —
+    そのまま他の Avalonia アプリでも使える単位。
+    ColorPicker/(ColorView / ColorPickerButton / HsvWheel / ColorGradientSlider / ColorSwatch / ColorMath / RgbaF
+      / ColorGradient = 多ストップ・ランプの編集モデル・ColorGradientRamp = 帯+つまみ・ColorGradientEditor = 複合編集子)
+    / SpinBox / EditableLabel / HighlightTextBlock / InlineEditTextBox
+    / Timeline/(TimeViewport = 時間軸の可視範囲状態・TimeRuler = 目盛り帯・TimeViewportInput = 共通ズーム/パン)
+    / Curves/(ICurveModel = カーブ編集 UI が見る契約・FloatCurve = 編集モデル・CookedFloatCurve = フラット表現・CurveSet = チャンネル束
+      ・ValueAxis = 値軸状態・CurveEditorState = 選択/ジェスチャ(UI 非依存)・CurveEditorView = 自前描画 + 入力配線)等。
+    / Tracks/(TrackRow = 行ツリー・ITrackKeyChannel/ITrackSectionChannel = キー列/区間列の契約(EventKeyChannel/SectionChannel/CurveKeyChannel)
+      ・TrackAreaState = 選択/ジェスチャ(UI 非依存)・TrackAreaView = ドープシート描画 + 入力・TrackHeaderView = 行見出し列)
+    / Timeline/TransportBar = 再生操作の帯(時計はホスト)。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <!-- ColorPicker の HSV ホイールを WriteableBitmap でピクセル生成するため。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+  </ItemGroup>
+
+  <!-- ColorView の編集用派生値(R/Hex/Hue…)は internal。UI テストが直接叩くため可視化する。 -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
+  </ItemGroup>
+
+</Project>

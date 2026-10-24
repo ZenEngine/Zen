@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ゲームプレイ用の状態機械(Docs/Design/StateMachine.md)。ZenManaged とは別のエンジンの管理モジュール:
+       使うゲームだけが参照する(Private=false)。ランタイムではエンジン常駐(ScriptHost の目録 EngineManagedModules)で、
+       ゲームの collectible ALC には入らない。依存は Zen.StateMachine → ZenManaged の一方向。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>LatestMinor</RollForward>
+    <AssemblyName>Zen.StateMachine</AssemblyName>
+    <RootNamespace>Zen.StateMachine</RootNamespace>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>portable</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenManaged\ZenManaged.csproj" Private="false" />
+  </ItemGroup>
+
+</Project>

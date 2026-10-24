@@ -1,0 +1,136 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.SequenceEditor.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:at="clr-namespace:ZenEditor.AssetTools.Controls;assembly=ZenEditor.AssetTools"
+             xmlns:c="clr-namespace:ZenEditor.Controls;assembly=ZenEditor.Controls"
+             xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline;assembly=ZenEditor.Controls"
+             xmlns:tk="clr-namespace:ZenEditor.Controls.Tracks;assembly=ZenEditor.Controls"
+             xmlns:cv="clr-namespace:ZenEditor.Controls.Curves;assembly=ZenEditor.Controls"
+             x:Class="ZenEditor.SequenceEditor.Views.SequenceEditorView"
+             x:DataType="vm:SequenceEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
+
+  <UserControl.Styles>
+    <!-- ツールバーのアイコンボタン(Segoe Fluent)。文字ボタンを並べない。 -->
+    <Style Selector="Button.tool, ToggleButton.tool">
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tool.wide, DropDownButton.tool.wide">
+      <Setter Property="Width" Value="NaN" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="FontFamily" Value="{x:Static FontFamily.Default}" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TextBlock.timecode">
+      <Setter Property="FontFamily" Value="Consolas,Cascadia Mono,monospace" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+
+    <!-- シェルフ: アセットエディタ共通(Save + ● + Browse)。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding RateText}" Opacity="0.6" VerticalAlignment="Center" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <!-- ツールバー: 再生 | 現在時刻 | + Track / 削除 / カーブ | 選択区間の付随情報 | 長さ。 -->
+    <DockPanel Grid.Row="1" Margin="8,4" LastChildFill="False">
+      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <tl:TransportBar x:Name="Transport"
+                         Playhead="{Binding Playhead, Mode=TwoWay}"
+                         IsPlaying="{Binding IsPlaying, Mode=TwoWay}"
+                         IsLooping="{Binding IsLooping, Mode=TwoWay}"
+                         RangeStart="{Binding PlaybackStartTicks}"
+                         RangeEnd="{Binding PlaybackEndTicks}" />
+        <TextBlock Classes="timecode" Text="{Binding CurrentTimeText}" Margin="6,0,10,0" />
+        <DropDownButton x:Name="AddTrackButton" Classes="tool wide" Content="+ Track" Height="24" MinHeight="0"
+                        ToolTip.Tip="Add binding / track">
+          <DropDownButton.Flyout>
+            <MenuFlyout>
+              <MenuItem Header="Binding from Selected Entities" Command="{Binding AddBindingFromSelectionCommand}" />
+              <MenuItem Header="Sequence Events Track" Command="{Binding AddSequenceEventsCommand}" />
+            </MenuFlyout>
+          </DropDownButton.Flyout>
+        </DropDownButton>
+        <at:AssetPickerButton x:Name="SpawnablePicker" MinWidth="0" Width="110" Height="24" ShowValueThumbnail="False"
+                              ToolTip.Tip="Add a Prefab as a spawnable binding" />
+        <Button Classes="tool" Content="&#xE74D;" Command="{Binding RemoveSelectedRowsCommand}" ToolTip.Tip="Remove selected rows" />
+        <ToggleButton Classes="tool" Content="&#xE9D9;" IsChecked="{Binding CurvesPinned, Mode=TwoWay}" ToolTip.Tip="Keep the curve editor open" />
+        <ToggleButton Classes="tool" Content="&#xE7A9;" IsChecked="{Binding IsSnapEnabled, Mode=TwoWay}" ToolTip.Tip="Snap to frames" />
+        <ToggleButton Classes="tool" Content="&#xE7C8;" IsChecked="{Binding AutoKey, Mode=TwoWay}" ToolTip.Tip="Auto key: level edits write keys at the playhead" />
+        <Button Classes="tool" Content="&#xE7BA;" Command="{Binding ToggleMarkCommand}" ToolTip.Tip="Toggle mark at playhead" />
+        <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasSelectedAnimSection}" Margin="12,0,0,0">
+          <TextBlock Text="Clip" Opacity="0.6" VerticalAlignment="Center" />
+          <at:AssetPickerButton x:Name="ClipPicker" Width="180" Height="24" SelectedId="{Binding SelectedClip, Mode=TwoWay}" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasSelectedCameraCut}" Margin="12,0,0,0">
+          <TextBlock Text="Camera" Opacity="0.6" VerticalAlignment="Center" />
+          <ComboBox Width="160" Height="24" ItemsSource="{Binding Bindings}" SelectedItem="{Binding SelectedCutCamera, Mode=TwoWay}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding Name}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </StackPanel>
+      </StackPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <TextBlock Text="Length" Opacity="0.6" VerticalAlignment="Center" />
+        <c:NumericBox Width="72" IsInteger="True" Step="1" Increment="0.25" Minimum="1"
+                      Value="{Binding DurationTicks, Mode=TwoWay}" ToolTip.Tip="Sequence length (frames)" />
+      </StackPanel>
+    </DockPanel>
+
+    <!-- 見出し列(名前 + 値欄 + ホバーアイコンを 1 本のツリーに) | ルーラ + ドープシート。 -->
+    <Grid Grid.Row="2" ColumnDefinitions="380,1,*" RowDefinitions="24,*">
+      <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+      <tl:TimeRuler x:Name="Ruler" Grid.Row="0" Grid.Column="2"
+                    Viewport="{Binding Document.Time}" Playhead="{Binding Playhead, Mode=TwoWay}"
+                    MarkedTicks="{Binding MarkedTicks}" />
+      <tk:TrackHeaderView x:Name="Header" Grid.Row="1" Grid.Column="0" NameColumnWidth="190"
+                          State="{Binding Document.Tracks}" ValueSource="{Binding Document}" Playhead="{Binding Playhead, Mode=TwoWay}" />
+      <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Background="{DynamicResource ZenControlsBorderBrush}" />
+      <tk:TrackAreaView x:Name="Area" Grid.Row="1" Grid.Column="2"
+                        State="{Binding Document.Tracks}" Playhead="{Binding Playhead, Mode=TwoWay}" />
+    </Grid>
+
+    <GridSplitter Grid.Row="3" Height="4" HorizontalAlignment="Stretch" Background="{DynamicResource ZenControlsBorderBrush}"
+                  IsVisible="{Binding IsCurvePaneVisible}" />
+
+    <!-- カーブエディタ: カーブ行にフォーカスがある間(またはピン留め)だけ出す。共有 TimeViewport は同幅前提なので列幅を揃える。 -->
+    <Grid Grid.Row="4" ColumnDefinitions="380,1,*" RowDefinitions="Auto,220" IsVisible="{Binding IsCurvePaneVisible}">
+      <WrapPanel Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" Margin="8,2" Orientation="Horizontal">
+        <cv:CurveKeyInspector State="{Binding Document.Curves}" Margin="0,0,16,2" />
+        <cv:CurveEditorToolbar x:Name="CurveToolbar" State="{Binding Document.Curves}" Margin="0,0,0,2" />
+      </WrapPanel>
+      <Border Grid.Row="1" Grid.Column="0" Background="{DynamicResource ZenControlsFieldBackgroundBrush}">
+        <TextBlock Text="Curves" Opacity="0.6" Margin="8,6" VerticalAlignment="Top" />
+      </Border>
+      <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource ZenControlsBorderBrush}" />
+      <cv:CurveEditorView x:Name="CurveView" Grid.Row="1" Grid.Column="2" State="{Binding Document.Curves}" Playhead="{Binding Playhead, Mode=TwoWay}" />
+    </Grid>
+  </Grid>
+</UserControl>

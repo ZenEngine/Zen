@@ -1,4 +1,4 @@
-// Copyright (c) Ubisoft. All Rights Reserved.
+﻿// Copyright (c) Ubisoft. All Rights Reserved.
 // Licensed under the Apache 2.0 License. See LICENSE.md in the project root for license information.
 
 using System;
@@ -611,6 +611,10 @@ namespace Sharpmake.Generators.VisualStudio
                             if (conf.Project.ContainsNASM)
                             {
                                 platformVcxproj.GenerateProjectNasmVcxproj(context, fileGenerator);
+                            }
+                            if (conf.Project.ContainsShader)
+                            {
+                                platformVcxproj.GenerateProjectShaderCompilerVcxproj(context, fileGenerator);
                             }
 
                             if (conf.EventPreBuild.Count != 0)
@@ -1364,6 +1368,7 @@ namespace Sharpmake.Generators.VisualStudio
             var NatvisFiles = new List<ProjectFile>();
             var PRIFiles = new List<ProjectFile>();
             var NoneFiles = new List<ProjectFile>();
+            var ShaderFiles = new List<ProjectFile>();
             var XResourcesReswFiles = new List<ProjectFile>();
             var XResourcesImgFiles = new List<ProjectFile>();
             var customBuildFiles = new List<ProjectFile>();
@@ -1378,6 +1383,12 @@ namespace Sharpmake.Generators.VisualStudio
             {
                 var priFile = new ProjectFile(context, file);
                 NoneFiles.Add(priFile);
+            }
+
+            foreach (string file in context.Project.ShaderFiles)
+            {
+                var shaderFile = new ProjectFile(context, file);
+                ShaderFiles.Add(shaderFile);
             }
 
             foreach (string file in projectFiles)
@@ -1569,6 +1580,17 @@ namespace Sharpmake.Generators.VisualStudio
                         fileGenerator.Write(Template.Project.ProjectFilesNone);
                 }
                 fileGenerator.Write(Template.Project.ProjectFilesEnd);
+            }
+
+            // Write Shader files
+            if (ShaderFiles.Count > 0)
+            {
+                fileGenerator.Write(Template.Project.ProjectFilesShaderBegin);
+                foreach (var file in ShaderFiles)
+                {
+
+                }
+                fileGenerator.Write(Template.Project.ProjectFilesShaderEnd);
             }
 
             foreach (var platform in context.PresentPlatforms.Values)
@@ -2018,6 +2040,10 @@ namespace Sharpmake.Generators.VisualStudio
                 allFileLists.Add(Tuple.Create("PRIResource", PRIFiles));
             if (NoneFiles.Count > 0)
                 allFileLists.Add(Tuple.Create("None", NoneFiles));
+            if (ShaderFiles.Count > 0)
+            {
+                allFileLists.Add(Tuple.Create("DXCTask", ShaderFiles));
+            }
             foreach (var entry in customSourceFiles)
             {
                 allFileLists.Add(Tuple.Create(entry.Key, entry.Value));

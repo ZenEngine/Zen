@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    エディタ設定の機能。[SettingsFile] / [Config] クラスを層状(Engine/Project/User)に TOML で
+    スパース保存し、PropertyGrid 編集セッションを開く。型→スキーマの reflection は ZenEditor.Reflection
+    (ConfigReflector/ConfigSchema)に依存。Tomlyn はここに閉じる(Reflection は依存ゼロを保つ)。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 設定の TOML 読み書き。モデル/AST 両対応・コメント保持。 -->
+    <PackageReference Include="Tomlyn" Version="0.17.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+  </ItemGroup>
+
+</Project>

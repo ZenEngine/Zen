@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <RootNamespace>ZenEditor.CLI</RootNamespace>
+    <!-- zen.exe: headless(cook 等)+ 実行中エディタの制御(JSON-RPC)+ MCP。UI(Avalonia)は一切参照しない。 -->
+    <AssemblyName>zen</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
+    <PackageReference Include="System.CommandLine" Version="2.0.9" />
+    <!-- MCP サーバー(zen mcp)。公式 C# SDK。stdio は Program が退避した生 stdout に束縛する。 -->
+    <PackageReference Include="ModelContextProtocol" Version="1.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- データ層のみ。ZenEditor.App / Avalonia は参照しない(ヘッドレスの単一の真実 = DataModules)。 -->
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- Windows 固有実装(高速ディレクトリ列挙)。ModuleDiscovery(Runtime)が拾う。 -->
+    <ProjectReference Include="..\ZenEditor.Platform.Windows\ZenEditor.Platform.Windows.csproj" />
+    <!-- マテリアル型/cooker(ヘッドレス可・UI は MaterialEditor 側)。resave/cook が MATL を扱うのに必要。 -->
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <!-- コンテンツドメイン(型/cooker/importer)。resave/cook がヘッドレスで各型を扱うのに必要。 -->
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+    <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.UiLayout\ZenEditor.UiLayout.csproj" />
+    <!-- Prefab/Level の cook(データ層 = PrefabDataModule)。cook の runtime/closure オプションでレベルを焼く。 -->
+    <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
+    <ProjectReference Include="..\ZenEditor.Sequence\ZenEditor.Sequence.csproj" />
+    <ProjectReference Include="..\ZenEditor.Curve\ZenEditor.Curve.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptData\ZenEditor.ScriptData.csproj" />
+    <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
+    <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <!-- operation の単一定義(契約)と実行側。CLI 固有の投影は CliAdapter。 -->
+    <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+    <!-- Target=Headless の operation のハンドラ群と確定の窓口(エディタと共有。1 操作 1 本)。 -->
+    <ProjectReference Include="..\ZenEditor.Operations.Headless\ZenEditor.Operations.Headless.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.JsonRpc\ZenEditor.Operations.JsonRpc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,9 +1,10 @@
 #pragma once
+#include <ZnRhi/RhiApi.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Memory/RefCountPtr.h>
 #include <Windows.h>
 #include <d3d12.h>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <deque>
 #include <queue>
 #include <vector>
@@ -28,7 +29,7 @@ namespace zen::rhi
 		}
 	}
 
-	class FenceD3D12 final
+	class ZNRHI_API FenceD3D12 final
 	{
 	public:
 		FenceD3D12();
@@ -48,7 +49,7 @@ namespace zen::rhi
 		HANDLE _fenceCompleteEvent{ nullptr };
 	};
 
-	class CommandAllocatorD3D12 final
+	class ZNRHI_API CommandAllocatorD3D12 final
 	{
 	public:
 		CommandAllocatorD3D12(ID3D12Device* device, CommandQueueType commandQueueType);
@@ -68,7 +69,7 @@ namespace zen::rhi
 	* コマンドキュー。Submit/WaitはCPU側単一スレッド前提。
 	* フェンスはキューごとに1本のタイムラインで、SubmitごとにSignalして単調増加する。
 	*/
-	class CommandQueueD3D12 final
+	class ZNRHI_API CommandQueueD3D12 final
 	{
 	public:
 		CommandQueueD3D12(DeviceD3D12& device, CommandQueueType commandQueueType);
@@ -83,7 +84,7 @@ namespace zen::rhi
 		* コンテキストはこの呼び出しの後すぐにDeviceのプールへ戻り再利用可能になります。
 		* (CommandAllocatorのみGPU完了までペイロードとして保持されます)
 		*/
-		SyncPoint Submit(std::span<CommandContextD3D12* const> contexts);
+		SyncPoint Submit(zen::Span<CommandContextD3D12* const> contexts);
 
 		/** 別キューのSyncPointをGPU側で待機します(CPUはブロックしない)。 */
 		void WaitGpu(SyncPoint syncPoint);
@@ -105,6 +106,8 @@ namespace zen::rhi
 		[[nodiscard]] ID3D12CommandQueue* GetD3D12CommandQueue() const { return _commandQueue.Get(); }
 		[[nodiscard]] const FenceD3D12& GetFence() const { return _fence; }
 		[[nodiscard]] uint64_t GetLastSubmittedFenceValue() const { return _lastSubmittedFenceValue; }
+		/** 次の Signal が返す値(まだ GPU へは出ていない)。記録中のコンテキストが参照する資源の回収境界に使う。 */
+		[[nodiscard]] uint64_t GetNextFenceValue() const { return _nextFenceValue; }
 
 	private:
 		DeviceD3D12& _device;

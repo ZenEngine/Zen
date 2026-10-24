@@ -1,12 +1,16 @@
 #include <ZnRhi/D3D12/CommandQueueD3D12.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/D3D12/CommandContextD3D12.h>
 #include <ZnRhi/D3D12/DeviceD3D12.h>
 #include "ConvertersD3D12.h"
+#include <ZnCore/Strings/StringCast.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/InplaceVector.h>
 #include <ZnCore/NarrowCast.h>
 #include <algorithm>
 #include <cstdio>
+#include <ZnCore/Profiling/Profiler.h>
+#include <utility>
 
 namespace zen::rhi
 {
@@ -101,14 +105,16 @@ namespace zen::rhi
 		// DRED/PIXのレポートで識別できるように名前を付けておく。
 		char name[64];
 		std::snprintf(name, sizeof(name), "CommandQueue.%s", ToQueueName(_commandQueueType));
-		d3d12::SetDebugObjectName(_commandQueue.Get(), name);
+		const TStringCast<char8_t> queueName{ StrCast<char8_t>(name) };
+		d3d12::SetDebugObjectName(_commandQueue.Get(), queueName.Get());
 		std::snprintf(name, sizeof(name), "Fence.%s", ToQueueName(_commandQueueType));
-		d3d12::SetDebugObjectName(_fence.GetD3D12Fence(), name);
+		const TStringCast<char8_t> fenceName{ StrCast<char8_t>(name) };
+		d3d12::SetDebugObjectName(_fence.GetD3D12Fence(), fenceName.Get());
 
 		return ResultCode::Success;
 	}
 
-	SyncPoint CommandQueueD3D12::Submit(std::span<CommandContextD3D12* const> contexts)
+	SyncPoint CommandQueueD3D12::Submit(zen::Span<CommandContextD3D12* const> contexts)
 	{
 		InplaceVector<ID3D12CommandList*, 128> commandLists;
 		InFlightSubmission submission{};
@@ -122,7 +128,11 @@ namespace zen::rhi
 			commandLists.push_back(context->GetD3D12CommandList());
 		}
 
-		_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(commandLists.size()), commandLists.data());
+		{
+			ZEN_PROFILE_ZONE_NAMED("ID3D12CommandQueue::ExecuteCommandLists");
+			_commandQueue->ExecuteCommandLists(NarrowCast<uint32_t>(commandLists.size()), commandLists.data());
+		}
+
 
 		// コンテキスト(コマンドリスト)は実行中でもResetできるため、即座にプールへ返却する。
 		// https://learn.microsoft.com/ja-jp/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-reset

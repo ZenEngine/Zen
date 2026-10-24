@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ZenEditor.SceneOutliner.Views.OutlinerVisibilityCell">
+    <UserControl.Styles>
+        <!-- 可視トグルの目アイコン(ToggleButton.eye)は ZenEditor.UI の EditorGroups が単一の真実
+             (地形パネルのレイヤー行も同じ目を使う)。 -->
+        <StyleInclude Source="avares://ZenEditor.UI/Themes/EditorGroups.axaml" />
+    </UserControl.Styles>
+    <!-- 可視トグル。状態は行 VM(IsHiddenInHierarchy=階層合成済み)が持ち、セルは状態を持たない
+         (セル再利用で別行へ状態が移る問題の根治)。クリックは自分の一時非表示だけを反転する(Command)。
+         祖先起因で隠れている行(IsHiddenByAncestor)は薄色。レベル行(CanToggleVisibility=false)は非表示。 -->
+    <ToggleButton Classes="eye"
+                  Classes.inherited="{Binding IsHiddenByAncestor}"
+                  IsVisible="{Binding CanToggleVisibility}"
+                  IsChecked="{Binding IsHiddenInHierarchy, Mode=OneWay}"
+                  Command="{Binding ToggleVisibilityCommand}" />
+</UserControl>

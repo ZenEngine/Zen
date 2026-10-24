@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Strings/StringCast.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
@@ -10,18 +11,16 @@
 namespace zen::rhi::d3d12
 {
 	/** デバッグ名を設定する。DRED/PIX/デバッグレイヤーのレポートに表示される。 */
-	inline void SetDebugObjectName(ID3D12Object* object, const char* name)
+	inline void SetDebugObjectName(ID3D12Object* object, const char8_t* name)
 	{
 		if (!object || !name)
 		{
 			return;
 		}
-		wchar_t wideName[128];
-		const int written{ ::MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName, 127) };
-		if (written > 0)
+		const TStringCast<wchar_t> wideName{ StrCast<wchar_t>(name) };
+		if (wideName.IsValid())
 		{
-			wideName[written] = L'\0';
-			object->SetName(wideName);
+			object->SetName(wideName.Get());
 		}
 	}
 	//----------------------------------------------------------------------
@@ -75,6 +74,9 @@ namespace zen::rhi::d3d12
 		{ DXGI_FORMAT_BC5_UNORM,             DXGI_FORMAT_BC5_UNORM,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC5_UNORM },             // Bc5Rg_Unorm
 		{ DXGI_FORMAT_BC6H_SF16,             DXGI_FORMAT_BC6H_SF16,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC6H_SF16 },             // Bc6HRgb_Float
 		{ DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_BC7_UNORM,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC7_UNORM_SRGB },        // Bc7Rgba_Unorm
+		{ DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_BC6H_UF16,             DXGI_FORMAT_UNKNOWN,            DXGI_FORMAT_BC6H_UF16 },             // Bc6HRgb_Ufloat
+		{ DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,     DXGI_FORMAT_R32G32B32A32_UINT,  DXGI_FORMAT_R32G32B32A32_UINT },     // R32G32B32A32_Uint
+		{ DXGI_FORMAT_R16_UNORM,             DXGI_FORMAT_R16_UNORM,             DXGI_FORMAT_R16_UNORM,          DXGI_FORMAT_R16_UNORM },             // R16_Unorm
 	};
 	static_assert(std::size(FormatTable) == static_cast<size_t>(TextureFormat::Count), "TextureFormat table size mismatch");
 
@@ -108,6 +110,20 @@ namespace zen::rhi::d3d12
 	[[nodiscard]] inline constexpr DXGI_FORMAT ToSwapChainFormat(TextureFormat format)
 	{
 		return GetFormatMapping(format).resource;
+	}
+
+	/** ステンシルプレーンを uint として読む SRV フォーマット(PlaneSlice=1 と組で使う)。ステンシル無しは UNKNOWN。 */
+	[[nodiscard]] inline constexpr DXGI_FORMAT ToStencilSrvFormat(TextureFormat format)
+	{
+		return format == TextureFormat::D32_Float_S8_Uint ? DXGI_FORMAT_X32_TYPELESS_G8X24_UINT : DXGI_FORMAT_UNKNOWN;
+	}
+
+	/** 読み取り専用 DSV のフラグ。ステンシルを持つフォーマットは両プレーンとも読み取り専用にする(DEPTH_STENCIL_READ レイアウトと整合)。 */
+	[[nodiscard]] inline constexpr D3D12_DSV_FLAGS ToReadOnlyDsvFlags(TextureFormat format)
+	{
+		return IsStencilFormat(format)
+			? (D3D12_DSV_FLAG_READ_ONLY_DEPTH | D3D12_DSV_FLAG_READ_ONLY_STENCIL)
+			: D3D12_DSV_FLAG_READ_ONLY_DEPTH;
 	}
 
 	//----------------------------------------------------------------------
@@ -173,6 +189,11 @@ namespace zen::rhi::d3d12
 			sync |= D3D12_BARRIER_SYNC_EXECUTE_INDIRECT;
 			d3d12Access |= D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT;
 		}
+		if (has(PipelineAccess::CbvGraphics))
+		{
+			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
+			d3d12Access |= D3D12_BARRIER_ACCESS_CONSTANT_BUFFER;
+		}
 		if (has(PipelineAccess::Rtv))
 		{
 			sync |= D3D12_BARRIER_SYNC_RENDER_TARGET;
@@ -197,6 +218,19 @@ namespace zen::rhi::d3d12
 		{
 			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
 			d3d12Access |= D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+		}
+		if (has(PipelineAccess::AccelStructBuild))
+		{
+			// ビルドは結果へ書き、TLAS ビルドは入力 BLAS を読む(両アクセスを立てる)。加速構造のコピー(コンパクション)も同じ段に含める。
+			sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE;
+			d3d12Access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE
+				| D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+		}
+		if (has(PipelineAccess::AccelStructRead))
+		{
+			// シェーダの RayQuery 参照(コンピュート/ピクセル両方をカバー)。
+			sync |= D3D12_BARRIER_SYNC_ALL_SHADING;
+			d3d12Access |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
 		}
 
 		return { sync, d3d12Access };
@@ -226,6 +260,15 @@ namespace zen::rhi::d3d12
 		}
 		if (has(PipelineAccess::DsvRead))
 		{
+			// 読み取り専用 depth を SRV と同時に読む(readOnly DSV + シェーダ読み)。
+			// DEPTH_STENCIL_READ は depth 専用・GENERIC_READ は SRV/コピー専用で、両方を許すのは
+			// DIRECT_QUEUE_GENERIC_READ(direct キュー限定の全読み取りレイアウト)のみ。
+			// compute キューの読み手は RenderGraph が和集合の compute 互換部分(SrvCompute)へ遷移させるので、
+			// このレイアウトは direct キューでしか使われない(RenderGraph::Compile の readTargetForQueue)。
+			if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
+			{
+				return D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ;
+			}
 			return D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_READ;
 		}
 		if (has(PipelineAccess::UavCompute) || has(PipelineAccess::UavGraphics))
@@ -239,6 +282,16 @@ namespace zen::rhi::d3d12
 		}
 		if (has(PipelineAccess::SrvCompute) || has(PipelineAccess::SrvPixel) || has(PipelineAccess::SrvNonPixel))
 		{
+			// シェーダ読みとコピー元読みの併用(同じ版を SRV で読むパスと、リードバック等で
+			// コピー元にするパスが同じ遷移へまとまる場合)。SHADER_RESOURCE を選ぶと
+			// AccessAfter の COPY_SOURCE ビットと矛盾してデバイスが外れるため、両方を許す
+			// 読み取りレイアウトへ逃がす。depth 読み + SRV と同じ扱い。
+			// DIRECT_QUEUE_ 版ではなくキュー非依存の GENERIC_READ を使うのは、SRV 読みが
+			// async compute のバッチから来ることがあるため。
+			if (has(PipelineAccess::CopySrc))
+			{
+				return D3D12_BARRIER_LAYOUT_GENERIC_READ;
+			}
 			return D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
 		}
 		if (has(PipelineAccess::CopySrc))
@@ -286,6 +339,115 @@ namespace zen::rhi::d3d12
 		case CompareOp::Always:
 		default:                      return D3D12_COMPARISON_FUNC_ALWAYS;
 		}
+	}
+
+	[[nodiscard]] inline constexpr D3D12_STENCIL_OP ToStencilOp(StencilOp op)
+	{
+		switch (op)
+		{
+		case StencilOp::Zero:           return D3D12_STENCIL_OP_ZERO;
+		case StencilOp::Replace:        return D3D12_STENCIL_OP_REPLACE;
+		case StencilOp::IncrementClamp: return D3D12_STENCIL_OP_INCR_SAT;
+		case StencilOp::DecrementClamp: return D3D12_STENCIL_OP_DECR_SAT;
+		case StencilOp::Invert:         return D3D12_STENCIL_OP_INVERT;
+		case StencilOp::IncrementWrap:  return D3D12_STENCIL_OP_INCR;
+		case StencilOp::DecrementWrap:  return D3D12_STENCIL_OP_DECR;
+		case StencilOp::Keep:
+		default:                        return D3D12_STENCIL_OP_KEEP;
+		}
+	}
+
+	[[nodiscard]] inline constexpr D3D12_DEPTH_STENCILOP_DESC ToStencilFace(const StencilFaceDesc& face)
+	{
+		return D3D12_DEPTH_STENCILOP_DESC
+		{
+			.StencilFailOp = ToStencilOp(face.failOp),
+			.StencilDepthFailOp = ToStencilOp(face.depthFailOp),
+			.StencilPassOp = ToStencilOp(face.passOp),
+			.StencilFunc = ToComparisonFunc(face.compareOp)
+		};
+	}
+
+	/** RHI の DepthStencilDesc → D3D12(グラフィックス PSO / メッシュ PSO ストリーム共用)。 */
+	[[nodiscard]] inline constexpr D3D12_DEPTH_STENCIL_DESC ToDepthStencilDesc(const DepthStencilDesc& desc)
+	{
+		return D3D12_DEPTH_STENCIL_DESC
+		{
+			.DepthEnable = desc.depthTestEnable,
+			.DepthWriteMask = desc.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO,
+			.DepthFunc = ToComparisonFunc(desc.depthCompareOp),
+			.StencilEnable = desc.stencilTestEnable,
+			.StencilReadMask = desc.stencilReadMask,
+			.StencilWriteMask = desc.stencilWriteMask,
+			.FrontFace = ToStencilFace(desc.frontFace),
+			.BackFace = ToStencilFace(desc.backFace)
+		};
+	}
+
+	//----------------------------------------------------------------------
+	// 動的サンプラ
+	//----------------------------------------------------------------------
+
+	[[nodiscard]] inline constexpr D3D12_TEXTURE_ADDRESS_MODE ToAddressMode(SamplerAddressMode mode)
+	{
+		switch (mode)
+		{
+		case SamplerAddressMode::Mirror:     return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+		case SamplerAddressMode::Clamp:      return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+		case SamplerAddressMode::Border:     return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+		case SamplerAddressMode::MirrorOnce: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
+		case SamplerAddressMode::Wrap:
+		default:                             return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+		}
+	}
+
+	/**
+	* min/mag/mip の Point/Linear の組み合わせ(+ 比較・異方性)を D3D12_FILTER に畳む。
+	* D3D12_FILTER は「基本フィルタ + 縮小種別」のビット合成なので、D3D12_ENCODE_BASIC_FILTER と同じ規則で組む。
+	*/
+	[[nodiscard]] inline constexpr D3D12_FILTER ToFilter(const SamplerDesc& desc)
+	{
+		const D3D12_FILTER_REDUCTION_TYPE reduction{ desc.compareEnable
+			? D3D12_FILTER_REDUCTION_TYPE_COMPARISON : D3D12_FILTER_REDUCTION_TYPE_STANDARD };
+		if (desc.maxAnisotropy > 1)
+		{
+			return D3D12_ENCODE_ANISOTROPIC_FILTER(reduction);
+		}
+		const auto toType = [](SamplerFilter filter)
+		{
+			return filter == SamplerFilter::Point ? D3D12_FILTER_TYPE_POINT : D3D12_FILTER_TYPE_LINEAR;
+		};
+		return D3D12_ENCODE_BASIC_FILTER(toType(desc.minFilter), toType(desc.magFilter), toType(desc.mipFilter), reduction);
+	}
+
+	[[nodiscard]] inline D3D12_SAMPLER_DESC ToSamplerDesc(const SamplerDesc& desc)
+	{
+		D3D12_SAMPLER_DESC d3d12Desc
+		{
+			.Filter = ToFilter(desc),
+			.AddressU = ToAddressMode(desc.addressU),
+			.AddressV = ToAddressMode(desc.addressV),
+			.AddressW = ToAddressMode(desc.addressW),
+			.MipLODBias = desc.mipLodBias,
+			.MaxAnisotropy = desc.maxAnisotropy > 1 ? static_cast<UINT>(desc.maxAnisotropy) : 1u,
+			.ComparisonFunc = desc.compareEnable ? ToComparisonFunc(desc.compareOp) : D3D12_COMPARISON_FUNC_NEVER,
+			.BorderColor = { 0.0f, 0.0f, 0.0f, 0.0f },
+			.MinLOD = desc.minLod,
+			.MaxLOD = desc.maxLod
+		};
+		switch (desc.borderColor)
+		{
+		case SamplerBorderColor::OpaqueBlack:
+			d3d12Desc.BorderColor[3] = 1.0f;
+			break;
+		case SamplerBorderColor::OpaqueWhite:
+			d3d12Desc.BorderColor[0] = d3d12Desc.BorderColor[1] = d3d12Desc.BorderColor[2] = d3d12Desc.BorderColor[3] = 1.0f;
+			break;
+		case SamplerBorderColor::TransparentBlack:
+		default:
+			break;
+		}
+		return d3d12Desc;
 	}
 
 	[[nodiscard]] inline constexpr D3D12_CULL_MODE ToCullMode(CullMode mode)
@@ -352,5 +514,25 @@ namespace zen::rhi::d3d12
 		case PrimitiveTopology::TriangleList:
 		default:                               return D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		}
+	}
+
+	/** BLAS のビルドフラグ(生成時の prebuild とビルド/更新の記録で同じ値を使うこと)。 */
+	[[nodiscard]] inline D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS BlasBuildFlags(bool allowUpdate, bool allowCompaction = false)
+	{
+		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags{ D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE };
+		flags |= allowUpdate ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+		flags |= allowCompaction ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+		return flags;
+	}
+
+	[[nodiscard]] inline D3D12_RAYTRACING_INSTANCE_FLAGS ToInstanceFlags(TlasInstanceFlags flags)
+	{
+		const auto has = [flags](TlasInstanceFlags flag) { return (static_cast<uint32_t>(flags) & static_cast<uint32_t>(flag)) != 0; };
+		uint32_t result{ D3D12_RAYTRACING_INSTANCE_FLAG_NONE };
+		result |= has(TlasInstanceFlags::TriangleCullDisable) ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : 0u;
+		result |= has(TlasInstanceFlags::TriangleFrontCounterClockwise) ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE : 0u;
+		result |= has(TlasInstanceFlags::ForceOpaque) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE : 0u;
+		result |= has(TlasInstanceFlags::ForceNonOpaque) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : 0u;
+		return static_cast<D3D12_RAYTRACING_INSTANCE_FLAGS>(result);
 	}
 }

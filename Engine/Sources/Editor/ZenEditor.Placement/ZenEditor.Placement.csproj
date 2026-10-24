@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Procedural placement(Docs/Design/ProceduralLandscape.md §5/§6.5/§8)のエディタ側ドメイン。
+    - Model: VegetationSetAsset('BIOM')/PlacementLayerDefinition/PlacementGraphAsset('PLCG')= 設計値(float/度/m)。
+    - Reference: native PlacementCook(FixedPoint.h/PlacementHash.h/PlacementViability.cpp)の整数参照実装。
+      焼きの正本は C++。ここは「CPU 決定実装 == C# 参照(整数)」の厳密一致テストの相手(§5.3)。
+    - Compile: グラフ → 命令列(レジスタ割付)/ プリセット設計値 → 命令列(native BuildPresetPlacementViability と同一)。
+    - Recipe: 焼きホストへ渡す 'PLRC' バイナリ。Ledger: 台帳(レベル拡張ブロブ JSON ⇄ 'PLOV')。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Content 基盤の契約(Asset/registry/IEntityDocumentExtension)。 -->
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <!-- 種の参照先(StaticMeshAsset)。 -->
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <!-- [Min]/[Max] 等の Config 属性。 -->
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <!-- 焼きの副作用(占有マスク・根元パッチ)を地形アセットへ書き戻す(PlacementBakeRunner)。 -->
+    <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <!-- ヒートマップ/バジェット地図の PNG 書き出し。 -->
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+</Project>

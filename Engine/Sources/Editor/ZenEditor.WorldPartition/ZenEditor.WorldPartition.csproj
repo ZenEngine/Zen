@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    World Partition エディタ(Window > World Partition)。レベル全体を真上から見た地図に
+    グリッド(セル)を重ね、矩形ドラッグでロード領域を選ぶ。
+    セルサイズ/原点はレベルに(EntityAsset.Extensions ブロブ)、ロード領域はユーザー状態として
+    Saved/WorldPartition/<levelId>.json に持つ。ランタイム側のストリーミングは未接続。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mathematics\ZenEditor.Mathematics.csproj" />
+    <!-- StaticMeshAsset.Summary の bounds で配置物の footprint を描く。 -->
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.UI\ZenEditor.UI.csproj" />
+    <ProjectReference Include="..\ZenEditor.Controls\ZenEditor.Controls.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 純関数モデル(グリッド/領域/カメラ/操作状態)と拡張ブロブの往復をテストから叩く。 -->
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="ZenEditor.UITests" />
+  </ItemGroup>
+
+</Project>

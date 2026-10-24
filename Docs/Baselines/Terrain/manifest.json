@@ -1,0 +1,53 @@
+{
+  "date": "2026-09-06",
+  "gitHead": "(A2 凍結時の作業ツリー。直前コミット b986fe140 以降の未コミット変更を含む)",
+  "level": "/Game/AnalyticTest/PL_TerrainBaseline.znasset",
+  "terrain": "/Game/AnalyticTest/T_Saddle.znasset (saddle_513.r16, heightScale 100, offset 0, origin 0)",
+  "note": "PL_TerrainBaseline = T_Saddle(原点)+ Sun(intensity 100000, quaternion (-0.5,0,0,0.866) = X 軸 -60°)+ SkyAtmosphere のみ。FBX メッシュや他の地形は含めない。 **2026-09-06 A2 凍結**: 地表合成テクスチャ読み(TerrainSurfaceComposite.md A2)への切替後に再撮影。旧基準(A2 前・r.AutoExposure 1)は history/2026-09-06_pre_a2/。A2 前後の同一プロトコル比較: lit cam2〜5 = 地形内部 FLIP 平均 0.009〜0.017・露出比 1.000、normal 全 5 = 平均 0.006〜0.020、wire 全一致。cam1 のみ空を含む画面全体が一様 +4.6%(auto exposure の収束状態差。地形シェーダは空に影響しない)。以後は manual 露出で決定的に比較する。",
+  "cvars": [
+    "r.VisBuffer 1",
+    "r.TAA 1",
+    "r.DOF 0",
+    "r.MotionBlur 0",
+    "r.Bloom 1",
+    "r.AutoExposure 0",
+    "viewport.grid 0",
+    "viewport.icons 0"
+  ],
+  "viewModes": {
+    "lit": 0,
+    "normal": 3,
+    "wire": 6
+  },
+  "cameraFormat": "camera.set x y z yawDeg pitchDeg fovDeg (yaw 0 = -Z 向き)",
+  "cameras": [
+    {
+      "name": "cam1_far_oblique",
+      "pose": "128 160 420 0 -25 60"
+    },
+    {
+      "name": "cam2_high_corner",
+      "pose": "-54.59 193.32 127.48 -79.01 -41.91 60"
+    },
+    {
+      "name": "cam3_near_low",
+      "pose": "128 40 330 0 -12 60"
+    },
+    {
+      "name": "cam4_top_down",
+      "pose": "128 420 128 0 -89 60"
+    },
+    {
+      "name": "cam5_morph_band",
+      "pose": "128 90 180 0 -30 60"
+    }
+  ],
+  "captureSize": "1141x658(エディタ窓 1280x800 DIP・scale 1.5 のビューポート実サイズ)。比較時は同じ窓サイズで撮ること",
+  "captureScript": "capture.ps1(同ディレクトリ)。候補撮影は -OutDir <dir>、比較は flip_compare.py <dir>(ゲート: 全体平均 < 0.02 かつ地形内部 p99 < 0.2)",
+  "history": [
+    {
+      "dir": "history/2026-09-06_pre_a2",
+      "note": "A0/A1 実装時(毎ピクセル層ブレンド)の基準。r.AutoExposure 1・1141x658"
+    }
+  ]
+}

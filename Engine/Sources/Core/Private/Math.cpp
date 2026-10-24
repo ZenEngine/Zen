@@ -1,15 +1,22 @@
+#include <ZnCore/Math/SimdVectorSse.h>
 #include <ZnCore/Math/Vector2i.h>
+#include <ZnCore/Math/Vector2.h>
 #include <ZnCore/Math/Vector3.h>
-#include <ZnCore/Math/Vector4.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Transform.h>
 #include <ZnCore/Math/Color.h>
 
+#include <cmath>
+
 namespace zen
 {
+
 	const Vector2i Vector2i::Zero{ 0, 0 };
 	const Vector2i Vector2i::One{ 1, 1 };
+
+	const Vector2f Vector2f::Zero{ 0.0f, 0.0f };
+	const Vector2f Vector2f::One{ 1.0f, 1.0f };
 
 	const Vector3f Vector3f::Zero{ 0.0f, 0.0f, 0.0f };
 	const Vector3f Vector3f::One{ 1.0f, 1.0f, 1.0f };
@@ -81,5 +88,36 @@ namespace zen
     {
         constexpr float factor{ 1.0f / 255.0f };
         return LinearColor{ SrgbToLinearTable[srgbColor.GetR()], SrgbToLinearTable[srgbColor.GetG()], SrgbToLinearTable[srgbColor.GetB()], srgbColor.GetA() * factor };
+    }
+
+    namespace
+    {
+        // IEC 61966-2-1 の区分関数(テーブルの 256 段と違い、float 入力をそのまま変換する)。
+        [[nodiscard]] float SrgbToLinearExact(const float value) noexcept
+        {
+            return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+        }
+
+        [[nodiscard]] float LinearToSrgbExact(const float value) noexcept
+        {
+            const float clamped{ value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value) };
+            return clamped <= 0.0031308f ? clamped * 12.92f : 1.055f * std::pow(clamped, 1.0f / 2.4f) - 0.055f;
+        }
+
+        [[nodiscard]] uint8_t Quantize(const float value) noexcept
+        {
+            const float clamped{ value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value) };
+            return static_cast<uint8_t>(clamped * 255.0f + 0.5f);
+        }
+    }
+
+    LinearColor LinearColor::FromSrgb(const float r, const float g, const float b, const float a) noexcept
+    {
+        return LinearColor{ SrgbToLinearExact(r), SrgbToLinearExact(g), SrgbToLinearExact(b), a };
+    }
+
+    Color LinearColor::ToSrgbColor() const noexcept
+    {
+        return Color{ Quantize(LinearToSrgbExact(_r)), Quantize(LinearToSrgbExact(_g)), Quantize(LinearToSrgbExact(_b)), Quantize(_a) };
     }
 }

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Zen.StateMachine の規則をビルドで守るアナライザ(Docs/Design/StateMachine.md §3.3)。
+       ゲームの csproj が <Engine>/binaries/managed/analyzers/Zen.StateMachine.SourceGen.dll を Analyzer 参照する。 -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)analyzers\</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

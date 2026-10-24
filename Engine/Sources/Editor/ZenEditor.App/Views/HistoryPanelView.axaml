@@ -1,0 +1,42 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="ZenEditor.App.Views.HistoryPanelView">
+    <UserControl.Styles>
+        <!-- 履歴行: フラットな全幅ボタン。現在地=アクセント、未適用=グレーアウト。 -->
+        <Style Selector="Button.historyRow">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextBrush}" />
+        </Style>
+        <Style Selector="Button.historyRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ZenBgHoverBrush}" />
+        </Style>
+        <Style Selector="Button.historyRow.current">
+            <Setter Property="Background" Value="{DynamicResource ZenSelectBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.historyRow.undone">
+            <Setter Property="Foreground" Value="{DynamicResource ZenTextDimBrush}" />
+        </Style>
+    </UserControl.Styles>
+
+    <ScrollViewer>
+        <ItemsControl ItemsSource="{Binding Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Button Classes="historyRow"
+                            Classes.current="{Binding IsCurrent}"
+                            Classes.undone="{Binding IsUndone}"
+                            Command="{Binding $parent[ItemsControl].DataContext.JumpCommand}"
+                            CommandParameter="{Binding}">
+                        <TextBlock Text="{Binding Label}" />
+                    </Button>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </ScrollViewer>
+</UserControl>

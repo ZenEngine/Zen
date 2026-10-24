@@ -1,0 +1,219 @@
+#pragma once
+#include <ZnRenderIntegration/RenderIntegrationApi.h>
+#include <ZnAsset/AssetFile.h> // AssetRefUsage(参照の使われ方の宣言)
+#include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding(結線レコード)
+#include <ZnRenderer/TerrainGenerationRef.h> // 地形世代の保持ハンドル(HoldTerrain)
+#include <ZnRenderer/RenderAssetKey.h>        // 準備中の地形ジョブのキー
+#include <ZnCore/Tasks/TaskSystem.h>          // TaskHandle(地形 bulk 読みのワーカージョブ)
+#include <unordered_map>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Containers/Span.h>
+#include <memory>
+#include <vector>
+
+namespace zen
+{
+	class TextureMipReader; // RenderIntegration/Private/TextureMipReader.h
+	class MaterialBindingCache;
+	class MaterialCollectionResidency;
+	class RenderMeshSystem;
+	class RenderScene;
+	class RenderTextureSystem;
+	class RenderTerrainSystem;
+	class ResTerrain;
+	class TerrainRenderResource;
+	class ResMaterial;
+	class ResSkinnedMesh;
+	class ResStaticMesh;
+	class ResTexture;
+	class ResTextureCube;
+	class ResourceManager;
+	class SkinnedMeshRenderResource;
+	class StaticMeshRenderResource;
+	class TextureResidency;
+
+	/**
+	* **Guid→GPU 実体のブリッジ**(結線層の中核)。Engine の Res* は純 CPU データで Renderer を知らず、
+	* GPU 化の解決(頂点/インデックスバッファ・テクスチャ+SRV・マテリアル結線)はここが窓口になる。
+	* GPU 実体の所有者は renderer 側のグローバルシステム(RenderMeshSystem / RenderTextureSystem =
+	* RenderSystem 配下・Guid+世代キー・**全シーン共有**)で、per-scene に持つのはマテリアル結線
+	* (per-scene の MaterialSystem へレコードを焼くため)だけ。
+	*
+	* hot-reload: `Invalidate*` はエントリを retire 列へ移すだけ(即破棄しない)。呼び側(binder)が
+	* 同一呼び出し内で使用箇所を再バインドし、旧実体は `EndFrame`(フレーム末)で Destroy される
+	* (GPU 実体の解放はさらに RHI の遅延破棄がフェンスで守る=インフライト安全)。
+	*
+	* 所有は WorldRenderAttachment(device より先に破棄)。RenderSceneBinder(コンポーネント同期)と
+	* DevContent(fallback 合成)が消費する。
+	*/
+	class ZNRENDERINTEGRATION_API RenderResourceBridge final
+	{
+	public:
+		RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
+			RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes, RenderTerrainSystem& renderTerrains);
+		~RenderResourceBridge();
+
+		RenderResourceBridge(const RenderResourceBridge&) = delete;
+		RenderResourceBridge& operator=(const RenderResourceBridge&) = delete;
+
+		/** メッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
+		[[nodiscard]] const StaticMeshRenderResource* ResolveMesh(const ResStaticMesh& mesh);
+
+		/** スキンメッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
+		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinnedMesh(const ResSkinnedMesh& mesh);
+
+		/**
+		* テクスチャを GPU 常駐化して bindless SRV を返す(失敗は InvalidBindlessIndex)。
+		* GPU 実体は RenderTextureSystem(RenderSystem 配下・Guid+世代キー)が所有=プロセス 1 個・
+		* 全シーン共有(どのシーンの bridge から呼んでも同じ実体に常駐する)。
+		*/
+		[[nodiscard]] uint32_t ResolveTexture(const ResTexture& texture);
+		/**
+		* 使われ方の宣言(ResourceManager::GetDeclaredUsage)に従って、バインドを待たずに GPU 実体と常駐要求を用意する
+		* (FullMipResidency = 全 mip の常駐要求を結び付ける)。宣言が無ければ何もしない。依存解決の直後(テクスチャが
+		* Ready になった / ロード済みの資産へ宣言が来た)に RenderSceneBinder が呼ぶ。同期の読み込みはしない。
+		*/
+		void PrepareDeclaredTexture(const ResTexture& texture, AssetRefUsage usage);
+
+		/** キューブテクスチャ(環境マップ)版(TextureCube ビュー SRV)。 */
+		[[nodiscard]] uint32_t ResolveTextureCube(const ResTextureCube& texture);
+
+		/**
+		* 地形 CPU データ(product view + bulk)→ GPU 実体(Guid+世代キャッシュ。全シーン共有)。層テクスチャは
+		* ここで bindless index へ解決する(未ロードの層は無効 index=シェーダが定数色)。データ無し/生成失敗は nullptr。
+		*/
+		[[nodiscard]] const TerrainRenderResource* ResolveTerrain(const ResTerrain& terrain);
+		/**
+		* 地形 GPU 実体の **非同期の準備**(ResourceGenerationSwap.md §2.2)。bulk 読み(全ノードの高さ/ID/WorldData)を
+		* ワーカーで行い、完了後の呼び出しでメインスレッドが GPU 実体を作る(テクスチャ生成 + upload の enqueue = RHI は
+		* メインスレッドから)。冪等(毎フレーム呼んでよい)。常駐済み = Ready。置き換え済みの世代 / 生成失敗 = Failed。
+		* TaskSystem が無ければ同期(ResolveTerrain と同じ)。
+		*/
+		enum class TerrainPrepareResult : uint8_t { Preparing, Ready, Failed };
+		[[nodiscard]] TerrainPrepareResult PrepareTerrain(const ResTerrain& terrain);
+		/** 準備中/準備済みのジョブを捨てる(採用されなかった世代)。走っているワーカーは安全に終わる(ジョブが資産をピンする)。 */
+		void DiscardTerrainPrepare(const ResTerrain& terrain);
+		/** bulk 読みのワーカー(null = 同期)。EngineLoop が注入する。 */
+		void SetTaskSystem(TaskSystem* tasks) noexcept { _tasks = tasks; }
+		/**
+		* 常駐中の地形 GPU 実体を **参照するだけ**(無ければ nullptr。生成も bulk 読みもしない)。世代の確認・状態の問い合わせ・
+		* 「binder がもう解決したか」の判定はこちら。ResolveTerrain(生成)は資産を所有する binder の Sync だけが呼ぶ。
+		*/
+		[[nodiscard]] const TerrainRenderResource* FindTerrain(const ResTerrain& terrain) const noexcept;
+		/**
+		* 地形 GPU 実体を保持する(ResourceGenerationSwap.md §2.6)。resource は Resolve/Find の戻り値。保持している間
+		* その世代は破棄されない。使う側(TerrainFeature インスタンス / 編集セッション / 植生の結線)は生ポインタでなく
+		* これを持つ。所有外なら空。
+		*/
+		[[nodiscard]] TerrainGenerationRef HoldTerrain(const TerrainRenderResource& resource);
+		/**
+		* 常駐中の地形実体 1 ノードの WorldData u8 層(スロット 4..15)を上書きする(エディタの WorldData ペイント。
+		* ProceduralLandscape.md §13.5)。resource = ResolveTerrain の戻り値。所有外は false。
+		*/
+		bool UploadTerrainWorldData(const TerrainRenderResource& resource, uint32_t nodeIndex, uint32_t slot, Span<const uint8_t> data);
+
+		/**
+		* マテリアル → 描画結線 {PSO, パラメータオフセット, RT 近似}(Guid キャッシュ・SRV 焼き込み込み)。
+		* キーは material.SourceGuid()(他の Resolve* と同じ=Res から引く。ResourceManager が Serialize 前に設定済み)。
+		*/
+		[[nodiscard]] MeshMaterialBinding ResolveMaterial(const ResMaterial& material);
+
+		/** 既定マテリアル結線(未割当/未解決 slot 用)。 */
+		[[nodiscard]] MeshMaterialBinding FallbackMaterial() const;
+
+		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
+		bool InvalidateMesh(const Guid& guid);
+		bool InvalidateSkinnedMesh(const Guid& guid);
+		/**
+		* 地形の reload: 常駐中の全世代を「置き換え予定」にする(RenderTerrainSystem::Supersede)。旧世代は保持者が
+		* 新世代へ付け替えるまで描画・編集に使え、保持 0 になった世代から描画フレーム末尾(RenderSystem::EndRenderFrame)で
+		* 退役 → 翌フレーム末に破棄。true = 常駐世代があった。
+		*/
+		bool SupersedeTerrain(const Guid& guid);
+		/**
+		* 地形の全世代を **強制** retire(保持数を見ない)。retire 直前に(全シーンの bridge が登録した)リスナーが保持者を
+		* 手放す: TerrainFeature::ReleaseAllFor / 編集セッション・侵食ベイクの End。reload は SupersedeTerrain を使う。
+		*/
+		bool InvalidateTerrain(const Guid& guid);
+		bool InvalidateMaterialBinding(const Guid& guid);
+		/**
+		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: メッシュ(全世代・BLAS)・テクスチャ(全世代。置き換え待ちを作らない)・
+		* 材質の結線(旧い組を残さない)。GPU 実体の破棄は既存の退役の順(RenderSystem::EndRenderFrame の DrainRetired → RHI のフェンス)。
+		*/
+		void EvictUnloaded(const Guid& guid);
+		/**
+		* サンプラ設定(r.Material.MaxAnisotropy)の変更を拾い、全材質結線を破棄して破棄した Guid を返す
+		* (呼び側 = RenderSceneBinder::BeginFrame がそれらの使用箇所を再同期する)。変更が無ければ空。
+		*/
+		void CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated);
+		/**
+		* テクスチャ textureId の状態が変わった(表示できる / 全 mip が揃った / 新しい世代 / 失敗)= それを層に使う常駐中の地形の
+		* 層テーブルを引き直す(準備状態を見るだけ。読み込みの要求は依存解決時 = 地形 product の ImportMap が済ませている)。
+		*/
+		void RefreshTerrainLayerTextures(const Guid& textureId);
+		/** テクスチャの待ちで既定値のまま結線した通常の材質を outMaterials へ移す(MaterialBindingCache::TakeMaterialsWaitingOnTexture)。 */
+		void TakeMaterialsWaitingOnTexture(const Guid& texture, std::vector<Guid>& outMaterials);
+		/** テクスチャを使う動的インスタンスに焼き直しの印を立てる(MaterialBindingCache::MarkDynamicInstancesUsingTexture)。 */
+		void MarkDynamicMaterialsUsingTexture(const Guid& texture);
+		/** まだ表示できないテクスチャの数(撮影の待ち合わせ用。RenderTextureSystem::PendingTextureCount)。 */
+		[[nodiscard]] uint32_t PendingTextureCount() const noexcept;
+		/**
+		* Material Parameter Collection の値(スクリプトが書き換えた世代)を GPU バッファ側へ写す(フレーム先頭に 1 回。
+		* 呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode::PrepareScene の Flush。
+		*/
+		void SyncMaterialParameterCollections();
+		/**
+		* Dynamic Material Instance(DynamicMaterialInstance.md)の値の変化(世代)を登録済みブロックへ写す
+		* (フレーム先頭に 1 回。呼び側 = RenderSceneBinder::BeginFrame)。GPU コピーは CollectNode の Flush。
+		* 描画側の写しが変わった材質を outChanged へ足す(呼び側が Reloaded として entity を再同期する)。
+		*/
+		void SyncDynamicMaterials(std::vector<Guid>& outChanged);
+		/** 全世代 retire(reload の即時回収。新世代は次の Resolve で常駐する)。 */
+		void InvalidateTexture(const Guid& guid);
+
+		/**
+		* sinceSequence より後に常駐要求の状態が変わった(Ready / Failed)テクスチャ(全 mip が要る利用の待ちが解けた =
+		* 再解決すべき)の identity を outIds へ足し、最新の通し番号を返す。RenderSceneBinder が同期点で読み、参照する結線を引き直す。
+		*/
+		[[nodiscard]] uint64_t CollectTextureResidencyChangesSince(uint64_t sinceSequence, std::vector<Guid>& outIds) const;
+
+		// retire 済み旧 GPU 実体の実破棄は描画側(RenderSystem::EndRenderFrame)が行う。実体の所有者は
+		// RenderSystem 配下のグローバルなので、シーンごとの bridge が駆動する理由は無い。
+
+	private:
+		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */
+		void ReleaseTerrainHolders(const TerrainRenderResource& terrain);
+		struct TerrainPrepareJob;
+		/** 読み終えたジョブから GPU 実体を作る(メインスレッド: 層テクスチャ解決 + Resolve)。 */
+		[[nodiscard]] const TerrainRenderResource* CreateTerrainFromJob(TerrainPrepareJob& job);
+
+		ResourceManager& _resources;          // メッシュ解決のキー/データ引き(Res* の identity+view)
+		RenderScene& _scene;                  // 非所有(地形実体の保持者を retire 前に外すため)
+		RenderTextureSystem& _renderTextures; // 非所有(RenderSystem が所有・全シーン共有)
+		RenderMeshSystem& _renderMeshes;      // 非所有(RenderSystem が所有・全シーン共有)
+		RenderTerrainSystem& _renderTerrains; // 非所有(同上。地形ノードのテクスチャ/トポロジ/param)
+		std::unique_ptr<TextureResidency> _textures;
+		std::shared_ptr<TextureMipReader> _meshPageReader{}; // ページ化メッシュのページの読み込みスレッド(最初のページ化メッシュで作る)
+		std::unique_ptr<MaterialCollectionResidency> _collections; // _materials より先に宣言(結線キャッシュが参照する)
+		std::unique_ptr<MaterialBindingCache> _materials;
+		uint32_t _terrainRetireToken{ 0 };    // RenderTerrainSystem の retire リスナー(ctor 登録・dtor 解除)
+		struct PendingTerrainPrepare final
+		{
+			std::shared_ptr<TerrainPrepareJob> job{};
+			TaskHandle task{};
+		};
+		std::unordered_map<RenderAssetKey, PendingTerrainPrepare, RenderAssetKeyHash> _pendingTerrains{}; // key → 準備中
+		/** 常駐中の地形世代の層 → テクスチャ(状態変化で層テーブルを引き直す)。 */
+		struct TerrainLayerTextures final
+		{
+			Guid albedo{};
+			Guid normal{};
+			Guid arm{};
+		};
+		std::unordered_map<RenderAssetKey, std::vector<TerrainLayerTextures>, RenderAssetKeyHash> _terrainLayerTextures{};
+		/** 層テクスチャ 1 枚の今の SRV(準備状態を見るだけ。使えなければ Invalid)。 */
+		[[nodiscard]] uint32_t ResolveTerrainLayerTexture(const Guid& guid);
+		TaskSystem* _tasks{ nullptr };        // 非所有(null = 同期)
+	};
+}

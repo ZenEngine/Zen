@@ -1,0 +1,141 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.UiLayoutEditor.ViewModels"
+             xmlns:integ="clr-namespace:ZenEditor.UiLayoutEditor.Integration"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             xmlns:dpv="clr-namespace:ZenEditor.DetailPanel.Views;assembly=ZenEditor.DetailPanel"
+             x:Class="ZenEditor.UiLayoutEditor.Views.UiLayoutEditorView"
+             x:DataType="vm:UiLayoutEditorViewModel">
+
+  <UserControl.KeyBindings>
+    <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+    <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}" />
+    <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}" />
+  </UserControl.KeyBindings>
+
+  <UserControl.Styles>
+    <!-- パレット項目: ドラッグ源兼ダブルクリックで追加。ホバーで分かるようにだけする。 -->
+    <Style Selector="Border.paletteItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Border.paletteItem:pointerover">
+      <Setter Property="Background" Value="{DynamicResource ZenControlsHoverBrush}" />
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- シェルフ: アセットエディタ共通(Save + ● + Browse)。 -->
+    <ui:AssetEditorShelf Grid.Row="0"
+                         IsDirty="{Binding IsDirty}"
+                         SaveCommand="{Binding SaveCommand}"
+                         TargetAsset="{Binding AssetId}">
+      <ui:AssetEditorShelf.ShelfContent>
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding AssetTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Error}" Foreground="{DynamicResource ZenControlsInvalidBrush}"
+                     VerticalAlignment="Center" IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+      </ui:AssetEditorShelf.ShelfContent>
+    </ui:AssetEditorShelf>
+
+    <!-- 本体: (上 = パレット / 下 = 階層) | プレビュー | 詳細。 -->
+    <Grid Grid.Row="1" ColumnDefinitions="280,4,*,4,340">
+
+      <Grid Grid.Column="0" RowDefinitions="2*,4,3*">
+
+        <!-- パレット(ネイティブのウィジェット作法から。カテゴリ=登録順、項目=表示名順)。 -->
+        <DockPanel Grid.Row="0">
+          <TextBox DockPanel.Dock="Top" x:Name="PaletteSearchBox" Classes="search" Margin="4,3" Watermark="Search widgets"
+                   Text="{Binding PaletteSearch}" />
+          <TextBlock DockPanel.Dock="Top" Text="{Binding CatalogError}" TextWrapping="Wrap" Margin="8,4"
+                     Foreground="{DynamicResource ZenControlsInvalidBrush}"
+                     IsVisible="{Binding CatalogError, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="Palette" ItemsSource="{Binding PaletteCategories}"
+                        ToolTip.Tip="Drag onto the hierarchy (upper/lower edge = before/after, middle = as a child), or double-click to add.">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:UiPaletteCategory">
+                  <StackPanel Margin="0,0,0,6">
+                    <TextBlock Text="{Binding Name}" Opacity="0.6" FontWeight="SemiBold" Margin="6,4,6,2" />
+                    <ItemsControl ItemsSource="{Binding Items}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:UiPaletteItem">
+                          <Border Classes="paletteItem" ToolTip.Tip="{Binding TypeName}">
+                            <TextBlock Text="{Binding DisplayName}" />
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+
+        <GridSplitter Grid.Row="1" Height="4" ResizeDirection="Rows" Background="{DynamicResource ZenControlsBorderBrush}" />
+
+        <!-- 階層: 行ドラッグ=並べ替え/付け替え、パレットからのドロップ=新規。判定は VM → Document。 -->
+        <Panel Grid.Row="2">
+          <TreeDataGrid x:Name="Hierarchy"
+                        Source="{Binding Source}"
+                        ShowColumnHeaders="True"
+                        AutoDragDropRows="True"
+                        RowDragStarted="OnRowDragStarted"
+                        RowDragOver="OnRowDragOver"
+                        RowDrop="OnRowDrop"
+                        ui:InputScope.Name="UiLayout.Hierarchy"
+                        ui:MenuExtensions.ContextMenuId="{x:Static integ:UiLayoutEditorMenuIds.WidgetContextMenu}">
+            <TreeDataGrid.KeyBindings>
+              <KeyBinding Gesture="Delete" Command="{Binding DeleteSelectedCommand}" />
+              <KeyBinding Gesture="Ctrl+D" Command="{Binding DuplicateSelectedCommand}" />
+              <KeyBinding Gesture="Alt+Up" Command="{Binding MoveUpCommand}" />
+              <KeyBinding Gesture="Alt+Down" Command="{Binding MoveDownCommand}" />
+            </TreeDataGrid.KeyBindings>
+          </TreeDataGrid>
+          <!-- パレットからのドロップ位置の表示(行の前後=線、子として=枠)。ヒットテストしない。 -->
+          <Canvas x:Name="DropAdorner" IsHitTestVisible="False">
+            <Border x:Name="DropMarker" IsVisible="False" BorderThickness="2"
+                    BorderBrush="{DynamicResource ZenControlsAccentBrush}" />
+          </Canvas>
+        </Panel>
+
+      </Grid>
+
+      <GridSplitter Grid.Column="1" Width="4" Background="{DynamicResource ZenControlsBorderBrush}" />
+
+      <!-- プレビュー: ランタイムのプレビューセッションを埋め込む = 編集中のマークアップを本物の UI として表示する。
+           クリックはノードの選択(ランタイムがパスを返す)。枠の上に Avalonia を重ねない(airspace)。 -->
+      <Grid Grid.Column="2" RowDefinitions="Auto,*,Auto">
+        <!-- 決めた解像度: UI はこの大きさで並び、枠に収まる倍率で映る(ペインの大きさでは並べ直さない)。 -->
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,4">
+          <TextBlock Text="Resolution" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="PreviewResolution" MinWidth="180"
+                    ItemsSource="{Binding PreviewResolutions}" SelectedItem="{Binding PreviewResolution}" />
+          <TextBlock Text="Wheel: zoom   Middle/Right drag: pan   F: fit   1: 100%" Opacity="0.5" VerticalAlignment="Center" Margin="8,0,0,0" />
+        </StackPanel>
+        <Panel Grid.Row="1" Background="#15181A">
+          <ui:ExternalHwndHost x:Name="PreviewHost" ui:MenuExtensions.ContextMenuId="{x:Static integ:UiLayoutEditorMenuIds.WidgetContextMenu}" />
+          <TextBlock x:Name="PreviewPlaceholder" Text="PREVIEW" FontSize="13" Opacity="0.4"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+        </Panel>
+        <TextBlock Grid.Row="2" Text="{Binding PreviewStatus}" TextWrapping="Wrap" Margin="8,4"
+                   Foreground="{DynamicResource ZenControlsInvalidBrush}"
+                   IsVisible="{Binding PreviewStatus, Converter={x:Static ObjectConverters.IsNotNull}}" />
+      </Grid>
+
+      <GridSplitter Grid.Column="3" Width="4" Background="{DynamicResource ZenControlsBorderBrush}" />
+
+      <!-- 詳細: 選択ウィジェットのプロパティ(reflection 駆動)。Slot 欄は親に応じて絞られる。 -->
+      <dpv:DetailPanel Grid.Column="4" DataContext="{Binding Details}" />
+    </Grid>
+
+    <!-- ステータス行。 -->
+    <Border Grid.Row="2" Background="{DynamicResource ZenControlsFieldBackgroundBrush}" Height="22">
+      <TextBlock Text="{Binding StatusText}" Opacity="0.7" VerticalAlignment="Center" Margin="8,0" />
+    </Border>
+  </Grid>
+</UserControl>

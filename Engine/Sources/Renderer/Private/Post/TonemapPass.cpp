@@ -1,0 +1,303 @@
+#include "TonemapPass.h"
+#include "Aces2OutputTransform.h"
+#include "UcsToneMapping.h"
+#include <ZnRenderer/PostProcess/LocalExposureMath.h> // kTilePixels(uv → タイル座標の倍率)
+#include <ZnRenderer/PostProcess/ColorGradeMath.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
+#include <ZnRenderer/PsoCache.h>
+#include <ZnRenderer/ShaderLibrary.h>
+#include <ZnRenderCore/PassConstants.h>
+#include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+
+// ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
+#include <ZnShaders/PostProcess/Tonemap.PsTonemap.g.h>
+
+namespace zen
+{
+	namespace shadergen = generated::targets::windows_dx12;
+
+	// トーンマップ演算子(A/B 用にロックフリー読みで毎フレーム参照)。
+	// 2=ACES 2.0(フル出力変換。mid-gray 0.18 → 表示 10%)。1=GT(旧既定・フォールバック)。
+	// 3=UCS(SDR と HDR で中間調の絶対輝度を揃える。mid-gray 0.18 → 18 nits。Docs/Design/HdrOutput.md §4)。
+	static CVarInt GCVarTonemap(u8"r.Tonemap", 2,
+		u8"トーンマップ演算子: 1=GT(Uchimura) 2=ACES 2.0 3=UCS(SDR/HDR で中間調を揃える)");
+
+	namespace
+	{
+		// ACES 2.0 パラメータ(~12KB)を GPU へ置く(Upload 常駐・raw SRV。staging コピー不要)。
+		[[nodiscard]] rhi::BufferHandle CreateAcesParamsBuffer(rhi::Device& device, const aces2::Params& params, const char8_t* debugName)
+		{
+			rhi::BufferDesc acesDesc{};
+			acesDesc.sizeInBytes = sizeof(aces2::Params);
+			acesDesc.usage = rhi::BufferUsage::ShaderResource;
+			acesDesc.memory = rhi::MemoryAccess::Upload;
+			acesDesc.debugName = debugName;
+			const rhi::BufferHandle buffer{ device.CreateBuffer(acesDesc) };
+			std::memcpy(device.GetMappedAddress(buffer), &params, sizeof(aces2::Params));
+			return buffer;
+		}
+
+		// HDR 用 ACES パラメータの CPU 側キャッシュ(ピーク nits 単位)。パイプラインは viewport ごとで、同じ窓の
+		// viewport は同じピークを使うので、表の探索(数 ms)はピークにつき 1 回にする。描画スレッドから呼ばれる。
+		[[nodiscard]] std::shared_ptr<const aces2::Params> AcquireHdrAcesParams(const float peakNits)
+		{
+			struct Entry
+			{
+				float peakNits{};
+				std::shared_ptr<const aces2::Params> params{};
+			};
+			static std::mutex mutex{};
+			static Entry entries[4]{};
+			static uint32_t next{ 0 };
+			const std::lock_guard lock{ mutex };
+			for (const Entry& entry : entries)
+			{
+				if (entry.params != nullptr && entry.peakNits == peakNits)
+				{
+					return entry.params;
+				}
+			}
+			auto built{ std::make_shared<aces2::Params>() };
+			aces2::BuildParams(*built, peakNits);
+			entries[next] = Entry{ peakNits, built };
+			next = (next + 1) % 4;
+			return built;
+		}
+
+		[[nodiscard]] rhi::GraphicsPipelineDesc MakeTonemapPipelineDesc(ShaderLibrary& shaders, const char* entry,
+			const rhi::TextureFormat format, const char8_t* debugName)
+		{
+			// フルスクリーンのトーンマップ PSO。深度・ブレンド無しの単純な変換。
+			rhi::GraphicsPipelineDesc desc{};
+			desc.vertexShader = shaders.GetBytecode("ZnShaders.PostProcess.Tonemap", "VsTonemap");
+			desc.pixelShader = shaders.GetBytecode("ZnShaders.PostProcess.Tonemap", entry);
+			desc.topology = rhi::PrimitiveTopology::TriangleList;
+			desc.raster.cullMode = rhi::CullMode::None;
+			desc.depthStencil.depthTestEnable = false;
+			desc.depthStencil.depthWriteEnable = false;
+			desc.numColorTargets = 1;
+			desc.colorFormats[0] = format;
+			desc.depthFormat = rhi::TextureFormat::Undefined;
+			desc.debugName = debugName;
+			return desc;
+		}
+
+		void CopyUcsParams(shadergen::gTonemapConstantsCB& constants, const ucstonemap::Params& params)
+		{
+			static_assert(sizeof(constants.ucs) == sizeof(ucstonemap::Params), "UcsTonemapParams のミラーがずれている");
+			std::memcpy(&constants.ucs, &params, sizeof(ucstonemap::Params));
+		}
+
+		struct TonemapPassData
+		{
+			RGTextureSRV sceneColor{};
+			RGBufferReadAccess autoExposure{};
+			RGBufferReadAccess localExposureGrid{};
+			RGTextureHandle output{};
+		};
+
+		/** ローカル露出の適用パラメータ(grid の SRV 以外)。localExposure が無効なら「掛けない」。 */
+		void FillLocalExposure(shadergen::gTonemapConstantsCB& constants, const LocalExposureProduct::Type* const localExposure)
+		{
+			constants.localExposure = {};
+			constants.localExposure.gridSrv = rhi::InvalidBindlessIndex;
+			if (localExposure == nullptr || !localExposure->IsValid())
+			{
+				return;
+			}
+			constants.localExposure.gridWidth = localExposure->gridWidth;
+			constants.localExposure.gridHeight = localExposure->gridHeight;
+			constants.localExposure.strength = localExposure->strength;
+			constants.localExposure.shadowContrast = localExposure->shadowContrast;
+			constants.localExposure.highlightContrast = localExposure->highlightContrast;
+			constants.localExposure.maxBrightenEV = localExposure->maxBrightenEV;
+			constants.localExposure.maxDarkenEV = localExposure->maxDarkenEV;
+			constants.localExposure.softMix = localExposure->softMix;
+			constants.localExposure.tilesPerUvX = static_cast<float>(localExposure->sourceWidth) / static_cast<float>(localexposure::kTilePixels);
+			constants.localExposure.tilesPerUvY = static_cast<float>(localExposure->sourceHeight) / static_cast<float>(localexposure::kTilePixels);
+			constants.localExposure.middleGray = localExposure->middleGray;
+			constants.localExposure.compensationEV = localExposure->compensationEV;
+			constants.localExposure.debugMode = localExposure->debugMode;
+		}
+
+		/** グレード・ビネット・色収差の定数(Docs/Design/ColorGrading.md)。Params は Sanitized してから使う。 */
+		void FillLook(shadergen::gTonemapConstantsCB& constants, const TonemapLook& look, const uint32_t width, const uint32_t height)
+		{
+			const colorgrade::ColorGradeGpuConstants grade{ colorgrade::MakeGpuConstants(look.grading) };
+			static_assert(sizeof(constants.grade) == sizeof(grade), "ColorGradeConstants のミラーがずれている");
+			std::memcpy(&constants.grade, &grade, sizeof(grade));
+			const VignetteParams vignette{ look.vignette.Sanitized() };
+			const ChromaticAberrationParams chromatic{ look.chromaticAberration.Sanitized() };
+			constants.lens = {};
+			constants.lens.vignetteIntensity = vignette.intensity;
+			constants.lens.vignetteSize = vignette.size;
+			constants.lens.vignetteFeather = vignette.feather;
+			constants.lens.vignetteRoundness = vignette.roundness;
+			constants.lens.chromaticIntensity = chromatic.intensity;
+			constants.lens.chromaticStart = chromatic.startOffset;
+			constants.lens.aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
+		}
+
+		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド以外は呼び出し側が詰める。
+		[[nodiscard]] RGTextureHandle RecordTonemapPass(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
+			const char8_t* passName, const RGTextureHandle sceneColorHdr, const RGTextureHandle output, const RGBufferHandle autoExposureState,
+			const RGBufferHandle localExposureGrid, const shadergen::gTonemapConstantsCB& baseConstants)
+		{
+			const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
+				passName,
+				[&](RasterPassBuilder& builder, TonemapPassData& passData)
+				{
+					passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
+					if (autoExposureState.IsValid())
+					{
+						// 自動露出の縮約 CS の出力を読む(依存宣言で UAV 書き → SRV 読みのバリアが引かれる)。
+						passData.autoExposure = builder.Read(autoExposureState, rhi::PipelineAccess::SrvPixel);
+					}
+					if (localExposureGrid.IsValid())
+					{
+						// ローカル露出の平滑化 CS の出力を読む(同上)。
+						passData.localExposureGrid = builder.Read(localExposureGrid, rhi::PipelineAccess::SrvPixel);
+					}
+					passData.output = builder.UseColorTarget(graph.CreateRTV(output), rhi::RenderTargetAction::Clear_Store);
+				},
+				[device = &device, pipeline, baseConstants](
+					const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
+				{
+					// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
+					shadergen::gTonemapConstantsCB constants{ baseConstants };
+					constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
+					constants.exposureBufferIndex = passData.autoExposure.IsValid()
+						? registry.GetSrvIndex(passData.autoExposure)
+						: rhi::InvalidBindlessIndex;
+					constants.localExposure.gridSrv = passData.localExposureGrid.IsValid()
+						? registry.GetSrvIndex(passData.localExposureGrid)
+						: rhi::InvalidBindlessIndex;
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					commandContext.Draw(3, 1, 0, 0); // フルスクリーン三角形
+				}) };
+			return pass.output;
+		}
+	}
+
+	TonemapPass::TonemapPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
+		: _device{ device }
+	{
+		_pipeline = psoCache.GetOrCreate(MakeTonemapPipelineDesc(shaders, "PsTonemap",
+			rhi::TextureFormat::B8G8R8A8_Unorm, u8"TonemapPipeline"));
+		_hdrPipeline = psoCache.GetOrCreate(MakeTonemapPipelineDesc(shaders, "PsTonemapHdr",
+			rhi::TextureFormat::R16G16B16A16_Float, u8"TonemapHdrPipeline"));
+
+		// ACES 2.0 パラメータ + 色相表(SDR 100 nits / Rec.709)。表の探索は数 ms(Debug ~10ms)で、パイプラインは
+		// viewport ごと(プレビュー窓/サムネイルで生成・破棄を繰り返す)なので CPU 側の表はプロセスで
+		// 一度だけ作って共有する(GPU バッファはデバイス寿命の都合で per-pass)。
+		static const aces2::Params params{ []
+		{
+			aces2::Params built{}; // ~12KB。静的記憶域へ 1 回だけ(ヒープ無し)
+			aces2::BuildParams(built);
+			return built;
+		}() };
+		_acesParams = CreateAcesParamsBuffer(device, params, u8"Aces2OutputTransformParams");
+	}
+
+	TonemapPass::~TonemapPass()
+	{
+		if (_acesParams.IsValid()) { _device.DestroyBuffer(_acesParams); }
+		if (_acesHdrParams.IsValid()) { _device.DestroyBuffer(_acesHdrParams); }
+	}
+
+	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
+		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
+	{
+		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
+		rhi::TextureDesc ldrDesc{};
+		ldrDesc.width = width;
+		ldrDesc.height = height;
+		ldrDesc.format = rhi::TextureFormat::B8G8R8A8_Unorm;
+		ldrDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle tonemappedColor{ graph.CreateTexture(u8"TonemappedColor", ldrDesc) };
+
+		static const ucstonemap::Params sdrUcs{ ucstonemap::MakeSdrParams() };
+		shadergen::gTonemapConstantsCB constants{};
+		constants.exposure = manualExposure;
+		constants.tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get());
+		constants.acesParamsIndex = _device.GetSrvIndex(_acesParams);
+		constants.screenFade = screenFade;
+		constants.hdrPeak = 1.0f;
+		CopyUcsParams(constants, sdrUcs);
+		FillLocalExposure(constants, localExposure);
+		FillLook(constants, look, width, height);
+		return RecordTonemapPass(graph, _device, _pipeline, u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
+	}
+
+	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
+		const float peakNits, const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
+	{
+		// ピークは UCS の受け付け範囲に揃える(全演算子で同じ到達点)。1 nit 単位に丸めて ACES 表の作り直しを抑える。
+		const float peak{ std::round(std::clamp(peakNits, ucstonemap::kMinHdrPeakNits, ucstonemap::kMaxHdrPeakNits)) };
+		if (!_acesHdrParams.IsValid() || _acesHdrPeakNits != peak)
+		{
+			if (_acesHdrParams.IsValid())
+			{
+				_device.DestroyBuffer(_acesHdrParams); // 破棄は RHI が GPU 完了まで遅らせる
+			}
+			_acesHdrParams = CreateAcesParamsBuffer(_device, *AcquireHdrAcesParams(peak), u8"Aces2OutputTransformParamsHdr");
+			_acesHdrPeakNits = peak;
+		}
+
+		rhi::TextureDesc hdrDesc{};
+		hdrDesc.width = width;
+		hdrDesc.height = height;
+		hdrDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+		hdrDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle hdrColor{ graph.CreateTexture(u8"HdrOutputColor", hdrDesc) };
+
+		shadergen::gTonemapConstantsCB constants{};
+		constants.exposure = manualExposure;
+		constants.tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get());
+		constants.acesParamsIndex = _device.GetSrvIndex(_acesHdrParams);
+		constants.screenFade = screenFade;
+		constants.hdrPeak = peak / 100.0f;
+		CopyUcsParams(constants, ucstonemap::MakeHdrParams(peak));
+		FillLocalExposure(constants, localExposure);
+		FillLook(constants, look, width, height);
+		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState,
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
+	}
+
+	RGTextureHandle TonemapPass::AddTransparentOverlayLayer(RenderGraph& graph, const uint32_t width, const uint32_t height)
+	{
+		rhi::TextureDesc layerDesc{};
+		layerDesc.width = width;
+		layerDesc.height = height;
+		layerDesc.format = rhi::TextureFormat::B8G8R8A8_Unorm;
+		layerDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		const RGTextureHandle layer{ graph.CreateTexture(u8"HdrOverlayLayer", layerDesc) };
+
+		struct ClearData
+		{
+			RGTextureHandle output{};
+		};
+		const ClearData& cleared{ graph.AddRasterPass<ClearData>(
+			u8"ClearHdrOverlayLayer",
+			[&](RasterPassBuilder& builder, ClearData& passData)
+			{
+				passData.output = builder.UseColorTarget(graph.CreateRTV(layer), rhi::RenderTargetAction::Clear_Store,
+					LinearColor{ 0.0f, 0.0f, 0.0f, 0.0f });
+			},
+			[](const RenderGraphRegistry& /*registry*/, const ClearData& /*passData*/, rhi::CommandContext& /*commandContext*/)
+			{
+			}) };
+		return cleared.output;
+	}
+}

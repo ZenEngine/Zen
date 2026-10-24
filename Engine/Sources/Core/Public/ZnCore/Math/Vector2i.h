@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/AssertionMacros.h>
 
@@ -79,8 +81,8 @@ namespace zen
         constexpr void SetX(int32_t x) noexcept;
         constexpr void SetY(int32_t y) noexcept;
 
-        /*ZCORE_API*/ static const Vector2i Zero;
-        /*ZCORE_API*/ static const Vector2i One;
+        ZNCORE_API static const Vector2i Zero;
+        ZNCORE_API static const Vector2i One;
 
     private:
         int32_t _x;
@@ -146,13 +148,13 @@ namespace zen
 
     ZEN_FORCEINLINE int32_t& Vector2i::operator[](const int32_t index) noexcept
     {
-        ZEN_EXPECTS_MSG(0 <= index && index <= 1, u"IndexOutOfRange");
+        ZEN_EXPECTS_MSG(0 <= index && index <= 1, u8"IndexOutOfRange: index=%d", index);
         return index == 0 ? _x : _y;
     }
 
     ZEN_FORCEINLINE int32_t Vector2i::operator[](const int32_t index) const noexcept
     {
-        ZEN_EXPECTS_MSG(0 <= index && index <= 1, u"IndexOutOfRange");
+        ZEN_EXPECTS_MSG(0 <= index && index <= 1, u8"IndexOutOfRange: index=%d", index);
         return index == 0 ? _x : _y;
     }
 

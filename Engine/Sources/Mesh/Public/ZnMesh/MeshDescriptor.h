@@ -1,9 +1,11 @@
 #pragma once
 
 #include <ZnMesh/MeshElements.h>
+#include <ZnMesh/MeshAttributeSet.h>
 
+#include <array>
 #include <initializer_list>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <string_view>
 #include <vector>
 
@@ -14,12 +16,21 @@ namespace zen
      *
      * MeshDescriptor は共有位置である `points` と、ポリゴンの各角である
      * `faceVertices` を分けて持ちます。これは USD の points/faceVertices や
-     * UE の Vertex/VertexInstance に近い考え方です。位置は MeshPointId で共有し、
+     * メッシュの頂点表現です。位置は MeshPointId で共有し、
      * 法線、タンジェント、UV、カラーは MeshFaceVertexId ごとに保持します。
      * これにより、同じ位置を共有したまま UV の切れ目やハードエッジを表現できます。
      *
+     * スキンメッシュでは skin joint 列(path hash + inverse bind)と point ごとのスキンウェイトも
+     * ここに同居します。静的/スキンの違いは HasSkin() だけで、cook が同じ descriptor から
+     * 描画用の形へ落とします(ウェイトの選別・量子化も cook の責務)。
+     * モーフターゲット(point 位置デルタ+任意の法線デルタ)と、固定スキーマ外の名前付き任意属性
+     * (要素種別ごとの MeshAttributeSet)も同じ器に載ります。
+     * 全体は MeshDescriptorCodec(ZnMesh/MeshDescriptorCodec.h)で自己検証つきバイナリに保存/復元できます。
+     *
      * エッジや point から faceVertex への参照は派生データです。読み取り時に必要なら
      * 自動で再構築されるため、通常の利用では RebuildConnectivity() を意識する必要はありません。
+     * ただし遅延再構築はスレッド安全ではありません。同じ descriptor を複数スレッドから
+     * 読む場合は、先に RebuildConnectivity()(または Validate())で接続情報を確定してください。
      */
     class MeshDescriptor final
     {
@@ -49,7 +60,7 @@ namespace zen
         [[nodiscard]] uint32_t GetPointSourceIndex(MeshPointId point) const noexcept;
 
         /** polygon group を追加します。通常はインポート元の material slot に対応します。 */
-        [[nodiscard]] MeshPolygonGroupId AddPolygonGroup(std::string_view name, uint32_t importedMaterialIndex = kInvalidMeshElementIndex);
+        [[nodiscard]] MeshPolygonGroupId AddPolygonGroup(StringView name, uint32_t importedMaterialIndex = kInvalidMeshElementIndex);
 
         /**
          * point ID の並びから polygon を追加します。
@@ -58,10 +69,10 @@ namespace zen
          * 返される polygon は連続した faceVertex 範囲を持ち、その各要素は
          * GetPolygonFaceVertexId() で参照できます。
          */
-        [[nodiscard]] MeshPolygonId AddPolygon(std::span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
+        [[nodiscard]] MeshPolygonId AddPolygon(zen::Span<const MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0, MeshSmoothingMode smoothingMode = MeshSmoothingMode::Unspecified);
 
         /** initializer-list で指定できる AddPolygon() のオーバーロードです。 */
-        [[nodiscard]] MeshPolygonId AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
+        [[nodiscard]] MeshPolygonId AddPolygon(std::initializer_list<MeshPointId> points, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0, MeshSmoothingMode smoothingMode = MeshSmoothingMode::Unspecified);
 
         /** 3 点 polygon を追加するための補助関数です。 */
         [[nodiscard]] MeshPolygonId AddTriangle(MeshPointId point0, MeshPointId point1, MeshPointId point2, MeshPolygonGroupId polygonGroup = MeshPolygonGroupId::Invalid(), uint32_t smoothingGroup = 0);
@@ -73,16 +84,27 @@ namespace zen
          * 派生データであるエッジと point 接続情報を即座に再構築します。
          *
          * 接続情報の getter は必要に応じて遅延再構築するため、正しさのために必須ではありません。
-         * 大きなメッシュを読み込んだ直後に接続情報を何度も参照する場合は、明示的に呼ぶと
-         * 再構築タイミングを制御しやすくなります。
+         * ただし遅延再構築は const getter からキャッシュを書き換えるためスレッド安全ではありません。
+         * 同じ descriptor を複数スレッドから読む場合は、並列読み取りの前にこれを呼んで
+         * 接続情報を確定してください(以降 topology を変更しない限り const 読みは並列安全です)。
          */
         void RebuildConnectivity();
 
-        /** 各 polygon を earcut で三角形化し、outTriangles に追加します。縮退ポリゴンは fan にフォールバックします。 */
-        void AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
+        /** 接続情報が構築済み(= const 読みが並列安全)の場合に true を返します。 */
+        [[nodiscard]] bool IsConnectivityBuilt() const noexcept { return !_edgesDirty && !_pointConnectivityDirty; }
+
+        /**
+         * 各 polygon を earcut で三角形化し、outTriangles に追加します。
+         *
+         * これが唯一の正典三角形化です。index buffer/接線生成/collision/meshlet など、
+         * 三角形を消費する側は必ずこの結果(MeshTriangle::sourcePolygon 付き)を使います。
+         * earcut が完走しない非単純 polygon は fan にフォールバックし、
+         * outNonSimplePolygons(非 null の場合)へ診断用に追加します。
+         */
+        void AppendTriangles(std::vector<MeshTriangle>& outTriangles, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise, std::vector<MeshPolygonId>* outNonSimplePolygons = nullptr) const;
 
         /** faceVertex 空間の三角形リストを earcut で構築します。 */
-        [[nodiscard]] std::vector<MeshTriangle> BuildTriangles(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
+        [[nodiscard]] std::vector<MeshTriangle> BuildTriangles(MeshWindingOrder winding = MeshWindingOrder::CounterClockwise, std::vector<MeshPolygonId>* outNonSimplePolygons = nullptr) const;
 
         /** earcut で三角形化した faceVertex ID を index buffer として追加します。 */
         void AppendTriangleFaceVertexIndices(std::vector<MeshFaceVertexId>& outIndices, MeshWindingOrder winding = MeshWindingOrder::CounterClockwise) const;
@@ -103,18 +125,18 @@ namespace zen
         [[nodiscard]] size_t GetPolygonGroupCount() const noexcept { return _polygonGroups.size(); }
         [[nodiscard]] size_t GetTriangleCount() const noexcept;
 
-        [[nodiscard]] std::span<const Vector3f> GetPointPositions() const noexcept { return std::span<const Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
-        [[nodiscard]] std::span<Vector3f> GetPointPositions() noexcept { return std::span<Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
-        [[nodiscard]] std::span<const MeshPointId> GetFaceVertexPoints() const noexcept { return std::span<const MeshPointId>{ _faceVertexPoints.data(), _faceVertexPoints.size() }; }
-        [[nodiscard]] std::span<const MeshPolygon> GetPolygons() const noexcept { return std::span<const MeshPolygon>{ _polygons.data(), _polygons.size() }; }
+        [[nodiscard]] zen::Span<const Vector3f> GetPointPositions() const noexcept { return zen::Span<const Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
+        [[nodiscard]] zen::Span<Vector3f> GetPointPositions() noexcept { return zen::Span<Vector3f>{ _pointPositions.data(), _pointPositions.size() }; }
+        [[nodiscard]] zen::Span<const MeshPointId> GetFaceVertexPoints() const noexcept { return zen::Span<const MeshPointId>{ _faceVertexPoints.data(), _faceVertexPoints.size() }; }
+        [[nodiscard]] zen::Span<const MeshPolygon> GetPolygons() const noexcept { return zen::Span<const MeshPolygon>{ _polygons.data(), _polygons.size() }; }
 
         /** 派生エッジの一覧を返します。必要なら接続情報を再構築します。 */
-        [[nodiscard]] std::span<const MeshEdge> GetEdges() const;
+        [[nodiscard]] zen::Span<const MeshEdge> GetEdges() const;
 
-        [[nodiscard]] std::span<const MeshPolygonGroup> GetPolygonGroups() const noexcept { return std::span<const MeshPolygonGroup>{ _polygonGroups.data(), _polygonGroups.size() }; }
+        [[nodiscard]] zen::Span<const MeshPolygonGroup> GetPolygonGroups() const noexcept { return zen::Span<const MeshPolygonGroup>{ _polygonGroups.data(), _polygonGroups.size() }; }
 
         /** point ごとの派生接続情報を返します。必要なら再構築します。 */
-        [[nodiscard]] std::span<const MeshPointConnectivity> GetPointConnectivity() const;
+        [[nodiscard]] zen::Span<const MeshPointConnectivity> GetPointConnectivity() const;
 
         /** faceVertex が参照している point を返します。 */
         [[nodiscard]] MeshPointId GetFaceVertexPoint(MeshFaceVertexId faceVertex) const noexcept;
@@ -132,16 +154,16 @@ namespace zen
         [[nodiscard]] MeshFaceVertexId GetPolygonFaceVertexId(MeshPolygonId polygon, uint32_t localFaceVertexIndex) const noexcept;
 
         /** polygon が持つ faceVertex 範囲に対応する point ID の並びを返します。 */
-        [[nodiscard]] std::span<const MeshPointId> GetPolygonFaceVertexPoints(MeshPolygonId polygon) const noexcept;
+        [[nodiscard]] zen::Span<const MeshPointId> GetPolygonFaceVertexPoints(MeshPolygonId polygon) const noexcept;
 
         /** edge に接続している faceVertex の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshFaceVertexId> GetEdgeFaceVertices(MeshEdgeId edge) const;
+        [[nodiscard]] zen::Span<const MeshFaceVertexId> GetEdgeFaceVertices(MeshEdgeId edge) const;
 
         /** edge に接続している polygon の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshPolygonId> GetEdgePolygons(MeshEdgeId edge) const;
+        [[nodiscard]] zen::Span<const MeshPolygonId> GetEdgePolygons(MeshEdgeId edge) const;
 
         /** point に接続している faceVertex の一覧を返します。 */
-        [[nodiscard]] std::span<const MeshFaceVertexId> GetPointFaceVertices(MeshPointId point) const;
+        [[nodiscard]] zen::Span<const MeshFaceVertexId> GetPointFaceVertices(MeshPointId point) const;
 
         /** faceVertex に法線を設定します。 */
         void SetFaceVertexNormal(MeshFaceVertexId faceVertex, const Vector3f& normal);
@@ -175,17 +197,99 @@ namespace zen
         [[nodiscard]] const MeshTexCoord2f& GetFaceVertexTexCoord(MeshFaceVertexId faceVertex, uint32_t channel) const noexcept;
         [[nodiscard]] const LinearColor& GetFaceVertexColor(MeshFaceVertexId faceVertex, uint32_t channel) const noexcept;
 
-        /** faceVertex 属性チャンネルへ直接アクセスします。 */
-        [[nodiscard]] MeshFaceVertexAttributes& FaceVertexAttributes() noexcept { return _faceVertexAttributes; }
-
-        /** faceVertex 属性チャンネルを読み取り専用で直接参照します。 */
+        /**
+         * faceVertex 属性チャンネルを読み取り専用で直接参照します。
+         *
+         * 書き込みは Set*() 系のみです。チャンネルのサイズ変更は MeshDescriptor だけが行い、
+         * 「論理サイズ == faceVertex 数」の不変条件を外から壊せないようにしています。
+         */
         [[nodiscard]] const MeshFaceVertexAttributes& FaceVertexAttributes() const noexcept { return _faceVertexAttributes; }
 
-        /** point 属性チャンネルへ直接アクセスします。 */
-        [[nodiscard]] MeshPointAttributes& PointAttributes() noexcept { return _pointAttributes; }
-
-        /** point 属性チャンネルを読み取り専用で直接参照します。 */
+        /** point 属性チャンネルを読み取り専用で直接参照します(書き込みは Set*() 系のみ)。 */
         [[nodiscard]] const MeshPointAttributes& PointAttributes() const noexcept { return _pointAttributes; }
+
+        //--- スキン(skin joint 列 + point ごとのウェイト)---
+
+        /**
+         * skin joint を追加し、その ID を返します。
+         *
+         * inverseBind は row-major 3x4(12 要素。メッシュローカル → joint バインドローカル)。
+         * 追加順が skin-local index になり、point のスキンウェイトはこの ID で joint を指します。
+         */
+        [[nodiscard]] MeshSkinJointId AddSkinJoint(uint64_t pathHash, zen::Span<const float> inverseBind3x4);
+
+        /** skin joint を 1 つ以上持つ(= スキンメッシュとして cook する)場合に true を返します。 */
+        [[nodiscard]] bool HasSkin() const noexcept { return !_skinJoints.empty(); }
+        [[nodiscard]] size_t GetSkinJointCount() const noexcept { return _skinJoints.size(); }
+        [[nodiscard]] zen::Span<const MeshSkinJoint> GetSkinJoints() const noexcept { return zen::Span<const MeshSkinJoint>{ _skinJoints.data(), _skinJoints.size() }; }
+        [[nodiscard]] const MeshSkinJoint& GetSkinJoint(MeshSkinJointId joint) const noexcept;
+
+        /** point のスキンウェイト(オーサリング値)を設定します。上書きします。 */
+        void SetPointSkinWeights(MeshPointId point, const MeshPointSkinWeights& weights);
+        [[nodiscard]] bool HasPointSkinWeights(MeshPointId point) const noexcept;
+        [[nodiscard]] const MeshPointSkinWeights& GetPointSkinWeights(MeshPointId point) const noexcept;
+
+        //--- モーフターゲット(ブレンドシェイプ)---
+
+        /** モーフターゲットを追加し、その ID を返します。デルタチャンネルの論理サイズは要素数に揃えられます。 */
+        [[nodiscard]] MeshMorphTargetId AddMorphTarget(StringView name);
+        [[nodiscard]] MeshMorphTargetId FindMorphTarget(StringView name) const noexcept;
+        [[nodiscard]] size_t GetMorphTargetCount() const noexcept { return _morphTargets.size(); }
+        [[nodiscard]] zen::Span<const MeshMorphTarget> GetMorphTargets() const noexcept { return zen::Span<const MeshMorphTarget>{ _morphTargets.data(), _morphTargets.size() }; }
+        [[nodiscard]] const MeshMorphTarget& GetMorphTarget(MeshMorphTargetId target) const noexcept;
+
+        /** point 位置デルタを設定します(未設定 = 0 と解釈されます)。 */
+        void SetMorphPointDelta(MeshMorphTargetId target, MeshPointId point, const Vector3f& delta);
+        [[nodiscard]] bool HasMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept;
+        /** point 位置デルタを返します。未設定なら 0 ベクトル。 */
+        [[nodiscard]] Vector3f GetMorphPointDelta(MeshMorphTargetId target, MeshPointId point) const noexcept;
+
+        /** faceVertex 法線デルタを設定します(任意。未設定 = 0)。 */
+        void SetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex, const Vector3f& delta);
+        [[nodiscard]] bool HasMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept;
+        [[nodiscard]] Vector3f GetMorphFaceVertexNormalDelta(MeshMorphTargetId target, MeshFaceVertexId faceVertex) const noexcept;
+
+        //--- 任意属性(固定スキーマ外の名前付きチャンネル。要素種別ごとに 1 セット)---
+
+        /**
+         * 任意属性チャンネルを追加してハンドルを返します。
+         *
+         * 同名・同型なら既存のハンドル、同名・別型なら無効ハンドルを返します。
+         * 論理サイズは要素数に自動で揃います(以後の要素追加にも追随)。
+         */
+        [[nodiscard]] MeshAttributeHandle AddCustomAttribute(MeshElementKind kind, StringView name, MeshAttributeType type);
+        [[nodiscard]] MeshAttributeHandle FindCustomAttribute(MeshElementKind kind, StringView name) const noexcept;
+        [[nodiscard]] const MeshAttributeSet& CustomAttributes(MeshElementKind kind) const noexcept;
+
+        /** 任意属性を設定します(elementIndex は kind の要素 ID 値)。型はハンドルの型と一致する必要があります。 */
+        template<typename T>
+        void SetCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex, const T& value)
+        {
+            ZEN_EXPECTS(handle.IsValid());
+            ZEN_EXPECTS(elementIndex < GetElementCount(handle.kind));
+            CustomAttributesMutable(handle.kind).Set<T>(handle.index, elementIndex, value);
+        }
+
+        [[nodiscard]] bool HasCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex) const noexcept
+        {
+            return handle.IsValid() && CustomAttributes(handle.kind).Has(handle.index, elementIndex);
+        }
+
+        template<typename T>
+        [[nodiscard]] const T& GetCustomAttribute(MeshAttributeHandle handle, uint32_t elementIndex) const noexcept
+        {
+            ZEN_EXPECTS(handle.IsValid());
+            return CustomAttributes(handle.kind).Get<T>(handle.index, elementIndex);
+        }
+
+        template<typename T>
+        [[nodiscard]] T GetCustomAttributeOr(MeshAttributeHandle handle, uint32_t elementIndex, const T& fallback) const noexcept
+        {
+            return HasCustomAttribute(handle, elementIndex) ? GetCustomAttribute<T>(handle, elementIndex) : fallback;
+        }
+
+        /** 要素種別ごとの要素数を返します。 */
+        [[nodiscard]] size_t GetElementCount(MeshElementKind kind) const noexcept;
 
         /**
          * 各 polygon の面法線をジオメトリから計算して返します。
@@ -204,8 +308,14 @@ namespace zen
         void ComputeFaceVertexNormals(const MeshNormalGenerationOptions& options = {});
 
     private:
+        friend class MeshDescriptorCodec;
+
+        [[nodiscard]] MeshAttributeSet& CustomAttributesMutable(MeshElementKind kind) noexcept;
+
         void InvalidateConnectivity();
         void EnsureConnectivity() const;
+        void EnsureEdges() const;
+        void EnsurePointConnectivity() const;
         void RebuildEdges();
         void RebuildPointConnectivity();
 
@@ -217,10 +327,15 @@ namespace zen
         std::vector<MeshFaceVertexId> _faceVertexRefsByEdge{};
         std::vector<MeshPolygonId> _polygonRefsByEdge{};
         std::vector<MeshPolygonGroup> _polygonGroups{};
+        std::vector<MeshSkinJoint> _skinJoints{};
+        std::vector<MeshMorphTarget> _morphTargets{};
+        std::array<MeshAttributeSet, static_cast<size_t>(MeshElementKind::Count)> _customAttributes{};
         std::vector<MeshPointConnectivity> _pointConnectivity{};
         std::vector<MeshFaceVertexId> _faceVertexRefsByPoint{};
         MeshPointAttributes _pointAttributes{};
         MeshFaceVertexAttributes _faceVertexAttributes{};
-        bool _connectivityDirty{};
+        // エッジと point 接続は独立に遅延再構築する(片方だけ要求されたときに両方作らない)。
+        bool _edgesDirty{};
+        bool _pointConnectivityDirty{};
     };
 }

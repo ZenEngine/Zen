@@ -354,6 +354,14 @@ namespace Sharpmake
             }
         }
 
+        public virtual void GenerateProjectShaderCompilerVcxproj(IVcxprojGenerationContext context, IFileGenerator generator)
+        {
+            using (generator.Declare("ExePath", context.Project.ShaderCompilerExePath))
+            {
+                generator.Write(_projectConfigurationsShaderCompilerTemplate);
+            }
+        }
+
         public virtual void GenerateUserConfigurationFile(Project.Configuration conf, IFileGenerator generator)
         {
             generator.Write(_userFileConfigurationGeneralTemplate);
@@ -466,6 +474,13 @@ namespace Sharpmake
         }
         public virtual void GenerateProjectConfigurationCustomMakeFile(IVcxprojGenerationContext context, IFileGenerator generator)
         {
+            if (context.Configuration.CustomBuildSettings?.AutoConfigure == false)
+            {
+                context.Options["PreprocessorDefinitions"] = RemoveLineTag;
+                context.Options["NMakeIncludeSearchPath"] = RemoveLineTag;
+                context.Options["IntellisenseCommandLineOptions"] = RemoveLineTag;
+            }
+
             generator.Write(_projectConfigurationsCustomMakefile);
         }
 

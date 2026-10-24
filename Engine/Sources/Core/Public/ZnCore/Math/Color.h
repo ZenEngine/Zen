@@ -1,4 +1,6 @@
 #pragma once
+
+#include <ZnCore/CoreApi.h>
 #include <ZnCore/CoreTypes.h>
 #include <ZnCore/AssertionMacros.h>
 #include "SimdVector.h"
@@ -35,7 +37,19 @@ namespace zen
 		[[nodiscard]] bool operator==(const LinearColor& c) const noexcept;
 		[[nodiscard]] bool operator!=(const LinearColor& c) const noexcept;
 
-		static LinearColor FromSrgb(const Color& srgbColor);
+		ZNCORE_API static LinearColor FromSrgb(const Color& srgbColor);
+
+		/**
+		* sRGB(表示用 = デザインツールや HEX の値)の float 0-1 から作る。RGB は sRGB → リニアへ変換、
+		* アルファは変換しない(アルファは色空間を持たない)。
+		*/
+		[[nodiscard]] ZNCORE_API static LinearColor FromSrgb(float r, float g, float b, float a = 1.0f) noexcept;
+
+		/**
+		* sRGB の 8bit へ(RGB はリニア → sRGB へ変換、アルファはそのまま量子化。どちらも [0,1] にクランプ)。
+		* 8bit はリニアを保持する精度が無いので、8bit 化は必ずここを通して sRGB で詰める。
+		*/
+		[[nodiscard]] ZNCORE_API Color ToSrgbColor() const noexcept;
 
 	private:
 		static float SrgbToLinearTable[256];

@@ -1,0 +1,43 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ZenEditor.App.Views.SplashWindow"
+        Title="Zen — Starting" Width="640" Height="360"
+        CanResize="False" SystemDecorations="None"
+        WindowStartupLocation="CenterScreen" Background="#090B0D"
+        Foreground="#F1F3F5" ShowInTaskbar="True">
+    <Border BorderBrush="#282D32" BorderThickness="1" Padding="32,26">
+        <Grid RowDefinitions="Auto,*,Auto,Auto">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="ZEN ENGINE" FontSize="10" LetterSpacing="3"
+                           Foreground="#899198" />
+                <TextBlock x:Name="VersionLabel" Grid.Column="1" FontSize="10"
+                           Foreground="#899198" />
+            </Grid>
+
+            <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="22"
+                        AutomationProperties.Name="Zen">
+                <!-- Vector lettering stays crisp at every display scale. -->
+                <Path Width="264" Height="70" Stretch="Uniform"
+                      Stroke="#F1F3F5" StrokeThickness="5"
+                      Data="M 0,2 L 70,2 L 0,68 L 70,68 M 96,2 L 164,2 M 96,35 L 153,35 M 96,68 L 164,68 M 190,70 L 190,2 L 260,68 L 260,0" />
+                <TextBlock Text="REAL-TIME CREATION" HorizontalAlignment="Center"
+                           FontSize="10" LetterSpacing="4" Foreground="#899198" />
+            </StackPanel>
+
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+                <TextBlock x:Name="StatusLabel" Text="Starting Zen" FontSize="12"
+                           TextTrimming="CharacterEllipsis" Foreground="#C2C9CF" />
+                <TextBlock x:Name="StageLabel" Grid.Column="1" Text="01 / 06"
+                           Margin="16,0,0,0" FontSize="11" Foreground="#899198" />
+            </Grid>
+            <Grid Grid.Row="3">
+                <ProgressBar x:Name="StartupProgress" Height="2" MinHeight="2"
+                             Minimum="0" Maximum="6" Value="1"
+                             Background="#242A2F" Foreground="#8FE3E8"
+                             AutomationProperties.Name="Startup stages" />
+                <Button x:Name="CloseButton" Content="Close" IsVisible="False"
+                        HorizontalAlignment="Right" Click="CloseClick" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

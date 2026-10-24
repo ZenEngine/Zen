@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.Views.ViewModeDropDown"
+             x:DataType="vm:ViewModeMenuViewModel">
+    <!-- 表示モードのネスト式ドロップダウン(UE の View Mode メニュー同型)。
+         葉 = ラジオ●、グループ = 子孫が選択中なら親にも●(どの枝がアクティブか閉じたままでも分かる)。
+         状態の真実は所有 VM(ViewModeMenuViewModel.SetCurrent)。IsChecked は OneWay で VM から流す
+         (MenuItem 自身のトグルは Command → SetCurrent の再計算で上書きされる)。 -->
+    <UserControl.Resources>
+        <ControlTheme x:Key="ViewModeMenuItemTheme" TargetType="MenuItem"
+                      BasedOn="{StaticResource {x:Type MenuItem}}" x:DataType="vm:ViewModeNode">
+            <Setter Property="Header" Value="{Binding Name}" />
+            <Setter Property="ItemsSource" Value="{Binding Children}" />
+            <Setter Property="ToggleType" Value="Radio" />
+            <Setter Property="IsChecked" Value="{Binding IsChecked, Mode=OneWay}" />
+            <Setter Property="Command" Value="{Binding SelectCommand}" />
+            <Setter Property="CommandParameter" Value="{Binding}" />
+            <!-- ネストした子 MenuItem への同テーマ適用(ItemContainerTheme の自己参照)はコードビハインドが
+                 Setter として足す(DynamicResource だとポップアップ/ホスト木からのリソース探索に依存して
+                 解決されないことがある = ヘッドレステストで実際に null になった)。 -->
+        </ControlTheme>
+    </UserControl.Resources>
+    <!-- 高さはシェルフのアイコンボタン(26px)と揃える(既定の DropDownButton は 32px で一段大きい)。 -->
+    <DropDownButton x:Name="Button" Content="{Binding CurrentLabel}" MinWidth="150" FontSize="11"
+                    Height="26" MinHeight="0" Padding="8,0"
+                    VerticalAlignment="Center" VerticalContentAlignment="Center"
+                    ToolTip.Tip="表示モード(per-view の viewport.viewmode)。MPH ▸ はマイクロポリゴン経路のデバッグビュー">
+        <DropDownButton.Flyout>
+            <!-- 中身はコードビハインドが Roots から組む(区分が変わる所に見出し = 右クリックメニューと同じ見た目)。 -->
+            <MenuFlyout Placement="Bottom"
+                        ItemContainerTheme="{StaticResource ViewModeMenuItemTheme}" />
+        </DropDownButton.Flyout>
+    </DropDownButton>
+</UserControl>

@@ -1,0 +1,123 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:ZenEditor.ContentBrowser.Views"
+             xmlns:vm="clr-namespace:ZenEditor.ContentBrowser.ViewModels"
+             xmlns:ui="clr-namespace:ZenEditor.UI;assembly=ZenEditor.UI"
+             x:Class="ZenEditor.ContentBrowser.Views.ContentBrowser"
+             PointerPressed="OnPointerPressed">
+    <Grid ColumnDefinitions="220,Auto,*">
+        <views:DirectoryTreeView Grid.Column="0" DataContext="{Binding DirectoryTree}" />
+        <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" />
+
+        <!-- 右カラム: ツールバー + 検索 + アセット一覧 -->
+        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,*">
+            <!-- 戻る/進む + アドレスバー(パンくず / テキスト編集) -->
+            <DockPanel Grid.Row="0" Margin="4,3">
+                <Button DockPanel.Dock="Left" Content="&#x2039;" ToolTip.Tip="Back (Mouse Back)"
+                        Command="{Binding GoBackCommand}" Padding="8,2" Margin="0,0,2,0" />
+                <Button DockPanel.Dock="Left" Content="&#x203A;" ToolTip.Tip="Forward (Mouse Forward)"
+                        Command="{Binding GoForwardCommand}" Padding="8,2" Margin="0,0,8,0" />
+                <Border x:Name="AddressBar" Classes="addressBar" MinHeight="26"
+                        BorderThickness="1" CornerRadius="3" Padding="2,0"
+                        PointerPressed="OnAddressBarPointerPressed">
+                    <Border.Styles>
+                        <Style Selector="Border.addressBar">
+                            <Setter Property="BorderBrush" Value="{DynamicResource ThemeBorderMidBrush}" />
+                            <Setter Property="Background" Value="{DynamicResource ThemeBackgroundBrush}" />
+                        </Style>
+                        <Style Selector="Border.addressBar:pointerover">
+                            <Setter Property="BorderBrush" Value="{DynamicResource ThemeBorderHighBrush}" />
+                        </Style>
+                        <Style Selector="Button.crumb, Button.chevron, Button.overflow">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="VerticalAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="6,2" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Style>
+                        <Style Selector="Button.chevron">
+                            <Setter Property="Padding" Value="6,0" />
+                            <Setter Property="MinWidth" Value="20" />
+                            <Setter Property="FontSize" Value="16" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                            <Setter Property="Opacity" Value="0.7" />
+                        </Style>
+                        <Style Selector="Button.chevron:pointerover">
+                            <Setter Property="Opacity" Value="1" />
+                        </Style>
+                        <Style Selector="Button.chevron:disabled">
+                            <Setter Property="Opacity" Value="0.3" />
+                        </Style>
+                        <Style Selector="Button.crumb.current">
+                            <Setter Property="FontWeight" Value="SemiBold" />
+                        </Style>
+                        <Style Selector="TextBox.pathEdit.error">
+                            <Setter Property="BorderBrush" Value="#D04040" />
+                        </Style>
+                    </Border.Styles>
+                    <Border.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Copy Path" Command="{Binding CopyCurrentPathCommand}" />
+                            <MenuItem Header="Edit Path" Command="{Binding BeginEditPathCommand}" />
+                        </ContextMenu>
+                    </Border.ContextMenu>
+                    <!-- Transparent 背景で空き領域もヒットテスト対象にする(Border の背景リソース解決に依存しない)。 -->
+                    <Panel Background="Transparent" Cursor="IBeam">
+                        <!-- 子(« + セグメント)はコードビハインドが Breadcrumbs から組む。 -->
+                        <views:BreadcrumbPanel x:Name="Crumbs" IsVisible="{Binding !IsEditingPath}"
+                                               VerticalAlignment="Stretch" />
+                        <TextBox x:Name="PathBox" Classes="pathEdit" IsVisible="{Binding IsEditingPath}"
+                                 Text="{Binding EditPathText}" VerticalAlignment="Center"
+                                 BorderThickness="0" Background="Transparent" Padding="4,2" MinHeight="0"
+                                 ToolTip.Tip="{Binding EditPathError}"
+                                 KeyDown="OnPathBoxKeyDown" LostFocus="OnPathBoxLostFocus" />
+                    </Panel>
+                </Border>
+            </DockPanel>
+
+            <!-- 型フィルタ(popup) + 検索 + 表示形式(タイル / リスト) -->
+            <DockPanel Grid.Row="1" Margin="4,0,4,4">
+                <!-- 表示オプション(UE の View Options と同じ置き場): 表示形式とサムネイルの大きさ。選んだ設定は保存される。 -->
+                <DropDownButton x:Name="ViewOptionsButton" DockPanel.Dock="Right" Content="表示" Padding="10,4" Margin="4,0,0,0"
+                                VerticalAlignment="Center" ToolTip.Tip="表示形式(タイル / リスト)とサムネイルの大きさ">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <ui:MenuSectionHeader Title="表示形式" />
+                            <MenuItem Header="タイル" ToggleType="Radio" GroupName="cbView"
+                                      IsChecked="{Binding !AssetViewModel.IsListView, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.ShowTilesCommand}" />
+                            <MenuItem Header="リスト" ToggleType="Radio" GroupName="cbView"
+                                      IsChecked="{Binding AssetViewModel.IsListView, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.ShowListCommand}" />
+                            <ui:MenuSectionHeader Title="サムネイルの大きさ" />
+                            <MenuItem Header="小" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsSmallThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Small}" />
+                            <MenuItem Header="中" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsMediumThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Medium}" />
+                            <MenuItem Header="大" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsLargeThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Large}" />
+                            <MenuItem Header="特大" ToggleType="Radio" GroupName="cbSize"
+                                      IsChecked="{Binding AssetViewModel.IsHugeThumbnails, Mode=OneWay}"
+                                      Command="{Binding AssetViewModel.SetThumbnailSizeCommand}" CommandParameter="{x:Static vm:AssetThumbnailSize.Huge}" />
+                        </MenuFlyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+                <DropDownButton DockPanel.Dock="Left" Content="Filter" Padding="10,4" Margin="0,0,4,0"
+                        VerticalAlignment="Center" VerticalContentAlignment="Center"
+                        ToolTip.Tip="Filter by asset type">
+                    <DropDownButton.Flyout>
+                        <!-- 内容は Opening でコードビハインドが SearchPalette(チェックモード)を組んで差し込む。 -->
+                        <Flyout Placement="Bottom" Opening="OnFilterFlyoutOpening" />
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+                <TextBox Classes="search" VerticalAlignment="Center" Watermark="Search assets…" Text="{Binding SearchText}" />
+            </DockPanel>
+
+            <views:AssetView Grid.Row="2" DataContext="{Binding AssetViewModel}" />
+        </Grid>
+    </Grid>
+</UserControl>

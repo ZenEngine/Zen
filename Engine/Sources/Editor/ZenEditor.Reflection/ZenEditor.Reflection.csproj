@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    プロパティ系の基盤ライブラリ。エンジン(C++)reflection の C# ミラー(スキーマ)と、
+    編集対象の値(variant ドキュメント)を表す純 C# 型のみを持つ。
+    Avalonia/UI・IPC・ランタイムには依存しない(DetailPanel や IPC デコーダから共有して使う)。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.UndoRedo\ZenEditor.UndoRedo.csproj" />
+    <ProjectReference Include="..\ZenEditor.Primitives\ZenEditor.Primitives.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+  </ItemGroup>
+
+</Project>

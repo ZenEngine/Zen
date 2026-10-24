@@ -1,0 +1,20 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tl="clr-namespace:ZenEditor.Controls.Timeline">
+    <!--
+      TimeRuler の既定テーマ。自前描画コントロールなので Template は持たず、色だけをホストのパレット
+      (ZenControls* リソース)から引く。ホストは同名キーを上書きすれば全ルーラの色が変わる。
+    -->
+    <ControlTheme x:Key="{x:Type tl:TimeRuler}" TargetType="tl:TimeRuler">
+        <Setter Property="Background" Value="{DynamicResource ZenControlsFieldBackgroundBrush}" />
+        <Setter Property="TickBrush" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
+        <Setter Property="LabelBrush" Value="{DynamicResource ZenControlsForegroundBrush}" />
+        <Setter Property="PlayheadBrush" Value="{DynamicResource ZenControlsAccentBrush}" />
+        <Setter Property="OutsideContentBrush" Value="{DynamicResource ZenControlsTimelineOutsideBrush}" />
+        <Setter Property="RangeStartBrush" Value="{DynamicResource ZenControlsRangeStartBrush}" />
+        <Setter Property="RangeEndBrush" Value="{DynamicResource ZenControlsRangeEndBrush}" />
+        <Setter Property="MarkBrush" Value="{DynamicResource ZenControlsHighlightBrush}" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Cursor" Value="Arrow" />
+    </ControlTheme>
+</ResourceDictionary>

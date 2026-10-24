@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <Target Name="ZenBuildShadersBeforeCompile"
+          BeforeTargets="ClCompile"
+          Condition="'$(Platform)' == 'x64' and Exists('..\shaderassets\ShaderAssets_Win64.vcxproj')">
+    <MSBuild
+      Projects="..\shaderassets\ShaderAssets_Win64.vcxproj"
+      Targets="Build"
+      Properties="Configuration=$(Configuration);Platform=$(Platform)"
+      BuildInParallel="false" />
+  </Target>
+
+</Project>

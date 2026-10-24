@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- .znproj の入口(Docs/Design/ProjectLauncher.md §4)。ダブルクリック・右クリックメニューから呼ばれ、
+       エンジンを決めてそのエンジンのエディタ/ソリューション生成を呼ぶ。全エンジンで 1 つを共有するので
+       %LOCALAPPDATA%\Zen\Bin へ 1 ファイルでコピーできるよう単一ファイルで publish する(Setup.bat)。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEngineSelection\ZenEngineSelection.csproj" />
+  </ItemGroup>
+
+</Project>

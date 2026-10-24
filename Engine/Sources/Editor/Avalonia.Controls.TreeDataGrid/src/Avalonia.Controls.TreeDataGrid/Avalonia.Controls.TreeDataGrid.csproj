@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- ローカル参照(ZenEditor net10.0 ソリューション)に合わせて TFM を net10.0 へ。元は net5.0。 -->
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>False</IsPackable>
+    <RootNamespace>Avalonia.Controls</RootNamespace>
+    <!-- 新しい Roslyn で増える nullable 等の警告でビルドを止めないよう、警告のエラー化を無効化。 -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <WarningsAsErrors></WarningsAsErrors>
+  </PropertyGroup>
+  <PropertyGroup>
+    <PackageId>Avalonia.Controls.TreeDataGrid</PackageId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    
+    <PackageReference Include="System.Reactive" Version="5.0.0" />
+  </ItemGroup>
+</Project>

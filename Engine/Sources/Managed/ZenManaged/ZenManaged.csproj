@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ランタイム(Zen-Entry)に CoreCLR ホスト経由でロードされる managed コア。
+       出力は構成非依存の <Engine>/binaries/managed(C++ 側 ScriptHost の既定解決先)。
+       EnableDynamicLoading: カスタムホストから load される component として runtimeconfig.json を生成する。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RollForward>LatestMinor</RollForward>
+    <AssemblyName>ZenManaged</AssemblyName>
+    <RootNamespace>ZenManaged</RootNamespace>
+    <!-- 出力の根(既定 = <Engine>/binaries/managed = ランタイムが読む場所)。ScriptingTests はビルド前に別の場所へ作る
+         (/p:ZenManagedOutputRoot=...。ランタイムが読み込み中でもロックに当たらない。ScriptingTests.sharpmake.cs)。 -->
+    <ZenManagedOutputRoot Condition="'$(ZenManagedOutputRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\binaries\managed</ZenManagedOutputRoot>
+    <ZenManagedOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(ZenManagedOutputRoot)'))</ZenManagedOutputRoot>
+    <OutDir>$(ZenManagedOutputRoot)</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>portable</DebugType>
+    <!-- GC/ランタイム設定(runtimeconfig.json へ焼かれる)。ゲーム用途の明示指定:
+         Workstation+Concurrent(単一 managed 島にサーバ GC のスレッド/メモリは過剰)、
+         RetainVM(セグメント返却の往復を抑える)、InvariantGlobalization(ICU 非依存=起動/配布/トリミングに効く)。 -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>true</RetainVMGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ユーザー設定の TOML(Docs/Design/UserSettings.md)。読み込みの DOM だけを使う(反射による型への変換は使わない)。
+         書き出しは自前(コメントを生成し、既定値と違う値だけを書くため)。 -->
+    <PackageReference Include="Tomlyn" Version="0.17.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- [Component] 型の登録/適用/schema を静的コード化する source generator(reflection-free 化)。
+         ScriptHost が ZenManaged.Generated.ScriptRegistration を直呼びするため必須参照。 -->
+    <ProjectReference Include="..\ZenManaged.SourceGen\ZenManaged.SourceGen.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

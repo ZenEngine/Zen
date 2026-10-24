@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "gpu-validation",
+  "description": "GPU-based validation を有効にして本番の既定構成とデバッグビューを描く。D3D12 の ERROR(nonuniform の付け忘れ・未初期化ディスクリプタ・レイアウト不一致)は無人実行で Check 失敗 = 撮影失敗になる(Docs/Design/RenderCheck.md §6)",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "gpuValidation": true,
+  "captureTimeoutSec": 900,
+  "frame": 120,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    { "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponza がソースの無い StaticMesh 2 つ(21f22305-… / 5afac268-…)を参照していて、古い cooked が decode できない。レベル側の参照をどうするかはユーザー判断待ち。解消したらこの許可を外す" }
+  ],
+  "captures": {
+    "lit": { "cvars": [], "repeat": false },
+    "rayTracingBuild": { "cvars": ["r.RayTracing.ConsumerGate=0"], "repeat": false },
+    "texelDensity": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 36"], "nonBlackExempt": true, "repeat": false },
+    "clusterLod": { "cvars": ["r.VisBuffer=1"], "setup": ["viewport.viewmode 18"], "nonBlackExempt": true, "repeat": false },
+    "numericCheck": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false },
+    "numericCheckInjected": { "cvars": ["r.AA=0", "r.Bloom=0", "r.DOF=0", "r.MotionBlur=0", "r.Debug.InjectNaN=1"], "setup": ["viewport.viewmode 26"], "nonBlackExempt": true, "repeat": false }
+  },
+  "checks": [
+    { "type": "differs", "a": "lit", "b": "texelDensity", "minChangedRatio": 0.05,
+      "why": "デバッグビューが実際に描かれたこと(ライティングと同じ絵なら切り替わっていない)。本題は撮影の成否 = GPU-based validation の ERROR が無いこと" },
+    { "type": "differs", "a": "lit", "b": "clusterLod", "minChangedRatio": 0.05,
+      "why": "同上(クラスタ LOD ビュー。VisBuffer の画素ごとのインスタンスを引く経路)" },
+    { "type": "differs", "a": "lit", "b": "numericCheck", "minChangedRatio": 0.05,
+      "why": "数値検査ビュー(ViewMode 26)が実際に描かれたこと(健全な画素は暗いグレー = ライティングとは別の絵)" },
+    { "type": "palette", "image": "numericCheck", "tolerance": 3,
+      "classes": { "nan": [[255, 0, 255]], "inf": [[255, 255, 0]], "negative": [[0, 255, 255]] },
+      "limits": { "nan": { "maxRatio": 0 }, "inf": { "maxRatio": 0 }, "negative": { "maxRatio": 0 } },
+      "why": "ライティング結果(SSR・反射プローブ・GI・水・半透明を含む本番のシェーディング)の HDR シーンカラーに NaN(マゼンタ)/ Inf(黄)/ 負値(シアン)が 1 画素も無い。数値検査ビューはポストプロセスの後で SceneColor を読むので、この撮影だけ TAA・Bloom・DOF・モーションブラーを止める(履歴や周りとの混合で負値が打ち消され、NaN が画面へ広がる前の値を見る)" },
+    { "type": "palette", "image": "numericCheckInjected", "tolerance": 3,
+      "classes": { "nan": [[255, 0, 255]] },
+      "limits": { "nan": { "minRatio": 0.0000005, "maxRatio": 0.0001 } },
+      "why": "検査の自己検証(負例): r.Debug.InjectNaN = 遅延ライティングが画面中央の 1 画素に NaN を書く。本番の経路(半透明・水・シーンカラー・数値検査ビュー・撮影・palette)を通った 1 画素(1280×720 で 1.1e-6)の NaN を拾えること。拾えなければ上の 0% は当てにならない。上限(画面の 0.01% ≈ 92 画素)は NaN が広がらないこと: SSR が前フレームの色を反射する経路で毎フレーム広がり、対策前は 120 フレームで画面の 46% を汚した" }
+  ]
+}

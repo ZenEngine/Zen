@@ -5,7 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
+#include <ZnCore/Containers/Span.h>
 #include <vector>
 
 namespace zen
@@ -130,16 +130,31 @@ namespace zen
             return true;
         }
 
-        /** dense な値ストレージを返します。未設定要素にはデフォルト値が入っています。 */
-        [[nodiscard]] std::span<const T> Values() const noexcept
+        /**
+         * 値と written mask をまとめて差し替えます(保存 codec の読み込み用)。
+         *
+         * values と written は同じ長さで、論理サイズもその長さになります。
+         * 長さ 0 なら「ストレージ未実体化・論理サイズ size」の状態にします。
+         */
+        void Assign(size_t size, zen::Span<const T> values, zen::Span<const uint8_t> written)
         {
-            return std::span<const T>{ _values.data(), _values.size() };
+            ZEN_EXPECTS(values.size() == written.size());
+            ZEN_EXPECTS(values.empty() || values.size() == size);
+            _size = size;
+            _values.assign(values.begin(), values.end());
+            _written.assign(written.begin(), written.end());
+        }
+
+        /** dense な値ストレージを返します。未設定要素にはデフォルト値が入っています。 */
+        [[nodiscard]] zen::Span<const T> Values() const noexcept
+        {
+            return zen::Span<const T>{ _values.data(), _values.size() };
         }
 
         /** 設定済みかどうかの mask を返します。0 以外なら値が設定済みです。 */
-        [[nodiscard]] std::span<const uint8_t> WrittenMask() const noexcept
+        [[nodiscard]] zen::Span<const uint8_t> WrittenMask() const noexcept
         {
-            return std::span<const uint8_t>{ _written.data(), _written.size() };
+            return zen::Span<const uint8_t>{ _written.data(), _written.size() };
         }
 
     private:

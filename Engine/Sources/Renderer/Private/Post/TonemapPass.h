@@ -1,0 +1,80 @@
+#pragma once
+#include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/RenderPipelineProducts.h> // LocalExposureProduct
+#include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
+#include <ZnRenderer/PostProcess/ColorGradingParams.h>
+#include <ZnRenderer/PostProcess/VignetteParams.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRhi/RhiFwd.h>
+#include <ZnRhi/RhiTypes.h>
+
+namespace zen
+{
+	class RenderGraph;
+	class PsoCache;
+	class ShaderLibrary;
+
+	/**
+	* トーンマップの直前に掛ける見た目の設定(Docs/Design/ColorGrading.md)。既定値 = 何もしない(シーンも従来どおり 1:1 で読む)。
+	*/
+	struct TonemapLook final
+	{
+		ColorGradingParams grading{};
+		VignetteParams vignette{};
+		ChromaticAberrationParams chromaticAberration{};
+	};
+
+	/**
+	* HDR シーンカラー(RGBA16F)を表示用へ変換するフルスクリーンパス。SDR 表示は LDR(B8G8R8A8・sRGB)= AddPass、
+	* HDR 表示は表示リニア(RGBA16F・1.0 = 100 nits・Rec.709)= AddPassHdr(Docs/Design/HdrOutput.md §4)。
+	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT・3=UCS)。
+	* ACES 変換は AcesTonemap.slang の純関数(フル ACES 2.0 出力変換。パラメータ/色相表は
+	* Aces2OutputTransform が生成し、生成時に一度だけ raw バッファへ置く。将来は 3D LUT へベイクし
+	* LUT サンプルへ置換予定)。
+	*/
+	class ZNRENDERER_API TonemapPass final
+	{
+	public:
+		TonemapPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
+		~TonemapPass();
+
+		TonemapPass(const TonemapPass&) = delete;
+		TonemapPass& operator=(const TonemapPass&) = delete;
+
+		/**
+		* トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。
+		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
+		* 無効なら `manualExposure`(ExposureNode が ExposureParams から解決した線形露出)を使う。
+		* トーンマッパーは露出の設定を持たない(露出は ExposureParams の 1 グループ。UE / O3DE / HDRP と同じ)。
+		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
+		* `localExposure` が有効(grid あり)なら、画素ごとの EV 補正を全体露出へ掛ける(LocalExposure ノードの成果)。
+		* null / 無効なら従来どおりで、追加の読みもしない。
+		*/
+		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
+			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
+
+		/**
+		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
+		* (トーンマップの到達点)。ACES のパラメータはピークごとに生成する(数 ms。ピークが変わったときだけ。
+		* プロセス内でピーク別に共有)。露出・画面フェードの扱いは AddPass と同じ。
+		*/
+		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
+			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits,
+			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
+
+		/**
+		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。
+		* オーバーレイは One/InvSrcAlpha で積むので premultiplied α の層になる(RenderPipelineProducts.h の FinalColor)。
+		*/
+		[[nodiscard]] static RGTextureHandle AddTransparentOverlayLayer(RenderGraph& graph, uint32_t width, uint32_t height);
+
+	private:
+		rhi::Device& _device;
+		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _hdrPipeline{};
+		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(SDR 100 nits。不変。Upload 常駐・raw SRV)
+		rhi::BufferHandle _acesHdrParams{}; // 同 HDR(_acesHdrPeakNits 用。ピークが変わったら作り直す)
+		float _acesHdrPeakNits{ 0.0f };
+	};
+}

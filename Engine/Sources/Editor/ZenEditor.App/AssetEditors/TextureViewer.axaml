@@ -1,0 +1,57 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:ZenEditor.App.ViewModels"
+             x:Class="ZenEditor.App.AssetEditors.TextureViewer"
+             x:DataType="vm:TextureViewerViewModel">
+    <Grid RowDefinitions="Auto,*">
+        <!-- ツールバー: R/G/B/A 表示トグル / mip 選択 / Fit / 1:1 / ステータス -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="4" Margin="6,4"
+                    VerticalAlignment="Center">
+            <ToggleButton Content="R" Padding="8,2" IsChecked="{Binding RChannelOn, Mode=TwoWay}" />
+            <ToggleButton Content="G" Padding="8,2" IsChecked="{Binding GChannelOn, Mode=TwoWay}" />
+            <ToggleButton Content="B" Padding="8,2" IsChecked="{Binding BChannelOn, Mode=TwoWay}" />
+            <ToggleButton Content="A" Padding="8,2" IsChecked="{Binding AChannelOn, Mode=TwoWay}" />
+            <ToggleButton Content="Tile" Padding="8,2"
+                          IsChecked="{Binding TilingEnabled, Mode=TwoWay}"
+                          IsEnabled="{Binding IsTilingSupported}"
+                          ToolTip.Tip="3×3 タイリング表示(アセットの Address Mode 準拠。Clamp は繰り返しなし)" />
+            <ComboBox MinWidth="130"
+                      ItemsSource="{Binding MipItems}"
+                      SelectedIndex="{Binding SelectedMipIndex, Mode=TwoWay}"
+                      IsEnabled="{Binding IsMipSelectionEnabled}"
+                      VerticalAlignment="Center" VerticalContentAlignment="Center" />
+            <Button Content="Fit" Padding="8,2" Click="OnFitClick" />
+            <Button Content="1:1" Padding="8,2" Click="OnOneToOneClick" />
+            <TextBlock Text="{Binding StatusText}" Margin="10,0" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <!-- ビューポート: チェッカー背景 + ズーム/パン対象の Image(ポインタ処理は code-behind) -->
+        <Border Grid.Row="1" x:Name="Viewport" ClipToBounds="True"
+                PointerWheelChanged="OnWheel"
+                PointerPressed="OnPressed"
+                PointerMoved="OnMoved"
+                PointerReleased="OnReleased">
+            <Border.Background>
+                <DrawingBrush TileMode="Tile" DestinationRect="0,0,16,16" Stretch="None">
+                    <DrawingBrush.Drawing>
+                        <DrawingGroup>
+                            <GeometryDrawing Brush="#FF3C3C3C" Geometry="M0,0 L16,0 16,16 0,16 Z" />
+                            <GeometryDrawing Brush="#FF5C5C5C"
+                                             Geometry="M0,0 L8,0 8,8 0,8 Z M8,8 L16,8 16,16 8,16 Z" />
+                        </DrawingGroup>
+                    </DrawingBrush.Drawing>
+                </DrawingBrush>
+            </Border.Background>
+            <!-- ズーム/パンの transform は ContentRoot に 1 つ。子は論理座標(mip0 相当)で配置する。
+                 Stretch=Fill + 明示 Width/Height: 論理サイズは常に mip0 相当(code-behind が設定)。
+                 下位 mip はビットマップが小さくなっても同じ枠へ引き伸ばされる = 表示サイズ不変で粗くなる。
+                 TileSurface は 3×3 タイリング検査面(中央タイル = PixelImage と同じ位置。code-behind が
+                 Canvas.Left/Top = -base で配置し、ImageBrush の TileMode を AddressMode から選ぶ)。 -->
+            <Canvas x:Name="ContentRoot" RenderTransformOrigin="0,0"
+                    HorizontalAlignment="Left" VerticalAlignment="Top">
+                <Rectangle x:Name="TileSurface" IsVisible="False" />
+                <Image x:Name="PixelImage" Stretch="Fill" />
+            </Canvas>
+        </Border>
+    </Grid>
+</UserControl>

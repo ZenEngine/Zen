@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ZenEditor.Operations.Headless</RootNamespace>
+    <!--
+      編集セッションの要らない operation(Target=Headless)のハンドラ群と、アセットの確定の窓口(IAssetEditHost)。
+      実行ホストは 2 つ: zen.exe(ファイルへ書く)とエディタ(開いている実体へ当てて dirty・Undo・通知・保存)。
+      ハンドラは 1 操作 1 本で、どちらのホストでも同じものが走る(Docs/Design/Operations.md §3.1)。UI(Avalonia)は参照しない。
+    -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ZenEditor.Core\ZenEditor.Core.csproj" />
+    <ProjectReference Include="..\ZenEditor.Material\ZenEditor.Material.csproj" />
+    <ProjectReference Include="..\ZenEditor.Texture\ZenEditor.Texture.csproj" />
+    <ProjectReference Include="..\ZenEditor.Terrain\ZenEditor.Terrain.csproj" />
+    <ProjectReference Include="..\ZenEditor.Image\ZenEditor.Image.csproj" />
+    <ProjectReference Include="..\ZenEditor.Placement\ZenEditor.Placement.csproj" />
+    <ProjectReference Include="..\ZenEditor.Mesh\ZenEditor.Mesh.csproj" />
+    <ProjectReference Include="..\ZenEditor.Prefab\ZenEditor.Prefab.csproj" />
+    <ProjectReference Include="..\ZenEditor.ScriptData\ZenEditor.ScriptData.csproj" />
+    <ProjectReference Include="..\ZenEditor.Effect\ZenEditor.Effect.csproj" />
+    <ProjectReference Include="..\ZenEditor.Input\ZenEditor.Input.csproj" />
+    <ProjectReference Include="..\ZenEditor.Reflection\ZenEditor.Reflection.csproj" />
+    <!-- 実行方針のプロジェクト設定(Config/Operations.toml)。 -->
+    <ProjectReference Include="..\ZenEditor.Settings\ZenEditor.Settings.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations\ZenEditor.Operations.csproj" />
+    <ProjectReference Include="..\ZenEditor.Operations.Hosting\ZenEditor.Operations.Hosting.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="ZenEditor.Primitives" />
+    <InternalsVisibleTo Include="ZenEditor.Tests" />
+    <InternalsVisibleTo Include="zen" />
+  </ItemGroup>
+
+</Project>
