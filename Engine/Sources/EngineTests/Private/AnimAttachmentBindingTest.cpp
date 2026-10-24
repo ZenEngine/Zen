@@ -88,6 +88,40 @@ TEST(AnimAttachmentBindingTest, SkinnedMeshAddedAfterCreateEntityIsAnimatedWitho
 	world.Subsystems().Deinitialize();
 }
 
+TEST(AnimAttachmentBindingTest, MeshSetAfterAddComponentIsPickedUpAtEvaluation)
+{
+	// スクリプトの実際の順序: AddComponent(メッシュ未設定)→ Play → 評価 → Mesh を入れる → 評価。
+	ResourceManager resources{};
+	const TResourcePtr<ResSkinnedMesh> mesh{ AddProceduralRig(resources) };
+	World world{};
+	world.Subsystems().Register<WorldAnimationAttachment>(nullptr, resources);
+	ASSERT_TRUE(world.Subsystems().Initialize());
+
+	const EntityHandle actor{ world.CreateEntity("Actor") };
+	auto* const meshComponent{ new SkinnedMeshComponent{} };
+	world.GetEntity(actor)->AddComponent(new TransformComponent{});
+	world.GetEntity(actor)->AddComponent(meshComponent);
+	WorldAnimationAttachment& animation{ *world.Subsystems().Get<WorldAnimationAttachment>() };
+
+	AnimPlayRequest request{};
+	request.clip = TResourcePtr<ResAnimClip>{ kClipGuid };
+	request.loop = true;
+	const AnimPlaybackHandle handle{ animation.Play(actor, request) };
+	ASSERT_TRUE(handle.IsValid());
+	animation.EvaluatePoses(1.0f / 60.0f); // メッシュが無い間は評価を見送る(落ちない)
+
+	meshComponent->SetMesh(mesh);
+	animation.EvaluatePoses(1.0f / 60.0f);
+	AnimTransform root{};
+	ASSERT_TRUE(animation.TryGetSocketTransform(actor, HashJointPath(u8"root"), root));
+	EXPECT_NEAR(root.translation.GetX(), kClipRootX, 1e-4f);
+
+	// その後で OnEntityReady が来ても、状態を作り直さず再生を保つ(try_emplace)。
+	world.NotifyEntityReady(actor);
+	EXPECT_TRUE(animation.IsPlaying(handle));
+	world.Subsystems().Deinitialize();
+}
+
 TEST(AnimAttachmentBindingTest, EntityWithoutSkinnedMeshIsNotBound)
 {
 	ResourceManager resources{};
