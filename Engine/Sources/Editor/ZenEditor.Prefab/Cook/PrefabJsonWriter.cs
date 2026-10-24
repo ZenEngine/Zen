@@ -258,6 +258,11 @@ namespace ZenEditor.Prefab.Cook
                     return node;
                 }
 
+                case TypeKind.Int when type.IntegerType == IntegerType.UInt64 && value is ScalarValue { Boxed: long bits }:
+                    // UInt64 はエディタ内で long のビットパターン。long に入らない値(例: 応答表の全 Block)を負の数で書くと、
+                    // C++ の uint64_t として読めず cook が落ちる(#87)。
+                    return JsonValue.Create(unchecked((ulong)bits));
+
                 default:
                     // スカラ/enum は既存のコーデックがそのまま使える(数値・真偽・文字列)。
                     return JsonNode.Parse(PropertyValueJson.Export(value));
