@@ -50,39 +50,91 @@ namespace ZenEditor.Controls
         protected override string Format(T value) =>
             value.ToString(string.IsNullOrEmpty(FormatString) ? null : FormatString, CultureInfo.InvariantCulture);
 
+        /// <summary>
+        /// 64 ビットの範囲を確実に超える段数(2^66)。変位の段数をここで頭打ちにして、以後の Int128 の掛け算・足し算を溢れさせない。
+        /// </summary>
+        private static readonly Int128 StepLimit = Int128.One << 66;
+
         protected override T Offset(T start, double offset, KeyModifiers modifiers)
         {
-            T value = AddSaturating(start, RoundToSteps(offset));
+            Int128 s = Int128.CreateTruncating(start);
             if (modifiers.HasFlag(KeyModifiers.Control) && Step > T.One)
             {
-                value = SnapToMultiple(value, Step); // Ctrl = Step の倍数へ吸着
+                // Ctrl = Step の倍数へ吸着。「開始値 + 変位」を Step で割った値を、変位の小数を残したまま偶数丸めする
+                // (先に整数へ丸めると、境界の手前で次の倍数へ吸着してしまう)。開始値の商と余りに分けて、大きな値でも精度を落とさない。
+                Int128 step = Int128.CreateTruncating(Step);
+                (Int128 quotient, Int128 remainder) = Int128.DivRem(s, step);
+                Int128 units = ClampSteps(Math.Round(((double)remainder + offset) / (double)step), StepLimit / step + 2);
+                return Saturate((quotient + units) * step);
             }
-            return value;
+            return AddSaturating(s, RoundHalfToEven(s, offset));
         }
 
         protected override T StepFrom(T basis, int direction, double multiplier)
         {
-            // 倍率をかけたステップは 1 以上の整数に丸める(Ctrl ×0.1 でも 1 は動く)。
-            Int128 step = Int128.Max(Int128.One, RoundToSteps(double.CreateTruncating(Step) * multiplier));
-            return AddSaturating(basis, direction * step);
+            // 倍率は 10 の累乗(Shift ×10・Ctrl ×0.1)。Step を double にせず整数のまま掛け・割りし、1 以上に丸める(Ctrl でも 1 は動く)。
+            Int128 step = Int128.CreateTruncating(Step);
+            int exponent = (int)Math.Round(Math.Log10(multiplier));
+            for (int i = 0; i < exponent; i++)
+            {
+                step *= 10;
+            }
+            for (int i = 0; i > exponent; i--)
+            {
+                step = DivideHalfToEven(step, 10);
+            }
+            return AddSaturating(Int128.CreateTruncating(basis), direction * Int128.Max(Int128.One, step));
         }
 
         protected override double Distance(T from, T to) =>
             (double)(Int128.CreateTruncating(to) - Int128.CreateTruncating(from));
 
-        /// <summary>値の単位の変位(double)を、整数の段数にする(64 ビットの範囲を超える分は飽和)。</summary>
-        private static Int128 RoundToSteps(double offset) => Int128.CreateSaturating(Math.Round(offset));
-
-        /// <summary>value + delta を型の範囲で飽和させる(64 ビットの端でも溢れない)。</summary>
-        private static T AddSaturating(T value, Int128 delta) => T.CreateSaturating(Int128.CreateTruncating(value) + delta);
-
-        private static T SnapToMultiple(T value, T step)
+        /// <summary>
+        /// start + offset を整数へ偶数丸めしたときの、start からの段数(小数がちょうど 0.5 なら結果が偶数になる側)。
+        /// 64 ビットの範囲を超える変位は <see cref="StepLimit"/> で頭打ち。
+        /// </summary>
+        private static Int128 RoundHalfToEven(Int128 start, double offset)
         {
-            Int128 v = Int128.CreateTruncating(value);
-            Int128 s = Int128.CreateTruncating(step);
-            Int128 snapped = Int128.DivRem(v + (v >= 0 ? s / 2 : -s / 2), s).Quotient * s;
-            return T.CreateSaturating(snapped);
+            double floor = Math.Floor(offset);
+            Int128 steps = ClampSteps(floor, StepLimit);
+            double fraction = offset - floor;
+            if (fraction > 0.5 || (fraction == 0.5 && !Int128.IsEvenInteger(start + steps)))
+            {
+                steps += 1;
+            }
+            return steps;
         }
+
+        private static Int128 DivideHalfToEven(Int128 value, Int128 divisor)
+        {
+            (Int128 quotient, Int128 remainder) = Int128.DivRem(value, divisor);
+            Int128 twice = Int128.Abs(remainder) * 2;
+            if (twice > divisor || (twice == divisor && !Int128.IsEvenInteger(quotient)))
+            {
+                quotient += value < 0 ? -1 : 1;
+            }
+            return quotient;
+        }
+
+        private static Int128 ClampSteps(double steps, Int128 limit) => Int128.Clamp(Int128.CreateSaturating(steps), -limit, limit);
+
+        /// <summary>value + delta を型の範囲で飽和させる。範囲の残りと比べてから足すので、Int128 の足し算も溢れない。</summary>
+        private static T AddSaturating(Int128 value, Int128 delta)
+        {
+            Int128 max = Int128.CreateTruncating(T.MaxValue);
+            Int128 min = Int128.CreateTruncating(T.MinValue);
+            if (delta > 0 && delta > max - value)
+            {
+                return T.MaxValue;
+            }
+            if (delta < 0 && delta < min - value)
+            {
+                return T.MinValue;
+            }
+            return T.CreateTruncating(value + delta);
+        }
+
+        private static T Saturate(Int128 value) => T.CreateSaturating(value);
     }
 
     /// <summary>符号付きの整数(long。8〜64 ビットの符号付き・32 ビット以下の符号なしの値も、範囲を入れて使う)の数値入力。</summary>

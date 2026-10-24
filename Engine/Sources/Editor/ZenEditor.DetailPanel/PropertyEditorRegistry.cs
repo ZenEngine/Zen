@@ -171,26 +171,32 @@ namespace ZenEditor.DetailPanel
                     Increment = 0.02, // 1px あたりの基準変化量(√|開始値| で自動スケール)
                     Step = 0.1,       // Up/Down 1 押下
                 };
-                return SetUpNumber(floatBox, h, width, multiPlaceholder, h.GetDouble, h.SetDouble, meta => meta, typeRange: null);
+                return SetUpNumber(floatBox, h, width, multiPlaceholder, h.GetDouble, h.SetDouble, (meta, _) => meta, typeRange: null);
             }
             if (type.IntegerType == IntegerType.UInt64)
             {
                 // UInt64 は long のビットパターンで持つ(PropertyValue の整数の表現)。
                 return SetUpNumber(new UnsignedIntegerBox(), h, width, multiPlaceholder,
-                    () => unchecked((ulong)h.GetInt()), v => h.SetInt(unchecked((long)v)), ulong.CreateSaturating, typeRange: null);
+                    () => unchecked((ulong)h.GetInt()), v => h.SetInt(unchecked((long)v)), IntegerBound<ulong>, typeRange: null);
             }
             // 整数は型の幅(UInt8 なら 0..255)も hard の範囲(ランタイムは下位バイトだけ写すので、超えると黙って化ける)。
             (long, long)? range = type.TryGetIntegerRange(out long imin, out long imax) ? (imin, imax) : null;
-            return SetUpNumber(new IntegerBox(), h, width, multiPlaceholder, h.GetInt, h.SetInt, long.CreateSaturating, range);
+            return SetUpNumber(new IntegerBox(), h, width, multiPlaceholder, h.GetInt, h.SetInt, IntegerBound<long>, range);
         }
+
+        /// <summary>
+        /// メタデータの範囲(double)を整数の境界にする。下限は切り上げ・上限は切り下げ(1.9 を下限にしたら 1 を許さない)。型の範囲で飽和。
+        /// </summary>
+        private static T IntegerBound<T>(double meta, bool isLower) where T : struct, INumber<T> =>
+            T.CreateSaturating(isLower ? Math.Ceiling(meta) : Math.Floor(meta));
 
         /// <summary>
         /// 数値の欄を PropertyHandle へ結線する(型に依らない部分)。ValueChanged → Set、EditStarted/EditEnded → ライブ編集
         /// (1 ジェスチャ = Undo 1 件)、ExternalChanged → 編集中でなければ再読込(Value 代入はエコーしない)。
-        /// <paramref name="fromMeta"/> = メタデータの範囲(double)を値の型へ直す。<paramref name="typeRange"/> = 型の幅(整数のみ)。
+        /// <paramref name="fromMeta"/> = メタデータの範囲(double)を値の型へ直す(第 2 引数 = 下限か)。<paramref name="typeRange"/> = 型の幅(整数のみ)。
         /// </summary>
         private static TBox SetUpNumber<TBox, T>(TBox box, PropertyHandle h, double width, string multiPlaceholder,
-            Func<T> read, Action<T> write, Func<double, T> fromMeta, (T Min, T Max)? typeRange)
+            Func<T> read, Action<T> write, Func<double, bool, T> fromMeta, (T Min, T Max)? typeRange)
             where TBox : NumericBox<T>
             where T : struct, INumber<T>
         {
@@ -205,11 +211,11 @@ namespace ZenEditor.DetailPanel
             // だけで、入力/ステップでは超えられる)。UI* しか無ければ soft のみ。
             if (h.Desc.TryGetMetaFloat("ClampMin", out double cmin))
             {
-                box.Minimum = fromMeta(cmin);
+                box.Minimum = fromMeta(cmin, true);
             }
             if (h.Desc.TryGetMetaFloat("ClampMax", out double cmax))
             {
-                box.Maximum = fromMeta(cmax);
+                box.Maximum = fromMeta(cmax, false);
             }
             // 型の幅だけで両端が決まったときはスライダにしない(Int32 で幅 40 億のスライダになる)。
             if (typeRange is { } tr)
@@ -224,11 +230,11 @@ namespace ZenEditor.DetailPanel
             }
             if (h.Desc.TryGetMetaFloat("UIMin", out double umin))
             {
-                box.SoftMinimum = fromMeta(umin);
+                box.SoftMinimum = fromMeta(umin, true);
             }
             if (h.Desc.TryGetMetaFloat("UIMax", out double umax))
             {
-                box.SoftMaximum = fromMeta(umax);
+                box.SoftMaximum = fromMeta(umax, false);
             }
             // 幅は UE の詳細パネルと同じく列幅いっぱいにはしない: 左寄せで上限を持つ(桁数に依らず読みやすい幅)。
             // スライダ範囲(UIMin/UIMax か Clamp 両方)があれば「箱幅 = 範囲全体」の操作面として少し広く取る。

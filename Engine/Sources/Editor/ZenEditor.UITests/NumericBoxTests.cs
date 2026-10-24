@@ -222,6 +222,51 @@ namespace ZenEditor.UITests
             Assert.Equal(5, intBox.Value);
         }
 
+        /// <summary>整数の Ctrl の吸着は、変位の小数を残したまま最も近い Step の倍数へ(先に整数へ丸めて境界の手前で次の倍数へ行かない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_CtrlSnapKeepsTheFractionUntilTheStepBoundary()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 61, RawInputModifiers.Control); // 46px × 1 × 0.1 = 4.6 → 最も近い 10 の倍数は 0
+            Assert.Equal(0, box.Value);
+            IntegerBox right = Remount(w1, new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 66, RawInputModifiers.Control); // 51px → 5.1 → 10
+            Assert.Equal(10, right.Value);
+        }
+
+        /// <summary>途方もない変位でも、型の端で止まる(Int128 の足し算が先に溢れて反対の端へ折り返さない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_HugeScrubSaturatesInsteadOfWrapping()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(long.MaxValue, box.Value);
+            UnsignedIntegerBox unsigned = Remount(w1, new UnsignedIntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(ulong.MaxValue, unsigned.Value);
+            IntegerBox negative = Remount(w1, new IntegerBox { Value = -1, Increment = 1e40 });
+            Scrub(w1, 60, 20); // 左へ
+            Assert.Equal(long.MinValue, negative.Value);
+        }
+
+        /// <summary>整数のステップは double を経由しない(2^53 + 1 の Step・long の端)。Ctrl ×0.1 は偶数丸め。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_StepsStayExact()
+        {
+            (Window w1, IntegerBox big) = Mount(new IntegerBox { Value = 0, Step = 9007199254740993 });
+            big.StepBy(+1);
+            Assert.Equal(9007199254740993, big.Value);
+            IntegerBox edge = Remount(w1, new IntegerBox { Value = long.MinValue, Step = long.MaxValue });
+            edge.StepBy(+1);
+            Assert.Equal(-1, edge.Value);
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 0, Step = 25 });
+            tie.StepBy(+1, KeyModifiers.Control); // 2.5 → 2(偶数丸め)
+            Assert.Equal(2, tie.Value);
+            IntegerBox up = Remount(w1, new IntegerBox { Value = 0, Step = 35 });
+            up.StepBy(+1, KeyModifiers.Control); // 3.5 → 4
+            Assert.Equal(4, up.Value);
+        }
+
         /// <summary>スライダ範囲 = soft が両方 → それ、無ければ hard が両方 → それ、どちらも無ければ無し。</summary>
         [AvaloniaFact]
         public void SliderRange_FromSoftOrHard_ExposesFraction()

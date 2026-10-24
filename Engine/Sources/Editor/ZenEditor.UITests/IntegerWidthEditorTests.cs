@@ -22,7 +22,9 @@ namespace ZenEditor.UITests
             { "name":"_small", "kind":"UInt8" },
             { "name":"_signed", "kind":"Int16" },
             { "name":"_wide", "kind":"Int64" },
-            { "name":"_mask", "kind":"UInt64", "default":12297829382473034410 } ] }
+            { "name":"_mask", "kind":"UInt64", "default":12297829382473034410 },
+            { "name":"_clamped", "kind":"Int32", "meta":{ "ClampMin":"1.9", "ClampMax":"8.5" } },
+            { "name":"_negative", "kind":"Int32", "meta":{ "ClampMax":"-1.9" } } ] }
         ] }
         """;
 
@@ -45,6 +47,21 @@ namespace ZenEditor.UITests
             IntegerBox wide = Box<IntegerBox>(vm, "_wide"); // long 全域 = 範囲を付けない
             Assert.Null(wide.Minimum);
             Assert.Null(wide.Maximum);
+        }
+
+        /// <summary>メタデータの範囲が小数でも、範囲の外の整数を許さない(下限は切り上げ・上限は切り下げ)。</summary>
+        [AvaloniaFact]
+        public void FractionalClampMetadata_RoundsInward()
+        {
+            TypeRegistry registry = ReflectionSchemaLoader.LoadFromJson(Schema);
+            ZnClass cls = registry.FindClass("Counter")!;
+            var vm = new DetailPanelViewModel(undo: null, registry: registry,
+                selection: new SelectionService(), editors: new PropertyEditorRegistry());
+            vm.SetObject(cls, DefaultValues.ForClass(registry, cls));
+
+            IntegerBox clamped = Box<IntegerBox>(vm, "_clamped");
+            Assert.Equal((2L, 8L), (clamped.Minimum, clamped.Maximum));
+            Assert.Equal(-2L, Box<IntegerBox>(vm, "_negative").Maximum);
         }
 
         /// <summary>64 ビットの整数は double を経由しない: 2^53 + 1 も、UInt64 の上半分(全 Block)も、表示・書き込みで丸まらない。</summary>
