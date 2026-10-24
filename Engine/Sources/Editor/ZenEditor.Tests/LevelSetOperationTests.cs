@@ -345,6 +345,11 @@ namespace ZenEditor.Tests
             Assert.Contains(Patch("""{ "_mask": 18446744073709551616 }""").Result.Errors, e => e.Contains("expected an integer"));
             // 符号付きの Int64 は従来どおり long の範囲だけ。
             Assert.Contains(Patch("""{ "_seed": 12297829382473034410 }""").Result.Errors, e => e.Contains("expected an integer"));
+
+            // 小数点・指数の表記でも、double を経由せずに同じ値で読む(#60。以前は long の上限の検査で弾かれた)。
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("12297829382473034410.0"));
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("1.2297829382473034410e19"));
+            Assert.Contains(Patch("""{ "_mask": 12297829382473034410.5 }""").Result.Errors, e => e.Contains("expected an integer"));
         }
 
         [Fact]

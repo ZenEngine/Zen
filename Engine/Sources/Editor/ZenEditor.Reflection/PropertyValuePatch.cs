@@ -141,15 +141,11 @@ namespace ZenEditor.Reflection
                     {
                         integer = unchecked((long)unsignedLiteral); // UInt64 は long のビットパターンで持つ
                     }
-                    else
+                    else if (!IntegerText.TryParse(node!.ToJsonString(), type.IntegerType, out integer))
                     {
-                        double d = node!.GetValue<double>(); // 1.0 / 1e3 のような整数値の字面
-                        if (d != Math.Floor(d) || d < long.MinValue || d >= 9.2233720368547758e18)
-                        {
-                            errors.Add($"{path}: expected an integer, got {d.ToString(CultureInfo.InvariantCulture)}");
-                            return null;
-                        }
-                        integer = (long)d;
+                        // 1.0 / 1e3 のような整数値の字面は受ける(double を経由せずに読むので、2^53 を超えても丸まらない)。
+                        errors.Add($"{path}: expected an integer, got {node.ToJsonString()}");
+                        return null;
                     }
                     // フィールドの幅(UInt8 など)に入らない値は弾く(ランタイムは下位バイトだけ写すので黙って化ける)。
                     if (type.TryGetIntegerRange(out long min, out long max) && (integer < min || integer > max))

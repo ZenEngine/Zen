@@ -71,12 +71,12 @@ namespace ZenEditor.Reflection
             switch (type.Kind)
             {
                 case TypeKind.Bool: return new ScalarValue(GetBool(node));
-                case TypeKind.Int: return new ScalarValue(GetInt64(node));
+                case TypeKind.Int: return new ScalarValue(GetInt64(node, type.IntegerType));
                 case TypeKind.Float: return new ScalarValue((float)GetDouble(node));
                 case TypeKind.Double: return new ScalarValue(GetDouble(node));
                 case TypeKind.String:
                 case TypeKind.Name: return new ScalarValue(GetString(node));
-                case TypeKind.Enum: return new EnumValue(GetInt64(node));
+                case TypeKind.Enum: return new EnumValue(GetInt64(node, IntegerType.Int64));
 
                 case TypeKind.Struct:
                     if (type.StructId is { } sid && registry.FindStruct(sid) is { } st)
@@ -128,27 +128,25 @@ namespace ZenEditor.Reflection
 
         /// <summary>
         /// 整数は整数のまま読む(double を経由すると 2^53 を超える Int64 が丸まる。Prefab の上書きの保存・再適用で値が変わる)。
-        /// UInt64 の上半分は Int64 の 2 の補数として持つ(書き出しの <c>long</c> と同じ表現)。小数・文字列は従来どおり数値として解釈する。
+        /// UInt64 の上半分は Int64 の 2 の補数として持つ(書き出しの <c>long</c> と同じ表現)。文字列・小数点や指数の表記も
+        /// 型に従って丸めずに読む(<see cref="IntegerText"/>)。読めない・型の範囲を超える入力は 0(壊れた貼り付けでも落ちない)。
         /// </summary>
-        private static long GetInt64(JsonNode? n)
+        private static long GetInt64(JsonNode? n, IntegerType type)
         {
-            if (n is JsonValue value)
+            if (n is not JsonValue value)
             {
-                if (value.TryGetValue(out long l))
-                {
-                    return l;
-                }
-                if (value.TryGetValue(out ulong ul))
-                {
-                    return unchecked((long)ul);
-                }
-                if (value.TryGetValue(out string? s)
-                    && long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
-                {
-                    return parsed;
-                }
+                return 0;
             }
-            return (long)GetDouble(n);
+            if (value.TryGetValue(out long l)) // UInt64 の負の数 = 書き出し(Export)のビットパターン
+            {
+                return l;
+            }
+            if (value.TryGetValue(out ulong ul) && type == IntegerType.UInt64)
+            {
+                return unchecked((long)ul);
+            }
+            string text = value.TryGetValue(out string? s) ? s : value.ToJsonString();
+            return IntegerText.TryParse(text, type, out long parsed) ? parsed : 0;
         }
 
         private static bool GetBool(JsonNode? n)
