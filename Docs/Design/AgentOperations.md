@@ -200,9 +200,10 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
   SDK が Tasks に対応した版では非同期タスク(開始 → 進捗 → 結果の取得)として公開する。timeout は Task 化で消える。
 - **Prompts**: 定型手順を同梱(`verify-change`: 変更 → reset → playtest → 比較、`find-before-create`: 既存資産の検索 → 無ければ作成)。
 - **スキルと見本の正本は Zen 側が持つ。** 開発者はリポジトリを持つが、Zen を使うゲーム制作者はそうとは限らない。
-  手順(スキル)と見本(サンプル資産・op の呼び出し例)は `Engine/Skills/<name>/SKILL.md` + `Engine/Content/Samples/...` を正本にし、
-  サーバーが `$/listSkills`(名前と 1 行説明)/ `skills.get <name>`(本文)/ Resource `zen://skill/<name>` で配る。
-  `.claude/skills/zen-*` は**この正本を参照する薄い入口**(本文を複製しない)。プロジェクト側は `<Project>/Skills/` に同じ形で足せる。
+  手順(スキル)の正本は今は `.claude/skills/<name>/SKILL.md`(Claude Code がそのまま読む。Codex は `AGENTS.md` の地図から開く)。
+  ゲーム制作者へ配る仕組み(サーバーの `$/listSkills`(名前と 1 行説明)/ `skills.get <name>`(本文)/ Resource `zen://skill/<name>`、
+  見本 `Engine/Content/Samples/...`、プロジェクト側の `<Project>/Skills/`)を作るときに、出荷物に含める置き場を決め直す
+  (それまでは本文を 2 か所に置かない)。
 - **見本は作業に必要なものだけ読む。** スキル本文は「この作業ならこの見本」の対応表を持ち、「先に全部読め」とは書かない。
   `skills.get` は `--task <名前>` で該当する見本の参照だけを返す。
 
@@ -246,6 +247,9 @@ timeout 後の後片付けは上限つき、C# が見る `sessionId` はラン�
 2026-10-04: §9 のスキルの正本を 1 本置いた。`Engine/Skills/zen-operations/SKILL.md`(作業と op の対応表・検証ループの手順・罠。本文は
 設計書の節を指す)と、薄い入口 `.claude/skills/zen-operations/SKILL.md`。`AGENTS.md` §1 の地図からも引ける。
 未実装: サーバーからの配布(`$/listSkills` / `skills.get` / Resource `zen://skill/<name>`)・`<Project>/Skills/`・見本(`Engine/Content/Samples`)・Prompts。
+
+2026-10-24: 配布が未実装のまま、正本(`Engine/Skills/`)と入口(`.claude/skills/`)の 2 段で読む手間と `description` の食い違いだけが
+残っていたので、本文を `.claude/skills/zen-operations/SKILL.md` へ移し、`Engine/Skills/` を消した。出荷する置き場は配布を作るときに決める(§9)。
 
 ### 13.1 設計レビューで出た未決の点(2026-10-04・Codex。未実装の機能について)
 
