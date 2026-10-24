@@ -202,7 +202,7 @@
                         <c:FloatBox Value="2.5" SoftMinimum="-10" SoftMaximum="10" Minimum="-100" Maximum="100"
                                       HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="Integer 0..8 (Ctrl+drag snaps to Step)" />
-                        <c:FloatBox Value="3" IsInteger="True" Minimum="0" Maximum="8" Step="1" Increment="0.25"
+                        <c:IntegerBox Value="3" Minimum="0" Maximum="8" Step="1" Increment="0.25"
                                       HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="Unset (multiple values placeholder)" />
                         <c:FloatBox IsValueUnset="True" PlaceholderText="—" HorizontalAlignment="Left" Width="128" />

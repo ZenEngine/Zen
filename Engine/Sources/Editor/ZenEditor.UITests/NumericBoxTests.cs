@@ -17,7 +17,7 @@ namespace ZenEditor.UITests
     /// </summary>
     public sealed class NumericBoxTests
     {
-        private static (Window Window, FloatBox Box) Mount(FloatBox box)
+        private static (Window Window, TBox Box) Mount<TBox>(TBox box) where TBox : NumericBoxBase
         {
             var window = new Window { Content = box, Width = 200, Height = 60 };
             window.Show();
@@ -81,9 +81,9 @@ namespace ZenEditor.UITests
             box.StepBy(-1);
             Assert.Equal(0, box.Value);
 
-            (_, FloatBox intBox) = Mount(new FloatBox { Value = 3, IsInteger = true, Step = 0.4 });
-            intBox.StepBy(+1);
-            Assert.Equal(4, intBox.Value); // 整数モードは最小 1 ステップ
+            (_, IntegerBox intBox) = Mount(new IntegerBox { Value = 3, Step = 1 });
+            intBox.StepBy(+1, KeyModifiers.Control);
+            Assert.Equal(4, intBox.Value); // 整数は Ctrl ×0.1 でも最小 1 ステップ
             Assert.Equal("4", intBox.Text);
         }
 
@@ -168,7 +168,7 @@ namespace ZenEditor.UITests
 
         // 窓(高さ 60)の中で箱は縦中央(y≈19..41)に置かれるので y=30 を叩く。
         // ヘッドレスは 2 つ目の窓へポインタを配らないことがあるので、1 テスト 1 窓で中身だけ差し替える。
-        private static FloatBox Remount(Window window, FloatBox box)
+        private static TBox Remount<TBox>(Window window, TBox box) where TBox : NumericBoxBase
         {
             window.Content = box;
             window.UpdateLayout();
@@ -215,7 +215,7 @@ namespace ZenEditor.UITests
             Scrub(w1, 10, 65, RawInputModifiers.Control);
             Assert.Equal(0.1, ctrl.Value, 6); // ×0.1
 
-            FloatBox intBox = Remount(w1, new FloatBox { Value = 0, Increment = 0.25, IsInteger = true, Step = 5 });
+            IntegerBox intBox = Remount(w1, new IntegerBox { Value = 0, Increment = 0.25, Step = 5 });
             Scrub(w1, 10, 65, RawInputModifiers.Control); // 50px × 0.25 × 0.1 = 1.25 → Step=5 の倍数へ吸着 → 0
             Assert.Equal(0, intBox.Value);
             Scrub(w1, 10, 165, RawInputModifiers.Control); // 150px → 3.75 → 5
