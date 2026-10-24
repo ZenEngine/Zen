@@ -18,6 +18,9 @@ namespace ZenEditor.Tests
         [InlineData("9007199254740993", IntegerType.Int64, 9007199254740993L)] // 2^53 + 1(double では 2^53 に丸まる)
         [InlineData("-9223372036854775808", IntegerType.Int64, long.MinValue)]
         [InlineData("1e3", IntegerType.Int32, 1000L)]
+        [InlineData(".1e1", IntegerType.Int32, 1L)]                          // 整数部の無い表記
+        [InlineData("1000000000000000000000e-3", IntegerType.Int64, 1000000000000000000L)]
+        [InlineData("-0.0e30", IntegerType.UInt64, 0L)]
         public void ParsesExactly(string text, IntegerType type, long expected)
         {
             Assert.True(IntegerText.TryParse(text, type, out long value));
@@ -36,6 +39,10 @@ namespace ZenEditor.Tests
         [InlineData("1e400", IntegerType.Int64)]
         [InlineData("NaN", IntegerType.Int64)]
         [InlineData("1e99999999999", IntegerType.Int64)]                  // 指数が int に入らない
+        [InlineData("1e-2147483648", IntegerType.Int64)]                  // 指数の下端(例外にしない)
+        [InlineData("1e-99999999999999999999", IntegerType.Int64)]        // 指数が long にも入らない
+        [InlineData("１", IntegerType.Int64)]                         // 全角の数字(例外にしない)
+        [InlineData(".", IntegerType.Int64)]
         public void RejectsNonIntegersAndOutOfRange(string text, IntegerType type)
         {
             Assert.False(IntegerText.TryParse(text, type, out _));
