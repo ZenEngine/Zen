@@ -84,6 +84,8 @@ Engine/Thirdparty/D3D12MemoryAllocator/*
 !Engine/Thirdparty/D3D12MemoryAllocator/D3D12MemoryAllocator.sharpmake.cs
 Engine/Thirdparty/mimalloc/*
 !Engine/Thirdparty/mimalloc/mimalloc.sharpmake.cs
+# acl はヘッダだけを配布物から展開する(Engine 側の sharpmake はまだ無い = フォルダごと生成物)。
+Engine/Thirdparty/acl/
 
 
 # material cook temp slang (MaterialPixelShaderCompiler writes into Shaders/Private; leftovers from aborted runs)
