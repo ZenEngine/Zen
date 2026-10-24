@@ -88,7 +88,7 @@ namespace ZenEditor.UITests
             Assert.Equal(new[]
             {
                 "[View Mode]", "Lit", "Unlit", "Wireframe", "Path Traced",
-                "[Material]", "Albedo", "Normal", "Roughness", "Metallic",
+                "[Material]", "Albedo", "Normal", "Roughness", "Metallic", "Emissive", "Material AO",
                 "[Buffers]", "Depth", "SSAO", "SceneColorHDR", "Buffers",
                 "[Visualize]", "Lighting", "Assets", "Diagnostics", "MPH", "Terrain",
             }, layout);

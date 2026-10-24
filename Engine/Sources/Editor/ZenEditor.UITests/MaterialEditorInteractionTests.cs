@@ -81,6 +81,10 @@ namespace ZenEditor.UITests
             /// <summary>左ボタンで from → to へドラッグ(途中を数点通す = 実機のドラッグ閾値を越える)。</summary>
             public void Drag(Point from, Point to)
             {
+                // 押す前に起点へ動かす(実際の操作と同じ)。動かさずに押すと、エディタが知るポインタの位置が前のまま
+                // (初回は左上の端)で、配線のドラッグの自動パンがその位置で走り、最初の移動までにビューが 1 刻みずれることがある。
+                Window.MouseMove(from);
+                Dispatcher.UIThread.RunJobs();
                 Window.MouseDown(from, MouseButton.Left);
                 Dispatcher.UIThread.RunJobs();
                 for (int i = 1; i <= 6; i++)
