@@ -35,7 +35,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             if (registry == null)
             {
                 throw new OperationException("the script schema is not available (reflection schema file missing)")
-                    { Hint = "Start the editor once (or run the runtime with --run=SchemaDump) so Saved/Schema is generated, then retry." };
+                    { Hint = SchemaHint.Missing };
             }
             return registry;
         }

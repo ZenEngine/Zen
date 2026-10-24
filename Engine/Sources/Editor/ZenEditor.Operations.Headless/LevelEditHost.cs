@@ -92,7 +92,7 @@ namespace ZenEditor.Operations.Headless
             if (factory == null)
             {
                 throw new OperationException("the reflection schema is not available, so level components cannot be read")
-                    { Hint = "Start the editor once (or run Zen-Entry --run=SchemaDump) so Saved/Schema is generated, then retry." };
+                    { Hint = SchemaHint.Missing };
             }
             (string path, string real, AssetFileHeader header) = Resolve(mount, levelPath);
             if (serializer.Read(real) is not LevelAsset level)

@@ -19,6 +19,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw new OperationException($"Source file not found: {request.File}", OperationExitCode.InvalidArguments);
             }
+            RequireFolder(mount, request.Folder);
             string source = Path.GetFullPath(request.File);
             if (request.Replace)
             {
@@ -40,6 +41,19 @@ namespace ZenEditor.Operations.Headless.Handlers
                 throw new OperationException($"Import failed for {request.File} (no importer, source error, or folder not writable).");
             }
             return new AssetsImportResponse(created, request.File);
+        }
+
+        /// <summary>
+        /// 取り込み先の仮想フォルダが実在するか。無いと取り込みの途中(マテリアルの書き出しなど)で原因と違うエラーになるので、先に弾く。
+        /// マウントの外(解決できない仮想パス)は従来どおり取り込み側に任せる。
+        /// </summary>
+        internal static void RequireFolder(IContentMount mount, string folder)
+        {
+            if (mount.TryResolve(folder.TrimEnd('/'), out string real) && !Directory.Exists(real))
+            {
+                throw new OperationException($"Target folder does not exist: {folder}", OperationExitCode.InvalidArguments)
+                    { Hint = $"Create the folder first ({real})." };
+            }
         }
     }
 }
