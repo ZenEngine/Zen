@@ -32,6 +32,19 @@
             }
         },
         {
+            "//": ".NET hosting (nethost) from the Microsoft.NETCore.App.Host.win-x64 NuGet package (MIT). Only nethost.lib / nethost.dll are extracted (runtimes/win-x64/native stripped). The headers are tracked in git under Engine/Thirdparty/NetHost/include. Consumed via Engine/Thirdparty/NetHost/NetHost.sharpmake.cs (NetHostProject).",
+            "Name": "NetHost",
+            "Entries" : {
+                "Windows" : {
+                    "Url": "https://www.nuget.org/api/v2/package/Microsoft.NETCore.App.Host.win-x64/10.0.9",
+                    "SHA512": "4cbbfedaf04354f66df43295cf4e35841c2f7d97718007e8475c9540d2b89d4d56d15ea57c0f966457a80f01d007e3f35afba0e53b673871fc48c6d08546e621",
+                    "ExtractTo": "Engine/Thirdparty/NetHost/native",
+                    "StripComponents": 3,
+                    "Filter": [ "runtimes/win-x64/native/nethost.lib", "runtimes/win-x64/native/nethost.dll" ]
+                }
+            }
+        },
+        {
             "//": "Intel XeSS SDK (super resolution only). Archive ROOT holds inc/ lib/ bin/ doc/. Only the SR pieces are extracted (inc/xess, libxess.lib, libxess.dll, license, SR guide); XeSS-FG / XeLL / DX11 / Vulkan are filtered out. Consumed via Engine/Thirdparty/XeSS/XeSS.sharpmake.cs (XeSSProject).",
             "Name": "XeSS",
             "Entries" : {

@@ -40,6 +40,9 @@ Engine/Thirdparty/Windows/AgilitySDK/*
 Engine/Thirdparty/Windows/Pix/*
 !Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
 
+# .NET ホスティング(ZenDependencies が ZenDeps.json から取得。ヘッダは git 管理)
+Engine/Thirdparty/NetHost/native/
+
 Engine/Thirdparty/FbxSdk/include
 
 # ZenThirdparty プレビルド(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
