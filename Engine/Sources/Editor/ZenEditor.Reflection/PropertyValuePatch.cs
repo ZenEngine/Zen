@@ -136,6 +136,11 @@ namespace ZenEditor.Reflection
                     {
                         integer = literal;
                     }
+                    else if (type.IntegerType == IntegerType.UInt64 && node is JsonValue unsigned
+                        && unsigned.TryGetValue(out ulong unsignedLiteral))
+                    {
+                        integer = unchecked((long)unsignedLiteral); // UInt64 は long のビットパターンで持つ
+                    }
                     else
                     {
                         double d = node!.GetValue<double>(); // 1.0 / 1e3 のような整数値の字面
