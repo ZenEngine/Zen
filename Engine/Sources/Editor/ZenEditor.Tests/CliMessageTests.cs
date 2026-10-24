@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Headless;
+using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless.Handlers;
 
 namespace ZenEditor.Tests
@@ -39,6 +42,29 @@ namespace ZenEditor.Tests
             Assert.Contains(Path.Combine(_dir, "Missing"), error.Hint!.Replace('/', Path.DirectorySeparatorChar));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ImportHandler_RejectsAMissingFolder_BeforeImporting(bool replace)
+        {
+            // ハンドラから確認が抜ける回帰を拾う(取り込みのサービスへは届かない)。
+            string source = Path.Combine(_dir, "SM_Box.gltf");
+            File.WriteAllText(source, "{}");
+            IAssetImportService import = DispatchProxy.Create<IAssetImportService, UnexpectedCall>();
+            var handler = new AssetsImportHandler(import, _mount);
+            OperationException error = await Assert.ThrowsAsync<OperationException>(() => handler.HandleAsync(
+                new AssetsImportRequest { Folder = "/Game/Missing", File = source, Replace = replace }, null!));
+            Assert.Equal(OperationExitCode.InvalidArguments, error.ExitCode);
+            Assert.Contains("does not exist", error.Message);
+        }
+
+        /// <summary>呼ばれたら失敗する取り込みのサービス(確認より先に取り込みが走ったことを検出する)。</summary>
+        public class UnexpectedCall : DispatchProxy
+        {
+            protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+                throw new InvalidOperationException($"取り込みのサービスが呼ばれた: {targetMethod?.Name}");
+        }
+
         [Fact]
         public void ImportIntoAnExistingFolder_IsAllowed()
         {
@@ -56,6 +82,8 @@ namespace ZenEditor.Tests
             Assert.Contains(EditorPaths.ScriptSchemaFile, hint);
             Assert.Contains("--run=SchemaDump", hint);
             Assert.Contains("--out=", hint);
+            Assert.DoesNotContain("--project", hint); // SchemaDump は --project を見ない(出力先は --out だけで決まる)
+            Assert.Contains("Binaries/Managed", hint);
             Assert.DoesNotContain("Saved/Schema", hint);
         }
     }

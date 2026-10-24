@@ -10,7 +10,8 @@ namespace ZenEditor.Operations.Headless
         /// (ランタイムが起動時に書く <see cref="EditorPaths.ScriptSchemaFile"/>)の場所と作り方。
         /// </summary>
         public static string Missing =>
-            $"Start the editor once, or run `Zen-Entry --run=SchemaDump --project=<project .znproj> --out=\"{EditorPaths.ReflectionSchemaFile}\"` "
-            + $"(script types are added to \"{EditorPaths.ScriptSchemaFile}\" when the runtime starts with the game scripts), then retry.";
+            $"Start the editor once, or run `Zen-Entry --run=SchemaDump --out=\"{EditorPaths.ReflectionSchemaFile}\"`. "
+            + $"Script types are written to \"{EditorPaths.ScriptSchemaFile}\" when the runtime loads the game assembly from "
+            + "<project>/Binaries/Managed (start the runtime with the project once). Then retry.";
     }
 }
