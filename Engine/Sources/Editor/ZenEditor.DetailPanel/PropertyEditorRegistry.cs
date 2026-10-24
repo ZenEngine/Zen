@@ -157,20 +157,20 @@ namespace ZenEditor.DetailPanel
         }
 
         /// <summary>
-        /// 数値行 = <see cref="NumericBox"/>(lookless)。PropertyHandle への結線だけをここで行う:
+        /// 数値行 = <see cref="FloatBox"/>(lookless)。PropertyHandle への結線だけをここで行う:
         /// ValueChanged → Set(int は丸め)、EditStarted/EditEnded → ライブ編集(1 ジェスチャ = Undo 1 件)、
         /// ExternalChanged → 編集中でなければ再読込(Value 代入はエコーしない)。
         /// </summary>
-        private static NumericBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
+        private static FloatBox MakeNumber(PropertyHandle h, bool isInt, double width, string multiPlaceholder)
         {
             bool multi = h.HasMultipleValues();
-            var box = new NumericBox
+            var box = new FloatBox
             {
                 MinWidth = width, // 幅は呼び出し側の文脈(単独 EditorWidth / ベクトル成分 VectorComponentWidth)。高さはテーマ
                 Classes = { EditorClass },
                 IsInteger = isInt,
-                FormatString = isInt ? "0" : NumericBox.DefaultFormat, // 1.0 / 2.3(末尾 0 省略・小数 1 桁は必ず出す)
-                Increment = isInt ? 0.25 : 0.02, // 1px あたりの基準変化量(NumericBox が √|開始値| で自動スケール)
+                FormatString = isInt ? "0" : FloatBox.DefaultFormat, // 1.0 / 2.3(末尾 0 省略・小数 1 桁は必ず出す)
+                Increment = isInt ? 0.25 : 0.02, // 1px あたりの基準変化量(FloatBox が √|開始値| で自動スケール)
                 Step = isInt ? 1 : 0.1,          // Up/Down 1 押下
                 Value = h.GetDouble(),
                 PlaceholderText = multiPlaceholder,
@@ -574,14 +574,14 @@ namespace ZenEditor.DetailPanel
             double Read(string n) => Ch(n)?.GetDouble() ?? neutral;
 
             var wheel = new HsvWheel { Width = 96, Height = 96, HorizontalAlignment = HorizontalAlignment.Left };
-            NumericBox MakeBox(string tip, double increment)
+            FloatBox MakeBox(string tip, double increment)
             {
-                var box = new NumericBox
+                var box = new FloatBox
                 {
                     Classes = { EditorClass },
                     Increment = increment,
                     Step = increment * 5,
-                    FormatString = NumericBox.DefaultFormat,
+                    FormatString = FloatBox.DefaultFormat,
                     MinWidth = VectorComponentWidth * 0.75,
                     MaxWidth = VectorComponentWidth,
                     VerticalAlignment = VerticalAlignment.Center,
@@ -589,10 +589,10 @@ namespace ZenEditor.DetailPanel
                 ToolTip.SetTip(box, tip);
                 return box;
             }
-            NumericBox master = MakeBox("明るさ(master)", 0.005);
-            NumericBox red = MakeBox("R", 0.005);
-            NumericBox green = MakeBox("G", 0.005);
-            NumericBox blue = MakeBox("B", 0.005);
+            FloatBox master = MakeBox("明るさ(master)", 0.005);
+            FloatBox red = MakeBox("R", 0.005);
+            FloatBox green = MakeBox("G", 0.005);
+            FloatBox blue = MakeBox("B", 0.005);
             bool syncing = false;
 
             void Write(double r, double g, double b, double m)
@@ -671,7 +671,7 @@ namespace ZenEditor.DetailPanel
                 syncing = false;
             };
 
-            void WireBox(NumericBox box)
+            void WireBox(FloatBox box)
             {
                 box.ValueChanged += (_, _) =>
                 {
@@ -704,7 +704,7 @@ namespace ZenEditor.DetailPanel
             };
 
             var fields = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-            void Labeled(string label, NumericBox box)
+            void Labeled(string label, FloatBox box)
             {
                 fields.Children.Add(new TextBlock { Text = label, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
                 fields.Children.Add(box);
@@ -764,15 +764,15 @@ namespace ZenEditor.DetailPanel
                 IsAlphaEnabled = hasAlpha,
                 ScreenColorProvider = _screenColor,
             };
-            NumericBox? intensityBox = hdr
-                ? new NumericBox
+            FloatBox? intensityBox = hdr
+                ? new FloatBox
                 {
                     Classes = { EditorClass },
                     Value = initialIntensity,
                     Minimum = 0,
                     Increment = 0.02,
                     Step = 0.1,
-                    FormatString = NumericBox.DefaultFormat,
+                    FormatString = FloatBox.DefaultFormat,
                     MinWidth = VectorComponentWidth,
                     MaxWidth = ScalarMaxWidth,
                     VerticalAlignment = VerticalAlignment.Center,

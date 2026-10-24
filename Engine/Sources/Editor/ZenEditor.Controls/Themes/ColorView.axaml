@@ -20,8 +20,8 @@
                             <Setter Property="Foreground" Value="{DynamicResource ZenControlsForegroundBrush}" />
                             <Setter Property="FontSize" Value="11" />
                         </Style>
-                        <!-- 数値は NumericBox(スクラブ/Up・Down/式評価)。帯との間は 12px 空ける。 -->
-                        <Style Selector="Grid.row > ctrl|NumericBox.num">
+                        <!-- 数値は FloatBox(スクラブ/Up・Down/式評価)。帯との間は 12px 空ける。 -->
+                        <Style Selector="Grid.row > ctrl|FloatBox.num">
                             <Setter Property="Grid.Column" Value="2" />
                             <Setter Property="FontSize" Value="11" />
                             <Setter Property="MinHeight" Value="20" />
@@ -80,24 +80,24 @@
                         <Grid Classes="row" ColumnDefinitions="14,*,60">
                             <TextBlock Classes="lbl" Text="R" />
                             <ctrl:ColorGradientSlider Name="PART_RBar" Value="{Binding $parent[ctrl:ColorView].R, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].R, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].R, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
                         <Grid Classes="row" ColumnDefinitions="14,*,60">
                             <TextBlock Classes="lbl" Text="G" />
                             <ctrl:ColorGradientSlider Name="PART_GBar" Value="{Binding $parent[ctrl:ColorView].G, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].G, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].G, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
                         <Grid Classes="row" ColumnDefinitions="14,*,60">
                             <TextBlock Classes="lbl" Text="B" />
                             <ctrl:ColorGradientSlider Name="PART_BBar" Value="{Binding $parent[ctrl:ColorView].B, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].B, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].B, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
                         <Grid Classes="row" ColumnDefinitions="14,*,60"
                               IsVisible="{Binding $parent[ctrl:ColorView].IsAlphaEnabled}">
                             <TextBlock Classes="lbl" Text="A" />
                             <ctrl:ColorGradientSlider Name="PART_ABar" ShowCheckerboard="True"
                                                       Value="{Binding $parent[ctrl:ColorView].A, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].A, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].A, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
 
                         <TextBlock Classes="section" Text="HSV" Margin="0,6,0,2" />
@@ -105,17 +105,17 @@
                             <TextBlock Classes="lbl" Text="H" />
                             <ctrl:ColorGradientSlider Name="PART_HBar" Maximum="360"
                                                       Value="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}" Minimum="0" Maximum="360" Step="1" Increment="0.5" FormatString="0.0" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Hue, Mode=TwoWay}" Minimum="0" Maximum="360" Step="1" Increment="0.5" FormatString="0.0" />
                         </Grid>
                         <Grid Classes="row" ColumnDefinitions="14,*,60">
                             <TextBlock Classes="lbl" Text="S" />
                             <ctrl:ColorGradientSlider Name="PART_SBar" Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Sat, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
                         <Grid Classes="row" ColumnDefinitions="14,*,60">
                             <TextBlock Classes="lbl" Text="V" />
                             <ctrl:ColorGradientSlider Name="PART_VBar" Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" />
-                            <ctrl:NumericBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
+                            <ctrl:FloatBox Classes="num" IsSliderFillEnabled="False" Value="{Binding $parent[ctrl:ColorView].Val, Mode=TwoWay}" Minimum="0" Maximum="1" Step="0.01" Increment="0.002" FormatString="0.0##" />
                         </Grid>
 
                         <!-- Hex は RRGGBBAA・'#' 無し・アルファ省略なし。表示は "Hex sRGB"(Web のカラーチャート基準)のみ。

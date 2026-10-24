@@ -48,7 +48,7 @@
                     <ToggleButton Name="PART_Loop" Classes="transport" Margin="4,0,0,0" ToolTip.Tip="Loop">
                         <tl:TransportIcon Kind="Loop" />
                     </ToggleButton>
-                    <c:NumericBox Name="PART_Frame" Width="64" IsInteger="True" Step="1" Increment="0.25" Margin="6,0,0,0"
+                    <c:FloatBox Name="PART_Frame" Width="64" IsInteger="True" Step="1" Increment="0.25" Margin="6,0,0,0"
                                   ToolTip.Tip="Current frame" />
                 </StackPanel>
             </ControlTemplate>

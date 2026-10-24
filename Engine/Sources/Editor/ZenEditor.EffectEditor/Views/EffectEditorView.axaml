@@ -60,7 +60,7 @@
             <ItemsControl.ItemTemplate>
               <DataTemplate DataType="vm:EffectRampStopItem">
                 <Grid ColumnDefinitions="64,*,Auto" Margin="0,1">
-                  <c:NumericBox Value="{Binding Time}" Minimum="0" Maximum="1" Step="0.05" Increment="0.005" ToolTip.Tip="Normalized age (0 = born, 1 = dies)" />
+                  <c:FloatBox Value="{Binding Time}" Minimum="0" Maximum="1" Step="0.05" Increment="0.005" ToolTip.Tip="Normalized age (0 = born, 1 = dies)" />
                   <c:VectorBox Grid.Column="1" Dimension="{Binding Dimension}" X="{Binding X}" Y="{Binding Y}" Z="{Binding Z}" W="{Binding W}" Margin="4,0" />
                   <Button Grid.Column="2" Classes="icon" Content="&#x2715;" Command="{Binding RemoveCommand}" />
                 </Grid>
@@ -93,7 +93,7 @@
       <Setter Property="MinHeight" Value="0" />
       <Setter Property="Padding" Value="2,0,0,0" />
     </Style>
-    <Style Selector="c|NumericBox">
+    <Style Selector="c|FloatBox">
       <Setter Property="MinHeight" Value="22" />
     </Style>
     <!-- Hide / Solo の小さな押しボタン(押した = 隠す / Solo 中。薄い地に文字だけ)。 -->

@@ -187,25 +187,25 @@
                     </StackPanel>
                 </Border>
 
-                <!-- NumericBox / VectorBox(詳細パネルの数値編集子。範囲の有無で見た目と操作が変わる) -->
+                <!-- FloatBox / VectorBox(詳細パネルの数値編集子。範囲の有無で見た目と操作が変わる) -->
                 <Border Classes="card">
                     <StackPanel>
-                        <TextBlock Classes="cardHeader" Text="NumericBox / VectorBox" />
+                        <TextBlock Classes="cardHeader" Text="FloatBox / VectorBox" />
                         <TextBlock Classes="label" Text="Plain (no range: drag = Increment × √|value|)" />
-                        <c:NumericBox Value="12.5" Increment="0.02" Step="0.1" HorizontalAlignment="Left" Width="128" />
+                        <c:FloatBox Value="12.5" Increment="0.02" Step="0.1" HorizontalAlignment="Left" Width="128" />
                         <TextBlock Classes="label" Text="Clamp 0..100 (hard: typing is clamped too)" />
-                        <c:NumericBox Value="65" Minimum="0" Maximum="100" HorizontalAlignment="Left" Width="220" />
+                        <c:FloatBox Value="65" Minimum="0" Maximum="100" HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="UIMin/UIMax 0..1 (soft: slider fill, typing may exceed)" />
-                        <c:NumericBox Value="0.35" SoftMinimum="0" SoftMaximum="1" Step="0.01" Increment="0.002"
+                        <c:FloatBox Value="0.35" SoftMinimum="0" SoftMaximum="1" Step="0.01" Increment="0.002"
                                       HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="UIMin/UIMax -10..10 + Clamp -100..100" />
-                        <c:NumericBox Value="2.5" SoftMinimum="-10" SoftMaximum="10" Minimum="-100" Maximum="100"
+                        <c:FloatBox Value="2.5" SoftMinimum="-10" SoftMaximum="10" Minimum="-100" Maximum="100"
                                       HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="Integer 0..8 (Ctrl+drag snaps to Step)" />
-                        <c:NumericBox Value="3" IsInteger="True" Minimum="0" Maximum="8" Step="1" Increment="0.25"
+                        <c:FloatBox Value="3" IsInteger="True" Minimum="0" Maximum="8" Step="1" Increment="0.25"
                                       HorizontalAlignment="Left" Width="220" />
                         <TextBlock Classes="label" Text="Unset (multiple values placeholder)" />
-                        <c:NumericBox IsValueUnset="True" PlaceholderText="—" HorizontalAlignment="Left" Width="128" />
+                        <c:FloatBox IsValueUnset="True" PlaceholderText="—" HorizontalAlignment="Left" Width="128" />
                         <TextBlock Classes="label" Text="VectorBox (X/Y/Z, axis stripes)" />
                         <c:VectorBox X="1.5" Y="-2" Z="0.25" Increment="0.05" />
                         <TextBlock Classes="label" Text="VectorBox with UIMin/UIMax 0..1 (per-component fill)" />

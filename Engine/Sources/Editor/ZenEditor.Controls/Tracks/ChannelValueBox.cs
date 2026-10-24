@@ -31,14 +31,14 @@ namespace ZenEditor.Controls.Tracks
     ///   <item>表示値は再生ヘッド位置でカーブを評価した値(ホストが <see cref="Value"/> を流し込む。再生ヘッドが動けば変わる)。</item>
     ///   <item>左のひし形 = キーマーク。中抜き(無し)/ 塗り(この時刻にキー)/ 半塗り(一部)。クリックで <see cref="KeyClicked"/>。</item>
     ///   <item>色で状態を示す(<see cref="KeyState"/> → 擬似クラス :keyed / :animated / :partial / :dirty)。</item>
-    ///   <item>入力の形は <see cref="Kind"/>: 数値(ホットテキスト = 内蔵 <see cref="NumericBox"/>)/ トグル(クリックで On/Off)/
+    ///   <item>入力の形は <see cref="Kind"/>: 数値(ホットテキスト = 内蔵 <see cref="FloatBox"/>)/ トグル(クリックで On/Off)/
     ///   選択(クリックで <see cref="ChoiceNames"/> から選ぶ)。1 回の編集は <see cref="ValueEditStarted"/> → <see cref="ValueChanged"/>
     ///   (ライブ・複数回)→ <see cref="ValueEditEnded"/> で括る。確定先(その時刻のキー)はホストが決める。</item>
     /// </list>
-    /// テンプレート部品: <c>PART_Key</c>(Button)/ <c>PART_Value</c>(NumericBox)/ <c>PART_Choice</c>(Button・トグルと選択の表示)。
+    /// テンプレート部品: <c>PART_Key</c>(Button)/ <c>PART_Value</c>(FloatBox)/ <c>PART_Choice</c>(Button・トグルと選択の表示)。
     /// </summary>
     [TemplatePart(PartKey, typeof(Button), IsRequired = false)]
-    [TemplatePart(PartValue, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartValue, typeof(FloatBox), IsRequired = false)]
     [TemplatePart(PartChoice, typeof(Button), IsRequired = false)]
     [PseudoClasses(":keyed", ":animated", ":partial", ":dirty", ":editing", ":toggle", ":choice", ":on")]
     public class ChannelValueBox : TemplatedControl
@@ -81,8 +81,8 @@ namespace ZenEditor.Controls.Tracks
         public static readonly RoutedEvent<RoutedEventArgs> ValueEditStartedEvent =
             RoutedEvent.Register<ChannelValueBox, RoutedEventArgs>(nameof(ValueEditStarted), RoutingStrategies.Bubble);
 
-        public static readonly RoutedEvent<NumericValueChangedEventArgs> ValueChangedEvent =
-            RoutedEvent.Register<ChannelValueBox, NumericValueChangedEventArgs>(nameof(ValueChanged), RoutingStrategies.Bubble);
+        public static readonly RoutedEvent<NumericValueChangedEventArgs<double>> ValueChangedEvent =
+            RoutedEvent.Register<ChannelValueBox, NumericValueChangedEventArgs<double>>(nameof(ValueChanged), RoutingStrategies.Bubble);
 
         public static readonly RoutedEvent<RoutedEventArgs> ValueEditEndedEvent =
             RoutedEvent.Register<ChannelValueBox, RoutedEventArgs>(nameof(ValueEditEnded), RoutingStrategies.Bubble);
@@ -92,7 +92,7 @@ namespace ZenEditor.Controls.Tracks
 
         private Button? _key;
         private Button? _choice;
-        private NumericBox? _value;
+        private FloatBox? _value;
         private bool _syncing;
         private bool _editing;
         private string _choiceText = string.Empty;
@@ -134,7 +134,7 @@ namespace ZenEditor.Controls.Tracks
         /// <summary>ユーザー編集中(スクラブ / テキスト入力)。この間の <see cref="Value"/> 流し込みは無視される。</summary>
         public bool IsEditing => _editing;
 
-        public NumericBox? ValueBox => _value;
+        public FloatBox? ValueBox => _value;
         public Button? ChoiceButton => _choice;
 
         public event EventHandler<RoutedEventArgs> ValueEditStarted
@@ -144,7 +144,7 @@ namespace ZenEditor.Controls.Tracks
         }
 
         /// <summary>ユーザー操作で値が変わった(スクラブ中は連続、テキスト / トグル / 選択は確定時)。</summary>
-        public event EventHandler<NumericValueChangedEventArgs> ValueChanged
+        public event EventHandler<NumericValueChangedEventArgs<double>> ValueChanged
         {
             add => AddHandler(ValueChangedEvent, value);
             remove => RemoveHandler(ValueChangedEvent, value);
@@ -176,7 +176,7 @@ namespace ZenEditor.Controls.Tracks
             }
             _key = e.NameScope.Find<Button>(PartKey);
             _choice = e.NameScope.Find<Button>(PartChoice);
-            _value = e.NameScope.Find<NumericBox>(PartValue);
+            _value = e.NameScope.Find<FloatBox>(PartValue);
             if (_key != null) { _key.Click += OnKeyClick; }
             if (_choice != null) { _choice.Click += OnChoiceClick; }
             if (_value != null)
@@ -228,7 +228,7 @@ namespace ZenEditor.Controls.Tracks
             double old = Value;
             RaiseEvent(new RoutedEventArgs(ValueEditStartedEvent));
             SetCurrentValue(ValueProperty, value);
-            RaiseEvent(new NumericValueChangedEventArgs(ValueChangedEvent, old, value));
+            RaiseEvent(new NumericValueChangedEventArgs<double>(ValueChangedEvent, old, value));
             RaiseEvent(new RoutedEventArgs(ValueEditEndedEvent));
         }
 
@@ -252,13 +252,13 @@ namespace ZenEditor.Controls.Tracks
             RaiseEvent(new RoutedEventArgs(ValueEditEndedEvent));
         }
 
-        private void OnBoxValueChanged(object? sender, NumericValueChangedEventArgs e)
+        private void OnBoxValueChanged(object? sender, NumericValueChangedEventArgs<double> e)
         {
             if (_syncing) { return; }
             _syncing = true;
             try { SetCurrentValue(ValueProperty, e.NewValue); }
             finally { _syncing = false; }
-            RaiseEvent(new NumericValueChangedEventArgs(ValueChangedEvent, e.OldValue, e.NewValue));
+            RaiseEvent(new NumericValueChangedEventArgs<double>(ValueChangedEvent, e.OldValue, e.NewValue));
         }
 
         private void SyncValue()

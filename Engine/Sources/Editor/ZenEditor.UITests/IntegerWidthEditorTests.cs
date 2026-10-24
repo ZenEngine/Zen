@@ -34,25 +34,25 @@ namespace ZenEditor.UITests
                 selection: new SelectionService(), editors: new PropertyEditorRegistry());
             vm.SetObject(cls, DefaultValues.ForClass(registry, cls));
 
-            NumericBox small = Box(vm, "_small");
+            FloatBox small = Box(vm, "_small");
             Assert.Equal((0.0, 255.0), (small.Minimum, small.Maximum));
             Assert.False(small.HasSliderRange);
 
-            NumericBox signed = Box(vm, "_signed");
+            FloatBox signed = Box(vm, "_signed");
             Assert.Equal((-32768.0, 32767.0), (signed.Minimum, signed.Maximum));
 
-            NumericBox wide = Box(vm, "_wide"); // long 全域 = 範囲を付けない
+            FloatBox wide = Box(vm, "_wide"); // long 全域 = 範囲を付けない
             Assert.Null(wide.Minimum);
             Assert.Null(wide.Maximum);
         }
 
-        private static NumericBox Box(DetailPanelViewModel vm, string name)
+        private static FloatBox Box(DetailPanelViewModel vm, string name)
         {
             foreach (DetailRow row in vm.Rows)
             {
                 if (Find(row, name) is { } hit)
                 {
-                    return Assert.IsType<NumericBox>(hit.Editor);
+                    return Assert.IsType<FloatBox>(hit.Editor);
                 }
             }
             Assert.Fail($"row '{name}' not found");
