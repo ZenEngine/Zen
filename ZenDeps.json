@@ -109,8 +109,8 @@
             "Name": "ZenThirdparty",
             "Entries": {
                 "Windows": {
-                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.3.1/ZenThirdparty-win64.zip",
-                    "SHA512": "C976EBF53629EDBDB94E1E1D6D30871BE19905CE48996B91B241DB29251AA672D2A34D6A22372F86D9FA2BE948BBA7607DA97F682CDA9B07E9C153E86D32BE52",
+                    "Url": "https://github.com/ZenEngine/ZenThirdparty/releases/download/v0.3.2/ZenThirdparty-win64.zip",
+                    "SHA512": "46FF947F5E1C6CD60F874D82D35C72FC6FC8AA7FA2E7A4E07BA071928A6C1544AC013CEC0DC316AC79D9DB1318CB47F4891F709703306D21A27B377E6180076D",
                     "ExtractTo": "Engine/Thirdparty"
                 }
             }

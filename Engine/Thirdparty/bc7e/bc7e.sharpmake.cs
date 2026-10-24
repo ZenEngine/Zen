@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // bc7e(Intel ISPC 製 BC7 エンコーダ)プレビルド。win64 のみ。Debug=/MTd, Release=/MT。
+    // bc7e(Intel ISPC 製 BC7 エンコーダ)プレビルド。win64 のみ。Debug=/MDd, Release=/MD。
     // 公開 API は ISPC 生成ヘッダ bc7e_ispc.h(namespace ispc::bc7e_*)。利用側は <bc7e_ispc.h>。
     // 注意: Engine 既存の bc7enc_rdo(Geldreich 版・別物)とは別ライブラリ。
     [Sharpmake.Export]

@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // GoogleTest + GoogleMock プレビルド(ZenThirdparty で生成)。Debug=/MTd, Release=/MT。
+    // GoogleTest + GoogleMock プレビルド(ZenThirdparty で生成)。Debug=/MDd, Release=/MD。
     // gtest/ と gmock/ の公開ヘッダは include\ 配下に統合済み。利用側は <gtest/gtest.h> / <gmock/gmock.h>。
     // 注意: これは Engine の既存ソース統合(GoogleTest をソースからビルド)を「差し替える」エクスポート。
     [Sharpmake.Export]

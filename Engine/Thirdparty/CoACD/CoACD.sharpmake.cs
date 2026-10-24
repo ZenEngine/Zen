@@ -11,7 +11,7 @@ namespace Zen
     //     非多様体メッシュ(開いた境界・めり込み)を preprocess "auto" がボクセル化して水密に作り直す。
     //   - 依存: openvdb 8.2.0(MPL-2.0)・oneTBB 2022.0.0(Apache-2.0)・spdlog 1.15.3(MIT)・CDT(MPL-2.0)・
     //     zlib 1.2.11・boost 1.81.0(BSL-1.0。公式の配布 zip をハッシュで固定して取得)。
-    //   - lib/win64/<variant>/CoACD.lib … 依存を全部まとめた 1 本(lib.exe /OUT)。debug=/MTd、release=/MT。
+    //   - lib/win64/<variant>/CoACD.lib … 依存を全部まとめた 1 本(lib.exe /OUT)。debug=/MDd、release=/MD。
     //     同じ場所の tbb12(_debug).lib / libboost_*.lib は、ヘッダの #pragma comment(lib) が名前で引くために置いている。
     //
     // 利用側の注意: CoACD は例外を投げる(利用 TU は /EHsc + catch。MeshCookHost 参照)。
