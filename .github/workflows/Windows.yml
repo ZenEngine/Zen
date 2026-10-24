@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+          # clang-tidy(PR の Debug だけ)は base との差分を取るので履歴が要る。ほかは浅い clone のまま。
+          fetch-depth: ${{ (github.event_name == 'pull_request' && matrix.configuration == 'Debug') && '0' || '1' }}
 
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v3
@@ -51,6 +53,7 @@ jobs:
         run: msbuild -t:Build /m /p:Configuration=Debug /p:Platform=x64 ./Engine/ZenTools_Win64.sln
 
       - name : Build
+        id: build
         run: msbuild  -t:Rebuild /m /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 ./Engine/Zen_Win64_DirectX12.sln
 
       - name: Run Tests
@@ -62,38 +65,11 @@ jobs:
           ./Verify.ps1 -SkipRegen -SkipBuild -Config ${{ matrix.configuration }} -AllowGpuSkip
           exit $LASTEXITCODE
 
-      - name: Upload test evidence
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: verify-${{ matrix.configuration }}
-          path: Saved/Verify/
-          if-no-files-found: ignore
-
-  # PR の「変更行だけ」に clang-tidy を掛けるゲート(既存の負債は無視し、新規/変更行のみ厳密に)。
-  # ビルド不要(compile_commands.json から各TUを自前でパースするため、Setup+Generateだけでよい)。
-  clang-tidy:
-    runs-on: windows-2025-vs2026
-    if: github.event_name == 'pull_request'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          fetch-depth: 0
-
-      - name: Add msbuild to PATH
-        uses: microsoft/setup-msbuild@v3
-
-      - name: Run Setup
-        # build ジョブと同じく非公開の ZenThirdparty を取得するのでトークンが要る(無いと Setup で落ちる)。
-        env:
-          GH_TOKEN: ${{ secrets.ZEN_THIRDPARTY_TOKEN }}
-        run: ./Setup.bat
-
-      - name: Generate Project Files
-        run: ./GenerateProjectFiles.bat
-
+      # PR の「変更行だけ」に clang-tidy を掛けるゲート(既存の負債は無視し、新規/変更行のみ厳密に)。
+      # ビルドの後で走らせる: シェーダから生成するヘッダ(Passes/*.g.h)はビルドで作られ、無いと解析が失敗する。
+      # 構成は 1 つで足りるので PR の Debug だけ。テストが落ちても走らせる(ビルドが通っていれば)。
       - name: clang-tidy (changed lines)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'pull_request' && matrix.configuration == 'Debug' }}
         shell: pwsh
         run: |
           # clang-tidy と uv は ZenDependencies(Setup)が ZenDeps.json に従い配置する(バージョン固定)。
@@ -106,7 +82,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: include-cleaner (report-only)
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'pull_request' && matrix.configuration == 'Debug' }}
         shell: pwsh
         run: |
           # 変更ファイルの include 衛生(IWYU相当 = misc-include-cleaner)を report-only で報告する。
@@ -116,6 +92,14 @@ jobs:
           foreach ($tool in @($clangTidy, $uv)) { if (-not (Test-Path $tool)) { Write-Error "$tool が見つかりません(Setup を確認)。"; exit 1 } }
           & $uv run --script Engine/Tools/ClangTidy/clang_tidy_diff.py --base ${{ github.event.pull_request.base.sha }} --clang-tidy "$clangTidy" --build-path Engine/Intermediate --extra-arg=-Qunused-arguments '--checks=-*,misc-include-cleaner' --whole-file --report-only
           exit $LASTEXITCODE
+
+      - name: Upload test evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-${{ matrix.configuration }}
+          path: Saved/Verify/
+          if-no-files-found: ignore
 
   # 規約の機械チェック(差分の追加行だけ。Docs/Design/Presubmit.md)。ビルドも Setup も要らないので軽いランナーで回す。
   presubmit:

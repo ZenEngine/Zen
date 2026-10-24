@@ -6,8 +6,17 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnRenderer/MeshStreamingPolicy.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <algorithm>
 #include <cstring>
+#include <offsetAllocator.hpp>
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+#include <memory>
+#include <string>
+#include <utility>
 
 // メッシュのページストリーミングの GPU 側(Docs/Design/MeshStreaming.md §5〜§7)。
 namespace zen

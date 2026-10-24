@@ -3,10 +3,16 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
+#include <vector>
+#include <utility>
 
 namespace zen
 {

@@ -1,4 +1,11 @@
 #include <ZnUiCore/Widgets/UiStackPanel.h>
+#include <ZnUiCore/Layout/UiLayoutTypes.h>
+#include <ZnUiCore/Geometry/UiGeometry.h>
+#include <ZnCore/Math/Vector2.h>
+#include <ZnUiCore/Widgets/UiWidget.h>
+#include <cstdint>
+#include <cstddef>
+#include <memory>
 
 namespace zen::ui
 {

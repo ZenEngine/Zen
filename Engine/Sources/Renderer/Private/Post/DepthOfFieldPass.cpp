@@ -9,9 +9,11 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
 #include <algorithm>
-#include <cmath>
+#include <cstdint>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
+#include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <Passes/DepthOfField.CsDofSetup.g.h>
 
 namespace zen

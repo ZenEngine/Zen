@@ -2,8 +2,8 @@
 #include <ZnCore/Logging/Log.h>
 
 #include <ZnCore/DateTime.h>
-#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Containers/MpscQueue.h>
+#include <ZnCore/Strings/Format.h>
 
 #include <algorithm>
 #include <array>
@@ -17,6 +17,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include <cstdint>
 
 namespace zen
 {

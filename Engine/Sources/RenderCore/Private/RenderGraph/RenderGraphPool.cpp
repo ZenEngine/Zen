@@ -2,7 +2,11 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/NarrowCast.h>
+#include <ZnCore/Strings/String.h>
 #include <algorithm>
+#include <offsetAllocator.hpp>
+#include <cstdint>
+#include <memory>
 
 namespace zen
 {

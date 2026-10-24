@@ -5,9 +5,18 @@
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnCore/Math/Color.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnRenderCore/DebugDrawCategory.h>
+#include <ZnEngine/Spline/SplineCurve.h>
+#include <ZnEngine/Spline/SplinePoint.h>
+#include <ZnRenderCore/TransformGizmo.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 
 #include <cmath>
 #include <memory>
+#include <cstdint>
 
 // SplineComponent のビューポート編集(Docs/Design/Spline.md §5)。枠組みの上の 1 型ぶんの実装 = プラグインが書くものと同じ形。
 namespace zen

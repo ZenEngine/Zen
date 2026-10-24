@@ -68,7 +68,7 @@ namespace zen
 		ZNENGINE_API bool LoadProduct(ResourceLoadContext& ctx) override;
 
 		/** cooked データへの view(未ロード/復号失敗は null)。GPU 化は renderer 側 RenderMeshSystem(ブリッジ経由)が行う。 */
-		ZNENGINE_API [[nodiscard]] const RenderMeshView* MeshData() const noexcept;
+		[[nodiscard]] ZNENGINE_API const RenderMeshView* MeshData() const noexcept;
 
 		/**
 		* ページ化メッシュのページ本体(CAS blob。Docs/Design/MeshStreaming.md §4.7)。ロード時に開いてピンする(この世代の

@@ -19,6 +19,7 @@
 #include <Passes/ViewAxes.PsViewAxes.g.h>
 
 #include <ZnRenderCore/ViewAxesWidget.h> // 2D 配置とホバーの単一の真実(ヒットテストと共有)
+#include <ZnCore/Math/Vector4.h>
 
 namespace zen
 {

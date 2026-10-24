@@ -17,9 +17,18 @@
 
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/ResourceId.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnEngine/Assets/ResourceLoadRequest.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace zen
 {

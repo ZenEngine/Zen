@@ -2,8 +2,8 @@
 
 #include "MemoryBackend.h"
 #include <ZnCore/Windows/WindowsMisc.h>
+#include <ZnCore/BuildConfig.h>
 
-#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +13,9 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <cstdint>
+#include <cstddef>
+#include <source_location>
 
 #if ZEN_MEMORY_TRACKING
 	#include <mutex>

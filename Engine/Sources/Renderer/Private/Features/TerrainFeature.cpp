@@ -8,7 +8,6 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRhi/Rhi.h>
-#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -17,6 +16,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
+#include <cstddef>
+#include <memory>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderer/TerrainCut.h>
+#include <ZnRenderer/TerrainGenerationRef.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/TerrainSurfaceComposeRef.h>
+#include <utility>
+#include <vector>
 
 #include <Passes/TerrainVertexGen.CsTerrainVertexGen.g.h>
 #include <Passes/TerrainSurfaceCompose.CsTerrainSurfaceCompose.g.h>

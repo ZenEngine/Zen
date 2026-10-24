@@ -10,6 +10,10 @@
 #include <Passes/MeshletShadowRaster.MsMeshletShadowRaster.g.h>
 #include <Passes/MeshletShadowBin.CsShadowBinPrepare.g.h>
 #include <Passes/MeshletShadowSwRaster.CsShadowSwRaster.g.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstdint>
 
 namespace zen
 {
