@@ -28,7 +28,7 @@ namespace zen
 				&& a.memory == b.memory;
 		}
 
-		[[nodiscard]] constexpr uint64_t AlignUp(uint64_t value, uint64_t alignment)
+		[[nodiscard]] constexpr uint64_t RenderGraphPoolAlignUp(uint64_t value, uint64_t alignment)
 		{
 			return (value + alignment - 1) & ~(alignment - 1);
 		}
@@ -63,7 +63,7 @@ namespace zen
 		const rhi::MemoryRequirements requirements{ _device.GetTextureMemoryRequirements(desc) };
 
 		// ページ単位で割り当てる。64KB超のアライメント(MSAA等)は余分に確保してオフセットを揃える。
-		uint64_t numPages{ AlignUp(requirements.sizeInBytes, PageSizeInBytes) / PageSizeInBytes };
+		uint64_t numPages{ RenderGraphPoolAlignUp(requirements.sizeInBytes, PageSizeInBytes) / PageSizeInBytes };
 		if (requirements.alignment > PageSizeInBytes)
 		{
 			numPages += requirements.alignment / PageSizeInBytes;
@@ -115,7 +115,7 @@ namespace zen
 		heap.usedThisFrame = true;
 		heap.usedPages += NarrowCast<uint32_t>(numPages);
 		heap.peakPagesThisFrame = (std::max)(heap.peakPagesThisFrame, heap.usedPages);
-		const uint64_t offsetInBytes{ AlignUp(static_cast<uint64_t>(allocation.offset) * PageSizeInBytes, requirements.alignment) };
+		const uint64_t offsetInBytes{ RenderGraphPoolAlignUp(static_cast<uint64_t>(allocation.offset) * PageSizeInBytes, requirements.alignment) };
 
 		// 診断用にこの取得を記録する(論理リソース単位。見出しのキャッシュとは別)。
 		{

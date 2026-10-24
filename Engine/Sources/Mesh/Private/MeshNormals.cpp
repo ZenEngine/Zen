@@ -22,20 +22,20 @@ namespace zen
             return static_cast<uint32_t>(value);
         }
 
-        struct EdgeKey final
+        struct MeshNormalsEdgeKey final
         {
             uint32_t point0{};
             uint32_t point1{};
 
-            [[nodiscard]] bool operator==(const EdgeKey& other) const noexcept
+            [[nodiscard]] bool operator==(const MeshNormalsEdgeKey& other) const noexcept
             {
                 return point0 == other.point0 && point1 == other.point1;
             }
         };
 
-        struct EdgeKeyHash final
+        struct MeshNormalsEdgeKeyHash final
         {
-            [[nodiscard]] size_t operator()(const EdgeKey& key) const noexcept
+            [[nodiscard]] size_t operator()(const MeshNormalsEdgeKey& key) const noexcept
             {
                 uint64_t packed = (static_cast<uint64_t>(key.point0) << 32) | key.point1;
                 packed ^= packed >> 33;
@@ -45,14 +45,14 @@ namespace zen
             }
         };
 
-        [[nodiscard]] EdgeKey MakeEdgeKey(MeshPointId point0, MeshPointId point1) noexcept
+        [[nodiscard]] MeshNormalsEdgeKey MeshNormalsMakeEdgeKey(MeshPointId point0, MeshPointId point1) noexcept
         {
             uint32_t a = point0.GetValue();
             uint32_t b = point1.GetValue();
             if (b < a)
                 std::swap(a, b);
 
-            return EdgeKey{ a, b };
+            return MeshNormalsEdgeKey{ a, b };
         }
 
         [[nodiscard]] Vector3f NormalizeOrFallback(const Vector3f& value, const Vector3f& fallback) noexcept
@@ -63,7 +63,7 @@ namespace zen
             return value.NormalizedUnsafe();
         }
 
-        [[nodiscard]] Vector3f ComputePolygonNormal(const MeshPolygon& polygon, const std::vector<MeshPointId>& faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
+        [[nodiscard]] Vector3f MeshNormalsComputePolygonNormal(const MeshPolygon& polygon, const std::vector<MeshPointId>& faceVertexPoints, const std::vector<Vector3f>& positions) noexcept
         {
             Vector3f normal{ 0.0f, 0.0f, 0.0f };
             const uint32_t first = polygon.firstFaceVertex.GetValue();
@@ -141,7 +141,7 @@ namespace zen
             uint32_t localFaceVertexIndex,
             uint32_t edgeOffset,
             const std::vector<MeshPointId>& faceVertexPoints,
-            const std::unordered_map<EdgeKey, uint32_t, EdgeKeyHash>& edgeLookup,
+            const std::unordered_map<MeshNormalsEdgeKey, uint32_t, MeshNormalsEdgeKeyHash>& edgeLookup,
             std::vector<uint32_t>& outEdges)
         {
             const uint32_t count = polygon.faceVertexCount;
@@ -150,7 +150,7 @@ namespace zen
                 ? (localFaceVertexIndex + count - 1) % count
                 : (localFaceVertexIndex + 1) % count;
 
-            const EdgeKey edgeKey = MakeEdgeKey(faceVertexPoints[first + localFaceVertexIndex], faceVertexPoints[first + otherLocalIndex]);
+            const MeshNormalsEdgeKey edgeKey = MeshNormalsMakeEdgeKey(faceVertexPoints[first + localFaceVertexIndex], faceVertexPoints[first + otherLocalIndex]);
             const auto found = edgeLookup.find(edgeKey);
             if (found != edgeLookup.end())
                 outEdges.push_back(found->second);
@@ -164,7 +164,7 @@ namespace zen
             const std::vector<MeshPolygon>& polygons,
             const std::vector<MeshPointId>& faceVertexPoints,
             const std::vector<Vector3f>& polygonNormals,
-            const std::unordered_map<EdgeKey, uint32_t, EdgeKeyHash>& edgeLookup,
+            const std::unordered_map<MeshNormalsEdgeKey, uint32_t, MeshNormalsEdgeKeyHash>& edgeLookup,
             const std::vector<MeshEdgeConnectivity>& edgeConnectivity,
             const std::vector<MeshPolygonId>& polygonRefsByEdge,
             std::vector<uint32_t>& stack,
@@ -210,7 +210,7 @@ namespace zen
         polygonNormals.reserve(_polygons.size());
 
         for (const MeshPolygon& polygon : _polygons)
-            polygonNormals.push_back(ComputePolygonNormal(polygon, _faceVertexPoints, _pointPositions));
+            polygonNormals.push_back(MeshNormalsComputePolygonNormal(polygon, _faceVertexPoints, _pointPositions));
 
         return polygonNormals;
     }
@@ -222,10 +222,10 @@ namespace zen
         const std::vector<Vector3f> polygonNormals = ComputePolygonNormals();
         const float cosCrease = std::cos(options.creaseAngleThresholdRadians);
 
-        std::unordered_map<EdgeKey, uint32_t, EdgeKeyHash> edgeLookup{};
+        std::unordered_map<MeshNormalsEdgeKey, uint32_t, MeshNormalsEdgeKeyHash> edgeLookup{};
         edgeLookup.reserve(_edges.size());
         for (uint32_t edgeIndex = 0; edgeIndex < static_cast<uint32_t>(_edges.size()); ++edgeIndex)
-            edgeLookup.emplace(MakeEdgeKey(_edges[edgeIndex].point0, _edges[edgeIndex].point1), edgeIndex);
+            edgeLookup.emplace(MeshNormalsMakeEdgeKey(_edges[edgeIndex].point0, _edges[edgeIndex].point1), edgeIndex);
 
         std::vector<uint32_t> visitedPolygonStamps(_polygons.size(), 0);
         std::vector<uint32_t> stack{};

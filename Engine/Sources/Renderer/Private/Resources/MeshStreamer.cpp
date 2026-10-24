@@ -34,7 +34,7 @@ namespace zen
 		constexpr uint32_t kFeedbackHeaderBytes{ 16 };                // [0] = 件数
 		constexpr uint32_t kMaxReadbackSlots{ 16 };
 
-		[[nodiscard]] constexpr uint64_t AlignUp(const uint64_t value, const uint64_t alignment) noexcept
+		[[nodiscard]] constexpr uint64_t MeshStreamerAlignUp(const uint64_t value, const uint64_t alignment) noexcept
 		{
 			return (value + alignment - 1) / alignment * alignment;
 		}
@@ -76,8 +76,8 @@ namespace zen
 		: _device{ device }
 		, _config{ config }
 	{
-		const uint64_t rootBytes{ AlignUp((std::max)(config.rootPoolBytes, uint64_t{ kSlotBytes }), kSlotBytes) };
-		uint64_t pageBytes{ AlignUp(config.pagePoolBytes, kSlotBytes) };
+		const uint64_t rootBytes{ MeshStreamerAlignUp((std::max)(config.rootPoolBytes, uint64_t{ kSlotBytes }), kSlotBytes) };
+		uint64_t pageBytes{ MeshStreamerAlignUp(config.pagePoolBytes, kSlotBytes) };
 		if (rootBytes + pageBytes > kRawViewLimitBytes)
 		{
 			ZEN_LOG(LogMeshStreaming, Warning,
@@ -177,7 +177,7 @@ namespace zen
 		{
 			return;
 		}
-		const uint64_t srcOffset{ AlignUp(_staged.size(), 16) };
+		const uint64_t srcOffset{ MeshStreamerAlignUp(_staged.size(), 16) };
 		_staged.resize(static_cast<size_t>(srcOffset + size));
 		std::memcpy(_staged.data() + srcOffset, data, static_cast<size_t>(size));
 		_copies.push_back(CopyOp{ target, dstOffset, srcOffset, size });
@@ -223,12 +223,12 @@ namespace zen
 		}
 		const uint32_t pageCount{ static_cast<uint32_t>(streaming.pages.size()) };
 		// 階層カリングの木(MeshletHierarchyCull.md §2.1)は根ブロックの直後(16 B 境界)に同じ割り当てで置く(常駐・解放が根と同じ)。
-		const uint64_t rootSpan{ AlignUp(streaming.rootBlock.size(), 16) };
+		const uint64_t rootSpan{ MeshStreamerAlignUp(streaming.rootBlock.size(), 16) };
 		const uint64_t hierarchyBytes{ view.meshletHierarchy.size() * sizeof(uint32_t) };
 		const uint64_t rootBytes{ rootSpan + hierarchyBytes };
 		const uint64_t poolBytes{ _device.GetBufferDesc(_pool).sizeInBytes };
 
-		const OffsetAllocator::Allocation rootAllocation{ _rootAllocator->allocate(static_cast<uint32_t>(AlignUp(rootBytes, 16) / 16u)) };
+		const OffsetAllocator::Allocation rootAllocation{ _rootAllocator->allocate(static_cast<uint32_t>(MeshStreamerAlignUp(rootBytes, 16) / 16u)) };
 		if (rootAllocation.offset == OffsetAllocator::Allocation::NO_SPACE)
 		{
 			return fail("根の領域が足りない(r.MeshStreaming.RootPoolMB)");
@@ -727,7 +727,7 @@ namespace zen
 		if (!_copies.empty())
 		{
 			// ステージング: GPU が読み終えたバッファを使い回す(提出したデバイスのフレームで判定)。
-			const uint64_t stagedBytes{ AlignUp(_staged.size(), 256) };
+			const uint64_t stagedBytes{ MeshStreamerAlignUp(_staged.size(), 256) };
 			const uint64_t now{ _device.FrameCount() };
 			uint32_t slot{ 0xFFFFFFFFu };
 			for (uint32_t i = 0; i < _stagingRing.size(); ++i)
@@ -841,7 +841,7 @@ namespace zen
 		const auto makeList{ [&](const char8_t* name, const uint32_t capacity)
 		{
 			rhi::BufferDesc desc{};
-			desc.sizeInBytes = AlignUp(kFeedbackHeaderBytes + uint64_t{ capacity } * kFeedbackRecordBytes, 16);
+			desc.sizeInBytes = MeshStreamerAlignUp(kFeedbackHeaderBytes + uint64_t{ capacity } * kFeedbackRecordBytes, 16);
 			desc.usage = rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource
 				| rhi::BufferUsage::CopySrc | rhi::BufferUsage::CopyDst;
 			desc.memory = rhi::MemoryAccess::GpuOnly;

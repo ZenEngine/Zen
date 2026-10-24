@@ -40,7 +40,7 @@ namespace zen
 		constexpr uint32_t kMinPoints{ 2 }; // Delete で下回らせない点の数
 
 		const LinearColor kPointColor{ 1.0f, 1.0f, 1.0f, 1.0f };
-		const LinearColor kSelectedColor{ 1.0f, 0.8f, 0.1f, 1.0f };
+		const LinearColor kSplineEditVisualizerSelectedColor{ 1.0f, 0.8f, 0.1f, 1.0f };
 		const LinearColor kTangentColor{ 0.35f, 0.75f, 1.0f, 1.0f };
 
 		// Hermite の接線 ↔ ベジエの制御点(= ハンドルの先端)の距離の比。
@@ -106,7 +106,7 @@ namespace zen
 					const bool isSelectedPoint{ hasSelection && i == _point };
 					const Vector3f position{ ToWorldPoint(world, curve.PointPosition(i)) };
 					drawBox(position, isSelectedPoint ? kSelectedPointHalfPx : kPointHalfPx,
-						isSelectedPoint && _kind == ProxyKind::Point ? kSelectedColor : kPointColor);
+						isSelectedPoint && _kind == ProxyKind::Point ? kSplineEditVisualizerSelectedColor : kPointColor);
 					context.AddPointProxy(position, kHandlePickPx, MakeProxyId(ProxyKind::Point, i));
 					if (!isSelectedPoint)
 					{
@@ -116,7 +116,7 @@ namespace zen
 					for (const ProxyKind kind : { ProxyKind::ArriveTangent, ProxyKind::LeaveTangent })
 					{
 						const Vector3f tip{ HandleWorldPosition(curve, world, i, kind) };
-						const LinearColor color{ _kind == kind ? kSelectedColor : kTangentColor };
+						const LinearColor color{ _kind == kind ? kSplineEditVisualizerSelectedColor : kTangentColor };
 						DebugDraw::Line(position, tip, color, 0.0f, /*depthTest*/ false);
 						drawBox(tip, kTangentHalfPx, color);
 						context.AddPointProxy(tip, kHandlePickPx, MakeProxyId(kind, i));

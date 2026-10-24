@@ -16,7 +16,7 @@ namespace zen::ui
 			return direction == UiStackDirection::Vertical ? StackAxes{ 1, 0 } : StackAxes{ 0, 1 };
 		}
 
-		float MarginAlong(const UiMargin& margin, const int32_t axis) noexcept
+		float UiStackPanelMarginAlong(const UiMargin& margin, const int32_t axis) noexcept
 		{
 			return axis == 0 ? margin.Horizontal() : margin.Vertical();
 		}
@@ -67,12 +67,12 @@ namespace zen::ui
 			const bool crossBounded{ axes.cross == 0 ? constraints.HasBoundedWidth() : constraints.HasBoundedHeight() };
 			if (crossBounded)
 			{
-				childMax[axes.cross] = constraints.max[axes.cross] - MarginAlong(margin, axes.cross);
+				childMax[axes.cross] = constraints.max[axes.cross] - UiStackPanelMarginAlong(margin, axes.cross);
 			}
 			const Vector2f childSize{ child->Measure(UiConstraints{ Vector2f{}, childMax }) };
 
-			mainTotal += childSize[axes.main] + MarginAlong(margin, axes.main);
-			const float cross{ childSize[axes.cross] + MarginAlong(margin, axes.cross) };
+			mainTotal += childSize[axes.main] + UiStackPanelMarginAlong(margin, axes.main);
+			const float cross{ childSize[axes.cross] + UiStackPanelMarginAlong(margin, axes.cross) };
 			crossMax = crossMax > cross ? crossMax : cross;
 		}
 		if (presentCount > 1)
@@ -102,7 +102,7 @@ namespace zen::ui
 			}
 			++presentCount;
 			const UiLayoutParams& params{ child->GetLayoutParams() };
-			contentMain += child->GetDesiredSize()[axes.main] + MarginAlong(params.margin, axes.main);
+			contentMain += child->GetDesiredSize()[axes.main] + UiStackPanelMarginAlong(params.margin, axes.main);
 			totalGrow += params.flexGrow;
 		}
 		if (presentCount > 1)
@@ -129,7 +129,7 @@ namespace zen::ui
 				mainSize += leftover * (params.flexGrow / totalGrow);
 			}
 
-			const float crossSpace{ finalRect.size[axes.cross] - MarginAlong(margin, axes.cross) };
+			const float crossSpace{ finalRect.size[axes.cross] - UiStackPanelMarginAlong(margin, axes.cross) };
 			float crossSize{ desired[axes.cross] };
 			float crossOffset{ MarginStart(margin, axes.cross) };
 			switch (params.crossAlignment)
@@ -154,7 +154,7 @@ namespace zen::ui
 			childRect.size[axes.cross] = crossSize;
 			child->Arrange(childRect);
 
-			cursor += mainSize + MarginAlong(margin, axes.main) + _spacing;
+			cursor += mainSize + UiStackPanelMarginAlong(margin, axes.main) + _spacing;
 		}
 	}
 }

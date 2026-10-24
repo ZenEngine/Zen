@@ -34,13 +34,13 @@ namespace zen
 		};
 		static_assert(sizeof(ViewAxesGpuVertex) == 24, "ViewAxesGpuVertex は ViewAxes.slang の 24B レイアウトと一致");
 
-		struct Rgba final
+		struct ViewAxesPassRgba final
 		{
 			float r, g, b, a;
 		};
 
 		// 軸配色(GizmoPass と同じパレット。表示値=sRGB 直書き)。
-		constexpr Rgba kAxisColors[3]{
+		constexpr ViewAxesPassRgba kViewAxesPassAxisColors[3]{
 			{ 0.95f, 0.23f, 0.29f, 1.0f }, // X
 			{ 0.55f, 0.84f, 0.11f, 1.0f }, // Y
 			{ 0.19f, 0.55f, 0.94f, 1.0f }, // Z
@@ -59,7 +59,7 @@ namespace zen
 			}
 
 			/** 塗り円(三角ファン)。 */
-			void Disc(float cx, float cy, float radius, const Rgba& color)
+			void Disc(float cx, float cy, float radius, const ViewAxesPassRgba& color)
 			{
 				for (uint32_t i{ 0 }; i < kCircleSegments; ++i)
 				{
@@ -72,7 +72,7 @@ namespace zen
 			}
 
 			/** 太さ付き線分(クアッド)。 */
-			void Line(float x0, float y0, float x1, float y1, float width, const Rgba& color)
+			void Line(float x0, float y0, float x1, float y1, float width, const ViewAxesPassRgba& color)
 			{
 				const float dx{ x1 - x0 };
 				const float dy{ y1 - y0 };
@@ -96,7 +96,7 @@ namespace zen
 			* 軸の文字(0=X / 1=Y / 2=Z)をストローク線分で描く。cx/cy = 文字中心。
 			* 座標はスクリーン系(y 下向き)の相対 px。フォントを持たないパスなので線で組む。
 			*/
-			void AxisLetter(uint32_t direction, float cx, float cy, const Rgba& color)
+			void AxisLetter(uint32_t direction, float cx, float cy, const ViewAxesPassRgba& color)
 			{
 				constexpr float w{ 2.6f };  // 半幅
 				constexpr float h{ 3.6f };  // 半高
@@ -121,7 +121,7 @@ namespace zen
 			}
 
 		private:
-			void Push(float px, float py, const Rgba& color)
+			void Push(float px, float py, const ViewAxesPassRgba& color)
 			{
 				ViewAxesGpuVertex v{};
 				v.position[0] = px * _invWidth * 2.0f - 1.0f;
@@ -208,7 +208,7 @@ namespace zen
 		if (hover != kViewAxesHitNone)
 		{
 			tess.Disc(centerX, centerY, kViewAxesOuterRadiusPx + kViewAxesCircleRadiusPx,
-				Rgba{ 1.0f, 1.0f, 1.0f, 0.08f });
+				ViewAxesPassRgba{ 1.0f, 1.0f, 1.0f, 0.08f });
 		}
 
 		// @thirdparty Begin - Godot
@@ -227,7 +227,7 @@ namespace zen
 
 			// 奥行き減光: 手前 = 不透明、奥 = 半透明(z ∈ [-1,1] → α ∈ [0.5,1.0])。ホバー中は常に不透明。
 			const float alpha{ hovered ? 1.0f : ((axis.zToViewer + 1.0f) * 0.5f) * 0.5f + 0.5f };
-			Rgba color{ kAxisColors[direction] };
+			ViewAxesPassRgba color{ kViewAxesPassAxisColors[direction] };
 			color.a = alpha;
 
 			if (positive)
@@ -235,12 +235,12 @@ namespace zen
 				// 正軸: 中心からの軸線 + 塗り円 + 軸の文字。
 				tess.Line(centerX, centerY, axis.x, axis.y, kViewAxesLineWidthPx, color);
 				tess.Disc(axis.x, axis.y, circleRadius, color);
-				tess.AxisLetter(direction, axis.x, axis.y, Rgba{ 0.0f, 0.0f, 0.0f, alpha });
+				tess.AxisLetter(direction, axis.x, axis.y, ViewAxesPassRgba{ 0.0f, 0.0f, 0.0f, alpha });
 			}
 			else
 			{
 				// 負軸: 輪郭リング(外周=軸色、内側=暗色)で「向こう側」を示す。ホバー中は塗りで強調。
-				Rgba inner{ color.r * 0.6f, color.g * 0.6f, color.b * 0.6f, alpha };
+				ViewAxesPassRgba inner{ color.r * 0.6f, color.g * 0.6f, color.b * 0.6f, alpha };
 				tess.Disc(axis.x, axis.y, circleRadius, color);
 				if (!hovered)
 				{
