@@ -97,8 +97,14 @@ namespace ZenEditor.Controls
         /// <summary><paramref name="basis"/> から <paramref name="direction"/> 方向へ、ステップ × <paramref name="multiplier"/> だけ動かした値。</summary>
         protected abstract T StepFrom(T basis, int direction, double multiplier);
 
-        /// <summary>値をスライダの割合の計算のために double にする(表示用。丸めてよい)。</summary>
+        /// <summary>値の大きさを double にする(スクラブの √ スケールの基準。丸めてよい)。</summary>
         protected static double ToDouble(T value) => double.CreateTruncating(value);
+
+        /// <summary>
+        /// <paramref name="from"/> から <paramref name="to"/> までの差(to − from)を double で。スライダの割合と感度に使う。
+        /// 両端を別々に double にすると、大きな整数で狭い範囲が 0 になる(2^53 を超える隣り合う整数など)ので、整数の型は差を正確に求めてから変換する。
+        /// </summary>
+        protected virtual double Distance(T from, T to) => ToDouble(to) - ToDouble(from);
 
         /// <summary>hard range(<see cref="Minimum"/>/<see cref="Maximum"/>)に収める。派生が確定値をさらに整える場合は上書きする。</summary>
         protected virtual T Clamp(T value)
@@ -167,8 +173,8 @@ namespace ZenEditor.Controls
                 fraction = 0.0;
                 return false;
             }
-            double lo = ToDouble(min);
-            fraction = Math.Clamp((ToDouble(Value) - lo) / (ToDouble(max) - lo), 0.0, 1.0);
+            double span = Distance(min, max);
+            fraction = span > 0.0 ? Math.Clamp(Distance(min, Value) / span, 0.0, 1.0) : 0.0;
             return true;
         }
 
@@ -180,7 +186,7 @@ namespace ZenEditor.Controls
             if (HasSliderRange && TryGetSliderRange(out T min, out T max))
             {
                 // スライダ表示中: 箱の幅 = 範囲全体(√スケール無し)。UE の SSpinBox と同じ写像。
-                sensitivity = (ToDouble(max) - ToDouble(min)) / Math.Max(1.0, trackWidth);
+                sensitivity = Distance(min, max) / Math.Max(1.0, trackWidth);
             }
             else
             {
@@ -189,10 +195,12 @@ namespace ZenEditor.Controls
             Commit(ClampSoft(Offset(_scrubStartValue, accumulatedDip * sensitivity, modifiers)));
         }
 
-        protected sealed override void CommitStep(string? editingText, int direction, double multiplier, KeyModifiers modifiers)
+        protected sealed override void CommitStep(string? editingText, int direction, double multiplier, Action raiseEditStarted)
         {
             T basis = editingText != null && TryParse(editingText, out T typed) ? typed : Value;
-            Commit(StepFrom(basis, direction, multiplier));
+            T target = StepFrom(basis, direction, multiplier);
+            raiseEditStarted();
+            Commit(target);
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

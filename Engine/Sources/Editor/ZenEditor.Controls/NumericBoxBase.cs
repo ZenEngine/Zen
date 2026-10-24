@@ -224,8 +224,9 @@ namespace ZenEditor.Controls
                 return;
             }
             bool wasEditing = _editing;
-            RaiseEvent(new RoutedEventArgs(EditStartedEvent));
-            CommitStep(wasEditing ? Text : null, direction, ModifierMultiplier(modifiers), modifiers);
+            // 動かした先の値は、開始の通知より前の状態から決める(通知のハンドラが Step などを変えても、この押下には効かない)。
+            CommitStep(wasEditing ? Text : null, direction, ModifierMultiplier(modifiers),
+                () => RaiseEvent(new RoutedEventArgs(EditStartedEvent)));
             if (wasEditing)
             {
                 SyncText(FormatValue()); // 編集中の文字列も追従させる(確定済みなので :invalid は消える)
@@ -260,9 +261,9 @@ namespace ZenEditor.Controls
 
         /// <summary>
         /// 1 ステップぶん値を動かして確定する。<paramref name="editingText"/> は編集中ならその文字列(読めればそれを起点にする)。
-        /// <paramref name="multiplier"/> は修飾キーの倍率。
+        /// <paramref name="multiplier"/> は修飾キーの倍率。動かした先の値を決めてから <paramref name="raiseEditStarted"/> を呼び、その後で確定する。
         /// </summary>
-        protected abstract void CommitStep(string? editingText, int direction, double multiplier, KeyModifiers modifiers);
+        protected abstract void CommitStep(string? editingText, int direction, double multiplier, Action raiseEditStarted);
 
         /// <summary>値・書式が変わったときに、編集中でなければ表示を値から作り直し、スライダを更新する(型ごとの側から呼ぶ)。</summary>
         protected void OnValueOrFormatChanged()

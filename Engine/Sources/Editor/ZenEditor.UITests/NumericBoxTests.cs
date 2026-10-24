@@ -57,6 +57,20 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void StepBy_TargetIsDecidedBeforeEditStarted()
+        {
+            // EditStarted のハンドラが Step を変えても、その押下の行き先は押した時点の Step で決まる。
+            (_, FloatBox box) = Mount(new FloatBox { Value = 10, Step = 1 });
+            var changes = new List<(double Old, double New)>();
+            box.ValueChanged += (_, e) => changes.Add((e.OldValue, e.NewValue));
+            box.EditStarted += (_, _) => box.Step = 10;
+
+            box.StepBy(+1);
+            Assert.Equal(11, box.Value);
+            Assert.Equal((10, 11), changes.Single());
+        }
+
+        [AvaloniaFact]
         public void StepBy_ClampsToMinMax_AndRoundsInteger()
         {
             (_, FloatBox box) = Mount(new FloatBox { Value = 9, Step = 5, Minimum = 0, Maximum = 10 });
