@@ -6,21 +6,16 @@ namespace Zen
     // CoACD(近似凸分解・MIT)プレビルト静的ライブラリ。StaticMesh の simple コリジョン
     // (凸包群)生成に使う。**エディタ側ツール(Zen-MeshCookHost)専用** — ランタイムはリンクしない。
     //
-    // ビルド構成(再ビルド時はこの条件を再現すること):
-    //   - ソース: github.com/SarahWeiii/CoACD @ main(2026-07 取得)+ 3rd/cdt submodule
-    //   - **WITH_3RD_PARTY_LIBS=1(上流 CMake 既定)= openvdb 前処理入り**。非多様体メッシュ
-    //     (開いた境界/めり込み=ゲームメッシュの通常形)を preprocess "auto" がボクセル化→水密再構築する。
-    //   - lib は依存を全部マージ済みの 1 本(lib.exe /OUT):
-    //       coacd + libopenvdb(v8.2.0) + tbb12(oneTBB v2022.0 静的) + spdlog(v1.15.3 へ差し替え=
-    //       上流ピンの旧 fmt が最新 MSVC の Debug で stdext 死するため) + boost_iostreams/random(1.81) + zlibstatic
-    //   - CMake: -DCMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>"(/MT・/MTd)
-    //     -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-    //     -DFETCHCONTENT_SOURCE_DIR_SPDLOG=<spdlog v1.15.3 checkout>、VS2026 x64。
-    //     (この環境では git に http.sslBackend=schannel、cmake DL に CMAKE_TLS_VERIFY=0 が必要だった)
+    // ZenThirdparty の CMake フロー(Tools/BuildThirdparty.ps1 の CoACD)でソースからビルドする:
+    //   - CoACD 1.0.9 + 3rd/cdt(Packages/CoACD)。WITH_3RD_PARTY_LIBS=ON(上流の既定)= openvdb 前処理入り。
+    //     非多様体メッシュ(開いた境界・めり込み)を preprocess "auto" がボクセル化して水密に作り直す。
+    //   - 依存: openvdb 8.2.0(MPL-2.0)・oneTBB 2022.0.0(Apache-2.0)・spdlog 1.15.3(MIT)・CDT(MPL-2.0)・
+    //     zlib 1.2.11・boost 1.81.0(BSL-1.0。公式の配布 zip をハッシュで固定して取得)。
+    //   - lib/win64/<variant>/CoACD.lib … 依存を全部まとめた 1 本(lib.exe /OUT)。debug=/MTd、release=/MT。
+    //     同じ場所の tbb12(_debug).lib / libboost_*.lib は、ヘッダの #pragma comment(lib) が名前で引くために置いている。
     //
     // 利用側の注意: CoACD は例外を投げる(利用 TU は /EHsc + catch。MeshCookHost 参照)。
-    // lib が巨大(300MB 級)なのは openvdb/TBB 同梱のため — エディタツール(Zen-MeshCookHost)専用で
-    // ランタイムには一切リンクしないこと。
+    // lib が巨大(300MB 級)なのは openvdb / TBB 同梱のため — ランタイムには一切リンクしないこと。
     [Sharpmake.Export]
     public class CoAcdProject : CommonProject
     {

@@ -86,6 +86,8 @@ Engine/Thirdparty/mimalloc/*
 !Engine/Thirdparty/mimalloc/mimalloc.sharpmake.cs
 Engine/Thirdparty/acl/*
 !Engine/Thirdparty/acl/acl.sharpmake.cs
+Engine/Thirdparty/CoACD/*
+!Engine/Thirdparty/CoACD/CoACD.sharpmake.cs
 
 
 # material cook temp slang (MaterialPixelShaderCompiler writes into Shaders/Private; leftovers from aborted runs)
