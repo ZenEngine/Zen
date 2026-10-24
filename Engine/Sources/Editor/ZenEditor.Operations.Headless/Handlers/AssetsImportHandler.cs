@@ -1,6 +1,7 @@
 using System.IO;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 
@@ -9,11 +10,35 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// <summary>
     /// <c>assets.import</c> の headless 実装(<see cref="IAssetImportService.ImportIntoAsync"/> の薄い皮。設定は台帳の前回値 or インポータ既定)。
     /// <c>--replace</c> で同じ名前のアセットがあれば <see cref="IAssetImportService.ReplaceInPlace"/>(同じ AssetId のまま差し替え)。
+    /// 取り込みの警告(テクスチャが見つからない・運べなかったもの)は <see cref="ILogService"/> にしか出ないので、この取り込みの
+    /// 非同期の流れで出たものだけを応答の診断へ写す(<see cref="LogCapture"/>。同時に動く別の処理のログは混ぜない)。
     /// </summary>
-    internal sealed class AssetsImportHandler(IAssetImportService import, IContentMount mount)
+    internal sealed class AssetsImportHandler(IAssetImportService import, IContentMount mount, ILogService? log = null)
         : IOperationHandler<AssetsImportRequest, AssetsImportResponse>
     {
         public async Task<AssetsImportResponse> HandleAsync(AssetsImportRequest request, OperationContext context)
+        {
+            if (log == null)
+            {
+                return await ImportAsync(request);
+            }
+            using (LogCapture.Begin(log, entry =>
+            {
+                if (entry.Level >= LogLevel.Error)
+                {
+                    context.Error(entry.Message);
+                }
+                else if (entry.Level == LogLevel.Warning)
+                {
+                    context.Warning(entry.Message);
+                }
+            }))
+            {
+                return await ImportAsync(request);
+            }
+        }
+
+        private async Task<AssetsImportResponse> ImportAsync(AssetsImportRequest request)
         {
             if (!File.Exists(request.File))
             {

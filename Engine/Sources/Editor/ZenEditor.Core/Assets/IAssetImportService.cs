@@ -142,6 +142,8 @@ namespace ZenEditor.Core.Assets
         private readonly IImportLedger? _ledger;
         // Skeleton/AnimClip の最終アセット組み立て役(authoring artifact → C# source。Mesh モジュール提供。無ければ採用しない)。
         private readonly ISceneAnimationComposer? _animationComposer;
+        // 合成で運べなかったものを出す先(ImportIntoAsync は合成の結果を返さないので、ログで届ける)。無ければ出さない(テスト等)。
+        private readonly Services.ILogService? _log;
 
         public AssetImportService(
             IAssetImporterRegistry importers,
@@ -153,7 +155,8 @@ namespace ZenEditor.Core.Assets
             ISceneMeshComposer? meshComposer = null,
             Func<ISceneAssetPipeline?>? scenePipeline = null,
             IImportLedger? ledger = null,
-            ISceneAnimationComposer? animationComposer = null)
+            ISceneAnimationComposer? animationComposer = null,
+            Services.ILogService? log = null)
         {
             _importers = importers;
             _roots = roots;
@@ -165,6 +168,7 @@ namespace ZenEditor.Core.Assets
             _scenePipeline = scenePipeline;
             _ledger = ledger;
             _animationComposer = animationComposer;
+            _log = log;
         }
 
         public object? CreateOptions(string sourceAbsolutePath)
@@ -358,7 +362,11 @@ namespace ZenEditor.Core.Assets
                         TempDirectory = cmd.OutputDirectory,
                         Options = options,
                     };
-                    await pipeline.ComposeAsync(outcome, sourceAbsolutePath, folderVirtual, progress: null);
+                    SceneAssetComposeResult composed = await pipeline.ComposeAsync(outcome, sourceAbsolutePath, folderVirtual, progress: null);
+                    if (_log != null)
+                    {
+                        composed.LogGaps(_log);
+                    }
                     RecordLedger(sourceAbsolutePath, folderVirtual, isScene: true, options);
                     return folderVirtual;
                 }

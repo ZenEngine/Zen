@@ -27,6 +27,18 @@ namespace ZenEditor.Core.Assets
                 KnownGaps.Add(message);
             }
         }
+
+        /// <summary>
+        /// 運べなかったものを警告としてログへ出す(カテゴリ LogImport)。合成の結果を返さない取り込みの経路
+        /// (<see cref="IAssetImportService.ImportIntoAsync"/>)でも、ログを拾う側(CLI の応答の診断・エディタのログ窓)へ届くようにする。
+        /// </summary>
+        public void LogGaps(ILogService log)
+        {
+            foreach (string gap in KnownGaps)
+            {
+                log.Log(LogLevel.Warning, $"import: not carried over: {gap}", category: "LogImport");
+            }
+        }
     }
 
     /// <summary>
