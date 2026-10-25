@@ -26,7 +26,7 @@ namespace ZenEditor.Tests
             public Task<AssetHandle<T>> LoadAssetAsync<T>(AssetId id, CancellationToken cancellationToken = default) where T : Asset => throw new NotSupportedException();
             public Task SaveAsync(Asset assetToSave) => throw new NotSupportedException();
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) => throw new NotSupportedException();
-            public Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata) => throw new NotSupportedException();
+            public void Replace(AssetId id, Asset asset, string? editorMetadata) => throw new NotSupportedException();
             public event Action<AssetId>? Saved { add { } remove { } }
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset => throw new NotSupportedException();
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset => throw new NotSupportedException();

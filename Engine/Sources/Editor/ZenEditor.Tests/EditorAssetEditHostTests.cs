@@ -292,7 +292,7 @@ namespace ZenEditor.Tests
             var replacement = new TerrainAsset { SourceFormat = TerrainSourceFormat.R16, SourceWidth = 5, SourceHeight = 5 };
             var saved = new List<AssetId>();
             assets.Saved += saved.Add;
-            await assets.ReplaceAsync(_id, replacement, editorMetadata: null);
+            assets.Replace(_id, replacement, editorMetadata: null);
             Assert.Equal(5, ReadFile().SourceWidth);
             Assert.Equal(new[] { _id }, saved);
             Assert.False(assets.TryGet(new AssetHandle<TerrainAsset>(_id), out _)); // 未ロードのまま

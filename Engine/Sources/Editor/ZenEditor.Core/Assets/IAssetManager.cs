@@ -55,9 +55,10 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// 既存のアセットを、同じ id の**新しい実体**で置き換える(中身を作り直す op 用: 書き出し → ロード済みならキャッシュを差し替え →
-        /// dirty 解除 → <see cref="Saved"/>)。開いているタブ・未保存の変更・進行中のロードの検査は呼び出し側(確定の手前)の責任。
+        /// dirty 解除 → <see cref="Saved"/>)。**同期**(書き出しと差し替えの間に await を挟まない = 呼び出し側の検査からここまでがメインスレッドの 1 区間)。
+        /// 開いているタブ・未保存の変更・進行中のロードの検査は呼び出し側(確定の手前)の責任。
         /// </summary>
-        Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata);
+        void Replace(AssetId id, Asset asset, string? editorMetadata);
 
         /// <summary>アセットが .znasset へ保存されたとき(id)。保存起点の同期(ホットリロード)用。</summary>
         event Action<AssetId>? Saved;

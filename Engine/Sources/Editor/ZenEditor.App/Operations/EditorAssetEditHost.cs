@@ -32,10 +32,10 @@ namespace ZenEditor.App.Operations
         {
             AssetEditPaths.Resolve(mount, virtualPath, typeof(T), null);
             // 先にロードを済ませる(進行中のロードがあれば合流する)。ロードの途中でファイルを書き換えると、置換前の実体が後から登録され、
-            // その保存で置換が戻る。ロード済みにしておけば ReplaceAsync が確実に実体を差し替える。検査は await の後。
+            // その保存で置換が戻る。ロード済みにしておけば Replace が確実に実体を差し替える。検査は await の後。
             await assets.LoadAssetAsync<T>(id, cancellation).ConfigureAwait(true);
             guard.ThrowIfReplaceBlocked(id, virtualPath);
-            await assets.ReplaceAsync(id, asset, editorMetadata).ConfigureAwait(true); // 書いた直後なので dirty は付かない
+            assets.Replace(id, asset, editorMetadata); // 検査からここまで await 無し。書いた直後なので dirty は付かない
             committer.NotifyObservers(asset);
         }
 

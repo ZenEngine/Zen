@@ -23,7 +23,7 @@ namespace ZenEditor.Operations.Headless
         }
 
         /// <summary>
-        /// 実体を作り直す置き換え(<see cref="IAssetManager.ReplaceAsync"/>)の手前。ストローク中に加え、編集タブが開いている
+        /// 実体を作り直す置き換え(<see cref="IAssetManager.Replace"/>)の手前。ストローク中に加え、編集タブが開いている
         /// (タブは古い実体を持ち続け、その保存で置き換えが戻る)・未保存の変更がある(捨ててしまう)場合は拒否する。
         /// </summary>
         public void ThrowIfReplaceBlocked(AssetId id, string virtualPath)

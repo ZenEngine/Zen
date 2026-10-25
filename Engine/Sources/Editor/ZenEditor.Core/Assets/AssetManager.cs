@@ -166,15 +166,20 @@ namespace ZenEditor.Core.Assets
             Saved?.Invoke(id);
         }
 
-        public async Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata)
+        public void Replace(AssetId id, Asset asset, string? editorMetadata)
         {
             if (!id.IsValid)
             {
                 throw new InvalidOperationException("Cannot replace: the asset has no id.");
             }
             AssetRecord record = _registry.GetAsset(id);
-            byte[] bytes = _serializer.Write(asset, id, editorMetadata);
-            await _contentStore.OverwriteAsync(record.Path, bytes);
+            if (!_mount.TryResolve(record.Path, out string real) || string.IsNullOrEmpty(real))
+            {
+                throw new System.IO.FileNotFoundException($"Cannot resolve asset path for replace: {record.Path}");
+            }
+            // 同期で書く(SaveAsync と違い await を挟まない): 呼び出し側の検査(タブ・未保存・ストローク)からロード済み実体の差し替えまでが
+            // メインスレッドの 1 区間。間に await があると、その隙に GUI が旧実体を編集したりタブを開いたりでき、差し替えで消える。
+            System.IO.File.WriteAllBytes(real, _serializer.Write(asset, id, editorMetadata));
             NotifyExternalOverwrite(id, asset);
         }
 
