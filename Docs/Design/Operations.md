@@ -299,26 +299,36 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 ### 6f.2 対象の指し方(1 つの参照の形)
 `asset`(仮想パス。今と同じ)+ `object`(アセットの中の場所。`/` 区切りの文字列)。
 
+**正規形(明示の形)。** セグメントは `/` 区切りで、先頭の語で種類が決まる。応答・`change` はこの形で返す。
+
 | `object` | 指すもの |
 |---|---|
 | (省略・空) | アセット本体(ScriptData の値、`EntityAsset` の `Name` / `Folders`、Texture の `Compression` …) |
-| `e12` | エンティティ(永続 id)。`EntityAsset` だけ |
-| `e12/c3` | そのコンポーネント(永続 id) |
-| `e12/TransformComponent` | 型名で指す。そのエンティティに **1 個だけ**のときに限る(複数なら失敗 + 候補を hint)。今の `level set` と同じ規則 |
-| `e12/c3/_rotation/_x` | コンポーネントの中のフィールド(構造体は `/` で中へ、配列の要素は `[i]`) |
-| `_acceleration` | アセット本体のフィールド(先頭が `e` + 数字でないものはフィールド名) |
-| `Root/Turret/Barrel` | **名前の経路**(ルートからのエンティティ名)。各段で 1 件に解決できるときだけ(重複は失敗 + id を hint)。AI や他ツールに慣れた人のため |
+| `e12` | エンティティ(永続 id)。セグメント**全体**が `e[0-9]+` のときだけ id。`EntityAsset` だけ |
+| `e12/c3` | そのコンポーネント(永続 id。セグメント全体が `c[0-9]+`) |
+| `e12/type/TransformComponent` | 型名で指すコンポーネント。そのエンティティに **1 個だけ**のときに限る(複数なら失敗 + `c<n>` を hint)。今の `level set` と同じ規則 |
+| `e12/c3/fields/_rotation/_x` | コンポーネントの中のフィールド。構造体は `/` で中へ、配列の要素は `items[0]`(添字はセグメントの末尾に付ける) |
+| `fields/_acceleration` | アセット本体のフィールド |
+| `names/Root/Turret/Barrel` | **名前の経路**(ルートからのエンティティ名)。各段で 1 件に解決できるときだけ(重複は失敗 + `e<n>` を hint)。名前に `/` を含むエンティティはこの形では指せない(id を使う) |
+| `e12/names/Barrel` | エンティティからの相対の名前の経路 |
 
-- id の形 `e<n>` / `c<n>` は `level entity list` が出す値。名前の経路は人が書く用で、応答は常に id の形で返す(`object` の正規形 = id)。
+**省略形。** 人と AI が書きやすいように、`type/` と `fields/` と `names/` は省ける: エンティティの後の語は「コンポーネントの型名 → 子の名前」の順に試し、
+本体直下の語は「フィールド名 → ルートのエンティティ名」の順に試す。**2 つ以上に解釈できるときは失敗**し、明示の形を hint で返す(例: 子の名前と型名が
+同じ `Light`、`e12` という名前のエンティティ、フィールド名と同じ名前のルート)。黙ってどちらかに倒さない。
+
+- id の形 `e<n>` / `c<n>` は `entity list` が出す値。応答は常に明示の形で返す(`object` の正規形 = id + 明示の語)。
 - 値の中の参照は今の形のまま: アセット参照 = GUID 文字列(`""` = なし)、シーンのオブジェクト参照 = `SceneObjectRef` の文字列。
   §6f.4 の `object.set` では加えて **`{"path": "/Game/..."}`(アセット)/ `{"id": 12}`(同じ文書のエンティティ)** を受け、ハンドラが解決して
   今の形へ直す(AgentOperations.md §6 の `x-ref` に「受ける形」として載せる)。名前での参照(`{"name": …}`)は 1 件に解決できるときだけ。
-- 応答の `change.affected[].path` はこの `object` の形にそろえる(今の `level set` は `<asset>:<name>#<id>/<Type>#<id>` で、別の表記)。
+- 応答の `change.affected[]` は **`{ kind, asset, object, fields }`**(`asset` を別の欄に持つ。`txn` が複数のアセットの差分を合成したとき、
+  どのアセットの `e12/c3` かが残る。本体への変更は `object` が空)。今の `level set` の `path`(`<asset>:<name>#<id>/<Type>#<id>`)はこの形へそろえる
+  (`OperationChangeEntry` に `Asset` を足す。旧 op の別名(段 4)も同じ形を返す)。
 
 ### 6f.3 実行ホスト(確定の窓口)
 今の 2 つの窓口を土台にし、名前からレベル限定を外す(振る舞いは変えない。この節の名前が実物):
 - `IAssetEditHost`(`Asset` 全般。`OpenAsync<T>` / `CommitAsync` / `ReplaceAsync`。§3.1)はそのまま。
-- `ILevelEditHost` → **`IEntityAssetEditHost`**(`OpenAsync` / `ReadAsync` は `EntityAsset` 全般 = レベルも Prefab も同じ経路)。
+- `ILevelEditHost` → **`IEntityAssetEditHost`**(`OpenAsync` / `ReadAsync` を `EntityAsset` 全般 = レベルも Prefab も同じ経路、にする。
+  **段 0 の時点では名前だけで、`EntityAssetFiles.Open` は引き続き `LevelAsset` 限定**。Prefab を開けるようにするのは段 2)。
   `LevelEditFiles` → `EntityAssetFiles`、`LevelEdit` / `LevelView` → `EntityAssetEdit` / `EntityAssetView`、`HeadlessLevelEditHost` / `EditorLevelEditHost` →
   `HeadlessEntityAssetEditHost` / `EditorEntityAssetEditHost`、`LevelPersistence` → `EntityAssetPersistence`。
 - `object.*` のハンドラは、対象が `EntityAsset` なら文書(`EntityDocument`)の編集入口(`EntityEdits` / `SetComponentValuesChange`)、
@@ -326,21 +336,27 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 - **エディタで Prefab の編集タブが開いているとき**は、レベルと同じく**そのタブの文書へ当てる**(今は `AllowOpenSession = false` で拒否)。
   Prefab エディタも `EntityDocument` を編集入口にしているので、GUI と同じ Undo・dirty・表示の追従に乗る。
   必要な下回り: 開いている `EntityDocument` を **アセット id から引く口**(今あるのは `ISceneService.ActiveDocument`(レベル 1 つ)と
-  `EntityDocument.FindOwning(entity)`(個体から)だけ)。Prefab のタブの登録簿を `ISceneService` に足すか、別の台帳にするかは段 2 で決める。
+  `EntityDocument.FindOwning(entity)`(個体から。弱参照の表で、一時的な文書も混ざり、閉じたことを管理しない)だけ)。
+  置き場は **Core の DI サービスとして独立した台帳**(`IEntityDocumentRegistry`: アセット id → 開いている文書。`IAssetSessionRegistry` と寿命を
+  そろえる)。Prefab エディタの Integration が文書を作るときに登録し、`Detach`(タブを閉じる)で外す。レベルは `ISceneService` が同じ台帳へ登録する。
+  View から ViewModel を探る形にはしない。
 - #90(`EntityAsset.Persisted` の getter の副作用)は段 0 では触らない(名前だけ付け替える)。
 
 ### 6f.4 操作の表(実装は段ごと。既存の op は段 4 で別名にする)
 | 段 | op | 中身 | 置き換える今の op |
 |---|---|---|---|
-| 1 | `object.describe <asset> [object]` | 型・フィールド(型・制約・既定値・今の値)。`EntityAsset` のエンティティは子とコンポーネントの一覧も | `assets.describe`(ScriptData 限定) |
+| 1 | `object.describe <asset> [object]` | 型・フィールド(型・制約・既定値・今の値)。`EntityAsset` のエンティティは直下の子とコンポーネントの一覧も | `assets.describe`(ScriptData 限定) |
 | 1 | `object.get <asset> [object] [--field]` | 今の値(JSON。`scene dump --components` / `level set` と同じ形) | `assets.get` |
-| 2 | `object.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | 書いたフィールドだけ。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階(validated / applied / saved / host / change)は `level.set` のまま | `level.set` / `assets.set` / `texture.set` |
+| 1 | `entity.list <asset> [--entity <object>] [--depth] [--name] [--type] [--components] [--max-entities]` | エンティティの一覧(再帰・派生型での絞り込み・件数の上限と打ち切りの通知・未展開の Prefab の通知)。引数と応答は `level.entity.list` をそのまま引き継ぎ、対象を `EntityAsset` 全般に | `level.entity.list` |
+| 2 | `object.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | 書いたフィールドだけ。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階は `assets.set` の全部を持つ: `validated / applied / undo / saved / reloadedEditor / reloadedRuntime / host / change`(対象に無い段階は `n/a`。例: エンティティには `reloadedRuntime` は無く、ScriptData には `stale-if-open` / `pending` がある) | `level.set` / `assets.set` / `texture.set` |
 | 2 | `entity.create <asset> [--name] [--parent <object>] [--index] [--components A B]` / `entity.delete <asset> <object>` / `entity.reparent <asset> <object> [--parent] [--index]` | `EntityAsset` 全般(レベル・Prefab)。組み立てと検証は GUI と共通の `EntityEdits`(SceneEditModel.md §5) | `level.entity.*` |
 | 2 | `component.add <asset> <object> <型名>` / `component.remove <asset> <object>` | 同上 | `level.component.*` |
 | 2 | `prefab.create <path> [--from <asset> <object>] [--name]` | 空の Prefab(ルート 1 個)か、レベルのエンティティ(部分木)から作る(GUI の「Prefab にする」と同じ変換 `PrefabConversion`) | なし(作れなかった原因) |
 | 2 | `prefab.place <asset> <prefab> [--parent <object>] [--position …]` | レベルに Prefab を置く(配置 = 参照 + 疎な上書き。`PlaceInLevelCommand` と同じ) | なし |
-| 3 | `--txn <id>` | 書く op は txn を受け、1 Undo に畳む / 逆順に戻す(AgentOperations.md §2 のタグ方式。設計済み・未実装) | — |
-| 4 | 別名 | `level.set` / `level.entity.*` / `level.component.*` / `assets.describe/get/set` を新しい op の別名にし、`Engine/Skills/zen-operations/SKILL.md` の表を更新。取り込み・焼き込み・cook のような「処理」の op は残す | — |
+| 3 | `--txn <id>` | 書く op は txn を受ける。AgentOperations.md §2 のタグ方式のとおり: 1 Undo に畳むのは **txn のエントリが履歴の末尾で連続しているときだけ**、rollback は逆順に戻して他の編集と重なった所で止まる、ヘッドレスはファイル単位のステージング(設計済み・未実装) | — |
+| 4 | 別名 | `level.set` / `level.entity.list` / `level.entity.*` / `level.component.*` / `assets.describe/get/set` / `texture.set` を新しい op の別名にし、`.claude/skills/zen-operations/SKILL.md` の表を更新。取り込み・焼き込み・cook のような「処理」の op は残す | — |
+
+- 書く op はすべて `--no-save` / `--dry-run` を持つ(今の構造編集 5 op と同じ)。`--dry-run` は検証と差分の計算までで何も書かない。
 
 - 名前の規則は §1 のまま(`group.name`)。group は `object` / `entity` / `component` / `prefab`(`[OperationGroup]` の説明を付ける。AgentOperations.md §9)。
 - `Target = Headless`・`WritesAssets = true`(書く op)= エディタが生きていればエディタへ委譲(§3.1)。読む op は `ReadOnly = true`。
@@ -351,8 +367,10 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 
 ### 6f.5 テスト(各段)
 - 3 層(§7): ハンドラ直接 / JSON-RPC 往復 / MCP 経由。ヘッドレスとエディタの両ホストで同じ応答(`host` 以外)。
-- `object` の解決: id / 型名(1 個・複数)/ 名前の経路(1 件・重複・無い)/ フィールドの経路(構造体・配列・無い名前)が、成功と失敗(hint 付き)の両方で
+- `object` の解決: id / 型名(1 個・複数)/ 名前の経路(1 件・重複・無い・`/` を含む名前)/ フィールドの経路(構造体・配列の添字・無い名前)/
+  省略形が 2 つ以上に解釈できる入力(`e12` という名前、型名と同じ子の名前、フィールド名と同じルートの名前)が、成功と失敗(hint に明示の形)の両方で
   期待どおりになること。
+- `change.affected[]` に `asset` が入り、複数のアセットを 1 つの `txn` で変えたときに合成した差分から区別できること(段 3)。
 - Prefab: 閉じているファイル・エディタで開いているタブ、の両方で `object.set` / `entity.create` が同じ結果になること(段 2)。
 - 段 0 は名前の付け替えだけなので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*`)がそのまま通ることが確認。
 
