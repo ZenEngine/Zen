@@ -17,7 +17,7 @@ namespace zen
 	struct PrefabProduct final
 	{
 		/** cooked エンティティ列(タグ付きバイナリ。復号は PrefabInstantiator)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductSpan<uint8_t> entities{};
 	};
 }

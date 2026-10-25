@@ -19,14 +19,14 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct PlacedInstanceProduct final
 	{
-		ZNPROPERTY(Field = 1) uint8_t type{ 0 };       // PlacementTypeRecord index
-		ZNPROPERTY(Field = 2) uint8_t flags{ 0 };      // PlacedInstanceFlags
-		ZNPROPERTY(Field = 3) uint16_t px{ 0 };
-		ZNPROPERTY(Field = 4) uint16_t py{ 0 };
-		ZNPROPERTY(Field = 5) uint16_t pz{ 0 };
-		ZNPROPERTY(Field = 6) uint16_t scaleHalf{ 0 }; // 一様スケール f16
-		ZNPROPERTY(Field = 7) uint16_t seed{ 0 };
-		ZNPROPERTY(Field = 8) uint32_t rotation{ 0 };  // smallest-three
+		ZNPROPERTY() uint8_t type{ 0 };       // PlacementTypeRecord index
+		ZNPROPERTY() uint8_t flags{ 0 };      // PlacedInstanceFlags
+		ZNPROPERTY() uint16_t px{ 0 };
+		ZNPROPERTY() uint16_t py{ 0 };
+		ZNPROPERTY() uint16_t pz{ 0 };
+		ZNPROPERTY() uint16_t scaleHalf{ 0 }; // 一様スケール f16
+		ZNPROPERTY() uint16_t seed{ 0 };
+		ZNPROPERTY() uint32_t rotation{ 0 };  // smallest-three
 	};
 	static_assert(sizeof(PlacedInstanceProduct) == 16);
 
@@ -34,10 +34,10 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct PlacedInstanceIdProduct final
 	{
-		ZNPROPERTY(Field = 1) uint64_t candidateId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t parentIndex{ kPlacementInvalidIndex }; // 同セクタ内 index
-		ZNPROPERTY(Field = 3) uint16_t layerIndex{ 0 };
-		ZNPROPERTY(Field = 4) uint16_t viability{ 0 };
+		ZNPROPERTY() uint64_t candidateId{ 0 };
+		ZNPROPERTY() uint32_t parentIndex{ kPlacementInvalidIndex }; // 同セクタ内 index
+		ZNPROPERTY() uint16_t layerIndex{ 0 };
+		ZNPROPERTY() uint16_t viability{ 0 };
 	};
 	static_assert(sizeof(PlacedInstanceIdProduct) == 16);
 
@@ -48,15 +48,15 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct PlacedInstanceExactProduct final
 	{
-		ZNPROPERTY(Field = 1) uint64_t parentId{ 0 };
-		ZNPROPERTY(Field = 2) int32_t x{ 0 }; // Fixed(地形原点基準 m)
-		ZNPROPERTY(Field = 3) int32_t y{ 0 };
-		ZNPROPERTY(Field = 4) int32_t z{ 0 };
-		ZNPROPERTY(Field = 5) int32_t scale{ 0 };
-		ZNPROPERTY(Field = 6) uint32_t speciesIndex{ 0 };
-		ZNPROPERTY(Field = 7) uint8_t depth{ 0 };
-		ZNPROPERTY(Field = 8) uint8_t reserved0{ 0 };
-		ZNPROPERTY(Field = 9) uint16_t reserved1{ 0 };
+		ZNPROPERTY() uint64_t parentId{ 0 };
+		ZNPROPERTY() int32_t x{ 0 }; // Fixed(地形原点基準 m)
+		ZNPROPERTY() int32_t y{ 0 };
+		ZNPROPERTY() int32_t z{ 0 };
+		ZNPROPERTY() int32_t scale{ 0 };
+		ZNPROPERTY() uint32_t speciesIndex{ 0 };
+		ZNPROPERTY() uint8_t depth{ 0 };
+		ZNPROPERTY() uint8_t reserved0{ 0 };
+		ZNPROPERTY() uint16_t reserved1{ 0 };
 	};
 	static_assert(sizeof(PlacedInstanceExactProduct) == 32);
 
@@ -64,49 +64,49 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct PlacementTypeRecord final
 	{
-		ZNPROPERTY(Field = 1) Guid meshGuid{};
-		ZNPROPERTY(Field = 2) uint32_t layerIndex{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t speciesIndex{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t flags{ 0 }; // bit0 essential / bit1 collision(Static)/ bit2 entity(Prefab)
-		ZNPROPERTY(Field = 5) uint32_t reserved{ 0 };
+		ZNPROPERTY() Guid meshGuid{};
+		ZNPROPERTY() uint32_t layerIndex{ 0 };
+		ZNPROPERTY() uint32_t speciesIndex{ 0 };
+		ZNPROPERTY() uint32_t flags{ 0 }; // bit0 essential / bit1 collision(Static)/ bit2 entity(Prefab)
+		ZNPROPERTY() uint32_t reserved{ 0 };
 	};
 
 	ZNSTRUCT(Product)
 	struct PlacementSectorRecord final
 	{
-		ZNPROPERTY(Field = 1) int32_t sectorX{ 0 };
-		ZNPROPERTY(Field = 2) int32_t sectorZ{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t instanceChunk{ kPlacementInvalidChunk }; // bulk: PlacedInstanceProduct × count
-		ZNPROPERTY(Field = 4) uint32_t idChunk{ kPlacementInvalidChunk };       // bulk: PlacedInstanceIdProduct × count
-		ZNPROPERTY(Field = 5) uint32_t instanceCount{ 0 };
-		ZNPROPERTY(Field = 6) float minY{ 0.0f };
-		ZNPROPERTY(Field = 7) float rangeY{ 0.0f };
-		ZNPROPERTY(Field = 8) float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 9) float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 10) float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 11) float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 12) float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 13) float boundsMaxZ{ 0.0f };
-		ZNPROPERTY(Field = 14) uint32_t inputHashLow{ 0 };
-		ZNPROPERTY(Field = 15) uint32_t inputHashHigh{ 0 };
-		ZNPROPERTY(Field = 16) uint32_t exactChunk{ kPlacementInvalidChunk }; // bulk: PlacedInstanceExactProduct × count(焼き専用)
+		ZNPROPERTY() int32_t sectorX{ 0 };
+		ZNPROPERTY() int32_t sectorZ{ 0 };
+		ZNPROPERTY() uint32_t instanceChunk{ kPlacementInvalidChunk }; // bulk: PlacedInstanceProduct × count
+		ZNPROPERTY() uint32_t idChunk{ kPlacementInvalidChunk };       // bulk: PlacedInstanceIdProduct × count
+		ZNPROPERTY() uint32_t instanceCount{ 0 };
+		ZNPROPERTY() float minY{ 0.0f };
+		ZNPROPERTY() float rangeY{ 0.0f };
+		ZNPROPERTY() float boundsMinX{ 0.0f };
+		ZNPROPERTY() float boundsMinY{ 0.0f };
+		ZNPROPERTY() float boundsMinZ{ 0.0f };
+		ZNPROPERTY() float boundsMaxX{ 0.0f };
+		ZNPROPERTY() float boundsMaxY{ 0.0f };
+		ZNPROPERTY() float boundsMaxZ{ 0.0f };
+		ZNPROPERTY() uint32_t inputHashLow{ 0 };
+		ZNPROPERTY() uint32_t inputHashHigh{ 0 };
+		ZNPROPERTY() uint32_t exactChunk{ kPlacementInvalidChunk }; // bulk: PlacedInstanceExactProduct × count(焼き専用)
 	};
 
 	/** product root。 */
 	ZNSTRUCT(Product)
 	struct PlacementProduct final
 	{
-		ZNPROPERTY(Field = 1) float originX{ 0.0f }; // 地形原点(セクタ (0,0) の (−x,−z) 角)
-		ZNPROPERTY(Field = 2) float originY{ 0.0f };
-		ZNPROPERTY(Field = 3) float originZ{ 0.0f };
-		ZNPROPERTY(Field = 4) float sectorSize{ 128.0f };
-		ZNPROPERTY(Field = 5) uint32_t sectorsX{ 0 };
-		ZNPROPERTY(Field = 6) uint32_t sectorsZ{ 0 };
-		ZNPROPERTY(Field = 7) ProductSpan<PlacementTypeRecord> types{};
-		ZNPROPERTY(Field = 8) ProductSpan<PlacementSectorRecord> sectors{};
-		ZNPROPERTY(Field = 9) Guid terrainGuid{};
-		ZNPROPERTY(Field = 10) uint32_t seed{ 0 };
-		ZNPROPERTY(Field = 11) uint32_t layerCount{ 0 };
+		ZNPROPERTY() float originX{ 0.0f }; // 地形原点(セクタ (0,0) の (−x,−z) 角)
+		ZNPROPERTY() float originY{ 0.0f };
+		ZNPROPERTY() float originZ{ 0.0f };
+		ZNPROPERTY() float sectorSize{ 128.0f };
+		ZNPROPERTY() uint32_t sectorsX{ 0 };
+		ZNPROPERTY() uint32_t sectorsZ{ 0 };
+		ZNPROPERTY() ProductSpan<PlacementTypeRecord> types{};
+		ZNPROPERTY() ProductSpan<PlacementSectorRecord> sectors{};
+		ZNPROPERTY() Guid terrainGuid{};
+		ZNPROPERTY() uint32_t seed{ 0 };
+		ZNPROPERTY() uint32_t layerCount{ 0 };
 	};
 
 	struct PlacementBakeResult;

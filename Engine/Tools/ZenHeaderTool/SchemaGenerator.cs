@@ -11,7 +11,7 @@ namespace Zen.Tools.ZenHeaderTool;
 /// **決定的**であること: 型は完全名でソート、プロパティ/enum エントリは宣言順(意味を持つ順序)。
 /// 出力はビルド成果物(コミットしない。ビルド順 Tools → Engine → Editor が前提)。
 ///
-/// v1 の内容: 型(kind/base/properties[name, fieldId, attributes])+ enum(entries[name, value])。
+/// v1 の内容: 型(kind/base/properties[name, attributes])+ enum(entries[name, value])。
 /// product レイアウト(offset/align/FrozenPtr スロット)は N5 で拡張する。
 /// </summary>
 internal static class SchemaGenerator
@@ -54,10 +54,6 @@ internal static class SchemaGenerator
                 {
                     writer.WriteStartObject();
                     writer.WriteString("name", property.Name);
-                    if (property.FieldId is { } fieldId)
-                    {
-                        writer.WriteNumber("fieldId", fieldId);
-                    }
                     if (property.Attributes.Count > 0)
                     {
                         writer.WriteStartArray("attributes");
@@ -115,7 +111,6 @@ internal static class SchemaGenerator
                 {
                     writer.WriteStartObject();
                     writer.WriteString("name", field.Name);
-                    writer.WriteNumber("fieldId", field.FieldId);
                     writer.WriteString("type", field.TypeText);
                     writer.WriteNumber("offset", field.Offset);
                     writer.WriteNumber("size", field.Size);

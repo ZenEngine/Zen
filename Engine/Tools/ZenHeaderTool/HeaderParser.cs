@@ -9,7 +9,7 @@ internal sealed class ParseException : Exception
 }
 
 internal sealed record ReflectedProperty(
-    string Name, List<string> Attributes, int? FieldId, string TypeText, List<string> Aliases,
+    string Name, List<string> Attributes, string TypeText, List<string> Aliases,
     /**
      * このフィールドへの「正しい書き込み口」= setter。規約(`Set` + フィールド名)で自動的に
      * 紐づき、ZNPROPERTY(Setter = 別名) で明示指定、ZNPROPERTY(NoSetter) で除外できる。
@@ -456,12 +456,10 @@ internal sealed class HeaderParser
             if (token.Is("ZNPROPERTY"))
             {
                 List<string> rawAttributes = ParseAttributeList(token);
-                // key=value 属性(Field = N = 永続 FieldId。AssetSystemV2 §3 / Alias = 旧名 = リネーム移行窓)と
-                // bare フラグ(Transient 等)を分離する。Field/Alias は wire/schema 契約なので
-                // C++ 生成コードのフラグ(ReflectedFieldFlags)には流さない。
+                // key=value 属性(Alias = 旧名 = リネーム移行窓。AssetSystemV2 §3)と bare フラグ(Transient 等)を
+                // 分離する。Alias は schema 契約なので C++ 生成コードのフラグ(ReflectedFieldFlags)には流さない。
                 var attributes = new List<string>();
                 var aliases = new List<string>();
-                int? fieldId = null;
                 string? explicitSetter = null;
                 bool noSetter = false;
                 string? editCondition = null;
@@ -473,7 +471,7 @@ internal sealed class HeaderParser
                     {
                         if (!KnownAttributes.Contains(attribute))
                         {
-                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Field=N, Alias=旧名, Setter=関数名)");
+                            throw Error(token, $"未知の属性 '{attribute}' です(既知: {string.Join(", ", KnownAttributes)}, Alias=旧名, Setter=関数名)");
                         }
                         // NoSetter は setter 規約の除外宣言(C++ のフラグには流さない)。
                         if (attribute == "NoSetter")
@@ -545,20 +543,13 @@ internal sealed class HeaderParser
                         editorMeta.Add(new KeyValuePair<string, string>(key, value));
                         continue;
                     }
-                    if (key != "Field")
+                    if (key == "Field")
                     {
-                        throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Field=N, Alias=旧名, Setter=関数名, EditCondition=bool フィールド名, "
-                            + $"{string.Join(", ", EditorMetaKeys.Keys.Select(k => k + "=値"))})");
+                        // 明示の番号は廃止(#124)。フィールドはすべて名前で識別し、改名は Alias= で受ける。
+                        throw Error(token, "Field=N は廃止されました(フィールドは名前で識別します。改名は Alias=旧名)。ZNPROPERTY() にしてください");
                     }
-                    if (fieldId != null)
-                    {
-                        throw Error(token, "Field= が重複しています");
-                    }
-                    if (!TryParseInteger(value, out long parsed) || parsed <= 0 || parsed > int.MaxValue)
-                    {
-                        throw Error(token, $"Field= の値 '{value}' が正の整数リテラルではありません");
-                    }
-                    fieldId = (int)parsed;
+                    throw Error(token, $"未知の属性 '{key}=' です(値付き属性の既知: Alias=旧名, Setter=関数名, EditCondition=bool フィールド名, "
+                        + $"{string.Join(", ", EditorMetaKeys.Keys.Select(k => k + "=値"))})");
                 }
 
                 if (noSetter && explicitSetter != null)
@@ -593,7 +584,7 @@ internal sealed class HeaderParser
                     throw Error(token, $"ColorGradingMode は Vector4f(rgb + master)にだけ付けられます('{fieldName}' は '{typeText}')");
                 }
                 result.Properties.Add(new ReflectedProperty(
-                    fieldName, attributes, fieldId, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField,
+                    fieldName, attributes, typeText, aliases, explicitSetter, noSetter, editCondition, token.Line, isBitField,
                     editorMeta.Count > 0 ? editorMeta : null));
                 continue;
             }
@@ -634,20 +625,9 @@ internal sealed class HeaderParser
         {
             throw Error(marker, $"'{nameToken.Text}'にZEN_REFLECT_BODY();(値型は ZEN_REFLECT_BODY_VALUE();)がありません");
         }
-        if (isProduct)
+        if (isProduct && result.HasReflectBody)
         {
-            if (result.HasReflectBody)
-            {
-                throw Error(marker, $"product struct '{nameToken.Text}' に ZEN_REFLECT_BODY は不要です(reflection 対象ではない)");
-            }
-            // product は全フィールドに Field=N 必須(レイアウト契約の識別。tombstone 規約は型内一意性で担保)。
-            foreach (ReflectedProperty property in result.Properties)
-            {
-                if (property.FieldId == null)
-                {
-                    throw Error(marker, $"product struct '{nameToken.Text}.{property.Name}' に Field=N がありません(product は必須)");
-                }
-            }
+            throw Error(marker, $"product struct '{nameToken.Text}' に ZEN_REFLECT_BODY は不要です(reflection 対象ではない)");
         }
 
         // Alias の型内衝突検証(fail-loud): 現行フィールド名との衝突・別フィールドの alias との衝突は
@@ -668,21 +648,6 @@ internal sealed class HeaderParser
                 }
                 aliasOwners[alias] = property.Name;
             }
-        }
-
-        // FieldId の型内一意性(tombstone 規約の機械検証。schema.json = 言語境界契約の前提)。
-        var seenFieldIds = new Dictionary<int, string>();
-        foreach (ReflectedProperty property in result.Properties)
-        {
-            if (property.FieldId is not { } id)
-            {
-                continue;
-            }
-            if (seenFieldIds.TryGetValue(id, out string? existing))
-            {
-                throw Error(marker, $"'{nameToken.Text}' で Field={id} が重複しています({existing} と {property.Name})");
-            }
-            seenFieldIds[id] = property.Name;
         }
 
         return result;

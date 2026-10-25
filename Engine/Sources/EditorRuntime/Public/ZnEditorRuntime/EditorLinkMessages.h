@@ -36,8 +36,8 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct ConsoleCommandMsg final
 	{
-		ZNPROPERTY(Field = 1) ProductStringRef commandLine{};
-		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
+		ZNPROPERTY() ProductStringRef commandLine{};
+		ZNPROPERTY() uint64_t requestId{ 0 };
 	};
 
 	/**
@@ -47,19 +47,19 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct CaptureViewportMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t maxWidth{ 1920 };
-		ZNPROPERTY(Field = 4) uint32_t maxHeight{ 1080 };
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t maxWidth{ 1920 };
+		ZNPROPERTY() uint32_t maxHeight{ 1080 };
 		/** sessionId の番号体系: 0 = シーンのビューポート(0 = メイン / それ以外 = シーンペイン)、1 = アセットプレビュー窓。 */
-		ZNPROPERTY(Field = 5) uint32_t source{ 0 };
+		ZNPROPERTY() uint32_t source{ 0 };
 	};
 
 	/** 選択セット(アウトライン表示対象)。空 = 選択解除。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SetSelectionMsg final
 	{
-		ZNPROPERTY(Field = 1) ProductSpan<uint64_t> entityIds{};
+		ZNPROPERTY() ProductSpan<uint64_t> entityIds{};
 	};
 
 	/**
@@ -69,17 +69,17 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct OpenMeshPreviewMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 3) Guid assetGuid{};
-		ZNPROPERTY(Field = 4) uint32_t assetType{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() Guid assetGuid{};
+		ZNPROPERTY() uint32_t assetType{ 0 };
 	};
 
 	/** アセットプレビュー窓を閉じる(ランタイムは窓をプールへ返す)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct CloseMeshPreviewMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
 	};
 
 	/**
@@ -90,14 +90,14 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct RenderAssetThumbnailMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid assetGuid{};
-		ZNPROPERTY(Field = 2) uint32_t assetType{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t size{ 256 }; // 正方形出力の辺(px)
+		ZNPROPERTY() Guid assetGuid{};
+		ZNPROPERTY() uint32_t assetType{ 0 };
+		ZNPROPERTY() uint32_t size{ 256 }; // 正方形出力の辺(px)
 		// AnimClip('ANIM')専用。cooked クリップは骨格参照を持たないため、エディタが
 		// AnimClipAsset.Skeleton / SkeletonAsset.PreviewMesh から解決して同梱する。
 		// skinnedMeshGuid 無効 = ボーン表示のみ。撮る時刻は 0(ビューア初期ポーズと同じ)。
-		ZNPROPERTY(Field = 4) Guid skeletonGuid{};
-		ZNPROPERTY(Field = 5) Guid skinnedMeshGuid{};
+		ZNPROPERTY() Guid skeletonGuid{};
+		ZNPROPERTY() Guid skinnedMeshGuid{};
 	};
 
 	/**
@@ -108,11 +108,11 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct MeshPreviewCollisionMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) ProductSpan<uint32_t> hullPointCounts{};
-		ZNPROPERTY(Field = 3) ProductSpan<uint32_t> hullIndexCounts{};
-		ZNPROPERTY(Field = 4) ProductSpan<float> pointsXyz{};
-		ZNPROPERTY(Field = 5) ProductSpan<uint32_t> indices{};
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() ProductSpan<uint32_t> hullPointCounts{};
+		ZNPROPERTY() ProductSpan<uint32_t> hullIndexCounts{};
+		ZNPROPERTY() ProductSpan<float> pointsXyz{};
+		ZNPROPERTY() ProductSpan<uint32_t> indices{};
 	};
 
 	//--- アニメーションプレビュー(Skeleton 'SKEL' / AnimClip 'ANIM' ビューア)---
@@ -128,12 +128,12 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetAnimPreviewContextMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 3) Guid skeletonGuid{};
-		ZNPROPERTY(Field = 4) Guid clipGuid{};
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() Guid skeletonGuid{};
+		ZNPROPERTY() Guid clipGuid{};
 		/** プレビューに重ねる SkinnedMesh(ImportGroupIndex の同一 FBX 由来候補)。無効 = ボーンのみ。 */
-		ZNPROPERTY(Field = 5) Guid skinnedMeshGuid{};
+		ZNPROPERTY() Guid skinnedMeshGuid{};
 	};
 
 	/**
@@ -144,42 +144,42 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetAnimPreviewStateMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t playing{ 0 };
-		ZNPROPERTY(Field = 3) uint8_t loop{ 1 };
-		ZNPROPERTY(Field = 4) uint16_t _reserved{ 0 }; // 4B 整列(パディング決定性)
-		ZNPROPERTY(Field = 5) float rate{ 1.0f };
-		ZNPROPERTY(Field = 6) float time{ 0.0f };
-		ZNPROPERTY(Field = 7) uint32_t seekSeq{ 0 };   // 単調増加。0 = シーク要求なし
-		ZNPROPERTY(Field = 8) uint64_t selectedJointPathHash{ 0 }; // 0 = 選択なし(ハイライト)
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint8_t playing{ 0 };
+		ZNPROPERTY() uint8_t loop{ 1 };
+		ZNPROPERTY() uint16_t _reserved{ 0 }; // 4B 整列(パディング決定性)
+		ZNPROPERTY() float rate{ 1.0f };
+		ZNPROPERTY() float time{ 0.0f };
+		ZNPROPERTY() uint32_t seekSeq{ 0 };   // 単調増加。0 = シーク要求なし
+		ZNPROPERTY() uint64_t selectedJointPathHash{ 0 }; // 0 = 選択なし(ハイライト)
 	};
 
 	/** アニメプレビュー document の joint 1 個(bind local TRS 付きフラット)。 */
 	ZNSTRUCT(Product)
 	struct AnimPreviewJoint final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t pathHash{ 0 };
-		ZNPROPERTY(Field = 2)  int32_t parentIndex{ -1 }; // -1 = ルート
-		ZNPROPERTY(Field = 3)  uint32_t _reserved{ 0 };   // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 4)  float translationX{ 0.0f };
-		ZNPROPERTY(Field = 5)  float translationY{ 0.0f };
-		ZNPROPERTY(Field = 6)  float translationZ{ 0.0f };
-		ZNPROPERTY(Field = 7)  float rotationX{ 0.0f };
-		ZNPROPERTY(Field = 8)  float rotationY{ 0.0f };
-		ZNPROPERTY(Field = 9)  float rotationZ{ 0.0f };
-		ZNPROPERTY(Field = 10) float rotationW{ 1.0f };
-		ZNPROPERTY(Field = 11) float scaleX{ 1.0f };
-		ZNPROPERTY(Field = 12) float scaleY{ 1.0f };
-		ZNPROPERTY(Field = 13) float scaleZ{ 1.0f };
+		ZNPROPERTY()  uint64_t pathHash{ 0 };
+		ZNPROPERTY()  int32_t parentIndex{ -1 }; // -1 = ルート
+		ZNPROPERTY()  uint32_t _reserved{ 0 };   // 8B 整列(パディング決定性)
+		ZNPROPERTY()  float translationX{ 0.0f };
+		ZNPROPERTY()  float translationY{ 0.0f };
+		ZNPROPERTY()  float translationZ{ 0.0f };
+		ZNPROPERTY()  float rotationX{ 0.0f };
+		ZNPROPERTY()  float rotationY{ 0.0f };
+		ZNPROPERTY()  float rotationZ{ 0.0f };
+		ZNPROPERTY() float rotationW{ 1.0f };
+		ZNPROPERTY() float scaleX{ 1.0f };
+		ZNPROPERTY() float scaleY{ 1.0f };
+		ZNPROPERTY() float scaleZ{ 1.0f };
 	};
 
 	/** アニメプレビュー document の ClipMarker 1 個(名前はランタイムに無い=hash のみ)。 */
 	ZNSTRUCT(Product)
 	struct AnimPreviewMarker final
 	{
-		ZNPROPERTY(Field = 1) uint64_t markerHash{ 0 };
-		ZNPROPERTY(Field = 2) float time{ 0.0f };      // クリップ秒
-		ZNPROPERTY(Field = 3) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY() uint64_t markerHash{ 0 };
+		ZNPROPERTY() float time{ 0.0f };      // クリップ秒
+		ZNPROPERTY() uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
 	};
 
 	/**
@@ -190,22 +190,22 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct AnimPreviewDocumentMsg final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2)  uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 3)  Guid skeletonGuid{};
-		ZNPROPERTY(Field = 4)  Guid clipGuid{};
-		ZNPROPERTY(Field = 5)  ProductSpan<AnimPreviewJoint> joints{};
-		ZNPROPERTY(Field = 6)  ProductStringRef jointNames{}; // '\n' 連結 UTF-8(joints と同順)
-		ZNPROPERTY(Field = 7)  float duration{ 0.0f };
-		ZNPROPERTY(Field = 8)  float frameRate{ 0.0f };
-		ZNPROPERTY(Field = 9)  uint32_t frameCount{ 0 };
-		ZNPROPERTY(Field = 10) uint32_t trackCount{ 0 };        // クリップのトラック総数
-		ZNPROPERTY(Field = 11) uint32_t matchedTrackCount{ 0 }; // skeleton へ結合できた数
-		ZNPROPERTY(Field = 12) uint8_t hasClip{ 0 };
-		ZNPROPERTY(Field = 13) uint8_t hasRootMotion{ 0 };
-		ZNPROPERTY(Field = 14) uint16_t _reserved{ 0 };         // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 15) ProductSpan<uint64_t> missingTrackHashes{}; // 結合できなかったトラック
-		ZNPROPERTY(Field = 16) ProductSpan<AnimPreviewMarker> markers{};   // time 昇順
+		ZNPROPERTY()  uint64_t sessionId{ 0 };
+		ZNPROPERTY()  uint64_t requestId{ 0 };
+		ZNPROPERTY()  Guid skeletonGuid{};
+		ZNPROPERTY()  Guid clipGuid{};
+		ZNPROPERTY()  ProductSpan<AnimPreviewJoint> joints{};
+		ZNPROPERTY()  ProductStringRef jointNames{}; // '\n' 連結 UTF-8(joints と同順)
+		ZNPROPERTY()  float duration{ 0.0f };
+		ZNPROPERTY()  float frameRate{ 0.0f };
+		ZNPROPERTY()  uint32_t frameCount{ 0 };
+		ZNPROPERTY() uint32_t trackCount{ 0 };        // クリップのトラック総数
+		ZNPROPERTY() uint32_t matchedTrackCount{ 0 }; // skeleton へ結合できた数
+		ZNPROPERTY() uint8_t hasClip{ 0 };
+		ZNPROPERTY() uint8_t hasRootMotion{ 0 };
+		ZNPROPERTY() uint16_t _reserved{ 0 };         // 8B 整列(パディング決定性)
+		ZNPROPERTY() ProductSpan<uint64_t> missingTrackHashes{}; // 結合できなかったトラック
+		ZNPROPERTY() ProductSpan<AnimPreviewMarker> markers{};   // time 昇順
 	};
 
 	/**
@@ -216,26 +216,26 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct AnimPreviewTimeMsg final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2)  float time{ 0.0f };
-		ZNPROPERTY(Field = 3)  uint8_t playing{ 0 };
-		ZNPROPERTY(Field = 4)  uint64_t selectedJointPathHash{ 0 };
-		ZNPROPERTY(Field = 5)  float localTranslationX{ 0.0f };
-		ZNPROPERTY(Field = 6)  float localTranslationY{ 0.0f };
-		ZNPROPERTY(Field = 7)  float localTranslationZ{ 0.0f };
-		ZNPROPERTY(Field = 8)  float localRotationX{ 0.0f };
-		ZNPROPERTY(Field = 9)  float localRotationY{ 0.0f };
-		ZNPROPERTY(Field = 10) float localRotationZ{ 0.0f };
-		ZNPROPERTY(Field = 11) float localRotationW{ 1.0f };
-		ZNPROPERTY(Field = 12) float localScale{ 1.0f };
-		ZNPROPERTY(Field = 13) float modelTranslationX{ 0.0f };
-		ZNPROPERTY(Field = 14) float modelTranslationY{ 0.0f };
-		ZNPROPERTY(Field = 15) float modelTranslationZ{ 0.0f };
-		ZNPROPERTY(Field = 16) float modelRotationX{ 0.0f };
-		ZNPROPERTY(Field = 17) float modelRotationY{ 0.0f };
-		ZNPROPERTY(Field = 18) float modelRotationZ{ 0.0f };
-		ZNPROPERTY(Field = 19) float modelRotationW{ 1.0f };
-		ZNPROPERTY(Field = 20) float modelScale{ 1.0f };
+		ZNPROPERTY()  uint64_t sessionId{ 0 };
+		ZNPROPERTY()  float time{ 0.0f };
+		ZNPROPERTY()  uint8_t playing{ 0 };
+		ZNPROPERTY()  uint64_t selectedJointPathHash{ 0 };
+		ZNPROPERTY()  float localTranslationX{ 0.0f };
+		ZNPROPERTY()  float localTranslationY{ 0.0f };
+		ZNPROPERTY()  float localTranslationZ{ 0.0f };
+		ZNPROPERTY()  float localRotationX{ 0.0f };
+		ZNPROPERTY()  float localRotationY{ 0.0f };
+		ZNPROPERTY() float localRotationZ{ 0.0f };
+		ZNPROPERTY() float localRotationW{ 1.0f };
+		ZNPROPERTY() float localScale{ 1.0f };
+		ZNPROPERTY() float modelTranslationX{ 0.0f };
+		ZNPROPERTY() float modelTranslationY{ 0.0f };
+		ZNPROPERTY() float modelTranslationZ{ 0.0f };
+		ZNPROPERTY() float modelRotationX{ 0.0f };
+		ZNPROPERTY() float modelRotationY{ 0.0f };
+		ZNPROPERTY() float modelRotationZ{ 0.0f };
+		ZNPROPERTY() float modelRotationW{ 1.0f };
+		ZNPROPERTY() float modelScale{ 1.0f };
 	};
 
 	/**
@@ -246,8 +246,8 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct AnimPreviewJointPickedMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t jointPathHash{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t jointPathHash{ 0 };
 	};
 
 	/**
@@ -261,15 +261,15 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetEffectPreviewStateMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t restartSeq{ 0 };
-		ZNPROPERTY(Field = 3) uint8_t loop{ 1 };
-		ZNPROPERTY(Field = 4) uint8_t floor{ 1 };
-		ZNPROPERTY(Field = 5) uint8_t move{ 0 };
-		ZNPROPERTY(Field = 6) uint8_t paused{ 0 };
-		ZNPROPERTY(Field = 7) uint32_t snapshotSeq{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t restartSeq{ 0 };
+		ZNPROPERTY() uint8_t loop{ 1 };
+		ZNPROPERTY() uint8_t floor{ 1 };
+		ZNPROPERTY() uint8_t move{ 0 };
+		ZNPROPERTY() uint8_t paused{ 0 };
+		ZNPROPERTY() uint32_t snapshotSeq{ 0 };
 		/** 描かない Part(index = cook 産物の Part 番号。1 = 隠す。Hide / Solo。空 = 全部描く。シミュレーションは続く)。 */
-		ZNPROPERTY(Field = 8) ProductSpan<uint8_t> hiddenParts{};
+		ZNPROPERTY() ProductSpan<uint8_t> hiddenParts{};
 	};
 
 	/**
@@ -282,11 +282,11 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetUiLayoutPreviewStateMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef markup{};
-		ZNPROPERTY(Field = 3) ProductStringRef selectedPath{};
-		ZNPROPERTY(Field = 4) uint32_t designWidth{ 0 };
-		ZNPROPERTY(Field = 5) uint32_t designHeight{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() ProductStringRef markup{};
+		ZNPROPERTY() ProductStringRef selectedPath{};
+		ZNPROPERTY() uint32_t designWidth{ 0 };
+		ZNPROPERTY() uint32_t designHeight{ 0 };
 	};
 
 	/**
@@ -298,39 +298,39 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct UiLayoutPreviewEventMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t kind{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 4) ProductStringRef text{};
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t kind{ 0 };
+		ZNPROPERTY() uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY() ProductStringRef text{};
 	};
 
 	/** Effect プレビューの Part 1 つの統計(GPU の読み戻し。数フレーム遅れ)。 */
 	ZNSTRUCT(Product)
 	struct EffectPreviewPartStats final
 	{
-		ZNPROPERTY(Field = 1)  uint32_t capacity{ 0 };
-		ZNPROPERTY(Field = 2)  uint32_t alive{ 0 };
-		ZNPROPERTY(Field = 3)  uint32_t spawnedPerSecond{ 0 }; // 送信間隔の間に生まれた数 / 秒
-		ZNPROPERTY(Field = 4)  uint32_t nanCount{ 0 };
-		ZNPROPERTY(Field = 5)  uint32_t maxAlive{ 0 };         // 流し直してからの最大
-		ZNPROPERTY(Field = 6)  uint8_t hasBounds{ 0 };
-		ZNPROPERTY(Field = 7)  uint8_t outOfBounds{ 0 };       // 実測 bounds が資産の bounds をはみ出した
-		ZNPROPERTY(Field = 8)  uint16_t _reserved{ 0 };        // 4B 整列(パディング決定性)
-		ZNPROPERTY(Field = 9)  float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 10) float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 11) float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 12) float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 13) float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 14) float boundsMaxZ{ 0.0f };
+		ZNPROPERTY()  uint32_t capacity{ 0 };
+		ZNPROPERTY()  uint32_t alive{ 0 };
+		ZNPROPERTY()  uint32_t spawnedPerSecond{ 0 }; // 送信間隔の間に生まれた数 / 秒
+		ZNPROPERTY()  uint32_t nanCount{ 0 };
+		ZNPROPERTY()  uint32_t maxAlive{ 0 };         // 流し直してからの最大
+		ZNPROPERTY()  uint8_t hasBounds{ 0 };
+		ZNPROPERTY()  uint8_t outOfBounds{ 0 };       // 実測 bounds が資産の bounds をはみ出した
+		ZNPROPERTY()  uint16_t _reserved{ 0 };        // 4B 整列(パディング決定性)
+		ZNPROPERTY()  float boundsMinX{ 0.0f };
+		ZNPROPERTY() float boundsMinY{ 0.0f };
+		ZNPROPERTY() float boundsMinZ{ 0.0f };
+		ZNPROPERTY() float boundsMaxX{ 0.0f };
+		ZNPROPERTY() float boundsMaxY{ 0.0f };
+		ZNPROPERTY() float boundsMaxZ{ 0.0f };
 	};
 
 	/** Effect プレビューの Channel 1 本の統計(送信間隔の間の合計)。 */
 	ZNSTRUCT(Product)
 	struct EffectPreviewChannelStats final
 	{
-		ZNPROPERTY(Field = 1) uint32_t written{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t overflow{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t droppedByGeneration{ 0 };
+		ZNPROPERTY() uint32_t written{ 0 };
+		ZNPROPERTY() uint32_t overflow{ 0 };
+		ZNPROPERTY() uint32_t droppedByGeneration{ 0 };
 	};
 
 	/**
@@ -340,11 +340,11 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct EffectPreviewStatsMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) float time{ 0.0f };      // 流し直してからの秒
-		ZNPROPERTY(Field = 3) uint32_t restarts{ 0 };  // 流し直した回数(loop 含む)
-		ZNPROPERTY(Field = 4) ProductSpan<EffectPreviewPartStats> parts{};
-		ZNPROPERTY(Field = 5) ProductSpan<EffectPreviewChannelStats> channels{};
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() float time{ 0.0f };      // 流し直してからの秒
+		ZNPROPERTY() uint32_t restarts{ 0 };  // 流し直した回数(loop 含む)
+		ZNPROPERTY() ProductSpan<EffectPreviewPartStats> parts{};
+		ZNPROPERTY() ProductSpan<EffectPreviewChannelStats> channels{};
 	};
 
 	/**
@@ -354,16 +354,16 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct EffectPreviewSnapshotPart final
 	{
-		ZNPROPERTY(Field = 1) uint32_t capacity{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t alive{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t slotOffset{ 0 };    // slots の先頭(要素数 = alive)
-		ZNPROPERTY(Field = 4) uint32_t particleOffset{ 0 }; // bytes の中の保存属性 SoA
-		ZNPROPERTY(Field = 5) uint32_t particleBytes{ 0 };
-		ZNPROPERTY(Field = 6) uint32_t displayOffset{ 0 };  // bytes の中の表示 SoA
-		ZNPROPERTY(Field = 7) uint32_t displayBytes{ 0 };
-		ZNPROPERTY(Field = 8) uint8_t omitted{ 0 };
-		ZNPROPERTY(Field = 9) uint8_t _reserved0{ 0 };      // 4B 整列(パディング決定性)
-		ZNPROPERTY(Field = 10) uint16_t _reserved1{ 0 };
+		ZNPROPERTY() uint32_t capacity{ 0 };
+		ZNPROPERTY() uint32_t alive{ 0 };
+		ZNPROPERTY() uint32_t slotOffset{ 0 };    // slots の先頭(要素数 = alive)
+		ZNPROPERTY() uint32_t particleOffset{ 0 }; // bytes の中の保存属性 SoA
+		ZNPROPERTY() uint32_t particleBytes{ 0 };
+		ZNPROPERTY() uint32_t displayOffset{ 0 };  // bytes の中の表示 SoA
+		ZNPROPERTY() uint32_t displayBytes{ 0 };
+		ZNPROPERTY() uint8_t omitted{ 0 };
+		ZNPROPERTY() uint8_t _reserved0{ 0 };      // 4B 整列(パディング決定性)
+		ZNPROPERTY() uint16_t _reserved1{ 0 };
 	};
 
 	/**
@@ -375,14 +375,14 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct EffectPreviewSnapshotMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t snapshotSeq{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t step{ 0 };     // 何回目のシミュレーションの結果か
-		ZNPROPERTY(Field = 4) float time{ 0.0f };     // Effect の時刻(秒)
-		ZNPROPERTY(Field = 5) uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 6) ProductSpan<EffectPreviewSnapshotPart> parts{};
-		ZNPROPERTY(Field = 7) ProductSpan<uint32_t> slots{};
-		ZNPROPERTY(Field = 8) ProductSpan<uint8_t> bytes{};
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t snapshotSeq{ 0 };
+		ZNPROPERTY() uint32_t step{ 0 };     // 何回目のシミュレーションの結果か
+		ZNPROPERTY() float time{ 0.0f };     // Effect の時刻(秒)
+		ZNPROPERTY() uint32_t _reserved{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY() ProductSpan<EffectPreviewSnapshotPart> parts{};
+		ZNPROPERTY() ProductSpan<uint32_t> slots{};
+		ZNPROPERTY() ProductSpan<uint8_t> bytes{};
 	};
 
 	//--- シーン同期(エディタ → ランタイム。旧 SceneSync ストリームの op 群を型付きメッセージへ統合)---
@@ -394,7 +394,7 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneBeginLoadMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid level{};
+		ZNPROPERTY() Guid level{};
 	};
 
 	/**
@@ -406,73 +406,73 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SceneCollisionChannelEntry final
 	{
-		ZNPROPERTY(Field = 1) ProductStringRef name{};
-		ZNPROPERTY(Field = 2) uint8_t bit{ 0 };
-		ZNPROPERTY(Field = 3) uint8_t defaultResponse{ 2 };
+		ZNPROPERTY() ProductStringRef name{};
+		ZNPROPERTY() uint8_t bit{ 0 };
+		ZNPROPERTY() uint8_t defaultResponse{ 2 };
 	};
 
 	/** 衝突プリセット 1 本(名前 → 種別チャネル + 応答表 32 × 2bit)。 */
 	ZNSTRUCT(Product)
 	struct SceneCollisionPresetEntry final
 	{
-		ZNPROPERTY(Field = 1) ProductStringRef name{};
-		ZNPROPERTY(Field = 2) uint64_t responses{ 0xAAAAAAAAAAAAAAAAull };
-		ZNPROPERTY(Field = 3) uint8_t objectChannel{ 0 };
+		ZNPROPERTY() ProductStringRef name{};
+		ZNPROPERTY() uint64_t responses{ 0xAAAAAAAAAAAAAAAAull };
+		ZNPROPERTY() uint8_t objectChannel{ 0 };
 	};
 
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneGameSettingsMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid levelExperience{};
-		ZNPROPERTY(Field = 2) Guid projectExperience{};
-		ZNPROPERTY(Field = 3) ProductStringRef projectDefaultRules{};
+		ZNPROPERTY() Guid levelExperience{};
+		ZNPROPERTY() Guid projectExperience{};
+		ZNPROPERTY() ProductStringRef projectDefaultRules{};
 		/** レベル設定の Experience の指定(ExperienceChoice の数値。0 = 継承 / 1 = 指定 / 2 = 構成なし)。 */
-		ZNPROPERTY(Field = 4) uint8_t levelExperienceChoice{ 0 };
+		ZNPROPERTY() uint8_t levelExperienceChoice{ 0 };
 		/** 衝突チャネル/プリセット(プロジェクト設定。全状態を毎回送る)。 */
-		ZNPROPERTY(Field = 5) ProductSpan<SceneCollisionChannelEntry> collisionChannels{};
-		ZNPROPERTY(Field = 6) ProductSpan<SceneCollisionPresetEntry> collisionPresets{};
+		ZNPROPERTY() ProductSpan<SceneCollisionChannelEntry> collisionChannels{};
+		ZNPROPERTY() ProductSpan<SceneCollisionPresetEntry> collisionPresets{};
 	};
 
 	/** レベルロード終了(スナップショット末尾)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneEndLoadMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t reserved{ 0 }; // 空メッセージ(ZPRB は空 root 不可)
+		ZNPROPERTY() uint8_t reserved{ 0 }; // 空メッセージ(ZPRB は空 root 不可)
 	};
 
 	/** エンティティ生成。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneSpawnMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t parentId{ 0 }; // 0 = ルート
-		ZNPROPERTY(Field = 3) int32_t index{ 0 };     // 兄弟内の挿入位置
-		ZNPROPERTY(Field = 4) ProductStringRef name{};
-		ZNPROPERTY(Field = 5) uint8_t visible{ 1 };   // 永続の可視フラグ(初期状態。非表示 entity が 1 フレーム描かれるのを防ぐ)
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() uint64_t parentId{ 0 }; // 0 = ルート
+		ZNPROPERTY() int32_t index{ 0 };     // 兄弟内の挿入位置
+		ZNPROPERTY() ProductStringRef name{};
+		ZNPROPERTY() uint8_t visible{ 1 };   // 永続の可視フラグ(初期状態。非表示 entity が 1 フレーム描かれるのを防ぐ)
 	};
 
 	/** エンティティ破棄(サブツリーごと)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneDestroyMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
 	};
 
 	/** エンティティ改名。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneRenameMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef name{};
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() ProductStringRef name{};
 	};
 
 	/** 親付け替え。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneReparentMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t parentId{ 0 }; // 0 = ルート
-		ZNPROPERTY(Field = 3) int32_t index{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() uint64_t parentId{ 0 }; // 0 = ルート
+		ZNPROPERTY() int32_t index{ 0 };
 	};
 
 	/**
@@ -483,9 +483,9 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneSetVisibilityMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t visible{ 1 };
-		ZNPROPERTY(Field = 3) uint8_t editorHidden{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() uint8_t visible{ 1 };
+		ZNPROPERTY() uint8_t editorHidden{ 0 };
 	};
 
 	/**
@@ -496,20 +496,20 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneAttachComponentMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef componentTypeName{};
-		ZNPROPERTY(Field = 3) ProductSpan<uint8_t> fields{};
-		ZNPROPERTY(Field = 4) uint64_t componentId{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() ProductStringRef componentTypeName{};
+		ZNPROPERTY() ProductSpan<uint8_t> fields{};
+		ZNPROPERTY() uint64_t componentId{ 0 };
 	};
 
 	/** コンポーネント除去。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneDetachComponentMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef componentTypeName{};
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() ProductStringRef componentTypeName{};
 		/** 外す個体(エディタのセッションのコンポーネント id)。0 = 旧送信側(その型の最初の 1 個)。 */
-		ZNPROPERTY(Field = 3) uint64_t componentId{ 0 };
+		ZNPROPERTY() uint64_t componentId{ 0 };
 	};
 
 	/**
@@ -520,15 +520,15 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneEntityReadyMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
 	};
 
 	/** アセットパス登録(Guid → cooked 絶対パス。ホットリロード/後着依存の再解決も担う)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct SceneRegisterAssetPathMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid asset{};
-		ZNPROPERTY(Field = 2) ProductStringRef absolutePath{};
+		ZNPROPERTY() Guid asset{};
+		ZNPROPERTY() ProductStringRef absolutePath{};
 	};
 
 	//--- ギズモ共有状態(双方向 LWW 同期。blob の書き手は一方の言語だけ=方向別 2 メッセージ) ---
@@ -542,16 +542,16 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetGizmoStateMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t mode{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t space{ 0 };
+		ZNPROPERTY() uint8_t mode{ 0 };
+		ZNPROPERTY() uint8_t space{ 0 };
 	};
 
 	/** ランタイム → エディタ: ギズモ状態のローカル変更通知(W/E/R/X キー・コンソール)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct GizmoStateChangedMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t mode{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t space{ 0 };
+		ZNPROPERTY() uint8_t mode{ 0 };
+		ZNPROPERTY() uint8_t space{ 0 };
 	};
 
 	/**
@@ -562,7 +562,7 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct CameraSpeedChangedMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t level{ 4 };
+		ZNPROPERTY() uint8_t level{ 4 };
 	};
 
 	/**
@@ -573,9 +573,9 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct PlayStateMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t playing{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t pauseRequested{ 0 };
-		ZNPROPERTY(Field = 3) uint8_t pauseEffective{ 0 };
+		ZNPROPERTY() uint8_t playing{ 0 };
+		ZNPROPERTY() uint8_t pauseRequested{ 0 };
+		ZNPROPERTY() uint8_t pauseEffective{ 0 };
 	};
 
 	//--- ランタイム → エディタ(C# が読む=CsReader) ---
@@ -584,9 +584,9 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct ConsoleCommandResultMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t ok{ 1 };
-		ZNPROPERTY(Field = 3) ProductStringRef text{};
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() uint8_t ok{ 1 };
+		ZNPROPERTY() ProductStringRef text{};
 	};
 
 	/**
@@ -597,40 +597,40 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct RuntimeOperationMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef name{};
-		ZNPROPERTY(Field = 3) ProductStringRef paramsJson{};
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() ProductStringRef name{};
+		ZNPROPERTY() ProductStringRef paramsJson{};
 	};
 
 	/** ランタイム → エディタ: RuntimeOperationMsg の応答。ok=0 のとき error に理由。resultJson は response の JSON(`{}` 可)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct RuntimeOperationResultMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t ok{ 0 };
-		ZNPROPERTY(Field = 3) ProductStringRef resultJson{};
-		ZNPROPERTY(Field = 4) ProductStringRef error{};
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() uint8_t ok{ 0 };
+		ZNPROPERTY() ProductStringRef resultJson{};
+		ZNPROPERTY() ProductStringRef error{};
 	};
 
 	/** CaptureViewportMsg への応答(PNG バイト列。ok=0 なら error に理由)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct ViewportCaptureReadyMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t requestId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t ok{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t width{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t height{ 0 };
-		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> png{};
-		ZNPROPERTY(Field = 6) ProductStringRef error{};
+		ZNPROPERTY() uint64_t requestId{ 0 };
+		ZNPROPERTY() uint8_t ok{ 0 };
+		ZNPROPERTY() uint32_t width{ 0 };
+		ZNPROPERTY() uint32_t height{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> png{};
+		ZNPROPERTY() ProductStringRef error{};
 	};
 
 	/** ログ転送(Output Log)。level = zen::LogLevel(Trace=0..Fatal=5)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct LogMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t level{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef category{};
-		ZNPROPERTY(Field = 3) ProductStringRef message{};
+		ZNPROPERTY() uint8_t level{ 0 };
+		ZNPROPERTY() ProductStringRef category{};
+		ZNPROPERTY() ProductStringRef message{};
 	};
 
 	/**
@@ -641,17 +641,17 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct ConsoleCatalogEntry final
 	{
-		ZNPROPERTY(Field = 1) uint8_t kind{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t valueType{ 0xFF };
-		ZNPROPERTY(Field = 3) ProductStringRef name{};
-		ZNPROPERTY(Field = 4) ProductStringRef help{};
-		ZNPROPERTY(Field = 5) ProductStringRef value{};
+		ZNPROPERTY() uint8_t kind{ 0 };
+		ZNPROPERTY() uint8_t valueType{ 0xFF };
+		ZNPROPERTY() ProductStringRef name{};
+		ZNPROPERTY() ProductStringRef help{};
+		ZNPROPERTY() ProductStringRef value{};
 	};
 
 	ZNSTRUCT(Product, CsReader)
 	struct ConsoleCatalogMsg final
 	{
-		ZNPROPERTY(Field = 1) ProductSpan<ConsoleCatalogEntry> entries{};
+		ZNPROPERTY() ProductSpan<ConsoleCatalogEntry> entries{};
 	};
 
 	/**
@@ -663,30 +663,30 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct TargetHelloMsg final
 	{
-		ZNPROPERTY(Field = 1) ProductStringRef runtimeInstanceId{};
-		ZNPROPERTY(Field = 2) ProductStringRef launchId{};
-		ZNPROPERTY(Field = 3) uint8_t purpose{ 0 };
-		ZNPROPERTY(Field = 4) ProductStringRef instanceName{};
-		ZNPROPERTY(Field = 5) uint32_t processId{ 0 };
-		ZNPROPERTY(Field = 6) ProductStringRef projectDir{};
+		ZNPROPERTY() ProductStringRef runtimeInstanceId{};
+		ZNPROPERTY() ProductStringRef launchId{};
+		ZNPROPERTY() uint8_t purpose{ 0 };
+		ZNPROPERTY() ProductStringRef instanceName{};
+		ZNPROPERTY() uint32_t processId{ 0 };
+		ZNPROPERTY() ProductStringRef projectDir{};
 	};
 
 	/** トースト通知。severity: 0=Info 1=Success 2=Warning 3=Error。linkPath 非空 = クリック可能リンク。 */
 	ZNSTRUCT(Product, CsReader)
 	struct NotificationMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t severity{ 0 };
-		ZNPROPERTY(Field = 2) ProductStringRef message{};
-		ZNPROPERTY(Field = 3) ProductStringRef linkLabel{};
-		ZNPROPERTY(Field = 4) ProductStringRef linkPath{};
+		ZNPROPERTY() uint8_t severity{ 0 };
+		ZNPROPERTY() ProductStringRef message{};
+		ZNPROPERTY() ProductStringRef linkLabel{};
+		ZNPROPERTY() ProductStringRef linkPath{};
 	};
 
 	/** ビューポートクリックのピック結果。entityId=0 は空クリック。modifiers: bit0=Ctrl bit1=Shift。 */
 	ZNSTRUCT(Product, CsReader)
 	struct PickResultMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t modifiers{ 0 };
+		ZNPROPERTY() uint64_t entityId{ 0 };
+		ZNPROPERTY() uint8_t modifiers{ 0 };
 	};
 
 	/** 配置プレビュー開始(コンテンツブラウザからのドラッグがビューポートへ入った)。
@@ -694,23 +694,23 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct PlacementPreviewBeginMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid assetGuid{};
-		ZNPROPERTY(Field = 2) uint32_t assetType{ 0 };
+		ZNPROPERTY() Guid assetGuid{};
+		ZNPROPERTY() uint32_t assetType{ 0 };
 	};
 
 	/** 配置プレビュー移動(ビューポート正規化 UV [0,1]。原点=左上)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct PlacementPreviewMoveMsg final
 	{
-		ZNPROPERTY(Field = 1) float u{ 0.0f };
-		ZNPROPERTY(Field = 2) float v{ 0.0f };
+		ZNPROPERTY() float u{ 0.0f };
+		ZNPROPERTY() float v{ 0.0f };
 	};
 
 	/** 配置プレビュー終了(ドロップ成立/キャンセル問わず)。ゴーストを破棄する。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct PlacementPreviewEndMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t reserved{ 0 }; // 空メッセージ(ZPRB は空 root 不可)
+		ZNPROPERTY() uint8_t reserved{ 0 }; // 空メッセージ(ZPRB は空 root 不可)
 	};
 
 	/** ランタイム → エディタ: 配置プレビューの現在交点(ワールド translation)。
@@ -718,22 +718,22 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct PlacementPreviewTransformMsg final
 	{
-		ZNPROPERTY(Field = 1) Vector3f translation{ 0.0f, 0.0f, 0.0f };
-		ZNPROPERTY(Field = 2) uint8_t valid{ 0 };
+		ZNPROPERTY() Vector3f translation{ 0.0f, 0.0f, 0.0f };
+		ZNPROPERTY() uint8_t valid{ 0 };
 	};
 
 	/** ギズモ書き戻し(ローカル TRS)。phase = GizmoTransformPhase(Begin=0/Live=1/Commit=2)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct TransformChangedMsg final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2)  uint8_t phase{ 0 };
-		ZNPROPERTY(Field = 3)  Vector3f translation{ 0.0f, 0.0f, 0.0f };
-		ZNPROPERTY(Field = 4)  float qx{ 0.0f };
-		ZNPROPERTY(Field = 5)  float qy{ 0.0f };
-		ZNPROPERTY(Field = 6)  float qz{ 0.0f };
-		ZNPROPERTY(Field = 7)  float qw{ 1.0f };
-		ZNPROPERTY(Field = 8)  Vector3f scale{ 1.0f, 1.0f, 1.0f };
+		ZNPROPERTY()  uint64_t entityId{ 0 };
+		ZNPROPERTY()  uint8_t phase{ 0 };
+		ZNPROPERTY()  Vector3f translation{ 0.0f, 0.0f, 0.0f };
+		ZNPROPERTY()  float qx{ 0.0f };
+		ZNPROPERTY()  float qy{ 0.0f };
+		ZNPROPERTY()  float qz{ 0.0f };
+		ZNPROPERTY()  float qw{ 1.0f };
+		ZNPROPERTY()  Vector3f scale{ 1.0f, 1.0f, 1.0f };
 	};
 
 	/**
@@ -748,28 +748,28 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct ComponentFieldsChangedMsg final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t entityId{ 0 };
-		ZNPROPERTY(Field = 2)  uint64_t componentId{ 0 };
-		ZNPROPERTY(Field = 3)  uint8_t phase{ 0 };
-		ZNPROPERTY(Field = 4)  uint8_t _reserved0{ 0 };  // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 5)  uint16_t _reserved1{ 0 };
-		ZNPROPERTY(Field = 6)  uint32_t _reserved2{ 0 };
-		ZNPROPERTY(Field = 7)  ProductSpan<uint8_t> fields{};
+		ZNPROPERTY()  uint64_t entityId{ 0 };
+		ZNPROPERTY()  uint64_t componentId{ 0 };
+		ZNPROPERTY()  uint8_t phase{ 0 };
+		ZNPROPERTY()  uint8_t _reserved0{ 0 };  // 8B 整列(パディング決定性)
+		ZNPROPERTY()  uint16_t _reserved1{ 0 };
+		ZNPROPERTY()  uint32_t _reserved2{ 0 };
+		ZNPROPERTY()  ProductSpan<uint8_t> fields{};
 	};
 
 	/** ランタイム → エディタのコマンド転送(Ctrl+Z 等のフォーカス外コマンド)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct EditorCommandMsg final
 	{
-		ZNPROPERTY(Field = 1) ProductStringRef commandId{};
+		ZNPROPERTY() ProductStringRef commandId{};
 	};
 
 	/** プレビュー窓の埋め込み準備完了(第 2 窓の HWND)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct MeshPreviewReadyMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t hwnd{ 0 };
 	};
 
 	//--- シーンビューポートペイン(エディタ側スプリッタ分割の追加ペイン。1 ペイン = 1 埋め込み窓)---
@@ -780,14 +780,14 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct OpenSceneViewportMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
 	};
 
 	/** エディタ → ランタイム: シーンペイン窓を閉じる(ランタイムは窓をプールへ返す)。 */
 	ZNSTRUCT(Product, CsWriter)
 	struct CloseSceneViewportMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
 	};
 
 	/**
@@ -798,33 +798,33 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct SetSceneViewportSettingsMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t viewMode{ 0 };
-		ZNPROPERTY(Field = 3) uint8_t showGrid{ 1 };
-		ZNPROPERTY(Field = 4) uint8_t showEditorIcons{ 0 };
-		ZNPROPERTY(Field = 5) uint8_t showViewAxes{ 1 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint8_t viewMode{ 0 };
+		ZNPROPERTY() uint8_t showGrid{ 1 };
+		ZNPROPERTY() uint8_t showEditorIcons{ 0 };
+		ZNPROPERTY() uint8_t showViewAxes{ 1 };
 		/**
 		* 軸固定ビュー(DCC の正射影ビュー)。0 = 自由透視、1..6 = Top/Bottom/Front/Back/Left/Right。
 		* 非 0 でカメラは軸向きの正射影に固定(回転無効=パン+ズームのみ)。ズーム量はランタイム側の状態。
 		*/
-		ZNPROPERTY(Field = 6) uint8_t axisView{ 0 };
-		ZNPROPERTY(Field = 7) uint8_t _reserved0{ 0 }; // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 8) uint16_t _reserved1{ 0 };
+		ZNPROPERTY() uint8_t axisView{ 0 };
+		ZNPROPERTY() uint8_t _reserved0{ 0 }; // 8B 整列(パディング決定性)
+		ZNPROPERTY() uint16_t _reserved1{ 0 };
 		/**
 		* 描画機能のショーフラグ(C++ ShowFlags のビット集合)。0 は「全部 OFF」ではなく
 		* **未設定**として扱い、ランタイムは既定(全部 ON)へ倒す — 旧エディタから来た
 		* メッセージでポストプロセスが全部消えないようにするため。
 		*/
-		ZNPROPERTY(Field = 9) uint32_t showFlags{ 0 };
-		ZNPROPERTY(Field = 10) uint32_t _reserved2{ 0 }; // 8B 整列
+		ZNPROPERTY() uint32_t showFlags{ 0 };
+		ZNPROPERTY() uint32_t _reserved2{ 0 }; // 8B 整列
 	};
 
 	/** ランタイム → エディタ: シーンペイン窓の埋め込み準備完了(HWND)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct SceneViewportReadyMsg final
 	{
-		ZNPROPERTY(Field = 1) uint64_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint64_t hwnd{ 0 };
+		ZNPROPERTY() uint64_t sessionId{ 0 };
+		ZNPROPERTY() uint64_t hwnd{ 0 };
 	};
 
 	//--- 地形ブラシ(ProceduralLandscape.md §3.3 L1-c)---
@@ -841,48 +841,48 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainBrushToolMsg final
 	{
-		ZNPROPERTY(Field = 1) uint8_t enabled{ 0 };
-		ZNPROPERTY(Field = 2) uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten / 3 Smooth / 4 Erase(TerrainBrushMode)
-		ZNPROPERTY(Field = 3) uint8_t canWrite{ 0 };
+		ZNPROPERTY() uint8_t enabled{ 0 };
+		ZNPROPERTY() uint8_t mode{ 0 };        // 0 Raise / 1 Lower / 2 Flatten / 3 Smooth / 4 Erase(TerrainBrushMode)
+		ZNPROPERTY() uint8_t canWrite{ 0 };
 		/** 1 = 均すの目標高さ = ストローク開始地点の地表の高さ(targetHeight は使わない)。0 = targetHeight(ワールド Y)。 */
-		ZNPROPERTY(Field = 11) uint8_t flattenFromStart{ 1 };
+		ZNPROPERTY() uint8_t flattenFromStart{ 1 };
 		// Field 4 = 旧 layerIndex(uint32。2026-09-25 に layerId へ置換 = 欠番)
-		ZNPROPERTY(Field = 5) float radius{ 8.0f };
-		ZNPROPERTY(Field = 6) float hardness{ 0.5f };
-		ZNPROPERTY(Field = 7) float strength{ 0.5f };    // m / スタンプ(筆圧 1)
-		ZNPROPERTY(Field = 8) float targetHeight{ 0.0f };
-		ZNPROPERTY(Field = 9) float heightAlpha{ 1.0f }; // 層の alpha / 単位(合成に使う。エディタの層設定の写し)
-		ZNPROPERTY(Field = 10) float heightUnit{ 0.01f };
+		ZNPROPERTY() float radius{ 8.0f };
+		ZNPROPERTY() float hardness{ 0.5f };
+		ZNPROPERTY() float strength{ 0.5f };    // m / スタンプ(筆圧 1)
+		ZNPROPERTY() float targetHeight{ 0.0f };
+		ZNPROPERTY() float heightAlpha{ 1.0f }; // 層の alpha / 単位(合成に使う。エディタの層設定の写し)
+		ZNPROPERTY() float heightUnit{ 0.01f };
 		/** 書き込み先の編集層(TerrainEditLayer.Id)。空 = 書き込み先なし。ランタイムは反響するだけ(層構成を知らない)。 */
-		ZNPROPERTY(Field = 13) Guid layerId{};
+		ZNPROPERTY() Guid layerId{};
 		/**
 		* 書き込み先の種類(ProceduralLandscape.md §13.5): 0 = 高さ(Paint 層 = GPU で彫る)/ 1..4 = WorldData Paint0..3
 		* (ランタイムは彫らず、スタンプを TerrainBrushStampsMsg でエディタへ返す。エディタが CPU で塗って
 		* TerrainWorldDataUploadMsg で表示へ写す)/ 5 = 植生インスタンス(§13.9。ランタイムが地表に個体を生成して
 		* FoliageBrushMsg で返し、エディタが FoliagePaintedComponent へ書く。Shift = 消す)。
 		*/
-		ZNPROPERTY(Field = 14) uint8_t target{ 0 };
+		ZNPROPERTY() uint8_t target{ 0 };
 		/** 1 = ペンタブレットの筆圧をスタンプに載せる(強さ × 筆圧。WM_POINTER)。0 = 筆圧を無視(常に 1)。 */
-		ZNPROPERTY(Field = 15) uint8_t penPressure{ 0 };
+		ZNPROPERTY() uint8_t penPressure{ 0 };
 		/**
 		* 1 = ブラシが OFF でも編集セッションを張っておく(ProceduralLandscape.md §13.10 セクタ差分ライブ反映)。
 		* エディタは地形スプラインの変更を TerrainEditBaseAdjustMsg(セッション宛て)で表示へ写すので、
 		* 地形をアタッチしている間はセッションが要る。0 = 従来(ブラシ ON のときだけ張る)。
 		*/
-		ZNPROPERTY(Field = 16) uint8_t liveSession{ 0 };
+		ZNPROPERTY() uint8_t liveSession{ 0 };
 		// ---- §13.13 ブラシの選択肢(CPU 正本 BrushApply.h の TerrainBrushParams と 1:1)----
 		/** フォールオフ: 0 Smooth / 1 Linear / 2 Spherical / 3 Tip(TerrainBrushFalloff)。 */
-		ZNPROPERTY(Field = 17) uint8_t falloff{ 0 };
+		ZNPROPERTY() uint8_t falloff{ 0 };
 		/** 蓄積上限(m)。> 0 なら 盛る/削る はストローク開始時の差分から ±buildup まで。0 = 無制限。 */
-		ZNPROPERTY(Field = 18) float buildup{ 0.0f };
+		ZNPROPERTY() float buildup{ 0.0f };
 		/** 形: 0 Circle / 1 Alpha(マスク画像 = TerrainBrushMaskMsg)/ 2 Pattern(マスクをワールド XZ に敷き詰め)。 */
-		ZNPROPERTY(Field = 19) uint8_t shape{ 0 };
+		ZNPROPERTY() uint8_t shape{ 0 };
 		/** マスクの回転(ラジアン)。 */
-		ZNPROPERTY(Field = 20) float maskRotation{ 0.0f };
+		ZNPROPERTY() float maskRotation{ 0.0f };
 		/** Pattern の周期(m)。 */
-		ZNPROPERTY(Field = 21) float patternScale{ 16.0f };
+		ZNPROPERTY() float patternScale{ 16.0f };
 		/** 1 = 反転(盛る ⇄ 削る / 塗る → 引く / 植生 置く → 消す)。押下中の Shift と排他的論理和で効く(パネルの「消す」道具 = 反転 ON)。 */
-		ZNPROPERTY(Field = 22) uint8_t invert{ 0 };
+		ZNPROPERTY() uint8_t invert{ 0 };
 	};
 
 	/**
@@ -892,9 +892,9 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainBrushMaskMsg final
 	{
-		ZNPROPERTY(Field = 1) uint32_t width{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t height{ 0 };
-		ZNPROPERTY(Field = 3) ProductSpan<uint8_t> data{};
+		ZNPROPERTY() uint32_t width{ 0 };
+		ZNPROPERTY() uint32_t height{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> data{};
 	};
 
 	/**
@@ -905,19 +905,19 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainBrushStampsMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid terrainGuid{};
-		ZNPROPERTY(Field = 2) uint32_t strokeId{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t target{ 0 };   // 1..4 = Paint0..3
-		ZNPROPERTY(Field = 4) uint32_t phase{ 0 };    // 0 = スタンプ / 1 = ストローク終了
-		ZNPROPERTY(Field = 5) uint32_t invert{ 0 };   // 1 = Shift(足す ⇄ 引く)
-		ZNPROPERTY(Field = 6) float radius{ 8.0f };
-		ZNPROPERTY(Field = 7) float hardness{ 0.5f };
-		ZNPROPERTY(Field = 8) float strength{ 0.5f }; // 1 スタンプ(筆圧 1)で足す割合(0..1)
-		ZNPROPERTY(Field = 9) ProductSpan<uint8_t> stamps{};
+		ZNPROPERTY() Guid terrainGuid{};
+		ZNPROPERTY() uint32_t strokeId{ 0 };
+		ZNPROPERTY() uint32_t target{ 0 };   // 1..4 = Paint0..3
+		ZNPROPERTY() uint32_t phase{ 0 };    // 0 = スタンプ / 1 = ストローク終了
+		ZNPROPERTY() uint32_t invert{ 0 };   // 1 = Shift(足す ⇄ 引く)
+		ZNPROPERTY() float radius{ 8.0f };
+		ZNPROPERTY() float hardness{ 0.5f };
+		ZNPROPERTY() float strength{ 0.5f }; // 1 スタンプ(筆圧 1)で足す割合(0..1)
+		ZNPROPERTY() ProductSpan<uint8_t> stamps{};
 		/** 地形 Entity のワールド平行移動(エディタが Origin と合わせてテクセルへ換算する)。 */
-		ZNPROPERTY(Field = 10) float translationX{ 0.0f };
-		ZNPROPERTY(Field = 11) float translationY{ 0.0f };
-		ZNPROPERTY(Field = 12) float translationZ{ 0.0f };
+		ZNPROPERTY() float translationX{ 0.0f };
+		ZNPROPERTY() float translationY{ 0.0f };
+		ZNPROPERTY() float translationZ{ 0.0f };
 	};
 
 	/**
@@ -928,11 +928,11 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct FoliageBrushMsg final
 	{
-		ZNPROPERTY(Field = 1) uint32_t strokeId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t phase{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t erase{ 0 };
-		ZNPROPERTY(Field = 4) float radius{ 8.0f };
-		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> data{};
+		ZNPROPERTY() uint32_t strokeId{ 0 };
+		ZNPROPERTY() uint32_t phase{ 0 };
+		ZNPROPERTY() uint32_t erase{ 0 };
+		ZNPROPERTY() float radius{ 8.0f };
+		ZNPROPERTY() ProductSpan<uint8_t> data{};
 	};
 
 	/**
@@ -943,12 +943,12 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainWorldDataUploadMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid terrainGuid{};
-		ZNPROPERTY(Field = 2) uint32_t slot{ 10 };
-		ZNPROPERTY(Field = 3) uint32_t lod{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t gridX{ 0 };
-		ZNPROPERTY(Field = 5) uint32_t gridZ{ 0 };
-		ZNPROPERTY(Field = 6) ProductSpan<uint8_t> data{};
+		ZNPROPERTY() Guid terrainGuid{};
+		ZNPROPERTY() uint32_t slot{ 10 };
+		ZNPROPERTY() uint32_t lod{ 0 };
+		ZNPROPERTY() uint32_t gridX{ 0 };
+		ZNPROPERTY() uint32_t gridZ{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> data{};
 	};
 
 	/**
@@ -958,22 +958,22 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainEditUploadDeltaMsg final
 	{
-		ZNPROPERTY(Field = 1) uint32_t sectorX{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t sectorZ{ 0 };
+		ZNPROPERTY() uint32_t sectorX{ 0 };
+		ZNPROPERTY() uint32_t sectorZ{ 0 };
 		/** 1 = セッション開始時の既存差分(cooked は含み済み → ランタイムは base を戻す)。0 = Undo/Redo の上書き。 */
-		ZNPROPERTY(Field = 3) uint32_t initial{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t _reserved0{ 0 };
-		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> delta{};
+		ZNPROPERTY() uint32_t initial{ 0 };
+		ZNPROPERTY() uint32_t _reserved0{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> delta{};
 		/**
 		* 宛先の編集セッション id(TerrainEditSessionBeganMsg::sessionId の反響)。ランタイムは現在のセッションと
 		* 違う id を捨てる(張り直し前のセッション宛ての差分を新しいセッションへ当てない)。0 = 不明(旧送信側)で受理。
 		*/
-		ZNPROPERTY(Field = 6) uint32_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t sessionId{ 0 };
 		/**
 		* 宛先の層(セッションが束縛している層 = TerrainEditSessionBeganMsg::layerId の反響)。ランタイムは違う層宛てを捨てる
 		* (セッションの delta テクスチャは 1 層ぶんなので、別層の値を当てると表示が狂う)。
 		*/
-		ZNPROPERTY(Field = 7) Guid layerId{};
+		ZNPROPERTY() Guid layerId{};
 	};
 
 	/**
@@ -984,11 +984,11 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainEditBaseAdjustMsg final
 	{
-		ZNPROPERTY(Field = 1) uint32_t sessionId{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t sectorX{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t sectorZ{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t _reserved0{ 0 };
-		ZNPROPERTY(Field = 5) ProductSpan<uint8_t> offsets{};
+		ZNPROPERTY() uint32_t sessionId{ 0 };
+		ZNPROPERTY() uint32_t sectorX{ 0 };
+		ZNPROPERTY() uint32_t sectorZ{ 0 };
+		ZNPROPERTY() uint32_t _reserved0{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> offsets{};
 	};
 
 	/**
@@ -999,13 +999,13 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainEditSessionBeganMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid terrainGuid{};
+		ZNPROPERTY() Guid terrainGuid{};
 		// Field 2 = 旧 layerIndex(2026-09-25 に layerId へ置換 = 欠番)
-		ZNPROPERTY(Field = 3) uint32_t sectorsX{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t sectorsZ{ 0 };
+		ZNPROPERTY() uint32_t sectorsX{ 0 };
+		ZNPROPERTY() uint32_t sectorsZ{ 0 };
 		/** セッション開始ごとに増える id(1 始まり)。エディタは以後の TerrainEditUploadDeltaMsg::sessionId に載せて返す。 */
-		ZNPROPERTY(Field = 5) uint32_t sessionId{ 0 };
-		ZNPROPERTY(Field = 6) Guid layerId{};
+		ZNPROPERTY() uint32_t sessionId{ 0 };
+		ZNPROPERTY() Guid layerId{};
 	};
 
 	/**
@@ -1018,18 +1018,18 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainEditSectorDeltaMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid terrainGuid{};
-		ZNPROPERTY(Field = 2) uint32_t strokeId{ 0 };
+		ZNPROPERTY() Guid terrainGuid{};
+		ZNPROPERTY() uint32_t strokeId{ 0 };
 		// Field 3 = 旧 layerIndex(2026-09-25 に layerId へ置換 = 欠番)
-		ZNPROPERTY(Field = 4) uint32_t sectorX{ 0 };
-		ZNPROPERTY(Field = 5) uint32_t sectorZ{ 0 };
-		ZNPROPERTY(Field = 6) uint32_t sectorsX{ 0 };  // 地形のセクタ数(エディタが source 寸法と突き合わせる)
-		ZNPROPERTY(Field = 7) uint32_t sectorsZ{ 0 };
+		ZNPROPERTY() uint32_t sectorX{ 0 };
+		ZNPROPERTY() uint32_t sectorZ{ 0 };
+		ZNPROPERTY() uint32_t sectorsX{ 0 };  // 地形のセクタ数(エディタが source 寸法と突き合わせる)
+		ZNPROPERTY() uint32_t sectorsZ{ 0 };
 		/** このストロークで送るセクタの総数と通し番号(エディタは全部揃ってから Undo 1 段にまとめる)。 */
-		ZNPROPERTY(Field = 8) uint32_t sectorCount{ 0 };
-		ZNPROPERTY(Field = 9) uint32_t sectorIndex{ 0 };
-		ZNPROPERTY(Field = 10) ProductSpan<uint8_t> delta{};
-		ZNPROPERTY(Field = 11) Guid layerId{};
+		ZNPROPERTY() uint32_t sectorCount{ 0 };
+		ZNPROPERTY() uint32_t sectorIndex{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> delta{};
+		ZNPROPERTY() Guid layerId{};
 	};
 
 	/** 侵食ベイクの結果は TerrainEditSectorDeltaMsg で返す。その strokeId にこのビットが立つ(ブラシのストロークと区別)。 */
@@ -1044,35 +1044,35 @@ namespace zen
 	ZNSTRUCT(Product, CsWriter)
 	struct TerrainErosionBakeMsg final
 	{
-		ZNPROPERTY(Field = 1) uint32_t seed{ 1 };
-		ZNPROPERTY(Field = 2) uint32_t dropletCount{ 200000 };
-		ZNPROPERTY(Field = 3) uint32_t maxLifetime{ 64 };
-		ZNPROPERTY(Field = 4) uint32_t erosionRadius{ 3 };
-		ZNPROPERTY(Field = 5) uint32_t thermalIterations{ 8 };
-		ZNPROPERTY(Field = 6) uint32_t _reserved0{ 0 };
-		ZNPROPERTY(Field = 7) float inertia{ 0.05f };
-		ZNPROPERTY(Field = 8) float sedimentCapacityFactor{ 4.0f };
-		ZNPROPERTY(Field = 9) float minSedimentCapacity{ 0.01f };
-		ZNPROPERTY(Field = 10) float depositSpeed{ 0.3f };
-		ZNPROPERTY(Field = 11) float erodeSpeed{ 0.3f };
-		ZNPROPERTY(Field = 12) float evaporateSpeed{ 0.01f };
-		ZNPROPERTY(Field = 13) float gravity{ 4.0f };
-		ZNPROPERTY(Field = 14) float initialWater{ 1.0f };
-		ZNPROPERTY(Field = 15) float initialSpeed{ 1.0f };
-		ZNPROPERTY(Field = 16) float thermalTalusTan{ 0.7f };
-		ZNPROPERTY(Field = 17) float thermalRate{ 0.5f };
-		ZNPROPERTY(Field = 18) float heightUnit{ 0.01f }; // 結果差分の int16 1 単位(m)
+		ZNPROPERTY() uint32_t seed{ 1 };
+		ZNPROPERTY() uint32_t dropletCount{ 200000 };
+		ZNPROPERTY() uint32_t maxLifetime{ 64 };
+		ZNPROPERTY() uint32_t erosionRadius{ 3 };
+		ZNPROPERTY() uint32_t thermalIterations{ 8 };
+		ZNPROPERTY() uint32_t _reserved0{ 0 };
+		ZNPROPERTY() float inertia{ 0.05f };
+		ZNPROPERTY() float sedimentCapacityFactor{ 4.0f };
+		ZNPROPERTY() float minSedimentCapacity{ 0.01f };
+		ZNPROPERTY() float depositSpeed{ 0.3f };
+		ZNPROPERTY() float erodeSpeed{ 0.3f };
+		ZNPROPERTY() float evaporateSpeed{ 0.01f };
+		ZNPROPERTY() float gravity{ 4.0f };
+		ZNPROPERTY() float initialWater{ 1.0f };
+		ZNPROPERTY() float initialSpeed{ 1.0f };
+		ZNPROPERTY() float thermalTalusTan{ 0.7f };
+		ZNPROPERTY() float thermalRate{ 0.5f };
+		ZNPROPERTY() float heightUnit{ 0.01f }; // 結果差分の int16 1 単位(m)
 	};
 
 	/** ランタイム → エディタ: 侵食ベイクの状態(state 0 開始 / 1 進行中 / 2 完了 / 3 失敗。progress 0..1)。 */
 	ZNSTRUCT(Product, CsReader)
 	struct TerrainErosionStatusMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid terrainGuid{};
-		ZNPROPERTY(Field = 2) uint32_t bakeId{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t state{ 0 };
-		ZNPROPERTY(Field = 4) float progress{ 0.0f };
-		ZNPROPERTY(Field = 5) uint32_t _reserved0{ 0 };
+		ZNPROPERTY() Guid terrainGuid{};
+		ZNPROPERTY() uint32_t bakeId{ 0 };
+		ZNPROPERTY() uint32_t state{ 0 };
+		ZNPROPERTY() float progress{ 0.0f };
+		ZNPROPERTY() uint32_t _reserved0{ 0 };
 	};
 
 	/**
@@ -1082,9 +1082,9 @@ namespace zen
 	ZNSTRUCT(Product, CsReader)
 	struct AssetThumbnailReadyMsg final
 	{
-		ZNPROPERTY(Field = 1) Guid assetGuid{};
-		ZNPROPERTY(Field = 2) uint32_t width{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t height{ 0 };
-		ZNPROPERTY(Field = 4) ProductSpan<uint8_t> rgba{};
+		ZNPROPERTY() Guid assetGuid{};
+		ZNPROPERTY() uint32_t width{ 0 };
+		ZNPROPERTY() uint32_t height{ 0 };
+		ZNPROPERTY() ProductSpan<uint8_t> rgba{};
 	};
 }

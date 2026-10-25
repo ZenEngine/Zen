@@ -24,28 +24,28 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct CurveProductKey final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t tick{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float value{ 0.0f };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float tanIn{ 0.0f };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		float tanOut{ 0.0f };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		uint8_t interp{ 2 };
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint8_t weightMode{ 0 };
 
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		float tanInWeight{ 0.0f };
 
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		float tanOutWeight{ 0.0f };
 	};
 
@@ -53,16 +53,16 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct CurveProductChannel final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t keyStart{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t keyCount{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t preExtrapolation{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t postExtrapolation{ 0 };
 	};
 
@@ -71,16 +71,16 @@ namespace zen
 	struct CurveProduct final
 	{
 		/** レート(有理)。tick / (num/den) = 秒。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t rateNumerator{ 1000 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t rateDenominator{ 1 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductSpan<CurveProductChannel> channels{};
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		ProductSpan<CurveProductKey> keys{};
 	};
 }

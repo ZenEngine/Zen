@@ -28,66 +28,66 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct TerrainNodeRecord final
 	{
-		ZNPROPERTY(Field = 1) uint32_t lod{ 0 };
+		ZNPROPERTY() uint32_t lod{ 0 };
 		/** この LOD 段でのノード格子座標(ノード辺長 = 128m << lod)。 */
-		ZNPROPERTY(Field = 2) int32_t gridX{ 0 };
-		ZNPROPERTY(Field = 3) int32_t gridZ{ 0 };
+		ZNPROPERTY() int32_t gridX{ 0 };
+		ZNPROPERTY() int32_t gridZ{ 0 };
 		/** ノード内の実高さ範囲(m)。カリング球/量子化ヘッダ用。 */
-		ZNPROPERTY(Field = 4) float minHeight{ 0.0f };
-		ZNPROPERTY(Field = 5) float maxHeight{ 0.0f };
+		ZNPROPERTY() float minHeight{ 0.0f };
+		ZNPROPERTY() float maxHeight{ 0.0f };
 		/** bulk: 257² × u16(R16_UNORM、行優先 z 外側)。 */
-		ZNPROPERTY(Field = 6) uint32_t heightChunk{ 0 };
+		ZNPROPERTY() uint32_t heightChunk{ 0 };
 		/** bulk: 257² × u8 マテリアル ID。kTerrainInvalidChunk = 無し(全 0)。 */
-		ZNPROPERTY(Field = 7) uint32_t materialChunk{ kTerrainInvalidChunk };
+		ZNPROPERTY() uint32_t materialChunk{ kTerrainInvalidChunk };
 		/**
 		* 子 (2x+dx, 2z+dz) の record index = childBase + dz * gridW(lod-1) + dx(gridW(l) = ceil(sectorsX / 2^l))。
 		* 子が格子外(2x+dx >= gridW(lod-1) 等)の象限は存在しない。kTerrainInvalidNode = 葉(lod 0)。
 		*/
-		ZNPROPERTY(Field = 8) uint32_t childBase{ kTerrainInvalidNode };
+		ZNPROPERTY() uint32_t childBase{ kTerrainInvalidNode };
 		/**
 		* WorldData 派生層(ProceduralLandscape.md §4。WorldDataBuild.h の量子化が単一真実)。
 		* bulk: 257² × u8。LOD0 = 全体場から計算後スライス、LOD1.. = 2:1 間引き(高さと同じ規則 = mip 相当)。
 		* kTerrainInvalidChunk = 無し(旧 cooked)。
 		*/
-		ZNPROPERTY(Field = 9) uint32_t slopeChunk{ kTerrainInvalidChunk };     // 傾斜(度 / 90 × 255)
-		ZNPROPERTY(Field = 10) uint32_t curvatureChunk{ kTerrainInvalidChunk }; // 曲率(128 中心・±127 = ±kTerrainCurvatureRange)
+		ZNPROPERTY() uint32_t slopeChunk{ kTerrainInvalidChunk };     // 傾斜(度 / 90 × 255)
+		ZNPROPERTY() uint32_t curvatureChunk{ kTerrainInvalidChunk }; // 曲率(128 中心・±127 = ±kTerrainCurvatureRange)
 		/**
 		* WorldData の残りの層(§4.1 の表。L6/L7。すべて 257² × u8・LOD0 = 0.5 m 格子へ最近傍で持ち上げてからスライス、
 		* LOD1.. = 2:1 間引き = Slope と同じ規則)。kTerrainInvalidChunk = 層なし(未計算 / 入力なし)。
 		* スロット順は PlacementWorldDataLayer(PlacementCook)/ TerrainWorldDataSlot(Engine)と同じ。
 		*/
-		ZNPROPERTY(Field = 11) uint32_t flowChunk{ kTerrainInvalidChunk };           // D8 累積流量 log(4 m 計算)
-		ZNPROPERTY(Field = 12) uint32_t occlusionChunk{ kTerrainInvalidChunk };      // 方向スキャン遮蔽(2 m 計算)
-		ZNPROPERTY(Field = 13) uint32_t distanceWaterChunk{ kTerrainInvalidChunk };  // 水(海面/水スプライン)距離 Log
-		ZNPROPERTY(Field = 14) uint32_t distanceRoadChunk{ kTerrainInvalidChunk };   // 道路スプライン距離 Log
-		ZNPROPERTY(Field = 15) uint32_t distanceObjectChunk{ kTerrainInvalidChunk }; // 配置物距離 Log(焼き占有由来。1 m 計算)
-		ZNPROPERTY(Field = 16) uint32_t occupancyChunk{ kTerrainInvalidChunk };      // 配置物占有(0/255。1 m 計算)
-		ZNPROPERTY(Field = 17) uint32_t paint0Chunk{ kTerrainInvalidChunk };         // ペイント層 0..3(ブラシ)
-		ZNPROPERTY(Field = 18) uint32_t paint1Chunk{ kTerrainInvalidChunk };
-		ZNPROPERTY(Field = 19) uint32_t paint2Chunk{ kTerrainInvalidChunk };
-		ZNPROPERTY(Field = 20) uint32_t paint3Chunk{ kTerrainInvalidChunk };
-		ZNPROPERTY(Field = 21) uint32_t biomeIdChunk{ kTerrainInvalidChunk };        // バイオーム ID
-		ZNPROPERTY(Field = 22) uint32_t biomeWeightChunk{ kTerrainInvalidChunk };    // バイオーム重み
-		ZNPROPERTY(Field = 23) uint32_t reliefChunk{ kTerrainInvalidChunk };         // 起伏(高さ − 半径内平均。128 中心。0.5 m 計算)
-		ZNPROPERTY(Field = 24) uint32_t sunExposureChunk{ kTerrainInvalidChunk };    // 日当たり(太陽の弧の直達光平均。2 m 計算)
+		ZNPROPERTY() uint32_t flowChunk{ kTerrainInvalidChunk };           // D8 累積流量 log(4 m 計算)
+		ZNPROPERTY() uint32_t occlusionChunk{ kTerrainInvalidChunk };      // 方向スキャン遮蔽(2 m 計算)
+		ZNPROPERTY() uint32_t distanceWaterChunk{ kTerrainInvalidChunk };  // 水(海面/水スプライン)距離 Log
+		ZNPROPERTY() uint32_t distanceRoadChunk{ kTerrainInvalidChunk };   // 道路スプライン距離 Log
+		ZNPROPERTY() uint32_t distanceObjectChunk{ kTerrainInvalidChunk }; // 配置物距離 Log(焼き占有由来。1 m 計算)
+		ZNPROPERTY() uint32_t occupancyChunk{ kTerrainInvalidChunk };      // 配置物占有(0/255。1 m 計算)
+		ZNPROPERTY() uint32_t paint0Chunk{ kTerrainInvalidChunk };         // ペイント層 0..3(ブラシ)
+		ZNPROPERTY() uint32_t paint1Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY() uint32_t paint2Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY() uint32_t paint3Chunk{ kTerrainInvalidChunk };
+		ZNPROPERTY() uint32_t biomeIdChunk{ kTerrainInvalidChunk };        // バイオーム ID
+		ZNPROPERTY() uint32_t biomeWeightChunk{ kTerrainInvalidChunk };    // バイオーム重み
+		ZNPROPERTY() uint32_t reliefChunk{ kTerrainInvalidChunk };         // 起伏(高さ − 半径内平均。128 中心。0.5 m 計算)
+		ZNPROPERTY() uint32_t sunExposureChunk{ kTerrainInvalidChunk };    // 日当たり(太陽の弧の直達光平均。2 m 計算)
 	};
 
 	/** 地表マテリアル層(≤16)。テクスチャは Texture2D アセット Guid(bridge が bindless index 化)。 */
 	ZNSTRUCT(Product)
 	struct TerrainLayerRecord final
 	{
-		ZNPROPERTY(Field = 1) Guid albedo{};
-		ZNPROPERTY(Field = 2) Guid normal{};
-		ZNPROPERTY(Field = 3) Guid arm{}; // AO/Roughness/Metallic パック(A = height blend 用高さ)
-		ZNPROPERTY(Field = 4) float tilingMeters{ 4.0f };
-		ZNPROPERTY(Field = 5) float heightBlendSharpness{ 0.2f };
+		ZNPROPERTY() Guid albedo{};
+		ZNPROPERTY() Guid normal{};
+		ZNPROPERTY() Guid arm{}; // AO/Roughness/Metallic パック(A = height blend 用高さ)
+		ZNPROPERTY() float tilingMeters{ 4.0f };
+		ZNPROPERTY() float heightBlendSharpness{ 0.2f };
 		// 被覆ルール(TerrainSurfaceComposite.md §2.3。段階 A では口だけ = 既定 strength 0 で無効)。
 		// 傾斜 [start, end] 度・高度 [start, end] m の範囲で層を自動的に重ねる。strength = 手塗り ID に対する強さ(0..1)。
-		ZNPROPERTY(Field = 6) float coverageSlopeStartDeg{ 0.0f };
-		ZNPROPERTY(Field = 7) float coverageSlopeEndDeg{ 90.0f };
-		ZNPROPERTY(Field = 8) float coverageHeightStart{ 0.0f };
-		ZNPROPERTY(Field = 9) float coverageHeightEnd{ 0.0f };
-		ZNPROPERTY(Field = 10) float coverageStrength{ 0.0f };
+		ZNPROPERTY() float coverageSlopeStartDeg{ 0.0f };
+		ZNPROPERTY() float coverageSlopeEndDeg{ 90.0f };
+		ZNPROPERTY() float coverageHeightStart{ 0.0f };
+		ZNPROPERTY() float coverageHeightEnd{ 0.0f };
+		ZNPROPERTY() float coverageStrength{ 0.0f };
 	};
 
 	/**
@@ -99,23 +99,23 @@ namespace zen
 	struct TerrainProduct final
 	{
 		/** ワールド原点(LOD0 セクタ (0,0) の (-x,-z) 角。float=±8km 前提)。 */
-		ZNPROPERTY(Field = 1) float originX{ 0.0f };
-		ZNPROPERTY(Field = 2) float originY{ 0.0f };
-		ZNPROPERTY(Field = 3) float originZ{ 0.0f };
-		ZNPROPERTY(Field = 4) float sampleSpacing{ kTerrainSampleSpacingMeters };
-		ZNPROPERTY(Field = 5) uint32_t samplesPerNode{ kTerrainSamplesPerNode };
-		ZNPROPERTY(Field = 6) float heightOffset{ 0.0f };
-		ZNPROPERTY(Field = 7) float heightScale{ 1.0f };
+		ZNPROPERTY() float originX{ 0.0f };
+		ZNPROPERTY() float originY{ 0.0f };
+		ZNPROPERTY() float originZ{ 0.0f };
+		ZNPROPERTY() float sampleSpacing{ kTerrainSampleSpacingMeters };
+		ZNPROPERTY() uint32_t samplesPerNode{ kTerrainSamplesPerNode };
+		ZNPROPERTY() float heightOffset{ 0.0f };
+		ZNPROPERTY() float heightScale{ 1.0f };
 		/** LOD0 セクタ個数。 */
-		ZNPROPERTY(Field = 8) uint32_t sectorsX{ 0 };
-		ZNPROPERTY(Field = 9) uint32_t sectorsZ{ 0 };
-		ZNPROPERTY(Field = 10) uint32_t lodCount{ kTerrainLodCount };
+		ZNPROPERTY() uint32_t sectorsX{ 0 };
+		ZNPROPERTY() uint32_t sectorsZ{ 0 };
+		ZNPROPERTY() uint32_t lodCount{ kTerrainLodCount };
 		/** ノード列(粗→細。ルート(最上位 LOD)が先頭から rootCount 個)。 */
-		ZNPROPERTY(Field = 11) ProductSpan<TerrainNodeRecord> nodes{};
-		ZNPROPERTY(Field = 12) ProductSpan<TerrainLayerRecord> layers{};
+		ZNPROPERTY() ProductSpan<TerrainNodeRecord> nodes{};
+		ZNPROPERTY() ProductSpan<TerrainLayerRecord> layers{};
 		/** bulk: LOD0 全セクタ連結 float32 257²(セクタ順 z 外側 x 内側。Jolt 直渡し。穴=FLT_MAX)。 */
-		ZNPROPERTY(Field = 13) uint32_t physicsChunk{ kTerrainInvalidChunk };
-		ZNPROPERTY(Field = 14) uint32_t rootCount{ 0 };
+		ZNPROPERTY() uint32_t physicsChunk{ kTerrainInvalidChunk };
+		ZNPROPERTY() uint32_t rootCount{ 0 };
 	};
 
 	/** cooker が組み立てる書き出し入力。bulkChunks[i] が record の *Chunk 行番号に対応する。 */

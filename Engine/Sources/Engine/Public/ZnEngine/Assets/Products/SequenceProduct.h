@@ -23,19 +23,19 @@ namespace zen
 	struct SequenceProductBinding final
 	{
 		/** Possessable: レベル側 SequenceBindingComponent の Guid。Spawnable: 未使用(ゼロ)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid bindingGuid{};
 
 		/** Spawnable: 生成する Prefab の identity。Possessable: ゼロ。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		Guid prefab{};
 
 		/** 表示名(診断用。解決には使わない)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
 		/** 0 = Possessable / 1 = Spawnable。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t kind{ 0 };
 	};
 
@@ -43,19 +43,19 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductKey final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t tick{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float value{ 0.0f };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float tanIn{ 0.0f };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		float tanOut{ 0.0f };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		uint8_t interp{ 2 };
 	};
 
@@ -63,16 +63,16 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductCurve final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t keyStart{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t keyCount{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t preExtrapolation{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t postExtrapolation{ 0 };
 	};
 
@@ -80,13 +80,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductCameraCut final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t start{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		int64_t end{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 	};
 
@@ -97,10 +97,10 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductTransformTrack final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t curveStart{ 0 };
 	};
 
@@ -112,26 +112,26 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductPropertyTrack final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t componentTypeId{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t fieldId{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t valueKind{ 0 };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		uint32_t curveStart{ 0 };
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint32_t curveCount{ 0 };
 
 		/** "Component.field"(診断用。解決には使わない)。 */
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		ProductStringRef path{};
 	};
 
@@ -139,25 +139,25 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductAnimClipSection final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t start{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		int64_t end{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		Guid clip{};
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		int64_t clipStartTick{ 0 };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		float rate{ 1.0f };
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint8_t loop{ 0 };
 	};
 
@@ -165,17 +165,17 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductEvent final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t tick{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t nameHash{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
 		/** 0xFFFF = シーケンス全体のイベント(スロット無し)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint16_t slot{ 0xFFFFu };
 	};
 
@@ -183,13 +183,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductVisibilitySection final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		int64_t start{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		int64_t end{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 	};
 
@@ -200,16 +200,16 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SequenceProductWriteTarget final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t componentTypeId{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t fieldId{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint16_t slot{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t kind{ 0 };
 	};
 
@@ -218,44 +218,44 @@ namespace zen
 	struct SequenceProduct final
 	{
 		/** レート(有理)。tick / (num/den) = 秒。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t rateNumerator{ 30 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t rateDenominator{ 1 };
 
 		/** シーケンス長(tick)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		int64_t duration{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductBinding> bindings{};
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductCameraCut> cameraCuts{};
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductTransformTrack> transformTracks{};
 
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductPropertyTrack> propertyTracks{};
 
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductAnimClipSection> animClipSections{};
 
-		ZNPROPERTY(Field = 9)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductEvent> events{};
 
-		ZNPROPERTY(Field = 10)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductVisibilitySection> visibilitySections{};
 
-		ZNPROPERTY(Field = 11)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductCurve> curves{};
 
-		ZNPROPERTY(Field = 12)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductKey> keys{};
 
-		ZNPROPERTY(Field = 13)
+		ZNPROPERTY()
 		ProductSpan<SequenceProductWriteTarget> writeTargets{};
 	};
 }

@@ -15,7 +15,7 @@ namespace zen
 	struct UiLayoutProduct final
 	{
 		/** cooked マークアップ(タグ付きバイナリ。復号は Ui 統合層=UiLayoutSerializer)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductSpan<uint8_t> markup{};
 	};
 }
