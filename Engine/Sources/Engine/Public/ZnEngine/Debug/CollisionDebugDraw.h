@@ -15,7 +15,7 @@ namespace zen
 	* (三角形が多すぎるメッシュは bounds ボックスへフォールバック)。
 	* コンポーネント可視化(viz.MeshCollision)とメッシュプレビュー(preview.collision)の共通実装。
 	*/
-	ZNENGINE_API void DrawStaticMeshCollision(const ResStaticMesh& mesh, const WorldTransform& transform,
+	ZNENGINE_API void DrawStaticMeshCollision(DebugDrawQueue& draw, const ResStaticMesh& mesh, const WorldTransform& transform,
 		const LinearColor& hullColor, const LinearColor& trimeshColor);
 
 	/**
@@ -24,7 +24,7 @@ namespace zen
 	* float3 点列 + ハルごとの点数/インデックス数、index はハルローカル)。
 	* index が無いハルは AABB ボックスで代替(cooked 経路と同じ fail-soft)。
 	*/
-	ZNENGINE_API void DrawCollisionHullWires(Span<const float> pointsXyz,
+	ZNENGINE_API void DrawCollisionHullWires(DebugDrawQueue& draw, Span<const float> pointsXyz,
 		Span<const uint32_t> hullPointCounts, Span<const uint32_t> indices,
 		Span<const uint32_t> hullIndexCounts, const WorldTransform& transform,
 		const LinearColor& color);

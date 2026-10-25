@@ -5,6 +5,7 @@
 #include <ZnEngine/Camera/CameraTransition.h>
 #include <ZnEngine/Camera/WorldCameraAttachment.h>
 #include <ZnEngine/GameViewportClient.h>
+#include <ZnEngine/RenderViewBuilder.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -267,6 +268,184 @@ TEST(CameraDirectorTest, ExplicitCutDropsBlendAndAdvancesSerial)
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
 	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+}
+
+TEST(CameraDirectorTest, ProjectionAndOrthographicLensComeFromCameraNotFallback)
+{
+	World world{};
+	const EntityHandle perspective{ MakeCamera(world, "Perspective", Vector3f{ 0.0f, 0.0f, 0.0f }) };
+	const EntityHandle orthographic{ MakeCamera(world, "Orthographic", Vector3f{ 0.0f, 40.0f, 0.0f }) };
+	{
+		CameraComponent* const camera{ world.GetEntity(orthographic)->FindComponentByType<CameraComponent>() };
+		camera->SetProjection(CameraProjection::Orthographic);
+		camera->SetOrthographicHeight(12.0f);
+		camera->SetOrthographicNearPlane(-5.0f);
+		camera->SetOrthographicFarPlane(60.0f);
+	}
+
+	// fallback が正射影(エディタの従ビューから Play)でも、透視のカメラは透視で映す。
+	CameraState fallback{ MakeFallback() };
+	fallback.projection = CameraProjection::Orthographic;
+	fallback.orthoHalfHeight = 3.0f;
+	CameraDirector director{};
+	director.SetFallback(fallback);
+	director.Advance(world, 0.016f); // 自動 = 最初のカメラ(透視)
+	ASSERT_TRUE(director.Current() == perspective);
+	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Perspective);
+	EXPECT_NEAR(director.Frame().state.nearPlane, 0.25f, 1e-6f); // 透視の near は fallback から
+
+	director.SetTarget(orthographic, CameraTransitionSpec::Cut());
+	director.Advance(world, 0.016f);
+	const CameraState& state{ director.Frame().state };
+	EXPECT_EQ(state.projection, CameraProjection::Orthographic);
+	EXPECT_FLOAT_EQ(state.orthoHalfHeight, 6.0f); // 全体の高さ 12 → 半高 6
+	EXPECT_FLOAT_EQ(state.nearPlane, -5.0f);
+	EXPECT_FLOAT_EQ(state.farPlane, 60.0f);
+}
+
+TEST(CameraDirectorTest, BlendAcrossProjectionsBecomesCut)
+{
+	World world{};
+	(void)MakeCamera(world, "Perspective", Vector3f{ 0.0f, 0.0f, 0.0f });
+	const EntityHandle orthographic{ MakeCamera(world, "Orthographic", Vector3f{ 10.0f, 0.0f, 0.0f }) };
+	world.GetEntity(orthographic)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
+	CameraDirector director{};
+	director.Advance(world, 0.016f);
+	const uint32_t serial{ director.Frame().discontinuitySerial };
+
+	// 投影の種類をまたぐブレンドは対応外 = 頼まれてもその場でカット(途中の値を作らない)。
+	director.SetTarget(orthographic, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
+	director.Advance(world, 0.5f);
+	EXPECT_FALSE(director.IsBlending());
+	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
+	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Orthographic);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+
+	director.Advance(world, 0.5f);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u); // 変わらなければ進めない
+}
+
+TEST(CameraDirectorTest, ProjectionChangeOnSameCameraAdvancesSerialOnce)
+{
+	World world{};
+	const EntityHandle camera{ MakeCamera(world, "Cam", Vector3f{ 0.0f, 0.0f, 0.0f }) };
+	CameraDirector director{};
+	director.Advance(world, 0.016f);
+	const uint32_t serial{ director.Frame().discontinuitySerial };
+
+	world.GetEntity(camera)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
+	director.Advance(world, 0.016f);
+	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Orthographic);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u); // 深度・速度の意味が変わる = 履歴を切る
+	director.Advance(world, 0.016f);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+}
+
+TEST(CameraDirectorTest, OutgoingProjectionChangeMidBlendCutsAndAdvancesSerial)
+{
+	World world{};
+	const EntityHandle a{ MakeCamera(world, "A", Vector3f{ 0.0f, 0.0f, 0.0f }) };
+	const EntityHandle b{ MakeCamera(world, "B", Vector3f{ 10.0f, 0.0f, 0.0f }) };
+	CameraDirector director{};
+	director.Advance(world, 0.016f);
+	const uint32_t serial{ director.Frame().discontinuitySerial };
+
+	director.SetTarget(b, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
+	director.Advance(world, 0.5f);
+	ASSERT_TRUE(director.IsBlending());
+	ASSERT_EQ(director.Frame().discontinuitySerial, serial);
+
+	// 出側だけが正射影になる = 出力の投影(入側 = 透視)は変わらないが、視点は x=5 → 10 へ飛ぶ。
+	world.GetEntity(a)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
+	director.Advance(world, 0.1f);
+	EXPECT_FALSE(director.IsBlending());
+	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
+	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Perspective);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+}
+
+TEST(CameraDirectorTest, ExplicitCutWithProjectionChangeAdvancesSerialOnce)
+{
+	World world{};
+	const EntityHandle camera{ MakeCamera(world, "Cam", Vector3f{ 0.0f, 0.0f, 0.0f }) };
+	CameraDirector director{};
+	director.Advance(world, 0.016f);
+	const uint32_t serial{ director.Frame().discontinuitySerial };
+
+	world.GetEntity(camera)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
+	director.Cut(); // 同じフレームの明示 Cut と投影の変化 = 不連続は 1 つ
+	director.Advance(world, 0.016f);
+	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+}
+
+namespace
+{
+	// view 空間で前方 distance(z_view = -distance)の点の reverse-Z 深度(正射影は w=1)。
+	float OrthoDepthAt(const RenderView& view, const float distance)
+	{
+		const Vector4f clip{ view.ViewToClip() * Vector4f{ 0.0f, 0.0f, -distance, 1.0f } };
+		return clip.GetZ() / clip.GetW();
+	}
+}
+
+TEST(RenderViewBuilderTest, OrthographicUsesCameraDepthRangeWhenFarIsSet)
+{
+	CameraState camera{};
+	camera.projection = CameraProjection::Orthographic;
+	camera.orthoHalfHeight = 6.0f;
+	camera.nearPlane = 0.5f;
+	camera.farPlane = 100.0f;
+	const RenderView view{ BuildRenderView(camera, 200, 100) };
+	ASSERT_TRUE(view.IsOrthographic());
+	EXPECT_NEAR(OrthoDepthAt(view, 0.5f), 1.0f, 1e-5f);   // near = 1(reverse-Z)
+	EXPECT_NEAR(OrthoDepthAt(view, 100.0f), 0.0f, 1e-5f); // far = 0
+	// 縦は半高 6 = 画面の上端、横は縦横比 2 で半幅 12。
+	const Vector4f corner{ view.ViewToClip() * Vector4f{ 12.0f, 6.0f, -10.0f, 1.0f } };
+	EXPECT_NEAR(corner.GetX(), 1.0f, 1e-5f);
+	EXPECT_NEAR(corner.GetY(), 1.0f, 1e-5f);
+	EXPECT_FLOAT_EQ(view.NearPlane(), 0.5f);
+
+	// near は負でもよい(カメラ平面の背後も映す)。距離として読む NearPlane は 0 で止める。
+	camera.nearPlane = -10.0f;
+	const RenderView behind{ BuildRenderView(camera, 200, 100) };
+	EXPECT_NEAR(OrthoDepthAt(behind, -10.0f), 1.0f, 1e-5f);
+	EXPECT_FLOAT_EQ(behind.NearPlane(), 0.0f);
+
+	// 範囲が成り立たない値でも行列は有限(最小の幅へ寄せる)。
+	camera.nearPlane = 5.0f;
+	camera.farPlane = 1.0f;
+	const RenderView inverted{ BuildRenderView(camera, 200, 100) };
+	EXPECT_TRUE(std::isfinite(OrthoDepthAt(inverted, 5.0f)));
+	EXPECT_NEAR(OrthoDepthAt(inverted, 5.0f), 1.0f, 1e-3f);
+
+	// 大きな near では最小の幅が丸めで消える(1e5 + 1e-3 == 1e5)。それでも幅は正・行列は有限。
+	camera.nearPlane = 1.0e5f;
+	camera.farPlane = 1.0e3f;
+	const RenderView largeNear{ BuildRenderView(camera, 200, 100) };
+	const Matrix44f& m{ largeNear.ViewToClip() };
+	for (int32_t column{ 0 }; column < 4; ++column)
+	{
+		const Vector4f c{ m.GetColumn(column) };
+		EXPECT_TRUE(std::isfinite(c.GetX()) && std::isfinite(c.GetY()) && std::isfinite(c.GetZ()) && std::isfinite(c.GetW()))
+			<< "column " << column;
+	}
+	EXPECT_NEAR(OrthoDepthAt(largeNear, 1.0e5f), 1.0f, 1e-3f);
+}
+
+TEST(RenderViewBuilderTest, OrthographicWithoutFarKeepsSymmetricEditorRange)
+{
+	// エディタの従ビュー(farPlane=0): カメラ平面の背後も描く(near は far と対称に負)。
+	CameraState camera{};
+	camera.projection = CameraProjection::Orthographic;
+	camera.nearPlane = 0.1f;
+	const RenderView view{ BuildRenderView(camera, 100, 100) };
+	const float behind{ OrthoDepthAt(view, -50.0f) };
+	const float ahead{ OrthoDepthAt(view, 50.0f) };
+	EXPECT_GT(behind, 0.0f);
+	EXPECT_LT(behind, 1.0f);
+	EXPECT_GT(ahead, 0.0f);
+	EXPECT_LT(ahead, behind); // reverse-Z: 遠いほど小さい
+	EXPECT_NEAR(OrthoDepthAt(view, 0.0f), 0.5f, 1e-5f);
 }
 
 TEST(CameraTransitionTest, CurvesHitEndpointsAndStayMonotonic)

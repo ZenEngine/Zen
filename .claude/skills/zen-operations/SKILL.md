@@ -42,11 +42,14 @@ op があるかどうかは設計書ではなく `zen <group> --help` で確か�
 |---|---|
 | アセットを探す | `assets find <Query>` |
 | シーンの階層と値を見る | `scene dump [--depth N] [--components] [--entity id]`、選択は `selection get` |
-| レベルのエンティティ・コンポーネントの id を調べる(エディタ不要) | `level entity list <Level> [--type LightComponent] [--name N] [--entity Id] [--components]`(開いていれば開いている文書を読む)|
+| World(レベル)のエンティティを探す | `world find-entity [Level] <Query> [--type LightComponent] [--in Root/Lamp] [--max N]`(名前の部分一致か glob `*` `?`。`[Level]` 省略 = 開いている World。返る `e<id>` を他の op の object に)|
+| World(レベル)の木を読む | `world list-entities [Level] [--entity e<id>|Root/Lamp] [--depth N] [--name N] [--type T] [--components]`(旧 `level entity list <Level>` と同じ中身)|
 | レベルにエンティティを足す/消す/付け替える | `level entity create <Level> [--name N] [--parent Id] [--components A B]` / `level entity delete <Level> <Id>` / `level entity reparent <Level> <Id> [--parent Id]`(GUI と同じ組み立て = requires 解決・Undo 1 段)|
 | コンポーネントを足す/外す | `level component add <Level> <EntityId> <型名>` / `level component remove <Level> <EntityId> <ComponentId か型名>` |
 | レベルのコンポーネントの値を変える | `level set <Level> <EntityId> <ComponentId か型名> '<JSON>' [--dry-run] [--no-save]`(書いたフィールドだけ。値の形は `scene dump --components` と同じ。開いているレベルは GUI と同じ Undo に乗る)|
-| データ資産(ScriptData)の項目・制約を知る → 読む → 変える | `assets describe` → `assets get` → `assets set <Path> '<JSON>' [--dry-run] [--no-save]` |
+| アセットの項目・制約・今の値を知る(どの型も。詳細パネルと同じ集合) | `assets describe <Path> [object]` / `assets get <Path> [object]`(`object` 省略 = 本体、`fields/Rate` か `Rate` = 本体の項目、レベルでは `e<id>` / `Root/Lamp` = エンティティ、`e<id>/type/<型>` = コンポーネント、`…/fields/<項目>`)|
+| エンティティの名前・親・子・コンポーネントを知る | `entity describe [Level] <e<id> か Root/Lamp>`(`[Level]` 省略 = 開いている World)|
+| データ資産(ScriptData)の値を変える | `assets describe` で項目を確かめ → `assets set <Path> '<JSON>' [--dry-run] [--no-save]` |
 | 画で確かめる | `viewport screenshot [--view N] [--out path]`(一覧は `viewport list`) |
 | ログで確かめる | `log tail --min-level warning [--source Runtime]` |
 | コンソール変数・コマンド | `console exec "<line>"` |

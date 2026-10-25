@@ -69,7 +69,9 @@ namespace ZenEditor.Core.Assets
         /// 例: Prefab モジュールが「どの Prefab をどこに置き、何を上書きしたか」をここへ書く。
         /// 読み書きは <see cref="IEntityDocumentExtension"/> の実装が行い、呼び出しは <see cref="EntityDocument"/>。
         /// </summary>
-        [ZnProperty] public List<DocumentExtensionRecord> Extensions { get; set; } = new();
+        [ZnProperty]
+        [System.ComponentModel.Browsable(false)] // 不透明なブロブ(中身の読み書きは拡張の実装)。詳細パネル・assets.describe に出さない
+        public List<DocumentExtensionRecord> Extensions { get; set; } = new();
 
         /// <summary>保存時の Capture に使うスキーマを bind する(Hydrate が呼ぶ)。</summary>
         public void BindSchema(TypeRegistry schema) => _schema = schema;

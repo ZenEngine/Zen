@@ -9,9 +9,10 @@ namespace zen
 	class RenderView;
 	class PsoCache;
 	class ShaderLibrary;
+	class DebugDrawQueue;
 
 	/**
-	* DebugDrawQueue(RenderCore)が積んだ線分を LineList で 1 パス描くフラッシュ。頂点はフレームリングの
+	* RenderScene の DebugDrawQueue(RenderCore)が積んだ線分を LineList で 1 パス描くフラッシュ。頂点はフレームリングの
 	* transient バッファへ毎フレーム詰め、raw SRV から SV_VertexID で pull する(DebugPrimitives.slang)。
 	* tonemap 後の LDR へ合成し、深度テスト有り/無しを 2 draw に分けて出す(有り=シーン深度で隠れる)。
 	* CVar は持たない(キューが空なら何も描かない=それ自体がトグル)。
@@ -26,12 +27,12 @@ namespace zen
 		DebugDrawPass& operator=(const DebugDrawPass&) = delete;
 
 		/**
-		* DebugDrawQueue の現在の線分を graph へ積み、合成後の LDR カラー(入力と同じハンドル)を返す。
-		* キューが空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
-		* viewChannel = このビューのシーン識別値(線分の channel==0(全ビュー)または一致だけを描く)。
+		* このビューが描くシーンのキュー(queue)の公開済みの線分を graph へ積み、合成後の LDR カラー(入力と同じハンドル)を返す。
+		* queue=nullptr(シーンの無いビュー)・空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
+		* 他のシーンの線分はここへ来ない(キューがシーンごと)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-			RGTextureHandle sceneDepth, RenderView& view, uint64_t viewChannel);
+			RGTextureHandle sceneDepth, RenderView& view, const DebugDrawQueue* queue);
 
 	private:
 		rhi::Device& _device;

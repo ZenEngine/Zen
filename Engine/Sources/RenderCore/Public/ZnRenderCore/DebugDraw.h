@@ -23,12 +23,6 @@ namespace zen
 		float secondsRemaining{ 0.0f };
 		bool depthTest{ true };
 		/**
-		* 描画先チャネル(0 = 全ビューで描く)。シーン固有の可視化(コリジョン等)は積む側が
-		* SetActiveChannel(シーン識別値)のスコープ内で積み、flush パスが自ビューのチャネルと
-		* 照合する — プレビューの線がメインビューへ漏れない(per-world LineBatcher 相当)。
-		*/
-		uint64_t channel{ 0 };
-		/**
 		* 用途分類(Default = 分類なし = ショーフラグで消えない)。コリジョン等の配置ギズモは積む側が
 		* SetActiveCategory のスコープ内で積み、flush パスがビューのショーフラグと照合する
 		* — 「このビューポートだけコリジョンを消す」が成立する。
@@ -37,20 +31,23 @@ namespace zen
 	};
 
 	/**
-	* 即時モードのデバッグ描画キュー(CPU のみ・device 非依存)。**グローバルサービス**。
+	* 即時モードのデバッグ描画キュー(CPU のみ・device 非依存)。**RenderScene が 1 つずつ持つ**(グローバルではない)。
+	* どのビューに出るかはキューの持ち主で決まる = そのシーンを描くビューだけに出る(プレビュー・サムネイル・
+	* PIE・ゲームのシーンは互いに混ざらない)。World から積むときは Engine の `DebugDraw::Line(World&, …)`
+	* (ZnEngine/Debug/WorldDebugDraw.h)を使う(World は自分の描画シーンのキューを参照する)。
 	*
-	* 生産者(gameplay/component・editor・renderer feature)が Draw* で線分/形状を積み、Renderer の
-	* flush パス(DebugDrawPass)が <see cref="Segments"/> を読んで 1 本のラインパスで描く。RenderCore に
-	* 置くのは、生産者(Engine→RenderCore)も消費者(Renderer→RenderCore)も共通して届く最下層だから。
+	* RenderCore に置くのは、持ち主(Renderer の RenderScene)も生産者(Engine 以上)も共通して届く最下層だから。
 	*
-	* ライフサイクル: 生産者はフレーム中に積む → エンジンループが同期点で <see cref="PublishFrame"/> を 1 回呼ぶ
-	* (公開 + one-shot 消去 + timed 減衰)→ 各ビューポートの flush が公開済み配列を読む(消さない)。
+	* ライフサイクル: 生産者はフレーム中に積む → 同期点で RenderSystem が全シーンの <see cref="PublishFrame"/> を 1 回ずつ呼ぶ
+	* (公開 + one-shot 消去 + timed 減衰)→ そのシーンを描くビューの flush が公開済み配列を読む(消さない)。
 	* 生産者 API と PublishFrame はゲームスレッド専用、公開済み配列は次の PublishFrame まで不変。
 	*/
 	class ZNRENDERCORE_API DebugDrawQueue final
 	{
 	public:
-		[[nodiscard]] static DebugDrawQueue& Get() noexcept;
+		DebugDrawQueue() = default;
+		DebugDrawQueue(const DebugDrawQueue&) = delete;
+		DebugDrawQueue& operator=(const DebugDrawQueue&) = delete;
 
 		void Line(const Vector3f& a, const Vector3f& b, const LinearColor& color,
 			float duration = 0.0f, bool depthTest = true);
@@ -72,13 +69,6 @@ namespace zen
 			float duration = 0.0f, bool depthTest = true);
 
 		/**
-		* 以降に積む線分のチャネル(0 = 全ビュー)。シーン固有の発行区間で設定し、抜けたら戻すこと
-		* (RAII は <see cref="DebugDrawChannelScope"/>)。単一スレッド前提。
-		*/
-		void SetActiveChannel(const uint64_t channel) noexcept { _activeChannel = channel; }
-		[[nodiscard]] uint64_t ActiveChannel() const noexcept { return _activeChannel; }
-
-		/**
 		* 以降に積む線分の用途分類(Default = 分類なし)。ビューのショーフラグで切りたい発行区間を
 		* 囲む(RAII は <see cref="DebugDrawCategoryScope"/>)。単一スレッド前提。
 		*/
@@ -97,9 +87,10 @@ namespace zen
 
 		/**
 		* 今の線分群を**描画入力として公開**し(配列ごと入れ替え = コピーなし)、寿命を 1 フレーム進める
-		* (公開した one-shot は積みかけ側から消え、timed は減衰して積みかけ側へ戻る = 旧 EndFrame)。フレーム駆動側が同期点(今フレームの生産者の発行より後・描画発行より前)で
-		* 1 回呼ぶ。描画は公開済みの配列だけを読むので、描画中に生産者が積んでも(sim と描画を重ねても)
-		* 描いている配列は動かない。公開より後に積まれた線分は次の公開に載る(失われない・1 フレーム遅れる)。
+		* (公開した one-shot は積みかけ側から消え、timed は減衰して積みかけ側へ戻る)。同期点(今フレームの生産者の
+		* 発行より後・描画発行より前)で 1 回呼ぶ(RenderSystem::PublishDebugDraw が全シーンぶん回す)。描画は公開済みの
+		* 配列だけを読むので、描画中に生産者が積んでも(sim と描画を重ねても)描いている配列は動かない。
+		* 公開より後に積まれた線分は次の公開に載る(失われない・1 フレーム遅れる)。
 		*/
 		void PublishFrame(float deltaSeconds);
 
@@ -107,75 +98,36 @@ namespace zen
 		[[nodiscard]] const TArray<DebugLineSegment>& PublishedSegments() const noexcept { return _published; }
 
 	private:
-		DebugDrawQueue() = default;
-
 		TArray<DebugLineSegment> _segments{};
 		TArray<DebugLineSegment> _published{}; // PublishFrame の公開先(描画側が読む。_segments と入れ替えて使い回す)
-		uint64_t _activeChannel{ 0 };
 		DebugDrawCategory _activeCategory{ DebugDrawCategory::Default };
 	};
 
-	/** アクティブチャネルのスコープ設定(シーン固有の可視化発行区間を囲む)。 */
-	class DebugDrawChannelScope final
-	{
-	public:
-		explicit DebugDrawChannelScope(const uint64_t channel) noexcept
-			: _previous{ DebugDrawQueue::Get().ActiveChannel() }
-		{
-			DebugDrawQueue::Get().SetActiveChannel(channel);
-		}
-		~DebugDrawChannelScope() noexcept { DebugDrawQueue::Get().SetActiveChannel(_previous); }
-		DebugDrawChannelScope(const DebugDrawChannelScope&) = delete;
-		DebugDrawChannelScope& operator=(const DebugDrawChannelScope&) = delete;
-
-	private:
-		uint64_t _previous;
-	};
-
-	/** アクティブ分類のスコープ設定(ショーフラグで切りたい可視化の発行区間を囲む)。 */
+	/** アクティブ分類のスコープ設定(ショーフラグで切りたい可視化の発行区間を囲む)。queue=nullptr は何もしない。 */
 	class DebugDrawCategoryScope final
 	{
 	public:
-		explicit DebugDrawCategoryScope(const DebugDrawCategory category) noexcept
-			: _previous{ DebugDrawQueue::Get().ActiveCategory() }
+		DebugDrawCategoryScope(DebugDrawQueue* const queue, const DebugDrawCategory category) noexcept
+			: _queue{ queue }
+			, _previous{ queue != nullptr ? queue->ActiveCategory() : DebugDrawCategory::Default }
 		{
-			DebugDrawQueue::Get().SetActiveCategory(category);
+			if (_queue != nullptr)
+			{
+				_queue->SetActiveCategory(category);
+			}
 		}
-		~DebugDrawCategoryScope() noexcept { DebugDrawQueue::Get().SetActiveCategory(_previous); }
+		~DebugDrawCategoryScope() noexcept
+		{
+			if (_queue != nullptr)
+			{
+				_queue->SetActiveCategory(_previous);
+			}
+		}
 		DebugDrawCategoryScope(const DebugDrawCategoryScope&) = delete;
 		DebugDrawCategoryScope& operator=(const DebugDrawCategoryScope&) = delete;
 
 	private:
+		DebugDrawQueue* _queue;
 		DebugDrawCategory _previous;
 	};
-
-	/** 呼び出し側を短く書くための薄いラッパ(zen::DebugDraw::Line(...) など)。 */
-	namespace DebugDraw
-	{
-		inline void Line(const Vector3f& a, const Vector3f& b, const LinearColor& color,
-			float duration = 0.0f, bool depthTest = true)
-		{
-			DebugDrawQueue::Get().Line(a, b, color, duration, depthTest);
-		}
-		inline void Sphere(const Vector3f& center, float radius, const LinearColor& color,
-			float duration = 0.0f, bool depthTest = true)
-		{
-			DebugDrawQueue::Get().Sphere(center, radius, color, duration, depthTest);
-		}
-		inline void Box(const Vector3f& center, const Vector3f& halfExtents, const Quaternion& rotation,
-			const LinearColor& color, float duration = 0.0f, bool depthTest = true)
-		{
-			DebugDrawQueue::Get().Box(center, halfExtents, rotation, color, duration, depthTest);
-		}
-		inline void Frustum(const Matrix44f& invViewProj, const LinearColor& color,
-			float duration = 0.0f, bool depthTest = true)
-		{
-			DebugDrawQueue::Get().Frustum(invViewProj, color, duration, depthTest);
-		}
-		inline void Arrow(const Vector3f& from, const Vector3f& to, const LinearColor& color,
-			float duration = 0.0f, bool depthTest = true)
-		{
-			DebugDrawQueue::Get().Arrow(from, to, color, duration, depthTest);
-		}
-	}
 }

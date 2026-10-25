@@ -21,7 +21,8 @@ namespace zen
 	*   2. 明示ターゲット(SetTarget)
 	*   3. 自動: World 内で最初に見つかった CameraComponent(ターゲット未指定のレベルがそのまま映る)
 	*   4. どれも無ければ fallback 視点(possess 時点の編集側視点など)
-	* source = TransformComponent(ワールド姿勢)+ CameraComponent(FOV 度)。near/far/投影種別は fallback から引き継ぐ。
+	* source = TransformComponent(ワールド姿勢)+ CameraComponent(投影種別・FOV 度・正射影の高さと奥行き)。
+	* 透視の near/far は fallback から引き継ぐ。投影種別が違う source の間はブレンドせずカット(discontinuitySerial を進める)。
 	*
 	* 遷移の契約(CameraModel.md §6-1 の標準 profile):
 	*   - winner が変わったときだけ遷移する。同じ source を再指定しても再遷移しない。
@@ -37,7 +38,7 @@ namespace zen
 	public:
 		CameraDirector();
 
-		/** source が無いときの視点。near/far/投影種別の供給元でもある(source は位置/回転/FOV だけを上書きする)。 */
+		/** source が無いときの視点。透視の near/far の供給元でもある(source は位置/回転/レンズを上書きする)。 */
 		void SetFallback(const CameraState& fallback);
 		[[nodiscard]] const CameraState& Fallback() const noexcept { return _fallback; }
 
@@ -90,5 +91,6 @@ namespace zen
 		CameraState _outgoingState{};      // 出側の直近の値(Live 中も毎回更新=消失時にそのまま凍結)
 		uint32_t _serial{ 0 };
 		bool _everResolved{ false };
+		bool _hasOutput{ false }; // _frame に一度でも書いたか(投影の種類の変化 = 不連続の判定用)
 	};
 }

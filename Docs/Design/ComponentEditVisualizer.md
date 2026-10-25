@@ -24,7 +24,7 @@ UE の `FComponentVisualizer` + `FComponentVisualizerManager` に当たる仕組
 | メソッド | UE の対応 | 役割 |
 |---|---|---|
 | `TargetType` / `Category` | — | 対象型(派生も)/ ショーフラグの分類 |
-| `Draw(component, world, isEditing, context)` | `DrawVisualization` | ハンドルを `DebugDraw` で描き、`context.AddPointProxy / AddSegmentProxy` で当たりを積む |
+| `Draw(component, world, isEditing, context)` | `DrawVisualization` | ハンドルを `context.Draw()` で描き、`context.AddPointProxy / AddSegmentProxy` で当たりを積む |
 | `HandleClick(component, world, click)` | `VisProxyHandleClick` | 当たりのクリック。`Handled` / `Modified` でこの個体が編集対象になる |
 | `GetWidgetTransform(component, world, out)` | `GetWidgetLocation` / `GetCustomInputCoordinateSystem` | ギズモを置く姿勢。false = エンティティのギズモに戻る |
 | `HandleInputDelta(component, world, delta)` | `HandleInputDelta` | ギズモ 1 フレームぶんの差分(移動量・回転差・倍率) |
@@ -43,7 +43,7 @@ UE の `FComponentVisualizer` + `FComponentVisualizerManager` に当たる仕組
 ## 3. 枠組み(ComponentEditVisualizerSubsystem)
 
 - **描画**(PreRender): 選択中エンティティの各コンポーネントについて登録簿から visualizer を引き(最も派生側)、`Draw` を呼ぶ。
-  チャネル = この World のシーン、分類 = visualizer の `Category`。
+  描き先 = `context.Draw()`(この World の描画シーンのキュー。DebugDraw.md)、分類 = visualizer の `Category`。
 - **クリック**: `EditorPickingSubsystem` が GPU ピックの前に `HandleClick` へ渡す(Optional 依存)。当たりが無い/`Unhandled` = 編集を終えて通常のピック。
 - **キー**: Delete は `HandleKey` へ先に渡し、受けなければエンティティの削除(`Scene.Delete`)。
 - **ギズモ**: 編集中は SceneSync の `IGizmoTargetOverride` で差し替える(`GetWidgetTransform` が true の間)。差分は前フレームの姿勢から計算

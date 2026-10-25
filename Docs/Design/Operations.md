@@ -76,6 +76,9 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - `[Argument]` は位置引数(既定で必須、`Optional = true` で省略可)、`[Option("name")]` は `--name`(既定で任意、`Required = true` で必須)。
   未指定の引数/オプションは record のプロパティ初期化子(既定値)を保つ(bool の既定 `true` も潰れない)。どちらも **CLI 固有の束縛情報**であり
   JSON Schema からは導けないため属性として残す。JSON-RPC/MCP ではプロパティ名(camelCase)で受ける。
+- 省略可能な位置引数の**後に**必須の位置引数が続く形(`world find-entity [asset] <query>`。§6f.4 の `[asset]` 省略 = 開いている World)は、
+  CLI が値を**必須のものから**埋める: 省略可能な位置は、残りの値が残りの必須の数より多いときだけ取る(1 個なら `query`、2 個なら `asset` と `query`)。
+  この形は文字列の位置引数に限る(`CliAdapter.RefillPositionals`)。JSON-RPC/MCP は名前で受けるので関係ない。
 - 対応する値型: `string`, `int`, `long`, `double`, `bool`, `string[]`, `int[]`, `double[]`, `double[][]`, および nullable。それ以外は生成器診断 `ZENOP001` でビルドエラー。
 - **構造のある値(座標・矩形・点列)は数値の配列で持つ**(`int[]` / `double[]` / `double[][]`)。JSON-RPC / MCP は JSON の配列のまま受け、
   入力スキーマも配列になる(AI が文字列の書式を覚えなくてよい)。**文字列からの変換は CLI の入口だけ**(`CliValueParser`):
@@ -322,7 +325,7 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 
 | `object` | 指すもの |
 |---|---|
-| (省略・空) | アセット本体(ScriptData の値、`EntityAsset` の `Name` / `Folders`、Texture の `Compression` …) |
+| (省略・空) | アセット本体(ScriptData の値、`EntityAsset` の `Name`、Texture の `Compression` … = 詳細パネルに出る項目) |
 | `e12` | エンティティ(永続 id)。セグメント**全体**が `e[0-9]+` のときだけ id。`EntityAsset` だけ |
 | `e12/c3` | そのコンポーネント(永続 id。セグメント全体が `c[0-9]+`) |
 | `e12/type/TransformComponent` | 型名で指すコンポーネント。そのエンティティに **1 個だけ**のときに限る(複数なら失敗 + `c<n>` を hint)。今の `level set` と同じ規則 |
@@ -428,8 +431,8 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
 
 | 段 | op | C# | 中身 | 置き換える今の op |
 |---|---|---|---|---|
-| 2 | `assets.describe <asset> [object]` | — | 型・フィールド(型・制約・既定値・今の値)。対象がエンティティなら名前・親・子・コンポーネントも(= `entity.describe`)。今の op を全アセット型に広げる | `assets.describe`(ScriptData 限定) |
-| 2 | `assets.get <asset> [object] [--field]` | プロパティの読み(`c.Rate`) | 今の値(JSON。`world list-entities --components` / `assets set` と同じ形) | `assets.get`(ScriptData 限定) |
+| 2 | `assets.describe <asset> [object]` | — | 型・フィールド(型・制約・既定値・今の値)。対象がエンティティなら名前・親・子・コンポーネントも(= `entity.describe`)。今の op を全アセット型に広げる。応答に `object`(正規形)と `kind`(asset / field / entity / component) | `assets.describe`(ScriptData 限定) |
+| 2 | `assets.get <asset> [object]` | プロパティの読み(`c.Rate`) | 今の値(JSON。`world list-entities --components` / `assets set` と同じ形)。項目は `object` の `fields/Rate`(省略形 `Rate`)で指す(`--field` は作らない: 指し方は 1 本の経路。Unity の `SerializedObject.FindProperty(path)` / UE の `PropertyPathHelpers` と同じ) | `assets.get`(ScriptData 限定) |
 | 2 | `world.find-entity [asset] <query> [--type T] [--in <object>] [--max N]` | `World.Find(name)` + #111(`Find<T>` / タグ) | 名前(部分一致 / glob)・型(派生を含む)・部分木で探し、**一致した個体の id・名前・名前の経路・コンポーネント型だけ**を返す(軽い。`object` にそのまま使える)。`assets.find` の World 版 | なし(`level.entity.list --name` で代用していた) |
 | 2 | `world.list-entities [asset] [--entity <object>] [--depth] [--name] [--type] [--components] [--max-entities]` | #113(`Entity.Children`) | 木を読む(階層・コンポーネント・値。再帰・派生型・件数の上限と打ち切り・未展開の Prefab の通知)。引数と応答は `level.entity.list` を引き継ぐ | `level.entity.list` |
 | 2 | `entity.describe [asset] <object>` | #113(`Name` / `Parent` / `Children` / `GetComponent`) | 名前・親・子・コンポーネント(型と id)。`assets.describe` の対象がエンティティのときと同じ中身の別名 | なし |
@@ -482,12 +485,21 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
     (開いていなければ `OpenSceneAsync` で開く = 切り替える。開いているレベルに未保存の変更があれば拒否。ユーザー決定: ファイルから組んだ別の文書は作らない)。
     `--no-save` は開いている文書に未保存の変更が残る(型ごとの不揃いは解消)。拡張未ロードの拒否(`HasUnloadedExtensions`)は不要になり削除。
   - [x] 1-e(2026-10-25): 設計書の整合(§3.1 の旧記述の整理。`assets.describe` / `assets.get` がまだファイルを直接読む(`AssetsValueFiles`)のは段 2 で `IAssetManager` に乗せる)
-- [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
+- [x] 段 2(2026-10-25)`assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
   - [x] 2-a(2026-10-25): `object` の解決 `ObjectPath.Resolve`(`ZenEditor.Operations.Headless`。§6f.2 の明示の形・省略形・予約語・正規形。
     結果は `ObjectTarget`: 本体 / 本体のフィールドの経路(型ごとの読み手が解決)/ エンティティ / コンポーネント / コンポーネントのフィールド
     (`.` 区切りの経路・葉の宣言・型・今の値)。曖昧な省略形は失敗 + 明示の形を hint。op はまだ使っていない(2-b / 2-c で)
-  - [ ] 2-b `world.list-entities` / `world.find-entity`(レベル。`[asset]` 省略 = 開いている World。Prefab は段 3 の台帳と一緒に)
-  - [ ] 2-c `assets.describe` / `assets.get` の一般化(`AssetReading`: `EntityAsset` + `object` / ScriptData / CLR のプロパティ = 詳細パネルと同じ集合)+ `entity.describe`
+  - [x] 2-b(2026-10-25): `world.list-entities` / `world.find-entity`(レベル。`[asset]` 省略 = 開いている World(`LevelEditing.ReadAsync(null)`。
+    何も開いていなければ引数エラー)。`--entity` / `--in` は `object`(`ObjectPath`)。走査は `EntityListing` で旧 `level.entity.list` と共通。
+    `find-entity` は名前の部分一致 / glob(`*` `?`)・型(派生を含む)・部分木で絞り、`e<id>`・名前・経路・コンポーネント型だけを返す
+    (`total` は上限を超えた分も数える)。CLI の `[asset] <query>` は §2 の詰め直し。Prefab は段 3 の台帳と一緒に)
+  - [x] 2-c(2026-10-25): `assets.describe` / `assets.get` の一般化 + `entity.describe`。読み口は `AssetReading`(レベルは `LevelEditing.ReadAsync` = 開いている文書、
+    他は `IAssetManager` の共有実体。ファイル直読みの `AssetsValueFiles.Read` は削除)。本体の「読める面」は型ごと: ScriptData = スクリプトのスキーマ、
+    それ以外 = `ConfigReflector`(詳細パネルと同じ集合: public 読み書き・`[Browsable(false)]` 除外・`[ReadOnly]`・`[Min]/[Max]`・アセット参照は GUID 文字列。
+    別の読み手を作らない)。`EntityAsset.Extensions` は不透明なブロブなので `[Browsable(false)]` にした(本体 = `Name`)。項目の説明(型・制約・既定値・今の値)は
+    `PropertyDescriptions`(Reflection)1 つで、ScriptData・コンポーネント・CLR が共用。`object` の `fields/…` は本体でもコンポーネントでも `ObjectPath.ResolveFields`
+    (構造体の中・`items[n]`)。木の無いアセットでは語をフィールド名として解決する(無ければ `unknown field (known: …)`)。応答の `type` = 型台帳の表示名。
+    Prefab は本体だけ(中を指すと失敗 + 段 3 の案内。開いている文書の台帳 `IEntityDocumentRegistry` と一緒に)
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md

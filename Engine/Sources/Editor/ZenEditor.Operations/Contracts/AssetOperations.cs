@@ -90,7 +90,11 @@ namespace ZenEditor.Operations.Contracts
         public string Summary => $"Created {Created.Count} input asset(s), {Warnings.Count} warning(s)";
     }
 
-    /// <summary><c>zen assets create &lt;Type&gt; &lt;Folder&gt; [--name &lt;baseName&gt;]</c> — 登録ファクトリで空アセットを新規作成(Content Browser「New Asset」の headless 版)。</summary>
+    /// <summary>
+    /// <c>zen assets create &lt;Type&gt; &lt;Folder&gt; [--name &lt;baseName&gt;] [--class &lt;C# の完全名&gt;]</c> — 登録ファクトリで空アセットを新規作成
+    /// (Content Browser「New Asset」の headless 版)。作るときにクラスを決めるアセット(Script Data)は <c>--class</c> が必須
+    /// (GUI の型の選択画面と同じ。値はクラスの既定値)。
+    /// </summary>
     [Operation("assets.create", Description = "Create a new empty asset of a creatable type (headless New Asset)",
         Target = OperationTarget.Headless, TimeoutSeconds = 60)]
     public sealed record AssetsCreateRequest : IOperationRequest<AssetsCreateResponse>
@@ -103,6 +107,9 @@ namespace ZenEditor.Operations.Contracts
 
         [Option("name", Description = "File base name without extension (default: New<Type>)")]
         public string? Name { get; init; }
+
+        [Option("class", Description = "Class of a Script Data asset: full C# name in the script schema (e.g. Game.ItemDefinition). Required for Script Data")]
+        public string? Class { get; init; }
     }
 
     public sealed record AssetsCreateResponse(string AssetPath, string Type) : IHasSummary

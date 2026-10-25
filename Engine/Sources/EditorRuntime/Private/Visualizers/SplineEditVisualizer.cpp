@@ -95,7 +95,7 @@ namespace zen
 					if (half > 0.0f)
 					{
 						// 深度テストなし = 地面やメッシュに埋まっても見えて掴める。
-						DebugDraw::Box(center, Vector3f{ half, half, half }, Quaternion::Identity, color, 0.0f, /*depthTest*/ false);
+						context.Draw().Box(center, Vector3f{ half, half, half }, Quaternion::Identity, color, 0.0f, /*depthTest*/ false);
 					}
 				} };
 
@@ -126,7 +126,7 @@ namespace zen
 					{
 						const Vector3f tip{ HandleWorldPosition(curve, world, i, kind) };
 						const LinearColor color{ _kind == kind ? kSplineEditVisualizerSelectedColor : kTangentColor };
-						DebugDraw::Line(position, tip, color, 0.0f, /*depthTest*/ false);
+						context.Draw().Line(position, tip, color, 0.0f, /*depthTest*/ false);
 						drawBox(tip, kTangentHalfPx, color);
 						context.AddPointProxy(tip, kHandlePickPx, MakeProxyId(kind, i));
 					}

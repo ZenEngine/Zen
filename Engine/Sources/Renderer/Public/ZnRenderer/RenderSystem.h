@@ -238,7 +238,14 @@ namespace zen
 		*/
 		void EndRenderFrame();
 
-		/** RenderScene の ctor / dtor が呼ぶ(EndRenderFrame の巡回対象。非所有)。 */
+		/**
+		* 生存する全 RenderScene のデバッグ線を描画入力として公開し、寿命を進める(DebugDrawQueue::PublishFrame)。
+		* フレーム駆動側(EngineLoop)がゲーム側の同期点で 1 フレーム 1 回呼ぶ = 今フレームの生産者の発行より後・
+		* 描画発行より前。シーンごとに呼ぶ側を分けない(プレビュー等の持ち主ごとの呼び忘れで線が溜まらない)。
+		*/
+		void PublishDebugDraw(float deltaSeconds);
+
+		/** RenderScene の ctor / dtor が呼ぶ(EndRenderFrame / PublishDebugDraw の巡回対象。非所有)。 */
 		void RegisterScene(RenderScene& scene);
 		void UnregisterScene(RenderScene& scene);
 

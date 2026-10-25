@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 40; // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
+    public const int Version = 41; // v41: World の識別(WorldContext)と World を最初に受けるデバッグ描画(GetActiveWorld / GetEntityWorld / DebugDraw)。
+    // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
     // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
     // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
     // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
@@ -201,6 +202,12 @@ internal unsafe struct NativeApiTable
     // v40: キャラクターの瞬間移動・ワールドの重力。
     public delegate* unmanaged<ulong, float, float, float, int> CharacterTeleport;       // (entity, x, y, z)
     public delegate* unmanaged<float*, int> PhysicsGetGravity;                           // (outXyz)
+    // v41: World の識別(C++ World::RuntimeId。0 = 無い)と World を最初に受けるデバッグ描画(Docs/Design/DebugDraw.md)。
+    public delegate* unmanaged<ulong> GetActiveWorld;                                    // スクリプトが今動いている World
+    public delegate* unmanaged<ulong, ulong> GetEntityWorld;                             // (entity) → 居る World(0 = どこにも居ない)
+    // (world, shape 0 Line / 1 Sphere / 2 Box / 3 Arrow, params, rgba[4], seconds, depthTest)
+    // → 1 積んだ / 0 その World に描画シーンが無い(捨てた)/ -1 知らない World・形
+    public delegate* unmanaged<ulong, int, float*, float*, float, int, int> DebugDraw;
 }
 
 /// <summary>起動時の窓の作り方(C++ ScriptBootSettings とレイアウト完全一致。v36)。</summary>
