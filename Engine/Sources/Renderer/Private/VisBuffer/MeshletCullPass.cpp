@@ -1,7 +1,6 @@
 #include "MeshletCullPass.h"
 #include <ZnRenderer/PsoCache.h>
 #include "MeshletScene.h"
-#include <ZnCore/Math/Vector4.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnCore/Math/Frustum.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -11,8 +10,13 @@
 #include <Passes/MeshletCull.CsMeshletCull.g.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderer/MeshStreamer.h>
 #include <algorithm>
 #include <cstring>
+#include <cstdint>
 
 namespace zen
 {

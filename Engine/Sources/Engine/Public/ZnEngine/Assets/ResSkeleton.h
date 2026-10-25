@@ -32,7 +32,7 @@ namespace zen
 		* 手続き生成(cooked ファイルを介さない)。dev content/テスト用 —
 		* ResTexture::FromPixels と同じ流儀。joints は親→子順ソート済みで渡すこと。
 		*/
-		ZNENGINE_API [[nodiscard]] static ResSkeleton FromSkeletonData(SkeletonData skeleton);
+		[[nodiscard]] ZNENGINE_API static ResSkeleton FromSkeletonData(SkeletonData skeleton);
 
 		/** 復号済み骨格(未ロード/失敗は null)。joints は親→子順ソート済みが不変量。 */
 		[[nodiscard]] const SkeletonData* Skeleton() const noexcept { return _skeleton.get(); }

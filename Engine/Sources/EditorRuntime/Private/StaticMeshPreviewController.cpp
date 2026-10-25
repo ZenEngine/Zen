@@ -20,9 +20,15 @@
 
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnEngine/Assets/ResourceLoadRequest.h>
+#include <ZnCore/Math/Color.h>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
-#include <algorithm>
-#include <cmath>
 
 namespace zen
 {

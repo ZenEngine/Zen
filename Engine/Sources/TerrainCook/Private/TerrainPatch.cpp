@@ -3,11 +3,14 @@
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
 #include <ZnTerrainCook/TerrainPatch.h>
+#include <ZnTerrainCook/WorldDataBuild.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <numeric>
 #include <vector>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {

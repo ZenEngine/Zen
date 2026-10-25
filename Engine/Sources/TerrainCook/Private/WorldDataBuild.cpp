@@ -4,10 +4,16 @@
 #pragma fp_contract(off)
 #include <ZnTerrainCook/WorldDataBuild.h>
 #include <ZnCore/Math/MathUtility.h> // Math::RadiansToDegrees(円周率/角度変換の正典)
+#include <ZnCore/Containers/Span.h>
+#include <ZnTerrainCook/TerrainProduct.h>
+#include <ZnTerrainCook/TerrainBuild.h>
 #include <algorithm>
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
+#include <cstddef>
+#include <vector>
 
 namespace zen
 {

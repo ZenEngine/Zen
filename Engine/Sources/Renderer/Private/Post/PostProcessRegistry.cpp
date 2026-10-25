@@ -9,11 +9,17 @@
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/AssertionMacros.h>
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <cstdint>
+#include <atomic>
+#include <cstddef>
+#include <utility>
 
 namespace zen
 {

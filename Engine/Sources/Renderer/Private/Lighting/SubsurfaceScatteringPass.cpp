@@ -8,8 +8,11 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <algorithm>
-#include <cstring>
+#include <cstdint>
 
 namespace
 {

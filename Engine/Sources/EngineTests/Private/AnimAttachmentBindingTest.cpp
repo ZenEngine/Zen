@@ -11,7 +11,11 @@
 #include <ZnEngine/Entity/World.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <gtest/gtest.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnEngine/Entity/EntityHandle.h>
 #include <utility>
+#include <cstdint>
 
 // WorldAnimationAttachment がどの経路で足されたスキンメッシュを評価対象にするか(#88)。
 using namespace zen;
