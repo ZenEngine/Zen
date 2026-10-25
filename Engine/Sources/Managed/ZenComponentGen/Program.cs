@@ -196,7 +196,7 @@ foreach (JsonElement component in components)
     sb.AppendLine();
     sb.AppendLine($"/// <summary>C++ {name} のラッパー(Entity.GetComponent&lt;{name}&gt;())。C++ の継承をそのまま写す。</summary>");
     sb.AppendLine("[GeneratedNativeComponent]");
-    sb.AppendLine($"public {sealedModifier}class {name} : {parent}");
+    sb.AppendLine($"public {sealedModifier}partial class {name} : {parent}"); // partial = 手書きの操作メソッドを足せる(CharacterControllerComponent.cs など)
     sb.AppendLine("{");
     sb.AppendLine($"    public {newModifier}static uint TypeId => {typeId}u;");
     sb.AppendLine($"    public {newModifier}static string TypeName => \"{name}\";");

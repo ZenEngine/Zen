@@ -80,7 +80,7 @@ public enum VolumeShapeKind : byte
 
 /// <summary>C++ AnimationComponent のラッパー(Entity.GetComponent&lt;AnimationComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class AnimationComponent : Component
+public sealed partial class AnimationComponent : Component
 {
     public static uint TypeId => 2778840952u;
     public static string TypeName => "AnimationComponent";
@@ -133,7 +133,7 @@ public sealed class AnimationComponent : Component
 
 /// <summary>C++ BiomeComponent のラッパー(Entity.GetComponent&lt;BiomeComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class BiomeComponent : Component
+public sealed partial class BiomeComponent : Component
 {
     public static uint TypeId => 3732708766u;
     public static string TypeName => "BiomeComponent";
@@ -221,7 +221,7 @@ public sealed class BiomeComponent : Component
 
 /// <summary>C++ BloomEffect のラッパー(Entity.GetComponent&lt;BloomEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class BloomEffect : PostProcessEffectComponent
+public sealed partial class BloomEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 1832360709u;
     public new static string TypeName => "BloomEffect";
@@ -237,7 +237,7 @@ public sealed class BloomEffect : PostProcessEffectComponent
 
 /// <summary>C++ BoxColliderComponent のラッパー(Entity.GetComponent&lt;BoxColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class BoxColliderComponent : ColliderComponent
+public sealed partial class BoxColliderComponent : ColliderComponent
 {
     public new static uint TypeId => 3835391433u;
     public new static string TypeName => "BoxColliderComponent";
@@ -258,7 +258,7 @@ public sealed class BoxColliderComponent : ColliderComponent
 
 /// <summary>C++ CameraComponent のラッパー(Entity.GetComponent&lt;CameraComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class CameraComponent : Component
+public sealed partial class CameraComponent : Component
 {
     public static uint TypeId => 3575595261u;
     public static string TypeName => "CameraComponent";
@@ -318,7 +318,7 @@ public sealed class CameraComponent : Component
 
 /// <summary>C++ CapsuleColliderComponent のラッパー(Entity.GetComponent&lt;CapsuleColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class CapsuleColliderComponent : ColliderComponent
+public sealed partial class CapsuleColliderComponent : ColliderComponent
 {
     public new static uint TypeId => 1050606951u;
     public new static string TypeName => "CapsuleColliderComponent";
@@ -346,7 +346,7 @@ public sealed class CapsuleColliderComponent : ColliderComponent
 
 /// <summary>C++ CharacterControllerComponent のラッパー(Entity.GetComponent&lt;CharacterControllerComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class CharacterControllerComponent : Component
+public sealed partial class CharacterControllerComponent : Component
 {
     public static uint TypeId => 3772724551u;
     public static string TypeName => "CharacterControllerComponent";
@@ -408,7 +408,7 @@ public sealed class CharacterControllerComponent : Component
 
 /// <summary>C++ ChromaticAberrationEffect のラッパー(Entity.GetComponent&lt;ChromaticAberrationEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class ChromaticAberrationEffect : PostProcessEffectComponent
+public sealed partial class ChromaticAberrationEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 1787337471u;
     public new static string TypeName => "ChromaticAberrationEffect";
@@ -424,7 +424,7 @@ public sealed class ChromaticAberrationEffect : PostProcessEffectComponent
 
 /// <summary>C++ ColliderComponent のラッパー(Entity.GetComponent&lt;ColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public class ColliderComponent : Component
+public partial class ColliderComponent : Component
 {
     public static uint TypeId => 4225500056u;
     public static string TypeName => "ColliderComponent";
@@ -465,7 +465,7 @@ public class ColliderComponent : Component
 
 /// <summary>C++ ColorGradingEffect のラッパー(Entity.GetComponent&lt;ColorGradingEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class ColorGradingEffect : PostProcessEffectComponent
+public sealed partial class ColorGradingEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 3583851801u;
     public new static string TypeName => "ColorGradingEffect";
@@ -481,7 +481,7 @@ public sealed class ColorGradingEffect : PostProcessEffectComponent
 
 /// <summary>C++ DecalComponent のラッパー(Entity.GetComponent&lt;DecalComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class DecalComponent : Component
+public sealed partial class DecalComponent : Component
 {
     public static uint TypeId => 3815007389u;
     public static string TypeName => "DecalComponent";
@@ -555,7 +555,7 @@ public sealed class DecalComponent : Component
 
 /// <summary>C++ DepthOfFieldEffect のラッパー(Entity.GetComponent&lt;DepthOfFieldEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class DepthOfFieldEffect : PostProcessEffectComponent
+public sealed partial class DepthOfFieldEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 1738423668u;
     public new static string TypeName => "DepthOfFieldEffect";
@@ -571,7 +571,7 @@ public sealed class DepthOfFieldEffect : PostProcessEffectComponent
 
 /// <summary>C++ DirectionalLightComponent のラッパー(Entity.GetComponent&lt;DirectionalLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class DirectionalLightComponent : LightComponent
+public sealed partial class DirectionalLightComponent : LightComponent
 {
     public new static uint TypeId => 2327397916u;
     public new static string TypeName => "DirectionalLightComponent";
@@ -592,7 +592,7 @@ public sealed class DirectionalLightComponent : LightComponent
 
 /// <summary>C++ EffectComponent のラッパー(Entity.GetComponent&lt;EffectComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class EffectComponent : Component
+public sealed partial class EffectComponent : Component
 {
     public static uint TypeId => 4100115155u;
     public static string TypeName => "EffectComponent";
@@ -631,7 +631,7 @@ public sealed class EffectComponent : Component
 
 /// <summary>C++ ExposureEffect のラッパー(Entity.GetComponent&lt;ExposureEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class ExposureEffect : PostProcessEffectComponent
+public sealed partial class ExposureEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 3704293393u;
     public new static string TypeName => "ExposureEffect";
@@ -647,7 +647,7 @@ public sealed class ExposureEffect : PostProcessEffectComponent
 
 /// <summary>C++ FogVolumeComponent のラッパー(Entity.GetComponent&lt;FogVolumeComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class FogVolumeComponent : Component
+public sealed partial class FogVolumeComponent : Component
 {
     public static uint TypeId => 1503688276u;
     public static string TypeName => "FogVolumeComponent";
@@ -700,7 +700,7 @@ public sealed class FogVolumeComponent : Component
 
 /// <summary>C++ FoliagePaintedComponent のラッパー(Entity.GetComponent&lt;FoliagePaintedComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class FoliagePaintedComponent : Component
+public sealed partial class FoliagePaintedComponent : Component
 {
     public static uint TypeId => 1597944336u;
     public static string TypeName => "FoliagePaintedComponent";
@@ -776,7 +776,7 @@ public sealed class FoliagePaintedComponent : Component
 
 /// <summary>C++ FoliageScatterComponent のラッパー(Entity.GetComponent&lt;FoliageScatterComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class FoliageScatterComponent : Component
+public sealed partial class FoliageScatterComponent : Component
 {
     public static uint TypeId => 1692649941u;
     public static string TypeName => "FoliageScatterComponent";
@@ -927,7 +927,7 @@ public sealed class FoliageScatterComponent : Component
 
 /// <summary>C++ GroomComponent のラッパー(Entity.GetComponent&lt;GroomComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class GroomComponent : Component
+public sealed partial class GroomComponent : Component
 {
     public static uint TypeId => 2551117928u;
     public static string TypeName => "GroomComponent";
@@ -994,7 +994,7 @@ public sealed class GroomComponent : Component
 
 /// <summary>C++ LightComponent のラッパー(Entity.GetComponent&lt;LightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public class LightComponent : Component
+public partial class LightComponent : Component
 {
     public static uint TypeId => 4257272042u;
     public static string TypeName => "LightComponent";
@@ -1033,7 +1033,7 @@ public class LightComponent : Component
 
 /// <summary>C++ LocalExposureEffect のラッパー(Entity.GetComponent&lt;LocalExposureEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class LocalExposureEffect : PostProcessEffectComponent
+public sealed partial class LocalExposureEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 2969850508u;
     public new static string TypeName => "LocalExposureEffect";
@@ -1049,7 +1049,7 @@ public sealed class LocalExposureEffect : PostProcessEffectComponent
 
 /// <summary>C++ MeshColliderComponent のラッパー(Entity.GetComponent&lt;MeshColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class MeshColliderComponent : ColliderComponent
+public sealed partial class MeshColliderComponent : ColliderComponent
 {
     public new static uint TypeId => 3998144599u;
     public new static string TypeName => "MeshColliderComponent";
@@ -1077,7 +1077,7 @@ public sealed class MeshColliderComponent : ColliderComponent
 
 /// <summary>C++ MeshComponent のラッパー(Entity.GetComponent&lt;MeshComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public class MeshComponent : Component
+public partial class MeshComponent : Component
 {
     public static uint TypeId => 3774279003u;
     public static string TypeName => "MeshComponent";
@@ -1097,7 +1097,7 @@ public class MeshComponent : Component
 
 /// <summary>C++ MotionBlurEffect のラッパー(Entity.GetComponent&lt;MotionBlurEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class MotionBlurEffect : PostProcessEffectComponent
+public sealed partial class MotionBlurEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 3341800927u;
     public new static string TypeName => "MotionBlurEffect";
@@ -1113,7 +1113,7 @@ public sealed class MotionBlurEffect : PostProcessEffectComponent
 
 /// <summary>C++ NavLinkComponent のラッパー(Entity.GetComponent&lt;NavLinkComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class NavLinkComponent : Component
+public sealed partial class NavLinkComponent : Component
 {
     public static uint TypeId => 1548252201u;
     public static string TypeName => "NavLinkComponent";
@@ -1159,7 +1159,7 @@ public sealed class NavLinkComponent : Component
 
 /// <summary>C++ NavMeshBoundsComponent のラッパー(Entity.GetComponent&lt;NavMeshBoundsComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class NavMeshBoundsComponent : Component
+public sealed partial class NavMeshBoundsComponent : Component
 {
     public static uint TypeId => 1738667429u;
     public static string TypeName => "NavMeshBoundsComponent";
@@ -1184,7 +1184,7 @@ public sealed class NavMeshBoundsComponent : Component
 
 /// <summary>C++ NavModifierComponent のラッパー(Entity.GetComponent&lt;NavModifierComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class NavModifierComponent : Component
+public sealed partial class NavModifierComponent : Component
 {
     public static uint TypeId => 3986545130u;
     public static string TypeName => "NavModifierComponent";
@@ -1216,7 +1216,7 @@ public sealed class NavModifierComponent : Component
 
 /// <summary>C++ NavObstacleComponent のラッパー(Entity.GetComponent&lt;NavObstacleComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class NavObstacleComponent : Component
+public sealed partial class NavObstacleComponent : Component
 {
     public static uint TypeId => 1484515406u;
     public static string TypeName => "NavObstacleComponent";
@@ -1241,7 +1241,7 @@ public sealed class NavObstacleComponent : Component
 
 /// <summary>C++ OceanComponent のラッパー(Entity.GetComponent&lt;OceanComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class OceanComponent : Component
+public sealed partial class OceanComponent : Component
 {
     public static uint TypeId => 2163138892u;
     public static string TypeName => "OceanComponent";
@@ -1399,7 +1399,7 @@ public sealed class OceanComponent : Component
 
 /// <summary>C++ PlacedInstancesComponent のラッパー(Entity.GetComponent&lt;PlacedInstancesComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class PlacedInstancesComponent : Component
+public sealed partial class PlacedInstancesComponent : Component
 {
     public static uint TypeId => 440503727u;
     public static string TypeName => "PlacedInstancesComponent";
@@ -1466,7 +1466,7 @@ public sealed class PlacedInstancesComponent : Component
 
 /// <summary>C++ PlayerInputComponent のラッパー(Entity.GetComponent&lt;PlayerInputComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class PlayerInputComponent : Component
+public sealed partial class PlayerInputComponent : Component
 {
     public static uint TypeId => 3032180963u;
     public static string TypeName => "PlayerInputComponent";
@@ -1493,7 +1493,7 @@ public sealed class PlayerInputComponent : Component
 
 /// <summary>C++ PlayerStartComponent のラッパー(Entity.GetComponent&lt;PlayerStartComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class PlayerStartComponent : Component
+public sealed partial class PlayerStartComponent : Component
 {
     public static uint TypeId => 1690348859u;
     public static string TypeName => "PlayerStartComponent";
@@ -1525,7 +1525,7 @@ public sealed class PlayerStartComponent : Component
 
 /// <summary>C++ PointLightComponent のラッパー(Entity.GetComponent&lt;PointLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class PointLightComponent : LightComponent
+public sealed partial class PointLightComponent : LightComponent
 {
     public new static uint TypeId => 1013186614u;
     public new static string TypeName => "PointLightComponent";
@@ -1553,7 +1553,7 @@ public sealed class PointLightComponent : LightComponent
 
 /// <summary>C++ PostProcessEffectComponent のラッパー(Entity.GetComponent&lt;PostProcessEffectComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public class PostProcessEffectComponent : Component
+public partial class PostProcessEffectComponent : Component
 {
     public static uint TypeId => 1492711160u;
     public static string TypeName => "PostProcessEffectComponent";
@@ -1578,7 +1578,7 @@ public class PostProcessEffectComponent : Component
 
 /// <summary>C++ PostProcessVolume のラッパー(Entity.GetComponent&lt;PostProcessVolume&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class PostProcessVolume : Component
+public sealed partial class PostProcessVolume : Component
 {
     public static uint TypeId => 3327248358u;
     public static string TypeName => "PostProcessVolume";
@@ -1645,7 +1645,7 @@ public sealed class PostProcessVolume : Component
 
 /// <summary>C++ ReflectionProbeComponent のラッパー(Entity.GetComponent&lt;ReflectionProbeComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class ReflectionProbeComponent : Component
+public sealed partial class ReflectionProbeComponent : Component
 {
     public static uint TypeId => 1727122837u;
     public static string TypeName => "ReflectionProbeComponent";
@@ -1705,7 +1705,7 @@ public sealed class ReflectionProbeComponent : Component
 
 /// <summary>C++ RigidBodyComponent のラッパー(Entity.GetComponent&lt;RigidBodyComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class RigidBodyComponent : Component
+public sealed partial class RigidBodyComponent : Component
 {
     public static uint TypeId => 4217231799u;
     public static string TypeName => "RigidBodyComponent";
@@ -1751,7 +1751,7 @@ public sealed class RigidBodyComponent : Component
 
 /// <summary>C++ SkinnedMeshComponent のラッパー(Entity.GetComponent&lt;SkinnedMeshComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SkinnedMeshComponent : MeshComponent
+public sealed partial class SkinnedMeshComponent : MeshComponent
 {
     public new static uint TypeId => 3847717573u;
     public new static string TypeName => "SkinnedMeshComponent";
@@ -1772,7 +1772,7 @@ public sealed class SkinnedMeshComponent : MeshComponent
 
 /// <summary>C++ SkyAtmosphereComponent のラッパー(Entity.GetComponent&lt;SkyAtmosphereComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SkyAtmosphereComponent : Component
+public sealed partial class SkyAtmosphereComponent : Component
 {
     public static uint TypeId => 1334221401u;
     public static string TypeName => "SkyAtmosphereComponent";
@@ -1930,7 +1930,7 @@ public sealed class SkyAtmosphereComponent : Component
 
 /// <summary>C++ SphereColliderComponent のラッパー(Entity.GetComponent&lt;SphereColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SphereColliderComponent : ColliderComponent
+public sealed partial class SphereColliderComponent : ColliderComponent
 {
     public new static uint TypeId => 1853070507u;
     public new static string TypeName => "SphereColliderComponent";
@@ -1951,7 +1951,7 @@ public sealed class SphereColliderComponent : ColliderComponent
 
 /// <summary>C++ SplineComponent のラッパー(Entity.GetComponent&lt;SplineComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SplineComponent : Component
+public sealed partial class SplineComponent : Component
 {
     public static uint TypeId => 1518562331u;
     public static string TypeName => "SplineComponent";
@@ -1978,7 +1978,7 @@ public sealed class SplineComponent : Component
 
 /// <summary>C++ SpotLightComponent のラッパー(Entity.GetComponent&lt;SpotLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SpotLightComponent : LightComponent
+public sealed partial class SpotLightComponent : LightComponent
 {
     public new static uint TypeId => 3341205314u;
     public new static string TypeName => "SpotLightComponent";
@@ -2020,7 +2020,7 @@ public sealed class SpotLightComponent : LightComponent
 
 /// <summary>C++ SpringArmComponent のラッパー(Entity.GetComponent&lt;SpringArmComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class SpringArmComponent : Component
+public sealed partial class SpringArmComponent : Component
 {
     public static uint TypeId => 332501381u;
     public static string TypeName => "SpringArmComponent";
@@ -2136,7 +2136,7 @@ public sealed class SpringArmComponent : Component
 
 /// <summary>C++ StaticMeshComponent のラッパー(Entity.GetComponent&lt;StaticMeshComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class StaticMeshComponent : MeshComponent
+public sealed partial class StaticMeshComponent : MeshComponent
 {
     public new static uint TypeId => 1173003277u;
     public new static string TypeName => "StaticMeshComponent";
@@ -2157,7 +2157,7 @@ public sealed class StaticMeshComponent : MeshComponent
 
 /// <summary>C++ TerrainComponent のラッパー(Entity.GetComponent&lt;TerrainComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class TerrainComponent : Component
+public sealed partial class TerrainComponent : Component
 {
     public static uint TypeId => 1338567229u;
     public static string TypeName => "TerrainComponent";
@@ -2212,7 +2212,7 @@ public sealed class TerrainComponent : Component
 
 /// <summary>C++ TerrainPatchComponent のラッパー(Entity.GetComponent&lt;TerrainPatchComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class TerrainPatchComponent : Component
+public sealed partial class TerrainPatchComponent : Component
 {
     public static uint TypeId => 2319381315u;
     public static string TypeName => "TerrainPatchComponent";
@@ -2323,7 +2323,7 @@ public sealed class TerrainPatchComponent : Component
 
 /// <summary>C++ TerrainSplineComponent のラッパー(Entity.GetComponent&lt;TerrainSplineComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class TerrainSplineComponent : Component
+public sealed partial class TerrainSplineComponent : Component
 {
     public static uint TypeId => 3099233970u;
     public static string TypeName => "TerrainSplineComponent";
@@ -2553,7 +2553,7 @@ public sealed class TerrainSplineComponent : Component
 
 /// <summary>C++ TransformComponent のラッパー(Entity.GetComponent&lt;TransformComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class TransformComponent : Component
+public sealed partial class TransformComponent : Component
 {
     public static uint TypeId => 3400599862u;
     public static string TypeName => "TransformComponent";
@@ -2592,7 +2592,7 @@ public sealed class TransformComponent : Component
 
 /// <summary>C++ VignetteEffect のラッパー(Entity.GetComponent&lt;VignetteEffect&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class VignetteEffect : PostProcessEffectComponent
+public sealed partial class VignetteEffect : PostProcessEffectComponent
 {
     public new static uint TypeId => 870631958u;
     public new static string TypeName => "VignetteEffect";
@@ -2608,7 +2608,7 @@ public sealed class VignetteEffect : PostProcessEffectComponent
 
 /// <summary>C++ VolumetricCloudComponent のラッパー(Entity.GetComponent&lt;VolumetricCloudComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class VolumetricCloudComponent : Component
+public sealed partial class VolumetricCloudComponent : Component
 {
     public static uint TypeId => 2049234105u;
     public static string TypeName => "VolumetricCloudComponent";
@@ -2983,7 +2983,7 @@ public sealed class VolumetricCloudComponent : Component
 
 /// <summary>C++ VolumetricFogComponent のラッパー(Entity.GetComponent&lt;VolumetricFogComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
-public sealed class VolumetricFogComponent : Component
+public sealed partial class VolumetricFogComponent : Component
 {
     public static uint TypeId => 3317858606u;
     public static string TypeName => "VolumetricFogComponent";

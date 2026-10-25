@@ -172,6 +172,11 @@ public sealed partial class Door : Component
 2. ✅ **Native proxy 統合** — `Entity.GetComponent<T>` / `AddComponent<T>` / `GetComponents()` が
    Native/Managed 同形(backend は NativeComponentRegistry 登録有無で分岐・公開型に漏れない)。
    作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
+   **API の入口の決まり**(#102 / #103): 特定のコンポーネントへの操作はそのコンポーネントのメソッド
+   (例 `CharacterControllerComponent.Teleport`。生成ラッパーは partial なので、手書きの partial で操作を足す)。
+   ワールド全体・ビューへの問い合わせだけを静的サービスにする(`Physics.CastRay` / `Navigation.FindPath`)。
+   `Entity` を引数に取る静的サービスは作らない。操作が効かない(相手が外れた・結線されていない)ときは例外にし、
+   黙って何もしない経路を作らない(失敗が普通にある問い合わせだけを `Try*` / `bool` で返す)。
 3. ✅ **`OnSimulate(ComponentLifetime)`**(2026-08-03)— play スコープの async ライフサイクル(Verse の
    loop 相当)。play 開始/play 中 attach で起動、`while (life.IsActive)` でループ、play 停止=CancelAll・
    detach=CancelOwner で待機中の継続はキャンセル(再開されない=破棄後 await を構造的に封じる)。

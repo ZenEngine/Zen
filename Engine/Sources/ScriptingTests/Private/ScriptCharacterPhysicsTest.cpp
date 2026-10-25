@@ -202,4 +202,79 @@ namespace zen::test
 		world.Subsystems().Deinitialize();
 		host.Shutdown();
 	}
+
+	/**
+	* C# の CharacterControllerComponent.Teleport は位置と速度を一緒に決め、標準の歩行から外れる(#102)。1 回目の固定ステップで標準の歩行
+	* (希望速度 +Z 4 m/s とジャンプの予約)にしておき、2 回目で (5, 0.9, 0) へ移して速度 (1, 0, 0) を与えると、30 ステップで x = 5.5 まで進み、
+	* z と y は動かない。32 回目に速度を渡さない Teleport で (−5, 0.9, 0) へ移すと、そこで止まる。
+	* 速度を無視する・前の速度を残す・位置を動かさない・標準の歩行が残る(Teleport が歩行の記録を消さない)、のどれでも落ちる。
+	*/
+	TEST(ScriptCharacterPhysicsTest, TeleportSetsPositionAndVelocity)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		ScriptHost host{ world, scheduler };
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
+		{
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+		}
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		ASSERT_TRUE(world.Subsystems().Initialize());
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		{
+			const EntityHandle floor{ world.CreateEntity("floor") };
+			Entity* const entity{ world.GetEntity(floor) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, -0.5f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			auto* const collider{ new BoxColliderComponent{} };
+			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
+			entity->AddComponent(collider);
+			world.NotifyEntityReady(floor);
+		}
+		const EntityHandle player{ world.CreateEntity("char-player") };
+		{
+			Entity* const entity{ world.GetEntity(player) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, 1.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			entity->AddComponent(new CharacterControllerComponent{});
+			world.NotifyEntityReady(player);
+		}
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
+		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, 0.0f, 0.0f }));
+
+		physics.SetPreStepCallback([&host, &world](const float dt) { host.FixedStep(world, dt); });
+		host.SetFixedStepExternallyDriven(true);
+		constexpr char8_t kTeleportProbe[]{ u8"ZenManaged.SelfTest.CharacterTeleportProbeScript" };
+		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
+		const EntityHandle reporter{ world.CreateEntity("char-teleport-reporter") };
+		world.GetEntity(reporter)->AddComponent(new TransformComponent{});
+		sink->OnScriptAttached(reporter, StringView{ kTeleportProbe }, {});
+		const auto stepsSeen = [&]()
+		{
+			return static_cast<int32_t>(world.GetEntity(reporter)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX() + 0.5f);
+		};
+
+		constexpr float kDt{ 1.0f / 60.0f };
+		for (int32_t i{ 0 }; i < 31; ++i) { physics.Step(kDt); }
+		ASSERT_EQ(stepsSeen(), 31) << "前提: 固定ステップが 1 回の Step ごとに 1 回";
+		WorldPhysicsAttachment::CharacterState moving{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, moving));
+		EXPECT_NEAR(moving.position.GetX(), 5.5f, 0.02f) << "Teleport の位置か速度が効いていない";
+		EXPECT_NEAR(moving.position.GetZ(), 0.0f, 0.01f) << "Teleport の後も標準の歩行の希望速度が残っている";
+		EXPECT_NEAR(moving.position.GetY(), 0.9f, 0.05f) << "Teleport の後も標準の歩行のジャンプ・重力が残っている";
+
+		for (int32_t i{ 0 }; i < 10; ++i) { physics.Step(kDt); } // 32 回目で速度を渡さない Teleport
+		WorldPhysicsAttachment::CharacterState stopped{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, stopped));
+		EXPECT_NEAR(stopped.position.GetX(), -5.0f, 0.01f) << "速度を渡さない Teleport が止めていない(前の速度が残った)";
+
+		sink->OnScriptDetached(reporter, StringView{ kTeleportProbe });
+		physics.SetPreStepCallback({});
+		host.SetFixedStepExternallyDriven(false);
+		world.Subsystems().Deinitialize();
+		host.Shutdown();
+	}
 }

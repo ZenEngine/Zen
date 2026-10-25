@@ -60,7 +60,7 @@ public readonly struct PhysicsHit
 }
 
 /// <summary>
-/// 物理クエリのサービス契約(Character と同じ流儀の静的サービス。ゲームスレッド専用)。
+/// 物理クエリのサービス契約(ワールド全体への問い合わせなので静的サービス。GameplayScriptingModel.md「API の入口の決まり」。ゲームスレッド専用)。
 /// <list type="bullet">
 ///   <item><see cref="CastRay"/> = シミュレーションのボディ(PhysicsWorld)へのレイ。動くもの(Dynamic/Kinematic/キャラクターの押し相手)を含む。</item>
 ///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = ボディ無しのクエリ層(PhysicsQueryScene)。編集中の World でも
@@ -141,6 +141,16 @@ public static class Physics
         }
         hit = Make(result, maxDistance, entity, channel);
         return true;
+    }
+
+    /// <summary>ワールドの重力(m/s²。物理が無ければ 0)。</summary>
+    public static unsafe Vector3 Gravity
+    {
+        get
+        {
+            float* g = stackalloc float[3];
+            return Native.Api.PhysicsGetGravity != null && Native.Api.PhysicsGetGravity(g) != 0 ? new Vector3(g[0], g[1], g[2]) : Vector3.Zero;
+        }
     }
 
     private static unsafe PhysicsHit Make(float* result, float maxDistance, ulong entity, int channel) =>
