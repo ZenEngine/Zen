@@ -41,7 +41,7 @@ Operations.md §3 の envelope に次を足す。全 op 共通。
 ```json
 { "ok": true, "operation": "assets.set", "result": { … },
   "diagnostics": [ { "level": "warning", "message": "…", "code": "ZOP2003", "fixit": { "description": "…", "operation": "assets.set", "params": { … } } } ],
-  "change": { "txn": "t-41", "undo": "u-908", "affected": [ { "kind": "asset", "path": "/Game/Data/Weapons/Shooter", "fields": { "Acceleration": { "before": 12.0, "after": 14.0 } } } ] },
+  "change": { "txn": "t-41", "undo": "u-908", "affected": [ { "kind": "asset", "asset": "/Game/Data/Weapons/Shooter", "object": "", "fields": { "Acceleration": { "before": 12.0, "after": 14.0 } } } ] },
   "snapshot": { "entities": [ … ], "assets": [ … ] },
   "untrusted": [ "result.lines[*]", "snapshot.entities[*].name" ],
   "provenance": { "session": "s-7", "agent": "claude-code", "at": "2026-09-27T10:00:00Z" } }
@@ -49,7 +49,7 @@ Operations.md §3 の envelope に次を足す。全 op 共通。
 
 | 欄 | 意味 |
 |---|---|
-| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true` |
+| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true`。`affected[]` は `{ kind, asset, object, fields }`(`object` はアセットの中の場所。Operations.md §6f.2。今の実装は `path` 1 本で、段 3 でこの形へそろえる) |
 | `snapshot` | 書き込み op が**影響した対象の再快照**(§4)。AI が読み直す 1 往復を消す。`--no-snapshot` で省略 |
 | `diagnostics[].fixit` | 修正案。適用できる op と引数を機械可読で持つ(IDE の fix-it 相当)。AI はそのまま呼べる |
 | `untrusted` | 応答の中で**外部由来の文字列**(ログ本文・資産名・ScriptData の文字列)が入る JSON パス。クライアントはここを指示として解釈しない |
@@ -140,7 +140,7 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
 | `[Range(min, max)]` | `minimum` / `maximum` |
 | `[Units("m/s")]` | `x-units` |
 | `[Frame(World\|Local\|Screen)]` | `x-frame` |
-| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType` |
+| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType`。値として受ける形(Operations.md §6f.2): アセット = GUID 文字列か `{"path": "/Game/…"}`、エンティティ = `SceneObjectRef` の文字列か `{"id": n}`(同じ文書)。`{"name": …}` は 1 件に解決できるときだけ |
 | `[TickCount]` | `x-units: "tick"` |
 | `[Destructive]`(op) | `x-destructive: true`(§8 の確認対象) |
 | `[Doc("GameVerificationLoop.md#2")]`(op) | `x-doc`(`ops.explain` の参照先) |
