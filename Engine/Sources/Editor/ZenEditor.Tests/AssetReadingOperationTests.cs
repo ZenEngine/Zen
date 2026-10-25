@@ -9,6 +9,7 @@ using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.Material;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless;
@@ -17,6 +18,7 @@ using ZenEditor.Operations.Hosting;
 using ZenEditor.Prefab;
 using ZenEditor.Primitives;
 using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.Reflection.Schema;
 using ZenEditor.ScriptData;
@@ -88,7 +90,19 @@ namespace ZenEditor.Tests
             Write("D_Weapon", new ScriptDataAsset { TypeName = "Game.WeaponDefinition", Values = ScriptDataTypes.Encode(_registry, weapon, values) });
 
             Write("T_Albedo", new Texture2DAsset { AlphaCoverageThreshold = 0.25, FlipGreenChannel = true });
+
+            // Guid と CLR のアセット参照(AssetId / HardAssetId<T>)を持つ型。参照の型アダプタは Core(ContentModule)が登録するものと同じ。
+            ConfigReflector.RegisterAdapter(new AssetIdTypeAdapter());
+            _types.RegisterType(new AssetTypeDescriptor { Type = typeof(MaterialInstanceAsset), DisplayName = "Material Instance" });
+            var instance = new MaterialInstanceAsset { Parent = ParentId, SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(ProfileId) };
+            instance.ScalarOverrides.Add(new MaterialScalarOverride { ParameterId = OverrideId, ParameterName = "Roughness", Value = 0.5f });
+            Write("MI_Test", instance);
         }
+
+        private const string InstancePath = "/Game/MI_Test";
+        private static readonly AssetId ParentId = AssetId.New();
+        private static readonly AssetId ProfileId = AssetId.New();
+        private static readonly Guid OverrideId = Guid.NewGuid();
 
         private void Write(string name, Asset asset) =>
             File.WriteAllBytes(Path.Combine(_dir, name + ".znasset"), _serializer.Write(asset, AssetId.New(), editorMetadata: null));
@@ -228,6 +242,25 @@ namespace ZenEditor.Tests
             Assert.Equal("Texture2D", (await DescribeAsync(stack, registry: null!, TexturePath)).Type);
             Assert.Contains("unknown field", (await ArgumentErrorAsync(() => DescribeAsync(stack, _registry, TexturePath, "Root"))).Message); // 木が無いので語はフィールド
             Assert.Contains("has no entities", (await ArgumentErrorAsync(() => DescribeAsync(stack, _registry, TexturePath, "names/Root"))).Message);
+        });
+
+        // Guid は文字列(メンバの無い構造体 `{}` にしない)、アセット参照は `asset:<参照先の型>`(無印の AssetId は `asset:*`)+ GUID 文字列。
+        [Fact]
+        public Task ClrAsset_GuidIsAString_AndAssetReferencesCarryTheTargetType() => OnUi(async () =>
+        {
+            using Stack stack = NewStack();
+
+            var fields = (await DescribeAsync(stack, _registry, InstancePath)).Fields.ToDictionary(f => f.Name);
+            Assert.Equal(("asset:*", "*", ParentId.ToString()), (fields["Parent"].Type, fields["Parent"].AssetType, fields["Parent"].Value!.GetValue<string>()));
+            Assert.Equal(("asset:" + typeof(SubsurfaceProfileAsset).FullName, typeof(SubsurfaceProfileAsset).FullName, ProfileId.ToString()),
+                (fields["SubsurfaceProfile"].Type, fields["SubsurfaceProfile"].AssetType, fields["SubsurfaceProfile"].Value!.GetValue<string>()));
+
+            AssetsDescribeResponse id = await DescribeAsync(stack, _registry, InstancePath, "ScalarOverrides[0]/ParameterId");
+            Assert.Equal("fields/ScalarOverrides[0]/ParameterId", id.Object);
+            Assert.Equal(("string", OverrideId.ToString()), (id.Fields[0].Type, id.Fields[0].Value!.GetValue<string>()));
+            JsonNode overrides = (await GetAsync(stack, _registry, InstancePath, "ScalarOverrides")).Value!;
+            Assert.Equal(OverrideId.ToString(), overrides[0]!["ParameterId"]!.GetValue<string>());
+            Assert.Equal("Roughness", overrides[0]!["ParameterName"]!.GetValue<string>());
         });
 
         [Fact]

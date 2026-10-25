@@ -24,15 +24,19 @@ namespace ZenEditor.Reflection
         public static FieldInfo Describe(TypeRegistry registry, Property field, ZnTypeRef type, PropertyValue? value, PropertyValue? defaultValue)
         {
             JsonNode? def = ToNode(defaultValue);
+            // CLR のアセット参照(AssetId / HardAssetId<T>)は型アダプタが文字列 + Meta["AssetType"](参照先の型。空 = 任意)で表す。
+            string? assetType = type.IsResourceRef ? type.ResourceTypeId.ToString()
+                : field.Meta.TryGetValue("AssetType", out string? clrTarget) ? (clrTarget.Length > 0 ? clrTarget : "*")
+                : null;
             return new FieldInfo(
                 field.Name,
-                TypeName(registry, type),
+                assetType != null ? "asset:" + assetType : TypeName(registry, type),
                 def,
                 ToNode(value) ?? def?.DeepClone(),
                 Meta(field, "ClampMin"), Meta(field, "ClampMax"),
                 field.Meta.TryGetValue("Units", out string? units) ? units : null,
                 Choices(registry, type),
-                type.IsResourceRef ? type.ResourceTypeId.ToString() : null,
+                assetType,
                 (field.Flags & PropertyFlags.ReadOnly) != 0);
         }
 
