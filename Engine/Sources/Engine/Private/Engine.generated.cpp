@@ -17,6 +17,7 @@
 #include <ZnEngine/Assets/Products/SubsurfaceProfileProduct.h>
 #include <ZnEngine/Assets/Products/UiLayoutProduct.h>
 #include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>
+#include <ZnEngine/CameraState.h>
 #include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Components/BiomeComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
@@ -530,6 +531,11 @@ ZEN_BEGIN_REFLECT_CLASS(WorldPlacedGenerationAdoption)
 ZEN_END_REFLECT(WorldPlacedGenerationAdoption)
 }
 
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::CameraProjection, CameraProjection)
+	ZEN_REFLECT_ENUM_VALUE(Perspective)
+	ZEN_REFLECT_ENUM_VALUE(Orthographic)
+ZEN_END_REFLECT_ENUM(::zen::CameraProjection)
+
 namespace zen
 {
 ZEN_BEGIN_REFLECT_CLASS(AnimationComponent)
@@ -586,8 +592,16 @@ ZEN_BEGIN_REFLECT_CLASS(CameraComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_REQUIRE(TransformComponent)
 	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Camera")
+	ZEN_REFLECT_FIELD(_projection)
+	ZEN_REFLECT_FIELD_SETTER(_projection, SetProjection)
 	ZEN_REFLECT_FIELD_FLAGS(_fieldOfView, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_fieldOfView, SetFieldOfView)
+	ZEN_REFLECT_FIELD_FLAGS(_orthographicHeight, ::zen::ReflectedFieldFlags::Keyable)
+	ZEN_REFLECT_FIELD_SETTER(_orthographicHeight, SetOrthographicHeight)
+	ZEN_REFLECT_FIELD(_orthographicNearPlane)
+	ZEN_REFLECT_FIELD_SETTER(_orthographicNearPlane, SetOrthographicNearPlane)
+	ZEN_REFLECT_FIELD(_orthographicFarPlane)
+	ZEN_REFLECT_FIELD_SETTER(_orthographicFarPlane, SetOrthographicFarPlane)
 	ZEN_REFLECT_FIELD_FLAGS(_postProcessWeight, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_postProcessWeight, SetPostProcessWeight)
 ZEN_END_REFLECT(CameraComponent)

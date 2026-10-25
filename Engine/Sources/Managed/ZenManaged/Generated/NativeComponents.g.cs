@@ -6,6 +6,13 @@
 
 namespace ZenManaged;
 
+/// <summary>C++ enum CameraProjection のミラー(値一致)。</summary>
+public enum CameraProjection : byte
+{
+    Perspective = 0,
+    Orthographic = 1,
+}
+
 /// <summary>C++ enum MeshCollisionMode のミラー(値一致)。</summary>
 public enum MeshCollisionMode : byte
 {
@@ -266,11 +273,39 @@ public sealed class CameraComponent : Component
         NativeTypeId = typeId;
     }
 
+    /// <summary>_projection(fieldId=0xEC52124B)。不在/型不一致は get=既定値・set=無視。</summary>
+    public CameraProjection Projection
+    {
+        get { Native.GetField(this, 3964801611u, out CameraProjection v); return v; }
+        set => Native.SetField(this, 3964801611u, in value);
+    }
+
     /// <summary>_fieldOfView(fieldId=0x00E77B5E)。不在/型不一致は get=既定値・set=無視。</summary>
     public float FieldOfView
     {
         get { Native.GetField(this, 15170398u, out float v); return v; }
         set => Native.SetField(this, 15170398u, in value);
+    }
+
+    /// <summary>_orthographicHeight(fieldId=0x661E52C7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float OrthographicHeight
+    {
+        get { Native.GetField(this, 1713263303u, out float v); return v; }
+        set => Native.SetField(this, 1713263303u, in value);
+    }
+
+    /// <summary>_orthographicNearPlane(fieldId=0x894C23B8)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float OrthographicNearPlane
+    {
+        get { Native.GetField(this, 2303468472u, out float v); return v; }
+        set => Native.SetField(this, 2303468472u, in value);
+    }
+
+    /// <summary>_orthographicFarPlane(fieldId=0xEB502D15)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float OrthographicFarPlane
+    {
+        get { Native.GetField(this, 3947900181u, out float v); return v; }
+        set => Native.SetField(this, 3947900181u, in value);
     }
 
     /// <summary>_postProcessWeight(fieldId=0xD40FDCF1)。不在/型不一致は get=既定値・set=無視。</summary>

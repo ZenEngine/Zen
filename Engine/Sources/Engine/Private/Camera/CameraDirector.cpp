@@ -76,10 +76,19 @@ namespace zen
 			return false;
 		}
 		const WorldTransform transform{ ComputeWorldTransform(world, entity) };
-		outState = _fallback; // near/far/投影種別は fallback から引き継ぐ
+		outState = _fallback; // 透視の near/far は fallback から引き継ぐ
 		outState.position = transform.translation;
 		outState.rotation = transform.rotation;
 		outState.fovYRadians = Math::DegreesToRadians(camera->GetFieldOfView());
+		// 投影の種類はカメラが決める(fallback が正射影 = エディタの従ビューから Play しても、透視のカメラは透視で映す)。
+		outState.projection = camera->GetProjection();
+		if (outState.projection == CameraProjection::Orthographic)
+		{
+			// 全体の高さ → 半高。奥行きは有限の範囲(farPlane>0 = BuildRenderView が [near, far] で作る)。
+			outState.orthoHalfHeight = camera->GetOrthographicHeight() * 0.5f;
+			outState.nearPlane = camera->GetOrthographicNearPlane();
+			outState.farPlane = camera->GetOrthographicFarPlane();
+		}
 		outState.sourceEntityRaw = static_cast<uint64_t>(entity); // ポストプロセスのカメラ層の紐づけ
 		return true;
 	}
@@ -132,6 +141,7 @@ namespace zen
 	void CameraDirector::Advance(World& world, const float deltaSeconds)
 	{
 		const float dt{ std::isfinite(deltaSeconds) && deltaSeconds > 0.0f ? deltaSeconds : 0.0f };
+		bool projectionCut{ false }; // ブレンド中に出側と入側の投影が食い違い、その場でカットした
 
 		const EntityHandle winner{ ResolveWinner(world) };
 		if (!(winner == _current))
@@ -169,7 +179,13 @@ namespace zen
 					_outgoing = EntityHandle{};
 				}
 			}
-			if (_elapsedSeconds >= _spec.durationSeconds)
+			if (_outgoingState.projection != incoming.projection)
+			{
+				// 投影の種類をまたぐ補間は標準 profile の対応外(CameraModel.md §6-3)= その場でカットに切り替える。
+				_blending = false;
+				projectionCut = true;
+			}
+			else if (_elapsedSeconds >= _spec.durationSeconds)
 			{
 				_blending = false; // 到着: 入側に厳密一致
 			}
@@ -179,6 +195,16 @@ namespace zen
 				state = BlendCameraStates(_outgoingState, incoming, alpha);
 			}
 		}
+
+		// 投影の種類が変わったフレーム・投影の食い違いでブレンドをカットしたフレームは不連続
+		// (深度・速度の意味が変わる / 視点が飛ぶ = テンポラル履歴を切る)。前回の出力から既に進んでいれば
+		// (winner の変化の Cut・明示の Cut())二重に進めない = 消費側から見て 1 フレームの不連続は 1 つ。
+		const bool projectionChanged{ _hasOutput && state.projection != _frame.state.projection };
+		if ((projectionChanged || projectionCut) && _serial == _frame.discontinuitySerial)
+		{
+			++_serial;
+		}
+		_hasOutput = true;
 
 		_frame.state = state;
 		_frame.hasSource = hasSource;
