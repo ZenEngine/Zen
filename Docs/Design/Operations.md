@@ -365,8 +365,10 @@ Zen も同じ形にする:
   **初回保存で id が決まったときの登録し直し**)。View から ViewModel を探らない。プロセスが落ちれば台帳もメモリごと消える。
 - **段 1 の最初に確かめること(未確認)**: zen.exe が `IAssetManager` でロード・保存したときの時間(今はファイルの直読み)。許容できないなら、ここで止めて相談する。
 
-**段 1 の契約(窓口を消しても保つもの)。** 窓口やオプションの名前は残さないが、その保護は Core の 1 つの入口(仮に `AssetEditGuard`。ハンドラが
-開く前に通す)へ移す:
+**段 1 の契約(窓口を消しても保つもの)。** 窓口やオプションの名前は残さないが、その保護は Core の 1 つの入口(仮に `AssetEditGuard`)へ移す。
+**検査の順序は今のまま**: ロードを待ってから(進行中のロードには合流)検査し、**検査 → 書き換え → 確定の間に await を挟まない**(編集スレッドでも
+`await` 中にタブが開く・ストロークが始まる割り込みは防げないため。今の `EditorAssetEditHost.OpenAsync` の順序)。Guard は**書き込みだけ**に掛ける
+(一覧などの読み取りは、ドラッグ・ストローク中でも拒否せず、開いている未保存の文書を読む。今の `ReadAsync` と同じ):
 - **編集スレッド**: Undo の履歴は作ったスレッド以外からの変更を拒否し(`UndoRedoHistory.EnsureMutable`)、`AssetManager` はロードの呼び出し・継続とも
   UI スレッド前提。エディタでは UI スレッドがこれ。**zen.exe にも編集用スレッド 1 本と、その上で継続を走らせる `SynchronizationContext` を設ける**
   (サービスの生成・ロード後の編集・保存後処理をそこで行う。MCP のセッションで要求が別スレッドから来ても、書き込みはこのスレッドへ投げる)。
@@ -378,12 +380,17 @@ Zen も同じ形にする:
 - **置き換え(中身を作り直す op)の保護**: `material.create --replace` のように実体を作り直す op は、タブが開いている・未保存の変更がある・ロードが
   進行中なら拒否する。進行中のロードには合流し、終わってから再検査する(今の `ReplaceAsync` の順序契約)。実装は `IAssetManager` の置き換え API
   (ロード済み実体の差し替え + 観測者の付け替え)として Core に置く。
-- **未オープンのアセットの寿命**: GUI のセッションが無いアセットは**一時セッション**で開く(`IAssetSessionRegistry` に登録 → 編集 → 保存
-  (`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)→ 解除)。`--no-save` なら一時セッションを捨て、共有実体を
-  ファイルから読み直して**変更を残さない**(今の「一時文書を捨てる」と同じ結果。共有キャッシュに未保存の変更を残さない)。
+- **未オープンのアセットの寿命と `--no-save`**(今の振る舞いを型ごとに保つ。2 種類あるのは今の実装の不揃いで、そろえるなら段 3 で互換性の例外として明示する):
+  - `EntityDocument` を使うアセット(レベル / Prefab)で GUI のセッションが無いもの: **一時セッション**で開く(`IAssetSessionRegistry` に登録 → 編集 →
+    保存(`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)→ 解除)。`--no-save` なら一時セッションを捨て、共有実体を
+    ファイルから読み直して変更を残さない(今の「ファイルから組んだ一時文書を捨てる」と同じ結果)。
+  - 共有実体を直接書く型(地形・ScriptData・マテリアルの値など)で GUI のセッションが無いもの: 今と同じく **変更・dirty・Undo をメモリに残して保存だけ省く**
+    (`EditorAssetEditHostTests` が検証している振る舞い)。zen.exe ではプロセスが終わるので、残っても誰も見ない。
 - **受け入れ条件(今の実装が持つ振る舞い)**: 地形の `PinBulksNotIn`(確定前に bulk を読み込む)/ 確定・Undo・Redo で dirty と `IAssetEditObserver` の
   通知が飛ぶ / `Undo.IsComposing`(ドラッグ中)とストローク中の拒否 / 削除で選択から外す(`EntityEdits.Apply` に選択サービスを渡す。
-  `EntityDocument` だけでは起きない)/ レベルは `ISceneService.ActiveDocument` の文書を使う(台帳 `IEntityDocumentRegistry` は段 3)。
+  `EntityDocument` だけでは起きない)/ レベルは `ISceneService.ActiveDocument` の文書を使う(台帳 `IEntityDocumentRegistry` は段 3)/
+  拡張(Prefab の配置)のデータを読み込んでいない文書(`HasUnloadedExtensions`)では構造を壊しうる操作(削除)を拒否する(`LevelEdit` を消しても、
+  この状態の伝達と拒否は文書側に残す)。
 - **テスト**: 共通実装になっても「GUI のセッションあり / なし」の両方の条件を残す(統合して消さない)。
 - #90(`EntityAsset.Persisted` の getter の副作用)は別 Issue のまま(この設計では `IAssetManager` のロード・保存に乗るので、#90 の
   「シリアライザとの接点をどこに置くか」は `AssetManager` の前後に決まる)。
