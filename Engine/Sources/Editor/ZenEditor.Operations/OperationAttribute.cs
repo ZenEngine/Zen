@@ -21,8 +21,8 @@ namespace ZenEditor.Operations
     {
         /// <summary>呼び出しスレッドのまま。</summary>
         Any,
-        /// <summary>UI スレッド(エディタ内)。</summary>
-        Ui,
+        /// <summary>メインスレッド = エディタの状態(アセットの実体・Undo の履歴・文書)を持つ 1 本のスレッド(エディタ = UI スレッド、zen.exe = MainThreadInvoker の専用スレッド)。</summary>
+        Main,
         /// <summary>スレッドプール。</summary>
         Worker,
     }

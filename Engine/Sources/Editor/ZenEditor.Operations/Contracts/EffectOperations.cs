@@ -182,7 +182,7 @@ namespace ZenEditor.Operations.Contracts
     /// 開いていなければエラー(<c>zen assets open</c> で開く)。ファイルへ直接書くのは <c>effect.apply</c>。
     /// </summary>
     [Operation("effect.edit", Description = "Apply TOML to the Effect document open in the running editor (one undo step, not saved; Live preview picks it up)",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record EffectEditRequest : IOperationRequest<EffectEditResponse>
     {
         [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]
@@ -204,7 +204,7 @@ namespace ZenEditor.Operations.Contracts
     /// ランタイムから届いた最新の指標。
     /// </summary>
     [Operation("effect.preview-status", Description = "Report the preview of an Effect open in the running editor (session id, Live cook state, latest runtime stats)",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record EffectPreviewStatusRequest : IOperationRequest<EffectPreviewStatusResponse>
     {
         [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]
@@ -217,7 +217,7 @@ namespace ZenEditor.Operations.Contracts
     /// (止めた瞬間の粒)、<c>--resume</c> で再開してから読む。どちらも無ければ今の状態のまま、その瞬間の粒。
     /// </summary>
     [Operation("effect.particles", Description = "Capture the live particles of an Effect open in the running editor and return their attributes as a table",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 20)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 20)]
     public sealed record EffectParticlesRequest : IOperationRequest<EffectParticlesResponse>
     {
         [Argument(Description = "Virtual path of the Effect asset (must be open in the editor)")]

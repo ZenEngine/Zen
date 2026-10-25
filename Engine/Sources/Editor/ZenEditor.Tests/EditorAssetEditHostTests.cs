@@ -16,6 +16,7 @@ using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Primitives;
 using ZenEditor.Terrain;
 using ZenEditor.UndoRedo;
+using ZenEditor.Operations.Hosting;
 
 namespace ZenEditor.Tests
 {

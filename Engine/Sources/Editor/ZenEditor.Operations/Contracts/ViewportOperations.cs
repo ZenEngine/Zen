@@ -41,7 +41,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen viewport list</c> — キャプチャ対象になるビューポート(メイン + シーンペイン)と現在の表示状態。</summary>
     [Operation("viewport.list", Description = "List capturable viewports (main + scene panes) and their current settings",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record ViewportListRequest : IOperationRequest<ViewportListResponse>;
 
     public sealed record ViewportDto(long View, string Name, bool Visible, int ViewMode, int AxisView, bool ShowGrid);
@@ -64,7 +64,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen viewport split --on|--off</c> — 4 分割の ON/OFF(OFF で追加ペイン窓は閉じる)。</summary>
     [Operation("viewport.split", Description = "Enable or disable the 2x2 viewport split (scene panes 1..3)",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record ViewportSplitRequest : IOperationRequest<ViewportSplitResponse>
     {
         [Option("on", Description = "Enable the split")] public bool On { get; init; }
