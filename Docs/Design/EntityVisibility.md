@@ -31,7 +31,7 @@ Saved/ への目アイコン永続化(§7)。
 | Outliner 目アイコン | `<ToggleButton Classes="eye" />` にバインド無し。アイコン切替だけ | `ZenEditor.SceneOutliner/Views/OutlinerVisibilityCell.axaml:60` |
 | 同上の副作用 | 状態が ToggleButton(コントロール)に居るため TreeDataGrid のセル再利用で別行へ移る/再構築で消える | `SceneOutlinerViewModel.cs:104-113` |
 | 編集モデル `Entity` | Id/Name/Components/Children のみ | `ZenEditor.Core/Assets/Entity.cs` |
-| 永続 `EntityRecord` | 可視フィールド無し | `LevelPersistence.cs:12-15` |
+| 永続 `EntityRecord` | 可視フィールド無し | `EntityAssetPersistence.cs:12-15` |
 | IPC | Scene* 9 op に可視 op 無し | `EditorLinkMessages.h:232-297` |
 | ランタイム `Entity` | flags 無し | `ZnEngine/Entity/Entity.h:96-106` |
 | `RenderSceneBinder::SyncComponent` | 型別 dispatch のみ。可視ゲート無し | `RenderSceneBinder.cpp:424-473` |
@@ -128,7 +128,7 @@ if (!entity.IsVisibleInHierarchy()) { RemoveEntity(id); /* 子は下の再帰で
 ### 5-1. モデル・永続・Undo
 
 - `ZenEditor.Core/Assets/Entity.cs`: `bool Visible = true`(永続)。
-- `LevelPersistence.EntityRecord`: `[ZnProperty] bool Visible = true`。Capture/Hydrate に 1 行ずつ。旧ファイルは省略=true。
+- `EntityAssetPersistence.EntityRecord`: `[ZnProperty] bool Visible = true`。Capture/Hydrate に 1 行ずつ。旧ファイルは省略=true。
 - `SceneChanges.cs`: `SetEntityVisible : ISceneChange`(RenameEntity 同型。Kind は新設 `VisibilityChanged`)。`SceneSyncService` の Msg 変換と `RuntimeSceneSyncBridge` の送信を追加。
 - Prefab: `Visible` は通常フィールドとして差分保存に乗る(DerivedFrom の疎な差分の 1 項目)。
 - **EditorHidden は EntityDocument に入れない**(Undo 履歴を汚さない・Dirty にしない)。`ISceneVisibilityService`(Core 契約、App 実装)に `HashSet<EntityId>` を **レベル(document)単位**で持つ。レベル閉じで破棄。IPC は同じ `SceneSetVisibilityMsg` を送る。将来 Unity 同様に Saved/ へ保存するなら service 内で閉じる。

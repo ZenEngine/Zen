@@ -333,7 +333,7 @@ namespace ZenEditor.Tests
             PrefabInstanceRecord added = saved.Single(i => i.InstanceId != 5);
             Assert.Equal(fx.InnerId, new AssetId(added.PrefabLow, added.PrefabHigh));
             Assert.Equal(10UL, added.ParentEntityId);
-            Assert.Single(LevelPersistence.Capture(fx.Outer, fx.Schema));
+            Assert.Single(EntityAssetPersistence.Capture(fx.Outer, fx.Schema));
 
             fx.History.Undo();
             Assert.Single(outerRoot.Children);

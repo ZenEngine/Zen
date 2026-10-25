@@ -101,13 +101,13 @@ namespace ZenEditor.Tests
         private ComponentInstance ReadBackLight()
         {
             var level = (LevelAsset)_serializer.Read(RealPath)!;
-            LevelPersistence.Hydrate(level, _factory);
+            EntityAssetPersistence.Hydrate(level, _factory);
             return level.Entities.Single().Components.Single();
         }
 
         private static double Float(StructValue values, string name) => ((ScalarValue)values.Field(name)!).AsDouble();
 
-        private LevelSetHandler Handler() => new(new HeadlessLevelEditHost(_mount, _serializer, _factory), _registry);
+        private LevelSetHandler Handler() => new(new HeadlessEntityAssetEditHost(_mount, _serializer, _factory), _registry);
 
         // ===== zen.exe(ファイル)=====
 
@@ -204,19 +204,19 @@ namespace ZenEditor.Tests
 
         // ===== エディタで開いている文書(同じハンドラ・窓口だけ違う)=====
 
-        private sealed class OpenDocumentHost(EntityDocument document) : ILevelEditHost
+        private sealed class OpenDocumentHost(EntityDocument document) : IEntityAssetEditHost
         {
             public int Saves;
 
             public string Name => OperationHosts.Editor;
 
-            public Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult<LevelEdit>(new Edit(document, levelPath, this));
+            public Task<EntityAssetEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
+                Task.FromResult<EntityAssetEdit>(new Edit(document, levelPath, this));
 
-            public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult(new LevelView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
+            public Task<EntityAssetView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
+                Task.FromResult(new EntityAssetView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
 
-            private sealed class Edit(EntityDocument document, string path, OpenDocumentHost owner) : LevelEdit(document, path)
+            private sealed class Edit(EntityDocument document, string path, OpenDocumentHost owner) : EntityAssetEdit(document, path)
             {
                 public override bool IsOpenInEditor => true;
 

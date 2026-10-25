@@ -12,9 +12,9 @@ namespace ZenEditor.Operations.Headless.Handlers
 {
     /// <summary>
     /// <c>level.entity.list</c>(Docs/Design/SceneEditModel.md §5)。zen.exe とエディタが同じこれを使う。どの文書を読むかは
-    /// <see cref="ILevelEditHost.ReadAsync"/> だけが知る(エディタで開いていれば開いている文書、そうでなければファイル)。読むだけ。
+    /// <see cref="IEntityAssetEditHost.ReadAsync"/> だけが知る(エディタで開いていれば開いている文書、そうでなければファイル)。読むだけ。
     /// </summary>
-    internal sealed class LevelEntityListHandler(ILevelEditHost levels, EntityFactory? factory = null)
+    internal sealed class LevelEntityListHandler(IEntityAssetEditHost levels, EntityFactory? factory = null)
         : IOperationHandler<LevelEntityListRequest, LevelEntityListResponse>
     {
         public async Task<LevelEntityListResponse> HandleAsync(LevelEntityListRequest request, OperationContext context)
@@ -33,7 +33,7 @@ namespace ZenEditor.Operations.Headless.Handlers
                         { Hint = "Component type names: the editor's Add Component menu or the reflection schema." };
             }
 
-            LevelView view = await levels.ReadAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            EntityAssetView view = await levels.ReadAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             EntityDocument document = view.Document;
 
             IEnumerable<(Entity Entity, EntityId Parent, string Path)> roots;

@@ -140,7 +140,7 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
 | `[Range(min, max)]` | `minimum` / `maximum` |
 | `[Units("m/s")]` | `x-units` |
 | `[Frame(World\|Local\|Screen)]` | `x-frame` |
-| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType` |
+| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType`。値として受ける形(Operations.md §6f.2): アセット = GUID 文字列か `{"path": "/Game/…"}`、エンティティ = `SceneObjectRef` の文字列か `{"id": n}`(同じ文書)。`{"name": …}` は 1 件に解決できるときだけ |
 | `[TickCount]` | `x-units: "tick"` |
 | `[Destructive]`(op) | `x-destructive: true`(§8 の確認対象) |
 | `[Doc("GameVerificationLoop.md#2")]`(op) | `x-doc`(`ops.explain` の参照先) |

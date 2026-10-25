@@ -14,7 +14,7 @@ namespace ZenEditor.Tests
     /// 未知のコンポーネント型が無害に skip されることを確認する。
     /// </summary>
     [Collection("SerializationDiagnostics")] // グローバル sink(SerializationDiagnostics.Warn)を触るため直列化
-    public sealed class LevelPersistenceTests
+    public sealed class EntityAssetPersistenceTests
     {
         private static TypeRegistry BuildSchema()
         {
@@ -77,7 +77,7 @@ namespace ZenEditor.Tests
 
             // ロード直後は DTO のみ(実体は Hydrate で構築)。
             Assert.Empty(loaded.Entities);
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
 
             Entity restored = Assert.Single(loaded.Entities);
             Assert.Equal("Sponza", restored.Name);
@@ -92,7 +92,7 @@ namespace ZenEditor.Tests
             // Hydrate 後は schema が bind 済み=再保存でも Capture が効く(2周目の往復)。
             byte[] again = new FieldTaggedSerializer().SerializeRuntime(loaded);
             var second = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(again, typeof(LevelAsset));
-            LevelPersistence.Hydrate(second, factory);
+            EntityAssetPersistence.Hydrate(second, factory);
             Assert.Equal(meshId.ToString(),
                 ((ScalarValue)Assert.Single(second.Entities).Components.Single().Values.Field("_mesh")!).AsString());
         }
@@ -119,7 +119,7 @@ namespace ZenEditor.Tests
             IReadOnlyList<string> warnings;
             using (SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture())
             {
-                LevelPersistence.Hydrate(asset, factory);
+                EntityAssetPersistence.Hydrate(asset, factory);
                 warnings = capture.Messages;
             }
             Entity restored = Assert.Single(asset.Entities);
@@ -190,7 +190,7 @@ namespace ZenEditor.Tests
                 LegacyMeshRecord(oldSchema, 1, 10, collisionEnabled: true),
                 LegacyMeshRecord(oldSchema, 2, 20, collisionEnabled: false),
             };
-            LevelPersistence.Hydrate(asset, new EntityFactory(newSchema));
+            EntityAssetPersistence.Hydrate(asset, new EntityFactory(newSchema));
 
             Entity solid = asset.Entities.Single(e => e.Name == "Solid");
             Entity decor = asset.Entities.Single(e => e.Name == "Decor");
@@ -224,7 +224,7 @@ namespace ZenEditor.Tests
             using SerializationDiagnostics.Capture capture = SerializationDiagnostics.BeginCapture();
             var asset = new LevelAsset();
             asset.Persisted = new List<EntityRecord> { LegacyMeshRecord(oldSchema, 1, 10, collisionEnabled: true) };
-            LevelPersistence.Hydrate(asset, new EntityFactory(noCollider));
+            EntityAssetPersistence.Hydrate(asset, new EntityFactory(noCollider));
             Entity solid = Assert.Single(asset.Entities);
             Assert.Equal(new[] { "TransformComponent", "StaticMeshComponent" }, solid.Components.Select(c => c.Type.Name));
             Assert.Contains(capture.Messages, w => w.Contains("移行できません"));

@@ -22,7 +22,7 @@
 |---|---|---|
 | `Level.Open` | `ISceneService.OpenSceneAsync` 全体 | tag: level id |
 | `Asset.Read` | `AssetManager` の `AssetSerializer.Read`(Task.Run 内。レベル以外の読み込みでも出る) | ZTFS(reflection)decode |
-| `Level.Hydrate` | `LevelPersistence.Hydrate` | カウンタ: component 数 |
+| `Level.Hydrate` | `EntityAssetPersistence.Hydrate` | カウンタ: component 数 |
 | `Level.BuildDocument` | `EntityDocument` 構築 | 子: `Level.Extension`(tag: 拡張名)× 拡張数 |
 | `SceneSync.Snapshot` | `SceneSyncService.SendSnapshot` | カウンタ: 送信メッセージ数・バイト数・`SceneObjectIndex` 構築回数 |
 | `Cook.Resolve` | `AssetPathResolver.TryResolve` 1 回 | tag: asset type, 結果(hit/memory-hit/ddc-restore/cooked/fail) |

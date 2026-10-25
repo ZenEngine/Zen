@@ -287,6 +287,82 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
 (2) ランタイムのリンク先は 1 つ = エディタと zen.exe が同じランタイムを同時には持てない(エディタ起動中はエディタ経由のまま)、
 (3) 振り分けに「ランタイムの状態 → エディタが無く、自分がランタイムを持っていれば自分」の規則を足す(今は Target = Editor で常にエディタ)。
 
+## 6f. アセットの中身を型を問わず読み書きする操作(`object.*` / `entity.*` / `component.*` / `prefab.*`)(設計・2026-10-25、#89)
+
+### 6f.1 なぜ
+今の書き込みは「アセットの型 × 作業」ごとにハンドラがある(`level.set` / `level.entity.*` / `level.component.*` はレベル限定、
+`assets.describe/get/set` は ScriptData 限定、`material.*` / `texture.set` / `terrain.*` は型ごと)。ハンドラの無いものは外から触れない。
+Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAsset` 限定(`EntityAssetFiles.Open`)で「not a Level asset」になり、CLI / MCP から中身を
+作れなかった(RPG サンプルで敵の Prefab が作れなかった)。継ぎ足しではなく、**型を問わない汎用の読み書き 1 組**に作り直す(ユーザー決定 2026-10-24)。
+他ツールも同じ形(UE の `ObjectTools` = 任意オブジェクトの get/set、DCC の `setParms` = 名前で値を置く。領域ごとのツールは「処理」だけ)。
+
+### 6f.2 対象の指し方(1 つの参照の形)
+`asset`(仮想パス。今と同じ)+ `object`(アセットの中の場所。`/` 区切りの文字列)。
+
+| `object` | 指すもの |
+|---|---|
+| (省略・空) | アセット本体(ScriptData の値、`EntityAsset` の `Name` / `Folders`、Texture の `Compression` …) |
+| `e12` | エンティティ(永続 id)。`EntityAsset` だけ |
+| `e12/c3` | そのコンポーネント(永続 id) |
+| `e12/TransformComponent` | 型名で指す。そのエンティティに **1 個だけ**のときに限る(複数なら失敗 + 候補を hint)。今の `level set` と同じ規則 |
+| `e12/c3/_rotation/_x` | コンポーネントの中のフィールド(構造体は `/` で中へ、配列の要素は `[i]`) |
+| `_acceleration` | アセット本体のフィールド(先頭が `e` + 数字でないものはフィールド名) |
+| `Root/Turret/Barrel` | **名前の経路**(ルートからのエンティティ名)。各段で 1 件に解決できるときだけ(重複は失敗 + id を hint)。AI や他ツールに慣れた人のため |
+
+- id の形 `e<n>` / `c<n>` は `level entity list` が出す値。名前の経路は人が書く用で、応答は常に id の形で返す(`object` の正規形 = id)。
+- 値の中の参照は今の形のまま: アセット参照 = GUID 文字列(`""` = なし)、シーンのオブジェクト参照 = `SceneObjectRef` の文字列。
+  §6f.4 の `object.set` では加えて **`{"path": "/Game/..."}`(アセット)/ `{"id": 12}`(同じ文書のエンティティ)** を受け、ハンドラが解決して
+  今の形へ直す(AgentOperations.md §6 の `x-ref` に「受ける形」として載せる)。名前での参照(`{"name": …}`)は 1 件に解決できるときだけ。
+- 応答の `change.affected[].path` はこの `object` の形にそろえる(今の `level set` は `<asset>:<name>#<id>/<Type>#<id>` で、別の表記)。
+
+### 6f.3 実行ホスト(確定の窓口)
+今の 2 つの窓口を土台にし、名前からレベル限定を外す(振る舞いは変えない。この節の名前が実物):
+- `IAssetEditHost`(`Asset` 全般。`OpenAsync<T>` / `CommitAsync` / `ReplaceAsync`。§3.1)はそのまま。
+- `ILevelEditHost` → **`IEntityAssetEditHost`**(`OpenAsync` / `ReadAsync` は `EntityAsset` 全般 = レベルも Prefab も同じ経路)。
+  `LevelEditFiles` → `EntityAssetFiles`、`LevelEdit` / `LevelView` → `EntityAssetEdit` / `EntityAssetView`、`HeadlessLevelEditHost` / `EditorLevelEditHost` →
+  `HeadlessEntityAssetEditHost` / `EditorEntityAssetEditHost`、`LevelPersistence` → `EntityAssetPersistence`。
+- `object.*` のハンドラは、対象が `EntityAsset` なら文書(`EntityDocument`)の編集入口(`EntityEdits` / `SetComponentValuesChange`)、
+  それ以外なら `IAssetEditHost` + リフレクション(`PropertyValuePatch` / `JsonPropertyWriter`)の 2 経路を、1 つの窓口の裏に隠す。
+- **エディタで Prefab の編集タブが開いているとき**は、レベルと同じく**そのタブの文書へ当てる**(今は `AllowOpenSession = false` で拒否)。
+  Prefab エディタも `EntityDocument` を編集入口にしているので、GUI と同じ Undo・dirty・表示の追従に乗る。
+  必要な下回り: 開いている `EntityDocument` を **アセット id から引く口**(今あるのは `ISceneService.ActiveDocument`(レベル 1 つ)と
+  `EntityDocument.FindOwning(entity)`(個体から)だけ)。Prefab のタブの登録簿を `ISceneService` に足すか、別の台帳にするかは段 2 で決める。
+- #90(`EntityAsset.Persisted` の getter の副作用)は段 0 では触らない(名前だけ付け替える)。
+
+### 6f.4 操作の表(実装は段ごと。既存の op は段 4 で別名にする)
+| 段 | op | 中身 | 置き換える今の op |
+|---|---|---|---|
+| 1 | `object.describe <asset> [object]` | 型・フィールド(型・制約・既定値・今の値)。`EntityAsset` のエンティティは子とコンポーネントの一覧も | `assets.describe`(ScriptData 限定) |
+| 1 | `object.get <asset> [object] [--field]` | 今の値(JSON。`scene dump --components` / `level set` と同じ形) | `assets.get` |
+| 2 | `object.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | 書いたフィールドだけ。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階(validated / applied / saved / host / change)は `level.set` のまま | `level.set` / `assets.set` / `texture.set` |
+| 2 | `entity.create <asset> [--name] [--parent <object>] [--index] [--components A B]` / `entity.delete <asset> <object>` / `entity.reparent <asset> <object> [--parent] [--index]` | `EntityAsset` 全般(レベル・Prefab)。組み立てと検証は GUI と共通の `EntityEdits`(SceneEditModel.md §5) | `level.entity.*` |
+| 2 | `component.add <asset> <object> <型名>` / `component.remove <asset> <object>` | 同上 | `level.component.*` |
+| 2 | `prefab.create <path> [--from <asset> <object>] [--name]` | 空の Prefab(ルート 1 個)か、レベルのエンティティ(部分木)から作る(GUI の「Prefab にする」と同じ変換 `PrefabConversion`) | なし(作れなかった原因) |
+| 2 | `prefab.place <asset> <prefab> [--parent <object>] [--position …]` | レベルに Prefab を置く(配置 = 参照 + 疎な上書き。`PlaceInLevelCommand` と同じ) | なし |
+| 3 | `--txn <id>` | 書く op は txn を受け、1 Undo に畳む / 逆順に戻す(AgentOperations.md §2 のタグ方式。設計済み・未実装) | — |
+| 4 | 別名 | `level.set` / `level.entity.*` / `level.component.*` / `assets.describe/get/set` を新しい op の別名にし、`Engine/Skills/zen-operations/SKILL.md` の表を更新。取り込み・焼き込み・cook のような「処理」の op は残す | — |
+
+- 名前の規則は §1 のまま(`group.name`)。group は `object` / `entity` / `component` / `prefab`(`[OperationGroup]` の説明を付ける。AgentOperations.md §9)。
+- `Target = Headless`・`WritesAssets = true`(書く op)= エディタが生きていればエディタへ委譲(§3.1)。読む op は `ReadOnly = true`。
+- 失敗は `OperationException` + hint(無い id・型違い・型名が複数・名前の経路の重複・参照の未解決・編集中で触れない)。黙って何もしない経路を作らない。
+- `batch`(Unity 風の「まとめて実行・巻き戻しなし」)は作らない。複数の変更は `txn`。
+- 公開の形(全 op を MCP のツールにするか、UE 風の「発見 + 呼び出し」のメタツールにするか)は AgentOperations.md §9 のとおり**計測してから**。
+  この節の op はどちらでも同じ契約。
+
+### 6f.5 テスト(各段)
+- 3 層(§7): ハンドラ直接 / JSON-RPC 往復 / MCP 経由。ヘッドレスとエディタの両ホストで同じ応答(`host` 以外)。
+- `object` の解決: id / 型名(1 個・複数)/ 名前の経路(1 件・重複・無い)/ フィールドの経路(構造体・配列・無い名前)が、成功と失敗(hint 付き)の両方で
+  期待どおりになること。
+- Prefab: 閉じているファイル・エディタで開いているタブ、の両方で `object.set` / `entity.create` が同じ結果になること(段 2)。
+- 段 0 は名前の付け替えだけなので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*`)がそのまま通ることが確認。
+
+### 6f.6 実装状況
+- [x] 2026-10-25: 段 0(本節 + 名前の付け替え。#89)
+- [ ] 段 1 `object.describe` / `object.get`
+- [ ] 段 2 `object.set`・`entity.*`・`component.*`・`prefab.*`(+ 開いている Prefab のタブの文書へ当てる)
+- [ ] 段 3 `--txn`
+- [ ] 段 4 別名化と SKILL.md
+
 ## 7. テスト
 
 各 operation は 3 層で検証する:
@@ -334,9 +410,9 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
     `host: editor` で成功、`terrain sample` は `host: headless`、`--read-only` は委譲の手前で拒否、エディタのログに警告なし → `editor stop`。
     未確認: Undo の実機操作(テストでは確認)・ストローク中の拒否の実機・設定画面の見た目・Help のメニュー・プラグインの op。
 - [x] 2026-10-04: `level.set <Level> <Entity> <Component> <json> [--no-save] [--dry-run]`(headless・委譲あり)= レベルのコンポーネントの値を書く。
-  ハンドラ 1 本、ホストの差は確定の窓口 `ILevelEditHost`(zen.exe = ファイルから組んだ文書 / エディタ = 開いている文書へ GUI と同じ経路、
+  ハンドラ 1 本、ホストの差は確定の窓口 `IEntityAssetEditHost`(zen.exe = ファイルから組んだ文書 / エディタ = 開いている文書へ GUI と同じ経路、
   開いていなければ `ReplaceAsync`)。値は `PropertyValuePatch`(書いたフィールドだけ・構造体は再帰・名前 / 型 / 範囲を先に検査)。真実 = SceneEditModel.md §4。
 - [x] 2026-10-05: 構造編集 `level.entity.create|delete|reparent`・`level.component.add|remove`(headless・委譲あり。組み立てと検証は GUI と共通の
   `EntityEdits`。SceneEditModel.md §5)。
 - [x] 2026-10-05: `level.entity.list`(headless の一覧。id・親・経路・コンポーネント、型 / 名前 / 部分木で絞る。開いている文書があれば
-  それを読む = `ILevelEditHost.ReadAsync`。SceneEditModel.md §5)。
+  それを読む = `IEntityAssetEditHost.ReadAsync`。SceneEditModel.md §5)。

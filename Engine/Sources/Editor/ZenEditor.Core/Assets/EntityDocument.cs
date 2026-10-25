@@ -19,7 +19,7 @@ namespace ZenEditor.Core.Assets
     /// **拡張(<see cref="IEntityDocumentExtension"/>)の呼び出し順**が肝:
     /// 読込 = ID seed(永続のみ)→ 拡張の Hydrate(派生を実体化・seed 済み allocator から採番)→ 索引再構築。
     /// 保存 = <see cref="IAssetSession.PrepareForSave"/> → 拡張の Capture(派生から自分のブロブを作り直す)
-    /// → 直列化(<see cref="LevelPersistence.Capture"/> が派生を除外)。
+    /// → 直列化(<see cref="EntityAssetPersistence.Capture"/> が派生を除外)。
     /// </para>
     /// </summary>
     public sealed class EntityDocument

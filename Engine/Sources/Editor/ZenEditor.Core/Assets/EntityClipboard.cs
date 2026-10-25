@@ -90,7 +90,7 @@ namespace ZenEditor.Core.Assets
                 return null; // 壊れたテキスト(別の版 / 途中で切れた)は貼らない
             }
             scratch.BindSchema(factory.Registry);
-            LevelPersistence.Hydrate(scratch, factory);
+            EntityAssetPersistence.Hydrate(scratch, factory);
             var scratchDocument = new EntityDocument(scratch, new UndoRedoHistory(), target.Extensions);
             try
             {

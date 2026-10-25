@@ -52,7 +52,7 @@ namespace ZenEditor.Core.Assets
         /// このエンティティを生成した所有者のマーカ(非 null = **派生エンティティ**)。Core は中身を解釈しない
         /// (例: Prefab モジュールが「どのインスタンスのどのノードか」を入れる)。
         /// <para>
-        /// 規約: **派生エンティティは永続化しない**(<see cref="LevelPersistence.Capture"/> が除外し、所有者が
+        /// 規約: **派生エンティティは永続化しない**(<see cref="EntityAssetPersistence.Capture"/> が除外し、所有者が
         /// <see cref="EntityAsset.Extensions"/> のブロブから再構築する)。マージ済みの結果を保存すると、
         /// 元テンプレートの更新を伝播する手段が原理的に失われる。
         /// </para>

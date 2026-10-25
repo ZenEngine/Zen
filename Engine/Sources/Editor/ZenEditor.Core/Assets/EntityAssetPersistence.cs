@@ -36,7 +36,7 @@ namespace ZenEditor.Core.Assets
     /// ComponentInstance は動的型(ZnClass + StructValue)で tagged serializer が直接扱えないため、
     /// 保存は Capture(スキーマ必要)、読込は Hydrate(EntityFactory で型 rebind・未知型は skip)で橋渡しする。
     /// </summary>
-    public static class LevelPersistence
+    public static class EntityAssetPersistence
     {
         /// <summary>
         /// 実体モデル(Entities)を永続 DTO ツリーへ写す。
@@ -161,7 +161,7 @@ namespace ZenEditor.Core.Assets
                     // このまま**保存すると当該コンポーネントは消える**(Capture は実体モデルから書くため)。
                     SerializationDiagnostics.WarnOnce(
                         $"hydrate-unknown:{componentRecord.TypeName}",
-                        $"[LevelPersistence] 未知のコンポーネント型 '{componentRecord.TypeName}' を skip しました" +
+                        $"[EntityAssetPersistence] 未知のコンポーネント型 '{componentRecord.TypeName}' を skip しました" +
                         $"(エンティティ '{record.Name}'。スキーマずれ/リネーム? このまま保存すると失われます)。");
                     continue;
                 }
@@ -175,7 +175,7 @@ namespace ZenEditor.Core.Assets
                     // 壊れた fields は既定値のまま(コンポーネント自体は残す)— ただし黙らない。
                     SerializationDiagnostics.WarnOnce(
                         $"hydrate-corrupt:{componentRecord.TypeName}:{record.Name}",
-                        $"[LevelPersistence] コンポーネント '{componentRecord.TypeName}'(エンティティ '{record.Name}')の " +
+                        $"[EntityAssetPersistence] コンポーネント '{componentRecord.TypeName}'(エンティティ '{record.Name}')の " +
                         $"fields が読めず既定値のままです: {exception.Message}");
                 }
                 entity.AddComponent(component);

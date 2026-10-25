@@ -10,19 +10,19 @@ using ZenEditor.UndoRedo;
 namespace ZenEditor.Operations.Headless
 {
     /// <summary>
-    /// 編集のために開いたレベル 1 つ(Docs/Design/SceneEditModel.md §4・§5)。ハンドラは <see cref="Apply"/> で変更を当て、
-    /// <see cref="CommitAsync"/> で確定する。
+    /// 編集のために開いたエンティティのアセット(レベル / Prefab)1 つ(Docs/Design/SceneEditModel.md §4・§5、Operations.md §6f)。
+    /// ハンドラは <see cref="Apply"/> で変更を当て、<see cref="CommitAsync"/> で確定する。
     /// 実行ホストの違い(どの文書を使い、どう保存するか)はこの実装だけが知る。開いてから確定までの間に await しない。
     /// </summary>
-    public abstract class LevelEdit
+    public abstract class EntityAssetEdit
     {
-        protected LevelEdit(EntityDocument document, string virtualPath)
+        protected EntityAssetEdit(EntityDocument document, string virtualPath)
         {
             Document = document;
             VirtualPath = virtualPath;
         }
 
-        /// <summary>編集する文書。エディタでそのレベルが開いていれば GUI と同じ文書(Undo・dirty・ランタイム同期が乗る)。</summary>
+        /// <summary>編集する文書。エディタでそのアセットが開いていれば GUI と同じ文書(Undo・dirty・ランタイム同期が乗る)。</summary>
         public EntityDocument Document { get; }
 
         public string VirtualPath { get; }
@@ -48,32 +48,35 @@ namespace ZenEditor.Operations.Headless
     }
 
     /// <summary>
-    /// 読むために開いたレベル(<see cref="ILevelEditHost.ReadAsync"/>)。<see cref="Document"/> は読むだけ(変更を当てない・確定しない)。
+    /// 読むために開いたエンティティのアセット(<see cref="IEntityAssetEditHost.ReadAsync"/>)。<see cref="Document"/> は読むだけ(変更を当てない・確定しない)。
     /// <see cref="HasUnloadedExtensions"/> = ファイルから組んだので Prefab の配置の派生個体が載っていない。
     /// </summary>
-    public sealed record LevelView(EntityDocument Document, string VirtualPath, bool IsOpenInEditor, bool HasUnloadedExtensions);
+    public sealed record EntityAssetView(EntityDocument Document, string VirtualPath, bool IsOpenInEditor, bool HasUnloadedExtensions);
 
-    /// <summary>レベル(エンティティ)を読み書きする op の窓口。実装は zen.exe(ファイル)とエディタ(開いている文書 / ファイル + 差し替え)。</summary>
-    public interface ILevelEditHost
+    /// <summary>
+    /// エンティティのアセット(レベル / Prefab)を読み書きする op の窓口。実装は zen.exe(ファイル)とエディタ(開いている文書 / ファイル + 差し替え)。
+    /// 今開けるのは <see cref="LevelAsset"/> だけ(Prefab と、エディタで開いている Prefab のタブの文書は Operations.md §6f の段 2 で広げる)。
+    /// </summary>
+    public interface IEntityAssetEditHost
     {
         /// <summary><see cref="OperationHosts"/> の値(応答に載せる)。</summary>
         string Name { get; }
 
-        /// <summary>レベルを編集のために開く。無い・レベルでない・スキーマが無い場合は <see cref="OperationException"/>。</summary>
-        Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default);
+        /// <summary>アセットを編集のために開く。無い・型違い・スキーマが無い場合は <see cref="OperationException"/>。</summary>
+        Task<EntityAssetEdit> OpenAsync(string levelPath, CancellationToken cancellation = default);
 
         /// <summary>
-        /// レベルを読むために開く(一覧など)。編集と違い、エディタでの操作の途中(ドラッグ・ストローク)でも拒否しない
+        /// アセットを読むために開く(一覧など)。編集と違い、エディタでの操作の途中(ドラッグ・ストローク)でも拒否しない
         /// (何も当てないので Undo の単位に混ざらない)。失敗の条件は <see cref="OpenAsync"/> と同じ。
         /// </summary>
-        Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default);
+        Task<EntityAssetView> ReadAsync(string levelPath, CancellationToken cancellation = default);
     }
 
     /// <summary>
-    /// ファイルからレベルを読み、実体モデルへ組み直して一時的な文書を作る(両ホストの「開いていないレベル」の共通の組み方)。
+    /// ファイルからエンティティのアセットを読み、実体モデルへ組み直して一時的な文書を作る(両ホストの「開いていないアセット」の共通の組み方)。
     /// 拡張(Prefab の配置など)は載せない = 派生個体は現れず、拡張のブロブは触らずにそのまま保存し直す。
     /// </summary>
-    public static class LevelEditFiles
+    public static class EntityAssetFiles
     {
         private static readonly AssetOpenOptions Options = new()
         {
@@ -83,7 +86,7 @@ namespace ZenEditor.Operations.Headless
 
         public sealed record OpenedLevel(LevelAsset Level, string VirtualPath, string RealPath, AssetFileHeader Header, EntityDocument Document)
         {
-            /// <summary>拡張のデータ(ブロブ)を持っている = この文書には載っていない個体がある(<see cref="LevelEdit.HasUnloadedExtensions"/>)。</summary>
+            /// <summary>拡張のデータ(ブロブ)を持っている = この文書には載っていない個体がある(<see cref="EntityAssetEdit.HasUnloadedExtensions"/>)。</summary>
             public bool HasExtensionData => Level.Extensions.Count > 0;
         }
 
@@ -99,7 +102,7 @@ namespace ZenEditor.Operations.Headless
             {
                 throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
             }
-            LevelPersistence.Hydrate(level, factory);
+            EntityAssetPersistence.Hydrate(level, factory);
             // 履歴は捨てる(この文書の Undo は誰も使わない)。編集入口と変更の形は開いている文書と同じ。
             var document = new EntityDocument(level, new UndoRedoHistory());
             return new OpenedLevel(level, path, real, header, document);
@@ -117,21 +120,21 @@ namespace ZenEditor.Operations.Headless
     }
 
     /// <summary>zen.exe の確定の窓口: ファイルから組んだ文書へ当て、ファイルへ書く。</summary>
-    public sealed class HeadlessLevelEditHost(IContentMount mount, AssetSerializer serializer, EntityFactory? factory = null) : ILevelEditHost
+    public sealed class HeadlessEntityAssetEditHost(IContentMount mount, AssetSerializer serializer, EntityFactory? factory = null) : IEntityAssetEditHost
     {
         public string Name => OperationHosts.Headless;
 
-        public Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
-            Task.FromResult<LevelEdit>(new FileLevelEdit(LevelEditFiles.Open(mount, serializer, factory, levelPath), serializer));
+        public Task<EntityAssetEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
+            Task.FromResult<EntityAssetEdit>(new FileLevelEdit(EntityAssetFiles.Open(mount, serializer, factory, levelPath), serializer));
 
-        public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default)
+        public Task<EntityAssetView> ReadAsync(string levelPath, CancellationToken cancellation = default)
         {
-            LevelEditFiles.OpenedLevel opened = LevelEditFiles.Open(mount, serializer, factory, levelPath);
-            return Task.FromResult(new LevelView(opened.Document, opened.VirtualPath, IsOpenInEditor: false, opened.HasExtensionData));
+            EntityAssetFiles.OpenedLevel opened = EntityAssetFiles.Open(mount, serializer, factory, levelPath);
+            return Task.FromResult(new EntityAssetView(opened.Document, opened.VirtualPath, IsOpenInEditor: false, opened.HasExtensionData));
         }
 
-        private sealed class FileLevelEdit(LevelEditFiles.OpenedLevel opened, AssetSerializer serializer)
-            : LevelEdit(opened.Document, opened.VirtualPath)
+        private sealed class FileLevelEdit(EntityAssetFiles.OpenedLevel opened, AssetSerializer serializer)
+            : EntityAssetEdit(opened.Document, opened.VirtualPath)
         {
             public override bool IsOpenInEditor => false;
 
@@ -143,7 +146,7 @@ namespace ZenEditor.Operations.Headless
                 {
                     return Task.FromResult(false);
                 }
-                File.WriteAllBytes(opened.RealPath, LevelEditFiles.Serialize(serializer, opened));
+                File.WriteAllBytes(opened.RealPath, EntityAssetFiles.Serialize(serializer, opened));
                 return Task.FromResult(true);
             }
         }

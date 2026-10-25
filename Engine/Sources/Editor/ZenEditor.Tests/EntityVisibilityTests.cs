@@ -57,7 +57,7 @@ namespace ZenEditor.Tests
 
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(asset);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
 
             Entity restored = Assert.Single(loaded.Entities);
             Assert.False(restored.Visible);

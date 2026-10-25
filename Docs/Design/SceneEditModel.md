@@ -66,7 +66,7 @@
 ## 4. 段階 2: 外からの操作(`level.set`)
 
 - op は Target = Headless の 1 本・ハンドラ 1 本(Operations.md §3.1)。ハンドラは `EntityDocument` に `SetComponentValuesChange` を当てるだけ。
-- ホストの差は「どの文書を使い、どう保存するか」だけ(確定の窓口 `ILevelEditHost`):
+- ホストの差は「どの文書を使い、どう保存するか」だけ(確定の窓口 `IEntityAssetEditHost`):
   zen.exe = ファイルを読んで組み直した文書 → ファイルへ書く / エディタでそのレベルが開いている = 開いている文書(GUI と同じ Undo・dirty・
   ランタイム同期)/ 開いていない = zen.exe と同じ文書 → `IAssetEditHost.ReplaceAsync`。
 - 値の検査は `PropertyValuePatch`(書いたフィールドだけを型・名前・範囲を見て当てる。構造体は中へ再帰)。
@@ -107,14 +107,14 @@
     「取り除いた上書き」(`RemovedComponents`)として記録される(拡張が変更を観測する)。
 - **外からの操作**: `level.entity.create` / `level.entity.delete` / `level.entity.reparent` / `level.component.add` / `level.component.remove`
   (契約 `LevelStructureOperations.cs`・ハンドラ `LevelStructureHandlers.cs`)。`level.set` と同じく Target = Headless・ハンドラ 1 本・窓口は
-  `ILevelEditHost`。応答は 5 本とも `LevelStructureResponse`(対象・足した/消したコンポーネント `Type#id`・増えた/消えたエンティティ・change)。
+  `IEntityAssetEditHost`。応答は 5 本とも `LevelStructureResponse`(対象・足した/消したコンポーネント `Type#id`・増えた/消えたエンティティ・change)。
   コンポーネントを作る 2 本(create / component add)はスキーマ(`EntityFactory`)が要り、無ければはっきり失敗する。
   - **一覧** `level.entity.list`(契約 `LevelQueryOperations.cs`・ハンドラ `LevelEntityListHandler`): id・名前・親・経路・コンポーネント `Type#id`
     (`--components` で値 = `level.set` と同じ JSON)。`--entity`(部分木)/`--depth`/`--name`(部分一致)/`--type`(派生型も拾う)で絞る。
-    窓口の読み取り専用の入口 `ILevelEditHost.ReadAsync`(エディタで開いていれば開いている文書 = 未保存の編集・派生個体を含む。
+    窓口の読み取り専用の入口 `IEntityAssetEditHost.ReadAsync`(エディタで開いていれば開いている文書 = 未保存の編集・派生個体を含む。
     読むだけなので操作の途中でも拒否しない)。ファイルから読んだときは派生個体が載らないことを `prefabInstancesHidden` で返す。
-  - 適用は `LevelEdit.Apply`(既定 = `EntityEdits.Apply`。エディタで開いている文書は選択サービスを渡す)。`level.set` も同じ。
-  - ファイルから組んだ文書(拡張を載せない)で拡張のデータがあるレベル(`LevelEdit.HasUnloadedExtensions`)では、**削除・付け替え・index 指定の作成を
+  - 適用は `EntityAssetEdit.Apply`(既定 = `EntityEdits.Apply`。エディタで開いている文書は選択サービスを渡す)。`level.set` も同じ。
+  - ファイルから組んだ文書(拡張を載せない)で拡張のデータがあるレベル(`EntityAssetEdit.HasUnloadedExtensions`)では、**削除・付け替え・index 指定の作成を
     拒否**する。Prefab の配置の派生個体は文書に現れないが、配置の記録は「全兄弟の中での位置」で保存され、開くとその位置へ差し込まれる
     (`PrefabLevelExtension`)。見えている兄弟だけで位置を決めると開いたときの並びがずれ、親を消すと配置の記録が残ってルートへ復活する。
     末尾への作成は記録の位置を動かさないので許す。コンポーネントの追加・取り除きはファイルの個体だけに当たるので許す。エディタで開けば全部できる。
@@ -144,8 +144,8 @@
   `ComponentPropertyTarget` / `EntityDocumentValueOwner`(`ZenEditor.Core/Assets/ComponentPropertyTarget.cs`)・`EntityDocument.ValueOwner`・
   `DetailPanelViewModel`(対象の選び分け・後始末の削除・`RefreshValues` の配列の行数検査)・`PrefabDetailBinding`・Prefab エディタの値だけの変更の扱い。
   削除: `ValuesEdited` / `NotifyValuesEdited` / `EntityValuesChanged` / `ScenePropertyDirtyContribution`、地形 2 つと Prefab の `ValuesEdited` 購読。
-- 段階 2: `level.set`(契約 `LevelEditOperations.cs`・ハンドラ `LevelSetHandler`・`ILevelEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`・
-  エディタ `EditorLevelEditHost`)・`PropertyValuePatch`。
+- 段階 2: `level.set`(契約 `LevelEditOperations.cs`・ハンドラ `LevelSetHandler`・`IEntityAssetEditHost` / `HeadlessEntityAssetEditHost` / `EntityAssetFiles`・
+  エディタ `EditorEntityAssetEditHost`)・`PropertyValuePatch`。
 - テスト: `DetailPropertyNotificationTests`(書き直し 8 本)・`LevelSetOperationTests`(10 本)・`PrefabOverrideRecordTests` / `PrefabEditorNestedTests`
   を新経路へ。`ZenEditor.Tests` 全 1816 本が通る(レビュー修正後)。`DetailPanelTests` と `DetailPropertyNotificationTests` は Avalonia の静的なプロパティ登録表を
   触る(配列の要素行が `MenuItem` を作る)ので `[Collection("AvaloniaStatics")]`。

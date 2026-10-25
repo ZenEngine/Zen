@@ -206,7 +206,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw new OperationException($"Verification failed: cannot read back {levelVirtualPath}");
             }
-            LevelPersistence.Hydrate(reloaded, factory);
+            EntityAssetPersistence.Hydrate(reloaded, factory);
             var all = new List<Entity>();
             void Walk(IEnumerable<Entity> entities)
             {

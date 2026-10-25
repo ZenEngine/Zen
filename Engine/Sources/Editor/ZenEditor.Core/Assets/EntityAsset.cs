@@ -10,7 +10,7 @@ namespace ZenEditor.Core.Assets
     ///
     /// <para>
     /// **派生エンティティは永続化しない**: <see cref="Entity.DerivedFrom"/> が非 null のもの(= 何かが生成した
-    /// もの。例: Prefab インスタンスの中身)は <see cref="LevelPersistence.Capture"/> が除外し、所有者が
+    /// もの。例: Prefab インスタンスの中身)は <see cref="EntityAssetPersistence.Capture"/> が除外し、所有者が
     /// <see cref="Extensions"/> のブロブから再構築する。マージ済みの結果を保存してしまうと、元テンプレートの
     /// 更新を配置済みインスタンスへ伝播する手段が原理的に失われるため。
     /// </para>
@@ -52,15 +52,15 @@ namespace ZenEditor.Core.Assets
 
         /// <summary>
         /// エンティティ/コンポーネントの永続形。tagged serializer はこのプロパティ経由で読み書きする:
-        /// 保存時は getter が実体モデルを <see cref="LevelPersistence.Capture"/> で写し(schema 未 bind なら
+        /// 保存時は getter が実体モデルを <see cref="EntityAssetPersistence.Capture"/> で写し(schema 未 bind なら
         /// ロード時 DTO をそのまま返す=劣化なし)、ロード時は setter が DTO を保留し
-        /// <see cref="LevelPersistence.Hydrate"/>(SceneService の open 経路)が実体化する。
+        /// <see cref="EntityAssetPersistence.Hydrate"/>(SceneService の open 経路)が実体化する。
         /// </summary>
         [ZnProperty]
         [System.ComponentModel.Browsable(false)] // 詳細パネル(ConfigReflector)が値を読むたびにレベル全体を Capture するのを防ぐ(2026-09-06 実害: UI スレッドが数秒/プロパティで固まる)
         public List<EntityRecord> Persisted
         {
-            get => _schema != null ? LevelPersistence.Capture(this, _schema) : _pendingRecords ?? new List<EntityRecord>();
+            get => _schema != null ? EntityAssetPersistence.Capture(this, _schema) : _pendingRecords ?? new List<EntityRecord>();
             set => _pendingRecords = value;
         }
 

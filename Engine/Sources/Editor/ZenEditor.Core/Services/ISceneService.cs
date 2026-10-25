@@ -143,7 +143,7 @@ namespace ZenEditor.Core.Services
             {
                 using (Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelHydrate))
                 {
-                    LevelPersistence.Hydrate(world, _entityFactory);
+                    EntityAssetPersistence.Hydrate(world, _entityFactory);
                 }
             }
 

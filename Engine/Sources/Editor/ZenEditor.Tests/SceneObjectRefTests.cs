@@ -509,7 +509,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             var reopened = new EntityDocument(loaded, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
             var reopenedIndex = new SceneObjectIndex(reopened);
             Entity reopenedRoot = loaded.Entities.Single(e => e.DerivedFrom is PrefabLink);
@@ -682,7 +682,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             var reopenedPrefabs = new PrefabLevelExtension(source, factory);
             var reopened = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
             Assert.Equal(2, reopenedPrefabs.Instances(reopened).Count);
@@ -770,7 +770,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
             Entity reopenedHolder = loaded.Entities.First(e => e.Name == "Holder"); // 原本(複製は後ろ)
             Assert.Equal(new[] { "Before", "Root", "Root", "After" }, reopenedHolder.Children.Select(e => e.Name));
@@ -812,7 +812,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { new PrefabLevelExtension(source, factory) });
 
             Entity reopenedA = Assert.Single(loaded.Entities);
@@ -945,7 +945,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             var reopenedPrefabs = new PrefabLevelExtension(source, factory);
             _ = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
             Entity reopened = loaded.Entities.Single(e => e.DerivedFrom is PrefabLink);
@@ -1124,7 +1124,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            LevelPersistence.Hydrate(loaded, factory);
+            EntityAssetPersistence.Hydrate(loaded, factory);
             var reopenedPrefabs = new PrefabLevelExtension(source, factory);
             var reopened = new EntityDocument(loaded, new UndoRedoHistory(), new[] { reopenedPrefabs });
             Entity reopenedRoot = Assert.Single(loaded.Entities);
