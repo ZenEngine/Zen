@@ -50,7 +50,8 @@ namespace ZenEditor.Operations.Headless
     /// その文書へ当てる。ファイルから組んだ別の文書は作らない(ユーザー決定 2026-10-25)。メインスレッドで呼ぶ。
     /// </summary>
     public sealed class LevelEditing(
-        ISceneService scenes, IAssetManager assets, IContentMount mount, AssetEditGuard guard, ISelectionService selection, OperationHostName host)
+        ISceneService scenes, IAssetManager assets, IAssetRegistry registry, IContentMount mount, AssetEditGuard guard, ISelectionService selection,
+        OperationHostName host)
     {
         private static readonly AssetOpenOptions Options = new()
         {
@@ -82,13 +83,32 @@ namespace ZenEditor.Operations.Headless
 
         /// <summary>
         /// レベルを読むために開く(一覧など)。開いていなければ開く(切り替える)のは編集と同じ。編集と違い、操作の途中(ドラッグ・ストローク)でも
-        /// 拒否しない(何も当てないので Undo の単位に混ざらない)。
+        /// 拒否しない(何も当てないので Undo の単位に混ざらない)。<paramref name="levelPath"/> が空なら開いている World(`[asset]` 省略。
+        /// Operations.md §6f.4)。何も開いていなければ引数エラー。
         /// </summary>
-        public async Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default)
+        public async Task<LevelView> ReadAsync(string? levelPath, CancellationToken cancellation = default)
         {
-            (string path, _, AssetFileHeader header) = AssetEditPaths.Resolve(mount, levelPath, typeof(LevelAsset), Options);
+            if (string.IsNullOrWhiteSpace(levelPath))
+            {
+                return ReadOpen();
+            }
+            (string resolved, _, AssetFileHeader header) = AssetEditPaths.Resolve(mount, levelPath, typeof(LevelAsset), Options);
             (EntityDocument document, bool switched) = await EnsureOpenAsync(header.AssetId, levelPath, cancellation).ConfigureAwait(true);
+            // 応答のパスは索引の形(拡張子なし = `assets.find` が返す形)に揃える。パスを渡したときと省略したときで同じ文字列になるように。
+            string path = registry.TryGetAsset(header.AssetId, out AssetRecord record) ? record.Path : resolved;
             return new LevelView(document, path, IsOpenInEditor: true, HasUnloadedExtensions: false, switched);
+        }
+
+        private LevelView ReadOpen()
+        {
+            if (scenes.ActiveDocument is not { } document)
+            {
+                throw new OperationException("no World is open, so [asset] cannot be omitted", OperationExitCode.InvalidArguments)
+                    { Hint = "Pass the level's virtual path (`zen assets find <name> --type Level`), or open a level in the editor first." };
+            }
+            // 未保存の新規レベル(NewEmptyScene)は索引に無いので名前で示す。
+            string path = registry.TryGetAsset(scenes.ActiveSceneId, out AssetRecord record) ? record.Path : document.Asset.Name;
+            return new LevelView(document, path, IsOpenInEditor: true, HasUnloadedExtensions: false, SwitchedLevel: false);
         }
 
         private async Task<(EntityDocument Document, bool Switched)> EnsureOpenAsync(AssetId id, string levelPath, CancellationToken cancellation)

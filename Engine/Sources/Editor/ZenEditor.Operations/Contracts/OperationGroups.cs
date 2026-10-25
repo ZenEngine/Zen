@@ -7,6 +7,7 @@ using ZenEditor.Operations;
 [assembly: OperationGroup("playtest", "Run [PlayTest] scenarios inside the running game and get measures with tolerances")]
 [assembly: OperationGroup("assets", "Find, create, import, describe and edit assets in the project (ScriptData values via describe/get/set)")]
 [assembly: OperationGroup("scene", "Inspect the scene open in the editor (entity hierarchy and component values)")]
+[assembly: OperationGroup("world", "The World (a level) open in the editor core: find and list its entities; [asset] omitted = the open World, a level path opens that level. Same vocabulary as the C# World API")]
 [assembly: OperationGroup("selection", "Read the current editor selection")]
 [assembly: OperationGroup("viewport", "Editor viewports: list, split and take screenshots for visual checks")]
 [assembly: OperationGroup("effect", "Effect (particle) assets: compile, presets, simulate, dump/apply TOML, live edit and preview")]

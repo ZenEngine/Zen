@@ -129,7 +129,7 @@ namespace ZenEditor.Tests
                 var sessions = new AssetSessionRegistry();
                 Assets = new AssetManager(serializer, Content, mount, Content, sessions);
                 Scene = new SceneService(Assets, Undo, sessions, factory);
-                Editing = new LevelEditing(Scene, Assets, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
+                Editing = new LevelEditing(Scene, Assets, Content, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
                     new SelectionService(Undo), new OperationHostName(hostName));
             }
 
@@ -327,7 +327,7 @@ namespace ZenEditor.Tests
             var current = new EntityDocument(BuildLevel(lightCount: 1), stack.Undo);
             var scenes = new DirtyWhileLoadingScenes(current, AssetId.New(), stack.Undo);
             var sessions = new AssetSessionRegistry();
-            var editing = new LevelEditing(scenes, stack.Assets, _mount, new AssetEditGuard(stack.Assets, sessions, new AssetEditLocks()),
+            var editing = new LevelEditing(scenes, stack.Assets, stack.Content, _mount, new AssetEditGuard(stack.Assets, sessions, new AssetEditLocks()),
                 new SelectionService(stack.Undo), new OperationHostName(OperationHosts.Editor));
 
             OperationException refused = await Assert.ThrowsAsync<OperationException>(() => editing.OpenAsync(LevelPath));

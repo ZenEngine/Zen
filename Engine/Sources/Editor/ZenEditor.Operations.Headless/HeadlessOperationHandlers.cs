@@ -54,6 +54,9 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<LevelSetRequest, LevelSetResponse, LevelSetHandler>();
             // レベルの構造編集(SceneEditModel.md §5)。組み立てと検証は GUI と共通の EntityEdits。
             services.AddOperationHandler<LevelEntityListRequest, LevelEntityListResponse, LevelEntityListHandler>();
+            // World(レベル)の読み(Operations.md §6f.4 段 2)。[asset] 省略 = 開いている World。
+            services.AddOperationHandler<WorldListEntitiesRequest, WorldListEntitiesResponse, WorldListEntitiesHandler>();
+            services.AddOperationHandler<WorldFindEntityRequest, WorldFindEntityResponse, WorldFindEntityHandler>();
             services.AddOperationHandler<LevelEntityCreateRequest, LevelStructureResponse, LevelEntityCreateHandler>();
             services.AddOperationHandler<LevelEntityDeleteRequest, LevelStructureResponse, LevelEntityDeleteHandler>();
             services.AddOperationHandler<LevelEntityReparentRequest, LevelStructureResponse, LevelEntityReparentHandler>();
