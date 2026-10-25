@@ -166,6 +166,18 @@ namespace ZenEditor.Core.Assets
             Saved?.Invoke(id);
         }
 
+        public async Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata)
+        {
+            if (!id.IsValid)
+            {
+                throw new InvalidOperationException("Cannot replace: the asset has no id.");
+            }
+            AssetRecord record = _registry.GetAsset(id);
+            byte[] bytes = _serializer.Write(asset, id, editorMetadata);
+            await _contentStore.OverwriteAsync(record.Path, bytes);
+            NotifyExternalOverwrite(id, asset);
+        }
+
         public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset
         {
             if (!id.IsValid)

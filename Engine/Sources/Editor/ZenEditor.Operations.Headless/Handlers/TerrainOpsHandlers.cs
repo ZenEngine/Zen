@@ -17,12 +17,10 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// </summary>
     internal static class TerrainOpsShared
     {
-        /// <summary>地形は開いている実体を直接書き換えてよい(Terrain パネル・ブラシが同じ実体を編集し、通知で表示が追従する)。</summary>
         public static readonly AssetOpenOptions Open = new()
         {
             Kind = "Terrain",
             NotFoundHint = "Use assets.find --type Terrain to look up the virtual path.",
-            AllowOpenSession = true,
         };
 
         public static IReadOnlyList<TerrainAttributeDto> ToDtos(TerrainAttributeTable table)

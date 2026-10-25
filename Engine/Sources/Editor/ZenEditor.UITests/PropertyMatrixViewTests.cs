@@ -49,6 +49,7 @@ namespace ZenEditor.UITests
                 Task.FromResult(_assets.ContainsKey(id) ? new AssetHandle<T>(id) : default);
             public Task SaveAsync(Asset assetToSave) { ClearDirty(assetToSave.AssetId); return Task.CompletedTask; }
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public System.Threading.Tasks.Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata) => throw new System.NotSupportedException();
             public event Action<AssetId>? Saved { add { } remove { } }
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset { _assets[id] = asset; return new AssetHandle<T>(id); }
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset

@@ -102,7 +102,8 @@ namespace ZenEditor.Tests
             {
                 _assets = new AssetManager(_serializer, _content, _mount, _content, _sessions);
                 _undo = new UndoRedoHistory();
-                _host = new EditorAssetEditHost(_mount, _assets, _sessions, _undo, _serializer, _locks, new IAssetEditObserver[] { _observer });
+                _host = new EditorAssetEditHost(_mount, _assets, new AssetEditGuard(_assets, _sessions, _locks),
+                    new AssetEditCommitter(_assets, _sessions, _undo, new IAssetEditObserver[] { _observer }));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -231,23 +232,35 @@ namespace ZenEditor.Tests
             Assert.False(_locks.TryGetReason(_id, out _));
         }
 
-        // 編集タブ(セッション)が開いているアセットは、型が直接の書き換えを許さない限り拒否する(タブの保存で op の変更が消える)。
+        // 編集タブ(セッション)が開いていても、op は同じ共有実体を書く(UE / Unity と同じ: 実体は 1 つ、開いているエディタはそれに追従する。
+        // Operations.md §6f.3)。dirty はセッションが真実。
         [Fact]
-        public Task OpenSession_IsRefusedUnlessTheTypeAllowsIt() => OnUi(async () =>
+        public Task OpenSession_EditsTheSameInstance_AndMarksTheSessionDirty() => OnUi(async () =>
         {
             TerrainAsset live = await LiveAsync();
             var session = new FakeSession(live);
             _sessions.Register(session);
 
-            OperationException refused = await Assert.ThrowsAsync<OperationException>(
-                () => _host.OpenAsync<TerrainAsset>(AssetPath, options: null));
-            Assert.Contains("open in an editor tab", refused.Message);
+            AssetEdit<TerrainAsset> edit = await _host.OpenAsync<TerrainAsset>(AssetPath, options: null);
+            Assert.Same(live, edit.Asset);
 
-            // 地形は開いている実体へ直接当ててよい。dirty はセッションが真実。
             TerrainPaintResponse response = await PaintAsync(noSave: true);
             Assert.False(response.Saved);
             Assert.True(session.DirtyCalls > 0);
             Assert.True(session.IsDirty);
+        });
+
+        // 実体を作り直す置き換えは、タブが古い実体を持ち続けるので、タブが開いている間は拒否する。
+        [Fact]
+        public Task Replace_IsRefused_WhileATabIsOpen() => OnUi(async () =>
+        {
+            TerrainAsset live = await LiveAsync();
+            _sessions.Register(new FakeSession(live));
+            var replacement = new TerrainAsset { SourceFormat = TerrainSourceFormat.R16, SourceWidth = 3, SourceHeight = 3 };
+            OperationException refused = await Assert.ThrowsAsync<OperationException>(
+                () => _host.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null));
+            Assert.Contains("open in an editor tab", refused.Message);
+            Assert.Equal(Side, ReadFile().SourceWidth);
         });
 
         [Fact]
@@ -271,6 +284,23 @@ namespace ZenEditor.Tests
             Assert.False(_assets.IsDirty(_id));
         });
 
+        // 未ロードのアセットの置き換えはファイルを書くだけで、実体をキャッシュに登録しない(次のロードがファイルから読む)。
+        [Fact]
+        public Task Replace_WhenNotLoaded_WritesTheFile_WithoutRegistering() => OnUi(async () =>
+        {
+            var assets = new AssetManager(_serializer, _content, _mount, _content, new AssetSessionRegistry());
+            var replacement = new TerrainAsset { SourceFormat = TerrainSourceFormat.R16, SourceWidth = 5, SourceHeight = 5 };
+            var saved = new List<AssetId>();
+            assets.Saved += saved.Add;
+            await assets.ReplaceAsync(_id, replacement, editorMetadata: null);
+            Assert.Equal(5, ReadFile().SourceWidth);
+            Assert.Equal(new[] { _id }, saved);
+            Assert.False(assets.TryGet(new AssetHandle<TerrainAsset>(_id), out _)); // 未ロードのまま
+            TerrainAsset loaded = assets.Get(await assets.LoadAssetAsync<TerrainAsset>(_id));
+            Assert.NotSame(replacement, loaded); // ファイルから読んだ別の実体
+            Assert.Equal(5, loaded.SourceWidth);
+        });
+
         // bulk はファイルの位置を指す遅延読み。行を消して保存するとファイルから消えるので、Undo が戻す bulk は保存の前に読み込んでおく。
         [Fact]
         public Task Undo_AfterRemoveAndSave_RestoresFileBackedBulks() => OnUi(async () =>
@@ -279,7 +309,9 @@ namespace ZenEditor.Tests
 
             // 別の AssetManager で開き直す = 行の bulk は未ロード(ファイルの位置を指しているだけ)。
             var assets = new AssetManager(_serializer, _content, _mount, _content, new AssetSessionRegistry());
-            var host = new EditorAssetEditHost(_mount, assets, new AssetSessionRegistry(), _undo, _serializer, _locks, Array.Empty<IAssetEditObserver>());
+            var sessions = new AssetSessionRegistry();
+            var host = new EditorAssetEditHost(_mount, assets, new AssetEditGuard(assets, sessions, _locks),
+                new AssetEditCommitter(assets, sessions, _undo, Array.Empty<IAssetEditObserver>()));
             TerrainAsset live = assets.Get(await assets.LoadAssetAsync<TerrainAsset>(_id));
             TerrainFieldRow row = Assert.Single(live.FieldRows);
             Assert.False(live.FieldRowBulks(0).Target!.IsLoaded);

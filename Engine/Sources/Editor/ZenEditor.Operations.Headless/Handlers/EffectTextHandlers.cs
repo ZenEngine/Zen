@@ -39,11 +39,7 @@ namespace ZenEditor.Operations.Headless.Handlers
     internal sealed class EffectApplyHandler(IContentMount mount, AssetSerializer serializer, IAssetRegistry registry, IAssetEditHost host)
         : IOperationHandler<EffectApplyRequest, EffectApplyResponse>
     {
-        private static readonly AssetOpenOptions Open = new()
-        {
-            Kind = "Effect",
-            OpenSessionHint = "The effect is open in the editor: use effect.edit to change the open document, or close the tab first.",
-        };
+        private static readonly AssetOpenOptions Open = new() { Kind = "Effect" };
 
         public async Task<EffectApplyResponse> HandleAsync(EffectApplyRequest request, OperationContext context)
         {

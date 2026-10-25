@@ -86,6 +86,7 @@ namespace ZenEditor.Tests
                 => System.Threading.Tasks.Task.FromResult(default(AssetHandle<T>));
             public System.Threading.Tasks.Task SaveAsync(Asset assetToSave) => System.Threading.Tasks.Task.CompletedTask;
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public System.Threading.Tasks.Task ReplaceAsync(AssetId id, Asset asset, string? editorMetadata) => throw new System.NotSupportedException();
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset => new AssetHandle<T>(id);
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset { asset = null!; return false; }
             public T Get<T>(AssetHandle<T> handle) where T : Asset => throw new KeyNotFoundException();
