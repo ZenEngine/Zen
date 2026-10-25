@@ -900,7 +900,7 @@ N4 以降は独立で、縦切り(物理シーン)制作と並走できる。
 XXXAsset / Importer / Cooker)で、頭を使うのは Cooker の変換ロジックのみ。
 
 ```
-Step 1  C++: product 宣言(TextureProduct.h。ZNCLASS(Product)+ZNPROPERTY(Field=N))
+Step 1  C++: product 宣言(TextureProduct.h。ZNSTRUCT(Product)+ZNPROPERTY()。フィールドは名前で識別)
         → Engine ビルド = HeaderTool が schema.json + TextureProductView.generated.h を出力
         (最初にやる理由: C# generator がこの schema.json を食う。ビルド順 Tools→Engine→Editor)
 Step 2  C++: ResTexture = 生成 View + residency の薄いラッパ(シリアライズコード禁止)
