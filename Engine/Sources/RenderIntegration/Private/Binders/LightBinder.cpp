@@ -42,7 +42,9 @@ namespace zen
 				return LightComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			// kind は見ない: ライトの packet は値だけ(資産の解決が無い)で、位置・向きもレコードの一部。姿勢だけの変更でも
+			// 同じ LightUpsert を作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る)。
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				LightComponent& component{ *Cast<LightComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

@@ -31,15 +31,22 @@ namespace zen
 			WorldPhysicsAttachment* physics{ nullptr };
 			EntityHandle player{};
 			std::vector<Vector3f> stepStarts{}; // 各固定ステップの直前の位置(プレステップで記録 = prev の正本)
+			struct ChangeProbe final : ChangeSink {}; // 変更の購読者(描画の binder の代わり。Transform の書き戻しが変更として積まれるかを見る)
+			ChangeProbe changes{};
 
 			InterpWorld()
 			{
 				world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
 				(void)world.Subsystems().Initialize();
 				physics = &world.Subsystems().GetRequired<WorldPhysicsAttachment>();
+				world.SubscribeChanges(changes);
 				SpawnFloor();
 			}
-			~InterpWorld() { world.Subsystems().Deinitialize(); }
+			~InterpWorld()
+			{
+				world.Subsystems().Deinitialize();
+				world.UnsubscribeChanges(changes);
+			}
 
 			void SpawnFloor()
 			{
@@ -92,15 +99,18 @@ namespace zen
 			/** 画面に出る位置 = Transform(階層合成)。 */
 			[[nodiscard]] Vector3f ShownPosition() { return ComputeWorldTransform(world, player).translation; }
 			[[nodiscard]] float Alpha() const { return physics->Accumulator() / kH; }
-			[[nodiscard]] bool WasChanged(const EntityHandle id) const
+			/** 前回の ClearChanged / WasChanged 以降に id が変更として積まれたか(引き取る = 消費する)。 */
+			[[nodiscard]] bool WasChanged(const EntityHandle id)
 			{
-				const std::vector<EntityHandle>& changed{ world.ChangedEntities() };
-				return std::find(changed.begin(), changed.end(), id) != changed.end();
+				std::vector<EntityChangeRecord> taken{};
+				world.TakeChanges(changes, taken);
+				return std::any_of(taken.begin(), taken.end(),
+					[id](const EntityChangeRecord& record) { return record.entity == id; });
 			}
 			void ClearChanged()
 			{
-				std::vector<EntityHandle> scratch{};
-				world.TakeChangedEntities(scratch);
+				std::vector<EntityChangeRecord> scratch{};
+				world.TakeChanges(changes, scratch);
 				world.AdvanceChangeTick();
 			}
 		};

@@ -48,7 +48,7 @@ namespace zen
 				return TerrainSplineComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				TerrainSplineComponent& component{ *Cast<TerrainSplineComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

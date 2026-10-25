@@ -38,7 +38,8 @@ Zen のコンポーネントは純データで、「いつ実体を作るか・�
 不足(本書で足す):
 - **変更の種類が無い**。`SyncEntity` は entity 全体を再導出する(transform だけ変わっても mesh / material の upsert まで走る)。
   §7-3 の「再導出粒度」未決項目。
-- **変更の消費者が 1 つ**。`World::TakeChangedEntities` は binder が引き取ってクリアする。物理・アニメは同じ変更を知れない(§4)。
+- **変更の消費者が 1 つ**。(当時の)`World::TakeChangedEntities` は binder が引き取ってクリアする。物理・アニメは同じ変更を知れない(§4)。
+  → §5 の 1〜2 で解消済み(2026-10-25。sink ごとの未消費表。従来リストは撤去)。
 - **描画されるコンポーネントの共有フィールドが無い**。影を落とす・描画レイヤ・境界の上書きなどを足す場所が決まっていない。
 
 ## 2. 決定(描画)
@@ -82,6 +83,8 @@ Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)�
   `GetChangePropagation() == Subtree` なら Subtree の印も立てる。`_changedTick` は残す(ネット / セーブの遅延消費者用。R3 の dedup には使わない)。
   同じ tick の 2 回目以降も表参照は走り、表に既にあれば Kind を OR、消費されて無ければ再挿入する。費用が見えたら sink 側の表を entity index の密なビット列にする。
 - 既存の `_changedEntities` / `_subtreeChangedEntities` / `TakeChangedEntities` は、`RenderSceneBinder` を sink に移した後に撤去する(移行中は両立)。
+  **撤去済み(2026-10-25)**: `World::AddChangedEntity` は `RecordChange` だけ。`MarkChanged` は sink の表へ積み、`_changedTick` に最終時刻を写す。
+  `CurrentChangeTick` / `AdvanceChangeTick` はフレームの区切り(`GetChangedTick == CurrentChangeTick` = 今フレーム書かれた)として残る。
 - `World::IsReady(EntityHandle)`: `NotifyEntityReady` で立てる(Attach 方式では Attach で立つ)。§4 の D5 が使う。
 
 ## 4. 物理・アニメへ同じ契約を敷く
@@ -208,6 +211,16 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
    従来の変更リストは `AddChangedEntityLegacy` に名前を分けて残し(binder の flush が使う。tick dedup もそのまま)、`AddChangedEntity(id, scope, kind)` は
    sink と従来リストの両方へ積む(kind の既定 = Structure。`SetParent` は Transform)。テスト = `ChangeDetectionTest.cpp` 内の `WorldChangeSinkTest` 6 本。
 2. `RenderSceneBinder` を sink に移し、`Sync` に Kind を渡す。StaticMesh / Light から Transform だけの経路を実装。旧リストを撤去。
+   **実装済み(2026-10-25)**: `RenderSceneBinder` は `WorldObserver` + `ChangeSink`(ctor で `SubscribeChanges`、dtor で解除)。
+   `FlushChangedEntityList` は `TakeChanges` で entity ごとの記録(Kind の OR・subtree)を引き取り、`SyncEntity(entity, id, kind, subtree)` へ渡す。
+   子孫へは **Transform** として伝播(伝播範囲は Kind と独立)。資産イベントの再同期は Structure、`CollectAffectedByEntityChanges` の影響先は Fields。
+   `IComponentRenderBinder::Sync(component, state, kind)`: StaticMesh は `kind == Transform` かつインスタンス取得済みなら `SetTransform` だけ
+   (資産の解決・材質の結線・`SetMesh` を走らせない。インスタンスが無ければ通常経路)。**Light は Kind を見ない**: packet は値だけで位置・向きも
+   レコードの一部 = 同じ `LightUpsert` を作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る。§7-4 の packet 化の中で
+   必要になれば足す)。他の 19 binder も Kind を無視(従来どおり全部 upsert)。観測点 = `MeshFeature::SetMeshCallCount / SetTransformCallCount`。
+   テスト = `RenderSceneBinderTest.TransformOnlyChangesSkipMeshUpsertAndPropagateToDescendants`(姿勢だけ → upsert 0 / 3 つの姿勢更新、
+   Fields → upsert 1・子孫へ波及なし、混合 → 親だけ upsert・子孫は姿勢追従、親替え → 孫まで追従・upsert 0)。
+   従来リストの撤去に伴い `ChangeDetectionTest` / `EntityVisibilityTest` / `DisplayInterpolationTest` は sink で観測する形に移植。
 3. §7-4 の packet 化(StaticMesh 以降)と並走。packet の語彙に `SetTransform` があるので R2 と噛み合う。
 4. `WorldBindingSubsystem` 基底。物理を移す(4.4)+テスト。#99 の未決(Play 中の `Interpolate`)が消える。
 5. アニメを移す。

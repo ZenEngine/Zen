@@ -130,7 +130,7 @@ namespace zen
 				}
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				BiomeComponent& component{ *Cast<BiomeComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

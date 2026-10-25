@@ -69,7 +69,7 @@ namespace zen
 				return TerrainComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				TerrainComponent& component{ *Cast<TerrainComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
@@ -250,7 +250,7 @@ namespace zen
 				return OceanComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				OceanComponent& component{ *Cast<OceanComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

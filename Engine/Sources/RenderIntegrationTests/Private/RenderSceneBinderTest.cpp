@@ -8,18 +8,28 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
+#include <ZnRenderer/MeshFeature.h> // 姿勢だけの変更の観測(SetMesh / SetTransform の回数・インスタンスの transform)
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnMeshCook/RenderMesh.h> // 手続き生成のメッシュ → cooked .znasset(ランタイムと同じ復号経路で ResStaticMesh に)
+#include <ZnAsset/AssetFile.h>
 #include <ZnRhi/Rhi.h>
+#include <ZenTesting/TempDirectory.h>
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <memory>
+#include <optional>
 
 // 結線層 core(RenderSceneBinder)の「型に依らない部分」を実デバイス上で検証する:
 //  - 登録 binder 経由の acquire/release(component 追加 → feature に載る / 除去・破棄 → 消える)
@@ -378,4 +388,197 @@ namespace zen::test
 		EXPECT_EQ(h.PointLights(), 1u);
 	}
 #endif
+
+	namespace
+	{
+		/** RenderMeshData をテンポラリ .znasset 経由で cooked ResStaticMesh にする(ランタイムと同じ復号経路)。失敗は null。 */
+		[[nodiscard]] ResStaticMesh* CreateMeshResource(const RenderMeshData& mesh)
+		{
+			const zen::test::TempDirectory scratch{ "ZenRenderSceneBinderMeshTest" };
+			const std::u8string path{ (scratch / "ZenRenderSceneBinderMeshTest.znasset").u8string() };
+			const Guid guid{ Guid::Generate() };
+			if (!WriteMeshAssetFile(path.c_str(), guid, mesh))
+			{
+				return nullptr;
+			}
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			ProductStorage payload{};
+			if (!header || !ReadAssetPayload(path.c_str(), *header, payload))
+			{
+				return nullptr;
+			}
+			auto* resource{ new ResStaticMesh{} };
+			resource->AddRef();
+			resource->SetSourceGuid(guid);
+			ResourceLoadContext loadCtx{ std::move(payload), *header, path.c_str() };
+			const bool loaded{ resource->LoadProduct(loadCtx) };
+			std::filesystem::remove(path);
+			if (!loaded)
+			{
+				resource->Release();
+				return nullptr;
+			}
+			return resource;
+		}
+
+		/** 三角形 1 枚の最小メッシュ(描画データあり。材質は既定無し = fallback)。 */
+		[[nodiscard]] ResStaticMesh* MakeTriangleMeshResource()
+		{
+			RenderMeshData mesh{};
+			mesh.vertices = {
+				StaticMeshVertex{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } },
+				StaticMeshVertex{ { 0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f } },
+				StaticMeshVertex{ { 0.0f, 0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.5f, 1.0f } } };
+			mesh.indices = { 0, 1, 2 };
+			mesh.subMeshes = { StaticMeshSubMesh{ 0, 3, 0 } };
+			mesh.boundsMin = Vector3f{ -0.5f, -0.5f, -0.5f };
+			mesh.boundsMax = Vector3f{ 0.5f, 0.5f, 0.5f };
+			return CreateMeshResource(mesh);
+		}
+
+		/** Transform + StaticMesh の entity を作って完成通知する(結線は呼び手の flush)。 */
+		[[nodiscard]] EntityHandle AddMeshEntity(Harness& h, const char* name, const TResourcePtr<ResStaticMesh>& mesh,
+			const Vector3f& localTranslation, const EntityHandle parent = EntityHandle{})
+		{
+			const EntityHandle id{ h.world.CreateEntity(name) };
+			if (parent != EntityHandle{})
+			{
+				(void)h.world.SetParent(id, parent);
+			}
+			Entity* entity{ h.world.GetEntity(id) };
+			auto* transform{ new TransformComponent{} };
+			transform->SetLocalTransform(localTranslation, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			auto* meshComponent{ new StaticMeshComponent{} };
+			meshComponent->SetMesh(mesh);
+			entity->AddComponent(meshComponent);
+			h.world.NotifyEntityReady(id);
+			return id;
+		}
+
+		/** entity の描画インスタンス(ピッキング ID → entity の対応で引く)。無ければ null。 */
+		[[nodiscard]] const MeshInstance* FindInstance(Harness& h, const EntityHandle id)
+		{
+			for (const MeshInstance& instance : h.scene.GetMeshFeature().Instances())
+			{
+				if (instance.pickingId != 0 && h.binder.ResolvePickingId(instance.pickingId) == static_cast<uint64_t>(id))
+				{
+					return &instance;
+				}
+			}
+			return nullptr;
+		}
+
+		/** 描画側のインスタンスの transform が World の階層合成(SyncEntity と同じ式)と一致する。 */
+		void ExpectInstanceFollowsWorld(Harness& h, const EntityHandle id, const char* label)
+		{
+			const MeshInstance* instance{ FindInstance(h, id) };
+			ASSERT_NE(instance, nullptr) << label;
+			const Matrix44f expected{ ComputeWorldTransform(h.world, id).ToMatrix() };
+			EXPECT_TRUE(instance->transform == expected) << label << ": 描画側の transform が World の階層合成と違う";
+		}
+	}
+
+	// 変更の種類(ChangeKind)を binder へ渡す経路(Docs/Design/ComponentBinding.md R2 / §2.2 / §5 の RenderSceneBinderTransformOnlyPath):
+	//  - 姿勢だけの変更では StaticMesh binder が SetMesh(upsert)を呼ばず、SetTransform だけで描画側の姿勢が新しい値になる
+	//  - 値の変更(Fields)では upsert が走り、子孫へは波及しない
+	//  - 混合(同じ親の Transform と Fields を同フレーム)でも、直接は変えていない子・孫の描画姿勢が親に追従する
+	//    (子孫は Transform として受ける = 伝播範囲は Kind と独立)
+	//  - 親替え(SetParent)でも孫まで追従し、upsert は走らない
+	TEST(RenderSceneBinder, TransformOnlyChangesSkipMeshUpsertAndPropagateToDescendants)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		ResStaticMesh* meshResource{ MakeTriangleMeshResource() };
+		ASSERT_NE(meshResource, nullptr);
+		{
+			Harness h{ std::move(fixture.device) };
+			const TResourcePtr<ResStaticMesh> mesh{ meshResource };
+			MeshFeature& meshes{ h.scene.GetMeshFeature() };
+
+			const EntityHandle parent{ AddMeshEntity(h, "parent", mesh, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+			const EntityHandle child{ AddMeshEntity(h, "child", mesh, Vector3f{ 0.0f, 1.0f, 0.0f }, parent) };
+			const EntityHandle grandchild{ AddMeshEntity(h, "grandchild", mesh, Vector3f{ 0.0f, 0.0f, 1.0f }, child) };
+			h.binder.FlushChangedEntities();
+			ASSERT_NE(FindInstance(h, parent), nullptr);
+			ASSERT_NE(FindInstance(h, child), nullptr);
+			ASSERT_NE(FindInstance(h, grandchild), nullptr);
+			TransformComponent* parentTransform{ h.world.GetEntity(parent)->FindComponentByType<TransformComponent>() };
+			StaticMeshComponent* parentMesh{ h.world.GetEntity(parent)->FindComponentByType<StaticMeshComponent>() };
+			ASSERT_NE(parentTransform, nullptr);
+			ASSERT_NE(parentMesh, nullptr);
+
+			// (1) 姿勢だけ: 親の TransformComponent を動かす → 親・子・孫の 3 つが SetTransform、SetMesh(upsert)は 0。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				parentTransform->SetLocalTransform(Vector3f{ 1.0f, 2.0f, 3.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 0u) << "姿勢だけの変更で upsert が走った";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 3u) << "親と子孫の姿勢更新";
+				ExpectInstanceFollowsWorld(h, parent, "parent");
+				ExpectInstanceFollowsWorld(h, child, "child");
+				ExpectInstanceFollowsWorld(h, grandchild, "grandchild");
+				const MeshInstance* instance{ FindInstance(h, grandchild) };
+				ASSERT_NE(instance, nullptr);
+				const Vector4f translation{ instance->transform.GetColumn(3) };
+				EXPECT_FLOAT_EQ(translation.GetX(), 1.0f);
+				EXPECT_FLOAT_EQ(translation.GetY(), 3.0f);
+				EXPECT_FLOAT_EQ(translation.GetZ(), 4.0f);
+			}
+
+			// (2) 値の変更: 親のメッシュ参照を設定し直す(セッター = Fields)→ 親だけ upsert。子孫へは波及しない。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				parentMesh->SetMesh(mesh);
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 1u) << "値の変更は upsert";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 1u) << "Fields は当該 entity だけ(子孫は触らない)";
+			}
+
+			// (3) 混合: 同じフレームに親の Transform と Fields → 親は upsert 1 回、子・孫は姿勢更新だけで追従する。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				parentTransform->SetLocalTransform(Vector3f{ -4.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+				parentMesh->SetMesh(mesh);
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 1u) << "親だけ upsert(子孫は Transform として受ける)";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 3u);
+				ExpectInstanceFollowsWorld(h, parent, "parent(mixed)");
+				ExpectInstanceFollowsWorld(h, child, "child(mixed)");
+				ExpectInstanceFollowsWorld(h, grandchild, "grandchild(mixed)");
+			}
+
+			// (4) 親替え: 子を別の根の下へ → 子と孫の描画姿勢が新しい親に追従し、upsert は 0。
+			{
+				const EntityHandle otherRoot{ h.world.CreateEntity("otherRoot") };
+				auto* rootTransform{ new TransformComponent{} };
+				rootTransform->SetLocalTransform(Vector3f{ 10.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+				h.world.GetEntity(otherRoot)->AddComponent(rootTransform);
+				h.world.NotifyEntityReady(otherRoot);
+				h.binder.FlushChangedEntities();
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				ASSERT_TRUE(h.world.SetParent(child, otherRoot));
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 0u) << "親替えは姿勢の変更";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 2u) << "子と孫";
+				ExpectInstanceFollowsWorld(h, child, "child(reparented)");
+				ExpectInstanceFollowsWorld(h, grandchild, "grandchild(reparented)");
+				const MeshInstance* instance{ FindInstance(h, grandchild) };
+				ASSERT_NE(instance, nullptr);
+				const Vector4f translation{ instance->transform.GetColumn(3) };
+				EXPECT_FLOAT_EQ(translation.GetX(), 10.0f);
+				EXPECT_FLOAT_EQ(translation.GetY(), 1.0f);
+				EXPECT_FLOAT_EQ(translation.GetZ(), 1.0f);
+			}
+		}
+		meshResource->Release();
+	}
 }

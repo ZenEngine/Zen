@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnEngine/EngineApi.h>
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <cstdint>
 
@@ -60,7 +61,7 @@ namespace zen
 	* 購読は RAII(所有側が ctor で <see cref="World::SubscribeChanges"/>・dtor で Unsubscribe)。World dtor は購読が
 	* 残っていると ZEN_CHECK(観測者と同じ契約)。識別はこのオブジェクトのアドレス。
 	*/
-	class ChangeSink
+	class ZNENGINE_API ChangeSink // 他 DLL(RenderIntegration)の公開クラスの基底になる = エクスポート(C4275)
 	{
 	public:
 		ChangeSink() = default;

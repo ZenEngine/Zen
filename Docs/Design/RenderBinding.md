@@ -53,7 +53,7 @@ RenderIntegration/Private/
 
 | 責務 | 実装点 |
 |---|---|
-| 変更駆動(mark → flush)/ WorldObserver 後始末 | `FlushChangedEntities` / `OnEntityDestroyed` / `OnComponentRemoving` / `OnEntityReady` |
+| 変更駆動(mark → flush)/ WorldObserver 後始末 | `FlushChangedEntities`(`ChangeSink` として World を購読し、自分宛ての未消費表を `TakeChanges` で引き取る。entity ごとの `ChangeKind` の OR と subtree の印を `SyncEntity` へ渡す。`ComponentBinding.md` R2 / R3)/ `OnEntityDestroyed` / `OnComponentRemoving` / `OnEntityReady` |
 | 階層 transform 合成+子孫再帰 | `SyncEntity` |
 | **可視性の漏斗** | `SyncEntity` 先頭: `!entity.IsVisibleInHierarchy()` → `RemoveEntity` + 子孫再帰(binder には届かない) |
 | component ⇄ binding の diff | `SyncEntity`(present 集合と `_entities` 索引の突き合わせ)|
@@ -67,7 +67,10 @@ RenderIntegration/Private/
 ### 2-2. binder の契約(`IComponentRenderBinder`)
 
 - `ComponentType()`: 担当型(派生も含めてマッチ)。
-- `Sync(component, EntityRenderState)`: upsert。`NotTracked` を返したら core が `Release` も呼ぶ(冪等)。
+- `Sync(component, EntityRenderState, ChangeKind)`: upsert。`NotTracked` を返したら core が `Release` も呼ぶ(冪等)。
+  `ChangeKind` はその同期点で entity に積まれた変更の種類の OR(Transform / Fields / Structure)。Transform だけなら binder は
+  資産の解決と upsert を省いて姿勢の更新だけにしてよい(StaticMesh が実装。Light は値だけの packet なので見ない)。
+  子孫への伝播では Transform、資産イベントの再同期では Structure が渡る。
 - `Release(ComponentID)` / `ReleaseAll()`: 冪等。
 - `CollectAffectedEntities(change, out)`: **影響 entity を答えるだけ**(再同期は core)。各 binder は
   参照アセット(mesh / material 群 / texture / terrain)を自分の状態に持ち、参照一致で判定する。

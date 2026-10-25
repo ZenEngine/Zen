@@ -413,6 +413,13 @@ namespace zen
 		[[nodiscard]] size_t PrevPendingCount() const noexcept { return _prevPending.size(); }
 
 		/**
+		* SetMesh / SetTransform が呼ばれた回数(同値で早期 return した呼び出しも数える。テスト・診断用)。
+		* 結線層の「姿勢だけの変更では upsert(SetMesh)を呼ばない」経路(Docs/Design/ComponentBinding.md R2)の観測点。
+		*/
+		[[nodiscard]] uint64_t SetMeshCallCount() const noexcept { return _setMeshCalls; }
+		[[nodiscard]] uint64_t SetTransformCallCount() const noexcept { return _setTransformCalls; }
+
+		/**
 		* メッシュレット GPU シーン(MeshletScene)への差分通知キュー。feature は「何が変わったか」だけを
 		* 積み、解釈(永続スロット管理・レコード構築)は MeshletScene::Update が消費して行う。
 		* dirty = 追加/transform/mesh/pickingId が変わったハンドル(重複あり得る=消費側が dedupe)。
@@ -442,6 +449,8 @@ namespace zen
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
 		uint64_t _rayTracingSerial{ 0 };             // RT シーンの中身が変わりうる変更の通し番号(RayTracingChangeSerial)
+		uint64_t _setMeshCalls{ 0 };                 // SetMesh の呼び出し回数(SetMeshCallCount。テスト・診断用)
+		uint64_t _setTransformCalls{ 0 };            // SetTransform の呼び出し回数(SetTransformCallCount。テスト・診断用)
 		mutable MeshletDirtyQueues _meshletDirty{};  // メッシュレット GPU シーンの差分キュー(上記 doc 参照)
 		// prevTransform の追従待ち(SetTransform で transform が変わったハンドル。MeshInstance::prevPending で重複除去)。
 		// 解放されたハンドルは残ってよい(EndFrame が引けないものを飛ばす。slot_map の版で再利用のスロットとも区別される)。

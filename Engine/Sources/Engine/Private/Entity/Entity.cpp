@@ -159,18 +159,10 @@ namespace zen
 			return;
 		}
 		// 伝播範囲は component の型が決める(TransformComponent だけが Subtree)。
-		const ChangePropagation propagation{ GetChangePropagation() };
 		// 購読中の sink の未消費表へは毎回(sink ごとに「無ければ挿入・あれば OR」= dedup は表の単位。
 		// 消費した sink へは同じ tick でも再び入る。ComponentBinding.md R3)。
-		_world->RecordChange(_owner, kind, propagation == ChangePropagation::Subtree);
-		// 従来の変更リスト(単一消費者 = binder の flush)は tick が一致する間の再マークを dedup
-		// (同一フレーム内に同じ component が何度書かれても Entity はリストへ 1 回だけ載る)。
-		const uint32_t currentTick{ _world->CurrentChangeTick() };
-		if (_changedTick == currentTick)
-		{
-			return;
-		}
-		_changedTick = currentTick;
-		_world->AddChangedEntityLegacy(_owner, propagation);
+		_world->RecordChange(_owner, kind, GetChangePropagation() == ChangePropagation::Subtree);
+		// 最終マーク時刻(「このフレームに書かれたか」の判定用 = SplineComponent::Curve の古さ判定など)。
+		_changedTick = _world->CurrentChangeTick();
 	}
 }

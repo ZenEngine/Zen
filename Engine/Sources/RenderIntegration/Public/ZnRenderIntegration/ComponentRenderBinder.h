@@ -2,6 +2,7 @@
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnRenderer/RenderSceneUpdate.h> // RenderObjectId / RenderSceneUpdate(所有 packet)
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
+#include <ZnEngine/Entity/ChangeSink.h>      // ChangeKind(Sync に渡す変更の種類)
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Math/Vector3.h>
@@ -162,7 +163,8 @@ namespace zen
 	*  - 1 RenderSceneBinder(= 1 World)につき binder インスタンスは 1 つ。状態(ComponentHandle → handle 群)は
 	*    binder 自身が所有する(core は「どの binder が追跡しているか」しか持たない)。
 	*  - <see cref="Sync"/> は冪等(同じ入力で何度呼んでも同じ結果)。core は entity 全体を再導出するので、
-	*    transform だけの変更でも呼ばれる。
+	*    transform だけの変更でも呼ばれる。そのとき kind は Transform だけ = binder は資産の解決や upsert を省いて
+	*    姿勢の更新だけで済ませてよい(省くかどうかは binder の判断。Kind を見ない binder は従来どおり全部 upsert)。
 	*  - <see cref="Release"/> は冪等(未追跡の ComponentHandle は no-op)。core は NotTracked を返された component
 	*    にも念のため Release を呼ぶ。
 	*  - **可視性・選択の判定ロジックは書かない**。core が「隠れた entity の component は Sync されず Release される」
@@ -178,8 +180,15 @@ namespace zen
 		/** 担当する component 型(派生型も含めてマッチ。core は完全一致優先→基底チェーンで解決する)。 */
 		[[nodiscard]] virtual const TypeInfo& ComponentType() const noexcept = 0;
 
-		/** component の現況を feature へ upsert する(結線なし=NotTracked)。 */
-		[[nodiscard]] virtual ComponentSyncResult Sync(EntityComponent& component, const EntityRenderState& state) = 0;
+		/**
+		* component の現況を feature へ upsert する(結線なし=NotTracked)。
+		* kind = この同期点でその entity に積まれた変更の種類の OR(Docs/Design/ComponentBinding.md R2 / §2.2):
+		*  - Transform だけ: 姿勢の更新だけで足りる(binding があれば SetTransform 相当。無ければ通常の upsert)
+		*  - Fields を含む: 値の差し替え(今までの upsert)
+		*  - Structure を含む: 作り直してよい(今は upsert で吸収。Release + 再 Sync に切り替えるのは binder の判断)
+		* 子孫への伝播(親の姿勢の変更)で呼ばれるときは Transform。資産イベントの再同期は Structure。
+		*/
+		[[nodiscard]] virtual ComponentSyncResult Sync(EntityComponent& component, const EntityRenderState& state, ChangeKind kind) = 0;
 
 		/** binding を解放する(未追跡は no-op)。 */
 		virtual void Release(ComponentHandle componentHandle) = 0;

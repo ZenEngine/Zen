@@ -67,6 +67,7 @@ namespace zen
 
 	void MeshFeature::SetTransform(MeshHandle handle, const Matrix44f& transform)
 	{
+		++_setTransformCalls;
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
 			// 実際に変わったときだけ差分通知(binder が毎フレーム同値 push するケースの空回り防止)。
@@ -90,6 +91,7 @@ namespace zen
 
 	void MeshFeature::SetMesh(MeshHandle handle, const StaticMeshRenderResource& mesh, std::vector<MeshMaterialBinding> slotMaterials)
 	{
+		++_setMeshCalls;
 		if (MeshInstance* instance{ _instances.get(handle) })
 		{
 			// 実際に変わったときだけ差分通知(SetTransform と同じ規律)。binder は per-entity 再導出のため、

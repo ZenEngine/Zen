@@ -325,84 +325,36 @@ namespace zen
 			return static_cast<uint32_t>(_componentsByType.size());
 		}
 
-		// ----- 変更検出(change tick 方式)-----
-		// コンポーネントのセッターが MarkChanged で「今フレームの変更 Entity リスト」へ積み、フレーム消費者
-		// (RenderSceneBinder::FlushChangedEntities=PreRender)がリストを引き取って SyncEntity する。
-		// 並列位相(TickScheduler の SetConcurrent)からのコンポーネント書き込みは既存前提どおり禁止
-		// (リストは素の vector=スレッド安全にしない)。
+		// ----- 変更検出(Docs/Design/ComponentBinding.md R2 / R3 / §3)-----
+		// コンポーネントのセッターが MarkChanged で、購読中の全 sink(描画 = RenderSceneBinder、将来は物理・アニメ)の
+		// 未消費表へ「無ければ挿入・あれば OR」で積む。各 sink は自分の同期点(描画 = Extract の flush)で表を丸ごと
+		// 引き取る。並列位相(TickScheduler の SetConcurrent)からのコンポーネント書き込みは既存前提どおり禁止
+		// (表は素の vector / unordered_map = スレッド安全にしない)。
 
-		/** 現在の change tick(1 始まり)。EntityComponent::MarkChanged がこの値でフレーム内 dedup する。 */
+		/**
+		* 現在の change tick(1 始まり)。EntityComponent::MarkChanged が最終マーク時刻として component に写す
+		* (<see cref="EntityComponent::GetChangedTick"/>。古さの判定 = SplineComponent::Curve 等)。
+		* 変更の積み方(sink の表)の dedup には使わない(表の単位で dedup する)。
+		*/
 		[[nodiscard]] uint32_t CurrentChangeTick() const noexcept { return _changeTick; }
 
 		/**
-		* change tick を前進させる。消費者(binder の flush)が変更リストを引き取った**直後**に呼ぶ:
-		* flush 中〜以降(PostRender 等)のマークは新しい tick で再び積まれ、次フレームの flush が拾う
-		* (フレーム先頭での前進だと flush 後のマークが dedup に食われて取り零す)。
+		* change tick を前進させる(フレームの区切り。描画の flush が表を引き取った直後に呼ぶ)。
+		* 「このフレームにマークされた」の判定が GetChangedTick == CurrentChangeTick になる。
 		*/
 		void AdvanceChangeTick() noexcept { ++_changeTick; }
 
 		/**
-		* 変更 Entity を積む(購読中の全 sink の未消費表 + 従来の変更リスト)。
-		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent)や外部の明示無効化はここへ直接積む。
-		* kind の既定は Structure(= 作り直し。安全側)。EntityComponent::MarkChanged は自分で RecordChange と
-		* AddChangedEntityLegacy を呼ぶ(従来リストだけ tick で dedup するため)。
+		* 変更 Entity を積む(購読中の全 sink の未消費表へ)。
+		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent / 可視性)や外部の明示無効化はここへ直接積む。
+		* kind の既定は Structure(= 作り直し。安全側)、scope の既定は Subtree(子孫のワールド姿勢も再導出)。
+		* コンポーネントの値の変更は EntityComponent::MarkChanged(型が kind と伝播範囲を決める)。
 		*/
 		void AddChangedEntity(EntityHandle id,
 			ChangePropagation scope = ChangePropagation::Subtree,
 			ChangeKind kind = ChangeKind::Structure)
 		{
 			RecordChange(id, kind, scope == ChangePropagation::Subtree);
-			AddChangedEntityLegacy(id, scope);
-		}
-
-		/**
-		* 従来の変更リスト(単一消費者 = RenderSceneBinder::FlushChangedEntities)へだけ積む。
-		* dedup は連続重複のみの簡易版(完全な重複除去は flush 側が行い、SyncEntity は冪等)。
-		* ComponentBinding.md §5 の 2(binder を sink へ移す)が済んだら、このリストごと撤去する。
-		*/
-		void AddChangedEntityLegacy(EntityHandle id, ChangePropagation scope)
-		{
-			if (_changedEntities.empty() || !(_changedEntities.back() == id))
-			{
-				_changedEntities.push_back(id);
-			}
-			// Subtree のものだけ第 2 のリストへも積む(消費者はこちらに載る entity だけ子孫へ再帰する)。
-			// 既定が Subtree なのは、component を特定できない構造変更(SetParent / DestroyComponent /
-			// 可視性 / 外部の明示無効化)を安全側へ倒すため。Entity を渡すのは MarkChanged だけ。
-			if (scope == ChangePropagation::Subtree
-				&& (_subtreeChangedEntities.empty() || !(_subtreeChangedEntities.back() == id)))
-			{
-				_subtreeChangedEntities.push_back(id);
-			}
-		}
-
-		/** 今フレームの変更 Entity リスト(読み取り。テスト/診断用)。 */
-		[[nodiscard]] const std::vector<EntityHandle>& ChangedEntities() const noexcept { return _changedEntities; }
-
-		/** 変更リストを out へ引き取り(swap=容量再利用)、手持ちを空にする(フレーム消費者=binder 用)。 */
-		void TakeChangedEntities(std::vector<EntityHandle>& out)
-		{
-			out.clear();
-			std::swap(out, _changedEntities);
-			_subtreeChangedEntities.clear(); // 片方だけ残すと次フレームの scope 判定が古い情報で汚れる
-		}
-
-		/**
-		* 上の 2 リスト版(binder 用)。outSubtree に載る entity だけが「子孫まで再導出が要る」変更で、
-		* それ以外は当該 entity だけ再導出すれば足りる。どちらも重複除去は呼び出し側が行う。
-		*/
-		void TakeChangedEntities(std::vector<EntityHandle>& out, std::vector<EntityHandle>& outSubtree)
-		{
-			out.clear();
-			outSubtree.clear();
-			std::swap(out, _changedEntities);
-			std::swap(outSubtree, _subtreeChangedEntities);
-		}
-
-		/** 今フレームの変更 Entity のうち、子孫まで再導出が要るもの(読み取り。テスト/診断用)。 */
-		[[nodiscard]] const std::vector<EntityHandle>& SubtreeChangedEntities() const noexcept
-		{
-			return _subtreeChangedEntities;
 		}
 
 		// ----- 変更の多消費者化(sink ごとの未消費表。Docs/Design/ComponentBinding.md R3 / §3)-----
@@ -793,9 +745,7 @@ namespace zen
 		EntityRegistry _entities{};
 		std::vector<EntityHandle> _roots{};
 		uint64_t _spawnSerial{ 0 };               // 安定キー(Spawned)の通し番号。再利用しない
-		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
-		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
-		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)
+		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=「一度もマークされていない」と区別する)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		/** 変更の購読 1 件 = sink と、その未消費表(records が積まれた順の本体、index は entity → records の添字)。 */
 		struct ChangeSubscription final

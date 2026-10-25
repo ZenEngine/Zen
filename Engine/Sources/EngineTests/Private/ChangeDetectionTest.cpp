@@ -9,185 +9,221 @@
 #include <ZnCore/Math/Vector3.h>
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <vector>
 
-// 変更検出(change tick)の検証: セッターの MarkChanged が World の「今フレームの変更 Entity リスト」へ
-// 積み、フレーム内は tick 比較で dedup される。消費者(binder の flush 相当)は TakeChangedEntities で
-// リストを引き取った直後に AdvanceChangeTick する——その後のマークは次回の引き取りで必ず拾われる。
+// 変更検出(Docs/Design/ComponentBinding.md R2 / R3 / §3 / §5)の検証:
+//  - セッターの MarkChanged が、World を購読している全 sink の未消費表へ「無ければ挿入・あれば OR」で積む。
+//  - 消費者(binder の flush 相当)は TakeChanges で表を丸ごと引き取り、直後に AdvanceChangeTick する。
+//  - dedup は sink の表の単位(消費した sink へは同じ tick でも再び入る)。
+//  - 変更の種類(ChangeKind)は OR、伝播範囲(subtree)は Kind と独立の軸。
 namespace
 {
 	using namespace zen;
 
-	// 変更リスト内に id が何回現れるか(World 側の dedup は「連続重複のみ」の簡易版なので個数で見る)。
-	[[nodiscard]] size_t CountInList(const std::vector<EntityHandle>& list, const EntityHandle id)
+	struct TestSink final : ChangeSink {};
+
+	/** 購読 + 引き取りの作業台。World より後に宣言する(先に解除)。 */
+	struct Consumer final
 	{
-		return static_cast<size_t>(std::count(list.begin(), list.end(), id));
+		explicit Consumer(World& world) : _world{ world } { _world.SubscribeChanges(sink); }
+		~Consumer() { _world.UnsubscribeChanges(sink); }
+
+		/** flush 相当: 表を引き取って tick を前進させる。 */
+		std::vector<EntityChangeRecord> Flush()
+		{
+			std::vector<EntityChangeRecord> taken{};
+			_world.TakeChanges(sink, taken);
+			_world.AdvanceChangeTick();
+			return taken;
+		}
+
+		[[nodiscard]] size_t Pending() const noexcept { return _world.PendingChangeCount(sink); }
+
+		TestSink sink{};
+
+	private:
+		World& _world;
+	};
+
+	[[nodiscard]] const EntityChangeRecord* FindRecord(const std::vector<EntityChangeRecord>& records, const EntityHandle id)
+	{
+		for (const EntityChangeRecord& record : records)
+		{
+			if (record.entity == id)
+			{
+				return &record;
+			}
+		}
+		return nullptr;
+	}
+
+	[[nodiscard]] size_t CountRecords(const std::vector<EntityChangeRecord>& records, const EntityHandle id)
+	{
+		size_t count{ 0 };
+		for (const EntityChangeRecord& record : records)
+		{
+			count += record.entity == id ? 1u : 0u;
+		}
+		return count;
 	}
 
 	TEST(ChangeDetectionTest, SetterMarksOwnerEntityOnce)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle id{ world.CreateEntity("mover") };
 		auto* transform{ new TransformComponent() };
 		world.GetEntity(id)->AddComponent(transform);
 
-		// AddComponent 自体が 1 回積む。リストを引き取ってクリーンな状態から始める。
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
-		EXPECT_EQ(CountInList(drained, id), 1u);
-		EXPECT_TRUE(world.ChangedEntities().empty());
+		// AddComponent 自体が 1 件積む。引き取ってクリーンな状態から始める。
+		const std::vector<EntityChangeRecord> drained{ consumer.Flush() };
+		EXPECT_EQ(CountRecords(drained, id), 1u);
+		EXPECT_EQ(consumer.Pending(), 0u);
 
-		// 同一フレーム(同一 tick)内の再マークは dedup: 何度書いても Entity は 1 回だけ載る。
+		// 同一フレーム内の再マークは併合: 何度書いても Entity は 1 件(Kind は OR)。
 		transform->SetLocalTransform(Vector3f{ 1.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 		transform->SetLocalTransform(Vector3f{ 2.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 		transform->SetLocalTransform(Vector3f{ 3.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
-		EXPECT_EQ(transform->GetChangedTick(), world.CurrentChangeTick());
+		EXPECT_EQ(consumer.Pending(), 1u);
+		EXPECT_EQ(transform->GetChangedTick(), world.CurrentChangeTick()) << "最終マーク時刻は今フレーム";
+		const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		ASSERT_EQ(taken.size(), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Transform);
+		EXPECT_TRUE(taken[0].subtree);
 	}
 
-	TEST(ChangeDetectionTest, TakeClearsListAndAdvanceReopensDedup)
+	TEST(ChangeDetectionTest, TakeClearsTableAndLaterMarksAreTakenAgain)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle id{ world.CreateEntity("mover") };
 		auto* transform{ new TransformComponent() };
 		world.GetEntity(id)->AddComponent(transform);
 
-		// flush 相当: 引き取り(リストは空になる)→ tick 前進。
-		std::vector<EntityHandle> frame1{};
-		world.TakeChangedEntities(frame1);
-		world.AdvanceChangeTick();
-		EXPECT_EQ(CountInList(frame1, id), 1u);
-		EXPECT_TRUE(world.ChangedEntities().empty());
+		// flush 相当: 引き取り(表は空になる)→ tick 前進。
+		const std::vector<EntityChangeRecord> frame1{ consumer.Flush() };
+		EXPECT_EQ(CountRecords(frame1, id), 1u);
+		EXPECT_EQ(consumer.Pending(), 0u);
 
 		// 前進後のマーク(=次フレームの変更)は再び積まれる(取り零しなし)。
 		transform->SetLocalTransform(Vector3f{ 5.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		std::vector<EntityHandle> frame2{};
-		world.TakeChangedEntities(frame2);
-		world.AdvanceChangeTick();
-		EXPECT_EQ(CountInList(frame2, id), 1u);
+		const std::vector<EntityChangeRecord> frame2{ consumer.Flush() };
+		EXPECT_EQ(CountRecords(frame2, id), 1u);
 
 		// 変更が無いフレームは空のまま。
-		std::vector<EntityHandle> frame3{};
-		world.TakeChangedEntities(frame3);
-		world.AdvanceChangeTick();
+		const std::vector<EntityChangeRecord> frame3{ consumer.Flush() };
 		EXPECT_TRUE(frame3.empty());
 	}
 
-	TEST(ChangeDetectionTest, DistinctComponentsOfSameEntityDedupToOneEntry)
+	TEST(ChangeDetectionTest, DistinctComponentsOfSameEntityMergeIntoOneRecord)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle id{ world.CreateEntity("lit") };
 		Entity* entity{ world.GetEntity(id) };
 		auto* light{ new PointLightComponent() }; // RequireComponent=Transform が先に自動追加される
 		entity->AddComponent(light);
 		TransformComponent* transform{ entity->FindComponentByType<TransformComponent>() };
 		ASSERT_NE(transform, nullptr);
+		(void)consumer.Flush();
 
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
-
-		// 別コンポーネントのマークでも所有 Entity は同じ=連続 push は World 側の簡易 dedup で 1 回に畳まれる。
+		// 別コンポーネントのマークでも所有 Entity は同じ = 1 件に併合され、Kind は両方の OR。
 		transform->SetLocalTransform(Vector3f{ 1.0f, 2.0f, 3.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 		light->SetIntensity(123.0f);
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
+		const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		ASSERT_EQ(CountRecords(taken, id), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Transform | ChangeKind::Fields);
 	}
 
 	TEST(ChangeDetectionTest, SetParentMarksChildForSubtreeResync)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle parent{ world.CreateEntity("parent") };
 		const EntityHandle child{ world.CreateEntity("child") };
+		(void)consumer.Flush();
 
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
-
-		// 親替えは world transform(階層合成)を変える=構造変更として子がリストへ載る
+		// 親替えは world transform(階層合成)を変える = 子が Transform + subtree で積まれる
 		// (子孫への伝播は消費側 SyncEntity のサブツリー再帰が担保する)。
 		ASSERT_TRUE(world.SetParent(child, parent));
-		EXPECT_EQ(CountInList(world.ChangedEntities(), child), 1u);
+		const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		const EntityChangeRecord* record{ FindRecord(taken, child) };
+		ASSERT_NE(record, nullptr);
+		EXPECT_EQ(record->kind, ChangeKind::Transform);
+		EXPECT_TRUE(record->subtree);
 
-		// 循環(親を自分の子孫へ)は拒否され、リストにも積まれない。
-		std::vector<EntityHandle> afterReparent{};
-		world.TakeChangedEntities(afterReparent);
-		world.AdvanceChangeTick();
+		// 循環(親を自分の子孫へ)は拒否され、積まれない。
 		EXPECT_FALSE(world.SetParent(parent, child));
-		EXPECT_TRUE(world.ChangedEntities().empty());
+		EXPECT_EQ(consumer.Pending(), 0u);
 	}
 
-	TEST(ChangeDetectionTest, DestroyComponentMarksEntity)
+	TEST(ChangeDetectionTest, DestroyComponentMarksEntityAsStructure)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle id{ world.CreateEntity("holder") };
 		auto* transform{ new TransformComponent() };
 		world.GetEntity(id)->AddComponent(transform);
-
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
+		(void)consumer.Flush();
 
 		// 破棄も「変更」(消費側の SyncEntity diff が binding 索引の残滓を掃除する)。
 		world.GetEntity(id)->DestroyComponent(transform->GetComponentHandle());
 		world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
+		const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		const EntityChangeRecord* record{ FindRecord(taken, id) };
+		ASSERT_NE(record, nullptr);
+		EXPECT_TRUE(HasAnyChange(record->kind, ChangeKind::Structure));
+		EXPECT_TRUE(record->subtree) << "Transform の削除は子孫のワールド姿勢も変える";
 	}
 
-	// 伝播範囲(ChangePropagation): 変更リストは「全変更」と「子孫まで再導出が要るもの」の 2 本で、
-	// 後者に載った entity だけを消費側(binder)がサブツリー再帰する。子孫の world transform は
-	// 親チェーンの TransformComponent だけで決まるので、component に閉じた値は前者にしか載らない。
+	// 伝播範囲(subtree)は Kind と独立の軸: 子孫のワールド姿勢を変える変更(TransformComponent・親替え)だけが立つ。
+	// component に閉じた値(ライトの強度)は立たない = 消費側は当該 entity で止める。
 	TEST(ChangeDetectionTest, LeafComponentChangeDoesNotRequestSubtreeResync)
 	{
 		World world{};
+		Consumer consumer{ world };
 		const EntityHandle id{ world.CreateEntity("lit") };
 		auto* transform{ new TransformComponent() };
 		auto* light{ new PointLightComponent() };
 		world.GetEntity(id)->AddComponent(transform);
 		world.GetEntity(id)->AddComponent(light);
+		(void)consumer.Flush();
 
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained); // 1 引数版は Subtree 側も一緒に空にする
-		world.AdvanceChangeTick();
-		ASSERT_TRUE(world.SubtreeChangedEntities().empty());
-
-		// ライトの強度は子孫に影響しない = 全変更にだけ載る。
+		// ライトの強度は子孫に影響しない = subtree 無し。
 		light->SetIntensity(42.0f);
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
-		EXPECT_EQ(CountInList(world.SubtreeChangedEntities(), id), 0u);
+		std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		ASSERT_EQ(CountRecords(taken, id), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Fields);
+		EXPECT_FALSE(taken[0].subtree);
 
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
-
-		// local transform は子孫の world transform を変える = 両方に載る。
+		// local transform は子孫の world transform を変える = subtree あり。
 		transform->SetLocalTransform(Vector3f{ 1.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
-		EXPECT_EQ(CountInList(world.SubtreeChangedEntities(), id), 1u);
+		taken = consumer.Flush();
+		ASSERT_EQ(CountRecords(taken, id), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Transform);
+		EXPECT_TRUE(taken[0].subtree);
 	}
 
-	// component を特定できない構造変更は安全側(Subtree)へ倒す。
-	TEST(ChangeDetectionTest, StructuralChangeRequestsSubtreeResync)
+	// component を特定できない構造変更(AddChangedEntity の既定)は安全側(Structure + Subtree)へ倒す。
+	TEST(ChangeDetectionTest, ExplicitStructuralChangeDefaultsToStructureAndSubtree)
 	{
 		World world{};
-		const EntityHandle parent{ world.CreateEntity("parent") };
-		const EntityHandle child{ world.CreateEntity("child") };
+		Consumer consumer{ world };
+		const EntityHandle id{ world.CreateEntity("e") };
+		(void)consumer.Flush();
 
-		std::vector<EntityHandle> drained{};
-		world.TakeChangedEntities(drained);
-		world.AdvanceChangeTick();
+		world.AddChangedEntity(id);
+		std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+		ASSERT_EQ(CountRecords(taken, id), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Structure);
+		EXPECT_TRUE(taken[0].subtree);
 
-		ASSERT_TRUE(world.SetParent(child, parent));
-		EXPECT_EQ(CountInList(world.SubtreeChangedEntities(), child), 1u);
-
-		// 2 引数版は両リストを同時に引き取る(binder の経路)。
-		std::vector<EntityHandle> all{};
-		std::vector<EntityHandle> subtree{};
-		world.TakeChangedEntities(all, subtree);
-		EXPECT_EQ(CountInList(all, child), 1u);
-		EXPECT_EQ(CountInList(subtree, child), 1u);
-		EXPECT_TRUE(world.ChangedEntities().empty());
-		EXPECT_TRUE(world.SubtreeChangedEntities().empty());
+		// 範囲と種類は呼び手が狭められる。
+		world.AddChangedEntity(id, ChangePropagation::Entity, ChangeKind::Fields);
+		taken = consumer.Flush();
+		ASSERT_EQ(CountRecords(taken, id), 1u);
+		EXPECT_EQ(taken[0].kind, ChangeKind::Fields);
+		EXPECT_FALSE(taken[0].subtree);
 	}
 
 	TEST(ChangeDetectionTest, StandaloneComponentMarkIsNoop)
@@ -201,22 +237,6 @@ namespace
 	}
 
 	// ----- 変更の多消費者化(ChangeSink。Docs/Design/ComponentBinding.md R3 / §3 / §5)-----
-	// World は sink ごとに未消費の表を持つ。dedup は表の単位(消費した sink へは同じ tick でも再び入る)。
-	// 変更の種類(ChangeKind)は OR、伝播範囲(subtree)は Kind と独立。
-
-	struct TestSink final : ChangeSink {};
-
-	[[nodiscard]] const EntityChangeRecord* FindRecord(const std::vector<EntityChangeRecord>& records, const EntityHandle id)
-	{
-		for (const EntityChangeRecord& record : records)
-		{
-			if (record.entity == id)
-			{
-				return &record;
-			}
-		}
-		return nullptr;
-	}
 
 	/** 2 つの sink が同じ変更を両方受ける。A が引き取っても B の表は残る。解除後は届かない。 */
 	TEST(WorldChangeSinkTest, EachSinkReceivesChangesIndependently)
@@ -266,11 +286,8 @@ namespace
 		EXPECT_TRUE(taken[0].entity == id);
 		EXPECT_EQ(taken[0].kind, ChangeKind::Transform);
 
-		// 従来リストの tick dedup とは独立: tick を進めずに再び書いても sink には入る(従来リストには入らない)。
-		std::vector<EntityHandle> legacy{};
-		world.TakeChangedEntities(legacy); // 従来リストを空にする(tick はそのまま)
+		// tick を進めずに再び書いても入る(dedup は component の tick ではなく sink の表の単位)。
 		transform->SetLocalTransform(Vector3f{ 2.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		EXPECT_TRUE(world.ChangedEntities().empty()) << "従来リストは同じ tick では dedup(既存の挙動)";
 		EXPECT_EQ(world.PendingChangeCount(a), 1u) << "sink の表は消費済みなら再び入る";
 		world.UnsubscribeChanges(a);
 	}
@@ -333,15 +350,15 @@ namespace
 		world.UnsubscribeChanges(a);
 	}
 
-	/** 購読が無いときは何も積まれず費用も無い。従来リストは従来どおり積まれる。 */
-	TEST(WorldChangeSinkTest, NoSubscriptionLeavesLegacyListIntact)
+	/** 購読が無いときは何も積まれず(費用も無く)、マークは最終時刻を写すだけ。 */
+	TEST(WorldChangeSinkTest, NoSubscriptionIsNoopButKeepsChangedTick)
 	{
 		World world{};
 		const EntityHandle id{ world.CreateEntity("mover") };
 		auto* transform{ new TransformComponent() };
 		world.GetEntity(id)->AddComponent(transform);
 		transform->SetLocalTransform(Vector3f{ 1.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		EXPECT_EQ(CountInList(world.ChangedEntities(), id), 1u);
+		EXPECT_EQ(transform->GetChangedTick(), world.CurrentChangeTick());
 		TestSink unsubscribed{};
 		EXPECT_EQ(world.PendingChangeCount(unsubscribed), 0u);
 	}
