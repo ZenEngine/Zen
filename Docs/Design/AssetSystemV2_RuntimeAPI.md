@@ -49,10 +49,10 @@ struct ObjectRef final { AssetId asset{}; uint32_t subId{ 0 }; };   // パッケ
 ### 参照フィールドは「型が RefKind を決める」(schema 連携)
 
 ```cpp
-ZNPROPERTY(Field = 3)
+ZNPROPERTY()
 TResourcePtr<ResTexture> _albedo;      // → ImportMap kind=Hard(依存合流の対象)
 
-ZNPROPERTY(Field = 4)
+ZNPROPERTY()
 TResourceId<ResSound> _footstep;  // → kind=Soft(親の Ready を妨げない)
 ```
 

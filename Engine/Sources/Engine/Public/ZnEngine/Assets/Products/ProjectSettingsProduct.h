@@ -10,12 +10,12 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct ProjectSettingsCollisionChannel final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductStringRef name{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint8_t bit{ 0 };
 		/** 新しいボディがこのチャネルへ持つ既定の応答(0 Ignore / 1 Overlap / 2 Block)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t defaultResponse{ 2 };
 	};
 
@@ -23,11 +23,11 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct ProjectSettingsCollisionPreset final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductStringRef name{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint64_t responses{ 0xAAAAAAAAAAAAAAAAull };
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t objectChannel{ 0 };
 	};
 
@@ -41,16 +41,16 @@ namespace zen
 	struct ProjectSettingsProduct final
 	{
 		/** 既定の Experience(ScriptData 資産)。無効 = 指定なし。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid defaultExperience{};
 		/** 既定の GameRules(C# の型の正典名。空 = エンジン標準)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductStringRef defaultGameRules{};
 		/** 衝突チャネル(Config/Collision.toml。CollisionChannels.md)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductSpan<ProjectSettingsCollisionChannel> collisionChannels{};
 		/** 衝突プリセット。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		ProductSpan<ProjectSettingsCollisionPreset> collisionPresets{};
 	};
 }

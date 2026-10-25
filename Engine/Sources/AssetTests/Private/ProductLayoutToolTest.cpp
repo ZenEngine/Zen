@@ -80,29 +80,29 @@ namespace fake
 	ZNSTRUCT(Product)
 	struct Inner final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t a{ 0 };
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t b{ 0 };
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductStringRef label{};
 	};
 
 	ZNSTRUCT(Product)
 	struct Element final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Inner inner{};
 	};
 
 	ZNSTRUCT(Product)
 	struct Root final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Inner embedded{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductSpan<ProductStringRef> names{};
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductSpan<Element> elements{};
 	};
 }
@@ -171,21 +171,21 @@ namespace fake
 	ZNSTRUCT(Product)
 	struct Inner final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductSpan<uint32_t> values{};
 	};
 
 	ZNSTRUCT(Product)
 	struct Element final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Inner inner{};
 	};
 
 	ZNSTRUCT(Product)
 	struct Root final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductSpan<Element> elements{};
 	};
 }

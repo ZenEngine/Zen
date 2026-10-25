@@ -30,31 +30,31 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SkeletonJointProduct final
 	{
-		ZNPROPERTY(Field = 1)  uint64_t pathHash{ 0 };     // canonical path の FNV-1a 64
-		ZNPROPERTY(Field = 2)  int32_t parentIndex{ -1 };  // -1 = ルート
-		ZNPROPERTY(Field = 3)  uint32_t _reserved{ 0 };    // 8B 整列(パディング決定性)
-		ZNPROPERTY(Field = 4)  float translationX{ 0.0f };
-		ZNPROPERTY(Field = 5)  float translationY{ 0.0f };
-		ZNPROPERTY(Field = 6)  float translationZ{ 0.0f };
-		ZNPROPERTY(Field = 7)  float rotationX{ 0.0f };
-		ZNPROPERTY(Field = 8)  float rotationY{ 0.0f };
-		ZNPROPERTY(Field = 9)  float rotationZ{ 0.0f };
-		ZNPROPERTY(Field = 10) float rotationW{ 1.0f };
-		ZNPROPERTY(Field = 11) float scaleX{ 1.0f };
-		ZNPROPERTY(Field = 12) float scaleY{ 1.0f };
-		ZNPROPERTY(Field = 13) float scaleZ{ 1.0f };
+		ZNPROPERTY()  uint64_t pathHash{ 0 };     // canonical path の FNV-1a 64
+		ZNPROPERTY()  int32_t parentIndex{ -1 };  // -1 = ルート
+		ZNPROPERTY()  uint32_t _reserved{ 0 };    // 8B 整列(パディング決定性)
+		ZNPROPERTY()  float translationX{ 0.0f };
+		ZNPROPERTY()  float translationY{ 0.0f };
+		ZNPROPERTY()  float translationZ{ 0.0f };
+		ZNPROPERTY()  float rotationX{ 0.0f };
+		ZNPROPERTY()  float rotationY{ 0.0f };
+		ZNPROPERTY()  float rotationZ{ 0.0f };
+		ZNPROPERTY() float rotationW{ 1.0f };
+		ZNPROPERTY() float scaleX{ 1.0f };
+		ZNPROPERTY() float scaleY{ 1.0f };
+		ZNPROPERTY() float scaleZ{ 1.0f };
 	};
 
 	/** Skeleton product(骨格は小さいので全て payload 直置き・bulk 無し)。 */
 	ZNSTRUCT(Product)
 	struct SkeletonProduct final
 	{
-		ZNPROPERTY(Field = 1) uint32_t jointCount{ 0 };
+		ZNPROPERTY() uint32_t jointCount{ 0 };
 
-		ZNPROPERTY(Field = 2) ProductSpan<SkeletonJointProduct> joints{};
+		ZNPROPERTY() ProductSpan<SkeletonJointProduct> joints{};
 
 		/** joint 名を '\n' 連結した UTF-8(エディタ表示/デバッグ用。ランタイムは pathHash のみ)。 */
-		ZNPROPERTY(Field = 3) ProductStringRef jointNames{};
+		ZNPROPERTY() ProductStringRef jointNames{};
 	};
 
 	/**
@@ -79,29 +79,29 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct SkinnedMeshLodProduct final
 	{
-		ZNPROPERTY(Field = 1)  uint32_t vertexCount{ 0 };
-		ZNPROPERTY(Field = 2)  uint32_t indexCount{ 0 };
-		ZNPROPERTY(Field = 3)  uint32_t meshletCount{ 0 };
-		ZNPROPERTY(Field = 4)  uint32_t meshletVertexCount{ 0 };
-		ZNPROPERTY(Field = 5)  uint32_t meshletTriangleCount{ 0 };
-		ZNPROPERTY(Field = 6)  uint32_t meshletCullInfoCount{ 0 };
+		ZNPROPERTY()  uint32_t vertexCount{ 0 };
+		ZNPROPERTY()  uint32_t indexCount{ 0 };
+		ZNPROPERTY()  uint32_t meshletCount{ 0 };
+		ZNPROPERTY()  uint32_t meshletVertexCount{ 0 };
+		ZNPROPERTY()  uint32_t meshletTriangleCount{ 0 };
+		ZNPROPERTY()  uint32_t meshletCullInfoCount{ 0 };
 		//--- bulk チャンク添字(LOD0 の 0..6 に続く 7 本/LOD)---
-		ZNPROPERTY(Field = 7)  uint32_t vertexChunk{ 0 };
-		ZNPROPERTY(Field = 8)  uint32_t indexChunk{ 0 };
-		ZNPROPERTY(Field = 9)  uint32_t meshletChunk{ 0 };
-		ZNPROPERTY(Field = 10) uint32_t meshletVertexChunk{ 0 };
-		ZNPROPERTY(Field = 11) uint32_t meshletTriangleChunk{ 0 };
-		ZNPROPERTY(Field = 12) uint32_t meshletCullInfoChunk{ 0 };
-		ZNPROPERTY(Field = 13) uint32_t skinWeightChunk{ 0 };
+		ZNPROPERTY()  uint32_t vertexChunk{ 0 };
+		ZNPROPERTY()  uint32_t indexChunk{ 0 };
+		ZNPROPERTY()  uint32_t meshletChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletVertexChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletTriangleChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletCullInfoChunk{ 0 };
+		ZNPROPERTY() uint32_t skinWeightChunk{ 0 };
 		//--- root 連結 span への区画(offset は要素単位。inverseBind は skinJoint×12 で暗黙)---
-		ZNPROPERTY(Field = 14) uint32_t skinJointCount{ 0 };
-		ZNPROPERTY(Field = 15) uint32_t skinJointOffset{ 0 };  // lodSkinJointPathHashes / lodJointBounds 内
-		ZNPROPERTY(Field = 16) uint32_t subMeshCount{ 0 };
-		ZNPROPERTY(Field = 17) uint32_t subMeshOffset{ 0 };    // lodSubMeshes 内
-		ZNPROPERTY(Field = 18) uint32_t meshletLodCount{ 0 };
-		ZNPROPERTY(Field = 19) uint32_t meshletLodOffset{ 0 }; // lodMeshletLods 内
+		ZNPROPERTY() uint32_t skinJointCount{ 0 };
+		ZNPROPERTY() uint32_t skinJointOffset{ 0 };  // lodSkinJointPathHashes / lodJointBounds 内
+		ZNPROPERTY() uint32_t subMeshCount{ 0 };
+		ZNPROPERTY() uint32_t subMeshOffset{ 0 };    // lodSubMeshes 内
+		ZNPROPERTY() uint32_t meshletLodCount{ 0 };
+		ZNPROPERTY() uint32_t meshletLodOffset{ 0 }; // lodMeshletLods 内
 		/** この LOD へ切り替える画面被覆率しきい値(被覆率がこれ**未満**でこの LOD 以降を使う)。 */
-		ZNPROPERTY(Field = 20) float screenSize{ 0.0f };
+		ZNPROPERTY() float screenSize{ 0.0f };
 	};
 
 	/**
@@ -112,90 +112,90 @@ namespace zen
 	struct SkinnedMeshProduct final
 	{
 		//--- MeshProduct と同一のフィールド群(Field 1..21)---
-		ZNPROPERTY(Field = 1)  uint32_t vertexCount{ 0 };
-		ZNPROPERTY(Field = 2)  uint32_t indexCount{ 0 };
-		ZNPROPERTY(Field = 3)  uint32_t vertexStride{ 0 }; // sizeof(StaticMeshVertex)
+		ZNPROPERTY()  uint32_t vertexCount{ 0 };
+		ZNPROPERTY()  uint32_t indexCount{ 0 };
+		ZNPROPERTY()  uint32_t vertexStride{ 0 }; // sizeof(StaticMeshVertex)
 		// Field 6..9 は旧 boundsMin/Max の成分散らし(tombstone)。
-		ZNPROPERTY(Field = 4)  Vector3f boundsMin{};
-		ZNPROPERTY(Field = 5)  Vector3f boundsMax{};
-		ZNPROPERTY(Field = 10) ProductSpan<StaticMeshSubMesh> subMeshes{};
-		ZNPROPERTY(Field = 11) ProductSpan<StaticMeshMeshletLod> meshletLods{};
-		ZNPROPERTY(Field = 12) uint32_t meshletCount{ 0 };
-		ZNPROPERTY(Field = 13) uint32_t meshletVertexCount{ 0 };
-		ZNPROPERTY(Field = 14) uint32_t meshletTriangleCount{ 0 };
-		ZNPROPERTY(Field = 15) uint32_t meshletCullInfoCount{ 0 };
-		ZNPROPERTY(Field = 16) uint32_t vertexChunk{ 0 };
-		ZNPROPERTY(Field = 17) uint32_t indexChunk{ 0 };
-		ZNPROPERTY(Field = 18) uint32_t meshletChunk{ 0 };
-		ZNPROPERTY(Field = 19) uint32_t meshletVertexChunk{ 0 };
-		ZNPROPERTY(Field = 20) uint32_t meshletTriangleChunk{ 0 };
-		ZNPROPERTY(Field = 21) uint32_t meshletCullInfoChunk{ 0 };
+		ZNPROPERTY()  Vector3f boundsMin{};
+		ZNPROPERTY()  Vector3f boundsMax{};
+		ZNPROPERTY() ProductSpan<StaticMeshSubMesh> subMeshes{};
+		ZNPROPERTY() ProductSpan<StaticMeshMeshletLod> meshletLods{};
+		ZNPROPERTY() uint32_t meshletCount{ 0 };
+		ZNPROPERTY() uint32_t meshletVertexCount{ 0 };
+		ZNPROPERTY() uint32_t meshletTriangleCount{ 0 };
+		ZNPROPERTY() uint32_t meshletCullInfoCount{ 0 };
+		ZNPROPERTY() uint32_t vertexChunk{ 0 };
+		ZNPROPERTY() uint32_t indexChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletVertexChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletTriangleChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletCullInfoChunk{ 0 };
 
 		//--- SkinBinding(inverse bind の所有はメッシュ側)---
-		ZNPROPERTY(Field = 22) Guid skeletonGuid{};
+		ZNPROPERTY() Guid skeletonGuid{};
 
-		ZNPROPERTY(Field = 23) uint32_t skinJointCount{ 0 };
+		ZNPROPERTY() uint32_t skinJointCount{ 0 };
 
 		/** このメッシュが参照する joint の pathHash 列(= palette の添字空間。頂点 index はここを指す)。 */
-		ZNPROPERTY(Field = 24) ProductSpan<uint64_t> skinJointPathHashes{};
+		ZNPROPERTY() ProductSpan<uint64_t> skinJointPathHashes{};
 
 		/** inverse bind 行列(row-major 3x4 = 12 float × skinJointCount)。 */
-		ZNPROPERTY(Field = 25) ProductSpan<float> inverseBind{};
+		ZNPROPERTY() ProductSpan<float> inverseBind{};
 
 		/**
 		* skin joint ごとの「影響を持つ全頂点の、joint bind 位置からの**非加重**最大距離」。
 		* 毎フレームのインスタンス境界 = union(jointPos ± jointBounds) の保守的合成に使う。
 		*/
-		ZNPROPERTY(Field = 26) ProductSpan<float> jointBounds{};
+		ZNPROPERTY() ProductSpan<float> jointBounds{};
 
 		/**
 		* スキン済み頂点の量子化 AABB(メッシュローカル)。同ソースの全クリップをポーズ sweep した
 		* 境界 ∪ バインド AABB+マージン。ランタイムはこれでスキン済みバッファのヘッダ(bias/step)を
 		* 1 回だけ固定する(毎フレーム変更は velocity の格子が跳ぶため不可)。
 		*/
-		ZNPROPERTY(Field = 27) float quantBoundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 28) float quantBoundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 29) float quantBoundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 30) float quantBoundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 31) float quantBoundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 32) float quantBoundsMaxZ{ 0.0f };
+		ZNPROPERTY() float quantBoundsMinX{ 0.0f };
+		ZNPROPERTY() float quantBoundsMinY{ 0.0f };
+		ZNPROPERTY() float quantBoundsMinZ{ 0.0f };
+		ZNPROPERTY() float quantBoundsMaxX{ 0.0f };
+		ZNPROPERTY() float quantBoundsMaxY{ 0.0f };
+		ZNPROPERTY() float quantBoundsMaxZ{ 0.0f };
 
 		/** スキンウェイト(SkinWeight 16B × vertexCount)の bulk チャンク。 */
-		ZNPROPERTY(Field = 33) uint32_t skinWeightChunk{ 0 };
+		ZNPROPERTY() uint32_t skinWeightChunk{ 0 };
 
 		/**
 		* 将来: per-meshlet 影響ジョイント上位 N 本(meshlet 粒度カリング復活用。Nanite Skinned 型)。
 		* v1 は 0 = 無し。
 		*/
-		ZNPROPERTY(Field = 34) uint32_t meshletInfluenceJointChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletInfluenceJointChunk{ 0 };
 
 		/** slot 順の既定マテリアル(永続 Materials 順。index = StaticMeshSubMesh.materialSlot)。 */
-		ZNPROPERTY(Field = 35) ProductSpan<Guid> defaultMaterials{};
+		ZNPROPERTY() ProductSpan<Guid> defaultMaterials{};
 
 		/**
 		* 離散 LOD テーブル(LOD1.. のみ。root のフィールド群 = LOD0。SkinnedMeshLod.md)。
 		* 空 = LOD なし(従来と同じ)。bulk チャンクは LOD0 の 7 本の後ろへ LOD ごとに 7 本ずつ続く。
 		* 可変長データは下の連結 span(各エントリの offset/count が区画を指す)。
 		*/
-		ZNPROPERTY(Field = 36) ProductSpan<SkinnedMeshLodProduct> lods{};
-		ZNPROPERTY(Field = 37) ProductSpan<uint64_t> lodSkinJointPathHashes{};
-		ZNPROPERTY(Field = 38) ProductSpan<float> lodInverseBind{}; // 12 float × 各 LOD の skinJoint(連結)
-		ZNPROPERTY(Field = 39) ProductSpan<float> lodJointBounds{};
-		ZNPROPERTY(Field = 40) ProductSpan<StaticMeshSubMesh> lodSubMeshes{};
-		ZNPROPERTY(Field = 41) ProductSpan<StaticMeshMeshletLod> lodMeshletLods{};
+		ZNPROPERTY() ProductSpan<SkinnedMeshLodProduct> lods{};
+		ZNPROPERTY() ProductSpan<uint64_t> lodSkinJointPathHashes{};
+		ZNPROPERTY() ProductSpan<float> lodInverseBind{}; // 12 float × 各 LOD の skinJoint(連結)
+		ZNPROPERTY() ProductSpan<float> lodJointBounds{};
+		ZNPROPERTY() ProductSpan<StaticMeshSubMesh> lodSubMeshes{};
+		ZNPROPERTY() ProductSpan<StaticMeshMeshletLod> lodMeshletLods{};
 	};
 
 	/** ルートモーション 1 フレーム(28B フラット。キャラ空間の絶対姿勢。デルタは差分で得る)。 */
 	ZNSTRUCT(Product)
 	struct AnimRootMotionKey final
 	{
-		ZNPROPERTY(Field = 1) float translationX{ 0.0f };
-		ZNPROPERTY(Field = 2) float translationY{ 0.0f };
-		ZNPROPERTY(Field = 3) float translationZ{ 0.0f };
-		ZNPROPERTY(Field = 4) float rotationX{ 0.0f };
-		ZNPROPERTY(Field = 5) float rotationY{ 0.0f };
-		ZNPROPERTY(Field = 6) float rotationZ{ 0.0f };
-		ZNPROPERTY(Field = 7) float rotationW{ 1.0f };
+		ZNPROPERTY() float translationX{ 0.0f };
+		ZNPROPERTY() float translationY{ 0.0f };
+		ZNPROPERTY() float translationZ{ 0.0f };
+		ZNPROPERTY() float rotationX{ 0.0f };
+		ZNPROPERTY() float rotationY{ 0.0f };
+		ZNPROPERTY() float rotationZ{ 0.0f };
+		ZNPROPERTY() float rotationW{ 1.0f };
 	};
 
 	/**
@@ -206,9 +206,9 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct AnimClipMarker final
 	{
-		ZNPROPERTY(Field = 1) uint64_t markerHash{ 0 }; // マーカー名の FNV-1a 64
-		ZNPROPERTY(Field = 2) float time{ 0.0f };       // クリップ秒
-		ZNPROPERTY(Field = 3) uint32_t _reserved{ 0 };  // 8B 整列(パディング決定性)
+		ZNPROPERTY() uint64_t markerHash{ 0 }; // マーカー名の FNV-1a 64
+		ZNPROPERTY() float time{ 0.0f };       // クリップ秒
+		ZNPROPERTY() uint32_t _reserved{ 0 };  // 8B 整列(パディング決定性)
 	};
 
 	/**
@@ -221,25 +221,25 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct AnimClipProduct final
 	{
-		ZNPROPERTY(Field = 1) uint32_t jointCount{ 0 };  // トラック数
-		ZNPROPERTY(Field = 2) uint32_t frameCount{ 0 };  // >= 1
-		ZNPROPERTY(Field = 3) float frameRate{ 30.0f };
-		ZNPROPERTY(Field = 4) float duration{ 0.0f };    // (frameCount-1)/frameRate
+		ZNPROPERTY() uint32_t jointCount{ 0 };  // トラック数
+		ZNPROPERTY() uint32_t frameCount{ 0 };  // >= 1
+		ZNPROPERTY() float frameRate{ 30.0f };
+		ZNPROPERTY() float duration{ 0.0f };    // (frameCount-1)/frameRate
 
-		ZNPROPERTY(Field = 5) ProductSpan<uint64_t> jointPathHashes{};
+		ZNPROPERTY() ProductSpan<uint64_t> jointPathHashes{};
 
 		/** ルートモーション(frameCount 個。空 = ルートモーション無しクリップ)。 */
-		ZNPROPERTY(Field = 6) ProductSpan<AnimRootMotionKey> rootMotion{};
+		ZNPROPERTY() ProductSpan<AnimRootMotionKey> rootMotion{};
 
-		ZNPROPERTY(Field = 7) float averageLinearVelocity{ 0.0f }; // m/s(rootMotion の事前計算)
+		ZNPROPERTY() float averageLinearVelocity{ 0.0f }; // m/s(rootMotion の事前計算)
 
 		//--- bulk チャンク参照(frame-major)---
-		ZNPROPERTY(Field = 8)  uint32_t rotationChunk{ 0 };    // float4(quat)× frame × joint
-		ZNPROPERTY(Field = 9)  uint32_t translationChunk{ 0 }; // float3 × frame × joint
-		ZNPROPERTY(Field = 10) uint32_t scaleChunk{ 0 };       // float(uniform)× frame × joint
+		ZNPROPERTY()  uint32_t rotationChunk{ 0 };    // float4(quat)× frame × joint
+		ZNPROPERTY()  uint32_t translationChunk{ 0 }; // float3 × frame × joint
+		ZNPROPERTY() uint32_t scaleChunk{ 0 };       // float(uniform)× frame × joint
 
 		/** ClipMarker(time 昇順。空 = マーカー無し。旧 blob は field 欠落=空で読める)。 */
-		ZNPROPERTY(Field = 11) ProductSpan<AnimClipMarker> markers{};
+		ZNPROPERTY() ProductSpan<AnimClipMarker> markers{};
 	};
 
 	//==================================================================

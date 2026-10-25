@@ -78,3 +78,13 @@ TEST(HeaderToolEditorMetaTest, UnknownModeAndWrongTypeAreRejected)
 	EXPECT_NE(wrongType, 0) << "Vector4f 以外に付けたら生成時エラー";
 	EXPECT_TRUE(ReadGeneratedCpp(temp / "type").empty());
 }
+
+// 明示の番号 Field=N は廃止(#124。フィールドは名前で識別する)。書いたら生成時エラーで止まり、生成物も出ない。
+TEST(HeaderToolEditorMetaTest, ExplicitFieldIdIsRejected)
+{
+	const zen::test::TempDirectory temp{ "ZenHeaderToolEditorMeta" };
+	const intptr_t exitCode{ RunHeaderTool(temp / "fieldid", Module("ZNPROPERTY(Field = 1) float gain{ 1.0f };").c_str()) };
+	ASSERT_NE(exitCode, -1) << "HeaderTool が見つからない: " << HeaderToolPath().string();
+	EXPECT_NE(exitCode, 0) << "Field=N は廃止 = 生成時エラー";
+	EXPECT_TRUE(ReadGeneratedCpp(temp / "fieldid").empty());
+}

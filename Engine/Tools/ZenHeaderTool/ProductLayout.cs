@@ -13,7 +13,6 @@ namespace Zen.Tools.ZenHeaderTool;
 internal sealed class ProductFieldLayout
 {
     public required string Name { get; init; }
-    public required int FieldId { get; init; }
     public required string TypeText { get; init; }
     public required int Offset { get; init; }
     public required int Size { get; init; }
@@ -104,7 +103,6 @@ internal static class ProductLayout
                 fields.Add(new ProductFieldLayout
                 {
                     Name = property.Name,
-                    FieldId = property.FieldId!.Value,
                     TypeText = property.TypeText,
                     Offset = cursor,
                     Size = size,
@@ -212,8 +210,7 @@ internal static class ProductLayout
         var text = new System.Text.StringBuilder(fullName);
         foreach (ProductFieldLayout field in fields)
         {
-            text.Append('|').Append(field.FieldId).Append(':').Append(field.Name)
-                .Append(':').Append(field.TypeText).Append(':').Append(field.Offset);
+            text.Append('|').Append(field.Name).Append(':').Append(field.TypeText).Append(':').Append(field.Offset);
             // ProductSpan<T> は要素レイアウトのハッシュも畳む: root の version だけを照合する View::Open が、
             // ネスト record(例: TerrainNodeRecord)のフィールド追加を検出できるようにする(旧 blob を
             // 新しい要素 stride で読んで黙って壊れない)。要素が product struct でない(固定幅 POD)場合は型名で足りる。

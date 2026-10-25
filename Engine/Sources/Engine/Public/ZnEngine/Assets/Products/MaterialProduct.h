@@ -28,19 +28,19 @@ namespace zen
 	struct MaterialProductParameter final
 	{
 		/** パラメータの永続的な同一性(オーサリング側ノードの ParameterId)。リネーム不変。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid parameterId{};
 
 		/** 表示名(同一性ではない。名前引きの副索引・診断表示用)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
 		/** パラメータブロック内のバイトオフセット。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t offsetInBlock{ 0 };
 
 		/** 成分数(float=1 / float2=2 / float3=3 / float4=4)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t componentCount{ 0 };
 	};
 
@@ -48,19 +48,19 @@ namespace zen
 	struct MaterialProductTexture final
 	{
 		/** パラメータブロック内のバイトオフセット(bindless SRV index を焼き込む u32 欄の位置)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t offsetInBlock{ 0 };
 
 		/** 参照テクスチャの identity(ブリッジ層が SRV へ解決する)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		Guid texture{};
 
 		/** テクスチャパラメータの永続的な同一性。リネーム不変(スカラと同じ規約)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		Guid parameterId{};
 
 		/** 表示名(同一性ではない。名前引きの副索引・診断表示用)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
 		/**
@@ -71,7 +71,7 @@ namespace zen
 		* パラメータブロックの参照欄上位 8bit(24..31。ZnRenderer/MaterialTextureRef.h)へパックされ、
 		* 生成 Slang/SourceHash は不変 = PSO を動かさない。
 		*/
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		uint8_t addressOverride{ 0 };
 
 		/**
@@ -80,7 +80,7 @@ namespace zen
 		* Linear=灰、Normal=平らな法線)。cook がグラフから確定する(Texture Sample ノードの明示指定、Auto なら
 		* Output.Normal へ届くものを Normal)。
 		*/
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint8_t kind{ 0 };
 
 		/**
@@ -89,7 +89,7 @@ namespace zen
 		* 版(kVersion)が変わるので、旧版の product は版の不一致で読み込みを拒否され再 cook される(互換読みはしない)。
 		* 解決は addressOverride と同じくランタイムの bind 時。
 		*/
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint8_t addressOverrideV{ 0 };
 
 		/**
@@ -97,7 +97,7 @@ namespace zen
 		* 3 = Nearest で mip 0 だけ(glTF の min = NEAREST))。
 		* glTF の NEAREST。値はサンプラ記述へ落ちるだけ = 生成 Slang/SourceHash/PSO は不変。
 		*/
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		uint8_t filterOverride{ 0 };
 
 		/**
@@ -105,7 +105,7 @@ namespace zen
 		* (ResTexture / ResTextureCube)と既定テクスチャ(2D / キューブ)を選ぶ。シェーダは生成コードの関数
 		* (sampleBindless2D* / sampleBindlessCube*)で次元を決め打ちするので、ここと食い違うと誤った型の SRV を読む。
 		*/
-		ZNPROPERTY(Field = 9)
+		ZNPROPERTY()
 		uint8_t dimension{ 0 };
 	};
 
@@ -133,11 +133,11 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MaterialProductCollectionRef final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t offsetInBlock{ 0 };
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		Guid collection{};
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductStringRef parameterName{};
 	};
 
@@ -174,28 +174,28 @@ namespace zen
 	struct MaterialProductRtSource final
 	{
 		/** 0 = 形に合わない(RT はベースカラー = 灰、マスク = 不透明として扱う)/ 1 = 合った。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint8_t status{ 0 };
 		/** テクスチャ表(MaterialProduct::textures)の index。0xFF = テクスチャ項無し(= 1)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint8_t textureIndex{ 0xFF };
 		/** テクスチャの成分(マスク: 0..3 = r/g/b/a。ベースカラーは rgb 固定で 0)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t textureChannel{ 0 };
 		/** サンプルする UV(0 = UV0 / 1 = UV1)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint8_t uvSet{ 0 };
 		/** 動的係数のパラメータ(MaterialProductParameter::parameterId)。空 = 動的係数無し(= 1)。 */
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		Guid factorParameterId{};
 		/** 動的係数として読む先頭成分(パラメータのベクトル内 0..3)。 */
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint8_t factorComponent{ 0 };
 		/** 読む成分数(1 = スカラ。ベースカラーでは rgb へブロードキャスト / 3 = rgb)。0 = 動的係数無し。 */
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint8_t factorComponentCount{ 0 };
 		/** 定数項の積(マスクは x だけ使う)。 */
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		Vector3f constantScale{ 1.0f, 1.0f, 1.0f };
 	};
 
@@ -206,17 +206,17 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MaterialProductValueOverride final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid parameterId{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint8_t componentCount{ 0 };
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float x{ 0.0f };
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		float y{ 0.0f };
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		float z{ 0.0f };
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		float w{ 0.0f };
 	};
 
@@ -227,9 +227,9 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MaterialProductTextureOverride final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid parameterId{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		Guid texture{};
 	};
 
@@ -239,34 +239,34 @@ namespace zen
 	struct MaterialProduct final
 	{
 		/** 生成ソースのハッシュ(PSO 共有キー。同一グラフ構造 = 同一ハッシュ = PSO 共有)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductStringRef sourceHash{};
 
 		/** パラメータブロック(GeneratedMaterialParams と同レイアウト・既定値焼き込み済み)の bulk チャンク。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t paramBlockChunk{ 0 };
 
 		/** 生成 PS DXIL(G-Buffer 直描き)の bulk チャンク。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t pixelShaderChunk{ 0 };
 
 		/** VisBuffer マテリアルリゾルブ用 CS DXIL(VisBufferResolveComputeStage。バケット毎 DispatchIndirect)の bulk チャンク。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t resolveShaderChunk{ 0 };
 
 		/** パラメータブロック内のテクスチャ参照表。 */
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductTexture> textures{};
 
 		/**
 		* パラメータ表(Guid → ブロック内位置)。マテリアルインスタンスの override 解決と、
 		* 名前引き API の name → parameterId 解決に使う。並びはパラメータブロックの宣言順。
 		*/
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductParameter> parameters{};
 
 		/** ブレンドモード(MaterialBlendMode の u8。0=Opaque / 1=Masked)。旧 cooked は再 cook で供給。 */
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint8_t blendMode{ 0 };
 
 		/**
@@ -275,7 +275,7 @@ namespace zen
 		* "OpacityMaskClipValue" 行 = well-known parameterId)。ここは生成 PS を使わない
 		* 経路(シャドウ等)とツール表示のための複製。
 		*/
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		float opacityMaskClipValue{ 0.3333f };
 
 		/**
@@ -283,14 +283,14 @@ namespace zen
 		* の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF(範囲外=無し。
 		* Opaque の bulk 構成は従来どおり 3 本のまま)。
 		*/
-		ZNPROPERTY(Field = 9)
+		ZNPROPERTY()
 		uint32_t shadowShaderChunk{ 0xFFFFFFFFu };
 
 		/**
 		* ポイントライト距離マップ用 PS(MeshMaterialShadowDistancePixelStage = マスク discard +
 		* 正規化距離出力)の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF。
 		*/
-		ZNPROPERTY(Field = 10)
+		ZNPROPERTY()
 		uint32_t shadowDistanceShaderChunk{ 0xFFFFFFFFu };
 
 		/**
@@ -298,7 +298,7 @@ namespace zen
 		* discard + payload 出力)の bulk チャンク。**Masked のときだけ**存在し、Opaque は 0xFFFFFFFF。
 		* エンジン MS(MsVisBufferRasterMasked)と対のメッシュ PSO になる(MaterialShaderCache)。
 		*/
-		ZNPROPERTY(Field = 11)
+		ZNPROPERTY()
 		uint32_t visBufferMaskShaderChunk{ 0xFFFFFFFFu };
 
 		/**
@@ -307,7 +307,7 @@ namespace zen
 		* G-Buffer / シャドウ depth / 距離マップの per-material PSO が共有する(b1 = viewProj 差し替え規約は
 		* 共有 VS と同じ)。存在 = 「このマテリアルは WPO を持つ」の判定にも使う(ResMaterial)。
 		*/
-		ZNPROPERTY(Field = 12)
+		ZNPROPERTY()
 		uint32_t vertexShaderChunk{ 0xFFFFFFFFu };
 
 		/**
@@ -316,7 +316,7 @@ namespace zen
 		* **Translucent/Additive のときだけ**存在し(モード別ロード契約: このモードでは
 		* pixelShaderChunk 側が不在)、Opaque/Masked は 0xFFFFFFFF。
 		*/
-		ZNPROPERTY(Field = 13)
+		ZNPROPERTY()
 		uint32_t forwardShaderChunk{ 0xFFFFFFFFu };
 
 		/**
@@ -325,7 +325,7 @@ namespace zen
 		* bit1 = UsesSubsurface(肌の拡散を分離する描画が要る = Shading Model が Subsurface 系で有効。SubsurfaceScattering.md §8.2)。
 		* シェーディングモデルの列挙値は載せない(画素の印でしか区別しない)。これは「分離バッファが要るか」という描画側の要求だけ。
 		*/
-		ZNPROPERTY(Field = 14)
+		ZNPROPERTY()
 		uint8_t flags{ 0 };
 
 		/**
@@ -333,11 +333,11 @@ namespace zen
 		* VsEffectSprite と組む。EffectSystem.md §3-2)の bulk チャンク。**Translucent/Additive のときだけ**存在し、
 		* それ以外と旧 cooked は 0xFFFFFFFF(= 粒はこのマテリアルで描けない → 組み込みスプライトへ倒す)。
 		*/
-		ZNPROPERTY(Field = 15)
+		ZNPROPERTY()
 		uint32_t particleShaderChunk{ 0xFFFFFFFFu };
 
 		/** パラメータブロック内の Material Parameter Collection 参照表(無し = 空)。 */
-		ZNPROPERTY(Field = 16)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductCollectionRef> collections{};
 
 		/**
@@ -346,7 +346,7 @@ namespace zen
 		* マスクのしきい値(well-known パラメータ "OpacityMaskClipValue" を動的係数とする所在)。後ろ 2 つは Masked 以外 status = 0。
 		* (C# の product writer がルートの値埋め構造体を書けないので span で持つ。)
 		*/
-		ZNPROPERTY(Field = 17)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductRtSource> rtSources{};
 
 		/**
@@ -354,15 +354,15 @@ namespace zen
 		* シェーダの chunk・表・ブロックを持たず(Field 1〜17 は使わない)、ランタイムが根(Hard import)へ結び付けて
 		* 根の表・シェーダを共有し、根の既定ブロックへ下の上書きを適用する。無効 = 通常のマテリアル。
 		*/
-		ZNPROPERTY(Field = 18)
+		ZNPROPERTY()
 		Guid instanceRoot{};
 
 		/** インスタンスの値の上書き(parameterId で根の表を引く)。通常のマテリアルは空。 */
-		ZNPROPERTY(Field = 19)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductValueOverride> valueOverrides{};
 
 		/** インスタンスのテクスチャの上書き(行がある = 上書き。無効 Guid = 明示的な解除)。通常のマテリアルは空。 */
-		ZNPROPERTY(Field = 20)
+		ZNPROPERTY()
 		ProductSpan<MaterialProductTextureOverride> textureOverrides{};
 
 		/**
@@ -370,7 +370,7 @@ namespace zen
 		* 無効 = 未指定(既定のプロファイル = 枠 0)。プロファイルは Hard import。ResMaterial は参照を持つだけで、
 		* 枠番号への解決はシーン側の結線(MaterialBindingCache がブロックのコピーへ書く)が行う。
 		*/
-		ZNPROPERTY(Field = 21)
+		ZNPROPERTY()
 		Guid subsurfaceProfile{};
 
 		/**
@@ -379,7 +379,7 @@ namespace zen
 		* (位置そのものを持つと、既定の 0 が「ブロックの先頭に欄がある」になり、結線が先頭のパラメータを上書きする)。
 		* 欄の既定値は 0(既定のプロファイル)。
 		*/
-		ZNPROPERTY(Field = 22)
+		ZNPROPERTY()
 		uint32_t subsurfaceProfileOffsetPlusOne{ 0 };
 
 		/**
@@ -387,14 +387,14 @@ namespace zen
 		* bulk チャンク。全ブレンドモードで焼くが、コンパイルに失敗したマテリアルと旧 cooked は 0xFFFFFFFF(= 焼かない。RT は
 		* rtSources の解析の値のまま)。インスタンスは根のものを使う。
 		*/
-		ZNPROPERTY(Field = 23)
+		ZNPROPERTY()
 		uint32_t surfaceBakeShaderChunk{ 0xFFFFFFFFu };
 
 		/**
 		* グラフが読む画素の文脈(kMaterialSurfaceRead* の組。C# SurfaceContextReads と同じビット)。焼きではこれらを中立の値で
 		* 評価する = 近似になる(RtSurfaceBake.md §5)。実行時は Time を読むマテリアルだけを定期的に焼き直す。旧 cooked は 0。
 		*/
-		ZNPROPERTY(Field = 24)
+		ZNPROPERTY()
 		uint8_t surfaceContextReads{ 0 };
 	};
 
