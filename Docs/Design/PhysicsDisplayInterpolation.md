@@ -100,7 +100,9 @@ PreRender 位相
 - CVar `physics.DisplayInterpolation`(bool・既定 1)。0 のとき α = 1(最新の歩)。World 単位の `SetDisplayInterpolation(bool)` と AND。
 - 剛体 / キャラクターごとの Off: `RigidBodyComponent::Interpolate()` / `CharacterControllerComponent::Interpolate()`(ZNPROPERTY `_interpolate`。既定 true)を
   `BindEntity` で `BodyBinding::interpolate` / `CharacterBinding::interpolate` に写し、`WriteBackTransforms` でその結線だけ α = 1 にする
-  (値を変えたときの反映は他の値と同じく再結線)。履歴の記録は On / Off に関係なく行う(切り替えた直後も滑る)。
+  **結線時に 1 回だけ読む**(質量・摩擦と同じ): Play 中にプロパティを書き換えても、その Entity が結線し直される(コンポーネントの付け外し・
+  レベルの再読み込み)までは効かない。プロパティの変更は再結線を起こさない(`WorldPhysicsAttachment` は `OnEntityReady` と
+  `OnComponentRemoving` だけを見る)。履歴の記録は On / Off に関係なく行う。
 
 ### 3.2 読み手
 
@@ -215,6 +217,8 @@ PreRender 位相
 - キネマティック剛体(スクリプトが Transform を書くもの)の補間: スクリプトはフレーム dt で動かすので階段にならない。対象外。
 - スクリプトが物理の Entity の Transform を判定に使うと最大 1 歩遅れた値になる(UE / Unity と同じ性質)。判定は `TryGetState`。
 - 時間グループの凍結(`GameTime.md` 段階 4)との組み合わせは、凍結の実装時に「凍結開始で履歴を捨てる」を足す。
+- 剛体ごとの `Interpolate` を Play 中に C# やコンソールから動的に切り替える経路(結線の bool を直接更新する関数)は未実装。
+  用途が出たら `WorldPhysicsAttachment::SetBodyInterpolation(EntityHandle, bool)` の形で足す(結線を作り直さない = 速度は保たれる)。
 - **要確認**: Jolt のアクティブ判定(`IsBodyActive`)が「この歩で動いた」と一致するか(スリープ直前の微小移動はしきい値以下のはず)。
 
 ## 7. レビューの記録
