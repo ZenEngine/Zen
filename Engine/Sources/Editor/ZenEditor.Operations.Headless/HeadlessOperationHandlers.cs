@@ -1,4 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Operations.Hosting;
@@ -21,6 +21,7 @@ namespace ZenEditor.Operations.Headless
             services.AddSingleton<AssetEditCommitter>();
             services.AddSingleton<AssetEditing>(); // OperationHostName は合成ルート(zen.exe / エディタ)が登録する
             services.AddSingleton<LevelEditing>(); // レベルは ISceneService が開いている文書へ当てる(開いていなければ開く)
+            services.AddSingleton<AssetReading>(); // 型を問わない読み(レベルは LevelEditing、他は IAssetManager の共有実体)
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
@@ -46,7 +47,7 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<AssetsCreateRequest, AssetsCreateResponse, AssetsCreateHandler>();
             services.AddOperationHandler<AssetsImportRequest, AssetsImportResponse, AssetsImportHandler>();
             services.AddOperationHandler<LevelImportSceneRequest, LevelImportSceneResponse, LevelImportSceneHandler>(); // glTF Feature Tests のステージ(GltfFeatureTests.md §4)
-            // データ資産の値(ScriptData。GameVerificationLoop.md §8)。
+            // アセットの値(Operations.md §6f.4 段 2: describe / get は全アセット型 + object。set は ScriptData、段 3 で一般化)。
             services.AddOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse, AssetsDescribeHandler>();
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
             services.AddOperationHandler<AssetsSetRequest, AssetsSetResponse, AssetsSetHandler>();
@@ -57,6 +58,7 @@ namespace ZenEditor.Operations.Headless
             // World(レベル)の読み(Operations.md §6f.4 段 2)。[asset] 省略 = 開いている World。
             services.AddOperationHandler<WorldListEntitiesRequest, WorldListEntitiesResponse, WorldListEntitiesHandler>();
             services.AddOperationHandler<WorldFindEntityRequest, WorldFindEntityResponse, WorldFindEntityHandler>();
+            services.AddOperationHandler<EntityDescribeRequest, EntityDescribeResponse, EntityDescribeHandler>();
             services.AddOperationHandler<LevelEntityCreateRequest, LevelStructureResponse, LevelEntityCreateHandler>();
             services.AddOperationHandler<LevelEntityDeleteRequest, LevelStructureResponse, LevelEntityDeleteHandler>();
             services.AddOperationHandler<LevelEntityReparentRequest, LevelStructureResponse, LevelEntityReparentHandler>();

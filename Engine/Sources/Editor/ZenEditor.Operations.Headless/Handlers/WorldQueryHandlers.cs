@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
@@ -94,6 +94,27 @@ namespace ZenEditor.Operations.Headless.Handlers
                 }
             }
             return new WorldFindEntityResponse(view.VirtualPath, total, total > found.Count, view.SwitchedLevel, levels.HostName, found);
+        }
+    }
+
+    /// <summary>
+    /// <c>entity.describe</c>(Docs/Design/Operations.md §6f.4。C# の `Entity.Name` / `Parent` / `Children` / `GetComponent`)。
+    /// 文書の選び方は <see cref="WorldListEntitiesHandler"/> と同じ。<c>object</c> がエンティティ以外なら引数エラー。読むだけ。
+    /// </summary>
+    internal sealed class EntityDescribeHandler(LevelEditing levels, EntityFactory? factory = null)
+        : IOperationHandler<EntityDescribeRequest, EntityDescribeResponse>
+    {
+        public async Task<EntityDescribeResponse> HandleAsync(EntityDescribeRequest request, OperationContext context)
+        {
+            if (string.IsNullOrWhiteSpace(request.Object))
+            {
+                throw new OperationException("object is required (e<id> or a name path such as Root/Lamp).", OperationExitCode.InvalidArguments)
+                    { Hint = "Find entities with world.find-entity; the asset itself is described by assets.describe." };
+            }
+            LevelView view = await levels.ReadAsync(request.Asset, context.Cancellation).ConfigureAwait(true);
+            Entity entity = EntityListing.ResolveStart(view.Document, factory?.Registry, request.Object, "object")
+                ?? throw new OperationException("object must name an entity.", OperationExitCode.InvalidArguments);
+            return new EntityDescribeResponse(view.VirtualPath, EntityListing.Describe(view.Document, entity), view.SwitchedLevel, levels.HostName);
         }
     }
 }

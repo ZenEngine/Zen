@@ -87,6 +87,14 @@ namespace ZenEditor.Tests
             Assert.Equal(("/Game/L", 1), (list.Asset, list.Depth));
             Assert.Equal(0, await root.Parse(["world", "list-entities"]).InvokeAsync());
             Assert.Null(Assert.IsType<WorldListEntitiesRequest>(captured).Asset);
+
+            // entity describe [asset] <object> も同じ規則(1 個 = object、2 個 = asset と object)。
+            Assert.Equal(0, await root.Parse(["entity", "describe", "Root/Lamp"]).InvokeAsync());
+            EntityDescribeRequest describe = Assert.IsType<EntityDescribeRequest>(captured);
+            Assert.Equal((null, "Root/Lamp"), (describe.Asset, describe.Object));
+            Assert.Equal(0, await root.Parse(["entity", "describe", "/Game/L", "e2"]).InvokeAsync());
+            describe = Assert.IsType<EntityDescribeRequest>(captured);
+            Assert.Equal(("/Game/L", "e2"), (describe.Asset, describe.Object));
         }
 
         private sealed class FakeBinding(string name, IReadOnlyList<OperationParameter> parameters) : IOperationBinding

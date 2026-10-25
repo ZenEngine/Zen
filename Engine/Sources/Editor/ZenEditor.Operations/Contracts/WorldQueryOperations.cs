@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 
 namespace ZenEditor.Operations.Contracts
@@ -116,6 +116,51 @@ namespace ZenEditor.Operations.Contracts
                     lines.Add($"  {e.Object,-8} {e.Path}  [{string.Join(", ", e.Components)}]");
                 }
                 return string.Join(System.Environment.NewLine, lines);
+            }
+        }
+    }
+
+    /// <summary>エンティティ・コンポーネントへの参照(<see cref="Object"/> = 正規形。そのまま他の op の `object` に使える)。</summary>
+    public sealed record EntityRef(string Object, long Id, string Name);
+
+    public sealed record ComponentRef(string Object, long Id, string Type);
+
+    /// <summary>
+    /// エンティティの説明(C# の `Entity.Name` / `Parent` / `Children` / `GetComponent`)。<see cref="Parent"/> = 0 はルート、
+    /// <see cref="Derived"/> = 何かが生成した個体(配置された Prefab の中身)。
+    /// </summary>
+    public sealed record EntityDescription(
+        string Object, long Id, string Name, string Path, long Parent, bool Derived, IReadOnlyList<EntityRef> Children, IReadOnlyList<ComponentRef> Components);
+
+    /// <summary>
+    /// <c>zen entity describe [asset] &lt;object&gt;</c> — エンティティの名前・親・子・コンポーネント(Docs/Design/Operations.md §6f.4)。
+    /// <c>assets.describe</c> の対象がエンティティのときと同じ中身。`[asset]` 省略 = 開いている World。
+    /// </summary>
+    [Operation("entity.describe", Description = "Describe one entity of a World: name, name path, parent, children and components (type and id). object: e<id> or a name path (Root/Lamp). [asset] omitted = the World open in the editor core. The same as assets.describe pointed at an entity",
+        Target = OperationTarget.Headless, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
+    public sealed record EntityDescribeRequest : IOperationRequest<EntityDescribeResponse>
+    {
+        [Argument(Description = "Virtual path of the level. Omit for the open World", Optional = true)]
+        public string? Asset { get; init; }
+
+        [Argument(Description = "The entity: e<id> or a name path from the roots (Root/Lamp)")]
+        public string Object { get; init; } = string.Empty;
+    }
+
+    public sealed record EntityDescribeResponse(string Asset, EntityDescription Entity, bool SwitchedLevel, string Host) : IHasSummary
+    {
+        public string Summary
+        {
+            get
+            {
+                EntityDescription e = Entity;
+                var lines = new List<string>
+                {
+                    $"{Asset}: {e.Name} {e.Object}  path {e.Path}  parent {(e.Parent == 0 ? "-" : "e" + e.Parent)}{(e.Derived ? " (derived)" : string.Empty)}{(SwitchedLevel ? " [opened]" : string.Empty)} [{Host}]",
+                    $"  children: {(e.Children.Count == 0 ? "-" : string.Join(", ", e.Children.Select(c => $"{c.Name} {c.Object}")))}",
+                    $"  components: {(e.Components.Count == 0 ? "-" : string.Join(", ", e.Components.Select(c => $"{c.Type} {c.Object}")))}",
+                };
+                return string.Join("\n", lines);
             }
         }
     }

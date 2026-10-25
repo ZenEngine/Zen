@@ -1,9 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using ZenEditor.Core.Assets;
+using ZenEditor.Operations.Contracts;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
 
@@ -137,6 +138,13 @@ namespace ZenEditor.Operations.Headless
             AssetFieldTarget => "a field of the asset",
             _ => "not an entity",
         };
+
+        /// <summary>エンティティの説明(<c>entity.describe</c> / <c>assets.describe</c> のエンティティ): 名前・経路・親・子・コンポーネント。</summary>
+        public static EntityDescription Describe(EntityDocument document, Entity entity) =>
+            new($"e{entity.Id.Value}", (long)entity.Id.Value, entity.Name, PathOf(document, entity), (long)document.Index.ParentOf(entity.Id).Value,
+                entity.DerivedFrom != null,
+                entity.Children.Select(c => new EntityRef($"e{c.Id.Value}", (long)c.Id.Value, c.Name)).ToArray(),
+                entity.Components.Select(c => new ComponentRef($"e{entity.Id.Value}/c{c.Id.Value}", (long)c.Id.Value, c.Type.Name)).ToArray());
 
         /// <summary>コンポーネントの値を JSON に(<c>--components</c>)。書き出せない値は null。</summary>
         public static JsonNode? ToNode(ComponentInstance component)
