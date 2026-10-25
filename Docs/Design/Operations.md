@@ -299,7 +299,7 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 
 群は**作業の種類**で分ける(ユーザー決定 2026-10-25): **値の編集**(詳細パネルの項目を書き換える。ScriptData もテクスチャもレベルのコンポーネントも同じ操作)は
 `assets.*`、**World の木の構造編集**(エンティティを作る・消す・親を付け替える、コンポーネントを足す/外す、Prefab を置く。Undo の単位・選択との連動・
-配置された Prefab の派生個体・requires の解決など、値の編集に無い規則が全部ここにある)は `world.*`。Prefab を作るのも同じ規則の中(空 = `assets.create Prefab`、部分木から = `world.entity.to-prefab`)。
+配置された Prefab の派生個体・requires の解決など、値の編集に無い規則が全部ここにある)は `world.*` / `entity.*`(C# API と同じ語彙。§6f.4)。Prefab を作るのも同じ規則の中(空 = `assets.create Prefab`、部分木から = `entity.to-prefab`)。
 `world` = エディタで開いている World(`EditorWorld`。文書はその authoring で、SceneSync がそこへ流す)か、`<asset>` で指したレベル / Prefab の文書
 (Prefab は World の断片のテンプレート)。実行中のゲームの世界は今までどおり `game.*`(GameVerificationLoop.md)で、`world.*` は触らない。
 既存の `scene.dump` / `scene.snapshot` / `scene.diff` / `scene.summary`(開いている World の読み取り)も `world.*` に寄せる(段 5 で別名に)。
