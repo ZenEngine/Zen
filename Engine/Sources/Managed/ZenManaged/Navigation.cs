@@ -128,7 +128,7 @@ public static class Navigation
 
 /// <summary>
 /// 経路をたどる(Docs/Design/Navigation.md N3)。今の位置から次の角へ向かう水平の向きを返し、角に着いたら次へ進む。
-/// 移動そのものはしない(キャラクターなら <c>Character.SetMoveVelocity(direction * speed)</c> に渡す)。純 C#・副作用なし。
+/// 移動そのものはしない(キャラクターなら <c>CharacterControllerComponent.SetMoveVelocity(direction * speed)</c> に渡す)。純 C#・副作用なし。
 /// </summary>
 public sealed class NavPathFollower
 {

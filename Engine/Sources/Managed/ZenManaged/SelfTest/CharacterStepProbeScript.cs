@@ -16,9 +16,8 @@ public sealed class CharacterStepProbeScript : Component
     internal void Step(in TickContext context)
     {
         ++_steps;
-        Entity player = World.Find("char-player");
         Vector3 velocity = _steps <= 20 ? new Vector3(_steps, 0.0f, 0.0f) : new Vector3(0.0f, 3.0f, 0.0f);
-        _ = Character.SetVelocity(player, velocity);
+        World.Find("char-player").GetComponent<CharacterControllerComponent>()!.SetVelocity(velocity);
         if (Entity.GetLocalTransform(out _, out Quaternion rotation, out Vector3 scale))
         {
             Entity.SetLocalTransform(new Vector3(_steps, 0.0f, 0.0f), rotation, scale);

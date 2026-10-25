@@ -355,7 +355,7 @@ namespace zen
 	}
 
 	/**
-	* 標準の歩行(C# の Character.StepStandardWalking と同じ式)をテストの中で固定ステップの前に回す。
+	* 標準の歩行(C# の CharacterWalking.Step と同じ式)をテストの中で固定ステップの前に回す。
 	* エンジンは移動のロジックを持たない(CharacterPhysics.md §2)ので、C# の無いテストはこれで駆動する。
 	*/
 	struct TestWalker final
