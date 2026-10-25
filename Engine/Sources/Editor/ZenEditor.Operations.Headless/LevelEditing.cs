@@ -97,17 +97,35 @@ namespace ZenEditor.Operations.Headless
             {
                 return (open, false);
             }
-            if (scenes.ActiveDocument is { } other && other.Session.IsDirty)
+            ThrowIfCurrentCannotBeReplaced(levelPath); // 読み込む前(無駄な読み込みを避ける)
+            EntityDocument? prepared = await scenes.PrepareSceneAsync(id, cancellation).ConfigureAwait(true);
+            if (prepared == null)
+            {
+                throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
+            }
+            ThrowIfCurrentCannotBeReplaced(levelPath); // 読み込みを待つ間に GUI が今のレベルを編集・操作しうる。差し替えの直前にもう一度(ここから Activate まで await 無し)
+            scenes.ActivateScene(prepared, id);
+            return (prepared, true);
+        }
+
+        /// <summary>今開いているレベルを置き換えてよいか。未保存の変更(捨てられる)・操作の途中(履歴のスコープが開いていて Clear できない)なら拒否。</summary>
+        private void ThrowIfCurrentCannotBeReplaced(string levelPath)
+        {
+            if (scenes.ActiveDocument is not { } current)
+            {
+                return;
+            }
+            if (current.Session.IsDirty)
             {
                 // 開いているレベルを置き換えると、その未保存の変更が捨てられる(GUI は保存を聞くが、op は聞けない)。
                 throw new OperationException($"the open level has unsaved changes, so {levelPath} cannot be opened in its place")
                     { Hint = "Save the open level (`assets save` / File > Save Level) or discard its changes in the editor, then retry." };
             }
-            if (!await scenes.OpenSceneAsync(id, cancellation).ConfigureAwait(true) || scenes.ActiveDocument is not { } document)
+            if (current.Undo.IsComposing)
             {
-                throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
+                throw new OperationException($"the open level is in the middle of an editor operation (a drag or an open edit), so {levelPath} cannot be opened in its place")
+                    { Hint = "Finish the operation in the editor (release the mouse button) and retry." };
             }
-            return (document, true);
         }
 
         internal void Apply(EntityDocument document, IReadOnlyList<ISceneChange> changes, string label) =>

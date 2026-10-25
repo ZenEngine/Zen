@@ -293,6 +293,45 @@ namespace ZenEditor.Tests
             Assert.Equal(otherId, stack.Scene.ActiveSceneId);
         });
 
+        /// <summary>読み込みを待つ間に GUI が今のレベルを編集した、を再現する ISceneService(Prepare の中で今の文書を dirty にする)。</summary>
+        private sealed class DirtyWhileLoadingScenes(EntityDocument current, AssetId currentId, IUndoRedo undo) : ISceneService
+        {
+            public int Activations;
+            public LevelAsset? ActiveScene => (LevelAsset)current.Asset;
+            public EntityDocument? ActiveDocument => current;
+            public AssetId ActiveSceneId => currentId;
+            public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
+            {
+                current.Session.MarkDirty(); // 読み込みを待つ間の GUI の編集
+                return Task.FromResult<EntityDocument?>(new EntityDocument(new LevelAsset { Name = "B" }, undo));
+            }
+            public void ActivateScene(EntityDocument document, AssetId scene) => Activations++;
+            public event Action? ActiveSceneChanged { add { } remove { } }
+            public event Action? SceneContentChanged { add { } remove { } }
+            public event Action<SceneChangeBatch>? Edited { add { } remove { } }
+            public void NewEmptyScene(string name) { }
+            public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName) => Task.FromResult<string?>(null);
+            public void NotifyContentChanged() { }
+        }
+
+        // 最初の検査を通ったあと、読み込みを待つ間に今のレベルが dirty になっても、差し替えの直前の再検査で拒否する(未保存の変更を捨てない)。
+        [Fact]
+        public Task DirtyDuringLoad_RefusesTheSwitch_BeforeActivating() => OnUi(async () =>
+        {
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            var current = new EntityDocument(BuildLevel(lightCount: 1), stack.Undo);
+            var scenes = new DirtyWhileLoadingScenes(current, AssetId.New(), stack.Undo);
+            var sessions = new AssetSessionRegistry();
+            var editing = new LevelEditing(scenes, stack.Assets, _mount, new AssetEditGuard(stack.Assets, sessions, new AssetEditLocks()),
+                new SelectionService(stack.Undo), new OperationHostName(OperationHosts.Editor));
+
+            OperationException refused = await Assert.ThrowsAsync<OperationException>(() => editing.OpenAsync(LevelPath));
+            Assert.Contains("unsaved changes", refused.Message);
+            Assert.Equal(0, scenes.Activations); // 差し替えていない
+        });
+
         // ===== PropertyValuePatch =====
 
         private (StructValue Values, PropertyValuePatch.Result Result) Patch(string json)

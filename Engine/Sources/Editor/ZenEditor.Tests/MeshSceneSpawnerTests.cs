@@ -140,6 +140,8 @@ namespace ZenEditor.Tests
             public AssetId ActiveSceneId => default;
             public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
                 => Task.FromResult(false);
+            public System.Threading.Tasks.Task<ZenEditor.Core.Assets.EntityDocument?> PrepareSceneAsync(AssetId scene, System.Threading.CancellationToken cancellationToken = default) => throw new System.NotSupportedException();
+            public void ActivateScene(ZenEditor.Core.Assets.EntityDocument document, AssetId scene) => throw new System.NotSupportedException();
             public event Action? ActiveSceneChanged { add { } remove { } }
             public event Action? SceneContentChanged { add { } remove { } }
             public event Action<SceneChangeBatch>? Edited { add { } remove { } }

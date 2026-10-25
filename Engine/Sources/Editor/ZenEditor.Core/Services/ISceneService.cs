@@ -18,8 +18,20 @@ namespace ZenEditor.Core.Services
         /// <summary>アクティブシーンの型付き id。未オープンなら default(IsValid==false)。</summary>
         AssetId ActiveSceneId { get; }
 
-        /// <summary>シーン(LevelAsset)を id で読み込んでアクティブにする。成功で true。</summary>
+        /// <summary>シーン(LevelAsset)を id で読み込んでアクティブにする。成功で true。= <see cref="PrepareSceneAsync"/> → <see cref="ActivateScene"/>。</summary>
         Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// シーンを読み込んで文書を組む(まだアクティブにしない)。id 未解決 / 型不一致なら null。
+        /// 読み込みを待つ間に今の文書が変わりうるので、差し替えの直前に検査したい呼び手(外からの操作)は、これと <see cref="ActivateScene"/> に分けて呼ぶ。
+        /// </summary>
+        Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// <see cref="PrepareSceneAsync"/> で組んだ文書をアクティブにする(同期。今の文書の履歴・購読・セッションを外し、この文書を登録する)。
+        /// 今の文書に未保存の変更がある・操作の途中かの検査は呼び手の責任(GUI は保存を聞く。外からの操作は拒否する)。
+        /// </summary>
+        void ActivateScene(EntityDocument document, AssetId scene);
 
         /// <summary>アクティブシーンが切り替わったとき。</summary>
         event Action? ActiveSceneChanged;
@@ -129,12 +141,25 @@ namespace ZenEditor.Core.Services
             using System.Diagnostics.Activity? open =
                 Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelOpen);
             open?.SetTag("level", scene.ToString());
+            EntityDocument? document = await PrepareSceneAsync(scene, cancellationToken);
+            if (document == null)
+            {
+                return false;
+            }
+            ActivateScene(document, scene);
+            return true;
+        }
+
+        public void ActivateScene(EntityDocument document, AssetId scene) => SetDocument(document, scene);
+
+        public async Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
+        {
             // Level は重い。id 解決 + 読み込み + デシリアライズは IAssetManager の非同期 API(背景スレッド)へ。
             // await は既定で現在の文脈(UI)を捕捉して再開するので、状態更新とイベントは UI スレッドで行われる。
             AssetHandle<LevelAsset> handle = await _assets.LoadAssetAsync<LevelAsset>(scene, cancellationToken);
             if (!_assets.TryGet(handle, out LevelAsset world))
             {
-                return false; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
+                return null; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
             }
 
             // 永続 DTO → 実体モデル(Entity/ComponentInstance)の再構築 + 保存用スキーマの bind。
@@ -148,13 +173,10 @@ namespace ZenEditor.Core.Services
             }
 
             // world は LoadAssetAsync→Register で自身の id を持つ。EntityDocument へ id を渡す必要はない。
-            EntityDocument document;
             using (Diagnostics.EditorTelemetry.Level.StartActivity(Diagnostics.EditorTelemetry.Spans.LevelBuildDocument))
             {
-                document = new EntityDocument(world, _undo, _extensions);
+                return new EntityDocument(world, _undo, _extensions);
             }
-            SetDocument(document, scene);
-            return true;
         }
 
         // 開いている document を差し替え、編集の Changed を SceneContentChanged へ橋渡しする(Outliner 再取得の起点)。
