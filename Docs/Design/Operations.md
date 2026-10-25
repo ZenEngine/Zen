@@ -288,7 +288,7 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
 (2) ランタイムのリンク先は 1 つ = エディタと zen.exe が同じランタイムを同時には持てない(エディタ起動中はエディタ経由のまま)、
 (3) 振り分けに「ランタイムの状態 → エディタが無く、自分がランタイムを持っていれば自分」の規則を足す(今は Target = Editor で常にエディタ)。
 
-## 6f. アセットの中身を型を問わず読み書きする操作(値の編集 `assets.*` / 木の構造編集 `world.entity.*`・`entity.component.*` / `prefab.create`)(設計・2026-10-25、#89)
+## 6f. アセットの中身を型を問わず読み書きする操作(値の編集 `assets.*` / 木の構造編集 `world.entity.*`・`entity.component.*`)(設計・2026-10-25、#89)
 
 ### 6f.1 なぜ
 今の書き込みは「アセットの型 × 作業」ごとにハンドラがある(`level.set` / `level.entity.*` / `level.component.*` はレベル限定、
@@ -299,7 +299,7 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 
 群は**作業の種類**で分ける(ユーザー決定 2026-10-25): **値の編集**(詳細パネルの項目を書き換える。ScriptData もテクスチャもレベルのコンポーネントも同じ操作)は
 `assets.*`、**World の木の構造編集**(エンティティを作る・消す・親を付け替える、コンポーネントを足す/外す、Prefab を置く。Undo の単位・選択との連動・
-配置された Prefab の派生個体・requires の解決など、値の編集に無い規則が全部ここにある)は `world.*`、Prefab を作る処理は `prefab.create`。
+配置された Prefab の派生個体・requires の解決など、値の編集に無い規則が全部ここにある)は `world.*`。Prefab を作るのも同じ規則の中(空 = `assets.create Prefab`、部分木から = `world.entity.to-prefab`)。
 `world` = エディタで開いている World(`EditorWorld`。文書はその authoring で、SceneSync がそこへ流す)か、`<asset>` で指したレベル / Prefab の文書
 (Prefab は World の断片のテンプレート)。実行中のゲームの世界は今までどおり `game.*`(GameVerificationLoop.md)で、`world.*` は触らない。
 既存の `scene.dump` / `scene.snapshot` / `scene.diff` / `scene.summary`(開いている World の読み取り)も同じ群に寄せる(段 5 で `world.*` の別名に)。
@@ -412,7 +412,7 @@ Zen も同じ形にする:
 | 3 | `world.entity.create [asset] [--name] [--parent <object>] [--index] [--components A B]` / `world.entity.delete [asset] <object>` / `world.entity.reparent [asset] <object> [--parent] [--index]` | レベル / Prefab / 開いている World。組み立てと検証は GUI と共通の `EntityEdits`(SceneEditModel.md §5) | `level.entity.*` |
 | 3 | `world.entity.duplicate [asset] <object> [--name] [--parent <object>]` | 部分木を複製(配置された Prefab のルートなら配置ごと)。GUI の複製と同じ組み立て。Unity の `duplicate` / UE の複製に相当 | なし |
 | 3 | `entity.component.add [asset] <object> <型名>` / `entity.component.remove [asset] <object>` | 同上 | `level.component.*` |
-| 3 | `prefab.create <path> [--from <asset> <object>] [--name]` | 空の Prefab(ルート 1 個)か、レベルのエンティティ(部分木)から作る(GUI の「Prefab にする」と同じ変換 `PrefabConversion`) | なし(作れなかった原因) |
+| 3 | `world.entity.to-prefab [asset] <object> <path>` | 部分木を Prefab アセットに書き出し、元の場所をその配置に置き換える(GUI の「エンティティをコンテンツブラウザへドラッグ」= `PrefabConversion` と同じ)。空の Prefab は既存の `assets.create Prefab <Folder>` で作る(新しい op は要らない) | なし(作れなかった原因) |
 | 3 | `world.prefab.place [asset] <prefab> [--parent <object>] [--position …]` | World に Prefab を置く(配置 = 参照 + 疎な上書き。`PlaceInLevelCommand` と同じ) | なし |
 | 3 | `assets.save <asset>` / `assets.save --all` | dirty なアセットを保存(エディタ = セッションの保存と同じ経路。`--all` は未保存の全部)。保存した一覧と、保存できなかったもの(ロック・読み取り専用)を返す。**保存のように状態に意味のある操作は一級の op にする**(GUI のメニューを名前で叩く `command.invoke File.SaveLevel` は Unity の `execute_menu_item` と同じ逃げ道で、退役させる) | `command.invoke File.SaveLevel` / `File.SaveAll` |
 | 3 | `world.open <asset>`(Target = Editor)/ `world.new <path>` | エディタでレベル / Prefab のタブを開く(開いている World を切り替える)/ 新しいレベルを作って開く | なし(`editor.eval` 頼み)/ `assets.create Level` + 手で開く |
@@ -422,7 +422,7 @@ Zen も同じ形にする:
 
 - 書く op はすべて `--no-save` / `--dry-run` を持つ(今の構造編集 5 op と同じ)。`--dry-run` は検証と差分の計算までで何も書かない。
 
-- 名前の規則は §1 のまま(`group.name`)で、3 段の名前は **`<容れ物>.<要素>.<動詞>`**(ユーザー決定 2026-10-25): エンティティの容れ物は World なので `world.entity.create`、コンポーネントの容れ物はエンティティなので `entity.component.add`、Prefab の個体を World に置くのは `world.prefab.place`。群は `assets`(既存)/ `world` / `entity` / `prefab`(新設)。`[OperationGroup]` の説明を付ける(AgentOperations.md §9)。
+- 名前の規則は §1 のまま(`group.name`)で、3 段の名前は **`<容れ物>.<要素>.<動詞>`**(ユーザー決定 2026-10-25): エンティティの容れ物は World なので `world.entity.create`、コンポーネントの容れ物はエンティティなので `entity.component.add`、Prefab の個体を World に置くのは `world.prefab.place`。群は `assets`(既存)/ `world` / `entity`(新設)。Prefab 専用の群は作らない(空の Prefab は `assets.create`、部分木からは `world.entity.to-prefab`)。`[OperationGroup]` の説明を付ける(AgentOperations.md §9)。
 - `world.*` の `[asset]`: 省くとエディタで開いている World(`ISceneService.ActiveDocument`。エディタ無しなら「開いている World が無い」で失敗 + hint)。指せば
   そのレベル / Prefab の文書(タブで開いていればその文書。§6f.3)。`assets.*` の `<asset>` は省けない。
 - `Target = Headless`・`WritesAssets = true`(書く op)= エディタが生きていればエディタへ委譲(§3.1)。読む op は `ReadOnly = true`。
@@ -447,7 +447,7 @@ Zen も同じ形にする:
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
 - [ ] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.entity.list`
-- [ ] 段 3 `assets.set`(全アセット型)・`world.entity.*`・`entity.component.*`・`world.entity.duplicate`・`world.prefab.place`・`world.open` / `world.new`・`assets.save`・`scripts.build`・`prefab.create`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
+- [ ] 段 3 `assets.set`(全アセット型)・`world.entity.*`・`entity.component.*`・`world.entity.duplicate`・`world.prefab.place`・`world.entity.to-prefab`・`world.open` / `world.new`・`assets.save`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md
 
