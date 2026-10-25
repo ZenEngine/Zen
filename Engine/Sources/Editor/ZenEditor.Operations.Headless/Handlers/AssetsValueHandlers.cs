@@ -1,6 +1,5 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -12,33 +11,10 @@ using ZenEditor.ScriptData;
 
 namespace ZenEditor.Operations.Headless.Handlers
 {
-    /// <summary>assets.describe / get / set の headless 実装(ファイル直読み・直書き。エディタが生きていれば set はエディタへ委譲される)。</summary>
+    /// <summary>assets.set の共通部(ScriptData 限定。段 3 で全アセット型へ)。読みは <see cref="AssetReading"/> / <see cref="AssetObjects"/>。</summary>
     internal static class AssetsValueFiles
     {
-        public static (ScriptDataAsset Asset, string RealPath, AssetFileHeader Header) Read(IContentMount mount, AssetSerializer serializer, string assetPath)
-        {
-            if (!mount.TryResolve(assetPath, out string real) || string.IsNullOrEmpty(real) || !File.Exists(real)
-                || !AssetFile.TryReadHeader(real, out AssetFileHeader header))
-            {
-                throw new OperationException($"asset not found: {assetPath}", OperationExitCode.InvalidArguments)
-                    { Hint = "Use assets.find to look up the virtual path." };
-            }
-            if (serializer.Read(real) is not ScriptDataAsset asset)
-            {
-                throw new OperationException($"not a ScriptData asset: {assetPath} (only ScriptData values can be described/edited in stage 1)", OperationExitCode.InvalidArguments);
-            }
-            return (asset, real, header);
-        }
-
-        public static TypeRegistry RequireRegistry(TypeRegistry? registry)
-        {
-            if (registry == null)
-            {
-                throw new OperationException("the script schema is not available (reflection schema file missing)")
-                    { Hint = SchemaHint.Missing };
-            }
-            return registry;
-        }
+        public static TypeRegistry RequireRegistry(TypeRegistry? registry) => AssetObjects.RequireSchema(registry);
 
         public static ZnClass RequireClass(TypeRegistry registry, ScriptDataAsset asset, string path)
         {
@@ -73,36 +49,49 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class AssetsDescribeHandler(IContentMount mount, AssetSerializer serializer, TypeRegistry? registry = null)
+    /// <summary>
+    /// assets.describe: アセット本体または <c>object</c> の項目(型・制約・既定値・今の値)。どのアセットも <see cref="AssetReading"/> で開き
+    /// (レベルは開いている文書・他は共有実体)、<see cref="AssetObjects"/> が型ごとの「読める面」を出す。読むだけ。
+    /// </summary>
+    internal sealed class AssetsDescribeHandler(AssetReading reading, TypeRegistry? registry = null)
         : IOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse>
     {
-        public Task<AssetsDescribeResponse> HandleAsync(AssetsDescribeRequest request, OperationContext context)
+        public async Task<AssetsDescribeResponse> HandleAsync(AssetsDescribeRequest request, OperationContext context)
         {
-            (ScriptDataAsset asset, _, _) = AssetsValueFiles.Read(mount, serializer, request.Path);
-            TypeRegistry reg = AssetsValueFiles.RequireRegistry(registry);
-            ZnClass cls = AssetsValueFiles.RequireClass(reg, asset, request.Path);
-            var fields = ScriptDataValueOperations.Describe(reg, cls, asset.Values)
-                .Select(f => new AssetFieldDto(f.Name, f.Type, f.Default, f.Value, f.Min, f.Max, f.Units, f.Choices, f.AssetType, f.ReadOnly))
-                .ToList();
-            return Task.FromResult(new AssetsDescribeResponse(request.Path, "Zen.ScriptData", cls.Name, fields));
+            AssetView view = await reading.ReadAsync(request.Path, context.Cancellation).ConfigureAwait(true);
+            ReadableObject target = AssetObjects.Resolve(view, registry, request.Object);
+            IReadOnlyList<AssetFieldDto> fields = target.Field != null
+                ? [Dto(PropertyDescriptions.Describe(target.Registry!, target.Field.Leaf, target.Field.Type, target.Field.Value, target.FieldDefault))]
+                : target.Registry != null
+                    ? PropertyDescriptions.Describe(target.Registry, target.Fields, target.Current, target.Defaults).Select(Dto).ToList()
+                    : [];
+            EntityDescription? entity = target.Kind == ReadableObject.KindEntity && target.Entity != null && view.Document != null
+                ? EntityListing.Describe(view.Document, target.Entity)
+                : null;
+            return new AssetsDescribeResponse(view.VirtualPath, view.TypeName, target.Class, target.Target.Canonical, target.Kind, fields, entity, view.SwitchedLevel);
         }
+
+        private static AssetFieldDto Dto(PropertyDescriptions.FieldInfo f) =>
+            new(f.Name, f.Type, f.Default, f.Value, f.Min, f.Max, f.Units, f.Choices, f.AssetType, f.ReadOnly);
     }
 
-    internal sealed class AssetsGetHandler(IContentMount mount, AssetSerializer serializer, TypeRegistry? registry = null)
+    /// <summary>assets.get: 今の値(JSON)。本体・コンポーネントは全項目のオブジェクト、フィールドはその値。エンティティは値を持たない(引数エラー)。読むだけ。</summary>
+    internal sealed class AssetsGetHandler(AssetReading reading, TypeRegistry? registry = null)
         : IOperationHandler<AssetsGetRequest, AssetsGetResponse>
     {
-        public Task<AssetsGetResponse> HandleAsync(AssetsGetRequest request, OperationContext context)
+        public async Task<AssetsGetResponse> HandleAsync(AssetsGetRequest request, OperationContext context)
         {
-            (ScriptDataAsset asset, _, _) = AssetsValueFiles.Read(mount, serializer, request.Path);
-            TypeRegistry reg = AssetsValueFiles.RequireRegistry(registry);
-            ZnClass cls = AssetsValueFiles.RequireClass(reg, asset, request.Path);
-            JsonNode? value = ScriptDataValueOperations.Get(reg, cls, asset.Values, request.Field, out bool found);
-            if (!found)
+            AssetView view = await reading.ReadAsync(request.Path, context.Cancellation).ConfigureAwait(true);
+            ReadableObject target = AssetObjects.Resolve(view, registry, request.Object);
+            if (target.Kind == ReadableObject.KindEntity)
             {
-                throw new OperationException($"{request.Path}: unknown field '{request.Field}'", OperationExitCode.InvalidArguments)
-                    { Hint = "Run assets.describe to see the field names." };
+                throw new OperationException($"'{request.Object}' is an entity; an entity has no values of its own", OperationExitCode.InvalidArguments)
+                    { Hint = $"Use entity.describe (or assets.describe) for its name, parent, children and components, or point at a component: {target.Target.Canonical}/type/<Type>." };
             }
-            return Task.FromResult(new AssetsGetResponse(request.Path, request.Field, value));
+            JsonNode? value = target.Field != null
+                ? PropertyDescriptions.ToNode(target.Field.Value) ?? PropertyDescriptions.ToNode(target.FieldDefault)
+                : PropertyDescriptions.ToJson(target.Fields, target.Current, target.Defaults);
+            return new AssetsGetResponse(view.VirtualPath, target.Target.Canonical, value);
         }
     }
 

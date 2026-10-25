@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -19,8 +19,22 @@ namespace ZenEditor.Operations.Headless
     /// <summary>アセット本体(<c>object</c> が空)。</summary>
     public sealed record AssetTarget() : ObjectTarget(string.Empty);
 
-    /// <summary>アセット本体のフィールドの経路(<c>fields/…</c>。本体の型ごとの読み手が解決する。<see cref="Segments"/> は <c>fields/</c> より後)。</summary>
+    /// <summary>
+    /// アセット本体のフィールドの経路(<c>fields/…</c>。<see cref="Segments"/> は <c>fields/</c> より後)。本体の型ごとの読み手が
+    /// <see cref="ObjectPath.ResolveFields"/> で宣言と値に解決する(本体のスキーマは型ごとに違うので、ここでは経路のまま)。
+    /// </summary>
     public sealed record AssetFieldTarget(IReadOnlyList<string> Segments) : ObjectTarget("fields/" + string.Join("/", Segments));
+
+    /// <summary>
+    /// フィールドの経路を宣言と値に解決した結果。<see cref="Dotted"/> = <see cref="PropertyValuePatch"/> と同じ `.` 区切り(配列の要素は `name[n]`)、
+    /// <see cref="Leaf"/> = その宣言(配列の要素なら配列のフィールド。範囲・読み取り専用はこれで見る)、<see cref="Type"/> = 指した値の型
+    /// (配列の要素ならその要素の型)、<see cref="Value"/> = 今の値(無ければ null = 既定値のまま)、<see cref="Segments"/> = 正規形のセグメント
+    /// (宣言どおりの名前 + 添字。<see cref="ObjectPath.ValueAt"/> に渡す)。
+    /// </summary>
+    public sealed record FieldPath(string Dotted, Property Leaf, ZnTypeRef Type, PropertyValue? Value, IReadOnlyList<string> Segments)
+    {
+        public string Canonical => string.Join("/", Segments);
+    }
 
     /// <summary>エンティティ。</summary>
     public sealed record EntityTarget(Entity Entity) : ObjectTarget($"e{Entity.Id.Value}");
@@ -28,13 +42,19 @@ namespace ZenEditor.Operations.Headless
     /// <summary>エンティティのコンポーネント。</summary>
     public sealed record ComponentTarget(Entity Entity, ComponentInstance Component) : ObjectTarget($"e{Entity.Id.Value}/c{Component.Id.Value}");
 
-    /// <summary>
-    /// コンポーネントの中のフィールド。<see cref="Path"/> = <see cref="PropertyValuePatch"/> と同じ `.` 区切り(配列の要素は `name[n]`)、
-    /// <see cref="Leaf"/> = その宣言(配列の要素なら配列のフィールド)、<see cref="Type"/> = 指した値の型(配列の要素ならその要素の型)、
-    /// <see cref="Value"/> = 今の値(無ければ null = 既定値のまま)。
-    /// </summary>
-    public sealed record FieldTarget(Entity Entity, ComponentInstance Component, string Path, Property Leaf, ZnTypeRef Type, PropertyValue? Value, string CanonicalFields)
-        : ObjectTarget($"e{Entity.Id.Value}/c{Component.Id.Value}/fields/{CanonicalFields}");
+    /// <summary>コンポーネントの中のフィールド(<see cref="Field"/> に経路・宣言・型・今の値)。</summary>
+    public sealed record FieldTarget(Entity Entity, ComponentInstance Component, FieldPath Field)
+        : ObjectTarget($"e{Entity.Id.Value}/c{Component.Id.Value}/fields/{Field.Canonical}")
+    {
+        /// <summary><see cref="FieldPath.Dotted"/>。</summary>
+        public string Path => Field.Dotted;
+
+        public Property Leaf => Field.Leaf;
+
+        public ZnTypeRef Type => Field.Type;
+
+        public PropertyValue? Value => Field.Value;
+    }
 
     /// <summary>
     /// <c>object</c> の文字列を文書の上で解決する(Operations.md §6f.2)。明示の形(<c>e12/c3/fields/_rotation/_x</c>、<c>names/Root/Turret</c>)と
@@ -51,9 +71,11 @@ namespace ZenEditor.Operations.Headless
         /// <summary>
         /// 解決する。<paramref name="path"/> が空ならアセット本体。<paramref name="assetFields"/> = 本体のフィールド名(省略形で「フィールド名 → ルートの
         /// エンティティ名」の順に試すため。null = 本体にフィールドは無い)。<paramref name="registry"/> はフィールドの経路にだけ要る(null で
-        /// <c>fields/</c> を指すと失敗)。
+        /// <c>fields/</c> を指すと失敗)。<paramref name="document"/> が null = エンティティの木を持たない(持てない)アセット: 本体と
+        /// <c>fields/</c> だけを受け、エンティティを指す形は <paramref name="noEntities"/>(理由。null なら「エンティティが無い」)で引数エラー。
         /// </summary>
-        public static ObjectTarget Resolve(EntityDocument document, TypeRegistry? registry, string? path, IReadOnlyCollection<string>? assetFields = null)
+        public static ObjectTarget Resolve(EntityDocument? document, TypeRegistry? registry, string? path, IReadOnlyCollection<string>? assetFields = null,
+            string? noEntities = null)
         {
             if (string.IsNullOrEmpty(path))
             {
@@ -64,19 +86,19 @@ namespace ZenEditor.Operations.Headless
             {
                 throw Invalid($"'{path}': empty segment (segments are separated by a single '/')", "Use e<n>, e<n>/c<n>, e<n>/type/<Type>, names/<Name>/<Name>, fields/<Field>.");
             }
-            IReadOnlyList<Entity> roots = document.Asset.Entities;
+            IReadOnlyList<Entity> roots = document?.Asset.Entities ?? [];
 
             int i;
             Entity current;
             string first = segments[0];
             if (EntityIdForm.IsMatch(first))
             {
-                current = RequireEntity(document, first);
+                current = document != null ? RequireEntity(document, first) : throw NoEntities(path, noEntities);
                 i = 1;
             }
             else if (first == "names")
             {
-                (current, i) = NamePath(roots, segments, 1, "the level roots");
+                (current, i) = document != null ? NamePath(roots, segments, 1, "the level roots") : throw NoEntities(path, noEntities);
             }
             else if (first == "fields")
             {
@@ -102,6 +124,11 @@ namespace ZenEditor.Operations.Headless
                 if (isField)
                 {
                     return new AssetFieldTarget(segments);
+                }
+                if (document == null)
+                {
+                    // 木の無いアセットでは、フィールド名の形の語はフィールドとして解決させる(無ければ「unknown field (known: …)」= 一番役に立つ失敗)。
+                    return fieldForm.Success ? new AssetFieldTarget(segments) : throw NoEntities(path, noEntities, assetFields);
                 }
                 current = Single(named, first, "root entity", $"root entities: {Names(roots)}", "names/" + first);
                 i = 1;
@@ -183,7 +210,17 @@ namespace ZenEditor.Operations.Headless
             {
                 throw Invalid($"'{next}' cannot follow a component (only fields can)", $"Use e{current.Id.Value}/c{component.Id.Value}/fields/<Field>.");
             }
-            return ResolveField(registry, current, component, segments.Skip(i).ToArray());
+            if (registry == null)
+            {
+                throw new OperationException("The reflection schema is not loaded, so fields cannot be resolved.") { Hint = SchemaHint.Missing };
+            }
+            return new FieldTarget(current, component, ResolveFields(registry, registry.GetAllFields(component.Type), component.Values, segments.Skip(i).ToArray()));
+        }
+
+        private static OperationException NoEntities(string path, string? reason, IReadOnlyCollection<string>? assetFields = null)
+        {
+            string fields = assetFields is { Count: > 0 } ? $" (fields: {string.Join(", ", assetFields)})" : string.Empty;
+            return Invalid($"'{path}': {reason ?? "this asset has no entities"}", $"Use fields/<Field> for a field of the asset itself{fields}.");
         }
 
         private static (Entity Entity, int Next) NamePath(IReadOnlyList<Entity> scope, string[] segments, int start, string scopeLabel)
@@ -209,19 +246,24 @@ namespace ZenEditor.Operations.Headless
             return (current, i);
         }
 
-        private static FieldTarget ResolveField(TypeRegistry? registry, Entity entity, ComponentInstance component, string[] segments)
+        /// <summary>
+        /// フィールドの経路(<c>fields/</c> より後のセグメント)を、宣言の列 <paramref name="fields"/> と値 <paramref name="root"/> の上で解決する。
+        /// 構造体は中へ、配列の要素は <c>name[n]</c>(添字は今の値の範囲で検査)。名前の照合は <see cref="Property.MatchesName"/>(旧名も)。
+        /// 失敗は引数エラー。本体のフィールド(<see cref="AssetFieldTarget"/>)とコンポーネントのフィールドで同じ規則。
+        /// </summary>
+        public static FieldPath ResolveFields(TypeRegistry registry, IReadOnlyList<Property> fields, PropertyValue? root, IReadOnlyList<string> segments)
         {
-            if (registry == null)
+            if (segments.Count == 0)
             {
-                throw new OperationException("The reflection schema is not loaded, so fields cannot be resolved.") { Hint = SchemaHint.Missing };
+                throw Invalid("'fields' needs a field name after it", $"Fields: {string.Join(", ", fields.Select(f => f.Name))}.");
             }
-            IReadOnlyList<Property>? fields = registry.GetAllFields(component.Type);
-            PropertyValue? value = component.Values;
+            IReadOnlyList<Property>? current = fields;
+            PropertyValue? value = root;
             ZnTypeRef? type = null;
             Property? leaf = null;
             var dotted = new List<string>();
             var canonical = new List<string>();
-            for (int i = 0; i < segments.Length; i++)
+            for (int i = 0; i < segments.Count; i++)
             {
                 string segment = segments[i];
                 Match form = FieldSegmentForm.Match(segment);
@@ -231,14 +273,14 @@ namespace ZenEditor.Operations.Headless
                 }
                 string name = form.Groups[1].Value;
                 string at = dotted.Count == 0 ? name : string.Join(".", dotted) + "." + name;
-                if (fields == null)
+                if (current == null)
                 {
                     throw Invalid($"{string.Join(".", dotted)} is not a struct, so '{name}' cannot be inside it", null);
                 }
-                Property? property = fields.FirstOrDefault(f => f.MatchesName(name));
+                Property? property = current.FirstOrDefault(f => f.MatchesName(name));
                 if (property == null)
                 {
-                    throw Invalid($"{at}: unknown field (known: {string.Join(", ", fields.Select(f => f.Name))})", null);
+                    throw Invalid($"{at}: unknown field (known: {string.Join(", ", current.Select(f => f.Name))})", null);
                 }
                 leaf = property;
                 type = property.Type;
@@ -261,15 +303,39 @@ namespace ZenEditor.Operations.Headless
                 }
                 dotted.Add(canonicalSegment);
                 canonical.Add(canonicalSegment);
-                fields = type.Kind == TypeKind.Struct && type.StructId is { } structId && registry.Find(structId) is ZnStruct nested
+                current = type.Kind == TypeKind.Struct && type.StructId is { } structId && registry.Find(structId) is ZnStruct nested
                     ? nested.Fields
                     : null;
-                if (i + 1 < segments.Length && fields == null)
+                if (i + 1 < segments.Count && current == null)
                 {
                     throw Invalid($"{string.Join(".", dotted)} is not a struct, so the path ends there", null);
                 }
             }
-            return new FieldTarget(entity, component, string.Join(".", dotted), leaf!, type!, value, string.Join("/", canonical));
+            return new FieldPath(string.Join(".", dotted), leaf!, type!, value, canonical);
+        }
+
+        /// <summary>
+        /// 正規形のセグメント(<see cref="FieldPath.Segments"/>)で値を辿る(既定値の <see cref="StructValue"/> から同じ場所を引くため)。
+        /// 途中が無い・添字が範囲外なら null(検査は <see cref="ResolveFields"/> が済ませている)。
+        /// </summary>
+        public static PropertyValue? ValueAt(PropertyValue? root, IReadOnlyList<string> segments)
+        {
+            PropertyValue? value = root;
+            foreach (string segment in segments)
+            {
+                Match form = FieldSegmentForm.Match(segment);
+                if (!form.Success)
+                {
+                    return null;
+                }
+                value = (value as StructValue)?.Field(form.Groups[1].Value);
+                if (form.Groups[2].Success)
+                {
+                    int index = int.Parse(form.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+                    value = value is ArrayValue array && index < array.Items.Count ? array.Items[index] : null;
+                }
+            }
+            return value;
         }
 
         private static bool IsReserved(string segment) =>

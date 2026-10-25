@@ -10,15 +10,11 @@ namespace ZenEditor.ScriptData
     /// <summary>
     /// ScriptData の値の読み書き(assets.describe / get / set。Docs/Design/AgentOperations.md §8・GameVerificationLoop.md §8)。
     /// スキーマの出どころはスクリプト型 schema(<see cref="TypeRegistry"/>)= エディタの詳細パネルと同じ。制約(ClampMin/ClampMax/Units)は
-    /// <see cref="Property.Meta"/> から。値は JSON(<see cref="PropertyValueJson"/> と同じ表現)で受け渡す。
-    /// ハンドラ(CLI = ファイル直書き / エディタ = IAssetManager)は薄い皮で、検証と変更の計算はここに 1 つ。
+    /// <see cref="Property.Meta"/> から。値は JSON(<see cref="PropertyValueJson"/> と同じ表現)で受け渡す。項目の説明は <see cref="PropertyDescriptions"/>。
+    /// ハンドラは薄い皮で、検証と変更の計算はここに 1 つ。
     /// </summary>
     public static class ScriptDataValueOperations
     {
-        public sealed record FieldInfo(
-            string Name, string Type, JsonNode? Default, JsonNode? Value,
-            double? Min, double? Max, string? Units, IReadOnlyList<string>? Choices, string? AssetType, bool ReadOnly);
-
         public sealed record FieldChange(string Name, JsonNode? Before, JsonNode? After);
 
         public sealed record ApplyResult(IReadOnlyList<string> Errors, IReadOnlyList<FieldChange> Changes, byte[]? Encoded)
@@ -36,42 +32,21 @@ namespace ZenEditor.ScriptData
             return cls;
         }
 
-        public static IReadOnlyList<FieldInfo> Describe(TypeRegistry registry, ZnClass cls, byte[] values)
-        {
-            StructValue current = ScriptDataTypes.Decode(registry, cls, values);
-            StructValue defaults = DefaultValues.ForClass(registry, cls);
-            var result = new List<FieldInfo>();
-            foreach (Property field in registry.GetAllFields(cls))
-            {
-                result.Add(new FieldInfo(
-                    field.Name,
-                    TypeName(registry, field.Type),
-                    ToNode(defaults.Field(field.Name)),
-                    ToNode(current.Field(field.Name)),
-                    Meta(field, "ClampMin"), Meta(field, "ClampMax"),
-                    field.Meta.TryGetValue("Units", out string? units) ? units : null,
-                    Choices(registry, field.Type),
-                    field.Type.IsResourceRef ? field.Type.ResourceTypeId.ToString() : null,
-                    (field.Flags & PropertyFlags.ReadOnly) != 0));
-            }
-            return result;
-        }
+        /// <summary>全項目の説明(<see cref="PropertyDescriptions"/>。値の無い項目は既定値)。</summary>
+        public static IReadOnlyList<PropertyDescriptions.FieldInfo> Describe(TypeRegistry registry, ZnClass cls, byte[] values) =>
+            PropertyDescriptions.Describe(registry, registry.GetAllFields(cls), ScriptDataTypes.Decode(registry, cls, values), DefaultValues.ForClass(registry, cls));
 
         /// <summary>1 項目(null = 全部を JSON オブジェクトで)。無い項目は null を返す(呼び出し側がエラーにする)。</summary>
         public static JsonNode? Get(TypeRegistry registry, ZnClass cls, byte[] values, string? fieldName, out bool found)
         {
             StructValue current = ScriptDataTypes.Decode(registry, cls, values);
+            IReadOnlyList<Property> fields = registry.GetAllFields(cls);
             if (string.IsNullOrEmpty(fieldName))
             {
                 found = true;
-                var obj = new JsonObject();
-                foreach (Property field in registry.GetAllFields(cls))
-                {
-                    obj[field.Name] = ToNode(current.Field(field.Name));
-                }
-                return obj;
+                return PropertyDescriptions.ToJson(fields, current, DefaultValues.ForClass(registry, cls));
             }
-            Property? target = registry.GetAllFields(cls).FirstOrDefault(f => f.MatchesName(fieldName));
+            Property? target = fields.FirstOrDefault(f => f.MatchesName(fieldName));
             found = target != null;
             return target == null ? null : ToNode(current.Field(target.Name));
         }
@@ -206,62 +181,11 @@ namespace ZenEditor.ScriptData
             return true;
         }
 
-        private static double? Meta(Property field, string key) =>
-            field.Meta.TryGetValue(key, out string? text) && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : null;
+        private static double? Meta(Property field, string key) => PropertyDescriptions.Meta(field, key);
 
-        private static IReadOnlyList<string>? Choices(TypeRegistry registry, ZnTypeRef type)
-        {
-            if (type.Kind == TypeKind.Enum && type.EnumId is { } eid && registry.FindEnum(eid) is { } e)
-            {
-                return e.Entries.Select(x => x.Name).ToList();
-            }
-            if (type.IsTypeReference)
-            {
-                return TypeReferences.Candidates(registry, type.SubclassBaseName!).Select(c => c.Name).ToList();
-            }
-            return null;
-        }
+        private static string TypeName(TypeRegistry registry, ZnTypeRef type) => PropertyDescriptions.TypeName(registry, type);
 
-        public static string TypeName(TypeRegistry registry, ZnTypeRef type)
-        {
-            if (type.IsResourceRef)
-            {
-                return "asset:" + type.ResourceTypeId;
-            }
-            if (type.IsTypeReference)
-            {
-                return "subclassOf:" + type.SubclassBaseName;
-            }
-            return type.Kind switch
-            {
-                TypeKind.Bool => "bool",
-                TypeKind.Int => "int",
-                TypeKind.Float => "float",
-                TypeKind.Double => "double",
-                TypeKind.String or TypeKind.Name => "string",
-                TypeKind.Enum => "enum:" + (type.EnumId?.ToString() ?? "?"),
-                TypeKind.Struct => "struct:" + (type.StructId?.ToString() ?? "?"),
-                TypeKind.Array or TypeKind.Set => "array<" + (type.Element != null ? TypeName(registry, type.Element) : "?") + ">",
-                TypeKind.Map => "map",
-                _ => type.Kind.ToString().ToLowerInvariant(),
-            };
-        }
-
-        private static JsonNode? ToNode(PropertyValue? value)
-        {
-            if (value == null)
-            {
-                return null;
-            }
-            try
-            {
-                return JsonNode.Parse(PropertyValueJson.Export(value));
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                return null;
-            }
-        }
+        private static JsonNode? ToNode(PropertyValue? value) => PropertyDescriptions.ToNode(value);
 
         private static string Describe(JsonNode? node) => node == null ? "null" : node.GetValueKind().ToString().ToLowerInvariant();
     }
