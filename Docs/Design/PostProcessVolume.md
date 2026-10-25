@@ -195,16 +195,16 @@ struct BloomParams
 {
     ZEN_REFLECT_BODY_VALUE()
 
-    ZNPROPERTY(Field = 1, PPBlend = Linear, ClampMin = 0, ClampMax = 1)
+    ZNPROPERTY(PPBlend = Linear, ClampMin = 0, ClampMax = 1)
     float strength{ 0.0f };
 
-    ZNPROPERTY(Field = 2, PPBlend = Linear, ClampMin = 0, ClampMax = 1)
+    ZNPROPERTY(PPBlend = Linear, ClampMin = 0, ClampMax = 1)
     float radius{ 0.85f };
 
-    ZNPROPERTY(Field = 3, PPScope = PolicyOnly)
+    ZNPROPERTY(PPScope = PolicyOnly)
     uint32_t maxMipCount{ 6 };
 
-    ZNPROPERTY(Field = 4, PPScope = PolicyOnly)
+    ZNPROPERTY(PPScope = PolicyOnly)
     bool karisAverage{ true };
 };
 
