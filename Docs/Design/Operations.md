@@ -467,7 +467,10 @@ Zen も同じ形にする:
     `AssetEditLocks` を Headless へ。`AllowOpenSession` を廃止(タブが開いていても同じ共有実体を書く)。窓口 2 つはまだ残る(1-c / 1-d で消す)。
   - [x] 1-c(2026-10-25): `IAssetEditHost` と実装 2 つを削除し、`AssetEditing`(1 つ)に。地形 / ScriptData / エフェクト / マテリアルの op は
     zen.exe でも `IAssetManager` の共有実体を書く。GUI のセッションが無いアセットの保存は一時セッションで編集用メタを保つ。
-  - [ ] 1-d レベル系の移行と `ILevelEditHost`・`LevelEditFiles` の削除 / 1-e 設計書の整合
+  - [x] 1-d(2026-10-25): `ILevelEditHost` と実装 2 つ・`LevelEditFiles` を削除し、`LevelEditing`(1 つ)に。レベルは **常に `ISceneService` が開いている文書**
+    (開いていなければ `OpenSceneAsync` で開く = 切り替える。開いているレベルに未保存の変更があれば拒否。ユーザー決定: ファイルから組んだ別の文書は作らない)。
+    `--no-save` は開いている文書に未保存の変更が残る(型ごとの不揃いは解消)。拡張未ロードの拒否(`HasUnloadedExtensions`)は不要になり削除。
+  - [ ] 1-e 設計書の整合(§3.1 の旧記述の整理)
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
