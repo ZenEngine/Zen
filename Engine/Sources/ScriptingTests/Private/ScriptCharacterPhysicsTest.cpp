@@ -4,8 +4,10 @@
 
 #include <ZnScripting/ScriptHost.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
+#include <ZnEngine/Entity/WorldTransform.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/CharacterControllerComponent.h>
+#include <ZnEngine/Components/RigidBodyComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -199,6 +201,129 @@ namespace zen::test
 		// 固定ステップの駆動元は managed 側の静的な状態(プロセス内のホストで共有)= 後のテストへ持ち越さないよう戻す。
 		physics.SetPreStepCallback({});
 		host.SetFixedStepExternallyDriven(false);
+		world.Subsystems().Deinitialize();
+		host.Shutdown();
+	}
+
+	/**
+	* ワールド姿勢の読み口(Entity.GetWorldTransform。PhysicsDisplayInterpolation.md §3.4)の実 CoreCLR 往復:
+	* 歩いているキャラクターを「歩を進めないフレーム」で読むと、Transform は物理の位置より後ろ(直前 2 歩の補間)で、
+	* Character.TryGetState は物理の結果のまま。C++ 側の ComputeWorldTransform と同じ値が C# に届く。
+	*/
+	TEST(ScriptCharacterPhysicsTest, ScriptReadsInterpolatedTransformBetweenFixedSteps)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		ScriptHost host{ world, scheduler };
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
+		{
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+		}
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		ASSERT_TRUE(world.Subsystems().Initialize());
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		{
+			const EntityHandle floor{ world.CreateEntity("floor") };
+			Entity* const entity{ world.GetEntity(floor) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, -0.5f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			auto* const collider{ new BoxColliderComponent{} };
+			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
+			entity->AddComponent(collider);
+			world.NotifyEntityReady(floor);
+		}
+		const EntityHandle player{ world.CreateEntity("char-player") };
+		{
+			Entity* const entity{ world.GetEntity(player) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, 1.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			entity->AddComponent(new CharacterControllerComponent{});
+			world.NotifyEntityReady(player);
+		}
+		constexpr float kDt{ 1.0f / 60.0f };
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
+		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(kDt); }
+		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 5.0f, 0.0f, 0.0f }));
+		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(kDt); }
+
+		constexpr char8_t kProbe[]{ u8"ZenManaged.SelfTest.DisplayPoseProbeScript" };
+		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
+		const EntityHandle reporter{ world.CreateEntity("display-reporter") };
+		world.GetEntity(reporter)->AddComponent(new TransformComponent{});
+		sink->OnScriptAttached(reporter, StringView{ kProbe }, {});
+
+		physics.Step(0.4f * kDt); // 歩を進めないフレーム(余り 0.4 歩 = 表示は直前の歩の 40% の位置)
+		ASSERT_GT(physics.Accumulator(), 0.0f);
+		scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 0.4f * kDt, .frameNumber = 1 });
+
+		const Vector3f reported{ world.GetEntity(reporter)->FindComponentByType<TransformComponent>()->GetLocalTranslation() };
+		ASSERT_EQ(static_cast<int32_t>(reported.GetZ() + 0.5f), 3) << "Transform と物理の状態の両方が読めること";
+		WorldPhysicsAttachment::CharacterState state{};
+		ASSERT_TRUE(physics.TryGetCharacterState(player, state));
+		EXPECT_FLOAT_EQ(reported.GetY(), state.position.GetX()) << "TryGetState は物理の結果のまま";
+		EXPECT_NEAR(reported.GetX(), ComputeWorldTransform(world, player).translation.GetX(), 1e-5f) << "C# のワールド位置が C++ と違う";
+		EXPECT_NEAR(state.position.GetX() - reported.GetX(), 0.6f * 5.0f * kDt, 2e-3f) << "Transform は直前の歩の補間(物理より 0.6 歩後ろ)";
+
+		sink->OnScriptDetached(reporter, StringView{ kProbe });
+		world.Subsystems().Deinitialize();
+		host.Shutdown();
+	}
+
+	/**
+	* C# から剛体の**物理の**姿勢(RigidBodyComponent.TryGetPose = 最新の固定ステップの結果)が読め、
+	* Entity.GetWorldTransform(補間値)と別物であること(PhysicsDisplayInterpolation.md §3.4)。
+	*/
+	TEST(ScriptCharacterPhysicsTest, ScriptReadsRigidBodyPhysicsPose)
+	{
+		World world{};
+		TickScheduler scheduler{};
+		ScriptHost host{ world, scheduler };
+		if (!host.Initialize(zen::test::ScriptTestHostDesc()))
+		{
+			FAIL() << "ZenManaged.dll が見つかりません(dotnet build Engine/Sources/Managed/ZenManaged)。";
+		}
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		ASSERT_TRUE(world.Subsystems().Initialize());
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+		const EntityHandle box{ world.CreateEntity("rigid-box") };
+		{
+			Entity* const entity{ world.GetEntity(box) };
+			auto* const transform{ new TransformComponent{} };
+			transform->SetLocalTransform(Vector3f{ 0.0f, 10.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+			entity->AddComponent(transform);
+			auto* const collider{ new BoxColliderComponent{} };
+			collider->SetHalfExtents(Vector3f{ 0.5f, 0.5f, 0.5f });
+			entity->AddComponent(collider);
+			auto* const rigidBody{ new RigidBodyComponent{} };
+			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
+			entity->AddComponent(rigidBody);
+			world.NotifyEntityReady(box);
+		}
+		constexpr float kDt{ 1.0f / 60.0f };
+		for (int32_t i{ 0 }; i < 30; ++i) { physics.Step(kDt); } // 自由落下(毎歩動く)
+
+		constexpr char8_t kProbe[]{ u8"ZenManaged.SelfTest.RigidBodyPoseProbeScript" };
+		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
+		const EntityHandle reporter{ world.CreateEntity("pose-reporter") };
+		world.GetEntity(reporter)->AddComponent(new TransformComponent{});
+		sink->OnScriptAttached(reporter, StringView{ kProbe }, {});
+
+		physics.Step(0.4f * kDt); // 歩を進めないフレーム(表示は直前の歩の 40%)
+		ASSERT_GT(physics.Accumulator(), 0.0f);
+		scheduler.Tick(TickGroup::Update, TickInfo{ .deltaSeconds = 0.4f * kDt, .frameNumber = 1 });
+
+		const Vector3f reported{ world.GetEntity(reporter)->FindComponentByType<TransformComponent>()->GetLocalTranslation() };
+		ASSERT_EQ(static_cast<int32_t>(reported.GetZ() + 0.5f), 3) << "Transform と剛体の物理姿勢の両方が読めること";
+		Vector3f physicsPosition{};
+		Quaternion physicsRotation{};
+		ASSERT_TRUE(physics.TryGetBodyPose(box, physicsPosition, physicsRotation));
+		EXPECT_FLOAT_EQ(reported.GetY(), physicsPosition.GetY()) << "TryGetPose は物理の結果のまま";
+		EXPECT_NEAR(reported.GetX(), ComputeWorldTransform(world, box).translation.GetY(), 1e-5f) << "C# のワールド位置が C++ と違う";
+		EXPECT_GT(reported.GetX(), physicsPosition.GetY() + 1e-4f) << "Transform は直前の歩の補間(落下中なら物理より上に見える)";
+
+		sink->OnScriptDetached(reporter, StringView{ kProbe });
 		world.Subsystems().Deinitialize();
 		host.Shutdown();
 	}

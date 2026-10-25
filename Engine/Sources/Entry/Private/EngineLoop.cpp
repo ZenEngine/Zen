@@ -2090,20 +2090,8 @@ namespace zen
 				|| (request == PossessRequest::Toggle && !_gameViewPossessed));
 		}
 
-		// LateUpdate: ワールドから視点を解決する client(実行側=CameraDirector の Frame を読む)の更新。
-		// Update 位相の後=今フレームのゲーム/物理移動を反映した視点で描く。エンジンは C# を知らない:
-		// スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を指示するだけ、
-		// client は確定 Frame を読むだけ。
-		_clientList.LateUpdate(deltaSeconds);
-		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
-		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
-		for (IViewportClient* const client : _clientList.Clients())
-		{
-			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
-			{
-				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
-			}
-		}
+		// 視点の確定(client の LateUpdate = CameraDirector::Advance)は PreRender tick の**後**(下)。C# の PreRender 位相
+		// (カメラ追従)が書いたカメラ Entity の transform を同じフレームで写すため(PhysicsDisplayInterpolation.md D6)。
 
 		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 		{
@@ -2336,6 +2324,22 @@ namespace zen
 		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点
 		// (ギズモ追従・ピック橋渡し等のエディタ連携はサブシステムがここに登録する)。
 		_tickScheduler.Tick(TickGroup::PreRender, tickInfo);
+
+		// LateUpdate: ワールドから視点を解決する client(実行側=CameraDirector の Frame を読む)の更新。
+		// Update 位相と PreRender 位相の後=今フレームのゲーム/物理移動と、C# PreRender のカメラ追従を反映した視点で描く
+		// (以前は Update の直後で、PreRender で動くカメラ追従を 1 フレーム遅れで写していた。PhysicsDisplayInterpolation.md D6)。
+		// エンジンは C# を知らない: スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を
+		// 指示するだけ、client は確定 Frame を読むだけ。
+		_clientList.LateUpdate(deltaSeconds);
+		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
+		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
+		for (IViewportClient* const client : _clientList.Clients())
+		{
+			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
+			{
+				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
+			}
+		}
 
 		// 変更検出の flush: セッターの MarkChanged / 構造変更が積んだ「変更 Entity リスト」を描画へ反映する
 		// (binder が SyncEntity)。全位相のコンポーネント書き込みより後・描画発行(UiApplication::Tick)より

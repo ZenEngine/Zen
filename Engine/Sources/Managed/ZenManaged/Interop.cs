@@ -10,7 +10,9 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 40; // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
+    public const int Version = 43; // v43: 剛体の物理の姿勢(RigidBodyGetPose = 最新の固定ステップの結果)。
+    // v42: ワールドの位置・回転(EntityGetWorldTransform。物理で動く Entity では固定ステップの間を補間した値)。
+    // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
     // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
     // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
     // v35: ブレンドスペース(AnimPlayBlendSpace / AnimSetBlendParameter)。
@@ -201,6 +203,10 @@ internal unsafe struct NativeApiTable
     // v40: キャラクターの瞬間移動・ワールドの重力。
     public delegate* unmanaged<ulong, float, float, float, int> CharacterTeleport;       // (entity, x, y, z)
     public delegate* unmanaged<float*, int> PhysicsGetGravity;                           // (outXyz)
+    // v42: Entity 階層を合成したワールドの位置・回転。戻り=entity 有効。
+    public delegate* unmanaged<ulong, float*, float*, int> EntityGetWorldTransform; // (entity, outPos[3], outRot[4])
+    // v43: 剛体(solid)の物理の姿勢(Transform の補間値ではない)。戻り=結線あり。
+    public delegate* unmanaged<ulong, float*, float*, int> RigidBodyGetPose; // (entity, outPos[3], outRot[4])
 }
 
 /// <summary>起動時の窓の作り方(C++ ScriptBootSettings とレイアウト完全一致。v36)。</summary>

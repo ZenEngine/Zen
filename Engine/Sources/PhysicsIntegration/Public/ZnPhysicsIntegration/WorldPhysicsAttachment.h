@@ -87,6 +87,13 @@ namespace zen
 		[[nodiscard]] const Settings& GetSettings() const noexcept { return _settings; }
 		/** 繰り越し時間(テスト用の読み口。フレーム末で常に 0 ≤ 値 < 固定刻み)。 */
 		[[nodiscard]] float Accumulator() const noexcept { return _accumulator; }
+		/**
+		* 表示補間(Docs/Design/PhysicsDisplayInterpolation.md)の有無。On のとき Transform には直前 2 歩の補間(最大 1 歩遅れ)を毎フレーム書く。
+		* Off のとき Transform = 最新の固定ステップの結果(従来)。実効値は CVar `physics.DisplayInterpolation` との AND(切り分け用)。
+		* 物理の真実(TryGetCharacterState・PhysicsWorld のボディ)には影響しない。
+		*/
+		void SetDisplayInterpolation(const bool enabled) noexcept { _displayInterpolation = enabled; }
+		[[nodiscard]] bool DisplayInterpolation() const noexcept { return _displayInterpolation; }
 		/** メッシュ形状の共有キャッシュ(統計/テスト用の読み口)。 */
 		[[nodiscard]] const PhysicsShapeCache& ShapeCache() const noexcept { return _shapes; }
 		/** 形状のワーカー構築に使う TaskSystem(null = 同期構築)。合成ルートが注入する。 */
@@ -169,6 +176,14 @@ namespace zen
 		};
 		bool TryGetCharacterState(EntityHandle id, CharacterState& outState) const;
 
+		/**
+		* 剛体(solid)の**物理の**姿勢(固定ステップの結果。Transform の補間値ではない)。結線が無い / solid 部品が無いときは false。
+		* 補間の検証と、物理の真実を読みたい用途のため(PhysicsDisplayInterpolation.md D1)。
+		*/
+		bool TryGetBodyPose(EntityHandle id, Vector3f& outPosition, Quaternion& outRotation) const;
+		/** Query(Sensor)ボディの物理の姿勢(Dynamic では歩ごとに solid へ追従する)。無ければ false。 */
+		bool TryGetQueryBodyPose(EntityHandle id, Vector3f& outPosition, Quaternion& outRotation) const;
+
 		/** キャラクターの接地状態(未結線 = false)。 */
 		bool TryGetCharacterGroundState(EntityHandle id, PhysicsGroundState& outState) const;
 
@@ -209,12 +224,40 @@ namespace zen
 		void Deinitialize() override;
 
 	private:
+		/**
+		* 表示補間の履歴 = 直前の固定ステップの前後の姿勢(Docs/Design/PhysicsDisplayInterpolation.md §3.2)。
+		* 物理の真実は PhysicsWorld / PhysicsCharacter 側(TryGetCharacterState)。Transform には直前 2 歩の補間を毎フレーム書く。
+		*/
+		struct PoseHistory final
+		{
+			Vector3f prevPosition{ 0.0f, 0.0f, 0.0f };
+			Vector3f currPosition{ 0.0f, 0.0f, 0.0f };
+			Quaternion prevRotation{ Quaternion::Identity };
+			Quaternion currRotation{ Quaternion::Identity };
+
+			void Reset(const Vector3f& position, const Quaternion& rotation) noexcept
+			{
+				prevPosition = currPosition = position;
+				prevRotation = currRotation = rotation;
+			}
+			/** α で補間した姿勢(位置は線形・回転は短い方の弧を等速で進む Slerp)。 */
+			void Interpolate(float alpha, Vector3f& outPosition, Quaternion& outRotation) const noexcept;
+			void Push(const Vector3f& position, const Quaternion& rotation) noexcept
+			{
+				prevPosition = currPosition; prevRotation = currRotation;
+				currPosition = position; currRotation = rotation;
+			}
+			void Hold() noexcept { prevPosition = currPosition; prevRotation = currRotation; } // 動いていない歩
+		};
+
 		struct BodyBinding final
 		{
 			PhysicsBodyId body{};      // solid(無効 = solid 部品なし)
 			PhysicsBodyId queryBody{}; // queryOnly 部品(Sensor)。無効 = なし
 			bool dynamic{ false };     // 書き戻し対象(Dynamic のみ)
+			bool interpolate{ true };  // RigidBodyComponent::Interpolate(false = 最新の歩をそのまま書く)
 			std::vector<PhysicsShapeKey> shapeKeys{}; // 共有形状の参照(Unbind で Release)
+			PoseHistory history{};     // Dynamic だけ使う
 		};
 
 		/** キャラクター結線(仮想キャラクター + 次ステップへの入力)。 */
@@ -222,7 +265,16 @@ namespace zen
 		{
 			std::unique_ptr<PhysicsCharacter> character{};
 			Vector3f velocity{ 0.0f, 0.0f, 0.0f }; // ゲームが決めた速度(毎ステップ適用・次の設定まで保持)
+			PoseHistory history{};                 // 位置だけ使う(回転は物理が書かない = 公開時に Entity の回転を添える)
+			bool interpolate{ true };              // CharacterControllerComponent::Interpolate
 		};
+
+		/** 各固定ステップの直後: アクティブな Dynamic 剛体とキャラクターの履歴を 1 歩進める(スリープ中は Hold)。Query ボディも追従させる。 */
+		void CaptureStepPoses();
+		/** 瞬間移動・復元: 履歴を捨てて(前の位置から滑らない)その場で Transform へ書く。 */
+		void SnapCharacterTransform(EntityHandle id, CharacterBinding& binding, const Vector3f& position);
+		/** 補間の割合 = 繰り越し時間 ÷ 固定刻み(0 ≤ α < 1)。補間 Off(SetDisplayInterpolation / CVar)のときは 1(最新の歩)。 */
+		[[nodiscard]] float DisplayAlpha() const noexcept;
 
 		/**
 		* キャラクターの 1 固定ステップ: ゲームが決めた速度で collide & slide を解く(速度の合成はしない)。
@@ -230,7 +282,11 @@ namespace zen
 		*/
 		void UpdateCharacters(float fixedDeltaSeconds);
 
-		/** 固定ステップ後の書き戻し(アクティブな Dynamic + キャラクター。スリープ中はスキップ)。 */
+		/**
+		* 毎フレームの書き戻し(Dynamic + キャラクター): 直前 2 歩を α で補間した姿勢を Transform へ。歩を進めないフレームも α が進むので
+		* 毎フレーム呼ぶ。今の Transform の合成値と見分けがつかない(スリープ中・Pause 中)ものは書かない = MarkChanged を撒かない
+		* (親が動いてワールド姿勢がずれたときは書き直す)。
+		*/
 		void WriteBackTransforms();
 
 		/** 物理のワールド position/rotation を TransformComponent へ書き戻して移動通知する。 */
@@ -300,6 +356,7 @@ namespace zen
 		Settings _settings{};
 		std::unique_ptr<IAnimGroundProbe> _animGroundProbe{};      // Foot IK の接地レイの口(PhysicsWorld::CastRay)
 		WorldAnimationAttachment* _animation{ nullptr };            // 口を差し込んだ相手(Deinitialize で外す)
+		bool _displayInterpolation{ true };                         // この World の補間の有無(CVar physics.DisplayInterpolation と AND)
 		PhysicsWorld _physics;
 		std::unordered_map<uint64_t, BodyBinding> _bindings{};        // EntityHandle raw → 剛体
 		// EntityHandle raw → 地形セクタ Body 群。**添字 = LOD0 セクタ採番順**(生成に失敗したセクタも無効 id で枠を残す。

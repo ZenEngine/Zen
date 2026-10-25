@@ -31,6 +31,10 @@ namespace zen
 		[[nodiscard]] float GetFriction() const noexcept { return _friction; }
 		[[nodiscard]] float GetRestitution() const noexcept { return _restitution; }
 
+		/** 表示補間(Docs/Design/PhysicsDisplayInterpolation.md §3.5)。false = Transform に最新の固定ステップの姿勢をそのまま書く。 */
+		[[nodiscard]] bool Interpolate() const noexcept { return _interpolate; }
+		void SetInterpolate(bool interpolate) noexcept { _interpolate = interpolate; MarkChanged(); }
+
 	private:
 		ZNPROPERTY()
 		PhysicsBodyMotion _motionType{ PhysicsBodyMotion::Dynamic };
@@ -45,5 +49,10 @@ namespace zen
 		// 反発係数(0=完全非弾性)。
 		ZNPROPERTY()
 		float _restitution{ 0.0f };
+
+		// 表示補間: Dynamic の Transform に、直前 2 つの固定ステップを描画フレームの時刻で補間した姿勢を書く(最大 1 歩遅れ)。
+		// false = 最新の歩をそのまま(遅れ無し・描画が物理より速いと階段状)。全体の既定は CVar physics.DisplayInterpolation。
+		ZNPROPERTY()
+		bool _interpolate{ true };
 	};
 }

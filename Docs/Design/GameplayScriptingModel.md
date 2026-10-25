@@ -164,6 +164,11 @@ public sealed partial class Door : Component
   `ZenManaged.SourceGen` が `ComponentRegistration` へ静的に焼く(reflection-free・NativeAOT 布石)。
 - **`[Update(UpdatePhase.Update|FixedStep|PreRender)]`**: managed pump の 3 位相へ登録制ディスパッチ
   (ScriptHost の位相別 tick リスト)。仮想 OnUpdate は廃止=「全インスタンス無条件毎フレーム呼び」を構造的に排除。
+- **位置の読み口は 2 つ**(PhysicsDisplayInterpolation.md §3.3): `Character.TryGetState` / `RigidBodyComponent.TryGetPose` = 物理の真実
+  (固定ステップの結果。判定・移動の判断はこちら)。
+  `Entity.GetLocalTransform` / `Entity.GetWorldTransform` = Transform(物理で動く Entity では固定ステップの間を補間した「画面に出ている位置」で最大 1 歩遅れ。
+  カメラ追従・エフェクトの発生点・名札はこちら)。UE / Unity と同じ分担。
+- `UpdatePhase.PreRender` のカメラ追従は同じフレームの視点に反映される(カメラの確定は PreRender の後。CameraModel.md §9-1)。
 - private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
 - ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
 

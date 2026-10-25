@@ -21,8 +21,11 @@ C# は水平の速度とジャンプしか渡せなかった。ソルバだけ�
 - 1 固定ステップ = ①C# の `FixedStep` 位相(`[Update(UpdatePhase.FixedStep)]` のスクリプト → 標準の歩行 `Character.StepStandardWalking`)
   → ②剛体の `PhysicsWorld::Step` → ③キャラクターの解き(`UpdateCharacters`)。①は `WorldPhysicsAttachment::SetPreStepCallback` の結線で、
   物理のステップと**必ず 1:1**(C# 側の独立したアキュムレータは止める = `SetFixedStepExternallyDriven(true)`)。
+- Entity の Transform には**直前 2 歩の補間**を毎フレーム書く(最大 1 歩遅れ = 画面に出ている位置。PhysicsDisplayInterpolation.md)。
+  `TryGetState` は固定ステップの結果のまま(物理の真実。判定・移動の判断はこちら)。キャラクターごとに切るなら
+  `CharacterControllerComponent` の `Interpolate = false`(Transform = 最新の歩)。
 - C# が読むキャラクターの状態(`Character.TryGetState`)は**前の固定ステップの結果**(③の後)。1 フレームに複数の固定ステップが進むときも、
-  ステップごとに最新の状態を読める(Entity の Transform への書き戻しはフレームのステップの後だけなので、Transform を移動の判断に使わない)。
+  ステップごとに最新の状態を読める(Entity の Transform はフレーム末に直前 2 歩の補間で書かれ最大 1 歩遅れるので、Transform を移動の判断に使わない)。
 - 速度は次に設定するまで保たれる。**重力はエンジンが掛けない**(掛けるのはゲーム。標準の歩行はワールドの重力を使う)。
   `ExtendedUpdate` に渡す重力は「乗っている物体を押す力」だけに使われ、速度の積分とは別物(Jolt の定義)。
 - 更新の順は Entity の順(`_characters` は `std::map`)= 同じ入力から同じ結果(試験 `CharactersAreDeterministicAcrossRuns`)。

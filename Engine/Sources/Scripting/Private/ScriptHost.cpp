@@ -79,7 +79,9 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 40 }; // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
+		constexpr int32_t kScriptInteropVersion{ 43 }; // v43: 剛体の物理の姿勢(rigidBodyGetPose)
+		// v42: ワールドの位置・回転(entityGetWorldTransform)
+		// v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
 		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
 		// v35: ブレンドスペースの再生(animPlayBlendSpace / animSetBlendParameter。AnimBlendSpace.md §5)
@@ -324,6 +326,11 @@ namespace zen
 			//--- v40: キャラクターの瞬間移動・ワールドの重力(標準の歩行が使う)。 ---
 			int32_t (*characterTeleport)(uint64_t entityId, float x, float y, float z);
 			int32_t (*physicsGetGravity)(float* outXyz);
+			//--- v42: Entity 階層を合成したワールドの位置・回転(ComputeWorldTransform)。物理で動く Entity では固定ステップの間を
+			//    補間した値(= 画面に出ている位置。PhysicsDisplayInterpolation.md §3.4)。 ---
+			int32_t (*entityGetWorldTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw);
+			//--- v43: 剛体(solid)の**物理の**姿勢 = 最新の固定ステップの結果(Transform の補間値ではない)。結線が無ければ 0。 ---
+			int32_t (*rigidBodyGetPose)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw);
 		};
 
 		struct ScriptManagedApi final
@@ -535,6 +542,29 @@ namespace zen
 			outPosition[0] = t.GetX(); outPosition[1] = t.GetY(); outPosition[2] = t.GetZ();
 			outRotation[0] = r.GetX(); outRotation[1] = r.GetY(); outRotation[2] = r.GetZ(); outRotation[3] = r.GetW();
 			outScale[0] = s.GetX(); outScale[1] = s.GetY(); outScale[2] = s.GetZ();
+			return 1;
+		}
+
+		int32_t NativeEntityGetWorldTransform(uint64_t entityId, float* outPosition, float* outRotation)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || outPosition == nullptr || outRotation == nullptr)
+			{
+				return 0;
+			}
+			World& world{ *impl->activeWorld };
+			if (world.GetEntity(EntityHandle{ entityId }) == nullptr)
+			{
+				return 0;
+			}
+			const WorldTransform transform{ ComputeWorldTransform(world, EntityHandle{ entityId }) }; // 親チェーンを合成したワールド TRS
+			outPosition[0] = transform.translation.GetX();
+			outPosition[1] = transform.translation.GetY();
+			outPosition[2] = transform.translation.GetZ();
+			outRotation[0] = transform.rotation.GetX();
+			outRotation[1] = transform.rotation.GetY();
+			outRotation[2] = transform.rotation.GetZ();
+			outRotation[3] = transform.rotation.GetW();
 			return 1;
 		}
 
@@ -1855,6 +1885,21 @@ namespace zen
 			return 1;
 		}
 
+		int32_t NativeRigidBodyGetPose(uint64_t entityId, float* outPosition, float* outRotation)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			Vector3f position{};
+			Quaternion rotation{};
+			if (physics == nullptr || outPosition == nullptr || outRotation == nullptr
+				|| !physics->TryGetBodyPose(EntityHandle{ entityId }, position, rotation))
+			{
+				return 0;
+			}
+			outPosition[0] = position.GetX(); outPosition[1] = position.GetY(); outPosition[2] = position.GetZ();
+			outRotation[0] = rotation.GetX(); outRotation[1] = rotation.GetY(); outRotation[2] = rotation.GetZ(); outRotation[3] = rotation.GetW();
+			return 1;
+		}
+
 		int32_t NativeCharacterTeleport(uint64_t entityId, float x, float y, float z)
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
@@ -2710,6 +2755,8 @@ namespace zen
 		_impl->nativeApi.navRebuild = &NativeNavRebuild;
 		_impl->nativeApi.characterTeleport = &NativeCharacterTeleport;
 		_impl->nativeApi.physicsGetGravity = &NativePhysicsGetGravity;
+		_impl->nativeApi.entityGetWorldTransform = &NativeEntityGetWorldTransform;
+		_impl->nativeApi.rigidBodyGetPose = &NativeRigidBodyGetPose;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

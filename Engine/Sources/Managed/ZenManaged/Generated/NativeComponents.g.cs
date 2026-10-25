@@ -369,6 +369,13 @@ public sealed class CharacterControllerComponent : Component
         get { Native.GetField(this, 2556114854u, out ulong v); return v; }
         set => Native.SetField(this, 2556114854u, in value);
     }
+
+    /// <summary>_interpolate(fieldId=0xEB17D06D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Interpolate
+    {
+        get { Native.GetField(this, 3944206445u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 3944206445u, in b); }
+    }
 }
 
 /// <summary>C++ ChromaticAberrationEffect のラッパー(Entity.GetComponent&lt;ChromaticAberrationEffect&gt;())。C++ の継承をそのまま写す。</summary>
@@ -1711,6 +1718,13 @@ public sealed class RigidBodyComponent : Component
     {
         get { Native.GetField(this, 819146830u, out float v); return v; }
         set => Native.SetField(this, 819146830u, in value);
+    }
+
+    /// <summary>_interpolate(fieldId=0xEB17D06D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool Interpolate
+    {
+        get { Native.GetField(this, 3944206445u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 3944206445u, in b); }
     }
 }
 

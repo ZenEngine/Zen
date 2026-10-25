@@ -258,6 +258,11 @@ namespace ZenEditor.Prefab.Cook
                     return node;
                 }
 
+                case TypeKind.Int when type.IntegerType == IntegerType.UInt64 && value is ScalarValue { Boxed: long signed } && signed < 0:
+                    // 整数は幅に依らず long で持つ(ZnTypeRef)ので、2^63 以上の uint64(例: 衝突応答の既定 0xAAAA…)は負になっている。
+                    // C++ の JsonReader::ReadUInt64 は負の数を受け付けないので、符号を戻して書く。
+                    return JsonValue.Create(unchecked((ulong)signed));
+
                 default:
                     // スカラ/enum は既存のコーデックがそのまま使える(数値・真偽・文字列)。
                     return JsonNode.Parse(PropertyValueJson.Export(value));

@@ -29,6 +29,25 @@ public readonly struct Entity : IEquatable<Entity>
         return true;
     }
 
+    /// <summary>
+    /// 親チェーンを合成した**ワールド**の位置・回転を読む(エンティティ消滅は false)。物理(剛体・キャラクター)で動くエンティティでは
+    /// 固定ステップの間を補間した「画面に出ている位置」(最大 1 歩遅れ。Docs/Design/PhysicsDisplayInterpolation.md)。
+    /// 物理の判定に使う位置は <see cref="Character.TryGetState"/> / <see cref="RigidBodyPhysics.TryGetPose"/>(固定ステップの結果)から取る。
+    /// </summary>
+    public unsafe bool GetWorldTransform(out Vector3 position, out Quaternion rotation)
+    {
+        float* pos = stackalloc float[3];
+        float* rot = stackalloc float[4];
+        if (Native.Api.EntityGetWorldTransform == null || Native.Api.EntityGetWorldTransform(Id, pos, rot) == 0)
+        {
+            position = default; rotation = Quaternion.Identity;
+            return false;
+        }
+        position = new Vector3(pos[0], pos[1], pos[2]);
+        rotation = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
+        return true;
+    }
+
     /// <summary>ローカル transform を書く(描画への反映はネイティブ側が push する)。</summary>
     public unsafe bool SetLocalTransform(in Vector3 position, in Quaternion rotation, in Vector3 scale)
     {

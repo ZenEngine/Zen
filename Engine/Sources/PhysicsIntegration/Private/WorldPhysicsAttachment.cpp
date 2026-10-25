@@ -29,6 +29,7 @@
 #include <ZnEngine/Assets/MeshCollisionView.h>
 #include <ZnCore/Reflection/Cast.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Console/Console.h> // physics.DisplayInterpolation
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Hal/PlatformInstant.h> // 地形結線の準備/公開の計測(ResourceGenerationSwap.md §0)
 
@@ -249,6 +250,8 @@ namespace zen
 				controller->CollisionResponses());
 			CharacterBinding binding{};
 			binding.character = std::make_unique<PhysicsCharacter>(_physics, desc);
+			binding.interpolate = controller->Interpolate();
+			binding.history.Reset(desc.position, Quaternion::Identity); // 結線の位置から滑らない
 			_characters.emplace(static_cast<uint64_t>(id), std::move(binding));
 			return;
 		}
@@ -312,9 +315,11 @@ namespace zen
 			std::fabs(world.scale.GetZ()) };
 
 		PhysicsMotionType motionType{ PhysicsMotionType::Static };
+		bool interpolate{ true };
 		PhysicsBodyDesc desc{};
 		if (const RigidBodyComponent* rigidBody{ entity.FindComponentByType<RigidBodyComponent>() })
 		{
+			interpolate = rigidBody->Interpolate();
 			switch (rigidBody->GetMotionType())
 			{
 			case PhysicsBodyMotion::Static:    motionType = PhysicsMotionType::Static; break;
@@ -429,6 +434,7 @@ namespace zen
 
 		BodyBinding binding{};
 		binding.dynamic = motionType == PhysicsMotionType::Dynamic;
+		binding.interpolate = interpolate;
 		binding.shapeKeys = std::move(keys);
 		if (!solid.empty())
 		{
@@ -461,6 +467,7 @@ namespace zen
 			}
 			return false; // 当たる部品が無い(全部 PolicyNone 等)
 		}
+		binding.history.Reset(world.translation, world.rotation); // 結線の姿勢から滑らない
 		_bindings.emplace(raw, std::move(binding));
 		return true;
 	}
@@ -1379,6 +1386,21 @@ namespace zen
 	{
 		_playing = true;
 		_accumulator = 0.0f; // 編集中に溜まった dt を持ち込まない
+		// 表示補間の履歴も今の物理の姿勢へ(同じ World で Play をやり直したとき、前回の最後の歩へ引き戻されない)。
+		for (auto& [entityRaw, binding] : _bindings)
+		{
+			Vector3f position{};
+			Quaternion rotation{};
+			if (binding.dynamic && _physics.GetBodyTransform(binding.body, position, rotation))
+			{
+				binding.history.Reset(position, rotation);
+			}
+		}
+		for (auto& [entityRaw, binding] : _characters)
+		{
+			binding.history.Reset(binding.character->GetPosition(), Quaternion::Identity);
+		}
+		WriteBackTransforms();
 	}
 
 	void WorldPhysicsAttachment::EndPlay()
@@ -1401,6 +1423,7 @@ namespace zen
 			}
 			_physics.Step(_settings.fixedDeltaSeconds);
 			UpdateCharacters(_settings.fixedDeltaSeconds); // 剛体確定後にキャラクターを解く
+			CaptureStepPoses();                            // 表示補間の履歴は歩ごと(複数歩のフレームでも最後の 1 歩の前後)
 			_accumulator -= _settings.fixedDeltaSeconds;
 			++steps;
 		}
@@ -1409,10 +1432,136 @@ namespace zen
 		{
 			_accumulator = 0.0f;
 		}
-		if (steps > 0)
+		WriteBackTransforms(); // 毎フレーム: 歩を進めないフレームも α が進む(直前 2 歩の補間を Transform へ)
+	}
+
+	namespace
+	{
+		// 表示補間の切り分け用(Docs/Design/PhysicsDisplayInterpolation.md D8)。0 = 最新の固定ステップの結果をそのまま見せる(従来)。
+		CVarBool GCVarDisplayInterpolation{ u8"physics.DisplayInterpolation", true,
+			u8"物理の固定ステップの間を描画で補間する: 0=Off(最新の歩をそのまま) 1=On。ゲームの状態には影響しない" };
+	}
+
+	float WorldPhysicsAttachment::DisplayAlpha() const noexcept
+	{
+		if (!_displayInterpolation || !GCVarDisplayInterpolation.Get() || _settings.fixedDeltaSeconds <= 0.0f)
 		{
-			WriteBackTransforms();
+			return 1.0f; // 補間なし = 最新の歩
 		}
+		// α = 繰り越し時間 ÷ 固定刻み(0 ≤ α < 1)。余りが 0 でも特別扱いしない(「最新を見せる」特例は短いフレームで逆走する。§2)
+		return (std::clamp)(_accumulator / _settings.fixedDeltaSeconds, 0.0f, 1.0f);
+	}
+
+	void WorldPhysicsAttachment::CaptureStepPoses()
+	{
+		for (auto& [entityRaw, binding] : _bindings)
+		{
+			if (!binding.dynamic)
+			{
+				continue;
+			}
+			if (!_physics.IsBodyActive(binding.body))
+			{
+				binding.history.Hold(); // スリープ中 = 動いていない(補間しない。復帰の最初の歩も飛ばない)
+				continue;
+			}
+			Vector3f position{};
+			Quaternion rotation{};
+			if (_physics.GetBodyTransform(binding.body, position, rotation))
+			{
+				binding.history.Push(position, rotation);
+				if (binding.queryBody.IsValid())
+				{
+					_physics.SetBodyTransform(binding.queryBody, position, rotation); // Query(Sensor)は solid の**物理の**姿勢に追従(補間しない)
+				}
+			}
+		}
+		for (auto& [entityRaw, binding] : _characters)
+		{
+			binding.history.Push(binding.character->GetPosition(), Quaternion::Identity);
+		}
+	}
+
+	void WorldPhysicsAttachment::PoseHistory::Interpolate(const float alpha, Vector3f& outPosition, Quaternion& outRotation) const noexcept
+	{
+		outPosition = Vector3f::Lerp(prevPosition, currPosition, alpha);
+		outRotation = Quaternion::Slerp(prevRotation, currRotation, alpha); // 短い方の弧を等速で(1 歩の間を一定の角速度で回す)
+	}
+
+	namespace
+	{
+		// 「変わった」のしきい値。静止した剛体は float の丸めで歩ごとに 1e-7 m 揺れ、α が変わるたびに補間値が 1 ulp 違う。
+		// 見えない大きさは書かない(MarkChanged を撒かない)。**今の Transform の合成値**との差で見るので、親が動いて
+		// ワールド姿勢がずれたときは書き直される(書いた値のキャッシュと比べると親の移動を取りこぼす)。
+		constexpr float kWriteBackTranslationEpsilon{ 1.0e-5f }; // 0.01 mm
+		constexpr float kWriteBackRotationEpsilon{ 1.0e-6f };    // 符号を合わせた成分差(約 2e-6 rad)
+
+		[[nodiscard]] bool SameWorldTranslation(const Vector3f& a, const Vector3f& b) noexcept
+		{
+			return (a - b).LengthSquared() <= kWriteBackTranslationEpsilon * kWriteBackTranslationEpsilon;
+		}
+
+		[[nodiscard]] bool SameWorldRotation(const Quaternion& a, const Quaternion& b) noexcept
+		{
+			const float sign{ a.Dot(b) >= 0.0f ? 1.0f : -1.0f }; // q と -q は同じ回転
+			return std::fabs(a.GetX() - sign * b.GetX()) <= kWriteBackRotationEpsilon
+				&& std::fabs(a.GetY() - sign * b.GetY()) <= kWriteBackRotationEpsilon
+				&& std::fabs(a.GetZ() - sign * b.GetZ()) <= kWriteBackRotationEpsilon
+				&& std::fabs(a.GetW() - sign * b.GetW()) <= kWriteBackRotationEpsilon;
+		}
+	}
+
+	void WorldPhysicsAttachment::WriteBackTransforms()
+	{
+		const float alpha{ DisplayAlpha() };
+		for (const auto& [entityRaw, binding] : _bindings)
+		{
+			if (!binding.dynamic)
+			{
+				continue;
+			}
+			Vector3f position{};
+			Quaternion rotation{};
+			binding.history.Interpolate(binding.interpolate ? alpha : 1.0f, position, rotation); // 剛体ごとの Off = 最新の歩
+			const WorldTransform current{ ComputeWorldTransform(_world, EntityHandle{ entityRaw }) };
+			if (SameWorldTranslation(current.translation, position) && SameWorldRotation(current.rotation, rotation))
+			{
+				continue; // 見分けがつかない(スリープ中・Pause 中)= 書かない
+			}
+			WriteBackEntityTransform(EntityHandle{ entityRaw }, position, &rotation);
+		}
+		for (const auto& [entityRaw, binding] : _characters)
+		{
+			// キャラクターは直立固定(回転はゲームプレイの見た目 = 物理は書かない)。位置のみ書き戻す。
+			Vector3f position{};
+			Quaternion rotation{};
+			binding.history.Interpolate(binding.interpolate ? alpha : 1.0f, position, rotation);
+			if (SameWorldTranslation(ComputeWorldTransform(_world, EntityHandle{ entityRaw }).translation, position))
+			{
+				continue;
+			}
+			WriteBackEntityTransform(EntityHandle{ entityRaw }, position, nullptr);
+		}
+	}
+
+	void WorldPhysicsAttachment::SnapCharacterTransform(const EntityHandle id, CharacterBinding& binding, const Vector3f& position)
+	{
+		binding.history.Reset(position, Quaternion::Identity); // 前の位置から滑らない
+		WriteBackEntityTransform(id, position, nullptr);       // 次の Step を待たずに Transform も移す
+	}
+
+	bool WorldPhysicsAttachment::TryGetBodyPose(const EntityHandle id, Vector3f& outPosition, Quaternion& outRotation) const
+	{
+		const auto it{ _bindings.find(static_cast<uint64_t>(id)) };
+		return it != _bindings.end() && it->second.body.IsValid()
+			&& _physics.GetBodyTransform(it->second.body, outPosition, outRotation);
+	}
+
+	bool WorldPhysicsAttachment::TryGetQueryBodyPose(const EntityHandle id, Vector3f& outPosition, Quaternion& outRotation) const
+	{
+		const auto it{ _bindings.find(static_cast<uint64_t>(id)) };
+		return it != _bindings.end() && it->second.queryBody.IsValid()
+			&& _physics.GetBodyTransform(it->second.queryBody, outPosition, outRotation);
 	}
 
 	void WorldPhysicsAttachment::UpdateCharacters(float fixedDeltaSeconds)
@@ -1422,32 +1571,6 @@ namespace zen
 		{
 			binding.character->SetLinearVelocity(binding.velocity);
 			binding.character->Update(fixedDeltaSeconds);
-		}
-	}
-
-	void WorldPhysicsAttachment::WriteBackTransforms()
-	{
-		for (const auto& [entityRaw, binding] : _bindings)
-		{
-			if (!binding.dynamic || !_physics.IsBodyActive(binding.body))
-			{
-				continue; // スリープ中は動いていない=書き戻し不要
-			}
-			Vector3f position{};
-			Quaternion rotation{};
-			if (_physics.GetBodyTransform(binding.body, position, rotation))
-			{
-				if (binding.queryBody.IsValid())
-				{
-					_physics.SetBodyTransform(binding.queryBody, position, rotation); // Query(Sensor)は solid に追従
-				}
-				WriteBackEntityTransform(EntityHandle{ entityRaw }, position, &rotation);
-			}
-		}
-		for (const auto& [entityRaw, binding] : _characters)
-		{
-			// キャラクターは直立固定(回転はゲームプレイの見た目 = 物理は書かない)。位置のみ書き戻す。
-			WriteBackEntityTransform(EntityHandle{ entityRaw }, binding.character->GetPosition(), nullptr);
 		}
 	}
 
@@ -1522,7 +1645,7 @@ namespace zen
 			return false;
 		}
 		it->second.character->SetPosition(position);
-		WriteBackEntityTransform(id, position, nullptr); // 次のステップを待たずに見た目も移す
+		SnapCharacterTransform(id, it->second, position); // 次のステップを待たずに Transform も移す(前の位置から滑らない)
 		return true;
 	}
 
@@ -1540,7 +1663,7 @@ namespace zen
 			return false;
 		}
 		it->second.velocity = it->second.character->GetLinearVelocity(); // 復元した速度で続ける
-		WriteBackEntityTransform(id, it->second.character->GetPosition(), nullptr);
+		SnapCharacterTransform(id, it->second, it->second.character->GetPosition());
 		return true;
 	}
 

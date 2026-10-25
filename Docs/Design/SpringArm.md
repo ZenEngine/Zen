@@ -28,7 +28,7 @@ UE の `bUsePawnControlRotation` は無い(コントローラ回転という概�
 |---|---|
 | コンポーネント | `ZnCamera/SpringArmComponent.h`(ZNCLASS・純データ。`RequireComponent = TransformComponent`・追加メニュー "Camera/Spring Arm")。 |
 | 駆動 | `ZnCamera/WorldSpringArmAttachment.h`(WorldSubsystem + WorldObserver)。**Update 位相 priority 200** = ゲームロジック(0)・物理の書き戻し(100)の後、カメラ Director(PreRender)の前。編集中の World でも動く。ラグの時間はワールド時間(`WorldDeltaSeconds`)。走査は World の型索引 `World::ComponentsOf<SpringArmComponent>()`(WorldTypeIndex.md。追加順・Entity 数に依存しない。Range は Update の中で使い切る)。同じ Entity に SpringArm が 2 個あっても処理するのは最初の個体(`FindComponentByType` と同じ個体)だけ = ラグ状態は Entity 単位。 |
-| 書き先 | 直接の子 Entity の **local transform**(`ToLocalTransform(アームの world, 先端の world)`。スケールは子のまま)。変化が無ければ書かない(MarkChanged を撒かない)。 |
+| 書き先 | 直接の子 Entity の **local transform**(`ToLocalTransform(アームの world, 先端の world)`。スケールは子のまま)。変化が無ければ書かない(MarkChanged を撒かない)。物理で動く Entity にアームが付いていれば、根元の Transform は固定ステップの間を補間した値(PhysicsDisplayInterpolation.md)なので先端も滑らかに動く。 |
 | probe | `PhysicsWorld::CastSphere`(新設。Jolt CastShape + SphereShape。レイと同じチャネルフィルタ)。同じ World の `WorldPhysicsAttachment` が無ければ probe なし。 |
 | 登録 | `EngineLoop::RegisterWorldSubsystems`(physics/query の後)。`Entry` と `PhysicsTests` が `CameraProject` に依存。 |
 | C# | `NativeComponents.g.cs` に `SpringArmComponent`(float/bool/Vector3/byte の全プロパティ)。 |
