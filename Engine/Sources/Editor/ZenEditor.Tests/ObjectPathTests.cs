@@ -229,6 +229,19 @@ namespace ZenEditor.Tests
             }
         }
 
+        // 桁あふれ・末尾の改行(正規表現の `$` は改行の手前にも一致する)が、例外の漏れや別の対象への解決にならない。
+        [Fact]
+        public void Boundaries_AreArgumentErrors_NotOtherExceptionsOrOtherTargets()
+        {
+            Assert.Contains("out of range", Fails("e18446744073709551616").Message);
+            Assert.Contains("out of range", Fails("e7/c18446744073709551616").Message);
+            Assert.Contains("out of range", Fails("e7/c10/fields/_cascades[2147483648]").Message);
+            Assert.Contains("No root entity named", Fails("e7\n").Message);
+            Assert.Contains("No child of", Fails("e7/c10\n").Message);
+            Assert.Contains("not a field name", Fails("e7/c10/fields/_intensity\n").Message);
+            Assert.Contains("not a field name", Fails("e7/c10/fields/_cascades[1]\n").Message);
+        }
+
         [Fact]
         public void Fields_NeedTheSchema()
         {

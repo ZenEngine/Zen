@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using ZenEditor.Core.Assets;
@@ -42,9 +43,10 @@ namespace ZenEditor.Operations.Headless
     /// </summary>
     public static class ObjectPath
     {
-        private static readonly Regex EntityIdForm = new("^e[0-9]+$", RegexOptions.CultureInvariant);
-        private static readonly Regex ComponentIdForm = new("^c[0-9]+$", RegexOptions.CultureInvariant);
-        private static readonly Regex FieldSegmentForm = new(@"^([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?$", RegexOptions.CultureInvariant);
+        // 末尾は `\z`(`$` は末尾の改行の手前にも一致し、"e7\n" が e7 に化ける)。数の解釈も空白・符号を許さない NumberStyles.None。
+        private static readonly Regex EntityIdForm = new(@"^e[0-9]+\z", RegexOptions.CultureInvariant);
+        private static readonly Regex ComponentIdForm = new(@"^c[0-9]+\z", RegexOptions.CultureInvariant);
+        private static readonly Regex FieldSegmentForm = new(@"^([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?\z", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// 解決する。<paramref name="path"/> が空ならアセット本体。<paramref name="assetFields"/> = 本体のフィールド名(省略形で「フィールド名 → ルートの
@@ -246,11 +248,10 @@ namespace ZenEditor.Operations.Headless
                     {
                         throw Invalid($"{at}: not an array, so it has no index", null);
                     }
-                    int index = int.Parse(form.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
                     int count = (value as ArrayValue)?.Items.Count ?? 0;
-                    if (index >= count)
+                    if (!int.TryParse(form.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int index) || index >= count)
                     {
-                        throw Invalid($"{at}[{index}]: index out of range (the array has {count} items)", null);
+                        throw Invalid($"{at}[{form.Groups[2].Value}]: index out of range (the array has {count} items)", null);
                     }
                     value = ((ArrayValue)value!).Items[index];
                     type = type.Element;
@@ -274,7 +275,7 @@ namespace ZenEditor.Operations.Headless
 
         private static Entity RequireEntity(EntityDocument document, string idForm)
         {
-            ulong id = ulong.Parse(idForm.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture);
+            ulong id = ParseId(idForm);
             return document.Index.TryGetEntity(new EntityId(id), out Entity entity)
                 ? entity
                 : throw Invalid($"Entity {id} not found", "Entity ids: `zen world list-entities <asset>` (or names/<Name> to find it by name).");
@@ -282,10 +283,16 @@ namespace ZenEditor.Operations.Headless
 
         private static ComponentInstance RequireComponent(Entity entity, string idForm)
         {
-            ulong id = ulong.Parse(idForm.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture);
+            ulong id = ParseId(idForm);
             return entity.Components.FirstOrDefault(c => c.Id.Value == id)
                 ?? throw Invalid($"Component {id} is not on {Describe(entity)} (components: {ComponentLabels(entity)})", null);
         }
+
+        /// <summary>`e123` / `c123` の数。桁が多すぎて 64 ビットに入らなければ引数エラー(例外を漏らさない)。</summary>
+        private static ulong ParseId(string idForm) =>
+            ulong.TryParse(idForm.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong id)
+                ? id
+                : throw Invalid($"'{idForm}': the id is out of range", null);
 
         private static ComponentInstance ByType(Entity entity, string typeName)
         {
