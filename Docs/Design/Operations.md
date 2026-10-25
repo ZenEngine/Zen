@@ -110,13 +110,15 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 ```
 入口        CLI | MCP(stdio)                                  ← zen.exe(CliAdapter / McpAdapter)
 振り分け    状態の持ち主で宛先を決める                         ← zen.exe(OperationRouter)
-実行ホスト  ヘッドレス(ファイル) | エディタ(ファイル + 編集セッション) | ランタイム(エディタ経由)
+実行ホスト  エディタコア(エディタ = UI あり | zen.exe = UI 無し) | ランタイム(エディタ経由)
 ```
 
-**プロセスの役割**: エディタ = 編集セッション(未保存の状態・Undo・表示)の唯一の持ち主。zen.exe = 入口と振り分けを持つ薄い exe で、
-エディタが無いときの実行ホストを兼ねる(「画面の無いエディタ」ではない: 開いているレベル・選択・Undo を持たない)。エディタ自身の GUI 操作は
-zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP をエディタへ埋め込まない理由: stdio のセッションを zen.exe が持つので
-エディタの再起動をまたげる・エディタ無しでも同じ入口で cook 等が動く・接続先を発見ファイルから引くのでポート設定が要らない。
+**プロセスの役割**: エディタ = 編集セッション(未保存の状態・Undo・表示)の唯一の持ち主。zen.exe = 入口と振り分けを持つ exe で、
+エディタが無いときは**UI の無いエディタコア**として同じ処理を自分で実行する(§6f.3。2026-10-25 まではファイルを直接読み書きする別の実行ホストだった)。
+実行ホストの中身は 1 つ(`ZenEditor.Core` の `ContentModule` + `EditorServicesModule`: `IAssetManager` / `ISceneService` / Undo / メインスレッド)で、
+違いは UI があるかと、応答の `host` だけ。エディタ自身の GUI 操作は zen.exe を通らない(向きは zen.exe → エディタの一方通行)。
+MCP をエディタへ埋め込まない理由: stdio のセッションを zen.exe が持つのでエディタの再起動をまたげる・エディタ無しでも同じ入口で cook 等が動く・
+接続先を発見ファイルから引くのでポート設定が要らない。
 
 **振り分けの規則**(`OperationRouter`。宛先 = その op が触る状態の持ち主):
 
@@ -126,7 +128,7 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
 | アセットを書く | `Target = Headless`・`ReadOnly = false`・`WritesAssets = true`・`RunsInCallerProcess = false`(= `OperationDescriptor.EditorOwnsWrites`) | エディタが生きていればエディタ、無ければ zen.exe |
 | アセットを書くが呼び出しプロセス固定 | `RunsInCallerProcess = true`(一括の書き換え・取り込み: `resave-assets` / `migrate-*` / `assets.import` / `level.import-scene` / `reimport-scene` / `bake-placement` / `placement.override`) | zen.exe。エディタが生きていれば注意を診断に足す(下) |
 | アセットを書かない | `WritesAssets = false`(`cook` / `bench.*` / `runtime.run` / `editor.start` / `cas.gc` / `placement.heatmap` / `assets.verify-hashes`) | zen.exe |
-| 読み取り | `Target = Headless`・`ReadOnly = true` | zen.exe(**保存済みのファイル**を読む。エディタの未保存の変更は含まない) |
+| 読み取り | `Target = Headless`・`ReadOnly = true` | zen.exe(**保存済みのファイル**を読む。エディタの未保存の変更は含まない。レベルの一覧は zen.exe の中でそのレベルを開いて読む) |
 
 - **書き込みを委譲する理由**: エディタは外部からのファイルの上書きを検知して読み直さない(`ContentDatabase` の監視は作成・削除・改名だけ)。
   ロード済みの実体を使い回して保存するので、エディタが開いているアセットを zen.exe が直接書くと、次の保存で古い内容に戻る。
@@ -170,6 +172,15 @@ Undo の履歴は積まれる(誰も使わないだけ)。GUI のセッション
   その間に op が書くと変更が消える。バッチが 2 秒来ていないストローク(終了通知の取りこぼし)は、op が来た時点で確定して占有を解く。
   高さのブラシ(`TerrainEditContribution`)は占有していない(未対応)。
 - 対話的な道具(ブラシのストローク進行・途中表示)はエディタ専用のまま。計算(`TerrainPaintBrush`)は分野ライブラリで共有済み。
+
+**レベルを読み書きする op の入口**(`LevelEditing`。`ZenEditor.Operations.Headless`。2026-10-25、#89 段 1-d): こちらも zen.exe とエディタで**同じ 1 つ**。
+対象は**常に `ISceneService` が開いている文書**(GUI と同じ Undo・dirty・拡張 = Prefab の配置)。開いていなければ開く(= エディタでは表示中のレベルを切り替える。
+UE / Unity の LoadLevel と同じ)。ファイルから組んだ別の文書は作らない(ユーザー決定 2026-10-25)。真実 = SceneEditModel.md §4・§5。
+- 開いているレベルに**未保存の変更がある・操作の途中**(ドラッグ)なら切り替えを拒否する(GUI は保存を聞くが、op は聞けない)。検査は読み込みの**前と後**
+  (`PrepareSceneAsync` → 再検査 → `ActivateScene`。読み込みを待つ間に GUI が編集しうる)。後の検査で拒否したら組んだ文書は `EntityDocument.Discard()` で捨てる。
+- 同じレベルを並行して開く(読む op は直列化されない)と、後の方は開いている文書に合流する(組み直すと共有実体の派生個体を剥がす)。
+- `--no-save` は開いている文書に未保存の変更として残る(GUI で編集して保存しないのと同じ。zen.exe ではプロセスが終わるので消える)。
+- 読み取り(一覧)も同じ入口で開くが、操作の途中でも拒否しない(何も当てないので Undo の単位に混ざらない)。
 
 ## 4. JSON-RPC(エディタ制御 API)
 
@@ -348,20 +359,21 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
   (段 0 では実装を変えない)。
 
 ### 6f.3 実行ホストは 1 つ(エディタコア)— 確定の窓口を無くす(ユーザー決定 2026-10-25)
-今は実行ホストが 2 つ(zen.exe = ファイルを直接読み書き / エディタ = 開いている実体・文書)あり、その差を**確定の窓口**
-(`IAssetEditHost` / `ILevelEditHost`。§3.1)の実装 2 組が吸収している。この層は Zen 固有で、UE(コマンドレットも UI 無しでエディタ本体を起こす)にも
+2026-10-25 までは実行ホストが 2 つ(zen.exe = ファイルを直接読み書き / エディタ = 開いている実体・文書)あり、その差を**確定の窓口**
+(`IAssetEditHost` / `ILevelEditHost`)の実装 2 組が吸収していた。この層は Zen 固有で、UE(コマンドレットも UI 無しでエディタ本体を起こす)にも
 Unity(`-batchmode` もエディタのコードそのまま)にも無い。両者は**エディタのプロセスが唯一の実行ホスト**なので、ホストの差を隠す層が要らない。
-Zen も同じ形にする:
+Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
 
 - **zen.exe のヘッドレスは「UI の無いエディタコア」**。`ZenEditor.Core` の `ContentModule`(`IAssetManager` / `IAssetTools` / 取り込み)と
-  `EditorServicesModule`(`ISceneService` / `IAssetSessionRegistry` / Undo)は、zen.exe も既に登録している(`CliComposition` → `DataModules.Create()`。
-  `ContentDatabase` の監視も zen.exe に居る。Core は Avalonia を参照していない)。変えるのは**編集の処理がそのサービスを使う**ことで、登録を増やすことではない。
-  ファイルを直接読み書きする経路(`HeadlessAssetEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`)は作らない。
+  `EditorServicesModule`(`ISceneService` / `IAssetSessionRegistry` / Undo)は、zen.exe も元から登録していた(`CliComposition` → `DataModules.Create()`。
+  `ContentDatabase` の監視も zen.exe に居る。Core は Avalonia を参照していない)。変えたのは**編集の処理がそのサービスを使う**ことで、登録を増やしたのではない。
+  ファイルを直接読み書きする経路(`HeadlessAssetEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`)は無い。
 - ハンドラは **`IAssetManager`(ロード・保存)と `EntityDocument` / リフレクション(`PropertyValuePatch` / `JsonPropertyWriter`)を直接使う**。
-  「開いていれば文書、開いていなければファイルから組んで差し替える」(`ReplaceAsync`)という分岐は無くなる: 文書は常に `IAssetManager` がロードした
+  「開いていれば文書、開いていなければファイルから組んで差し替える」という分岐は無い: 文書は常に `IAssetManager` がロードした
   共有実体から作り、GUI のセッションが付いているかどうかはセッション台帳(`IAssetSessionRegistry`)が知っている。
-- **消すもの**: `IAssetEditHost` / `ILevelEditHost` と実装 4 つ(`Headless*` / `Editor*`)、`ReplaceAsync`、`AllowOpenSession` / `OpenSessionHint`、
-  `LevelEditFiles`(ファイルから文書を組む)、`LevelEdit` / `LevelView`。
+- **消したもの**: `IAssetEditHost` / `ILevelEditHost` と実装 4 つ(`Headless*` / `Editor*`)、`AllowOpenSession` / `OpenSessionHint`、
+  `LevelEditFiles`(ファイルから文書を組む)、`HasUnloadedExtensions` の拒否。**残した名前**: `LevelEdit` / `LevelView` は `LevelEditing` が返す
+  「開いた文書 + 経路 + 切り替えたか」の型として残っている(窓口ではない)。実体を作り直す op の `ReplaceAsync` は `AssetEditing` にある(下の「置き換え」)。
 - **残すもの**: 振り分け(§3.1。状態の持ち主がエディタなら zen.exe はエディタへ委譲する = UE / Unity の「実行中のエディタに頼む」と同じ構図)、
   ストローク中の拒否(`AssetEditLocks`)、UI スレッドでの直列実行(エディタの中)、応答の `host`。
 - **Prefab の編集タブ**: Prefab エディタも `EntityDocument` を編集入口にしているので、開いている文書へ当てれば GUI と同じ Undo・dirty・表示の追従に乗る。
@@ -392,17 +404,16 @@ Zen も同じ形にする:
 - **置き換え(中身を作り直す op)の保護**: `material.create --replace` のように実体を作り直す op は、タブが開いている(タブは古い実体を持ち続け、
   その保存で置き換えが戻る)・未保存の変更がある(捨ててしまう)・ロードが進行中なら拒否する。進行中のロードには合流し、終わってから再検査する。
   書き出しと実体の差し替えは `IAssetManager.Replace`(Core。同期 = 検査から差し替えまで await を挟まない)。
-- **未オープンのアセットの寿命と `--no-save`**(今の振る舞いを型ごとに保つ。2 種類あるのは今の実装の不揃いで、そろえるなら段 3 で互換性の例外として明示する):
-  - `EntityDocument` を使うアセット(レベル / Prefab)で GUI のセッションが無いもの: **一時セッション**で開く(`IAssetSessionRegistry` に登録 → 編集 →
-    保存(`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)→ 解除)。`--no-save` なら一時セッションを捨て、共有実体を
-    ファイルから読み直して変更を残さない(今の「ファイルから組んだ一時文書を捨てる」と同じ結果)。
-  - 共有実体を直接書く型(地形・ScriptData・マテリアルの値など)で GUI のセッションが無いもの: 今と同じく **変更・dirty・Undo をメモリに残して保存だけ省く**
-    (`EditorAssetEditHostTests` が検証している振る舞い)。zen.exe ではプロセスが終わるので、残っても誰も見ない。
+- **`--no-save` の後の状態**(1-d で型ごとの不揃いは解消): どの型も **変更・dirty・Undo をメモリに残して保存だけ省く**(GUI で編集して保存しないのと同じ)。
+  レベルは `ISceneService` が開いている文書に残る(1-d。ユーザー決定: ファイルから組んだ一時文書は作らない)。共有実体を直接書く型(地形・ScriptData・
+  マテリアルの値など)も同じ(`AssetEditingTests` が検証)。zen.exe ではプロセスが終わるので、残っても誰も見ない。
+  GUI のセッションが無いアセットの保存は、保存の間だけ一時セッションを登録する(`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)。
+  ヘッダの編集用メタ(取り込みの記録)は `SaveAsync` がセッションに無ければ今のファイルから引き継ぐ。
 - **受け入れ条件(今の実装が持つ振る舞い)**: 地形の `PinBulksNotIn`(確定前に bulk を読み込む)/ 確定・Undo・Redo で dirty と `IAssetEditObserver` の
   通知が飛ぶ / `Undo.IsComposing`(ドラッグ中)とストローク中の拒否 / 削除で選択から外す(`EntityEdits.Apply` に選択サービスを渡す。
-  `EntityDocument` だけでは起きない)/ レベルは `ISceneService.ActiveDocument` の文書を使う(台帳 `IEntityDocumentRegistry` は段 3)/
-  拡張(Prefab の配置)のデータを読み込んでいない文書(`HasUnloadedExtensions`)では構造を壊しうる操作(削除)を拒否する(`LevelEdit` を消しても、
-  この状態の伝達と拒否は文書側に残す)。
+  `EntityDocument` だけでは起きない)/ レベルは `ISceneService.ActiveDocument` の文書を使う(台帳 `IEntityDocumentRegistry` は段 3)。
+  旧「拡張のデータを読み込んでいない文書では削除を拒否」(`HasUnloadedExtensions`)は、文書が常に拡張を載せて開くので不要になり消した(1-d)。
+  参照先の Prefab が読めない配置が木に無い問題は別(#136: Unity の Missing Prefab と同じくプレースホルダとして木に実体化する)。
 - **テスト**: 共通実装になっても「GUI のセッションあり / なし」の両方の条件を残す(統合して消さない)。
 - #90(`EntityAsset.Persisted` の getter の副作用)は別 Issue のまま(この設計では `IAssetManager` のロード・保存に乗るので、#90 の
   「シリアライザとの接点をどこに置くか」は `AssetManager` の前後に決まる)。
@@ -455,13 +466,13 @@ Zen も同じ形にする:
 - `change.affected[]` に `asset` が入り、複数のアセットを 1 つの `txn` で変えたときに合成した差分から区別できること(段 4)。
 - Prefab: 閉じているファイル・エディタで開いているタブ、の両方で `assets.set` / `world.create-entity` が同じ結果になること(段 3)。
 - 段 1(ホストを 1 つに)は振る舞いを変えないので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*` / 地形の op)がそのまま通ること
-  (§6f.3 の受け入れ条件)。「GUI のセッションあり / なし」の条件は残す。`--no-save` の後の状態を型ごとに確かめる(`EntityDocument` のアセット = 共有実体へ変更が残らない /
-  共有実体を直接書く型 = 変更・dirty・Undo が残る)。zen.exe 側でも同じ。
+  (§6f.3 の受け入れ条件)。「GUI のセッションあり / なし」の条件は残す。`--no-save` の後の状態を確かめる(どの型も変更・dirty・Undo が残り、保存だけ省く。
+  レベルは開いている文書に残る)。zen.exe 側でも同じ。
   加えて `zen level set` / `terrain paint` をエディタあり(委譲)・なし(ヘッドレス)の両方で実機。
 
 ### 6f.6 実装状況
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
-- [ ] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
+- [x] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
   - [x] 1-a(2026-10-25、#128): zen.exe のメインスレッド(`MainThreadInvoker`)、`ThreadAffinity.Ui` → `Main`。計測は上。
   - [x] 1-b(2026-10-25): `AssetEditGuard` / `AssetEditCommitter`(Headless。zen.exe とエディタで共通)、`IAssetManager.ReplaceAsync`、
     `AssetEditLocks` を Headless へ。`AllowOpenSession` を廃止(タブが開いていても同じ共有実体を書く)。窓口 2 つはまだ残る(1-c / 1-d で消す)。
@@ -470,7 +481,7 @@ Zen も同じ形にする:
   - [x] 1-d(2026-10-25): `ILevelEditHost` と実装 2 つ・`LevelEditFiles` を削除し、`LevelEditing`(1 つ)に。レベルは **常に `ISceneService` が開いている文書**
     (開いていなければ `OpenSceneAsync` で開く = 切り替える。開いているレベルに未保存の変更があれば拒否。ユーザー決定: ファイルから組んだ別の文書は作らない)。
     `--no-save` は開いている文書に未保存の変更が残る(型ごとの不揃いは解消)。拡張未ロードの拒否(`HasUnloadedExtensions`)は不要になり削除。
-  - [ ] 1-e 設計書の整合(§3.1 の旧記述の整理)
+  - [x] 1-e(2026-10-25): 設計書の整合(§3.1 の旧記述の整理。`assets.describe` / `assets.get` がまだファイルを直接読む(`AssetsValueFiles`)のは段 2 で `IAssetManager` に乗せる)
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
