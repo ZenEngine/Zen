@@ -12,7 +12,7 @@ namespace ZenEditor.Operations.Hosting
     /// </summary>
     public sealed record OperationContractAssembly(System.Reflection.Assembly Assembly);
 
-    /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタ = Avalonia Dispatcher、zen.exe = <see cref="MainThreadInvoker"/> の編集スレッド)。</summary>
+    /// <summary>Affinity=Main のハンドラをメインスレッドで走らせる口(エディタ = Avalonia Dispatcher、zen.exe = <see cref="MainThreadInvoker"/> の専用スレッド)。</summary>
     public interface IMainThreadInvoker
     {
         Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation);

@@ -169,10 +169,9 @@ namespace ZenEditor.CLI
                 return output.WriteParseErrors(parsed);
             }
             int exitCode = await parsed.InvokeAsync();
-            // メインスレッドへ Post された継続が投げて誰も受け取らなかった例外(op の応答には載らない)。黙って成功で終えない。
-            if (provider.GetRequiredService<MainThreadInvoker>().Fault is { } fault)
+            // メインスレッドへ Post された継続が投げて誰も受け取らなかった例外(op の応答には載らない。発生時に stderr へは出ている)。黙って成功で終えない。
+            if (provider.GetRequiredService<MainThreadInvoker>().Fault != null)
             {
-                Console.Error.WriteLine($"error: unhandled exception on the main thread: {fault}");
                 return exitCode == OperationExitCode.Success ? OperationExitCode.Failure : exitCode;
             }
             return exitCode;

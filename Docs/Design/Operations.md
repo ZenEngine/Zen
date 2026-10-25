@@ -137,7 +137,7 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
 - **新しい op を足すとき**: アセットを書く op は既定で委譲される。ハンドラを `ZenEditor.Operations.Headless` に置いて
   `AddHeadlessOperationHandlers` へ登録する(無いと、エディタ起動中だけ「ハンドラが無い」で落ちる。テスト
   `OperationRoutingTests.EveryDelegatedOperation_HasASharedHandler` が検出する)。委譲できないものは上の 2 つの属性で宣言する。
-- **スレッド**: エディタの中でアセットを書く op は UI スレッドで走る(`EditorOwnsWrites` の op は `Affinity = Any` を `Ui` として扱う)。
+- **スレッド**: アセットを書く op はメインスレッドで走る(`EditorOwnsWrites` の op は `Affinity = Any` を `Main` として扱う。エディタでは UI スレッド)。
   AssetManager・Undo の履歴・ブラシと同じスレッドで直列になる。zen.exe では**メインスレッド**(`MainThreadInvoker`。UI スレッドの代役の専用スレッド 1 本。
   §6f.3)がその役で、同じ op は zen.exe でもこのスレッドで走り、await の継続も戻る(2026-10-25。それまでは呼び出しスレッドのままだった)。
   加えて、アセットを書く op は**ホストの中で 1 つずつ**実行する(`OperationInvoker` が直列化する)。ハンドラは途中で await する

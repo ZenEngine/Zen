@@ -40,7 +40,9 @@ namespace ZenEditor.CLI
             // メインスレッド(Operations.md §6f.3)。エディタの UI スレッドの代役で、アセットを書く op(Affinity=Main)はこの 1 本で走る
             // (OperationInvoker が IMainThreadInvoker として引く)。Undo の履歴・AssetManager はこのスレッドの上で使う前提。
             // ファクトリ登録 = コンテナの破棄でスレッドも畳む(インスタンスを直接渡すと DI が Dispose しない)。
-            services.AddSingleton<MainThreadInvoker>(_ => new MainThreadInvoker());
+            // 継続が投げて誰も受け取らなかった例外は発生時に stderr へ(zen mcp は長寿命で、終了時の検査だけでは届かない)。
+            services.AddSingleton<MainThreadInvoker>(_ => new MainThreadInvoker(
+                onFault: e => System.Console.Error.WriteLine($"error: unhandled exception on the main thread: {e}")));
             services.AddSingleton<IMainThreadInvoker>(sp => sp.GetRequiredService<MainThreadInvoker>());
 
             // リフレクションスキーマ(ランタイムの SchemaDump 出力)。Prefab/Level の cook はコンポーネントの型情報で

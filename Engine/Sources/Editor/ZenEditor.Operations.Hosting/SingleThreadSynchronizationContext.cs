@@ -68,6 +68,9 @@ namespace ZenEditor.Operations.Hosting
         /// <summary>Post された処理が投げた最初の例外(ループは止めない。ベンチはこれがあればその回を失敗にする)。</summary>
         public Exception? Fault { get; private set; }
 
+        /// <summary>Post された処理が投げるたびに(ループスレッド上で)呼ばれる。長寿命のホスト(zen mcp)が発生時に報告する用。</summary>
+        public event Action<Exception>? Faulted;
+
         private void Loop()
         {
             SetSynchronizationContext(this);
@@ -80,6 +83,7 @@ namespace ZenEditor.Operations.Hosting
                 catch (Exception e)
                 {
                     Fault ??= e;
+                    Faulted?.Invoke(e);
                 }
             }
         }

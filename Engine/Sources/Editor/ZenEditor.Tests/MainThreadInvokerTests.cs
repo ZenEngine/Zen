@@ -9,7 +9,7 @@ using ZenEditor.Operations.Hosting;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// zen.exe のメインスレッド(<see cref="MainThreadInvoker"/>。Operations.md §6f.3)。アセットを書く op(Affinity=Ui)は
+    /// zen.exe のメインスレッド(<see cref="MainThreadInvoker"/>。Operations.md §6f.3)。アセットを書く op(Affinity=Main)は
     /// <see cref="OperationInvoker"/> を通るとこの 1 本で走り、await の継続も同じスレッドへ戻ること。
     /// </summary>
     public sealed class MainThreadInvokerTests : IDisposable

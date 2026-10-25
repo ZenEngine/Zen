@@ -14,9 +14,14 @@ namespace ZenEditor.Operations.Hosting
     {
         private readonly SingleThreadSynchronizationContext _context;
 
-        public MainThreadInvoker(string threadName = "ZenMainThread")
+        /// <param name="onFault">Post された継続が投げて誰も受け取らなかった例外の届け先(発生時・メインスレッド上)。null = <see cref="Fault"/> に残すだけ。</param>
+        public MainThreadInvoker(string threadName = "ZenMainThread", Action<Exception>? onFault = null)
         {
             _context = new SingleThreadSynchronizationContext(threadName);
+            if (onFault != null)
+            {
+                _context.Faulted += onFault;
+            }
         }
 
         /// <summary>メインスレッドの managed id(「今そのスレッドに居るか」の検査用)。</summary>
