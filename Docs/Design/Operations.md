@@ -426,7 +426,8 @@ Zen も同じ形にする:
 - `change.affected[]` に `asset` が入り、複数のアセットを 1 つの `txn` で変えたときに合成した差分から区別できること(段 4)。
 - Prefab: 閉じているファイル・エディタで開いているタブ、の両方で `object.set` / `entity.create` が同じ結果になること(段 3)。
 - 段 1(ホストを 1 つに)は振る舞いを変えないので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*` / 地形の op)がそのまま通ること
-  (§6f.3 の受け入れ条件)。「GUI のセッションあり / なし」の条件は残す。`--no-save` の後に共有実体へ変更が残らないことを zen.exe 側でも確かめる。
+  (§6f.3 の受け入れ条件)。「GUI のセッションあり / なし」の条件は残す。`--no-save` の後の状態を型ごとに確かめる(`EntityDocument` のアセット = 共有実体へ変更が残らない /
+  共有実体を直接書く型 = 変更・dirty・Undo が残る)。zen.exe 側でも同じ。
   加えて `zen level set` / `terrain paint` をエディタあり(委譲)・なし(ヘッドレス)の両方で実機。
 
 ### 6f.6 実装状況
