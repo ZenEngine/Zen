@@ -4,8 +4,8 @@ using System.IO;
 namespace Zen
 {
     // Jolt Physics プレビルト(ZenThirdparty の CMake フローで生成した静的ライブラリ)。
-    //   - lib/win64/debug/Jolt.lib   … /MTd、CMake Debug 構成 + アサート/デバッグレンダラー有効。
-    //   - lib/win64/release/Jolt.lib … /MT、CMake Distribution 構成(プロファイラ/デバッグレンダラー無し)。
+    //   - lib/win64/debug/Jolt.lib   … /MDd、CMake Debug 構成 + アサート/デバッグレンダラー有効。
+    //   - lib/win64/release/Jolt.lib … /MD、CMake Distribution 構成(プロファイラ/デバッグレンダラー無し)。
     //
     // 重要: Jolt はライブラリと利用側で JPH_* define が一致していないと ODR 違反で壊れる。
     // ここの ExportDefines は ZenThirdparty/Tools/BuildThirdparty.ps1 の CMake オプションと対。

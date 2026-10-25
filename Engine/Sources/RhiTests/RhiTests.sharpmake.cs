@@ -29,7 +29,7 @@ namespace Zen
             // テストは各.cppが独立(匿名名前空間のヘルパーを持つ)ため、Unityビルドを無効化する。
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
 
-            // 例外/RTTIはエンジン既定(無効)のまま。GoogleTestライブラリも同じ設定でビルドされるため、
+            // 例外(有効)/RTTI(無効)はエンジン既定のまま。GoogleTestライブラリも同じ設定でビルドされるため、
             // GTEST_HAS_EXCEPTIONS/RTTIの整合が取れる(片方だけ変えるとODR不一致になる)。
         }
     }

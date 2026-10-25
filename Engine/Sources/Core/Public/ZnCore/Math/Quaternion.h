@@ -208,8 +208,14 @@ namespace zen
 
 	ZEN_FORCEINLINE std::optional<Quaternion> Quaternion::TryNormalized() const noexcept
 	{
-		// glam と同じ判定: 1/length が有限かつ正のときだけ成功(長さ 0 → inf、NaN → NaN で弾かれる)。
-		const float invLength{ 1.0f / Length() };
+		// glam と同じ判定: 1/length が有限かつ正のときだけ成功。長さ 0・NaN は割る前に弾く
+		// (0 で割る式を書くと、最適化で定数が伝わったときに MSVC が C4723 を出す)。
+		const float length{ Length() };
+		if (!(length > 0.0f))
+		{
+			return std::nullopt;
+		}
+		const float invLength{ 1.0f / length };
 		if (!(std::isfinite(invLength) && invLength > 0.0f))
 		{
 			return std::nullopt;

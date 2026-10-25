@@ -27,14 +27,5 @@ namespace Zen
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.Options.Add(Sharpmake.Options.Vc.Compiler.JumboBuild.Disable);
         }
-
-        public override void ConfigureWin64(Configuration conf, CommonTarget target)
-        {
-            base.ConfigureWin64(conf, target);
-
-            // Alembic の書き込み API は例外を使う。
-            conf.Defines.Remove("_HAS_EXCEPTIONS=0");
-            conf.Options.Add(Sharpmake.Options.Vc.Compiler.Exceptions.Enable);
-        }
     }
 }

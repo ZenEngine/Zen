@@ -22,7 +22,7 @@ namespace zen
 
 	namespace
 	{
-		constexpr uint32_t kTileSize{ 8 }; // 半解像度 px(DepthOfField.slang の kDofTileSize と一致)
+		constexpr uint32_t kDepthOfFieldPassTileSize{ 8 }; // 半解像度 px(DepthOfField.slang の kDofTileSize と一致)
 		constexpr uint32_t kInvalidIndex{ 0xFFFFFFFFu };
 
 		[[nodiscard]] rhi::TextureDesc MakeTextureDesc(uint32_t w, uint32_t h, rhi::TextureFormat format, rhi::TextureUsage usage)
@@ -112,8 +112,8 @@ namespace zen
 		}
 		const uint32_t halfWidth{ (std::max)(width / 2, 1u) };
 		const uint32_t halfHeight{ (std::max)(height / 2, 1u) };
-		const uint32_t tileCountX{ (halfWidth + kTileSize - 1) / kTileSize };
-		const uint32_t tileCountY{ (halfHeight + kTileSize - 1) / kTileSize };
+		const uint32_t tileCountX{ (halfWidth + kDepthOfFieldPassTileSize - 1) / kDepthOfFieldPassTileSize };
+		const uint32_t tileCountY{ (halfHeight + kDepthOfFieldPassTileSize - 1) / kDepthOfFieldPassTileSize };
 		constexpr rhi::TextureUsage kUavSrv{ rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource };
 		constexpr rhi::TextureUsage kRtvSrv{ rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource };
 		const bool scatterEnabled{ settings.scatterThreshold > 0.0f && !debugView };

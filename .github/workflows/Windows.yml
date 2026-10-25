@@ -47,9 +47,8 @@ jobs:
         run: ./GenerateProjectFiles.bat
 
       - name: Build ZenTools
-        # ZenTools(ホストツール)は Debug 固定でビルドする。構成非依存のビルド時ツールであり、
-        # 最適化系(Profile/Retail/Asan)では prebuilt bc7enc.lib(/MD)とエンジンの /MT で
-        # RuntimeLibrary 不一致になるため、ZenTools_Win64.sln は Debug 構成のみを持つ。
+        # ZenTools(ホストツール)は Debug 固定でビルドする。構成非依存のビルド時ツールなので、
+        # ZenTools_Win64.sln は Debug 構成のみを持つ。
         run: msbuild -t:Build /m /p:Configuration=Debug /p:Platform=x64 ./Engine/ZenTools_Win64.sln
 
       - name : Build

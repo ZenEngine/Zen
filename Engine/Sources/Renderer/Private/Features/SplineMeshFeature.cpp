@@ -20,7 +20,7 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSplineMesh, Info, All);
 
-		[[nodiscard]] bool SameSamples(const std::vector<SplineMeshSample>& a, Span<const SplineMeshSample> b)
+		[[nodiscard]] bool SplineMeshFeatureSameSamples(const std::vector<SplineMeshSample>& a, Span<const SplineMeshSample> b)
 		{
 			if (a.size() != b.size())
 			{
@@ -208,7 +208,7 @@ namespace zen
 	void SplineMeshFeature::SetRibbon(const SplineMeshHandle handle, const Span<const SplineMeshSample> samples, const float uvTileMeters)
 	{
 		SplineMeshInstance* instance{ _instances.get(handle) };
-		if (instance == nullptr || (instance->uvTileMeters == uvTileMeters && SameSamples(instance->samples, samples)))
+		if (instance == nullptr || (instance->uvTileMeters == uvTileMeters && SplineMeshFeatureSameSamples(instance->samples, samples)))
 		{
 			return;
 		}

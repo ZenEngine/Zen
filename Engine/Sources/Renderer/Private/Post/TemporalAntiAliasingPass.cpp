@@ -25,10 +25,10 @@ namespace zen
 
 	namespace
 	{
-		constexpr uint32_t kInvalidIndex{ 0xFFFFFFFFu };
-		constexpr uint32_t kGroupSize{ 8 };
+		constexpr uint32_t kTemporalAntiAliasingPassInvalidIndex{ 0xFFFFFFFFu };
+		constexpr uint32_t kTemporalAntiAliasingPassGroupSize{ 8 };
 
-		[[nodiscard]] rhi::TextureDesc MakeTextureDesc(const uint32_t width, const uint32_t height, const rhi::TextureFormat format)
+		[[nodiscard]] rhi::TextureDesc TemporalAntiAliasingPassMakeTextureDesc(const uint32_t width, const uint32_t height, const rhi::TextureFormat format)
 		{
 			rhi::TextureDesc desc{};
 			desc.width = width;
@@ -79,40 +79,40 @@ namespace zen
 	{
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
-		const uint32_t groupsX{ (width + kGroupSize - 1) / kGroupSize };
-		const uint32_t groupsY{ (height + kGroupSize - 1) / kGroupSize };
+		const uint32_t groupsX{ (width + kTemporalAntiAliasingPassGroupSize - 1) / kTemporalAntiAliasingPassGroupSize };
+		const uint32_t groupsY{ (height + kTemporalAntiAliasingPassGroupSize - 1) / kTemporalAntiAliasingPassGroupSize };
 
 		// 履歴 2 本は同じ key で import する。どちらかが無効(初回・リサイズ・epoch・フレーム飛び)なら両方とも読まない。
 		const HistoryTextureHandles color{ colorHistory.Import(graph,
-			MakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey()) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey()) };
 		const HistoryTextureHandles accumulation{ accumulationHistory.Import(graph,
-			MakeTextureDesc(width, height, rhi::TextureFormat::R8_Unorm), view.HistoryKey()) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R8_Unorm), view.HistoryKey()) };
 		const bool historyValid{ color.valid && accumulation.valid };
 
 		const RGTextureHandle dilatedMotion{ graph.CreateTexture(u8"TaaDilatedMotion",
-			MakeTextureDesc(width, height, rhi::TextureFormat::R16G16_Float)) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R16G16_Float)) };
 		const RGTextureHandle dilatedDepth{ graph.CreateTexture(u8"TaaDilatedDepth",
-			MakeTextureDesc(width, height, rhi::TextureFormat::R32G32_Float)) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R32G32_Float)) };
 		const RGTextureHandle reconstructedDepth{ graph.CreateTexture(u8"TaaReconstructedDepth",
-			MakeTextureDesc(width, height, rhi::TextureFormat::R32_Uint)) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R32_Uint)) };
 
 		temporalaagen::gTemporalAACB base{};
-		base.colorIndex = kInvalidIndex;
-		base.depthIndex = kInvalidIndex;
-		base.velocityIndex = kInvalidIndex;
-		base.reactiveIndex = kInvalidIndex;
-		base.historyColorIndex = kInvalidIndex;
-		base.historyAccumulationIndex = kInvalidIndex;
-		base.dilatedMotionIndex = kInvalidIndex;
-		base.dilatedMotionUav = kInvalidIndex;
-		base.dilatedDepthIndex = kInvalidIndex;
-		base.dilatedDepthUav = kInvalidIndex;
-		base.reconstructedDepthIndex = kInvalidIndex;
-		base.reconstructedDepthUav = kInvalidIndex;
-		base.outputColorUav = kInvalidIndex;
-		base.outputAccumulationUav = kInvalidIndex;
-		base.sharpenInputIndex = kInvalidIndex;
-		base.sharpenOutputUav = kInvalidIndex;
+		base.colorIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.depthIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.velocityIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.reactiveIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.historyColorIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.historyAccumulationIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.dilatedMotionIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.dilatedMotionUav = kTemporalAntiAliasingPassInvalidIndex;
+		base.dilatedDepthIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.dilatedDepthUav = kTemporalAntiAliasingPassInvalidIndex;
+		base.reconstructedDepthIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.reconstructedDepthUav = kTemporalAntiAliasingPassInvalidIndex;
+		base.outputColorUav = kTemporalAntiAliasingPassInvalidIndex;
+		base.outputAccumulationUav = kTemporalAntiAliasingPassInvalidIndex;
+		base.sharpenInputIndex = kTemporalAntiAliasingPassInvalidIndex;
+		base.sharpenOutputUav = kTemporalAntiAliasingPassInvalidIndex;
 		base.width = width;
 		base.height = height;
 		base.historyValid = historyValid ? 1u : 0u;
@@ -209,7 +209,7 @@ namespace zen
 			{
 				temporalaagen::gTemporalAACB constants{ base };
 				constants.colorIndex = registry.GetSrvIndex(data.color);
-				constants.reactiveIndex = hasReactive ? registry.GetSrvIndex(data.reactive) : kInvalidIndex;
+				constants.reactiveIndex = hasReactive ? registry.GetSrvIndex(data.reactive) : kTemporalAntiAliasingPassInvalidIndex;
 				if (historyValid)
 				{
 					constants.historyColorIndex = registry.GetSrvIndex(data.historyColor);
@@ -233,7 +233,7 @@ namespace zen
 
 		// ---- 4. RCAS。履歴(色の cur)は汚さず、別のテクスチャを新しいシーンカラーにする。 ----
 		const RGTextureHandle sharpened{ graph.CreateTexture(u8"SceneColorTaaSharpened",
-			MakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float)) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float)) };
 		struct SharpenData final
 		{
 			RGTextureSRV input{};

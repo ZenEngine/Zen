@@ -194,6 +194,10 @@ namespace Zen
             conf.Options.Add(Options.Vc.General.WarningLevel.Level4);
             conf.Options.Add(Options.Vc.General.ExternalWarningLevel.Level0);
             conf.Options.Add(Options.Vc.Compiler.ConformanceMode.Enable);
+            // 例外は全体で有効(/EHsc、_HAS_EXCEPTIONS は既定の 1)。エンジンのコードはエラー処理に例外を使わないが、
+            // 例外を投げる外部ライブラリ(OpenEXR / Alembic / CoACD)と標準ライブラリの定義をそろえ(片方だけ
+            // _HAS_EXCEPTIONS=0 だと std の型の定義が食い違う = C4743)、どこを例外が通っても巻き戻しが正しく働くようにする。
+            conf.Options.Add(Options.Vc.Compiler.Exceptions.Enable);
 
             // DLLエクスポートしたクラスが std::vector / std::unique_ptr 等の非エクスポート型を private メンバに
             // 持つと出る定番警告。privateで ABI に影響しないため抑制する(C4251 を無効化)。
@@ -257,7 +261,6 @@ namespace Zen
         [Configure(Platform.win64)]
         public virtual void ConfigureWin64(Configuration conf, CommonTarget target)
         {
-            conf.Defines.Add("_HAS_EXCEPTIONS=0");
             conf.Defines.Add("ZEN_PLATFORM_WINDOWS=1");
             conf.Defines.Add("PLATFORM_HEADER_NAME=Windows");
             conf.Defines.Add("ZEN_SIMD_SSE=1");
@@ -418,6 +421,9 @@ namespace Zen
         public virtual void ConfigureDebug(Configuration conf, CommonTarget target)
         {
             conf.DefaultOption = Options.DefaultTarget.Debug;
+            // CRT は全構成で DLL(/MD・/MDd)。Debug はモジュールごとの DLL なので、CRT(ヒープ・FILE*・errno・ロケール)を
+            // 1 つに共有する。ZenThirdparty のプレビルドも同じ CRT で作る(不一致はリンク時の LNK2038)。
+            conf.Options.Add(Options.Vc.Compiler.RuntimeLibrary.MultiThreadedDebugDLL);
             //conf.Options.Add(Options.Vc.General.DebugInformation.ProgramDatabase);
             conf.Defines.Add("ZEN_BUILD_DEBUG=1");
             ConfigureProfiler(conf);
@@ -456,12 +462,13 @@ namespace Zen
         public virtual void ConfigureAsan(Configuration conf, CommonTarget target)
         {
             // AddressSanitizer 専用の独立構成(Debug とは別物)。
-            // モノリシック(Lib): MSVCのASanは単一モジュール+静的ランタイムが最も安定で、Profile/Retailと同じ
-            // 非DLL方式を再利用する(ConfigureAllのDLL条件はDebugのみ)。Tracyは有効化しない。
+            // モノリシック(Lib): Profile/Retail と同じ非DLL方式を再利用する(ConfigureAllのDLL条件はDebugのみ)。Tracyは有効化しない。
+            // CRT は /MD(VS 2022 17.7 以降の ASan は /MT・/MD とも同じ clang_rt.asan_dynamic の DLL を使う)。
             // 最適化は Profile 相当(/O2)+デバッグ情報(ASanレポートのシンボル化用)。慣例どおり ASan は
             // -O0 ではなく最適化ありで回す(計測が現実的で、スタックトレースも十分得られる)。asserts は有効。
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_ASAN=1");
+            conf.Options.Add(Options.Vc.Compiler.RuntimeLibrary.MultiThreadedDLL);
 
             conf.AdditionalCompilerOptions.Add("/fsanitize=address");
             // ASan は Edit&Continue・インクリメンタルリンクと非互換。PDB形式のデバッグ情報を使い、増分リンクを切る。
@@ -475,6 +482,7 @@ namespace Zen
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_PROFILE=1");
+            conf.Options.Add(Options.Vc.Compiler.RuntimeLibrary.MultiThreadedDLL);
             ConfigureProfiler(conf);
         }
 
@@ -484,6 +492,7 @@ namespace Zen
         {
             conf.DefaultOption = Options.DefaultTarget.Release;
             conf.Defines.Add("ZEN_BUILD_RETAIL=1");
+            conf.Options.Add(Options.Vc.Compiler.RuntimeLibrary.MultiThreadedDLL);
             conf.Options.Add(Options.Vc.Compiler.Optimization.MaximizeSpeed);
             conf.Options.Add(Options.Vc.General.WholeProgramOptimization.LinkTime);
             conf.Options.Add(Options.Vc.Linker.LinkTimeCodeGeneration.UseLinkTimeCodeGeneration);

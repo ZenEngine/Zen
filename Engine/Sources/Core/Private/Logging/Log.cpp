@@ -23,7 +23,7 @@ namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] const char* ToString(const LogLevel level) noexcept
+		[[nodiscard]] const char* LogToString(const LogLevel level) noexcept
 		{
 			switch (level)
 			{
@@ -70,7 +70,7 @@ namespace zen
 				now.millisecond,
 				static_cast<unsigned long long>(record.threadId),
 				reinterpret_cast<const char*>(record.category->GetName()),
-				ToString(record.level),
+				LogToString(record.level),
 				reinterpret_cast<const char*>(record.message.ToView().GetData())) };
 			outLength = lineLength > 0
 				? (std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1)

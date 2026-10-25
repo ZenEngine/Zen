@@ -4,11 +4,11 @@ using System.IO;
 namespace Zen
 {
     // Alembic 1.8 プレビルト(ZenThirdparty の CMake フローで生成した静的ライブラリ、Ogawa バックエンドのみ)。
-    //   - lib/win64/debug/Alembic.lib   … /MTd。Engine の Debug 構成が消費する。
-    //   - lib/win64/release/Alembic.lib … /MT。Engine の Profile/Retail/Asan が共用する。
+    //   - lib/win64/debug/Alembic.lib   … /MDd。Engine の Debug 構成が消費する。
+    //   - lib/win64/release/Alembic.lib … /MD。Engine の Profile/Retail/Asan が共用する。
     // Imath に依存する(AddPublicDependency で連鎖リンクされる)。
     // ヘッダは include/Alembic/ 配下(#include <Alembic/AbcGeom/All.h>)。
-    // 注意: Alembic は API が例外を投げる。利用側モジュールは _HAS_EXCEPTIONS=0 を外し /EHsc を有効にすること。
+    // 注意: Alembic は API が例外を投げる。Engine は全体で例外を有効にしている(/EHsc)。例外はこのライブラリを包むモジュールの中で捕まえる。
     [Sharpmake.Export]
     public class AlembicProject : CommonProject
     {

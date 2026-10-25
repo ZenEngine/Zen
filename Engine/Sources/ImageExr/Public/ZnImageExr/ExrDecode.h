@@ -7,7 +7,7 @@ namespace zen
 {
 	/**
 	* OpenEXR デコードの境界関数(ImageExr 静的 lib)。例外はこの関数の中で吸収され、外へ伝播しない
-	* (エンジン側は _HAS_EXCEPTIONS=0 のため)。
+	* (エンジンはエラー処理に例外を使わないため)。
 	* 成功時: outRgba に RGBA32F(タイトパック、top-left 原点、width*height*4 float)を書き true。
 	* 失敗時(EXR でない/壊れている/巨大すぎる): false(out 引数は未定義)。
 	*/

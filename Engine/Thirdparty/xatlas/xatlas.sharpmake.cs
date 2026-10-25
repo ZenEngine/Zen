@@ -4,8 +4,8 @@ using System.IO;
 namespace Zen
 {
     // xatlas(ZenThirdparty で生成したプレビルド)。
-    //   - lib/win64/debug/xatlas.lib   … /MTd(静的デバッグCRT)。Engine の Debug 構成が消費する。
-    //   - lib/win64/release/xatlas.lib … /MT (静的リリースCRT)。Engine の Profile/Retail/Asan が共用する。
+    //   - lib/win64/debug/xatlas.lib   … /MDd(DLL のデバッグCRT)。Engine の Debug 構成が消費する。
+    //   - lib/win64/release/xatlas.lib … /MD (DLL のリリースCRT)。Engine の Profile/Retail/Asan が共用する。
     // ソースはビルドしない。利用側は conf.AddPublicDependency<XatlasProject>(target) で参照する。
     [Sharpmake.Export]
     public class XatlasProject : CommonProject
@@ -32,7 +32,7 @@ namespace Zen
 
             conf.IncludeSystemPaths.Add(Path.Combine(XatlasRootPath, "include"));
 
-            // Engine の Debug のみデバッグCRT(/MTd)。それ以外(Profile/Retail/Asan)は /MT の release を共用。
+            // Engine の Debug のみデバッグCRT(/MDd)。それ以外(Profile/Retail/Asan)は /MD の release を共用。
             string variant = target.Optimization == Optimization.Debug ? "debug" : "release";
             conf.LibraryPaths.Add(Path.Combine(XatlasRootPath, "lib", "win64", variant));
             conf.LibraryFiles.Add("xatlas.lib");

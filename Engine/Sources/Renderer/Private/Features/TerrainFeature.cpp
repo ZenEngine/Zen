@@ -45,7 +45,7 @@ namespace zen
 		static CVarInt GCVarTerrainDisplacement(u8"r.Terrain.Displacement", 1,
 			u8"地形の表面変位バッファ(TerrainFeature::SetSurfaceDisplacement)を頂点生成に足す: 0=Off 1=On");
 
-		constexpr uint64_t kNodeVertexBufferBytes{
+		constexpr uint64_t kTerrainFeatureNodeVertexBufferBytes{
 			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(kTerrainRenderVerticesPerNode) * kPackedMeshVertexStride };
 
 	}
@@ -295,7 +295,7 @@ namespace zen
 			return buffer;
 		}
 		rhi::BufferDesc desc{};
-		desc.sizeInBytes = kNodeVertexBufferBytes;
+		desc.sizeInBytes = kTerrainFeatureNodeVertexBufferBytes;
 		desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopyDst;
 		desc.memory = rhi::MemoryAccess::GpuOnly;
 		desc.debugName = u8"TerrainNodeVertices";

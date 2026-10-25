@@ -19,7 +19,8 @@ namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] inline bool IsHole(float h) noexcept { return h >= FLT_MAX; }
+		// unity ビルドで他の TU の同名の関数と衝突しないよう、ファイルの接頭辞を付ける(FlowIsHole / OcclIsHole と同じ)。
+		[[nodiscard]] inline bool WorldDataIsHole(float h) noexcept { return h >= FLT_MAX; }
 
 		[[nodiscard]] inline uint32_t ClampIndex(int64_t v, uint32_t n) noexcept
 		{
@@ -93,7 +94,7 @@ namespace zen
 		const float hxp{ heights[static_cast<size_t>(z) * width + xp] };
 		const float hzm{ heights[static_cast<size_t>(zm) * width + x] };
 		const float hzp{ heights[static_cast<size_t>(zp) * width + x] };
-		if (IsHole(hxm) || IsHole(hxp) || IsHole(hzm) || IsHole(hzp)) return 0.0f;
+		if (WorldDataIsHole(hxm) || WorldDataIsHole(hxp) || WorldDataIsHole(hzm) || WorldDataIsHole(hzp)) return 0.0f;
 		// GPU(TerrainWorldDataGen.slang)と同じ演算順: 差 / (サンプル数 × spacing)。
 		const float dx{ xp > xm ? (hxp - hxm) / (static_cast<float>(xp - xm) * spacing) : 0.0f };
 		const float dz{ zp > zm ? (hzp - hzm) / (static_cast<float>(zp - zm) * spacing) : 0.0f };
@@ -112,7 +113,7 @@ namespace zen
 		const float hxp{ heights[static_cast<size_t>(z) * width + xp] };
 		const float hzm{ heights[static_cast<size_t>(zm) * width + x] };
 		const float hzp{ heights[static_cast<size_t>(zp) * width + x] };
-		if (IsHole(hxm) || IsHole(hxp) || IsHole(hzm) || IsHole(hzp)) return 0.0f;
+		if (WorldDataIsHole(hxm) || WorldDataIsHole(hxp) || WorldDataIsHole(hzm) || WorldDataIsHole(hzp)) return 0.0f;
 		// 境界では xp-xm が 1 になる = 片側差分。
 		const float dx{ xp > xm ? (hxp - hxm) / (static_cast<float>(xp - xm) * spacing) : 0.0f };
 		const float dz{ zp > zm ? (hzp - hzm) / (static_cast<float>(zp - zm) * spacing) : 0.0f };
@@ -133,7 +134,7 @@ namespace zen
 		float hxp{ heights[static_cast<size_t>(z) * width + xp] };
 		float hzm{ heights[static_cast<size_t>(zm) * width + x] };
 		float hzp{ heights[static_cast<size_t>(zp) * width + x] };
-		if (IsHole(h0) || IsHole(hxm) || IsHole(hxp) || IsHole(hzm) || IsHole(hzp)) return 0.0f;
+		if (WorldDataIsHole(h0) || WorldDataIsHole(hxm) || WorldDataIsHole(hxp) || WorldDataIsHole(hzm) || WorldDataIsHole(hzp)) return 0.0f;
 		// 境界(index が clamp で自分に一致)は線形外挿 h[x−1] := 2h[x] − h[x+1] = 平面で曲率 0 を保つ。
 		if (xm == x) hxm = 2.0f * h0 - hxp;
 		if (xp == x) hxp = 2.0f * h0 - hxm;

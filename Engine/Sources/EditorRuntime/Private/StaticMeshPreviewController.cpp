@@ -38,7 +38,7 @@ namespace zen
 
 		// ロード停滞の警告しきい値(フレーム ≈ 10 秒)。リトライは無言・無限なので、依存が壊れて
 		// 解決しない場合に原因(どの Guid が未解決か)をログへ1回だけ出す(リトライ自体は続ける)。
-		constexpr uint32_t kLoadStallWarnFrames{ 600 };
+		constexpr uint32_t kStaticMeshPreviewControllerLoadStallWarnFrames{ 600 };
 	}
 
 	StaticMeshPreviewController::StaticMeshPreviewController(PreviewScene& scene, ResourceManager& resources)
@@ -149,7 +149,7 @@ namespace zen
 			// (登録時の自動再キュー+Ready 昇格の連鎖回復)。ここは解決を待つだけでよい。
 			// 長時間解決しない = パス未登録 or 本体/Hard 依存(material 等)のロード失敗。
 			// リトライは無言なので、原因調査の起点になる Guid を1回だけ警告する。
-			if (++_loadStallFrames == kLoadStallWarnFrames)
+			if (++_loadStallFrames == kStaticMeshPreviewControllerLoadStallWarnFrames)
 			{
 				ZEN_LOG(LogMeshPreviewController, Warning,
 					u8"プレビュー: StaticMesh {GuidLow:x}-{GuidHigh:x} が解決しません(パス未登録 or "

@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // HarfBuzz 14.3.1 プレビルド(ZenThirdparty で生成)。Debug=/MTd, Release=/MT の 2 バリアント。
+    // HarfBuzz 14.3.1 プレビルド(ZenThirdparty で生成)。Debug=/MDd, Release=/MD の 2 バリアント。
     // ライセンス: MIT(Old MIT)。
     // hb-ft(FreeType 連携)を有効にしてビルドしているため、最終リンクで freetype も必要。
     // AddPublicDependency<FreetypeProject> で利用側へ伝播する。
