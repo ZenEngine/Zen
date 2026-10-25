@@ -407,6 +407,7 @@ Zen も同じ形にする:
 |---|---|---|---|
 | 2 | `assets.describe <asset> [object]` | 型・フィールド(型・制約・既定値・今の値)。`EntityAsset` のエンティティは直下の子とコンポーネントの一覧も。今の op を全アセット型に広げる | `assets.describe`(ScriptData 限定) |
 | 2 | `assets.get <asset> [object] [--field]` | 今の値(JSON。`world entity list --components` / `assets set` と同じ形) | `assets.get`(ScriptData 限定) |
+| 2 | `world.entity.find [asset] <query> [--type T] [--in <object>] [--max N]` | 名前(部分一致 / glob)・型(派生を含む)・部分木でエンティティを探し、**一致した個体の id・名前・名前の経路・コンポーネント型の一覧だけ**を返す(軽い。`object` にそのまま使える)。`assets.find` の World 版。木を読むのは `list` | なし(`level.entity.list --name` で代用していた) |
 | 2 | `world.entity.list [asset] [--entity <object>] [--depth] [--name] [--type] [--components] [--max-entities]` | エンティティの一覧(再帰・派生型での絞り込み・件数の上限と打ち切りの通知・未展開の Prefab の通知)。引数と応答は `level.entity.list` をそのまま引き継ぎ、対象をレベル / Prefab / 開いている World に | `level.entity.list` |
 | 3 | `assets.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | 書いたフィールドだけ(今の op を全アセット型 + `object` に広げる)。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階は `assets.set` の全部を持つ: `validated / applied / undo / saved / reloadedEditor / reloadedRuntime / host / change`(対象に無い段階は `n/a`。例: エンティティには `reloadedRuntime` は無く、ScriptData には `stale-if-open` / `pending` がある) | `level.set` / `assets.set` / `texture.set` |
 | 3 | `world.entity.create [asset] [--name] [--parent <object>] [--index] [--components A B]` / `world.entity.delete [asset] <object>` / `world.entity.reparent [asset] <object> [--parent] [--index]` | レベル / Prefab / 開いている World。組み立てと検証は GUI と共通の `EntityEdits`(SceneEditModel.md §5) | `level.entity.*` |
@@ -446,7 +447,7 @@ Zen も同じ形にする:
 ### 6f.6 実装状況
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
 - [ ] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
-- [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.entity.list`
+- [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.entity.find` / `world.entity.list`
 - [ ] 段 3 `assets.set`(全アセット型)・`world.entity.*`・`entity.component.*`・`world.entity.duplicate`・`world.prefab.place`・`world.entity.to-prefab`・`world.open` / `world.new`・`assets.save`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md
