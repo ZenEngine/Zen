@@ -60,7 +60,12 @@ namespace ZenEditor.Operations.Hosting
                 }
             }
 
-            if (_services.GetService(descriptor.HandlerType) is not IOperationHandler handler)
+            // ハンドラの有無はここで確かめるが、**実体の解決はハンドラを走らせるスレッドで行う**(下の run)。ハンドラが引く singleton
+            // (Undo の履歴 = 作ったスレッドに縛られる、AssetManager)が、初回の解決で呼び出しスレッドの持ち物になってしまうのを防ぐ。
+            bool registered = _services.GetService<IServiceProviderIsService>() is { } check
+                ? check.IsService(descriptor.HandlerType)
+                : _services.GetService(descriptor.HandlerType) != null; // 有無を問えないコンテナだけ、ここで解決して確かめる
+            if (!registered)
             {
                 return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.NoHandler,
                     $"No handler is registered for operation '{descriptor.Name}' on this host."));
@@ -97,7 +102,14 @@ namespace ZenEditor.Operations.Hosting
 
             try
             {
-                Func<Task<object?>> run = () => handler.HandleObjectAsync(request, context);
+                Func<Task<object?>> run = () =>
+                {
+                    if (_services.GetService(descriptor.HandlerType) is not IOperationHandler handler)
+                    {
+                        throw new InvalidOperationException($"No handler is registered for operation '{descriptor.Name}' on this host.");
+                    }
+                    return handler.HandleObjectAsync(request, context);
+                };
                 object? result = descriptor.Affinity switch
                 {
                     ThreadAffinity.Main when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),

@@ -141,6 +141,39 @@ namespace ZenEditor.Tests
             new TerrainPaintHandler(_editing).HandleAsync(
                 new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = value, Rect = new[] { 0, 0, 8, 8 }, NoSave = noSave }, _context);
 
+        // GUI のセッションが無いアセットの保存は、開いたときのヘッダの編集用メタ(取り込みの記録)を焼き直す(保存の間だけ一時セッション)。
+        [Fact]
+        public Task SaveWithoutASession_KeepsTheEditorMetadata() => OnUi(async () =>
+        {
+            const string metadata = "{\"import\":\"heightmap.png\"}";
+            File.WriteAllBytes(RealPath, _serializer.Write(ReadFile(), _id, metadata)); // メタ付きで書き直す(実体は未ロード)
+            TerrainPaintResponse response = await PaintAsync();
+            Assert.True(response.Saved);
+            Assert.True(AssetFile.TryReadHeader(RealPath, out AssetFileHeader header));
+            Assert.Equal(metadata, header.EditorMetadata);
+            Assert.False(_sessions.TryGet(_id, out _)); // 一時セッションは保存後に外れる
+            Assert.False(_assets.IsDirty(_id));
+        });
+
+        // 保存が失敗しても一時セッションは外れ、dirty は残る(変更は共有実体に適用済み)。
+        [Fact]
+        public Task SaveFailure_UnregistersTheTemporarySession_AndKeepsDirty() => OnUi(async () =>
+        {
+            TerrainAsset live = await LiveAsync();
+            var info = new FileInfo(RealPath) { IsReadOnly = true };
+            try
+            {
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => PaintAsync()); // 読み取り専用のファイルへの書き込み
+            }
+            finally
+            {
+                info.IsReadOnly = false;
+            }
+            Assert.False(_sessions.TryGet(_id, out _));
+            Assert.True(_assets.IsDirty(_id));
+            Assert.Same(live, _assets.Get(await _assets.LoadAssetAsync<TerrainAsset>(_id)));
+        });
+
         [Fact]
         public Task SharedHandler_EditsTheLiveInstance_SavesAndRecordsOneUndoStep() => OnUi(async () =>
         {
