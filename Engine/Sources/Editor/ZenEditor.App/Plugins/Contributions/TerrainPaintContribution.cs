@@ -83,10 +83,10 @@ namespace ZenEditor.App.Plugins.Contributions
         private bool _processing;
         private Stroke? _stroke;
 
-        private readonly Operations.AssetEditLocks? _locks;
+        private readonly ZenEditor.Operations.Headless.AssetEditLocks? _locks;
 
         public TerrainPaintContribution(RuntimeChannel channel, ViewportService viewport, IAssetManager assets, IUndoRedo undo, ILogService log,
-            TerrainToolState? toolState = null, AssetSerializer? serializer = null, Operations.AssetEditLocks? locks = null)
+            TerrainToolState? toolState = null, AssetSerializer? serializer = null, ZenEditor.Operations.Headless.AssetEditLocks? locks = null)
         {
             _locks = locks;
             _channel = channel;
@@ -337,7 +337,7 @@ namespace ZenEditor.App.Plugins.Contributions
         private static readonly TimeSpan IdleStrokeTimeout = TimeSpan.FromSeconds(2);
 
         /// <summary>
-        /// op が同じ地形を書こうとしたとき(<see cref="Operations.AssetEditLocks"/> から。UI スレッド)。バッチがしばらく来ていない
+        /// op が同じ地形を書こうとしたとき(<see cref="ZenEditor.Operations.Headless.AssetEditLocks"/> から。UI スレッド)。バッチがしばらく来ていない
         /// ストローク(終了通知の取りこぼし・ランタイムの切断)はここで確定して占有を解く = op を永久に塞がない。
         /// まだ押したままだった場合、続きのバッチは新しいストロークとして始まる(op の変更を含む写しから。Undo は 2 段になる)。
         /// </summary>

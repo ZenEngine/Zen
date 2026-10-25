@@ -113,7 +113,7 @@ namespace ZenEditor.Operations.Headless.Handlers
     internal sealed class AssetsSetHandler(IAssetEditHost host, TypeRegistry? registry = null)
         : IOperationHandler<AssetsSetRequest, AssetsSetResponse>
     {
-        private static readonly AssetOpenOptions Open = new() { Kind = "ScriptData", AllowOpenSession = true };
+        private static readonly AssetOpenOptions Open = new() { Kind = "ScriptData" };
 
         public async Task<AssetsSetResponse> HandleAsync(AssetsSetRequest request, OperationContext context)
         {

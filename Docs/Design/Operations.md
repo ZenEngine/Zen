@@ -165,8 +165,8 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
   (`PinBulksNotIn`)。保存でファイルから消えた後では Undo が中身を戻せない。
 - `ReplaceAsync`(エディタ)は先にそのアセットのロードを済ませる(進行中のロードへ合流する)。ロードの途中でファイルを書き換えると、
   置換前の実体が後から登録され、その保存で置換が戻るため。
-- **編集タブ(セッション)が開いているアセット**は既定で拒否する(タブの編集モデルが op の変更を知らず、タブの保存で消える)。実体を直接
-  書き換えても表示・保存が追従する型だけ `AllowOpenSession`(地形・ScriptData)。
+- **編集タブ(セッション)が開いているアセット**も書く(2026-10-25、#89 段 1-b。それまでは型ごとの `AllowOpenSession` で拒否していた)。
+  op はエディタと同じ共有実体を書き、開いているタブはそれに追従するのが規則(§6f.3)。実体を作り直す置き換えだけはタブが開いていれば拒否する。
 - **ストローク中のアセット**は拒否する(`AssetEditLocks`)。Field の手描きのブラシは開始時に行の bulk を写し、終了で丸ごと差し替えるので、
   その間に op が書くと変更が消える。バッチが 2 秒来ていないストローク(終了通知の取りこぼし)は、op が来た時点で確定して占有を解く。
   高さのブラシ(`TerrainEditContribution`)は占有していない(未対応)。
@@ -385,13 +385,14 @@ Zen も同じ形にする:
   UI スレッド前提。エディタでは UI スレッドがこれ。**zen.exe にもメインスレッド 1 本と、その上で継続を走らせる `SynchronizationContext` を設ける**
   (サービスの生成・ロード後の編集・保存後処理をそこで行う。MCP のセッションで要求が別スレッドから来ても、書き込みはこのスレッドへ投げる)。
   読み取り op は並行のまま(§3.1)だが、文書を読むものは同じスレッドで読む(編集中の木を別スレッドから覗かない)。
-- **編集タブのあるアセットの保護**: 独立した編集モデルを持つ型(マテリアル・エフェクト・シーケンスなど「タブの保存が実体を書き戻す」型)は、
-  タブが開いていれば書かない(今の `AllowOpenSession = false` と同じ結果。hint は「タブを閉じる」)。実体を直接書いても表示・保存が追従する型
-  (地形・ScriptData・`EntityDocument` を使うレベル / Prefab)は書ける。この区別は型ごとの宣言(`IAssetEditObserver` の登録や、アセット型の属性)で
-  表し、ハンドラには書かない。
-- **置き換え(中身を作り直す op)の保護**: `material.create --replace` のように実体を作り直す op は、タブが開いている・未保存の変更がある・ロードが
-  進行中なら拒否する。進行中のロードには合流し、終わってから再検査する(今の `ReplaceAsync` の順序契約)。実装は `IAssetManager` の置き換え API
-  (ロード済み実体の差し替え + 観測者の付け替え)として Core に置く。
+- **編集タブが開いていても書く**(ユーザー決定 2026-10-25): UE / Unity と同じく実体は 1 つで、op はエディタと同じ共有実体
+  (`IAssetManager` がロードしたもの。各エディタも `LoadAssetAsync` で同じ実体を得ている)を書き、**開いているエディタはその実体に追従しなければならない**。
+  追従しないエディタがあれば、それはそのエディタの不具合として Issue にして直す(op 側で拒否して隠さない。型ごとの `AllowOpenSession` は廃止)。
+  Guard(`AssetEditGuard`)に残す条件は UE にも相当物があるものだけ: **操作の途中**(ストロークの占有 `AssetEditLocks`、文書の `Undo.IsComposing`)と、
+  下の置き換えの未保存の変更。
+- **置き換え(中身を作り直す op)の保護**: `material.create --replace` のように実体を作り直す op は、タブが開いている(タブは古い実体を持ち続け、
+  その保存で置き換えが戻る)・未保存の変更がある(捨ててしまう)・ロードが進行中なら拒否する。進行中のロードには合流し、終わってから再検査する。
+  書き出しと実体の差し替えは `IAssetManager.Replace`(Core。同期 = 検査から差し替えまで await を挟まない)。
 - **未オープンのアセットの寿命と `--no-save`**(今の振る舞いを型ごとに保つ。2 種類あるのは今の実装の不揃いで、そろえるなら段 3 で互換性の例外として明示する):
   - `EntityDocument` を使うアセット(レベル / Prefab)で GUI のセッションが無いもの: **一時セッション**で開く(`IAssetSessionRegistry` に登録 → 編集 →
     保存(`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)→ 解除)。`--no-save` なら一時セッションを捨て、共有実体を
@@ -462,6 +463,10 @@ Zen も同じ形にする:
 ### 6f.6 実装状況
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
 - [ ] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
+  - [x] 1-a(2026-10-25、#128): zen.exe のメインスレッド(`MainThreadInvoker`)、`ThreadAffinity.Ui` → `Main`。計測は上。
+  - [x] 1-b(2026-10-25): `AssetEditGuard` / `AssetEditCommitter`(Headless。zen.exe とエディタで共通)、`IAssetManager.ReplaceAsync`、
+    `AssetEditLocks` を Headless へ。`AllowOpenSession` を廃止(タブが開いていても同じ共有実体を書く)。窓口 2 つはまだ残る(1-c / 1-d で消す)。
+  - [ ] 1-c 値系ハンドラの移行と `IAssetEditHost` の削除 / 1-d レベル系の移行と `ILevelEditHost`・`LevelEditFiles` の削除 / 1-e 設計書の整合
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`

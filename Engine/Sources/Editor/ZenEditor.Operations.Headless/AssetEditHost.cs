@@ -14,16 +14,6 @@ namespace ZenEditor.Operations.Headless
 
         /// <summary>見つからないときの hint(null = assets.find の案内)。</summary>
         public string? NotFoundHint { get; init; }
-
-        /// <summary>
-        /// エディタでそのアセットの編集タブ(セッション)が開いていても、開いている実体へ直接当ててよい。
-        /// 既定 false = 拒否する(タブの編集モデルが op の変更を知らず、タブの保存で op の変更が消えるため)。
-        /// true にするのは、実体を直接書き換えても表示・保存が追従する型だけ。
-        /// </summary>
-        public bool AllowOpenSession { get; init; }
-
-        /// <summary>編集タブが開いていて拒否するときの hint(null = タブを閉じる案内)。開いている文書向けの op があるならそれを案内する。</summary>
-        public string? OpenSessionHint { get; init; }
     }
 
     /// <summary>変更の確定の指定。<see cref="Undo"/> / <see cref="Redo"/> は両方あるときだけ履歴へ積む(エディタ。ヘッドレスは捨てる)。</summary>

@@ -801,6 +801,7 @@ namespace ZenEditor.Tests
                 Task.FromResult<AssetHandle<T>>(default);
             public Task SaveAsync(Asset assetToSave) => Task.CompletedTask;
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public void Replace(AssetId id, Asset asset, string? editorMetadata) => throw new System.NotSupportedException();
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset => new(id);
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset
             {

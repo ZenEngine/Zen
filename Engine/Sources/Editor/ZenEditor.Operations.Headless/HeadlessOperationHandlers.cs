@@ -16,6 +16,10 @@ namespace ZenEditor.Operations.Headless
     {
         public static IServiceCollection AddHeadlessOperationHandlers(this IServiceCollection services)
         {
+            // アセットを書く op の保護と後始末(Operations.md §6f.3)。zen.exe とエディタで同じもの(エディタは観測者とストロークの占有が足される)。
+            services.AddSingleton<AssetEditLocks>();
+            services.AddSingleton<AssetEditGuard>();
+            services.AddSingleton<AssetEditCommitter>();
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
