@@ -90,7 +90,9 @@ namespace ZenEditor.Operations.Headless
             }
             else
             {
-                bool isField = assetFields?.Contains(first) == true;
+                // フィールド名の判定は添字 `[n]` を除いた名前で(`items[0]` = `fields/items[0]` の省略形)。
+                Match fieldForm = FieldSegmentForm.Match(first);
+                bool isField = fieldForm.Success && assetFields?.Contains(fieldForm.Groups[1].Value) == true;
                 Entity[] named = roots.Where(e => e.Name == first).ToArray();
                 if (isField && named.Length > 0)
                 {

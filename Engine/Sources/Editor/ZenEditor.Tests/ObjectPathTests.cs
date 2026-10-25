@@ -185,6 +185,10 @@ namespace ZenEditor.Tests
             Assert.Equal(new[] { "Name" }, field.Segments);
             Assert.Equal("fields/Name", field.Canonical);
             Assert.Equal(new[] { "Speed", "items[0]" }, Assert.IsType<AssetFieldTarget>(Resolve("Speed/items[0]", new[] { "Speed" })).Segments);
+            var indexed = Assert.IsType<AssetFieldTarget>(Resolve("Speed[1]", new[] { "Speed" })); // 添字付きでもフィールド名で判定する
+            Assert.Equal(new[] { "Speed[1]" }, indexed.Segments);
+            Assert.Equal("fields/Speed[1]", indexed.Canonical);
+            Assert.Contains("No root entity named 'Speed[1]'", Fails("Speed[1]").Message); // 本体にそのフィールドが無ければルートの名前として探す
         }
 
         [Fact]
