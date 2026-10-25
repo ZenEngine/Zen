@@ -12,9 +12,9 @@ namespace ZenEditor.Operations.Headless.Handlers
 {
     /// <summary>
     /// <c>level.entity.list</c>(Docs/Design/SceneEditModel.md §5)。zen.exe とエディタが同じこれを使う。どの文書を読むかは
-    /// <see cref="ILevelEditHost.ReadAsync"/> だけが知る(エディタで開いていれば開いている文書、そうでなければファイル)。読むだけ。
+    /// <see cref="LevelEditing.ReadAsync"/> だけが知る(エディタで開いていれば開いている文書、そうでなければファイル)。読むだけ。
     /// </summary>
-    internal sealed class LevelEntityListHandler(ILevelEditHost levels, EntityFactory? factory = null)
+    internal sealed class LevelEntityListHandler(LevelEditing levels, EntityFactory? factory = null)
         : IOperationHandler<LevelEntityListRequest, LevelEntityListResponse>
     {
         public async Task<LevelEntityListResponse> HandleAsync(LevelEntityListRequest request, OperationContext context)
@@ -63,7 +63,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             int total = document.Asset.Entities.Sum(CountSubtree);
             bool filtered = typeName != null || request.Name is { Length: > 0 };
             return new LevelEntityListResponse(view.VirtualPath, total, truncated, view.IsOpenInEditor, view.HasUnloadedExtensions,
-                filtered, levels.Name, entries);
+                filtered, levels.HostName, entries);
 
             // 深さ優先・兄弟順。条件(名前・型)に合わない個体も子は辿る。上限に達したら false。
             bool Walk(Entity entity, EntityId parent, string path, int depth)

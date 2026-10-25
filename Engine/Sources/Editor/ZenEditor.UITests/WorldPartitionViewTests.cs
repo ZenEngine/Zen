@@ -45,6 +45,8 @@ namespace ZenEditor.UITests
             }
 
             public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default) => Task.FromResult(false);
+            public System.Threading.Tasks.Task<ZenEditor.Core.Assets.EntityDocument?> PrepareSceneAsync(AssetId scene, System.Threading.CancellationToken cancellationToken = default) => throw new System.NotSupportedException();
+            public void ActivateScene(ZenEditor.Core.Assets.EntityDocument document, AssetId scene) => throw new System.NotSupportedException();
             public void NewEmptyScene(string name) { }
             public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName) => Task.FromResult<string?>(null);
             public void NotifyContentChanged() => SceneContentChanged?.Invoke();

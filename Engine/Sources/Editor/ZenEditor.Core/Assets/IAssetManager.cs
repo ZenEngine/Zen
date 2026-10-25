@@ -42,6 +42,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>
         /// 編集中のアセットを .znasset へ保存する。開いているセッションを内部で引き当て、実型でシリアライズ
         /// して上書きし dirty を解除する。型に依らないので LevelAsset/テクスチャ/マテリアル等を同経路で保存。
+        /// ヘッダの編集用メタ(取り込みの記録など)はセッションが持つもの、無ければ今のファイルのものを引き継ぐ(保存で消えない)。
         /// </summary>
         Task SaveAsync(Asset assetToSave);
 

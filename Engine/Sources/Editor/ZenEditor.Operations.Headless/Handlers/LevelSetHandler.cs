@@ -14,9 +14,9 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// <summary>
     /// <c>level.set</c>(Docs/Design/SceneEditModel.md §4)。zen.exe とエディタが同じこれを使う = 1 操作 1 本。
     /// 検証(<see cref="PropertyValuePatch"/> を複製に当てる)→ 成功したときだけ文書の編集入口(<see cref="SetComponentValuesChange"/>)→ 確定。
-    /// どの文書へ当たり、どう保存されるかは <see cref="ILevelEditHost"/> の実装だけが知る。
+    /// どの文書へ当たり、どう保存されるかは <see cref="LevelEditing"/> の実装だけが知る。
     /// </summary>
-    internal sealed class LevelSetHandler(ILevelEditHost levels, TypeRegistry? registry = null)
+    internal sealed class LevelSetHandler(LevelEditing levels, TypeRegistry? registry = null)
         : IOperationHandler<LevelSetRequest, LevelSetResponse>
     {
         private const string DumpHint = "Run `zen level entity list <level> --entity <id> --components` to see the component ids, field names and value forms.";
@@ -65,7 +65,7 @@ namespace ZenEditor.Operations.Headless.Handlers
                 saved = await edit.CommitAsync(!request.NoSave, context.Cancellation).ConfigureAwait(true);
             }
             return new LevelSetResponse(edit.VirtualPath, (long)entity.Id.Value, entity.Name, (long)component.Id.Value,
-                component.Type.Name, applied, saved, edit.IsOpenInEditor, levels.Name, operationChange);
+                component.Type.Name, applied, saved, edit.IsOpenInEditor, levels.HostName, operationChange);
         }
 
         /// <summary>id(数字)か型名(その型がエンティティに 1 個だけのとき)。</summary>
