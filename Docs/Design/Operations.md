@@ -483,6 +483,11 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
     `--no-save` は開いている文書に未保存の変更が残る(型ごとの不揃いは解消)。拡張未ロードの拒否(`HasUnloadedExtensions`)は不要になり削除。
   - [x] 1-e(2026-10-25): 設計書の整合(§3.1 の旧記述の整理。`assets.describe` / `assets.get` がまだファイルを直接読む(`AssetsValueFiles`)のは段 2 で `IAssetManager` に乗せる)
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
+  - [x] 2-a(2026-10-25): `object` の解決 `ObjectPath.Resolve`(`ZenEditor.Operations.Headless`。§6f.2 の明示の形・省略形・予約語・正規形。
+    結果は `ObjectTarget`: 本体 / 本体のフィールドの経路(型ごとの読み手が解決)/ エンティティ / コンポーネント / コンポーネントのフィールド
+    (`.` 区切りの経路・葉の宣言・型・今の値)。曖昧な省略形は失敗 + 明示の形を hint。op はまだ使っていない(2-b / 2-c で)
+  - [ ] 2-b `world.list-entities` / `world.find-entity`(レベル。`[asset]` 省略 = 開いている World。Prefab は段 3 の台帳と一緒に)
+  - [ ] 2-c `assets.describe` / `assets.get` の一般化(`AssetReading`: `EntityAsset` + `object` / ScriptData / CLR のプロパティ = 詳細パネルと同じ集合)+ `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md
