@@ -347,8 +347,9 @@ Unity(`-batchmode` もエディタのコードそのまま)にも無い。両者
 Zen も同じ形にする:
 
 - **zen.exe のヘッドレスは「UI の無いエディタコア」**。`ZenEditor.Core` の `ContentModule`(`IAssetManager` / `IAssetTools` / 取り込み)と
-  `EditorServicesModule`(`ISceneService` / `IAssetSessionRegistry` / Undo)を、エディタと同じ登録で起こす(Core は Avalonia を参照していない。
-  zen.exe は既に Core を参照している)。ファイルを直接読み書きする経路(`HeadlessAssetEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`)は作らない。
+  `EditorServicesModule`(`ISceneService` / `IAssetSessionRegistry` / Undo)は、zen.exe も既に登録している(`CliComposition` → `DataModules.Create()`。
+  `ContentDatabase` の監視も zen.exe に居る。Core は Avalonia を参照していない)。変えるのは**編集の処理がそのサービスを使う**ことで、登録を増やすことではない。
+  ファイルを直接読み書きする経路(`HeadlessAssetEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`)は作らない。
 - ハンドラは **`IAssetManager`(ロード・保存)と `EntityDocument` / リフレクション(`PropertyValuePatch` / `JsonPropertyWriter`)を直接使う**。
   「開いていれば文書、開いていなければファイルから組んで差し替える」(`ReplaceAsync`)という分岐は無くなる: 文書は常に `IAssetManager` がロードした
   共有実体から作り、GUI のセッションが付いているかどうかはセッション台帳(`IAssetSessionRegistry`)が知っている。
@@ -362,9 +363,28 @@ Zen も同じ形にする:
   Core の DI サービス **`IEntityDocumentRegistry`**(アセット id → 開いている文書。`IAssetSessionRegistry` と寿命をそろえる)を足し、Prefab エディタの
   Integration が文書を作るときに登録・`Detach` で外す。レベルは `ISceneService` が同じ台帳へ登録する(開く・閉じる・**文書の切り替え**・
   **初回保存で id が決まったときの登録し直し**)。View から ViewModel を探らない。プロセスが落ちれば台帳もメモリごと消える。
-- **段 1 の最初に確かめること(未確認)**: zen.exe で Core の 2 モジュールを起こしたときの起動時間、`ContentDatabase`(ファイル監視)や
-  `IAssetImportService` のように常駐・UI 前提のサービスが混ざっていないか。混ざっていれば Core の中で「コア」と「常駐」の登録を分ける。
-  許容できない起動時間なら、ここで止めて相談する。
+- **段 1 の最初に確かめること(未確認)**: zen.exe が `IAssetManager` でロード・保存したときの時間(今はファイルの直読み)。許容できないなら、ここで止めて相談する。
+
+**段 1 の契約(窓口を消しても保つもの)。** 窓口やオプションの名前は残さないが、その保護は Core の 1 つの入口(仮に `AssetEditGuard`。ハンドラが
+開く前に通す)へ移す:
+- **編集スレッド**: Undo の履歴は作ったスレッド以外からの変更を拒否し(`UndoRedoHistory.EnsureMutable`)、`AssetManager` はロードの呼び出し・継続とも
+  UI スレッド前提。エディタでは UI スレッドがこれ。**zen.exe にも編集用スレッド 1 本と、その上で継続を走らせる `SynchronizationContext` を設ける**
+  (サービスの生成・ロード後の編集・保存後処理をそこで行う。MCP のセッションで要求が別スレッドから来ても、書き込みはこのスレッドへ投げる)。
+  読み取り op は並行のまま(§3.1)だが、文書を読むものは同じスレッドで読む(編集中の木を別スレッドから覗かない)。
+- **編集タブのあるアセットの保護**: 独立した編集モデルを持つ型(マテリアル・エフェクト・シーケンスなど「タブの保存が実体を書き戻す」型)は、
+  タブが開いていれば書かない(今の `AllowOpenSession = false` と同じ結果。hint は「タブを閉じる」)。実体を直接書いても表示・保存が追従する型
+  (地形・ScriptData・`EntityDocument` を使うレベル / Prefab)は書ける。この区別は型ごとの宣言(`IAssetEditObserver` の登録や、アセット型の属性)で
+  表し、ハンドラには書かない。
+- **置き換え(中身を作り直す op)の保護**: `material.create --replace` のように実体を作り直す op は、タブが開いている・未保存の変更がある・ロードが
+  進行中なら拒否する。進行中のロードには合流し、終わってから再検査する(今の `ReplaceAsync` の順序契約)。実装は `IAssetManager` の置き換え API
+  (ロード済み実体の差し替え + 観測者の付け替え)として Core に置く。
+- **未オープンのアセットの寿命**: GUI のセッションが無いアセットは**一時セッション**で開く(`IAssetSessionRegistry` に登録 → 編集 → 保存
+  (`AssetManager.SaveAsync` が `PrepareForSave` を呼ぶのは登録済みセッションだけ)→ 解除)。`--no-save` なら一時セッションを捨て、共有実体を
+  ファイルから読み直して**変更を残さない**(今の「一時文書を捨てる」と同じ結果。共有キャッシュに未保存の変更を残さない)。
+- **受け入れ条件(今の実装が持つ振る舞い)**: 地形の `PinBulksNotIn`(確定前に bulk を読み込む)/ 確定・Undo・Redo で dirty と `IAssetEditObserver` の
+  通知が飛ぶ / `Undo.IsComposing`(ドラッグ中)とストローク中の拒否 / 削除で選択から外す(`EntityEdits.Apply` に選択サービスを渡す。
+  `EntityDocument` だけでは起きない)/ レベルは `ISceneService.ActiveDocument` の文書を使う(台帳 `IEntityDocumentRegistry` は段 3)。
+- **テスト**: 共通実装になっても「GUI のセッションあり / なし」の両方の条件を残す(統合して消さない)。
 - #90(`EntityAsset.Persisted` の getter の副作用)は別 Issue のまま(この設計では `IAssetManager` のロード・保存に乗るので、#90 の
   「シリアライザとの接点をどこに置くか」は `AssetManager` の前後に決まる)。
 
@@ -398,8 +418,9 @@ Zen も同じ形にする:
   期待どおりになること。
 - `change.affected[]` に `asset` が入り、複数のアセットを 1 つの `txn` で変えたときに合成した差分から区別できること(段 4)。
 - Prefab: 閉じているファイル・エディタで開いているタブ、の両方で `object.set` / `entity.create` が同じ結果になること(段 3)。
-- 段 1(ホストを 1 つに)は振る舞いを変えないので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*` / 地形の op)がそのまま通ること。
-  ホスト別に 2 本あったテストは 1 本にする。加えて `zen level set` / `terrain paint` をエディタあり(委譲)・なし(ヘッドレス)の両方で実機。
+- 段 1(ホストを 1 つに)は振る舞いを変えないので、既存のテスト(`LevelSet*` / `LevelStructure*` / `EditorAssetEditHost*` / 地形の op)がそのまま通ること
+  (§6f.3 の受け入れ条件)。「GUI のセッションあり / なし」の条件は残す。`--no-save` の後に共有実体へ変更が残らないことを zen.exe 側でも確かめる。
+  加えて `zen level set` / `terrain paint` をエディタあり(委譲)・なし(ヘッドレス)の両方で実機。
 
 ### 6f.6 実装状況
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
