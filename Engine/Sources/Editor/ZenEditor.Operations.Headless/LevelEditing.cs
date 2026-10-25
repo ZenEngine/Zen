@@ -103,7 +103,16 @@ namespace ZenEditor.Operations.Headless
             {
                 throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
             }
-            ThrowIfCurrentCannotBeReplaced(levelPath); // 読み込みを待つ間に GUI が今のレベルを編集・操作しうる。差し替えの直前にもう一度(ここから Activate まで await 無し)
+            try
+            {
+                ThrowIfCurrentCannotBeReplaced(levelPath); // 読み込みを待つ間に GUI が今のレベルを編集・操作しうる。差し替えの直前にもう一度(ここから Activate まで await 無し)
+            }
+            catch
+            {
+                // 組んだ文書は同じ Undo で登録済み(FindForUndo は新しい方を返す)。捨てないと今のレベルの参照ピッカー等が B の候補を出す。
+                prepared.Discard();
+                throw;
+            }
             scenes.ActivateScene(prepared, id);
             return (prepared, true);
         }

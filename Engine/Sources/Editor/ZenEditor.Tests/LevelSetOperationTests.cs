@@ -297,6 +297,7 @@ namespace ZenEditor.Tests
         private sealed class DirtyWhileLoadingScenes(EntityDocument current, AssetId currentId, IUndoRedo undo) : ISceneService
         {
             public int Activations;
+            public EntityDocument? Prepared;
             public LevelAsset? ActiveScene => (LevelAsset)current.Asset;
             public EntityDocument? ActiveDocument => current;
             public AssetId ActiveSceneId => currentId;
@@ -304,7 +305,8 @@ namespace ZenEditor.Tests
             public Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
             {
                 current.Session.MarkDirty(); // 読み込みを待つ間の GUI の編集
-                return Task.FromResult<EntityDocument?>(new EntityDocument(new LevelAsset { Name = "B" }, undo));
+                Prepared = new EntityDocument(new LevelAsset { Name = "B" }, undo);
+                return Task.FromResult<EntityDocument?>(Prepared);
             }
             public void ActivateScene(EntityDocument document, AssetId scene) => Activations++;
             public event Action? ActiveSceneChanged { add { } remove { } }
@@ -330,6 +332,10 @@ namespace ZenEditor.Tests
             OperationException refused = await Assert.ThrowsAsync<OperationException>(() => editing.OpenAsync(LevelPath));
             Assert.Contains("unsaved changes", refused.Message);
             Assert.Equal(0, scenes.Activations); // 差し替えていない
+            // 組んだが捨てた文書 B は同じ Undo で登録されていた。捨てないと FindForUndo(新しい方が勝つ)が B を返し、
+            // 今のレベル A の参照ピッカーが B の候補を出す。
+            Assert.NotNull(scenes.Prepared);
+            Assert.Same(current, EntityDocument.FindForUndo(stack.Undo));
         });
 
         // ===== PropertyValuePatch =====
