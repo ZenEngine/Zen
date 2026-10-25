@@ -221,7 +221,7 @@ Operations(`Operations.md`)に次の operation を足す。名前は `group.name
 ### 6.3 描画補間(P0-06 の別条件)
 
 固定 tick と描画補間は別の完了条件にする。描画補間は 2026-10-25 に入った(PhysicsDisplayInterpolation.md): 物理で動く Entity の
-Transform には直前 2 歩の補間(最大 1 歩遅れ)を毎フレーム書き、物理の真実は `Character.TryGetState` / 物理のボディ側に残る(UE / Unity と同じ形)。
+Transform には直前 2 歩の補間(最大 1 歩遅れ)を毎フレーム書き、物理の真実は `CharacterControllerComponent.TryGetState` / 物理のボディ側に残る(UE / Unity と同じ形)。
 - 補間は**run 間の再現性を壊さない**: 同じ駆動(`game.step`・固定 dt)なら補間の割合 α は tick の決定的な関数。
 - ただし「補間の有無でハッシュが同じ」ではない: 物理で動く Entity とそれを追うカメラの Transform が変わるので、
   全 Entity のローカル TRS を混ぜるハッシュは補間の有無で変わる(2026-10-25 のユーザー決定でこれは許容。ハッシュは同じビルドで再実行したときの

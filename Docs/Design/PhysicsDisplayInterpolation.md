@@ -3,7 +3,7 @@
 状態: **実装済(2026-10-25。Issue [#99](https://github.com/ZenEngine/Zen/issues/99)。実機の計測 §5.3 と RenderCheck §5.4 は未)**。
 2026-10-25 の経緯: 最初は「表示姿勢を Transform と別の層(`WorldDisplayTransforms`)に持つ」Godot 型で実装し Codex 2 巡 + 実装 1 巡を通したが、
 ユーザーの指摘(UE/Unity に無い概念で設計が増える)で **UE / Unity 型(補間値を Transform に書く)に作り直した**(§1 D2)。
-確認は「補間 On / Off で物理の真実(`Character.TryGetState`)が一致」と「止まって見えるフレームが無い」で行い、`game.hash` の修正前後の比較はしない(§2.2)。
+確認は「補間 On / Off で物理の真実(`CharacterControllerComponent.TryGetState`)が一致」と「止まって見えるフレームが無い」で行い、`game.hash` の修正前後の比較はしない(§2.2)。
 関係する設計書: `CharacterPhysics.md` §2(固定ステップの契約)、`GameTime.md` §5(物理の時計)、`PlayPause.md` §8(Step 幅)、
 `CameraModel.md` §9-1(カメラ確定の位相)、`GameVerificationLoop.md` §6.3。
 
@@ -14,7 +14,7 @@
 
 - 物理は `WorldPhysicsAttachment::Step` のアキュムレータで 0 回以上の固定ステップを進める。
 - Entity の Transform への書き戻しは**歩を進めたフレームだけ**だった。歩と歩の間を埋める仕組みが無かった。
-- カメラも同じ値(`Character.TryGetState` の位置)から追うので、主人公とカメラが不揃いのリズムで止まる・飛ぶ。加えてカメラの確定が
+- カメラも同じ値(`CharacterControllerComponent.TryGetState` の位置)から追うので、主人公とカメラが不揃いのリズムで止まる・飛ぶ。加えてカメラの確定が
   C# の PreRender 位相より前だったので、PreRender で動くカメラ追従は 1 フレーム遅れで写っていた(D6)。
 
 UE の「semi-fixed(可変 dt を上限で丸める)」は採らない。Zen はスクリプトの `FixedStep` と物理の 1 歩を 1:1 に対にして
@@ -25,7 +25,7 @@ dt の二重性を解いており(`CharacterPhysics.md` §2)、ゲーム検証�
 
 | # | 決定 | 理由 / 却下した案 |
 |---|---|---|
-| D1 | **物理の真実は物理側**(Jolt のボディ・`PhysicsCharacter`・`Character.TryGetState`)。固定ステップの結果で、補間の影響を受けない | 判定・移動の判断はここから読む(`CharacterPhysics.md` §2 の契約どおり) |
+| D1 | **物理の真実は物理側**(Jolt のボディ・`PhysicsCharacter`・`CharacterControllerComponent.TryGetState`)。固定ステップの結果で、補間の影響を受けない | 判定・移動の判断はここから読む(`CharacterPhysics.md` §2 の契約どおり) |
 | D2 | **Entity の Transform には直前 2 歩の補間を毎フレーム書く**(UE / Unity と同じ)。Transform = 画面に出ている位置 = 最大 1 歩遅れ | 当初の「別層(`WorldDisplayTransforms`)に持ち、描画・カメラだけが読む」(Godot 型)は、読み手(binder / SpringArm / CameraDirector / C# 境界)全部の読み替えと新しい概念が要り、ハッシュを守る根拠も §2.2 の決定で無くなったので撤回 |
 | D3 | 補間 = 位置は線形、回転は短い方の弧を等速で進む球面線形補間(`Quaternion::Slerp`。他エンジンと同じ)。**α = アキュムレータ ÷ 固定刻み、例外なし**(§2) | 外挿(α > 1)は衝突で突き抜けて見える。「余り 0 なら最新を見せる」特例はヒッチの直後や固定 dt の直後の短いフレームで逆走する(Codex 2 巡目)。当初は Nlerp だったが、1 歩の間を一定の角速度で回す意味と他エンジンとの一致からユーザーの指示で Slerp へ(2026-10-25) |
 | D4 | 履歴(直前の歩の前後)は固定ステップのループの**中**で歩ごとに更新する | ループの外では複数歩のフレームの中間が取れない |
@@ -114,12 +114,12 @@ PreRender 位相
 - C# `Entity.GetWorldTransform(out Vector3 position, out Quaternion rotation)`。物理で動く Entity では補間値(= 画面に出ている位置)。
 - 相互運用 v43: `rigidBodyGetPose(entityId, float* out3, float* out4)` = `WorldPhysicsAttachment::TryGetBodyPose`(solid 剛体の**物理の**姿勢。最新の歩)。
   C# `RigidBodyComponent.TryGetPose(out Vector3 position, out Quaternion rotation)`(`RigidBodyPhysics` の拡張メソッド。未結線は false)。
-  他エンジンの「剛体コンポーネントの位置・回転 = 物理、Transform = 表示」の分担をそのまま写した形。キャラクターは従来どおり `Character.TryGetState`。
+  他エンジンの「剛体コンポーネントの位置・回転 = 物理、Transform = 表示」の分担をそのまま写した形。キャラクターは従来どおり `CharacterControllerComponent.TryGetState`。
   C++ の `TryGetBodyPose` は C# の実装先かつテストの読み口で、公開の顔は C# 側(コンポーネントの中に物理の取っ手を埋める型は作らない =
   `RigidBodyComponent.h` の「Physics 層の型は Engine に出さない」境界を保つ)。
 - サンプルの追従カメラ(RPG `HeroCameraScript.Place` / SpeedSter `FollowCameraScript.Place`)は位置を相手の `GetWorldTransform` から、
   速度は `CharacterState.Velocity`(物理の真実)から取る。位相は PreRender のまま(D6 で Director がこの後に確定する)。
-- 規則(`GameplayScriptingModel.md`): 判定・移動の判断は `Character.TryGetState` / `RigidBodyComponent.TryGetPose`(固定ステップの結果)。
+- 規則(`GameplayScriptingModel.md`): 判定・移動の判断は `CharacterControllerComponent.TryGetState` / `RigidBodyComponent.TryGetPose`(固定ステップの結果)。
   Transform は「画面に出ている位置」で最大 1 歩遅れ。
 
 ### 3.4 カメラ確定の位相(D6)
@@ -182,13 +182,13 @@ PreRender 位相
 ### 5.2 ゲームの状態が変わっていないこと
 
 - 単体の `InterpolatedWritesDoNotTouchPhysicsState`。
-- 実機: RPG を同じ操作(`input.inject` + `game.step` N)で `physics.DisplayInterpolation` 1 / 0 の 2 回走らせ、`Character.TryGetState` の位置が一致する。
+- 実機: RPG を同じ操作(`input.inject` + `game.step` N)で `physics.DisplayInterpolation` 1 / 0 の 2 回走らせ、`CharacterControllerComponent.TryGetState` の位置が一致する。
 - 「dt を変えて同じ tick を比べる」はしない(tick あたりの物理の歩数が変わる)。`game.hash` の修正前後の比較はしない(§2.2)。
 - `ScriptCharacterPhysicsTest.FixedStepVelocityAppliesPerSubStep` と `CharactersAreDeterministicAcrossRuns` が変わらず通る。
 
 ### 5.3 実機の計測(#99 の確認方法。2026-10-25 実施)
 
-手順: RPG の `PL_Town` に計測用スクリプト(毎 PreRender に主人公の `Character.TryGetState` の位置・`Entity.GetWorldTransform`・カメラの位置をログ)を一時的に付け、
+手順: RPG の `PL_Town` に計測用スクリプト(毎 PreRender に主人公の `CharacterControllerComponent.TryGetState` の位置・`Entity.GetWorldTransform`・カメラの位置をログ)を一時的に付け、
 `zen runtime run /Game/Levels/PL_Town.znasset --frames 1500 --exe binaries/win64/profile/Zen-Entry.exe --at "1:r.vsync 0;r.MaxFPS 0"`(自動操縦)。
 解析は 20 フレーム窓の物理の移動から速さを推定し、速さ 1〜6 m/s の区間(1240 フレーム)だけを数えた。平均 3.6 ms/フレーム(約 280 FPS)。
 

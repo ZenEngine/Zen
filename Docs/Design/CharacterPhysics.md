@@ -18,13 +18,13 @@ C# は水平の速度とジャンプしか渡せなかった。ソルバだけ�
 
 ## 2. 固定ステップの契約
 
-- 1 固定ステップ = ①C# の `FixedStep` 位相(`[Update(UpdatePhase.FixedStep)]` のスクリプト → 標準の歩行 `Character.StepStandardWalking`)
+- 1 固定ステップ = ①C# の `FixedStep` 位相(`[Update(UpdatePhase.FixedStep)]` のスクリプト → 標準の歩行 `CharacterWalking.Step`)
   → ②剛体の `PhysicsWorld::Step` → ③キャラクターの解き(`UpdateCharacters`)。①は `WorldPhysicsAttachment::SetPreStepCallback` の結線で、
   物理のステップと**必ず 1:1**(C# 側の独立したアキュムレータは止める = `SetFixedStepExternallyDriven(true)`)。
 - Entity の Transform には**直前 2 歩の補間**を毎フレーム書く(最大 1 歩遅れ = 画面に出ている位置。PhysicsDisplayInterpolation.md)。
   `TryGetState` は固定ステップの結果のまま(物理の真実。判定・移動の判断はこちら)。キャラクターごとに切るなら
   `CharacterControllerComponent` の `Interpolate = false`(Transform = 最新の歩)。
-- C# が読むキャラクターの状態(`Character.TryGetState`)は**前の固定ステップの結果**(③の後)。1 フレームに複数の固定ステップが進むときも、
+- C# が読むキャラクターの状態(`CharacterControllerComponent.TryGetState`)は**前の固定ステップの結果**(③の後)。1 フレームに複数の固定ステップが進むときも、
   ステップごとに最新の状態を読める(Entity の Transform はフレーム末に直前 2 歩の補間で書かれ最大 1 歩遅れるので、Transform を移動の判断に使わない)。
 - 速度は次に設定するまで保たれる。**重力はエンジンが掛けない**(掛けるのはゲーム。標準の歩行はワールドの重力を使う)。
   `ExtendedUpdate` に渡す重力は「乗っている物体を押す力」だけに使われ、速度の積分とは別物(Jolt の定義)。
@@ -54,7 +54,12 @@ C# は水平の速度とジャンプしか渡せなかった。ソルバだけ�
 - `WorldPhysicsAttachment`: `SetCharacterMoveVelocity` / `RequestCharacterJump` を削除。`SetCharacterVelocity`(3 成分・保持)、
   `TryGetCharacterState`(位置・実効速度・接地の状態と法線・足場の速度)、`TeleportCharacter`(Transform もその場で)、保存と復元。
 - 相互運用 v40: `characterSetVelocity` / `characterGetState` / `characterTeleport` / `physicsGetGravity`(`characterSetMoveVelocity` / `characterJump` は削除)。
-- C# `Character`: `SetVelocity`(直接の操作。標準の歩行から外れる)、`TryGetState`、`Teleport`、`Gravity`。
+- C# は `CharacterControllerComponent` のメソッド(生成ラッパーの partial。#102 で静的クラス `Character` から移した):
+  `SetVelocity`(直接の操作。標準の歩行から外れる)、`TryGetState` / `GroundState` / `IsGrounded`、
+  `Teleport(position, velocity)` / `Teleport(position)`(位置と速度を必ず一緒に決める。速度を渡さなければ止める)。
+  重力は `Physics.Gravity`。操作が効かない(外れた・物理に結線されていない)ときは `InvalidOperationException`(黙って何もしない経路を作らない)。
+  Teleport は位置をその場で変える(直後の `TryGetState` は新しい位置)が、速度と接地は次の固定ステップまで前の結果のまま(#67)。
+  外れた個体のラッパー(serial 付き)は、同じ Entity に付け直した別の個体を操作しない(`IsValid` を先に確かめて例外)。
   **標準の歩行**(`SetMoveVelocity` / `Jump`)は以前のエンジン内の式をそのまま C# へ移したもの: 水平の希望速度・接地なら 0 か要求したジャンプの初速・
   空中は前の速度 + 重力 × dt。`SetMoveVelocity` / `Jump` を使ったキャラクターだけに固定ステップごとに掛かる(順は entity id の昇順)。
   play の切り替えで記録を捨てる。
@@ -68,6 +73,9 @@ C# は水平の速度とジャンプしか渡せなかった。ソルバだけ�
   既存の歩行の試験は、標準の歩行と同じ式をテストの中で固定ステップの前に回す形へ。
 - `ScriptCharacterPhysicsTest.FixedStepVelocityAppliesPerSubStep`(実 CoreCLR): 1 回の Step で 0 / 1 / 複数の固定ステップが進む計画で、
   C# の固定ステップの回数 = 物理のステップの回数、ステップごとに違う速度(k m/s)が順に効く(移動量 = Σk × dt)、上向きの速度が消されない。
+- `ScriptCharacterPhysicsTest.TeleportSetsPositionAndVelocity`(実 CoreCLR): 標準の歩行(希望速度 + ジャンプの予約)の最中に
+  `Teleport(position, velocity)` すると、位置と速度が両方効き、標準の歩行から外れる(希望速度・ジャンプが残らない)。速度を渡さない
+  `Teleport(position)` が止める(前の速度が残らない)。
 - 変異で確認: 統合の層で Y を捨てる → 3 件が落ちる。C# の標準の歩行の呼び出しを外す → スクリプト側 2 件が落ちる。
 
 ## 5. 未決

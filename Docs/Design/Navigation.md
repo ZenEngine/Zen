@@ -37,7 +37,7 @@
 |---|---|---|
 | N1 | `Navigation` モジュール: 形状入力・タイル構築・直列化・読み込み・最寄り点/経路/直線化/レイ・デバッグ辺。テスト(平面・縁の削り込み・壁と隙間・孤島・段差・傾斜・地形の穴・タイル境界・決定性・往復と壊れたデータ・レイ・辺) | **実装済**(`NavMeshBuild.*` 13 本。段差・傾斜の既定をわざと変えると該当テストが落ちることを確認) |
 | N2 | World から形状を集める → ワールドのサブシステム `WorldNavigation`(`NavigationIntegration`、EngineLoop の標準セットに登録)で同期構築 → `nav.build` / `nav.draw 1`(DebugDrawQueue の線。境界 = 橙・内部 = 緑) | **実装済**(`WorldNavigation.*` 3 本)。入れる: Static(RigidBody 無し or Static)の Box / Sphere・Capsule(外接箱で近似)/ MeshCollider(凸包の三角形 or Complex)・地形の物理高さ(穴は除く・平行移動だけ = 物理と同じ)。入れない: Kinematic / Dynamic・クエリ専用・未ロード(数を出す)。**未**: 焼き込み配置(PlacedInstances)の形・「Pawn を Block するか」の判定(今はクエリ専用だけ除く)・ShowFlag 化・実レベルでの目視 |
-| N3 | C# API(`Navigation.FindPath` / `FindNearestPoint` / `Raycast` / `FindAgentType` / `Rebuild`。interop v39)と経路追従 `NavPathFollower`(次の角への水平の向きを返す。移動は `Character.SetMoveVelocity(向き × 速さ)`) | **実装済**(`ScriptNavigationTest` = 実 CoreCLR で 8 項目)。**未**: 歩く人の種類をプロジェクト設定に出す・C# の部分更新/保存の API |
+| N3 | C# API(`Navigation.FindPath` / `FindNearestPoint` / `Raycast` / `FindAgentType` / `Rebuild`。interop v39)と経路追従 `NavPathFollower`(次の角への水平の向きを返す。移動は `CharacterControllerComponent.SetMoveVelocity(向き × 速さ)`) | **実装済**(`ScriptNavigationTest` = 実 CoreCLR で 8 項目)。**未**: 歩く人の種類をプロジェクト設定に出す・C# の部分更新/保存の API |
 | N4 | タイル単位の作り直し(別スレッド)・エリアとコスト・リンク・動く障害物・保存と読み込み(§6) | **主要部分を実装済**。**未**: cook 時の焼き(product・Tool DLL)・地形編集/配置差分への自動追従・WorldData からのエリア・World Partition のタイル常駐(§6 末尾) |
 
 ## 5. 範囲・除外・歩く人の種類(2026-10-07。一般的なエンジンとの比較で足した)

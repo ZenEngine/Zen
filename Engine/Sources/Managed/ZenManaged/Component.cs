@@ -32,7 +32,7 @@ public readonly struct Entity : IEquatable<Entity>
     /// <summary>
     /// 親チェーンを合成した**ワールド**の位置・回転を読む(エンティティ消滅は false)。物理(剛体・キャラクター)で動くエンティティでは
     /// 固定ステップの間を補間した「画面に出ている位置」(最大 1 歩遅れ。Docs/Design/PhysicsDisplayInterpolation.md)。
-    /// 物理の判定に使う位置は <see cref="Character.TryGetState"/> / <see cref="RigidBodyPhysics.TryGetPose"/>(固定ステップの結果)から取る。
+    /// 物理の判定に使う位置は <see cref="CharacterControllerComponent.TryGetState"/> / <see cref="RigidBodyPhysics.TryGetPose"/>(固定ステップの結果)から取る。
     /// </summary>
     public unsafe bool GetWorldTransform(out Vector3 position, out Quaternion rotation)
     {
