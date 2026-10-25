@@ -70,7 +70,7 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 ```
 
 - `[Operation]`: `Name`(必須)、`Description`、`Target`(Headless / Editor / Runtime)、`ReadOnly`(既定 false)、
-  `Affinity`(Any / Ui / Worker、既定 Any)、`TimeoutSeconds`(既定 30)、`Capabilities`(必要 capability、例 `"eval"`)、
+  `Affinity`(Any / Main / Worker、既定 Any。Main = エディタの状態を持つ 1 本のスレッド: エディタでは UI スレッド、zen.exe では専用スレッド)、`TimeoutSeconds`(既定 30)、`Capabilities`(必要 capability、例 `"eval"`)、
   `WritesAssets`(既定 true。false = アセットの正本を書かない: cook 産物・画像・プロセスの起動だけ)、
   `RunsInCallerProcess`(既定 false。true = アセットを書くが呼び出したプロセスで実行する: 一括の書き換え・取り込み)。後ろの 2 つは振り分け(§3.1)が使う。
 - `[Argument]` は位置引数(既定で必須、`Optional = true` で省略可)、`[Option("name")]` は `--name`(既定で任意、`Required = true` で必須)。

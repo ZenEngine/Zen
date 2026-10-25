@@ -168,7 +168,14 @@ namespace ZenEditor.CLI
                 // 引数エラーは System.CommandLine に出力させず、envelope/終了コード 2 の規約で返す(人間向けは従来どおり)。
                 return output.WriteParseErrors(parsed);
             }
-            return await parsed.InvokeAsync();
+            int exitCode = await parsed.InvokeAsync();
+            // メインスレッドへ Post された継続が投げて誰も受け取らなかった例外(op の応答には載らない)。黙って成功で終えない。
+            if (provider.GetRequiredService<MainThreadInvoker>().Fault is { } fault)
+            {
+                Console.Error.WriteLine($"error: unhandled exception on the main thread: {fault}");
+                return exitCode == OperationExitCode.Success ? OperationExitCode.Failure : exitCode;
+            }
+            return exitCode;
         }
 
         // 全体オプション(--name value)を取り出して除去する(無ければ null)。--project は ProjectArgs が処理。

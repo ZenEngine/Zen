@@ -91,5 +91,21 @@ namespace ZenEditor.Tests
                 () => _edit.InvokeAsync(() => { ran = true; return Task.FromResult(0); }, cts.Token));
             Assert.False(ran);
         }
+
+        [Fact]
+        public async Task CanceledWhileQueued_DoesNotRun()
+        {
+            // メインスレッドを塞いでおき、その間に投入した処理のトークンを取り消してから塞ぎを解く = キューで待った処理は開始直前の検査で止まる。
+            using var cts = new CancellationTokenSource();
+            using var release = new ManualResetEventSlim(false);
+            Task<int> blocker = _edit.RunAsync(() => { release.Wait(); return 1; });
+            bool ran = false;
+            Task<int> queued = _edit.InvokeAsync(() => { ran = true; return Task.FromResult(2); }, cts.Token);
+            cts.Cancel();
+            release.Set();
+            Assert.Equal(1, await blocker);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+            Assert.False(ran);
+        }
     }
 }
