@@ -19,9 +19,18 @@ namespace zen
 		, _binding{ world, _scene, resources, _bridge }
 		, _partitionSink{ std::make_unique<WorldPartitionRenderSink>(*this) }
 	{
+		// この World の DebugDraw::*(World&, …) はこのシーンのキューへ積まれる = このシーンのビューにだけ出る。
+		world.SetDebugDrawSink(&_scene.DebugLines());
 	}
 
-	WorldRenderAttachment::~WorldRenderAttachment() = default;
+	WorldRenderAttachment::~WorldRenderAttachment()
+	{
+		// シーン(キューの持ち主)より World が長生きする = 先に外す(以後の線は捨てる)。
+		if (GetWorld().DebugDrawSink() == &_scene.DebugLines())
+		{
+			GetWorld().SetDebugDrawSink(nullptr);
+		}
+	}
 
 	WorldRenderAttachment& GetWorldRenderAttachment(World& world)
 	{

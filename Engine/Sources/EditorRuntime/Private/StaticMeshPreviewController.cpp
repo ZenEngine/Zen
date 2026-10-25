@@ -279,16 +279,15 @@ namespace zen
 		World& world{ _scene.GetWorld() };
 
 		// プレビュー中は常に強調色(凸包=緑 / complex トライメッシュ=暗緑で区別)。
-		// チャネル=プレビューの RenderScene(メインビューへ線が漏れない)。
-		const DebugDrawChannelScope channelScope{
-			reinterpret_cast<uint64_t>(&_scene.RenderAttachment().Scene()) };
+		// 描き先 = プレビューの RenderScene のキュー(プレビューのビューにだけ出る)。
+		DebugDrawQueue& draw{ _scene.RenderAttachment().Scene().DebugLines() };
 		const LinearColor hull{ 0.3f, 1.0f, 0.4f, 1.0f };
 		const LinearColor trimesh{ 0.15f, 0.5f, 0.2f, 1.0f };
 
 		// オーバーライド(Generate/Clear 直後の未保存データ)があれば cooked より優先して描く。
 		if (_collisionOverrideActive)
 		{
-			DrawCollisionHullWires(
+			DrawCollisionHullWires(draw,
 				Span<const float>{ _overridePointsXyz.data(), _overridePointsXyz.size() },
 				Span<const uint32_t>{ _overrideHullPointCounts.data(), _overrideHullPointCounts.size() },
 				Span<const uint32_t>{ _overrideIndices.data(), _overrideIndices.size() },
@@ -312,6 +311,6 @@ namespace zen
 		{
 			return;
 		}
-		DrawStaticMeshCollision(*mesh, ComputeWorldTransform(world, _meshEntity), hull, trimesh);
+		DrawStaticMeshCollision(draw, *mesh, ComputeWorldTransform(world, _meshEntity), hull, trimesh);
 	}
 }

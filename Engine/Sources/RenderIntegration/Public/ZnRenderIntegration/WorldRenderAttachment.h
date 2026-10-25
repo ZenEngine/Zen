@@ -23,6 +23,7 @@ namespace zen
 	*  - binding が最初に死ぬ = 保持 handle を features(scene)へ返す時、scene はまだ生きている
 	*  - bridge が scene より先に死ぬ = GPU 実体を破棄する時、参照していた instance は binding が返却済み
 	* 全体は device(RenderSystem)より先に Detach すること(World dtor の残存 check が契約を守る)。
+	* 生存中は World のデバッグ描画の受け口(World::SetDebugDrawSink)を自分の scene のキューにする(破棄で null へ戻す)。
 	*/
 	class ZNRENDERINTEGRATION_API WorldRenderAttachment final : public WorldSubsystem
 	{

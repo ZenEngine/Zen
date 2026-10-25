@@ -20,6 +20,11 @@
 
 namespace zen
 {
+	class DebugDrawQueue;
+
+	/** World::RuntimeId の払い出し(プロセス内で単調増加。DLL ごとに別の数え方にならないよう Engine の 1 か所に置く)。 */
+	[[nodiscard]] ZNENGINE_API uint64_t AllocateWorldRuntimeId() noexcept;
+
 	/**
 	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityHandle(安定ハンドル)で参照/削除する。
 	* エンティティは<b>親子階層</b>を成す(transform の親子はエンティティの親子で表す)。階層の真実は本クラスが持ち、
@@ -56,6 +61,12 @@ namespace zen
 
 		World(const World&) = delete;
 		World& operator=(const World&) = delete;
+
+		/**
+		* プロセス内で一意の番号(World を作るたびに増える。0 は使わない)。アドレスと違って、壊した World の番号を
+		* 後から作った World が引き継がない = 古い参照(C# の WorldContext 等)が別の World を指さない。保存しない。
+		*/
+		[[nodiscard]] uint64_t RuntimeId() const noexcept { return _runtimeId; }
 
 		/** per-world サブシステムのコレクション(所有)。Register/Initialize/BeginPlay/EndPlay/Deinitialize。 */
 		[[nodiscard]] WorldSubsystemCollection& Subsystems() noexcept { return _subsystems; }
@@ -437,6 +448,14 @@ namespace zen
 			}
 		}
 
+		/**
+		* この World の線を受けるデバッグ描画キュー(非所有。描画の添付 = WorldRenderAttachment が自分の RenderScene の
+		* キューを付け、外れるとき null に戻す)。null = 描くシーンが無い(サーバー・描画無しのテスト)= 積んでも捨てる。
+		* 積むのは ZnEngine/Debug/WorldDebugDraw.h の DebugDraw::Line(World&, …) 等。
+		*/
+		void SetDebugDrawSink(DebugDrawQueue* const sink) noexcept { _debugDrawSink = sink; }
+		[[nodiscard]] DebugDrawQueue* DebugDrawSink() const noexcept { return _debugDrawSink; }
+
 	private:
 		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
 
@@ -698,6 +717,8 @@ namespace zen
 		EntityRegistry _entities{};
 		std::vector<EntityHandle> _roots{};
 		uint64_t _spawnSerial{ 0 };               // 安定キー(Spawned)の通し番号。再利用しない
+		const uint64_t _runtimeId{ AllocateWorldRuntimeId() }; // RuntimeId(プロセス内で一意)
+		DebugDrawQueue* _debugDrawSink{ nullptr }; // 非所有(描画の添付が付け外しする)
 		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
 		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
 		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)

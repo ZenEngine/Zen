@@ -271,9 +271,12 @@ namespace zen
 			return;
 		}
 
-		// この World のシーンを映すビューにだけ出す(プレビュー等へ漏らさない)。
-		WorldRenderAttachment* render{ _world.Subsystems().Get<WorldRenderAttachment>() };
-		const DebugDrawChannelScope channel{ render != nullptr ? reinterpret_cast<uint64_t>(&render->Scene()) : 0ull };
+		// 描き先 = この World の描画シーンのキュー(そのシーンを映すビューにだけ出る。プレビュー等へ漏れない)。
+		DebugDrawQueue* const draw{ _world.DebugDrawSink() };
+		if (draw == nullptr)
+		{
+			return;
+		}
 		const float dpi{ TransformGizmo::Get().DpiScale() };
 		const ComponentEditVisualizerRegistry& registry{ ComponentEditVisualizerRegistry::Get() };
 		const EntityComponent* edited{ ResolveEdited() };
@@ -300,9 +303,9 @@ namespace zen
 					worldComputed = true;
 				}
 				std::vector<ComponentVisualizerHitProxy> proxies{};
-				ComponentVisualizerDrawContext context{ view, dpi, proxies, _world };
+				ComponentVisualizerDrawContext context{ view, dpi, proxies, _world, *draw };
 				{
-					const DebugDrawCategoryScope category{ visualizer->Category() };
+					const DebugDrawCategoryScope category{ draw, visualizer->Category() };
 					visualizer->Draw(component, world, &component == edited, context);
 				}
 				for (const ComponentVisualizerHitProxy& proxy : proxies)
