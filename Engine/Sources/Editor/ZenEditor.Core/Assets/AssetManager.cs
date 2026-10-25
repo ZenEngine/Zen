@@ -134,7 +134,9 @@ namespace ZenEditor.Core.Assets
                 session.PrepareForSave();
             }
 
-            byte[] bytes = _serializer.Write(assetToSave, id, session?.EditorMetadata);
+            // セッションがヘッダのメタを持たない(シーンの文書は asset だけで組む)なら、今のファイルのものを引き継ぐ(取り込みの記録などを保存で消さない)。
+            string? editorMetadata = session?.EditorMetadata ?? ReadEditorMetadataOnDisk(record.Path);
+            byte[] bytes = _serializer.Write(assetToSave, id, editorMetadata);
             await _contentStore.OverwriteAsync(record.Path, bytes);
 
             ClearDirty(id);        // 未保存バッジ(id 索引)を解除
@@ -165,6 +167,11 @@ namespace ZenEditor.Core.Assets
             }
             Saved?.Invoke(id);
         }
+
+        private string? ReadEditorMetadataOnDisk(string virtualPath) =>
+            _mount.TryResolve(virtualPath, out string real) && !string.IsNullOrEmpty(real) && AssetFile.TryReadHeader(real, out AssetFileHeader header)
+                ? header.EditorMetadata
+                : null;
 
         public void Replace(AssetId id, Asset asset, string? editorMetadata)
         {

@@ -100,7 +100,7 @@ namespace ZenEditor.Tests
             return level;
         }
 
-        private void WriteLevel(LevelAsset level) => File.WriteAllBytes(RealPath, _serializer.Write(level, _levelId, editorMetadata: null));
+        private void WriteLevel(LevelAsset level, string? editorMetadata = null) => File.WriteAllBytes(RealPath, _serializer.Write(level, _levelId, editorMetadata));
 
         private ComponentInstance ReadBackLight()
         {
@@ -280,8 +280,9 @@ namespace ZenEditor.Tests
             // 別のレベルを作り、開いているレベルを dirty にしてから開こうとする
             var other = new LevelAsset { Name = "L_Other" };
             AssetId otherId = AssetId.New();
-            File.WriteAllBytes(Path.Combine(_dir, "L_Other.znasset"), _serializer.Write(other, otherId, editorMetadata: null));
-            await stack.Content.ScanAsync();
+            string otherPath = Path.Combine(_dir, "L_Other.znasset");
+            File.WriteAllBytes(otherPath, _serializer.Write(other, otherId, editorMetadata: null));
+            stack.Content.ApplyCreated(otherPath); // 2 回目の ScanAsync は何もしない(初回のみ)。Watcher 待ちにしない
             edit.Document.Session.MarkDirty();
             OperationException refused = await Assert.ThrowsAsync<OperationException>(() => stack.Editing.OpenAsync("/Game/L_Other"));
             Assert.Contains("unsaved changes", refused.Message);
@@ -336,6 +337,43 @@ namespace ZenEditor.Tests
             // 今のレベル A の参照ピッカーが B の候補を出す。
             Assert.NotNull(scenes.Prepared);
             Assert.Same(current, EntityDocument.FindForUndo(stack.Undo));
+        });
+
+        // 開いていない同じレベルへの op が並行する(読む op は直列化されない)と、両方が読み込んでから文書を組む。アセットはキャッシュで
+        // 共有なので、2 つ目が組み直すと 1 つ目(開いて編集済みかもしれない)の派生個体を剥がして作り直す。2 つ目は開いている文書に合流する。
+        [Fact]
+        public Task ConcurrentOpensOfTheSameLevel_ShareTheOpenDocument() => OnUi(async () =>
+        {
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            Task<LevelEdit> first = stack.Editing.OpenAsync(LevelPath);
+            Task<LevelEdit> second = stack.Editing.OpenAsync(LevelPath);
+            LevelEdit a = await first;
+            LevelEdit b = await second;
+
+            Assert.Same(a.Document, b.Document);
+            Assert.Same(a.Document, stack.Scene.ActiveDocument);
+            Assert.True(a.SwitchedLevel ^ b.SwitchedLevel); // 読み込みの合流の続きはどちらが先に走ってもよい。開いたのは 1 回だけ
+            Assert.True(a.Document.Index.TryGetEntity(new EntityId(7), out Entity indexed));
+            Assert.Same(indexed, ((LevelAsset)a.Document.Asset).Entities.Single()); // 索引と木が一致したまま
+        });
+
+        // 保存はファイルのヘッダの編集用メタ(取り込みの記録など)を引き継ぐ(文書のセッションはメタを持たない)。
+        [Fact]
+        public Task Save_KeepsTheHeaderEditorMetadata() => OnUi(async () =>
+        {
+            const string metadata = """{"import":{"source":"L_Test.fbx"}}""";
+            WriteLevel(BuildLevel(lightCount: 1), metadata);
+
+            LevelSetResponse response = await new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
+            {
+                Level = LevelPath, Entity = 7, Component = "LightComponent", Values = """{ "_intensity": 8 }""",
+            }, _context);
+
+            Assert.True(response.Saved);
+            Assert.True(AssetFile.TryReadHeader(RealPath, out AssetFileHeader header));
+            Assert.Equal(metadata, header.EditorMetadata);
+            Assert.Equal(8.0, Float(ReadBackLight().Values, "_intensity"), 5);
         });
 
         // ===== PropertyValuePatch =====

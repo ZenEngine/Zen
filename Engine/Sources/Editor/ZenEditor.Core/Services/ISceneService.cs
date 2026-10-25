@@ -24,6 +24,7 @@ namespace ZenEditor.Core.Services
         /// <summary>
         /// シーンを読み込んで文書を組む(まだアクティブにしない)。id 未解決 / 型不一致なら null。
         /// 読み込みを待つ間に今の文書が変わりうるので、差し替えの直前に検査したい呼び手(外からの操作)は、これと <see cref="ActivateScene"/> に分けて呼ぶ。
+        /// 読み込みの後に同じシーンが既にアクティブなら(並行して開かれた)、組み直さず <see cref="ActiveDocument"/> を返す(呼び手はそれを有効化しない)。
         /// </summary>
         Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default);
 
@@ -146,7 +147,10 @@ namespace ZenEditor.Core.Services
             {
                 return false;
             }
-            ActivateScene(document, scene);
+            if (!ReferenceEquals(document, _document))
+            {
+                ActivateScene(document, scene);
+            }
             return true;
         }
 
@@ -160,6 +164,12 @@ namespace ZenEditor.Core.Services
             if (!_assets.TryGet(handle, out LevelAsset world))
             {
                 return null; // 無効ハンドル(id 未解決 / 型不一致)→ 失敗。
+            }
+            if (_document != null && ActiveSceneId == scene)
+            {
+                // 読み込みを待つ間に同じシーンが開かれた(並行する操作・GUI)。アセットはキャッシュで共有なので、文書を組み直すと
+                // 開いている文書の派生個体を剥がして作り直し、その索引と木が食い違う。
+                return _document;
             }
 
             // 永続 DTO → 実体モデル(Entity/ComponentInstance)の再構築 + 保存用スキーマの bind。

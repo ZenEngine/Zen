@@ -103,6 +103,10 @@ namespace ZenEditor.Operations.Headless
             {
                 throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
             }
+            if (ReferenceEquals(prepared, scenes.ActiveDocument))
+            {
+                return (prepared, false); // 読み込みを待つ間に同じレベルが開かれた(並行する op・GUI)。置き換えではないので検査しない
+            }
             try
             {
                 ThrowIfCurrentCannotBeReplaced(levelPath); // 読み込みを待つ間に GUI が今のレベルを編集・操作しうる。差し替えの直前にもう一度(ここから Activate まで await 無し)
