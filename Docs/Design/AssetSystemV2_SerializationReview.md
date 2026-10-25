@@ -467,7 +467,7 @@ ComponentRecord は C++ フィールド名がキー。対策するなら reflect
 
 - `FieldTaggedSerializer`: 未知フィールドを保持したとき(削除残骸/alias 漏れの検出。
   ConditionalWeakTable 保持が clone/undo で消える問題=旧指摘 9 の観測点を兼ねる)
-- `EntityAssetPersistence.Hydrate`: 未知コンポーネント型 skip(**このまま保存すると消える**旨を明記)
+- `LevelPersistence.Hydrate`: 未知コンポーネント型 skip(**このまま保存すると消える**旨を明記)
   / 壊れ fields の既定値維持
 - 結線: App 起動時に ILogService(Output Log の Warning・category "Serialization")、
   CLI は Console.Error。未結線(テスト)は破棄。sink はグローバルなので、これを触る

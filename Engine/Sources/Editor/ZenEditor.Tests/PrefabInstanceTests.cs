@@ -122,7 +122,7 @@ namespace ZenEditor.Tests
                 doc.Session.PrepareForSave();
                 byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(level);
                 var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-                EntityAssetPersistence.Hydrate(loaded, Factory);
+                LevelPersistence.Hydrate(loaded, Factory);
                 PrefabLevelExtension ext = NewExtension();
                 return (new EntityDocument(loaded, new UndoRedoHistory(), new[] { ext }), loaded, ext);
             }

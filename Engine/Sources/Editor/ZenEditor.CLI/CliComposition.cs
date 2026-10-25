@@ -53,7 +53,7 @@ namespace ZenEditor.CLI
             // アセットを書く op の確定の窓口(このプロセス = ファイルへ書く)。
             services.AddHeadlessOperationHandlers();
             services.AddSingleton<IAssetEditHost, HeadlessAssetEditHost>();
-            services.AddSingleton<IEntityAssetEditHost, HeadlessEntityAssetEditHost>(); // level.set: ファイルから組んだ文書 → ファイルへ書く
+            services.AddSingleton<ILevelEditHost, HeadlessLevelEditHost>(); // level.set: ファイルから組んだ文書 → ファイルへ書く
             // プロセスに縛られる op(必ずこのプロセスで実行する。ハンドラもここ)。
             services.AddOperationHandler<RuntimeRunRequest, RuntimeRunResponse, RuntimeRunHandler>(); // エディタ無しの起動→撮影→終了
             services.AddOperationHandler<EditorStartRequest, EditorStartResponse, EditorStartHandler>();

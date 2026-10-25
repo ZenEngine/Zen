@@ -67,7 +67,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
             Undo = undo;
 
             // 永続 DTO → 実体モデル(+ 保存用スキーマの bind)。レベルと同じ経路。
-            EntityAssetPersistence.Hydrate(asset, entities);
+            LevelPersistence.Hydrate(asset, entities);
             // 拡張(Prefab のネスト配置 = 拡張ブロブから派生個体を実体化)はレベルと同じ組で渡す。渡さないと
             // Prefab の中に置かれた Prefab はツリーにも出ず、編集も保存も伝播もされない。
             Document = new EntityDocument(asset, undo, extensions);

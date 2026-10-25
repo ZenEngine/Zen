@@ -93,7 +93,7 @@ namespace ZenEditor.Prefab
             _source.SetLive(template.AssetId, new PrefabAsset
             {
                 Name = template.Name,
-                Persisted = EntityAssetPersistence.Capture(template, schema),
+                Persisted = LevelPersistence.Capture(template, schema),
                 Extensions = new List<DocumentExtensionRecord>(template.Extensions),
             });
             Propagate(template.AssetId);

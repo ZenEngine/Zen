@@ -10,7 +10,7 @@ namespace ZenEditor.Operations.Headless.Handlers
 {
     /// <summary>
     /// 構造編集 5 本の共通部(Docs/Design/SceneEditModel.md §5)。zen.exe とエディタが同じハンドラを使い、文書と保存の違いは
-    /// <see cref="IEntityAssetEditHost"/> だけが持つ。計画(検証)は GUI と共通の <see cref="EntityEdits"/> /
+    /// <see cref="ILevelEditHost"/> だけが持つ。計画(検証)は GUI と共通の <see cref="EntityEdits"/> /
     /// <see cref="EntityDocument.DeleteChangesFor"/>、適用は <see cref="EntityDocument.ApplyLocalChanges"/> の 1 回 = Undo 1 段。
     /// 開いてから確定までは await しない(エディタでは UI スレッドの 1 区間で 検査 → 適用 → 確定)。
     /// </summary>
@@ -18,7 +18,7 @@ namespace ZenEditor.Operations.Headless.Handlers
     {
         internal const string Hint = "Entity and component ids: `zen level entity list <level>`. Component type names: the editor's Add Component menu or the reflection schema.";
 
-        internal static Entity RequireEntity(EntityAssetEdit edit, long id) =>
+        internal static Entity RequireEntity(LevelEdit edit, long id) =>
             edit.Document.Index.TryGetEntity(new EntityId((ulong)id), out Entity entity)
                 ? entity
                 : throw new OperationException($"Entity {id} not found in {edit.VirtualPath}.", OperationExitCode.InvalidArguments) { Hint = Hint };
@@ -30,14 +30,14 @@ namespace ZenEditor.Operations.Headless.Handlers
         internal static Exception Invalid(string message) =>
             new OperationException(message, OperationExitCode.InvalidArguments) { Hint = Hint };
 
-        internal static string EntityPath(EntityAssetEdit edit, Entity entity) => $"{edit.VirtualPath}:{entity.Name}#{entity.Id.Value}";
+        internal static string EntityPath(LevelEdit edit, Entity entity) => $"{edit.VirtualPath}:{entity.Name}#{entity.Id.Value}";
 
         /// <summary>
         /// 拡張(Prefab の配置など)を載せていない文書で、兄弟の並びや木を変える操作を拒否する。配置の個体は文書に現れないが、
         /// 配置の記録は「全兄弟の中での位置」で保存され、次に開くとその位置へ差し込まれる。見えている兄弟だけで位置を決めると
         /// 開いたときの並びがずれ、親を消すと配置が残る。末尾への追加だけは記録の位置を動かさないので許す(呼び手が判断)。
         /// </summary>
-        internal static void RequireLoadedExtensions(EntityAssetEdit edit, string what)
+        internal static void RequireLoadedExtensions(LevelEdit edit, string what)
         {
             if (edit.HasUnloadedExtensions)
             {
@@ -67,7 +67,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             fields.ToDictionary(f => f.Key, f => new OperationFieldChange(f.Before, f.After), StringComparer.Ordinal);
 
         /// <summary>計画を(dry-run でなければ)1 回で適用して確定し、応答を組む。</summary>
-        internal static async Task<LevelStructureResponse> FinishAsync(IEntityAssetEditHost host, EntityAssetEdit edit, string action,
+        internal static async Task<LevelStructureResponse> FinishAsync(ILevelEditHost host, LevelEdit edit, string action,
             Entity entity, EntityId parent, IReadOnlyList<ISceneChange> changes, string label,
             IReadOnlyList<string> components, IReadOnlyList<long> entities, IReadOnlyList<OperationChangeEntry> affected,
             bool dryRun, bool noSave, OperationContext context)
@@ -86,13 +86,13 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class LevelEntityCreateHandler(IEntityAssetEditHost levels, EntityFactory? factory = null)
+    internal sealed class LevelEntityCreateHandler(ILevelEditHost levels, EntityFactory? factory = null)
         : IOperationHandler<LevelEntityCreateRequest, LevelStructureResponse>
     {
         public async Task<LevelStructureResponse> HandleAsync(LevelEntityCreateRequest request, OperationContext context)
         {
             EntityFactory entities = LevelStructure.RequireFactory(factory);
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             var parent = new EntityId((ulong)(request.Parent ?? 0));
             if (request.Index != null)
             {
@@ -113,12 +113,12 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class LevelEntityDeleteHandler(IEntityAssetEditHost levels)
+    internal sealed class LevelEntityDeleteHandler(ILevelEditHost levels)
         : IOperationHandler<LevelEntityDeleteRequest, LevelStructureResponse>
     {
         public async Task<LevelStructureResponse> HandleAsync(LevelEntityDeleteRequest request, OperationContext context)
         {
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             Entity entity = LevelStructure.RequireEntity(edit, request.Entity);
             // ファイルから組んだ文書には Prefab の配置などの個体が載っていない = 子孫ごと消せない(配置の記録が残り、次に開くとルートへ復活する)。
             LevelStructure.RequireLoadedExtensions(edit, "deleting");
@@ -135,12 +135,12 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class LevelEntityReparentHandler(IEntityAssetEditHost levels)
+    internal sealed class LevelEntityReparentHandler(ILevelEditHost levels)
         : IOperationHandler<LevelEntityReparentRequest, LevelStructureResponse>
     {
         public async Task<LevelStructureResponse> HandleAsync(LevelEntityReparentRequest request, OperationContext context)
         {
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             Entity entity = LevelStructure.RequireEntity(edit, request.Entity);
             // 外す側・入れる側どちらの兄弟の並びにも、見えない配置の記録の位置が絡む。
             LevelStructure.RequireLoadedExtensions(edit, "reparenting");
@@ -164,13 +164,13 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class LevelComponentAddHandler(IEntityAssetEditHost levels, EntityFactory? factory = null)
+    internal sealed class LevelComponentAddHandler(ILevelEditHost levels, EntityFactory? factory = null)
         : IOperationHandler<LevelComponentAddRequest, LevelStructureResponse>
     {
         public async Task<LevelStructureResponse> HandleAsync(LevelComponentAddRequest request, OperationContext context)
         {
             EntityFactory entities = LevelStructure.RequireFactory(factory);
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             Entity entity = LevelStructure.RequireEntity(edit, request.Entity);
             EntityEdits.AddComponentPlan plan = EntityEdits.PlanAddComponent(edit.Document, entity, entities, request.Type);
             if (plan.Component is not { } component)
@@ -187,12 +187,12 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class LevelComponentRemoveHandler(IEntityAssetEditHost levels)
+    internal sealed class LevelComponentRemoveHandler(ILevelEditHost levels)
         : IOperationHandler<LevelComponentRemoveRequest, LevelStructureResponse>
     {
         public async Task<LevelStructureResponse> HandleAsync(LevelComponentRemoveRequest request, OperationContext context)
         {
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             Entity entity = LevelStructure.RequireEntity(edit, request.Entity);
             ComponentInstance component = LevelSetHandler.ResolveComponent(entity, request.Component);
             EntityEdits.Plan plan = EntityEdits.PlanRemoveComponent(entity, component);

@@ -14,9 +14,9 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// <summary>
     /// <c>level.set</c>(Docs/Design/SceneEditModel.md §4)。zen.exe とエディタが同じこれを使う = 1 操作 1 本。
     /// 検証(<see cref="PropertyValuePatch"/> を複製に当てる)→ 成功したときだけ文書の編集入口(<see cref="SetComponentValuesChange"/>)→ 確定。
-    /// どの文書へ当たり、どう保存されるかは <see cref="IEntityAssetEditHost"/> の実装だけが知る。
+    /// どの文書へ当たり、どう保存されるかは <see cref="ILevelEditHost"/> の実装だけが知る。
     /// </summary>
-    internal sealed class LevelSetHandler(IEntityAssetEditHost levels, TypeRegistry? registry = null)
+    internal sealed class LevelSetHandler(ILevelEditHost levels, TypeRegistry? registry = null)
         : IOperationHandler<LevelSetRequest, LevelSetResponse>
     {
         private const string DumpHint = "Run `zen level entity list <level> --entity <id> --components` to see the component ids, field names and value forms.";
@@ -25,7 +25,7 @@ namespace ZenEditor.Operations.Headless.Handlers
         {
             JsonObject values = ParseValues(request.Values);
             TypeRegistry schema = AssetsValueFiles.RequireRegistry(registry);
-            EntityAssetEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
+            LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             // ここから確定までは await しない(エディタでは UI スレッドの 1 区間で検査 → 適用 → 確定)。
             EntityDocument document = edit.Document;
             if (!document.Index.TryGetEntity(new EntityId((ulong)request.Entity), out Entity entity))

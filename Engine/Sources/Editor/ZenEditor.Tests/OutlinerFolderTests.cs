@@ -81,7 +81,7 @@ namespace ZenEditor.Tests
 
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(asset);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            EntityAssetPersistence.Hydrate(loaded, new EntityFactory(schema));
+            LevelPersistence.Hydrate(loaded, new EntityFactory(schema));
 
             Assert.Equal("Lights/Key", loaded.Entities[0].FolderPath);
             Assert.Equal(string.Empty, loaded.Entities[1].FolderPath);
@@ -476,7 +476,7 @@ namespace ZenEditor.Tests
             f.Doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(f.Level);
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(LevelAsset));
-            EntityAssetPersistence.Hydrate(loaded, new EntityFactory(MockSchemaProvider.Build()));
+            LevelPersistence.Hydrate(loaded, new EntityFactory(MockSchemaProvider.Build()));
             Entity reopenedHouse = loaded.Entities.Single(e => e.Name == "House");
             Assert.Equal("Parts", reopenedHouse.Children.Single(e => e.Name == "Door").FolderPath);
             Assert.Equal(new[] { "Empty" }, reopenedHouse.ChildFolders);

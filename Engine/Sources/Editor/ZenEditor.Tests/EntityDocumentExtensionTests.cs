@@ -151,7 +151,7 @@ namespace ZenEditor.Tests
 
             // 拡張ゼロなら Extensions は既定(空)のまま = payload に現れず、往復でバイトが変わらない。
             var loaded = (LevelAsset)new FieldTaggedSerializer().DeserializeRuntime(first, typeof(LevelAsset));
-            EntityAssetPersistence.Hydrate(loaded, factory);
+            LevelPersistence.Hydrate(loaded, factory);
             var doc = new EntityDocument(loaded, new UndoRedoHistory());
             doc.Session.PrepareForSave();
             byte[] second = new FieldTaggedSerializer().SerializeRuntime(loaded);

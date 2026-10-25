@@ -69,12 +69,12 @@ namespace ZenEditor.Tests
 
         private string RealPath => Path.Combine(_dir, "L_Struct.znasset");
 
-        private HeadlessEntityAssetEditHost Host() => new(_mount, _serializer, _factory);
+        private HeadlessLevelEditHost Host() => new(_mount, _serializer, _factory);
 
         private LevelAsset ReadBack()
         {
             var level = (LevelAsset)_serializer.Read(RealPath)!;
-            EntityAssetPersistence.Hydrate(level, _factory);
+            LevelPersistence.Hydrate(level, _factory);
             return level;
         }
 
@@ -315,17 +315,17 @@ namespace ZenEditor.Tests
 
         // ===== エディタで開いている文書(同じハンドラ・窓口だけ違う)=====
 
-        private sealed class OpenDocumentHost(EntityDocument document) : IEntityAssetEditHost
+        private sealed class OpenDocumentHost(EntityDocument document) : ILevelEditHost
         {
             public string Name => OperationHosts.Editor;
 
-            public Task<EntityAssetEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult<EntityAssetEdit>(new Edit(document, levelPath));
+            public Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
+                Task.FromResult<LevelEdit>(new Edit(document, levelPath));
 
-            public Task<EntityAssetView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult(new EntityAssetView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
+            public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
+                Task.FromResult(new LevelView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
 
-            private sealed class Edit(EntityDocument document, string path) : EntityAssetEdit(document, path)
+            private sealed class Edit(EntityDocument document, string path) : LevelEdit(document, path)
             {
                 public override bool IsOpenInEditor => true;
 

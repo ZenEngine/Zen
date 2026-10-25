@@ -14,7 +14,7 @@ namespace ZenEditor.Core.Assets
     /// <item>true → 同エンティティに <c>MeshColliderComponent{ _mode = AssetDefault }</c> を生やす(アセット既定 = 従来の凸包優先)</item>
     /// <item>false → 何も生やさない(明示コライダーが無い = 当たらない。旧挙動と同じ)</item>
     /// </list>
-    /// レベル(<see cref="EntityAssetPersistence"/>)と Prefab テンプレート(Prefab モジュールのマージ)の両方がこれを通す。
+    /// レベル(<see cref="LevelPersistence"/>)と Prefab テンプレート(Prefab モジュールのマージ)の両方がこれを通す。
     /// 適用はメモリ上(次回保存で確定)。スキーマに MeshColliderComponent が無い(古い SchemaDump)場合は何もしない。
     /// </summary>
     public static class LegacyCollisionMigration

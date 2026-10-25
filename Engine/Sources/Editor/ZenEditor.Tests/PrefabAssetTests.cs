@@ -93,7 +93,7 @@ namespace ZenEditor.Tests
             doc.Session.PrepareForSave();
             byte[] bytes = new FieldTaggedSerializer().SerializeRuntime(prefab);
             var loaded = (PrefabAsset)new FieldTaggedSerializer().DeserializeRuntime(bytes, typeof(PrefabAsset));
-            EntityAssetPersistence.Hydrate(loaded, factory);
+            LevelPersistence.Hydrate(loaded, factory);
             var reopened = new EntityDocument(loaded, new UndoRedoHistory());
 
             Entity loadedRoot = Assert.Single(loaded.Entities);

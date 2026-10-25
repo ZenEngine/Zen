@@ -27,7 +27,7 @@
 | **Prefab 化は実装済み**(選択した部分木 → Prefab アセット + 元をインスタンスへ置換) | `EntityToPrefabDropHandler.CreatePrefab`: `EntityCloner.Clone`(id を 1 から振り直し)→ 書き出し → `DeleteEntity(source)` → `Instantiate` |
 | Prefab の伝播は**レベルを dirty にしない**(保存内容 = 参照 + 疎な上書きは不変) | `EntityDocument.ApplyDerivedChanges`(`EntityDocument.cs:281`): Undo に積まない / dirty にしない / Changed は出す。→ 「個体ごとの対応表をレベルに保存する」方式は、テンプレートに要素を 1 つ足すだけで配置先の全レベルの保存内容を変えるので採れない |
 | 派生エンティティのセッション id は**ドキュメントの allocator から採る** | `PrefabLevelExtension.Merge`: `Materialize(instance, document.AllocateEntityId, document.AllocateComponentId, …)`。永続 id と派生 id が同じ番号空間・同じカウンタ |
-| 採番経路は 1 本ではない | `EntityDocument.ScanMax`(現存最大から再開)/ `EntityAssetPersistence.Hydrate` の移行(`MaxComponentId` + 1。`EntityAssetPersistence.cs:103`)/ `NextInstanceId`(`Instances.Max + 1`)/ `EntityCloner`(1 から振り直し)/ cook・diff 用の使い捨て連番 |
+| 採番経路は 1 本ではない | `EntityDocument.ScanMax`(現存最大から再開)/ `LevelPersistence.Hydrate` の移行(`MaxComponentId` + 1。`LevelPersistence.cs:103`)/ `NextInstanceId`(`Instances.Max + 1`)/ `EntityCloner`(1 から振り直し)/ cook・diff 用の使い捨て連番 |
 | 実装済み: シーン上の複製・配置済みインスタンスの複製・コピー&ペースト(§4・下の実装記録) | — |
 
 ## 2. 型
@@ -353,7 +353,7 @@ Entity = `_toNative` / コンポーネント = `_componentToNative`。知らな�
 **前提(参照機能より先に直す。単独でも価値がある):**
 - P1.(**実装済み**)**連鎖のどの段の番号も再利用しない**: `EntityId` / `ComponentId` / `InstanceId` / テンプレート内の要素 id の
   **採番上限の保存**。レベルと **Prefab アセットの両方**。
-  採番経路を 1 本に整理する: `ScanMax` / `EntityAssetPersistence.Hydrate` の移行採番 / `NextInstanceId`(§1)。派生 id の採番元は U4
+  採番経路を 1 本に整理する: `ScanMax` / `LevelPersistence.Hydrate` の移行採番 / `NextInstanceId`(§1)。派生 id の採番元は U4
 - P2. SceneSync の削除 Undo で**部分木の全 Entity を再送**する
 - ~~P3. identity → セッション id の対応をセッション中は忘れない~~ **参照のためには不要になった**(§5: エディタが identity から
   引き直して参照元を送り直す)。再マージで対応表を置き換える挙動(`PrefabLevelExtension.Merge`)は、選択や
@@ -402,7 +402,7 @@ C++:
 - **P1 を実装**(番号を再利用しない)。`EntityAsset.EntityIdHighWater` / `ComponentIdHighWater`(採番上限。保存の直前に
   `EntityDocument` が書く。読み込みは「上限」と「現存する最大」の大きい方から再開 = 旧データ互換)/
   `PrefabExtensionData.InstanceIdHighWater`(インスタンスが 0 個でもブロブを書く。同一セッション内でも再利用しない)/
-  `EntityAssetPersistence.Hydrate` の移行採番も上限を尊重 / ブロブの中にだけ居る id(インスタンス側で追加した個体)を
+  `LevelPersistence.Hydrate` の移行採番も上限を尊重 / ブロブの中にだけ居る id(インスタンス側で追加した個体)を
   `EntityDocument.ReserveIds` で申告(以前は永続ツリーの走査で見えず、衝突し得た)
 - **U4 を決定**: 派生個体のセッション id は**別の番号空間**(`EntityId.DerivedRangeStart` = bit 61。
   `AllocateDerivedEntityId` / `AllocateDerivedComponentId`)。保存される採番上限を、保存されない派生個体の採番が押し上げない
