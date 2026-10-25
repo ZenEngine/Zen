@@ -144,28 +144,33 @@ namespace zen
 				// flush の SyncEntity diff が索引の残滓を掃除する。component はもう無いので World へ直接)。
 				if (_world != nullptr)
 				{
-					_world->AddChangedEntity(_id);
+					_world->AddChangedEntity(_id, ChangePropagation::Subtree, ChangeKind::Structure);
 				}
 				return;
 			}
 		}
 	}
 
-	void EntityComponent::MarkChanged()
+	void EntityComponent::MarkChanged(const ChangeKind kind)
 	{
-		// World 未所属(単体構築のテスト等)は no-op。tick が一致する間の再マークは dedup
-		// (同一フレーム内に同じ component が何度書かれても Entity はリストへ 1 回だけ載る)。
+		// World 未所属(単体構築のテスト等)は no-op。
 		if (_world == nullptr)
 		{
 			return;
 		}
+		// 伝播範囲は component の型が決める(TransformComponent だけが Subtree)。
+		const ChangePropagation propagation{ GetChangePropagation() };
+		// 購読中の sink の未消費表へは毎回(sink ごとに「無ければ挿入・あれば OR」= dedup は表の単位。
+		// 消費した sink へは同じ tick でも再び入る。ComponentBinding.md R3)。
+		_world->RecordChange(_owner, kind, propagation == ChangePropagation::Subtree);
+		// 従来の変更リスト(単一消費者 = binder の flush)は tick が一致する間の再マークを dedup
+		// (同一フレーム内に同じ component が何度書かれても Entity はリストへ 1 回だけ載る)。
 		const uint32_t currentTick{ _world->CurrentChangeTick() };
 		if (_changedTick == currentTick)
 		{
 			return;
 		}
 		_changedTick = currentTick;
-		// 伝播範囲は component の型が決める(TransformComponent だけが Subtree)。
-		_world->AddChangedEntity(_owner, GetChangePropagation());
+		_world->AddChangedEntityLegacy(_owner, propagation);
 	}
 }

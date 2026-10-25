@@ -106,6 +106,8 @@ namespace zen
 		[[nodiscard]] bool IsVisible() const noexcept { return (_flags & kFlagVisible) != 0; }
 		[[nodiscard]] bool IsEditorHidden() const noexcept { return (_flags & kFlagEditorHidden) != 0; }
 		[[nodiscard]] bool IsVisibleInHierarchy() const noexcept { return (_flags & kFlagVisibleInHierarchy) != 0; }
+		/** 完成通知(World::NotifyEntityReady)を受けたか。結線層は Ready 前の追加・変更を無視し、Ready で丸ごと結線する(ComponentBinding.md D5)。 */
+		[[nodiscard]] bool IsReady() const noexcept { return (_flags & kFlagReady) != 0; }
 
 		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
 		[[nodiscard]] EntityHandle GetParent() const noexcept { return _parent; }
@@ -195,6 +197,7 @@ namespace zen
 		static constexpr uint8_t kFlagVisible{ 1u << 0 };
 		static constexpr uint8_t kFlagEditorHidden{ 1u << 1 };
 		static constexpr uint8_t kFlagVisibleInHierarchy{ 1u << 2 };
+		static constexpr uint8_t kFlagReady{ 1u << 3 }; // NotifyEntityReady 済み(World が立てる。複製・保存の対象外)
 
 		std::string _name;
 		uint8_t _flags{ kFlagVisible | kFlagVisibleInHierarchy }; // 可視性(World が更新)。既定 = 表示

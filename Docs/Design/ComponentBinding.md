@@ -202,6 +202,11 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
 
 移行の順番(1〜3 が描画、4〜6 が物理・アニメ):
 1. World: `ChangeKind` + `ChangeSink` 購読(R2 / R3)+ `IsReady`。既存の binder は触らない(両立)。
+   **実装済み(2026-10-25)**: `ZnEngine/Entity/ChangeSink.h`(`ChangeKind` / `EntityChangeRecord` / `ChangeSink`)、`World::SubscribeChanges` /
+   `UnsubscribeChanges` / `TakeChanges` / `PendingChangeCount` / `RecordChange` / `IsReady`、`Entity::IsReady`(`kFlagReady`。`NotifyEntityReady` が
+   観測者へ配る前に立てる)、`EntityComponent::MarkChanged(ChangeKind)` + `DefaultChangeKind()`(TransformComponent = Transform)。
+   従来の変更リストは `AddChangedEntityLegacy` に名前を分けて残し(binder の flush が使う。tick dedup もそのまま)、`AddChangedEntity(id, scope, kind)` は
+   sink と従来リストの両方へ積む(kind の既定 = Structure。`SetParent` は Transform)。テスト = `ChangeDetectionTest.cpp` 内の `WorldChangeSinkTest` 6 本。
 2. `RenderSceneBinder` を sink に移し、`Sync` に Kind を渡す。StaticMesh / Light から Transform だけの経路を実装。旧リストを撤去。
 3. §7-4 の packet 化(StaticMesh 以降)と並走。packet の語彙に `SetTransform` があるので R2 と噛み合う。
 4. `WorldBindingSubsystem` 基底。物理を移す(4.4)+テスト。#99 の未決(Play 中の `Interpolate`)が消える。

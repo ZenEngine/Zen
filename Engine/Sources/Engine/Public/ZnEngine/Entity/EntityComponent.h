@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h> // class ZNENGINE_API用。派生コンポーネント全ヘッダへ連鎖
 #include <ZnEngine/Entity/EntityHandle.h> // 所有 Entity の焼き込み(MarkChanged が変更リストへ積む)
+#include <ZnEngine/Entity/ChangeSink.h>    // ChangeKind(変更の種類。MarkChanged の引数)
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
 #include <functional>  // std::hash
@@ -117,7 +118,12 @@ namespace zen
 		* RenderSceneBinder::FlushChangedEntities(PreRender で SyncEntity → クリア)。tick 自体は消し込まない
 		* (将来の遅延消費者=ネット同期/セーブ用に残す)。World 未所属(単体構築のテスト等)は no-op。
 		*/
-		void MarkChanged();
+		void MarkChanged() { MarkChanged(DefaultChangeKind()); }
+		/**
+		* 変更の種類を明示する版(Docs/Design/ComponentBinding.md R2)。購読中の全 sink の未消費表へは**毎回**積む(sink ごとに
+		* 無ければ挿入・あれば OR)。従来の変更リストへは tick で dedup して 1 回だけ。
+		*/
+		void MarkChanged(ChangeKind kind);
 
 		/**
 		* この component の変更が子孫まで波及するか(<see cref="ChangePropagation"/>)。既定は Entity。
@@ -126,6 +132,16 @@ namespace zen
 		[[nodiscard]] virtual ChangePropagation GetChangePropagation() const noexcept
 		{
 			return ChangePropagation::Entity;
+		}
+
+		/**
+		* 引数なしの MarkChanged が積む変更の種類。既定は Fields(値の差し替え)。TransformComponent は Transform
+		* (姿勢だけ = 消費者は姿勢の更新だけで済ませられる)。型で決めるのは、reflection / C# からの書き込みも同じ
+		* MarkChanged() を通るため(GetChangePropagation と同じ理由)。
+		*/
+		[[nodiscard]] virtual ChangeKind DefaultChangeKind() const noexcept
+		{
+			return ChangeKind::Fields;
 		}
 
 		/** 最後に MarkChanged された時点の change tick(0 = 一度もマークされていない)。 */
