@@ -38,8 +38,11 @@ namespace ZenEditor.Operations.Headless
             }
         }
 
-        /// <summary>変更を確定する。戻り値 = 保存したか。</summary>
-        public async Task<bool> CommitAsync(Asset asset, AssetCommit commit)
+        /// <summary>
+        /// 変更を確定する。戻り値 = 保存したか。<paramref name="editorMetadata"/> = 開いたときのヘッダの編集用メタ(取り込みの記録など)。
+        /// GUI のセッションが無いアセットは、保存の間だけ**一時セッション**を登録してこれを焼き直す(無いと保存でメタが消える)。
+        /// </summary>
+        public async Task<bool> CommitAsync(Asset asset, AssetCommit commit, string? editorMetadata = null)
         {
             MarkEdited(asset);
             if (commit.Undo is { } undoChange && commit.Redo is { } redoChange)
@@ -52,7 +55,22 @@ namespace ZenEditor.Operations.Headless
             {
                 return false;
             }
-            await assets.SaveAsync(asset).ConfigureAwait(true);
+            AssetId id = asset.AssetId;
+            if (sessions.TryGet(id, out _))
+            {
+                await assets.SaveAsync(asset).ConfigureAwait(true);
+                return true;
+            }
+            var temporary = new AssetSession<Asset>(asset, editorMetadata);
+            sessions.Register(temporary);
+            try
+            {
+                await assets.SaveAsync(asset).ConfigureAwait(true);
+            }
+            finally
+            {
+                sessions.Unregister(id); // 解除しても dirty は残らない(保存で解除済み)
+            }
             return true;
         }
     }

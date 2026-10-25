@@ -42,7 +42,7 @@ operation 名は `group.name`(小文字・`.` 区切り、group なしも可)。
 | `ZenEditor.Operations.SourceGen` | `[Operation]` record から `IOperationBinding`(名前→値辞書 → record 構築、反射なし)を生成 | analyzer |
 | `ZenEditor.Operations.Hosting` | `OperationInvoker`(DI からハンドラ解決・timeout・affinity・診断収集) | MS.DI.Abstractions |
 | `ZenEditor.Operations.JsonRpc` | `OperationServer` / `OperationClient` / `OperationDiscovery` / `JsonRpcAdapter` | Hosting |
-| `ZenEditor.Operations.Headless` | Target=Headless の op のハンドラ群(**zen.exe とエディタが同じものを登録する** = 1 操作 1 本)・確定の窓口 `IAssetEditHost`・実行方針の設定(`Config/Operations.toml`)・MCP クライアント設定の文面 | Core・各ドメイン・Settings |
+| `ZenEditor.Operations.Headless` | Target=Headless の op のハンドラ群(**zen.exe とエディタが同じものを登録する** = 1 操作 1 本)・アセットを書く op の入口 `AssetEditing`(保護・後始末)・実行方針の設定(`Config/Operations.toml`)・MCP クライアント設定の文面 | Core・各ドメイン・Settings |
 | `ZenEditor.Operations.Editor` | 編集セッション / ランタイムを触る op(Target=Editor)のハンドラ群+サーバー起動 | Core |
 | `ZenEditor.Operations.Eval` | editor eval(opt-in) | Editor |
 | `ZenEditor.CLI`(`zen.exe`) | 入口(`CliAdapter`・`McpAdapter`)+ 振り分け(`OperationRouter`)+ プロセスに縛られる op のハンドラ(計測・エディタ / ランタイムの起動・`mcp.config`)。ヘッドレス用ホストを組み立てるだけの薄い exe(§3.1) | Headless・JsonRpc |
@@ -150,16 +150,15 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
   `[LocalFile]` を付ける。振り分けはエディタへ送る前に、zen.exe の作業ディレクトリで絶対パスにする(エディタの作業ディレクトリは exe の場所なので、
   相対パスのままだと見つからないか別のファイルを読む)。仮想アセットパスには付けない。
 
-**確定の窓口**(`IAssetEditHost`。`ZenEditor.Operations.Headless`): ハンドラは 1 操作 1 本で、実行ホストの違いはこの窓口の実装だけ。
-> **廃止予定(2026-10-25、#89 段 1)**: 実行ホストを 1 つ(UI の無いエディタコア)にし、この窓口と下の表の 2 列の差を無くす(§6f.3)。以下は今の実装の記録。
+**アセットを書く op の入口**(`AssetEditing`。`ZenEditor.Operations.Headless`。2026-10-25、#89 段 1-c): zen.exe とエディタで**同じ 1 つ**。
+`IAssetManager` がロードした共有実体を開き(`OpenAsync<T>`)、保護(`AssetEditGuard`)を通し、後始末(`AssetEditCommitter`: dirty → 表示へ通知
+`IAssetEditObserver` → Undo 1 段 → 保存)で確定する。実体を作り直す op は `ReplaceAsync`(ロード済みの実体も差し替える。タブが開いている・
+未保存の変更がある・ストローク中は拒否)。応答の `host` は合成ルートが登録する `OperationHostName`(zen.exe = headless / エディタ = editor)。
+それまでの「確定の窓口」(`IAssetEditHost` の実装 2 組: ヘッドレス = ファイル直書き / エディタ = 共有実体)は廃止(§6f.3)。zen.exe でも
+Undo の履歴は積まれる(誰も使わないだけ)。GUI のセッションが無いアセットの保存は、保存の間だけ一時セッションを登録して開いたときの
+ヘッダの編集用メタ(取り込みの記録)を焼き直す。
 
-| | ヘッドレス(`HeadlessAssetEditHost`) | エディタ(`EditorAssetEditHost`) |
-|---|---|---|
-| `OpenAsync<T>(path)` | ファイルから読んだ実体 | **ロード済みの共有実体**(GUI と同じもの) |
-| `CommitAsync(label, save, undo, redo)` | `save` ならファイルへ書く。undo / redo は捨てる | dirty → 表示へ通知(`IAssetEditObserver`)→ Undo 1 段 → `save` なら保存 |
-| `ReplaceAsync(path, asset, id)`(実体を作り直す op) | ファイルを書く | ファイルを書き、ロード済みの実体を差し替える。編集タブが開いている・未保存の変更がある場合は拒否 |
-
-- 開いてから確定までの間に await しない(エディタでは UI スレッドの 1 区間で「検査 → 書き換え → 確定」を済ませ、他の編集と直列にする)。
+- 開いてから確定までの間に await しない(メインスレッドの 1 区間で「検査 → 書き換え → 確定」を済ませ、他の編集と直列にする)。
 - Undo の中身は分野が作る(地形 = `TerrainStackSnapshot` で行 / 層 / bulk の前後を写す)。積む先だけが共通。
   bulk はファイルの位置を指す遅延読みなので、変更で地形から外れる bulk(消した行 / 層・差し替えた手描き)は**確定(保存)の前に**読み込む
   (`PinBulksNotIn`)。保存でファイルから消えた後では Undo が中身を戻せない。
@@ -466,7 +465,9 @@ Zen も同じ形にする:
   - [x] 1-a(2026-10-25、#128): zen.exe のメインスレッド(`MainThreadInvoker`)、`ThreadAffinity.Ui` → `Main`。計測は上。
   - [x] 1-b(2026-10-25): `AssetEditGuard` / `AssetEditCommitter`(Headless。zen.exe とエディタで共通)、`IAssetManager.ReplaceAsync`、
     `AssetEditLocks` を Headless へ。`AllowOpenSession` を廃止(タブが開いていても同じ共有実体を書く)。窓口 2 つはまだ残る(1-c / 1-d で消す)。
-  - [ ] 1-c 値系ハンドラの移行と `IAssetEditHost` の削除 / 1-d レベル系の移行と `ILevelEditHost`・`LevelEditFiles` の削除 / 1-e 設計書の整合
+  - [x] 1-c(2026-10-25): `IAssetEditHost` と実装 2 つを削除し、`AssetEditing`(1 つ)に。地形 / ScriptData / エフェクト / マテリアルの op は
+    zen.exe でも `IAssetManager` の共有実体を書く。GUI のセッションが無いアセットの保存は一時セッションで編集用メタを保つ。
+  - [ ] 1-d レベル系の移行と `ILevelEditHost`・`LevelEditFiles` の削除 / 1-e 設計書の整合
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.find-entity` / `world.list-entities` / `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`

@@ -8,6 +8,8 @@ using Xunit;
 using ZenEditor.Operations.Headless;
 using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.UndoRedo;
 using ZenEditor.Image;
 using ZenEditor.Material;
 using ZenEditor.Material.Model;
@@ -64,7 +66,11 @@ namespace ZenEditor.Tests
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(MaterialInstanceAsset), DisplayName = "Material Instance" });
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(StaticMeshAsset), DisplayName = "Static Mesh" });
             _serializer = new AssetSerializer(types);
-            _files = new MaterialOperationFiles(_content, _mount, _content, types, _serializer, new HeadlessAssetEditHost(_mount, _serializer));
+            var sessions = new AssetSessionRegistry();
+            var assets = new AssetManager(_serializer, _content, _mount, _content, sessions);
+            var editing = new AssetEditing(_mount, assets, new AssetEditGuard(assets, sessions, new AssetEditLocks()),
+                new AssetEditCommitter(assets, sessions, new UndoRedoHistory(), Array.Empty<IAssetEditObserver>()), new OperationHostName(OperationHosts.Headless));
+            _files = new MaterialOperationFiles(_content, _mount, _content, types, _serializer, editing);
         }
 
         public void Dispose()

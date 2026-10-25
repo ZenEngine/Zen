@@ -7,9 +7,9 @@ namespace ZenEditor.Operations.Headless
 {
     /// <summary>
     /// Target=Headless の operation のハンドラ登録(契約は ZenEditor.Operations.Contracts、実装はこのライブラリ)。
-    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。違いは <see cref="IAssetEditHost"/> /
-    /// <see cref="ILevelEditHost"/> の実装だけ(呼び出し側が登録する: zen.exe = <see cref="HeadlessAssetEditHost"/> / <see cref="HeadlessLevelEditHost"/>、
-    /// エディタ = 開いている実体・開いている文書へ当てる実装)。
+    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。アセットを書く入口 <see cref="AssetEditing"/> も同じ(§6f.3)。
+    /// 違いは <see cref="ILevelEditHost"/> の実装(zen.exe = <see cref="HeadlessLevelEditHost"/>、エディタ = 開いている文書へ当てる実装。段 1-d で無くす)と、
+    /// 合成ルートが登録する <see cref="OperationHostName"/> だけ。
     /// 自分を子プロセスで起動する計測・ランタイムやエディタの起動など、プロセスに縛られる op のハンドラは zen.exe 側に残す。
     /// </summary>
     public static class HeadlessOperationHandlers
@@ -20,6 +20,7 @@ namespace ZenEditor.Operations.Headless
             services.AddSingleton<AssetEditLocks>();
             services.AddSingleton<AssetEditGuard>();
             services.AddSingleton<AssetEditCommitter>();
+            services.AddSingleton<AssetEditing>(); // OperationHostName は合成ルート(zen.exe / エディタ)が登録する
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();

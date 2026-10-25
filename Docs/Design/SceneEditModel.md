@@ -68,7 +68,7 @@
 - op は Target = Headless の 1 本・ハンドラ 1 本(Operations.md §3.1)。ハンドラは `EntityDocument` に `SetComponentValuesChange` を当てるだけ。
 - ホストの差は「どの文書を使い、どう保存するか」だけ(確定の窓口 `ILevelEditHost`):
   zen.exe = ファイルを読んで組み直した文書 → ファイルへ書く / エディタでそのレベルが開いている = 開いている文書(GUI と同じ Undo・dirty・
-  ランタイム同期)/ 開いていない = zen.exe と同じ文書 → `IAssetEditHost.ReplaceAsync`。
+  ランタイム同期)/ 開いていない = zen.exe と同じ文書 → `AssetEditing.ReplaceAsync`(段 1-d で `IAssetManager` の文書へ一本化する。Operations.md §6f.3)。
 - 値の検査は `PropertyValuePatch`(書いたフィールドだけを型・名前・範囲を見て当てる。構造体は中へ再帰)。
   詳細パネルが編集させないもの(ReadOnly・EditConst)は書かせない。整数は long のまま読み(2^53 を超えても丸めない)、float に入らない値は弾く。
   JSON のキーの重複は引数エラー。
