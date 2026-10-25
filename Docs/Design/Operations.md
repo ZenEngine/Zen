@@ -312,17 +312,30 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
 | `names/Root/Turret/Barrel` | **名前の経路**(ルートからのエンティティ名)。各段で 1 件に解決できるときだけ(重複は失敗 + `e<n>` を hint)。名前に `/` を含むエンティティはこの形では指せない(id を使う) |
 | `e12/names/Barrel` | エンティティからの相対の名前の経路 |
 
+**予約語と使えない名前(明示の形の衝突を無くす規則)。**
+- `type` / `fields` / `names` と、id の形(`e[0-9]+` / `c[0-9]+`)は**予約語**。どの位置でも常にその意味で読み、名前として解釈しない。
+  予約語と同じ名前のエンティティは名前の経路では指せない(id で指す。`entity list` が id を出す)。
+- `names/` は**それ以降を名前として読む**。名前の経路の途中で予約語が出たら、そこで名前の経路が終わり、予約語の意味に切り替わる
+  (`names/Root/Turret/type/LightComponent` = `Turret` のコンポーネント)。名前の経路の終端はエンティティであり、その後に `c<n>` / `type/` / `fields/` /
+  `names/` を続けられる。
+- フィールド名は識別子(英数字と `_`。C++ / C# の宣言名)なので `[` と `/` を含まない。よって `items[0]` の `[0]` は常に配列の添字。
+  セグメントの末尾の `[n]` は添字、それ以外の `[` は引数エラー。
+
 **省略形。** 人と AI が書きやすいように、`type/` と `fields/` と `names/` は省ける: エンティティの後の語は「コンポーネントの型名 → 子の名前」の順に試し、
 本体直下の語は「フィールド名 → ルートのエンティティ名」の順に試す。**2 つ以上に解釈できるときは失敗**し、明示の形を hint で返す(例: 子の名前と型名が
-同じ `Light`、`e12` という名前のエンティティ、フィールド名と同じ名前のルート)。黙ってどちらかに倒さない。
+同じ `Light`、フィールド名と同じ名前のルート)。黙ってどちらかに倒さない。予約語の形の語(`e12`)は省略形でも常に予約語として読む
+(= 明示の形を返した値は、そのまま入れ直しても同じ対象に解決する)。
 
 - id の形 `e<n>` / `c<n>` は `entity list` が出す値。応答は常に明示の形で返す(`object` の正規形 = id + 明示の語)。
 - 値の中の参照は今の形のまま: アセット参照 = GUID 文字列(`""` = なし)、シーンのオブジェクト参照 = `SceneObjectRef` の文字列。
   §6f.4 の `object.set` では加えて **`{"path": "/Game/..."}`(アセット)/ `{"id": 12}`(同じ文書のエンティティ)** を受け、ハンドラが解決して
   今の形へ直す(AgentOperations.md §6 の `x-ref` に「受ける形」として載せる)。名前での参照(`{"name": …}`)は 1 件に解決できるときだけ。
-- 応答の `change.affected[]` は **`{ kind, asset, object, fields }`**(`asset` を別の欄に持つ。`txn` が複数のアセットの差分を合成したとき、
-  どのアセットの `e12/c3` かが残る。本体への変更は `object` が空)。今の `level set` の `path`(`<asset>:<name>#<id>/<Type>#<id>`)はこの形へそろえる
-  (`OperationChangeEntry` に `Asset` を足す。旧 op の別名(段 4)も同じ形を返す)。
+- 応答の `change.affected[]` は **`{ kind, asset, object, fields }`** を共通の契約にする(AgentOperations.md §1 の envelope も同じ)。
+  `asset` を別の欄に持つので、`txn` が複数のアセットの差分を合成しても、どのアセットの `e12/c3` かが残る。本体への変更は `object` が空。
+  移行: 今の `OperationChangeEntry(Kind, Path, Fields)` の `Path` を **`Object` に置き換え、`Asset` を足す**(`path` は残さない)。
+  今の `level set` の `path`(`<asset>:<name>#<id>/<Type>#<id>`)と `assets.set` の `path`(アセットのパス)はこの形へそろえる。
+  生成側(全書き込みハンドラ)・要約(`LevelStructureResponse` 等が `entry.Path` を読む)・CLI の出力・JSON の契約テストの更新は**段 2 の作業**
+  (段 0 では実装を変えない)。
 
 ### 6f.3 実行ホスト(確定の窓口)
 今の 2 つの窓口を土台にし、名前からレベル限定を外す(振る舞いは変えない。この節の名前が実物):
@@ -338,8 +351,9 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
   必要な下回り: 開いている `EntityDocument` を **アセット id から引く口**(今あるのは `ISceneService.ActiveDocument`(レベル 1 つ)と
   `EntityDocument.FindOwning(entity)`(個体から。弱参照の表で、一時的な文書も混ざり、閉じたことを管理しない)だけ)。
   置き場は **Core の DI サービスとして独立した台帳**(`IEntityDocumentRegistry`: アセット id → 開いている文書。`IAssetSessionRegistry` と寿命を
-  そろえる)。Prefab エディタの Integration が文書を作るときに登録し、`Detach`(タブを閉じる)で外す。レベルは `ISceneService` が同じ台帳へ登録する。
-  View から ViewModel を探る形にはしない。
+  そろえる)。Prefab エディタの Integration が文書を作るときに登録し、`Detach`(タブを閉じる)で外す。レベルは `ISceneService` が同じ台帳へ登録する
+  (開く・閉じるに加え、**文書の切り替え**と、**初回保存(「名前を付けて保存」)で id が決まったときの登録し直し**も含む)。
+  View から ViewModel を探る形にはしない。プロセスが落ちたときは台帳もメモリごと消えるので、`Detach` が呼ばれないことは残留にならない。
 - #90(`EntityAsset.Persisted` の getter の副作用)は段 0 では触らない(名前だけ付け替える)。
 
 ### 6f.4 操作の表(実装は段ごと。既存の op は段 4 で別名にする)
