@@ -42,7 +42,7 @@ namespace ZenEditor.App
             // 実行方針(AgentOperations.md §8)= プロジェクト設定(Config/Operations.toml。設定画面で変えると次の判定から効く)
             // + エディタの起動引数(--ops-read-only / --ops-deny=<a,b>。厳しくする方向のみ)。EditorOperationsHost の OperationInvoker が引く。
             services.AddSingleton<ZenEditor.Operations.IOperationPolicy>(_ => Operations.EditorOperationPolicy.Create(Environment.GetCommandLineArgs()));
-            services.AddSingleton<ZenEditor.Operations.Headless.IAssetEditHost, Operations.EditorAssetEditHost>();
+            services.AddSingleton(new ZenEditor.Operations.Headless.OperationHostName(ZenEditor.Operations.OperationHosts.Editor));
             // level.set の確定の窓口: 開いているレベルは GUI と同じ文書へ / 開いていなければファイルから組んで差し替え(SceneEditModel.md §4)。
             services.AddSingleton<ZenEditor.Operations.Headless.ILevelEditHost, Operations.EditorLevelEditHost>();
             services.AddSingleton<ZenEditor.Operations.Headless.IAssetEditObserver, Operations.TerrainAssetEditObserver>();

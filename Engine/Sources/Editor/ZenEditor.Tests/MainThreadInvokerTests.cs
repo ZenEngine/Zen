@@ -33,6 +33,21 @@ namespace ZenEditor.Tests
             }
         }
 
+        /// <summary>作ったスレッドに縛られる singleton の代役(Undo の履歴・AssetManager と同じ性質)。</summary>
+        private sealed class ThreadBoundService
+        {
+            public int CreatedOn { get; } = Environment.CurrentManagedThreadId;
+        }
+
+        [Operation("editthread.bound", Description = "writes with a thread-bound dependency (test)", Target = OperationTarget.Headless)]
+        public sealed record BoundRequest : IOperationRequest<ThreadResponse>;
+
+        private sealed class BoundHandler(ThreadBoundService bound) : IOperationHandler<BoundRequest, ThreadResponse>
+        {
+            public Task<ThreadResponse> HandleAsync(BoundRequest request, OperationContext context) =>
+                Task.FromResult(new ThreadResponse(bound.CreatedOn, Environment.CurrentManagedThreadId));
+        }
+
         private readonly MainThreadInvoker _edit = new("MainThreadTest");
 
         public void Dispose() => _edit.Dispose();
@@ -41,9 +56,62 @@ namespace ZenEditor.Tests
         {
             var services = new ServiceCollection();
             services.AddSingleton<IMainThreadInvoker>(_edit); // CliComposition と同じ登録
+            services.AddSingleton<ThreadBoundService>();
             services.AddOperationHandler<WriteRequest, ThreadResponse, ThreadHandler<WriteRequest>>();
             services.AddOperationHandler<ReadRequest, ThreadResponse, ThreadHandler<ReadRequest>>();
+            services.AddOperationHandler<BoundRequest, ThreadResponse, BoundHandler>();
             return new OperationInvoker(services.BuildServiceProvider());
+        }
+
+        // ハンドラ(と、その依存の singleton)の解決はメインスレッドで行う。呼び出しスレッドで解決すると、Undo の履歴のように
+        // 作ったスレッドに縛られる singleton が呼び出しスレッドの持ち物になり、メインスレッドで触った途端に落ちる(zen.exe の assets set で実際に踏んだ)。
+        [Fact]
+        public async Task WriteOperation_ResolvesItsHandlerAndDependencies_OnTheMainThread()
+        {
+            OperationInvoker invoker = BuildInvoker();
+            OperationOutcome outcome = await invoker.InvokeAsync(Descriptor<BoundRequest>(), new BoundRequest());
+            Assert.True(outcome.Ok, outcome.Error?.Message);
+            var response = (ThreadResponse)outcome.Result!;
+            Assert.Equal(_edit.ThreadId, response.Before); // 依存の singleton がメインスレッドで作られた
+            Assert.Equal(_edit.ThreadId, response.After);
+        }
+
+        [Operation("editthread.undo", Description = "pushes an undo entry (test)", Target = OperationTarget.Headless)]
+        public sealed record UndoRequest : IOperationRequest<ThreadResponse>;
+
+        private sealed class UndoHandler(ZenEditor.UndoRedo.IUndoRedo undo) : IOperationHandler<UndoRequest, ThreadResponse>
+        {
+            public Task<ThreadResponse> HandleAsync(UndoRequest request, OperationContext context)
+            {
+                undo.Push("test", undo: () => { }, redo: () => { }); // 履歴は作ったスレッド以外からの変更を拒否する
+                return Task.FromResult(new ThreadResponse(Environment.CurrentManagedThreadId, Environment.CurrentManagedThreadId));
+            }
+        }
+
+        // 実物の Undo の履歴(DataModules と同じ singleton 登録)で、zen.exe の assets set が踏んだ失敗の回帰テスト。
+        [Fact]
+        public async Task WriteOperation_CanPushToTheSharedUndoHistory()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<IMainThreadInvoker>(_edit);
+            services.AddSingleton<ZenEditor.UndoRedo.IUndoRedo>(_ => new ZenEditor.UndoRedo.UndoRedoHistory());
+            services.AddOperationHandler<UndoRequest, ThreadResponse, UndoHandler>();
+            OperationInvoker invoker = new(services.BuildServiceProvider());
+            OperationOutcome outcome = await invoker.InvokeAsync(Descriptor<UndoRequest>(), new UndoRequest());
+            Assert.True(outcome.Ok, outcome.Error?.Message);
+            outcome = await invoker.InvokeAsync(Descriptor<UndoRequest>(), new UndoRequest()); // 2 回目も同じ履歴へ
+            Assert.True(outcome.Ok, outcome.Error?.Message);
+        }
+
+        [Fact]
+        public async Task MissingHandler_IsReportedAsNoHandler()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<IMainThreadInvoker>(_edit);
+            OperationInvoker invoker = new(services.BuildServiceProvider());
+            OperationOutcome outcome = await invoker.InvokeAsync(Descriptor<WriteRequest>(), new WriteRequest());
+            Assert.False(outcome.Ok);
+            Assert.Equal(OperationErrorKind.NoHandler, outcome.Error!.Kind);
         }
 
         private static OperationDescriptor Descriptor<T>() => OperationDescriptor.FromRequestType(typeof(T))!;

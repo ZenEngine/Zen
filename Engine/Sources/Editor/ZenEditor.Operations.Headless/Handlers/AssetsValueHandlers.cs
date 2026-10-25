@@ -107,10 +107,10 @@ namespace ZenEditor.Operations.Headless.Handlers
     }
 
     /// <summary>
-    /// assets.set: 検証 → 適用 → 確定(<see cref="IAssetEditHost"/>)。エディタでは開いている実体へ当てて dirty・Undo 1 段・保存。
+    /// assets.set: 検証 → 適用 → 確定(<see cref="AssetEditing"/>)。エディタでは開いている実体へ当てて dirty・Undo 1 段・保存。
     /// 開いているタブは値を取り直さない(段階 1 の既知の制約 = reloaded.editor は "stale-if-open")。
     /// </summary>
-    internal sealed class AssetsSetHandler(IAssetEditHost host, TypeRegistry? registry = null)
+    internal sealed class AssetsSetHandler(AssetEditing editing, TypeRegistry? registry = null)
         : IOperationHandler<AssetsSetRequest, AssetsSetResponse>
     {
         private static readonly AssetOpenOptions Open = new() { Kind = "ScriptData" };
@@ -119,7 +119,7 @@ namespace ZenEditor.Operations.Headless.Handlers
         {
             JsonObject values = AssetsValueFiles.ParseValues(request.Values);
             TypeRegistry reg = AssetsValueFiles.RequireRegistry(registry);
-            AssetEdit<ScriptDataAsset> edit = await host.OpenAsync<ScriptDataAsset>(request.Path, Open, context.Cancellation).ConfigureAwait(true);
+            AssetEdit<ScriptDataAsset> edit = await editing.OpenAsync<ScriptDataAsset>(request.Path, Open, context.Cancellation).ConfigureAwait(true);
             ScriptDataAsset asset = edit.Asset;
             ZnClass cls = AssetsValueFiles.RequireClass(reg, asset, request.Path);
 
@@ -136,9 +136,9 @@ namespace ZenEditor.Operations.Headless.Handlers
             OperationChange change = AssetsValueFiles.ToChange(request.Path, result.Changes, result.Changes.Count > 0);
             if (request.DryRun)
             {
-                return new AssetsSetResponse(request.Path, new AssetsSetStages(true, false, "n/a", false, "n/a", "n/a"), [], change, host.Name);
+                return new AssetsSetResponse(request.Path, new AssetsSetStages(true, false, "n/a", false, "n/a", "n/a"), [], change, editing.HostName);
             }
-            bool editor = host.Name == OperationHosts.Editor;
+            bool editor = editing.HostName == OperationHosts.Editor;
             byte[] before = asset.Values;
             byte[] after = result.Encoded!;
             asset.SetValues(after);
@@ -152,7 +152,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             // headless: 再読込の相手はいない(次の cook / エディタ起動で読まれる)。
             return new AssetsSetResponse(request.Path,
                 new AssetsSetStages(true, true, editor ? "entry" : "n/a", saved, editor ? "stale-if-open" : "n/a", saved ? "pending" : "n/a"),
-                [], change, host.Name);
+                [], change, editing.HostName);
         }
     }
 }

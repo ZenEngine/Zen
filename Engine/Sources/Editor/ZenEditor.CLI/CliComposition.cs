@@ -56,10 +56,10 @@ namespace ZenEditor.CLI
                 services.AddSingleton<ZenEditor.Reflection.Entities.EntityFactory>();
             }
 
-            // Target=Headless の operation のハンドラ(1 操作 1 本。エディタも同じものを登録する = Operations.md §3.1)と、
-            // アセットを書く op の確定の窓口(このプロセス = ファイルへ書く)。
+            // Target=Headless の operation のハンドラ(1 操作 1 本。エディタも同じものを登録する = Operations.md §3.1)。
+            // アセットを書く op の入口(AssetEditing)も同じ登録で、このプロセスは IAssetManager の実体を書く(§6f.3)。
             services.AddHeadlessOperationHandlers();
-            services.AddSingleton<IAssetEditHost, HeadlessAssetEditHost>();
+            services.AddSingleton(new OperationHostName(ZenEditor.Operations.OperationHosts.Headless));
             services.AddSingleton<ILevelEditHost, HeadlessLevelEditHost>(); // level.set: ファイルから組んだ文書 → ファイルへ書く
             // プロセスに縛られる op(必ずこのプロセスで実行する。ハンドラもここ)。
             services.AddOperationHandler<RuntimeRunRequest, RuntimeRunResponse, RuntimeRunHandler>(); // エディタ無しの起動→撮影→終了

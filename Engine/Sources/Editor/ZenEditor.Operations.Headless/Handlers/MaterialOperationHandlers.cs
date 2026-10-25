@@ -17,14 +17,14 @@ namespace ZenEditor.Operations.Headless.Handlers
 {
     /// <summary>material.* / mesh.set-materials が共有する、仮想パス・アセットの読み書き。</summary>
     internal sealed class MaterialOperationFiles(
-        IContentStore content, IContentMount mount, IAssetRegistry registry, IAssetTypeRegistry types, AssetSerializer serializer, IAssetEditHost host)
+        IContentStore content, IContentMount mount, IAssetRegistry registry, IAssetTypeRegistry types, AssetSerializer serializer, AssetEditing editing)
     {
         private const string Extension = ".znasset";
 
         public AssetSerializer Serializer => serializer;
 
         /// <summary>既存アセットの書き換えの確定の窓口(エディタでは開いている実体へ当てる)。</summary>
-        public IAssetEditHost Host => host;
+        public AssetEditing Editing => editing;
 
         /// <summary>仮想パスを正規化する(拡張子の補完)。</summary>
         public static string Normalize(string virtualPath)
@@ -95,7 +95,7 @@ namespace ZenEditor.Operations.Headless.Handlers
         public bool IsMaterialLike(AssetRecord record) => IsA(record, typeof(MaterialAsset)) || IsA(record, typeof(MaterialInstanceAsset));
 
         /// <summary>
-        /// 既存なら同じ AssetId のまま置き換え(<see cref="IAssetEditHost.ReplaceAsync"/> = エディタはロード済みの実体も差し替える。
+        /// 既存なら同じ AssetId のまま置き換え(<see cref="AssetEditing.ReplaceAsync"/> = エディタはロード済みの実体も差し替える。
         /// 編集タブが開いていれば拒否)、無ければ新規作成(フォルダも作る)。書いた仮想パスを返す。
         /// </summary>
         public async Task<string> WriteAsync<T>(string virtualPath, T asset, AssetId id, string? editorMetadata, bool overwrite, OperationContext context) where T : Asset
@@ -103,7 +103,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             string path = Normalize(virtualPath);
             if (overwrite)
             {
-                await host.ReplaceAsync(path, asset, id, editorMetadata, context.Cancellation).ConfigureAwait(true);
+                await editing.ReplaceAsync(path, asset, id, editorMetadata, context.Cancellation).ConfigureAwait(true);
                 return path;
             }
             byte[] bytes = serializer.Write(asset, id, editorMetadata);
@@ -313,7 +313,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             // dry-run は保存済みのファイルの写しで検査する(エディタの開いている実体を書き換えない)。
             AssetEdit<TextureAsset>? edit = request.DryRun
                 ? null
-                : await files.Host.OpenAsync<TextureAsset>(request.Path, cancellation: context.Cancellation).ConfigureAwait(true);
+                : await files.Editing.OpenAsync<TextureAsset>(request.Path, cancellation: context.Cancellation).ConfigureAwait(true);
             TextureAsset texture = edit?.Asset ?? files.Read<TextureAsset>(request.Path).Asset;
 
             var before = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -360,7 +360,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             // 一覧と dry-run は保存済みのファイルの写しで見る(エディタの開いている実体を書き換えない)。
             AssetEdit<StaticMeshAsset>? edit = request.List || request.DryRun
                 ? null
-                : await files.Host.OpenAsync<StaticMeshAsset>(request.Mesh, cancellation: context.Cancellation).ConfigureAwait(true);
+                : await files.Editing.OpenAsync<StaticMeshAsset>(request.Mesh, cancellation: context.Cancellation).ConfigureAwait(true);
             StaticMeshAsset mesh = edit?.Asset ?? files.Read<StaticMeshAsset>(request.Mesh).Asset;
 
             var problems = new List<string>();

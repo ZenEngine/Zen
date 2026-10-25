@@ -4,8 +4,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using ZenEditor.App.Operations;
-using ZenEditor.CLI.Bench;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
@@ -21,12 +19,12 @@ using ZenEditor.Operations.Hosting;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// エディタの確定の窓口(<see cref="EditorAssetEditHost"/>。Docs/Design/Operations.md §3.1): zen.exe と同じハンドラが、エディタでは
+    /// アセットを書く op の入口(<see cref="AssetEditing"/>。Docs/Design/Operations.md §6f.3): zen.exe とエディタで同じ入口が、
     /// 開いている実体へ当たり、dirty・Undo 1 段・表示への通知・保存まで行うこと。ストローク中と編集タブが開いているアセットは拒否すること。
     /// エディタと同じく UI スレッド(の代役の専用スレッド)で走らせる(Undo の履歴は持ち主のスレッド以外を拒否する)。
     /// </summary>
     [Collection("TerrainAttributes")] // プロジェクトの属性表(グローバル)を差し替えるテストと直列化
-    public sealed class EditorAssetEditHostTests : IDisposable
+    public sealed class AssetEditingTests : IDisposable
     {
         private const int Side = 257;
         private const string AssetPath = "/Game/T_Live.znasset";
@@ -42,7 +40,7 @@ namespace ZenEditor.Tests
         private readonly OperationContext _context = new(CancellationToken.None);
         private AssetManager _assets = null!;
         private UndoRedoHistory _undo = null!;
-        private EditorAssetEditHost _host = null!;
+        private AssetEditing _editing = null!;
 
         private sealed class RecordingObserver : IAssetEditObserver
         {
@@ -75,7 +73,7 @@ namespace ZenEditor.Tests
             public event Action<bool>? DirtyChanged;
         }
 
-        public EditorAssetEditHostTests()
+        public AssetEditingTests()
         {
             Directory.CreateDirectory(_dir);
             _mount = new ContentMount(new List<PathPair> { new() { RootPath = "/Game", ContentPath = _dir } });
@@ -102,8 +100,8 @@ namespace ZenEditor.Tests
             {
                 _assets = new AssetManager(_serializer, _content, _mount, _content, _sessions);
                 _undo = new UndoRedoHistory();
-                _host = new EditorAssetEditHost(_mount, _assets, new AssetEditGuard(_assets, _sessions, _locks),
-                    new AssetEditCommitter(_assets, _sessions, _undo, new IAssetEditObserver[] { _observer }));
+                _editing = new AssetEditing(_mount, _assets, new AssetEditGuard(_assets, _sessions, _locks),
+                    new AssetEditCommitter(_assets, _sessions, _undo, new IAssetEditObserver[] { _observer }), new OperationHostName(OperationHosts.Editor));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -140,8 +138,41 @@ namespace ZenEditor.Tests
         }
 
         private Task<TerrainPaintResponse> PaintAsync(double value = 0.5, bool noSave = false) =>
-            new TerrainPaintHandler(_host).HandleAsync(
+            new TerrainPaintHandler(_editing).HandleAsync(
                 new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = value, Rect = new[] { 0, 0, 8, 8 }, NoSave = noSave }, _context);
+
+        // GUI のセッションが無いアセットの保存は、開いたときのヘッダの編集用メタ(取り込みの記録)を焼き直す(保存の間だけ一時セッション)。
+        [Fact]
+        public Task SaveWithoutASession_KeepsTheEditorMetadata() => OnUi(async () =>
+        {
+            const string metadata = "{\"import\":\"heightmap.png\"}";
+            File.WriteAllBytes(RealPath, _serializer.Write(ReadFile(), _id, metadata)); // メタ付きで書き直す(実体は未ロード)
+            TerrainPaintResponse response = await PaintAsync();
+            Assert.True(response.Saved);
+            Assert.True(AssetFile.TryReadHeader(RealPath, out AssetFileHeader header));
+            Assert.Equal(metadata, header.EditorMetadata);
+            Assert.False(_sessions.TryGet(_id, out _)); // 一時セッションは保存後に外れる
+            Assert.False(_assets.IsDirty(_id));
+        });
+
+        // 保存が失敗しても一時セッションは外れ、dirty は残る(変更は共有実体に適用済み)。
+        [Fact]
+        public Task SaveFailure_UnregistersTheTemporarySession_AndKeepsDirty() => OnUi(async () =>
+        {
+            TerrainAsset live = await LiveAsync();
+            var info = new FileInfo(RealPath) { IsReadOnly = true };
+            try
+            {
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => PaintAsync()); // 読み取り専用のファイルへの書き込み
+            }
+            finally
+            {
+                info.IsReadOnly = false;
+            }
+            Assert.False(_sessions.TryGet(_id, out _));
+            Assert.True(_assets.IsDirty(_id));
+            Assert.Same(live, _assets.Get(await _assets.LoadAssetAsync<TerrainAsset>(_id)));
+        });
 
         [Fact]
         public Task SharedHandler_EditsTheLiveInstance_SavesAndRecordsOneUndoStep() => OnUi(async () =>
@@ -241,7 +272,7 @@ namespace ZenEditor.Tests
             var session = new FakeSession(live);
             _sessions.Register(session);
 
-            AssetEdit<TerrainAsset> edit = await _host.OpenAsync<TerrainAsset>(AssetPath, options: null);
+            AssetEdit<TerrainAsset> edit = await _editing.OpenAsync<TerrainAsset>(AssetPath, options: null);
             Assert.Same(live, edit.Asset);
 
             TerrainPaintResponse response = await PaintAsync(noSave: true);
@@ -258,7 +289,7 @@ namespace ZenEditor.Tests
             _sessions.Register(new FakeSession(live));
             var replacement = new TerrainAsset { SourceFormat = TerrainSourceFormat.R16, SourceWidth = 3, SourceHeight = 3 };
             OperationException refused = await Assert.ThrowsAsync<OperationException>(
-                () => _host.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null));
+                () => _editing.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null));
             Assert.Contains("open in an editor tab", refused.Message);
             Assert.Equal(Side, ReadFile().SourceWidth);
         });
@@ -271,12 +302,12 @@ namespace ZenEditor.Tests
 
             _assets.MarkDirty(_id);
             OperationException refused = await Assert.ThrowsAsync<OperationException>(
-                () => _host.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null));
+                () => _editing.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null));
             Assert.Contains("unsaved changes", refused.Message);
             Assert.Equal(Side, ReadFile().SourceWidth); // ファイルは元のまま
 
             _assets.ClearDirty(_id);
-            await _host.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null);
+            await _editing.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null);
             Assert.Equal(3, ReadFile().SourceWidth);
             TerrainAsset now = await LiveAsync();
             Assert.NotSame(live, now);                   // ロード済みの実体が差し替わった(古い実体で上書き保存されない)
@@ -310,13 +341,13 @@ namespace ZenEditor.Tests
             // 別の AssetManager で開き直す = 行の bulk は未ロード(ファイルの位置を指しているだけ)。
             var assets = new AssetManager(_serializer, _content, _mount, _content, new AssetSessionRegistry());
             var sessions = new AssetSessionRegistry();
-            var host = new EditorAssetEditHost(_mount, assets, new AssetEditGuard(assets, sessions, _locks),
-                new AssetEditCommitter(assets, sessions, _undo, Array.Empty<IAssetEditObserver>()));
+            var editing = new AssetEditing(_mount, assets, new AssetEditGuard(assets, sessions, _locks),
+                new AssetEditCommitter(assets, sessions, _undo, Array.Empty<IAssetEditObserver>()), new OperationHostName(OperationHosts.Editor));
             TerrainAsset live = assets.Get(await assets.LoadAssetAsync<TerrainAsset>(_id));
             TerrainFieldRow row = Assert.Single(live.FieldRows);
             Assert.False(live.FieldRowBulks(0).Target!.IsLoaded);
 
-            TerrainFieldRowsResponse removed = await new TerrainFieldRowsHandler(host).HandleAsync(
+            TerrainFieldRowsResponse removed = await new TerrainFieldRowsHandler(editing).HandleAsync(
                 new TerrainFieldRowsRequest { AssetPath = AssetPath, Remove = row.Id.ToString("N") }, _context);
             Assert.True(removed.Saved);
             Assert.Empty(live.FieldRows);
@@ -342,7 +373,7 @@ namespace ZenEditor.Tests
         {
             Task<AssetHandle<TerrainAsset>> pending = _assets.LoadAssetAsync<TerrainAsset>(_id); // まだ登録されていない
             var replacement = new TerrainAsset { SourceFormat = TerrainSourceFormat.R16, SourceWidth = 5, SourceHeight = 5 };
-            await _host.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null);
+            await _editing.ReplaceAsync(AssetPath, replacement, _id, editorMetadata: null);
             await pending;
             Assert.Same(replacement, await LiveAsync());
             Assert.Equal(5, ReadFile().SourceWidth);
@@ -352,13 +383,12 @@ namespace ZenEditor.Tests
         public Task MissingAndWrongType_AreInvalidArguments() => OnUi(async () =>
         {
             OperationException missing = await Assert.ThrowsAsync<OperationException>(
-                () => _host.OpenAsync<TerrainAsset>("/Game/Nope.znasset", new AssetOpenOptions { Kind = "Terrain" }));
+                () => _editing.OpenAsync<TerrainAsset>("/Game/Nope.znasset", new AssetOpenOptions { Kind = "Terrain" }));
             Assert.Equal(OperationExitCode.InvalidArguments, missing.ExitCode);
             Assert.Contains("Terrain asset not found", missing.Message);
 
-            var headless = new HeadlessAssetEditHost(_mount, _serializer);
-            Assert.Equal(OperationHosts.Headless, headless.Name);
-            AssetEdit<TerrainAsset> edit = await headless.OpenAsync<TerrainAsset>("/Game/T_Live"); // 拡張子の省略を補う
+            Assert.Equal(OperationHosts.Editor, _editing.HostName);
+            AssetEdit<TerrainAsset> edit = await _editing.OpenAsync<TerrainAsset>("/Game/T_Live"); // 拡張子の省略を補う
             Assert.Equal(_id, edit.Id);
         });
     }

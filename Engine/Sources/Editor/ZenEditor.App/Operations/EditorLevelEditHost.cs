@@ -12,11 +12,11 @@ namespace ZenEditor.App.Operations
     /// <summary>
     /// エディタのレベルの確定の窓口(<see cref="ILevelEditHost"/>。Docs/Design/SceneEditModel.md §4)。
     /// そのレベルを開いていれば**開いている文書**へ当てる = GUI の編集と同じ Undo・dirty・ランタイム同期・表示の追従。
-    /// 開いていなければ zen.exe と同じくファイルから組んだ文書へ当て、<see cref="IAssetEditHost.ReplaceAsync"/> で確定する
+    /// 開いていなければ zen.exe と同じくファイルから組んだ文書へ当て、<see cref="AssetEditing.ReplaceAsync"/> で確定する
     /// (ファイルを書き、ロード済みの実体を差し替える。未保存の変更がある・編集タブが開いているなら拒否)。
     /// </summary>
     internal sealed class EditorLevelEditHost(
-        ISceneService scenes, IAssetManager assets, IContentMount mount, AssetSerializer serializer, IAssetEditHost assetHost,
+        ISceneService scenes, IAssetManager assets, IContentMount mount, AssetSerializer serializer, AssetEditing editing,
         AssetEditLocks locks, ISelectionService selection, EntityFactory? factory = null) : ILevelEditHost
     {
         public string Name => OperationHosts.Editor;
@@ -40,7 +40,7 @@ namespace ZenEditor.App.Operations
                 }
                 return Task.FromResult<LevelEdit>(new OpenDocumentEdit(document, path, assets, selection));
             }
-            return Task.FromResult<LevelEdit>(new ReplaceEdit(LevelEditFiles.Open(mount, serializer, factory, levelPath), assetHost));
+            return Task.FromResult<LevelEdit>(new ReplaceEdit(LevelEditFiles.Open(mount, serializer, factory, levelPath), editing));
         }
 
         public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default)
@@ -76,7 +76,7 @@ namespace ZenEditor.App.Operations
         }
 
         /// <summary>開いていないレベル: ファイルから組んだ文書 → ファイルを書いてロード済みの実体を差し替える。</summary>
-        private sealed class ReplaceEdit(LevelEditFiles.OpenedLevel opened, IAssetEditHost assetHost)
+        private sealed class ReplaceEdit(LevelEditFiles.OpenedLevel opened, AssetEditing editing)
             : LevelEdit(opened.Document, opened.VirtualPath)
         {
             public override bool IsOpenInEditor => false;
@@ -90,7 +90,7 @@ namespace ZenEditor.App.Operations
                     return false; // 開いていないレベルはメモリに残す先が無い(何も書かない)
                 }
                 opened.Document.Session.PrepareForSave();
-                await assetHost.ReplaceAsync(opened.VirtualPath, opened.Level, opened.Header.AssetId, opened.Header.EditorMetadata, cancellation)
+                await editing.ReplaceAsync(opened.VirtualPath, opened.Level, opened.Header.AssetId, opened.Header.EditorMetadata, cancellation)
                     .ConfigureAwait(true);
                 return true;
             }

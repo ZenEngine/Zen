@@ -317,7 +317,7 @@ Zen-Entry --level=… --play --headless --seed=42 --replay=Saved/InputTapes/run1
   `--force-headless` を付けたときだけ直接書く(競合を承知の上での明示)。
 - 既存の `assets.create` / `assets.import` / `effect.apply` も同じ規則に揃える(段階 3 で移す。§11)。
 - **2026-10-04: アセットを書く op 全般の既定にした**(規則と例外の宣言は Operations.md §3.1。ハンドラは zen.exe とエディタで同じもの =
-  `ZenEditor.Operations.Headless`、違いは確定の窓口 `IAssetEditHost` だけ)。`assets.create` / `effect.apply` / `effect.preset` /
+  `ZenEditor.Operations.Headless`。アセットを書く入口 `AssetEditing` も同じで、違いは応答の `host` だけ)。`assets.create` / `effect.apply` / `effect.preset` /
   `material.*` / `mesh.set-materials` / `texture.set` / `terrain.*` が委譲される。`assets.import` は一括の取り込みなので呼び出しプロセスの
   まま(エディタが生きていると注意が診断に出る)。`assets.set` の `undo` 段階はエディタで `entry`(履歴に 1 段)になった。
   `--force-headless` は未実装(エディタが生きているのに接続できないときは終了コード 3 で失敗する)。
