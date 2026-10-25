@@ -337,7 +337,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.spline road|river|generic --points "x,y,z;x,y,z;..." [--name] [--half-width] [--depth] ...</c> — 開いているレベルに地形スプラインの Entity を作る。</summary>
     [Operation("terrain.spline", Description = "Create a terrain spline entity (Transform + Spline + TerrainSpline) in the open level from world points: a road (flattens), a river (carves + water surface) or a generic band. The terrain updates live (sector diff); save the level and terrain to keep it — ProceduralLandscape.md §13 / River.md",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record TerrainSplineRequest : IOperationRequest<TerrainSplineResponse>
     {
         [Argument(Description = "road / river / generic")]
@@ -381,7 +381,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen terrain.volume --center x,y,z --half-size 16,16 [--attribute Density --value 0] [--height] ...</c> — 地形ボリューム(TerrainPatchComponent)の Entity を作る。</summary>
     [Operation("terrain.volume", Description = "Create a terrain volume entity (Transform + TerrainPatch) in the open level: an ellipse or rounded-rect footprint that paints a named attribute (e.g. Density=0 to keep trees out, Ecotope=3), flattens/raises the height and/or sets the surface material. The terrain updates live; save the level + terrain to keep it — ProceduralLandscape.md §13.15",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record TerrainVolumeRequest : IOperationRequest<TerrainVolumeResponse>
     {
         [Option("center", Description = "World center [x, y, z] (y = target height when --height is set). Default: the terrain center. CLI: --center 10,0,20")]
@@ -435,7 +435,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen foliage.layer --mesh /Game/Trees/Pine.znasset [--name] [--align-to-slope 0..1]</c> — ペイント植生の層(FoliagePaintedComponent の Entity)を作って選ぶ。</summary>
     [Operation("foliage.layer", Description = "Create a painted-foliage layer entity (Transform + FoliagePainted with the given static mesh) in the open level and select it, so the foliage brush (Terrain panel) or Ctrl+click in the viewport places instances of that mesh — ProceduralLandscape.md §13.9",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record FoliageLayerRequest : IOperationRequest<FoliageLayerResponse>
     {
         [Argument(Description = "Static mesh asset path (/Game/...)")]

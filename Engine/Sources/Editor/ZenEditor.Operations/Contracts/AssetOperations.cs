@@ -164,7 +164,7 @@ namespace ZenEditor.Operations.Contracts
     /// したのと同じ経路 = IAssetEditorService。同じアセットが開いていれば前面化)。
     /// </summary>
     [Operation("assets.open", Description = "Open the editor for an asset in the running editor (same path as double-clicking it in the Content Browser)",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 60)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record AssetsOpenRequest : IOperationRequest<AssetsOpenResponse>
     {
         [Argument(Description = "Virtual path of the asset (e.g. /Game/FX_Sparks.znasset)")]

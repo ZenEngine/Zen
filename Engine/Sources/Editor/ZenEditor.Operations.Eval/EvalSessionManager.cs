@@ -15,18 +15,18 @@ namespace ZenEditor.Operations.Eval
     /// eval セッション(変数を保持する REPL 的継続)。**セッションごとに 1 スレッド**。
     /// timeout はスレッドを止められない(協調キャンセル不能な同期ループは残る)ので、セッションを dead にして放棄し、
     /// 放棄が <see cref="MaxAbandonedThreads"/> を超えたら eval 全体を拒否する(エディタ再起動を要求)。
-    /// UI を触るスクリプトは <see cref="IUiThreadInvoker"/> 経由で UI スレッドに乗せる(<c>Api</c> のサービスの多くは UI 親和)。
+    /// UI を触るスクリプトは <see cref="IMainThreadInvoker"/> 経由で UI スレッドに乗せる(<c>Api</c> のサービスの多くは UI 親和)。
     /// </summary>
     public sealed class EvalSessionManager : IDisposable
     {
         public const int MaxAbandonedThreads = 4;
 
         private readonly Func<EditorApi> _apiFactory;
-        private readonly IUiThreadInvoker? _ui;
+        private readonly IMainThreadInvoker? _ui;
         private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
         private int _abandoned;
 
-        public EvalSessionManager(Func<EditorApi> apiFactory, IUiThreadInvoker? ui)
+        public EvalSessionManager(Func<EditorApi> apiFactory, IMainThreadInvoker? ui)
         {
             _apiFactory = apiFactory;
             _ui = ui;
@@ -98,13 +98,13 @@ namespace ZenEditor.Operations.Eval
         private sealed class Session
         {
             private readonly EditorApi _api;
-            private readonly IUiThreadInvoker? _ui;
+            private readonly IMainThreadInvoker? _ui;
             private readonly BlockingCollection<(string Code, CancellationToken Ct, TaskCompletionSource<EvalResult> Tcs)> _queue = new();
             private readonly Thread _thread;
             private ScriptState<object>? _state;
             private volatile bool _dead;
 
-            public Session(string name, EditorApi api, IUiThreadInvoker? ui)
+            public Session(string name, EditorApi api, IMainThreadInvoker? ui)
             {
                 _api = api;
                 _ui = ui;

@@ -3,14 +3,15 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace ZenEditor.CLI.Bench
+namespace ZenEditor.Operations.Hosting
 {
     /// <summary>
     /// 専用スレッド 1 本で Post された処理を順に実行する <see cref="SynchronizationContext"/>(エディタの UI スレッドの代役)。
-    /// ベンチはこの上でレベルを開き、<c>SceneSyncService</c> に解決コンテキストとして渡す = 「重い cook はバックグラウンドへ、
-    /// 結果の送信は UI 文脈へ戻る」というエディタと同じ経路を通す(EditorPerfMeasurement.md §3.1-3)。
+    /// zen.exe のメインスレッド(<see cref="MainThreadInvoker"/>。Operations.md §6f.3)と、ベンチ(この上でレベルを開き、<c>SceneSyncService</c> に
+    /// 解決コンテキストとして渡す = 「重い cook はバックグラウンドへ、結果の送信は UI 文脈へ戻る」というエディタと同じ経路。
+    /// EditorPerfMeasurement.md §3.1-3)が使う。
     /// </summary>
-    internal sealed class SingleThreadSynchronizationContext : SynchronizationContext, IDisposable
+    public sealed class SingleThreadSynchronizationContext : SynchronizationContext, IDisposable
     {
         private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
         private readonly Thread _thread;

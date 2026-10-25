@@ -12,8 +12,8 @@ namespace ZenEditor.Operations.Hosting
     /// </summary>
     public sealed record OperationContractAssembly(System.Reflection.Assembly Assembly);
 
-    /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタが Avalonia Dispatcher で実装。zen.exe には無い)。</summary>
-    public interface IUiThreadInvoker
+    /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタ = Avalonia Dispatcher、zen.exe = <see cref="MainThreadInvoker"/> の編集スレッド)。</summary>
+    public interface IMainThreadInvoker
     {
         Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation);
     }
@@ -27,16 +27,16 @@ namespace ZenEditor.Operations.Hosting
     {
         private readonly IServiceProvider _services;
         private readonly IReadOnlySet<string> _capabilities;
-        private readonly IUiThreadInvoker? _ui;
+        private readonly IMainThreadInvoker? _ui;
         private readonly IOperationPolicy _policy;
         private readonly SemaphoreSlim _assetWrites = new(1, 1);
 
-        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null,
+        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IMainThreadInvoker? ui = null,
             IOperationPolicy? policy = null)
         {
             _services = services;
             _capabilities = capabilities ?? new HashSet<string>();
-            _ui = ui ?? services.GetService<IUiThreadInvoker>();
+            _ui = ui ?? services.GetService<IMainThreadInvoker>();
             // 実行方針(AgentOperations.md §8)。全入口がこの 1 点を通る = CLI / JSON-RPC / MCP / eval / script で同じ判定。
             _policy = policy ?? services.GetService<IOperationPolicy>() ?? OperationPolicy.AllowAll;
         }
@@ -100,7 +100,7 @@ namespace ZenEditor.Operations.Hosting
                 Func<Task<object?>> run = () => handler.HandleObjectAsync(request, context);
                 object? result = descriptor.Affinity switch
                 {
-                    ThreadAffinity.Ui when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),
+                    ThreadAffinity.Main when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),
                     ThreadAffinity.Worker => await Task.Run(run, linked.Token).ConfigureAwait(false),
                     _ => await run().ConfigureAwait(false),
                 };

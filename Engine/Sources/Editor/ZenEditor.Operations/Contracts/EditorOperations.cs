@@ -7,7 +7,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen editor status</c> — 実行中エディタの状態(観察の入口)。</summary>
     [Operation("editor.status", Description = "Report the running editor's state (project, runtime, scene, capabilities)",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record EditorStatusRequest : IOperationRequest<EditorStatusResponse>;
 
     public sealed record EditorStatusResponse(
@@ -27,7 +27,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen editor stop</c> — エディタを通常終了させる(未保存確認は GUI と同じ経路)。</summary>
     [Operation("editor.stop", Description = "Ask the running editor to shut down",
-        Target = OperationTarget.Editor, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record EditorShutdownRequest : IOperationRequest<EditorShutdownResponse>;
 
     public sealed record EditorShutdownResponse(bool Accepted) : IHasSummary

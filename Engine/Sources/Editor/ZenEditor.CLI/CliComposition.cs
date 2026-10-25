@@ -37,6 +37,9 @@ namespace ZenEditor.CLI
             ModuleManager.RegisterAll(services, pluginModules);
 
             services.AddSingleton<IContentMount>(new ContentMount(roots));
+            // メインスレッド(Operations.md §6f.3)。エディタの UI スレッドの代役で、アセットを書く op(Affinity=Ui)はこの 1 本で走る
+            // (OperationInvoker が IMainThreadInvoker として引く)。Undo の履歴・AssetManager はこのスレッドの上で使う前提。
+            services.AddSingleton<IMainThreadInvoker>(new MainThreadInvoker());
 
             // リフレクションスキーマ(ランタイムの SchemaDump 出力)。Prefab/Level の cook はコンポーネントの型情報で
             // マージするので要る。無ければ登録しない = EntityFactory を要する cooker は「未登録」として扱われる

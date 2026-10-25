@@ -138,7 +138,8 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
   `AddHeadlessOperationHandlers` へ登録する(無いと、エディタ起動中だけ「ハンドラが無い」で落ちる。テスト
   `OperationRoutingTests.EveryDelegatedOperation_HasASharedHandler` が検出する)。委譲できないものは上の 2 つの属性で宣言する。
 - **スレッド**: エディタの中でアセットを書く op は UI スレッドで走る(`EditorOwnsWrites` の op は `Affinity = Any` を `Ui` として扱う)。
-  AssetManager・Undo の履歴・ブラシと同じスレッドで直列になる。zen.exe には UI スレッドが無いので呼び出しスレッドのまま。
+  AssetManager・Undo の履歴・ブラシと同じスレッドで直列になる。zen.exe では**メインスレッド**(`MainThreadInvoker`。UI スレッドの代役の専用スレッド 1 本。
+  §6f.3)がその役で、同じ op は zen.exe でもこのスレッドで走り、await の継続も戻る(2026-10-25。それまでは呼び出しスレッドのままだった)。
   加えて、アセットを書く op は**ホストの中で 1 つずつ**実行する(`OperationInvoker` が直列化する)。ハンドラは途中で await する
   (ロード待ち・保存)ので、UI スレッドで走るだけでは要求どうしが交互に進み、同じアセットへの部分更新が後勝ちで消える。読み取りは並行のまま。
 - **実行方針**: 委譲する op は zen.exe の `OperationInvoker` を通らないので、振り分けの手前でも判定する(呼び出し側の `--read-only` / `--deny` が
@@ -370,14 +371,18 @@ Zen も同じ形にする:
   Core の DI サービス **`IEntityDocumentRegistry`**(アセット id → 開いている文書。`IAssetSessionRegistry` と寿命をそろえる)を足し、Prefab エディタの
   Integration が文書を作るときに登録・`Detach` で外す。レベルは `ISceneService` が同じ台帳へ登録する(開く・閉じる・**文書の切り替え**・
   **初回保存で id が決まったときの登録し直し**)。View から ViewModel を探らない。プロセスが落ちれば台帳もメモリごと消える。
-- **段 1 の最初に確かめること(未確認)**: zen.exe が `IAssetManager` でロード・保存したときの時間(今はファイルの直読み)。許容できないなら、ここで止めて相談する。
+- **段 1 の最初に確かめたこと(2026-10-25 計測、RPG の `PL_Town`、25 エンティティ / 59 コンポーネント、Debug)**: 今のファイル直読み経路は
+  `level entity list` 0.31 s / `level set --dry-run` 0.33 s(起動 0.25 s を含む = 処理 60〜80 ms)。エディタコア経路(`bench level-open --warm` の内訳)は
+  `Level.Open` 36 ms = `Asset.Read` 3.5 + `Hydrate` 5.3 + `Extension` 3.5 + `BuildDocument` 8.5 + `SceneSync.Snapshot` 11(op には不要)。
+  = `IAssetManager` でロードしても遅くならない(同等か速い)。cook-on-resolve(1.3〜3.2 s)は SceneSync が引き起こすもので、op の経路には乗らない。
+  注意: ビルドしたての `zen.exe`(apphost)は AV の検査で起動に 22 s かかる。計測は `dotnet zen.dll` で。
 
 **段 1 の契約(窓口を消しても保つもの)。** 窓口やオプションの名前は残さないが、その保護は Core の 1 つの入口(仮に `AssetEditGuard`)へ移す。
-**検査の順序は今のまま**: ロードを待ってから(進行中のロードには合流)検査し、**検査 → 書き換え → 確定の間に await を挟まない**(編集スレッドでも
+**検査の順序は今のまま**: ロードを待ってから(進行中のロードには合流)検査し、**検査 → 書き換え → 確定の間に await を挟まない**(メインスレッドでも
 `await` 中にタブが開く・ストロークが始まる割り込みは防げないため。今の `EditorAssetEditHost.OpenAsync` の順序)。Guard は**書き込みだけ**に掛ける
 (一覧などの読み取りは、ドラッグ・ストローク中でも拒否せず、開いている未保存の文書を読む。今の `ReadAsync` と同じ):
-- **編集スレッド**: Undo の履歴は作ったスレッド以外からの変更を拒否し(`UndoRedoHistory.EnsureMutable`)、`AssetManager` はロードの呼び出し・継続とも
-  UI スレッド前提。エディタでは UI スレッドがこれ。**zen.exe にも編集用スレッド 1 本と、その上で継続を走らせる `SynchronizationContext` を設ける**
+- **メインスレッド**: Undo の履歴は作ったスレッド以外からの変更を拒否し(`UndoRedoHistory.EnsureMutable`)、`AssetManager` はロードの呼び出し・継続とも
+  UI スレッド前提。エディタでは UI スレッドがこれ。**zen.exe にもメインスレッド 1 本と、その上で継続を走らせる `SynchronizationContext` を設ける**
   (サービスの生成・ロード後の編集・保存後処理をそこで行う。MCP のセッションで要求が別スレッドから来ても、書き込みはこのスレッドへ投げる)。
   読み取り op は並行のまま(§3.1)だが、文書を読むものは同じスレッドで読む(編集中の木を別スレッドから覗かない)。
 - **編集タブのあるアセットの保護**: 独立した編集モデルを持つ型(マテリアル・エフェクト・シーケンスなど「タブの保存が実体を書き戻す」型)は、

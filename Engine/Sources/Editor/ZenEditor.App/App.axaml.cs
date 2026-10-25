@@ -114,7 +114,7 @@ namespace ZenEditor.App
             // Operations 基盤(zen.exe / MCP からの制御 API)へ Avalonia 固有の UI スレッド実行と終了要求を供給。
             {
                 var operationsBridge = new Operations.AvaloniaOperationsBridge();
-                serviceCollection.AddSingleton<ZenEditor.Operations.Hosting.IUiThreadInvoker>(operationsBridge);
+                serviceCollection.AddSingleton<ZenEditor.Operations.Hosting.IMainThreadInvoker>(operationsBridge);
                 serviceCollection.AddSingleton<ZenEditor.Operations.Editor.IEditorLifetime>(operationsBridge);
             }
 

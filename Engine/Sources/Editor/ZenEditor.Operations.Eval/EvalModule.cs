@@ -23,7 +23,7 @@ namespace ZenEditor.Operations.Eval
                     sp.GetRequiredService<ILogService>(), sp.GetRequiredService<IAssetRegistry>(),
                     sp.GetRequiredService<ISceneService>(), sp.GetRequiredService<ISelectionService>(),
                     sp.GetRequiredService<ICommandRegistry>(), sp),
-                sp.GetService<IUiThreadInvoker>()));
+                sp.GetService<IMainThreadInvoker>()));
             services.AddOperationHandler<EditorEvalRequest, EditorEvalResponse, EditorEvalHandler>();
         }
     }

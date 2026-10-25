@@ -23,7 +23,7 @@ namespace ZenEditor.Operations
             RunsInCallerProcess = attribute.RunsInCallerProcess;
             EditorOwnsWrites = attribute.Target == OperationTarget.Headless && WritesAssets && !RunsInCallerProcess;
             // エディタの中でアセットを書く op は UI スレッド(AssetManager・Undo・ブラシと同じスレッド = 直列)。zen.exe には UI スレッドが無いので呼び出しスレッドのまま。
-            Affinity = EditorOwnsWrites && attribute.Affinity == ThreadAffinity.Any ? ThreadAffinity.Ui : attribute.Affinity;
+            Affinity = EditorOwnsWrites && attribute.Affinity == ThreadAffinity.Any ? ThreadAffinity.Main : attribute.Affinity;
             RequestType = requestType;
             ResponseType = responseType;
             HandlerType = typeof(IOperationHandler<,>).MakeGenericType(requestType, responseType);
