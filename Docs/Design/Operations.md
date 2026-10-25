@@ -410,11 +410,15 @@ Zen も同じ形にする:
 | 2 | `world.entity.list [asset] [--entity <object>] [--depth] [--name] [--type] [--components] [--max-entities]` | エンティティの一覧(再帰・派生型での絞り込み・件数の上限と打ち切りの通知・未展開の Prefab の通知)。引数と応答は `level.entity.list` をそのまま引き継ぎ、対象をレベル / Prefab / 開いている World に | `level.entity.list` |
 | 3 | `assets.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | 書いたフィールドだけ(今の op を全アセット型 + `object` に広げる)。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階は `assets.set` の全部を持つ: `validated / applied / undo / saved / reloadedEditor / reloadedRuntime / host / change`(対象に無い段階は `n/a`。例: エンティティには `reloadedRuntime` は無く、ScriptData には `stale-if-open` / `pending` がある) | `level.set` / `assets.set` / `texture.set` |
 | 3 | `world.entity.create [asset] [--name] [--parent <object>] [--index] [--components A B]` / `world.entity.delete [asset] <object>` / `world.entity.reparent [asset] <object> [--parent] [--index]` | レベル / Prefab / 開いている World。組み立てと検証は GUI と共通の `EntityEdits`(SceneEditModel.md §5) | `level.entity.*` |
+| 3 | `world.entity.duplicate [asset] <object> [--name] [--parent <object>]` | 部分木を複製(配置された Prefab のルートなら配置ごと)。GUI の複製と同じ組み立て。Unity の `duplicate` / UE の複製に相当 | なし |
 | 3 | `world.component.add [asset] <object> <型名>` / `world.component.remove [asset] <object>` | 同上 | `level.component.*` |
 | 3 | `prefab.create <path> [--from <asset> <object>] [--name]` | 空の Prefab(ルート 1 個)か、レベルのエンティティ(部分木)から作る(GUI の「Prefab にする」と同じ変換 `PrefabConversion`) | なし(作れなかった原因) |
 | 3 | `world.place [asset] <prefab> [--parent <object>] [--position …]` | World に Prefab を置く(配置 = 参照 + 疎な上書き。`PlaceInLevelCommand` と同じ) | なし |
+| 3 | `assets.save <asset>` / `assets.save --all` | dirty なアセットを保存(エディタ = セッションの保存と同じ経路。`--all` は未保存の全部)。保存した一覧と、保存できなかったもの(ロック・読み取り専用)を返す。**保存のように状態に意味のある操作は一級の op にする**(GUI のメニューを名前で叩く `command.invoke File.SaveLevel` は Unity の `execute_menu_item` と同じ逃げ道で、退役させる) | `command.invoke File.SaveLevel` / `File.SaveAll` |
+| 3 | `world.open <asset>`(Target = Editor)/ `world.new <path>` | エディタでレベル / Prefab のタブを開く(開いている World を切り替える)/ 新しいレベルを作って開く | なし(`editor.eval` 頼み)/ `assets.create Level` + 手で開く |
+| 3 | `scripts.build` | ゲームのアセンブリをビルドする(結果の診断を応答に) | `command.invoke Scripts.Build` |
 | 4 | `--txn <id>` | 書く op は txn を受ける。AgentOperations.md §2 のタグ方式のとおり: 1 Undo に畳むのは **txn のエントリが履歴の末尾で連続しているときだけ**、rollback は逆順に戻して他の編集と重なった所で止まる、ヘッドレスはファイル単位のステージング(設計済み・未実装) | — |
-| 5 | 別名 | `level.set` / `texture.set` → `assets.set`、`level.entity.*` / `level.component.*` → `world.*`、`scene.dump` / `scene.snapshot` / `scene.diff` / `scene.summary` → `world.*`。旧名は別名として残し、`.claude/skills/zen-operations/SKILL.md` の表を更新。取り込み・焼き込み・cook のような「処理」の op は残す | — |
+| 5 | 別名 | `level.set` / `texture.set` → `assets.set`、`level.entity.*` / `level.component.*` → `world.*`、`scene.dump` / `scene.snapshot` / `scene.diff` / `scene.summary` → `world.*`。`command.invoke` の `ExternallyInvocable` 3 つ(`File.SaveLevel` / `File.SaveAll` / `Scripts.Build`)→ `assets.save` / `assets.save --all` / `scripts.build`(`command.invoke` は状態に意味を持たない純粋な UI の命令だけに残す)。旧名は別名として残し、`.claude/skills/zen-operations/SKILL.md` の表を更新。取り込み・焼き込み・cook のような「処理」の op は残す | — |
 
 - 書く op はすべて `--no-save` / `--dry-run` を持つ(今の構造編集 5 op と同じ)。`--dry-run` は検証と差分の計算までで何も書かない。
 
@@ -443,7 +447,7 @@ Zen も同じ形にする:
 - [x] 2026-10-25: 段 0(本節。#89。実装の変更なし)
 - [ ] 段 1 実行ホストを 1 つに(§6f.3。zen.exe をエディタコアで組み、確定の窓口と `LevelEditFiles` を消す。振る舞いは変えない)
 - [ ] 段 2 `assets.describe` / `assets.get`(全アセット型 + `[object]`)/ `world.entity.list`
-- [ ] 段 3 `assets.set`(全アセット型)・`world.entity.*`・`world.component.*`・`world.place`・`prefab.create`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
+- [ ] 段 3 `assets.set`(全アセット型)・`world.entity.*`・`world.component.*`・`world.entity.duplicate`・`world.place`・`world.open` / `world.new`・`assets.save`・`scripts.build`・`prefab.create`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md
 
