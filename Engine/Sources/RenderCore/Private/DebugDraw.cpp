@@ -9,16 +9,10 @@
 
 namespace zen
 {
-	DebugDrawQueue& DebugDrawQueue::Get() noexcept
-	{
-		static DebugDrawQueue instance{};
-		return instance;
-	}
-
 	void DebugDrawQueue::Line(const Vector3f& a, const Vector3f& b, const LinearColor& color,
 		float duration, bool depthTest)
 	{
-		_segments.Add(DebugLineSegment{ a, b, color, duration, depthTest, _activeChannel, _activeCategory });
+		_segments.Add(DebugLineSegment{ a, b, color, duration, depthTest, _activeCategory });
 	}
 
 	void DebugDrawQueue::Sphere(const Vector3f& center, float radius, const LinearColor& color,

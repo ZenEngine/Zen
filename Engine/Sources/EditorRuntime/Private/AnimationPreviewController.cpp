@@ -460,7 +460,7 @@ namespace zen
 		* head(親 joint)→ tail(子 joint)。head 寄り(長さの 15%)に 4 点の「腰」を置き、
 		* head→腰 4 本・腰→tail 4 本・腰リング 4 本の 12 エッジ。太さはボーン長に比例(クランプ)。
 		*/
-		void DrawOctahedralBone(const Vector3f& head, const Vector3f& tail, const LinearColor& color)
+		void DrawOctahedralBone(DebugDrawQueue& draw, const Vector3f& head, const Vector3f& tail, const LinearColor& color)
 		{
 			const Vector3f axis{ tail - head };
 			const float length{ axis.Length() };
@@ -486,9 +486,9 @@ namespace zen
 			};
 			for (int i{ 0 }; i < 4; ++i)
 			{
-				DebugDraw::Line(head, waist[i], color, 0.0f, /*depthTest*/ false);
-				DebugDraw::Line(waist[i], tail, color, 0.0f, /*depthTest*/ false);
-				DebugDraw::Line(waist[i], waist[(i + 1) % 4], color, 0.0f, /*depthTest*/ false);
+				draw.Line(head, waist[i], color, 0.0f, /*depthTest*/ false);
+				draw.Line(waist[i], tail, color, 0.0f, /*depthTest*/ false);
+				draw.Line(waist[i], waist[(i + 1) % 4], color, 0.0f, /*depthTest*/ false);
 			}
 		}
 	}
@@ -496,9 +496,8 @@ namespace zen
 	void AnimationPreviewController::DrawBones() const
 	{
 		const SkeletonData& skeleton{ *_skeleton->Skeleton() };
-		// チャネル=プレビューの RenderScene(メインビューへ線が漏れない。DrawCollision と同じ流儀)。
-		const DebugDrawChannelScope channelScope{
-			reinterpret_cast<uint64_t>(&_scene.RenderAttachment().Scene()) };
+		// 描き先 = プレビューの RenderScene のキュー(プレビューのビューにだけ出る。DrawCollision と同じ流儀)。
+		DebugDrawQueue& draw{ _scene.RenderAttachment().Scene().DebugLines() };
 		for (size_t i{ 0 }; i < skeleton.joints.size() && i < _pose.model.size(); ++i)
 		{
 			const bool selected{ _selectedJoint != 0 && skeleton.joints[i].pathHash == _selectedJoint };
@@ -507,7 +506,7 @@ namespace zen
 			if (parent >= 0)
 			{
 				// ボーン = 親 joint → この joint の八面体(選択 joint は自分へ入るボーンを強調)。
-				DrawOctahedralBone(_pose.model[static_cast<size_t>(parent)].translation, position,
+				DrawOctahedralBone(draw, _pose.model[static_cast<size_t>(parent)].translation, position,
 					selected ? kSelectedColor : kBoneColor);
 			}
 			else
@@ -518,9 +517,9 @@ namespace zen
 				const Vector3f y{ 0.0f, r, 0.0f };
 				const Vector3f z{ 0.0f, 0.0f, r };
 				const LinearColor& color{ selected ? kSelectedColor : kJointColor };
-				DebugDraw::Line(position - x, position + x, color, 0.0f, /*depthTest*/ false);
-				DebugDraw::Line(position - y, position + y, color, 0.0f, /*depthTest*/ false);
-				DebugDraw::Line(position - z, position + z, color, 0.0f, /*depthTest*/ false);
+				draw.Line(position - x, position + x, color, 0.0f, /*depthTest*/ false);
+				draw.Line(position - y, position + y, color, 0.0f, /*depthTest*/ false);
+				draw.Line(position - z, position + z, color, 0.0f, /*depthTest*/ false);
 			}
 		}
 	}

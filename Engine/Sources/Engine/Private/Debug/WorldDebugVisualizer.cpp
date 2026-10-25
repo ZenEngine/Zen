@@ -53,6 +53,12 @@ namespace zen
 		{
 			return;
 		}
+		// 描き先 = この World の描画シーンのキュー(そのシーンのビューにだけ出る)。描画の添付が無い World は描かない。
+		DebugDrawQueue* const draw{ world.DebugDrawSink() };
+		if (draw == nullptr)
+		{
+			return;
+		}
 
 		// 有効な visualizer だけ先に絞る(CVar 読み・分類の照合をエンティティループの外へ。スクラッチは
 		// メンバ再利用 = フレーム毎のヒープ確保なし)。
@@ -96,8 +102,8 @@ namespace zen
 				// world transform は描く個体ごとに計算する(対象の無い Entity には触らない)。
 				const WorldTransform transform{ ComputeWorldTransform(world, owner) };
 				// 用途分類で囲む = DebugDrawPass がビューのショーフラグと照合できる。
-				const DebugDrawCategoryScope categoryScope{ visualizer->Category() };
-				visualizer->Visualize(*component, transform, selected);
+				const DebugDrawCategoryScope categoryScope{ draw, visualizer->Category() };
+				visualizer->Visualize(*component, transform, selected, *draw);
 			}
 		}
 	}

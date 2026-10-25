@@ -13,6 +13,7 @@
 
 namespace zen
 {
+	class DebugDrawQueue;
 	class EntityComponent;
 	class TypeInfo;
 	class World;
@@ -36,13 +37,16 @@ namespace zen
 		uint64_t id{ 0 };
 	};
 
-	/** Draw に渡す描画文脈。線と箱は DebugDraw へそのまま積めばよい(チャネルとショーフラグ分類は枠組みが囲む)。 */
+	/**
+	* Draw に渡す描画文脈。線と箱は <see cref="Draw"/>(この World の描画シーンのキュー = そのシーンのビューにだけ出る)へ
+	* 積めばよい(ショーフラグ分類は枠組みが囲む)。
+	*/
 	class ZNEDITORRUNTIME_API ComponentVisualizerDrawContext final
 	{
 	public:
 		ComponentVisualizerDrawContext(const GizmoFrameView& view, float dpiScale,
-			std::vector<ComponentVisualizerHitProxy>& proxies, World& world) noexcept
-			: _view{ view }, _dpiScale{ dpiScale }, _proxies{ proxies }, _world{ world }
+			std::vector<ComponentVisualizerHitProxy>& proxies, World& world, DebugDrawQueue& draw) noexcept
+			: _view{ view }, _dpiScale{ dpiScale }, _proxies{ proxies }, _world{ world }, _draw{ draw }
 		{
 		}
 
@@ -50,6 +54,8 @@ namespace zen
 		[[nodiscard]] const GizmoFrameView& View() const noexcept { return _view; }
 		/** 対象の World(同じ Entity の別コンポーネント = RequireComponent の相手を引くため)。 */
 		[[nodiscard]] World& GetWorld() const noexcept { return _world; }
+		/** 線・箱の描き先(対象 World の描画シーンのデバッグ線キュー)。 */
+		[[nodiscard]] DebugDrawQueue& Draw() const noexcept { return _draw; }
 		[[nodiscard]] float DpiScale() const noexcept { return _dpiScale; }
 		/** 画面上 pixels(DPI 倍率込み)が、world の位置で占めるワールド長。画面一定サイズのハンドルに使う。 */
 		[[nodiscard]] float PixelsToWorld(const Vector3f& world, float pixels) const noexcept
@@ -71,6 +77,7 @@ namespace zen
 		float _dpiScale{ 1.0f };
 		std::vector<ComponentVisualizerHitProxy>& _proxies;
 		World& _world;
+		DebugDrawQueue& _draw;
 	};
 
 	/** 当たったクリック。 */
