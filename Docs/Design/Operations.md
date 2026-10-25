@@ -76,6 +76,9 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - `[Argument]` は位置引数(既定で必須、`Optional = true` で省略可)、`[Option("name")]` は `--name`(既定で任意、`Required = true` で必須)。
   未指定の引数/オプションは record のプロパティ初期化子(既定値)を保つ(bool の既定 `true` も潰れない)。どちらも **CLI 固有の束縛情報**であり
   JSON Schema からは導けないため属性として残す。JSON-RPC/MCP ではプロパティ名(camelCase)で受ける。
+- 省略可能な位置引数の**後に**必須の位置引数が続く形(`world find-entity [asset] <query>`。§6f.4 の `[asset]` 省略 = 開いている World)は、
+  CLI が値を**必須のものから**埋める: 省略可能な位置は、残りの値が残りの必須の数より多いときだけ取る(1 個なら `query`、2 個なら `asset` と `query`)。
+  この形は文字列の位置引数に限る(`CliAdapter.RefillPositionals`)。JSON-RPC/MCP は名前で受けるので関係ない。
 - 対応する値型: `string`, `int`, `long`, `double`, `bool`, `string[]`, `int[]`, `double[]`, `double[][]`, および nullable。それ以外は生成器診断 `ZENOP001` でビルドエラー。
 - **構造のある値(座標・矩形・点列)は数値の配列で持つ**(`int[]` / `double[]` / `double[][]`)。JSON-RPC / MCP は JSON の配列のまま受け、
   入力スキーマも配列になる(AI が文字列の書式を覚えなくてよい)。**文字列からの変換は CLI の入口だけ**(`CliValueParser`):
@@ -486,7 +489,10 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
   - [x] 2-a(2026-10-25): `object` の解決 `ObjectPath.Resolve`(`ZenEditor.Operations.Headless`。§6f.2 の明示の形・省略形・予約語・正規形。
     結果は `ObjectTarget`: 本体 / 本体のフィールドの経路(型ごとの読み手が解決)/ エンティティ / コンポーネント / コンポーネントのフィールド
     (`.` 区切りの経路・葉の宣言・型・今の値)。曖昧な省略形は失敗 + 明示の形を hint。op はまだ使っていない(2-b / 2-c で)
-  - [ ] 2-b `world.list-entities` / `world.find-entity`(レベル。`[asset]` 省略 = 開いている World。Prefab は段 3 の台帳と一緒に)
+  - [x] 2-b(2026-10-25): `world.list-entities` / `world.find-entity`(レベル。`[asset]` 省略 = 開いている World(`LevelEditing.ReadAsync(null)`。
+    何も開いていなければ引数エラー)。`--entity` / `--in` は `object`(`ObjectPath`)。走査は `EntityListing` で旧 `level.entity.list` と共通。
+    `find-entity` は名前の部分一致 / glob(`*` `?`)・型(派生を含む)・部分木で絞り、`e<id>`・名前・経路・コンポーネント型だけを返す
+    (`total` は上限を超えた分も数える)。CLI の `[asset] <query>` は §2 の詰め直し。Prefab は段 3 の台帳と一緒に)
   - [ ] 2-c `assets.describe` / `assets.get` の一般化(`AssetReading`: `EntityAsset` + `object` / ScriptData / CLR のプロパティ = 詳細パネルと同じ集合)+ `entity.describe`
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
 - [ ] 段 4 `--txn`

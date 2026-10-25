@@ -42,7 +42,8 @@ op があるかどうかは設計書ではなく `zen <group> --help` で確か�
 |---|---|
 | アセットを探す | `assets find <Query>` |
 | シーンの階層と値を見る | `scene dump [--depth N] [--components] [--entity id]`、選択は `selection get` |
-| レベルのエンティティ・コンポーネントの id を調べる(エディタ不要) | `level entity list <Level> [--type LightComponent] [--name N] [--entity Id] [--components]`(開いていれば開いている文書を読む)|
+| World(レベル)のエンティティを探す | `world find-entity [Level] <Query> [--type LightComponent] [--in Root/Lamp] [--max N]`(名前の部分一致か glob `*` `?`。`[Level]` 省略 = 開いている World。返る `e<id>` を他の op の object に)|
+| World(レベル)の木を読む | `world list-entities [Level] [--entity e<id>|Root/Lamp] [--depth N] [--name N] [--type T] [--components]`(旧 `level entity list <Level>` と同じ中身)|
 | レベルにエンティティを足す/消す/付け替える | `level entity create <Level> [--name N] [--parent Id] [--components A B]` / `level entity delete <Level> <Id>` / `level entity reparent <Level> <Id> [--parent Id]`(GUI と同じ組み立て = requires 解決・Undo 1 段)|
 | コンポーネントを足す/外す | `level component add <Level> <EntityId> <型名>` / `level component remove <Level> <EntityId> <ComponentId か型名>` |
 | レベルのコンポーネントの値を変える | `level set <Level> <EntityId> <ComponentId か型名> '<JSON>' [--dry-run] [--no-save]`(書いたフィールドだけ。値の形は `scene dump --components` と同じ。開いているレベルは GUI と同じ Undo に乗る)|

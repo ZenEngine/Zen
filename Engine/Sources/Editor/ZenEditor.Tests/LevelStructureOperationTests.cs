@@ -91,7 +91,7 @@ namespace ZenEditor.Tests
                 var sessions = new AssetSessionRegistry();
                 Assets = new AssetManager(serializer, Content, mount, Content, sessions);
                 Scene = new SceneService(Assets, Undo, sessions, factory);
-                Editing = new LevelEditing(Scene, Assets, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
+                Editing = new LevelEditing(Scene, Assets, Content, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
                     new SelectionService(Undo), new OperationHostName(hostName));
             }
 
