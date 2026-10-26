@@ -137,7 +137,7 @@ namespace ZenEditor.Operations.Contracts
                 };
                 foreach (OperationChangeEntry entry in Change.Affected)
                 {
-                    lines.Add($"  {entry.Kind}: {entry.Path}");
+                    lines.Add($"  {entry.Kind}: {entry.Object}");
                 }
                 return string.Join(System.Environment.NewLine, lines);
             }

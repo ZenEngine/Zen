@@ -52,7 +52,7 @@ namespace ZenEditor.Operations.Headless.Handlers
                 throw new OperationException("a Script Data asset needs its class: pass --class <full C# name>", OperationExitCode.InvalidArguments)
                     { Hint = "The class decides the fields; it cannot be changed later." };
             }
-            TypeRegistry schema = AssetsValueFiles.RequireRegistry(registry);
+            TypeRegistry schema = AssetsValues.RequireRegistry(registry);
             ZnClass cls = ScriptDataValueOperations.ResolveClass(schema, className, out string error)
                 ?? throw new OperationException(error, OperationExitCode.InvalidArguments)
                     { Hint = "Build the game scripts (Scripts.Build) so the class appears in the schema." };

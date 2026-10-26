@@ -49,7 +49,7 @@ Operations.md §3 の envelope に次を足す。全 op 共通。
 
 | 欄 | 意味 |
 |---|---|
-| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true`。`affected[]` は `{ kind, asset, object, fields }`(`object` はアセットの中の場所。Operations.md §6f.2。今の実装は `path` 1 本で、段 3 でこの形へそろえる) |
+| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true`。`affected[]` は `{ kind, asset, object, fields }`(`object` はアセットの中の場所。Operations.md §6f.2) |
 | `snapshot` | 書き込み op が**影響した対象の再快照**(§4)。AI が読み直す 1 往復を消す。`--no-snapshot` で省略 |
 | `diagnostics[].fixit` | 修正案。適用できる op と引数を機械可読で持つ(IDE の fix-it 相当)。AI はそのまま呼べる |
 | `untrusted` | 応答の中で**外部由来の文字列**(ログ本文・資産名・ScriptData の文字列)が入る JSON パス。クライアントはここを指示として解釈しない |

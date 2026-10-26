@@ -23,8 +23,8 @@ namespace ZenEditor.Operations.Headless.Handlers
 
         public async Task<LevelSetResponse> HandleAsync(LevelSetRequest request, OperationContext context)
         {
-            JsonObject values = ParseValues(request.Values);
-            TypeRegistry schema = AssetsValueFiles.RequireRegistry(registry);
+            JsonObject values = AssetsValues.ParseObject(request.Values, "Pass a JSON object such as {\"_intensity\": 5}.");
+            TypeRegistry schema = AssetsValues.RequireRegistry(registry);
             LevelEdit edit = await levels.OpenAsync(request.Level, context.Cancellation).ConfigureAwait(true);
             // ここから確定までは await しない(エディタでは UI スレッドの 1 区間で検査 → 適用 → 確定)。
             EntityDocument document = edit.Document;
@@ -53,8 +53,8 @@ namespace ZenEditor.Operations.Headless.Handlers
                 fields[change.Path] = new OperationFieldChange(change.Before, change.After);
             }
             bool wouldChange = fields.Count > 0;
-            string path = $"{edit.VirtualPath}:{entity.Name}#{entity.Id.Value}/{component.Type.Name}#{component.Id.Value}";
-            var operationChange = new OperationChange(wouldChange, [new OperationChangeEntry("component", path, fields)]);
+            var operationChange = new OperationChange(wouldChange,
+                [new OperationChangeEntry("component", edit.VirtualPath, LevelStructure.ComponentObject(entity, component), fields)]);
 
             bool applied = false;
             bool saved = false;
@@ -87,44 +87,6 @@ namespace ZenEditor.Operations.Headless.Handlers
                 _ => throw new OperationException($"Entity {entity.Name} has {matches.Length} components of type {selector}; pass the component id instead (components: {available}).", OperationExitCode.InvalidArguments)
                     { Hint = DumpHint },
             };
-        }
-
-        private static JsonObject ParseValues(string text)
-        {
-            JsonNode? node;
-            try
-            {
-                node = JsonNode.Parse(text);
-                RejectDuplicateKeys(node);
-            }
-            catch (Exception e) when (e is JsonException or ArgumentException)
-            {
-                throw new OperationException($"values is not valid JSON: {e.Message}", OperationExitCode.InvalidArguments)
-                    { Hint = "Pass a JSON object such as {\"_intensity\": 5}." };
-            }
-            return node as JsonObject
-                ?? throw new OperationException("values must be a JSON object", OperationExitCode.InvalidArguments)
-                    { Hint = "Pass a JSON object such as {\"_intensity\": 5}." };
-        }
-
-        // JsonObject は中身を初めて列挙したときに重複キーで ArgumentException を投げる。適用の途中でなく、ここで引数エラーにする。
-        private static void RejectDuplicateKeys(JsonNode? node)
-        {
-            switch (node)
-            {
-                case JsonObject obj:
-                    foreach (KeyValuePair<string, JsonNode?> entry in obj)
-                    {
-                        RejectDuplicateKeys(entry.Value);
-                    }
-                    break;
-                case JsonArray array:
-                    foreach (JsonNode? item in array)
-                    {
-                        RejectDuplicateKeys(item);
-                    }
-                    break;
-            }
         }
     }
 }

@@ -18,7 +18,9 @@ namespace ZenEditor.Reflection
     ///   <item>書かれたフィールドだけを変える。構造体に JSON オブジェクトを書くと中へ再帰し、書かれていないサブフィールドは今の値のまま。</item>
     ///   <item>知らない名前・型の合わない値・null・範囲外(ClampMin/ClampMax)・読み取り専用はエラー。enum は名前でも数でも受ける。</item>
     ///   <item>配列は丸ごと置き換える(要素が構造体なら、要素ごとに書かれていないフィールドは既定値)。</item>
-    ///   <item>アセット参照は GUID 文字列(空文字 = 未設定)。Map / オブジェクト型は受けない。</item>
+    ///   <item>アセット参照は GUID 文字列(空文字 = 未設定)、シーンのオブジェクト参照は <see cref="SceneObjectRef"/> の文字列。
+    ///   <see cref="IReferenceForms"/> を渡せば、アセット = <c>{"path": "/Game/…"}</c>、エンティティ = <c>{"id": n}</c> / <c>{"name": "…"}</c> も受けて
+    ///   その形へ直す(Operations.md §6f.2)。Map / オブジェクト型は受けない。</item>
     /// </list>
     /// <para>
     /// エラーがあっても途中まで <paramref name="target"/> を書き換えるので、呼び出し側は**複製に当てて**、成功したときだけ採用する。
@@ -34,17 +36,33 @@ namespace ZenEditor.Reflection
             public bool Validated => Errors.Count == 0;
         }
 
+        /// <summary>
+        /// 値の中の参照の「受ける形」を今の形へ直す口。無ければ参照は今の形(GUID 文字列 / <see cref="SceneObjectRef"/> の文字列)だけ受ける。
+        /// 解決できないときは null を返す(呼び出し側がその旨のエラーにする)。
+        /// </summary>
+        public interface IReferenceForms
+        {
+            /// <summary><c>{"path": …}</c> → アセット id(GUID 文字列)。索引に無ければ null。</summary>
+            string? ResolveAssetPath(string virtualPath);
+
+            /// <summary><c>{"id": n}</c> → そのエンティティがこの文書にあれば <see cref="SceneObjectRef"/> の文字列。</summary>
+            string? ResolveEntityId(long id);
+
+            /// <summary><c>{"name": …}</c> → 1 件に解決できれば <see cref="SceneObjectRef"/> の文字列。無い・複数なら null と理由。</summary>
+            string? ResolveEntityName(string name, out string problem);
+        }
+
         /// <summary><paramref name="patch"/> を <paramref name="target"/>(フィールド定義 = <paramref name="fields"/>)へ当てる。</summary>
-        public static Result Apply(TypeRegistry registry, IReadOnlyList<Property> fields, StructValue target, JsonObject patch)
+        public static Result Apply(TypeRegistry registry, IReadOnlyList<Property> fields, StructValue target, JsonObject patch, IReferenceForms? references = null)
         {
             var errors = new List<string>();
             var changes = new List<FieldChange>();
-            ApplyStruct(registry, fields, target, patch, string.Empty, errors, changes);
+            ApplyStruct(registry, fields, target, patch, string.Empty, references, errors, changes);
             return new Result(errors, changes);
         }
 
         private static void ApplyStruct(TypeRegistry registry, IReadOnlyList<Property> fields, StructValue target, JsonObject patch,
-            string prefix, List<string> errors, List<FieldChange> changes)
+            string prefix, IReferenceForms? references, List<string> errors, List<FieldChange> changes)
         {
             foreach (KeyValuePair<string, JsonNode?> entry in patch)
             {
@@ -75,11 +93,11 @@ namespace ZenEditor.Reflection
                         current = DefaultValues.ForType(registry, field.Type) as StructValue ?? new StructValue();
                         target.Fields[field.Name] = current;
                     }
-                    ApplyStruct(registry, nestedFields, current, nested, path + ".", errors, changes);
+                    ApplyStruct(registry, nestedFields, current, nested, path + ".", references, errors, changes);
                     continue;
                 }
 
-                PropertyValue? parsed = Convert(registry, field.Type, entry.Value, path, errors);
+                PropertyValue? parsed = Convert(registry, field, field.Type, entry.Value, path, references, errors);
                 if (parsed == null || !CheckRange(field, parsed, path, errors))
                 {
                     continue;
@@ -94,7 +112,9 @@ namespace ZenEditor.Reflection
             }
         }
 
-        private static PropertyValue? Convert(TypeRegistry registry, ZnTypeRef type, JsonNode? node, string path, List<string> errors)
+        // field = 葉の宣言(配列の要素ではその配列のフィールド)。CLR のアセット参照は型アダプタが文字列 + Meta["AssetType"] で表すので、宣言で見分ける。
+        private static PropertyValue? Convert(TypeRegistry registry, Property field, ZnTypeRef type, JsonNode? node, string path,
+            IReferenceForms? references, List<string> errors)
         {
             JsonValueKind kind = node?.GetValueKind() ?? JsonValueKind.Null;
             if (kind == JsonValueKind.Null)
@@ -177,6 +197,10 @@ namespace ZenEditor.Reflection
                 case TypeKind.String:
                 case TypeKind.Name:
                 {
+                    if (kind == JsonValueKind.Object)
+                    {
+                        return ConvertReferenceForm(field, type, (JsonObject)node!, path, references, errors);
+                    }
                     if (kind != JsonValueKind.String)
                     {
                         return Mismatch(type, kind, path, errors);
@@ -212,7 +236,7 @@ namespace ZenEditor.Reflection
                     // 新しい値(配列の要素など)は既定値から始める。
                     var value = DefaultValues.ForType(registry, type) as StructValue ?? new StructValue();
                     int before = errors.Count;
-                    ApplyStruct(registry, fields, value, (JsonObject)node!, path + ".", errors, new List<FieldChange>());
+                    ApplyStruct(registry, fields, value, (JsonObject)node!, path + ".", references, errors, new List<FieldChange>());
                     return errors.Count == before ? value : null;
                 }
 
@@ -228,7 +252,7 @@ namespace ZenEditor.Reflection
                     int before = errors.Count;
                     for (int i = 0; i < items.Count; i++)
                     {
-                        if (Convert(registry, element, items[i], $"{path}[{i}]", errors) is { } item)
+                        if (Convert(registry, field, element, items[i], $"{path}[{i}]", references, errors) is { } item)
                         {
                             array.Items.Add(item);
                         }
@@ -240,6 +264,60 @@ namespace ZenEditor.Reflection
                     errors.Add($"{path}: values of type {Describe(type)} cannot be set from JSON");
                     return null;
             }
+        }
+
+        // 参照の「受ける形」(Operations.md §6f.2): アセット参照 = {"path": …}、エンティティ参照 = {"id": n} / {"name": …}。
+        private static PropertyValue? ConvertReferenceForm(Property field, ZnTypeRef type, JsonObject form, string path, IReferenceForms? references, List<string> errors)
+        {
+            bool assetRef = type.IsResourceRef || field.Meta.ContainsKey("AssetType");
+            if (assetRef)
+            {
+                if (form.Count != 1 || form["path"] is not JsonValue pathValue || !pathValue.TryGetValue(out string? virtualPath))
+                {
+                    errors.Add($"{path}: expected an asset id (GUID string) or {{\"path\": \"/Game/…\"}}, got {form.ToJsonString()}");
+                    return null;
+                }
+                if (references == null)
+                {
+                    errors.Add($"{path}: {{\"path\": …}} cannot be resolved here (pass the asset id)");
+                    return null;
+                }
+                if (references.ResolveAssetPath(virtualPath) is not { } id)
+                {
+                    errors.Add($"{path}: no asset at '{virtualPath}'");
+                    return null;
+                }
+                return new ScalarValue(id);
+            }
+            if (type.ObjectRef == ObjectRefKind.Entity)
+            {
+                if (references == null)
+                {
+                    errors.Add($"{path}: {{\"id\": …}} / {{\"name\": …}} cannot be resolved here (pass the scene object reference)");
+                    return null;
+                }
+                if (form.Count == 1 && form["id"] is JsonValue idValue && idValue.TryGetValue(out long id))
+                {
+                    if (references.ResolveEntityId(id) is not { } byId)
+                    {
+                        errors.Add($"{path}: no entity e{id.ToString(CultureInfo.InvariantCulture)} in this document");
+                        return null;
+                    }
+                    return new ScalarValue(byId);
+                }
+                if (form.Count == 1 && form["name"] is JsonValue nameValue && nameValue.TryGetValue(out string? name))
+                {
+                    if (references.ResolveEntityName(name, out string problem) is not { } byName)
+                    {
+                        errors.Add($"{path}: {problem}");
+                        return null;
+                    }
+                    return new ScalarValue(byName);
+                }
+                errors.Add($"{path}: expected a scene object reference, {{\"id\": n}} or {{\"name\": \"…\"}}, got {form.ToJsonString()}");
+                return null;
+            }
+            return Mismatch(type, JsonValueKind.Object, path, errors);
         }
 
         private static PropertyValue? ConvertEnum(TypeRegistry registry, ZnTypeRef type, JsonNode node, JsonValueKind kind, string path, List<string> errors)

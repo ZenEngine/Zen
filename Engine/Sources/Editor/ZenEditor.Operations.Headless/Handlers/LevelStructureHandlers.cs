@@ -30,9 +30,19 @@ namespace ZenEditor.Operations.Headless.Handlers
         internal static Exception Invalid(string message) =>
             new OperationException(message, OperationExitCode.InvalidArguments) { Hint = Hint };
 
-        internal static string EntityPath(LevelEdit edit, Entity entity) => $"{edit.VirtualPath}:{entity.Name}#{entity.Id.Value}";
+        /// <summary><c>change.affected[].object</c> の正規形(Operations.md §6f.2): エンティティ = <c>e&lt;id&gt;</c>。</summary>
+        internal static string EntityObject(Entity entity) => $"e{entity.Id.Value}";
+
+        /// <summary><c>change.affected[].object</c> の正規形: コンポーネント = <c>e&lt;id&gt;/c&lt;id&gt;</c>。</summary>
+        internal static string ComponentObject(Entity entity, ComponentInstance component) => $"e{entity.Id.Value}/c{component.Id.Value}";
 
         internal static string ComponentLabel(ComponentInstance component) => $"{component.Type.Name}#{component.Id.Value}";
+
+        internal static OperationChangeEntry EntityEntry(LevelEdit edit, Entity entity, params (string Key, object? Before, object? After)[] fields) =>
+            new("entity", edit.VirtualPath, EntityObject(entity), Fields(fields));
+
+        internal static OperationChangeEntry ComponentEntry(LevelEdit edit, Entity entity, ComponentInstance component, params (string Key, object? Before, object? After)[] fields) =>
+            new("component", edit.VirtualPath, ComponentObject(entity, component), Fields(fields));
 
         internal static IReadOnlyList<long> Subtree(Entity entity)
         {
@@ -85,10 +95,8 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw LevelStructure.Invalid(plan.Error!);
             }
-            string path = LevelStructure.EntityPath(edit, entity);
-            var affected = new List<OperationChangeEntry> { new("entity", path, LevelStructure.Fields(("parent", null, (long)parent.Value))) };
-            affected.AddRange(entity.Components.Select(c => new OperationChangeEntry("component", $"{path}/{LevelStructure.ComponentLabel(c)}",
-                LevelStructure.Fields(("added", false, true)))));
+            var affected = new List<OperationChangeEntry> { LevelStructure.EntityEntry(edit, entity, ("parent", null, (long)parent.Value)) };
+            affected.AddRange(entity.Components.Select(c => LevelStructure.ComponentEntry(edit, entity, c, ("added", false, true))));
             return await LevelStructure.FinishAsync(levels, edit, "create", entity, parent, plan.Changes, "Create Entity",
                 entity.Components.Select(LevelStructure.ComponentLabel).ToList(), [(long)entity.Id.Value], affected,
                 request.DryRun, request.NoSave, context).ConfigureAwait(true);
@@ -108,7 +116,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             IReadOnlyList<ISceneChange> changes = edit.Document.DeleteChangesFor(entity);
             var affected = new List<OperationChangeEntry>
             {
-                new("entity", LevelStructure.EntityPath(edit, entity), LevelStructure.Fields(("deleted", false, true), ("descendants", null, removed.Count - 1))),
+                LevelStructure.EntityEntry(edit, entity, ("deleted", false, true), ("descendants", null, removed.Count - 1)),
             };
             return await LevelStructure.FinishAsync(levels, edit, "delete", entity, parent, changes, "Delete Entity",
                 [], removed, affected, request.DryRun, request.NoSave, context).ConfigureAwait(true);
@@ -134,8 +142,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             var affected = new List<OperationChangeEntry>();
             if (plan.Changes.OfType<ReparentEntity>().SingleOrDefault() is { } move)
             {
-                affected.Add(new("entity", LevelStructure.EntityPath(edit, entity),
-                    LevelStructure.Fields(("parent", (long)oldParent.Value, (long)newParent.Value), ("index", oldIndex, move.NewIndex))));
+                affected.Add(LevelStructure.EntityEntry(edit, entity, ("parent", (long)oldParent.Value, (long)newParent.Value), ("index", oldIndex, move.NewIndex)));
             }
             return await LevelStructure.FinishAsync(levels, edit, "reparent", entity, newParent, plan.Changes, "Reparent Entity",
                 [], [(long)entity.Id.Value], affected, request.DryRun, request.NoSave, context).ConfigureAwait(true);
@@ -155,10 +162,8 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw LevelStructure.Invalid(plan.Error!);
             }
-            string path = LevelStructure.EntityPath(edit, entity);
             var added = plan.Dependencies.Append(component).ToList();
-            var affected = added.Select(c => new OperationChangeEntry("component", $"{path}/{LevelStructure.ComponentLabel(c)}",
-                LevelStructure.Fields(("added", false, true)))).ToList();
+            var affected = added.Select(c => LevelStructure.ComponentEntry(edit, entity, c, ("added", false, true))).ToList();
             return await LevelStructure.FinishAsync(levels, edit, "add component", entity, edit.Document.Index.ParentOf(entity.Id),
                 plan.Changes, "Add Component", added.Select(LevelStructure.ComponentLabel).ToList(), [(long)entity.Id.Value], affected,
                 request.DryRun, request.NoSave, context).ConfigureAwait(true);
@@ -180,7 +185,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             }
             var affected = new List<OperationChangeEntry>
             {
-                new("component", $"{LevelStructure.EntityPath(edit, entity)}/{LevelStructure.ComponentLabel(component)}", LevelStructure.Fields(("removed", false, true))),
+                LevelStructure.ComponentEntry(edit, entity, component, ("removed", false, true)),
             };
             return await LevelStructure.FinishAsync(levels, edit, "remove component", entity, edit.Document.Index.ParentOf(entity.Id),
                 plan.Changes, "Remove Component", [LevelStructure.ComponentLabel(component)], [(long)entity.Id.Value], affected,

@@ -28,28 +28,38 @@ namespace ZenEditor.Operations.Headless
         /// <summary>無い・型が登録されていない・読めない場合は <see cref="OperationException"/>。</summary>
         public async Task<AssetView> ReadAsync(string virtualPath, CancellationToken cancellation = default)
         {
-            (string resolved, _, AssetFileHeader header) = AssetEditPaths.Resolve(mount, virtualPath, typeof(Asset), Options);
-            if (!types.TryGetTypeByWireId(header.AssetTypeId, out Type? clrType) || clrType == null)
-            {
-                throw new OperationException($"{virtualPath}: the asset type (id {header.AssetTypeId.Value}) is not registered in this host")
-                    { Hint = "The module that owns this asset type is not loaded." };
-            }
+            (string resolved, AssetFileHeader header, Type clrType) = ResolveType(mount, types, virtualPath);
             if (typeof(LevelAsset).IsAssignableFrom(clrType))
             {
                 LevelView view = await levels.ReadAsync(virtualPath, cancellation).ConfigureAwait(true);
-                return new AssetView(view.Document.Asset, view.VirtualPath, DisplayName(clrType), view.Document, view.SwitchedLevel);
+                return new AssetView(view.Document.Asset, view.VirtualPath, DisplayName(types, clrType), view.Document, view.SwitchedLevel);
             }
             AssetHandle<Asset> handle = await assets.LoadAssetAsync<Asset>(header.AssetId, cancellation).ConfigureAwait(true);
             if (!assets.TryGet(handle, out Asset asset))
             {
                 throw new OperationException($"{virtualPath}: the asset could not be loaded") { Hint = "See the log for the deserialization error." };
             }
-            // 応答のパスは索引の形(`assets.find` が返す形)に揃える。
-            string path = registry.TryGetAsset(header.AssetId, out AssetRecord record) ? record.Path : resolved;
-            return new AssetView(asset, path, DisplayName(asset.GetType()), Document: null, SwitchedLevel: false);
+            return new AssetView(asset, IndexedPath(registry, header.AssetId, resolved), DisplayName(types, asset.GetType()), Document: null, SwitchedLevel: false);
         }
 
-        private string DisplayName(Type type) => types.TryGetType(type, out AssetTypeDescriptor descriptor) ? descriptor.DisplayName : type.Name;
+        /// <summary>仮想パス → ヘッダと CLR の型(読む・書くの前段。無い・型が登録されていなければ <see cref="OperationException"/>)。</summary>
+        internal static (string Resolved, AssetFileHeader Header, Type ClrType) ResolveType(IContentMount mount, IAssetTypeRegistry types, string virtualPath)
+        {
+            (string resolved, _, AssetFileHeader header) = AssetEditPaths.Resolve(mount, virtualPath, typeof(Asset), Options);
+            if (!types.TryGetTypeByWireId(header.AssetTypeId, out Type? clrType) || clrType == null)
+            {
+                throw new OperationException($"{virtualPath}: the asset type (id {header.AssetTypeId.Value}) is not registered in this host")
+                    { Hint = "The module that owns this asset type is not loaded." };
+            }
+            return (resolved, header, clrType);
+        }
+
+        /// <summary>応答のパスは索引の形(`assets.find` が返す形)に揃える。</summary>
+        internal static string IndexedPath(IAssetRegistry registry, AssetId id, string fallback) =>
+            registry.TryGetAsset(id, out AssetRecord record) ? record.Path : fallback;
+
+        internal static string DisplayName(IAssetTypeRegistry types, Type type) =>
+            types.TryGetType(type, out AssetTypeDescriptor descriptor) ? descriptor.DisplayName : type.Name;
     }
 
     /// <summary>

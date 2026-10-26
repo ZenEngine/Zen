@@ -356,10 +356,8 @@ Prefab はレベルと同じ `EntityAsset` に乗るのに、入口が `LevelAss
   今の形へ直す(AgentOperations.md §6 の `x-ref` に「受ける形」として載せる)。名前での参照(`{"name": …}`)は 1 件に解決できるときだけ。
 - 応答の `change.affected[]` は **`{ kind, asset, object, fields }`** を共通の契約にする(AgentOperations.md §1 の envelope も同じ)。
   `asset` を別の欄に持つので、`txn` が複数のアセットの差分を合成しても、どのアセットの `e12/c3` かが残る。本体への変更は `object` が空。
-  移行: 今の `OperationChangeEntry(Kind, Path, Fields)` の `Path` を **`Object` に置き換え、`Asset` を足す**(`path` は残さない)。
-  今の `level set` の `path`(`<asset>:<name>#<id>/<Type>#<id>`)と `assets.set` の `path`(アセットのパス)はこの形へそろえる。
-  生成側(全書き込みハンドラ)・要約(`LevelStructureResponse` 等が `entry.Path` を読む)・CLI の出力・JSON の契約テストの更新は**段 3 の作業**
-  (段 0 では実装を変えない)。
+  `OperationChangeEntry(Kind, Asset, Object, Fields)`(段 3-a、2026-10-26。旧 `Path`(`<asset>:<name>#<id>/<Type>#<id>`)は無い)。
+  `fields` の鍵は項目の経路(`_rotation._x`、配列の中は `items[2]`)。
 
 ### 6f.3 実行ホストは 1 つ(エディタコア)— 確定の窓口を無くす(ユーザー決定 2026-10-25)
 2026-10-25 までは実行ホストが 2 つ(zen.exe = ファイルを直接読み書き / エディタ = 開いている実体・文書)あり、その差を**確定の窓口**
@@ -436,7 +434,7 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
 | 2 | `world.find-entity [asset] <query> [--type T] [--in <object>] [--max N]` | `World.Find(name)` + #111(`Find<T>` / タグ) | 名前(部分一致 / glob)・型(派生を含む)・部分木で探し、**一致した個体の id・名前・名前の経路・コンポーネント型だけ**を返す(軽い。`object` にそのまま使える)。`assets.find` の World 版 | なし(`level.entity.list --name` で代用していた) |
 | 2 | `world.list-entities [asset] [--entity <object>] [--depth] [--name] [--type] [--components] [--max-entities]` | #113(`Entity.Children`) | 木を読む(階層・コンポーネント・値。再帰・派生型・件数の上限と打ち切り・未展開の Prefab の通知)。引数と応答は `level.entity.list` を引き継ぐ | `level.entity.list` |
 | 2 | `entity.describe [asset] <object>` | #113(`Name` / `Parent` / `Children` / `GetComponent`) | 名前・親・子・コンポーネント(型と id)。`assets.describe` の対象がエンティティのときと同じ中身の別名 | なし |
-| 3 | `assets.set <asset> <object> <json> [--no-save] [--dry-run] [--txn]` | プロパティの書き(`c.Rate = x`) | 書いたフィールドだけ(今の op を全アセット型 + `object` に広げる)。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。応答の段階は `assets.set` の全部を持つ: `validated / applied / undo / saved / reloadedEditor / reloadedRuntime / host / change`(対象に無い段階は `n/a`) | `level.set` / `assets.set` / `texture.set` |
+| 3 | `assets.set <asset> [object] <json> [--no-save] [--dry-run] [--txn]` | プロパティの書き(`c.Rate = x`) | 書いたフィールドだけ(今の op を全アセット型 + `object` に広げる)。`object` が本体・コンポーネントなら JSON オブジェクト(部分書き)、1 項目(`fields/Rate` / `e1/c2/fields/_radius`)ならその値(配列の要素は指せない = 配列は丸ごと)。検証(名前・型・範囲・参照)→ 成功したときだけ適用 → 確定。面は読み(describe / get)と同じ、検証と変更の計算は `PropertyValuePatch` 1 つ(ScriptData も)、書き戻しだけ型ごと(ScriptData = エンコード、CLR = `ConfigReflector.WriteValues` で書いた項目だけ、コンポーネント = 文書の `SetComponentValuesChange`)。レベル / Prefab の本体(`Name`)は書けない(引数エラー。文書の Undo に乗らないため)。応答の段階は `assets.set` の全部を持つ: `validated / applied / undo / saved / reloadedEditor / reloadedRuntime / host / change`(対象に無い段階は `n/a`)。変更が無ければ適用も保存もしない | `level.set` / `assets.set` / `texture.set` |
 | 3 | `assets.save <asset>` / `assets.save --all` | — | dirty なアセットを保存(エディタ = セッションの保存と同じ経路)。保存した一覧と保存できなかったもの(ロック・読み取り専用)を返す。**保存のように状態に意味のある操作は一級の op にする**(GUI のメニューを名前で叩く `command.invoke File.SaveLevel` は Unity の `execute_menu_item` と同じ逃げ道で、退役させる) | `command.invoke File.SaveLevel` / `File.SaveAll` |
 | 3 | `world.create-entity [asset] [--name] [--parent <object>] [--index] [--components A B]` | `World.CreateEntity(name)` | 組み立てと検証は GUI と共通の `EntityEdits`(requires の解決。SceneEditModel.md §5) | `level.entity.create` |
 | 3 | `world.spawn-prefab [asset] <prefab> [--parent <object>] [--position …]` | `World.SpawnPrefab(prefab, parent)` | World に Prefab の個体を置く(編集時 = 配置: 参照 + 疎な上書き。`PlaceInLevelCommand` と同じ。違いは実行ホストで、語彙ではない) | なし |
@@ -501,6 +499,14 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
     (構造体の中・`items[n]`)。木の無いアセットでは語をフィールド名として解決する(無ければ `unknown field (known: …)`)。応答の `type` = 型台帳の表示名。
     Prefab は本体だけ(中を指すと失敗 + 段 3 の案内。開いている文書の台帳 `IEntityDocumentRegistry` と一緒に)
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
+  - [x] 3-a(2026-10-26): `change.affected[]` を `{ kind, asset, object, fields }` に(生成側 3 ハンドラ・要約・テスト)。`assets.set <asset> [object] <json>` の一般化:
+    書き口 `AssetWriting`(レベル = `LevelEditing.OpenAsync`、他 = `AssetEditing.OpenAsync`)、面は `AssetObjects`(読みと同じ)、検証は `PropertyValuePatch`
+    (`ScriptDataValueOperations.Apply` もこれに乗せ、独自の検証を削除)。参照の受ける形(`{"path"}` / `{"id"}` / `{"name"}`)は `PropertyValuePatch.IReferenceForms`
+    で解決(アセットは `<asset>` と同じ解決 = 拡張子の省略可・ヘッダから id、エンティティはその文書)。旧 `level.set` / `texture.set` は段 5 まで残す。
+    Prefab の中は 3-b(台帳)まで本体だけ
+  - [ ] 3-b `IEntityDocumentRegistry` + 構造編集 5 本の `object` 化(`world.create-entity` / `entity.add-component` / `remove-component` / `set-parent` / `destroy`)
+  - [ ] 3-c `world.spawn-prefab` / `entity.duplicate` / `entity.to-prefab`(Prefab 化のファイル書き出しを UI から `ZenEditor.Prefab` へ切り出す)
+  - [ ] 3-d `assets.save` / `world.open` / `world.new` / `scripts.build`(ビルドの処理を UI の無いアセンブリへ)
 - [ ] 段 4 `--txn`
 - [ ] 段 5 別名化と SKILL.md
 
