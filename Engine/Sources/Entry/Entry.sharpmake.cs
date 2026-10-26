@@ -34,8 +34,6 @@ namespace Zen
             conf.AddPrivateDependency<NavigationIntegrationProject>(target); // World ごとのナビメッシュ(Docs/Design/Navigation.md)
             conf.AddPrivateDependency<WorldPartitionProject>(target); // セルのストリーミング(Docs/Design/WorldPartition.md)
             conf.AddPrivateDependency<ImGuiProject>(target); // デバッグ表示(wp.Debug.Map)
-            // カメラのゲームプレイ側(SpringArm)。合成ルートが WorldSpringArmAttachment を per-world に登録する。
-            conf.AddPrivateDependency<CameraProject>(target);
             // 合成ルートが dev content として mesh 資産をロードする(ReadMeshAssetFile / RenderMeshData)。
             conf.AddPrivateDependency<MeshCookProject>(target);
             // SceneSync の AttachComponent payload(ZTFS v2)を ParseFieldTagged で読む。

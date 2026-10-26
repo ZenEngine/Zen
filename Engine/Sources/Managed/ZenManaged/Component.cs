@@ -66,6 +66,16 @@ public readonly struct Entity : IEquatable<Entity>
     /// <summary>親を付け替える(default(Entity) でルートへ)。</summary>
     public unsafe bool SetParent(Entity parent) => Native.Api.SetParent(Id, parent.Id) != 0;
 
+    /// <summary>親の Entity(ルート・消滅は無効 = default)。</summary>
+    public unsafe Entity Parent
+    {
+        get
+        {
+            ulong parent = 0;
+            return Native.Api.EntityGetParent != null && Native.Api.EntityGetParent(Id, &parent) != 0 ? new Entity(parent) : default;
+        }
+    }
+
     /// <summary>
     /// 永続の可視フラグ(保存・cook に乗る値。Cutscene の VisibilityTrack もこれを書く)。非表示でも
     /// 物理・Tick は動く(描画だけ止まる)。階層合成(親が隠れていれば子も)は <see cref="IsVisibleInHierarchy"/>。

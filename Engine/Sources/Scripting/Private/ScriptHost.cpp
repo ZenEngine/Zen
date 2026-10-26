@@ -79,7 +79,8 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 44 }; // v44: 重なりのイベント(physicsTakeOverlapEvents / physicsCollectOverlaps)
+		constexpr int32_t kScriptInteropVersion{ 45 }; // v45: 親 Entity(entityGetParent)と球スイープ(physicsCastSphere。SpringArm の probe)
+		// v44: 重なりのイベント(physicsTakeOverlapEvents / physicsCollectOverlaps)
 		// v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
 		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
@@ -351,6 +352,10 @@ namespace zen
 			//    physicsCollectOverlaps: 今の持続の集合を Initial の Begin として書く(ホットリロードの配り直し)。outTotal = 全件数。 ---
 			int32_t (*physicsTakeOverlapEvents)(ScriptOverlapEvent* out, int32_t capacity);
 			int32_t (*physicsCollectOverlaps)(ScriptOverlapEvent* out, int32_t capacity, int32_t* outTotal);
+			//--- v45: 親 Entity(無ければ 0)と、シミュレーションのボディへの球スイープ(レイと同じチャネルフィルタ。SpringArm の遮蔽 probe)。 ---
+			int32_t (*entityGetParent)(uint64_t entityId, uint64_t* outParentId);
+			int32_t (*physicsCastSphere)(const float* originXyz, float radius, const float* directionXyz, float maxDistance,
+				int32_t traceChannel, uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
 		};
 
 		struct ScriptManagedApi final
@@ -2037,6 +2042,43 @@ namespace zen
 			return 1;
 		}
 
+		int32_t NativePhysicsCastSphere(const float* originXyz, const float radius, const float* directionXyz, const float maxDistance,
+			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
+			{
+				return -1;
+			}
+			PhysicsRayHit hit{};
+			if (!physics->Physics().CastSphere(Vector3f{ originXyz[0], originXyz[1], originXyz[2] }, radius,
+				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance,
+				MakeChannelFilter(traceChannel, objectTypeMask), hit))
+			{
+				return 0;
+			}
+			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
+			if (outEntity != nullptr) { *outEntity = static_cast<uint64_t>(physics->FindEntityByBody(hit.body)); }
+			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
+			return 1;
+		}
+
+		int32_t NativeEntityGetParent(const uint64_t entityId, uint64_t* outParentId)
+		{
+			ScriptHost::Impl* impl{ GetImplOnGameThread() };
+			if (impl == nullptr || outParentId == nullptr)
+			{
+				return 0;
+			}
+			const Entity* const entity{ impl->activeWorld->GetEntity(EntityHandle{ entityId }) };
+			if (entity == nullptr)
+			{
+				return 0;
+			}
+			*outParentId = static_cast<uint64_t>(entity->GetParent()); // ルートは 0(無効ハンドル)
+			return 1;
+		}
+
 		[[nodiscard]] WorldQueryAttachment* GetQueryAttachment()
 		{
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
@@ -2886,6 +2928,8 @@ namespace zen
 				context.tick = clock != nullptr ? clock->Tick() : 0u;
 		_impl->nativeApi.physicsTakeOverlapEvents = &NativePhysicsTakeOverlapEvents;
 		_impl->nativeApi.physicsCollectOverlaps = &NativePhysicsCollectOverlaps;
+		_impl->nativeApi.entityGetParent = &NativeEntityGetParent;
+		_impl->nativeApi.physicsCastSphere = &NativePhysicsCastSphere;
 				g_scriptInputState.Snapshot(context);
 				if (impl->actionSnapshotFn != nullptr)
 				{

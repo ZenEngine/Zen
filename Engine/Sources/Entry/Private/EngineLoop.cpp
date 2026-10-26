@@ -69,7 +69,6 @@
 #include <ZnRenderIntegration/WorldPartitionRenderSink.h>
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
 #include "WorldPartitionDebugMap.h"
-#include <ZnCamera/WorldSpringArmAttachment.h> // per-world: SpringArm(ブーム + probe + ラグ)の駆動
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
@@ -1104,9 +1103,6 @@ namespace zen
 		// World Partition(Docs/Design/WorldPartition.md §14): 分割したレベルのセルを source(既定 = メインの描画カメラ)の近くだけ
 		// World へ出す。FrameBegin で回る。render の後に登録 = 破棄は render より先(静的ジオメトリの受け手が生きている間に外す)。
 		world.Subsystems().Register<WorldPartitionSubsystem>(&_tickScheduler);
-		// スプリングアーム(Docs/Design/SpringArm.md): Update 位相 priority 200 = 物理の書き戻しの後・カメラ Director の前。
-		// 衝突 probe は同じ World の WorldPhysicsAttachment を引く(登録順は physics の後)。
-		world.Subsystems().Register<WorldSpringArmAttachment>(&_tickScheduler);
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
 		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
 		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());

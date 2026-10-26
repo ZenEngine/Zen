@@ -34,7 +34,7 @@ namespace zen
 	* <see cref="World::ComponentsOf"/> が返す軽量 Range(配列を作らない・ロックを取らない)。一時オブジェクトとして
 	* tick / 関数の中で使い切ること(フレームを跨ぐ参照は ComponentHandle / EntityHandle)。
 	*
-	*   for (SpringArmComponent* arm : world.ComponentsOf<SpringArmComponent>()) { ... }
+	*   for (PlayerStartComponent* start : world.ComponentsOf<PlayerStartComponent>()) { ... }
 	*   CameraComponent* first{ world.ComponentsOf<CameraComponent>().First() };
 	*
 	* 契約(Docs/Design/WorldTypeIndex.md §4.5):

@@ -122,6 +122,32 @@ public static class Physics
         return true;
     }
 
+    /// <summary>
+    /// シミュレーションのボディへの球スイープ(半径 radius の球を origin から direction へ maxDistance 進める。closest-hit)。
+    /// Fraction = 球の**中心**が止まる位置の割合(表面から radius ぶん手前)。フィルタはレイと同じ(traceChannel に Block で応答する
+    /// ボディだけ)。細い隙間や縁で抜けないカメラの遮蔽 probe(SpringArm)向け。物理が World に無い/ミスは false。
+    /// </summary>
+    public static unsafe bool CastSphere(in Vector3 origin, float radius, in Vector3 direction, float maxDistance, out PhysicsHit hit,
+        int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
+    {
+        hit = default;
+        if (Native.Api.PhysicsCastSphere == null)
+        {
+            return false;
+        }
+        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        float* result = stackalloc float[7];
+        ulong entity = 0;
+        int channel = 0;
+        if (Native.Api.PhysicsCastSphere(o, radius, d, maxDistance, traceChannel, objectTypeMask, result, &entity, &channel) != 1)
+        {
+            return false;
+        }
+        hit = Make(result, maxDistance, entity, channel);
+        return true;
+    }
+
     /// <summary>ボディ無しクエリ層への closest-hit レイ(形状は面として扱う = 凸の内側から始まるレイは捕まらない)。</summary>
     public static unsafe bool QueryCastRay(in Vector3 origin, in Vector3 direction, float maxDistance, out PhysicsHit hit,
         QueryLayers layers = QueryLayers.All, int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)

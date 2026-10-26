@@ -726,6 +726,9 @@ C1 profile や高度な rig editor は独立に追加できるが、未対応機
 
 ### 12-1. エンジン機能としての配置
 
+> 2026-10-26: 最初の住人だった SpringArm は C# の同梱スクリプト(`ZenManaged.SpringArm`。SpringArm.md)へ移し、`Engine/Sources/Camera`
+> モジュールは削除した。本節の `ZnCamera` の配置案は、評価器(Rig / Session / Director の拡張)を native で持つことになったときのもの。
+
 **`ZnCamera` を独立した native runtime module として設ける。** Engine の一機能として標準提供し、
 ゲーム固有の判断と authoring UI は上位に置く。「エンジンに入れる」を既存 `ZnEngine` 一 DLL へ
 全実装を集めることとは解釈しない。

@@ -100,7 +100,6 @@ Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)�
 | `WorldPhysicsAttachment`(調査時。2026-10-25 に基底へ移行 = §5 の 4) | ○(`BindEntity`) | **×**(Added を観測しない。テスト: 結線数 1 → 1) | ○ | **×**(結線時に 1 回読むだけ。質量・摩擦・反発・`Interpolate`・形状すべて。テスト: `SetInterpolate(false)` 後も補間されたまま) | ○(`PollBindings`) | 結線は常に、Step は Play 中 |
 | `WorldAnimationAttachment`(調査時。2026-10-25 に基底へ移行 = §4.5) | ○(`BindEntity`) | ×(Added を観測しない) | ○ | 結線時に写す値は無い(全部 Gather が毎回読む) | − | 常に評価 |
 | `WorldQueryAttachment` | △(クエリ直前に型索引走査) | △ | ○ | △(走査で追従) | − | 常に |
-| `WorldSpringArmAttachment` | △(毎フレーム型索引走査) | △ | ○ | ○(毎フレーム読む) | − | 常に |
 | `ScriptComponentSink` | ○ | ○ | ○ | ○(`OnScriptValuesChanged`) | − | Play 中 |
 
 事実:
@@ -207,7 +206,8 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
   **コマンド(`Play` / `PlayLayer` / IK の `Set*`)は対象が未結線ならその場で `ProcessBindRequests` を通す**(同じフレームの spawn → Play を通す。
   Bind が安いアニメだからできる形。物理は Bind が重いので同期点を API から呼ばない = 同フレームの spawn → `TryGetState` は偽)。
   Ready 前・結線を取り逃した Entity への Play は従来どおり無効(`PlayWorldSetupTest.CloningBeforeSubsystemsMissesRegistration`)。
-- `WorldSpringArmAttachment` / `WorldQueryAttachment`: 走査型で代替。費用が問題になった時点で基底へ(API 不変)。本書では対象外。
+- `WorldSpringArmAttachment`: 2026-10-26 に廃止(SpringArm は C# の同梱スクリプト `ZenManaged.SpringArm` へ。SpringArm.md)。
+  `WorldQueryAttachment`: 走査型のまま(問い合わせごとの候補の作り直し。費用が問題になった時点で基底へ。API 不変)。
 - `RenderSceneBinder`: 契約は満たしている。変更一覧を sink へ(R3)、Kind を受ける(R2)。
 - `ScriptComponentSink`: C# 側で完結。対象外。
 

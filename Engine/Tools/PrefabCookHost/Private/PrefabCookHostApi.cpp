@@ -23,7 +23,6 @@
 #include <ZnJson/JsonSerializer.h>
 #include <ZnWorldPartitionCook/LevelPartitioner.h>
 // Engine 以外のモジュールにあるコンポーネント(型登録を読み込ませるために各モジュールの型を 1 つずつ参照する)
-#include <ZnCamera/SpringArmComponent.h>
 #include <ZnNavigationIntegration/NavigationComponents.h>
 #include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
 
@@ -61,7 +60,6 @@ namespace
 	{
 		(void)&zen::EntityComponent::StaticTypeInfo();       // Engine
 		(void)&zen::ExposureEffect::StaticTypeInfo();        // RenderIntegration(ポストプロセスの効果)
-		(void)&zen::SpringArmComponent::StaticTypeInfo();    // Camera
 		(void)&zen::NavMeshBoundsComponent::StaticTypeInfo(); // NavigationIntegration
 	}
 

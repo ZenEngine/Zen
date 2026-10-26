@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 44; // v44: 重なりのイベント(PhysicsTakeOverlapEvents / PhysicsCollectOverlaps。Docs/Design/OverlapEvents.md)。
+    public const int Version = 45; // v45: 親 Entity(EntityGetParent)と球スイープ(PhysicsCastSphere。SpringArm の遮蔽 probe)。
+    // v44: 重なりのイベント(PhysicsTakeOverlapEvents / PhysicsCollectOverlaps。Docs/Design/OverlapEvents.md)。
     // v43: 剛体の物理の姿勢(RigidBodyGetPose = 最新の固定ステップの結果)。
     // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
     // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
@@ -211,6 +212,9 @@ internal unsafe struct NativeApiTable
     // v44: 重なりのイベント(Docs/Design/OverlapEvents.md §4)。固定ステップの C# の最初に引き取る。
     public delegate* unmanaged<OverlapEventNative*, int, int> PhysicsTakeOverlapEvents;        // (out, capacity) → 件数 / -1 = 物理が無い
     public delegate* unmanaged<OverlapEventNative*, int, int*, int> PhysicsCollectOverlaps;    // (out, capacity, outTotal) → 書いた件数
+    // v45: 親 Entity(ルートは 0)と、シミュレーションのボディへの球スイープ(レイと同じフィルタ。SpringArm の遮蔽 probe)。
+    public delegate* unmanaged<ulong, ulong*, int> EntityGetParent;                                                        // (entity, outParent) → 1 = entity 有効
+    public delegate* unmanaged<float*, float, float*, float, int, uint, float*, ulong*, int*, int> PhysicsCastSphere;     // (origin, radius, dir, maxDist, traceChannel, objectMask, outHit, outEntity, outChannel)
 }
 
 /// <summary>重なりのイベント 1 件(C++ ScriptOverlapEvent とレイアウト完全一致。v44)。</summary>

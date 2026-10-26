@@ -33,7 +33,6 @@ namespace Zen
             // Engine 以外でコンポーネントを持つモジュール(型登録が cook に要る。PrefabCookHostApi.cpp の
             // EnsureComponentTypesRegistered と対。無いと ExposureEffect などを含むレベルの cook が「未知の型」で失敗する)
             conf.AddPrivateDependency<RenderIntegrationProject>(target);
-            conf.AddPrivateDependency<CameraProject>(target);
             conf.AddPrivateDependency<NavigationIntegrationProject>(target);
             conf.AddPrivateDependency<WorldPartitionCookProject>(target); // レベルのセル分割(ZenPartitionLevel)
             conf.AddPrivateDependency<WorldPartitionProject>(target);
