@@ -80,11 +80,11 @@ Operations(`Operations.md`)に次の operation を足す。名前は `group.name
 1. Play 中なら Stop(通常の後始末。PlayPause.md §3.1 の Stop 経路)。`sessionId` を +1。
 2. レベル・Experience(指定が無ければ GameFramework.md §2 の解決)・seed を起動構成に書く。seed は `WorldGameSettings.seed`(新)。
 3. **Pause を予約してから** Play を要求する(PlayPause.md §5 の予約 Pause)。門が開いた瞬間に実効 Pause へ切り替わり、
-   `OnSimulate` / `Ready` / Update は**まだ走らない**(同 §5 の手順)。ここが `T = 0` の状態。
+   `OnBegin` / `Ready` / Update は**まだ走らない**(同 §5 の手順)。ここが `T = 0` の状態。
 4. 応答を返す。`hash` は T = 0 のスナップショットから。起動失敗(GameFramework.md §4 の `Failed`)は operation の失敗として理由を返す。
 
-`T = 0` から最初の `game.step 1` で PlayPause.md §5 の「最初の進めるフレーム」の順序(保留リロード → 入力 → OnSimulate → Ready → 継続 → 固定ステップ → Update)で tick 1 が進む。
-**`OnSimulate` の先頭は tick 1 の中**にある。tick 0 は「準備完了・未開始」の状態と定義する。
+`T = 0` から最初の `game.step 1` で PlayPause.md §5 の「最初の進めるフレーム」の順序(保留リロード → 入力 → OnBegin → Ready → 継続 → 固定ステップ → Update)で tick 1 が進む。
+**`OnBegin` の先頭は tick 1 の中**にある。tick 0 は「準備完了・未開始」の状態と定義する。
 
 ### 2.3 完了の判定
 

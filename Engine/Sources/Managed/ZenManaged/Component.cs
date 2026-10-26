@@ -319,23 +319,25 @@ public abstract class Component
     public virtual void OnRemovedFromWorld() { }
 
     /// <summary>
-    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口)。play 開始
-    /// (または play 中の取り付け)で 1 回起動され、時間軸のロジックをコードの上下として書ける:
+    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口。Verse の OnBegin / Unity のコルーチンの Start に相当)。
+    /// play 開始(または play 中の取り付け)で <see cref="OnEnable"/> の後に 1 回起動され、時間軸のロジックをコードの上下として書ける:
     /// <code>
-    /// public override async ZnTask OnSimulate(ComponentLifetime life)
+    /// public override async ZnTask OnBegin(CancellationToken cancellationToken)
     /// {
-    ///     while (life.IsActive)
+    ///     while (!cancellationToken.IsCancellationRequested)
     ///     {
-    ///         await ZnTask.Delay(1.0f);
+    ///         await ZnTask.Delay(1.0f, cancellationToken);
     ///         Fire();
     ///     }
     /// }
     /// </code>
-    /// play 停止/取り外し/エンティティ破棄で待機中の継続はキャンセルされ**再開されない**
-    /// (「破棄後 await」のフットガンを構造的に封じる)。確実な後始末は <see cref="OnDisable"/> で行う。
+    /// 引数はこのコンポーネントの ZnTask スコープ(Docs/Design/ZnTask.md §2 の ComponentScope)の Token。play 停止/取り外し/
+    /// エンティティ破棄でスコープが Cancel され、待機中の await には OperationCanceledException が入って本体は終わる
+    /// (「破棄後 await」のフットガンを構造的に封じる)。本体の ZnTask は起動時のスコープに属するので、トークンを渡し忘れても止まる。
+    /// 戻り値は呼び出し側が待たない(寿命はスコープが持つ)。確実な後始末は <see cref="OnDisable"/> で行う(ここの末尾が実行される保証は無い)。
     /// override しない型は起動コストもディスパッチコストもゼロ。毎フレーム処理は従来どおり [Update]。
     /// </summary>
-    public virtual ZnTask OnSimulate(ComponentLifetime lifetime) => ZnTask.Completed;
+    public virtual ZnTask OnBegin(CancellationToken cancellationToken) => ZnTask.Completed;
 
     /// <summary>
     /// 重なりの始まり(Docs/Design/OverlapEvents.md)。受け手(<see cref="ColliderComponent.NotifyOverlaps"/> の Collider)の Entity のコンポーネントと、
@@ -351,26 +353,4 @@ public abstract class Component
     protected static void Log(string message) => Native.LogInfo(message);
     protected static void LogWarning(string message) => Native.LogWarning(message);
     protected static void LogError(string message) => Native.LogError(message);
-}
-
-/// <summary>
-/// <see cref="Component.OnSimulate"/> に渡される play スコープの寿命トークン。
-/// ループ条件(<c>while (life.IsActive)</c>)で「この play セッションがまだ生きていて、
-/// 自分がまだ world に付いているか」を読む。キャンセルの実体は ZnTask スケジューラ
-/// (play 停止=全キャンセル / detach=owner キャンセル)で、これは観測用の窓。
-/// </summary>
-public readonly struct ComponentLifetime
-{
-    private readonly Component? _component;
-    private readonly int _session;
-
-    internal ComponentLifetime(Component component, int session)
-    {
-        _component = component;
-        _session = session;
-    }
-
-    /// <summary>この play セッションが実行中で、コンポーネントがまだ world に付いているか。</summary>
-    public bool IsActive =>
-        _component != null && !_component.Detached && ScriptHost.IsPlaySessionActive(_session);
 }

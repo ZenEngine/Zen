@@ -26,7 +26,7 @@ app プログラマは、ロジックの性質で道具を選ぶ。**唯一の�
 | 性質 | 道具 | 層 |
 |---|---|---|
 | 連続(1 個の挙動・毎フレーム) | `[Update]` メソッド(Scheduler 登録・薄いアダプタ) | edge |
-| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(将来 `OnSimulate` に第一級化) | edge(フロー) |
+| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(入口は `OnBegin`) | edge(フロー) |
 | 複雑なゲームルール(戦闘/AI/インベントリ) | **Pure C# ドメイン(POCO・同期)** | **core** |
 
 - 逐次ロジックを `OnUpdate`+状態フラグに寸断しない → **async へ**(Unity の一番の痛みの回避)。
@@ -127,7 +127,7 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 2. ✅ **`ZnTask`(first-party ライブラリ)** — 実装済(`ZnTask.cs`。プール式 zero-alloc・version トークン・
    `NextFrame/NextFixedStep/NextPreRender/Delay/WaitUntil/WhenAll/WhenAny`・`script.tasks` 診断・セルフテスト)。
 3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1〜4)** — 実装済。`[Component]` + `Component` 基底 +
-   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnSimulate` + `[RequireComponent<T>]`。
+   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnBegin` + `[RequireComponent<T>]`。
 4. **POCO ドメイン + 合成をロジックの既定に**(ドキュメント/サンプルで誘導)= engine 作業ゼロ、ただの plain C#。
 5. ❌ **System(DOD)経路は作らない(YAGNI)**。必要になれば engine 側 C++/GPU(§1 参照)。gameplay-C# には足さない。
 
@@ -137,7 +137,7 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 
 **方針改訂**: 従来は「基盤は ①② で完成・新規道具なし」としていたが、オーサリング面を Verse 型の
 「時間軸をコードの上下として書く」体験へ寄せるため、コンポーネントモデルを宣言的に再設計する。
-仮想 `OnUpdate` 中心 → **async ループ(`OnSimulate`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
+仮想 `OnUpdate` 中心 → **async ループ(`OnBegin`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
 
 ### フェーズ 1(実装済): `[Component]` + `[Update]` Scheduler 登録
 
@@ -185,11 +185,14 @@ public sealed partial class Door : Component
    ワールド全体・ビューへの問い合わせだけを静的サービスにする(`Physics.CastRay` / `Navigation.FindPath`)。
    `Entity` を引数に取る静的サービスは作らない。操作が効かない(相手が外れた・結線されていない)ときは例外にし、
    黙って何もしない経路を作らない(失敗が普通にある問い合わせだけを `Try*` / `bool` で返す)。
-3. ✅ **`OnSimulate(ComponentLifetime)`**(2026-08-03)— play スコープの async ライフサイクル(Verse の
-   loop 相当)。play 開始/play 中 attach で起動、`while (life.IsActive)` でループ、play 停止=CancelAll・
-   detach=CancelOwner で待機中の継続はキャンセル(再開されない=破棄後 await を構造的に封じる)。
-   override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasSimulate
-   が単一の差し替え点)。確実な後始末は OnDisable(置換ではなく併存に方針変更)。
+3. ✅ **`OnBegin(CancellationToken)`**(2026-08-03。2026-10-26 に `OnSimulate(ComponentLifetime)` から改名し、引数を
+   .NET 標準のトークンへ)— play スコープの async ライフサイクル(Verse の `OnBegin<suspends>` / Unity のコルーチンの `Start` に相当)。
+   play 開始/play 中 attach で OnEnable の後に起動。引数はその Component の ComponentScope(`ZnTask.md` §2)の `Token` で、
+   play 停止=CancelAll・detach=Cancel で取り消される(待機中の await に OperationCanceledException が入る=破棄後 await を
+   構造的に封じる)。本体の ZnTask は起動時のスコープに属するので、トークンを渡し忘れても止まる。ループは
+   `while (!cancellationToken.IsCancellationRequested)`(await の無い区間で自分を消した後も抜けられる)。独自のトークン型は作らない
+   (`ZnTask.md` §2.1)。override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasBegin
+   が単一の差し替え点)。同期の初期化は OnEnable、確実な後始末は OnDisable(async の末尾が実行される保証は無い。置換ではなく併存)。
 4. ✅ **`[RequireComponent<T>]`** — descriptor.RequiredComponents + attach 時の自動解決
    (OnAddedToWorld の前。C++ ZNCLASS(RequireComponent) と同じ意味論)。
 
@@ -200,6 +203,6 @@ public sealed partial class Door : Component
 > **engine は C++ で「tick 位相 + awaitable 契約 + プリミティブ」を出し、C# は「宣言的 `Component` アダプタ /
 > `ZnTask` フロー(edge)/ Pure C# ドメイン(core)」の 3 つを問題の形で使い分けて合成する。
 > `ZnTask` を await するかどうかが core⇄edge の境界。毎フレーム処理は `[Update]` の明示 opt-in、
-> 逐次ロジックは async(将来 `OnSimulate` で第一級化)。engine が唯一の所有モデルを強制しないことが、
+> 逐次ロジックは async(入口は `OnBegin`)。engine が唯一の所有モデルを強制しないことが、
 > Unity の Update/MonoBehaviour 両方の轍を踏まない道。大量シミュは gameplay-C# ではなく engine の
 > C++/GPU system(YAGNI まで作らない)。**

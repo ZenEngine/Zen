@@ -16,7 +16,7 @@ public enum PossessResult
 /// <summary>GameSession の起動の状態(Docs/Design/GameFramework.md §4)。</summary>
 public enum GameSessionState
 {
-    /// <summary>構成を読み込んでいる。通常のスクリプトの OnSimulate / Update と、物理・アニメーションの時間はまだ進まない。</summary>
+    /// <summary>構成を読み込んでいる。通常のスクリプトの OnBegin / Update と、物理・アニメーションの時間はまだ進まない。</summary>
     Starting,
     /// <summary>準備完了(構成なしの場合もここ)。ゲーム用シミュレーションの門が開き、通常のスクリプトが動く。</summary>
     Ready,
@@ -35,7 +35,7 @@ public enum GameSessionState
 ///
 /// <para>起動(§4): 構成(Experience)を決めて読み込み、GameRules を作り、参加者を用意して開始(初回スポーン)を済ませてから
 /// <see cref="GameSessionState.Ready"/> にする。それまで World のゲーム用シミュレーションの門(native の WorldGameplayGate)を
-/// 閉じ、ScriptHost は通常のスクリプトの OnSimulate / Update を始めない。構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
+/// 閉じ、ScriptHost は通常のスクリプトの OnBegin / Update を始めない。構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
 ///
 /// <para>停止の順序(ScriptHost が駆動): ① <see cref="IsActive"/>=false → ② 全スクリプトの OnDisable → ③ 全 ZnTask キャンセル →
 /// ④ World スコープ(GameRules.OnEnd・操作権)→ セッションのスコープを逆順に解放 → Current=null。Body の Entity は World の持ち物なので破棄しない。</para>
@@ -83,7 +83,7 @@ public sealed class GameSession
         }
     }
 
-    /// <summary>このセッションを作った Play の世代番号(ComponentLifetime と同じ番号空間)。</summary>
+    /// <summary>このセッションを作った Play の世代番号(ScriptHost が Play の開始ごとに進める番号)。</summary>
     public int PlaySession { get; }
 
     /// <summary>停止が始まっていないか。await の後はこれ(または <see cref="Participant.IsActive"/>)を確かめてから触る。</summary>
@@ -383,7 +383,7 @@ public sealed class GameSession
         }
         State = GameSessionState.Ready;
         SetGameplayOpen(true);         // 物理・アニメーションの時間を進め始める(Pause 予約があればここで止まる)
-        ScriptHost.OnGameplayReady(); // 保留していた OnSimulate を始める(止まったら始めずに保留)
+        ScriptHost.OnGameplayReady(); // 保留していた OnBegin を始める(止まったら始めずに保留)
         if (ScriptHost.Halted)
         {
             _readyPending = true; // Ready の購読者(ユーザーコード)も次の進めるフレームまで保留(PlayPause.md §5)

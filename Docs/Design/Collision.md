@@ -434,6 +434,6 @@ S1〜S2 はランタイム側で閉じ、挙動が変わらない。S3 で初め
   作る。`hasRenderData` を view に載せ、ブリッジ層で早期 return。Hard 依存(マテリアル)も strip しないと
   `ReadyWithHardDeps` に届かない。
 - **エディタ world でボディを作らない(D7)と、`SetCharacterMoveVelocity` 等の API は編集中に false を返す**。
-  スクリプトの `OnSimulate` 外で物理 API を叩く既存コードがあれば、Simulate 開始まで no-op になる。
+  スクリプトの `OnBegin` 外で物理 API を叩く既存コードがあれば、Simulate 開始まで no-op になる。
 - **`InplaceVector` 容量変更は ABI**: `Entity` を値で持つ場所と C# 側の `sizeof` 依存が無いことを確認してから
   変える(現状は無い想定。HeaderTool 出力は影響なし)。

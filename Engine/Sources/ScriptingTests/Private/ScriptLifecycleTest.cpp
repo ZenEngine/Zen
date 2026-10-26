@@ -110,11 +110,11 @@ namespace zen::test
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 2.0f);
 	}
 
-	TEST_F(ScriptLifecycleTest, OnSimulateRunsCancelsAndRestartsWithPlayMode)
+	TEST_F(ScriptLifecycleTest, OnBeginRunsCancelsAndRestartsWithPlayMode)
 	{
 		const EntityHandle id{ CreateTransformEntity("simulate-probe") };
 		_sink->OnScriptAttached(id, StringView{ u8"ZenManaged.SelfTest.SimulateProbeScript" }, {});
-		// attach(play 中)で OnSimulate が同期区間(最初の await まで)を走らせる。
+		// attach(play 中)で OnBegin が同期区間(最初の await まで)を走らせる。
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 1.0f); // 起動 1 回
 		EXPECT_FLOAT_EQ(Position(id).GetY(), 0.0f); // まだループ 0 周
 
@@ -130,7 +130,7 @@ namespace zen::test
 		TickUpdate(1.0f / 60.0f);
 		EXPECT_FLOAT_EQ(Position(id).GetY(), 2.0f);
 
-		// play 再開: 新しい OnSimulate が起動し(2 回目)、ループが再び進む。
+		// play 再開: 新しい OnBegin が起動し(2 回目)、ループが再び進む。
 		_host->SetPlayMode(true);
 		EXPECT_FLOAT_EQ(Position(id).GetX(), 2.0f);
 		TickUpdate(1.0f / 60.0f);

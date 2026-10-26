@@ -21,7 +21,7 @@ public sealed class GameSessionProbeScript : Component
         public int Deaths;
     }
 
-    public override async ZnTask OnSimulate(ComponentLifetime lifetime)
+    public override async ZnTask OnBegin(CancellationToken cancellationToken)
     {
         if (World.Find("phase:1").IsValid)
         {

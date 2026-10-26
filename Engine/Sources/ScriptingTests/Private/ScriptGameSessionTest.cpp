@@ -246,7 +246,7 @@ namespace zen::test
 		harness.SetPhase(1);
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		const EntityHandle probe{ world.CreateEntity("probe") };
-		sink->OnScriptAttached(probe, StringView{ kProbeType }, {}); // play 中の attach = OnSimulate 起動
+		sink->OnScriptAttached(probe, StringView{ kProbeType }, {}); // play 中の attach = OnBegin 起動
 
 		// ---- 徒歩: Walker の入力とカメラ ----
 		ASSERT_TRUE(harness.TickUntil("step:walker"));
