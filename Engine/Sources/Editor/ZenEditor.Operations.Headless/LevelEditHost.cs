@@ -72,16 +72,18 @@ namespace ZenEditor.Operations.Headless
     /// <summary>
     /// ファイルからレベルを読み、実体モデルへ組み直して一時的な文書を作る(両ホストの「開いていないレベル」の共通の組み方)。
     /// 拡張(Prefab の配置など)は載せない = 派生個体は現れず、拡張のブロブは触らずにそのまま保存し直す。
+    /// Prefab 資産も同じ <see cref="EntityAsset"/> のツリーなので同じ道で開く(= `level entity create / set / component add` で
+    /// Prefab のテンプレートを組める。エディタ無しで Body の Prefab を作る口)。
     /// </summary>
     public static class LevelEditFiles
     {
         private static readonly AssetOpenOptions Options = new()
         {
-            Kind = "Level",
-            NotFoundHint = "Use `zen assets find <name> --type Level` to look up the level path.",
+            Kind = "Level or Prefab",
+            NotFoundHint = "Use `zen assets find <name> --type Level` (or --type Prefab) to look up the path.",
         };
 
-        public sealed record OpenedLevel(LevelAsset Level, string VirtualPath, string RealPath, AssetFileHeader Header, EntityDocument Document)
+        public sealed record OpenedLevel(EntityAsset Level, string VirtualPath, string RealPath, AssetFileHeader Header, EntityDocument Document)
         {
             /// <summary>拡張のデータ(ブロブ)を持っている = この文書には載っていない個体がある(<see cref="LevelEdit.HasUnloadedExtensions"/>)。</summary>
             public bool HasExtensionData => Level.Extensions.Count > 0;
@@ -95,9 +97,9 @@ namespace ZenEditor.Operations.Headless
                     { Hint = "Start the editor once (or run Zen-Entry --run=SchemaDump) so Saved/Schema is generated, then retry." };
             }
             (string path, string real, AssetFileHeader header) = Resolve(mount, levelPath);
-            if (serializer.Read(real) is not LevelAsset level)
+            if (serializer.Read(real) is not EntityAsset level)
             {
-                throw AssetEditPaths.WrongType(levelPath, typeof(LevelAsset), Options);
+                throw AssetEditPaths.WrongType(levelPath, typeof(EntityAsset), Options);
             }
             LevelPersistence.Hydrate(level, factory);
             // 履歴は捨てる(この文書の Undo は誰も使わない)。編集入口と変更の形は開いている文書と同じ。
@@ -106,7 +108,7 @@ namespace ZenEditor.Operations.Headless
         }
 
         public static (string VirtualPath, string RealPath, AssetFileHeader Header) Resolve(IContentMount mount, string levelPath) =>
-            AssetEditPaths.Resolve(mount, levelPath, typeof(LevelAsset), Options);
+            AssetEditPaths.Resolve(mount, levelPath, typeof(EntityAsset), Options);
 
         /// <summary>保存の直前処理(拡張のブロブの退避など)を済ませて、同じ id・エディタメタデータで直列化する。</summary>
         public static byte[] Serialize(AssetSerializer serializer, OpenedLevel opened)

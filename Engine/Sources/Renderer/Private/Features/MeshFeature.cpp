@@ -59,7 +59,9 @@ namespace zen
 		const MeshHandle handle{ _instances.emplace(
 			MeshInstance{ &mesh, std::move(slotMaterials), transform, transform, true }) };
 		// Per-Instance Random の既定の種 = ハンドルから(binder が個体の識別子で上書きする)。
-		_instances.get(handle)->randomSeed = InstanceRandomSeedFrom(std::bit_cast<uint64_t>(handle));
+		MeshInstance& instance{ *_instances.get(handle) };
+		instance.randomSeed = InstanceRandomSeedFrom(std::bit_cast<uint64_t>(handle));
+		Reclassify(handle, instance); // 従来経路の packet が要るか(メッシュレット経路の view での走査対象か)
 		MarkMeshletDirty(handle); // メッシュレット GPU シーンへの差分通知(追加)
 		++_rayTracingSerial;      // TLAS に載りうる(この時点では頂点差し替えが無い)
 		return handle;
@@ -105,6 +107,7 @@ namespace zen
 			}
 			instance->mesh = &mesh;
 			instance->slotMaterials = std::move(slotMaterials);
+			Reclassify(handle, *instance); // meshlet の有無・結線で従来経路の要否が変わる
 			MarkMeshletDirty(handle); // 予約数/スロットテーブル/SRV が変わり得る
 			++_rayTracingSerial;      // BLAS・シェーディング表のエントリが変わりうる
 		}
@@ -192,6 +195,7 @@ namespace zen
 		{
 			--_selectedCount; // 選択中のまま消えるインスタンスのぶんカウントを戻す
 		}
+		RemoveFromLegacySet(*_instances.get(handle)); // 集合は生きているハンドルだけを持つ
 		_meshletDirty.released.push_back(handle); // scene 側の handle→slot マップが解決する
 		if (instance->vertexBufferOverrideSrv == 0)
 		{
@@ -232,6 +236,7 @@ namespace zen
 			{
 				instance->selected = selected;
 				_selectedCount += selected ? 1u : static_cast<uint32_t>(-1);
+				Reclassify(handle, *instance); // 選択中は SelectionMask の packet を CPU が出す
 			}
 		}
 	}
@@ -242,11 +247,73 @@ namespace zen
 		{
 			return;
 		}
-		for (MeshInstance& instance : _instances)
+		for (auto& kv : _instances.items())
 		{
-			instance.selected = false;
+			MeshInstance& instance{ kv.second.get() };
+			if (instance.selected)
+			{
+				instance.selected = false;
+				Reclassify(kv.first, instance);
+			}
 		}
 		_selectedCount = 0;
+	}
+
+	bool MeshFeature::NeedsLegacyPackets(const MeshInstance& instance)
+	{
+		if (!MeshletPathSupported(instance) || instance.selected)
+		{
+			return true;
+		}
+		// MeshletPathSupported が true = mesh あり・全サブメッシュの slot が結線済み(範囲は検査済み)。
+		for (const SubMesh& subMesh : instance.mesh->SubMeshes())
+		{
+			const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+			if (binding.translucent || binding.water || binding.masked)
+			{
+				return true; // Translucent / Water / ShadowReceiver / 距離マップ・Masked 影の packet を CPU が出す
+			}
+		}
+		return false;
+	}
+
+	void MeshFeature::Reclassify(const MeshHandle handle, MeshInstance& instance)
+	{
+		const bool needs{ NeedsLegacyPackets(instance) };
+		const bool inSet{ instance.legacyPos != MeshInstance::kNoLegacyPos };
+		if (needs == inSet)
+		{
+			return;
+		}
+		if (needs)
+		{
+			instance.legacyPos = static_cast<uint32_t>(_legacySet.size());
+			_legacySet.push_back(handle);
+			_legacySetSorted = false; // 末尾に足した = 番号順が崩れうる(収集の直前に並べ直す)
+			return;
+		}
+		RemoveFromLegacySet(instance);
+	}
+
+	void MeshFeature::RemoveFromLegacySet(MeshInstance& instance)
+	{
+		if (instance.legacyPos == MeshInstance::kNoLegacyPos)
+		{
+			return;
+		}
+		const uint32_t position{ instance.legacyPos };
+		const MeshHandle last{ _legacySet.back() };
+		_legacySet.pop_back();
+		if (position < _legacySet.size())
+		{
+			_legacySet[position] = last; // 末尾を詰める(O(1)。順は収集の直前に並べ直す)
+			if (MeshInstance* const moved{ _instances.get(last) })
+			{
+				moved->legacyPos = position;
+			}
+			_legacySetSorted = false;
+		}
+		instance.legacyPos = MeshInstance::kNoLegacyPos;
 	}
 
 	namespace
@@ -367,25 +434,58 @@ namespace zen
 		using MaskPushConstants = generated::targets::windows_dx12::MaskPushConstantsCB;
 		using WireframePushConstants = generated::targets::windows_dx12::WireframePushConstantsCB;
 
-		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る
-		// (O(n)・8B×N。チャンク境界=この配列の区間で、順序はページ走査順=逐次収集と同一)。
-		std::vector<const MeshInstance*> instancePtrs{};
+		// 走査の対象を決める(チャンク境界 = この配列の区間。順序 = slot の番号順 = 全件走査と同じ並び):
+		//  - view がメッシュレット経路を使う(GBuffer と影の両方をスキップ)なら、従来経路の packet が要るインスタンス(_legacySet)だけ。
+		//    静的な不透明インスタンスはここで触らない = 費用がインスタンス数に比例しない。
+		//  - それ以外(レガシー描画の view・ワイヤフレーム = 全インスタンスを線で描く)は全件。
+		// stableId(半透明・水のソートの同深度の順)は slot の番号なので、どちらの道でも同じ値になる。
+		struct CollectEntry final
+		{
+			const MeshInstance* instance;
+			uint32_t slotIndex;
+		};
+		std::vector<CollectEntry> entries{};
+		const bool subsetOnly{ view.MeshletGBufferSkip() && view.MeshletShadowSkip() && !wantWireframe };
 		{
 			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::CollectDrawSerial, "MeshFeature::CollectDrawPackets.Pointers");
-			instancePtrs.reserve(_instances.size());
-			for (const MeshInstance& instance : _instances)
+			if (subsetOnly)
 			{
-				instancePtrs.push_back(&instance);
+				if (!_legacySetSorted)
+				{
+					std::sort(_legacySet.begin(), _legacySet.end(), [](const MeshHandle a, const MeshHandle b)
+					{
+						return MeshHandle::toIndex(a) < MeshHandle::toIndex(b);
+					});
+					for (uint32_t position{ 0 }; position < _legacySet.size(); ++position)
+					{
+						_instances.get(_legacySet[position])->legacyPos = position; // 集合は生きているハンドルだけ(Release で外す)
+					}
+					_legacySetSorted = true;
+				}
+				entries.reserve(_legacySet.size());
+				for (const MeshHandle handle : _legacySet)
+				{
+					entries.push_back(CollectEntry{ _instances.get(handle), MeshHandle::toIndex(handle) });
+				}
+			}
+			else
+			{
+				entries.reserve(_instances.size());
+				for (const auto& kv : std::as_const(_instances).items())
+				{
+					entries.push_back(CollectEntry{ &kv.second.get(), MeshHandle::toIndex(kv.first) });
+				}
 			}
 		}
-		const size_t count{ instancePtrs.size() };
+		const size_t count{ entries.size() };
+		_lastCollectVisited = count;
 		if (count == 0)
 		{
 			return;
 		}
 
 		// 1チャンク分の収集本体。worker から呼ばれても安全な操作のみ:
-		//  - _instances/instancePtrs は収集中不変(変更はゲームスレッドの別位相)
+		//  - _instances/entries は収集中不変(変更はゲームスレッドの別位相)
 		//  - _device.GetSrvIndex(buffer)/GetGpuAddress は生成済み値の読み取り専用
 		//  - StringId の登録はレジストリ内部のバケット mutex で保護済み
 		const auto collectRange = [&](CollectChunk& sink, const size_t rangeBegin, const size_t rangeEnd)
@@ -393,7 +493,8 @@ namespace zen
 			ZEN_PROFILE_ZONE_NAMED("MeshFeature::CollectRange");
 			for (size_t index{ rangeBegin }; index < rangeEnd; ++index)
 			{
-				const MeshInstance& instance{ *instancePtrs[index] };
+				const MeshInstance& instance{ *entries[index].instance };
+				const uint32_t slotIndex{ entries[index].slotIndex }; // 安定 ID の元(走査の道に依らない)
 				const StaticMeshRenderResource& mesh{ *instance.mesh };
 				// スキンメッシュはスキン済み VB(SkinningFeature が毎フレーム SetSkinnedFrameState で
 				// 供給する cur SRV)から描く。レイアウトは base と同一(16B パック再量子化)なので
@@ -513,8 +614,7 @@ namespace zen
 							}
 							if (wantWater && binding.forwardPipeline.IsValid())
 							{
-								const uint32_t stableId{
-									static_cast<uint32_t>((index << 8) | (currentSubMesh & 0xFFu)) };
+								const uint32_t stableId{ (slotIndex << 8) | (currentSubMesh & 0xFFu) };
 								DrawPacket packet{ DrawPacket::CreateDrawIndexed(
 									StringId{ u8"MeshWater" }, binding.forwardPipeline,
 									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
@@ -545,10 +645,9 @@ namespace zen
 							}
 							if (wantTranslucent && binding.forwardPipeline.IsValid())
 							{
-								// 安定 ID = インスタンス順×サブメッシュ順(同深度バケットの順序を
+								// 安定 ID = インスタンスの slot 番号×サブメッシュ順(同深度バケットの順序を
 								// フレーム間で固定する。TranslucentSortKey.h)。
-								const uint32_t stableId{
-									static_cast<uint32_t>((index << 8) | (currentSubMesh & 0xFFu)) };
+								const uint32_t stableId{ (slotIndex << 8) | (currentSubMesh & 0xFFu) };
 								const rhi::PipelineHandle forwardPipeline{
 									(mirrored && binding.forwardMirroredPipeline.IsValid())
 										? binding.forwardMirroredPipeline : binding.forwardPipeline };

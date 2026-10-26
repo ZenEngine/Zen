@@ -91,6 +91,26 @@ Release される」を保証するので、常に「見えている前提」で
   Clear する(旧実装は 1 個外れるとクリアしていた)。
 - Skinned の選択フラグも `MeshFeature::SetSelected` に載せた(旧実装は StaticMesh のみ)。
 
+### 2-4. 収集の走査の対象(従来経路の packet が要る集合)
+
+`MeshFeature::CollectDrawPackets` は view ごとに呼ばれるが、費用を**インスタンス数に比例させない**(2026-10-26。Venice c01 = 44k
+インスタンスで、毎ビューの全件走査が `CollectDrawParallel` 0.20 ms / `CollectDrawSerial` 0.03 ms 残っていた)。
+
+- **集合**: 従来経路(CPU の DrawPacket)が要るインスタンスだけを `MeshFeature::_legacySet` に持つ。分類の規則は
+  `MeshFeature::NeedsLegacyPackets`: メッシュレット経路で描けない(`MeshletPathSupported` が false)/ 選択中(SelectionMask の
+  packet は CPU)/ 半透明・水面・Masked のサブメッシュを持つ(Translucent・Water・ShadowReceiver・距離マップ・Masked 影の packet)。
+  velocity と picking はメッシュレット経路では CPU が出さない(MS 再ラスタ・payload 直引き)ので条件に入らない。
+- **維持**: 分類に効く API(`AcquireMesh` / `SetMesh` / `SetSelected` / `ClearSelection` / `ReleaseMesh`)が `Reclassify` で出し入れする
+  (O(1)。位置は `MeshInstance::legacyPos`)。集合は生きているハンドルだけ。`r.VisBuffer.Masked` は Masked にしか効かず Masked は常に
+  集合の中なので、CVar の切り替えで分類は変わらない。
+- **走査**: view が GBuffer と影の両方をメッシュレット経路に任せる(`MeshletGBufferSkip && MeshletShadowSkip`)かつワイヤフレームでなければ
+  集合だけ、それ以外(`r.VisBuffer 0` のレガシー描画・ワイヤフレーム = 全インスタンスを線で描く)は全件。順は slot の番号順で
+  どちらも同じ(集合は出し入れで乱れるので収集の直前に並べ直す)。半透明・水の安定 ID は slot の番号(走査の道に依らない)。
+- O3DE(Atom)は packet を結線時に作り置きして八分木の可視判定で view に足す。Zen はメッシュレット経路が GPU でカリングするので
+  可視判定の索引は持たず、「CPU の packet が要る物の集合」だけを持つ。
+- テスト: `RendererTests/MeshFeatureCollectSubsetTest.cpp`(走査の対象の数 `LastCollectVisitedCount` と packet 数・乱数の操作列の後の
+  集合 = 分類)。
+
 ## 3. テスト
 
 - `RenderIntegrationTests`(新設。Zen.Solution に登録): 登録簿の型解決(完全一致優先/基底チェーン/
