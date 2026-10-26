@@ -192,7 +192,11 @@ public class GameRules
 - カットシーンのカメラは CameraDirector の割り込み枠が優先するので、演出中に Possess してもカメラは奪われない。
 - 解放の経路(`Release` / 乗り換え / Body の消失 / 参加者の離脱 / World の終了 / Play 停止)は、すべて操作権ごとの
   子スコープを通る。
-- `WorldInputAttachment` はエンティティ単位の結線と、(プレイヤー, コンテキスト)ごとの参照数を持つ。
+- 入力は `WorldInputAttachment` が Entity ごとの要求を調停者(`InputArbiter`。Input.md)へ宣言し、Possess は要求の持ち主の割り当て
+  (`AssignPlayer` / `ReleasePlayer`)。(プレイヤー, コンテキスト)ごとの参照数は調停者が持つ。
+- **Body と無関係に参加者へ積む入力**(タイトルのメニュー用 Entity、Experience の参加者用コンテキスト)は `GameSession.AttachInput(participant, entity)` /
+  `DetachInput`(UE の PlayerController 側の InputComponent に相当)。操作権と同じスコープ経路(World スコープの子)で、離脱・World の終了・
+  Play 停止で降りる。同じ Entity を Possess と AttachInput の両方で持つことはできない(`BodyTaken`)。
 - Body の消失はポーリング(Update 冒頭で `IsEntityAlive`)で検出し、`BodyLost` の前に操作権を外す。
 
 ## 8. 取り消しスコープ(LifetimeScope)
@@ -242,7 +246,7 @@ Zen には今、Play 中にレベルを移る処理が無い(PIE の複製とス
 ## 12. 実装
 
 **v0(2026-09-23 実装済み)**: `ZenManaged/Gameplay/`(`GameSession` / `Participant` / `LifetimeScope` / `SpawnRequest`)、
-`WorldInputAttachment::BindEntity / UnbindEntity`、interop の入力結線・生存確認・子孫検索、PIE の game world の購読。
+`WorldInputAttachment::BindEntity / UnbindEntity`(2026-10-26 に `AssignPlayer / ReleasePlayer` = 調停者への割り当てへ)、interop の入力結線・生存確認・子孫検索、PIE の game world の購読。
 テスト = `ScriptingTests/ScriptGameSessionTest` / `ScriptHostTest.PlayWorld*`、`EngineTests/WorldInputAttachmentTest`。
 
 **v1 の段階**(`ScriptData.md` §8 の後):

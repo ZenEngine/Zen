@@ -21,6 +21,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
+#include <ZnInput/InputArbiter.h>
 #include <ZnInput/PlayerInputRegistry.h>
 
 #include <cstddef>
@@ -180,7 +181,7 @@ namespace zen::test
 					prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
 					(void)resources.AddProcedural<ResPrefab>(std::move(prefab));
 				}
-				world.Subsystems().Register<WorldInputAttachment>(&registry, &resources);
+				world.Subsystems().Register<WorldInputAttachment>(&arbiter, &resources);
 				world.Subsystems().Register<WorldCameraAttachment>();
 				world.Subsystems().Register<WorldGameSettings>();
 				world.Subsystems().Register<WorldGameplayGate>();
@@ -311,6 +312,7 @@ namespace zen::test
 			ScriptHost host;
 			ResourceManager resources{};
 			input::PlayerInputRegistry registry{};
+			input::InputArbiter arbiter{ registry };
 			std::unique_ptr<ScriptComponentSink> sink{};
 			EntityHandle probe{};
 			const char8_t* probeType{ kProbeType };

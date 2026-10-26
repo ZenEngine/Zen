@@ -38,7 +38,7 @@
 #include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(native api v28)
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // ゲーム用シミュレーションの門(native api v29)
 #include <ZnEngine/Gameplay/WorldGameClock.h>    // ゲーム時計(FrameContext v30: デバッグ Pause/Step)
-#include <ZnEngine/Input/WorldInputAttachment.h> // Possess の入力結線(native api v24)
+#include <ZnEngine/Input/WorldInputAttachment.h> // Possess の入力の割り当て(native api v24。調停者 = Input.md)
 #include <ZnEngine/Scripting/ScriptComponentSink.h>
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
@@ -1657,7 +1657,8 @@ namespace zen
 			return 1;
 		}
 
-		//--- ゲームフレームワーク(native api。v24)。入力の実体は active world の WorldInputAttachment ---
+		//--- ゲームフレームワーク(native api。v24)。入力は active world の WorldInputAttachment の要求へ持ち主を割り当てる
+		//    (inputBindEntity = AssignPlayer / inputUnbindEntity = ReleasePlayer。interop の名前は据え置き)---
 
 		int32_t NativeInputBindEntity(const uint64_t entityId, const int32_t playerIndex)
 		{
@@ -1665,7 +1666,7 @@ namespace zen
 			WorldInputAttachment* const input{
 				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldInputAttachment>() : nullptr };
 			return input != nullptr
-				? static_cast<int32_t>(input->BindEntity(EntityHandle{ entityId }, playerIndex))
+				? static_cast<int32_t>(input->AssignPlayer(EntityHandle{ entityId }, playerIndex))
 				: static_cast<int32_t>(InputBindResult::Failed);
 		}
 
@@ -1674,7 +1675,7 @@ namespace zen
 			ScriptHost::Impl* impl{ GetImplOnGameThread() };
 			WorldInputAttachment* const input{
 				impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldInputAttachment>() : nullptr };
-			return input != nullptr && input->UnbindEntity(EntityHandle{ entityId }) ? 1 : 0;
+			return input != nullptr && input->ReleasePlayer(EntityHandle{ entityId }) ? 1 : 0;
 		}
 
 		int32_t NativeIsEntityAlive(const uint64_t entityId)

@@ -99,6 +99,7 @@ Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)�
 | `RenderSceneBinder` | ○ | ○(`AddComponent` が MarkChanged → flush) | ○ | ○(MarkChanged → Extract。entity 全体を再導出) | ○(Unresolved → 資産イベント) | 常に同期 |
 | `WorldPhysicsAttachment`(調査時。2026-10-25 に基底へ移行 = §5 の 4) | ○(`BindEntity`) | **×**(Added を観測しない。テスト: 結線数 1 → 1) | ○ | **×**(結線時に 1 回読むだけ。質量・摩擦・反発・`Interpolate`・形状すべて。テスト: `SetInterpolate(false)` 後も補間されたまま) | ○(`PollBindings`) | 結線は常に、Step は Play 中 |
 | `WorldAnimationAttachment`(調査時。2026-10-25 に基底へ移行 = §4.5) | ○(`BindEntity`) | ×(Added を観測しない) | ○ | 結線時に写す値は無い(全部 Gather が毎回読む) | − | 常に評価 |
+| `WorldInputAttachment`(調査時。2026-10-26 に基底へ移行 = 調停者。Input.md) | △(Play 開始の走査) | × | ×(破棄後も Possess 側の Unbind 頼み) | × | − | 要求は常に・積むのは Play 中 |
 | `ScriptComponentSink` | ○ | ○ | ○ | ○(`OnScriptValuesChanged`) | − | Play 中 |
 
 事実:
@@ -209,6 +210,10 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
   `WorldNavigation`(障害物の追跡): 2026-10-26 に基底へ移行(毎フレームの `ComponentsOf<NavObstacleComponent>` 走査と表の作り直しをやめ、
   Bind / Unbind / 変更で基準の箱と作り直しの依頼を更新。Navigation.md)。
   `WorldQueryAttachment`: 2026-10-26 に廃止(編集中の問い合わせは `WorldPhysicsAttachment::CastRay / CastBox` へ。Collision.md §3-8)。
+  `WorldInputAttachment`(**2026-10-26 に基底へ移行**): `IsRelevant = PlayerInputComponent`。`Bind` は Entity の要求を調停者(`InputArbiter`)へ
+  宣言するだけ(文脈の資産をピン)、`OnBoundEntityChanged` は関係する部品の変更なら Rebind(割り当ては調停者が保つ)、`Unbind` で要求を消す。
+  Play 中だけ積む・Possess / AttachInput で持ち主を決める、という「結線とは別の軸」は基底に足さず、調停者の入力(供給元の活性 / 割り当て)にした。
+  `AssignPlayer`(Possess)は対象が未結線ならその場で `ProcessBindRequests` を通す(同じフレームの spawn → Possess)。
 - **子孫への波及(2026-10-26)**: 基底は変更の記録に subtree が立っていれば(Transform の変更・親替え)、その Entity の結線済みの子孫へ
   `Transform` の変更(entityWide)を併合して届ける(親が動けば子のワールド姿勢も変わる)。描画 binder が自前で行っていた波及と同じ契約を
   物理・アニメ・ナビにも与える。テスト: `WorldBindingSubsystemTest.ParentTransformChangeReachesBoundDescendants`。

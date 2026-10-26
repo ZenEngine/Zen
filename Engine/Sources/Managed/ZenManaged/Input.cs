@@ -149,7 +149,8 @@ public static class Input
 
     /// <summary>
     /// マッピングコンテキスト(InputMappingContext アセット。名前=アセットのコンテキスト名)を積む/降ろす。
-    /// メニュー中・乗り物中など状態依存の入力切替に使う(既定のコンテキストは PlayerInputComponent が play 開始時に積む)。
+    /// メニュー中・乗り物中など状態依存の入力切替に使う(既定のコンテキストは PlayerInputComponent を持つ Entity を
+    /// GameSession.Possess / AttachInput で参加者に割り当てたときに調停者が積む。Docs/Design/Input.md)。
     /// 定義そのものは native(アセット)にあり、ここは名前で有効化するだけ。プレイヤーのマッピング集合に無い
     /// コンテキスト(まだ積まれたことが無いアセット)は false。アセット参照で確実に指すなら
     /// <see cref="SetContextActive(ResourceId{ResInputMappingContext}, bool, int)"/>。

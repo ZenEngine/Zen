@@ -18,7 +18,8 @@
 #include <ZnInput/Gamepad.h>
 #include <ZnInput/KeyboardMouseBridge.h>  // キーボード/マウス → フレームごとの変化(各プレイヤーへ配る)
 #include <ZnInput/PlayerInput.h>          // ローカルプレイヤー単位の評価器+マッピング+デバイス割り当て
-#include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(WorldInputAttachment が参照)
+#include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(調停者が積み降ろしする先)
+#include <ZnInput/InputArbiter.h>         // 入力文脈の調停者(WorldInputAttachment が要求を宣言する先)
 #include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h>
@@ -1102,8 +1103,8 @@ namespace zen
 		// World へ出す。FrameBegin で回る。render の後に登録 = 破棄は render より先(静的ジオメトリの受け手が生きている間に外す)。
 		world.Subsystems().Register<WorldPartitionSubsystem>(&_tickScheduler);
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
-		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
-		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
+		// 入力: PlayerInputComponent の InputMappingContext を要求として調停者へ宣言し、Play 中だけ積まれる(Docs/Design/Input.md)。
+		world.Subsystems().Register<WorldInputAttachment>(_inputArbiter.get(), _resourceManager.get());
 		// カメラ: View ごとの CameraDirector(視点の唯一の書き手)。実行側 client / C# / Sequence がここを叩く。
 		world.Subsystems().Register<WorldCameraAttachment>();
 		// 起動構成(Experience / GameRules の既定。Docs/Design/GameFramework.md §3)。C# の GameSession が Play 開始時に読む。
@@ -1428,6 +1429,7 @@ namespace zen
 		// プレイヤー 0 = メインビューポート(キーボード/マウス+物理パッド 0)。分割画面は AddPlayerInput で増やす。
 		_playerInputs = std::make_unique<input::PlayerInputRegistry>();
 		(void)_playerInputs->Add(input::PlayerInputDesc{ .keyboardMouse = true, .gamepadMask = 0x01 });
+		_inputArbiter = std::make_unique<input::InputArbiter>(*_playerInputs);
 
 		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
 		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が

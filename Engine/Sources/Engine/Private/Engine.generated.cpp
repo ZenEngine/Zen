@@ -923,8 +923,6 @@ ZEN_BEGIN_REFLECT_CLASS(PlayerInputComponent)
 	ZEN_REFLECT_SUPER(EntityComponent)
 	ZEN_REFLECT_DISALLOW_MULTIPLE()
 	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Gameplay/Player Input")
-	ZEN_REFLECT_FIELD(_playerIndex)
-	ZEN_REFLECT_FIELD_SETTER(_playerIndex, SetPlayerIndex)
 	ZEN_REFLECT_FIELD(_contexts)
 ZEN_END_REFLECT(PlayerInputComponent)
 }

@@ -1460,13 +1460,6 @@ public sealed partial class PlayerInputComponent : Component
         NativeTypeId = typeId;
     }
 
-    /// <summary>_playerIndex(fieldId=0xDC4DC7DD)。不在/型不一致は get=既定値・set=無視。</summary>
-    public int PlayerIndex
-    {
-        get { Native.GetField(this, 3696084957u, out int v); return v; }
-        set => Native.SetField(this, 3696084957u, in value);
-    }
-
     // _contexts(Vector)は未対応のため非公開(String/配列/未知 struct)。
 }
 

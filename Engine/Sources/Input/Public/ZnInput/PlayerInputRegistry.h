@@ -11,8 +11,8 @@ namespace zen::input
 {
 	/**
 	* ローカルプレイヤー入力の台帳(プロセスに 1 つ。合成ルート=EngineLoop が所有)。
-	* 番号=配列位置(0=メインビューポート)。per-world 添付(WorldInputAttachment)は PlayerInputComponent の
-	* playerIndex でここを引き、そのプレイヤーのマッピング集合へコンテキストを積む。
+	* 番号=配列位置(0=メインビューポート)。既定コンテキストの積み降ろしは調停者(InputArbiter)がここを引いて行う
+	* (per-world の WorldInputAttachment は調停者へ要求を宣言するだけ)。
 	* 実体は unique_ptr で保持しアドレスを動かさない(InputSystem を参照する側が生存中に無効化されない)。
 	*/
 	class ZNINPUT_API PlayerInputRegistry final

@@ -58,6 +58,18 @@ public sealed class GameSessionProbeScript : Component
         player.GetState<Score>().Kills = 3;
         await Step("step:walker");
 
+        // 操作権とは別の入力(メニュー / Experience 用の口)を乗り物の Entity で確かめる: Drive が走行前から積まれ、
+        // 積んでいる間はその Entity を Possess できず、降ろせば Walk だけに戻る。
+        Expect(session.AttachInput(player, vehicle), "attach-input");
+        Expect(session.AttachInput(player, vehicle), "attach-input-idempotent");
+        Expect(!session.AttachInput(ai, vehicle), "attach-input-nonlocal");
+        Expect(ReferenceEquals(session.FindInputAttacher(vehicle), player), "find-input-attacher");
+        Expect(session.Possess(player, vehicle) == PossessResult.BodyTaken, "possess-attached-input");
+        await Step("step:attached");
+        Expect(session.DetachInput(player, vehicle), "detach-input");
+        Expect(!session.DetachInput(player, vehicle), "detach-input-twice");
+        await Step("step:detached");
+
         Expect(session.Possess(player, vehicle) == PossessResult.Possessed, "possess-vehicle");
         Expect(session.FindController(walker) == null, "walker-released");
         await Step("step:vehicle");
