@@ -136,6 +136,10 @@ namespace zen
 			{
 				MergeRequest(record.entity, true, nullptr);
 			}
+			if (record.subtree)
+			{
+				PropagateSubtreeChange(world, *entity); // 親が動いた = 結線済みの子孫のワールド姿勢も変わる
+			}
 		}
 		_changeScratch.clear();
 
@@ -181,6 +185,25 @@ namespace zen
 		}
 		_processingOrder.clear();
 		OnBindRequestsProcessed();
+	}
+
+	void WorldBindingSubsystem::PropagateSubtreeChange(World& world, const Entity& entity)
+	{
+		for (const EntityHandle child : entity.GetChildren())
+		{
+			const Entity* const childEntity{ world.GetEntity(child) };
+			if (childEntity == nullptr)
+			{
+				continue;
+			}
+			if (childEntity->IsReady() && IsBound(child))
+			{
+				// 子の部品は触られていない = Transform だけ(entityWide。AnyRelevantChanged は真になる = 姿勢の再導出を促す)。
+				const EntityChangeRecord record{ EntityChangeRecord::EntityWide(child, ChangeKind::Transform, false) };
+				MergeRequest(child, false, &record);
+			}
+			PropagateSubtreeChange(world, *childEntity);
+		}
 	}
 
 	void WorldBindingSubsystem::OnEntityReady(const EntityHandle id, Entity& /*entity*/)

@@ -35,6 +35,8 @@ namespace zen
 	*    (Ready で丸ごと結線)。処理時に Entity が死んでいる要求は失効。
 	*  - 結線の有無(<see cref="IsBound"/>)は基底が持つ。層の固有状態(ハンドル・ボディ)は層の側表。
 	*  - 要求の処理順 = 積まれた順(同じ入力から同じ結果)。
+	*  - 子孫への波及: 変更の記録に subtree が立っていれば(Transform の変更・親替え)、その Entity の結線済みの子孫へ
+	*    `Transform` の変更(entityWide)として届ける(親が動けば子のワールド姿勢も変わる。ナビの障害物・静的な当たりなど)。
 	*
 	* World への購読(観測者・変更)は ctor / dtor の RAII。World より先に破棄する(WorldSubsystemCollection の Deinitialize)。
 	* Ready → Attach(EntityLifecycle.md)へ進んでも、入口が OnEntityReady から Attach に替わるだけで層は書き直さない(D8)。
@@ -128,6 +130,8 @@ namespace zen
 		};
 
 		void MergeRequest(EntityHandle id, bool bind, const EntityChangeRecord* changed);
+		/** subtree の変更: 結線済みの子孫へ Transform の変更(entityWide)を併合する(再帰)。 */
+		void PropagateSubtreeChange(World& world, const Entity& entity);
 		void EraseRequest(EntityHandle id);
 		void ApplyBind(EntityHandle id, Entity& entity);
 

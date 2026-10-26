@@ -4,7 +4,7 @@
 #include <ZnNavigation/NavMeshBuilder.h>
 #include <ZnNavigation/NavigationTypes.h>
 #include <ZnEngine/Entity/EntityHandle.h> // TryGetTrackedObstacleBox(テスト用の読み取り口)
-#include <ZnEngine/Entity/WorldSubsystem.h>
+#include <ZnEngine/Entity/WorldBindingSubsystem.h> // 基底(結線層の共通契約。障害物の追跡 = Bind / Unbind / 変更)
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 
@@ -70,7 +70,7 @@ namespace zen
 	* コンソール: `nav.build`(全 World を作り直す)/ `nav.draw 1`(先頭の種類の辺を描く。境界 = 橙・内部 = 緑)/
 	* `nav.save <path>` / `nav.load <path>`(最後に登録された World = 遊んでいる World のナビを保存 / 読み込み)。
 	*/
-	class ZNNAVIGATIONINTEGRATION_API WorldNavigation final : public WorldSubsystem
+	class ZNNAVIGATIONINTEGRATION_API WorldNavigation final : public WorldBindingSubsystem
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー(フィールド登録なし=識別のみ)
 
@@ -125,7 +125,10 @@ namespace zen
 		/** この箱にかかるタイルを作り直すよう頼む(次の Update で始まる。ナビメッシュが 1 度も作られていなければ無視)。 */
 		void RequestRebuild(const nav::NavBounds& area);
 
-		/** 毎フレーム(tick)。障害物の移動を見て作り直しを頼み、別スレッドの作り直しを始める / 終わったものを差し替える。 */
+		/**
+		* 毎フレーム(tick)。先頭が結線の同期点(ProcessBindRequests = 障害物の増減・移動を変更通知から受けて作り直しを頼む)。
+		* その後、別スレッドの作り直しを始める / 終わったものを差し替える。
+		*/
 		void Update();
 
 		/** 走っている部分更新の終わりを待って差し替える(テスト・終了時)。頼まれているものは続けて全部処理する。 */
@@ -151,11 +154,24 @@ namespace zen
 		template<typename F>
 		static void ForEachInstance(F&& fn);
 
+	protected:
+		//--- 結線層の契約(WorldBindingSubsystem。障害物 = NavObstacleComponent を持つ Entity)---
+		[[nodiscard]] bool IsRelevant(const EntityComponent& component) const override;
+		/** 障害物の箱を基準に入れ、増えた分の作り直しを頼む(既にあれば動いたかを見る)。NavObstacle が無ければ NotNeeded。 */
+		[[nodiscard]] BindResult Bind(EntityHandle id, Entity& entity) override;
+		/** 消えた = 基準の箱にかかるタイルを作り直す。 */
+		void Unbind(EntityHandle id) override;
+		/** 姿勢・欄の変更 = 箱を取り直し、基準から閾値以上動いていれば基準 ∪ 今を作り直す(Live)。 */
+		[[nodiscard]] ChangeAction OnBoundEntityChanged(EntityHandle id, Entity& entity, const EntityChangeRecord& change) override;
+
 	private:
 		struct PendingRebuild;
 
 		void DrawDebug() const;
-		void TrackObstacles(bool snapshotOnly);
+		/** 今の箱を基準と比べ、増えた / 閾値以上動いたなら作り直しを頼んで基準を進める(閾値未満なら基準は動かさない = 累積する)。 */
+		void TrackObstacle(EntityHandle id, Entity& entity);
+		/** 基準 = 今の箱(全体の作り直し / 読み込みの直後。「動いた」と数えない)。結線済みの集合だけを回す。 */
+		void ResetObstacleBaseline();
 		void StartPendingRebuild();
 		void FinishPendingRebuild();
 		void RefreshAgent(uint32_t agent);
@@ -182,7 +198,7 @@ namespace zen
 		std::vector<nav::NavBounds> _failedAreas{};
 		std::unique_ptr<PendingRebuild> _pending{};
 		// Entity raw → 最後に作り直した(またはナビを作った)ときの箱。比べる基準は「前のフレーム」ではなくこれ
-		// (小刻みに動いても、累積で閾値を超えたら作り直す)。
+		// (小刻みに動いても、累積で閾値を超えたら作り直す)。鍵の集合 = 結線済みの障害物 Entity(Bind で入り Unbind で消える)。
 		std::unordered_map<uint64_t, nav::NavBounds> _obstacleBoxes{};
 	};
 

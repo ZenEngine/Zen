@@ -431,7 +431,7 @@ namespace zen
 	}
 
 	WorldNavigation::WorldNavigation(World& world, TickScheduler* tickScheduler)
-		: WorldSubsystem{ world }
+		: WorldBindingSubsystem{ world } // 観測者と変更の購読は基底(RAII)
 	{
 		SetAgentTypes({});
 		if (tickScheduler != nullptr)
@@ -523,6 +523,7 @@ namespace zen
 
 	bool WorldNavigation::Rebuild()
 	{
+		ProcessBindRequests(); // 結線の同期点(増えた障害物を基準に入れる。頼まれた作り直しは下で全体の作り直しに畳む)
 		// 走っている部分更新は捨てる(全体を作り直すので)。形と範囲は 1 回だけ集め、種類ごとに作る。
 		if (_pending != nullptr)
 		{
@@ -562,7 +563,7 @@ namespace zen
 					_lastStats.boundsVolumes, _lastStats.skippedNotLoaded);
 			}
 		}
-		TrackObstacles(/*snapshotOnly*/ true); // 今の障害物の位置を基準にする(作り直した直後に「動いた」と数えない)
+		ResetObstacleBaseline(); // 今の障害物の位置を基準にする(作り直した直後に「動いた」と数えない)
 		return allSucceeded;
 	}
 
@@ -586,55 +587,77 @@ namespace zen
 		_dirtyAreas.push_back(area);
 	}
 
-	void WorldNavigation::TrackObstacles(const bool snapshotOnly)
+	bool WorldNavigation::IsRelevant(const EntityComponent& component) const
 	{
-		std::unordered_map<uint64_t, nav::NavBounds> current{};
-		World& world{ GetWorld() };
-		// 障害物は World の型索引で引く(Entity 数に依存しない)。箱は Entity 単位(_obstacleBoxes のキー = entity raw)なので、
-		// 同じ Entity に 2 個以上あればその Entity の最初の個体だけを見る(CollectWorldNavGeometry が入れる障害物と同じ個体)。
-		for (NavObstacleComponent* obstacle : world.ComponentsOf<NavObstacleComponent>())
+		return Cast<const NavObstacleComponent>(&component) != nullptr;
+	}
+
+	WorldBindingSubsystem::BindResult WorldNavigation::Bind(const EntityHandle id, Entity& entity)
+	{
+		if (entity.FindComponentByType<NavObstacleComponent>() == nullptr)
 		{
-			Entity* owner{ world.GetEntity(obstacle->GetOwner()) };
-			if (owner == nullptr || obstacle != owner->FindComponentByType<NavObstacleComponent>())
-			{
-				continue;
-			}
-			current[static_cast<uint64_t>(owner->GetId())] = ObstacleBoxOf(ComputeWorldTransform(world, owner->GetId()), *obstacle);
+			Unbind(id); // 最後の NavObstacle が外れた後の結線し直し = 追跡は要らない
+			return BindResult::NotNeeded;
 		}
-		if (snapshotOnly)
+		// 箱は Entity 単位(同じ Entity に 2 個以上あれば最初の個体 = CollectWorldNavGeometry が入れる障害物と同じ個体)。
+		TrackObstacle(id, entity);
+		return BindResult::Bound;
+	}
+
+	void WorldNavigation::Unbind(const EntityHandle id)
+	{
+		const auto it{ _obstacleBoxes.find(static_cast<uint64_t>(id)) };
+		if (it != _obstacleBoxes.end())
 		{
-			_obstacleBoxes = std::move(current);
+			RequestRebuild(it->second); // 消えた = 基準の箱にかかるタイルを作り直す(穴を消す)
+			_obstacleBoxes.erase(it);
+		}
+	}
+
+	WorldBindingSubsystem::ChangeAction WorldNavigation::OnBoundEntityChanged(const EntityHandle id, Entity& entity, const EntityChangeRecord& /*change*/)
+	{
+		// 姿勢(親の移動を含む)と欄(HalfExtents)のどちらでも箱を取り直す(安い)。閾値未満なら基準は動かさない。
+		TrackObstacle(id, entity);
+		return ChangeAction::Live;
+	}
+
+	void WorldNavigation::TrackObstacle(const EntityHandle id, Entity& entity)
+	{
+		const NavObstacleComponent* const obstacle{ entity.FindComponentByType<NavObstacleComponent>() };
+		if (obstacle == nullptr)
+		{
 			return;
 		}
-		// 基準(最後に作り直したときの箱)から閾値以上動いた = 基準と今の箱をまとめて作り直し、基準を今へ進める。
-		// 閾値未満なら基準は動かさない(小刻みな移動が累積したら作り直す)。増えた / 消えた = その箱だけ。
-		std::unordered_map<uint64_t, nav::NavBounds> next{};
-		for (const auto& [raw, box] : current)
+		const nav::NavBounds box{ ObstacleBoxOf(ComputeWorldTransform(GetWorld(), id), *obstacle) };
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		const auto baseline{ _obstacleBoxes.find(raw) };
+		if (baseline == _obstacleBoxes.end())
 		{
-			const auto baseline{ _obstacleBoxes.find(raw) };
-			if (baseline == _obstacleBoxes.end())
+			RequestRebuild(box); // 増えた
+			_obstacleBoxes.emplace(raw, box);
+		}
+		else if (!SameBox(baseline->second, box))
+		{
+			// 基準(最後に作り直したときの箱)から閾値以上動いた = 基準と今の箱をまとめて作り直し、基準を今へ進める。
+			// 閾値未満なら基準は動かさない(小刻みな移動が累積したら作り直す)。
+			RequestRebuild(Union(baseline->second, box));
+			baseline->second = box;
+		}
+	}
+
+	void WorldNavigation::ResetObstacleBaseline()
+	{
+		World& world{ GetWorld() };
+		for (auto& [raw, box] : _obstacleBoxes)
+		{
+			const EntityHandle id{ raw };
+			Entity* const entity{ world.GetEntity(id) };
+			const NavObstacleComponent* const obstacle{ entity != nullptr ? entity->FindComponentByType<NavObstacleComponent>() : nullptr };
+			if (obstacle != nullptr)
 			{
-				RequestRebuild(box);
-				next[raw] = box;
-			}
-			else if (!SameBox(baseline->second, box))
-			{
-				RequestRebuild(Union(baseline->second, box));
-				next[raw] = box;
-			}
-			else
-			{
-				next[raw] = baseline->second;
+				box = ObstacleBoxOf(ComputeWorldTransform(world, id), *obstacle);
 			}
 		}
-		for (const auto& [raw, box] : _obstacleBoxes)
-		{
-			if (current.find(raw) == current.end())
-			{
-				RequestRebuild(box);
-			}
-		}
-		_obstacleBoxes = std::move(next);
 	}
 
 	bool WorldNavigation::HasPendingRebuild() const noexcept
@@ -649,11 +672,12 @@ namespace zen
 		{
 			anyNavMesh = anyNavMesh || agent.navMesh->IsLoaded();
 		}
+		ProcessBindRequests(); // 結線の同期点: 障害物の増減・移動(変更通知)から作り直しを頼む。ナビが無くても基準は保つ
 		if (!anyNavMesh)
 		{
-			return; // まだ 1 度も作っていない(部分更新は全体の作り直しの後から)
+			_dirtyAreas.clear(); // まだ 1 度も作っていない(部分更新は全体の作り直しの後から。頼まれた箱は全体の作り直しに畳まれる)
+			return;
 		}
-		TrackObstacles(/*snapshotOnly*/ false);
 		if (_pending != nullptr)
 		{
 			if (!_pending->handle.IsComplete())
@@ -952,6 +976,7 @@ namespace zen
 			_pending->handle.Wait();
 			_pending.reset();
 		}
+		ProcessBindRequests(); // 結線の同期点(頼まれた作り直しは下の「今の箱」の作り直しに畳む)
 		_dirtyAreas.clear();
 		_failedAreas.clear();
 		for (uint32_t agent{ 0 }; agent < _agents.size(); ++agent)
@@ -962,7 +987,7 @@ namespace zen
 		}
 
 		// 4) 焼いたナビに今の障害物を反映する: 保存したときの箱(古い穴)と今の箱にかかるタイルを作り直す。
-		TrackObstacles(/*snapshotOnly*/ true);
+		ResetObstacleBaseline();
 		for (const nav::NavBounds& box : savedBoxes)
 		{
 			RequestRebuild(box);

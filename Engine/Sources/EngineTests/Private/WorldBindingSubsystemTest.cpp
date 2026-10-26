@@ -348,4 +348,36 @@ namespace
 		EXPECT_TRUE(f.layer.relevantChangedFlags[2]) << "entityWide = 全部品が変わった扱い(安全側)";
 		EXPECT_EQ(f.layer.BindCallCount(), 1u) << "Live なので作り直していない";
 	}
+
+	/** 親の Transform の変更(subtree)は結線済みの子孫へ Transform の変更として届く。関係する部品の無い親自身は結線しない。 */
+	TEST(WorldBindingSubsystemTest, ParentTransformChangeReachesBoundDescendants)
+	{
+		Fixture f{};
+		const EntityHandle parent{ f.world.CreateEntity("parent") };
+		auto* parentTransform{ new TransformComponent() };
+		f.world.GetEntity(parent)->AddComponent(parentTransform);
+		f.world.NotifyEntityReady(parent);
+		const EntityHandle child{ f.CreateReadyLightEntity("child", 1.0f) };
+		ASSERT_TRUE(f.world.SetParent(child, parent));
+		const EntityHandle grandchild{ f.CreateReadyLightEntity("grandchild", 2.0f) };
+		ASSERT_TRUE(f.world.SetParent(grandchild, child));
+		f.layer.changeAction = WorldBindingSubsystem::ChangeAction::Live;
+		f.layer.ProcessBindRequests();
+		ASSERT_TRUE(f.layer.IsBound(child));
+		ASSERT_TRUE(f.layer.IsBound(grandchild));
+		EXPECT_FALSE(f.layer.IsBound(parent)) << "関係する部品が無い";
+		f.layer.changedKinds.clear();
+		const uint64_t bindsBefore{ f.layer.BindCallCount() }; // 親(NotNeeded)・子・孫の 3 回
+
+		parentTransform->SetLocalTransform(Vector3f{ 1.0f, 2.0f, 3.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		f.layer.ProcessBindRequests();
+		ASSERT_EQ(f.layer.changedKinds.size(), 2u) << "子と孫の 2 件(親は結線されていない)";
+		EXPECT_EQ(f.layer.changedKinds[0], ChangeKind::Transform);
+		EXPECT_EQ(f.layer.changedKinds[1], ChangeKind::Transform);
+		EXPECT_EQ(f.layer.BindCallCount(), bindsBefore) << "Live = 作り直さない";
+
+		f.layer.changedKinds.clear();
+		f.layer.ProcessBindRequests();
+		EXPECT_TRUE(f.layer.changedKinds.empty()) << "変更が無ければ届かない";
+	}
 }

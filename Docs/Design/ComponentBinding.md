@@ -207,7 +207,12 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
   Bind が安いアニメだからできる形。物理は Bind が重いので同期点を API から呼ばない = 同フレームの spawn → `TryGetState` は偽)。
   Ready 前・結線を取り逃した Entity への Play は従来どおり無効(`PlayWorldSetupTest.CloningBeforeSubsystemsMissesRegistration`)。
 - `WorldSpringArmAttachment`: 2026-10-26 に廃止(SpringArm は C# の同梱スクリプト `ZenManaged.SpringArm` へ。SpringArm.md)。
+  `WorldNavigation`(障害物の追跡): 2026-10-26 に基底へ移行(毎フレームの `ComponentsOf<NavObstacleComponent>` 走査と表の作り直しをやめ、
+  Bind / Unbind / 変更で基準の箱と作り直しの依頼を更新。Navigation.md)。
   `WorldQueryAttachment`: 走査型のまま(問い合わせごとの候補の作り直し。費用が問題になった時点で基底へ。API 不変)。
+- **子孫への波及(2026-10-26)**: 基底は変更の記録に subtree が立っていれば(Transform の変更・親替え)、その Entity の結線済みの子孫へ
+  `Transform` の変更(entityWide)を併合して届ける(親が動けば子のワールド姿勢も変わる)。描画 binder が自前で行っていた波及と同じ契約を
+  物理・アニメ・ナビにも与える。テスト: `WorldBindingSubsystemTest.ParentTransformChangeReachesBoundDescendants`。
 - `RenderSceneBinder`: 契約は満たしている。変更一覧を sink へ(R3)、Kind を受ける(R2)。
 - `ScriptComponentSink`: C# 側で完結。対象外。
 
