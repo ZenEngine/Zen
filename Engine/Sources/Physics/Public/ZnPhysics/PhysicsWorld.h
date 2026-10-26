@@ -155,6 +155,19 @@ namespace zen
 			const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const;
 
 		/**
+		* 条件付き closest-hit レイキャスト(PhysicsQueryDesc = チャネル + ボディの述語 + 面の意味論)。編集中の床スナップ・配置・
+		* 川の障害物など「編集中も立っている静的ボディ」への問い合わせはこちら(Collision.md §3-8)。
+		*/
+		[[nodiscard]] bool CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
+			const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const;
+		/**
+		* 箱のスイープ(最近傍)。halfExtents の箱を position / rotation に置き、direction(単位)へ maxDistance 動かす。
+		* 開始時点で既に重なっている相手は fraction 0 で返る。条件はレイと同じ(surfaces はスイープには効かない)。
+		*/
+		[[nodiscard]] bool CastBox(const Vector3f& halfExtents, const Vector3f& position, const Quaternion& rotation,
+			const Vector3f& direction, float maxDistance, const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const;
+
+		/**
 		* 重なりの問い合わせ(Docs/Design/OverlapEvents.md §1.5 b): ボディ body の部品 partIndex の形を、そのボディの**今の**姿勢に
 		* 置いて、重なる全ボディ(自分を除く。Static / Moving / Query の全クラス。運動クラスの対の規則は見ない)を out へ追記する。
 		* ボディを増やさず「形 + 確定姿勢」で問い合わせる。相手は部品番号つき(同じ (body, part) は 1 件)。
@@ -175,7 +188,6 @@ namespace zen
 
 	private:
 		friend class PhysicsCharacter; // 内部 PhysicsSystem を共有する(モジュール Private 内のみ)
-		friend class PhysicsQueryScene; // 共有形状登録簿(PhysicsShapeId → Shape)をボディ無しクエリが参照する
 
 		struct Impl;
 		std::unique_ptr<Impl> _impl;

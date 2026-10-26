@@ -67,7 +67,5 @@ transform が PIE の複製に持ち込まれて「Sponza の床を突き抜け�
 ## 残り(別件)
 
 - 完成通知の後に立ったサブシステムが既存エンティティを拾う catch-up と、通知の冪等性(レビュアー指摘)。
-- `WorldQueryAttachment` 等が「エディタ World は Ready を発火しない」前提で持っていた全 Entity 走査は、World の型索引
-  (`World::ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner。`WorldTypeIndex.md` §6)で
-  候補を集める形にし、費用は Entity 数ではなくコリジョン源の数に比例する。クエリ直前の遅延同期(姿勢・表示状態の
-  追従)は据え置きで、Ready 経路に寄せる簡略化は別件のまま。
+- ~~`WorldQueryAttachment` 等が「エディタ World は Ready を発火しない」前提で持っていた全 Entity 走査~~ → 2026-10-26 に
+  `WorldQueryAttachment` ごと廃止(編集中の問い合わせは結線層のボディへ。Collision.md §3-8)。Ready 経路に寄った。

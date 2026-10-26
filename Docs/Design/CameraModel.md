@@ -799,15 +799,14 @@ Gather → Evaluate → Publish → effect 解決・view-dependent LOD → Captu
 表示姿勢を使う source に対して solver 時刻の衝突形状を使う場合も、暗黙のずれにせず明示する。
 
 Camera 側には ray/sweep、filter、hit、availability 等の狭い query 契約を置く。
-PhysicsIntegration の具象 WorldQueryAttachment を Camera/Engine から直接 include しない。
+PhysicsIntegration の具象 WorldPhysicsAttachment を Camera/Engine から直接 include しない。
 provider は評価 epoch に対して read lease を提供し、評価中の scene 変更を止めるか、本当に不変な
 snapshot を供給する。NoHit / Unavailable / Unsupported を区別し、衝突回避必須の Rig へ
 provider 不在を「壁がない」と報告しない。
 
-現 WorldQueryAttachment はクエリ直前の World 全走査、PhysicsQueryScene は単一 thread を前提とする。
-既に並列評価用 snapshot があるとは扱わない。Gather で一度同期し、Evaluate 中は writer を止める
-単一 thread の実装から成立させられる。高頻度利用には差分同期と空間索引の評価が必要で、
-既存の編集用 CastRay/CastBox を node ごとに呼んで全走査を繰り返さない。
+現 WorldPhysicsAttachment の CastRay/CastBox(Collision.md §3-8)は結線の同期点(SyncBindings)の後に
+game thread から呼ぶ前提で、並列評価用 snapshot があるとは扱わない。Gather で一度同期し、Evaluate 中は writer を止める
+単一 thread の実装から成立させられる。
 将来の worker 評価は provider の並列 read 能力を確認した場合に限る。
 
 ## 13. 参考資料と本案の位置づけ

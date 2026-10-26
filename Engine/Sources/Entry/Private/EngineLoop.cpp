@@ -64,7 +64,6 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替えの採用判断(描画+物理 Ready)
 #include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>   // 焼き込み配置の世代切り替えの採用判断(変わったセクタ一式の描画+物理 Ready)
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnNavigationIntegration/WorldNavigation.h>
 #include <ZnRenderIntegration/WorldPartitionRenderSink.h>
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
@@ -1097,7 +1096,6 @@ namespace zen
 		world.Subsystems().Register<WorldPhysicsAttachment>(&_tickScheduler);
 		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
 		// (破棄は逆順=query が先に死ぬ)。編集操作は結果を即座に使うのでメッシュ形状は同期構築(tasks=null)。
-		world.Subsystems().Register<WorldQueryAttachment>(nullptr);
 		// ナビメッシュ(Docs/Design/Navigation.md N2): `nav.build` で衝突形状から作り直し、`nav.draw 1` で辺を描く。
 		world.Subsystems().Register<WorldNavigation>(&_tickScheduler);
 		// World Partition(Docs/Design/WorldPartition.md §14): 分割したレベルのセルを source(既定 = メインの描画カメラ)の近くだけ

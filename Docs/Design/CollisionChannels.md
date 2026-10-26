@@ -27,14 +27,14 @@
 | cook | `ProjectSettingsCook.Build(game, collision)` → `ProjectSettingsProduct` Field 3/4(`ProjectSettingsCollisionChannel` / `ProjectSettingsCollisionPreset`)。`zen cook --runtime`(CookHandler)が Collision.toml も読む。スタンドアロンは `ResProjectSettings` → `EngineLoop` が `WorldGameSettings` へ。 |
 | ランタイム設定 | `WorldGameSettings::collisionChannels / collisionPresets`(`CollisionChannelDefinition` / `CollisionPresetDefinition`)+ `FindCollisionPreset(name)`。 |
 | コンポーネント | `ColliderComponent`(基底。Box/Sphere/Capsule/Mesh 共通)/ `CharacterControllerComponent`(既定プリセット "Pawn"・チャネル 2)/ `TerrainComponent` に同じ 3 プロパティ: `_collisionPreset`(String)/ `_objectChannel`(u8)/ `_collisionResponses`(u64 = 32 × 2bit・既定 全 Block)。 |
-| 解決 | `PhysicsIntegration/Private/CollisionProfileResolve.h` `ResolveCollisionProfile(world, preset, channel, responses)`: 名前が空でなく World の設定にあればプリセット、無ければ生値。結線層(`WorldPhysicsAttachment` / `WorldQueryAttachment`)の唯一の解決点。 |
+| 解決 | `PhysicsIntegration/Private/CollisionProfileResolve.h` `ResolveCollisionProfile(world, preset, channel, responses)`: 名前が空でなく World の設定にあればプリセット、無ければ生値。結線層(`WorldPhysicsAttachment`)の唯一の解決点。 |
 | ボディ | `PhysicsBodyDesc::profile`(`PhysicsCollisionProfile { objectChannel, responses }`)。同じボディに入る collider 群(複合形状)は**最初の部品**のプロファイル(solid と query ボディで別々)。地形セクタ・焼き込み配置は地形コンポーネントの値 / 既定。キャラクターは `PhysicsCharacterDesc::profile`。 |
 | Jolt | `ObjectLayer`(16bit)= 運動クラス(上位 2bit: NonMoving / Moving / Query。従来の 3 層規則そのまま)+ **プロファイル slot**(下位 14bit。`CollisionProfileTable` が同値のプロファイルを 1 slot に付番。16384 種)。`ObjectLayerPairFilter` = クラス規則 AND 関係 ≠ Ignore。`ContactListener`(`OnContactAdded/Persisted`)が関係 = Overlap の接触を `mIsSensor = true` にする(触れるが押し返さない)。BroadPhase はクラス 1:1(粗い側は保守的)。 |
-| クエリ | `PhysicsWorld::CastRay(..., PhysicsQueryChannelFilter, hit)`(`BodyFilter` で slot → プロファイル判定)/ `PhysicsQueryFilter::channels`(ボディ無しクエリ。インスタンスがプロファイルを持つ)/ ヒットに `objectChannel`。`SetBodyCollisionProfile`(差し替え = 起こしてから)。 |
+| クエリ | `PhysicsWorld::CastRay(..., PhysicsQueryChannelFilter, hit)`(`BodyFilter` で slot → プロファイル判定)/ `PhysicsQueryDesc::channels`(条件付きレイ / 箱スイープ。`WorldPhysicsAttachment::QueryFilter::channels` から。Collision.md §3-8)/ ヒットに `objectChannel`。`SetBodyCollisionProfile`(差し替え = 起こしてから)。 |
 | キャラクター | `CharacterVirtual::ExtendedUpdate` の `ObjectLayerFilter` を `ProfileObjectLayerFilter`(クラス規則 AND 関係 = Block)へ。Overlap/Ignore の相手は床にも壁にもならない。 |
 | 詳細パネル | `ZenEditor.App/Details/CollisionDetails.cs`(ClassId = ColliderComponent / CharacterControllerComponent / TerrainComponent)。生の 3 プロパティを隠し、Collision Preset(Custom + プリセット)/ Object Type(チャネル名)/ チャネルごとの応答(Ignore/Overlap/Block)。プリセット選択時は下 2 つを読み取り専用にし、生値もプリセットの値へ揃える(設定が届かない環境でも同じ当たり)。 |
 | C# | `NativeComponents.g.cs` に `ObjectChannel` / `CollisionResponses` が生える(`generate-components.ps1`)。**`CollisionPreset`(String)は生成対象外**(コンポーネント生成器は unmanaged 型のみ。プリセットはエディタ側の概念として扱う)。 |
-| C# クエリ | `ZenManaged/Physics.cs`(interop **v32**): `Physics.CastRay`(シミュレーションのボディ = `PhysicsWorld::CastRay`。ヒットの Entity は `WorldPhysicsAttachment::FindEntityByBody`)/ `Physics.QueryCastRay` / `Physics.QueryCastBox`(ボディ無しの `WorldQueryAttachment`。`QueryLayers` Visible/Hidden)。引数 `traceChannel`(ByChannel)+ `objectTypeMask`(ByObjectType)。`PhysicsHit { Position, Normal, Fraction, Distance, Entity, ObjectChannel }`。定数 `CollisionChannel.WorldStatic..Destructible / Any / ObjectTypeBit`。往復テスト = `ScriptingTests/ScriptPhysicsQueryTest`(C# `PhysicsQueryProbeScript` が 8 条件のビットを返す)。 |
+| C# クエリ | `ZenManaged/Physics.cs`(interop **v32**): `Physics.CastRay`(シミュレーションのボディ = `PhysicsWorld::CastRay`。ヒットの Entity は `WorldPhysicsAttachment::FindEntityByBody`)/ `Physics.QueryCastRay` / `Physics.QueryCastBox`(同じボディへ面の意味論 + 表示レイヤで = `WorldPhysicsAttachment::CastRay / CastBox`。`QueryLayers` Visible/Hidden。2026-10-26 までは別のボディ無しクエリ層)。引数 `traceChannel`(ByChannel)+ `objectTypeMask`(ByObjectType)。`PhysicsHit { Position, Normal, Fraction, Distance, Entity, ObjectChannel }`。定数 `CollisionChannel.WorldStatic..Destructible / Any / ObjectTypeBit`。往復テスト = `ScriptingTests/ScriptPhysicsQueryTest`(C# `PhysicsQueryProbeScript` が 8 条件のビットを返す)。 |
 
 ## 2. 決定事項
 
@@ -54,7 +54,7 @@
 - `ObjectLayerFilter` は Jolt の `DefaultObjectLayerFilter` を経由しないと BroadPhase 側のフィルタ(`GetDefaultBroadPhaseLayerFilter`)にはクラス 0 の layer を渡す必要がある(slot は無関係)。
 - TOML のオブジェクト配列は `TomlTableArray`。`TomlArray` に `TomlTable` を入れると Tomlyn の往復で読めない(既定のまま = 変更が消えたように見える)。
 - `uint64_t` の ZNPROPERTY はエディタ側で `long` のビットパターン(`ZnTypeRef.Int`)。全 Block = 0xAAAA... は負数として見えるが正常。
-- 結線済みのボディはプロジェクト設定の変更に追従しない(次の結線から。`WorldQueryAttachment` は signature にプロファイルを含むので Refresh で追従)。
+- 結線済みのボディはプロジェクト設定の変更に追従しない(次の結線から)。
 
 ## 4. 後回し
 

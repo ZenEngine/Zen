@@ -15,7 +15,7 @@
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // 当たりの無いクリックのワールド位置(物理クエリ層)
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h> // クリックのワールド位置(編集中も立っている静的ボディへのレイ)
 
 #include <cmath>
 #include <cstring>
@@ -437,14 +437,13 @@ namespace zen
 			click.rayDirection = ray.direction;
 		}
 		// 物理クエリ層(表示中の形状 + 地形)へ落とす。無ければ当たり無しのまま visualizer に渡す(レイだけで決める実装もあり得る)。
-		if (WorldQueryAttachment* query{ _world.Subsystems().Get<WorldQueryAttachment>() })
+		if (WorldPhysicsAttachment* physics{ _world.Subsystems().Get<WorldPhysicsAttachment>() })
 		{
-			query->Refresh();
-			PhysicsQueryFilter filter{};
-			filter.layerMask = WorldQueryAttachment::kLayerVisible;
-			PhysicsQueryHit hit{};
+			physics->SyncBindings();
+			const WorldPhysicsAttachment::QueryFilter filter{ .includeVisible = true, .includeHidden = false, .surfaces = true };
+			WorldPhysicsAttachment::QueryHit hit{};
 			constexpr float kMaxDistance{ 100000.0f };
-			if (query->CastRay(click.rayOrigin, click.rayDirection, kMaxDistance, filter, hit))
+			if (physics->CastRay(click.rayOrigin, click.rayDirection, kMaxDistance, filter, hit))
 			{
 				click.hasHit = true;
 				click.hitPosition = hit.position;

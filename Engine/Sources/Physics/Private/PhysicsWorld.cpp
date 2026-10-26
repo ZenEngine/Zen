@@ -915,6 +915,109 @@ namespace zen
 		return true;
 	}
 
+	namespace
+	{
+		/** チャネルフィルタ + ボディの述語(PhysicsQueryDesc)。述語は広域の候補段階(ShouldCollide)で、チャネルはロック後に見る。 */
+		class QueryBodyFilter final : public JPH::BodyFilter
+		{
+		public:
+			QueryBodyFilter(const physics_impl::CollisionProfileTable& profiles, const PhysicsQueryDesc& query) noexcept
+				: _profiles{ &profiles }, _query{ &query } {}
+			bool ShouldCollide(const JPH::BodyID& id) const override
+			{
+				return _query->bodies == nullptr || _query->bodies->Accept(ToId(id));
+			}
+			bool ShouldCollideLocked(const JPH::Body& body) const override
+			{
+				return PhysicsProfileAcceptsQuery(_profiles->OfLayer(body.GetObjectLayer()), _query->channels);
+			}
+
+		private:
+			const physics_impl::CollisionProfileTable* _profiles;
+			const PhysicsQueryDesc* _query;
+		};
+
+		/** スイープの結果を PhysicsRayHit へ(球 / 箱で共通)。 */
+		void WriteShapeCastHit(const JPH::PhysicsSystem& system, const physics_impl::CollisionProfileTable& profiles,
+			const JPH::ShapeCastResult& hit, PhysicsRayHit& outHit)
+		{
+			outHit.body = ToId(hit.mBodyID2);
+			outHit.fraction = hit.mFraction;
+			outHit.position = FromJph(hit.mContactPointOn2);
+			// mPenetrationAxis = 相手を押し出す向き(自分→相手)。面法線は逆向き。
+			const JPH::Vec3 axis{ hit.mPenetrationAxis };
+			outHit.normal = axis.LengthSq() > 1.0e-12f ? FromJph(-axis.Normalized()) : Vector3f{ 0.0f, 1.0f, 0.0f };
+			const JPH::BodyLockRead lock{ system.GetBodyLockInterface(), hit.mBodyID2 };
+			if (lock.Succeeded())
+			{
+				outHit.objectChannel = profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
+			}
+		}
+	}
+
+	bool PhysicsWorld::CastRay(const Vector3f& origin, const Vector3f& direction, const float maxDistance,
+		const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const
+	{
+		if (maxDistance <= 0.0f)
+		{
+			return false;
+		}
+		const JPH::RRayCast ray{ ToJph(origin), ToJph(direction) * maxDistance };
+		JPH::RayCastSettings settings{};
+		if (query.surfaces)
+		{
+			// 面としてのレイ: 三角形 / 凸とも裏面を無視し、凸を solid として扱わない(開始点が中でも fraction 0 で捕まらない)。
+			settings.SetBackFaceMode(JPH::EBackFaceMode::IgnoreBackFaces);
+			settings.mTreatConvexAsSolid = false;
+		}
+		JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector{};
+		const QueryBodyFilter bodyFilter{ _impl->profiles, query };
+		_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, {}, bodyFilter);
+		if (!collector.HadHit())
+		{
+			return false;
+		}
+		const JPH::RayCastResult& hit{ collector.mHit };
+		outHit.body = ToId(hit.mBodyID);
+		outHit.fraction = hit.mFraction;
+		const JPH::RVec3 hitPosition{ ray.GetPointOnRay(hit.mFraction) };
+		outHit.position = FromJph(hitPosition);
+		const JPH::BodyLockRead lock{ _impl->system.GetBodyLockInterface(), hit.mBodyID };
+		if (lock.Succeeded())
+		{
+			outHit.normal = FromJph(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPosition));
+			outHit.objectChannel = _impl->profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::CastBox(const Vector3f& halfExtents, const Vector3f& position, const Quaternion& rotation,
+		const Vector3f& direction, const float maxDistance, const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const
+	{
+		const float minHalf{ (std::min)({ halfExtents.GetX(), halfExtents.GetY(), halfExtents.GetZ() }) };
+		if (minHalf <= 0.0f || maxDistance <= 0.0f)
+		{
+			return false;
+		}
+		// 凸半径は半辺より小さいこと(BoxShape の前提)。薄い箱でも作れるよう半辺の半分まで。
+		const float convexRadius{ (std::min)(JPH::cDefaultConvexRadius, minHalf * 0.5f) };
+		const JPH::BoxShape box{ ToJph(halfExtents), convexRadius };
+		const JPH::Vec3 jDirection{ ToJph(direction) * maxDistance };
+		const JPH::RShapeCast cast{ JPH::RShapeCast::sFromWorldTransform(
+			&box, JPH::Vec3::sOne(), JPH::RMat44::sRotationTranslation(ToJphQuat(rotation), ToJph(position)), jDirection) };
+		JPH::ShapeCastSettings settings{};
+		settings.mReturnDeepestPoint = false;
+		JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector{};
+		const QueryBodyFilter bodyFilter{ _impl->profiles, query };
+		_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {}, {}, bodyFilter);
+		if (!collector.HadHit())
+		{
+			return false;
+		}
+		WriteShapeCastHit(_impl->system, _impl->profiles, collector.mHit, outHit);
+		return true;
+	}
+
 	bool PhysicsWorld::CastSphere(const Vector3f& origin, const float radius, const Vector3f& direction, const float maxDistance,
 		const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const
 	{

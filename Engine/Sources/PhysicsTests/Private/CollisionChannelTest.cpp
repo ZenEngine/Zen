@@ -1,9 +1,7 @@
 #include <ZnPhysics/PhysicsTypes.h>
 #include <ZnPhysics/PhysicsWorld.h>
-#include <ZnPhysics/PhysicsQueryScene.h>
 #include <ZnPhysics/PhysicsCharacter.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
@@ -18,7 +16,6 @@
 //  - 応答表の 2bit パック / 双方の弱い方で関係が決まる
 //  - Jolt ボディ対: Block = 押し返す / Ignore = 抜ける / Overlap = 触れるが押し返さない(sensor 接触)
 //  - レイ: ByChannel(相手の応答が Block)/ ByObjectType(種別マスク)
-//  - ボディ無しクエリ(PhysicsQueryScene)も同じフィルタ
 //  - キャラクター: Block の相手だけを床にする
 //  - 結線層: コンポーネントのプリセット名を WorldGameSettings のプリセットで解く(未知の名前は生値へ退避)
 namespace zen
@@ -203,47 +200,6 @@ namespace zen
 		EXPECT_FALSE(world.CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, kDown, 100.0f, byType, hit));
 	}
 
-	TEST(CollisionChannelTest, QuerySceneFiltersByChannels)
-	{
-		PhysicsWorld store{};
-		PhysicsQueryScene scene{ store };
-		PhysicsShapeDesc slabDesc{};
-		slabDesc.halfExtents = Vector3f{ 5.0f, 0.5f, 5.0f };
-		const PhysicsShapeId slab{ store.CreateShape(slabDesc) };
-		ASSERT_TRUE(slab.IsValid());
-		// 上段(y=5・ch1・ch3 を Ignore)と下段(y=0・ch0・全 Block)。
-		PhysicsCollisionProfile upperProfile{ Profile(1) };
-		upperProfile.SetResponse(3, PhysicsCollisionResponse::Ignore);
-		const PhysicsQueryInstanceId upper{ scene.Add(slab, Vector3f{ 0.0f, 5.0f, 0.0f }, Quaternion::Identity,
-			Vector3f{ 1.0f, 1.0f, 1.0f }, 1u, 1u, upperProfile) };
-		const PhysicsQueryInstanceId lower{ scene.Add(slab, Vector3f{ 0.0f, 0.0f, 0.0f }, Quaternion::Identity,
-			Vector3f{ 1.0f, 1.0f, 1.0f }, 2u, 1u, Profile(0)) };
-		ASSERT_TRUE(upper.IsValid() && lower.IsValid());
-
-		PhysicsQueryHit hit{};
-		PhysicsQueryFilter filter{};
-		ASSERT_TRUE(scene.CastRay(Vector3f{ 0.0f, 20.0f, 0.0f }, kDown, 100.0f, filter, hit));
-		EXPECT_EQ(hit.instance, upper);
-		EXPECT_EQ(hit.objectChannel, 1u);
-		filter.channels.traceChannel = 3; // 上段は ch3 を Ignore → 下段
-		ASSERT_TRUE(scene.CastRay(Vector3f{ 0.0f, 20.0f, 0.0f }, kDown, 100.0f, filter, hit));
-		EXPECT_EQ(hit.instance, lower);
-		EXPECT_EQ(hit.objectChannel, 0u);
-		filter.channels.traceChannel = -1;
-		filter.channels.objectTypeMask = 1u << 0; // 種別 ch0 だけ
-		ASSERT_TRUE(scene.CastRay(Vector3f{ 0.0f, 20.0f, 0.0f }, kDown, 100.0f, filter, hit));
-		EXPECT_EQ(hit.instance, lower);
-		// 箱スイープも同じフィルタ。
-		ASSERT_TRUE(scene.CastBox(Vector3f{ 0.2f, 0.2f, 0.2f }, Vector3f{ 0.0f, 20.0f, 0.0f }, Quaternion::Identity,
-			kDown, 100.0f, filter, hit));
-		EXPECT_EQ(hit.instance, lower);
-		// プロファイルの差し替え(上段を ch0 に)→ 種別 ch0 のフィルタで上段が返る。
-		ASSERT_TRUE(scene.SetProfile(upper, Profile(0)));
-		ASSERT_TRUE(scene.CastRay(Vector3f{ 0.0f, 20.0f, 0.0f }, kDown, 100.0f, filter, hit));
-		EXPECT_EQ(hit.instance, upper);
-		EXPECT_FALSE(scene.SetProfile(PhysicsQueryInstanceId{}, Profile(0)));
-	}
-
 	TEST(CollisionChannelTest, CharacterOnlyStandsOnBlockingBodies)
 	{
 		const auto standY{ [](const PhysicsCollisionProfile& profile)
@@ -283,15 +239,12 @@ namespace zen
 		{
 			World world{};
 			WorldPhysicsAttachment* physics{ nullptr };
-			WorldQueryAttachment* query{ nullptr };
 			PresetWorld()
 			{
 				world.Subsystems().Register<WorldGameSettings>();
 				world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
-				world.Subsystems().Register<WorldQueryAttachment>(nullptr);
 				(void)world.Subsystems().Initialize();
 				physics = &world.Subsystems().GetRequired<WorldPhysicsAttachment>();
-				query = &world.Subsystems().GetRequired<WorldQueryAttachment>();
 				WorldGameSettings& settings{ world.Subsystems().GetRequired<WorldGameSettings>() };
 				PhysicsCollisionProfile ghost{ Profile(5) };
 				ghost.SetResponse(0, PhysicsCollisionResponse::Ignore);
@@ -355,15 +308,15 @@ namespace zen
 		EXPECT_EQ(hit.objectChannel, 1u);
 		(void)solid;
 
-		// ボディ無しクエリも同じ解決: "Ghost"(ch5)の箱を種別マスクで選べる。
+		// World 単位の条件付きレイも同じ解決: "Ghost"(ch5)の箱を種別マスクで選べる。
 		(void)attached.Spawn(Vector3f{ 30.0f, 0.5f, 0.0f }, Vector3f{ 0.5f, 0.5f, 0.5f }, false, u8"Ghost");
-		PhysicsQueryFilter filter{};
+		WorldPhysicsAttachment::QueryFilter filter{};
 		filter.channels.objectTypeMask = 1u << 5;
-		PhysicsQueryHit queryHit{};
-		ASSERT_TRUE(attached.query->CastRay(Vector3f{ 30.0f, 10.0f, 0.0f }, kDown, 100.0f, filter, queryHit));
+		WorldPhysicsAttachment::QueryHit queryHit{};
+		ASSERT_TRUE(attached.physics->CastRay(Vector3f{ 30.0f, 10.0f, 0.0f }, kDown, 100.0f, filter, queryHit));
 		EXPECT_EQ(queryHit.objectChannel, 5u);
 		EXPECT_NEAR(queryHit.position.GetY(), 1.0f, 0.01f);
 		filter.channels.objectTypeMask = 1u << 1; // ch1 は x=30 に無い → 床(ch0)も対象外 → 当たらない
-		EXPECT_FALSE(attached.query->CastRay(Vector3f{ 30.0f, 10.0f, 0.0f }, kDown, 100.0f, filter, queryHit));
+		EXPECT_FALSE(attached.physics->CastRay(Vector3f{ 30.0f, 10.0f, 0.0f }, kDown, 100.0f, filter, queryHit));
 	}
 }

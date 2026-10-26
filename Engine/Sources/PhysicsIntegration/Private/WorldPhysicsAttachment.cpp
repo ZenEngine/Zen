@@ -415,6 +415,85 @@ namespace zen
 		return result;
 	}
 
+	namespace
+	{
+		/** QueryFilter をボディの述語にする(結線元 Entity の表示状態・除外集合。Collider と地形セクタの Body が対象)。 */
+		class EntityBodyPredicate final : public IPhysicsBodyPredicate
+		{
+		public:
+			EntityBodyPredicate(const WorldPhysicsAttachment& physics, const World& world,
+				const WorldPhysicsAttachment::QueryFilter& filter) noexcept
+				: _physics{ physics }, _world{ world }, _filter{ filter } {}
+
+			bool Accept(const PhysicsBodyId body) const override
+			{
+				const EntityHandle entity{ _physics.FindEntityByBody(body) };
+				const uint64_t raw{ static_cast<uint64_t>(entity) };
+				if (raw == 0)
+				{
+					return true; // 結線元の無い Body(焼き込み配置など)は常に候補
+				}
+				for (const uint64_t excluded : _filter.excludeEntities)
+				{
+					if (excluded == raw)
+					{
+						return false;
+					}
+				}
+				if (_filter.includeVisible && _filter.includeHidden)
+				{
+					return true;
+				}
+				const Entity* const owner{ _world.GetEntity(entity) };
+				const bool visible{ owner != nullptr && owner->IsVisibleInHierarchy() };
+				return visible ? _filter.includeVisible : _filter.includeHidden;
+			}
+
+		private:
+			const WorldPhysicsAttachment& _physics;
+			const World& _world;
+			const WorldPhysicsAttachment::QueryFilter& _filter;
+		};
+
+		void WriteQueryHit(const WorldPhysicsAttachment& physics, const PhysicsRayHit& hit, WorldPhysicsAttachment::QueryHit& out) noexcept
+		{
+			out.entity = physics.FindEntityByBody(hit.body);
+			out.body = hit.body;
+			out.position = hit.position;
+			out.normal = hit.normal;
+			out.fraction = hit.fraction;
+			out.objectChannel = hit.objectChannel;
+		}
+	}
+
+	bool WorldPhysicsAttachment::CastRay(const Vector3f& origin, const Vector3f& direction, const float maxDistance,
+		const QueryFilter& filter, QueryHit& outHit) const
+	{
+		const EntityBodyPredicate predicate{ *this, _world, filter };
+		const PhysicsQueryDesc desc{ .channels = filter.channels, .bodies = &predicate, .surfaces = filter.surfaces };
+		PhysicsRayHit hit{};
+		if (!_physics.CastRay(origin, direction, maxDistance, desc, hit))
+		{
+			return false;
+		}
+		WriteQueryHit(*this, hit, outHit);
+		return true;
+	}
+
+	bool WorldPhysicsAttachment::CastBox(const Vector3f& halfExtents, const Vector3f& position, const Quaternion& rotation,
+		const Vector3f& direction, const float maxDistance, const QueryFilter& filter, QueryHit& outHit) const
+	{
+		const EntityBodyPredicate predicate{ *this, _world, filter };
+		const PhysicsQueryDesc desc{ .channels = filter.channels, .bodies = &predicate, .surfaces = filter.surfaces };
+		PhysicsRayHit hit{};
+		if (!_physics.CastBox(halfExtents, position, rotation, direction, maxDistance, desc, hit))
+		{
+			return false;
+		}
+		WriteQueryHit(*this, hit, outHit);
+		return true;
+	}
+
 	EntityHandle WorldPhysicsAttachment::FindEntityByBody(const PhysicsBodyId body) const noexcept
 	{
 		if (!body.IsValid())

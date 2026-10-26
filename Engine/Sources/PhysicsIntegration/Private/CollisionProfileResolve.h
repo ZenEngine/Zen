@@ -10,7 +10,7 @@ namespace zen
 	* コンポーネントの衝突設定(プリセット名 / 種別チャネル / 応答表)を物理のプロファイルへ解く
 	* (Docs/Design/CollisionChannels.md)。プリセット名が空でなく、World の起動構成(WorldGameSettings)に
 	* その名前があればそれを使う。無ければ(名前が空・設定未着・未知の名前)コンポーネントの生値をそのまま使う。
-	* 結線層(WorldPhysicsAttachment / WorldQueryAttachment)の唯一の解決点。
+	* 結線層(WorldPhysicsAttachment)の唯一の解決点。
 	*/
 	[[nodiscard]] inline PhysicsCollisionProfile ResolveCollisionProfile(const World& world, StringView preset,
 		uint8_t objectChannel, uint64_t responses) noexcept

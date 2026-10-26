@@ -250,6 +250,38 @@ namespace zen
 		/** 結線済み剛体数(テスト/統計用。キャラクターは含まない)。 */
 		[[nodiscard]] size_t BindingCount() const noexcept { return _bindings.size(); }
 
+		//--- World 単位のレイ / 箱スイープ(Collision.md §3-8: 編集中も立っている静的ボディへの問い合わせ)---
+		/**
+		* ボディを引く条件に Entity の情報を足したもの。エディタの床スナップ・配置・川の障害物・C# の QueryCast* が使う。
+		*  - includeVisible / includeHidden: 結線元 Entity の IsVisibleInHierarchy で選ぶ(両方 true = 見ない)
+		*  - excludeEntities: 結線元 Entity(raw)が入っているボディは候補にしない(選択と子孫など)
+		*  - channels / surfaces: PhysicsQueryDesc と同じ(surfaces = 面の意味論。床スナップは true)
+		* 表示 / 除外は Collider の結線元(FindEntityByBody)で判定する。地形セクタの Body も結線元で判定し、焼き込み配置の Body は
+		* 常に候補(個体の表は Entity 単位で大きく、表示 / 除外の意味が薄い)。
+		* 問い合わせの前に <see cref="SyncBindings"/> で結線を同期点まで進めること(Ready 直後・編集直後の反映)。
+		*/
+		struct QueryFilter final
+		{
+			bool includeVisible{ true };
+			bool includeHidden{ true };
+			Span<const uint64_t> excludeEntities{};
+			PhysicsQueryChannelFilter channels{};
+			bool surfaces{ false };
+		};
+		struct QueryHit final
+		{
+			EntityHandle entity{};  // 結線元(地形セクタはその Entity。焼き込み配置は無効)
+			PhysicsBodyId body{};
+			Vector3f position{ 0.0f, 0.0f, 0.0f };
+			Vector3f normal{ 0.0f, 1.0f, 0.0f };
+			float fraction{ 1.0f };
+			uint8_t objectChannel{ 0 };
+		};
+		[[nodiscard]] bool CastRay(const Vector3f& origin, const Vector3f& direction, float maxDistance,
+			const QueryFilter& filter, QueryHit& outHit) const;
+		[[nodiscard]] bool CastBox(const Vector3f& halfExtents, const Vector3f& position, const Quaternion& rotation,
+			const Vector3f& direction, float maxDistance, const QueryFilter& filter, QueryHit& outHit) const;
+
 		/** 結線済みキャラクター数(テスト/統計用)。 */
 		[[nodiscard]] size_t CharacterCount() const noexcept { return _characters.size(); }
 

@@ -26,7 +26,6 @@
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // v32: ボディ無しの空間クエリ(queryCastRay / queryCastBox)
 #include <ZnNavigationIntegration/WorldNavigation.h>     // v39: ナビゲーション(Docs/Design/Navigation.md N3)
 #include <ZnEngine/Camera/WorldCameraAttachment.h> // カメラ(CameraDirector)native api
 #include <ZnEngine/ViewPresentation.h>           // 画面フェード + 見え方の先読み(v37)
@@ -262,7 +261,8 @@ namespace zen
 			//    outHit = float[7](位置 xyz / 法線 xyz / fraction)、outEntity = 当たったボディの結線元 Entity(不明 = 0)、
 			//    outObjectChannel = 相手の種別チャネル。戻り 1 = ヒット / 0 = ミス / -1 = 物理(クエリ層)が World に無い。
 			//    physicsCastRay: シミュレーションのボディ(WorldPhysicsAttachment)へのレイ。
-			//    queryCastRay / queryCastBox: ボディ無しのクエリ層(WorldQueryAttachment。layerMask = 表示 1 / 非表示 2)。 ---
+			//    queryCastRay / queryCastBox: 面の意味論(壁にめり込んだ点から落としても床に当たる)+ 表示 / 非表示のレイヤ(layerMask = 表示 1 /
+			//    非表示 2)で、編集中も立っている静的ボディへ(Collision.md §3-8。2026-10-26 までは別のボディ無しクエリ層だった)。 ---
 			int32_t (*physicsCastRay)(const float* originXyz, const float* directionXyz, float maxDistance,
 				int32_t traceChannel, uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
 			int32_t (*queryCastRay)(const float* originXyz, const float* directionXyz, float maxDistance, uint32_t layerMask,
@@ -2079,31 +2079,35 @@ namespace zen
 			return 1;
 		}
 
-		[[nodiscard]] WorldQueryAttachment* GetQueryAttachment()
+		/** C# の QueryCast*(layerMask = 表示 1 / 非表示 2)を World の物理の条件へ(面の意味論。Collision.md §3-8)。 */
+		[[nodiscard]] WorldPhysicsAttachment::QueryFilter MakeWorldQueryFilter(const uint32_t layerMask, const int32_t traceChannel,
+			const uint32_t objectTypeMask) noexcept
 		{
-			ScriptHost::Impl* impl{ GetImplOnGameThread() };
-			return impl != nullptr ? impl->activeWorld->Subsystems().Get<WorldQueryAttachment>() : nullptr;
+			return WorldPhysicsAttachment::QueryFilter{
+				.includeVisible = (layerMask & 1u) != 0u,
+				.includeHidden = (layerMask & 2u) != 0u,
+				.channels = MakeChannelFilter(traceChannel, objectTypeMask),
+				.surfaces = true,
+			};
 		}
 
 		int32_t NativeQueryCastRay(const float* originXyz, const float* directionXyz, const float maxDistance, const uint32_t layerMask,
 			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
 		{
-			WorldQueryAttachment* const query{ GetQueryAttachment() };
-			if (query == nullptr || originXyz == nullptr || directionXyz == nullptr)
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
 			{
 				return -1;
 			}
-			PhysicsQueryFilter filter{};
-			filter.layerMask = layerMask;
-			filter.channels = MakeChannelFilter(traceChannel, objectTypeMask);
-			PhysicsQueryHit hit{};
-			if (!query->CastRay(Vector3f{ originXyz[0], originXyz[1], originXyz[2] },
+			const WorldPhysicsAttachment::QueryFilter filter{ MakeWorldQueryFilter(layerMask, traceChannel, objectTypeMask) };
+			WorldPhysicsAttachment::QueryHit hit{};
+			if (!physics->CastRay(Vector3f{ originXyz[0], originXyz[1], originXyz[2] },
 				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance, filter, hit))
 			{
 				return 0;
 			}
 			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
-			if (outEntity != nullptr) { *outEntity = hit.userId; } // WorldQueryAttachment の userId = Entity raw
+			if (outEntity != nullptr) { *outEntity = static_cast<uint64_t>(hit.entity); }
 			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
 			return 1;
 		}
@@ -2112,16 +2116,14 @@ namespace zen
 			const float* directionXyz, const float maxDistance, const uint32_t layerMask, const int32_t traceChannel,
 			const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
 		{
-			WorldQueryAttachment* const query{ GetQueryAttachment() };
-			if (query == nullptr || halfExtentsXyz == nullptr || positionXyz == nullptr || rotationXyzw == nullptr || directionXyz == nullptr)
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || halfExtentsXyz == nullptr || positionXyz == nullptr || rotationXyzw == nullptr || directionXyz == nullptr)
 			{
 				return -1;
 			}
-			PhysicsQueryFilter filter{};
-			filter.layerMask = layerMask;
-			filter.channels = MakeChannelFilter(traceChannel, objectTypeMask);
-			PhysicsQueryHit hit{};
-			if (!query->CastBox(Vector3f{ halfExtentsXyz[0], halfExtentsXyz[1], halfExtentsXyz[2] },
+			const WorldPhysicsAttachment::QueryFilter filter{ MakeWorldQueryFilter(layerMask, traceChannel, objectTypeMask) };
+			WorldPhysicsAttachment::QueryHit hit{};
+			if (!physics->CastBox(Vector3f{ halfExtentsXyz[0], halfExtentsXyz[1], halfExtentsXyz[2] },
 				Vector3f{ positionXyz[0], positionXyz[1], positionXyz[2] },
 				Quaternion{ rotationXyzw[0], rotationXyzw[1], rotationXyzw[2], rotationXyzw[3] },
 				Vector3f{ directionXyz[0], directionXyz[1], directionXyz[2] }, maxDistance, filter, hit))
@@ -2129,7 +2131,7 @@ namespace zen
 				return 0;
 			}
 			WriteQueryHit(outHit, hit.position, hit.normal, hit.fraction);
-			if (outEntity != nullptr) { *outEntity = hit.userId; }
+			if (outEntity != nullptr) { *outEntity = static_cast<uint64_t>(hit.entity); }
 			if (outObjectChannel != nullptr) { *outObjectChannel = hit.objectChannel; }
 			return 1;
 		}

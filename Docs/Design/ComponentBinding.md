@@ -99,7 +99,6 @@ Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)�
 | `RenderSceneBinder` | ○ | ○(`AddComponent` が MarkChanged → flush) | ○ | ○(MarkChanged → Extract。entity 全体を再導出) | ○(Unresolved → 資産イベント) | 常に同期 |
 | `WorldPhysicsAttachment`(調査時。2026-10-25 に基底へ移行 = §5 の 4) | ○(`BindEntity`) | **×**(Added を観測しない。テスト: 結線数 1 → 1) | ○ | **×**(結線時に 1 回読むだけ。質量・摩擦・反発・`Interpolate`・形状すべて。テスト: `SetInterpolate(false)` 後も補間されたまま) | ○(`PollBindings`) | 結線は常に、Step は Play 中 |
 | `WorldAnimationAttachment`(調査時。2026-10-25 に基底へ移行 = §4.5) | ○(`BindEntity`) | ×(Added を観測しない) | ○ | 結線時に写す値は無い(全部 Gather が毎回読む) | − | 常に評価 |
-| `WorldQueryAttachment` | △(クエリ直前に型索引走査) | △ | ○ | △(走査で追従) | − | 常に |
 | `ScriptComponentSink` | ○ | ○ | ○ | ○(`OnScriptValuesChanged`) | − | Play 中 |
 
 事実:
@@ -209,7 +208,7 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
 - `WorldSpringArmAttachment`: 2026-10-26 に廃止(SpringArm は C# の同梱スクリプト `ZenManaged.SpringArm` へ。SpringArm.md)。
   `WorldNavigation`(障害物の追跡): 2026-10-26 に基底へ移行(毎フレームの `ComponentsOf<NavObstacleComponent>` 走査と表の作り直しをやめ、
   Bind / Unbind / 変更で基準の箱と作り直しの依頼を更新。Navigation.md)。
-  `WorldQueryAttachment`: 走査型のまま(問い合わせごとの候補の作り直し。費用が問題になった時点で基底へ。API 不変)。
+  `WorldQueryAttachment`: 2026-10-26 に廃止(編集中の問い合わせは `WorldPhysicsAttachment::CastRay / CastBox` へ。Collision.md §3-8)。
 - **子孫への波及(2026-10-26)**: 基底は変更の記録に subtree が立っていれば(Transform の変更・親替え)、その Entity の結線済みの子孫へ
   `Transform` の変更(entityWide)を併合して届ける(親が動けば子のワールド姿勢も変わる)。描画 binder が自前で行っていた波及と同じ契約を
   物理・アニメ・ナビにも与える。テスト: `WorldBindingSubsystemTest.ParentTransformChangeReachesBoundDescendants`。

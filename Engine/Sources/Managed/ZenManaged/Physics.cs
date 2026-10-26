@@ -23,7 +23,7 @@ public static class CollisionChannel
     public static uint ObjectTypeBit(int channel) => channel is >= 0 and < 32 ? 1u << channel : 0u;
 }
 
-/// <summary>ボディ無しクエリ層(WorldQueryAttachment)のレイヤ。エディタ操作は Visible だけ、ゲームは両方を対象にできる。</summary>
+/// <summary>QueryCastRay / QueryCastBox のレイヤ(結線元 Entity の表示状態)。エディタ操作は Visible だけ、ゲームは両方を対象にできる。</summary>
 [System.Flags]
 public enum QueryLayers : uint
 {
@@ -92,7 +92,7 @@ public static class RigidBodyPhysics
 /// 物理クエリのサービス契約(ワールド全体への問い合わせなので静的サービス。GameplayScriptingModel.md「API の入口の決まり」。ゲームスレッド専用)。
 /// <list type="bullet">
 ///   <item><see cref="CastRay"/> = シミュレーションのボディ(PhysicsWorld)へのレイ。動くもの(Dynamic/Kinematic/キャラクターの押し相手)を含む。</item>
-///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = ボディ無しのクエリ層(PhysicsQueryScene)。編集中の World でも
+///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = 同じ World の物理へ面の意味論 + 表示レイヤで(Collision.md §3-8)。編集中の World でも
 ///     コライダー/地形の形状に答える(床スナップ・配置と同じ層)。</item>
 /// </list>
 /// フィルタは UE と同じ 2 軸(Docs/Design/CollisionChannels.md): <c>traceChannel</c>(ByChannel = 相手の応答が Block のボディだけ)と
@@ -148,7 +148,10 @@ public static class Physics
         return true;
     }
 
-    /// <summary>ボディ無しクエリ層への closest-hit レイ(形状は面として扱う = 凸の内側から始まるレイは捕まらない)。</summary>
+    /// <summary>
+    /// 面の意味論の closest-hit レイ(形状を面として扱う = 壁にめり込んだ点から落としても壁で止まらず床に当たる)。layers で
+    /// 結線元 Entity の表示 / 非表示を選べる。相手は CastRay と同じ World の物理(編集中も静的ボディは立っている。Collision.md §3-8)。
+    /// </summary>
     public static unsafe bool QueryCastRay(in Vector3 origin, in Vector3 direction, float maxDistance, out PhysicsHit hit,
         QueryLayers layers = QueryLayers.All, int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
     {
