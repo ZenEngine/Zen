@@ -32,7 +32,8 @@ if (-not $msbuild) {
 $vsRoot = & $vswhere -latest -products * -property installationPath | Select-Object -First 1
 
 $project = Join-Path $PSScriptRoot "Zen.VisualStudio.csproj"
-$args = @($project, "/restore", "/nologo", "/v:m", "/p:Configuration=$Configuration")
+# nodeReuse を切る: 残った MSBuild.exe ノードが VSIXInstaller の「ブロックしているプロセス」になり、/quiet だと黙って入らない
+$args = @($project, "/restore", "/nologo", "/v:m", "/nodeReuse:false", "/p:Configuration=$Configuration")
 if ($Deploy) {
     $args += "/p:DeployExtension=true"
 }
@@ -53,7 +54,31 @@ if ($Install) {
     if (-not (Test-Path $installer)) {
         throw "VSIXInstaller.exe が見つかりません: $installer"
     }
+    $blocking = Get-Process -Name devenv, MSBuild, VBCSCompiler, ServiceHub.Host.dotnet.x64, ServiceHub.RoslynCodeAnalysisService -ErrorAction SilentlyContinue
+    if ($blocking) {
+        throw "VSIXInstaller をブロックするプロセスが動いています(閉じてから再実行): " + (($blocking | ForEach-Object { "$($_.ProcessName)($($_.Id))" }) -join ", ")
+    }
     Write-Host "[Zen.VisualStudio] インストール: $installer /quiet $vsix"
+    $startedAt = Get-Date
     & $installer /quiet $vsix
     Write-Host "[Zen.VisualStudio] VSIXInstaller exit $LASTEXITCODE(1001 = 既に同じ版が入っている。反映は VS の再起動後)"
+    # /quiet は子プロセスに任せてすぐ戻り、失敗(ブロックしているプロセス等)でも 0 を返す。終わるのを待ってログで結果を確かめる。
+    $waited = 0
+    while ((Get-Process -Name VSIXInstaller -ErrorAction SilentlyContinue) -and $waited -lt 180) { Start-Sleep -Seconds 2; $waited += 2 }
+    $logs = Get-ChildItem $env:TEMP -Filter "dd_VSIXInstaller_*.log" | Where-Object { $_.LastWriteTime -ge $startedAt } | Sort-Object LastWriteTime
+    $installed = $false
+    foreach ($log in $logs) {
+        $lines = Get-Content $log.FullName -Encoding UTF8
+        if ($lines | Where-Object { $_ -match 'インストールが正常に完了しました|Install completed successfully' }) { $installed = $true }
+        $problem = $lines | Where-Object { $_ -match 'BlockingProcessesException|Exception:' } | Select-Object -First 3
+        if ($problem) {
+            Write-Host "[Zen.VisualStudio] 注意: インストーラのログに問題が記録されています($($log.FullName)):"
+            $problem | ForEach-Object { Write-Host "    $_" }
+        }
+    }
+    if ($installed) {
+        Write-Host "[Zen.VisualStudio] インストール完了(VS を起動すると Debug > Attach to Zen が使えます)"
+    } else {
+        throw "インストールの完了がログで確認できませんでした(ログ: $($logs.FullName -join ', '))"
+    }
 }
