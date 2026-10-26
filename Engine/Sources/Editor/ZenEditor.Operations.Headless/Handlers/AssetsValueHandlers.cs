@@ -134,10 +134,23 @@ namespace ZenEditor.Operations.Headless.Handlers
             ReadableObject owner = target.Field == null ? target : AssetObjects.Resolve(view, registry, OwnerOf(target));
             JsonObject patch = target.Field == null ? RequireObject(value) : Wrap(target.Field, value);
             TypeRegistry schema = AssetsValues.RequireRegistry(owner.Registry);
-            if (edit.Level != null && owner.Kind == ReadableObject.KindAsset)
+            if (view.Asset is EntityAsset && owner.Kind == ReadableObject.KindAsset)
             {
+                // レベルも Prefab も本体(Name)は文書の Undo に乗らない(§6f.4)。Prefab は共有実体の経路に入るので、型で見る。
                 throw new OperationException($"{view.VirtualPath}: the fields of a {view.TypeName} itself cannot be set by assets.set (only its entities' components)", OperationExitCode.InvalidArguments)
                     { Hint = "Point at a component: e<id>/type/<Type> or Root/Lamp/<Type>." };
+            }
+            if (edit.Level == null && view.Asset is not ScriptDataAsset)
+            {
+                // CLR の書き戻しは項目を値から組み直す。多相の列(マテリアルのノードなど)は組み直せず、適用は通っても Undo で落ちる。書く前に拒む。
+                foreach (KeyValuePair<string, JsonNode?> item in patch)
+                {
+                    if (ConfigReflector.StructMember(view.Asset.GetType(), item.Key) is { } member && ConfigReflector.WriteBackProblem(member.Type) is { } problem)
+                    {
+                        throw new OperationException($"{view.VirtualPath}: '{item.Key}' cannot be set by assets.set: {problem}", OperationExitCode.InvalidArguments)
+                            { Hint = "Use the asset's own operations (e.g. material.*) for this field." };
+                    }
+                }
             }
 
             // 面の今の値は既定値を重ねた完全な形(ScriptData は Decode、コンポーネントは生成時、CLR は ReadValues)。複製に当てて、通ったときだけ採用する。

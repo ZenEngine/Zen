@@ -503,7 +503,9 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
     書き口 `AssetWriting`(レベル = `LevelEditing.OpenAsync`、他 = `AssetEditing.OpenAsync`)、面は `AssetObjects`(読みと同じ)、検証は `PropertyValuePatch`
     (`ScriptDataValueOperations.Apply` もこれに乗せ、独自の検証を削除)。参照の受ける形(`{"path"}` / `{"id"}` / `{"name"}`)は `PropertyValuePatch.IReferenceForms`
     で解決(アセットは `<asset>` と同じ解決 = 拡張子の省略可・ヘッダから id、エンティティはその文書)。旧 `level.set` / `texture.set` は段 5 まで残す。
-    Prefab の中は 3-b(台帳)まで本体だけ
+    Prefab の中は 3-b(台帳)まで本体だけ。CLR の書き戻しは配列の要素を値から作り直すので、要素が abstract / 既定コンストラクタ無し /
+    `[Browsable(false)]` の状態を持つ列(マテリアルのノード・配置のレイヤー)は書く前に引数エラー(`ConfigReflector.WriteBackProblem`。
+    その型の専用の op で扱う)。レベル・Prefab の本体(`Name`)も引数エラー
   - [ ] 3-b `IEntityDocumentRegistry` + 構造編集 5 本の `object` 化(`world.create-entity` / `entity.add-component` / `remove-component` / `set-parent` / `destroy`)
   - [ ] 3-c `world.spawn-prefab` / `entity.duplicate` / `entity.to-prefab`(Prefab 化のファイル書き出しを UI から `ZenEditor.Prefab` へ切り出す)
   - [ ] 3-d `assets.save` / `world.open` / `world.new` / `scripts.build`(ビルドの処理を UI の無いアセンブリへ)

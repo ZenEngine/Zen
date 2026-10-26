@@ -16,6 +16,7 @@ using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless;
 using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Operations.Hosting;
+using ZenEditor.Prefab;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Config;
 using ZenEditor.Reflection.Entities;
@@ -94,15 +95,34 @@ namespace ZenEditor.Tests
             Write("MI_Test", new MaterialInstanceAsset(), AssetId.New());
             _types.RegisterType(new AssetTypeDescriptor { Type = typeof(ClrValuesAsset), DisplayName = "Clr Values" });
             Write("V_Clr", new ClrValuesAsset { Count = 3, Tag = Guid.NewGuid() }, AssetId.New());
+            _types.RegisterType(new AssetTypeDescriptor { Type = typeof(PrefabAsset), DisplayName = "Prefab" });
+            Write("P_Lamp", new PrefabAsset { Name = "P_Lamp" }, AssetId.New());
         }
 
-        /// <summary>CLR の幅付き整数と Guid(書き戻しの変換が拒む・黙って Empty にする型)。</summary>
+        /// <summary>CLR の幅付き整数と Guid(書き戻しの変換が拒む・黙って Empty にする型)と、多相の列(値から組み直せない型)。</summary>
         [AssetType("Test.ClrValues")]
         public sealed class ClrValuesAsset : Asset
         {
             [ZnProperty] public uint Count { get; set; }
 
             [ZnProperty] public Guid Tag { get; set; }
+
+            [ZnProperty] public List<Note> Notes { get; set; } = new();
+
+            [ZnProperty] public List<Layer> Layers { get; set; } = new();
+        }
+
+        public abstract class Note
+        {
+            public string Text { get; set; } = string.Empty;
+        }
+
+        /// <summary>値に出ない状態(<c>Id</c>)を持つ要素。作り直すと失われる。</summary>
+        public sealed class Layer
+        {
+            public string Name { get; set; } = string.Empty;
+
+            [System.ComponentModel.Browsable(false)] public Guid Id { get; set; }
         }
 
         private void Write(string name, Asset asset, AssetId id) =>
@@ -241,6 +261,16 @@ namespace ZenEditor.Tests
             Guid tag = Guid.NewGuid();
             Assert.Equal($"Count:3>7,Tag:{values.Tag}>{tag}", Flat((await SetAsync(stack, "/Game/V_Clr", null, $$"""{ "Count": 7, "Tag": "{{tag}}" }""")).Change!).Fields);
             Assert.Equal((7u, tag), (ReadBack<ClrValuesAsset>("V_Clr").Count, ReadBack<ClrValuesAsset>("V_Clr").Tag));
+
+            // 多相の列(宣言型が abstract)は値から組み直せない(適用は通っても Undo で落ちる)ので、書く前に拒む。
+            Assert.Contains("Note is abstract", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/V_Clr", null, """{ "Notes": [] }"""))).Message);
+            // 要素が値に出ない状態([Browsable(false)])を持つ列も同じ(作り直した要素でその状態が消え、Undo でも戻らない)。
+            Assert.Contains("hidden from values (Id)", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/V_Clr", null, """{ "Layers": [ { "Name": "a" } ] }"""))).Message);
+            Assert.Equal(7u, ReadBack<ClrValuesAsset>("V_Clr").Count);
+
+            // Prefab の本体(Name)もレベルと同じく書けない(共有実体の経路に入るが、文書の Undo に乗らない)。
+            Assert.Contains("cannot be set by assets.set", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/P_Lamp", null, """{ "Name": "X" }"""))).Message);
+            Assert.Equal("P_Lamp", ReadBack<PrefabAsset>("P_Lamp").Name);
         });
 
         [Fact]
