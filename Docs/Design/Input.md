@@ -36,7 +36,7 @@
 | `WorldInputAttachment` | Engine(per-world) | エンティティ単位の結線 `BindEntity`/`UnbindEntity`((プレイヤー, コンテキスト)ごとの参照数)。BeginPlay で World の PlayerInputComponent を走査して全部結線、play 中は Possess(GameFramework.md §4)が Body ごとに結線/解除、EndPlay で全部降ろす。未ロード参照は警告して飛ばす |
 | `EngineLoop` | Entry | registry の所有者(0=メインビューポート=キーボード/マウス+物理パッド 0)。物理デバイスはフレームに 1 回採り、各プレイヤーが自分の割り当て分を流し込んで評価。`PossessGameView(true)` でプレイヤー 0 の `ActivateDefaults`、`false` で `DeactivateAll` |
 | `ScriptHost::SetInputContextHandler` / `SetInputContextByIdHandler` | Scripting | C# `Input.SetContextActive` の届け先(名前/アセット id。Scripting は Input 非依存のまま関数ポインタで結線) |
-| `ZenEditor.Input` | Editor(C#) | `InputActionAsset` / `InputMappingContextAsset`(反射 DetailPanel で編集)、`InputMappingContextCooker`(Include 依存で InputAction を開き畳む。RuntimeUsesCookedOutput=true)、`zen migrate-input`(旧 Input.json → アセット) |
+| `ZenEditor.Input` | Editor(C#) | `InputActionAsset` / `InputMappingContextAsset`(反射 DetailPanel で編集。専用の編集画面は無く、型別エディタ未登録のアセットの既定 = `DetailsFallbackAssetEditorProvider` が共通の詳細パネル編集タブで開く。2026-10-26 までは仮窓しか出ず編集できなかった。Control は文字列(`Key.UpArrow` 等。名前の真実は C++ `ParseControlId`)で、型付きピッカーは未)、`InputMappingContextCooker`(Include 依存で InputAction を開き畳む。RuntimeUsesCookedOutput=true)、`zen migrate-input`(旧 Input.json → アセット) |
 
 配送順(ウィンドウイベント): ImGui → ゲーム UI → スクリプトの生キー記録 → **KeyboardMouseBridge** →
 ViewportClientList(編集側/実行側 client)。UI が消費した入力はアクション層へ届かない。
