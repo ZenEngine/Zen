@@ -213,15 +213,23 @@ namespace ZenEditor.Tests
             Assert.Equal("Bulb", prefab.Entities.Single().Children.Single().Name);
 
             // 2 回目(共有実体はロード済み・実体あり)も同じ経路で続きから書ける。
+            LevelView beforeSave = await stack.Editing.ReadAsync(PrefabPath);
             WorldStructureResponse added = await new EntityAddComponentHandler(stack.Editing, _factory).HandleAsync(
                 new EntityAddComponentRequest { Asset = PrefabPath, Object = "Root/Bulb", Type = "TagComponent" }, _context);
             Assert.Equal((true, false), (added.Saved, added.OpenInEditor));
             Assert.Contains(ReadBack<PrefabAsset>("P_Lamp").Entities.Single().Children.Single().Components, c => c.Type.Name == "TagComponent");
 
-            // 保存しない = 共有実体に変更が残り(次の op から見える)、ファイルは変わらない。
+            // 保存した = ディスクが真実。共有実体から組んだ文書は捨てられ、次は組み直す。
+            LevelView afterSave = await stack.Editing.ReadAsync(PrefabPath);
+            Assert.False(afterSave.IsOpenInEditor);
+            Assert.NotSame(beforeSave.Document, afterSave.Document);
+
+            // 保存しない = 共有実体に変更が残り(次の op から見える)、ファイルは変わらない。文書は同じものを持ち回る(読むたびに作り直さない)。
             byte[] before = File.ReadAllBytes(Real("P_Lamp"));
             await new EntityDestroyHandler(stack.Editing, _factory).HandleAsync(new EntityDestroyRequest { Asset = PrefabPath, Object = "Root/Bulb", NoSave = true }, _context);
             Assert.Equal(before, File.ReadAllBytes(Real("P_Lamp")));
+            Assert.True(stack.Assets.IsDirty(_prefabId)); // セッションは登録しないが dirty は見える
+            Assert.Same(afterSave.Document, (await stack.Editing.ReadAsync(PrefabPath)).Document);
             Assert.Contains("No child", (await ArgumentErrorAsync(() => new EntityDestroyHandler(stack.Editing, _factory).HandleAsync(
                 new EntityDestroyRequest { Asset = PrefabPath, Object = "Root/Bulb" }, _context))).Message);
         });

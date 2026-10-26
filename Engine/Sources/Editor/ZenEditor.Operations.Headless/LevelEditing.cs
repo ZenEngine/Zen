@@ -213,15 +213,25 @@ namespace ZenEditor.Operations.Headless
             return (prepared, true);
         }
 
+        // 共有実体から組んだ Prefab の文書(id ごとに 1 つ)。作り直すと拡張(ネスト Prefab の派生個体)が永続ブロブから復元されて、
+        // 保存していない編集が消える・読むたびに文書と拡張の状態が溜まる。タブが開いたら、保存したら、別経路で保存されたら捨てる。
+        private readonly Dictionary<AssetId, EntityDocument> _shared = new();
+        private bool _observingSaves;
+
         /// <summary>
-        /// Prefab の文書: 開いているタブ(<see cref="IEntityDocumentRegistry"/>)のもの、無ければ共有実体から組む(Prefab エディタと同じ Hydrate + 拡張。
+        /// Prefab の文書: 開いているタブ(<see cref="IEntityDocumentRegistry"/>)のもの、無ければ共有実体から組んだもの(Prefab エディタと同じ Hydrate + 拡張。
         /// Undo はこの文書だけの履歴 = 戻す相手がいない)。読み込みを待つ間にタブが開けばそちらを使う(同じ実体の上に文書を 2 つ作らない)。
         /// </summary>
         private async Task<(EntityDocument Document, WorldDocumentSource Source)> PrefabDocumentAsync(AssetId id, string assetPath, CancellationToken cancellation)
         {
             if (documents?.Find(id) is { } open)
             {
+                DiscardShared(id); // タブの文書が真実。共有実体から組んだものは古い
                 return (open, WorldDocumentSource.Tab);
+            }
+            if (_shared.TryGetValue(id, out EntityDocument? kept))
+            {
+                return (kept, WorldDocumentSource.Shared);
             }
             AssetHandle<EntityAsset> handle = await assets.LoadAssetAsync<EntityAsset>(id, cancellation).ConfigureAwait(true);
             if (!assets.TryGet(handle, out EntityAsset asset))
@@ -232,11 +242,30 @@ namespace ZenEditor.Operations.Headless
             {
                 return (opened, WorldDocumentSource.Tab);
             }
+            if (_shared.TryGetValue(id, out EntityDocument? built))
+            {
+                return (built, WorldDocumentSource.Shared); // 読み込みを待つ間に別の op が組んだ
+            }
             if (factory != null)
             {
                 LevelPersistence.Hydrate(asset, factory); // 実体が既にあれば bind だけ(Prefab エディタと同じ経路)
             }
-            return (new EntityDocument(asset, new UndoRedoHistory(), extensions), WorldDocumentSource.Shared);
+            if (!_observingSaves)
+            {
+                _observingSaves = true;
+                assets.Saved += DiscardShared; // 別経路(Prefab エディタ・Save All)で保存された = ディスクが真実。次は組み直す
+            }
+            var document = new EntityDocument(asset, new UndoRedoHistory(), extensions);
+            _shared[id] = document;
+            return (document, WorldDocumentSource.Shared);
+        }
+
+        private void DiscardShared(AssetId id)
+        {
+            if (_shared.Remove(id, out EntityDocument? document))
+            {
+                document.Discard();
+            }
         }
 
         /// <summary>今開いているレベルを置き換えてよいか。未保存の変更(捨てられる)・操作の途中(履歴のスコープが開いていて Clear できない)なら拒否。</summary>
@@ -266,15 +295,22 @@ namespace ZenEditor.Operations.Headless
         {
             if (edit.Source == WorldDocumentSource.Shared)
             {
-                // どこにも開いていない Prefab。セッションを登録して保存する(AssetManager は登録済みのセッションにだけ PrepareForSave を呼ぶ)。
-                // 保存しないときは登録したまま残す(dirty が見え、次の保存で書かれる。エディタで開けばそのタブのセッションに置き換わる)。
-                IAssetSessionRegistry registryOfSessions = sessions
-                    ?? throw new InvalidOperationException("LevelEditing needs IAssetSessionRegistry to commit a Prefab that is not open");
-                registryOfSessions.Register(edit.Document.Session);
+                // どこにも開いていない Prefab。
                 if (!save)
                 {
+                    // 拡張の状態(ネスト Prefab の上書き)を永続ブロブへ退避しておく: この後に Prefab エディタが開いても、保存が別経路で走っても、
+                    // 文書を組み直すところはブロブから復元するので、退避していないと未保存の編集がそこで消える。
+                    // セッションは登録しない(登録したまま残すと、後から開いたタブの保存がこの古いセッションに当たる)。dirty は id に直接立てる
+                    // (文書に GUI のセッションが無い = AssetManager の自動 dirty が無い唯一の経路)。
+                    edit.Document.Session.PrepareForSave();
+                    assets.MarkDirty(edit.Document.AssetId);
                     return false;
                 }
+                // 保存の間だけセッションを登録する(AssetManager は登録済みのセッションにだけ PrepareForSave を呼ぶ)。
+                // 保存したらディスクが真実 = 文書は捨てる(IAssetManager.Saved で DiscardShared が走る)。
+                IAssetSessionRegistry registryOfSessions = sessions
+                    ?? throw new InvalidOperationException("LevelEditing needs IAssetSessionRegistry to save a Prefab that is not open");
+                registryOfSessions.Register(edit.Document.Session);
                 try
                 {
                     await assets.SaveAsync(edit.Document.Asset).ConfigureAwait(true);
@@ -282,7 +318,6 @@ namespace ZenEditor.Operations.Headless
                 finally
                 {
                     registryOfSessions.Unregister(edit.Document.AssetId);
-                    edit.Document.Discard();
                 }
                 return true;
             }
