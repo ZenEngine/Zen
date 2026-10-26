@@ -206,9 +206,16 @@ namespace ZenEditor.Reflection
                         return Mismatch(type, kind, path, errors);
                     }
                     string text = node!.GetValue<string>();
-                    if (type.IsResourceRef && text.Length > 0 && !Guid.TryParse(text, out _))
+                    // CLR のアセット参照(型アダプタ = 文字列 + Meta["AssetType"])と Guid(Meta["Format"] = guid)は、書き戻しが不正な文字列を
+                    // 黙って Empty にするので、ここで GUID の形を検査する。
+                    if ((type.IsResourceRef || field.Meta.ContainsKey("AssetType")) && text.Length > 0 && !Guid.TryParse(text, out _))
                     {
                         errors.Add($"{path}: expected an asset id (GUID string, or \"\" for none), got '{text}'");
+                        return null;
+                    }
+                    if (field.Meta.TryGetValue("Format", out string? format) && format == "guid" && !Guid.TryParse(text, out _))
+                    {
+                        errors.Add($"{path}: expected a GUID string, got '{text}'");
                         return null;
                     }
                     if (type.ObjectRef != ObjectRefKind.None && text.Length > 0 && !SceneObjectRef.TryParse(text, out _))

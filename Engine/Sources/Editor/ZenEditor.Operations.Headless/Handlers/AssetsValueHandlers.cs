@@ -195,7 +195,16 @@ namespace ZenEditor.Operations.Headless.Handlers
                     apply = () => ConfigReflector.WriteValues(asset, after);
                     revert = () => ConfigReflector.WriteValues(asset, before);
                 }
-                apply();
+                try
+                {
+                    apply();
+                }
+                catch (Exception e) when (e is not OperationException)
+                {
+                    // 書き戻しの途中で落ちたら(検証を通ったのに CLR の変換が拒んだ)、共有実体に途中の値を残さない。
+                    revert();
+                    throw new OperationException($"{view.VirtualPath}: applying the values failed: {e.Message}") { Hint = DescribeHint };
+                }
                 saved = await edit.Edit.CommitAsync(new AssetCommit("Set Asset Values (operation)") { Save = !request.NoSave, Undo = revert, Redo = apply }, context.Cancellation).ConfigureAwait(true);
                 (undo, reloadedEditor) = editor ? ("entry", "stale-if-open") : ("n/a", "n/a");
             }

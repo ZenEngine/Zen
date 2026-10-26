@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Xunit;
 using ZenEditor.Core;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Serialization;
 using ZenEditor.Core.Services;
 using ZenEditor.Material;
 using ZenEditor.Operations;
@@ -91,6 +92,17 @@ namespace ZenEditor.Tests
             Write("D_Weapon", new ScriptDataAsset { TypeName = "Game.WeaponDefinition", Values = ScriptDataTypes.Encode(_registry, weapon, values) }, AssetId.New());
             Write("T_Albedo", new Texture2DAsset { AlphaCoverageThreshold = 0.25, FlipGreenChannel = true }, _textureId);
             Write("MI_Test", new MaterialInstanceAsset(), AssetId.New());
+            _types.RegisterType(new AssetTypeDescriptor { Type = typeof(ClrValuesAsset), DisplayName = "Clr Values" });
+            Write("V_Clr", new ClrValuesAsset { Count = 3, Tag = Guid.NewGuid() }, AssetId.New());
+        }
+
+        /// <summary>CLR の幅付き整数と Guid(書き戻しの変換が拒む・黙って Empty にする型)。</summary>
+        [AssetType("Test.ClrValues")]
+        public sealed class ClrValuesAsset : Asset
+        {
+            [ZnProperty] public uint Count { get; set; }
+
+            [ZnProperty] public Guid Tag { get; set; }
         }
 
         private void Write(string name, Asset asset, AssetId id) =>
@@ -217,6 +229,18 @@ namespace ZenEditor.Tests
             Assert.Equal(_textureId, ReadBack<MaterialInstanceAsset>("MI_Test").Parent);
             Assert.Contains("no asset at '/Game/Nope'", (await ArgumentErrorAsync(() => SetAsync(stack, InstancePath, null, """{ "Parent": { "path": "/Game/Nope" } }"""))).Message);
             Assert.Contains("expected an asset id", (await ArgumentErrorAsync(() => SetAsync(stack, InstancePath, null, """{ "Parent": { "id": 1 } }"""))).Message);
+            // 不正な GUID 文字列は検証で止める(書き戻しが黙って Empty にしてしまうため)。
+            Assert.Contains("expected an asset id", (await ArgumentErrorAsync(() => SetAsync(stack, InstancePath, null, """{ "Parent": "not-a-guid" }"""))).Message);
+            Assert.Equal(_textureId, ReadBack<MaterialInstanceAsset>("MI_Test").Parent);
+
+            // 幅付きの整数(uint)の範囲外と Guid の形は検証で止める(書き戻しの変換で落とさない)。
+            ClrValuesAsset values = ReadBack<ClrValuesAsset>("V_Clr");
+            Assert.Contains("out of the UInt32 range", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/V_Clr", null, """{ "Count": -1 }"""))).Message);
+            Assert.Contains("expected a GUID string", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/V_Clr", null, """{ "Tag": "nope" }"""))).Message);
+            Assert.Equal((3u, values.Tag), (ReadBack<ClrValuesAsset>("V_Clr").Count, ReadBack<ClrValuesAsset>("V_Clr").Tag));
+            Guid tag = Guid.NewGuid();
+            Assert.Equal($"Count:3>7,Tag:{values.Tag}>{tag}", Flat((await SetAsync(stack, "/Game/V_Clr", null, $$"""{ "Count": 7, "Tag": "{{tag}}" }""")).Change!).Fields);
+            Assert.Equal((7u, tag), (ReadBack<ClrValuesAsset>("V_Clr").Count, ReadBack<ClrValuesAsset>("V_Clr").Tag));
         });
 
         [Fact]

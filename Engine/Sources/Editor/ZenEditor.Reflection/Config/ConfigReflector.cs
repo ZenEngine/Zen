@@ -180,19 +180,24 @@ namespace ZenEditor.Reflection.Config
             return meta;
         }
 
-        // メンバの表示メタ(標準属性)+ 型アダプタが足すメタ(AssetType 等)をマージする。
+        // メンバの表示メタ(標準属性)+ 型アダプタが足すメタ(AssetType 等)+ 型の書式(Guid は文字列だが GUID だけを受ける)をマージする。
         private static IReadOnlyDictionary<string, string> FieldMeta(Member m)
         {
             IReadOnlyDictionary<string, string> baseMeta = MetaOf(m.Info);
             IReadOnlyDictionary<string, string>? extra = AdapterFor(m.Type)?.Meta(m.Type);
-            if (extra == null || extra.Count == 0)
+            bool guid = (ElementClrType(m.Type) ?? m.Type) == typeof(Guid);
+            if ((extra == null || extra.Count == 0) && !guid)
             {
                 return baseMeta;
             }
             var merged = new Dictionary<string, string>(baseMeta);
-            foreach (KeyValuePair<string, string> kv in extra)
+            foreach (KeyValuePair<string, string> kv in extra ?? new Dictionary<string, string>())
             {
                 merged[kv.Key] = kv.Value;
+            }
+            if (guid)
+            {
+                merged["Format"] = "guid";
             }
             return merged;
         }
@@ -284,8 +289,8 @@ namespace ZenEditor.Reflection.Config
             if (t == typeof(bool)) return ZnTypeRef.Bool;
             if (t == typeof(float)) return ZnTypeRef.Float;
             if (t == typeof(double)) return ZnTypeRef.Double;
-            if (t == typeof(string) || t == typeof(Guid)) return ZnTypeRef.String; // Guid は文字列スカラ(メンバの無い構造体にしない)
-            if (IsIntegral(t)) return ZnTypeRef.Int;
+            if (t == typeof(string) || t == typeof(Guid)) return ZnTypeRef.String; // Guid は文字列スカラ(メンバの無い構造体にしない。Meta["Format"] = guid)
+            if (IsIntegral(t)) return ZnTypeRef.Integer(IntegerTypeOf(t)); // 幅と符号を持たせる(範囲外の値を書き戻しの例外でなく検証で弾く)
 
             if (t.IsEnum)
             {
@@ -441,6 +446,16 @@ namespace ZenEditor.Reflection.Config
         private static bool IsIntegral(Type t) =>
             t == typeof(byte) || t == typeof(sbyte) || t == typeof(short) || t == typeof(ushort) ||
             t == typeof(int) || t == typeof(uint) || t == typeof(long) || t == typeof(ulong);
+
+        private static IntegerType IntegerTypeOf(Type t) =>
+            t == typeof(sbyte) ? IntegerType.Int8
+            : t == typeof(byte) ? IntegerType.UInt8
+            : t == typeof(short) ? IntegerType.Int16
+            : t == typeof(ushort) ? IntegerType.UInt16
+            : t == typeof(int) ? IntegerType.Int32
+            : t == typeof(uint) ? IntegerType.UInt32
+            : t == typeof(long) ? IntegerType.Int64
+            : IntegerType.UInt64;
 
         private static bool TryGetElementType(Type t, out Type? element)
         {
