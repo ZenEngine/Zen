@@ -14,6 +14,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
+using ZenEditor.Ipc;
 using ZenEditor.UI;
 using ZenEditor.AssetTools;
 using ZenEditor.Reflection;
@@ -49,7 +50,8 @@ namespace ZenEditor.ScriptingEditor
         private readonly ContentBrowserPaneRegistry _browsers; // 現在フォルダの取得元(アクティブなペイン)
         private readonly IContentMount _mount;
         private readonly IAssetEditorService _editors; // .cs のダブルクリックを拡張子振り分けで受ける
-        private readonly IRuntimeProcessProvider _runtimeProcess; // デバッガアタッチ先(埋め込みランタイム)の PID 取得用
+        private readonly IRuntimeProcessProvider _runtimeProcess; // ランタイムが起動しているかの判定用
+        private readonly RuntimeChannel _channel; // ランタイムへ script.debugger(Debugger.Launch)を送る
         private FileSystemWatcher? _schemaWatcher;
         private string _lastAppliedSchema = string.Empty; // 同一内容の再出力(ランタイム再起動ごと)でトーストを繰り返さない
 
@@ -61,7 +63,8 @@ namespace ZenEditor.ScriptingEditor
             ContentBrowserPaneRegistry browsers,
             IContentMount mount,
             IAssetEditorService editors,
-            IRuntimeProcessProvider runtimeProcess)
+            IRuntimeProcessProvider runtimeProcess,
+            RuntimeChannel channel)
         {
             _commands = commands;
             _menus = menus;
@@ -71,6 +74,7 @@ namespace ZenEditor.ScriptingEditor
             _mount = mount;
             _editors = editors;
             _runtimeProcess = runtimeProcess;
+            _channel = channel;
         }
 
         public void Contribute()
@@ -110,9 +114,10 @@ namespace ZenEditor.ScriptingEditor
             _commands.Register(new CommandDescriptor
             {
                 Id = AttachDebuggerCommandId,
-                Title = "Attach C# Debugger (VS)",
+                Title = "Attach C# Debugger",
                 Category = "Scripts",
-                Execute = ctx => AttachVsDebugger(),
+                ExternallyInvocable = true, // context-free: zen command invoke Scripts.AttachDebugger
+                Execute = ctx => { _ = AttachDebuggerAsync(); },
             });
 
             _menus.Menu(MenuIds.MainMenu).Section("Tools")
@@ -317,60 +322,38 @@ namespace ZenEditor.ScriptingEditor
 
         // ===== Attach C# Debugger =====
 
-        /// <summary>実行中の VS のデバッガを埋め込みランタイムへワンクリックでアタッチする。
-        /// DTE(COM)は VS ビジー時のリトライ込みで数秒かかり得るので専用 STA スレッドで行い、UI は塞がない。</summary>
-        private void AttachVsDebugger()
+        /// <summary>
+        /// ランタイム(Zen-Entry)に <c>script.debugger</c>(= <c>Debugger.Launch()</c>)を送り、Windows の JIT デバッガの選択ダイアログを
+        /// 出させる。選んだ IDE が .NET(CoreCLR)のエンジンでアタッチする。VS のバージョンや COM 登録に依存しない経路
+        /// (別プロセスから DTE の <c>Process2.Attach2</c> を呼ぶ旧実装は、VS 2017 以降の COM 登録では派生インターフェースに届かず
+        /// 一度も成功していなかった。Docs/Design/VisualStudioExtension.md §1)。
+        /// 1 クリックで済ませたいときは VS 拡張(Debug &gt; Attach to Zen)。トーストで案内する。
+        /// </summary>
+        private async Task AttachDebuggerAsync()
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                ShowError("VS デバッガアタッチは Windows のみ対応です。");
-                return;
-            }
-            int? pid = _runtimeProcess.RuntimeProcessId;
-            if (pid == null)
+            if (_runtimeProcess.RuntimeProcessId == null)
             {
                 ShowError("ランタイムが起動していません(▶ Play で起動してから実行してください)。");
                 return;
             }
-            string? solution = ScriptWorkspace.EnsureWorkspace();
-            if (solution == null)
+            try
             {
-                ShowError("プロジェクトが開かれていません。");
+                await _channel.SendConsoleCommandAsync("script.debugger");
+            }
+            catch (Exception e)
+            {
+                ShowError($"ランタイムへ script.debugger を送れませんでした: {e.Message}");
                 return;
             }
-            var thread = new System.Threading.Thread(() =>
+            _toasts.Show(new Toast
             {
-                VisualStudioLauncher.AttachResult result =
-                    VisualStudioLauncher.AttachDebugger(solution, pid.Value);
-                if (result == VisualStudioLauncher.AttachResult.NoVisualStudio)
-                {
-                    // VS が無ければ sln を開いておく(起動直後のインスタンスへは自動アタッチできないため案内に留める)。
-                    VisualStudioLauncher.OpenInSolution(solution, filePath: null);
-                }
-                Dispatcher.UIThread.Post(() => _toasts.Show(result switch
-                {
-                    VisualStudioLauncher.AttachResult.Attached => new Toast
-                    {
-                        Message = $"Visual Studio デバッガをアタッチしました(PID {pid.Value})",
-                        Severity = ToastSeverity.Success,
-                    },
-                    VisualStudioLauncher.AttachResult.NoVisualStudio => new Toast
-                    {
-                        Message = "実行中の Visual Studio が無いためソリューションを開きました。VS 起動後にもう一度実行してください。",
-                        Severity = ToastSeverity.Info,
-                        Duration = TimeSpan.FromSeconds(8),
-                    },
-                    _ => new Toast
-                    {
-                        Message = "アタッチできませんでした(既にアタッチ済み? VS の「プロセスにアタッチ」から Zen-Entry を選ぶ手もあります)。",
-                        Severity = ToastSeverity.Error,
-                        Duration = TimeSpan.FromSeconds(8),
-                    },
-                }));
+                Message = "ランタイムがデバッガの選択ダイアログ(Windows の JIT デバッガ)を開きます。Visual Studio を選ぶと .NET のエンジンで"
+                    + " C# スクリプトにアタッチされます(ダイアログが出るまでランタイムは止まります)。"
+                    + " 1 クリックにするには VS 拡張 Zen Tools for Visual Studio を入れ、VS の Debug > Attach to Zen を使います"
+                    + "(Engine/Tools/VisualStudio/Zen.VisualStudio/Build.ps1 -Install)。",
+                Severity = ToastSeverity.Info,
+                Duration = TimeSpan.FromSeconds(12),
             });
-            thread.SetApartmentState(System.Threading.ApartmentState.STA);
-            thread.IsBackground = true;
-            thread.Start();
         }
 
         // ===== schema のライブ反映 =====
