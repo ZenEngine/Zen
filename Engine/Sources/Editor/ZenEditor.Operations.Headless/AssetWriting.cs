@@ -16,7 +16,7 @@ namespace ZenEditor.Operations.Headless
 
     /// <summary>
     /// アセットを型を問わず書く op(<c>assets.set</c>。Operations.md §6f.4)の入口。zen.exe とエディタで同じ 1 つ:
-    /// レベルは <see cref="LevelEditing.OpenAsync"/>(開いている文書。操作の途中なら拒否)、他は <see cref="AssetEditing.OpenAsync{T}"/>
+    /// レベル・Prefab は <see cref="LevelEditing.OpenWorldAsync"/>(開いている文書。操作の途中なら拒否)、他は <see cref="AssetEditing.OpenAsync{T}"/>
     /// (共有実体。ストローク中なら拒否)。開いてから確定までは await しない。メインスレッドで呼ぶ。
     /// </summary>
     public sealed class AssetWriting(IContentMount mount, IAssetRegistry registry, IAssetTypeRegistry types, AssetEditing editing, LevelEditing levels)
@@ -30,9 +30,10 @@ namespace ZenEditor.Operations.Headless
         public async Task<AssetEditView> OpenAsync(string virtualPath, CancellationToken cancellation = default)
         {
             (string resolved, AssetFileHeader header, Type clrType) = AssetReading.ResolveType(mount, types, virtualPath);
-            if (typeof(LevelAsset).IsAssignableFrom(clrType))
+            if (typeof(EntityAsset).IsAssignableFrom(clrType))
             {
-                LevelEdit level = await levels.OpenAsync(virtualPath, cancellation).ConfigureAwait(true);
+                // レベルも Prefab も World の文書へ当てる(Prefab は開いているタブ、無ければ共有実体から組む)。
+                LevelEdit level = await levels.OpenWorldAsync(virtualPath, cancellation).ConfigureAwait(true);
                 return new AssetEditView(new AssetView(level.Document.Asset, level.VirtualPath, AssetReading.DisplayName(types, clrType), level.Document, level.SwitchedLevel), level, null);
             }
             AssetEdit<Asset> edit = await editing.OpenAsync<Asset>(virtualPath, Options, cancellation).ConfigureAwait(true);

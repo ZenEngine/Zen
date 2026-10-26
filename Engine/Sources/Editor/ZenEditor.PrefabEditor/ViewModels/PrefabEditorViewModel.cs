@@ -50,12 +50,14 @@ namespace ZenEditor.PrefabEditor.ViewModels
             IEnumerable<IEntityDocumentExtension>? extensions = null,
             Prefab.PrefabLevelExtension? prefabs = null,
             ILogService? log = null,
-            IEntityActivationService? activation = null)
+            IEntityActivationService? activation = null,
+            IEntityDocumentRegistry? documents = null)
         {
             _instances = instances;
             _prefabs = prefabs;
             _log = log;
             _activation = activation;
+            _documents = documents;
             _asset = asset;
             _entities = entities;
             _assets = assets;
@@ -72,6 +74,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
             // Prefab の中に置かれた Prefab はツリーにも出ず、編集も保存も伝播もされない。
             Document = new EntityDocument(asset, undo, extensions);
             _instances?.Track(Document); // ネストしている Prefab の更新をこの窓にも届ける
+            _documents?.Register(Document); // 外からの操作(op)がこのタブの文書へ当てられるように(Detach で外す)
             Document.Changed += OnDocumentChanged;
             Document.DirtyChanged += OnDocumentDirtyChanged; // シェルフの Save 活性/● 表示
             // 配置済みインスタンスへのライブ反映。起点は履歴の Completed = **確定**の単位(単発の Set・ジェスチャの
@@ -156,6 +159,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
             _details?.Dispose();
             _details = null;
             _instances?.Untrack(Document);
+            _documents?.Unregister(Document);
             Document.Changed -= OnDocumentChanged;
             Document.DirtyChanged -= OnDocumentDirtyChanged;
             Undo.Completed -= OnEditCompleted;
@@ -169,6 +173,7 @@ namespace ZenEditor.PrefabEditor.ViewModels
         private readonly Prefab.PrefabLevelExtension? _prefabs; // 窓ローカルの詳細パネルへ上書き表示を掛ける
         private readonly ILogService? _log; // 配置の拒否理由の可視化(ドロップ経路は無言になりがち)
         private readonly IEntityActivationService? _activation; // 行ダブルクリック → ネスト Prefab を開く(購読側が解決)
+        private readonly IEntityDocumentRegistry? _documents; // 開いている文書の台帳(op がこのタブへ当てる窓口)
 
         private void OnEditCompleted(UndoCompletedEventArgs e)
         {

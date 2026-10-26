@@ -307,8 +307,9 @@ namespace ZenEditor.Tests
             Assert.Contains("unknown field", (await ArgumentErrorAsync(() => DescribeAsync(stack, _registry, LevelPath, "e2/c2/fields/_nope"))).Message);
         });
 
+        // Prefab の中は共有実体から組んだ文書の上で読む(段 3-b)。レベルのように「開く」ことはしない。
         [Fact]
-        public Task Prefab_BodyOnlyUntilStage3() => OnUi(async () =>
+        public Task Prefab_IsReadThroughTheSharedInstance_WithoutOpeningALevel() => OnUi(async () =>
         {
             using Stack stack = NewStack();
 
@@ -317,10 +318,10 @@ namespace ZenEditor.Tests
             Assert.Equal("P_Enemy", Assert.Single(body.Fields).Value!.GetValue<string>());
             Assert.Null(stack.Scene.ActiveDocument); // Prefab を読んでもレベルは開かない
 
+            // この Prefab に個体は無い(文書はある)ので、ObjectPath の失敗がそのまま出る。
             OperationException inside = await ArgumentErrorAsync(() => DescribeAsync(stack, _registry, PrefabPath, "e1"));
-            Assert.Contains("Prefab", inside.Message);
-            Assert.Contains("stage 3", inside.Message);
-            Assert.Contains("fields/<Field>", inside.Hint);
+            Assert.Contains("not found", inside.Message);
+            Assert.Null(stack.Scene.ActiveDocument);
         });
 
         [Fact]

@@ -26,6 +26,7 @@ namespace ZenEditor.PrefabEditor.Integration
         private readonly System.Collections.Generic.IEnumerable<IEntityDocumentExtension>? _extensions; // ネスト Prefab の実体化
         private readonly Prefab.PrefabLevelExtension? _prefabs; // 窓ローカルの詳細パネルへ上書き表示
         private readonly ZenEditor.Core.Services.IEntityActivationService? _activation; // ネスト Prefab のダブルクリック
+        private readonly ZenEditor.Core.Services.IEntityDocumentRegistry? _documents; // 開いている文書の台帳(op がタブへ当てる)
 
         public PrefabAssetEditorProvider(
             IAssetManager assets, EntityFactory entities, IPropertyEditorRegistry propertyEditors,
@@ -37,8 +38,10 @@ namespace ZenEditor.PrefabEditor.Integration
             Prefab.PrefabInstanceService? instances = null,
             System.Collections.Generic.IEnumerable<IEntityDocumentExtension>? extensions = null,
             Prefab.PrefabLevelExtension? prefabs = null,
-            ZenEditor.Core.Services.IEntityActivationService? activation = null)
+            ZenEditor.Core.Services.IEntityActivationService? activation = null,
+            ZenEditor.Core.Services.IEntityDocumentRegistry? documents = null)
         {
+            _documents = documents;
             _instances = instances;
             _extensions = extensions;
             _prefabs = prefabs;
@@ -68,7 +71,7 @@ namespace ZenEditor.PrefabEditor.Integration
                 (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
             PrefabEditorLauncher.OpenAsset(owner, request.VirtualPath, prefab, _entities, _propertyEditors, _assets,
                 request.AssetId, _preview, _clipboard, _log, _previewCommands, _customizations, _instances,
-                _extensions, _prefabs, _activation);
+                _extensions, _prefabs, _activation, _documents);
         }
     }
 }

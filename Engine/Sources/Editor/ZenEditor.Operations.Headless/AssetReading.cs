@@ -11,14 +11,14 @@ using ZenEditor.ScriptData;
 namespace ZenEditor.Operations.Headless
 {
     /// <summary>
-    /// 読むために開いたアセット(<see cref="AssetReading.ReadAsync"/>)。<see cref="Document"/> はレベルのときだけ(<c>object</c> でエンティティを指せる)。
+    /// 読むために開いたアセット(<see cref="AssetReading.ReadAsync"/>)。<see cref="Document"/> はレベル・Prefab のときだけ(<c>object</c> でエンティティを指せる)。
     /// <see cref="TypeName"/> = 型台帳の表示名(コンテンツブラウザと同じ)。
     /// </summary>
     public sealed record AssetView(Asset Asset, string VirtualPath, string TypeName, EntityDocument? Document, bool SwitchedLevel);
 
     /// <summary>
     /// アセットを型を問わず読む op(<c>assets.describe</c> / <c>assets.get</c>。Operations.md §6f.4)の入口。zen.exe とエディタで同じ 1 つ:
-    /// レベルは <see cref="LevelEditing.ReadAsync"/>(開いている文書。無ければ開く)、他は <see cref="IAssetManager"/> の共有実体
+    /// レベル・Prefab は <see cref="LevelEditing.ReadAsync"/>(開いている文書。無ければ開く / 共有実体から組む)、他は <see cref="IAssetManager"/> の共有実体
     /// (タブが開いていればそれと同じもの)。ファイルを直接読まない。メインスレッドで呼ぶ。
     /// </summary>
     public sealed class AssetReading(IContentMount mount, IAssetManager assets, IAssetRegistry registry, IAssetTypeRegistry types, LevelEditing levels)
@@ -29,8 +29,9 @@ namespace ZenEditor.Operations.Headless
         public async Task<AssetView> ReadAsync(string virtualPath, CancellationToken cancellation = default)
         {
             (string resolved, AssetFileHeader header, Type clrType) = ResolveType(mount, types, virtualPath);
-            if (typeof(LevelAsset).IsAssignableFrom(clrType))
+            if (typeof(EntityAsset).IsAssignableFrom(clrType))
             {
+                // レベルも Prefab も World の文書を読む(Prefab は開いているタブ、無ければ共有実体から組む)。
                 LevelView view = await levels.ReadAsync(virtualPath, cancellation).ConfigureAwait(true);
                 return new AssetView(view.Document.Asset, view.VirtualPath, DisplayName(types, clrType), view.Document, view.SwitchedLevel);
             }
@@ -81,7 +82,7 @@ namespace ZenEditor.Operations.Headless
     /// <summary>
     /// 読むために開いたアセットの上で <c>object</c> を解決する。本体の「読める面」は型ごと: ScriptData = スクリプトのスキーマ(値は <c>Values</c> の復号)、
     /// それ以外 = <see cref="ConfigReflector"/>(詳細パネルと同じ集合: public 読み書き・<c>[Browsable(false)]</c> 除外・<c>[ReadOnly]</c>・<c>[Min]/[Max]</c>)。
-    /// エンティティ・コンポーネントはレベルの文書の上だけ(Prefab は段 3)。
+    /// エンティティ・コンポーネントは World(レベル・Prefab)の文書の上で解決する。
     /// </summary>
     internal static class AssetObjects
     {
@@ -89,9 +90,7 @@ namespace ZenEditor.Operations.Headless
         {
             Surface body = BodySurface(view, schema);
             string[] names = body.Fields.Select(f => f.Name).ToArray();
-            string? noEntities = view.Document != null ? null
-                : view.Asset is EntityAsset ? "entities of a Prefab cannot be addressed yet (open it in the editor; #89 stage 3)"
-                : $"a {view.TypeName} asset has no entities";
+            string? noEntities = view.Document != null ? null : $"a {view.TypeName} asset has no entities";
             ObjectTarget target = ObjectPath.Resolve(view.Document, schema, objectPath, names, noEntities);
             switch (target)
             {

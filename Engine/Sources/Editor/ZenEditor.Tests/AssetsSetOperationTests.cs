@@ -96,7 +96,10 @@ namespace ZenEditor.Tests
             _types.RegisterType(new AssetTypeDescriptor { Type = typeof(ClrValuesAsset), DisplayName = "Clr Values" });
             Write("V_Clr", new ClrValuesAsset { Count = 3, Tag = Guid.NewGuid() }, AssetId.New());
             _types.RegisterType(new AssetTypeDescriptor { Type = typeof(PrefabAsset), DisplayName = "Prefab" });
-            Write("P_Lamp", new PrefabAsset { Name = "P_Lamp" }, AssetId.New());
+            var prefab = new PrefabAsset { Name = "P_Lamp" };
+            prefab.BindSchema(_registry);
+            prefab.Entities.Add(Make("Root", 1));
+            Write("P_Lamp", prefab, AssetId.New());
         }
 
         /// <summary>CLR の幅付き整数と Guid(書き戻しの変換が拒む・黙って Empty にする型)と、多相の列(値から組み直せない型)。</summary>
@@ -169,7 +172,7 @@ namespace ZenEditor.Tests
                 Scene = new SceneService(Assets, Undo, sessions, factory);
                 var guard = new AssetEditGuard(Assets, sessions, new AssetEditLocks());
                 var host = new OperationHostName(OperationHosts.Headless);
-                var levels = new LevelEditing(Scene, Assets, Content, mount, guard, new SelectionService(Undo), host);
+                var levels = new LevelEditing(Scene, Assets, Content, mount, guard, new SelectionService(Undo), host, sessions, documents: null, extensions: null, factory);
                 var editing = new AssetEditing(mount, Assets, guard, new AssetEditCommitter(Assets, sessions, Undo, Array.Empty<IAssetEditObserver>()), host);
                 Writing = new AssetWriting(mount, Content, types, editing, levels);
             }
@@ -261,6 +264,14 @@ namespace ZenEditor.Tests
             Guid tag = Guid.NewGuid();
             Assert.Equal($"Count:3>7,Tag:{values.Tag}>{tag}", Flat((await SetAsync(stack, "/Game/V_Clr", null, $$"""{ "Count": 7, "Tag": "{{tag}}" }""")).Change!).Fields);
             Assert.Equal((7u, tag), (ReadBack<ClrValuesAsset>("V_Clr").Count, ReadBack<ClrValuesAsset>("V_Clr").Tag));
+
+            // Prefab のコンポーネント(どこにも開いていない)は共有実体から組んだ文書へ当てて保存する(段 3-b)。戻す相手がいないので undo は n/a。
+            AssetsSetResponse prefab = await SetAsync(stack, "/Game/P_Lamp", "Root/TransformComponent", """{ "_x": 2 }""");
+            Assert.Equal(("component", "/Game/P_Lamp.znasset", "e1/c1", "_x:0>2"), Flat(prefab.Change!));
+            Assert.Equal(("n/a", "n/a", true), (prefab.Stages.Undo, prefab.Stages.ReloadedEditor, prefab.Stages.Saved));
+            PrefabAsset lamp = ReadBack<PrefabAsset>("P_Lamp");
+            LevelPersistence.Hydrate(lamp, _factory);
+            Assert.Equal(2.0, ((ScalarValue)lamp.Entities[0].Components[0].Values.Field("_x")!).AsDouble());
 
             // 多相の列(宣言型が abstract)は値から組み直せない(適用は通っても Undo で落ちる)ので、書く前に拒む。
             Assert.Contains("Note is abstract", (await ArgumentErrorAsync(() => SetAsync(stack, "/Game/V_Clr", null, """{ "Notes": [] }"""))).Message);

@@ -497,16 +497,23 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
     別の読み手を作らない)。`EntityAsset.Extensions` は不透明なブロブなので `[Browsable(false)]` にした(本体 = `Name`)。項目の説明(型・制約・既定値・今の値)は
     `PropertyDescriptions`(Reflection)1 つで、ScriptData・コンポーネント・CLR が共用。`object` の `fields/…` は本体でもコンポーネントでも `ObjectPath.ResolveFields`
     (構造体の中・`items[n]`)。木の無いアセットでは語をフィールド名として解決する(無ければ `unknown field (known: …)`)。応答の `type` = 型台帳の表示名。
-    Prefab は本体だけ(中を指すと失敗 + 段 3 の案内。開いている文書の台帳 `IEntityDocumentRegistry` と一緒に)
+    Prefab は本体だけ(中は 3-b で台帳 `IEntityDocumentRegistry` と一緒に)
 - [ ] 段 3 `assets.set`(全アセット型)・`assets.save`・`world.create-entity` / `spawn-prefab` / `open` / `new`・`entity.add-component` / `remove-component` / `set-parent` / `destroy` / `duplicate` / `to-prefab`・`scripts.build`(+ `IEntityDocumentRegistry` で開いている Prefab のタブの文書へ当てる。`change.affected` を新契約に)
   - [x] 3-a(2026-10-26): `change.affected[]` を `{ kind, asset, object, fields }` に(生成側 3 ハンドラ・要約・テスト)。`assets.set <asset> [object] <json>` の一般化:
     書き口 `AssetWriting`(レベル = `LevelEditing.OpenAsync`、他 = `AssetEditing.OpenAsync`)、面は `AssetObjects`(読みと同じ)、検証は `PropertyValuePatch`
     (`ScriptDataValueOperations.Apply` もこれに乗せ、独自の検証を削除)。参照の受ける形(`{"path"}` / `{"id"}` / `{"name"}`)は `PropertyValuePatch.IReferenceForms`
     で解決(アセットは `<asset>` と同じ解決 = 拡張子の省略可・ヘッダから id、エンティティはその文書)。旧 `level.set` / `texture.set` は段 5 まで残す。
-    Prefab の中は 3-b(台帳)まで本体だけ。CLR の書き戻しは配列の要素を値から作り直すので、要素が abstract / 既定コンストラクタ無し /
+    Prefab の中は 3-b で。CLR の書き戻しは配列の要素を値から作り直すので、要素が abstract / 既定コンストラクタ無し /
     `[Browsable(false)]` の状態を持つ列(マテリアルのノード・配置のレイヤー)は書く前に引数エラー(`ConfigReflector.WriteBackProblem`。
     その型の専用の op で扱う)。レベル・Prefab の本体(`Name`)も引数エラー
-  - [ ] 3-b `IEntityDocumentRegistry` + 構造編集 5 本の `object` 化(`world.create-entity` / `entity.add-component` / `remove-component` / `set-parent` / `destroy`)
+  - [x] 3-b(2026-10-27): `IEntityDocumentRegistry`(Core。`SceneService` が開く・閉じる・切り替え・SaveAs の id 確定で登録し直し、`PrefabEditorViewModel` が
+    作成時に登録・`Detach` で外す)。`LevelEditing.OpenWorldAsync` / `ReadAsync` が World(レベル / Prefab)の 1 つの入口: `[asset]` 省略 = `ActiveDocument`、
+    レベル = 今までどおり開く、Prefab = 台帳のタブの文書(`WorldDocumentSource.Tab`。Undo はそのタブの履歴、保存は Prefab エディタと同じ手順)、無ければ
+    共有実体から Hydrate + 拡張で組んだ文書(`Shared`。Undo 無し。保存の間だけセッションを台帳に登録、`--no-save` なら登録したまま残す)。
+    `assets.describe` / `get` / `set` と `world.list-entities` / `find-entity` / `entity.describe` も Prefab の中を指せるようになった。
+    構造編集 5 本 `world.create-entity` / `entity.add-component` / `remove-component` / `set-parent` / `destroy`(対象・`--parent` は `object`。応答
+    `WorldStructureResponse` は `entity` / `parent` / `entities[]` を `object` の正規形で、`openInEditor` = Shared でない)。旧 `level.entity.*` /
+    `level.component.*` は段 5 まで残す。未確認: SaveAs 後の登録し直し(IAssetTools が要るのでテスト無し)、タブを開いたまま別経路で共有実体を書いたときの追従
   - [ ] 3-c `world.spawn-prefab` / `entity.duplicate` / `entity.to-prefab`(Prefab 化のファイル書き出しを UI から `ZenEditor.Prefab` へ切り出す)
   - [ ] 3-d `assets.save` / `world.open` / `world.new` / `scripts.build`(ビルドの処理を UI の無いアセンブリへ)
 - [ ] 段 4 `--txn`
