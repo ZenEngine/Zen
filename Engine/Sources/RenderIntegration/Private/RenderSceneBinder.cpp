@@ -279,7 +279,7 @@ namespace zen
 			if (Entity* entity{ _world.GetEntity(id) })
 			{
 				// 資産の Ready / 差し替え / パス登録 = 構造の変更(ComponentBinding.md §2.1)。binder は作り直してよい。
-				SyncEntity(*entity, id, ChangeKind::Structure, true);
+				SyncEntity(*entity, id, EntityChangeRecord::EntityWide(id, ChangeKind::Structure, true), true);
 			}
 		}
 	}
@@ -452,11 +452,12 @@ namespace zen
 				bool appended{ false };
 				for (const uint64_t raw : extra)
 				{
-					const EntityChangeRecord probe{ EntityHandle{ raw }, ChangeKind::Fields, false };
+					// 他の entity の変更の影響 = 部品を特定できない値の再導出(entity 丸ごと Fields)。
+					const EntityChangeRecord probe{ EntityChangeRecord::EntityWide(EntityHandle{ raw }, ChangeKind::Fields, false) };
 					const auto it{ std::lower_bound(records.begin(), records.end(), probe, byRaw) };
 					if (it != records.end() && it->entity == probe.entity)
 					{
-						it->kind |= ChangeKind::Fields;
+						it->Merge(probe);
 					}
 					else
 					{
@@ -477,13 +478,13 @@ namespace zen
 			{
 				// 子孫まで再導出するのは subtree の印が立った entity だけ。それ以外(component に閉じた
 				// 値の変更)は当該 entity で止める = 兄弟 mesh の結線再導出とサブツリー走査が丸ごと減る。
-				SyncEntity(*entity, record.entity, record.kind, record.subtree);
+				SyncEntity(*entity, record.entity, record, record.subtree);
 			}
 		}
 		records.clear();
 	}
 
-	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const ChangeKind kind, const bool propagateToDescendants)
+	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const EntityChangeRecord& change, const bool propagateToDescendants)
 	{
 		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
 
@@ -499,7 +500,7 @@ namespace zen
 				if (Entity* childEntity{ _world.GetEntity(child) })
 				{
 					// 解放は scope に関わらずサブツリー全体で行う(子孫の binding を残さない)。
-					SyncEntity(*childEntity, child, kind, true);
+					SyncEntity(*childEntity, child, EntityChangeRecord::EntityWide(child, change.kind, true), true);
 				}
 			}
 			return;
@@ -520,9 +521,21 @@ namespace zen
 		const size_t presentBase{ _presentScratch.size() };
 		entity.ForEachComponent([&](EntityComponent& component)
 		{
-			if (SyncComponent(component, state, kind))
+			const uint64_t componentHandle{ component.GetComponentHandle().serial };
+			// 部品ごとの種類(記録は部品ごと。ComponentBinding.md R3)。None = この部品は触られていない(他の部品の Fields だけ)
+			// = binder を呼ばず、追跡中ならそのまま追跡を保つ(下の diff で解放しない)。
+			const ChangeKind componentKind{ change.KindFor(componentHandle) };
+			if (componentKind == ChangeKind::None)
 			{
-				_presentScratch.push_back(component.GetComponentHandle().serial);
+				if (_components.contains(componentHandle))
+				{
+					_presentScratch.push_back(componentHandle);
+				}
+				return;
+			}
+			if (SyncComponent(component, state, componentKind))
+			{
+				_presentScratch.push_back(componentHandle);
 			}
 		});
 		const auto presentBegin{ [this, presentBase]
@@ -565,7 +578,7 @@ namespace zen
 		{
 			if (Entity* childEntity{ _world.GetEntity(child) })
 			{
-				SyncEntity(*childEntity, child, ChangeKind::Transform, true);
+				SyncEntity(*childEntity, child, EntityChangeRecord::EntityWide(child, ChangeKind::Transform, true), true);
 			}
 		}
 	}

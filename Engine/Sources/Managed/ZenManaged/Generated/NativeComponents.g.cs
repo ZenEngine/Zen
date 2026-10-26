@@ -418,6 +418,13 @@ public partial class ColliderComponent : Component
         set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 3959630708u, in b); }
     }
 
+    /// <summary>_notifyOverlaps(fieldId=0x32D2BC57)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool NotifyOverlaps
+    {
+        get { Native.GetField(this, 852671575u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 852671575u, in b); }
+    }
+
     // _collisionPreset(String)は未対応のため非公開(String/配列/未知 struct)。
 
     /// <summary>_objectChannel(fieldId=0x9933ACBC)。不在/型不一致は get=既定値・set=無視。</summary>

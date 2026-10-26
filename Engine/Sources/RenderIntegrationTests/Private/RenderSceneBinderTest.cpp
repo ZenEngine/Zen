@@ -581,4 +581,90 @@ namespace zen::test
 		}
 		meshResource->Release();
 	}
+
+	/**
+	* 記録は部品ごと(ComponentBinding.md R3): 同じ entity に乗る部品のうち、変わった部品の binder だけが Fields を受ける。
+	* 2 つの StaticMesh のうち片方を設定し直せば upsert は 1 回、ライトの強度を変えればメッシュは触られない(upsert も姿勢更新も 0)。
+	* Transform の変更は従来どおり全部品の姿勢更新。
+	*/
+	TEST(RenderSceneBinder, FieldChangesReachOnlyTheChangedComponentsBinder)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		ResStaticMesh* meshResource{ MakeTriangleMeshResource() };
+		ASSERT_NE(meshResource, nullptr);
+		{
+			Harness h{ std::move(fixture.device) };
+			const TResourcePtr<ResStaticMesh> mesh{ meshResource };
+			MeshFeature& meshes{ h.scene.GetMeshFeature() };
+
+			const EntityHandle id{ AddMeshEntity(h, "pair", mesh, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+			Entity* entity{ h.world.GetEntity(id) };
+			auto* secondMesh{ new StaticMeshComponent{} };
+			secondMesh->SetMesh(mesh);
+			entity->AddComponent(secondMesh);
+			auto* light{ new PointLightComponent{} };
+			entity->AddComponent(light);
+			h.binder.FlushChangedEntities();
+			StaticMeshComponent* firstMesh{ entity->FindComponentByType<StaticMeshComponent>() };
+			TransformComponent* transform{ entity->FindComponentByType<TransformComponent>() };
+			ASSERT_NE(firstMesh, nullptr);
+			ASSERT_NE(transform, nullptr);
+			ASSERT_NE(FindInstance(h, id), nullptr);
+
+			// (1) 片方のメッシュだけ Fields → upsert は 1 回(もう片方は触られない)。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				firstMesh->SetMesh(mesh);
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 1u) << "変わった部品の binder だけ";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 1u) << "upsert は姿勢も書く(1 部品ぶん。もう片方は触られない)";
+			}
+
+			// (2) ライトの強度だけ → メッシュの binder は呼ばれない。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				light->SetIntensity(5.0f);
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 0u) << "他の部品の Fields でメッシュを upsert した";
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 0u);
+				EXPECT_NE(FindInstance(h, id), nullptr) << "触られていない部品の結線は保たれる";
+			}
+
+			// (3) Transform → 両方のメッシュが姿勢更新(upsert 0)。
+			{
+				const uint64_t setMesh0{ meshes.SetMeshCallCount() };
+				const uint64_t setTransform0{ meshes.SetTransformCallCount() };
+				transform->SetLocalTransform(Vector3f{ 3.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+				h.binder.FlushChangedEntities();
+				EXPECT_EQ(meshes.SetMeshCallCount() - setMesh0, 0u);
+				EXPECT_EQ(meshes.SetTransformCallCount() - setTransform0, 2u) << "同じ entity の 2 つのメッシュ";
+				ExpectInstanceFollowsWorld(h, id, "pair");
+			}
+
+			// (4) 片方のメッシュを外す(Removing = 即解放)+ 残りは Structure の diff で保たれる。
+			{
+				entity->DestroyComponent(secondMesh->GetComponentHandle());
+				h.world.FlushPendingDestroys();
+				h.binder.FlushChangedEntities();
+				EXPECT_NE(FindInstance(h, id), nullptr) << "残った部品の結線は保たれる";
+				uint32_t instancesOfEntity{ 0 };
+				for (const MeshInstance& instance : meshes.Instances())
+				{
+					if (instance.pickingId != 0 && h.binder.ResolvePickingId(instance.pickingId) == static_cast<uint64_t>(id))
+					{
+						++instancesOfEntity;
+					}
+				}
+				EXPECT_EQ(instancesOfEntity, 1u) << "外した部品のインスタンスは解放";
+			}
+		}
+		meshResource->Release();
+	}
 }

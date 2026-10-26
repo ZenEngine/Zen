@@ -206,6 +206,17 @@ namespace zen
 		Quaternion localRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
 	};
 
+	/**
+	* 重なりの問い合わせ(PhysicsWorld::CollideBodyPart)のヒット 1 件。相手のボディと、その複合ボディの部品番号
+	* (CreateBody(parts) の部品の順。複合でなければ 0)。同じ (body, partIndex) は 1 件に集約される。
+	*/
+	struct PhysicsOverlapHit final
+	{
+		PhysicsBodyId body{};
+		uint32_t partIndex{ 0 };
+		[[nodiscard]] bool operator==(const PhysicsOverlapHit&) const noexcept = default;
+	};
+
 	/** レイキャスト結果(closest hit)。 */
 	struct PhysicsRayHit final
 	{

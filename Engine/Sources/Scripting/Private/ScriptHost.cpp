@@ -79,8 +79,7 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 43 }; // v43: 剛体の物理の姿勢(rigidBodyGetPose)
-		// v42: ワールドの位置・回転(entityGetWorldTransform)
+		constexpr int32_t kScriptInteropVersion{ 44 }; // v44: 重なりのイベント(physicsTakeOverlapEvents / physicsCollectOverlaps)
 		// v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
 		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
@@ -117,6 +116,22 @@ namespace zen
 			const ScriptHost::ScriptActionState* actions;
 		};
 		static_assert(sizeof(ScriptFrameContext) == 88);
+
+		/** 重なりのイベント 1 件(C# の OverlapEventNative とレイアウト完全一致。v44。Docs/Design/OverlapEvents.md §4)。 */
+		struct ScriptOverlapEvent final
+		{
+			uint64_t receiverEntity;
+			uint64_t receiverComponent; // 受け手の Collider の serial
+			uint64_t otherEntity;
+			uint64_t otherComponent;    // 相手の Collider / CharacterController の serial
+			uint8_t begin;              // 1 = Begin / 0 = End
+			uint8_t initial;
+			uint8_t passedThrough;
+			uint8_t otherIsCharacter;
+			uint8_t endReason;          // WorldPhysicsAttachment::OverlapEndReason
+			uint8_t padding[3];
+		};
+		static_assert(sizeof(ScriptOverlapEvent) == 40);
 
 		struct ScriptNativeApi final
 		{
@@ -331,6 +346,11 @@ namespace zen
 			int32_t (*entityGetWorldTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw);
 			//--- v43: 剛体(solid)の**物理の**姿勢 = 最新の固定ステップの結果(Transform の補間値ではない)。結線が無ければ 0。 ---
 			int32_t (*rigidBodyGetPose)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw);
+			//--- v44: 重なりのイベント(Docs/Design/OverlapEvents.md §4)。固定ステップの C# の最初に引き取る。
+			//    physicsTakeOverlapEvents: 配る前のイベントを先頭から最大 capacity 件引き取る(引き取った分は消える)。戻り = 件数 / -1 = 物理が無い。
+			//    physicsCollectOverlaps: 今の持続の集合を Initial の Begin として書く(ホットリロードの配り直し)。outTotal = 全件数。 ---
+			int32_t (*physicsTakeOverlapEvents)(ScriptOverlapEvent* out, int32_t capacity);
+			int32_t (*physicsCollectOverlaps)(ScriptOverlapEvent* out, int32_t capacity, int32_t* outTotal);
 		};
 
 		struct ScriptManagedApi final
@@ -1946,6 +1966,61 @@ namespace zen
 		{
 			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
 			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
+		void WriteOverlapEvent(ScriptOverlapEvent& out, const WorldPhysicsAttachment::OverlapEvent& event) noexcept
+		{
+			out = ScriptOverlapEvent{};
+			out.receiverEntity = static_cast<uint64_t>(event.receiver);
+			out.receiverComponent = event.receiverCollider;
+			out.otherEntity = static_cast<uint64_t>(event.other);
+			out.otherComponent = event.otherComponent;
+			out.begin = event.begin ? 1 : 0;
+			out.initial = event.initial ? 1 : 0;
+			out.passedThrough = event.passedThrough ? 1 : 0;
+			out.otherIsCharacter = event.otherIsCharacter ? 1 : 0;
+			out.endReason = static_cast<uint8_t>(event.endReason);
+		}
+
+		int32_t NativePhysicsTakeOverlapEvents(ScriptOverlapEvent* out, const int32_t capacity)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr)
+			{
+				return -1;
+			}
+			if (out == nullptr || capacity <= 0)
+			{
+				return 0;
+			}
+			std::vector<WorldPhysicsAttachment::OverlapEvent> events(static_cast<size_t>(capacity));
+			const uint32_t count{ physics->TakeOverlapEvents(events.data(), static_cast<uint32_t>(capacity)) };
+			for (uint32_t i{ 0 }; i < count; ++i)
+			{
+				WriteOverlapEvent(out[i], events[i]);
+			}
+			return static_cast<int32_t>(count);
+		}
+
+		int32_t NativePhysicsCollectOverlaps(ScriptOverlapEvent* out, const int32_t capacity, int32_t* outTotal)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr)
+			{
+				return -1;
+			}
+			std::vector<WorldPhysicsAttachment::OverlapEvent> events{};
+			physics->CollectOverlaps(events);
+			if (outTotal != nullptr)
+			{
+				*outTotal = static_cast<int32_t>(events.size());
+			}
+			const size_t count{ out != nullptr && capacity > 0 ? (std::min)(events.size(), static_cast<size_t>(capacity)) : 0 };
+			for (size_t i{ 0 }; i < count; ++i)
+			{
+				WriteOverlapEvent(out[i], events[i]);
+			}
+			return static_cast<int32_t>(count);
+		}
+
 			{
 				return -1;
 			}
@@ -2809,6 +2884,8 @@ namespace zen
 				context.advancing = (world == nullptr || IsGameAdvancing(*world)) ? 1u : 0u;
 				context.pauseRequested = (clock != nullptr && clock->IsPauseRequested()) ? 1u : 0u;
 				context.tick = clock != nullptr ? clock->Tick() : 0u;
+		_impl->nativeApi.physicsTakeOverlapEvents = &NativePhysicsTakeOverlapEvents;
+		_impl->nativeApi.physicsCollectOverlaps = &NativePhysicsCollectOverlaps;
 				g_scriptInputState.Snapshot(context);
 				if (impl->actionSnapshotFn != nullptr)
 				{

@@ -1,6 +1,7 @@
 # 重なりのイベント(トリガー)
 
-2026-10-09 起草・同日 Codex 1〜3 巡目を反映(§1.5。2 巡目で b / c / e とリロード、3 巡目で関係の判定とリロードの保留を改訂)。状態: **設計確定(実装前)**。
+2026-10-09 起草・同日 Codex 1〜3 巡目を反映(§1.5。2 巡目で b / c / e とリロード、3 巡目で関係の判定とリロードの保留を改訂)。
+状態: **O1 実装済(2026-10-26。§9。Codex 1 巡目の 7 件を反映)**。O2(掃き・見える化)/ O3(Operations)は未。Issue #78。
 目的: バネ・ダッシュパネル・ゴール・チェックポイント・感圧板・敵の当たりなど「触れたら何かが起きる」仕掛けを、**汎用で壊れにくい**仕組みで
 ゲーム(C#)へ届ける。最初の使い手 = バネとダッシュパネル(サンプルで仕組みを検証する)。
 関係: `CollisionChannels.md`(C2: 関係 = Overlap は触れるが押し返さない / 未決「接触 / トリガーイベント」)、`Collision.md`(D12: クエリ専用は別ボディ)、
@@ -153,11 +154,11 @@
 
 ## 7. 段階
 
-| 段 | 内容 |
-|---|---|
-| O1 | 受け手の指定・形と確定姿勢による問い合わせ・部品 → Collider の表・ステップごとの姿勢の同期・問い合わせによる集合・無向の組の差分・**Initial と消える理由**・寿命の規則・C# への配り方(§1.5 g)・標準の歩行の打ち出し(§1.5 h)とその試験 |
-| O2 | 掃き(§1.5 d の範囲と遷移表)・見える化 |
-| O3 | バネとダッシュパネル(サンプル。仕組みだけで書けることの確認)・Operations |
+| 段 | 内容 | 状態 |
+|---|---|---|
+| O1 | 受け手の指定・形と確定姿勢による問い合わせ・部品 → Collider の表・ステップごとの姿勢の同期・問い合わせによる集合・無向の組の差分・**Initial と消える理由**・寿命の規則・C# への配り方(§1.5 g)・標準の歩行の打ち出し(§1.5 h)とその試験 | **済**(2026-10-26。§9。打ち出しはゲーム層 = SpeedSter の `RunnerScript.Boost / Launch` で代替) |
+| O2 | 掃き(§1.5 d の範囲と遷移表)・見える化 | 未 |
+| O3 | バネとダッシュパネル(サンプル。仕組みだけで書けることの確認)・Operations | サンプル = SpeedSter のギミック(済)。Operations は未 |
 
 ## 8. 未決
 
@@ -165,4 +166,40 @@
 |---|---|
 | 1 | 押し返す接触(Block)の「当たった」イベント(Hit)は別の仕組みにするか。今回は Overlap だけ |
 | 2 | 受け手が多い場面(数千)の負担。問い合わせの時間を計測し、受け手を空間で絞るか決める |
-| 3 | `notifyOverlaps` を Collider に持つか、別のコンポーネント(受け手の指定だけ)にするか |
+| 3 | ~~`notifyOverlaps` を Collider に持つか、別のコンポーネント(受け手の指定だけ)にするか~~ → Collider の `_notifyOverlaps`(§9-1。別コンポーネントは部品の指定が二重になる) |
+
+## 9. 実装(O1。2026-10-26)
+
+### 9.1 置き場所
+
+| 層 | 実体 |
+|---|---|
+| 受け手の指定 | `ColliderComponent::_notifyOverlaps`(ZNPROPERTY bool。既定 false)。C# は `ColliderComponent.NotifyOverlaps`(生成ラッパー) |
+| 問い合わせ | `PhysicsWorld::CollideBodyPart(body, partIndex, out)`: ボディの部品の形を**そのボディの今の姿勢**に置いて `NarrowPhaseQuery::CollideShape`(自分を除く・全クラス)。相手は `PhysicsOverlapHit { body, partIndex }`(同じ組は 1 件)。部品の複合は `PhysicsWorld::Impl::partCounts`(形状だけでは「部品の複合」と「1 部品が複数ハルの複合形状」を見分けられない) |
+| 部品 → Collider | `PhysicsWorld::CreateBody(parts, desc, outPartSources)` が「ボディの部品番号 → 入力 parts の添字」を返し、`WorldPhysicsAttachment::BodyBinding::solidParts / queryParts`(部品番号 → Collider の serial)にする。形状が作れず抜けた部品があっても番号がずれない |
+| キャラクター | `PhysicsCharacter::OverlapsBodyPart(body, partIndex)`: 受け手の部品の形 vs 自分のカプセルを `CollisionDispatch::sCollideShapeVsShape` で当てる(ボディを持たないので受け手の側から) |
+| 集合と差分 | `WorldPhysicsAttachment::UpdateOverlaps()`: 各固定ステップの `CaptureStepPoses`(Query ボディの同期 = §1.5 a)の直後。受け手を Entity の順・Collider の serial の順に回し、`std::map<OverlapKey, …>` の集合を作って前の集合と比べる(Begin / End)。組の鍵 = (受け手 Entity, Collider serial, 相手 Entity, 相手 serial)。無向(両方が受け手ならハンドルの小さい方が a) |
+| 配り | 物理側は `_overlapEvents` に溜めるだけ(ゲームを呼ばない)。`ScriptHost` が固定ステップの C# の最初(`RunFixedStep`: ZnTask の継続の後・スクリプトの `FixedStep` の前)に `physicsTakeOverlapEvents`(interop v44)で引き取り、受け手 Entity → 相手 Entity の順に、各 Entity のスクリプト(付いた順)の `OnOverlapBegin / OnOverlapEnd(in OverlapEvent)` を呼ぶ。配る相手は配る前に固定・例外は呼び出しごと・`TaskScope` はそのコンポーネント。Gameplay の門が閉じていれば引き取らない(物理側に保持) |
+| C# の型 | `OverlapEvent { Receiver, Other (ComponentHandle), OtherIsCharacter, IsBegin, Initial, PassedThrough, EndReason, Counterpart(self) }`、`OverlapEndReason { Left, Destroyed, Detached, SettingsChanged }`、`Physics.OverlapEventsThisStep` |
+| テスト | `PhysicsTests/OverlapEventsTest`(入る / 出る・キャラクター・Initial・消えた / 外れた・設定が変わった(入れ直しは Initial)・関係の規則・受け手同士(片側の通知 OFF で続く)・基準の問い合わせ(最初の歩で出て行く)・決定性と Take・play 停止)、`ScriptingTests/ScriptOverlapEventTest` + `SelfTest/OverlapProbeScript`(両側へ届く・Begin / End が 1 回ずつ・配りがその歩の FixedStep より前・OverlapEventsThisStep) |
+
+### 9.2 設計からの差
+
+| 項 | 設計 | 実装 | 理由 |
+|---|---|---|---|
+| 関係の判定(§1-4) | 関係が Overlap のもの | 関係が Overlap のもの **+ どちらかがクエリ専用(Sensor)なら Block も Overlap** として読む | クエリ専用の形は押し返さないので、Block の応答でも物理の見え方は「検出だけ」(Jolt の Sensor・既定の全 Block プロファイルのトリガーがそのまま動く)。押し返す受け手 × Block の相手は物理の接触(Hit = §8-1)で出さない |
+| Initial の基準の問い合わせ(§1.5 e) | 参加の始まりに 1 回の基準の問い合わせ | 同じ。結線・通知の有効化・play 開始があった同期点(`OnBindRequestsProcessed`)で `UpdateOverlaps` を 1 回回す(その時の姿勢で Initial の Begin。固定ステップの末尾までに離れれば End) | 経路が 1 つ(同じ差分の関数)。Codex 1 巡目の指摘で「次の更新で付ける」案を撤回(最初のステップで出て行った相手が対にならない) |
+| 組の鍵(§1.5 b / f) | 受け手 × 相手 | 鍵は常に (Entity, serial) の小さい方が a(**通知の設定に依らない**)。どちらが受け手かは組の情報(`receiverIsA`)。片側の通知を切っても組は続き、両方切ると End(設定が変わった) | 通知で鍵が変わると、切る側の違いで End(離れた)+ Begin が出る(Codex 1 巡目) |
+| ホットリロード(§1.5 g) | 作り直されるコンポーネントあての保留だけ捨て、常駐の部品あては保持 | 同じ: 保留はゲームの型でないコンポーネント(常駐)にだけ配り、作り直されたゲームの型には今の集合を Initial の Begin として配り直す。振り分けはリロードのフラグで決める(今の集合が空でも保留をゲームの型へ流さない) | 常駐の Begin の End を失わない(Codex 1〜2 巡目) |
+| 配る相手の固定(§1.5 g) | 配る前に固定 | イベントの**列ごと**に先に固定する(ハンドラで足したコンポーネントには同じ列の後続も配らない) | イベントごとに集め直すと、足したものが Begin 無しの End を受ける(Codex 1 巡目) |
+| 配る順(§1-5) | (受け手 Entity, 受け手 Collider, 相手 Entity, 相手 Collider)の昇順 | 同じ。内部の鍵(小さい方が a)の順で差分を出してから、その更新の分を公開の順に安定ソート(同じ更新の Begin と End を 1 列・End を先にまとめない) | 鍵の順のままだと受け手が大きい側の組が先に出る(Codex 1〜2 巡目) |
+| Entity 単位のまとめ(§2) | C# 側で出す | 未 | 使い手(SpeedSter)が要らなかった |
+| 相手 | Collider・仮想キャラクター | 同じ。**地形・焼き込み配置・手動生成のボディは相手にならない**(`_bodyToEntity` に無い) | Collider のハンドルが無い(§1.5 i の stableId は O2 以降) |
+| 掃き(§1.5 d)・見える化(§6)・Operations(O3) | — | 未 | O2 / O3 |
+
+### 9.3 罠
+
+- 受け手の形を問い合わせる姿勢は**ボディの姿勢**(Dynamic の Query ボディは `CaptureStepPoses` で solid の物理の姿勢へ同期してから、Static / Kinematic は Transform の変更で `SetBodyTransform` 済み)。Entity の Transform(補間値)は使わない。
+- `NotifyOverlaps` の付け外しは Live(署名に含めない)= `OnBoundEntityChanged` で受け手を集め直す。切った組は次の更新で End(SettingsChanged)。
+- 配り手が居ない World(ScriptHost 無し)で Step を回し続けると `_overlapEvents` が溜まる。65536 件で古いものから捨てて 1 回だけ警告する(対の保証はそこで崩れる = 配り手が居る世界では起きない)。
+- テストでスクリプトが結果を自分の Transform に書くと、Static のボディが `SetBodyTransform` で動く。報告は別の Entity へ(`OverlapProbeScript`)。

@@ -158,14 +158,15 @@ namespace zen
 		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
 		* **entity 全体を再導出**するので、TransformComponent だけが変わった場合も mesh/light の transform が
 		* 追随する。非表示 entity はここで binding を落とす。
-		* kind = この entity に積まれた変更の種類の OR(binder へそのまま渡す。Transform だけなら binder は upsert を省ける)。
+		* change = この entity に積まれた変更(部品ごとの種類。`KindFor(serial)` が None の部品は触らない = 追跡だけ保つ。
+		* entityWide なら全部品に `kind`。Transform だけなら binder は upsert を省ける)。
 		* propagateToDescendants = 子孫まで再導出するか。親 transform / 階層 / 可視性の変更(World が
 		* Subtree としてマークしたもの)だけが true で、component に閉じた値の変更(ライトの強度など)は
 		* false = この entity だけで止まる。子孫の world transform は親チェーンの TransformComponent だけで
 		* 決まる(ComputeWorldTransform)ので、false で取り零しは出ない。子孫へは **Transform** として渡す
 		* (子孫自身の Fields / Structure は子孫自身の記録が運ぶ。伝播範囲は Kind と独立の軸 = R2)。
 		*/
-		void SyncEntity(Entity& entity, EntityHandle id, ChangeKind kind, bool propagateToDescendants);
+		void SyncEntity(Entity& entity, EntityHandle id, const EntityChangeRecord& change, bool propagateToDescendants);
 
 		/** 現況 component 1 個を upsert する。追跡対象なら true。 */
 		bool SyncComponent(EntityComponent& component, const EntityRenderState& state, ChangeKind kind);

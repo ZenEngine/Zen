@@ -337,6 +337,17 @@ public abstract class Component
     /// </summary>
     public virtual ZnTask OnSimulate(ComponentLifetime lifetime) => ZnTask.Completed;
 
+    /// <summary>
+    /// 重なりの始まり(Docs/Design/OverlapEvents.md)。受け手(<see cref="ColliderComponent.NotifyOverlaps"/> の Collider)の Entity のコンポーネントと、
+    /// 相手の Entity のコンポーネントの両方に届く。届くのは**次の固定ステップの最初**(スクリプトの FixedStep の前)で、物理の更新の途中では呼ばれない =
+    /// ここで相手を消す・動かすは安全(効くのは次のステップ)。相手のハンドルは失効していることがある(先に消えた相手の Begin も届く)。
+    /// override しない型はディスパッチコストゼロ。
+    /// </summary>
+    public virtual void OnOverlapBegin(in OverlapEvent e) { }
+
+    /// <summary>重なりの終わり(理由は <see cref="OverlapEvent.EndReason"/>)。届いた Begin には必ず End が続く(play の停止を除く)。</summary>
+    public virtual void OnOverlapEnd(in OverlapEvent e) { }
+
     protected static void Log(string message) => Native.LogInfo(message);
     protected static void LogWarning(string message) => Native.LogWarning(message);
     protected static void LogError(string message) => Native.LogError(message);

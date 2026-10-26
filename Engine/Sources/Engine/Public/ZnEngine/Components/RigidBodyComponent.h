@@ -30,6 +30,10 @@ namespace zen
 		[[nodiscard]] float GetMassKg() const noexcept { return _massKg; }
 		[[nodiscard]] float GetFriction() const noexcept { return _friction; }
 		[[nodiscard]] float GetRestitution() const noexcept { return _restitution; }
+		// 質量・摩擦・反発は結線済みの剛体へその場で反映される(作り直さない = 速度・表示履歴が連続。ComponentBinding.md §4.4)。
+		void SetMassKg(float massKg) noexcept { _massKg = massKg; MarkChanged(); }
+		void SetFriction(float friction) noexcept { _friction = friction; MarkChanged(); }
+		void SetRestitution(float restitution) noexcept { _restitution = restitution; MarkChanged(); }
 
 		/** 表示補間(Docs/Design/PhysicsDisplayInterpolation.md §3.5)。false = Transform に最新の固定ステップの姿勢をそのまま書く。 */
 		[[nodiscard]] bool Interpolate() const noexcept { return _interpolate; }

@@ -91,6 +91,13 @@ namespace zen
 		[[nodiscard]] std::vector<uint8_t> SaveState() const;
 		bool RestoreState(Span<const uint8_t> bytes);
 
+		/**
+		* このキャラクターのカプセル(今の位置)が、ボディ body の部品 partIndex の形(そのボディの今の姿勢)と重なっているか
+		* (Docs/Design/OverlapEvents.md: 仮想キャラクターは物理の世界のボディではないので、受け手の側から当てる)。
+		* 関係(衝突プロファイル)の判定は呼び手。無効 id / 部品が無い = false。
+		*/
+		[[nodiscard]] bool OverlapsBodyPart(PhysicsBodyId body, uint32_t partIndex) const;
+
 	private:
 		struct Impl;
 		std::unique_ptr<Impl> _impl;

@@ -39,6 +39,7 @@ namespace zen::test
 			collider->SetCollisionResponses(profile.responses);
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 	}

@@ -261,7 +261,7 @@ zen.exe を通らない(向きは zen.exe → エディタの一方通行)。MCP
 | `runtime.targets` | 接続中のランタイム(編集ビューポート+ゲーム)と操作対象。`*` が宛先 |
 | `runtime.select <name|pid|session|instanceId|editor>` | 操作対象を選ぶ。複数一致は候補列挙で失敗 |
 | `runtime.launch [--level path] [--wait] [--timeout-seconds]` | Standalone Game を cook→起動(シェルフと同じサービス)。LaunchId で名乗る接続を待ち、自動で操作対象になる |
-| `runtime.run <level> [--frames N] [--screenshot-frame N] [--at "frame:line;line" …]` | **Headless**: エディタ無しで cook→Zen-Entry 起動→撮影→終了。スクリーンショット・ログ末尾(警告/エラー)・終了コードを返す(MCP は画像も)。撮影フレーム既定 = frames-10、ただし `--at` の app.quit がそれより早ければ quit と同じフレーム |
+| `runtime.run <level> [--frames N] [--screenshot-frame N] [--at "frame:line;line" …] [--experience path\|guid\|none]` | **Headless**: エディタ無しで cook→Zen-Entry 起動→撮影→終了。スクリーンショット・ログ末尾(警告/エラー)・終了コードを返す(MCP は画像も)。撮影フレーム既定 = frames-10、ただし `--at` の app.quit がそれより早ければ quit と同じフレーム。`--experience` は起動構成の差し替え(ランタイムの `--experience`。無人検証用の構成を既定の資産に焼き込まず引数で選ぶ。仮想パスなら cook の閉包にも入れる) |
 
 - ランタイムのコンソールに `app.quit`(次フレームで終了)を追加。`console exec app.quit` / `--exec-at=140:app.quit` で止められる。
 - ランタイムの起動時コンソールは `--exec-at=<frame>:<line;line…>`(複数指定可)の 1 種類。旧 `--exec`(1 フレーム目)と

@@ -126,16 +126,22 @@ namespace zen
 
 	WorldPhysicsAttachment::WorldPhysicsAttachment(World& world, TickScheduler* tickScheduler,
 		const Settings& settings)
-		: WorldSubsystem{ world }
+		: WorldBindingSubsystem{ world } // World の観測と変更の購読は基底(RAII)
 		, _world{ world }
 		, _tickScheduler{ tickScheduler }
 		, _settings{ settings }
 	{
-		_world.AddObserver(*this);
 		if (_tickScheduler != nullptr)
 		{
-			// ゲームロジック(既定 priority 0。ScriptHost の Update 含む)の**後**に物理を進める。
-			// 結線の完了(形状構築/ロード待ち)は常に進め、シミュレーションは play 中だけ。
+			// 結線の同期点は Update の**先頭**(priority -100): 前のフレームに完成 / 追加された Entity を、このフレームの
+			// ゲームロジック(既定 priority 0。ScriptHost の Update 含む)より前に結線する。シミュレーションの有無に関わらず毎フレーム。
+			_bindTick.BindLambda([this](const TickInfo&) { SyncBindings(); });
+			_bindTick.SetGroup(TickGroup::Update);
+			_bindTick.SetPriority(-100);
+			_bindTick.SetDebugName(u8"PhysicsBindSync");
+			_tickScheduler->Register(_bindTick);
+
+			// ゲームロジックの**後**に物理を進める(play 中だけ)。Step の先頭でも同期点を通す(同じフレームの spawn を Step に乗せる)。
 			_fixedTick.BindLambda([this](const TickInfo& info)
 				{
 					// ゲーム用シミュレーションの門(GameSession の起動中・起動失敗)が閉じていれば進めない。
@@ -144,10 +150,6 @@ namespace zen
 					if (_playing && IsGameplayOpen(_world))
 					{
 						Step(WorldDeltaSeconds(_world, info.deltaSeconds));
-					}
-					else
-					{
-						PollBindings();
 					}
 				});
 			_fixedTick.SetGroup(TickGroup::Update);
@@ -184,8 +186,7 @@ namespace zen
 
 	WorldPhysicsAttachment::~WorldPhysicsAttachment()
 	{
-		// tick は TickFunction の RAII が解除する。observer は World より先に外す契約。
-		_world.RemoveObserver(*this);
+		// tick は TickFunction の RAII が解除する。World の観測と変更の購読は基底の dtor が外す(World より先に破棄する契約)。
 		if (_adoption != nullptr)
 		{
 			_adoption->UnregisterConsumer(*this); // 採用判断サブシステムは本添付より先に Register = 後に破棄される
@@ -231,10 +232,121 @@ namespace zen
 		_terrainBoundSources.clear();
 	}
 
-	void WorldPhysicsAttachment::BindEntity(Entity& entity, EntityHandle id)
+	namespace
 	{
-		UnbindEntity(id); // 再結線(collider/controller 値変更の反映経路を兼ねる)
+		[[nodiscard]] uint64_t HashFloat(const uint64_t seed, const float value) noexcept
+		{
+			return Hash::Combine64(seed, std::bit_cast<uint32_t>(value));
+		}
 
+		[[nodiscard]] uint64_t HashVector(const uint64_t seed, const Vector3f& value) noexcept
+		{
+			return HashFloat(HashFloat(HashFloat(seed, value.GetX()), value.GetY()), value.GetZ());
+		}
+
+		[[nodiscard]] uint64_t HashCollisionSettings(uint64_t seed, const String& preset, const uint8_t channel, const uint64_t responses) noexcept
+		{
+			seed = Hash::Combine64(seed, Hash::Fnv1a64(preset.ToView()));
+			seed = Hash::Combine64(seed, channel);
+			return Hash::Combine64(seed, responses);
+		}
+	}
+
+	uint64_t WorldPhysicsAttachment::ComputeBodySignature(Entity& entity, const Vector3f& worldScale) const
+	{
+		// 結線の形を決める値だけ(質量・摩擦・反発・Interpolate は Live = 含めない)。ComponentBinding.md §4.4。
+		uint64_t seed{ Hash::GoldenRatio64 };
+		if (const RigidBodyComponent* rigidBody{ entity.FindComponentByType<RigidBodyComponent>() })
+		{
+			seed = Hash::Combine64(seed, 1u + static_cast<uint64_t>(rigidBody->GetMotionType()));
+		}
+		const Vector3f absScale{ std::fabs(worldScale.GetX()), std::fabs(worldScale.GetY()), std::fabs(worldScale.GetZ()) };
+		seed = HashVector(seed, absScale); // 形状はワールドスケール焼き込み = スケールが変われば作り直し
+		ForEachCollider(entity, [&](const ColliderComponent& collider)
+		{
+			seed = Hash::Combine64(seed, std::bit_cast<uint64_t>(&collider.GetTypeInfo())); // 型の同一性(プロセス内でアドレスは安定)
+			seed = Hash::Combine64(seed, collider.IsQueryOnly() ? 1u : 0u);
+			seed = HashCollisionSettings(seed, collider.CollisionPreset(), collider.ObjectChannel(), collider.CollisionResponses());
+			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
+			{
+				seed = Hash::Combine64(seed, static_cast<uint64_t>(meshCollider->Mode()));
+				if (const TResourcePtr<ResStaticMesh>* source{ ResolveMeshColliderSource(entity, *meshCollider) })
+				{
+					const Guid guid{ source->GetResourceId() };
+					seed = Hash::Combine64(Hash::Combine64(seed, guid.low), guid.high);
+					// 同じ Guid の新世代(hot reload。CollisionHash / Generation が変わる)も作り直し。未解決(null)は 0。
+					if (const ResStaticMesh* mesh{ source->Get() })
+					{
+						seed = Hash::Combine64(Hash::Combine64(seed, mesh->CollisionHash()), mesh->Generation());
+					}
+				}
+				return;
+			}
+			PhysicsShapeDesc shape{};
+			if (BuildColliderShapeDesc(collider, worldScale, shape))
+			{
+				seed = Hash::Combine64(seed, static_cast<uint64_t>(shape.type));
+				seed = HashVector(seed, shape.halfExtents);
+				seed = HashFloat(seed, shape.radius);
+				seed = HashFloat(seed, shape.halfHeight);
+			}
+		});
+		return seed;
+	}
+
+	uint64_t WorldPhysicsAttachment::ComputeCharacterSignature(const CharacterControllerComponent& controller)
+	{
+		uint64_t seed{ Hash::GoldenRatio64 };
+		seed = HashFloat(seed, controller.GetRadius());
+		seed = HashFloat(seed, controller.GetHalfHeight());
+		seed = HashFloat(seed, controller.GetMaxSlopeDegrees());
+		seed = HashFloat(seed, controller.GetMassKg());
+		return HashCollisionSettings(seed, controller.CollisionPreset(), controller.ObjectChannel(), controller.CollisionResponses());
+	}
+
+	bool WorldPhysicsAttachment::IsRelevant(const EntityComponent& component) const
+	{
+		return Cast<const ColliderComponent>(&component) != nullptr || Cast<const RigidBodyComponent>(&component) != nullptr
+			|| Cast<const CharacterControllerComponent>(&component) != nullptr
+			|| Cast<const StaticMeshComponent>(&component) != nullptr // MeshCollider の形状源(Collision.md D5)
+			|| Cast<const TerrainComponent>(&component) != nullptr
+			|| Cast<const PlacedInstancesComponent>(&component) != nullptr;
+	}
+
+	void WorldPhysicsAttachment::SaveRebindState(const EntityHandle id)
+	{
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		RebindState state{};
+		bool any{ false };
+		if (const auto it{ _bindings.find(raw) }; it != _bindings.end() && it->second.dynamic && it->second.body.IsValid()
+			&& _physics.GetBodyTransform(it->second.body, state.position, state.rotation))
+		{
+			state.hasBody = true;
+			(void)_physics.GetBodyVelocity(it->second.body, state.linearVelocity, state.angularVelocity);
+			state.history = it->second.history;
+			any = true;
+		}
+		if (const auto it{ _characters.find(raw) }; it != _characters.end())
+		{
+			state.hasCharacter = true;
+			state.characterState = it->second.character->SaveState();
+			state.characterVelocity = it->second.velocity;
+			state.characterHistory = it->second.history;
+			any = true;
+		}
+		if (any)
+		{
+			_rebindState[raw] = std::move(state); // 生きている結線の値で上書き(Pending の持ち越し分より新しい)
+		}
+	}
+
+	WorldBindingSubsystem::BindResult WorldPhysicsAttachment::Bind(const EntityHandle id, Entity& entity)
+	{
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		SaveRebindState(id);      // 作り直しの前に Dynamic / キャラクターの物理の状態を保存する(Transform からは作らない。§4.3)
+		UnbindEntity(id, true);   // 再結線(collider/controller 値変更の反映経路を兼ねる。保存した状態は残す)
+
+		BindResult result{ BindResult::NotNeeded };
 		// キャラクターコントローラ優先(剛体系と排他。collider は無視する)。
 		if (const CharacterControllerComponent* controller{
 			entity.FindComponentByType<CharacterControllerComponent>() })
@@ -250,22 +362,57 @@ namespace zen
 				controller->CollisionResponses());
 			CharacterBinding binding{};
 			binding.character = std::make_unique<PhysicsCharacter>(_physics, desc);
+			binding.serial = controller->GetComponentHandle().serial;
+			binding.profile = desc.profile;
 			binding.interpolate = controller->Interpolate();
+			binding.signature = ComputeCharacterSignature(*controller);
 			binding.history.Reset(desc.position, Quaternion::Identity); // 結線の位置から滑らない
-			_characters.emplace(static_cast<uint64_t>(id), std::move(binding));
-			return;
+			// 作り直し: 保存した状態(位置・速度・接地)と表示履歴を持ち越す。RestoreState が読めない(寸法が変わった等)ときも
+			// 位置(直前の歩)と入力速度だけは持ち越す = Transform(補間値)から作って巻き戻らない。
+			if (const auto state{ _rebindState.find(raw) }; state != _rebindState.end() && state->second.hasCharacter)
+			{
+				if (!binding.character->RestoreState(state->second.characterState))
+				{
+					binding.character->SetPosition(state->second.characterHistory.currPosition);
+				}
+				binding.velocity = state->second.characterVelocity;
+				binding.history = state->second.characterHistory;
+			}
+			_characters.emplace(raw, std::move(binding));
+			result = BindResult::Bound;
 		}
-
-		// 明示 collider があればそれが全て(solid/query の複合)。無ければ地形。StaticMesh 単独は当たらない(D4)。
-		bool anyCollider{ false };
-		ForEachCollider(entity, [&anyCollider](const ColliderComponent&) { anyCollider = true; });
-		if (anyCollider)
+		else
 		{
-			(void)TryBindColliders(entity, id);
-			return;
+			// 明示 collider があればそれが全て(solid/query の複合)。無ければ地形。StaticMesh 単独は当たらない(D4)。
+			bool anyCollider{ false };
+			ForEachCollider(entity, [&anyCollider](const ColliderComponent&) { anyCollider = true; });
+			if (anyCollider)
+			{
+				result = TryBindColliders(entity, id);
+			}
+			else
+			{
+				const bool terrain{ TryBindTerrain(entity, id) };
+				const bool placed{ TryBindPlacedInstances(entity, id) }; // 地形と同じ entity に載る想定(併存可)
+				if (terrain || placed)
+				{
+					result = BindResult::Bound;
+				}
+				else if (_pendingTerrainBindings.contains(raw) || _pendingPlacedBindings.contains(raw))
+				{
+					result = BindResult::Pending; // 地形 / 配置の待ちは層の poll(RetryPending*)が解く
+				}
+			}
 		}
-		(void)TryBindTerrain(entity, id);
-		(void)TryBindPlacedInstances(entity, id); // 地形と同じ entity に載る想定(併存可)
+		if (result != BindResult::Pending)
+		{
+			_rebindState.erase(raw); // Bound = 消費 / NotNeeded・Failed = 捨てる(後日の修復は初回扱い = Transform から)
+		}
+		if (result == BindResult::Bound)
+		{
+			_overlapNewcomers.insert(raw); // 参加の始まり: 次の更新で見つかる組の Begin は Initial(OverlapEvents.md §1.5 e)
+		}
+		return result;
 	}
 
 	EntityHandle WorldPhysicsAttachment::FindEntityByBody(const PhysicsBodyId body) const noexcept
@@ -274,12 +421,9 @@ namespace zen
 		{
 			return EntityHandle{};
 		}
-		for (const auto& [raw, binding] : _bindings)
+		if (const auto it{ _bodyToEntity.find(body.value) }; it != _bodyToEntity.end())
 		{
-			if (binding.body == body || binding.queryBody == body)
-			{
-				return EntityHandle{ raw };
-			}
+			return EntityHandle{ it->second.entity };
 		}
 		for (const auto& [raw, bodies] : _terrainBodies)
 		{
@@ -307,7 +451,7 @@ namespace zen
 		return EntityHandle{};
 	}
 
-	bool WorldPhysicsAttachment::TryBindColliders(Entity& entity, EntityHandle id)
+	WorldBindingSubsystem::BindResult WorldPhysicsAttachment::TryBindColliders(Entity& entity, EntityHandle id)
 	{
 		const uint64_t raw{ static_cast<uint64_t>(id) };
 		const WorldTransform world{ ComputeWorldTransform(_world, id) };
@@ -334,6 +478,8 @@ namespace zen
 
 		std::vector<PhysicsCompoundPart> solid{};
 		std::vector<PhysicsCompoundPart> query{};
+		std::vector<uint64_t> solidSerials{}; // parts と同じ並び: 部品 → Collider の serial(重なりのイベントの相手の同一性)
+		std::vector<uint64_t> querySerials{};
 		std::vector<PhysicsShapeKey> keys{}; // この結線で取った共有形状の参照(成功なら binding へ、失敗/pending なら返す)
 		bool pending{ false };
 		// 衝突プロファイルはボディ単位(Jolt の ObjectLayer)。同じボディに入る collider 群は**最初の部品**の設定に従う
@@ -347,6 +493,7 @@ namespace zen
 				return;
 			}
 			std::vector<PhysicsCompoundPart>& parts{ collider.IsQueryOnly() ? query : solid };
+			std::vector<uint64_t>& serials{ collider.IsQueryOnly() ? querySerials : solidSerials };
 			std::optional<PhysicsCollisionProfile>& profile{ collider.IsQueryOnly() ? queryProfile : solidProfile };
 			if (!profile)
 			{
@@ -410,6 +557,7 @@ namespace zen
 				part.shape = acquired.shape;
 				part.scale = absScale;
 				parts.push_back(part);
+				serials.push_back(collider.GetComponentHandle().serial);
 				return;
 			}
 			PhysicsCompoundPart part{};
@@ -418,6 +566,7 @@ namespace zen
 				return; // 未知の collider 派生(この部品だけ抜ける)
 			}
 			parts.push_back(part); // プリミティブは寸法焼き込み済み(scale = 1)
+			serials.push_back(collider.GetComponentHandle().serial);
 		});
 
 		if (pending)
@@ -429,21 +578,54 @@ namespace zen
 				held.insert(held.end(), keys.begin(), keys.end());
 			}
 			_pendingMeshBindings.insert(raw);
-			return false;
+			return BindResult::Pending;
+		}
+		if (solid.empty() && query.empty())
+		{
+			for (const PhysicsShapeKey& key : keys)
+			{
+				_shapes.Release(key);
+			}
+			return BindResult::NotNeeded; // 当たる部品が無い(全部 PolicyNone 等)
 		}
 
 		BodyBinding binding{};
 		binding.dynamic = motionType == PhysicsMotionType::Dynamic;
 		binding.interpolate = interpolate;
 		binding.shapeKeys = std::move(keys);
+		binding.signature = ComputeBodySignature(entity, world.scale);
+		binding.worldScale = world.scale;
+		binding.massKg = desc.massKg;
+		binding.friction = desc.friction;
+		binding.restitution = desc.restitution;
+		// 初期姿勢: Static / Kinematic は常に Transform から(姿勢を決めるのは編集・ゲーム側)。Dynamic の作り直しは保存した
+		// **物理の**姿勢から(Transform は補間値で最大 1 歩遅れている = そこから作ると巻き戻る。§4.3)。初回は Transform から。
+		Vector3f startPosition{ world.translation };
+		Quaternion startRotation{ world.rotation };
+		const RebindState* carried{ nullptr };
+		if (binding.dynamic)
+		{
+			if (const auto state{ _rebindState.find(raw) }; state != _rebindState.end() && state->second.hasBody)
+			{
+				carried = &state->second;
+				startPosition = carried->position;
+				startRotation = carried->rotation;
+			}
+		}
 		if (!solid.empty())
 		{
 			desc.motionType = motionType;
-			desc.position = world.translation;
-			desc.rotation = world.rotation;
+			desc.position = startPosition;
+			desc.rotation = startRotation;
 			desc.sensor = false;
 			desc.profile = solidProfile.value_or(PhysicsCollisionProfile{});
-			binding.body = _physics.CreateBody(Span<const PhysicsCompoundPart>{ solid.data(), solid.size() }, desc);
+			std::vector<uint32_t> sources{};
+			binding.body = _physics.CreateBody(Span<const PhysicsCompoundPart>{ solid.data(), solid.size() }, desc, sources);
+			for (const uint32_t source : sources)
+			{
+				binding.solidParts.push_back(solidSerials[source]); // ボディの部品番号 → Collider(抜けた部品を飛ばした後の番号)
+			}
+			binding.solidProfile = desc.profile;
 		}
 		if (!query.empty())
 		{
@@ -453,11 +635,17 @@ namespace zen
 			queryDesc.motionType = motionType == PhysicsMotionType::Static ? PhysicsMotionType::Static
 				: PhysicsMotionType::Kinematic;
 			queryDesc.massKg = 0.0f;
-			queryDesc.position = world.translation;
-			queryDesc.rotation = world.rotation;
+			queryDesc.position = startPosition;
+			queryDesc.rotation = startRotation;
 			queryDesc.sensor = true;
 			queryDesc.profile = queryProfile.value_or(PhysicsCollisionProfile{});
-			binding.queryBody = _physics.CreateBody(Span<const PhysicsCompoundPart>{ query.data(), query.size() }, queryDesc);
+			std::vector<uint32_t> sources{};
+			binding.queryBody = _physics.CreateBody(Span<const PhysicsCompoundPart>{ query.data(), query.size() }, queryDesc, sources);
+			for (const uint32_t source : sources)
+			{
+				binding.queryParts.push_back(querySerials[source]);
+			}
+			binding.queryProfile = queryDesc.profile;
 		}
 		if (!binding.body.IsValid() && !binding.queryBody.IsValid())
 		{
@@ -465,11 +653,68 @@ namespace zen
 			{
 				_shapes.Release(key);
 			}
-			return false; // 当たる部品が無い(全部 PolicyNone 等)
+			return BindResult::Failed; // 部品はあるのにボディが作れなかった(maxBodies 超過・Static 専用形状を動かした等。ログ済み)
 		}
-		binding.history.Reset(world.translation, world.rotation); // 結線の姿勢から滑らない
+		binding.history.Reset(startPosition, startRotation); // 結線の姿勢から滑らない
+		if (carried != nullptr && binding.body.IsValid())
+		{
+			(void)_physics.SetBodyVelocity(binding.body, carried->linearVelocity, carried->angularVelocity); // 速度・角速度の連続
+			binding.history = carried->history;                                                              // 表示補間も続きから
+		}
+		CollectReceivers(entity, binding); // NotifyOverlaps の Collider → 受け手(部品番号つき)
+		if (binding.body.IsValid())
+		{
+			_bodyToEntity[binding.body.value] = BodyRef{ raw, false };
+		}
+		if (binding.queryBody.IsValid())
+		{
+			_bodyToEntity[binding.queryBody.value] = BodyRef{ raw, true };
+		}
 		_bindings.emplace(raw, std::move(binding));
-		return true;
+		return BindResult::Bound;
+	}
+
+	bool WorldPhysicsAttachment::FindPart(const BodyBinding& binding, const uint64_t serial, bool& outQuery, uint32_t& outPart) noexcept
+	{
+		for (uint32_t i{ 0 }; i < binding.solidParts.size(); ++i)
+		{
+			if (binding.solidParts[i] == serial)
+			{
+				outQuery = false;
+				outPart = i;
+				return true;
+			}
+		}
+		for (uint32_t i{ 0 }; i < binding.queryParts.size(); ++i)
+		{
+			if (binding.queryParts[i] == serial)
+			{
+				outQuery = true;
+				outPart = i;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void WorldPhysicsAttachment::CollectReceivers(const Entity& entity, BodyBinding& binding)
+	{
+		binding.receivers.clear();
+		ForEachCollider(entity, [&binding](const ColliderComponent& collider)
+		{
+			if (!collider.NotifyOverlaps())
+			{
+				return;
+			}
+			BodyBinding::Receiver receiver{};
+			receiver.serial = collider.GetComponentHandle().serial;
+			if (FindPart(binding, receiver.serial, receiver.query, receiver.part)) // 部品が作れなかった Collider は受け手にならない
+			{
+				binding.receivers.push_back(receiver);
+			}
+		});
+		std::sort(binding.receivers.begin(), binding.receivers.end(),
+			[](const BodyBinding::Receiver& a, const BodyBinding::Receiver& b) noexcept { return a.serial < b.serial; }); // 決まった順
 	}
 
 	bool WorldPhysicsAttachment::TryBindTerrain(Entity& entity, EntityHandle id)
@@ -975,45 +1220,62 @@ namespace zen
 		return true;
 	}
 
-	void WorldPhysicsAttachment::RetryPendingMeshBindings()
+	void WorldPhysicsAttachment::CollectReadyPending(std::vector<EntityHandle>& out)
 	{
 		if (_pendingMeshBindings.empty())
 		{
 			return;
 		}
-		// BindEntity が再 insert しうるので、いったん引き取ってから回す。
-		std::unordered_set<uint64_t> pending{ std::move(_pendingMeshBindings) };
-		_pendingMeshBindings.clear();
-		for (const uint64_t raw : pending)
+		// 形状の構築が終わった(または形状参照を持たない = メッシュのロード待ち)Entity を答える。結線は基底の 1 本の経路(Bind)。
+		// 形状構築待ちの参照は、再結線の Unbind で手放さず**持ち越す**(手放すと参照 0 → 破棄 → 再構築の空回りになる)。
+		// 完了していれば Bind の Acquire が既存エントリに当たり、持ち越し分は OnBindRequestsProcessed で返す。
+		std::vector<uint64_t> ready{};
+		for (const uint64_t raw : _pendingMeshBindings)
 		{
-			const EntityHandle id{ raw };
-			// 形状構築待ちの参照は、再結線の Unbind で手放さず**持ち越す**(手放すと参照 0 → 破棄 → 再構築の
-			// 空回りになる)。構築中なら待ち続け、完了していれば BindEntity の Acquire が既存エントリに当たる。
-			std::vector<PhysicsShapeKey> carried{};
+			bool building{ false };
 			if (const auto keyIt{ _pendingShapeKeys.find(raw) }; keyIt != _pendingShapeKeys.end())
 			{
-				bool building{ false };
 				for (const PhysicsShapeKey& key : keyIt->second)
 				{
 					building = building || _shapes.Query(key).state == PhysicsShapeState::Building;
 				}
-				if (building)
-				{
-					_pendingMeshBindings.insert(raw);
-					continue;
-				}
-				carried = std::move(keyIt->second);
-				_pendingShapeKeys.erase(keyIt);
 			}
-			if (Entity* entity{ _world.GetEntity(id) })
+			if (!building)
 			{
-				BindEntity(*entity, id);
-			}
-			for (const PhysicsShapeKey& key : carried)
-			{
-				_shapes.Release(key); // 結線側が新たに参照を取った(or 取れなかった)後に持ち越し分を返す
+				ready.push_back(raw);
 			}
 		}
+		std::sort(ready.begin(), ready.end()); // 集合の走査順に依らない(同じ入力から同じ結線順)
+		for (const uint64_t raw : ready)
+		{
+			_pendingMeshBindings.erase(raw);
+			if (const auto keyIt{ _pendingShapeKeys.find(raw) }; keyIt != _pendingShapeKeys.end())
+			{
+				std::vector<PhysicsShapeKey>& carried{ _carriedShapeKeys[raw] };
+				carried.insert(carried.end(), keyIt->second.begin(), keyIt->second.end());
+				_pendingShapeKeys.erase(keyIt);
+			}
+			out.push_back(EntityHandle{ raw });
+		}
+	}
+
+	void WorldPhysicsAttachment::OnBindRequestsProcessed()
+	{
+		// 参加の始まり(結線・通知の有効化・play 開始)があれば、**その時の姿勢**で基準の問い合わせをする(OverlapEvents.md §1.5 e)。
+		// 見つかった組は Initial の Begin。ここから固定ステップの末尾までに離れれば End(= 最初のステップで出て行った相手も対になる)。
+		if (_overlapBaseline || !_overlapNewcomers.empty())
+		{
+			UpdateOverlaps();
+		}
+		// 結線側が新たに参照を取った(or 取れなかった)後に持ち越し分を返す。
+		for (const auto& [raw, keys] : _carriedShapeKeys)
+		{
+			for (const PhysicsShapeKey& key : keys)
+			{
+				_shapes.Release(key);
+			}
+		}
+		_carriedShapeKeys.clear();
 	}
 
 	void WorldPhysicsAttachment::RetryPendingTerrainBindings()
@@ -1343,8 +1605,27 @@ namespace zen
 		}
 	}
 
-	void WorldPhysicsAttachment::UnbindEntity(EntityHandle id)
+	void WorldPhysicsAttachment::Unbind(const EntityHandle id)
 	{
+		UnbindEntity(id, false); // Destroyed / Removing = 持ち越し状態も捨てる(§4.3)
+	}
+
+	void WorldPhysicsAttachment::UnbindEntity(EntityHandle id, const bool keepRebindState)
+	{
+		if (!keepRebindState)
+		{
+			_rebindState.erase(static_cast<uint64_t>(id));
+			// 待ちが解けた直後に破棄された(Bind へ届かなかった)持ち越し参照。Bind の中の作り直し(keepRebindState)では手放さない
+			// = 結線側が Acquire し直すまで参照を 0 にしない(0 にすると Ready の形状が破棄されて再構築の空回りになる)。
+			if (const auto carriedIt{ _carriedShapeKeys.find(static_cast<uint64_t>(id)) }; carriedIt != _carriedShapeKeys.end())
+			{
+				for (const PhysicsShapeKey& key : carriedIt->second)
+				{
+					_shapes.Release(key);
+				}
+				_carriedShapeKeys.erase(carriedIt);
+			}
+		}
 		_characters.erase(static_cast<uint64_t>(id));
 		_pendingMeshBindings.erase(static_cast<uint64_t>(id));
 		if (const auto keyIt{ _pendingShapeKeys.find(static_cast<uint64_t>(id)) }; keyIt != _pendingShapeKeys.end())
@@ -1362,6 +1643,8 @@ namespace zen
 		{
 			return;
 		}
+		_bodyToEntity.erase(it->second.body.value);
+		_bodyToEntity.erase(it->second.queryBody.value);
 		_physics.DestroyBody(it->second.body);
 		_physics.DestroyBody(it->second.queryBody);
 		for (const PhysicsShapeKey& key : it->second.shapeKeys)
@@ -1374,8 +1657,7 @@ namespace zen
 	void WorldPhysicsAttachment::PollBindings()
 	{
 		EnsureAdoptionRegistered();
-		const bool shapesReady{ _shapes.Poll() }; // ワーカー構築の完了を登録(Ready になった形状で pending が結線できる)
-		RetryPendingMeshBindings();               // collider のメッシュロード/形状構築待ちを再試行(完了で剛体が生える)
+		const bool shapesReady{ _shapes.Poll() }; // ワーカー構築の完了を登録(Ready になった形状で pending が結線できる。collider の待ちは CollectReadyPending → Bind)
 		RetryPendingTerrainBindings();            // 地形だけ(配置 Body は触らない)
 		ValidateTerrainResources();               // 地形リソースの読み直し(保存 → 再 cook / ライブ cook)を検出して結線し直す
 		ValidatePlacedProducts();                 // 配置 product の再ロード(ベイク後)を検出して結線し直す
@@ -1384,8 +1666,14 @@ namespace zen
 
 	void WorldPhysicsAttachment::BeginPlay()
 	{
+		SyncBindings(); // Play 開始までに完成した Entity(複製・spawn)を最初のフレームのゲームロジックより前に結線する
 		_playing = true;
 		_accumulator = 0.0f; // 編集中に溜まった dt を持ち込まない
+		// 重なりの集合は play ごとに作り直す(前回の play の End をまとめて出さない。最初の更新の Begin は全部 Initial)。
+		_overlaps.clear();
+		_overlapEvents.clear();
+		_overlapNewcomers.clear();
+		_overlapBaseline = true;
 		// 表示補間の履歴も今の物理の姿勢へ(同じ World で Play をやり直したとき、前回の最後の歩へ引き戻されない)。
 		for (auto& [entityRaw, binding] : _bindings)
 		{
@@ -1406,11 +1694,22 @@ namespace zen
 	void WorldPhysicsAttachment::EndPlay()
 	{
 		_playing = false;
+		// play の停止: 集合も保留中のイベントも捨てる(End をまとめて出さない。OverlapEvents.md §5)。
+		_overlaps.clear();
+		_overlapEvents.clear();
+		_overlapNewcomers.clear();
+		_overlapBaseline = true;
+	}
+
+	void WorldPhysicsAttachment::SyncBindings()
+	{
+		PollBindings();        // 形状の構築完了・地形 / 配置の待ちと読み直し
+		ProcessBindRequests(); // Ready / Added / 変更 / collider の待ちの解除(WorldBindingSubsystem の同期点)
 	}
 
 	void WorldPhysicsAttachment::Step(float deltaSeconds)
 	{
-		PollBindings();
+		SyncBindings(); // 同じフレームの spawn / 変更をこの Step に乗せる
 		_accumulator += (std::max)(deltaSeconds, 0.0f);
 		uint32_t steps{ 0 };
 		while (_accumulator >= _settings.fixedDeltaSeconds && steps < _settings.maxStepsPerFrame)
@@ -1423,7 +1722,8 @@ namespace zen
 			}
 			_physics.Step(_settings.fixedDeltaSeconds);
 			UpdateCharacters(_settings.fixedDeltaSeconds); // 剛体確定後にキャラクターを解く
-			CaptureStepPoses();                            // 表示補間の履歴は歩ごと(複数歩のフレームでも最後の 1 歩の前後)
+			CaptureStepPoses();                            // 表示補間の履歴は歩ごと(複数歩のフレームでも最後の 1 歩の前後)。Query ボディの同期もここ
+			UpdateOverlaps();                              // 確定姿勢で受け手の問い合わせ → Begin / End を記録(次のステップの C# の最初に配る)
 			_accumulator -= _settings.fixedDeltaSeconds;
 			++steps;
 		}
@@ -1564,6 +1864,273 @@ namespace zen
 			&& _physics.GetBodyTransform(it->second.queryBody, outPosition, outRotation);
 	}
 
+	namespace
+	{
+		/**
+		* 2 体の関係が「重なり」か(OverlapEvents.md §1-4 / §1.5 b)。関係 = 双方の応答の弱い方(CollisionChannels.md C1)。
+		* Ignore = 相手にならない / Overlap = 相手 / Block = 物理の接触(将来の Hit。ここでは出さない)。ただしクエリ専用(Sensor)の形は
+		* 押し返さないので、その側が Block でも検出 = Overlap として読む(Jolt の Sensor と同じ見え方)。
+		*/
+		[[nodiscard]] bool IsOverlapRelation(const PhysicsCollisionProfile& a, const bool aSensor, const PhysicsCollisionProfile& b,
+			const bool bSensor) noexcept
+		{
+			switch (CombineCollisionResponses(a, b))
+			{
+			case PhysicsCollisionResponse::Ignore: return false;
+			case PhysicsCollisionResponse::Overlap: return true;
+			case PhysicsCollisionResponse::Block: return aSensor || bSensor;
+			}
+			return false;
+		}
+
+		constexpr size_t kMaxPendingOverlapEvents{ 1u << 16 }; // 配り手が居ない世界で溜め続けない(超えたら捨てて警告)
+	}
+
+	void WorldPhysicsAttachment::UpdateOverlaps()
+	{
+		// 受け手を Entity の順に(unordered_map の順に依らない = 2 回走らせて同じ列。§1-5)。
+		std::vector<std::pair<uint64_t, const BodyBinding*>> receivers{};
+		for (const auto& [raw, binding] : _bindings)
+		{
+			if (!binding.receivers.empty())
+			{
+				receivers.emplace_back(raw, &binding);
+			}
+		}
+		if (receivers.empty() && _overlaps.empty())
+		{
+			_overlapNewcomers.clear();
+			_overlapBaseline = false;
+			return;
+		}
+		std::sort(receivers.begin(), receivers.end(),
+			[](const auto& a, const auto& b) noexcept { return a.first < b.first; });
+
+		std::map<OverlapKey, OverlapPairInfo> current{};
+		std::vector<PhysicsOverlapHit> hits{};
+		for (const auto& [raw, binding] : receivers)
+		{
+			for (const BodyBinding::Receiver& receiver : binding->receivers)
+			{
+				const PhysicsBodyId body{ receiver.query ? binding->queryBody : binding->body };
+				const PhysicsCollisionProfile& profile{ receiver.query ? binding->queryProfile : binding->solidProfile };
+				hits.clear();
+				(void)_physics.CollideBodyPart(body, receiver.part, hits); // 形 + 確定姿勢(ボディは増やさない)
+				for (const PhysicsOverlapHit& hit : hits)
+				{
+					const auto ref{ _bodyToEntity.find(hit.body.value) };
+					if (ref == _bodyToEntity.end() || ref->second.entity == raw)
+					{
+						continue; // 地形・焼き込み配置・手動生成のボディは相手にならない / 同じ Entity の中の Collider 同士は組にしない
+					}
+					const auto otherIt{ _bindings.find(ref->second.entity) };
+					if (otherIt == _bindings.end())
+					{
+						continue;
+					}
+					const BodyBinding& other{ otherIt->second };
+					const std::vector<uint64_t>& parts{ ref->second.query ? other.queryParts : other.solidParts };
+					if (hit.partIndex >= parts.size())
+					{
+						continue;
+					}
+					const uint64_t otherSerial{ parts[hit.partIndex] };
+					const PhysicsCollisionProfile& otherProfile{ ref->second.query ? other.queryProfile : other.solidProfile };
+					if (!IsOverlapRelation(profile, receiver.query, otherProfile, ref->second.query))
+					{
+						continue;
+					}
+					// 無向の組(§1.5 f): 鍵は常に (Entity, serial) の小さい方を a にする(通知の設定に依らない = 片側の通知を切っても
+					// 同じ組。両方が受け手なら 2 回見つかるが 1 つ)。受け手が a 側かは情報に持つ(両方なら a)。
+					const bool receiverIsA{ std::tie(raw, receiver.serial) < std::tie(ref->second.entity, otherSerial) };
+					const OverlapKey key{ receiverIsA ? raw : ref->second.entity, receiverIsA ? receiver.serial : otherSerial,
+						receiverIsA ? ref->second.entity : raw, receiverIsA ? otherSerial : receiver.serial };
+					const auto [slot, inserted]{ current.emplace(key, OverlapPairInfo{ receiverIsA, false }) };
+					if (!inserted)
+					{
+						slot->second.receiverIsA = slot->second.receiverIsA || receiverIsA; // 両方が受け手 = a
+					}
+				}
+				// 仮想キャラクターは物理の世界のボディではない = 受け手の側から当てる(§0)。
+				for (const auto& [characterRaw, character] : _characters)
+				{
+					if (characterRaw == raw || !IsOverlapRelation(profile, receiver.query, character.profile, false)
+						|| !character.character->OverlapsBodyPart(body, receiver.part))
+					{
+						continue;
+					}
+					const bool receiverIsA{ std::tie(raw, receiver.serial) < std::tie(characterRaw, character.serial) };
+					const OverlapKey key{ receiverIsA ? raw : characterRaw, receiverIsA ? receiver.serial : character.serial,
+						receiverIsA ? characterRaw : raw, receiverIsA ? character.serial : receiver.serial };
+					current.emplace(key, OverlapPairInfo{ receiverIsA, true });
+				}
+			}
+		}
+
+		// 差分 = Begin / End(§1-2)。消えた組は、消えた・外れた・設定が変わった・離れた、のどれでも必ず End。
+		const auto record{ [this](const OverlapKey& key, const OverlapPairInfo& info, const bool begin, const bool initial,
+			const OverlapEndReason reason)
+		{
+			if (_overlapEvents.size() >= kMaxPendingOverlapEvents)
+			{
+				if (!_overlapOverflowWarned)
+				{
+					_overlapOverflowWarned = true;
+					ZEN_LOG(LogPhysicsIntegration, Warning,
+						u8"重なりのイベントが {Count} 件溜まった(配り手が引き取っていない)。古いものから捨てます", _overlapEvents.size());
+				}
+				_overlapEvents.erase(_overlapEvents.begin());
+			}
+			OverlapEvent event{};
+			FillOverlapEvent(event, key, info);
+			event.begin = begin;
+			event.initial = initial;
+			event.endReason = reason;
+			_overlapEvents.push_back(event);
+		} };
+		// 同じ更新の Begin / End は 1 列に(旧集合と新集合を同時に歩く = std::map の順。End を先にまとめない)。
+		const size_t firstNew{ _overlapEvents.size() };
+		auto previous{ _overlaps.begin() };
+		auto fresh{ current.begin() };
+		while (previous != _overlaps.end() || fresh != current.end())
+		{
+			if (fresh == current.end() || (previous != _overlaps.end() && previous->first < fresh->first))
+			{
+				record(previous->first, previous->second, false, false, ClassifyOverlapEnd(previous->first, previous->second));
+				++previous;
+			}
+			else if (previous == _overlaps.end() || fresh->first < previous->first)
+			{
+				const bool initial{ _overlapBaseline || _overlapNewcomers.contains(fresh->first.entityA)
+					|| _overlapNewcomers.contains(fresh->first.entityB) };
+				record(fresh->first, fresh->second, true, initial, OverlapEndReason::None);
+				++fresh;
+			}
+			else
+			{
+				++previous; // 継続(受け手の側が変わっていれば新しい情報で持つ)
+				++fresh;
+			}
+		}
+		// 公開する順は §1-5(受け手 Entity, 受け手 Collider, 相手 Entity, 相手 Collider の昇順)。鍵の順(小さい方が a)とは受け手が
+		// 大きい側のときに違うので、この更新で足した分だけ並べ直す(安定ソート = 同じ組の End→Begin は崩れない)。
+		std::stable_sort(_overlapEvents.begin() + static_cast<std::ptrdiff_t>(firstNew), _overlapEvents.end(), PublicOverlapOrder);
+		_overlaps = std::move(current);
+		_overlapNewcomers.clear();
+		_overlapBaseline = false;
+	}
+
+	bool WorldPhysicsAttachment::PublicOverlapOrder(const OverlapEvent& a, const OverlapEvent& b) noexcept
+	{
+		return std::tie(a.receiver.raw, a.receiverCollider, a.other.raw, a.otherComponent)
+			< std::tie(b.receiver.raw, b.receiverCollider, b.other.raw, b.otherComponent);
+	}
+
+	WorldPhysicsAttachment::OverlapEndReason WorldPhysicsAttachment::ClassifyOverlapEnd(const OverlapKey& key, const OverlapPairInfo& info) const
+	{
+		// 受け手の側(r)と相手の側(o)に分ける(鍵は小さい方が a なので、どちらが受け手かは情報から)。
+		const uint64_t entityR{ info.receiverIsA ? key.entityA : key.entityB };
+		const uint64_t serialR{ info.receiverIsA ? key.serialA : key.serialB };
+		const uint64_t entityO{ info.receiverIsA ? key.entityB : key.entityA };
+		const uint64_t serialO{ info.receiverIsA ? key.serialB : key.serialA };
+		// 相手の側: Entity が消えた > コンポーネントだけ外れた。
+		if (_world.GetEntity(EntityHandle{ entityO }) == nullptr)
+		{
+			return OverlapEndReason::Destroyed;
+		}
+		bool queryO{ false };
+		uint32_t partO{ 0 };
+		if (info.otherIsCharacter)
+		{
+			const auto character{ _characters.find(entityO) };
+			if (character == _characters.end() || character->second.serial != serialO)
+			{
+				return OverlapEndReason::Detached;
+			}
+		}
+		else
+		{
+			const auto bindingO{ _bindings.find(entityO) };
+			if (bindingO == _bindings.end() || !FindPart(bindingO->second, serialO, queryO, partO))
+			{
+				return OverlapEndReason::Detached;
+			}
+		}
+		// 受け手の側。
+		if (_world.GetEntity(EntityHandle{ entityR }) == nullptr)
+		{
+			return OverlapEndReason::Destroyed;
+		}
+		const auto bindingR{ _bindings.find(entityR) };
+		bool queryR{ false };
+		uint32_t partR{ 0 };
+		if (bindingR == _bindings.end() || !FindPart(bindingR->second, serialR, queryR, partR))
+		{
+			return OverlapEndReason::Detached;
+		}
+		// 両方そろっている: どちらも受け手でなくなった / 関係が Overlap でなくなった = 設定が変わった。それ以外は離れた。
+		const auto receives{ [](const BodyBinding& binding, const uint64_t serial) noexcept
+		{
+			for (const BodyBinding::Receiver& receiver : binding.receivers)
+			{
+				if (receiver.serial == serial)
+				{
+					return true;
+				}
+			}
+			return false;
+		} };
+		bool anyReceiver{ receives(bindingR->second, serialR) };
+		const PhysicsCollisionProfile& profileR{ queryR ? bindingR->second.queryProfile : bindingR->second.solidProfile };
+		bool relation{ false };
+		if (info.otherIsCharacter)
+		{
+			relation = IsOverlapRelation(profileR, queryR, _characters.at(entityO).profile, false);
+		}
+		else
+		{
+			const BodyBinding& bindingO{ _bindings.at(entityO) };
+			anyReceiver = anyReceiver || receives(bindingO, serialO);
+			relation = IsOverlapRelation(profileR, queryR, queryO ? bindingO.queryProfile : bindingO.solidProfile, queryO);
+		}
+		return anyReceiver && relation ? OverlapEndReason::Left : OverlapEndReason::SettingsChanged;
+	}
+
+	uint32_t WorldPhysicsAttachment::TakeOverlapEvents(OverlapEvent* out, const uint32_t capacity)
+	{
+		if (out == nullptr || capacity == 0 || _overlapEvents.empty())
+		{
+			return 0;
+		}
+		const uint32_t count{ static_cast<uint32_t>((std::min)(static_cast<size_t>(capacity), _overlapEvents.size())) };
+		std::copy_n(_overlapEvents.begin(), count, out);
+		_overlapEvents.erase(_overlapEvents.begin(), _overlapEvents.begin() + static_cast<std::ptrdiff_t>(count));
+		return count;
+	}
+
+	void WorldPhysicsAttachment::FillOverlapEvent(OverlapEvent& out, const OverlapKey& key, const OverlapPairInfo& info) noexcept
+	{
+		out.receiver = EntityHandle{ info.receiverIsA ? key.entityA : key.entityB };
+		out.receiverCollider = info.receiverIsA ? key.serialA : key.serialB;
+		out.other = EntityHandle{ info.receiverIsA ? key.entityB : key.entityA };
+		out.otherComponent = info.receiverIsA ? key.serialB : key.serialA;
+		out.otherIsCharacter = info.otherIsCharacter;
+	}
+
+	void WorldPhysicsAttachment::CollectOverlaps(std::vector<OverlapEvent>& out) const
+	{
+		const size_t first{ out.size() };
+		for (const auto& [key, info] : _overlaps)
+		{
+			OverlapEvent event{};
+			FillOverlapEvent(event, key, info);
+			event.begin = true;
+			event.initial = true;
+			out.push_back(event);
+		}
+		std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(), PublicOverlapOrder);
+	}
+
 	void WorldPhysicsAttachment::UpdateCharacters(float fixedDeltaSeconds)
 	{
 		// 移動のロジックは持たない: ゲームが決めた速度で解くだけ(重力・接地・ジャンプはゲーム層。CharacterPhysics.md §2)。
@@ -1678,38 +2245,108 @@ namespace zen
 		return true;
 	}
 
-	void WorldPhysicsAttachment::OnEntityReady(EntityHandle id, Entity& entity)
+	bool WorldPhysicsAttachment::UnbindComponent(const EntityHandle id, Entity& /*entity*/, EntityComponent& component)
 	{
-		BindEntity(entity, id);
-	}
-
-	void WorldPhysicsAttachment::OnEntityDestroyed(EntityHandle id, Entity& entity)
-	{
-		(void)entity;
-		UnbindEntity(id);
-	}
-
-	void WorldPhysicsAttachment::OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component)
-	{
-		(void)entity;
-		// collider/剛体/コントローラ/StaticMesh が外れた = 物理表現は無効(再結線は次の Ready/明示 Bind で)。
-		if (Cast<ColliderComponent>(&component) != nullptr || Cast<RigidBodyComponent>(&component) != nullptr
-			|| Cast<CharacterControllerComponent>(&component) != nullptr
-			|| Cast<StaticMeshComponent>(&component) != nullptr)
-		{
-			UnbindEntity(id);
-			return;
-		}
+		const uint64_t raw{ static_cast<uint64_t>(id) };
 		// 地形 / 焼き込み配置が外れた = その Body 群だけを外す(残すと当たり判定だけが残る幽霊になる)。
-		// 同じ entity の他方(地形 ⇄ 配置)は独立に結線されているので残す。
+		// 同じ entity の他方(地形 ⇄ 配置)は独立に結線されているので残す。残った部品での結線し直しは基底が同期点で要求する。
 		if (Cast<TerrainComponent>(&component) != nullptr)
 		{
-			UnbindTerrain(static_cast<uint64_t>(id));
+			UnbindTerrain(raw);
+			return !_bindings.contains(raw) && !_characters.contains(raw) && !_placedBodies.contains(raw);
 		}
-		else if (Cast<PlacedInstancesComponent>(&component) != nullptr)
+		if (Cast<PlacedInstancesComponent>(&component) != nullptr)
 		{
-			UnbindPlacedInstances(static_cast<uint64_t>(id));
+			UnbindPlacedInstances(raw);
+			return !_bindings.contains(raw) && !_characters.contains(raw) && !_terrainBodies.contains(raw);
 		}
+		// collider/剛体/コントローラ/StaticMesh が外れた = 物理表現は無効(残った部品で同期点に結線し直す)。
+		UnbindEntity(id, false);
+		return true;
+	}
+
+	WorldBindingSubsystem::ChangeAction WorldPhysicsAttachment::OnBoundEntityChanged(const EntityHandle id, Entity& entity, const EntityChangeRecord& change)
+	{
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		// 分類は Docs/Design/ComponentBinding.md §4.4。記録は部品ごと = 自分の部品(剛体・collider・キャラクター)が触られていなければ
+		// 署名を計算しない(毎フレームの書き戻しは Transform ビットだけで届く)。触られていればどの値かは分からないので、結線時の署名と比べる。
+		const bool relevantChanged{ AnyRelevantChanged(entity, change) };
+		const bool transformChanged{ HasAnyChange(change.kind, ChangeKind::Transform) };
+		if (const auto it{ _characters.find(raw) }; it != _characters.end())
+		{
+			if (!relevantChanged)
+			{
+				return ChangeAction::None; // Transform の変更は自分の書き戻し(外部の編集は Teleport の口。CharacterPhysics.md)
+			}
+			const CharacterControllerComponent* controller{ entity.FindComponentByType<CharacterControllerComponent>() };
+			if (controller == nullptr || ComputeCharacterSignature(*controller) != it->second.signature)
+			{
+				return ChangeAction::Rebind; // 寸法・斜面・質量・プロファイル(状態の保存 / 復元で速度と接地を持ち越す)
+			}
+			it->second.interpolate = controller->Interpolate(); // Live
+			return ChangeAction::Live;
+		}
+		if (const auto it{ _bindings.find(raw) }; it != _bindings.end())
+		{
+			BodyBinding& binding{ it->second };
+			if (!relevantChanged && !transformChanged)
+			{
+				return ChangeAction::None; // 他の層の部品の変更(ライトの色など)
+			}
+			const WorldTransform world{ ComputeWorldTransform(_world, id) };
+			if (relevantChanged)
+			{
+				if (ComputeBodySignature(entity, world.scale) != binding.signature)
+				{
+					return ChangeAction::Rebind; // 運動種別・形状・queryOnly・プロファイル・メッシュ源・ワールドスケール
+				}
+				// NotifyOverlaps の付け外しは Live。切った組は次の更新で End(設定が変わった)。新しく受け手になった Collider は参加の始まり
+				// (同期点の基準の問い合わせで、重なっていれば Initial の Begin)。
+				const std::vector<BodyBinding::Receiver> before{ binding.receivers };
+				CollectReceivers(entity, binding);
+				for (const BodyBinding::Receiver& receiver : binding.receivers)
+				{
+					const bool existed{ std::any_of(before.begin(), before.end(),
+						[&receiver](const BodyBinding::Receiver& b) noexcept { return b.serial == receiver.serial; }) };
+					if (!existed)
+					{
+						_overlapNewcomers.insert(raw);
+					}
+				}
+				if (const RigidBodyComponent* rigidBody{ entity.FindComponentByType<RigidBodyComponent>() })
+				{
+					binding.interpolate = rigidBody->Interpolate(); // 履歴は保つ(値の連続)
+					if (binding.dynamic && rigidBody->GetMassKg() != binding.massKg)
+					{
+						(void)_physics.SetBodyMass(binding.body, rigidBody->GetMassKg());
+						binding.massKg = rigidBody->GetMassKg();
+					}
+					if (rigidBody->GetFriction() != binding.friction)
+					{
+						(void)_physics.SetBodyFriction(binding.body, rigidBody->GetFriction());
+						binding.friction = rigidBody->GetFriction();
+					}
+					if (rigidBody->GetRestitution() != binding.restitution)
+					{
+						(void)_physics.SetBodyRestitution(binding.body, rigidBody->GetRestitution());
+						binding.restitution = rigidBody->GetRestitution();
+					}
+				}
+			}
+			else if (!(world.scale == binding.worldScale))
+			{
+				return ChangeAction::Rebind; // Transform だけの変更でもワールドスケール(自分か祖先)が変われば形状が変わる(署名の一部)
+			}
+			// Static / Kinematic の姿勢は編集・ゲーム側が決める = Transform の変更をボディへ写す。Dynamic は自分の書き戻し(None)。
+			if (!binding.dynamic && transformChanged)
+			{
+				_physics.SetBodyTransform(binding.body, world.translation, world.rotation);
+				_physics.SetBodyTransform(binding.queryBody, world.translation, world.rotation); // 無効 id は no-op
+			}
+			return ChangeAction::Live;
+		}
+		// 地形 / 焼き込み配置だけの結線: 資産の読み直しは層の poll(Validate*)が検出する。Transform は従来どおり追従しない。
+		return ChangeAction::None;
 	}
 
 	WorldPhysicsAttachment& GetWorldPhysicsAttachment(World& world)

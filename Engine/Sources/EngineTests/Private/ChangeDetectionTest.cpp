@@ -386,4 +386,134 @@ namespace
 		EXPECT_FALSE(world.IsReady(EntityHandle{})) << "無効 id";
 		world.RemoveObserver(probe);
 	}
+
+	/**
+	* 記録は部品ごと(R3): MarkChanged した部品だけが列挙され、他の部品の KindFor は None(触らなくてよい)。
+	* Transform は Entity のワールド姿勢の変更 = 全部品の KindFor に Transform ビットが加わるが、ComponentChanged は Transform 部品だけ。
+	* 同じ部品の二度目の変更は 1 件に OR。
+	*/
+	TEST(WorldChangeSinkTest, RecordsListChangedComponents)
+	{
+		World world{};
+		Consumer consumer{ world };
+		const EntityHandle id{ world.CreateEntity("lamp") };
+		auto* transform{ new TransformComponent() };
+		auto* light{ new PointLightComponent() };
+		world.GetEntity(id)->AddComponent(transform);
+		world.GetEntity(id)->AddComponent(light);
+		const uint64_t transformSerial{ transform->GetComponentHandle().serial };
+		const uint64_t lightSerial{ light->GetComponentHandle().serial };
+		{
+			const std::vector<EntityChangeRecord> added{ consumer.Flush() };
+			ASSERT_EQ(added.size(), 1u);
+			EXPECT_FALSE(added[0].entityWide);
+			EXPECT_EQ(added[0].Components().size(), 2u) << "追加の印は部品ごと(Transform と PointLight)";
+		}
+
+		light->SetIntensity(2.0f);
+		{
+			const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+			ASSERT_EQ(taken.size(), 1u);
+			const EntityChangeRecord& record{ taken[0] };
+			EXPECT_FALSE(record.entityWide);
+			ASSERT_EQ(record.Components().size(), 1u);
+			EXPECT_EQ(record.Components()[0].component, lightSerial);
+			EXPECT_EQ(record.KindFor(lightSerial), ChangeKind::Fields);
+			EXPECT_EQ(record.KindFor(transformSerial), ChangeKind::None) << "触られていない部品";
+			EXPECT_TRUE(record.ComponentChanged(lightSerial));
+			EXPECT_FALSE(record.ComponentChanged(transformSerial));
+		}
+
+		transform->SetLocalTransform(Vector3f{ 1.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		light->SetIntensity(3.0f);
+		light->SetIntensity(4.0f);
+		{
+			const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+			ASSERT_EQ(taken.size(), 1u);
+			const EntityChangeRecord& record{ taken[0] };
+			EXPECT_EQ(record.kind, ChangeKind::Transform | ChangeKind::Fields);
+			EXPECT_TRUE(record.subtree);
+			ASSERT_EQ(record.Components().size(), 2u) << "同じ部品の二度目は 1 件に OR";
+			EXPECT_EQ(record.KindFor(transformSerial), ChangeKind::Transform);
+			EXPECT_EQ(record.KindFor(lightSerial), ChangeKind::Transform | ChangeKind::Fields) << "Transform ビットは全部品に波及";
+			EXPECT_TRUE(record.ComponentChanged(transformSerial));
+			EXPECT_TRUE(record.ComponentChanged(lightSerial));
+			EXPECT_EQ(record.KindFor(0xFFFFu), ChangeKind::Transform) << "列挙に無い部品にも Transform だけは効く";
+			EXPECT_FALSE(record.ComponentChanged(0xFFFFu));
+		}
+	}
+
+	/** 部品を特定できない変更(World::AddChangedEntity)と、変わった部品が上限を超えた記録は entityWide(全部品が kind)。 */
+	TEST(WorldChangeSinkTest, EntityWideWhenComponentUnknownOrTooMany)
+	{
+		World world{};
+		Consumer consumer{ world };
+		const EntityHandle id{ world.CreateEntity("many") };
+		auto* transform{ new TransformComponent() };
+		world.GetEntity(id)->AddComponent(transform);
+		const uint64_t transformSerial{ transform->GetComponentHandle().serial };
+		std::vector<PointLightComponent*> lights{};
+		for (uint32_t i{ 0 }; i < EntityChangeRecord::kMaxComponents; ++i)
+		{
+			lights.push_back(new PointLightComponent());
+			world.GetEntity(id)->AddComponent(lights.back());
+		}
+		{
+			const std::vector<EntityChangeRecord> added{ consumer.Flush() };
+			ASSERT_EQ(added.size(), 1u);
+			EXPECT_TRUE(added[0].entityWide) << "Transform + kMaxComponents 個 = 上限超過";
+			EXPECT_TRUE(added[0].Components().empty());
+			EXPECT_EQ(added[0].KindFor(transformSerial), added[0].kind);
+		}
+
+		for (PointLightComponent* light : lights)
+		{
+			light->SetIntensity(2.0f);
+		}
+		{
+			const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+			ASSERT_EQ(taken.size(), 1u);
+			EXPECT_FALSE(taken[0].entityWide) << "ちょうど上限までは列挙";
+			EXPECT_EQ(taken[0].Components().size(), static_cast<size_t>(EntityChangeRecord::kMaxComponents));
+			EXPECT_EQ(taken[0].KindFor(transformSerial), ChangeKind::None);
+		}
+
+		world.AddChangedEntity(id);
+		{
+			const std::vector<EntityChangeRecord> taken{ consumer.Flush() };
+			ASSERT_EQ(taken.size(), 1u);
+			EXPECT_TRUE(taken[0].entityWide) << "部品を特定できない変更";
+			EXPECT_EQ(taken[0].kind, ChangeKind::Structure);
+			EXPECT_EQ(taken[0].KindFor(transformSerial), ChangeKind::Structure);
+			EXPECT_TRUE(taken[0].ComponentChanged(transformSerial));
+		}
+	}
+
+	/** 記録の併合(結線要求の表など): 部品の列挙は OR、entityWide は伝染する。 */
+	TEST(WorldChangeSinkTest, MergeCombinesComponentLists)
+	{
+		const EntityHandle id{ 7 };
+		EntityChangeRecord a{};
+		a.entity = id;
+		a.Add(ChangeKind::Fields, false, 1);
+		EntityChangeRecord b{};
+		b.entity = id;
+		b.Add(ChangeKind::Transform, true, 2);
+		b.Add(ChangeKind::Structure, false, 1);
+		a.Merge(b);
+		EXPECT_EQ(a.kind, ChangeKind::Transform | ChangeKind::Fields | ChangeKind::Structure);
+		EXPECT_TRUE(a.subtree);
+		EXPECT_FALSE(a.entityWide);
+		ASSERT_EQ(a.Components().size(), 2u);
+		EXPECT_EQ(a.KindFor(1), ChangeKind::Transform | ChangeKind::Fields | ChangeKind::Structure);
+		EXPECT_EQ(a.KindFor(2), ChangeKind::Transform);
+		EXPECT_EQ(a.KindFor(3), ChangeKind::Transform) << "列挙に無い部品は Transform の波及だけ";
+		EXPECT_FALSE(a.ComponentChanged(3));
+
+		a.Merge(EntityChangeRecord::EntityWide(id, ChangeKind::Fields, false));
+		EXPECT_TRUE(a.entityWide);
+		EXPECT_TRUE(a.Components().empty());
+		EXPECT_EQ(a.KindFor(3), ChangeKind::Transform | ChangeKind::Fields | ChangeKind::Structure);
+		EXPECT_TRUE(a.ComponentChanged(3));
+	}
 }

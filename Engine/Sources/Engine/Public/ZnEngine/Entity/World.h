@@ -354,7 +354,7 @@ namespace zen
 			ChangePropagation scope = ChangePropagation::Subtree,
 			ChangeKind kind = ChangeKind::Structure)
 		{
-			RecordChange(id, kind, scope == ChangePropagation::Subtree);
+			RecordChange(id, kind, scope == ChangePropagation::Subtree, 0); // 部品を特定できない = entityWide
 		}
 
 		// ----- 変更の多消費者化(sink ごとの未消費表。Docs/Design/ComponentBinding.md R3 / §3)-----
@@ -405,10 +405,11 @@ namespace zen
 		}
 
 		/**
-		* 全 sink の表へ 1 件積む(無ければ挿入・あれば kind を OR し subtree を立てる)。
-		* EntityComponent::MarkChanged / AddChangedEntity が呼ぶ。購読が無ければ何もしない。
+		* 全 sink の表へ 1 件積む(Entity の記録が無ければ挿入・あれば併合 = kind を OR し subtree を立て、部品の列挙へ足す)。
+		* EntityComponent::MarkChanged(componentSerial = 自分の ComponentHandle)/ AddChangedEntity(0 = 部品を特定できない)が呼ぶ。
+		* 購読が無ければ何もしない。
 		*/
-		void RecordChange(EntityHandle id, ChangeKind kind, bool subtree)
+		void RecordChange(EntityHandle id, ChangeKind kind, bool subtree, uint64_t componentSerial)
 		{
 			const uint64_t key{ static_cast<uint64_t>(id) };
 			for (ChangeSubscription& s : _changeSubscriptions)
@@ -417,13 +418,13 @@ namespace zen
 				if (it == s.index.end())
 				{
 					s.index.emplace(key, static_cast<uint32_t>(s.records.size()));
-					s.records.push_back(EntityChangeRecord{ id, kind, subtree });
+					EntityChangeRecord& record{ s.records.emplace_back() };
+					record.entity = id;
+					record.Add(kind, subtree, componentSerial);
 				}
 				else
 				{
-					EntityChangeRecord& record{ s.records[it->second] };
-					record.kind |= kind;
-					record.subtree = record.subtree || subtree;
+					s.records[it->second].Add(kind, subtree, componentSerial);
 				}
 			}
 		}

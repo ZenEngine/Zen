@@ -54,6 +54,7 @@ namespace zen::test
 			collider->SetHalfExtents(Vector3f{ 10.0f, 0.5f, 10.0f });
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(floor);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		// キャラクター(既定カプセル: radius 0.3 / halfHeight 0.6 → 接地時の中心 y=0.9)。
 		const EntityHandle player{ world.CreateEntity("char-player") };
@@ -65,6 +66,7 @@ namespace zen::test
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		ASSERT_EQ(physics.CharacterCount(), 1u);
 
@@ -135,6 +137,7 @@ namespace zen::test
 			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(floor);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		const EntityHandle player{ world.CreateEntity("char-player") };
 		{
@@ -144,6 +147,7 @@ namespace zen::test
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
 		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(1.0f / 60.0f); }
@@ -232,6 +236,7 @@ namespace zen::test
 			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(floor);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		const EntityHandle player{ world.CreateEntity("char-player") };
 		{
@@ -241,6 +246,7 @@ namespace zen::test
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		constexpr float kDt{ 1.0f / 60.0f };
 		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
@@ -300,6 +306,7 @@ namespace zen::test
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(box);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		constexpr float kDt{ 1.0f / 60.0f };
 		for (int32_t i{ 0 }; i < 30; ++i) { physics.Step(kDt); } // 自由落下(毎歩動く)
@@ -356,6 +363,7 @@ namespace zen::test
 			collider->SetHalfExtents(Vector3f{ 100.0f, 0.5f, 100.0f });
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(floor);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		const EntityHandle player{ world.CreateEntity("char-player") };
 		{
@@ -365,6 +373,7 @@ namespace zen::test
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		ASSERT_TRUE(physics.SetCharacterVelocity(player, Vector3f{ 0.0f, -2.0f, 0.0f }));
 		for (int32_t i{ 0 }; i < 60; ++i) { physics.Step(1.0f / 60.0f); }

@@ -48,7 +48,7 @@ Zen のコンポーネントは純データで、「いつ実体を作るか・�
 |---|---|---|
 | R1 | **dirty の印はコンポーネント汎用の `MarkChanged` のまま**。描画専用の `MarkRenderStateDirty` をコンポーネントに置かない | UE がそれを持つのはコンポーネントが SceneProxy を所有し作り直しの責任があるから。Zen のコンポーネントは実体を持たない(D1 = `RenderBinding.md` §1)。同じ印を描画・物理・アニメが各自の同期点で読む方が得(R3) |
 | R2 | **変更の種類 `ChangeKind` を印に持たせる**: `Transform`(姿勢だけ)/ `Fields`(値)/ `Structure`(コンポーネントの追加・削除・資産の差し替え)。`MarkChanged(ChangeKind)` のビット和。既定(引数なし)= `Fields`。**伝播範囲(Entity / Subtree)は Kind と独立の軸**: Subtree は「Transform ビットが立った」「親替え」「Transform の削除」で立ち、他のビットが混ざっても消えない(子孫は常に Transform の再導出を受ける。自分の entity だけが Fields / Structure の再導出を受ける) | Extract の費用を分ける。Transform だけなら binder は `SetTransform` packet 1 つ、Fields なら upsert、Structure なら作り直し。重ねる段では Extract の長さがそのまま sim の待ち時間になるので、ここが性能の効き所。今の `ChangePropagation::Subtree` は World が独立に保持している(`_subtreeChangedEntities`)ので、この独立性は現実装の形を保つ(Codex 設計 1 巡目: 混合 Kind で子孫の姿勢更新が消える反例) |
-| R3 | **変更の多消費者化**: `World::SubscribeChanges(ChangeSink&)`。sink ごとに**未消費の表** `(Entity → Kind, Subtree)` を World が持ち、MarkChanged は全 sink の表へ「無ければ挿入・あれば OR」する。各 sink は自分の位相で表を引き取ってクリアする。**dedup は sink の未消費表の単位**(コンポーネントの `_changedTick` では無い): sink A が消費した後に同じ tick で再変更されても、A の表へ再挿入される。描画の binder はその sink の 1 つ(移行。挙動不変) | 位相が違う消費者(物理 = Update、描画 = Extract)が 1 本のリストを共有すると、消費と消費の間の変更を取りこぼす。sink ごとの表なら漏れない。現実装の「同一 tick は 1 回だけ積む + 消費直後に tick を進める」は単一消費者の形で、複数の消費点があると成立しない(Codex 設計 1 巡目)。費用は MarkChanged ごとに sink 数ぶんの表参照(sink は 2〜3 個) |
+| R3 | **変更の多消費者化**: `World::SubscribeChanges(ChangeSink&)`。sink ごとに**未消費の表** `(Entity → 記録)` を World が持ち、MarkChanged は全 sink の表へ「無ければ挿入・あれば併合」する。各 sink は自分の位相で表を引き取ってクリアする。**dedup は sink の未消費表の単位**(コンポーネントの `_changedTick` では無い): sink A が消費した後に同じ tick で再変更されても、A の表へ再挿入される。描画の binder はその sink の 1 つ(移行。挙動不変)。**記録は部品ごと**(2026-10-25 追記): 1 件 = Entity + `kind` の OR + `subtree` + **変わったコンポーネントの列挙**(`ComponentHandle::serial` → その部品の Kind)。印はコンポーネントが付ける(`MarkChanged` は自分の handle を添える)ので記録も同じ粒度にする。部品を特定できない変更(親替え・`DestroyComponent`・可視性・`World::AddChangedEntity`)と列挙の上限(6)超過は `entityWide`(全部品が `kind`)。消費者は `KindFor(serial)`(None = 触らなくてよい。Entity の Transform ビットは全部品に波及)/ `ComponentChanged(serial)` で引く | 位相が違う消費者(物理 = Update、描画 = Extract)が 1 本のリストを共有すると、消費と消費の間の変更を取りこぼす。sink ごとの表なら漏れない。現実装の「同一 tick は 1 回だけ積む + 消費直後に tick を進める」は単一消費者の形で、複数の消費点があると成立しない(Codex 設計 1 巡目)。費用は MarkChanged ごとに sink 数ぶんの表参照(sink は 2〜3 個)。部品ごとの記録: 初版は従来の Entity 集合をそのまま引き継いで Entity 単位にしていたが、印の粒度より粗く、ライトの色を変えると同じ Entity の剛体の署名計算とメッシュの upsert が走った。列挙はポインタでなく serial(物理の sink は次フレームの Update 先頭で消費する = 遅延破棄された部品のポインタは死んでいる) |
 | R4 | **`PrimitiveComponent` 基底は、最初の共有フィールドを足すときに入れる**(空では作らない)。範囲 = 境界を持ち draw される物(Mesh / Skinned / Groom / Terrain / Ocean / PlacedInstances / Effect)。Light / Sky / Fog / Decal / Probe は含めない | 今は `MeshComponent` 以外の描画コンポーネントが全部 `EntityComponent` 直下で共有フィールドが無い。候補 = 影を落とす・受ける、描画レイヤ / ステンシル、境界の上書き、LOD バイアス、可視性の上書き。基底が出来たら可視性の漏斗とピッキングはそこで扱える |
 | R5 | **Extract の契約**(結線層側): (a) 結線層は Extract の窓の中だけで描画側へ書く(= packet を積む。§7-4)。(b) 窓の中で World を読み、窓の外では描画側のものを読まない(結果は結果キュー。§7-3 の 5)。(c) packet は値と所有 payload だけ(World / Component / ResourceManager への参照を載せない)。(d) 読み取り専用の抽出にする = `Sync` 内のコンポーネント書き戻し・GPU 資産解決・ハンドル即時取得(§7-3 の 8)を Extract の外へ出す | 重ねる段の完了基準(§7-3「適用側が World/Component/ResourceManager を読まず packet と描画側状態だけで完結」)を結線層の側から書いたもの |
 | R6 | **Extract の並列化は R2 の後**。Transform だけの entity は並列に `SetTransform` packet を作れる(読み取り専用なら)。Structure の entity は直列 | R5(d) が済めば entity 単位で独立。セル一括投入(WorldPartition)で同期点が伸びる対策 |
@@ -71,7 +71,8 @@ reflection 適用は書いたフィールドが何かを知っている(`fieldId
 - `Transform` だけ: `SetTransform` packet(mesh / light / decal / probe)。資産の解決・upsert は走らない。
 - `Fields`: 今の upsert(値の差し替え)。
 - `Structure`: 作り直し(Release + 再 Sync)。
-を選ぶ。core(`RenderSceneBinder`)は entity 単位で Kind を OR する。**子孫への波及は Subtree の印で決め、Kind の混合に依らない**:
+を選ぶ。core(`RenderSceneBinder`)は記録の `KindFor(部品)` を各 binder に渡す(変わった部品の binder だけが Fields を受け、触られていない部品は
+binder を呼ばず追跡だけ保つ。Transform は全部品に効く。`entityWide` なら全部品に `kind`)。**子孫への波及は Subtree の印で決め、Kind の混合に依らない**:
 Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)を受け、Fields / Structure の再導出はその entity だけ。
 **既定は今の挙動(全部 Fields 扱いで entity 全体を再導出)**で、binder が Kind を見るようになった型から効く。
 
@@ -96,8 +97,8 @@ Subtree が立った entity の子孫は Transform の再導出(`SetTransform`)�
 | 結線層 | Ready(完成) | Ready 後の Added | Removing / Destroyed | プロパティ変更 | 資産待ちの再試行 | 編集中 / Play 中 |
 |---|---|---|---|---|---|---|
 | `RenderSceneBinder` | ○ | ○(`AddComponent` が MarkChanged → flush) | ○ | ○(MarkChanged → Extract。entity 全体を再導出) | ○(Unresolved → 資産イベント) | 常に同期 |
-| `WorldPhysicsAttachment` | ○(`BindEntity`) | **×**(Added を観測しない。テスト: 結線数 1 → 1) | ○ | **×**(結線時に 1 回読むだけ。質量・摩擦・反発・`Interpolate`・形状すべて。テスト: `SetInterpolate(false)` 後も補間されたまま) | ○(`PollBindings`) | 結線は常に、Step は Play 中 |
-| `WorldAnimationAttachment` | ○(`BindEntity`) | ×(Added を観測しない) | ○ | 未調査(評価ごとに読む値と結線時の値の切り分け) | − | 常に評価 |
+| `WorldPhysicsAttachment`(調査時。2026-10-25 に基底へ移行 = §5 の 4) | ○(`BindEntity`) | **×**(Added を観測しない。テスト: 結線数 1 → 1) | ○ | **×**(結線時に 1 回読むだけ。質量・摩擦・反発・`Interpolate`・形状すべて。テスト: `SetInterpolate(false)` 後も補間されたまま) | ○(`PollBindings`) | 結線は常に、Step は Play 中 |
+| `WorldAnimationAttachment`(調査時。2026-10-25 に基底へ移行 = §4.5) | ○(`BindEntity`) | ×(Added を観測しない) | ○ | 結線時に写す値は無い(全部 Gather が毎回読む) | − | 常に評価 |
 | `WorldQueryAttachment` | △(クエリ直前に型索引走査) | △ | ○ | △(走査で追従) | − | 常に |
 | `WorldSpringArmAttachment` | △(毎フレーム型索引走査) | △ | ○ | ○(毎フレーム読む) | − | 常に |
 | `ScriptComponentSink` | ○ | ○ | ○ | ○(`OnScriptValuesChanged`) | − | Play 中 |
@@ -133,26 +134,42 @@ protected:
 	virtual bool IsRelevant(const EntityComponent&) const = 0;
 	virtual BindResult Bind(EntityHandle, Entity&) = 0;           // 冪等。既にあれば作り直し
 	virtual void Unbind(EntityHandle) = 0;                        // 冪等
-	virtual void UnbindComponent(EntityHandle, EntityComponent&); // 既定 = Unbind(entity)
-	virtual ChangeAction OnBoundComponentChanged(EntityHandle, Entity&, EntityComponent&, ChangeKind) { return ChangeAction::Rebind; }
+	virtual bool UnbindComponent(EntityHandle, Entity&, EntityComponent&); // 既定 = Unbind(entity)。戻り値 = Entity の結線が無くなったか(部分解除なら false)
+	virtual ChangeAction OnBoundEntityChanged(EntityHandle, Entity&, const EntityChangeRecord&) { return ChangeAction::Rebind; } // 部品ごとの記録の併合
+	bool AnyRelevantChanged(const Entity&, const EntityChangeRecord&) const; // 自分の部品が触られたか(偽なら署名の計算を省ける)
 	virtual void CollectReadyPending(std::vector<EntityHandle>& out) {} // 資産待ちが解けた Entity を答えるだけ(結線はしない)
+	virtual void OnBindRequestsProcessed() {}                           // 同期点の末尾(持ち越した参照の解放など)
+public:
+	void ProcessBindRequests();            // 同期点(層の tick の先頭)
+	void RequestBind(EntityHandle);        // 明示の作り直し要求(次の同期点で Bind)
+	bool IsBound(EntityHandle) const; size_t BoundEntityCount() const; uint64_t BindCallCount() const; // 観測(テスト)
 
-	// 基底が実装する(契約)。要求は Entity 単位の表 _requests[id] = { Bind | Changed(kind) } に併合する(D5)
-	OnEntityAttached(id, entity)        → _requests[id] |= Bind(即時には結線しない。D4)
+	// 基底が実装する(契約)。要求は Entity 単位の表 _requests[id] = { Bind | Changed(記録の併合 = 部品の列挙を保つ) } に併合する(D5)。処理順 = 積まれた順
+	OnEntityReady(id, entity)           → _requests[id] |= Bind(即時には結線しない。D4。Attach 方式ではここが Attach の入口)
 	OnComponentAdded(...)               → IsReady && IsRelevant なら _requests[id] |= Bind
-	OnComponentRemoving(...)            → IsRelevant なら UnbindComponent(即時。寿命に縛られる)+ _requests から消す
-	OnEntityDestroyed(...)              → Unbind(即時)+ _requests から消す
-	ChangeSink(表の引き取り)            → ProcessRequests の先頭で World から表を swap し、IsReady かつ IsRelevant の entity だけ _requests へ併合
-	ProcessRequests()                   → tick 先頭: CollectReadyPending の Entity を _requests[id] |= Bind に併合(再試行も同じ 1 本の経路。別経路で
-	                                      Bind を呼ばない = 同じ同期点で二度作り直さない)→ 各要求: Entity が死んでいる / 関係コンポーネント無し = 失効
-	                                      (結線済みなら Unbind)/ Bind あり = Bind(Changed は吸収)/ Changed だけ = OnBoundComponentChanged
-	                                      (Live は層が更新済み・Rebind は Bind)。Bind が Pending を返した Entity は層の pending 表へ(次の CollectReadyPending の候補)
+	OnComponentRemoving(...)            → IsRelevant なら UnbindComponent(即時。寿命に縛られる)。Ready なら _requests[id] |= Bind
+	                                      (残った部品で同期点に結線し直す。何も無ければ NotNeeded。遅延破棄の Structure 記録は破棄前に届くので、これが無いと
+	                                      残った部品が結線されない)
+	OnEntityDestroyed(...)              → Unbind(即時。結線の有無に関わらず = 層の pending も外す)+ _requests から消す
+	ChangeSink(表の引き取り)            → ProcessBindRequests の先頭で World から表を引き取り、Ready でない entity は捨て、結線済みなら Changed(kind)、
+	                                      未結線で関係する部品を持つなら Bind(NotNeeded だったものが部品の追加・値の変更で結線できるようになる)
+	ProcessBindRequests()               → CollectReadyPending の Entity を _requests[id] |= Bind に併合(再試行も同じ 1 本の経路。別経路で
+	                                      Bind を呼ばない = 同じ同期点で二度作り直さない)→ 各要求: Entity が死んでいる / Ready でない = 失効 /
+	                                      Bind あり = Bind(Changed は吸収)/ Changed だけ = OnBoundEntityChanged(Live は層が更新済み・Rebind は Bind)。
+	                                      Bind の結果 Bound だけ _bound に残る(Pending / NotNeeded / Failed は結線なし。Pending の表は層が持つ)
 };
 ```
 
 `ChangeAction = { None, Live, Rebind }`。結線の有無(`_bound`)は基底、層の固有状態(Jolt のボディ・feature handle)は派生の側表(現状どおり)。
-`ProcessRequests` の位置: 物理 = Update 位相の Step の前、アニメ = PreRender の Gather の前、描画 = Extract(`FlushChangedEntities` がこれ)。
-Ready 直後に結線を期待するテスト・ツールは層の同期点を呼ぶ(描画の「flush を呼ぶ」規約と同じ。物理は `Step` が `ProcessRequests` を含む)。
+**変更の記録は部品ごと**(R3)。基底は Entity 1 つぶんの記録の併合を `OnBoundEntityChanged` に渡し、層は `AnyRelevantChanged` で
+「自分の部品が触られたか」を引く(偽 = 他の層の部品か Entity の Transform ビットだけ)。列挙は「変わった」までで、どの値かは言わない(フィールド単位の
+dirty は作らない。§7)ので、層は結線時の値の**署名**(作り直しを要する値のハッシュ)を側表に持ち、今の値と比べて Live / Rebind を決める。
+物理: 自分の部品が触られていなければ署名を計算しない(毎フレームの書き戻しは Transform ビットだけで届く = 結線時のワールドスケールとだけ比べる。
+Static / Kinematic は `SetBodyTransform`)。描画: 変わった部品の binder だけが Fields を受ける(§2.2)。
+`ProcessBindRequests` の位置: 物理 = Update 位相の先頭の tick(前のフレームの Ready / Added をゲームロジックより前に)と `Step` の先頭、アニメ = PreRender の
+Gather の前、描画 = Extract(`FlushChangedEntities` がこれ)。
+Ready 直後に結線を期待するテスト・ツールは層の同期点を呼ぶ(描画の「flush を呼ぶ」規約と同じ。物理は `SyncBindings()` = poll + `ProcessBindRequests`。`Step` が含む)。
+**同じフレームの spawn → 使用**(C# の Update で spawn した直後に `TryGetState`)は結線前なので偽が返る。FixedStep(Step の中 = 同期点の後)から使えば結線済み。
 
 **Rebind の状態持ち越し(物理。Dynamic とキャラクターだけ)**: シミュレーションが姿勢を決める実体(Dynamic 剛体・キャラクター)を `Bind` が作り直すとき、
 新しい実体の初期姿勢を Entity の Transform から取ってはいけない。Transform は表示補間の値で物理より最大 1 歩遅れている(`PhysicsDisplayInterpolation.md`)
@@ -170,7 +187,7 @@ Codex 設計 2 巡目)。Dynamic でも初回の結線(状態が無い)は Trans
 | コンポーネント | プロパティ | 分類 | 実体側の更新 |
 |---|---|---|---|
 | `RigidBodyComponent` | `_motionType` | Rebind | Static ⇄ Dynamic でレイヤ・質量特性が変わる |
-| | `_massKg` / `_friction` / `_restitution` | Live | `PhysicsWorld::SetBodyMass / SetFriction / SetRestitution`(無い API は Physics に足す) |
+| | `_massKg` / `_friction` / `_restitution` | Live | `PhysicsWorld::SetBodyMass / SetBodyFriction / SetBodyRestitution`(2026-10-25 に追加。質量 0 以下 = 既定密度へ戻す)。セッター `SetMassKg / SetFriction / SetRestitution` も追加 |
 | | `_interpolate` | Live | `BodyBinding::interpolate` を書く(履歴は保つ) |
 | `ColliderComponent` 派生 | 形状・オフセット・queryOnly・衝突プロファイル | Rebind | 共有形状の参照差し替え |
 | `CharacterControllerComponent` | 寸法・斜面・質量・プロファイル | Rebind | `PhysicsCharacter` を作り直し(状態の保存 / 復元で速度と接地を持ち越す) |
@@ -183,7 +200,13 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
 
 ### 4.5 他の層
 
-- `WorldAnimationAttachment`: `IsRelevant = SkinnedMeshComponent / AnimationComponent`。Added → Rebind、Changed → 既定 Rebind(再生中のハンドルを失うなら Live)。
+- `WorldAnimationAttachment`(**実装済み 2026-10-25**): `IsRelevant = SkinnedMeshComponent / AnimationComponent`。結線時に写す値が無い(メッシュ・スケルトン・
+  既定クリップは Gather が毎回正本から引き、スケルトンの差し替えも Gather が検出する)ので、`Bind` は PoseState の器を置くだけで**既にあれば保つ**
+  (作り直すと再生中のハンドル・時刻・レイヤー・IK が消える)、`OnBoundEntityChanged` は常に None、`UnbindComponent` は SkinnedMesh なら全部(true)・
+  AnimationComponent なら器を保つ(false。既定クリップが無くなるだけ)。同期点 = `EvaluatePoses` の先頭(PreRender の Gather の前)。
+  **コマンド(`Play` / `PlayLayer` / IK の `Set*`)は対象が未結線ならその場で `ProcessBindRequests` を通す**(同じフレームの spawn → Play を通す。
+  Bind が安いアニメだからできる形。物理は Bind が重いので同期点を API から呼ばない = 同フレームの spawn → `TryGetState` は偽)。
+  Ready 前・結線を取り逃した Entity への Play は従来どおり無効(`PlayWorldSetupTest.CloningBeforeSubsystemsMissesRegistration`)。
 - `WorldSpringArmAttachment` / `WorldQueryAttachment`: 走査型で代替。費用が問題になった時点で基底へ(API 不変)。本書では対象外。
 - `RenderSceneBinder`: 契約は満たしている。変更一覧を sink へ(R3)、Kind を受ける(R2)。
 - `ScriptComponentSink`: C# 側で完結。対象外。
@@ -221,9 +244,36 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
    テスト = `RenderSceneBinderTest.TransformOnlyChangesSkipMeshUpsertAndPropagateToDescendants`(姿勢だけ → upsert 0 / 3 つの姿勢更新、
    Fields → upsert 1・子孫へ波及なし、混合 → 親だけ upsert・子孫は姿勢追従、親替え → 孫まで追従・upsert 0)。
    従来リストの撤去に伴い `ChangeDetectionTest` / `EntityVisibilityTest` / `DisplayInterpolationTest` は sink で観測する形に移植。
+   **記録の部品化(2026-10-25、4 段目の後)**: `EntityChangeRecord` に変わった部品の列挙(`ComponentChange[6]` + `entityWide`)を足し、
+   `World::RecordChange` は `MarkChanged` した部品の serial を受ける(`AddChangedEntity` は 0 = entityWide)。`RenderSceneBinder::SyncEntity` は
+   記録を受けて部品ごとに `KindFor` を binder へ渡す(None の部品は binder を呼ばず追跡だけ保つ。子孫・資産イベント・影響先は entityWide の記録を作る)。
+   `WorldBindingSubsystem` の要求表は記録を併合し、`OnBoundEntityChanged(id, entity, const EntityChangeRecord&)` + `AnyRelevantChanged`。
+   テスト = `WorldChangeSinkTest.RecordsListChangedComponents / EntityWideWhenComponentUnknownOrTooMany / MergeCombinesComponentLists`、
+   `WorldBindingSubsystemTest.LayerSeesWhichComponentsChanged`、`RenderSceneBinderTest.FieldChangesReachOnlyTheChangedComponentsBinder`。
 3. §7-4 の packet 化(StaticMesh 以降)と並走。packet の語彙に `SetTransform` があるので R2 と噛み合う。
 4. `WorldBindingSubsystem` 基底。物理を移す(4.4)+テスト。#99 の未決(Play 中の `Interpolate`)が消える。
-5. アニメを移す。
+   **実装済み(2026-10-25)**: `ZnEngine/Entity/WorldBindingSubsystem.h`(4.3 の形。反射は持たない = 派生が型キー)。`WorldPhysicsAttachment` は
+   `WorldBindingSubsystem` + 地形 / 配置の消費者。`IsRelevant` = Collider 派生 / RigidBody / CharacterController / StaticMesh(MeshCollider の形状源)/
+   Terrain / PlacedInstances。`Bind` = 旧 `BindEntity`(`BindResult` を返す。collider の `TryBindColliders` は Pending / NotNeeded / Failed を区別)。
+   `UnbindComponent` = 地形 / 配置はその Body 群だけ(残れば false)、他は全部。`OnBoundEntityChanged` = 4.4 の表(署名 = 運動種別・collider の型 /
+   queryOnly / プロファイル / 形状の寸法 / メッシュ源の Guid と Mode・ワールドスケール。キャラクターは寸法 / 斜面 / 質量 / プロファイル)。
+   署名の計算は自分の部品が触られたとき(`AnyRelevantChanged`)だけ。Transform ビットだけなら結線時のワールドスケール(`BodyBinding::worldScale`)と
+   比べ、違えば Rebind、同じなら Static / Kinematic の `SetBodyTransform` だけ(Dynamic は None)。他の層の部品だけの変更は None。
+   Live = 質量 / 摩擦 / 反発 / Interpolate(値が変わったときだけ Jolt へ)、Static / Kinematic の Transform → `SetBodyTransform`(solid と query)。
+   `CollectReadyPending` = `_pendingMeshBindings` のうち形状構築が終わったもの(形状参照は `_carriedShapeKeys` に持ち越し、`OnBindRequestsProcessed` で返す)。
+   地形 / 配置の待ちと読み直し(`RetryPending* / Validate*`)は層の poll のまま(セクタ単位の作り直しで Entity の Bind ではない)。
+   `_rebindState` = 4.3 のとおり(Dynamic: 物理の姿勢・線 / 角速度・表示履歴。キャラクター: `SaveState` + 入力速度 + 履歴。`RestoreState` が読めない
+   寸法変更でも位置と速度は持ち越す)。同期点 = `SyncBindings()`(`PollBindings` + `ProcessBindRequests`)。tick は 2 本: Update の先頭(priority −100
+   `PhysicsBindSync`。play に依らず毎フレーム)と末尾(priority 100。play 中の `Step`。`Step` の先頭でも `SyncBindings`)。
+   公開 API の `BindEntity / UnbindEntity` は撤去(明示の作り直しは `RequestBind` + 同期点)。
+   テスト: `WorldBindingSubsystemTest`(EngineTests。偽の層で基底の契約 9 本)、`PhysicsBindingContractTest`(PhysicsTests。§5 の表の
+   LateAdd / LivePropertyUpdate / RebindKeepsState / StaticEditKeepsPosition / AddedBeforeReadyIsIgnored(遅延破棄込み)/ DynamicScaleRebinds /
+   CharacterRebindCarriesState / RebindSurvivesPendingShape = 未解決のメッシュ源で Pending を作り、形状源を外して解く変種)、
+   `PhysicsWorldTest.LiveBodyUpdatesApplyWithoutRecreatingBody`。既存テストは「Ready 直後に結線を期待」する箇所を `SyncBindings()` / `Step` 経由へ。
+5. アニメを移す。**実装済み(2026-10-25)**: `WorldAnimationAttachment : WorldBindingSubsystem, ISkinnedPoseSource`(§4.5 の形)。公開の `BindEntity` は撤去。
+   観測者の override(Ready / Destroyed / Removing)は基底へ。テスト = `AnimLayersIkAttachmentTest.ReadyBindsAtSyncPointAndCommandsBindOnDemand`
+   (同期点での結線・同フレームの spawn → Play・Ready 前の Play は無効)/ `ChangesKeepPlaybackAndOnlySkinnedMeshRemovalUnbinds`
+   (Added の冪等 Bind・Fields は None・AnimationComponent の除去は器を保つ・SkinnedMesh の除去で stale)。既存のアニメ / PlayWorld のテストは無変更で通る。
 6. `PrimitiveComponent` は最初の共有フィールドが要るときに(R4)。Attach 方式は `EntityLifecycle.md` の着手条件で。
 
 ## 6. 他エンジンとの対比(採用理由の記録)

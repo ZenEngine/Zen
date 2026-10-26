@@ -3,6 +3,7 @@
 #include <ZnPhysics/PhysicsTypes.h>
 #include <ZnCore/Containers/Span.h>
 #include <memory>
+#include <vector>
 
 namespace zen
 {
@@ -86,6 +87,14 @@ namespace zen
 		* desc.sensor が true なら Sensor + Query レイヤ(D12)。parts が空 / 全部品の構築失敗 = 無効 id。
 		*/
 		[[nodiscard]] PhysicsBodyId CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc);
+		/**
+		* 同上 + 部品の対応表: outPartSources[ボディの部品番号] = parts の添字(形状が作れず抜けた部品があると番号がずれるので、
+		* 部品番号から呼び手の部品(Collider)を引くときはこれを使う。Docs/Design/OverlapEvents.md §1.5 b)。
+		*/
+		[[nodiscard]] PhysicsBodyId CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc,
+			std::vector<uint32_t>& outPartSources);
+		/** ボディの部品数(CreateBody(parts) で複合にしたボディはその部品数、それ以外は 1。無効 id = 0)。 */
+		[[nodiscard]] uint32_t BodyPartCount(PhysicsBodyId body) const;
 		/** 登録済み形状数(テスト/統計用)。 */
 		[[nodiscard]] uint32_t ShapeCount() const noexcept;
 
@@ -112,6 +121,21 @@ namespace zen
 		/** アクティブ(非スリープ)か。Dynamic の書き戻しスキップ判定に使う。 */
 		[[nodiscard]] bool IsBodyActive(PhysicsBodyId body) const;
 
+		//--- 結線済みボディのその場更新(作り直さずに効かせる値。Docs/Design/ComponentBinding.md §4.4 の Live)---
+		/** 摩擦係数を差し替える(次の接触から効く)。無効 id は false。 */
+		bool SetBodyFriction(PhysicsBodyId body, float friction);
+		/** 反発係数を差し替える。無効 id は false。 */
+		bool SetBodyRestitution(PhysicsBodyId body, float restitution);
+		/**
+		* 質量(kg)を差し替える(慣性も同じ比で)。0 以下 = 形状の体積 × 既定密度に戻す(CreateBody と同じ規則)。
+		* Dynamic 以外(Static / Kinematic は運動特性を持たない)と無効 id は false。
+		*/
+		bool SetBodyMass(PhysicsBodyId body, float massKg);
+		/** 線速度と角速度を読む(無効 id・Static は false)。 */
+		[[nodiscard]] bool GetBodyVelocity(PhysicsBodyId body, Vector3f& outLinear, Vector3f& outAngular) const;
+		/** 線速度と角速度を書く(起こす)。作り直したボディへ速度を持ち越す用途。無効 id・Static は false。 */
+		bool SetBodyVelocity(PhysicsBodyId body, const Vector3f& linear, const Vector3f& angular);
+
 		/** 1 固定ステップ進める。collisionSteps は Jolt の内部サブステップ(既定 1)。 */
 		void Step(float fixedDeltaSeconds, int collisionSteps = 1);
 
@@ -129,6 +153,14 @@ namespace zen
 		*/
 		[[nodiscard]] bool CastSphere(const Vector3f& origin, float radius, const Vector3f& direction, float maxDistance,
 			const PhysicsQueryChannelFilter& filter, PhysicsRayHit& outHit) const;
+
+		/**
+		* 重なりの問い合わせ(Docs/Design/OverlapEvents.md §1.5 b): ボディ body の部品 partIndex の形を、そのボディの**今の**姿勢に
+		* 置いて、重なる全ボディ(自分を除く。Static / Moving / Query の全クラス。運動クラスの対の規則は見ない)を out へ追記する。
+		* ボディを増やさず「形 + 確定姿勢」で問い合わせる。相手は部品番号つき(同じ (body, part) は 1 件)。
+		* 関係(衝突プロファイル)の判定は呼び手。戻り = 追記した件数(無効 id / 部品が無い = 0)。
+		*/
+		uint32_t CollideBodyPart(PhysicsBodyId body, uint32_t partIndex, std::vector<PhysicsOverlapHit>& out) const;
 
 		/** ボディの衝突プロファイルを差し替える(対の再評価は次の Step)。無効 id は false。 */
 		bool SetBodyCollisionProfile(PhysicsBodyId body, const PhysicsCollisionProfile& profile);

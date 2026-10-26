@@ -103,6 +103,9 @@ namespace ZenEditor.Operations.Contracts
         [Option("play", Description = "Start in play mode (default true; false = editor-style free camera)")]
         public bool Play { get; init; } = true;
 
+        [Option("experience", Description = "Experience (ScriptData) to play with instead of the project/level default: virtual path or GUID, or \"none\" (passed to the runtime as --experience)")]
+        public string? Experience { get; init; }
+
         [Option("exe", Description = "Runtime executable (default: binaries/win64/<config>/Zen-Entry.exe found upward from zen.exe)")]
         public string? Exe { get; init; }
 

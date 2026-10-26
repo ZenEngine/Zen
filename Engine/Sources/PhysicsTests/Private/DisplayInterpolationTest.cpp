@@ -59,6 +59,7 @@ namespace zen
 				collider->SetHalfExtents(Vector3f{ 200.0f, 1.0f, 200.0f });
 				entity->AddComponent(collider);
 				world.NotifyEntityReady(id);
+				GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			}
 
 			/** キャラクター(中心 y = 1 → 接地で 0.9)を置き、着地させ、+X へ一定速で歩かせる(1 秒予熱)。 */
@@ -75,6 +76,7 @@ namespace zen
 					(void)world.SetParent(player, parent);
 				}
 				world.NotifyEntityReady(player);
+				GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 				physics->SetPreStepCallback([this](float)
 					{
 						WorldPhysicsAttachment::CharacterState state{};
@@ -300,6 +302,7 @@ namespace zen
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			w.world.NotifyEntityReady(box);
+			GetWorldPhysicsAttachment(w.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		for (int32_t i{ 0 }; i < 180; ++i) { w.physics->Step(kH); } // 落ちて止まる(3 秒)
 		const Vector3f rest{ ComputeWorldTransform(w.world, box).translation };
@@ -322,6 +325,7 @@ namespace zen
 			transform->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 2.0f, 2.0f, 2.0f });
 			w.world.GetEntity(parent)->AddComponent(transform);
 			w.world.NotifyEntityReady(parent);
+			GetWorldPhysicsAttachment(w.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		w.SpawnWalkingPlayer(parent, Vector3f{ 0.0f, 0.5f, 0.0f }); // ワールド y = 1
 		w.physics->SetDisplayInterpolation(false);
@@ -363,6 +367,7 @@ namespace zen
 			rigidBody->SetInterpolate(interpolate);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -456,6 +461,7 @@ namespace zen
 			controller->SetInterpolate(false);
 			entity->AddComponent(controller);
 			w.world.NotifyEntityReady(w.player);
+			w.physics->SyncBindings(); // 結線は同期点で
 		}
 		ASSERT_TRUE(w.physics->SetCharacterVelocity(w.player, Vector3f{ 0.0f, -2.0f, 0.0f }));
 		for (int32_t i{ 0 }; i < 60; ++i) { w.physics->Step(kH); }
@@ -499,6 +505,7 @@ namespace zen
 			transform->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 			w.world.GetEntity(parent)->AddComponent(transform);
 			w.world.NotifyEntityReady(parent);
+			GetWorldPhysicsAttachment(w.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		w.SpawnWalkingPlayer(parent, Vector3f{ 0.0f, 1.0f, 0.0f });
 		ASSERT_TRUE(w.physics->SetCharacterVelocity(w.player, Vector3f{ 0.0f, 0.0f, 0.0f }));

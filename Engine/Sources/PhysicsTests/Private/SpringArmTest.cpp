@@ -49,6 +49,7 @@ namespace zen
 				arm->SetTargetArmLength(5.0f);
 				pivotEntity->AddComponent(arm);
 				world.NotifyEntityReady(pivot);
+				GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 
 				camera = world.CreateEntity("Camera");
 				Entity* cameraEntity{ world.GetEntity(camera) };
@@ -56,6 +57,7 @@ namespace zen
 				cameraTransform->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
 				cameraEntity->AddComponent(cameraTransform);
 				world.NotifyEntityReady(camera);
+				GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 				(void)world.SetParent(camera, pivot);
 			}
 			~ArmWorld() { world.Subsystems().Deinitialize(); }
@@ -82,6 +84,7 @@ namespace zen
 				collider->SetCollisionResponses(responses);
 				entity->AddComponent(collider);
 				world.NotifyEntityReady(id);
+				GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			}
 		};
 
@@ -260,6 +263,7 @@ namespace zen
 		parentTransform->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f }, yaw, Vector3f{ 1.0f, 1.0f, 1.0f });
 		w.world.GetEntity(parent)->AddComponent(parentTransform);
 		w.world.NotifyEntityReady(parent);
+		GetWorldPhysicsAttachment(w.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		w.SetPivot(Vector3f{ 0.0f, 1.0f, 0.0f }, Quaternion::Identity);
 		(void)w.world.SetParent(w.pivot, parent);
 		w.arms->Update(kDt);

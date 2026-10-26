@@ -44,6 +44,7 @@ namespace zen
 				entity->AddComponent(rigidBody);
 			}
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -143,6 +144,7 @@ namespace zen
 			entity->AddComponent(new MeshColliderComponent{});
 			outMeshComponent = meshComponent;
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 	}
@@ -176,12 +178,12 @@ namespace zen
 
 			// MeshCollider を None にして再結線 → メッシュ床のボディが消える(箱だけ残る)。
 			world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->SetMode(MeshCollisionMode::None);
-			physics.BindEntity(*world.GetEntity(floor), floor);
+			physics.SyncBindings(); // 変更 → 同期点で Rebind(当たる部品が無い = NotNeeded)
 			EXPECT_EQ(physics.BindingCount(), 1u);
 			// StaticMesh だけ(MeshCollider を外す)= 当たらない(暗黙経路なし。D4)。
 			world.GetEntity(floor)->DestroyComponent(world.GetEntity(floor)->FindComponentByType<MeshColliderComponent>()->GetComponentHandle());
 			world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
-			physics.BindEntity(*world.GetEntity(floor), floor);
+			physics.SyncBindings(); // Removing の後の結線し直し(残った部品 = StaticMesh だけ → 結線なし)
 			EXPECT_EQ(physics.BindingCount(), 1u);
 
 			world.Subsystems().Deinitialize();
@@ -249,6 +251,7 @@ namespace zen
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(body);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(physics.BindingCount(), 2u); // 凸包ありなので Dynamic でも結線される
 
 			for (int i = 0; i < 240; ++i)
@@ -405,6 +408,7 @@ namespace zen
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 		}
 		EXPECT_EQ(physics.CharacterCount(), 1u);
 		TestWalker walker{};
@@ -462,6 +466,7 @@ namespace zen
 			entity->AddComponent(transform);
 			entity->AddComponent(new CharacterControllerComponent{});
 			world.NotifyEntityReady(player);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return player;
 		}
 	}

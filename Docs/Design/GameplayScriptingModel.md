@@ -171,6 +171,9 @@ public sealed partial class Door : Component
 - `UpdatePhase.PreRender` のカメラ追従は同じフレームの視点に反映される(カメラの確定は PreRender の後。CameraModel.md §9-1)。
 - private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
 - ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
+- **重なりのイベント**(OverlapEvents.md §9): `OnOverlapBegin / OnOverlapEnd(in OverlapEvent)`(virtual。override しない型はコストゼロ)。
+  受け手 = `ColliderComponent.NotifyOverlaps` の Collider。届くのは次の固定ステップの最初(スクリプトの `FixedStep` の前)で、受け手の Entity と
+  相手の Entity の両方のスクリプトへ。全体の列は `Physics.OverlapEventsThisStep`。
 
 ### フェーズ 2〜4(実装済)
 

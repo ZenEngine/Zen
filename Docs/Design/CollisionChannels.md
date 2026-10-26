@@ -58,7 +58,8 @@
 
 ## 4. 後回し
 
-- 接触/トリガーイベント(Overlap の検出をゲームプレイへ届ける口。C2 で sensor 接触になっているので入口はある)。
+- ~~接触/トリガーイベント(Overlap の検出をゲームプレイへ届ける口)~~ → 重なりは `OverlapEvents.md` §9(2026-10-26。接触の通知ではなく受け手の問い合わせで作る。
+  クエリ専用の形が受け手 / 相手なら Block も検出 = Overlap として読む)。押し返す接触の Hit は未。
 - `Collision Enabled`(NoCollision / QueryOnly / PhysicsOnly / QueryAndPhysics)の 4 値。今は `queryOnly` の 2 値(Collision.md D12)。
 - 複数選択の詳細パネル編集・チャネル名の変更に伴う保存済みカスタム応答表の付け替え。
 - C# からのプリセット名の読み書き(生成器の String 対応)。

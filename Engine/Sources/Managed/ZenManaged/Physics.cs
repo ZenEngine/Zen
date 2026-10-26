@@ -172,6 +172,12 @@ public static class Physics
         return true;
     }
 
+    /// <summary>
+    /// この固定ステップの最初に配った重なりのイベント全部(配った順。Docs/Design/OverlapEvents.md §4)。マネージャ型のゲームコードや試験用。
+    /// 固定ステップの外(Update)から読むと直近の固定ステップの分。
+    /// </summary>
+    public static IReadOnlyList<OverlapEvent> OverlapEventsThisStep => ScriptHost.OverlapEventsThisStep;
+
     /// <summary>ワールドの重力(m/s²。物理が無ければ 0)。</summary>
     public static unsafe Vector3 Gravity
     {

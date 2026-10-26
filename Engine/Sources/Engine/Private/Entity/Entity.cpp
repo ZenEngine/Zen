@@ -161,7 +161,8 @@ namespace zen
 		// 伝播範囲は component の型が決める(TransformComponent だけが Subtree)。
 		// 購読中の sink の未消費表へは毎回(sink ごとに「無ければ挿入・あれば OR」= dedup は表の単位。
 		// 消費した sink へは同じ tick でも再び入る。ComponentBinding.md R3)。
-		_world->RecordChange(_owner, kind, GetChangePropagation() == ChangePropagation::Subtree);
+		// 自分の ComponentHandle も添える(記録は部品ごと。消費者が「どの部品が変わったか」を引ける)。
+		_world->RecordChange(_owner, kind, GetChangePropagation() == ChangePropagation::Subtree, _id.serial);
 		// 最終マーク時刻(「このフレームに書かれたか」の判定用 = SplineComponent::Curve の古さ判定など)。
 		_changedTick = _world->CurrentChangeTick();
 	}

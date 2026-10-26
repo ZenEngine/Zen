@@ -126,6 +126,7 @@ namespace zen
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -153,6 +154,7 @@ namespace zen
 			mesh->SetMesh(TResourcePtr<ResStaticMesh>{ floor });
 			entity->AddComponent(mesh);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u);
 			attached.physics->Step(kDt);
 			EXPECT_EQ(attached.physics->BindingCount(), 0u); // pending にも積まれない
@@ -178,6 +180,7 @@ namespace zen
 			box->SetHalfExtents(Vector3f{ 1.0f, 2.0f, 1.0f }); // 原点中心 → 上面 y=2
 			entity->AddComponent(box);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_EQ(attached.physics->Physics().BodyCount(), 1u); // 複合 = ボディ 1 個
 			// 台の真上から落とすと台(y=2)に乗り、外から落とすと床(y=0)に乗る。
@@ -206,6 +209,7 @@ namespace zen
 			box->SetHalfExtents(Vector3f{ 1.0f, 2.0f, 1.0f });
 			entity->AddComponent(box);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_EQ(attached.physics->Physics().BodyCount(), 2u); // solid + query
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 5.0f, 0.0f }), 2.5f, 0.05f); // 台には乗る
@@ -231,6 +235,7 @@ namespace zen
 			meshCollider->SetShapeSource(TResourcePtr<ResStaticMesh>{ floor });
 			entity->AddComponent(meshCollider);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 3.0f, 0.0f }), 0.5f, 0.05f);
 		}
@@ -241,6 +246,7 @@ namespace zen
 			Entity* entity{ NewEntity(attached.world, id, Vector3f{ 0.0f, 0.0f, 0.0f }) };
 			entity->AddComponent(new MeshColliderComponent{});
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u);
 		}
 		floor->Release();
@@ -263,9 +269,10 @@ namespace zen
 			auto* collider{ new MeshColliderComponent{} };
 			entity->AddComponent(collider);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u); // PolicyNone
-			collider->SetMode(MeshCollisionMode::Simple);
-			attached.physics->BindEntity(*entity, id);
+			collider->SetMode(MeshCollisionMode::Simple); // 変更 → 同期点で Rebind(署名が変わる。ComponentBinding.md §4.4)
+			attached.physics->SyncBindings();
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 4.0f, 0.0f }), 1.5f, 0.05f); // 半辺 1 の凸包の上
 		}

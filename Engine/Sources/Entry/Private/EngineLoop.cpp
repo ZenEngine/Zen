@@ -1573,13 +1573,13 @@ namespace zen
 		// 旧 --devsky(既定パラメータの空/雲を Feature へ直セット)は廃止: 真実がコンポーネントと二重になるため。
 		(void)render;
 		bool projectAssetsRegistered{ false };
-		if (const std::optional<StringView> level{ CommandLine::Get().GetOptionValue(u8"level") })
+		const std::optional<StringView> startupLevel{ CommandLine::Get().GetOptionValue(u8"level") };
+		if (startupLevel)
 		{
 			// Guid → パスの供給はスタンドアロンでは自前(エディタの RegisterAssetPath push 相当):
 			// <Project>/Assets の source と <Project>/Intermediate/Cooked の product を登録する(cooked 優先)。
 			RegisterProjectAssets(*_resourceManager);
 			projectAssetsRegistered = true;
-			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *level);
 		}
 		// プロジェクト設定(cook 済み。固定の AssetId)。スタンドアロンでだけ読む(PIE はエディタが送る)。
 		if (projectAssetsRegistered)
@@ -1716,6 +1716,15 @@ namespace zen
 		GCVarSetRes.SetValidator([](const StringView value)
 		{
 			int32_t width{ 0 };
+		// レベルは起動構成(プロジェクト設定・--experience・--seed)を World へ書いた**後で**実体化する。スタンドアロンには明示の Play 開始の
+		// 通知が無く、GameSession はスクリプトの付け外しで最初に参照された時点で起動構成を読んで始まる(GameSession.Current)。
+		// 先に実体化すると、設定が入る前の空の構成で「構成なし」に決まってしまう(#122)。
+		if (startupLevel)
+		{
+			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *startupLevel);
+		}
+
+
 			int32_t height{ 0 };
 			return value.Len() == 0 || TryParseResolution(value, width, height);
 		});
