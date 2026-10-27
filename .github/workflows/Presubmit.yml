@@ -1,0 +1,49 @@
+﻿# 規約の機械チェック(差分の追加行だけ。Docs/Design/Presubmit.md)。Markdown も検査の対象なので、ドキュメントだけの変更でも回す
+# (ビルドの Windows.yml はドキュメントだけの変更を省く)。
+name: Presubmit
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  workflow_dispatch:
+
+jobs:
+  presubmit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve uv version
+        id: uv
+        # uv の版の真実は ZenDeps.json の 1 か所。setup-uv は版の指定が無いと最新を入れるので、取れなければ止める。
+        run: |
+          url=$(jq -r '.Packages[] | select(.Name == "uv") | .Entries.Windows.Url' ZenDeps.json)
+          version=$(printf '%s' "$url" | sed -nE 's#.*/releases/download/([0-9][0-9.]*)/.*#\1#p')
+          if [ -z "$version" ]; then echo "::error::ZenDeps.json から uv の版を取れません(Url=$url)"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          version: ${{ steps.uv.outputs.version }}
+          # 標準ライブラリだけのスクリプトなので依存のキャッシュは要らない(空のキャッシュで失敗させない)。
+          enable-cache: false
+
+      - name: Self tests
+        run: |
+          uv run --script Engine/Tools/Python/test_zen_diff.py
+          uv run --script Engine/Tools/ClangTidy/test_clang_tidy_diff.py
+          uv run --script Engine/Tools/Presubmit/test_presubmit.py
+
+      - name: Presubmit (changed lines)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          # PR は base...HEAD、main への push は push 前...HEAD。手動実行・新規ブランチの push は直前のコミットとの差。
+          base="${PR_BASE:-$PUSH_BEFORE}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
+          uv run --script Engine/Tools/Presubmit/presubmit.py --base "$base" --head HEAD

@@ -1,11 +1,14 @@
 ﻿# This is a basic workflow to help you get started with Actions
 
 name: Windows
+# ドキュメントだけの変更ではビルドしない(Markdown はビルドにもテストにも入らない)。規約の検査は Presubmit.yml が常に回す。
 on:
   push:
     branches: [ "main" ]
+    paths-ignore: [ "**/*.md", "Docs/**" ]
   pull_request:
     branches: [ "main" ]
+    paths-ignore: [ "**/*.md", "Docs/**" ]
 
   workflow_dispatch:
 
@@ -15,7 +18,9 @@ jobs:
 
     strategy:
       matrix:
-        configuration: [Debug, Profile, Retail, Asan]
+        # PR は Debug だけ(push のたびに Windows の Rebuild を 4 本回すと、Actions の枠をすぐ使い切る)。
+        # 4 構成は main に入ったときと手動の実行で回す。
+        configuration: ${{ fromJSON(github.event_name == 'pull_request' && '["Debug"]' || '["Debug", "Profile", "Retail", "Asan"]') }}
       fail-fast: false
 
     steps:
@@ -99,42 +104,3 @@ jobs:
           name: verify-${{ matrix.configuration }}
           path: Saved/Verify/
           if-no-files-found: ignore
-
-  # 規約の機械チェック(差分の追加行だけ。Docs/Design/Presubmit.md)。ビルドも Setup も要らないので軽いランナーで回す。
-  presubmit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Resolve uv version
-        id: uv
-        # uv の版の真実は ZenDeps.json の 1 か所。setup-uv は版の指定が無いと最新を入れるので、取れなければ止める。
-        run: |
-          url=$(jq -r '.Packages[] | select(.Name == "uv") | .Entries.Windows.Url' ZenDeps.json)
-          version=$(printf '%s' "$url" | sed -nE 's#.*/releases/download/([0-9][0-9.]*)/.*#\1#p')
-          if [ -z "$version" ]; then echo "::error::ZenDeps.json から uv の版を取れません(Url=$url)"; exit 1; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: astral-sh/setup-uv@v10.2.0
-        with:
-          version: ${{ steps.uv.outputs.version }}
-          # 標準ライブラリだけのスクリプトなので依存のキャッシュは要らない(空のキャッシュで失敗させない)。
-          enable-cache: false
-
-      - name: Self tests
-        run: |
-          uv run --script Engine/Tools/Python/test_zen_diff.py
-          uv run --script Engine/Tools/ClangTidy/test_clang_tidy_diff.py
-          uv run --script Engine/Tools/Presubmit/test_presubmit.py
-
-      - name: Presubmit (changed lines)
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          # PR は base...HEAD、main への push は push 前...HEAD。手動実行・新規ブランチの push は直前のコミットとの差。
-          base="${PR_BASE:-$PUSH_BEFORE}"
-          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
-          uv run --script Engine/Tools/Presubmit/presubmit.py --base "$base" --head HEAD
