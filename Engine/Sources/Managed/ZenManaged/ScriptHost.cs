@@ -1230,7 +1230,7 @@ public static class ScriptHost
         {
             return;
         }
-        record.TypeName = descriptor.TypeName; // 旧名のまま記録されていたら正典名へ(GetScript<T> は正典名で引く)
+        record.TypeName = descriptor.TypeName; // 旧名のまま記録されていたら正典名へ(GetComponent<T> は正典名で引く)
         Component instance;
         try
         {
@@ -1271,7 +1271,7 @@ public static class ScriptHost
             instance.OnAddedToWorld();
             if (_playing)
             {
-                instance.OnEnable(); // play 中の後付け attach は即 enable(Unity 同等)
+                instance.OnEnable(); // play 中の後付け attach は即 enable
             }
             // OnAddedToWorld 成功後に公開・tick 登録する(失敗したインスタンスを Update へ回さない)。
             record.Instance = instance;
@@ -1349,7 +1349,7 @@ public static class ScriptHost
             {
                 if (!Native.HasComponent(entity.Id, entry.TypeId))
                 {
-                    entity.AddComponent(entry.TypeName);
+                    entity.AddComponentSerial(entry.TypeName);
                 }
                 continue;
             }
@@ -1413,7 +1413,7 @@ public static class ScriptHost
                 TaskScope.CurrentRaw = record.EnsureScope();
                 if (_playing)
                 {
-                    record.Instance.OnDisable(); // play 中の取り外しは disable → remove の順(Unity 同等)
+                    record.Instance.OnDisable(); // play 中の取り外しは disable → remove の順
                 }
                 record.Instance.OnRemovedFromWorld();
             }

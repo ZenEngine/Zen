@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 46; // v46: main の v41(World の識別 + DebugDraw)と、このブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)。
+    public const int Version = 47; // v47: ビューが在るか(CameraViewExists)。AnimPollEvents の戻りを「全部で何件あったか」へ(書くのは capacity まで)。AnimGetStatus にブレンドの目標値。
+    // v46: main の v41(World の識別 + DebugDraw)と、このブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)。
     // v45: 親 Entity(EntityGetParent)と球スイープ(PhysicsCastSphere。SpringArm の遮蔽 probe)。
     // v44: 重なりのイベント(PhysicsTakeOverlapEvents / PhysicsCollectOverlaps。Docs/Design/OverlapEvents.md)。
     // v43: 剛体の物理の姿勢(RigidBodyGetPose = 最新の固定ステップの結果)。
@@ -104,7 +105,7 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<ulong, float, void> AnimStop;      // (handle, fadeOutSeconds)
     public delegate* unmanaged<ulong, float, void> AnimSetRate;   // (handle, rate)
     // 戻り値=playing。stale ハンドルは 0(out は書かれない)。
-    public delegate* unmanaged<ulong, float*, float*, int*, int> AnimGetStatus;
+    public delegate* unmanaged<ulong, float*, float*, int*, float*, int> AnimGetStatus; // (handle, outTime, outRate, outFading, outBlendParameter[v47])
     // ClipMarker イベントの pull(直近評価=前フレーム PreRender の AnimEventRecord を SoA で受ける)。
     // (handle, outMarkerHashes, outClipTimes, outWeights, capacity) → 実個数(超過分は切り捨て)。
     public delegate* unmanaged<ulong, ulong*, float*, float*, int, int> AnimPollEvents;
@@ -223,6 +224,8 @@ internal unsafe struct NativeApiTable
     // v45: 親 Entity(ルートは 0)と、シミュレーションのボディへの球スイープ(レイと同じフィルタ。SpringArm の遮蔽 probe)。
     public delegate* unmanaged<ulong, ulong*, int> EntityGetParent;                                                        // (entity, outParent) → 1 = entity 有効
     public delegate* unmanaged<float*, float, float*, float, int, uint, float*, ulong*, int*, int> PhysicsCastSphere;     // (origin, radius, dir, maxDist, traceChannel, objectMask, outHit, outEntity, outChannel)
+    // v47: ビューが在るか(カメラの添付が作ったビューだけが在る)。
+    public delegate* unmanaged<int, int> CameraViewExists; // (view) → 1 = 在る
 }
 
 /// <summary>重なりのイベント 1 件(C++ ScriptOverlapEvent とレイアウト完全一致。v44)。</summary>
@@ -327,6 +330,18 @@ internal static unsafe class Native
     public static void LogInfo(string message) => Log(0, message);
     public static void LogWarning(string message) => Log(1, message);
     public static void LogError(string message) => Log(2, message);
+
+    /// <summary>
+    /// ホストが関数を渡しているかを確かめる(渡していない = ホストとの取り決めの誤り = 例外。GameplayScriptingModel.md §7.3)。
+    /// 呼び方: <c>Native.Require(Native.Api.X != null, "X")</c>。
+    /// </summary>
+    internal static void Require(bool present, string functionName)
+    {
+        if (!present)
+        {
+            throw new InvalidOperationException($"ホストが {functionName} を渡していない(interop の結線漏れ)。");
+        }
+    }
 
     internal static string FromUtf8(byte* utf8)
         => utf8 == null ? string.Empty : Marshal.PtrToStringUTF8((nint)utf8) ?? string.Empty;

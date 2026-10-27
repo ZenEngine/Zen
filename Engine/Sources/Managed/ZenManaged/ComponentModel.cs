@@ -12,7 +12,7 @@ public sealed class ComponentAttribute : Attribute
 }
 
 /// <summary>
-/// エディタの「コンポーネントを追加」に出す(opt-in。C++ の <c>ZNCLASS(AddComponentMenu = "…")</c>、Unity の同名属性と同じ)。
+/// エディタの「コンポーネントを追加」に出す(opt-in。C++ の <c>ZNCLASS(AddComponentMenu = "…")</c> と同じ意味)。
 /// パスは "カテゴリ/…/表示名"('/' 区切り。末尾が表示名)。<see cref="ComponentAttribute"/> と併用する。
 /// 付いていない <c>[Component]</c> は登録はされるがメニューには出ない(基底・内部用・RequireComponent の自動追加専用)。
 /// </summary>

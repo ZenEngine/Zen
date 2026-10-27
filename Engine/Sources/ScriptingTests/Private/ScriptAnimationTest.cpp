@@ -65,8 +65,8 @@ namespace zen::test
 	}
 
 	// ブレンドスペースの境界(Docs/Design/AnimBlendSpace.md §5)。期待フラグ(BlendSpaceProbeScript 側の定義):
-	//  1=PlayBlendSpace 即返し+状態 / 2=資産未設定は無効 / 4=SetBlendParameter で再生継続
-	//  8=クリップの Play と同じ priority 規則で置換 / 16=クリップのハンドルへの SetBlendParameter は no-op
+	//  1=PlayBlendSpace 即返し+状態 / 2=資産未設定は引数の誤り(例外)/ 4=SetBlendParameter が native の目標値に届く
+	//  8=クリップの Play と同じ priority 規則で置換 / 16=クリップのハンドルへの SetBlendParameter は例外
 	TEST(ScriptAnimationTest, BlendSpaceBoundaryRoundTrip)
 	{
 		bool skipped{ false };

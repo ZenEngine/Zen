@@ -87,10 +87,10 @@ AnimBlendSpaceSample { clip Guid; position f32; rate f32 }
 `blendParameter`(初期値)を足す。`clip` と `blendSpace` はどちらか一方。ハンドル・priority・Stop・フェードは共通。
 `SetBlendParameter(handle, value)` を足す(stale は no-op)。
 
-**C#**(`Animation`):
+**C#**(2026-10-28 に部品とハンドルのメソッドへ。GameplayScriptingModel.md §7):
 ```csharp
-AnimPlaybackHandle Animation.PlayBlendSpace(Entity entity, in AnimBlendSpacePlayRequest request);
-void Animation.SetBlendParameter(AnimPlaybackHandle handle, float value);
+AnimPlaybackHandle SkinnedMeshComponent.PlayBlendSpace(in AnimBlendSpacePlayRequest request);
+bool AnimPlaybackHandle.SetBlendParameter(float value); // 終わった再生は false・クリップのハンドルは例外
 ```
 `AnimBlendSpacePlayRequest` = { `BlendSpace`, `Parameter`, `Loop`(既定 true), `Rate`, `Fade`, `Priority` }。
 スクリプトのフィールドは `[ZnProperty] public ResAnimBlendSpace Locomotion;`(hard 参照のマーカー型。付いた時点で
@@ -139,7 +139,7 @@ interop は v30。
   `AnimPlayback.h` の `ComputeBlendWeights1D` / `PlaybackState::PlayBlend` / `SetBlendParameter`(評価は
   `EvaluateAnimation` の中。純関数のまま)・`WorldAnimationAttachment` の再生源(資産と全サンプルのクリップが揃ってから始める)・
   `SetBlendParameter`・`DumpDebug`(`anim.dump`)。
-- C#: `ResAnimBlendSpace`(hard 参照のマーカー)・`Animation.PlayBlendSpace` / `SetBlendParameter`・
+- C#: `ResAnimBlendSpace`(hard 参照のマーカー)・`SkinnedMeshComponent.PlayBlendSpace` / `AnimPlaybackHandle.SetBlendParameter`・
   `AnimBlendSpacePlayRequest`。interop v35。
 - エディタ: `ZenEditor.Mesh/AnimBlendSpaceAsset.cs`(資産・factory・`AnimBlendSpaceCooker`)・App の `DetailsAssetEditor`。
 - サンプル: `ThirdPersonCharacterScript.LocomotionBlendSpace`(割り当てると閾値の切り替えの代わりに使う)。

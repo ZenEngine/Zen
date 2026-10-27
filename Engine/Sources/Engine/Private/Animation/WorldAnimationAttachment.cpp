@@ -434,6 +434,7 @@ namespace zen
 		}
 		status.playing = true;
 		status.rate = action->settings.rate;
+		status.blendParameter = action->blendSpace.GetResourceId().IsValid() ? action->blendParameter : 0.0f;
 		if (slot == 0)
 		{
 			const bool applied{ action->started && state->source == PoseSource::Action };

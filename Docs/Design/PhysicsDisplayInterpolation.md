@@ -113,7 +113,7 @@ PreRender 位相
 - 相互運用 v42: `entityGetWorldTransform(entityId, float* out3, float* out4)` = `ComputeWorldTransform`(親チェーンを合成したワールドの位置・回転)。
 - C# `Entity.GetWorldTransform(out Vector3 position, out Quaternion rotation)`。物理で動く Entity では補間値(= 画面に出ている位置)。
 - 相互運用 v43: `rigidBodyGetPose(entityId, float* out3, float* out4)` = `WorldPhysicsAttachment::TryGetBodyPose`(solid 剛体の**物理の**姿勢。最新の歩)。
-  C# `RigidBodyComponent.TryGetPose(out Vector3 position, out Quaternion rotation)`(`RigidBodyPhysics` の拡張メソッド。未結線は false)。
+  C# `RigidBodyComponent.TryGetPose(out Vector3 position, out Quaternion rotation)`(生成ラッパーの partial のメソッド。まだ読めないときは false)。
   他エンジンの「剛体コンポーネントの位置・回転 = 物理、Transform = 表示」の分担をそのまま写した形。キャラクターは従来どおり `CharacterControllerComponent.TryGetState`。
   C++ の `TryGetBodyPose` は C# の実装先かつテストの読み口で、公開の顔は C# 側(コンポーネントの中に物理の取っ手を埋める型は作らない =
   `RigidBodyComponent.h` の「Physics 層の型は Engine に出さない」境界を保つ)。

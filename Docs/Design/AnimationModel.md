@@ -95,13 +95,13 @@
    Gather・Commit=WorldAnimationAttachment。テスト=EngineTests/AnimPlaybackTest.cpp)
 4. **C# Controller 境界**(schema/interop 経由。Physics の境界と同じ流儀)
    — **済**(interop v13: ScriptHost の関数表に animPlay/animStop/animSetRate/animGetStatus。
-   C# は ZenManaged/Animation.cs の `Animation.Play(Entity, in AnimPlayRequest)` 等=Component
-   ミューテーションではなくサービス契約。handle は slot_map raw の値型(ホットリロード安全)。
+   C# は ZenManaged/Animation.cs の `SkinnedMeshComponent.PlayAnimation(in AnimPlayRequest)` と `AnimPlaybackHandle` のメソッド
+   (2026-10-28 に静的サービス `Animation` から移した。GameplayScriptingModel.md §7)。handle は slot_map raw の値型(ホットリロード安全)。
    テスト=ScriptingTests/ScriptAnimationTest.cpp+AnimationProbeScript)
 5. **キャラ縦切り**: idle/walk/run の閾値クロスフェード+三人称カメラ(C#)
    — **部分済(スクリプト+ヘッドレス検証まで)**: Samples/Sandbox/Scripts の
    ThirdPersonCharacterScript(WASD カメラ相対移動+位置デルタ由来の速度を閾値分類
-   → Animation.Play(fade) 置換。CharacterVirtual 結線時は物理駆動・未結線は transform
+   → PlayAnimation(fade) 置換。CharacterVirtual 結線時は物理駆動・未結線は transform
    フォールバック=interop v15 の Character サービス経由)+
    ThirdPersonCameraScript(右ドラッグ orbit+ホイール距離+追従)。
    検証=ScriptingTests/ScriptCharacterSliceTest.cpp(実 Game.dll ロード+カメラ orbit 数値検証)
@@ -124,7 +124,7 @@
    ジャンプは掃引しない)・非 loop 末端は inclusive 単発・フェードアウト側=snapshot は時間進行
    しないので構造的に発火しない(アクティブ側は weight を記録)。
    配送=**pull 型**: WorldAnimationAttachment::PollEvents(handle)(バッファは次評価まで有効)→
-   interop v14 animPollEvents → C# `Animation.PollEvents(handle, Span<AnimEvent>)`。
+   interop v14 animPollEvents → C# `AnimPlaybackHandle.PollEvents(Span<AnimEvent>, out bool truncated)`(v47 から切り捨てを返す)。
    消費は Update 位相=前フレーム評価の発火が見える(評価→確定位相で配送。[Update] ポーリングの
    宣言モデルと整合・コールバック再入なし・async は ZnTask.WaitUntil で待てる)。
    テスト=EngineTests/AnimEventTest.cpp(条件網羅)+ScriptingTests/ScriptAnimEventTest.cpp(往復)。

@@ -15,7 +15,7 @@
 #include <memory>
 #include "ScriptTestManagedDirectory.h"
 
-// 物理クエリの C# 境界(interop v32: Physics.CastRay / QueryCastRay / QueryCastBox)の実 CoreCLR 往復:
+// 物理クエリの C# 境界(interop v32: Physics.CastRay / CastRayOnSurfaces / CastBox)の実 CoreCLR 往復:
 // C++ が床("floor")と、その上の静的な箱("box"。種別チャネル 1・Visibility を Ignore)を用意し、
 // PhysicsQueryProbeScript(別 entity=reporter)がレイ/スイープを撃って結果をビットフラグで自分の X へ書く。
 namespace zen::test

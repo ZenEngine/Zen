@@ -303,7 +303,7 @@ namespace zen::test
 		ASSERT_NE(static_cast<uint64_t>(gameId), 0u);
 		_host->EnterPlay(gameWorld, remap);
 
-		TickUpdate(1.0f); // probe が AddScript<SelfTestScript>()
+		TickUpdate(1.0f); // probe が AddComponent<SelfTestScript>()
 		EXPECT_TRUE(HasEntityNamed(gameWorld, "addscript:ok"));
 		EXPECT_FALSE(HasEntityNamed(gameWorld, "addscript:null"));
 		TickUpdate(1.0f);

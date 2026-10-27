@@ -27,7 +27,7 @@ public sealed class AnimationEventProbeScript : Component
         if (!_started)
         {
             _started = true;
-            _handle = Animation.Play(Entity, new AnimPlayRequest { Clip = ClipRef, Loop = true, Rate = 1.0f });
+            _handle = Entity.GetComponent<SkinnedMeshComponent>()!.PlayAnimation(new AnimPlayRequest { Clip = ClipRef, Loop = true, Rate = 1.0f });
             if (_handle.IsValid)
             {
                 _flags |= 1;
@@ -36,7 +36,11 @@ public sealed class AnimationEventProbeScript : Component
         }
 
         Span<AnimEvent> events = stackalloc AnimEvent[8];
-        int count = Animation.PollEvents(_handle, events);
+        int count = _handle.PollEvents(events, out bool truncated);
+        if (truncated)
+        {
+            _detailOk = false; // 1 フレームの発火は 1 件の想定。切り捨ては取りこぼし
+        }
         for (int i = 0; i < count; i++)
         {
             _received++;

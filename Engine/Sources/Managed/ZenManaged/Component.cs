@@ -4,7 +4,7 @@ namespace ZenManaged;
 
 /// <summary>
 /// ネイティブ World のエンティティを指す**ハンドル**(versioned な EntityHandle の u64 生値)。
-/// 寿命は常に C++ 側が持ち、破棄済みハンドルへの操作は各 API が false を返すだけ(fake null なし)。
+/// 寿命は常に C++ 側が持つ(fake null なし)。破棄済みハンドルへの Transform の読み書きは false を返す。
 /// </summary>
 public readonly struct Entity : IEquatable<Entity>
 {
@@ -32,7 +32,7 @@ public readonly struct Entity : IEquatable<Entity>
     /// <summary>
     /// 親チェーンを合成した**ワールド**の位置・回転を読む(エンティティ消滅は false)。物理(剛体・キャラクター)で動くエンティティでは
     /// 固定ステップの間を補間した「画面に出ている位置」(最大 1 歩遅れ。Docs/Design/PhysicsDisplayInterpolation.md)。
-    /// 物理の判定に使う位置は <see cref="CharacterControllerComponent.TryGetState"/> / <see cref="RigidBodyPhysics.TryGetPose"/>(固定ステップの結果)から取る。
+    /// 物理の判定に使う位置は <see cref="CharacterControllerComponent.TryGetState"/> / <see cref="RigidBodyComponent.TryGetPose"/>(固定ステップの結果)から取る。
     /// </summary>
     public unsafe bool GetWorldTransform(out Vector3 position, out Quaternion rotation)
     {
@@ -57,8 +57,19 @@ public readonly struct Entity : IEquatable<Entity>
         return Native.Api.SetLocalTransform(Id, pos, rot, scl) != 0;
     }
 
-    /// <summary>ハンドルが生きたエンティティを指しうるか(0 = 無効。破棄検出は各 API の false)。</summary>
+    /// <summary>ハンドルが空でないか(0 = 無効)。破棄されたかどうかは <see cref="IsAlive"/>。</summary>
     public bool IsValid => Id != 0;
+
+    /// <summary>今も World に居るか(破棄済み・無効なら false)。消えているかもしれない相手へ操作する前に確かめる口。</summary>
+    public unsafe bool IsAlive
+    {
+        get
+        {
+            Native.Require(Native.Api.EntityGetParent != null, "EntityGetParent");
+            ulong parent = 0;
+            return Id != 0 && Native.Api.EntityGetParent(Id, &parent) != 0; // 戻り 1 = Entity が有効(v45)
+        }
+    }
 
     /// <summary>エンティティを破棄する(子孫ごと。binding/スクリプトは WorldObserver が自動追従)。</summary>
     public unsafe void Destroy() => Native.Api.DestroyEntity(Id);
@@ -79,62 +90,45 @@ public readonly struct Entity : IEquatable<Entity>
     /// <summary>
     /// 永続の可視フラグ(保存・cook に乗る値。Cutscene の VisibilityTrack もこれを書く)。非表示でも
     /// 物理・Tick は動く(描画だけ止まる)。階層合成(親が隠れていれば子も)は <see cref="IsVisibleInHierarchy"/>。
-    /// 無効ハンドルは get=true / set=無視。
+    /// 無効・破棄済みの Entity は例外(GameplayScriptingModel.md §7.3)。
     /// </summary>
     public unsafe bool Visible
     {
-        get
+        get => ReadVisibility(nameof(Visible)).Visible;
+        set
         {
-            int visible = 1;
-            int inHierarchy = 1;
-            Native.Api.GetEntityVisibility(Id, &visible, &inHierarchy);
-            return visible != 0;
+            Native.Require(Native.Api.SetEntityVisible != null, "SetEntityVisible");
+            if (Native.Api.SetEntityVisible(Id, value ? 1 : 0) == 0)
+            {
+                throw Gone(nameof(Visible));
+            }
         }
-        set => Native.Api.SetEntityVisible(Id, value ? 1 : 0);
     }
 
-    /// <summary>階層合成済みの可視性(自分と全祖先の Visible の AND。エディタの一時非表示も含む)。</summary>
-    public unsafe bool IsVisibleInHierarchy
+    /// <summary>階層合成済みの可視性(自分と全祖先の Visible の AND。エディタの一時非表示も含む)。無効・破棄済みの Entity は例外。</summary>
+    public bool IsVisibleInHierarchy => ReadVisibility(nameof(IsVisibleInHierarchy)).InHierarchy;
+
+    private unsafe (bool Visible, bool InHierarchy) ReadVisibility(string operation)
     {
-        get
+        Native.Require(Native.Api.GetEntityVisibility != null, "GetEntityVisibility");
+        int visible = 1;
+        int inHierarchy = 1;
+        if (Native.Api.GetEntityVisibility(Id, &visible, &inHierarchy) == 0)
         {
-            int visible = 1;
-            int inHierarchy = 1;
-            Native.Api.GetEntityVisibility(Id, &visible, &inHierarchy);
-            return inHierarchy != 0;
+            throw Gone(operation);
         }
+        return (visible != 0, inHierarchy != 0);
     }
+
+    private InvalidOperationException Gone(string operation) =>
+        new($"Entity.{operation}: {this} は無効か破棄済み。");
 
     // 注: struct 内の lambda は this を掴めないため、Id はローカルへコピーしてから使う。
 
-    /// <summary>
-    /// managed コンポーネントを取り付ける(アンカー追加→observer 経由で同期的にインスタンス生成)。失敗は null。
-    /// 同じ型が既に付いていても**新しい個体**として足す(同じ Entity に同型を複数持てる)。
-    /// </summary>
-    public unsafe T? AddScript<T>() where T : Component
+    /// <summary>native コンポーネントを型名で取り付ける(戻り = serial。0 = 失敗)。エンジン内部用(公開の口は AddComponent&lt;T&gt;)。</summary>
+    internal unsafe ulong AddComponentSerial(string componentTypeName)
     {
-        string typeName = typeof(T).FullName!;
-        ulong id = Id;
-        ulong serial = Native.WithUtf8(typeName, p => Native.Api.AddScriptComponent(id, (byte*)p));
-        return serial != 0 ? ScriptHost.FindInstance(id, serial) as T : null;
-    }
-
-    /// <summary>取り付け済み managed コンポーネントを取得する(その型の最初の 1 個。無ければ null)。</summary>
-    public T? GetScript<T>() where T : Component
-        => ScriptHost.FindInstance(Id, typeof(T).FullName!) as T;
-
-    /// <summary>managed コンポーネントを外す(その型の最初の 1 個。個体を指定するなら <see cref="RemoveComponent"/>)。</summary>
-    public unsafe bool RemoveScript<T>() where T : Component
-    {
-        ulong id = Id;
-        return Native.WithUtf8(typeof(T).FullName!, p => Native.Api.RemoveScriptComponent(id, (byte*)p)) != 0;
-    }
-
-    /// <summary>native コンポーネントを型名で取り付ける(フィールドは既定値。例: "PointLightComponent")。</summary>
-    public bool AddComponent(string componentTypeName) => AddComponentSerial(componentTypeName) != 0;
-
-    private unsafe ulong AddComponentSerial(string componentTypeName)
-    {
+        Native.Require(Native.Api.AddComponentByTypeName != null, "AddComponentByTypeName");
         ulong id = Id;
         return Native.WithUtf8(componentTypeName, p => Native.Api.AddComponentByTypeName(id, (byte*)p));
     }
@@ -185,16 +179,27 @@ public readonly struct Entity : IEquatable<Entity>
             : null;
     }
 
-    /// <summary>コンポーネントを取り付けて返す(失敗は null。native は reflection 経由・managed はスクリプトアンカー経由)。同型が既にあっても足す。</summary>
-    public T? AddComponent<T>() where T : Component
+    /// <summary>
+    /// コンポーネントを取り付けて返す(native は reflection 経由・managed はスクリプトアンカー経由で同期的にインスタンスを作る)。
+    /// 同じ型が既に付いていても**新しい個体**として足す(同じ Entity に同型を複数持てる。DisallowMultiple の型は既存の個体を返す)。
+    /// 付けられない(Entity が無効・破棄済み、managed の型が [Component] で登録されていない)のは例外。
+    /// </summary>
+    public unsafe T AddComponent<T>() where T : Component
     {
         if (NativeComponentRegistry.TryGet(typeof(T), out NativeComponentRegistry.Entry entry))
         {
             ulong serial = AddComponentSerial(entry.TypeName);
-            return serial != 0 ? (T)Wrap(entry, serial) : null;
+            return serial != 0 ? (T)Wrap(entry, serial) : throw CannotAdd(typeof(T));
         }
-        return AddScript<T>();
+        Native.Require(Native.Api.AddScriptComponent != null, "AddScriptComponent");
+        string typeName = typeof(T).FullName!;
+        ulong id = Id;
+        ulong scriptSerial = Native.WithUtf8(typeName, p => Native.Api.AddScriptComponent(id, (byte*)p));
+        return scriptSerial != 0 && ScriptHost.FindInstance(id, scriptSerial) is T added ? added : throw CannotAdd(typeof(T));
     }
+
+    private InvalidOperationException CannotAdd(Type type) =>
+        new($"Entity.AddComponent<{type.Name}>: {this} に付けられない(Entity が無効・破棄済み、または managed の型が [Component] で登録されていない)。");
 
     /// <summary>その個体を外す(native も managed スクリプトも。遅延破棄)。このエンティティに付いていなければ false。</summary>
     public unsafe bool RemoveComponent(Component component)
@@ -209,10 +214,16 @@ public readonly struct Entity : IEquatable<Entity>
     {
         Span<uint> typeIds = stackalloc uint[64];
         Span<ulong> serials = stackalloc ulong[64];
-        int count = Native.GetComponentTypeIds(Id, typeIds, serials);
-        int written = count < typeIds.Length ? count : typeIds.Length;
+        int count = Native.GetComponentTypeIds(Id, typeIds, serials); // 戻り = 全部で何個あるか
+        if (count > typeIds.Length)
+        {
+            // 入りきらなかった = 全部入る大きさで取り直す(黙って切り捨てない。GameplayScriptingModel.md §7.3)。
+            typeIds = new uint[count];
+            serials = new ulong[count];
+            count = Math.Min(Native.GetComponentTypeIds(Id, typeIds, serials), typeIds.Length);
+        }
         List<Component> result = new(count);
-        for (int i = 0; i < written; ++i)
+        for (int i = 0; i < count; ++i)
         {
             // 生成ラッパーが無い型(ScriptComponent アンカー等)は native 列挙からは出さない
             // (スクリプト実体は下の ScriptHost 側から入る)。
@@ -329,7 +340,7 @@ public abstract class Component
     public virtual void OnRemovedFromWorld() { }
 
     /// <summary>
-    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口。Verse の OnBegin / Unity のコルーチンの Start に相当)。
+    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口。play の開始から await で時間を進めて書ける)。
     /// play 開始(または play 中の取り付け)で <see cref="OnEnable"/> の後に 1 回起動され、時間軸のロジックをコードの上下として書ける:
     /// <code>
     /// public override async ZnTask OnBegin(CancellationToken cancellationToken)

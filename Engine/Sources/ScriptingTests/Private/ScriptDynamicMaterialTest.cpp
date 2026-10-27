@@ -28,7 +28,7 @@
 
 // Dynamic Material Instance の C# 境界(interop v33)の実 CoreCLR 往復: C++ が親マテリアル(golden blob。Roughness=0.5 / Tint=(1,0,0))
 // を ResourceManager にロードし、StaticMeshComponent 付きの "mesh" を用意する。DynamicMaterialProbeScript(別 entity=reporter)が
-// MeshComponent.CreateAndSetMaterialInstanceDynamicFromMaterial / MaterialInstanceDynamic の API を一巡してビットフラグを自分の X へ書く。
+// MeshComponent.TryCreateDynamicMaterialInstance / MaterialInstanceDynamic の API を一巡してビットフラグを自分の X へ書く。
 namespace zen::test
 {
 	namespace

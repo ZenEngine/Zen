@@ -12,7 +12,7 @@ namespace ZenManaged.SelfTest;
 ///   4   その経路の長さが直線(10 m)より 10 m 以上長い
 ///   8   FindNearestPoint(床の外 (30,0,0))は false、床の上 (3,0,3) は true で y ≈ 0
 ///   16  Raycast で壁を横切ると Hit、壁の無い向き(z 方向)は Hit しない
-///   32  FindAgentType("Default") = 0、無い名前 = −1
+///   32  TryFindAgentType("Default") = 既定の種類、無い名前 = false
 ///   64  NavPathFollower: 始点から歩かせると角を順にたどり、終点で IsFinished・向きはゼロ
 ///   128 存在しない種類(agent 7)の FindPath は Failed で点が空
 /// </summary>
@@ -66,7 +66,8 @@ public sealed class NavigationProbeScript : Component
             flags |= 16;
         }
 
-        if (Navigation.FindAgentType("Default") == 0 && Navigation.FindAgentType("NoSuchAgent") == -1)
+        if (Navigation.TryFindAgentType("Default", out NavAgentType found) && found == NavAgentType.Default
+            && !Navigation.TryFindAgentType("NoSuchAgent", out _))
         {
             flags |= 32;
         }
@@ -77,7 +78,7 @@ public sealed class NavigationProbeScript : Component
         }
 
         var none = new List<Vector3> { Vector3.One };
-        if (Navigation.FindPath(start, end, none, agent: 7) == NavPathStatus.Failed && none.Count == 0)
+        if (Navigation.FindPath(start, end, none, agent: new NavAgentType(7)) == NavPathStatus.Failed && none.Count == 0)
         {
             flags |= 128;
         }

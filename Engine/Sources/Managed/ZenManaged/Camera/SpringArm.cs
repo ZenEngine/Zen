@@ -9,7 +9,7 @@ namespace ZenManaged;
 /// 遮蔽物があれば球スイープ(<see cref="Physics.CastSphere"/>。相手の応答が Block のボディだけ)で手前へ引き寄せ、位置/向きのラグで
 /// 滑らかに追従する。描画の直前(PreRender。CameraDirector が視点を確定する前)に 1 回置く。
 /// 親の回転を継がない軸(<see cref="InheritPitch"/> / <see cref="InheritYaw"/> / <see cref="InheritRoll"/> = false)は根元の
-/// **ローカル**回転のその軸を使う(オイラー ZXY 分解。ジンバル付近では飛び得る = UE と同じ性質)。
+/// **ローカル**回転のその軸を使う(オイラー ZXY 分解。ジンバル付近では値が飛び得る)。
 /// この Entity に親がいれば親のローカル座標で書く(親のスケールは直接の親の分だけ割り戻す)。
 /// </summary>
 [Component, AddComponentMenu("Camera/Spring Arm")]
@@ -34,7 +34,7 @@ public sealed partial class SpringArm : Component // partial = private の [Upda
     [ZnProperty] public float ProbeSize = 0.12f;
 
     /// <summary>球スイープのトレースチャネル(既定 Camera。相手の応答が Block のボディだけに当たる。CollisionChannels.md)。</summary>
-    [ZnProperty] public int ProbeChannel = CollisionChannel.Camera;
+    [ZnProperty] public CollisionChannel ProbeChannel = CollisionChannel.Camera;
 
     /// <summary>根元の位置を指数減衰で遅らせる。</summary>
     [ZnProperty] public bool EnableCameraLag;

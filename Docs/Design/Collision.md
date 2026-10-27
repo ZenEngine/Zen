@@ -263,7 +263,7 @@ class MeshColliderComponent : public ColliderComponent
   表示状態(`IsVisibleInHierarchy`)と除外集合を判定する。結線元の無いボディ(焼き込み配置)は常に候補。
 - 利用者: End キーの床スナップ(`SceneSyncSubsystem::SnapSelectionToFloor`。対象の上端から真下へ 9 本のレイ、表示中のみ、
   選択とその子孫を除外、surfaces)/ `ComponentEditVisualizerSubsystem` のクリック(表示中のみ、surfaces)/ `RiverBinder` の障害物
-  (River.md §12)/ C# `Physics.QueryCastRay / QueryCastBox`(`QueryLayers` Visible = 1 / Hidden = 2、surfaces)。
+  (River.md §12)/ C# `Physics.CastRayOnSurfaces`(surfaces)/ `Physics.CastBox`(`QueryLayers` Visible = 1 / Hidden = 2。2026-10-28 に QueryCastRay / QueryCastBox から改名)。
   物理が無い(ヘッドレス)場合の床スナップだけ AABB 近似へ退避する。
 - テスト: `PhysicsTests/WorldPhysicsQueryTest`(壁の中からの面の意味論・表示レイヤ・除外・箱スイープ)、
   `CollisionChannelTest.BindingResolvesPresetNamesFromWorldGameSettings`(チャネルフィルタ)、`ScriptingTests/ScriptPhysicsQueryTest`(C#)。

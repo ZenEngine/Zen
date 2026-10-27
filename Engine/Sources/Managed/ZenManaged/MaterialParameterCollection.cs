@@ -12,7 +12,7 @@ namespace ZenManaged;
 /// Weather.SetScalar("Wetness", 0.8f);
 /// Weather.SetVector("TeamColor", new Vector4(1, 0, 0, 1));
 /// </code>
-/// 値は名前で書き、そのコレクションを参照する**全マテリアル**に次フレームの描画から効く(UE の Material Parameter Collection と同形)。
+/// 値は名前で書き、そのコレクションを参照する**全マテリアル**に次フレームの描画から効く。
 /// 未ロードの間は false(エンジンが読み込みを要求するので、後のフレームで再試行すれば通る)。
 /// </summary>
 public readonly struct ResMaterialParameterCollection(ulong low, ulong high) : IResourceRef<ResMaterialParameterCollection>
