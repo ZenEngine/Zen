@@ -109,7 +109,9 @@ namespace
 		const std::vector<std::byte> bytes{ BuildFullMaterial() };
 		EXPECT_EQ(AllReferenceSites(bytes).size(), 10u);
 		// 2026-10-09: surfaceBakeShaderChunk(u32)/ surfaceContextReads(u8)を追加(RtSurfaceBake.md。参照ではない = 表は 10 か所のまま)。
-		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x0D3B46E9u)
+		// 2026-10-27: #124 で版のハッシュから明示のフィールド番号が外れた(宣言の差分は ZNPROPERTY(Field = N) → ZNPROPERTY() だけ。
+		// 参照は増減なし = 表は 10 か所のまま)。
+		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x0EB4408Au)
 			<< "MaterialProduct のレイアウトが変わった: AllReferenceSites の表に参照の増減が無いか見直してから、この値を更新する";
 	}
 
