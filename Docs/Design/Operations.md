@@ -512,7 +512,7 @@ Zen も同じ形にした(段 1。1-a〜1-d、2026-10-25):
   - [x] 3-b(2026-10-27): `IEntityDocumentRegistry`(Core。`SceneService` が開く・閉じる・切り替え・SaveAs の id 確定で登録し直し、`PrefabEditorViewModel` が
     作成時に登録・`Detach` で外す)。`LevelEditing.OpenWorldAsync` / `ReadAsync` が World(レベル / Prefab)の 1 つの入口: `[asset]` 省略 = `ActiveDocument`、
     レベル = 今までどおり開く、Prefab = 台帳のタブの文書(`WorldDocumentSource.Tab`。Undo はそのタブの履歴、保存は Prefab エディタと同じ手順)、無ければ
-    共有実体から Hydrate + 拡張で組んだ文書(`Shared`。Undo 無し。保存の間だけセッションを台帳に登録、`--no-save` なら登録したまま残す)。
+    共有実体から Hydrate + 拡張で組んだ文書(`Shared`。Undo 無し。保存の間だけセッションを台帳に登録。`--no-save` は登録せず、拡張の状態を退避(`PrepareForSave`)して id に dirty を立て、文書を持ち回る。タブが開いた・保存された・ネストした Prefab の更新は `PrefabInstanceService` で受ける)。
     `assets.describe` / `get` / `set` と `world.list-entities` / `find-entity` / `entity.describe` も Prefab の中を指せるようになった。
     構造編集 5 本 `world.create-entity` / `entity.add-component` / `remove-component` / `set-parent` / `destroy`(対象・`--parent` は `object`。応答
     `WorldStructureResponse` は `entity` / `parent` / `entities[]` を `object` の正規形で、`openInEditor` = Shared でない)。旧 `level.entity.*` /
