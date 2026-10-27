@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using ZenEditor.Core.Assets;
 
@@ -14,6 +15,9 @@ namespace ZenEditor.Core.Services
         /// <summary>id の開いている文書(無ければ null)。無効 id は常に null。</summary>
         EntityDocument? Find(AssetId id);
 
+        /// <summary>文書が登録された(タブが開いた・レベルを開いた)。引数はその id。<see cref="Register"/> の中で同期して届く。</summary>
+        event Action<AssetId>? Registered;
+
         /// <summary>文書を登録する(同 id は置き換え。無効 id = 未保存の新規は無視)。</summary>
         void Register(EntityDocument document);
 
@@ -25,6 +29,8 @@ namespace ZenEditor.Core.Services
     {
         private readonly Dictionary<AssetId, EntityDocument> _byId = new();
 
+        public event Action<AssetId>? Registered;
+
         public EntityDocument? Find(AssetId id) => id.IsValid && _byId.TryGetValue(id, out EntityDocument? document) ? document : null;
 
         public void Register(EntityDocument document)
@@ -32,6 +38,7 @@ namespace ZenEditor.Core.Services
             if (document.AssetId.IsValid)
             {
                 _byId[document.AssetId] = document;
+                Registered?.Invoke(document.AssetId);
             }
         }
 

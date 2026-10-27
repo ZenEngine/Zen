@@ -216,7 +216,7 @@ namespace ZenEditor.Operations.Headless
         // 共有実体から組んだ Prefab の文書(id ごとに 1 つ)。作り直すと拡張(ネスト Prefab の派生個体)が永続ブロブから復元されて、
         // 保存していない編集が消える・読むたびに文書と拡張の状態が溜まる。タブが開いたら、保存したら、別経路で保存されたら捨てる。
         private readonly Dictionary<AssetId, EntityDocument> _shared = new();
-        private bool _observingSaves;
+        private bool _observing;
 
         /// <summary>
         /// Prefab の文書: 開いているタブ(<see cref="IEntityDocumentRegistry"/>)のもの、無ければ共有実体から組んだもの(Prefab エディタと同じ Hydrate + 拡張。
@@ -250,10 +250,15 @@ namespace ZenEditor.Operations.Headless
             {
                 LevelPersistence.Hydrate(asset, factory); // 実体が既にあれば bind だけ(Prefab エディタと同じ経路)
             }
-            if (!_observingSaves)
+            if (!_observing)
             {
-                _observingSaves = true;
+                _observing = true;
                 assets.Saved += DiscardShared; // 別経路(Prefab エディタ・Save All)で保存された = ディスクが真実。次は組み直す
+                if (documents != null)
+                {
+                    // タブが開いた = そのタブの文書が真実(以後の GUI の編集・採番はそちらに積まれる)。閉じた後に古い索引と採番で書かないよう、開いた時点で捨てる。
+                    documents.Registered += DiscardShared;
+                }
             }
             var document = new EntityDocument(asset, new UndoRedoHistory(), extensions);
             _shared[id] = document;

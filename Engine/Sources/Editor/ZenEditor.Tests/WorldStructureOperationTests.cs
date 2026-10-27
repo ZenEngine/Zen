@@ -270,6 +270,31 @@ namespace ZenEditor.Tests
         });
 
         [Fact]
+        public Task Prefab_TabOpenedAndClosedWithoutOps_RebuildsTheSharedDocument() => OnUi(async () =>
+        {
+            using Stack stack = NewStack();
+            WorldStructureResponse first = await CreateAsync(stack, PrefabPath, "Bulb", "Root", [], noSave: true);
+            Assert.False(first.OpenInEditor);
+            EntityDocument shared = (await stack.Editing.ReadAsync(PrefabPath)).Document;
+
+            // GUI でタブを開き、op を挟まずに編集して保存せずに閉じる(タブは同じ共有実体の上に組む)。
+            AssetHandle<PrefabAsset> handle = await stack.Assets.LoadAssetAsync<PrefabAsset>(_prefabId);
+            Assert.True(stack.Assets.TryGet(handle, out PrefabAsset prefab));
+            LevelPersistence.Hydrate(prefab, _factory);
+            var tab = new EntityDocument(prefab, new UndoRedoHistory());
+            stack.Documents.Register(tab);
+            EntityEdits.CreatePlan plan = EntityEdits.PlanCreate(tab, _factory, "Shade", [], new EntityId(1));
+            EntityEdits.Apply(tab, plan.Changes, "Create Shade");
+            stack.Documents.Unregister(tab);
+
+            // 開いた時点で共有実体から組んだ文書は捨てられ、次の op はタブの編集を含む今の共有実体から組み直す(古い索引・採番を使わない)。
+            LevelView after = await stack.Editing.ReadAsync(PrefabPath);
+            Assert.NotSame(shared, after.Document);
+            WorldStructureResponse next = await CreateAsync(stack, PrefabPath, "Cap", "Root/Shade", [], noSave: true);
+            Assert.Equal("e4", next.Entity); // Bulb = e2・Shade = e3 の後(採番が巻き戻らない)
+        });
+
+        [Fact]
         public Task NoWorldOpen_OmittedAssetIsAnArgumentError_AndDryRunWritesNothing() => OnUi(async () =>
         {
             using Stack stack = NewStack();
