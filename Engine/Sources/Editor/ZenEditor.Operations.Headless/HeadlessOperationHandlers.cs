@@ -22,6 +22,7 @@ namespace ZenEditor.Operations.Headless
             services.AddSingleton<AssetEditing>(); // OperationHostName は合成ルート(zen.exe / エディタ)が登録する
             services.AddSingleton<LevelEditing>(); // レベルは ISceneService が開いている文書へ当てる(開いていなければ開く)
             services.AddSingleton<AssetReading>(); // 型を問わない読み(レベルは LevelEditing、他は IAssetManager の共有実体)
+            services.AddSingleton<AssetWriting>(); // 型を問わない書き(レベルは LevelEditing、他は AssetEditing)
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
@@ -47,7 +48,7 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<AssetsCreateRequest, AssetsCreateResponse, AssetsCreateHandler>();
             services.AddOperationHandler<AssetsImportRequest, AssetsImportResponse, AssetsImportHandler>();
             services.AddOperationHandler<LevelImportSceneRequest, LevelImportSceneResponse, LevelImportSceneHandler>(); // glTF Feature Tests のステージ(GltfFeatureTests.md §4)
-            // アセットの値(Operations.md §6f.4 段 2: describe / get は全アセット型 + object。set は ScriptData、段 3 で一般化)。
+            // アセットの値(Operations.md §6f.4: describe / get / set は全アセット型 + object)。
             services.AddOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse, AssetsDescribeHandler>();
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
             services.AddOperationHandler<AssetsSetRequest, AssetsSetResponse, AssetsSetHandler>();

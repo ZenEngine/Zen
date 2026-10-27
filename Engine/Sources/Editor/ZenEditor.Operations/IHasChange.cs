@@ -2,8 +2,12 @@ using System.Collections.Generic;
 
 namespace ZenEditor.Operations
 {
-    /// <summary>1 つの対象の変更(変更前後の値。AgentOperations.md §1)。</summary>
-    public sealed record OperationChangeEntry(string Kind, string Path, IReadOnlyDictionary<string, OperationFieldChange> Fields);
+    /// <summary>
+    /// 1 つの対象の変更(変更前後の値。AgentOperations.md §1、Operations.md §6f.2)。<see cref="Asset"/> = 仮想パス、
+    /// <see cref="Object"/> = アセットの中の場所(<c>object</c> の正規形。本体は空)。アセットを別の欄に持つので、複数のアセットの差分を
+    /// 合成しても、どのアセットの <c>e12/c3</c> かが残る。
+    /// </summary>
+    public sealed record OperationChangeEntry(string Kind, string Asset, string Object, IReadOnlyDictionary<string, OperationFieldChange> Fields);
 
     public sealed record OperationFieldChange(object? Before, object? After);
 

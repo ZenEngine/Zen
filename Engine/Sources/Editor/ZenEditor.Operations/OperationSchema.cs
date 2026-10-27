@@ -8,7 +8,8 @@ using System.Text.Json.Serialization.Metadata;
 namespace ZenEditor.Operations
 {
     /// <summary>
-    /// operation の JSON 表現の唯一の規約: camelCase・enum は文字列・null は省略。
+    /// operation の JSON 表現の唯一の規約: プロパティ名は camelCase・enum は文字列・null は省略。辞書の鍵はデータ(項目名・パス)なので
+    /// そのまま(`change.affected[].fields` の項目名を `assets.set` へ入れ直せる)。
     /// JSON-RPC の params/result、CLI の --json envelope、MCP の inputSchema/outputSchema がすべてこれを使う。
     /// Schema は自前生成せず標準の <see cref="JsonSchemaExporter"/> に任せる。
     /// </summary>
@@ -17,7 +18,6 @@ namespace ZenEditor.Operations
         public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DictionaryKeyPolicy = JsonNamingPolicy.CamelCase,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
             WriteIndented = false,

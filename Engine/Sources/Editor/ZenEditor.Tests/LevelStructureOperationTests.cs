@@ -123,6 +123,11 @@ namespace ZenEditor.Tests
 
             Assert.True(created.Applied && created.Saved);
             Assert.Equal(1, created.Parent);
+            // change.affected[] = { kind, asset, object, fields }(object は §6f.2 の正規形)。
+            Assert.Equal(new[] { "entity", "component", "component" }, created.Change.Affected.Select(a => a.Kind));
+            Assert.All(created.Change.Affected, a => Assert.Equal(LevelPath + ".znasset", a.Asset));
+            Assert.Equal($"e{created.Entity}", created.Change.Affected[0].Object);
+            Assert.Equal($"e{created.Entity}/c{created.Components[1].Split('#')[1]}", created.Change.Affected[2].Object);
             // requires(Transform)が先に解決される = GUI の Create Entity と同じ組み立て。
             Assert.Equal(new[] { "TransformComponent", "ReflectionProbeComponent" }, created.Components.Select(c => c.Split('#')[0]));
             Entity probe = All(ReadBack().Entities).Single(e => e.Name == "Probe");

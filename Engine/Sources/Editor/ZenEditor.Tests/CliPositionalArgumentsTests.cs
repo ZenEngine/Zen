@@ -95,6 +95,15 @@ namespace ZenEditor.Tests
             Assert.Equal(0, await root.Parse(["entity", "describe", "/Game/L", "e2"]).InvokeAsync());
             describe = Assert.IsType<EntityDescribeRequest>(captured);
             Assert.Equal(("/Game/L", "e2"), (describe.Asset, describe.Object));
+
+            // assets set <path> [object] <json>: 省略可能な位置が真ん中でも同じ規則(2 個 = path と json、3 個 = 全部)。
+            Assert.Equal(0, await root.Parse(["assets", "set", "/Game/D", "{\"Ammo\":1}"]).InvokeAsync());
+            AssetsSetRequest set = Assert.IsType<AssetsSetRequest>(captured);
+            Assert.Equal(("/Game/D", null, "{\"Ammo\":1}"), (set.Path, set.Object, set.Values));
+            Assert.Equal(0, await root.Parse(["assets", "set", "/Game/L", "e2/c2", "{\"_radius\":1}", "--no-save"]).InvokeAsync());
+            set = Assert.IsType<AssetsSetRequest>(captured);
+            Assert.Equal(("/Game/L", "e2/c2", "{\"_radius\":1}", true), (set.Path, set.Object, set.Values, set.NoSave));
+            Assert.Equal(OperationExitCode.InvalidArguments, await root.Parse(["assets", "set", "/Game/D"]).InvokeAsync()); // json が無い
         }
 
         private sealed class FakeBinding(string name, IReadOnlyList<OperationParameter> parameters) : IOperationBinding

@@ -180,19 +180,24 @@ namespace ZenEditor.Reflection.Config
             return meta;
         }
 
-        // メンバの表示メタ(標準属性)+ 型アダプタが足すメタ(AssetType 等)をマージする。
+        // メンバの表示メタ(標準属性)+ 型アダプタが足すメタ(AssetType 等)+ 型の書式(Guid は文字列だが GUID だけを受ける)をマージする。
         private static IReadOnlyDictionary<string, string> FieldMeta(Member m)
         {
             IReadOnlyDictionary<string, string> baseMeta = MetaOf(m.Info);
             IReadOnlyDictionary<string, string>? extra = AdapterFor(m.Type)?.Meta(m.Type);
-            if (extra == null || extra.Count == 0)
+            bool guid = (ElementClrType(m.Type) ?? m.Type) == typeof(Guid);
+            if ((extra == null || extra.Count == 0) && !guid)
             {
                 return baseMeta;
             }
             var merged = new Dictionary<string, string>(baseMeta);
-            foreach (KeyValuePair<string, string> kv in extra)
+            foreach (KeyValuePair<string, string> kv in extra ?? new Dictionary<string, string>())
             {
                 merged[kv.Key] = kv.Value;
+            }
+            if (guid)
+            {
+                merged["Format"] = "guid";
             }
             return merged;
         }
@@ -284,8 +289,8 @@ namespace ZenEditor.Reflection.Config
             if (t == typeof(bool)) return ZnTypeRef.Bool;
             if (t == typeof(float)) return ZnTypeRef.Float;
             if (t == typeof(double)) return ZnTypeRef.Double;
-            if (t == typeof(string) || t == typeof(Guid)) return ZnTypeRef.String; // Guid は文字列スカラ(メンバの無い構造体にしない)
-            if (IsIntegral(t)) return ZnTypeRef.Int;
+            if (t == typeof(string) || t == typeof(Guid)) return ZnTypeRef.String; // Guid は文字列スカラ(メンバの無い構造体にしない。Meta["Format"] = guid)
+            if (IsIntegral(t)) return ZnTypeRef.Integer(IntegerTypeOf(t)); // 幅と符号を持たせる(範囲外の値を書き戻しの例外でなく検証で弾く)
 
             if (t.IsEnum)
             {
@@ -398,6 +403,62 @@ namespace ZenEditor.Reflection.Config
             }
         }
 
+        /// <summary>
+        /// <paramref name="t"/> の値を <see cref="StructValue"/> ごと書き戻すと情報が失われるなら、その理由(無ければ null)。
+        /// 本体と入れ子の構造体は今のインスタンスへ上書きするが、**配列の要素は値から作り直す**(<see cref="FromValue"/>)ので、要素の型が
+        /// abstract / interface(実行時型が wire の <c>$type</c> で決まる多相の列。宣言型は作れない)、既定コンストラクタが無い、
+        /// 値に出ない状態(<see cref="BrowsableAttribute"/> で隠したプロパティ)を持つ、のどれかなら元へ戻せない。
+        /// 値ごと書き戻す経路(操作の `assets.set` とその Undo)は、書く前にこれで拒む。
+        /// </summary>
+        public static string? WriteBackProblem(Type t)
+        {
+            var visited = new HashSet<Type>();
+            return Problem(t, rebuilt: false);
+
+            string? Problem(Type type, bool rebuilt)
+            {
+                if (AdapterFor(type) != null || type == typeof(string) || type == typeof(Guid) || type.IsPrimitive || type.IsEnum)
+                {
+                    return null;
+                }
+                if (TryGetElementType(type, out Type? elem))
+                {
+                    return Problem(elem!, rebuilt: true);
+                }
+                if (rebuilt)
+                {
+                    if (type.IsAbstract || type.IsInterface)
+                    {
+                        return $"{type.Name} is abstract (its values are polymorphic and cannot be rebuilt from values)";
+                    }
+                    if (!type.IsValueType && type.GetConstructor(Type.EmptyTypes) == null)
+                    {
+                        return $"{type.Name} has no parameterless constructor";
+                    }
+                    string[] hidden = type.GetProperties(Members)
+                        .Where(p => p.CanRead && p.CanWrite && !IsBrowsable(p) && p.GetIndexParameters().Length == 0)
+                        .Select(p => p.Name)
+                        .ToArray();
+                    if (hidden.Length > 0)
+                    {
+                        return $"{type.Name} has state hidden from values ({string.Join(", ", hidden)}) that a rebuilt element would lose";
+                    }
+                }
+                if (!visited.Add(type))
+                {
+                    return null;
+                }
+                foreach (Member m in StructMembers(type))
+                {
+                    if (Problem(m.Type, rebuilt) is { } problem)
+                    {
+                        return problem;
+                    }
+                }
+                return null;
+            }
+        }
+
         public static object? FromValue(Type t, PropertyValue value, object? current)
         {
             if (AdapterFor(t) is { } adapter) return adapter.FromValue(t, value, current);
@@ -441,6 +502,16 @@ namespace ZenEditor.Reflection.Config
         private static bool IsIntegral(Type t) =>
             t == typeof(byte) || t == typeof(sbyte) || t == typeof(short) || t == typeof(ushort) ||
             t == typeof(int) || t == typeof(uint) || t == typeof(long) || t == typeof(ulong);
+
+        private static IntegerType IntegerTypeOf(Type t) =>
+            t == typeof(sbyte) ? IntegerType.Int8
+            : t == typeof(byte) ? IntegerType.UInt8
+            : t == typeof(short) ? IntegerType.Int16
+            : t == typeof(ushort) ? IntegerType.UInt16
+            : t == typeof(int) ? IntegerType.Int32
+            : t == typeof(uint) ? IntegerType.UInt32
+            : t == typeof(long) ? IntegerType.Int64
+            : IntegerType.UInt64;
 
         private static bool TryGetElementType(Type t, out Type? element)
         {

@@ -84,7 +84,7 @@ namespace ZenEditor.Tests
             Assert.False(result.Validated);
             Assert.Null(result.Encoded);
             Assert.Contains(result.Errors, e => e.StartsWith("Nope: unknown field"));
-            Assert.Contains(result.Errors, e => e.StartsWith("Ammo: expected int"));
+            Assert.Contains(result.Errors, e => e.StartsWith("Ammo: expected an integer"));
             Assert.Contains(result.Errors, e => e.StartsWith("Rules:") && e.Contains("Game.TurfRules"));
         }
 
