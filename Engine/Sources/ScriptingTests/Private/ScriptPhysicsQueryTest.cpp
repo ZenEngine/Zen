@@ -4,7 +4,6 @@
 
 #include <ZnScripting/ScriptHost.h>
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnPhysics/PhysicsTypes.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -39,6 +38,7 @@ namespace zen::test
 			collider->SetCollisionResponses(profile.responses);
 			entity->AddComponent(collider);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 	}
@@ -54,7 +54,6 @@ namespace zen::test
 		}
 
 		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr); // tick 無し=Step() 手動駆動
-		world.Subsystems().Register<WorldQueryAttachment>(nullptr);   // ボディ無しクエリ層(同期構築)
 		ASSERT_TRUE(world.Subsystems().Initialize());
 		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
 

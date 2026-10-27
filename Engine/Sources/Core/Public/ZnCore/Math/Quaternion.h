@@ -115,6 +115,14 @@ namespace zen
 		*/
 		[[nodiscard]] static Quaternion Nlerp(const Quaternion& a, const Quaternion& b, float alpha) noexcept;
 
+		/**
+		* 最短経路の球面線形補間(slerp)。dot<0 なら b を反転して短い方の弧を通り、弧の上を角速度一定で進む
+		* (固定ステップの物理の表示補間のように「1 歩の間を等速で回す」用途)。alpha=0 で a、alpha=1 で b(の同値)。
+		* 2 つがほぼ同じ向き(|dot| > 0.9995)のときは sin が退化するので Nlerp に落とす(その範囲では差が float の精度以下)。
+		* 入力は正規化済みであること。
+		*/
+		[[nodiscard]] static Quaternion Slerp(const Quaternion& a, const Quaternion& b, float alpha) noexcept;
+
 		ZNCORE_API static const Quaternion Identity;
 
 	private:
@@ -253,6 +261,22 @@ namespace zen
 		}
 		const float inv{ 1.0f / length };
 		return Quaternion{ x * inv, y * inv, z * inv, w * inv };
+	}
+
+	ZEN_FORCEINLINE Quaternion Quaternion::Slerp(const Quaternion& a, const Quaternion& b, const float alpha) noexcept
+	{
+		float cosTheta{ a.Dot(b) };
+		const float sign{ cosTheta >= 0.0f ? 1.0f : -1.0f }; // 短い方の弧
+		cosTheta *= sign;
+		if (cosTheta > 0.9995f)
+		{
+			return Nlerp(a, b, alpha); // ほぼ同じ向き: sin(theta) が退化する(Nlerp との差は float の精度以下)
+		}
+		const float theta{ Math::Acos(cosTheta) };
+		const float invSin{ 1.0f / Math::Sin(theta) };
+		const float wa{ Math::Sin((1.0f - alpha) * theta) * invSin };
+		const float wb{ Math::Sin(alpha * theta) * invSin * sign };
+		return Quaternion{ a._x * wa + b._x * wb, a._y * wa + b._y * wb, a._z * wa + b._z * wb, a._w * wa + b._w * wb };
 	}
 
 	ZEN_FORCEINLINE Quaternion Quaternion::FromRotationX(float angleRadians)

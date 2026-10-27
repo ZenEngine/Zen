@@ -1,3 +1,5 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +26,7 @@
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnInput/InputSettings.h>
+#include <ZnInput/InputArbiter.h>
 #include <ZnInput/PlayerInputRegistry.h>
 
 #include <initializer_list>
@@ -82,6 +85,8 @@ namespace zen::test
 			world.GetEntity(camera)->AddComponent(new TransformComponent{});
 			world.GetEntity(camera)->AddComponent(new CameraComponent{});
 			EXPECT_TRUE(world.SetParent(camera, body));
+			world.NotifyEntityReady(body); // 結線層(入力の要求)は Ready で拾う
+			world.NotifyEntityReady(camera);
 			return body;
 		}
 
@@ -89,8 +94,8 @@ namespace zen::test
 		[[nodiscard]] std::vector<std::byte> BuildBodyPrefab()
 		{
 			BinaryWriter writer{ 3 };
-			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 4 };
+			uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+			uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -106,14 +111,14 @@ namespace zen::test
 				uint64_t componentLocalId{ 0 };
 				writer(type, componentLocalId);
 				TransformComponent transform{};
-				SaveTagged(writer, transform);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 			}
 			{
 				String type{ u8"PlayerInputComponent" };
 				uint64_t componentLocalId{ 0 };
 				writer(type, componentLocalId);
 				std::unique_ptr<PlayerInputComponent> input{ MakePlayerInput({ kWalkId, kCommonId }) };
-				SaveTagged(writer, *input);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(*input) }; writer(cookedFields); }
 			}
 			const Span<const std::byte> data{ writer.GetData() };
 			return std::vector<std::byte>{ data.begin(), data.end() };
@@ -208,6 +213,7 @@ namespace zen::test
 		host.SetResourceManager(resources);
 		input::PlayerInputRegistry registry{};
 		ASSERT_EQ(registry.Add(input::PlayerInputDesc{ .keyboardMouse = true, .gamepadMask = 0x01 }), 0);
+		input::InputArbiter arbiter{ registry };
 		const TResourcePtr<ResInputMappingContext> walk{ MakeContext(resources, u8"Walk", kWalkId) };
 		const TResourcePtr<ResInputMappingContext> drive{ MakeContext(resources, u8"Drive", kDriveId) };
 		const TResourcePtr<ResInputMappingContext> common{ MakeContext(resources, u8"Common", kCommonId) };
@@ -220,9 +226,10 @@ namespace zen::test
 			(void)resources.AddProcedural<ResPrefab>(std::move(prefab));
 		}
 
-		world.Subsystems().Register<WorldInputAttachment>(&registry, &resources);
+		world.Subsystems().Register<WorldInputAttachment>(&arbiter, &resources);
 		world.Subsystems().Register<WorldCameraAttachment>();
 		ASSERT_TRUE(world.Subsystems().Initialize());
+		world.Subsystems().BeginPlay(); // 入力の要求は Play 中だけ積まれる(EngineLoop と同じ順: 添付の BeginPlay → スクリプトの Play)
 		WorldInputAttachment* const input{ world.Subsystems().Get<WorldInputAttachment>() };
 		CameraDirector& camera{ world.Subsystems().Get<WorldCameraAttachment>()->MainDirector() };
 		input::InputMappingSet& mappings{ registry.Get(0)->Mappings() };
@@ -246,21 +253,37 @@ namespace zen::test
 		harness.SetPhase(1);
 		const std::unique_ptr<ScriptComponentSink> sink{ host.CreateSink() };
 		const EntityHandle probe{ world.CreateEntity("probe") };
-		sink->OnScriptAttached(probe, StringView{ kProbeType }, {}); // play 中の attach = OnSimulate 起動
+		sink->OnScriptAttached(probe, StringView{ kProbeType }, {}); // play 中の attach = OnBegin 起動
 
 		// ---- 徒歩: Walker の入力とカメラ ----
 		ASSERT_TRUE(harness.TickUntil("step:walker"));
-		EXPECT_TRUE(input->IsBound(walker));
+		EXPECT_TRUE(input->IsActive(walker));
 		EXPECT_TRUE(mappings.IsContextActive(kWalkId));
 		EXPECT_TRUE(mappings.IsContextActive(kCommonId));
 		EXPECT_FALSE(mappings.IsContextActive(kDriveId));
 		EXPECT_EQ(camera.Target(), walkerCam); // Body の子孫の CameraComponent
 		harness.Acknowledge("step:walker");
 
+		// ---- 操作権とは別の入力(AttachInput): 乗り物の文脈が徒歩のまま積まれ、降ろせば戻る ----
+		ASSERT_TRUE(harness.TickUntil("step:attached"));
+		EXPECT_TRUE(input->IsActive(walker));
+		EXPECT_TRUE(input->IsActive(vehicle));
+		EXPECT_TRUE(mappings.IsContextActive(kWalkId));
+		EXPECT_TRUE(mappings.IsContextActive(kDriveId));
+		EXPECT_TRUE(mappings.IsContextActive(kCommonId));
+		EXPECT_EQ(camera.Target(), walkerCam); // カメラは操作権のまま
+		harness.Acknowledge("step:attached");
+		ASSERT_TRUE(harness.TickUntil("step:detached"));
+		EXPECT_TRUE(input->IsActive(walker));
+		EXPECT_FALSE(input->IsActive(vehicle));
+		EXPECT_FALSE(mappings.IsContextActive(kDriveId));
+		EXPECT_TRUE(mappings.IsContextActive(kCommonId)); // 共通文脈は徒歩の分で残る
+		harness.Acknowledge("step:detached");
+
 		// ---- 乗り物: 旧 Body の入力が外れ、共通コンテキストは残る ----
 		ASSERT_TRUE(harness.TickUntil("step:vehicle"));
-		EXPECT_FALSE(input->IsBound(walker));
-		EXPECT_TRUE(input->IsBound(vehicle));
+		EXPECT_FALSE(input->IsActive(walker));
+		EXPECT_TRUE(input->IsActive(vehicle));
 		EXPECT_FALSE(mappings.IsContextActive(kWalkId));
 		EXPECT_TRUE(mappings.IsContextActive(kDriveId));
 		EXPECT_TRUE(mappings.IsContextActive(kCommonId));
@@ -268,8 +291,8 @@ namespace zen::test
 		harness.Acknowledge("step:vehicle");
 
 		ASSERT_TRUE(harness.TickUntil("step:walker-again"));
-		EXPECT_TRUE(input->IsBound(walker));
-		EXPECT_FALSE(input->IsBound(vehicle));
+		EXPECT_TRUE(input->IsActive(walker));
+		EXPECT_FALSE(input->IsActive(vehicle));
 		EXPECT_FALSE(mappings.IsContextActive(kDriveId));
 		EXPECT_EQ(camera.Target(), walkerCam);
 		harness.Acknowledge("step:walker-again");
@@ -277,13 +300,13 @@ namespace zen::test
 		// ---- 死亡→再生成: 消えた Body の結線は外れ、新しい Body(prefab)が結線される ----
 		ASSERT_TRUE(harness.TickUntil("step:respawned"));
 		EXPECT_EQ(world.GetEntity(walker), nullptr);
-		EXPECT_FALSE(input->IsBound(walker));
+		EXPECT_FALSE(input->IsActive(walker));
 		const EntityHandle spawned{ FindByName(world, "SpawnedBody") };
 		ASSERT_NE(spawned.raw, 0u);
 		// 開始地点(3, 0, 4)に置かれている。場所を明示した方(7, 0, 0)は C# が破棄済み。
 		EXPECT_FLOAT_EQ(world.GetEntity(spawned)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetX(), 3.0f);
 		EXPECT_FLOAT_EQ(world.GetEntity(spawned)->FindComponentByType<TransformComponent>()->GetLocalTranslation().GetZ(), 4.0f);
-		EXPECT_TRUE(input->IsBound(spawned));
+		EXPECT_TRUE(input->IsActive(spawned));
 		EXPECT_TRUE(mappings.IsContextActive(kWalkId));
 		EXPECT_TRUE(mappings.IsContextActive(kCommonId));
 		harness.Acknowledge("step:respawned");
@@ -291,24 +314,28 @@ namespace zen::test
 
 		// ---- Play 停止: セッションの結線が全部外れる ----
 		host.SetPlayMode(false);
+		world.Subsystems().EndPlay();
 		EXPECT_EQ(input->ActivatedCount(), 0u);
-		EXPECT_FALSE(input->IsBound(spawned));
+		EXPECT_FALSE(input->IsActive(spawned));
 		EXPECT_EQ(mappings.ContextCount(), 0u);
 
 		// ---- 再開: 新しいセッション。ロード待ちの途中で停止 ----
 		harness.SetPhase(2);
 		host.SetPlayMode(true);
+		world.Subsystems().BeginPlay();
 		ASSERT_TRUE(harness.TickUntil("loading"));
-		EXPECT_TRUE(input->IsBound(vehicle));
+		EXPECT_TRUE(input->IsActive(vehicle));
 		harness.Tick();
 		host.SetPlayMode(false); // 待機中の継続はキャンセル(finally は走る)→ スコープ解放
+		world.Subsystems().EndPlay();
 		EXPECT_NE(FindByName(world, "finally-ran").raw, 0u);
-		EXPECT_FALSE(input->IsBound(vehicle));
+		EXPECT_FALSE(input->IsActive(vehicle));
 		EXPECT_EQ(input->ActivatedCount(), 0u);
 
 		// ---- もう一度再開: 前のセッションの続きは走らず、参加者も持ち越さない ----
 		harness.SetPhase(3);
 		host.SetPlayMode(true);
+		world.Subsystems().BeginPlay();
 		ASSERT_TRUE(harness.TickUntil("done:3"));
 		for (int i = 0; i < 3; ++i)
 		{

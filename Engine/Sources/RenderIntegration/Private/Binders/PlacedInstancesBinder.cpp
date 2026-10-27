@@ -193,7 +193,7 @@ namespace zen
 				_prepared.erase(static_cast<uint64_t>(id));
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				EnsureAdoptionRegistered();
 				PlacedInstancesComponent& component{ *Cast<PlacedInstancesComponent>(&base) };

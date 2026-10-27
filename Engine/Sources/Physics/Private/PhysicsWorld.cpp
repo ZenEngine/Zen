@@ -20,7 +20,8 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>              // CastSphere(球のスイープ)
-#include <Jolt/Physics/Collision/CollisionCollectorImpl.h> // ClosestHitCollisionCollector
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h> // ClosestHitCollisionCollector / AllHitCollisionCollector
+#include <Jolt/Physics/Collision/CollideShape.h>           // CollideBodyPart(重なりの問い合わせ)
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h> // チャネルフィルタ付きレイキャスト
 #include <Jolt/Physics/Body/BodyLock.h>
@@ -487,10 +488,22 @@ namespace zen
 			bodyInterface.RemoveBodies(ids.data(), count);
 		}
 		bodyInterface.DestroyBodies(ids.data(), count);
+		for (const JPH::BodyID id : ids)
+		{
+			_impl->partCounts.erase(id.GetIndexAndSequenceNumber());
+		}
 	}
 
 	PhysicsBodyId PhysicsWorld::CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc)
 	{
+		std::vector<uint32_t> sources{};
+		return CreateBody(parts, desc, sources);
+	}
+
+	PhysicsBodyId PhysicsWorld::CreateBody(Span<const PhysicsCompoundPart> parts, const PhysicsBodyDesc& desc,
+		std::vector<uint32_t>& outPartSources)
+	{
+		outPartSources.clear();
 		if (parts.empty())
 		{
 			return PhysicsBodyId{};
@@ -537,6 +550,11 @@ namespace zen
 			return part.localPosition == Vector3f{ 0.0f, 0.0f, 0.0f }
 				&& part.localRotation == Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f };
 		} };
+		// 部品番号 → 入力 parts の添字(抜けた部品があると番号がずれる。呼び手が Collider を引くための表)。
+		for (const PhysicsCompoundPart* part : used)
+		{
+			outPartSources.push_back(static_cast<uint32_t>(part - parts.data()));
+		}
 		if (shapes.size() == 1 && isIdentityLocal(*used[0]))
 		{
 			return AddBodyWithShape(_impl->system, _impl->profiles, shapes[0], staticOnly, desc);
@@ -551,9 +569,125 @@ namespace zen
 		{
 			ZEN_LOG(LogPhysics, Error, u8"複合形状の生成に失敗: {Error}",
 				reinterpret_cast<const char8_t*>(result.GetError().c_str()));
+			outPartSources.clear();
 			return PhysicsBodyId{};
 		}
-		return AddBodyWithShape(_impl->system, _impl->profiles, result.Get(), staticOnly, desc);
+		const PhysicsBodyId body{ AddBodyWithShape(_impl->system, _impl->profiles, result.Get(), staticOnly, desc) };
+		if (body.IsValid())
+		{
+			_impl->partCounts[FromId(body).GetIndexAndSequenceNumber()] = static_cast<uint32_t>(shapes.size()); // 部品の複合(1 部品の複合形状と区別)
+		}
+		else
+		{
+			outPartSources.clear();
+		}
+		return body;
+	}
+
+	uint32_t PhysicsWorld::BodyPartCount(const PhysicsBodyId body) const
+	{
+		if (!body.IsValid())
+		{
+			return 0;
+		}
+		const auto it{ _impl->partCounts.find(FromId(body).GetIndexAndSequenceNumber()) };
+		return it != _impl->partCounts.end() ? it->second : 1u;
+	}
+
+	bool PhysicsWorld::Impl::ResolveBodyPart(const JPH::BodyID id, const uint32_t partIndex, JPH::RefConst<JPH::Shape>& outShape,
+		JPH::RMat44& outCenterOfMassTransform) const
+	{
+		const auto it{ partCounts.find(id.GetIndexAndSequenceNumber()) };
+		const uint32_t partCount{ it != partCounts.end() ? it->second : 1u };
+		if (partIndex >= partCount)
+		{
+			return false;
+		}
+		const JPH::BodyLockRead lock{ system.GetBodyLockInterface(), id };
+		if (!lock.Succeeded())
+		{
+			return false;
+		}
+		const JPH::Body& body{ lock.GetBody() };
+		if (partCount == 1)
+		{
+			outShape = body.GetShape();
+			outCenterOfMassTransform = body.GetCenterOfMassTransform();
+			return true;
+		}
+		if (body.GetShape()->GetSubType() != JPH::EShapeSubType::StaticCompound)
+		{
+			return false; // 部品の複合は常に StaticCompound(CreateBody(parts))。違えば表が壊れている
+		}
+		const auto* compound{ static_cast<const JPH::StaticCompoundShape*>(body.GetShape()) };
+		const JPH::CompoundShape::SubShape& sub{ compound->GetSubShape(partIndex) };
+		outShape = sub.mShape;
+		// 部品の重心の変換 = ボディの重心の変換 × 部品の局所変換(複合の重心基準)。
+		outCenterOfMassTransform = body.GetCenterOfMassTransform() * sub.GetLocalTransformNoScale(JPH::Vec3::sOne());
+		return true;
+	}
+
+	uint32_t PhysicsWorld::Impl::PartIndexOf(const JPH::BodyID id, const JPH::SubShapeID subShapeId) const
+	{
+		const auto it{ partCounts.find(id.GetIndexAndSequenceNumber()) };
+		if (it == partCounts.end() || it->second <= 1)
+		{
+			return 0;
+		}
+		const JPH::BodyLockRead lock{ system.GetBodyLockInterface(), id };
+		if (!lock.Succeeded() || lock.GetBody().GetShape()->GetSubType() != JPH::EShapeSubType::StaticCompound)
+		{
+			return 0;
+		}
+		const auto* compound{ static_cast<const JPH::StaticCompoundShape*>(lock.GetBody().GetShape()) };
+		JPH::SubShapeID remainder{};
+		const uint32_t index{ compound->GetSubShapeIndexFromID(subShapeId, remainder) };
+		return index < it->second ? index : 0;
+	}
+
+	namespace
+	{
+		/** 自分のボディを除くフィルタ(重なりの問い合わせ)。 */
+		class ExcludeBodyFilter final : public JPH::BodyFilter
+		{
+		public:
+			explicit ExcludeBodyFilter(const JPH::BodyID id) noexcept : _id{ id } {}
+			bool ShouldCollide(const JPH::BodyID& id) const override { return id != _id; }
+
+		private:
+			JPH::BodyID _id;
+		};
+	}
+
+	uint32_t PhysicsWorld::CollideBodyPart(const PhysicsBodyId body, const uint32_t partIndex, std::vector<PhysicsOverlapHit>& out) const
+	{
+		if (!body.IsValid())
+		{
+			return 0;
+		}
+		const JPH::BodyID id{ FromId(body) };
+		JPH::RefConst<JPH::Shape> shape{};
+		JPH::RMat44 transform{};
+		if (!_impl->ResolveBodyPart(id, partIndex, shape, transform))
+		{
+			return 0;
+		}
+		JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector{};
+		const JPH::CollideShapeSettings settings{};
+		const ExcludeBodyFilter selfFilter{ id };
+		_impl->system.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sOne(), transform, settings, JPH::RVec3::sZero(),
+			collector, {}, {}, selfFilter);
+		const size_t first{ out.size() };
+		for (const JPH::CollideShapeResult& hit : collector.mHits)
+		{
+			const PhysicsOverlapHit result{ ToId(hit.mBodyID2), _impl->PartIndexOf(hit.mBodyID2, hit.mSubShapeID2) };
+			// 同じ (ボディ, 部品) は 1 件に(面ごと・部品ごとに複数のヒットが来る)。
+			if (std::find(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(), result) == out.end())
+			{
+				out.push_back(result);
+			}
+		}
+		return static_cast<uint32_t>(out.size() - first);
 	}
 
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc& desc)
@@ -580,6 +714,7 @@ namespace zen
 		const JPH::BodyID id{ FromId(body) };
 		bodies.RemoveBody(id);
 		bodies.DestroyBody(id);
+		_impl->partCounts.erase(id.GetIndexAndSequenceNumber());
 	}
 
 	void PhysicsWorld::SetBodyTransform(PhysicsBodyId body, const Vector3f& position, const Quaternion& rotation)
@@ -616,6 +751,108 @@ namespace zen
 			return false;
 		}
 		return _impl->system.GetBodyInterface().IsActive(FromId(body));
+	}
+
+	bool PhysicsWorld::SetBodyFriction(PhysicsBodyId body, const float friction)
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
+		const JPH::BodyID id{ FromId(body) };
+		if (!bodies.IsAdded(id))
+		{
+			return false;
+		}
+		bodies.SetFriction(id, friction);
+		// スリープ中だと新しい値で動き出せない(摩擦 0 にした箱が斜面で寝たまま)ので起こす。
+		if (bodies.GetMotionType(id) != JPH::EMotionType::Static)
+		{
+			bodies.ActivateBody(id);
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::SetBodyRestitution(PhysicsBodyId body, const float restitution)
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
+		const JPH::BodyID id{ FromId(body) };
+		if (!bodies.IsAdded(id))
+		{
+			return false;
+		}
+		bodies.SetRestitution(id, restitution);
+		if (bodies.GetMotionType(id) != JPH::EMotionType::Static)
+		{
+			bodies.ActivateBody(id);
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::SetBodyMass(PhysicsBodyId body, const float massKg)
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		JPH::BodyLockWrite lock{ _impl->system.GetBodyLockInterface(), FromId(body) };
+		if (!lock.Succeeded())
+		{
+			return false;
+		}
+		JPH::Body& joltBody{ lock.GetBody() };
+		if (joltBody.GetMotionType() != JPH::EMotionType::Dynamic)
+		{
+			return false; // Static / Kinematic は運動特性を持たない(質量の意味が無い)
+		}
+		JPH::MotionProperties* motion{ joltBody.GetMotionProperties() };
+		// CreateBody と同じ規則: 0 以下は形状の体積 × 既定密度、正なら慣性を同じ比で質量へ合わせる。
+		JPH::MassProperties massProperties{ joltBody.GetShape()->GetMassProperties() };
+		if (massKg > 0.0f)
+		{
+			massProperties.ScaleToMass(massKg);
+		}
+		motion->SetMassProperties(motion->GetAllowedDOFs(), massProperties);
+		lock.ReleaseLock();
+		_impl->system.GetBodyInterface().ActivateBody(FromId(body)); // 質量が変わった = 釣り合いが変わる(寝たままにしない)
+		return true;
+	}
+
+	bool PhysicsWorld::GetBodyVelocity(PhysicsBodyId body, Vector3f& outLinear, Vector3f& outAngular) const
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		const JPH::BodyLockRead lock{ _impl->system.GetBodyLockInterface(), FromId(body) };
+		if (!lock.Succeeded() || lock.GetBody().IsStatic())
+		{
+			return false;
+		}
+		outLinear = FromJph(lock.GetBody().GetLinearVelocity());
+		outAngular = FromJph(lock.GetBody().GetAngularVelocity());
+		return true;
+	}
+
+	bool PhysicsWorld::SetBodyVelocity(PhysicsBodyId body, const Vector3f& linear, const Vector3f& angular)
+	{
+		if (!body.IsValid())
+		{
+			return false;
+		}
+		JPH::BodyInterface& bodies{ _impl->system.GetBodyInterface() };
+		const JPH::BodyID id{ FromId(body) };
+		if (!bodies.IsAdded(id) || bodies.GetMotionType(id) == JPH::EMotionType::Static)
+		{
+			return false;
+		}
+		bodies.SetLinearAndAngularVelocity(id, ToJph(linear), ToJph(angular)); // 速度が非 0 なら起こす(Jolt の規則)
+		return true;
 	}
 
 	void PhysicsWorld::Step(float fixedDeltaSeconds, int collisionSteps)
@@ -675,6 +912,109 @@ namespace zen
 			outHit.normal = FromJph(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPosition));
 			outHit.objectChannel = _impl->profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
 		}
+		return true;
+	}
+
+	namespace
+	{
+		/** チャネルフィルタ + ボディの述語(PhysicsQueryDesc)。述語は広域の候補段階(ShouldCollide)で、チャネルはロック後に見る。 */
+		class QueryBodyFilter final : public JPH::BodyFilter
+		{
+		public:
+			QueryBodyFilter(const physics_impl::CollisionProfileTable& profiles, const PhysicsQueryDesc& query) noexcept
+				: _profiles{ &profiles }, _query{ &query } {}
+			bool ShouldCollide(const JPH::BodyID& id) const override
+			{
+				return _query->bodies == nullptr || _query->bodies->Accept(ToId(id));
+			}
+			bool ShouldCollideLocked(const JPH::Body& body) const override
+			{
+				return PhysicsProfileAcceptsQuery(_profiles->OfLayer(body.GetObjectLayer()), _query->channels);
+			}
+
+		private:
+			const physics_impl::CollisionProfileTable* _profiles;
+			const PhysicsQueryDesc* _query;
+		};
+
+		/** スイープの結果を PhysicsRayHit へ(球 / 箱で共通)。 */
+		void WriteShapeCastHit(const JPH::PhysicsSystem& system, const physics_impl::CollisionProfileTable& profiles,
+			const JPH::ShapeCastResult& hit, PhysicsRayHit& outHit)
+		{
+			outHit.body = ToId(hit.mBodyID2);
+			outHit.fraction = hit.mFraction;
+			outHit.position = FromJph(hit.mContactPointOn2);
+			// mPenetrationAxis = 相手を押し出す向き(自分→相手)。面法線は逆向き。
+			const JPH::Vec3 axis{ hit.mPenetrationAxis };
+			outHit.normal = axis.LengthSq() > 1.0e-12f ? FromJph(-axis.Normalized()) : Vector3f{ 0.0f, 1.0f, 0.0f };
+			const JPH::BodyLockRead lock{ system.GetBodyLockInterface(), hit.mBodyID2 };
+			if (lock.Succeeded())
+			{
+				outHit.objectChannel = profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
+			}
+		}
+	}
+
+	bool PhysicsWorld::CastRay(const Vector3f& origin, const Vector3f& direction, const float maxDistance,
+		const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const
+	{
+		if (maxDistance <= 0.0f)
+		{
+			return false;
+		}
+		const JPH::RRayCast ray{ ToJph(origin), ToJph(direction) * maxDistance };
+		JPH::RayCastSettings settings{};
+		if (query.surfaces)
+		{
+			// 面としてのレイ: 三角形 / 凸とも裏面を無視し、凸を solid として扱わない(開始点が中でも fraction 0 で捕まらない)。
+			settings.SetBackFaceMode(JPH::EBackFaceMode::IgnoreBackFaces);
+			settings.mTreatConvexAsSolid = false;
+		}
+		JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> collector{};
+		const QueryBodyFilter bodyFilter{ _impl->profiles, query };
+		_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, {}, bodyFilter);
+		if (!collector.HadHit())
+		{
+			return false;
+		}
+		const JPH::RayCastResult& hit{ collector.mHit };
+		outHit.body = ToId(hit.mBodyID);
+		outHit.fraction = hit.mFraction;
+		const JPH::RVec3 hitPosition{ ray.GetPointOnRay(hit.mFraction) };
+		outHit.position = FromJph(hitPosition);
+		const JPH::BodyLockRead lock{ _impl->system.GetBodyLockInterface(), hit.mBodyID };
+		if (lock.Succeeded())
+		{
+			outHit.normal = FromJph(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPosition));
+			outHit.objectChannel = _impl->profiles.OfLayer(lock.GetBody().GetObjectLayer()).objectChannel;
+		}
+		return true;
+	}
+
+	bool PhysicsWorld::CastBox(const Vector3f& halfExtents, const Vector3f& position, const Quaternion& rotation,
+		const Vector3f& direction, const float maxDistance, const PhysicsQueryDesc& query, PhysicsRayHit& outHit) const
+	{
+		const float minHalf{ (std::min)({ halfExtents.GetX(), halfExtents.GetY(), halfExtents.GetZ() }) };
+		if (minHalf <= 0.0f || maxDistance <= 0.0f)
+		{
+			return false;
+		}
+		// 凸半径は半辺より小さいこと(BoxShape の前提)。薄い箱でも作れるよう半辺の半分まで。
+		const float convexRadius{ (std::min)(JPH::cDefaultConvexRadius, minHalf * 0.5f) };
+		const JPH::BoxShape box{ ToJph(halfExtents), convexRadius };
+		const JPH::Vec3 jDirection{ ToJph(direction) * maxDistance };
+		const JPH::RShapeCast cast{ JPH::RShapeCast::sFromWorldTransform(
+			&box, JPH::Vec3::sOne(), JPH::RMat44::sRotationTranslation(ToJphQuat(rotation), ToJph(position)), jDirection) };
+		JPH::ShapeCastSettings settings{};
+		settings.mReturnDeepestPoint = false;
+		JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector{};
+		const QueryBodyFilter bodyFilter{ _impl->profiles, query };
+		_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {}, {}, bodyFilter);
+		if (!collector.HadHit())
+		{
+			return false;
+		}
+		WriteShapeCastHit(_impl->system, _impl->profiles, collector.mHit, outHit);
 		return true;
 	}
 

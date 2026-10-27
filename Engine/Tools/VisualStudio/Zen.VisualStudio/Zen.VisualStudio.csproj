@@ -1,0 +1,71 @@
+<Project>
+  <!-- SDK の props / targets を明示して取り込み、VSSDK の targets を SDK の targets の後に置く(TargetName / OutDir が決まった後でないと
+       VSIX の出力名が空になる)。SDK 形式の VSIX プロジェクトの定石。 -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <!--
+    Zen の Visual Studio 拡張(VSIX)。Docs/Design/VisualStudioExtension.md。
+    VS 18(2026)も in-proc 拡張は .NET Framework なので net472。ビルドは MSBuild.exe(VS 同梱)で行う
+    (VSSDK の VSIX 作成タスクは .NET Framework の MSBuild でしか動かない)。Build.ps1 が vswhere で探して呼ぶ。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <RootNamespace>Zen.VisualStudio</RootNamespace>
+    <AssemblyName>Zen.VisualStudio</AssemblyName>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <UseWPF>true</UseWPF>
+    <GeneratePkgDefFile>true</GeneratePkgDefFile>
+    <!-- pkgdef に CodeBase($PackageFolder$\Zen.VisualStudio.dll)を書く(GAC に入れない拡張の標準) -->
+    <RegisterWithCodebase>true</RegisterWithCodebase>
+    <IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+    <IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
+    <IncludeDebugSymbolsInLocalVSIXDeployment>false</IncludeDebugSymbolsInLocalVSIXDeployment>
+    <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+    <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
+    <!-- Build.ps1 -Deploy のときだけ実験インスタンス(/rootsuffix Exp)へ配置する -->
+    <DeployExtension>false</DeployExtension>
+    <StartAction>Program</StartAction>
+    <StartProgram>$(DevEnvDir)devenv.exe</StartProgram>
+    <StartArguments>/rootsuffix Exp</StartArguments>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- プロセスの起動引数(purpose / project オプション)を読むのに使う(Win32_Process) -->
+    <Reference Include="System.Management" />
+    <!-- OleMenuCommandService の基底 MenuCommandService(System.Design) -->
+    <Reference Include="System.Design" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <VSCTCompile Include="ZenCommands.vsct">
+      <ResourceName>Menus.ctmenu</ResourceName>
+      <SubType>Designer</SubType>
+    </VSCTCompile>
+    <!-- VS はパッケージのリソースを "VSPackage" という名前で探す。コマンド表(ctmenu)はここへ併合される。 -->
+    <EmbeddedResource Update="VSPackage.resx">
+      <MergeWithCTO>true</MergeWithCTO>
+      <ManifestResourceName>VSPackage</ManifestResourceName>
+    </EmbeddedResource>
+    <None Include="source.extension.vsixmanifest">
+      <SubType>Designer</SubType>
+    </None>
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- VSIX の作成(VSCTCompile / GeneratePkgDef / CreateVsixContainer)。SDK 形式の csproj では自動で入らないので明示する。
+       VSToolsPath は Microsoft.VSSDK.BuildTools の props が NuGet のパッケージ内 tools を指すよう設定する。 -->
+  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets')" />
+  <Target Name="ZenRequireVsSdkTargets" BeforeTargets="Build" Condition="!Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets')">
+    <Error Text="VSSDK のターゲットが見つかりません(Microsoft.VSSDK.BuildTools の restore が必要です): $(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" />
+  </Target>
+
+</Project>

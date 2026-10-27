@@ -16,7 +16,7 @@
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Foliage/FoliageScatter.h> // TerrainHeightSampler(クエリ層が無いヘッドレス時の AABB 退避用)
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // ボディ無し空間クエリ(床スナップの問い合わせ先)
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h> // 床スナップの問い合わせ先(編集中も立っている静的ボディ。Collision.md §3-8)
 #include <ZnEngine/Debug/ComponentVisualizer.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -234,16 +234,12 @@ namespace zen
 				return false;
 			} };
 
-		// 床の問い合わせ先 = ボディ無しの空間クエリ(WorldQueryAttachment。Collision.md D7 を守ったまま
-		// 地形/メッシュ/プリミティブに三角形精度で当たる)。無い(ヘッドレス)場合は AABB 近似へ退避する。
-		WorldQueryAttachment* query{ _world.Subsystems().Get<WorldQueryAttachment>() };
+		// 床の問い合わせ先 = World の物理(編集中も静的ボディは立っている。Collision.md §3-8。地形/メッシュ/プリミティブに三角形精度で
+		// 当たる)。結線を同期点まで進めてから問い合わせる(編集直後の姿勢を反映)。無い(ヘッドレス)場合は AABB 近似へ退避する。
+		WorldPhysicsAttachment* query{ _world.Subsystems().Get<WorldPhysicsAttachment>() };
 		if (query != nullptr)
 		{
-			query->Refresh();
-			if (query->Scene() == nullptr)
-			{
-				query = nullptr;
-			}
+			query->SyncBindings();
 		}
 
 		// 除外 = 選択とその子孫(一緒に動くので床にならない)。選択 Entity から子孫を再帰列挙する
@@ -332,9 +328,8 @@ namespace zen
 		// 対象の上端より上の面(天井/屋根)は開始点より上なので当たらない=「上端以下の面」の規則と同じ。
 		const auto findFloorByQuery{ [&](const WorldAabb& target, float& outFloorY)
 			{
-				const PhysicsQueryScene& scene{ *query->Scene() };
-				const PhysicsQueryFilter filter{ WorldQueryAttachment::kLayerVisible,
-					Span<const uint64_t>{ excluded.data(), excluded.size() } };
+				const WorldPhysicsAttachment::QueryFilter filter{ .includeVisible = true, .includeHidden = false,
+					.excludeEntities = Span<const uint64_t>{ excluded.data(), excluded.size() }, .surfaces = true };
 				constexpr float kStartLift{ 0.01f };   // 上端ぴったりだと上端に接する面を取りこぼす
 				constexpr float kMaxDrop{ 10000.0f };  // これより下に床が無ければ「床なし」
 				const float startY{ target.mx.GetY() + kStartLift };
@@ -350,8 +345,8 @@ namespace zen
 				bool found{ false };
 				for (const auto& point : points)
 				{
-					PhysicsQueryHit hit{};
-					if (scene.CastRay(Vector3f{ point[0], startY, point[1] }, Vector3f{ 0.0f, -1.0f, 0.0f },
+					WorldPhysicsAttachment::QueryHit hit{};
+					if (query->CastRay(Vector3f{ point[0], startY, point[1] }, Vector3f{ 0.0f, -1.0f, 0.0f },
 						maxDistance, filter, hit))
 					{
 						const float y{ hit.position.GetY() };
@@ -467,6 +462,11 @@ namespace zen
 		return _link == nullptr || !_link->IsConnected() || !_link->ReceivesSceneFromEditor() || _snapshotComplete;
 	}
 
+	bool SceneSyncSubsystem::ReceivesSceneFromEditor() const noexcept
+	{
+		return _link != nullptr && _link->IsConnected() && _link->ReceivesSceneFromEditor();
+	}
+
 	void SceneSyncSubsystem::RegisterMessageHandlers()
 	{
 		// 自分が扱うメッセージ型だけを登録する(中央 switch は無い)。ハンドラは Open 済みの
@@ -512,6 +512,8 @@ namespace zen
 						settings->collisionPresets.push_back(CollisionPresetDefinition{
 							String{ StringView{ name.data(), name.size() } }, preset.objectChannel, preset.responses });
 					}
+					ZEN_LOG(LogSceneSync, Info, u8"[GameSettings] 起動構成を受信: 衝突チャネル {Channels} 件 / プリセット {Presets} 件",
+						settings->collisionChannels.size(), settings->collisionPresets.size());
 				}
 			});
 		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)

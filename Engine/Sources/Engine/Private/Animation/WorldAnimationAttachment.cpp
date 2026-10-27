@@ -71,11 +71,10 @@ namespace zen
 
 	WorldAnimationAttachment::WorldAnimationAttachment(
 		World& world, TickScheduler* tickScheduler, ResourceManager& resources)
-		: WorldSubsystem{ world }
+		: WorldBindingSubsystem{ world } // 観測者と変更の購読は基底(RAII)
 		, _world{ world }
 		, _resources{ resources }
 	{
-		_world.AddObserver(*this);
 		g_liveAttachments.push_back(this);
 		if (tickScheduler != nullptr)
 		{
@@ -95,68 +94,80 @@ namespace zen
 
 	WorldAnimationAttachment::~WorldAnimationAttachment()
 	{
-		_world.RemoveObserver(*this); // tick は TickFunction の RAII が解除する
+		// 観測者と変更の購読は基底の dtor が解除する。tick は TickFunction の RAII が解除する。
 		g_liveAttachments.erase(std::remove(g_liveAttachments.begin(), g_liveAttachments.end(), this), g_liveAttachments.end());
 	}
 
-	void WorldAnimationAttachment::BindEntity(const EntityHandle id, Entity& entity)
+	//--- 結線層の契約(WorldBindingSubsystem。Ready / Added / 変更は同期点 = EvaluatePoses の先頭とコマンドの直前)---
+
+	bool WorldAnimationAttachment::IsRelevant(const EntityComponent& component) const
+	{
+		return Cast<const SkinnedMeshComponent>(&component) != nullptr || Cast<const AnimationComponent>(&component) != nullptr;
+	}
+
+	WorldBindingSubsystem::BindResult WorldAnimationAttachment::Bind(const EntityHandle id, Entity& entity)
 	{
 		if (entity.FindComponentByType<SkinnedMeshComponent>() == nullptr)
 		{
-			return;
+			Unbind(id); // AnimationComponent だけ = 評価の器は要らない
+			return BindResult::NotNeeded;
 		}
-		_states.try_emplace(id.raw); // 冪等(既存はそのまま)
+		// 結線時に写す値は無い(メッシュ・スケルトン・既定クリップは Gather が毎回正本から引く)ので、既にある器は**保つ**
+		// (作り直すと再生中のハンドル・時刻・レイヤー・IK が消える)。
+		_states.try_emplace(id.raw);
+		return BindResult::Bound;
 	}
 
-	void WorldAnimationAttachment::OnEntityReady(const EntityHandle id, Entity& entity)
-	{
-		BindEntity(id, entity);
-	}
-
-	void WorldAnimationAttachment::OnComponentAdded(const EntityHandle id, Entity& entity, EntityComponent& component)
-	{
-		// World::CreateEntity は OnEntityReady を出さないので、後から足したスキンメッシュはここで拾う(スクリプトの AddComponent など)。
-		if (Cast<SkinnedMeshComponent>(&component) != nullptr)
-		{
-			BindEntity(id, entity);
-		}
-	}
-
-	void WorldAnimationAttachment::OnEntityDestroyed(const EntityHandle id, Entity& /*entity*/)
+	void WorldAnimationAttachment::Unbind(const EntityHandle id)
 	{
 		const auto it{ _states.find(id.raw) };
 		if (it != _states.end())
 		{
-			ReleaseAllActions(it->second); // entity 破棄=該当ハンドル無効化(observer 購読の RAII 流儀)
+			ReleaseAllActions(it->second); // ハンドルは stale(entity 破棄・SkinnedMesh の除去)
 			_states.erase(it);
 		}
 	}
 
-	void WorldAnimationAttachment::OnComponentRemoving(const EntityHandle id, Entity& /*entity*/, EntityComponent& component)
+	bool WorldAnimationAttachment::UnbindComponent(const EntityHandle id, Entity& /*entity*/, EntityComponent& component)
 	{
 		if (Cast<SkinnedMeshComponent>(&component) != nullptr)
 		{
-			const auto it{ _states.find(id.raw) };
-			if (it != _states.end())
-			{
-				ReleaseAllActions(it->second);
-				_states.erase(it);
-			}
+			Unbind(id);
+			return true;
 		}
+		return false; // AnimationComponent の除去 = 既定クリップが無くなるだけ(Gather が bind ポーズへ遷移する)。器は保つ
+	}
+
+	WorldBindingSubsystem::ChangeAction WorldAnimationAttachment::OnBoundEntityChanged(EntityHandle /*id*/, Entity& /*entity*/, const EntityChangeRecord& /*change*/)
+	{
+		return ChangeAction::None; // 値は Gather が毎回読む(スケルトンの差し替えも Gather が検出して pathToJoint を作り直す)
+	}
+
+	WorldAnimationAttachment::PoseState* WorldAnimationAttachment::FindStateForCommand(const EntityHandle id)
+	{
+		auto it{ _states.find(id.raw) };
+		if (it == _states.end())
+		{
+			// 同じフレームの spawn → Play: Ready の結線要求はまだ同期点を通っていない。ここで通す(Bind は器を置くだけで安い。
+			// Ready 前・SkinnedMesh 無し・結線を取り逃した Entity はそのまま無い)。
+			ProcessBindRequests();
+			it = _states.find(id.raw);
+		}
+		return it != _states.end() ? &it->second : nullptr;
 	}
 
 	//--- AnimationController(コマンドはハンドル即返し・適用は Gather)---
 
 	AnimPlaybackHandle WorldAnimationAttachment::Play(const EntityHandle id, const AnimPlayRequest& request)
 	{
-		const auto it{ _states.find(id.raw) };
+		PoseState* const found{ FindStateForCommand(id) };
 		const bool hasClip{ request.clip.GetResourceId().IsValid() };
 		const bool hasBlendSpace{ request.blendSpace.GetResourceId().IsValid() };
-		if (it == _states.end() || hasClip == hasBlendSpace) // 再生源はどちらか一方
+		if (found == nullptr || hasClip == hasBlendSpace) // 再生源はどちらか一方
 		{
 			return AnimPlaybackHandle{};
 		}
-		PoseState& state{ it->second };
+		PoseState& state{ *found };
 		const bool hasAction{ !(state.action.key == AnimPlaybackKey::invalid()) };
 		if (hasAction && request.priority < state.action.priority)
 		{
@@ -476,15 +487,15 @@ namespace zen
 
 	AnimPlaybackHandle WorldAnimationAttachment::PlayLayer(const EntityHandle id, const AnimLayerRequest& request)
 	{
-		const auto it{ _states.find(id.raw) };
+		PoseState* const found{ FindStateForCommand(id) };
 		const bool hasClip{ request.play.clip.GetResourceId().IsValid() };
 		const bool hasBlendSpace{ request.play.blendSpace.GetResourceId().IsValid() };
-		if (it == _states.end() || request.layer < 1 || request.layer > kMaxAnimLayers || hasClip == hasBlendSpace
+		if (found == nullptr || request.layer < 1 || request.layer > kMaxAnimLayers || hasClip == hasBlendSpace
 			|| (request.mode == AnimLayerMode::Additive && hasBlendSpace)) // Additive の参照はクリップのフレーム 0
 		{
 			return AnimPlaybackHandle{};
 		}
-		LayerSlot& layer{ it->second.layers[request.layer - 1] };
+		LayerSlot& layer{ found->layers[request.layer - 1] };
 		const bool hasAction{ !(layer.action.key == AnimPlaybackKey::invalid()) };
 		if (hasAction && request.play.priority < layer.action.priority)
 		{
@@ -563,12 +574,12 @@ namespace zen
 
 	void WorldAnimationAttachment::SetTwoBoneIk(const EntityHandle id, const AnimTwoBoneIkRequest& request)
 	{
-		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || request.slot >= kMaxAnimTwoBoneIks || request.endJoint == 0)
+		PoseState* const found{ FindStateForCommand(id) };
+		if (found == nullptr || request.slot >= kMaxAnimTwoBoneIks || request.endJoint == 0)
 		{
 			return;
 		}
-		TwoBoneIkState& ik{ it->second.twoBoneIk[request.slot] };
+		TwoBoneIkState& ik{ found->twoBoneIk[request.slot] };
 		const bool sameChain{ ik.weight.active && ik.request.endJoint == request.endJoint
 			&& ik.request.midJoint == request.midJoint && ik.request.rootJoint == request.rootJoint };
 		ik.request = request;
@@ -587,12 +598,12 @@ namespace zen
 
 	void WorldAnimationAttachment::SetLookAt(const EntityHandle id, const AnimLookAtRequest& request)
 	{
-		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || request.jointCount == 0)
+		PoseState* const found{ FindStateForCommand(id) };
+		if (found == nullptr || request.jointCount == 0)
 		{
 			return;
 		}
-		LookAtState& lookAt{ it->second.lookAt };
+		LookAtState& lookAt{ found->lookAt };
 		const bool sameChain{ lookAt.weight.active && lookAt.request.jointCount == request.jointCount
 			&& lookAt.request.joints == request.joints };
 		lookAt.request = request;
@@ -611,12 +622,12 @@ namespace zen
 
 	void WorldAnimationAttachment::SetFootIk(const EntityHandle id, const AnimFootIkSettings& settings)
 	{
-		const auto it{ _states.find(id.raw) };
-		if (it == _states.end() || settings.legCount == 0 || settings.pelvisJoint == 0)
+		PoseState* const found{ FindStateForCommand(id) };
+		if (found == nullptr || settings.legCount == 0 || settings.pelvisJoint == 0)
 		{
 			return;
 		}
-		FootIkState& foot{ it->second.footIk };
+		FootIkState& foot{ found->footIk };
 		if (!foot.weight.active)
 		{
 			foot.smoothing = AnimFootIkState{}; // 有効になり直したら平滑化は目標値から
@@ -651,6 +662,10 @@ namespace zen
 
 	void WorldAnimationAttachment::EvaluatePoses(const float deltaSeconds)
 	{
+		// 結線の同期点(ComponentBinding.md D4): Ready / Ready 後の Added / 変更を引き取り、積まれた順に Bind する。
+		// Gather より前 = 今フレームに完成した Entity はこの評価から対象になる。
+		ProcessBindRequests();
+
 		// §2-4 の 4 段のうち後 3 段(コマンド適用は Play/Stop/SetRate 呼び出し=Update 位相)。
 		// EvaluateAnimation は EvalInput 駆動の純関数なので、Worker 化(計測後=§3-7)は
 		// Gather 出力を配列に貯めて fan-out するだけでよい(境界は既に切れている)。

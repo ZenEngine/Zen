@@ -49,7 +49,7 @@ namespace zen
 				return SkinnedMeshComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				SkinnedMeshComponent& component{ *Cast<SkinnedMeshComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

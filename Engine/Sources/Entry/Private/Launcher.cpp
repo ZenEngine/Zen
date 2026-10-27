@@ -145,6 +145,8 @@ namespace zen
 			play->SetPlayHandlers(
 				[&engineLoop] { engineLoop.EnterPlay(); },
 				[&engineLoop] { engineLoop.ExitPlay(); });
+			// Play 前に揃える物(編集中の World の資産閉包 + 物理の結線。PlayPathUnificationPlan.md D2)。
+			play->SetReadinessSources([&engineLoop]() -> World* { return &engineLoop.GetEditorWorld(); }, &engineLoop.GetResourceManager());
 			// 実行側 client(GameViewportClient)の Stop 要求(Escape)は policy(ここ)の pending 経路へ戻す
 			// (EngineLoop::ExitPlay を直接叩くと PlaySession の状態と食い違う)。
 			engineLoop.SetStopRequestHandler([play] { play->RequestStop(); });

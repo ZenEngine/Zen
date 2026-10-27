@@ -117,6 +117,7 @@ namespace zen
 				entity->AddComponent(rigidBody);
 			}
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -134,6 +135,7 @@ namespace zen
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -335,12 +337,12 @@ namespace zen
 			EXPECT_EQ(attached.physics->ShapeCache().EntryCount(), 1u);
 			// a を新世代へ差し替えて再結線 → 新エントリ。旧エントリは b が参照中なので残る。
 			attached.world.GetEntity(a)->FindComponentByType<StaticMeshComponent>()->SetMesh(TResourcePtr<ResStaticMesh>{ v2 });
-			attached.physics->BindEntity(*attached.world.GetEntity(a), a);
+			attached.physics->SyncBindings(); // メッシュ源の変更 = 同期点で Rebind
 			EXPECT_EQ(attached.physics->ShapeCache().EntryCount(), 2u);
 			EXPECT_EQ(attached.physics->ShapeCache().BuildCount(), 2u);
 			// b も新世代へ → 旧エントリの参照 0 → 破棄され 1 個に戻る。
 			attached.world.GetEntity(b)->FindComponentByType<StaticMeshComponent>()->SetMesh(TResourcePtr<ResStaticMesh>{ v2 });
-			attached.physics->BindEntity(*attached.world.GetEntity(b), b);
+			attached.physics->SyncBindings();
 			EXPECT_EQ(attached.physics->ShapeCache().EntryCount(), 1u);
 			EXPECT_EQ(attached.physics->Physics().ShapeCount(), 1u);
 			EXPECT_EQ(attached.physics->BindingCount(), 2u);

@@ -11,8 +11,7 @@
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Entity/EntityHandle.h>
-#include <ZnEngine/Entity/WorldObserver.h>
-#include <ZnEngine/Entity/WorldSubsystem.h> // 基底(per-world サブシステム)
+#include <ZnEngine/Entity/WorldBindingSubsystem.h> // 基底(結線層の共通契約。ComponentBinding.md §4)
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -42,21 +41,23 @@ namespace zen
 	* ソケット読みは PreRender 評価後の値=Update 位相から読むと前フレーム値。
 	*/
 	class ZNENGINE_API WorldAnimationAttachment final
-		: public WorldSubsystem, public WorldObserver, public ISkinnedPoseSource
+		: public WorldBindingSubsystem, public ISkinnedPoseSource
 	{
 		ZEN_REFLECT_BODY() // WorldSubsystem の型キー
 
 	public:
 		WorldAnimationAttachment(World& world, TickScheduler* tickScheduler, ResourceManager& resources);
-		~WorldAnimationAttachment();
+		~WorldAnimationAttachment() override;
 
 		WorldAnimationAttachment(const WorldAnimationAttachment&) = delete;
 		WorldAnimationAttachment& operator=(const WorldAnimationAttachment&) = delete;
 
-		/** SkinnedMeshComponent を持つ entity を評価対象にする(冪等)。OnEntityReady と OnComponentAdded からも呼ばれる。 */
-		void BindEntity(EntityHandle id, Entity& entity);
-
-		/** 全対象を Gather→Evaluate→Commit する(PreRender tick 本体。テストは直接呼べる)。 */
+		/**
+		* 全対象を Gather→Evaluate→Commit する(PreRender tick 本体。テストは直接呼べる)。
+		* 先頭が結線の同期点(<see cref="WorldBindingSubsystem::ProcessBindRequests"/>): Ready / Ready 後の Added で積まれた
+		* SkinnedMeshComponent の Entity をここで評価対象にする。コマンド(Play / PlayLayer / IK の Set)は対象が未結線なら
+		* その場で同期点を通す(同じフレームの spawn → Play を通す。Bind は状態の器を置くだけで安い)。
+		*/
 		void EvaluatePoses(float deltaSeconds);
 
 		//--- AnimationController(gameplay 面。§2-3 契約。コマンドは Update 位相で発行・Gather で適用)---
@@ -148,11 +149,18 @@ namespace zen
 		[[nodiscard]] bool TryGetSocketTransform(EntityHandle id, uint64_t jointPathHash, AnimTransform& outModel) const;
 		[[nodiscard]] int32_t FindJointIndex(EntityHandle id, uint64_t jointPathHash) const;
 
-		//--- WorldObserver ---
-		void OnEntityReady(EntityHandle id, Entity& entity) override;
-		void OnComponentAdded(EntityHandle id, Entity& entity, EntityComponent& component) override;
-		void OnEntityDestroyed(EntityHandle id, Entity& entity) override;
-		void OnComponentRemoving(EntityHandle id, Entity& entity, EntityComponent& component) override;
+	protected:
+		//--- 結線層の契約(WorldBindingSubsystem。ComponentBinding.md §4.5)---
+		/** SkinnedMeshComponent(評価の器の条件)と AnimationComponent(既定クリップ)。 */
+		[[nodiscard]] bool IsRelevant(const EntityComponent& component) const override;
+		/** SkinnedMeshComponent があれば PoseState を置く(既にあれば**保つ** = 再生中のハンドル・時刻・レイヤー・IK は失わない)。無ければ NotNeeded。 */
+		[[nodiscard]] BindResult Bind(EntityHandle id, Entity& entity) override;
+		/** PoseState を捨てる(ハンドルは stale)。 */
+		void Unbind(EntityHandle id) override;
+		/** SkinnedMeshComponent が外れたら全部(true)。AnimationComponent は Gather が毎回読むので器は保つ(false)。 */
+		bool UnbindComponent(EntityHandle id, Entity& entity, EntityComponent& component) override;
+		/** 結線時に写す値が無い(メッシュ・スケルトン・既定クリップは Gather が毎回正本から引く)= None。 */
+		[[nodiscard]] ChangeAction OnBoundEntityChanged(EntityHandle id, Entity& entity, const EntityChangeRecord& change) override;
 
 	private:
 		/** Play コマンド(適用待ち/適用済み)。key が invalid = アクション無し。 */
@@ -325,6 +333,11 @@ namespace zen
 			std::vector<TResourcePtr<ResAnimClip>>& boundBlendClips);
 
 		[[nodiscard]] const PoseState* FindState(uint64_t entityRaw) const;
+		/**
+		* コマンド(Play / PlayLayer / IK の Set)の対象の状態。未結線なら同期点をその場で通してから引き直す
+		* (同じフレームの spawn → Play を通す。Ready 前・SkinnedMesh 無しなら null)。
+		*/
+		[[nodiscard]] PoseState* FindStateForCommand(EntityHandle id);
 
 		World& _world;
 		ResourceManager& _resources;

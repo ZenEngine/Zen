@@ -4,6 +4,7 @@
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/AssertionMacros.h>       // move 構築 / 代入の所属検査(ZEN_CHECK。WorldTypeIndex.md D10)
 #include <ZnCore/Containers/InplaceVector.h>
+#include <ZnEngine/Entity/ComponentClass.h> // 部品の型(C++ / スクリプト)= CreateComponent の引数
 #include <ZnCore/Reflection/Cast.h>       // FindComponentByType<T>(多相 Cast 検索)用
 #include <ZnCore/Reflection/SubclassOf.h> // FindComponentByType(TSubclassOf) 用
 #include <cstdint>
@@ -106,6 +107,8 @@ namespace zen
 		[[nodiscard]] bool IsVisible() const noexcept { return (_flags & kFlagVisible) != 0; }
 		[[nodiscard]] bool IsEditorHidden() const noexcept { return (_flags & kFlagEditorHidden) != 0; }
 		[[nodiscard]] bool IsVisibleInHierarchy() const noexcept { return (_flags & kFlagVisibleInHierarchy) != 0; }
+		/** 完成通知(World::NotifyEntityReady)を受けたか。結線層は Ready 前の追加・変更を無視し、Ready で丸ごと結線する(ComponentBinding.md D5)。 */
+		[[nodiscard]] bool IsReady() const noexcept { return (_flags & kFlagReady) != 0; }
 
 		// ----- エンティティ階層(transform 親子)。張り替えは World::SetParent / Reparent -----
 		[[nodiscard]] EntityHandle GetParent() const noexcept { return _parent; }
@@ -113,11 +116,14 @@ namespace zen
 
 		// ----- コンポーネント(フラット)-----
 		/**
-		* 型からコンポーネントを生成して追加する(フラット)。
-		* `componentType` は EntityComponent 派生かつ reflection 登録(ZEN_REFLECT)済みでデフォルト構築可能なこと。
-		* 生成したコンポーネントを返す(呼び出し側がフィールドを書ける。所有は本エンティティ)。失敗で nullptr。
+		* 部品を作って追加する(**作る入口はこれ 1 つ**。Docs/Design/EntityCreationAndValues.md)。値は作った後で
+		* ReadComponentValues(ZnEngine/Entity/ComponentValues.h)。名前しか無ければ先に FindComponentClass で型を引く。
+		*  - C++ の型: EntityComponent 派生かつ reflection 登録済みでデフォルト構築可能なこと。ZNCLASS(DisallowMultiple) の型が
+		*    既に付いていれば作らない(同じ実型ならその個体を返し、違えば nullptr。どちらも Warning)。
+		*  - スクリプト型: アンカー(ScriptComponent)を足す(managed のインスタンスは World の通知を受けた購読者が作る)。
+		* 生成した(または DisallowMultiple でまとめた先の)部品を返す。所有は本エンティティ。失敗で nullptr。
 		*/
-		EntityComponent* CreateComponent(const TypeInfo* componentType);
+		EntityComponent* CreateComponent(const ComponentClass& componentClass);
 
 		/**
 		* T(またはその派生)の最初のコンポーネントを reflection Cast で多相検索する(RTTI 非依存・無ければ nullptr)。
@@ -195,6 +201,7 @@ namespace zen
 		static constexpr uint8_t kFlagVisible{ 1u << 0 };
 		static constexpr uint8_t kFlagEditorHidden{ 1u << 1 };
 		static constexpr uint8_t kFlagVisibleInHierarchy{ 1u << 2 };
+		static constexpr uint8_t kFlagReady{ 1u << 3 }; // NotifyEntityReady 済み(World が立てる。複製・保存の対象外)
 
 		std::string _name;
 		uint8_t _flags{ kFlagVisible | kFlagVisibleInHierarchy }; // 可視性(World が更新)。既定 = 表示

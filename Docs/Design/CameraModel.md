@@ -548,9 +548,10 @@ CameraFrame は `pose + lens + camera-effect expression/snapshot + continuity + 
 
 ### 9-1. 評価依存関係
 
-現状 `GameViewportClient::LateUpdate` は `EngineLoop` の PreRender より前。
-Sequence Commit と Animation Evaluate は PreRender に置く設計なので、現位置のまま resolver を拡張すると
-同フレームのシーケンス／ソケット変化を取り込めない。要求 API だけ追加して完了としない。
+2026-10-25 から `GameViewportClient::LateUpdate` は `EngineLoop` の **PreRender tick の後**(`FlushPendingDestroys` の前)。
+C# の PreRender 位相(カメラ追従)が書いたカメラ Entity の transform を同じフレームで写す(以前は Update 直後で 1 フレーム遅れていた。
+PhysicsDisplayInterpolation.md D6)。Sequence Commit と Animation Evaluate も PreRender なので、同フレームのシーケンス／ソケット変化を
+取り込める位置になった。
 
 提案する依存関係は次。
 
@@ -722,7 +723,7 @@ Cut 番号・曲線・ViewportContext の一回消費・GameViewportClient 経�
 | GameViewportClient / IViewportClient::Camera() | **済（§12-0）**: GameViewportClient は Director の Frame を読むだけ。IViewportClient::Camera() の mutable 参照は編集側 client（自由カメラ）のために残る |
 | WorldSubsystem | **済（§12-0）**: WorldCameraAttachment が View ごとの CameraDirector を所有（CameraRuntime 相当の残り=Session/Rig はパッケージ側） |
 | gameplay camera API | View / Session / Director / RigRole と型付き parameters を分離。低水準権限管理は合成ルートへ |
-| EngineLoop の LateUpdate | **一部済**: LateUpdate（Update 位相後）で Advance、直後に不連続を各 viewport が消費。Sequence/Animation（PreRender）より前なのは旧来どおり=Sequence 実装時に位相を見直す |
+| EngineLoop の LateUpdate | **済（2026-10-25）**: PreRender tick の後で Advance、直後に不連続を各 viewport が消費。C# PreRender のカメラ追従・Sequence/Animation（PreRender）を同フレームで写す（PhysicsDisplayInterpolation.md D6） |
 | CutsceneModel §2-6/7/8 | CameraChannel に View を含め、対象指定・一要求 adapter・transport 契約を追加 |
 | SequenceProduct | 既存 Cut の意味を保持。authored blend は版付きの別表現 |
 | CameraState::sourceEntityRaw | PP の単独選択から provenance/効果合成へ分離。pose/lens は純データのまま |
@@ -734,6 +735,9 @@ Sequence Seek、PP 遷移、history reset を一つの実機サンプルで通�
 C1 profile や高度な rig editor は独立に追加できるが、未対応機能を公開済みと扱わない。
 
 ### 12-1. エンジン機能としての配置
+
+> 2026-10-26: 最初の住人だった SpringArm は C# の同梱スクリプト(`ZenManaged.SpringArm`。SpringArm.md)へ移し、`Engine/Sources/Camera`
+> モジュールは削除した。本節の `ZnCamera` の配置案は、評価器(Rig / Session / Director の拡張)を native で持つことになったときのもの。
 
 **`ZnCamera` を独立した native runtime module として設ける。** Engine の一機能として標準提供し、
 ゲーム固有の判断と authoring UI は上位に置く。「エンジンに入れる」を既存 `ZnEngine` 一 DLL へ
@@ -805,15 +809,14 @@ Gather → Evaluate → Publish → effect 解決・view-dependent LOD → Captu
 表示姿勢を使う source に対して solver 時刻の衝突形状を使う場合も、暗黙のずれにせず明示する。
 
 Camera 側には ray/sweep、filter、hit、availability 等の狭い query 契約を置く。
-PhysicsIntegration の具象 WorldQueryAttachment を Camera/Engine から直接 include しない。
+PhysicsIntegration の具象 WorldPhysicsAttachment を Camera/Engine から直接 include しない。
 provider は評価 epoch に対して read lease を提供し、評価中の scene 変更を止めるか、本当に不変な
 snapshot を供給する。NoHit / Unavailable / Unsupported を区別し、衝突回避必須の Rig へ
 provider 不在を「壁がない」と報告しない。
 
-現 WorldQueryAttachment はクエリ直前の World 全走査、PhysicsQueryScene は単一 thread を前提とする。
-既に並列評価用 snapshot があるとは扱わない。Gather で一度同期し、Evaluate 中は writer を止める
-単一 thread の実装から成立させられる。高頻度利用には差分同期と空間索引の評価が必要で、
-既存の編集用 CastRay/CastBox を node ごとに呼んで全走査を繰り返さない。
+現 WorldPhysicsAttachment の CastRay/CastBox(Collision.md §3-8)は結線の同期点(SyncBindings)の後に
+game thread から呼ぶ前提で、並列評価用 snapshot があるとは扱わない。Gather で一度同期し、Evaluate 中は writer を止める
+単一 thread の実装から成立させられる。
 将来の worker 評価は provider の並列 read 能力を確認した場合に限る。
 
 ## 13. 参考資料と本案の位置づけ

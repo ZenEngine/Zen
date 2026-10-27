@@ -4,8 +4,10 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
-#include <ZnInput/PlayerInputRegistry.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Reflection/Cast.h>
+
+#include <utility>
 
 namespace zen
 {
@@ -17,97 +19,113 @@ namespace zen
 	ZEN_BEGIN_REFLECT_CLASS(WorldInputAttachment)
 	ZEN_END_REFLECT(WorldInputAttachment)
 
-	WorldInputAttachment::WorldInputAttachment(World& world, input::PlayerInputRegistry* registry, ResourceManager* resources)
-		: WorldSubsystem{ world }
-		, _registry{ registry }
+	WorldInputAttachment::WorldInputAttachment(World& world, input::InputArbiter* arbiter, ResourceManager* resources)
+		: WorldBindingSubsystem{ world } // 観測者と変更の購読は基底(RAII)
+		, _arbiter{ arbiter }
 		, _resources{ resources }
 	{
+		if (_arbiter != nullptr)
+		{
+			_source = _arbiter->AddSource();
+		}
 	}
 
 	WorldInputAttachment::~WorldInputAttachment()
 	{
-		EndPlay(); // 冪等(積んだものが残っていれば降ろす)
+		if (_arbiter != nullptr)
+		{
+			_arbiter->RemoveSource(_source); // 要求は全部降りて消える
+		}
 	}
 
 	void WorldInputAttachment::BeginPlay()
 	{
-		if (_registry == nullptr)
+		if (_arbiter == nullptr)
 		{
 			return;
 		}
-		// 型索引で PlayerInputComponent を持つ Entity を全部結線する(Entity 数に依存しない。Docs/Design/WorldTypeIndex.md §6)。
-		// 同じ Entity に 2 個あっても、BindEntity の冪等チェック(同じ Entity・同じプレイヤーなら何もしない)で 1 件に畳まれる。
-		// BindEntity は World の構造(AddComponent / Destroy*)を変えないので走査中に呼んでよい。
-		for (const PlayerInputComponent* component : GetWorld().ComponentsOf<PlayerInputComponent>())
-		{
-			(void)BindEntity(component->GetOwner());
-		}
-		ZEN_LOG(LogWorldInput, Info, u8"[input] play 開始: {Count} コンテキストを積みました", _activated.size());
+		ProcessBindRequests(); // 既に Ready な Entity の要求を揃えてから活性にする(同じフレームの Ready → Play)
+		_arbiter->SetSourceActive(_source, true);
+		ZEN_LOG(LogWorldInput, Info, u8"[input] play 開始: 要求 {Claims} 件 / 積んだ文脈 {Count} 件",
+			_arbiter->ClaimCount(_source), _arbiter->ActivatedCount());
 	}
 
 	void WorldInputAttachment::EndPlay()
 	{
-		if (_registry != nullptr)
+		if (_arbiter != nullptr)
 		{
-			for (const Binding& binding : _bindings)
-			{
-				Release(binding);
-			}
+			_arbiter->SetSourceActive(_source, false); // 全部降ろし、割り当て(Possess)も捨てる
 		}
-		_bindings.clear();
-		_activated.clear();
 	}
 
-	InputBindResult WorldInputAttachment::BindEntity(const EntityHandle entityId, const int32_t playerIndex)
+	InputBindResult WorldInputAttachment::AssignPlayer(const EntityHandle entity, const int32_t playerIndex)
 	{
-		if (_registry == nullptr)
+		if (_arbiter == nullptr || GetWorld().GetEntity(entity) == nullptr)
 		{
 			return InputBindResult::Failed;
 		}
-		Entity* const entity{ GetWorld().GetEntity(entityId) };
-		if (entity == nullptr)
+		ProcessBindRequests(); // 同じフレームの spawn → Possess: Ready の結線要求はまだ同期点を通っていない
+		switch (_arbiter->AssignPlayer(_source, static_cast<uint64_t>(entity), playerIndex))
 		{
-			return InputBindResult::Failed;
+		case input::InputArbiter::AssignResult::Assigned:
+			ZEN_LOG(LogWorldInput, Info, u8"[input] Entity {Entity} の入力をプレイヤー {Index} へ(積んだ文脈 {Count} 件{Note})",
+				static_cast<uint64_t>(entity), playerIndex, _arbiter->ActivatedCount(),
+				_arbiter->IsSourceActive(_source) ? u8"" : u8"。Play 前なので BeginPlay で積む");
+			return InputBindResult::Bound;
+		case input::InputArbiter::AssignResult::NoSuchClaim: return InputBindResult::NoInputComponent;
+		case input::InputArbiter::AssignResult::NoSuchPlayer: break;
 		}
-		const PlayerInputComponent* const component{ entity->FindComponentByType<PlayerInputComponent>() };
+		return InputBindResult::Failed;
+	}
+
+	bool WorldInputAttachment::ReleasePlayer(const EntityHandle entity)
+	{
+		return _arbiter != nullptr && _arbiter->ReleasePlayer(_source, static_cast<uint64_t>(entity));
+	}
+
+	bool WorldInputAttachment::IsActive(const EntityHandle entity) const noexcept
+	{
+		return _arbiter != nullptr
+			&& _arbiter->EffectivePlayer(_source, static_cast<uint64_t>(entity)) != input::InputArbiter::kNoPlayer;
+	}
+
+	size_t WorldInputAttachment::ActivatedCount() const noexcept
+	{
+		return _arbiter != nullptr ? _arbiter->ActivatedCount() : 0u;
+	}
+
+	//--- 結線層の契約 ---
+
+	bool WorldInputAttachment::IsRelevant(const EntityComponent& component) const
+	{
+		return Cast<const PlayerInputComponent>(&component) != nullptr;
+	}
+
+	WorldBindingSubsystem::BindResult WorldInputAttachment::Bind(const EntityHandle id, Entity& entity)
+	{
+		if (_arbiter == nullptr)
+		{
+			return BindResult::NotNeeded;
+		}
+		const PlayerInputComponent* const component{ entity.FindComponentByType<PlayerInputComponent>() };
 		if (component == nullptr)
 		{
-			return InputBindResult::NoInputComponent;
+			Unbind(id); // 最後の PlayerInputComponent が外れた後の結線し直し = 要求は消す
+			return BindResult::NotNeeded;
 		}
-		const int32_t index{ playerIndex >= 0 ? playerIndex : component->GetPlayerIndex() };
-		input::PlayerInput* const player{ _registry->Get(index) };
-		if (player == nullptr)
-		{
-			ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: プレイヤー {Index} は存在しません(登録数 {Count})",
-				index, _registry->Count());
-			return InputBindResult::Failed;
-		}
-		// 結線済み: 同じプレイヤーなら何もしない(冪等)。別のプレイヤーなら付け替える。
-		for (const Binding& existing : _bindings)
-		{
-			if (existing.entity == entityId)
-			{
-				if (existing.playerIndex == index)
-				{
-					return InputBindResult::Bound;
-				}
-				(void)UnbindEntity(entityId);
-				break;
-			}
-		}
-
-		Binding binding{ .entity = entityId, .playerIndex = index, .contexts = {} };
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		Pinned pinned{};
+		std::vector<input::InputArbiter::ContextProvision> provisions{};
 		for (const TResourcePtr<ResInputMappingContext>& ref : component->Contexts())
 		{
 			// 参照は解決済みポインタ優先。未解決(id のみ)は ResourceManager を観測する(ロードは起こさない=
 			// レベル閉包 / Prefab 閉包の Hard ロードで届いている前提。届いていなければ警告して飛ばす)。
-			const ResInputMappingContext* context{ ref.Get() };
-			TResourcePtr<ResInputMappingContext> pinned{};
-			if (context == nullptr && _resources != nullptr && ref.GetResourceId().IsValid())
+			TResourcePtr<ResInputMappingContext> pin{ ref };
+			if (pin.Get() == nullptr && _resources != nullptr && ref.GetResourceId().IsValid())
 			{
-				pinned = _resources->TryGet<ResInputMappingContext>(ResourceId{ ref.GetResourceId() });
-				context = pinned.Get();
+				pin = _resources->TryGet<ResInputMappingContext>(ResourceId{ ref.GetResourceId() });
 			}
+			const ResInputMappingContext* const context{ pin.Get() };
 			if (context == nullptr)
 			{
 				ZEN_LOG(LogWorldInput, Warning, u8"PlayerInputComponent: InputMappingContext {High}-{Low} が未ロードのため積めません",
@@ -115,82 +133,35 @@ namespace zen
 				continue;
 			}
 			// id はアセット Guid(Res の SourceGuid)。手組み(SetSettings)でも同じ規約で通す。
-			input::InputContextDesc desc{ context->Context() };
-			desc.id = context->SourceGuid().IsValid() ? context->SourceGuid() : ref.GetResourceId();
-			binding.contexts.push_back(desc.id);
-
-			Activated* found{ nullptr };
-			for (Activated& activated : _activated)
-			{
-				if (activated.playerIndex == index && activated.contextId == desc.id)
-				{
-					found = &activated;
-					break;
-				}
-			}
-			if (found != nullptr)
-			{
-				++found->references; // 他のエンティティが既に積んでいる(差し替えない=相手の分を壊さない)
-				continue;
-			}
-			player->Mappings().AddContext(desc, Span<const input::InputActionDesc>{
-				context->Settings().actions.data(), context->Settings().actions.size() }, /*activeByDefault*/ true);
-			(void)player->Mappings().SetContextActive(desc.id, true);
-			_activated.push_back(Activated{ .playerIndex = index, .contextId = desc.id, .references = 1 });
+			const Guid contextId{ context->SourceGuid().IsValid() ? context->SourceGuid() : ref.GetResourceId() };
+			provisions.push_back(input::InputArbiter::ContextProvision{
+				.id = contextId,
+				.context = &context->Context(),
+				.actions = Span<const input::InputActionDesc>{ context->Settings().actions.data(), context->Settings().actions.size() },
+			});
+			pinned.resources.push_back(std::move(pin));
 		}
-		_bindings.push_back(std::move(binding));
-		return InputBindResult::Bound;
+		// 新しいピンを先に置いてから要求を差し替える(調停者が新しい定義を読んだ後で古いピンを捨てる)。
+		Pinned previous{ std::move(_pins[raw]) };
+		_pins[raw] = std::move(pinned);
+		_arbiter->SetClaim(_source, raw, Span<const input::InputArbiter::ContextProvision>{ provisions.data(), provisions.size() });
+		return BindResult::Bound;
 	}
 
-	bool WorldInputAttachment::UnbindEntity(const EntityHandle entityId)
+	void WorldInputAttachment::Unbind(const EntityHandle id)
 	{
-		for (size_t i = 0; i < _bindings.size(); ++i)
+		const uint64_t raw{ static_cast<uint64_t>(id) };
+		if (_arbiter != nullptr)
 		{
-			if (_bindings[i].entity == entityId)
-			{
-				const Binding binding{ std::move(_bindings[i]) };
-				_bindings.erase(_bindings.begin() + static_cast<std::ptrdiff_t>(i));
-				Release(binding);
-				return true;
-			}
+			(void)_arbiter->RemoveClaim(_source, raw);
 		}
-		return false;
+		_pins.erase(raw);
 	}
 
-	bool WorldInputAttachment::IsBound(const EntityHandle entityId) const noexcept
+	WorldBindingSubsystem::ChangeAction WorldInputAttachment::OnBoundEntityChanged(const EntityHandle /*id*/, Entity& entity,
+		const EntityChangeRecord& change)
 	{
-		for (const Binding& binding : _bindings)
-		{
-			if (binding.entity == entityId)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	void WorldInputAttachment::Release(const Binding& binding)
-	{
-		input::PlayerInput* const player{ _registry != nullptr ? _registry->Get(binding.playerIndex) : nullptr };
-		for (const Guid& contextId : binding.contexts)
-		{
-			for (size_t i = 0; i < _activated.size(); ++i)
-			{
-				Activated& activated{ _activated[i] };
-				if (activated.playerIndex != binding.playerIndex || activated.contextId != contextId)
-				{
-					continue;
-				}
-				if (--activated.references == 0)
-				{
-					if (player != nullptr)
-					{
-						(void)player->Mappings().RemoveContext(contextId);
-					}
-					_activated.erase(_activated.begin() + static_cast<std::ptrdiff_t>(i));
-				}
-				break;
-			}
-		}
+		// 文脈の一覧が変わったら要求を作り直す(割り当ては調停者が保つ)。姿勢だけなら何もしない。
+		return AnyRelevantChanged(entity, change) ? ChangeAction::Rebind : ChangeAction::None;
 	}
 }

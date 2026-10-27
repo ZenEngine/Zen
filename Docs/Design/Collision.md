@@ -30,7 +30,7 @@ AAA 規模(10 万配置・専用サーバ・ストリーミング・ロック式
 | D4 | **衝突は明示 `ColliderComponent` 派生があるときだけ存在する**。メッシュ由来の形状は `MeshColliderComponent` が担い、`mode=AssetDefault` でアセットの既定方針に追従する。`StaticMeshComponent` だけのエンティティは当たらない。**暗黙経路と優先規則を持たない** | 「StaticMesh があれば暗黙に当たり、MeshCollider で上書き」(第 1 稿。後退規則が結線層に残り bool 時代と同構造) |
 | D5 | `MeshColliderComponent` は**別メッシュの形状を指せる**(既定 = 同エンティティの描画メッシュ) | 描画メッシュ固定 |
 | D6 | Jolt 形状は **`PhysicsShapeCache`**(形状ソース Guid × 衝突データ ContentHash × mode)で**スケール適用前**を共有。スケールはボディ側 `ScaledShape`。Static/Kinematic/Dynamic すべて共有 | エンティティごとの再構築(現行)/ scale をキーに含める |
-| D7 | エディタ編集中は**ボディを作らない**(Simulate/PIE 開始で結線)。Simulate の開始は「必要な衝突が準備できた」ことを条件にする | 現行(配置するそばから Jolt ボディ)/ pending 数の表示だけ |
+| D7 | **編集中も静的ボディは立っている**(UE / Unity と同じ)。結線は常に、固定ステップ(Step)は Play 中だけ。編集中の床スナップ・配置・川の障害物・C# の `QueryCast*` は同じボディへ条件付きレイ(§3-8)。2026-10-26 改訂(旧: 編集中はボディを作らず別のボディ無しクエリ層で答える = 形状登録簿が二重・走査型・`SetBodiesEnabled` は未実装のまま)| ボディ無しクエリ層(2026-09-13〜2026-10-26)/ 編集中はボディを遅延して Simulate の Preparing で揃える |
 | D8 | `Entity` のコンポーネント inline 容量を 2 → 4 | 据え置き |
 | D9 | 描画側(Renderer/RenderIntegration)はコリジョンを**一切知らない** | — |
 | D10 | 独立した形状アセット型は「ロック競合が実測で問題になった時」に追加する。コンポーネントの参照型を最初から「形状ソース」にしておき、追加時に結線層無改造 | 今作る |
@@ -70,7 +70,8 @@ AAA 規模(10 万配置・専用サーバ・ストリーミング・ロック式
 4. **描画は物理を知らない**(D9)。`RenderBinding.md` の「純データ component + 結線層」と同形で、物理側の
    結線は `WorldPhysicsAttachment` だけが担う。
 5. **形状は共有、ボディは配置ごと**。同じメッシュを 1 万個置いても Jolt 形状は 1 個。スケールはボディ側。
-6. **編集中に物理は動かない**。エディタで必要なのは「形状の表示」であって「ボディ」ではない。
+6. **編集中に物理は動かない(Step しない)が、静的ボディは立っている**。編集中に要る問い合わせ(床・クリックの当たり・障害物)は
+   そのボディへのレイで答え、別の形状登録簿を持たない(D7)。
 7. **上書きの単位を間違えない**: 全用途共通の変更はアセット、特定の森・レベルに限る変更は配置/Prefab/選択グループ。
 
 ---
@@ -233,54 +234,46 @@ class MeshColliderComponent : public ColliderComponent
 `InplaceVector<std::unique_ptr<EntityComponent>, 2>` → `4`。Transform + Mesh + Collider(+ RigidBody)
 までヒープ無し。`sizeof(Entity)` の増分は 16B。
 
-### 3-8. エディタ world のボディと Simulate の開始条件(D7)
+### 3-8. エディタ world のボディと編集中の問い合わせ(D7。2026-10-26 改訂)
 
-- `WorldPhysicsAttachment` に `SetBodiesEnabled(bool)`(既定 true)。合成ルートは**編集 world では false**、
-  Simulate/PIE 開始で true。
-- Simulate は **Preparing → Running** の 2 段。Preparing で全エンティティを Bind し(形状構築はワーカー)、
-  **`IsReady()`(pending が 0 かつ全 query/solid ボディ生成済み)になるまで固定ステップを回さない**。
-  キャラクター・Dynamic の `activate` も Running 遷移まで抑止する(床が無い間に落ちない)。
+- **編集中も静的ボディは立っている**(UE / Unity と同じ)。`WorldPhysicsAttachment` は Ready で結線し(`SyncBindings` が同期点)、
+  固定ステップ(`Step`)だけを Play が回す。編集中の配置・姿勢変更・表示状態・削除は結線層(`ComponentBinding.md`)が追従する。
+- Simulate / PIE の開始時点でボディは揃っている。非同期の形状構築が残る間は **`IsReady()`(pending が 0)になるまで固定ステップを
+  回さない**。キャラクター・Dynamic の `activate` も同じ条件で抑止する(床が無い間に落ちない)。
+  - 実装状況(2026-10-27): `IsReady()` / `PendingBindingCount()`(未処理の結線要求 + メッシュ / 地形 / 焼き込み配置の待ち)は実装済み。
+    PIE / スタンドアロンの Play は `PlaySessionSubsystem` がこれと資産の閉包を待ってから始める(GameFramework.md §4 の 0'。
+    PlayPathUnificationPlan.md D2)。テスト = `PhysicsTests/ColliderBindingTest.MeshColliderWaitingForItsMeshKeepsAttachmentNotReady`。
+    **固定ステップ自体を `IsReady()` で止める門は未実装**(Play の開始は待つので、残るのは Play 中に後から来る物 = World Partition の
+    セル等。下の cell 粒度と一緒に扱う)。
 - cell 単位の予算付き結線は WorldPartition 側の課題として `RenderThread_WorldPartition_FastGeo_Review.md`
   §5(「必要な collision が未準備の領域へ gameplay を進めない」)に接続。同じ `IsReady` を cell 粒度にする。
-- 編集中のレイキャスト(配置スナップ・ピッキング)は**ボディを使わない**。ピッキングは GPU、床スナップ/配置の
-  当たりは §3-8-a のボディ無しクエリ層で答える。
+- **編集中の問い合わせは同じボディへ**。ピッキングは GPU、床スナップ / クリックの当たり / 川の障害物 / C# の `QueryCastRay` /
+  `QueryCastBox` は `WorldPhysicsAttachment::CastRay / CastBox`(下)。問い合わせの前に `SyncBindings()` で結線を同期点まで進める
+  (Ready 直後・編集直後の姿勢を反映)。
 
-### 3-8-a. ボディ無しの空間クエリ層(2026-09-13 実装)
+#### 条件付きレイ / 箱スイープ
+- Physics: `PhysicsQueryDesc { channels, bodies(IPhysicsBodyPredicate*), surfaces }` と
+  `PhysicsWorld::CastRay(origin, dir, max, desc, hit)` / `CastBox(halfExtents, position, rotation, dir, max, desc, hit)`。
+  `QueryBodyFilter`(Jolt `BodyFilter`)が述語を広域の候補段階(`ShouldCollide`)で、チャネルをロック後(`ShouldCollideLocked`)で見る。
+  - `surfaces = true` = **面としての意味論**(三角形 / 凸とも裏面無視・凸を solid 扱いしない = 壁にめり込んだ点から落としても壁で止まらず
+    床に当たる。床スナップ / 配置 / 川向け)。`false` = Jolt の既定(開始点が中なら fraction 0。ゲームプレイのレイ)。
+  - `CastBox` は形状スイープ(開始時重なりは fraction 0。`surfaces` は効かない)。
+- PhysicsIntegration: `WorldPhysicsAttachment::QueryFilter { includeVisible, includeHidden, excludeEntities(raw u64), channels, surfaces }` /
+  `QueryHit { entity, body, position, normal, fraction, objectChannel }`。述語はボディ → 結線元 Entity(`FindEntityByBody`)で
+  表示状態(`IsVisibleInHierarchy`)と除外集合を判定する。結線元の無いボディ(焼き込み配置)は常に候補。
+- 利用者: End キーの床スナップ(`SceneSyncSubsystem::SnapSelectionToFloor`。対象の上端から真下へ 9 本のレイ、表示中のみ、
+  選択とその子孫を除外、surfaces)/ `ComponentEditVisualizerSubsystem` のクリック(表示中のみ、surfaces)/ `RiverBinder` の障害物
+  (River.md §12)/ C# `Physics.QueryCastRay / QueryCastBox`(`QueryLayers` Visible = 1 / Hidden = 2、surfaces)。
+  物理が無い(ヘッドレス)場合の床スナップだけ AABB 近似へ退避する。
+- テスト: `PhysicsTests/WorldPhysicsQueryTest`(壁の中からの面の意味論・表示レイヤ・除外・箱スイープ)、
+  `CollisionChannelTest.BindingResolvesPresetNamesFromWorldGameSettings`(チャネルフィルタ)、`ScriptingTests/ScriptPhysicsQueryTest`(C#)。
 
-D7 を守ったまま「編集中に真下の床は何か」に答える層。シミュレーション(ソルバー/島/ブロードフェーズ)から
-**クエリ**(レイ/スイープ)を切り離す。UE の「編集ワールドも全ボディを持つ」と現行 Zen の「何も持たない」の中間で、
-大規模ワールド向けの定石(編集中は簡易形状の静的クエリ構造、実シミュレーションは Play 時だけ)。
-
-- `PhysicsQueryScene`(Physics モジュール): 「形状 × ワールド姿勢 × AABB」のインスタンス配列。形状は
-  `PhysicsWorld` の共有形状登録簿(D6・`PhysicsShapeId`)を参照し、交差は Jolt の形状単位クエリ
-  (`TransformedShape`)で行う。ボディ生成・ブロードフェーズ登録を経ない。
-  - `CastRay`: 面としての意味論(三角形/凸とも裏面無視・凸を solid 扱いしない)。壁にめり込んだ点から落としても
-    壁で止まらず床に当たる=床スナップ/配置向け。
-  - `CastBox`: 形状スイープ(開始時重なりは fraction 0)。
-  - フィルタ = レイヤマスク(AND)+ userId 除外リスト。
-  - 広域判定は 4 分木(2026-09-27。子 4 つの AABB を SoA で持ち、Jolt の `RayAABox4`/`AABox4VsBox` で 4 箱同時判定。
-    Jolt の StaticCompoundShape/QuadTree と同じ構成を `PhysicsQueryScene` 内に自前で持つ)。Add = 次のクエリで
-    組み直し(遅延)、SetTransform = 葉と祖先を広げる refit(広げた回数 > 生存数で組み直し)、Remove = 葉の無効化。
-    Jolt の木をそのまま被せない理由: `QuadTree` はボディ(BodyManager)前提、`StaticCompoundShape` は SubShapeID
-    32bit を地形セクタ(257 サンプル=17bit)+インスタンス数(1 万=14bit)で使い切り、変更のたびに全再構築になる。
-- `WorldQueryAttachment`(PhysicsIntegration・WorldSubsystem): World のコリジョン源(ColliderComponent 派生 =
-  Box/Sphere/Capsule/MeshCollider / TerrainComponent。StaticMeshComponent 単独は対象外 = D4)をクエリシーンへ写す。
-  `WorldPhysicsAttachment` の形状登録簿を共有し(Required 依存・登録順は physics の後=先に死ぬ)、メッシュは専用
-  `PhysicsShapeCache` で参照カウント、地形セクタ/プリミティブは自前所有。
-  - 同期は**遅延**(クエリ直前に同期。追加/姿勢/表示状態/削除を反映)。候補は World の型索引から引く
-    (`ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner を dedupe。`WorldTypeIndex.md` §6)
-    ので、費用は形状源を持つ entity 数に比例し World 全体の entity 数に依らない。候補順 = Collider の追加順 → Terrain の
-    追加順(同じ entity は最初に現れた位置に 1 回)で、これが Bind の順 = クエリシーンのインスタンス採番の順(全 entity 走査
-    だった頃の slot 順ではない)。追加/変更は observer ではなくこの候補走査で
-    拾う(エディタ world も今は `NotifyEntityReady` を発火するが、遅延走査は姿勢/表示状態の追従を兼ねるので据え置き)。
-    削除だけは observer で即時。
-  - レイヤ: `kLayerVisible`(階層的に表示中)/`kLayerHidden`。エディタ操作は Visible のみを対象にする。
-  - 形状の出どころ(コンポーネント値/アセット世代/スケール)を signature に畳み、変化時だけ作り直す。
-    メッシュはスケールをインスタンス側で持つので姿勢更新だけで追従する。
-- 利用者: End キーの床スナップ(`SceneSyncSubsystem::SnapSelectionToFloor`。対象の上端から真下へ 9 本のレイ、
-  選択とその子孫を除外)。クエリ層が無い(ヘッドレス)場合だけ AABB 近似へ退避する。
-- 据え置き: 差分更新(World 変更リスト)/描画専用コンテンツ(衝突を持たない植生等)向けの GPU 見下ろし
-  深度パス/ゲームプレイ側の静的レイキャストをこの層へ統一すること。
+#### 旧: ボディ無しの空間クエリ層(2026-09-13〜2026-10-26。廃止)
+`PhysicsQueryScene`(形状 × 姿勢 × AABB のインスタンス配列 + 自前 4 分木)と `WorldQueryAttachment`(問い合わせ直前に型索引を走査して
+写す)で、「編集中はボディを作らない」旧 D7 を守ったまま床スナップに答えていた。実際には `SetBodiesEnabled` は実装されず編集中もボディは
+立っていたので、形状登録簿が二重(同じ形状を 2 回構築)・走査型(問い合わせごとに候補の作り直し)・結線層と別の追従規則、という費用だけが
+残っていた。UE / Unity はどちらも編集中のボディへ問い合わせる。残す価値のあった意味論(面としてのレイ・表示 / 非表示・除外)は上の
+`PhysicsQueryDesc` / `QueryFilter` に移した。
 
 ### 3-9. インスタンス配置(将来・`InstancedMeshComponent`)
 
@@ -370,7 +363,7 @@ Convex    : Threshold / MaxHulls / HullVertexLimit           // 既存パラメ�
 
 ### 4-7. Simulate / 実機
 
-- Simulate 開始で Preparing(§3-8)。ステータスバーに「衝突準備中 N / M」を出し、Running で消す。
+- Simulate 開始時にはボディが既に立っている(D7)。非同期の形状構築が残っていれば `IsReady()` まで固定ステップを回さない(§3-8)。
 - 実機(`--level`)は cook 済み product から読むだけ。`CollisionSource` は `EditorOnly` 扱いで strip。
 
 ---
@@ -384,7 +377,7 @@ Convex    : Threshold / MaxHulls / HullVertexLimit           // 既存パラメ�
 | S3 **済** | `MeshColliderComponent`(`_shapeSource`/`_mode`。`_queryOnly` は `ColliderComponent` 基底)+ 結線規則 §3-5(`ForEachCollider` で全部拾い `PhysicsWorld::CreateBody(Span<PhysicsCompoundPart>)` の複合。queryOnly は Sensor + Query レイヤの別ボディ。StaticMesh 単独は結線なし)+ `StaticMeshComponent::_collisionEnabled` 削除 + 移行 §3-6(`LegacyCollisionMigration`: レベル=`LevelPersistence.Hydrate`・Prefab テンプレート=`PrefabMerger.Hydrate`・インスタンス差分=`MigrateLegacyCollisionOverrides`)+ inline 容量 2→4 + spawner/ImportIntoLevel が MeshCollider を同時配置 + `WorldQueryAttachment` も同規則 + 可視化は `MeshColliderVisualizer` | 済: `ColliderBindingTest`(StaticMesh 単独=不結線 / Box+Mesh=1 ボディで両方に乗る / queryOnly=別ボディ・抜ける・レイは当たる / 別メッシュ源 / 明示モードが既定を上書き)、既存 WorldPhysicsAttachmentTest を MeshCollider 前提へ更新(None 化・削除で消える)、C# `Hydrate_MigratesLegacyCollisionFlagToMeshCollider`(true→生成+id 衝突なし / false→なし / 旧フィールド警告なし)・スキーマ無しは警告のみ。**未**: Prefab インスタンス差分移行の自動テスト、(ボディ数,モード,形状種別,運動種別)+レイキャストの fixture corpus |
 | S4 | エディタ: spawner の 3 コンポーネント化、詳細パネルの解決値併記、`PropertyMatrix` 露出、`viz.MeshCollision` 色分け、Prefab 継承/上書き表示 | 実機目視(配置→mode 変更→Simulate)|
 | S5 | インポート: `Collision` オプション、`_CVX/_COL` 取り込み、ワーカー生成、台帳バッジ | FBX fixture(形状ノード入り)で `Imported` が立ち、描画メッシュに形状ノードが混ざらない |
-| S6 | エディタ world のボディ遅延(D7)+ Simulate の Preparing/Running + `physics.report` + cook 警告 | 1 万配置レベルの配置操作でボディ生成ゼロ(計測)。Preparing 中にキャラクターが落下しない(テスト)|
+| S6 | ~~エディタ world のボディ遅延~~(D7 改訂で不要)。残り = 非同期構築が残る間の `IsReady()` ゲート + `physics.report` + cook 警告 | 形状構築中にキャラクターが落下しない(テスト)|
 | S7 | (将来)`InstancedMeshComponent` のセル単位結線 / 独立形状アセット型(D10 の条件成立時)| — |
 
 S1〜S2 はランタイム側で閉じ、挙動が変わらない。S3 で初めてデータモデルが変わる。
@@ -397,7 +390,7 @@ S1〜S2 はランタイム側で閉じ、挙動が変わらない。S3 で初め
   ~~レイヤ・マスク~~ → **衝突チャネル**として実装済(`CollisionChannels.md`。2026-09-27。`_collisionPreset` / `_objectChannel` /
   `_collisionResponses` を `ColliderComponent` 基底・CharacterController・Terrain に)。`_queryOnly` は D12 のまま。
 - 衝突イベントの受け口(コライダーに持たせるかスクリプトで購読するか。`GameplayScriptingModel.md` 側で決める)。
-- ~~編集中の物理レイキャスト用の軽量ワールド~~ → §3-8-a のボディ無しクエリ層として実装済(2026-09-13)。
+- ~~編集中の物理レイキャスト用の軽量ワールド~~ → 不要(D7 改訂: 編集中も静的ボディが立ち、§3-8 の条件付きレイで答える)。
 - 独立した形状アセット型(D10)。
 - スキンドメッシュのラグドール形状(骨単位。別設計)。
 - 部分形状(サブシェイプ)単位のフィルタ(D12 で別ボディに倒したため不要。必要が出たら再検討)。
@@ -429,11 +422,11 @@ S1〜S2 はランタイム側で閉じ、挙動が変わらない。S3 で初め
 - **bulk lease 無しの evict**: ワーカーが読んでいる物理 bulk を `EvictPhysicsBulk` が解放すると UAF。
   lease カウントで延期(§3-3-b)。lease は RAII でキャンセル経路も解放。
 - **Simulate の床抜け**: 形状構築が終わる前にキャラクター/Dynamic を activate すると床を抜ける。
-  Preparing → Running の 2 段で、Running まで固定ステップも activate も行わない(§3-8)。
+  `IsReady()` まで固定ステップも activate も行わない(§3-8)。
 - **Server profile の `MeshData()`**: 描画欄が空の view で `RenderMeshSystem` が GPU 化しようとすると空バッファを
   作る。`hasRenderData` を view に載せ、ブリッジ層で早期 return。Hard 依存(マテリアル)も strip しないと
   `ReadyWithHardDeps` に届かない。
-- **エディタ world でボディを作らない(D7)と、`SetCharacterMoveVelocity` 等の API は編集中に false を返す**。
-  スクリプトの `OnSimulate` 外で物理 API を叩く既存コードがあれば、Simulate 開始まで no-op になる。
+- **編集中は Step しない(D7)ので、`SetCharacterMoveVelocity` 等の「動かす」API は Play 開始まで効かない**。
+  問い合わせ(レイ / スイープ)は編集中も答える。
 - **`InplaceVector` 容量変更は ABI**: `Entity` を値で持つ場所と C# 側の `sizeof` 依存が無いことを確認してから
   変える(現状は無い想定。HeaderTool 出力は影響なし)。

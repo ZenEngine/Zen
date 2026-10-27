@@ -22,6 +22,14 @@ namespace zen
 		[[nodiscard]] bool IsQueryOnly() const noexcept { return _queryOnly; }
 		void SetQueryOnly(bool queryOnly) noexcept { _queryOnly = queryOnly; MarkChanged(); }
 
+		/**
+		* 重なりの通知(Docs/Design/OverlapEvents.md): true = この形を**受け手**にし、重なった相手(Collider・仮想キャラクター)の
+		* Begin / End を固定ステップごとにゲーム(C# の OnOverlapBegin / OnOverlapEnd)へ届ける。相手の側に設定は要らない。
+		* 相手になれるのは衝突チャネルの関係が Overlap のもの(クエリ専用の形は押し返さないので Block も Overlap として読む)。
+		*/
+		[[nodiscard]] bool NotifyOverlaps() const noexcept { return _notifyOverlaps; }
+		void SetNotifyOverlaps(bool notify) noexcept { _notifyOverlaps = notify; MarkChanged(); }
+
 		/** 衝突プリセット名(空 = カスタム。CollisionChannels.md)。 */
 		[[nodiscard]] const String& CollisionPreset() const noexcept { return _collisionPreset; }
 		void SetCollisionPreset(StringView preset) { _collisionPreset = String{ preset }; MarkChanged(); }
@@ -35,6 +43,8 @@ namespace zen
 	private:
 		ZNPROPERTY()
 		bool _queryOnly{ false };
+		ZNPROPERTY()
+		bool _notifyOverlaps{ false };
 
 		//--- 衝突チャネル(Docs/Design/CollisionChannels.md)。UE の Collision Presets / Object Type / Collision Responses と同形。
 		//    preset が空でなければプロジェクト設定(WorldGameSettings::collisionPresets)のその名前を使い、下の 2 値は無視される

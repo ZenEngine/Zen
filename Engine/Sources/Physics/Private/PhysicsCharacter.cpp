@@ -5,6 +5,9 @@
 ZEN_THIRD_PARTY_INCLUDES_START
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/CollideShape.h>           // OverlapsBodyPart(形同士の重なり)
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h> // AnyHitCollisionCollector
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <Jolt/Physics/StateRecorderImpl.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 
@@ -139,5 +142,21 @@ namespace zen
 		recorder.WriteBytes(bytes.data(), bytes.size());
 		_impl->character->RestoreState(recorder);
 		return true;
+	}
+
+	bool PhysicsCharacter::OverlapsBodyPart(const PhysicsBodyId body, const uint32_t partIndex) const
+	{
+		JPH::RefConst<JPH::Shape> shape{};
+		JPH::RMat44 transform{};
+		if (!body.IsValid() || !_impl->world->ResolveBodyPart(FromId(body), partIndex, shape, transform))
+		{
+			return false;
+		}
+		// ボディを持たないので NarrowPhaseQuery は使えない。形同士(受け手の部品 vs 自分のカプセル)を直接当てる。
+		JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> collector{};
+		const JPH::CollideShapeSettings settings{};
+		JPH::CollisionDispatch::sCollideShapeVsShape(shape, _impl->character->GetShape(), JPH::Vec3::sOne(), JPH::Vec3::sOne(),
+			transform, _impl->character->GetCenterOfMassTransform(), JPH::SubShapeIDCreator{}, JPH::SubShapeIDCreator{}, settings, collector);
+		return collector.HadHit();
 	}
 }

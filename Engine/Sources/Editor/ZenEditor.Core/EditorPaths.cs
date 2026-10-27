@@ -111,7 +111,8 @@ namespace ZenEditor.Core
         public static string ScriptSchemaFile =>
             PathHelper.Combine(PathHelper.Combine(IntermediateDir, "Reflection"), "scripts.schema.json");
 
-        /// <summary>C# ゲームスクリプト(.cs + csproj)の置き場(ProjectDir/Scripts)。プロジェクト無しは空。</summary>
+        /// <summary>C# ゲームスクリプトのソース(.cs だけ)の置き場(ProjectDir/Scripts)。csproj / sln / Directory.Build.props は
+        /// プロジェクト直下、obj は Intermediate/Scripts/(ScriptWorkspace)。プロジェクト無しは空。</summary>
         public static string ProjectScriptsDir => HasProject ? PathHelper.Combine(_projectDir, ScriptsFolder) : string.Empty;
 
         /// <summary>ゲームスクリプトアセンブリの規約パス(ProjectDir/Binaries/Managed/Game.dll)。

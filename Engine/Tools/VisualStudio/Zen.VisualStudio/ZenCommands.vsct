@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Zen 拡張のコマンド表。Debug メニューに「Attach to Zen」を 1 つ足す(Docs/Design/VisualStudioExtension.md)。 -->
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+
+  <Commands package="guidZenPackage">
+    <Groups>
+      <!-- Debug メニューの中の独自グループ(区切り線付き)。既存グループの ID に依存しない。 -->
+      <Group guid="guidZenCmdSet" id="ZenDebugMenuGroup" priority="0x0250">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_DEBUG" />
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <Button guid="guidZenCmdSet" id="AttachToZenCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidZenCmdSet" id="ZenDebugMenuGroup" />
+        <Strings>
+          <ButtonText>Attach to &amp;Zen</ButtonText>
+          <ToolTipText>Attach the .NET debugger to a running Zen runtime (editor viewport or standalone game)</ToolTipText>
+          <CanonicalName>Debug.AttachToZen</CanonicalName>
+          <LocCanonicalName>Debug.AttachToZen</LocCanonicalName>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <KeyBindings>
+    <!-- Ctrl+Alt+Z(既定で未割り当て)。変えたいときは Tools > Options > Keyboard の Debug.AttachToZen -->
+    <KeyBinding guid="guidZenCmdSet" id="AttachToZenCommandId" editor="guidVSStd97" key1="Z" mod1="Control Alt" />
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidZenPackage" value="{7D3F6C2A-1B4E-4C8A-9E21-5A0C3B7F9D14}" />
+    <GuidSymbol name="guidZenCmdSet" value="{A1E2C3D4-5F60-4718-8B9C-0D1E2F3A4B5C}">
+      <IDSymbol name="ZenDebugMenuGroup" value="0x1020" />
+      <IDSymbol name="AttachToZenCommandId" value="0x0100" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

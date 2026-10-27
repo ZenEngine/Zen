@@ -80,11 +80,11 @@ Operations(`Operations.md`)に次の operation を足す。名前は `group.name
 1. Play 中なら Stop(通常の後始末。PlayPause.md §3.1 の Stop 経路)。`sessionId` を +1。
 2. レベル・Experience(指定が無ければ GameFramework.md §2 の解決)・seed を起動構成に書く。seed は `WorldGameSettings.seed`(新)。
 3. **Pause を予約してから** Play を要求する(PlayPause.md §5 の予約 Pause)。門が開いた瞬間に実効 Pause へ切り替わり、
-   `OnSimulate` / `Ready` / Update は**まだ走らない**(同 §5 の手順)。ここが `T = 0` の状態。
+   `OnBegin` / `Ready` / Update は**まだ走らない**(同 §5 の手順)。ここが `T = 0` の状態。
 4. 応答を返す。`hash` は T = 0 のスナップショットから。起動失敗(GameFramework.md §4 の `Failed`)は operation の失敗として理由を返す。
 
-`T = 0` から最初の `game.step 1` で PlayPause.md §5 の「最初の進めるフレーム」の順序(保留リロード → 入力 → OnSimulate → Ready → 継続 → 固定ステップ → Update)で tick 1 が進む。
-**`OnSimulate` の先頭は tick 1 の中**にある。tick 0 は「準備完了・未開始」の状態と定義する。
+`T = 0` から最初の `game.step 1` で PlayPause.md §5 の「最初の進めるフレーム」の順序(保留リロード → 入力 → OnBegin → Ready → 継続 → 固定ステップ → Update)で tick 1 が進む。
+**`OnBegin` の先頭は tick 1 の中**にある。tick 0 は「準備完了・未開始」の状態と定義する。
 
 ### 2.3 完了の判定
 
@@ -220,8 +220,12 @@ Operations(`Operations.md`)に次の operation を足す。名前は `group.name
 
 ### 6.3 描画補間(P0-06 の別条件)
 
-固定 tick と描画補間は別の完了条件にする。P0 では**補間なし**(描画は最後の tick の状態)。補間は GameTime.md §4.2 の
-「前フレームの時刻」の枠組みで後から足し、ハッシュに影響しないことを本書のテストで確かめる。
+固定 tick と描画補間は別の完了条件にする。描画補間は 2026-10-25 に入った(PhysicsDisplayInterpolation.md): 物理で動く Entity の
+Transform には直前 2 歩の補間(最大 1 歩遅れ)を毎フレーム書き、物理の真実は `CharacterControllerComponent.TryGetState` / 物理のボディ側に残る(UE / Unity と同じ形)。
+- 補間は**run 間の再現性を壊さない**: 同じ駆動(`game.step`・固定 dt)なら補間の割合 α は tick の決定的な関数。
+- ただし「補間の有無でハッシュが同じ」ではない: 物理で動く Entity とそれを追うカメラの Transform が変わるので、
+  全 Entity のローカル TRS を混ぜるハッシュは補間の有無で変わる(2026-10-25 のユーザー決定でこれは許容。ハッシュは同じビルドで再実行したときの
+  再現の道具であって、バージョンをまたぐ門番に使わない)。
 
 ### 6.4 非同期ロード
 

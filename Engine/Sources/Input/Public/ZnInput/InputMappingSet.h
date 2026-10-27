@@ -20,7 +20,7 @@ namespace zen::input
 	* 生存中はアドレスを動かさない(unique_ptr)。
 	*
 	* 供給元は 2 つ: (1) レベル/プレハブの PlayerInputComponent が参照する InputMappingContext アセット
-	* (WorldInputAttachment が play 開始時に AddContext(既定=true) → 終了時に RemoveContext)、
+	* (調停者 InputArbiter が要求の参照数で AddContext(既定=true)/ RemoveContext する)、
 	* (2) ゲームロジック(C# Input.SetContextActive)の名前/id 指定の切替。
 	* ActivateDefaults/DeactivateAll は「ビューポートの所有者が実行側になった/外れた」タイミングで呼ばれる
 	* (eject 中は全部降りる、possess で既定=(1)のものだけ戻る。C# が積んだものは戻らない)。

@@ -8,12 +8,12 @@ using ZenEditor.Reflection.Entities;
 namespace ZenEditor.Prefab.Cook
 {
     /// <summary>
-    /// Prefab を cook する: **ネストと上書きを解決したフラットなエンティティ列** → タグ付きバイナリ。
+    /// Prefab を cook する: **ネストと上書きを解決したフラットなエンティティ列** → cooked エンティティ列('ZPFB')。
     ///
     /// <para>
-    /// 解決(マージ)は C# 側(<see cref="PrefabMerger"/>)、**形式の変換はネイティブ**
-    /// (<c>Zen-PrefabCookHost.dll</c>)。cooked の意味論の真実は C++ の TypeInfo ただ 1 つなので、
-    /// C# でタグ付き形式を書かない(書くと二つ目の真実になる)。UI レイアウトと同じ規則。
+    /// 解決(マージ)は C# 側(<see cref="PrefabMerger"/>)。コンポーネントの値は SceneSync と同じ ZTFS v2
+    /// (<see cref="PrefabJsonWriter"/>)で、ネイティブ(<c>Zen-PrefabCookHost.dll</c>)は型の検証とエンティティ列の組み立てだけを行う
+    /// = ランタイムの読み口は PIE と同じ 1 つ(Docs/Design/PlayPathUnificationPlan.md D1)。
     /// </para>
     ///
     /// <para>参照関係の扱いが要点:</para>
@@ -44,7 +44,7 @@ namespace ZenEditor.Prefab.Cook
 
         // 変換はネイティブ側 → DLL のリンク閉包のソース内容ハッシュが cook キャッシュの無効化キーになる
         // (コンポーネントにプロパティを足すと全 Prefab が自動で再 cook される)。
-        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll");
+        public override string CacheStamp => $"{EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll")}/zpfb{PrefabJsonWriter.CookedEntitiesVersion}";
 
         public override AssetCookResult Cook(PrefabAsset asset, AssetCookContext context)
         {

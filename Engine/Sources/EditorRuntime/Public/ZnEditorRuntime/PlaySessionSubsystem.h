@@ -4,10 +4,28 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 
 #include <ZnCore/Functional/InplaceFunction.h>
+#include <ZnCore/Hal/PlatformInstant.h>
+#include <ZnCore/Strings/String.h>
+#include <ZnEngine/Assets/ResourceId.h>
+
+#include <cstdint>
+#include <vector>
 
 namespace zen
 {
+	class ResourceManager;
 	class SceneSyncSubsystem;
+	class World;
+
+	/** Play の開始の段(PlaySessionSubsystem::GetStartState)。 */
+	enum class PlayStartState : uint8_t
+	{
+		Idle,             // 要求なし(編集中)
+		WaitingForScene,  // エディタからのシーン(Entity と起動構成)の受信待ち
+		WaitingForAssets, // 編集中の World が参照する資産の閉包 + 物理の結線待ち(D2)
+		Playing,          // 実行中
+		Failed,           // 待ちの上限を超えた(理由 = GetStartFailure)。Play は始めていない
+	};
 
 	/**
 	* 実行モード(play)/編集モード(edit)の切り替えを統括するサブシステム。UE の UEditorEngine PIE /
@@ -38,7 +56,18 @@ namespace zen
 		*/
 		void SetPlayHandlers(InplaceFunction<void()> onEnterPlay, InplaceFunction<void()> onExitPlay);
 
+		/**
+		* Play 前に揃える物の出どころ(合成ルートが結ぶ。Docs/Design/PlayPathUnificationPlan.md D2)。設定すると、Play は
+		* 「編集中の World が参照する資産の閉包が Ready」かつ「物理の結線の待ちが 0」になってから始まる(上限 = CVar
+		* `play.ReadyTimeoutSeconds`。超えたら Play を始めず Failed + Error に未到着の資産名)。読めなかった資産は待たない(Warning)。
+		* 未設定(テスト等)なら待たない。
+		*/
+		void SetReadinessSources(InplaceFunction<World*()> editorWorld, ResourceManager* resources);
+
 		[[nodiscard]] bool IsPlaying() const noexcept { return _playing; }
+		[[nodiscard]] PlayStartState GetStartState() const noexcept { return _startState; }
+		/** 直近の開始の失敗理由(Failed のとき。次の開始の待ちで空に戻る)。 */
+		[[nodiscard]] const String& GetStartFailure() const noexcept { return _startFailure; }
 
 		/**
 		* 実行/編集モードへの遷移要求(console `play`/`stop` と同じ pending 経路=次の FrameBegin で適用)。
@@ -50,6 +79,9 @@ namespace zen
 	private:
 		void ApplyPending();        // FrameBegin: console 由来の pending 遷移を適用(描画中に触らない)
 		void SetPlaying(bool play); // 実際の遷移(EngineLoop へ結線したハンドラを叩く)
+		/** 閉包の待ち: 揃ったら true。上限を超えたら Failed にして要求を捨てる(false)。待つ間も false。 */
+		[[nodiscard]] bool PollReadiness();
+		void ResetReadinessWait();
 
 		TickScheduler& _tickScheduler;
 		const SceneSyncSubsystem* _sceneSync{ nullptr }; // Play の開始待ち(シーンの受信完了)の判定。無ければ待たない
@@ -58,5 +90,15 @@ namespace zen
 		InplaceFunction<void()> _onExitPlay{};
 		bool _playing{ false };
 		TickFunction _applyTick{};
+
+		// Play 前の閉包の待ち(D2)。
+		InplaceFunction<World*()> _editorWorld{};
+		ResourceManager* _resources{ nullptr };
+		PlayStartState _startState{ PlayStartState::Idle };
+		String _startFailure{};
+		bool _waiting{ false };                 // 今の Play 要求で待ちを始めた
+		PlatformInstant _waitStart{};
+		std::vector<ResourceId> _waitRoots{};    // 待ちの始めに集めたルート(待ちの間は集め直さない)
+		uint32_t _lastLoggedPending{ 0xFFFFFFFFu }; // 待ちの進み具合のログ(件数が変わったときだけ)
 	};
 }

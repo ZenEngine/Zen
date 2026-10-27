@@ -262,7 +262,7 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
   (リソース参照のみ。ZenHeaderTool が検査)→ `ReflectedFieldFlags::FullMipResidency` → schema.json の flags → C# `PropertyFlags`
   → cook(`PrefabJsonWriter.CollectAssetReferenceUsages`)が ImportMap 行の **byte 21 = `AssetRefUsage`** に書く(従来の行は 0 =
   宣言なし。golden 不変)。ランタイムは参照元をデコードした時点(fan-out = 参照先のロードより前)で `ResourceManager::DeclareUsage` し、
-  ライブ World の参照代入(`EntityAssembly`)もフィールドの宣言から同じく宣言する。`RenderSceneBinder` はテクスチャの Ready 時
+  ライブ World の参照代入(`ReadComponentValues`)もフィールドの宣言から同じく宣言する。`RenderSceneBinder` はテクスチャの Ready 時
   (ロード済みへ後から宣言が来たら `CollectUsageDeclarationsSince`)に `RenderResourceBridge::PrepareDeclaredTexture` で
   **バインドを待たずに** GPU 実体の作成と全 mip の常駐要求(表示前でも `FindRegisteredSrv` で結び付ける)を出す。
   付いているのは植生の密度マップ(`FoliageScatterComponent::_densityMap`)。地形レイヤーのテクスチャは ImportMap に無い

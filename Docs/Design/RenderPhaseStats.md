@@ -40,7 +40,7 @@ Zen-Entry ... --exec-at "60:stats.FramePhases 300" --exec-at "60:stats.RenderPha
 | RtBuildTlasRecord | `RayTracingSceneBuild` の記録 | `BuildTlas`(インスタンスの記述子への変換)。GraphRecord の中。記録を並列にしたときはワーカー上(合計 ≠ 壁時計) |
 | GiPrepareFrame | `GiProbeVolume::PrepareFrame` | 索引格子・ブリックのメタのトランジェントへの写し |
 | ViewBuild | `RenderPipeline::Render` の PrepareScene の後 | view ごとの PrepareView / BuildGraph の全ノード。CollectDraw* を含む |
-| CollectDrawSerial | `MeshFeature::CollectDrawPackets` | 直列部(ポインタ配列の作成 + チャンクの連結)。回数はポインタ配列の側だけで数える |
+| CollectDrawSerial | `MeshFeature::CollectDrawPackets` | 直列部(走査の対象の配列の作成 + チャンクの連結)。回数は配列の側だけで数える。対象は view がメッシュレット経路なら従来経路の packet が要る集合だけ(RenderBinding.md §2-4) |
 | CollectDrawParallel | 同 | チャンクの収集(TaskGroup の fork〜join の壁時計。逐次になったときも同じ区間) |
 | StreamAccumulate | `TextureStreamer::AccumulateView` | viewport ごとのストリーミングの見積もり(`ViewportRenderer` が `pipeline.Render` の前に呼ぶ = ViewBuild の外)。既定はチャンク並列(fork-join の壁時計。VideoMemoryBudget.md §8.7) |
 | StreamBeginFrame | `TextureStreamer::BeginFrame` | **Render 位相ではなく FramePhases の BeginFrame 位相**(`RenderSystem::BeginRenderFrame` の中) |

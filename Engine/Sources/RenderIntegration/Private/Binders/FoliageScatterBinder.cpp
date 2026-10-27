@@ -259,7 +259,7 @@ namespace zen
 				return FoliageScatterComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				FoliageScatterComponent& component{ *Cast<FoliageScatterComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
@@ -376,7 +376,7 @@ namespace zen
 				return FoliagePaintedComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				FoliagePaintedComponent& component{ *Cast<FoliagePaintedComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

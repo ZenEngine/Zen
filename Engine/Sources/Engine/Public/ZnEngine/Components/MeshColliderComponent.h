@@ -43,7 +43,7 @@ namespace zen
 	*    StaticMeshComponent のメッシュを使う。別メッシュを指せば「見た目は高密度、当たりは粗い別メッシュ」が組める。
 	*  - _mode = AssetDefault はアセットの既定方針への**参照**(値のスナップショットではない = アセットの一括変更に追従)。
 	*  - 同エンティティの他の ColliderComponent 派生(Box/Sphere/Capsule)と 1 ボディの複合形状になる(§3-5)。
-	*  - 結線は WorldPhysicsAttachment、ボディ無しクエリは WorldQueryAttachment(描画側はこれを知らない)。
+	*  - 結線は WorldPhysicsAttachment(編集中も静的ボディが立ち、床スナップ等のレイもそこへ。描画側はこれを知らない)。
 	*/
 	ZNCLASS(RequireComponent = TransformComponent, AddComponentMenu = "Physics/Mesh Collider")
 	class ZNENGINE_API MeshColliderComponent : public ColliderComponent

@@ -236,7 +236,7 @@ GDC 2023 Photon Water の水面の作り方(講演は法線テクスチャを使
 
 ## 12. 岩などの障害物を焼きに入れる(2026-09-29 実装・実機確認済)= 講演の「障害物の後ろの渦」
 - **入力**: RiverBinder が焼きの格子(RiverFlowDomain)の川底を、地形の物理高さに加えて **コライダー** で上げる(`ApplyFlowObstacles`)。
-  ボディ無しの空間クエリ層(`WorldQueryAttachment`。表示中のコライダー)へ、セルごとに水面 +10 m から下へレイを撃つ。
+  World の物理(`WorldPhysicsAttachment::CastRay`。表示中のコライダーのボディ・面の意味論。Collision.md §3-8)へ、セルごとに水面 +10 m から下へレイを撃つ。
   - 障害物 = コライダーを持ち、地形でなく、動かない(剛体なし / 剛体が Static)entity。地形と動く物(キャラクターのカプセル・
     Dynamic / Kinematic)はヒットから除いて撃ち直す(歩くたびに焼き直さない)。StaticMesh 単独は当たらない(Collision.md D4)=
     岩は MeshCollider / プリミティブのコライダーを付ける。

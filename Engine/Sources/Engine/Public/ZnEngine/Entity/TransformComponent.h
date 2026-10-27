@@ -29,6 +29,12 @@ namespace zen
 			return ChangePropagation::Subtree;
 		}
 
+		/** この component の変更は姿勢だけ(消費者は値の差し替えでなく姿勢の更新で済ませられる。ComponentBinding.md R2)。 */
+		[[nodiscard]] ChangeKind DefaultChangeKind() const noexcept override
+		{
+			return ChangeKind::Transform;
+		}
+
 		const Vector3f& GetLocalTranslation() const noexcept { return _translation; }
 		const Quaternion& GetLocalRotation() const noexcept { return _rotation; }
 		const Vector3f& GetLocalScale() const noexcept { return _scale; }
