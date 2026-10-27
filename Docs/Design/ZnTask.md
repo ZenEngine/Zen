@@ -23,7 +23,7 @@ ZnTask の runtime 自体はスレッド安全にしない。
 ```
 WorldScope(プレイのセッション)
 ├ ComponentScope(スクリプトの取り付けごと)
-│   ├ タスク(OnSimulate・Forget したもの・…)
+│   ├ タスク(OnBegin・Forget したもの・…)
 │   └ StateMachineScope
 │       └ StateScope(段ごと)
 │           ├ 段のメインタスク
@@ -62,7 +62,7 @@ WorldScope(プレイのセッション)
 - ゲームコードの見た目は普通の C# にする: `async ZnTask AttackAsync(CancellationToken cancellationToken)`・
   `await ZnTask.Delay(0.2f, cancellationToken)`。独自のトークン型(`ZnCancellationToken` のような名前)は作らない。
 - トークンの入手口: `scope.Token`(所有側)・`StateContext.CancellationToken`(状態)・Component の寿命のトークン
-  (`Component.LifetimeToken`。名前は実装時に確定)。どれも対応するスコープの `Token`。
+  (`Component.OnBegin(CancellationToken)` の引数 = その Component の ComponentScope の `Token`)。どれも対応するスコープの `Token`。
 - **トークンは寿命の仕組みそのものではない。** タスクは起動時のスコープに自動で属する(§2)ので、トークンを**渡し忘れても**スコープの終わりで止まる。
   トークンは (1) 見慣れた書き方、(2) .NET の `Task` 側(IO など。§1 の境界の外)へ寿命を渡す口、(3) 利用者が自分で作った
   `CancellationTokenSource` による局所的な中断(タイムアウト・入力での取りやめ)のためにある。

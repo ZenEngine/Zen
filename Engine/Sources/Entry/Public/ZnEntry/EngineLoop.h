@@ -32,6 +32,7 @@ namespace zen
 		class KeyboardMouseBridge;
 		class PlayerInput;
 		class PlayerInputRegistry;
+		class InputArbiter;
 		struct PlayerInputDesc;
 	}
 
@@ -156,6 +157,9 @@ namespace zen
 		// ローカルプレイヤー台帳(0=メインビューポート)。評価/コンテキスト/デバイス割り当てはここに閉じる。
 		// per-world の WorldInputAttachment が参照する(添付より長生き=World より先に宣言される必要はないが Shutdown 順に注意)。
 		std::unique_ptr<input::PlayerInputRegistry> _playerInputs{};
+		// 入力文脈の調停者(Docs/Design/Input.md)。World ごとの WorldInputAttachment が要求を宣言し、ここが台帳へ積み降ろしする。
+		// 台帳より後に宣言(= 先に破棄。残った要求を台帳が生きている間に降ろす)。World より長生き。
+		std::unique_ptr<input::InputArbiter> _inputArbiter{};
 		std::unique_ptr<RenderSystem> _renderSystem{}; // レンダラのグローバルサービス(device 所有+シェーダ/マテリアルバッファ/ライティング PSO)
 		std::unique_ptr<ResourceManager> _resourceManager{};      // アセットの所有/解決(EngineLoop が所有・参照を渡す)
 		std::unique_ptr<ScriptHost> _scriptHost{};                // C# スクリプティング(CoreCLR ホスト。起動失敗時は null=スクリプト無し運転)

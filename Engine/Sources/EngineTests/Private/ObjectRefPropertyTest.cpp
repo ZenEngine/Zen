@@ -1,5 +1,5 @@
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityAssembly.h>
+#include <ZnEngine/Entity/ComponentValues.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -309,10 +309,10 @@ TEST(ObjectRefPropertyTest, CookedSpawnResolvesLocalIdsIncludingForwardOnes)
 {
 	// cooked(v4)を手で書く: entity 1 = holder(参照元)、entity 2 = target(参照先。**後ろに並ぶ**)。
 	// 参照プロパティは cooked local id で入っている(cook host が JSON の id を素通しで書く形と同じ)。
-	BinaryWriter writer{ 4 };
+	BinaryWriter writer{ kCookedEntitiesVersion };
 	{
-		uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-		uint32_t version{ 4 };
+		uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+		uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 		uint32_t dependencyCount{ 0 };
 		uint32_t entityCount{ 2 };
 		writer(magic, version, dependencyCount, entityCount);
@@ -344,7 +344,7 @@ TEST(ObjectRefPropertyTest, CookedSpawnResolvesLocalIdsIncludingForwardOnes)
 			holder._any = scratchTargetComponent->GetComponentHandle();
 			holder._target = TComponentHandle<RefTargetComponent>{ scratchTargetComponent->GetComponentHandle() };
 			holder._anchors = { scratchHolder, scratchTarget };
-			SaveTagged(writer, &holder, RefHolderComponent::StaticTypeInfo(), &ids);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(&holder, RefHolderComponent::StaticTypeInfo(), &ids) }; writer(cookedFields); }
 		}
 		{
 			uint64_t localId{ 2 };
@@ -359,7 +359,7 @@ TEST(ObjectRefPropertyTest, CookedSpawnResolvesLocalIdsIncludingForwardOnes)
 			writer(type, componentLocalId);
 			RefTargetComponent target{};
 			target._tag = 7;
-			SaveTagged(writer, &target, RefTargetComponent::StaticTypeInfo(), &ids);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(&target, RefTargetComponent::StaticTypeInfo(), &ids) }; writer(cookedFields); }
 		}
 	}
 	const Span<const std::byte> data{ writer.GetData() };
@@ -423,18 +423,17 @@ TEST(ObjectRefPropertyTest, LiveSyncDocumentAppliesReferencesThroughTranslator)
 	writeRef("_any", 999, 999); // 受信側がまだ知らない id
 	const Span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(doc.data()), doc.size() };
 
-	// 変換器なし: 参照フィールドには触らない(生の id をハンドルとして書き込まない)。
+	// 引き当てなし: 参照フィールドには触らない(生の id をハンドルとして書き込まない)。
 	holder->_anchor = holderEntity;
-	ASSERT_TRUE(ApplyNamedFieldDocument(*holder, RefHolderComponent::StaticTypeInfo(), bytes, resources));
+	ASSERT_TRUE(ReadComponentValues(holder, RefHolderComponent::StaticTypeInfo(), bytes, ComponentValueSource{ nullptr, &resources }));
 	EXPECT_EQ(holder->_anchor, holderEntity);
 
-	// 変換器あり: 知っている id はハンドルへ、知らない id は無効へ。
+	// 引き当てあり: 知っている id はハンドルへ、知らない id は無効へ(その場で引く)。
 	ObjectRefResolver refs{};
 	refs.RegisterEntity(200, targetEntity);
 	refs.RegisterComponent(77, target->GetComponentHandle());
 	holder->_any = target->GetComponentHandle(); // 前の値が残らないことの確認用
-	ASSERT_TRUE(ApplyNamedFieldDocument(*holder, RefHolderComponent::StaticTypeInfo(), bytes, resources, &refs));
-	EXPECT_EQ(refs.ResolvePending(), 1u); // _any の 1 件だけ未解決
+	ASSERT_TRUE(ReadComponentValues(holder, RefHolderComponent::StaticTypeInfo(), bytes, ComponentValueSource{ &refs, &resources }));
 	EXPECT_EQ(holder->_anchor, targetEntity);
 	EXPECT_EQ(holder->_target.Resolve(world), target);
 	EXPECT_FALSE(holder->_any.IsValid());
@@ -501,10 +500,10 @@ TEST(ObjectRefPropertyTest, SameTypeComponentsStaySeparateIndividuals)
 {
 	// 同じ Entity に同じ型のコンポーネントが 2 個(cooked id 20 / 21)。参照は **2 個目**(21)を指す。
 	// 型で引く(最初の一致)実装だと 1 個目へ潰れる / 1 個目を指してしまう —— 個体は id / ハンドルで識別する。
-	BinaryWriter writer{ 4 };
+	BinaryWriter writer{ kCookedEntitiesVersion };
 	{
-		uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-		uint32_t version{ 4 };
+		uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+		uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 		uint32_t dependencyCount{ 0 };
 		uint32_t entityCount{ 2 };
 		writer(magic, version, dependencyCount, entityCount);
@@ -536,7 +535,7 @@ TEST(ObjectRefPropertyTest, SameTypeComponentsStaySeparateIndividuals)
 			RefHolderComponent holder{};
 			holder._any = scratchFirst->GetComponentHandle();
 			holder._target = TComponentHandle<RefTargetComponent>{ scratchSecond->GetComponentHandle() };
-			SaveTagged(writer, &holder, RefHolderComponent::StaticTypeInfo(), &ids);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(&holder, RefHolderComponent::StaticTypeInfo(), &ids) }; writer(cookedFields); }
 		}
 		{
 			uint64_t localId{ 2 };
@@ -553,7 +552,7 @@ TEST(ObjectRefPropertyTest, SameTypeComponentsStaySeparateIndividuals)
 				writer(type, id);
 				RefTargetComponent target{};
 				target._tag = tag;
-				SaveTagged(writer, &target, RefTargetComponent::StaticTypeInfo(), &ids);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(&target, RefTargetComponent::StaticTypeInfo(), &ids) }; writer(cookedFields); }
 			}
 		}
 	}
@@ -616,22 +615,22 @@ TEST(ObjectRefPropertyTest, DisallowMultipleTypesAreNotDuplicated)
 	World world{};
 	Entity* entity{ world.GetEntity(world.CreateEntity("e")) };
 	ASSERT_NE(entity, nullptr);
-	EntityComponent* first{ CreateNativeComponent(*entity, TransformComponent::StaticTypeInfo()) };
+	EntityComponent* first{ entity->CreateComponent(&TransformComponent::StaticTypeInfo()) };
 	ASSERT_NE(first, nullptr);
-	EXPECT_EQ(FindDisallowMultipleConflict(*entity, TransformComponent::StaticTypeInfo()), first);
-	// 2 個目は作らない。同じ実型なら既存の 1 個へまとめる(データに 2 個目が居ても値を取りこぼさない)。
-	EXPECT_EQ(CreateNativeComponent(*entity, TransformComponent::StaticTypeInfo()), first);
+	// 2 個目は作らない(作る入口が守る)。同じ実型なら既存の 1 個へまとめる(データに 2 個目が居ても値を取りこぼさない)。
+	EXPECT_EQ(entity->CreateComponent(&TransformComponent::StaticTypeInfo()), first);
 
 	// 複数可の型は足すたびに別の個体。
-	EntityComponent* a{ CreateNativeComponent(*entity, RefTargetComponent::StaticTypeInfo()) };
-	EntityComponent* b{ CreateNativeComponent(*entity, RefTargetComponent::StaticTypeInfo()) };
+	EntityComponent* a{ entity->CreateComponent(&RefTargetComponent::StaticTypeInfo()) };
+	EntityComponent* b{ entity->CreateComponent(&RefTargetComponent::StaticTypeInfo()) };
 	ASSERT_NE(a, nullptr);
 	ASSERT_NE(b, nullptr);
 	EXPECT_NE(a, b);
 	EXPECT_NE(a->GetComponentHandle(), b->GetComponentHandle());
 
-	// 個体を指定して外す: 残るのはもう片方。
-	EXPECT_TRUE(DetachComponent(*entity, a->GetComponentHandle()));
-	EXPECT_FALSE(DetachComponent(*entity, a->GetComponentHandle()));
+	// 個体を指定して外す: 残るのはもう片方(もう居ない個体の指定は何もしない)。
+	const ComponentHandle removed{ a->GetComponentHandle() };
+	entity->DestroyComponentImmediate(removed);
+	entity->DestroyComponentImmediate(removed);
 	EXPECT_EQ(entity->FindComponentByType<RefTargetComponent>(), b);
 }

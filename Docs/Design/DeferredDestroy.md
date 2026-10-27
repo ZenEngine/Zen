@@ -75,7 +75,7 @@ component は `OnComponentRemoving` → 取り外し → 変更マーク)。
 遅延:  Attach(A新) → [同期点] Detach(A旧)   … 付け直しの間、旧 A が検索に出る
 ```
 
-`AttachScriptComponent` は `FindScriptAnchor` で upsert するため、遅延だと「死にかけの旧アンカーを再利用 →
+エディタ同期の Attach は個体の対応表(旧: `AttachScriptComponent` の `FindScriptAnchor`)で既存の個体を引くため、遅延だと「死にかけの旧アンカーを再利用 →
 同期点で消える」になる。これを踏むのはエディタ同期(SceneSync)の Detach→Attach で、ここは FrameBegin の
 オーケストレーション点(走査中でもコールバック中でもない)なので即時で安全。Unity の
 `Destroy`(ゲームプレイ)/`DestroyImmediate`(エディタコード)と同じ分担。
@@ -84,7 +84,7 @@ component は `OnComponentRemoving` → 取り外し → 変更マーク)。
 |---|---|---|
 | `ScriptHost`(C# `Entity.Destroy()` / スクリプト除去) | 遅延 | Update の最中に呼ばれる=導入の主目的 |
 | 今後のゲームプレイ C++ | 遅延(既定) | 同上 |
-| `SceneSyncWorldApplier`(BeginLoad / Destroy)、`EntityAssembly` の Detach* | 即時 | Detach→Attach の順序依存。オーケストレーション点 |
+| `SceneSyncWorldApplier`(BeginLoad / Destroy / DetachComponent) | 即時 | Detach→Attach の順序依存。オーケストレーション点 |
 | プレビュー/サムネイル/配置ゴーストの差し替え | 即時 | 自前 World を決定的に描き直す |
 
 **即時 API を反復中・観測者コールバック中・ゲームプレイコードから呼ばないこと。**

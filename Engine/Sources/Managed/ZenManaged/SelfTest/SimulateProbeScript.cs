@@ -3,8 +3,8 @@ using System.Numerics;
 namespace ZenManaged.SelfTest;
 
 /// <summary>
-/// ヘッドレステスト用: OnSimulate(play スコープ async ライフサイクル)の挙動を transform に焼く。
-/// position = (OnSimulate 起動回数, ループ反復回数(NextFrame 後), 0)
+/// ヘッドレステスト用: OnBegin(play スコープ async ライフサイクル)の挙動を transform に焼く。
+/// position = (OnBegin 起動回数, ループ反復回数(NextFrame 後), 0)
 /// play 停止で待機中の継続はキャンセルされる(ループは黙って止まる)。再開で新しい起動が走る。
 /// </summary>
 [Component]
@@ -13,11 +13,11 @@ public sealed partial class SimulateProbeScript : Component
     private int _starts;
     private int _iterations;
 
-    public override async ZnTask OnSimulate(ComponentLifetime lifetime)
+    public override async ZnTask OnBegin(CancellationToken cancellationToken)
     {
         _starts++;
         WriteCounts();
-        while (lifetime.IsActive)
+        while (!cancellationToken.IsCancellationRequested)
         {
             await ZnTask.NextFrame();
             _iterations++;

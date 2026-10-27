@@ -12,9 +12,10 @@
 #include <ZnEngine/Components/SphereColliderComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Entity/ComponentValues.h> // ReadComponentValues(cooked の値の読み口。ランタイムの spawn と同じ)
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnFileSystem/Archive.h>
-#include <ZnFileSystem/TaggedSerialization.h>
 
 #include <algorithm>
 #include <cmath>
@@ -26,26 +27,28 @@ namespace zen::wp
 {
 	namespace
 	{
-		// cooked Prefab のヘッダ(PrefabInstantiator / PrefabCookHost と一致させる)。'ZPFB' v4。
-		constexpr uint32_t kCookedMagic{ 0x5A504642u };
-		constexpr uint32_t kCookedVersion{ 4 };
+		// cooked Prefab のヘッダ(PrefabInstantiator.h の定数が単一の真実)。
+		constexpr uint32_t kCookedMagic{ kCookedEntitiesMagic };
+		constexpr uint32_t kCookedVersion{ kCookedEntitiesVersion };
 
 		/** 参照プロパティの宛先(entity id)を記録するだけの変換器(cook の読み取り専用。実体は作らない)。 */
-		class RefRecorder final : public ObjectRefTranslator
+		class RefRecorder final : public ObjectRefLookup
 		{
 		public:
-			[[nodiscard]] uint64_t SaveEntityRef(const void*) override { return 0; }
-			void LoadEntityRef(void*, const uint64_t entityId) override { Add(entityId); }
-			void SaveComponentRef(const void*, uint64_t& outEntityId, uint64_t& outComponentId) override
+			[[nodiscard]] EntityHandle FindEntity(const uint64_t entityId) const override
 			{
-				outEntityId = 0;
-				outComponentId = 0;
+				Add(entityId);
+				return EntityHandle{};
 			}
-			void LoadComponentRef(void*, const uint64_t entityId, uint64_t) override { Add(entityId); }
-			std::vector<uint64_t> targets{};
+			[[nodiscard]] ComponentHandle FindComponent(const uint64_t entityId, uint64_t) const override
+			{
+				Add(entityId);
+				return ComponentHandle{};
+			}
+			mutable std::vector<uint64_t> targets{};
 
 		private:
-			void Add(const uint64_t entityId)
+			void Add(const uint64_t entityId) const
 			{
 				if (entityId != 0)
 				{
@@ -166,6 +169,12 @@ namespace zen::wp
 						entity.onlyTransformAndMesh = false;
 						continue;
 					}
+					std::vector<uint8_t> fields{};
+					reader(fields);
+					if (reader.HasError())
+					{
+						break; // 下の HasError で報告する
+					}
 					const TypeInfo* type{ TypeRegistry::Get().FindByName(typeName.ToView()) };
 					if (type == nullptr || !type->CanConstruct())
 					{
@@ -175,7 +184,9 @@ namespace zen::wp
 					std::vector<std::byte> storage(type->GetSize());
 					type->ConstructAt(storage.data());
 					RefRecorder refs{};
-					const bool loaded{ LoadTagged(reader, storage.data(), *type, &refs) };
+					const bool loaded{ ReadComponentValues(storage.data(), *type,
+						Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() },
+						ComponentValueSource{ &refs, nullptr }) };
 					if (loaded)
 					{
 						for (const uint64_t target : refs.targets)

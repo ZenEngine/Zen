@@ -3,6 +3,7 @@
 #include "SceneSyncWorldApplier.h" // EditorRuntime/Private(テストだけが覗く。EditorRuntimeTests.sharpmake.cs)
 
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -62,6 +63,16 @@ namespace
 			_bytes.push_back(4); // length
 			const auto* bytes{ reinterpret_cast<const uint8_t*>(&value) };
 			_bytes.insert(_bytes.end(), bytes, bytes + sizeof(value));
+			return *this;
+		}
+
+		ZtfsDoc& Utf8(const char* name, const char* text)
+		{
+			Name(name);
+			_bytes.push_back(6); // wire String
+			const size_t len{ std::strlen(text) };
+			_bytes.push_back(static_cast<uint8_t>(len));
+			_bytes.insert(_bytes.end(), text, text + len);
 			return *this;
 		}
 
@@ -195,6 +206,22 @@ namespace
 	};
 }
 
+// エディタから届く String 欄(衝突プリセット名)が部品へ写る(#54 の根本原因 = ランタイム側が String を捨てていた)。
+TEST(SceneSyncWorldApplierTest, AttachComponentAppliesStringFields)
+{
+	Fixture f{};
+	f.applier->Spawn(1, 0, 0, "shard");
+	f.applier->AttachComponent(1, "BoxColliderComponent", ZtfsDoc{}.Utf8("_collisionPreset", "OverlapAll").Bytes(), 30);
+	Entity* const entity{ f.Native(1) };
+	ASSERT_NE(entity, nullptr);
+	const BoxColliderComponent* const collider{ entity->FindComponentByType<BoxColliderComponent>() };
+	ASSERT_NE(collider, nullptr);
+	EXPECT_TRUE(collider->CollisionPreset().Equals(StringView{ u8"OverlapAll" }));
+	// 同じ個体の更新で空に戻せる。
+	f.applier->AttachComponent(1, "BoxColliderComponent", ZtfsDoc{}.Utf8("_collisionPreset", "").Bytes(), 30);
+	EXPECT_TRUE(collider->CollisionPreset().IsEmpty());
+}
+
 TEST(SceneSyncWorldApplierTest, ComponentIdIdentifiesTheIndividual_CreateUpdateDelete)
 {
 	Fixture f{};
@@ -304,9 +331,13 @@ TEST(SceneSyncWorldApplierTest, Scripts_AreIndividualsToo_AndSnapshotsAreBatched
 	EXPECT_TRUE(f.sink->attachedInsideBatch);
 
 	EXPECT_EQ(f.CountOf<ScriptComponent>(1), 2);
-	ASSERT_EQ(f.sink->attachedAnchors.size(), 2u);
+	// 個体ごとに「作る(追加の通知。値は空)→ 値を読む(値の通知)」の 2 回(cooked の実体化・World の複製と同じ順。
+	// ライフサイクルはバッチの終わりまで止まるので、初期化コードは値の入った状態しか見ない)。
+	ASSERT_EQ(f.sink->attachedAnchors.size(), 4u);
 	const ComponentHandle first{ f.sink->attachedAnchors[0] };
-	const ComponentHandle second{ f.sink->attachedAnchors[1] };
+	const ComponentHandle second{ f.sink->attachedAnchors[2] };
+	EXPECT_EQ(f.sink->attachedAnchors[1], first);
+	EXPECT_EQ(f.sink->attachedAnchors[3], second);
 	EXPECT_TRUE(first.IsValid());
 	EXPECT_NE(first, second); // 個体 = アンカー。sink まで個体の指定が届く
 

@@ -41,6 +41,49 @@ namespace
 		EXPECT_FALSE(value != value);
 	}
 
+	/** Slerp: 端点一致・DirectXMath と一致・弧の上を角速度一定で進む・q と -q の短い方の弧を通る・近い向きでも壊れない。 */
+	TEST(QuaternionTest, SlerpFollowsShortestArcAtConstantAngularSpeed)
+	{
+		const zen::Quaternion a{ zen::Quaternion::FromRotationY(0.3f) };
+		const zen::Quaternion b{ zen::Quaternion::FromAxisAngle(zen::Vector3f{ 1.0f, 2.0f, 3.0f }.NormalizedUnsafe(), 2.0f) };
+		EXPECT_NEAR(std::fabs(zen::Quaternion::Slerp(a, b, 0.0f).Dot(a)), 1.0f, 1.0e-6f);
+		EXPECT_NEAR(std::fabs(zen::Quaternion::Slerp(a, b, 1.0f).Dot(b)), 1.0f, 1.0e-6f);
+
+		const DirectX::XMVECTOR xa{ DirectX::XMVectorSet(a.GetX(), a.GetY(), a.GetZ(), a.GetW()) };
+		const DirectX::XMVECTOR xb{ DirectX::XMVectorSet(b.GetX(), b.GetY(), b.GetZ(), b.GetW()) };
+		const std::array<float, 5> alphas{ 0.1f, 0.25f, 0.5f, 0.75f, 0.9f };
+		float previousAngle{ 0.0f };
+		for (std::size_t i{ 0 }; i < alphas.size(); ++i)
+		{
+			const zen::Quaternion s{ zen::Quaternion::Slerp(a, b, alphas[i]) };
+			EXPECT_TRUE(s.IsNormalized(1.0e-5f));
+			DirectX::XMFLOAT4 expected{};
+			DirectX::XMStoreFloat4(&expected, DirectX::XMQuaternionSlerp(xa, xb, alphas[i]));
+			const zen::Quaternion e{ expected.x, expected.y, expected.z, expected.w };
+			EXPECT_NEAR(std::fabs(s.Dot(e)), 1.0f, 1.0e-6f) << "alpha " << alphas[i];
+			// a からの角度が alpha に比例する(角速度一定)。Nlerp はここが線形にならない。
+			const float angle{ (a.Conjugated() * s).AngleRadians() };
+			const float total{ (a.Conjugated() * b).AngleRadians() };
+			EXPECT_NEAR(angle, total * alphas[i], 2.0e-4f) << "alpha " << alphas[i];
+			EXPECT_GT(angle, previousAngle);
+			previousAngle = angle;
+		}
+
+		// -b は同じ回転: 符号を合わせて短い方の弧を通る(結果は b との Slerp と同じ回転)。
+		const zen::Quaternion negB{ -b.GetX(), -b.GetY(), -b.GetZ(), -b.GetW() };
+		const zen::Quaternion viaNeg{ zen::Quaternion::Slerp(a, negB, 0.4f) };
+		EXPECT_NEAR(std::fabs(viaNeg.Dot(zen::Quaternion::Slerp(a, b, 0.4f))), 1.0f, 1.0e-6f);
+
+		// ほぼ同じ向き(1 歩分の小さな回転)でも退化しない(Nlerp と一致・正規化されている)。
+		const zen::Quaternion near{ zen::Quaternion::FromRotationY(0.3f + 1.0e-3f) };
+		const zen::Quaternion tiny{ zen::Quaternion::Slerp(a, near, 0.5f) };
+		EXPECT_TRUE(tiny.IsNormalized(1.0e-6f));
+		EXPECT_NEAR(std::fabs(tiny.Dot(zen::Quaternion::Nlerp(a, near, 0.5f))), 1.0f, 1.0e-6f);
+		// 0.5 mrad は float の acos では 0 に潰れる(w が 1.0f に丸まる)ので、角度ではなく中点の回転そのものと比べる。
+		EXPECT_NEAR(std::fabs(tiny.Dot(zen::Quaternion::FromRotationY(0.3f + 0.5e-3f))), 1.0f, 1.0e-6f);
+		EXPECT_NEAR(tiny.GetY(), std::sin(0.5f * (0.3f + 0.5e-3f)), 1.0e-6f);
+	}
+
 	TEST(QuaternionTest, LengthAndNormalizationFallBackOnZeroAndNonFinite)
 	{
 		const zen::Quaternion value{ 1.0f, -2.0f, 3.0f, -4.0f }; // 長さ² = 30

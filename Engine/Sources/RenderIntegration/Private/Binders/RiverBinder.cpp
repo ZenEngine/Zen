@@ -13,8 +13,7 @@
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/ColliderComponent.h>
 #include <ZnEngine/Components/RigidBodyComponent.h>
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h> // 流れの焼きの障害物(岩などのコライダー。River.md §12)
-#include <ZnPhysics/PhysicsQueryScene.h>
+#include <ZnPhysicsIntegration/WorldPhysicsAttachment.h> // 流れの焼きの障害物(岩などのコライダー。編集中も立っている静的ボディ。River.md §12)
 #include <ZnEngine/Assets/ResTerrain.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Entity/World.h>
@@ -48,7 +47,7 @@ namespace zen
 				return TerrainSplineComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				TerrainSplineComponent& component{ *Cast<TerrainSplineComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
@@ -357,17 +356,12 @@ namespace zen
 				binding.boundsMinZ = minZ;
 				binding.boundsMaxZ = maxZ;
 
-				WorldQueryAttachment* query{ _context.world.Subsystems().Get<WorldQueryAttachment>() };
-				if (query == nullptr)
+				WorldPhysicsAttachment* physics{ _context.world.Subsystems().Get<WorldPhysicsAttachment>() };
+				if (physics == nullptr)
 				{
 					return 0;
 				}
-				query->Refresh();
-				const PhysicsQueryScene* scene{ query->Scene() };
-				if (scene == nullptr)
-				{
-					return 0;
-				}
+				physics->SyncBindings();
 				std::vector<uint64_t> excluded{};                  // 地形・動く物(当たったら足して撃ち直す)
 				std::unordered_map<uint64_t, bool> obstacleOf{};    // entity raw → 障害物か(判定の使い回し)
 				const auto isObstacle{ [&](const uint64_t raw)
@@ -380,8 +374,7 @@ namespace zen
 					}
 					return it->second;
 				} };
-				PhysicsQueryFilter filter{};
-				filter.layerMask = WorldQueryAttachment::kLayerVisible;
+				WorldPhysicsAttachment::QueryFilter filter{ .includeVisible = true, .includeHidden = false, .surfaces = true };
 				const Vector3f down{ 0.0f, -1.0f, 0.0f };
 				const Vector3f up{ 0.0f, 1.0f, 0.0f };
 				uint32_t raised{ 0 };
@@ -396,21 +389,26 @@ namespace zen
 					domain.CellCenter(i, x, z);
 					const float floor{ std::isnan(domain.bed[i]) ? surface - domain.fallbackDepth : domain.bed[i] };
 					const float top{ surface + kObstacleCastHeight };
-					PhysicsQueryHit hit{};
+					WorldPhysicsAttachment::QueryHit hit{};
 					bool found{ false };
 					for (uint32_t attempt = 0; attempt < 8; ++attempt)
 					{
-						filter.excludeUserIds = Span<const uint64_t>{ excluded.data(), excluded.size() };
-						if (!scene->CastRay(Vector3f{ x, top, z }, down, top - floor + 0.05f, filter, hit))
+						filter.excludeEntities = Span<const uint64_t>{ excluded.data(), excluded.size() };
+						if (!physics->CastRay(Vector3f{ x, top, z }, down, top - floor + 0.05f, filter, hit))
 						{
 							break;
 						}
-						if (isObstacle(hit.userId))
+						const uint64_t hitEntity{ static_cast<uint64_t>(hit.entity) };
+						if (isObstacle(hitEntity))
 						{
 							found = true;
 							break;
 						}
-						excluded.push_back(hit.userId);
+						if (hitEntity == 0)
+						{
+							break; // 結線元の無い Body(焼き込み配置)は除外できない = これ以上は撃ち直さない
+						}
+						excluded.push_back(hitEntity);
 					}
 					if (!found)
 					{
@@ -423,15 +421,15 @@ namespace zen
 					}
 					// 下に空き(橋の下面が水面より上)= 水が通る。岩の中から上へ撃つと、凸形状は開始点で当たり、メッシュは裏面を
 					// 拾わない = どちらも「空きなし」になる。
-					PhysicsQueryHit underside{};
-					filter.excludeUserIds = Span<const uint64_t>{ excluded.data(), excluded.size() };
-					if (scene->CastRay(Vector3f{ x, floor + 0.02f, z }, up, obstacleTop - floor, filter, underside)
+					WorldPhysicsAttachment::QueryHit underside{};
+					filter.excludeEntities = Span<const uint64_t>{ excluded.data(), excluded.size() };
+					if (physics->CastRay(Vector3f{ x, floor + 0.02f, z }, up, obstacleTop - floor, filter, underside)
 						&& underside.position.GetY() > surface)
 					{
 						continue;
 					}
 					domain.bed[i] = (std::min)(obstacleTop, surface + 1.0f);
-					binding.obstacles.push_back(hit.userId);
+					binding.obstacles.push_back(static_cast<uint64_t>(hit.entity));
 					++raised;
 				}
 				std::sort(binding.obstacles.begin(), binding.obstacles.end());

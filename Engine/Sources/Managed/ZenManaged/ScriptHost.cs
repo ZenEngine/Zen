@@ -124,12 +124,9 @@ public static class ScriptHost
     // 既定は play(スタンドアロン起動)。エディタは接続後 script.stop で edit mode に落とす。
     private static bool _playing = true;
 
-    // play セッション世代(play 開始のたびに増える)。ComponentLifetime が「自分の play がまだ
-    // 生きているか」を停止→再開の跨ぎ込みで判定するための番号。
+    // play セッション世代(play 開始のたびに増える)。GameSession が「自分の play がまだ生きているか」を
+    // 停止→再開の跨ぎ込みで判定するための番号。
     private static int _playSession;
-
-    /// <summary>指定世代の play セッションが今も実行中か(ComponentLifetime.IsActive の裏)。</summary>
-    internal static bool IsPlaySessionActive(int session) => _playing && session == _playSession;
 
     /// <summary>play 中か(GameSession.Current の裏)。</summary>
     internal static bool IsPlaying => _playing;
@@ -303,7 +300,7 @@ public static class ScriptHost
             GameSession.Pump();
             if (Halted) { return; }
 
-            // 止まっている間に保留したもの: attach の生成 → OnSimulate の開始 → Ready の発火。
+            // 止まっている間に保留したもの: attach の生成 → OnBegin の開始 → Ready の発火。
             RunDeferredStarts();
             if (Halted) { return; }
 
@@ -377,6 +374,7 @@ public static class ScriptHost
     private static void RunFixedStep(float deltaSeconds, ulong frameNumber)
     {
         ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep); // NextFixedStep=各ステップ冒頭
+        DispatchOverlapEvents(); // 前のステップの重なりの Begin / End(ZnTask の継続の後・スクリプトの FixedStep の前。OverlapEvents.md §1.5 g)
         DispatchPhase(
             UpdatePhase.FixedStep,
             new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
@@ -413,40 +411,40 @@ public static class ScriptHost
         }
     }
 
-    // OnSimulate を override している型か(型ごとに 1 回だけ reflection で判定してキャッシュ。
+    // OnBegin を override している型か(型ごとに 1 回だけ reflection で判定してキャッシュ。
     // 生成 descriptor へ焼く移行はここが単一の判定点=差し替えは 1 箇所)。
-    private static readonly Dictionary<Type, bool> _hasSimulateCache = new();
+    private static readonly Dictionary<Type, bool> _hasBeginCache = new();
 
-    private static bool HasSimulate(Component instance)
+    private static bool HasBegin(Component instance)
     {
         Type type = instance.GetType();
-        if (!_hasSimulateCache.TryGetValue(type, out bool has))
+        if (!_hasBeginCache.TryGetValue(type, out bool has))
         {
-            has = type.GetMethod(nameof(Component.OnSimulate))?.DeclaringType != typeof(Component);
-            _hasSimulateCache[type] = has;
+            has = type.GetMethod(nameof(Component.OnBegin))?.DeclaringType != typeof(Component);
+            _hasBeginCache[type] = has;
         }
         return has;
     }
 
     /// <summary>
-    /// play スコープの async ライフサイクル(OnSimulate)を起動する。呼び出し元が ambient owner
+    /// play スコープの async ライフサイクル(OnBegin)を起動する。呼び出し元が ambient owner
     /// (TaskScope.CurrentRaw = record.EnsureScope())を設定済みであること — body の ZnTask はそのスコープに属し、
     /// detach の Cancel / play 停止の CancelAll で自動キャンセルされる。
     /// </summary>
-    private static void StartSimulate(ScriptRecord record, Component instance)
+    private static void StartBegin(ScriptRecord record, Component instance)
     {
-        if (!HasSimulate(instance))
+        if (!HasBegin(instance))
         {
             return; // override しない型は起動コストもゼロ
         }
         try
         {
-            _ = instance.OnSimulate(new ComponentLifetime(instance, _playSession));
+            _ = instance.OnBegin(record.EnsureScope().Token); // 本体はこのスコープに属し、トークンも同じスコープの物
         }
         catch (Exception e)
         {
             // 最初の await より前の同期区間で投げた場合はここへ来る(以降は ZnTask 側の失敗経路)。
-            Native.LogError($"OnSimulate threw ({record.TypeName}): {e}");
+            Native.LogError($"OnBegin threw ({record.TypeName}): {e}");
         }
     }
 
@@ -469,21 +467,21 @@ public static class ScriptHost
             _deferredInstantiate.Clear();
             if (play)
             {
-                _playSession++; // 新しい play セッション(前セッションの ComponentLifetime は失効)
+                _playSession++; // 新しい play セッション(前セッションの GameSession は失効)
                 ZnClock.Game.Reset();
                 // ゲームプレイ用乱数の根を起動構成の seed から作り直す(GameVerificationLoop.md §6.2。GameSession より前=GameRules から引ける)。
                 unsafe
                 {
                     ZnRandom.ResetRoots(Native.Api.GetGameSeed != null ? Native.Api.GetGameSeed() : 0ul);
                 }
-                GameSession.OnPlayStarted(_playSession); // OnEnable/OnSimulate より前(スクリプトが Current を引ける)
+                GameSession.OnPlayStarted(_playSession); // OnEnable/OnBegin より前(スクリプトが Current を引ける)
                 ScriptDataLoader.Clear(); // 編集中に値が変わった ScriptData を前の Play のインスタンスで返さない
             }
             else
             {
                 GameSession.OnPlayStopping(); // 以後の Possess/参加を拒否(OnDisable・finally から触られても増えない)
             }
-            // 遷移通知: play 開始=OnEnable+OnSimulate 起動、停止=OnDisable(インスタンスは生きたまま
+            // 遷移通知: play 開始=OnEnable+OnBegin 起動、停止=OnDisable(インスタンスは生きたまま
             // =Inspector は動き続ける)。
             foreach (ScriptRecord record in SnapshotRecords())
             {
@@ -497,7 +495,7 @@ public static class ScriptHost
                     if (play)
                     {
                         record.Instance.OnEnable();
-                        StartOrDeferSimulate(record, record.Instance); // GameSession の準備完了までは保留
+                        StartOrDeferBegin(record, record.Instance); // GameSession の準備完了までは保留
                     }
                     else
                     {
@@ -518,7 +516,7 @@ public static class ScriptHost
                 // 停止中に継続が走らない契約: play→edit で全 ZnTask をキャンセル(finally は走る)。
                 // 巻き戻しの思想(真実はエディタ/blob)とも一貫=停止で走行状態は残さない。
                 ZnTaskScheduler.CancelAll();
-                _pendingSimulate.Clear();
+                _pendingBegin.Clear();
                 // 最後にセッションの取り消しスコープを逆順に解放(入力の結線を降ろす。active world はまだ game)。
                 GameSession.OnPlayStopped();
             }
@@ -1089,25 +1087,25 @@ public static class ScriptHost
 
     private static readonly HashSet<string> _reportedFormerNames = new(StringComparer.Ordinal);
 
-    // GameSession の準備完了まで開始を保留している OnSimulate(Docs/Design/GameFramework.md §4)。
-    private static readonly List<ScriptRecord> _pendingSimulate = new();
+    // GameSession の準備完了まで開始を保留している OnBegin(Docs/Design/GameFramework.md §4)。
+    private static readonly List<ScriptRecord> _pendingBegin = new();
 
-    /// <summary>OnSimulate を始める。GameSession がまだ準備中なら、準備完了まで保留する。</summary>
-    private static void StartOrDeferSimulate(ScriptRecord record, Component instance)
+    /// <summary>OnBegin を始める。GameSession がまだ準備中なら、準備完了まで保留する。</summary>
+    private static void StartOrDeferBegin(ScriptRecord record, Component instance)
     {
         if (GameSession.IsGameplayOpen())
         {
-            StartSimulate(record, instance);
+            StartBegin(record, instance);
         }
-        else if (!_pendingSimulate.Contains(record))
+        else if (!_pendingBegin.Contains(record))
         {
-            _pendingSimulate.Add(record);
+            _pendingBegin.Add(record);
         }
     }
 
     /// <summary>
     /// 止まっている間に保留した開始を、進めるフレームで行う(PlayPause.md §5 の順序: attach の生成 →
-    /// OnSimulate の開始 → Ready の発火)。止まっていないフレームでは、どれも空なので何もしない。
+    /// OnBegin の開始 → Ready の発火)。止まっていないフレームでは、どれも空なので何もしない。
     /// </summary>
     private static void RunDeferredStarts()
     {
@@ -1132,7 +1130,7 @@ public static class ScriptHost
         }
         if (GameSession.IsGameplayOpen())
         {
-            OnGameplayReady(); // 準備完了の瞬間に止めたため始めていなかった OnSimulate
+            OnGameplayReady(); // 準備完了の瞬間に止めたため始めていなかった OnBegin
             if (Halted)
             {
                 return;
@@ -1141,10 +1139,10 @@ public static class ScriptHost
         GameSession.FireDeferredReady();
     }
 
-    /// <summary>GameSession が準備完了になった: 保留していた OnSimulate を始める(GameSession が呼ぶ)。</summary>
+    /// <summary>GameSession が準備完了になった: 保留していた OnBegin を始める(GameSession が呼ぶ)。</summary>
     internal static void OnGameplayReady()
     {
-        if (_pendingSimulate.Count == 0)
+        if (_pendingBegin.Count == 0)
         {
             return;
         }
@@ -1152,8 +1150,8 @@ public static class ScriptHost
         {
             return; // 準備完了の瞬間に Pause 予約が実効になった: 始めずに保留したまま(次の進めるフレームで始める)
         }
-        ScriptRecord[] pending = _pendingSimulate.ToArray();
-        _pendingSimulate.Clear();
+        ScriptRecord[] pending = _pendingBegin.ToArray();
+        _pendingBegin.Clear();
         foreach (ScriptRecord record in pending)
         {
             if (record.Instance is not { Detached: false } instance)
@@ -1164,7 +1162,7 @@ public static class ScriptHost
             try
             {
                 TaskScope.CurrentRaw = record.EnsureScope();
-                StartSimulate(record, instance);
+                StartBegin(record, instance);
             }
             finally
             {
@@ -1286,7 +1284,7 @@ public static class ScriptHost
             RebindReferrers(record.EntityHandle);
             if (_playing)
             {
-                StartOrDeferSimulate(record, instance); // play 中の後付け attach は即シミュレーション開始(準備中なら保留)
+                StartOrDeferBegin(record, instance); // play 中の後付け attach は即シミュレーション開始(準備中なら保留)
             }
         }
         catch (Exception e)
@@ -1407,7 +1405,7 @@ public static class ScriptHost
 
     private static void SafeDetach(ScriptRecord record, bool abortTasks = false)
     {
-        _pendingSimulate.Remove(record);
+        _pendingBegin.Remove(record);
         try
         {
             if (record.Instance != null && !record.PendingStart)
@@ -1468,6 +1466,154 @@ public static class ScriptHost
             snapshot.AddRange(records);
         }
         return snapshot;
+    }
+
+    //--- 重なりのイベント(Docs/Design/OverlapEvents.md §1.5 g)---
+    private static readonly List<OverlapEvent> _overlapEvents = new();   // この固定ステップに配った分(Physics.OverlapEventsThisStep)
+    private static readonly List<Component> _overlapTargets = new();     // 配る相手の固定(ハンドラの attach / detach に対して安全)
+    private static readonly Dictionary<Type, bool> _hasOverlapCache = new(); // OnOverlapBegin / End を override している型
+    private static bool _overlapRedeliverInitial;                        // ホットリロード: 次の配りで今の集合を Initial として配り直す
+    private const int OverlapTakeBatch = 256;
+
+    internal static IReadOnlyList<OverlapEvent> OverlapEventsThisStep => _overlapEvents;
+
+    private static bool HasOverlapHandlers(Component instance)
+    {
+        Type type = instance.GetType();
+        if (!_hasOverlapCache.TryGetValue(type, out bool has))
+        {
+            has = type.GetMethod(nameof(Component.OnOverlapBegin))?.DeclaringType != typeof(Component)
+                || type.GetMethod(nameof(Component.OnOverlapEnd))?.DeclaringType != typeof(Component);
+            _hasOverlapCache[type] = has;
+        }
+        return has;
+    }
+
+    /// <summary>
+    /// 固定ステップの最初: 物理が記録した前のステップの Begin / End を引き取り、受け手の Entity → 相手の Entity の順に、
+    /// 各 Entity のスクリプト(付いた順)へ配る。**配る相手は配り始める前に列ごと固定**し(ハンドラで足したコンポーネントには今回は配らない)、
+    /// 呼び出しごとに例外を分ける(DispatchPhase と同じ規則)。Gameplay の門が閉じていれば引き取らない(物理側に保持 = 次のステップへ)。
+    /// </summary>
+    private static unsafe void DispatchOverlapEvents()
+    {
+        _overlapEvents.Clear();
+        if (!GameSession.IsGameplayOpen() || Native.Api.PhysicsTakeOverlapEvents == null)
+        {
+            return;
+        }
+        OverlapEventNative* buffer = stackalloc OverlapEventNative[OverlapTakeBatch];
+        // 保留(前のステップの Begin / End)を全部引き取る。
+        int taken;
+        do
+        {
+            taken = Native.Api.PhysicsTakeOverlapEvents(buffer, OverlapTakeBatch);
+            for (int i = 0; i < taken; i++) { _overlapEvents.Add(new OverlapEvent(in buffer[i])); }
+        }
+        while (taken == OverlapTakeBatch);
+        int pendingCount = _overlapEvents.Count;
+        // リロードの配り直しかどうかはフラグで持つ(件数で判定すると、今の集合が空のとき保留の End が作り直した型にも届く)。
+        bool redeliver = _overlapRedeliverInitial;
+        if (redeliver)
+        {
+            // ホットリロード(§1.5 g): 保留は**作り直されないコンポーネント(常駐 = ゲームの型でない)**にだけ配る(捨てると受けた Begin の End が
+            // 失われる)。作り直されたコンポーネント(ゲームの型)には、今の集合を Initial の Begin として配り直す。
+            _overlapRedeliverInitial = false;
+            int total = 0;
+            int written = Native.Api.PhysicsCollectOverlaps(buffer, OverlapTakeBatch, &total);
+            if (total > OverlapTakeBatch)
+            {
+                OverlapEventNative[] large = new OverlapEventNative[total];
+                fixed (OverlapEventNative* p = large)
+                {
+                    written = Native.Api.PhysicsCollectOverlaps(p, total, &total);
+                    for (int i = 0; i < written; i++) { _overlapEvents.Add(new OverlapEvent(in p[i])); }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < written; i++) { _overlapEvents.Add(new OverlapEvent(in buffer[i])); }
+            }
+        }
+        if (_overlapEvents.Count == 0)
+        {
+            return;
+        }
+        // 配る相手を列ごと固定する(イベント e の相手 = _overlapTargets[ranges[e] .. ranges[e+1])。
+        _overlapTargets.Clear();
+        int[] ranges = new int[_overlapEvents.Count + 1];
+        for (int e = 0; e < _overlapEvents.Count; e++)
+        {
+            ranges[e] = _overlapTargets.Count;
+            OverlapEvent ev = _overlapEvents[e];
+            // リロードの配り直し: 保留(先頭 pendingCount 件)は常駐のコンポーネントへ、Initial の配り直しはゲームの型へ。
+            bool? gameTypesOnly = redeliver ? e >= pendingCount : null;
+            CollectOverlapTargets(ev.Receiver.Entity.Id, gameTypesOnly);
+            if (ev.Other.Entity.Id != ev.Receiver.Entity.Id)
+            {
+                CollectOverlapTargets(ev.Other.Entity.Id, gameTypesOnly);
+            }
+        }
+        ranges[_overlapEvents.Count] = _overlapTargets.Count;
+        for (int e = 0; e < _overlapEvents.Count; e++)
+        {
+            OverlapEvent ev = _overlapEvents[e];
+            for (int i = ranges[e]; i < ranges[e + 1]; i++)
+            {
+                Component target = _overlapTargets[i];
+                if (target.Detached)
+                {
+                    continue; // 前のハンドラが外した
+                }
+                ScriptRecord? record = FindRecord(target);
+                try
+                {
+                    TaskScope.CurrentRaw = record?.EnsureScope();
+                    if (ev.IsBegin) { target.OnOverlapBegin(in ev); } else { target.OnOverlapEnd(in ev); }
+                }
+                catch (Exception ex)
+                {
+                    Native.LogError($"Script {(ev.IsBegin ? "OnOverlapBegin" : "OnOverlapEnd")} threw ({target.GetType().FullName}): {ex}");
+                }
+            }
+        }
+        TaskScope.CurrentRaw = null;
+        _overlapTargets.Clear();
+    }
+
+    /// <summary>entity のスクリプトのうちハンドラを持つものを集める。gameTypesOnly: null = 全部 / true = ゲームの型だけ / false = 組み込みの型だけ。</summary>
+    private static void CollectOverlapTargets(ulong entityId, bool? gameTypesOnly)
+    {
+        if (!_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
+        {
+            return;
+        }
+        foreach (ScriptRecord record in records)
+        {
+            if (record.Instance is not { } instance || record.PendingStart || !HasOverlapHandlers(instance))
+            {
+                continue;
+            }
+            if (gameTypesOnly.HasValue && _gameTypes.ContainsKey(record.TypeName) != gameTypesOnly.Value)
+            {
+                continue;
+            }
+            _overlapTargets.Add(instance);
+        }
+    }
+
+    private static ScriptRecord? FindRecord(Component instance)
+    {
+        if (_instances.TryGetValue(instance.Entity.Id, out List<ScriptRecord>? records))
+        {
+            foreach (ScriptRecord record in records)
+            {
+                if (ReferenceEquals(record.Instance, instance))
+                {
+                    return record;
+                }
+            }
+        }
+        return null;
     }
 
     // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
@@ -1797,6 +1943,10 @@ public static class ScriptHost
                     if (record.Instance != null) { resolved++; }
                 }
             }
+        if (_gameContext != null || _assemblyGeneration > 0)
+        {
+            _overlapRedeliverInitial = true; // リロード: 作り直したコンポーネントへ今の重なりを Initial として配り直す(OverlapEvents.md §1.5 g)
+        }
         }
         finally
         {
@@ -1938,7 +2088,8 @@ public static class ScriptHost
         }
         // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
-        _hasSimulateCache.Clear();
+        _hasBeginCache.Clear();
+        _hasOverlapCache.Clear();
         ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
         UserSettings.OnAssemblyUnloading(_gameContext); // ゲームの設定の型・購読を外す(値は設定の木に残る)
         ScriptDataLoader.DropCollectible(); // ゲーム側の型の ScriptData インスタンス(次の Load で作り直す)

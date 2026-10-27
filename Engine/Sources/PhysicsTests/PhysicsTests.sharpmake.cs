@@ -21,7 +21,6 @@ namespace Zen
 
             conf.AddPrivateDependency<PhysicsProject>(target);
             conf.AddPrivateDependency<PhysicsIntegrationProject>(target); // World⇄剛体結線の統合テスト
-            conf.AddPrivateDependency<CameraProject>(target);             // SpringArm(衝突 probe が物理を使う)
             conf.AddPrivateDependency<EngineProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
             conf.AddPrivateDependency<GoogleTestProject>(target);

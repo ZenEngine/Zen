@@ -259,5 +259,20 @@ namespace zen
 		};
 		std::unordered_map<uint32_t, SharedShape> shapes{};
 		uint32_t nextShapeId{ 1 }; // 0 = 無効
+
+		/**
+		* CreateBody(parts) で**複合**にしたボディの部品数(BodyID の index+sequence → 部品数。無ければ 1 = 単体)。
+		* 形状だけからは「部品の複合」と「1 部品が複合形状(複数ハルの凸包)」を見分けられないので、ここで覚える。
+		*/
+		std::unordered_map<uint32_t, uint32_t> partCounts{};
+
+		/**
+		* ボディの部品 partIndex の形と、その**重心**のワールド変換(問い合わせに渡す形)。ボディのロックは戻る前に外す
+		* (呼び手がこの後に NarrowPhaseQuery を回せる)。無効 / 部品が無い = false。
+		*/
+		[[nodiscard]] bool ResolveBodyPart(JPH::BodyID id, uint32_t partIndex, JPH::RefConst<JPH::Shape>& outShape,
+			JPH::RMat44& outCenterOfMassTransform) const;
+		/** ヒットのサブシェイプ ID → 部品番号(複合でなければ 0)。 */
+		[[nodiscard]] uint32_t PartIndexOf(JPH::BodyID id, JPH::SubShapeID subShapeId) const;
 	};
 }

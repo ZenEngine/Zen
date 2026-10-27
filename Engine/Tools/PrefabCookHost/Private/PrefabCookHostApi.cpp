@@ -1,29 +1,27 @@
 // Prefab の cook を C ABI で公開する cooker DLL。エディタ(PrefabCooker.cs)が P/Invoke する。
 //
-// 変換は **中間 JSON(フラット化済み)→ タグ付きバイナリ(cooked)**。
-// エディタ側が「参照 + 疎な差分」を解決してフラットなエンティティ列にし、ここが reflection で
-// コンポーネントを組んで **SaveTagged**(fieldId 駆動・パース不要)へ落とす。
-//
-// なぜネイティブか: cooked の意味論(fieldId のハッシュ・kind・継承順・Transient)の真実は C++ の TypeInfo
-// ただ 1 つ。C# の TaggedBinarySerializer は別形式(ZTBS = エディタ同期用)なので、C# で書くと二つ目の真実になる。
-// SceneSync/ZTBS の語彙は**ランタイムへ持ち込まない**(エディタ専用の適用器を引き上げない)。
+// 変換は **中間 JSON(フラット化済み)→ cooked エンティティ列('ZPFB' v5)**。
+// エディタ側が「参照 + 疎な差分」を解決してフラットなエンティティ列にし、コンポーネントの値は
+// **ZTFS v2 名前キー document**(C# StructValueTaggedCodec。SceneSync と同じエンコーダ)を hex で渡す。
+// ここは値を解釈し直さず**そのまま** cooked へ書く(ランタイムの読み口は SceneSync と同じ ReadComponentValues
+// = Docs/Design/PlayPathUnificationPlan.md D1)。型の検証(登録済み・生成可能・document が型へ適用できる)はここで行う。
+// v4 までは JSON → reflection → SaveTagged(C++ タグ付きバイナリ)で、PIE と読み口が 2 本に分かれていた。
 //
 // .znasset のエンベロープ(AssetId/型 ID/Imports)は従来どおり C# 側が包むため、本 DLL は payload だけを出力する。
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnCore/Reflection/ObjectRefTranslator.h>
+#include <ZnEngine/Entity/ComponentValues.h> // ReadComponentValues(値の検証。ランタイムと同じ読み口)
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/FileHandle.h>
 #include <ZnFileSystem/IFileProvider.h>
-#include <ZnFileSystem/StructuredArchive.h>
-#include <ZnFileSystem/TaggedSerialization.h>
 #include <ZnJson/JsonSerializer.h>
 #include <ZnWorldPartitionCook/LevelPartitioner.h>
 // Engine 以外のモジュールにあるコンポーネント(型登録を読み込ませるために各モジュールの型を 1 つずつ参照する)
-#include <ZnCamera/SpringArmComponent.h>
 #include <ZnNavigationIntegration/NavigationComponents.h>
 #include <ZnRenderIntegration/PostProcess/ExposureEffect.h>
 
@@ -40,11 +38,9 @@ ZEN_IMPLEMENT_MODULE(zen::DefaultModuleImpl, PrefabCookHost)
 
 namespace
 {
-	// cooked Prefab のヘッダ(ランタイムの PrefabInstantiator と一致させる)。'ZPFB'。
-	constexpr uint32_t kCookedMagic{ 0x5A504642u };
-	// v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)を追加
-	// v4: コンポーネント record に componentLocalId:u64(型名の直後)。参照プロパティ(ComponentHandle)の解決キー
-	constexpr uint32_t kCookedVersion{ 4 }; // PrefabInstantiator と一致させる
+	// cooked Prefab のヘッダ(PrefabInstantiator.h の定数が単一の真実。形式もそこに書いてある)。
+	constexpr uint32_t kCookedMagic{ zen::kCookedEntitiesMagic };
+	constexpr uint32_t kCookedVersion{ zen::kCookedEntitiesVersion };
 
 	// スクリプトのデータアンカー型名(C++ ScriptComponent / C# PrefabJsonWriter.ScriptComponentTypeName と一致)。
 	constexpr std::u8string_view kScriptComponentTypeName{ u8"ScriptComponent" };
@@ -61,7 +57,6 @@ namespace
 	{
 		(void)&zen::EntityComponent::StaticTypeInfo();       // Engine
 		(void)&zen::ExposureEffect::StaticTypeInfo();        // RenderIntegration(ポストプロセスの効果)
-		(void)&zen::SpringArmComponent::StaticTypeInfo();    // Camera
 		(void)&zen::NavMeshBoundsComponent::StaticTypeInfo(); // NavigationIntegration
 	}
 
@@ -77,33 +72,16 @@ namespace
 	}
 
 	/**
-	* 参照プロパティ(EntityHandle / ComponentHandle)の id を、cook の 1 往復(JSON → 実体 → SaveTagged)の間だけ
-	* **ハンドルのビットにそのまま載せて運ぶ**変換器。cook host に World は無く、id を解決する相手が居ない。
-	* 読んだ id をそのまま書き戻すだけなので、実体は cook の外へ出ない(直後に破棄する)。
+	* 参照プロパティ(EntityHandle / ComponentHandle)の id を、検証の適用(document → 実体)の間だけ
+	* **ハンドルのビットにそのまま載せる**変換器。cook host に World は無く、id を解決する相手が居ない。
+	* 実体は検証にだけ使い、cooked へは document をそのまま書く(直後に破棄する)。
 	*/
-	class RawIdPassthrough final : public zen::ObjectRefTranslator
+	/** 検証のための引き当て: 参照は引かない(cook の時点で相手の実体は無い。値の形が読めることだけ確かめる)。 */
+	class NoObjectRefs final : public zen::ObjectRefLookup
 	{
 	public:
-		[[nodiscard]] uint64_t SaveEntityRef(const void* handle) override
-		{
-			return static_cast<const zen::EntityHandle*>(handle)->raw;
-		}
-		void LoadEntityRef(void* handle, const uint64_t entityId) override
-		{
-			static_cast<zen::EntityHandle*>(handle)->raw = entityId;
-		}
-		void SaveComponentRef(const void* handle, uint64_t& outEntityId, uint64_t& outComponentId) override
-		{
-			const zen::ComponentHandle& value{ *static_cast<const zen::ComponentHandle*>(handle) };
-			outEntityId = value.owner.raw;
-			outComponentId = value.serial;
-		}
-		void LoadComponentRef(void* handle, const uint64_t entityId, const uint64_t componentId) override
-		{
-			zen::ComponentHandle& value{ *static_cast<zen::ComponentHandle*>(handle) };
-			value.owner.raw = entityId;
-			value.serial = componentId;
-		}
+		[[nodiscard]] zen::EntityHandle FindEntity(uint64_t) const override { return zen::EntityHandle{}; }
+		[[nodiscard]] zen::ComponentHandle FindComponent(uint64_t, uint64_t) const override { return zen::ComponentHandle{}; }
 	};
 
 	[[nodiscard]] bool DecodeHex(const zen::StringView text, std::vector<uint8_t>& out)
@@ -371,10 +349,11 @@ namespace
 	}
 
 	/**
-	* コンポーネント 1 個: JSON(名前駆動)→ 実体 → SaveTagged(ID 駆動)。
+	* コンポーネント 1 個: JSON { "type", "id", "fields": "<ZTFS v2 の hex>" } → record(型名 + id + document)。
 	*
 	* 型は EntityComponent 派生でデフォルト構築可能でなければならない(reflection の CanConstruct)。
-	* 生成 → ReadReflected でフィールド適用 → SaveTagged で書き出し → 破棄、の 1 往復。
+	* 検証 = 実体を 1 個組んでランタイムと同じ ReadComponentValues で document を適用できること(壊れた document を cooked に入れない)。
+	* 書くのは C# が書いた document そのもの(値を C++ で書き直さない = PIE の SceneSync と同じバイト列が届く)。
 	*/
 	[[nodiscard]] bool CookComponent(zen::JsonReader& reader, zen::BinaryWriter& writer)
 	{
@@ -408,29 +387,47 @@ namespace
 			return false;
 		}
 
-		// 実体を 1 個組んで、JSON のフィールドを reflection で流し込む。
-		RawIdPassthrough refs{}; // 参照プロパティの id を JSON → cooked へ素通しする
-		std::vector<std::byte> storage(type->GetSize());
-		type->ConstructAt(storage.data());
-		bool ok{ true };
+		const std::string name{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() };
 		if (reader.BeginField(u8"properties"))
 		{
-			// 欠落フィールドは既定値のまま(疎な JSON を許す = スキーマ進化に強い)。
-			ok = zen::ReadReflected(reader, storage.data(), *type, &refs);
+			// v4 までの中間 JSON(名前駆動の値)。今のエディタは書かない = 古いエディタと新しい cook ツールの組み合わせ。
 			reader.EndField();
-			if (!ok)
+			SetLastError("component '" + name + "': intermediate JSON uses the old 'properties' form (update the editor)");
+			return false;
+		}
+		std::vector<uint8_t> fields{};
+		if (reader.BeginField(u8"fields"))
+		{
+			zen::String hex{};
+			const bool decoded{ reader.ReadString(hex) && DecodeHex(hex.ToView(), fields) };
+			reader.EndField();
+			if (!decoded)
 			{
-				SetLastError("component '" + std::string{ reinterpret_cast<const char*>(typeName.GetData()), typeName.Len() }
-					+ "': properties do not match the type");
+				SetLastError("component '" + name + "': 'fields' is not a hex string");
+				return false;
 			}
 		}
 
+		// 検証: 実体を 1 個組んで、ランタイムと同じ読み口で適用できること(空 = 既定値のまま = 可)。
+		bool ok{ true };
+		if (!fields.empty())
+		{
+			const NoObjectRefs refs{};
+			std::vector<std::byte> storage(type->GetSize());
+			type->ConstructAt(storage.data());
+			ok = zen::ReadComponentValues(storage.data(), *type,
+				zen::Span<const std::byte>{ reinterpret_cast<const std::byte*>(fields.data()), fields.size() },
+				zen::ComponentValueSource{ &refs, nullptr });
+			type->DestructAt(storage.data());
+			if (!ok)
+			{
+				SetLastError("component '" + name + "': fields are not a valid ZTFS v2 document");
+			}
+		}
 		if (ok)
 		{
-			writer(typeName, componentId);
-			zen::SaveTagged(writer, storage.data(), *type, &refs);
+			writer(typeName, componentId, fields);
 		}
-		type->DestructAt(storage.data());
 		return ok;
 	}
 }

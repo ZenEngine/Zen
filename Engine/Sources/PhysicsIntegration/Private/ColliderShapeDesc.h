@@ -1,6 +1,6 @@
 #pragma once
 // ColliderComponent 派生(Box/Sphere/Capsule)→ PhysicsShapeDesc の変換(モジュール Private 共有)。
-// ボディ結線(WorldPhysicsAttachment)とボディ無しクエリ(WorldQueryAttachment)が同じ規則で形状を作る。
+// ボディ結線(WorldPhysicsAttachment)が形状を作る規則(collider → PhysicsShapeDesc)。
 #include <ZnPhysics/PhysicsTypes.h>
 #include <ZnEngine/Components/ColliderComponent.h>
 #include <ZnEngine/Components/BoxColliderComponent.h>

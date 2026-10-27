@@ -40,10 +40,23 @@ namespace zen
 				return StaticMeshComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, const ChangeKind kind) override
 			{
 				StaticMeshComponent& component{ *Cast<StaticMeshComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
+
+				// 姿勢だけの変更(自分の TransformComponent / 親の姿勢 / 親替え)で、描画インスタンスを既に持っていれば
+				// SetTransform だけで済ませる(資産の解決・材質の結線・SetMesh を走らせない。ComponentBinding.md R2 / §2.2)。
+				// インスタンスが無い(未解決・非表示から戻った直後)ときは通常の経路で作る。参照の差し替え・材質の変更は
+				// Fields(セッターの MarkChanged)として来るのでここには入らない。未解決の材質の完成は資産イベント(Structure)が運ぶ。
+				if (kind == ChangeKind::Transform)
+				{
+					if (const auto it{ _bindings.find(componentHandle) }; it != _bindings.end() && it->second.mesh != MeshHandle{})
+					{
+						_meshFeature.SetTransform(it->second.mesh, state.transform);
+						return ComponentSyncResult::Tracked;
+					}
+				}
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				bool unresolved{ false };

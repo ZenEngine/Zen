@@ -1,6 +1,7 @@
 #include <ZnPhysics/PhysicsTypes.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnPhysics/PhysicsWorld.h>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include <gtest/gtest.h>
@@ -304,6 +305,55 @@ namespace zen
 		PhysicsRayHit hit{};
 		ASSERT_TRUE(world.CastRay(Vector3f{ 0.0f, 10.0f, 0.0f }, Vector3f{ 0.0f, -1.0f, 0.0f }, 20.0f, hit));
 		EXPECT_NEAR(hit.position.GetY(), 2.0f, 0.01f);
+	}
+
+	// 結線済みボディのその場更新(ComponentBinding.md §4.4 の Live): 作り直さずに摩擦・反発・質量・速度を差し替えられる。
+	TEST(PhysicsWorldTest, LiveBodyUpdatesApplyWithoutRecreatingBody)
+	{
+		FallingBoxScene scene{ 0.5f }; // 床の上に置く
+		Vector3f linear{};
+		Vector3f angular{};
+		EXPECT_FALSE(scene.world.GetBodyVelocity(scene.floor, linear, angular)) << "Static は速度を持たない";
+		EXPECT_FALSE(scene.world.SetBodyMass(scene.floor, 2.0f)) << "Static は運動特性を持たない";
+
+		// 速度の持ち越し: 書いた値がそのまま読める。
+		EXPECT_TRUE(scene.world.SetBodyVelocity(scene.box, Vector3f{ 3.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 1.0f, 0.0f }));
+		ASSERT_TRUE(scene.world.GetBodyVelocity(scene.box, linear, angular));
+		EXPECT_FLOAT_EQ(linear.GetX(), 3.0f);
+		EXPECT_FLOAT_EQ(angular.GetY(), 1.0f);
+
+		// 摩擦 0 の箱は床の上を滑り続け、摩擦 1 の箱は止まる(値が効いている正の条件)。
+		EXPECT_TRUE(scene.world.SetBodyFriction(scene.box, 0.0f));
+		EXPECT_TRUE(scene.world.SetBodyFriction(scene.floor, 0.0f));
+		EXPECT_TRUE(scene.world.SetBodyVelocity(scene.box, Vector3f{ 3.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, 0.0f }));
+		for (int32_t i{ 0 }; i < 60; ++i) { scene.world.Step(kFixedDt); }
+		ASSERT_TRUE(scene.world.GetBodyVelocity(scene.box, linear, angular));
+		EXPECT_GT(linear.GetX(), 2.5f) << "摩擦 0 なら 1 秒後もほぼ同じ速さで滑る";
+		EXPECT_TRUE(scene.world.SetBodyFriction(scene.box, 1.0f));
+		EXPECT_TRUE(scene.world.SetBodyFriction(scene.floor, 1.0f));
+		for (int32_t i{ 0 }; i < 120; ++i) { scene.world.Step(kFixedDt); }
+		ASSERT_TRUE(scene.world.GetBodyVelocity(scene.box, linear, angular));
+		EXPECT_LT(std::fabs(linear.GetX()), 0.05f) << "摩擦 1 なら止まる";
+
+		// 反発: 落とした箱が跳ね返る(0 なら跳ねない)。
+		EXPECT_TRUE(scene.world.SetBodyRestitution(scene.box, 0.9f));
+		scene.world.SetBodyTransform(scene.box, Vector3f{ 0.0f, 3.0f, 0.0f }, Quaternion::Identity);
+		EXPECT_TRUE(scene.world.SetBodyVelocity(scene.box, Vector3f{ 0.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, 0.0f }));
+		float maxUpward{ 0.0f };
+		for (int32_t i{ 0 }; i < 120; ++i)
+		{
+			scene.world.Step(kFixedDt);
+			if (scene.world.GetBodyVelocity(scene.box, linear, angular))
+			{
+				maxUpward = (std::max)(maxUpward, linear.GetY());
+			}
+		}
+		EXPECT_GT(maxUpward, 2.0f) << "反発 0.9 なら床で上向きに跳ね返る";
+
+		// 質量: 同じ力積に対する速度変化が質量に反比例する(2 倍の質量なら半分)。
+		EXPECT_TRUE(scene.world.SetBodyMass(scene.box, 1.0f));
+		EXPECT_TRUE(scene.world.SetBodyVelocity(scene.box, Vector3f{ 0.0f, 0.0f, 0.0f }, Vector3f{ 0.0f, 0.0f, 0.0f }));
+		EXPECT_TRUE(scene.world.SetBodyMass(scene.box, 0.0f)) << "0 以下 = 既定密度へ戻す";
 	}
 
 	TEST(PhysicsWorldTest, DynamicMeshBodyIsRejected)

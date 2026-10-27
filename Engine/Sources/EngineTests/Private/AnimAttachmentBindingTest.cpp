@@ -58,9 +58,18 @@ namespace
 		mesh.SetSourceGuid(kMeshGuid);
 		return resources.AddProcedural<ResSkinnedMesh>(std::move(mesh));
 	}
+
+	/** スクリプトの World.CreateEntity(ScriptHost の NativeCreateEntity)と同じ: Transform 付きで作り、その場で完成を通知する。 */
+	EntityHandle CreateEntityLikeScript(World& world, const char* const name)
+	{
+		const EntityHandle id{ world.CreateEntity(name) };
+		world.GetEntity(id)->AddComponent(new TransformComponent{});
+		world.NotifyEntityReady(id);
+		return id;
+	}
 }
 
-TEST(AnimAttachmentBindingTest, SkinnedMeshAddedAfterCreateEntityIsAnimatedWithoutEntityReady)
+TEST(AnimAttachmentBindingTest, SkinnedMeshAddedAfterScriptCreateEntityIsAnimated)
 {
 	ResourceManager resources{};
 	const TResourcePtr<ResSkinnedMesh> mesh{ AddProceduralRig(resources) };
@@ -68,11 +77,10 @@ TEST(AnimAttachmentBindingTest, SkinnedMeshAddedAfterCreateEntityIsAnimatedWitho
 	world.Subsystems().Register<WorldAnimationAttachment>(nullptr, resources);
 	ASSERT_TRUE(world.Subsystems().Initialize());
 
-	// スクリプトの World.CreateEntity + AddComponent と同じ経路: OnEntityReady は来ない。
-	const EntityHandle actor{ world.CreateEntity("Actor") };
+	// スクリプトの World.CreateEntity + AddComponent と同じ経路: 作った時点で完成、スキンメッシュは完成後に足す(#88)。
+	const EntityHandle actor{ CreateEntityLikeScript(world, "Actor") };
 	{
 		Entity* const entity{ world.GetEntity(actor) };
-		entity->AddComponent(new TransformComponent{});
 		auto* const meshComponent{ new SkinnedMeshComponent{} };
 		meshComponent->SetMesh(mesh);
 		entity->AddComponent(meshComponent);
@@ -101,9 +109,8 @@ TEST(AnimAttachmentBindingTest, MeshSetAfterAddComponentIsPickedUpAtEvaluation)
 	world.Subsystems().Register<WorldAnimationAttachment>(nullptr, resources);
 	ASSERT_TRUE(world.Subsystems().Initialize());
 
-	const EntityHandle actor{ world.CreateEntity("Actor") };
+	const EntityHandle actor{ CreateEntityLikeScript(world, "Actor") };
 	auto* const meshComponent{ new SkinnedMeshComponent{} };
-	world.GetEntity(actor)->AddComponent(new TransformComponent{});
 	world.GetEntity(actor)->AddComponent(meshComponent);
 	WorldAnimationAttachment& animation{ *world.Subsystems().Get<WorldAnimationAttachment>() };
 
@@ -120,8 +127,7 @@ TEST(AnimAttachmentBindingTest, MeshSetAfterAddComponentIsPickedUpAtEvaluation)
 	ASSERT_TRUE(animation.TryGetSocketTransform(actor, HashJointPath(u8"root"), root));
 	EXPECT_NEAR(root.translation.GetX(), kClipRootX, 1e-4f);
 
-	// その後で OnEntityReady が来ても、状態を作り直さず再生を保つ(try_emplace)。
-	world.NotifyEntityReady(actor);
+	// メッシュの差し替え(変更 → 結線し直し)でも状態を作り直さず再生を保つ。
 	EXPECT_TRUE(animation.IsPlaying(handle));
 	world.Subsystems().Deinitialize();
 }
@@ -134,8 +140,7 @@ TEST(AnimAttachmentBindingTest, EntityWithoutSkinnedMeshIsNotBound)
 	world.Subsystems().Register<WorldAnimationAttachment>(nullptr, resources);
 	ASSERT_TRUE(world.Subsystems().Initialize());
 
-	const EntityHandle prop{ world.CreateEntity("Prop") };
-	world.GetEntity(prop)->AddComponent(new TransformComponent{});
+	const EntityHandle prop{ CreateEntityLikeScript(world, "Prop") };
 	WorldAnimationAttachment& animation{ *world.Subsystems().Get<WorldAnimationAttachment>() };
 
 	AnimPlayRequest request{};

@@ -4,7 +4,7 @@
 
 「Entity 周りをゼロから設計するなら、現行と REDengine 4 のどちらが良いか」の検討結果。
 結論は**どちらか一方ではなく、REDengine のライフサイクルに Zen の同期的な API を組み合わせた形**。
-関連: `DeferredDestroy.md`(遅延破棄=本メモの前段として実装済)/ `EntityAssembly.md`(組み立ての単一入口)。
+関連: `DeferredDestroy.md`(遅延破棄=本メモの前段として実装済)/ `EntityCreationAndValues.md`(作る / 値の 2 つの入口)。
 
 ## 1. 出典
 
@@ -30,7 +30,7 @@ Charles Tremblay, *Building Night City: The Technology of Cyberpunk 2077*(GDC 20
 
 - 製品コードの呼び出しは 7 箇所(PrefabInstantiator / WorldClone / SceneSyncWorldApplier / プレビュー 3 種 /
   配置ゴースト / サムネイル)。**生成器ごとに呼び忘れない規約**で成り立っている。
-- 実際に取りこぼした実例がある: `EntityAssembly.md` の表のとおり、SceneSync 経路には完成通知が「無かった」。
+- 実際に取りこぼした実例がある: SceneSync 経路には完成通知が「無かった」(EntityCreationAndValues.md §4 で追加)。
 
 もう 1 つは `DeferredDestroy.md` §4 に残した非対称: **破棄は遅延・生成は即時**なので「外して同フレームで
 付け直す」順序が入れ替わり、`*Immediate` をオーケストレーション層用に残すことになった。

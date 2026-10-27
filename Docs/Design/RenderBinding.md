@@ -53,7 +53,7 @@ RenderIntegration/Private/
 
 | 責務 | 実装点 |
 |---|---|
-| 変更駆動(mark → flush)/ WorldObserver 後始末 | `FlushChangedEntities` / `OnEntityDestroyed` / `OnComponentRemoving` / `OnEntityReady` |
+| 変更駆動(mark → flush)/ WorldObserver 後始末 | `FlushChangedEntities`(`ChangeSink` として World を購読し、自分宛ての未消費表を `TakeChanges` で引き取る。entity ごとの `ChangeKind` の OR と subtree の印を `SyncEntity` へ渡す。`ComponentBinding.md` R2 / R3)/ `OnEntityDestroyed` / `OnComponentRemoving` / `OnEntityReady` |
 | 階層 transform 合成+子孫再帰 | `SyncEntity` |
 | **可視性の漏斗** | `SyncEntity` 先頭: `!entity.IsVisibleInHierarchy()` → `RemoveEntity` + 子孫再帰(binder には届かない) |
 | component ⇄ binding の diff | `SyncEntity`(present 集合と `_entities` 索引の突き合わせ)|
@@ -67,7 +67,10 @@ RenderIntegration/Private/
 ### 2-2. binder の契約(`IComponentRenderBinder`)
 
 - `ComponentType()`: 担当型(派生も含めてマッチ)。
-- `Sync(component, EntityRenderState)`: upsert。`NotTracked` を返したら core が `Release` も呼ぶ(冪等)。
+- `Sync(component, EntityRenderState, ChangeKind)`: upsert。`NotTracked` を返したら core が `Release` も呼ぶ(冪等)。
+  `ChangeKind` はその同期点で entity に積まれた変更の種類の OR(Transform / Fields / Structure)。Transform だけなら binder は
+  資産の解決と upsert を省いて姿勢の更新だけにしてよい(StaticMesh が実装。Light は値だけの packet なので見ない)。
+  子孫への伝播では Transform、資産イベントの再同期では Structure が渡る。
 - `Release(ComponentID)` / `ReleaseAll()`: 冪等。
 - `CollectAffectedEntities(change, out)`: **影響 entity を答えるだけ**(再同期は core)。各 binder は
   参照アセット(mesh / material 群 / texture / terrain)を自分の状態に持ち、参照一致で判定する。
@@ -87,6 +90,26 @@ Release される」を保証するので、常に「見えている前提」で
 - 単一レコード feature(Sky/Clouds/Fog)は追跡 component 集合を持ち、**最後の 1 個が外れたときだけ**
   Clear する(旧実装は 1 個外れるとクリアしていた)。
 - Skinned の選択フラグも `MeshFeature::SetSelected` に載せた(旧実装は StaticMesh のみ)。
+
+### 2-4. 収集の走査の対象(従来経路の packet が要る集合)
+
+`MeshFeature::CollectDrawPackets` は view ごとに呼ばれるが、費用を**インスタンス数に比例させない**(2026-10-26。Venice c01 = 44k
+インスタンスで、毎ビューの全件走査が `CollectDrawParallel` 0.20 ms / `CollectDrawSerial` 0.03 ms 残っていた)。
+
+- **集合**: 従来経路(CPU の DrawPacket)が要るインスタンスだけを `MeshFeature::_legacySet` に持つ。分類の規則は
+  `MeshFeature::NeedsLegacyPackets`: メッシュレット経路で描けない(`MeshletPathSupported` が false)/ 選択中(SelectionMask の
+  packet は CPU)/ 半透明・水面・Masked のサブメッシュを持つ(Translucent・Water・ShadowReceiver・距離マップ・Masked 影の packet)。
+  velocity と picking はメッシュレット経路では CPU が出さない(MS 再ラスタ・payload 直引き)ので条件に入らない。
+- **維持**: 分類に効く API(`AcquireMesh` / `SetMesh` / `SetSelected` / `ClearSelection` / `ReleaseMesh`)が `Reclassify` で出し入れする
+  (O(1)。位置は `MeshInstance::legacyPos`)。集合は生きているハンドルだけ。`r.VisBuffer.Masked` は Masked にしか効かず Masked は常に
+  集合の中なので、CVar の切り替えで分類は変わらない。
+- **走査**: view が GBuffer と影の両方をメッシュレット経路に任せる(`MeshletGBufferSkip && MeshletShadowSkip`)かつワイヤフレームでなければ
+  集合だけ、それ以外(`r.VisBuffer 0` のレガシー描画・ワイヤフレーム = 全インスタンスを線で描く)は全件。順は slot の番号順で
+  どちらも同じ(集合は出し入れで乱れるので収集の直前に並べ直す)。半透明・水の安定 ID は slot の番号(走査の道に依らない)。
+- O3DE(Atom)は packet を結線時に作り置きして八分木の可視判定で view に足す。Zen はメッシュレット経路が GPU でカリングするので
+  可視判定の索引は持たず、「CPU の packet が要る物の集合」だけを持つ。
+- テスト: `RendererTests/MeshFeatureCollectSubsetTest.cpp`(走査の対象の数 `LastCollectVisitedCount` と packet 数・乱数の操作列の後の
+  集合 = 分類)。
 
 ## 3. テスト
 

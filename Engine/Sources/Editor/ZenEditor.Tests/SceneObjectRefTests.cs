@@ -282,15 +282,14 @@ namespace ZenEditor.Tests
             Assert.NotEqual(0UL, doorComponentId);
             Assert.NotEqual(switchNode.GetProperty("id").GetUInt64(), doorComponentId); // cooked 単位の中で一意
 
-            JsonElement properties = switchNode.GetProperty("properties");
-            Assert.Equal(doorEntityId, properties.GetProperty("_anchor").GetProperty("entity").GetUInt64());
-            Assert.False(properties.GetProperty("_anchor").TryGetProperty("component", out _));
-            Assert.Equal(doorEntityId, properties.GetProperty("_door").GetProperty("entity").GetUInt64());
-            Assert.Equal(doorComponentId, properties.GetProperty("_door").GetProperty("component").GetUInt64());
+            // native の値も ZTFS v2(cooked v5)。参照は wire ObjectRef(cooked local id の組)。
+            byte[] fields = FieldsOf(switchNode);
+            Assert.Equal((doorEntityId, 0UL), ReadObjectRef(fields, "_anchor")); // Entity 参照の component 側は 0
+            Assert.Equal((doorEntityId, doorComponentId), ReadObjectRef(fields, "_door"));
 
-            JsonElement others = properties.GetProperty("_others");
-            Assert.Equal(entities[0].GetProperty("id").GetUInt64(), others[0].GetProperty("entity").GetUInt64());
-            Assert.Equal(0UL, others[1].GetProperty("entity").GetUInt64()); // 参照なし
+            List<(ulong Entity, ulong Component)> others = ReadObjectRefArray(fields, "_others");
+            Assert.Equal(entities[0].GetProperty("id").GetUInt64(), others[0].Entity);
+            Assert.Equal(0UL, others[1].Entity); // 参照なし
         }
 
         [Fact]
@@ -307,10 +306,9 @@ namespace ZenEditor.Tests
 
             string json = PrefabJsonWriter.Write(new[] { entity }, Array.Empty<AssetId>(), registry);
             using JsonDocument document = JsonDocument.Parse(json);
-            JsonElement properties = document.RootElement.GetProperty("entities")[0].GetProperty("components")[0].GetProperty("properties");
-            Assert.Equal(0UL, properties.GetProperty("_anchor").GetProperty("entity").GetUInt64());
-            Assert.Equal(0UL, properties.GetProperty("_door").GetProperty("entity").GetUInt64());
-            Assert.Equal(0UL, properties.GetProperty("_door").GetProperty("component").GetUInt64());
+            byte[] fields = FieldsOf(document.RootElement.GetProperty("entities")[0].GetProperty("components")[0]);
+            Assert.Equal((0UL, 0UL), ReadObjectRef(fields, "_anchor"));
+            Assert.Equal((0UL, 0UL), ReadObjectRef(fields, "_door"));
         }
 
         [Fact]
@@ -414,20 +412,74 @@ namespace ZenEditor.Tests
             Assert.Equal((lampEntityId, 0UL), ReadObjectRef(blob, "Indicator"));
         }
 
+        /// <summary>中間 JSON のコンポーネントの値(hex の ZTFS v2 document)。</summary>
+        private static byte[] FieldsOf(JsonElement component) => Convert.FromHexString(component.GetProperty("fields").GetString()!);
+
         /// <summary>ZTFS v2 の blob から、名前つきの wire ObjectRef(16B)を読む。</summary>
         private static (ulong Entity, ulong Component) ReadObjectRef(byte[] blob, string fieldName)
         {
-            byte[] name = System.Text.Encoding.UTF8.GetBytes(fieldName);
-            for (int i = 6; i + name.Length + 2 + 16 <= blob.Length; i++)
+            (byte wire, byte[] payload) = ReadTopLevelField(blob, fieldName);
+            Assert.Equal(16, wire); // wire ObjectRef
+            return ToObjectRef(payload);
+        }
+
+        /// <summary>ZTFS v2 の blob から、名前つきの配列(要素は wire ObjectRef)を読む。</summary>
+        private static List<(ulong Entity, ulong Component)> ReadObjectRefArray(byte[] blob, string fieldName)
+        {
+            (byte wire, byte[] payload) = ReadTopLevelField(blob, fieldName);
+            Assert.Equal(8, wire); // wire Array
+            int at = 0;
+            ulong count = ReadVarUInt(payload, ref at);
+            var items = new List<(ulong, ulong)>();
+            for (ulong i = 0; i < count; i++)
             {
-                if (blob[i] == name.Length && blob.AsSpan(i + 1, name.Length).SequenceEqual(name)
-                    && blob[i + 1 + name.Length] == 16 /* wire ObjectRef */)
+                byte itemWire = payload[at++];
+                int length = (int)ReadVarUInt(payload, ref at);
+                Assert.Equal(16, itemWire);
+                items.Add(ToObjectRef(payload.AsSpan(at, length).ToArray()));
+                at += length;
+            }
+            return items;
+        }
+
+        private static (ulong Entity, ulong Component) ToObjectRef(byte[] payload)
+        {
+            Assert.Equal(16, payload.Length);
+            return (BitConverter.ToUInt64(payload, 0), BitConverter.ToUInt64(payload, 8));
+        }
+
+        /// <summary>document 直下のフィールド 1 個(record = 名前長 varint・名前・wire u8・長さ varint・中身)。</summary>
+        private static (byte Wire, byte[] Payload) ReadTopLevelField(byte[] blob, string fieldName)
+        {
+            int at = 6; // 'ZTFS' + version
+            while (at < blob.Length)
+            {
+                int nameLength = (int)ReadVarUInt(blob, ref at);
+                string name = System.Text.Encoding.UTF8.GetString(blob, at, nameLength);
+                at += nameLength;
+                byte wire = blob[at++];
+                int length = (int)ReadVarUInt(blob, ref at);
+                if (name == fieldName)
                 {
-                    int at = i + 1 + name.Length + 2;
-                    return (BitConverter.ToUInt64(blob, at), BitConverter.ToUInt64(blob, at + 8));
+                    return (wire, blob.AsSpan(at, length).ToArray());
+                }
+                at += length;
+            }
+            throw new InvalidOperationException($"{fieldName} が document にありません");
+        }
+
+        private static ulong ReadVarUInt(byte[] data, ref int at)
+        {
+            ulong result = 0;
+            for (int shift = 0; ; shift += 7)
+            {
+                byte b = data[at++];
+                result |= (ulong)(b & 0x7F) << shift;
+                if ((b & 0x80) == 0)
+                {
+                    return result;
                 }
             }
-            throw new InvalidOperationException($"{fieldName} が ObjectRef wire で見つかりません");
         }
 
         // ===== Prefab 化(構造変更)での付け替え: EntityReference.md §4・V6 =====
@@ -1282,7 +1334,7 @@ namespace ZenEditor.Tests
             ulong[] doorIds = entities[1].GetProperty("components").EnumerateArray().Select(c => c.GetProperty("id").GetUInt64()).ToArray();
             Assert.Equal(3, doorIds.Distinct().Count());
             ulong[] referenced = entities[0].GetProperty("components").EnumerateArray()
-                .Select(c => c.GetProperty("properties").GetProperty("_door").GetProperty("component").GetUInt64()).ToArray();
+                .Select(c => ReadObjectRef(FieldsOf(c), "_door").Component).ToArray();
             Assert.Equal(new[] { doorIds[0], doorIds[1] }, referenced); // 並び = Door 由来 → House 追加 → レベル追加
         }
 

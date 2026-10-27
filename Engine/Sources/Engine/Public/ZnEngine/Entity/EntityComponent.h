@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnEngine/EngineApi.h> // class ZNENGINE_API用。派生コンポーネント全ヘッダへ連鎖
 #include <ZnEngine/Entity/EntityHandle.h> // 所有 Entity の焼き込み(MarkChanged が変更リストへ積む)
+#include <ZnEngine/Entity/ChangeSink.h>    // ChangeKind(変更の種類。MarkChanged の引数)
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <cstdint>
 #include <functional>  // std::hash
@@ -111,13 +112,15 @@ namespace zen
 		[[nodiscard]] ComponentHandle GetComponentHandle() const noexcept { return ComponentHandle{ _id.serial, _owner }; }
 
 		/**
-		* 変更マーク(change tick 方式の変更検出)。値を書いた側(セッター/reflection 適用)が呼ぶ。
-		* `_changedTick != World::CurrentChangeTick()` のときだけ World の「今フレームの変更 Entity リスト」へ
-		* 所有 Entity を積む(フレーム内の重複マークは tick 比較で自動 dedup)。リストの消費者は
-		* RenderSceneBinder::FlushChangedEntities(PreRender で SyncEntity → クリア)。tick 自体は消し込まない
-		* (将来の遅延消費者=ネット同期/セーブ用に残す)。World 未所属(単体構築のテスト等)は no-op。
+		* 変更マーク。値を書いた側(セッター/reflection 適用)が呼ぶ。所有 Entity を、World を購読している全 sink
+		* (描画 = RenderSceneBinder。将来は物理・アニメ)の未消費表へ積む(sink ごとに「無ければ挿入・あれば OR」=
+		* 同じフレームに何度書いても Entity 1 件に併合される。dedup は sink の表の単位)。消費者は自分の同期点
+		* (描画 = Extract の FlushChangedEntities)で表を引き取る。併せて最終マーク時刻(World の change tick)を
+		* 自分に写す(<see cref="GetChangedTick"/>)。World 未所属(単体構築のテスト等)は no-op。
 		*/
-		void MarkChanged();
+		void MarkChanged() { MarkChanged(DefaultChangeKind()); }
+		/** 変更の種類を明示する版(Docs/Design/ComponentBinding.md R2)。 */
+		void MarkChanged(ChangeKind kind);
 
 		/**
 		* この component の変更が子孫まで波及するか(<see cref="ChangePropagation"/>)。既定は Entity。
@@ -128,7 +131,17 @@ namespace zen
 			return ChangePropagation::Entity;
 		}
 
-		/** 最後に MarkChanged された時点の change tick(0 = 一度もマークされていない)。 */
+		/**
+		* 引数なしの MarkChanged が積む変更の種類。既定は Fields(値の差し替え)。TransformComponent は Transform
+		* (姿勢だけ = 消費者は姿勢の更新だけで済ませられる)。型で決めるのは、reflection / C# からの書き込みも同じ
+		* MarkChanged() を通るため(GetChangePropagation と同じ理由)。
+		*/
+		[[nodiscard]] virtual ChangeKind DefaultChangeKind() const noexcept
+		{
+			return ChangeKind::Fields;
+		}
+
+		/** 最後に MarkChanged された時点の change tick(0 = 一度もマークされていない。== World::CurrentChangeTick なら今フレーム)。 */
 		[[nodiscard]] uint32_t GetChangedTick() const noexcept { return _changedTick; }
 		/** 所有 Entity(未所属 = 無効 id)/ 所属 World(未所属 = null)。可視化など「同エンティティの他 component」を引く用途。 */
 		[[nodiscard]] EntityHandle GetOwner() const noexcept { return _owner; }

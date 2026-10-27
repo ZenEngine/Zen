@@ -5,13 +5,12 @@
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityAssembly.h> // 組み立ての単一入口(SceneSync と共通)
+#include <ZnEngine/Entity/ComponentValues.h> // 値を読む唯一の入口(SceneSync と共通)
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/ObjectRefResolver.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnFileSystem/Archive.h>
-#include <ZnFileSystem/TaggedSerialization.h>
 
 #include <cstdint>
 #include <unordered_map>
@@ -23,20 +22,49 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogPrefab, Info, All);
 
-		// cooked Prefab のヘッダ(cook host と一致させる)。'ZPFB'。
-		constexpr uint32_t kCookedMagic{ 0x5A504642u };
-		// v3: スクリプトコンポーネント record(型名 + ZTFS v2 blob)
-		// v4: コンポーネント record に componentLocalId:u64(型名の直後)= 参照プロパティ(ComponentHandle)の解決キー
-		constexpr uint32_t kCookedVersion{ 4 }; // PrefabCookHost と一致させる
-
-		/** cooked から読んだスクリプト 1 個(アンカー追加と managed への通知はエンティティの native 部が揃ってから)。 */
-		struct PendingScript final
+		/** 作った部品 1 個と、後で読む値(参照先を全部作ってから読むので控える)。 */
+		struct PendingValues final
 		{
-			String type{};                // managed 型の完全名(例 "Game.ThirdPersonCharacterScript")
-			std::vector<uint8_t> fields{}; // ZTFS v2 blob(空可 = 既定値)。中身は managed が復号する
-			EntityHandle owner{};          // 取り付け先(全個体の生成後にまとめて取り付けるので控える)
-			uint64_t componentLocalId{ 0 }; // cooked のコンポーネント id(スクリプト個体への参照の解決キー)
-			ComponentHandle anchor{};      // 作ったアンカー(= スクリプト個体)
+			ComponentHandle component{};   // 作った個体(native / スクリプトのアンカー)
+			std::vector<uint8_t> fields{}; // ZTFS v2 document(スクリプトは不透明な blob。空可 = 既定値)
+			String typeName{};             // 診断用
+		};
+
+		/** cooked local id → ハンドル(ObjectRefResolver)を引き、引けなかった参照を数える(cooked に参照先が無い = Warning)。 */
+		class CountingRefs final : public ObjectRefLookup
+		{
+		public:
+			explicit CountingRefs(const ObjectRefLookup& inner) noexcept : _inner{ inner } {}
+			[[nodiscard]] EntityHandle FindEntity(const uint64_t entityId) const override
+			{
+				const EntityHandle found{ _inner.FindEntity(entityId) };
+				_missing += entityId != 0 && found == EntityHandle{} ? 1u : 0u;
+				return found;
+			}
+			[[nodiscard]] ComponentHandle FindComponent(const uint64_t entityId, const uint64_t componentId) const override
+			{
+				const ComponentHandle found{ _inner.FindComponent(entityId, componentId) };
+				_missing += componentId != 0 && !found.IsValid() ? 1u : 0u;
+				return found;
+			}
+			[[nodiscard]] uint32_t Missing() const noexcept { return _missing; }
+
+		private:
+			const ObjectRefLookup& _inner;
+			mutable uint32_t _missing{ 0 };
+		};
+
+		/** スクリプトの購読者のライフサイクルを、全個体の値と完成通知が揃うまで止める(途中で抜けても必ず閉じる)。 */
+		class AttachBatchScope final
+		{
+		public:
+			explicit AttachBatchScope(World& world) : _world{ world } { _world.BeginAttachBatch(); }
+			~AttachBatchScope() { _world.EndAttachBatch(); }
+			AttachBatchScope(const AttachBatchScope&) = delete;
+			AttachBatchScope& operator=(const AttachBatchScope&) = delete;
+
+		private:
+			World& _world;
 		};
 	}
 
@@ -85,14 +113,16 @@ namespace zen
 	{
 		PrefabSpawnResult result{};
 
-		BinaryReader reader{ std::vector<std::byte>{ cooked.begin(), cooked.end() }, 0, kCookedVersion };
+		BinaryReader reader{ std::vector<std::byte>{ cooked.begin(), cooked.end() }, 0, kCookedEntitiesVersion };
 
 		uint32_t magic{ 0 };
 		uint32_t version{ 0 };
 		reader(magic, version);
-		if (reader.HasError() || magic != kCookedMagic || version != kCookedVersion)
+		if (reader.HasError() || magic != kCookedEntitiesMagic || version != kCookedEntitiesVersion)
 		{
-			ZEN_LOG(LogPrefab, Error, u8"cooked Prefab ではありません(マジック/バージョン不一致)。");
+			// 旧版(v4 = native の値が C++ タグ付きバイナリ)も読まない: 再 cook が要る(cook のキャッシュ鍵も版を含む)。
+			ZEN_LOG(LogPrefab, Error, u8"cooked Prefab ではありません(マジック/バージョン不一致: {Version}。期待 {Expected})。再 cook してください。",
+				version, kCookedEntitiesVersion);
 			return result;
 		}
 
@@ -116,15 +146,17 @@ namespace zen
 		uint32_t entityCount{ 0 };
 		reader(entityCount);
 
-		// スクリプトは**全個体(と native コンポーネント)を生成し終えてから**取り付ける。スクリプトの値の中の
-		// オブジェクト参照は、取り付ける時点で相手が居ないとハンドルへ直せない(参照先が後ろに並ぶことがある)。
-		std::vector<PendingScript> scripts{};
+		// 2 段で組む(UE の SpawnActor → 値 → FinishSpawning / Unity の Instantiate と同じ順):
+		//  ① 作る: 全 Entity と全部品(native / スクリプトのアンカー)を作り、cooked local id → ハンドルを登録する。
+		//  ② 値を読む: 参照先が全部居るので、前方参照も含めてその場で引ける(ReadComponentValues。SceneSync と同じ読み口)。
+		//  ③ 完成を通知し、最後にスクリプトのライフサイクルを呼ぶ(attach バッチの終了)。
+		AttachBatchScope attachBatch{ world }; // スクリプトの購読者(どの World でも同じ)がライフサイクルを ③ まで止める
+		std::vector<PendingValues> values{};
 
 		// payload の id は **prefab-local**。spawn ごとの使い捨てマップで native EntityHandle へ写す。
 		std::unordered_map<uint64_t, EntityHandle> localToNative{};
 		localToNative.reserve(entityCount);
-		// 参照プロパティ(EntityHandle / ComponentHandle)の cooked local id → ハンドル。参照先が後ろに並ぶことが
-		// あるので、全エンティティを生成し終えてから引き直す。
+		// 参照プロパティ(EntityHandle / ComponentHandle)の cooked local id → ハンドル。
 		ObjectRefResolver refs{};
 
 		for (uint32_t i{ 0 }; i < entityCount; ++i)
@@ -152,13 +184,16 @@ namespace zen
 				}
 			}
 
-			const EntityHandle id{ world.CreateEntity(std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() }) };
-			(void)world.SetParent(id, nativeParent, index);
-			world.SetVisible(id, visible != 0); // 永続の可視フラグ(EditorHidden は cooked に存在しない)
-			if (levelStableKeys)
-			{
-				world.SetStableKey(id, Entity::StableKeyKind::Level, localId);
-			}
+			// Entity を作る入口は World::CreateEntity 1 つ(SceneSync・World の複製と同じ)。可視は永続のフラグだけ(EditorHidden は cooked に無い)。
+			EntitySpawnDesc spawn{};
+			spawn.name = std::string{ reinterpret_cast<const char*>(name.GetData()), name.Len() };
+			spawn.parent = nativeParent;
+			spawn.index = index;
+			spawn.visible = visible != 0;
+			spawn.hasStableKey = levelStableKeys;
+			spawn.stableKeyKind = Entity::StableKeyKind::Level;
+			spawn.stableKey = localId;
+			const EntityHandle id{ world.CreateEntity(spawn) };
 			localToNative.emplace(localId, id);
 			refs.RegisterEntity(localId, id);
 			result.entities.push_back(id);
@@ -177,34 +212,42 @@ namespace zen
 				uint64_t componentLocalId{ 0 };
 				reader(typeName, componentLocalId);
 
-				if (typeName.ToView() == StringView{ ScriptComponent::StaticTypeInfo().GetName() })
+				// record の種類は cooked が明示する(スクリプト = 型名 "ScriptComponent" + managed の型名 + blob)。
+				const bool isScript{ typeName.ToView() == StringView{ ScriptComponent::StaticTypeInfo().GetName() } };
+				ComponentClass componentClass{};
+				String scriptType{};
+				if (isScript)
 				{
-					// スクリプト record: 型名 + blob。native の実体は組まず、後段でアンカー追加+managed 通知。
-					PendingScript& script{ scripts.emplace_back() };
-					reader(script.type, script.fields);
-					script.owner = id;
-					script.componentLocalId = componentLocalId;
+					reader(scriptType);
+					componentClass = ComponentClass::Script(scriptType.ToView());
+				}
+				else
+				{
+					// C++ の型は登録簿で引く。知らない型(cook ツールとランタイムの型の不一致。例: プラグインの未ロード)は
+					// SceneSync と同じく寛容に読み飛ばす(record は長さ前置)。
+					componentClass = ComponentClass{ TypeRegistry::Get().FindByName(typeName.ToView()) };
+				}
+				std::vector<uint8_t> fields{};
+				reader(fields);
+				if (reader.HasError())
+				{
+					break; // 下の HasError で報告する
+				}
+				if (!componentClass.IsValid())
+				{
+					ZEN_LOG(LogPrefab, Warning, u8"未知のコンポーネント型です(skip): {Type}", typeName.GetData());
 					continue;
 				}
 
-				const TypeInfo* type{ TypeRegistry::Get().FindByName(typeName.ToView()) };
-				if (type == nullptr)
-				{
-					ZEN_LOG(LogPrefab, Warning,
-						u8"未知のコンポーネント型です(skip): {Type}", typeName.GetData());
-					// タグ付きブロブは自己記述なので、読み捨てるには型が要る。型が無い = これ以上読めない。
-					ZEN_LOG(LogPrefab, Error, u8"cooked Prefab を読み進められません(未知型)。");
-					return result;
-				}
-
 				// record 1 個 = 個体 1 個(同じ型が既に付いていても足す。型で upsert すると同型の 2 個目が 1 個目へ潰れる)。
-				EntityComponent* component{ CreateNativeComponent(*entity, *type) };
-				if (component == nullptr || !LoadTagged(reader, component, *type, &refs))
+				EntityComponent* component{ entity->CreateComponent(componentClass) };
+				if (component == nullptr)
 				{
-					ZEN_LOG(LogPrefab, Error, u8"コンポーネントの読み込みに失敗しました: {Type}", typeName.GetData());
-					return result;
+					continue; // DisallowMultiple の衝突(実型違い)。CreateComponent が Warning を出している
 				}
 				refs.RegisterComponent(componentLocalId, component->GetComponentHandle());
+				values.push_back(PendingValues{ component->GetComponentHandle(), std::move(fields),
+					isScript ? std::move(scriptType) : std::move(typeName) });
 			}
 
 			if (reader.HasError())
@@ -220,47 +263,27 @@ namespace zen
 		}
 		result.root = result.entities.front();
 
-		// スクリプト: native 部が揃ってから結線する(アンカーと値は EntityAssembly = SceneSync と同じ入口。値はアンカーが運び、
-		// World の通知で managed へ届く。購読者の居ない運転ではアンカーと値だけ残る)。
-		//
-		// 生成の順序(個体を全部作る → 対応表へ登録 → 値を入れて参照を引く → 公開):
-		//  ① 全スクリプトのアンカーを先に作って対応表へ登録する(managed はここで既定値のインスタンスを作る)。
-		//  ② 参照を引く(native の ResolvePending)。スクリプトへの参照もアンカーのハンドルで引ける。
-		//  ③ スクリプトの値を渡す。値の中のオブジェクト参照(cooked local id)は、managed へ渡す前に実行時ハンドルへ書き換える。
-		//     全スクリプトのインスタンスが①で出来ているので、並び順に関係なくスクリプト → スクリプトの参照が入る。
-		//  ④ 完成を通知し、最後にスクリプトのライフサイクルを呼ぶ(attach バッチの終了)。
-		world.BeginAttachBatch(); // スクリプトの購読者(どの World でも同じ)がライフサイクルを ④ まで止める
-		for (PendingScript& script : scripts)
+		// ② 値を読む(参照先は全部居る)。アセット参照のルート要求はしない(= ImportMap が閉包を運ぶ)。
+		const CountingRefs countingRefs{ refs };
+		const ComponentValueSource source{ &countingRefs, nullptr };
+		for (const PendingValues& pending : values)
 		{
-			if (Entity* owner{ world.GetEntity(script.owner) })
-			{
-				if (const ScriptComponent* anchor{ CreateScriptAnchor(*owner, script.type.ToView()) })
-				{
-					script.anchor = anchor->GetComponentHandle();
-					refs.RegisterComponent(script.componentLocalId, script.anchor);
-				}
-			}
-		}
-
-		if (const uint32_t unresolved{ refs.ResolvePending() }; unresolved != 0)
-		{
-			ZEN_LOG(LogPrefab, Warning, u8"解決できない参照プロパティが {Count} 件あります(参照先が cooked に含まれていません)。", unresolved);
-		}
-
-		for (PendingScript& script : scripts)
-		{
-			Entity* owner{ world.GetEntity(script.owner) };
-			if (owner == nullptr || !script.anchor.IsValid())
+			EntityComponent* const component{ pending.component.Resolve(world) };
+			if (component == nullptr)
 			{
 				continue;
 			}
-			// blob は C++ から見て不透明(復号は managed)。ZTFS として読めない blob は**そのまま渡す**(何も書き換えない)。
-			// 書き換えるのは wire ObjectRef の 16B だけで、長さも他の値も変わらない。
-			const Span<std::byte> fields{ reinterpret_cast<std::byte*>(script.fields.data()), script.fields.size() };
-			(void)TranslateObjectRefsInDocument(fields, refs);
-			(void)AttachScriptComponent(world, script.owner, *owner, script.type.ToView(),
-				Span<const std::byte>{ reinterpret_cast<const std::byte*>(script.fields.data()), script.fields.size() },
-				script.anchor);
+			const Span<const std::byte> document{ reinterpret_cast<const std::byte*>(pending.fields.data()), pending.fields.size() };
+			if (!ReadComponentValues(component, component->GetTypeInfo(), document, source))
+			{
+				ZEN_LOG(LogPrefab, Error, u8"コンポーネントの値が壊れています: {Type}", pending.typeName.GetData());
+				return result;
+			}
+		}
+		if (countingRefs.Missing() != 0)
+		{
+			ZEN_LOG(LogPrefab, Warning, u8"解決できない参照プロパティが {Count} 件あります(参照先が cooked に含まれていません)。",
+				countingRefs.Missing());
 		}
 
 		// ルートのワールド TRS を適用する(親がある場合はローカルとして扱う ── 呼び出し側の意図に合わせて
@@ -277,14 +300,12 @@ namespace zen
 			}
 		}
 
-		// **完成**を通知する(component が全て付き、値も入った後)。描画 binding はこれで追従する
-		// = Engine は Renderer を知らないままでよい。
+		// ③ **完成**を通知する(component が全て付き、値も入った後)。描画 binding はこれで追従する
+		// = Engine は Renderer を知らないままでよい。スクリプトのライフサイクルは attachBatch の終わり(この関数を出るとき)。
 		for (const EntityHandle id : result.entities)
 		{
 			world.NotifyEntityReady(id);
 		}
-		// 最後にスクリプトのライフサイクル(全個体が揃い、値も参照も入り、native の結線も済んだ状態で初期化コードが走る)。
-		world.EndAttachBatch();
 		return result;
 	}
 	}

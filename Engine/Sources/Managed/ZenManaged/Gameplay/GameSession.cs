@@ -16,7 +16,7 @@ public enum PossessResult
 /// <summary>GameSession の起動の状態(Docs/Design/GameFramework.md §4)。</summary>
 public enum GameSessionState
 {
-    /// <summary>構成を読み込んでいる。通常のスクリプトの OnSimulate / Update と、物理・アニメーションの時間はまだ進まない。</summary>
+    /// <summary>構成を読み込んでいる。通常のスクリプトの OnBegin / Update と、物理・アニメーションの時間はまだ進まない。</summary>
     Starting,
     /// <summary>準備完了(構成なしの場合もここ)。ゲーム用シミュレーションの門が開き、通常のスクリプトが動く。</summary>
     Ready,
@@ -35,7 +35,7 @@ public enum GameSessionState
 ///
 /// <para>起動(§4): 構成(Experience)を決めて読み込み、GameRules を作り、参加者を用意して開始(初回スポーン)を済ませてから
 /// <see cref="GameSessionState.Ready"/> にする。それまで World のゲーム用シミュレーションの門(native の WorldGameplayGate)を
-/// 閉じ、ScriptHost は通常のスクリプトの OnSimulate / Update を始めない。構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
+/// 閉じ、ScriptHost は通常のスクリプトの OnBegin / Update を始めない。構成が無ければすぐ Ready(参加者も GameRules も作らない)。</para>
 ///
 /// <para>停止の順序(ScriptHost が駆動): ① <see cref="IsActive"/>=false → ② 全スクリプトの OnDisable → ③ 全 ZnTask キャンセル →
 /// ④ World スコープ(GameRules.OnEnd・操作権)→ セッションのスコープを逆順に解放 → Current=null。Body の Entity は World の持ち物なので破棄しない。</para>
@@ -83,7 +83,7 @@ public sealed class GameSession
         }
     }
 
-    /// <summary>このセッションを作った Play の世代番号(ComponentLifetime と同じ番号空間)。</summary>
+    /// <summary>このセッションを作った Play の世代番号(ScriptHost が Play の開始ごとに進める番号)。</summary>
     public int PlaySession { get; }
 
     /// <summary>停止が始まっていないか。await の後はこれ(または <see cref="Participant.IsActive"/>)を確かめてから触る。</summary>
@@ -383,7 +383,7 @@ public sealed class GameSession
         }
         State = GameSessionState.Ready;
         SetGameplayOpen(true);         // 物理・アニメーションの時間を進め始める(Pause 予約があればここで止まる)
-        ScriptHost.OnGameplayReady(); // 保留していた OnSimulate を始める(止まったら始めずに保留)
+        ScriptHost.OnGameplayReady(); // 保留していた OnBegin を始める(止まったら始めずに保留)
         if (ScriptHost.Halted)
         {
             _readyPending = true; // Ready の購読者(ユーザーコード)も次の進めるフレームまで保留(PlayPause.md §5)
@@ -543,6 +543,10 @@ public sealed class GameSession
             return false;
         }
         ReleaseCore(participant, clearCamera: IsActive, cameraBlendSeconds: 0.0f);
+        foreach (InputAttachmentRecord record in participant.InputAttachments.ToArray())
+        {
+            record.Scope.Dispose(); // 操作権とは別の入力も離脱で降りる
+        }
         participant.Removed = true;
         _participants.Remove(participant);
         return true;
@@ -584,7 +588,7 @@ public sealed class GameSession
     /// participant に body を操作させる(操作権の付け替えの唯一の入口)。手順:
     /// <list type="number">
     /// <item>検証(セッション・参加者・Body の生存・他人の操作中でないか)。失敗なら何も変えない。</item>
-    /// <item>ローカル参加者なら新しい Body の入力(PlayerInputComponent)を結線する。失敗なら何も変えない。</item>
+    /// <item>ローカル参加者なら新しい Body の入力(PlayerInputComponent)の持ち主を自分にする(調停者への割り当て)。失敗なら何も変えない。</item>
     /// <item>旧 Body の操作権を解放する(入力を外す)。新を先に結線するので、両方に共通のコンテキストは途切れない。</item>
     /// <item>ローカル参加者なら Body 内(自分→子孫)の最初の CameraComponent へカメラを向ける(無ければ触らない)。</item>
     /// </list>
@@ -610,9 +614,9 @@ public sealed class GameSession
         {
             return PossessResult.Possessed;
         }
-        if (holder != null)
+        if (holder != null || FindInputAttacher(body) != null)
         {
-            return PossessResult.BodyTaken;
+            return PossessResult.BodyTaken; // 他人の Body、または AttachInput で入力だけ積まれている Entity(操作権と重ねない)
         }
 
         bool inputBound = false;
@@ -660,6 +664,76 @@ public sealed class GameSession
     /// </summary>
     public bool Release(Participant participant, float cameraBlendSeconds = 0.0f)
         => participant.Session == this && ReleaseCore(participant, clearCamera: true, cameraBlendSeconds);
+
+    // ===== 操作権とは別の入力(メニュー・Experience の参加者用。UE の PlayerController 側の InputComponent に相当)=====
+
+    /// <summary>
+    /// entity の入力文脈(PlayerInputComponent)を、Body の操作権とは別に participant(ローカル操作者)へ積む。
+    /// タイトルのメニュー用 Entity や Experience の参加者用コンテキストなど「Body が替わっても残る入力」はこれで積む
+    /// (Body の入力は <see cref="Possess"/>)。同じ Entity を Possess と AttachInput の両方で持つことはできない。
+    /// 解放は <see cref="DetachInput"/>・参加者の離脱・World の終了・Play 停止のどれでも同じスコープ経由。
+    /// 既に積んでいれば true。非ローカル参加者・PlayerInputComponent の無い Entity・破棄済み Entity は false。
+    /// </summary>
+    public bool AttachInput(Participant participant, Entity entity)
+    {
+        if (!IsActive || participant.Session != this || participant.Removed || !participant.IsLocal || !IsAlive(entity))
+        {
+            return false;
+        }
+        if (participant.HasAttachedInput(entity))
+        {
+            return true;
+        }
+        if (FindController(entity) != null || FindInputAttacher(entity) != null)
+        {
+            return false; // 操作中の Body / 他の参加者が積んでいる Entity
+        }
+        if (BindInput(entity, participant.LocalPlayerIndex) <= 0)
+        {
+            return false; // 入力無し(PlayerInputComponent が無い)か失敗
+        }
+        LifetimeScope scope = WorldScope.CreateChild($"input:{participant.Name}");
+        scope.Defer("input", () => UnbindInput(entity));
+        var record = new InputAttachmentRecord(entity, scope);
+        participant.InputAttachments.Add(record);
+        scope.Defer("record", () => participant.InputAttachments.Remove(record));
+        return true;
+    }
+
+    /// <summary><see cref="AttachInput"/> で積んだ入力を降ろす。積んでいなければ false。</summary>
+    public bool DetachInput(Participant participant, Entity entity)
+    {
+        if (participant.Session != this)
+        {
+            return false;
+        }
+        foreach (InputAttachmentRecord record in participant.InputAttachments)
+        {
+            if (record.Entity.Equals(entity))
+            {
+                record.Scope.Dispose(); // Defer("record") が一覧から外す
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>entity の入力を AttachInput で積んでいる参加者(居なければ null)。</summary>
+    public Participant? FindInputAttacher(Entity entity)
+    {
+        if (!entity.IsValid)
+        {
+            return null;
+        }
+        foreach (Participant participant in _participants)
+        {
+            if (participant.HasAttachedInput(entity))
+            {
+                return participant;
+            }
+        }
+        return null;
+    }
 
     private bool ReleaseCore(Participant participant, bool clearCamera, float cameraBlendSeconds)
     {

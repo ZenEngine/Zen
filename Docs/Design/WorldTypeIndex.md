@@ -52,7 +52,7 @@ World は「型 T を持つものを全部」を安く返す手段を持たな�
 ### 3.1 コンポーネントが World に入る経路は 1 点
 
 `Entity::_components` へ書くのは `Entity.cpp` の `AddComponent`(push_back)と `DestroyComponentImmediate`(erase)だけ。
-全生産者(`WorldClone` / `PrefabInstantiator` → `EntityAssembly::CreateNativeComponent` / `UpsertNativeComponent` /
+全生産者(`WorldClone` / `PrefabInstantiator` → `Entity::CreateComponent` /
 `SceneSyncWorldApplier::AttachComponent` / `ScriptHost` の native API / `WorldPartitionSubsystem::SpawnLevelChunk` /
 エディタのプレビュー・サムネイル・配置ゴースト)は `Entity::CreateComponent` → `AddComponent` を通る。
 `AddComponent` は (1) `RequireComponent` の再帰解決(依存が先に入る)→ (2) ハンドル採番 → (3) `_world/_owner` の
@@ -84,7 +84,7 @@ World は「型 T を持つものを全部」を安く返す手段を持たな�
   はキーに使わない。祖先は `TypeInfo::GetSuper()` を nullptr まで歩く(`ResolveRequiredComponents` と同じ書き方)。
   `EntityComponent` 自身は SUPER なし = 鎖の根。登録済み 53 型の深さは最大 2。
 - 同型複数は正規の前提(`EntityReference.md` §7。`WorldTest.FlatLightComponents`)。索引はコンポーネント**個体**ごとに返す。
-  `DisallowMultiple` を守るのは `EntityAssembly::CreateNativeComponent` だけで `Entity::AddComponent` は検査しない。
+  `DisallowMultiple` を守るのは作る入口 `Entity::CreateComponent` で、`Entity::AddComponent`(new 済みの個体を渡す口)は検査しない。
 - `Entities()` の走査順は slot index 順で、空き index の再利用(空きが 64 個を超えてから)が始まると生成順と一致しない。
   索引の順序(追加順)は、生成直後にコンポーネントを足す現行の流儀では生成順と一致する。
 - `TickScheduler` は位相内を {priority, 登録順} で逐次実行し、concurrent tick は sequential の前に join する。
@@ -250,13 +250,13 @@ dedupe するかを明示する。
 |---|---|---|---|
 | `WorldPlacedGenerationAdoption::Poll`(FrameBegin) | 毎フレーム | `ComponentsOf<PlacedInstancesComponent>()` | **Entity 単位を保つ**: `_requests` は entity raw キーのまま、owner の最初の個体だけ処理する(消費者 `PreparePlacedGeneration` / `DiscardPlacedGeneration` と binder / 物理側の `_prepared[entityRaw]` が Entity 単位のため。個体化は別課題) |
 | `WorldTerrainGenerationAdoption::Poll`(FrameBegin) | 毎フレーム | `ComponentsOf<TerrainComponent>()` | 同上 |
-| `WorldSpringArmAttachment::Update`(Update) | 毎フレーム | `ComponentsOf<SpringArmComponent>()`。`UpdateArm` に arm を渡し再検索を消す | `_states` は entity raw キーのまま。owner の最初の個体だけ処理する(`DisallowMultiple` は `Entity::AddComponent` では検査されないので頼らない)。seen スイープは削除し、観測者(`OnEntityDestroyed` / `OnComponentRemoving`)の網羅性を前提にするとコメントに書く(全経路を読んで抜けが無いことを確認済み) |
+| `WorldSpringArmAttachment::Update`(Update) | 毎フレーム | ~~`ComponentsOf<SpringArmComponent>()`~~ → 2026-10-26 に廃止(SpringArm は C# の同梱スクリプトへ。SpringArm.md) | `_states` は entity raw キーのまま。owner の最初の個体だけ処理する(`DisallowMultiple` は `Entity::AddComponent` では検査されないので頼らない)。seen スイープは削除し、観測者(`OnEntityDestroyed` / `OnComponentRemoving`)の網羅性を前提にするとコメントに書く(全経路を読んで抜けが無いことを確認済み) |
 | `CameraDirector::ResolveWinner` | 条件付き毎フレーム | `ComponentsOf<CameraComponent>().First()` | 「最初」= 追加順(§4.5) |
-| `WorldNavigation::TrackObstacles` | 条件付き毎フレーム | `ComponentsOf<NavObstacleComponent>()` | Entity 単位を保つ(owner の最初の個体だけ)。`CollectWorldNavGeometry` もその Entity の最初の障害物だけを入れているので、追跡と幾何の対象が一致する(`WorldNavigationUpdate.TwoObstaclesOnOneEntityTrackOneBox` が箱の大きさで固定) |
+| `WorldNavigation::TrackObstacles` | 条件付き毎フレーム | **2026-10-26 に結線層(`WorldBindingSubsystem`)へ移行**(索引は使わない。ComponentBinding.md)。旧: `ComponentsOf<NavObstacleComponent>()` | Entity 単位を保つ(owner の最初の個体だけ)。`CollectWorldNavGeometry` もその Entity の最初の障害物だけを入れているので、追跡と幾何の対象が一致する(`WorldNavigationUpdate.TwoObstaclesOnOneEntityTrackOneBox` が箱の大きさで固定) |
 | `WorldNavigation` の `CollectWorldNavGeometry` | 要求時 | 候補 Entity = NavMeshBounds ∪ NavLink ∪ NavObstacle ∪ **NavModifier** ∪ Terrain ∪ Collider の owner を dedupe(seen。最初に現れた位置に 1 回)→ 既存の per-entity 処理 | `ColliderComponent` は基底型(D2 が前提)。NavModifier だけの Entity(形を持たない)も候補に入れる = `skippedByModifier` が全走査の頃と同じ「Modifier で外した Entity の数」のまま(`WorldNavigation.ModifierOnlyEntityIsCountedAsSkipped`)。候補順 = 型の順 × 各型の追加順(全走査の頃の slot 順とは違うが、Recast へ渡す形の集合は同じ。決定的) |
-| `WorldQueryAttachment::Refresh` | 要求時(CastRay/CastBox ごと) | 候補 Entity = `ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner を dedupe(seen)→ 既存の署名計算 | ヘッダ `WorldQueryAttachment.h` の「entity 数に線形」の文言を更新。seen スイープは残す。候補順 = Collider の追加順 → Terrain の追加順(最初に現れた位置に 1 回)= Bind の順 = クエリシーンのインスタンス採番の順(slot 順でもハンドル値の順でもない。`Collision.md` にも記載) |
+| `WorldQueryAttachment::Refresh` | − | **2026-10-26 に廃止**(ボディ無しクエリ層ごと。編集中の問い合わせは `WorldPhysicsAttachment::CastRay / CastBox` = 結線層のボディへ。Collision.md §3-8)。旧: 要求時に `ComponentsOf<ColliderComponent>()` ∪ `ComponentsOf<TerrainComponent>()` の owner を dedupe して署名計算 | − |
 | `PlayerStart.cpp` の `CollectPlayerStarts` / `FindPlayerStart` | 要求時 | `ComponentsOf<PlayerStartComponent>()`。選んだ**個体**を保持して `playerIndex` / transform を出す(Entity を保持して再検索しない) | 既存テスト `CollectReturnsMatchesInRegistrationOrder` は追加順保持で通る |
-| `WorldInputAttachment::BeginPlay` | play 開始 | `ComponentsOf<PlayerInputComponent>()` | `BindEntity` の冪等チェックはそのまま |
+| `WorldInputAttachment::BeginPlay` | − | **2026-10-26 に結線層(`WorldBindingSubsystem`)+ 調停者へ移行**(索引は使わない。Input.md「調停者」)。旧: play 開始に `ComponentsOf<PlayerInputComponent>()` を走査して `BindEntity` | − |
 | `TerrainBrushSubsystem` の `EnsureSession` / `ServiceProbe` / `ServiceErosion` / `UploadWorldData` / `NotifyRiversTerrainChanged` | 条件付き毎フレーム 1 本 + 要求時 | `ComponentsOf<TerrainComponent>()` / `ComponentsOf<TerrainSplineComponent>()` | 候補順は現行を保つ: `EnsureSession` は 選択 → 索引順、`ServiceErosion` は 選択 → 編集セッションの地形(`_terrainEntity`)→ 索引順(どちらも Entity 単位 = owner の最初の個体)。`ServiceProbe`(セッション無しの cpu 高さ読み)と `UploadWorldData`(GUID で宛先を選ぶ)は**個体単位**(Entity キーの状態を持たないので絞る理由が無い。同じ Entity の 2 個目が該当すればそれを採る = 旧実装との差はこの病的入力だけ) |
 | `BiomeRuntimeBinder` / `FoliageScatterBinder` / `RiverBinder` の `FindTerrain` | Sync 時 | RenderIntegration 内の共有ヘルパ `FindFirstTerrain`(`Binders/TerrainLookup.h`。最初の有効な `TerrainComponent`)に畳む | 3 つ同形。手元の参照が未ロードで正本を `TryGet(SelfOnly)` で引き直したときは、そのピン(`TResourcePtr`)を結果 `hold` に移して terrain の寿命を結果に結び付ける(旧 3 実装は関数ローカルのピンが抜けた後のポインタを返していた) |
 | `SceneSyncSubsystem::SnapSelectionToFloor` | キー 1 回 | excluded = 選択の子孫を再帰列挙、terrains = `ComponentsOf<TerrainComponent>()`、meshes = `ComponentsOf<StaticMeshComponent>()` の owner | 機械的に置き換えられる範囲で |
@@ -344,7 +344,7 @@ dedupe するかを明示する。
   製品比較コメント。
 - `EntityReference.md` の「World に id の索引を足さない」: 永続 id の索引についての記述であると限定し、本書を参照。
 - `EntityLifecycle.md` §3: Attach 点での一括登録(§9)。
-- `WorldQueryAttachment.h` / `SpringArm.md` / `ResourceGenerationSwap.md` / `EntityAssembly.md`: 走査の記述を更新。
+- `WorldQueryAttachment.h` / `SpringArm.md` / `ResourceGenerationSwap.md` / `EntityCreationAndValues.md`(旧 EntityAssembly.md): 走査の記述を更新。
   `Navigation.md` は未追跡の別作業なので触らず、本書から参照する(`CollectWorldNavGeometry` の候補順と NavModifier の扱いは §6)。
 - `PlayerStart.h`: 「並びは World のエンティティ登録順」→ PlayerStartComponent の追加順(`ComponentsOf`)。
   `ComponentVisualizer.h`: 「World を走査し」→ visualizer の対象型ごとに型索引を回す。

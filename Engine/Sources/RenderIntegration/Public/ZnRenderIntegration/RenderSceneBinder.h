@@ -44,15 +44,17 @@ namespace zen
 	*
 	* 更新は **mark → flush(変更駆動)**: 変更した側はコンポーネントのセッター(内部で
 	* EntityComponent::MarkChanged)か World::AddChangedEntity で「変更した」とマークするだけでよく、
-	* <see cref="FlushChangedEntities"/>(毎フレーム PreRender・描画発行より前)が World の変更リストを
-	* 引き取って <see cref="SyncEntity"/> する。粒度は per-entity(entity 全体を再導出)。
+	* <see cref="FlushChangedEntities"/>(毎フレーム Extract・描画発行より前)が World の自分宛ての未消費表
+	* (本クラスは <see cref="ChangeSink"/> として購読する。Docs/Design/ComponentBinding.md R3)を引き取って
+	* <see cref="SyncEntity"/> する。粒度は per-entity(entity 全体を再導出)。entity ごとの変更の種類
+	* (<see cref="ChangeKind"/> の OR)を binder へ渡し、姿勢だけの変更は binder が upsert を省ける(R2)。
 	*
 	* **単一 writer 契約**(RenderSceneWriteGate): 描画シーンへの書き込みは同期点(FlushChangedEntities /
 	* BeginFrame と、その直前の遅延破棄 flush)へ集める。Ready / 資産イベント / 選択はここへ繰り延べ、
 	* 描画がシーンを読んでいる間(freeze)の書き込みは assert。entity の寿命に縛られる解放
 	* (*Immediate 破棄・Reset)だけは即時のまま = 窓外書き込みとしてゲートが数える。
 	*/
-	class ZNRENDERINTEGRATION_API RenderSceneBinder final : public WorldObserver
+	class ZNRENDERINTEGRATION_API RenderSceneBinder final : public WorldObserver, public ChangeSink
 	{
 	public:
 		RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
@@ -66,10 +68,10 @@ namespace zen
 		[[nodiscard]] const RenderBindContext& BindContext() const noexcept { return _context; }
 
 		/**
-		* World の変更リスト(セッターの MarkChanged / 構造変更の AddChangedEntity が積む)を消費して
-		* <see cref="SyncEntity"/> する(毎フレーム PreRender・描画発行より前に 1 回。所有側が呼ぶ)。
-		* リストを引き取った**直後に** change tick を前進させるので、flush 中〜以降のマークは次フレームの
-		* flush が拾う(取り零しなし)。重複 Entity はここで除く。
+		* World の自分宛ての未消費表(セッターの MarkChanged / 構造変更の AddChangedEntity が積む)を引き取って
+		* <see cref="SyncEntity"/> する(毎フレーム Extract・描画発行より前に 1 回。所有側が呼ぶ)。
+		* 表は entity ごとに 1 件(World が併合済み)。引き取った**直後に** change tick を前進させる(フレームの区切り)。
+		* flush 中〜以降のマークは表へ再び入り、次フレームの flush が拾う(取り零しなし)。
 		*/
 		void FlushChangedEntities();
 
@@ -156,15 +158,18 @@ namespace zen
 		* entity の現況(components)と手持ちの binding を突き合わせ、acquire/update/release する。
 		* **entity 全体を再導出**するので、TransformComponent だけが変わった場合も mesh/light の transform が
 		* 追随する。非表示 entity はここで binding を落とす。
+		* change = この entity に積まれた変更(部品ごとの種類。`KindFor(serial)` が None の部品は触らない = 追跡だけ保つ。
+		* entityWide なら全部品に `kind`。Transform だけなら binder は upsert を省ける)。
 		* propagateToDescendants = 子孫まで再導出するか。親 transform / 階層 / 可視性の変更(World が
 		* Subtree としてマークしたもの)だけが true で、component に閉じた値の変更(ライトの強度など)は
 		* false = この entity だけで止まる。子孫の world transform は親チェーンの TransformComponent だけで
-		* 決まる(ComputeWorldTransform)ので、false で取り零しは出ない。
+		* 決まる(ComputeWorldTransform)ので、false で取り零しは出ない。子孫へは **Transform** として渡す
+		* (子孫自身の Fields / Structure は子孫自身の記録が運ぶ。伝播範囲は Kind と独立の軸 = R2)。
 		*/
-		void SyncEntity(Entity& entity, EntityHandle id, bool propagateToDescendants);
+		void SyncEntity(Entity& entity, EntityHandle id, const EntityChangeRecord& change, bool propagateToDescendants);
 
 		/** 現況 component 1 個を upsert する。追跡対象なら true。 */
-		bool SyncComponent(EntityComponent& component, const EntityRenderState& state);
+		bool SyncComponent(EntityComponent& component, const EntityRenderState& state, ChangeKind kind);
 
 		/** エディタ開発アイコンの upsert(側面データ)。 */
 		void SyncEditorIcon(ComponentRecord& record, const EditorIconRegistration& registration, const EntityRenderState& state);
@@ -209,7 +214,7 @@ namespace zen
 		void ApplyResourceReady(const Guid& id, AssetTypeId typeId);
 		/** GPU 実体キャッシュの retire と影響 entity の再同期(パス登録の適用本体)。 */
 		void ApplyAssetPathRegistered(const Guid& guid, const std::vector<RenderAssetChange>& reloaded);
-		/** World の変更リストを消費して SyncEntity する(flush の本体)。 */
+		/** World の自分宛ての未消費表を引き取って SyncEntity する(flush の本体)。 */
 		void FlushChangedEntityList();
 		/** 繰り延べた選択セットを binding へ反映する(flush の末尾 = 同フレームに生成された entity にも効く)。 */
 		void ApplyPendingSelection();
@@ -251,8 +256,7 @@ namespace zen
 		* スタックとして使い(各呼び出しの区間 = [自分の base, size))、呼び出しごとの vector 確保を無くす。
 		*/
 		std::vector<uint64_t> _presentScratch{};
-		std::vector<EntityHandle> _changedFlushScratch{}; // FlushChangedEntities の引き取り先(容量再利用)
-		std::vector<EntityHandle> _subtreeFlushScratch{}; // うち子孫まで再導出が要るもの(ソート済みで二分探索)
+		std::vector<EntityChangeRecord> _changeRecordsScratch{}; // FlushChangedEntities の引き取り先(World::TakeChanges の swap 先。容量再利用)
 		std::vector<uint64_t> _affectedScratch{};     // ResyncAffectedEntities の収集先(容量再利用)
 		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::vector<PendingAssetEvent> _pendingAssetEvents{}; // 同期点待ちの資産イベント(到着順)

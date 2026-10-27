@@ -45,7 +45,7 @@ namespace ZenEditor.Tests
             return new TypeRegistry("test", new ZnType[] { component, transform, script });
         }
 
-        /// <summary>#87: long に入らない UInt64 は、負の数ではなく符号なしの数として書く(C++ の uint64_t が読める形)。</summary>
+        /// <summary>#87: long に入らない UInt64 もビットパターンのまま運ぶ(値は ZTFS v2。C++ の uint64_t へそのまま入る)。</summary>
         [Fact]
         public void UInt64AboveLongMax_IsWrittenAsUnsigned()
         {
@@ -72,11 +72,12 @@ namespace ZenEditor.Tests
 
             string json = PrefabJsonWriter.Write(new[] { entity }, Array.Empty<AssetId>(), registry);
             using JsonDocument document = JsonDocument.Parse(json);
-            JsonElement properties = document.RootElement.GetProperty("entities")[0].GetProperty("components")[0]
-                .GetProperty("properties");
-            Assert.True(properties.GetProperty("_collisionResponses").TryGetUInt64(out ulong written));
-            Assert.Equal(allBlock, written);
-            Assert.Equal(7ul, properties.GetProperty("_small").GetUInt64());
+            byte[] blob = Convert.FromHexString(document.RootElement.GetProperty("entities")[0].GetProperty("components")[0]
+                .GetProperty("fields").GetString()!);
+            var roundTrip = new StructValue();
+            StructValueTaggedCodec.Decode(blob, instance.Type, roundTrip, registry);
+            Assert.Equal(allBlock, unchecked((ulong)Convert.ToInt64(Assert.IsType<ScalarValue>(roundTrip.Field("_collisionResponses")).Boxed)));
+            Assert.Equal(7L, Convert.ToInt64(Assert.IsType<ScalarValue>(roundTrip.Field("_small")).Boxed));
         }
 
         [Fact]

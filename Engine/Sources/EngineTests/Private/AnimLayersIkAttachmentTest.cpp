@@ -7,6 +7,7 @@
 #include <ZnEngine/Assets/ResSkeleton.h>
 #include <ZnEngine/Assets/ResSkinnedMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/AnimationComponent.h>
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -536,4 +537,112 @@ TEST(AnimLayersIkAttachmentTest, FootIkOnFlatGroundUnderNonUniformScaleIsNoop)
 	EXPECT_LT((f.Socket(kFootRPath).translation - footR).Length(), 1.0e-4f);
 	EXPECT_LT((f.Socket(kPelvisPath).translation - pelvis).Length(), 1.0e-4f);
 	f.animation->SetGroundProbe(nullptr);
+}
+
+//--- 結線層の契約(Docs/Design/ComponentBinding.md §4.5。WorldBindingSubsystem に載せ替えた後の振る舞い)---
+
+namespace
+{
+	/** Transform + SkinnedMesh の Entity を作って完成通知する(結線は同期点 = EvaluatePoses かコマンド)。 */
+	[[nodiscard]] EntityHandle SpawnSkinned(Fixture& f, const char* name)
+	{
+		const EntityHandle id{ f.world.CreateEntity(name) };
+		Entity* const entity{ f.world.GetEntity(id) };
+		entity->AddComponent(new TransformComponent{});
+		auto* const meshComponent{ new SkinnedMeshComponent{} };
+		meshComponent->SetMesh(f.mesh);
+		entity->AddComponent(meshComponent);
+		f.world.NotifyEntityReady(id);
+		return id;
+	}
+
+	[[nodiscard]] AnimPlayRequest BaseRequest()
+	{
+		AnimPlayRequest request{};
+		request.clip = TResourcePtr<ResAnimClip>{ kBaseClipGuid };
+		request.loop = true;
+		return request;
+	}
+}
+
+/** Ready は同期点(EvaluatePoses の先頭)で結線される。同じフレームの spawn → Play はコマンドがその場で同期点を通すので通る。 */
+TEST(AnimLayersIkAttachmentTest, ReadyBindsAtSyncPointAndCommandsBindOnDemand)
+{
+	Fixture f{};
+	f.animation->EvaluatePoses(0.0f); // fixture の player を結線
+	EXPECT_TRUE(f.animation->IsBound(f.player));
+	const uint64_t binds0{ f.animation->BindCallCount() };
+
+	const EntityHandle late{ SpawnSkinned(f, "Late") };
+	EXPECT_FALSE(f.animation->IsBound(late)) << "Ready の時点では結線しない(同期点まで)";
+	f.animation->EvaluatePoses(1.0f / 60.0f);
+	EXPECT_TRUE(f.animation->IsBound(late)) << "同期点で結線";
+	EXPECT_EQ(f.animation->BindCallCount(), binds0 + 1u);
+	AnimTransform model{};
+	EXPECT_TRUE(f.animation->TryGetSocketTransform(late, HashJointPath(kNeckPath), model)) << "結線したフレームから評価される";
+
+	const EntityHandle spawned{ SpawnSkinned(f, "SpawnAndPlay") };
+	const AnimPlaybackHandle handle{ f.animation->Play(spawned, BaseRequest()) };
+	EXPECT_TRUE(handle.IsValid()) << "同じフレームの spawn → Play(コマンドが同期点を通す)";
+	EXPECT_TRUE(f.animation->IsBound(spawned));
+	f.animation->EvaluatePoses(0.1f);
+	EXPECT_TRUE(f.animation->IsPlaying(handle));
+	EXPECT_GT(f.animation->GetStatus(handle).time, 0.05f);
+
+	// Ready 前の Play は通らない(Ready で丸ごと結線する契約。結線を取り逃した Entity も同じ)。
+	const EntityHandle notReady{ f.world.CreateEntity("NotReady") };
+	f.world.GetEntity(notReady)->AddComponent(new TransformComponent{});
+	auto* const meshComponent{ new SkinnedMeshComponent{} };
+	meshComponent->SetMesh(f.mesh);
+	f.world.GetEntity(notReady)->AddComponent(meshComponent);
+	EXPECT_FALSE(f.animation->Play(notReady, BaseRequest()).IsValid());
+	EXPECT_FALSE(f.animation->IsBound(notReady));
+}
+
+/**
+* 結線後の変更は再生を壊さない: 部品の追加(AnimationComponent)・値の変更(メッシュの再設定)・AnimationComponent の除去は
+* 器を保つ(ハンドル・時刻が続く)。SkinnedMesh の除去だけが結線を外す(ハンドルは stale)。
+*/
+TEST(AnimLayersIkAttachmentTest, ChangesKeepPlaybackAndOnlySkinnedMeshRemovalUnbinds)
+{
+	Fixture f{};
+	const AnimPlaybackHandle handle{ f.animation->Play(f.player, BaseRequest()) };
+	ASSERT_TRUE(handle.IsValid());
+	f.animation->EvaluatePoses(0.1f);
+	ASSERT_TRUE(f.animation->IsPlaying(handle));
+	const float time0{ f.animation->GetStatus(handle).time };
+	const uint64_t binds0{ f.animation->BindCallCount() };
+	Entity* const entity{ f.world.GetEntity(f.player) };
+
+	// (1) 結線済み Entity への Added(AnimationComponent)= Bind 要求だが器は保たれる。
+	auto* const animationComponent{ new AnimationComponent{} };
+	entity->AddComponent(animationComponent);
+	f.animation->EvaluatePoses(0.1f);
+	EXPECT_EQ(f.animation->BindCallCount(), binds0 + 1u) << "Added は同期点で Bind(冪等)";
+	EXPECT_TRUE(f.animation->IsPlaying(handle)) << "Bind の冪等性: 再生中のハンドルを失わない";
+	EXPECT_GT(f.animation->GetStatus(handle).time, time0);
+
+	// (2) 値の変更(SkinnedMesh の再設定 = Fields)= None(Gather が毎回読む)。Bind は走らない。
+	SkinnedMeshComponent* const meshComponent{ entity->FindComponentByType<SkinnedMeshComponent>() };
+	ASSERT_NE(meshComponent, nullptr);
+	meshComponent->SetMesh(f.mesh);
+	f.animation->EvaluatePoses(0.1f);
+	EXPECT_EQ(f.animation->BindCallCount(), binds0 + 1u) << "変更で作り直さない";
+	EXPECT_TRUE(f.animation->IsPlaying(handle));
+
+	// (3) AnimationComponent の除去 = 部分解除(器は保つ)。残った部品で同期点に Bind し直す(冪等)。
+	entity->DestroyComponent(animationComponent->GetComponentHandle());
+	f.world.FlushPendingDestroys();
+	EXPECT_TRUE(f.animation->IsBound(f.player)) << "SkinnedMesh が残るので結線は残る";
+	f.animation->EvaluatePoses(0.1f);
+	EXPECT_TRUE(f.animation->IsPlaying(handle)) << "既定クリップの部品が消えてもアクションは続く";
+
+	// (4) SkinnedMesh の除去 = 即解除(ハンドルは stale)。残りは Transform だけなので同期点で NotNeeded。
+	entity->DestroyComponent(meshComponent->GetComponentHandle());
+	f.world.FlushPendingDestroys();
+	EXPECT_FALSE(f.animation->IsBound(f.player));
+	EXPECT_FALSE(f.animation->IsPlaying(handle));
+	f.animation->EvaluatePoses(0.1f);
+	EXPECT_FALSE(f.animation->IsBound(f.player));
+	EXPECT_FALSE(f.animation->Play(f.player, BaseRequest()).IsValid()) << "器が無い Entity への Play は無効";
 }

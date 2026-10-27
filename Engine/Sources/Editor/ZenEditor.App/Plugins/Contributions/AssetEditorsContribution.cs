@@ -20,9 +20,10 @@ namespace ZenEditor.App.Plugins.Contributions
         private readonly ZenEditor.RuntimePreview.AssetPreviewService _meshPreview;
 
         public AssetEditorsContribution(IAssetEditorService editors, IAssetManager assets, IUndoRedo undo, ISceneService scene, IClipboardService clipboard, ZenEditor.RuntimePreview.AssetPreviewService meshPreview,
-            ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors)
+            ZenEditor.DetailPanel.IPropertyEditorRegistry propertyEditors, IAssetTypeRegistry assetTypes)
         {
             _propertyEditors = propertyEditors;
+            _assetTypes = assetTypes;
             _editors = editors;
             _assets = assets;
             _undo = undo;
@@ -32,6 +33,7 @@ namespace ZenEditor.App.Plugins.Contributions
         }
 
         private readonly ZenEditor.DetailPanel.IPropertyEditorRegistry _propertyEditors; // 共有編集子(アセットピッカー等)
+        private readonly IAssetTypeRegistry _assetTypes; // フォールバックのタブ名(型の表示名)
 
         public void Contribute()
         {
@@ -39,8 +41,9 @@ namespace ZenEditor.App.Plugins.Contributions
             // provider へ振り分ける前に IAssetEditorService が必ず通す = 全アセット型が既定でこの挙動になる。
             _editors.ActivateExisting = id => ZenEditor.UI.EditorTabWindow.TryActivateExisting(id);
 
-            // 型別エディタが無い型はフォールバック(仮窓)。
-            _editors.RegisterFallback(new PlaceholderAssetEditorProvider());
+            // 型別エディタが無い型はフォールバック: 型が分かるアセットは共通の詳細パネル編集(InputAction / InputMappingContext など
+            // データ資産はこれで編集・保存できる)。型が分からない・読めないものだけ仮窓。
+            _editors.RegisterFallback(new DetailsFallbackAssetEditorProvider(_assets, _assetTypes, _undo, _clipboard, _propertyEditors));
             // "Material" 型のエディタ(provider)は ZenEditor.MaterialEditor が自己登録する。
             // "Texture2D" 型は Texture2DAsset の編集ウィンドウで開く(依存は明示注入)。
             _editors.RegisterProvider(new TextureAssetEditorProvider(_assets, _undo, _clipboard, _propertyEditors));

@@ -6,7 +6,7 @@
 改訂 2 の要点: 初版の「保存値=相対パス(`TargetRef` と同じもの)」を取り下げた。`TargetRef` は**上書きの宛先**
 (テンプレートのどの要素か)であり、**オブジェクト参照**(配置されたどの個体か)とは別の概念。前者は Prefab の構造に
 従属してよいが、後者を従属させると Prefab 化・Unpack・ネスト組み替えで対象が残っていても参照が壊れる。
-関連: `DeferredDestroy.md` / `EntityLifecycle.md` / `EntityAssembly.md`。
+関連: `DeferredDestroy.md` / `EntityLifecycle.md` / `EntityCreationAndValues.md`。
 
 ## 1. 精査で確認した事実(現行コード)
 
@@ -392,7 +392,7 @@ C++:
   (継承を辿る)。どのドキュメントの値かは `PropertyHandle.Undo` から引く(`EntityDocument.FindForUndo`。レベル = アプリ共有の
   履歴 / Prefab エディタ = 窓ごとの履歴)。identity の計算は `SceneObjectIdentity` / `SceneObjectIndex`(Core)に一本化し、
   cook もこれを使う。派生マーカは `IDerivedIdentity`(`PrefabLink` が実装)
-- **ライブ同期**: §5 のとおり(エディタ側の再送)。C++ は `ApplyNamedFieldDocument` に変換器を通し、
+- **ライブ同期**: §5 のとおり(エディタ側の再送)。C++ は `ReadComponentValues` に引き当て(`ObjectRefLookup`)を通し、
   `SceneSyncWorldApplier` が id → ハンドルの表で引く
 - **P2 を修正**: 削除の Undo で部分木ごとランタイムへ送り直す(以前はルートだけ = 子孫がランタイムに戻らなかった)
 - テスト: `SceneObjectRefTests`(13)・`SceneSyncServiceTests` に 3 件・`SceneObjectRefEditorTests`(UI 4)・
@@ -445,8 +445,8 @@ C++:
   (native の生成ラッパー = C++ の型名、スクリプト = 完全名)/ `EntityRef` = エディタではピッカーになる
 - **wire `ObjectRef`(= 16)を新設**(16B = entityId + componentId。同期 / cooked 専用。保存形式は identity の文字列のまま)。
   スクリプトの値は C++ が型を知らずに運ぶ不透明な blob なので、AssetRef と同じ wire のままでは参照を見分けられない。
-  native コンポーネントの同期(`ApplyNamedFieldDocument`)もこの wire に揃えた
-- **C++ が blob の中の id を実行時ハンドルへ書き換えてから managed へ渡す**(`TranslateObjectRefsInDocument`。長さは変わらない。
+  native コンポーネントの同期(`ReadComponentValues`)もこの wire に揃えた
+- **C++ が blob の中の id を実行時ハンドルへ書き換えてから managed へ渡す**(`ReadComponentValues` がアンカーの値を読むときに書き換える。長さは変わらない。
   ZTFS として読めない blob は何も書き換えずそのまま渡す = blob は不透明、の契約を保つ)。引き当ては `ObjectRefLookup`
   (cooked の spawn = `ObjectRefResolver` / エディタ同期 = `SceneSyncWorldApplier`)。managed は id を見ない
 - **cooked の spawn はスクリプトの取り付けを全個体の生成後へ回した**(参照先が後ろに並んでいても引ける。Ready 通知より前なのは従来どおり)
@@ -564,8 +564,9 @@ C++:
     `EntityContribution` が登録し、View は `EditorUI.Menus.Build` → `AvaloniaMenuFactory.BuildItemsWithSearch` → `MenuFlyout`。
     項目数が閾値超なら検索欄が自動で付く(既存のメニュー検索)。
     Unity `[AddComponentMenu]` と同じ形。UE の `Abstract` + `meta=(BlueprintSpawnableComponent)` の二本立てはやめて属性 1 つに寄せた。
-  - 組み立て(`EntityAssembly`): `CreateNativeComponent`(常に新しい個体)/ `CreateScriptAnchor` / `DetachComponent(handle)` /
-    `AttachScriptComponent(…, anchor, createNew)`。`UpsertNativeComponent` / `DetachNativeComponent` は個体 id を持たない呼び出し側専用
+  - 作る / 外す(2026-10-27 に EntityCreationAndValues.md へ整理): `Entity::CreateComponent(ComponentClass)`(常に新しい個体。
+    スクリプト型はアンカー)/ `Entity::DestroyComponentImmediate(handle)`。個体 id を持たない旧送信側の型での upsert は
+    `SceneSyncWorldApplier` の中だけ
   - **エディタ同期は id キー**(指摘 2): Attach は「既知の componentId(その Entity に付いたまま・同じ型)= その個体の更新 / 初めての id =
     新しい個体」。Detach メッセージに `componentId`(Field 3)を足し、その個体を外す(対応表に無い id は何もしない = 型で代わりを
     探して別の個体を消さない)。`componentId == 0` だけが旧来の型キー

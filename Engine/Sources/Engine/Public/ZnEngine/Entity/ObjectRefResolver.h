@@ -1,6 +1,6 @@
 #pragma once
 #include <ZnEngine/EngineApi.h>
-#include <ZnEngine/Entity/EntityAssembly.h>  // ObjectRefLookup
+#include <ZnEngine/Entity/ComponentValues.h> // ObjectRefLookup
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnCore/Reflection/ObjectRefTranslator.h>
@@ -40,7 +40,7 @@ namespace zen
 
 		/** 登録済みの対応をその場で引く(スクリプトの document の書き換え用。未登録は無効ハンドル)。 */
 		[[nodiscard]] ZNENGINE_API EntityHandle FindEntity(uint64_t entityId) const override;
-		[[nodiscard]] ZNENGINE_API ComponentHandle FindComponent(uint64_t componentId) const override;
+		[[nodiscard]] ZNENGINE_API ComponentHandle FindComponent(uint64_t entityId, uint64_t componentId) const override;
 
 		[[nodiscard]] ZNENGINE_API uint64_t SaveEntityRef(const void* handle) override;
 		ZNENGINE_API void LoadEntityRef(void* handle, uint64_t entityId) override;

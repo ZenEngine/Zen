@@ -1,3 +1,5 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnEngine/Entity/EntityHandle.h>
@@ -21,6 +23,7 @@
 #include <ZnEngine/Tick/TickScheduler.h>
 #include <ZnFileSystem/Archive.h>
 #include <ZnFileSystem/TaggedSerialization.h>
+#include <ZnInput/InputArbiter.h>
 #include <ZnInput/PlayerInputRegistry.h>
 
 #include <cstddef>
@@ -34,7 +37,7 @@
 #include "ScriptTestManagedDirectory.h"
 
 // ゲームフレームワーク v1 の起動の契約(GameFramework.md §2・§4〜§6・§9)を実 CoreCLR 経由で検証する:
-//  - 準備(GameRules.OnPrepareAsync)が終わるまで通常のスクリプトの OnSimulate / Update が始まらない。準備完了の時点で参加者と初回の Body が揃う
+//  - 準備(GameRules.OnPrepareAsync)が終わるまで通常のスクリプトの OnBegin / Update が始まらない。準備完了の時点で参加者と初回の Body が揃う
 //  - GameRules の決め方(Experience の指定 → プロジェクトの既定 → エンジン標準)と、解決できない型での起動の失敗
 //  - 構成の決め方(層ごとの 継承 / 指定 / 構成なし)・ゲーム用シミュレーションの門(準備中・失敗中は閉じる)・必須の初回 Body
 //  - ホットリロードの GameRules のフィールドの引き継ぎ(GameRulesCarryOver)
@@ -110,8 +113,8 @@ namespace zen::test
 		[[nodiscard]] std::vector<std::byte> BuildBodyPrefab()
 		{
 			BinaryWriter writer{ 3 };
-			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 4 };
+			uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+			uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -126,7 +129,7 @@ namespace zen::test
 			uint64_t componentLocalId{ 0 };
 			writer(type, componentLocalId);
 			TransformComponent transform{};
-			SaveTagged(writer, transform);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 			const Span<const std::byte> data{ writer.GetData() };
 			return std::vector<std::byte>{ data.begin(), data.end() };
 		}
@@ -180,7 +183,7 @@ namespace zen::test
 					prefab.SetCookedEntities(Span<const std::byte>{ cooked.data(), cooked.size() });
 					(void)resources.AddProcedural<ResPrefab>(std::move(prefab));
 				}
-				world.Subsystems().Register<WorldInputAttachment>(&registry, &resources);
+				world.Subsystems().Register<WorldInputAttachment>(&arbiter, &resources);
 				world.Subsystems().Register<WorldCameraAttachment>();
 				world.Subsystems().Register<WorldGameSettings>();
 				world.Subsystems().Register<WorldGameplayGate>();
@@ -311,6 +314,7 @@ namespace zen::test
 			ScriptHost host;
 			ResourceManager resources{};
 			input::PlayerInputRegistry registry{};
+			input::InputArbiter arbiter{ registry };
 			std::unique_ptr<ScriptComponentSink> sink{};
 			EntityHandle probe{};
 			const char8_t* probeType{ kProbeType };
@@ -529,7 +533,7 @@ namespace zen::test
 	}
 
 	// デバッグ用 Pause の予約(Docs/Design/PlayPause.md §5): 準備中に出した Pause は準備完了の瞬間に効く。
-	// そのフレームでは OnSimulate の開始・Update が走らず、Step した最初のフレームで本来の順序どおりに走る。
+	// そのフレームでは OnBegin の開始・Update が走らず、Step した最初のフレームで本来の順序どおりに走る。
 	TEST(ScriptGameStartupTest, ReservedPauseStopsAtReadyAndStepResumes)
 	{
 		StartupStage stage{};
@@ -554,12 +558,12 @@ namespace zen::test
 		}
 		EXPECT_TRUE(stage.GameplayOpen());               // 準備は完了した
 		EXPECT_TRUE(stage.Clock().IsPauseEffective());   // その瞬間に止まった
-		EXPECT_FALSE(Has(stage.world, "simulate-started")) << "準備完了の瞬間に OnSimulate が始まった";
+		EXPECT_FALSE(Has(stage.world, "simulate-started")) << "準備完了の瞬間に OnBegin が始まった";
 		EXPECT_FALSE(Has(stage.world, "update-ran")) << "止まったフレームで Update が走った";
 
 		stage.Clock().RequestSteps(1);
 		stage.Tick();
-		EXPECT_TRUE(Has(stage.world, "simulate-started")); // 保留した OnSimulate が Step のフレームで始まる
+		EXPECT_TRUE(Has(stage.world, "simulate-started")); // 保留した OnBegin が Step のフレームで始まる
 		EXPECT_TRUE(Has(stage.world, "update-ran"));       // 同じフレームの Update も走る
 		EXPECT_TRUE(Has(stage.world, "body:yes"));
 		stage.ExpectNoFailures();
@@ -623,7 +627,7 @@ namespace zen::test
 		{
 			FAIL() << "ZenManaged.dll が見つかりません。";
 		}
-		stage.AttachProbe(kCarryOverProbeType); // 構成なし → すぐ Ready → OnSimulate で Capture / Apply を確かめる
+		stage.AttachProbe(kCarryOverProbeType); // 構成なし → すぐ Ready → OnBegin で Capture / Apply を確かめる
 		ASSERT_TRUE(stage.TickUntil("carry-ok"));
 		stage.ExpectNoFailures();
 	}

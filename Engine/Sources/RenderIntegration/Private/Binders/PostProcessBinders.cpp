@@ -59,7 +59,7 @@ namespace zen
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return PostProcessVolume::StaticTypeInfo(); }
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const PostProcessVolume& volume{ *Cast<PostProcessVolume>(&base) };
 				_entities[volume.GetComponentHandle().serial] = state.entityRaw;
@@ -95,7 +95,7 @@ namespace zen
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return CameraComponent::StaticTypeInfo(); }
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const CameraComponent& camera{ *Cast<CameraComponent>(&base) };
 				_entities[camera.GetComponentHandle().serial] = state.entityRaw;
@@ -132,7 +132,7 @@ namespace zen
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return PostProcessEffectComponent::StaticTypeInfo(); }
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const PostProcessEffectComponent& effect{ *Cast<PostProcessEffectComponent>(&base) };
 				const int32_t slot{ effect.ParamsSlot() };

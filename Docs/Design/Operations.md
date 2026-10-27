@@ -91,7 +91,9 @@ sealed class CookHandler(IContentMount mount, IAssetTypeRegistry types) : IOpera
 - グローバルオプション(コマンドツリー構築前に先取り): `--project <p>` / `--content <dir>`(既存)、`--json`、`--editor-pid <pid>`、
   実行方針を厳しくする `--read-only` / `--deny <a,b>`(AgentOperations.md §8。設定の禁止を外すことはできない)、
   cook 用ツールの構成 `--cook-tools-config debug|profile` と cook のキャッシュ置き場 `--cook-cache-dir <dir>`(EditorPerfMeasurement.md §9。
-  エディタやベンチの親が子の zen.exe へ渡す。環境変数では渡さない)。ベンチの親が子に付ける `--bench-child` / `--bench-cold-cache <dir>` は内部用。
+  エディタやベンチの親が子の zen.exe へ渡す。環境変数では渡さない)、メッシュレット cook の変種 `--meshlet-variant <印>`(実験用。印の解釈は
+  C++ の `ApplyMeshletBuildVariant` = MeshletCookQuality.md §51.12。StaticMesh の cook のキーに足すので変種ごとに別の product。運用中の Cooked と
+  混ぜないよう `--cook-cache-dir` と一緒に使う。`cook --runtime` は cooked ディレクトリに `CookRun.json`(条件とビルド情報)を書く)。ベンチの親が子に付ける `--bench-child` / `--bench-cold-cache <dir>` は内部用。
   プロジェクト無しのコンテンツルートは `--content` で明示したときだけ(暗黙の既定は無い)。
 - **人間向け**(既定): 診断 Info は stdout、Warning/Error は stderr(`warning: ` / `error: ` 接頭辞)。結果は `Summary` または整形 JSON。
 - **`--json`**: stdout に次の envelope を **1 個だけ**出す。それ以外は 1 文字も出さない。
@@ -276,7 +278,8 @@ UE / Unity の LoadLevel と同じ)。ファイルから組んだ別の文書は
 | `runtime.targets` | 接続中のランタイム(編集ビューポート+ゲーム)と操作対象。`*` が宛先 |
 | `runtime.select <name|pid|session|instanceId|editor>` | 操作対象を選ぶ。複数一致は候補列挙で失敗 |
 | `runtime.launch [--level path] [--wait] [--timeout-seconds]` | Standalone Game を cook→起動(シェルフと同じサービス)。LaunchId で名乗る接続を待ち、自動で操作対象になる |
-| `runtime.run <level> [--frames N] [--screenshot-frame N] [--at "frame:line;line" …]` | **Headless**: エディタ無しで cook→Zen-Entry 起動→撮影→終了。スクリーンショット・ログ末尾(警告/エラー)・終了コードを返す(MCP は画像も)。撮影フレーム既定 = frames-10、ただし `--at` の app.quit がそれより早ければ quit と同じフレーム |
+| ~~`level entity create / set / component add …`(headless)は Prefab 資産にも効く~~ → 2026-10-27 の main 取り込みで**無し**(レベルの op は開いている文書へ当てる形になり、ファイルから組む `LevelEditFiles` が消えた。#89 段 1-d)。Prefab を op で組む口は、Prefab をエディタコアの文書として開けるようにしてから足す | 2026-10-26 |
+| `runtime.run <level> [--frames N] [--screenshot-frame N] [--at "frame:line;line" …] [--experience path\|guid\|none]` | **Headless**: エディタ無しで cook→Zen-Entry 起動→撮影→終了。スクリーンショット・ログ末尾(警告/エラー)・終了コードを返す(MCP は画像も)。撮影フレーム既定 = frames-10、ただし `--at` の app.quit がそれより早ければ quit と同じフレーム。`--experience` は起動構成の差し替え(ランタイムの `--experience`。無人検証用の構成を既定の資産に焼き込まず引数で選ぶ。仮想パスなら cook の閉包にも入れる) |
 
 - ランタイムのコンソールに `app.quit`(次フレームで終了)を追加。`console exec app.quit` / `--exec-at=140:app.quit` で止められる。
 - ランタイムの起動時コンソールは `--exec-at=<frame>:<line;line…>`(複数指定可)の 1 種類。旧 `--exec`(1 フレーム目)と

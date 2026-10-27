@@ -31,7 +31,7 @@ namespace zen
 		[[nodiscard]] const std::u8string& GetScriptType() const noexcept { return _scriptType; }
 		void SetScriptType(std::u8string scriptType) { _scriptType = std::move(scriptType); }
 
-		/** 作った時点の値(ZTFS v2 blob。空 = 既定値)。変えたら World::NotifyScriptValuesChanged で知らせる(EntityAssembly が行う)。 */
+		/** 作った時点の値(ZTFS v2 blob。空 = 既定値)。変えたら World::NotifyScriptValuesChanged で知らせる(ReadComponentValues が行う)。 */
 		void SetFields(const Span<const std::byte> fields) { _fields.assign(fields.begin(), fields.end()); }
 		[[nodiscard]] Span<const std::byte> GetFields() const noexcept { return Span<const std::byte>{ _fields.data(), _fields.size() }; }
 

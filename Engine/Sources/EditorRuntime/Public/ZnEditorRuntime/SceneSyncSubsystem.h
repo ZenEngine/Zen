@@ -88,7 +88,7 @@ namespace zen
 
 		/**
 		* 選択セットを「床」へスナップする(End キー)。対象は Transform を持ち選択済み祖先が居ない entity
-		* (ギズモのドラッグ対象と同じ集合)。床はボディ無しの空間クエリ(WorldQueryAttachment)へ、対象の上端から
+		* (ギズモのドラッグ対象と同じ集合)。床は World の物理(WorldPhysicsAttachment::CastRay。編集中も静的ボディは立っている)へ、対象の上端から
 		* 真下へ複数本のレイを落として求める(選択とその子孫は除外・表示中のみ)。クエリ層が無い(ヘッドレス)
 		* 場合は地形高さ場+静的メッシュ AABB の近似へ退避する。直下に何も無ければその対象は動かさない。
 		* 書き戻しはギズモ操作と同じ Begin/Commit 送信(エディタ側で 1 Undo)。移動した件数を返す。
@@ -101,6 +101,12 @@ namespace zen
 		* 「Experience 未指定」と「起動構成がまだ届いていない」を区別するための判定。
 		*/
 		[[nodiscard]] bool IsReadyForPlay() const noexcept;
+
+		/**
+		* エディタからシーンを受け取る立場か(接続中で、このランタイムがエディタのシーンを映す)。true の間は、資産の場所
+		* (RegisterAssetPath)が cook-on-resolve で後から届く = Play 前の閉包の待ちは「場所の未着」を待つ(PlayPathUnificationPlan.md D2)。
+		*/
+		[[nodiscard]] bool ReceivesSceneFromEditor() const noexcept;
 
 	private:
 		void RegisterMessageHandlers();             // Initialize: 自分が扱うメッセージ型を dispatcher へ登録

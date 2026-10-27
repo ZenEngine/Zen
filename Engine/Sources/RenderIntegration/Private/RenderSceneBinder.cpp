@@ -44,6 +44,7 @@ namespace zen
 				u8"描画 binder が 1 つも登録されていません(RegisterEngineComponentRenderBinders 未呼び出し?)。描画 component は同期されません");
 		}
 		_world.AddObserver(*this); // 直接操作(destroy/detach)の自動後始末(解除は dtor=RAII)
+		_world.SubscribeChanges(*this); // 変更の購読(自分宛ての未消費表。引き取りは FlushChangedEntities。解除は dtor=RAII)
 		// 非同期ロードの完了(ReadyWithHardDeps 昇格)で消費側を再解決する(fallback → 完成の遷移)。
 		_resourceReadyToken = _resources.AddReadyListener(
 			[this](const ResourceId& id, AssetTypeId typeId) { OnResourceReady(id.value, typeId); });
@@ -66,6 +67,7 @@ namespace zen
 		_resources.RemoveReadyListener(_resourceReadyToken);
 		_resources.RemoveFailedListener(_resourceFailedToken);
 		_resources.RemoveUnloadListener(_resourceUnloadToken);
+		_world.UnsubscribeChanges(*this);
 		_world.RemoveObserver(*this);
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
@@ -276,7 +278,8 @@ namespace zen
 			const EntityHandle id{ raw };
 			if (Entity* entity{ _world.GetEntity(id) })
 			{
-				SyncEntity(*entity, id, true);
+				// 資産の Ready / 差し替え / パス登録 = 構造の変更(ComponentBinding.md §2.1)。binder は作り直してよい。
+				SyncEntity(*entity, id, EntityChangeRecord::EntityWide(id, ChangeKind::Structure, true), true);
 			}
 		}
 	}
@@ -409,35 +412,27 @@ namespace zen
 
 	void RenderSceneBinder::FlushChangedEntityList()
 	{
-		// 引き取り(swap)→ tick 前進の順。前進を先にすると「引き取り後〜前進まで」のマークが
-		// 旧 tick で dedup され取り零すため、必ずこの順で行う。以後のマーク(flush 中の解決書き戻し=
-		// SetMesh 等や PostRender の書き込み)は新 tick で積まれ、次フレームの flush が拾う。
-		_world.TakeChangedEntities(_changedFlushScratch, _subtreeFlushScratch);
+		// 自分宛ての未消費表を丸ごと引き取る(entity ごとに 1 件。Kind は OR 済み・subtree は立っていれば残る)。
+		// 以後のマーク(flush 中の解決書き戻し = SetMesh 等や PostRender の書き込み)は空になった表へ再び入り、
+		// 次フレームの flush が拾う。tick の前進はフレームの区切り(GetChangedTick の「今フレーム」判定用)。
+		std::vector<EntityChangeRecord>& records{ _changeRecordsScratch };
+		_world.TakeChanges(*this, records);
 		_world.AdvanceChangeTick();
-		if (_changedFlushScratch.empty())
+		if (records.empty())
 		{
 			return;
 		}
-		// 重複除去(同一 entity の複数コンポーネントが別々にマークした場合など)。順序は SyncEntity が
-		// 冪等かつ per-entity 再導出なので意味を持たない=raw でソートしてよい。
-		const auto byRaw{ [](const EntityHandle a, const EntityHandle b)
-			{ return static_cast<uint64_t>(a) < static_cast<uint64_t>(b); } };
-		std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
-		// 子孫伝播が要る側も同じ順に整えて二分探索できるようにする(部分集合なので必ず小さい)。
-		std::sort(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), byRaw);
-		_subtreeFlushScratch.erase(
-			std::unique(_subtreeFlushScratch.begin(), _subtreeFlushScratch.end()),
-			_subtreeFlushScratch.end());
-		_changedFlushScratch.erase(
-			std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
-			_changedFlushScratch.end());
+		// 順序は SyncEntity が冪等かつ per-entity 再導出なので意味を持たない = raw でソートして二分探索できるようにする。
+		const auto byRaw{ [](const EntityChangeRecord& a, const EntityChangeRecord& b)
+			{ return static_cast<uint64_t>(a.entity) < static_cast<uint64_t>(b.entity); } };
+		std::sort(records.begin(), records.end(), byRaw);
 		// 他の entity の変更に依存する binder(川の焼きの障害物など)の影響先を同じ同期点で足す。
 		{
 			std::vector<uint64_t>& changedRaw{ _affectedScratch };
 			changedRaw.clear();
-			for (const EntityHandle id : _changedFlushScratch)
+			for (const EntityChangeRecord& record : records)
 			{
-				changedRaw.push_back(static_cast<uint64_t>(id));
+				changedRaw.push_back(static_cast<uint64_t>(record.entity));
 			}
 			std::vector<uint64_t> extra{};
 			for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
@@ -451,33 +446,45 @@ namespace zen
 			changedRaw.clear();
 			if (!extra.empty())
 			{
+				// 影響先は値の再導出(Fields)。自分の記録が既にあれば OR、無ければ追加する。
+				std::sort(extra.begin(), extra.end());
+				extra.erase(std::unique(extra.begin(), extra.end()), extra.end());
+				bool appended{ false };
 				for (const uint64_t raw : extra)
 				{
-					_changedFlushScratch.push_back(EntityHandle{ raw });
+					// 他の entity の変更の影響 = 部品を特定できない値の再導出(entity 丸ごと Fields)。
+					const EntityChangeRecord probe{ EntityChangeRecord::EntityWide(EntityHandle{ raw }, ChangeKind::Fields, false) };
+					const auto it{ std::lower_bound(records.begin(), records.end(), probe, byRaw) };
+					if (it != records.end() && it->entity == probe.entity)
+					{
+						it->Merge(probe);
+					}
+					else
+					{
+						records.push_back(probe); // 末尾へ足す(ソートは後でまとめて。二分探索は追加前の区間に対して行う)
+						appended = true;
+					}
 				}
-				std::sort(_changedFlushScratch.begin(), _changedFlushScratch.end(), byRaw);
-				_changedFlushScratch.erase(
-					std::unique(_changedFlushScratch.begin(), _changedFlushScratch.end()),
-					_changedFlushScratch.end());
+				if (appended)
+				{
+					std::sort(records.begin(), records.end(), byRaw);
+				}
 			}
 		}
-		for (const EntityHandle id : _changedFlushScratch)
+		for (const EntityChangeRecord& record : records)
 		{
 			// 破棄済み entity はスキップ(破棄の後始末は WorldObserver 経由で完了している)。
-			if (Entity* entity{ _world.GetEntity(id) })
+			if (Entity* entity{ _world.GetEntity(record.entity) })
 			{
-				// 子孫まで再導出するのは Subtree でマークされた entity だけ。それ以外(component に閉じた
+				// 子孫まで再導出するのは subtree の印が立った entity だけ。それ以外(component に閉じた
 				// 値の変更)は当該 entity で止める = 兄弟 mesh の結線再導出とサブツリー走査が丸ごと減る。
-				const bool propagate{ std::binary_search(
-					_subtreeFlushScratch.begin(), _subtreeFlushScratch.end(), id, byRaw) };
-				SyncEntity(*entity, id, propagate);
+				SyncEntity(*entity, record.entity, record, record.subtree);
 			}
 		}
-		_changedFlushScratch.clear();
-		_subtreeFlushScratch.clear();
+		records.clear();
 	}
 
-	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const bool propagateToDescendants)
+	void RenderSceneBinder::SyncEntity(Entity& entity, EntityHandle id, const EntityChangeRecord& change, const bool propagateToDescendants)
 	{
 		const uint64_t entityRaw{ static_cast<uint64_t>(id) };
 
@@ -493,7 +500,7 @@ namespace zen
 				if (Entity* childEntity{ _world.GetEntity(child) })
 				{
 					// 解放は scope に関わらずサブツリー全体で行う(子孫の binding を残さない)。
-					SyncEntity(*childEntity, child, true);
+					SyncEntity(*childEntity, child, EntityChangeRecord::EntityWide(child, change.kind, true), true);
 				}
 			}
 			return;
@@ -514,9 +521,21 @@ namespace zen
 		const size_t presentBase{ _presentScratch.size() };
 		entity.ForEachComponent([&](EntityComponent& component)
 		{
-			if (SyncComponent(component, state))
+			const uint64_t componentHandle{ component.GetComponentHandle().serial };
+			// 部品ごとの種類(記録は部品ごと。ComponentBinding.md R3)。None = この部品は触られていない(他の部品の Fields だけ)
+			// = binder を呼ばず、追跡中ならそのまま追跡を保つ(下の diff で解放しない)。
+			const ChangeKind componentKind{ change.KindFor(componentHandle) };
+			if (componentKind == ChangeKind::None)
 			{
-				_presentScratch.push_back(component.GetComponentHandle().serial);
+				if (_components.contains(componentHandle))
+				{
+					_presentScratch.push_back(componentHandle);
+				}
+				return;
+			}
+			if (SyncComponent(component, state, componentKind))
+			{
+				_presentScratch.push_back(componentHandle);
 			}
 		});
 		const auto presentBegin{ [this, presentBase]
@@ -548,6 +567,8 @@ namespace zen
 
 		// 子孫へ伝播する(親の transform 変更が子の world transform を変えるため)。子の binding が
 		// 無ければ各 SyncComponent が改めて upsert するだけ(冪等)。階層はツリー=循環しない。
+		// 子孫に渡す Kind は **Transform**(親の変更で変わるのは子孫のワールド姿勢だけ。子孫自身の Fields / Structure は
+		// 子孫自身の記録が運ぶ。伝播範囲と Kind は独立の軸 = ComponentBinding.md R2)。
 		if (!propagateToDescendants)
 		{
 			return;
@@ -557,19 +578,19 @@ namespace zen
 		{
 			if (Entity* childEntity{ _world.GetEntity(child) })
 			{
-				SyncEntity(*childEntity, child, true);
+				SyncEntity(*childEntity, child, EntityChangeRecord::EntityWide(child, ChangeKind::Transform, true), true);
 			}
 		}
 	}
 
-	bool RenderSceneBinder::SyncComponent(EntityComponent& component, const EntityRenderState& state)
+	bool RenderSceneBinder::SyncComponent(EntityComponent& component, const EntityRenderState& state, const ChangeKind kind)
 	{
 		const uint64_t componentHandle{ component.GetComponentHandle().serial };
 		IComponentRenderBinder* binder{ FindBinder(component.GetTypeInfo()) };
 		bool tracked{ false };
 		if (binder != nullptr)
 		{
-			tracked = binder->Sync(component, state) == ComponentSyncResult::Tracked;
+			tracked = binder->Sync(component, state, kind) == ComponentSyncResult::Tracked;
 			if (!tracked)
 			{
 				binder->Release(component.GetComponentHandle()); // 参照なし等で結線が外れた(冪等)

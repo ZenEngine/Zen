@@ -62,7 +62,7 @@ namespace zen
 				return SkyAtmosphereComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const SkyAtmosphereComponent& component{ *Cast<SkyAtmosphereComponent>(&base) };
 				SkyAtmosphereParams params{};
@@ -134,7 +134,7 @@ namespace zen
 				return VolumetricCloudComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState&) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState&, ChangeKind /*kind*/) override
 			{
 				const VolumetricCloudComponent& component{ *Cast<VolumetricCloudComponent>(&base) };
 				// component → 純データ(Renderer は Engine の型を知らない)。整数プロパティは描画側で範囲へクランプされる。
@@ -221,7 +221,7 @@ namespace zen
 				return VolumetricFogComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState&) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState&, ChangeKind /*kind*/) override
 			{
 				const VolumetricFogComponent& component{ *Cast<VolumetricFogComponent>(&base) };
 				VolumetricFogParams params{};

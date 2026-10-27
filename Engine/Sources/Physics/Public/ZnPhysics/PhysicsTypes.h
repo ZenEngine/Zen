@@ -170,6 +170,29 @@ namespace zen
 			|| profile.GetResponse(static_cast<uint32_t>(filter.traceChannel)) == PhysicsCollisionResponse::Block;
 	}
 
+	/** ボディ単位の追加の絞り込み(結線層が Entity の表示状態・除外集合で決める口)。Accept = 候補にする。 */
+	class IPhysicsBodyPredicate
+	{
+	public:
+		virtual ~IPhysicsBodyPredicate() = default;
+		[[nodiscard]] virtual bool Accept(PhysicsBodyId body) const = 0;
+	};
+
+	/**
+	* レイ / スイープの問い合わせの条件(PhysicsWorld::CastRay / CastBox)。
+	*  - channels : チャネルフィルタ(CollisionChannels.md)
+	*  - bodies   : ボディの述語(null = 全部)。結線層が Entity の表示 / 非表示・除外する Entity をここで判定する
+	*  - surfaces : 形状を**面**として扱う(三角形 / 凸とも裏面を無視し、凸を中身の詰まった体として扱わない = 壁にめり込んだ点から
+	*               落としても壁で止まらず床に当たる。床スナップ / 配置 / 川の障害物向け)。false = Jolt の既定(凸は solid。
+	*               開始点が中なら fraction 0 で当たる。ゲームプレイのレイ)
+	*/
+	struct PhysicsQueryDesc final
+	{
+		PhysicsQueryChannelFilter channels{};
+		const IPhysicsBodyPredicate* bodies{ nullptr };
+		bool surfaces{ false };
+	};
+
 	/** 剛体の生成記述。 */
 	struct PhysicsBodyDesc final
 	{
@@ -204,6 +227,17 @@ namespace zen
 		Vector3f scale{ 1.0f, 1.0f, 1.0f };
 		Vector3f localPosition{ 0.0f, 0.0f, 0.0f };
 		Quaternion localRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+	};
+
+	/**
+	* 重なりの問い合わせ(PhysicsWorld::CollideBodyPart)のヒット 1 件。相手のボディと、その複合ボディの部品番号
+	* (CreateBody(parts) の部品の順。複合でなければ 0)。同じ (body, partIndex) は 1 件に集約される。
+	*/
+	struct PhysicsOverlapHit final
+	{
+		PhysicsBodyId body{};
+		uint32_t partIndex{ 0 };
+		[[nodiscard]] bool operator==(const PhysicsOverlapHit&) const noexcept = default;
 	};
 
 	/** レイキャスト結果(closest hit)。 */
