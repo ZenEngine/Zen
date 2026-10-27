@@ -195,16 +195,16 @@ struct BloomParams
 {
     ZEN_REFLECT_BODY_VALUE()
 
-    ZNPROPERTY(Field = 1, PPBlend = Linear, ClampMin = 0, ClampMax = 1)
+    ZNPROPERTY(PPBlend = Linear, ClampMin = 0, ClampMax = 1)
     float strength{ 0.0f };
 
-    ZNPROPERTY(Field = 2, PPBlend = Linear, ClampMin = 0, ClampMax = 1)
+    ZNPROPERTY(PPBlend = Linear, ClampMin = 0, ClampMax = 1)
     float radius{ 0.85f };
 
-    ZNPROPERTY(Field = 3, PPScope = PolicyOnly)
+    ZNPROPERTY(PPScope = PolicyOnly)
     uint32_t maxMipCount{ 6 };
 
-    ZNPROPERTY(Field = 4, PPScope = PolicyOnly)
+    ZNPROPERTY(PPScope = PolicyOnly)
     bool karisAverage{ true };
 };
 
@@ -223,9 +223,8 @@ effects.RegisterReflected<BloomParams>("Zen.Bloom", /* schemaVersion */ 1);
 
 - HeaderParser / CodeGenerator / TypeInfo / schema 出力・読込へ属性を伝える。C# 側の Property.Meta が
   存在するだけでは native 側からこの情報が届く保証にならない。
-- `ZNPROPERTY(Field=N)` の永続番号を native と editor の PP field 記述まで伝える。
-  現在の `ReflectedField.fieldId` は名前のハッシュであり、この番号と同一ではない。
-  既存の名前タグを無断で置換せず、永続番号を別に伝えるか明示的な互換移行を設ける。
+- PP field の識別は名前(改名は `Alias=`)。明示の永続番号 `ZNPROPERTY(Field=N)` は廃止済み(#124)なので、
+  native と editor の PP field 記述も名前で結ぶ(`ReflectedField.fieldId` は名前のハッシュで、実行時の内部キー)。
 - TypeInfo の既存の構築・破棄に加え、登録テンプレートで T のコピー操作を生成する。
   非 POD の設定を offset/size だけで byte copy しない。
 
@@ -575,7 +574,7 @@ EffectTypeId をキーとする差分比較・適用・追加削除の契約を�
 無関係な項目の継承と既存の配置先差分を維持する。
 
 Cook は `ZNSTRUCT(Product)` / ZPRB に従う型付き payload と Effect の索引を出力する。
-runtime の型 ID と `Field=N` は明示固定し、メモリアドレス・配列順・C# クラス名由来の不安定 ID を保存しない。
+runtime の型 ID は明示固定し、フィールドは名前で識別する(`Field=N` は廃止済み。#124)。メモリアドレス・配列順・C# クラス名由来の不安定 ID を保存しない。
 Source は既存の名前キーを維持し、rename は `ZnPropertyAlias` / `ZnClassAlias`、型変更は
 明示 version と deserialize migration、cooked layout 変更は recook で扱う。
 設定は Level/Prefab の Component payload として cook し、専用 Profile resource は新設しない。

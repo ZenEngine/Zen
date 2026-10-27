@@ -292,7 +292,7 @@ namespace ZenEditor.Reflection.Schema
             JsonElement d, ZnTypeRef type, IReadOnlyDictionary<string, JsonElement> records) => type.Kind switch
         {
             TypeKind.Bool => new ScalarValue(d.ValueKind == JsonValueKind.True),
-            TypeKind.Int => new ScalarValue(d.TryGetInt64(out long l) ? l : 0L),
+            TypeKind.Int => new ScalarValue(ReadIntegerDefault(d, type)),
             TypeKind.Float => new ScalarValue(d.TryGetSingle(out float fv) ? fv : 0f),
             TypeKind.Double => new ScalarValue(d.TryGetDouble(out double dv) ? dv : 0d),
             TypeKind.Enum => new EnumValue(d.TryGetInt64(out long e) ? e : 0L),
@@ -301,6 +301,17 @@ namespace ZenEditor.Reflection.Schema
             TypeKind.Array when type.Element is { } element => BuildArrayDefault(d, element, records),
             _ => new ScalarValue(null),
         };
+
+        // 整数の既定。UInt64 は long のビットパターンで持つ(ZnTypeRef.TryGetIntegerRange)ので、long に入らない字面
+        // (衝突の応答表の全 Block = 12297829382473034410 など)は ulong で読んでから写す。
+        private static long ReadIntegerDefault(JsonElement d, ZnTypeRef type)
+        {
+            if (d.TryGetInt64(out long l))
+            {
+                return l;
+            }
+            return type.IntegerType == IntegerType.UInt64 && d.TryGetUInt64(out ulong u) ? unchecked((long)u) : 0L;
+        }
 
         // 配列既定(SchemaDump は要素が scalar/enum/struct の配列だけ出す)。要素は要素型で読む。
         private static ArrayValue BuildArrayDefault(

@@ -45,6 +45,41 @@ namespace ZenEditor.Tests
             return new TypeRegistry("test", new ZnType[] { component, transform, script });
         }
 
+        /// <summary>#87: long に入らない UInt64 もビットパターンのまま運ぶ(値は ZTFS v2。C++ の uint64_t へそのまま入る)。</summary>
+        [Fact]
+        public void UInt64AboveLongMax_IsWrittenAsUnsigned()
+        {
+            var component = new ZnClass { Id = "EntityComponent", Name = "EntityComponent", Fields = Array.Empty<Property>() };
+            var collider = new ZnClass
+            {
+                Id = "ColliderComponent",
+                Name = "ColliderComponent",
+                BaseId = "EntityComponent",
+                Fields = new[]
+                {
+                    new Property { Name = "_collisionResponses", Type = ZnTypeRef.Integer(IntegerType.UInt64) },
+                    new Property { Name = "_small", Type = ZnTypeRef.Integer(IntegerType.UInt64) },
+                },
+            };
+            var registry = new TypeRegistry("test", new ZnType[] { component, collider });
+            var factory = new EntityFactory(registry);
+            var entity = new Entity("ground") { Id = new EntityId(1) };
+            ComponentInstance instance = factory.CreateComponent("ColliderComponent")!;
+            const ulong allBlock = 0xAAAA_AAAA_AAAA_AAAAul;
+            instance.Values.Fields["_collisionResponses"] = new ScalarValue(unchecked((long)allBlock)); // エディタ内の表現
+            instance.Values.Fields["_small"] = new ScalarValue(7L);
+            entity.AddComponent(instance);
+
+            string json = PrefabJsonWriter.Write(new[] { entity }, Array.Empty<AssetId>(), registry);
+            using JsonDocument document = JsonDocument.Parse(json);
+            byte[] blob = Convert.FromHexString(document.RootElement.GetProperty("entities")[0].GetProperty("components")[0]
+                .GetProperty("fields").GetString()!);
+            var roundTrip = new StructValue();
+            StructValueTaggedCodec.Decode(blob, instance.Type, roundTrip, registry);
+            Assert.Equal(allBlock, unchecked((ulong)Convert.ToInt64(Assert.IsType<ScalarValue>(roundTrip.Field("_collisionResponses")).Boxed)));
+            Assert.Equal(7L, Convert.ToInt64(Assert.IsType<ScalarValue>(roundTrip.Field("_small")).Boxed));
+        }
+
         [Fact]
         public void ScriptComponent_IsWrittenAsAnchorWithZtfsBlob()
         {

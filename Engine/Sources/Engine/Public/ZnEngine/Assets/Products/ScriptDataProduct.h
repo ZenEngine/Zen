@@ -15,10 +15,10 @@ namespace zen
 	struct ScriptDataProduct final
 	{
 		/** クラスの正典名(C# の完全名。旧名は C# 側の型の解決表が読み替える)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductStringRef typeName{};
 		/** [ZnProperty] フィールドの値(ZTFS v2 document)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductSpan<uint8_t> values{};
 	};
 }

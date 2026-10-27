@@ -130,7 +130,7 @@ namespace ZenEditor.Controls
             }
             foreach (string name in new[] { "PART_Position", "PART_Alpha" })
             {
-                if (e.NameScope.Find<NumericBox>(name) is { } box)
+                if (e.NameScope.Find<FloatBox>(name) is { } box)
                 {
                     box.EditStarted += (_, _) => OnPartEditStarted();
                     box.EditEnded += (_, _) => OnPartEditEnded();

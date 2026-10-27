@@ -33,21 +33,21 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct TextureProduct final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t width{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t height{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t mipCount{ 0 };
 
 		/** TextureProductFormat の数値(Bc7/Rgba8 等)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t format{ 0 };
 
 		/** アルベド等の sRGB フラグ(SRV を sRGB として読む)。 */
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		bool srgb{ false };
 
 		/**
@@ -55,7 +55,7 @@ namespace zen
 		* (mip 単位でディスクから読めるように。テクスチャストリーミングが要る mip だけを後から読む。
 		* Docs/Design/VideoMemoryBudget.md §8)。チャンク数 = mipCount。
 		*/
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint32_t pixelChunk{ 0 };
 
 		/**
@@ -63,11 +63,11 @@ namespace zen
 		* マテリアル側の per-sample override(MaterialProductTexture::addressOverride)が Inherit の
 		* ときにブリッジ層(MaterialBindingCache)がこれを採用する。0=Wrap が従来挙動。
 		*/
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint8_t addressMode{ 0 };
 
 		/** mip ごとのチャンク数(= mipCount。レイアウトの版上げを兼ねる: 旧形式 = 全 mip 1 チャンクは Open 失敗 → 再 cook)。 */
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		uint32_t mipChunkCount{ 0 };
 	};
 
@@ -95,18 +95,18 @@ namespace zen
 	struct TextureCubeProduct final
 	{
 		/** face 1 辺のピクセル数(正方形)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t faceSize{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t mipCount{ 0 };
 
 		/** TextureProductFormat の数値(Rgba16Float 等)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t format{ 0 };
 
 		/** ピクセル本体(face-major 連結)の bulk チャンク。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t pixelChunk{ 0 };
 	};
 

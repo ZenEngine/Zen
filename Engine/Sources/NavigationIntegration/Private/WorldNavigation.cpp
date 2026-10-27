@@ -1042,7 +1042,9 @@ namespace zen
 
 	void WorldNavigation::DrawDebug() const
 	{
-		if (GCVarNavDraw.Get() == 0 || _agents.empty() || !_agents[kDefaultAgent].navMesh->IsLoaded())
+		// 描き先 = この World の描画シーンのキュー(そのシーンのビューにだけ出る)。描画の添付が無ければ描かない。
+		DebugDrawQueue* const queue{ GetWorld().DebugDrawSink() };
+		if (queue == nullptr || GCVarNavDraw.Get() == 0 || _agents.empty() || !_agents[kDefaultAgent].navMesh->IsLoaded())
 		{
 			return;
 		}
@@ -1056,16 +1058,15 @@ namespace zen
 			agent.edgesDirty = false;
 		}
 		const Vector3f lift{ 0.0f, 0.05f, 0.0f };
-		DebugDrawQueue& queue{ DebugDrawQueue::Get() };
 		const LinearColor boundary{ 1.0f, 0.55f, 0.1f, 1.0f };
 		const LinearColor inner{ 0.2f, 0.85f, 0.3f, 1.0f };
 		for (size_t i{ 0 }; i + 1 < agent.boundaryEdges.Num(); i += 2)
 		{
-			queue.Line(agent.boundaryEdges[i] + lift, agent.boundaryEdges[i + 1] + lift, boundary);
+			queue->Line(agent.boundaryEdges[i] + lift, agent.boundaryEdges[i + 1] + lift, boundary);
 		}
 		for (size_t i{ 0 }; i + 1 < agent.innerEdges.Num(); i += 2)
 		{
-			queue.Line(agent.innerEdges[i] + lift, agent.innerEdges[i + 1] + lift, inner);
+			queue->Line(agent.innerEdges[i] + lift, agent.innerEdges[i + 1] + lift, inner);
 		}
 	}
 }

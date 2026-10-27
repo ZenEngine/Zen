@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // ISPCTextureCompressor(Intel)プレビルド。BC1-7 / ASTC エンコーダ。win64 のみ。Debug=/MTd, Release=/MT。
+    // ISPCTextureCompressor(Intel)プレビルド。BC1-7 / ASTC エンコーダ。win64 のみ。Debug=/MDd, Release=/MD。
     // 公開 API は ispc_texcomp.h(extern "C": CompressBlocksBC*, CompressBlocksASTC, GetProfile_* 等)。
     // 利用側は <ispc_texcomp.h>。
     [Sharpmake.Export]

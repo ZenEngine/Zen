@@ -8,12 +8,15 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
 #include <algorithm>
-#include <cstring>
+#include <cstdint>
 
 namespace
 {
-	constexpr uint32_t kTileSize{ 16 }; // 肌のあるタイルの大きさ(画素。シェーダの kSssTileSize と同じ)
+	constexpr uint32_t kSubsurfaceScatteringPassTileSize{ 16 }; // 肌のあるタイルの大きさ(画素。シェーダの kSssTileSize と同じ)
 }
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
@@ -252,8 +255,8 @@ namespace zen
 		base.kernelBase = settings.kernelBase;
 		base.kernelTaps = settings.kernelTaps;
 		base.followSurface = settings.followSurface;
-		const uint32_t tilesX{ (width + kTileSize - 1) / kTileSize };
-		const uint32_t tilesY{ (height + kTileSize - 1) / kTileSize };
+		const uint32_t tilesX{ (width + kSubsurfaceScatteringPassTileSize - 1) / kSubsurfaceScatteringPassTileSize };
+		const uint32_t tilesY{ (height + kSubsurfaceScatteringPassTileSize - 1) / kSubsurfaceScatteringPassTileSize };
 		base.tilesX = tilesX;
 
 		// 肌のあるタイル(16×16)の一覧と間接描画の引数。ぼかしのパスはこのタイルの四角形だけを描く(肌の無い画面で PS を走らせない)。

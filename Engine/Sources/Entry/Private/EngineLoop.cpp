@@ -1627,6 +1627,14 @@ namespace zen
 			}
 		}
 
+		// レベルは起動構成(プロジェクト設定・--experience・--seed)を World へ書いた**後で**実体化する。スタンドアロンには明示の Play 開始の
+		// 通知が無く、GameSession はスクリプトの付け外しで最初に参照された時点で起動構成を読んで始まる(GameSession.Current)。
+		// 先に実体化すると、設定が入る前の空の構成で「構成なし」に決まってしまう(#122)。
+		if (startupLevel)
+		{
+			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *startupLevel);
+		}
+
 		// 自動化オプション(CI/自動チューニング):
 		//   --screenshot-frame=N [--screenshot-name=X] : N フレーム目に TakeScreenShot を発行
 		//   --exit-frame=M                             : M フレーム目で終了
@@ -1712,15 +1720,6 @@ namespace zen
 		GCVarSetRes.SetValidator([](const StringView value)
 		{
 			int32_t width{ 0 };
-		// レベルは起動構成(プロジェクト設定・--experience・--seed)を World へ書いた**後で**実体化する。スタンドアロンには明示の Play 開始の
-		// 通知が無く、GameSession はスクリプトの付け外しで最初に参照された時点で起動構成を読んで始まる(GameSession.Current)。
-		// 先に実体化すると、設定が入る前の空の構成で「構成なし」に決まってしまう(#122)。
-		if (startupLevel)
-		{
-			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *startupLevel);
-		}
-
-
 			int32_t height{ 0 };
 			return value.Len() == 0 || TryParseResolution(value, width, height);
 		});
@@ -2422,15 +2421,13 @@ namespace zen
 			_renderSystem->GetUploads().Flush();
 		}
 
-		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。
+		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer がこの world の描画シーンのキューへ発行する
+		// (World::DebugDrawSink = そのシーンのビューにだけ出る。プレビュー等の他シーンへは漏れない)。
 		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
-		// チャネル=この world のシーン(プレビュー等の他シーンのビューへ線が漏れない)。
 		g_framePhaseTimer.Begin(FramePhase::PreDraw);
 		{
 			WorldRenderAttachment* activeRender{
 				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
-			const DebugDrawChannelScope vizChannel{
-				activeRender != nullptr ? reinterpret_cast<uint64_t>(&activeRender->Scene()) : 0ull };
 			// 表示中の分類 = この world を描くビューのショーフラグの和(どのビューでも隠れている分類は発行しない)。
 			ComponentVisualizeContext vizContext{ .shownCategories = 0u, .playWorld = _worldContext.IsPlaying() };
 			for (const ViewportContext& context : _viewports)
@@ -2485,8 +2482,12 @@ namespace zen
 		}
 
 		// デバッグ描画を描画入力として公開する(今フレームの生産者 = 各位相の tick と上の VisualizeWorld は発行済み)。
+		// 生存する全 RenderScene のキュー(ゲーム / 編集 / プレビュー / サムネイル)を一か所で回す。
 		// 公開と同時に寿命を進める(one-shot 消去・timed 減衰)。以後に積まれた線分は次フレームの公開に載る。
-		DebugDrawQueue::Get().PublishFrame(deltaSeconds);
+		if (_renderSystem)
+		{
+			_renderSystem->PublishDebugDraw(deltaSeconds);
+		}
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
 		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。

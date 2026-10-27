@@ -3,10 +3,16 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
+#include <vector>
+#include <utility>
 
 namespace zen
 {
@@ -14,7 +20,7 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSplineMesh, Info, All);
 
-		[[nodiscard]] bool SameSamples(const std::vector<SplineMeshSample>& a, Span<const SplineMeshSample> b)
+		[[nodiscard]] bool SplineMeshFeatureSameSamples(const std::vector<SplineMeshSample>& a, Span<const SplineMeshSample> b)
 		{
 			if (a.size() != b.size())
 			{
@@ -202,7 +208,7 @@ namespace zen
 	void SplineMeshFeature::SetRibbon(const SplineMeshHandle handle, const Span<const SplineMeshSample> samples, const float uvTileMeters)
 	{
 		SplineMeshInstance* instance{ _instances.get(handle) };
-		if (instance == nullptr || (instance->uvTileMeters == uvTileMeters && SameSamples(instance->samples, samples)))
+		if (instance == nullptr || (instance->uvTileMeters == uvTileMeters && SplineMeshFeatureSameSamples(instance->samples, samples)))
 		{
 			return;
 		}

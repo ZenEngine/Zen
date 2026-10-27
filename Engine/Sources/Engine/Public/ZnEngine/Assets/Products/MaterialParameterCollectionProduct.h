@@ -14,15 +14,15 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MaterialParameterCollectionEntry final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid parameterId{};
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductStringRef name{};
 		/** コレクション内のレジスタ index(float4 単位)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t registerIndex{ 0 };
 		/** 成分数(1 = スカラ / 4 = ベクトル)。 */
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t componentCount{ 1 };
 	};
 
@@ -34,10 +34,10 @@ namespace zen
 	struct MaterialParameterCollectionProduct final
 	{
 		/** パラメータ表(レジスタ index 昇順)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductSpan<MaterialParameterCollectionEntry> parameters{};
 		/** 既定値(float × 4 × レジスタ数。レジスタ数 = defaults.count / 4)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductSpan<float> defaults{};
 	};
 }

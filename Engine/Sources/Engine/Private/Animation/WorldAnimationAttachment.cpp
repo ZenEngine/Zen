@@ -13,9 +13,31 @@
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Strings/String.h>
+#include <ZnCore/Reflection/TypeInfo.h>
+#include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/Entity/WorldSubsystem.h>
+#include <ZnEngine/Entity/EntityHandle.h>
+#include <ZnEngine/Entity/EntityComponent.h>
+#include <ZnEngine/Animation/AnimPlayback.h>
+#include <ZnEngine/Animation/AnimLayers.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnEngine/Assets/ResAnimClip.h>
+#include <ZnEngine/Assets/ResAnimBlendSpace.h>
+#include <ZnEngine/Assets/Products/AnimBlendSpaceProduct.h>
+#include <ZnEngine/Animation/AnimIk.h>
+#include <ZnCore/Math/MathUtility.h>
+#include <ZnEngine/Assets/ResSkeleton.h>
+#include <ZnEngine/Animation/AnimSampling.h>
+#include <ZnEngine/Animation/AnimGroundProbe.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <vector>
+#include <cstdint>
+#include <utility>
+#include <string>
+#include <cstddef>
+#include <unordered_map>
 
 namespace zen
 {

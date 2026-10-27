@@ -8,7 +8,7 @@
       (TextBox の背景はコードがローカル値で透明化し、後ろの塗りを見せる)。
       状態は擬似クラス(:editing/:scrubbing/:invalid/:unset/:slider)で表す。色は ZenControls* リソースのみ参照する。
     -->
-    <ControlTheme x:Key="{x:Type ctrl:NumericBox}" TargetType="ctrl:NumericBox">
+    <ControlTheme x:Key="{x:Type ctrl:NumericBoxBase}" TargetType="ctrl:NumericBoxBase">
         <Setter Property="MinHeight" Value="22" />
         <Setter Property="MinWidth" Value="56" />
         <Setter Property="CornerRadius" Value="3" />
@@ -24,22 +24,22 @@
                             BorderBrush="{DynamicResource ZenControlsBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{TemplateBinding CornerRadius}"
-                            IsVisible="{Binding $parent[ctrl:NumericBox].HasSliderRange}"
+                            IsVisible="{Binding $parent[ctrl:NumericBoxBase].HasSliderRange}"
                             IsHitTestVisible="False" />
                     <!-- 値の塗り(左から SliderFraction ぶん)。Canvas の中に置くのは、塗りの幅を測定に参加させない
                          ため: 塗りが Panel の望むサイズに数えられると「TextBox 実幅 → 塗り幅 → 望むサイズ → 実幅」の
                          循環になり、DPI 丸めで fraction=1 のとき 1px ずつ肥大化する。Canvas の望むサイズは常に 0。
-                         位置はコードが NumericBox.FillInset(枠 1px + 下地の隙間 1px)から与える。角は外周(3)から
+                         位置はコードが NumericBoxBase.FillInset(枠 1px + 下地の隙間 1px)から与える。角は外周(3)から
                          内側へ寄せた分だけ小さくして同心にする。 -->
                     <Canvas IsHitTestVisible="False" ClipToBounds="True">
                         <Border Name="PART_Fill"
                                 CornerRadius="1"
                                 Background="{DynamicResource ZenControlsSliderFillBrush}"
-                                IsVisible="{Binding $parent[ctrl:NumericBox].HasSliderRange}"
+                                IsVisible="{Binding $parent[ctrl:NumericBoxBase].HasSliderRange}"
                                 IsHitTestVisible="False" />
                     </Canvas>
                     <TextBox Name="PART_TextBox"
-                             Text="{Binding $parent[ctrl:NumericBox].Text, Mode=TwoWay}"
+                             Text="{Binding $parent[ctrl:NumericBoxBase].Text, Mode=TwoWay}"
                              Watermark="{TemplateBinding PlaceholderText}"
                              MinHeight="0"
                              Height="{TemplateBinding MinHeight}"
@@ -55,7 +55,7 @@
                             Margin="3,4,0,4"
                             CornerRadius="1.5"
                             Background="{TemplateBinding AxisBrush}"
-                            IsVisible="{Binding $parent[ctrl:NumericBox].HasAxis}"
+                            IsVisible="{Binding $parent[ctrl:NumericBoxBase].HasAxis}"
                             HorizontalAlignment="Left"
                             VerticalAlignment="Stretch"
                             IsHitTestVisible="False" />

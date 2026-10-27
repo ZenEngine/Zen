@@ -14,7 +14,7 @@ using ZenEditor.Core;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Modules;
 using ZenEditor.Core.Services;
-using ZenEditor.Ipc;
+using ZenEditor.RuntimePreview;
 using ZenEditor.UI;
 using ZenEditor.AssetTools;
 using ZenEditor.Reflection;
@@ -51,7 +51,7 @@ namespace ZenEditor.ScriptingEditor
         private readonly IContentMount _mount;
         private readonly IAssetEditorService _editors; // .cs のダブルクリックを拡張子振り分けで受ける
         private readonly IRuntimeProcessProvider _runtimeProcess; // ランタイムが起動しているかの判定用
-        private readonly RuntimeChannel _channel; // ランタイムへ script.debugger(Debugger.Launch)を送る
+        private readonly IRuntimeScriptCommands _scriptCommands; // ランタイムへ script.debugger(Debugger.Launch)を送る
         private FileSystemWatcher? _schemaWatcher;
         private string _lastAppliedSchema = string.Empty; // 同一内容の再出力(ランタイム再起動ごと)でトーストを繰り返さない
 
@@ -64,7 +64,7 @@ namespace ZenEditor.ScriptingEditor
             IContentMount mount,
             IAssetEditorService editors,
             IRuntimeProcessProvider runtimeProcess,
-            RuntimeChannel channel)
+            IRuntimeScriptCommands scriptCommands)
         {
             _commands = commands;
             _menus = menus;
@@ -74,7 +74,7 @@ namespace ZenEditor.ScriptingEditor
             _mount = mount;
             _editors = editors;
             _runtimeProcess = runtimeProcess;
-            _channel = channel;
+            _scriptCommands = scriptCommands;
         }
 
         public void Contribute()
@@ -338,7 +338,7 @@ namespace ZenEditor.ScriptingEditor
             }
             try
             {
-                await _channel.SendConsoleCommandAsync("script.debugger");
+                await _scriptCommands.LaunchDebuggerAsync();
             }
             catch (Exception e)
             {

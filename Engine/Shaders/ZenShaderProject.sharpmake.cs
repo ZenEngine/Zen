@@ -20,6 +20,12 @@ namespace Zen
         {
             conf.Output = Configuration.OutputType.None;
 
+            // ステップが呼ぶ Zen-ShaderBuild.exe を先に作る(順序だけの依存)。ツールは Debug の 1 構成だけなので、その構成を
+            // 明示する。無いとツールの無いまっさらな環境(CI)の並列ビルドで、ツールより先にこのステップが走って 9009 で落ちる。
+            conf.AddPrivateDependency<ZenShaderBuildProject>(
+                CommonTarget.GetWin64HostToolTargets()[0],
+                DependencySetting.OnlyBuildOrder);
+
             string manifestPath = string.IsNullOrWhiteSpace(ManifestPath)
                 ? @"[project.SourceRootPath]\Shaders.toml"
                 : ManifestPath;

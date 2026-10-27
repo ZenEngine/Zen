@@ -49,6 +49,7 @@ namespace ZenEditor.UITests
                 Task.FromResult(_assets.ContainsKey(id) ? new AssetHandle<T>(id) : default);
             public Task SaveAsync(Asset assetToSave) { ClearDirty(assetToSave.AssetId); return Task.CompletedTask; }
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public void Replace(AssetId id, Asset asset, string? editorMetadata) => throw new System.NotSupportedException();
             public event Action<AssetId>? Saved { add { } remove { } }
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset { _assets[id] = asset; return new AssetHandle<T>(id); }
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset
@@ -128,8 +129,8 @@ namespace ZenEditor.UITests
             Assert.Equal(6, vm.Source!.Columns.Count);
             Assert.Equal("Intensity", vm.Source.Columns[2].Header);
 
-            // 行 2 本 × 数値列 1 本 = NumericBox 2 個、bool 列 = CheckBox 2 個がセルとして実体化されている。
-            NumericBox[] numbers = view.GetVisualDescendants().OfType<NumericBox>().ToArray();
+            // 行 2 本 × 数値列 1 本 = FloatBox 2 個、bool 列 = CheckBox 2 個がセルとして実体化されている。
+            FloatBox[] numbers = view.GetVisualDescendants().OfType<FloatBox>().ToArray();
             Assert.Equal(2, numbers.Length);
             Assert.Equal(new[] { 1.0, 2.0 }, numbers.Select(n => n.Value).OrderBy(v => v));
             Assert.Equal(2, view.GetVisualDescendants().OfType<CheckBox>().Count(c => c.GetVisualAncestors().OfType<TreeDataGrid>().Any()));
@@ -140,7 +141,7 @@ namespace ZenEditor.UITests
         public void AssetChange_RefreshesCell_AndCellEdit_MarksDirtyWithUndo()
         {
             (PropertyMatrixViewModel vm, PropertyMatrixView view, Window window, FakeAssetManager assets, LampAsset[] lamps) = Mount();
-            NumericBox first = view.GetVisualDescendants().OfType<NumericBox>().First(n => Math.Abs(n.Value - 1.0) < 1e-6);
+            FloatBox first = view.GetVisualDescendants().OfType<FloatBox>().First(n => Math.Abs(n.Value - 1.0) < 1e-6);
 
             // アセット側(他エディタ相当)の変更 → INPC → セル再読込。
             lamps[0].Intensity = 7f;
@@ -179,9 +180,9 @@ namespace ZenEditor.UITests
             Assert.Same(vm.Source, grid!.Source);
             Assert.Equal(5, vm.Source!.Columns.Count);
             // 表からは数値セルが消える(右の詳細パネルには選択行の Intensity 編集子が残る)。
-            Assert.DoesNotContain(view.GetVisualDescendants().OfType<NumericBox>(),
+            Assert.DoesNotContain(view.GetVisualDescendants().OfType<FloatBox>(),
                 n => n.GetVisualAncestors().OfType<TreeDataGrid>().Any());
-            Assert.Single(view.GetVisualDescendants().OfType<NumericBox>());
+            Assert.Single(view.GetVisualDescendants().OfType<FloatBox>());
             Assert.Single(vm.SelectedRows);
             Assert.Equal("Lamp1", vm.SelectedRows[0].Name);
             Assert.Equal("LampAsset", vm.Details!.ObjectTitle); // 単一選択はクラス名見出し

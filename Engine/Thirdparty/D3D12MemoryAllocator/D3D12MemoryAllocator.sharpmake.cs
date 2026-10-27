@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // D3D12 Memory Allocator(ZenThirdparty で生成したプレビルド)。Debug=/MTd, Release=/MT の 2 バリアント。
+    // D3D12 Memory Allocator(ZenThirdparty で生成したプレビルド)。Debug=/MDd, Release=/MD の 2 バリアント。
     //   - #include <D3D12MemAlloc.h> で使う。Windows SDK の d3d12.h でビルドしているが Agility SDK ヘッダと ABI 互換。
     //   - include/D3D12MemAlloc.natvis を同梱(デバッガ可視化。必要なら利用側プロジェクトに追加する)。
     // 利用側は conf.AddPublicDependency<D3D12MemoryAllocatorProject>(target) で参照する。
@@ -33,7 +33,7 @@ namespace Zen
 
             conf.IncludeSystemPaths.Add(Path.Combine(D3D12MemoryAllocatorRootPath, "include"));
 
-            // Engine の Debug のみデバッグCRT(/MTd)。それ以外(Profile/Retail/Asan)は /MT の release を共用。
+            // Engine の Debug のみデバッグCRT(/MDd)。それ以外(Profile/Retail/Asan)は /MD の release を共用。
             string variant = target.Optimization == Optimization.Debug ? "debug" : "release";
             conf.LibraryPaths.Add(Path.Combine(D3D12MemoryAllocatorRootPath, "lib", "win64", variant));
             conf.LibraryFiles.Add("D3D12MemoryAllocator.lib");

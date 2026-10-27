@@ -9,8 +9,9 @@ namespace ZenEditor.Operations.Contracts
     /// Target = Headless: zen.exe はファイルを読み、エディタが生きていれば委譲され、そのレベルを開いていれば開いている文書
     /// (未保存の編集・Prefab の配置の派生個体を含む)を読む。何も書かない。
     /// </summary>
-    [Operation("level.entity.list", Description = "List the entities of a level (id, name, parent, components) to find ids for level set / level entity / level component. Reads the open document when the editor has the level open, otherwise the file",
-        Target = OperationTarget.Headless, ReadOnly = true, TimeoutSeconds = 60)]
+    // 読み取りだが文書(開いているレベル。無ければ開く)を扱うのでメインスレッド(Operations.md §6f.3: 文書を読むものは同じスレッドで読む)。
+    [Operation("level.entity.list", Description = "List the entities of a level (id, name, parent, components) to find ids for level set / level entity / level component. Reads the open level document (opening the level first when it is not open)",
+        Target = OperationTarget.Headless, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 60)]
     public sealed record LevelEntityListRequest : IOperationRequest<LevelEntityListResponse>
     {
         [Argument(Description = "Virtual path of the level (e.g. /Game/Sponza/PL_Sponza)")]

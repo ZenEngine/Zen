@@ -7,7 +7,7 @@
     <RootNamespace>ZenEditor.Operations.Editor</RootNamespace>
     <!--
       エディタ側の operation ハンドラ群 + OperationServer の起動(発見ファイル)。
-      Avalonia 非依存: UI スレッド実行(IUiThreadInvoker)とシャットダウン(IEditorLifetime)は App が実装を注入する。
+      Avalonia 非依存: メインスレッド実行(IMainThreadInvoker)とシャットダウン(IEditorLifetime)は App が実装を注入する。
     -->
   </PropertyGroup>
 

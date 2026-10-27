@@ -11,6 +11,8 @@ using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless;
 using ZenEditor.Operations.Headless.Handlers;
+using ZenEditor.Operations.Hosting;
+using ZenEditor.Core.Services;
 using ZenEditor.Primitives;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -64,12 +66,40 @@ namespace ZenEditor.Tests
 
         public void Dispose()
         {
+            _ui.Dispose();
             try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         private string RealPath => Path.Combine(_dir, "L_Struct.znasset");
+        private readonly SingleThreadSynchronizationContext _ui = new("LevelStructTestMain");
 
-        private HeadlessLevelEditHost Host() => new(_mount, _serializer, _factory);
+        private Stack NewStack() => new(_mount, _serializer, _factory, OperationHosts.Headless);
+
+        /// <summary>zen.exe と同じ組み立て: ContentDatabase(索引)→ AssetManager → SceneService(開いているレベル)→ LevelEditing。メインスレッド役の上で作る。</summary>
+        private sealed class Stack : IDisposable
+        {
+            public ContentDatabase Content { get; }
+            public AssetManager Assets { get; }
+            public UndoRedoHistory Undo { get; } = new();
+            public SceneService Scene { get; }
+            public LevelEditing Editing { get; }
+
+            public Stack(IContentMount mount, AssetSerializer serializer, EntityFactory? factory, string hostName)
+            {
+                Content = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+                Content.ScanAsync().GetAwaiter().GetResult();
+                var sessions = new AssetSessionRegistry();
+                Assets = new AssetManager(serializer, Content, mount, Content, sessions);
+                Scene = new SceneService(Assets, Undo, sessions, factory);
+                Editing = new LevelEditing(Scene, Assets, Content, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
+                    new SelectionService(Undo), new OperationHostName(hostName));
+            }
+
+            public void Dispose() => Content.Dispose();
+        }
+
+        /// <summary>メインスレッド役の専用スレッドで走らせる(Undo の履歴・AssetManager の持ち主。await の継続も同じスレッドへ戻る)。</summary>
+        private Task OnUi(Func<Task> body) => _ui.Run(async () => { await body(); return true; });
 
         private LevelAsset ReadBack()
         {
@@ -84,9 +114,9 @@ namespace ZenEditor.Tests
         // ===== zen.exe(ファイル)=====
 
         [Fact]
-        public async Task CreateAddRemoveReparentDelete_RoundTripThroughTheFile()
+        public Task CreateAddRemoveReparentDelete_RoundTripThroughTheFile() => OnUi(async () =>
         {
-            LevelStructureResponse created = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse created = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
             {
                 Level = LevelPath, Name = "Probe", Parent = 1, Components = ["ReflectionProbeComponent"],
             }, _context);
@@ -98,33 +128,33 @@ namespace ZenEditor.Tests
             Entity probe = All(ReadBack().Entities).Single(e => e.Name == "Probe");
             Assert.Equal(new[] { "TransformComponent", "ReflectionProbeComponent" }, probe.Components.Select(c => c.Type.Name));
 
-            LevelStructureResponse added = await new LevelComponentAddHandler(Host(), _factory).HandleAsync(new LevelComponentAddRequest
+            LevelStructureResponse added = await new LevelComponentAddHandler(NewStack().Editing, _factory).HandleAsync(new LevelComponentAddRequest
                 { Level = LevelPath, Entity = created.Entity, Type = "TagComponent" }, _context);
             Assert.Single(added.Components);
-            await new LevelComponentRemoveHandler(Host()).HandleAsync(new LevelComponentRemoveRequest
+            await new LevelComponentRemoveHandler(NewStack().Editing).HandleAsync(new LevelComponentRemoveRequest
                 { Level = LevelPath, Entity = created.Entity, Component = "ReflectionProbeComponent" }, _context);
             probe = All(ReadBack().Entities).Single(e => e.Name == "Probe");
             Assert.Equal(new[] { "TransformComponent", "TagComponent" }, probe.Components.Select(c => c.Type.Name));
 
-            await new LevelEntityReparentHandler(Host()).HandleAsync(new LevelEntityReparentRequest
+            await new LevelEntityReparentHandler(NewStack().Editing).HandleAsync(new LevelEntityReparentRequest
                 { Level = LevelPath, Entity = created.Entity }, _context); // --parent なし = ルート
             LevelAsset level = ReadBack();
             Assert.Contains(level.Entities, e => e.Name == "Probe");
             Assert.Empty(level.Entities.Single(e => e.Name == "Root").Children);
 
-            LevelStructureResponse deleted = await new LevelEntityDeleteHandler(Host()).HandleAsync(new LevelEntityDeleteRequest
+            LevelStructureResponse deleted = await new LevelEntityDeleteHandler(NewStack().Editing).HandleAsync(new LevelEntityDeleteRequest
                 { Level = LevelPath, Entity = created.Entity }, _context);
             Assert.Equal(new[] { created.Entity }, deleted.Entities);
             Assert.DoesNotContain(All(ReadBack().Entities), e => e.Name == "Probe");
-        }
+        });
 
         [Fact]
-        public async Task CreatedIdsDoNotCollideWithExistingOnes()
+        public Task CreatedIdsDoNotCollideWithExistingOnes() => OnUi(async () =>
         {
             // ファイルから組んだ文書の採番は既存の最大 id の続きから(保存し直しても既存と衝突しない)。
-            LevelStructureResponse a = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse a = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "A" }, _context);
-            LevelStructureResponse b = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse b = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "B" }, _context);
 
             Assert.NotEqual(1, a.Entity);
@@ -133,59 +163,59 @@ namespace ZenEditor.Tests
             Assert.Equal(all.Count, all.Select(e => e.Id).Distinct().Count());
             List<ComponentId> components = all.SelectMany(e => e.Components).Select(c => c.Id).ToList();
             Assert.Equal(components.Count, components.Distinct().Count());
-        }
+        });
 
         [Fact]
-        public async Task DryRun_ReportsTheChange_WithoutWriting()
+        public Task DryRun_ReportsTheChange_WithoutWriting() => OnUi(async () =>
         {
             byte[] before = File.ReadAllBytes(RealPath);
 
-            LevelStructureResponse response = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse response = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "X", DryRun = true }, _context);
 
             Assert.False(response.Applied);
             Assert.True(response.Change.WouldChange);
             Assert.Equal(before, File.ReadAllBytes(RealPath));
-        }
+        });
 
         [Fact]
-        public async Task InvalidRequests_AreArgumentErrors_AndChangeNothing()
+        public Task InvalidRequests_AreArgumentErrors_AndChangeNothing() => OnUi(async () =>
         {
             byte[] before = File.ReadAllBytes(RealPath);
 
             OperationException unknownType = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelComponentAddHandler(Host(), _factory).HandleAsync(new LevelComponentAddRequest
+                new LevelComponentAddHandler(NewStack().Editing, _factory).HandleAsync(new LevelComponentAddRequest
                     { Level = LevelPath, Entity = 1, Type = "NoSuch" }, _context));
             OperationException secondTransform = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelComponentAddHandler(Host(), _factory).HandleAsync(new LevelComponentAddRequest
+                new LevelComponentAddHandler(NewStack().Editing, _factory).HandleAsync(new LevelComponentAddRequest
                     { Level = LevelPath, Entity = 1, Type = "TransformComponent" }, _context));
             OperationException intoItself = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityReparentHandler(Host()).HandleAsync(new LevelEntityReparentRequest
+                new LevelEntityReparentHandler(NewStack().Editing).HandleAsync(new LevelEntityReparentRequest
                     { Level = LevelPath, Entity = 1, Parent = 1 }, _context));
             OperationException missing = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityDeleteHandler(Host()).HandleAsync(new LevelEntityDeleteRequest { Level = LevelPath, Entity = 99 }, _context));
+                new LevelEntityDeleteHandler(NewStack().Editing).HandleAsync(new LevelEntityDeleteRequest { Level = LevelPath, Entity = 99 }, _context));
 
             Assert.All(new[] { unknownType, secondTransform, intoItself, missing },
                 e => Assert.Equal(OperationExitCode.InvalidArguments, e.ExitCode));
             Assert.Contains("unknown component type", unknownType.Message);
             Assert.Contains("DisallowMultiple", secondTransform.Message);
             Assert.Equal(before, File.ReadAllBytes(RealPath));
-        }
+        });
 
         [Fact]
-        public async Task Reparent_InPlaceIsNoChange_AndOutOfRangeIndexIsAnArgumentError()
+        public Task Reparent_InPlaceIsNoChange_AndOutOfRangeIndexIsAnArgumentError() => OnUi(async () =>
         {
-            await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath, Name = "A" }, _context);
+            await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath, Name = "A" }, _context);
             byte[] before = File.ReadAllBytes(RealPath);
 
             // Root はルートの 0 番目 = そこへの付け替えは変更なし(書かない・Undo を積まない)。
-            LevelStructureResponse stay = await new LevelEntityReparentHandler(Host()).HandleAsync(new LevelEntityReparentRequest
+            LevelStructureResponse stay = await new LevelEntityReparentHandler(NewStack().Editing).HandleAsync(new LevelEntityReparentRequest
                 { Level = LevelPath, Entity = 1, Index = 0 }, _context);
             OperationException outOfRange = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityReparentHandler(Host()).HandleAsync(new LevelEntityReparentRequest
+                new LevelEntityReparentHandler(NewStack().Editing).HandleAsync(new LevelEntityReparentRequest
                     { Level = LevelPath, Entity = 1, Index = 5 }, _context));
             OperationException createOutOfRange = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+                new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                     { Level = LevelPath, Name = "B", Index = 9 }, _context));
 
             Assert.False(stay.Applied);
@@ -195,88 +225,76 @@ namespace ZenEditor.Tests
             Assert.Equal(OperationExitCode.InvalidArguments, createOutOfRange.ExitCode);
             Assert.Contains("out of range", outOfRange.Message);
             Assert.Equal(before, File.ReadAllBytes(RealPath));
-        }
+        });
 
         [Fact]
-        public async Task WithExtensionData_TreeAndOrderEditsAreRefused_ButAppendingAndComponentsAreAllowed()
+        public Task WithExtensionData_EditsGoThroughTheOpenDocument_AndKeepTheBlob() => OnUi(async () =>
         {
-            // 拡張(Prefab の配置など)の個体はファイルから組んだ文書に載らないが、配置の記録は「全兄弟の中の位置」で残る。
-            // 消す・付け替える・位置を指定して作ると、開いたときに並びがずれる / 配置が残って復活する。
-            await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath, Name = "A" }, _context);
+            // 文書は常にエディタコアが開く(拡張を載せた形)。登録されていない拡張のブロブは触らずに書き戻す。
+            await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath, Name = "A" }, _context);
             var serialized = (LevelAsset)_serializer.Read(RealPath)!;
             serialized.Extensions.Add(new DocumentExtensionRecord { Kind = "prefab", Data = new byte[] { 1 } });
             File.WriteAllBytes(RealPath, _serializer.Write(serialized, AssetId.New(), editorMetadata: null));
-            byte[] before = File.ReadAllBytes(RealPath);
 
-            OperationException delete = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityDeleteHandler(Host()).HandleAsync(new LevelEntityDeleteRequest { Level = LevelPath, Entity = 1 }, _context));
-            OperationException reparent = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityReparentHandler(Host()).HandleAsync(new LevelEntityReparentRequest { Level = LevelPath, Entity = 1 }, _context));
-            OperationException insert = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath, Name = "X", Index = 0 }, _context));
-
-            Assert.All(new[] { delete, reparent, insert }, e =>
-            {
-                Assert.Equal(OperationExitCode.InvalidArguments, e.ExitCode);
-                Assert.Contains("editor", e.Hint);
-            });
-            Assert.Equal(before, File.ReadAllBytes(RealPath));
-
-            // 末尾への作成は記録の位置を動かさない・コンポーネントはファイルの個体だけに当たる = 許す。
-            LevelStructureResponse appended = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
-                { Level = LevelPath, Name = "Y" }, _context);
-            await new LevelComponentAddHandler(Host(), _factory).HandleAsync(new LevelComponentAddRequest
+            using Stack stack = NewStack();
+            LevelStructureResponse deleted = await new LevelEntityDeleteHandler(stack.Editing).HandleAsync(new LevelEntityDeleteRequest { Level = LevelPath, Entity = 1 }, _context);
+            Assert.True(deleted.Saved);
+            LevelStructureResponse appended = await new LevelEntityCreateHandler(stack.Editing, _factory).HandleAsync(new LevelEntityCreateRequest
+                { Level = LevelPath, Name = "Y", Index = 0 }, _context);
+            await new LevelComponentAddHandler(stack.Editing, _factory).HandleAsync(new LevelComponentAddRequest
                 { Level = LevelPath, Entity = appended.Entity, Type = "TagComponent" }, _context);
             LevelAsset level = ReadBack();
-            Assert.Equal("Y", level.Entities[^1].Name);
+            Assert.Equal("Y", level.Entities[0].Name);
+            Assert.DoesNotContain(All(level.Entities), e => e.Id.Value == 1);
             Assert.Single(level.Extensions); // 拡張のブロブは触らずに書き戻す
-        }
+        });
 
         [Fact]
-        public async Task WithoutTheSchema_CreatingComponentsFailsLoudly()
+        public Task WithoutTheSchema_CreatingComponentsFailsLoudly() => OnUi(async () =>
         {
             OperationException error = await Assert.ThrowsAsync<OperationException>(() =>
-                new LevelEntityCreateHandler(Host(), factory: null).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath }, _context));
+                new LevelEntityCreateHandler(NewStack().Editing, factory: null).HandleAsync(new LevelEntityCreateRequest { Level = LevelPath }, _context));
 
             Assert.Contains("schema", error.Message);
-        }
+        });
 
         // ===== 一覧(level.entity.list)=====
 
         [Fact]
-        public async Task List_ReturnsIdsParentsPathsAndComponents_AndWritesNothing()
+        public Task List_ReturnsIdsParentsPathsAndComponents_AndWritesNothing() => OnUi(async () =>
         {
-            LevelStructureResponse probe = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse probe = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "Probe", Parent = 1, Components = ["ReflectionProbeComponent"] }, _context);
-            LevelStructureResponse leaf = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse leaf = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "Leaf", Parent = probe.Entity, Components = ["TagComponent"] }, _context);
             byte[] before = File.ReadAllBytes(RealPath);
 
-            LevelEntityListResponse all = await new LevelEntityListHandler(Host(), _factory).HandleAsync(new LevelEntityListRequest { Level = LevelPath }, _context);
+            LevelEntityListResponse all = await new LevelEntityListHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityListRequest { Level = LevelPath }, _context);
 
             Assert.Equal(before, File.ReadAllBytes(RealPath)); // 読むだけ
             Assert.Equal(3, all.EntityCount);
-            Assert.False(all.OpenInEditor || all.Filtered || all.Truncated || all.PrefabInstancesHidden);
+            Assert.True(all.OpenInEditor); // 文書は常にエディタコアが開いたもの(zen.exe でも)
+            Assert.False(all.Filtered || all.Truncated || all.PrefabInstancesHidden);
             Assert.Equal(new[] { "Root", "Probe", "Leaf" }, all.Entities.Select(e => e.Name));
             LevelEntityEntry p = all.Entities[1];
             Assert.Equal((probe.Entity, 1L, 1, "Root/Probe"), (p.Id, p.Parent, p.Depth, p.Path));
             Assert.Equal(new[] { "TransformComponent", "ReflectionProbeComponent" }, p.Components.Select(c => c.Type));
             Assert.All(p.Components, c => Assert.Null(c.Values)); // 値は --components のときだけ
             // 一覧の id はそのまま他の op に渡せる(id を探す総当たりが要らない)。
-            await new LevelComponentRemoveHandler(Host()).HandleAsync(new LevelComponentRemoveRequest
+            await new LevelComponentRemoveHandler(NewStack().Editing).HandleAsync(new LevelComponentRemoveRequest
                 { Level = LevelPath, Entity = leaf.Entity, Component = all.Entities[2].Components.Single(c => c.Type == "TagComponent").Id.ToString() }, _context);
 
-            LevelEntityListResponse shallow = await new LevelEntityListHandler(Host(), _factory).HandleAsync(new LevelEntityListRequest
+            LevelEntityListResponse shallow = await new LevelEntityListHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityListRequest
                 { Level = LevelPath, Depth = 1 }, _context);
             Assert.Equal(new[] { "Root", "Probe" }, shallow.Entities.Select(e => e.Name));
-        }
+        });
 
         [Fact]
-        public async Task List_FiltersByTypeIncludingDerived_NameAndSubtree()
+        public Task List_FiltersByTypeIncludingDerived_NameAndSubtree() => OnUi(async () =>
         {
-            LevelStructureResponse probe = await new LevelEntityCreateHandler(Host(), _factory).HandleAsync(new LevelEntityCreateRequest
+            LevelStructureResponse probe = await new LevelEntityCreateHandler(NewStack().Editing, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "Probe", Parent = 1, Components = ["ReflectionProbeComponent"] }, _context);
-            var handler = new LevelEntityListHandler(Host(), _factory);
+            var handler = new LevelEntityListHandler(NewStack().Editing, _factory);
 
             LevelEntityListResponse byType = await handler.HandleAsync(new LevelEntityListRequest { Level = LevelPath, Type = "ReflectionProbeComponent" }, _context);
             LevelEntityListResponse byBase = await handler.HandleAsync(new LevelEntityListRequest { Level = LevelPath, Type = "EntityComponent" }, _context);
@@ -291,12 +309,12 @@ namespace ZenEditor.Tests
             LevelEntityEntry only = Assert.Single(subtree.Entities);
             Assert.Equal("Root/Probe", only.Path);
             Assert.NotNull(only.Components.Single(c => c.Type == "ReflectionProbeComponent").Values?["_radius"]);
-        }
+        });
 
         [Fact]
-        public async Task List_UnknownTypeOrEntity_IsAnArgumentError_AndFileExtensionsAreReported()
+        public Task List_UnknownTypeOrEntity_IsAnArgumentError() => OnUi(async () =>
         {
-            var handler = new LevelEntityListHandler(Host(), _factory);
+            var handler = new LevelEntityListHandler(NewStack().Editing, _factory);
             OperationException type = await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new LevelEntityListRequest { Level = LevelPath, Type = "NoSuch" }, _context));
             OperationException entity = await Assert.ThrowsAsync<OperationException>(() =>
@@ -304,44 +322,25 @@ namespace ZenEditor.Tests
             Assert.Equal(OperationExitCode.InvalidArguments, type.ExitCode);
             Assert.Equal(OperationExitCode.InvalidArguments, entity.ExitCode);
 
-            // ファイルから読むと Prefab の配置の派生個体は載らない = そのことを応答で伝える(黙って欠けた一覧を返さない)。
-            var serialized = (LevelAsset)_serializer.Read(RealPath)!;
-            serialized.Extensions.Add(new DocumentExtensionRecord { Kind = "prefab", Data = new byte[] { 1 } });
-            File.WriteAllBytes(RealPath, _serializer.Write(serialized, AssetId.New(), editorMetadata: null));
+            // 文書は常にエディタコアが開く(拡張ごと)ので、「配置が隠れている」は立たない。
             LevelEntityListResponse listed = await handler.HandleAsync(new LevelEntityListRequest { Level = LevelPath }, _context);
-            Assert.True(listed.PrefabInstancesHidden);
-            Assert.Contains("prefab placements", listed.Summary);
-        }
+            Assert.False(listed.PrefabInstancesHidden);
+            Assert.DoesNotContain("prefab placements", listed.Summary);
+        });
 
-        // ===== エディタで開いている文書(同じハンドラ・窓口だけ違う)=====
-
-        private sealed class OpenDocumentHost(EntityDocument document) : ILevelEditHost
-        {
-            public string Name => OperationHosts.Editor;
-
-            public Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult<LevelEdit>(new Edit(document, levelPath));
-
-            public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult(new LevelView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
-
-            private sealed class Edit(EntityDocument document, string path) : LevelEdit(document, path)
-            {
-                public override bool IsOpenInEditor => true;
-
-                public override Task<bool> CommitAsync(bool save, CancellationToken cancellation = default) => Task.FromResult(false);
-            }
-        }
+        // ===== エディタで開いている文書(同じ入口。開いていれば開き直さない)=====
 
         [Fact]
-        public async Task OpenDocument_EachOperationIsOneUndoStep_ThroughChanged()
+        public Task OpenDocument_EachOperationIsOneUndoStep_ThroughChanged() => OnUi(async () =>
         {
-            LevelAsset level = ReadBack();
-            var history = new UndoRedoHistory();
-            var document = new EntityDocument(level, history);
+            using Stack stack = NewStack();
+            Assert.True(await stack.Scene.OpenSceneAsync(((LevelAsset)_serializer.Read(RealPath)!).AssetId)); // GUI が開いている状態
+            EntityDocument document = stack.Scene.ActiveDocument!;
+            var level = (LevelAsset)document.Asset;
+            UndoRedoHistory history = stack.Undo;
             var batches = new List<SceneChangeBatch>();
             document.Changed += batches.Add;
-            var host = new OpenDocumentHost(document);
+            LevelEditing host = stack.Editing;
 
             LevelStructureResponse created = await new LevelEntityCreateHandler(host, _factory).HandleAsync(new LevelEntityCreateRequest
                 { Level = LevelPath, Name = "Probe", Components = ["ReflectionProbeComponent"], NoSave = true }, _context);
@@ -362,6 +361,6 @@ namespace ZenEditor.Tests
             history.Undo();
             history.Undo();
             Assert.DoesNotContain(All(level.Entities), e => e.Name == "Probe");
-        }
+        });
     }
 }

@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // libpng 1.6.58 プレビルド(ZenThirdparty で生成)。Debug=/MTd, Release=/MT の 2 バリアント。
+    // libpng 1.6.58 プレビルド(ZenThirdparty で生成)。Debug=/MDd, Release=/MD の 2 バリアント。
     // libpng は zlib を呼ぶため、最終リンクで zlib も必要。AddPublicDependency<ZlibProject> で
     // 利用側へ zlib のリンク要求を伝播する(zlib も Engine\Thirdparty\zlib にプレビルド配置済みであること)。
     [Sharpmake.Export]

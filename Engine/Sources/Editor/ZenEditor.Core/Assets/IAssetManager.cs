@@ -42,6 +42,7 @@ namespace ZenEditor.Core.Assets
         /// <summary>
         /// 編集中のアセットを .znasset へ保存する。開いているセッションを内部で引き当て、実型でシリアライズ
         /// して上書きし dirty を解除する。型に依らないので LevelAsset/テクスチャ/マテリアル等を同経路で保存。
+        /// ヘッダの編集用メタ(取り込みの記録など)はセッションが持つもの、無ければ今のファイルのものを引き継ぐ(保存で消えない)。
         /// </summary>
         Task SaveAsync(Asset assetToSave);
 
@@ -52,6 +53,13 @@ namespace ZenEditor.Core.Assets
         /// ディスクを直接書くコードは必ずこれを呼ぶこと(キャッシュ/バッジ/ランタイムの取り残し防止)。
         /// </summary>
         void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null);
+
+        /// <summary>
+        /// 既存のアセットを、同じ id の**新しい実体**で置き換える(中身を作り直す op 用: 書き出し → ロード済みならキャッシュを差し替え →
+        /// dirty 解除 → <see cref="Saved"/>)。**同期**(書き出しと差し替えの間に await を挟まない = 呼び出し側の検査からここまでがメインスレッドの 1 区間)。
+        /// 開いているタブ・未保存の変更・進行中のロードの検査は呼び出し側(確定の手前)の責任。
+        /// </summary>
+        void Replace(AssetId id, Asset asset, string? editorMetadata);
 
         /// <summary>アセットが .znasset へ保存されたとき(id)。保存起点の同期(ホットリロード)用。</summary>
         event Action<AssetId>? Saved;

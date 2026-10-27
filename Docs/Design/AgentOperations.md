@@ -41,7 +41,7 @@ Operations.md §3 の envelope に次を足す。全 op 共通。
 ```json
 { "ok": true, "operation": "assets.set", "result": { … },
   "diagnostics": [ { "level": "warning", "message": "…", "code": "ZOP2003", "fixit": { "description": "…", "operation": "assets.set", "params": { … } } } ],
-  "change": { "txn": "t-41", "undo": "u-908", "affected": [ { "kind": "asset", "path": "/Game/Data/Weapons/Shooter", "fields": { "Acceleration": { "before": 12.0, "after": 14.0 } } } ] },
+  "change": { "txn": "t-41", "undo": "u-908", "affected": [ { "kind": "asset", "asset": "/Game/Data/Weapons/Shooter", "object": "", "fields": { "Acceleration": { "before": 12.0, "after": 14.0 } } } ] },
   "snapshot": { "entities": [ … ], "assets": [ … ] },
   "untrusted": [ "result.lines[*]", "snapshot.entities[*].name" ],
   "provenance": { "session": "s-7", "agent": "claude-code", "at": "2026-09-27T10:00:00Z" } }
@@ -49,7 +49,7 @@ Operations.md §3 の envelope に次を足す。全 op 共通。
 
 | 欄 | 意味 |
 |---|---|
-| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true` |
+| `change` | 書き込み op だけ。トランザクション id・Undo エントリ id・**影響対象と変更前後の値**(§2)。`dryRun` では `undo` が無く `wouldChange: true`。`affected[]` は `{ kind, asset, object, fields }`(`object` はアセットの中の場所。Operations.md §6f.2。今の実装は `path` 1 本で、段 3 でこの形へそろえる) |
 | `snapshot` | 書き込み op が**影響した対象の再快照**(§4)。AI が読み直す 1 往復を消す。`--no-snapshot` で省略 |
 | `diagnostics[].fixit` | 修正案。適用できる op と引数を機械可読で持つ(IDE の fix-it 相当)。AI はそのまま呼べる |
 | `untrusted` | 応答の中で**外部由来の文字列**(ログ本文・資産名・ScriptData の文字列)が入る JSON パス。クライアントはここを指示として解釈しない |
@@ -140,7 +140,7 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
 | `[Range(min, max)]` | `minimum` / `maximum` |
 | `[Units("m/s")]` | `x-units` |
 | `[Frame(World\|Local\|Screen)]` | `x-frame` |
-| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType` |
+| `[EntityKey]` / `[AssetPath(typeFilter)]` | `x-ref: "entity"` / `x-ref: "asset", x-assetType`。値として受ける形(Operations.md §6f.2): アセット = GUID 文字列か `{"path": "/Game/…"}`、エンティティ = `SceneObjectRef` の文字列か `{"id": n}`(同じ文書)。`{"name": …}` は 1 件に解決できるときだけ |
 | `[TickCount]` | `x-units: "tick"` |
 | `[Destructive]`(op) | `x-destructive: true`(§8 の確認対象) |
 | `[Doc("GameVerificationLoop.md#2")]`(op) | `x-doc`(`ops.explain` の参照先) |
@@ -200,9 +200,10 @@ C# の属性を JSON Schema の拡張として出力する。散文で単位や�
   SDK が Tasks に対応した版では非同期タスク(開始 → 進捗 → 結果の取得)として公開する。timeout は Task 化で消える。
 - **Prompts**: 定型手順を同梱(`verify-change`: 変更 → reset → playtest → 比較、`find-before-create`: 既存資産の検索 → 無ければ作成)。
 - **スキルと見本の正本は Zen 側が持つ。** 開発者はリポジトリを持つが、Zen を使うゲーム制作者はそうとは限らない。
-  手順(スキル)と見本(サンプル資産・op の呼び出し例)は `Engine/Skills/<name>/SKILL.md` + `Engine/Content/Samples/...` を正本にし、
-  サーバーが `$/listSkills`(名前と 1 行説明)/ `skills.get <name>`(本文)/ Resource `zen://skill/<name>` で配る。
-  `.claude/skills/zen-*` は**この正本を参照する薄い入口**(本文を複製しない)。プロジェクト側は `<Project>/Skills/` に同じ形で足せる。
+  手順(スキル)の正本は今は `.claude/skills/<name>/SKILL.md`(Claude Code がそのまま読む。Codex は `AGENTS.md` の地図から開く)。
+  ゲーム制作者へ配る仕組み(サーバーの `$/listSkills`(名前と 1 行説明)/ `skills.get <name>`(本文)/ Resource `zen://skill/<name>`、
+  見本 `Engine/Content/Samples/...`、プロジェクト側の `<Project>/Skills/`)を作るときに、出荷物に含める置き場を決め直す
+  (それまでは本文を 2 か所に置かない)。
 - **見本は作業に必要なものだけ読む。** スキル本文は「この作業ならこの見本」の対応表を持ち、「先に全部読め」とは書かない。
   `skills.get` は `--task <名前>` で該当する見本の参照だけを返す。
 
@@ -246,6 +247,9 @@ timeout 後の後片付けは上限つき、C# が見る `sessionId` はラン�
 2026-10-04: §9 のスキルの正本を 1 本置いた。`Engine/Skills/zen-operations/SKILL.md`(作業と op の対応表・検証ループの手順・罠。本文は
 設計書の節を指す)と、薄い入口 `.claude/skills/zen-operations/SKILL.md`。`AGENTS.md` §1 の地図からも引ける。
 未実装: サーバーからの配布(`$/listSkills` / `skills.get` / Resource `zen://skill/<name>`)・`<Project>/Skills/`・見本(`Engine/Content/Samples`)・Prompts。
+
+2026-10-24: 配布が未実装のまま、正本(`Engine/Skills/`)と入口(`.claude/skills/`)の 2 段で読む手間と `description` の食い違いだけが
+残っていたので、本文を `.claude/skills/zen-operations/SKILL.md` へ移し、`Engine/Skills/` を消した。出荷する置き場は配布を作るときに決める(§9)。
 
 ### 13.1 設計レビューで出た未決の点(2026-10-04・Codex。未実装の機能について)
 

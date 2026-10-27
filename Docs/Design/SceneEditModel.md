@@ -66,9 +66,10 @@
 ## 4. 段階 2: 外からの操作(`level.set`)
 
 - op は Target = Headless の 1 本・ハンドラ 1 本(Operations.md §3.1)。ハンドラは `EntityDocument` に `SetComponentValuesChange` を当てるだけ。
-- ホストの差は「どの文書を使い、どう保存するか」だけ(確定の窓口 `ILevelEditHost`):
-  zen.exe = ファイルを読んで組み直した文書 → ファイルへ書く / エディタでそのレベルが開いている = 開いている文書(GUI と同じ Undo・dirty・
-  ランタイム同期)/ 開いていない = zen.exe と同じ文書 → `IAssetEditHost.ReplaceAsync`。
+- 文書は**常にエディタコアが開いているもの**(`LevelEditing`、2026-10-25、Operations.md §6f.3): 対象のレベルが `ISceneService.ActiveDocument` でなければ
+  `OpenSceneAsync` で開いてから(エディタでは表示中のレベルを切り替える = UE / Unity の LoadLevel と同じ。開いているレベルに未保存の変更があれば拒否)
+  当てる。zen.exe もエディタも同じ経路(GUI と同じ Undo・dirty・拡張・ランタイム同期)。ファイルから組んだ別の文書(旧 `LevelEditFiles` /
+  `ILevelEditHost` の 2 実装)は廃止。`--no-save` は「開いている文書に未保存の変更が残る」= GUI で編集して保存しないのと同じ。
 - 値の検査は `PropertyValuePatch`(書いたフィールドだけを型・名前・範囲を見て当てる。構造体は中へ再帰)。
   詳細パネルが編集させないもの(ReadOnly・EditConst)は書かせない。整数は long のまま読み(2^53 を超えても丸めない)、float に入らない値は弾く。
   JSON のキーの重複は引数エラー。
@@ -106,18 +107,25 @@
     コマンドの実行の両方で見る(片方だけだと別の入口から迂回できる)。レベルでは Prefab の個体由来のコンポーネントを消すと
     「取り除いた上書き」(`RemovedComponents`)として記録される(拡張が変更を観測する)。
 - **外からの操作**: `level.entity.create` / `level.entity.delete` / `level.entity.reparent` / `level.component.add` / `level.component.remove`
-  (契約 `LevelStructureOperations.cs`・ハンドラ `LevelStructureHandlers.cs`)。`level.set` と同じく Target = Headless・ハンドラ 1 本・窓口は
-  `ILevelEditHost`。応答は 5 本とも `LevelStructureResponse`(対象・足した/消したコンポーネント `Type#id`・増えた/消えたエンティティ・change)。
+  (契約 `LevelStructureOperations.cs`・ハンドラ `LevelStructureHandlers.cs`)。`level.set` と同じく Target = Headless・ハンドラ 1 本・入口は
+  `LevelEditing`。応答は 5 本とも `LevelStructureResponse`(対象・足した/消したコンポーネント `Type#id`・増えた/消えたエンティティ・change)。
   コンポーネントを作る 2 本(create / component add)はスキーマ(`EntityFactory`)が要り、無ければはっきり失敗する。
   - **一覧** `level.entity.list`(契約 `LevelQueryOperations.cs`・ハンドラ `LevelEntityListHandler`): id・名前・親・経路・コンポーネント `Type#id`
     (`--components` で値 = `level.set` と同じ JSON)。`--entity`(部分木)/`--depth`/`--name`(部分一致)/`--type`(派生型も拾う)で絞る。
-    窓口の読み取り専用の入口 `ILevelEditHost.ReadAsync`(エディタで開いていれば開いている文書 = 未保存の編集・派生個体を含む。
-    読むだけなので操作の途中でも拒否しない)。ファイルから読んだときは派生個体が載らないことを `prefabInstancesHidden` で返す。
-  - 適用は `LevelEdit.Apply`(既定 = `EntityEdits.Apply`。エディタで開いている文書は選択サービスを渡す)。`level.set` も同じ。
-  - ファイルから組んだ文書(拡張を載せない)で拡張のデータがあるレベル(`LevelEdit.HasUnloadedExtensions`)では、**削除・付け替え・index 指定の作成を
-    拒否**する。Prefab の配置の派生個体は文書に現れないが、配置の記録は「全兄弟の中での位置」で保存され、開くとその位置へ差し込まれる
-    (`PrefabLevelExtension`)。見えている兄弟だけで位置を決めると開いたときの並びがずれ、親を消すと配置の記録が残ってルートへ復活する。
-    末尾への作成は記録の位置を動かさないので許す。コンポーネントの追加・取り除きはファイルの個体だけに当たるので許す。エディタで開けば全部できる。
+    読み取り専用の入口 `LevelEditing.ReadAsync`(開いている文書 = 未保存の編集・派生個体を含む。開いていなければ開く。読むだけなので操作の
+    途中でも拒否しない)。`prefabInstancesHidden` は常に false(文書は拡張ごと開くので派生個体が隠れることは無くなった。欄は互換のため残す)。
+  - 適用は `LevelEdit.Apply`(= `EntityEdits.Apply` に選択サービスを渡す。消える個体は同じ Undo の中で選択から外す)。`level.set` も同じ。
+  - 旧「ファイルから組んだ文書では削除・付け替え・index 指定の作成を拒否」は不要になった(文書は常に拡張 = Prefab の配置を載せて開く。
+    登録されていない拡張のブロブは触らずに書き戻す = 保持されるが、その拡張が親 id・兄弟の位置を持つなら整合は保てない。前提は「必要な拡張が登録済み」)。
+  - 開いているレベルを切り替えるとき、`LevelEditing` は読み込みの**前と後(差し替えの直前)**に今の文書の未保存の変更・操作の途中を検査する
+    (`ISceneService.PrepareSceneAsync` → 検査 → `ActivateScene`。読み込みを待つ間に GUI が編集しうるため)。後の検査で拒否したら組んだ文書を
+    `EntityDocument.Discard()` で捨てる(文書は構築時に `FindForUndo` の表へ登録され、拡張が強参照する。捨てないと今のレベルの参照ピッカーが
+    拒否した文書の候補を出す)。
+  - 同じレベルを並行して開く(読む op は直列化されない。GUI と op も並行しうる)と、後の `PrepareSceneAsync` は読み込みの後に対象が既に
+    アクティブなら文書を組み直さず `ActiveDocument` を返す(アセットはキャッシュで共有。組み直すと開いている文書の派生個体を剥がして作り直し、
+    索引と木が食い違う)。`LevelEditing` はそれを有効化せずそのまま使う。
+  - 保存(`IAssetManager.SaveAsync`)はヘッダの編集用メタをセッションから、無ければ今のファイルから引き継ぐ(文書のセッションはメタを持たない。
+    旧経路は開いたときのヘッダから引き継いでいた)。
   - Undo の要らない headless は、文書に使い捨ての `UndoRedoHistory` を渡している(1 プロセス 1 操作で捨てるので記録の量は問題にならない)。
     Null 実装を作らないのは、文書の編集入口が履歴の `Execute`/`BeginScope` を通して変更を当て・通知しているので、それを「当てるが記録しない」と
     再実装する意味が薄いため。**失敗時の自動の巻き戻しは無い**(`BeginScope` は例外で抜けても記録済みを確定し、適用の失敗は履歴を faulted にして
@@ -144,8 +152,8 @@
   `ComponentPropertyTarget` / `EntityDocumentValueOwner`(`ZenEditor.Core/Assets/ComponentPropertyTarget.cs`)・`EntityDocument.ValueOwner`・
   `DetailPanelViewModel`(対象の選び分け・後始末の削除・`RefreshValues` の配列の行数検査)・`PrefabDetailBinding`・Prefab エディタの値だけの変更の扱い。
   削除: `ValuesEdited` / `NotifyValuesEdited` / `EntityValuesChanged` / `ScenePropertyDirtyContribution`、地形 2 つと Prefab の `ValuesEdited` 購読。
-- 段階 2: `level.set`(契約 `LevelEditOperations.cs`・ハンドラ `LevelSetHandler`・`ILevelEditHost` / `HeadlessLevelEditHost` / `LevelEditFiles`・
-  エディタ `EditorLevelEditHost`)・`PropertyValuePatch`。
+- 段階 2: `level.set`(契約 `LevelEditOperations.cs`・ハンドラ `LevelSetHandler`・入口 `LevelEditing`。2026-10-25 までは `ILevelEditHost` の 2 実装)・
+  `PropertyValuePatch`。
 - テスト: `DetailPropertyNotificationTests`(書き直し 8 本)・`LevelSetOperationTests`(10 本)・`PrefabOverrideRecordTests` / `PrefabEditorNestedTests`
   を新経路へ。`ZenEditor.Tests` 全 1816 本が通る(レビュー修正後)。`DetailPanelTests` と `DetailPropertyNotificationTests` は Avalonia の静的なプロパティ登録表を
   触る(配列の要素行が `MenuItem` を作る)ので `[Collection("AvaloniaStatics")]`。

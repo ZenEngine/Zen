@@ -9,11 +9,17 @@
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Containers/Span.h>
+#include <ZnCore/AssertionMacros.h>
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <cstdint>
+#include <atomic>
+#include <cstddef>
+#include <utility>
 
 namespace zen
 {
@@ -23,7 +29,7 @@ namespace zen
 	{
 		constexpr uint32_t kSnapshotAlignment{ 16 };
 
-		[[nodiscard]] constexpr uint32_t AlignUp(const uint32_t value, const uint32_t alignment) noexcept
+		[[nodiscard]] constexpr uint32_t PostProcessRegistryAlignUp(const uint32_t value, const uint32_t alignment) noexcept
 		{
 			return (value + alignment - 1) / alignment * alignment;
 		}
@@ -76,7 +82,7 @@ namespace zen
 			ZEN_LOG(LogPostProcess, Error, u8"PostProcess Effect '{Name}' を登録できない(上限 {Max} 型)", desc.type->GetName(), kMaxEffects);
 			return;
 		}
-		desc.offset = AlignUp(_totalBytes.load(std::memory_order_relaxed), kSnapshotAlignment);
+		desc.offset = PostProcessRegistryAlignUp(_totalBytes.load(std::memory_order_relaxed), kSnapshotAlignment);
 		_effects[count] = desc;
 		_totalBytes.store(desc.offset + desc.type->GetSize(), std::memory_order_release);
 		_count.store(count + 1, std::memory_order_release); // 要素を書き終えてから公開する

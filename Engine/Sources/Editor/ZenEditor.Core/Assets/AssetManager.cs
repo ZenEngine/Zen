@@ -134,7 +134,9 @@ namespace ZenEditor.Core.Assets
                 session.PrepareForSave();
             }
 
-            byte[] bytes = _serializer.Write(assetToSave, id, session?.EditorMetadata);
+            // セッションがヘッダのメタを持たない(シーンの文書は asset だけで組む)なら、今のファイルのものを引き継ぐ(取り込みの記録などを保存で消さない)。
+            string? editorMetadata = session?.EditorMetadata ?? ReadEditorMetadataOnDisk(record.Path);
+            byte[] bytes = _serializer.Write(assetToSave, id, editorMetadata);
             await _contentStore.OverwriteAsync(record.Path, bytes);
 
             ClearDirty(id);        // 未保存バッジ(id 索引)を解除
@@ -164,6 +166,28 @@ namespace ZenEditor.Core.Assets
                 session.MarkSaved();
             }
             Saved?.Invoke(id);
+        }
+
+        private string? ReadEditorMetadataOnDisk(string virtualPath) =>
+            _mount.TryResolve(virtualPath, out string real) && !string.IsNullOrEmpty(real) && AssetFile.TryReadHeader(real, out AssetFileHeader header)
+                ? header.EditorMetadata
+                : null;
+
+        public void Replace(AssetId id, Asset asset, string? editorMetadata)
+        {
+            if (!id.IsValid)
+            {
+                throw new InvalidOperationException("Cannot replace: the asset has no id.");
+            }
+            AssetRecord record = _registry.GetAsset(id);
+            if (!_mount.TryResolve(record.Path, out string real) || string.IsNullOrEmpty(real))
+            {
+                throw new System.IO.FileNotFoundException($"Cannot resolve asset path for replace: {record.Path}");
+            }
+            // 同期で書く(SaveAsync と違い await を挟まない): 呼び出し側の検査(タブ・未保存・ストローク)からロード済み実体の差し替えまでが
+            // メインスレッドの 1 区間。間に await があると、その隙に GUI が旧実体を編集したりタブを開いたりでき、差し替えで消える。
+            System.IO.File.WriteAllBytes(real, _serializer.Write(asset, id, editorMetadata));
+            NotifyExternalOverwrite(id, asset);
         }
 
         public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset

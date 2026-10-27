@@ -111,9 +111,10 @@ namespace ZenEditor.CLI
 
             // 取り込み・cook の警告(テクスチャが見つからない等)は ILogService にしか出ない。エディタならログ窓に出るが、
             // CLI では誰も読まないまま「劣化した結果で成功」になるので stderr へ流す。
+            // 操作が自分の診断へ写しているログ(LogCapture の途中)は、応答の診断として出るのでここでは出さない(二重にしない)。
             provider.GetRequiredService<ZenEditor.Core.Services.ILogService>().Added += static entry =>
             {
-                if (entry.Level >= ZenEditor.Core.Services.LogLevel.Warning)
+                if (entry.Level >= ZenEditor.Core.Services.LogLevel.Warning && !ZenEditor.Core.Services.LogCapture.IsCapturing)
                 {
                     string level = entry.Level == ZenEditor.Core.Services.LogLevel.Warning ? "warning" : "error";
                     Console.Error.WriteLine(string.IsNullOrEmpty(entry.Category)
@@ -167,7 +168,13 @@ namespace ZenEditor.CLI
                 // 引数エラーは System.CommandLine に出力させず、envelope/終了コード 2 の規約で返す(人間向けは従来どおり)。
                 return output.WriteParseErrors(parsed);
             }
-            return await parsed.InvokeAsync();
+            int exitCode = await parsed.InvokeAsync();
+            // メインスレッドへ Post された継続が投げて誰も受け取らなかった例外(op の応答には載らない。発生時に stderr へは出ている)。黙って成功で終えない。
+            if (provider.GetRequiredService<MainThreadInvoker>().Fault != null)
+            {
+                return exitCode == OperationExitCode.Success ? OperationExitCode.Failure : exitCode;
+            }
+            return exitCode;
         }
 
         // 全体オプション(--name value)を取り出して除去する(無ければ null)。--project は ProjectArgs が処理。

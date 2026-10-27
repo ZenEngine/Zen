@@ -284,7 +284,7 @@ namespace ZenEditor.Reflection.Config
             if (t == typeof(bool)) return ZnTypeRef.Bool;
             if (t == typeof(float)) return ZnTypeRef.Float;
             if (t == typeof(double)) return ZnTypeRef.Double;
-            if (t == typeof(string)) return ZnTypeRef.String;
+            if (t == typeof(string) || t == typeof(Guid)) return ZnTypeRef.String; // Guid は文字列スカラ(メンバの無い構造体にしない)
             if (IsIntegral(t)) return ZnTypeRef.Int;
 
             if (t.IsEnum)
@@ -356,6 +356,7 @@ namespace ZenEditor.Reflection.Config
 
             if (t == typeof(bool)) return new ScalarValue(value is true);
             if (t == typeof(string)) return new ScalarValue(value as string ?? string.Empty);
+            if (t == typeof(Guid)) return new ScalarValue(value is Guid guid ? guid.ToString() : string.Empty);
             if (t == typeof(float) || t == typeof(double)) return new ScalarValue(value == null ? 0.0 : Convert.ToDouble(value));
             // ulong は Int64 に収まらない値(上位ビット)を持ちうる。ビットパターンのまま運ぶ。
             if (t == typeof(ulong)) return new ScalarValue(value == null ? 0L : unchecked((long)(ulong)value));
@@ -405,6 +406,7 @@ namespace ZenEditor.Reflection.Config
             {
                 if (t == typeof(bool)) return s.AsBool();
                 if (t == typeof(string)) return s.AsString();
+                if (t == typeof(Guid)) return Guid.TryParse(s.AsString(), out Guid guid) ? guid : Guid.Empty;
                 if (t == typeof(float)) return (float)s.AsDouble();
                 if (t == typeof(double)) return s.AsDouble();
                 if (t == typeof(ulong)) return unchecked((ulong)s.AsInt()); // ToValue の逆(ビットパターン)

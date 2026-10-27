@@ -37,6 +37,13 @@ namespace ZenEditor.CLI
             ModuleManager.RegisterAll(services, pluginModules);
 
             services.AddSingleton<IContentMount>(new ContentMount(roots));
+            // メインスレッド(Operations.md §6f.3)。エディタの UI スレッドの代役で、アセットを書く op(Affinity=Main)はこの 1 本で走る
+            // (OperationInvoker が IMainThreadInvoker として引く)。Undo の履歴・AssetManager はこのスレッドの上で使う前提。
+            // ファクトリ登録 = コンテナの破棄でスレッドも畳む(インスタンスを直接渡すと DI が Dispose しない)。
+            // 継続が投げて誰も受け取らなかった例外は発生時に stderr へ(zen mcp は長寿命で、終了時の検査だけでは届かない)。
+            services.AddSingleton<MainThreadInvoker>(_ => new MainThreadInvoker(
+                onFault: e => System.Console.Error.WriteLine($"error: unhandled exception on the main thread: {e}")));
+            services.AddSingleton<IMainThreadInvoker>(sp => sp.GetRequiredService<MainThreadInvoker>());
 
             // リフレクションスキーマ(ランタイムの SchemaDump 出力)。Prefab/Level の cook はコンポーネントの型情報で
             // マージするので要る。無ければ登録しない = EntityFactory を要する cooker は「未登録」として扱われる
@@ -49,11 +56,10 @@ namespace ZenEditor.CLI
                 services.AddSingleton<ZenEditor.Reflection.Entities.EntityFactory>();
             }
 
-            // Target=Headless の operation のハンドラ(1 操作 1 本。エディタも同じものを登録する = Operations.md §3.1)と、
-            // アセットを書く op の確定の窓口(このプロセス = ファイルへ書く)。
+            // Target=Headless の operation のハンドラ(1 操作 1 本。エディタも同じものを登録する = Operations.md §3.1)。
+            // アセットを書く op の入口(AssetEditing)も同じ登録で、このプロセスは IAssetManager の実体を書く(§6f.3)。
             services.AddHeadlessOperationHandlers();
-            services.AddSingleton<IAssetEditHost, HeadlessAssetEditHost>();
-            services.AddSingleton<ILevelEditHost, HeadlessLevelEditHost>(); // level.set: ファイルから組んだ文書 → ファイルへ書く
+            services.AddSingleton(new OperationHostName(ZenEditor.Operations.OperationHosts.Headless));
             // プロセスに縛られる op(必ずこのプロセスで実行する。ハンドラもここ)。
             services.AddOperationHandler<RuntimeRunRequest, RuntimeRunResponse, RuntimeRunHandler>(); // エディタ無しの起動→撮影→終了
             services.AddOperationHandler<EditorStartRequest, EditorStartResponse, EditorStartHandler>();

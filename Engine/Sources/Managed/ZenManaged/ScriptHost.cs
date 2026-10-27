@@ -374,6 +374,7 @@ public static class ScriptHost
     private static void RunFixedStep(float deltaSeconds, ulong frameNumber)
     {
         ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep); // NextFixedStep=各ステップ冒頭
+        DispatchOverlapEvents(); // 前のステップの重なりの Begin / End(ZnTask の継続の後・スクリプトの FixedStep の前。OverlapEvents.md §1.5 g)
         DispatchPhase(
             UpdatePhase.FixedStep,
             new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
@@ -391,7 +392,6 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-        DispatchOverlapEvents(); // 前のステップの重なりの Begin / End(ZnTask の継続の後・スクリプトの FixedStep の前。OverlapEvents.md §1.5 g)
     private static void LateUpdateExport(float deltaSeconds)
     {
         try
@@ -1468,31 +1468,6 @@ public static class ScriptHost
         return snapshot;
     }
 
-    // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
-    // (毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
-    // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
-    private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
-    {
-        if (!GameSession.IsGameplayOpen())
-        {
-            return; // GameSession の準備完了(構成の読み込み・GameRules・初回スポーン)まで通常のスクリプトは動かさない
-        }
-        List<TickEntry> list = _tickLists[(int)phase];
-        if (list.Count == 0)
-        {
-            return;
-        }
-        // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
-        _tickScratch.Clear();
-        _tickScratch.AddRange(list);
-        for (int i = 0; i < _tickScratch.Count; i++)
-        {
-            TickEntry entry = _tickScratch[i];
-            ScriptRecord record = entry.Record;
-            if (record.Instance == null)
-            {
-                continue; // dispatch 中に detach された(tick リストからは除去済み)
-            }
     //--- 重なりのイベント(Docs/Design/OverlapEvents.md §1.5 g)---
     private static readonly List<OverlapEvent> _overlapEvents = new();   // この固定ステップに配った分(Physics.OverlapEventsThisStep)
     private static readonly List<Component> _overlapTargets = new();     // 配る相手の固定(ハンドラの attach / detach に対して安全)
@@ -1641,6 +1616,31 @@ public static class ScriptHost
         return null;
     }
 
+    // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
+    // (毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
+    // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
+    private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
+    {
+        if (!GameSession.IsGameplayOpen())
+        {
+            return; // GameSession の準備完了(構成の読み込み・GameRules・初回スポーン)まで通常のスクリプトは動かさない
+        }
+        List<TickEntry> list = _tickLists[(int)phase];
+        if (list.Count == 0)
+        {
+            return;
+        }
+        // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
+        _tickScratch.Clear();
+        _tickScratch.AddRange(list);
+        for (int i = 0; i < _tickScratch.Count; i++)
+        {
+            TickEntry entry = _tickScratch[i];
+            ScriptRecord record = entry.Record;
+            if (record.Instance == null)
+            {
+                continue; // dispatch 中に detach された(tick リストからは除去済み)
+            }
             if (_profileZones)
             {
                 Native.ProfileScriptBegin(record.TypeName);
@@ -2089,6 +2089,7 @@ public static class ScriptHost
         // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
         _hasBeginCache.Clear();
+        _hasOverlapCache.Clear();
         ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
         UserSettings.OnAssemblyUnloading(_gameContext); // ゲームの設定の型・購読を外す(値は設定の木に残る)
         ScriptDataLoader.DropCollectible(); // ゲーム側の型の ScriptData インスタンス(次の Load で作り直す)
@@ -2124,8 +2125,6 @@ public static class ScriptHost
         ReportUnloadResult(weak);
     }
 
-        _hasOverlapCache.Clear();
-        DiscardPendingContinuations("ゲームのアセンブリの解放"); // 続き(ゲームの async メソッド)が旧アセンブリを掴む
     /// <summary>
     /// ALC 参照を手放して Unload() を呼び、弱参照だけを返す。
     ///

@@ -223,7 +223,7 @@ namespace zen
 		/**
 		* 読み互換 alias(ZNPROPERTY(Alias = 旧名) → ZEN_REFLECT_FIELD_ALIASES)。リネームの移行窓:
 		* SchemaDump が schema.json へ流し、エディタ(C#)が旧名の保存データを現行名へ解決する。
-		* C++ ランタイムは alias を参照しない(cooked は Field 番号キーで無関係)。全アセット再保存後に外す。
+		* C++ ランタイムは alias を参照しない(cooked のタグ付きバイナリは名前のハッシュ fieldId が鍵で無関係)。全アセット再保存後に外す。
 		*/
 		const char8_t* const* aliases{ nullptr };
 		uint32_t aliasCount{ 0 };

@@ -13,16 +13,14 @@ namespace ZenEditor.Operations.Headless.Handlers
 {
     /// <summary>
     /// 地形 op 群(ProceduralLandscape.md §13.12)の共通部。ハンドラは 1 操作 1 本で、zen.exe でもエディタでも同じものが走る
-    /// (アセットの取得と確定は <see cref="IAssetEditHost"/>。エディタでは開いている実体へ当てて dirty・Undo 1 段・表示への通知・保存)。
+    /// (アセットの取得と確定は <see cref="AssetEditing"/>。エディタでは開いている実体へ当てて dirty・Undo 1 段・表示への通知・保存)。
     /// </summary>
     internal static class TerrainOpsShared
     {
-        /// <summary>地形は開いている実体を直接書き換えてよい(Terrain パネル・ブラシが同じ実体を編集し、通知で表示が追従する)。</summary>
         public static readonly AssetOpenOptions Open = new()
         {
             Kind = "Terrain",
             NotFoundHint = "Use assets.find --type Terrain to look up the virtual path.",
-            AllowOpenSession = true,
         };
 
         public static IReadOnlyList<TerrainAttributeDto> ToDtos(TerrainAttributeTable table)
@@ -170,7 +168,7 @@ namespace ZenEditor.Operations.Headless.Handlers
         }
     }
 
-    internal sealed class TerrainPaintHandler(IAssetEditHost host) : IOperationHandler<TerrainPaintRequest, TerrainPaintResponse>
+    internal sealed class TerrainPaintHandler(AssetEditing editing) : IOperationHandler<TerrainPaintRequest, TerrainPaintResponse>
     {
         public async Task<TerrainPaintResponse> HandleAsync(TerrainPaintRequest request, OperationContext context)
         {
@@ -178,7 +176,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             (byte[]? gray, int w, int h) = string.IsNullOrWhiteSpace(request.Image)
                 ? (null, 0, 0)
                 : await Task.Run(() => TerrainOpsShared.LoadGray(request.Image), context.Cancellation).ConfigureAwait(true);
-            AssetEdit<TerrainAsset> edit = await host.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
+            AssetEdit<TerrainAsset> edit = await editing.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
             TerrainOps.PaintResult? result = null;
             bool saved = await TerrainOpsShared.MutateStackAsync(edit, "Terrain Paint (operation)", !request.NoSave, asset =>
             {
@@ -194,15 +192,15 @@ namespace ZenEditor.Operations.Headless.Handlers
                 }
                 return true;
             }, context).ConfigureAwait(true);
-            return new TerrainPaintResponse(request.AssetPath, result!.Attribute, result.Slot, result.Touched, result.Width, result.Height, saved, host.Name);
+            return new TerrainPaintResponse(request.AssetPath, result!.Attribute, result.Slot, result.Touched, result.Width, result.Height, saved, editing.HostName);
         }
     }
 
-    internal sealed class TerrainLayersHandler(IAssetEditHost host) : IOperationHandler<TerrainLayersRequest, TerrainLayersResponse>
+    internal sealed class TerrainLayersHandler(AssetEditing editing) : IOperationHandler<TerrainLayersRequest, TerrainLayersResponse>
     {
         public async Task<TerrainLayersResponse> HandleAsync(TerrainLayersRequest request, OperationContext context)
         {
-            AssetEdit<TerrainAsset> edit = await host.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
+            AssetEdit<TerrainAsset> edit = await editing.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
             List<string> changed = new();
             bool saved = await TerrainOpsShared.MutateStackAsync(edit, "Terrain Layers (operation)", !request.NoSave, asset =>
             {
@@ -217,16 +215,16 @@ namespace ZenEditor.Operations.Headless.Handlers
                 }
                 return changed.Count > 0;
             }, context).ConfigureAwait(true);
-            return new TerrainLayersResponse(request.AssetPath, TerrainOpsShared.ToDtos(TerrainOps.ListLayers(edit.Asset)), changed, saved, host.Name);
+            return new TerrainLayersResponse(request.AssetPath, TerrainOpsShared.ToDtos(TerrainOps.ListLayers(edit.Asset)), changed, saved, editing.HostName);
         }
     }
 
     /// <summary>terrain.field-rows(Field のスタックの行。TerrainFields.md §3)。</summary>
-    internal sealed class TerrainFieldRowsHandler(IAssetEditHost host) : IOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse>
+    internal sealed class TerrainFieldRowsHandler(AssetEditing editing) : IOperationHandler<TerrainFieldRowsRequest, TerrainFieldRowsResponse>
     {
         public async Task<TerrainFieldRowsResponse> HandleAsync(TerrainFieldRowsRequest request, OperationContext context)
         {
-            AssetEdit<TerrainAsset> edit = await host.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
+            AssetEdit<TerrainAsset> edit = await editing.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
             List<string> changed = new();
             bool saved = await TerrainOpsShared.MutateStackAsync(edit, "Terrain Field Rows (operation)", !request.NoSave, asset =>
             {
@@ -251,7 +249,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw new OperationException(e.Message, OperationExitCode.InvalidArguments);
             }
-            return new TerrainFieldRowsResponse(request.AssetPath, rows, changed, saved, host.Name);
+            return new TerrainFieldRowsResponse(request.AssetPath, rows, changed, saved, editing.HostName);
         }
     }
 

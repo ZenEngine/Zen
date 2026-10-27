@@ -51,14 +51,14 @@ namespace zen
 					const float half{ context.PixelsToWorld(position, selected ? kFoliageSelectedHalfPx : kFoliageHandleHalfPx) };
 					if (half > 0.0f)
 					{
-						DebugDraw::Box(position, Vector3f{ half, half, half }, Quaternion::Identity, selected ? kFoliageSelectedColor : kFoliageColor, 0.0f, /*depthTest*/ false);
+						context.Draw().Box(position, Vector3f{ half, half, half }, Quaternion::Identity, selected ? kFoliageSelectedColor : kFoliageColor, 0.0f, /*depthTest*/ false);
 					}
 					if (selected)
 					{
 						// 向き(yaw)と大きさの目安: 前方向の線(scale × 1 m)。
 						const float yaw{ data[i * 5 + 3] }, scale{ data[i * 5 + 4] };
 						const Vector3f forward{ std::cos(yaw), 0.0f, -std::sin(yaw) };
-						DebugDraw::Line(position, position + forward * (std::max)(scale, 0.05f), kFoliageSelectedColor, 0.0f, false);
+						context.Draw().Line(position, position + forward * (std::max)(scale, 0.05f), kFoliageSelectedColor, 0.0f, false);
 					}
 					context.AddPointProxy(position, kFoliagePickPx, static_cast<uint64_t>(i));
 					++drawn;

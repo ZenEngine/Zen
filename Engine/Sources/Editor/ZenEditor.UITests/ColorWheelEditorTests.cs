@@ -117,7 +117,7 @@ namespace ZenEditor.UITests
         {
             (PropertyHandle handle, StructValue owner, _) = MakeHandle("gain", 1, 1, 1, 1);
             (_, Control editor) = Show(handle);
-            NumericBox red = editor.GetVisualDescendants().OfType<NumericBox>().Single(box => (string?)ToolTip.GetTip(box) == "R");
+            FloatBox red = editor.GetVisualDescendants().OfType<FloatBox>().Single(box => (string?)ToolTip.GetTip(box) == "R");
             red.StepBy(+1, KeyModifiers.Shift); // ユーザーの操作(段 0.025 × 10)。プログラムからの代入は書き戻さない
             Assert.Equal(1.25, Get(owner, "gain", "r"), 6);
             HsvWheel wheel = editor.GetVisualDescendants().OfType<HsvWheel>().Single();

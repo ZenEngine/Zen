@@ -10,6 +10,10 @@
 #include <Passes/MeshletShadowRaster.MsMeshletShadowRaster.g.h>
 #include <Passes/MeshletShadowBin.CsShadowBinPrepare.g.h>
 #include <Passes/MeshletShadowSwRaster.CsShadowSwRaster.g.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnCore/Math/Vector3.h>
+#include <cstdint>
 
 namespace zen
 {
@@ -24,7 +28,7 @@ namespace zen
 
 		constexpr rhi::BufferUsage kUavSrv{ rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess };
 
-		[[nodiscard]] rhi::BufferDesc MakeRawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
+		[[nodiscard]] rhi::BufferDesc MeshletShadowPassMakeRawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
 		{
 			rhi::BufferDesc desc{};
 			desc.sizeInBytes = sizeInBytes;
@@ -374,16 +378,16 @@ namespace zen
 		// SW ラスタ: カリングが [HW][SW] に詰めている = SW 区画(slot >= counters[byte16])の不透明は SW ラスタが描く。
 		const bool opaqueHwOnly{ withOpaqueBins && cull.swDispatchArgs.IsValid() };
 		bins.binnedList = graph.CreateBuffer(u8"MeshletShadowBinnedList",
-			MakeRawBufferDesc(static_cast<uint64_t>(cull.capacity) * 4, kUavSrv));
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(cull.capacity) * 4, kUavSrv));
 		bins.binRanges = graph.CreateBuffer(u8"MeshletShadowBinRanges",
-			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 8, kUavSrv));
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 8, kUavSrv));
 		bins.binArgs = graph.CreateBuffer(u8"MeshletShadowBinArgs",
-			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * MeshletShadowBins::kArgsStrideBytes,
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * MeshletShadowBins::kArgsStrideBytes,
 				kUavSrv | rhi::BufferUsage::Indirect));
 		const RGBufferHandle binCounters{ graph.CreateBuffer(u8"MeshletShadowBinCounters",
-			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 4, kUavSrv)) };
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 4, kUavSrv)) };
 		const RGBufferHandle classifyArgs{ graph.CreateBuffer(u8"MeshletShadowBinClassifyArgs",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect)) };
+			MeshletShadowPassMakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect)) };
 
 		MeshletShadowBinConstants base{};
 		base.instancesSrv = scene.InstancesSrv();
@@ -506,9 +510,9 @@ namespace zen
 		target.tilesY = (height + kShadowSwTileSize - 1) / kShadowSwTileSize;
 		const uint32_t markWords{ (target.tilesX * target.tilesY + 31) / 32 };
 		target.depth = graph.CreateBuffer(u8"MeshletShadowSwDepth",
-			MakeRawBufferDesc(static_cast<uint64_t>(width) * height * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(width) * height * 4, kUavSrv | rhi::BufferUsage::CopySrc));
 		target.tileMarks = graph.CreateBuffer(u8"MeshletShadowSwTileMarks",
-			MakeRawBufferDesc(static_cast<uint64_t>(markWords) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(markWords) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
 
 		MeshletShadowSwConstants base{};
 		base.outputWidth = width;
@@ -561,9 +565,9 @@ namespace zen
 		}
 		MeshletShadowSw sw{ target };
 		sw.tileList = graph.CreateBuffer(u8"MeshletShadowSwTileList",
-			MakeRawBufferDesc(static_cast<uint64_t>(sw.tilesX) * sw.tilesY * 4, kUavSrv));
+			MeshletShadowPassMakeRawBufferDesc(static_cast<uint64_t>(sw.tilesX) * sw.tilesY * 4, kUavSrv));
 		sw.mergeArgs = graph.CreateBuffer(u8"MeshletShadowSwMergeArgs",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+			MeshletShadowPassMakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 
 		MeshletShadowSwConstants base{};
 		base.viewProj = viewProj;

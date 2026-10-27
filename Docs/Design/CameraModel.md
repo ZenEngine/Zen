@@ -406,6 +406,15 @@ View は必ず実行できる予算を予約した emergency policy を持つ。
   両端で成立する near < far を中間でも保つ。near だけ線形にすると、この関係が逆転し得る。
 - orthographic half-height は正値の線形。Perspective ↔ Orthographic は標準 profile の対応外。
   要求時に拒否、または利用者が明示した Cut fallback。投影モデル専用 profile なしに一般補間を約束しない。
+  - **実装（#80）**: `CameraComponent` が投影を持つ（`_projection` = Perspective / Orthographic、正射影は
+    `_orthographicHeight` = 画面の縦に映る全体の幅〔ワールド単位。横は縦横比から〕と奥行き
+    `[_orthographicNearPlane, _orthographicFarPlane]`〔既定 0.1〜1000。near は負も可〕）。adapter（`CameraDirector::SampleSource`）が
+    一度だけ半高へ変換する。正射影の深度は線形なので無限遠を許さず、範囲を狭くするほど分解能が上がる。
+    投影種別の違う source の間のブレンドは Director がその場で Cut に切り替え（途中の値を作らない。ブレンド中に出側だけが
+    投影を変えた場合も同じ）、投影種別が変わったフレームとこの Cut のフレームは `discontinuitySerial` を進める
+    （前回の出力から既に進んでいれば = 同じフレームの遷移の Cut・明示の `Cut()` とは二重に数えない）。
+  - 正射影で積まない描画: 空・雲（無地の背景）、SSAO、SSR、DOF、モーションブラー、ボリュメトリックフォグ、肌 SSS、髪。
+    クラスタのローカルライトは総当たりへ落とす。2D・盤面・カード等の用途ではこの組で足りる前提（足りない用途が出たら個別に直す）。
 - 構図維持、pivot 軌道、注視点保持、lens shift は rig / 対応 profile の責務。
 - 公開 world-space pose は world 座標規約・origin identity を伴う型にする。
   大規模座標を render 用 float に固定せず、原点移動を姿勢の teleport と混同しない。
@@ -696,7 +705,7 @@ priority 整数・スタック・OwnerScope・DomainCapability は本体に**無
 
 継ぎ目の契約（上位パッケージが依存してよい面）:
 1. **書き手は View ごとに Director 1 個**。上位は「どれを映すか」を Director へ指示し、出力を直接書かない。
-2. **source = CameraComponent を持つ Entity**（姿勢は Transform のワールド合成、FOV は度→ラジアン、near/far/投影種別は fallback から）。
+2. **source = CameraComponent を持つ Entity**（姿勢は Transform のワールド合成、FOV は度→ラジアン、投影種別と正射影の高さ・奥行きは CameraComponent から、透視の near/far は fallback から）。
    Rig パッケージは「出力用カメラ Entity の Transform/FOV を書く」か、将来の `ICameraSource`（未実装）で Director に値を返す。
 3. **不連続は番号**（Frame.discontinuitySerial）。連続ブレンドでは進まず、Cut / 初回 source 出現 / 入側消失 / 明示 Cut() で進む。
 4. **Advance は 1 評価時刻に 1 回**。呼ぶのは View の消費者（現状 GameViewportClient::LateUpdate = ゲーム/物理 Update の後）。
@@ -704,7 +713,8 @@ priority 整数・スタック・OwnerScope・DomainCapability は本体に**無
    §12-1 のパッケージ側に置き、本体の継ぎ目は変えない。
 
 テスト: `EngineTests/CameraDirectorTest.cpp`（解決順・ブレンド到着・再指定無遷移・割込み rebase・Live/凍結・入側消失・override 自動復帰・
-Cut 番号・曲線・ViewportContext の一回消費・GameViewportClient 経路）。
+Cut 番号・曲線・ViewportContext の一回消費・GameViewportClient 経路・投影種別〔カメラが決める・またぐブレンドは Cut・変化で番号〕・
+正射影の奥行きの範囲〔BuildRenderView〕）。
 
 | 現在の箇所 | 必要な変更 |
 |---|---|

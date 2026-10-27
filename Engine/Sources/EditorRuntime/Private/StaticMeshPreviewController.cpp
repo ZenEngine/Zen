@@ -20,9 +20,15 @@
 
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnEngine/Assets/Resource.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnEngine/Assets/ResourceLoadRequest.h>
+#include <ZnCore/Math/Color.h>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
-#include <algorithm>
-#include <cmath>
 
 namespace zen
 {
@@ -32,7 +38,7 @@ namespace zen
 
 		// ロード停滞の警告しきい値(フレーム ≈ 10 秒)。リトライは無言・無限なので、依存が壊れて
 		// 解決しない場合に原因(どの Guid が未解決か)をログへ1回だけ出す(リトライ自体は続ける)。
-		constexpr uint32_t kLoadStallWarnFrames{ 600 };
+		constexpr uint32_t kStaticMeshPreviewControllerLoadStallWarnFrames{ 600 };
 	}
 
 	StaticMeshPreviewController::StaticMeshPreviewController(PreviewScene& scene, ResourceManager& resources)
@@ -143,7 +149,7 @@ namespace zen
 			// (登録時の自動再キュー+Ready 昇格の連鎖回復)。ここは解決を待つだけでよい。
 			// 長時間解決しない = パス未登録 or 本体/Hard 依存(material 等)のロード失敗。
 			// リトライは無言なので、原因調査の起点になる Guid を1回だけ警告する。
-			if (++_loadStallFrames == kLoadStallWarnFrames)
+			if (++_loadStallFrames == kStaticMeshPreviewControllerLoadStallWarnFrames)
 			{
 				ZEN_LOG(LogMeshPreviewController, Warning,
 					u8"プレビュー: StaticMesh {GuidLow:x}-{GuidHigh:x} が解決しません(パス未登録 or "
@@ -273,16 +279,15 @@ namespace zen
 		World& world{ _scene.GetWorld() };
 
 		// プレビュー中は常に強調色(凸包=緑 / complex トライメッシュ=暗緑で区別)。
-		// チャネル=プレビューの RenderScene(メインビューへ線が漏れない)。
-		const DebugDrawChannelScope channelScope{
-			reinterpret_cast<uint64_t>(&_scene.RenderAttachment().Scene()) };
+		// 描き先 = プレビューの RenderScene のキュー(プレビューのビューにだけ出る)。
+		DebugDrawQueue& draw{ _scene.RenderAttachment().Scene().DebugLines() };
 		const LinearColor hull{ 0.3f, 1.0f, 0.4f, 1.0f };
 		const LinearColor trimesh{ 0.15f, 0.5f, 0.2f, 1.0f };
 
 		// オーバーライド(Generate/Clear 直後の未保存データ)があれば cooked より優先して描く。
 		if (_collisionOverrideActive)
 		{
-			DrawCollisionHullWires(
+			DrawCollisionHullWires(draw,
 				Span<const float>{ _overridePointsXyz.data(), _overridePointsXyz.size() },
 				Span<const uint32_t>{ _overrideHullPointCounts.data(), _overrideHullPointCounts.size() },
 				Span<const uint32_t>{ _overrideIndices.data(), _overrideIndices.size() },
@@ -306,6 +311,6 @@ namespace zen
 		{
 			return;
 		}
-		DrawStaticMeshCollision(*mesh, ComputeWorldTransform(world, _meshEntity), hull, trimesh);
+		DrawStaticMeshCollision(draw, *mesh, ComputeWorldTransform(world, _meshEntity), hull, trimesh);
 	}
 }

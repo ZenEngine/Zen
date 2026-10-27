@@ -242,6 +242,14 @@ namespace zen
 			return false;
 		}
 
+		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。実体化より**前**に書く:
+		// スタンドアロンの GameSession は、実体化でスクリプトが付いた時点で起動構成を読んで始まる(#122)。
+		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
+		{
+			settings->levelChoice = level->DefaultExperienceChoice();
+			settings->levelExperience = level->DefaultExperience();
+		}
+
 		const PrefabSpawnResult spawned{ SpawnLevel(world, resources, *level.Get()) };
 		if (spawned.entities.empty())
 		{
@@ -261,12 +269,6 @@ namespace zen
 				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: World Partition の目録を読めません({Id})", ToEditorGuidString(*guid).c_str());
 				return false;
 			}
-		}
-		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。
-		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
-		{
-			settings->levelChoice = level->DefaultExperienceChoice();
-			settings->levelExperience = level->DefaultExperience();
 		}
 		return true;
 	}

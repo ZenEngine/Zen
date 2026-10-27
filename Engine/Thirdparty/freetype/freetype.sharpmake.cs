@@ -3,7 +3,7 @@ using System.IO;
 
 namespace Zen
 {
-    // FreeType 2.14.3 プレビルド(ZenThirdparty で生成)。Debug=/MTd, Release=/MT の 2 バリアント。
+    // FreeType 2.14.3 プレビルド(ZenThirdparty で生成)。Debug=/MDd, Release=/MD の 2 バリアント。
     // ライセンス: FTL(FreeType License)側を選択(GPLv2 とのデュアル)。
     // 構成は上流既定(内蔵 gzip・png/HarfBuzz 連携無し)なので追加のリンク依存は無い。
     [Sharpmake.Export]

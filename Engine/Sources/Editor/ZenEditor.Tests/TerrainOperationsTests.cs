@@ -9,6 +9,9 @@ using Xunit;
 using ZenEditor.Operations.Headless;
 using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Core.Assets;
+using ZenEditor.Core.Services;
+using ZenEditor.Operations.Hosting;
+using ZenEditor.UndoRedo;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Primitives;
@@ -28,6 +31,9 @@ namespace ZenEditor.Tests
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "ZenTerrainOps_" + Guid.NewGuid().ToString("N"));
         private readonly IContentMount _mount;
         private readonly AssetSerializer _serializer;
+        private readonly ContentDatabase _content;
+        private readonly SingleThreadSynchronizationContext _ui = new("TerrainOpsTestMain"); // メインスレッド役(Undo の履歴の持ち主)
+        private AssetEditing _editing = null!;
         private readonly OperationContext _context = new(CancellationToken.None);
         private const string AssetPath = "/Game/T_Ops.znasset";
 
@@ -35,6 +41,7 @@ namespace ZenEditor.Tests
         {
             Directory.CreateDirectory(_dir);
             _mount = new ContentMount(new List<PathPair> { new() { RootPath = "/Game", ContentPath = _dir } });
+            _content = new ContentDatabase(_mount, new ManagedDirectoryEnumerator(), sync: null);
             var types = new AssetTypeRegistry();
             types.RegisterType(new AssetTypeDescriptor { Type = typeof(TerrainAsset), DisplayName = "Terrain" });
             _serializer = new AssetSerializer(types);
@@ -54,6 +61,16 @@ namespace ZenEditor.Tests
             };
             asset.AddPaintLayer("Sculpt");
             File.WriteAllBytes(Path.Combine(_dir, "T_Ops.znasset"), _serializer.Write(asset, AssetId.New(), editorMetadata: null));
+            _content.ScanAsync().GetAwaiter().GetResult();
+            // AssetManager と Undo の履歴はメインスレッド役の持ち物(zen.exe の MainThreadInvoker と同じ)。
+            OnUi(() =>
+            {
+                var sessions = new AssetSessionRegistry();
+                var assets = new AssetManager(_serializer, _content, _mount, _content, sessions);
+                _editing = new AssetEditing(_mount, assets, new AssetEditGuard(assets, sessions, new AssetEditLocks()),
+                    new AssetEditCommitter(assets, sessions, new UndoRedoHistory(), Array.Empty<IAssetEditObserver>()), new OperationHostName(OperationHosts.Headless));
+                return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
             TerrainAttributes.Override(new TerrainAttributeTable
             {
                 Attributes =
@@ -64,6 +81,8 @@ namespace ZenEditor.Tests
                 },
             });
         }
+
+        private Task OnUi(Func<Task> body) => _ui.Run(async () => { await body(); return true; });
 
         private TerrainAsset Reload() => (TerrainAsset)_serializer.Read(Path.Combine(_dir, "T_Ops.znasset"))!;
 
@@ -105,9 +124,9 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public async Task Paint_SetClearRectAndVector2Component()
+        public Task Paint_SetClearRectAndVector2Component() => OnUi(async () =>
         {
-            var handler = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var handler = new TerrainPaintHandler(_editing);
             TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 0.5 }, _context);
             Assert.Equal(0, r.Slot);
             Assert.Equal(Side * Side, r.Touched);
@@ -149,13 +168,13 @@ namespace ZenEditor.Tests
             OperationException ex = await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Nope", Value = 1.0 }, _context));
             Assert.Contains("attribute", ex.Message);
-        }
+        });
 
         /// <summary>terrain.field-rows(TerrainFields.md §3): 参照 / 手描きの行を足し、範囲を変え、並べ替え、消す。Vector2 への参照・無い行はエラー。</summary>
         [Fact]
-        public async Task FieldRows_AddReferenceSetMoveRemove()
+        public Task FieldRows_AddReferenceSetMoveRemove() => OnUi(async () =>
         {
-            var handler = new TerrainFieldRowsHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var handler = new TerrainFieldRowsHandler(_editing);
             TerrainFieldRowsResponse r = await handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddReference = "Slope" }, _context);
             Assert.True(r.Saved);
             TerrainFieldRowDto reference = Assert.Single(r.Rows);
@@ -179,11 +198,11 @@ namespace ZenEditor.Tests
                 handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Attribute = "Density", AddReference = "Nope" }, _context));
             await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new TerrainFieldRowsRequest { AssetPath = AssetPath, Remove = "nope" }, _context));
-        }
+        });
 
         // バイオーム表(§5.1): 名前付きの空間の意味を Id 属性に ID で塗る。植生セットは名前で指す。
         [Fact]
-        public async Task Biomes_EditTable_AndPaintByName()
+        public Task Biomes_EditTable_AndPaintByName() => OnUi(async () =>
         {
             TerrainBiomes.Override(new TerrainBiomeTable());
             var biomes = new TerrainBiomesHandler();
@@ -203,7 +222,7 @@ namespace ZenEditor.Tests
             Assert.Equal(2, TerrainBiomes.Current.Biomes.Count); // 失敗した編集は表を変えない
 
             // 塗り: --biome = その ID を格納属性へ(値の指定は不要)。格納属性以外を指したらエラー。
-            var paint = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var paint = new TerrainPaintHandler(_editing);
             await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Wetland", Rect = new[] { 0, 0, 64, 64 } }, _context);
             byte[] ids = Evaluated(Reload(), "Ecotope");
             Assert.Equal(7, ids[10 * Side + 10]);
@@ -212,28 +231,28 @@ namespace ZenEditor.Tests
                 paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Biome = "Wetland" }, _context));
             await Assert.ThrowsAsync<OperationException>(() =>
                 paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Biome = "Nope" }, _context));
-        }
+        });
 
         [Fact]
-        public async Task Paint_FromImage_StretchesToTerrainGrid()
+        public Task Paint_FromImage_StretchesToTerrainGrid() => OnUi(async () =>
         {
             // 2×2 のグレー画像(左上 255 / 右上 0 / 左下 0 / 右下 255)→ 257² へ最近傍で引き伸ばす。
             byte[] gray = { 255, 0, 0, 255 };
             string png = Path.Combine(_dir, "mask.png");
             File.WriteAllBytes(png, MakeGray8Png(gray, 2, 2));
-            var handler = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var handler = new TerrainPaintHandler(_editing);
             TerrainPaintResponse r = await handler.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Ecotope", Image = png }, _context);
             Assert.Equal(1, r.Slot);
             byte[] ids = Evaluated(Reload(), "Ecotope");
             Assert.Equal(255, ids[10 * Side + 10]);            // 左上
             Assert.Equal(0, ids[10 * Side + 200]);             // 右上
             Assert.Equal(255, ids[200 * Side + 200]);          // 右下
-        }
+        });
 
         [Fact]
-        public async Task Layers_ListAddSetRemove()
+        public Task Layers_ListAddSetRemove() => OnUi(async () =>
         {
-            var handler = new TerrainLayersHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var handler = new TerrainLayersHandler(_editing);
             TerrainLayersResponse list = await handler.HandleAsync(new TerrainLayersRequest { AssetPath = AssetPath }, _context);
             Assert.Single(list.Layers);
             Assert.Equal("Sculpt", list.Layers[0].Name);
@@ -254,7 +273,7 @@ namespace ZenEditor.Tests
             OperationException ex = await Assert.ThrowsAsync<OperationException>(() =>
                 handler.HandleAsync(new TerrainLayersRequest { AssetPath = AssetPath, Set = "Missing", Visible = true }, _context));
             Assert.Contains("not found", ex.Message);
-        }
+        });
 
         [Fact]
         public void Attributes_EditValidatesAndReturnsTable()
@@ -276,13 +295,13 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
-        public async Task Sample_ReadsCookedHeightAndAttributes()
+        public Task Sample_ReadsCookedHeightAndAttributes() => OnUi(async () =>
         {
             if (!TerrainCookInProcess.IsAvailable(out _))
             {
                 return;
             }
-            var paint = new TerrainPaintHandler(new HeadlessAssetEditHost(_mount, _serializer));
+            var paint = new TerrainPaintHandler(_editing);
             await paint.HandleAsync(new TerrainPaintRequest { AssetPath = AssetPath, Attribute = "Density", Value = 1.0, Rect = new[] { 0, 0, 100, 100 } }, _context);
             var handler = new TerrainSampleHandler(_mount, _serializer);
             TerrainSampleResponse r = await handler.HandleAsync(new TerrainSampleRequest { AssetPath = AssetPath, Points = new[] { new[] { 10.0, 10.0 }, new[] { 120.0, 120.0 }, new[] { -5.0, 3.0 } }, Translation = new[] { 0.0, 7.0, 0.0 } }, _context);
@@ -293,7 +312,7 @@ namespace ZenEditor.Tests
             Assert.Equal(0, r.Samples[1].Attributes["Density"]);
             Assert.Equal(128, r.Samples[1].Attributes["Flow.x"]);   // 未確保 = 既定値
             Assert.Null(r.Samples[2].Height);                        // 範囲外
-        }
+        });
 
         private static byte[] MakeGray8Png(byte[] gray, int width, int height)
         {
@@ -346,6 +365,8 @@ namespace ZenEditor.Tests
 
         public void Dispose()
         {
+            _ui.Dispose();
+            _content.Dispose();
             TerrainAttributes.Override(null);
             TerrainBiomes.Override(null);
             try { Directory.Delete(_dir, recursive: true); } catch { }

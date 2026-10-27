@@ -5,8 +5,8 @@ namespace Zen
 {
     // recastnavigation 1.6.0 プレビルト(ZenThirdparty の Sharpmake フローで生成)。Recast / Detour / DetourCrowd /
     // DetourTileCache / DebugUtils を 1 本の静的ライブラリにまとめている。
-    //   - lib/win64/debug/recastnavigation.lib   … /MTd(静的デバッグCRT)。Engine の Debug 構成が消費する。
-    //   - lib/win64/release/recastnavigation.lib … /MT (静的リリースCRT)。Engine の Profile/Retail/Asan が共用する。
+    //   - lib/win64/debug/recastnavigation.lib   … /MDd(DLL のデバッグCRT)。Engine の Debug 構成が消費する。
+    //   - lib/win64/release/recastnavigation.lib … /MD (DLL のリリースCRT)。Engine の Profile/Retail/Asan が共用する。
     // 公開ヘッダは include/ に平置き(#include <Recast.h> / <DetourNavMesh.h> / <DetourCrowd.h> …)。
     // ソースはビルドしない。利用側は conf.AddPrivateDependency<RecastNavigationProject>(target) で参照し、
     // Recast/Detour の型は自モジュールの Private に閉じ込める(Jolt と同じ流儀)。
@@ -35,7 +35,7 @@ namespace Zen
 
             conf.IncludeSystemPaths.Add(Path.Combine(RecastRootPath, "include"));
 
-            // Engine の Debug のみデバッグCRT(/MTd)。それ以外(Profile/Retail/Asan)は /MT の release を共用。
+            // Engine の Debug のみデバッグCRT(/MDd)。それ以外(Profile/Retail/Asan)は /MD の release を共用。
             string variant = target.Optimization == Optimization.Debug ? "debug" : "release";
             conf.LibraryPaths.Add(Path.Combine(RecastRootPath, "lib", "win64", variant));
             conf.LibraryFiles.Add("recastnavigation.lib");

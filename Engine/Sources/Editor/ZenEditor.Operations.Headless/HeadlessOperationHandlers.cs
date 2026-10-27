@@ -1,4 +1,4 @@
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless.Handlers;
 using ZenEditor.Operations.Hosting;
@@ -7,15 +7,21 @@ namespace ZenEditor.Operations.Headless
 {
     /// <summary>
     /// Target=Headless の operation のハンドラ登録(契約は ZenEditor.Operations.Contracts、実装はこのライブラリ)。
-    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。違いは <see cref="IAssetEditHost"/> /
-    /// <see cref="ILevelEditHost"/> の実装だけ(呼び出し側が登録する: zen.exe = <see cref="HeadlessAssetEditHost"/> / <see cref="HeadlessLevelEditHost"/>、
-    /// エディタ = 開いている実体・開いている文書へ当てる実装)。
+    /// **zen.exe とエディタの両方がこれを呼ぶ** = 1 操作 1 本(Docs/Design/Operations.md §3.1)。アセットを書く入口 <see cref="AssetEditing"/> / レベルの入口 <see cref="LevelEditing"/> も同じ(§6f.3)。
+    /// 違いは合成ルートが登録する <see cref="OperationHostName"/> だけ。
     /// 自分を子プロセスで起動する計測・ランタイムやエディタの起動など、プロセスに縛られる op のハンドラは zen.exe 側に残す。
     /// </summary>
     public static class HeadlessOperationHandlers
     {
         public static IServiceCollection AddHeadlessOperationHandlers(this IServiceCollection services)
         {
+            // アセットを書く op の保護と後始末(Operations.md §6f.3)。zen.exe とエディタで同じもの(エディタは観測者とストロークの占有が足される)。
+            services.AddSingleton<AssetEditLocks>();
+            services.AddSingleton<AssetEditGuard>();
+            services.AddSingleton<AssetEditCommitter>();
+            services.AddSingleton<AssetEditing>(); // OperationHostName は合成ルート(zen.exe / エディタ)が登録する
+            services.AddSingleton<LevelEditing>(); // レベルは ISceneService が開いている文書へ当てる(開いていなければ開く)
+            services.AddSingleton<AssetReading>(); // 型を問わない読み(レベルは LevelEditing、他は IAssetManager の共有実体)
             services.AddOperationHandler<CookRequest, CookResponse, CookHandler>();
             services.AddOperationHandler<ReimportSceneRequest, ReimportSceneResponse, ReimportSceneHandler>();
             services.AddOperationHandler<ResaveAssetsRequest, ResaveAssetsResponse, ResaveAssetsHandler>();
@@ -41,14 +47,18 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<AssetsCreateRequest, AssetsCreateResponse, AssetsCreateHandler>();
             services.AddOperationHandler<AssetsImportRequest, AssetsImportResponse, AssetsImportHandler>();
             services.AddOperationHandler<LevelImportSceneRequest, LevelImportSceneResponse, LevelImportSceneHandler>(); // glTF Feature Tests のステージ(GltfFeatureTests.md §4)
-            // データ資産の値(ScriptData。GameVerificationLoop.md §8)。
+            // アセットの値(Operations.md §6f.4 段 2: describe / get は全アセット型 + object。set は ScriptData、段 3 で一般化)。
             services.AddOperationHandler<AssetsDescribeRequest, AssetsDescribeResponse, AssetsDescribeHandler>();
             services.AddOperationHandler<AssetsGetRequest, AssetsGetResponse, AssetsGetHandler>();
             services.AddOperationHandler<AssetsSetRequest, AssetsSetResponse, AssetsSetHandler>();
-            // レベルのコンポーネントの値(SceneEditModel.md §4)。確定の窓口 = ILevelEditHost(呼び出し側が登録する)。
+            // レベルのコンポーネントの値(SceneEditModel.md §4)。文書は LevelEditing が開く(ISceneService)。
             services.AddOperationHandler<LevelSetRequest, LevelSetResponse, LevelSetHandler>();
             // レベルの構造編集(SceneEditModel.md §5)。組み立てと検証は GUI と共通の EntityEdits。
             services.AddOperationHandler<LevelEntityListRequest, LevelEntityListResponse, LevelEntityListHandler>();
+            // World(レベル)の読み(Operations.md §6f.4 段 2)。[asset] 省略 = 開いている World。
+            services.AddOperationHandler<WorldListEntitiesRequest, WorldListEntitiesResponse, WorldListEntitiesHandler>();
+            services.AddOperationHandler<WorldFindEntityRequest, WorldFindEntityResponse, WorldFindEntityHandler>();
+            services.AddOperationHandler<EntityDescribeRequest, EntityDescribeResponse, EntityDescribeHandler>();
             services.AddOperationHandler<LevelEntityCreateRequest, LevelStructureResponse, LevelEntityCreateHandler>();
             services.AddOperationHandler<LevelEntityDeleteRequest, LevelStructureResponse, LevelEntityDeleteHandler>();
             services.AddOperationHandler<LevelEntityReparentRequest, LevelStructureResponse, LevelEntityReparentHandler>();

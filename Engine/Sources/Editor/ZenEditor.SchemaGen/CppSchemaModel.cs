@@ -43,7 +43,6 @@ internal sealed class CppSchemaModule
                 result.Properties.Add(new CppSchemaProperty
                 {
                     Name = (string)property["name"]!,
-                    FieldId = property.TryGetValue("fieldId", out object? fieldId) ? (long)fieldId! : null,
                 });
             }
             module.Types.Add(result);
@@ -68,7 +67,6 @@ internal sealed class CppSchemaModule
                     result.Fields.Add(new CppSchemaProductField
                     {
                         Name = (string)field["name"]!,
-                        FieldId = (int)(long)field["fieldId"]!,
                         Type = (string)field["type"]!,
                         Offset = (int)(long)field["offset"]!,
                         Size = (int)(long)field["size"]!,
@@ -119,7 +117,6 @@ internal sealed class CppSchemaType
 internal sealed class CppSchemaProperty
 {
     public string Name = string.Empty;
-    public long? FieldId;
 }
 
 internal sealed class CppSchemaProduct
@@ -138,7 +135,6 @@ internal sealed class CppSchemaProduct
 internal sealed class CppSchemaProductField
 {
     public string Name = string.Empty;
-    public int FieldId;
     public string Type = string.Empty;   // "uint32_t" / "Guid" / "ProductStringRef" / "ProductSpan<T>"
     public int Offset;
     public int Size;

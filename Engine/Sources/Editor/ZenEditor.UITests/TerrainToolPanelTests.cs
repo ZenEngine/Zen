@@ -345,7 +345,7 @@ namespace ZenEditor.UITests
             layers[0].HeightAlpha = 0.75f; // Undo など外からの値の変化は読み直す
             state.Publish("T", state.Layers, layers[0]);
             panel.OnStateChanged();
-            Assert.Equal(0.75, Assert.IsType<ZenEditor.Controls.NumericBox>(alpha.Editor).Value, 3);
+            Assert.Equal(0.75, Assert.IsType<ZenEditor.Controls.FloatBox>(alpha.Editor).Value, 3);
 
             layers[0].Name = "Renamed";
             state.Publish("T", state.Layers, layers[0]);

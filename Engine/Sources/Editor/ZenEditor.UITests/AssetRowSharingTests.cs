@@ -100,7 +100,7 @@ namespace ZenEditor.UITests
 
         // ===== コンテンツブラウザのリスト表示 =====
 
-        private sealed class NoopOperationsBridge : ZenEditor.Operations.Hosting.IUiThreadInvoker, ZenEditor.Operations.Editor.IEditorLifetime
+        private sealed class NoopOperationsBridge : ZenEditor.Operations.Hosting.IMainThreadInvoker, ZenEditor.Operations.Editor.IEditorLifetime
         {
             public Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation) => func();
             public bool RequestShutdown() => false;
@@ -135,9 +135,11 @@ namespace ZenEditor.UITests
             services.AddSingleton<IContentMount>(new ContentMount(new List<PathPair>()));
             services.AddSingleton<IClipboardService>(_ => new HeadlessClipboard());
             var bridge = new NoopOperationsBridge();
-            services.AddSingleton<ZenEditor.Operations.Hosting.IUiThreadInvoker>(bridge);
+            services.AddSingleton<ZenEditor.Operations.Hosting.IMainThreadInvoker>(bridge);
             services.AddSingleton<ZenEditor.Operations.Editor.IEditorLifetime>(bridge);
             services.AddSingleton<ZenEditor.Settings.IConfigService>(config); // 後勝ち
+            // ランタイムが生成するスキーマのファイルに頼らない(無い環境では型の表の解決が例外になる)。
+            services.AddSingleton<ZenEditor.Reflection.TypeRegistry>(ZenEditor.Reflection.Mock.MockSchemaProvider.Build());
             return services.BuildServiceProvider();
         }
 

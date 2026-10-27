@@ -24,15 +24,15 @@ namespace zen
 	struct InputProductAction final
 	{
 		/** InputAction アセットの Guid(同一性)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid id{};
 
 		/** C# が Input.GetAction(name) で引く名前(ハッシュは FNV-1a32)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
 		/** input::InputActionValueType(0 Bool / 1 Axis1D / 2 Axis2D / 3 Axis3D)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t valueType{ 0 };
 	};
 
@@ -40,13 +40,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct InputProductModifier final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint8_t kind{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float parameter0{ 0.0f };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float parameter1{ 0.0f };
 	};
 
@@ -54,13 +54,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct InputProductTrigger final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint8_t kind{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float actuationThreshold{ 0.5f };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float durationSeconds{ 0.3f };
 	};
 
@@ -69,36 +69,36 @@ namespace zen
 	struct InputProductBinding final
 	{
 		/** actions[] の index。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t action{ 0 };
 
 		/** コントロール名("Key.W" / "GamepadAxis.LeftX@1" 等。input::ParseControlId)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		ProductStringRef control{};
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float scaleX{ 1.0f };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		float scaleY{ 1.0f };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		float scaleZ{ 1.0f };
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		uint32_t modifierStart{ 0 };
 
-		ZNPROPERTY(Field = 7)
+		ZNPROPERTY()
 		uint32_t modifierCount{ 0 };
 
-		ZNPROPERTY(Field = 8)
+		ZNPROPERTY()
 		uint32_t triggerStart{ 0 };
 
-		ZNPROPERTY(Field = 9)
+		ZNPROPERTY()
 		uint32_t triggerCount{ 0 };
 
 		/** 1 = このコントロールを低優先度のコンテキストへ流さない(既定)。 */
-		ZNPROPERTY(Field = 10)
+		ZNPROPERTY()
 		uint8_t consume{ 1 };
 	};
 
@@ -107,22 +107,22 @@ namespace zen
 	struct InputMappingContextProduct final
 	{
 		/** コンテキスト名(C# Input.SetContextActive(name) の名前指定に使う。アセット名由来)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		ProductStringRef name{};
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		int32_t priority{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		ProductSpan<InputProductAction> actions{};
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		ProductSpan<InputProductBinding> bindings{};
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		ProductSpan<InputProductModifier> modifiers{};
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		ProductSpan<InputProductTrigger> triggers{};
 	};
 }

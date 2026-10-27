@@ -215,6 +215,16 @@ namespace ZenEditor.Core.Assets
             }
         }
 
+        /// <summary>
+        /// 開かずに捨てる(組んだが有効化しなかった文書 = <see cref="Services.ISceneService.PrepareSceneAsync"/> の後で切り替えを取りやめた)。
+        /// <see cref="FindOwning"/> / <see cref="FindForUndo"/> の対象から外し、拡張が抱えた状態を捨てる。有効化した文書には呼ばない。
+        /// </summary>
+        public void Discard()
+        {
+            s_documents.RemoveAll(reference => !reference.TryGetTarget(out EntityDocument? document) || ReferenceEquals(document, this));
+            ReleaseExtensions();
+        }
+
         private void HydrateExtensions()
         {
             foreach (IEntityDocumentExtension extension in _extensions)

@@ -71,9 +71,10 @@ namespace ZenEditor.CLI
         {
             var command = new Command(descriptor.Leaf, descriptor.Description);
             var getters = new List<(OperationParameter Parameter, Func<ParseResult, object?> Get)>();
+            bool refill = HasLeadingOptionalPositional(binding);
             foreach (OperationParameter p in binding.Parameters)
             {
-                (Symbol symbol, Func<ParseResult, object?> get) = p.IsOption ? MakeOption(p) : MakeArgument(p);
+                (Symbol symbol, Func<ParseResult, object?> get) = p.IsOption ? MakeOption(p) : MakeArgument(p, refill);
                 if (symbol is Option option)
                 {
                     command.Options.Add(option);
@@ -87,23 +88,31 @@ namespace ZenEditor.CLI
 
             command.SetAction(async (ParseResult parse, System.Threading.CancellationToken _) =>
             {
-                var values = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach ((OperationParameter p, Func<ParseResult, object?> get) in getters)
+                var raw = new object?[getters.Count];
+                for (int i = 0; i < getters.Count; i++)
                 {
-                    object? value;
                     try
                     {
-                        value = get(parse);
+                        raw[i] = getters[i].Get(parse);
                     }
                     catch (FormatException e)
                     {
                         // 配列の引数(座標・矩形・点列)の書式違い。System.CommandLine の外で変換しているので、ここで終了コード 2 に揃える。
                         return output.Write(OperationOutcome.Failure(descriptor, new OperationError(
-                            OperationErrorKind.InvalidArguments, $"{p.CliName}: {e.Message}", ExitCode: OperationExitCode.InvalidArguments)));
+                            OperationErrorKind.InvalidArguments, $"{getters[i].Parameter.CliName}: {e.Message}", ExitCode: OperationExitCode.InvalidArguments)));
                     }
-                    if (value != null)
+                }
+                if (refill)
+                {
+                    RefillPositionals(getters.Select(g => g.Parameter).ToArray(), raw);
+                }
+                var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+                for (int i = 0; i < getters.Count; i++)
+                {
+                    OperationParameter p = getters[i].Parameter;
+                    if (raw[i] != null)
                     {
-                        values[p.PropertyName] = value;
+                        values[p.PropertyName] = raw[i];
                     }
                     else if (p.Required)
                     {
@@ -134,17 +143,17 @@ namespace ZenEditor.CLI
             _ => throw new NotSupportedException(p.Kind.ToString()),
         };
 
-        private static (Symbol, Func<ParseResult, object?>) MakeArgument(OperationParameter p) => p.Kind switch
+        private static (Symbol, Func<ParseResult, object?>) MakeArgument(OperationParameter p, bool refill) => p.Kind switch
         {
-            ParameterKind.String => Arg<string>(p),
-            ParameterKind.Int32 => Arg<int>(p),
-            ParameterKind.Int64 => Arg<long>(p),
-            ParameterKind.Double => Arg<double>(p),
-            ParameterKind.Boolean => Arg<bool>(p),
-            ParameterKind.StringArray => Arg<string[]>(p),
-            ParameterKind.Int32Array => Converted(Arg<string>(p), CliValueParser.Int32Array),
-            ParameterKind.DoubleArray => Converted(Arg<string>(p), CliValueParser.DoubleArray),
-            ParameterKind.DoubleArrayList => Converted(Arg<string>(p), CliValueParser.DoubleArrayList),
+            ParameterKind.String => Arg<string>(p, refill),
+            ParameterKind.Int32 => Arg<int>(p, refill),
+            ParameterKind.Int64 => Arg<long>(p, refill),
+            ParameterKind.Double => Arg<double>(p, refill),
+            ParameterKind.Boolean => Arg<bool>(p, refill),
+            ParameterKind.StringArray => Arg<string[]>(p, refill),
+            ParameterKind.Int32Array => Converted(Arg<string>(p, refill), CliValueParser.Int32Array),
+            ParameterKind.DoubleArray => Converted(Arg<string>(p, refill), CliValueParser.DoubleArray),
+            ParameterKind.DoubleArrayList => Converted(Arg<string>(p, refill), CliValueParser.DoubleArrayList),
             _ => throw new NotSupportedException(p.Kind.ToString()),
         };
 
@@ -165,14 +174,77 @@ namespace ZenEditor.CLI
             return (option, parse => parse.GetResult(option) is { Implicit: false } ? parse.GetValue(option) : null);
         }
 
-        private static (Symbol, Func<ParseResult, object?>) Arg<T>(OperationParameter p)
+        private static (Symbol, Func<ParseResult, object?>) Arg<T>(OperationParameter p, bool refill)
         {
             var argument = new Argument<T>(p.CliName) { Description = p.Description };
-            if (!p.Required)
+            if (!p.Required || refill)
             {
-                argument.Arity = ArgumentArity.ZeroOrOne; // 省略時は record の既定値
+                argument.Arity = ArgumentArity.ZeroOrOne; // 省略時は record の既定値(詰め直す形では必須のものも一旦省略可で受ける)
             }
             return (argument, parse => parse.GetResult(argument) is { Implicit: false } ? parse.GetValue(argument) : null);
+        }
+
+        /// <summary>
+        /// 省略可能な位置引数の後に必須の位置引数が続く形か(<c>world find-entity [asset] &lt;query&gt;</c>。Operations.md §2)。
+        /// System.CommandLine は左から詰めるので、この形は <see cref="RefillPositionals"/> で必須のものから埋め直す。文字列の位置引数に限る
+        /// (値を別の位置へ移すため。他の型を混ぜた契約は組み立て時に失敗させる)。
+        /// </summary>
+        internal static bool HasLeadingOptionalPositional(IOperationBinding binding)
+        {
+            OperationParameter[] positionals = binding.Parameters.Where(p => !p.IsOption).ToArray();
+            bool seenOptional = false;
+            bool refill = false;
+            foreach (OperationParameter p in positionals)
+            {
+                seenOptional |= !p.Required;
+                refill |= seenOptional && p.Required;
+            }
+            if (refill && positionals.Any(p => p.Kind != ParameterKind.String))
+            {
+                throw new InvalidOperationException(
+                    $"{binding.OperationName}: an optional positional argument before a required one is supported only when every positional argument is a string.");
+            }
+            return refill;
+        }
+
+        /// <summary>
+        /// 位置引数の詰め直し。与えられた値(System.CommandLine が左から詰めたもの)を、必須の位置に足りるように配り直す: 省略可能な位置は、
+        /// 残りの値が残りの必須の数より多いときだけ取る(<c>[asset] &lt;query&gt;</c> に 1 個なら query、2 個なら asset と query)。
+        /// オプションの位置(<see cref="OperationParameter.IsOption"/>)は触らない。
+        /// </summary>
+        internal static void RefillPositionals(IReadOnlyList<OperationParameter> parameters, object?[] raw)
+        {
+            var slots = new List<int>();
+            var given = new List<object?>();
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                if (parameters[i].IsOption)
+                {
+                    continue;
+                }
+                slots.Add(i);
+                if (raw[i] != null)
+                {
+                    given.Add(raw[i]);
+                }
+            }
+            int remainingRequired = slots.Count(i => parameters[i].Required);
+            int next = 0;
+            foreach (int slot in slots)
+            {
+                int remaining = given.Count - next;
+                bool take;
+                if (parameters[slot].Required)
+                {
+                    remainingRequired--;
+                    take = remaining > 0;
+                }
+                else
+                {
+                    take = remaining > remainingRequired;
+                }
+                raw[slot] = take ? given[next++] : null;
+            }
         }
     }
 }

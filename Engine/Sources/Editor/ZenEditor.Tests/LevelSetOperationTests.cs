@@ -12,6 +12,8 @@ using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Operations.Headless;
 using ZenEditor.Operations.Headless.Handlers;
+using ZenEditor.Operations.Hosting;
+using ZenEditor.Core.Services;
 using ZenEditor.Primitives;
 using ZenEditor.Reflection;
 using ZenEditor.Reflection.Entities;
@@ -43,7 +45,7 @@ namespace ZenEditor.Tests
             { "name":"_lod", "kind":"UInt8" },
             { "name":"_bias", "kind":"Int32" },
             { "name":"_layers", "kind":"Vector", "element":{ "kind":"UInt16" } },
-            { "name":"_mask", "kind":"UInt64" } ] }
+            { "name":"_mask", "kind":"UInt64", "default":12297829382473034410 } ] }
         ] }
         """;
 
@@ -55,6 +57,7 @@ namespace ZenEditor.Tests
         private readonly EntityFactory _factory;
         private readonly OperationContext _context = new(CancellationToken.None);
         private readonly AssetId _levelId = AssetId.New();
+        private readonly SingleThreadSynchronizationContext _ui = new("LevelSetTestMain");
 
         public LevelSetOperationTests()
         {
@@ -69,6 +72,7 @@ namespace ZenEditor.Tests
 
         public void Dispose()
         {
+            _ui.Dispose();
             try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
@@ -96,7 +100,7 @@ namespace ZenEditor.Tests
             return level;
         }
 
-        private void WriteLevel(LevelAsset level) => File.WriteAllBytes(RealPath, _serializer.Write(level, _levelId, editorMetadata: null));
+        private void WriteLevel(LevelAsset level, string? editorMetadata = null) => File.WriteAllBytes(RealPath, _serializer.Write(level, _levelId, editorMetadata));
 
         private ComponentInstance ReadBackLight()
         {
@@ -107,14 +111,41 @@ namespace ZenEditor.Tests
 
         private static double Float(StructValue values, string name) => ((ScalarValue)values.Field(name)!).AsDouble();
 
-        private LevelSetHandler Handler() => new(new HeadlessLevelEditHost(_mount, _serializer, _factory), _registry);
+        private Stack NewStack() => new(_mount, _serializer, _factory, OperationHosts.Headless);
+
+        /// <summary>zen.exe と同じ組み立て: ContentDatabase(索引)→ AssetManager → SceneService(開いているレベル)→ LevelEditing。メインスレッド役の上で作る。</summary>
+        private sealed class Stack : IDisposable
+        {
+            public ContentDatabase Content { get; }
+            public AssetManager Assets { get; }
+            public UndoRedoHistory Undo { get; } = new();
+            public SceneService Scene { get; }
+            public LevelEditing Editing { get; }
+
+            public Stack(IContentMount mount, AssetSerializer serializer, EntityFactory? factory, string hostName)
+            {
+                Content = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
+                Content.ScanAsync().GetAwaiter().GetResult();
+                var sessions = new AssetSessionRegistry();
+                Assets = new AssetManager(serializer, Content, mount, Content, sessions);
+                Scene = new SceneService(Assets, Undo, sessions, factory);
+                Editing = new LevelEditing(Scene, Assets, Content, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
+                    new SelectionService(Undo), new OperationHostName(hostName));
+            }
+
+            public void Dispose() => Content.Dispose();
+        }
+
+        /// <summary>メインスレッド役の専用スレッドで走らせる(Undo の履歴・AssetManager の持ち主。await の継続も同じスレッドへ戻る)。</summary>
+        private Task OnUi(Func<Task> body) => _ui.Run(async () => { await body(); return true; });
+
 
         // ===== zen.exe(ファイル)=====
 
         [Fact]
-        public async Task Headless_PatchesOnlyTheGivenFields_AndSaves()
+        public Task Headless_PatchesOnlyTheGivenFields_AndSaves() => OnUi(async () =>
         {
-            LevelSetResponse response = await Handler().HandleAsync(new LevelSetRequest
+            LevelSetResponse response = await new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "LightComponent",
                 Values = """{ "_rotation": { "_x": 0.5 }, "_mobility": "Movable" }""",
@@ -122,7 +153,7 @@ namespace ZenEditor.Tests
 
             Assert.True(response.Applied);
             Assert.True(response.Saved);
-            Assert.False(response.OpenInEditor);
+            Assert.True(response.OpenInEditor); // 文書は常にエディタコアが開いたもの(zen.exe でも)
             Assert.Equal(OperationHosts.Headless, response.Host);
             Assert.Equal(new[] { "_rotation._x", "_mobility" }, response.Change.Affected.Single().Fields.Keys);
 
@@ -133,14 +164,14 @@ namespace ZenEditor.Tests
             Assert.Equal(0.9, Float(rotation, "_w"), 5);
             Assert.Equal(3.0, Float(light.Values, "_intensity"), 5); // 書かなかったフィールドも
             Assert.Equal(2L, ((EnumValue)light.Values.Field("_mobility")!).Underlying);
-        }
+        });
 
         [Fact]
-        public async Task DryRun_ReportsTheChange_WithoutWriting()
+        public Task DryRun_ReportsTheChange_WithoutWriting() => OnUi(async () =>
         {
             byte[] before = File.ReadAllBytes(RealPath);
 
-            LevelSetResponse response = await Handler().HandleAsync(new LevelSetRequest
+            LevelSetResponse response = await new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "10", Values = """{ "_intensity": 8 }""", DryRun = true,
             }, _context);
@@ -148,14 +179,14 @@ namespace ZenEditor.Tests
             Assert.False(response.Applied);
             Assert.True(response.Change.WouldChange);
             Assert.Equal(before, File.ReadAllBytes(RealPath));
-        }
+        });
 
         [Fact]
-        public async Task ValidationErrors_ChangeNothing_AndListEveryProblem()
+        public Task ValidationErrors_ChangeNothing_AndListEveryProblem() => OnUi(async () =>
         {
             byte[] before = File.ReadAllBytes(RealPath);
 
-            OperationException error = await Assert.ThrowsAsync<OperationException>(() => Handler().HandleAsync(new LevelSetRequest
+            OperationException error = await Assert.ThrowsAsync<OperationException>(() => new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "LightComponent",
                 Values = """{ "_intensty": 8, "_castShadows": 1, "_rotation": { "_q": 0 } }""",
@@ -166,97 +197,184 @@ namespace ZenEditor.Tests
             Assert.Contains("_castShadows: expected true/false", error.Message);
             Assert.Contains("_rotation._q: unknown field", error.Message);
             Assert.Equal(before, File.ReadAllBytes(RealPath));
-        }
+        });
 
         [Fact]
-        public async Task AmbiguousComponentType_IsRejected_ButTheIdWorks()
+        public Task AmbiguousComponentType_IsRejected_ButTheIdWorks() => OnUi(async () =>
         {
             WriteLevel(BuildLevel(lightCount: 2));
 
-            OperationException error = await Assert.ThrowsAsync<OperationException>(() => Handler().HandleAsync(new LevelSetRequest
+            OperationException error = await Assert.ThrowsAsync<OperationException>(() => new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "LightComponent", Values = """{ "_intensity": 8 }""",
             }, _context));
             Assert.Contains("pass the component id", error.Message);
 
-            LevelSetResponse response = await Handler().HandleAsync(new LevelSetRequest
+            LevelSetResponse response = await new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "11", Values = """{ "_intensity": 8 }""",
             }, _context);
             Assert.Equal(11, response.Component);
-        }
+        });
 
         [Fact]
-        public async Task MissingEntityOrLevel_IsAnArgumentError()
+        public Task MissingEntityOrLevel_IsAnArgumentError() => OnUi(async () =>
         {
-            OperationException noEntity = await Assert.ThrowsAsync<OperationException>(() => Handler().HandleAsync(new LevelSetRequest
+            OperationException noEntity = await Assert.ThrowsAsync<OperationException>(() => new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 99, Component = "LightComponent", Values = "{}",
             }, _context));
             Assert.Equal(OperationExitCode.InvalidArguments, noEntity.ExitCode);
 
-            OperationException noLevel = await Assert.ThrowsAsync<OperationException>(() => Handler().HandleAsync(new LevelSetRequest
+            OperationException noLevel = await Assert.ThrowsAsync<OperationException>(() => new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = "/Game/Nope", Entity = 7, Component = "LightComponent", Values = "{}",
             }, _context));
             Assert.Equal(OperationExitCode.InvalidArguments, noLevel.ExitCode);
-        }
+        });
 
-        // ===== エディタで開いている文書(同じハンドラ・窓口だけ違う)=====
-
-        private sealed class OpenDocumentHost(EntityDocument document) : ILevelEditHost
-        {
-            public int Saves;
-
-            public string Name => OperationHosts.Editor;
-
-            public Task<LevelEdit> OpenAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult<LevelEdit>(new Edit(document, levelPath, this));
-
-            public Task<LevelView> ReadAsync(string levelPath, CancellationToken cancellation = default) =>
-                Task.FromResult(new LevelView(document, levelPath, IsOpenInEditor: true, HasUnloadedExtensions: false));
-
-            private sealed class Edit(EntityDocument document, string path, OpenDocumentHost owner) : LevelEdit(document, path)
-            {
-                public override bool IsOpenInEditor => true;
-
-                public override Task<bool> CommitAsync(bool save, CancellationToken cancellation = default)
-                {
-                    if (save)
-                    {
-                        owner.Saves++;
-                    }
-                    return Task.FromResult(save);
-                }
-            }
-        }
+        // ===== エディタで開いている文書(同じ入口。開いていれば開き直さない)=====
 
         [Fact]
-        public async Task OpenDocument_IsEditedLikeTheGui_OneUndoStep_ThroughChanged()
+        public Task OpenDocument_IsEditedLikeTheGui_OneUndoStep_ThroughChanged() => OnUi(async () =>
         {
-            LevelAsset level = BuildLevel(lightCount: 1);
-            var history = new UndoRedoHistory();
-            var document = new EntityDocument(level, history);
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            Assert.True(await stack.Scene.OpenSceneAsync(_levelId)); // GUI が開いている状態
+            EntityDocument document = stack.Scene.ActiveDocument!;
             var batches = new List<SceneChangeBatch>();
             document.Changed += batches.Add;
-            var host = new OpenDocumentHost(document);
 
-            LevelSetResponse response = await new LevelSetHandler(host, _registry).HandleAsync(new LevelSetRequest
+            LevelSetResponse response = await new LevelSetHandler(stack.Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "LightComponent", Values = """{ "_intensity": 8 }""", NoSave = true,
             }, _context);
 
-            ComponentInstance light = level.Entities.Single().Components.Single();
+            ComponentInstance light = ((LevelAsset)document.Asset).Entities.Single().Components.Single();
             Assert.True(response.OpenInEditor);
             Assert.False(response.Saved);
-            Assert.Equal(0, host.Saves);
             Assert.Equal(8.0, Float(light.Values, "_intensity"), 5);
             Assert.True(document.IsDirty);
             Assert.IsType<SetComponentValuesChange>(Assert.Single(Assert.Single(batches).Changes));
+            Assert.Equal(3.0, Float(ReadBackLight().Values, "_intensity"), 5); // 保存していないのでファイルは元のまま
 
-            history.Undo();
+            stack.Undo.Undo();
             Assert.Equal(3.0, Float(light.Values, "_intensity"), 5);
+        });
+
+        // 開いていないレベルへの op は、そのレベルを開いてから(切り替えてから)当てる。開いているレベルに未保存の変更があれば拒否する。
+        [Fact]
+        public Task UnopenedLevel_IsOpenedFirst_AndADirtyOpenLevelRefusesTheSwitch() => OnUi(async () =>
+        {
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            Assert.Null(stack.Scene.ActiveDocument);
+            LevelEdit edit = await stack.Editing.OpenAsync(LevelPath);
+            Assert.True(edit.SwitchedLevel);
+            Assert.Same(stack.Scene.ActiveDocument, edit.Document);
+
+            LevelEdit again = await stack.Editing.OpenAsync(LevelPath);
+            Assert.False(again.SwitchedLevel); // 既に開いている
+            Assert.Same(edit.Document, again.Document);
+
+            // 別のレベルを作り、開いているレベルを dirty にしてから開こうとする
+            var other = new LevelAsset { Name = "L_Other" };
+            AssetId otherId = AssetId.New();
+            string otherPath = Path.Combine(_dir, "L_Other.znasset");
+            File.WriteAllBytes(otherPath, _serializer.Write(other, otherId, editorMetadata: null));
+            stack.Content.ApplyCreated(otherPath); // 2 回目の ScanAsync は何もしない(初回のみ)。Watcher 待ちにしない
+            edit.Document.Session.MarkDirty();
+            OperationException refused = await Assert.ThrowsAsync<OperationException>(() => stack.Editing.OpenAsync("/Game/L_Other"));
+            Assert.Contains("unsaved changes", refused.Message);
+            Assert.Same(edit.Document, stack.Scene.ActiveDocument); // 切り替えていない
+
+            edit.Document.Session.MarkSaved();
+            LevelEdit switched = await stack.Editing.OpenAsync("/Game/L_Other");
+            Assert.True(switched.SwitchedLevel);
+            Assert.Equal(otherId, stack.Scene.ActiveSceneId);
+        });
+
+        /// <summary>読み込みを待つ間に GUI が今のレベルを編集した、を再現する ISceneService(Prepare の中で今の文書を dirty にする)。</summary>
+        private sealed class DirtyWhileLoadingScenes(EntityDocument current, AssetId currentId, IUndoRedo undo) : ISceneService
+        {
+            public int Activations;
+            public EntityDocument? Prepared;
+            public LevelAsset? ActiveScene => (LevelAsset)current.Asset;
+            public EntityDocument? ActiveDocument => current;
+            public AssetId ActiveSceneId => currentId;
+            public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            public Task<EntityDocument?> PrepareSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
+            {
+                current.Session.MarkDirty(); // 読み込みを待つ間の GUI の編集
+                Prepared = new EntityDocument(new LevelAsset { Name = "B" }, undo);
+                return Task.FromResult<EntityDocument?>(Prepared);
+            }
+            public void ActivateScene(EntityDocument document, AssetId scene) => Activations++;
+            public event Action? ActiveSceneChanged { add { } remove { } }
+            public event Action? SceneContentChanged { add { } remove { } }
+            public event Action<SceneChangeBatch>? Edited { add { } remove { } }
+            public void NewEmptyScene(string name) { }
+            public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName) => Task.FromResult<string?>(null);
+            public void NotifyContentChanged() { }
         }
+
+        // 最初の検査を通ったあと、読み込みを待つ間に今のレベルが dirty になっても、差し替えの直前の再検査で拒否する(未保存の変更を捨てない)。
+        [Fact]
+        public Task DirtyDuringLoad_RefusesTheSwitch_BeforeActivating() => OnUi(async () =>
+        {
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            var current = new EntityDocument(BuildLevel(lightCount: 1), stack.Undo);
+            var scenes = new DirtyWhileLoadingScenes(current, AssetId.New(), stack.Undo);
+            var sessions = new AssetSessionRegistry();
+            var editing = new LevelEditing(scenes, stack.Assets, stack.Content, _mount, new AssetEditGuard(stack.Assets, sessions, new AssetEditLocks()),
+                new SelectionService(stack.Undo), new OperationHostName(OperationHosts.Editor));
+
+            OperationException refused = await Assert.ThrowsAsync<OperationException>(() => editing.OpenAsync(LevelPath));
+            Assert.Contains("unsaved changes", refused.Message);
+            Assert.Equal(0, scenes.Activations); // 差し替えていない
+            // 組んだが捨てた文書 B は同じ Undo で登録されていた。捨てないと FindForUndo(新しい方が勝つ)が B を返し、
+            // 今のレベル A の参照ピッカーが B の候補を出す。
+            Assert.NotNull(scenes.Prepared);
+            Assert.Same(current, EntityDocument.FindForUndo(stack.Undo));
+        });
+
+        // 開いていない同じレベルへの op が並行する(読む op は直列化されない)と、両方が読み込んでから文書を組む。アセットはキャッシュで
+        // 共有なので、2 つ目が組み直すと 1 つ目(開いて編集済みかもしれない)の派生個体を剥がして作り直す。2 つ目は開いている文書に合流する。
+        [Fact]
+        public Task ConcurrentOpensOfTheSameLevel_ShareTheOpenDocument() => OnUi(async () =>
+        {
+            WriteLevel(BuildLevel(lightCount: 1));
+            using Stack stack = NewStack();
+            Task<LevelEdit> first = stack.Editing.OpenAsync(LevelPath);
+            Task<LevelEdit> second = stack.Editing.OpenAsync(LevelPath);
+            LevelEdit a = await first;
+            LevelEdit b = await second;
+
+            Assert.Same(a.Document, b.Document);
+            Assert.Same(a.Document, stack.Scene.ActiveDocument);
+            Assert.True(a.SwitchedLevel ^ b.SwitchedLevel); // 読み込みの合流の続きはどちらが先に走ってもよい。開いたのは 1 回だけ
+            Assert.True(a.Document.Index.TryGetEntity(new EntityId(7), out Entity indexed));
+            Assert.Same(indexed, ((LevelAsset)a.Document.Asset).Entities.Single()); // 索引と木が一致したまま
+        });
+
+        // 保存はファイルのヘッダの編集用メタ(取り込みの記録など)を引き継ぐ(文書のセッションはメタを持たない)。
+        [Fact]
+        public Task Save_KeepsTheHeaderEditorMetadata() => OnUi(async () =>
+        {
+            const string metadata = """{"import":{"source":"L_Test.fbx"}}""";
+            WriteLevel(BuildLevel(lightCount: 1), metadata);
+
+            LevelSetResponse response = await new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
+            {
+                Level = LevelPath, Entity = 7, Component = "LightComponent", Values = """{ "_intensity": 8 }""",
+            }, _context);
+
+            Assert.True(response.Saved);
+            Assert.True(AssetFile.TryReadHeader(RealPath, out AssetFileHeader header));
+            Assert.Equal(metadata, header.EditorMetadata);
+            Assert.Equal(8.0, Float(ReadBackLight().Values, "_intensity"), 5);
+        });
 
         // ===== PropertyValuePatch =====
 
@@ -323,6 +441,36 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void Patch_AcceptsUInt64LiteralsAboveLongMax_AsTheSameBitPattern()
+        {
+            // schema.json と C++ が出す符号なしの字面(全 Block など)。以前は double へ回って「expected an integer」で弾かれた。
+            // 既定値(全 Block)と区別するため、適用の前に 0 を入れておき、適用の後の値まで見る。
+            long Applied(string literal)
+            {
+                ZnClass cls = _registry.FindClass("LightComponent")!;
+                StructValue values = DefaultValues.ForClass(_registry, cls);
+                values.Fields["_mask"] = new ScalarValue(0L);
+                PropertyValuePatch.Result result = PropertyValuePatch.Apply(
+                    _registry, _registry.GetAllFields(cls), values, (JsonObject)JsonNode.Parse($$"""{ "_mask": {{literal}} }""")!);
+                Assert.True(result.Validated, string.Join("; ", result.Errors));
+                return ((ScalarValue)values.Field("_mask")!).AsInt();
+            }
+
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("12297829382473034410"));
+            Assert.Equal(long.MaxValue, Applied("9223372036854775807"));
+            Assert.Equal(long.MinValue, Applied("9223372036854775808")); // long の最大 + 1 = 最上位ビットだけ
+            Assert.Equal(-1L, Applied("18446744073709551615"));          // ulong の最大
+            Assert.Contains(Patch("""{ "_mask": 18446744073709551616 }""").Result.Errors, e => e.Contains("expected an integer"));
+            // 符号付きの Int64 は従来どおり long の範囲だけ。
+            Assert.Contains(Patch("""{ "_seed": 12297829382473034410 }""").Result.Errors, e => e.Contains("expected an integer"));
+
+            // 小数点・指数の表記でも、double を経由せずに同じ値で読む(#60。以前は long の上限の検査で弾かれた)。
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("12297829382473034410.0"));
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), Applied("1.2297829382473034410e19"));
+            Assert.Contains(Patch("""{ "_mask": 12297829382473034410.5 }""").Result.Errors, e => e.Contains("expected an integer"));
+        }
+
+        [Fact]
         public void SchemaLoader_KeepsTheIntegerWidth()
         {
             ZnClass cls = _registry.FindClass("LightComponent")!;
@@ -336,9 +484,17 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void SchemaLoader_ReadsUInt64DefaultsAboveLongMax()
+        {
+            // 衝突の応答表の既定(全 Block)。long に入らないので以前は 0(全部無視)になり、CLI で作ったコライダーが何とも当たらなかった。
+            StructValue values = DefaultValues.ForClass(_registry, _registry.FindClass("LightComponent")!);
+            Assert.Equal(unchecked((long)0xAAAA_AAAA_AAAA_AAAAul), ((ScalarValue)values.Field("_mask")!).AsInt());
+        }
+
+        [Fact]
         public async Task DuplicateKeys_AreAnArgumentError()
         {
-            OperationException error = await Assert.ThrowsAsync<OperationException>(() => Handler().HandleAsync(new LevelSetRequest
+            OperationException error = await Assert.ThrowsAsync<OperationException>(() => new LevelSetHandler(NewStack().Editing, _registry).HandleAsync(new LevelSetRequest
             {
                 Level = LevelPath, Entity = 7, Component = "LightComponent", Values = """{ "_rotation": { "_x": 1, "_x": 2 } }""",
             }, _context));

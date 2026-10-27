@@ -9,6 +9,7 @@
 
 namespace zen
 {
+	class DebugDrawQueue;
 	class EntityComponent;
 	class TypeInfo;
 	class World;
@@ -53,7 +54,7 @@ namespace zen
 
 	/**
 	* コンポーネント 1 型ぶんのデバッグ可視化(配置ギズモ)。component のプロパティと world transform
-	* だけを読み、DebugDraw::* へ線分を発行する(one-shot = 毎フレーム積み直し)。描画側の状態
+	* だけを読み、渡されたキュー(その World の描画シーンのもの)へ線分を発行する(one-shot = 毎フレーム積み直し)。描画側の状態
 	* (GPU リソース等)には依存しない = Engine 層で完結する。
 	*
 	* 型別のトグルは各実装が自前の CVar(`viz.<名前>`)で持つ(<see cref="IsEnabled"/>)。
@@ -81,12 +82,13 @@ namespace zen
 		/** どの個体を描くか(`viz.Mode`=1 のとき効く。2 = 全部は方針を無視して全個体)。 */
 		[[nodiscard]] virtual ComponentVisualizerScope Scope() const = 0;
 
+		/** draw = この World の描画シーンのデバッグ線キュー(WorldDebugVisualizer が渡す。分類のスコープは囲み済み)。 */
 		virtual void Visualize(const EntityComponent& component, const WorldTransform& transform,
-			bool selected) const = 0;
+			bool selected, DebugDrawQueue& draw) const = 0;
 	};
 
 	/**
-	* コンポーネント可視化の統一入口(**グローバルサービス**。DebugDrawQueue / TransformGizmo と同格)。
+	* コンポーネント可視化の統一入口(**グローバルサービス**。TransformGizmo と同格)。発行先は World ごと(World::DebugDrawSink)。
 	*
 	* - 登録: 起動時に <see cref="RegisterEngineVisualizers"/>(明示登録。static 登録は不採用)。
 	*   プラグイン/上位モジュールは Register で自型の visualizer を足せる。

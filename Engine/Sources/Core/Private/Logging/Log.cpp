@@ -2,8 +2,8 @@
 #include <ZnCore/Logging/Log.h>
 
 #include <ZnCore/DateTime.h>
-#include <ZnCore/Hal/PlatformMisc.h>
 #include <ZnCore/Containers/MpscQueue.h>
+#include <ZnCore/Strings/Format.h>
 
 #include <algorithm>
 #include <array>
@@ -17,12 +17,13 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include <cstdint>
 
 namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] const char* ToString(const LogLevel level) noexcept
+		[[nodiscard]] const char* LogToString(const LogLevel level) noexcept
 		{
 			switch (level)
 			{
@@ -69,7 +70,7 @@ namespace zen
 				now.millisecond,
 				static_cast<unsigned long long>(record.threadId),
 				reinterpret_cast<const char*>(record.category->GetName()),
-				ToString(record.level),
+				LogToString(record.level),
 				reinterpret_cast<const char*>(record.message.ToView().GetData())) };
 			outLength = lineLength > 0
 				? (std::min)(static_cast<size_t>(lineLength), sizeof(line) - 1)

@@ -27,9 +27,10 @@
    言語の型名・プロパティ名・path を wire に入れない(rename 耐性)。
    > **実装との差(2026-10-08 追記)**: source(ZTFS v2)は**フィールド名をキー**に書き、改名は alias(`ZNPROPERTY(Alias = 旧名)` /
    > `[ZnPropertyAlias]`)で読む。未知フィールドは保持せず警告付きで捨てる(`FieldTaggedSerializer`・C++ `FieldTaggedReader`)。
-   > FieldId(`ZNPROPERTY(Field = N)`)が残っているのは product(ZPRB)の宣言とレイアウトの版のハッシュ入力だけで、**廃止予定**
-   > (ユーザー方針)。Prefab の上書きのパスも名前(`FieldPath`。alias は保存時に現行名へ揃える)。本節の FieldId の記述は当初の計画で、
-   > 現行の真実ではない。
+   > 明示の番号 FieldId(`ZNPROPERTY(Field = N)` / `[ZField(N)]`)は **廃止済み(2026-10-25、#124)**: HeaderTool は `Field=` を
+   > エラーにし、product のレイアウトの版のハッシュも `名前:型:オフセット` だけから作る。フィールドの識別はすべて名前で、改名は alias
+   > で受ける(Rust 版の zen-reflect と同じ)。Prefab の上書きのパスも名前(`FieldPath`。alias は保存時に現行名へ揃える)。
+   > 本節と §3・§4 の FieldId の記述は当初の計画で、現行の真実ではない。
 4. **source は編集可搬性、product は実行速度** — 同じ schema から用途別 codec を生成する。
    source = タグ付き(未知フィールド保持・migration 可)、product = relocatable blob(reflection 不要)。
 5. **派生物は常に再構築可能** — cooked / index / キャッシュはいつでも捨てて作り直せる。
@@ -180,7 +181,7 @@ RefKind はアノテーションで指定しない(**型 = 意味**)。所有す
 ```
 真実源: C++ ZNCLASS/ZNPROPERTY(runtime 型)・C# Asset 型(editor 型)
 追加するマーカー:
-  ZNPROPERTY(Field = N)  /  [ZField(N)]   … 永続 FieldId(必須化。未指定はビルドエラー)
+  ZNPROPERTY(Field = N)  /  [ZField(N)]   … 永続 FieldId(当初の計画。廃止済み: §0 原則 3 の追記)
   ZNCLASS(Schema = N)                      … 型の SchemaVersion(現行 schemaVersion を継続)
 
 生成物(HeaderTool / C# source generator を拡張):
@@ -762,7 +763,7 @@ N0  横断基盤(数日)【完了】
     + **決定性テスト**(同一ソース 2 回 cook → バイト比較。原則 7 の CI ゲート)
 N1  Schema Plane(1〜2 週)【完了】
     FieldId マーカー(ZNPROPERTY(Field=N)/[ZField(N)]・必須・生成時検証)
-      … C# は必須強制済。C++ 側 Field= は任意(強制は product 型導入の N5 で)
+      … 導入したが 2026-10-25 に廃止(#124。名前で識別する。§0 原則 3 の追記)
     + **HeaderTool の schema.json 出力**(TypeId/FieldId/enum/レイアウト。言語境界の単一真実源)
       … Intermediate/Generated/Schema/<Module>.schema.json(write-if-changed・型名ソートで決定的。
         レイアウト offset/align は product 導入の N5 で拡張)
@@ -899,7 +900,7 @@ N4 以降は独立で、縦切り(物理シーン)制作と並走できる。
 XXXAsset / Importer / Cooker)で、頭を使うのは Cooker の変換ロジックのみ。
 
 ```
-Step 1  C++: product 宣言(TextureProduct.h。ZNCLASS(Product)+ZNPROPERTY(Field=N))
+Step 1  C++: product 宣言(TextureProduct.h。ZNSTRUCT(Product)+ZNPROPERTY()。フィールドは名前で識別)
         → Engine ビルド = HeaderTool が schema.json + TextureProductView.generated.h を出力
         (最初にやる理由: C# generator がこの schema.json を食う。ビルド順 Tools→Engine→Editor)
 Step 2  C++: ResTexture = 生成 View + residency の薄いラッパ(シリアライズコード禁止)

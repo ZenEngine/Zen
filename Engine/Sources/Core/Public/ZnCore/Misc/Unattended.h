@@ -22,8 +22,8 @@ namespace zen
 	[[nodiscard]] ZNCORE_API bool IsUnattended() noexcept;
 
 	/**
-	 * Windows の Debug/非 Debug とも CRT はバイナリごとに静的リンク(/MT, /MTd)なので、_set_abort_behavior や
-	 * _CrtSetReportMode は呼んだバイナリの CRT にしか効かない。各バイナリは自分の CRT を設定する関数を登録し、
+	 * _set_abort_behavior や _CrtSetReportMode は呼んだバイナリの CRT にしか効かない。エンジンは CRT を DLL(/MD, /MDd)で
+	 * 共有するが、静的 CRT(/MT)を持つバイナリが混ざっても漏れないよう、各バイナリは自分の CRT を設定する関数を登録し、
 	 * EnableUnattendedMode がそれを全部呼ぶ(有効化後にロードされたバイナリは登録時に即呼ばれる)。
 	 * 登録は ZEN_IMPLEMENT_MODULE / ZEN_IMPLEMENT_APPLICATION が最終バイナリに 1 回行う(手書きしない)。
 	 */

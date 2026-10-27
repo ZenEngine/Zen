@@ -58,7 +58,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& probe{ static_cast<const ReflectionProbeComponent&>(component) };
 				const LinearColor outer{ Emphasize(kProbeColor, selected) };
@@ -67,21 +67,21 @@ namespace zen
 
 				if (probe.GetShape() == ReflectionProbeShape::Sphere)
 				{
-					DebugDraw::Sphere(transform.translation, probe.GetInfluenceRadius(), outer);
+					draw.Sphere(transform.translation, probe.GetInfluenceRadius(), outer);
 					if (probe.GetInfluenceRadius() - transition > 0.0f)
 					{
-						DebugDraw::Sphere(transform.translation, probe.GetInfluenceRadius() - transition, inner);
+						draw.Sphere(transform.translation, probe.GetInfluenceRadius() - transition, inner);
 					}
 				}
 				else
 				{
 					const Vector3f& extents{ probe.GetBoxExtents() };
-					DebugDraw::Box(transform.translation, extents, transform.rotation, outer);
+					draw.Box(transform.translation, extents, transform.rotation, outer);
 					const Vector3f innerExtents{
 						extents.GetX() - transition, extents.GetY() - transition, extents.GetZ() - transition };
 					if (innerExtents.GetX() > 0.0f && innerExtents.GetY() > 0.0f && innerExtents.GetZ() > 0.0f)
 					{
-						DebugDraw::Box(transform.translation, innerExtents, transform.rotation, inner);
+						draw.Box(transform.translation, innerExtents, transform.rotation, inner);
 					}
 				}
 
@@ -90,9 +90,9 @@ namespace zen
 				{
 					const Vector3f capture{ transform.translation
 						+ transform.rotation.RotateVector(probe.GetCaptureOffset()) };
-					DebugDraw::Line(capture - Vector3f{ 0.2f, 0.0f, 0.0f }, capture + Vector3f{ 0.2f, 0.0f, 0.0f }, outer);
-					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.2f, 0.0f }, capture + Vector3f{ 0.0f, 0.2f, 0.0f }, outer);
-					DebugDraw::Line(capture - Vector3f{ 0.0f, 0.0f, 0.2f }, capture + Vector3f{ 0.0f, 0.0f, 0.2f }, outer);
+					draw.Line(capture - Vector3f{ 0.2f, 0.0f, 0.0f }, capture + Vector3f{ 0.2f, 0.0f, 0.0f }, outer);
+					draw.Line(capture - Vector3f{ 0.0f, 0.2f, 0.0f }, capture + Vector3f{ 0.0f, 0.2f, 0.0f }, outer);
+					draw.Line(capture - Vector3f{ 0.0f, 0.0f, 0.2f }, capture + Vector3f{ 0.0f, 0.0f, 0.2f }, outer);
 				}
 			}
 		};
@@ -112,25 +112,25 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& decal{ static_cast<const DecalComponent&>(component) };
 				const LinearColor outer{ Emphasize(kDecalColor, selected) };
 				const LinearColor inner{ outer.GetR() * 0.4f, outer.GetG() * 0.4f, outer.GetB() * 0.4f, 1.0f };
 				const Vector3f& extents{ decal.GetExtents() };
 
-				DebugDraw::Box(transform.translation, extents, transform.rotation, outer);
+				draw.Box(transform.translation, extents, transform.rotation, outer);
 				const float fade{ decal.GetEdgeFade() };
 				const Vector3f innerExtents{
 					extents.GetX() - fade, extents.GetY() - fade, extents.GetZ() - fade };
 				if (innerExtents.GetX() > 0.0f && innerExtents.GetY() > 0.0f && innerExtents.GetZ() > 0.0f)
 				{
-					DebugDraw::Box(transform.translation, innerExtents, transform.rotation, inner);
+					draw.Box(transform.translation, innerExtents, transform.rotation, inner);
 				}
 
 				// 投影方向(ローカル -Z)。ボックス中心 → -Z 面の少し先へ矢印。
 				const Vector3f direction{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
-				DebugDraw::Arrow(transform.translation,
+				draw.Arrow(transform.translation,
 					transform.translation + direction * (extents.GetZ() * 1.25f), outer);
 			}
 		};
@@ -150,7 +150,7 @@ namespace zen
 			DebugDrawCategory Category() const override { return DebugDrawCategory::TerrainVolumeGizmo; }
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
-			void Visualize(const EntityComponent& component, const WorldTransform& transform, const bool selected) const override
+			void Visualize(const EntityComponent& component, const WorldTransform& transform, const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& patch{ static_cast<const TerrainPatchComponent&>(component) };
 				const LinearColor outer{ Emphasize(kSplineColor, selected) };
@@ -196,7 +196,7 @@ namespace zen
 						{
 							// 選択中は深度を無視(Entity の Y は地形の下/上どちらにもなる = 埋まっても見える)。
 							// 非選択は深度付き(全個体を出すので、地形越しに透けて画面を埋めない)。
-							DebugDraw::Line(previous, point, color, 0.0f, /*depthTest*/ !selected);
+							draw.Line(previous, point, color, 0.0f, /*depthTest*/ !selected);
 						}
 						previous = point;
 					}
@@ -208,8 +208,8 @@ namespace zen
 				}
 				// 中心の十字(選択の目印)。
 				const float cross{ (std::min)(hx, hz) * 0.15f };
-				DebugDraw::Line(transform.translation - axisX * cross, transform.translation + axisX * cross, outer, 0.0f, !selected);
-				DebugDraw::Line(transform.translation - axisZ * cross, transform.translation + axisZ * cross, outer, 0.0f, !selected);
+				draw.Line(transform.translation - axisX * cross, transform.translation + axisX * cross, outer, 0.0f, !selected);
+				draw.Line(transform.translation - axisZ * cross, transform.translation + axisZ * cross, outer, 0.0f, !selected);
 			}
 		};
 
@@ -228,14 +228,14 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& light{ static_cast<const PointLightComponent&>(component) };
-				DebugDraw::Sphere(transform.translation, light.GetAttenuationRadius(),
+				draw.Sphere(transform.translation, light.GetAttenuationRadius(),
 					Emphasize(kLightColor, selected));
 				if (light.GetSourceRadius() > 0.0f)
 				{
-					DebugDraw::Sphere(transform.translation, light.GetSourceRadius(), Emphasize(kLightColor, selected)); // 発光体
+					draw.Sphere(transform.translation, light.GetSourceRadius(), Emphasize(kLightColor, selected)); // 発光体
 				}
 			}
 		};
@@ -249,7 +249,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::SelectedOnly; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& light{ static_cast<const SpotLightComponent&>(component) };
 				const LinearColor color{ Emphasize(kLightColor, selected) };
@@ -270,13 +270,13 @@ namespace zen
 					const float angle{ static_cast<float>(i) / kSegments * 6.2831853f };
 					const Vector3f point{ center + right * (std::cos(angle) * endRadius)
 						+ up * (std::sin(angle) * endRadius) };
-					DebugDraw::Line(previous, point, color);
+					draw.Line(previous, point, color);
 					previous = point;
 				}
-				DebugDraw::Line(transform.translation, center + right * endRadius, color);
-				DebugDraw::Line(transform.translation, center - right * endRadius, color);
-				DebugDraw::Line(transform.translation, center + up * endRadius, color);
-				DebugDraw::Line(transform.translation, center - up * endRadius, color);
+				draw.Line(transform.translation, center + right * endRadius, color);
+				draw.Line(transform.translation, center - right * endRadius, color);
+				draw.Line(transform.translation, center + up * endRadius, color);
+				draw.Line(transform.translation, center - up * endRadius, color);
 			}
 		};
 
@@ -295,10 +295,10 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& collider{ static_cast<const BoxColliderComponent&>(component) };
-				DebugDraw::Box(transform.translation, collider.GetHalfExtents(), transform.rotation,
+				draw.Box(transform.translation, collider.GetHalfExtents(), transform.rotation,
 					Emphasize(kColliderColor, selected));
 			}
 		};
@@ -312,10 +312,10 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& collider{ static_cast<const SphereColliderComponent&>(component) };
-				DebugDraw::Sphere(transform.translation, collider.GetRadius(),
+				draw.Sphere(transform.translation, collider.GetRadius(),
 					Emphasize(kColliderColor, selected));
 			}
 		};
@@ -329,7 +329,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& collider{ static_cast<const CapsuleColliderComponent&>(component) };
 				const LinearColor color{ Emphasize(kColliderColor, selected) };
@@ -339,14 +339,14 @@ namespace zen
 				const Vector3f top{ transform.translation + axis * halfHeight };
 				const Vector3f bottom{ transform.translation - axis * halfHeight };
 				// 近似: 両端の球 + 側面 4 本(専用のカプセルワイヤは必要になったら DebugDraw へ昇格)。
-				DebugDraw::Sphere(top, radius, color);
-				DebugDraw::Sphere(bottom, radius, color);
+				draw.Sphere(top, radius, color);
+				draw.Sphere(bottom, radius, color);
 				const Vector3f right{ transform.rotation.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
 				const Vector3f forward{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
-				DebugDraw::Line(top + right * radius, bottom + right * radius, color);
-				DebugDraw::Line(top - right * radius, bottom - right * radius, color);
-				DebugDraw::Line(top + forward * radius, bottom + forward * radius, color);
-				DebugDraw::Line(top - forward * radius, bottom - forward * radius, color);
+				draw.Line(top + right * radius, bottom + right * radius, color);
+				draw.Line(top - right * radius, bottom - right * radius, color);
+				draw.Line(top + forward * radius, bottom + forward * radius, color);
+				draw.Line(top - forward * radius, bottom - forward * radius, color);
 			}
 		};
 
@@ -368,7 +368,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& collider{ static_cast<const MeshColliderComponent&>(component) };
 				if (collider.Mode() == MeshCollisionMode::None)
@@ -401,7 +401,7 @@ namespace zen
 				// complex(トライメッシュ)は描画メッシュと重なるため一段暗く区別する。
 				const LinearColor hull{ Emphasize(kColliderColor, selected) };
 				const LinearColor trimesh{ hull.GetR() * 0.5f, hull.GetG() * 0.5f, hull.GetB() * 0.5f, 1.0f };
-				DrawStaticMeshCollision(*mesh, transform, hull, trimesh);
+				DrawStaticMeshCollision(draw, *mesh, transform, hull, trimesh);
 			}
 
 		private:
@@ -422,7 +422,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& start{ static_cast<const PlayerStartComponent&>(component) };
 				// 無効化した地点は一段暗く残す(消すと「置いたのに見えない」になる)。
@@ -439,15 +439,15 @@ namespace zen
 				const Vector3f forward{ transform.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
 				const Vector3f bottom{ transform.translation + up * kRadius };
 				const Vector3f top{ transform.translation + up * (kHeight - kRadius) };
-				DebugDraw::Sphere(bottom, kRadius, color);
-				DebugDraw::Sphere(top, kRadius, color);
-				DebugDraw::Line(top + right * kRadius, bottom + right * kRadius, color);
-				DebugDraw::Line(top - right * kRadius, bottom - right * kRadius, color);
-				DebugDraw::Line(top + forward * kRadius, bottom + forward * kRadius, color);
-				DebugDraw::Line(top - forward * kRadius, bottom - forward * kRadius, color);
+				draw.Sphere(bottom, kRadius, color);
+				draw.Sphere(top, kRadius, color);
+				draw.Line(top + right * kRadius, bottom + right * kRadius, color);
+				draw.Line(top - right * kRadius, bottom - right * kRadius, color);
+				draw.Line(top + forward * kRadius, bottom + forward * kRadius, color);
+				draw.Line(top - forward * kRadius, bottom - forward * kRadius, color);
 
 				// 向き(TransformComponent の回転がそのまま初期の向き)を足元から前方へ。
-				DebugDraw::Arrow(transform.translation, transform.translation + forward * (kRadius * 3.0f), color);
+				draw.Arrow(transform.translation, transform.translation + forward * (kRadius * 3.0f), color);
 			}
 		};
 
@@ -467,7 +467,7 @@ namespace zen
 			ComponentVisualizerScope Scope() const override { return ComponentVisualizerScope::AllInstances; }
 
 			void Visualize(const EntityComponent& component, const WorldTransform& transform,
-				const bool selected) const override
+				const bool selected, DebugDrawQueue& draw) const override
 			{
 				const auto& spline{ static_cast<const SplineComponent&>(component) };
 				const SplineCurve& curve{ spline.Curve() };
@@ -490,7 +490,7 @@ namespace zen
 					{
 						const float key{ static_cast<float>(s) + static_cast<float>(j) / static_cast<float>(kSteps) };
 						const Vector3f current{ toWorld(curve.Position(key)) };
-						DebugDraw::Line(previous, current, color);
+						draw.Line(previous, current, color);
 						previous = current;
 					}
 				}
@@ -520,7 +520,7 @@ namespace zen
 					const float key{ curve.KeyAtDistance(spacing * static_cast<float>(i)) };
 					const Vector3f position{ curve.Position(key) };
 					const Quaternion frame{ spline.GetRotationAtKey(key) };
-					DebugDraw::Line(toWorld(position),
+					draw.Line(toWorld(position),
 						toWorld(position + frame.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) * size), upColor);
 					if (i == marks)
 					{
@@ -533,8 +533,8 @@ namespace zen
 					const Vector3f right{ midFrame.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };
 					const Vector3f tip{ mid + forward * (size * 0.5f) };
 					const Vector3f back{ tip - forward * (size * 0.8f) };
-					DebugDraw::Line(toWorld(tip), toWorld(back + right * (size * 0.5f)), color);
-					DebugDraw::Line(toWorld(tip), toWorld(back - right * (size * 0.5f)), color);
+					draw.Line(toWorld(tip), toWorld(back + right * (size * 0.5f)), color);
+					draw.Line(toWorld(tip), toWorld(back - right * (size * 0.5f)), color);
 				}
 			}
 		};

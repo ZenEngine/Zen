@@ -19,18 +19,18 @@ namespace ZenEditor.Controls.Curves
     /// </list>
     /// 選択が変わるとボタンの有効/無効を更新する。
     /// テンプレート部品(いずれも任意): <c>PART_TransformBox</c> / <c>PART_TimeSnap</c> / <c>PART_ValueSnap</c> / <c>PART_KeySnap</c>
-    /// (ToggleButton)、<c>PART_ValueSnapStep</c> / <c>PART_RetimeFactor</c>(NumericBox)、<c>PART_RetimePivot</c>(ComboBox)、
+    /// (ToggleButton)、<c>PART_ValueSnapStep</c> / <c>PART_RetimeFactor</c>(FloatBox)、<c>PART_RetimePivot</c>(ComboBox)、
     /// <c>PART_Align</c> / <c>PART_Distribute</c> / <c>PART_Tangents</c> / <c>PART_Retime</c>(Button)。
     /// </summary>
     [TemplatePart(PartTransformBox, typeof(ToggleButton), IsRequired = false)]
     [TemplatePart(PartTimeSnap, typeof(ToggleButton), IsRequired = false)]
     [TemplatePart(PartValueSnap, typeof(ToggleButton), IsRequired = false)]
-    [TemplatePart(PartValueSnapStep, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartValueSnapStep, typeof(FloatBox), IsRequired = false)]
     [TemplatePart(PartKeySnap, typeof(ToggleButton), IsRequired = false)]
     [TemplatePart(PartAlign, typeof(Button), IsRequired = false)]
     [TemplatePart(PartDistribute, typeof(Button), IsRequired = false)]
     [TemplatePart(PartTangents, typeof(Button), IsRequired = false)]
-    [TemplatePart(PartRetimeFactor, typeof(NumericBox), IsRequired = false)]
+    [TemplatePart(PartRetimeFactor, typeof(FloatBox), IsRequired = false)]
     [TemplatePart(PartRetimePivot, typeof(ComboBox), IsRequired = false)]
     [TemplatePart(PartRetime, typeof(Button), IsRequired = false)]
     public class CurveEditorToolbar : TemplatedControl
@@ -55,7 +55,7 @@ namespace ZenEditor.Controls.Curves
 
         private CurveEditorState? _subscribed;
         private ToggleButton? _transformBox, _timeSnap, _valueSnap, _keySnap;
-        private NumericBox? _valueSnapStep, _retimeFactor;
+        private FloatBox? _valueSnapStep, _retimeFactor;
         private ComboBox? _retimePivot;
         private Button? _align, _distribute, _tangents, _retime;
         private bool _refreshing;
@@ -79,12 +79,12 @@ namespace ZenEditor.Controls.Curves
         public ToggleButton? TransformBoxToggle => _transformBox;
         public ToggleButton? TimeSnapToggle => _timeSnap;
         public ToggleButton? ValueSnapToggle => _valueSnap;
-        public NumericBox? ValueSnapStepBox => _valueSnapStep;
+        public FloatBox? ValueSnapStepBox => _valueSnapStep;
         public ToggleButton? KeySnapToggle => _keySnap;
         public Button? AlignButton => _align;
         public Button? DistributeButton => _distribute;
         public Button? TangentsButton => _tangents;
-        public NumericBox? RetimeFactorBox => _retimeFactor;
+        public FloatBox? RetimeFactorBox => _retimeFactor;
         public ComboBox? RetimePivotBox => _retimePivot;
         public Button? RetimeButton => _retime;
 
@@ -95,12 +95,12 @@ namespace ZenEditor.Controls.Curves
             _transformBox = e.NameScope.Find<ToggleButton>(PartTransformBox);
             _timeSnap = e.NameScope.Find<ToggleButton>(PartTimeSnap);
             _valueSnap = e.NameScope.Find<ToggleButton>(PartValueSnap);
-            _valueSnapStep = e.NameScope.Find<NumericBox>(PartValueSnapStep);
+            _valueSnapStep = e.NameScope.Find<FloatBox>(PartValueSnapStep);
             _keySnap = e.NameScope.Find<ToggleButton>(PartKeySnap);
             _align = e.NameScope.Find<Button>(PartAlign);
             _distribute = e.NameScope.Find<Button>(PartDistribute);
             _tangents = e.NameScope.Find<Button>(PartTangents);
-            _retimeFactor = e.NameScope.Find<NumericBox>(PartRetimeFactor);
+            _retimeFactor = e.NameScope.Find<FloatBox>(PartRetimeFactor);
             _retimePivot = e.NameScope.Find<ComboBox>(PartRetimePivot);
             _retime = e.NameScope.Find<Button>(PartRetime);
 
@@ -195,7 +195,7 @@ namespace ZenEditor.Controls.Curves
             else if (sender == _valueSnap) { s.ValueSnapStep = _valueSnap!.IsChecked == true ? CurrentValueSnapStep() : null; }
         }
 
-        private void OnValueSnapStepChanged(object? sender, NumericValueChangedEventArgs e)
+        private void OnValueSnapStepChanged(object? sender, NumericValueChangedEventArgs<double> e)
         {
             CurveEditorState? s = State;
             if (s?.ValueSnapStep != null) { s.ValueSnapStep = CurrentValueSnapStep(); }
