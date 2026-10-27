@@ -15,23 +15,22 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 
 | UE | Zen(`ZenManaged`) |
 |---|---|
-| `UMaterialInstanceDynamic::Create(Parent, Outer)` | `MaterialInstanceDynamic.Create(ResMaterial parent)`(親未ロードなら null + 読み込み要求) |
+| `UMaterialInstanceDynamic::Create(Parent, Outer)` | `MaterialInstanceDynamic.TryCreate(ResMaterial parent, out instance)`(親未ロードなら false + 読み込み要求。無効な親は例外) |
 | `SetScalarParameterValue(Name, float)` | `SetScalarParameterValue(string, float)` |
 | `SetVectorParameterValue(Name, FLinearColor)` | `SetVectorParameterValue(string, Color)` / `(string, Vector4)` |
 | `SetTextureParameterValue(Name, UTexture*)` | `SetTextureParameterValue(string, ResTexture)`(無効ハンドル = 親のテクスチャへ戻す) |
-| `K2_GetScalarParameterValue` / `GetScalarParameterValue(Name, out)` | `GetScalarParameterValue(string)` / `TryGetScalarParameterValue(string, out float)` |
-| `K2_GetVectorParameterValue` | `GetVectorParameterValue(string)` / `TryGet...`(Float3 の表は A=1 で返る) |
-| `K2_GetTextureParameterValue` | `GetTextureParameterValue(string)` / `TryGet...`(実効値 = 上書き or 親) |
+| `K2_GetScalarParameterValue` / `GetScalarParameterValue(Name, out)` | `GetScalarParameterValue(string)`(親に無い名前は例外。Set も同じ) |
+| (無し) | `HasParameter(string)`(親が持つか。持たないかもしれない引数を試すときに使う) |
+| `K2_GetVectorParameterValue` | `GetVectorParameterValue(string)`(Float3 の表は A=1 で返る) |
+| `K2_GetTextureParameterValue` | `GetTextureParameterValue(string)`(実効値 = 上書き or 親) |
 | `ClearParameterValues()` | 同名(親の値へ戻す。テクスチャ上書きも消える) |
-| `CopyParameterOverrides(Source)` | 同名(同じ親の個体から。親が違えば false) |
+| `CopyParameterOverrides(Source)` | 同名(同じ親の個体から。親が違えば例外) |
 | `K2_InterpolateMaterialInstanceParams(A, B, Alpha)` | `InterpolateMaterialInstanceParams(a, b, alpha)`(全成分線形。テクスチャは alpha<0.5 で a、以上で b。alpha はクランプ) |
-| `GetBaseMaterial()` | 同名(= `Parent`) |
-| `UPrimitiveComponent::SetMaterial(Index, Material)` | `MeshComponent.SetMaterial(int, ResMaterial)` / `(int, MaterialInstanceDynamic)`(拡張メソッド) |
-| `GetMaterial(Index)` | `MeshComponent.GetMaterial(int)`(上書き or メッシュ資産の既定。`MaterialInstanceDynamic.FromResource` で個体に戻せる) |
+| `GetBaseMaterial()` | `Parent`(別名は置かない) |
+| `UPrimitiveComponent::SetMaterial(Index, Material)` | `MeshComponent.SetMaterial(int, ResMaterial)` / `(int, MaterialInstanceDynamic)`(生成ラッパーの partial のメソッド) |
+| `GetMaterial(Index)` | `MeshComponent.GetMaterial(int)`(上書き or メッシュ資産の既定。`MaterialInstanceDynamic.TryFromResource` で個体に戻せる) |
 | `GetNumMaterials()` | `MeshComponent.GetNumMaterials()`(既定材質数と上書き表の長い方) |
-| `CreateDynamicMaterialInstance(Index, Source?)` | 同名(省略 = slot の現在材質が親。既に個体が差さっていればそれを返す) |
-| `CreateAndSetMaterialInstanceDynamic(Index)` | 同名 |
-| `CreateAndSetMaterialInstanceDynamicFromMaterial(Index, Parent)` | 同名 |
+| `CreateDynamicMaterialInstance(Index, Source?)` / `CreateAndSetMaterialInstanceDynamic(Index)` / `…FromMaterial(Index, Parent)` | `MeshComponent.TryCreateDynamicMaterialInstance(int, out instance, ResMaterial? parent = null)` の 1 つ(省略 = slot の現在材質が親。既に個体が差さっていればそれを返す。親が未ロードなら false) |
 
 `Resource`(ResMaterial ハンドル)が個体の実体で、`SetMaterial` にそのまま渡せる。
 
@@ -44,7 +43,7 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 | Renderer | `MaterialSystem::UpdateBlock(offset, span)`: CPU 正本 `_blob` をその場で書き換え `_dirtyBegin = min`。`Flush` は `min(_uploadedBytes, _dirtyBegin)` から末尾をコピー(append-only の追記分と統合)。同一キューで前フレームの読みより後にコピーが並ぶので in-place で安全。 |
 | RenderIntegration | `MaterialBindingCache::Resolve`: 動的なら先に親を Resolve(PSO キャッシュを温める)、ブロックの焼き込みは `PatchBlock`(テクスチャは `EffectiveTexture(i)`。上書きテクスチャは Hard import でないので未ロードなら `RequestRoots`)、登録後 `_dynamic[guid] = {paramOffset, generation}`。`SyncDynamicMaterials()`(`RenderResourceBridge::SyncDynamicMaterials` ← `RenderSceneBinder::BeginFrame`、コレクション同期の直後)が世代差分を見て `PatchBlock` → `UpdateBlock`。bulk の主体(EnsureCpuBulk)は親の Guid。Invalidate / サンプラ設定変更で追跡も捨てる。 |
 | Scripting(interop **v33**) | `materialDynamicCreate / GetParent / SetScalar / SetVector / SetTexture / GetScalar / GetVector / GetTexture / Clear / Copy / Interpolate`、`meshSetMaterial / meshGetMaterial / meshGetNumMaterials`(componentSerial = 個体、0 = 最初の MeshComponent)。`meshSetMaterial` は `OverrideMaterials()` を index+1 まで伸ばし、ロード済みなら typed ピンで持ち `MarkChanged` + `onEntityMutated`。書き手は Res の CPU 正本(const_cast。Material Parameter Collection と同じ割り切り)。 |
-| C# | `ZenManaged/MaterialInstanceDynamic.cs`(`MaterialInstanceDynamic` + `MeshComponentMaterialExtensions`)。 |
+| C# | `ZenManaged/MaterialInstanceDynamic.cs`(`MaterialInstanceDynamic` + `MeshComponent` の partial)。 |
 
 ## 3. 決定事項
 

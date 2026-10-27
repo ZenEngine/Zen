@@ -31,19 +31,36 @@ public sealed class PresentationProbeScript : Component
             }
         }
 
-        Check(Screen.FadeOut(0.0f));
-        Check(Screen.TryGetFade(out float alpha, out ScreenFadePhase phase) && alpha == 1.0f && phase == ScreenFadePhase.Black);
-        Check(Screen.FadeIn(0.5f, waitForTextures: true, maxWaitSeconds: 2.0f));
-        Check(Screen.TryGetFade(out _, out ScreenFadePhase waiting) && waiting == ScreenFadePhase.WaitingForTextures);
-        // カメラ添付の無い World = 次のショットのカメラを引けない = 0(出せない)。
-        Check(Camera.PrefetchTarget(Entity, 1.0f) == 0u);
-        // チケットの状態と打ち切りは native の口へそのまま届く(テストの偽物が 7 番を Degraded と答える)。
-        CameraPrefetchState state = Camera.GetPrefetchState(7u);
+        Screen.FadeOut(0.0f);
+        ScreenFade black = Screen.GetFade();
+        Check(black.Alpha == 1.0f && black.Phase == ScreenFadePhase.Black);
+        Screen.FadeIn(0.5f, waitForTextures: true, maxWaitSeconds: 2.0f);
+        Check(Screen.GetFade().Phase == ScreenFadePhase.WaitingForTextures);
+        // 在らないビュー(フェードの無いビュー 3)への操作は例外。
+        Check(Throws(() => Screen.GetFade(View.ForPlayer(3))));
+        // カメラ添付の無い World = ビューが無い = 先読みは例外(出さない)。
+        Check(!View.Main.Exists && Throws(() => Camera.TryPrefetchTarget(Entity, out _, 1.0f)));
+        // 先読みの状態と打ち切りは native の口へそのまま届く(テストの偽物が 7 番を Degraded と答える)。
+        var prefetch = new CameraPrefetch(7u);
+        CameraPrefetchState state = prefetch.State;
         Check(state == CameraPrefetchState.Degraded);
-        Camera.CancelPrefetch(7u);
+        prefetch.Cancel();
         if (Entity.GetLocalTransform(out _, out Quaternion rotation, out Vector3 scale))
         {
             Entity.SetLocalTransform(new Vector3(passed, total, (float)state), rotation, scale);
+        }
+    }
+
+    private static bool Throws(System.Action action)
+    {
+        try
+        {
+            action();
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
         }
     }
 }

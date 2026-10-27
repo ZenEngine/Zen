@@ -48,7 +48,7 @@ public sealed class ObjectRefProbeScript : Component
         {
             Partner.MarkSeen();
         }
-        if (Anchor.IsValid)
+        if (Anchor.IsAlive) // 消えた Entity への操作は例外(GameplayScriptingModel.md §7.3)= 確かめてから書く
         {
             Anchor.Visible = false;
         }

@@ -19,8 +19,8 @@ public sealed class PlayWorldProbeScript : Component
             return;
         }
         _added = true;
-        SelfTestScript? added = Entity.AddScript<SelfTestScript>();
-        World.CreateEntity(added != null ? "addscript:ok" : "addscript:null");
+        SelfTestScript added = Entity.AddComponent<SelfTestScript>();
+        World.CreateEntity(added.IsValid ? "addscript:ok" : "addscript:null");
     }
 
     public override void OnRemovedFromWorld() => World.CreateEntity("removed-from-world");

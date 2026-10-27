@@ -15,8 +15,20 @@ public enum NavPathStatus
     NoStartPoly = 2,
     /// <summary>終点の近くに歩ける面が無い。</summary>
     NoEndPoly = 3,
-    /// <summary>その他(容量不足・ナビメッシュが無い)。</summary>
+    /// <summary>その他(ナビメッシュが無い・探索の容量不足)。</summary>
     Failed = 4,
+    /// <summary>
+    /// 経路は見つかったが、角の点が <see cref="Navigation.MaxPathPoints"/> を超えたので先頭から上限までだけ入れた
+    /// (managed だけの値。C++ には無い)。
+    /// </summary>
+    Truncated = 100,
+}
+
+/// <summary>歩く人の種類(ナビメッシュの種類。値は番号だけを包む)。<see cref="Default"/> = 0("Default")。</summary>
+public readonly record struct NavAgentType(uint Index)
+{
+    /// <summary>既定の種類("Default")。<c>default</c> も同じ。</summary>
+    public static NavAgentType Default => default;
 }
 
 /// <summary>歩ける面に沿ったレイの結果。</summary>
@@ -32,30 +44,28 @@ public readonly struct NavRaycastHit
 
 /// <summary>
 /// ナビゲーション(Docs/Design/Navigation.md N3)。World のナビメッシュへのクエリ。ゲームスレッド専用。
-/// agent = 歩く人の種類の番号(0 = 既定 "Default"。<see cref="FindAgentType"/> で名前から引く)。
+/// agent = 歩く人の種類(既定 = <see cref="NavAgentType.Default"/>。<see cref="TryFindAgentType"/> で名前から引く)。
 /// ナビメッシュは World の形から作る(<see cref="Rebuild"/>、コンソール <c>nav.build</c>)。
+/// 届かない・面が無い・ナビメッシュが無いのは普通の結果(false / <see cref="NavPathStatus"/>)。ホストが関数を渡していないのは例外。
 /// </summary>
 public static class Navigation
 {
-    /// <summary>1 本の経路で受け取る角の点の上限(超えた分は捨てる)。</summary>
+    /// <summary>1 本の経路で受け取る角の点の上限(超えたら <see cref="NavPathStatus.Truncated"/>)。</summary>
     public const int MaxPathPoints = 256;
 
     /// <summary>
     /// start → end の経路(角の点の列。始点と終点を含む)を <paramref name="outPoints"/> へ入れる(中身は置き換える)。
-    /// 届かないときは <see cref="NavPathStatus.Partial"/> で、終点に最も近い所まで。
+    /// 届かないときは <see cref="NavPathStatus.Partial"/> で、終点に最も近い所まで。点が上限を超えたら <see cref="NavPathStatus.Truncated"/>。
     /// </summary>
-    public static unsafe NavPathStatus FindPath(in Vector3 start, in Vector3 end, List<Vector3> outPoints, int agent = 0)
+    public static unsafe NavPathStatus FindPath(in Vector3 start, in Vector3 end, List<Vector3> outPoints, NavAgentType agent = default)
     {
+        Native.Require(Native.Api.NavFindPath != null, "NavFindPath");
         outPoints.Clear();
-        if (Native.Api.NavFindPath == null || agent < 0)
-        {
-            return NavPathStatus.Failed;
-        }
         float* s = stackalloc float[3] { start.X, start.Y, start.Z };
         float* e = stackalloc float[3] { end.X, end.Y, end.Z };
         float* points = stackalloc float[MaxPathPoints * 3];
         int count = 0;
-        int status = Native.Api.NavFindPath(s, e, (uint)agent, points, MaxPathPoints, &count);
+        int status = Native.Api.NavFindPath(s, e, agent.Index, points, MaxPathPoints, &count);
         if (status < 0)
         {
             return NavPathStatus.Failed;
@@ -64,20 +74,17 @@ public static class Navigation
         {
             outPoints.Add(new Vector3(points[i * 3 + 0], points[i * 3 + 1], points[i * 3 + 2]));
         }
-        return (NavPathStatus)status;
+        return count > MaxPathPoints ? NavPathStatus.Truncated : (NavPathStatus)status;
     }
 
     /// <summary>点に最も近い歩ける面上の点。見つからない / ナビが無いなら false。</summary>
-    public static unsafe bool FindNearestPoint(in Vector3 point, out Vector3 nearest, int agent = 0)
+    public static unsafe bool FindNearestPoint(in Vector3 point, out Vector3 nearest, NavAgentType agent = default)
     {
+        Native.Require(Native.Api.NavFindNearestPoint != null, "NavFindNearestPoint");
         nearest = default;
-        if (Native.Api.NavFindNearestPoint == null || agent < 0)
-        {
-            return false;
-        }
         float* p = stackalloc float[3] { point.X, point.Y, point.Z };
         float* result = stackalloc float[3];
-        if (Native.Api.NavFindNearestPoint(p, (uint)agent, result) != 1)
+        if (Native.Api.NavFindNearestPoint(p, agent.Index, result) != 1)
         {
             return false;
         }
@@ -86,17 +93,14 @@ public static class Navigation
     }
 
     /// <summary>start から end へ歩ける面に沿って進み、縁に当たるかを調べる(直進できるか)。始点に面が無い / ナビが無いなら false。</summary>
-    public static unsafe bool Raycast(in Vector3 start, in Vector3 end, out NavRaycastHit hit, int agent = 0)
+    public static unsafe bool Raycast(in Vector3 start, in Vector3 end, out NavRaycastHit hit, NavAgentType agent = default)
     {
+        Native.Require(Native.Api.NavRaycast != null, "NavRaycast");
         hit = default;
-        if (Native.Api.NavRaycast == null || agent < 0)
-        {
-            return false;
-        }
         float* s = stackalloc float[3] { start.X, start.Y, start.Z };
         float* e = stackalloc float[3] { end.X, end.Y, end.Z };
         float* result = stackalloc float[4];
-        int code = Native.Api.NavRaycast(s, e, (uint)agent, result);
+        int code = Native.Api.NavRaycast(s, e, agent.Index, result);
         if (code < 0)
         {
             return false;
@@ -105,24 +109,25 @@ public static class Navigation
         return true;
     }
 
-    /// <summary>歩く人の種類を名前で引く。無ければ −1。</summary>
-    public static unsafe int FindAgentType(string name)
+    /// <summary>歩く人の種類を名前で引く。プロジェクトの設定に無い名前なら false。</summary>
+    public static unsafe bool TryFindAgentType(string name, out NavAgentType agent)
     {
-        if (Native.Api.NavFindAgentType == null)
-        {
-            return -1;
-        }
+        Native.Require(Native.Api.NavFindAgentType != null, "NavFindAgentType");
         byte[] utf8 = Encoding.UTF8.GetBytes(name + "\0");
+        int index;
         fixed (byte* p = utf8)
         {
-            return Native.Api.NavFindAgentType(p);
+            index = Native.Api.NavFindAgentType(p);
         }
+        agent = index >= 0 ? new NavAgentType((uint)index) : default;
+        return index >= 0;
     }
 
-    /// <summary>World の形からナビメッシュを作り直す(同期)。全種類が成功したら true。</summary>
+    /// <summary>World の形からナビメッシュを作り直す(同期)。全種類が成功したら true(形が無い・作れない種類があれば false)。</summary>
     public static unsafe bool Rebuild()
     {
-        return Native.Api.NavRebuild != null && Native.Api.NavRebuild() == 1;
+        Native.Require(Native.Api.NavRebuild != null, "NavRebuild");
+        return Native.Api.NavRebuild() == 1;
     }
 }
 

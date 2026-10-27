@@ -72,6 +72,7 @@ namespace zen
 		float time{ 0.0f };
 		float rate{ 1.0f };
 		bool fading{ false };
+		float blendParameter{ 0.0f }; // ブレンドスペースの再生の軸の目標値(クリップの再生は 0)
 	};
 
 	/**

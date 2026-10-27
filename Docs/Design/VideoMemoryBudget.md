@@ -304,17 +304,17 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
     シーケンス再生器はまだ無い(`SequenceEvaluation` は純関数のみ)ので、シーケンスのショット表からの先読みは**未接続**。
     `ViewportRenderer` がテンポラル履歴の無効化(カット・リサイズ・シーン差し替え)を見たら `RenderSystem::PrefetchAfterCut` で
     新しい見え方の常駐要求を出す(60 フレームで必ず終端。同じ viewport の次のカットは前の先読みを打ち切る)。
-    切り替える前の先読み: C# `Camera.PrefetchTarget(entity, maxWaitSeconds)` → チケット → `GetPrefetchState` / `CancelPrefetch`
+    切り替える前の先読み: C# `Camera.TryPrefetchTarget(entity, out CameraPrefetch, maxWaitSeconds)` → `prefetch.State` / `prefetch.Cancel()`
     (`CameraDirector::SampleSource` で次のカメラの今の姿勢を作り `RenderSystem::PrefetchView`)。
   - **暗転明け**: 画面フェードは無かったので最小の `ScreenFade`(Engine。`RenderViewSettings::screenFade` → トーンマップの出力に掛ける。
     UI・デバッグ表示はトーンマップの後に描くので暗転しない)を足した。`FadeIn(seconds, waitForTextures, maxWaitSeconds)` は
     今のカメラの見え方を先読みし、ゲートの終端(揃った / 失敗混在 / 時間切れ / 打ち切り)か上限秒で戻し始める = 待ち続けない。
-    C# `Screen.FadeOut / FadeIn / TryGetFade`、コンソール `screen.fadeout` / `screen.fadein [秒] [待つ] [上限秒]`。interop v37。
+    C# `Screen.FadeOut / FadeIn / GetFade`(在らないビューは例外)、コンソール `screen.fadeout` / `screen.fadein [秒] [待つ] [上限秒]`。interop v37。
   - 検証: EngineTests `ScreenFade.*`(揃う・待ち続けない・打ち切り)、ScriptingTests `ScriptPresentationTest`(C# → native)、
     実機(Sponza / PL_SponzaPlay --play): 暗転明け = 34 件揃って戻る / 予算を絞って 31 件失敗 → Degraded で戻る / 上限 0.03 秒 →
     待たずに戻り、ゲートは TimedOut / 起動直後の連続カット = 前の先読みを打ち切り、次が揃う。
   - 未接続: シーケンス再生器(存在しない)、サムネイルの view 単位のゲート(`PendingTextureCount` で mip tail までを待つまま)。
-    C# の `Camera.PrefetchTarget` が実際のカメラで要求を出す経路は実機未確認(テストはカメラ添付の無い World で 0 を返すまで)。
+    C# の `Camera.TryPrefetchTarget` が実際のカメラで要求を出す経路は実機未確認(テストはカメラ添付の無い World で例外になるまで)。
 - **地形レイヤーの依存テクスチャ(残件 3・2026-09-29)**: 地形 cook(`WriteTerrainProduct`)がレイヤーの albedo / normal / arm を
   ImportMap へ **Soft + FullMipResidency** で列挙する(Hard だと欠けたテクスチャで地形ごと依存失敗になる)。ResourceManager は
   使われ方が宣言された Soft 参照を fan-out 時に先読みし(親の Ready は待たせない)、cook の閉包も辿る。GPU 実体の作成

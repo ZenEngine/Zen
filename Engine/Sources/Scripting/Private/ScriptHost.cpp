@@ -80,7 +80,10 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 46 }; // v46: main の v41(World の識別 + DebugDraw)とこのブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)
+		constexpr int32_t kScriptInteropVersion{ 47 };
+		// v47: ビューが在るか(cameraViewExists)。animPollEvents の戻りを「全部で何件あったか」へ(書くのは capacity まで。GameplayScriptingModel.md §7.3)。
+		//      animGetStatus にブレンドの目標値(outBlendParameter)
+		// v46: main の v41(World の識別 + DebugDraw)とこのブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)
 		// v45: 親 Entity(entityGetParent)と球スイープ(physicsCastSphere。SpringArm の probe)
 		// v44: 重なりのイベント(physicsTakeOverlapEvents / physicsCollectOverlaps)
 		// v41: World の識別(WorldContext)と World を最初に受けるデバッグ描画(DebugDraw.md)
@@ -187,7 +190,7 @@ namespace zen
 			void (*animStop)(uint64_t handleRaw, float fadeOutSeconds);
 			void (*animSetRate)(uint64_t handleRaw, float rate);
 			// 戻り値=playing。stale ハンドルは 0(out は既定値のまま触らない)。
-			int32_t (*animGetStatus)(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading);
+			int32_t (*animGetStatus)(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading, float* outBlendParameter); // v47: outBlendParameter
 			// ClipMarker イベントの pull(§3-6 Dispatcher)。直近評価(前フレーム PreRender)の
 			// AnimEventRecord を SoA で書き、実個数を返す(capacity 超過分は切り捨て)。stale=0。
 			// 消費は C# Update 位相=「評価→確定位相で配送」(ギズモ/物理書き戻しと同じ流儀)。
@@ -367,6 +370,8 @@ namespace zen
 			int32_t (*entityGetParent)(uint64_t entityId, uint64_t* outParentId);
 			int32_t (*physicsCastSphere)(const float* originXyz, float radius, const float* directionXyz, float maxDistance,
 				int32_t traceChannel, uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel);
+			//--- v47: ビューが在るか(カメラの添付が作ったビューだけが在る)。 ---
+			int32_t (*cameraViewExists)(int32_t view);
 		};
 
 		struct ScriptManagedApi final
@@ -1830,7 +1835,7 @@ namespace zen
 			}
 		}
 
-		int32_t NativeAnimGetStatus(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading)
+		int32_t NativeAnimGetStatus(uint64_t handleRaw, float* outTime, float* outRate, int32_t* outFading, float* outBlendParameter)
 		{
 			WorldAnimationAttachment* const animation{ GetAnimationAttachment() };
 			if (animation == nullptr)
@@ -1845,6 +1850,7 @@ namespace zen
 			if (outTime != nullptr) { *outTime = status.time; }
 			if (outRate != nullptr) { *outRate = status.rate; }
 			if (outFading != nullptr) { *outFading = status.fading ? 1 : 0; }
+			if (outBlendParameter != nullptr) { *outBlendParameter = status.blendParameter; }
 			return 1;
 		}
 
@@ -1859,15 +1865,16 @@ namespace zen
 			}
 			const Span<const AnimEventRecord> events{
 				animation->PollEvents(AnimPlaybackHandle{ AnimPlaybackKey{ handleRaw } }) };
-			const int32_t count{ static_cast<int32_t>(
-				events.size() < static_cast<size_t>(capacity) ? events.size() : static_cast<size_t>(capacity)) };
+			// 戻り = 全部で何件あったか(v47)。書くのは capacity まで = managed は戻りと比べて切り捨てを知る。
+			const int32_t total{ static_cast<int32_t>(events.size()) };
+			const int32_t count{ total < capacity ? total : capacity };
 			for (int32_t i = 0; i < count; ++i)
 			{
 				outMarkerHashes[i] = events[static_cast<size_t>(i)].markerHash;
 				outClipTimes[i] = events[static_cast<size_t>(i)].clipTime;
 				outWeights[i] = events[static_cast<size_t>(i)].weight;
 			}
-			return count;
+			return total;
 		}
 
 		//--- キャラクター(native api)。実体は active world の WorldPhysicsAttachment ---
@@ -2246,6 +2253,11 @@ namespace zen
 			}
 			director->ClearTarget(MakeCameraTransition(blendSeconds, curve));
 			return 1;
+		}
+
+		int32_t NativeCameraViewExists(const int32_t view)
+		{
+			return GetCameraDirector(view) != nullptr ? 1 : 0;
 		}
 
 		int32_t NativeCameraCut(const int32_t view)
@@ -2957,6 +2969,7 @@ namespace zen
 		_impl->nativeApi.physicsCollectOverlaps = &NativePhysicsCollectOverlaps;
 		_impl->nativeApi.entityGetParent = &NativeEntityGetParent;
 		_impl->nativeApi.physicsCastSphere = &NativePhysicsCastSphere;
+		_impl->nativeApi.cameraViewExists = &NativeCameraViewExists;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1

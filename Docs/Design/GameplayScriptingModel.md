@@ -201,7 +201,7 @@ public sealed partial class Door : Component
 2. ✅ **Native proxy 統合** — `Entity.GetComponent<T>` / `AddComponent<T>` / `GetComponents()` が
    Native/Managed 同形(backend は NativeComponentRegistry 登録有無で分岐・公開型に漏れない)。
    作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
-   **API の入口の決まり**(#102 / #103): 特定のコンポーネントへの操作はそのコンポーネントのメソッド
+   **API の入口の決まり**(#102 / #103。全体は §7): 特定のコンポーネントへの操作はそのコンポーネントのメソッド
    (例 `CharacterControllerComponent.Teleport`。生成ラッパーは partial なので、手書きの partial で操作を足す)。
    ワールド全体・ビューへの問い合わせだけを静的サービスにする(`Physics.CastRay` / `Navigation.FindPath`)。
    `Entity` を引数に取る静的サービスは作らない。操作が効かない(相手が外れた・結線されていない)ときは例外にし、
@@ -216,6 +216,109 @@ public sealed partial class Door : Component
    が単一の差し替え点)。同期の初期化は OnEnable、確実な後始末は OnDisable(async の末尾が実行される保証は無い。置換ではなく併存)。
 4. ✅ **`[RequireComponent<T>]`** — descriptor.RequiredComponents + attach 時の自動解決
    (OnAddedToWorld の前。C++ ZNCLASS(RequireComponent) と同じ意味論)。
+
+---
+
+## 7. C# 公開 API の作法(#103〜#108。2026-10-28)
+
+ゲームのコードが呼ぶ C# の API(`ZenManaged` の public)を、次の 4 つの決まりで揃える。公開 API は使うコードが増えるほど
+変えられなくなるので、新しい API(UI など)もこの決まりの上に作る。
+
+### 7.1 入口: 主語が持つメソッドにする
+
+| 主語 | 入口 | 例 |
+|---|---|---|
+| 特定の部品 | **その部品のメソッド・プロパティ**(生成ラッパーは partial。手書きの partial で足す) | `character.Teleport(p)` / `effect.SetInput("Rate", 2f)` / `skinnedMesh.PlayAnimation(req)` / `mesh.SetMaterial(0, m)` / `rigidBody.TryGetPose(...)` |
+| 実行中の何か(再生・先読み) | **ハンドル型のメソッド**(値型。世代付きの id を包む) | `handle.Stop()` / `handle.SetRate(0.5f)` / `prefetch.State` / `prefetch.Cancel()` |
+| ワールド全体・ビュー | **静的サービス** | `Physics.CastRay(...)` / `Navigation.FindPath(...)` / `Camera.SetTarget(view, entity)` / `Effect.Spawn(...)` |
+
+- 主語の Entity・部品を引数に取る静的サービスは作らない(`Animation.Play(entity, …)` / `Effect.Stop(entity)` の形)。Entity や部品が
+  **値**(カメラの目標・当たった相手)として渡るのは可。
+- 部品へ操作を足すのに拡張メソッドを使わない(partial に書く)。拡張メソッドは null の受け手を許す必要があるもの(`IsAlive()`)だけ。
+- 作るものは作る入口から(`World.CreateEntity` / `Entity.AddComponent<T>`。EntityCreationAndValues.md)。部品付きで作る便宜の静的
+  サービス(`Effect.Spawn`)は**作った部品を返す**(以後の操作はその部品のメソッド)。
+
+### 7.2 1 つの操作に口は 1 つ
+
+- 同じ操作の別名・別経路を置かない。統一のコンポーネント API(`AddComponent<T>` / `GetComponent<T>` / `HasComponent<T>` /
+  `GetComponents<T>` / `RemoveComponent(Component)`)が唯一の口で、managed の部品もこれで付く。
+- 型の無い名前で部品を付ける口(`AddComponent(string)`)は C# に置かない(名前で付けたい道具は Operations の `level.component.add`)。
+- 部品の**保存される値**(エディタで決める値)は生成ラッパーの public プロパティが唯一の口。値を 1 つ書くだけのメソッドを足さない
+  (`EffectComponent.Playing = false` が止める口。`Play()` / `Stop()` は作らない。Entity ごと消すのは `Entity.Destroy()`)。
+- 同じ値を返す別名を置かない(`MaterialInstanceDynamic.GetBaseMaterial()` は `Parent` と同じなので消す)。
+
+### 7.3 失敗の伝え方は 3 種類だけ
+
+| 状況 | 伝え方 |
+|---|---|
+| ホストとの取り決めの誤り(interop の関数が渡っていない) | `InvalidOperationException`(`Native.Require`)。実行時の状況では起きない = プログラムの誤り |
+| 操作の相手が居ない(部品が外れた・物理などに結線されていない・Entity が無効) | `InvalidOperationException`。黙って何もしない・既定値を返す経路を作らない |
+| 引数の誤り(無効な Entity・無効な資産参照・種類の違うハンドル。例: クリップの再生にブレンドの値を書く) | `ArgumentException` / `InvalidOperationException` |
+| 失敗が普通にある問い合わせ・要求(レイが当たらない・経路が無い・まだ読めない・優先度で負けた再生) | `Try*(…, out …)` / `bool` / 無効なハンドル / 結果の enum。何が「普通に起きる失敗」かは各 API の doc に書く |
+
+- 判定の順は「取り決めの誤り → 引数の誤り → 相手が居ない → 普通の失敗」。`Try*` が `false` で吸収するのは「普通の失敗」と
+  「まだ読めない(結線前・物理の無い World)」まで。取り決めの誤りと引数の誤りは `Try*` でも例外。
+- 寿命のあるハンドルは「もう終わっている」ことが普通にある(停止・優先度での置換・Entity の破棄)。終わらせる操作(`Stop` / `Cancel`)は
+  冪等で、終わったハンドルに呼んでも何もしない。値を変える操作(`SetRate` など)は終わったハンドルでは `false` を返す。
+  生きているかは `IsPlaying` / `State` で読む。
+- 容量で結果を切り捨てるときは、切り捨てたことを結果で返す(黙って捨てない)。native は「全部で何件あったか」を返し、
+  managed は受け取った件数と比べる(`Navigation.FindPath` / `AnimPlaybackHandle.PollEvents` / `Entity.GetComponents`)。
+
+### 7.4 種類・ID は型で表す
+
+- 素の `int` / `uint` で種類や ID を渡さない。取り違えたらコンパイルで落ちる型にする。
+  - 衝突チャネル = `enum CollisionChannel`(プロジェクトのチャネル 8 以降も同じ型の値)。種別の集合 = `[Flags] enum CollisionObjectTypes`。
+  - ビュー = `readonly record struct View`(`View.Main`、`View.ForPlayer(i)`)。ナビの種類 = `NavAgentType`。先読み = `CameraPrefetch`。
+  - ビューが在るかは `view.Exists`(native のカメラの添付が作ったビューだけが在る。今は View 0 だけ自動で作られる)。在らないビューへの
+    操作は「相手が居ない」= 例外。在るかどうかが状況で変わる呼び手(`GameSession.Possess` の視点の切り替え)は、状態を変える前に
+    `Exists` で確かめ、在らなければ視点を切り替えずに進む(操作権の付け替えを途中で止めない)。記録には「視点を切り替えたビュー」を
+    残し、手放す(Release・参加者の離脱)ときは、切り替えたビューが今も在る場合だけ戻す。
+  - 保存される値も同じ(`SpringArm.ProbeChannel` は `CollisionChannel`)。enum のタグ付きの値は数値で保存されるので、既存の保存値は
+    そのまま読める(プロジェクトのチャネル 8 以降も同じ値)。
+- 名前の文字列で引く口(入力のアクション・エフェクトの Input・`World.Find`)は、Input.json などから生成する型付きの名前か資産参照へ寄せる。
+  生成器が要るので別段で行い、それまでは文字列のまま(この節の 7.1〜7.3 と型の置き換えを先に行う)。
+
+### 7.5 移行の表(この節で消す・変える口)
+
+| 今 | 後 |
+|---|---|
+| `Effect.Play(e)` / `Effect.Stop(e, mode)` / `Effect.SetInput(e, name, v)` | `effect.Playing = true/false`(生成のプロパティ)/ `Entity.Destroy()` / `EffectComponent.SetInput(name, v)`。`Effect.Spawn` は `EffectComponent` を返す。`EffectStopMode` は消す |
+| `Animation.Play(e, req)` / `PlayBlendSpace(e, req)` | `SkinnedMeshComponent.PlayAnimation(req)` / `PlayBlendSpace(req)`(再生の器 = スキンメッシュ) |
+| `Animation.Stop/SetRate/SetBlendParameter/GetStatus/IsPlaying/PollEvents(handle, …)` | `AnimPlaybackHandle` のメソッド。ハンドルは再生源の種類(クリップ / ブレンド)を持ち、クリップのハンドルへの `SetBlendParameter` は例外。`PollEvents` は切り捨てを返す |
+| `Camera.*(…, int view)` / `Screen.*(…, int view)` / `Camera.MainView` | `View` 型。`Camera.PrefetchTarget` は `CameraPrefetch` を返し、`State` / `Cancel()` はその値のメソッド |
+| `RigidBodyPhysics.TryGetPose(this RigidBodyComponent)` / `MeshComponentMaterialExtensions.*` | `RigidBodyComponent` / `MeshComponent` の partial のメソッド |
+| `CreateDynamicMaterialInstance` / `CreateAndSetMaterialInstanceDynamic` / `…FromMaterial` | `MeshComponent.CreateDynamicMaterialInstance(element, parent = null)` の 1 つ |
+| `AddScript<T>` / `GetScript<T>` / `RemoveScript<T>` / `AddComponent(string)` | 統一のコンポーネント API |
+| `CollisionChannel` の int 定数 / `ObjectTypeBit` / `uint objectTypeMask` / `PhysicsHit.ObjectChannel`(int) | `CollisionChannel` / `CollisionObjectTypes` |
+| `Physics.QueryCastRay`(面の意味論 + 表示レイヤ) | `Physics.CastRayOnSurfaces`(何が違うかを名前に。`Query` は区別にならない) |
+| `Physics.QueryCastBox`(表示レイヤ。開始時の重なりは fraction 0。面の意味論は効かない) | `Physics.CastBox(…, layers)`(CastRay / CastSphere と同じ族。違いは表示レイヤの引数だけ) |
+| `Navigation.*(…, int agent)` / `FindAgentType(name)` → −1 / `FindPath` の黙った切り捨て | `NavAgentType` / `TryFindAgentType` / `NavPathStatus.Truncated` |
+| 未結線で `false`・既定値・何もしない(`Camera` / `Screen` / `Physics` / `Navigation` / `Effect` / `MaterialInstanceDynamic` …) | 7.3 の 3 種類 |
+| `Entity.Visible` が無効な Entity でも true | 例外(7.3) |
+| `Entity.GetComponents()` が 64 件で黙って切り捨て | 全件を返す(足りなければ取り直す) |
+| `MaterialInstanceDynamic.GetBaseMaterial()` | `Parent` |
+| `SpringArm.ProbeChannel`(int) | `CollisionChannel` |
+| `ZTime` が `Input.cs` の中 / 製品比較のコメント | 自分のファイルへ / コメントは機能を直接書く(AGENTS.md §7) |
+
+サンプル(Samples/)、エンジンの C# の呼び手(`Gameplay/GameSession.cs`・`Camera/SpringArm.cs`)、自己試験スクリプト
+(`ZenManaged/SelfTest`)も同じ変更で書き換える(旧い口は残さない)。自己試験は名前の置き換えだけにせず、新しい失敗の契約
+(無効な相手で例外・終わったハンドルの値の変更は false・停止は冪等・ブレンドの値が実際に効く)を別々に確かめる形に直す。
+
+この段で足したもの: `Entity.IsAlive`(消えているかもしれない相手へ操作する前に確かめる口。`IsValid` は空でないかだけ)、
+`MaterialInstanceDynamic.HasParameter`(持たないかもしれない引数を試す口)、`AddComponent<T>` は付けられなければ例外で非 null を返す。
+interop v47(`CameraViewExists`、`AnimPollEvents` の戻りを総数へ)。
+
+### 7.6 まだ揃っていないもの(次の段)
+
+| 今 | 揃える向き |
+|---|---|
+| 生成ラッパーのプロパティへの書き込みが、外れた部品では黙って無視される(`NativeComponents.g.cs` の setter が `SetField` の戻りを捨てる) | 生成器で例外にする(全部品に効くので単独の段で) |
+| `Entity` の Transform の読み書き(`GetLocalTransform` / `SetLocalTransform` / `SetParent`)が破棄済みで `false` | `Try*` に改名するか例外にする |
+| `ResCurve*.Evaluate` が未ロードで既定値・`MaterialParameterCollection.SetScalar/SetVector` / `DebugDraw.*` が `bool` | 7.3 の 3 種類へ |
+| 名前の文字列で引く口(入力のアクション・コンテキスト、エフェクトの Input、`World.Find`)。`Input.SetContextActive` は文字列版と資産参照版の 2 つ | 生成した型付きの名前か資産参照へ(7.4) |
+| `ZTime` / `ZLog` / `ZnRandom` / `ZnTask` の接頭辞の不揃い | #148(CoTask への改名)と一緒に決める |
+| `SpringArm.ProbeChannel` の詳細パネルは enum の選択肢にプロジェクトのチャネル(8 以降)が出ない | 詳細パネルの enum 欄にプロジェクト設定のチャネル名を足す |
+
 
 ---
 

@@ -1,17 +1,124 @@
 namespace ZenManaged;
 
 /// <summary>
-/// アニメーション再生ハンドル(C++ AnimPlaybackHandle=slot_map_key64 の raw をそのまま運ぶ**値型**)。
-/// 状態の真実は native 側(世代付き台帳)にあり、stale(Stop 済み・上位 priority で置換済み・
-/// entity 破棄済み)なハンドルへの操作は全て no-op。値型なのでホットリロード(collectible ALC)を
-/// 跨いでも壊れない(GC ハンドルやデリゲートを持たない)。
+/// アニメーションの再生 1 件のハンドル(C++ AnimPlaybackHandle = slot_map_key64 の raw と、再生源の種類を運ぶ**値型**)。
+/// 作るのは <see cref="SkinnedMeshComponent.PlayAnimation"/> / <see cref="SkinnedMeshComponent.PlayBlendSpace"/>。
+/// 状態の真実は native 側(世代付き台帳)にあり、再生は「もう終わっている」ことが普通にある(停止・上位 priority での置換・
+/// Entity の破棄)。終わらせる操作(<see cref="Stop"/>)は冪等、値を変える操作は終わった再生では false(GameplayScriptingModel.md §7.3)。
+/// 値型なのでホットリロード(collectible ALC)を跨いでも壊れない(GC ハンドルやデリゲートを持たない)。
 /// </summary>
 public readonly struct AnimPlaybackHandle : IEquatable<AnimPlaybackHandle>
 {
-    /// <summary>C++ slot_map_key64 の生値(世代+index)。0 = 無効。</summary>
-    public ulong Raw { get; init; }
+    internal AnimPlaybackHandle(ulong raw, bool isBlendSpace)
+    {
+        Raw = raw;
+        IsBlendSpace = isBlendSpace;
+    }
 
+    /// <summary>C++ slot_map_key64 の生値(世代+index)。0 = 無効(再生が受け付けられなかった)。</summary>
+    public ulong Raw { get; }
+
+    /// <summary>ブレンドスペースの再生か(false = クリップの再生)。</summary>
+    public bool IsBlendSpace { get; }
+
+    /// <summary>再生が受け付けられたハンドルか(終わったかどうかは <see cref="IsPlaying"/>)。</summary>
     public bool IsValid => Raw != 0;
+
+    /// <summary>再生状態(終わった・無効なハンドルは Playing=false の既定値)。</summary>
+    public unsafe AnimPlaybackStatus Status
+    {
+        get
+        {
+            Native.Require(Native.Api.AnimGetStatus != null, "AnimGetStatus");
+            if (!IsValid)
+            {
+                return default;
+            }
+            float time = 0.0f;
+            float rate = 0.0f;
+            int fading = 0;
+            float blendParameter = 0.0f;
+            int playing = Native.Api.AnimGetStatus(Raw, &time, &rate, &fading, &blendParameter);
+            return playing != 0
+                ? new AnimPlaybackStatus { Playing = true, Time = time, Rate = rate, Fading = fading != 0, BlendParameter = blendParameter }
+                : default;
+        }
+    }
+
+    /// <summary>再生が生きているか(停止・置換・Entity の破棄で false)。</summary>
+    public bool IsPlaying => Status.Playing;
+
+    /// <summary>停止(fadeOut&gt;0 は既定クリップ / バインドポーズへのクロスフェード)。終わった・無効なハンドルでは何もしない。</summary>
+    public unsafe void Stop(float fadeOut = 0.0f)
+    {
+        Native.Require(Native.Api.AnimStop != null, "AnimStop");
+        if (IsValid)
+        {
+            Native.Api.AnimStop(Raw, fadeOut);
+        }
+    }
+
+    /// <summary>再生レートを変える。終わった再生では false。</summary>
+    public unsafe bool SetRate(float rate)
+    {
+        Native.Require(Native.Api.AnimSetRate != null, "AnimSetRate");
+        if (!IsPlaying)
+        {
+            return false;
+        }
+        Native.Api.AnimSetRate(Raw, rate);
+        return true;
+    }
+
+    /// <summary>
+    /// ブレンドスペースの軸の値(目標値)を変える。資産に追従の時定数があれば評価で滑らかに近づく。毎フレーム呼んでよい
+    /// (境界横断 1 回・native は値を置くだけ)。終わった再生では false。クリップの再生のハンドルは引数の誤り(例外)。
+    /// </summary>
+    public unsafe bool SetBlendParameter(float value)
+    {
+        Native.Require(Native.Api.AnimSetBlendParameter != null, "AnimSetBlendParameter");
+        if (IsValid && !IsBlendSpace)
+        {
+            throw new InvalidOperationException("AnimPlaybackHandle.SetBlendParameter: クリップの再生のハンドル(ブレンドスペースの再生ではない)。");
+        }
+        if (!IsPlaying)
+        {
+            return false;
+        }
+        Native.Api.AnimSetBlendParameter(Raw, value);
+        return true;
+    }
+
+    /// <summary>
+    /// ClipMarker のイベントを受け取る(§3-6 Dispatcher)。直近の評価(**前フレーム**の PreRender)の発火を buffer へ書き、書いた個数を返す。
+    /// buffer に入りきらなかったら <paramref name="truncated"/> = true(残りは捨てられる。次の評価までは同じ発火が native に残る)。
+    /// pull 型: ロジックは自分の [Update] 内で状態をポーリングする宣言モデルと整合し(コールバック再入なし)、async は ZnTask.WaitUntil で待てる。
+    /// </summary>
+    public unsafe int PollEvents(Span<AnimEvent> buffer, out bool truncated)
+    {
+        Native.Require(Native.Api.AnimPollEvents != null, "AnimPollEvents");
+        if (buffer.IsEmpty)
+        {
+            throw new ArgumentException("AnimPlaybackHandle.PollEvents: buffer が空(切り捨てを伝えられない)。", nameof(buffer));
+        }
+        truncated = false;
+        if (!IsValid)
+        {
+            return 0;
+        }
+        int capacity = Math.Min(buffer.Length, 256); // stackalloc 上限(1 フレームの発火数として十分)
+        ulong* hashes = stackalloc ulong[capacity];
+        float* times = stackalloc float[capacity];
+        float* weights = stackalloc float[capacity];
+        int total = Native.Api.AnimPollEvents(Raw, hashes, times, weights, capacity); // 戻り = 全部で何件あったか(v47)
+        int count = Math.Min(total, capacity);
+        for (int i = 0; i < count; i++)
+        {
+            buffer[i] = new AnimEvent(hashes[i], times[i], weights[i]);
+        }
+        truncated = total > count;
+        return count;
+    }
 
     public bool Equals(AnimPlaybackHandle other) => Raw == other.Raw;
     public override bool Equals(object? obj) => obj is AnimPlaybackHandle other && Equals(other);
@@ -39,7 +146,7 @@ public struct AnimPlayRequest
 
 /// <summary>
 /// ブレンドスペースの再生要求(Docs/Design/AnimBlendSpace.md §5)。ハンドル・Priority・フェードの意味はクリップの
-/// <see cref="AnimPlayRequest"/> と同じ。Parameter は軸の値の初期値(以後は <see cref="Animation.SetBlendParameter"/>)。
+/// <see cref="AnimPlayRequest"/> と同じ。Parameter は軸の値の初期値(以後は <see cref="AnimPlaybackHandle.SetBlendParameter"/>)。
 /// </summary>
 public struct AnimBlendSpacePlayRequest
 {
@@ -64,6 +171,8 @@ public readonly struct AnimPlaybackStatus
     public float Time { get; init; }
     public float Rate { get; init; }
     public bool Fading { get; init; }
+    /// <summary>ブレンドスペースの再生の軸の目標値(<see cref="AnimPlaybackHandle.SetBlendParameter"/> の値。クリップの再生は 0)。</summary>
+    public float BlendParameter { get; init; }
 }
 
 /// <summary>
@@ -84,114 +193,52 @@ public readonly struct AnimEvent
 }
 
 /// <summary>
-/// アニメーション再生の Controller 契約(AnimationModel.md §2-3)。Component のミューテーションではなく
-/// サービス呼び出し=native の WorldAnimationAttachment へ委譲する。呼び出しはゲームスレッド
-/// (Update 位相)から。エンジン未接続(ヘッドレス)や attachment 未登録時は無効ハンドル/no-op。
+/// スキンメッシュの再生の入口(AnimationModel.md §2-3。再生の器 = スキンメッシュなので、その部品のメソッド。GameplayScriptingModel.md §7.1)。
+/// 遅延適用: 呼んだらハンドルを即返し、native の Gather(PreRender)が適用する。呼び出しはゲームスレッド(Update 位相)から。
+/// 再生が受け付けられないことは普通にある(同じ Entity の現行の再生より priority が低い・World にアニメの添付が無い)= 無効なハンドル。
+/// 個体が外れた・資産参照が無効なのは例外。
 /// </summary>
-public static class Animation
+public sealed partial class SkinnedMeshComponent
 {
     /// <summary>
-    /// クリップ再生(ハンドル即返し・適用は次の Gather)。既定クリップ(AnimationComponent)より
-    /// 常に優先し、現行の Play とは Priority で置換判定する。フェード指定でクロスフェード
-    /// (フェード中の割り込みも snapshot 経由でポップしない)。
+    /// クリップを再生する。既定クリップ(AnimationComponent)より常に優先し、現行の再生とは Priority で置換を判定する。
+    /// フェード指定でクロスフェード(フェード中の割り込みも snapshot 経由でポップしない)。
     /// </summary>
-    public static unsafe AnimPlaybackHandle Play(Entity entity, in AnimPlayRequest request)
+    public unsafe AnimPlaybackHandle PlayAnimation(in AnimPlayRequest request)
     {
-        if (Native.Api.AnimPlay == null)
+        Native.Require(Native.Api.AnimPlay != null, "AnimPlay");
+        if (!request.Clip.IsValid)
         {
-            return default;
+            throw new ArgumentException("SkinnedMeshComponent.PlayAnimation: Clip が無効。", nameof(request));
         }
-        ulong raw = Native.Api.AnimPlay(entity.Id, request.Clip.Low, request.Clip.High,
+        RequireAlive(nameof(PlayAnimation));
+        ulong raw = Native.Api.AnimPlay(Entity.Id, request.Clip.Low, request.Clip.High,
             request.Loop ? 1 : 0, request.Rate, request.Fade, request.Priority, request.StartTime);
-        return new AnimPlaybackHandle { Raw = raw };
+        return new AnimPlaybackHandle(raw, isBlendSpace: false);
     }
 
     /// <summary>
-    /// ブレンドスペースの再生(ハンドル即返し・適用は次の Gather)。資産とサンプルのクリップが揃うまでは現行の再生を続ける。
-    /// クリップの <see cref="Play"/> と同じハンドルで、Stop / SetRate / Priority / フェード(snapshot 経由)も共通。
-    /// <see cref="AnimPlaybackStatus.Time"/> は位相(1 周 = 1.0)になる。
+    /// ブレンドスペースを再生する。資産とサンプルのクリップが揃うまでは現行の再生を続ける。
+    /// クリップの再生と同じハンドル(Stop / SetRate / Priority / フェード)で、<see cref="AnimPlaybackStatus.Time"/> は位相(1 周 = 1.0)になる。
     /// </summary>
-    public static unsafe AnimPlaybackHandle PlayBlendSpace(Entity entity, in AnimBlendSpacePlayRequest request)
+    public unsafe AnimPlaybackHandle PlayBlendSpace(in AnimBlendSpacePlayRequest request)
     {
-        if (Native.Api.AnimPlayBlendSpace == null || !request.BlendSpace.IsValid)
+        Native.Require(Native.Api.AnimPlayBlendSpace != null, "AnimPlayBlendSpace");
+        if (!request.BlendSpace.IsValid)
         {
-            return default;
+            throw new ArgumentException("SkinnedMeshComponent.PlayBlendSpace: BlendSpace が無効。", nameof(request));
         }
-        ulong raw = Native.Api.AnimPlayBlendSpace(entity.Id, request.BlendSpace.Low, request.BlendSpace.High,
+        RequireAlive(nameof(PlayBlendSpace));
+        ulong raw = Native.Api.AnimPlayBlendSpace(Entity.Id, request.BlendSpace.Low, request.BlendSpace.High,
             request.Parameter, request.Loop ? 1 : 0, request.Rate, request.Fade, request.Priority);
-        return new AnimPlaybackHandle { Raw = raw };
+        return new AnimPlaybackHandle(raw, isBlendSpace: true);
     }
 
-    /// <summary>
-    /// ブレンドスペースの軸の値(目標値)を更新する。資産に追従の時定数があれば評価で滑らかに近づく。
-    /// stale・クリップ再生のハンドルは no-op。毎フレーム呼んでよい(境界横断 1 回・native は値を置くだけ)。
-    /// </summary>
-    public static unsafe void SetBlendParameter(AnimPlaybackHandle handle, float value)
+    private void RequireAlive(string operation)
     {
-        if (Native.Api.AnimSetBlendParameter != null && handle.IsValid)
+        if (!IsValid)
         {
-            Native.Api.AnimSetBlendParameter(handle.Raw, value);
+            throw new InvalidOperationException($"SkinnedMeshComponent.{operation}: {Entity} の SkinnedMeshComponent が外れている。");
         }
-    }
-
-    /// <summary>停止(fadeOut>0 は既定クリップ/バインドポーズへのクロスフェード)。stale は no-op。</summary>
-    public static unsafe void Stop(AnimPlaybackHandle handle, float fadeOut = 0.0f)
-    {
-        if (Native.Api.AnimStop != null && handle.IsValid)
-        {
-            Native.Api.AnimStop(handle.Raw, fadeOut);
-        }
-    }
-
-    /// <summary>再生レート変更(stale は no-op)。</summary>
-    public static unsafe void SetRate(AnimPlaybackHandle handle, float rate)
-    {
-        if (Native.Api.AnimSetRate != null && handle.IsValid)
-        {
-            Native.Api.AnimSetRate(handle.Raw, rate);
-        }
-    }
-
-    /// <summary>再生状態(stale は Playing=false の既定値)。</summary>
-    public static unsafe AnimPlaybackStatus GetStatus(AnimPlaybackHandle handle)
-    {
-        if (Native.Api.AnimGetStatus == null || !handle.IsValid)
-        {
-            return default;
-        }
-        float time = 0.0f;
-        float rate = 0.0f;
-        int fading = 0;
-        int playing = Native.Api.AnimGetStatus(handle.Raw, &time, &rate, &fading);
-        return playing != 0
-            ? new AnimPlaybackStatus { Playing = true, Time = time, Rate = rate, Fading = fading != 0 }
-            : default;
-    }
-
-    /// <summary>ハンドルが生きているか(停止・置換・entity 破棄で false)。</summary>
-    public static bool IsPlaying(AnimPlaybackHandle handle) => GetStatus(handle).Playing;
-
-    /// <summary>
-    /// ClipMarker イベントの pull(§3-6 Dispatcher)。直近評価(**前フレーム** PreRender)の発火を
-    /// buffer へ書き、実個数を返す(超過分は切り捨て。バッファは次の評価まで native 側に保持)。
-    /// pull 型を採用: ロジックは自分の [Update] 内で状態をポーリングする宣言モデルと整合し
-    /// (コールバック再入なし・境界横断は呼んだときだけ)、async は ZnTask.WaitUntil で待てる。
-    /// </summary>
-    public static unsafe int PollEvents(AnimPlaybackHandle handle, Span<AnimEvent> buffer)
-    {
-        if (Native.Api.AnimPollEvents == null || !handle.IsValid || buffer.IsEmpty)
-        {
-            return 0;
-        }
-        int capacity = Math.Min(buffer.Length, 256); // stackalloc 上限(1 フレームの発火数として十分)
-        ulong* hashes = stackalloc ulong[capacity];
-        float* times = stackalloc float[capacity];
-        float* weights = stackalloc float[capacity];
-        int count = Native.Api.AnimPollEvents(handle.Raw, hashes, times, weights, capacity);
-        for (int i = 0; i < count; i++)
-        {
-            buffer[i] = new AnimEvent(hashes[i], times[i], weights[i]);
-        }
-        return count;
     }
 }

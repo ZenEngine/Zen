@@ -14,8 +14,8 @@ public enum ResourceKind : uint
     ResStaticMesh = 0xC338E823u,          // "Zen.StaticMesh"
     ResMaterial = 0x1435A64Du,            // "Zen.Material"
     ResPrefab = 0x211FBB06u,              // "Zen.Prefab"。World.SpawnPrefab に渡す
-    ResAnimClip = 0x35475427u,            // "Zen.AnimClip"。Animation.Play に渡す
-    ResAnimBlendSpace = 0xC63395EAu,      // "Zen.AnimBlendSpace"。Animation.PlayBlendSpace に渡す
+    ResAnimClip = 0x35475427u,            // "Zen.AnimClip"。SkinnedMeshComponent.PlayAnimation に渡す
+    ResAnimBlendSpace = 0xC63395EAu,      // "Zen.AnimBlendSpace"。SkinnedMeshComponent.PlayBlendSpace に渡す
     ResInputMappingContext = 0x3C0622A1u, // "Zen.InputMappingContext"。Input.SetContextActive に渡す
     ResEffect = 0xEE949D8Du,              // "Zen.Effect"。Effect.Spawn に渡す
     ResCurveFloat = 0x81F267DBu,          // "Zen.CurveFloat"。Evaluate(秒) → float
@@ -39,7 +39,7 @@ public sealed class ZnPropertyAttribute : Attribute
 }
 
 /// <summary>
-/// 編集条件(C++ の <c>ZNPROPERTY(EditCondition = 名前)</c>、UE の meta=(EditCondition) と同じ)。
+/// 編集条件(C++ の <c>ZNPROPERTY(EditCondition = 名前)</c> と同じ)。
 /// 同じ型の <c>[ZnProperty]</c> 付き bool メンバ名を指す。エディタはその bool が false のときこのメンバの編集子を無効にする。
 /// 参照先が <see cref="InlineEditConditionToggleAttribute"/> なら、その bool は自分の行を持たず、
 /// このメンバの値の左にチェックボックスとして埋め込まれる。<c>[ZnProperty]</c> と併用する(単独では露出されない)。
@@ -58,7 +58,7 @@ public sealed class EditConditionAttribute : Attribute
 
 /// <summary>
 /// この bool は自分の行を持たず、これを <see cref="EditConditionAttribute"/> で指す値の行の左にチェックボックスとして
-/// 埋め込まれる(C++ の <c>ZNPROPERTY(InlineEditConditionToggle)</c>、UE の InlineEditConditionToggle)。bool 以外には付けない。
+/// 埋め込まれる(C++ の <c>ZNPROPERTY(InlineEditConditionToggle)</c> と同じ)。bool 以外には付けない。
 /// </summary>
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
 public sealed class InlineEditConditionToggleAttribute : Attribute

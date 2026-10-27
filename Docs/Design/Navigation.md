@@ -49,7 +49,7 @@
 - **除外** `NavModifierComponent`(メニュー "Navigation/Nav Modifier"、`ignoreFromBuild` 既定 true): そのエンティティのコライダーと地形をナビの形に入れない。
   エリア(通りやすさ)の指定は N4 でここに足す。
 - **歩く人の種類** `WorldNavigation::SetAgentTypes`: 種類ごとに `NavBuildSettings` を持ち、形は 1 回だけ集めて種類ごとに作る。
-  クエリは種類の番号で引く(`FindAgentType(name)`)。`nav.draw` は先頭の種類だけ描く。種類の定義をプロジェクト設定へ出すのは N3。
+  クエリは種類で引く(C# `NavAgentType`。名前からは `Navigation.TryFindAgentType(name, out agent)`)。`nav.draw` は先頭の種類だけ描く。種類の定義をプロジェクト設定へ出すのは N3。
 - テスト: `NavMeshBuild.TilesAreAlignedToTheWorldGrid` / `AddingDistantGeometryKeepsOtherTilesIdentical`(遠く・高さの違う形を足しても
   元のタイルはバイト一致)/ `BoundsLimitTheBuild` / `ExceedingMaxTilesFails`、`WorldNavigation.BoundsComponentLimitsTheBuild` /
   `ModifierExcludesEntityFromTheBuild` / `AgentTypesBuildSeparateNavMeshes`(幅 2 m の隙間を半径 0.3 m は通れ、1.5 m は通れない)。

@@ -637,13 +637,17 @@ public sealed class GameSession
         {
             scope.Defer("input", () => UnbindInput(body));
         }
+        // 視点を切り替えたときだけ記録に残す(ビューが無ければ切り替えずに進む = 操作権の付け替えを途中で止めない。
+        // 手放すときは切り替えたビューが今も在る場合だけ戻す。GameplayScriptingModel.md §7.4)。
         Entity camera = default;
         if (participant.IsLocal)
         {
-            camera = FindCamera(body);
-            if (camera.IsValid)
+            Entity found = FindCamera(body);
+            View view = View.ForPlayer(participant.LocalPlayerIndex);
+            if (found.IsValid && view.Exists)
             {
-                Camera.SetTarget(camera, cameraBlendSeconds, view: participant.LocalPlayerIndex);
+                Camera.SetTarget(found, cameraBlendSeconds, view: view);
+                camera = found;
             }
         }
         var record = new PossessionRecord(participant, body, camera, scope);
@@ -665,7 +669,7 @@ public sealed class GameSession
     public bool Release(Participant participant, float cameraBlendSeconds = 0.0f)
         => participant.Session == this && ReleaseCore(participant, clearCamera: true, cameraBlendSeconds);
 
-    // ===== 操作権とは別の入力(メニュー・Experience の参加者用。UE の PlayerController 側の InputComponent に相当)=====
+    // ===== 操作権とは別の入力(メニュー・Experience の参加者用。Body を持たない参加者にも入力を積む)=====
 
     /// <summary>
     /// entity の入力文脈(PlayerInputComponent)を、Body の操作権とは別に participant(ローカル操作者)へ積む。
@@ -746,7 +750,11 @@ public sealed class GameSession
         record.Scope.Dispose();
         if (clearCamera && participant.IsLocal && record.Camera.IsValid)
         {
-            Camera.ClearTarget(cameraBlendSeconds, view: participant.LocalPlayerIndex);
+            View view = View.ForPlayer(participant.LocalPlayerIndex);
+            if (view.Exists)
+            {
+                Camera.ClearTarget(cameraBlendSeconds, view: view);
+            }
         }
         return true;
     }
