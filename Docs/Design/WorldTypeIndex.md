@@ -52,7 +52,7 @@ World は「型 T を持つものを全部」を安く返す手段を持たな�
 ### 3.1 コンポーネントが World に入る経路は 1 点
 
 `Entity::_components` へ書くのは `Entity.cpp` の `AddComponent`(push_back)と `DestroyComponentImmediate`(erase)だけ。
-全生産者(`WorldClone` / `PrefabInstantiator` → `EntityAssembly::CreateNativeComponent` / `UpsertNativeComponent` /
+全生産者(`WorldClone` / `PrefabInstantiator` → `Entity::CreateComponent` /
 `SceneSyncWorldApplier::AttachComponent` / `ScriptHost` の native API / `WorldPartitionSubsystem::SpawnLevelChunk` /
 エディタのプレビュー・サムネイル・配置ゴースト)は `Entity::CreateComponent` → `AddComponent` を通る。
 `AddComponent` は (1) `RequireComponent` の再帰解決(依存が先に入る)→ (2) ハンドル採番 → (3) `_world/_owner` の
@@ -84,7 +84,7 @@ World は「型 T を持つものを全部」を安く返す手段を持たな�
   はキーに使わない。祖先は `TypeInfo::GetSuper()` を nullptr まで歩く(`ResolveRequiredComponents` と同じ書き方)。
   `EntityComponent` 自身は SUPER なし = 鎖の根。登録済み 53 型の深さは最大 2。
 - 同型複数は正規の前提(`EntityReference.md` §7。`WorldTest.FlatLightComponents`)。索引はコンポーネント**個体**ごとに返す。
-  `DisallowMultiple` を守るのは `EntityAssembly::CreateNativeComponent` だけで `Entity::AddComponent` は検査しない。
+  `DisallowMultiple` を守るのは作る入口 `Entity::CreateComponent` で、`Entity::AddComponent`(new 済みの個体を渡す口)は検査しない。
 - `Entities()` の走査順は slot index 順で、空き index の再利用(空きが 64 個を超えてから)が始まると生成順と一致しない。
   索引の順序(追加順)は、生成直後にコンポーネントを足す現行の流儀では生成順と一致する。
 - `TickScheduler` は位相内を {priority, 登録順} で逐次実行し、concurrent tick は sequential の前に join する。
@@ -344,7 +344,7 @@ dedupe するかを明示する。
   製品比較コメント。
 - `EntityReference.md` の「World に id の索引を足さない」: 永続 id の索引についての記述であると限定し、本書を参照。
 - `EntityLifecycle.md` §3: Attach 点での一括登録(§9)。
-- `WorldQueryAttachment.h` / `SpringArm.md` / `ResourceGenerationSwap.md` / `EntityAssembly.md`: 走査の記述を更新。
+- `WorldQueryAttachment.h` / `SpringArm.md` / `ResourceGenerationSwap.md` / `EntityCreationAndValues.md`(旧 EntityAssembly.md): 走査の記述を更新。
   `Navigation.md` は未追跡の別作業なので触らず、本書から参照する(`CollectWorldNavGeometry` の候補順と NavModifier の扱いは §6)。
 - `PlayerStart.h`: 「並びは World のエンティティ登録順」→ PlayerStartComponent の追加順(`ComponentsOf`)。
   `ComponentVisualizer.h`: 「World を走査し」→ visualizer の対象型ごとに型索引を回す。

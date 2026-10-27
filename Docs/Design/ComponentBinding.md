@@ -4,7 +4,7 @@
 対象: 純データのコンポーネントを描画・物理・アニメ・カメラの実体へ結び付ける層の**共通契約**。
 描画から整理し(§1〜§3)、同じ契約を物理・アニメへ敷く(§4〜§5)。
 関連: `RenderThread_WorldPartition_FastGeo_Review.md` §7(Extract の同期点・write gate・所有 packet。**描画スレッド化の正本**。本書は重複して書かない)/
-`RenderBinding.md`(描画の結線層)/ `EntityAssembly.md` / `EntityLifecycle.md`(Attach 方式・未着手)/ `DeferredDestroy.md` / `WorldTypeIndex.md` /
+`RenderBinding.md`(描画の結線層)/ `EntityCreationAndValues.md` / `EntityLifecycle.md`(Attach 方式・未着手)/ `DeferredDestroy.md` / `WorldTypeIndex.md` /
 `PhysicsDisplayInterpolation.md`(発端)。
 
 ## 0. 目的と範囲
@@ -58,7 +58,7 @@ Zen のコンポーネントは純データで、「いつ実体を作るか・�
 | 書き手 | Kind |
 |---|---|
 | `TransformComponent` のセッター / 物理の書き戻し / SpringArm / ギズモ / C# `SetLocalTransform` | `Transform` |
-| それ以外のセッター / reflection 適用(`ApplyNamedFieldDocument`) | `Fields` |
+| それ以外のセッター / reflection 適用(`ReadComponentValues`) | `Fields` |
 | `Entity::AddComponent` / `DestroyComponent` / 資産の差し替え(`ResourceRef` の guid 変更)/ 資産 Ready・Reload | `Structure` |
 | `World::SetParent` / `TransformComponent` の削除 | `Transform`(+ Subtree)。親替えは子孫のワールド姿勢が変わるだけで、構造の再導出は要らない |
 | `World::AddChangedEntity`(明示) | 引数で指定 |

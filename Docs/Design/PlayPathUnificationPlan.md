@@ -1,7 +1,10 @@
 # PIE とスタンドアロンの Play 経路の統一(計画)
 
-作成: 2026-10-27。状態: **計画(未実装)**。実行は別セッション(Opus 5.5)に引き継ぐ前提で、手順・対象・受け入れを具体に書く。
-関連: `EntityAssembly.md`(組み立ての単一入口)・`GameFramework.md` §4(起動の契約)・`Collision.md` §3-8・`CollisionChannels.md`(#54)・
+作成: 2026-10-27。状態: **段階 1〜3 実装済み(2026-10-27。未コミット)**。各段階の「結果」に、計画からの変更点と残りを書いた。
+**2026-10-27 追記**: 段階 3 の「組み立ての関数列」(D4。`EntityAssembly` に `SpawnAssembledEntity` / `PrepareNativeComponent` /
+`AssembleNativeComponent` を足した形)は、ユーザーの指示で**作る / 値の 2 つの入口**へ置き換えた(UE / Unity と同じ形。
+`EntityCreationAndValues.md`。`EntityAssembly` は削除)。World の複製の値もタグ付きバイナリをやめて同じ形式へ寄せた。下の記述は経緯として残す。
+関連: `EntityCreationAndValues.md`(作る / 値の 2 つの入口)・`GameFramework.md` §4(起動の契約)・`Collision.md` §3-8・`CollisionChannels.md`(#54)・
 `AgentOperations.md` / `Engine/Skills/zen-operations/SKILL.md`(実機の確かめ方)。
 
 ## 0. 背景(なぜ今やるか)
@@ -64,6 +67,27 @@ SpeedSter の PIE / スタンドアロン両方の実機確認(自動操縦 `EX_
 受け入れ: PIE とスタンドアロンで同じレベルを Play したとき、全 native 部品の値が一致する(`game state` のハッシュではなく、`scene dump --components`
 相当をランタイムから出して比べる op を足してもよい)。SpeedSter の自動操縦が PIE / スタンドアロン両方で同じ Shard 数に達する。
 
+**結果(2026-10-27 実装)**:
+- 形式: cooked エンティティ列を 'ZPFB' **v5** に上げた(native record = `typeName, componentLocalId, fields:bytes`。fields = ZTFS v2。
+  定数と形式の説明は `PrefabInstantiator.h` の `kCookedEntitiesMagic / kCookedEntitiesVersion` の 1 か所)。v4 は読まない(マジック/版の不一致で
+  Error = 再 cook)。product の `ProductVersion`(layout ハッシュ)は変わらないので、cook キャッシュの鍵に `zpfb5` を足した
+  (`PrefabCooker` / `LevelCooker` の `CacheStamp`。C# の中間 JSON の形は cook ツールのソース閉包に入らないため)。
+- C#: `PrefabJsonWriter` は native もスクリプトも `StructValueTaggedCodec.Encode(…, cooked local id 変換)` の hex を `fields` に書く(`ToNode` 削除)。
+- cook host: JSON の値を reflection で読み直して `SaveTagged` する処理を消し、document をそのまま書く。検証(型が登録済み・生成可能・
+  ランタイムと同じ `ApplyNamedFields` で適用できる)は残した。旧形(`properties`)の中間 JSON は理由つきで失敗。
+- ランタイム: 読み口の本体 = `ApplyNamedFields(object, type, doc, rootRequests*, refs*)`(`EntityAssembly`)。`ApplyNamedFieldDocument` も
+  cooked(`PrefabInstantiator`)も cook のレベル分割(`WorldPartitionCook/LevelPartitioner`)もこれを通る。cooked はルート要求をしない
+  (ImportMap が閉包を運ぶ。`RequestRoots` の約束)。未知の型は record が長さ前置になったので Warning で skip(v4 は全体が失敗)。
+- kind の突き合わせ: `LoadTagged` の case と `ApplyTaggedValue` を比べた結果、抜けは String(修正済み)だけだった(`Guid` / `Name` は
+  `ReflectedKind` に無い。Guid は Struct)。`EntityAssemblyTest.KindProbeCoversEveryReflectedKind`(probe が全 kind を単独・配列要素で持つ)+
+  `EveryReflectedKindRoundTripsThroughTheCookedReader`(ZTFS 往復 = 元の値 = タグ付き往復)+ `CookedReaderDoesNotRequestAssetRoots`。
+  書き手 `WriteNamedFields(object, type, refs)` は参照も wire ObjectRef で書けるようにした(cooked を組むテストの手組みはこれに置換)。
+- 実 cooked: `PrefabSpawnTest.SpeedSterCookedRunnerReadsNativeValuesThroughTheSceneSyncReader`(PF_Runner。preset "Pawn"・半径 0.45・
+  入力文脈の ResourceRef 配列・子の Transform / StaticMesh)。cooked が無い / v5 でなければ理由つき SKIP。
+- 値の一致を比べる op は足していない。代わりに読み口が 1 つになったこと(上のテスト)と、SpeedSter の自動操縦が PIE / スタンドアロンとも
+  Shard 1〜12・Boost Strip・Launch Pad に達することで受け入れた(2026-10-27 実機)。
+- 掃除: `TaggedSerialization` に Prefab / レベル専用の分岐は無かった(残る用途 = セーブ・`WorldClone`・UI レイアウト・テスト)。
+
 ### 段階 2: Play 前に Hard 閉包を揃える(D2 / D3)
 
 1. **エディタ**: `SceneSyncService` がレベルを開いた / 差分を送った時点で、参照資産の閉包(Hard)を `RegisterAssetPath` と同時に **cook の依頼**として
@@ -78,11 +102,42 @@ SpeedSter の PIE / スタンドアロン両方の実機確認(自動操縦 `EX_
 5. **実機**: SpeedSter で Play 直後の床抜けが無いこと(自動操縦の 1 走目から Shard 1 が取れる)。cook を意図的に遅らせる(cooked を消してから Play)
    でも落ちないこと。
 
+**結果(2026-10-27 実装。計画からの変更あり)**:
+- **待つ場所を C# の GameSession ではなく native の `PlaySessionSubsystem`(GameWorld を作る前)にした。** 理由: (1) interop(Interop.cs /
+  ScriptHost.cpp)を別セッションが並行して編集中で、v46 の追加は衝突する。(2) GameWorld を作る前に待てば BeginPlay の時点で閉包が揃う =
+  UE / Unity の保証そのもので、GameSession の段 1〜2 の間より強い(物理の結線も編集中の World で済んでいて、複製先は共有形状キャッシュに当たる)。
+  失敗は `PlayStartState::Failed` + `GetStartFailure()`(GameSession の `Failed` ではない)。`game.reset` は理由をそのまま返す。
+- Engine: `WorldAssetClosure`(`CollectWorldAssetRoots` = 全コンポーネントの ResourceRef + スクリプトの値の中の AssetRef /
+  `EvaluateAssetReadiness` = Ready・未着・読めなかった / `DescribeAssets`)。`ResourceManager::FindAssetPath` を足した(失敗の行が
+  「場所の未着」か「読めなかった」かの区別)。
+- 物理: `WorldPhysicsAttachment::IsReady()` / `PendingBindingCount()`(未処理の結線要求 + メッシュ / 地形 / 配置の待ち)。
+  **固定ステップを IsReady で止める門は未実装**(Collision.md §3-8 に明記)。読めなかった資産があるときは物理の待ちを数えない
+  (その資産を参照する結線は待っても解けない)。
+- 上限: CVar `play.ReadyTimeoutSeconds`(既定 120 秒)。Experience 側の設定は足していない(`--cvars` で変えられる)。
+- 読めなかった資産(場所はあるのに失敗)は**待たない**(Warning で名前を出して始める)。待つのは「着いていない」物だけ。
+  UE も Hard 参照のロード失敗は警告で BeginPlay まで進む。止めると壊れた資産 1 個で PIE が 2 分固まるため。
+- D3(レベルを開いた時点の背景 cook)は**既にあった**: `SceneSyncService.SendComponent` が送る前に `SendAssetPathsFor`
+  (全フィールドの ResourceRef を辿る。スクリプトの型もスキーマにあるので同じ)→ `SendAssetPathById` が cook の要るものを背景の
+  cook-on-resolve へ積み、`SendGameSettings` が Experience のパスも先に送る。コードの変更は無し。
+- テスト: `EngineTests/WorldAssetClosureTest`(集め方・振り分け)、`EditorRuntimeTests/PlaySessionReadinessTest`(着くまで始めない・
+  上限超過で Failed と理由・待ちの間の Stop)、`PhysicsTests/ColliderBindingTest.MeshColliderWaitingForItsMeshKeepsAttachmentNotReady`。
+  計画の ScriptingTests の項は、門が native へ移ったので EditorRuntimeTests で代えた(未ロードの Prefab の代わりに読み込み中の資産)。
+- 実機: スタンドアロンは「待っています(資産 8/8・結線 170)」→ 0.07 秒で「揃いました」→ Shard 1〜12。PIE は自動操縦で Shard 1〜12・
+  Boost・Launch Pad(猶予なしで reset しても同じ)。「cooked を消してから Play」は運用中の cook キャッシュを壊すので実施していない
+  (待ちの経路は PlaySessionReadinessTest が確かめる)。
+
 ### 段階 3: 組み立ての入口を 1 つに(D4)
 
 1. `SceneSyncWorldApplier`(`EditorRuntime/Private/SceneSyncWorldApplier.cpp`)と `PrefabInstantiator` の「Spawn → 部品 upsert → 値 → Ready」を
    `EntityAssembly` の同じ関数列にする(どちらかが独自に持つ処理 = 参照解決・可視フラグ・親子の順序 を比較表にしてから寄せる)。
 2. `EntityAssembly.md` の「残り(別件)」を更新。`WorldClone` も同じ関数列を使えるか確かめる(複製は値の往復 = D1 の形式で足りるか)。
+
+**結果(2026-10-27 実装)**:
+- `EntityAssembly` に `SpawnAssembledEntity(EntitySpawnDesc)` / `PrepareNativeComponent` + `ApplyComponentValues`(= `AssembleNativeComponent`)を
+  足し、SceneSync・cooked・`WorldClone`(Entity の生成)が同じ関数列を呼ぶ。比較表と「供給元の違いとして残したもの」は `EntityAssembly.md` §1b。
+- 挙動の変化: cooked の値の適用後にも `MarkChanged` を呼ぶ(SceneSync と同じ)。それ以外(親子の index・安定キー・参照の解決の時点)は不変。
+- `WorldClone` の値はタグ付きの往復のまま(ZTFS v2 で足りることはテストで確かめたが、同じ TypeInfo の間の往復で言語境界が無く、
+  名前キーは PIE 開始の複製を遅くするだけ)。
 
 ## 4. 直近の作業(段階 1 の前に片付ける)
 

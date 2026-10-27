@@ -62,7 +62,7 @@ namespace zen
 		return it != _entities.end() ? it->second : EntityHandle{};
 	}
 
-	ComponentHandle ObjectRefResolver::FindComponent(const uint64_t componentId) const
+	ComponentHandle ObjectRefResolver::FindComponent(uint64_t /*entityId*/, const uint64_t componentId) const
 	{
 		const auto it{ _components.find(componentId) };
 		return it != _components.end() ? it->second : ComponentHandle{};

@@ -6,8 +6,8 @@ using ZenEditor.Reflection.Schema;
 namespace ZenEditor.Tests
 {
     /// <summary>
-    /// ランタイム → エディタの書き戻し document(C++ WriteNamedFieldDocument。コンポーネント編集 visualizer の結果)の
-    /// 言語境界の golden。同一バイト列を C++ 側(EngineTests/EntityAssemblyTest.cpp の WrittenDocumentMatchesCSharpGolden)が
+    /// ランタイム → エディタの書き戻し document(C++ WriteComponentValues。コンポーネント編集 visualizer の結果)の
+    /// 言語境界の golden。同一バイト列を C++ 側(EngineTests/ComponentValuesTest.cpp の WrittenDocumentMatchesCSharpGolden)が
     /// 書き出して照合する。C# の codec が同じ値を書くと同じバイト列になり、読むと同じ値になること = どの型の編集も
     /// 汎用の受け手(ComponentFieldsSyncContribution)で戻せることの根拠。割れたら両言語を同時に直すこと。
     /// </summary>

@@ -5,7 +5,7 @@
 #include <ZnEditorRuntime/EditorLinkSubsystem.h>
 #include <ZnEditorRuntime/EditorRuntime.products.generated.h> // ProductTraits(バージョンハッシュ)
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityAssembly.h> // WriteNamedFieldDocument
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(値を書く唯一の入口)
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/RenderViewBuilder.h>
@@ -399,7 +399,7 @@ namespace zen
 		IComponentEditVisualizer* const visualizer{ best->visualizer };
 		const uint64_t entity{ best->entity };
 		const ComponentHandle handle{ best->component };
-		const std::vector<std::byte> before{ WriteNamedFieldDocument(*component, component->GetTypeInfo()) };
+		const std::vector<std::byte> before{ WriteComponentValues(component, component->GetTypeInfo()) };
 		SetEdited(entity, handle, visualizer); // HandleClick の前に: 前の個体の EndEditing が新しいサブ選択を消さないように
 		const ComponentVisualizerReply reply{ visualizer->HandleClick(*component, world, click) };
 		switch (reply)
@@ -451,7 +451,7 @@ namespace zen
 			}
 		}
 		const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ _editedEntity }) };
-		const std::vector<std::byte> before{ WriteNamedFieldDocument(*component, component->GetTypeInfo()) };
+		const std::vector<std::byte> before{ WriteComponentValues(component, component->GetTypeInfo()) };
 		const ComponentVisualizerReply reply{ _editedVisualizer->HandleWorldClick(*component, world, click) };
 		switch (reply)
 		{
@@ -476,7 +476,7 @@ namespace zen
 			return false;
 		}
 		const WorldTransform world{ ComputeWorldTransform(_world, EntityHandle{ _editedEntity }) };
-		const std::vector<std::byte> before{ WriteNamedFieldDocument(*component, component->GetTypeInfo()) };
+		const std::vector<std::byte> before{ WriteComponentValues(component, component->GetTypeInfo()) };
 		const ComponentVisualizerReply reply{ _editedVisualizer->HandleKey(*component, world, key) };
 		if (reply == ComponentVisualizerReply::Modified)
 		{
@@ -533,7 +533,7 @@ namespace zen
 			return;
 		}
 		// Begin は最初に値が変わったときに送る(動かさずに離したら何も送らない)。基準は**書き戻す前**の値。
-		_dragStartFields = WriteNamedFieldDocument(*component, component->GetTypeInfo());
+		_dragStartFields = WriteComponentValues(component, component->GetTypeInfo());
 		// ギズモはもう 1 フレーム動いている(_previousWidget は FollowGizmo で合わせた開始姿勢)。
 		UpdateGizmoDrag(gizmo, /*sendLive*/ false);
 	}
@@ -604,7 +604,7 @@ namespace zen
 			return;
 		}
 		const std::vector<std::byte> current{ fields == nullptr
-			? WriteNamedFieldDocument(component, component.GetTypeInfo()) : std::vector<std::byte>{} };
+			? WriteComponentValues(&component, component.GetTypeInfo()) : std::vector<std::byte>{} };
 		const std::vector<std::byte>& document{ fields == nullptr ? current : *fields };
 		_link->Send<ComponentFieldsChangedMsg>([&](ProductBlobBuilder<ComponentFieldsChangedMsg>& builder)
 			{

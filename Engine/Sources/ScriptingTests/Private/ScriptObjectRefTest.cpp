@@ -1,12 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <ZnScripting/ScriptHost.h>
 #include <ZnEngine/Assets/ResPrefab.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityAssembly.h>
+#include <ZnEngine/Entity/ComponentValues.h>
 #include <ZnEngine/Entity/ObjectRefResolver.h>
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -94,9 +96,9 @@ namespace zen::test
 		*/
 		[[nodiscard]] std::vector<std::byte> BuildCooked()
 		{
-			BinaryWriter writer{ 4 };
-			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 4 };
+			BinaryWriter writer{ kCookedEntitiesVersion };
+			uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+			uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 3 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -113,7 +115,7 @@ namespace zen::test
 				uint64_t transformId{ 10 };
 				writer(transformType, transformId);
 				TransformComponent transform{};
-				SaveTagged(writer, transform);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 
 				String anchorType{ u8"ScriptComponent" };
 				uint64_t scriptId{ 11 };
@@ -140,7 +142,7 @@ namespace zen::test
 				uint64_t lightId{ 20 };
 				writer(lightType, lightId);
 				PointLightComponent light{};
-				SaveTagged(writer, light);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(light) }; writer(cookedFields); }
 			}
 			{
 				// entity 3 = "partner": Transform + 相手のスクリプト **× 2(同じ型。id 31 / 32)**。参照元(entity 1)より後ろ = 取り付けも後。
@@ -156,7 +158,7 @@ namespace zen::test
 				uint64_t transformId{ 30 };
 				writer(transformType, transformId);
 				TransformComponent transform{};
-				SaveTagged(writer, transform);
+				{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 
 				for (const uint64_t scriptId : { uint64_t{ 31 }, uint64_t{ 32 } })
 				{
@@ -174,11 +176,14 @@ namespace zen::test
 
 	TEST(ScriptObjectRefTest, TranslatesIdsInsideAnOpaqueDocument)
 	{
-		// blob の書き換えそのもの(managed 抜き): id → { EntityHandle の raw, ComponentHandle の serial }。長さは変わらない。
+		// アンカー(スクリプトの部品)の値を読む入口が、不透明な blob の中の参照だけを書き換える(managed 抜き):
+		// id → { EntityHandle の raw, ComponentHandle の serial }。長さは変わらない。
 		World world{};
 		const EntityHandle lamp{ world.CreateEntity("lamp") };
 		auto* light{ new PointLightComponent() };
 		world.GetEntity(lamp)->AddComponent(light);
+		EntityComponent* const anchor{ world.GetEntity(lamp)->CreateComponent(ComponentClass::Script(StringView{ u8"Game.Probe" })) };
+		ASSERT_NE(anchor, nullptr);
 
 		ObjectRefResolver lookup{};
 		lookup.RegisterEntity(2, lamp);
@@ -186,11 +191,13 @@ namespace zen::test
 
 		ZtfsDoc doc{};
 		doc.ObjectRef("Target", 2, 20).ObjectRef("Missing", 7, 70).EntityRefArray("Others", { 2, 99 });
-		std::vector<uint8_t> bytes{ doc.Bytes() };
-		const size_t sizeBefore{ bytes.size() };
-		ASSERT_TRUE(TranslateObjectRefsInDocument(
-			Span<std::byte>{ reinterpret_cast<std::byte*>(bytes.data()), bytes.size() }, lookup));
-		EXPECT_EQ(bytes.size(), sizeBefore);
+		const std::vector<uint8_t> source{ doc.Bytes() };
+		ASSERT_TRUE(ReadComponentValues(anchor, anchor->GetTypeInfo(),
+			Span<const std::byte>{ reinterpret_cast<const std::byte*>(source.data()), source.size() }, ComponentValueSource{ &lookup, nullptr }));
+		const Span<const std::byte> stored{ static_cast<ScriptComponent*>(anchor)->GetFields() };
+		std::vector<uint8_t> bytes(stored.size());
+		std::memcpy(bytes.data(), stored.data(), stored.size());
+		EXPECT_EQ(bytes.size(), source.size());
 
 		const auto readIds = [&bytes](const size_t valueOffset)
 		{
@@ -203,9 +210,12 @@ namespace zen::test
 		// "Missing": 15 + 16 + (1 + 7 + 1 + 1) = 41 → 知らない id は 0(参照なし)
 		EXPECT_EQ(readIds(41), (std::pair<uint64_t, uint64_t>{ 0, 0 }));
 
-		// 壊れた document は触らない。
-		std::vector<std::byte> garbage(9, std::byte{ 0xFF });
-		EXPECT_FALSE(TranslateObjectRefsInDocument(Span<std::byte>{ garbage.data(), garbage.size() }, lookup));
+		// 読めない document は書き換えずにそのまま持たせる(不透明。読めるかは managed が決める)。
+		const std::vector<std::byte> garbage(9, std::byte{ 0xFF });
+		ASSERT_TRUE(ReadComponentValues(anchor, anchor->GetTypeInfo(), Span<const std::byte>{ garbage.data(), garbage.size() },
+			ComponentValueSource{ &lookup, nullptr }));
+		const Span<const std::byte> kept{ static_cast<ScriptComponent*>(anchor)->GetFields() };
+		EXPECT_TRUE(std::equal(kept.begin(), kept.end(), garbage.begin(), garbage.end()));
 	}
 
 	TEST(ScriptObjectRefTest, CookedSpawnGivesScriptsObjectReferences)

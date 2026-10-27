@@ -462,6 +462,11 @@ namespace zen
 		return _link == nullptr || !_link->IsConnected() || !_link->ReceivesSceneFromEditor() || _snapshotComplete;
 	}
 
+	bool SceneSyncSubsystem::ReceivesSceneFromEditor() const noexcept
+	{
+		return _link != nullptr && _link->IsConnected() && _link->ReceivesSceneFromEditor();
+	}
+
 	void SceneSyncSubsystem::RegisterMessageHandlers()
 	{
 		// 自分が扱うメッセージ型だけを登録する(中央 switch は無い)。ハンドラは Open 済みの

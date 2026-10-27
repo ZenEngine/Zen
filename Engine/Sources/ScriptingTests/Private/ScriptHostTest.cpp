@@ -1,3 +1,4 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
 #include <cstdint>
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <gtest/gtest.h>
@@ -80,8 +81,8 @@ namespace zen::test
 		[[nodiscard]] std::vector<std::byte> BuildCookedPrefabWithScript()
 		{
 			BinaryWriter writer{ 3 };
-			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 4 };
+			uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+			uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -96,7 +97,7 @@ namespace zen::test
 			uint64_t transformLocalId{ 0 };
 			writer(transformType, transformLocalId);
 			TransformComponent transform{};
-			SaveTagged(writer, transform);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 			String scriptRecordType{ ScriptComponent::StaticTypeInfo().GetName() };
 			uint64_t scriptLocalId{ 0 };
 			String scriptType{ kSelfTestType };

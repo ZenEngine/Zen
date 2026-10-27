@@ -1,13 +1,18 @@
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h> // 構造変更(component 追加/削除)の観測者への通知点
+#include <ZnEngine/Components/ScriptComponent.h> // CreateComponent(スクリプト型) = アンカー
+#include <ZnCore/Logging/Log.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <atomic>
+#include <string>
 
 namespace zen
 {
 	namespace
 	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEntity, Info, All);
+
 		// ComponentHandle の採番(プロセス内ユニーク・単調増加=再利用されない)。
 		// atomic: World 未所属の Entity は World の単一書き手契約の外にあり、ワーカーで組み立てられ得る
 		// (Docs/Design/EntityLifecycle.md)。採番だけはどのスレッドから呼ばれても一意でなければならない。
@@ -52,11 +57,69 @@ namespace zen
 		}
 	}
 
-	EntityComponent* Entity::CreateComponent(const TypeInfo* componentType)
+	ComponentClass FindComponentClass(const StringView typeName)
 	{
+		if (typeName.IsEmpty())
+		{
+			return ComponentClass{};
+		}
+		if (const TypeInfo* const native{ TypeRegistry::Get().FindByName(typeName) })
+		{
+			return ComponentClass{ native };
+		}
+		return ComponentClass::Script(typeName);
+	}
+
+	ComponentClass ComponentClassOf(const EntityComponent& component)
+	{
+		if (const ScriptComponent* script{ Cast<const ScriptComponent>(&component) })
+		{
+			return ComponentClass::Script(StringView{ script->GetScriptType().data(), script->GetScriptType().size() });
+		}
+		return ComponentClass{ &component.GetTypeInfo() };
+	}
+
+	EntityComponent* Entity::CreateComponent(const ComponentClass& componentClass)
+	{
+		if (componentClass.IsScript())
+		{
+			// managed のスクリプト型 = アンカー(ScriptComponent)。型が入ってから追加の通知(OnComponentAdded)を出す。
+			auto* anchor{ new ScriptComponent() };
+			anchor->SetScriptType(componentClass.script);
+			AddComponent(anchor);
+			return anchor;
+		}
+		const TypeInfo* const componentType{ componentClass.native };
 		if (componentType == nullptr || !componentType->CanConstruct())
 		{
 			return nullptr;
+		}
+		if (componentType->IsChildOf(ScriptComponent::StaticTypeInfo()))
+		{
+			// アンカーは「どのスクリプトか」が無いと意味を持たない(型が空のまま追加の通知が出る)。
+			ZEN_LOG(LogEntity, Error, u8"スクリプトの部品は ComponentClass::Script(型名)で作ってください(ScriptComponent を直接作れません)。");
+			return nullptr;
+		}
+		// ZNCLASS(DisallowMultiple) の型は 2 個目を作らない(データの規則なので作る入口の 1 か所で守る。エディタ同期・cooked・
+		// スクリプトの AddComponent が全部ここを通る)。同じ実型なら既存の 1 個を返す(値はそこへ入る = 取りこぼさない)。
+		// 実型が違えば作れない。どちらも黙って通さない。
+		if (const TypeInfo* const root{ componentType->FindDisallowMultipleRoot() })
+		{
+			EntityComponent* conflict{ nullptr };
+			ForEachComponent([&](EntityComponent& component)
+				{
+					if (conflict == nullptr && component.GetTypeInfo().IsChildOf(*root))
+					{
+						conflict = &component;
+					}
+				});
+			if (conflict != nullptr)
+			{
+				ZEN_LOG(LogEntity, Warning,
+					u8"{Type} は同じ Entity に 1 個しか付けられません(DisallowMultiple)。2 個目は既存の個体へまとめます。",
+					componentType->GetName());
+				return &conflict->GetTypeInfo() == componentType ? conflict : nullptr;
+			}
 		}
 		// 型からデフォルト構築する(EntityComponent 派生・単一継承で先頭サブオブジェクト前提)。
 		// alignment は既定 new 境界内を想定(過大アラインのコンポーネントは未対応)。

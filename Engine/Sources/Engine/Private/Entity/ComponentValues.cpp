@@ -1,18 +1,19 @@
-#include <ZnCore/Reflection/ObjectRefTranslator.h>
-#include <ZnEngine/Entity/EntityAssembly.h>
+// 部品の値を読む / 書く唯一の入口(ZnEngine/Entity/ComponentValues.h。Docs/Design/EntityCreationAndValues.md)。
+// 形式 = ZTFS v2 名前キー document(C# StructValueTaggedCodec と同じ wire)。旧 EntityAssembly.cpp の値の半分をここへ分けた
+// (作る半分は World::CreateEntity / Entity::CreateComponent)。
+#include <ZnEngine/Entity/ComponentValues.h>
 
 #include <ZnAsset/FieldTaggedReader.h>
 #include <ZnAsset/FieldTaggedWriter.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Reflection/Cast.h>
+#include <ZnCore/Reflection/ObjectRefTranslator.h>
 #include <ZnCore/Reflection/TypeInfo.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/ScriptComponent.h>
-#include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/World.h>
-#include <ZnEngine/Scripting/ScriptComponentSink.h>
 
 #include <algorithm>
 #include <cstring>
@@ -25,10 +26,8 @@ namespace zen
 {
 	namespace
 	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEntityAssembly, Info, All);
-
 		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
-			ResourceManager& resources, ObjectRefTranslator* refs, AssetRefUsage usage = AssetRefUsage::None);
+			ResourceManager* resources, const ObjectRefLookup* refs, AssetRefUsage usage = AssetRefUsage::None);
 
 		/** フィールドの宣言から参照の使われ方(cook が ImportMap 行へ書くものと同じ)。 */
 		[[nodiscard]] AssetRefUsage UsageOf(const ReflectedField& field) noexcept
@@ -38,8 +37,9 @@ namespace zen
 
 		// ZTFS v2(名前キー)のフィールドを reflection(offset)でオブジェクトへ書き込む。型の継承チェーンを辿り、
 		// tagged 側に存在するフィールドだけ適用(欠落=既定のまま・未知=無視。スキーマ進化に強い)。
+		// resources = アセット参照のルート要求先(null = identity の代入だけ。cooked は ImportMap が閉包を運ぶ)。
 		void ApplyTaggedFields(void* object, const TypeInfo& type, const FieldTaggedValue& tagged,
-			ResourceManager& resources, ObjectRefTranslator* refs)
+			ResourceManager* resources, const ObjectRefLookup* refs)
 		{
 			for (const TypeInfo* t{ &type }; t != nullptr; t = t->GetSuper())
 			{
@@ -78,7 +78,7 @@ namespace zen
 
 		// 型記述(ReflectedTypeDesc)に従って値 1 個を書き込む。**フィールド自身と配列要素の両方がこの 1 関数を通る**。
 		void ApplyTaggedValue(std::byte* dst, const ReflectedTypeDesc& type, const FieldTaggedValue& value,
-			ResourceManager& resources, ObjectRefTranslator* refs, const AssetRefUsage usage)
+			ResourceManager* resources, const ObjectRefLookup* refs, const AssetRefUsage usage)
 		{
 			switch (type.kind)
 			{
@@ -145,11 +145,13 @@ namespace zen
 				type.resourceAssignFn(dst, ref);
 				// ライブ World は cook 済み ImportMap を持たない=参照代入がルート要求の境界。
 				// 参照先の Hard 閉包(mesh→material→texture 等)は fan-out が自動ロードする。
-				if (ref.IsValid())
+				// cooked(resources = null)は ImportMap が閉包と使われ方を運ぶので要求しない(依存側から要求すると
+				// ImportMap 欠落の cook バグを偶然補って隠す。ResourceManager::RequestRoots の約束)。
+				if (ref.IsValid() && resources != nullptr)
 				{
 					const ResourceId rootId{ ref };
-					resources.DeclareUsage(rootId, usage); // ロード要求より前に宣言(cooked の ImportMap 行と同じ)
-					resources.RequestRoots(Span<const ResourceId>{ &rootId, 1 });
+					resources->DeclareUsage(rootId, usage); // ロード要求より前に宣言(cooked の ImportMap 行と同じ)
+					resources->RequestRoots(Span<const ResourceId>{ &rootId, 1 });
 				}
 				break;
 			}
@@ -157,19 +159,20 @@ namespace zen
 			case ReflectedKind::ComponentRef:
 			{
 				// wire は ObjectRef(16B): { entityId, componentId }(エディタのセッション id)。
-				// ハンドルへの変換は呼び出し側の変換器(SceneSync の対応表)。id 0 は「参照なし」= ハンドルを無効にする。
+				// ハンドルへの変換は供給元の引き当て(ComponentValueSource::refs)。id 0 は「参照なし」= ハンドルを無効にする。
 				// 変換器が無い / wire が違う(古いエディタが文字列で送った等)場合は触らない。
+				// 引き当ては**その場で**(呼び手は参照先を全部作ってから読む = 前方参照も引ける)。未知の id は無効ハンドル。
 				uint64_t entityId{ 0 };
 				uint64_t componentId{ 0 };
 				if (refs != nullptr && value.TryGetObjectRef(entityId, componentId))
 				{
 					if (type.kind == ReflectedKind::EntityRef)
 					{
-						refs->LoadEntityRef(dst, entityId);
+						*reinterpret_cast<EntityHandle*>(dst) = entityId != 0 ? refs->FindEntity(entityId) : EntityHandle{};
 					}
 					else
 					{
-						refs->LoadComponentRef(dst, entityId, componentId);
+						*reinterpret_cast<ComponentHandle*>(dst) = componentId != 0 ? refs->FindComponent(entityId, componentId) : ComponentHandle{};
 					}
 				}
 				break;
@@ -189,84 +192,15 @@ namespace zen
 				break; // 未対応の kind は触らない(欠落 = 既定のまま)
 			}
 		}
-
-		[[nodiscard]] ScriptComponent* FindScriptAnchor(Entity& entity, const StringView scriptType)
-		{
-			const std::u8string_view wanted{ scriptType.GetData(), scriptType.Len() };
-			ScriptComponent* anchor{ nullptr };
-			entity.ForEachComponent([&](EntityComponent& component)
-				{
-					if (ScriptComponent* script{ Cast<ScriptComponent>(&component) };
-						script != nullptr && anchor == nullptr && std::u8string_view{ script->GetScriptType() } == wanted)
-					{
-						anchor = script;
-					}
-				});
-			return anchor;
-		}
-	}
-
-	ComponentTypeResolution ResolveComponentType(World& world, const StringView typeName)
-	{
-		ComponentTypeResolution result{};
-		result.native = TypeRegistry::Get().FindByName(typeName);
-		if (result.native == nullptr)
-		{
-			// native reflection に無い型名は managed スクリプト型の可能性(スクリプト型はエディタの schema にだけ
-			// 存在し、ランタイムでは ScriptComponent アンカー + managed インスタンスとして具現化する)。
-			const ScriptComponentSink* sink{ world.Subsystems().Get<ScriptComponentSink>() };
-			result.script = sink != nullptr && sink->IsScriptType(typeName);
-		}
-		return result;
-	}
-
-	EntityComponent* FindDisallowMultipleConflict(Entity& entity, const TypeInfo& type)
-	{
-		const TypeInfo* root{ type.FindDisallowMultipleRoot() };
-		if (root == nullptr)
-		{
-			return nullptr;
-		}
-		EntityComponent* conflict{ nullptr };
-		entity.ForEachComponent([&](EntityComponent& component)
-			{
-				if (conflict == nullptr && component.GetTypeInfo().IsChildOf(*root))
-				{
-					conflict = &component;
-				}
-			});
-		return conflict;
-	}
-
-	EntityComponent* CreateNativeComponent(Entity& entity, const TypeInfo& type)
-	{
-		// ZNCLASS(DisallowMultiple) の型は 2 個目を作らない。データ(cooked / エディタ同期)に 2 個目が居た場合は、
-		// 同じ実型なら既存の 1 個を返す(値はそこへ入る = 取りこぼさない)。実型が違えば作れない。どちらも黙って通さない。
-		if (EntityComponent* conflict{ FindDisallowMultipleConflict(entity, type) })
-		{
-			ZEN_LOG(LogEntityAssembly, Warning,
-				u8"{Type} は同じ Entity に 1 個しか付けられません(DisallowMultiple)。2 個目は既存の個体へまとめます。", type.GetName());
-			return &conflict->GetTypeInfo() == &type ? conflict : nullptr;
-		}
-		return entity.CreateComponent(&type);
-	}
-
-	EntityComponent* UpsertNativeComponent(Entity& entity, const TypeInfo& type)
-	{
-		if (EntityComponent* existing{ entity.FindComponentByType(&type) })
-		{
-			return existing;
-		}
-		return entity.CreateComponent(&type);
 	}
 
 	namespace
 	{
 		bool EncodeTaggedValue(const std::byte* src, const ReflectedTypeDesc& type, const ReflectedField* vectorField,
-			FieldWire& outWire, FieldTaggedWriter& out);
+			ObjectRefTranslator* refs, FieldWire& outWire, FieldTaggedWriter& out);
 
 		// 1 レコード(struct / コンポーネント)を書く。継承チェーンの全フィールドを名前 ordinal 昇順で。
-		void EncodeTaggedRecord(const void* object, const TypeInfo& type, FieldTaggedWriter& out)
+		void EncodeTaggedRecord(const void* object, const TypeInfo& type, ObjectRefTranslator* refs, FieldTaggedWriter& out)
 		{
 			std::vector<const ReflectedField*> fields{};
 			for (const TypeInfo* t{ &type }; t != nullptr; t = t->GetSuper())
@@ -288,7 +222,7 @@ namespace zen
 				FieldTaggedWriter value{};
 				FieldWire wire{ FieldWire::Null };
 				const std::byte* src{ static_cast<const std::byte*>(object) + field->offset };
-				if (EncodeTaggedValue(src, field->type, field, wire, value))
+				if (EncodeTaggedValue(src, field->type, field, refs, wire, value))
 				{
 					out.WriteField(std::u8string_view{ field->name }, wire, value.Bytes());
 				}
@@ -297,8 +231,9 @@ namespace zen
 
 		// 値 1 個(ApplyTaggedValue の逆)。書けない種類は false(フィールドごと省略 / 配列要素は Null)。
 		// vectorField = 配列フィールド自身(要素数と要素のアドレスを引く口)。配列要素・struct の中では null。
+		// refs = オブジェクト参照のハンドル → id 変換器(null = 参照は書かない)。
 		bool EncodeTaggedValue(const std::byte* src, const ReflectedTypeDesc& type, const ReflectedField* vectorField,
-			FieldWire& outWire, FieldTaggedWriter& out)
+			ObjectRefTranslator* refs, FieldWire& outWire, FieldTaggedWriter& out)
 		{
 			switch (type.kind)
 			{
@@ -373,7 +308,7 @@ namespace zen
 				{
 					return false;
 				}
-				EncodeTaggedRecord(src, *type.structType, out);
+				EncodeTaggedRecord(src, *type.structType, refs, out);
 				outWire = FieldWire::Struct;
 				return true;
 			case ReflectedKind::Vector:
@@ -390,7 +325,7 @@ namespace zen
 				{
 					FieldTaggedWriter item{};
 					FieldWire itemWire{ FieldWire::Null };
-					if (!EncodeTaggedValue(elements + i * vectorField->elementSize, vectorField->element, nullptr, itemWire, item))
+					if (!EncodeTaggedValue(elements + i * vectorField->elementSize, vectorField->element, nullptr, refs, itemWire, item))
 					{
 						itemWire = FieldWire::Null; // 位置が意味を持つので、書けない要素も Null で場所を保つ
 						item = FieldTaggedWriter{};
@@ -400,34 +335,34 @@ namespace zen
 				outWire = FieldWire::Array;
 				return true;
 			}
+			case ReflectedKind::EntityRef:
+			case ReflectedKind::ComponentRef:
+			{
+				// wire ObjectRef(16B = entityId + componentId)。id への変換は呼び出し側の変換器(cooked local id 等)。
+				// 変換器が無ければ書かない(受け手は今の値のまま。実行時ハンドルを id として運ばない)。
+				if (refs == nullptr)
+				{
+					return false;
+				}
+				uint64_t entityId{ 0 };
+				uint64_t componentId{ 0 };
+				if (type.kind == ReflectedKind::EntityRef)
+				{
+					entityId = refs->SaveEntityRef(src);
+				}
+				else
+				{
+					refs->SaveComponentRef(src, entityId, componentId);
+				}
+				out.WriteUInt64(entityId);
+				out.WriteUInt64(componentId);
+				outWire = FieldWire::ObjectRef;
+				return true;
+			}
 			default:
-				return false; // EntityRef / ComponentRef / Map 等(受け手は今の値のまま)
+				return false; // Map 等(受け手は今の値のまま)
 			}
 		}
-	}
-
-	std::vector<std::byte> WriteNamedFieldDocument(const EntityComponent& component, const TypeInfo& type)
-	{
-		FieldTaggedWriter out{};
-		out.WriteHeader();
-		EncodeTaggedRecord(&component, type, out);
-		return out.TakeBytes();
-	}
-
-	bool ApplyNamedFieldDocument(
-		EntityComponent& component, const TypeInfo& type, const Span<const std::byte> document, ResourceManager& resources,
-		ObjectRefTranslator* refs)
-	{
-		const std::optional<FieldTaggedValue> root{ ParseFieldTagged(document) };
-		if (!root.has_value())
-		{
-			return false;
-		}
-		ApplyTaggedFields(&component, type, *root, resources, refs);
-		// reflection 直書き(セッターを通らない)なので明示マークする。描画反映は binder の PreRender flush
-		// (SyncEntity は entity 全体を再導出 = TransformComponent の変更が sibling の mesh/light に波及)。
-		component.MarkChanged();
-		return true;
 	}
 
 	namespace
@@ -456,8 +391,8 @@ namespace zen
 			uint64_t Var() noexcept
 			{
 				uint64_t result{ 0 };
-				int shift{ 0 };
-				for (int i{ 0 }; i < 10; ++i)
+				int32_t shift{ 0 };
+				for (int32_t i{ 0 }; i < 10; ++i)
 				{
 					if (err || Remaining() < 1) { err = true; return 0; }
 					const uint8_t b{ static_cast<uint8_t>(*p++) };
@@ -479,7 +414,7 @@ namespace zen
 				if (c.Remaining() != 16) { c.err = true; return; }
 				uint64_t ids[2]{ 0, 0 }; // entityId, componentId
 				std::memcpy(ids, c.p, sizeof(ids));
-				const ComponentHandle component{ ids[1] != 0 ? lookup.FindComponent(ids[1]) : ComponentHandle{} };
+				const ComponentHandle component{ ids[1] != 0 ? lookup.FindComponent(ids[0], ids[1]) : ComponentHandle{} };
 				const EntityHandle entity{ component.IsValid() ? component.owner : lookup.FindEntity(ids[0]) };
 				const uint64_t handles[2]{ entity.raw, component.serial };
 				std::memcpy(c.p, handles, sizeof(handles));
@@ -522,110 +457,71 @@ namespace zen
 				c.p += static_cast<size_t>(length);
 			}
 		}
-	}
+	
 
-	bool TranslateObjectRefsInDocument(const Span<std::byte> document, const ObjectRefLookup& lookup)
-	{
-		if (document.size() < 6)
+		/** 不透明な document(スクリプトの値)の中の wire ObjectRef だけを、その場で実行時の値へ書き換える(長さは変わらない)。 */
+		bool TranslateObjectRefsInDocument(const Span<std::byte> document, const ObjectRefLookup& lookup)
 		{
-			return document.size() == 0; // 空 = 既定値のスクリプト(書き換えるものが無い)
-		}
-		// 先に読み取り専用のパーサで検証する(壊れた document を途中まで書き換えない)。
-		if (!ParseFieldTagged(Span<const std::byte>{ document.data(), document.size() }).has_value())
-		{
-			return false;
-		}
-		PatchCursor cursor{ document.data() + 6, document.data() + document.size() }; // 'ZTFS' + version の後ろ
-		PatchRecord(cursor, lookup);
-		return !cursor.err;
-	}
-
-	bool DetachNativeComponent(Entity& entity, const TypeInfo& type)
-	{
-		EntityComponent* component{ entity.FindComponentByType(&type) };
-		if (component == nullptr)
-		{
-			return false;
-		}
-		// binding の解放は OnComponentRemoving 観測者(binder)が行い、DestroyComponent 自身が
-		// 変更リストへ積む → flush の SyncEntity diff が索引の残滓を掃除する(明示 Sync 不要)。
-		entity.DestroyComponentImmediate(component->GetComponentHandle());
-		return true;
-	}
-
-	ScriptComponent* CreateScriptAnchor(Entity& entity, const StringView scriptType)
-	{
-		auto* anchor{ new ScriptComponent() };
-		anchor->SetScriptType(std::u8string{ scriptType.GetData(), scriptType.Len() });
-		entity.AddComponent(anchor); // 所有はエンティティ(値は後から AttachScriptComponent で入れる)
-		return anchor;
-	}
-
-	bool DetachComponent(Entity& entity, const ComponentHandle component)
-	{
-		bool attached{ false };
-		entity.ForEachComponent([&](EntityComponent& candidate)
+			if (document.size() < 6)
 			{
-				attached = attached || candidate.GetComponentHandle() == component;
-			});
-		if (!attached)
+				return document.size() == 0; // 空 = 既定値のスクリプト(書き換えるものが無い)
+			}
+			// 先に読み取り専用のパーサで検証する(壊れた document を途中まで書き換えない)。
+			if (!ParseFieldTagged(Span<const std::byte>{ document.data(), document.size() }).has_value())
+			{
+				return false;
+			}
+			PatchCursor cursor{ document.data() + 6, document.data() + document.size() }; // 'ZTFS' + version の後ろ
+			PatchRecord(cursor, lookup);
+			return !cursor.err;
+		}
+	}
+
+	bool ReadComponentValues(
+		void* object, const TypeInfo& type, const Span<const std::byte> document, const ComponentValueSource& source)
+	{
+		if (type.IsChildOf(ScriptComponent::StaticTypeInfo()))
+		{
+			// スクリプトの値は C++ から見て不透明(復号は managed)。中のオブジェクト参照(wire ObjectRef)だけ実行時の値へ
+			// 書き換えてアンカーに持たせ、World の通知で managed へ届ける(購読者の居ない運転ではアンカーと値だけ残る)。
+			ScriptComponent& anchor{ *static_cast<ScriptComponent*>(object) };
+			std::vector<std::byte> fields{ document.begin(), document.end() };
+			if (source.refs != nullptr && !TranslateObjectRefsInDocument(Span<std::byte>{ fields.data(), fields.size() }, *source.refs))
+			{
+				// ZTFS として読めない blob は何も書き換えずそのまま渡す(不透明。読めるかは managed が決める)。
+				fields.assign(document.begin(), document.end());
+			}
+			anchor.SetFields(Span<const std::byte>{ fields.data(), fields.size() });
+			if (World* const world{ anchor.GetWorld() })
+			{
+				world->NotifyScriptValuesChanged(anchor.GetComponentHandle().owner, anchor);
+			}
+			return true;
+		}
+		const std::optional<FieldTaggedValue> root{ ParseFieldTagged(document) };
+		if (!root.has_value())
 		{
 			return false;
 		}
-		entity.DestroyComponentImmediate(component);
+		ApplyTaggedFields(object, type, *root, source.rootRequests, source.refs);
+		if (type.IsChildOf(EntityComponent::StaticTypeInfo()))
+		{
+			// reflection 直書き(セッターを通らない)なので明示マークする(描画反映は binder の flush。World 未所属は no-op)。
+			static_cast<EntityComponent*>(object)->MarkChanged();
+		}
 		return true;
 	}
 
-	ScriptComponent* AttachScriptComponent(
-		World& world, const EntityHandle id, Entity& entity, const StringView scriptType, const Span<const std::byte> fields,
-		const ComponentHandle existing, const bool createNew)
+	std::vector<std::byte> WriteComponentValues(const void* object, const TypeInfo& type, ObjectRefTranslator* refs)
 	{
-		// 個体の指定があればそのアンカー(同じ Entity・同じスクリプト型のものに限る)。無ければ createNew に従う。
-		ScriptComponent* anchor{ nullptr };
-		if (existing.IsValid())
+		if (type.IsChildOf(ScriptComponent::StaticTypeInfo()))
 		{
-			entity.ForEachComponent([&](EntityComponent& candidate)
-				{
-					if (ScriptComponent* script{ Cast<ScriptComponent>(&candidate) };
-						script != nullptr && candidate.GetComponentHandle() == existing
-						&& std::u8string_view{ script->GetScriptType() } == std::u8string_view{ scriptType.GetData(), scriptType.Len() })
-					{
-						anchor = script;
-					}
-				});
+			const Span<const std::byte> fields{ static_cast<const ScriptComponent*>(object)->GetFields() };
+			return std::vector<std::byte>{ fields.begin(), fields.end() };
 		}
-		if (anchor == nullptr && !createNew)
-		{
-			anchor = FindScriptAnchor(entity, scriptType);
-		}
-		// 値はアンカーが運ぶ(LevelTransition.md §2.1)。managed へは World の通知だけで届く = Sink の登録の有無や
-		// World の種類(エディタ / Play)に依存しない。
-		if (anchor == nullptr)
-		{
-			anchor = new ScriptComponent();
-			anchor->SetScriptType(std::u8string{ scriptType.GetData(), scriptType.Len() });
-			anchor->SetFields(fields); // 追加の通知(OnComponentAdded)の時点で値が入っている = 値つきでインスタンスが作られる
-			entity.AddComponent(anchor); // 所有はエンティティ
-			return anchor;
-		}
-		anchor->SetFields(fields); // 既存の個体 = 値の再送(個体 = アンカー)
-		world.NotifyScriptValuesChanged(id, *anchor);
-		return anchor;
-	}
-
-	bool DetachScriptComponent(World& world, const EntityHandle id, Entity& entity, const StringView scriptType)
-	{
-		if (ScriptComponent* anchor{ FindScriptAnchor(entity, scriptType) })
-		{
-			// アンカー破棄 → WorldObserver 経由で managed 側の detach が自動で走る(手動通知しない)。
-			entity.DestroyComponentImmediate(anchor->GetComponentHandle());
-			return true;
-		}
-		if (ScriptComponentSink* sink{ world.Subsystems().Get<ScriptComponentSink>() })
-		{
-			sink->OnScriptDetached(id, scriptType); // アンカー未生成(旧状態/取りこぼし)の保険
-			return true;
-		}
-		return false;
+		FieldTaggedWriter out{};
+		out.WriteHeader();
+		EncodeTaggedRecord(object, type, refs, out);
+		return out.TakeBytes();
 	}
 }

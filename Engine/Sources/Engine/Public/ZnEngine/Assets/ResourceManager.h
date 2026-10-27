@@ -171,6 +171,13 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API ResourceState GetState(const ResourceId& id) const;
 
 		/**
+		* この資産の場所(RegisterAssetPath / RegisterAssetFile)が登録済みならそのパス、未登録は nullptr(ゲームスレッド)。
+		* 失敗の行が「場所の未着」(エディタの cook-on-resolve が後から登録する = 待てば来る)か「読めなかった」かの区別に使う
+		* (Play 前の閉包の待ち。Docs/Design/PlayPathUnificationPlan.md D2)。
+		*/
+		[[nodiscard]] const std::u8string* FindAssetPath(const ResourceId& id) const { return _catalog.FindPath(id.value); }
+
+		/**
 		* 行が ReadyWithHardDeps へ昇格した時に呼ばれるリスナー(ゲームスレッド・PumpLoads 内)。
 		* binder が「fallback で描き始めた消費側の再解決」に使う。戻り値のトークンで解除。
 		*/
@@ -216,7 +223,7 @@ namespace zen
 		* 参照の使われ方(AssetRefUsage。例: テクスチャの全 mip を GPU で読む)を宣言する。宣言は資産ごとに OR で累積し、
 		* 以後消えない(同じ資産を別の場所で使っても安全側)。cooked の ImportMap 行に書かれた使われ方は、参照元を
 		* デコードした時点(依存の fan-out = 参照先のロードより前)で自動で宣言される。ライブ World の参照代入
-		* (EntityAssembly)はフィールドの宣言から呼ぶ。ゲームスレッド専用。
+		* (ReadComponentValues)はフィールドの宣言から呼ぶ。ゲームスレッド専用。
 		*/
 		ZNENGINE_API void DeclareUsage(const ResourceId& id, AssetRefUsage usage);
 		/** 宣言済みの使われ方(無ければ None)。 */

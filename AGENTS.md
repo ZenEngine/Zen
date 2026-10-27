@@ -69,6 +69,10 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
   Fence/Queue に先回りの防御的 mutex を足さない(Submit/Fence 待ちは単一スレッドの運用)。
 - RenderGraph: 同じ物理テクスチャを 1 つのグラフへ 2 回 `ImportTexture` しない(別リソース扱いになりバリアが出ない)。
   同じフレームで書いて読むなら同じ RG ハンドルを使う。
+- **Entity を「作る」と部品の値を「読む / 書く」は別の部品で、それぞれ入口は 1 つ**(UE の `SpawnActor` + `FArchive` / Unity の
+  `Instantiate` + SerializedFile と同じ形)。「組み立て」のような両方を束ねる層を作らない。呼び手(エディタ同期・cooked の実体化・
+  World の複製・cook)が経路ごとに選ぶ変種(Create / Upsert / Prepare / Assemble …)を増やさない。経路で違ってよいのは
+  「供給元」(どこから来たか・参照 id の対応表・完成を知る時点)だけ。値の形式も 1 つ(片方だけ直る事故 = #54)。
 
 ## 4. Slang の規約
 - `DescriptorHandle<T>` は既定で wave 内一様とみなされる。**wave 内で値が変わりうる index**(画素・スレッドごとに選ぶ値、

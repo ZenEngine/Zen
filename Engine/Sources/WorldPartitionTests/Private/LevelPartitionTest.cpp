@@ -1,3 +1,5 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
 #include <ZnWorldPartitionCook/LevelPartitioner.h>
 
@@ -25,8 +27,8 @@ namespace zen::test
 
 	namespace
 	{
-		constexpr uint32_t kCookedMagic{ 0x5A504642u }; // 'ZPFB'(PrefabCookHost と同じ)
-		constexpr uint32_t kCookedVersion{ 4 };
+		constexpr uint32_t kCookedMagic{ kCookedEntitiesMagic }; // 'ZPFB'(PrefabInstantiator.h)
+		constexpr uint32_t kCookedVersion{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2
 
 		const Guid kRock{ 0x1111, 0x1 };
 		const Guid kHouse{ 0x2222, 0x2 };
@@ -75,7 +77,7 @@ namespace zen::test
 						String typeName{ type.GetName() };
 						uint64_t componentId{ ++nextComponent };
 						writer(typeName, componentId);
-						SaveTagged(writer, object, type);
+						{ std::vector<std::byte> cookedFields{ WriteComponentValues(object, type) }; writer(cookedFields); }
 					};
 					if (entity.transform)
 					{

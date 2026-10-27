@@ -55,10 +55,13 @@
 - TOML のオブジェクト配列は `TomlTableArray`。`TomlArray` に `TomlTable` を入れると Tomlyn の往復で読めない(既定のまま = 変更が消えたように見える)。
 - `uint64_t` の ZNPROPERTY はエディタ側で `long` のビットパターン(`ZnTypeRef.Int`)。全 Block = 0xAAAA... は負数として見えるが正常。
 - 結線済みのボディはプロジェクト設定の変更に追従しない(次の結線から)。
-- **#54(PIE でプリセット名が解けない)の根本原因 = エディタ→ランタイムの部品の値の写し(`EntityAssembly.cpp` `ApplyTaggedValue`)が
+- **#54(PIE でプリセット名が解けない)の根本原因 = エディタ→ランタイムの部品の値の写し(旧 `EntityAssembly.cpp` `ApplyTaggedValue`)が
   String 欄を黙って捨てていた**(2026-10-27 に修正)。cooked レベルは `LoadTagged` が String を読むのでスタンドアロンだけ動いていた。
   以後、結線時にプリセット名が起動構成に無ければ `[physics] … プリセット '…' が World の起動構成に無い` を Info で残す。
   SpeedSter の `CollisionResponseWorkaround`(#53/#54 の回避)は不要になった。
+  再発防止(2026-10-27): cooked('ZPFB' v5)・PIE・World の複製の値は ZTFS v2 の 1 形式で、読み口は `ReadComponentValues` 1 つ
+  (EntityCreationAndValues.md)= 「片方だけ String を捨てる」は起きない。全 kind の往復は
+  `ComponentValuesTest.EveryReflectedKindRoundTripsThroughTheCookedReader`。
 
 ## 4. 後回し
 

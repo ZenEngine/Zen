@@ -475,6 +475,15 @@ namespace zen
 				{
 					reset.phase = ResetPhase::WaitReady;
 				}
+				else if (_play.GetStartState() == PlayStartState::Failed)
+				{
+					// Play 前の閉包の待ちが上限を超えた(PlayPathUnificationPlan.md D2)。理由(未到着の資産)をそのまま返す。
+					const String& failure{ _play.GetStartFailure() };
+					std::u8string reason{ u8"game.reset failed: " };
+					reason.append(failure.GetData(), failure.Len());
+					FailPending(reason);
+					return;
+				}
 				break;
 			case ResetPhase::WaitReady:
 				if (clock != nullptr && clock->IsPauseEffective())

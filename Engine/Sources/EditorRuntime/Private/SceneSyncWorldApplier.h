@@ -1,9 +1,8 @@
 #pragma once
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
-#include <ZnEngine/Entity/EntityAssembly.h>  // ObjectRefLookup
+#include <ZnEngine/Entity/ComponentValues.h> // ObjectRefLookup
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnEngine/Entity/EntityHandle.h>
-#include <ZnCore/Reflection/ObjectRefTranslator.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Misc/Guid.h>
 #include <cstddef>
@@ -29,7 +28,8 @@ namespace zen
 	* (保持型 features)の唯一の更新起点(+dev 初期化)で、毎フレームの World 全走査は存在しない。
 	*
 	* コンポーネントの組み立て(型名の振り分け・upsert・ZTFS 適用・スクリプトのアンカー+sink 通知)は
-	* Engine の EntityAssembly(cooked 実体化と共通の入口)に委ね、ここはエディタ id ⇄ native id の写像と
+	* Engine の入口(作る = World::CreateEntity / Entity::CreateComponent、値 = ReadComponentValues。cooked 実体化と共通)に委ね、
+	* ここはエディタ id ⇄ native id の写像と
 	* メッセージ→操作の対応だけを持つ。
 	*/
 	class SceneSyncWorldApplier final
@@ -77,21 +77,13 @@ namespace zen
 		[[nodiscard]] ZNEDITORRUNTIME_API uint64_t ToEditorComponentId(ComponentHandle component) const;
 
 	private:
-		/** エディタ id → 実行時ハンドル(オブジェクト参照の適用)。未知の id は無効ハンドル。書き出し方向は使わない。 */
-		class EditorIdRefs final : public ObjectRefTranslator, public ObjectRefLookup
+		/** エディタ id → 実行時ハンドル(オブジェクト参照の適用)。未知の id は無効ハンドル。 */
+		class EditorIdRefs final : public ObjectRefLookup
 		{
 		public:
 			explicit EditorIdRefs(const SceneSyncWorldApplier& owner) : _owner{ owner } {}
-			[[nodiscard]] uint64_t SaveEntityRef(const void*) override { return 0; }
-			void SaveComponentRef(const void*, uint64_t& outEntityId, uint64_t& outComponentId) override
-			{
-				outEntityId = 0;
-				outComponentId = 0;
-			}
-			void LoadEntityRef(void* handle, uint64_t entityId) override;
 			[[nodiscard]] EntityHandle FindEntity(uint64_t entityId) const override;
-			[[nodiscard]] ComponentHandle FindComponent(uint64_t componentId) const override;
-			void LoadComponentRef(void* handle, uint64_t entityId, uint64_t componentId) override;
+			[[nodiscard]] ComponentHandle FindComponent(uint64_t entityId, uint64_t componentId) const override;
 
 		private:
 			const SceneSyncWorldApplier& _owner;

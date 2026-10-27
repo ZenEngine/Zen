@@ -240,6 +240,11 @@ class MeshColliderComponent : public ColliderComponent
   固定ステップ(`Step`)だけを Play が回す。編集中の配置・姿勢変更・表示状態・削除は結線層(`ComponentBinding.md`)が追従する。
 - Simulate / PIE の開始時点でボディは揃っている。非同期の形状構築が残る間は **`IsReady()`(pending が 0)になるまで固定ステップを
   回さない**。キャラクター・Dynamic の `activate` も同じ条件で抑止する(床が無い間に落ちない)。
+  - 実装状況(2026-10-27): `IsReady()` / `PendingBindingCount()`(未処理の結線要求 + メッシュ / 地形 / 焼き込み配置の待ち)は実装済み。
+    PIE / スタンドアロンの Play は `PlaySessionSubsystem` がこれと資産の閉包を待ってから始める(GameFramework.md §4 の 0'。
+    PlayPathUnificationPlan.md D2)。テスト = `PhysicsTests/ColliderBindingTest.MeshColliderWaitingForItsMeshKeepsAttachmentNotReady`。
+    **固定ステップ自体を `IsReady()` で止める門は未実装**(Play の開始は待つので、残るのは Play 中に後から来る物 = World Partition の
+    セル等。下の cell 粒度と一緒に扱う)。
 - cell 単位の予算付き結線は WorldPartition 側の課題として `RenderThread_WorldPartition_FastGeo_Review.md`
   §5(「必要な collision が未準備の領域へ gameplay を進めない」)に接続。同じ `IsReady` を cell 粒度にする。
 - **編集中の問い合わせは同じボディへ**。ピッキングは GPU、床スナップ / クリックの当たり / 川の障害物 / C# の `QueryCastRay` /

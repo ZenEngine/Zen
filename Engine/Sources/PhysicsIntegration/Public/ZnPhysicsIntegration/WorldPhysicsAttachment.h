@@ -59,7 +59,7 @@ namespace zen
 	*  3. 上記が無く TerrainComponent(HeightField)
 	*  4. それ以外は結線なし。**StaticMeshComponent 単独は当たらない**(暗黙経路なし。D4)
 	* RigidBodyComponent が無ければ Static。結線の要求は OnEntityReady(完成通知。cooked 実体化もエディタ SceneSync も
-	* 同じ契約 = EntityAssembly.md)と Ready 後の Added、処理は同期点(Update 位相の先頭の tick と、Step の先頭)。
+	* 同じ契約 = EntityCreationAndValues.md)と Ready 後の Added、処理は同期点(Update 位相の先頭の tick と、Step の先頭)。
 	* 編集中の World にも剛体は立つ(クエリ/PIE 準備)が、**シミュレーションは BeginPlay〜EndPlay の間だけ**(tick は play 中のみ
 	* Step を回す。編集中の World でキャラクターが落ちて編集状態を汚さない。Step() の直接呼び出しは常に進む=テスト/手動駆動)。
 	* 形状はワールドスケール焼き込み(メッシュ系は ScaledShape)で生成し、スケール変更・collider 値の変更は作り直し(Rebind)で追従する。
@@ -114,6 +114,16 @@ namespace zen
 		void SetResourceManager(ResourceManager* resources) noexcept { _resources = resources; }
 		/** 結線済みの焼き込み配置ボディ数(テスト/統計用)。 */
 		[[nodiscard]] size_t PlacedBodyCount() const noexcept;
+		/**
+		* 結線の待ちの数: 未処理の結線要求 + 資産待ち / 形状の構築待ち(collider のメッシュ・地形・焼き込み配置)の Entity。
+		* Play の開始(PlaySessionSubsystem の閉包の待ち)と Collision.md §3-8 の IsReady が読む。
+		*/
+		[[nodiscard]] size_t PendingBindingCount() const noexcept
+		{
+			return PendingBindRequestCount() + _pendingMeshBindings.size() + _pendingTerrainBindings.size() + _pendingPlacedBindings.size();
+		}
+		/** 結線の待ちが無い(= 当たるべき物が全部当たる状態。Collision.md §3-8)。 */
+		[[nodiscard]] bool IsReady() const noexcept { return PendingBindingCount() == 0; }
 		/** 焼き込み配置の直近の反映(CommitPlacedDelta)の量(テスト / 計測用。§13.17.1)。 */
 		struct PlacedCommitStats final
 		{

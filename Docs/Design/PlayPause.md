@@ -245,7 +245,7 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 | 物理・アニメ・カメラ・ゲーム UI | `WorldDeltaSeconds` / `UiDeltaSeconds`(止まったフレームは 0。準備完了の瞬間も同じフレームから 0) |
 | C# | FrameContext に `Advancing` / `PauseRequested`(interop v30)。`ScriptHost.Halted`・`HaltIfPauseRequested`(`GameSession.SetGameplayOpen(true)` が呼ぶ)・`RunDeferredStarts`(attach の生成 → OnBegin → Ready)・`ZnTaskScheduler.Pump` の打ち切り・`InvokeOrDeferContinuation`(async 完了時の再開の保留。停止では実行せず捨てる) |
 | 描画 | ビューの時刻 = そのシーンの時計(GameWorld は環境時計)。雲の周期の剰余を double で取り、履歴の世代が変わったら差を取らない。植生の風の前時刻はビューごと(`ViewportHistory::foliageWind`) |
-| エディタ | `PlayStateMsg`(ランタイム → エディタ。変化時のみ)。シェルフの ⏸ / ⏭、キーは Pause / F10(ランタイム側のショートカットにも同じ割り当て) |
+| エディタ | `PlayStateMsg`(ランタイム → エディタ。変化時のみ)。シェルフの ⏸ / ⏭、キーは Pause / F10(ランタイム側のショートカットにも同じ割り当て)。**`playing` も写す**(`PlayModeService.IsPlaying`): Play の真実はランタイムの `PlaySessionSubsystem` で、ゲームビューポートの Escape(Stop)・console の `play` / `stop`・`--play` はランタイム側だけで状態が変わるので、エディタの ▶/■ はこの通知を鏡にする(2026-10-27 まで Pause しか写しておらず Escape 後にボタンが戻らなかった)。キーをエディタへ転送して編集側で止める形は採らない(スタンドアロン・ヘッドレスでも Escape が効く必要がある = 決定の場所はランタイム 1 つ) |
 | テスト | EngineTests `WorldGameClockTest`(5)、PhysicsTests `DebugPauseHoldsAndStepAdvancesExactlyOneFixedStep`、ScriptingTests `ReservedPauseStopsAtReadyAndStepResumes` / `PauseHoldsContinuationsAndWorldSwitchCompletesIntoPause` |
 
 未実装・未検証: エディタ側の受信(`PlayStateMsg` → ボタン表示)の自動テスト、ホットリロード保留の自動テスト、植生の風の前時刻の描画テスト(2 ビュー)、実機での目視確認。

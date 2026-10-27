@@ -1,4 +1,17 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
 #include <ZnCore/Strings/String.h>
+#include <ZnAsset/AssetFile.h>
+#include <ZnAsset/ProductBlob.h>
+#include <ZnEngine/Assets/Products/PrefabProduct.h>
+#include <ZnEngine/Engine.products.generated.h> // ProductTraits<PrefabProduct>
+#include <ZnEngine/Components/CharacterControllerComponent.h>
+#include <ZnEngine/Components/PlayerInputComponent.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZenTesting/RepositoryPaths.h>
+#include <cstring>
+#include <filesystem>
+#include <optional>
+#include <string_view>
 #include <ZnCore/Containers/Span.h>
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldTransform.h>
@@ -27,8 +40,8 @@ using namespace zen;
 
 namespace
 {
-	constexpr uint32_t kCookedMagic{ 0x5A504642u }; // 'ZPFB'(PrefabInstantiator.cpp と一致)
-	constexpr uint32_t kCookedVersion{ 4 }; // v4: コンポーネント record に componentLocalId(型名の直後)
+	constexpr uint32_t kCookedMagic{ kCookedEntitiesMagic }; // 'ZPFB'(PrefabInstantiator.h)
+	constexpr uint32_t kCookedVersion{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2
 	uint64_t noComponentId{ 0 }; // 参照されないコンポーネント(BinaryWriter は左辺値で受けるので非 const)
 
 	/** root("spawned-root": Transform+PointLight(intensity=42))+子("spawned-child": Transform)の cooked。 */
@@ -53,12 +66,12 @@ namespace
 			String transformType{ u8"TransformComponent" };
 			writer(transformType, noComponentId);
 			TransformComponent transform{};
-			SaveTagged(writer, transform);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 			String lightType{ u8"PointLightComponent" };
 			writer(lightType, noComponentId);
 			PointLightComponent light{};
 			light.SetIntensity(42.0f);
-			SaveTagged(writer, light);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(light) }; writer(cookedFields); }
 		}
 		// child(localId=2, parent=1)
 		{
@@ -72,7 +85,7 @@ namespace
 			String transformType{ u8"TransformComponent" };
 			writer(transformType, noComponentId);
 			TransformComponent transform{};
-			SaveTagged(writer, transform);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 		}
 
 		const Span<const std::byte> data{ writer.GetData() };
@@ -112,7 +125,7 @@ namespace
 		writer(transformType, noComponentId);
 		TransformComponent transform{};
 		transform.SetLocalTransform(Vector3f{ 7.0f, 0.0f, 0.0f }, Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
-		SaveTagged(writer, transform);
+		{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 		const Span<const std::byte> data{ writer.GetData() };
 		return std::vector<std::byte>{ data.begin(), data.end() };
 	}
@@ -280,4 +293,119 @@ TEST(PrefabSpawnTest, RejectsCorruptCookedPayload)
 	const PrefabSpawnResult result{ SpawnPrefab(world, resources, prefab, EntityHandle{}, WorldTransform{}) };
 	EXPECT_TRUE(result.entities.empty());
 	EXPECT_TRUE(world.Roots().empty());
+}
+
+// ---- 実 cooked を読む(C# cook → PrefabCookHost → 'ZPFB' v5 → PrefabInstantiator の言語境界を実データで往復) ----
+// SpeedSter の走者 Prefab(PF_Runner)は native の値に String(衝突プリセット)・float・ResourceRef の配列・子の Struct を持つ。
+// cooked v4 までの経路では別の読み口(LoadTagged)を通っていた = PIE(SceneSync)と同じ読み口で読めることをここで確かめる。
+// サンプルは git 管理外なので、cooked が無ければ SKIP(理由つき)。
+namespace
+{
+	/** cooked の置き場から、native の値を持つ Prefab product を全部読む(版の合わない 'ZPFB' は oldVersion に数える)。 */
+	struct CookedPrefabs final
+	{
+		std::vector<std::vector<std::byte>> entities{};
+		uint32_t oldVersion{ 0 };
+	};
+
+	[[nodiscard]] CookedPrefabs ReadCookedPrefabs(const std::filesystem::path& directory)
+	{
+		CookedPrefabs result{};
+		std::error_code error{};
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ directory, error })
+		{
+			if (!entry.is_regular_file() || entry.path().extension() != L".znasset")
+			{
+				continue;
+			}
+			const std::u8string path{ entry.path().u8string() };
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			if (!header || !header->isProduct || header->assetTypeId != ResPrefab::kTypeId)
+			{
+				continue;
+			}
+			ProductStorage payload{};
+			if (!ReadAssetPayload(path.c_str(), *header, payload))
+			{
+				continue;
+			}
+			const std::optional<ProductView<PrefabProduct>> view{ ProductView<PrefabProduct>::Open(payload.Bytes()) };
+			if (!view)
+			{
+				continue;
+			}
+			const std::optional<Span<const uint8_t>> entities{ view->TryResolve(view->Root().entities) };
+			if (!entities || entities->size() < 8)
+			{
+				continue;
+			}
+			uint32_t version{ 0 };
+			std::memcpy(&version, entities->data() + 4, sizeof(version));
+			if (version != kCookedEntitiesVersion)
+			{
+				++result.oldVersion;
+				continue;
+			}
+			const auto* bytes{ reinterpret_cast<const std::byte*>(entities->data()) };
+			result.entities.emplace_back(bytes, bytes + entities->size());
+		}
+		return result;
+	}
+}
+
+TEST(PrefabSpawnTest, SpeedSterCookedRunnerReadsNativeValuesThroughTheSceneSyncReader)
+{
+	const std::filesystem::path repository{ zen::test::RepositoryRoot() };
+	ASSERT_FALSE(repository.empty()) << "リポジトリのルート(AGENTS.md)をテスト exe の場所から見つけられない";
+	const std::filesystem::path cookedDir{ repository / L"Samples/SpeedSter/Intermediate/Cooked" };
+	std::error_code error{};
+	if (!std::filesystem::is_directory(cookedDir, error))
+	{
+		GTEST_SKIP() << "SpeedSter の cooked が無い(zen --project Samples/SpeedSter/SpeedSter.znproj cook /Game/Prefabs/PF_Runner.znasset --runtime)";
+	}
+	const CookedPrefabs cooked{ ReadCookedPrefabs(cookedDir) };
+	if (cooked.entities.empty())
+	{
+		GTEST_SKIP() << "SpeedSter の cooked Prefab が 'ZPFB' v" << kCookedEntitiesVersion << " でない(旧版 " << cooked.oldVersion
+					 << " 件。cook ツールを今のソースでビルドして再 cook する)";
+	}
+
+	bool foundRunner{ false };
+	for (const std::vector<std::byte>& entities : cooked.entities)
+	{
+		World world{};
+		ResourceManager resources{};
+		ResPrefab prefab{};
+		prefab.SetCookedEntities(Span<const std::byte>{ entities.data(), entities.size() });
+		const PrefabSpawnResult spawned{ SpawnPrefab(world, resources, prefab, EntityHandle{}, WorldTransform{}) };
+		ASSERT_FALSE(spawned.entities.empty()) << "cooked v5 の Prefab を実体化できない";
+		Entity* root{ world.GetEntity(spawned.root) };
+		ASSERT_NE(root, nullptr);
+		const CharacterControllerComponent* controller{ root->FindComponentByType<CharacterControllerComponent>() };
+		if (controller == nullptr)
+		{
+			continue; // 走者以外の Prefab(PF_Block 等)
+		}
+		foundRunner = true;
+		// String(#54 で PIE だけ落ちていた種類)。既定値も "Pawn" なので、既定と違う float も合わせて見る(値が読めている証拠)。
+		const String& preset{ controller->CollisionPreset() };
+		EXPECT_TRUE(preset.ToView() == StringView{ u8"Pawn" }) << reinterpret_cast<const char*>(preset.GetData());
+		EXPECT_NEAR(controller->GetRadius(), 0.45f, 1.0e-5f); // build_level.py の RUNNER_RADIUS(既定と違う)
+		// ResourceRef の配列(入力の文脈)。
+		const PlayerInputComponent* input{ root->FindComponentByType<PlayerInputComponent>() };
+		ASSERT_NE(input, nullptr);
+		ASSERT_EQ(static_cast<int64_t>(input->Contexts().Num()), int64_t{ 1 });
+		EXPECT_TRUE(input->Contexts()[0].GetResourceId().IsValid());
+		// 子(見た目の球): Transform の Struct(スケール = 直径)と StaticMesh の ResourceRef。
+		ASSERT_EQ(root->GetChildren().size(), 1u);
+		Entity* body{ world.GetEntity(root->GetChildren()[0]) };
+		ASSERT_NE(body, nullptr);
+		const TransformComponent* transform{ body->FindComponentByType<TransformComponent>() };
+		ASSERT_NE(transform, nullptr);
+		EXPECT_NEAR(transform->GetLocalScale().GetX(), 0.9f, 1.0e-5f);
+		const StaticMeshComponent* mesh{ body->FindComponentByType<StaticMeshComponent>() };
+		ASSERT_NE(mesh, nullptr);
+		EXPECT_TRUE(mesh->Mesh().GetResourceId().IsValid());
+	}
+	EXPECT_TRUE(foundRunner) << "cooked v5 の中に走者(CharacterControllerComponent を持つ Prefab)が無い";
 }

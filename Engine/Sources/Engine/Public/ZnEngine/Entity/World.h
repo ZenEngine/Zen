@@ -22,6 +22,22 @@
 namespace zen
 {
 	/**
+	* Entity の生成の記述(<see cref="World::CreateEntity(const EntitySpawnDesc&)"/>)。供給元(エディタ同期・cooked の実体化・
+	* World の複製・ゲームの spawn)が違っても Entity を作る入口はこれ 1 つ(Docs/Design/EntityCreationAndValues.md)。
+	* 部品は作った後で <see cref="Entity::CreateComponent"/>、値は ReadComponentValues(ZnEngine/Entity/ComponentValues.h)。
+	*/
+	struct EntitySpawnDesc final
+	{
+		std::string name{};
+		EntityHandle parent{};      // 無効 = ルート
+		int32_t index{ -1 };        // 兄弟の中の位置(< 0 = 末尾)。親が無効でも ≥ 0 ならルートの並びへ入れる
+		bool visible{ true };       // 永続の可視フラグ
+		bool hasStableKey{ false }; // 安定キーを差し替える(レベル由来 / 複製)。false = 実行時生成の通し番号のまま
+		Entity::StableKeyKind stableKeyKind{ Entity::StableKeyKind::Level };
+		uint64_t stableKey{ 0 };
+	};
+
+	/**
 	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityHandle(安定ハンドル)で参照/削除する。
 	* エンティティは<b>親子階層</b>を成す(transform の親子はエンティティの親子で表す)。階層の真実は本クラスが持ち、
 	* Entity の _parent/_children を一貫して更新する。ルートは <see cref="Roots"/>。
@@ -118,6 +134,26 @@ namespace zen
 			{
 				entity->SetName(std::move(name));
 			}
+			return id;
+		}
+
+		/**
+		* 記述どおりに Entity を生成する(親子・並び・可視・安定キー)。部品はまだ無い = 完成通知(NotifyEntityReady)は呼び手が
+		* 「その Entity の部品と値が揃った」時点で出す(UE の SpawnActor の後の FinishSpawning にあたる)。
+		*/
+		EntityHandle CreateEntity(const EntitySpawnDesc& desc)
+		{
+			const EntityHandle id{ CreateEntity(desc.name) };
+			if (desc.hasStableKey)
+			{
+				SetStableKey(id, desc.stableKeyKind, desc.stableKey);
+			}
+			// 親が無効で index も無い(末尾)なら、生成時のルートの末尾のまま(付け替えない)。
+			if (desc.parent != EntityHandle{} || desc.index >= 0)
+			{
+				(void)SetParent(id, desc.parent, desc.index);
+			}
+			SetVisible(id, desc.visible); // 既定 true なら no-op
 			return id;
 		}
 
@@ -454,7 +490,7 @@ namespace zen
 			}
 		}
 
-		/** スクリプトのアンカーの値を置き換えたことを通知する(EntityAssembly::AttachScriptComponent が呼ぶ)。 */
+		/** スクリプトのアンカーの値を置き換えたことを通知する(ReadComponentValues が呼ぶ)。 */
 		void NotifyScriptValuesChanged(EntityHandle id, ScriptComponent& anchor)
 		{
 			Entity* entity{ GetEntity(id) };

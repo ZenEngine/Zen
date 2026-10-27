@@ -1,3 +1,5 @@
+#include <ZnEngine/Entity/ComponentValues.h> // WriteComponentValues(cooked の値 = ZTFS v2)
+#include <ZnEngine/Entity/PrefabInstantiator.h> // kCookedEntitiesMagic / Version
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Strings/String.h>
 #include <ZnEngine/Entity/EntityHandle.h>
@@ -111,8 +113,8 @@ namespace zen::test
 		[[nodiscard]] std::vector<std::byte> BuildBodyPrefab()
 		{
 			BinaryWriter writer{ 3 };
-			uint32_t magic{ 0x5A504642u }; // 'ZPFB'
-			uint32_t version{ 4 };
+			uint32_t magic{ kCookedEntitiesMagic }; // 'ZPFB'
+			uint32_t version{ kCookedEntitiesVersion }; // v5: 値は ZTFS v2(PrefabInstantiator.h)
 			uint32_t dependencyCount{ 0 };
 			uint32_t entityCount{ 1 };
 			writer(magic, version, dependencyCount, entityCount);
@@ -127,7 +129,7 @@ namespace zen::test
 			uint64_t componentLocalId{ 0 };
 			writer(type, componentLocalId);
 			TransformComponent transform{};
-			SaveTagged(writer, transform);
+			{ std::vector<std::byte> cookedFields{ WriteComponentValues(transform) }; writer(cookedFields); }
 			const Span<const std::byte> data{ writer.GetData() };
 			return std::vector<std::byte>{ data.begin(), data.end() };
 		}

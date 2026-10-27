@@ -102,6 +102,12 @@ namespace zen
 		*/
 		[[nodiscard]] bool IsReadyForPlay() const noexcept;
 
+		/**
+		* エディタからシーンを受け取る立場か(接続中で、このランタイムがエディタのシーンを映す)。true の間は、資産の場所
+		* (RegisterAssetPath)が cook-on-resolve で後から届く = Play 前の閉包の待ちは「場所の未着」を待つ(PlayPathUnificationPlan.md D2)。
+		*/
+		[[nodiscard]] bool ReceivesSceneFromEditor() const noexcept;
+
 	private:
 		void RegisterMessageHandlers();             // Initialize: 自分が扱うメッセージ型を dispatcher へ登録
 		void ApplySelection(Span<const uint64_t> editorIds); // 選択セット適用(アウトライン+ギズモアンカー)

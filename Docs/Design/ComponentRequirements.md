@@ -1,6 +1,6 @@
 # コンポーネントの依存宣言(RequireComponent)の形 — 検討メモ
 
-状態: **検討メモ(2026-10-25)。決定前。Codex 相談 1 巡を反映(§5)。** 関連: `ComponentBinding.md` D6(保証は追加直後だけ)、`EntityAssembly.md`、
+状態: **検討メモ(2026-10-25)。決定前。Codex 相談 1 巡を反映(§5)。** 関連: `ComponentBinding.md` D6(保証は追加直後だけ)、`EntityCreationAndValues.md`、
 `CommandController.md`(#146)。
 
 ## 0. 問い

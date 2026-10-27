@@ -90,6 +90,12 @@ World と Match は一対一とは限らないので、Match は GameSession に
 0. **受信の完了**(PIE): エディタと接続しているランタイムは、シーンのスナップショット(`SceneBeginLoadMsg` ..
    `SceneEndLoadMsg`。起動構成を含む)を受け終えるまで Play を始めない(`play` は保留され、完了後に始まる)。
    エディタは開いているレベルが無くても空のスナップショットを送る。スタンドアロンは起動時に同期で読むので待たない。
+0'. **資産の閉包と物理の結線**(2026-10-27。`PlayPathUnificationPlan.md` D2): 編集中の World の全コンポーネントが参照する資産
+   (`CollectWorldAssetRoots`。スクリプトの値の中の AssetRef も)が Hard 閉包まで Ready になり、物理の結線の待ち
+   (`WorldPhysicsAttachment::PendingBindingCount`)が 0 になるまで GameWorld を作らない(`PlaySessionSubsystem`)。エディタ接続中は
+   「場所の未着」(cook-on-resolve の `RegisterAssetPath` が後から届く)も待つ。上限 = CVar `play.ReadyTimeoutSeconds`(既定 120 秒。
+   `--cvars` で変えられる)。超えたら Play を始めず `PlayStartState::Failed` + Error(未到着の資産名)。読めなかった資産は待たない(Warning)。
+   `game.reset` は失敗理由をそのまま返す。スタンドアロンはレベルの閉包を同期ロード済みなので数フレームで通る(結線の要求が処理される間だけ)。
 1. Play 開始時(ScriptHost の play 遷移)に、GameSession が状態 = `Starting` にし、その World の
    **ゲーム用シミュレーションの門**を閉じる。構成を決める(§2)。構成なしなら 6 へ。
 2. ExperienceDefinition を読み込む(未ロードなら待つ。依存の Body Prefab も一緒に読み込まれる)。
@@ -271,6 +277,8 @@ Zen には今、Play 中にレベルを移る処理が無い(PIE の複製とス
    テスト = `ScriptGameStartupTest`(門・構成なしの明示・継承・空の指定・必須/任意の初回 Body・引き継ぎ)・
    `GameSettingsDeliveryTests`。スタンドアロンの `--experience=none` は実機で確認済み。
    **PIE の受信完了待ちは自動テストが無い**(EditorRuntimeTests にリンクと PlaySession を組む土台が無い)。実エディタでの確認は未。
+   → 2026-10-27: PlaySession を組む土台は `EditorRuntimeTests/PlaySessionReadinessTest.cpp` にできた(資産の閉包の待ち・上限超過の
+   Failed・待ちの間の Stop)。受信完了待ち自体のテストはまだ無い。
 
 **残り(v1 の外)**: C++ の `TSubclassOf` のシリアライズと `ZNCLASS(FormerName)`、`CanSpawnAt` の形状判定(§11)、
 Possess のカメラの明示指定、ScriptData のピッカーを型(ExperienceDefinition)で絞る。

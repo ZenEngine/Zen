@@ -88,7 +88,12 @@ namespace ZenEditor.App.Viewport
             };
         }
 
-        /// <summary>ランタイムからの Pause 状態の通知(変化したときだけ届く。どのターゲットからも受ける)。</summary>
+        /// <summary>
+        /// ランタイムからの Play / Pause 状態の通知(変化したときだけ届く。どのターゲットからも受ける)。
+        /// 編集ビューポートの分は <see cref="IsPlaying"/> にも写す: Play の真実はランタイムの PlaySession で、ランタイム側だけで
+        /// 終わる停止(ゲームビューポートの Escape、console の `stop`、起動引数 `--play` からの開始)はこの通知でしか分からない。
+        /// 2026-10-27 まで Pause しか写していなかったので、Escape で抜けた後も ▶/■ が実行中のままだった。
+        /// </summary>
         private void OnPlayState(RuntimeTarget target, ZenEditor.Generated.Cpp.PlayStateMsgReader state)
         {
             bool playing = state.Playing != 0;
@@ -97,12 +102,22 @@ namespace ZenEditor.App.Viewport
             _targetPlayStates.AddOrUpdate(target, new PlayStateInfo(playing, requested, effective));
             if (target.IsEditorViewport)
             {
-                if (requested == _editorPauseRequested && effective == _editorPauseEffective)
+                bool changed = false;
+                if (IsPlaying != playing)
+                {
+                    IsPlaying = playing;
+                    changed = true;
+                }
+                if (requested != _editorPauseRequested || effective != _editorPauseEffective)
+                {
+                    _editorPauseRequested = requested;
+                    _editorPauseEffective = effective;
+                    changed = true;
+                }
+                if (!changed)
                 {
                     return;
                 }
-                _editorPauseRequested = requested;
-                _editorPauseEffective = effective;
             }
             Changed?.Invoke();
         }
