@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
+using ZenEditor.Prefab;
 using ZenEditor.Reflection.Entities;
 using ZenEditor.UndoRedo;
 
@@ -74,7 +75,8 @@ namespace ZenEditor.Operations.Headless
         ISceneService scenes, IAssetManager assets, IAssetRegistry registry, IContentMount mount, AssetEditGuard guard, ISelectionService selection,
         OperationHostName host,
         IAssetSessionRegistry? sessions = null, IEntityDocumentRegistry? documents = null,
-        IEnumerable<IEntityDocumentExtension>? extensions = null, EntityFactory? factory = null)
+        IEnumerable<IEntityDocumentExtension>? extensions = null, EntityFactory? factory = null,
+        PrefabInstanceService? instances = null)
     {
         private static readonly AssetOpenOptions LevelOptions = new()
         {
@@ -261,6 +263,7 @@ namespace ZenEditor.Operations.Headless
                 }
             }
             var document = new EntityDocument(asset, new UndoRedoHistory(), extensions);
+            instances?.Track(document); // ネストしている Prefab の保存・確定をこの文書にも届ける(Prefab エディタのタブと同じ)
             _shared[id] = document;
             return (document, WorldDocumentSource.Shared);
         }
@@ -269,6 +272,7 @@ namespace ZenEditor.Operations.Headless
         {
             if (_shared.Remove(id, out EntityDocument? document))
             {
+                instances?.Untrack(document);
                 document.Discard();
             }
         }

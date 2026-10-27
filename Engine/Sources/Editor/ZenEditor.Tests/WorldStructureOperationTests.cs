@@ -117,21 +117,31 @@ namespace ZenEditor.Tests
             public EntityDocumentRegistry Documents { get; } = new();
             public LevelEditing Editing { get; }
 
-            public Stack(IContentMount mount, AssetSerializer serializer, EntityFactory factory)
+            /// <param name="prefabs">エディタと同じ Prefab の拡張と更新の伝播(<see cref="PrefabInstanceService"/>)を載せる。</param>
+            public Stack(IContentMount mount, AssetSerializer serializer, EntityFactory factory, bool prefabs = false)
             {
                 Content = new ContentDatabase(mount, new ManagedDirectoryEnumerator(), sync: null);
                 Content.ScanAsync().GetAwaiter().GetResult();
                 var sessions = new AssetSessionRegistry();
                 Assets = new AssetManager(serializer, Content, mount, Content, sessions);
                 Scene = new SceneService(Assets, Undo, sessions, factory, extensions: null, tools: null, Documents);
+                PrefabLevelExtension? extension = null;
+                PrefabInstanceService? instances = null;
+                if (prefabs)
+                {
+                    var source = new PrefabSource(Content, mount, serializer);
+                    extension = new PrefabLevelExtension(source, factory);
+                    instances = new PrefabInstanceService(Assets, Scene, extension, source);
+                }
                 Editing = new LevelEditing(Scene, Assets, Content, mount, new AssetEditGuard(Assets, sessions, new AssetEditLocks()),
-                    new SelectionService(Undo), new OperationHostName(OperationHosts.Headless), sessions, Documents, extensions: null, factory);
+                    new SelectionService(Undo), new OperationHostName(OperationHosts.Headless), sessions, Documents,
+                    extension != null ? [extension] : null, factory, instances);
             }
 
             public void Dispose() => Content.Dispose();
         }
 
-        private Stack NewStack() => new(_mount, _serializer, _factory);
+        private Stack NewStack(bool prefabs = false) => new(_mount, _serializer, _factory, prefabs);
 
         private Task OnUi(Func<Task> body) => _ui.Run(async () => { await body(); return true; });
 
@@ -292,6 +302,34 @@ namespace ZenEditor.Tests
             Assert.NotSame(shared, after.Document);
             WorldStructureResponse next = await CreateAsync(stack, PrefabPath, "Cap", "Root/Shade", [], noSave: true);
             Assert.Equal("e4", next.Entity); // Bulb = e2・Shade = e3 の後(採番が巻き戻らない)
+        });
+
+        [Fact]
+        public Task Prefab_SharedDocument_ReceivesSavesOfTheNestedPrefab() => OnUi(async () =>
+        {
+            // P_Outer: OuterRoot#10 の下に P_Lamp の配置(instance 5)。
+            var outer = new PrefabAsset { Name = "P_Outer" };
+            outer.BindSchema(_registry);
+            outer.Entities.Add(Make("OuterRoot", 10));
+            var nested = new PrefabInstanceRecord { InstanceId = 5, PrefabLow = _prefabId.Low, PrefabHigh = _prefabId.High, ParentEntityId = 10 };
+            outer.Extensions.Add(new DocumentExtensionRecord
+            {
+                Kind = PrefabLevelExtension.ExtensionKind,
+                Data = new FieldTaggedSerializer().SerializeRuntime(new PrefabExtensionData { Instances = { nested } }),
+            });
+            Write("P_Outer", outer, AssetId.New());
+            using Stack stack = NewStack(prefabs: true);
+
+            LevelView before = await stack.Editing.ReadAsync("/Game/P_Outer");
+            Entity placed = before.Document.Asset.Entities.Single().Children.Single();
+            Assert.Equal("Root", placed.Name); // 配置した P_Lamp が展開されている
+            Assert.Empty(placed.Children);
+
+            // 中の Prefab を op で編集して保存すると、保持している外側の文書にも届く(組み直さずに同じ文書のまま)。
+            await CreateAsync(stack, PrefabPath, "Bulb", "Root", []);
+            LevelView after = await stack.Editing.ReadAsync("/Game/P_Outer");
+            Assert.Same(before.Document, after.Document);
+            Assert.Equal("Bulb", after.Document.Asset.Entities.Single().Children.Single().Children.Single().Name);
         });
 
         [Fact]
