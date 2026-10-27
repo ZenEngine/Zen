@@ -193,7 +193,7 @@ namespace ZenEditor.ScriptingEditor
                     ShowError($"既に存在します: {csFile}");
                     return;
                 }
-                ScriptWorkspace.EnsureWorkspace(); // csproj/sln は Scripts ルート(配下の .cs は SDK 既定 glob で拾われる)
+                ScriptWorkspace.EnsureWorkspace(); // csproj/sln はプロジェクト直下(Scripts/**/*.cs を glob で拾う)
                 File.WriteAllText(csFile, ScriptTemplate(name), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
                 _toasts.Show(new Toast
@@ -240,7 +240,7 @@ namespace ZenEditor.ScriptingEditor
             string? csproj = ScriptWorkspace.FindCsproj();
             if (csproj == null)
             {
-                ShowError("Scripts/ に csproj がありません(New C# Script… で作成されます)。");
+                ShowError("ゲームスクリプトの csproj がありません(New C# Script… で作成されます)。");
                 return;
             }
             try

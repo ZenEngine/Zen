@@ -34,7 +34,7 @@ C# スクリプトのデバッグを「IDE のボタン 1 つ」にするため�
 |---|---|
 | `Debug > Attach to Zen`(コマンド名 `Debug.AttachToZen`) | 動いている Zen のランタイムへ .NET のエンジンでアタッチする。vsct に Ctrl+Alt+Z を定義しているが、実験インスタンスでは割り当てが確認できていない(未確認。Tools > Options > Keyboard で割り当て可) |
 | ランタイムが 1 つ | そのままアタッチ |
-| 複数 | 開いているソリューションが配下にあるプロジェクトのランタイム(`<Project>/Scripts/*.sln` を開いている VS はそのプロジェクト)を優先。それでも複数なら一覧から選ぶ |
+| 複数 | 開いているソリューションが配下にあるプロジェクトのランタイム(`<Project>/*.sln` を開いている VS はそのプロジェクト)を優先。それでも複数なら一覧から選ぶ |
 | 既にアタッチ済み | ステータスバーに表示して何もしない |
 | ランタイム無し | 「エディタか Standalone を先に起動」のメッセージ |
 
@@ -76,7 +76,7 @@ C# スクリプトのデバッグを「IDE のボタン 1 つ」にするため�
 ## 5. 検証
 
 - 自動テストは無い(VS の中でしか動かない)。確かめ方: `-Deploy` で実験インスタンスへ入れ、エディタを起動した状態で
-  `devenv /rootsuffix Exp <Project>/Scripts/<Name>.Game.sln` を開き、`Debug > Attach to Zen` → ステータスバーに
+  `devenv /rootsuffix Exp <Project>/<Name>.Game.sln` を開き、`Debug > Attach to Zen` → ステータスバーに
   `Zen: attached (Managed (.NET Core, .NET 5+)) to Editor viewport - <Project> PID n` が出て、Scripts のブレークで止まる。
   外から確かめるときは DTE で `ExecuteCommand("Debug.AttachToZen")` → `Debugger.CurrentMode` が Run → `Breakpoints.Add` →
   `zen game reset --seed 1` + `game step 1` → `CurrentMode` が Break、`BreakpointLastHit` と `GetExpression` で確認する。

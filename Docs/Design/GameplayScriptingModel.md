@@ -139,6 +139,27 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 「時間軸をコードの上下として書く」体験へ寄せるため、コンポーネントモデルを宣言的に再設計する。
 仮想 `OnUpdate` 中心 → **async ループ(`OnBegin`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
 
+### 6.1 プロジェクトのレイアウト(2026-10-27: csproj / sln / obj を Scripts/ の外へ)
+
+Unity と同じ「ソースの置き場にはソースしか無い」形にする。`Scripts/` は Content Browser の `/Scripts` マウントなので、
+ここにビルドの道具や中間物があるとそのまま見える(無視規則で隠すのではなく、置かない)。
+
+| 場所 | 中身 | 誰が作るか |
+|---|---|---|
+| `<Project>/Scripts/**/*.cs` | ゲームスクリプトのソースだけ | ユーザー(New C# Script…) |
+| `<Project>/<Name>.Game.csproj` | SDK 形式。`EnableDefaultItems=false` + `<Compile Include="Scripts/**/*.cs" />`(csproj が直下にあるので既定 glob は使わない。Assets/ や Saved/ を走査させない) | `ScriptWorkspace.EnsureProject`(無いときだけ。手書きは尊重) |
+| `<Project>/<Name>.Game.sln` | csproj 1 つの最小 sln。IDE の作業ファイル(`.vs/` `.idea/`)もここに生まれる | `ScriptWorkspace.EnsureSolution`(無いときだけ) |
+| `<Project>/Directory.Build.props` | エンジン生成(印 `zen-generated: ScriptWorkspace`)。`BaseIntermediateOutputPath` を `Intermediate/Scripts/<csproj 名>/obj/` へ。ユーザーの設定は隣の `Directory.Build.user.props`(あれば import) | `ScriptWorkspace.EnsureDirectoryBuildProps`(印があれば更新、無ければ触らない) |
+| `<Project>/Binaries/Managed/Game.dll` | 出力。ランタイムが watch してホットリロード | `dotnet build` |
+| `<Project>/Intermediate/Scripts/<csproj 名>/obj/` | 中間物 | `dotnet build` |
+
+- `BaseIntermediateOutputPath` は SDK の props より前に決まっていないと効かないので csproj ではなく `Directory.Build.props` に置く
+  (MSBuild はプロジェクトのフォルダから上へ最初の 1 つを拾う)。csproj の形を標準のままにでき、手書き csproj にも同じ場所が効く。
+- 旧レイアウト(csproj / sln が `Scripts/` の中)は読み取りだけ互換(見つかればそれを使う)。移行は csproj と sln を直下へ動かし、
+  `OutDir` / `ZenManagedDir` の相対パスを 1 段浅くして、`EnableDefaultItems=false` と `Compile` の glob を足す(サンプル 4 つは移行済み)。
+- C# コンパイルは `dotnet build`(MSBuild / .NET SDK)が真実のまま。Unity が自前パイプラインなのは 2005 年の制約の名残で、
+  2026 年に新しく選ぶ理由は無い(Godot 4 も SDK 方式)。見え方だけを Unity に寄せる。
+
 ### フェーズ 1(実装済): `[Component]` + `[Update]` Scheduler 登録
 
 ```csharp

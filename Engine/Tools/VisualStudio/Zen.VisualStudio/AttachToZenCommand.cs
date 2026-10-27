@@ -17,7 +17,7 @@ namespace Zen.VisualStudio
     /// Debug > Attach to Zen。動いている Zen のランタイムへ .NET のデバッガをアタッチする(Docs/Design/VisualStudioExtension.md)。
     ///
     /// 相手の選び方: 候補が 1 つならそれ。複数なら、開いているソリューションが配下にあるプロジェクトのランタイム
-    /// (Scripts/ の sln を開いている VS はそのプロジェクトのランタイム)を優先し、まだ絞れなければ一覧から選ぶ。
+    /// (<Project>/<Name>.Game.sln を開いている VS はそのプロジェクトのランタイム)を優先し、まだ絞れなければ一覧から選ぶ。
     /// エンジンは必ず .NET(CoreCLR)を明示する。Zen-Entry はネイティブ exe が CoreCLR を in-process で持つので、
     /// 自動選択だとネイティブエンジンになり C# のブレークポイントが効かない。
     /// </summary>
