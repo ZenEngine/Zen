@@ -13,3 +13,7 @@ Thirdparty/* linguist-vendored
 *.xaml      eol=lf
 *.txt       eol=lf
 *.bat       eol=crlf
+
+# 画像の golden はバイナリ(autocrlf の作業ツリーで改行変換されて壊れる。uav_barriers.hdr が内容から text と判定されていた)
+*.hdr       binary
+*.png       binary

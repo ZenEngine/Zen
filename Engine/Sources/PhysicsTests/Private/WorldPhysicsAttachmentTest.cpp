@@ -334,6 +334,66 @@ namespace zen
 		}
 	}
 
+	// スクリプトの World.CreateEntity と同じ順(Transform を付けて即 Ready)で作った後に、コライダーと剛体を足す。
+	// 完成後の追加は同期点(Step の先頭)で結線され、外すと解除、付け直すとまた結線される(#51 / #96)。
+	TEST(WorldPhysicsAttachmentTest, CollidersAddedAfterReadyBindAtSyncPointAndRebindWhenReadded)
+	{
+		World world{};
+		world.Subsystems().Register<WorldPhysicsAttachment>(nullptr);
+		(void)world.Subsystems().Initialize();
+		WorldPhysicsAttachment& physics{ world.Subsystems().GetRequired<WorldPhysicsAttachment>() };
+
+		(void)SpawnBoxEntity(world, Vector3f{ 0.0f, -1.0f, 0.0f }, Vector3f{ 50.0f, 1.0f, 50.0f }, false);
+
+		const EntityHandle id{ world.CreateEntity("ScriptCreated") };
+		Entity* entity{ world.GetEntity(id) };
+		auto* transform{ new TransformComponent{} };
+		transform->SetLocalTransform(Vector3f{ 0.0f, 3.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f },
+			Vector3f{ 1.0f, 1.0f, 1.0f });
+		entity->AddComponent(transform);
+		world.NotifyEntityReady(id);
+		EXPECT_EQ(physics.BindingCount(), 1u) << "部品の無いエンティティは結線しない";
+
+		const auto addBody = [entity]()
+			{
+				auto* collider{ new BoxColliderComponent{} };
+				collider->SetHalfExtents(Vector3f{ 0.5f, 0.5f, 0.5f });
+				entity->AddComponent(collider);
+				auto* rigidBody{ new RigidBodyComponent{} };
+				rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
+				entity->AddComponent(rigidBody);
+			};
+		addBody();
+		physics.Step(1.0f / 60.0f); // 結線要求は同期点で処理される(SyncBindings を明示しない)
+		EXPECT_EQ(physics.BindingCount(), 2u);
+		for (int32_t i = 0; i < 180; ++i)
+		{
+			physics.Step(1.0f / 60.0f);
+		}
+		EXPECT_NEAR(transform->GetLocalTranslation().GetY(), 0.5f, 0.05f) << "後から足した剛体が落ちて床に載る";
+
+		// 外す → 解除。
+		entity->DestroyComponentImmediate(entity->FindComponentByType<RigidBodyComponent>()->GetComponentHandle());
+		entity->DestroyComponentImmediate(entity->FindComponentByType<BoxColliderComponent>()->GetComponentHandle());
+		physics.Step(1.0f / 60.0f);
+		EXPECT_EQ(physics.BindingCount(), 1u);
+		EXPECT_EQ(physics.Physics().BodyCount(), 1u);
+
+		// 付け直す → 再び結線され、高い所から落ちる。
+		transform->SetLocalTransform(Vector3f{ 0.0f, 3.0f, 0.0f }, Quaternion{ 0.0f, 0.0f, 0.0f, 1.0f },
+			Vector3f{ 1.0f, 1.0f, 1.0f });
+		addBody();
+		physics.Step(1.0f / 60.0f);
+		EXPECT_EQ(physics.BindingCount(), 2u);
+		for (int32_t i = 0; i < 180; ++i)
+		{
+			physics.Step(1.0f / 60.0f);
+		}
+		EXPECT_NEAR(transform->GetLocalTranslation().GetY(), 0.5f, 0.05f);
+
+		world.Subsystems().Deinitialize();
+	}
+
 	TEST(WorldPhysicsAttachmentTest, ColliderOnlyEntityIsStatic)
 	{
 		World world{};
