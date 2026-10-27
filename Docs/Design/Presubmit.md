@@ -266,7 +266,7 @@ Engine/Tools/Presubmit/
 | `Engine/Tools/Presubmit/presubmit.py` / `rules.toml` / `test_presubmit.py` | 本体・規則表(起動ごとに hit/miss を検証)・自己テスト |
 | `ZenDeps.json` / `.gitignore` / `Setup.bat` | uv 0.12.22 を `Engine/Thirdparty/uv/` に配置、Setup で `uv --version` を確認 |
 | `Verify.ps1` | 先頭に「0) presubmit」: 3 つのテスト → presubmit。`-SkipPresubmit` / `-PresubmitBase` |
-| `.github/workflows/Windows.yml` | clang-tidy ジョブ: Setup に `GH_TOKEN`、uv 経由・パイプ廃止・道具の欠落は赤。新ジョブ `presubmit`(ubuntu、版は ZenDeps.json から) |
+| `.github/workflows/Windows.yml` | clang-tidy ジョブ: Setup に `GH_TOKEN`、uv 経由・パイプ廃止・道具の欠落は赤。新ジョブ `presubmit`(ubuntu、版は ZenDeps.json から。2026-10-28 に `Presubmit.yml` へ分けた: ビルドはドキュメントだけの変更を省くが、規約の検査は Markdown も見るので常に回す) |
 
 ### 8.2 計画から変えた点
 - **固定パスの規則を分けた**: テストの C++ / C# ソース(`**/*Tests/**`)は、パス処理の入力として架空のパス("C:/Zen"、
