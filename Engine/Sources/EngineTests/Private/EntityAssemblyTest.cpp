@@ -1,6 +1,7 @@
 #include <ZnEngine/Entity/EntityAssembly.h>
 
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/SplineComponent.h>
 #include <ZnAsset/FieldTaggedReader.h>
@@ -44,6 +45,17 @@ namespace
 			_bytes.push_back(4); // wire Fixed32
 			_bytes.push_back(4); // length
 			Raw(&value, sizeof(value));
+			return *this;
+		}
+
+		/** String フィールド(wire String = UTF-8 のバイト列)。 */
+		ZtfsDoc& Utf8(const char* name, const char* text)
+		{
+			Name(name);
+			_bytes.push_back(6); // wire String
+			const size_t len{ std::strlen(text) };
+			_bytes.push_back(static_cast<uint8_t>(len));
+			Raw(text, len);
 			return *this;
 		}
 
@@ -189,6 +201,26 @@ TEST(EntityAssemblyTest, NativeUpsertAppliesDocumentAndDoesNotDuplicate)
 	EXPECT_TRUE(DetachNativeComponent(entity, transformType));
 	EXPECT_EQ(entity.FindComponentByType<TransformComponent>(), nullptr);
 	EXPECT_FALSE(DetachNativeComponent(entity, transformType));
+}
+
+// String 欄(衝突プリセット名など)も document から写る。2026-10-27 まで ApplyTaggedValue が String を捨てていて、PIE だけ
+// プリセット名が解けず(生値 0 = 全部 Ignore)コインやギミックに当たらなかった(#54 の根本原因)。空文字の上書きも効く。
+TEST(EntityAssemblyTest, NativeUpsertAppliesStringFields)
+{
+	Fixture f{ false };
+	const EntityHandle id{ f.world.CreateEntity("e") };
+	Entity& entity{ *f.world.GetEntity(id) };
+	const TypeInfo& colliderType{ BoxColliderComponent::StaticTypeInfo() };
+	EntityComponent* component{ UpsertNativeComponent(entity, colliderType) };
+	ASSERT_NE(component, nullptr);
+
+	ASSERT_TRUE(ApplyNamedFieldDocument(*component, colliderType, ZtfsDoc{}.Utf8("_collisionPreset", "OverlapAll").Bytes(), f.resources));
+	const BoxColliderComponent* const collider{ entity.FindComponentByType<BoxColliderComponent>() };
+	ASSERT_NE(collider, nullptr);
+	EXPECT_TRUE(collider->CollisionPreset().Equals(StringView{ u8"OverlapAll" }));
+
+	ASSERT_TRUE(ApplyNamedFieldDocument(*component, colliderType, ZtfsDoc{}.Utf8("_collisionPreset", "").Bytes(), f.resources));
+	EXPECT_TRUE(collider->CollisionPreset().IsEmpty());
 }
 
 TEST(EntityAssemblyTest, ScriptAttachIsUpsertAndNotifiesSink)

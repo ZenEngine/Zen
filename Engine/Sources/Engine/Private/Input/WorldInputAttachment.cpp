@@ -67,7 +67,11 @@ namespace zen
 		ProcessBindRequests(); // 同じフレームの spawn → Possess: Ready の結線要求はまだ同期点を通っていない
 		switch (_arbiter->AssignPlayer(_source, static_cast<uint64_t>(entity), playerIndex))
 		{
-		case input::InputArbiter::AssignResult::Assigned: return InputBindResult::Bound;
+		case input::InputArbiter::AssignResult::Assigned:
+			ZEN_LOG(LogWorldInput, Info, u8"[input] Entity {Entity} の入力をプレイヤー {Index} へ(積んだ文脈 {Count} 件{Note})",
+				static_cast<uint64_t>(entity), playerIndex, _arbiter->ActivatedCount(),
+				_arbiter->IsSourceActive(_source) ? u8"" : u8"。Play 前なので BeginPlay で積む");
+			return InputBindResult::Bound;
 		case input::InputArbiter::AssignResult::NoSuchClaim: return InputBindResult::NoInputComponent;
 		case input::InputArbiter::AssignResult::NoSuchPlayer: break;
 		}

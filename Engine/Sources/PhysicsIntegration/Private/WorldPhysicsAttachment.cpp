@@ -48,6 +48,25 @@ namespace zen
 
 	namespace
 	{
+		/** プリセット名が World の起動構成に無い(= 生値へ退避した)ことを残す(#54 の切り分け。名前が空なら何も言わない)。 */
+		void LogUnresolvedPreset(const World& world, const StringView preset, const EntityHandle id)
+		{
+			if (preset.IsEmpty())
+			{
+				return;
+			}
+			const WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() };
+			if (settings != nullptr && settings->FindCollisionPreset(preset) != nullptr)
+			{
+				return;
+			}
+			ZEN_LOG(LogPhysicsIntegration, Info, u8"[physics] Entity {Entity}: プリセット '{Name}' が World の起動構成に無い(登録 {Count} 件。生値を使う)",
+				static_cast<uint64_t>(id), preset.GetData(), settings != nullptr ? settings->collisionPresets.size() : 0u);
+		}
+	}
+
+	namespace
+	{
 		/**
 		* Foot IK の接地レイの口(Docs/Design/AnimationLayersIk.md §2-9)= シミュレーションのボディへの PhysicsWorld::CastRay。
 		* キャラクター(CharacterVirtual)はボディを持たないので自分には当たらない。
@@ -358,6 +377,7 @@ namespace zen
 			desc.maxSlopeDegrees = controller->GetMaxSlopeDegrees();
 			desc.massKg = controller->GetMassKg();
 			desc.position = world.translation;
+			LogUnresolvedPreset(_world, controller->CollisionPreset(), id);
 			desc.profile = ResolveCollisionProfile(_world, controller->CollisionPreset(), controller->ObjectChannel(),
 				controller->CollisionResponses());
 			CharacterBinding binding{};
@@ -576,8 +596,10 @@ namespace zen
 			std::optional<PhysicsCollisionProfile>& profile{ collider.IsQueryOnly() ? queryProfile : solidProfile };
 			if (!profile)
 			{
+				LogUnresolvedPreset(_world, collider.CollisionPreset(), id);
 				profile = ResolveCollisionProfile(_world, collider.CollisionPreset(), collider.ObjectChannel(),
 					collider.CollisionResponses());
+
 			}
 			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
 			{

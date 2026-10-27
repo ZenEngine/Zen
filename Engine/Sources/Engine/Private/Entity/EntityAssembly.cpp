@@ -174,8 +174,19 @@ namespace zen
 				}
 				break;
 			}
+			case ReflectedKind::String:
+			{
+				// wire String(UTF-8)。Null = 空文字。衝突プリセット名(ColliderComponent::_collisionPreset)等がここを通る。
+				// 2026-10-27 まで未対応で黙って捨てていた = PIE だけプリセット名が解けず全部 Ignore になった(#54 の根本原因)。
+				if (value.Wire() == FieldWire::String || value.Wire() == FieldWire::Null)
+				{
+					const std::u8string& text{ value.AsString() };
+					*reinterpret_cast<String*>(dst) = String{ StringView{ text.data(), text.size() } };
+				}
+				break;
+			}
 			default:
-				break; // String 等はコンポーネント未使用のため未対応(必要時に追加)
+				break; // 未対応の kind は触らない(欠落 = 既定のまま)
 			}
 		}
 

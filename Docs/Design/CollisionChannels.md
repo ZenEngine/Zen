@@ -55,6 +55,10 @@
 - TOML のオブジェクト配列は `TomlTableArray`。`TomlArray` に `TomlTable` を入れると Tomlyn の往復で読めない(既定のまま = 変更が消えたように見える)。
 - `uint64_t` の ZNPROPERTY はエディタ側で `long` のビットパターン(`ZnTypeRef.Int`)。全 Block = 0xAAAA... は負数として見えるが正常。
 - 結線済みのボディはプロジェクト設定の変更に追従しない(次の結線から)。
+- **#54(PIE でプリセット名が解けない)の根本原因 = エディタ→ランタイムの部品の値の写し(`EntityAssembly.cpp` `ApplyTaggedValue`)が
+  String 欄を黙って捨てていた**(2026-10-27 に修正)。cooked レベルは `LoadTagged` が String を読むのでスタンドアロンだけ動いていた。
+  以後、結線時にプリセット名が起動構成に無ければ `[physics] … プリセット '…' が World の起動構成に無い` を Info で残す。
+  SpeedSter の `CollisionResponseWorkaround`(#53/#54 の回避)は不要になった。
 
 ## 4. 後回し
 

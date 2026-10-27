@@ -507,6 +507,8 @@ namespace zen
 						settings->collisionPresets.push_back(CollisionPresetDefinition{
 							String{ StringView{ name.data(), name.size() } }, preset.objectChannel, preset.responses });
 					}
+					ZEN_LOG(LogSceneSync, Info, u8"[GameSettings] 起動構成を受信: 衝突チャネル {Channels} 件 / プリセット {Presets} 件",
+						settings->collisionChannels.size(), settings->collisionPresets.size());
 				}
 			});
 		messages.Register<SceneSpawnMsg>([this](const SceneSpawnMsg& msg, const ProductView<SceneSpawnMsg>& view)

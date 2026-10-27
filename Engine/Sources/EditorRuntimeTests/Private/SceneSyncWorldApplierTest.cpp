@@ -3,6 +3,7 @@
 #include "SceneSyncWorldApplier.h" // EditorRuntime/Private(テストだけが覗く。EditorRuntimeTests.sharpmake.cs)
 
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/BoxColliderComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Entity/Entity.h>
@@ -62,6 +63,16 @@ namespace
 			_bytes.push_back(4); // length
 			const auto* bytes{ reinterpret_cast<const uint8_t*>(&value) };
 			_bytes.insert(_bytes.end(), bytes, bytes + sizeof(value));
+			return *this;
+		}
+
+		ZtfsDoc& Utf8(const char* name, const char* text)
+		{
+			Name(name);
+			_bytes.push_back(6); // wire String
+			const size_t len{ std::strlen(text) };
+			_bytes.push_back(static_cast<uint8_t>(len));
+			_bytes.insert(_bytes.end(), text, text + len);
 			return *this;
 		}
 
@@ -193,6 +204,22 @@ namespace
 			return count;
 		}
 	};
+}
+
+// エディタから届く String 欄(衝突プリセット名)が部品へ写る(#54 の根本原因 = ランタイム側が String を捨てていた)。
+TEST(SceneSyncWorldApplierTest, AttachComponentAppliesStringFields)
+{
+	Fixture f{};
+	f.applier->Spawn(1, 0, 0, "shard");
+	f.applier->AttachComponent(1, "BoxColliderComponent", ZtfsDoc{}.Utf8("_collisionPreset", "OverlapAll").Bytes(), 30);
+	Entity* const entity{ f.Native(1) };
+	ASSERT_NE(entity, nullptr);
+	const BoxColliderComponent* const collider{ entity->FindComponentByType<BoxColliderComponent>() };
+	ASSERT_NE(collider, nullptr);
+	EXPECT_TRUE(collider->CollisionPreset().Equals(StringView{ u8"OverlapAll" }));
+	// 同じ個体の更新で空に戻せる。
+	f.applier->AttachComponent(1, "BoxColliderComponent", ZtfsDoc{}.Utf8("_collisionPreset", "").Bytes(), 30);
+	EXPECT_TRUE(collider->CollisionPreset().IsEmpty());
 }
 
 TEST(SceneSyncWorldApplierTest, ComponentIdIdentifiesTheIndividual_CreateUpdateDelete)

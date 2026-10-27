@@ -1213,7 +1213,7 @@ namespace zen
 					// 未指定なら実時間から決める(毎回違う)。再現したいときはログの値を --seed / game.reset に渡す。
 					to->seed = DeriveSeedFromClock();
 				}
-				ZEN_LOG(LogEngineLoop, Info, u8"[play] seed = {Seed}", to->seed);
+				ZEN_LOG(LogEngineLoop, Info, u8"[play] seed = {Seed}(起動構成: 衝突プリセット {Presets} 件)", to->seed, to->collisionPresets.size());
 			}
 		}
 		gameWorld.Subsystems().BeginPlay();
