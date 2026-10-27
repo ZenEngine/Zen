@@ -67,7 +67,7 @@ namespace ZenEditor.Prefab.Cook
         }
 
         /// <summary>
-        /// マージ済みツリーを cook する。中間 JSON → <c>Zen-PrefabCookHost.dll</c>(タグ付きバイナリ)→
+        /// マージ済みツリーを cook する。中間 JSON → <c>Zen-PrefabCookHost.dll</c>(cooked エンティティ列 'ZPFB'。値は ZTFS v2)→
         /// ZPRB 封筒で <see cref="AssetCookContext.OutputPath"/> へ書く。封筒の AssetId/AssetTypeId はソースのもの。
         /// <paramref name="level"/> = null なら Prefab(<c>PrefabProduct</c>)、非 null ならレベル(<c>LevelProduct</c> =
         /// エンティティ列 + レベル設定。Docs/Design/GameFramework.md §3。読み手は ResLevel)。
@@ -121,7 +121,7 @@ namespace ZenEditor.Prefab.Cook
                         $"ZenCookPrefab failed ({DescribeCode(code)}{(detail.Length > 0 ? ": " + detail : "")}). Intermediate JSON: {diagnosticPath}");
                 }
 
-                // native cook が吐いたタグ付きバイナリを ZPRB で包む(ロード時の version
+                // native cook が吐いたエンティティ列('ZPFB')を ZPRB で包む(ロード時の version
                 // 照合=fail-loud。他の product と同じ保証)。封筒の SchemaVersion も layout ハッシュへ統一。
                 byte[] entities = File.ReadAllBytes(binaryPath);
                 byte[] manifest = Array.Empty<byte>();
@@ -367,7 +367,7 @@ namespace ZenEditor.Prefab.Cook
     }
 
     /// <summary>
-    /// レベルを cook する: レベル直下のエンティティ + 配置済み Prefab(ネスト/上書き解決済み)→ タグ付きバイナリ。
+    /// レベルを cook する: レベル直下のエンティティ + 配置済み Prefab(ネスト/上書き解決済み)→ cooked エンティティ列('ZPFB')。
     /// 産物はレベル専用の <c>LevelProduct</c>(エンティティ列 + レベル設定。Docs/Design/GameFramework.md §3)。スタンドアロン起動
     /// (<c>Zen-Entry --level=&lt;identity&gt;</c>)が <c>ResLevel</c> として読み、<c>SpawnLevel</c> で実体化する。
     /// エディタ接続時のレベルは SceneSync がエンティティ単位に流すので、この cook を通らない
@@ -389,7 +389,7 @@ namespace ZenEditor.Prefab.Cook
 
         // 産物の形(LevelProduct の layout)も鍵に入れる(形が変われば旧 cooked を使わない)。
         public override string CacheStamp =>
-            $"{EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll")}/level{ZenEditor.Generated.Cpp.LevelProductWriter.ProductVersion:X8}";
+            $"{EngineTools.ToolSourceStamp("Zen-PrefabCookHost.dll")}/level{ZenEditor.Generated.Cpp.LevelProductWriter.ProductVersion:X8}/zpfb{PrefabJsonWriter.CookedEntitiesVersion}";
 
         public override AssetCookResult Cook(LevelAsset asset, AssetCookContext context)
         {

@@ -126,6 +126,7 @@ namespace zen
 			rigidBody->SetMotionType(PhysicsBodyMotion::Dynamic);
 			entity->AddComponent(rigidBody);
 			world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			return id;
 		}
 
@@ -153,6 +154,7 @@ namespace zen
 			mesh->SetMesh(TResourcePtr<ResStaticMesh>{ floor });
 			entity->AddComponent(mesh);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u);
 			attached.physics->Step(kDt);
 			EXPECT_EQ(attached.physics->BindingCount(), 0u); // pending にも積まれない
@@ -178,6 +180,7 @@ namespace zen
 			box->SetHalfExtents(Vector3f{ 1.0f, 2.0f, 1.0f }); // 原点中心 → 上面 y=2
 			entity->AddComponent(box);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_EQ(attached.physics->Physics().BodyCount(), 1u); // 複合 = ボディ 1 個
 			// 台の真上から落とすと台(y=2)に乗り、外から落とすと床(y=0)に乗る。
@@ -206,6 +209,7 @@ namespace zen
 			box->SetHalfExtents(Vector3f{ 1.0f, 2.0f, 1.0f });
 			entity->AddComponent(box);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_EQ(attached.physics->Physics().BodyCount(), 2u); // solid + query
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 5.0f, 0.0f }), 2.5f, 0.05f); // 台には乗る
@@ -231,6 +235,7 @@ namespace zen
 			meshCollider->SetShapeSource(TResourcePtr<ResStaticMesh>{ floor });
 			entity->AddComponent(meshCollider);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 3.0f, 0.0f }), 0.5f, 0.05f);
 		}
@@ -241,6 +246,7 @@ namespace zen
 			Entity* entity{ NewEntity(attached.world, id, Vector3f{ 0.0f, 0.0f, 0.0f }) };
 			entity->AddComponent(new MeshColliderComponent{});
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u);
 		}
 		floor->Release();
@@ -263,12 +269,47 @@ namespace zen
 			auto* collider{ new MeshColliderComponent{} };
 			entity->AddComponent(collider);
 			attached.world.NotifyEntityReady(id);
+			GetWorldPhysicsAttachment(attached.world).SyncBindings(); // 結線は同期点で(Ready 直後に結線を期待する)
 			EXPECT_EQ(attached.physics->BindingCount(), 0u); // PolicyNone
-			collider->SetMode(MeshCollisionMode::Simple);
-			attached.physics->BindEntity(*entity, id);
+			collider->SetMode(MeshCollisionMode::Simple); // 変更 → 同期点で Rebind(署名が変わる。ComponentBinding.md §4.4)
+			attached.physics->SyncBindings();
 			EXPECT_EQ(attached.physics->BindingCount(), 1u);
 			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 4.0f, 0.0f }), 1.5f, 0.05f); // 半辺 1 の凸包の上
 		}
 		cube->Release();
+	}
+
+	// Play 前の待ち(PlayPathUnificationPlan.md D2 / Collision.md §3-8): MeshCollider の形状ソースが未着の間は結線が pending で
+	// IsReady() = false。届いた(参照が解決された)後の同期点で結線され IsReady() = true = 門が開く時点で床がある。
+	TEST(ColliderBindingTest, MeshColliderWaitingForItsMeshKeepsAttachmentNotReady)
+	{
+		ResStaticMesh* floor{ CreateMeshResource(MakeFloorMesh(10.0f)) };
+		ASSERT_NE(floor, nullptr);
+		{
+			AttachedWorld attached{};
+			EXPECT_TRUE(attached.physics->IsReady()); // 何も無ければ待つ物も無い
+			EntityHandle id{};
+			Entity* entity{ NewEntity(attached.world, id, Vector3f{ 0.0f, 0.0f, 0.0f }) };
+			auto* mesh{ new StaticMeshComponent{} };
+			mesh->SetMesh(TResourcePtr<ResStaticMesh>{ floor->SourceGuid() }); // identity だけ(cooked がまだ来ていない)
+			entity->AddComponent(mesh);
+			entity->AddComponent(new MeshColliderComponent{});
+			attached.world.NotifyEntityReady(id);
+			EXPECT_FALSE(attached.physics->IsReady()); // 結線要求が未処理
+			attached.physics->SyncBindings();
+			EXPECT_EQ(attached.physics->BindingCount(), 0u);
+			EXPECT_EQ(attached.physics->PendingBindingCount(), 1u); // メッシュ待ち
+			EXPECT_FALSE(attached.physics->IsReady());
+			attached.physics->SyncBindings(); // 待ちは解けない(再試行しても未着のまま)
+			EXPECT_FALSE(attached.physics->IsReady());
+
+			// cooked が届いて参照が解決された(結線層への変更通知で作り直し要求が積まれる)。
+			mesh->SetMesh(TResourcePtr<ResStaticMesh>{ floor });
+			attached.physics->SyncBindings();
+			EXPECT_TRUE(attached.physics->IsReady());
+			EXPECT_EQ(attached.physics->BindingCount(), 1u);
+			EXPECT_NEAR(BoxRestY(attached, Vector3f{ 0.0f, 3.0f, 0.0f }), 0.5f, 0.05f); // 床に乗る
+		}
+		floor->Release();
 	}
 }

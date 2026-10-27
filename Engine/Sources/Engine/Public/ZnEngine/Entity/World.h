@@ -3,6 +3,7 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/ComponentTypeIndex.h> // 型 → コンポーネント一覧の索引(ComponentTypeList / ComponentRange / EntityView)
 #include <ZnEngine/Entity/WorldObserver.h>
+#include <ZnEngine/Entity/ChangeSink.h> // 変更の多消費者化(sink ごとの未消費表。ComponentBinding.md R3)
 #include <ZnEngine/Entity/WorldSubsystem.h> // per-world サブシステムのコレクション(ライフサイクル所有)
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -24,6 +25,22 @@ namespace zen
 
 	/** World::RuntimeId の払い出し(プロセス内で単調増加。DLL ごとに別の数え方にならないよう Engine の 1 か所に置く)。 */
 	[[nodiscard]] ZNENGINE_API uint64_t AllocateWorldRuntimeId() noexcept;
+
+	/**
+	* Entity の生成の記述(<see cref="World::CreateEntity(const EntitySpawnDesc&)"/>)。供給元(エディタ同期・cooked の実体化・
+	* World の複製・ゲームの spawn)が違っても Entity を作る入口はこれ 1 つ(Docs/Design/EntityCreationAndValues.md)。
+	* 部品は作った後で <see cref="Entity::CreateComponent"/>、値は ReadComponentValues(ZnEngine/Entity/ComponentValues.h)。
+	*/
+	struct EntitySpawnDesc final
+	{
+		std::string name{};
+		EntityHandle parent{};      // 無効 = ルート
+		int32_t index{ -1 };        // 兄弟の中の位置(< 0 = 末尾)。親が無効でも ≥ 0 ならルートの並びへ入れる
+		bool visible{ true };       // 永続の可視フラグ
+		bool hasStableKey{ false }; // 安定キーを差し替える(レベル由来 / 複製)。false = 実行時生成の通し番号のまま
+		Entity::StableKeyKind stableKeyKind{ Entity::StableKeyKind::Level };
+		uint64_t stableKey{ 0 };
+	};
 
 	/**
 	* シーン(配置 Entity の集合)。Entity は slot_map で所有し、EntityHandle(安定ハンドル)で参照/削除する。
@@ -57,6 +74,7 @@ namespace zen
 			// サブシステムは合成ルート/所有者が dtor より先に Deinitialize すること(下位資源より先に畳む契約)。
 			ZEN_CHECK(!_subsystems.IsInitialized());
 			ZEN_CHECK(_observers.empty());
+			ZEN_CHECK(_changeSubscriptions.empty()); // 変更の購読も RAII で解除済みの契約(ChangeSink.h)
 		}
 
 		World(const World&) = delete;
@@ -127,6 +145,26 @@ namespace zen
 			{
 				entity->SetName(std::move(name));
 			}
+			return id;
+		}
+
+		/**
+		* 記述どおりに Entity を生成する(親子・並び・可視・安定キー)。部品はまだ無い = 完成通知(NotifyEntityReady)は呼び手が
+		* 「その Entity の部品と値が揃った」時点で出す(UE の SpawnActor の後の FinishSpawning にあたる)。
+		*/
+		EntityHandle CreateEntity(const EntitySpawnDesc& desc)
+		{
+			const EntityHandle id{ CreateEntity(desc.name) };
+			if (desc.hasStableKey)
+			{
+				SetStableKey(id, desc.stableKeyKind, desc.stableKey);
+			}
+			// 親が無効で index も無い(末尾)なら、生成時のルートの末尾のまま(付け替えない)。
+			if (desc.parent != EntityHandle{} || desc.index >= 0)
+			{
+				(void)SetParent(id, desc.parent, desc.index);
+			}
+			SetVisible(id, desc.visible); // 既定 true なら no-op
 			return id;
 		}
 
@@ -249,7 +287,8 @@ namespace zen
 			InsertChild(SiblingList(parent), child, index);
 			// 親替えは world transform(階層合成)を変える=変更リストへ積む(コンポーネント書き込みを
 			// 伴わない構造変更なので World が直接積む)。子孫の追従は flush 側の SyncEntity 再帰が担保。
-			AddChangedEntity(child);
+			// 種類は Transform(子孫のワールド姿勢が変わるだけで、構造の再導出は要らない。ComponentBinding.md §2.1)。
+			AddChangedEntity(child, ChangePropagation::Subtree, ChangeKind::Transform);
 			// 可視性の階層合成も親に依存する(隠れた親の木への付け替え/そこからの脱出)。
 			RecomputeVisibleInHierarchy(child, ParentVisibleInHierarchy(parent));
 			return true;
@@ -333,71 +372,115 @@ namespace zen
 			return static_cast<uint32_t>(_componentsByType.size());
 		}
 
-		// ----- 変更検出(change tick 方式)-----
-		// コンポーネントのセッターが MarkChanged で「今フレームの変更 Entity リスト」へ積み、フレーム消費者
-		// (RenderSceneBinder::FlushChangedEntities=PreRender)がリストを引き取って SyncEntity する。
-		// 並列位相(TickScheduler の SetConcurrent)からのコンポーネント書き込みは既存前提どおり禁止
-		// (リストは素の vector=スレッド安全にしない)。
+		// ----- 変更検出(Docs/Design/ComponentBinding.md R2 / R3 / §3)-----
+		// コンポーネントのセッターが MarkChanged で、購読中の全 sink(描画 = RenderSceneBinder、将来は物理・アニメ)の
+		// 未消費表へ「無ければ挿入・あれば OR」で積む。各 sink は自分の同期点(描画 = Extract の flush)で表を丸ごと
+		// 引き取る。並列位相(TickScheduler の SetConcurrent)からのコンポーネント書き込みは既存前提どおり禁止
+		// (表は素の vector / unordered_map = スレッド安全にしない)。
 
-		/** 現在の change tick(1 始まり)。EntityComponent::MarkChanged がこの値でフレーム内 dedup する。 */
+		/**
+		* 現在の change tick(1 始まり)。EntityComponent::MarkChanged が最終マーク時刻として component に写す
+		* (<see cref="EntityComponent::GetChangedTick"/>。古さの判定 = SplineComponent::Curve 等)。
+		* 変更の積み方(sink の表)の dedup には使わない(表の単位で dedup する)。
+		*/
 		[[nodiscard]] uint32_t CurrentChangeTick() const noexcept { return _changeTick; }
 
 		/**
-		* change tick を前進させる。消費者(binder の flush)が変更リストを引き取った**直後**に呼ぶ:
-		* flush 中〜以降(PostRender 等)のマークは新しい tick で再び積まれ、次フレームの flush が拾う
-		* (フレーム先頭での前進だと flush 後のマークが dedup に食われて取り零す)。
+		* change tick を前進させる(フレームの区切り。描画の flush が表を引き取った直後に呼ぶ)。
+		* 「このフレームにマークされた」の判定が GetChangedTick == CurrentChangeTick になる。
 		*/
 		void AdvanceChangeTick() noexcept { ++_changeTick; }
 
 		/**
-		* 変更 Entity をリストへ積む。通常は EntityComponent::MarkChanged 経由(tick 比較で dedup 済み)。
-		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent)や外部の明示無効化はここへ直接積む
-		* (dedup は連続重複のみの簡易版。完全な重複除去は flush 側が行い、SyncEntity は冪等)。
+		* 変更 Entity を積む(購読中の全 sink の未消費表へ)。
+		* コンポーネントを特定できない構造変更(SetParent / DestroyComponent / 可視性)や外部の明示無効化はここへ直接積む。
+		* kind の既定は Structure(= 作り直し。安全側)、scope の既定は Subtree(子孫のワールド姿勢も再導出)。
+		* コンポーネントの値の変更は EntityComponent::MarkChanged(型が kind と伝播範囲を決める)。
 		*/
 		void AddChangedEntity(EntityHandle id,
-			ChangePropagation scope = ChangePropagation::Subtree)
+			ChangePropagation scope = ChangePropagation::Subtree,
+			ChangeKind kind = ChangeKind::Structure)
 		{
-			if (_changedEntities.empty() || !(_changedEntities.back() == id))
-			{
-				_changedEntities.push_back(id);
-			}
-			// Subtree のものだけ第 2 のリストへも積む(消費者はこちらに載る entity だけ子孫へ再帰する)。
-			// 既定が Subtree なのは、component を特定できない構造変更(SetParent / DestroyComponent /
-			// 可視性 / 外部の明示無効化)を安全側へ倒すため。Entity を渡すのは MarkChanged だけ。
-			if (scope == ChangePropagation::Subtree
-				&& (_subtreeChangedEntities.empty() || !(_subtreeChangedEntities.back() == id)))
-			{
-				_subtreeChangedEntities.push_back(id);
-			}
+			RecordChange(id, kind, scope == ChangePropagation::Subtree, 0); // 部品を特定できない = entityWide
 		}
 
-		/** 今フレームの変更 Entity リスト(読み取り。テスト/診断用)。 */
-		[[nodiscard]] const std::vector<EntityHandle>& ChangedEntities() const noexcept { return _changedEntities; }
+		// ----- 変更の多消費者化(sink ごとの未消費表。Docs/Design/ComponentBinding.md R3 / §3)-----
+		// 位相の違う消費者(物理 = Update、描画 = Extract)が 1 本のリストを共有すると、消費と消費の間の変更を
+		// 取りこぼす。sink ごとに表を持ち、各 sink が自分の同期点で丸ごと引き取る。dedup は表の単位
+		// (消費済みなら同じ tick でも再び入る)。表の所有は World、識別は ChangeSink のアドレス。
 
-		/** 変更リストを out へ引き取り(swap=容量再利用)、手持ちを空にする(フレーム消費者=binder 用)。 */
-		void TakeChangedEntities(std::vector<EntityHandle>& out)
+		/** 購読する(非所有。破棄前に必ず <see cref="UnsubscribeChanges"/>。二重購読は契約違反)。 */
+		void SubscribeChanges(ChangeSink& sink)
 		{
-			out.clear();
-			std::swap(out, _changedEntities);
-			_subtreeChangedEntities.clear(); // 片方だけ残すと次フレームの scope 判定が古い情報で汚れる
+			ZEN_CHECK(FindChangeSubscription(sink) == nullptr);
+			_changeSubscriptions.push_back(ChangeSubscription{ &sink, {}, {} });
+		}
+
+		void UnsubscribeChanges(ChangeSink& sink)
+		{
+			std::erase_if(_changeSubscriptions, [&sink](const ChangeSubscription& s) { return s.sink == &sink; });
 		}
 
 		/**
-		* 上の 2 リスト版(binder 用)。outSubtree に載る entity だけが「子孫まで再導出が要る」変更で、
-		* それ以外は当該 entity だけ再導出すれば足りる。どちらも重複除去は呼び出し側が行う。
+		* sink の未消費表を out へ丸ごと引き取り(swap = 容量再利用。積まれた順)、表を空にする。
+		* 未購読の sink は契約違反(ZEN_CHECK)。並列位相から呼ばない(表は素の vector)。
 		*/
-		void TakeChangedEntities(std::vector<EntityHandle>& out, std::vector<EntityHandle>& outSubtree)
+		void TakeChanges(ChangeSink& sink, std::vector<EntityChangeRecord>& out)
 		{
 			out.clear();
-			outSubtree.clear();
-			std::swap(out, _changedEntities);
-			std::swap(outSubtree, _subtreeChangedEntities);
+			ChangeSubscription* subscription{ FindChangeSubscription(sink) };
+			ZEN_CHECK(subscription != nullptr);
+			if (subscription == nullptr)
+			{
+				return;
+			}
+			std::swap(out, subscription->records);
+			subscription->index.clear();
 		}
 
-		/** 今フレームの変更 Entity のうち、子孫まで再導出が要るもの(読み取り。テスト/診断用)。 */
-		[[nodiscard]] const std::vector<EntityHandle>& SubtreeChangedEntities() const noexcept
+		/** sink の未消費件数(テスト / 診断用)。未購読は 0。 */
+		[[nodiscard]] size_t PendingChangeCount(const ChangeSink& sink) const noexcept
 		{
-			return _subtreeChangedEntities;
+			for (const ChangeSubscription& s : _changeSubscriptions)
+			{
+				if (s.sink == &sink)
+				{
+					return s.records.size();
+				}
+			}
+			return 0;
+		}
+
+		/**
+		* 全 sink の表へ 1 件積む(Entity の記録が無ければ挿入・あれば併合 = kind を OR し subtree を立て、部品の列挙へ足す)。
+		* EntityComponent::MarkChanged(componentSerial = 自分の ComponentHandle)/ AddChangedEntity(0 = 部品を特定できない)が呼ぶ。
+		* 購読が無ければ何もしない。
+		*/
+		void RecordChange(EntityHandle id, ChangeKind kind, bool subtree, uint64_t componentSerial)
+		{
+			const uint64_t key{ static_cast<uint64_t>(id) };
+			for (ChangeSubscription& s : _changeSubscriptions)
+			{
+				const auto it{ s.index.find(key) };
+				if (it == s.index.end())
+				{
+					s.index.emplace(key, static_cast<uint32_t>(s.records.size()));
+					EntityChangeRecord& record{ s.records.emplace_back() };
+					record.entity = id;
+					record.Add(kind, subtree, componentSerial);
+				}
+				else
+				{
+					s.records[it->second].Add(kind, subtree, componentSerial);
+				}
+			}
+		}
+
+		/** 完成通知を受けた entity か(無効 id は false)。結線層は Ready 前の追加・変更を無視する(ComponentBinding.md D5)。 */
+		[[nodiscard]] bool IsReady(EntityHandle id) const noexcept
+		{
+			const Entity* entity{ GetEntity(id) };
+			return entity != nullptr && entity->IsReady();
 		}
 
 		/**
@@ -411,13 +494,14 @@ namespace zen
 			{
 				return;
 			}
+			entity->_flags = static_cast<uint8_t>(entity->_flags | Entity::kFlagReady); // 観測者へ配る前に立てる(コールバック内で IsReady が真)
 			for (WorldObserver* observer : _observers)
 			{
 				observer->OnEntityReady(id, *entity);
 			}
 		}
 
-		/** スクリプトのアンカーの値を置き換えたことを通知する(EntityAssembly::AttachScriptComponent が呼ぶ)。 */
+		/** スクリプトのアンカーの値を置き換えたことを通知する(ReadComponentValues が呼ぶ)。 */
 		void NotifyScriptValuesChanged(EntityHandle id, ScriptComponent& anchor)
 		{
 			Entity* entity{ GetEntity(id) };
@@ -719,10 +803,27 @@ namespace zen
 		uint64_t _spawnSerial{ 0 };               // 安定キー(Spawned)の通し番号。再利用しない
 		const uint64_t _runtimeId{ AllocateWorldRuntimeId() }; // RuntimeId(プロセス内で一意)
 		DebugDrawQueue* _debugDrawSink{ nullptr }; // 非所有(描画の添付が付け外しする)
-		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=初回マークが必ず積まれる)
-		std::vector<EntityHandle> _changedEntities{}; // 今フレームの変更 Entity(消費者が TakeChangedEntities で引き取る)
-		std::vector<EntityHandle> _subtreeChangedEntities{}; // うち子孫まで再導出が要るもの(_changedEntities の部分集合)
+		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=「一度もマークされていない」と区別する)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
+		/** 変更の購読 1 件 = sink と、その未消費表(records が積まれた順の本体、index は entity → records の添字)。 */
+		struct ChangeSubscription final
+		{
+			ChangeSink* sink{ nullptr };
+			std::vector<EntityChangeRecord> records{};
+			std::unordered_map<uint64_t, uint32_t> index{};
+		};
+		std::vector<ChangeSubscription> _changeSubscriptions{}; // 非所有の sink(RAII で購読/解除。dtor で残存 check)
+		[[nodiscard]] ChangeSubscription* FindChangeSubscription(const ChangeSink& sink) noexcept
+		{
+			for (ChangeSubscription& s : _changeSubscriptions)
+			{
+				if (s.sink == &sink)
+				{
+					return &s;
+				}
+			}
+			return nullptr;
+		}
 		std::vector<PendingDestroy> _pendingDestroys{}; // 遅延破棄の要求キュー(同期点で要求順に実行。dtor では通知なしで捨てる)
 		bool _flushingDestroys{ false };              // FlushPendingDestroys の再入検出
 		// 型索引: 型キー(TypeInfo = 単一実体。GetTypeId はキーに使わない)→ その型(と派生)を持つコンポーネントの一覧。

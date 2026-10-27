@@ -18,7 +18,8 @@
 #include <ZnInput/Gamepad.h>
 #include <ZnInput/KeyboardMouseBridge.h>  // キーボード/マウス → フレームごとの変化(各プレイヤーへ配る)
 #include <ZnInput/PlayerInput.h>          // ローカルプレイヤー単位の評価器+マッピング+デバイス割り当て
-#include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(WorldInputAttachment が参照)
+#include <ZnInput/PlayerInputRegistry.h>  // プレイヤー台帳(調停者が積み降ろしする先)
+#include <ZnInput/InputArbiter.h>         // 入力文脈の調停者(WorldInputAttachment が要求を宣言する先)
 #include <ZnEngine/Input/WorldInputAttachment.h> // per-world: PlayerInputComponent → コンテキスト積み降ろし
 #include <ZnEngine/Gameplay/WorldGameSettings.h>
 #include <ZnEngine/Gameplay/WorldGameplayGate.h>
@@ -64,12 +65,10 @@
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替えの採用判断(描画+物理 Ready)
 #include <ZnEngine/Assets/WorldPlacedGenerationAdoption.h>   // 焼き込み配置の世代切り替えの採用判断(変わったセクタ一式の描画+物理 Ready)
-#include <ZnPhysicsIntegration/WorldQueryAttachment.h>
 #include <ZnNavigationIntegration/WorldNavigation.h>
 #include <ZnRenderIntegration/WorldPartitionRenderSink.h>
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
 #include "WorldPartitionDebugMap.h"
-#include <ZnCamera/WorldSpringArmAttachment.h> // per-world: SpringArm(ブーム + probe + ラグ)の駆動
 #include <ZnEngine/Animation/WorldAnimationAttachment.h>
 #include <ZnEngine/ViewportContext.h>
 #include <ZnEngine/IViewportClient.h>
@@ -1098,18 +1097,14 @@ namespace zen
 		world.Subsystems().Register<WorldPhysicsAttachment>(&_tickScheduler);
 		// ボディ無しの空間クエリ(床スナップ/配置/静的レイ)。物理の形状登録簿を共有するので physics の後に登録
 		// (破棄は逆順=query が先に死ぬ)。編集操作は結果を即座に使うのでメッシュ形状は同期構築(tasks=null)。
-		world.Subsystems().Register<WorldQueryAttachment>(nullptr);
 		// ナビメッシュ(Docs/Design/Navigation.md N2): `nav.build` で衝突形状から作り直し、`nav.draw 1` で辺を描く。
 		world.Subsystems().Register<WorldNavigation>(&_tickScheduler);
 		// World Partition(Docs/Design/WorldPartition.md §14): 分割したレベルのセルを source(既定 = メインの描画カメラ)の近くだけ
 		// World へ出す。FrameBegin で回る。render の後に登録 = 破棄は render より先(静的ジオメトリの受け手が生きている間に外す)。
 		world.Subsystems().Register<WorldPartitionSubsystem>(&_tickScheduler);
-		// スプリングアーム(Docs/Design/SpringArm.md): Update 位相 priority 200 = 物理の書き戻しの後・カメラ Director の前。
-		// 衝突 probe は同じ World の WorldPhysicsAttachment を引く(登録順は physics の後)。
-		world.Subsystems().Register<WorldSpringArmAttachment>(&_tickScheduler);
 		world.Subsystems().Register<WorldAnimationAttachment>(&_tickScheduler, *_resourceManager);
-		// 入力: play 開始で PlayerInputComponent の InputMappingContext をローカルプレイヤーへ積む(Docs/Design/Input.md)。
-		world.Subsystems().Register<WorldInputAttachment>(_playerInputs.get(), _resourceManager.get());
+		// 入力: PlayerInputComponent の InputMappingContext を要求として調停者へ宣言し、Play 中だけ積まれる(Docs/Design/Input.md)。
+		world.Subsystems().Register<WorldInputAttachment>(_inputArbiter.get(), _resourceManager.get());
 		// カメラ: View ごとの CameraDirector(視点の唯一の書き手)。実行側 client / C# / Sequence がここを叩く。
 		world.Subsystems().Register<WorldCameraAttachment>();
 		// 起動構成(Experience / GameRules の既定。Docs/Design/GameFramework.md §3)。C# の GameSession が Play 開始時に読む。
@@ -1218,7 +1213,7 @@ namespace zen
 					// 未指定なら実時間から決める(毎回違う)。再現したいときはログの値を --seed / game.reset に渡す。
 					to->seed = DeriveSeedFromClock();
 				}
-				ZEN_LOG(LogEngineLoop, Info, u8"[play] seed = {Seed}", to->seed);
+				ZEN_LOG(LogEngineLoop, Info, u8"[play] seed = {Seed}(起動構成: 衝突プリセット {Presets} 件)", to->seed, to->collisionPresets.size());
 			}
 		}
 		gameWorld.Subsystems().BeginPlay();
@@ -1434,6 +1429,7 @@ namespace zen
 		// プレイヤー 0 = メインビューポート(キーボード/マウス+物理パッド 0)。分割画面は AddPlayerInput で増やす。
 		_playerInputs = std::make_unique<input::PlayerInputRegistry>();
 		(void)_playerInputs->Add(input::PlayerInputDesc{ .keyboardMouse = true, .gamepadMask = 0x01 });
+		_inputArbiter = std::make_unique<input::InputArbiter>(*_playerInputs);
 
 		// エディタ/CLI から渡された --project=<dir> をプロジェクトルートに採用する。以後
 		// Paths::ProjectSavedDirectory() が {Project}/Saved を指す(RenderGraph ダンプ等の出力先が
@@ -2098,20 +2094,8 @@ namespace zen
 				|| (request == PossessRequest::Toggle && !_gameViewPossessed));
 		}
 
-		// LateUpdate: ワールドから視点を解決する client(実行側=CameraDirector の Frame を読む)の更新。
-		// Update 位相の後=今フレームのゲーム/物理移動を反映した視点で描く。エンジンは C# を知らない:
-		// スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を指示するだけ、
-		// client は確定 Frame を読むだけ。
-		_clientList.LateUpdate(deltaSeconds);
-		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
-		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
-		for (IViewportClient* const client : _clientList.Clients())
-		{
-			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
-			{
-				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
-			}
-		}
+		// 視点の確定(client の LateUpdate = CameraDirector::Advance)は PreRender tick の**後**(下)。C# の PreRender 位相
+		// (カメラ追従)が書いたカメラ Entity の transform を同じフレームで写すため(PhysicsDisplayInterpolation.md D6)。
 
 		if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 		{
@@ -2344,6 +2328,22 @@ namespace zen
 		// PreRender: 描画発行の直前=CPU 状態が今フレームの描画へ反映される最終点
 		// (ギズモ追従・ピック橋渡し等のエディタ連携はサブシステムがここに登録する)。
 		_tickScheduler.Tick(TickGroup::PreRender, tickInfo);
+
+		// LateUpdate: ワールドから視点を解決する client(実行側=CameraDirector の Frame を読む)の更新。
+		// Update 位相と PreRender 位相の後=今フレームのゲーム/物理移動と、C# PreRender のカメラ追従を反映した視点で描く
+		// (以前は Update の直後で、PreRender で動くカメラ追従を 1 フレーム遅れで写していた。PhysicsDisplayInterpolation.md D6)。
+		// エンジンは C# を知らない: スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を
+		// 指示するだけ、client は確定 Frame を読むだけ。
+		_clientList.LateUpdate(deltaSeconds);
+		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
+		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
+		for (IViewportClient* const client : _clientList.Clients())
+		{
+			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
+			{
+				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
+			}
+		}
 
 		// 変更検出の flush: セッターの MarkChanged / 構造変更が積んだ「変更 Entity リスト」を描画へ反映する
 		// (binder が SyncEntity)。全位相のコンポーネント書き込みより後・描画発行(UiApplication::Tick)より

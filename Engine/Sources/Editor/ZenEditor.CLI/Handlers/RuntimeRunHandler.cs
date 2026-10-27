@@ -66,6 +66,25 @@ namespace ZenEditor.CLI.Handlers
                     OperationExitCode.InvalidArguments);
             }
 
+            // 差し替える構成(Experience)。仮想パスなら登録を確かめ、cook の閉包にも入れる(ScriptData は cooked を読む型で、
+            // レベルの閉包に入るのは既定の構成だけ)。GUID / "none" はそのまま渡す(GUID の構成は呼び手が cook 済みであること)。
+            string? experience = string.IsNullOrWhiteSpace(request.Experience) ? null : request.Experience.Trim();
+            string? experiencePath = null;
+            if (experience != null && experience.StartsWith('/'))
+            {
+                experiencePath = experience.EndsWith(AssetFile.Extension, StringComparison.OrdinalIgnoreCase)
+                    ? experience
+                    : experience + AssetFile.Extension;
+                if (!registry.TryGetAsset(experiencePath, out AssetRecord _))
+                {
+                    throw new OperationException($"Experience not found: {request.Experience}", OperationExitCode.InvalidArguments)
+                    {
+                        Hint = "Pass the virtual path of a Script Data asset, e.g. /Game/Data/EX_Foo.znasset (see `assets find`), a GUID, or \"none\".",
+                    };
+                }
+                experience = experiencePath[..^AssetFile.Extension.Length];
+            }
+
             // 1) cook(閉包)。鮮度はマニフェストが見るので、最新なら一瞬で up to date が返る。
             string cookSummary = "(skipped)";
             if (request.Cook)
@@ -74,6 +93,13 @@ namespace ZenEditor.CLI.Handlers
                     new CookRequest { AssetPath = levelPath, Runtime = true, Closure = true }, context);
                 cookSummary = cooked.Summary;
                 context.Info(cooked.Summary);
+                if (experiencePath != null)
+                {
+                    CookResponse cookedExperience = await cook.HandleAsync(
+                        new CookRequest { AssetPath = experiencePath, Runtime = true, Closure = true }, context);
+                    cookSummary = $"{cookSummary}; experience: {cookedExperience.Summary}";
+                    context.Info(cookedExperience.Summary);
+                }
             }
 
             // 2) 起動。出力は Saved/Logs へ落とす(ランタイムはログを stderr に書く)。
@@ -116,6 +142,11 @@ namespace ZenEditor.CLI.Handlers
             if (request.Play)
             {
                 start.ArgumentList.Add("--play");
+            }
+            if (experience != null)
+            {
+                // 起動構成の差し替え(例: 無人検証用の自動操縦の構成)。既定の構成は資産と Game.toml に残したまま、引数で選ぶ。
+                start.ArgumentList.Add("--experience=" + experience);
             }
             start.ArgumentList.Add("--exit-frame=" + request.Frames);
             if (screenshotFrame > 0)

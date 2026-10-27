@@ -48,6 +48,22 @@ public sealed class Participant
 
     internal PossessionRecord? Possession { get; set; }
 
+    /// <summary>操作権とは別に積んでいる入力(<see cref="GameSession.AttachInput"/>)。解放はそれぞれのスコープが持つ。</summary>
+    internal List<InputAttachmentRecord> InputAttachments { get; } = new();
+
+    /// <summary>entity の入力文脈を、操作権とは別にこの参加者へ積んでいるか。</summary>
+    public bool HasAttachedInput(Entity entity)
+    {
+        foreach (InputAttachmentRecord record in InputAttachments)
+        {
+            if (record.Entity.Equals(entity))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// 参加者ごとの状態(スコア・所持品など)。型ごとに 1 個を遅延生成して返す。Body の死亡・乗り換えでは消えない。
     /// ゲームアセンブリの型もここに置けるが、ホットリロードでは破棄される(旧アセンブリを掴まないため)。
@@ -61,6 +77,19 @@ public sealed class Participant
     internal void DropCollectibleState() => _state.DropCollectible();
 
     public override string ToString() => $"Participant({Id}:{Name}, local={LocalPlayerIndex}, body={Body})";
+}
+
+/// <summary>操作権とは別に積んだ入力 1 件(参加者 → Entity の PlayerInputComponent)。解放はスコープが持つ。</summary>
+internal sealed class InputAttachmentRecord
+{
+    public InputAttachmentRecord(Entity entity, LifetimeScope scope)
+    {
+        Entity = entity;
+        Scope = scope;
+    }
+
+    public Entity Entity { get; }
+    public LifetimeScope Scope { get; }
 }
 
 /// <summary>1 件の操作権(参加者 → Body)。解放はスコープが持つ。</summary>

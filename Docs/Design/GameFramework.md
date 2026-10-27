@@ -90,6 +90,12 @@ World と Match は一対一とは限らないので、Match は GameSession に
 0. **受信の完了**(PIE): エディタと接続しているランタイムは、シーンのスナップショット(`SceneBeginLoadMsg` ..
    `SceneEndLoadMsg`。起動構成を含む)を受け終えるまで Play を始めない(`play` は保留され、完了後に始まる)。
    エディタは開いているレベルが無くても空のスナップショットを送る。スタンドアロンは起動時に同期で読むので待たない。
+0'. **資産の閉包と物理の結線**(2026-10-27。`PlayPathUnificationPlan.md` D2): 編集中の World の全コンポーネントが参照する資産
+   (`CollectWorldAssetRoots`。スクリプトの値の中の AssetRef も)が Hard 閉包まで Ready になり、物理の結線の待ち
+   (`WorldPhysicsAttachment::PendingBindingCount`)が 0 になるまで GameWorld を作らない(`PlaySessionSubsystem`)。エディタ接続中は
+   「場所の未着」(cook-on-resolve の `RegisterAssetPath` が後から届く)も待つ。上限 = CVar `play.ReadyTimeoutSeconds`(既定 120 秒。
+   `--cvars` で変えられる)。超えたら Play を始めず `PlayStartState::Failed` + Error(未到着の資産名)。読めなかった資産は待たない(Warning)。
+   `game.reset` は失敗理由をそのまま返す。スタンドアロンはレベルの閉包を同期ロード済みなので数フレームで通る(結線の要求が処理される間だけ)。
 1. Play 開始時(ScriptHost の play 遷移)に、GameSession が状態 = `Starting` にし、その World の
    **ゲーム用シミュレーションの門**を閉じる。構成を決める(§2)。構成なしなら 6 へ。
 2. ExperienceDefinition を読み込む(未ロードなら待つ。依存の Body Prefab も一緒に読み込まれる)。
@@ -97,10 +103,10 @@ World と Match は一対一とは限らないので、Match は GameSession に
 4. ローカル参加者を用意する(既にいれば作らない = World をまたいでも重複しない)。
 5. 各参加者の開始(`OnParticipantReadyAsync` → 既定は §6 の初回スポーン)。結果が**失敗なら起動失敗**
    (初回の Body が必須の Experience で Body を出せなかった等)。
-6. 状態 = `Ready`。門を開き、ScriptHost が通常のスクリプトを始める(保留していた `OnSimulate` を起動し、Update の配信を開く)。
+6. 状態 = `Ready`。門を開き、ScriptHost が通常のスクリプトを始める(保留していた `OnBegin` を起動し、Update の配信を開く)。
 
 **ゲーム用シミュレーションの門**(World ごと。`WorldGameplayGate`): 閉じている間は、物理の固定ステップ(スクリプトの
-FixedStep を含む)・アニメーションの時間・通常のスクリプトの `OnSimulate` / `[Update]` / PreRender が進まない。
+FixedStep を含む)・アニメーションの時間・通常のスクリプトの `OnBegin` / `[Update]` / PreRender が進まない。
 描画・エラー表示・資産のロード・起動処理の ZnTask(`OnPrepareAsync` など)・エディタとの同期は動く。
 門を持たない World(エディタの編集中・GameSession を使わない構成)は常に開いている。
 
@@ -110,7 +116,7 @@ PIE ではエラーを見せたまま止まる)。
 
 - 準備中に付いたスクリプトは、準備完了まで開始を保留する。準備完了の後に付いたスクリプトはすぐ始まる。
 - 起動処理自体の非同期待ち(ロード)は ZnTask で行い、その owner はセッション(Play 停止でキャンセルされる)。
-- GameRules の各呼び出しは起動処理・セッションから直接呼ぶ(`OnSimulate` ではない)。
+- GameRules の各呼び出しは起動処理・セッションから直接呼ぶ(`OnBegin` ではない)。
 
 ## 5. GameRules
 
@@ -192,7 +198,11 @@ public class GameRules
 - カットシーンのカメラは CameraDirector の割り込み枠が優先するので、演出中に Possess してもカメラは奪われない。
 - 解放の経路(`Release` / 乗り換え / Body の消失 / 参加者の離脱 / World の終了 / Play 停止)は、すべて操作権ごとの
   子スコープを通る。
-- `WorldInputAttachment` はエンティティ単位の結線と、(プレイヤー, コンテキスト)ごとの参照数を持つ。
+- 入力は `WorldInputAttachment` が Entity ごとの要求を調停者(`InputArbiter`。Input.md)へ宣言し、Possess は要求の持ち主の割り当て
+  (`AssignPlayer` / `ReleasePlayer`)。(プレイヤー, コンテキスト)ごとの参照数は調停者が持つ。
+- **Body と無関係に参加者へ積む入力**(タイトルのメニュー用 Entity、Experience の参加者用コンテキスト)は `GameSession.AttachInput(participant, entity)` /
+  `DetachInput`(UE の PlayerController 側の InputComponent に相当)。操作権と同じスコープ経路(World スコープの子)で、離脱・World の終了・
+  Play 停止で降りる。同じ Entity を Possess と AttachInput の両方で持つことはできない(`BodyTaken`)。
 - Body の消失はポーリング(Update 冒頭で `IsEntityAlive`)で検出し、`BodyLost` の前に操作権を外す。
 
 ## 8. 取り消しスコープ(LifetimeScope)
@@ -219,7 +229,7 @@ Zen には今、Play 中にレベルを移る処理が無い(PIE の複製とス
 | 死亡 → 再生成 | 消失が次フレームで検出され、操作権と入力が外れる。自動リスポーンを有効にした Experience では再生成され、参加者の状態は残る。無効なら再生成しない |
 | Play 終了 → 再開 | 停止で結線が全部外れる。再開は新しいセッションで、参加者を持ち越さない |
 | ロード途中で終了 | 待機中の継続は走らず、その後に Body は生成されない |
-| 起動の順序 | 準備完了まで通常のスクリプトの OnSimulate / Update と物理が進まない。ルールの型が解決できなければ Failed で始まらない(門も閉じたまま) |
+| 起動の順序 | 準備完了まで通常のスクリプトの OnBegin / Update と物理が進まない。ルールの型が解決できなければ Failed で始まらない(門も閉じたまま) |
 | 受信の完了 | シーンのスナップショットより先に `play` が届いても、受け終えてから始まる |
 | 必須の初回 Body | `InitialBody=Required` で Body を出せなければ Failed。`Optional` なら Body なしで Ready |
 | 構成の決め方 | 最初の「継承」でない層(起動指定 > レベル > プロジェクト)で決まる。「構成なし」の明示でプロジェクト既定を止められる。ルールは Experience > プロジェクト > 標準 |
@@ -242,7 +252,7 @@ Zen には今、Play 中にレベルを移る処理が無い(PIE の複製とス
 ## 12. 実装
 
 **v0(2026-09-23 実装済み)**: `ZenManaged/Gameplay/`(`GameSession` / `Participant` / `LifetimeScope` / `SpawnRequest`)、
-`WorldInputAttachment::BindEntity / UnbindEntity`、interop の入力結線・生存確認・子孫検索、PIE の game world の購読。
+`WorldInputAttachment::BindEntity / UnbindEntity`(2026-10-26 に `AssignPlayer / ReleasePlayer` = 調停者への割り当てへ)、interop の入力結線・生存確認・子孫検索、PIE の game world の購読。
 テスト = `ScriptingTests/ScriptGameSessionTest` / `ScriptHostTest.PlayWorld*`、`EngineTests/WorldInputAttachmentTest`。
 
 **v1 の段階**(`ScriptData.md` §8 の後):
@@ -267,6 +277,8 @@ Zen には今、Play 中にレベルを移る処理が無い(PIE の複製とス
    テスト = `ScriptGameStartupTest`(門・構成なしの明示・継承・空の指定・必須/任意の初回 Body・引き継ぎ)・
    `GameSettingsDeliveryTests`。スタンドアロンの `--experience=none` は実機で確認済み。
    **PIE の受信完了待ちは自動テストが無い**(EditorRuntimeTests にリンクと PlaySession を組む土台が無い)。実エディタでの確認は未。
+   → 2026-10-27: PlaySession を組む土台は `EditorRuntimeTests/PlaySessionReadinessTest.cpp` にできた(資産の閉包の待ち・上限超過の
+   Failed・待ちの間の Stop)。受信完了待ち自体のテストはまだ無い。
 
 **残り(v1 の外)**: C++ の `TSubclassOf` のシリアライズと `ZNCLASS(FormerName)`、`CanSpawnAt` の形状判定(§11)、
 Possess のカメラの明示指定、ScriptData のピッカーを型(ExperienceDefinition)で絞る。

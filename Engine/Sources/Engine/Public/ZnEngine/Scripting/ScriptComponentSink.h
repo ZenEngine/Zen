@@ -34,7 +34,7 @@ namespace zen
 
 		/**
 		* アンカーを介さない直接の attach/プロパティ再送(upsert)。**テストとツール用**。エンジンの組み立て経路
-		* (EntityAssembly / Prefab / SceneSync)はこれを使わない — 値はアンカー(ScriptComponent::GetFields)が運び、
+		* (作る入口 / Prefab / SceneSync)はこれを使わない — 値はアンカー(ScriptComponent::GetFields)が運び、
 		* World の通知(OnComponentAdded / OnScriptValuesChanged)で届く(Docs/Design/LevelTransition.md §2.1)。
 		* fields は ZTFS v2 full document(空も可)。`anchor` = 個体の指定(無効 = その型の最初の 1 個)。
 		*/

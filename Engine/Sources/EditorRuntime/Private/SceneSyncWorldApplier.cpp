@@ -2,7 +2,7 @@
 
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/Entity.h>
-#include <ZnEngine/Entity/EntityAssembly.h> // 組み立ての単一入口(cooked 実体化と共通)
+#include <ZnEngine/Entity/ComponentValues.h> // 値を読む唯一の入口(cooked 実体化と共通)
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnEditorRuntime/PreviewSessionSubsystem.h> // ホットリロードのプレビュー通知
@@ -18,6 +18,20 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSceneSyncApplier, Info, All);
+
+		/** その型の最初の 1 個(個体 id を持たない旧送信側だけが使う)。 */
+		[[nodiscard]] EntityComponent* FindFirstOfClass(Entity& entity, const ComponentClass& componentClass)
+		{
+			EntityComponent* found{ nullptr };
+			entity.ForEachComponent([&](EntityComponent& component)
+				{
+					if (found == nullptr && ComponentClassOf(component) == componentClass)
+					{
+						found = &component;
+					}
+				});
+			return found;
+		}
 	}
 
 	SceneSyncWorldApplier::SceneSyncWorldApplier(World& world, ResourceManager& resources, RenderSceneBinder* renderBinding)
@@ -80,20 +94,24 @@ namespace zen
 
 	void SceneSyncWorldApplier::Spawn(uint64_t id, uint64_t parent, int32_t index, std::string name, const bool visible)
 	{
-		const EntityHandle nativeId{ _world.CreateEntity(std::move(name)) };
-		_toNative[id] = nativeId;
-		_toEditor[Raw(nativeId)] = id;
-		_world.SetStableKey(nativeId, Entity::StableKeyKind::Level, id); // 安定キー = エディタのセッション id(scene.dump の Id と同じ)
-
+		// Entity を作る入口は World::CreateEntity 1 つ(cooked の実体化・World の複製と同じ)。親が未着 / ルートは末尾へ(index は使わない)。
+		EntitySpawnDesc spawn{};
+		spawn.name = std::move(name);
 		if (parent != 0)
 		{
-			const auto it{ _toNative.find(parent) };
-			if (it != _toNative.end())
+			if (const auto it{ _toNative.find(parent) }; it != _toNative.end())
 			{
-				_world.SetParent(nativeId, it->second, index);
+				spawn.parent = it->second;
+				spawn.index = index;
 			}
 		}
-		_world.SetVisible(nativeId, visible); // 初期状態(既定 true なら no-op)
+		spawn.visible = visible;
+		spawn.hasStableKey = true; // 安定キー = エディタのセッション id(scene.dump の Id と同じ)
+		spawn.stableKeyKind = Entity::StableKeyKind::Level;
+		spawn.stableKey = id;
+		const EntityHandle nativeId{ _world.CreateEntity(spawn) };
+		_toNative[id] = nativeId;
+		_toEditor[Raw(nativeId)] = id;
 		// component は後続の AttachComponent が付けてマークする(Spawn 時点では描画物なし)。
 	}
 
@@ -158,9 +176,9 @@ namespace zen
 		_world.SetParent(it->second, nativeParent, index);
 	}
 
-	// エディタの ComponentInstance を具現化する: 型名の振り分け(native / スクリプト / 未知)と upsert は
-	// EntityAssembly(cooked 実体化と同じ入口)。値の運び方だけがこの経路の差分(ZTFS v2 名前キー doc)。
-	// 未知の型/壊れた payload は無視(スキーマずれに寛容=エディタが新しくても落ちない)。
+	// エディタの ComponentInstance を具現化する。作るのは Entity::CreateComponent(型名。native / スクリプトのアンカー)、
+	// 値を読むのは ReadComponentValues(cooked 実体化と同じ入口)。この経路に固有なのは「個体の特定」(エディタのコンポーネント
+	// id → 対応表)と参照の id(エディタのセッション id)だけ。壊れた payload は無視(スキーマずれに寛容)。
 	void SceneSyncWorldApplier::AttachComponent(
 		uint64_t id, const std::string& typeName, Span<const std::byte> blob, uint64_t componentId)
 	{
@@ -174,64 +192,46 @@ namespace zen
 		{
 			return;
 		}
-		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
-		const ComponentTypeResolution resolved{ ResolveComponentType(_world, typeNameView) };
+		const ComponentClass componentClass{ FindComponentClass(
+			StringView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() }) };
 
-		// 個体の特定: エディタのコンポーネント id → 対応表のハンドル。「この Entity に付いたまま」のときだけ同じ個体として扱う
-		// (型の一致は下で確かめる。型が変わっていたら別の個体 = 新しく足す)。
-		EntityComponent* known{ nullptr };
+		// 個体の特定: エディタのコンポーネント id → 対応表のハンドル。「この Entity に付いたまま・同じ型名」のときだけ同じ個体
+		// (型が変わっていたら別の個体 = 新しく作る)。id を持たない旧送信側(0)だけが型名で最初の 1 個へ upsert する。
+		EntityComponent* component{ nullptr };
 		if (componentId != 0)
 		{
 			if (const auto found{ _componentToNative.find(componentId) }; found != _componentToNative.end())
 			{
 				EntityComponent* candidate{ found->second.Resolve(_world) };
-				if (candidate != nullptr && candidate->GetComponentHandle().owner == it->second)
+				if (candidate != nullptr && candidate->GetComponentHandle().owner == it->second && ComponentClassOf(*candidate) == componentClass)
 				{
-					known = candidate;
+					component = candidate;
 				}
 			}
 		}
-
-		if (resolved.native != nullptr)
+		else
 		{
-			EntityComponent* component{ known != nullptr && &known->GetTypeInfo() == resolved.native ? known : nullptr };
+			component = FindFirstOfClass(*entity, componentClass);
+		}
+		if (component == nullptr)
+		{
+			component = entity->CreateComponent(componentClass);
 			if (component == nullptr)
 			{
-				// 初めて見る id = 新しい個体(同じ型が既に付いていても足す)。id を持たない旧送信側だけが型で upsert する。
-				component = componentId != 0
-					? CreateNativeComponent(*entity, *resolved.native)
-					: UpsertNativeComponent(*entity, *resolved.native);
-			}
-			if (component != nullptr)
-			{
-				if (componentId != 0)
-				{
-					_componentToNative[componentId] = component->GetComponentHandle();
-				}
-				EditorIdRefs refs{ *this };
-				(void)ApplyNamedFieldDocument(*component, *resolved.native, blob, _resources, &refs);
+				return; // DisallowMultiple の衝突(実型違い)。CreateComponent が Warning を出している
 			}
 		}
-		else if (resolved.script)
+		// 対応表への登録は値を読む前(値の中の自分を指す参照も引ける)。
+		if (componentId != 0)
 		{
-			// スクリプトの値は managed が復号する(C++ は型を知らない)。中のオブジェクト参照(エディタのセッション id)だけ
-			// 実行時ハンドルへ書き換えてから渡す。相手が未着なら 0 のまま = エディタが後で参照元を送り直す。
-			std::vector<std::byte> fields{ blob.begin(), blob.end() };
-			const EditorIdRefs refs{ *this };
-			// ZTFS として読めない blob は何も書き換えずそのまま渡す(blob は C++ から見て不透明。復号は managed)。
-			(void)TranslateObjectRefsInDocument(Span<std::byte>{ fields.data(), fields.size() }, refs);
-			// 個体 = アンカー(ScriptComponent)。既知の id はそのアンカーへ値を送り直し、初めて見る id は新しいアンカーを足す。
-			const ScriptComponent* anchor{ AttachScriptComponent(_world, it->second, *entity, typeNameView,
-				Span<const std::byte>{ fields.data(), fields.size() },
-				known != nullptr ? known->GetComponentHandle() : ComponentHandle{}, /*createNew*/ componentId != 0) };
-			if (anchor != nullptr && componentId != 0)
-			{
-				_componentToNative[componentId] = anchor->GetComponentHandle();
-			}
+			_componentToNative[componentId] = component->GetComponentHandle();
 		}
+		// 値はライブ World なので資産のルート要求も出す。参照の相手が未着なら無効ハンドル = エディタが後で参照元を送り直す。
+		const EditorIdRefs refs{ *this };
+		(void)ReadComponentValues(component, component->GetTypeInfo(), blob, ComponentValueSource{ &refs, &_resources });
 	}
 
-	// エンティティからコンポーネントを取り除く(native / スクリプトとも EntityAssembly)。
+	// エンティティからコンポーネントを取り除く(native もスクリプトのアンカーも同じ: 破棄 → WorldObserver が binding / managed を外す)。
 	void SceneSyncWorldApplier::DetachComponent(uint64_t id, const std::string& typeName, const uint64_t componentId)
 	{
 		const auto it{ _toNative.find(id) };
@@ -246,24 +246,19 @@ namespace zen
 		}
 		if (componentId != 0)
 		{
-			// 個体を外す(native もスクリプトのアンカーも同じ: 破棄 → WorldObserver が binding / managed を外す)。
 			// 対応表に居ない id = もう居ない(または届いていない)個体。型で代わりを探して別の個体を消さない。
 			if (const auto found{ _componentToNative.find(componentId) }; found != _componentToNative.end())
 			{
-				(void)zen::DetachComponent(*entity, found->second);
+				entity->DestroyComponentImmediate(found->second); // 別の Entity の個体なら何もしない
 				_componentToNative.erase(found);
 			}
 			return;
 		}
-		const StringView typeNameView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() };
-		const ComponentTypeResolution resolved{ ResolveComponentType(_world, typeNameView) };
-		if (resolved.native != nullptr)
+		const ComponentClass componentClass{ FindComponentClass(
+			StringView{ reinterpret_cast<const char8_t*>(typeName.data()), typeName.size() }) };
+		if (EntityComponent* first{ FindFirstOfClass(*entity, componentClass) })
 		{
-			(void)DetachNativeComponent(*entity, *resolved.native);
-		}
-		else if (resolved.script)
-		{
-			(void)DetachScriptComponent(_world, it->second, *entity, typeNameView);
+			entity->DestroyComponentImmediate(first->GetComponentHandle());
 		}
 	}
 
@@ -306,23 +301,10 @@ namespace zen
 		return it != _owner._toNative.end() ? it->second : EntityHandle{};
 	}
 
-	ComponentHandle SceneSyncWorldApplier::EditorIdRefs::FindComponent(const uint64_t componentId) const
+	ComponentHandle SceneSyncWorldApplier::EditorIdRefs::FindComponent(uint64_t /*entityId*/, const uint64_t componentId) const
 	{
 		const auto it{ _owner._componentToNative.find(componentId) };
 		return it != _owner._componentToNative.end() ? it->second : ComponentHandle{};
-	}
-
-	void SceneSyncWorldApplier::EditorIdRefs::LoadEntityRef(void* handle, const uint64_t entityId)
-	{
-		*static_cast<EntityHandle*>(handle) = FindEntity(entityId);
-	}
-
-	void SceneSyncWorldApplier::EditorIdRefs::LoadComponentRef(void* handle, uint64_t /*entityId*/, const uint64_t componentId)
-	{
-		// 型つき(TComponentHandle<T>)も同じレイアウト。代入するのは基底の 2 メンバだけ。
-		ComponentHandle& target{ *static_cast<ComponentHandle*>(handle) };
-		const auto it{ _owner._componentToNative.find(componentId) };
-		target = it != _owner._componentToNative.end() ? it->second : ComponentHandle{};
 	}
 
 	uint64_t SceneSyncWorldApplier::Raw(EntityHandle id)

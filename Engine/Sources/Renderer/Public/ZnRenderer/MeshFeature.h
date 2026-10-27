@@ -245,6 +245,12 @@ namespace zen
 		// velocity 用(前フレームの override VB。海洋等の毎フレーム GPU 生成頂点が ping-pong で供給)。
 		// 非 0 で Moved フラグが立ち、velocity MS が prev 位置をこのバッファから読む(スキンと同機構)。
 		uint32_t overridePrevVertexSrv{ 0 };
+
+		// --- 従来経路(CPU の DrawPacket)が要るインスタンスの集合(MeshFeature::_legacySet)内の位置 ---
+		// kNoLegacyPos = 入っていない = メッシュレット経路だけで描ける(静的な不透明。view がメッシュレット経路を使うときは
+		// CollectDrawPackets が走査しない)。分類は MeshFeature::NeedsLegacyPackets、維持は MeshFeature の API(Reclassify)。
+		static constexpr uint32_t kNoLegacyPos{ 0xFFFFFFFFu };
+		uint32_t legacyPos{ kNoLegacyPos };
 	};
 
 	/** MeshFeature 内の 1 インスタンスを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -280,6 +286,9 @@ namespace zen
 	* PSO はマテリアル由来(MeshMaterialBinding が持つ。所有は MaterialShaderCache)で、feature 自身は
 	* 描画技術を持たない。インスタンスは**保持型**: Acquire/SetTransform/SetMesh/Release のハンドル API で
 	* 増分更新される。毎フレームの仕事は保持データからの DrawPacket 収集のみ。
+	* 収集はインスタンス数に比例させない: 従来経路(CPU の packet)が要るインスタンスの集合(_legacySet)を API の更新時に
+	* 分類して持ち(NeedsLegacyPackets)、view がメッシュレット経路を使う(GBuffer と影の両方をスキップし、ワイヤフレームでない)
+	* ときはその集合だけを走査する(Docs/Design/RenderBinding.md §2-4)。それ以外の view(レガシー描画・ワイヤフレーム)は全件。
 	* インスタンスは **render resource を参照**(geometry は所有しない)。資産とその寿命は上位(ResourceManager)が
 	* 持つ。renderer は Asset(Engine 層)を知らず Resource(RenderCore/Renderer 層)だけ扱う(循環回避 +
 	* 規約「app=Asset, renderer=Resource」)。
@@ -367,6 +376,24 @@ namespace zen
 		[[nodiscard]] const dod::slot_map<MeshInstance>& Instances() const noexcept { return _instances; }
 
 		/**
+		* 従来経路(CPU の DrawPacket)が要るインスタンスか(集合の分類の規則。メッシュレット経路の view での収集対象):
+		*  - メッシュレット経路で描けない(MeshletPathSupported が false。meshlet 無し・結線未解決・リゾルブ PSO 無し・WPO・
+		*    Masked で CVar off / マスク PSO 無し)
+		*  - 選択中(SelectionMask の packet はメッシュレット経路でも CPU が出す)
+		*  - 半透明 / 水面 / Masked のサブメッシュを持つ(Translucent / Water / ShadowReceiver / 距離マップ・Masked 影の packet)
+		* velocity と picking はメッシュレット経路のインスタンスでは CPU が出さない(MS 再ラスタ / payload 直引き)ので条件に入らない。
+		* 分類に効く変更(Acquire / SetMesh / SetSelected / ClearSelection / Release)は API 側で集合を直す。
+		* r.VisBuffer.Masked は Masked のインスタンスにしか効かず、それは常に集合の中なので、切り替えで分類は変わらない。
+		*/
+		[[nodiscard]] static bool NeedsLegacyPackets(const MeshInstance& instance);
+
+		/** 従来経路の packet が要るインスタンスの数(= メッシュレット経路の view での走査の対象。診断・テスト用)。 */
+		[[nodiscard]] size_t LegacyPacketInstanceCount() const noexcept { return _legacySet.size(); }
+
+		/** 直前の CollectDrawPackets が見たインスタンスの数(診断・テスト用)。 */
+		[[nodiscard]] size_t LastCollectVisitedCount() const noexcept { return _lastCollectVisited; }
+
+		/**
 		* RT シーン(TLAS・シェーディング表)の中身が変わりうる変更の通し番号(RayTracingScene の据え置き。Docs/Design/RayTracing.md §1.2)。
 		* 追加・解除・transform・mesh / マテリアル結線・スキンの入り切り・頂点差し替えの入り切りで進む。RT が読まないもの
 		* (ピッキング ID・Per-Instance Random の種・選択・半透明のソート深度・前フレームの差し替え VB)では進まない。
@@ -413,6 +440,13 @@ namespace zen
 		[[nodiscard]] size_t PrevPendingCount() const noexcept { return _prevPending.size(); }
 
 		/**
+		* SetMesh / SetTransform が呼ばれた回数(同値で早期 return した呼び出しも数える。テスト・診断用)。
+		* 結線層の「姿勢だけの変更では upsert(SetMesh)を呼ばない」経路(Docs/Design/ComponentBinding.md R2)の観測点。
+		*/
+		[[nodiscard]] uint64_t SetMeshCallCount() const noexcept { return _setMeshCalls; }
+		[[nodiscard]] uint64_t SetTransformCallCount() const noexcept { return _setTransformCalls; }
+
+		/**
 		* メッシュレット GPU シーン(MeshletScene)への差分通知キュー。feature は「何が変わったか」だけを
 		* 積み、解釈(永続スロット管理・レコード構築)は MeshletScene::Update が消費して行う。
 		* dirty = 追加/transform/mesh/pickingId が変わったハンドル(重複あり得る=消費側が dedupe)。
@@ -435,6 +469,9 @@ namespace zen
 
 	private:
 		void MarkMeshletDirty(MeshHandle handle) const { _meshletDirty.dirty.push_back(handle); }
+		/** 分類し直して _legacySet に入れる / から外す(分類に効く値を書いた API が呼ぶ)。 */
+		void Reclassify(MeshHandle handle, MeshInstance& instance);
+		void RemoveFromLegacySet(MeshInstance& instance);
 
 		rhi::Device& _device;
 		TaskSystem* _taskSystem{ nullptr };          // 収集並列化の供給元(非所有。null = 逐次)
@@ -442,9 +479,16 @@ namespace zen
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
 		uint64_t _rayTracingSerial{ 0 };             // RT シーンの中身が変わりうる変更の通し番号(RayTracingChangeSerial)
+		uint64_t _setMeshCalls{ 0 };                 // SetMesh の呼び出し回数(SetMeshCallCount。テスト・診断用)
+		uint64_t _setTransformCalls{ 0 };            // SetTransform の呼び出し回数(SetTransformCallCount。テスト・診断用)
 		mutable MeshletDirtyQueues _meshletDirty{};  // メッシュレット GPU シーンの差分キュー(上記 doc 参照)
 		// prevTransform の追従待ち(SetTransform で transform が変わったハンドル。MeshInstance::prevPending で重複除去)。
 		// 解放されたハンドルは残ってよい(EndFrame が引けないものを飛ばす。slot_map の版で再利用のスロットとも区別される)。
 		std::vector<MeshHandle> _prevPending{};
+		// 従来経路の packet が要るインスタンス(NeedsLegacyPackets が true のもの。生きているハンドルだけ = Release で外す)。
+		// 走査の順は slot の番号順(全件走査と同じ並び)。出し入れで乱れるので、収集の直前に並べ直す(_legacySetSorted)。
+		std::vector<MeshHandle> _legacySet{};
+		bool _legacySetSorted{ true };
+		size_t _lastCollectVisited{ 0 };            // 直前の収集が見たインスタンスの数(LastCollectVisitedCount)
 	};
 }

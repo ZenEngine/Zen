@@ -26,7 +26,7 @@ app プログラマは、ロジックの性質で道具を選ぶ。**唯一の�
 | 性質 | 道具 | 層 |
 |---|---|---|
 | 連続(1 個の挙動・毎フレーム) | `[Update]` メソッド(Scheduler 登録・薄いアダプタ) | edge |
-| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(将来 `OnSimulate` に第一級化) | edge(フロー) |
+| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(入口は `OnBegin`) | edge(フロー) |
 | 複雑なゲームルール(戦闘/AI/インベントリ) | **Pure C# ドメイン(POCO・同期)** | **core** |
 
 - 逐次ロジックを `OnUpdate`+状態フラグに寸断しない → **async へ**(Unity の一番の痛みの回避)。
@@ -127,7 +127,7 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 2. ✅ **`ZnTask`(first-party ライブラリ)** — 実装済(`ZnTask.cs`。プール式 zero-alloc・version トークン・
    `NextFrame/NextFixedStep/NextPreRender/Delay/WaitUntil/WhenAll/WhenAny`・`script.tasks` 診断・セルフテスト)。
 3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1〜4)** — 実装済。`[Component]` + `Component` 基底 +
-   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnSimulate` + `[RequireComponent<T>]`。
+   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnBegin` + `[RequireComponent<T>]`。
 4. **POCO ドメイン + 合成をロジックの既定に**(ドキュメント/サンプルで誘導)= engine 作業ゼロ、ただの plain C#。
 5. ❌ **System(DOD)経路は作らない(YAGNI)**。必要になれば engine 側 C++/GPU(§1 参照)。gameplay-C# には足さない。
 
@@ -137,7 +137,28 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 
 **方針改訂**: 従来は「基盤は ①② で完成・新規道具なし」としていたが、オーサリング面を Verse 型の
 「時間軸をコードの上下として書く」体験へ寄せるため、コンポーネントモデルを宣言的に再設計する。
-仮想 `OnUpdate` 中心 → **async ループ(`OnSimulate`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
+仮想 `OnUpdate` 中心 → **async ループ(`OnBegin`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
+
+### 6.1 プロジェクトのレイアウト(2026-10-27: csproj / sln / obj を Scripts/ の外へ)
+
+Unity と同じ「ソースの置き場にはソースしか無い」形にする。`Scripts/` は Content Browser の `/Scripts` マウントなので、
+ここにビルドの道具や中間物があるとそのまま見える(無視規則で隠すのではなく、置かない)。
+
+| 場所 | 中身 | 誰が作るか |
+|---|---|---|
+| `<Project>/Scripts/**/*.cs` | ゲームスクリプトのソースだけ | ユーザー(New C# Script…) |
+| `<Project>/<Name>.Game.csproj` | SDK 形式。`EnableDefaultItems=false` + `<Compile Include="Scripts/**/*.cs" />`(csproj が直下にあるので既定 glob は使わない。Assets/ や Saved/ を走査させない) | `ScriptWorkspace.EnsureProject`(無いときだけ。手書きは尊重) |
+| `<Project>/<Name>.Game.sln` | csproj 1 つの最小 sln。IDE の作業ファイル(`.vs/` `.idea/`)もここに生まれる | `ScriptWorkspace.EnsureSolution`(無いときだけ) |
+| `<Project>/Directory.Build.props` | エンジン生成(印 `zen-generated: ScriptWorkspace`)。`BaseIntermediateOutputPath` を `Intermediate/Scripts/<csproj 名>/obj/` へ。ユーザーの設定は隣の `Directory.Build.user.props`(あれば import) | `ScriptWorkspace.EnsureDirectoryBuildProps`(印があれば更新、無ければ触らない) |
+| `<Project>/Binaries/Managed/Game.dll` | 出力。ランタイムが watch してホットリロード | `dotnet build` |
+| `<Project>/Intermediate/Scripts/<csproj 名>/obj/` | 中間物 | `dotnet build` |
+
+- `BaseIntermediateOutputPath` は SDK の props より前に決まっていないと効かないので csproj ではなく `Directory.Build.props` に置く
+  (MSBuild はプロジェクトのフォルダから上へ最初の 1 つを拾う)。csproj の形を標準のままにでき、手書き csproj にも同じ場所が効く。
+- 旧レイアウト(csproj / sln が `Scripts/` の中)は読み取りだけ互換(見つかればそれを使う)。移行は csproj と sln を直下へ動かし、
+  `OutDir` / `ZenManagedDir` の相対パスを 1 段浅くして、`EnableDefaultItems=false` と `Compile` の glob を足す(サンプル 4 つは移行済み)。
+- C# コンパイルは `dotnet build`(MSBuild / .NET SDK)が真実のまま。Unity が自前パイプラインなのは 2005 年の制約の名残で、
+  2026 年に新しく選ぶ理由は無い(Godot 4 も SDK 方式)。見え方だけを Unity に寄せる。
 
 ### フェーズ 1(実装済): `[Component]` + `[Update]` Scheduler 登録
 
@@ -164,8 +185,16 @@ public sealed partial class Door : Component
   `ZenManaged.SourceGen` が `ComponentRegistration` へ静的に焼く(reflection-free・NativeAOT 布石)。
 - **`[Update(UpdatePhase.Update|FixedStep|PreRender)]`**: managed pump の 3 位相へ登録制ディスパッチ
   (ScriptHost の位相別 tick リスト)。仮想 OnUpdate は廃止=「全インスタンス無条件毎フレーム呼び」を構造的に排除。
+- **位置の読み口は 2 つ**(PhysicsDisplayInterpolation.md §3.3): `CharacterControllerComponent.TryGetState` / `RigidBodyComponent.TryGetPose` = 物理の真実
+  (固定ステップの結果。判定・移動の判断はこちら)。
+  `Entity.GetLocalTransform` / `Entity.GetWorldTransform` = Transform(物理で動く Entity では固定ステップの間を補間した「画面に出ている位置」で最大 1 歩遅れ。
+  カメラ追従・エフェクトの発生点・名札はこちら)。UE / Unity と同じ分担。
+- `UpdatePhase.PreRender` のカメラ追従は同じフレームの視点に反映される(カメラの確定は PreRender の後。CameraModel.md §9-1)。
 - private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
 - ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
+- **重なりのイベント**(OverlapEvents.md §9): `OnOverlapBegin / OnOverlapEnd(in OverlapEvent)`(virtual。override しない型はコストゼロ)。
+  受け手 = `ColliderComponent.NotifyOverlaps` の Collider。届くのは次の固定ステップの最初(スクリプトの `FixedStep` の前)で、受け手の Entity と
+  相手の Entity の両方のスクリプトへ。全体の列は `Physics.OverlapEventsThisStep`。
 
 ### フェーズ 2〜4(実装済)
 
@@ -177,11 +206,14 @@ public sealed partial class Door : Component
    ワールド全体・ビューへの問い合わせだけを静的サービスにする(`Physics.CastRay` / `Navigation.FindPath`)。
    `Entity` を引数に取る静的サービスは作らない。操作が効かない(相手が外れた・結線されていない)ときは例外にし、
    黙って何もしない経路を作らない(失敗が普通にある問い合わせだけを `Try*` / `bool` で返す)。
-3. ✅ **`OnSimulate(ComponentLifetime)`**(2026-08-03)— play スコープの async ライフサイクル(Verse の
-   loop 相当)。play 開始/play 中 attach で起動、`while (life.IsActive)` でループ、play 停止=CancelAll・
-   detach=CancelOwner で待機中の継続はキャンセル(再開されない=破棄後 await を構造的に封じる)。
-   override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasSimulate
-   が単一の差し替え点)。確実な後始末は OnDisable(置換ではなく併存に方針変更)。
+3. ✅ **`OnBegin(CancellationToken)`**(2026-08-03。2026-10-26 に `OnSimulate(ComponentLifetime)` から改名し、引数を
+   .NET 標準のトークンへ)— play スコープの async ライフサイクル(Verse の `OnBegin<suspends>` / Unity のコルーチンの `Start` に相当)。
+   play 開始/play 中 attach で OnEnable の後に起動。引数はその Component の ComponentScope(`ZnTask.md` §2)の `Token` で、
+   play 停止=CancelAll・detach=Cancel で取り消される(待機中の await に OperationCanceledException が入る=破棄後 await を
+   構造的に封じる)。本体の ZnTask は起動時のスコープに属するので、トークンを渡し忘れても止まる。ループは
+   `while (!cancellationToken.IsCancellationRequested)`(await の無い区間で自分を消した後も抜けられる)。独自のトークン型は作らない
+   (`ZnTask.md` §2.1)。override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasBegin
+   が単一の差し替え点)。同期の初期化は OnEnable、確実な後始末は OnDisable(async の末尾が実行される保証は無い。置換ではなく併存)。
 4. ✅ **`[RequireComponent<T>]`** — descriptor.RequiredComponents + attach 時の自動解決
    (OnAddedToWorld の前。C++ ZNCLASS(RequireComponent) と同じ意味論)。
 
@@ -192,6 +224,6 @@ public sealed partial class Door : Component
 > **engine は C++ で「tick 位相 + awaitable 契約 + プリミティブ」を出し、C# は「宣言的 `Component` アダプタ /
 > `ZnTask` フロー(edge)/ Pure C# ドメイン(core)」の 3 つを問題の形で使い分けて合成する。
 > `ZnTask` を await するかどうかが core⇄edge の境界。毎フレーム処理は `[Update]` の明示 opt-in、
-> 逐次ロジックは async(将来 `OnSimulate` で第一級化)。engine が唯一の所有モデルを強制しないことが、
+> 逐次ロジックは async(入口は `OnBegin`)。engine が唯一の所有モデルを強制しないことが、
 > Unity の Update/MonoBehaviour 両方の轍を踏まない道。大量シミュは gameplay-C# ではなく engine の
 > C++/GPU system(YAGNI まで作らない)。**

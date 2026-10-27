@@ -16,8 +16,9 @@ namespace zen
 	*     (描画/物理/アニメ/入力…。呼び手が標準セットを決める)。
 	*  2. CloneWorld(editor → game): 複製時の NotifyEntityReady が **1 で立てた全サブシステム**へ届く。
 	*
-	* この順序が真実である理由: WorldPhysicsAttachment / WorldAnimationAttachment はエンティティを OnEntityReady で
-	* 登録する(Animation::Play は未登録エンティティに対して無効ハンドルを返し、物理は剛体/キャラクターを作らない)。
+	* この順序が真実である理由: WorldPhysicsAttachment / WorldAnimationAttachment はエンティティの OnEntityReady を結線要求として
+	* 受け、自分の同期点で結線する(ComponentBinding.md D4。Animation::Play は結線要求の無いエンティティに対して無効ハンドルを返し、
+	* 物理は剛体/キャラクターを作らない)。
 	* 複製の後にサブシステムを立てると通知を取り逃し、描画だけが変更フラッシュで復旧して
 	* 「絵は出るが動かない/落ちない」半死状態になる(2026-09-14 に PIE で実害)。
 	*

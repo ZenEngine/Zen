@@ -23,7 +23,7 @@ public static class CollisionChannel
     public static uint ObjectTypeBit(int channel) => channel is >= 0 and < 32 ? 1u << channel : 0u;
 }
 
-/// <summary>ボディ無しクエリ層(WorldQueryAttachment)のレイヤ。エディタ操作は Visible だけ、ゲームは両方を対象にできる。</summary>
+/// <summary>QueryCastRay / QueryCastBox のレイヤ(結線元 Entity の表示状態)。エディタ操作は Visible だけ、ゲームは両方を対象にできる。</summary>
 [System.Flags]
 public enum QueryLayers : uint
 {
@@ -60,10 +60,39 @@ public readonly struct PhysicsHit
 }
 
 /// <summary>
+/// 剛体の物理の状態を読む口(<see cref="RigidBodyComponent"/> の拡張。ゲームスレッド専用)。
+/// <see cref="Entity.GetWorldTransform"/> が「画面に出ている姿勢」(固定ステップの間を補間した値。最大 1 歩遅れ)なのに対し、
+/// ここは**最新の固定ステップの結果**(物理の真実。Docs/Design/PhysicsDisplayInterpolation.md §3.4)。
+/// 判定・追跡・ネットワークの同期はこちら、見た目の追従(カメラ・エフェクト)は Transform を読む。
+/// </summary>
+public static class RigidBodyPhysics
+{
+    /// <summary>物理の位置・回転(ワールド)。未結線(物理が World に無い・solid 部品が無い・Static コライダーだけ)は false。</summary>
+    public static unsafe bool TryGetPose(this RigidBodyComponent rigidBody, out Vector3 position, out Quaternion rotation)
+    {
+        position = default;
+        rotation = Quaternion.Identity;
+        if (Native.Api.RigidBodyGetPose == null)
+        {
+            return false;
+        }
+        float* pos = stackalloc float[3];
+        float* rot = stackalloc float[4];
+        if (Native.Api.RigidBodyGetPose(rigidBody.Entity.Id, pos, rot) == 0)
+        {
+            return false;
+        }
+        position = new Vector3(pos[0], pos[1], pos[2]);
+        rotation = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
+        return true;
+    }
+}
+
+/// <summary>
 /// 物理クエリのサービス契約(ワールド全体への問い合わせなので静的サービス。GameplayScriptingModel.md「API の入口の決まり」。ゲームスレッド専用)。
 /// <list type="bullet">
 ///   <item><see cref="CastRay"/> = シミュレーションのボディ(PhysicsWorld)へのレイ。動くもの(Dynamic/Kinematic/キャラクターの押し相手)を含む。</item>
-///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = ボディ無しのクエリ層(PhysicsQueryScene)。編集中の World でも
+///   <item><see cref="QueryCastRay"/> / <see cref="QueryCastBox"/> = 同じ World の物理へ面の意味論 + 表示レイヤで(Collision.md §3-8)。編集中の World でも
 ///     コライダー/地形の形状に答える(床スナップ・配置と同じ層)。</item>
 /// </list>
 /// フィルタは UE と同じ 2 軸(Docs/Design/CollisionChannels.md): <c>traceChannel</c>(ByChannel = 相手の応答が Block のボディだけ)と
@@ -93,7 +122,36 @@ public static class Physics
         return true;
     }
 
-    /// <summary>ボディ無しクエリ層への closest-hit レイ(形状は面として扱う = 凸の内側から始まるレイは捕まらない)。</summary>
+    /// <summary>
+    /// シミュレーションのボディへの球スイープ(半径 radius の球を origin から direction へ maxDistance 進める。closest-hit)。
+    /// Fraction = 球の**中心**が止まる位置の割合(表面から radius ぶん手前)。フィルタはレイと同じ(traceChannel に Block で応答する
+    /// ボディだけ)。細い隙間や縁で抜けないカメラの遮蔽 probe(SpringArm)向け。物理が World に無い/ミスは false。
+    /// </summary>
+    public static unsafe bool CastSphere(in Vector3 origin, float radius, in Vector3 direction, float maxDistance, out PhysicsHit hit,
+        int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
+    {
+        hit = default;
+        if (Native.Api.PhysicsCastSphere == null)
+        {
+            return false;
+        }
+        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        float* result = stackalloc float[7];
+        ulong entity = 0;
+        int channel = 0;
+        if (Native.Api.PhysicsCastSphere(o, radius, d, maxDistance, traceChannel, objectTypeMask, result, &entity, &channel) != 1)
+        {
+            return false;
+        }
+        hit = Make(result, maxDistance, entity, channel);
+        return true;
+    }
+
+    /// <summary>
+    /// 面の意味論の closest-hit レイ(形状を面として扱う = 壁にめり込んだ点から落としても壁で止まらず床に当たる)。layers で
+    /// 結線元 Entity の表示 / 非表示を選べる。相手は CastRay と同じ World の物理(編集中も静的ボディは立っている。Collision.md §3-8)。
+    /// </summary>
     public static unsafe bool QueryCastRay(in Vector3 origin, in Vector3 direction, float maxDistance, out PhysicsHit hit,
         QueryLayers layers = QueryLayers.All, int traceChannel = CollisionChannel.Any, uint objectTypeMask = CollisionChannel.AllObjectTypes)
     {
@@ -142,6 +200,12 @@ public static class Physics
         hit = Make(result, maxDistance, entity, channel);
         return true;
     }
+
+    /// <summary>
+    /// この固定ステップの最初に配った重なりのイベント全部(配った順。Docs/Design/OverlapEvents.md §4)。マネージャ型のゲームコードや試験用。
+    /// 固定ステップの外(Update)から読むと直近の固定ステップの分。
+    /// </summary>
+    public static IReadOnlyList<OverlapEvent> OverlapEventsThisStep => ScriptHost.OverlapEventsThisStep;
 
     /// <summary>ワールドの重力(m/s²。物理が無ければ 0)。</summary>
     public static unsafe Vector3 Gravity

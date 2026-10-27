@@ -38,6 +38,10 @@ namespace zen
 		[[nodiscard]] uint64_t CollisionResponses() const noexcept { return _collisionResponses; }
 		void SetCollisionResponses(uint64_t responses) noexcept { _collisionResponses = responses; MarkChanged(); }
 
+		/** 表示補間(Docs/Design/PhysicsDisplayInterpolation.md §3.5)。false = Transform に最新の固定ステップの位置をそのまま書く。 */
+		[[nodiscard]] bool Interpolate() const noexcept { return _interpolate; }
+		void SetInterpolate(bool interpolate) noexcept { _interpolate = interpolate; MarkChanged(); }
+
 	private:
 		ZNPROPERTY()
 		float _radius{ 0.3f };
@@ -64,5 +68,10 @@ namespace zen
 		uint8_t _objectChannel{ 2 };
 		ZNPROPERTY()
 		uint64_t _collisionResponses{ 0xAAAAAAAAAAAAAAAAull };
+
+		// 表示補間: Transform に、直前 2 つの固定ステップを描画フレームの時刻で補間した位置を書く(最大 1 歩遅れ)。
+		// false = 最新の歩をそのまま(遅れ無し・描画が物理より速いと階段状)。全体の既定は CVar physics.DisplayInterpolation。
+		ZNPROPERTY()
+		bool _interpolate{ true };
 	};
 }

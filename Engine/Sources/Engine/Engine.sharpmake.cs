@@ -42,7 +42,7 @@ namespace Zen
             // Asset は Public(Res*.h 公開ヘッダが ZnAsset/AssetTypeNames.h=正典型名を include する)。
             conf.AddPublicDependency<AssetProject>(target);
             // ResInputMappingContext.h(公開ヘッダ)が入力定義(InputSettings)を、WorldInputAttachment が
-            // PlayerInputRegistry を公開する(Docs/Design/Input.md)。Input は Engine 非依存=循環なし。
+            // InputArbiter(調停者)を公開する(Docs/Design/Input.md)。Input は Engine 非依存=循環なし。
             conf.AddPublicDependency<InputProject>(target);
             conf.AddPrivateDependency<CoreProject>(target);
 

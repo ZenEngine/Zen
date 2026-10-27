@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
+  <Metadata>
+    <Identity Id="Zen.VisualStudio.7d3f6c2a-1b4e-4c8a-9e21-5a0c3b7f9d14" Version="0.1.0" Language="en-US" Publisher="Zen" />
+    <DisplayName>Zen Tools for Visual Studio</DisplayName>
+    <Description xml:space="preserve">Attach the .NET debugger to a running Zen runtime (editor viewport or standalone game) with one command: Debug &gt; Attach to Zen.</Description>
+  </Metadata>
+  <Installation>
+    <!-- Community を指定すると Professional / Enterprise にも入る(VS の規約)。17 = VS 2022、18 = VS 2026 -->
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.0,19.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" d:Source="Manual" Version="[4.5,)" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,19.0)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" />
+  </Assets>
+</PackageManifest>

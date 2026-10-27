@@ -76,7 +76,7 @@ namespace zen
 				return GroomComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				GroomComponent& component{ *Cast<GroomComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

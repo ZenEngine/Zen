@@ -25,7 +25,7 @@ public sealed class ProbeRules : GameRules
 }
 
 /// <summary>
-/// ヘッドレステスト用: GameSession の準備完了より前に OnSimulate / Update が動かないこと、準備完了の時点で参加者と初回の Body が
+/// ヘッドレステスト用: GameSession の準備完了より前に OnBegin / Update が動かないこと、準備完了の時点で参加者と初回の Body が
 /// 揃っていることをマーカ Entity で C++ へ知らせる。"switch-world" が置かれたら World を切り替える(参加者は重複しない・
 /// 操作権は外れる・新しい World で初回スポーン)。期待外れは "fail:理由"。
 /// </summary>
@@ -34,7 +34,7 @@ public sealed class GameStartupProbeScript : Component
 {
     private bool _updated;
 
-    public override async ZnTask OnSimulate(ComponentLifetime lifetime)
+    public override async ZnTask OnBegin(CancellationToken cancellationToken)
     {
         GameSession? session = GameSession.Current;
         if (session == null || session.State != GameSessionState.Ready)
@@ -136,7 +136,7 @@ public sealed class CarryOverRules : GameRules
 [Component]
 public sealed class RulesCarryOverProbeScript : Component
 {
-    public override ZnTask OnSimulate(ComponentLifetime lifetime)
+    public override ZnTask OnBegin(CancellationToken cancellationToken)
     {
         var before = new CarryOverRules
         {

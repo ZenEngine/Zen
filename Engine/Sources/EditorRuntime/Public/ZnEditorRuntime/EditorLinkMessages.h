@@ -738,7 +738,7 @@ namespace zen
 
 	/**
 	* ランタイム → エディタ: ビューポートでの編集(コンポーネント編集 visualizer)で変えたコンポーネントの値。
-	* fields = ZTFS v2(名前キー)の完全 document(C++ WriteNamedFieldDocument。エディタ → ランタイムの
+	* fields = ZTFS v2(名前キー)の完全 document(C++ WriteComponentValues。エディタ → ランタイムの
 	* SceneAttachComponentMsg と同じ codec)。オブジェクト参照・Transient は入っていない = エディタは今の値のまま残す。
 	* phase = GizmoTransformPhase(Begin=0 操作前の値 / Live=1 操作中(間引き)/ Commit=2 確定)。TransformChangedMsg と
 	* 同じ 3 相で、エディタは Begin で自分の値を控え、Live は Undo に積まず反映、Commit で控えへ戻してから Undo 1 件にする。

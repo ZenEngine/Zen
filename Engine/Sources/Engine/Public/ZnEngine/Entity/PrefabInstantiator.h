@@ -4,6 +4,7 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldTransform.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace zen
@@ -12,10 +13,24 @@ namespace zen
 	class ResourceManager;
 
 	/**
+	* cooked エンティティ列('ZPFB')のヘッダ。書き手(PrefabCookHost)・読み手(PrefabInstantiator)・レベル分割
+	* (WorldPartitionCook)・テストの組み立てが同じ値を使う(ここが単一の真実)。
+	*
+	* 形式(v5): magic:u32, version:u32, dependencyCount:u32, { low:u64, high:u64 }*, entityCount:u32,
+	*   entity := localId:u64, parentLocalId:u64, index:i32, name:String, visible:u8, componentCount:u32, component*
+	*   component := typeName:String, componentLocalId:u64, ( typeName == "ScriptComponent" ? scriptType:String : ), fields:bytes
+	* fields は **ZTFS v2 名前キー document**(native もスクリプトも同じ。C# StructValueTaggedCodec が書き、
+	* native は ReadComponentValues が読む = PIE の SceneSync と同じ読み口)。オブジェクト参照は wire ObjectRef(cooked local id)。
+	* v3: スクリプト record / v4: componentLocalId / v5: native の値を C++ タグ付きバイナリ → ZTFS v2(長さ前置 = 未知型を読み飛ばせる)。
+	*/
+	inline constexpr uint32_t kCookedEntitiesMagic{ 0x5A504642u };
+	inline constexpr uint32_t kCookedEntitiesVersion{ 5 };
+
+	/**
 	* cooked Prefab(フラット化済みのエンティティ列)を World へ実体化する。
 	*
 	* <b>ランタイムは merge も override も知らない</b> ── ネストと上書きは cook 済みで、ここが読むのは
-	* 「エンティティ列 + コンポーネント(型名 + タグ付きバイナリ)」だけ。オーサリングの概念はエディタに閉じる。
+	* 「エンティティ列 + コンポーネント(型名 + ZTFS v2 の値)」だけ。オーサリングの概念はエディタに閉じる。
 	*
 	* payload 中の id は **prefab-local**(エディタのレベル id ではない)。この関数は spawn ごとに
 	* 使い捨ての local→EntityHandle マップを持つ(永続もセッション共有もしない)。

@@ -66,7 +66,7 @@ Play 中にレベルを替える処理は無い。部品はある。
 | 値のありか | `ScriptComponent`(アンカー)が作った時点の値(cook / 編集の ZTFS v2 blob)を持つ(`SetFields` / `GetFields`)。実行中に変わった値は C# が持ち、アンカーへは書き戻さない |
 | 届け方 | World の通知だけ: アンカーの追加(`OnComponentAdded`。新しいアンカーは値を入れてから追加する)と値の置き換え(`OnScriptValuesChanged` = `World::NotifyScriptValuesChanged`)。取り付けのバッチも World の通知(`World::BeginAttachBatch` / `EndAttachBatch` → `OnAttachBatchBegin` / `End`) |
 | C# へ渡す関数 | `ScriptHost.cpp` の `DeliverScript` の 1 つだけ。編集世界の Sink も Play 用の World の購読も、これを呼ぶ |
-| 入口 | `EntityAssembly::AttachScriptComponent`(SceneSync・cooked の spawn・レベルの展開が全て通る)。Sink の `OnScriptAttached` はテストとツール用の直接 attach で、組み立て経路は使わない |
+| 入口 | 作る = `Entity::CreateComponent(ComponentClass::Script(型名))`、値 = `ReadComponentValues`(SceneSync・cooked の spawn・レベルの展開・World の複製が全て通る。EntityCreationAndValues.md)。Sink の `OnScriptAttached` はテストとツール用の直接 attach で、これらの経路は使わない |
 | 意図した既定値 | 値の無いアンカー(コードからの AddScript)は既定値で作られる。区別はアンカーに値があるかで決まるので、別の検査は置かない |
 | 回帰テスト | `ScriptHostTest`: 編集世界への spawn / Play の開始時の移送 / Play 中の spawn の 3 経路で cook した値が効く。レベル遷移の後は遷移の実装時に足す。EngineTests / EditorRuntimeTests の記録用 Sink は World を購読し、組み立て経路が直接 attach を使わないことも検査する。ScriptingTests のビルド前に ZenManaged / Zen.StateMachine をテスト専用の場所(`<テスト exe の場所>/managed-tests`)へ `dotnet build` で作り(`ScriptingTests.sharpmake.cs`)、テストは DLL が無い・初期化できないときは SKIP せず失敗する(リポジトリに無いサンプルの Game.dll と、配布用の自己完結版を使うテストだけは SKIP のまま) |
 

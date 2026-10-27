@@ -41,7 +41,7 @@ namespace zen
 				return EffectComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				EffectComponent& component{ *Cast<EffectComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

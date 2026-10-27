@@ -36,7 +36,7 @@ namespace zen
 				return FogVolumeComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const FogVolumeComponent& component{ *Cast<FogVolumeComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
@@ -111,7 +111,7 @@ namespace zen
 				return ReflectionProbeComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				const ReflectionProbeComponent& component{ *Cast<ReflectionProbeComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
@@ -191,7 +191,7 @@ namespace zen
 				return DecalComponent::StaticTypeInfo();
 			}
 
-			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state) override
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				DecalComponent& component{ *Cast<DecalComponent>(&base) };
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };

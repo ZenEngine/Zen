@@ -29,6 +29,7 @@ namespace Zen
             conf.AddPrivateDependency<AssetProject>(target);        // SaveAssetFile(テスト用の cooked を書く)
             conf.AddPrivateDependency<TextureCookProject>(target);  // WriteTextureProduct
             conf.AddPrivateDependency<GroomCookProject>(target);    // GroomBindingTest(手続き生成 → cook → product)
+            conf.AddPrivateDependency<MeshCookProject>(target);     // RenderSceneBinderTest(手続き生成のメッシュ → cooked ResStaticMesh)
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
 
             // 各 .cpp が独立(匿名名前空間のヘルパー)のため Unity ビルドを無効化する。

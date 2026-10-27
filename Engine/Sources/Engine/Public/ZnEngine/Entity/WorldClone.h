@@ -33,10 +33,9 @@ namespace zen
 	/**
 	* src World の全エンティティ(**階層 + コンポーネント値**)を dst World へ深いコピーする。
 	*
-	* 実装は per-component の **reflection タグ付きシリアライズ往復**(`SaveTagged`→`LoadTagged`)。全
-	* ReflectedKind / Transient フィールド除外 / ResourceRef の refcount 安全代入 / Vector / ネスト struct を
-	* 既存の(テスト済み)シリアライザへ委譲する = 手書き値コピーの edge case を持ち込まない。dst は空前提。
-	* 生成後に全エンティティへ NotifyEntityReady を配る(描画/物理 binding が全構築後に追従)。
+	* 作るのは World::CreateEntity / Entity::CreateComponent、値は WriteComponentValues → ReadComponentValues の往復
+	* (エディタ同期・cooked と同じ形式 = ZTFS v2。全 ReflectedKind / Transient 除外 / ResourceRef の refcount 安全代入)。
+	* 全個体を作ってから値を読む(前方参照も引ける)。dst は空前提。生成後に全エンティティへ NotifyEntityReady を配る。
 	*
 	* 二世界 PIE の GameWorld 生成に使う(EditorWorld を play 用に複製し、play が編集世界を汚さない)。
 	* 戻り値は src→dst の EntityHandle 対応表(生成順)= スクリプト等の per-world 状態の写像に使う。
