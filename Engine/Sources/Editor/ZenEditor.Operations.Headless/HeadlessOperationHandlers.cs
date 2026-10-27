@@ -65,6 +65,12 @@ namespace ZenEditor.Operations.Headless
             services.AddOperationHandler<LevelEntityReparentRequest, LevelStructureResponse, LevelEntityReparentHandler>();
             services.AddOperationHandler<LevelComponentAddRequest, LevelStructureResponse, LevelComponentAddHandler>();
             services.AddOperationHandler<LevelComponentRemoveRequest, LevelStructureResponse, LevelComponentRemoveHandler>();
+            // World / Entity の構造編集(Operations.md §6f.4 段 3-b)。[asset] 省略 = 開いている World、対象は object。Prefab はタブの文書 / 共有実体。
+            services.AddOperationHandler<WorldCreateEntityRequest, WorldStructureResponse, WorldCreateEntityHandler>();
+            services.AddOperationHandler<EntityDestroyRequest, WorldStructureResponse, EntityDestroyHandler>();
+            services.AddOperationHandler<EntitySetParentRequest, WorldStructureResponse, EntitySetParentHandler>();
+            services.AddOperationHandler<EntityAddComponentRequest, WorldStructureResponse, EntityAddComponentHandler>();
+            services.AddOperationHandler<EntityRemoveComponentRequest, WorldStructureResponse, EntityRemoveComponentHandler>();
             // マテリアルの組み立て/インスタンス/メッシュ slot の割り当て(取り込んだシーンのマテリアル組み替え)。
             services.AddTransient<MaterialOperationFiles>();
             services.AddOperationHandler<MaterialCreateRequest, MaterialCreateResponse, MaterialCreateHandler>();

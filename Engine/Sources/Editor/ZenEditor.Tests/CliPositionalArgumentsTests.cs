@@ -104,6 +104,24 @@ namespace ZenEditor.Tests
             set = Assert.IsType<AssetsSetRequest>(captured);
             Assert.Equal(("/Game/L", "e2/c2", "{\"_radius\":1}", true), (set.Path, set.Object, set.Values, set.NoSave));
             Assert.Equal(OperationExitCode.InvalidArguments, await root.Parse(["assets", "set", "/Game/D"]).InvokeAsync()); // json が無い
+
+            // 構造編集(段 3-b): entity add-component [asset] <object> <type>(2 個 = object と type、3 個 = 全部)、world create-entity [asset](0 / 1 個)。
+            Assert.Equal(0, await root.Parse(["entity", "add-component", "Root/Lamp", "TagComponent"]).InvokeAsync());
+            EntityAddComponentRequest add = Assert.IsType<EntityAddComponentRequest>(captured);
+            Assert.Equal((null, "Root/Lamp", "TagComponent"), (add.Asset, add.Object, add.Type));
+            Assert.Equal(0, await root.Parse(["entity", "add-component", "/Game/P", "e2", "TagComponent", "--no-save"]).InvokeAsync());
+            add = Assert.IsType<EntityAddComponentRequest>(captured);
+            Assert.Equal(("/Game/P", "e2", "TagComponent", true), (add.Asset, add.Object, add.Type, add.NoSave));
+            Assert.Equal(0, await root.Parse(["entity", "remove-component", "e2/c2"]).InvokeAsync());
+            Assert.Equal((null, "e2/c2"), (Assert.IsType<EntityRemoveComponentRequest>(captured).Asset, Assert.IsType<EntityRemoveComponentRequest>(captured).Object));
+            Assert.Equal(0, await root.Parse(["world", "create-entity", "--name", "X", "--parent", "Root"]).InvokeAsync());
+            WorldCreateEntityRequest create = Assert.IsType<WorldCreateEntityRequest>(captured);
+            Assert.Equal((null, "X", "Root"), (create.Asset, create.Name, create.Parent));
+            Assert.Equal(0, await root.Parse(["world", "create-entity", "/Game/L", "--components", "A", "B"]).InvokeAsync());
+            create = Assert.IsType<WorldCreateEntityRequest>(captured);
+            Assert.Equal("/Game/L", create.Asset);
+            Assert.Equal(new[] { "A", "B" }, create.Components);
+            Assert.Equal(OperationExitCode.InvalidArguments, await root.Parse(["entity", "destroy"]).InvokeAsync()); // object が無い
         }
 
         private sealed class FakeBinding(string name, IReadOnlyList<OperationParameter> parameters) : IOperationBinding

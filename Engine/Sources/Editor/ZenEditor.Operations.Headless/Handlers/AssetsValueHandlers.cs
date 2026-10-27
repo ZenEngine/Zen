@@ -185,7 +185,8 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 edit.Level.Apply([new SetComponentValuesChange(component.Entity.Id, component.Component, working)], "Set Component Values");
                 saved = await edit.Level.CommitAsync(!request.NoSave, context.Cancellation).ConfigureAwait(true);
-                (undo, reloadedEditor) = ("entry", "live"); // 文書 = エディタが表示しているもの(SceneSync が流す)
+                // 文書 = エディタが表示しているもの(SceneSync が流す)。どこにも開いていない Prefab を共有実体から組んで書いたなら戻す相手がいない。
+                (undo, reloadedEditor) = edit.Level.IsOpenInEditor ? ("entry", "live") : ("n/a", "n/a");
             }
             else if (edit.Edit != null)
             {

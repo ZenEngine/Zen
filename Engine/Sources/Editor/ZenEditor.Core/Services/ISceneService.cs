@@ -67,12 +67,14 @@ namespace ZenEditor.Core.Services
         // Core は中身を知らない(Prefab 等は自分のモジュールでここへ登録する)。
         private readonly IEntityDocumentExtension[] _extensions;
         private readonly IAssetTools? _tools; // 名前を付けて保存(新規ファイル書き出し)。null = ヘッドレス等で不可
+        private readonly IEntityDocumentRegistry? _documents; // 開いている文書の id 索引(外からの操作の窓口)。null = 登録しない(テスト)
         private EntityDocument? _document;
 
         public SceneService(IAssetManager assets, IUndoRedo undo, IAssetSessionRegistry sessions,
             Reflection.Entities.EntityFactory? entityFactory = null,
             IEnumerable<IEntityDocumentExtension>? extensions = null,
-            IAssetTools? tools = null)
+            IAssetTools? tools = null,
+            IEntityDocumentRegistry? documents = null)
         {
             _assets = assets;
             _undo = undo;
@@ -80,6 +82,7 @@ namespace ZenEditor.Core.Services
             _entityFactory = entityFactory;
             _extensions = extensions?.ToArray() ?? Array.Empty<IEntityDocumentExtension>();
             _tools = tools;
+            _documents = documents;
         }
 
         public Task<string?> SaveActiveSceneAsAsync(string targetFolderVirtual, string baseName)
@@ -105,6 +108,7 @@ namespace ZenEditor.Core.Services
             _sessions.Unregister(_document.AssetId);
             _assets.Register(newId, level); // asset.AssetId = newId(+ 変更観測)
             _sessions.Register(_document.Session);
+            _documents?.Register(_document); // id が決まったので台帳からも引けるようにする
             _document.ClearDirty();
             ActiveSceneId = newId;
             ActiveSceneChanged?.Invoke();
@@ -200,6 +204,7 @@ namespace ZenEditor.Core.Services
             {
                 _document.Changed -= OnDocumentChanged;
                 _sessions.Unregister(_document.AssetId);
+                _documents?.Unregister(_document);
             }
             _document = document;
             _document.Changed += OnDocumentChanged;
@@ -207,6 +212,7 @@ namespace ZenEditor.Core.Services
             // (コンテンツブラウザ等 → IAssetManager.SaveAsync)がシーンにも効き、dirty の
             // id 索引ミラー(ブラウザの未保存バッジ)も AssetManager が登録に応じて自動配線する。
             _sessions.Register(_document.Session);
+            _documents?.Register(_document);
             ActiveSceneId = sceneId;
             ActiveSceneChanged?.Invoke();
         }

@@ -33,6 +33,8 @@ namespace ZenEditor.Core.Modules
             services.AddSingleton<IEntityActivationService, EntityActivationService>();
             // 開いている編集セッションの id 索引。型に依らない保存(コンテンツブラウザ等)の窓口。
             services.AddSingleton<IAssetSessionRegistry, AssetSessionRegistry>();
+            // 開いているレベル・Prefab の文書の id 索引。外からの操作(op)が開いている文書へ当てる窓口。
+            services.AddSingleton<IEntityDocumentRegistry, EntityDocumentRegistry>();
             services.AddSingleton<ISceneService, SceneService>();
             // エディタの一時非表示(Outliner の目アイコン)+階層合成の導出。document 外(Undo/Dirty/保存なし)。
             services.AddSingleton<IEntityVisibilityService, EntityVisibilityService>();
