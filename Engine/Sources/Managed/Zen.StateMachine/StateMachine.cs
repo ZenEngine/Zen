@@ -61,7 +61,7 @@ public sealed class StateMachineOptions
 /// 状態機械の個体(Docs/Design/StateMachine.md)。所有者の <c>[Update]</c> から <see cref="Process"/> を 1 回呼ぶ。
 /// <para>実行モデル: 各処理点で、保留中の仕事の有界なスナップショットを決定的な順で消費して安定した構成に達し、
 /// Update を高々 1 回実行し、もう一度安定した構成に達する(§5)。</para>
-/// <para>所有者の <c>OnDisable</c> で <see cref="Stop"/> を呼ぶ(Exit が葉から呼ばれる)。シミュレーションのスレッド専用。</para>
+/// <para>所有者の <c>OnEndSimulation</c> で <see cref="Stop"/> を呼ぶ(Exit が葉から呼ばれる)。シミュレーションのスレッド専用。</para>
 /// </summary>
 public sealed class StateMachine<TOwner> : ISimStateValue where TOwner : class
 {
@@ -260,7 +260,7 @@ public sealed class StateMachine<TOwner> : ISimStateValue where TOwner : class
     }
 
     /// <summary>
-    /// 止める(所有者の OnDisable・破棄で呼ぶ)。葉から根の直下まで 1 段ずつ「タスクのキャンセル(後始末を同期で終える)→ Exit」。
+    /// 止める(所有者の OnEndSimulation・破棄で呼ぶ)。葉から根の直下まで 1 段ずつ「タスクのキャンセル(後始末を同期で終える)→ Exit」。
     /// Exit の例外は残りの Exit を呼び終えてから Faulted にする。
     /// </summary>
     public void Stop()

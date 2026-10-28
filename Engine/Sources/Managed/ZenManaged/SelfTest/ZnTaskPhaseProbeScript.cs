@@ -11,7 +11,7 @@ public sealed class ZnTaskPhaseProbeScript : Component
 {
     private bool _started;
 
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (_started)
         {
@@ -59,7 +59,7 @@ public sealed class ZnTaskAllocProbeScript : Component
 {
     private bool _started;
 
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (_started)
         {

@@ -197,7 +197,7 @@ public sealed class ObjectRefProbeScript : Component
     /// <summary>
     /// 同じ Entity に同じスクリプト型が 2 個付いている相手(partner)に対する照合。全部通れば 7。
     /// <list type="bullet">
-    /// <item>bit0: 相手の Entity から同型が 2 個とも個体として取れる(<see cref="Entity.GetComponents{T}"/>)</item>
+    /// <item>bit0: 相手の Entity から同型が 2 個とも個体として取れる(<see cref="Entity.EnumerateComponents"/>)</item>
     /// <item>bit1: 参照(<see cref="Partner"/>)は **2 個目**を指している(型で引くと 1 個目になる)</item>
     /// <item>bit2: ライフサイクル開始時点(<see cref="OnAddedToWorld"/>)で参照が入っていた</item>
     /// </list>
@@ -208,7 +208,7 @@ public sealed class ObjectRefProbeScript : Component
         {
             return 0.0f;
         }
-        ObjectRefPartnerScript[] partners = Partner.Entity.GetComponents<ObjectRefPartnerScript>();
+        ObjectRefPartnerScript[] partners = Partner.Entity.EnumerateComponents().OfType<ObjectRefPartnerScript>().ToArray();
         int score = partners.Length == 2 && partners[0].Handle != partners[1].Handle ? 1 : 0;
         score |= partners.Length == 2 && ReferenceEquals(Partner, partners[1]) ? 2 : 0;
         score |= _partnerWasReadyAtStart ? 4 : 0;

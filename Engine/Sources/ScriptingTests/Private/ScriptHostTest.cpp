@@ -311,7 +311,7 @@ namespace zen::test
 
 		gameWorld.DestroyEntity(gameId);
 		gameWorld.FlushPendingDestroys();
-		EXPECT_TRUE(HasEntityNamed(gameWorld, "removed-from-world")); // 破棄で OnRemovedFromWorld
+		EXPECT_TRUE(HasEntityNamed(gameWorld, "removed-from-world")); // 破棄で OnRemovingFromWorld
 		TickUpdate(1.0f); // 切り離し済み=破棄済み Entity への Update は呼ばれない
 
 		_host->ExitPlay();

@@ -576,11 +576,11 @@ C++:
   - **スクリプト境界(interop v20)**: スクリプトの個体 = アンカー(`ScriptComponent`)の serial。sink の `OnScriptAttached/Detached` と
     managed の記録(`ScriptRecord.AnchorSerial`)は serial キー。native ラッパーも `Component.Serial` を持ち、フィールドの get/set・
     `IsValid`・同一性(`ComponentHandle(Entity, Serial)`)は個体単位。`GetComponent<T>()` = その型の最初の 1 個、
-    `GetComponent<T>(serial)` = 個体、`GetComponents<T>()` = 全部、`RemoveComponent(component)` = 個体を外す。
+    `GetComponent<T>(serial)` = 個体、`EnumerateComponents()` = 全部(型は呼び手が絞る)、`RemoveComponent(component)` = 個体を外す。
     オブジェクト参照の解決(`TaggedConvert.Resolve`)は届いた serial の個体(無ければその型の最初の 1 個)。
     生成ラッパー(`NativeComponents.g.cs` / `ZenComponentGen`)は `Native.GetField(this, …)` の形
   - **生成の順序**(指摘 4): 「個体を全部作る → 対応表へ登録 → 値を入れて参照を引く → 完成を通知 → スクリプトのライフサイクル」。
-    sink の `BeginAttachBatch` / `EndAttachBatch`(managed: バッチ中は個体を先に公開し、`OnAddedToWorld` / `OnEnable` は最外の End で
+    sink の `BeginAttachBatch` / `EndAttachBatch`(managed: バッチ中は個体を先に公開し、`OnAddedToWorld` / `OnBeginSimulation` は最外の End で
     まとめて。End は先に参照の引き直しを全部済ませる)。括っている経路 = cooked の spawn(アンカーを先に全部作ってから値を渡す)/
     エディタのスナップショット(BeginLoad〜EndLoad)/ 二世界 PIE の移送と復元 / ホットリロードの再生成。
     = 初期化コードに「参照先がまだ居ない途中の状態」を見せない(従来は 1 個ずつ取り付けて都度 `OnAddedToWorld` を呼んでいた)

@@ -10,7 +10,8 @@ internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 47; // v47: ビューが在るか(CameraViewExists)。AnimPollEvents の戻りを「全部で何件あったか」へ(書くのは capacity まで)。AnimGetStatus にブレンドの目標値。
+    public const int Version = 48; // v48: Log に文脈(Entity と部品の型名)を足す(GameplayScriptingModel.md §7.7)。
+    // v47: ビューが在るか(CameraViewExists)。AnimPollEvents の戻りを「全部で何件あったか」へ(書くのは capacity まで)。AnimGetStatus にブレンドの目標値。
     // v46: main の v41(World の識別 + DebugDraw)と、このブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)。
     // v45: 親 Entity(EntityGetParent)と球スイープ(PhysicsCastSphere。SpringArm の遮蔽 probe)。
     // v44: 重なりのイベント(PhysicsTakeOverlapEvents / PhysicsCollectOverlaps。Docs/Design/OverlapEvents.md)。
@@ -67,7 +68,7 @@ internal struct ScriptActionState
 internal unsafe struct NativeApiTable
 {
     public int InteropVersion; // ScriptInterop.Version(C++ kScriptInteropVersion と一致必須)
-    public delegate* unmanaged<int, byte*, void> Log; // level: 0=Info 1=Warning 2=Error
+    public delegate* unmanaged<int, byte*, ulong, byte*, void> Log; // (level 0=Info 1=Warning 2=Error, message, contextEntity 0=無し, contextLabel null=無し)[v48]
     public delegate* unmanaged<ulong, float*, float*, float*, int> GetLocalTransform; // pos[3], rot[4](xyzw), scale[3]
     public delegate* unmanaged<ulong, float*, float*, float*, int> SetLocalTransform;
     // World 操作。destroy/component 削除は WorldObserver 経由で binding/スクリプトが自動追従する。
@@ -96,7 +97,7 @@ internal unsafe struct NativeApiTable
     public delegate* unmanaged<int> IsProfilerActive;
     public delegate* unmanaged<byte*, int, void> ProfileScriptBegin;
     public delegate* unmanaged<void> ProfileScriptEnd;
-    // 統一 GetComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)。
+    // 統一 EnumerateComponents(): エンティティの全コンポーネントの実型 TypeId を列挙(戻り値=実個数)。
     public delegate* unmanaged<ulong, uint*, ulong*, int, int> GetComponentTypeIds; // (entity, outTypeIds, outSerials, capacity)
     // アニメーション再生(Controller 契約=AnimationModel.md §2-3)。handle=世代付き slot_map key の raw
     // (0=無効)。コマンドはハンドル即返し・適用は native の Gather(PreRender)=遅延適用。
@@ -266,7 +267,7 @@ internal unsafe struct ManagedApiTable
     public delegate* unmanaged<byte*, int> IsScriptType;
     public delegate* unmanaged<byte*, int> LoadGameAssembly;
     public delegate* unmanaged<byte*, int, int> WriteSchemaJson; // (path, includeSelfTest: 1 = テスト用の組み込み型も出す)
-    public delegate* unmanaged<int, void> SetPlayMode; // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
+    public delegate* unmanaged<int, void> SetPlayMode; // 0=edit(OnUpdate 停止) 1=play。遷移で OnBeginSimulation/OnEndSimulation
     public delegate* unmanaged<void> Shutdown;
     public delegate* unmanaged<void> DumpTasks; // 未完了 ZnTask の一覧ログ(コンソール script.tasks)
     public delegate* unmanaged<void> DumpStats; // スクリプト処理負荷の集計ログ+リセット(script.stats)
@@ -309,21 +310,30 @@ internal static unsafe class Native
 {
     internal static NativeApiTable Api;
 
-    public static void Log(int level, string message)
+    public static void Log(int level, string message) => Log(level, message, 0, null);
+
+    /// <summary>
+    /// ログへ出す。contextEntity / contextLabel = どの物のログか(0 / null = 無し)。native は欄として持ち、本文の前に付けて出す。
+    /// </summary>
+    public static void Log(int level, string message, ulong contextEntity, string? contextLabel)
     {
         if (Api.Log == null)
         {
             // ホスト無し(managed 単体テスト)。ネイティブのログが無いので標準エラーへ。
-            Console.Error.WriteLine(message);
+            Console.Error.WriteLine(contextEntity != 0 || contextLabel != null
+                ? $"[{contextLabel ?? "Entity"} {contextEntity}] {message}"
+                : message);
             return;
         }
         int byteCount = Encoding.UTF8.GetByteCount(message);
         Span<byte> buffer = byteCount <= 512 ? stackalloc byte[byteCount + 1] : new byte[byteCount + 1];
         Encoding.UTF8.GetBytes(message, buffer);
         buffer[byteCount] = 0;
+        byte[]? label = contextLabel != null ? Encoding.UTF8.GetBytes(contextLabel + "\0") : null;
         fixed (byte* p = buffer)
+        fixed (byte* l = label)
         {
-            Api.Log(level, p);
+            Api.Log(level, p, contextEntity, l);
         }
     }
 

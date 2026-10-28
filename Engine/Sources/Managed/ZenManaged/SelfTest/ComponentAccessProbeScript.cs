@@ -26,9 +26,9 @@ public sealed class ComponentAccessProbeScript : Component
         if (Entity.GetComponent<ReflectionProbeComponent>() is { } probe)
         {
             probe.Shape = ReflectionProbeShape.Box;
-            // X = GetComponents() の個数(native 4: Transform/PointLight/Probe/StaticMesh + managed 1: 自分)。
+            // X = EnumerateComponents() の個数(native 4: Transform/PointLight/Probe/StaticMesh + managed 1: 自分)。
             // C++ 側が BoxExtents.X == 5 を確認=統一列挙が両 backend を数えている証明。
-            probe.BoxExtents = new System.Numerics.Vector3(Entity.GetComponents().Length, 8.0f, 9.0f);
+            probe.BoxExtents = new System.Numerics.Vector3(Entity.EnumerateComponents().Count(), 8.0f, 9.0f);
         }
 
         if (Entity.GetComponent<StaticMeshComponent>() is { } mesh && !mesh.Mesh.IsValid)

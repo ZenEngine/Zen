@@ -38,6 +38,8 @@ public static class ScriptHost
         public Component? Instance { get; set; } // null = 型未解決(アセンブリ後着/リロード中)
         /// <summary>attach バッチの中で作られ、ライフサイクル(OnAddedToWorld …)がまだ走っていない。</summary>
         public bool PendingStart { get; set; }
+        /// <summary>OnBeginSimulation を呼んだ(OnEndSimulation を呼ぶ対象。始まりと終わりは必ず対)。</summary>
+        public bool Simulating { get; set; }
 
         private byte[] _fields = [];
 
@@ -300,7 +302,7 @@ public static class ScriptHost
             GameSession.Pump();
             if (Halted) { return; }
 
-            // 止まっている間に保留したもの: attach の生成 → OnBegin の開始 → Ready の発火。
+            // 止まっている間に保留したもの: attach の生成 → シミュレーションの開始 → Ready の発火。
             RunDeferredStarts();
             if (Halted) { return; }
 
@@ -411,40 +413,40 @@ public static class ScriptHost
         }
     }
 
-    // OnBegin を override している型か(型ごとに 1 回だけ reflection で判定してキャッシュ。
+    // OnSimulate を override している型か(型ごとに 1 回だけ reflection で判定してキャッシュ。
     // 生成 descriptor へ焼く移行はここが単一の判定点=差し替えは 1 箇所)。
-    private static readonly Dictionary<Type, bool> _hasBeginCache = new();
+    private static readonly Dictionary<Type, bool> _hasSimulateCache = new();
 
-    private static bool HasBegin(Component instance)
+    private static bool HasSimulate(Component instance)
     {
         Type type = instance.GetType();
-        if (!_hasBeginCache.TryGetValue(type, out bool has))
+        if (!_hasSimulateCache.TryGetValue(type, out bool has))
         {
-            has = type.GetMethod(nameof(Component.OnBegin))?.DeclaringType != typeof(Component);
-            _hasBeginCache[type] = has;
+            has = type.GetMethod(nameof(Component.OnSimulate))?.DeclaringType != typeof(Component);
+            _hasSimulateCache[type] = has;
         }
         return has;
     }
 
     /// <summary>
-    /// play スコープの async ライフサイクル(OnBegin)を起動する。呼び出し元が ambient owner
+    /// シミュレーションの本体(OnSimulate)を起動する。呼び出し元が ambient owner
     /// (TaskScope.CurrentRaw = record.EnsureScope())を設定済みであること — body の ZnTask はそのスコープに属し、
-    /// detach の Cancel / play 停止の CancelAll で自動キャンセルされる。
+    /// シミュレーションの終わり(<see cref="EndSimulation"/>)の Cancel / play 停止の CancelAll で自動キャンセルされる。
     /// </summary>
-    private static void StartBegin(ScriptRecord record, Component instance)
+    private static void StartSimulate(ScriptRecord record, Component instance)
     {
-        if (!HasBegin(instance))
+        if (!HasSimulate(instance))
         {
             return; // override しない型は起動コストもゼロ
         }
         try
         {
-            _ = instance.OnBegin(record.EnsureScope().Token); // 本体はこのスコープに属し、トークンも同じスコープの物
+            _ = instance.OnSimulate(record.EnsureScope().Token); // 本体はこのスコープに属し、トークンも同じスコープの物
         }
         catch (Exception e)
         {
             // 最初の await より前の同期区間で投げた場合はここへ来る(以降は ZnTask 側の失敗経路)。
-            Native.LogError($"OnBegin threw ({record.TypeName}): {e}");
+            Native.LogError($"OnSimulate threw ({record.TypeName}): {e}");
         }
     }
 
@@ -474,49 +476,35 @@ public static class ScriptHost
                 {
                     ZnRandom.ResetRoots(Native.Api.GetGameSeed != null ? Native.Api.GetGameSeed() : 0ul);
                 }
-                GameSession.OnPlayStarted(_playSession); // OnEnable/OnBegin より前(スクリプトが Current を引ける)
+                GameSession.OnPlayStarted(_playSession); // シミュレーションの開始より前(スクリプトが Current を引ける)
                 ScriptDataLoader.Clear(); // 編集中に値が変わった ScriptData を前の Play のインスタンスで返さない
             }
             else
             {
-                GameSession.OnPlayStopping(); // 以後の Possess/参加を拒否(OnDisable・finally から触られても増えない)
+                GameSession.OnPlayStopping(); // 以後の Possess/参加を拒否(OnEndSimulation・finally から触られても増えない)
             }
-            // 遷移通知: play 開始=OnEnable+OnBegin 起動、停止=OnDisable(インスタンスは生きたまま
-            // =Inspector は動き続ける)。
-            foreach (ScriptRecord record in SnapshotRecords())
+            // 遷移通知(インスタンスは生きたまま = Inspector は動き続ける):
+            //  play 開始 = シミュレーションの開始(全員の OnBeginSimulation → 各自の OnSimulate。GameSession の準備完了までは保留)
+            //  停止     = シミュレーションの終わり(始まった個体だけ。OnSimulate を取り消してから OnEndSimulation)
+            List<ScriptRecord> records = SnapshotRecords();
+            if (play)
             {
-                if (record.Instance == null)
+                records.RemoveAll(static record => record.Instance == null);
+                StartOrDeferSimulations(records);
+            }
+            else
+            {
+                foreach (ScriptRecord record in records)
                 {
-                    continue;
-                }
-                try
-                {
-                    TaskScope.CurrentRaw = record.EnsureScope();
-                    if (play)
-                    {
-                        record.Instance.OnEnable();
-                        StartOrDeferBegin(record, record.Instance); // GameSession の準備完了までは保留
-                    }
-                    else
-                    {
-                        record.Instance.OnDisable();
-                    }
-                }
-                catch (Exception e)
-                {
-                    Native.LogError($"Script {(play ? "enable" : "disable")} threw ({record.TypeName}): {e}");
-                }
-                finally
-                {
-                    TaskScope.CurrentRaw = null;
+                    EndSimulation(record, abortTasks: false);
                 }
             }
             if (!play)
             {
-                // 停止中に継続が走らない契約: play→edit で全 ZnTask をキャンセル(finally は走る)。
+                // 停止中に継続が走らない契約: play→edit で全 ZnTask をキャンセル(finally は走る。OnEndSimulation が始めた物も)。
                 // 巻き戻しの思想(真実はエディタ/blob)とも一貫=停止で走行状態は残さない。
                 ZnTaskScheduler.CancelAll();
-                _pendingBegin.Clear();
+                _pendingSimulation.Clear();
                 // 最後にセッションの取り消しスコープを逆順に解放(入力の結線を降ろす。active world はまだ game)。
                 GameSession.OnPlayStopped();
             }
@@ -574,7 +562,7 @@ public static class ScriptHost
     // native 側が各段の間で active world を切替える(下記コメントの [world] が各段の解決先):
     //   EnterPlay: DetachEditor[editor] → (activeWorld=game) → AttachGame[game] → setPlayMode(1)[game]
     //   ExitPlay : setPlayMode(0)[game] → DetachGame[game] → (activeWorld=editor) → RestoreEditor[editor]
-    // これで各インスタンスの OnAttach/OnDisable 等が「正しい世界」で解決する(値は blob 由来で世界非依存)。
+    // これで各インスタンスの OnAddedToWorld / OnEndSimulation 等が「正しい世界」で解決する(値は blob 由来で世界非依存)。
 
     [UnmanagedCallersOnly]
     private static unsafe void DetachEditorInstancesExport(ulong* editorIds, int count)
@@ -596,7 +584,7 @@ public static class ScriptHost
                     snapshot.Add((record.TypeName, record.Fields, record.AnchorSerial));
                 }
                 _editorSnapshot[editorId] = snapshot;
-                DetachAll(editorId); // OnDisable/OnDetach は editor world へ解決
+                DetachAll(editorId); // OnEndSimulation / OnRemovingFromWorld は editor world へ解決
             }
         }
         catch (Exception e)
@@ -611,7 +599,7 @@ public static class ScriptHost
     {
         try
         {
-            // 退避 blob を対応 game id で再生成する(active world は既に game=OnAttach/OnEnable は game world へ)。
+            // 退避 blob を対応 game id で再生成する(active world は既に game=OnAddedToWorld / OnBeginSimulation は game world へ)。
             _playCloneIds.Clear();
             // blob の中のオブジェクト参照は editor world のハンドル。game world の複製のハンドルへ付け替える(全個体の対応を先に作る)。
             var editorToGame = new Dictionary<ulong, ulong>(count);
@@ -700,7 +688,7 @@ public static class ScriptHost
     {
         try
         {
-            // game クローンを破棄する(active world はまだ game=OnDisable/OnDetach は game world へ)。
+            // game クローンを破棄する(active world はまだ game=OnEndSimulation / OnRemovingFromWorld は game world へ)。
             foreach (ulong gameId in _playCloneIds)
             {
                 DetachAll(gameId);
@@ -1087,25 +1075,137 @@ public static class ScriptHost
 
     private static readonly HashSet<string> _reportedFormerNames = new(StringComparer.Ordinal);
 
-    // GameSession の準備完了まで開始を保留している OnBegin(Docs/Design/GameFramework.md §4)。
-    private static readonly List<ScriptRecord> _pendingBegin = new();
+    // GameSession の準備完了まで開始を保留しているシミュレーション(Docs/Design/GameFramework.md §4)。
+    private static readonly List<ScriptRecord> _pendingSimulation = new();
 
-    /// <summary>OnBegin を始める。GameSession がまだ準備中なら、準備完了まで保留する。</summary>
-    private static void StartOrDeferBegin(ScriptRecord record, Component instance)
+    // attach バッチの最外の End の中で付いた個体(全員のライフサイクルの後にまとめて始める)。null = バッチの外。
+    private static List<ScriptRecord>? _simulationBatch;
+
+    /// <summary>この個体のシミュレーションを始める(attach バッチの中ならバッチの終わりにまとめて)。準備中なら保留。</summary>
+    private static void StartOrDeferSimulation(ScriptRecord record)
+    {
+        if (_simulationBatch != null)
+        {
+            _simulationBatch.Add(record);
+            return;
+        }
+        StartOrDeferSimulations([record]);
+    }
+
+    /// <summary>並んだ個体のシミュレーションを始める。GameSession がまだ準備中なら、準備完了まで保留する。</summary>
+    private static void StartOrDeferSimulations(IReadOnlyList<ScriptRecord> records)
     {
         if (GameSession.IsGameplayOpen())
         {
-            StartBegin(record, instance);
+            StartSimulations(records);
+            return;
         }
-        else if (!_pendingBegin.Contains(record))
+        foreach (ScriptRecord record in records)
         {
-            _pendingBegin.Add(record);
+            if (!_pendingSimulation.Contains(record))
+            {
+                _pendingSimulation.Add(record);
+            }
+        }
+    }
+
+    /// <summary>
+    /// シミュレーションを始める: 全員の OnBeginSimulation を呼び終えてから、各自の OnSimulate を始める
+    /// (誰かの待てる処理が動き出す時点で、同じ時機に始まる全員の同期の準備 = 購読などが済んでいる)。
+    /// OnBeginSimulation が投げた個体は OnSimulate を始めない(OnEndSimulation は呼ぶ = 始まりと対)。
+    /// </summary>
+    private static void StartSimulations(IReadOnlyList<ScriptRecord> records)
+    {
+        List<ScriptRecord> begun = new(records.Count);
+        foreach (ScriptRecord record in records)
+        {
+            if (record.Instance is not { Detached: false } instance || record.Simulating)
+            {
+                continue;
+            }
+            TaskScope? previousScope = TaskScope.CurrentRaw;
+            try
+            {
+                TaskScope.CurrentRaw = record.EnsureScope();
+                record.Simulating = true; // 呼んだ個体には必ず OnEndSimulation を呼ぶ(投げても)
+                instance.OnBeginSimulation();
+                begun.Add(record);
+            }
+            catch (Exception e)
+            {
+                Native.LogError($"OnBeginSimulation threw ({record.TypeName}): {e}");
+            }
+            finally
+            {
+                TaskScope.CurrentRaw = previousScope;
+            }
+        }
+        foreach (ScriptRecord record in begun)
+        {
+            // 他の個体の OnBeginSimulation が外した(= もう終えた)ものは始めない。
+            if (record.Instance is not { Detached: false } instance || !record.Simulating)
+            {
+                continue;
+            }
+            TaskScope? previousScope = TaskScope.CurrentRaw;
+            try
+            {
+                TaskScope.CurrentRaw = record.EnsureScope();
+                StartSimulate(record, instance);
+            }
+            finally
+            {
+                TaskScope.CurrentRaw = previousScope;
+            }
+        }
+    }
+
+    /// <summary>
+    /// シミュレーションを終える(始まった個体だけ = OnBeginSimulation と対)。先にこの個体のタスク(OnSimulate を含む)を
+    /// 取り消し(ホットリロードは Abort = 旧 ALC の finally を走らせない)、それから OnEndSimulation を呼ぶ。
+    /// </summary>
+    private static void EndSimulation(ScriptRecord record, bool abortTasks)
+    {
+        if (!record.Simulating)
+        {
+            return;
+        }
+        record.Simulating = false;
+        if (record.Scope is { } scope)
+        {
+            record.Scope = null;
+            if (abortTasks)
+            {
+                scope.Abort();
+            }
+            else
+            {
+                scope.Cancel();
+            }
+        }
+        if (record.Instance is not { } instance)
+        {
+            return;
+        }
+        TaskScope? previousScope = TaskScope.CurrentRaw;
+        try
+        {
+            TaskScope.CurrentRaw = record.EnsureScope(); // 取り消した後の新しいスコープ(取り外しの末尾・停止の CancelAll で畳む)
+            instance.OnEndSimulation();
+        }
+        catch (Exception e)
+        {
+            Native.LogError($"OnEndSimulation threw ({record.TypeName}): {e}");
+        }
+        finally
+        {
+            TaskScope.CurrentRaw = previousScope;
         }
     }
 
     /// <summary>
     /// 止まっている間に保留した開始を、進めるフレームで行う(PlayPause.md §5 の順序: attach の生成 →
-    /// OnBegin の開始 → Ready の発火)。止まっていないフレームでは、どれも空なので何もしない。
+    /// シミュレーションの開始 → Ready の発火)。止まっていないフレームでは、どれも空なので何もしない。
     /// </summary>
     private static void RunDeferredStarts()
     {
@@ -1130,7 +1230,7 @@ public static class ScriptHost
         }
         if (GameSession.IsGameplayOpen())
         {
-            OnGameplayReady(); // 準備完了の瞬間に止めたため始めていなかった OnBegin
+            OnGameplayReady(); // 準備完了の瞬間に止めたため始めていなかったシミュレーション
             if (Halted)
             {
                 return;
@@ -1139,10 +1239,10 @@ public static class ScriptHost
         GameSession.FireDeferredReady();
     }
 
-    /// <summary>GameSession が準備完了になった: 保留していた OnBegin を始める(GameSession が呼ぶ)。</summary>
+    /// <summary>GameSession が準備完了になった: 保留していたシミュレーションを始める(GameSession が呼ぶ)。</summary>
     internal static void OnGameplayReady()
     {
-        if (_pendingBegin.Count == 0)
+        if (_pendingSimulation.Count == 0)
         {
             return;
         }
@@ -1150,25 +1250,9 @@ public static class ScriptHost
         {
             return; // 準備完了の瞬間に Pause 予約が実効になった: 始めずに保留したまま(次の進めるフレームで始める)
         }
-        ScriptRecord[] pending = _pendingBegin.ToArray();
-        _pendingBegin.Clear();
-        foreach (ScriptRecord record in pending)
-        {
-            if (record.Instance is not { Detached: false } instance)
-            {
-                continue;
-            }
-            TaskScope? previousScope = TaskScope.CurrentRaw;
-            try
-            {
-                TaskScope.CurrentRaw = record.EnsureScope();
-                StartBegin(record, instance);
-            }
-            finally
-            {
-                TaskScope.CurrentRaw = previousScope;
-            }
-        }
+        ScriptRecord[] pending = _pendingSimulation.ToArray();
+        _pendingSimulation.Clear();
+        StartSimulations(pending);
     }
 
     /// <summary>入口で型名を正典名へそろえる(旧名で来たら新名。未知の名前はそのまま=後で型が来たら解決する)。</summary>
@@ -1258,7 +1342,7 @@ public static class ScriptHost
     }
 
     /// <summary>
-    /// ライフサイクルの開始([RequireComponent] の解決 → OnAddedToWorld →(play 中なら)OnEnable → tick 登録)。
+    /// ライフサイクルの開始([RequireComponent] の解決 → OnAddedToWorld → tick 登録 →(play 中なら)シミュレーションの開始)。
     /// 失敗したインスタンスは公開しない / 取り下げる(record は残る = blob 保持なので、リロード/再 attach で再試行できる)。
     /// </summary>
     private static void StartInstance(ScriptRecord record, ComponentDescriptor descriptor, Component instance)
@@ -1269,10 +1353,6 @@ public static class ScriptHost
             ResolveRequiredComponents(instance.Entity, descriptor);
             TaskScope.CurrentRaw = record.EnsureScope();
             instance.OnAddedToWorld();
-            if (_playing)
-            {
-                instance.OnEnable(); // play 中の後付け attach は即 enable
-            }
             // OnAddedToWorld 成功後に公開・tick 登録する(失敗したインスタンスを Update へ回さない)。
             record.Instance = instance;
             record.PendingStart = false;
@@ -1284,7 +1364,7 @@ public static class ScriptHost
             RebindReferrers(record.EntityHandle);
             if (_playing)
             {
-                StartOrDeferBegin(record, instance); // play 中の後付け attach は即シミュレーション開始(準備中なら保留)
+                StartOrDeferSimulation(record); // play 中の後付け attach は即シミュレーション開始(準備中・バッチ中なら保留)
             }
         }
         catch (Exception e)
@@ -1327,12 +1407,27 @@ public static class ScriptHost
             }
         }
         // ② ライフサイクルを呼ぶ(全個体が揃い、値も参照も入った状態)。
-        foreach (ScriptRecord record in pending)
+        List<ScriptRecord>? outerBatch = _simulationBatch;
+        List<ScriptRecord> simulations = [];
+        _simulationBatch = simulations;
+        try
         {
-            if (record.PendingStart && record.Instance is { } instance && ResolveDescriptor(record.TypeName) is { } descriptor)
+            foreach (ScriptRecord record in pending)
             {
-                StartInstance(record, descriptor, instance);
+                if (record.PendingStart && record.Instance is { } instance && ResolveDescriptor(record.TypeName) is { } descriptor)
+                {
+                    StartInstance(record, descriptor, instance);
+                }
             }
+        }
+        finally
+        {
+            _simulationBatch = outerBatch;
+        }
+        // ③ シミュレーションを始める(バッチの全員の OnBeginSimulation → 各自の OnSimulate)。
+        if (simulations.Count > 0)
+        {
+            StartOrDeferSimulations(simulations);
         }
     }
 
@@ -1405,17 +1500,16 @@ public static class ScriptHost
 
     private static void SafeDetach(ScriptRecord record, bool abortTasks = false)
     {
-        _pendingBegin.Remove(record);
+        _pendingSimulation.Remove(record);
+        _simulationBatch?.Remove(record);
+        // play 中の取り外しは シミュレーションの終わり → OnRemovingFromWorld の順(始まっていない個体は終わりも無い)。
+        EndSimulation(record, abortTasks);
         try
         {
             if (record.Instance != null && !record.PendingStart)
             {
                 TaskScope.CurrentRaw = record.EnsureScope();
-                if (_playing)
-                {
-                    record.Instance.OnDisable(); // play 中の取り外しは disable → remove の順
-                }
-                record.Instance.OnRemovedFromWorld();
+                record.Instance.OnRemovingFromWorld();
             }
         }
         catch (Exception e) { Native.LogError($"Script detach threw ({record.TypeName}): {e}"); }
@@ -1676,7 +1770,7 @@ public static class ScriptHost
     }
 
     /// <summary>取り付け済みインスタンスの検索(Entity.AddScript/GetScript 用。同期的な attach 直後にも使える)。</summary>
-    /// <summary>このエンティティの managed スクリプトインスタンスを収集する(Entity.GetComponents 用)。</summary>
+    /// <summary>このエンティティの managed スクリプトインスタンスを収集する(Entity.EnumerateComponents 用)。</summary>
     internal static void CollectInstances(ulong entityId, List<Component> into)
     {
         if (_instances.TryGetValue(entityId, out List<ScriptRecord>? records))
@@ -2088,7 +2182,7 @@ public static class ScriptHost
         }
         // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
-        _hasBeginCache.Clear();
+        _hasSimulateCache.Clear();
         _hasOverlapCache.Clear();
         ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
         UserSettings.OnAssemblyUnloading(_gameContext); // ゲームの設定の型・購読を外す(値は設定の木に残る)

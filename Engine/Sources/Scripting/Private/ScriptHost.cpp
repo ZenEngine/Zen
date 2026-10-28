@@ -80,7 +80,8 @@ namespace zen
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
 		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 47 };
+		constexpr int32_t kScriptInteropVersion{ 48 };
+		// v48: log に文脈(contextEntity・contextLabel)。GameplayScriptingModel.md §7.7
 		// v47: ビューが在るか(cameraViewExists)。animPollEvents の戻りを「全部で何件あったか」へ(書くのは capacity まで。GameplayScriptingModel.md §7.3)。
 		//      animGetStatus にブレンドの目標値(outBlendParameter)
 		// v46: main の v41(World の識別 + DebugDraw)とこのブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)
@@ -144,7 +145,7 @@ namespace zen
 		{
 			int32_t interopVersion; // kScriptInteropVersion(C# ScriptInterop.Version と一致必須)
 			// level: 0=Info / 1=Warning / 2=Error
-			void (*log)(int32_t level, const char* utf8Message);
+			void (*log)(int32_t level, const char* utf8Message, uint64_t contextEntity, const char* utf8ContextLabel); // v48: 文脈(0 / null = 無し)
 			// rotation は quaternion (x,y,z,w)。TransformComponent が無いエンティティは 0 を返す。
 			int32_t (*getLocalTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw, float* outScaleXyz);
 			int32_t (*setLocalTransform)(uint64_t entityId, const float* positionXyz, const float* rotationXyzw, const float* scaleXyz);
@@ -386,7 +387,7 @@ namespace zen
 			int32_t (*isScriptType)(const char* typeNameUtf8);
 			int32_t (*loadGameAssembly)(const char* pathUtf8);
 			int32_t (*writeSchemaJson)(const char* outPathUtf8, int32_t includeSelfTest); // includeSelfTest: 1 = テスト用の組み込み型(ZenManaged.SelfTest*)も出す
-			void (*setPlayMode)(int32_t playing); // 0=edit(OnUpdate 停止) 1=play。遷移で OnEnable/OnDisable
+			void (*setPlayMode)(int32_t playing); // 0=edit(OnUpdate 停止) 1=play。遷移で OnBeginSimulation/OnEndSimulation
 			void (*shutdown)();
 			void (*dumpTasks)(); // 未完了 ZnTask の一覧をログする(コンソール script.tasks)
 			void (*dumpStats)(); // スクリプト処理負荷の集計をログして リセット(コンソール script.stats)
@@ -410,7 +411,7 @@ namespace zen
 			void (*launchDebugger)();
 			void (*waitForDebugger)(int32_t timeoutSeconds);
 			// attach バッチ(v20)。begin〜end の間に取り付いたスクリプトは、値の適用までで止め、ライフサイクル
-			// (OnAddedToWorld / OnEnable)は end でまとめて呼ぶ = 初期化コードに「相手がまだ居ない途中の状態」を見せない。入れ子可。
+			// (OnAddedToWorld / OnBeginSimulation)は end でまとめて呼ぶ = 初期化コードに「相手がまだ居ない途中の状態」を見せない。入れ子可。
 			void (*beginAttachBatch)();
 			void (*endAttachBatch)();
 			// v34: ランタイム operation(GameVerificationLoop.md §7.1)。戻り 1 = 受け付けた(応答は runtimeOperationReply)/ 0 = 無い名前。
@@ -553,14 +554,26 @@ namespace zen
 
 		ScriptInputState g_scriptInputState{};
 
-		void NativeLog(int32_t level, const char* utf8Message)
+		void NativeLog(int32_t level, const char* utf8Message, uint64_t contextEntity, const char* utf8ContextLabel)
 		{
 			const StringView message{ reinterpret_cast<const char8_t*>(utf8Message != nullptr ? utf8Message : "") };
+			if (contextEntity == 0 && utf8ContextLabel == nullptr)
+			{
+				switch (level)
+				{
+				case 1:  ZEN_LOG(LogScripting, Warning, u8"{Message}", message); break;
+				case 2:  ZEN_LOG(LogScripting, Error, u8"{Message}", message); break;
+				default: ZEN_LOG(LogScripting, Info, u8"{Message}", message); break;
+				}
+				return;
+			}
+			// 文脈付き: Context(部品の型名)と Entity を欄として残す(構造化ログの受け手が Entity を引ける)。
+			const StringView context{ reinterpret_cast<const char8_t*>(utf8ContextLabel != nullptr ? utf8ContextLabel : "Entity") };
 			switch (level)
 			{
-			case 1:  ZEN_LOG(LogScripting, Warning, u8"{Message}", message); break;
-			case 2:  ZEN_LOG(LogScripting, Error, u8"{Message}", message); break;
-			default: ZEN_LOG(LogScripting, Info, u8"{Message}", message); break;
+			case 1:  ZEN_LOG(LogScripting, Warning, u8"[{Context} {Entity}] {Message}", context, contextEntity, message); break;
+			case 2:  ZEN_LOG(LogScripting, Error, u8"[{Context} {Entity}] {Message}", context, contextEntity, message); break;
+			default: ZEN_LOG(LogScripting, Info, u8"[{Context} {Entity}] {Message}", context, contextEntity, message); break;
 			}
 		}
 
@@ -2668,7 +2681,7 @@ namespace zen
 
 			// play/stop は per-world サブシステムのライフサイクルで受ける(UE の UWorld::BeginPlay 相当の locus)。
 			// この World の Subsystems().BeginPlay()/EndPlay() が呼ばれると、managed の play-mode が切り替わる
-			// (OnEnable/OnUpdate ⇄ OnDisable)。EngineLoop 側で ScriptHost を個別に叩く必要はない。
+			// (OnBeginSimulation/OnUpdate ⇄ OnEndSimulation)。EngineLoop 側で ScriptHost を個別に叩く必要はない。
 			void BeginPlay() override
 			{
 				if (_impl.running)
@@ -3279,9 +3292,9 @@ namespace zen
 			gameIds.push_back(static_cast<uint64_t>(pair.dst));
 		}
 		const int32_t count{ static_cast<int32_t>(editorIds.size()) };
-		// ① editor インスタンスを退避+detach(active world はまだ editor=OnDisable/OnDetach が editor へ解決)。
+		// ① editor インスタンスを退避+detach(active world はまだ editor=OnEndSimulation / OnRemovingFromWorld が editor へ解決)。
 		_impl->managed.detachEditorInstances(editorIds.data(), count);
-		// ② 解決先を game へ切替えてから game クローンを attach(OnAttach/OnEnable が game world へ解決)。
+		// ② 解決先を game へ切替えてから game クローンを attach(OnAddedToWorld / OnBeginSimulation が game world へ解決)。
 		_impl->activeWorld = &gameWorld;
 		std::vector<uint64_t> componentSrc{};
 		std::vector<uint64_t> componentDst{};
@@ -3295,9 +3308,9 @@ namespace zen
 		_impl->managed.attachGameInstances(editorIds.data(), gameIds.data(), count,
 			componentSrc.data(), componentDst.data(), static_cast<int32_t>(componentSrc.size()));
 		// ②' game world を購読する(移送の後=複製されたアンカーは移送が扱い、以後の直接操作 — Entity の破棄・
-		//     AddScript・スクリプト付き Prefab の生成 — だけが observer 経由で managed に届く)。OnEnable より前に付ける。
+		//     AddScript・スクリプト付き Prefab の生成 — だけが observer 経由で managed に届く)。OnBeginSimulation より前に付ける。
 		AttachPlayWorldObserver(*_impl, gameWorld);
-		// ③ play mode 有効化(game インスタンスの OnEnable/OnUpdate 開始)。
+		// ③ play mode 有効化(game インスタンスの OnBeginSimulation/OnUpdate 開始)。
 		_impl->managed.setPlayMode(1);
 	}
 
@@ -3305,13 +3318,13 @@ namespace zen
 	{
 		if (IsRunning())
 		{
-			// ① play 停止(game インスタンスの OnDisable + ZnTask cancel。active world はまだ game)。
+			// ① play 停止(game インスタンスの OnEndSimulation + ZnTask cancel。active world はまだ game)。
 			_impl->managed.setPlayMode(0);
-			// ② game クローンを破棄(OnDetach が game world へ解決)。
+			// ② game クローンを破棄(OnRemovingFromWorld が game world へ解決)。
 			_impl->managed.detachGameInstances();
 			// ②' game world の購読を外す(この後 game world は EndPlay/破棄される。editor へ戻す前に外す)。
 			DetachPlayWorldObserver(*_impl);
-			// ③ 解決先を editor へ戻してから editor を退避 blob から復元(OnAttach が editor world へ解決)。
+			// ③ 解決先を editor へ戻してから editor を退避 blob から復元(OnAddedToWorld が editor world へ解決)。
 			_impl->activeWorld = &_impl->editorWorld;
 			_impl->managed.restoreEditorInstances();
 		}

@@ -57,9 +57,9 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 | 〃 `DispatchPhase(Update)` | `[Update(Update)]` のメソッド | **止める** |
 | `LateUpdateExport` | ZnTask(PreRender)+ `[Update(PreRender)]` 配信 | **止める** |
 | `FixedStepExport` | ZnTask(FixedStep)+ `[Update(FixedStep)]` | 物理が進まないので**呼ばれない**。呼ばれても無視する(防御) |
-| `OnScriptAttachedExport`(実行中の attach) | `descriptor.Create()`(ユーザーのコンストラクタ)→ `OnAddedToWorld` → `OnEnable` → `OnBegin` | **生成ごと保留**。記録(型名+blob)だけ作り、生成とライフサイクルは次の進めるフレームで行う(既存の「型未解決なら記録のみ」と同じ扱い) |
-| `OnScriptDetachedExport` / `OnEntityDestroyedExport` | `OnDisable` / `OnRemovedFromWorld` / ZnTask キャンセル(finally) | 止まったフレームでは**ゲームワールドの構造変更を起こさない**(§6)ので、原則として呼ばれない。例外は Stop(次行) |
-| `SetPlayModeExport(0)` ほか Stop 経路 | `OnDisable`・`CancelAll`(finally)・`DetachGameInstances` | **動かす**。Pause 中の Stop は通常どおり後始末のユーザーコードを走らせる |
+| `OnScriptAttachedExport`(実行中の attach) | `descriptor.Create()`(ユーザーのコンストラクタ)→ `OnAddedToWorld` → `OnBeginSimulation` → `OnSimulate` | **生成ごと保留**。記録(型名+blob)だけ作り、生成とライフサイクルは次の進めるフレームで行う(既存の「型未解決なら記録のみ」と同じ扱い) |
+| `OnScriptDetachedExport` / `OnEntityDestroyedExport` | `OnEndSimulation` / `OnRemovingFromWorld` / ZnTask キャンセル(finally) | 止まったフレームでは**ゲームワールドの構造変更を起こさない**(§6)ので、原則として呼ばれない。例外は Stop(次行) |
+| `SetPlayModeExport(0)` ほか Stop 経路 | `OnEndSimulation`・`CancelAll`(finally)・`DetachGameInstances` | **動かす**。Pause 中の Stop は通常どおり後始末のユーザーコードを走らせる |
 | ZnTask の完了 → 待ち手の再開(`ZnTaskPromise.Complete`) | 待っている async メソッドの続き(**同期的に呼ばれる**: ZnTask.cs `Complete`) | **止める**。停止中に完了した場合は、続きをスケジューラの保留キューへ積み、進めるフレームで再開する(§5 の割り込みで必要) |
 
 ### 3.2 ネイティブ
@@ -85,7 +85,7 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 
 ## 4. ホットリロード
 
-- ホットリロードの適用(`ReloadGameAssembly`)は、候補アセンブリのロード・型登録(ユーザーアセンブリの static コンストラクタや登録コードが走り得る)と、インスタンスの作り直し(ユーザーのコンストラクタ・`OnRemovedFromWorld`・`OnAddedToWorld`・`OnEnable`・`OnBegin` の開始)を含む。**全体をユーザーコードの実行として扱う。**
+- ホットリロードの適用(`ReloadGameAssembly`)は、候補アセンブリのロード・型登録(ユーザーアセンブリの static コンストラクタや登録コードが走り得る)と、インスタンスの作り直し(ユーザーのコンストラクタ・`OnRemovingFromWorld`・`OnAddedToWorld`・`OnBeginSimulation`・`OnSimulate` の開始)を含む。**全体をユーザーコードの実行として扱う。**
 - 止まったフレームでは適用しない。要求(`_reloadRequestedAtMs`)は保持し、エディタへ「Pause 中のためホットリロードを保留しています(再開/Step で適用)」と通知する。
 - 次の進めるフレームの**先頭**(入力・継続の再開より前)で適用する。Step で適用した場合、そのフレームは「リロード適用 → 通常の 1 刻み」になる(直したコードを 1 刻みで確かめられる)。
 - edit 中(Play していない)のリロードは今までどおり即時。
@@ -94,14 +94,14 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 
 準備完了は 2 か所で起きる(どちらも C# の Update の途中 = ZnTask の継続の中):
 
-- 起動: `GameSession.MarkReady` → `SetGameplayOpen(true)` → `ScriptHost.OnGameplayReady()`(保留していた `OnBegin` を**その場で同期的に**開始)→ `Ready` イベント(購読者 = ユーザーコード)
+- 起動: `GameSession.MarkReady` → `SetGameplayOpen(true)` → `ScriptHost.OnGameplayReady()`(保留していた `OnSimulate` を**その場で同期的に**開始)→ `Ready` イベント(購読者 = ユーザーコード)
 - World 切り替え: `BeginWorldAsync` 内の `SetGameplayOpen(true)` → 呼び出し元の `await` が**同期的に再開**(ユーザーコード)
 
 予約 Pause 中にここへ来たら、**門が開いた時点で実効 Pause に切り替わり、以後そのフレームでは何も進めない**:
 
 1. `SetGameplayOpen(true)` でネイティブの門が開く。以後、ネイティブの消費者は実効 Pause と判定する(同じフレームの物理の固定ステップ = Update 位相の priority 100 もここで止まる)。
 2. C# は同じ呼び出しの中で停止フラグ(`ScriptHost.Halted`)を立てる。
-3. `OnGameplayReady`: 実効 Pause なら `OnBegin` を**開始しない**。`_pendingSimulate` に残す。
+3. `OnGameplayReady`: 実効 Pause なら `OnSimulate` を**開始しない**。`_pendingSimulation` に残す。
 4. `Ready` イベントの発火も保留する。
 5. ZnTask の完了による待ち手の再開(§3.1 最終行)は保留キューへ積む。World 切り替えを待っていた呼び出し元は、ここで止まる。
 6. 実行中の `ZnTaskScheduler.Pump` は、いま再開している継続が戻った時点で打ち切る。まだ処理していない継続は**順序を保ったまま**保留へ戻す。
@@ -111,7 +111,7 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 
 1. 保留したホットリロードの適用(§4)
 2. `Input.BeginFrame` → `PumpPending` → `GameSession.Pump`
-3. 保留した `OnBegin` の開始 → 保留した `Ready` の発火
+3. 保留した `OnSimulate` の開始 → 保留した `Ready` の発火
 4. 保留した待ち手の再開 → ZnTask の Update 位相
 5. 固定ステップ → `DispatchPhase(Update)`
 
@@ -217,7 +217,7 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
   - 予約: 門が閉じている間は止まらず、門が開いたフレームで物理が進まない。
 - C#(ScriptingTests)
   - 止まったフレームで `[Update]`(Update / PreRender / FixedStep の各位相)/ ZnTask の再開 / ロード完了コールバックが 0 回。Delay の残り時間が減らない。
-  - 準備完了の瞬間(予約あり): `OnBegin` の開始・`Ready`・World 切り替えの待ち手・同じフレームの Update が走らない。最初の進めるフレームで §5 の順序で走る。
+  - 準備完了の瞬間(予約あり): `OnSimulate` の開始・`Ready`・World 切り替えの待ち手・同じフレームの Update が走らない。最初の進めるフレームで §5 の順序で走る。
   - Pause 中に完了したロードの待ち手が、Step で 1 回だけ再開する。
   - Pause 中の attach で、ユーザーのコンストラクタが呼ばれない。進めるフレームで呼ばれる。
   - ホットリロード: Pause 中は適用されず、Step の先頭で適用される。
@@ -243,7 +243,7 @@ WorldGameplayGate の書き手は GameSession だけ、という契約(GameFrame
 | コマンド | `play.pause` / `play.resume` / `play.togglepause` / `play.step [n]` / `play.stepmode fixed\|last`(EngineLoop.cpp。FrameBegin の後・時計の BeginFrame の直前に反映) |
 | フレームの順序 | FrameBegin → コマンド反映 → `BeginFrame` → 入力(止まったフレームは評価しない。`EndFrame` は毎フレーム)→ ゲーム UI の入力 → Update(C# → 物理)→ LateUpdate(カメラ)→ `EndSimulation` → 状態通知 → ビューポートの時刻(映しているシーンの時計) |
 | 物理・アニメ・カメラ・ゲーム UI | `WorldDeltaSeconds` / `UiDeltaSeconds`(止まったフレームは 0。準備完了の瞬間も同じフレームから 0) |
-| C# | FrameContext に `Advancing` / `PauseRequested`(interop v30)。`ScriptHost.Halted`・`HaltIfPauseRequested`(`GameSession.SetGameplayOpen(true)` が呼ぶ)・`RunDeferredStarts`(attach の生成 → OnBegin → Ready)・`ZnTaskScheduler.Pump` の打ち切り・`InvokeOrDeferContinuation`(async 完了時の再開の保留。停止では実行せず捨てる) |
+| C# | FrameContext に `Advancing` / `PauseRequested`(interop v30)。`ScriptHost.Halted`・`HaltIfPauseRequested`(`GameSession.SetGameplayOpen(true)` が呼ぶ)・`RunDeferredStarts`(attach の生成 → OnSimulate → Ready)・`ZnTaskScheduler.Pump` の打ち切り・`InvokeOrDeferContinuation`(async 完了時の再開の保留。停止では実行せず捨てる) |
 | 描画 | ビューの時刻 = そのシーンの時計(GameWorld は環境時計)。雲の周期の剰余を double で取り、履歴の世代が変わったら差を取らない。植生の風の前時刻はビューごと(`ViewportHistory::foliageWind`) |
 | エディタ | `PlayStateMsg`(ランタイム → エディタ。変化時のみ)。シェルフの ⏸ / ⏭、キーは Pause / F10(ランタイム側のショートカットにも同じ割り当て)。**`playing` も写す**(`PlayModeService.IsPlaying`): Play の真実はランタイムの `PlaySessionSubsystem` で、ゲームビューポートの Escape(Stop)・console の `play` / `stop`・`--play` はランタイム側だけで状態が変わるので、エディタの ▶/■ はこの通知を鏡にする(2026-10-27 まで Pause しか写しておらず Escape 後にボタンが戻らなかった)。キーをエディタへ転送して編集側で止める形は採らない(スタンドアロン・ヘッドレスでも Escape が効く必要がある = 決定の場所はランタイム 1 つ) |
 | テスト | EngineTests `WorldGameClockTest`(5)、PhysicsTests `DebugPauseHoldsAndStepAdvancesExactlyOneFixedStep`、ScriptingTests `ReservedPauseStopsAtReadyAndStepResumes` / `PauseHoldsContinuationsAndWorldSwitchCompletesIntoPause` |

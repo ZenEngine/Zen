@@ -12,7 +12,7 @@ public sealed class ZnTaskValueProbeScript : Component
 {
     private bool _started;
 
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (_started)
         {

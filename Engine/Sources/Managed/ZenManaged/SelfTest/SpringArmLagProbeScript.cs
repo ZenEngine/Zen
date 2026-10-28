@@ -7,7 +7,7 @@ namespace ZenManaged.SelfTest;
 [Component]
 public sealed class SpringArmLagProbeScript : Component
 {
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (Entity.GetComponent<SpringArm>() is { } arm)
         {

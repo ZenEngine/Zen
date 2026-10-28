@@ -21,7 +21,7 @@ public sealed class GameSessionProbeScript : Component
         public int Deaths;
     }
 
-    public override async ZnTask OnBegin(CancellationToken cancellationToken)
+    public override async ZnTask OnSimulate(CancellationToken cancellationToken)
     {
         if (World.Find("phase:1").IsValid)
         {
@@ -135,7 +135,7 @@ public sealed class GameSessionProbeScript : Component
         }
         finally
         {
-            // 停止の順序: IsActive=false → OnDisable → キャンセル(ここ)→ スコープ解放。
+            // 停止の順序: IsActive=false → OnEndSimulation → キャンセル(ここ)→ スコープ解放。
             Expect(!session.IsActive, "finally-sees-ended");
             Expect(session.Possess(player, vehicle) == PossessResult.SessionEnded, "possess-after-stop");
             World.CreateEntity("finally-ran");
