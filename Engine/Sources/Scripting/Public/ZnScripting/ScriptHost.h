@@ -199,7 +199,7 @@ namespace zen
 		*/
 		[[nodiscard]] static IWindowEventListener& InputListener() noexcept;
 
-		/** play mode の切替(コンソール script.stop と同じ素の切替)。edit=OnUpdate 停止、遷移で OnEnable/OnDisable。 */
+		/** play mode の切替(コンソール script.stop と同じ素の切替)。edit=OnUpdate 停止、遷移で OnBeginSimulation/OnEndSimulation。 */
 		void SetPlayMode(bool playing);
 
 		/**

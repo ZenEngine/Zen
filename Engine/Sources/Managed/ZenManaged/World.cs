@@ -11,6 +11,50 @@ public static class World
     public static unsafe Entity CreateEntity(string name)
         => new(Native.WithUtf8(name, p => Native.Api.CreateEntity((byte*)p)));
 
+    /// <summary>
+    /// World の Entity を全部、1 個ずつ返す。型で絞るのは呼び手(<see cref="Entity.GetComponent{T}()"/> /
+    /// <see cref="Entity.EnumerateComponents"/>)。型で引く口は置かない(GameplayScriptingModel.md §7.2)。
+    /// 始めた時点の一覧を回し、途中で破棄された Entity は飛ばす(途中で作った Entity は出ない)。順は決定的(格納順。作った順とは限らない)。
+    /// 全部を回すので、毎フレーム呼ぶなら数を見て決める(見つけた物を覚えておく)。
+    /// </summary>
+    public static IEnumerable<Entity> EnumerateEntities()
+    {
+        ulong[] ids = CollectEntityIds(); // 結線の確認は呼んだ時点で(列挙の始まりまで遅らせない)
+        return EnumerateAlive(ids);
+    }
+
+    private static IEnumerable<Entity> EnumerateAlive(ulong[] ids)
+    {
+        foreach (ulong id in ids)
+        {
+            var entity = new Entity(id);
+            if (entity.IsAlive)
+            {
+                yield return entity;
+            }
+        }
+    }
+
+    private static unsafe ulong[] CollectEntityIds()
+    {
+        Native.Require(Native.Api.CollectEntities != null, "CollectEntities");
+        int count = Native.Api.CollectEntities(null, 0); // 戻り = 全部で何個あるか
+        while (true)
+        {
+            ulong[] ids = new ulong[Math.Max(count, 0)];
+            int total;
+            fixed (ulong* p = ids)
+            {
+                total = Native.Api.CollectEntities(p, ids.Length);
+            }
+            if (total <= ids.Length)
+            {
+                return total == ids.Length ? ids : ids[..total];
+            }
+            count = total; // 間に増えた = 全部入る大きさで取り直す(黙って切り捨てない。§7.3)
+        }
+    }
+
     /// <summary>名前で検索する(深さ優先で最初の一致。見つからなければ IsValid=false)。</summary>
     public static unsafe Entity Find(string name)
         => new(Native.WithUtf8(name, p => Native.Api.FindEntityByName((byte*)p)));

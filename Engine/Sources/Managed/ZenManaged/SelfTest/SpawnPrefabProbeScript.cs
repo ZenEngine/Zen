@@ -25,7 +25,7 @@ public sealed class SpawnPrefabProbeScript : Component
             System.Numerics.Quaternion.Identity, System.Numerics.Vector3.One);
         if (!spawned.IsValid)
         {
-            LogWarning("SpawnPrefabProbe: spawn に失敗しました");
+            ZLog.Warning("SpawnPrefabProbe: spawn に失敗しました", this);
         }
     }
 }

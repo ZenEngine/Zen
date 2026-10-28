@@ -12,7 +12,7 @@ public sealed class ZnTaskProbeScript : Component
 {
     private bool _started;
 
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (_started)
         {
@@ -68,7 +68,7 @@ public sealed class ZnTaskLoopProbeScript : Component
 {
     private bool _started;
 
-    public override void OnEnable()
+    public override void OnBeginSimulation()
     {
         if (_started)
         {

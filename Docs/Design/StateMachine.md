@@ -564,12 +564,12 @@ Stop の `Exit` の途中で例外が起きた場合も同じ規則にする: �
 |---|---|---|---|---|
 | **Pause**(`PlayPause.md` の実効 Pause) | 来ない | 受け付けて保留 | 呼ばない | 進まない(Pause は ZnTask の継続も止める) |
 | **凍結**(`GameTime.md` §2.1。所有者の時計の実効倍率が 0) | 来ない(`[Update]` が止まる) | 受け付けて保留 | 呼ばない | 進まない(持ち主のエンティティの時計が凍結中の継続は再開しない) |
-| **Stop**(`machine.Stop()`・所有者の `OnDisable`・Entity の破棄) | 以後来ない | `false`(Trace に `EventRejected(stopped)`) | **葉から根の直下まで必ず呼ぶ**(§5.9 の退出と同じ手順) | 1 段ずつ、その段の `Exit` の直前にキャンセル(§4.6) |
+| **Stop**(`machine.Stop()`・所有者の `OnEndSimulation`・Entity の破棄) | 以後来ない | `false`(Trace に `EventRejected(stopped)`) | **葉から根の直下まで必ず呼ぶ**(§5.9 の退出と同じ手順) | 1 段ずつ、その段の `Exit` の直前にキャンセル(§4.6) |
 | **Faulted**(§5.11) | 何もしない | `false` | 呼ばない | すべて打ち切り(§4.6) |
 | **HotReload**(§10) | 作り直し | — | 呼ばない(旧 ALC のコードで副作用を起こさない) | すべて打ち切り(旧 ALC の `finally` も走らせない) |
 
-- **「Disabled(生きたまま無効)」という状態は持たない。** Zen の `Component` には個別の有効/無効の切り替えが無く、`OnDisable` は
-  プレイ停止と取り外しの直前にだけ来る(`Component.cs`)。よって `OnDisable` は Stop として扱う。
+- **「Disabled(生きたまま無効)」という状態は持たない。** Zen の `Component` には個別の有効/無効の切り替えが無く、`OnEndSimulation` は
+  プレイ停止と取り外しの直前にだけ来る(`Component.cs`)。よって `OnEndSimulation` は Stop として扱う。
   生きたまま一時的に止めたいときは凍結(時間グループの倍率 0)を使う。凍結は処理点とタスクを**同じ時計で**止めるので、不変条件を満たす。
   将来 `Component` に有効/無効の切り替えを足すなら、「凍結と同じく処理点とタスクを両方止める」か「Stop」のどちらかに合わせる
   (タスクだけ進む第三の形を作らない)。
@@ -712,7 +712,7 @@ Stop の `Exit` の途中で例外が起きた場合も同じ規則にする: �
    - キャンセルと打ち切り: 退出で `finally` が `Exit` より前に走る・巻き戻し中の `Request` が無視される・巻き戻し中の `Send` は積まれるだけ・キャンセルを握りつぶすと `CancellationIgnored`・Faulted とホットリロードで `finally` が走らない・別タスクの完了を await している継続も止まる・世代違いのエンティティを引かない
    - Status: `Starting` 中の `Send` が初期入場と ① の後に読まれる・`Starting` での `Stop()`
    - 時計: double の時刻で長時間(例: 10 時間相当の時刻から)でも `After` が 1 tick もずれない・時刻の後退で `InvalidRuntimeState`
-   - ライフサイクル: §6 の表の各行・凍結中にタスクも処理点も進まないこと・`OnDisable` で `Exit` が葉から呼ばれること
+   - ライフサイクル: §6 の表の各行・凍結中にタスクも処理点も進まないこと・`OnEndSimulation` で `Exit` が葉から呼ばれること
    - Restart: 入場番号が戻らない(古い `StateContext` の `Request` が無視される)・キューとローカルデータが空・次の処理点で初期構成に入る・異常報告が取り消されない・Stop の `Exit` 例外で Faulted
 2. 定義の組み立てと検証(§4.1)と、アナライザ(状態のインスタンスフィールド禁止 = ZENSM001)。
 3. `[SimState]` への展開と異常報告口(スナップショット・ハッシュ・`playtest.run` の失敗)。テスト = 同じ入力テープで同じハッシュ列。
@@ -754,7 +754,7 @@ Stop の `Exit` の途中で例外が起きた場合も同じ規則にする: �
   StateId は型の正典名から実行時に計算する(同じ値)。SourceGen はアナライザだけ。
 - ローカルデータは `[StateLocal]` 属性ではなく `WithLocal<T>()` で状態に結び付ける。
 - 所有者の型の制約は `Component` ではなく `class`。
-- 所有者の `OnDisable` での `Stop()` は所有者が呼ぶ(自動では結び付けない)。呼び忘れても、所有者のスクリプトのスコープが
+- 所有者の `OnEndSimulation` での `Stop()` は所有者が呼ぶ(自動では結び付けない)。呼び忘れても、所有者のスクリプトのスコープが
   止まるので段のタスクは止まる(`Exit` は呼ばれない)。
 - 滞在時間の時計は `ZnClock.Game`(ScriptHost が進めるフレームの delta を double で積算する。ネイティブの double の時計を
   読む口は未。`ZTime.TotalSeconds` は float のまま)。

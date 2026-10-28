@@ -205,7 +205,7 @@ namespace zen::test
 		TickUpdate(1.0f / 60.0f);
 		EXPECT_FLOAT_EQ(Transform(id).GetLocalTranslation().GetX(), 2.0f);
 
-		// play 再開: OnEnable は再入ガード(_started)で再スポーンしない=X は動かないまま。
+		// play 再開: OnBeginSimulation は再入ガード(_started)で再スポーンしない=X は動かないまま。
 		_host->SetPlayMode(true);
 		TickUpdate(1.0f / 60.0f);
 		EXPECT_FLOAT_EQ(Transform(id).GetLocalTranslation().GetX(), 2.0f);

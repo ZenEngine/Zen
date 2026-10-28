@@ -26,7 +26,7 @@ app プログラマは、ロジックの性質で道具を選ぶ。**唯一の�
 | 性質 | 道具 | 層 |
 |---|---|---|
 | 連続(1 個の挙動・毎フレーム) | `[Update]` メソッド(Scheduler 登録・薄いアダプタ) | edge |
-| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(入口は `OnBegin`) | edge(フロー) |
+| 逐次/時間(遅延・シーケンス・カットシーン) | **async / `ZnTask`**(入口は `OnSimulate`) | edge(フロー) |
 | 複雑なゲームルール(戦闘/AI/インベントリ) | **Pure C# ドメイン(POCO・同期)** | **core** |
 
 - 逐次ロジックを `OnUpdate`+状態フラグに寸断しない → **async へ**(Unity の一番の痛みの回避)。
@@ -127,7 +127,7 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 2. ✅ **`ZnTask`(first-party ライブラリ)** — 実装済(`ZnTask.cs`。プール式 zero-alloc・version トークン・
    `NextFrame/NextFixedStep/NextPreRender/Delay/WaitUntil/WhenAll/WhenAny`・`script.tasks` 診断・セルフテスト)。
 3. ✅ **宣言的コンポーネントモデル(§6 フェーズ 1〜4)** — 実装済。`[Component]` + `Component` 基底 +
-   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnBegin` + `[RequireComponent<T>]`。
+   `[Update]` Scheduler 登録 + 統一 GetComponent + `OnSimulate` + `[RequireComponent<T>]`。
 4. **POCO ドメイン + 合成をロジックの既定に**(ドキュメント/サンプルで誘導)= engine 作業ゼロ、ただの plain C#。
 5. ❌ **System(DOD)経路は作らない(YAGNI)**。必要になれば engine 側 C++/GPU(§1 参照)。gameplay-C# には足さない。
 
@@ -137,7 +137,7 @@ Unity は awaitable フックだけ提供し、まともな組み込みを何年
 
 **方針改訂**: 従来は「基盤は ①② で完成・新規道具なし」としていたが、オーサリング面を Verse 型の
 「時間軸をコードの上下として書く」体験へ寄せるため、コンポーネントモデルを宣言的に再設計する。
-仮想 `OnUpdate` 中心 → **async ループ(`OnBegin`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
+仮想 `OnUpdate` 中心 → **async ループ(`OnSimulate`)を将来の第一級**とし、毎フレーム処理は明示 opt-in に降格する。
 
 ### 6.1 プロジェクトのレイアウト(2026-10-27: csproj / sln / obj を Scripts/ の外へ)
 
@@ -169,7 +169,7 @@ public sealed partial class Door : Component
     [ZnProperty] public float OpenDuration = 0.5f;
 
     public override void OnAddedToWorld() { }      // 低頻度ライフサイクル=virtual で十分
-    public override void OnRemovedFromWorld() { }
+    public override void OnRemovingFromWorld() { }
 
     [Update]                                        // 毎フレームは明示 opt-in(位相指定可)
     private void Update(in TickContext context) { } // 持たない型はディスパッチコスト完全ゼロ
@@ -191,14 +191,31 @@ public sealed partial class Door : Component
   カメラ追従・エフェクトの発生点・名札はこちら)。UE / Unity と同じ分担。
 - `UpdatePhase.PreRender` のカメラ追従は同じフレームの視点に反映される(カメラの確定は PreRender の後。CameraModel.md §9-1)。
 - private メソッドの `[Update]` は partial クラスへの生成サンクで解決(推奨形)。public/internal は直呼び。
-- ライフサイクル: `OnAddedToWorld` / `OnEnable` / `OnDisable` / `OnRemovedFromWorld`(低頻度=virtual)。
+- ライフサイクル(低頻度=virtual。2026-10-28 に Verse の Scene Graph の部品と同じ名前・同じ順序へ):
+
+  | 順 | 関数 | いつ | 書くもの |
+  |---|---|---|---|
+  | 1 | `OnAddedToWorld` | 取り付けた直後(edit / play 問わず) | 値の検証・自分の中の準備 |
+  | 2 | `OnBeginSimulation` | Play でゲームの準備ができたとき(GameSession の準備完了 = GameRules がある)、その後の取り付けは直後 | すぐ終わる準備(出来事の購読・参照の取得)。待てない |
+  | 3 | `OnSimulate(CancellationToken)` | 2 の直後 | 時間をまたぐ処理(待てる。下の 3.) |
+  | 4 | `OnEndSimulation` | Play の停止・play 中の取り外し・Entity の破棄。**3 を取り消した後** | 確実な後始末(購読の解除) |
+  | 5 | `OnRemovingFromWorld` | 取り外される直前(edit / play 問わず) | 自分の中の後始末 |
+
+  - **始まりと終わりは必ず対**: `OnEndSimulation` は `OnBeginSimulation` を呼んだ個体にだけ呼ぶ(準備完了の前に外された個体には
+    どちらも呼ばない。`OnBeginSimulation` が投げても `OnEndSimulation` は呼ぶ)。
+  - **同じ時機に始まる個体は、全員の 2 が終わってから各自の 3 が始まる**(Play の開始・準備完了の瞬間・同じ attach バッチ =
+    Prefab の生成)。誰かの待てる処理が動き出す時点で、全員の購読が済んでいる。
+  - Play の開始の瞬間(準備完了の前)に呼ばれる関数は無い。ゲームの部品はルールがある前提で書ける(UE の `BeginPlay` と同じ時機)。
+  - 旧名(〜2026-10-27): `OnEnable` → `OnBeginSimulation`(呼ぶ時機も Play の開始から準備完了へ)、`OnBegin` → `OnSimulate`、
+    `OnDisable` → `OnEndSimulation`(始まった個体だけへ)、`OnRemovedFromWorld` → `OnRemovingFromWorld`。
+    Zen の `OnEnable` は Unity の同名(部品ごとの有効・無効の切り替え)と意味が違い、取り違えの元だった。
 - **重なりのイベント**(OverlapEvents.md §9): `OnOverlapBegin / OnOverlapEnd(in OverlapEvent)`(virtual。override しない型はコストゼロ)。
   受け手 = `ColliderComponent.NotifyOverlaps` の Collider。届くのは次の固定ステップの最初(スクリプトの `FixedStep` の前)で、受け手の Entity と
   相手の Entity の両方のスクリプトへ。全体の列は `Physics.OverlapEventsThisStep`。
 
 ### フェーズ 2〜4(実装済)
 
-2. ✅ **Native proxy 統合** — `Entity.GetComponent<T>` / `AddComponent<T>` / `GetComponents()` が
+2. ✅ **Native proxy 統合** — `Entity.GetComponent<T>` / `AddComponent<T>` / `EnumerateComponents()` が
    Native/Managed 同形(backend は NativeComponentRegistry 登録有無で分岐・公開型に漏れない)。
    作法: **proxy はフィールドに保持**(毎フレーム Get しない)。
    **API の入口の決まり**(#102 / #103。全体は §7): 特定のコンポーネントへの操作はそのコンポーネントのメソッド
@@ -206,14 +223,15 @@ public sealed partial class Door : Component
    ワールド全体・ビューへの問い合わせだけを静的サービスにする(`Physics.CastRay` / `Navigation.FindPath`)。
    `Entity` を引数に取る静的サービスは作らない。操作が効かない(相手が外れた・結線されていない)ときは例外にし、
    黙って何もしない経路を作らない(失敗が普通にある問い合わせだけを `Try*` / `bool` で返す)。
-3. ✅ **`OnBegin(CancellationToken)`**(2026-08-03。2026-10-26 に `OnSimulate(ComponentLifetime)` から改名し、引数を
-   .NET 標準のトークンへ)— play スコープの async ライフサイクル(Verse の `OnBegin<suspends>` / Unity のコルーチンの `Start` に相当)。
-   play 開始/play 中 attach で OnEnable の後に起動。引数はその Component の ComponentScope(`ZnTask.md` §2)の `Token` で、
-   play 停止=CancelAll・detach=Cancel で取り消される(待機中の await に OperationCanceledException が入る=破棄後 await を
+3. ✅ **`OnSimulate(CancellationToken)`**(2026-08-03。2026-10-26 に `OnSimulate(ComponentLifetime)` から `OnBegin(CancellationToken)`
+   へ改名し、2026-10-28 に Verse の Scene Graph に合わせて `OnSimulate` へ戻した。引数は .NET 標準のトークンのまま)— play スコープの
+   async ライフサイクル(Verse の `OnSimulate<suspends>` / Unity のコルーチンの `Start` に相当)。
+   `OnBeginSimulation` の直後に起動。引数はその Component の ComponentScope(`ZnTask.md` §2)の `Token` で、
+   シミュレーションの終わり(play 停止・detach・破棄)で `OnEndSimulation` の前に Cancel される(待機中の await に OperationCanceledException が入る=破棄後 await を
    構造的に封じる)。本体の ZnTask は起動時のスコープに属するので、トークンを渡し忘れても止まる。ループは
    `while (!cancellationToken.IsCancellationRequested)`(await の無い区間で自分を消した後も抜けられる)。独自のトークン型は作らない
-   (`ZnTask.md` §2.1)。override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasBegin
-   が単一の差し替え点)。同期の初期化は OnEnable、確実な後始末は OnDisable(async の末尾が実行される保証は無い。置換ではなく併存)。
+   (`ZnTask.md` §2.1)。override しない型は起動コストゼロ(型ごとキャッシュ判定。descriptor へ焼く移行は ScriptHost.HasSimulate
+   が単一の差し替え点)。同期の初期化は OnBeginSimulation、確実な後始末は OnEndSimulation(async の末尾が実行される保証は無い。置換ではなく併存)。
 4. ✅ **`[RequireComponent<T>]`** — descriptor.RequiredComponents + attach 時の自動解決
    (OnAddedToWorld の前。C++ ZNCLASS(RequireComponent) と同じ意味論)。
 
@@ -241,7 +259,11 @@ public sealed partial class Door : Component
 ### 7.2 1 つの操作に口は 1 つ
 
 - 同じ操作の別名・別経路を置かない。統一のコンポーネント API(`AddComponent<T>` / `GetComponent<T>` / `HasComponent<T>` /
-  `GetComponents<T>` / `RemoveComponent(Component)`)が唯一の口で、managed の部品もこれで付く。
+  `EnumerateComponents()` / `RemoveComponent(Component)`)が唯一の口で、managed の部品もこれで付く。
+- **列挙は「全部を 1 個ずつ」だけを置き、型で絞るのは呼び手**(2026-10-28): `World.EnumerateEntities()` と
+  `Entity.EnumerateComponents()`。World に型で引く口(`World.GetComponents<T>()` の類)は作らない。部品同士の連携は、型での
+  全体検索ではなく出来事(重なりの通知・C# のイベント)と直接の参照で組む。全体を見るのは開始時の 1 回などに限る。
+  `Entity.GetComponents()` / `GetComponents<T>()` は `EnumerateComponents()` に置き換えた(同じ操作の口を 1 つに)。
 - 型の無い名前で部品を付ける口(`AddComponent(string)`)は C# に置かない(名前で付けたい道具は Operations の `level.component.add`)。
 - 部品の**保存される値**(エディタで決める値)は生成ラッパーの public プロパティが唯一の口。値を 1 つ書くだけのメソッドを足さない
   (`EffectComponent.Playing = false` が止める口。`Play()` / `Stop()` は作らない。Entity ごと消すのは `Entity.Destroy()`)。
@@ -262,7 +284,8 @@ public sealed partial class Door : Component
   冪等で、終わったハンドルに呼んでも何もしない。値を変える操作(`SetRate` など)は終わったハンドルでは `false` を返す。
   生きているかは `IsPlaying` / `State` で読む。
 - 容量で結果を切り捨てるときは、切り捨てたことを結果で返す(黙って捨てない)。native は「全部で何件あったか」を返し、
-  managed は受け取った件数と比べる(`Navigation.FindPath` / `AnimPlaybackHandle.PollEvents` / `Entity.GetComponents`)。
+  managed は受け取った件数と比べる(`Navigation.FindPath` / `AnimPlaybackHandle.PollEvents` / `Entity.EnumerateComponents` /
+  `World.EnumerateEntities`)。
 
 ### 7.4 種類・ID は型で表す
 
@@ -295,7 +318,8 @@ public sealed partial class Door : Component
 | `Navigation.*(…, int agent)` / `FindAgentType(name)` → −1 / `FindPath` の黙った切り捨て | `NavAgentType` / `TryFindAgentType` / `NavPathStatus.Truncated` |
 | 未結線で `false`・既定値・何もしない(`Camera` / `Screen` / `Physics` / `Navigation` / `Effect` / `MaterialInstanceDynamic` …) | 7.3 の 3 種類 |
 | `Entity.Visible` が無効な Entity でも true | 例外(7.3) |
-| `Entity.GetComponents()` が 64 件で黙って切り捨て | 全件を返す(足りなければ取り直す) |
+| `Entity.GetComponents()` が 64 件で黙って切り捨て | 全件を返す(足りなければ取り直す)。のちに `EnumerateComponents()` へ |
+| `Entity.GetComponents()` / `GetComponents<T>()` | `Entity.EnumerateComponents()`(型は呼び手が `OfType<T>()` で絞る) |
 | `MaterialInstanceDynamic.GetBaseMaterial()` | `Parent` |
 | `SpringArm.ProbeChannel`(int) | `CollisionChannel` |
 | `ZTime` が `Input.cs` の中 / 製品比較のコメント | 自分のファイルへ / コメントは機能を直接書く(AGENTS.md §7) |
@@ -307,6 +331,19 @@ public sealed partial class Door : Component
 この段で足したもの: `Entity.IsAlive`(消えているかもしれない相手へ操作する前に確かめる口。`IsValid` は空でないかだけ)、
 `MaterialInstanceDynamic.HasParameter`(持たないかもしれない引数を試す口)、`AddComponent<T>` は付けられなければ例外で非 null を返す。
 interop v47(`CameraViewExists`、`AnimPollEvents` の戻りを総数へ)。
+
+### 7.7 ログ(2026-10-28)
+
+- 口は `ZLog.Info / Warning / Error` の 1 つ。部品の中・普通のクラスのどこからでも同じ形で呼ぶ(部品のメンバーにログの別名を置かない。
+  旧 `Component.Log / LogWarning / LogError` は文脈も付けない別名だったので消した)。
+- 第 2 引数は**文脈**(省略可): `ZLog.Info("開いた", this)`(部品 = 型名と Entity)/ `ZLog.Warning("…", entity)`(Entity)。
+  本文の前に `[型名 Entity]` が付き、ランタイムの構造化ログに `Context` / `Entity` が欄として残る(interop v48 の `log` が
+  `contextEntity` / `contextLabel` を受ける。`LogScripting` の `[{Context} {Entity}] {Message}`)。
+- 次の段(未実装): エディタのログ窓でそのログを選ぶと、アウトライナーでその Entity を選ぶ。要るもの = 
+  (1) `EditorLinkSubsystem` の structured sink が `Entity` の欄をエディタへ送る(今は重大度・カテゴリ・本文だけ)、
+  (2) エディタの `LogEntry` に Entity を持たせる、(3) Play 中の World の Entity → 編集中の World の Entity の対応(Play の World は複製なので id が違う。
+  複製の時の対応表を引く口が要る)。
+- 製品版で消す・絞るのは C++ のログの層(カテゴリと `CompileTimeFilter`・実行時のフィルタ)に合わせる。C# に別の仕組みを作らない。
 
 ### 7.6 まだ揃っていないもの(次の段)
 
@@ -327,6 +364,6 @@ interop v47(`CameraViewExists`、`AnimPollEvents` の戻りを総数へ)。
 > **engine は C++ で「tick 位相 + awaitable 契約 + プリミティブ」を出し、C# は「宣言的 `Component` アダプタ /
 > `ZnTask` フロー(edge)/ Pure C# ドメイン(core)」の 3 つを問題の形で使い分けて合成する。
 > `ZnTask` を await するかどうかが core⇄edge の境界。毎フレーム処理は `[Update]` の明示 opt-in、
-> 逐次ロジックは async(入口は `OnBegin`)。engine が唯一の所有モデルを強制しないことが、
+> 逐次ロジックは async(入口は `OnSimulate`)。engine が唯一の所有モデルを強制しないことが、
 > Unity の Update/MonoBehaviour 両方の轍を踏まない道。大量シミュは gameplay-C# ではなく engine の
 > C++/GPU system(YAGNI まで作らない)。**

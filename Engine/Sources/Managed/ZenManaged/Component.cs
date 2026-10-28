@@ -146,7 +146,7 @@ public readonly struct Entity : IEquatable<Entity>
 
     /// <summary>
     /// コンポーネントを取得する(**その型の最初の 1 個**。不在は null)。native は多相一致(基底型で派生コンポーネントにも届く)。
-    /// 同じ型が複数あるときに全部欲しければ <see cref="GetComponents{T}"/>。
+    /// 同じ型が複数あるときに全部欲しければ <see cref="EnumerateComponents"/> を型で絞る。
     /// native のラッパーは呼ぶたび新しいインスタンスを返す(同一性は <see cref="Component.Handle"/> の値等価)。
     /// </summary>
     public T? GetComponent<T>() where T : Component
@@ -207,10 +207,13 @@ public readonly struct Entity : IEquatable<Entity>
             && Native.Api.RemoveComponent(Id, component.Serial) != 0;
 
     /// <summary>
-    /// このエンティティの全コンポーネント(native + managed スクリプト)。native はラッパーを都度生成する
-    /// (毎フレーム呼ぶものではない——結果は必要ならフィールドへキャッシュ)。同型が複数あれば個体ごとに 1 個ずつ返る。
+    /// このエンティティの全コンポーネント(native + managed スクリプト)を 1 個ずつ返す(取り付け順。同型が複数あれば個体ごと)。
+    /// 型で絞るのは呼び手(<c>OfType&lt;T&gt;()</c> など。1 個だけなら <see cref="GetComponent{T}()"/>)。
+    /// 始めた時点の一覧を回す(途中の取り付け・取り外しは反映しない)。native はラッパーを都度生成する(毎フレーム呼ぶものではない)。
     /// </summary>
-    public Component[] GetComponents()
+    public IEnumerable<Component> EnumerateComponents() => CollectComponents();
+
+    private List<Component> CollectComponents()
     {
         Span<uint> typeIds = stackalloc uint[64];
         Span<ulong> serials = stackalloc ulong[64];
@@ -233,21 +236,7 @@ public readonly struct Entity : IEquatable<Entity>
             }
         }
         ScriptHost.CollectInstances(Id, result);
-        return result.ToArray();
-    }
-
-    /// <summary>その型(native は多相一致)のコンポーネントを**全部**(取り付け順)。</summary>
-    public T[] GetComponents<T>() where T : Component
-    {
-        List<T> result = [];
-        foreach (Component component in GetComponents())
-        {
-            if (component is T typed)
-            {
-                result.Add(typed);
-            }
-        }
-        return result.ToArray();
+        return result;
     }
 
     private Component Wrap(NativeComponentRegistry.Entry entry, ulong serial)
@@ -327,23 +316,25 @@ public abstract class Component
     // ライフサイクルは public virtual(別アセンブリのスクリプトが素直に public override できる。
     // protected internal は他アセンブリから override 時に修飾子を変えねばならず罠になる)。
 
+    // 順序(GameplayScriptingModel.md §6): OnAddedToWorld → OnBeginSimulation → OnSimulate → OnEndSimulation → OnRemovingFromWorld。
+    // シミュレーション(Begin / Simulate / End)は Play でゲームの準備ができてから(GameSession の準備完了 = GameRules がある)。
+
     /// <summary>エンティティへ取り付けられた直後(プロパティ適用後)に 1 回(edit/play 問わず)。</summary>
     public virtual void OnAddedToWorld() { }
 
-    /// <summary>play 開始時、または play 中に取り付けられた直後(OnAddedToWorld の後)。</summary>
-    public virtual void OnEnable() { }
-
-    /// <summary>play 停止時、または play 中の取り外し直前(OnRemovedFromWorld の前)。</summary>
-    public virtual void OnDisable() { }
-
-    /// <summary>取り外し/エンティティ破棄/リロード時(edit/play 問わず)。</summary>
-    public virtual void OnRemovedFromWorld() { }
+    /// <summary>
+    /// シミュレーションの始まり(同期)。Play でゲームの準備ができたとき(GameSession の準備完了。GameRules がある)、または
+    /// その後に取り付けられた直後に 1 回。すぐ終わる準備(出来事の購読・参照の取得)をここに書く。
+    /// 同じ時機に始まる個体(Play の開始・同じ attach バッチ)は、全員の OnBeginSimulation が終わってから各自の
+    /// <see cref="OnSimulate"/> が始まる(待てる処理が動き出す時点で、全員の購読が済んでいる)。
+    /// </summary>
+    public virtual void OnBeginSimulation() { }
 
     /// <summary>
-    /// play スコープの async ライフサイクル(逐次ロジックの第一級入口。play の開始から await で時間を進めて書ける)。
-    /// play 開始(または play 中の取り付け)で <see cref="OnEnable"/> の後に 1 回起動され、時間軸のロジックをコードの上下として書ける:
+    /// シミュレーションの本体(待てる。逐次ロジックの第一級入口)。<see cref="OnBeginSimulation"/> の直後に 1 回起動され、
+    /// 時間軸のロジックをコードの上下として書ける:
     /// <code>
-    /// public override async ZnTask OnBegin(CancellationToken cancellationToken)
+    /// public override async ZnTask OnSimulate(CancellationToken cancellationToken)
     /// {
     ///     while (!cancellationToken.IsCancellationRequested)
     ///     {
@@ -352,13 +343,24 @@ public abstract class Component
     ///     }
     /// }
     /// </code>
-    /// 引数はこのコンポーネントの ZnTask スコープ(Docs/Design/ZnTask.md §2 の ComponentScope)の Token。play 停止/取り外し/
-    /// エンティティ破棄でスコープが Cancel され、待機中の await には OperationCanceledException が入って本体は終わる
-    /// (「破棄後 await」のフットガンを構造的に封じる)。本体の ZnTask は起動時のスコープに属するので、トークンを渡し忘れても止まる。
-    /// 戻り値は呼び出し側が待たない(寿命はスコープが持つ)。確実な後始末は <see cref="OnDisable"/> で行う(ここの末尾が実行される保証は無い)。
+    /// 引数はこのコンポーネントの ZnTask スコープ(Docs/Design/ZnTask.md §2 の ComponentScope)の Token。シミュレーションの終わり
+    /// (play 停止/取り外し/エンティティ破棄)では <see cref="OnEndSimulation"/> の**前に**スコープが Cancel され、待機中の await には
+    /// OperationCanceledException が入って本体は終わる(「破棄後 await」のフットガンを構造的に封じる)。本体の ZnTask は起動時の
+    /// スコープに属するので、トークンを渡し忘れても止まる。戻り値は呼び出し側が待たない(寿命はスコープが持つ)。
+    /// 確実な後始末は <see cref="OnEndSimulation"/> で行う(ここの末尾が実行される保証は無い)。
     /// override しない型は起動コストもディスパッチコストもゼロ。毎フレーム処理は従来どおり [Update]。
     /// </summary>
-    public virtual ZnTask OnBegin(CancellationToken cancellationToken) => ZnTask.Completed;
+    public virtual ZnTask OnSimulate(CancellationToken cancellationToken) => ZnTask.Completed;
+
+    /// <summary>
+    /// シミュレーションの終わり(同期)。play 停止、または play 中の取り外し・エンティティ破棄で、<see cref="OnSimulate"/>
+    /// を取り消した後に呼ばれる。<see cref="OnBeginSimulation"/> が呼ばれた個体にだけ呼ばれる(始まりと必ず対)。
+    /// 確実な後始末(購読の解除など)はここ。
+    /// </summary>
+    public virtual void OnEndSimulation() { }
+
+    /// <summary>取り外される直前(エンティティ破棄・リロードも。edit/play 問わず。シミュレーション中なら <see cref="OnEndSimulation"/> の後)。</summary>
+    public virtual void OnRemovingFromWorld() { }
 
     /// <summary>
     /// 重なりの始まり(Docs/Design/OverlapEvents.md)。受け手(<see cref="ColliderComponent.NotifyOverlaps"/> の Collider)の Entity のコンポーネントと、
@@ -371,7 +373,4 @@ public abstract class Component
     /// <summary>重なりの終わり(理由は <see cref="OverlapEvent.EndReason"/>)。届いた Begin には必ず End が続く(play の停止を除く)。</summary>
     public virtual void OnOverlapEnd(in OverlapEvent e) { }
 
-    protected static void Log(string message) => Native.LogInfo(message);
-    protected static void LogWarning(string message) => Native.LogWarning(message);
-    protected static void LogError(string message) => Native.LogError(message);
 }

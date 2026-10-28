@@ -42,7 +42,7 @@ C# スクリプトのデバッグを「IDE のボタン 1 つ」にするため�
 ビルドされ、ランタイムは pdb のバイトも一緒に読む。`ScriptHost.cs`)。ホットリロードで `Game.dll` が差し替わるとブレークは
 新しいモジュールに付け直される(止まらなくなったら置き直す)。
 
-起動シーケンス(`OnAddedToWorld` / 最初の `OnBegin`)に張るときは、エディタの設定 Runtime arguments に
+起動シーケンス(`OnAddedToWorld` / 最初の `OnSimulate`)に張るときは、エディタの設定 Runtime arguments に
 `--waitManagedDebugger[=秒]` を書いてランタイムを再起動し、待っている間にこのコマンドでアタッチする。
 
 ## 3. 仕組み

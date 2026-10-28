@@ -160,7 +160,7 @@ Requested → Preloading → FadingOut → TearingDown → Spawning → Preparin
 
 | フレーム | 処理 | フレームを返す時点の状態 |
 |---|---|---|
-| 1 | TearingDown: 外からの新しい操作を止める(入力・コンソール・Operations)→ World の ZnTask の取り消し → スクリプトの detach(`OnDisable` / `OnRemovedFromWorld`。**この間は旧 World を解決先に残す**)→ 解決先と参照を外す(下の「World の無いフレーム」)→ サブシステムの `EndPlay` / `Deinitialize` → World の破棄 | **game World が無い**(セッションは続いている) |
+| 1 | TearingDown: 外からの新しい操作を止める(入力・コンソール・Operations)→ World の ZnTask の取り消し → スクリプトの detach(`OnEndSimulation` / `OnRemovingFromWorld`。**この間は旧 World を解決先に残す**)→ 解決先と参照を外す(下の「World の無いフレーム」)→ サブシステムの `EndPlay` / `Deinitialize` → World の破棄 | **game World が無い**(セッションは続いている) |
 | 2 | Spawning: 新しい World の生成と展開・参照の解決・スクリプトの値の適用と**初期化(取り付けのバッチの終了)まで** = 今の `SpawnLevel` を 1 回で終える | 新しい World は完成しているが、描画の対象ではなく(ロード画面だけを描く)、ゲームのスクリプトは Transitioning で止まっている |
 | 3〜 | 描画の結線(`FlushChangedEntities`)と GPU 資源の生成。Preparing | 同上 |
 
@@ -253,7 +253,7 @@ Transitioning の間も、World のスコープのうち**準備のために起�
 
 ### 4.6 初期化の成功と失敗を集める
 
-今は、スクリプトの `OnAddedToWorld` / `OnEnable` の例外はログに出してインスタンスを取り下げるだけで、native 側へ返らない
+今は、スクリプトの `OnAddedToWorld` / `OnBeginSimulation` の例外はログに出してインスタンスを取り下げるだけで、native 側へ返らない
 (`ScriptHost.StartInstance`)。`SpawnLevel` も、スクリプトの初期化の後にそのまま結果を返す。`BeginWorldAsync` の準備の例外は `false` になる。
 
 遷移では、Spawning と Preparing の結果を集めて返す:
