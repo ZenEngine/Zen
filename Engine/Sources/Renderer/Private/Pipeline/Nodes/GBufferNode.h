@@ -2,6 +2,7 @@
 
 #include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderPhase.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
 
@@ -16,6 +17,7 @@ namespace zen
 	class VisBufferSwRasterPass;
 	class VisBufferResolvePass;
 	struct MeshletCullOutputs;
+	struct GBufferOutput;
 
 	/**
 	* G-Buffer 生成(BeforeGBuffer): VisBuffer 経路(メッシュレット GPU カリング → ラスタ → マテリアルリゾルブ、
@@ -39,6 +41,11 @@ namespace zen
 	private:
 		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
 		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state);
+		/** 明示要求された Lit フレームだけを変換せず読み戻す診断。通常描画では何も確保しない。 */
+		void AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, RGTextureHandle visBuffer,
+			const MeshletCullOutputs& cull);
+		void ConsumeRawDump(uint64_t frameIndex);
+		struct RawDumpState;
 
 	private:
 		rhi::Device& _device;
@@ -48,5 +55,6 @@ namespace zen
 		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(要 Int64Atomics。未対応 = null)
 		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass;   // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
 		std::unique_ptr<MeshletStats> _meshletStats;                   // 描画量の計数(stats.Meshlet。0 なら何も積まない)
+		std::unique_ptr<RawDumpState> _rawDump;
 	};
 }

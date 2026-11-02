@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -268,7 +269,8 @@ void TestIsTopLeftEdge(uint3 tid : SV_DispatchThreadID)
     gIo[4] = IsTopLeftEdge(a, b) ? 1u : 0u;
 }
 
-// ProjectClusterErrorPx: in [0..2]=cameraPos, [3]=lodScale, [4..6]=centerWorld, [7]=radiusWorld, [8]=errorWorld。out [9]=px。
+// ProjectClusterErrorPx: in [0..2]=cameraPos, [3]=lodScale, [4..6]=centerWorld, [7]=radiusWorld,
+// [8]=errorWorld, [10..12]=cameraForward。out [9]=px。
 [shader("compute")] [numthreads(1,1,1)]
 void TestProjectClusterErrorPx(uint3 tid : SV_DispatchThreadID)
 {
@@ -277,7 +279,15 @@ void TestProjectClusterErrorPx(uint3 tid : SV_DispatchThreadID)
     float3 centerWorld = float3(asfloat(gIo[4]), asfloat(gIo[5]), asfloat(gIo[6]));
     float radiusWorld = asfloat(gIo[7]);
     float errorWorld = asfloat(gIo[8]);
-    gIo[9] = asuint(ProjectClusterErrorPx(cameraPos, lodScale, centerWorld, radiusWorld, errorWorld));
+    float3 cameraForward = float3(asfloat(gIo[10]), asfloat(gIo[11]), asfloat(gIo[12]));
+    gIo[9] = asuint(ProjectClusterErrorPx(cameraPos, cameraForward, lodScale, centerWorld, radiusWorld, errorWorld));
+}
+
+// ProjectClusterErrorOrthoPx: in [0]=lodScale, [1]=errorWorld。out [2]=px。
+[shader("compute")] [numthreads(1,1,1)]
+void TestProjectClusterErrorOrthoPx(uint3 tid : SV_DispatchThreadID)
+{
+    gIo[2] = asuint(ProjectClusterErrorOrthoPx(asfloat(gIo[0]), asfloat(gIo[1])));
 }
 
 // SphereInFrustumPlanes: in [0..23]=planes[6](float4×6), [24..26]=center, [27]=radius。out [28]=0/1。
@@ -528,7 +538,21 @@ void TestComputeHzbProbeFromClusterBox(uint3 tid : SV_DispatchThreadID)
 	};
 
 	class VisBufferRasterMathCpuTest : public SlangCpuTest {};
-	class MeshletCullMathCpuTest : public SlangCpuTest {};
+	class MeshletCullMathCpuTest : public SlangCpuTest
+	{
+	protected:
+		static float ProjectError(const Vector3f& center, float radius, float error = 1.0f, float lodScale = 1.0f,
+			const Vector3f& camera = Vector3f{ 0.0f, 0.0f, 0.0f }, const Vector3f& forward = Vector3f{ 0.0f, 0.0f, 1.0f })
+		{
+			std::vector<uint32_t> io(13, 0);
+			io[0] = F2U(camera.GetX()); io[1] = F2U(camera.GetY()); io[2] = F2U(camera.GetZ()); io[3] = F2U(lodScale);
+			io[4] = F2U(center.GetX()); io[5] = F2U(center.GetY()); io[6] = F2U(center.GetZ());
+			io[7] = F2U(radius); io[8] = F2U(error);
+			io[10] = F2U(forward.GetX()); io[11] = F2U(forward.GetY()); io[12] = F2U(forward.GetZ());
+			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestProjectClusterErrorPx", io)) << SlangCpuKernels::Get().Error();
+			return U2F(io[9]);
+		}
+	};
 	class VisBufferResolveMathCpuTest : public SlangCpuTest {};
 	class MeshVertexPackCpuTest : public SlangCpuTest {};
 
@@ -687,29 +711,135 @@ void TestComputeHzbProbeFromClusterBox(uint3 tid : SV_DispatchThreadID)
 		}
 	}
 
-	// LOD/DAG cut の投影誤差(px)。距離は球面まで・下限クランプ・距離に単調(過剰カリングで溶かした式)。
-	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorPxIsExactAndMonotonic)
+	// 点の投影 Jacobian は lodScale*|p|/z^2。球の閉形式を写さず、点の微分から検査する。
+	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorPxMatchesPointJacobianIncludingOffAxis)
 	{
-		const auto project{ [](float camX, float camY, float camZ, float lodScale,
-			float cx, float cy, float cz, float radiusWorld, float errorWorld) -> float
+		const Vector3f points[]{ { 0.0f, 0.0f, 10.0f }, { 10.0f, 0.0f, 10.0f },
+			{ 10.0f, 10.0f, 10.0f }, { 100.0f, 2.0f, 0.25f }, { 0.0f, 0.0f, 0.0001f } };
+		for (const Vector3f& p : points)
 		{
-			std::vector<uint32_t> io(10, 0);
-			io[0] = F2U(camX); io[1] = F2U(camY); io[2] = F2U(camZ); io[3] = F2U(lodScale);
-			io[4] = F2U(cx); io[5] = F2U(cy); io[6] = F2U(cz); io[7] = F2U(radiusWorld); io[8] = F2U(errorWorld);
-			EXPECT_TRUE(SlangCpuKernels::Get().Run("TestProjectClusterErrorPx", io)) << SlangCpuKernels::Get().Error();
-			return U2F(io[9]);
-		} };
+			const double x{ p.GetX() }, y{ p.GetY() }, z{ p.GetZ() };
+			const double expected{ 200.0 * std::sqrt(x * x + y * y + z * z) / (z * z) };
+			const float actual{ ProjectError(p, 0.0f, 2.0f, 100.0f) };
+			// 数値的な球の膨張は、点でも深度が横距離より小さいほど投影上増幅される。その余裕を含む相対許容。
+			const double relativeTolerance{ 1.6e-5 * (1.0 + std::sqrt(x * x + y * y) / z) };
+			EXPECT_NEAR(actual, expected, expected * relativeTolerance);
+			EXPECT_GE(static_cast<double>(actual), expected * (1.0 - 1.0e-6));
+		}
+		const float onAxis{ ProjectError({ 0.0f, 0.0f, 10.0f }, 0.0f) };
+		const float offAxis{ ProjectError({ 10.0f, 0.0f, 10.0f }, 0.0f) };
+		EXPECT_GT(offAxis, onAxis); // 旧 1/|p| は画面端ほど誤差が小さくなり、この検査で落ちる。
+		EXPECT_LT(ProjectError({ 0.0f, 0.0f, 20.0f }, 0.0f), onAxis);
 
-		// distance = length((0,0,10)) - radius1 = 9。px = errorWorld(2) * lodScale(100) / 9 = 22.222…。
-		EXPECT_NEAR(project(0, 0, 0, 100.0f, 0, 0, 10.0f, 1.0f, 2.0f), 2.0f * 100.0f / 9.0f, 1e-2f);
-		// 至近(球面距離が負)→ 下限 1e-3 でクランプ。px = 1 * 1 / 1e-3 = 1000。
-		EXPECT_NEAR(project(0, 0, 0, 1.0f, 0, 0, 0.5f, 1.0f, 1.0f), 1000.0f, 0.5f);
-		// 距離に単調減少(遠いほど誤差が小さい = 粗い LOD が選ばれる)。
-		const float near10{ project(0, 0, 0, 1.0f, 0, 0, 10.0f, 0.0f, 1.0f) }; // 1/10
-		const float far20{ project(0, 0, 0, 1.0f, 0, 0, 20.0f, 0.0f, 1.0f) };  // 1/20
-		EXPECT_NEAR(near10, 0.1f, 1e-4f);
-		EXPECT_NEAR(far20, 0.05f, 1e-4f);
-		EXPECT_LT(far20, near10) << "遠方の投影誤差が近傍より大きい(単調性が壊れている)";
+		// 平行移動・カメラ回転・非単位長の視線でも同じ投影。+X を前にした点は横4、深度10。
+		const float rotated{ ProjectError({ 13.0f, 9.0f, 7.0f }, 0.0f, 1.0f, 1.0f,
+			{ 3.0f, 5.0f, 7.0f }, { 4.0f, 0.0f, 0.0f }) };
+		EXPECT_NEAR(rotated, std::sqrt(116.0) / 100.0, 2.0e-6);
+		EXPECT_NEAR(ProjectError({ 0.0f, 0.0f, -10.0f }, 0.0f, 1.0f, 1.0f,
+			{ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -1.0f }), onAxis, 1.0e-6f);
+	}
+
+	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorPxBoundsJacobianAcrossWholeSphere)
+	{
+		std::mt19937 rng{ 0x794B3201u };
+		std::uniform_real_distribution<double> unit{ 0.0, 1.0 };
+		// 球面上/球内の点を独立に作り、各点の Jacobian と比較する。中心角だけの補正では不足する。
+		for (uint32_t sphere = 0; sphere < 192u; ++sphere)
+		{
+			const Vector3f center{ static_cast<float>((unit(rng) - 0.5) * 80.0),
+				static_cast<float>((unit(rng) - 0.5) * 80.0), static_cast<float>(0.1 + unit(rng) * 40.0) };
+			const float radius{ center.GetZ() * static_cast<float>(0.001 + unit(rng) * 0.998) };
+			const float bound{ ProjectError(center, radius, 0.25f, 640.0f) };
+			ASSERT_TRUE(std::isfinite(bound));
+			for (uint32_t sample = 0; sample < 128u; ++sample)
+			{
+				const double cosAngle{ 2.0 * unit(rng) - 1.0 };
+				const double sinAngle{ std::sqrt(1.0 - cosAngle * cosAngle) };
+				const double azimuth{ static_cast<double>(Math::TwoPi) * unit(rng) };
+				const double sampleRadius{ static_cast<double>(radius) * (sample % 2u == 0u ? 1.0 : unit(rng)) };
+				const double x{ center.GetX() + sampleRadius * sinAngle * std::cos(azimuth) };
+				const double y{ center.GetY() + sampleRadius * sinAngle * std::sin(azimuth) };
+				const double z{ center.GetZ() + sampleRadius * cosAngle };
+				const double pointError{ 160.0 * std::sqrt(x * x + y * y + z * z) / (z * z) };
+				EXPECT_GE(static_cast<double>(bound) * (1.0 + 2.0e-5), pointError)
+					<< "sphere=" << sphere << " sample=" << sample;
+			}
+		}
+		// 光軸上の小球で過剰な角度拡大を入れていないことも固定する。
+		const double axisBound{ 200.0 * 10.0 / (9.0 * std::sqrt(99.0)) };
+		EXPECT_NEAR(ProjectError({ 0.0f, 0.0f, 10.0f }, 1.0f, 2.0f, 100.0f), axisBound, axisBound * 2.0e-5);
+		// 正規化した深度と半径の差を取る旧初稿では、球の最下点の Jacobian を約 11% 下回った。
+		// near の差分誤差が支配的な範囲は、数値余裕を加えた球がカメラ面に触れて無限大になる。
+		const float nearRadius{ 0.999999f };
+		const double nearestZ{ 1.0 - static_cast<double>(nearRadius) };
+		const double nearestJacobian{ std::sqrt(1.5 * 1.5 + nearestZ * nearestZ) / (nearestZ * nearestZ) };
+		EXPECT_GE(ProjectError({ 1.5f, 0.0f, 1.0f }, nearRadius), nearestJacobian);
+		EXPECT_EQ(ProjectError({ 1.5f, 0.0f, 1.0f }, nearRadius), std::numeric_limits<float>::infinity());
+		// 斜め視線では深度の内積自体にも相殺がある。球の深度差だけを修正しても不十分な回帰例。
+		EXPECT_EQ(ProjectError({ 1000.0f, 0.0f, -999.0f }, 0.707106f, 1.0f, 1.0f,
+			{ 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 1.0f }), std::numeric_limits<float>::infinity());
+		EXPECT_EQ(ProjectError({ 1000.0f, 0.0f, -999.99994f }, 0.0f, 1.0f, 1.0f,
+			{ 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 1.0f }), std::numeric_limits<float>::infinity());
+	}
+
+	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorPxIsMonotonicForContainingParentSphere)
+	{
+		std::mt19937 rng{ 0x932E118Du };
+		std::uniform_real_distribution<float> unit{ 0.0f, 1.0f };
+		for (uint32_t sample = 0; sample < 1024u; ++sample)
+		{
+			const Vector3f parentCenter{ (unit(rng) - 0.5f) * 80.0f, (unit(rng) - 0.5f) * 80.0f, 0.1f + unit(rng) * 40.0f };
+			const float parentRadius{ parentCenter.GetZ() * (0.01f + unit(rng) * 0.98f) };
+			const float childRadius{ parentRadius * unit(rng) };
+			const float cosAngle{ 2.0f * unit(rng) - 1.0f };
+			const float sinAngle{ std::sqrt((std::max)(0.0f, 1.0f - cosAngle * cosAngle)) };
+			const float azimuth{ Math::TwoPi * unit(rng) };
+			// 1/2 は内接、1/2 は内部。内接時の境界丸めのみ比較で 2e-5 の相対差を許す。
+			const float offset{ (parentRadius - childRadius) * (sample % 2u == 0u ? 1.0f : unit(rng)) };
+			const Vector3f childCenter{ parentCenter.GetX() + offset * sinAngle * std::cos(azimuth),
+				parentCenter.GetY() + offset * sinAngle * std::sin(azimuth), parentCenter.GetZ() + offset * cosAngle };
+			const float childError{ 0.01f + unit(rng) };
+			const float parentError{ childError + (sample % 3u == 0u ? 0.0f : unit(rng)) };
+			const float parentPx{ ProjectError(parentCenter, parentRadius, parentError, 640.0f) };
+			const float childPx{ ProjectError(childCenter, childRadius, childError, 640.0f) };
+			ASSERT_TRUE(std::isfinite(parentPx) && std::isfinite(childPx));
+			EXPECT_GE(parentPx * (1.0f + 2.0e-5f), childPx) << "sample=" << sample;
+		}
+	}
+
+	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorPxKeepsZeroErrorAndRejectsUnboundedProjection)
+	{
+		const float infinity{ std::numeric_limits<float>::infinity() };
+		const float nan{ std::numeric_limits<float>::quiet_NaN() };
+		for (const Vector3f& center : { Vector3f{ 0.0f, 0.0f, 0.0f }, Vector3f{ 5.0f, 0.0f, -10.0f },
+			Vector3f{ 0.0f, 0.0f, 1.0f }, Vector3f{ 0.0f, 0.0f, 0.5f } })
+		{
+			EXPECT_EQ(ProjectError(center, 1.0f), infinity);
+			EXPECT_EQ(ProjectError(center, 1.0f, 0.0f), 0.0f);
+			EXPECT_EQ(ProjectError(center, 1.0f, 1.0f, 0.0f), 0.0f);
+		}
+		EXPECT_EQ(ProjectError({ 0.0f, 0.0f, 0.0f }, 0.0f), infinity);
+		EXPECT_EQ(ProjectError({ 0.0f, 0.0f, 10.0f }, -1.0f), infinity);
+		EXPECT_EQ(ProjectError({ nan, 0.0f, 10.0f }, 1.0f), infinity);
+		EXPECT_EQ(ProjectError({ 0.0f, 0.0f, 10.0f }, infinity), infinity);
+		EXPECT_EQ(ProjectError({ 0.0f, 0.0f, 10.0f }, 0.0f, nan), infinity);
+		EXPECT_EQ(ProjectError({ 0.0f, 0.0f, 10.0f }, 0.0f, 1.0f, 1.0f,
+			{ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }), infinity);
+		const float rootError{ ProjectError({ 10.0f, 0.0f, 10.0f }, 1.0f, (std::numeric_limits<float>::max)(), 640.0f) };
+		EXPECT_EQ(rootError, infinity); // FLT_MAX 親の積が overflow しても NaN にしない。
+		// 大きな有限座標を二乗して overflow させない。
+		const float distant{ ProjectError({ 1.0e30f, 0.0f, 1.0e30f }, 0.0f, 1.0e30f) };
+		EXPECT_NEAR(distant, std::sqrt(2.0), 2.5e-5);
+	}
+
+	TEST_F(MeshletCullMathCpuTest, ProjectClusterErrorOrthoPxRemainsDistanceIndependent)
+	{
+		std::vector<uint32_t> io{ F2U(32.0f), F2U(0.125f), 0u };
+		ASSERT_TRUE(SlangCpuKernels::Get().Run("TestProjectClusterErrorOrthoPx", io)) << SlangCpuKernels::Get().Error();
+		EXPECT_EQ(U2F(io[2]), 4.0f);
+		io[1] = F2U(0.0f);
+		ASSERT_TRUE(SlangCpuKernels::Get().Run("TestProjectClusterErrorOrthoPx", io)) << SlangCpuKernels::Get().Error();
+		EXPECT_EQ(U2F(io[2]), 0.0f);
 	}
 
 	// フラスタム球判定(内向き法線 + 半径マージン)。またぎは保守的に可視。
@@ -2076,17 +2206,17 @@ void TestComputeHzbProbeFromClusterBox(uint3 tid : SV_DispatchThreadID)
 					resident[layout.dependencies[page.firstDependency + d]] = 1;
 				}
 			}
-			const auto isResident{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || resident[page] != 0; } };
+			const auto isResident{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || page == kMeshStreamingNoChild || resident[page] != 0; } };
 
 			for (const std::array<float, 3>& camera : cameras)
 			{
+				const Vector3f cameraPos{ camera[0], camera[1], camera[2] };
+				const Vector3f cameraForward{ (Vector3f{ 48.0f, 0.0f, 48.0f } - cameraPos).NormalizedUnsafe() };
 				for (const float threshold : thresholds)
 				{
 					const auto project{ [&](const float center[3], const float radius, const float errorLocal)
 					{
-						const float dx{ center[0] - camera[0] }, dy{ center[1] - camera[1] }, dz{ center[2] - camera[2] };
-						const float distance{ std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - radius, 1e-3f) };
-						return errorLocal * lodScale / distance;
+						return ProjectError({ center[0], center[1], center[2] }, radius, errorLocal, lodScale, cameraPos, cameraForward);
 					} };
 					std::vector<uint8_t> drawn(clusterCount, 0);
 					std::vector<uint8_t> ideal(clusterCount, 0);
@@ -2150,7 +2280,7 @@ void TestComputeHzbProbeFromClusterBox(uint3 tid : SV_DispatchThreadID)
 							after[layout.dependencies[page.firstDependency + d]] = 1;
 						}
 					}
-					const auto isResidentAfter{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || after[page] != 0; } };
+					const auto isResidentAfter{ [&](const uint32_t page) { return page == kMeshStreamingNoPage || page == kMeshStreamingNoChild || after[page] != 0; } };
 					for (uint32_t x = 0; x < clusterCount; ++x)
 					{
 						const MeshletCullInfo& info{ mesh.meshletCullInfo[x] };

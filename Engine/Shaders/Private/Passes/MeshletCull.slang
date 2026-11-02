@@ -16,6 +16,7 @@ import ZnShaders.Scene.MeshVertex;      // 頂点の位置(r.VisBuffer.Occlusion
 // 純粋数学(投影誤差・フラスタム球)は CPU 単体テスト可能にするため別モジュールへ分離
 // (RendererTests が Slang CPU ターゲットで検証)。cbuffer 読みの本体はこれへ委譲する。
 import ZnShaders.Cull.MeshletCullMath;
+import ZnShaders.Raster.VisBufferRasterMath; // 主ビュー SW の投影・ガードバンド・固定小数点化を共有
 
 // パス定数(b2)。C++ は生成ミラー(MeshletCull.CsMeshletCull.g.h)を充填する。全エントリで共有。
 struct MeshletCullConstants
@@ -164,9 +165,19 @@ struct MeshletCullConstants
     // 箱の無いメッシュ・スキン・インポスタは球のまま。RenderPipeline.md §2-1-h)。
     uint occlusionClusterBox;
     // 16 B 境界までの詰め物(C++ の生成ミラーは float4x4 の整列で大きさを 16 の倍数へ切り上げるので、Slang 側の大きさも合わせる)。
-    uint _padTail0;
+    // Masked(アルファテスト)のスロットを含むインスタンス(flags の kMeshletInstanceFlagHasMasked)だけの切り口の閾値。
+    // > 0 ならそのインスタンスは lodPixelThreshold の代わりにこれを使う(r.Shadow.Meshlet.LodPixelError.Masked。影のビューだけ入れる。
+    // 葉の影は深度だけ = 粗い切り口でも画に出にくいので、葉だけ粗くして影の費用を下げる試み)。<= 0 で lodPixelThreshold と同じ。
+    float maskedLodPixelThreshold;
     uint _padTail1;
     uint _padTail2;
+
+    // 主ビュー SW の部分処理。InstanceCull が 0 初期化、SW 分類時にクラスタの保守的矩形を OR。
+    uint swTileMarksUav; // 32px タイルの row-major bitset。0xFFFFFFFF = 無効
+    uint swTileWidth;
+    uint swTileHeight;
+    uint swTileArgsUav; // RW raw 32 B: dispatch@0 / draw@16。相 1 の詰めの仕上げだけが書く。0xFFFFFFFF = 無効
+    float4x4 swTileViewProj; // 現在フレームのラスタと同じジッタ込み行列(prevViewProj とは別)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
 
@@ -207,15 +218,17 @@ uint4 LoadStreamHeader(ByteAddressBuffer meshletData, MeshletInstanceRecord inst
 
 // ページ化メッシュか(インスタンスフラグには空きビットが無いので、ストリーミングヘッダの flags bit0 で見る。§5.3)。
 static const uint kStreamHeaderFlagPaged = 1u; // C++ kMeshStreamingHeaderFlagPaged
+static const uint kStreamHeaderFlagLeafMarker = 4u; // C++ kMeshStreamingHeaderFlagLeafMarker
+static const uint kStreamingNoChild = 0xFFFFFFFEu; // C++ kMeshStreamingNoChild(childPage 専用)
 bool IsPagedMesh(ByteAddressBuffer meshletData, MeshletInstanceRecord instance)
 {
     return instance.cullInfoOffsetBytes != 0 && (LoadStreamHeader(meshletData, instance).w & kStreamHeaderFlagPaged) != 0;
 }
 
-// ページが常駐しているか。根(NoPage)は常に常駐。ストリーマが無いシーンでは根以外は未常駐(根の切り口で描く)。
+// ページが常駐しているか。根(NoPage)と子無し(NoChild)は待たない。ストリーマ無しなら実ページは未常駐。
 bool IsPageResident(uint pageTableBase, uint page)
 {
-    if (page == kStreamingNoPage)
+    if (page == kStreamingNoPage || page == kStreamingNoChild)
     {
         return true;
     }
@@ -266,7 +279,7 @@ void EmitStreamingFeedback(uint4 streamHeader, uint page, bool resident, float p
     }
 }
 
-// 誤差球の投影スクリーン誤差(px)。CsInstanceCull の LOD 投影式と同じ(距離は球面まで)。
+// 誤差球の投影スクリーン誤差(px)。CsInstanceCull と同じ、球内の視線角と前方深度を考慮した上界。
 // 純粋部分は ProjectClusterErrorPx(MeshletCullMath)へ委譲(cbuffer 値と world 変換だけここで解決)。
 // 真 SDSM モードか(カスケードの平面/lodScale は GPU フィットバッファが真実)。
 bool UseCascadeFit()
@@ -285,6 +298,13 @@ float ResolveLodScale()
     return gMeshletCull.lodScale;
 }
 
+// このインスタンスの切り口の閾値(T)。Masked のスロットを含むインスタンスは maskedLodPixelThreshold(> 0 のとき)で置き換える。
+float LodPixelThresholdOf(MeshletInstanceRecord instance)
+{
+    const bool masked = (instance.flags & kMeshletInstanceFlagHasMasked) != 0 && gMeshletCull.maskedLodPixelThreshold > 0.0;
+    return masked ? gMeshletCull.maskedLodPixelThreshold : gMeshletCull.lodPixelThreshold;
+}
+
 float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, float radiusLocal, float errorLocal)
 {
     // ortho(シャドウカスケード等)は距離に依存しない(lodScale = 1/texelWorldSize)。
@@ -294,7 +314,7 @@ float ProjectedClusterError(MeshletInstanceRecord instance, float3 centerLocal, 
     }
     const float3 centerWorld = TransformPoint(instance, centerLocal);
     const float radiusWorld = radiusLocal * instance.maxScale;
-    return ProjectClusterErrorPx(gMeshletCull.cameraPos, gMeshletCull.lodScale,
+    return ProjectClusterErrorPx(gMeshletCull.cameraPos, gMeshletCull.viewForward, gMeshletCull.lodScale,
         centerWorld, radiusWorld, errorLocal * instance.maxScale);
 }
 
@@ -684,7 +704,7 @@ void WriteOcclusionClass(uint slot, uint instanceIndex, MeshletInstanceRecord in
     uint bits = kClsJudged | (MeshletTriangleCount(header) << 16);
     if (occluded) { bits |= kClsOccSphere; }
     if (reason != 0) { bits |= kClsNotTested; }
-    if (MeshletSlotIsMasked(gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasMaskedBuckets)) { bits |= kClsMasked; }
+    if (MeshletAnySlotIsMasked(gMeshletCull.slotsSrv, meshletData, instance, header, gMeshletCull.hasMaskedBuckets)) { bits |= kClsMasked; }
     if (IsSphereOccludedWithFlags(centerPrevWorld, radiusPrevWorld, fine)) { bits |= kClsOccSphereFine; }
     if (IsSphereOccludedWithFlags(centerPrevWorld, radiusPrevWorld, p4)) { bits |= kClsOccSphereP4; }
     const float3 c0 = prevXf.column0.xyz;
@@ -712,7 +732,7 @@ void WriteOcclusionClass(uint slot, uint instanceIndex, MeshletInstanceRecord in
             if (any(floor(pMax - 0.5) < ceil(pMin - 0.5))) { bits |= kClsNoPixelCenter; }
         }
         // 全部の三角形が裏向きか(前フレームの変換・今のカメラ位置。静止カメラの診断用)。両面のスロットは描くので数えない。
-        const bool twoSided = MeshletSlotIsTwoSided(gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasTwoSidedBuckets);
+        const bool twoSided = MeshletAnySlotIsTwoSided(gMeshletCull.slotsSrv, meshletData, instance, header, gMeshletCull.hasTwoSidedBuckets);
         if (twoSided) { bits |= kClsTwoSided; }
         else
         {
@@ -1048,16 +1068,18 @@ void ReserveInstanceSlots(uint instanceIndex, out uint reserveOffset, out uint r
     {
         // v2(DAG 無し): 従来の離散 LOD 選択。粗い側から「投影誤差が閾値以下」の最初の段。meshletData は関数冒頭の 1 回のキャスト。
         uint selectedLod = 0;
-        if (gMeshletCull.lodPixelThreshold > 0.0)
+        const float lodThreshold = LodPixelThresholdOf(instance);
+        if (gMeshletCull.clusterLodEnabled != 0 && lodThreshold > 0.0)
         {
-            // ortho は距離不変(distance=1 で式を共通化)。
-            const float distance = gMeshletCull.orthoLod != 0
-                ? 1.0 : max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
             for (uint lod = instance.lodCount; lod-- > 1;)
             {
                 const float errorLocal = asfloat(meshletData.Load(instance.lodsOffsetBytes + lod * kMeshletLodStrideBytes + 8));
-                const float errorPixels = errorLocal * instance.maxScale * ResolveLodScale() / distance;
-                if (errorPixels <= gMeshletCull.lodPixelThreshold)
+                const float errorWorld = errorLocal * instance.maxScale;
+                const float errorPixels = gMeshletCull.orthoLod != 0
+                    ? ProjectClusterErrorOrthoPx(ResolveLodScale(), errorWorld)
+                    : ProjectClusterErrorPx(gMeshletCull.cameraPos, gMeshletCull.viewForward, ResolveLodScale(),
+                        centerWorld, radiusWorld, errorWorld);
+                if (errorPixels <= lodThreshold)
                 {
                     selectedLod = lod;
                     break;
@@ -1077,6 +1099,20 @@ void ReserveInstanceSlots(uint instanceIndex, out uint reserveOffset, out uint r
 [shader("compute")]
 void CsInstanceCull(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
+    // 主ビューの部分 SW 処理の印を既存 dispatch に同居させる。インスタンスが 1 件でも先頭 group は 64 レーンあり、
+    // 画面が大きい場合は stride で全語を初期化する。後段の cluster cull とは RG の UAV 依存で同期する。
+    if (FlatTiledGroupIndex(groupId) == 0 && gMeshletCull.swTileWidth != 0 && gMeshletCull.swTileHeight != 0
+        && gMeshletCull.swTileMarksUav != 0xFFFFFFFFu)
+    {
+        const uint tilesX = (gMeshletCull.swTileWidth + 31u) / 32u;
+        const uint tilesY = (gMeshletCull.swTileHeight + 31u) / 32u;
+        const uint wordCount = (tilesX * tilesY + 31u) / 32u;
+        RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swTileMarksUav;
+        for (uint word = gtid.x; word < wordCount; word += 64u)
+        {
+            marks.Store(word * 4u, 0u);
+        }
+    }
     // 2D タイル化 dispatch(65535 上限対策)のフラット index。順序なしの確保は wave 演算を全レーンで通すので早期に return しない。
     const uint instanceIndex = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
     const bool inRange = instanceIndex < gMeshletCull.instanceCount;
@@ -1296,6 +1332,83 @@ void CullSlot(uint slot, inout uint2 visibleEntry, inout uint2 deferredEntry, in
 }
 
 // インスタンスが分かったスロット 1 個の判定(CullSlot と階層カリングの仕事の一覧 CsMeshletCullWork が共有)。
+// 元の頂点を再フェッチせず、ローカル球を包む箱の 8 隅から SW の書き込み範囲を保守的に求める。
+// 箱を実インスタンス行列で変換するので、非一様スケール・鏡映・せん断にも maxScale の近似を使わない。
+void MarkSwClusterTiles(MeshletInstanceRecord instance, float4 boundsLocal)
+{
+    if (gMeshletCull.swTileWidth == 0 || gMeshletCull.swTileHeight == 0 || gMeshletCull.swTileMarksUav == 0xFFFFFFFFu)
+    {
+        return;
+    }
+    const uint tilesX = (gMeshletCull.swTileWidth + 31u) / 32u;
+    const uint tilesY = (gMeshletCull.swTileHeight + 31u) / 32u;
+    const float2 screenSize = float2(gMeshletCull.swTileWidth, gMeshletCull.swTileHeight);
+    // cook の球を現在の頂点へ適用できない種類は全画面。風の有無による分岐やスキンの変形上界に依存しない。
+    bool fullScreen = (instance.flags & (kMeshletInstanceFlagSkinned | kMeshletInstanceFlagFoliageWind
+        | kMeshletInstanceFlagImpostor)) != 0 || !all(isfinite(boundsLocal)) || boundsLocal.w < 0.0;
+    int2 fpMin = int2(2147483647, 2147483647);
+    int2 fpMax = int2(-2147483647, -2147483647);
+    if (!fullScreen)
+    {
+        [unroll]
+        for (uint corner = 0; corner < 8u; ++corner)
+        {
+            const float3 sign = float3((corner & 1u) != 0 ? 1.0 : -1.0,
+                (corner & 2u) != 0 ? 1.0 : -1.0, (corner & 4u) != 0 ? 1.0 : -1.0);
+            const float3 positionLocal = boundsLocal.xyz + boundsLocal.w * sign;
+            const float4 clip = mul(gMeshletCull.swTileViewProj, float4(TransformPoint(instance, positionLocal), 1.0));
+            // 正の w の凸箱なら透視除算後の極値は隅にある。near の切断点が生じる箱は全画面へ倒す。
+            if (!all(isfinite(clip)) || clip.w <= 0.0 || (clip.w - clip.z) < 0.0)
+            {
+                fullScreen = true;
+            }
+            else
+            {
+                const int2 fp = ProjectClip(clip, screenSize).fp;
+                fpMin = min(fpMin, fp);
+                fpMax = max(fpMax, fp);
+            }
+        }
+    }
+    RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swTileMarksUav;
+    if (fullScreen)
+    {
+        const uint tileCount = tilesX * tilesY;
+        const uint wordCount = (tileCount + 31u) / 32u;
+        for (uint word = 0; word < wordCount; ++word)
+        {
+            const uint bits = min(tileCount - word * 32u, 32u);
+            marks.InterlockedOr(word * 4u, 0xFFFFFFFFu >> (32u - bits));
+        }
+        return;
+    }
+    // SW と同じ固定小数点の画素中心規則。別 entry の投影算術の丸め差には 1px の余白を取る。
+    // 片側だけ clamp し、画面から離れた箱を端のタイルへ潰さない。空判定は余白の後。
+    int2 bbMin = max((fpMin - 128 + 255) >> 8, int2(0, 0));
+    int2 bbMax = min((fpMax - 128) >> 8, int2(screenSize) - 1);
+    bbMin = max(bbMin - 1, int2(0, 0));
+    bbMax = min(bbMax + 1, int2(screenSize) - 1);
+    if (any(bbMin > bbMax))
+    {
+        return;
+    }
+    const uint2 tileMin = uint2(bbMin) / 32u;
+    const uint2 tileMax = uint2(bbMax) / 32u;
+    // 1 タイルごとでなく各行の語ごとに OR し、同じ語へのアトミック回数を抑える。
+    for (uint y = tileMin.y; y <= tileMax.y; ++y)
+    {
+        const uint first = y * tilesX + tileMin.x;
+        const uint last = y * tilesX + tileMax.x;
+        for (uint word = first / 32u; word <= last / 32u; ++word)
+        {
+            const uint lo = word == first / 32u ? first % 32u : 0u;
+            const uint hi = word == last / 32u ? last % 32u : 31u;
+            const uint mask = (0xFFFFFFFFu << lo) & (0xFFFFFFFFu >> (31u - hi));
+            marks.InterlockedOr(word * 4u, mask);
+        }
+    }
+}
+
 void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, inout uint2 deferredEntry, inout uint rasterKind)
 {
     ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
@@ -1335,8 +1448,8 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
         if (instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged))
         {
             const ClusterCullInfo cull = LoadClusterCullInfo(meshletData, instance.cullInfoOffsetBytes, meshletIndex);
-            // LOD0 固定(clusterLodEnabled=0)のページ化メッシュはしきい値 0 = 最細を望む(未常駐なら常駐している粗いクラスタで止める)。
-            const float threshold = gMeshletCull.clusterLodEnabled != 0 ? max(gMeshletCull.lodPixelThreshold, 0.0) : 0.0;
+            // 旧ページ化 cook(LOD0 印なし)だけは閾値 0 の近似へ落ちる。新形式は下の明示 cut で LOD0 を選ぶ。
+            const float threshold = gMeshletCull.clusterLodEnabled != 0 ? max(LodPixelThresholdOf(instance), 0.0) : 0.0;
             const float selfError = ProjectedClusterError(instance, cull.lodCenter, cull.lodRadius, cull.lodError);
             const bool isRoot = cull.parentError > 1e30; // 親無し = 常に粗すぎる
             const float parentError = isRoot ? 0.0 : ProjectedClusterError(instance, cull.parentCenter, cull.parentRadius, cull.parentError);
@@ -1346,10 +1459,15 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                 const uint4 streamHeader = LoadStreamHeader(meshletData, instance);
                 const bool selfResident = IsPageResident(streamHeader.x, cull.selfPage);
                 const bool childResident = IsPageResident(streamHeader.x, cull.childPage);
-                const uint cut = EvaluateClusterCut(selfError, parentError, isRoot, threshold, selfResident, childResident);
+                const bool forceFinest = gMeshletCull.clusterLodEnabled == 0 && (streamHeader.w & kStreamHeaderFlagLeafMarker) != 0;
+                const bool leaf = cull.childPage == kStreamingNoChild;
+                // 誤差 0 の祖先でも葉まで降りる。未常駐の細部は要求し、その間は常駐している最細の切り口を描く。
+                const uint cut = forceFinest
+                    ? (selfResident && (leaf || !childResident) ? kClusterCutDraw : 0u)
+                    : EvaluateClusterCut(selfError, parentError, isRoot, threshold, selfResident, childResident);
                 // 要求・使用の印は遮蔽の判定より前に出す(粗い代用が自分の細部を遮蔽して要求が止まるのを避ける。§5.4)。
                 // 目標の切り口にある(未常駐なら要求 / 常駐なら使用)か、実際に描く(使用)クラスタのページ。優先度 = 親の粗さ(px)。
-                const bool ideal = selfError <= threshold && (isRoot || parentError > threshold);
+                const bool ideal = forceFinest ? leaf : selfError <= threshold && (isRoot || parentError > threshold);
                 if (ideal || (cut & kClusterCutDraw) != 0)
                 {
                     EmitStreamingFeedback(streamHeader, cull.selfPage, selfResident, isRoot ? selfError : parentError);
@@ -1435,8 +1553,9 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                 }
                 // TwoSided スロット(Foliage.md M1)は裏向きでも描く(ラスタは cull None の別 dispatch)。
                 // 判定は裏向きのクラスタだけ = スロットの追加ロードは裏向き かつ TwoSided がシーンにあるときだけ。
-                if (backfacing && !MeshletSlotIsTwoSided(
-                        gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasTwoSidedBuckets))
+                // 多材質クラスタは「いずれかの範囲が TwoSided」で残す(保守的。MeshletMultiMaterialClusters.md R6)。
+                if (backfacing && !MeshletAnySlotIsTwoSided(
+                        gMeshletCull.slotsSrv, meshletData, instance, header, gMeshletCull.hasTwoSidedBuckets))
                 {
                     return;
                 }
@@ -1468,11 +1587,16 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                     ? 1.0 : max(length(centerWorld - gMeshletCull.cameraPos) - radiusWorld, 1e-3);
                 const float projectedRadius = radiusWorld * ResolveLodScale() / distance;
                 // Masked スロットは常に HW(マスク評価はラスタ PS で行う契約。SW/CS では discard 不可)。
-                const bool masked = MeshletSlotIsMasked(
-                    gMeshletCull.slotsSrv, instance, header, gMeshletCull.hasMaskedBuckets);
+                // 多材質クラスタは「いずれかの範囲が Masked → クラスタごと HW」(SW と HW に分担しない = 可視リストは 1 クラスタ 1 スロット。R6)。
+                const bool masked = MeshletAnySlotIsMasked(
+                    gMeshletCull.slotsSrv, meshletData, instance, header, gMeshletCull.hasMaskedBuckets);
                 const bool sw = !masked && projectedRadius < gMeshletCull.swPixelThreshold;
                 // 疎の slotClass(スロット並列)は平らな経路の呼び出し側(CsMeshletCull)が書く。木の経路は担当を生存の一覧に持つ。
                 rasterKind = sw ? kCompactKindSw : kCompactKindHw;
+                if (sw)
+                {
+                    MarkSwClusterTiles(instance, boundsLocal);
+                }
             }
         }
         if (gMeshletCull.occlusionDebug != 0)
@@ -1730,6 +1854,18 @@ void FinishCompaction(uint tid, uint totalHw, uint totalSw, RWByteAddressBuffer 
         const uint swGroups = (totalSw + swPerGroup - 1) / swPerGroup;
         swArgs.Store3(0, uint3(min(swGroups, kDispatchTileWidth),
             (swGroups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1));
+        if (gMeshletCull.compactAppendMode == 0 && gMeshletCull.swTileWidth != 0 && gMeshletCull.swTileHeight != 0
+            && gMeshletCull.swTileArgsUav != 0xFFFFFFFFu)
+        {
+            // 部分クリアと合成の引数も、最終 SW 件数が確定した同じパスで作る。
+            // SW が空なら dispatch.x / instanceCount = 0。別パスで counters を読み直す必要はない。
+            const uint tileCount = ((gMeshletCull.swTileWidth + 31u) / 32u) * ((gMeshletCull.swTileHeight + 31u) / 32u);
+            const uint groups = totalSw != 0 ? tileCount : 0u;
+            RWByteAddressBuffer tileArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.swTileArgsUav;
+            tileArgs.Store3(0, uint3(min(groups, kDispatchTileWidth), max((groups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1u), 1));
+            tileArgs.Store(12, 0u); // 未使用の詰め物も初期化し、readback の全 32 B を決定的にする。
+            tileArgs.Store4(16, uint4(6, groups, 0, 0));
+        }
     }
     if (gMeshletCull.compactAppendMode != 0)
     {
@@ -1908,7 +2044,7 @@ bool UsesHierarchy(MeshletInstanceRecord instance, ByteAddressBuffer meshletData
 {
     hierarchyOffset = LoadHierarchyOffset(instance);
     const bool paged = IsPagedMesh(meshletData, instance);
-    threshold = gMeshletCull.clusterLodEnabled != 0 ? max(gMeshletCull.lodPixelThreshold, 0.0) : 0.0;
+    threshold = gMeshletCull.clusterLodEnabled != 0 ? max(LodPixelThresholdOf(instance), 0.0) : 0.0;
     return hierarchyOffset != 0 && instance.cullInfoOffsetBytes != 0 && (gMeshletCull.clusterLodEnabled != 0 || paged)
         && meshletData.Load(hierarchyOffset + 12) == kHierarchyFormatVersion;
 }
@@ -1924,6 +2060,7 @@ struct HierarchyPruneContext
 {
     float threshold;      // 切り口の実効閾値
     bool prune;           // 枝を捨てるか(モード 2 = 捨てない)
+    bool pruneFine;       // 明示 LOD0 固定では誤差 0 の祖先があっても葉を残す
     bool pruneCoarse;     // 「粗すぎ」で捨てるか(ページ化メッシュは捨てない = 粗いクラスタを代わりに描く)
     bool pruneBounds;     // 視錐台・寄与で捨てるか(スキンのインスタンスは捨てない = クラスタの判定がインスタンス球で代用する契約)
     bool pruneContribution; // 寄与で捨てるか(要求を出すビューは捨てない = 印は寄与の判定より前に出す契約。C++ が定数で決める)
@@ -1935,6 +2072,7 @@ HierarchyPruneContext MakePruneContext(MeshletInstanceRecord instance, ByteAddre
     HierarchyPruneContext ctx;
     ctx.threshold = threshold;
     ctx.prune = gMeshletCull.hierarchyPrune != 0;
+    ctx.pruneFine = gMeshletCull.clusterLodEnabled != 0 || (LoadStreamHeader(meshletData, instance).w & kStreamHeaderFlagLeafMarker) == 0;
     ctx.pruneCoarse = !IsPagedMesh(meshletData, instance);
     ctx.pruneBounds = (instance.flags & kMeshletInstanceFlagSkinned) == 0;
     ctx.pruneContribution = gMeshletCull.hierarchyPruneContribution != 0;
@@ -1951,7 +2089,7 @@ bool KeepHierarchyNode(MeshletInstanceRecord instance, ByteAddressBuffer meshlet
     }
     const float4 sphere = asfloat(meshletData.Load4(nodeBase));
     const uint2 errors = meshletData.Load2(nodeBase + 16); // {maxParentError, minSelfError}
-    if (ProjectedClusterError(instance, sphere.xyz, sphere.w, asfloat(errors.x)) <= ctx.threshold)
+    if (ctx.pruneFine && ProjectedClusterError(instance, sphere.xyz, sphere.w, asfloat(errors.x)) <= ctx.threshold)
     {
         return false; // 細かすぎ: 下のどのグループの親の誤差も閾値以下 = 切り口にならない
     }

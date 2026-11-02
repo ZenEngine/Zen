@@ -22,7 +22,7 @@ Zen-Entry.exe --project=E:\Zen\Samples\Sandbox --level=/Game/Sponza/PL_Sponza [-
 | 段 | 場所 | 内容 |
 |---|---|---|
 | identity | `Entry/Private/StandaloneLevel.cpp` | 仮想パス → `<Project>/Assets/...znasset` の header から Guid。Guid 文字列は C# `AssetId.ToString` のレイアウト(C++ `Guid::ToString` とは別) |
-| 供給 | 同 `RegisterProjectAssets` | `<Project>/Assets/**/*.znasset` を `RegisterAssetFile`、次に `<Project>/Intermediate/Cooked/*.znasset`(後着優先 = cooked が勝つ)。エディタの `RegisterAssetPath` push の代替。配布ビルドでは cook manifest に置き換える |
+| 供給 | 同 `RegisterProjectAssets` | `<Project>/Assets/**/*.znasset` を `RegisterAssetFile`、次に `<Project>/Intermediate/Cooked/*.znasset`(後着優先 = cooked が勝つ)。エディタの `RegisterAssetPath` push の代替。配布ビルドでは cook manifest に置き換える。起動引数 `--cooked-dir=<dir>` で cooked の置き場を差し替えられる(実験用。`zen cook --runtime --closure --cook-cache-dir <dir>` で `<dir>/Cooked` へ焼いたものを読む = 運用中の Cooked を触らない。省略時は従来どおり。ログに cooked の実パスを出す) |
 | 型 | `ZnEngine/Assets/ResLevel.h` | `ResPrefab` 派生。wire 型 ID `kLevelAssetTypeId`(= C# `AssetTypeKey.Of(LevelAsset)` の FNV-1a 0x58A17943。属性なしの既定値なので変えないこと) |
 | 実体化 | `PrefabInstantiator::SpawnLevel` | `SpawnPrefab` と共通の cooked 復号。親なし・複数ルート・トランスフォームは cooked のまま |
 | ロード | `SpawnStartupLevel` | `LoadPolicy::SelfOnly`。レベルの Hard import はコンポーネントが Guid で引く(1 個の壊れた参照でレベル全体が消えないように) |

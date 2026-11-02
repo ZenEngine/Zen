@@ -61,6 +61,7 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderIntegration/DevContent.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnEngine/Components/StaticMeshComponent.h> // entity.hide(資産 guid で Entity を隠す。計測用)
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h> // RegisterEngineComponentRenderBinders
 #include <ZnPhysicsIntegration/WorldPhysicsAttachment.h>
 #include <ZnEngine/Terrain/WorldTerrainGenerationAdoption.h> // 地形の世代切り替えの採用判断(描画+物理 Ready)
@@ -430,6 +431,90 @@ namespace zen
 				}
 				render->Binding().OnAssetPathRegistered(*guid);
 				ZEN_LOG(LogEngineLoop, Info, u8"[asset.reload] {Guid}", guid->ToString().GetData());
+			}
+		};
+
+		// entity.hide — StaticMesh 資産の guid か Entity 名の部分一致で、アクティブな World の Entity の永続可視フラグを切り替える
+		// (World::SetVisible = 描画結線の入口で落ちる。影・RT シーンからも消える)。計測用: 資産を隠した差分で資産別の GPU 時間を出す
+		// (Docs/Design/MeshletCookQuality.md §46)。
+		zen::ConsoleCommand g_cmdEntityHide{
+			u8"entity.hide",
+			u8"StaticMesh 資産の guid か Entity 名の部分一致で Entity を隠す / 戻す。 entity.hide <guid|名前>[,<guid|名前>...] [0|1](省略 = 0 = 隠す)",
+			[](Span<const StringView> args)
+			{
+				if (g_consoleWorldContext == nullptr || args.empty())
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[entity.hide] 未初期化か引数不足。 entity.hide <guid|名前>[,...] [0|1]");
+					return;
+				}
+				const bool visible{ args.size() >= 2 && ParseFloatOr(args[1], 0.0f) != 0.0f };
+				struct Key final
+				{
+					std::string name{};
+					std::optional<Guid> guid{};
+				};
+				std::vector<Key> keys{};
+				{
+					const std::string_view list{ reinterpret_cast<const char*>(args[0].GetData()), args[0].Len() };
+					size_t begin{ 0 };
+					while (begin <= list.size())
+					{
+						const size_t end{ list.find(',', begin) };
+						const std::string_view item{ list.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin) };
+						if (!item.empty())
+						{
+							Key key{};
+							key.name = std::string{ item };
+							key.guid = Guid::TryParse(std::u8string_view{ reinterpret_cast<const char8_t*>(item.data()), item.size() });
+							keys.push_back(std::move(key));
+						}
+						if (end == std::string_view::npos)
+						{
+							break;
+						}
+						begin = end + 1;
+					}
+				}
+				World& world{ g_consoleWorldContext->Active() };
+				uint32_t matched{ 0 };
+				uint32_t changed{ 0 };
+				uint32_t total{ 0 };
+				for (StaticMeshComponent* mesh : world.ComponentsOf<StaticMeshComponent>())
+				{
+					Entity* owner{ world.GetEntity(mesh->GetOwner()) };
+					if (owner == nullptr)
+					{
+						continue;
+					}
+					if (total < 3)
+					{
+						// 鍵の書き方(guid の形式・名前)を確かめる手がかり。
+						ZEN_LOG(LogEngineLoop, Info, u8"[entity.hide] 例 {Name} {Guid}", reinterpret_cast<const char8_t*>(owner->GetName().c_str()),
+							mesh->Mesh().GetResourceId().ToString().GetData());
+					}
+					++total;
+					bool hit{ false };
+					for (const Key& key : keys)
+					{
+						hit = key.guid ? (mesh->Mesh().GetResourceId() == *key.guid) : (owner->GetName().find(key.name) != std::string::npos);
+						if (hit)
+						{
+							break;
+						}
+					}
+					if (!hit)
+					{
+						continue;
+					}
+					++matched;
+					if (owner->IsVisible() != visible)
+					{
+						world.SetVisible(owner->GetId(), visible);
+						++changed;
+					}
+				}
+				ZEN_LOG(LogEngineLoop, Info, u8"[entity.hide] keys {Keys} components {Total} matched {Matched} changed {Changed} visible {Visible}",
+					static_cast<uint32_t>(keys.size()), total, matched, changed, visible ? 1u : 0u);
 			}
 		};
 		zen::ConsoleCommand g_cmdViewportGrid{
@@ -1627,6 +1712,15 @@ namespace zen
 			}
 		}
 
+		// レベルは起動構成(プロジェクト設定・--experience・--seed)を World へ書いた**後で**実体化する。スタンドアロンには明示の Play 開始の
+		// 通知が無く、GameSession はスクリプトの付け外しで最初に参照された時点で起動構成を読んで始まる(GameSession.Current)。
+		// 先に実体化すると、設定が入る前の空の構成で「構成なし」に決まってしまう(#122)。
+		if (startupLevel)
+		{
+			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *startupLevel);
+		}
+
+
 		// 自動化オプション(CI/自動チューニング):
 		//   --screenshot-frame=N [--screenshot-name=X] : N フレーム目に TakeScreenShot を発行
 		//   --exit-frame=M                             : M フレーム目で終了
@@ -1712,15 +1806,6 @@ namespace zen
 		GCVarSetRes.SetValidator([](const StringView value)
 		{
 			int32_t width{ 0 };
-		// レベルは起動構成(プロジェクト設定・--experience・--seed)を World へ書いた**後で**実体化する。スタンドアロンには明示の Play 開始の
-		// 通知が無く、GameSession はスクリプトの付け外しで最初に参照された時点で起動構成を読んで始まる(GameSession.Current)。
-		// 先に実体化すると、設定が入る前の空の構成で「構成なし」に決まってしまう(#122)。
-		if (startupLevel)
-		{
-			SpawnStartupLevel(_worldContext.Editor(), *_resourceManager, *startupLevel);
-		}
-
-
 			int32_t height{ 0 };
 			return value.Len() == 0 || TryParseResolution(value, width, height);
 		});

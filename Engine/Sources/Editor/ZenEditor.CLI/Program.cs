@@ -57,6 +57,16 @@ namespace ZenEditor.CLI
                 }
                 EditorPaths.OverrideCookCacheDir(cookCacheDir.Trim());
             }
+            string? meshletVariant = TakeOption(argv, EngineTools.MeshletVariantOption);
+            if (meshletVariant != null)
+            {
+                if (string.IsNullOrWhiteSpace(meshletVariant))
+                {
+                    Console.Error.WriteLine($"error: {EngineTools.MeshletVariantOption} needs a variant (e.g. V3+R1.03+F0+X3+L).");
+                    return OperationExitCode.InvalidArguments;
+                }
+                EngineTools.SetMeshletCookVariant(meshletVariant);
+            }
             // ベンチの親が子プロセスに付ける印(Bench.BenchChildProcess)。起動引数でしか立たない = MCP の呼び出しからは立てられない。
             bool benchChild = argv.Remove(Bench.BenchChildProcess.ChildOption);
             Bench.BenchChildProcess.ConfigureCurrentProcess(benchChild, TakeOption(argv, Bench.BenchChildProcess.ColdCacheOption));

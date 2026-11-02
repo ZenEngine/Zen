@@ -511,6 +511,7 @@ namespace ZenEditor.Material.Cook
                 FactorComponent = (byte)analysis.FactorComponent,
                 FactorComponentCount = (byte)analysis.FactorComponentCount,
                 ConstantScale = analysis.ConstantScale,
+                VertexColor = analysis.VertexColor ? (byte)1 : (byte)0,
             };
         }
 

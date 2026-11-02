@@ -345,7 +345,7 @@ namespace zen
 
 		/**
 		* スロットテーブルのバケット語(SlotGpu::bucketWord。シェーダ MeshletGpuScene.slang の
-		* MeshletSlotBucket / MeshletSlotIsMasked / MeshletSlotIsTwoSided と対で変更すること):
+		* MeshletSlotBucket / MeshletSlotBucketHasFlag と対で変更すること):
 		*   bit 0..23 = バケット index(0xFFFFFF = 未使用)
 		*   bit 24    = masked(opaque ラスタはスキップし、バケット毎のマスク評価 PS が描く。SW/hybrid は HW へ強制)
 		*   bit 25    = TwoSided(opaque ラスタは cull None の別 dispatch が描く。SW は背面を巻き順反転で描く)

@@ -116,6 +116,13 @@ namespace zen
 		* G-Buffer に載らないので、それと揃える(窓・ショーケースのガラスが GI と RT 反射の光を遮らない)。
 		*/
 		static constexpr uint32_t kShadeFlagTranslucent{ 1u << 12 };
+		/**
+		* materialFlags bit13: マスクにヒット点の頂点カラーの a を掛ける / bit14: ベースカラーに頂点カラーの rgb を掛ける(所在の解析が
+		* 頂点カラーを乗算の項として見つけたとき。glTF の取り込みの COLOR_0)。焼いた面は頂点カラー = 1 で焼くので、bit13 のマスクは焼いた A.a
+		* ではなく所在の式で判定し、bit14 は焼いたベースカラーにも掛ける(乗算の項なので焼いた値 × 頂点カラー = 式の値)。
+		*/
+		static constexpr uint32_t kShadeFlagOpacityVertexColor{ 1u << 13 };
+		static constexpr uint32_t kShadeFlagBaseColorVertexColor{ 1u << 14 };
 		/** materialFlags bit16..23: 肌のプロファイルの枠番号(シーンの表。bit6 が立っているときだけ意味を持つ)。 */
 		static constexpr uint32_t kShadeSubsurfaceSlotShift{ 16 };
 

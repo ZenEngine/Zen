@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <numeric>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -78,7 +79,9 @@ namespace zen
 					}
 					vertexRefs.push_back(it->second);
 				}
-				for (uint32_t t = 0; t < triangleCount; ++t)
+				// 多材質クラスタは三角形語の直後の範囲表も一緒に運ぶ(MeshletMultiMaterialClusters.md F3。page.triangleCount = 三角形と表の語数)。
+				const uint32_t words{ triangleCount + MeshletMaterialTableWords(meshlet) };
+				for (uint32_t t = 0; t < words; ++t)
 				{
 					triangles.push_back(mesh.meshletTriangles[meshlet.triangleOffset + t]);
 				}
@@ -138,10 +141,9 @@ namespace zen
 		{
 			return true;
 		}
-		if (mesh.meshletGroup.size() != clusterCount || mesh.meshletChildGroup.size() != clusterCount
-			|| mesh.meshletSubMesh.size() != clusterCount)
+		if (mesh.meshletGroup.size() != clusterCount || mesh.meshletChildGroup.size() != clusterCount)
 		{
-			SetError(outError, "DAG のグループ構造(meshletGroup / meshletChildGroup / meshletSubMesh)がクラスタ数と合わない");
+			SetError(outError, "DAG のグループ構造(meshletGroup / meshletChildGroup)がクラスタ数と合わない");
 			return false;
 		}
 		const uint32_t groupCount{ static_cast<uint32_t>(mesh.dagGroups.size()) };
@@ -374,7 +376,7 @@ namespace zen
 			const uint32_t group{ mesh.meshletGroup[oldIndex] };
 			const uint32_t child{ mesh.meshletChildGroup[oldIndex] };
 			WriteU32AsFloatBits(info._pad0, group == kNoMeshletDagGroup ? kMeshStreamingNoPage : pageOfGroup[group]);
-			WriteU32AsFloatBits(info._pad1, child == kNoMeshletDagGroup ? kMeshStreamingNoPage : pageOfGroup[child]);
+			WriteU32AsFloatBits(info._pad1, child == kNoMeshletDagGroup ? kMeshStreamingNoChild : pageOfGroup[child]);
 			std::memcpy(&cullInfos[newIndex], &info, sizeof(info));
 		};
 		for (size_t i = 0; i < root.clusters.size(); ++i)
@@ -395,7 +397,7 @@ namespace zen
 		std::memcpy(block + rl.lodsOffset, &lod, sizeof(lod));
 		// ストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags}(前 2 つは実行時に書く)。
 		const uint32_t streamHeader[4]{ 0u, 0u, pageCount,
-			kMeshStreamingHeaderFlagPaged | (clusterBoxes ? kMeshStreamingHeaderFlagClusterBoxes : 0u) };
+			kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagLeafMarker | (clusterBoxes ? kMeshStreamingHeaderFlagClusterBoxes : 0u) };
 		std::memcpy(block + rl.streamHeaderOffset, streamHeader, sizeof(streamHeader));
 		if (clusterBoxes)
 		{
@@ -428,12 +430,37 @@ namespace zen
 			page.vertexDataOffset = section.VertexDataOffset();
 			page.vertexCount = static_cast<uint32_t>(section.vertices.size());
 			WriteSection(mesh, section, quant, 0u, layout.pageData.data() + pageOffset);
+			// 読み手(ページ導入)と同じ検査を書いた直後に掛ける(範囲表の壊れたページを cooked に書かない。MeshletMultiMaterialClusters.md F4-3)。
+			uint32_t maxSlot{ 0 };
+			for (const StaticMeshSubMesh& subMesh : mesh.subMeshes)
+			{
+				maxSlot = std::max(maxSlot, subMesh.materialSlot);
+			}
+			if (!ValidateMeshStreamingPage(page, Span<const std::byte>{ layout.pageData.data() + pageOffset, page.dataSize },
+				Span<const StaticMeshMeshlet>{ headers + page.firstCluster, page.clusterCount }, maxSlot))
+			{
+				SetError(outError, "書いたページ " + std::to_string(p) + " が読み手の検査を通らない(範囲表・頂点参照・三角形)");
+				return false;
+			}
 			pageOffset += page.dataSize;
 		}
 
 		// 代用形状(§4.4): 根の集合のうち、子グループが根に無い(または子が無い)クラスタ。submesh ごとに並べる。
+		// 三角形ごとに slot(多材質なら範囲表、でなければヘッダ)→ その slot を持つ最小番号のサブメッシュ(決定的な逆引き)へ積む
+		// (MeshletMultiMaterialClusters.md K7。粗い段のクラスタは材質をまたぐ)。
 		const uint32_t subMeshCount{ static_cast<uint32_t>(mesh.subMeshes.size()) };
 		std::vector<std::vector<uint32_t>> fallbackBySubMesh(subMeshCount);
+		std::vector<std::pair<uint32_t, uint32_t>> subMeshOfSlot{}; // (slot, 最小のサブメッシュ番号)。slot 昇順
+		for (uint32_t s = 0; s < subMeshCount; ++s)
+		{
+			subMeshOfSlot.emplace_back(mesh.subMeshes[s].materialSlot, s);
+		}
+		std::sort(subMeshOfSlot.begin(), subMeshOfSlot.end());
+		const auto subMeshOf = [&](const uint32_t slot)
+		{
+			const auto it{ std::lower_bound(subMeshOfSlot.begin(), subMeshOfSlot.end(), std::pair<uint32_t, uint32_t>{ slot, 0u }) };
+			return it != subMeshOfSlot.end() && it->first == slot ? it->second : subMeshCount;
+		};
 		for (size_t i = 0; i < root.clusters.size(); ++i)
 		{
 			const uint32_t oldIndex{ root.clusters[i] };
@@ -442,21 +469,28 @@ namespace zen
 			{
 				continue; // より細かい集合が根にある
 			}
-			const uint32_t subMesh{ mesh.meshletSubMesh[oldIndex] };
-			if (subMesh >= subMeshCount)
-			{
-				SetError(outError, "クラスタのサブメッシュ番号が範囲外");
-				return false;
-			}
 			const StaticMeshMeshlet& meshlet{ mesh.meshlets[oldIndex] };
 			const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
-			for (uint32_t t = 0; t < triangleCount; ++t)
+			const uint32_t rangeCount{ MeshletMaterialTableWords(meshlet) };
+			for (uint32_t r = 0; r < std::max(rangeCount, 1u); ++r)
 			{
-				const uint32_t packed{ root.triangles[root.triangleStart[i] + t] };
-				for (uint32_t corner = 0; corner < 3; ++corner)
+				const MeshletMaterialRange range{ rangeCount == 0
+					? MeshletMaterialRange{ MeshletSingleMaterialSlot(meshlet), 0, triangleCount }
+					: UnpackMeshletMaterialRange(root.triangles[root.triangleStart[i] + triangleCount + r]) };
+				const uint32_t subMesh{ subMeshOf(range.slot) };
+				if (subMesh >= subMeshCount || uint64_t{ range.firstTriangle } + range.triangleCount > triangleCount)
 				{
-					const uint32_t localVertex{ (packed >> (corner * 8)) & 0xFFu };
-					fallbackBySubMesh[subMesh].push_back(rootVertexBase + root.vertexRefs[root.refStart[i] + localVertex]);
+					SetError(outError, "クラスタの slot に対応するサブメッシュが無い(または範囲表が壊れている)");
+					return false;
+				}
+				for (uint32_t t = range.firstTriangle; t < range.firstTriangle + range.triangleCount; ++t)
+				{
+					const uint32_t packed{ root.triangles[root.triangleStart[i] + t] };
+					for (uint32_t corner = 0; corner < 3; ++corner)
+					{
+						const uint32_t localVertex{ (packed >> (corner * 8)) & 0xFFu };
+						fallbackBySubMesh[subMesh].push_back(rootVertexBase + root.vertexRefs[root.refStart[i] + localVertex]);
+					}
 				}
 			}
 		}
@@ -505,7 +539,7 @@ namespace zen
 	}
 
 	bool ValidateMeshStreamingPage(const MeshStreamingPage& page, const Span<const std::byte> pageBytes,
-		const Span<const StaticMeshMeshlet> pageHeaders)
+		const Span<const StaticMeshMeshlet> pageHeaders, const uint32_t maxSlot)
 	{
 		const uint64_t refAndTriangleBytes{ (uint64_t{ page.vertexRefCount } + page.triangleCount) * sizeof(uint32_t) };
 		if (pageBytes.size() != page.dataSize || pageHeaders.size() != page.clusterCount || refAndTriangleBytes > page.vertexDataOffset
@@ -528,7 +562,7 @@ namespace zen
 			if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVertices || triangleCount > kMeshletMaxTriangles
 				|| uint64_t{ header.vertexOffset } + vertexCount > page.vertexRefCount
 				|| header.triangleOffset < page.vertexRefCount
-				|| uint64_t{ header.triangleOffset } + triangleCount > uint64_t{ page.vertexRefCount } + page.triangleCount)
+				|| uint64_t{ header.triangleOffset } + triangleCount + MeshletMaterialTableWords(header) > uint64_t{ page.vertexRefCount } + page.triangleCount)
 			{
 				return false;
 			}
@@ -542,7 +576,8 @@ namespace zen
 				}
 			}
 		}
-		return true;
+		// 範囲表(F4-3)。ヘッダの triangleOffset はページ先頭からの語位置(cook 時)= 区画 = ページの語全体。
+		return ValidateMeshletMaterialTables(pageHeaders, Span<const uint32_t>{ words, page.vertexRefCount + page.triangleCount }, 0, maxSlot, nullptr);
 	}
 
 	bool ValidateMeshStreamingRootLayout(const MeshStreamingRootLayout& root, const uint32_t clusterCount, const uint64_t rootSize,

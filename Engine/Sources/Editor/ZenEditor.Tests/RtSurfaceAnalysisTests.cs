@@ -174,6 +174,58 @@ namespace ZenEditor.Tests
 
             Assert.True(compiled.RtBaseColor.Supported, compiled.RtBaseColor.Reason);
             Assert.Equal(compiled.RtOpacity.TextureIndex, compiled.RtBaseColor.TextureIndex);
+            Assert.False(compiled.RtOpacity.VertexColor);
+            Assert.False(compiled.RtBaseColor.VertexColor);
+        }
+
+        [Fact]
+        public void GltfMaskMaterialWithVertexColorMultipliesVertexColor()
+        {
+            // 取り込み経路の実グラフ: COLOR_0 を持つ glTF の MASK(alpha = テクスチャ.a × 頂点カラー.a、色 = テクスチャ.rgb × 頂点カラー.rgb)。
+            // c01(Venice)の葉の 12 マテリアルがこの形で、2026-11-01 まで解析に通らず RT で不透明として当たっていた(MeshletCookQuality.md §60)。
+            var textures = new GltfMaterialGraph.Textures(Albedo: AssetId.New());
+            var material = new FbxSceneMaterial
+            {
+                Name = "M", MaterialModel = "gltf", BaseColor = new[] { 1f, 1f, 1f, 1f }, Roughness = 1f, Metallic = 0f,
+                AlphaMode = "MASK", AlphaCutoff = 0.5f, UsesVertexColor = true,
+            };
+            MaterialGraph graph = GltfMaterialGraph.Build(material, textures, _ => { });
+            SlangCompileResult compiled = new SlangMaterialCompiler().Compile(graph);
+            Assert.False(compiled.HasErrors);
+
+            Assert.True(compiled.RtOpacity.Supported, compiled.RtOpacity.Reason);
+            Assert.True(compiled.RtOpacity.VertexColor);
+            Assert.True(compiled.RtOpacity.TextureIndex >= 0);
+            Assert.Equal(3, compiled.RtOpacity.TextureChannel);
+            Assert.Equal(1.0f, compiled.RtOpacity.ConstantScale.X);
+
+            Assert.True(compiled.RtBaseColor.Supported, compiled.RtBaseColor.Reason);
+            Assert.True(compiled.RtBaseColor.VertexColor);
+        }
+
+        [Fact]
+        public void VertexColorTermIsRecordedOnlyForTheComponentTheRuntimeMultiplies()
+        {
+            MaterialExpr alpha = Mul(Sample(AlbedoId, "a"), new VertexColorExpr("a", MaterialValueType.Float1), MaterialValueType.Float1);
+            RtSourceAnalysis mask = RtSurfaceAnalysis.AnalyzeScalar(alpha, Textures);
+            Assert.True(mask.Supported, mask.Reason);
+            Assert.True(mask.VertexColor);
+
+            // RGBA 全体のスウィズルも同じ(Vertex Color ノードの RGBA 出力 → .a)。
+            MaterialExpr swizzled = Mul(Sample(AlbedoId, "a"),
+                new SwizzleExpr(new VertexColorExpr("", MaterialValueType.Float4), "a", MaterialValueType.Float1), MaterialValueType.Float1);
+            Assert.True(RtSurfaceAnalysis.AnalyzeScalar(swizzled, Textures).VertexColor);
+
+            MaterialExpr color = Mul(Sample(AlbedoId, "rgb"), new VertexColorExpr("rgb", MaterialValueType.Float3), MaterialValueType.Float3);
+            RtSourceAnalysis baseColor = RtSurfaceAnalysis.AnalyzeColor(color, Textures);
+            Assert.True(baseColor.Supported, baseColor.Reason);
+            Assert.True(baseColor.VertexColor);
+
+            // 実行時はマスクに a しか掛けない = 別の成分(r)のマスクは受けない。2 つ目の頂点カラーも受けない。
+            MaterialExpr red = Mul(Sample(AlbedoId, "a"), new VertexColorExpr("r", MaterialValueType.Float1), MaterialValueType.Float1);
+            Assert.False(RtSurfaceAnalysis.AnalyzeScalar(red, Textures).Supported);
+            MaterialExpr twice = Mul(alpha, new VertexColorExpr("a", MaterialValueType.Float1), MaterialValueType.Float1);
+            Assert.False(RtSurfaceAnalysis.AnalyzeScalar(twice, Textures).Supported);
         }
     }
 }

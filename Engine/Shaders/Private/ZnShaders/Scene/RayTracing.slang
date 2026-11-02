@@ -47,6 +47,11 @@ public static const uint kRtMaterialBaked = 1u << 10;
 public static const uint kRtMaterialBakedUv1 = 1u << 11;
 // materialFlags bit12: 半透明。レイは素通りする(C++ kShadeFlagTranslucent。ラスタでも影を落とさず G-Buffer に載らないのと揃える)。
 public static const uint kRtMaterialTranslucent = 1u << 12;
+// materialFlags bit13: マスクにヒット点の頂点カラーの a を掛ける / bit14: ベースカラーに頂点カラーの rgb を掛ける(所在の解析が頂点カラーを
+// 乗算の項として見つけた = glTF の取り込みの COLOR_0。C++ kShadeFlagOpacityVertexColor / kShadeFlagBaseColorVertexColor)。
+// 焼いた面は頂点カラー = 1 で焼くので、bit13 のマスクは焼いた A.a ではなく所在の式で判定し、bit14 は焼いたベースカラーにも掛ける。
+public static const uint kRtMaterialOpacityVertexColor = 1u << 13;
+public static const uint kRtMaterialBaseColorVertexColor = 1u << 14;
 /** materialFlags bit8..9: マスクのテクスチャの成分。 */
 public static const uint kRtOpacityChannelShift = 8u;
 /** 所在の無いときのベースカラー。 */
@@ -184,6 +189,22 @@ float4 RtSourceTexture(ByteAddressBuffer materials, uint blockOffset, uint ref, 
     return RtSampleTexture(packedRef & 0x00FFFFFFu, textureSampler, uv, lod);
 }
 
+/** ヒット三角形の頂点カラー(重心補間。リニア RGBA。頂点カラーを持たないメッシュは 1)。所在が頂点カラーを掛けるときだけ呼ぶ。 */
+float4 LoadRtTriangleColor0(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics)
+{
+    ByteAddressBuffer vertices = entry.Vertices();
+    ByteAddressBuffer indices = entry.Indices();
+    float4 colors[3];
+    for (uint corner = 0; corner < 3; ++corner)
+    {
+        const uint index = LoadMeshIndex(indices, entry.indexOffsetBytes, entry.indexIs16bit, primitiveIndex * 3 + corner);
+        const uint offset = entry.vertexOffsetBytes + index * kMeshVertexStrideBytes;
+        colors[corner] = LoadMeshVertexAttributes(vertices, offset, float2(0.0, 0.0)).color0;
+    }
+    const float w = 1.0 - barycentrics.x - barycentrics.y;
+    return colors[0] * w + colors[1] * barycentrics.x + colors[2] * barycentrics.y;
+}
+
 /** 焼いた面を引く UV(kRtMaterialBakedUv1 なら UV1 を読み直す)。kRtMaterialBaked のエントリだけが呼ぶ。 */
 float2 RtBakedUv(RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0)
 {
@@ -231,7 +252,9 @@ public float3 RtEvaluateBaseColor(RtShadeTable table, RtShadeEntry entry, uint p
     if (RtHasBakedSurface(entry))
     {
         const float2 bakedUv = RtBakedUv(entry, primitiveIndex, barycentrics, uv0);
-        return entry.BakedBase().SampleLevel(textureSampler, bakedUv, lod).rgb;
+        const float3 baked = entry.BakedBase().SampleLevel(textureSampler, bakedUv, lod).rgb;
+        return (entry.materialFlags & kRtMaterialBaseColorVertexColor) != 0
+            ? baked * LoadRtTriangleColor0(entry, primitiveIndex, barycentrics).rgb : baked;
     }
     if ((entry.materialFlags & kRtMaterialBaseColorValid) == 0 || table.materialParamsSrv == kRtInvalidIndex)
     {
@@ -248,10 +271,14 @@ public float3 RtEvaluateBaseColor(RtShadeTable table, RtShadeEntry entry, uint p
         color *= (entry.materialFlags & kRtMaterialBaseColorFactorRgb) != 0
             ? asfloat(materials.Load3(factorAddress)) : asfloat(materials.Load(factorAddress)).xxx;
     }
+    if ((entry.materialFlags & kRtMaterialBaseColorVertexColor) != 0)
+    {
+        color *= LoadRtTriangleColor0(entry, primitiveIndex, barycentrics).rgb;
+    }
     return color * entry.baseColorConstant;
 }
 
-/** マスクの値(テクスチャの成分 × 動的係数 × 定数)。kRtMaterialAlphaTested のエントリだけが呼ぶ。 */
+/** マスクの値(テクスチャの成分 × 動的係数 × 頂点カラーの a × 定数)。kRtMaterialAlphaTested のエントリだけが呼ぶ。 */
 float RtEvaluateOpacity(ByteAddressBuffer materials, RtShadeEntry entry, uint primitiveIndex, float2 barycentrics, float2 uv0,
     SamplerState textureSampler)
 {
@@ -262,6 +289,10 @@ float RtEvaluateOpacity(ByteAddressBuffer materials, RtShadeEntry entry, uint pr
     if (entry.opacityFactorRef != kRtInvalidIndex)
     {
         opacity *= asfloat(materials.Load(entry.materialParamOffset + entry.opacityFactorRef));
+    }
+    if ((entry.materialFlags & kRtMaterialOpacityVertexColor) != 0)
+    {
+        opacity *= LoadRtTriangleColor0(entry, primitiveIndex, barycentrics).a;
     }
     return opacity * entry.opacityConstant;
 }
@@ -279,7 +310,10 @@ public bool RtCandidatePassesAlphaTest(RtShadeTable table, uint entryIndex, uint
     {
         return true;
     }
-    if (RtHasBakedSurface(entry))
+    // 焼いた A.a は頂点カラー = 1 で焼いた判定なので、マスクが頂点カラーを掛ける(bit13)ときは所在の式で判定する。
+    const bool opacityNeedsVertexColor = (entry.materialFlags & kRtMaterialOpacityVertexColor) != 0
+        && table.materialParamsSrv != kRtInvalidIndex;
+    if (RtHasBakedSurface(entry) && !opacityNeedsVertexColor)
     {
         // 焼いた A.a = マスクの判定(alphaTestPasses)の 0/1。mip 0 を双線形で読み、半分で切る。
         const float2 bakedUv = RtBakedUv(entry, primitiveIndex, barycentrics, LoadRtTriangleUv(entry, primitiveIndex, barycentrics));

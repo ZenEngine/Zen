@@ -357,6 +357,7 @@ namespace zen::test
 				const Matrix44f viewProj{ ViewProj(cx) };
 				BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 				v.cameraPos = CameraPositionFromWorldToView(WorldToView(cx));
+				v.viewForward = CameraForwardFromWorldToView(WorldToView(cx));
 				const Matrix44f viewToClip{ ViewToClip() };
 				float m[16];
 				std::memcpy(m, &viewToClip, sizeof(m));

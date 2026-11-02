@@ -34,7 +34,8 @@ public uint2 VisBufferResolveQuadPixelOffset(uint index)
 
 /**
 * payload(0 始まり)→ スロットレコード {パラメータブロック offset, バケット語} の**最小ロード**(~5 ロード)。
-* 分類 CS(画素 → バケット)とリゾルブ(パラメータブロック offset)が使う。
+* 分類 CS(画素 → バケット)とリゾルブ(パラメータブロック offset)が使う。slot は画素の**三角形**の材質(payload の下位 7 bit。
+* 多材質クラスタは範囲表から引く = +1 + ⌈範囲 / 4⌉ ロード、単一材質は追加ロード 0。Docs/Design/MeshletMultiMaterialClusters.md R9)。
 */
 public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, uint meshesSrv, uint slotsSrv, uint payload)
 {
@@ -46,5 +47,5 @@ public uint2 FetchResolveSlotRecordFrom(uint visibleListSrv, uint instancesSrv, 
 
     ByteAddressBuffer meshletData = instance.MeshletData();
     const uint4 header = LoadMeshletHeader(meshletData, visible.y);
-    return LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)); // {paramOffset, bucketWord}
+    return LoadMeshletSlotRecordOfTriangle(slotsSrv, meshletData, instance, header, payload & 0x7Fu); // {paramOffset, bucketWord}
 }

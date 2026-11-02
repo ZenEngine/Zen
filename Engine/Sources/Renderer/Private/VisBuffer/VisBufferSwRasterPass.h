@@ -22,6 +22,7 @@ namespace zen
 	* SW 担当の起動引数を ceil(SW 担当の数 / これ) にする(Docs/Design/RenderPipeline.md §2-1-l)。
 	*/
 	inline constexpr uint32_t kVisBufferSwPackClustersPerGroup{ 4 };
+	inline constexpr uint32_t kVisBufferSwTileSize{ 32 };
 
 	/**
 	* VisBuffer ソフトウェアラスタ(Nanite 型・要 64bit アトミック)。小メッシュレットをコンピュートで
@@ -54,11 +55,24 @@ namespace zen
 		* HW ラスタ済みターゲット(hwTarget)へ **深度テスト(Greater)でマージ追記**する(近い方が勝つ)。
 		* HW 側は同じ slotClass で SW スロットをスキップ済み = 判定1箇所なので二重描画も穴もない。
 		* SW 未書き画素は discard で HW を保持。
+		* clearTarget = true はターゲットを先に 0 クリアする(SW を先に描く比較用。後続 HW は追記すること)。
+		* precomputedTileMarks が有効なら、同じ描画行列・寸法でカリングが書いたタイル bitset を使い、頂点の再処理を省く。
 		*/
 		void AddMergePass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-			const VisBufferOutput& hwTarget);
+			const VisBufferOutput& hwTarget, bool clearTarget = false, RGBufferHandle precomputedTileMarks = {});
+
+		/**
+		* ハイブリッドのクリアと合成を、SW クラスタが触れる 32x32 画素のタイルに限定する(比較用・既定 false)。
+		* SW 専用の起動引数がある区画経路では SW 数 0 のクリア/合成も間接引数で省く。旧リスト経路は非対象タイルを処理しない。
+		*/
+		void SetPartialTiles(const bool partialTiles) noexcept { _partialTiles = partialTiles; }
+		/** カリングで初期化・印付けする 32x32 画素の bitset を確保する。作成直後の内容は未定義。 */
+		[[nodiscard]] static RGBufferHandle CreateTileMarks(RenderGraph& graph, uint32_t width, uint32_t height);
+		/** 検証用: 直近の AddMergePass が作った bitset / 間接引数。同じグラフ内でのみ有効。通常は読み戻さない。 */
+		[[nodiscard]] RGBufferHandle LastTileMarksForTests() const noexcept { return _lastTileMarks; }
+		[[nodiscard]] RGBufferHandle LastTileArgsForTests() const noexcept { return _lastTileArgs; }
 
 		/**
 		* 検証用: true = 全三角形を near クリップの経路で処理する(投影済みの頂点を使う早道を通さない)。
@@ -89,25 +103,38 @@ namespace zen
 		void SetTestCountersForTests(const RGBufferHandle counters) noexcept { _testCounters = counters; }
 
 	private:
+		struct RasterOutput
+		{
+			RGBufferHandle pixels{};
+			RGBufferHandle tileMarks{};
+			RGBufferHandle tileArgs{}; // byte 0 = clear DispatchIndirect、byte 16 = merge DrawIndirect
+		};
 		/**
 		* 共通部: 64bit SW バッファ確保 → 0 クリア → SW ラスタ(DispatchIndirect)。AddPass(全 SW)と
 		* AddMergePass(ハイブリッド = useSlotClass で SW 担当スロットのみ)が共有する。
 		*/
-		[[nodiscard]] RGBufferHandle AddClearAndRasterPasses(
+		[[nodiscard]] RasterOutput AddClearAndRasterPasses(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-			bool useSlotClass, const char8_t* bufferName);
+			bool useSlotClass, const char8_t* bufferName, RGBufferHandle precomputedTileMarks = {});
 
 		rhi::Device& _device;
 		bool _forceClipPath{ false };
 		bool _wavePack{ false };
 		bool _scanline{ false };
+		bool _partialTiles{ false };
 		RGBufferHandle _testCounters{};
+		RGBufferHandle _lastTileMarks{};
+		RGBufferHandle _lastTileArgs{};
 		rhi::PipelineHandle _clearPipeline{};      // 64bit バッファ 0 クリア(compute)
+		rhi::PipelineHandle _tileInitPipeline{};   // タイルの印と間接引数を初期化
+		rhi::PipelineHandle _tileMarkPipeline{};   // SW クラスタを包む矩形のタイルに印
+		rhi::PipelineHandle _tileClearPipeline{};  // 印のあるタイルだけ 64bit バッファをクリア
 		rhi::PipelineHandle _rasterPipeline{};     // SW ラスタ(compute・InterlockedMax64)
 		rhi::PipelineHandle _rasterPackedPipeline{}; // 同上の wave 詰め版(ハイブリッドの SW 区画だけ)
 		rhi::PipelineHandle _rasterScanlinePipeline{}; // 同上のスキャンライン版
 		rhi::PipelineHandle _materializePipeline{}; // 64bit → R32_UINT + SV_Depth(graphics fullscreen・Always/Clear)
 		rhi::PipelineHandle _mergePipeline{};       // 同上だが深度テスト Greater(HW ターゲットへマージ追記)
+		rhi::PipelineHandle _tileMergePipeline{};   // 印のないタイルを VS で退化させる合成
 	};
 }

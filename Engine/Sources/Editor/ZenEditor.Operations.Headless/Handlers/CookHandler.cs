@@ -83,8 +83,86 @@ namespace ZenEditor.Operations.Headless.Handlers
                 CookClosure(closureRoots, context, ref closureCooked, ref closureSkipped);
             }
 
+            if (request.Runtime)
+            {
+                WriteCookRunRecord(outDir, virtualPath, closureCooked, closureSkipped, context);
+            }
             long size = File.Exists(outFile) ? new FileInfo(outFile).Length : 0;
             return Task.FromResult(new CookResponse(virtualPath, outFile, size, closureCooked, closureSkipped));
+        }
+
+        /// <summary>
+        /// ランタイム向け cook の記録 <c>CookRun.json</c> を cooked ディレクトリへ書く(実験条件とビルド情報。MeshletCookQuality.md §51.12)。
+        /// 条件 = コマンド行・cook のキャッシュ置き場・cook 用ツールの構成・メッシュレット cook の変種、ビルド情報 = cook ツールのソース閉包スタンプ・
+        /// リポジトリの HEAD(.git から読めたときだけ)。失敗しても cook は失敗にしない(警告を出す)。
+        /// </summary>
+        private static void WriteCookRunRecord(string cookedDirectory, string rootAsset, int closureCooked, int closureSkipped, OperationContext context)
+        {
+            try
+            {
+                var record = new Dictionary<string, object?>
+                {
+                    ["utc"] = DateTime.UtcNow.ToString("o"),
+                    ["commandLine"] = Environment.GetCommandLineArgs(),
+                    ["project"] = EditorPaths.ProjectDir,
+                    ["cookCacheDir"] = EditorPaths.CookCacheDir,
+                    ["cookedDir"] = cookedDirectory,
+                    ["cookToolsConfiguration"] = EngineTools.CookToolsConfiguration.ToString(),
+                    ["meshletVariant"] = EngineTools.MeshletCookVariant,
+                    ["meshCookToolStamp"] = EngineTools.ToolSourceStamp("Zen-MeshCookHost.dll"),
+                    ["gitHead"] = TryReadGitHead(EditorPaths.EngineDir),
+                    ["rootAsset"] = rootAsset,
+                    ["closureCooked"] = closureCooked,
+                    ["closureSkipped"] = closureSkipped,
+                };
+                string json = System.Text.Json.JsonSerializer.Serialize(record, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(Path.Combine(cookedDirectory, "CookRun.json"), json, new System.Text.UTF8Encoding(false));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                context.Warning($"CookRun.json could not be written: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 起点(Engine のディレクトリ。zen.exe では実行ファイルの場所)から上へ辿って最初に見つかった <c>.git/HEAD</c> を読み、参照なら参照先のハッシュへ解決する。
+        /// 見つからない・読めなければ null(配布物では無い)。
+        /// </summary>
+        private static string? TryReadGitHead(string engineDir)
+        {
+            try
+            {
+                string? repo = engineDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string? headFile = null;
+                for (int depth = 0; repo != null && depth < 8; ++depth)
+                {
+                    string candidate = Path.Combine(repo, ".git", "HEAD");
+                    if (File.Exists(candidate))
+                    {
+                        headFile = candidate;
+                        break;
+                    }
+                    repo = Path.GetDirectoryName(repo);
+                }
+                if (headFile == null || repo == null)
+                {
+                    return null;
+                }
+                string head = File.ReadAllText(headFile).Trim();
+                const string refPrefix = "ref: ";
+                if (!head.StartsWith(refPrefix, StringComparison.Ordinal))
+                {
+                    return head;
+                }
+                string reference = head[refPrefix.Length..];
+                string refFile = Path.Combine(repo, ".git", reference.Replace('/', Path.DirectorySeparatorChar));
+                string hash = File.Exists(refFile) ? File.ReadAllText(refFile).Trim() : "(unresolved)";
+                return reference + " " + hash;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         /// <summary>プロジェクト設定(ゲーム)を読み、cooked ディレクトリへ固定 id で書く。戻り値 = 書いたファイル。</summary>

@@ -36,7 +36,12 @@ namespace zen
 	// 深度だけで、同じ画質の比較(MeshletBoundaryPricing.md §9.7)も影を 1 のまま測ったので変えない)。0 は c01 で影の三角形が 4.6 倍
 	// (1 億 5,480 万 vs 3,360 万)・影 34.8 → 9.9 ms(Docs/Design/MeshletShadowMasked.md §3.4)。
 	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
-		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 1 影テクセル(既定)。0 = LOD0 固定(切り分け用)");
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 1 影テクセル(既定)。0 = 誤差0の切り口(誤差0の粗い祖先も許す)");
+	// 既定 0 = 葉も r.Shadow.Meshlet.LodPixelError と同じ。c01 の GPU 時間は Masked(葉)の影の費用が主因(MeshletCookQuality.md §46)なので、
+	// 葉だけ粗い切り口にして影の費用と画の差を測る(§48)。
+	CVarFloat GCVarShadowMeshletLodErrorMasked(u8"r.Shadow.Meshlet.LodPixelError.Masked", 0.0f,
+		u8"Masked(アルファテスト)のスロットを含むインスタンスだけのシャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。"
+		u8"0 = r.Shadow.Meshlet.LodPixelError と同じ(既定)。> 0 でそのインスタンスだけこの値");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
 	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 1,
@@ -96,7 +101,7 @@ namespace zen
 	CVarInt GCVarShadowMeshletOcclusionMinTexels(u8"r.Shadow.Meshlet.Occlusion.MinHzbTexels", 32,
 		u8"シャドウ meshlet の occlusion をスキップする粗さ閾値(r.VisBuffer.Occlusion.MinHzbTexels のシャドウ版。未検証のため旧既定 32 のまま)");
 	CVarInt GCVarVisBufferClusterLod(u8"r.VisBuffer.ClusterLod", 1,
-		u8"クラスタ LOD DAG cut: 0=LOD0固定(全細) 1=per-cluster cut(近細/遠粗)");
+		u8"クラスタ LOD DAG cut: 0=LOD0を要求(未常駐は代用、旧cookは誤差0の切り口) 1=per-cluster cut(近細/遠粗)");
 	CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,
 		u8"VisBuffer ソフトウェアラスタ(Nanite 型・要 Int64Atomics): 0=Off(HW) 1=全 SW 2=ハイブリッド(小=SW/大=HW)");
 	CVarInt GCVarVisBufferSwRasterWavePack(u8"r.VisBuffer.SwRaster.WavePack", 0,

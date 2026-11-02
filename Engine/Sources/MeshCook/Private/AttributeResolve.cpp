@@ -7,7 +7,11 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
+#include <numeric>
 #include <optional>
+#include <queue>
+#include <tuple>
 #include <utility>
 
 // 属性(法線・接線)のウェッジごとの取り直し(Docs/Design/MeshletCookQuality.md §18)。
@@ -704,6 +708,956 @@ namespace zen
 		}
 	}
 
+	// §51 A 案: 簡約の後に、位置と接続を固定したまま法線の共有を選び直して解き直す(MeshletAttributeResolve::Refit)。
+	//   1. 観測 = 固定方向集合(フィボナッチ球)の正射影ラスタ。元の面(sourceTriangles)の補間法線を目標に、出力の三角形の画素(三角形・重心重み)と組にする。
+	//      目標が出力の面法線と逆向き(内積 < 0)の観測は捨てる(薄い部品の裏や硬いエッジの向こう側を拾った対応)。
+	//   2. 角(三角形の頂点)ごとに独立の法線を解く(損失 = 1 − cos(補間して正規化した法線, 目標) の平均 + 減衰 × |n − n0|²。Adam・固定歩数)。
+	//      Lock の頂点(グループ境界・サブメッシュ境界)の角は定数。
+	//   3. 共有を選ぶ: 同じ元の頂点の角どうしを、損失の増分が最小の併合から全体の優先度付きキューで併合し、組の数が予算(元の頂点数 × budgetFactor)になるまで続ける。
+	//      併合後は影響する候補の費用を積み直す(古い項目は版で捨てる)。
+	//   4. 組を未知数にして解き直し、組ごとに出力の頂点を決める(組の法線が元の頂点の法線と 1° 未満で元の頂点が未使用なら元の index、それ以外は複製を末尾へ足す)。
+	//   決定的(角の順・キューの同点は index 順・固定歩数)。MeshletCookQuality.md §51。
+	namespace wedge_refit
+	{
+		using wedge_resolve::V3;
+		using wedge_resolve::Sub;
+		using wedge_resolve::Add;
+		using wedge_resolve::Scale;
+		using wedge_resolve::Dot;
+		using wedge_resolve::Cross;
+		using wedge_resolve::Length;
+		using wedge_resolve::PositionOf;
+		using wedge_resolve::NormalOf;
+		using wedge_resolve::TangentOf;
+		using wedge_resolve::TryNormalize;
+		using wedge_resolve::OrthonormalTangent;
+
+		constexpr float kReuseCos{ 0.99984769f }; // cos(1°)
+
+		struct Observation final
+		{
+			uint32_t tri{ 0 };
+			float w[3]{};
+			float target[3]{};
+		};
+
+		[[nodiscard]] V3 NormalizedOr(const V3& a, const V3& fallback)
+		{
+			V3 out{};
+			return TryNormalize(a, out) ? out : fallback;
+		}
+
+		// 正射影 1 方向の格子。深度(小さいほど手前)・法線(float)・三角形番号 + 重心重み。
+		struct Grid final
+		{
+			uint32_t size{ 0 };
+			std::vector<float> depth{};
+			std::vector<float> normal{};   // ×3
+			std::vector<uint32_t> tri{};   // UINT32_MAX = 無し
+			std::vector<float> bary{};     // ×3
+			std::vector<size_t> touched{}; // 書いた画素(Reset はこれだけ戻す = グループごとに格子全体を塗り直さない。DAG の cook 時間)
+			void Reset(const uint32_t n, const bool withTriangles)
+			{
+				const size_t pixels{ static_cast<size_t>(n) * n };
+				if (size == n && depth.size() == pixels && (tri.size() == pixels) == withTriangles)
+				{
+					for (const size_t i : touched)
+					{
+						depth[i] = FLT_MAX;
+						normal[i * 3] = normal[i * 3 + 1] = normal[i * 3 + 2] = 0.0f;
+						if (withTriangles)
+						{
+							tri[i] = UINT32_MAX;
+							bary[i * 3] = bary[i * 3 + 1] = bary[i * 3 + 2] = 0.0f;
+						}
+					}
+					touched.clear();
+					return;
+				}
+				size = n;
+				depth.assign(pixels, FLT_MAX);
+				normal.assign(pixels * 3, 0.0f);
+				tri.clear();
+				bary.clear();
+				if (withTriangles)
+				{
+					tri.assign(pixels, UINT32_MAX);
+					bary.assign(pixels * 3, 0.0f);
+				}
+				touched.clear();
+			}
+		};
+
+		struct Frame final
+		{
+			V3 d{}, u{}, v{};
+			V3 center{};
+			float radius{ 1.0f };
+		};
+
+		void FibonacciDirections(const uint32_t count, std::vector<V3>& out)
+		{
+			out.resize(count);
+			const double golden{ static_cast<double>(Math::Pi) * (3.0 - std::sqrt(5.0)) };
+			for (uint32_t i = 0; i < count; ++i)
+			{
+				const double z{ 1.0 - 2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(count) };
+				const double r{ std::sqrt(std::max(0.0, 1.0 - z * z)) };
+				const double phi{ golden * static_cast<double>(i) + 0.37 }; // 軸・角の方向(評価に使う集合)と重ならないよう位相をずらす
+				out[i] = { static_cast<float>(r * std::cos(phi)), static_cast<float>(z), static_cast<float>(r * std::sin(phi)) };
+			}
+		}
+
+		[[nodiscard]] Frame FrameOf(const V3& d, const V3& center, const float radius)
+		{
+			Frame frame{};
+			frame.d = d;
+			const V3 helper{ std::fabs(d.y) < 0.9f ? V3{ 0.0f, 1.0f, 0.0f } : V3{ 1.0f, 0.0f, 0.0f } };
+			frame.u = NormalizedOr(Cross(helper, d), V3{ 1.0f, 0.0f, 0.0f });
+			frame.v = Cross(d, frame.u);
+			frame.center = center;
+			frame.radius = radius;
+			return frame;
+		}
+
+		// 三角形列を深度テスト付きでラスタ(画素中心。辺の上は内側。向きは問わない)。法線は頂点法線の重心補間(正規化。退化なら面の法線)。
+		// withTriangles なら三角形番号(列の中の位置 ÷ 3)と重心重みも書く。
+		void Rasterize(const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const Frame& frame, Grid& grid, const bool withTriangles)
+		{
+			const uint32_t n{ grid.size };
+			const float scale{ static_cast<float>(n) / (2.0f * frame.radius) };
+			for (size_t t = 0; t + 2 < indices.size(); t += 3)
+			{
+				float x[3], y[3], z[3];
+				V3 p[3], vn[3];
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					p[k] = PositionOf(mesh, indices[t + k]);
+					const V3 q{ Sub(p[k], frame.center) };
+					x[k] = (Dot(q, frame.u) + frame.radius) * scale;
+					y[k] = (Dot(q, frame.v) + frame.radius) * scale;
+					z[k] = Dot(q, frame.d);
+					vn[k] = NormalOf(mesh, indices[t + k]);
+				}
+				const float area{ (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]) };
+				if (!(std::fabs(area) > 1.0e-12f))
+				{
+					continue;
+				}
+				const V3 face{ NormalizedOr(Cross(Sub(p[1], p[0]), Sub(p[2], p[0])), V3{ 0.0f, 0.0f, 1.0f }) };
+				const float sign{ area > 0.0f ? 1.0f : -1.0f };
+				const float invArea{ 1.0f / std::fabs(area) };
+				const int32_t x0{ (std::max)(0, static_cast<int32_t>(std::floor((std::min)(x[0], (std::min)(x[1], x[2])) - 0.5f))) };
+				const int32_t x1{ (std::min)(static_cast<int32_t>(n) - 1, static_cast<int32_t>(std::ceil((std::max)(x[0], (std::max)(x[1], x[2])) - 0.5f))) };
+				const int32_t y0{ (std::max)(0, static_cast<int32_t>(std::floor((std::min)(y[0], (std::min)(y[1], y[2])) - 0.5f))) };
+				const int32_t y1{ (std::min)(static_cast<int32_t>(n) - 1, static_cast<int32_t>(std::ceil((std::max)(y[0], (std::max)(y[1], y[2])) - 0.5f))) };
+				for (int32_t py = y0; py <= y1; ++py)
+				{
+					const float cy{ static_cast<float>(py) + 0.5f };
+					for (int32_t px = x0; px <= x1; ++px)
+					{
+						const float cx{ static_cast<float>(px) + 0.5f };
+						const float e0{ ((x[1] - x[0]) * (cy - y[0]) - (cx - x[0]) * (y[1] - y[0])) * sign };
+						const float f1{ ((x[2] - x[1]) * (cy - y[1]) - (cx - x[1]) * (y[2] - y[1])) * sign };
+						const float f2{ ((x[0] - x[2]) * (cy - y[2]) - (cx - x[2]) * (y[0] - y[2])) * sign };
+						if (e0 < 0.0f || f1 < 0.0f || f2 < 0.0f)
+						{
+							continue;
+						}
+						const float w0{ f1 * invArea }, w1{ f2 * invArea }, w2{ e0 * invArea };
+						const float depth{ w0 * z[0] + w1 * z[1] + w2 * z[2] };
+						const size_t i{ static_cast<size_t>(py) * n + static_cast<size_t>(px) };
+						if (!(depth < grid.depth[i]))
+						{
+							continue;
+						}
+						if (grid.depth[i] == FLT_MAX)
+						{
+							grid.touched.push_back(i);
+						}
+						grid.depth[i] = depth;
+						const V3 normal{ NormalizedOr(Add(Add(Scale(vn[0], w0), Scale(vn[1], w1)), Scale(vn[2], w2)), face) };
+						grid.normal[i * 3] = normal.x;
+						grid.normal[i * 3 + 1] = normal.y;
+						grid.normal[i * 3 + 2] = normal.z;
+						if (withTriangles)
+						{
+							grid.tri[i] = static_cast<uint32_t>(t / 3);
+							grid.bary[i * 3] = w0;
+							grid.bary[i * 3 + 1] = w1;
+							grid.bary[i * 3 + 2] = w2;
+						}
+					}
+				}
+			}
+		}
+
+		// 観測を作る(元の面 → 目標の法線、出力 → 三角形と重み)。
+		void BuildObservations(const RenderMeshData& mesh, const std::vector<uint32_t>& sourceTriangles, const std::vector<uint32_t>& indices,
+			const MeshletRefitSettings& settings, std::vector<Observation>& out, RefitStats& stats)
+		{
+			V3 lo{ FLT_MAX, FLT_MAX, FLT_MAX }, hi{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			const auto extend = [&](const std::vector<uint32_t>& list)
+			{
+				for (const uint32_t v : list)
+				{
+					const V3 p{ PositionOf(mesh, v) };
+					lo = { (std::min)(lo.x, p.x), (std::min)(lo.y, p.y), (std::min)(lo.z, p.z) };
+					hi = { (std::max)(hi.x, p.x), (std::max)(hi.y, p.y), (std::max)(hi.z, p.z) };
+				}
+			};
+			extend(sourceTriangles);
+			extend(indices);
+			if (!(lo.x <= hi.x))
+			{
+				return;
+			}
+			const V3 center{ Scale(Add(lo, hi), 0.5f) };
+			const float radius{ (std::max)(1.0e-6f, Length(Sub(hi, lo)) * 0.5f) };
+			std::vector<V3> dirs{};
+			FibonacciDirections(std::max(settings.directions, 1u), dirs);
+			// 出力の面法線(逆向きの観測の判定)。
+			std::vector<V3> faceNormal(indices.size() / 3);
+			for (size_t t = 0; t + 2 < indices.size(); t += 3)
+			{
+				const V3 a{ PositionOf(mesh, indices[t]) }, b{ PositionOf(mesh, indices[t + 1]) }, c{ PositionOf(mesh, indices[t + 2]) };
+				faceNormal[t / 3] = NormalizedOr(Cross(Sub(b, a), Sub(c, a)), V3{ 0.0f, 0.0f, 0.0f });
+			}
+			Grid source{}, output{};
+			const uint32_t size{ std::clamp(settings.resolution, 16u, 1024u) };
+			for (const V3& d : dirs)
+			{
+				const Frame frame{ FrameOf(d, center, radius) };
+				source.Reset(size, false);
+				output.Reset(size, true);
+				Rasterize(mesh, sourceTriangles, frame, source, false);
+				Rasterize(mesh, indices, frame, output, true);
+				for (size_t i = 0; i < output.tri.size(); ++i)
+				{
+					if (output.tri[i] == UINT32_MAX || source.depth[i] == FLT_MAX)
+					{
+						continue;
+					}
+					++stats.observations;
+					const V3 target{ source.normal[i * 3], source.normal[i * 3 + 1], source.normal[i * 3 + 2] };
+					if (Dot(target, faceNormal[output.tri[i]]) < 0.0f)
+					{
+						++stats.droppedWrongSide;
+						continue;
+					}
+					Observation o{};
+					o.tri = output.tri[i];
+					std::copy(&output.bary[i * 3], &output.bary[i * 3] + 3, o.w);
+					o.target[0] = target.x;
+					o.target[1] = target.y;
+					o.target[2] = target.z;
+					out.push_back(o);
+				}
+			}
+		}
+
+		// 共有ラスタ(資産の元の面を固定方向で 1 回描く。RefitSourceRaster)。
+		void BuildSourceRaster(const RenderMeshData& mesh, const std::vector<uint32_t>& sourceTriangles, const MeshletRefitSettings& settings, RefitSourceRaster& out)
+		{
+			out = RefitSourceRaster{};
+			V3 lo{ FLT_MAX, FLT_MAX, FLT_MAX }, hi{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			for (const uint32_t v : sourceTriangles)
+			{
+				const V3 p{ PositionOf(mesh, v) };
+				lo = { (std::min)(lo.x, p.x), (std::min)(lo.y, p.y), (std::min)(lo.z, p.z) };
+				hi = { (std::max)(hi.x, p.x), (std::max)(hi.y, p.y), (std::max)(hi.z, p.z) };
+			}
+			if (sourceTriangles.size() < 3 || !(lo.x <= hi.x))
+			{
+				return;
+			}
+			const V3 center{ Scale(Add(lo, hi), 0.5f) };
+			const float radius{ (std::max)(1.0e-6f, Length(Sub(hi, lo)) * 0.5f) };
+			std::vector<V3> dirs{};
+			FibonacciDirections(std::max(settings.directions, 1u), dirs);
+			const uint32_t size{ std::clamp(settings.resolution, 16u, 2048u) };
+			out.size = size;
+			out.center[0] = center.x;
+			out.center[1] = center.y;
+			out.center[2] = center.z;
+			out.radius = radius;
+			out.pixelWorld = 2.0f * radius / static_cast<float>(size);
+			const size_t pixels{ static_cast<size_t>(size) * size };
+			out.directions.resize(dirs.size() * 3);
+			out.depth.resize(dirs.size() * pixels);
+			out.normal.resize(dirs.size() * pixels * 3);
+			Grid grid{};
+			for (size_t k = 0; k < dirs.size(); ++k)
+			{
+				out.directions[k * 3] = dirs[k].x;
+				out.directions[k * 3 + 1] = dirs[k].y;
+				out.directions[k * 3 + 2] = dirs[k].z;
+				grid.Reset(size, false);
+				Rasterize(mesh, sourceTriangles, FrameOf(dirs[k], center, radius), grid, false);
+				std::copy(grid.depth.begin(), grid.depth.end(), out.depth.begin() + static_cast<ptrdiff_t>(k * pixels));
+				for (size_t i = 0; i < pixels * 3; ++i)
+				{
+					out.normal[k * pixels * 3 + i] = static_cast<int8_t>(std::lround(std::clamp(grid.normal[i], -1.0f, 1.0f) * 127.0f));
+				}
+			}
+		}
+
+		// 共有ラスタに対する観測: 出力の三角形を同じ枠で走査し、画素の深度が元の面の深度と許容差の中なら(= 元の面でその画素に見える面)その画素の
+		// 元の法線を目標にする(出力側の深度バッファは持たない = 出力どうしの重なりは、許容差の中なら両方とも観測になる)。逆向きは捨てる。
+		void BuildObservationsShared(const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const RefitSourceRaster& shared,
+			const float depthTolerance, std::vector<Observation>& out, RefitStats& stats)
+		{
+			const uint32_t n{ shared.size };
+			if (n == 0 || indices.size() < 3)
+			{
+				return;
+			}
+			const size_t pixels{ static_cast<size_t>(n) * n };
+			const V3 center{ shared.center[0], shared.center[1], shared.center[2] };
+			const float scale{ static_cast<float>(n) / (2.0f * shared.radius) };
+			const size_t directions{ shared.directions.size() / 3 };
+			for (size_t k = 0; k < directions; ++k)
+			{
+				const V3 d{ shared.directions[k * 3], shared.directions[k * 3 + 1], shared.directions[k * 3 + 2] };
+				const Frame frame{ FrameOf(d, center, shared.radius) };
+				const float* const sourceDepth{ shared.depth.data() + k * pixels };
+				const int8_t* const sourceNormal{ shared.normal.data() + k * pixels * 3 };
+				for (size_t t = 0; t + 2 < indices.size(); t += 3)
+				{
+					float x[3], y[3], z[3];
+					V3 p[3];
+					for (uint32_t j = 0; j < 3; ++j)
+					{
+						p[j] = PositionOf(mesh, indices[t + j]);
+						const V3 q{ Sub(p[j], frame.center) };
+						x[j] = (Dot(q, frame.u) + frame.radius) * scale;
+						y[j] = (Dot(q, frame.v) + frame.radius) * scale;
+						z[j] = Dot(q, frame.d);
+					}
+					const float area{ (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]) };
+					if (!(std::fabs(area) > 1.0e-12f))
+					{
+						continue;
+					}
+					const V3 face{ NormalizedOr(Cross(Sub(p[1], p[0]), Sub(p[2], p[0])), V3{ 0.0f, 0.0f, 0.0f }) };
+					const float sign{ area > 0.0f ? 1.0f : -1.0f };
+					const float invArea{ 1.0f / std::fabs(area) };
+					const int32_t x0{ (std::max)(0, static_cast<int32_t>(std::floor((std::min)(x[0], (std::min)(x[1], x[2])) - 0.5f))) };
+					const int32_t x1{ (std::min)(static_cast<int32_t>(n) - 1, static_cast<int32_t>(std::ceil((std::max)(x[0], (std::max)(x[1], x[2])) - 0.5f))) };
+					const int32_t y0{ (std::max)(0, static_cast<int32_t>(std::floor((std::min)(y[0], (std::min)(y[1], y[2])) - 0.5f))) };
+					const int32_t y1{ (std::min)(static_cast<int32_t>(n) - 1, static_cast<int32_t>(std::ceil((std::max)(y[0], (std::max)(y[1], y[2])) - 0.5f))) };
+					for (int32_t py = y0; py <= y1; ++py)
+					{
+						const float cy{ static_cast<float>(py) + 0.5f };
+						for (int32_t px = x0; px <= x1; ++px)
+						{
+							const float cx{ static_cast<float>(px) + 0.5f };
+							const float e0{ ((x[1] - x[0]) * (cy - y[0]) - (cx - x[0]) * (y[1] - y[0])) * sign };
+							const float f1{ ((x[2] - x[1]) * (cy - y[1]) - (cx - x[1]) * (y[2] - y[1])) * sign };
+							const float f2{ ((x[0] - x[2]) * (cy - y[2]) - (cx - x[2]) * (y[0] - y[2])) * sign };
+							if (e0 < 0.0f || f1 < 0.0f || f2 < 0.0f)
+							{
+								continue;
+							}
+							const size_t i{ static_cast<size_t>(py) * n + static_cast<size_t>(px) };
+							if (sourceDepth[i] == FLT_MAX)
+							{
+								continue;
+							}
+							const float w0{ f1 * invArea }, w1{ f2 * invArea }, w2{ e0 * invArea };
+							const float depth{ w0 * z[0] + w1 * z[1] + w2 * z[2] };
+							if (!(std::fabs(depth - sourceDepth[i]) <= depthTolerance))
+							{
+								continue;
+							}
+							++stats.observations;
+							const V3 target{ NormalizedOr(V3{ static_cast<float>(sourceNormal[i * 3]), static_cast<float>(sourceNormal[i * 3 + 1]), static_cast<float>(sourceNormal[i * 3 + 2]) }, V3{ 0.0f, 0.0f, 0.0f }) };
+							if (Dot(target, face) < 0.0f)
+							{
+								++stats.droppedWrongSide;
+								continue;
+							}
+							Observation o{};
+							o.tri = static_cast<uint32_t>(t / 3);
+							o.w[0] = w0;
+							o.w[1] = w1;
+							o.w[2] = w2;
+							o.target[0] = target.x;
+							o.target[1] = target.y;
+							o.target[2] = target.z;
+							out.push_back(o);
+						}
+					}
+				}
+			}
+		}
+
+		// 線形最小二乗: 損失 = mean|Σ w·n − t|²(正規化なし)+ damping' × mean|n − n0|² を正規方程式で解く(三角形ごとの 3×3 ブロックに集計 → 変数ごとの疎行列 →
+		// 共役勾配 固定回数)。解いた後に正規化。Adam と同じ入出力。
+		void FitNormalsLinear(const std::vector<Observation>& obs, const std::vector<uint32_t>& unknownOfCorner, const std::vector<V3>& cornerConstant,
+			std::vector<V3>& variables, const std::vector<V3>& initial, const MeshletRefitSettings& settings)
+		{
+			const size_t nv{ variables.size() };
+			if (nv == 0 || obs.empty())
+			{
+				return;
+			}
+			const size_t triangles{ unknownOfCorner.size() / 3 };
+			std::vector<double> block(triangles * 9, 0.0); // 三角形ごとの Σ w_k w_l
+			std::vector<V3> rhsCorner(unknownOfCorner.size(), V3{}); // 角ごとの Σ w_k (t − Σ_const w_l c_l)
+			const float invK{ 1.0f / static_cast<float>(obs.size()) };
+			for (const Observation& o : obs)
+			{
+				V3 t{ o.target[0], o.target[1], o.target[2] };
+				for (uint32_t l = 0; l < 3; ++l)
+				{
+					const uint32_t c{ o.tri * 3 + l };
+					if (unknownOfCorner[c] == UINT32_MAX)
+					{
+						t = Sub(t, Scale(cornerConstant[c], o.w[l]));
+					}
+				}
+				double* const b{ block.data() + static_cast<size_t>(o.tri) * 9 };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const uint32_t c{ o.tri * 3 + k };
+					if (unknownOfCorner[c] == UINT32_MAX)
+					{
+						continue;
+					}
+					rhsCorner[c] = Add(rhsCorner[c], Scale(t, o.w[k] * invK));
+					for (uint32_t l = 0; l < 3; ++l)
+					{
+						b[k * 3 + l] += static_cast<double>(o.w[k]) * static_cast<double>(o.w[l]) * static_cast<double>(invK);
+					}
+				}
+			}
+			// 変数ごとの疎行列(行 = 変数。列は三角形の他の角の変数。同じ変数が同じ三角形に 2 回現れる(併合後)分も足す)。
+			std::vector<std::vector<std::pair<uint32_t, double>>> rows(nv);
+			std::vector<V3> rhs(nv, V3{});
+			std::vector<double> diagonal(nv, 0.0);
+			for (size_t t = 0; t < triangles; ++t)
+			{
+				const double* const b{ block.data() + t * 9 };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const uint32_t ik{ unknownOfCorner[t * 3 + k] };
+					if (ik == UINT32_MAX)
+					{
+						continue;
+					}
+					rhs[ik] = Add(rhs[ik], rhsCorner[t * 3 + k]);
+					for (uint32_t l = 0; l < 3; ++l)
+					{
+						const uint32_t il{ unknownOfCorner[t * 3 + l] };
+						if (il == UINT32_MAX)
+						{
+							continue;
+						}
+						if (il == ik)
+						{
+							diagonal[ik] += b[k * 3 + l];
+						}
+						else
+						{
+							rows[ik].emplace_back(il, b[k * 3 + l]);
+						}
+					}
+				}
+			}
+			const double damp{ 2.0 * static_cast<double>(settings.damping) / static_cast<double>(nv) };
+			for (size_t i = 0; i < nv; ++i)
+			{
+				std::sort(rows[i].begin(), rows[i].end(), [](const auto& a, const auto& b) { return a.first < b.first; }); // 決定的な加算順
+				diagonal[i] += damp;
+				rhs[i] = Add(rhs[i], Scale(initial[i], static_cast<float>(damp)));
+			}
+			const auto multiply = [&](const std::vector<V3>& x, std::vector<V3>& y)
+			{
+				for (size_t i = 0; i < nv; ++i)
+				{
+					V3 s{ Scale(x[i], static_cast<float>(diagonal[i])) };
+					for (const auto& [j, a] : rows[i])
+					{
+						s = Add(s, Scale(x[j], static_cast<float>(a)));
+					}
+					y[i] = s;
+				}
+			};
+			// 共役勾配(3 軸を同時に。初期値 = initial)。
+			std::vector<V3> x{ initial }, r(nv), p(nv), q(nv);
+			multiply(x, q);
+			double rr{ 0.0 };
+			for (size_t i = 0; i < nv; ++i)
+			{
+				r[i] = Sub(rhs[i], q[i]);
+				p[i] = r[i];
+				rr += static_cast<double>(Dot(r[i], r[i]));
+			}
+			for (uint32_t it = 0; it < settings.linearIterations && rr > 1.0e-20; ++it)
+			{
+				multiply(p, q);
+				double pq{ 0.0 };
+				for (size_t i = 0; i < nv; ++i)
+				{
+					pq += static_cast<double>(Dot(p[i], q[i]));
+				}
+				if (!(pq > 0.0))
+				{
+					break;
+				}
+				const float alpha{ static_cast<float>(rr / pq) };
+				double rrNext{ 0.0 };
+				for (size_t i = 0; i < nv; ++i)
+				{
+					x[i] = Add(x[i], Scale(p[i], alpha));
+					r[i] = Sub(r[i], Scale(q[i], alpha));
+					rrNext += static_cast<double>(Dot(r[i], r[i]));
+				}
+				const float beta{ static_cast<float>(rrNext / rr) };
+				rr = rrNext;
+				for (size_t i = 0; i < nv; ++i)
+				{
+					p[i] = Add(r[i], Scale(p[i], beta));
+				}
+			}
+			for (size_t i = 0; i < nv; ++i)
+			{
+				variables[i] = NormalizedOr(x[i], initial[i]);
+			}
+		}
+
+		// 損失 = mean(1 − cos(補間して正規化した法線, 目標)) + damping × mean|n − n0|²。unknown[c] = 角 c の未知数番号(UINT32_MAX = 定数)。
+		// variables = 未知数の法線(入出力)、constants = 定数の角の法線(角ごと)。Adam・固定歩数。
+		void FitNormals(const std::vector<Observation>& obs, const std::vector<uint32_t>& unknownOfCorner, const std::vector<V3>& cornerConstant,
+			std::vector<V3>& variables, const std::vector<V3>& initial, const MeshletRefitSettings& settings)
+		{
+			const size_t nv{ variables.size() };
+			if (nv == 0 || obs.empty())
+			{
+				return;
+			}
+			std::vector<V3> m(nv, V3{}), v(nv, V3{}), g(nv, V3{});
+			const float invK{ 1.0f / static_cast<float>(obs.size()) };
+			const float lr{ settings.learningRate };
+			const float b1{ 0.9f }, b2{ 0.999f };
+			float b1t{ 1.0f }, b2t{ 1.0f };
+			for (uint32_t it = 1; it <= settings.iterations; ++it)
+			{
+				for (V3& x : g)
+				{
+					x = V3{};
+				}
+				for (const Observation& o : obs)
+				{
+					V3 n{};
+					V3 corner[3];
+					uint32_t id[3];
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						const uint32_t c{ o.tri * 3 + k };
+						id[k] = unknownOfCorner[c];
+						corner[k] = id[k] == UINT32_MAX ? cornerConstant[c] : variables[id[k]];
+						n = Add(n, Scale(corner[k], o.w[k]));
+					}
+					const float len{ Length(n) };
+					if (!(len > 1.0e-12f))
+					{
+						continue;
+					}
+					const V3 nh{ Scale(n, 1.0f / len) };
+					const V3 target{ o.target[0], o.target[1], o.target[2] };
+					const float cosine{ Dot(nh, target) };
+					// d(1 − cos)/dn = −(target − cos·nh) / |n|
+					const V3 gn{ Scale(Sub(target, Scale(nh, cosine)), -invK / len) };
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						if (id[k] != UINT32_MAX)
+						{
+							g[id[k]] = Add(g[id[k]], Scale(gn, o.w[k]));
+						}
+					}
+				}
+				b1t *= b1;
+				b2t *= b2;
+				const float damp{ 2.0f * settings.damping / static_cast<float>(nv) };
+				for (size_t i = 0; i < nv; ++i)
+				{
+					const V3 grad{ Add(g[i], Scale(Sub(variables[i], initial[i]), damp)) };
+					m[i] = Add(Scale(m[i], b1), Scale(grad, 1.0f - b1));
+					v[i] = { b2 * v[i].x + (1.0f - b2) * grad.x * grad.x, b2 * v[i].y + (1.0f - b2) * grad.y * grad.y, b2 * v[i].z + (1.0f - b2) * grad.z * grad.z };
+					const V3 mh{ Scale(m[i], 1.0f / (1.0f - b1t)) };
+					const V3 vh{ Scale(v[i], 1.0f / (1.0f - b2t)) };
+					variables[i].x -= lr * mh.x / (std::sqrt(vh.x) + 1.0e-12f);
+					variables[i].y -= lr * mh.y / (std::sqrt(vh.y) + 1.0e-12f);
+					variables[i].z -= lr * mh.z / (std::sqrt(vh.z) + 1.0e-12f);
+				}
+			}
+			for (size_t i = 0; i < nv; ++i)
+			{
+				variables[i] = NormalizedOr(variables[i], initial[i]);
+			}
+		}
+
+		struct MergeCandidate final
+		{
+			double cost{ 0.0 };
+			uint32_t a{ 0 }, b{ 0 };
+			uint32_t versionA{ 0 }, versionB{ 0 };
+			bool operator>(const MergeCandidate& o) const
+			{
+				return std::tie(cost, a, b) > std::tie(o.cost, o.a, o.b);
+			}
+		};
+
+		RefitStats RefitWedgeNormalsImpl(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+			const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices, const MeshletRefitSettings& settings,
+			std::vector<uint32_t>* const appendedFrom, const RefitSourceRaster* const shared, const float depthTolerance)
+		{
+			RefitStats stats{};
+			const size_t cornerCount{ indices.size() };
+			if (cornerCount < 3 || (shared == nullptr && sourceTriangles.size() < 3))
+			{
+				return stats;
+			}
+			const auto isLocked = [&](const uint32_t v) { return v < lock.size() && lock[v] != 0; };
+			// 1. 観測(共有ラスタがあれば出力だけを描く)。
+			std::vector<Observation> obs{};
+			if (shared != nullptr)
+			{
+				BuildObservationsShared(mesh, indices, *shared, (std::max)(depthTolerance, settings.depthTolerancePixels * shared->pixelWorld), obs, stats);
+			}
+			else
+			{
+				BuildObservations(mesh, sourceTriangles, indices, settings, obs, stats);
+			}
+			stats.observationBytes = obs.size() * sizeof(Observation);
+			if (obs.empty())
+			{
+				return stats;
+			}
+			// 2. 角ごとに独立の法線(Lock の頂点の角は定数)。
+			std::vector<V3> cornerNormal(cornerCount);
+			std::vector<uint32_t> unknownOfCorner(cornerCount, UINT32_MAX);
+			std::vector<V3> variables{}, initial{};
+			for (size_t c = 0; c < cornerCount; ++c)
+			{
+				cornerNormal[c] = NormalizedOr(NormalOf(mesh, indices[c]), V3{ 0.0f, 0.0f, 1.0f });
+				if (!isLocked(indices[c]))
+				{
+					unknownOfCorner[c] = static_cast<uint32_t>(variables.size());
+					variables.push_back(cornerNormal[c]);
+					initial.push_back(cornerNormal[c]);
+				}
+			}
+			stats.corners = static_cast<uint32_t>(variables.size());
+			(settings.linearSolve ? FitNormalsLinear : FitNormals)(obs, unknownOfCorner, cornerNormal, variables, initial, settings);
+			for (size_t c = 0; c < cornerCount; ++c)
+			{
+				if (unknownOfCorner[c] != UINT32_MAX)
+				{
+					cornerNormal[c] = variables[unknownOfCorner[c]];
+				}
+			}
+			// 3. 共有を選ぶ(同じ元の頂点の角どうし。Lock の角は併合しない)。観測の重み = 角が受ける重みの和。
+			std::vector<float> cornerWeight(cornerCount, 0.0f);
+			for (const Observation& o : obs)
+			{
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					cornerWeight[o.tri * 3 + k] += o.w[k];
+				}
+			}
+			// 元の頂点ごとの角の列(角の順)。
+			std::vector<std::pair<uint32_t, uint32_t>> byVertex{};
+			byVertex.reserve(cornerCount);
+			for (uint32_t c = 0; c < cornerCount; ++c)
+			{
+				byVertex.emplace_back(indices[c], c);
+			}
+			std::stable_sort(byVertex.begin(), byVertex.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+			std::vector<uint32_t> groupOfCorner(cornerCount);
+			std::iota(groupOfCorner.begin(), groupOfCorner.end(), 0u);
+			std::vector<V3> groupSum(cornerCount);
+			std::vector<std::vector<uint32_t>> members(cornerCount);
+			std::vector<uint32_t> version(cornerCount, 0);
+			std::vector<unsigned char> alive(cornerCount, 1);
+			for (uint32_t c = 0; c < cornerCount; ++c)
+			{
+				groupSum[c] = Scale(cornerNormal[c], cornerWeight[c]);
+				members[c] = { c };
+			}
+			const auto groupNormal = [&](const uint32_t g) { return NormalizedOr(groupSum[g], cornerNormal[members[g].front()]); };
+			const auto groupCost = [&](const uint32_t g, const V3& n)
+			{
+				double cost{ 0.0 };
+				for (const uint32_t c : members[g])
+				{
+					cost += static_cast<double>(cornerWeight[c]) * (1.0 - static_cast<double>(Dot(cornerNormal[c], n)));
+				}
+				return cost;
+			};
+			const auto mergeCost = [&](const uint32_t a, const uint32_t b)
+			{
+				const V3 merged{ NormalizedOr(Add(groupSum[a], groupSum[b]), groupNormal(a)) };
+				return groupCost(a, merged) + groupCost(b, merged) - groupCost(a, groupNormal(a)) - groupCost(b, groupNormal(b));
+			};
+			// 元の頂点ごとの候補(Lock の角は 1 角 1 組のまま)。
+			size_t groups{ cornerCount };
+			std::priority_queue<MergeCandidate, std::vector<MergeCandidate>, std::greater<MergeCandidate>> heap{};
+			std::vector<std::vector<uint32_t>> peers(cornerCount); // 角 → 同じ元の頂点の角(併合候補の相手。自分も含む)
+			size_t uniqueVertices{ 0 };
+			for (size_t begin = 0; begin < byVertex.size();)
+			{
+				size_t end{ begin };
+				while (end < byVertex.size() && byVertex[end].first == byVertex[begin].first)
+				{
+					++end;
+				}
+				++uniqueVertices;
+				if (isLocked(byVertex[begin].first))
+				{
+					// Lock の頂点: 角を最初から 1 組にする(費用なし。併合の候補にはしない)。
+					const uint32_t first{ byVertex[begin].second };
+					for (size_t i = begin + 1; i < end; ++i)
+					{
+						const uint32_t c{ byVertex[i].second };
+						groupOfCorner[c] = first;
+						members[first].push_back(c);
+						members[c].clear();
+						alive[c] = 0;
+						--groups;
+					}
+				}
+				else
+				{
+					std::vector<uint32_t> list{};
+					for (size_t i = begin; i < end; ++i)
+					{
+						list.push_back(byVertex[i].second);
+					}
+					for (const uint32_t c : list)
+					{
+						peers[c] = list;
+					}
+					for (size_t i = 0; i < list.size(); ++i)
+					{
+						for (size_t j = i + 1; j < list.size(); ++j)
+						{
+							heap.push(MergeCandidate{ mergeCost(list[i], list[j]), list[i], list[j], 0, 0 });
+						}
+					}
+				}
+				begin = end;
+			}
+			const size_t budget{ (std::max<size_t>)(uniqueVertices, static_cast<size_t>(std::llround(static_cast<double>(uniqueVertices) * (std::max)(settings.budgetFactor, 0.0f)))) };
+			stats.budget = static_cast<uint32_t>(budget);
+			stats.inputVertices = static_cast<uint32_t>(uniqueVertices);
+			while (groups > budget && !heap.empty())
+			{
+				const MergeCandidate top{ heap.top() };
+				heap.pop();
+				if (!alive[top.a] || !alive[top.b] || version[top.a] != top.versionA || version[top.b] != top.versionB)
+				{
+					continue;
+				}
+				groupSum[top.a] = Add(groupSum[top.a], groupSum[top.b]);
+				members[top.a].insert(members[top.a].end(), members[top.b].begin(), members[top.b].end());
+				for (const uint32_t c : members[top.b])
+				{
+					groupOfCorner[c] = top.a;
+				}
+				members[top.b].clear();
+				alive[top.b] = 0;
+				++version[top.a];
+				--groups;
+				++stats.merges;
+				for (const uint32_t other : peers[top.a])
+				{
+					const uint32_t g{ groupOfCorner[other] };
+					if (g != top.a && alive[g] && other == members[g].front())
+					{
+						heap.push(MergeCandidate{ mergeCost(top.a, g), (std::min)(top.a, g), (std::max)(top.a, g), version[(std::min)(top.a, g)], version[(std::max)(top.a, g)] });
+					}
+				}
+			}
+			stats.groups = static_cast<uint32_t>(groups);
+			// 4. 組を未知数にして解き直す。
+			std::vector<uint32_t> unknownOfGroup(cornerCount, UINT32_MAX);
+			variables.clear();
+			initial.clear();
+			for (uint32_t c = 0; c < cornerCount; ++c)
+			{
+				const uint32_t g{ groupOfCorner[c] };
+				if (!alive[g] || isLocked(indices[c]))
+				{
+					continue;
+				}
+				if (unknownOfGroup[g] == UINT32_MAX)
+				{
+					unknownOfGroup[g] = static_cast<uint32_t>(variables.size());
+					variables.push_back(groupNormal(g));
+					initial.push_back(groupNormal(g));
+				}
+				unknownOfCorner[c] = unknownOfGroup[g];
+			}
+			(settings.linearSolve ? FitNormalsLinear : FitNormals)(obs, unknownOfCorner, cornerNormal, variables, initial, settings);
+			// 解き直した組の法線が元の頂点の法線より当てはめの損失を増やすなら元に戻す(組ごと。観測の損失を角の重みで組へ配り、
+			// 解いた値と元の値で比べる。組の間の相互作用は無視する近似)。= 当てはめの視点では元より悪くならない。
+			{
+				std::vector<V3> originalOfGroup(variables.size());
+				for (uint32_t c = 0; c < cornerCount; ++c)
+				{
+					if (unknownOfCorner[c] != UINT32_MAX)
+					{
+						originalOfGroup[unknownOfCorner[c]] = NormalizedOr(NormalOf(mesh, indices[c]), variables[unknownOfCorner[c]]);
+					}
+				}
+				std::vector<double> lossFit(variables.size(), 0.0), lossOriginal(variables.size(), 0.0);
+				const auto accumulate = [&](const std::vector<V3>& values, std::vector<double>& loss)
+				{
+					for (const Observation& o : obs)
+					{
+						V3 n{};
+						uint32_t id[3];
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const uint32_t c{ o.tri * 3 + k };
+							id[k] = unknownOfCorner[c];
+							n = Add(n, Scale(id[k] == UINT32_MAX ? cornerNormal[c] : values[id[k]], o.w[k]));
+						}
+						const V3 nh{ NormalizedOr(n, V3{ 0.0f, 0.0f, 1.0f }) };
+						const double l{ 1.0 - static_cast<double>(Dot(nh, V3{ o.target[0], o.target[1], o.target[2] })) };
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							if (id[k] != UINT32_MAX)
+							{
+								loss[id[k]] += l * static_cast<double>(o.w[k]);
+							}
+						}
+					}
+				};
+				accumulate(variables, lossFit);
+				accumulate(originalOfGroup, lossOriginal);
+				for (size_t i = 0; i < variables.size(); ++i)
+				{
+					if (lossFit[i] > lossOriginal[i])
+					{
+						variables[i] = originalOfGroup[i];
+						++stats.revertedGroups;
+					}
+				}
+			}
+			// 出力: 組ごとに頂点(元の頂点の法線と 1° 未満で未使用なら元の index、それ以外は複製)。角の順で決める。
+			// 複製の前に、既にある頂点(前の段が足した複製など。同じ位置の代表・UV・色・接線の w で法線が 1° 未満)を探す。見つかった数は常に数え、
+			// 使うのは settings.reuseExisting のときだけ(DAG で段ごとに同じ複製が積み上がる分の計測と抑止。§51)。既にある頂点は複数の組が共有してよい
+			// (互いに 1° 未満 = 取り込みの丸めと同じ幅)。
+			const float reuseCos{ std::cos(Math::DegreesToRadians((std::max)(settings.reuseDegrees, 0.0f))) }; // 既定 1° = kReuseCos
+			std::vector<std::vector<uint32_t>> verticesOfPosition(mesh.vertices.size());
+			for (uint32_t v = 0; v < static_cast<uint32_t>(mesh.vertices.size()); ++v)
+			{
+				const uint32_t p{ v < positionRemap.size() ? positionRemap[v] : v };
+				if (p < verticesOfPosition.size())
+				{
+					verticesOfPosition[p].push_back(v);
+				}
+			}
+			const auto findExisting = [&](const uint32_t v, const V3& n) -> uint32_t
+			{
+				const uint32_t p{ v < positionRemap.size() ? positionRemap[v] : v };
+				if (p >= verticesOfPosition.size())
+				{
+					return UINT32_MAX;
+				}
+				const StaticMeshVertex& source{ mesh.vertices[v] };
+				for (const uint32_t other : verticesOfPosition[p])
+				{
+					if (other == v)
+					{
+						continue;
+					}
+					const StaticMeshVertex& x{ mesh.vertices[other] };
+					if (x.uv[0] != source.uv[0] || x.uv[1] != source.uv[1] || x.tangent[3] != source.tangent[3])
+					{
+						continue;
+					}
+					if (!mesh.vertexAttributes.empty() && std::memcmp(&mesh.vertexAttributes[other], &mesh.vertexAttributes[v], sizeof(StaticMeshVertexAttributes)) != 0)
+					{
+						continue;
+					}
+					if (Dot(n, NormalizedOr(NormalOf(mesh, other), V3{ 0.0f, 0.0f, 0.0f })) >= reuseCos)
+					{
+						return other;
+					}
+				}
+				return UINT32_MAX;
+			};
+			std::vector<unsigned char> originalClaimed(mesh.vertices.size(), 0);
+			std::vector<uint32_t> outputOfGroup(cornerCount, UINT32_MAX);
+			for (uint32_t c = 0; c < cornerCount; ++c)
+			{
+				const uint32_t v{ indices[c] };
+				if (isLocked(v))
+				{
+					continue;
+				}
+				const uint32_t g{ groupOfCorner[c] };
+				if (outputOfGroup[g] == UINT32_MAX)
+				{
+					const V3 n{ variables[unknownOfGroup[g]] };
+					const V3 original{ NormalizedOr(NormalOf(mesh, v), n) };
+					const uint32_t existing{ Dot(n, original) >= reuseCos && !originalClaimed[v] ? UINT32_MAX : findExisting(v, n) };
+					if (existing != UINT32_MAX)
+					{
+						++stats.matchedExisting;
+					}
+					if (Dot(n, original) >= reuseCos && !originalClaimed[v])
+					{
+						originalClaimed[v] = 1;
+						outputOfGroup[g] = v;
+						++stats.reusedOriginal;
+					}
+					else if (existing != UINT32_MAX && settings.reuseExisting)
+					{
+						outputOfGroup[g] = existing;
+						++stats.reusedExisting;
+					}
+					else
+					{
+						StaticMeshVertex vertex{ mesh.vertices[v] };
+						vertex.normal[0] = n.x;
+						vertex.normal[1] = n.y;
+						vertex.normal[2] = n.z;
+						const V3 tangent{ OrthonormalTangent(n, TangentOf(mesh, v), TangentOf(mesh, v)) };
+						vertex.tangent[0] = tangent.x;
+						vertex.tangent[1] = tangent.y;
+						vertex.tangent[2] = tangent.z;
+						const uint32_t index{ static_cast<uint32_t>(mesh.vertices.size()) };
+						mesh.vertices.push_back(vertex);
+						if (!mesh.vertexAttributes.empty())
+						{
+							const StaticMeshVertexAttributes attributes{ mesh.vertexAttributes[v] };
+							mesh.vertexAttributes.push_back(attributes);
+						}
+						positionRemap.push_back(positionRemap[v]);
+						if (positionRemap[v] < verticesOfPosition.size())
+						{
+							verticesOfPosition[positionRemap[v]].push_back(index); // 後の組の候補にする(同じ呼び出しの中でも 1° 未満なら共有)
+						}
+						if (appendedFrom != nullptr)
+						{
+							appendedFrom->push_back(v);
+						}
+						outputOfGroup[g] = index;
+						++stats.appendedVertices;
+					}
+				}
+				indices[c] = outputOfGroup[g];
+			}
+			return stats;
+		}
+	}
+
 	WedgeResolveStats ResolveWedgeNormals(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap,
 		const std::vector<unsigned char>& lock, const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices,
 		const WedgeResolveSettings& settings, std::vector<uint32_t>* const appendedFrom)
@@ -720,5 +1674,17 @@ namespace zen
 	float EstimateWeldDegrees(const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const std::vector<uint32_t>& positionRemap)
 	{
 		return wedge_resolve::EstimateWeldDegreesImpl(mesh, indices, positionRemap);
+	}
+
+	RefitStats RefitWedgeNormals(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+		const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices, const MeshletRefitSettings& settings, std::vector<uint32_t>* const appendedFrom,
+		const RefitSourceRaster* const shared, const float depthTolerance)
+	{
+		return wedge_refit::RefitWedgeNormalsImpl(mesh, positionRemap, lock, sourceTriangles, indices, settings, appendedFrom, shared, depthTolerance);
+	}
+
+	void BuildRefitSourceRaster(const RenderMeshData& mesh, const std::vector<uint32_t>& sourceTriangles, const MeshletRefitSettings& settings, RefitSourceRaster& out)
+	{
+		wedge_refit::BuildSourceRaster(mesh, sourceTriangles, settings, out);
 	}
 }

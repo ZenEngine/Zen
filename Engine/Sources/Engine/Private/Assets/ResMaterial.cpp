@@ -534,7 +534,7 @@ namespace zen
 			{
 				const MaterialProductRtSource& source{ (*rtSources)[i] };
 				MaterialRtSource& resolved{ resolvedRtSources[i] };
-				if (source.status > 1 || source.textureChannel > 3 || source.uvSet > 1
+				if (source.status > 1 || source.textureChannel > 3 || source.uvSet > 1 || source.vertexColor > 1
 					|| (source.factorComponentCount != 0 && source.factorComponentCount != 1 && source.factorComponentCount != 3))
 				{
 					return false;
@@ -547,7 +547,8 @@ namespace zen
 				// (しきい値は RT が無条件に読むので、参照の無い「受けた」しきい値はブロック外を読む破損)。
 				const bool shapeValid{ i == kMaterialRtSourceBaseColor
 					|| (i == kMaterialRtSourceOpacity && source.factorComponentCount <= 1)
-					|| (i == kMaterialRtSourceClipValue && source.textureIndex == 0xFF && source.factorComponentCount == 1) };
+					|| (i == kMaterialRtSourceClipValue && source.textureIndex == 0xFF && source.factorComponentCount == 1
+						&& source.vertexColor == 0) };
 				if (!shapeValid)
 				{
 					return false;
@@ -584,6 +585,7 @@ namespace zen
 				resolved.constantScale[0] = source.constantScale.GetX();
 				resolved.constantScale[1] = source.constantScale.GetY();
 				resolved.constantScale[2] = source.constantScale.GetZ();
+				resolved.vertexColor = source.vertexColor != 0;
 				resolved.valid = true;
 			}
 		}

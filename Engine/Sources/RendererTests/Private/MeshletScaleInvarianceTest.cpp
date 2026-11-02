@@ -300,6 +300,8 @@ namespace zen::test
 			MeshletBuildOptions options{};
 			switch (config)
 			{
+			// 2026-10-16 から Sparse が既定(§25.7)。V3 は Sparse なしの旧既定として明示する(比較の基準を既定の変更に連れて動かさない)。
+			case Config::V3: options.simplifySparse = false; break;
 			case Config::V3Sparse: options.simplifySparse = true; break;
 			case Config::Hoppe: options.simplifier = MeshletSimplifier::Hoppe; break;
 			case Config::HoppeWeightsFromSource:
@@ -634,7 +636,7 @@ namespace zen::test
 		}
 	}
 
-	// Sparse(診断の opt-in)では、参照しない頂点を足しても(+1000 / −1000 のどちらでも)DAG がバイト一致する
+	// Sparse(2026-10-16 から既定)では、参照しない頂点を足しても(+1000 / −1000 のどちらでも)DAG がバイト一致する
 	// (簡約の位置の正規化がグループの頂点だけで決まる = 渡す頂点の範囲に依らない)。既定(V3)ではこれが成り立たない(§25)。
 	TEST(MeshletScaleInvariance, SparseIgnoresUnreferencedVertices)
 	{
@@ -668,7 +670,7 @@ namespace zen::test
 		}
 	}
 
-	// Sparse(診断の opt-in)では、1000 離した 2 つ目の像も単体と同じに簡約される。既定(V3)では正規化の範囲の遠い側の像の誤差が
+	// Sparse(2026-10-16 から既定)では、1000 離した 2 つ目の像も単体と同じに簡約される。既定(V3)では正規化の範囲の遠い側の像の誤差が
 	// 約 7 倍・同じ画面の大きさの三角形が約 2.5 倍になる(§25.2。ここでは確かめない)。
 	// 許容: 段 1 の誤差の比 ±30%、段の誤差の log2 比の平均 ±0.3、切り口の log2 比の平均 ±0.15(V3 は +1.32)。
 	TEST(MeshletScaleInvariance, SparseKeepsFarCopy)

@@ -68,7 +68,9 @@ namespace zen
 	* 読み込んだページ本体(書き換え前)の中身を検証する(fail-loud。壊れたページを GPU に置かない)。
 	* pageHeaders = このページのクラスタヘッダ(cook 時 = ページ先頭からの相対)。頂点参照がページの頂点数の中、
 	* 各クラスタの区画が頂点参照・三角形の区画の中、三角形のクラスタ内の頂点番号がクラスタの頂点数の中であること。
+	* 多材質クラスタは範囲表(三角形語の直後)が区画の中で不変条件を満たし、全 slot ≤ maxSlot(= サブメッシュの slot の最大)であること
+	* (MeshletMultiMaterialClusters.md F3 / F4-3)。
 	*/
 	[[nodiscard]] bool ValidateMeshStreamingPage(const MeshStreamingPage& page, Span<const std::byte> pageBytes,
-		Span<const StaticMeshMeshlet> pageHeaders);
+		Span<const StaticMeshMeshlet> pageHeaders, uint32_t maxSlot);
 }

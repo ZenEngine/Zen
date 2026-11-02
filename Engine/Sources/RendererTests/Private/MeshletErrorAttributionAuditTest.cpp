@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -595,7 +596,8 @@ namespace zen::test
 			std::vector<CookedEntry> entries{};
 			std::map<std::string, std::filesystem::path> sourceOf{};
 		};
-		[[nodiscard]] CookedCatalog CollectCookedCatalog(const std::filesystem::path& cookedDir)
+		// assetsDirOverride = 元の資産の置き場(空 = cookedDir の 2 つ上の Assets = Samples/Sandbox の配置)。
+		[[nodiscard]] CookedCatalog CollectCookedCatalog(const std::filesystem::path& cookedDir, const std::filesystem::path& assetsDirOverride = {})
 		{
 			CookedCatalog out{};
 			for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ cookedDir })
@@ -631,7 +633,7 @@ namespace zen::test
 				out.entries.push_back(e);
 			}
 			std::sort(out.entries.begin(), out.entries.end(), [](const CookedEntry& a, const CookedEntry& b) { return a.lod0Triangles > b.lod0Triangles; });
-			const std::filesystem::path assetsDir{ cookedDir.parent_path().parent_path() / "Assets" };
+			const std::filesystem::path assetsDir{ assetsDirOverride.empty() ? cookedDir.parent_path().parent_path() / "Assets" : assetsDirOverride };
 			std::error_code ec{};
 			for (std::filesystem::recursive_directory_iterator it{ assetsDir, ec }, end{}; it != end; it.increment(ec))
 			{
@@ -706,6 +708,7 @@ namespace zen::test
 			double lod0OutToIn99{ 0.0 }, lod0InToOut99{ 0.0 }, lod0Max{ 0.0 };
 			double prevAngle99{ 0.0 }, prevAngleMean{ 0.0 }, lod0Angle99{ 0.0 }, lod0AngleMean{ 0.0 };
 			double regionTriangles{ 0.0 };
+			double center[3]{ 0.0, 0.0, 0.0 }; // §47: グループの鍵(feat.csv と突き合わせる)
 		};
 
 		constexpr size_t kSamplesPerDirection{ 3000 };
@@ -739,6 +742,9 @@ namespace zen::test
 				r.level = group.level + 1;
 				r.radius = group.radius;
 				r.cumulative = group.error;
+				r.center[0] = group.center[0];
+				r.center[1] = group.center[1];
+				r.center[2] = group.center[2];
 				float maxChild{ 0.0f };
 				std::vector<uint32_t> input{};
 				std::vector<uint32_t> regionTriangles{};
@@ -935,17 +941,81 @@ namespace zen::test
 		error_attribution::RunLocalVsCumulative(10, 200000, nullptr);
 	}
 
-	// 実行時の可視リストの書き出し(stats.Meshlet.DumpVisible = Samples/Sandbox/Saved/MeshletVisibleDump.txt)を資産へ対応づけて
-	// Samples/Sandbox/Saved/MeshletVisibleByAsset.csv(資産ごと)と MeshletVisibleByInstance.csv(インスタンスごと)へ書く。
-	TEST(MeshletErrorAttribution, DISABLED_VisibleDumpByAsset)
+	// §47(MeshletCookQuality.md): Saved/MeshletLodFit/guids.txt の資産ごとに、グループごとの返り値の形 / 属性の項の推定(§17.1 の EstimateErrorSplit)を
+	// Saved/MeshletLodFit/<hex>.split.csv に書く(鍵 = cx,cy,cz,radius,groupError = feat.csv と同じ。属性の割合 = 2 乗の比)。計測用(合否なし)。
+	TEST(MeshletErrorAttribution, DISABLED_LocalVsCumulativeSplitCsv)
 	{
 		using namespace error_attribution;
 		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
-		if (cookedDir.empty())
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path dir{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletLodFit" };
+		std::ifstream list{ dir / "guids.txt" };
+		ASSERT_TRUE(list.good()) << (dir / "guids.txt").string();
+		const CookedCatalog catalog{ CollectCookedCatalog(cookedDir) };
+		std::string hex{};
+		while (std::getline(list, hex))
+		{
+			while (!hex.empty() && (hex.back() == '\r' || hex.back() == ' '))
+			{
+				hex.pop_back();
+			}
+			if (hex.empty())
+			{
+				continue;
+			}
+			const auto source{ catalog.sourceOf.find(hex) };
+			if (source == catalog.sourceOf.end())
+			{
+				ADD_FAILURE() << "元の資産が無い " << hex;
+				continue;
+			}
+			RenderMeshData mesh{};
+			ASSERT_TRUE(RecookFromSource(source->second, false, mesh, nullptr)) << hex;
+			const std::vector<GroupRecord> records{ AuditMesh(mesh) };
+			std::ofstream csv{ dir / (hex + ".split.csv") };
+			csv << std::setprecision(9);
+			csv << "level,cx,cy,cz,radius,groupError,local,estimate,position,attributes,normals,attributeShare,normalShare,prevInToOut99,prevOutToIn99\n";
+			for (const GroupRecord& r : records)
+			{
+				csv << r.level << ',' << static_cast<float>(r.center[0]) << ',' << static_cast<float>(r.center[1]) << ',' << static_cast<float>(r.center[2]) << ','
+					<< static_cast<float>(r.radius) << ',' << static_cast<float>(r.cumulative) << ',' << r.local << ',' << r.split.estimate << ',' << r.split.position << ','
+					<< r.split.attributes << ',' << r.split.normals << ',' << r.split.attributeShare << ',' << r.split.normalShare << ',' << r.prevInToOut99 << ','
+					<< r.prevOutToIn99 << '\n';
+			}
+			std::printf("[a47split] %s groups %zu -> %s\n", hex.c_str(), records.size(), (dir / (hex + ".split.csv")).string().c_str());
+			std::fflush(stdout);
+		}
+	}
+
+	// 実行時の可視リストの書き出し(stats.Meshlet.DumpVisible = Samples/Sandbox/Saved/MeshletVisibleDump.txt)を資産へ対応づけて
+	// Samples/Sandbox/Saved/MeshletVisibleByAsset.csv(資産ごと)と MeshletVisibleByInstance.csv(インスタンスごと)へ書く。
+	// 任意の依頼 Samples/Sandbox/Saved/MeshletVisibleDumpRequest.txt の `cooked <フォルダ>` = 対応づけに使う cooked(c01 を --cooked-dir の
+	// 置き場で撮ったとき。既定 = Samples/Sandbox の Cooked)。
+	TEST(MeshletErrorAttribution, DISABLED_VisibleDumpByAsset)
+	{
+		using namespace error_attribution;
+		const std::filesystem::path sandboxCookedDir{ FindSandboxCookedDir() };
+		if (sandboxCookedDir.empty())
 		{
 			GTEST_SKIP() << "Cooked ディレクトリなし";
 		}
-		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		const std::filesystem::path savedDir{ sandboxCookedDir.parent_path().parent_path() / "Saved" };
+		std::filesystem::path cookedDir{ sandboxCookedDir };
+		if (std::ifstream request{ savedDir / "MeshletVisibleDumpRequest.txt" }; request)
+		{
+			std::string requestLine{};
+			while (std::getline(request, requestLine))
+			{
+				std::istringstream fields{ requestLine };
+				std::string kind{};
+				if (fields >> kind && kind == "cooked")
+				{
+					std::string rest{};
+					std::getline(fields >> std::ws, rest);
+					cookedDir = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+				}
+			}
+		}
 		const std::filesystem::path dumpPath{ savedDir / "MeshletVisibleDump.txt" };
 		std::ifstream dump{ dumpPath };
 		if (!dump)
@@ -1001,7 +1071,7 @@ namespace zen::test
 			}
 		}
 		std::printf("[visdump] meshes %zu instances %zu visible %zu\n", meshes.size(), instances.size(), visible.size());
-		const CookedCatalog catalog{ CollectCookedCatalog(cookedDir) };
+		const CookedCatalog catalog{ CollectCookedCatalog(cookedDir, sandboxCookedDir.parent_path().parent_path() / "Assets") };
 		// 指紋(クラスタ数・ページ化・境界)で cook 済みへ対応づける。
 		uint32_t matched{ 0 }, ambiguous{ 0 };
 		for (auto& [index, m] : meshes)
@@ -1243,7 +1313,13 @@ namespace zen::test
 		}
 		// インスタンスごと(世界の境界の中心と半径 = model × 局所の境界)。
 		std::ofstream instanceCsv{ savedDir / "MeshletVisibleByInstance.csv" };
-		instanceCsv << "guid,slot,drawnClusters,drawnTris,cx,cy,cz,radius,maxScale\n";
+		// m0..m15 = インスタンスのモデル行列(列メジャー。代理の物差しが c01 の視点を資産の空間へ戻すのに使う。MeshletCookQuality.md §60)。
+		instanceCsv << std::setprecision(9) << "guid,slot,drawnClusters,drawnTris,cx,cy,cz,radius,maxScale";
+		for (uint32_t k = 0; k < 16; ++k)
+		{
+			instanceCsv << ",m" << k;
+		}
+		instanceCsv << "\n";
 		for (const auto& [entry, sum] : byAsset)
 		{
 			if (entry < 0)
@@ -1268,7 +1344,12 @@ namespace zen::test
 				const double dx{ c.boundsMax[0] - c.boundsMin[0] }, dy{ c.boundsMax[1] - c.boundsMin[1] }, dz{ c.boundsMax[2] - c.boundsMin[2] };
 				const double radius{ 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz) * maxScale };
 				instanceCsv << c.hex << "," << slot << "," << sum.instanceClusters.at(slot) << "," << tris << "," << wc[0] << "," << wc[1] << "," << wc[2] << ","
-					<< radius << "," << maxScale << "\n";
+					<< radius << "," << maxScale;
+				for (uint32_t k = 0; k < 16; ++k)
+				{
+					instanceCsv << "," << m[k];
+				}
+				instanceCsv << "\n";
 			}
 		}
 		std::printf("[visdump] wrote %s and MeshletVisibleByInstance.csv\n", (savedDir / "MeshletVisibleByAsset.csv").string().c_str());

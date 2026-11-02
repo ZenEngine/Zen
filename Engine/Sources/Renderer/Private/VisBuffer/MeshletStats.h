@@ -35,8 +35,8 @@ namespace zen
 			Count,
 		};
 		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)、
-		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方(MeshletStats.slang)。
-		static constexpr uint32_t kValuesPerSlot{ 23 };
+		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方、[23..26] 多材質クラスタ(MeshletStats.slang)。
+		static constexpr uint32_t kValuesPerSlot{ 27 };
 
 		MeshletStats(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~MeshletStats();

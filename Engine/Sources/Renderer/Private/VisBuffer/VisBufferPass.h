@@ -61,6 +61,24 @@ namespace zen
 			float timeSeconds = 0.0f, bool countOverdraw = false);
 
 		/**
+		* 出力だけを確保する。色・深度は未初期化なので、最初に書くパスで必ずクリアすること。
+		* SW を先に合成する比較経路では、その合成がクリアし、HW は AddRasterToTargetPass で追記する。
+		* countOverdraw=true のカウンタだけは、この関数でクリアパスまで積む。
+		*/
+		[[nodiscard]] VisBufferOutput CreateOutput(
+			RenderGraph& graph, uint32_t width, uint32_t height, bool countOverdraw = false);
+
+		/**
+		* 既存出力へ HW ラスタを積む。clearTarget=false は初期化済みの色・深度を保持する。
+		* 深度比較は Greater のままなので、同値の HW/SW 面は先に描いた側を保持する。
+		*/
+		void AddRasterToTargetPass(
+			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+			const VisBufferOutput& target, const Matrix44f& viewProj,
+			bool useHybridClass = false, const MaterialBufferRef& materials = {},
+			float timeSeconds = 0.0f, bool clearTarget = false);
+
+		/**
 		* 二相 render-once の相2: 既存の VisBuffer/深度(相1 の描画結果)へ **追記描画**する(Load_Store)。
 		* 密リスト(相1の visibleList = 復活分が [n1, n1+n2) に追記詰め済み)を、相2 専用 dispatch args
 		* (グループ数 = 復活数)+ slotBase = counters[byte8](= n1)で描く。

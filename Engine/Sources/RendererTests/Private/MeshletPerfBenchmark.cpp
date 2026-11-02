@@ -693,6 +693,7 @@ namespace zen::test
 			MeshletCullViewParams params{};
 			BuildMeshletFrustumPlanes(viewProj, params.frustumPlanes);
 			params.cameraPos = benchView.eye;
+			params.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			params.lodScale = 0.5f * static_cast<float>(kHeight) * m[5];
@@ -818,6 +819,7 @@ namespace zen::test
 				MeshletCullViewParams params{};
 				BuildMeshletFrustumPlanes(viewToClip * worldToView, params.frustumPlanes);
 				params.cameraPos = benchView.eye;
+				params.viewForward = CameraForwardFromWorldToView(worldToView);
 				float m[16];
 				std::memcpy(m, &viewToClip, sizeof(m));
 				params.lodScale = 0.5f * static_cast<float>(kHeight) * m[5];

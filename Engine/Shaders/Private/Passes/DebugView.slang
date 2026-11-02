@@ -146,7 +146,7 @@ struct DebugViewPassConstants
     uint terrainSlot;            // 表示する層スロット(kTerrainWorldDataSlot*)
 
     uint meshletMeshesIndex;     // Meshlet モード: メッシュレコードの表(MeshletMeshGpu 80B)の raw SRV
-    uint meshletIdEncode;        // Meshlet モード: 1 = 色にメッシュレット番号 + 1 をそのまま書く(r.DebugView.MeshletId。計測用。0 = 未被覆)
+    uint meshletIdEncode;        // Meshlet モード: 1 = 色にメッシュレット番号 + 1、2 = インスタンス番号 + 1 をそのまま書く(r.DebugView.MeshletId。計測用。0 = 未被覆)
     uint _padMeshes1;
     uint _padMeshes2;
 };
@@ -491,7 +491,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             if (gDebugViewConstants.meshletIdEncode != 0)
             {
                 // 計測用(MeshletCookQuality.md §28): メッシュレット番号 + 1 を 24 bit で RGB8 にそのまま書く(画素をクラスタへ帰属させる)。
-                const uint id = visible.y + 1u;
+                // 2 = インスタンス番号 + 1(画素を資産へ帰属させる。§42)。
+                const uint id = (gDebugViewConstants.meshletIdEncode == 2u ? visible.x : visible.y) + 1u;
                 color = float3(float(id & 0xFFu), float((id >> 8) & 0xFFu), float((id >> 16) & 0xFFu)) / 255.0;
                 break;
             }
@@ -642,7 +643,9 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
                 const MeshletInstanceRecord instance = LoadMeshletInstance(gDebugViewConstants.meshletInstancesIndex, gDebugViewConstants.meshletMeshesIndex, visible.x);
                 ByteAddressBuffer meshletData = instance.MeshletData();
                 const uint4 header = LoadMeshletHeader(meshletData, visible.y);
-                sw = !MeshletSlotIsMasked(gDebugViewConstants.slotsIndex, instance, header, 1u);
+                // 画素の三角形の材質で見る(多材質クラスタ = MeshletMultiMaterialClusters.md R10)。
+                sw = !MeshletSlotBucketHasFlag(LoadMeshletSlotRecordOfTriangle(gDebugViewConstants.slotsIndex, meshletData, instance, header,
+                    vis.triangleIndex).y, kMeshletSlotBucketMasked);
             }
         }
         color = sw ? float3(0.95, 0.55, 0.10) : float3(0.10, 0.70, 0.85);
@@ -1035,8 +1038,9 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         }
         ByteAddressBuffer meshletData = instance.MeshletData();
         const uint4 header = LoadMeshletHeader(meshletData, visible.y);
-        const uint2 slotRecord = LoadMeshletSlotRecord(
-            gDebugViewConstants.slotsIndex, instance.slotTableOffset, MeshletMaterialSlot(header));
+        // 画素の三角形の材質(多材質クラスタは範囲表から。R10)。
+        const uint triangleSlot = MeshletMaterialSlotOfTriangle(meshletData, instance.trianglesOffsetBytes, header, vis.triangleIndex);
+        const uint2 slotRecord = LoadMeshletSlotRecord(gDebugViewConstants.slotsIndex, instance.slotTableOffset, triangleSlot);
         const uint paramOffset = slotRecord.x;
         const uint bucket = MeshletSlotBucket(slotRecord.y);
 
@@ -1117,7 +1121,7 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
 
         if (gDebugViewConstants.mode == kDebugViewTextureStreaming)
         {
-            color = DebugTextureStreamingColor(instance.slotTableOffset + MeshletMaterialSlot(header), uvArea, screenArea);
+            color = DebugTextureStreamingColor(instance.slotTableOffset + triangleSlot, uvArea, screenArea);
             break;
         }
         // テクスチャ寸法: 既定マテリアルレイアウト(GpuMaterial 32B)のバケットだけは**実寸**を読む。

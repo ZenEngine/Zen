@@ -1,5 +1,6 @@
 #include "TestPaths.h" // FindSandboxCookedDir(exe 相対)
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -7,6 +8,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 ZEN_THIRD_PARTY_INCLUDES_END
 #include <gtest/gtest.h>
 
+#include <cinttypes>
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -956,20 +958,32 @@ namespace zen::test
 		const std::filesystem::path dir{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletOracle" };
 		std::ifstream list{ dir / "guids.txt" };
 		ASSERT_TRUE(list.good()) << (dir / "guids.txt").string();
-		std::string hex{};
+		std::string line{};
 		uint32_t dumped{ 0 };
-		while (std::getline(list, hex))
+		while (std::getline(list, line))
 		{
-			if (hex.size() < 32)
+			if (line.size() < 32)
 			{
 				continue;
 			}
-			hex.resize(32);
+			// 行 = "<hex> [<cookedDir>]"(2 語目があればその置き場の product を読む = §52.2 の変種 cook)。
+			std::string hex{ line.substr(0, 32) };
+			std::filesystem::path readDir{ cookedDir };
+			std::string tagSuffix{};
+			{
+				std::istringstream words{ line.substr(32) };
+				std::string overrideDir{};
+				if (words >> overrideDir && !overrideDir.empty())
+				{
+					readDir = std::filesystem::path{ overrideDir };
+					tagSuffix = "." + readDir.parent_path().filename().string();
+				}
+			}
 			// Cooked のファイル名 = GUID の文字列形(bytes_le の UUID)。
 			auto byteAt = [&](const size_t i) { return hex.substr(i * 2, 2); };
 			const std::string name{ byteAt(3) + byteAt(2) + byteAt(1) + byteAt(0) + "-" + byteAt(5) + byteAt(4) + "-" + byteAt(7) + byteAt(6) + "-"
 				+ byteAt(8) + byteAt(9) + "-" + byteAt(10) + byteAt(11) + byteAt(12) + byteAt(13) + byteAt(14) + byteAt(15) };
-			const std::u8string path{ (cookedDir / (name + ".znasset")).u8string() };
+			const std::u8string path{ (readDir / (name + ".znasset")).u8string() };
 			LoadedRenderMesh mesh{};
 			ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), mesh)) << name;
 			const RenderMeshView& view{ mesh.view };
@@ -995,7 +1009,7 @@ namespace zen::test
 					cull.push_back(view.meshletCullInfo[c]);
 				}
 			}
-			std::ofstream out{ dir / (hex + ".cull"), std::ios::binary };
+			std::ofstream out{ dir / (hex + tagSuffix + ".cull"), std::ios::binary };
 			const uint32_t head[2]{ static_cast<uint32_t>(cull.size()), view.streaming.paged ? 1u : 0u };
 			out.write(reinterpret_cast<const char*>(head), sizeof(head));
 			for (size_t c = 0; c < cull.size(); ++c)
@@ -1005,6 +1019,68 @@ namespace zen::test
 			}
 			ASSERT_TRUE(out.good()) << name;
 			std::printf("[a28cull] %s %s clusters %zu paged %u\n", hex.c_str(), name.c_str(), cull.size(), head[1]);
+			++dumped;
+		}
+		EXPECT_GT(dumped, 0u);
+	}
+
+	// §52 C2 の計測用(合否なし・opt-in): cook 済み(非ページ化)メッシュのクラスタの三角形を、頂点番号付きで書き出す
+	// (UE の単段の出力を Zen の DAG の段に接続できるかを、グループ境界の頂点の一致で調べる入力)。
+	// 入力 = <Sandbox>/Saved/MeshletOracle/geom_guids.txt(DumpCullInfo と同じ書き方)。
+	// 出力 = <Sandbox>/Saved/MeshletOracle/<hex>.geom: uint32 vertexCount, 頂点ごとに float position[3] normal[3] uv[2] tangent[4](48 B)、
+	//        uint32 clusterCount, クラスタごとに uint32 triangleCount, uint32 materialSlot, 三角形ごとに uint32 × 3(頂点番号)。
+	TEST(MeshletOracleAudit, DISABLED_DumpClusterGeometry)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path dir{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletOracle" };
+		std::ifstream list{ dir / "geom_guids.txt" };
+		ASSERT_TRUE(list.good()) << (dir / "geom_guids.txt").string();
+		std::string hex{};
+		uint32_t dumped{ 0 };
+		while (std::getline(list, hex))
+		{
+			if (hex.size() < 32)
+			{
+				continue;
+			}
+			hex.resize(32);
+			auto byteAt = [&](const size_t i) { return hex.substr(i * 2, 2); };
+			const std::string name{ byteAt(3) + byteAt(2) + byteAt(1) + byteAt(0) + "-" + byteAt(5) + byteAt(4) + "-" + byteAt(7) + byteAt(6) + "-"
+				+ byteAt(8) + byteAt(9) + "-" + byteAt(10) + byteAt(11) + byteAt(12) + byteAt(13) + byteAt(14) + byteAt(15) };
+			const std::u8string path{ (cookedDir / (name + ".znasset")).u8string() };
+			LoadedRenderMesh mesh{};
+			ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), mesh)) << name;
+			const RenderMeshView& view{ mesh.view };
+			ASSERT_FALSE(view.streaming.paged) << name << " はページ化(未対応)";
+			std::ofstream out{ dir / (hex + ".geom"), std::ios::binary };
+			const uint32_t vertexCount{ static_cast<uint32_t>(view.vertices.size()) };
+			out.write(reinterpret_cast<const char*>(&vertexCount), sizeof(vertexCount));
+			for (const StaticMeshVertex& v : view.vertices)
+			{
+				out.write(reinterpret_cast<const char*>(v.position), sizeof(v.position));
+				out.write(reinterpret_cast<const char*>(v.normal), sizeof(v.normal));
+				out.write(reinterpret_cast<const char*>(v.uv), sizeof(v.uv));
+				out.write(reinterpret_cast<const char*>(v.tangent), sizeof(v.tangent));
+			}
+			const uint32_t clusterCount{ static_cast<uint32_t>(view.meshlets.size()) };
+			out.write(reinterpret_cast<const char*>(&clusterCount), sizeof(clusterCount));
+			for (const StaticMeshMeshlet& m : view.meshlets)
+			{
+				const uint32_t triangleCount{ (m.counts >> 8) & 0xFFu };
+				const uint32_t materialSlot{ m.counts >> 16 };
+				out.write(reinterpret_cast<const char*>(&triangleCount), sizeof(triangleCount));
+				out.write(reinterpret_cast<const char*>(&materialSlot), sizeof(materialSlot));
+				for (uint32_t t = 0; t < triangleCount; ++t)
+				{
+					const uint32_t packed{ view.meshletTriangles[m.triangleOffset + t] };
+					const uint32_t ids[3]{ view.meshletVertices[m.vertexOffset + (packed & 0xFFu)], view.meshletVertices[m.vertexOffset + ((packed >> 8) & 0xFFu)],
+						view.meshletVertices[m.vertexOffset + ((packed >> 16) & 0xFFu)] };
+					out.write(reinterpret_cast<const char*>(ids), sizeof(ids));
+				}
+			}
+			ASSERT_TRUE(out.good()) << name;
+			std::printf("[a52geom] %s %s vertices %u clusters %u\n", hex.c_str(), name.c_str(), vertexCount, clusterCount);
 			++dumped;
 		}
 		EXPECT_GT(dumped, 0u);
@@ -1257,6 +1333,60 @@ namespace zen::test
 		std::ifstream list{ dir / "guids.txt" };
 		ASSERT_TRUE(list.good()) << (dir / "guids.txt").string();
 		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		// options.txt(任意): 1 行 1 つの `鍵=値`。sparse=0 で simplifySparse を切る(§25.7 より前の cook = §28〜§29 の神託の DAG を再現する)。
+		// coverageResolution=N で §43 の被覆の差の格子の長辺(既定 128)。
+		MeshletBuildOptions buildOptions{};
+		uint32_t coverageResolution{ 128 };
+		if (std::ifstream optionsFile{ dir / "options.txt" }; optionsFile.good())
+		{
+			std::string line{};
+			while (std::getline(optionsFile, line))
+			{
+				const size_t eq{ line.find('=') };
+				if (eq == std::string::npos)
+				{
+					continue;
+				}
+				const std::string key{ line.substr(0, eq) };
+				const std::string value{ line.substr(eq + 1) };
+				if (key == "sparse")
+				{
+					buildOptions.simplifySparse = value != "0";
+				}
+				else if (key == "simplifier")
+				{
+					// §44: simplifier=hoppe で Hoppe(既定の設定)の DAG と返り値を出す(cook 側も同じ変種で cook した資産と突き合わせる)。
+					buildOptions.simplifier = value == "hoppe" ? MeshletSimplifier::Hoppe : MeshletSimplifier::Meshopt;
+				}
+				else if (key == "coverageResolution")
+				{
+					coverageResolution = static_cast<uint32_t>(std::stoul(value));
+				}
+				else if (key == "viewImportance")
+				{
+					// §45: 多方向レンダリングの重要度(measure = 測るだけ = DAG と誤差は cook 済みと同じ / scale / length)。列 vi* に出す。
+					buildOptions.viewImportance = value == "measure" ? MeshletViewImportanceMode::Measure : value == "scale" ? MeshletViewImportanceMode::Scale
+						: value == "length" ? MeshletViewImportanceMode::Length : value == "rank" ? MeshletViewImportanceMode::Rank : MeshletViewImportanceMode::Off;
+				}
+				else if (key == "viewDirections")
+				{
+					buildOptions.viewImportanceDirections = static_cast<uint32_t>(std::stoul(value));
+				}
+				else if (key == "viewResolution")
+				{
+					buildOptions.viewImportanceResolution = static_cast<uint32_t>(std::stoul(value));
+				}
+				else if (key == "viewExponent")
+				{
+					buildOptions.viewImportanceExponent = std::stof(value);
+				}
+				else if (key == "viewScale")
+				{
+					buildOptions.viewImportanceScale = std::stof(value);
+				}
+				std::printf("[lodfit] option %s=%s\n", key.c_str(), value.c_str());
+			}
+		}
 		std::string hex{};
 		uint32_t written{ 0 };
 		while (std::getline(list, hex))
@@ -1270,8 +1400,16 @@ namespace zen::test
 			ASSERT_NE(source, sources.end()) << hex;
 			RenderMeshData mesh{};
 			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, mesh)) << hex;
-			BuildMeshlets(mesh, MeshletBuildOptions{});
-			// cook 済みのカリング情報と同じ DAG か(既定の cook = この build)。
+			std::vector<MeshletViewImportance> viewRecords{};
+			buildOptions.viewImportanceRecords = &viewRecords;
+			const PlatformInstant buildStart{ PlatformInstant::Now() };
+			BuildMeshlets(mesh, buildOptions);
+			const double buildSeconds{ buildStart.ElapsedAsSeconds() };
+			if (buildOptions.viewImportance != MeshletViewImportanceMode::Off)
+			{
+				ASSERT_EQ(viewRecords.size(), mesh.dagGroups.size()) << hex;
+			}
+			// cook 済みのカリング情報と同じ DAG か(既定の cook = この build。options.txt で変えたときは一致しなくてよい)。
 			auto byteAt = [&](const size_t i) { return hex.substr(i * 2, 2); };
 			const std::string name{ byteAt(3) + byteAt(2) + byteAt(1) + byteAt(0) + "-" + byteAt(5) + byteAt(4) + "-" + byteAt(7) + byteAt(6) + "-"
 				+ byteAt(8) + byteAt(9) + "-" + byteAt(10) + byteAt(11) + byteAt(12) + byteAt(13) + byteAt(14) + byteAt(15) };
@@ -1316,7 +1454,11 @@ namespace zen::test
 					csv << "," << prefix << column;
 				}
 			}
-			csv << "\n";
+			// §43: 被覆(シルエット)の差(MeshletCoverageDeviationOf)。l* = LOD0 の範囲に対して、c* = 子に対して。
+			csv << ",lCovH,lCovAP,lCovLost,cCovH,cCovAP,cCovLost";
+			// §45: 多方向レンダリングの重要度(viewImportance=... のときだけ値が入る。Off なら全部 0)。画素数は方向の和。
+			csv << ",viDirs,viExposure,viCovered,viVisible,viPerimeter,viSilhouette,viD8,viD32,viPixel,viLength\n";
+			double coverageSeconds{ 0.0 };
 			for (size_t g = 0; g < mesh.dagGroups.size(); ++g)
 			{
 				const MeshletDagGroup& group{ mesh.dagGroups[g] };
@@ -1368,10 +1510,24 @@ namespace zen::test
 						d->dP99, d->dMax, d->nMean, d->nP95, d->tanMean, d->tanP95, d->uvMean, d->uvP50, d->uvP90, d->uvValid, d->cMean, d->cP99);
 					csv << line;
 				}
-				csv << "\n";
+				const PlatformInstant coverageStart{ PlatformInstant::Now() };
+				const MeshletCoverageDeviation lod0Coverage{ rangeKnown ? MeshletCoverageDeviationOf(mesh, lod0, output, coverageResolution)
+					: MeshletCoverageDeviation{} };
+				const MeshletCoverageDeviation childCoverage{ MeshletCoverageDeviationOf(mesh, children, output, coverageResolution) };
+				coverageSeconds += coverageStart.ElapsedAsSeconds();
+				std::snprintf(line, sizeof(line), ",%.6g,%.6g,%.5g,%.6g,%.6g,%.5g", lod0Coverage.hausdorff, lod0Coverage.areaPerPerimeter,
+					lod0Coverage.lostAreaFraction, childCoverage.hausdorff, childCoverage.areaPerPerimeter, childCoverage.lostAreaFraction);
+				csv << line;
+				const MeshletViewImportance vi{ g < viewRecords.size() ? viewRecords[g] : MeshletViewImportance{} };
+				std::snprintf(line, sizeof(line), ",%u,%.5g,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.6g,%.6g\n", vi.directionsVisible, vi.Exposure(),
+					static_cast<uint64_t>(vi.coveredPixels), static_cast<uint64_t>(vi.visiblePixels),
+					static_cast<uint64_t>(vi.perimeterPixels), static_cast<uint64_t>(vi.silhouettePixels),
+					static_cast<uint64_t>(vi.diff8Pixels), static_cast<uint64_t>(vi.diff32Pixels), vi.pixelWorld, vi.LengthError());
+				csv << line;
 			}
 			ASSERT_TRUE(csv.good()) << hex;
-			std::printf("[lodfit] %s groups %zu clusters %zu sameAsCooked %d\n", hex.c_str(), mesh.dagGroups.size(), mesh.meshlets.size(), same ? 1 : 0);
+			std::printf("[lodfit] %s groups %zu clusters %zu sameAsCooked %d coverage %.3f s build %.3f s\n", hex.c_str(), mesh.dagGroups.size(),
+				mesh.meshlets.size(), same ? 1 : 0, coverageSeconds, buildSeconds);
 			std::fflush(stdout);
 			++written;
 		}

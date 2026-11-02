@@ -253,7 +253,8 @@ namespace zen::test
 			_device->WaitCpu(graph.Execute());
 		}
 		const auto* const words{ static_cast<const uint32_t*>(_device->GetMappedAddress(readback)) };
-		EXPECT_EQ(words[3], kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagClusterBoxes) << "実行時のヘッダが箱の bit を落とした";
+		EXPECT_EQ(words[3], kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagClusterBoxes | kMeshStreamingHeaderFlagLeafMarker)
+			<< "実行時のヘッダが箱か LOD0 識別の bit を落とした";
 		EXPECT_EQ(0, std::memcmp(words + 4, streaming.clusterBoxes.data(), streaming.clusterCount * sizeof(MeshletOcclusionBox)))
 			<< "プールの箱が cook の箱と違う";
 		_device->DestroyBuffer(readback);

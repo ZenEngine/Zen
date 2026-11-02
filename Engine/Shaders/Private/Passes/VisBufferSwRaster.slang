@@ -54,9 +54,16 @@ struct VisBufferSwRasterConstants
     // 検証用: 0xFFFFFFFF 以外 = 三角形を描いたループを数える raw UAV(byte 0 = スキャンライン版、byte 4 = 矩形版。面の向き・矩形の判定を
     // 通った三角形だけ)。テストがスキャンライン版が実際に選ばれたことを確かめる(結果の画はどちらの版でも同じなので画では見えない)。本番は常に 0xFFFFFFFF。
     uint testCountersUav;
-    uint3 _pad0; // C++ の構造体(Matrix44f で 16 B 境界)と大きさをそろえる
+    uint tileMarksUav; // 部分クリア用のタイル bitset。通常のラスタでは参照しない
+    uint tilesX;
+    uint tilesY;
+    uint tileArgsUav; // byte 0 = clear DispatchIndirect、byte 16 = merge DrawIndirect
+    uint tileMarkClustersPerGroup; // mark の起動引数を既存 SW dispatch と共有(wave 詰めなら 4)
+    uint2 _pad0;
 };
 ConstantBuffer<VisBufferSwRasterConstants> gSwRaster : register(b2);
+
+static const uint kSwTileSize = 32; // C++ の kVisBufferSwTileSize と同じ値
 
 // 頂点の **clip 空間位置**(near クリップは透視除算前に行う必要があるので pre-divide を保持)。
 // ProjectedVertex/EdgeFixed/IsTopLeftEdge/ProjectClip/ClipTriangleNear は VisBufferRasterMath へ分離済み。
@@ -235,13 +242,63 @@ void CsVisBufferSwClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadI
     swVisBuffer.Store2(pixel * 8, uint2(0, 0));
 }
 
+// 小さい bitset と間接引数だけを初期化する。SW が空なら、画面サイズのクリアと合成は起動しない。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferSwTileInit(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint thread = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    const uint tileCount = gSwRaster.tilesX * gSwRaster.tilesY;
+    if (gSwRaster.tileMarksUav != 0xFFFFFFFFu && thread < (tileCount + 31) / 32)
+    {
+        RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.tileMarksUav;
+        marks.Store(thread * 4, 0u);
+    }
+    if (thread == 0)
+    {
+        uint count = gSwRaster.visibleMeshletCapacity;
+        if (gSwRaster.slotBaseFromCounters != 0)
+        {
+            ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gSwRaster.countersSrv;
+            const uint total = counters.Load(8);
+            const uint hw = counters.Load(16);
+            count = total > hw ? total - hw : 0u;
+        }
+        const uint groups = count != 0 ? tileCount : 0u;
+        RWByteAddressBuffer args = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.tileArgsUav;
+        args.Store3(0, uint3(min(groups, kDispatchTileWidth), max((groups + kDispatchTileWidth - 1) / kDispatchTileWidth, 1u), 1));
+        args.Store4(16, uint4(6, groups, 0, 0));
+    }
+}
+
+// 1 グループ = 1 タイル。印のないグループは書かず、印のあるタイルを 64 スレッドで分担する。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsVisBufferSwTileClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint tile = FlatTiledGroupIndex(groupId);
+    if (tile >= gSwRaster.tilesX * gSwRaster.tilesY) { return; }
+    ByteAddressBuffer marks = (DescriptorHandle<ByteAddressBuffer>)gSwRaster.tileMarksUav;
+    if ((marks.Load((tile / 32) * 4) & (1u << (tile % 32))) == 0) { return; }
+    RWByteAddressBuffer pixels = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.swVisBufferUav;
+    const uint2 origin = uint2(tile % gSwRaster.tilesX, tile / gSwRaster.tilesX) * kSwTileSize;
+    for (uint local = gtid.x; local < kSwTileSize * kSwTileSize; local += 64)
+    {
+        const uint2 pixel = origin + uint2(local % kSwTileSize, local / kSwTileSize);
+        if (pixel.x < gSwRaster.outputWidth && pixel.y < gSwRaster.outputHeight)
+        {
+            pixels.Store2((pixel.y * gSwRaster.outputWidth + pixel.x) * 8, uint2(0, 0));
+        }
+    }
+}
+
 // 1 グループ = 1 メッシュレット。先頭 64 スレッドが頂点を投影(groupshared へ)、その後 128 スレッドで
 // 三角形を round-robin ラスタ。
 [numthreads(128, 1, 1)]
 [shader("compute")]
 void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    SwRasterCluster(groupId, groupThreadId, false);
+    SwRasterCluster(groupId, groupThreadId, false, false);
 }
 
 // スキャンライン版(r.VisBuffer.SwRaster.Scanline。Docs/Design/RenderPipeline.md §2-1-l)。上と同じ本体で、wave の中のどれかの三角形の
@@ -251,10 +308,25 @@ void CsVisBufferSwRaster(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
 [shader("compute")]
 void CsVisBufferSwRasterScanline(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    SwRasterCluster(groupId, groupThreadId, true);
+    SwRasterCluster(groupId, groupThreadId, true, false);
 }
 
-void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
+[numthreads(128, 1, 1)]
+[shader("compute")]
+void CsVisBufferSwTileMark(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+{
+    const uint first = FlatTiledGroupIndex(groupId) * gSwRaster.tileMarkClustersPerGroup;
+    for (uint sub = 0; sub < gSwRaster.tileMarkClustersPerGroup; ++sub)
+    {
+        SwRasterCluster(uint3(first + sub, 0, 0), groupThreadId, false, true);
+    }
+}
+
+groupshared uint2 gSwMarkTileMin;
+groupshared uint gSwMarkTileWidth;
+groupshared uint gSwMarkTileCount;
+
+void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel, bool markOnly)
 {
     // 2D タイル化 dispatch(65535 上限対策)。端数グループ(slot >= capacity)は空回り。
     uint slotBase = 0;
@@ -262,6 +334,8 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
     {
         ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gSwRaster.countersSrv;
         slotBase = counters.Load(16);
+        // mark は wave 詰めの端数も処理するので、有効な SW 区画の末尾で止める。
+        if (markOnly && slotBase + FlatTiledGroupIndex(groupId) >= counters.Load(8)) { return; }
     }
     const uint slot = slotBase + FlatTiledGroupIndex(groupId);
     const uint thread = groupThreadId.x;
@@ -290,12 +364,17 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
     // Masked スロットは SW では描かない(マスク評価はラスタ PS の契約 = CS では discard 不可)。
     // 全 SW モードでも masked だけは HW のバケット毎 dispatch が描く(hybrid はカリングの分類が
     // 既に HW へ倒しているので二重には来ない)。
-    if (MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.hasMaskedBuckets))
+    // 多材質クラスタ(MeshletMultiMaterialClusters.md R5)は Masked / TwoSided を三角形ごとに決める(クラスタ単位で飛ばすと全 SW モードで
+    // 混在クラスタの不透明の範囲が誰にも描かれない)。単一材質は今と同じクラスタ一様の判定。
+    const bool multiMaterial = MeshletIsMultiMaterial(header);
+    const bool needsSlot = gSwRaster.hasMaskedBuckets != 0 || gSwRaster.hasTwoSidedBuckets != 0;
+    if (!multiMaterial && MeshletAnySlotIsMasked(gSwRaster.slotsSrv, meshletData, instance, header, gSwRaster.hasMaskedBuckets))
     {
         return;
     }
     // TwoSided(Foliage.md M1): 背面三角形も描く(HW 側は cull None の別 dispatch)。
-    const bool twoSided = MeshletSlotIsTwoSided(gSwRaster.slotsSrv, instance, header, gSwRaster.hasTwoSidedBuckets);
+    const bool clusterTwoSided = !multiMaterial
+        && MeshletAnySlotIsTwoSided(gSwRaster.slotsSrv, meshletData, instance, header, gSwRaster.hasTwoSidedBuckets);
     // 距離フェード(GPU 生成の植生): 画素ごとにディザで捨てる(HW の PS discard と同じ IGN 規則)。
     const uint fadeByte = FoliageFadeByte(instance.flags);
     const uint vertexCount = MeshletVertexCount(header);
@@ -328,6 +407,58 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
 
     GroupMemoryBarrierWithGroupSync();
 
+    if (markOnly)
+    {
+        if (thread == 0)
+        {
+            int2 fpMin = int2(2147483647, 2147483647);
+            int2 fpMax = int2(-2147483647, -2147483647);
+            bool fullScreen = gSwRaster.forceClipPath != 0;
+            for (uint v = 0; v < vertexCount; ++v)
+            {
+                // near をまたぐ面の交点は元頂点の投影矩形では包めない場合がある。安全側へ倒す。
+                if (gProjectedInside[v] == 0 || gClip[v].w <= 0.0 || !all(isfinite(gClip[v])))
+                {
+                    fullScreen = true;
+                }
+                else
+                {
+                    fpMin = min(fpMin, gProjectedFp[v]);
+                    fpMax = max(fpMax, gProjectedFp[v]);
+                }
+            }
+            if (vertexCount == 0) { fpMin = int2(0, 0); fpMax = int2(0, 0); }
+            int2 bbMin = fullScreen ? int2(0, 0) : max((fpMin - 128 + 255) >> 8, int2(0, 0));
+            int2 bbMax = fullScreen ? int2(screenSize) - 1 : min((fpMax - 128) >> 8, int2(screenSize) - 1);
+            // 別 entry の最適化による投影の丸め差を 1 画素の安全余白で吸収する。
+            // min は下端だけ、max は上端だけを制限し、画面から離れた矩形を端のタイルへ潰さない。
+            // 画素中心を含まなかった細い矩形も丸め差で被覆しうるため、空判定は余白を足した後に行う。
+            bbMin = max(bbMin - 1, int2(0, 0));
+            bbMax = min(bbMax + 1, int2(screenSize) - 1);
+            gSwMarkTileMin = uint2(0, 0);
+            gSwMarkTileWidth = 0;
+            gSwMarkTileCount = 0;
+            if (vertexCount != 0 && all(bbMin <= bbMax))
+            {
+                gSwMarkTileMin = uint2(bbMin) / kSwTileSize;
+                const uint2 tileMax = uint2(bbMax) / kSwTileSize;
+                gSwMarkTileWidth = tileMax.x - gSwMarkTileMin.x + 1;
+                gSwMarkTileCount = gSwMarkTileWidth * (tileMax.y - gSwMarkTileMin.y + 1);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        RWByteAddressBuffer marks = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.tileMarksUav;
+        for (uint t = thread; t < gSwMarkTileCount; t += 128)
+        {
+            const uint tile = (gSwMarkTileMin.y + t / gSwMarkTileWidth) * gSwRaster.tilesX
+                + gSwMarkTileMin.x + t % gSwMarkTileWidth;
+            marks.InterlockedOr((tile / 32) * 4, 1u << (tile % 32));
+        }
+        // 次の sub が頂点の共有メモリを上書きする前に、全スレッドの mark を終える。
+        GroupMemoryBarrierWithGroupSync();
+        return;
+    }
+
     RWByteAddressBuffer swVisBuffer = (DescriptorHandle<RWByteAddressBuffer>)gSwRaster.swVisBufferUav;
 
     // ---- 三角形を round-robin でラスタ(128 スレッド)。 ----
@@ -342,11 +473,19 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
         const uint i2 = tri.z;
 
         const uint payload = ((slot << 7) | t) + 1;
+        // 多材質クラスタの三角形ごとの Masked(描かない)/ TwoSided。描かない三角形も wave 演算(下の scanline)までは通す
+        // (wave 演算の前に分岐を作らない = RenderPipeline.md §2-1-l の DXC の罠)。
+        const uint triangleBucket = multiMaterial
+            ? MeshletTriangleBucketWord(gSwRaster.slotsSrv, meshletData, instance, header, t, needsSlot) : 0u;
+        const bool twoSided = multiMaterial
+            ? (gSwRaster.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(triangleBucket, kMeshletSlotBucketTwoSided)) : clusterTwoSided;
+        const uint active = (multiMaterial && gSwRaster.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(triangleBucket, kMeshletSlotBucketMasked))
+            ? 0u : 1u;
 
         // 3 頂点とも near より奥(ほぼ全部)= 頂点フェーズで投影済みの値をそのまま使う。near クリップは「切れなし」のとき
         // 入力の 3 頂点をそのまま返すので、下の従来経路と同じ関数・同じ入力 = 結果はビット一致する。
         // 条件は短絡評価(&&)にしない: 下の wave 演算の前に分岐を作らない(RenderPipeline.md §2-1-l の DXC の罠)。
-        const uint fast = uint(gSwRaster.forceClipPath == 0) * (gProjectedInside[i0] & gProjectedInside[i1] & gProjectedInside[i2]);
+        const uint fast = active * uint(gSwRaster.forceClipPath == 0) * (gProjectedInside[i0] & gProjectedInside[i1] & gProjectedInside[i2]);
         ProjectedVertex v0;
         v0.fp = gProjectedFp[i0];
         v0.z = gProjectedZ[i0];
@@ -368,6 +507,10 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel)
         {
             RasterizeProjectedTriangle(v0, v1, v2, twoSided, payload, fadeByte, screenSize, swVisBuffer, scanline);
             continue;
+        }
+        if (active == 0)
+        {
+            continue; // Masked の三角形(HW のバケット毎 dispatch が描く)
         }
 
         // **near 平面クリップ**(HW と違い SW は自前で切る)。またぐ三角形を捨てずに切ると穴が出ない。
@@ -496,6 +639,7 @@ float4 PackedVertexClip(MeshletInstanceRecord instance, uint vertexOffset, uint 
 
 static const uint kSwPackFlagTwoSided = 0x100; // ラスタのフラグ(持ち主のレジスタ): bit0..7 = 距離フェードのバイト
 static const uint kSwPackFlagMirrored = 0x200;
+static const uint kSwPackFlagMultiMaterial = 0x400; // 範囲表を持つ(三角形ごとに Masked / TwoSided を引く)
 
 [numthreads(kSwPackThreads, 1, 1)]
 [shader("compute")]
@@ -528,12 +672,15 @@ void CsVisBufferSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId :
         {
             const MeshletInstanceRecord instance = LoadMeshletInstance(gSwRaster.instancesSrv, gSwRaster.meshesSrv, visible.x);
             header = LoadMeshletHeader(instance.MeshletData(), visible.y);
-            if (!MeshletSlotIsMasked(gSwRaster.slotsSrv, instance, header, gSwRaster.hasMaskedBuckets))
+            // 多材質クラスタは Masked / TwoSided を三角形ごと(下の三角形の段。R5)。単一材質はクラスタ一様(今と同じ)。
+            const bool multiMaterial = MeshletIsMultiMaterial(header);
+            if (multiMaterial || !MeshletAnySlotIsMasked(gSwRaster.slotsSrv, instance.MeshletData(), instance, header, gSwRaster.hasMaskedBuckets))
             {
-                const bool twoSided = MeshletSlotIsTwoSided(gSwRaster.slotsSrv, instance, header, gSwRaster.hasTwoSidedBuckets);
+                const bool twoSided = !multiMaterial
+                    && MeshletAnySlotIsTwoSided(gSwRaster.slotsSrv, instance.MeshletData(), instance, header, gSwRaster.hasTwoSidedBuckets);
                 const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
                 rasterFlags = FoliageFadeByte(instance.flags) | (twoSided ? kSwPackFlagTwoSided : 0u)
-                    | (mirrored ? kSwPackFlagMirrored : 0u);
+                    | (mirrored ? kSwPackFlagMirrored : 0u) | (multiMaterial ? kSwPackFlagMultiMaterial : 0u);
                 vertexCount = MeshletVertexCount(header);
                 triangleCount = MeshletTriangleCount(header);
                 gPackInstance[cluster] = instance;
@@ -593,6 +740,8 @@ void CsVisBufferSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId :
     const uint4 ownerTriangleOffset = ReadOwners(header.z, ownerLanes);
     const uint4 ownerSlot = ReadOwners(slot, ownerLanes);
     const uint4 ownerFlags = ReadOwners(rasterFlags, ownerLanes);
+    const uint4 ownerCounts = ReadOwners(header.w, ownerLanes);
+    const bool needsSlot = gSwRaster.hasMaskedBuckets != 0 || gSwRaster.hasTwoSidedBuckets != 0;
     for (uint item = lane; item < triangleTotal; item += laneCount)
     {
         const uint index = PackedOwnerIndex(ownerInclusive, item);
@@ -600,9 +749,20 @@ void CsVisBufferSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId :
         const uint t = item - PickOwner(ownerFirst, index);
         const uint flags = PickOwner(ownerFlags, index);
         const bool mirrored = (flags & kSwPackFlagMirrored) != 0;
-        const bool twoSided = (flags & kSwPackFlagTwoSided) != 0;
+        bool twoSided = (flags & kSwPackFlagTwoSided) != 0;
         const uint fadeByte = flags & 0xFF;
         const MeshletInstanceRecord instance = gPackInstance[c];
+        if ((flags & kSwPackFlagMultiMaterial) != 0)
+        {
+            // 多材質クラスタの三角形ごとの Masked(描かない)/ TwoSided(このループに wave 演算は無い)。
+            const uint bucketWord = MeshletTriangleBucketWord(gSwRaster.slotsSrv, instance.MeshletData(), instance,
+                uint4(0, 0, PickOwner(ownerTriangleOffset, index), PickOwner(ownerCounts, index)), t, needsSlot);
+            if (gSwRaster.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketMasked))
+            {
+                continue;
+            }
+            twoSided = gSwRaster.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketTwoSided);
+        }
         const uint3 local = LoadMeshletTriangle(instance.MeshletData(), instance.trianglesOffsetBytes,
             uint4(0, 0, PickOwner(ownerTriangleOffset, index), 0), t, mirrored);
         const uint3 tri = c * kMeshletMaxVertices + local;

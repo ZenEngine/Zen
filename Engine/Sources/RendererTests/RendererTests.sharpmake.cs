@@ -34,6 +34,8 @@ namespace Zen
             conf.AddPrivateDependency<AssetProject>(target);    // ConvexHullGenTest(source .znasset の仮組み)
             conf.AddPrivateDependency<JsonProject>(target);     // GpuMemoryDumpTest(ダンプの JSON を読み返す)
             conf.AddPrivateDependency<OffsetAllocatorProject>(target); // TextureStreamerTest(タイルヒープの大きさとビンの切り上げ)
+            conf.AddPrivateDependency<TextureCookProject>(target); // MeshletProxyMetric(Masked の抜きのテクスチャ product を読む)
+            conf.AddPrivateDependency<EngineProject>(target);      // MeshletProxyMetric(マテリアル product を読む)
             conf.AddPrivateDependency<GoogleTestProject>(target);
             conf.AddPrivateDependency<TestingProject>(target); // ZenTestPCH.h
             // Slang CPU(host-callable)ターゲットで純シェーダ関数を CPU 実行して検証する

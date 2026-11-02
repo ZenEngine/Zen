@@ -80,6 +80,7 @@ namespace zen
 				flags |= RayTracingScene::kShadeFlagBaseColorValid;
 				flags |= baseColor.factorComponentCount == 3 ? RayTracingScene::kShadeFlagBaseColorFactorRgb : 0u;
 				flags |= baseColor.uvSet == 1 ? RayTracingScene::kShadeFlagBaseColorUv1 : 0u;
+				flags |= baseColor.vertexColor ? RayTracingScene::kShadeFlagBaseColorVertexColor : 0u;
 				entry.baseColorTextureRef = baseColor.textureRefOffset;
 				entry.baseColorFactorRef = baseColor.factorComponentCount != 0 ? baseColor.factorOffset : RayTracingScene::kNoRef;
 				entry.baseColorConstant[0] = baseColor.constantScale[0];
@@ -92,6 +93,7 @@ namespace zen
 			{
 				flags |= RayTracingScene::kShadeFlagAlphaTested;
 				flags |= binding.rtOpacity.uvSet == 1 ? RayTracingScene::kShadeFlagOpacityUv1 : 0u;
+				flags |= binding.rtOpacity.vertexColor ? RayTracingScene::kShadeFlagOpacityVertexColor : 0u;
 				flags |= (static_cast<uint32_t>(binding.rtOpacity.textureChannel) & 3u) << RayTracingScene::kShadeOpacityChannelShift;
 				entry.opacityTextureRef = binding.rtOpacity.textureRefOffset;
 				entry.opacityFactorRef = binding.rtOpacity.factorComponentCount != 0 ? binding.rtOpacity.factorOffset : RayTracingScene::kNoRef;

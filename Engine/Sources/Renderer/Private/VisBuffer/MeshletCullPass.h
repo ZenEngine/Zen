@@ -75,20 +75,30 @@ namespace zen
 		bool occlusionClassify{ false };
 		uint32_t classifyWidth{ 0 };  // 診断: 画面の大きさ(画素中心を含まない矩形の判定)
 		uint32_t classifyHeight{ 0 };
-		// クラスタ LOD DAG cut を使うか(切り分け用)。false = v3 でも従来 LOD 選択(LOD0)へ落ちる。
+		// クラスタ LOD DAG cut を使うか(切り分け用)。false = LOD0 固定。ページ化は未常駐の間だけ粗い常駐 cut で代用。
+		// LOD0 印の無い旧ページ化 cook だけは閾値 0 の近似(ロード時に診断。厳密な固定には再 cook が必要)。
 		bool clusterLodEnabled{ true };
 		// 二相 render-once(Phase B): true で相1が occluded クラスタを deferredList へ退避(相2 の候補)。
 		bool twoPhaseDeferred{ false };
 		// ハイブリッド SW/HW 分類の閾値(投影半径 px)。>0 でカリングが slotClass(0=HW/1=SW)を書き、
 		// 両ラスタはそれを読むだけ(判定はカリングの1箇所 = FMA 契約差による食い違いを排除)。0=分類なし。
 		float swPixelThreshold{ 0.0f };
+		// 主ビューの部分 SW clear/merge 用(任意)。32px タイル、row-major の 1bit/tile、
+		// ceil(ceil(width/32)*ceil(height/32)/32)*4 B の UAV raw buffer を呼び手が確保する。
+		// InstanceCull が 0 初期化し、クラスタの SW 分類時に OR する。空シーン(capacity=0)では後段を使わない。
+		// swTileViewProj は実ラスタと同じ現在フレームのジッタ込み行列。prevViewProj の代用は禁止。
+		// reverse-Z の主ビューだけ。変形するインスタンス・near/w を跨ぐ球は全タイルへ安全側に倒す。
+		RGBufferHandle swTileMarks{};
+		Matrix44f swTileViewProj{ Matrix44f::Identity };
+		uint32_t swTileWidth{ 0 };
+		uint32_t swTileHeight{ 0 };
 		// 平行投影ビュー(シャドウカスケード / エディタの正射影メインビュー)。透視メインビューは既定のまま。
 		// orthoLod: LOD 誤差・SW/HW 分類・コーンカリングを距離不変(誤差[world]×lodScale・視線=viewForward)で
 		// 評価する。CSM カスケードでは lodScale = 1/texelWorldSize = 「誤差がシャドウテクセル何個ぶんか」、
 		// 正射影メインビューでは 0.5·画面高/halfHeight(= px/world)。occlusionOrtho=false のまま orthoLod=true なら
 		// HZB 判定は reverse-Z 平行投影プローブ(ComputeHzbProbeOrthoReverseZ)を使う。
 		bool orthoLod{ false };
-		Vector3f viewForward{ 0.0f, 0.0f, -1.0f }; // orthoLod 時のコーンカリング視線(正規化・ワールド)
+		Vector3f viewForward{ 0.0f, 0.0f, -1.0f }; // 透視の LOD 投影と正射影のコーンカリングに使う視線(正規化・ワールド)
 		// coneCullEnabled=false: backface cone カリングをしない。シャドウは CullMode::None で片面
 		// キャスター(カーテン等の一枚板)を拾う契約なので、コーンで裏向きクラスタを落とすと影が欠ける。
 		bool coneCullEnabled{ true };
@@ -107,6 +117,9 @@ namespace zen
 		// **orthoLod のビューだけ**(透視は光軸から外れた球の投影を距離の式で小さく見積もるので判定しない)。<=0 で無効。
 		// CSM カスケードが r.Shadow.Meshlet.MinContribution を入れる(Docs/Design/ShadowContributionCulling.md)。
 		float minContributionPx{ 0.0f };
+		// Masked のスロットを含むインスタンス(kMeshletInstanceFlagHasMasked)だけの切り口の閾値。> 0 でそのインスタンスの lodPixelThreshold を
+		// 置き換える。CSM カスケードが r.Shadow.Meshlet.LodPixelError.Masked を入れる(葉の影を粗くする計測用)。<= 0 で無効。
+		float maskedLodPixelThreshold{ 0.0f };
 		// SW ラスタの 1 グループが受け持つクラスタ数(SW 担当の起動引数 = ceil(SW 担当の数 / これ))。主ビューの SW ラスタは 1、
 		// 影の SW ラスタは kShadowSwClustersPerGroup(Docs/Design/ShadowSwRasterSpeedup.md §4)。
 		uint32_t swClustersPerGroup{ 1 };
@@ -162,6 +175,9 @@ namespace zen
 		// 無効なら従来どおり meshDispatchArgs で全数を起動し、分類の検査で読み飛ばす(occlusionDebug = 詰めない経路)。
 		RGBufferHandle hwDispatchArgs{};
 		RGBufferHandle swDispatchArgs{};
+		// 主ビューの部分タイル処理だけ: swTileMarks が有効かつ 2 区画へ詰めるとき、相 1 の Scan が書く 32 B。
+		// dispatch@0 / draw@16。SW が空なら dispatch.x / instanceCount = 0。無効なら消費側で引数を作る。
+		RGBufferHandle swTileArgs{};
 		// 階層カリングの経路だけ(256 B。MeshletHierarchyCull.md §8.2): [byte0] 葉の数 [byte4] 仕事の数(= 判定したスロット数)
 		// [byte8] 生存 [byte12] 退避 [byte16] 復活(相 2)。統計・テスト用。
 		RGBufferHandle hierarchyCounters{};

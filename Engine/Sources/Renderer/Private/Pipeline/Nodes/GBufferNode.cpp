@@ -31,14 +31,32 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/Paths.h>
+#include <ZnFileSystem/FileHandle.h>
+#include <ZnFileSystem/IFileProvider.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <iomanip>
+#include <iterator>
+#include <limits>
+#include <locale>
+#include <sstream>
+#include <string>
 
 namespace zen
 {
 	namespace
 	{
+		CVarString GCVarVisBufferDumpRaw(u8"r.VisBuffer.DumpRaw", u8"",
+			u8"診断: 次の Lit 主ビューの VisBuffer/深度/GBuffer/可視リストを ProjectSaved/VisBufferRaw へ1回保存する。"
+			u8"値は英数字・_・-だけの識別名(空または0=Off)。例: r.VisBuffer.DumpRaw full01。GPU完了まで数フレーム描画を続ける");
+		CVarInt GCVarVisBufferSwPartialTiles(u8"r.VisBuffer.SwRaster.PartialTiles", 0,
+			u8"ハイブリッドの SW クリア・合成を、対象クラスタが触れるタイルだけで行う(1=部分処理、0=全面処理。比較用、既定0)");
+		CVarInt GCVarVisBufferSwFirst(u8"r.VisBuffer.SwRaster.SwFirst", 0,
+			u8"ハイブリッドを SW→合成→HW の順で描く(1=SW先行、0=HW先行。比較用、既定0)。同値深度では先行側を保持する");
 		CVarInt GCVarVisBufferOcclusionClampToScreen(u8"r.VisBuffer.Occlusion.ClampToScreen", 1,
 			u8"メインビューの遮蔽の判定で、画面に一部かかるクラスタも画面の中の部分の矩形で判定する(1 = 既定)。0 = 画面からはみ出す物は判定せず可視"
 			u8"(旧既定)。二相のときだけ効く(MeshletCookQuality.md §28)");
@@ -60,6 +78,26 @@ namespace zen
 	}
 
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogVisBuffer, Info, All);
+
+	struct GBufferNode::RawDumpState final
+	{
+		struct Item final
+		{
+			const char8_t* name{};
+			const char* format{};
+			RGTextureHandle texture{};
+			RGBufferHandle buffer{};
+			rhi::TextureUploadLayout layout{};
+			uint64_t offset{};
+			uint64_t bytes{};
+		};
+		std::array<Item, 6> items{};
+		rhi::BufferHandle readback{};
+		uint64_t frameIndex{};
+		bool recorded{ false };
+		Path directory{};
+		std::string metadata{};
+	};
 
 	void GBufferNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
@@ -83,11 +121,16 @@ namespace zen
 
 	GBufferNode::~GBufferNode()
 	{
-
+		if (_rawDump)
+		{
+			ZEN_LOG(LogVisBuffer, Warning, u8"[VisBufferRaw] GPU完了の消費前に終了しました: {Path}", _rawDump->directory.c_str());
+			_device.DestroyBuffer(_rawDump->readback);
+		}
 	}
 
 	void GBufferNode::BuildGraph(RenderFrame& ctx)
 	{
+		ConsumeRawDump(ctx.frameIndex);
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		GBufferProduct::Type gbufferProduct{};
 		MeshletCullProduct::Type meshletCullProduct{};
@@ -144,7 +187,7 @@ namespace zen
 				MeshletCullViewParams cullView{};
 				BuildMeshletFrustumPlanes(unjitteredViewProj, cullView.frustumPlanes);
 				cullView.cameraPos = view.CameraPosition();
-				// 投影誤差換算: 誤差[world] × (0.5·画面高·projScaleY) / 距離 = 誤差[px]。
+					// 透視の投影誤差は焦点距離[px]と、LOD 球全体の奥行き・視線角の上界から換算する。
 				// 正射影は距離不変で 0.5·画面高/halfHeight = px/world がそのまま係数(orthoLod)。
 				cullView.lodScale = 0.5f * static_cast<float>(height) * ProjectionScaleY(unjitteredClip);
 				cullView.orthoLod = IsOrthographicProjection(unjitteredClip);
@@ -214,11 +257,20 @@ namespace zen
 				{
 					// スキャンライン版(r.VisBuffer.SwRaster.Scanline。結果は矩形版とバイト一致。全 SW・ハイブリッドの両方)。
 					_visBufferSwRasterPass->SetScanline(GCVarVisBufferSwRasterScanline.Get() != 0);
+					_visBufferSwRasterPass->SetPartialTiles(GCVarVisBufferSwPartialTiles.Get() != 0);
 				}
 				if (hybrid)
 				{
 					_visBufferSwRasterPass->SetWavePack(GCVarVisBufferSwRasterWavePack.Get() != 0);
 					cullView.swClustersPerGroup = _visBufferSwRasterPass->SwClustersPerGroup();
+					if (GCVarVisBufferSwPartialTiles.Get() != 0 && cullView.swPixelThreshold > 0.0f)
+					{
+						// SW 分類時に範囲の印を付ける。初期化はカリングのインスタンス判定に同居する。
+						cullView.swTileMarks = VisBufferSwRasterPass::CreateTileMarks(graph, width, height);
+						cullView.swTileViewProj = view.ViewProj(); // 実際にラスタするジッタ込みの行列。
+						cullView.swTileWidth = width;
+						cullView.swTileHeight = height;
+					}
 				}
 				const MaterialBufferRef materialBuffer{ scene->GetMaterialSystem().GraphRef(graph) };
 				// Overdraw 可視化のときだけ HW ラスタ PS が画素毎カウンタを計上する(他モードはコストゼロ)。
@@ -234,6 +286,17 @@ namespace zen
 							view.TimeSeconds());
 						return sw;
 					}
+					if (hybrid && cull.slotClass.IsValid() && GCVarVisBufferSwFirst.Get() != 0)
+					{
+						// SW の合成で最終ターゲットを初期化し、その深度を使って HW を追記する。
+						// SW が 0 件でも合成パスの Clear_Store が背景を初期化する。
+						const VisBufferOutput target{ _visBufferPass->CreateOutput(graph, width, height, countOverdraw) };
+						_visBufferSwRasterPass->AddMergePass(graph, width, height, *meshletScene, cull,
+							rasterViewProj, target, true, cullView.swTileMarks);
+						_visBufferPass->AddRasterToTargetPass(graph, *meshletScene, cull, target,
+							rasterViewProj, true, materialBuffer, view.TimeSeconds());
+						return target;
+					}
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
 					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
@@ -242,7 +305,7 @@ namespace zen
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
 						_visBufferSwRasterPass->AddMergePass(graph, width, height, *meshletScene, cull,
-							rasterViewProj, hw);
+							rasterViewProj, hw, false, cullView.swTileMarks);
 					}
 					return hw;
 				};
@@ -459,8 +522,207 @@ namespace zen
 		{
 			gbuffer = AddGBufferPass(graph, width, height, gbufferPackets);
 		}
+		AddRawDump(ctx, gbuffer, visBufferTexture, meshletCull);
 		ctx.Write<GBufferProduct>(gbufferProduct);
 		ctx.Write<MeshletCullProduct>(meshletCullProduct);
+	}
+
+	void GBufferNode::AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, const RGTextureHandle visBuffer,
+		const MeshletCullOutputs& cull)
+	{
+		const String request{ GCVarVisBufferDumpRaw.Get() };
+		if (request.empty() || request.ToView() == StringView{ u8"0" }) { return; }
+		// 別用途のミニビューでは要求を消費しない。Lit の同じグラフを観測し、デバッグ表示へ切り替えない。
+		if (ctx.view.Settings().viewMode != ViewMode::Lit || ctx.branch != RenderBranch::Main) { return; }
+		(void)GCVarVisBufferDumpRaw.SetFromString(u8"", CVarSetBy::Console);
+		if (_rawDump || !visBuffer.IsValid() || !cull.visibleList.IsValid() || !cull.counters.IsValid())
+		{
+			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 要求を処理できません(前の保存が未完了、またはVisBufferがありません): {Name}", request.c_str());
+			return;
+		}
+		bool validName{ request.Len() <= 80 };
+		for (const char8_t c : request.ToView())
+		{
+			validName = validName && ((c >= u8'a' && c <= u8'z') || (c >= u8'A' && c <= u8'Z')
+				|| (c >= u8'0' && c <= u8'9') || c == u8'_' || c == u8'-');
+		}
+		if (!validName)
+		{
+			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 識別名は80文字以内の英数字・_・-にしてください");
+			return;
+		}
+
+		auto pending{ std::make_unique<RawDumpState>() };
+		pending->frameIndex = ctx.frameIndex;
+		pending->items = {{
+			{ .name = u8"payload.bin", .format = "R32_UINT", .texture = visBuffer },
+			{ .name = u8"depth.bin", .format = "D32_FLOAT", .texture = gbuffer.depth },
+			{ .name = u8"baseColor.bin", .format = "B8G8R8A8_UNORM", .texture = gbuffer.baseColor },
+			{ .name = u8"normal.bin", .format = "R16G16_FLOAT", .texture = gbuffer.normal },
+			{ .name = u8"visibleList.bin", .format = "UINT2", .buffer = cull.visibleList, .bytes = uint64_t{ cull.capacity } * 8 },
+			{ .name = u8"counters.bin", .format = "UINT32", .buffer = cull.counters, .bytes = 32 }
+		}};
+		constexpr rhi::TextureFormat formats[]{ rhi::TextureFormat::R32_Uint, kGBufferDepthFormat,
+			kGBufferBaseColorFormat, kGBufferNormalFormat };
+		uint64_t totalBytes{ 0 };
+		for (uint32_t i{ 0 }; i < pending->items.size(); ++i)
+		{
+			auto& item{ pending->items[i] };
+			if (item.texture.IsValid())
+			{
+				item.layout = rhi::ComputeTextureUploadLayout(formats[i], ctx.width, ctx.height);
+				item.bytes = item.layout.rowSizeInBytes * item.layout.numRows;
+			}
+			item.offset = totalBytes;
+			const uint64_t allocationBytes{ item.texture.IsValid() ? item.layout.totalBytes : item.bytes };
+			totalBytes += Math::AlignUp(allocationBytes, uint64_t{ rhi::TexturePlacementAlignment });
+		}
+
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		const Path root{ PathOps::Combine(Paths::ProjectSavedDirectory(), u8"VisBufferRaw") };
+		if (!files.MakeDirectoryTree(root.ToView()))
+		{
+			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 保存先を作れません: {Path}", root.c_str());
+			return;
+		}
+		// create_directory の「新規作成だけ true」を使い、別プロセスや既存結果のフォルダを再利用しない。
+		for (uint32_t suffix{ 0 }; suffix < 10000; ++suffix)
+		{
+			const std::string name{ "dump_" + std::string{ reinterpret_cast<const char*>(request.c_str()) }
+				+ "_f" + std::to_string(ctx.frameIndex) + "_" + std::to_string(suffix) };
+			const Path candidate{ PathOps::Combine(root.ToView(), reinterpret_cast<const char8_t*>(name.c_str())) };
+			std::error_code error{};
+			if (std::filesystem::create_directory(std::filesystem::path{ std::u8string{ candidate.c_str() } }, error))
+			{
+				pending->directory = candidate;
+				break;
+			}
+			if (error) { break; }
+		}
+		if (pending->directory.empty())
+		{
+			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 新しい保存フォルダを予約できません: {Path}", root.c_str());
+			return;
+		}
+		pending->readback = _device.CreateBuffer({ .sizeInBytes = totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"VisBufferRawReadback" });
+		if (!pending->readback.IsValid())
+		{
+			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 読み戻しバッファを作れません");
+			return;
+		}
+
+		std::ostringstream json{};
+		json.imbue(std::locale::classic());
+		json << std::setprecision(std::numeric_limits<float>::max_digits10)
+			<< "{\n\"schemaVersion\":1,\n\"frame\":" << ctx.frameIndex << ",\n\"viewFrame\":" << ctx.view.FrameIndex()
+			<< ",\n\"timeSeconds\":" << ctx.view.TimeSeconds()
+			<< ",\n\"requestName\":" << std::quoted(reinterpret_cast<const char*>(request.c_str()))
+			<< ",\n\"width\":" << ctx.width << ",\n\"height\":" << ctx.height << ",\n\"capacity\":" << cull.capacity
+			<< ",\n\"capturePoint\":\"afterGBufferResolveBeforeDecals\",\n\"viewMode\":\"Lit\","
+			<< "\n\"rowPaddingRemoved\":true,\n\"byteOrder\":\"littleEndian\","
+			<< "\n\"diagnosticChangesScheduling\":true,\n\"viewProjColumns\":[";
+		for (int32_t column{ 0 }; column < 4; ++column)
+		{
+			const Vector4f v{ ctx.view.ViewProj().GetColumn(column) };
+			json << (column == 0 ? "[" : ",[") << v.GetX() << ',' << v.GetY() << ',' << v.GetZ() << ',' << v.GetW() << ']';
+		}
+		json << "],\n\"cvars\":{";
+		constexpr const char8_t* cvarNames[]{ u8"r.VisBuffer.SwRaster", u8"r.VisBuffer.SwPixelThreshold",
+			u8"r.VisBuffer.SwRaster.PartialTiles", u8"r.VisBuffer.SwRaster.SwFirst", u8"r.VisBuffer.SwRaster.Scanline",
+			u8"r.VisBuffer.ResolveAsync", u8"r.VisBuffer.Occlusion", u8"r.ParallelRecording", u8"r.RenderGraph.WaitAtDependency",
+			u8"r.AA", u8"r.SSAO.Quality", u8"r.Streaming.Enabled", u8"r.MeshStreaming.ForceAllResident" };
+		for (uint32_t i{ 0 }; i < std::size(cvarNames); ++i)
+		{
+			const ICVar* variable{ ConsoleRegistry::Get().FindCVar(cvarNames[i]) };
+			const String value{ variable != nullptr ? variable->GetValueString() : String{ u8"unavailable" } };
+			json << (i == 0 ? "" : ",") << std::quoted(reinterpret_cast<const char*>(cvarNames[i])) << ':'
+				<< std::quoted(reinterpret_cast<const char*>(value.c_str()));
+		}
+		json << "},\n\"files\":[";
+		for (uint32_t i{ 0 }; i < pending->items.size(); ++i)
+		{
+			const auto& item{ pending->items[i] };
+			json << (i == 0 ? "" : ",") << "{\"name\":" << std::quoted(reinterpret_cast<const char*>(item.name))
+				<< ",\"format\":" << std::quoted(item.format) << ",\"bytes\":" << item.bytes << '}';
+		}
+		json << "]\n}\n";
+		pending->metadata = json.str();
+
+		RenderGraph& graph{ ctx.graph };
+		const RGBufferHandle readback{ graph.ImportBuffer(u8"VisBufferRawReadback", pending->readback,
+			rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData { std::array<RGBufferReadAccess, 6> buffers{}; };
+		RawDumpState* const state{ pending.get() };
+		// 診断コピーは graphics。async resolve をここで待つので、診断無しの画像も併せて比較すること。
+		const RenderGraph::AsyncComputeScope scope{ graph, false };
+		graph.AddComputePass<CopyData>(u8"VisBufferRawCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				for (uint32_t i{ 0 }; i < state->items.size(); ++i)
+				{
+					const auto& item{ state->items[i] };
+					if (item.texture.IsValid()) { (void)builder.Read(graph.CreateSRV(item.texture), rhi::PipelineAccess::CopySrc); }
+					else { data.buffers[i] = builder.Read(item.buffer, rhi::PipelineAccess::CopySrc); }
+				}
+				(void)builder.Write(readback, rhi::PipelineAccess::CopyDst);
+			},
+			[state](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& commandContext)
+			{
+				for (uint32_t i{ 0 }; i < state->items.size(); ++i)
+				{
+					const auto& item{ state->items[i] };
+					if (item.texture.IsValid())
+					{
+						commandContext.CopyTextureToBuffer(state->readback, item.offset, registry.GetTexture(item.texture), 0, 0);
+					}
+					else { commandContext.CopyBuffer(state->readback, item.offset, registry.GetBuffer(data.buffers[i]), 0, item.bytes); }
+				}
+				state->recorded = true;
+			});
+		ZEN_LOG(LogVisBuffer, Info, u8"[VisBufferRaw] frame={Frame} {Width}x{Height} の読み戻しを要求しました: {Path}",
+			ctx.frameIndex, ctx.width, ctx.height, pending->directory.c_str());
+		_rawDump = std::move(pending);
+	}
+
+	void GBufferNode::ConsumeRawDump(const uint64_t frameIndex)
+	{
+		if (!_rawDump || frameIndex < _rawDump->frameIndex + rhi::MaxFramesInFlight) { return; }
+		// device の BeginFrame が MaxFramesInFlight 前の graphics 完了を待機済み。コピーも同じキューにある。
+		const auto* data{ static_cast<const std::byte*>(_device.GetMappedAddress(_rawDump->readback)) };
+		bool success{ _rawDump->recorded && data != nullptr };
+		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
+		for (const auto& item : _rawDump->items)
+		{
+			if (!success) { break; }
+			const Path path{ PathOps::Combine(_rawDump->directory.ToView(), item.name) };
+			const std::unique_ptr<IFileHandle> file{ files.OpenWrite(path.ToView()) };
+			success = file != nullptr;
+			if (success && item.texture.IsValid())
+			{
+				for (uint32_t row{ 0 }; success && row < item.layout.numRows; ++row)
+				{
+					success = file->Write(Span<const std::byte>{ data + item.offset + uint64_t{ row } * item.layout.rowPitchInBytes,
+						static_cast<size_t>(item.layout.rowSizeInBytes) });
+				}
+			}
+			else if (success) { success = file->Write(Span<const std::byte>{ data + item.offset, static_cast<size_t>(item.bytes) }); }
+			if (file != nullptr) { success = file->Flush() && success; }
+		}
+		// metadata は全binの保存成功後にだけ作る。不完全なフォルダを成功した採取として扱わせない。
+		if (success)
+		{
+			const Path path{ PathOps::Combine(_rawDump->directory.ToView(), u8"metadata.json") };
+			const std::unique_ptr<IFileHandle> file{ files.OpenWrite(path.ToView()) };
+			success = file != nullptr && file->Write(Span<const std::byte>{
+				reinterpret_cast<const std::byte*>(_rawDump->metadata.data()), _rawDump->metadata.size() });
+			if (file != nullptr) { success = file->Flush() && success; }
+		}
+		if (success) { ZEN_LOG(LogVisBuffer, Info, u8"[VisBufferRaw] 保存しました: {Path}", _rawDump->directory.c_str()); }
+		else { ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 保存に失敗しました: {Path}", _rawDump->directory.c_str()); }
+		_device.DestroyBuffer(_rawDump->readback);
+		_rawDump.reset();
 	}
 
 	void GBufferNode::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state)

@@ -331,9 +331,9 @@ TEST(MeshletOcclusionBoxTest, PagedLayoutPlacesBoxesInRootAndKeepsPages)
 	// ヘッダの flags と箱の中身(新しい番号の順)。
 	uint32_t flags{ 0 };
 	std::memcpy(&flags, layout.rootBlock.data() + layout.root.streamHeaderOffset + 12u, sizeof(flags));
-	EXPECT_EQ(flags, kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagClusterBoxes);
+	EXPECT_EQ(flags, kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagClusterBoxes | kMeshStreamingHeaderFlagLeafMarker);
 	std::memcpy(&flags, plain.rootBlock.data() + plain.root.streamHeaderOffset + 12u, sizeof(flags));
-	EXPECT_EQ(flags, kMeshStreamingHeaderFlagPaged);
+	EXPECT_EQ(flags, kMeshStreamingHeaderFlagPaged | kMeshStreamingHeaderFlagLeafMarker);
 	const auto* const boxes{ reinterpret_cast<const MeshletOcclusionBox*>(layout.rootBlock.data() + layout.root.streamHeaderOffset + 16u) };
 	ASSERT_EQ(layout.sourceClusterOf.size(), layout.clusterCount);
 	for (uint32_t n = 0; n < layout.clusterCount; ++n)

@@ -8,6 +8,9 @@ struct VisBufferSwMaterializeConstants
     uint outputWidth;
     uint outputHeight;
     uint discardEmpty;   // 1 = ハイブリッドマージ(SW 未書き画素は discard = HW を保持)。0 = Stage1(depth=0 で背景)
+    uint tileMarksSrv;   // 部分合成の 32x32 画素タイル bitset
+    uint tilesX;
+    uint2 _pad0;
 };
 ConstantBuffer<VisBufferSwMaterializeConstants> gMaterialize : register(b2);
 
@@ -22,6 +25,25 @@ MaterializeVsOut VsVisBufferSwMaterialize(uint vertexId : SV_VertexID)
     MaterializeVsOut output;
     const float2 uv = float2((vertexId << 1) & 2, vertexId & 2);
     output.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return output;
+}
+
+// 各タイルを 2 三角形で描く。印のないタイルは頂点を一点に集め、PS を起動しない。
+[shader("vertex")]
+MaterializeVsOut VsVisBufferSwTileMaterialize(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+{
+    ByteAddressBuffer marks = (DescriptorHandle<ByteAddressBuffer>)gMaterialize.tileMarksSrv;
+    MaterializeVsOut output;
+    output.position = float4(0.0, 0.0, 0.0, 1.0);
+    if ((marks.Load((instanceId / 32) * 4) & (1u << (instanceId % 32))) != 0)
+    {
+        const uint2 origin = uint2(instanceId % gMaterialize.tilesX, instanceId / gMaterialize.tilesX) * 32u;
+        const uint2 corner = uint2((vertexId == 1 || vertexId == 4 || vertexId == 5) ? 1u : 0u,
+            (vertexId == 2 || vertexId == 3 || vertexId == 5) ? 1u : 0u);
+        const float2 pixel = float2(origin + corner * 32u);
+        const float2 size = float2(gMaterialize.outputWidth, gMaterialize.outputHeight);
+        output.position = float4(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0, 0.0, 1.0);
+    }
     return output;
 }
 

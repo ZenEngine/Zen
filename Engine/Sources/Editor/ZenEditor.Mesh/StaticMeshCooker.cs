@@ -19,7 +19,10 @@ namespace ZenEditor.Core.Assets
         // cook 実装はネイティブ側なので、DLL のリンク閉包の**ソース内容ハッシュ**が cook キャッシュの
         // 無効化キーになる(MeshCook のソースを変えると全メッシュが自動再 cook。単なる Rebuild では
         // 再 cook されず、マシン横断でも stamp が一致する)。
-        public override string CacheStamp => EngineTools.ToolSourceStamp("Zen-MeshCookHost.dll");
+        // 変種(--meshlet-variant)はキーに足す = 変種ごとに別の product(派生キャッシュが別の変種の成果物を返さない)。
+        public override string CacheStamp =>
+            EngineTools.ToolSourceStamp("Zen-MeshCookHost.dll")
+            + (EngineTools.MeshletCookVariant is { } variant ? "+variant:" + variant : string.Empty);
 
         public override AssetCookResult Cook(StaticMeshAsset asset, AssetCookContext context)
         {
@@ -49,6 +52,12 @@ namespace ZenEditor.Core.Assets
                 hullIndexCounts = new uint[hullCounts.Length]; // 全ハル index 0 個(可視化なし・物理は有効)
             }
             uint collisionFlags = asset.CollisionUseComplexAsSimple ? 1u : 0u; // kCollisionFlagUseComplexAsSimple
+            // cook の変種(--meshlet-variant。null = 既定)。毎回入れる(プロセス全体の状態 = 既定へ戻すのも明示)。知らない印は失敗。
+            int variantCode = NativeMeshCook.ZenSetMeshletCookVariant(EngineTools.MeshletCookVariant ?? string.Empty);
+            if (variantCode != 0)
+            {
+                return AssetCookResult.Fail($"{EngineTools.MeshletVariantOption} '{EngineTools.MeshletCookVariant}' is not a known meshlet variant.");
+            }
             int code = NativeMeshCook.ZenCookStaticMesh(
                 context.AssetFilePath, context.OutputPath,
                 materials, asset.Materials.Count, slotMap, slotMap.Length,
@@ -115,6 +124,10 @@ namespace ZenEditor.Core.Assets
         private static bool _searchPathPrepared;
 
         // const char* / UTF-8。x64 は単一呼出規約だが慣例で Cdecl を明示。
+        /// <summary>cook の変種(実験用。'+' 区切りの印。空 = 既定)をプロセス全体に設定する。0 = 受理、1 = 知らない印。</summary>
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int ZenSetMeshletCookVariant([MarshalAs(UnmanagedType.LPUTF8Str)] string variant);
+
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int ZenCookStaticMesh(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string input,

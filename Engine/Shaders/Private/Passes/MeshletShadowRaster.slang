@@ -137,13 +137,32 @@ void MsMeshletShadowRaster(
     // ビンの起動: Masked でないこと・片面 / 両面はビンで決まっている(この dispatch の PSO の cull と一致)= スロット表を読まない。
     // 全体の起動: 両面スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
     // Masked のスロットは描かない(深度はバケット毎の MsMeshletShadowRasterMasked、距離マップは従来経路が描く)。
-    const bool twoSided = !empty && !binnedMode
-        && MeshletSlotIsTwoSided(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasTwoSidedBuckets);
-    const bool masked = !empty && !binnedMode
-        && MeshletSlotIsMasked(gMeshletShadowRaster.slotsSrv, instance, header, gMeshletShadowRaster.hasMaskedBuckets);
-    const bool skip = empty || (!binnedMode && (masked || (twoSided != (gMeshletShadowRaster.twoSidedPass != 0))));
-    const uint vertexCount = skip ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = skip ? 0 : MeshletTriangleCount(header);
+    // 多材質クラスタ(MeshletMultiMaterialClusters.md R7 / R8)は範囲ごとに同じ述語で採否を決める(ビンの起動でも自分のビンの範囲だけ =
+    // ビンの twoSidedPass はビンの片面 / 両面と一致する)。単一材質のビンの起動は今どおりスロット表を読まない。
+    const bool needsSlot = gMeshletShadowRaster.hasMaskedBuckets != 0 || gMeshletShadowRaster.hasTwoSidedBuckets != 0;
+    const bool multiMaterial = !empty && MeshletIsMultiMaterial(header);
+    MeshletRangeSelection selection = {};
+    const uint rangeCount = empty ? 0 : MeshletMaterialRangeCount(header);
+    [loop]
+    for (uint r = 0; r < rangeCount; ++r)
+    {
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, instance.trianglesOffsetBytes, header, r);
+        bool keep = true;
+        if (!binnedMode || multiMaterial)
+        {
+            const uint bucketWord = needsSlot
+                ? LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, range.slot).y : 0u;
+            const bool masked = gMeshletShadowRaster.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketMasked);
+            const bool twoSided = gMeshletShadowRaster.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketTwoSided);
+            keep = !masked && twoSided == (gMeshletShadowRaster.twoSidedPass != 0);
+        }
+        if (keep)
+        {
+            MeshletSelectRange(selection, r, range.triangleCount);
+        }
+    }
+    const uint triangleCount = selection.keptTriangles;
+    const uint vertexCount = triangleCount != 0 ? MeshletVertexCount(header) : 0;
 
     // SetMeshOutputCounts は 1 グループ 1 回だけ(空きスロットも 0,0 を宣言して通す)。
     SetMeshOutputCounts(vertexCount, triangleCount);
@@ -167,8 +186,9 @@ void MsMeshletShadowRaster(
         // 片面は cull Back = 巻き順に依存するので、鏡映インスタンスは添字を入れ替えて非鏡映と同じ向きにする
         // (VisBufferRaster と同じ。PSO は非鏡映の 1 種で済む)。
         const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        const uint triangle = MeshletSelectedTriangleIndex(meshletData, instance.trianglesOffsetBytes, header, selection, thread);
         outTriangles[thread] = LoadMeshletTriangle(
-            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+            meshletData, instance.trianglesOffsetBytes, header, triangle, mirrored);
     }
 }
 
@@ -213,13 +233,23 @@ void MsMeshletShadowRasterMasked(
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
-    const uint2 slotRecord = empty ? uint2(0, kMeshletSlotBucketUnused)
-        : LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header));
-    const bool mismatch = empty || slotRecord.y == kMeshletSlotBucketUnused
-        || (MeshletSlotBucket(slotRecord.y) != gMeshletShadowRaster.maskedShadowBucket)
-        || (instance.flags & kMeshletInstanceFlagImpostor) != 0;
-    const uint vertexCount = mismatch ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = mismatch ? 0 : MeshletTriangleCount(header);
+    // このバケットの範囲だけ(多材質クラスタ = R8。主ビューの MsVisBufferRasterMasked と同じ形)。
+    MeshletRangeSelection selection = {};
+    uint singleParamOffset = 0;
+    const uint rangeCount = (empty || (instance.flags & kMeshletInstanceFlagImpostor) != 0) ? 0 : MeshletMaterialRangeCount(header);
+    [loop]
+    for (uint r = 0; r < rangeCount; ++r)
+    {
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, instance.trianglesOffsetBytes, header, r);
+        const uint2 slotRecord = LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, range.slot);
+        if (slotRecord.y != kMeshletSlotBucketUnused && MeshletSlotBucket(slotRecord.y) == gMeshletShadowRaster.maskedShadowBucket)
+        {
+            MeshletSelectRange(selection, r, range.triangleCount);
+            singleParamOffset = slotRecord.x;
+        }
+    }
+    const uint triangleCount = selection.keptTriangles;
+    const uint vertexCount = triangleCount != 0 ? MeshletVertexCount(header) : 0;
 
     SetMeshOutputCounts(vertexCount, triangleCount);
 
@@ -246,12 +276,15 @@ void MsMeshletShadowRasterMasked(
     if (thread < triangleCount)
     {
         const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        uint rangeSlot;
+        const uint triangle = MeshletSelectedTriangle(meshletData, instance.trianglesOffsetBytes, header, selection, thread, rangeSlot);
         outTriangles[thread] = LoadMeshletTriangle(
-            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+            meshletData, instance.trianglesOffsetBytes, header, triangle, mirrored);
 
         VisBufferMaskPrimitive primitive;
         primitive.payload = 0; // 影は payload を使わない(色ターゲット無し)
-        primitive.paramOffsetBytes = slotRecord.x;
+        primitive.paramOffsetBytes = MeshletIsMultiMaterial(header)
+            ? LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, rangeSlot).x : singleParamOffset;
         primitive.materialBufferSrv = gMeshletShadowRaster.materialBufferSrv;
         primitive.timeSeconds = gMeshletShadowRaster.timeSeconds;
         primitive.fade = 0; // 距離フェードは影の対象外

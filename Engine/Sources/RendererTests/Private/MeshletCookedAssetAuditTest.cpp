@@ -10,6 +10,7 @@ ZEN_THIRD_PARTY_INCLUDES_START
 #include <meshoptimizer.h>
 ZEN_THIRD_PARTY_INCLUDES_END
 #include <cfloat>
+#include <cinttypes>
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -21,6 +22,8 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <sstream>
+#include <ZnMeshCook/MeshVertexPack.h> // kPackedMeshVertexStride(§51.12 の byte の内訳)
 #include <set>
 #include <string>
 #include <cmath>
@@ -194,16 +197,23 @@ namespace zen::test
 				maxSlot = (std::max)(maxSlot, subMesh.materialSlot);
 			}
 
+			// 材質(単一材質の slot・多材質クラスタの範囲表)= 読み手と同じ検査(MeshletMultiMaterialClusters.md F4)。旧 cooked の互換の前提 =
+			// 全 slot < 0xFF00(F1)。
+			EXPECT_LE(maxSlot, kMeshletMaxMaterialSlot) << name << ": materialSlot が多材質の印と衝突する";
+			{
+				std::string tableError{};
+				EXPECT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ mesh.meshlets.data(), mesh.meshlets.size() },
+					Span<const uint32_t>{ mesh.meshletTriangles.data(), mesh.meshletTriangles.size() }, 0, maxSlot, &tableError))
+					<< name << ": " << tableError;
+			}
 			for (size_t m = 0; m < mesh.meshlets.size(); ++m)
 			{
 				const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
 				const uint32_t vertexCount{ meshlet.counts & 0xFF };
 				const uint32_t triCount{ (meshlet.counts >> 8) & 0xFF };
-				const uint32_t slot{ meshlet.counts >> 16 };
 				ASSERT_GT(triCount, 0u) << name << " meshlet " << m;
 				ASSERT_LE(vertexCount, kMeshletMaxVertices) << name << " meshlet " << m;
 				ASSERT_LE(triCount, kMeshletMaxTriangles) << name << " meshlet " << m;
-				ASSERT_LE(slot, maxSlot) << name << " meshlet " << m << ": materialSlot 範囲外";
 				ASSERT_LE(static_cast<size_t>(meshlet.vertexOffset) + vertexCount, mesh.meshletVertices.size())
 					<< name << " meshlet " << m;
 				ASSERT_LE(static_cast<size_t>(meshlet.triangleOffset) + triCount, mesh.meshletTriangles.size())
@@ -271,8 +281,9 @@ namespace zen::test
 			float parentCenter[3]{ 0.0f, 0.0f, 0.0f };
 		};
 
-		// MeshletCullMath.slang の ProjectClusterErrorPx と同じ式(距離は球面まで)。
-		[[nodiscard]] float ProjectErrorPx(const float* cameraPos, const float lodScale, const float* center, const float radius, const float error)
+		// 過去の監査との比較用の距離だけの旧式。視線方向・画面端の投影倍率を扱う現在の ProjectClusterErrorPx とは異なる。
+		// この値で選んだ切り口を、出荷シェーダの LOD 選択や GPU の描画三角形数との一致検証には使わない。
+		[[nodiscard]] float LegacyDistanceErrorPx(const float* cameraPos, const float lodScale, const float* center, const float radius, const float error)
 		{
 			const float dx{ center[0] - cameraPos[0] };
 			const float dy{ center[1] - cameraPos[1] };
@@ -282,8 +293,8 @@ namespace zen::test
 		}
 
 		// 1 メッシュの DAG の診断: 誤差の帯(log2)ごとのクラスタ数・三角形数と、カメラをメッシュの境界の中心から距離 D に置いたときに
-		// 切り口(自分 ≤ T < 親)が選ぶクラスタ・三角形数、その内訳(根 / 親の誤差が T を超える / 親の球にカメラが入る)。
-		void DumpDagDiagnostics(const char* label, const std::vector<ClusterDiag>& clusters, const float* boundsMin, const float* boundsMax,
+		// 旧 distance-only の切り口(自分 ≤ T < 親)が選ぶクラスタ・三角形数、その内訳。現在の GPU の切り口とは比較しない。
+		void DumpLegacyDistanceDagDiagnostics(const char* label, const std::vector<ClusterDiag>& clusters, const float* boundsMin, const float* boundsMax,
 			const uint32_t lod0Triangles)
 		{
 			constexpr float kLodScale{ 0.5f * 1080.0f * 1.7777f }; // c01: 1080p・縦 fov 58.7°(m11 = 1 / tan(29.36°))
@@ -308,11 +319,12 @@ namespace zen::test
 				bandTriangles[band] += c.triangles;
 			}
 			const float size[3]{ boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1], boundsMax[2] - boundsMin[2] };
-			std::printf("[dagdiag] %s bounds %.2f x %.2f x %.2f m | clusters %zu (LOD0 %llu, root %llu) triangles %llu (LOD0 %u, root %llu)\n",
+			std::printf("[dagdiag-distance-only] legacy projection; cut counts are not comparable with current production GPU LOD\n");
+			std::printf("[dagdiag-distance-only] %s bounds %.2f x %.2f x %.2f m | clusters %zu (LOD0 %llu, root %llu) triangles %llu (LOD0 %u, root %llu)\n",
 				label, size[0], size[1], size[2], clusters.size(), static_cast<uint64_t>(lod0Clusters),
 				static_cast<uint64_t>(rootClusters), static_cast<uint64_t>(totalTriangles), lod0Triangles,
 				static_cast<uint64_t>(rootTriangles));
-			std::printf("[dagdiag]   error bands (clusters/triangles):");
+			std::printf("[dagdiag-distance-only]   error bands (clusters/triangles):");
 			for (uint32_t b = 0; b < 24; ++b)
 			{
 				if (bandClusters[b] == 0)
@@ -341,8 +353,8 @@ namespace zen::test
 				for (const ClusterDiag& c : clusters)
 				{
 					const bool root{ c.parentError > 1.0e30f };
-					const float selfPx{ ProjectErrorPx(cameraPos, kLodScale, c.lodCenter, c.lodRadius, c.lodError) };
-					const float parentPx{ root ? 0.0f : ProjectErrorPx(cameraPos, kLodScale, c.parentCenter, c.parentRadius, c.parentError) };
+					const float selfPx{ LegacyDistanceErrorPx(cameraPos, kLodScale, c.lodCenter, c.lodRadius, c.lodError) };
+					const float parentPx{ root ? 0.0f : LegacyDistanceErrorPx(cameraPos, kLodScale, c.parentCenter, c.parentRadius, c.parentError) };
 					if (!(selfPx <= kThreshold && (root || parentPx > kThreshold)))
 					{
 						continue;
@@ -364,7 +376,7 @@ namespace zen::test
 					sumRd += d > 0.0f ? c.parentRadius / d : 1.0f;
 					++parentSamples;
 				}
-				std::printf("[dagdiag]   D=%4.0fm: chosen %llu clusters / %llu tris (root %llu / %llu) | parent px avg %.2f, r/d avg %.2f, camera inside parent sphere %llu\n",
+				std::printf("[dagdiag-distance-only]   D=%4.0fm: chosen %llu clusters / %llu tris (root %llu / %llu) | parent px avg %.2f, r/d avg %.2f, camera inside parent sphere %llu\n",
 					distance, static_cast<uint64_t>(chosenClusters), static_cast<uint64_t>(chosenTriangles),
 					static_cast<uint64_t>(chosenRoot), static_cast<uint64_t>(chosenRootTriangles),
 					parentSamples > 0 ? sumParentPx / static_cast<double>(parentSamples) : 0.0,
@@ -819,7 +831,7 @@ namespace zen::test
 				}
 			}
 			const std::string label{ std::string{ e.paged ? "paged " : "plain " } + GuidHexOf(e.path) };
-			DumpDagDiagnostics(label.c_str(), clusters, boundsMin, boundsMax, static_cast<uint32_t>(e.lod0Triangles));
+			DumpLegacyDistanceDagDiagnostics(label.c_str(), clusters, boundsMin, boundsMax, static_cast<uint32_t>(e.lod0Triangles));
 			if (!e.paged)
 			{
 				// 誤差の帯ごとに、その帯のクラスタの三角形から LOD0 の面までの実際の距離(標本上の最大)を測り、cook が持つ誤差と並べる。
@@ -1968,5 +1980,195 @@ namespace zen::test
 	TEST(MeshletCookedAssetAudit, DISABLED_VertexUpdateErrorAuditTop10)
 	{
 		vertex_update_audit::Run(10);
+	}
+	// §51.12: cooked の product(StaticMesh)の byte の内訳を、指定ディレクトリごとに合計する(cook の変種の実データ比較。運用中の Cooked は読むだけ)。
+	// 依頼 = Samples/Sandbox/Saved/MeshletCookedDirsRequest.txt の各行「<名前> <cooked ディレクトリ>」。
+	// disk = product の中の列(頂点 fp32 48 B・追加属性 12 B・LOD0 index 4 B・クラスタの頂点参照 4 B・三角形 4 B・クラスタ見出し・cull・LOD・箱・木)、
+	// other = ファイルの大きさ − 列の和(封筒・マテリアル・コリジョン・bulk 見出しなど)。gpu = 非ページ化の実行時の形(頂点 16 B + 追加属性 8 B + 参照 4 B + 三角形 4 B + 見出し + cull)。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_CookedMeshBytesOfDirs
+	TEST(MeshletCookedAssetAudit, DISABLED_CookedMeshBytesOfDirs)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		std::ifstream request{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletCookedDirsRequest.txt" };
+		if (!request)
+		{
+			GTEST_SKIP() << "MeshletCookedDirsRequest.txt が無い";
+		}
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			std::istringstream fields{ line };
+			std::string name{}, dir{};
+			if (!(fields >> name >> dir))
+			{
+				continue;
+			}
+			uint64_t files{ 0 }, fileBytes{ 0 }, vertices{ 0 }, attributes{ 0 }, indices{ 0 }, refs{ 0 }, tris{ 0 }, meshlets{ 0 }, cull{ 0 }, lods{ 0 }, boxes{ 0 }, tree{ 0 }, lod0Tris{ 0 };
+			for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ std::filesystem::path{ dir } })
+			{
+				if (entry.path().extension() != L".znasset")
+				{
+					continue;
+				}
+				const std::u8string path{ entry.path().u8string() };
+				const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+				if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh || header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+				{
+					continue;
+				}
+				LoadedRenderMesh loaded{};
+				if (!ReadMeshAssetFile(path.c_str(), loaded))
+				{
+					continue;
+				}
+				const RenderMeshView& v{ loaded.view };
+				++files;
+				fileBytes += static_cast<uint64_t>(entry.file_size());
+				vertices += v.vertices.size();
+				attributes += v.vertexAttributes.size();
+				indices += v.indices.size();
+				refs += v.meshletVertices.size();
+				tris += v.meshletTriangles.size();
+				meshlets += v.meshlets.size();
+				cull += v.meshletCullInfo.size();
+				lods += v.meshletLods.size();
+				boxes += v.meshletBoxes.size();
+				tree += v.meshletHierarchy.size();
+				lod0Tris += v.indices.size() / 3;
+			}
+			const uint64_t diskColumns{ vertices * sizeof(StaticMeshVertex) + attributes * sizeof(StaticMeshVertexAttributes) + indices * 4u + refs * 4u + tris * 4u
+				+ meshlets * sizeof(StaticMeshMeshlet) + cull * sizeof(MeshletCullInfo) + lods * sizeof(StaticMeshMeshletLod) + boxes * sizeof(MeshletOcclusionBox) + tree * 4u };
+			const uint64_t gpu{ vertices * kPackedMeshVertexStride + attributes * kPackedMeshVertexAttributeStride + refs * 4u + tris * 4u + meshlets * sizeof(StaticMeshMeshlet)
+				+ cull * sizeof(MeshletCullInfo) };
+			std::printf("[cookbytes] %s | meshes %" PRIu64 " file %" PRIu64 " B | vertices %" PRIu64 " (%" PRIu64 " B fp32) attributes %" PRIu64 " (%" PRIu64 " B) lod0 indices %" PRIu64 " (%" PRIu64 " B) refs %" PRIu64 " (%" PRIu64 " B) tris %" PRIu64 " (%" PRIu64 " B) "
+						"meshlets %" PRIu64 " (%" PRIu64 " B) cull %" PRIu64 " B lods %" PRIu64 " B boxes %" PRIu64 " B tree %" PRIu64 " B | columns %" PRIu64 " B other %" PRIu64 " B | gpu(non-paged) %" PRIu64 " B = verts %" PRIu64 " + attrs %" PRIu64 " + refs %" PRIu64 " + tris %" PRIu64 " + headers %" PRIu64 "\n",
+				name.c_str(), static_cast<uint64_t>(files), static_cast<uint64_t>(fileBytes), static_cast<uint64_t>(vertices),
+				static_cast<uint64_t>(vertices * sizeof(StaticMeshVertex)), static_cast<uint64_t>(attributes), static_cast<uint64_t>(attributes * sizeof(StaticMeshVertexAttributes)),
+				static_cast<uint64_t>(indices), static_cast<uint64_t>(indices * 4u), static_cast<uint64_t>(refs), static_cast<uint64_t>(refs * 4u),
+				static_cast<uint64_t>(tris), static_cast<uint64_t>(tris * 4u), static_cast<uint64_t>(meshlets), static_cast<uint64_t>(meshlets * sizeof(StaticMeshMeshlet)),
+				static_cast<uint64_t>(cull * sizeof(MeshletCullInfo)), static_cast<uint64_t>(lods * sizeof(StaticMeshMeshletLod)), static_cast<uint64_t>(boxes * sizeof(MeshletOcclusionBox)),
+				static_cast<uint64_t>(tree * 4u), static_cast<uint64_t>(diskColumns), static_cast<uint64_t>(fileBytes > diskColumns ? fileBytes - diskColumns : 0u),
+				static_cast<uint64_t>(gpu), static_cast<uint64_t>(vertices * kPackedMeshVertexStride), static_cast<uint64_t>(attributes * kPackedMeshVertexAttributeStride),
+				static_cast<uint64_t>(refs * 4u), static_cast<uint64_t>(tris * 4u), static_cast<uint64_t>(meshlets * sizeof(StaticMeshMeshlet) + cull * sizeof(MeshletCullInfo)));
+			std::fflush(stdout);
+		}
+	}
+
+	// §67: cooked の StaticMesh の中身(頂点・index・クラスタ・cull・段・箱・木)のハッシュを資産ごとに出す。2 つの木の cook 結果が
+	// 封筒(版・印)以外で同じかを比べる。依頼 = MeshletCookedDirsRequest.txt(上と同じ「<名前> <cooked ディレクトリ>」)。
+	// 出力 = 行「[meshhash] <名前> <ファイル名> <中身のハッシュ> lod0Tris <n> meshlets <n> lods <n> cull <ハッシュ>」。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletCookedAssetAudit.DISABLED_CookedMeshContentHashOfDirs
+	TEST(MeshletCookedAssetAudit, DISABLED_CookedMeshContentHashOfDirs)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		if (cookedDir.empty())
+		{
+			GTEST_SKIP() << "Cooked ディレクトリなし";
+		}
+		std::ifstream request{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletCookedDirsRequest.txt" };
+		if (!request)
+		{
+			GTEST_SKIP() << "MeshletCookedDirsRequest.txt が無い";
+		}
+		const auto fnv = [](uint64_t h, const void* data, const size_t bytes)
+		{
+			const auto* b{ static_cast<const uint8_t*>(data) };
+			for (size_t i = 0; i < bytes; ++i)
+			{
+				h = (h ^ b[i]) * 1099511628211ull;
+			}
+			return h;
+		};
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			std::istringstream fields{ line };
+			std::string name{}, dir{};
+			if (!(fields >> name >> dir))
+			{
+				continue;
+			}
+			for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ std::filesystem::path{ dir } })
+			{
+				if (entry.path().extension() != L".znasset")
+				{
+					continue;
+				}
+				const std::u8string path{ entry.path().u8string() };
+				const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+				if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh || header->schemaVersion != ProductTraits<MeshProduct>::kVersion)
+				{
+					continue;
+				}
+				LoadedRenderMesh loaded{};
+				ASSERT_TRUE(ReadMeshAssetFile(path.c_str(), loaded)) << entry.path().string();
+				const RenderMeshView& v{ loaded.view };
+				uint64_t h{ 14695981039346656037ull };
+				h = fnv(h, v.vertices.data(), v.vertices.size() * sizeof(StaticMeshVertex));
+				h = fnv(h, v.vertexAttributes.data(), v.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
+				h = fnv(h, v.indices.data(), v.indices.size() * sizeof(uint32_t));
+				h = fnv(h, v.meshlets.data(), v.meshlets.size() * sizeof(StaticMeshMeshlet));
+				h = fnv(h, v.meshletVertices.data(), v.meshletVertices.size() * sizeof(uint32_t));
+				h = fnv(h, v.meshletTriangles.data(), v.meshletTriangles.size() * sizeof(uint32_t));
+				h = fnv(h, v.meshletLods.data(), v.meshletLods.size() * sizeof(StaticMeshMeshletLod));
+				h = fnv(h, v.meshletBoxes.data(), v.meshletBoxes.size() * sizeof(MeshletOcclusionBox));
+				h = fnv(h, v.meshletHierarchy.data(), v.meshletHierarchy.size() * sizeof(uint32_t));
+				// ページ化メッシュ: クラスタの見出しと誤差は常駐する根ブロックにある(MeshStreaming.md §4.5)。ページ本体(頂点・三角形)は読まない。
+				Span<const StaticMeshMeshlet> headers{ v.meshlets };
+				Span<const MeshletCullInfo> culls{ v.meshletCullInfo };
+				if (v.streaming.paged)
+				{
+					h = fnv(h, v.streaming.rootBlock.data(), v.streaming.rootBlock.size());
+					headers = Span<const StaticMeshMeshlet>{ reinterpret_cast<const StaticMeshMeshlet*>(v.streaming.rootBlock.data() + v.streaming.root.meshletViewOffset),
+						v.streaming.clusterCount };
+					culls = Span<const MeshletCullInfo>{ reinterpret_cast<const MeshletCullInfo*>(v.streaming.rootBlock.data() + v.streaming.root.cullInfoOffset),
+						v.streaming.clusterCount };
+				}
+				const uint64_t cullHash{ fnv(14695981039346656037ull, culls.data(), culls.size() * sizeof(MeshletCullInfo)) };
+				// §71: 段の誤差(LOD0 でない = lodError > 0 のクラスタ)の中央値と、境界の箱(資産ごとの誤差の係数の一覧の鍵)
+				{
+					std::vector<float> errors{};
+					for (const MeshletCullInfo& c : culls)
+					{
+						if (c.lodError > 0.0f && c.lodError < FLT_MAX)
+						{
+							errors.push_back(c.lodError);
+						}
+					}
+					std::sort(errors.begin(), errors.end());
+					std::printf("[meshbox] %s %s %zu %.9g %.9g %.9g %.9g %.9g %.9g median %.9g\n", name.c_str(), entry.path().filename().string().c_str(), v.indices.size() / 3,
+						static_cast<double>(v.boundsMin.GetX()), static_cast<double>(v.boundsMin.GetY()), static_cast<double>(v.boundsMin.GetZ()),
+						static_cast<double>(v.boundsMax.GetX()), static_cast<double>(v.boundsMax.GetY()), static_cast<double>(v.boundsMax.GetZ()),
+						errors.empty() ? 0.0 : static_cast<double>(errors[errors.size() / 2]));
+				}
+				std::printf("[meshhash] %s %s %016" PRIx64 " lod0Tris %zu meshlets %zu lods %zu cull %016" PRIx64 " paged %d\n", name.c_str(), entry.path().filename().string().c_str(),
+					h, v.indices.size() / 3, headers.size(), v.meshletLods.size(), cullHash, v.streaming.paged ? 1 : 0);
+				// 視点に依らない切り口の三角形: 誤差の閾値 ε(資産の境界の半対角線 × 係数)で lodError ≤ ε < parentError のクラスタの三角形の和。
+				// 実行時の T(画素の誤差)は ε を距離で割ったものなので、同じ ε の比較 = 同じ距離・同じ T の比較。
+				const float dx{ v.boundsMax.GetX() - v.boundsMin.GetX() }, dy{ v.boundsMax.GetY() - v.boundsMin.GetY() }, dz{ v.boundsMax.GetZ() - v.boundsMin.GetZ() };
+				const float halfDiagonal{ 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz) };
+				std::printf("[meshcut] %s %s", name.c_str(), entry.path().filename().string().c_str());
+				for (const float factor : { 1.0e-4f, 3.0e-4f, 1.0e-3f, 3.0e-3f, 1.0e-2f, 3.0e-2f })
+				{
+					const float eps{ factor * halfDiagonal };
+					uint64_t cutTris{ 0 };
+					for (size_t m = 0; m < headers.size() && m < culls.size(); ++m)
+					{
+						const MeshletCullInfo& c{ culls[m] };
+						if (c.lodError <= eps && c.parentError > eps)
+						{
+							cutTris += (headers[m].counts >> 8) & 0xFFu;
+						}
+					}
+					std::printf(" %" PRIu64, cutTris);
+				}
+				std::printf("\n");
+			}
+		}
+		std::fflush(stdout);
 	}
 }

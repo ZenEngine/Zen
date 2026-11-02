@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace zen
@@ -109,10 +110,93 @@ namespace zen
 		uint32_t coneAxisCutoff; // s8 axis.x | axis.y<<8 | axis.z<<16 | cutoff<<24(backface cone)
 		uint32_t vertexOffset;   // meshletVertices への要素 offset
 		uint32_t triangleOffset; // meshletTriangles への要素 offset
-		uint32_t counts;         // vertexCount | triCount<<8 | materialSlot<<16
+		// vertexCount | triCount<<8 | slotField<<16。slotField < 0xFF00 = 単一材質の slot、>= 0xFF00 = 多材質(下位 8 bit = 範囲数 2..64)で、
+		// 三角形語の直後に範囲表 {slot:16 | firstTri:8 | triCount:8} × 範囲数(slot 昇順・連続・全三角形を覆う。三角形は slot 順)
+		// (Docs/Design/MeshletMultiMaterialClusters.md F1 / F2)。
+		uint32_t counts;
 	};
 	// GPU セクションへ memcpy 1:1(bulk チャンク)。フィールド追加はレイアウト契約の変更=schema 昇版。
 	static_assert(sizeof(StaticMeshMeshlet) == 32);
+
+	// 多材質クラスタ(MeshletMultiMaterialClusters.md F1 / F2。GPU 側 MeshletGpuScene.slang と一致する契約)。
+	inline constexpr uint32_t kMeshletMultiMaterialTag{ 0xFF00u };    // slotField >= これ = 多材質
+	inline constexpr uint32_t kMeshletMaxMaterialSlot{ 0xFEFFu };     // 単一材質の slot・範囲表の slot の上限(超えたら cook 失敗)
+	inline constexpr uint32_t kMeshletMaxMaterialRanges{ 64 };        // 1 クラスタの範囲数の上限(超えたら cook 失敗)
+
+	/** 範囲表の 1 項(三角形区画の語 = slot | firstTriangle<<16 | triangleCount<<24)。 */
+	struct MeshletMaterialRange final
+	{
+		uint32_t slot{ 0 };
+		uint32_t firstTriangle{ 0 };
+		uint32_t triangleCount{ 0 };
+
+		friend bool operator==(const MeshletMaterialRange&, const MeshletMaterialRange&) = default;
+	};
+	[[nodiscard]] constexpr uint32_t PackMeshletMaterialRange(const MeshletMaterialRange& range) noexcept
+	{
+		return (range.slot & 0xFFFFu) | (range.firstTriangle & 0xFFu) << 16 | (range.triangleCount & 0xFFu) << 24;
+	}
+	[[nodiscard]] constexpr MeshletMaterialRange UnpackMeshletMaterialRange(const uint32_t word) noexcept
+	{
+		return MeshletMaterialRange{ word & 0xFFFFu, (word >> 16) & 0xFFu, word >> 24 };
+	}
+	[[nodiscard]] constexpr bool MeshletIsMultiMaterial(const StaticMeshMeshlet& meshlet) noexcept { return (meshlet.counts >> 24) == 0xFFu; }
+	/** 範囲表の語数(単一材質 = 0)。三角形区画でクラスタが占める語数 = 三角形数 + これ。 */
+	[[nodiscard]] constexpr uint32_t MeshletMaterialTableWords(const StaticMeshMeshlet& meshlet) noexcept
+	{
+		return MeshletIsMultiMaterial(meshlet) ? (meshlet.counts >> 16) & 0xFFu : 0u;
+	}
+	/** 単一材質クラスタの slot(多材質なら呼ばない)。 */
+	[[nodiscard]] constexpr uint32_t MeshletSingleMaterialSlot(const StaticMeshMeshlet& meshlet) noexcept { return meshlet.counts >> 16; }
+
+	/**
+	* クラスタの三角形と slot(三角形並列)を slot 順に**安定**に並べ替え、範囲表を作る(MeshletMultiMaterialClusters.md K6。cook の発行と
+	* テストが使う純関数)。triangles = 三角形ごとに 3 語(局所 index など。中身は見ない)。1 材質なら ranges は 1 項(表は書かない)。
+	*/
+	struct MeshletMaterialTable final
+	{
+		std::vector<uint32_t> triangles;          // 並べ替え後(3 語 / 三角形)
+		std::vector<uint32_t> triangleSlots;      // 並べ替え後
+		std::vector<MeshletMaterialRange> ranges; // slot 昇順・連続・全体を覆う
+	};
+	[[nodiscard]] MeshletMaterialTable BuildMeshletMaterialTable(const std::vector<uint32_t>& triangles, const std::vector<uint32_t>& triangleSlots);
+
+	/**
+	* 三角形の同一性の引き(MeshletMultiMaterialClusters.md K5)。クラスタ化の出力三角形 → 入力三角形の対応を、順序付きの 3 つ組の多重集合で引く。
+	* 引けなければ巡回 (b,c,a) / (c,a,b) も引く(鏡映 (a,c,b) は引かない = 表裏の面を区別)。1 回引くと 1 つ消費する。
+	*/
+	class MeshletTriangleIdentityIndex final
+	{
+	public:
+		/** indices = 3 語 / 三角形の入力(三角形番号 = 位置 / 3)。 */
+		explicit MeshletTriangleIdentityIndex(const std::vector<uint32_t>& indices);
+		/** 引いて消費する。返り値 = 入力の三角形番号(引けなければ UINT32_MAX)。 */
+		[[nodiscard]] uint32_t Take(uint32_t a, uint32_t b, uint32_t c);
+		/** 全入力が消費されたか。 */
+		[[nodiscard]] bool AllConsumed() const noexcept { return _remaining == 0; }
+
+	private:
+		struct Entry final
+		{
+			uint32_t a;
+			uint32_t b;
+			uint32_t c;
+			uint32_t triangle;
+		};
+		[[nodiscard]] uint32_t TakeExact(uint32_t a, uint32_t b, uint32_t c);
+		std::vector<Entry> _entries;       // (a,b,c) 昇順、同じ組は三角形番号の昇順
+		std::vector<unsigned char> _taken; // _entries と並列
+		size_t _remaining{ 0 };
+	};
+
+	/**
+	* 範囲表の検査(MeshletMultiMaterialClusters.md F4。読み手 = ReadMeshAsset* / ReadSkinnedMeshAsset / ValidateMeshStreamingPage / cooked 監査)。
+	* 単一材質の slot と印の付いたクラスタの表が不変条件(範囲数 2..64・表が区画の中・slot 昇順で重複なし・連続・Σ = triCount・全 slot ≤ maxSlot)
+	* を満たすか。triangleWords = クラスタの triangleOffset が指す三角形区画(根ブロック / ページ / bulk)。triangleOffsetBase = 区画の先頭の
+	* triangleOffset(ページは区画の先頭が 0 でない)。外れたら false と outError(null 可)。
+	*/
+	[[nodiscard]] bool ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet> headers, Span<const uint32_t> triangleWords, uint32_t triangleOffsetBase,
+		uint32_t maxSlot, std::string* outError);
 
 	/**
 	* LOD 1 段ぶんのメッシュレット範囲(フラット配列 <see cref="RenderMeshData::meshlets"/> 内)。
@@ -138,7 +222,7 @@ namespace zen
 	* クラスタ DAG の品質メトリクス(cook 産物から算出。テスト/METIS 要否判定の実測用)。
 	* v3 の DAG は meshletLods が LOD0 単一エントリで、粗クラスタは meshlets 末尾に追記される
 	* (レベル表は持たない)ため、深さではなく **DAG 構造そのもの**で品質を測る:
-	*  - rootClusterCount: 親を持たないクラスタ数。完全収束 = サブメッシュ数(各 1 本の木)。
+	*  - rootClusterCount: 親を持たないクラスタ数。完全収束 = 1(全体 DAG。従来経路 = 集合体・QEM などではサブメッシュ数)。
 	*    大きい = 簡約が早期停滞して鎖が細切れ(Bevy 0.16 が METIS で潰した症状)。
 	*  - dagRatio: 追記された粗クラスタ数 / LOD0 数。半減を繰り返す理想 DAG は ≈1.0(幾何級数和)。
 	*    0 に近い = 粗レベルがほぼ無い(遠景で LOD0 を描く羽目になる)。
@@ -148,7 +232,7 @@ namespace zen
 	{
 		uint32_t lod0MeshletCount{ 0 };
 		uint32_t dagMeshletCount{ 0 };   // LOD0 より後に追記された粗クラスタ数
-		uint32_t rootClusterCount{ 0 };  // parentError=∞(親なし)。理想 = サブメッシュ数
+		uint32_t rootClusterCount{ 0 };  // parentError=∞(親なし)。理想 = 1(従来経路はサブメッシュ数)
 		uint32_t tinyMeshletCount{ 0 };  // 三角形 16 未満のクラスタ数(全体)
 		float dagRatio{ 0.0f };          // dag / lod0(理想 ≈ 1.0)
 		float lod0FillRate{ 0.0f };      // LOD0 の 三角形数/kMeshletMaxTriangles 平均
@@ -188,6 +272,65 @@ namespace zen
 	*/
 	[[nodiscard]] float MeshletLod0SampleError(const RenderMeshData& mesh, const std::vector<uint32_t>& lod0, const std::vector<uint32_t>& output,
 		size_t lod0MaxTriangles, float quantile, float normalScale);
+
+	/**
+	* 上と同じで、法線の項を「大きい方」の形にする(MeshletCookQuality.md §57。MeshletLod0NormalLength の GroupMeanEdge / GroupRadius)。
+	* 標本点の誤差 = 相手の三角形ごとの max(距離, normalScale × normalLength × 法線の角度差 [rad]) の最小(角度は 75° で頭打ち)。normalLength はグループで 1 つ。
+	*/
+	[[nodiscard]] float MeshletLod0SampleErrorMaxForm(const RenderMeshData& mesh, const std::vector<uint32_t>& lod0, const std::vector<uint32_t>& output,
+		size_t lod0MaxTriangles, float quantile, float normalScale, float normalLength);
+
+	/**
+	* 被覆(シルエット)の差(MeshletCookQuality.md §43)。参照の三角形列と出力の三角形列を 13 方向(軸 3・辺の対角 6・頂点の対角 4。正射影の被覆は
+	* 符号で変わらないので ± は数えない)の正射影で、両方を包む矩形を長辺 resolution 画素の格子に切ってラスタ(画素中心の判定)し、
+	* 「参照だけが覆う画素(失った被覆)」と「出力だけが覆う画素(増えた被覆)」から長さに換算する。どれも world 長。どちらかが空なら 0。
+	* 標本上の値で上界ではない(1 画素より細い部品は画素中心に当たるかで数え落とす)。
+	*/
+	struct MeshletCoverageDeviation final
+	{
+		/** 失った画素から出力の被覆までの最遠距離と、増えた画素から参照の被覆までの最遠距離(画素中心の距離 − 0.5 画素)の、方向ごとの最大の最大。 */
+		float hausdorff{ 0.0f };
+		/** (失った面積 + 増えた面積)÷(参照の輪郭長 + 出力の輪郭長)÷ 2 の方向ごとの最大(= 輪郭の平均のずれ。細い棒が消えると半幅)。 */
+		float areaPerPerimeter{ 0.0f };
+		/** 診断: 失った面積 ÷ 参照の投影面積 の方向ごとの最大(0〜1)。 */
+		float lostAreaFraction{ 0.0f };
+	};
+	[[nodiscard]] MeshletCoverageDeviation MeshletCoverageDeviationOf(const RenderMeshData& mesh, const std::vector<uint32_t>& reference,
+		const std::vector<uint32_t>& output, uint32_t resolution);
+
+	/**
+	* cook 時の多方向レンダリングによる切り替えの重要度(MeshletCookQuality.md §45。opt-in・既定 Off)。
+	* 資産(LOD0 = occluders)を N 方向(フィボナッチ球)の正射影で、長辺 resolution 画素の格子に深度 + 法線でラスタして持ち、
+	* グループごとに「子の切り口(children)→ 親の切り口(output)」の切り替えで変わる画素を、資産の深度で隠れた分を除いて数える。
+	* 画素の差の判定は実画の法線バッファの diff8 / diff32 と同じ(法線 × 127.5 の成分差 > 8 / > 32。被覆が変わって背景か別の面が見える画素は、
+	* 見える面の法線と比べ、面が無ければ差)。
+	*/
+	struct MeshletViewImportance final
+	{
+		uint32_t directionsVisible{ 0 }; // 子の画素が 1 つでも見えた方向の数
+		uint64_t coveredPixels{ 0 };     // 子が覆う画素(方向の和。隠れた分も含む)
+		uint64_t visiblePixels{ 0 };     // 子の見える画素(方向の和)
+		uint64_t perimeterPixels{ 0 };   // 見える子の被覆の輪郭(4 近傍で見える / 見えないが変わる辺の数。方向の和)
+		uint64_t silhouettePixels{ 0 };  // 見える子の画素のうち、4 近傍に背景か明らかに遠い面(深度差 > eps)がある画素(方向の和)
+		uint64_t diff8Pixels{ 0 };       // 切り替えで変わる画素(> 8。方向の和)
+		uint64_t diff32Pixels{ 0 };      // 切り替えで変わる画素(> 32。方向の和)
+		float pixelWorld{ 0.0f };        // 1 画素の world 長(資産の長辺 ÷ resolution。全方向で同じ)
+		/** 露出 = visiblePixels ÷ coveredPixels(0〜1。被覆が無ければ 0)。 */
+		[[nodiscard]] float Exposure() const { return coveredPixels != 0 ? static_cast<float>(static_cast<double>(visiblePixels) / static_cast<double>(coveredPixels)) : 0.0f; }
+		/** 切り替えの差の長さ(world)= (diff8 + 4 diff32) ÷ 5 ÷ 輪郭長 × 画素(輪郭の平均のずれ。見えなければ 0)。 */
+		[[nodiscard]] float LengthError() const
+		{
+			return perimeterPixels != 0 ? static_cast<float>((static_cast<double>(diff8Pixels) + 4.0 * static_cast<double>(diff32Pixels)) / 5.0
+				/ static_cast<double>(perimeterPixels)) * pixelWorld : 0.0f;
+		}
+	};
+	/**
+	* 1 グループ分を独立に測る(テストと監査の入口。BuildMeshlets は同じ計算を資産の深度を 1 回作って回す)。occluders = 隠す面(LOD0 全体)、
+	* children = 置き換える子の三角形、output = 親の三角形。directions = 方向数(フィボナッチ球)、resolution = 格子の長辺。
+	* eps = 深度の比較のゆるみ(world。子 / 親が資産の深度より eps 以上奥なら隠れている)。
+	*/
+	[[nodiscard]] MeshletViewImportance MeshletViewImportanceOf(const RenderMeshData& mesh, const std::vector<uint32_t>& occluders,
+		const std::vector<uint32_t>& children, const std::vector<uint32_t>& output, uint32_t directions, uint32_t resolution, float eps);
 
 	/**
 	* 不連続線の種類(MeshletBoundaryPricing.md D2')。ビット。材質の境界(段階 2)は将来ここに足す。
@@ -380,8 +523,10 @@ namespace zen
 	inline constexpr uint32_t kMeshStreamingPageBytes{ 64u * 1024u };
 	/** 根の予算の既定(根ブロックのクラスタデータ部の上限。ヘッダ・カリング情報は数えない)。 */
 	inline constexpr uint32_t kMeshStreamingDefaultRootBudgetBytes{ 64u * 1024u };
-	/** ページ番号の「無い」(根にある / 子が無い)。MeshletCullInfo の _pad0 / _pad1 に入る。 */
+	/** ページ番号の「無い」(根にある。旧 cook の _pad1 では子無しも兼ねる)。 */
 	inline constexpr uint32_t kMeshStreamingNoPage{ 0xFFFFFFFFu };
+	/** 子グループ無し = LOD0。LeafMarker フラグ付き cook の MeshletCullInfo::_pad1 専用。 */
+	inline constexpr uint32_t kMeshStreamingNoChild{ 0xFFFFFFFEu };
 	/** ストリーミングヘッダ(根ブロック内・16 B)の flags: bit0 = ページ化メッシュ。 */
 	inline constexpr uint32_t kMeshStreamingHeaderFlagPaged{ 1u << 0 };
 	/**
@@ -389,6 +534,8 @@ namespace zen
 	* (clusterDataOffset = streamHeaderOffset + 16 + MeshletOcclusionBoxSectionBytes)、非ページ化は StaticMeshRenderResource が GPU バッファに立てる。
 	*/
 	inline constexpr uint32_t kMeshStreamingHeaderFlagClusterBoxes{ 1u << 1 };
+	/** flags bit2 = childPage が「根にある子」と「子無し(LOD0)」を区別する。レコードのサイズは不変。 */
+	inline constexpr uint32_t kMeshStreamingHeaderFlagLeafMarker{ 1u << 2 };
 	/** 根ブロックの箱の区画の byte 数(クラスタ数 × 8 を 16 B 境界へ)。 */
 	[[nodiscard]] constexpr uint64_t MeshletOcclusionBoxSectionBytes(const uint32_t clusterCount) noexcept
 	{
@@ -457,8 +604,6 @@ namespace zen
 		std::vector<uint32_t> meshletChildGroup;
 		// 階層カリングの木(meshlet_hierarchy の詰め方。空 = 木なし)。BuildMeshlets が作り、ページ化は番号を振り直す。
 		std::vector<uint32_t> meshletHierarchy;
-		// meshletSubMesh[m] = m を作ったサブメッシュの番号(subMeshes の index。materialSlot は重複しうるので別に持つ)。
-		std::vector<uint32_t> meshletSubMesh;
 
 		// slot 順の既定マテリアル(cook 引数由来=C# StaticMeshAsset.Materials の永続順。index=materialSlot)。
 		std::vector<Guid> defaultMaterials;
@@ -801,8 +946,9 @@ namespace zen
 
 	/**
 	* メッシュレットと LOD チェーンを生成して <paramref name="mesh"/> に焼き込む(cook 時に呼ぶ)。
-	* - サブメッシュ単位で meshlet 化する(meshlet はマテリアルスロットを跨がない)
-	* - LOD は各段でサブメッシュ index を目標半減まで簡約(meshopt_simplify)し、段ごとに meshlet 化。
+	* - LOD0 はサブメッシュごとにクラスタ化する(LOD0 のクラスタは単一材質)
+	* - LOD の DAG はメッシュ全体に 1 本(グループ → 目標半減まで簡約 → 再クラスタ化を段ごとに)。粗い段のクラスタは材質をまたぎ、三角形を
+	*   材質順に並べた範囲表を持つ(MeshletMultiMaterialClusters.md)。集合体・QEM / Hoppe・段の差し替えの opt-in はサブメッシュごとの DAG のまま。
 	*   簡約が進まなくなったら打ち切る(小さいメッシュは LOD0 のみ)
 	* 既存の meshlet データは破棄して作り直す。頂点/インデックス/サブメッシュは変更しない。
 	*/
@@ -914,7 +1060,9 @@ namespace zen
 		uint64_t attributeResolveCorners{ 0 };          // 見た角(Lock されていない頂点の角)
 		uint64_t attributeResolveUnmatchedCorners{ 0 }; // 同じ向きの元の面が見つからず元の値のままにした角
 		uint64_t attributeResolveAppendedVertices{ 0 }; // mesh.vertices の末尾へ足した頂点(後で使われずに詰めた分も含む)
-		uint64_t attributeResolveSplitVertices{ 0 };    // 角を 2 つ以上の頂点に分けた(硬いエッジを作った)頂点
+		uint64_t attributeResolveSplitVertices{ 0 };    // 角を 2 つ以上の頂点に分けた(硬いエッジを作った)頂点。Refit では「組の数 − 入力の一意頂点」(共有の分割で増えた分)
+		uint64_t attributeResolveMatchedExisting{ 0 };  // Refit: 既にある頂点(前の段の複製など)と法線 1° 未満で一致した組(reuseExisting が false なら複製を足した = 無駄な複製の数)
+		uint64_t attributeResolveReusedExisting{ 0 };   // Refit: そのうち実際に既にある頂点を使った組(reuseExisting = true)
 		//--- 一意位置(この段のクラスタが参照する位置の代表)。Lock の内訳は 1 位置 1 欄(サブメッシュ境界 > グループ境界)。継ぎ目は固定ではないので
 		//    Lock の内訳とは独立に数える(MeshletBoundaryPricing.md D13-1)---
 		uint64_t uniquePositions{ 0 };
@@ -927,6 +1075,7 @@ namespace zen
 		uint64_t stepErrorEdgeCapped{ 0 };    // 辺の長さの上限で頭打ち
 		uint64_t stepErrorFromPrune{ 0 };     // 消した部品の半径が下限として勝った
 		uint64_t stepErrorFromDiscontinuity{ 0 }; // 不連続線のずれ(D2')が下限として勝った
+		uint64_t stepErrorFromCoverage{ 0 };  // 被覆(シルエット)の差の項(§43・opt-in)が下限として勝った / 足された
 		uint64_t stepErrorOther{ 0 };         // 集合体の経路 / 位置の標本距離(実験の定数)
 		double stepErrorSum{ 0.0 };           // 平均 = stepErrorSum / groupsProgressed
 		float stepErrorMax{ 0.0f };
@@ -947,6 +1096,10 @@ namespace zen
 		uint64_t clustersTriangleBound{ 0 };  // 三角形律速
 		uint64_t clustersVertexBound{ 0 };    // 頂点律速
 		uint64_t clustersPartial{ 0 };        // 端数
+		//--- 多材質(MeshletMultiMaterialClusters.md K9。全体 DAG の経路だけで立つ)---
+		uint64_t groupsMultiMaterial{ 0 };    // 入力の三角形が 2 材質以上のグループ(親を作れたかに依らない)
+		uint64_t clustersMultiMaterial{ 0 };  // 範囲表を持つ(2 材質以上の)クラスタ
+		uint64_t emittedMaterialRanges{ 0 };  // 発行したクラスタの範囲の和(単一材質 = 1。平均 = ÷ clusters)
 		//--- クラスタ化の呼び出しごと(BuildAndEmit 1 回 = 段 0 は 1 サブメッシュの LOD0、段 ≥ 1 は 1 グループの簡約結果。MeshletCookQuality.md §14)。
 		//    箱 = 入力の三角形数(kEmitCallSizeLowerEdges の下端を含む)。下限 = max(ceil(三角形 / 128), ceil(一意頂点 / 128))(頂点は index で数える
 		//    = 継ぎ目の複製は別の頂点)。クラスタ − 下限 = その分割器が下限より多く作った数。入力が 1 クラスタに収まる呼び出しの端数は避けられない ---
@@ -987,6 +1140,8 @@ namespace zen
 		uint64_t previousBorderVertices{ 0 };
 		uint64_t releasedBorderVertices{ 0 };
 		uint32_t dagLevels{ 0 }; // 積んだ段の数の最大(サブメッシュ間)
+		/** §41: HoppeSimplifySettings::errorCalibration が決めた資産の係数(LOD0 の三角形の面積の中央値 ÷ 平均)。None なら 0。 */
+		double hoppeAreaSpread{ 0.0 };
 		/** 頂点を動かす簡約(vertexUpdateFromLevel)で最終的に残った追加の頂点(使われない分を詰めた後。= 頂点の増分)。 */
 		uint64_t vertexUpdateKeptVertices{ 0 };
 		/**
@@ -1025,6 +1180,7 @@ namespace zen
 		Greedy,  // meshopt_buildMeshlets(球とコーン。今の既定)
 		Spatial, // meshopt_buildMeshletsSpatial(軸平行の再帰二分割。最小三角形・fill は MeshletBuildOptions::spatial*、既定は BuildMeshlets.cpp の定数)
 		FillAware, // Zen の空間分割(FillAwareClusterizer。分割候補の費用 = SAH + 増えるクラスタ数 + 切った頂点。MeshletCookQuality.md §14.3)
+		GraphCut,  // 境界の辺を最小にするグラフ分割(GraphPartition.h の BuildGraphCutClusters。三角形の双対グラフの再帰的な二分割。§53)
 	};
 
 	/**
@@ -1053,6 +1209,32 @@ namespace zen
 		Lod0Sampled,
 	};
 
+	/** Lod0Sampled の法線の項の形と局所の長さ(MeshletBuildOptions::lodErrorLod0NormalLength。MeshletCookQuality.md §57)。 */
+	enum class MeshletLod0NormalLength : uint8_t
+	{
+		Triangle,      // 足し算の形・尺度 = 三角形の平均辺長(§24 の既定)
+		GroupMeanEdge, // 大きい方の形・L = グループの平均辺長
+		GroupRadius,   // 大きい方の形・L = グループの境界球の半径
+	};
+
+	/** cook 時の多方向レンダリングによる重要度の使い方(MeshletBuildOptions::viewImportance。MeshletCookQuality.md §45)。 */
+	enum class MeshletViewImportanceMode : uint8_t
+	{
+		Off,
+		Measure, // 測るだけ(誤差は変えない)
+		Scale,   // 段の誤差 ^ (1 − p) × (scale × 長さ) ^ p(p = viewImportanceExponent)
+		Length,  // scale × 長さ(段の誤差を置き換える)
+		Rank,    // 費用の密度((diff8 + 4 diff32)÷ 減る三角形)の順で、見えるグループの間で段の誤差の値の集合を配り直す(値の集合は同じ。build の最後に 1 回)
+	};
+
+	/** 被覆(シルエット)の差の項の種類(MeshletBuildOptions::coverageErrorTerm。MeshletCookQuality.md §43)。 */
+	enum class MeshletCoverageErrorTerm : uint8_t
+	{
+		Off,           // 入れない(既定)
+		Hausdorff,     // MeshletCoverageDeviation::hausdorff(失った / 増えた被覆の相手までの最遠距離)
+		AreaPerimeter, // MeshletCoverageDeviation::areaPerPerimeter(失った + 増えた面積 ÷ 輪郭長)
+	};
+
 	/**
 	* 簡約の後に、三角形の角(ウェッジ)ごとに法線と接線を元の面から取り直す方式(MeshletCookQuality.md §18)。
 	* 元の面 = そのグループが覆う LOD0 の三角形。候補は出力の三角形と同じ向き(面法線の内積 > 0.5 = 60° 以内)の面だけ(薄い板の裏や大きく傾いた側面を拾わない)。
@@ -1064,6 +1246,24 @@ namespace zen
 		Off,   // 取り直さない(既定)
 		Point, // 角から重心側へ少し寄せた 1 点の最近点で補間した値
 		Fit,   // 角が代表する出力三角形の 1/3 の範囲(9 点の標本のうち、その角の重みが最大の点)の最近点で補間した値の面積重み付き平均
+		Refit, // §51: 固定方向のラスタの観測で角ごとの法線を解き、損失の増分で共有(組)を予算まで併合し、組で解き直す(設定 = MeshletBuildOptions::refit)
+	};
+
+	/** 法線の共有の選び直しと再最適化(MeshletAttributeResolve::Refit。MeshletCookQuality.md §51)。 */
+	struct MeshletRefitSettings final
+	{
+		uint32_t directions{ 20 };   // 観測の正射影の方向数(フィボナッチ球)
+		uint32_t resolution{ 256 };  // 1 方向の格子(正方形の一辺)。グループ単位の呼び出しは呼び手が小さくしてよい
+		uint32_t iterations{ 500 };  // 当てはめの歩数(Adam。固定歩数 = 決定的)
+		float learningRate{ 0.02f };
+		float damping{ 0.05f };      // 減衰(初期の法線へ引き戻す重み)
+		float budgetFactor{ 1.0f };  // 組の予算 = 入力が参照する頂点数 × これ(1 = 予算中立)
+		bool reuseExisting{ false }; // 組の頂点を出すとき、既にある頂点(前の段が足した複製など。位置・UV・色・接線の w が同じで法線が reuseDegrees 未満)があればそれを使う(複製を足さない)
+		float reuseDegrees{ 1.0f };  // 組の法線が元の頂点(または reuseExisting の既にある頂点)の法線とこの角度未満なら複製を足さずにその頂点を使う(= 予算と画質の交換)
+		bool sharedSourceRaster{ false }; // DAG: 元の面(LOD0 全体)のラスタを資産ごとに 1 回作って全グループで共有する(グループごとの描き直しをしない)。resolution はその格子
+		float depthTolerancePixels{ 2.0f }; // 共有ラスタの対応の深度の許容差(画素。段の誤差と大きい方)
+		bool linearSolve{ false };        // 当てはめを線形最小二乗(正規化なし。共役勾配 linearIterations 回 → 正規化)にする(Adam の iterations 歩の代わり)
+		uint32_t linearIterations{ 64 };
 	};
 
 	/** グループの簡約に使う簡約器(MeshletBuildOptions::simplifier。MeshletCookQuality.md §19)。 */
@@ -1084,11 +1284,46 @@ namespace zen
 		Memoryless, // 縮約ごとに、残る頂点とその隣の二次形式を今の面から作り直す(Hoppe 1999 §6.1。段の始めも今の面から)
 	};
 
+	/** 開いた縁・不連続線の拘束を、返す形の誤差(shapeError / error)へどう入れるか(MeshletCookQuality.md §38。順位・配置は常に重み付きの拘束)。 */
+	enum class HoppeConstraintError : uint8_t
+	{
+		None,       // 入れない(§36 の修正 8 の前)
+		Weighted,   // 拘束の値 ÷ 面の面積の和(boundaryWeight / seamWeight を含む。修正 8 = 既定)
+		Unweighted, // 拘束の値 ÷ 拘束の重みの和(拘束の平面からの重み付き平均の距離の 2 乗。重みの倍率と縁の面積の割合を含まない)
+	};
+
+	/**
+	* 法線・色の重みの長さの尺度(MeshletCookQuality.md §40)。
+	* MeanEdge = 呼び出しの入力の平均辺長(従来)。GroupMeanArea = 入力の三角形の平均面積が groupMeanArea になるよう位置を s 倍した空間で、
+	* 法線・色の重みを一定(normalScale / colorScale)にする。二次形式は全体が s⁴ 倍になるだけなので、元の空間で重みを
+	* normalScale × √(平均面積 ÷ groupMeanArea) にしたのと同じ(縮約の順位・配置は同じ、返す誤差は ÷ s で元の長さ)。実装はこの等価な形。
+	* UV の重みは密度(長さ / UV)で決まり、どちらでも変わらない。
+	*/
+	enum class HoppeScaleNormalization : uint8_t
+	{
+		MeanEdge,
+		GroupMeanArea,
+	};
+
+	/**
+	* 返す誤差に掛ける資産ごとの係数(MeshletCookQuality.md §41)。係数は LOD0 全体の三角形の面積の中央値 ÷ 平均 = r(一様な大きさで 1、
+	* 小さな三角形が多いほど小さい)から cook 時に 1 回決める。縮約の順位・配置は変えない(返す誤差だけ)。
+	* SpreadTotal = 返す誤差(error・shapeError・部品の削除の誤差)全体 × √r(長さの尺度を中央値の面積で測り直した比)。
+	* SpreadAttribute = 属性の項だけ × r(法線・色の長さの尺度を √(中央値の面積) にした重みの 2 乗の比。reportedAttributeScale に掛ける)。
+	*/
+	enum class HoppeErrorCalibration : uint8_t
+	{
+		None,
+		SpreadTotal,
+		SpreadAttribute,
+	};
+
 	/** 属性の重みの尺度の基準(HoppeSimplifySettings::reference。valid = false なら呼び出しの入力から決める = 従来)。 */
 	struct HoppeWeightReference final
 	{
 		bool valid{ false };
 		double meanEdge{ 0.0 };   // 平均辺長
+		double meanArea{ 0.0 };   // 三角形の平均面積(§40)
 		double uvDensity{ 0.0 };  // 辺の 3D の長さの和 ÷ UV0 の長さの和
 		double uv1Density{ 0.0 }; // UV1 の同じ値
 	};
@@ -1143,6 +1378,19 @@ namespace zen
 		bool weightsFromSource{ false };
 		// §21 の診断(opt-in): 二次形式の更新方式。Carry は BuildMeshlets が LOD0 全体から重みを決める(weightsFromSource と同じ)。
 		HoppeQuadricUpdate quadricUpdate{ HoppeQuadricUpdate::Rebuild };
+		// §38: 拘束を返す誤差へ入れる方式(§39 から Unweighted が既定。Hoppe 自体が opt-in なので既定の cook は変わらない)。
+		HoppeConstraintError constraintError{ HoppeConstraintError::Unweighted };
+		// §39 の診断(opt-in): 返す誤差(error)の属性の項の係数 k。返す値 = 形の項 + k × 属性の項(二次形式の値 ÷ 面積の和の段階で掛ける)。
+		// 縮約の順位・配置・shapeError / attributeError は変えない(常に属性込み)。1 = 従来、0 = 形の項だけ。
+		float reportedAttributeScale{ 1.0f };
+		// §40 の診断(opt-in): 法線・色の重みの尺度(HoppeScaleNormalization)。groupMeanArea = 縮尺後の平均面積の定数 A0
+		// (√3/4 ≈ 0.433 = 正三角形なら MeanEdge と同じ重み)。
+		HoppeScaleNormalization scaleNormalization{ HoppeScaleNormalization::MeanEdge };
+		float groupMeanArea{ 0.4330127f };
+		// §41 の診断(opt-in): 返す誤差に掛ける資産ごとの係数(HoppeErrorCalibration)。BuildMeshlets が LOD0 から決める。
+		HoppeErrorCalibration errorCalibration{ HoppeErrorCalibration::None };
+		// §41: 返す誤差(error・shapeError・attributeError・partRemovalError)全体に掛ける係数。SpreadTotal のとき BuildMeshlets が √r を入れる。
+		float reportedErrorScale{ 1.0f };
 	};
 
 	/**
@@ -1156,6 +1404,28 @@ namespace zen
 	{
 		bool aggregateGeometry{ false };
 		bool sloppyFallback{ true };
+		/**
+		* DAG をメッシュ全体で 1 本にする(MeshletMultiMaterialClusters.md K1。既定 true)。サブメッシュ境界を固定せず、粗い段のクラスタは材質を
+		* またいで範囲表を持つ。false = 従来(サブメッシュごとの DAG + 境界の位置を全段で Lock)。集合体・QEM・Hoppe・段の差し替え(levelOverrideFile)は
+		* この値に依らず従来経路(K8)。
+		*/
+		bool wholeMeshDag{ true };
+		/**
+		* simplifier = Hoppe でも全体 DAG を通す(既定 false = Hoppe は従来のサブメッシュごとの DAG。K8)。MeshletCookQuality.md §55 の「全部入り」の計測用 opt-in
+		* (印 HWD)。Hoppe が足した頂点の材質は、簡約後の三角形の材質の多数決(角の候補が無ければグループの最多)で付く。
+		*/
+		bool wholeMeshDagForHoppe{ false };
+		/**
+		* LOD0 もメッシュ全体で 1 回のクラスタ化にする(MeshletMultiMaterialClusters.md 3b。既定 false = LOD0 はサブメッシュごと)。
+		* LOD0 のクラスタも材質をまたいで範囲表を持つ。wholeMeshDag の経路でだけ効く。A/B 用の opt-in(変種の印 W)。
+		*/
+		bool lod0WholeMesh{ false };
+		/**
+		* 全体 DAG の材質の罰金の重み(MaterialSimplifyAttributes。slot の点 3 成分の属性の重み。0 = 罰金なし = 多数決だけ)。
+		* 2 材質以上のグループの通常簡約だけに効く(1 材質のグループの簡約の入力は従来と同じ)。
+		* 既定 0: c01 の掃引(0 / 0.5 / 1.0)で 0 が画質最良・GPU 時間は同じだった(MeshletMultiMaterialClusters.md §9.1)。
+		*/
+		float materialAttributeWeight{ 0.0f };
 		/**
 		* グループ化の重み(MeshletCookQuality.md §11): 前の段のグループ境界だった頂点を共有する隣接の重み = 1 + これ(通常の共有頂点は 1)。
 		* 0 = 従来(meshopt_partitionClusters と同じ重み)。groupMinSharedVertices 未満しか共有しない隣接(角で触れるだけ)は相手にしない(0 = 切らない)。
@@ -1188,6 +1458,9 @@ namespace zen
 		* 簡約が見る属性の重み(meshopt_simplifyWithAttributes の attribute_weights。MeshletCookQuality.md §13.1 A1)。法線は 3 成分、UV0 は 2 成分、
 		* 頂点カラーは 4 成分、UV1 は 2 成分に同じ値を使う(色 / UV1 は追加の頂点属性を持つメッシュだけ)。scaleInvariantWeights が true なら
 		* さらにグループの平均辺長の係数を掛ける。0 の属性は誤差に入らない。既定は段階 1 と同じ値(法線 0.5・UV0 0.25・色 0.5・UV1 0.25)。
+		* 色: c01 の掃引では 0 だけが画質を上げた(0.05〜0.5 は同じ水準)が、0 は頂点カラーの模様(縞)を粗い段で消す
+		* (MeshVertexAttributes.SimplificationKeepsColorFeatures。VertexColorUv1.md §2.5 の約束)ので 0.5 のまま(2026-11-01 ユーザー判断)。
+		* 法線は同じ掃引で 0.5 が最良(同じ画質で三角形が最少)。MeshletMultiMaterialClusters.md §9.1。
 		*/
 		float normalAttributeWeight{ 0.5f };
 		float uv0AttributeWeight{ 0.25f };
@@ -1201,12 +1474,45 @@ namespace zen
 		*/
 		bool simplifyErrorClamped{ false };
 		/**
-		* グループの簡約(meshopt_simplifyWithAttributes。通常の経路と集合体の連結面)に meshopt_SimplifySparse を付ける(MeshletCookQuality.md §25 の
-		* 尺度不変の診断 opt-in)。false(既定)= 全頂点を渡す(meshoptimizer は渡した全頂点の範囲で位置を正規化する)。true = グループが参照する頂点だけ。
+		* グループの簡約(meshopt_simplifyWithAttributes。通常の経路と集合体の連結面)に meshopt_SimplifySparse を付ける(MeshletCookQuality.md §25)。
+		* true(既定。2026-10-18 から)= グループが参照する頂点だけで位置を正規化する(メッシュの中の位置で簡約の誤差が変わらない。簡約も約 2 倍速い)。
+		* false = 全頂点を渡す旧既定(meshoptimizer は渡した全頂点の範囲で位置を正規化するので、範囲の遠い側の部品で誤差が崩れる。§25.2)。比較用。
 		*/
-		bool simplifySparse{ false };
+		bool simplifySparse{ true };
 		/** 段の誤差の出どころ(MeshletLodErrorSource)。既定 Simplify = 従来。実験用の opt-in(§17.4)。 */
 		MeshletLodErrorSource lodErrorSource{ MeshletLodErrorSource::Simplify };
+		/**
+		* 被覆(シルエット)の差の項(MeshletCookQuality.md §43。opt-in・既定 Off)。グループの簡約の後、出力と参照(coverageErrorFromLod0 = false:
+		* 置き換える子の三角形 / true: グループが覆う LOD0 の範囲)を MeshletCoverageDeviationOf で比べ、Hausdorff / AreaPerimeter の値 ×
+		* coverageErrorScale を段の誤差に入れる(coverageErrorAdd = false: 下限 = max(段の誤差, 項)/ true: 段の誤差 + 項)。§1 の式の
+		* 辺の上限・部品の下限・不連続線のずれの後に掛ける(Meshopt / Hoppe の両方の経路。集合体では使わない)。簡約の結果(クラスタ)は変わらない。
+		*/
+		MeshletCoverageErrorTerm coverageErrorTerm{ MeshletCoverageErrorTerm::Off };
+		bool coverageErrorFromLod0{ false };
+		bool coverageErrorAdd{ false };
+		float coverageErrorScale{ 1.0f };
+		uint32_t coverageErrorResolution{ 128 };
+		/**
+		* cook 時の多方向レンダリングによる重要度(MeshletCookQuality.md §45。opt-in・既定 Off)。グループの簡約の後、MeshletViewImportance を
+		* 測り(資産の LOD0 の深度は build の始めに 1 回作る)、段の誤差(§1 の式と被覆の項の後の absoluteError)を次のように変える:
+		*   Measure: 測るだけ(誤差は変えない。viewImportanceRecords に記録)。
+		*   Scale:   段の誤差 ^ (1 − p) × (viewImportanceScale × LengthError) ^ p(p = viewImportanceExponent。長さの幾何平均 = 既存の誤差に重要度の係数を掛ける)。
+		*   Length:  viewImportanceScale × LengthError(画素差から逆算した長さに置き換える)。
+		*   Rank:    build の最後に、費用の密度((diff8 + 4 diff32)÷ 減る三角形)の小さい順(子 → 親)で、見えるグループ(visiblePixels > 0)の間で
+		*            累積誤差(groupError)の値の集合を配り直す(§29.4 / §44 の「表」と同じ作り方。訓練の視点の代わりに cook の方向)。見えないグループは
+		*            そのまま。配った後に子 → 親で親 ≥ 子 × (1 + 1e-6) にそろえる。カリング情報(lodError / parentError)と dagGroups[].error を書き換える。
+		* Scale / Length の係数は [viewImportanceMinFactor, viewImportanceMaxFactor] × 段の誤差に収める(見えないグループを只で粗くしない・過大にしない)。
+		* 単調性は従来の積み方(子の最大 + 段 / max)のまま。簡約の結果(クラスタ)は変えない。集合体では使わない。
+		*/
+		MeshletViewImportanceMode viewImportance{ MeshletViewImportanceMode::Off };
+		uint32_t viewImportanceDirections{ 32 };
+		uint32_t viewImportanceResolution{ 256 };
+		float viewImportanceExponent{ 0.5f };
+		float viewImportanceScale{ 1.0f };
+		float viewImportanceMinFactor{ 0.25f };
+		float viewImportanceMaxFactor{ 4.0f };
+		/** 診断の出力先(null 可): dagGroups と同じ並びでグループごとの計測値。Off 以外のとき書く。 */
+		std::vector<MeshletViewImportance>* viewImportanceRecords{ nullptr };
 		/** ShapeCapped の係数 k(段の誤差 ≤ k × 標本距離)。 */
 		float lodErrorShapeCapFactor{ 2.0f };
 		/**
@@ -1220,12 +1526,40 @@ namespace zen
 		*/
 		float lodErrorLod0NormalScale{ 0.0f };
 		/**
+		* Lod0Sampled の法線の項の形と局所の長さ(MeshletCookQuality.md §57)。Triangle(既定)= 上の足し算の形(尺度 = 三角形の平均辺長)。
+		* GroupMeanEdge / GroupRadius = 標本点の誤差 = 相手の三角形ごとの max(距離, k × L × 法線の角度差 [rad]) の最小、L = グループ(この段の簡約の入力)の
+		* 平均辺長 / グループの境界球の半径(グループで 1 つ = 資産をまたいで同じ尺度の長さ)。
+		*/
+		MeshletLod0NormalLength lodErrorLod0NormalLength{ MeshletLod0NormalLength::Triangle };
+		/**
 		* グループ誤差の積み方(MeshletCookQuality.md §20 の比較用 opt-in)。false = 子の最大 + 段の誤差(既定 = 従来)、true = max(子の最大, 段の誤差)。
 		* どちらも親 ≥ 子(単調)。
 		*/
 		bool groupErrorMax{ false };
 		/** 1 グループの目標クラスタ数(0 = 既定の 8。上限は目標 + 目標 / 3)。§20 のグループ境界の切り分け用の opt-in。 */
 		uint32_t groupTargetClusters{ 0 };
+		/**
+		* グループ化を境界の辺を最小にするグラフ分割で行う(ClusterPartition.h の PartitionClustersGraphCut。MeshletCookQuality.md §53)。
+		* false(既定)= 貪欲な併合(PartitionClustersWeighted)。隣接の重み(前の段の境界の重み・共有の少ない隣接の切り捨て)はどちらも同じ。
+		*/
+		bool graphCutGrouping{ false };
+		/**
+		* 診断(MeshletCookQuality.md §69): グループの縁の頂点を固定しない(LockGroupBorders の印を捨てる。サブメッシュ境界などの permanentLock は残す)。
+		* 隣のグループと頂点が食い違い、ひびが出てよい = 縁の固定がどれだけ画質当たりの三角形を損しているかを見るためだけ。既定 false。
+		*/
+		bool freeGroupBorders{ false };
+		/**
+		* 試作(MeshletCookQuality.md §69): 段のクラスタ数がこの値以下なら、その段の全クラスタを 1 つのグループにして簡約する(内部に縁が無い)。
+		* 0(既定)= しない。
+		*/
+		uint32_t singleGroupBelowClusters{ 0 };
+		/**
+		* 診断(MeshletCookQuality.md §71): 資産ごとの誤差の係数の一覧ファイル(空 = しない。既定)。DAG のすべての段の誤差(lodError / parentError /
+		* グループの誤差)に、その資産の係数を掛ける = 実行時の T を資産ごとに変えるのと同じ。形式は BuildMeshlets.cpp の LookupErrorScale。
+		*/
+		std::string errorScaleFile{};
+		/** clusterPartitioning = GraphCut の充填の目標(GraphCutClusterSettings::fillTarget)。 */
+		float graphCutFillTarget{ 1.0f };
 		/**
 		* simplifier = Hoppe で hoppe.quadricUpdate が Carry 以外のとき、連結成分(位置でつながった塊)の三角形数の平均がこれ以下のグループだけ
 		* 元の面の二次形式を持ち越す(Carry。重みは LOD0 全体から決めた値)。他のグループは hoppe の設定のまま。0 = 使わない(既定)。
@@ -1257,6 +1591,13 @@ namespace zen
 		* 段の誤差(LOD 選択)は変えない。
 		*/
 		MeshletAttributeResolve attributeResolve{ MeshletAttributeResolve::Off };
+		/** attributeResolve = Refit の設定(§51。Hoppe・meshoptimizer のどちらの出力にも掛かる。集合体・QEM は対象外)。 */
+		MeshletRefitSettings refit{};
+		/**
+		* §52.2 C2-b(実験用・opt-in): 外から与えた粗いメッシュを DAG の 1 段として入れるファイル(空 = 使わない。書式は BuildMeshlets.cpp の
+		* LoadLevelOverride)。変種の印 K<file>。段の誤差は Lod0Sampled(印 E)で測る前提。
+		*/
+		std::string levelOverrideFile{};
 		/** 溶接の角度(度)。0 = メッシュごとに元の硬いエッジ(同じ位置の頂点の法線の割れ)の角度の分布から決める(§18)。 */
 		float attributeResolveWeldDegrees{ 0.0f };
 		/**
@@ -1293,6 +1634,16 @@ namespace zen
 		std::span<const unsigned char> pinnedVertexLock{};
 	};
 	void BuildMeshlets(RenderMeshData& mesh, const MeshletBuildOptions& options);
+
+	/**
+	* cook の変種(実験用。MeshletCookQuality.md §51.12。zen.exe の `--meshlet-variant <印>` と DagMatchCut テストが同じ解釈を使う)を設定へ当てる。
+	* text = '+' 区切りの印。H = Hoppe 簡約器 / V3 = meshoptimizer(既定)/ R<係数> = 法線の Refit(組の予算係数)/ F0 = 解き直した頂点を次の段の簡約に渡さない /
+	* X[<度>] = 既にある頂点の再利用(角度。既定 1)/ L = 当てはめを線形最小二乗に / S[<格子>] = 共有ラスタ(格子。既定 512)。
+	* 知らない印があれば false(その印の前までは当たっている。呼び手は失敗にする = 黙って既定で焼かない)。空の text は true。
+	*/
+	[[nodiscard]] bool ApplyMeshletBuildVariant(MeshletBuildOptions& options, std::string_view text);
+	/** 上の 1 印分。知らない印なら false(options は変えない)。 */
+	[[nodiscard]] bool ApplyMeshletBuildVariantToken(MeshletBuildOptions& options, std::string_view token);
 
 	/**
 	* complex コリジョン(位置 weld 済みトライメッシュ)を頂点/インデックスから生成して焼き込む。

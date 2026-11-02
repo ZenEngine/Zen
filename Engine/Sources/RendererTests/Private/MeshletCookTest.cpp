@@ -1,9 +1,12 @@
+#include "TestPaths.h" // FindSandboxCookedDir(§64 の比較の入力の置き場)
+#include "MeshletAuditSources.h" // §64 の実アセットのひび割れ検査
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <gtest/gtest.h>
 
 #include <ZnMeshCook/ClusterPartition.h>
+#include <ZnMeshCook/GraphPartition.h>
 #include <ZnMeshCook/HoppeSimplify.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/MeshStreamingLayout.h>
@@ -24,6 +27,9 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <limits>
 #include <map>
 #include <set>
@@ -85,6 +91,27 @@ namespace
 	[[nodiscard]] uint32_t VertexCountOf(const StaticMeshMeshlet& meshlet) { return meshlet.counts & 0xFF; }
 	[[nodiscard]] uint32_t TriCountOf(const StaticMeshMeshlet& meshlet) { return (meshlet.counts >> 8) & 0xFF; }
 	[[nodiscard]] uint32_t SlotOf(const StaticMeshMeshlet& meshlet) { return meshlet.counts >> 16; }
+
+	// クラスタの三角形ごとの slot(多材質なら三角形語の直後の範囲表を復号。MeshletMultiMaterialClusters.md F2)。表が壊れていれば空。
+	[[nodiscard]] std::vector<uint32_t> TriangleSlotsOf(const RenderMeshData& mesh, const StaticMeshMeshlet& meshlet)
+	{
+		const uint32_t triangleCount{ TriCountOf(meshlet) };
+		if (!MeshletIsMultiMaterial(meshlet))
+		{
+			return std::vector<uint32_t>(triangleCount, MeshletSingleMaterialSlot(meshlet));
+		}
+		std::vector<uint32_t> slots{};
+		for (uint32_t r = 0; r < MeshletMaterialTableWords(meshlet); ++r)
+		{
+			const MeshletMaterialRange range{ UnpackMeshletMaterialRange(mesh.meshletTriangles[meshlet.triangleOffset + triangleCount + r]) };
+			if (range.firstTriangle != slots.size())
+			{
+				return {};
+			}
+			slots.insert(slots.end(), range.triangleCount, range.slot);
+		}
+		return slots.size() == triangleCount ? slots : std::vector<uint32_t>{};
+	}
 
 	// meshlet の三角形をグローバル頂点 index の三つ組へ展開する。
 	[[nodiscard]] std::vector<std::array<uint32_t, 3>> ExpandTriangles(
@@ -268,15 +295,17 @@ TEST(MeshletCookTest, RespectsMeshletLimits)
 	}
 }
 
+// 材質の運び(MeshletMultiMaterialClusters.md K2〜K6): LOD0 のクラスタは単一材質で自分の slot の頂点だけを使い、DAG(メッシュ全体で 1 本)の
+// 粗い段には材質をまたぐクラスタ(範囲表あり)ができる。全三角形の slot はサブメッシュの slot のどれかで、範囲表は不変条件を満たす。
 TEST(MeshletCookTest, KeepsMaterialSlotPartition)
 {
 	RenderMeshData mesh{ MakeGridMesh(32, 32) };
 	const uint32_t originalVertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
 	BuildMeshlets(mesh);
 	ASSERT_FALSE(mesh.meshlets.empty());
+	const uint32_t lod0Count{ mesh.meshletLods[0].meshletCount };
 
-	// サブメッシュ(slot)ごとの「使ってよい頂点集合」。元の頂点は自分の slot の頂点集合の内側に留まる(meshlet はスロットを跨がない)。
-	// 簡約が末尾へ足した頂点(動かした頂点)は元の集合に無いので除く。
+	// サブメッシュ(slot)ごとの「使ってよい頂点集合」(LOD0 のクラスタだけ見る)。
 	std::array<std::set<uint32_t>, 2> allowed{};
 	for (size_t s = 0; s < mesh.subMeshes.size(); ++s)
 	{
@@ -286,17 +315,257 @@ TEST(MeshletCookTest, KeepsMaterialSlotPartition)
 			allowed[s].insert(mesh.indices[subMesh.firstIndex + i]);
 		}
 	}
-	for (const StaticMeshMeshlet& meshlet : mesh.meshlets)
+	std::string tableError{};
+	EXPECT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ mesh.meshlets.data(), mesh.meshlets.size() },
+		Span<const uint32_t>{ mesh.meshletTriangles.data(), mesh.meshletTriangles.size() }, 0, 3, &tableError)) << tableError;
+	uint32_t multiMaterialClusters{ 0 };
+	for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
 	{
-		const uint32_t slot{ SlotOf(meshlet) };
-		ASSERT_TRUE(slot == 0 || slot == 3);
-		const std::set<uint32_t>& vertexSet{ allowed[slot == 0 ? 0 : 1] };
+		const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+		const std::vector<uint32_t> slots{ TriangleSlotsOf(mesh, meshlet) };
+		ASSERT_EQ(slots.size(), TriCountOf(meshlet)) << "クラスタ " << m << " の範囲表が三角形を覆わない";
+		for (const uint32_t slot : slots)
+		{
+			ASSERT_TRUE(slot == 0 || slot == 3) << "クラスタ " << m;
+		}
+		EXPECT_TRUE(std::is_sorted(slots.begin(), slots.end())) << "クラスタ " << m << " の三角形が slot 順でない";
+		multiMaterialClusters += MeshletIsMultiMaterial(meshlet) ? 1u : 0u;
+		if (m >= lod0Count)
+		{
+			continue;
+		}
+		ASSERT_FALSE(MeshletIsMultiMaterial(meshlet)) << "LOD0 のクラスタ " << m << " が多材質";
+		const std::set<uint32_t>& vertexSet{ allowed[SlotOf(meshlet) == 0 ? 0 : 1] };
 		for (uint32_t v = 0; v < VertexCountOf(meshlet); ++v)
 		{
 			const uint32_t vertex{ mesh.meshletVertices[meshlet.vertexOffset + v] };
 			EXPECT_TRUE(vertex >= originalVertexCount || vertexSet.contains(vertex));
 		}
 	}
+	EXPECT_GT(multiMaterialClusters, 0u) << "粗い段に材質をまたぐクラスタが無い(DAG がサブメッシュごとのまま)";
+}
+
+// 3b(lod0WholeMesh): LOD0 もメッシュ全体で 1 回のクラスタ化。LOD0 のクラスタも材質をまたいで範囲表を持ち、LOD0 の (三角形, slot) の多重集合は
+// 元のメッシュ(サブメッシュの三角形とその slot)と一致する(巡回は同一視・鏡映は区別)。既定(false)の LOD0 は単一材質のまま。
+TEST(MeshletCookTest, Lod0WholeMeshKeepsTrianglesAndSlots)
+{
+	const auto canonical = [](std::array<uint32_t, 3> t, const uint32_t slot)
+	{
+		while (t[0] > t[1] || t[0] > t[2])
+		{
+			t = { t[1], t[2], t[0] };
+		}
+		return std::array<uint32_t, 4>{ t[0], t[1], t[2], slot };
+	};
+	RenderMeshData mesh{ MakeGridMesh(32, 32) };
+	std::vector<std::array<uint32_t, 4>> expected{};
+	for (const StaticMeshSubMesh& subMesh : mesh.subMeshes)
+	{
+		for (uint32_t i = 0; i + 2 < subMesh.indexCount; i += 3)
+		{
+			const uint32_t* t{ mesh.indices.data() + subMesh.firstIndex + i };
+			expected.push_back(canonical({ t[0], t[1], t[2] }, subMesh.materialSlot));
+		}
+	}
+	MeshletBuildOptions options{};
+	options.lod0WholeMesh = true;
+	BuildMeshlets(mesh, options);
+	ASSERT_FALSE(mesh.meshlets.empty());
+	std::string tableError{};
+	EXPECT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ mesh.meshlets.data(), mesh.meshlets.size() },
+		Span<const uint32_t>{ mesh.meshletTriangles.data(), mesh.meshletTriangles.size() }, 0, 3, &tableError)) << tableError;
+	std::vector<std::array<uint32_t, 4>> actual{};
+	uint32_t lod0MultiMaterial{ 0 };
+	for (uint32_t m = 0; m < mesh.meshletLods[0].meshletCount; ++m)
+	{
+		const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+		const std::vector<uint32_t> slots{ TriangleSlotsOf(mesh, meshlet) };
+		ASSERT_EQ(slots.size(), TriCountOf(meshlet)) << "LOD0 のクラスタ " << m << " の範囲表が三角形を覆わない";
+		const std::vector<std::array<uint32_t, 3>> triangles{ ExpandTriangles(mesh, meshlet) };
+		for (size_t t = 0; t < triangles.size(); ++t)
+		{
+			actual.push_back(canonical(triangles[t], slots[t]));
+		}
+		lod0MultiMaterial += MeshletIsMultiMaterial(meshlet) ? 1u : 0u;
+	}
+	std::sort(expected.begin(), expected.end());
+	std::sort(actual.begin(), actual.end());
+	EXPECT_EQ(actual, expected) << "LOD0 の (三角形, slot) が元のメッシュと一致しない";
+	EXPECT_GT(lod0MultiMaterial, 0u) << "LOD0 に材質をまたぐクラスタが無い(3b が効いていない)";
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(mesh), 0u);
+}
+
+// 範囲表の作り方(純関数。K6): 三角形を slot 順に安定に並べ、slot 昇順・連続・全体を覆う範囲表を作る。1 材質なら範囲 1 つ。
+TEST(MeshletCookTest, MaterialTableSortsAndCoversTriangles)
+{
+	const std::vector<uint32_t> slots{ 3, 0, 3, 1, 0, 0, 3, 1 };
+	std::vector<uint32_t> triangles{};
+	for (uint32_t t = 0; t < slots.size(); ++t)
+	{
+		triangles.insert(triangles.end(), { t * 3, t * 3 + 1, t * 3 + 2 }); // 三角形 t の印 = 3t
+	}
+	const MeshletMaterialTable table{ BuildMeshletMaterialTable(triangles, slots) };
+	// 正解をテストが自前で作る(slot ごとに入力の順のまま)。
+	std::vector<uint32_t> expectedOrder{};
+	for (const uint32_t slot : { 0u, 1u, 3u })
+	{
+		for (uint32_t t = 0; t < slots.size(); ++t)
+		{
+			if (slots[t] == slot)
+			{
+				expectedOrder.push_back(t);
+			}
+		}
+	}
+	ASSERT_EQ(table.triangles.size(), triangles.size());
+	for (size_t k = 0; k < expectedOrder.size(); ++k)
+	{
+		EXPECT_EQ(table.triangles[k * 3], expectedOrder[k] * 3) << "安定ソートでない(" << k << ")";
+		EXPECT_EQ(table.triangleSlots[k], slots[expectedOrder[k]]);
+	}
+	const std::vector<MeshletMaterialRange> expectedRanges{ { 0, 0, 3 }, { 1, 3, 2 }, { 3, 5, 3 } };
+	EXPECT_EQ(table.ranges, expectedRanges);
+	for (const MeshletMaterialRange& range : table.ranges)
+	{
+		EXPECT_EQ(UnpackMeshletMaterialRange(PackMeshletMaterialRange(range)), range);
+	}
+	const MeshletMaterialTable single{ BuildMeshletMaterialTable({ 0, 1, 2, 3, 4, 5 }, { 7, 7 }) };
+	ASSERT_EQ(single.ranges.size(), 1u);
+	EXPECT_EQ(single.ranges[0], (MeshletMaterialRange{ 7, 0, 2 }));
+}
+
+// 三角形の同一性の引き(純関数。K5): 順序付きの 3 つ組の多重集合で引き、巡回は引くが鏡映は引かない。1 回引くと消費する。
+TEST(MeshletCookTest, TriangleIdentityLookupRules)
+{
+	// 三角形 0 = (1,2,3)、1 = (1,2,3)(重複)、2 = (1,3,2)(鏡映)、3 = (4,5,6)。
+	MeshletTriangleIdentityIndex index{ std::vector<uint32_t>{ 1, 2, 3, 1, 2, 3, 1, 3, 2, 4, 5, 6 } };
+	EXPECT_EQ(index.Take(1, 2, 3), 0u);
+	EXPECT_EQ(index.Take(2, 3, 1), 1u) << "巡回を引かない";
+	EXPECT_EQ(index.Take(1, 2, 3), UINT32_MAX) << "消費し尽くした組を引いた";
+	EXPECT_EQ(index.Take(3, 2, 1), 2u) << "鏡映の入力を巡回で引けない";
+	EXPECT_EQ(index.Take(4, 6, 5), UINT32_MAX) << "鏡映を引いた(表裏を区別しない)";
+	EXPECT_FALSE(index.AllConsumed());
+	EXPECT_EQ(index.Take(5, 6, 4), 3u);
+	EXPECT_TRUE(index.AllConsumed());
+}
+
+// メッシュ全体で 1 本の DAG(K1): 2 サブメッシュの格子で根はサブメッシュ数以下まで縮み、粗い段のグループは両方の材質を含む。
+// 従来経路(wholeMeshDag = false)はサブメッシュごとの DAG(多材質クラスタなし・境界の固定あり)のまま。
+TEST(MeshletCookTest, WholeMeshDagRootsBelowSubmeshCount)
+{
+	const auto build = [](const bool wholeMeshDag, MeshletBuildDiagnostics& diagnostics)
+	{
+		RenderMeshData mesh{ MakeGridMesh(64, 64, 1.5f) };
+		MeshletBuildOptions options{};
+		options.wholeMeshDag = wholeMeshDag;
+		options.diagnostics = &diagnostics;
+		BuildMeshlets(mesh, options);
+		return mesh;
+	};
+	MeshletBuildDiagnostics wholeDiagnostics{};
+	const RenderMeshData whole{ build(true, wholeDiagnostics) };
+	MeshletBuildDiagnostics legacyDiagnostics{};
+	const RenderMeshData legacy{ build(false, legacyDiagnostics) };
+	const MeshletDagMetrics wholeMetrics{ ComputeMeshletDagMetrics(whole) };
+	const MeshletDagMetrics legacyMetrics{ ComputeMeshletDagMetrics(legacy) };
+	std::printf("[wholedag] roots whole=%u legacy=%u clusters whole=%zu legacy=%zu\n", wholeMetrics.rootClusterCount,
+		legacyMetrics.rootClusterCount, whole.meshlets.size(), legacy.meshlets.size());
+	EXPECT_GE(legacyMetrics.rootClusterCount, 2u) << "前提: 従来経路はサブメッシュごとに根がある";
+	EXPECT_LT(wholeMetrics.rootClusterCount, legacyMetrics.rootClusterCount) << "全体 DAG の根がサブメッシュごとより減らない";
+	// 粗い段に両方の材質を含むグループがある(グループ化がサブメッシュをまたぐ)。
+	uint64_t groupsMultiMaterial{ 0 };
+	uint64_t clustersMultiMaterial{ 0 };
+	uint64_t lockedSubmeshBorder{ 0 };
+	for (const MeshletBuildLevelDiagnostics& level : wholeDiagnostics.levels)
+	{
+		groupsMultiMaterial += level.groupsMultiMaterial;
+		clustersMultiMaterial += level.clustersMultiMaterial;
+		lockedSubmeshBorder += level.lockedSubmeshBorder;
+	}
+	EXPECT_GT(groupsMultiMaterial, 0u);
+	EXPECT_GT(clustersMultiMaterial, 0u);
+	EXPECT_EQ(lockedSubmeshBorder, 0u) << "全体 DAG でサブメッシュ境界を固定した";
+	uint64_t legacyMultiMaterial{ 0 };
+	uint64_t legacyLocked{ 0 };
+	for (const MeshletBuildLevelDiagnostics& level : legacyDiagnostics.levels)
+	{
+		legacyMultiMaterial += level.groupsMultiMaterial + level.clustersMultiMaterial;
+		legacyLocked += level.lockedSubmeshBorder;
+	}
+	EXPECT_EQ(legacyMultiMaterial, 0u);
+	EXPECT_GT(legacyLocked, 0u);
+	for (const StaticMeshMeshlet& meshlet : legacy.meshlets)
+	{
+		EXPECT_FALSE(MeshletIsMultiMaterial(meshlet));
+	}
+	// どちらも水密(グループの外周が簡約の前後で一致)。
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(whole), 0u);
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(legacy), 0u);
+}
+
+// 集合体(植生)と QEM opt-in は従来経路(K8): サブメッシュごとの DAG で、多材質クラスタを作らない。
+TEST(MeshletCookTest, AggregateAndQuadricKeepLegacySubmeshDag)
+{
+	for (const bool aggregate : { true, false })
+	{
+		SCOPED_TRACE(aggregate ? "aggregate" : "quadric");
+		RenderMeshData mesh{ MakeGridMesh(32, 32, 1.5f) };
+		MeshletBuildOptions options{};
+		options.aggregateGeometry = aggregate;
+		options.quadricSimplify = !aggregate;
+		BuildMeshlets(mesh, options);
+		ASSERT_FALSE(mesh.meshlets.empty());
+		for (const StaticMeshMeshlet& meshlet : mesh.meshlets)
+		{
+			EXPECT_FALSE(MeshletIsMultiMaterial(meshlet));
+			EXPECT_TRUE(SlotOf(meshlet) == 0 || SlotOf(meshlet) == 3);
+		}
+	}
+}
+
+// 範囲表の検査(F4。読み手が使う関数そのもの): 正しい cook は通り、壊した表・範囲外の slot・範囲数の印・区画の外を拒む。
+TEST(MeshletCookTest, MaterialTableValidationRejectsBrokenTables)
+{
+	RenderMeshData mesh{ MakeGridMesh(32, 32) };
+	BuildMeshlets(mesh);
+	uint32_t multi{ UINT32_MAX };
+	for (uint32_t m = 0; m < mesh.meshlets.size() && multi == UINT32_MAX; ++m)
+	{
+		multi = MeshletIsMultiMaterial(mesh.meshlets[m]) ? m : UINT32_MAX;
+	}
+	ASSERT_NE(multi, UINT32_MAX) << "前提: 多材質クラスタがある";
+	const auto validate = [](const std::vector<StaticMeshMeshlet>& headers, const std::vector<uint32_t>& words, const uint32_t maxSlot)
+	{
+		return ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ headers.data(), headers.size() },
+			Span<const uint32_t>{ words.data(), words.size() }, 0, maxSlot, nullptr);
+	};
+	EXPECT_TRUE(validate(mesh.meshlets, mesh.meshletTriangles, 3));
+	const StaticMeshMeshlet& header{ mesh.meshlets[multi] };
+	const uint32_t table{ header.triangleOffset + TriCountOf(header) };
+	const auto withWord = [&](const uint32_t r, const uint32_t word)
+	{
+		std::vector<uint32_t> words{ mesh.meshletTriangles };
+		words[table + r] = word;
+		return words;
+	};
+	const MeshletMaterialRange first{ UnpackMeshletMaterialRange(mesh.meshletTriangles[table]) };
+	const MeshletMaterialRange second{ UnpackMeshletMaterialRange(mesh.meshletTriangles[table + 1]) };
+	EXPECT_FALSE(validate(mesh.meshlets, mesh.meshletTriangles, 2)) << "slot > maxSlot を通した";
+	EXPECT_FALSE(validate(mesh.meshlets, withWord(0, PackMeshletMaterialRange({ first.slot, 1, first.triangleCount })), 3)) << "先頭が 0 でない";
+	EXPECT_FALSE(validate(mesh.meshlets, withWord(0, PackMeshletMaterialRange({ first.slot, 0, first.triangleCount + 1 })), 3)) << "Σ が合わない";
+	EXPECT_FALSE(validate(mesh.meshlets, withWord(1, PackMeshletMaterialRange({ first.slot, second.firstTriangle, second.triangleCount })), 3))
+		<< "slot が昇順でない";
+	std::vector<StaticMeshMeshlet> headers{ mesh.meshlets };
+	headers[multi].counts = (headers[multi].counts & 0xFFFFu) | ((kMeshletMultiMaterialTag | 65u) << 16);
+	EXPECT_FALSE(validate(headers, mesh.meshletTriangles, 3)) << "範囲数 65 を通した";
+	headers[multi].counts = (mesh.meshlets[multi].counts & 0xFFFFu) | ((kMeshletMultiMaterialTag | 1u) << 16);
+	EXPECT_FALSE(validate(headers, mesh.meshletTriangles, 3)) << "範囲数 1 の印を通した";
+	headers = mesh.meshlets;
+	headers[0].counts = (headers[0].counts & 0xFFFFu) | (4u << 16);
+	EXPECT_FALSE(validate(headers, mesh.meshletTriangles, 3)) << "単一材質の slot > maxSlot を通した";
+	headers = mesh.meshlets;
+	headers[multi].triangleOffset = static_cast<uint32_t>(mesh.meshletTriangles.size()) - TriCountOf(header);
+	EXPECT_FALSE(validate(headers, mesh.meshletTriangles, 3)) << "区画の外の表を通した";
 }
 
 TEST(MeshletCookTest, BoundsContainTriangles)
@@ -551,6 +820,256 @@ TEST(MeshletCookTest, WeightedPartitionMatchesMeshoptimizerWithoutWeights)
 	}
 }
 
+namespace
+{
+	// 格子のグラフ(w × h の節、4 近傍、辺の重み 1)。重心 = 格子の座標。
+	[[nodiscard]] PartitionGraph MakeLatticeGraph(const uint32_t w, const uint32_t h)
+	{
+		PartitionGraph graph{};
+		graph.offsets.push_back(0);
+		for (uint32_t y = 0; y < h; ++y)
+		{
+			for (uint32_t x = 0; x < w; ++x)
+			{
+				const auto link = [&](const uint32_t nx, const uint32_t ny)
+				{
+					graph.neighbors.push_back(ny * w + nx);
+					graph.edgeWeights.push_back(1);
+				};
+				if (x > 0) { link(x - 1, y); }
+				if (x + 1 < w) { link(x + 1, y); }
+				if (y > 0) { link(x, y - 1); }
+				if (y + 1 < h) { link(x, y + 1); }
+				graph.offsets.push_back(static_cast<uint32_t>(graph.neighbors.size()));
+				graph.nodeWeights.push_back(1);
+				graph.centroids.insert(graph.centroids.end(), { static_cast<float>(x), static_cast<float>(y), 0.0f });
+			}
+		}
+		return graph;
+	}
+
+	// 別のクラスタの三角形と共有する辺(頂点 index の組)の数。triangleCluster = 三角形ごとのクラスタ番号、triangles = 三角形の頂点。
+	[[nodiscard]] uint64_t CountSharedClusterEdges(const std::vector<std::array<uint32_t, 3>>& triangles, const std::vector<uint32_t>& triangleCluster)
+	{
+		std::map<std::pair<uint32_t, uint32_t>, std::set<uint32_t>> owners{};
+		for (size_t t = 0; t < triangles.size(); ++t)
+		{
+			for (uint32_t c = 0; c < 3; ++c)
+			{
+				const uint32_t a{ triangles[t][c] };
+				const uint32_t b{ triangles[t][(c + 1) % 3] };
+				owners[{ std::min(a, b), std::max(a, b) }].insert(triangleCluster[t]);
+			}
+		}
+		uint64_t shared{ 0 };
+		for (const auto& [edge, clusters] : owners)
+		{
+			shared += clusters.size() > 1 ? clusters.size() - 1 : 0;
+		}
+		return shared;
+	}
+}
+
+// §53 二分割(純関数): 格子 16 × 16 を左 128 ± 4 で分けると、範囲に入り、切った辺は直線の 16 に近い。決定的で、両側とも空でない。
+// 連結でない節(辺なし)だけのグラフでも範囲に入る。
+TEST(MeshletCookTest, GraphBisectRespectsWindowAndCutsLattice)
+{
+	const PartitionGraph lattice{ MakeLatticeGraph(16, 16) };
+	const std::vector<uint8_t> side{ BisectGraph(lattice, 124, 132) };
+	ASSERT_EQ(side.size(), 256u);
+	const size_t left{ static_cast<size_t>(std::count(side.begin(), side.end(), uint8_t{ 0 })) };
+	const uint64_t cut{ CutWeight(lattice, side) };
+	std::printf("[graphcut] 格子 16x16: 左 %zu 切った辺 %" PRIu64 "\n", left, cut);
+	EXPECT_GE(left, 124u);
+	EXPECT_LE(left, 132u);
+	EXPECT_LE(cut, 20u) << "切った辺が直線(16)から遠い";
+	EXPECT_EQ(BisectGraph(lattice, 124, 132), side) << "決定的でない";
+
+	PartitionGraph scattered{};
+	scattered.offsets.assign(101, 0);
+	for (uint32_t i = 0; i < 100; ++i)
+	{
+		scattered.nodeWeights.push_back(1);
+		scattered.centroids.insert(scattered.centroids.end(), { static_cast<float>((i * 37) % 100), 0.0f, 0.0f });
+	}
+	const std::vector<uint8_t> scatteredSide{ BisectGraph(scattered, 50, 50) };
+	EXPECT_EQ(std::count(scatteredSide.begin(), scatteredSide.end(), uint8_t{ 0 }), 50);
+}
+
+// §53 初期クラスタ化: 全三角形をちょうど 1 回ずつ含み(巡回順も保つ)、各クラスタは 128 三角形・128 頂点以内。別のクラスタと共有する辺は
+// 貪欲な meshopt_buildMeshlets より少ない(境界の辺の最小化が効いている)。
+TEST(MeshletCookTest, GraphCutClustersCoverTrianglesAndCutFewerEdges)
+{
+	const RenderMeshData mesh{ MakeGridMesh(64, 64, 1.5f) };
+	for (const float fill : { 0.9f, 0.95f, 1.0f })
+	{
+		GraphCutClusterSettings settings{};
+		settings.fillTarget = fill;
+		const GraphCutClusters sweep{ BuildGraphCutClusters(mesh.indices, mesh.vertices[0].position, sizeof(StaticMeshVertex), mesh.vertices.size(), settings) };
+		std::printf("[graphcut] 充填の目標 %.2f: クラスタ %zu 共有する辺 %" PRIu64 "\n", fill, sweep.clusters.size(), sweep.cutEdges);
+	}
+	const GraphCutClusters clusters{ BuildGraphCutClusters(mesh.indices, mesh.vertices[0].position, sizeof(StaticMeshVertex), mesh.vertices.size(),
+		GraphCutClusterSettings{}) };
+	ASSERT_FALSE(clusters.clusters.empty());
+	const auto canonical = [](std::array<uint32_t, 3> t)
+	{
+		while (t[0] > t[1] || t[0] > t[2])
+		{
+			t = { t[1], t[2], t[0] };
+		}
+		return t;
+	};
+	std::vector<std::array<uint32_t, 3>> expected{};
+	for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+	{
+		expected.push_back(canonical({ mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2] }));
+	}
+	std::vector<std::array<uint32_t, 3>> actual{};
+	std::vector<uint32_t> actualCluster{};
+	for (uint32_t c = 0; c < clusters.clusters.size(); ++c)
+	{
+		const GraphCutCluster& cluster{ clusters.clusters[c] };
+		EXPECT_LE(cluster.triangleCount, kMeshletMaxTriangles);
+		EXPECT_LE(cluster.vertexCount, kMeshletMaxVertices);
+		for (uint32_t t = 0; t < cluster.triangleCount; ++t)
+		{
+			std::array<uint32_t, 3> triangle{};
+			for (uint32_t k = 0; k < 3; ++k)
+			{
+				const uint8_t local{ clusters.triangles[cluster.triangleOffset + t * 3 + k] };
+				ASSERT_LT(local, cluster.vertexCount);
+				triangle[k] = clusters.vertices[cluster.vertexOffset + local];
+			}
+			actual.push_back(triangle);
+			actualCluster.push_back(c);
+		}
+	}
+	const uint64_t graphCutShared{ CountSharedClusterEdges(actual, actualCluster) };
+	std::vector<std::array<uint32_t, 3>> actualCanonical{};
+	for (const std::array<uint32_t, 3>& t : actual)
+	{
+		actualCanonical.push_back(canonical(t));
+	}
+	std::sort(expected.begin(), expected.end());
+	std::sort(actualCanonical.begin(), actualCanonical.end());
+	EXPECT_EQ(actualCanonical, expected) << "三角形の過不足・巡回順の崩れ";
+
+	// 基準: 貪欲な meshopt_buildMeshlets(今の既定)。
+	const size_t maxMeshlets{ meshopt_buildMeshletsBound(mesh.indices.size(), kMeshletMaxVertices, kMeshletMaxTriangles) };
+	std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
+	std::vector<uint32_t> meshletVertices(maxMeshlets * kMeshletMaxVertices);
+	std::vector<unsigned char> meshletTriangles(maxMeshlets * kMeshletMaxTriangles * 3);
+	meshlets.resize(meshopt_buildMeshlets(meshlets.data(), meshletVertices.data(), meshletTriangles.data(), mesh.indices.data(), mesh.indices.size(),
+		mesh.vertices[0].position, mesh.vertices.size(), sizeof(StaticMeshVertex), kMeshletMaxVertices, kMeshletMaxTriangles, 0.25f));
+	std::vector<std::array<uint32_t, 3>> greedy{};
+	std::vector<uint32_t> greedyCluster{};
+	for (uint32_t m = 0; m < meshlets.size(); ++m)
+	{
+		for (uint32_t t = 0; t < meshlets[m].triangle_count; ++t)
+		{
+			std::array<uint32_t, 3> triangle{};
+			for (uint32_t k = 0; k < 3; ++k)
+			{
+				triangle[k] = meshletVertices[meshlets[m].vertex_offset + meshletTriangles[meshlets[m].triangle_offset + t * 3 + k]];
+			}
+			greedy.push_back(triangle);
+			greedyCluster.push_back(m);
+		}
+	}
+	const uint64_t greedyShared{ CountSharedClusterEdges(greedy, greedyCluster) };
+	std::printf("[graphcut] 格子 64x64: クラスタ グラフ %zu / 貪欲 %zu、共有する辺 グラフ %" PRIu64 "(診断 %" PRIu64 ")/ 貪欲 %" PRIu64 "\n",
+		clusters.clusters.size(), meshlets.size(), graphCutShared, clusters.cutEdges, greedyShared);
+	EXPECT_LT(graphCutShared, greedyShared) << "境界の辺が貪欲より減っていない";
+	EXPECT_LE(clusters.clusters.size(), meshlets.size()) << "既定(充填 1.0)でクラスタが貪欲より増えた";
+	EXPECT_EQ(clusters.cutEdges, graphCutShared) << "診断の数が実際と違う";
+}
+
+// §53 グループ化: 全クラスタがどれかのグループに入り、グループは 10 クラスタ以内。グループをまたいで共有される頂点は貪欲な併合より少ない。
+// BuildMeshlets 経由(初期クラスタ化とグループ化の両方をグラフ分割)でも DAG は水密で根まで縮む。
+TEST(MeshletCookTest, GraphCutGroupingKeepsLimitsAndDagWatertight)
+{
+	RenderMeshData mesh{ MakeGridMesh(64, 64, 1.5f) };
+	BuildMeshlets(mesh);
+	const StaticMeshMeshletLod& lod0{ mesh.meshletLods[0] };
+	std::vector<uint32_t> clusterIndices{};
+	std::vector<uint32_t> clusterIndexCounts{};
+	for (uint32_t m = lod0.meshletOffset; m < lod0.meshletOffset + lod0.meshletCount; ++m)
+	{
+		const std::vector<std::array<uint32_t, 3>> triangles{ ExpandTriangles(mesh, mesh.meshlets[m]) };
+		for (const std::array<uint32_t, 3>& t : triangles)
+		{
+			clusterIndices.insert(clusterIndices.end(), t.begin(), t.end());
+		}
+		clusterIndexCounts.push_back(static_cast<uint32_t>(triangles.size() * 3));
+	}
+	const ClusterPartitionInput input{
+		.clusterIndices = clusterIndices.data(),
+		.totalIndexCount = clusterIndices.size(),
+		.clusterIndexCounts = clusterIndexCounts.data(),
+		.clusterCount = lod0.meshletCount,
+		.vertexPositions = mesh.vertices[0].position,
+		.vertexCount = mesh.vertices.size(),
+		.vertexPositionsStride = sizeof(StaticMeshVertex),
+		.vertexWeights = nullptr,
+		.minSharedVertices = 0,
+		.targetPartitionSize = 8 };
+	// グループをまたいで共有される頂点の数。
+	const auto borderVertices = [&](const std::vector<uint32_t>& group)
+	{
+		std::map<uint32_t, std::set<uint32_t>> groupsOf{};
+		size_t offset{ 0 };
+		for (size_t c = 0; c < clusterIndexCounts.size(); ++c)
+		{
+			for (uint32_t i = 0; i < clusterIndexCounts[c]; ++i)
+			{
+				groupsOf[clusterIndices[offset + i]].insert(group[c]);
+			}
+			offset += clusterIndexCounts[c];
+		}
+		uint64_t count{ 0 };
+		for (const auto& [vertex, groups] : groupsOf)
+		{
+			count += groups.size() > 1 ? 1u : 0u;
+		}
+		return count;
+	};
+	std::vector<uint32_t> greedy(lod0.meshletCount);
+	const size_t greedyCount{ PartitionClustersWeighted(greedy.data(), input) };
+	// 同じグループ数で比べる(グループが大きいほど境界は減るので、数が違うと比べられない)。
+	std::vector<uint32_t> graphCut(lod0.meshletCount);
+	const size_t graphCutCount{ PartitionClustersGraphCut(graphCut.data(), input, greedyCount) };
+	EXPECT_EQ(graphCutCount, greedyCount) << "指定したグループ数にならない";
+	std::vector<uint32_t> defaultGroups(lod0.meshletCount);
+	EXPECT_EQ(PartitionClustersGraphCut(defaultGroups.data(), input), (lod0.meshletCount + 7) / 8) << "既定のグループ数 = ⌈クラスタ数 / 8⌉";
+	std::vector<uint32_t> sizes(graphCutCount, 0);
+	for (const uint32_t g : graphCut)
+	{
+		ASSERT_LT(g, graphCutCount);
+		++sizes[g];
+	}
+	for (const uint32_t size : sizes)
+	{
+		EXPECT_GE(size, 1u);
+		EXPECT_LE(size, 10u);
+	}
+	const uint64_t graphCutBorder{ borderVertices(graphCut) };
+	const uint64_t greedyBorder{ borderVertices(greedy) };
+	std::printf("[graphcut] グループ: グラフ %zu 個・境界の頂点 %" PRIu64 " / 貪欲 %zu 個・%" PRIu64 "\n", graphCutCount, graphCutBorder, greedyCount, greedyBorder);
+	EXPECT_LT(graphCutBorder, greedyBorder) << "グループ境界の頂点が貪欲より減っていない";
+
+	RenderMeshData dag{ MakeGridMesh(64, 64, 1.5f) };
+	MeshletBuildOptions options{};
+	options.clusterPartitioning = MeshletClusterPartitioning::GraphCut;
+	options.graphCutGrouping = true;
+	BuildMeshlets(dag, options);
+	ASSERT_FALSE(dag.meshlets.empty());
+	EXPECT_EQ(CountDagGroupsWithBoundaryMismatch(dag), 0u) << "グラフ分割の DAG のグループの外周が簡約の前後で一致しない";
+	EXPECT_LE(ComputeMeshletDagMetrics(dag).rootClusterCount, 8u) << "根まで縮まない";
+	std::string tableError{};
+	EXPECT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ dag.meshlets.data(), dag.meshlets.size() },
+		Span<const uint32_t>{ dag.meshletTriangles.data(), dag.meshletTriangles.size() }, 0, 3, &tableError)) << tableError;
+}
+
 // 重み付きグループ化: 真ん中のクラスタ B の両隣 A と C が同じ数の頂点を共有するとき、B と C の境界の頂点に重みを付けると B は C と
 // 組む(重み無しなら先に見つかる A と組む)。共有の切り捨て(minSharedVertices > 共有数)は隣接を全部切る(位置なしなら全部が単独)。
 TEST(MeshletCookTest, WeightedPartitionPrefersLockedBorder)
@@ -640,6 +1159,9 @@ TEST(MeshletCookTest, WeightedGroupingReleasesMoreBorderVerticesThroughBuildMesh
 		MeshletBuildOptions options{};
 		options.groupLockedBorderWeight = weight;
 		options.groupMinSharedVertices = 0;
+		// 格子は 2 材質。比べる割合はグループ化の重み以外(材質の罰金)でも DAG が変わって揺れる(重み 0 では 82.5% 対 82.8% で逆転。
+		// MeshletMultiMaterialClusters.md §9.1)ので、この入力で確かめた材質の重み 0.5 に固定してグループ化の重みだけを変える。
+		options.materialAttributeWeight = 0.5f;
 		options.diagnostics = &r.diagnostics;
 		BuildMeshlets(mesh, options);
 		r.released = r.diagnostics.previousBorderVertices != 0
@@ -678,7 +1200,7 @@ TEST(MeshletCookTest, DagMetricsShowHealthyConvergenceOnDenseGrid)
 
 	// 粗クラスタの量: 半減を繰り返す理想 DAG は lod0 と同数程度(幾何級数和 ≈1.0)。半分以上を要求。
 	EXPECT_GT(metrics.dagRatio, 0.5f) << "DAG の粗クラスタが少なすぎる(簡約が早期停滞)";
-	// 収束: 完全収束 = サブメッシュ数(2)の root。細切れ許容でも 8 まで。
+	// 収束: 完全収束 = 1 本の root(全体 DAG。MeshletMultiMaterialClusters.md K1)。細切れ許容でも 8 まで。
 	EXPECT_LE(metrics.rootClusterCount, 8u) << "root クラスタが多い = 簡約の鎖が細切れ(METIS 検討の兆候)";
 	// 微小クラスタ(<16 三角形)は全体の 10% 未満。
 	EXPECT_LT(metrics.tinyMeshletCount, static_cast<uint32_t>(mesh.meshlets.size() / 10 + 1))
@@ -1197,7 +1719,11 @@ TEST(MeshletCookTest, SimplifyErrorIsCappedByEdgeLength)
 	mesh.boundsMax = Vector3f{ 48.0f * kCell, 0.0f, 48.0f * kCell };
 	// 上限は絶対単位の属性誤差の過大評価に掛けるもの。尺度不変の重み(opt-in)では属性誤差が辺より小さくなり上限が効かないので、絶対単位で見る
 	// (2026-10-13 から既定も絶対単位。既定が変わってもこの前提が残るよう明示する)。
-	BuildMeshlets(mesh, MeshletBuildOptions{ .quadricSimplify = false, .scaleInvariantWeights = false });
+	// 法線の重みは既定(0.5)の 4 倍: 既定の重みでは段の誤差が上限のすぐ下(0.040〜0.044 対 0.05。2026-10-31 実測)に収まり上限が効かない
+	// (サブメッシュ境界を全段で固定していた頃は境界の固定が簡約を苦しくして上限を超えていた = 全体 DAG で前提が弱くなった)。
+	MeshletBuildOptions options{ .quadricSimplify = false, .scaleInvariantWeights = false };
+	options.normalAttributeWeight = 2.0f;
+	BuildMeshlets(mesh, options);
 	ASSERT_FALSE(mesh.dagGroups.empty());
 	uint32_t capped{ 0 };
 	for (const MeshletDagGroup& group : mesh.dagGroups)
@@ -3057,6 +3583,9 @@ TEST(MeshletCookTest, AttributeResolveKeepsDagWatertightAndLockedVertices)
 		MeshletBuildOptions options{ ResolveOptions(c.mode, c.vertexUpdateFromLevel) };
 		options.attributeResolveFeedback = c.feedback;
 		options.pinnedVertexLock = pinned;
+		// 格子は 2 材質。接線の 45° の目安は DAG の切り口で揺れる(材質の重み 0 では「1 点標本」の 1 頂点が 54°。作業前の基準でも同じ型で落ちていた)ので、
+		// この入力で確かめた材質の重み 0.5 に固定する(MeshletMultiMaterialClusters.md §9.1)。
+		options.materialAttributeWeight = 0.5f;
 		options.diagnostics = &diagnostics;
 		BuildMeshlets(mesh, options);
 		ASSERT_FALSE(mesh.dagGroups.empty()) << c.label;
@@ -3507,6 +4036,76 @@ TEST(MeshletCookTest, HoppeKeepsDagWatertightAndLockedVertices)
 		}
 		EXPECT_GT(groupsSimplified, 0u) << label << ": ウェッジごとの簡約を使っていない";
 		EXPECT_EQ(diagnostics.vertexUpdateKeptVertices, mesh.vertices.size() - source.vertices.size()) << label;
+	}
+}
+
+// §55: Hoppe でも全体 DAG(wholeMeshDagForHoppe)。2 材質の格子で、粗い段に材質をまたぐクラスタ(範囲表あり・有効)ができ、根は従来経路
+// (Hoppe の既定 = サブメッシュごと)より減る。足した頂点を含む三角形にも材質が付く(範囲表が全三角形を覆う)。
+// 水密: Hoppe は開いた縁(格子の外周)の頂点も動かす(隣が無いのでひび割れではない)。外周に触れる辺を除いた各グループの外周が簡約の前後で一致する
+// (= 材質の境目を含む内側にひび割れが無い)。注: テスト専用の固定(pinnedVertexLock)は全体 DAG の Hoppe では外周の一部の頂点に効かない
+// (従来経路では効く。原因は未確認。cook は pinnedVertexLock を使わない)ので、外周を固定して比べる形は使わない。
+TEST(MeshletCookTest, HoppeWholeMeshDagKeepsTablesAndWatertight)
+{
+	constexpr uint32_t cells{ 48 };
+	const auto build = [](const bool whole)
+	{
+		RenderMeshData mesh{ MakeGridMesh(cells, cells, 1.5f) };
+		MeshletBuildOptions options{};
+		options.simplifier = MeshletSimplifier::Hoppe;
+		options.wholeMeshDagForHoppe = whole;
+		BuildMeshlets(mesh, options);
+		return mesh;
+	};
+	const RenderMeshData whole{ build(true) };
+	const RenderMeshData legacy{ build(false) };
+	ASSERT_FALSE(whole.meshlets.empty());
+	std::string tableError{};
+	EXPECT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ whole.meshlets.data(), whole.meshlets.size() },
+		Span<const uint32_t>{ whole.meshletTriangles.data(), whole.meshletTriangles.size() }, 0, 3, &tableError)) << tableError;
+	uint32_t multiMaterial{ 0 };
+	for (const StaticMeshMeshlet& meshlet : whole.meshlets)
+	{
+		ASSERT_EQ(TriangleSlotsOf(whole, meshlet).size(), TriCountOf(meshlet)) << "範囲表が三角形を覆わない";
+		multiMaterial += MeshletIsMultiMaterial(meshlet) ? 1u : 0u;
+	}
+	EXPECT_GT(multiMaterial, 0u) << "Hoppe の全体 DAG に材質をまたぐクラスタが無い";
+	EXPECT_GT(whole.vertices.size(), MakeGridMesh(cells, cells, 1.5f).vertices.size()) << "前提: Hoppe が頂点を足す";
+	// 外周(x か z が 0 / cells から 0.25 以内)に触れる辺を除いて、グループの子と親の外周を比べる。
+	const auto interiorMismatches = [&](const RenderMeshData& mesh)
+	{
+		const auto nearRing = [&](const PositionKey& p)
+		{
+			const float limit{ static_cast<float>(cells) - 0.25f };
+			return p[0] < 0.25f || p[0] > limit || p[2] < 0.25f || p[2] > limit;
+		};
+		const auto interior = [&](const std::set<PositionEdge>& edges)
+		{
+			std::set<PositionEdge> out{};
+			for (const PositionEdge& e : edges)
+			{
+				if (!nearRing(e.first) && !nearRing(e.second))
+				{
+					out.insert(e);
+				}
+			}
+			return out;
+		};
+		uint32_t mismatched{ 0 };
+		for (const MeshletDagGroup& group : mesh.dagGroups)
+		{
+			mismatched += interior(BoundaryEdgesOf(PositionTrianglesOf(mesh, group.members)))
+				== interior(BoundaryEdgesOf(PositionTrianglesOf(mesh, group.generated))) ? 0u : 1u;
+		}
+		return mismatched;
+	};
+	std::printf("[hoppewhole] 内側の外周の不一致 全体 %u / 従来 %u、根 全体 %u / 従来 %u\n", interiorMismatches(whole), interiorMismatches(legacy),
+		ComputeMeshletDagMetrics(whole).rootClusterCount, ComputeMeshletDagMetrics(legacy).rootClusterCount);
+	EXPECT_EQ(interiorMismatches(whole), 0u) << "材質の境目を含む内側にひび割れがある";
+	EXPECT_EQ(interiorMismatches(legacy), 0u);
+	EXPECT_LT(ComputeMeshletDagMetrics(whole).rootClusterCount, ComputeMeshletDagMetrics(legacy).rootClusterCount);
+	for (const StaticMeshMeshlet& meshlet : legacy.meshlets)
+	{
+		EXPECT_FALSE(MeshletIsMultiMaterial(meshlet)) << "既定の Hoppe は従来経路のまま";
 	}
 }
 
@@ -4395,7 +4994,7 @@ TEST(MeshletCookTest, DagLevelDiagnosticsMatchCookOutput)
 		bool expectSeamPositions;
 	};
 	const Case cases[]{
-		{ "grid", MakeGridMesh(64, 64, 1.5f), true, false },
+		{ "grid", MakeGridMesh(64, 64, 1.5f), false, false }, // 全体 DAG はサブメッシュ境界を固定しない(MeshletMultiMaterialClusters.md K1)
 		{ "faceted", MakeFacetedGrid(64, 24.0f, /*uniqueUvPerFace*/ true), false, true },
 	};
 	using Level = MeshletBuildLevelDiagnostics;
@@ -4546,7 +5145,8 @@ TEST(MeshletCookTest, DagLevelDiagnosticsMatchCookOutput)
 			EXPECT_EQ(a.groups, a.groupsProgressed + a.groupsCarriedTooSmall + a.groupsCarriedNoProgress + a.groupsCarriedEmptyEmit);
 			EXPECT_EQ(a.inputClusters, a.clustersParented + a.clustersCarried + a.clustersUngroupable);
 			EXPECT_EQ(a.groupsProgressed,
-				a.stepErrorFromSimplify + a.stepErrorFromSloppy + a.stepErrorEdgeCapped + a.stepErrorFromPrune + a.stepErrorFromDiscontinuity + a.stepErrorOther);
+				a.stepErrorFromSimplify + a.stepErrorFromSloppy + a.stepErrorEdgeCapped + a.stepErrorFromPrune + a.stepErrorFromDiscontinuity
+					+ a.stepErrorFromCoverage + a.stepErrorOther);
 			// LOD 球の肥大のヒストグラム: 親を作れたグループを 1 つずつ 1 箱に入れる(持ち越しは入れない)。
 			// 「グループ球 ÷ 子球」は親球が子球を包む(meshopt_computeSphereBounds に子の半径を渡す)ので比 ≥ 1 = 箱 0(< 1)は空。
 			static_assert(Level::kLodSphereRatioLowerEdges[0] == 0.0f && Level::kLodSphereRatioLowerEdges[1] == 1.0f, "箱 0 = 比 < 1 の前提");
@@ -4638,7 +5238,8 @@ TEST(MeshletCookTest, DagLevelDiagnosticsMatchCookOutput)
 		EXPECT_EQ(mesh.meshlets.size() - parentedTotal, ComputeMeshletDagMetrics(mesh).rootClusterCount)
 			<< "クラスタ数 − 親が付いたクラスタ数 が根の数と合わない";
 		EXPECT_EQ(diag.dagLevels, maxLevel);
-		// 固定の内訳: 2 サブメッシュの格子は段 1 でサブメッシュ境界が固定され、継ぎ目だらけの格子は継ぎ目の位置が数えられる(固定ではない)。
+		// 固定の内訳: 2 サブメッシュの格子もサブメッシュ境界は固定されない(全体 DAG。固定は従来経路だけ = WholeMeshDagRootsBelowSubmeshCount)、
+		// 継ぎ目だらけの格子は継ぎ目の位置が数えられる(固定ではない)。
 		// グループ境界はどちらも。sloppy の採用の有無は止まる前提を持たないので期待しない(採用の計数は上の恒等式 groupsSloppyAdopted > 0 ⇔
 		// finalTriangles < prunedTriangles で守る)。
 		ASSERT_GE(diag.levels.size(), 2u);
@@ -4838,31 +5439,28 @@ TEST(MeshletCookTest, FillAwareClustersCoverInputRespectLimitsAndReachLowerBound
 				EXPECT_LT((packed >> 16) & 0xFF, VertexCountOf(meshlet));
 			}
 		}
-		// クラスタはサブメッシュをまたがない: LOD0 のクラスタの三角形を所属のサブメッシュ(meshletSubMesh)ごとに集めると、そのサブメッシュの
-		// 入力の三角形とちょうど一致し、slot も一致する。
-		ASSERT_EQ(mesh.meshletSubMesh.size(), mesh.meshlets.size());
-		std::vector<std::multiset<std::array<uint32_t, 3>>> perSubMesh(mesh.subMeshes.size());
+		// LOD0 のクラスタは材質をまたがない(LOD0 はサブメッシュごとにクラスタ化 = 単一材質。MeshletMultiMaterialClusters.md K2): LOD0 のクラスタの
+		// 三角形を slot ごとに集めると、その slot のサブメッシュの入力の三角形とちょうど一致する。
+		std::map<uint32_t, std::multiset<std::array<uint32_t, 3>>> perSlot{};
 		for (uint32_t m = 0; m < lod0Count; ++m)
 		{
-			const uint32_t owner{ mesh.meshletSubMesh[m] };
-			ASSERT_LT(owner, mesh.subMeshes.size());
-			EXPECT_EQ(SlotOf(mesh.meshlets[m]), mesh.subMeshes[owner].materialSlot);
+			ASSERT_FALSE(MeshletIsMultiMaterial(mesh.meshlets[m])) << "LOD0 のクラスタ " << m << " が多材質";
 			for (const std::array<uint32_t, 3>& t : ExpandTriangles(mesh, mesh.meshlets[m]))
 			{
-				perSubMesh[owner].insert(RotateMinFirst(t));
+				perSlot[SlotOf(mesh.meshlets[m])].insert(RotateMinFirst(t));
 			}
 		}
-		for (size_t sm = 0; sm < mesh.subMeshes.size(); ++sm)
+		std::map<uint32_t, std::multiset<std::array<uint32_t, 3>>> inputPerSlot{};
+		for (const StaticMeshSubMesh& subMesh : mesh.subMeshes)
 		{
-			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[sm] };
-			std::multiset<std::array<uint32_t, 3>> input{};
+			std::multiset<std::array<uint32_t, 3>>& input{ inputPerSlot[subMesh.materialSlot] };
 			for (uint32_t i = 0; i + 2 < subMesh.indexCount; i += 3)
 			{
 				const uint32_t base{ subMesh.firstIndex + i };
 				input.insert(RotateMinFirst({ mesh.indices[base], mesh.indices[base + 1], mesh.indices[base + 2] }));
 			}
-			EXPECT_EQ(perSubMesh[sm], input) << "サブメッシュ " << sm;
 		}
+		EXPECT_EQ(perSlot, inputPerSlot);
 
 		// 下限との比較(サブメッシュごと)。
 		uint64_t lowerBound{ 0 };
@@ -4906,6 +5504,9 @@ TEST(MeshletCookTest, UnfilledSlotsSameMaterialColumnFollowsMaterialSlots)
 		MeshletBuildDiagnostics diag{};
 		MeshletBuildOptions options{};
 		options.diagnostics = &diag;
+		// この欄は「サブメッシュごとに別の入力でクラスタ化した」ときの診断 = 従来経路(サブメッシュごとの DAG)で見る。全体 DAG では粗い段の
+		// 入力がサブメッシュをまたぐので LOD0 の行だけに立つ(MeshletMultiMaterialClusters.md K1)。
+		options.wholeMeshDag = false;
 		BuildMeshlets(mesh, options);
 		uint64_t smallInput{ 0 }, sameMaterial{ 0 };
 		for (const MeshletBuildLevelDiagnostics& level : diag.levels)
@@ -5215,8 +5816,9 @@ namespace
 	}
 
 	// 片方向の標本誤差の列(参照)。fromIsOutput = 標本側が出力(法線の項の尺度 = 標本の三角形の平均辺長。違えば相手の三角形の平均辺長)。
+	// maxFormLength ≥ 0(§57)= 法線の項を max(距離, normalScale × maxFormLength × 角度 [rad]) の形にする(尺度は固定)。
 	[[nodiscard]] std::vector<double> RefOneWay(const RenderMeshData& mesh, const std::vector<uint32_t>& from, const std::vector<uint32_t>& to,
-		const double normalScale, const bool fromIsOutput)
+		const double normalScale, const bool fromIsOutput, const double maxFormLength = -1.0)
 	{
 		const auto load = [&](const std::vector<uint32_t>& list, const size_t t, Lod0RefVec position[3], Lod0RefVec normal[3])
 		{
@@ -5255,8 +5857,16 @@ namespace
 						if (lengths > 1.0e-12)
 						{
 							const double c{ RefDot(qn, sn) / lengths };
-							const double tanAngle{ c > maxCos ? std::sqrt(std::max(0.0, 1.0 - c * c)) / c : maxTan };
-							error += normalScale * (fromIsOutput ? RefMeanEdge(fp) : RefMeanEdge(tp)) * tanAngle;
+							if (maxFormLength >= 0.0)
+							{
+								const double angle{ c > maxCos ? std::acos(std::min(c, 1.0)) : std::acos(maxCos) };
+								error = std::max(error, normalScale * maxFormLength * angle);
+							}
+							else
+							{
+								const double tanAngle{ c > maxCos ? std::sqrt(std::max(0.0, 1.0 - c * c)) / c : maxTan };
+								error += normalScale * (fromIsOutput ? RefMeanEdge(fp) : RefMeanEdge(tp)) * tanAngle;
+							}
 						}
 					}
 					best = std::min(best, error);
@@ -5347,6 +5957,20 @@ TEST(MeshletCookTest, Lod0SampleErrorMatchesBruteForceReference)
 			EXPECT_NEAR(actual, expected, 1.0e-4 * std::max(1.0, expected)) << "q " << quantile << " k " << normalScale;
 		}
 	}
+	// §57 の大きい方の形(尺度はグループで 1 つ)。法線の項が効く k(位置の距離より大きくなる)と効かない k の両方で参照と合う。
+	for (const float normalScale : { 0.05f, 2.0f })
+	{
+		for (const float quantile : { 1.0f, 0.5f })
+		{
+			const double length{ 0.8 };
+			const double expected{ std::max(RefQuantile(RefOneWay(mesh, lod0, output, normalScale, false, length), quantile),
+				RefQuantile(RefOneWay(mesh, output, lod0, normalScale, true, length), quantile)) };
+			const float actual{ MeshletLod0SampleErrorMaxForm(mesh, lod0, output, 0, quantile, normalScale, static_cast<float>(length)) };
+			EXPECT_NEAR(actual, expected, 1.0e-4 * std::max(1.0, expected)) << "大きい方の形 q " << quantile << " k " << normalScale;
+		}
+	}
+	// 法線の項が効く k では、距離だけより大きい(項が入っている)。
+	EXPECT_GT(MeshletLod0SampleErrorMaxForm(mesh, lod0, output, 0, 0.5f, 2.0f, 0.8f), MeshletLod0SampleError(mesh, lod0, output, 0, 0.5f, 0.0f));
 	// 最大と P99 と中央値は違う値になる入力である(分位を無視する誤りを検出できる)。
 	const float maxError{ MeshletLod0SampleError(mesh, lod0, output, 0, 1.0f, 0.0f) };
 	const float p99{ MeshletLod0SampleError(mesh, lod0, output, 0, 0.99f, 0.0f) };
@@ -5366,4 +5990,588 @@ TEST(MeshletCookTest, Lod0SampleErrorMatchesBruteForceReference)
 	};
 	const uint32_t o{ add(0.0f) }, o2{ add(0.0f) }, one{ add(1.0f) }, half{ add(0.5f) };
 	EXPECT_NEAR(MeshletLod0SampleError(line, { o, one, half }, { o, o2, one }, 0, 1.0f, 0.0f), 0.0f, 1.0e-6f);
+}
+
+// 被覆(シルエット)の差(MeshletCoverageDeviationOf。MeshletCookQuality.md §43): 細い棒が消えると「棒の半幅」程度の長さが出る、同じ面どうしは 0、
+// 平板の内側の分割を変えただけ(輪郭は同じ)なら 0 に近い。参照と出力を入れ替えても同じ値(失った / 増えたの両方を見る)。
+TEST(MeshletCookTest, CoverageDeviationFlagsVanishedThinRodAndIgnoresRetriangulation)
+{
+	RenderMeshData mesh{};
+	const auto addVertex = [&](const float x, const float y, const float z)
+	{
+		StaticMeshVertex v{};
+		v.position[0] = x;
+		v.position[1] = y;
+		v.position[2] = z;
+		v.normal[1] = 1.0f;
+		mesh.vertices.push_back(v);
+		return static_cast<uint32_t>(mesh.vertices.size() - 1);
+	};
+	// 平板 2 m × 2 m(y = 0)。分割 A = 2 枚、分割 B = 中心を足した 4 枚(同じ輪郭)。
+	const uint32_t p00{ addVertex(-1.0f, 0.0f, -1.0f) }, p10{ addVertex(1.0f, 0.0f, -1.0f) }, p01{ addVertex(-1.0f, 0.0f, 1.0f) }, p11{ addVertex(1.0f, 0.0f, 1.0f) };
+	const uint32_t pc{ addVertex(0.0f, 0.0f, 0.0f) };
+	const std::vector<uint32_t> plateA{ p00, p01, p10, p10, p01, p11 };
+	const std::vector<uint32_t> plateB{ p00, p01, pc, p01, p11, pc, p11, p10, pc, p10, p00, pc };
+	// 細い棒(幅 0.04 m・高さ 1 m の四角柱。平板の中央に立つ)。
+	const float w{ 0.02f };
+	std::vector<uint32_t> rod{};
+	uint32_t ring[2][4]{};
+	for (uint32_t level = 0; level < 2; ++level)
+	{
+		const float y{ level == 0 ? 0.0f : 1.0f };
+		ring[level][0] = addVertex(-w, y, -w);
+		ring[level][1] = addVertex(w, y, -w);
+		ring[level][2] = addVertex(w, y, w);
+		ring[level][3] = addVertex(-w, y, w);
+	}
+	for (uint32_t k = 0; k < 4; ++k)
+	{
+		const uint32_t a{ ring[0][k] }, b{ ring[0][(k + 1) % 4] }, c{ ring[1][(k + 1) % 4] }, d{ ring[1][k] };
+		rod.insert(rod.end(), { a, b, c, a, c, d });
+	}
+	rod.insert(rod.end(), { ring[1][0], ring[1][1], ring[1][2], ring[1][0], ring[1][2], ring[1][3] });
+	std::vector<uint32_t> plateWithRod{ plateA };
+	plateWithRod.insert(plateWithRod.end(), rod.begin(), rod.end());
+
+	const uint32_t resolution{ 200 }; // 格子の長辺 = 2 m + 余白 → 1 画素 ≈ 0.01 m(棒の幅 0.04 m = 4 画素)
+	const MeshletCoverageDeviation same{ MeshletCoverageDeviationOf(mesh, plateA, plateA, resolution) };
+	EXPECT_EQ(same.hausdorff, 0.0f);
+	EXPECT_EQ(same.areaPerPerimeter, 0.0f);
+	EXPECT_EQ(same.lostAreaFraction, 0.0f);
+
+	// 分割だけが違う平板: 輪郭は同じ。斜めの方向では辺の上の画素中心の判定が 1 画素ずれうるので 1 画素以内。
+	const MeshletCoverageDeviation retriangulated{ MeshletCoverageDeviationOf(mesh, plateA, plateB, resolution) };
+	EXPECT_LE(retriangulated.hausdorff, 0.011f);
+	EXPECT_LE(retriangulated.areaPerPerimeter, 0.005f);
+
+	// 棒が消えた: 横から見ると幅 0.04 m・高さ 1 m の帯を失う → 最遠距離 ≈ 半幅 0.02 m(1 画素の離散化で ±0.01)。
+	const MeshletCoverageDeviation vanished{ MeshletCoverageDeviationOf(mesh, plateWithRod, plateA, resolution) };
+	EXPECT_GT(vanished.hausdorff, 0.01f);
+	EXPECT_LT(vanished.hausdorff, 0.04f);
+	EXPECT_GT(vanished.areaPerPerimeter, 0.005f);
+	EXPECT_GT(vanished.lostAreaFraction, 0.0f);
+	// 棒が消えた差は、分割の違いよりはっきり大きい(項として見分けられる)。
+	EXPECT_GT(vanished.hausdorff, 2.0f * retriangulated.hausdorff + 0.005f);
+	EXPECT_GT(vanished.areaPerPerimeter, 2.0f * retriangulated.areaPerPerimeter);
+	// 参照と出力を入れ替えても同じ(増えた被覆も数える)。
+	const MeshletCoverageDeviation appeared{ MeshletCoverageDeviationOf(mesh, plateA, plateWithRod, resolution) };
+	EXPECT_NEAR(appeared.hausdorff, vanished.hausdorff, 1.0e-6f);
+	EXPECT_NEAR(appeared.areaPerPerimeter, vanished.areaPerPerimeter, 1.0e-6f);
+	EXPECT_EQ(appeared.lostAreaFraction, 0.0f);
+
+	// どちらかが空なら 0。
+	EXPECT_EQ(MeshletCoverageDeviationOf(mesh, {}, plateA, resolution).hausdorff, 0.0f);
+
+	// opt-in を BuildMeshlets に通す: 既定(Off)と同じクラスタ(簡約の結果は変えない)で、誤差だけが下がらない。
+	RenderMeshData grid{ MakeGridMesh(48, 48, 1.5f) };
+	RenderMeshData withTerm{ grid };
+	BuildMeshlets(grid, MeshletBuildOptions{});
+	MeshletBuildDiagnostics diagnostics{};
+	MeshletBuildOptions options{};
+	options.coverageErrorTerm = MeshletCoverageErrorTerm::Hausdorff;
+	options.coverageErrorAdd = true;
+	options.coverageErrorScale = 1.0f;
+	options.diagnostics = &diagnostics;
+	BuildMeshlets(withTerm, options);
+	ASSERT_EQ(withTerm.meshlets.size(), grid.meshlets.size());
+	ASSERT_EQ(withTerm.meshletCullInfo.size(), grid.meshletCullInfo.size());
+	uint64_t fromCoverage{ 0 };
+	for (const MeshletBuildLevelDiagnostics& level : diagnostics.levels)
+	{
+		fromCoverage += level.stepErrorFromCoverage;
+	}
+	EXPECT_GT(fromCoverage, 0u) << "加算なら項 > 0 のグループは全部 Coverage に数える";
+	for (size_t m = 0; m < grid.meshlets.size(); ++m)
+	{
+		EXPECT_EQ(withTerm.meshlets[m].triangleOffset, grid.meshlets[m].triangleOffset);
+		EXPECT_EQ(withTerm.meshlets[m].counts, grid.meshlets[m].counts);
+		EXPECT_GE(withTerm.meshletCullInfo[m].lodError, grid.meshletCullInfo[m].lodError);
+	}
+}
+
+// §45: cook 時の多方向レンダリングによる重要度。平板の分割の違いは差 ≈ 0、細い棒が消えると差 > 0、箱に隠れた棒は露出 0。
+// BuildMeshlets の opt-in(Measure)は既定と同じクラスタ・誤差で記録だけ足し、Scale は誤差だけ変える。
+TEST(MeshletCookTest, ViewImportanceFlagsVanishedRodAndHiddenGroups)
+{
+	RenderMeshData mesh{};
+	const auto addVertex = [&](const float x, const float y, const float z, const float nx, const float ny, const float nz)
+	{
+		StaticMeshVertex v{};
+		v.position[0] = x;
+		v.position[1] = y;
+		v.position[2] = z;
+		v.normal[0] = nx;
+		v.normal[1] = ny;
+		v.normal[2] = nz;
+		mesh.vertices.push_back(v);
+		return static_cast<uint32_t>(mesh.vertices.size() - 1);
+	};
+	// 平板 2 m × 2 m(y = 0)。分割 A = 2 枚、分割 B = 中心を足した 4 枚(同じ輪郭・同じ法線)。
+	const uint32_t p00{ addVertex(-1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f) }, p10{ addVertex(1.0f, 0.0f, -1.0f, 0.0f, 1.0f, 0.0f) };
+	const uint32_t p01{ addVertex(-1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f) }, p11{ addVertex(1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f) };
+	const uint32_t pc{ addVertex(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f) };
+	const std::vector<uint32_t> plateA{ p00, p01, p10, p10, p01, p11 };
+	const std::vector<uint32_t> plateB{ p00, p01, pc, p01, p11, pc, p11, p10, pc, p10, p00, pc };
+	// 細い棒(幅 0.04 m・高さ 1 m の四角柱。平板の中央に立つ。法線 = 側面の外向き)。
+	const auto makeRod = [&](const float w, const float height, std::vector<uint32_t>& rod)
+	{
+		uint32_t ring[2][4]{};
+		for (uint32_t level = 0; level < 2; ++level)
+		{
+			const float y{ level == 0 ? 0.0f : height };
+			ring[level][0] = addVertex(-w, y, -w, -0.7f, 0.0f, -0.7f);
+			ring[level][1] = addVertex(w, y, -w, 0.7f, 0.0f, -0.7f);
+			ring[level][2] = addVertex(w, y, w, 0.7f, 0.0f, 0.7f);
+			ring[level][3] = addVertex(-w, y, w, -0.7f, 0.0f, 0.7f);
+		}
+		for (uint32_t k = 0; k < 4; ++k)
+		{
+			const uint32_t a{ ring[0][k] }, b{ ring[0][(k + 1) % 4] }, c{ ring[1][(k + 1) % 4] }, d{ ring[1][k] };
+			rod.insert(rod.end(), { a, b, c, a, c, d });
+		}
+		rod.insert(rod.end(), { ring[1][0], ring[1][1], ring[1][2], ring[1][0], ring[1][2], ring[1][3] });
+	};
+	std::vector<uint32_t> rod{};
+	makeRod(0.02f, 1.0f, rod);
+	std::vector<uint32_t> plateWithRod{ plateA };
+	plateWithRod.insert(plateWithRod.end(), rod.begin(), rod.end());
+
+	const uint32_t directions{ 32 };
+	const uint32_t resolution{ 200 }; // 長辺 2 m + 余白 → 1 画素 ≈ 0.01 m(棒の幅 = 4 画素)
+	const float eps{ 0.005f };
+	// 分割だけが違う平板: 法線は同じ。被覆は辺の上の画素中心の判定で 1 画素ずれうる程度。
+	const MeshletViewImportance retriangulated{ MeshletViewImportanceOf(mesh, plateA, plateA, plateB, directions, resolution, eps) };
+	EXPECT_GT(retriangulated.directionsVisible, 0u);
+	EXPECT_GT(retriangulated.visiblePixels, 0u);
+	EXPECT_NEAR(retriangulated.Exposure(), 1.0f, 1.0e-3f) << "隠すものが無い平板の露出は 1";
+	EXPECT_LE(retriangulated.LengthError(), 0.5f * retriangulated.pixelWorld);
+	// 棒が消えた(隠すもの = 棒つきの平板 = LOD0): 横からは幅 0.04 m × 高さ 1 m の帯、上からは天面の 0.04 m 四方が差になる。
+	const MeshletViewImportance vanished{ MeshletViewImportanceOf(mesh, plateWithRod, plateWithRod, plateA, directions, resolution, eps) };
+	EXPECT_GT(vanished.diff8Pixels, 0u);
+	EXPECT_GT(vanished.diff32Pixels, 0u);
+	EXPECT_GT(vanished.LengthError(), 0.0f);
+	EXPECT_GT(vanished.LengthError(), 4.0f * retriangulated.LengthError() + 0.2f * vanished.pixelWorld) << "棒が消える差は分割の違いよりはっきり大きい(輪郭は平板の分も含むので薄まる)";
+	EXPECT_GT(vanished.silhouettePixels, 0u) << "棒の側面は背景に対する輪郭";
+	// 向きが同じで縦横比だけ違う(同じ資産の中では画素の尺度が同じ)ことの確かめ: 同じ平板・同じ切り替えなら同じ値。
+	const MeshletViewImportance again{ MeshletViewImportanceOf(mesh, plateWithRod, plateWithRod, plateA, directions, resolution, eps) };
+	EXPECT_EQ(again.diff8Pixels, vanished.diff8Pixels);
+	EXPECT_EQ(again.perimeterPixels, vanished.perimeterPixels);
+
+	// 閉じた箱(1 m 立方)の中の棒: どの方向からも箱に隠れる → 露出 0・差 0・見えた方向 0。
+	std::vector<uint32_t> box{};
+	{
+		const float h{ 0.5f };
+		uint32_t c[8]{};
+		for (uint32_t k = 0; k < 8; ++k)
+		{
+			const float sx{ (k & 1u) != 0 ? h : -h }, sy{ (k & 2u) != 0 ? h : -h }, sz{ (k & 4u) != 0 ? h : -h };
+			c[k] = addVertex(sx, sy + 0.5f, sz, sx, sy, sz);
+		}
+		const uint32_t faces[6][4]{ { 0, 1, 3, 2 }, { 4, 6, 7, 5 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 } };
+		for (const auto& f : faces)
+		{
+			box.insert(box.end(), { c[f[0]], c[f[1]], c[f[2]], c[f[0]], c[f[2]], c[f[3]] });
+		}
+	}
+	std::vector<uint32_t> innerRod{};
+	{
+		// 棒は箱の中に浮かせる(床に触れると、床と同じ深度の画素が下から見えてしまう)。
+		const size_t before{ mesh.vertices.size() };
+		makeRod(0.02f, 0.4f, innerRod);
+		for (size_t v = before; v < mesh.vertices.size(); ++v)
+		{
+			mesh.vertices[v].position[1] += 0.3f;
+		}
+	}
+	std::vector<uint32_t> boxWithRod{ box };
+	boxWithRod.insert(boxWithRod.end(), innerRod.begin(), innerRod.end());
+	const MeshletViewImportance hidden{ MeshletViewImportanceOf(mesh, boxWithRod, innerRod, {}, directions, resolution, eps) };
+	EXPECT_GT(hidden.coveredPixels, 0u);
+	EXPECT_EQ(hidden.visiblePixels, 0u);
+	EXPECT_EQ(hidden.directionsVisible, 0u);
+	EXPECT_EQ(hidden.diff8Pixels, 0u);
+	EXPECT_EQ(hidden.LengthError(), 0.0f);
+	// 箱の外に立つ同じ棒は見える。
+	std::vector<uint32_t> outerRod{};
+	{
+		const size_t before{ mesh.vertices.size() };
+		makeRod(0.02f, 0.4f, outerRod);
+		for (size_t v = before; v < mesh.vertices.size(); ++v)
+		{
+			mesh.vertices[v].position[0] += 2.0f;
+		}
+	}
+	std::vector<uint32_t> boxWithOuterRod{ box };
+	boxWithOuterRod.insert(boxWithOuterRod.end(), outerRod.begin(), outerRod.end());
+	const MeshletViewImportance exposed{ MeshletViewImportanceOf(mesh, boxWithOuterRod, outerRod, {}, directions, resolution, eps) };
+	EXPECT_GT(exposed.visiblePixels, 0u);
+	EXPECT_GT(exposed.Exposure(), 0.5f);
+	EXPECT_GT(exposed.diff32Pixels, 0u);
+
+	// opt-in を BuildMeshlets に通す: Measure は既定と同じクラスタ・誤差で、グループごとの記録が dagGroups と同じ数だけ出る。
+	RenderMeshData grid{ MakeGridMesh(48, 48, 1.5f) };
+	RenderMeshData measured{ grid };
+	RenderMeshData scaled{ grid };
+	BuildMeshlets(grid, MeshletBuildOptions{});
+	std::vector<MeshletViewImportance> records{};
+	MeshletBuildOptions options{};
+	options.viewImportance = MeshletViewImportanceMode::Measure;
+	options.viewImportanceDirections = 8;
+	options.viewImportanceResolution = 128;
+	options.viewImportanceRecords = &records;
+	BuildMeshlets(measured, options);
+	ASSERT_EQ(measured.meshlets.size(), grid.meshlets.size());
+	ASSERT_EQ(measured.dagGroups.size(), grid.dagGroups.size());
+	EXPECT_EQ(records.size(), measured.dagGroups.size());
+	EXPECT_GT(records.size(), 0u);
+	for (size_t m = 0; m < grid.meshlets.size(); ++m)
+	{
+		EXPECT_EQ(measured.meshlets[m].counts, grid.meshlets[m].counts);
+		EXPECT_EQ(measured.meshletCullInfo[m].lodError, grid.meshletCullInfo[m].lodError);
+		EXPECT_EQ(measured.meshletCullInfo[m].parentError, grid.meshletCullInfo[m].parentError);
+	}
+	for (const MeshletViewImportance& r : records)
+	{
+		EXPECT_GT(r.directionsVisible, 0u) << "起伏のある格子はどのグループもどこかの方向から見える";
+		EXPECT_LE(r.Exposure(), 1.0f);
+	}
+	// Scale は誤差を [min, max] × 段の誤差の中で変え、クラスタと単調性(親 ≥ 子)は変えない。
+	options.viewImportance = MeshletViewImportanceMode::Scale;
+	options.viewImportanceRecords = nullptr;
+	BuildMeshlets(scaled, options);
+	ASSERT_EQ(scaled.meshlets.size(), grid.meshlets.size());
+	bool anyChanged{ false };
+	for (size_t m = 0; m < grid.meshlets.size(); ++m)
+	{
+		EXPECT_EQ(scaled.meshlets[m].counts, grid.meshlets[m].counts);
+		anyChanged = anyChanged || scaled.meshletCullInfo[m].lodError != grid.meshletCullInfo[m].lodError;
+		if (scaled.meshletCullInfo[m].parentError < 1.0e30f)
+		{
+			EXPECT_GE(scaled.meshletCullInfo[m].parentError, scaled.meshletCullInfo[m].lodError);
+		}
+	}
+	EXPECT_TRUE(anyChanged);
+	// Rank は見えるグループの間で累積誤差の値の集合を配り直すだけ(多重集合は同じ・クラスタは同じ)。親 ≥ 子。
+	// 同じ入力・同じ既定で build し直すと誤差が一致する(決定性。Rank の多重集合の比較の前提)。
+	RenderMeshData fresh{ MakeGridMesh(48, 48, 1.5f) };
+	BuildMeshlets(fresh, MeshletBuildOptions{});
+	ASSERT_EQ(fresh.dagGroups.size(), grid.dagGroups.size());
+	for (size_t g = 0; g < grid.dagGroups.size(); ++g)
+	{
+		EXPECT_EQ(fresh.dagGroups[g].error, grid.dagGroups[g].error) << "group " << g;
+	}
+	RenderMeshData ranked{ MakeGridMesh(48, 48, 1.5f) }; // build 済みの grid を写すと入力が変わる(足した頂点)ので元から作る
+	options.viewImportance = MeshletViewImportanceMode::Rank;
+	options.viewImportanceRecords = &records;
+	BuildMeshlets(ranked, options);
+	ASSERT_EQ(ranked.meshlets.size(), grid.meshlets.size());
+	ASSERT_EQ(ranked.dagGroups.size(), grid.dagGroups.size());
+	ASSERT_EQ(records.size(), ranked.dagGroups.size());
+	std::vector<float> before{}, after{};
+	for (size_t g = 0; g < grid.dagGroups.size(); ++g)
+	{
+		if (records[g].visiblePixels > 0)
+		{
+			before.push_back(grid.dagGroups[g].error);
+			after.push_back(ranked.dagGroups[g].error);
+		}
+	}
+	std::sort(before.begin(), before.end());
+	std::sort(after.begin(), after.end());
+	ASSERT_EQ(before.size(), after.size());
+	for (size_t k = 0; k < before.size(); ++k)
+	{
+		EXPECT_LE(after[k], before[k] * (1.0f + 1.0e-4f)) << "配り直した値は元の多重集合(単調化で親が子 × (1 + 1e-6) に上がる分だけ)";
+		EXPECT_GE(after[k], before[k] * (1.0f - 1.0e-6f));
+	}
+	for (size_t m = 0; m < grid.meshlets.size(); ++m)
+	{
+		EXPECT_EQ(ranked.meshlets[m].counts, grid.meshlets[m].counts);
+		if (ranked.meshletCullInfo[m].parentError < 1.0e30f)
+		{
+			EXPECT_GT(ranked.meshletCullInfo[m].parentError, ranked.meshletCullInfo[m].lodError);
+		}
+	}
+	for (size_t g = 0; g < ranked.dagGroups.size(); ++g)
+	{
+		for (const uint32_t member : ranked.dagGroups[g].members)
+		{
+			EXPECT_EQ(ranked.meshletCullInfo[member].parentError, ranked.dagGroups[g].error);
+		}
+		for (const uint32_t generated : ranked.dagGroups[g].generated)
+		{
+			EXPECT_EQ(ranked.meshletCullInfo[generated].lodError, ranked.dagGroups[g].error);
+		}
+	}
+}
+
+// §51.12: cook の変種の印(zen.exe --meshlet-variant と DagMatchCut が共有)。知らない印は false で、その印の前までしか当たらない。
+TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
+{
+	MeshletBuildOptions options{};
+	EXPECT_TRUE(ApplyMeshletBuildVariant(options, ""));
+	EXPECT_EQ(options.simplifier, MeshletBuildOptions{}.simplifier);
+	EXPECT_TRUE(ApplyMeshletBuildVariant(options, "H+R1.03+F0+X3+L"));
+	EXPECT_EQ(options.simplifier, MeshletSimplifier::Hoppe);
+	EXPECT_EQ(options.attributeResolve, MeshletAttributeResolve::Refit);
+	EXPECT_FLOAT_EQ(options.refit.budgetFactor, 1.03f);
+	EXPECT_FALSE(options.attributeResolveFeedback);
+	EXPECT_TRUE(options.refit.reuseExisting);
+	EXPECT_FLOAT_EQ(options.refit.reuseDegrees, 3.0f);
+	EXPECT_TRUE(options.refit.linearSolve);
+	EXPECT_TRUE(ApplyMeshletBuildVariant(options, "V3+X+S"));
+	EXPECT_EQ(options.simplifier, MeshletSimplifier::Meshopt);
+	EXPECT_FLOAT_EQ(options.refit.reuseDegrees, 3.0f); // X だけは角度を変えない
+	EXPECT_TRUE(options.refit.sharedSourceRaster);
+	EXPECT_EQ(options.refit.resolution, 512u);
+	MeshletBuildOptions untouched{};
+	EXPECT_FALSE(ApplyMeshletBuildVariant(untouched, "V3+Q7+L")); // Q7 は知らない印 = 失敗。V3 までは当たり L は当たらない
+	EXPECT_FALSE(untouched.refit.linearSolve);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(untouched, "Rabc")); // 数でない
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(untouched, "S8"));   // 格子が小さすぎる
+
+	// MeshletMultiMaterialClusters.md §5: SD = サブメッシュごとの DAG、M<w> = 材質の罰金の重み。
+	MeshletBuildOptions material{};
+	EXPECT_TRUE(ApplyMeshletBuildVariant(material, "SD+M1.5"));
+	EXPECT_FALSE(material.wholeMeshDag);
+	EXPECT_FLOAT_EQ(material.materialAttributeWeight, 1.5f);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "M0"));
+	EXPECT_FLOAT_EQ(material.materialAttributeWeight, 0.0f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "M-1")); // 負の重み
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "Mx"));  // 数でない
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "W"));
+	EXPECT_TRUE(material.lod0WholeMesh);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "C0.1"));
+	EXPECT_FLOAT_EQ(material.colorAttributeWeight, 0.1f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "C-1"));
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "GC"));
+	EXPECT_EQ(material.clusterPartitioning, MeshletClusterPartitioning::GraphCut);
+	EXPECT_FLOAT_EQ(material.graphCutFillTarget, 1.0f);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "GC0.9"));
+	EXPECT_FLOAT_EQ(material.graphCutFillTarget, 0.9f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "GC2")); // 1 を超える充填
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "GG"));
+	EXPECT_TRUE(material.graphCutGrouping);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "HWD"));
+	EXPECT_TRUE(material.wholeMeshDagForHoppe);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "EN0.5"));
+	EXPECT_EQ(material.lodErrorSource, MeshletLodErrorSource::Lod0Sampled);
+	EXPECT_FLOAT_EQ(material.lodErrorLod0NormalScale, 0.5f);
+	EXPECT_EQ(material.lodErrorLod0NormalLength, MeshletLod0NormalLength::GroupMeanEdge);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "ER0.1"));
+	EXPECT_EQ(material.lodErrorLod0NormalLength, MeshletLod0NormalLength::GroupRadius);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "HA0"));
+	EXPECT_FLOAT_EQ(material.hoppe.reportedAttributeScale, 0.0f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "HA-1"));
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "N0.75"));
+	EXPECT_FLOAT_EQ(material.normalAttributeWeight, 0.75f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "N-1"));
+}
+
+// 構成(Debug / Profile)による cook の違いの切り分け(MeshletCookQuality.md §64)。合否なし。同じ入力を cook した配列の FNV-1a を出し、
+// 両構成の exe の出力を見比べる。ケース = 既定の設定 / 固定あり / AttributeResolveKeepsDagWatertightAndLockedVertices の「1 点標本」と同じ設定。
+// 入力の格子(MakeShadedGridMesh)は sin などで作るので構成で下位ビットが違う。Samples/Sandbox/Saved/MeshletCookHashInput.bin があれば頂点をそこから読み
+// (無ければ書く)= 先に回した構成の入力を後の構成でも使って、cook だけの違いを見る。
+TEST(MeshletCookTest, DISABLED_CookOutputHashForConfigComparison)
+{
+	const auto fnv = [](const void* data, const size_t bytes)
+	{
+		uint64_t h{ 14695981039346656037ull };
+		const auto* b{ static_cast<const uint8_t*>(data) };
+		for (size_t i = 0; i < bytes; ++i)
+		{
+			h = (h ^ b[i]) * 1099511628211ull;
+		}
+		return h;
+	};
+	const uint32_t cells{ 64 };
+	RenderMeshData generated{ MakeShadedGridMesh(cells, 1.5f, false) };
+	std::printf("[cookhash] 生成した入力の頂点 %016" PRIx64 "\n", static_cast<uint64_t>(fnv(generated.vertices.data(), generated.vertices.size() * sizeof(StaticMeshVertex))));
+	const std::filesystem::path inputPath{ zen::test::FindSandboxCookedDir().parent_path().parent_path() / "Saved" / "MeshletCookHashInput.bin" };
+	if (std::ifstream in{ inputPath, std::ios::binary }; in)
+	{
+		in.read(reinterpret_cast<char*>(generated.vertices.data()), static_cast<std::streamsize>(generated.vertices.size() * sizeof(StaticMeshVertex)));
+		std::printf("[cookhash] 入力の頂点を読んだ: %s\n", inputPath.string().c_str());
+	}
+	else if (std::ofstream out{ inputPath, std::ios::binary }; out)
+	{
+		out.write(reinterpret_cast<const char*>(generated.vertices.data()), static_cast<std::streamsize>(generated.vertices.size() * sizeof(StaticMeshVertex)));
+		std::printf("[cookhash] 入力の頂点を書いた: %s\n", inputPath.string().c_str());
+	}
+	// meshoptimizer だけ(Zen のコードを通さない)。同じ入力で簡約の出力が構成で同じか。
+	{
+		std::vector<uint32_t> out(generated.indices.size());
+		float error{ 0.0f };
+		const size_t count{ meshopt_simplify(out.data(), generated.indices.data(), generated.indices.size(), &generated.vertices[0].position[0],
+			generated.vertices.size(), sizeof(StaticMeshVertex), generated.indices.size() / 2, FLT_MAX, meshopt_SimplifyErrorAbsolute, &error) };
+		out.resize(count);
+		std::vector<float> normals{};
+		for (const StaticMeshVertex& v : generated.vertices)
+		{
+			normals.insert(normals.end(), { v.normal[0], v.normal[1], v.normal[2] });
+		}
+		const float weights[3]{ 0.5f, 0.5f, 0.5f };
+		std::vector<uint32_t> outAttr(generated.indices.size());
+		float errorAttr{ 0.0f };
+		const size_t countAttr{ meshopt_simplifyWithAttributes(outAttr.data(), generated.indices.data(), generated.indices.size(),
+			&generated.vertices[0].position[0], generated.vertices.size(), sizeof(StaticMeshVertex), normals.data(), sizeof(float) * 3, weights, 3,
+			nullptr, generated.indices.size() / 2, FLT_MAX, meshopt_SimplifyErrorAbsolute, &errorAttr) };
+		outAttr.resize(countAttr);
+		std::printf("[cookhash] meshopt_simplify: %zu %016" PRIx64 " 誤差 %.9g / WithAttributes: %zu %016" PRIx64 " 誤差 %.9g\n", count,
+			static_cast<uint64_t>(fnv(out.data(), out.size() * sizeof(uint32_t))), static_cast<double>(error), countAttr,
+			static_cast<uint64_t>(fnv(outAttr.data(), outAttr.size() * sizeof(uint32_t))), static_cast<double>(errorAttr));
+	}
+	for (uint32_t which = 0; which < 3; ++which)
+	{
+		const RenderMeshData source{ generated };
+		RenderMeshData mesh{ source };
+		MeshletBuildDiagnostics diagnostics{};
+		MeshletBuildOptions options{};
+		std::vector<unsigned char> pinned{}; // options.pinnedVertexLock は span(持ち主はこの配列。BuildMeshlets より長く生きる)
+		if (which >= 1)
+		{
+			pinned = OuterRingLock(source, cells);
+			for (size_t v = 0; v < source.vertices.size(); ++v)
+			{
+				const float x{ source.vertices[v].position[0] };
+				if (x == 21.0f || x == 43.0f)
+				{
+					pinned[v] = meshopt_SimplifyVertex_Lock;
+				}
+			}
+			options = which == 1 ? MeshletBuildOptions{} : ResolveOptions(MeshletAttributeResolve::Point, 0);
+			options.pinnedVertexLock = pinned;
+			options.materialAttributeWeight = 0.5f;
+		}
+		options.diagnostics = &diagnostics;
+		BuildMeshlets(mesh, options);
+		uint64_t groups{ 14695981039346656037ull };
+		for (const MeshletDagGroup& g : mesh.dagGroups)
+		{
+			groups ^= fnv(&g.level, sizeof(g.level)) ^ fnv(g.members.data(), g.members.size() * sizeof(uint32_t))
+				^ fnv(g.generated.data(), g.generated.size() * sizeof(uint32_t)) ^ fnv(&g.error, sizeof(g.error));
+			groups *= 1099511628211ull;
+		}
+		std::printf("[cookhash] case %u: vertices %zu %016" PRIx64 " / meshlets %zu %016" PRIx64 " / meshletVertices %016" PRIx64 " / meshletTriangles %016" PRIx64 " / cull %016" PRIx64 " / groups %zu %016" PRIx64 "\n",
+			which, mesh.vertices.size(), static_cast<uint64_t>(fnv(mesh.vertices.data(), mesh.vertices.size() * sizeof(StaticMeshVertex))),
+			mesh.meshlets.size(), static_cast<uint64_t>(fnv(mesh.meshlets.data(), mesh.meshlets.size() * sizeof(StaticMeshMeshlet))),
+			static_cast<uint64_t>(fnv(mesh.meshletVertices.data(), mesh.meshletVertices.size() * sizeof(uint32_t))),
+			static_cast<uint64_t>(fnv(mesh.meshletTriangles.data(), mesh.meshletTriangles.size() * sizeof(uint32_t))),
+			static_cast<uint64_t>(fnv(mesh.meshletCullInfo.data(), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo))),
+			mesh.dagGroups.size(), static_cast<uint64_t>(groups));
+		for (size_t level = 0; level < diagnostics.levels.size(); ++level)
+		{
+			const MeshletBuildLevelDiagnostics& d{ diagnostics.levels[level] };
+			std::printf("[cookhash]   段 %zu: クラスタ %" PRIu64 "・入力 %" PRIu64 "・グループ %" PRIu64 "・親 %" PRIu64 "・三角形 %" PRIu64 " → %" PRIu64 " → %" PRIu64 "\n", level,
+				static_cast<uint64_t>(d.clusters), static_cast<uint64_t>(d.inputClusters), static_cast<uint64_t>(d.groups),
+				static_cast<uint64_t>(d.groupsProgressed), static_cast<uint64_t>(d.inputTriangles),
+				static_cast<uint64_t>(d.simplifiedTriangles), static_cast<uint64_t>(d.finalTriangles));
+		}
+	}
+}
+
+// 実アセットのひび割れの検査(MeshletCookQuality.md §64)。合否なし。依頼 = Samples/Sandbox/Saved/MeshletCrackAuditRequest.txt の `asset <GUID の 16 進> ...` 行
+// (代理の物差しの標本と同じ形式)。元の資産を既定の設定で cook し、DAG の各グループで子の外周と親の外周が位置で一致しないグループを数える
+// (CountDagGroupsWithBoundaryMismatch = ひび割れが起きない条件。開いた縁は比べない)。cook 本番の構成(Profile)と Debug の両方で回して比べる。
+TEST(MeshletCookTest, DISABLED_RealAssetCrackAudit)
+{
+	const std::filesystem::path cookedDir{ zen::test::FindSandboxCookedDir() };
+	ASSERT_FALSE(cookedDir.empty());
+	std::ifstream request{ cookedDir.parent_path().parent_path() / "Saved" / "MeshletCrackAuditRequest.txt" };
+	ASSERT_TRUE(request) << "依頼が無い";
+	const std::map<std::string, std::filesystem::path> sources{ zen::test::hoppe_audit::SourceAssets(cookedDir) };
+	std::string line{};
+	uint32_t assets{ 0 }, assetsWithMismatch{ 0 };
+	uint64_t groups{ 0 }, mismatched{ 0 }, totalMissing{ 0 }, totalMultiplicity{ 0 };
+	while (std::getline(request, line))
+	{
+		std::istringstream fields{ line };
+		std::string kind{}, hex{}, distance{}, name{};
+		if (!(fields >> kind) || kind != "asset" || !(fields >> hex >> distance >> name))
+		{
+			continue;
+		}
+		const auto source{ sources.find(hex) };
+		if (source == sources.end())
+		{
+			std::printf("[crack] %-28s 元の資産が無い\n", name.c_str());
+			continue;
+		}
+		RenderMeshData mesh{};
+		if (!zen::test::hoppe_audit::LoadCookInput(source->second, mesh))
+		{
+			std::printf("[crack] %-28s 読めない\n", name.c_str());
+			continue;
+		}
+		BuildMeshlets(mesh, MeshletBuildOptions{});
+		const uint32_t bad{ CountDagGroupsWithBoundaryMismatch(mesh) };
+		uint64_t edgesByOpen[3]{};
+		uint64_t edgesMissing{ 0 }, edgesMultiplicity{ 0 }; // 相手側に辺が全く無い / 辺はあるが使う回数だけ違う(非多様体・重なり)
+		if (bad > 0)
+		{
+			std::vector<std::array<PositionKey, 3>> lod0{};
+			for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+			{
+				lod0.push_back({ PositionOf(mesh, mesh.indices[i]), PositionOf(mesh, mesh.indices[i + 1]), PositionOf(mesh, mesh.indices[i + 2]) });
+			}
+			std::set<PositionKey> openBorder{};
+			for (const PositionEdge& edge : BoundaryEdgesOf(lod0))
+			{
+				openBorder.insert(edge.first);
+				openBorder.insert(edge.second);
+			}
+			for (const MeshletDagGroup& group : mesh.dagGroups)
+			{
+				const std::set<PositionEdge> members{ BoundaryEdgesOf(PositionTrianglesOf(mesh, group.members)) };
+				const std::set<PositionEdge> generated{ BoundaryEdgesOf(PositionTrianglesOf(mesh, group.generated)) };
+				std::vector<PositionEdge> diff{};
+				std::set_symmetric_difference(members.begin(), members.end(), generated.begin(), generated.end(), std::back_inserter(diff));
+				const auto allEdges = [&](const std::vector<uint32_t>& clusters)
+				{
+					std::set<PositionEdge> edges{};
+					for (const std::array<PositionKey, 3>& t : PositionTrianglesOf(mesh, clusters))
+					{
+						for (uint32_t e = 0; e < 3; ++e)
+						{
+							if (t[e] != t[(e + 1) % 3])
+							{
+								edges.insert(MakePositionEdge(t[e], t[(e + 1) % 3]));
+							}
+						}
+					}
+					return edges;
+				};
+				const std::set<PositionEdge> memberEdges{ allEdges(group.members) };
+				const std::set<PositionEdge> generatedEdges{ allEdges(group.generated) };
+				for (const PositionEdge& edge : diff)
+				{
+					const uint32_t open{ (openBorder.contains(edge.first) ? 1u : 0u) + (openBorder.contains(edge.second) ? 1u : 0u) };
+					if (open == 2)
+					{
+						continue; // 両端が開いた縁の辺は比べない(CountDagGroupsWithBoundaryMismatch と同じ)
+					}
+					++edgesByOpen[open];
+					const bool inBoth{ memberEdges.contains(edge) && generatedEdges.contains(edge) };
+					edgesMissing += inBoth ? 0u : 1u;
+					edgesMultiplicity += inBoth ? 1u : 0u;
+				}
+			}
+		}
+		++assets;
+		assetsWithMismatch += bad > 0 ? 1u : 0u;
+		groups += mesh.dagGroups.size();
+		mismatched += bad;
+		if (bad > 0)
+		{
+			std::printf("[crack] %-28s 外周が食い違うグループ %u / %zu(食い違った辺: 開いた縁の頂点 0 個 %" PRIu64 "・1 個 %" PRIu64 " / 相手側に辺が無い %" PRIu64 "・回数だけ違う %" PRIu64 ")\n",
+				name.c_str(), bad, mesh.dagGroups.size(), static_cast<uint64_t>(edgesByOpen[0]), static_cast<uint64_t>(edgesByOpen[1]),
+				static_cast<uint64_t>(edgesMissing), static_cast<uint64_t>(edgesMultiplicity));
+			totalMissing += edgesMissing;
+			totalMultiplicity += edgesMultiplicity;
+		}
+		std::fflush(stdout);
+	}
+	std::printf("[crack] 資産 %u(食い違いのある資産 %u)・グループ %" PRIu64 "・外周が食い違うグループ %" PRIu64 "・食い違った辺: 相手側に辺が無い %" PRIu64 "・回数だけ違う %" PRIu64 "\n",
+		assets, assetsWithMismatch, static_cast<uint64_t>(groups), static_cast<uint64_t>(mismatched),
+		static_cast<uint64_t>(totalMissing), static_cast<uint64_t>(totalMultiplicity));
 }

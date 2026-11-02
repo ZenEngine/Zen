@@ -4,15 +4,61 @@
 // 溶かした reverse-Z 投影誤差の距離式・フラスタム球判定の符号を GPU を起こさず固定する。
 module "ZnShaders.Cull.MeshletCullMath";
 
-// 誤差球の投影スクリーン誤差(px)。全てワールド空間で受ける(cameraPos/lodScale も明示)。
-// distance は **球面まで**(中心距離から半径を引く)= 中心距離で割るより誤差を大きく見積もる(安全側。球の中の
-// どの点も中心より近くにあり得る)。親球が子球を包むなら親の距離 ≤ 子の距離で、親の誤差 ≥ 子の誤差と合わせて
-// 投影誤差も親 ≥ 子になる(切り口が一意になる根拠。中心距離では成り立たない)。下限 1e-3 でゼロ除算回避。
-// LOD cut(誤差 <= 閾値なら粗い段を許す)と DAG cut の両方が同じこの式を使う。
-public float ProjectClusterErrorPx(float3 cameraPos, float lodScale, float3 centerWorld, float radiusWorld, float errorWorld)
+// 球内の局所的な投影倍率の上界から求めるスクリーン誤差(px)。全てワールド空間、cameraForward は視線方向。
+// lodScale は縦横共通の画素焦点距離(異方的な投影では大きい方を渡す)。点 p の投影 Jacobian の最大特異値は
+// lodScale * |p| / z^2 = lodScale * sec(theta) / z。中心距離だけでは画面端の角度による拡大を落としてしまう。
+// 球の中心深度 z、横距離 b、半径 r に対し zMin=z-r、thetaMax=atan(b/z)+asin(r/|p|) を使う:
+//   倍率 <= lodScale * sec(thetaMax) / zMin
+//   sec(thetaMax) = (z*sqrt((z-r)*(z+r)+b*b)+b*r) / ((z-r)*(z+r))。
+// 最小深度と最大角度は別々の点でもよいので厳密な最大値ではないが、中心角だけの補正と違い球全体を覆う。
+// 親球が子球を包含すれば zMin は減少、thetaMax は増加するため、誤差も親 >= 子なら投影誤差も親 >= 子。
+// これは局所誤差の換算であり、有限変位や QEM 自体の Hausdorff 上界を保証するものではない。
+// LOD cut と DAG cut は同じこの式を使う。r=0 は点の Jacobian と一致する(下記の数値的な球の膨張を除く)。
+public float ProjectClusterErrorPx(float3 cameraPos, float3 cameraForward, float lodScale,
+    float3 centerWorld, float radiusWorld, float errorWorld)
 {
-    const float distance = max(length(centerWorld - cameraPos) - radiusWorld, 1e-3);
-    return errorWorld * lodScale / distance;
+    // LOD0 の誤差ゼロはカメラ面をまたいでもゼロ。0*inf の NaN により切り口を失わせない。
+    if (errorWorld <= 0.0 || lodScale <= 0.0)
+    {
+        return 0.0;
+    }
+    const float infinity = asfloat(0x7F800000u);
+    const float3 offset = centerWorld - cameraPos;
+    const float forwardLength2 = dot(cameraForward, cameraForward);
+    if (!all(isfinite(offset)) || !isfinite(forwardLength2) || forwardLength2 <= 0.0 ||
+        !isfinite(radiusWorld) || radiusWorld < 0.0 || !isfinite(errorWorld) || !isfinite(lodScale))
+    {
+        return infinity;
+    }
+    const float3 forward = cameraForward * rsqrt(forwardLength2);
+    // 球内の最大 infinity-norm は max(abs(offset))+radius。包含する親ではこれも小さくならないため、
+    // この量に比例した半径の余裕を加えても親子の包含を保てる。dot/正規化の丸めを近接球の深度差で増幅しない。
+    const float roundingMargin = 1.0 / 262144.0;
+    const float distanceScale = max(max(abs(offset.x), abs(offset.y)), abs(offset.z)) + radiusWorld;
+    if (!isfinite(distanceScale) || distanceScale <= 0.0)
+    {
+        return infinity;
+    }
+    const float paddedRadius = radiusWorld + distanceScale * roundingMargin;
+    const float worldDepth = dot(offset, forward);
+    // 引き算は正規化前に行う。別々に割った深度と半径の差は、カメラ面に接する球で桁落ちを増幅する。
+    const float worldMinDepth = worldDepth - paddedRadius;
+    if (worldMinDepth <= 0.0)
+    {
+        return infinity;
+    }
+    // 距離の二乗の overflow を避け、接線角を無次元の量で計算する。
+    const float3 center = offset / distanceScale;
+    const float radius = paddedRadius / distanceScale;
+    const float depth = worldDepth / distanceScale;
+    const float minDepth = worldMinDepth / distanceScale;
+    const float lateral = length(center - depth * forward);
+    const float depthProduct = minDepth * (depth + radius);
+    const float tangentLength = sqrt(depthProduct + lateral * lateral);
+    const float secMax = (depth * tangentLength + lateral * radius) / depthProduct;
+    // 残る積和/平方根の丸め用の相対余裕。LOD 閾値の意味を変える角度近似ではない。
+    const float result = ((errorWorld / distanceScale) * lodScale) * (secMax / minDepth) * (1.0 + roundingMargin);
+    return isfinite(result) ? result : infinity;
 }
 
 // ortho(平行投影)の投影誤差(px)。平行投影は距離に依存しない: 誤差[world] × lodScale。

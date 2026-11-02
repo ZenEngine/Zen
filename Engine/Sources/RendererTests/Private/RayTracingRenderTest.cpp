@@ -167,18 +167,28 @@ namespace zen::test
 				return texture;
 			}
 
-			/** uv1 を渡すと全頂点の UV1 をその値にする(UV1 の所在の検証用。UV0 は 0..1)。 */
-			[[nodiscard]] const StaticMeshRenderResource& CreateQuad(float depth, const float* uv1 = nullptr)
+			/**
+			* uv1 を渡すと全頂点の UV1 をその値にする(UV1 の所在の検証用。UV0 は 0..1)。color0 を渡すと全頂点の頂点カラー(RGBA8 リニア)を
+			* その値にする(頂点カラーを掛ける所在の検証用)。
+			*/
+			[[nodiscard]] const StaticMeshRenderResource& CreateQuad(float depth, const float* uv1 = nullptr, const uint8_t* color0 = nullptr)
 			{
 				RenderMeshData mesh{ MakeQuadMesh(depth) };
-				if (uv1 != nullptr)
+				if (uv1 != nullptr || color0 != nullptr)
 				{
-					mesh.vertexAttributeFlags = kMeshVertexAttributeUv1;
+					mesh.vertexAttributeFlags = (uv1 != nullptr ? kMeshVertexAttributeUv1 : 0u) | (color0 != nullptr ? kMeshVertexAttributeColor0 : 0u);
 					mesh.vertexAttributes.resize(mesh.vertices.size());
 					for (StaticMeshVertexAttributes& attributes : mesh.vertexAttributes)
 					{
-						attributes.uv1[0] = uv1[0];
-						attributes.uv1[1] = uv1[1];
+						if (uv1 != nullptr)
+						{
+							attributes.uv1[0] = uv1[0];
+							attributes.uv1[1] = uv1[1];
+						}
+						if (color0 != nullptr)
+						{
+							std::memcpy(attributes.color0, color0, sizeof(attributes.color0));
+						}
 					}
 				}
 				// MeshFeature はメッシュをポインタで持つので、要素が動かないよう個別に確保する。
@@ -751,6 +761,105 @@ namespace zen::test
 		(void)Render(rayTracing, meshes, nullptr, 3); // 書き換えを写して焼き直す
 		const Result keptResult{ Render(rayTracing, meshes, nullptr, 4) };
 		EXPECT_FALSE(IsMiss(keptResult.center)) << "焼き直した A.a = 1 で残る";
+		meshes.ReleaseMesh(handle);
+		UseBakeMaterials(nullptr);
+	}
+
+	// 頂点カラーを掛けるマスク(glTF の取り込み = テクスチャ.a × 頂点カラー.a。MeshletCookQuality.md §60): テクスチャ.a = 1 でも、
+	// 頂点カラーの a = 0 ならレイは抜ける。所在に頂点カラーの印が無ければ(修正前の形)当たる = 印を落とすと落ちる。
+	TEST_F(RayTracingRenderTest, MaskedMultipliesVertexColorAlpha)
+	{
+		const rhi::TextureHandle opaque{ CreateAlphaTexture(255) };
+		const uint8_t clearAlpha[4]{ 255, 255, 255, 0 };
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f, nullptr, clearAlpha) };
+		MeshFeature meshes{ Device() };
+		MeshMaterialBinding binding{ MakeBinding(true, opaque) };
+		binding.rtOpacity.vertexColor = true;
+		const MeshHandle handle{ meshes.AcquireMesh(quad, { binding }, Matrix44f::Identity) };
+		const Result withVertexColor{ Render(meshes) };
+		EXPECT_EQ(withVertexColor.stats.alphaTestedInstanceCount, 1u);
+		EXPECT_TRUE(IsMiss(withVertexColor.center)) << "頂点カラーの a = 0 で当たっている";
+
+		binding.rtOpacity.vertexColor = false;
+		meshes.SetMesh(handle, quad, { binding });
+		const Result withoutVertexColor{ Render(meshes) };
+		EXPECT_FALSE(IsMiss(withoutVertexColor.center)) << "頂点カラーを掛けない所在でテクスチャ.a = 1 が抜けている";
+		meshes.ReleaseMesh(handle);
+	}
+
+	// 頂点カラーを持たないメッシュは頂点カラー = 1(印があっても当たる)。
+	TEST_F(RayTracingRenderTest, MaskedVertexColorDefaultsToWhite)
+	{
+		const rhi::TextureHandle opaque{ CreateAlphaTexture(255) };
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f) };
+		MeshFeature meshes{ Device() };
+		MeshMaterialBinding binding{ MakeBinding(true, opaque) };
+		binding.rtOpacity.vertexColor = true;
+		const MeshHandle handle{ meshes.AcquireMesh(quad, { binding }, Matrix44f::Identity) };
+		const Result result{ Render(meshes) };
+		EXPECT_FALSE(IsMiss(result.center)) << "頂点カラーの無いメッシュが抜けている";
+		meshes.ReleaseMesh(handle);
+	}
+
+	// ベースカラーの所在に頂点カラーの rgb を掛ける(RtAlbedo)。印が無ければテクスチャの色のまま。
+	TEST_F(RayTracingRenderTest, AlbedoMultipliesVertexColor)
+	{
+		const uint8_t white[16]{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 };
+		const rhi::TextureHandle texture{ CreateTexture(white) };
+		const uint8_t tint[4]{ 255, 128, 64, 255 };
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f, nullptr, tint) };
+		MeshFeature meshes{ Device() };
+		MeshMaterialBinding binding{ MakeColorBinding(ColorBlock{ .textureRef = Device().GetSrvIndex(texture) }) };
+		binding.rtBaseColor.vertexColor = true;
+		const MeshHandle handle{ meshes.AcquireMesh(quad, { binding }, Matrix44f::Identity) };
+		const Result tinted{ Render(meshes, DebugViewMode::RtAlbedo) };
+		const std::array<int32_t, 3> expected{ ExpectedAlbedo(1.0f, 128.0f / 255.0f, 64.0f / 255.0f) };
+		EXPECT_TRUE(Near(tinted.center, expected)) << "中心 (" << tinted.center[0] << "," << tinted.center[1] << "," << tinted.center[2]
+			<< ") 期待 (" << expected[0] << "," << expected[1] << "," << expected[2] << ")";
+
+		binding.rtBaseColor.vertexColor = false;
+		meshes.SetMesh(handle, quad, { binding });
+		const Result plain{ Render(meshes, DebugViewMode::RtAlbedo) };
+		EXPECT_TRUE(Near(plain.center, ExpectedAlbedo(1.0f, 1.0f, 1.0f))) << "中心 (" << plain.center[0] << "," << plain.center[1] << "," << plain.center[2] << ")";
+		meshes.ReleaseMesh(handle);
+	}
+
+	// 焼いた面は頂点カラー = 1 で焼く(RtSurfaceBake.md §3.5)。マスクが頂点カラーを掛けるときは、焼いた A.a(= 1)ではなく所在の式で
+	// 判定する(頂点カラーの a = 0 で抜ける)。印が無ければ焼いた A.a で当たる(従来どおり)。
+	TEST_F(RayTracingRenderTest, BakedMaskStillAppliesVertexColorAlpha)
+	{
+		MaterialSystem materials{ Device() };
+		MaterialShaderCache shaderCache{ Device(), Shaders() };
+		RtSurfaceBakeCache bake{ Device(), Shaders(), materials };
+		UseBakeMaterials(&materials);
+		const uint8_t clearAlpha[4]{ 255, 255, 255, 0 };
+		const StaticMeshRenderResource& quad{ CreateQuad(0.5f, nullptr, clearAlpha) };
+		MeshFeature meshes{ Device() };
+		// emissiveScale 2 = 焼いた A.a = 1(残る)。所在: マスク = 頂点カラーの a(テクスチャ・係数なし)、しきい値 = tint[1](+4)= 0.5。
+		MeshMaterialBinding binding{ MakeBakedBinding(materials, shaderCache, "CsRtSurfaceBakeMaskTest",
+			BakeParams{ .tint = { 1.0f, 0.5f, 1.0f }, .emissiveScale = 2.0f }, true) };
+		binding.rtOpacity.valid = true;
+		binding.rtOpacity.vertexColor = true;
+		binding.rtClipValue.valid = true;
+		binding.rtClipValue.factorOffset = 4;
+		binding.rtClipValue.factorComponentCount = 1;
+		// RT の検証ビューは所在をテストのパラメータバッファから読む(焼く CS は MaterialSystem のブロックを読む)= 同じ位置へしきい値を書く。
+		WriteBlockFloat(binding.paramOffset + 4, 0.5f);
+		const MeshHandle handle{ meshes.AcquireMesh(quad, { binding }, Matrix44f::Identity) };
+		RenderMeshSystem meshSystem{ Device(), Uploads() };
+		RayTracingScene rayTracing{ Device(), meshSystem };
+		rayTracing.SetSurfaceBake(&bake);
+
+		(void)Render(rayTracing, meshes, nullptr, 1); // 焼く
+		const Result baked{ Render(rayTracing, meshes, nullptr, 2) };
+		EXPECT_EQ(baked.stats.alphaTestedInstanceCount, 1u);
+		EXPECT_TRUE(IsMiss(baked.center)) << "焼いた A.a = 1 で当たっている(頂点カラーの a = 0 を見ていない)";
+
+		binding.rtOpacity.vertexColor = false;
+		meshes.SetMesh(handle, quad, { binding });
+		(void)Render(rayTracing, meshes, nullptr, 3);
+		const Result bakedOnly{ Render(rayTracing, meshes, nullptr, 4) };
+		EXPECT_FALSE(IsMiss(bakedOnly.center)) << "印の無い所在で焼いた A.a = 1 が抜けている";
 		meshes.ReleaseMesh(handle);
 		UseBakeMaterials(nullptr);
 	}

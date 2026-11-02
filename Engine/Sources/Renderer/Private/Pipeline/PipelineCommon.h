@@ -36,6 +36,7 @@ namespace zen
 	extern CVarInt GCVarShadow;
 	extern CVarInt GCVarShadowMeshlet;
 	extern CVarFloat GCVarShadowMeshletLodError;
+	extern CVarFloat GCVarShadowMeshletLodErrorMasked;
 	extern CVarInt GCVarShadowMeshletAsync;
 	extern CVarInt GCVarShadowMeshletOcclusion;
 	extern CVarInt GCVarShadowMeshletOcclusionForwardReceivers;

@@ -60,6 +60,7 @@ namespace zen
 		std::vector<uint32_t> dependencyCount{};
 		std::vector<uint32_t> dependencies{};
 		std::vector<StaticMeshMeshlet> pageHeaders{}; // cook 時のヘッダ(クラスタ [rootClusterCount, clusterCount))
+		uint32_t maxMaterialSlot{ 0 };                 // ページのクラスタの材質の上限 = サブメッシュの slot の最大(導入時の検査)
 		std::shared_ptr<IMeshPageSource> source{};
 		std::vector<std::vector<std::byte>> loadedBytes{}; // ページごと(読み込み済みで導入待ちの間だけ)
 		std::vector<uint8_t> outstanding{};                // ページごとに読み込みを出しているか
@@ -296,6 +297,10 @@ namespace zen
 		}
 		const auto* headers{ reinterpret_cast<const StaticMeshMeshlet*>(streaming.rootBlock.data() + streaming.root.meshletViewOffset) };
 		entry.pageHeaders.assign(headers + streaming.rootClusterCount, headers + streaming.clusterCount);
+		for (const StaticMeshSubMesh& subMesh : view.subMeshes)
+		{
+			entry.maxMaterialSlot = subMesh.materialSlot > entry.maxMaterialSlot ? subMesh.materialSlot : entry.maxMaterialSlot;
+		}
 		entry.source = std::move(source);
 		entry.loadedBytes.resize(pageCount);
 		entry.outstanding.assign(pageCount, 0);
@@ -319,9 +324,12 @@ namespace zen
 
 		// 根ブロック: ストリーミングヘッダ {pageTableBase, streamKey, pageCount, flags} を実値にして置く。
 		std::vector<std::byte> root(streaming.rootBlock.begin(), streaming.rootBlock.end());
-		// flags は cook の bit1(クラスタの遮蔽の箱がヘッダの直後にある。RenderPipeline.md §2-1-h)を保つ。
+		// cook の形式の印(箱・LOD0 識別)は保持し、登録ごとの値だけ更新する。
+		uint32_t cookFlags{};
+		std::memcpy(&cookFlags, root.data() + streaming.root.streamHeaderOffset + 12u, sizeof(cookFlags));
 		const uint32_t header[4]{ entry.pageTableBase, MakeStreamKey(index, generation), pageCount,
-			kMeshStreamingHeaderFlagPaged | (streaming.clusterBoxes.empty() ? 0u : kMeshStreamingHeaderFlagClusterBoxes) };
+			kMeshStreamingHeaderFlagPaged | (cookFlags & kMeshStreamingHeaderFlagLeafMarker)
+				| (streaming.clusterBoxes.empty() ? 0u : kMeshStreamingHeaderFlagClusterBoxes) };
 		std::memcpy(root.data() + streaming.root.streamHeaderOffset, header, sizeof(header));
 		Stage(0, rootOffset, root.data(), root.size());
 		if (hierarchyBytes > 0)
@@ -570,11 +578,11 @@ namespace zen
 					continue;
 				}
 				entry.outstanding[page] = 0;
-				// 中身も確かめる(頂点参照・三角形のクラスタ内番号。壊れたページは常駐にしない = 粗いまま描く)。
+				// 中身も確かめる(頂点参照・三角形のクラスタ内番号・多材質クラスタの範囲表。壊れたページは常駐にしない = 粗いまま描く)。
 				const MeshStreamingPage& pageDesc{ entry.pages[page] };
 				const uint32_t firstHeader{ pageDesc.firstCluster - entry.rootClusterCount };
 				const bool ok{ poll == IMeshPageSource::Poll::Ready && ValidateMeshStreamingPage(pageDesc, bytes,
-					Span<const StaticMeshMeshlet>{ entry.pageHeaders.data() + firstHeader, pageDesc.clusterCount }) };
+					Span<const StaticMeshMeshlet>{ entry.pageHeaders.data() + firstHeader, pageDesc.clusterCount }, entry.maxMaterialSlot) };
 				if (!ok)
 				{
 					if (_loadFailures++ < 8)

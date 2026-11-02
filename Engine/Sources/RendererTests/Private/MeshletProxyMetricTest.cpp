@@ -1,0 +1,2922 @@
+#include "TestPaths.h"           // FindSandboxCookedDir(exe 相対)
+#include "MeshletAuditSources.h" // SourceAssets / LoadCookInput
+#include "MeshletProxyAlphaMask.h" // Masked の抜き(§59)
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/HoppeSimplify.h>
+#include <ZnAsset/AssetFile.h>
+#include <ZnAsset/AssetTypeNames.h>
+#include <ZnCore/Hal/PlatformInstant.h>
+#include <ZnCore/Math/MathUtility.h>
+#include <gtest/gtest.h>
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+ZEN_THIRD_PARTY_INCLUDES_START
+#include <meshoptimizer.h>
+ZEN_THIRD_PARTY_INCLUDES_END
+
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+#include <cfloat>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+// メッシュレットの cook の変更を c01 を回さずに評価する「代理の物差し」(Docs/Design/MeshletCookQuality.md §54。合否なし・opt-in)。
+// 代表資産ごとに、元の資産から変種で cook し(2 回 cook してバイト一致 = 決定性を確かめる)、資産の周りの数視点から、実行時と同じ式
+// (MeshletCullMath.slang の ProjectClusterErrorPx)で T ごとの切り口を選び、CPU で法線バッファを描いて LOD0 との差を数える。
+// T を掃引した曲線から「基準の変種の T = 0.8 と同じ画質に要る三角形」を対数線形で補間し、資産ごとと全資産の合計(c01 と同じく T は共通)で出す。
+//
+// 依頼: Samples/Sandbox/Saved/MeshletProxyRequest.txt(# から行末は注釈)
+//   asset <guid 16 進 32 文字> <距離 m | auto> <名前> … 資産(距離 = c01 で見る典型の距離。auto = 境界球の半径の 6 倍)
+//   variant <ラベル> <変種の印 | ->                  … 先頭の変種が基準。印は ApplyMeshletBuildVariant と同じ('+' 区切り。- = 印なし = 既定)
+//   views <数>                                      … 資産の周りの視点の数(既定 6。方位を等分・仰角 10° で見下ろす)
+// 出力: 標準出力の表と Samples/Sandbox/Saved/MeshletProxyResult.json(資産 × 変種 × T の三角形数・diff8・diff32・平均誤差)。
+// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletProxyMetric.*(Profile の exe が速い)
+//
+// 描き方の約束(c01 の法線ビュー = viewmode 3 に寄せる): 1920 × 1080・縦の視野 58.7155°(c01 のカメラ)・ワールド法線 × 127.5 + 127.5 の 8 bit・
+// 頂点法線の補間(法線マップ・マテリアルの抜きは無い)・両面(法線はカメラ側へ向ける)・背景 = (0, 0, 0)。差 = 画素の 3 成分の差の最大。
+namespace zen::test
+{
+	namespace
+	{
+		constexpr uint32_t kScreenWidth{ 1920 };
+		constexpr uint32_t kScreenHeight{ 1080 };
+		constexpr double kFovYDegrees{ 58.7155 };
+		constexpr double kBaseThreshold{ 0.8 };   // c01 の主ビューの既定(r.VisBuffer.LodPixelError)
+		constexpr double kViewElevationDegrees{ 10.0 };
+		constexpr double kNearPlane{ 0.01 };
+		constexpr double kAutoDistanceRadii{ 6.0 }; // 距離 auto = 境界球の半径 × これ(縦 1080 px の約 1/3 に映る)
+		// T の掃引(0.8 を中心に √2 刻み。0.8 を必ず含む)。下は 0.05 まで(法線の重み 0 のように誤差が小さく出る変種が同じ画質に届くよう)。
+		constexpr std::array<double, 15> kThresholds{ 0.05, 0.0707, 0.1, 0.141, 0.2, 0.283, 0.4, 0.566, 0.8, 1.131, 1.6, 2.263, 3.2, 4.525, 6.4 };
+		constexpr size_t kBaseThresholdIndex{ 8 };
+
+		struct ProxyCamera final
+		{
+			std::array<double, 3> position{};
+			std::array<double, 3> forward{};
+			std::array<double, 3> right{};
+			std::array<double, 3> up{};
+			double focal{ 0.0 }; // 画素の焦点距離 = lodScale
+			double supersample{ 1.0 }; // 描画の解像度の倍率(§62 の超標本。focal も同じ倍率を掛けておく。LOD の選択は倍率 1 のカメラで行う)
+		};
+
+		[[nodiscard]] double ScreenWidthOf(const ProxyCamera& camera) { return kScreenWidth * camera.supersample; }
+		[[nodiscard]] double ScreenHeightOf(const ProxyCamera& camera) { return kScreenHeight * camera.supersample; }
+
+		[[nodiscard]] double Dot(const std::array<double, 3>& a, const std::array<double, 3>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+		// 実行時の ProjectClusterErrorPx(ZnShaders/Cull/MeshletCullMath.slang)と同じ式(倍精度。丸めの余裕も同じ)。
+		[[nodiscard]] double ProjectClusterErrorPx(const ProxyCamera& camera, const float* centerWorld, const double radiusWorld, const double errorWorld)
+		{
+			if (errorWorld <= 0.0)
+			{
+				return 0.0;
+			}
+			const std::array<double, 3> offset{ centerWorld[0] - camera.position[0], centerWorld[1] - camera.position[1], centerWorld[2] - camera.position[2] };
+			constexpr double roundingMargin{ 1.0 / 262144.0 };
+			const double distanceScale{ std::max({ std::abs(offset[0]), std::abs(offset[1]), std::abs(offset[2]) }) + radiusWorld };
+			if (!(distanceScale > 0.0))
+			{
+				return std::numeric_limits<double>::infinity();
+			}
+			const double paddedRadius{ radiusWorld + distanceScale * roundingMargin };
+			const double worldDepth{ Dot(offset, camera.forward) };
+			const double worldMinDepth{ worldDepth - paddedRadius };
+			if (worldMinDepth <= 0.0)
+			{
+				return std::numeric_limits<double>::infinity();
+			}
+			const std::array<double, 3> center{ offset[0] / distanceScale, offset[1] / distanceScale, offset[2] / distanceScale };
+			const double radius{ paddedRadius / distanceScale };
+			const double depth{ worldDepth / distanceScale };
+			const double minDepth{ worldMinDepth / distanceScale };
+			const std::array<double, 3> lateralVector{ center[0] - depth * camera.forward[0], center[1] - depth * camera.forward[1], center[2] - depth * camera.forward[2] };
+			const double lateral{ std::sqrt(Dot(lateralVector, lateralVector)) };
+			const double depthProduct{ minDepth * (depth + radius) };
+			const double tangentLength{ std::sqrt(depthProduct + lateral * lateral) };
+			const double secMax{ (depth * tangentLength + lateral * radius) / depthProduct };
+			return ((errorWorld / distanceScale) * camera.focal) * (secMax / minDepth) * (1.0 + roundingMargin);
+		}
+
+		/** 法線のコーン(軸と半角の cos / sin)。halfAngle ≥ 90° = 全方向(必ず輪郭にかかる)。 */
+		struct NormalCone final
+		{
+			std::array<double, 3> axis{ 0.0, 0.0, 1.0 };
+			double halfAngle{ 3.15 };
+		};
+
+		/**
+		* 輪郭にかからないクラスタの誤差の割り引き(MeshletCookQuality.md §63 の提案 3。代理の中だけの試作。実行時には無い)。
+		* selfCone[m] = m を発行したグループのコーン(LOD0 は自分の三角形)、parentCone[m] = m がメンバーのグループのコーン。グループのコーンはメンバーの
+		* コーンと発行したクラスタの三角形を包む = 親のコーン ⊇ 子のコーン。視線 v(カメラ → 球の中心)とコーンについて |軸・v| > sin(半角)
+		* (= コーンが視線と直交する向きを含まない = 輪郭にかからない)なら、その誤差に factor を掛ける。親のコーンは子を包むので、子が輪郭なら親も輪郭 =
+		* 割り引いた後も 親の誤差 ≥ 子の誤差 が保たれる(切り口が穴・重なりにならない)。
+		*/
+		struct SilhouetteDiscount final
+		{
+			double factor{ 1.0 };
+			std::vector<NormalCone> selfCone{};
+			std::vector<NormalCone> parentCone{};
+		};
+
+		[[nodiscard]] double SilhouetteFactor(const SilhouetteDiscount* discount, const NormalCone& cone, const ProxyCamera& camera, const float* center)
+		{
+			if (discount == nullptr || discount->factor >= 1.0 || cone.halfAngle >= 1.5707963)
+			{
+				return 1.0;
+			}
+			std::array<double, 3> v{ center[0] - camera.position[0], center[1] - camera.position[1], center[2] - camera.position[2] };
+			const double length{ std::sqrt(Dot(v, v)) };
+			if (!(length > 0.0))
+			{
+				return 1.0;
+			}
+			const double alignment{ std::abs(Dot(cone.axis, v)) / length };
+			return alignment > std::sin(cone.halfAngle) ? discount->factor : 1.0;
+		}
+
+		// 実行時の DAG の切り口(自分は十分細かい && 親は粗すぎる)。返り値 = 切り口の三角形(グローバル頂点 index × 3)。
+		// slots(非 null)= 三角形ごとの材質の枠(多材質クラスタは範囲表から)。discount(非 null)= §63 の輪郭の割り引き。
+		[[nodiscard]] std::vector<uint32_t> CutTriangles(const RenderMeshData& mesh, const ProxyCamera& camera, const double threshold,
+			std::vector<uint32_t>* const slots = nullptr, const SilhouetteDiscount* discount = nullptr)
+		{
+			std::vector<uint32_t> out{};
+			if (slots != nullptr)
+			{
+				slots->clear();
+			}
+			for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
+			{
+				const MeshletCullInfo& cull{ mesh.meshletCullInfo[m] };
+				const double selfFactor{ discount != nullptr ? SilhouetteFactor(discount, discount->selfCone[m], camera, cull.lodCenter) : 1.0 };
+				const bool selfOk{ selfFactor * ProjectClusterErrorPx(camera, cull.lodCenter, cull.lodRadius, cull.lodError) <= threshold };
+				const bool root{ cull.parentError > 1.0e30f };
+				const double parentFactor{ discount != nullptr && !root ? SilhouetteFactor(discount, discount->parentCone[m], camera, cull.parentCenter) : 1.0 };
+				const bool parentTooCoarse{ root
+					|| parentFactor * ProjectClusterErrorPx(camera, cull.parentCenter, cull.parentRadius, cull.parentError) > threshold };
+				if (!selfOk || !parentTooCoarse)
+				{
+					continue;
+				}
+				const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+				const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
+				std::vector<uint32_t> triangleSlots(triangleCount, MeshletIsMultiMaterial(meshlet) ? 0u : MeshletSingleMaterialSlot(meshlet));
+				if (MeshletIsMultiMaterial(meshlet))
+				{
+					for (uint32_t r = 0; r < MeshletMaterialTableWords(meshlet); ++r)
+					{
+						const MeshletMaterialRange range{ UnpackMeshletMaterialRange(mesh.meshletTriangles[meshlet.triangleOffset + triangleCount + r]) };
+						for (uint32_t t = range.firstTriangle; t < range.firstTriangle + range.triangleCount && t < triangleCount; ++t)
+						{
+							triangleSlots[t] = range.slot;
+						}
+					}
+				}
+				for (uint32_t t = 0; t < triangleCount; ++t)
+				{
+					const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						out.push_back(mesh.meshletVertices[meshlet.vertexOffset + ((packed >> (8 * k)) & 0xFFu)]);
+					}
+					if (slots != nullptr)
+					{
+						slots->push_back(triangleSlots[t]);
+					}
+				}
+			}
+			return out;
+		}
+
+		// LOD0 の三角形ごとの材質の枠(サブメッシュから)。
+		[[nodiscard]] std::vector<uint32_t> SourceTriangleSlots(const RenderMeshData& mesh)
+		{
+			std::vector<uint32_t> slots(mesh.indices.size() / 3, 0);
+			for (const StaticMeshSubMesh& subMesh : mesh.subMeshes)
+			{
+				for (uint32_t i = subMesh.firstIndex / 3; i < (subMesh.firstIndex + subMesh.indexCount) / 3 && i < slots.size(); ++i)
+				{
+					slots[i] = subMesh.materialSlot;
+				}
+			}
+			return slots;
+		}
+
+		// 画面の矩形(資産の境界球が映る範囲)だけを持つ法線バッファ。
+		struct NormalImage final
+		{
+			uint32_t x0{ 0 };
+			uint32_t y0{ 0 };
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			std::vector<std::array<uint8_t, 3>> normal{};
+			std::vector<float> depth{};
+			std::vector<uint32_t> tag{}; // 画素を描いた三角形の札(Rasterize の triangleTags。空 = 書かない)
+		};
+
+		[[nodiscard]] NormalImage MakeImage(const RenderMeshData& mesh, const ProxyCamera& camera)
+		{
+			const std::array<double, 3> center{ 0.5 * (mesh.boundsMin.GetX() + mesh.boundsMax.GetX()), 0.5 * (mesh.boundsMin.GetY() + mesh.boundsMax.GetY()),
+				0.5 * (mesh.boundsMin.GetZ() + mesh.boundsMax.GetZ()) };
+			const std::array<double, 3> extent{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX(), mesh.boundsMax.GetY() - mesh.boundsMin.GetY(),
+				mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+			const double radius{ 0.5 * std::sqrt(Dot(extent, extent)) };
+			const std::array<double, 3> offset{ center[0] - camera.position[0], center[1] - camera.position[1], center[2] - camera.position[2] };
+			const double z{ Dot(offset, camera.forward) };
+			NormalImage image{};
+			double minX{ 0.0 }, maxX{ ScreenWidthOf(camera) }, minY{ 0.0 }, maxY{ ScreenHeightOf(camera) };
+			if (z - radius > kNearPlane)
+			{
+				const double sx{ 0.5 * ScreenWidthOf(camera) + camera.focal * Dot(offset, camera.right) / z };
+				const double sy{ 0.5 * ScreenHeightOf(camera) - camera.focal * Dot(offset, camera.up) / z };
+				const double pixelRadius{ camera.focal * radius / (z - radius) };
+				minX = std::max(0.0, sx - pixelRadius);
+				maxX = std::min<double>(ScreenWidthOf(camera), sx + pixelRadius);
+				minY = std::max(0.0, sy - pixelRadius);
+				maxY = std::min<double>(ScreenHeightOf(camera), sy + pixelRadius);
+			}
+			image.x0 = static_cast<uint32_t>(std::floor(minX));
+			image.y0 = static_cast<uint32_t>(std::floor(minY));
+			image.width = static_cast<uint32_t>(std::ceil(maxX)) - image.x0;
+			image.height = static_cast<uint32_t>(std::ceil(maxY)) - image.y0;
+			image.normal.assign(size_t{ image.width } * image.height, std::array<uint8_t, 3>{ 0, 0, 0 });
+			image.depth.assign(size_t{ image.width } * image.height, std::numeric_limits<float>::infinity());
+			return image;
+		}
+
+		// 三角形を深度つきで描く(頂点法線を透視補正で補間して正規化し、カメラ側へ向けて 8 bit に)。
+		// slots / slotMasks(どちらも非空のとき)= 三角形の材質の枠と、枠ごとの抜き(null = 不透明)。Masked は UV を透視補正で補間して抜きを引く。
+		void Rasterize(const RenderMeshData& mesh, const std::vector<uint32_t>& triangles, const ProxyCamera& camera, NormalImage& image,
+			const std::vector<uint32_t>& slots = {}, const std::vector<const ProxyAlphaMask*>& slotMasks = {},
+			const std::vector<uint32_t>* triangleTags = nullptr)
+		{
+			for (size_t t = 0; t + 2 < triangles.size(); t += 3)
+			{
+				const uint32_t slot{ slots.empty() ? 0u : slots[t / 3] };
+				const ProxyAlphaMask* const mask{ slot < slotMasks.size() ? slotMasks[slot] : nullptr };
+				std::array<std::array<float, 2>, 3> uv{};
+				std::array<float, 3> vertexAlpha{ 1.0f, 1.0f, 1.0f };
+				if (mask != nullptr)
+				{
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						const uint32_t v{ triangles[t + k] };
+						const float* source{ (mask->uvSet == 1 && v < mesh.vertexAttributes.size()) ? mesh.vertexAttributes[v].uv1 : mesh.vertices[v].uv };
+						uv[k] = { source[0], source[1] };
+						if (v < mesh.vertexAttributes.size())
+						{
+							vertexAlpha[k] = static_cast<float>(mesh.vertexAttributes[v].color0[3]) / 255.0f;
+						}
+					}
+				}
+				std::array<std::array<double, 3>, 3> view{};
+				std::array<std::array<double, 2>, 3> screen{};
+				bool behind{ false };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const float* p{ mesh.vertices[triangles[t + k]].position };
+					const std::array<double, 3> offset{ p[0] - camera.position[0], p[1] - camera.position[1], p[2] - camera.position[2] };
+					view[k] = { Dot(offset, camera.right), Dot(offset, camera.up), Dot(offset, camera.forward) };
+					behind = behind || view[k][2] <= kNearPlane;
+					screen[k] = { 0.5 * ScreenWidthOf(camera) + camera.focal * view[k][0] / view[k][2], 0.5 * ScreenHeightOf(camera) - camera.focal * view[k][1] / view[k][2] };
+				}
+				if (behind)
+				{
+					continue;
+				}
+				const double area{ (screen[1][0] - screen[0][0]) * (screen[2][1] - screen[0][1]) - (screen[2][0] - screen[0][0]) * (screen[1][1] - screen[0][1]) };
+				if (std::abs(area) < 1.0e-12)
+				{
+					continue;
+				}
+				const double minX{ std::max<double>(image.x0, std::floor(std::min({ screen[0][0], screen[1][0], screen[2][0] }))) };
+				const double maxX{ std::min<double>(image.x0 + image.width - 1, std::ceil(std::max({ screen[0][0], screen[1][0], screen[2][0] }))) };
+				const double minY{ std::max<double>(image.y0, std::floor(std::min({ screen[0][1], screen[1][1], screen[2][1] }))) };
+				const double maxY{ std::min<double>(image.y0 + image.height - 1, std::ceil(std::max({ screen[0][1], screen[1][1], screen[2][1] }))) };
+				if (minX > maxX || minY > maxY)
+				{
+					continue;
+				}
+				for (uint32_t y = static_cast<uint32_t>(minY); y <= static_cast<uint32_t>(maxY); ++y)
+				{
+					for (uint32_t x = static_cast<uint32_t>(minX); x <= static_cast<uint32_t>(maxX); ++x)
+					{
+						const double px{ x + 0.5 };
+						const double py{ y + 0.5 };
+						std::array<double, 3> b{};
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const std::array<double, 2>& a0{ screen[(k + 1) % 3] };
+							const std::array<double, 2>& a1{ screen[(k + 2) % 3] };
+							b[k] = ((a1[0] - a0[0]) * (py - a0[1]) - (px - a0[0]) * (a1[1] - a0[1])) / area;
+						}
+						if (b[0] < 0.0 || b[1] < 0.0 || b[2] < 0.0)
+						{
+							continue;
+						}
+						const double inverseDepth{ b[0] / view[0][2] + b[1] / view[1][2] + b[2] / view[2][2] };
+						const float depth{ static_cast<float>(1.0 / inverseDepth) };
+						const size_t pixel{ size_t{ y - image.y0 } * image.width + (x - image.x0) };
+						if (depth >= image.depth[pixel])
+						{
+							continue;
+						}
+						if (mask != nullptr)
+						{
+							double u{ 0.0 }, v{ 0.0 }, alpha{ 0.0 };
+							for (uint32_t k = 0; k < 3; ++k)
+							{
+								const double w{ b[k] / view[k][2] / inverseDepth };
+								u += w * uv[k][0];
+								v += w * uv[k][1];
+								alpha += w * vertexAlpha[k];
+							}
+							if (!mask->Passes(static_cast<float>(u), static_cast<float>(v), static_cast<float>(alpha)))
+							{
+								continue;
+							}
+						}
+						std::array<double, 3> normal{ 0.0, 0.0, 0.0 };
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const double w{ b[k] / view[k][2] / inverseDepth };
+							const float* n{ mesh.vertices[triangles[t + k]].normal };
+							normal[0] += w * n[0];
+							normal[1] += w * n[1];
+							normal[2] += w * n[2];
+						}
+						const double length{ std::sqrt(Dot(normal, normal)) };
+						if (!(length > 0.0))
+						{
+							continue;
+						}
+						// 点からカメラへの向き = −(視線の点の方向)。ワールドで -(right·x + up·y + forward·z)。
+						std::array<double, 3> toCamera{};
+						for (uint32_t a = 0; a < 3; ++a)
+						{
+							const double vx{ (px - 0.5 * ScreenWidthOf(camera)) / camera.focal };
+							const double vy{ (0.5 * ScreenHeightOf(camera) - py) / camera.focal };
+							toCamera[a] = -(camera.right[a] * vx + camera.up[a] * vy + camera.forward[a]);
+						}
+						const double sign{ Dot(normal, toCamera) < 0.0 ? -1.0 : 1.0 };
+						image.depth[pixel] = depth;
+						if (triangleTags != nullptr && !image.tag.empty())
+						{
+							image.tag[pixel] = (*triangleTags)[t / 3];
+						}
+						for (uint32_t a = 0; a < 3; ++a)
+						{
+							const double encoded{ std::round((sign * normal[a] / length) * 127.5 + 127.5) };
+							image.normal[pixel][a] = static_cast<uint8_t>(std::clamp(encoded, 0.0, 255.0));
+						}
+					}
+				}
+			}
+		}
+
+		struct ImageDiff final
+		{
+			uint64_t diff8{ 0 };
+			uint64_t diff32{ 0 };
+			uint64_t sumAbs{ 0 }; // 画素ごとの 3 成分の差の最大の和
+		};
+
+		[[nodiscard]] ImageDiff Compare(const NormalImage& a, const NormalImage& b)
+		{
+			ImageDiff out{};
+			for (size_t i = 0; i < a.normal.size(); ++i)
+			{
+				uint32_t d{ 0 };
+				for (uint32_t c = 0; c < 3; ++c)
+				{
+					d = std::max<uint32_t>(d, static_cast<uint32_t>(std::abs(int32_t{ a.normal[i][c] } - int32_t{ b.normal[i][c] })));
+				}
+				out.diff8 += d > 8 ? 1u : 0u;
+				out.diff32 += d > 32 ? 1u : 0u;
+				out.sumAbs += d;
+			}
+			return out;
+		}
+
+		[[nodiscard]] std::vector<ProxyCamera> CamerasAround(const RenderMeshData& mesh, const double distance, const uint32_t viewCount)
+		{
+			const double lodScale{ 0.5 * kScreenHeight / std::tan(static_cast<double>(Math::DegreesToRadians(static_cast<float>(0.5 * kFovYDegrees)))) };
+			const std::array<double, 3> center{ 0.5 * (mesh.boundsMin.GetX() + mesh.boundsMax.GetX()), 0.5 * (mesh.boundsMin.GetY() + mesh.boundsMax.GetY()),
+				0.5 * (mesh.boundsMin.GetZ() + mesh.boundsMax.GetZ()) };
+			const double elevation{ static_cast<double>(Math::DegreesToRadians(static_cast<float>(kViewElevationDegrees))) };
+			std::vector<ProxyCamera> cameras{};
+			for (uint32_t i = 0; i < viewCount; ++i)
+			{
+				// 方位は 15° ずらして等分(軸に平行な面を真横から見るだけにならないよう)。
+				const double azimuth{ static_cast<double>(Math::DegreesToRadians(static_cast<float>(15.0 + 360.0 * i / viewCount))) };
+				ProxyCamera camera{};
+				camera.forward = { std::cos(elevation) * std::cos(azimuth), -std::sin(elevation), std::cos(elevation) * std::sin(azimuth) };
+				for (uint32_t a = 0; a < 3; ++a)
+				{
+					camera.position[a] = center[a] - distance * camera.forward[a];
+				}
+				// right = forward × (0, 1, 0)、up = right × forward(右手系。向きの取り方は差の数に効かない)。
+				camera.right = { -camera.forward[2], 0.0, camera.forward[0] };
+				const double rightLength{ std::sqrt(Dot(camera.right, camera.right)) };
+				for (double& c : camera.right)
+				{
+					c /= rightLength;
+				}
+				camera.up = { camera.right[1] * camera.forward[2] - camera.right[2] * camera.forward[1],
+					camera.right[2] * camera.forward[0] - camera.right[0] * camera.forward[2],
+					camera.right[0] * camera.forward[1] - camera.right[1] * camera.forward[0] };
+				camera.focal = lodScale;
+				cameras.push_back(camera);
+			}
+			return cameras;
+		}
+
+		/** c01 のインスタンス 1 つの視点(資産の空間のカメラ位置。MeshletCookQuality.md §60)。weight = c01 でそのインスタンスが描いた三角形。 */
+		struct ProxyPlacement final
+		{
+			double weight{ 0.0 };
+			std::array<double, 3> position{};
+		};
+
+		/** position から center を向くカメラ(上 = 資産の +Y)。 */
+		[[nodiscard]] ProxyCamera CameraLookingAt(const std::array<double, 3>& center, const std::array<double, 3>& position, const double focal)
+		{
+			ProxyCamera camera{};
+			camera.position = position;
+			std::array<double, 3> forward{ center[0] - position[0], center[1] - position[1], center[2] - position[2] };
+			const double length{ std::sqrt(Dot(forward, forward)) };
+			forward = length > 0.0 ? std::array<double, 3>{ forward[0] / length, forward[1] / length, forward[2] / length } : std::array<double, 3>{ 0.0, 0.0, 1.0 };
+			camera.forward = forward;
+			camera.right = { -forward[2], 0.0, forward[0] };
+			double rightLength{ std::sqrt(Dot(camera.right, camera.right)) };
+			if (rightLength < 1.0e-6)
+			{
+				camera.right = { 1.0, 0.0, 0.0 }; // 真上 / 真下から見る
+				rightLength = 1.0;
+			}
+			for (double& c : camera.right)
+			{
+				c /= rightLength;
+			}
+			camera.up = { camera.right[1] * forward[2] - camera.right[2] * forward[1], camera.right[2] * forward[0] - camera.right[0] * forward[2],
+				camera.right[0] * forward[1] - camera.right[1] * forward[0] };
+			camera.focal = focal;
+			return camera;
+		}
+
+		/**
+		* 配置の分布から viewCount 個の視点を取る: 重みの累積の (i + 0.5) / viewCount の位置にあるインスタンスを選ぶ(重みの大きい順に並べた
+		* 決定的な層別抽出。インスタンスが少なければ同じものを何度も選ぶ = 重みに比例)。カメラはその位置から境界の中心を向く(上 = 資産の +Y)。
+		*/
+		[[nodiscard]] std::vector<ProxyCamera> CamerasFromPlacements(const RenderMeshData& mesh, std::vector<ProxyPlacement> placements, const uint32_t viewCount)
+		{
+			const double lodScale{ 0.5 * kScreenHeight / std::tan(static_cast<double>(Math::DegreesToRadians(static_cast<float>(0.5 * kFovYDegrees)))) };
+			const std::array<double, 3> center{ 0.5 * (mesh.boundsMin.GetX() + mesh.boundsMax.GetX()), 0.5 * (mesh.boundsMin.GetY() + mesh.boundsMax.GetY()),
+				0.5 * (mesh.boundsMin.GetZ() + mesh.boundsMax.GetZ()) };
+			std::stable_sort(placements.begin(), placements.end(), [](const ProxyPlacement& a, const ProxyPlacement& b) { return a.weight > b.weight; });
+			double total{ 0.0 };
+			for (const ProxyPlacement& placement : placements)
+			{
+				total += std::max(placement.weight, 0.0);
+			}
+			std::vector<ProxyCamera> cameras{};
+			for (uint32_t i = 0; i < viewCount; ++i)
+			{
+				const double target{ total * (i + 0.5) / viewCount };
+				double cumulative{ 0.0 };
+				size_t chosen{ placements.size() - 1 };
+				for (size_t k = 0; k < placements.size(); ++k)
+				{
+					cumulative += std::max(placements[k].weight, 0.0);
+					if (cumulative >= target)
+					{
+						chosen = k;
+						break;
+					}
+				}
+				cameras.push_back(CameraLookingAt(center, placements[chosen].position, lodScale));
+			}
+			return cameras;
+		}
+
+		[[nodiscard]] double AngleBetween(const std::array<double, 3>& a, const std::array<double, 3>& b)
+		{
+			return std::acos(std::clamp(Dot(a, b), -1.0, 1.0));
+		}
+
+		// 2 つのコーンを包むコーン(近似: 軸 = 単位軸の和、半角 = 各コーンの 軸までの角 + 半角 の最大)。
+		[[nodiscard]] NormalCone UnionCone(const NormalCone& a, const NormalCone& b)
+		{
+			if (a.halfAngle >= 3.14 || b.halfAngle >= 3.14)
+			{
+				return NormalCone{};
+			}
+			std::array<double, 3> axis{ a.axis[0] + b.axis[0], a.axis[1] + b.axis[1], a.axis[2] + b.axis[2] };
+			const double length{ std::sqrt(Dot(axis, axis)) };
+			if (length < 1.0e-6)
+			{
+				return NormalCone{};
+			}
+			for (double& c : axis)
+			{
+				c /= length;
+			}
+			NormalCone out{};
+			out.axis = axis;
+			out.halfAngle = std::min(3.15, std::max(AngleBetween(axis, a.axis) + a.halfAngle, AngleBetween(axis, b.axis) + b.halfAngle));
+			return out;
+		}
+
+		// クラスタ m の三角形の法線のコーン(面積で重みを付けた軸・最大の角)。
+		[[nodiscard]] NormalCone ClusterCone(const RenderMeshData& mesh, const uint32_t m)
+		{
+			const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+			const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
+			std::vector<std::array<double, 3>> normals{};
+			std::array<double, 3> sum{ 0.0, 0.0, 0.0 };
+			for (uint32_t t = 0; t < triangleCount; ++t)
+			{
+				const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+				std::array<double, 3> p[3]{};
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const float* const v{ mesh.vertices[mesh.meshletVertices[meshlet.vertexOffset + ((packed >> (8 * k)) & 0xFFu)]].position };
+					p[k] = { v[0], v[1], v[2] };
+				}
+				const std::array<double, 3> e1{ p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+				const std::array<double, 3> e2{ p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+				const std::array<double, 3> c{ e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+				const double length{ std::sqrt(Dot(c, c)) };
+				if (length <= 0.0)
+				{
+					continue;
+				}
+				for (uint32_t a = 0; a < 3; ++a)
+				{
+					sum[a] += c[a];
+				}
+				normals.push_back({ c[0] / length, c[1] / length, c[2] / length });
+			}
+			const double length{ std::sqrt(Dot(sum, sum)) };
+			if (normals.empty() || length < 1.0e-12)
+			{
+				return NormalCone{};
+			}
+			NormalCone cone{};
+			cone.axis = { sum[0] / length, sum[1] / length, sum[2] / length };
+			cone.halfAngle = 0.0;
+			for (const auto& n : normals)
+			{
+				cone.halfAngle = std::max(cone.halfAngle, AngleBetween(cone.axis, n));
+			}
+			return cone;
+		}
+
+		// 輪郭の割り引きの資料(selfCone / parentCone)。グループは段の低い順に処理する(メンバーの selfCone が先に決まる)。
+		[[nodiscard]] SilhouetteDiscount BuildSilhouetteDiscount(const RenderMeshData& mesh, const double factor)
+		{
+			SilhouetteDiscount out{};
+			out.factor = factor;
+			const size_t count{ mesh.meshlets.size() };
+			out.selfCone.resize(count);
+			out.parentCone.resize(count);
+			std::vector<uint8_t> generated(count, 0);
+			for (const MeshletDagGroup& g : mesh.dagGroups)
+			{
+				for (const uint32_t m : g.generated)
+				{
+					generated[m] = 1;
+				}
+			}
+			for (uint32_t m = 0; m < count; ++m)
+			{
+				if (generated[m] == 0)
+				{
+					out.selfCone[m] = ClusterCone(mesh, m);
+				}
+			}
+			std::vector<uint32_t> order(mesh.dagGroups.size());
+			for (uint32_t g = 0; g < order.size(); ++g)
+			{
+				order[g] = g;
+			}
+			std::stable_sort(order.begin(), order.end(), [&](const uint32_t a, const uint32_t b) { return mesh.dagGroups[a].level < mesh.dagGroups[b].level; });
+			for (const uint32_t g : order)
+			{
+				const MeshletDagGroup& group{ mesh.dagGroups[g] };
+				bool first{ true };
+				NormalCone cone{};
+				const auto add = [&](const NormalCone& c)
+				{
+					cone = first ? c : UnionCone(cone, c);
+					first = false;
+				};
+				for (const uint32_t m : group.members)
+				{
+					add(out.selfCone[m]);
+				}
+				for (const uint32_t m : group.generated)
+				{
+					add(ClusterCone(mesh, m));
+				}
+				for (const uint32_t m : group.members)
+				{
+					out.parentCone[m] = cone;
+				}
+				for (const uint32_t m : group.generated)
+				{
+					out.selfCone[m] = cone;
+				}
+			}
+			return out;
+		}
+
+		template <typename T>
+		[[nodiscard]] bool SameBytes(const std::vector<T>& a, const std::vector<T>& b)
+		{
+			return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+		}
+
+		// cook の出力が同じバイトか(描画と LOD の選択に使う配列 + 頂点)。返り値 = 違った配列の名前(空 = 全部同じ)。
+		[[nodiscard]] std::string DifferentCookOutputs(const RenderMeshData& a, const RenderMeshData& b)
+		{
+			std::string out{};
+			const auto check = [&](const bool same, const char* name)
+			{
+				if (!same)
+				{
+					out += out.empty() ? name : std::string{ " " } + name;
+				}
+			};
+			check(SameBytes(a.vertices, b.vertices), "vertices");
+			check(SameBytes(a.vertexAttributes, b.vertexAttributes), "vertexAttributes");
+			check(SameBytes(a.meshlets, b.meshlets), "meshlets");
+			check(SameBytes(a.meshletVertices, b.meshletVertices), "meshletVertices");
+			check(SameBytes(a.meshletTriangles, b.meshletTriangles), "meshletTriangles");
+			check(SameBytes(a.meshletCullInfo, b.meshletCullInfo), "meshletCullInfo");
+			// MeshletDagGroup は std::vector を持つ(バイトで比べるとポインタを比べてしまう)ので欄ごとに比べる。
+			bool sameGroups{ a.dagGroups.size() == b.dagGroups.size() };
+			for (size_t g = 0; sameGroups && g < a.dagGroups.size(); ++g)
+			{
+				const MeshletDagGroup& ga{ a.dagGroups[g] };
+				const MeshletDagGroup& gb{ b.dagGroups[g] };
+				sameGroups = ga.level == gb.level && ga.members == gb.members && ga.generated == gb.generated
+					&& std::memcmp(&ga.error, &gb.error, sizeof(float)) == 0 && std::memcmp(ga.center, gb.center, sizeof(ga.center)) == 0
+					&& std::memcmp(&ga.radius, &gb.radius, sizeof(float)) == 0;
+			}
+			check(sameGroups, "dagGroups");
+			check(SameBytes(a.meshletLods, b.meshletLods), "meshletLods");
+			return out;
+		}
+
+		// 段ごとの形の集計(MeshletCookQuality.md §58 の頂点の内訳)。
+		struct LevelShape final
+		{
+			uint64_t clusters{ 0 };
+			uint64_t triangles{ 0 };
+			uint64_t vertexRefs{ 0 };      // Σ クラスタの頂点数(クラスタごとに数える = 描画の頂点の処理量)
+			uint64_t uniqueVertices{ 0 };  // その段のクラスタが参照する一意の頂点
+			uint64_t uniquePositions{ 0 }; // その段のクラスタが参照する一意の位置(一意の頂点 − これ = 属性の切れ目による割れ)
+			uint64_t appendedVertices{ 0 }; // そのうち cook が足した頂点(元の頂点数以上の index)
+		};
+
+		// 段 = LOD0(meshletLods[0])が 0、段 L のグループが生んだクラスタが L + 1。
+		[[nodiscard]] std::vector<LevelShape> LevelShapesOf(const RenderMeshData& mesh, const size_t sourceVertexCount)
+		{
+			std::vector<uint32_t> levelOf(mesh.meshlets.size(), 0);
+			for (const MeshletDagGroup& group : mesh.dagGroups)
+			{
+				for (const uint32_t m : group.generated)
+				{
+					levelOf[m] = group.level + 1;
+				}
+			}
+			const uint32_t levelCount{ mesh.meshlets.empty() ? 0u : *std::max_element(levelOf.begin(), levelOf.end()) + 1 };
+			std::vector<LevelShape> out(levelCount);
+			for (uint32_t level = 0; level < levelCount; ++level)
+			{
+				std::vector<uint32_t> vertices{};
+				std::vector<std::array<uint32_t, 3>> positions{};
+				LevelShape& shape{ out[level] };
+				for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
+				{
+					if (levelOf[m] != level)
+					{
+						continue;
+					}
+					const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+					++shape.clusters;
+					shape.triangles += (meshlet.counts >> 8) & 0xFFu;
+					const uint32_t vertexCount{ meshlet.counts & 0xFFu };
+					shape.vertexRefs += vertexCount;
+					for (uint32_t v = 0; v < vertexCount; ++v)
+					{
+						const uint32_t vertex{ mesh.meshletVertices[meshlet.vertexOffset + v] };
+						vertices.push_back(vertex);
+						std::array<uint32_t, 3> key{};
+						std::memcpy(key.data(), mesh.vertices[vertex].position, sizeof(key));
+						positions.push_back(key);
+					}
+				}
+				std::sort(vertices.begin(), vertices.end());
+				vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
+				std::sort(positions.begin(), positions.end());
+				positions.erase(std::unique(positions.begin(), positions.end()), positions.end());
+				shape.uniqueVertices = vertices.size();
+				shape.uniquePositions = positions.size();
+				shape.appendedVertices = static_cast<uint64_t>(std::count_if(vertices.begin(), vertices.end(), [&](const uint32_t v) { return v >= sourceVertexCount; }));
+			}
+			return out;
+		}
+
+		// 1 資産 × 1 変種の測定(T ごと。視点の和と視点ごと)。
+		struct Measurement final
+		{
+			std::vector<std::vector<double>> triangles{}; // [T][視点]
+			std::vector<std::vector<double>> diff8{};
+			std::vector<std::vector<double>> diff32{};
+			std::vector<std::vector<double>> sumAbs{};
+			double cookSeconds{ 0.0 };
+			double measureSeconds{ 0.0 };
+			bool deterministic{ true };
+			uint64_t vertexCount{ 0 };
+			uint64_t clusterCount{ 0 };
+			uint64_t sourceVertexCount{ 0 };
+			std::vector<LevelShape> levels{};
+		};
+
+		[[nodiscard]] double SumOf(const std::vector<double>& values, const std::vector<uint8_t>& keep)
+		{
+			double sum{ 0.0 };
+			for (size_t i = 0; i < values.size(); ++i)
+			{
+				sum += keep.empty() || keep[i] != 0 ? values[i] : 0.0;
+			}
+			return sum;
+		}
+
+		// T 昇順の (画質 q, 三角形 n) の列から、画質 target に達する三角形を対数線形で補間する(q は T に対しておおむね増える)。届かなければ NaN。
+		[[nodiscard]] double TrianglesAtQuality(const std::vector<double>& q, const std::vector<double>& n, const double target)
+		{
+			for (size_t i = 0; i + 1 < q.size(); ++i)
+			{
+				const double a{ q[i] };
+				const double b{ q[i + 1] };
+				if ((a <= target && target <= b) || (b <= target && target <= a))
+				{
+					if (a == b || n[i] <= 0.0 || n[i + 1] <= 0.0)
+					{
+						return n[i];
+					}
+					const double s{ (target - a) / (b - a) };
+					return std::exp(std::log(n[i]) + s * (std::log(n[i + 1]) - std::log(n[i])));
+				}
+			}
+			return std::numeric_limits<double>::quiet_NaN();
+		}
+
+		struct ProxyAsset final
+		{
+			std::string guid{};
+			double distance{ 0.0 };
+			std::string name{};
+			double maskedShare{ 0.0 };   // LOD0 の三角形のうち Masked のマテリアルの割合(式が解析できないものを含む)
+			double maskDrawnShare{ 0.0 }; // そのうち抜きを描けた(解析できた)割合
+			std::string maskNotes{};
+			std::vector<ProxyPlacement> placements{}; // c01 のインスタンス(空 = 周りの viewCount 方向・1 距離)
+			std::vector<double> viewDistances{};      // 選んだ視点の境界の中心までの距離(資産の空間)
+			std::vector<double> viewScreenRadiusPx{}; // 選んだ視点での境界球の画面上の半径(px)
+		};
+
+		// 資産のファイルの GUID(byte 16..32 の 16 進 32 文字)→ Guid。
+		[[nodiscard]] std::optional<Guid> GuidFromFileHex(const std::string& hex)
+		{
+			if (hex.size() != 32)
+			{
+				return std::nullopt;
+			}
+			uint8_t bytes[16]{};
+			for (uint32_t i = 0; i < 16; ++i)
+			{
+				const std::string pair{ hex.substr(size_t{ i } * 2, 2) };
+				char* end{ nullptr };
+				bytes[i] = static_cast<uint8_t>(std::strtoul(pair.c_str(), &end, 16));
+				if (end == nullptr || *end != '\0')
+				{
+					return std::nullopt;
+				}
+			}
+			Guid guid{};
+			std::memcpy(&guid, bytes, sizeof(guid));
+			return guid;
+		}
+
+		// 抜きの素材のテクスチャの長辺の上限(代理の 1 画素あたりの解像度で十分)。
+		constexpr uint32_t kMaskMaxSize{ 512 };
+
+		struct ProxyVariant final
+		{
+			std::string label{};
+			std::string tokens{};
+		};
+	}
+
+	TEST(MeshletProxyMetric, DISABLED_Evaluate)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty()) << "Samples/Sandbox の Cooked が見つからない";
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletProxyRequest.txt" };
+		ASSERT_TRUE(request) << "依頼が無い: " << (savedDir / "MeshletProxyRequest.txt").string();
+		std::vector<ProxyAsset> assets{};
+		std::vector<ProxyVariant> variants{};
+		uint32_t viewCount{ 6 };
+		std::filesystem::path materialsDir{ cookedDir };
+		bool drawMasks{ true };
+		std::map<std::string, std::vector<ProxyPlacement>> placementsOf{};
+		std::map<std::string, double> silhouetteOf{}; // 変種のラベル → 輪郭の割り引きの係数(§63。1 = 無し)
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			line = line.substr(0, line.find('#'));
+			std::istringstream fields{ line };
+			std::string kind{};
+			if (!(fields >> kind))
+			{
+				continue;
+			}
+			if (kind == "asset")
+			{
+				ProxyAsset asset{};
+				std::string distance{};
+				ASSERT_TRUE(fields >> asset.guid >> distance >> asset.name) << line;
+				asset.distance = distance == "auto" ? 0.0 : std::stod(distance);
+				assets.push_back(asset);
+			}
+			else if (kind == "silhouette")
+			{
+				// silhouette <変種のラベル> <係数> = その変種の切り口で、輪郭にかからないクラスタの誤差に係数を掛ける(代理の中だけの試作)。
+				std::string label{};
+				double factor{ 1.0 };
+				ASSERT_TRUE(fields >> label >> factor) << line;
+				ASSERT_GT(factor, 0.0);
+				silhouetteOf[label] = factor;
+			}
+			else if (kind == "variant")
+			{
+				ProxyVariant variant{};
+				ASSERT_TRUE(fields >> variant.label >> variant.tokens) << line;
+				variants.push_back(variant);
+			}
+			else if (kind == "views")
+			{
+				ASSERT_TRUE(fields >> viewCount) << line;
+			}
+			else if (kind == "cooked")
+			{
+				// マテリアル・テクスチャ・メッシュの既定マテリアルを読む cooked(既定 = Samples/Sandbox の Cooked)。行の残り全体をパスとして読む。
+				std::string rest{};
+				std::getline(fields >> std::ws, rest);
+				materialsDir = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+			}
+			else if (kind == "masks")
+			{
+				std::string onOff{};
+				ASSERT_TRUE(fields >> onOff) << line;
+				drawMasks = onOff != "off";
+			}
+			else if (kind == "place")
+			{
+				// place <GUID の 16 進> <重み> <x> <y> <z> = c01 のインスタンス 1 つ(カメラ位置を資産の空間へ戻したもの。§60)。
+				std::string hex{};
+				ProxyPlacement placement{};
+				ASSERT_TRUE(fields >> hex >> placement.weight >> placement.position[0] >> placement.position[1] >> placement.position[2]) << line;
+				placementsOf[hex].push_back(placement);
+			}
+			else
+			{
+				FAIL() << "知らない行: " << line;
+			}
+		}
+		ASSERT_FALSE(assets.empty());
+		ASSERT_FALSE(variants.empty());
+		ASSERT_GE(viewCount, 1u);
+		for (ProxyAsset& asset : assets)
+		{
+			if (const auto it{ placementsOf.find(asset.guid) }; it != placementsOf.end())
+			{
+				asset.placements = it->second;
+			}
+		}
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::map<std::string, ProxyMaterial> materialCache{};
+
+		// results[資産][変種]
+		std::vector<std::vector<Measurement>> results(assets.size(), std::vector<Measurement>(variants.size()));
+		const PlatformInstant start{ PlatformInstant::Now() };
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			const auto source{ sources.find(assets[a].guid) };
+			ASSERT_NE(source, sources.end()) << assets[a].guid;
+			RenderMeshData input{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, input)) << assets[a].name;
+			// 材質の枠ごとの抜き(§59)。既定マテリアルは cooked のメッシュ product から読む(配置ごとの上書きは見ない)。
+			std::vector<const ProxyAlphaMask*> slotMasks{};
+			std::vector<uint8_t> slotMasked{};
+			{
+				const std::optional<Guid> meshGuid{ GuidFromFileHex(assets[a].guid) };
+				const std::vector<Guid> materials{ meshGuid ? LoadMeshDefaultMaterials(materialsDir, *meshGuid) : std::vector<Guid>{} };
+				if (materials.empty())
+				{
+					assets[a].maskNotes = "既定マテリアルを読めない(全部不透明として描く)";
+				}
+				for (const Guid& material : materials)
+				{
+					const std::string key{ CookedFileStem(material) };
+					auto it{ materialCache.find(key) };
+					if (it == materialCache.end())
+					{
+						it = materialCache.emplace(key, LoadProxyMaterial(materialsDir, material, kMaskMaxSize)).first;
+					}
+					const ProxyMaterial& info{ it->second };
+					const bool masked{ info.kind == ProxyMaterialKind::Masked || info.kind == ProxyMaterialKind::MaskedUnanalyzed };
+					slotMasked.push_back(masked ? 1 : 0);
+					slotMasks.push_back(drawMasks && info.kind == ProxyMaterialKind::Masked && info.mask ? &*info.mask : nullptr);
+					if (masked)
+					{
+						assets[a].maskNotes += (assets[a].maskNotes.empty() ? "" : " / ") + info.note;
+					}
+				}
+			}
+			const std::vector<uint32_t> sourceSlots{ SourceTriangleSlots(input) };
+			{
+				uint64_t masked{ 0 }, drawn{ 0 };
+				for (const uint32_t slot : sourceSlots)
+				{
+					masked += (slot < slotMasked.size() && slotMasked[slot] != 0) ? 1u : 0u;
+					drawn += (slot < slotMasks.size() && slotMasks[slot] != nullptr) ? 1u : 0u;
+				}
+				assets[a].maskedShare = sourceSlots.empty() ? 0.0 : static_cast<double>(masked) / static_cast<double>(sourceSlots.size());
+				assets[a].maskDrawnShare = sourceSlots.empty() ? 0.0 : static_cast<double>(drawn) / static_cast<double>(sourceSlots.size());
+				if (masked != 0 || !assets[a].maskNotes.empty())
+				{
+					std::printf("[proxymask] %-24s Masked %.0f%%(抜きを描く %.0f%%)%s\n", assets[a].name.c_str(), assets[a].maskedShare * 100.0,
+						assets[a].maskDrawnShare * 100.0, assets[a].maskNotes.c_str());
+				}
+			}
+			std::vector<ProxyCamera> cameras{};
+			std::vector<NormalImage> references{};
+			for (size_t v = 0; v < variants.size(); ++v)
+			{
+				MeshletBuildOptions options{};
+				ASSERT_TRUE(ApplyMeshletBuildVariant(options, variants[v].tokens == "-" ? std::string_view{} : std::string_view{ variants[v].tokens }))
+					<< "変種の印を読めない: " << variants[v].tokens;
+				Measurement& m{ results[a][v] };
+				const PlatformInstant cookStart{ PlatformInstant::Now() };
+				RenderMeshData mesh{ input };
+				BuildMeshlets(mesh, options);
+				m.cookSeconds = static_cast<double>(PlatformInstant::Now().DurationSince(cookStart).AsNanoSeconds()) * 1.0e-9;
+				RenderMeshData again{ input };
+				BuildMeshlets(again, options);
+				const std::string different{ DifferentCookOutputs(mesh, again) };
+				m.deterministic = different.empty();
+				EXPECT_TRUE(m.deterministic) << assets[a].name << " / " << variants[v].label << ": 同じ入力の 2 回の cook が同じバイトにならない(" << different << ")";
+				ASSERT_FALSE(mesh.meshlets.empty()) << assets[a].name;
+				m.vertexCount = mesh.vertices.size();
+				m.clusterCount = mesh.meshlets.size();
+				m.sourceVertexCount = input.vertices.size();
+				m.levels = LevelShapesOf(mesh, input.vertices.size());
+				const auto silhouette{ silhouetteOf.find(variants[v].label) };
+				const SilhouetteDiscount discount{ silhouette != silhouetteOf.end() ? BuildSilhouetteDiscount(mesh, silhouette->second) : SilhouetteDiscount{} };
+				const SilhouetteDiscount* const discountPtr{ silhouette != silhouetteOf.end() ? &discount : nullptr };
+				if (discountPtr != nullptr)
+				{
+					// 診断: 半角 < 90°(輪郭にかからないことがありうる)の selfCone を持つクラスタの三角形の割合を段ごとに。
+					std::map<uint32_t, std::array<double, 2>> narrow{};
+					std::vector<uint32_t> levelOfCluster(mesh.meshlets.size(), 0);
+					for (const MeshletDagGroup& g : mesh.dagGroups)
+					{
+						for (const uint32_t c : g.generated)
+						{
+							levelOfCluster[c] = g.level + 1;
+						}
+					}
+					for (uint32_t c = 0; c < mesh.meshlets.size(); ++c)
+					{
+						const double tris{ static_cast<double>((mesh.meshlets[c].counts >> 8) & 0xFFu) };
+						narrow[levelOfCluster[c]][0] += tris;
+						narrow[levelOfCluster[c]][1] += discount.selfCone[c].halfAngle < 1.5707963 ? tris : 0.0;
+					}
+					std::string cells{};
+					for (const auto& [level, value] : narrow)
+					{
+						cells += "L" + std::to_string(level) + ":" + std::to_string(static_cast<int32_t>(100.0 * value[1] / std::max(value[0], 1.0))) + "% ";
+					}
+					std::printf("[proxysil] %-24s 半角 < 90° のクラスタの三角形の割合: %s\n", assets[a].name.c_str(), cells.c_str());
+				}
+				const PlatformInstant measureStart{ PlatformInstant::Now() };
+				if (cameras.empty())
+				{
+					// 視点と参照(LOD0 = 元の三角形。どの変種でも同じ)は基準の変種の境界から 1 回だけ作る。
+					// 距離 ≤ 0(依頼の auto)= 境界球の半径の kAutoDistanceRadii 倍(c01 の距離が分からない資産を広く見るとき)。
+					if (assets[a].distance <= 0.0)
+					{
+						const double ex{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX() };
+						const double ey{ mesh.boundsMax.GetY() - mesh.boundsMin.GetY() };
+						const double ez{ mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+						assets[a].distance = kAutoDistanceRadii * 0.5 * std::sqrt(ex * ex + ey * ey + ez * ez);
+					}
+					cameras = assets[a].placements.empty() ? CamerasAround(mesh, assets[a].distance, viewCount)
+						: CamerasFromPlacements(mesh, assets[a].placements, viewCount);
+					{
+						const double ex{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX() };
+						const double ey{ mesh.boundsMax.GetY() - mesh.boundsMin.GetY() };
+						const double ez{ mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+						const double radius{ 0.5 * std::sqrt(ex * ex + ey * ey + ez * ez) };
+						const std::array<double, 3> center{ 0.5 * (mesh.boundsMin.GetX() + mesh.boundsMax.GetX()),
+							0.5 * (mesh.boundsMin.GetY() + mesh.boundsMax.GetY()), 0.5 * (mesh.boundsMin.GetZ() + mesh.boundsMax.GetZ()) };
+						for (const ProxyCamera& camera : cameras)
+						{
+							const std::array<double, 3> d{ center[0] - camera.position[0], center[1] - camera.position[1], center[2] - camera.position[2] };
+							const double distance{ std::sqrt(Dot(d, d)) };
+							assets[a].viewDistances.push_back(distance);
+							assets[a].viewScreenRadiusPx.push_back(distance > 0.0 ? camera.focal * radius / distance : 0.0);
+						}
+						if (!assets[a].placements.empty())
+						{
+							std::vector<double> px{ assets[a].viewScreenRadiusPx };
+							std::sort(px.begin(), px.end());
+							std::printf("[proxyplace] %-24s c01 のインスタンス %zu・視点 %u・画面の半径 %.0f..%.0f px(中央値 %.0f)\n", assets[a].name.c_str(),
+								assets[a].placements.size(), viewCount, px.front(), px.back(), px[px.size() / 2]);
+						}
+					}
+					for (const ProxyCamera& camera : cameras)
+					{
+						NormalImage reference{ MakeImage(mesh, camera) };
+						Rasterize(mesh, input.indices, camera, reference, sourceSlots, slotMasks);
+						references.push_back(std::move(reference));
+					}
+				}
+				for (const double threshold : kThresholds)
+				{
+					std::vector<double> triangles{}, diff8{}, diff32{}, sumAbs{};
+					for (size_t c = 0; c < cameras.size(); ++c)
+					{
+						std::vector<uint32_t> cutSlots{};
+						const std::vector<uint32_t> cut{ CutTriangles(mesh, cameras[c], threshold, &cutSlots, discountPtr) };
+						NormalImage image{ references[c] };
+						std::fill(image.depth.begin(), image.depth.end(), std::numeric_limits<float>::infinity());
+						std::fill(image.normal.begin(), image.normal.end(), std::array<uint8_t, 3>{ 0, 0, 0 });
+						Rasterize(mesh, cut, cameras[c], image, cutSlots, slotMasks);
+						const ImageDiff diff{ Compare(image, references[c]) };
+						triangles.push_back(static_cast<double>(cut.size() / 3));
+						diff8.push_back(static_cast<double>(diff.diff8));
+						diff32.push_back(static_cast<double>(diff.diff32));
+						sumAbs.push_back(static_cast<double>(diff.sumAbs));
+					}
+					m.triangles.push_back(triangles);
+					m.diff8.push_back(diff8);
+					m.diff32.push_back(diff32);
+					m.sumAbs.push_back(sumAbs);
+				}
+				m.measureSeconds = static_cast<double>(PlatformInstant::Now().DurationSince(measureStart).AsNanoSeconds()) * 1.0e-9;
+				std::printf("[proxy] %-14s %-10s cook %.2f s・測定 %.2f s・クラスタ %" PRIu64 "・頂点 %" PRIu64 "・T 0.8 の三角形 %.0f diff8 %.0f diff32 %.0f%s\n",
+					assets[a].name.c_str(), variants[v].label.c_str(), m.cookSeconds, m.measureSeconds, m.clusterCount,
+					m.vertexCount, SumOf(m.triangles[kBaseThresholdIndex], {}), SumOf(m.diff8[kBaseThresholdIndex], {}),
+					SumOf(m.diff32[kBaseThresholdIndex], {}), m.deterministic ? "" : "・決定的でない");
+				std::fflush(stdout);
+			}
+		}
+
+		// 同じ画質(基準の変種の T = 0.8)に要る三角形。keepAsset / keepView = 合計に入れる資産・視点(空 = 全部。揺れの見積もりで 1 つずつ外す)。
+		const auto ratioAtEqualQuality = [&](const size_t variant, const uint32_t metric, const std::vector<uint8_t>& keepAsset, const std::vector<uint8_t>& keepView)
+		{
+			const auto metricOf = [&](const Measurement& m, const size_t t) -> const std::vector<double>&
+			{
+				return metric == 0 ? m.diff8[t] : (metric == 1 ? m.diff32[t] : m.sumAbs[t]);
+			};
+			std::vector<double> baseQ(kThresholds.size(), 0.0), baseN(kThresholds.size(), 0.0), q(kThresholds.size(), 0.0), n(kThresholds.size(), 0.0);
+			for (size_t a = 0; a < assets.size(); ++a)
+			{
+				if (!keepAsset.empty() && keepAsset[a] == 0)
+				{
+					continue;
+				}
+				for (size_t t = 0; t < kThresholds.size(); ++t)
+				{
+					baseQ[t] += SumOf(metricOf(results[a][0], t), keepView);
+					baseN[t] += SumOf(results[a][0].triangles[t], keepView);
+					q[t] += SumOf(metricOf(results[a][variant], t), keepView);
+					n[t] += SumOf(results[a][variant].triangles[t], keepView);
+				}
+			}
+			const double target{ baseQ[kBaseThresholdIndex] };
+			return TrianglesAtQuality(q, n, target) / baseN[kBaseThresholdIndex];
+		};
+
+		const char* const metricNames[]{ "diff8", "diff32", "平均誤差" };
+		std::printf("\n[proxy] 同じ画質(基準 %s の T 0.8)に要る三角形 ÷ 基準(全資産の合計・T 共通。括弧 = 資産を 1 つ / 視点を 1 つ外したときの最小..最大)\n",
+			variants[0].label.c_str());
+		std::printf("%-12s", "変種");
+		for (const char* name : metricNames)
+		{
+			std::printf(" | %-36s", name);
+		}
+		std::printf("\n");
+		for (size_t v = 1; v < variants.size(); ++v)
+		{
+			std::printf("%-12s", variants[v].label.c_str());
+			for (uint32_t metric = 0; metric < 3; ++metric)
+			{
+				const double all{ ratioAtEqualQuality(v, metric, {}, {}) };
+				double lo{ all }, hi{ all };
+				for (size_t drop = 0; drop < assets.size() && assets.size() > 1; ++drop)
+				{
+					std::vector<uint8_t> keep(assets.size(), 1);
+					keep[drop] = 0;
+					const double r{ ratioAtEqualQuality(v, metric, keep, {}) };
+					lo = std::min(lo, r);
+					hi = std::max(hi, r);
+				}
+				double viewLo{ all }, viewHi{ all };
+				for (uint32_t drop = 0; drop < viewCount && viewCount > 1; ++drop)
+				{
+					std::vector<uint8_t> keep(viewCount, 1);
+					keep[drop] = 0;
+					const double r{ ratioAtEqualQuality(v, metric, {}, keep) };
+					viewLo = std::min(viewLo, r);
+					viewHi = std::max(viewHi, r);
+				}
+				std::printf(" | %+6.1f%%(資産 %+.1f..%+.1f / 視点 %+.1f..%+.1f)", (all - 1.0) * 100.0, (lo - 1.0) * 100.0, (hi - 1.0) * 100.0,
+					(viewLo - 1.0) * 100.0, (viewHi - 1.0) * 100.0);
+			}
+			std::printf("\n");
+		}
+		std::printf("\n[proxy] 同じ T(0.8)での比 ÷ 基準(全資産の合計): 三角形 / diff8 / diff32 / 平均誤差\n");
+		for (size_t v = 1; v < variants.size(); ++v)
+		{
+			double sums[2][4]{};
+			for (size_t a = 0; a < assets.size(); ++a)
+			{
+				for (uint32_t which = 0; which < 2; ++which)
+				{
+					const Measurement& m{ results[a][which == 0 ? 0 : v] };
+					sums[which][0] += SumOf(m.triangles[kBaseThresholdIndex], {});
+					sums[which][1] += SumOf(m.diff8[kBaseThresholdIndex], {});
+					sums[which][2] += SumOf(m.diff32[kBaseThresholdIndex], {});
+					sums[which][3] += SumOf(m.sumAbs[kBaseThresholdIndex], {});
+				}
+			}
+			std::printf("%-12s %+6.1f%% / %+6.1f%% / %+6.1f%% / %+6.1f%%\n", variants[v].label.c_str(), (sums[1][0] / sums[0][0] - 1.0) * 100.0,
+				(sums[1][1] / sums[0][1] - 1.0) * 100.0, (sums[1][2] / sums[0][2] - 1.0) * 100.0, (sums[1][3] / sums[0][3] - 1.0) * 100.0);
+		}
+		std::printf("\n[proxy] 資産ごと(diff8 基準。同じ画質の三角形 ÷ 基準)\n");
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			std::printf("%-14s", assets[a].name.c_str());
+			for (size_t v = 1; v < variants.size(); ++v)
+			{
+				std::vector<uint8_t> keep(assets.size(), 0);
+				keep[a] = 1;
+				std::printf(" %s %+6.1f%%", variants[v].label.c_str(), (ratioAtEqualQuality(v, 0, keep, {}) - 1.0) * 100.0);
+			}
+			std::printf("\n");
+		}
+		std::printf("[proxy] 合計 %.1f s\n", static_cast<double>(PlatformInstant::Now().DurationSince(start).AsNanoSeconds()) * 1.0e-9);
+
+		// 生データ(資産 × 変種 × T × 視点)。
+		std::ofstream json{ savedDir / "MeshletProxyResult.json" };
+		ASSERT_TRUE(json);
+		json << "{\"thresholds\":[";
+		for (size_t t = 0; t < kThresholds.size(); ++t)
+		{
+			json << (t ? "," : "") << kThresholds[t];
+		}
+		json << "],\"views\":" << viewCount << ",\"assets\":[";
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			std::string notes{ assets[a].maskNotes };
+			std::replace(notes.begin(), notes.end(), '"', '\'');
+			json << (a ? "," : "") << "{\"name\":\"" << assets[a].name << "\",\"guid\":\"" << assets[a].guid << "\",\"distance\":" << assets[a].distance
+				<< ",\"maskedShare\":" << assets[a].maskedShare << ",\"maskDrawnShare\":" << assets[a].maskDrawnShare << ",\"maskNotes\":\"" << notes << "\"";
+			double c01Weight{ 0.0 };
+			for (const ProxyPlacement& placement : assets[a].placements)
+			{
+				c01Weight += placement.weight;
+			}
+			json << ",\"placements\":" << assets[a].placements.size() << ",\"c01Weight\":" << c01Weight << ",\"viewDistances\":[";
+			for (size_t i = 0; i < assets[a].viewDistances.size(); ++i)
+			{
+				json << (i ? "," : "") << assets[a].viewDistances[i];
+			}
+			json << "],\"viewScreenRadiusPx\":[";
+			for (size_t i = 0; i < assets[a].viewScreenRadiusPx.size(); ++i)
+			{
+				json << (i ? "," : "") << assets[a].viewScreenRadiusPx[i];
+			}
+			json << "],\"variants\":[";
+			for (size_t v = 0; v < variants.size(); ++v)
+			{
+				const Measurement& m{ results[a][v] };
+				json << (v ? "," : "") << "{\"label\":\"" << variants[v].label << "\",\"tokens\":\"" << variants[v].tokens << "\",\"cookSeconds\":" << m.cookSeconds
+					<< ",\"deterministic\":" << (m.deterministic ? "true" : "false") << ",\"clusters\":" << m.clusterCount << ",\"vertices\":" << m.vertexCount;
+				const auto writeTable = [&](const char* key, const std::vector<std::vector<double>>& table)
+				{
+					json << ",\"" << key << "\":[";
+					for (size_t t = 0; t < table.size(); ++t)
+					{
+						json << (t ? "," : "") << "[";
+						for (size_t c = 0; c < table[t].size(); ++c)
+						{
+							json << (c ? "," : "") << table[t][c];
+						}
+						json << "]";
+					}
+					json << "]";
+				};
+				json << ",\"sourceVertices\":" << m.sourceVertexCount << ",\"levels\":[";
+				for (size_t l = 0; l < m.levels.size(); ++l)
+				{
+					const LevelShape& s{ m.levels[l] };
+					json << (l ? "," : "") << "{\"clusters\":" << s.clusters << ",\"triangles\":" << s.triangles << ",\"vertexRefs\":" << s.vertexRefs
+						<< ",\"uniqueVertices\":" << s.uniqueVertices << ",\"uniquePositions\":" << s.uniquePositions << ",\"appendedVertices\":"
+						<< s.appendedVertices << "}";
+				}
+				json << "]";
+				writeTable("triangles", m.triangles);
+				writeTable("diff8", m.diff8);
+				writeTable("diff32", m.diff32);
+				writeTable("sumAbs", m.sumAbs);
+				json << "}";
+			}
+			json << "]}";
+		}
+		json << "]}\n";
+	}
+
+	// Masked のメッシュの一覧(MeshletCookQuality.md §59 の手順 2: Masked の資産だけ既定の cook に戻した c01 の置き場を作る)。
+	// 依頼 = Samples/Sandbox/Saved/MeshletMaskedListRequest.txt の `cooked <フォルダ>`。そのフォルダの StaticMesh の product の既定マテリアルに
+	// Masked(式が解析できないものを含む)が 1 つでもあるメッシュの GUID(ファイル名)を Samples/Sandbox/Saved/MeshletMaskedMeshes.txt へ書く。
+	TEST(MeshletProxyMetric, DISABLED_ListMaskedMeshes)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletMaskedListRequest.txt" };
+		ASSERT_TRUE(request) << "依頼が無い";
+		std::filesystem::path target{};
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			std::istringstream fields{ line };
+			std::string kind{};
+			if (fields >> kind && kind == "cooked")
+			{
+				std::string rest{};
+				std::getline(fields >> std::ws, rest);
+				target = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+			}
+		}
+		ASSERT_FALSE(target.empty()) << "cooked <フォルダ> の行が無い";
+		std::map<std::string, ProxyMaterial> cache{};
+		std::ofstream out{ savedDir / "MeshletMaskedMeshes.txt" };
+		ASSERT_TRUE(out);
+		uint32_t meshes{ 0 }, masked{ 0 }, unanalyzed{ 0 };
+		for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator{ target })
+		{
+			if (!entry.is_regular_file() || entry.path().extension() != L".znasset")
+			{
+				continue;
+			}
+			const std::u8string path{ entry.path().u8string() };
+			const std::optional<AssetFileHeader> header{ ReadAssetFileHeader(path.c_str()) };
+			if (!header || header->assetTypeId != AssetTypeIds::kStaticMesh)
+			{
+				continue;
+			}
+			++meshes;
+			bool anyMasked{ false }, anyUnanalyzed{ false };
+			for (const Guid& material : LoadMeshDefaultMaterialsFromFile(entry.path()))
+			{
+				const std::string key{ CookedFileStem(material) };
+				auto it{ cache.find(key) };
+				if (it == cache.end())
+				{
+					it = cache.emplace(key, LoadProxyMaterial(target, material, 16)).first;
+				}
+				anyMasked = anyMasked || it->second.kind == ProxyMaterialKind::Masked || it->second.kind == ProxyMaterialKind::MaskedUnanalyzed;
+				anyUnanalyzed = anyUnanalyzed || it->second.kind == ProxyMaterialKind::MaskedUnanalyzed;
+			}
+			if (anyMasked)
+			{
+				++masked;
+				unanalyzed += anyUnanalyzed ? 1u : 0u;
+				out << std::string{ reinterpret_cast<const char*>(entry.path().stem().u8string().c_str()) } << "\n";
+			}
+		}
+		std::printf("[maskedlist] メッシュ %u・Masked を持つ %u(うち式が解析できない Masked を含む %u)\n", meshes, masked, unanalyzed);
+		// 診断: マテリアルの判定の内訳と、読めなかった理由。
+		std::map<std::string, uint32_t> kinds{};
+		for (const auto& [key, material] : cache)
+		{
+			const char* const kindName{ material.kind == ProxyMaterialKind::Opaque ? "不透明" : material.kind == ProxyMaterialKind::Masked ? "Masked"
+				: material.kind == ProxyMaterialKind::MaskedUnanalyzed ? "Masked(式が解析できない)" : "読めない" };
+			++kinds[std::string{ kindName } + (material.note.empty() || material.kind == ProxyMaterialKind::Masked ? "" : ":" + material.note)];
+			if (material.kind == ProxyMaterialKind::Masked || material.kind == ProxyMaterialKind::MaskedUnanalyzed)
+			{
+				std::printf("[maskedlist]   %s %s %s\n", key.c_str(), kindName, material.note.c_str());
+			}
+		}
+		for (const auto& [kind, count] : kinds)
+		{
+			std::printf("[maskedlist]   マテリアル %s = %u\n", kind.c_str(), count);
+		}
+	}
+
+	// 葉の解剖(MeshletCookQuality.md §61)。依頼 = Samples/Sandbox/Saved/MeshletLeafRequest.txt:
+	//   `cooked <フォルダ>`(マテリアル)/ `asset <GUID の 16 進> auto <名前>` / `place <GUID> <重み> <x> <y> <z>`(c01_placement.py の行。重み = c01 で
+	//   そのインスタンスが描いた三角形)/ `variant <印>`(任意。既定 = 既定の cook)/ `threshold <T>`(既定 0.8 = c01 の主ビュー)。
+	// 資産ごとに cook(診断つき)し、c01 のインスタンス全部について、切り口(実行時と同じ式)と画面の画素数(LOD0・抜きあり)を出す。
+	// 出力 = 標準出力の表と Samples/Sandbox/Saved/MeshletLeafAnatomy.json。
+	TEST(MeshletProxyMetric, DISABLED_LeafAnatomy)
+	{
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletLeafRequest.txt" };
+		ASSERT_TRUE(request) << "依頼が無い";
+		std::vector<ProxyAsset> assets{};
+		std::map<std::string, std::vector<ProxyPlacement>> placementsOf{};
+		std::filesystem::path materialsDir{ cookedDir };
+		std::string tokens{};
+		double threshold{ kBaseThreshold };
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			line = line.substr(0, line.find('#'));
+			std::istringstream fields{ line };
+			std::string kind{};
+			if (!(fields >> kind))
+			{
+				continue;
+			}
+			if (kind == "asset")
+			{
+				ProxyAsset asset{};
+				std::string distance{};
+				ASSERT_TRUE(fields >> asset.guid >> distance >> asset.name) << line;
+				assets.push_back(asset);
+			}
+			else if (kind == "place")
+			{
+				std::string hex{};
+				ProxyPlacement placement{};
+				ASSERT_TRUE(fields >> hex >> placement.weight >> placement.position[0] >> placement.position[1] >> placement.position[2]) << line;
+				placementsOf[hex].push_back(placement);
+			}
+			else if (kind == "cooked")
+			{
+				std::string rest{};
+				std::getline(fields >> std::ws, rest);
+				materialsDir = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+			}
+			else if (kind == "variant")
+			{
+				ASSERT_TRUE(fields >> tokens) << line;
+			}
+			else if (kind == "threshold")
+			{
+				ASSERT_TRUE(fields >> threshold) << line;
+			}
+			else if (kind != "views" && kind != "masks")
+			{
+				FAIL() << "知らない行: " << line;
+			}
+		}
+		ASSERT_FALSE(assets.empty());
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::map<std::string, ProxyMaterial> materialCache{};
+		const double lodScale{ 0.5 * kScreenHeight / std::tan(static_cast<double>(Math::DegreesToRadians(static_cast<float>(0.5 * kFovYDegrees)))) };
+		std::ofstream json{ savedDir / "MeshletLeafAnatomy.json" };
+		ASSERT_TRUE(json);
+		json << "{\"threshold\":" << threshold << ",\"variant\":\"" << tokens << "\",\"assets\":[";
+		std::printf("[leaf] 資産 | c01 三角形 | 代理の切り口の三角形 | 画素 | 三角形/画素 | 根だけのインスタンス(重み付き / 数)| 切り口の根の三角形の割合 | "
+			"LOD0 → 根の三角形(段数)| 部品(≤ 12 枚の部品の三角形の割合)\n");
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			const auto source{ sources.find(assets[a].guid) };
+			ASSERT_NE(source, sources.end()) << assets[a].guid;
+			RenderMeshData input{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, input)) << assets[a].name;
+			// 抜き(Evaluate と同じ)。
+			std::vector<const ProxyAlphaMask*> slotMasks{};
+			if (const std::optional<Guid> meshGuid{ GuidFromFileHex(assets[a].guid) })
+			{
+				for (const Guid& material : LoadMeshDefaultMaterials(materialsDir, *meshGuid))
+				{
+					const std::string key{ CookedFileStem(material) };
+					auto it{ materialCache.find(key) };
+					if (it == materialCache.end())
+					{
+						it = materialCache.emplace(key, LoadProxyMaterial(materialsDir, material, kMaskMaxSize)).first;
+					}
+					slotMasks.push_back(it->second.kind == ProxyMaterialKind::Masked && it->second.mask ? &*it->second.mask : nullptr);
+				}
+			}
+			const std::vector<uint32_t> sourceSlots{ SourceTriangleSlots(input) };
+			MeshletBuildOptions options{};
+			ASSERT_TRUE(ApplyMeshletBuildVariant(options, tokens)) << tokens;
+			MeshletBuildDiagnostics diagnostics{};
+			options.diagnostics = &diagnostics;
+			RenderMeshData mesh{ input };
+			BuildMeshlets(mesh, options);
+			ASSERT_FALSE(mesh.meshlets.empty());
+
+			// クラスタの段(LOD0 = 0、グループ g の発行 = g.level + 1)と根。
+			std::vector<uint32_t> levelOf(mesh.meshlets.size(), 0);
+			for (const MeshletDagGroup& g : mesh.dagGroups)
+			{
+				for (const uint32_t m : g.generated)
+				{
+					levelOf[m] = g.level + 1;
+				}
+			}
+			const auto trianglesOf = [&](const uint32_t m) { return static_cast<uint64_t>((mesh.meshlets[m].counts >> 8) & 0xFFu); };
+			uint64_t rootClusters{ 0 }, rootTriangles{ 0 };
+			std::map<uint32_t, uint64_t> rootTrianglesByLevel{};
+			uint32_t deepestLevel{ 0 };
+			for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
+			{
+				deepestLevel = std::max(deepestLevel, levelOf[m]);
+				if (mesh.meshletCullInfo[m].parentError > 1.0e30f)
+				{
+					++rootClusters;
+					rootTriangles += trianglesOf(m);
+					rootTrianglesByLevel[levelOf[m]] += trianglesOf(m);
+				}
+			}
+			const uint64_t lod0Triangles{ input.indices.size() / 3 };
+
+			// つながっていない部品(位置で溶接した三角形の連結成分)。
+			std::vector<uint32_t> parent(input.indices.size() / 3);
+			for (uint32_t t = 0; t < parent.size(); ++t)
+			{
+				parent[t] = t;
+			}
+			const auto find = [&](uint32_t x)
+			{
+				while (parent[x] != x)
+				{
+					parent[x] = parent[parent[x]];
+					x = parent[x];
+				}
+				return x;
+			};
+			{
+				std::map<std::array<float, 3>, uint32_t> firstTriangleOfPosition{};
+				for (uint32_t t = 0; t < parent.size(); ++t)
+				{
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						const float* const p{ input.vertices[input.indices[size_t{ t } * 3 + k]].position };
+						const auto [it, inserted]{ firstTriangleOfPosition.emplace(std::array<float, 3>{ p[0], p[1], p[2] }, t) };
+						if (!inserted)
+						{
+							const uint32_t ra{ find(t) }, rb{ find(it->second) };
+							if (ra != rb)
+							{
+								parent[ra] = rb;
+							}
+						}
+					}
+				}
+			}
+			std::map<uint32_t, uint64_t> componentTriangles{};
+			for (uint32_t t = 0; t < parent.size(); ++t)
+			{
+				++componentTriangles[find(t)];
+			}
+			uint64_t smallComponentTriangles{ 0 };
+			std::vector<uint64_t> componentSizes{};
+			for (const auto& [root, count] : componentTriangles)
+			{
+				componentSizes.push_back(count);
+				smallComponentTriangles += count <= 12 ? count : 0u;
+			}
+			std::sort(componentSizes.begin(), componentSizes.end());
+
+			// c01 のインスタンスごとの切り口と画素。
+			const std::array<double, 3> center{ 0.5 * (mesh.boundsMin.GetX() + mesh.boundsMax.GetX()), 0.5 * (mesh.boundsMin.GetY() + mesh.boundsMax.GetY()),
+				0.5 * (mesh.boundsMin.GetZ() + mesh.boundsMax.GetZ()) };
+			const std::vector<ProxyPlacement>& placements{ placementsOf[assets[a].guid] };
+			double c01Triangles{ 0.0 }, cutTriangles{ 0.0 }, pixels{ 0.0 }, rootOnlyWeight{ 0.0 }, rootCutTriangles{ 0.0 };
+			uint32_t rootOnlyInstances{ 0 };
+			std::map<uint32_t, double> cutTrianglesByLevel{};
+			for (const ProxyPlacement& placement : placements)
+			{
+				const ProxyCamera camera{ CameraLookingAt(center, placement.position, lodScale) };
+				uint64_t triangles{ 0 }, rootTris{ 0 };
+				bool onlyRoots{ true };
+				for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
+				{
+					const MeshletCullInfo& cull{ mesh.meshletCullInfo[m] };
+					const bool selfOk{ ProjectClusterErrorPx(camera, cull.lodCenter, cull.lodRadius, cull.lodError) <= threshold };
+					const bool root{ cull.parentError > 1.0e30f };
+					const bool parentTooCoarse{ root || ProjectClusterErrorPx(camera, cull.parentCenter, cull.parentRadius, cull.parentError) > threshold };
+					if (!selfOk || !parentTooCoarse)
+					{
+						continue;
+					}
+					triangles += trianglesOf(m);
+					rootTris += root ? trianglesOf(m) : 0u;
+					onlyRoots = onlyRoots && root;
+					cutTrianglesByLevel[levelOf[m]] += static_cast<double>(trianglesOf(m));
+				}
+				NormalImage image{ MakeImage(mesh, camera) };
+				Rasterize(mesh, input.indices, camera, image, sourceSlots, slotMasks);
+				uint64_t covered{ 0 };
+				for (const float depth : image.depth)
+				{
+					covered += std::isfinite(depth) ? 1u : 0u;
+				}
+				c01Triangles += placement.weight;
+				cutTriangles += static_cast<double>(triangles);
+				pixels += static_cast<double>(covered);
+				rootCutTriangles += static_cast<double>(rootTris);
+				if (onlyRoots && triangles > 0)
+				{
+					rootOnlyWeight += placement.weight;
+					++rootOnlyInstances;
+				}
+			}
+			std::string rootLevels{};
+			for (const auto& [level, count] : rootTrianglesByLevel)
+			{
+				rootLevels += "L" + std::to_string(level) + ":" + std::to_string(count) + " ";
+			}
+			std::string cutLevels{};
+			for (const auto& [level, count] : cutTrianglesByLevel)
+			{
+				char cell[64]{};
+				std::snprintf(cell, sizeof(cell), "L%u:%.0f%% ", level, cutTriangles > 0.0 ? 100.0 * count / cutTriangles : 0.0);
+				cutLevels += cell;
+			}
+			std::printf("[leaf] %-26s | %8.0f | %8.0f | %8.0f | %6.2f | %5.1f%% / %u/%zu | %5.1f%% | %" PRIu64 " → %" PRIu64 "(%u 段・根 %" PRIu64 " クラスタ)"
+				" | %zu 部品(中央値 %" PRIu64 " 枚・≤ 12 枚 %.0f%%)\n",
+				assets[a].name.c_str(), c01Triangles, cutTriangles, pixels, pixels > 0.0 ? cutTriangles / pixels : 0.0,
+				c01Triangles > 0.0 ? 100.0 * rootOnlyWeight / c01Triangles : 0.0, rootOnlyInstances, placements.size(),
+				cutTriangles > 0.0 ? 100.0 * rootCutTriangles / cutTriangles : 0.0, lod0Triangles, rootTriangles, deepestLevel, rootClusters,
+				componentSizes.size(), componentSizes.empty() ? 0u : componentSizes[componentSizes.size() / 2],
+				lod0Triangles > 0 ? 100.0 * static_cast<double>(smallComponentTriangles) / static_cast<double>(lod0Triangles) : 0.0);
+			std::printf("[leaf]   根の三角形の段: %s/ 切り口の三角形の段: %s\n", rootLevels.c_str(), cutLevels.c_str());
+			// 段ごとのクラスタの誤差(lodError)÷ 境界球の半径(中央値 / 最小)と、c01 のインスタンスの画面の半径の中央値で T が許す誤差 ÷ 半径
+			// (= T ÷ 画面の半径 px)。誤差 ÷ 半径がこれを超える段は選ばれない。
+			{
+				const double ex{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX() };
+				const double ey{ mesh.boundsMax.GetY() - mesh.boundsMin.GetY() };
+				const double ez{ mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+				const double radius{ 0.5 * std::sqrt(ex * ex + ey * ey + ez * ez) };
+				std::vector<double> screenRadius{};
+				for (const ProxyPlacement& placement : placements)
+				{
+					const std::array<double, 3> d{ center[0] - placement.position[0], center[1] - placement.position[1], center[2] - placement.position[2] };
+					const double distance{ std::sqrt(Dot(d, d)) };
+					screenRadius.push_back(distance > 0.0 ? lodScale * radius / distance : 0.0);
+				}
+				std::sort(screenRadius.begin(), screenRadius.end());
+				const double medianScreenRadius{ screenRadius.empty() ? 0.0 : screenRadius[screenRadius.size() / 2] };
+				std::map<uint32_t, std::vector<double>> errorsOfLevel{};
+				for (uint32_t m = 0; m < mesh.meshlets.size(); ++m)
+				{
+					errorsOfLevel[levelOf[m]].push_back(static_cast<double>(mesh.meshletCullInfo[m].lodError) / radius);
+				}
+				std::string errors{};
+				for (auto& [level, values] : errorsOfLevel)
+				{
+					std::sort(values.begin(), values.end());
+					char cell[64]{};
+					std::snprintf(cell, sizeof(cell), "L%u:%.4f/%.4f ", level, values[values.size() / 2], values.front());
+					errors += cell;
+				}
+				std::printf("[leaf]   画面の半径の中央値 %.1f px → T が許す誤差 ÷ 半径 %.4f。段の誤差 ÷ 半径(中央値/最小): %s\n", medianScreenRadius,
+					medianScreenRadius > 0.0 ? threshold / medianScreenRadius : 0.0, errors.c_str());
+			}
+			// 段ごとの簡約(診断)。目標 = 入力の半分。持ち越し = 簡約が進まない / 小さすぎる / 退化 / グループにできない。
+			for (size_t level = 1; level < diagnostics.levels.size(); ++level)
+			{
+				const MeshletBuildLevelDiagnostics& d{ diagnostics.levels[level] };
+				if (d.inputClusters == 0)
+				{
+					continue;
+				}
+				std::printf("[leaf]   段 %zu: 入力クラスタ %" PRIu64 "・グループ %" PRIu64 "(親を作れた %" PRIu64 "・進まず %" PRIu64 "・小さすぎ %" PRIu64 "・退化 %" PRIu64
+					")・単独で根 %" PRIu64 "・三角形 %" PRIu64 " → 目標 %" PRIu64 " → 簡約 %" PRIu64 " → 部品の削除 %" PRIu64 " → 最終 %" PRIu64
+					"・持ち越した三角形 %" PRIu64 "・部品を消したグループ %" PRIu64 "・sloppy %" PRIu64 "\n",
+					level, d.inputClusters, d.groups, d.groupsProgressed, d.groupsCarriedNoProgress, d.groupsCarriedTooSmall, d.groupsCarriedEmptyEmit,
+					d.clustersUngroupable, d.inputTriangles, d.targetTriangles, d.simplifiedTriangles, d.prunedTriangles, d.finalTriangles,
+					d.carriedTriangles, d.groupsPruned, d.groupsSloppyAdopted);
+			}
+			std::fflush(stdout);
+			json << (a ? "," : "") << "{\"name\":\"" << assets[a].name << "\",\"guid\":\"" << assets[a].guid << "\",\"instances\":" << placements.size()
+				<< ",\"c01Triangles\":" << c01Triangles << ",\"cutTriangles\":" << cutTriangles << ",\"pixels\":" << pixels << ",\"rootOnlyWeight\":" << rootOnlyWeight
+				<< ",\"rootOnlyInstances\":" << rootOnlyInstances << ",\"rootCutTriangles\":" << rootCutTriangles << ",\"lod0Triangles\":" << lod0Triangles
+				<< ",\"rootTriangles\":" << rootTriangles << ",\"rootClusters\":" << rootClusters << ",\"levels\":" << deepestLevel
+				<< ",\"components\":" << componentSizes.size() << ",\"smallComponentTriangles\":" << smallComponentTriangles << "}";
+		}
+		json << "]}\n";
+	}
+
+	namespace cluster_audit
+	{
+		// クラスタ m の三角形(グローバル頂点 index × 3)と材質の枠を足す。
+		void AppendCluster(const RenderMeshData& mesh, const uint32_t m, std::vector<uint32_t>& out, std::vector<uint32_t>& slots)
+		{
+			const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+			const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
+			std::vector<uint32_t> triangleSlots(triangleCount, MeshletIsMultiMaterial(meshlet) ? 0u : MeshletSingleMaterialSlot(meshlet));
+			if (MeshletIsMultiMaterial(meshlet))
+			{
+				for (uint32_t r = 0; r < MeshletMaterialTableWords(meshlet); ++r)
+				{
+					const MeshletMaterialRange range{ UnpackMeshletMaterialRange(mesh.meshletTriangles[meshlet.triangleOffset + triangleCount + r]) };
+					for (uint32_t t = range.firstTriangle; t < range.firstTriangle + range.triangleCount && t < triangleCount; ++t)
+					{
+						triangleSlots[t] = range.slot;
+					}
+				}
+			}
+			for (uint32_t t = 0; t < triangleCount; ++t)
+			{
+				const uint32_t packed{ mesh.meshletTriangles[meshlet.triangleOffset + t] };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					out.push_back(mesh.meshletVertices[meshlet.vertexOffset + ((packed >> (8 * k)) & 0xFFu)]);
+				}
+				slots.push_back(triangleSlots[t]);
+			}
+		}
+
+		// 対称 3×3 の固有値(降順。三角関数による閉じた形)。
+		[[nodiscard]] std::array<double, 3> SymmetricEigenvalues(const double a[3][3])
+		{
+			const double p1{ a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2] };
+			const double q{ (a[0][0] + a[1][1] + a[2][2]) / 3.0 };
+			if (p1 <= 1.0e-30)
+			{
+				std::array<double, 3> e{ a[0][0], a[1][1], a[2][2] };
+				std::sort(e.begin(), e.end(), std::greater<double>{});
+				return e;
+			}
+			const double p2{ (a[0][0] - q) * (a[0][0] - q) + (a[1][1] - q) * (a[1][1] - q) + (a[2][2] - q) * (a[2][2] - q) + 2.0 * p1 };
+			const double p{ std::sqrt(p2 / 6.0) };
+			double b[3][3]{};
+			for (uint32_t i = 0; i < 3; ++i)
+			{
+				for (uint32_t j = 0; j < 3; ++j)
+				{
+					b[i][j] = (a[i][j] - (i == j ? q : 0.0)) / p;
+				}
+			}
+			const double detB{ b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1]) - b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0])
+				+ b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0]) };
+			const double r{ std::clamp(detB / 2.0, -1.0, 1.0) };
+			const double phi{ std::acos(r) / 3.0 };
+			const double pi{ static_cast<double>(Math::Pi) };
+			const double e1{ q + 2.0 * p * std::cos(phi) };
+			const double e3{ q + 2.0 * p * std::cos(phi + 2.0 * pi / 3.0) };
+			const double e2{ 3.0 * q - e1 - e3 };
+			return { e1, e2, e3 };
+		}
+
+		enum class PartKind : uint32_t
+		{
+			Thin,   // 細い(柱・手すり): 細長く、面の向きがばらつく(筒)
+			Rim,    // 縁: 細長い平らな帯(縁取り)/ 鋭い辺の多い角
+			Planar, // 平面
+			Other,  // 曲面・その他
+			Lod0,   // LOD0 のクラスタ(誤差 0。分類しない)
+			Count,
+		};
+		constexpr const char* kPartNames[]{ "細い(柱・手すり)", "縁(帯・角)", "平面", "曲面・その他", "LOD0" };
+
+		struct ClusterShape final
+		{
+			double coherence{ 0.0 };  // |Σ 面積 × 法線| ÷ Σ 面積(1 = 平ら)
+			double elongation{ 0.0 }; // √(λ2 ÷ λ1)(位置の主成分。小さい = 細長い)
+			double sharpShare{ 0.0 }; // クラスタ内の辺のうち二面角 > 45° の割合
+		};
+
+		// クラスタの三角形(グローバル頂点 index × 3)の形。位置は座標のビット列で溶接する。
+		[[nodiscard]] ClusterShape ShapeOf(const RenderMeshData& mesh, const std::vector<uint32_t>& triangles)
+		{
+			ClusterShape shape{};
+			std::array<double, 3> normalSum{ 0.0, 0.0, 0.0 };
+			double areaSum{ 0.0 };
+			std::map<std::array<float, 3>, uint32_t> positionId{};
+			std::vector<std::array<double, 3>> positions{};
+			std::vector<std::array<double, 3>> faceNormals{};
+			std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> edges{};
+			for (size_t t = 0; t + 2 < triangles.size(); t += 3)
+			{
+				uint32_t ids[3]{};
+				std::array<double, 3> p[3]{};
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const float* const v{ mesh.vertices[triangles[t + k]].position };
+					const auto [it, inserted]{ positionId.emplace(std::array<float, 3>{ v[0], v[1], v[2] }, static_cast<uint32_t>(positions.size())) };
+					if (inserted)
+					{
+						positions.push_back({ v[0], v[1], v[2] });
+					}
+					ids[k] = it->second;
+					p[k] = positions[ids[k]];
+				}
+				const std::array<double, 3> e1{ p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+				const std::array<double, 3> e2{ p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+				const std::array<double, 3> c{ e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+				const double len{ std::sqrt(Dot(c, c)) };
+				areaSum += 0.5 * len;
+				for (uint32_t a = 0; a < 3; ++a)
+				{
+					normalSum[a] += 0.5 * c[a];
+				}
+				faceNormals.push_back(len > 0.0 ? std::array<double, 3>{ c[0] / len, c[1] / len, c[2] / len } : std::array<double, 3>{ 0.0, 0.0, 0.0 });
+				const uint32_t face{ static_cast<uint32_t>(faceNormals.size() - 1) };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const uint32_t a{ ids[k] }, b{ ids[(k + 1) % 3] };
+					edges[{ std::min(a, b), std::max(a, b) }].push_back(face);
+				}
+			}
+			shape.coherence = areaSum > 0.0 ? std::sqrt(Dot(normalSum, normalSum)) / areaSum : 0.0;
+			// 位置の主成分。
+			std::array<double, 3> mean{ 0.0, 0.0, 0.0 };
+			for (const auto& q : positions)
+			{
+				for (uint32_t a = 0; a < 3; ++a)
+				{
+					mean[a] += q[a] / static_cast<double>(positions.size());
+				}
+			}
+			double cov[3][3]{};
+			for (const auto& q : positions)
+			{
+				for (uint32_t i = 0; i < 3; ++i)
+				{
+					for (uint32_t j = 0; j < 3; ++j)
+					{
+						cov[i][j] += (q[i] - mean[i]) * (q[j] - mean[j]);
+					}
+				}
+			}
+			const std::array<double, 3> eig{ SymmetricEigenvalues(cov) };
+			shape.elongation = eig[0] > 0.0 ? std::sqrt(std::max(eig[1], 0.0) / eig[0]) : 1.0;
+			uint32_t internalEdges{ 0 }, sharpEdges{ 0 };
+			const double sharpCos{ std::cos(static_cast<double>(Math::DegreesToRadians(45.0f))) };
+			for (const auto& [edge, faces] : edges)
+			{
+				if (faces.size() != 2)
+				{
+					continue;
+				}
+				++internalEdges;
+				sharpEdges += Dot(faceNormals[faces[0]], faceNormals[faces[1]]) < sharpCos ? 1u : 0u;
+			}
+			shape.sharpShare = internalEdges > 0 ? static_cast<double>(sharpEdges) / internalEdges : 0.0;
+			return shape;
+		}
+
+		[[nodiscard]] PartKind KindOf(const ClusterShape& shape)
+		{
+			if (shape.elongation < 0.25)
+			{
+				return shape.coherence < 0.8 ? PartKind::Thin : PartKind::Rim;
+			}
+			if (shape.coherence >= 0.95)
+			{
+				return PartKind::Planar;
+			}
+			return shape.sharpShare >= 0.2 ? PartKind::Rim : PartKind::Other;
+		}
+	}
+
+	// クラスタごとの誤差の見積もりと実際(MeshletCookQuality.md §62)。依頼 = Samples/Sandbox/Saved/MeshletClusterAuditRequest.txt
+	// (`cooked` / `asset` / `place` / `variant` / `threshold` は DISABLED_LeafAnatomy と同じ)。配置ありの代理の視点ごとに、T の切り口のクラスタについて
+	// 予測 = 実行時と同じ式の画面上の誤差(px)、実際 = max(輪郭のずれ, 面のずれ):
+	//   輪郭のずれ(px)= (切り口だけが描いた画素 + LOD0 だけが描いた画素)÷ 切り口の輪郭の画素(背景に接する画素)。LOD0 だけが描いた画素は、
+	//   その画素の LOD0 のクラスタから DAG を上へたどって切り口に入っている祖先のうち、画面上の重心が最も近いものへ帰属する。
+	//   面のずれ(px)= 両方が描いた画素の奥行きの差 × 焦点距離 ÷ 奥行き の中央値(上限 16)。
+	// 分類: 予測 ≫ 実際(実際 < 予測 ÷ 4)/ 予測 ≪ 実際(実際 > 2 × 予測 かつ > 0.5 px)/ 合う。重み = クラスタの三角形。
+	// 部品の種類はクラスタの形から推定(cluster_audit::KindOf)。出力 = 標準出力の表と Samples/Sandbox/Saved/MeshletClusterAudit.json。
+	TEST(MeshletProxyMetric, DISABLED_ClusterErrorAudit)
+	{
+		using namespace cluster_audit;
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletClusterAuditRequest.txt" };
+		ASSERT_TRUE(request) << "依頼が無い";
+		std::vector<ProxyAsset> assets{};
+		std::map<std::string, std::vector<ProxyPlacement>> placementsOf{};
+		std::filesystem::path materialsDir{ cookedDir };
+		std::string tokens{};
+		double threshold{ kBaseThreshold };
+		uint32_t viewCount{ 6 };
+		double supersample{ 1.0 };
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			line = line.substr(0, line.find('#'));
+			std::istringstream fields{ line };
+			std::string kind{};
+			if (!(fields >> kind))
+			{
+				continue;
+			}
+			if (kind == "asset")
+			{
+				ProxyAsset asset{};
+				std::string distance{};
+				ASSERT_TRUE(fields >> asset.guid >> distance >> asset.name) << line;
+				assets.push_back(asset);
+			}
+			else if (kind == "place")
+			{
+				std::string hex{};
+				ProxyPlacement placement{};
+				ASSERT_TRUE(fields >> hex >> placement.weight >> placement.position[0] >> placement.position[1] >> placement.position[2]) << line;
+				placementsOf[hex].push_back(placement);
+			}
+			else if (kind == "cooked")
+			{
+				std::string rest{};
+				std::getline(fields >> std::ws, rest);
+				materialsDir = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+			}
+			else if (kind == "variant")
+			{
+				ASSERT_TRUE(fields >> tokens) << line;
+			}
+			else if (kind == "threshold")
+			{
+				ASSERT_TRUE(fields >> threshold) << line;
+			}
+			else if (kind == "views")
+			{
+				ASSERT_TRUE(fields >> viewCount) << line;
+			}
+			else if (kind == "supersample")
+			{
+				ASSERT_TRUE(fields >> supersample) << line;
+				ASSERT_GE(supersample, 1.0);
+			}
+			else if (kind != "masks")
+			{
+				FAIL() << "知らない行: " << line;
+			}
+		}
+		ASSERT_FALSE(assets.empty());
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::map<std::string, ProxyMaterial> materialCache{};
+		constexpr uint32_t kNoTag{ 0xFFFFFFFFu };
+		constexpr uint32_t kKinds{ static_cast<uint32_t>(PartKind::Count) };
+		// [種類][0 = 予測 ≫ 実際 / 1 = 合う / 2 = 予測 ≪ 実際] の三角形(全資産・全視点の和)。
+		double total[kKinds][3]{};
+		std::ofstream json{ savedDir / "MeshletClusterAudit.json" };
+		ASSERT_TRUE(json);
+		json << "{\"threshold\":" << threshold << ",\"variant\":\"" << tokens << "\",\"clusters\":[";
+		bool firstRow{ true };
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			const auto source{ sources.find(assets[a].guid) };
+			ASSERT_NE(source, sources.end()) << assets[a].guid;
+			RenderMeshData input{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, input)) << assets[a].name;
+			std::vector<const ProxyAlphaMask*> slotMasks{};
+			if (const std::optional<Guid> meshGuid{ GuidFromFileHex(assets[a].guid) })
+			{
+				for (const Guid& material : LoadMeshDefaultMaterials(materialsDir, *meshGuid))
+				{
+					const std::string key{ CookedFileStem(material) };
+					auto it{ materialCache.find(key) };
+					if (it == materialCache.end())
+					{
+						it = materialCache.emplace(key, LoadProxyMaterial(materialsDir, material, kMaskMaxSize)).first;
+					}
+					slotMasks.push_back(it->second.kind == ProxyMaterialKind::Masked && it->second.mask ? &*it->second.mask : nullptr);
+				}
+			}
+			MeshletBuildOptions options{};
+			ASSERT_TRUE(ApplyMeshletBuildVariant(options, tokens)) << tokens;
+			RenderMeshData mesh{ input };
+			BuildMeshlets(mesh, options);
+			ASSERT_FALSE(mesh.meshlets.empty());
+			const uint32_t clusterCount{ static_cast<uint32_t>(mesh.meshlets.size()) };
+			std::vector<uint32_t> levelOf(clusterCount, 0), memberGroupOf(clusterCount, kNoTag);
+			for (uint32_t g = 0; g < mesh.dagGroups.size(); ++g)
+			{
+				for (const uint32_t m : mesh.dagGroups[g].generated)
+				{
+					levelOf[m] = mesh.dagGroups[g].level + 1;
+				}
+				for (const uint32_t m : mesh.dagGroups[g].members)
+				{
+					memberGroupOf[m] = g;
+				}
+			}
+			// 参照 = LOD0 のクラスタの三角形(札 = クラスタ番号)。
+			std::vector<uint32_t> lod0Triangles{}, lod0Slots{}, lod0Tags{};
+			for (uint32_t m = 0; m < clusterCount; ++m)
+			{
+				if (levelOf[m] != 0)
+				{
+					continue;
+				}
+				const size_t before{ lod0Slots.size() };
+				AppendCluster(mesh, m, lod0Triangles, lod0Slots);
+				lod0Tags.insert(lod0Tags.end(), lod0Slots.size() - before, m);
+			}
+			// クラスタの形(一度だけ)。
+			std::vector<std::optional<PartKind>> kindOf(clusterCount);
+			const auto kindOfCluster = [&](const uint32_t m)
+			{
+				if (!kindOf[m])
+				{
+					std::vector<uint32_t> tris{}, slots{};
+					AppendCluster(mesh, m, tris, slots);
+					kindOf[m] = levelOf[m] == 0 ? PartKind::Lod0 : KindOf(ShapeOf(mesh, tris));
+				}
+				return *kindOf[m];
+			};
+			std::vector<ProxyPlacement> placements{ placementsOf[assets[a].guid] };
+			ASSERT_FALSE(placements.empty()) << assets[a].name << ": place 行が無い";
+			const std::vector<ProxyCamera> cameras{ CamerasFromPlacements(mesh, placements, viewCount) };
+			double assetTotal[kKinds][3]{};
+			for (size_t c = 0; c < cameras.size(); ++c)
+			{
+				const ProxyCamera& camera{ cameras[c] };
+				ProxyCamera drawCamera{ camera }; // 描画だけ超標本(選択は camera)
+				drawCamera.focal *= supersample;
+				drawCamera.supersample = supersample;
+				NormalImage reference{ MakeImage(mesh, drawCamera) };
+				reference.tag.assign(reference.depth.size(), kNoTag);
+				Rasterize(mesh, lod0Triangles, drawCamera, reference, lod0Slots, slotMasks, &lod0Tags);
+				// 切り口(実行時と同じ式)。
+				std::vector<uint8_t> inCut(clusterCount, 0);
+				std::vector<uint32_t> cutTriangles{}, cutSlots{}, cutTags{};
+				for (uint32_t m = 0; m < clusterCount; ++m)
+				{
+					const MeshletCullInfo& cull{ mesh.meshletCullInfo[m] };
+					const bool selfOk{ ProjectClusterErrorPx(camera, cull.lodCenter, cull.lodRadius, cull.lodError) <= threshold };
+					const bool root{ cull.parentError > 1.0e30f };
+					const bool parentTooCoarse{ root || ProjectClusterErrorPx(camera, cull.parentCenter, cull.parentRadius, cull.parentError) > threshold };
+					if (selfOk && parentTooCoarse)
+					{
+						inCut[m] = 1;
+						const size_t before{ cutSlots.size() };
+						AppendCluster(mesh, m, cutTriangles, cutSlots);
+						cutTags.insert(cutTags.end(), cutSlots.size() - before, m);
+					}
+				}
+				NormalImage image{ reference };
+				std::fill(image.depth.begin(), image.depth.end(), std::numeric_limits<float>::infinity());
+				std::fill(image.normal.begin(), image.normal.end(), std::array<uint8_t, 3>{ 0, 0, 0 });
+				std::fill(image.tag.begin(), image.tag.end(), kNoTag);
+				Rasterize(mesh, cutTriangles, drawCamera, image, cutSlots, slotMasks, &cutTags);
+				// クラスタごとの集計。1 周目: 画素・重心・輪郭・面のずれ・切り口だけの画素。
+				struct Acc final
+				{
+					double pixels{ 0.0 }, cx{ 0.0 }, cy{ 0.0 }, boundary{ 0.0 }, extra{ 0.0 }, lost{ 0.0 };
+					double normalDiffSum{ 0.0 }, normalDiff8{ 0.0 }; // 両方が描いた画素の法線ビューの差(3 成分の最大)の和 / > 8 の画素
+					std::vector<double> surface{};
+				};
+				std::map<uint32_t, Acc> acc{};
+				const uint32_t w{ image.width }, h{ image.height };
+				for (uint32_t y = 0; y < h; ++y)
+				{
+					for (uint32_t x = 0; x < w; ++x)
+					{
+						const size_t i{ size_t{ y } * w + x };
+						const uint32_t tag{ image.tag[i] };
+						if (tag == kNoTag)
+						{
+							continue;
+						}
+						Acc& cell{ acc[tag] };
+						cell.pixels += 1.0;
+						cell.cx += x;
+						cell.cy += y;
+						const bool edge{ x == 0 || y == 0 || x + 1 == w || y + 1 == h || image.tag[i - 1] == kNoTag || image.tag[i + 1] == kNoTag
+							|| image.tag[i - w] == kNoTag || image.tag[i + w] == kNoTag };
+						cell.boundary += edge ? 1.0 : 0.0;
+						if (!std::isfinite(reference.depth[i]))
+						{
+							cell.extra += 1.0;
+						}
+						else
+						{
+							const double d{ std::abs(static_cast<double>(image.depth[i]) - reference.depth[i]) * camera.focal / reference.depth[i] }; // 元の画素単位
+							cell.surface.push_back(std::min(d, 16.0));
+							int32_t nd{ 0 };
+							for (uint32_t k = 0; k < 3; ++k)
+							{
+								nd = std::max(nd, std::abs(int32_t{ image.normal[i][k] } - int32_t{ reference.normal[i][k] }));
+							}
+							cell.normalDiffSum += nd;
+							cell.normalDiff8 += nd > 8 ? 1.0 : 0.0;
+						}
+					}
+				}
+				// 2 周目: LOD0 だけが描いた画素を、切り口に入っている祖先のうち重心が最も近いものへ。
+				std::map<uint32_t, std::vector<uint32_t>> ancestorsOf{};
+				const auto cutAncestors = [&](const uint32_t m0) -> const std::vector<uint32_t>&
+				{
+					auto it{ ancestorsOf.find(m0) };
+					if (it != ancestorsOf.end())
+					{
+						return it->second;
+					}
+					std::vector<uint32_t> found{}, stack{ m0 };
+					std::vector<uint8_t> seen(clusterCount, 0);
+					while (!stack.empty())
+					{
+						const uint32_t m{ stack.back() };
+						stack.pop_back();
+						if (seen[m] != 0)
+						{
+							continue;
+						}
+						seen[m] = 1;
+						if (inCut[m] != 0)
+						{
+							found.push_back(m);
+							continue;
+						}
+						if (memberGroupOf[m] != kNoTag)
+						{
+							for (const uint32_t parent : mesh.dagGroups[memberGroupOf[m]].generated)
+							{
+								stack.push_back(parent);
+							}
+						}
+					}
+					return ancestorsOf.emplace(m0, std::move(found)).first->second;
+				};
+				for (uint32_t y = 0; y < h; ++y)
+				{
+					for (uint32_t x = 0; x < w; ++x)
+					{
+						const size_t i{ size_t{ y } * w + x };
+						if (image.tag[i] != kNoTag || reference.tag[i] == kNoTag)
+						{
+							continue;
+						}
+						const std::vector<uint32_t>& candidates{ cutAncestors(reference.tag[i]) };
+						uint32_t best{ kNoTag };
+						double bestDistance{ std::numeric_limits<double>::infinity() };
+						for (const uint32_t candidate : candidates)
+						{
+							const auto found{ acc.find(candidate) };
+							if (found == acc.end() || found->second.pixels <= 0.0)
+							{
+								best = best == kNoTag ? candidate : best;
+								continue;
+							}
+							const double dx{ found->second.cx / found->second.pixels - x }, dy{ found->second.cy / found->second.pixels - y };
+							const double distance{ dx * dx + dy * dy };
+							if (distance < bestDistance)
+							{
+								bestDistance = distance;
+								best = candidate;
+							}
+						}
+						if (best != kNoTag)
+						{
+							acc[best].lost += 1.0;
+						}
+					}
+				}
+				for (auto& [m, cell] : acc)
+				{
+					const MeshletCullInfo& cull{ mesh.meshletCullInfo[m] };
+					const double predicted{ levelOf[m] == 0 ? 0.0 : ProjectClusterErrorPx(camera, cull.lodCenter, cull.lodRadius, cull.lodError) };
+					// 輪郭のずれ = 変わった画素 ÷ 輪郭の画素(超標本の画素)を元の画素単位へ(÷ 倍率)。
+					const double silhouette{ (cell.extra + cell.lost) / std::max(cell.boundary, 1.0) / supersample };
+					double surface{ 0.0 }, surfaceP90{ 0.0 };
+					if (!cell.surface.empty())
+					{
+						std::sort(cell.surface.begin(), cell.surface.end());
+						surface = cell.surface[cell.surface.size() / 2];
+						surfaceP90 = cell.surface[(cell.surface.size() * 9) / 10];
+					}
+					const double actual{ std::max(silhouette, surface) };
+					const PartKind kind{ kindOfCluster(m) };
+					uint32_t bucket{ 1 };
+					if (kind != PartKind::Lod0)
+					{
+						bucket = actual < predicted / 4.0 ? 0u : (actual > 2.0 * predicted && actual > 0.5 ? 2u : 1u);
+					}
+					const double triangles{ static_cast<double>((mesh.meshlets[m].counts >> 8) & 0xFFu) };
+					assetTotal[static_cast<uint32_t>(kind)][bucket] += triangles;
+					total[static_cast<uint32_t>(kind)][bucket] += triangles;
+					json << (firstRow ? "" : ",") << "{\"asset\":\"" << assets[a].name << "\",\"view\":" << c << ",\"cluster\":" << m << ",\"level\":" << levelOf[m]
+						<< ",\"kind\":" << static_cast<uint32_t>(kind) << ",\"triangles\":" << triangles << ",\"predicted\":" << predicted
+						<< ",\"silhouette\":" << silhouette << ",\"surface\":" << surface << ",\"surfaceP90\":" << surfaceP90
+						<< ",\"normalDiffMean\":" << (cell.surface.empty() ? 0.0 : cell.normalDiffSum / static_cast<double>(cell.surface.size()))
+						<< ",\"normalDiff8Share\":" << (cell.surface.empty() ? 0.0 : cell.normalDiff8 / static_cast<double>(cell.surface.size()))
+						<< ",\"pixels\":" << cell.pixels / (supersample * supersample) << ",\"extra\":" << cell.extra
+						<< ",\"lost\":" << cell.lost << ",\"boundary\":" << cell.boundary << "}";
+					firstRow = false;
+				}
+			}
+			double assetSum{ 0.0 };
+			for (uint32_t k = 0; k < kKinds; ++k)
+			{
+				assetSum += assetTotal[k][0] + assetTotal[k][1] + assetTotal[k][2];
+			}
+			std::printf("[clusteraudit] %-28s", assets[a].name.c_str());
+			for (uint32_t k = 0; k < kKinds; ++k)
+			{
+				const double sum{ assetTotal[k][0] + assetTotal[k][1] + assetTotal[k][2] };
+				if (sum <= 0.0)
+				{
+					continue;
+				}
+				std::printf(" | %s %.0f%%(≫ %.0f%%・≪ %.0f%%)", kPartNames[k], 100.0 * sum / assetSum, 100.0 * assetTotal[k][0] / sum, 100.0 * assetTotal[k][2] / sum);
+			}
+			std::printf("\n");
+			std::fflush(stdout);
+		}
+		json << "]}\n";
+		double all{ 0.0 };
+		for (uint32_t k = 0; k < kKinds; ++k)
+		{
+			all += total[k][0] + total[k][1] + total[k][2];
+		}
+		std::printf("[clusteraudit] 全体(三角形の重み): 種類 | 割合 | 予測 ≫ 実際 | 合う | 予測 ≪ 実際\n");
+		for (uint32_t k = 0; k < kKinds; ++k)
+		{
+			const double sum{ total[k][0] + total[k][1] + total[k][2] };
+			if (sum <= 0.0)
+			{
+				continue;
+			}
+			std::printf("[clusteraudit] %s | %.1f%% | %.1f%% | %.1f%% | %.1f%%\n", kPartNames[k], 100.0 * sum / all, 100.0 * total[k][0] / sum,
+				100.0 * total[k][1] / sum, 100.0 * total[k][2] / sum);
+		}
+	}
+
+	namespace whole_lod
+	{
+		/** 簡約した三角形の 1 段(描く三角形 = mesh の頂点の index)。 */
+		struct Level final
+		{
+			RenderMeshData mesh{}; // 頂点の持ち主(外のメッシュ・Hoppe の足した頂点)。空 = 元の入力の頂点を使う
+			std::vector<uint32_t> indices{};
+		};
+
+		// 外のメッシュ(c01 の UE の出力を変換したもの)。形式 = u32 頂点数・u32 index 数・頂点ごとに位置 3 + 法線 3 の float・index(u32)。
+		[[nodiscard]] bool LoadExternal(const std::filesystem::path& path, Level& level)
+		{
+			std::ifstream in{ path, std::ios::binary };
+			if (!in)
+			{
+				return false;
+			}
+			uint32_t vertexCount{ 0 }, indexCount{ 0 };
+			in.read(reinterpret_cast<char*>(&vertexCount), 4);
+			in.read(reinterpret_cast<char*>(&indexCount), 4);
+			std::vector<float> data(size_t{ vertexCount } * 6);
+			in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size() * sizeof(float)));
+			level.indices.resize(indexCount);
+			in.read(reinterpret_cast<char*>(level.indices.data()), static_cast<std::streamsize>(level.indices.size() * sizeof(uint32_t)));
+			if (!in)
+			{
+				return false;
+			}
+			level.mesh.vertices.resize(vertexCount);
+			for (uint32_t v = 0; v < vertexCount; ++v)
+			{
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					level.mesh.vertices[v].position[k] = data[size_t{ v } * 6 + k];
+					level.mesh.vertices[v].normal[k] = data[size_t{ v } * 6 + 3 + k];
+				}
+			}
+			return true;
+		}
+
+		// 段 1 つを外のメッシュと同じ形式で書く(使う頂点だけに詰める)。§65 の単体レベルの確認で glTF に組む。
+		void WriteLevel(const std::filesystem::path& path, const RenderMeshData& mesh, const std::vector<uint32_t>& indices)
+		{
+			std::vector<uint32_t> remap(mesh.vertices.size(), 0xFFFFFFFFu);
+			std::vector<float> data{};
+			std::vector<uint32_t> out{};
+			for (const uint32_t v : indices)
+			{
+				if (remap[v] == 0xFFFFFFFFu)
+				{
+					remap[v] = static_cast<uint32_t>(data.size() / 6);
+					const StaticMeshVertex& vertex{ mesh.vertices[v] };
+					data.insert(data.end(), { vertex.position[0], vertex.position[1], vertex.position[2], vertex.normal[0], vertex.normal[1], vertex.normal[2] });
+				}
+				out.push_back(remap[v]);
+			}
+			std::ofstream file{ path, std::ios::binary };
+			const uint32_t header[2]{ static_cast<uint32_t>(data.size() / 6), static_cast<uint32_t>(out.size()) };
+			file.write(reinterpret_cast<const char*>(header), sizeof(header));
+			file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size() * sizeof(float)));
+			file.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(uint32_t)));
+		}
+
+		// 位置の代表(座標のビット列が同じ = 同じ代表)。SimplifyHoppe の positionRemap。
+		[[nodiscard]] std::vector<uint32_t> PositionRemap(const RenderMeshData& mesh)
+		{
+			std::vector<uint32_t> out(mesh.vertices.size());
+			std::map<std::array<float, 3>, uint32_t> seen{};
+			for (uint32_t v = 0; v < mesh.vertices.size(); ++v)
+			{
+				const float* const p{ mesh.vertices[v].position };
+				out[v] = seen.emplace(std::array<float, 3>{ p[0], p[1], p[2] }, v).first->second;
+			}
+			return out;
+		}
+
+		// 視点ごとに、誤差 target に達する三角形数を段々(三角形の多い順、先頭 = LOD0 の誤差 0)から補間する(誤差で三角形数の対数を線形補間)。
+		// 粗い端でも target に届かなければ粗い端の三角形数(clamped = true)。
+		[[nodiscard]] double TrianglesAtError(const std::vector<std::pair<double, double>>& ladder, const double target, bool& clamped)
+		{
+			for (size_t i = 0; i + 1 < ladder.size(); ++i)
+			{
+				const auto [n0, e0]{ ladder[i] };
+				const auto [n1, e1]{ ladder[i + 1] };
+				if (e0 <= target && target <= e1)
+				{
+					if (e1 == e0 || n0 <= 0.0 || n1 <= 0.0)
+					{
+						return n0;
+					}
+					const double t{ (target - e0) / (e1 - e0) };
+					return std::exp(std::log(n0) + t * (std::log(n1) - std::log(n0)));
+				}
+			}
+			clamped = true;
+			return ladder.empty() ? 0.0 : ladder.back().first;
+		}
+	}
+
+	// DAG の作り方の損と簡約器の損の切り分け(MeshletCookQuality.md §65)。依頼 = Samples/Sandbox/Saved/MeshletWholeLodRequest.txt:
+	//   `asset` / `place` / `views`(配置ありの代理と同じ)/ `external <GUID の 16 進> <ファイル>`(UE の全体 1 回の簡約の段 1 つ。何行でも)。
+	// 視点ごとに、(a) 既定の DAG の T 0.8 の切り口の誤差(平均誤差 = 法線の差の和)を目標にして、同じ誤差に要る三角形を
+	//   (b) meshoptimizer の全体 1 回の簡約(§19 の現設定: 法線 0.5・UV0 0.25・ErrorAbsolute | Permissive。固定なし)の段々、
+	//   (bH) Hoppe の全体 1 回の簡約(cook の既定の Hoppe の設定。固定なし)の段々、(c) 外のメッシュの段々 から補間する。
+	// 段々 = 元の三角形の 2^(-k/2)(k = 1..、64 枚まで)。Masked の抜きは描かない(葉の資産は対象外)。出力 = 標準出力と MeshletWholeLod.json。
+	TEST(MeshletProxyMetric, DISABLED_WholeLodCompare)
+	{
+		using namespace whole_lod;
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletWholeLodRequest.txt" };
+		ASSERT_TRUE(request) << "依頼が無い";
+		std::vector<ProxyAsset> assets{};
+		std::map<std::string, std::vector<ProxyPlacement>> placementsOf{};
+		std::map<std::string, std::vector<std::filesystem::path>> externalOf{};
+		uint32_t viewCount{ 6 };
+		std::filesystem::path dumpDir{}; // 空でなければ、元・(b)・(bH) の段々をここへ書く(<GUID>__<種類>__<三角形>.bin)
+		bool variants{ false };
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			line = line.substr(0, line.find('#'));
+			std::istringstream fields{ line };
+			std::string kind{};
+			if (!(fields >> kind))
+			{
+				continue;
+			}
+			if (kind == "asset")
+			{
+				ProxyAsset asset{};
+				std::string distance{};
+				ASSERT_TRUE(fields >> asset.guid >> distance >> asset.name) << line;
+				assets.push_back(asset);
+			}
+			else if (kind == "place")
+			{
+				std::string hex{};
+				ProxyPlacement placement{};
+				ASSERT_TRUE(fields >> hex >> placement.weight >> placement.position[0] >> placement.position[1] >> placement.position[2]) << line;
+				placementsOf[hex].push_back(placement);
+			}
+			else if (kind == "external")
+			{
+				std::string hex{}, rest{};
+				ASSERT_TRUE(fields >> hex) << line;
+				std::getline(fields >> std::ws, rest);
+				externalOf[hex].push_back(std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } });
+			}
+			else if (kind == "views")
+			{
+				ASSERT_TRUE(fields >> viewCount) << line;
+			}
+			else if (kind == "variants")
+			{
+				variants = true; // §68: 全体 1 回の簡約の切り替え(prune / noattr / sloppy)も書き出す
+			}
+			else if (kind == "dump")
+			{
+				std::string rest{};
+				std::getline(fields >> std::ws, rest);
+				dumpDir = std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(rest.c_str()) } };
+				std::filesystem::create_directories(dumpDir);
+			}
+			else if (kind != "cooked" && kind != "masks")
+			{
+				FAIL() << "知らない行: " << line;
+			}
+		}
+		ASSERT_FALSE(assets.empty());
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::ofstream json{ savedDir / "MeshletWholeLod.json" };
+		ASSERT_TRUE(json);
+		json << "{\"assets\":[";
+		for (size_t a = 0; a < assets.size(); ++a)
+		{
+			const auto source{ sources.find(assets[a].guid) };
+			ASSERT_NE(source, sources.end()) << assets[a].guid;
+			RenderMeshData input{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, input)) << assets[a].name;
+			const std::vector<ProxyPlacement>& placements{ placementsOf[assets[a].guid] };
+			ASSERT_FALSE(placements.empty()) << assets[a].name;
+			RenderMeshData dag{ input };
+			BuildMeshlets(dag, MeshletBuildOptions{});
+			const std::vector<ProxyCamera> cameras{ CamerasFromPlacements(dag, placements, viewCount) };
+			const uint64_t lod0Triangles{ input.indices.size() / 3 };
+
+			// 部品の種類(LOD0 のクラスタの形の三角形の重み。cluster_audit::KindOf)。
+			double kindTriangles[static_cast<uint32_t>(cluster_audit::PartKind::Count)]{};
+			{
+				std::vector<uint8_t> generated(dag.meshlets.size(), 0);
+				for (const MeshletDagGroup& g : dag.dagGroups)
+				{
+					for (const uint32_t m : g.generated)
+					{
+						generated[m] = 1;
+					}
+				}
+				for (uint32_t m = 0; m < dag.meshlets.size(); ++m)
+				{
+					if (generated[m] != 0)
+					{
+						continue;
+					}
+					std::vector<uint32_t> tris{}, slots{};
+					cluster_audit::AppendCluster(dag, m, tris, slots);
+					kindTriangles[static_cast<uint32_t>(cluster_audit::KindOf(cluster_audit::ShapeOf(dag, tris)))] += static_cast<double>(tris.size() / 3);
+				}
+			}
+
+			// 参照(LOD0)と、(a) の T 0.8 の切り口の誤差・三角形。
+			std::vector<NormalImage> references{};
+			std::vector<double> target(cameras.size(), 0.0), dagTriangles(cameras.size(), 0.0);
+			const auto errorOf = [&](const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const size_t c)
+			{
+				NormalImage image{ references[c] };
+				std::fill(image.depth.begin(), image.depth.end(), std::numeric_limits<float>::infinity());
+				std::fill(image.normal.begin(), image.normal.end(), std::array<uint8_t, 3>{ 0, 0, 0 });
+				Rasterize(mesh, indices, cameras[c], image);
+				return static_cast<double>(Compare(image, references[c]).sumAbs);
+			};
+			for (size_t c = 0; c < cameras.size(); ++c)
+			{
+				NormalImage reference{ MakeImage(input, cameras[c]) };
+				Rasterize(input, input.indices, cameras[c], reference);
+				references.push_back(std::move(reference));
+			}
+			for (size_t c = 0; c < cameras.size(); ++c)
+			{
+				const std::vector<uint32_t> cut{ CutTriangles(dag, cameras[c], kBaseThreshold) };
+				target[c] = errorOf(dag, cut, c);
+				dagTriangles[c] = static_cast<double>(cut.size() / 3);
+			}
+
+			// 段々の三角形数(元の 2^(-k/2)、64 枚まで)。
+			std::vector<size_t> targets{};
+			for (uint32_t k = 1; k < 40; ++k)
+			{
+				const size_t t{ static_cast<size_t>(static_cast<double>(lod0Triangles) * std::pow(2.0, -0.5 * k)) };
+				if (t < 64)
+				{
+					break;
+				}
+				targets.push_back(t);
+			}
+			// ladder[c] = (三角形, 誤差) の列。先頭 = LOD0。
+			const auto evaluateLadder = [&](const std::vector<Level>& levels, const char* label, double& outSum, uint32_t& outClamped)
+			{
+				outSum = 0.0;
+				outClamped = 0;
+				for (size_t c = 0; c < cameras.size(); ++c)
+				{
+					std::vector<std::pair<double, double>> ladder{ { static_cast<double>(lod0Triangles), 0.0 } };
+					for (const Level& level : levels)
+					{
+						const RenderMeshData& mesh{ level.mesh.vertices.empty() ? input : level.mesh };
+						ladder.emplace_back(static_cast<double>(level.indices.size() / 3), errorOf(mesh, level.indices, c));
+					}
+					// 誤差は粗くなるほど増えるはずだが、揺れで逆転したら累積最大にする(補間を単調に)。
+					for (size_t i = 1; i < ladder.size(); ++i)
+					{
+						ladder[i].second = std::max(ladder[i].second, ladder[i - 1].second);
+					}
+					bool clamped{ false };
+					outSum += target[c] <= 0.0 ? static_cast<double>(lod0Triangles) : TrianglesAtError(ladder, target[c], clamped);
+					outClamped += clamped ? 1u : 0u;
+				}
+				(void)label;
+			};
+			// (b) meshoptimizer。
+			std::vector<Level> meshoptLevels{};
+			{
+				const float weights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
+				const uint32_t options{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) };
+				for (const size_t t : targets)
+				{
+					Level level{};
+					level.indices.assign(input.indices.size(), 0);
+					float error{ 0.0f };
+					level.indices.resize(meshopt_simplifyWithAttributes(level.indices.data(), input.indices.data(), input.indices.size(), input.vertices[0].position,
+						input.vertices.size(), sizeof(StaticMeshVertex), input.vertices[0].normal, sizeof(StaticMeshVertex), weights, 5, nullptr, t * 3, FLT_MAX,
+						options, &error));
+					// §68: 目標に届いたか(目標・結果・meshoptimizer の返す誤差)
+					std::printf("[wholelodb] %s meshopt target %zu result %zu error %.6g\n", assets[a].name.c_str(), t, level.indices.size() / 3, static_cast<double>(error));
+					if (!meshoptLevels.empty() && level.indices.size() >= meshoptLevels.back().indices.size())
+					{
+						std::printf("[wholelodb] %s meshopt 進まないので打ち切り(目標 %zu)\n", assets[a].name.c_str(), t);
+						break; // 進まない
+					}
+					meshoptLevels.push_back(std::move(level));
+				}
+			}
+			// §68: 全体 1 回の簡約の安い切り替え(依頼に「variants」行があるときだけ。dump に <GUID>__<変種>__<三角形>.bin を書く)
+			//   prune  = 上と同じ + meshopt_SimplifyPrune(小さい塊を消してよい)
+			//   noattr = 属性の重み 0(位置だけ。meshopt_simplify・同じ印)
+			//   sloppy = 粗い側の段(目標 ≤ LOD0 / 16)と、届かなかった段から先を meshopt_simplifySloppy(位置の格子で併合。元から)で作る
+			if (variants && !dumpDir.empty())
+			{
+				const float weights[5]{ 0.5f, 0.5f, 0.5f, 0.25f, 0.25f };
+				const uint32_t options{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) };
+				bool stalled{ false };
+				for (const size_t t : targets)
+				{
+					std::vector<uint32_t> out(input.indices.size());
+					float error{ 0.0f };
+					out.resize(meshopt_simplifyWithAttributes(out.data(), input.indices.data(), input.indices.size(), input.vertices[0].position,
+						input.vertices.size(), sizeof(StaticMeshVertex), input.vertices[0].normal, sizeof(StaticMeshVertex), weights, 5, nullptr, t * 3, FLT_MAX,
+						options | static_cast<uint32_t>(meshopt_SimplifyPrune), &error));
+					std::printf("[wholelodb] %s prune target %zu result %zu error %.6g\n", assets[a].name.c_str(), t, out.size() / 3, static_cast<double>(error));
+					WriteLevel(dumpDir / (assets[a].guid + "__prune__" + std::to_string(out.size() / 3) + ".bin"), input, out);
+
+					std::vector<uint32_t> shape(input.indices.size());
+					float shapeError{ 0.0f };
+					shape.resize(meshopt_simplify(shape.data(), input.indices.data(), input.indices.size(), input.vertices[0].position, input.vertices.size(),
+						sizeof(StaticMeshVertex), t * 3, FLT_MAX, options, &shapeError));
+					std::printf("[wholelodb] %s noattr target %zu result %zu error %.6g\n", assets[a].name.c_str(), t, shape.size() / 3, static_cast<double>(shapeError));
+					WriteLevel(dumpDir / (assets[a].guid + "__noattr__" + std::to_string(shape.size() / 3) + ".bin"), input, shape);
+
+					std::vector<uint32_t> regular(input.indices.size());
+					float regularError{ 0.0f };
+					regular.resize(meshopt_simplifyWithAttributes(regular.data(), input.indices.data(), input.indices.size(), input.vertices[0].position,
+						input.vertices.size(), sizeof(StaticMeshVertex), input.vertices[0].normal, sizeof(StaticMeshVertex), weights, 5, nullptr, t * 3, FLT_MAX,
+						options, &regularError));
+					// 粗い側の段(目標が LOD0 の 1/16 以下)か、上の meshopt が目標の 1.1 倍より多く残した(届かなかった)段から先を sloppy にする
+					// (§68: 4 資産とも全段で目標に届いたので「届かなかった段から」だけでは一度も切り替わらなかった)
+					stalled = stalled || regular.size() / 3 > t + t / 10 || t * 16 <= lod0Triangles;
+					if (stalled)
+					{
+						std::vector<uint32_t> sloppy(input.indices.size());
+						float sloppyError{ 0.0f };
+						sloppy.resize(meshopt_simplifySloppy(sloppy.data(), input.indices.data(), input.indices.size(), input.vertices[0].position, input.vertices.size(),
+							sizeof(StaticMeshVertex), nullptr, t * 3, FLT_MAX, &sloppyError));
+						std::printf("[wholelodb] %s sloppy target %zu result %zu error %.6g\n", assets[a].name.c_str(), t, sloppy.size() / 3, static_cast<double>(sloppyError));
+						WriteLevel(dumpDir / (assets[a].guid + "__sloppy__" + std::to_string(sloppy.size() / 3) + ".bin"), input, sloppy);
+					}
+					else
+					{
+						WriteLevel(dumpDir / (assets[a].guid + "__sloppy__" + std::to_string(regular.size() / 3) + ".bin"), input, regular);
+					}
+				}
+			}
+			// (bH) Hoppe(1 回ずつ元から)。
+			std::vector<Level> hoppeLevels{};
+			{
+				const HoppeSimplifySettings settings{ MeshletBuildOptions{}.hoppe };
+				for (const size_t t : targets)
+				{
+					Level level{};
+					level.mesh = input;
+					std::vector<uint32_t> remap{ PositionRemap(level.mesh) };
+					const HoppeSimplifyResult result{ SimplifyHoppe(level.mesh, remap, std::vector<unsigned char>{}, level.mesh.indices, settings, t * 3) };
+					level.indices = result.indices;
+					if (!hoppeLevels.empty() && level.indices.size() >= hoppeLevels.back().indices.size())
+					{
+						break;
+					}
+					hoppeLevels.push_back(std::move(level));
+				}
+			}
+			// (c) 外のメッシュ(三角形の多い順に並べる)。
+			std::vector<Level> externalLevels{};
+			for (const std::filesystem::path& path : externalOf[assets[a].guid])
+			{
+				Level level{};
+				if (LoadExternal(path, level))
+				{
+					externalLevels.push_back(std::move(level));
+				}
+				else
+				{
+					std::printf("[wholelod] %s: 外のメッシュを読めない %s\n", assets[a].name.c_str(), path.string().c_str());
+				}
+			}
+			std::sort(externalLevels.begin(), externalLevels.end(), [](const Level& x, const Level& y) { return x.indices.size() > y.indices.size(); });
+			if (!dumpDir.empty())
+			{
+				WriteLevel(dumpDir / (assets[a].guid + "__source__" + std::to_string(input.indices.size() / 3) + ".bin"), input, input.indices);
+				for (const Level& level : meshoptLevels)
+				{
+					WriteLevel(dumpDir / (assets[a].guid + "__meshopt__" + std::to_string(level.indices.size() / 3) + ".bin"), input, level.indices);
+				}
+				for (const Level& level : hoppeLevels)
+				{
+					WriteLevel(dumpDir / (assets[a].guid + "__hoppe__" + std::to_string(level.indices.size() / 3) + ".bin"), level.mesh, level.indices);
+				}
+			}
+
+			double sumA{ 0.0 };
+			for (const double t : dagTriangles)
+			{
+				sumA += t;
+			}
+			double sumB{ 0.0 }, sumH{ 0.0 }, sumC{ 0.0 };
+			uint32_t clampB{ 0 }, clampH{ 0 }, clampC{ 0 };
+			evaluateLadder(meshoptLevels, "b", sumB, clampB);
+			evaluateLadder(hoppeLevels, "bH", sumH, clampH);
+			if (!externalLevels.empty())
+			{
+				evaluateLadder(externalLevels, "c", sumC, clampC);
+			}
+			// 外のメッシュの位置が Zen の資産と同じ空間か(境界の比較)。
+			double boundsGap{ -1.0 };
+			if (!externalLevels.empty())
+			{
+				float lo[3]{ FLT_MAX, FLT_MAX, FLT_MAX }, hi[3]{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+				for (const StaticMeshVertex& v : externalLevels.front().mesh.vertices)
+				{
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						lo[k] = std::min(lo[k], v.position[k]);
+						hi[k] = std::max(hi[k], v.position[k]);
+					}
+				}
+				const double zlo[3]{ input.boundsMin.GetX(), input.boundsMin.GetY(), input.boundsMin.GetZ() };
+				const double zhi[3]{ input.boundsMax.GetX(), input.boundsMax.GetY(), input.boundsMax.GetZ() };
+				double extent{ 0.0 };
+				boundsGap = 0.0;
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					extent = std::max(extent, zhi[k] - zlo[k]);
+					boundsGap = std::max({ boundsGap, std::abs(lo[k] - zlo[k]), std::abs(hi[k] - zhi[k]) });
+				}
+				boundsGap /= std::max(extent, 1.0e-9);
+			}
+			std::printf("[wholelod] %-28s LOD0 %8" PRIu64 " | (a) DAG %9.0f | (b) meshopt %9.0f(届かず %u)| (bH) Hoppe %9.0f(%u)| (c) 外 %9.0f(%u・段 %zu・境界のずれ %.3f)\n",
+				assets[a].name.c_str(), lod0Triangles, sumA, sumB, clampB, sumH, clampH, sumC, clampC, externalLevels.size(), boundsGap);
+			std::fflush(stdout);
+			json << (a ? "," : "") << "{\"name\":\"" << assets[a].name << "\",\"guid\":\"" << assets[a].guid << "\",\"lod0\":" << lod0Triangles
+				<< ",\"a\":" << sumA << ",\"b\":" << sumB << ",\"bH\":" << sumH << ",\"c\":" << sumC << ",\"clampB\":" << clampB << ",\"clampH\":" << clampH
+				<< ",\"clampC\":" << clampC << ",\"externalLevels\":" << externalLevels.size() << ",\"boundsGap\":" << boundsGap << ",\"kinds\":[";
+			for (uint32_t k = 0; k < static_cast<uint32_t>(cluster_audit::PartKind::Count); ++k)
+			{
+				json << (k ? "," : "") << kindTriangles[k];
+			}
+			json << "]}";
+		}
+		json << "]}\n";
+	}
+	// §71 項目 3 の (i) / (ii): cook の時点で求められる「報告した誤差 ÷ 形のずれ」を資産ごとに出す(資産ごとの誤差の係数の予測)。
+	// 依頼 = Samples/Sandbox/Saved/MeshletErrorScaleRequest.txt の行「asset <GUID> auto <名前>」と「variant <ラベル> <変種の印 | ->」。
+	// 変種ごとに元から DAG を作り、LOD0 でないクラスタ(lodError > 0)ごとに:
+	//   形のずれ = クラスタの三角形の頂点と重心から LOD0 の面までの距離の最大(片側のハウスドルフ)
+	//   法線のずれ = クラスタの三角形の面法線と、最も近い LOD0 の三角形の面法線の (1 − cos) の平均 × クラスタの球の半径(長さにそろえる)
+	//   比 (i) = lodError ÷ 形のずれ、比 (ii) = lodError ÷ (形のずれ + 法線のずれ)
+	// 資産・変種ごとに比の中央値を出す(形のずれが資産の大きさの 1e-6 未満のクラスタは除く)。
+	// 動かす: Zen-RendererTests.exe --gtest_also_run_disabled_tests --gtest_filter=MeshletProxyMetric.DISABLED_ErrorScaleEstimate
+	namespace error_scale_estimate
+	{
+		struct Tri
+		{
+			float a[3], b[3], c[3], n[3];
+		};
+
+		void Sub(const float* x, const float* y, float* o) { o[0] = x[0] - y[0]; o[1] = x[1] - y[1]; o[2] = x[2] - y[2]; }
+		float Dot(const float* x, const float* y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; }
+
+		// 点 p と三角形の最近点の距離の 2 乗(Ericson「Real-Time Collision Detection」5.1.5 の領域分け)。
+		float PointTriangleDistanceSquared(const float* p, const Tri& t)
+		{
+			float ab[3], ac[3], ap[3];
+			Sub(t.b, t.a, ab); Sub(t.c, t.a, ac); Sub(p, t.a, ap);
+			const float d1{ Dot(ab, ap) }, d2{ Dot(ac, ap) };
+			float q[3]{};
+			if (d1 <= 0.0f && d2 <= 0.0f) { q[0] = t.a[0]; q[1] = t.a[1]; q[2] = t.a[2]; }
+			else
+			{
+				float bp[3];
+				Sub(p, t.b, bp);
+				const float d3{ Dot(ab, bp) }, d4{ Dot(ac, bp) };
+				float cp[3];
+				Sub(p, t.c, cp);
+				const float d5{ Dot(ab, cp) }, d6{ Dot(ac, cp) };
+				const float vc{ d1 * d4 - d3 * d2 }, vb{ d5 * d2 - d1 * d6 }, va{ d3 * d6 - d5 * d4 };
+				if (d3 >= 0.0f && d4 <= d3) { q[0] = t.b[0]; q[1] = t.b[1]; q[2] = t.b[2]; }
+				else if (d6 >= 0.0f && d5 <= d6) { q[0] = t.c[0]; q[1] = t.c[1]; q[2] = t.c[2]; }
+				else if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+				{
+					const float v{ d1 / (d1 - d3) };
+					for (uint32_t i = 0; i < 3; ++i) q[i] = t.a[i] + v * ab[i];
+				}
+				else if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+				{
+					const float w{ d2 / (d2 - d6) };
+					for (uint32_t i = 0; i < 3; ++i) q[i] = t.a[i] + w * ac[i];
+				}
+				else if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+				{
+					const float w{ (d4 - d3) / ((d4 - d3) + (d5 - d6)) };
+					for (uint32_t i = 0; i < 3; ++i) q[i] = t.b[i] + w * (t.c[i] - t.b[i]);
+				}
+				else
+				{
+					const float denom{ 1.0f / (va + vb + vc) };
+					const float v{ vb * denom }, w{ vc * denom };
+					for (uint32_t i = 0; i < 3; ++i) q[i] = t.a[i] + ab[i] * v + ac[i] * w;
+				}
+			}
+			const float dx{ p[0] - q[0] }, dy{ p[1] - q[1] }, dz{ p[2] - q[2] };
+			return dx * dx + dy * dy + dz * dz;
+		}
+
+		// LOD0 の三角形の一様格子(三角形の箱が触れるセルすべてに登録)。最近の三角形を、セルの輪を広げて探す。
+		struct Grid
+		{
+			std::vector<Tri> tris{};
+			float lo[3]{}, cell{ 1.0f };
+			int32_t dims[3]{ 1, 1, 1 };
+			std::vector<std::vector<uint32_t>> cells{};
+
+			void Build(const RenderMeshData& mesh)
+			{
+				for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+				{
+					Tri t{};
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						t.a[k] = mesh.vertices[mesh.indices[i]].position[k];
+						t.b[k] = mesh.vertices[mesh.indices[i + 1]].position[k];
+						t.c[k] = mesh.vertices[mesh.indices[i + 2]].position[k];
+					}
+					float e1[3], e2[3];
+					Sub(t.b, t.a, e1); Sub(t.c, t.a, e2);
+					t.n[0] = e1[1] * e2[2] - e1[2] * e2[1]; t.n[1] = e1[2] * e2[0] - e1[0] * e2[2]; t.n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+					const float len{ std::sqrt(Dot(t.n, t.n)) };
+					if (len > 0.0f) { t.n[0] /= len; t.n[1] /= len; t.n[2] /= len; }
+					tris.push_back(t);
+				}
+				float hi[3]{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+				lo[0] = lo[1] = lo[2] = FLT_MAX;
+				for (const Tri& t : tris)
+				{
+					for (const float* v : { t.a, t.b, t.c })
+					{
+						for (uint32_t k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v[k]); hi[k] = std::max(hi[k], v[k]); }
+					}
+				}
+				const float ext{ std::max({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1.0e-6f }) };
+				const double target{ std::cbrt(static_cast<double>(tris.size()) / 2.0) };
+				cell = ext / static_cast<float>(std::max(1.0, target));
+				for (uint32_t k = 0; k < 3; ++k) dims[k] = std::max(1, static_cast<int32_t>(std::ceil((hi[k] - lo[k]) / cell)) + 1);
+				cells.assign(static_cast<size_t>(dims[0]) * dims[1] * dims[2], {});
+				for (uint32_t i = 0; i < tris.size(); ++i)
+				{
+					const Tri& t{ tris[i] };
+					int32_t c0[3], c1[3];
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						const float mn{ std::min({ t.a[k], t.b[k], t.c[k] }) }, mx{ std::max({ t.a[k], t.b[k], t.c[k] }) };
+						c0[k] = Clamp(static_cast<int32_t>((mn - lo[k]) / cell), k);
+						c1[k] = Clamp(static_cast<int32_t>((mx - lo[k]) / cell), k);
+					}
+					for (int32_t x = c0[0]; x <= c1[0]; ++x)
+						for (int32_t y = c0[1]; y <= c1[1]; ++y)
+							for (int32_t z = c0[2]; z <= c1[2]; ++z)
+								cells[(static_cast<size_t>(z) * dims[1] + y) * dims[0] + x].push_back(i);
+				}
+			}
+			int32_t Clamp(const int32_t v, const uint32_t k) const { return std::min(std::max(v, 0), dims[k] - 1); }
+
+			// 最近の三角形(距離の 2 乗と番号)。
+			std::pair<float, uint32_t> Nearest(const float* p) const
+			{
+				int32_t c[3];
+				for (uint32_t k = 0; k < 3; ++k) c[k] = Clamp(static_cast<int32_t>((p[k] - lo[k]) / cell), k);
+				float best{ FLT_MAX };
+				uint32_t bestIndex{ 0 };
+				const int32_t maxRing{ std::max({ dims[0], dims[1], dims[2] }) };
+				for (int32_t ring = 0; ring <= maxRing; ++ring)
+				{
+					for (int32_t x = c[0] - ring; x <= c[0] + ring; ++x)
+						for (int32_t y = c[1] - ring; y <= c[1] + ring; ++y)
+							for (int32_t z = c[2] - ring; z <= c[2] + ring; ++z)
+							{
+								if (std::max({ std::abs(x - c[0]), std::abs(y - c[1]), std::abs(z - c[2]) }) != ring) continue;
+								if (x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2]) continue;
+								for (const uint32_t i : cells[(static_cast<size_t>(z) * dims[1] + y) * dims[0] + x])
+								{
+									const float d{ PointTriangleDistanceSquared(p, tris[i]) };
+									if (d < best) { best = d; bestIndex = i; }
+								}
+							}
+					// 輪の外側のセルまでの距離 = ring × cell。それより近い候補があれば終わり。
+					if (best < FLT_MAX && std::sqrt(best) <= static_cast<float>(ring) * cell) break;
+				}
+				return { best, bestIndex };
+			}
+		};
+	}
+
+	TEST(MeshletProxyMetric, DISABLED_ErrorScaleEstimate)
+	{
+		using namespace error_scale_estimate;
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletErrorScaleRequest.txt" };
+		ASSERT_TRUE(request) << "MeshletErrorScaleRequest.txt が無い";
+		std::vector<std::pair<std::string, std::string>> assets{}, variants{};
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			std::istringstream fields{ line };
+			std::string kind{}, a{}, b{}, c{};
+			if (!(fields >> kind)) continue;
+			if (kind == "asset" && (fields >> a >> b >> c)) assets.emplace_back(a, c);
+			else if (kind == "variant" && (fields >> a >> b)) variants.emplace_back(a, b);
+		}
+		ASSERT_FALSE(assets.empty());
+		ASSERT_FALSE(variants.empty());
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::ofstream json{ savedDir / "MeshletErrorScaleEstimate.json" };
+		json << "[";
+		for (size_t ai = 0; ai < assets.size(); ++ai)
+		{
+			const auto source{ sources.find(assets[ai].first) };
+			ASSERT_NE(source, sources.end()) << assets[ai].first;
+			RenderMeshData input{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(source->second, input)) << assets[ai].second;
+			Grid grid{};
+			grid.Build(input);
+			float diag{ 0.0f };
+			{
+				const float dx{ input.boundsMax.GetX() - input.boundsMin.GetX() }, dy{ input.boundsMax.GetY() - input.boundsMin.GetY() },
+					dz{ input.boundsMax.GetZ() - input.boundsMin.GetZ() };
+				diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+			}
+			json << (ai ? "," : "") << "{\"guid\":\"" << assets[ai].first << "\",\"name\":\"" << assets[ai].second << "\",\"variants\":{";
+			for (size_t vi = 0; vi < variants.size(); ++vi)
+			{
+				MeshletBuildOptions options{};
+				ASSERT_TRUE(ApplyMeshletBuildVariant(options, variants[vi].second == "-" ? std::string_view{} : std::string_view{ variants[vi].second }));
+				RenderMeshData mesh{ input };
+				BuildMeshlets(mesh, options);
+				std::vector<double> ratioShape{}, ratioNormal{}, ratioCover{};
+				// §72 (iv): 輪郭の変化の項。LOD0 の三角形の重心の点の格子(クラスタの球の内側 = 半径 × 0.5 の点を引く)。
+				std::vector<std::array<float, 3>> lod0Points{};
+				lod0Points.reserve(grid.tris.size());
+				for (const Tri& t : grid.tris)
+				{
+					lod0Points.push_back({ (t.a[0] + t.b[0] + t.c[0]) / 3.0f, (t.a[1] + t.b[1] + t.c[1]) / 3.0f, (t.a[2] + t.b[2] + t.c[2]) / 3.0f });
+				}
+				std::vector<std::vector<uint32_t>> pointCells(static_cast<size_t>(grid.dims[0]) * grid.dims[1] * grid.dims[2]);
+				for (uint32_t i = 0; i < lod0Points.size(); ++i)
+				{
+					int32_t c[3];
+					for (uint32_t k = 0; k < 3; ++k) c[k] = grid.Clamp(static_cast<int32_t>((lod0Points[i][k] - grid.lo[k]) / grid.cell), k);
+					pointCells[(static_cast<size_t>(c[2]) * grid.dims[1] + c[1]) * grid.dims[0] + c[0]].push_back(i);
+				}
+
+				for (size_t m = 0; m < mesh.meshlets.size() && m < mesh.meshletCullInfo.size(); ++m)
+				{
+					const float lodError{ mesh.meshletCullInfo[m].lodError };
+					if (!(lodError > 0.0f) || lodError >= FLT_MAX) continue;
+					const StaticMeshMeshlet& h{ mesh.meshlets[m] };
+					const uint32_t triCount{ (h.counts >> 8) & 0xFFu };
+					float shape{ 0.0f };
+					double normalSum{ 0.0 };
+					std::vector<Tri> clusterTris{};
+					for (uint32_t t = 0; t < triCount; ++t)
+					{
+						const uint32_t packed{ mesh.meshletTriangles[h.triangleOffset + t] };
+						const uint32_t local[3]{ packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu };
+						float v[3][3];
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const StaticMeshVertex& vx{ mesh.vertices[mesh.meshletVertices[h.vertexOffset + local[k]]] };
+							v[k][0] = vx.position[0]; v[k][1] = vx.position[1]; v[k][2] = vx.position[2];
+						}
+						const float centroid[3]{ (v[0][0] + v[1][0] + v[2][0]) / 3.0f, (v[0][1] + v[1][1] + v[2][1]) / 3.0f, (v[0][2] + v[1][2] + v[2][2]) / 3.0f };
+						{
+							Tri ct{};
+							for (uint32_t k = 0; k < 3; ++k) { ct.a[k] = v[0][k]; ct.b[k] = v[1][k]; ct.c[k] = v[2][k]; }
+							clusterTris.push_back(ct);
+						}
+						const float* const samples[4]{ v[0], v[1], v[2], centroid };
+						for (const float* p : samples)
+						{
+							shape = std::max(shape, std::sqrt(grid.Nearest(p).first));
+						}
+						float e1[3], e2[3], n[3];
+						Sub(v[1], v[0], e1); Sub(v[2], v[0], e2);
+						n[0] = e1[1] * e2[2] - e1[2] * e2[1]; n[1] = e1[2] * e2[0] - e1[0] * e2[2]; n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+						const float len{ std::sqrt(Dot(n, n)) };
+						if (len > 0.0f)
+						{
+							n[0] /= len; n[1] /= len; n[2] /= len;
+							const Tri& nearest{ grid.tris[grid.Nearest(centroid).second] };
+							normalSum += 1.0 - std::clamp(static_cast<double>(Dot(n, nearest.n)), -1.0, 1.0);
+						}
+					}
+					if (shape < 1.0e-6f * diag || triCount == 0) continue;
+					const double normalTerm{ normalSum / triCount * static_cast<double>(h.radius) };
+					ratioShape.push_back(static_cast<double>(lodError) / shape);
+					ratioNormal.push_back(static_cast<double>(lodError) / (shape + normalTerm));
+					// (iv): クラスタの球の内側(半径 × 0.5)の LOD0 の点から、このクラスタの面までの距離の最大(細い部分が消えた・輪郭が縮んだ分)。
+					float back{ 0.0f };
+					{
+						const float rr{ 0.5f * h.radius };
+						int32_t c0[3], c1[3];
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							c0[k] = grid.Clamp(static_cast<int32_t>((h.center[k] - rr - grid.lo[k]) / grid.cell), k);
+							c1[k] = grid.Clamp(static_cast<int32_t>((h.center[k] + rr - grid.lo[k]) / grid.cell), k);
+						}
+						for (int32_t x = c0[0]; x <= c1[0]; ++x)
+							for (int32_t y = c0[1]; y <= c1[1]; ++y)
+								for (int32_t z = c0[2]; z <= c1[2]; ++z)
+									for (const uint32_t i : pointCells[(static_cast<size_t>(z) * grid.dims[1] + y) * grid.dims[0] + x])
+									{
+										const std::array<float, 3>& q{ lod0Points[i] };
+										const float dx{ q[0] - h.center[0] }, dy{ q[1] - h.center[1] }, dz{ q[2] - h.center[2] };
+										if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+										float best{ FLT_MAX };
+										for (const Tri& ct : clusterTris)
+										{
+											best = std::min(best, PointTriangleDistanceSquared(q.data(), ct));
+										}
+										back = std::max(back, std::sqrt(best));
+									}
+					}
+					ratioCover.push_back(static_cast<double>(lodError) / std::max(shape, back));
+
+				}
+				const auto median = [](std::vector<double> x) { if (x.empty()) return 0.0; std::sort(x.begin(), x.end()); return x[x.size() / 2]; };
+				const double mi{ median(ratioShape) }, mii{ median(ratioNormal) };
+				// §72: 比の分位(高い側 = 誤差を形のずれより大きく報告したクラスタ)。
+				const auto quantile = [](std::vector<double> x, const double q) { if (x.empty()) return 0.0; std::sort(x.begin(), x.end());
+					return x[std::min(x.size() - 1, static_cast<size_t>(q * static_cast<double>(x.size())))]; };
+				const double p90{ quantile(ratioShape, 0.9) }, p99{ quantile(ratioShape, 0.99) }, pmax{ quantile(ratioShape, 1.0) };
+				const double cover50{ quantile(ratioCover, 0.5) }, cover90{ quantile(ratioCover, 0.9) };
+				std::printf("[errscale] %s %s clusters %zu ratio(i) %.6g ratio(ii) %.6g p90 %.6g p99 %.6g max %.6g cover50 %.6g cover90 %.6g\n", assets[ai].second.c_str(),
+					variants[vi].first.c_str(), ratioShape.size(), mi, mii, p90, p99, pmax, cover50, cover90);
+				json << (vi ? "," : "") << "\"" << variants[vi].first << "\":{\"clusters\":" << ratioShape.size() << ",\"i\":" << mi << ",\"ii\":" << mii
+					<< ",\"p90\":" << p90 << ",\"p99\":" << p99 << ",\"max\":" << pmax << ",\"cover50\":" << cover50 << ",\"cover90\":" << cover90 << "}";
+			}
+			json << "}}";
+			std::fflush(stdout);
+		}
+		json << "]\n";
+	}
+
+}

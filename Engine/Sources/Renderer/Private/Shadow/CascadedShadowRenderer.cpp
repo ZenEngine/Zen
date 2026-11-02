@@ -800,6 +800,7 @@ namespace zen
 		// Masked のスロットもここで拾う(インスタンスごとは除外しない)。Masked の深度はバケット毎の Masked 影 MS が描き、
 		// 影 PSO の無い Masked のサブメッシュだけ CPU 側の従来経路が描く(Docs/Design/MeshletShadowMasked.md §3.1)。
 		cullView.lodPixelThreshold = meshlet.lodPixelThreshold;
+		cullView.maskedLodPixelThreshold = meshlet.maskedLodPixelThreshold;
 		cullView.clusterLodEnabled = meshlet.clusterLodEnabled;
 		cullView.minContributionPx = meshlet.minContributionTexels; // 寄与カリング(シャドウテクセル)
 		// r.Shadow.Meshlet.SwRaster: 投影半径(シャドウテクセル)の小さいクラスタを SW 担当へ振り分け、可視リストを

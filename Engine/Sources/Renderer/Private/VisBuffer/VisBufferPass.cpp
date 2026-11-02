@@ -97,8 +97,15 @@ namespace zen
 		const bool useHybridClass, const MaterialBufferRef& materials, const float timeSeconds,
 		const bool countOverdraw)
 	{
+		const VisBufferOutput output{ CreateOutput(graph, width, height, countOverdraw) };
+		AddRasterToTargetPass(graph, scene, cull, output, viewProj, useHybridClass, materials, timeSeconds, true);
+		return output;
+	}
+
+	VisBufferOutput VisBufferPass::CreateOutput(
+		RenderGraph& graph, const uint32_t width, const uint32_t height, const bool countOverdraw)
+	{
 		VisBufferOutput output{};
-		const uint32_t materialBufferSrv{ materials.srvIndex };
 
 		// Overdraw デバッグビュー: 画素毎カウンタ(uint × w×h)を確保してクリア(そのモードのフレームだけ)。
 		if (countOverdraw)
@@ -145,6 +152,16 @@ namespace zen
 		depthDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
 		depthDesc.clearDepth = 0.0f; // reverse-Z
 		output.depth = graph.CreateTexture(u8"VisBufferDepth", depthDesc);
+		return output;
+	}
+
+	void VisBufferPass::AddRasterToTargetPass(
+		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+		const VisBufferOutput& output, const Matrix44f& viewProj, const bool useHybridClass,
+		const MaterialBufferRef& materials, const float timeSeconds, const bool clearTarget)
+	{
+		const uint32_t materialBufferSrv{ materials.srvIndex };
+		const uint32_t width{ output.width };
 
 		struct VisBufferPassData
 		{
@@ -165,8 +182,10 @@ namespace zen
 			{
 				// masked PS が共有マテリアルバッファを直読み: MaterialSystem::Flush の copy との順序を宣言する。
 				(void)DeclareMaterialBufferRead(builder, materials);
-				builder.UseColorTarget(graph.CreateRTV(output.visBuffer), rhi::RenderTargetAction::Clear_Store);
-				builder.UseDepthTarget(graph.CreateDSV(output.depth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
+				builder.UseColorTarget(graph.CreateRTV(output.visBuffer), clearTarget
+					? rhi::RenderTargetAction::Clear_Store : rhi::RenderTargetAction::Load_Store);
+				builder.UseDepthTarget(graph.CreateDSV(output.depth), clearTarget
+					? rhi::DepthStencilTargetAction::Clear_Store : rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvNonPixel);
 				if (hybrid) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvNonPixel); }
 				data.meshDispatchArgs = builder.Read(rasterDispatchArgs, rhi::PipelineAccess::IndirectArgs);
@@ -225,8 +244,6 @@ namespace zen
 					ctx.DispatchMeshIndirect(registry.GetBuffer(data.meshDispatchArgs), 0);
 				}
 			});
-
-		return output;
 	}
 
 	RGTextureHandle VisBufferPass::AddAppendPass(

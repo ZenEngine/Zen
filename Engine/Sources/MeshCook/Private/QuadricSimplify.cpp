@@ -27,7 +27,7 @@ namespace zen
 		constexpr uint32_t kMaxDims{ 3 + kMaxAttributeDims };
 		constexpr uint32_t kRawAttributeCount{ kMaxAttributeDims };
 
-		// 開いた縁の拘束(縁を含み面に垂直な平面)の重み。辺の長さの 2 乗に掛ける(Garland 1997 の境界保存)。
+		// 開いた縁の拘束(縁を含み面に垂直な平面)の重み。三角形の面積に掛ける(Garland 1997 の境界保存)。
 		constexpr double kBorderWeight{ 1.0 };
 		// 解の判定: ピボットが対角の最大 × これ未満なら特異とみなして候補点(両端・中点)に退避する。
 		// @thirdparty Begin - Open3D
@@ -581,7 +581,7 @@ namespace zen
 						_wedges[w].q.Add(q, _n);
 					}
 				}
-				// 開いた縁(位置の辺を 1 枚しか使わない)の拘束: 縁を含み面に垂直な平面(位置の二次形式だけ)。縁の頂点と辺を記録する。
+				// 開いた縁(位置の辺を 1 枚しか使わない)の拘束: 縁を含み面に垂直な平面を、配置・誤差と優先度の両方に足す。縁の頂点と辺も記録する。
 				struct EdgeUse final
 				{
 					uint32_t a, b, tri;
@@ -648,8 +648,29 @@ namespace zen
 				}
 				const std::array<double, 3> triNormal{ normal };
 				const double weight{ kBorderWeight * 0.5 * std::sqrt(Dot3(triNormal, triNormal)) }; // 三角形の面積
-				_positions[a].pq.AddPlane(plane, -Dot3(plane, pa), weight);
-				_positions[b].pq.AddPlane(plane, -Dot3(plane, pa), weight);
+				PositionQuadric constraint{};
+				constraint.AddPlane(plane, -Dot3(plane, pa), weight);
+				_positions[a].pq.Add(constraint);
+				_positions[b].pq.Add(constraint);
+				// PlanCost と属性を消去した配置はウェッジの q を使う。位置の項だけを同じ係数で足し、面積の分母 q.w は増やさない。
+				Quadric extended{};
+				for (uint32_t i = 0; i < 3; ++i)
+				{
+					for (uint32_t j = 0; j < 3; ++j)
+					{
+						extended.a[i * kMaxDims + j] = constraint.a[i * 3 + j];
+					}
+					extended.b[i] = constraint.b[i];
+				}
+				extended.c = constraint.c;
+				for (const uint32_t w : tri.w)
+				{
+					if (_wedges[w].pos == a || _wedges[w].pos == b)
+					{
+						// この境界辺を使う面のウェッジにだけ足す。同じ位置の別ウェッジへ重複させない。
+						_wedges[w].q.Add(extended, _n);
+					}
+				}
 			}
 
 			[[nodiscard]] uint32_t Root(uint32_t w) const

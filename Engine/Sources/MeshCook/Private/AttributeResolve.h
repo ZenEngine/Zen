@@ -53,4 +53,53 @@ namespace zen
 	* 頂点の組の最小の角度を位置ごとに集め、その下位 10% 点 × 0.9 を [25°, 60°] に収める。割れた位置が 16 未満なら 45°。
 	*/
 	[[nodiscard]] float EstimateWeldDegrees(const RenderMeshData& mesh, const std::vector<uint32_t>& indices, const std::vector<uint32_t>& positionRemap);
+
+	/** 法線の共有の選び直しと再最適化(MeshletAttributeResolve::Refit)の計測値。 */
+	struct RefitStats final
+	{
+		uint64_t observations{ 0 };      // ラスタで両方が覆った画素(捨てた分を含む)
+		uint64_t droppedWrongSide{ 0 };  // 目標の法線が出力の面法線と逆向きで捨てた観測
+		uint64_t observationBytes{ 0 };  // 観測の配列の大きさ
+		uint32_t corners{ 0 };           // 解いた角(Lock 以外)
+		uint32_t budget{ 0 };            // 組の予算
+		uint32_t groups{ 0 };            // 併合後の組の数(Lock の頂点を含む)
+		uint32_t merges{ 0 };
+		uint32_t revertedGroups{ 0 };   // 解き直しが当てはめの損失を増やしたので元の法線に戻した組
+		uint32_t appendedVertices{ 0 };  // mesh.vertices の末尾へ足した頂点
+		uint32_t inputVertices{ 0 };     // 入力が参照する一意な頂点(Lock を含む)。groups − inputVertices = 共有の分割で増えた組
+		uint32_t reusedOriginal{ 0 };    // 元の頂点の index をそのまま使った組
+		uint32_t matchedExisting{ 0 };   // 既にある別の頂点(前の段の複製など。位置・UV・色・接線の w が同じで法線が 1° 未満)と一致した組
+		uint32_t reusedExisting{ 0 };    // そのうち settings.reuseExisting で実際にその頂点を使った組(false なら 0 = 複製を足す)
+		double secondsObservations{ 0.0 }, secondsFit{ 0.0 }, secondsMerge{ 0.0 }, secondsRefit{ 0.0 };
+	};
+	/**
+	* §51 A 案: indices(出力の三角形の列。入出力)の位置と接続を固定したまま、角の法線の共有を選び直して解き直す。目標 = sourceTriangles(元の面)の補間法線を
+	* 固定方向集合の正射影ラスタで観測したもの。lock(meshopt_SimplifyVertex_Lock = 1)の頂点の角は変えない。組ごとの出力の頂点は、元の頂点の法線と 1° 未満で
+	* 未使用なら元の index、それ以外は複製を末尾へ足す(positionRemap も伸ばす。接線は新しい法線へ直交化。appendedFrom に複製元を積む)。決定的。
+	*/
+	/**
+	* §51: 元の面(資産の LOD0 全体)の固定方向の正射影ラスタ(深度 + 法線)。資産ごとに 1 回作り、RefitWedgeNormals に渡すとグループごとに元の面を
+	* 描き直さない(DAG の cook 時間の主因)。観測の対応は「出力の画素の深度が元の面の深度と許容差の中」で取る(= 資産全体の遮蔽込み。元の面の
+	* 他の部品に隠れる面は観測しない)。法線は ×127 の int8。
+	*/
+	struct RefitSourceRaster final
+	{
+		uint32_t size{ 0 };            // 1 方向の格子の一辺(0 = 空)
+		float center[3]{ 0.0f, 0.0f, 0.0f };
+		float radius{ 0.0f };          // 格子は [center − radius, center + radius] を覆う(全方向で同じ)
+		float pixelWorld{ 0.0f };      // 1 画素の world 長
+		std::vector<float> directions{}; // ×3(フィボナッチ球)
+		std::vector<float> depth{};      // 方向ごとに size × size(方向に沿った距離。FLT_MAX = 無し)
+		std::vector<int8_t> normal{};    // ×3
+	};
+	void BuildRefitSourceRaster(const RenderMeshData& mesh, const std::vector<uint32_t>& sourceTriangles, const MeshletRefitSettings& settings,
+		RefitSourceRaster& out);
+
+	/**
+	* shared(null 可)= 上の共有ラスタ。null ならこの呼び出しの中で sourceTriangles を描く(グループごと)。depthTolerance = 共有ラスタの対応の
+	* 深度の許容差(world。これと settings.depthTolerancePixels × 画素の大きい方)。
+	*/
+	[[nodiscard]] RefitStats RefitWedgeNormals(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+		const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices, const MeshletRefitSettings& settings,
+		std::vector<uint32_t>* appendedFrom = nullptr, const RefitSourceRaster* shared = nullptr, float depthTolerance = 0.0f);
 }

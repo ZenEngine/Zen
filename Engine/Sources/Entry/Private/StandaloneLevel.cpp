@@ -3,6 +3,7 @@
 #include <ZnAsset/AssetFile.h>         // ReadAssetFileHeader(identity の解決に header だけ読む)
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Misc/Path.h>
 #include <ZnCore/Misc/Paths.h>
@@ -42,6 +43,12 @@ namespace zen
 
 		std::filesystem::path ProjectCookedDirectory()
 		{
+			// 起動引数 `--cooked-dir=<dir>` で cooked の置き場を差し替える(実験用。zen cook の `--cook-cache-dir <dir>` で別の置き場へ焼いたものを読む =
+			// 運用中の <Project>/Intermediate/Cooked を触らずに cook の変種を比べる。StandaloneLevelLaunch.md)。省略時は従来どおり固定。
+			if (const std::optional<StringView> cookedDir{ CommandLine::Get().GetOptionValue(u8"cooked-dir") }; cookedDir.has_value() && !cookedDir->IsEmpty())
+			{
+				return ToFsPath(*cookedDir);
+			}
 			return ToFsPath(PathOps::Combine(PathOps::Combine(Paths::ProjectDirectory(), u8"Intermediate"), u8"Cooked"));
 		}
 
@@ -189,9 +196,10 @@ namespace zen
 		const uint32_t sourceCount{ RegisterAssetFilesIn(resources, assets, /*recursive=*/true) };
 		const uint32_t cookedCount{ RegisterAssetFilesIn(resources, cooked, /*recursive=*/false) };
 		const std::u8string project{ ToFsPath(Paths::ProjectDirectory()).u8string() };
+		const std::u8string cookedPath{ cooked.u8string() };
 		ZEN_LOG(LogStandaloneLevel, Info,
-			u8"プロジェクトのアセットを登録しました: source {Source} 件 / cooked {Cooked} 件 ({Project})",
-			sourceCount, cookedCount, project.c_str());
+			u8"プロジェクトのアセットを登録しました: source {Source} 件 / cooked {Cooked} 件 ({Project}。cooked = {CookedDir})",
+			sourceCount, cookedCount, project.c_str(), cookedPath.c_str());
 	}
 
 	std::optional<Guid> ResolveStartupAsset(const StringView identity, const AssetTypeId expectedType, const char8_t* option)
@@ -242,6 +250,14 @@ namespace zen
 			return false;
 		}
 
+		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。実体化より**前**に書く:
+		// スタンドアロンの GameSession は、実体化でスクリプトが付いた時点で起動構成を読んで始まる(#122)。
+		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
+		{
+			settings->levelChoice = level->DefaultExperienceChoice();
+			settings->levelExperience = level->DefaultExperience();
+		}
+
 		const PrefabSpawnResult spawned{ SpawnLevel(world, resources, *level.Get()) };
 		if (spawned.entities.empty())
 		{
@@ -261,12 +277,6 @@ namespace zen
 				ZEN_LOG(LogStandaloneLevel, Error, u8"--level: World Partition の目録を読めません({Id})", ToEditorGuidString(*guid).c_str());
 				return false;
 			}
-		}
-		// レベル設定(既定の Experience)を起動構成へ(Play 開始時に game world へ写る。GameFramework.md §3)。
-		if (WorldGameSettings* const settings{ world.Subsystems().Get<WorldGameSettings>() })
-		{
-			settings->levelChoice = level->DefaultExperienceChoice();
-			settings->levelExperience = level->DefaultExperience();
 		}
 		return true;
 	}

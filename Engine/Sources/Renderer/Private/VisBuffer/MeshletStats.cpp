@@ -180,6 +180,15 @@ namespace zen
 					u8"(SW clusters {SwClusters} triangles {SwTriangles} / Masked clusters {MaskedClusters} triangles {MaskedTriangles}) "
 					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves} root clusters {RootClusters} triangles {RootTriangles}",
 					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8), avg(10), avg(11));
+				if (_sums[slot][23] != 0)
+				{
+					// 多材質クラスタ(Docs/Design/MeshletMultiMaterialClusters.md §5)。crossBuckets = 範囲の描画の分類(Masked / 両面)が
+					// 2 種以上 = 複数のバケット(影は複数のビン)で起動されるクラスタ。
+					ZEN_LOG(LogMeshletStats, Info,
+						u8"[MeshletStatsMulti] {Frames}f avg {Slot}: multiMaterialClusters {Clusters} triangles {Triangles} ranges {Ranges} "
+						u8"crossBuckets {CrossBuckets}",
+						_samples[slot], kSlotNames[slot], avg(23), avg(24), avg(25), avg(26));
+				}
 				if (_sums[slot][2] != 0)
 				{
 					// SW 担当のレーンの埋まり方(SW ラスタの wave 詰めの見積もり。Docs/Design/RenderPipeline.md §2-1-l)。

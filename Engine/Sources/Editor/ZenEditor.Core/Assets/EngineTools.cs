@@ -35,6 +35,21 @@ namespace ZenEditor.Core.Assets
         /// <summary>zen.exe の全体オプション: cook 用ツールの構成(<c>debug</c> / <c>profile</c>)。エディタは子の zen.exe へこれで自分の構成を渡す。</summary>
         public const string CookToolsConfigurationOption = "--cook-tools-config";
 
+        /// <summary>
+        /// zen.exe の全体オプション: メッシュレット cook の変種(実験用。'+' 区切りの印。解釈は C++ の <c>ApplyMeshletBuildVariant</c> =
+        /// MeshletCookQuality.md §51.12)。省略 = 既定の cook。StaticMesh の cooker がネイティブへ渡し、cook のキー(CacheStamp)にも足す。
+        /// 運用中の Cooked と混ぜないため、通常は <see cref="EditorPaths.CookCacheDirOption"/> と一緒に使う。
+        /// </summary>
+        public const string MeshletVariantOption = "--meshlet-variant";
+
+        private static string? _meshletCookVariant;
+
+        /// <summary>メッシュレット cook の変種(null = 既定)。</summary>
+        public static string? MeshletCookVariant => _meshletCookVariant;
+
+        public static void SetMeshletCookVariant(string? variant) =>
+            _meshletCookVariant = string.IsNullOrWhiteSpace(variant) ? null : variant.Trim();
+
         private static NativeConfiguration? _configuredNativeConfiguration;
         private static NativeConfiguration? _configuredCookToolsConfiguration;
 

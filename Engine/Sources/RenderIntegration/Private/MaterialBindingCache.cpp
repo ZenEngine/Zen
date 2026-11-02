@@ -259,6 +259,7 @@ namespace zen
 			out.constantScale[0] = source.constantScale[0];
 			out.constantScale[1] = source.constantScale[1];
 			out.constantScale[2] = source.constantScale[2];
+			out.vertexColor = source.vertexColor;
 			return out;
 		};
 		binding.rtBaseColor = toBinding(material.RtSource(kMaterialRtSourceBaseColor));

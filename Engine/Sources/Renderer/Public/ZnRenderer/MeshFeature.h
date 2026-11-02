@@ -38,6 +38,7 @@ namespace zen
 		uint32_t factorOffset{ kNone };     // 動的係数(float)の位置
 		uint8_t factorComponentCount{ 0 };  // 1 = スカラ / 3 = rgb
 		float constantScale[3]{ 1.0f, 1.0f, 1.0f };
+		bool vertexColor{ false };          // ヒット点の頂点カラーを掛ける(マスク = a / ベースカラー = rgb)
 
 		[[nodiscard]] bool operator==(const MaterialRtSourceBinding&) const noexcept = default;
 	};

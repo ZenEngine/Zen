@@ -6,6 +6,7 @@
 #include <ZnMesh/MeshElements.h>
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
+#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 
@@ -28,6 +29,17 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogMeshCook, Info, All);
+
+		// クラスタの slot の上限 = サブメッシュの slot の最大(空なら 0。MeshletMultiMaterialClusters.md F4)。
+		[[nodiscard]] uint32_t MaxMaterialSlotOf(const Span<const StaticMeshSubMesh> subMeshes)
+		{
+			uint32_t maxSlot{ 0 };
+			for (const StaticMeshSubMesh& subMesh : subMeshes)
+			{
+				maxSlot = std::max(maxSlot, subMesh.materialSlot);
+			}
+			return maxSlot;
+		}
 		// 溶接キー = 頂点 48B + 追加属性 12B(VertexColorUv1.md §2)。色や UV1 だけが違う角も別頂点のまま残る。
 		// 追加属性を持たないメッシュは属性が全頂点で既定値 = 従来の 48B 比較と同じ結果。
 		struct WeldKey final
@@ -926,6 +938,146 @@ namespace zen
 		return SaveAssetFile(path, header, payload, Span<const Span<const std::byte>>{ bulks, mesh_bulk::kCount });
 	}
 
+	MeshletMaterialTable BuildMeshletMaterialTable(const std::vector<uint32_t>& triangles, const std::vector<uint32_t>& triangleSlots)
+	{
+		ZEN_ASSERT(triangles.size() == triangleSlots.size() * 3);
+		std::vector<uint32_t> order(triangleSlots.size());
+		for (uint32_t t = 0; t < static_cast<uint32_t>(order.size()); ++t)
+		{
+			order[t] = t;
+		}
+		std::stable_sort(order.begin(), order.end(), [&](const uint32_t a, const uint32_t b) { return triangleSlots[a] < triangleSlots[b]; });
+		MeshletMaterialTable table{};
+		table.triangles.reserve(triangles.size());
+		table.triangleSlots.reserve(triangleSlots.size());
+		for (const uint32_t t : order)
+		{
+			table.triangles.insert(table.triangles.end(), { triangles[t * 3u], triangles[t * 3u + 1], triangles[t * 3u + 2] });
+			const uint32_t slot{ triangleSlots[t] };
+			table.triangleSlots.push_back(slot);
+			if (table.ranges.empty() || table.ranges.back().slot != slot)
+			{
+				table.ranges.push_back(MeshletMaterialRange{ slot, static_cast<uint32_t>(table.triangleSlots.size() - 1), 0 });
+			}
+			++table.ranges.back().triangleCount;
+		}
+		return table;
+	}
+
+	MeshletTriangleIdentityIndex::MeshletTriangleIdentityIndex(const std::vector<uint32_t>& indices)
+	{
+		_entries.reserve(indices.size() / 3);
+		for (uint32_t t = 0; t < static_cast<uint32_t>(indices.size() / 3); ++t)
+		{
+			_entries.push_back(Entry{ indices[t * 3u], indices[t * 3u + 1], indices[t * 3u + 2], t });
+		}
+		std::sort(_entries.begin(), _entries.end(), [](const Entry& x, const Entry& y)
+		{
+			if (x.a != y.a) { return x.a < y.a; }
+			if (x.b != y.b) { return x.b < y.b; }
+			if (x.c != y.c) { return x.c < y.c; }
+			return x.triangle < y.triangle;
+		});
+		_taken.assign(_entries.size(), 0);
+		_remaining = _entries.size();
+	}
+
+	uint32_t MeshletTriangleIdentityIndex::TakeExact(const uint32_t a, const uint32_t b, const uint32_t c)
+	{
+		const Entry key{ a, b, c, 0 };
+		auto it{ std::lower_bound(_entries.begin(), _entries.end(), key, [](const Entry& x, const Entry& y)
+		{
+			if (x.a != y.a) { return x.a < y.a; }
+			if (x.b != y.b) { return x.b < y.b; }
+			return x.c < y.c;
+		}) };
+		for (; it != _entries.end() && it->a == a && it->b == b && it->c == c; ++it)
+		{
+			const size_t position{ static_cast<size_t>(it - _entries.begin()) };
+			if (_taken[position] == 0)
+			{
+				_taken[position] = 1;
+				--_remaining;
+				return it->triangle;
+			}
+		}
+		return UINT32_MAX;
+	}
+
+	uint32_t MeshletTriangleIdentityIndex::Take(const uint32_t a, const uint32_t b, const uint32_t c)
+	{
+		uint32_t found{ TakeExact(a, b, c) };
+		if (found == UINT32_MAX)
+		{
+			found = TakeExact(b, c, a);
+		}
+		if (found == UINT32_MAX)
+		{
+			found = TakeExact(c, a, b);
+		}
+		return found;
+	}
+
+	bool ValidateMeshletMaterialTables(const Span<const StaticMeshMeshlet> headers, const Span<const uint32_t> triangleWords,
+		const uint32_t triangleOffsetBase, const uint32_t maxSlot, std::string* const outError)
+	{
+		const auto fail = [&](const size_t cluster, const char* const reason)
+		{
+			if (outError != nullptr)
+			{
+				*outError = "クラスタ " + std::to_string(cluster) + " の材質: " + reason;
+			}
+			return false;
+		};
+		for (size_t c = 0; c < headers.size(); ++c)
+		{
+			const StaticMeshMeshlet& header{ headers[c] };
+			const uint32_t triangleCount{ (header.counts >> 8) & 0xFFu };
+			if (!MeshletIsMultiMaterial(header))
+			{
+				if (MeshletSingleMaterialSlot(header) > maxSlot)
+				{
+					return fail(c, "slot がサブメッシュの slot の最大を超える");
+				}
+				continue;
+			}
+			const uint32_t rangeCount{ MeshletMaterialTableWords(header) };
+			if (rangeCount < 2 || rangeCount > kMeshletMaxMaterialRanges)
+			{
+				return fail(c, "範囲数が 2..64 の外");
+			}
+			if (header.triangleOffset < triangleOffsetBase
+				|| uint64_t{ header.triangleOffset - triangleOffsetBase } + triangleCount + rangeCount > triangleWords.size())
+			{
+				return fail(c, "範囲表が三角形区画の外");
+			}
+			const uint32_t tableBegin{ header.triangleOffset - triangleOffsetBase + triangleCount };
+			uint32_t next{ 0 };
+			for (uint32_t r = 0; r < rangeCount; ++r)
+			{
+				const MeshletMaterialRange range{ UnpackMeshletMaterialRange(triangleWords[tableBegin + r]) };
+				if (range.slot > maxSlot)
+				{
+					return fail(c, "範囲の slot がサブメッシュの slot の最大を超える");
+				}
+				if (r > 0 && range.slot <= UnpackMeshletMaterialRange(triangleWords[tableBegin + r - 1]).slot)
+				{
+					return fail(c, "範囲の slot が昇順でない(重複を含む)");
+				}
+				if (range.firstTriangle != next || range.triangleCount == 0)
+				{
+					return fail(c, "範囲が連続でない / 空の範囲");
+				}
+				next += range.triangleCount;
+			}
+			if (next != triangleCount)
+			{
+				return fail(c, "範囲の三角形数の和がクラスタの三角形数と違う");
+			}
+		}
+		return true;
+	}
+
 	bool ValidateMeshletHierarchy(const Span<const uint32_t> words, const uint32_t clusterCount, const char** outReason,
 		const Span<const MeshletCullInfo> cullInfo, const Span<const StaticMeshMeshlet> meshlets)
 	{
@@ -1440,6 +1592,7 @@ namespace zen
 				std::memcpy(&streamFlags, rootStorage.data() + root.streamHeaderOffset + 12u, sizeof(streamFlags));
 			}
 			const bool clusterBoxes{ (streamFlags & kMeshStreamingHeaderFlagClusterBoxes) != 0 };
+			const bool leafMarker{ (streamFlags & kMeshStreamingHeaderFlagLeafMarker) != 0 };
 			const bool rootOk{ product.streamingRootClusterCount <= clusterCount
 				&& ValidateMeshStreamingRootLayout(root, clusterCount, rootSize, clusterBoxes) };
 			if (!rootOk)
@@ -1514,6 +1667,7 @@ namespace zen
 			const uint32_t dataBegin{ (root.clusterDataOffset - root.meshletViewOffset) / 4u };
 			const uint32_t dataEnd{ (root.vertexDataOffset - root.meshletViewOffset) / 4u };
 			const uint32_t pageCount{ static_cast<uint32_t>(streaming.pages.size()) };
+			const uint32_t maxSlot{ MaxMaterialSlotOf(outMesh.view.subMeshes) };
 			uint32_t pageOfCluster{ kMeshStreamingNoPage };
 			uint32_t nextPage{ 0 };
 			for (uint32_t c = 0; c < clusterCount; ++c)
@@ -1525,6 +1679,15 @@ namespace zen
 				{
 					return false;
 				}
+				// 多材質クラスタの範囲表は三角形語の直後(MeshletMultiMaterialClusters.md F2 / F3)。ヘッダだけで分かる不整合 = 範囲数が 2..64 の外・
+				// 単一材質の slot がサブメッシュの slot の最大を超える はここで拒む(表の中身は根なら下で、ページなら導入時に見る)。
+				const uint32_t tableWords{ MeshletMaterialTableWords(clusterHeader) };
+				if (MeshletIsMultiMaterial(clusterHeader) ? (tableWords < 2 || tableWords > kMeshletMaxMaterialRanges)
+					: MeshletSingleMaterialSlot(clusterHeader) > maxSlot)
+				{
+					ZEN_LOG(LogMeshCook, Error, u8"{}: クラスタ {} の材質の欄が壊れている(範囲数か slot が範囲外)", path, c);
+					return false;
+				}
 				while (nextPage < pageCount && streaming.pages[nextPage].firstCluster <= c)
 				{
 					pageOfCluster = nextPage++;
@@ -1533,7 +1696,7 @@ namespace zen
 				uint32_t childPage;
 				std::memcpy(&selfPage, &cullInfos[c]._pad0, sizeof(selfPage));
 				std::memcpy(&childPage, &cullInfos[c]._pad1, sizeof(childPage));
-				if (childPage != kMeshStreamingNoPage && childPage >= pageCount)
+				if (childPage != kMeshStreamingNoPage && !(leafMarker && childPage == kMeshStreamingNoChild) && childPage >= pageCount)
 				{
 					return false;
 				}
@@ -1541,7 +1704,7 @@ namespace zen
 				{
 					// 根のクラスタ: 根ブロックのクラスタデータを指し、頂点参照は根の頂点の中。
 					if (selfPage != kMeshStreamingNoPage || clusterHeader.vertexOffset < dataBegin || uint64_t{ clusterHeader.vertexOffset } + vertexCount > dataEnd
-						|| clusterHeader.triangleOffset < dataBegin || uint64_t{ clusterHeader.triangleOffset } + triangleCount > dataEnd)
+						|| clusterHeader.triangleOffset < dataBegin || uint64_t{ clusterHeader.triangleOffset } + triangleCount + tableWords > dataEnd)
 					{
 						return false;
 					}
@@ -1572,10 +1735,21 @@ namespace zen
 					}
 					const MeshStreamingPage& page{ streaming.pages[pageOfCluster] };
 					if (uint64_t{ clusterHeader.vertexOffset } + vertexCount > page.vertexRefCount || clusterHeader.triangleOffset < page.vertexRefCount
-						|| uint64_t{ clusterHeader.triangleOffset } + triangleCount > uint64_t{ page.vertexRefCount } + page.triangleCount)
+						|| uint64_t{ clusterHeader.triangleOffset } + triangleCount + tableWords > uint64_t{ page.vertexRefCount } + page.triangleCount)
 					{
 						return false;
 					}
+				}
+			}
+
+			// 根のクラスタの範囲表の中身(F4-1)。
+			{
+				std::string tableError{};
+				if (!ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ headers, product.streamingRootClusterCount },
+					Span<const uint32_t>{ viewWords, dataEnd }, 0, maxSlot, &tableError))
+				{
+					ZEN_LOG(LogMeshCook, Error, u8"{}: 根のクラスタの範囲表が壊れている: {}", path, reinterpret_cast<const char8_t*>(tableError.c_str()));
+					return false;
 				}
 			}
 
@@ -1592,6 +1766,10 @@ namespace zen
 			streaming.lod0VertexCount = product.streamingLod0VertexCount;
 			streaming.lod0TriangleCount = product.streamingLod0TriangleCount;
 			outMesh.pageChunk = header.bulkChunks[product.streamingPageChunk];
+			if (!leafMarker)
+			{
+				ZEN_LOG(LogMeshCook, Info, u8"{}: 旧ページ化メッシュに LOD0 識別情報が無いため ClusterLod 0 は閾値 0 の近似選択。厳密な LOD0 固定には再 cook が必要", path);
+			}
 			return true;
 		}
 
@@ -1655,6 +1833,15 @@ namespace zen
 				|| !ReadBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[mesh_bulk::kMeshletCullInfo], view.meshletCullInfo))
 			{
 				return false;
+			}
+			// 非ページ化のクラスタの材質(単一材質の slot・多材質の範囲表。MeshletMultiMaterialClusters.md F4-1)。
+			{
+				std::string tableError{};
+				if (!ValidateMeshletMaterialTables(view.meshlets, view.meshletTriangles, 0, MaxMaterialSlotOf(view.subMeshes), &tableError))
+				{
+					ZEN_LOG(LogMeshCook, Error, u8"{}: クラスタの材質が壊れている: {}", path, reinterpret_cast<const char8_t*>(tableError.c_str()));
+					return false;
+				}
 			}
 			// クラスタの遮蔽の箱(非ページ化。RenderPipeline.md §2-1-h)。行が無い(古い cook)・空 = 箱なし。数が合わない行は破損として
 			// エラーを出して箱なしで描く(箱は遮蔽の判定を細かくするだけ = 無くても描画は正しい)。

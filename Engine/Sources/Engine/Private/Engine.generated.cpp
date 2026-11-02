@@ -330,7 +330,7 @@ static_assert(offsetof(::zen::MaterialProductCollectionRef, offsetInBlock) == 0,
 static_assert(offsetof(::zen::MaterialProductCollectionRef, collection) == 8, "product layout drift: MaterialProductCollectionRef.collection");
 static_assert(offsetof(::zen::MaterialProductCollectionRef, parameterName) == 24, "product layout drift: MaterialProductCollectionRef.parameterName");
 
-static_assert(sizeof(::zen::MaterialProductRtSource) == 40, "product layout drift: MaterialProductRtSource");
+static_assert(sizeof(::zen::MaterialProductRtSource) == 48, "product layout drift: MaterialProductRtSource");
 static_assert(alignof(::zen::MaterialProductRtSource) == 8, "product layout drift: MaterialProductRtSource");
 static_assert(offsetof(::zen::MaterialProductRtSource, status) == 0, "product layout drift: MaterialProductRtSource.status");
 static_assert(offsetof(::zen::MaterialProductRtSource, textureIndex) == 1, "product layout drift: MaterialProductRtSource.textureIndex");
@@ -340,6 +340,7 @@ static_assert(offsetof(::zen::MaterialProductRtSource, factorParameterId) == 8, 
 static_assert(offsetof(::zen::MaterialProductRtSource, factorComponent) == 24, "product layout drift: MaterialProductRtSource.factorComponent");
 static_assert(offsetof(::zen::MaterialProductRtSource, factorComponentCount) == 25, "product layout drift: MaterialProductRtSource.factorComponentCount");
 static_assert(offsetof(::zen::MaterialProductRtSource, constantScale) == 28, "product layout drift: MaterialProductRtSource.constantScale");
+static_assert(offsetof(::zen::MaterialProductRtSource, vertexColor) == 40, "product layout drift: MaterialProductRtSource.vertexColor");
 
 static_assert(sizeof(::zen::MaterialProductValueOverride) == 40, "product layout drift: MaterialProductValueOverride");
 static_assert(alignof(::zen::MaterialProductValueOverride) == 8, "product layout drift: MaterialProductValueOverride");

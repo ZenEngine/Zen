@@ -33,4 +33,14 @@ namespace zen
 	* vertexWeights が null で minSharedVertices が 0 なら meshopt_partitionClusters と同じ結果。
 	*/
 	[[nodiscard]] size_t PartitionClustersWeighted(uint32_t* destination, const ClusterPartitionInput& input);
+
+	/**
+	* 同じ入力を、境界を最小にするグラフ分割で分ける(Docs/Design/MeshletCookQuality.md §53)。クラスタのグラフ = 隣接の重み(共有する頂点の重みの和。
+	* minSharedVertices 未満の隣接は切る)・重心(位置があれば)。再帰的な二分割で、グループの大きさ ≤ targetPartitionSize + targetPartitionSize / 3。
+	* 返り値 = グループ数。決定的。
+	*/
+	[[nodiscard]] size_t PartitionClustersGraphCut(uint32_t* destination, const ClusterPartitionInput& input);
+
+	/** 上と同じで、グループの数を指定する(0 = ⌈クラスタ数 / targetPartitionSize⌉)。上限に収まらない塊はさらに分けるので、指定より多くなりうる。 */
+	[[nodiscard]] size_t PartitionClustersGraphCut(uint32_t* destination, const ClusterPartitionInput& input, size_t groupCount);
 }

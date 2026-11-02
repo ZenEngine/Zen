@@ -135,18 +135,22 @@ RT シェーダはその所在から実行時にパラメータブロックを�
 マスクもラスタと一致することを確認した(2026-10-03、一時シナリオで目視)。
 
 1. **受ける形**(`ZenEditor.Material/Compiler/RtSurfaceAnalysis.cs`。`SlangMaterialCompiler` が lower した BaseColor / OpacityMask を渡す):
-   値 = **テクスチャ(高々 1 つ)× 動的係数(高々 1 つ)× 定数倍率(いくつでも畳む)** の積だけを受ける。
+   値 = **テクスチャ(高々 1 つ)× 動的係数(高々 1 つ)× 頂点カラー(高々 1 つ)× 定数倍率(いくつでも畳む)** の積だけを受ける
+   (頂点カラーは 2026-11-01 から。glTF の取り込み `GltfMaterialGraph` が COLOR_0 を持つメッシュの BaseColor と Alpha に掛ける形。
+   それまで Venice の葉・旗など 12 マテリアルが解析に通らず、焼いた面が無いときは RT で不透明に当たっていた。MeshletCookQuality.md §60)。
    - 乗算(`BinaryExpr Multiply`)は入れ子も含めて項へ平坦化し、項を分類する: テクスチャ項 = `Tex(uv).c`(マスク: 1 成分の `SwizzleExpr`)/
      `Tex(uv).rgb`(ベースカラー)で、UV は `TexCoordExpr` 素通し(UV0 か UV1)。動的係数項 = `ParamExpr`(スカラ、ベクトルの
-     1 成分 / `.rgb` スウィズル、ベースカラーではベクトルパラメータそのもの)。定数項 = `ConstantExpr` / `float3|float4(定数…)`。
+     1 成分 / `.rgb` スウィズル、ベースカラーではベクトルパラメータそのもの)。頂点カラー項 = `VertexColorExpr`(マスクは `.a`、
+     ベースカラーは `.rgb` だけ。実行時が掛ける成分。`.r` などのマスクは受けない)。定数項 = `ConstantExpr` / `float3|float4(定数…)`。
      スカラ項のベクトルへのブロードキャスト(`ConvertExpr`)は素通し。
-   - テクスチャ項 2 つ以上・動的係数 2 つ以上・それ以外の項(頂点カラー、UV の変換、lerp、加算、カスタム式 …)・テクスチャ表の
+   - テクスチャ項 2 つ以上・動的係数 2 つ以上・頂点カラー 2 つ以上・それ以外の項(UV の変換、lerp、加算、カスタム式 …)・テクスチャ表の
      255 番目以降は「受けない」(cook の警告: `MaterialBake.RtSourceWarnings`)。
 2. **product**: `MaterialProduct::rtSources`(`ProductSpan<MaterialProductRtSource>`、`kMaterialRtSourceCount` = 3 件。
    [0] ベースカラー / [1] マスク / [2] しきい値)。レイアウト変更 = 全マテリアル自動再 cook。各要素は
    `status`(0 = 受けない / 1 = 受けた)、`textureIndex`(テクスチャ表の index。0xFF = 無し)・`textureChannel`(マスクの成分。
    ベースカラーは rgb 固定)・`uvSet`、`factorParameterId`(パラメータ表の Guid)・`factorComponent`(ベクトル内の先頭成分 0..3)・
-   `factorComponentCount`(0 = 係数無し / 1 = スカラ。ベースカラーでは rgb へブロードキャスト / 3 = rgb)、`constantScale`(float3。マスクは x)。
+   `factorComponentCount`(0 = 係数無し / 1 = スカラ。ベースカラーでは rgb へブロードキャスト / 3 = rgb)、`constantScale`(float3。マスクは x)、
+   `vertexColor`(1 = ヒット点の頂点カラーを掛ける。マスク = a / ベースカラー = rgb。しきい値は 0 が必須)。
    しきい値は Masked のときだけ status 1 で、well-known パラメータ OpacityMaskClipValue を係数として指す(コピーを持たない)。
 3. **ランタイム**: `ResMaterial::LoadProduct` が「テクスチャ参照欄のブロック内オフセット」「係数のブロック内オフセット(+4 × 成分)」へ解決し
    (`MaterialRtSource`。表に無いパラメータ・成分の範囲外・件数違いは破損としてロード失敗)、動的インスタンスは親の所在をそのまま持つ。
@@ -157,7 +161,10 @@ RT シェーダはその所在から実行時にパラメータブロックを�
    - 現形式で `rtSources` が空、または status 0 の所在は無効 = RT では灰(ベースカラー)・不透明(マスク)。
 4. **シェーディングテーブル**(`RayTracingScene::ShadeEntry` 80B = `RtShadeEntry`。+64 以降は焼いた面の SRV = RtSurfaceBake.md §3.6): `materialParamOffset` 基準の所在
    (`clipValueRef` / `opacityTextureRef` / `opacityFactorRef` / `opacityConstant` / `baseColorTextureRef` / `baseColorFactorRef` /
-   `baseColorConstant`)と `materialFlags`(既定レイアウト・アルファテスト・ベースカラー有効・係数 rgb・UV1・マスクの成分)。
+   `baseColorConstant`)と `materialFlags`(既定レイアウト・アルファテスト・ベースカラー有効・係数 rgb・UV1・マスクの成分・
+   頂点カラー(bit13 = マスクに a / bit14 = ベースカラーに rgb))。頂点カラーはヒット三角形の 3 頂点の追加属性を重心補間して読む
+   (`LoadRtTriangleColor0`。追加属性の無いメッシュは 1)。焼いた面は頂点カラー = 1 で焼く(RtSurfaceBake.md §3.5)ので、bit13 のマスクは
+   焼いた A.a ではなく所在の式で判定し、bit14 は焼いたベースカラーにも掛ける(乗算の項なので 焼いた値 × 頂点カラー = 式の値)。
    既定マテリアル(`GpuMaterial`)は同じ記述へ合成する(係数 = +0 の rgb、テクスチャ = +24)。
    PathTracer / ProbeBake / DebugView のテーブル読みはすべて `LoadRtShadeEntry` 経由。
 5. **シェーダ**: 値 = テクスチャ項 ×(係数があればブロックの係数)× 定数。テクスチャ項は、ブロックの参照欄を読み、
@@ -210,7 +217,7 @@ RT シェーダはその所在から実行時にパラメータブロックを�
 
 ## 7. 未対応・既知の差
 
-- §2.1 の形に合わないベースカラー / マスク(頂点カラー・UV の変換・lerp・加算・テクスチャ 2 枚 …)は、マテリアルのヒット面の焼き
+- §2.1 の形に合わないベースカラー / マスク(乗算以外の頂点カラー・UV の変換・lerp・加算・テクスチャ 2 枚 …)は、マテリアルのヒット面の焼き
   (`Docs/Design/RtSurfaceBake.md`。2026-10-09)が焼き上がるまでの間だけ灰・不透明。焼いた後はマテリアルの式を UV 空間で評価した値。
 - RT はマテリアルのサンプラ override(アドレス・フィルタ)を見ない(静的 LinearWrap)。
 - 半透明(Translucent/Additive)のサブメッシュはレイが素通りする(`materialFlags` bit12 `kShadeFlagTranslucent`。候補として返して

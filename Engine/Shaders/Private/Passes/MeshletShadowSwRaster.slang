@@ -263,9 +263,13 @@ void ShadowSwRasterClusters(uint3 groupId, uint3 groupThreadId, bool scanlineKer
     const MeshletInstanceRecord instance = LoadMeshletInstance(gShadowSw.instancesSrv, gShadowSw.meshesSrv, visible.x);
     ByteAddressBuffer meshletData = instance.MeshletData();
     const uint4 header = LoadMeshletHeader(meshletData, active ? visible.y : 0u);
-    // Masked はバケット毎の HW の Masked 影 MS が描く。
-    active = active && !MeshletSlotIsMasked(gShadowSw.slotsSrv, instance, header, gShadowSw.hasMaskedBuckets);
-    const bool twoSided = MeshletSlotIsTwoSided(gShadowSw.slotsSrv, instance, header, gShadowSw.hasTwoSidedBuckets);
+    // Masked はバケット毎の HW の Masked 影 MS が描く。多材質クラスタは Masked / TwoSided を三角形ごと(R5。カリングは Masked を含む
+    // クラスタを HW に倒すので普通は来ないが、分類に頼らない)。単一材質はクラスタ一様(今と同じ)。
+    const bool needsSlot = gShadowSw.hasMaskedBuckets != 0 || gShadowSw.hasTwoSidedBuckets != 0;
+    const bool multiMaterial = active && MeshletIsMultiMaterial(header);
+    active = active && (multiMaterial || !MeshletAnySlotIsMasked(gShadowSw.slotsSrv, meshletData, instance, header, gShadowSw.hasMaskedBuckets));
+    const bool clusterTwoSided = !multiMaterial
+        && MeshletAnySlotIsTwoSided(gShadowSw.slotsSrv, meshletData, instance, header, gShadowSw.hasTwoSidedBuckets);
     const uint vertexCount = active ? MeshletVertexCount(header) : 0u;
     const uint triangleCount = active ? MeshletTriangleCount(header) : 0u;
     const int2 screenSize = int2(gShadowSw.outputWidth, gShadowSw.outputHeight);
@@ -356,6 +360,12 @@ void ShadowSwRasterClusters(uint3 groupId, uint3 groupThreadId, bool scanlineKer
     for (uint t = lane; t < triangleCount; t += kShadowSwThreadsPerCluster)
     {
         const uint3 tri = vertexBase + LoadMeshletTriangle(meshletData, instance.trianglesOffsetBytes, header, t, mirrored);
+        // 多材質の三角形ごとの Masked(描かない)/ TwoSided。描かない三角形も下の wave 演算までは通す(引数は掛け算 = 分岐を作らない)。
+        const uint triangleBucket = multiMaterial ? MeshletTriangleBucketWord(gShadowSw.slotsSrv, meshletData, instance, header, t, needsSlot) : 0u;
+        const uint draw = (multiMaterial && gShadowSw.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(triangleBucket, kMeshletSlotBucketMasked))
+            ? 0u : 1u;
+        const bool twoSided = multiMaterial
+            ? (gShadowSw.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(triangleBucket, kMeshletSlotBucketTwoSided)) : clusterTwoSided;
         ProjectedVertex v0;
         v0.fp = gShadowSwFp[tri.x];
         v0.z = gShadowSwZ[tri.x];
@@ -369,9 +379,12 @@ void ShadowSwRasterClusters(uint3 groupId, uint3 groupThreadId, bool scanlineKer
         bool scanline = false;
         if (scanlineKernel)
         {
-            scanline = WaveActiveAnyTrue(ShadowSwTriangleWantsScanline(v0, v1, v2, screenSize) != 0);
+            scanline = WaveActiveAnyTrue(draw * ShadowSwTriangleWantsScanline(v0, v1, v2, screenSize) != 0);
         }
-        RasterizeShadowTriangle(v0, v1, v2, twoSided, screenSize, depthBuffer, scanline);
+        if (draw != 0)
+        {
+            RasterizeShadowTriangle(v0, v1, v2, twoSided, screenSize, depthBuffer, scanline);
+        }
     }
 }
 
@@ -459,6 +472,7 @@ uint4 ShadowOwnerInclusive(uint inclusive, uint4 ownerLanes, uint ownerCount)
 
 static const uint kShadowSwPackFlagTwoSided = 1;
 static const uint kShadowSwPackFlagMirrored = 2;
+static const uint kShadowSwPackFlagMultiMaterial = 4; // 範囲表を持つ(三角形ごとに Masked / TwoSided を引く)
 
 [numthreads(kShadowSwPackThreads, 1, 1)]
 [shader("compute")]
@@ -488,11 +502,15 @@ void CsShadowSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV
         {
             const MeshletInstanceRecord instance = LoadMeshletInstance(gShadowSw.instancesSrv, gShadowSw.meshesSrv, visible.x);
             header = LoadMeshletHeader(instance.MeshletData(), visible.y);
-            if (!MeshletSlotIsMasked(gShadowSw.slotsSrv, instance, header, gShadowSw.hasMaskedBuckets))
+            // 多材質クラスタは Masked / TwoSided を三角形ごと(下の三角形の段。R5)。
+            const bool multiMaterial = MeshletIsMultiMaterial(header);
+            if (multiMaterial || !MeshletAnySlotIsMasked(gShadowSw.slotsSrv, instance.MeshletData(), instance, header, gShadowSw.hasMaskedBuckets))
             {
-                const bool twoSided = MeshletSlotIsTwoSided(gShadowSw.slotsSrv, instance, header, gShadowSw.hasTwoSidedBuckets);
+                const bool twoSided = !multiMaterial
+                    && MeshletAnySlotIsTwoSided(gShadowSw.slotsSrv, instance.MeshletData(), instance, header, gShadowSw.hasTwoSidedBuckets);
                 const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
-                rasterFlags = (twoSided ? kShadowSwPackFlagTwoSided : 0u) | (mirrored ? kShadowSwPackFlagMirrored : 0u);
+                rasterFlags = (twoSided ? kShadowSwPackFlagTwoSided : 0u) | (mirrored ? kShadowSwPackFlagMirrored : 0u)
+                    | (multiMaterial ? kShadowSwPackFlagMultiMaterial : 0u);
                 vertexCount = MeshletVertexCount(header);
                 triangleCount = MeshletTriangleCount(header);
                 gShadowSwPackInstance[cluster] = instance;
@@ -610,6 +628,8 @@ void CsShadowSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV
     const uint4 ownerFirst = ShadowReadOwners(triangleInclusive - triangleCount, ownerLanes);
     const uint4 ownerTriangleOffset = ShadowReadOwners(header.z, ownerLanes);
     const uint4 ownerFlags = ShadowReadOwners(rasterFlags, ownerLanes);
+    const uint4 ownerCounts = ShadowReadOwners(header.w, ownerLanes);
+    const bool needsSlot = gShadowSw.hasMaskedBuckets != 0 || gShadowSw.hasTwoSidedBuckets != 0;
     for (uint item = lane; item < triangleTotal; item += laneCount)
     {
         const uint index = ShadowPackedOwnerIndex(ownerInclusive, item);
@@ -617,6 +637,18 @@ void CsShadowSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV
         const uint t = item - ShadowPickOwner(ownerFirst, index);
         const uint flags = ShadowPickOwner(ownerFlags, index);
         const MeshletInstanceRecord instance = gShadowSwPackInstance[c];
+        bool twoSided = (flags & kShadowSwPackFlagTwoSided) != 0;
+        if ((flags & kShadowSwPackFlagMultiMaterial) != 0)
+        {
+            // 多材質の三角形ごとの Masked(描かない)/ TwoSided(このループに wave 演算は無い)。
+            const uint bucketWord = MeshletTriangleBucketWord(gShadowSw.slotsSrv, instance.MeshletData(), instance,
+                uint4(0, 0, ShadowPickOwner(ownerTriangleOffset, index), ShadowPickOwner(ownerCounts, index)), t, needsSlot);
+            if (gShadowSw.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketMasked))
+            {
+                continue;
+            }
+            twoSided = gShadowSw.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketTwoSided);
+        }
         const uint3 tri = c * kMeshletMaxVertices + LoadMeshletTriangle(instance.MeshletData(), instance.trianglesOffsetBytes,
             uint4(0, 0, ShadowPickOwner(ownerTriangleOffset, index), 0), t, (flags & kShadowSwPackFlagMirrored) != 0);
         ProjectedVertex v0;
@@ -628,7 +660,7 @@ void CsShadowSwRasterPacked(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV
         ProjectedVertex v2;
         v2.fp = gShadowSwFp[tri.z];
         v2.z = gShadowSwZ[tri.z];
-        RasterizeShadowTriangle(v0, v1, v2, (flags & kShadowSwPackFlagTwoSided) != 0, screenSize, depthBuffer);
+        RasterizeShadowTriangle(v0, v1, v2, twoSided, screenSize, depthBuffer);
     }
 }
 

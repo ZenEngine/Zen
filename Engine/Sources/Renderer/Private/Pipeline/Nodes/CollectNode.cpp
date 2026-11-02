@@ -230,6 +230,7 @@ namespace zen
 			meshletShadowPass->SetSwScanline(GCVarShadowMeshletSwRasterScanline.Get() != 0);
 			meshletShadowContext.scene = meshletScene;
 			meshletShadowContext.lodPixelThreshold = GCVarShadowMeshletLodError.Get();
+			meshletShadowContext.maskedLodPixelThreshold = GCVarShadowMeshletLodErrorMasked.Get();
 			meshletShadowContext.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 			meshletShadowContext.occlusionEnabled = GCVarShadowMeshletOcclusion.Get() == 1;
 			// 反射プローブのキャプチャは主ビューのカスケード影を借りる(EnvironmentNode)。キャプチャの視点は主ビューに隠れた面も

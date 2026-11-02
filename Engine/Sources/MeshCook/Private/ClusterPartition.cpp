@@ -1,4 +1,5 @@
 #include <ZnMeshCook/ClusterPartition.h>
+#include <ZnMeshCook/GraphPartition.h>
 
 #include <ZnCore/AssertionMacros.h>
 
@@ -542,5 +543,45 @@ namespace zen
 		ZEN_ASSERT(nextGroup <= clusterCount);
 		return nextGroup;
 		// @thirdparty End - meshoptimizer partition
+	}
+
+	size_t PartitionClustersGraphCut(uint32_t* destination, const ClusterPartitionInput& input, const size_t groupCount)
+	{
+		const size_t clusterCount{ input.clusterCount };
+		if (clusterCount == 0)
+		{
+			return 0;
+		}
+		std::vector<uint32_t> clusterIndices;
+		std::vector<uint32_t> clusterOffsets;
+		FilterClusterIndices(clusterIndices, clusterOffsets, input);
+		ClusterAdjacency adjacency;
+		BuildClusterAdjacency(adjacency, clusterIndices, clusterOffsets, input);
+		PartitionGraph graph{};
+		graph.offsets = adjacency.offsets;
+		graph.neighbors = adjacency.clusters;
+		graph.edgeWeights = adjacency.weight;
+		graph.nodeWeights.assign(clusterCount, 1u);
+		if (input.vertexPositions != nullptr)
+		{
+			graph.centroids.resize(clusterCount * 3);
+			for (size_t i = 0; i < clusterCount; ++i)
+			{
+				(void)ComputeClusterBounds(&clusterIndices[clusterOffsets[i]], clusterOffsets[i + 1] - clusterOffsets[i], input.vertexPositions,
+					input.vertexPositionsStride, &graph.centroids[i * 3]);
+			}
+		}
+		const size_t target{ std::max<size_t>(1, input.targetPartitionSize) };
+		const size_t parts{ groupCount != 0 ? groupCount : (clusterCount + target - 1) / target };
+		uint32_t actualCount{ 0 };
+		const std::vector<uint32_t> group{ PartitionGraphRecursive(graph, static_cast<uint32_t>(parts), static_cast<uint32_t>(target + target / 3),
+			actualCount) };
+		std::copy(group.begin(), group.end(), destination);
+		return actualCount;
+	}
+
+	size_t PartitionClustersGraphCut(uint32_t* destination, const ClusterPartitionInput& input)
+	{
+		return PartitionClustersGraphCut(destination, input, 0);
 	}
 }

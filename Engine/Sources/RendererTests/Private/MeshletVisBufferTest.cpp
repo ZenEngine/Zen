@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -156,6 +157,21 @@ namespace zen::test
 			[[nodiscard]] SwWavePackComparison RunSwWavePackComparison(const MeshletScene& scene, const Matrix44f& viewProj,
 				const MeshletCullViewParams& poisonView, const MeshletCullViewParams& view, uint32_t size, bool forceClipPath,
 				SwVariant variant = SwVariant::WavePack);
+			// 同じカリング結果から [全面 HW先行, cull印 HW先行, 全面 SW先行, cull印 SW先行, 頂点印 HW先行, 頂点印 SW先行] を描く。
+			enum class SwTileKernel : uint32_t { Box, Scanline, WavePack };
+			struct SwTileComparison final
+			{
+				std::array<std::vector<uint32_t>, 6> payload{};
+				std::array<std::vector<uint32_t>, 6> depthBits{};
+				uint32_t live{ 0 };
+				uint32_t hwCount{ 0 };
+				uint32_t markedTiles{ 0 };
+				uint32_t clearGroups{ 0 };
+				uint32_t mergeInstances{ 0 };
+			};
+			[[nodiscard]] SwTileComparison RunSwTileComparison(const MeshletScene& scene, const Matrix44f& viewProj,
+				const MeshletCullViewParams& view, uint32_t width, uint32_t height, SwTileKernel kernel = SwTileKernel::Box,
+				const MeshletInstanceGpu* gpuRangeInstance = nullptr);
 
 			void SetUp() override
 			{
@@ -250,6 +266,7 @@ namespace zen::test
 				MeshletCullViewParams mainCullView{};
 				BuildMeshletFrustumPlanes(run.mainViewProj, mainCullView.frustumPlanes);
 				mainCullView.cameraPos = run.mainCameraPos;
+				mainCullView.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 				mainCullView.lodScale = 0.5f * static_cast<float>(mainRes);
 				mainCullView.lodPixelThreshold = 0.0f;
 				const MeshletCullOutputs mainCull{ cull.AddPasses(graph, *run.receiverScene, mainCullView) };
@@ -559,6 +576,7 @@ namespace zen::test
 			plane[3] = 1.0f;
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		// リードバック先(counters 16B + visibleList 8B(+pad) + drawArgs 16B + visibleInstances 16B)。
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 80,
@@ -730,6 +748,7 @@ namespace zen::test
 			view.frustumPlanes[0][0] = 1.0f;
 			view.frustumPlanes[0][3] = -radius * (1.0f + outsideRatio);
 			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
 				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"WindSlackReadback" }) };
@@ -880,6 +899,7 @@ namespace zen::test
 				plane[3] = 1.0f;
 			}
 			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
@@ -1019,6 +1039,256 @@ namespace zen::test
 		}
 	}
 
+	namespace
+	{
+		// x で 3 つの帯に分けたクアッド(z = 0.5、幾何法線 -Z)。帯 k(x = -0.5 + k/3 .. )は slot k の 2 三角形・頂点 4 つ(帯ごとに別の頂点)。
+		// uv.x は帯の中で 0..1(Masked の検証材は uv.x >= 0.5 を落とす = 帯の半分)。multiMaterial = true なら 1 クラスタ・範囲表 3 つ
+		// (MeshletMultiMaterialClusters.md F1 / F2 の形を手書き。§4.3)、false なら帯ごとに 1 クラスタ(単一材質 = 対照)。DAG は持たない。
+		RenderMeshData MakeThreeRangeQuad(const bool multiMaterial)
+		{
+			RenderMeshData mesh{};
+			for (uint32_t k = 0; k < 3; ++k)
+			{
+				const float x0{ -0.5f + static_cast<float>(k) / 3.0f };
+				const float x1{ x0 + 1.0f / 3.0f };
+				const float corners[4][3]{ { x0, -0.5f, 0.0f }, { x1, -0.5f, 1.0f }, { x0, 0.5f, 0.0f }, { x1, 0.5f, 1.0f } }; // x, y, uv.x
+				for (const auto& c : corners)
+				{
+					StaticMeshVertex v{};
+					v.position[0] = c[0];
+					v.position[1] = c[1];
+					v.position[2] = 0.5f;
+					v.normal[2] = -1.0f;
+					v.uv[0] = c[2];
+					v.uv[1] = c[1] + 0.5f;
+					mesh.vertices.push_back(v);
+				}
+				const uint32_t b{ k * 4 };
+				mesh.indices.insert(mesh.indices.end(), { b + 0, b + 2, b + 1, b + 1, b + 2, b + 3 });
+				mesh.subMeshes.push_back(StaticMeshSubMesh{ .firstIndex = k * 6, .indexCount = 6, .materialSlot = k });
+			}
+			mesh.boundsMin = Vector3f{ -0.5f, -0.5f, 0.5f };
+			mesh.boundsMax = Vector3f{ 0.5f, 0.5f, 0.5f };
+			const auto emit = [&](const uint32_t firstVertex, const uint32_t vertexCount, const uint32_t firstTriangle, const uint32_t triangleCount,
+				const uint32_t slotField)
+			{
+				StaticMeshMeshlet meshlet{};
+				meshlet.center[2] = 0.5f;
+				meshlet.radius = 0.75f;
+				meshlet.coneAxisCutoff = 127u << 24; // cone 無効(常に可視)
+				meshlet.vertexOffset = static_cast<uint32_t>(mesh.meshletVertices.size());
+				meshlet.triangleOffset = static_cast<uint32_t>(mesh.meshletTriangles.size());
+				meshlet.counts = vertexCount | triangleCount << 8 | slotField << 16;
+				for (uint32_t v = 0; v < vertexCount; ++v)
+				{
+					mesh.meshletVertices.push_back(firstVertex + v);
+				}
+				for (uint32_t t = firstTriangle; t < firstTriangle + triangleCount; ++t)
+				{
+					const uint32_t a{ mesh.indices[t * 3] - firstVertex }, b{ mesh.indices[t * 3 + 1] - firstVertex }, c{ mesh.indices[t * 3 + 2] - firstVertex };
+					mesh.meshletTriangles.push_back(a | b << 8 | c << 16);
+				}
+				mesh.meshlets.push_back(meshlet);
+			};
+			if (multiMaterial)
+			{
+				emit(0, 12, 0, 6, kMeshletMultiMaterialTag | 3u);
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					mesh.meshletTriangles.push_back(PackMeshletMaterialRange({ k, k * 2, 2 }));
+				}
+			}
+			else
+			{
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					emit(k * 4, 4, k * 2, 2, k);
+				}
+			}
+			mesh.meshletLods.push_back(StaticMeshMeshletLod{ .meshletOffset = 0, .meshletCount = static_cast<uint32_t>(mesh.meshlets.size()) });
+			return mesh;
+		}
+	}
+
+	/**
+	* 多材質クラスタ(MeshletMultiMaterialClusters.md R3 / R4 / R5 / R6。§4.2 T11 / T12): 1 クラスタ = 3 範囲 {slot 0 不透明片面, slot 1 Masked, slot 2 両面}
+	* を描き、(a) HW の不透明 / 両面 / Masked の dispatch で各範囲がちょうど 1 回・自分の帯にだけ描かれ(payload の三角形番号 = 元の番号)、
+	* 被覆は「帯ごとの単一材質クラスタ 3 つ」と画素一致する、(b) 裏から見ると両面の範囲だけ残る、(c) 全 SW ラスタは Masked の範囲を描かず
+	* (HW のバケット毎 dispatch の担当)、不透明・両面の範囲は HW とビット一致する。
+	*/
+	TEST_F(MeshletVisBufferGbvTest, MultiMaterialClusterRastersEachRangeOnce)
+	{
+		constexpr uint32_t kSize{ 64 };
+		MeshMaterialBinding opaque{ MakeDefaultBinding() };
+		MeshMaterialBinding masked{ MakeDefaultBinding() };
+		masked.masked = true;
+		masked.visBufferMaskPipeline = _materialShaders->GetOrCreate("multi-material-masked-test",
+			_shaders->GetBytecode("Passes.VisBufferRaster", "PsVisBufferRasterMaskedTest"), MaterialVertexPath::VisBufferMask);
+		ASSERT_TRUE(masked.visBufferMaskPipeline.IsValid());
+		MeshMaterialBinding twoSided{ MakeDefaultBinding() };
+		twoSided.twoSided = true;
+		const rhi::BufferHandle materialParams{ _device->CreateBuffer({ .sizeInBytes = 16,
+			.usage = rhi::BufferUsage::ShaderResource, .memory = rhi::MemoryAccess::Upload, .debugName = u8"MultiMaterialMaskParams" }) };
+		std::memset(_device->GetMappedAddress(materialParams), 0, 16);
+
+		struct Frame final
+		{
+			std::vector<uint32_t> hw{};
+			std::vector<uint32_t> sw{};
+		};
+		// 1 回描く(HW = 不透明 + 両面 + Masked の dispatch、SW = 全 SW ラスタ)。
+		const auto render = [&](const RenderMeshData& meshData, const Matrix44f& viewProj, const Vector3f& cameraPos)
+		{
+			StaticMeshRenderResource resource{ StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"MultiMaterialQuad") };
+			_uploads->Flush();
+			Frame frame{};
+			{ // シーン・グラフは resource より先に壊す
+				MeshFeature meshes{ *_device };
+				const MeshHandle handle{ meshes.AcquireMesh(resource, { opaque, masked, twoSided }, Matrix44f::Identity) };
+				MeshletScene scene{ *_device };
+				scene.Update(meshes);
+				MeshletCullViewParams view{};
+				for (float(&plane)[4] : view.frustumPlanes)
+				{
+					plane[3] = 1.0f;
+				}
+				view.cameraPos = cameraPos;
+				MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+				VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+				VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
+				RenderGraph graph{ *_device, *_pool };
+				const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, view) };
+				const VisBufferOutput hwVis{ hwRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj, false,
+					MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
+				const bool sw{ _device->SupportsInt64Atomics() };
+				const VisBufferOutput swVis{ sw ? swRaster.AddPass(graph, kSize, kSize, scene, outputs, viewProj) : VisBufferOutput{} };
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kSize * 256 * 2,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"MultiMaterialReadback" }) };
+				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"MultiMaterialReadback", readback,
+					rhi::BufferDesc{ .sizeInBytes = kSize * 256 * 2, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CopyData { RGTextureSRV hw{}; RGTextureSRV sw{}; };
+				graph.AddComputePass<CopyData>(u8"MultiMaterialCopy",
+					[&](ComputePassBuilder& builder, CopyData& data)
+					{
+						data.hw = builder.Read(graph.CreateSRV(hwVis.visBuffer), rhi::PipelineAccess::CopySrc);
+						if (sw)
+						{
+							data.sw = builder.Read(graph.CreateSRV(swVis.visBuffer), rhi::PipelineAccess::CopySrc);
+						}
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, sw, hwTex = hwVis.visBuffer, swTex = swVis.visBuffer](const RenderGraphRegistry& registry, const CopyData&, rhi::CommandContext& ctx)
+					{
+						ctx.CopyTextureToBuffer(readback, 0, registry.GetTexture(hwTex), 0, 0);
+						if (sw)
+						{
+							ctx.CopyTextureToBuffer(readback, kSize * 256, registry.GetTexture(swTex), 0, 0);
+						}
+					});
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+				frame.hw.resize(size_t{ kSize } * kSize);
+				frame.sw.resize(size_t{ kSize } * kSize);
+				const auto* rows{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+				for (uint32_t y = 0; y < kSize; ++y)
+				{
+					std::memcpy(frame.hw.data() + size_t{ y } * kSize, rows + size_t{ y } * 256, kSize * 4);
+					if (sw)
+					{
+						std::memcpy(frame.sw.data() + size_t{ y } * kSize, rows + kSize * 256 + size_t{ y } * 256, kSize * 4);
+					}
+				}
+				meshes.ReleaseMesh(handle);
+				_device->WaitIdle();
+				_device->DestroyBuffer(readback);
+			}
+			resource.Destroy(*_device);
+			return frame;
+		};
+		// 画素の中心の物体の x(viewProj の x 係数 = ±1 の正射影)→ 帯。帯の境界(x = ±1/6)は画素中心に乗らない。
+		const auto stripOf = [&](const uint32_t pixel, const float xSign)
+		{
+			const float ndcX{ (static_cast<float>(pixel % kSize) + 0.5f) / (kSize * 0.5f) - 1.0f };
+			const float x{ ndcX * xSign };
+			return x < -1.0f / 6.0f ? 0u : (x < 1.0f / 6.0f ? 1u : 2u);
+		};
+		const RenderMeshData multi{ MakeThreeRangeQuad(true) };
+		const RenderMeshData reference{ MakeThreeRangeQuad(false) };
+		{
+			std::string error{};
+			ASSERT_TRUE(ValidateMeshletMaterialTables(Span<const StaticMeshMeshlet>{ multi.meshlets.data(), multi.meshlets.size() },
+				Span<const uint32_t>{ multi.meshletTriangles.data(), multi.meshletTriangles.size() }, 0, 2, &error)) << "前提: 手書きの表が正しい " << error;
+		}
+
+		// (a) 正面(X ミラー = 実カメラと同じスクリーン巻き方向)。
+		{
+			const Matrix44f front{ Matrix44f::FromScaleRotationTranslation(Vector3f{ -1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{}) };
+			const Frame m{ render(multi, front, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			const Frame r{ render(reference, front, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			std::array<uint32_t, 3> coverage{};
+			uint32_t wrongStrip{ 0 };
+			uint32_t coverageMismatch{ 0 };
+			for (uint32_t i = 0; i < kSize * kSize; ++i)
+			{
+				coverageMismatch += (m.hw[i] != 0) != (r.hw[i] != 0) ? 1u : 0u;
+				if (m.hw[i] == 0)
+				{
+					continue;
+				}
+				const uint32_t triangle{ (m.hw[i] - 1) & 0x7Fu };
+				ASSERT_LT(triangle, 6u);
+				++coverage[triangle / 2];
+				wrongStrip += triangle / 2 != stripOf(i, -1.0f) ? 1u : 0u;
+			}
+			std::printf("[multimat] front coverage %u %u %u\n", coverage[0], coverage[1], coverage[2]);
+			EXPECT_GT(coverage[0], 0u) << "不透明の範囲が描かれない";
+			EXPECT_GT(coverage[2], 0u) << "両面の範囲が描かれない(両面の dispatch が範囲を採らない)";
+			EXPECT_GT(coverage[1], 0u) << "Masked の範囲が描かれない";
+			EXPECT_LT(coverage[1] * 4, coverage[0] * 3) << "Masked の範囲が落とされていない(不透明の dispatch が描いた?)";
+			EXPECT_EQ(wrongStrip, 0u) << "payload の三角形番号が範囲の三角形と合わない(詰めた番号を書いた?)";
+			EXPECT_EQ(coverageMismatch, 0u) << "被覆が帯ごとの単一材質クラスタと違う";
+			if (_device->SupportsInt64Atomics())
+			{
+				uint32_t swMasked{ 0 };
+				uint32_t swMismatch{ 0 };
+				for (uint32_t i = 0; i < kSize * kSize; ++i)
+				{
+					const bool maskedStrip{ stripOf(i, -1.0f) == 1u };
+					swMasked += maskedStrip && m.sw[i] != 0 ? 1u : 0u;
+					swMismatch += !maskedStrip && m.sw[i] != m.hw[i] ? 1u : 0u;
+				}
+				EXPECT_EQ(swMasked, 0u) << "SW が Masked の範囲を描いた";
+				EXPECT_EQ(swMismatch, 0u) << "SW の不透明・両面の範囲が HW と一致しない(三角形ごとの TwoSided)";
+			}
+		}
+		// (b) 裏(恒等 = 画面上の巻き順も裏)。両面の範囲だけが残る。
+		{
+			const Frame m{ render(multi, Matrix44f::Identity, Vector3f{ 0.0f, 0.0f, 2.0f }) };
+			std::array<uint32_t, 3> coverage{};
+			uint32_t wrongStrip{ 0 };
+			for (uint32_t i = 0; i < kSize * kSize; ++i)
+			{
+				if (m.hw[i] == 0)
+				{
+					continue;
+				}
+				const uint32_t triangle{ (m.hw[i] - 1) & 0x7Fu };
+				++coverage[(std::min)(triangle / 2, 2u)];
+				wrongStrip += triangle / 2 != stripOf(i, 1.0f) ? 1u : 0u;
+			}
+			EXPECT_EQ(coverage[0], 0u) << "片面の範囲が裏から描かれた";
+			EXPECT_EQ(coverage[1], 0u) << "片面の Masked の範囲が裏から描かれた";
+			EXPECT_GT(coverage[2], 0u) << "両面の範囲が裏から描かれない(カリングが多材質クラスタを落とした?)";
+			EXPECT_EQ(wrongStrip, 0u);
+			if (_device->SupportsInt64Atomics())
+			{
+				EXPECT_EQ(m.sw, m.hw) << "裏の SW が HW と一致しない(三角形ごとの TwoSided)";
+			}
+		}
+		_device->DestroyBuffer(materialParams);
+	}
+
 	/**
 	* **スロット 1 以降を通す回帰網**(メッシュレットが 2 個以上あるケース)。
 	*
@@ -1064,6 +1334,7 @@ namespace zen::test
 			plane[3] = 1.0f; // 全受理
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 		VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
@@ -1186,6 +1457,7 @@ namespace zen::test
 			plane[3] = 1.0f; // 全受理
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
@@ -1273,6 +1545,7 @@ namespace zen::test
 		MeshletCullViewParams view{};
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		view.lodScale = 0.5f * 64.0f * m[5];
@@ -1408,6 +1681,7 @@ namespace zen::test
 			plane[3] = 1.0e9f; // 全受理(near をまたぐクラスタを視錐台カリングで落とさない)
 		}
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		view.coneCullEnabled = false;
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
@@ -1515,6 +1789,7 @@ namespace zen::test
 		MeshletCullViewParams view{};
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		view.lodScale = 0.5f * 64.0f * m[5];
@@ -1639,6 +1914,7 @@ namespace zen::test
 		MeshletCullViewParams view{};
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		view.lodScale = 0.5f * 64.0f * m[5];
@@ -1747,6 +2023,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * 64.0f * m[5];
@@ -1873,6 +2150,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * 64.0f * m[5];
@@ -1994,6 +2272,7 @@ namespace zen::test
 			view.frustumPlanes[0][0] = -1.0f;
 			view.frustumPlanes[0][3] = (static_cast<float>(keepInstances) - 0.5f) * kSpacing;
 			view.cameraPos = Vector3f{ 0.0f, 0.0f, -50.0f }; // 面(法線 -Z)の表側
+			view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			view.lodScale = 32.0f;
 			view.lodPixelThreshold = 0.0f; // 常に LOD0
 
@@ -2249,6 +2528,7 @@ namespace zen::test
 			v.frustumPlanes[0][2] = -1.0f; // 平面 z <= 上限
 			v.frustumPlanes[0][3] = 1.0f + (static_cast<float>(keepInstances) - 0.5f) * kDepthStep + 0.1f;
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
@@ -2454,6 +2734,7 @@ namespace zen::test
 				plane[3] = 1.0e9f; // 全受理(視錐台の外の板も数に入れる。ラスタはクリップする)
 			}
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
@@ -2732,6 +3013,540 @@ namespace zen::test
 		}
 	}
 
+	MeshletVisBufferTest::SwTileComparison MeshletVisBufferTest::RunSwTileComparison(const MeshletScene& scene,
+		const Matrix44f& viewProj, const MeshletCullViewParams& view, const uint32_t width, const uint32_t height, const SwTileKernel kernel,
+		const MeshletInstanceGpu* gpuRangeInstance)
+	{
+		SwTileComparison result{};
+		MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+		VisBufferPass hwRaster{ *_device, *_shaders, *_psoCache };
+		VisBufferSwRasterPass swRaster{ *_device, *_shaders, *_psoCache };
+		swRaster.SetScanline(kernel == SwTileKernel::Scanline);
+		swRaster.SetWavePack(kernel == SwTileKernel::WavePack);
+		MeshletCullViewParams cullView{ view };
+		cullView.swClustersPerGroup = swRaster.SwClustersPerGroup();
+		RenderGraph graph{ *_device, *_pool };
+		// GPU 予約範囲 1 件の fixture。実生成と同じ追跡ハンドルへ、初期アップロードの後でレコードを供給する。
+		rhi::BufferHandle instanceUpload{};
+		if (gpuRangeInstance != nullptr)
+		{
+			EXPECT_EQ(scene.InstanceCount(), 1u);
+			const_cast<MeshletScene&>(scene).FlushUploads(graph);
+			const rhi::BufferDesc uploadDesc{ .sizeInBytes = sizeof(MeshletInstanceGpu),
+				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"SwTileInstanceUpload" };
+			instanceUpload = _device->CreateBuffer(uploadDesc);
+			std::memcpy(_device->GetMappedAddress(instanceUpload), gpuRangeInstance, sizeof(MeshletInstanceGpu));
+			const RGBufferHandle source{ graph.ImportBuffer(u8"SwTileInstanceUpload", instanceUpload, uploadDesc,
+				rhi::PipelineAccess::CopySrc, rhi::PipelineAccess::CopySrc) };
+			struct SeedData final { RGBufferReadAccess source{}; RGBufferWriteAccess target{}; };
+			graph.AddComputePass<SeedData>(u8"SwTileInstanceSeed",
+				[&](ComputePassBuilder& builder, SeedData& data)
+				{
+					data.source = builder.Read(source, rhi::PipelineAccess::CopySrc);
+					data.target = builder.Write(scene.InstancesHandle(graph), rhi::PipelineAccess::CopyDst);
+				},
+				[](const RenderGraphRegistry& registry, const SeedData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(registry.GetBuffer(data.target), 0, registry.GetBuffer(data.source), 0, sizeof(MeshletInstanceGpu));
+				});
+		}
+		cullView.swTileMarks = VisBufferSwRasterPass::CreateTileMarks(graph, width, height);
+		cullView.swTileViewProj = viewProj;
+		cullView.swTileWidth = width;
+		cullView.swTileHeight = height;
+		const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
+		EXPECT_TRUE(outputs.swDispatchArgs.IsValid());
+		std::array<RGTextureHandle, 12> textures{};
+		RGBufferHandle tileMarks{};
+		RGBufferHandle tileArgs{};
+		for (uint32_t variant = 0; variant < result.payload.size(); ++variant)
+		{
+			swRaster.SetPartialTiles((variant & 1u) != 0 || variant == 4);
+			const RGBufferHandle precomputedMarks{ variant == 1 || variant == 3 ? cullView.swTileMarks : RGBufferHandle{} };
+			VisBufferOutput target{};
+			if (variant < 2 || variant == 4)
+			{
+				target = hwRaster.AddPass(graph, width, height, scene, outputs, viewProj, true);
+				swRaster.AddMergePass(graph, width, height, scene, outputs, viewProj, target, false, precomputedMarks);
+			}
+			else
+			{
+				target = hwRaster.CreateOutput(graph, width, height);
+				swRaster.AddMergePass(graph, width, height, scene, outputs, viewProj, target, true, precomputedMarks);
+				hwRaster.AddRasterToTargetPass(graph, scene, outputs, target, viewProj, true);
+			}
+			textures[variant * 2] = target.visBuffer;
+			textures[variant * 2 + 1] = target.depth;
+			if (variant == 1)
+			{
+				tileMarks = swRaster.LastTileMarksForTests();
+				tileArgs = swRaster.LastTileArgsForTests();
+			}
+		}
+
+		// 幅も高さも端数を使うため、読み戻しの行と各画像の先頭は RHI のコピー整列に従う。
+		const auto layout{ rhi::ComputeTextureUploadLayout(kVisBufferFormat, width, height) };
+		const uint64_t imageStride{ layout.slicePitchInBytes };
+		const uint64_t countersOffset{ imageStride * textures.size() };
+		const uint32_t tileCount{ ((width + 31) / 32) * ((height + 31) / 32) };
+		const uint32_t markWords{ (tileCount + 31) / 32 };
+		const uint64_t totalBytes{ countersOffset + 64 + uint64_t{ markWords } * 4 };
+		EXPECT_TRUE(tileMarks.IsValid());
+		EXPECT_TRUE(tileArgs.IsValid());
+		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = totalBytes,
+			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SwTileComparisonReadback" }) };
+		const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"SwTileComparisonReadback", readback,
+			rhi::BufferDesc{ .sizeInBytes = totalBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData { RGBufferReadAccess counters{}; RGBufferReadAccess marks{}; RGBufferReadAccess args{}; };
+		graph.AddComputePass<CopyData>(u8"SwTileComparisonCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				for (const RGTextureHandle texture : textures)
+				{
+					(void)builder.Read(graph.CreateSRV(texture), rhi::PipelineAccess::CopySrc);
+				}
+				data.counters = builder.Read(outputs.counters, rhi::PipelineAccess::CopySrc);
+				data.marks = builder.Read(tileMarks, rhi::PipelineAccess::CopySrc);
+				data.args = builder.Read(tileArgs, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+			},
+			[readback, textures, imageStride, countersOffset, markWords](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				for (uint32_t image = 0; image < textures.size(); ++image)
+				{
+					ctx.CopyTextureToBuffer(readback, imageStride * image, registry.GetTexture(textures[image]), 0, 0);
+				}
+				ctx.CopyBuffer(readback, countersOffset, registry.GetBuffer(data.counters), 0, 32);
+				ctx.CopyBuffer(readback, countersOffset + 32, registry.GetBuffer(data.args), 0, 32);
+				ctx.CopyBuffer(readback, countersOffset + 64, registry.GetBuffer(data.marks), 0, uint64_t{ markWords } * 4);
+			});
+		graph.Compile();
+		_device->WaitCpu(graph.Execute());
+		const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+		const auto* counters{ reinterpret_cast<const uint32_t*>(bytes + countersOffset) };
+		result.live = counters[2];
+		result.hwCount = counters[4];
+		result.clearGroups = counters[8];
+		result.mergeInstances = counters[13];
+		for (uint32_t word = 0; word < markWords; ++word)
+		{
+			result.markedTiles += static_cast<uint32_t>(std::popcount(counters[16 + word]));
+		}
+		for (uint32_t variant = 0; variant < result.payload.size(); ++variant)
+		{
+			result.payload[variant].resize(size_t{ width } * height);
+			result.depthBits[variant].resize(size_t{ width } * height);
+			for (uint32_t y = 0; y < height; ++y)
+			{
+				std::memcpy(result.payload[variant].data() + size_t{ y } * width,
+					bytes + imageStride * (variant * 2) + uint64_t{ y } * layout.rowPitchInBytes, size_t{ width } * 4);
+				std::memcpy(result.depthBits[variant].data() + size_t{ y } * width,
+					bytes + imageStride * (variant * 2 + 1) + uint64_t{ y } * layout.rowPitchInBytes, size_t{ width } * 4);
+			}
+		}
+		// 球の印は頂点の印より広くてよいが、旧版と同じ順序で描いた画素と深度は完全一致しなければならない。
+		EXPECT_EQ(result.payload[1], result.payload[4]) << "HW先行: cull印と頂点印の被覆/payload";
+		EXPECT_EQ(result.payload[3], result.payload[5]) << "SW先行: cull印と頂点印の被覆/payload";
+		EXPECT_EQ(result.depthBits[1], result.depthBits[4]) << "HW先行: cull印と頂点印の深度";
+		EXPECT_EQ(result.depthBits[3], result.depthBits[5]) << "SW先行: cull印と頂点印の深度";
+		_device->DestroyBuffer(readback);
+		if (instanceUpload.IsValid()) { _device->DestroyBuffer(instanceUpload); }
+		return result;
+	}
+
+	/**
+	* 部分 clear/merge と描画順の比較。32px タイル境界・画面の四辺・端数サイズを含む疎な SW と、前後に重なる HW を描く。
+	* 同じ pool で全画面に近い SW を描いてから疎な SW→SW0→別位置→元の位置を描き、古い深度や payload の残留も検査する。
+	* 非同値深度では全面/部分・HW先行/SW先行の 4 出力が全画素でビット一致する。代表 1 件は GBV を有効にする。
+	*/
+	TEST_F(MeshletVisBufferGbvTest, SwRasterPartialTilesMatchFullAcrossFrames)
+	{
+		if (!_device->SupportsInt64Atomics())
+		{
+			GTEST_SKIP() << "この GPU は 64bit アトミック非対応。";
+		}
+		constexpr uint32_t kWidth{ 257 }, kHeight{ 131 };
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices) { v.position[2] = 0.0f; }
+		meshData.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+		meshData.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileQuad");
+		_uploads->Flush();
+		// 180 度回転を厳密な対角行列で表す。画面平行な面に微小な深度勾配を入れない。
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, -1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f projection{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f,
+			static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f) };
+		const Matrix44f viewProj{ projection * worldToView };
+		float projectionData[16];
+		std::memcpy(projectionData, &projection, sizeof(projectionData));
+		const auto atPixel = [&](const float x, const float y, const float width, const float height, const float z)
+		{
+			const float worldPerPixel{ 2.0f * (z + 2.0f) / (static_cast<float>(kHeight) * projectionData[5]) };
+			// 平面の z 倍率も小さくする。1 のままだと分類用の maxScale が球を膨らませ、10px の面も HW に回る。
+			return Matrix44f::FromScaleRotationTranslation(Vector3f{ width * worldPerPixel, height * worldPerPixel, std::min(width, height) * worldPerPixel },
+				Quaternion::Identity, Vector3f{ (0.5f * kWidth - x) * worldPerPixel, (0.5f * kHeight - y) * worldPerPixel, z });
+		};
+		MeshFeature meshes{ *_device };
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		std::vector<MeshHandle> handles{};
+		for (uint32_t i = 0; i < 11; ++i) { handles.push_back(meshes.AcquireMesh(_resource, { binding }, Matrix44f::Identity)); }
+		MeshletScene scene{ *_device };
+		const std::array<std::array<float, 2>, 9> centers{ {
+			{ 0.5f, 0.5f }, { 256.5f, 0.5f }, { 0.5f, 130.5f }, { 256.5f, 130.5f },
+			{ 32.0f, 32.0f }, { 96.0f, 64.0f }, { 128.0f, 64.0f }, { 224.0f, 96.0f }, { 256.0f, 96.0f } } };
+		for (uint32_t frame = 0; frame < 5; ++frame)
+		{
+			SCOPED_TRACE(frame);
+			meshes.SetTransform(handles[0], atPixel(128.5f, 65.5f, 514.0f, 262.0f, frame == 0 ? -0.5f : 20.0f));
+			meshes.SetTransform(handles[1], atPixel(128.0f, 64.0f, 96.0f, 48.0f, 1.0f));
+			for (uint32_t i = 0; i < centers.size(); ++i)
+			{
+				const float x{ frame == 3 ? std::fmod(centers[i][0] + 16.0f, static_cast<float>(kWidth)) : centers[i][0] };
+				const float y{ frame == 3 ? std::fmod(centers[i][1] + 9.0f, static_cast<float>(kHeight)) : centers[i][1] };
+				// 中央だけ HW の手前。他は HW の奥 = 合成が前後両方を判定する。
+				const float z{ i == 6 ? -0.25f : (frame == 4 ? 3.0f : 2.0f) };
+				meshes.SetTransform(handles[i + 2], atPixel(x, y, 10.0f, 10.0f, z));
+			}
+			scene.Update(meshes);
+			MeshletCullViewParams view{};
+			BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+			view.cameraPos = CameraPositionFromWorldToView(worldToView);
+			view.viewForward = CameraForwardFromWorldToView(worldToView);
+			view.lodScale = 0.5f * kHeight * projectionData[5];
+			view.coneCullEnabled = false;
+			view.swPixelThreshold = frame == 0 ? 1.0e6f : (frame == 2 ? 1.0e-6f : 16.0f);
+			// 同じ全面/部分比較を矩形・スキャンライン・wave 詰めで通す。wave 詰めは SW0 と端数 9 クラスタを含む。
+			const SwTileKernel kernel{ frame == 3 ? SwTileKernel::Scanline
+				: ((frame == 2 || frame == 4) ? SwTileKernel::WavePack : SwTileKernel::Box) };
+			const SwTileComparison images{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight, kernel) };
+			EXPECT_GT(images.live, 0u);
+			if (frame == 2)
+			{
+				EXPECT_EQ(images.live, images.hwCount) << "SW0 の前提";
+				EXPECT_EQ(images.markedTiles, 0u);
+				EXPECT_EQ(images.clearGroups, 0u);
+				EXPECT_EQ(images.mergeInstances, 0u);
+			}
+			else
+			{
+				EXPECT_GT(images.live, images.hwCount) << "SW が描かれている前提";
+				EXPECT_GT(images.markedTiles, 0u);
+				constexpr uint32_t kTileCount{ ((kWidth + 31) / 32) * ((kHeight + 31) / 32) };
+				if (frame == 0)
+				{
+					EXPECT_EQ(images.hwCount, 0u);
+					EXPECT_EQ(images.markedTiles, kTileCount) << "前フレームで全タイルを使っておく";
+				}
+				else
+				{
+					EXPECT_EQ(images.live, 11u);
+					EXPECT_EQ(images.hwCount, 2u) << "背景と中央の大クアッドだけ HW、9 枚の小クアッドは SW";
+					EXPECT_LT(images.markedTiles, kTileCount) << "全面に退避せず部分処理を通す前提";
+				}
+			}
+			for (uint32_t variant = 1; variant < 4; ++variant)
+			{
+				EXPECT_EQ(images.payload[0], images.payload[variant]) << "payload/被覆: variant " << variant;
+				EXPECT_EQ(images.depthBits[0], images.depthBits[variant]) << "深度: variant " << variant;
+			}
+			if (frame == 1)
+			{
+				ASSERT_GT(images.hwCount, 0u);
+				const uint32_t frontPayload{ images.payload[0][size_t{ 64 } * kWidth + 128] };
+				const uint32_t behindPayload{ images.payload[0][size_t{ 64 } * kWidth + 96] };
+				const uint32_t backgroundPayload{ images.payload[0][size_t{ 64 } * kWidth + 192] };
+				ASSERT_NE(frontPayload, 0u);
+				ASSERT_NE(behindPayload, 0u);
+				ASSERT_NE(backgroundPayload, 0u);
+				EXPECT_GE((frontPayload - 1) >> 7, images.hwCount) << "HW の手前にある SW が勝つ";
+				EXPECT_LT((behindPayload - 1) >> 7, images.hwCount) << "HW の奥にある SW は隠れる";
+				EXPECT_LT((backgroundPayload - 1) >> 7, images.hwCount);
+				EXPECT_NE((behindPayload - 1) >> 7, (backgroundPayload - 1) >> 7)
+					<< "2 枚の HW は中央前景と背景で、重なり位置に置いた 2 枚の小クアッドはいずれも SW";
+				std::array<uint32_t, 4> edgeSwPixels{};
+				uint32_t swPixels{ 0 };
+				for (uint32_t y = 0; y < kHeight; ++y)
+				{
+					for (uint32_t x = 0; x < kWidth; ++x)
+					{
+						const uint32_t payload{ images.payload[0][size_t{ y } * kWidth + x] };
+						if (payload == 0 || ((payload - 1) >> 7) < images.hwCount) { continue; }
+						++swPixels;
+						edgeSwPixels[0] += x == 0 ? 1u : 0u;
+						edgeSwPixels[1] += x == kWidth - 1 ? 1u : 0u;
+						edgeSwPixels[2] += y == 0 ? 1u : 0u;
+						edgeSwPixels[3] += y == kHeight - 1 ? 1u : 0u;
+					}
+				}
+				EXPECT_GT(swPixels, 100u);
+				for (const uint32_t count : edgeSwPixels) { EXPECT_GT(count, 0u) << "画面の四辺にも SW の被覆が必要"; }
+			}
+		}
+		for (const MeshHandle handle : handles) { meshes.ReleaseMesh(handle); }
+	}
+
+	/** 同値深度は Greater の先行勝者を保つ。部分処理はその契約を変えず、SW先行だけが勝者を SW に変える。 */
+	TEST_F(MeshletVisBufferTest, SwRasterPartialTilesKeepDepthTieOrder)
+	{
+		if (!_device->SupportsInt64Atomics()) { GTEST_SKIP() << "この GPU は 64bit アトミック非対応。"; }
+		constexpr uint32_t kWidth{ 257 }, kHeight{ 131 };
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices) { v.position[2] = 0.0f; }
+		meshData.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+		meshData.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileTieQuad");
+		_uploads->Flush();
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, -1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f viewProj{ Matrix44f::OrthographicReverseRh(0.5f * kWidth, 0.5f * kHeight, 1.0f, 3.0f) * worldToView };
+		MeshFeature meshes{ *_device };
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		const MeshHandle large{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 96.0f, 96.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		const MeshHandle smallHandle{ meshes.AcquireMesh(_resource, { binding }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 10.0f, 10.0f, 1.0f }, Quaternion::Identity, Vector3f::Zero)) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
+		view.lodScale = 1.0f;
+		view.orthoLod = true;
+		view.coneCullEnabled = false;
+		view.swPixelThreshold = 16.0f;
+		const SwTileComparison images{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight) };
+		ASSERT_EQ(images.live, 2u);
+		ASSERT_EQ(images.hwCount, 1u);
+		EXPECT_EQ(images.payload[0], images.payload[1]);
+		EXPECT_EQ(images.payload[2], images.payload[3]);
+		for (uint32_t variant = 1; variant < 4; ++variant)
+		{
+			EXPECT_EQ(images.depthBits[0], images.depthBits[variant]);
+		}
+		const size_t center{ size_t{ kHeight / 2 } * kWidth + kWidth / 2 };
+		ASSERT_NE(images.payload[0][center], 0u);
+		ASSERT_NE(images.payload[2][center], 0u);
+		EXPECT_LT((images.payload[0][center] - 1) >> 7, images.hwCount) << "HW先行は同値の HW を保持";
+		EXPECT_GE((images.payload[2][center] - 1) >> 7, images.hwCount) << "SW先行は同値の SW を保持";
+		meshes.ReleaseMesh(smallHandle);
+		meshes.ReleaseMesh(large);
+	}
+
+	/** near と w=0 をまたぐ SW 面では tile mark を安全側へ倒しても、全面処理と同じクリップ済みの絵になる。 */
+	TEST_F(MeshletVisBufferTest, SwRasterPartialTilesMatchFullAcrossNearPlane)
+	{
+		if (!_device->SupportsInt64Atomics()) { GTEST_SKIP() << "この GPU は 64bit アトミック非対応。"; }
+		constexpr uint32_t kWidth{ 129 }, kHeight{ 67 };
+		RenderMeshData meshData{ MakeQuadMesh() };
+		for (StaticMeshVertex& v : meshData.vertices) { v.position[2] = 0.0f; }
+		meshData.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+		meshData.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+		BuildMeshlets(meshData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileNearQuad");
+		_uploads->Flush();
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, -1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f projection{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f,
+			static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f) };
+		const Matrix44f viewProj{ projection * worldToView };
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.3f, 0.3f, 0.3f }, Quaternion::FromRotationX(1.22f), Vector3f{ 0.0f, 0.0f, -1.9f })) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
+		float projectionData[16];
+		std::memcpy(projectionData, &projection, sizeof(projectionData));
+		view.lodScale = 0.5f * kHeight * projectionData[5];
+		view.coneCullEnabled = false;
+		view.swPixelThreshold = 1.0e9f;
+		const SwTileComparison images{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight) };
+		ASSERT_EQ(images.live, 1u);
+		ASSERT_EQ(images.hwCount, 0u) << "near 交差の面を SW に通す前提";
+		EXPECT_EQ(images.markedTiles, ((kWidth + 31) / 32) * ((kHeight + 31) / 32)) << "near 交差は全タイルを安全側にマーク";
+		EXPECT_GT(std::count_if(images.payload[0].begin(), images.payload[0].end(), [](const uint32_t payload) { return payload != 0; }), 0);
+		for (uint32_t variant = 1; variant < 4; ++variant)
+		{
+			EXPECT_EQ(images.payload[0], images.payload[variant]);
+			EXPECT_EQ(images.depthBits[0], images.depthBits[variant]);
+		}
+		meshes.ReleaseMesh(handle);
+	}
+
+	/** 風・スキン・ビルボードは静的なクラスタ球から頂点が動く。保守的な全タイル退避でも旧版の絵を保つ。 */
+	TEST_F(MeshletVisBufferTest, SwRasterCullTilesCoverDeformedVertices)
+	{
+		if (!_device->SupportsInt64Atomics()) { GTEST_SKIP() << "この GPU は 64bit アトミック非対応。"; }
+		constexpr uint32_t kWidth{ 129 }, kHeight{ 67 };
+		constexpr uint32_t kTileCount{ ((kWidth + 31) / 32) * ((kHeight + 31) / 32) };
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, -1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f projection{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f,
+			static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f) };
+		const Matrix44f viewProj{ projection * worldToView };
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
+		float projectionData[16];
+		std::memcpy(projectionData, &projection, sizeof(projectionData));
+		view.lodScale = 0.5f * kHeight * projectionData[5];
+		view.coneCullEnabled = false;
+		view.swPixelThreshold = 1.0e9f;
+		const MeshMaterialBinding binding{ MakeDefaultBinding() };
+		for (uint32_t deformation = 0; deformation < 3; ++deformation)
+		{
+			SCOPED_TRACE(deformation); // 0 = 風、1 = スキン済み頂点、2 = ビルボード
+			RenderMeshData meshData{ MakeQuadMesh() };
+			for (StaticMeshVertex& vertex : meshData.vertices) { vertex.position[2] = 0.0f; }
+			meshData.boundsMin = Vector3f{ -0.5f, -0.5f, 0.0f };
+			meshData.boundsMax = Vector3f{ 0.5f, 0.5f, 0.0f };
+			if (deformation == 0) { meshData.foliageVertices.resize(meshData.vertices.size()); }
+			BuildMeshlets(meshData);
+			StaticMeshRenderResource resource{ StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileDeformedQuad") };
+			StaticMeshRenderResource deformedResource{};
+			if (deformation == 1)
+			{
+				// スキニング済みと同じ量子化頂点形式。全頂点を右へずらし、静的 VB のまま描いた成功を防ぐ。
+				for (StaticMeshVertex& vertex : meshData.vertices) { vertex.position[0] += 0.75f; }
+				meshData.boundsMin += Vector3f{ 0.75f, 0.0f, 0.0f };
+				meshData.boundsMax += Vector3f{ 0.75f, 0.0f, 0.0f };
+				deformedResource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileSkinnedVertices");
+			}
+			_uploads->Flush();
+			MeshFeature meshes{ *_device };
+			MeshletScene scene{ *_device };
+			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 0.4f, 0.4f, 0.4f },
+				deformation == 2 ? Quaternion::FromRotationY(1.0f) : Quaternion::Identity, Vector3f::Zero) };
+			MeshHandle handle{};
+			GpuInstanceRange range{};
+			MeshletInstanceGpu impostorRecord{};
+			if (deformation == 2)
+			{
+				// 通常のインポスタは Masked で HW に回る。ここでは opaque の GPU 範囲で SW の頂点フックと退避を直接検査する。
+				MeshMaterialBinding impostorBinding{ binding };
+				impostorBinding.twoSided = true; // ビルボードの基底で表裏が反転しても、頂点フック後の被覆を検査する。
+				GpuInstanceRangeTemplate rangeTemplate{};
+				range = scene.AcquireGpuInstanceRange(resource, Span<const MeshMaterialBinding>{ &impostorBinding, 1 }, 1, 0, rangeTemplate);
+				ASSERT_TRUE(range.IsValid());
+				ASSERT_EQ(range.baseSlot, 0u);
+				std::memcpy(impostorRecord.model, &transform, sizeof(transform));
+				impostorRecord.meshIndex = rangeTemplate.meshIndex;
+				impostorRecord.slotTableOffset = rangeTemplate.slotTableOffset;
+				impostorRecord.flags = rangeTemplate.baseFlags; // 最初は頂点フック無しの比較基準。
+				scene.SetImpostorView(view.cameraPos, 1);
+			}
+			else
+			{
+				handle = meshes.AcquireMesh(resource, { binding }, transform);
+				scene.Update(meshes);
+			}
+			FoliageWindParams wind{};
+			wind.strength = 0.0f;
+			scene.SetFoliageWind(wind);
+			const SwTileKernel kernel{ deformation == 0 ? SwTileKernel::Scanline : SwTileKernel::WavePack };
+			const SwTileComparison original{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight, kernel,
+				deformation == 2 ? &impostorRecord : nullptr) };
+			EXPECT_GT(std::count_if(original.payload[0].begin(), original.payload[0].end(), [](const uint32_t value) { return value != 0; }), 16);
+			if (deformation == 0)
+			{
+				wind.strength = 8.0f;
+				wind.gust = 0.0f;
+				wind.time = 0.73f;
+				scene.SetFoliageWind(wind);
+				ASSERT_NE(scene.FindInstanceRecord(handle)->flags & 0x20u, 0u);
+			}
+			else if (deformation == 1)
+			{
+				meshes.SetSkinnedFrameState(handle, deformedResource.VertexSrv(), resource.VertexSrv(), Vector3f{ 0.375f, 0.0f, 0.0f }, 1.1f);
+				scene.Update(meshes);
+				ASSERT_NE(scene.FindInstanceRecord(handle)->flags & 0x8u, 0u);
+			}
+			else
+			{
+				impostorRecord.flags |= 0x40u;
+			}
+			const SwTileComparison deformed{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight, kernel,
+				deformation == 2 ? &impostorRecord : nullptr) };
+			ASSERT_EQ(deformed.live, 1u);
+			ASSERT_EQ(deformed.hwCount, 0u);
+			EXPECT_EQ(deformed.markedTiles, kTileCount) << "変形のフラグは静的な球の投影を使わず全画面へ退避";
+			EXPECT_GT(std::count_if(deformed.payload[0].begin(), deformed.payload[0].end(), [](const uint32_t value) { return value != 0; }), 16);
+			EXPECT_NE(original.payload[0], deformed.payload[0]) << "変形前と同じ頂点を描くだけの偽陽性を防ぐ";
+			for (uint32_t variant = 1; variant < deformed.payload.size(); ++variant)
+			{
+				EXPECT_EQ(deformed.payload[0], deformed.payload[variant]);
+				EXPECT_EQ(deformed.depthBits[0], deformed.depthBits[variant]);
+			}
+			if (deformation == 2) { scene.ReleaseGpuInstanceRange(range); }
+			else { meshes.ReleaseMesh(handle); }
+			deformedResource.Destroy(*_device);
+			resource.Destroy(*_device);
+		}
+	}
+
+	/** 階層経路の SW 分類も同じマークを出す。木を持つメッシュで、平坦経路と被覆・payload・深度が一致する。 */
+	TEST_F(MeshletVisBufferTest, SwRasterCullTilesMatchAcrossHierarchyPaths)
+	{
+		if (!_device->SupportsInt64Atomics()) { GTEST_SKIP() << "この GPU は 64bit アトミック非対応。"; }
+		constexpr uint32_t kWidth{ 129 }, kHeight{ 67 };
+		RenderMeshData meshData{ MakeBumpyGrid(32) };
+		BuildMeshlets(meshData);
+		ASSERT_FALSE(meshData.meshletHierarchy.empty());
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, meshData, u8"SwTileHierarchyGrid");
+		_uploads->Flush();
+		ASSERT_NE(_resource.MeshletHierarchyOffsetBytes(), 0u);
+		MeshFeature meshes{ *_device };
+		const MeshHandle handle{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 0.3f, 0.3f, 0.3f }, Quaternion::Identity, Vector3f::Zero)) };
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+		const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ -1.0f, 1.0f, -1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f projection{ Matrix44f::PerspectiveInfiniteReverseRh(Math::Pi / 3.0f,
+			static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f) };
+		const Matrix44f viewProj{ projection * worldToView };
+		MeshletCullViewParams view{};
+		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
+		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
+		float projectionData[16];
+		std::memcpy(projectionData, &projection, sizeof(projectionData));
+		view.lodScale = 0.5f * kHeight * projectionData[5];
+		view.lodPixelThreshold = 1.0f;
+		view.coneCullEnabled = false;
+		view.swPixelThreshold = 1.0e9f;
+		const SwTileComparison flat{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight) };
+		ASSERT_GT(flat.live, 0u);
+		ASSERT_EQ(flat.hwCount, 0u);
+		EXPECT_GT(std::count_if(flat.payload[0].begin(), flat.payload[0].end(), [](const uint32_t value) { return value != 0; }), 16);
+		EXPECT_GT(flat.markedTiles, 0u);
+		EXPECT_LT(flat.markedTiles, ((kWidth + 31) / 32) * ((kHeight + 31) / 32));
+		for (const uint32_t hierarchy : { 1u, 2u })
+		{
+			SCOPED_TRACE(hierarchy);
+			view.hierarchyCull = hierarchy;
+			const SwTileComparison tree{ RunSwTileComparison(scene, viewProj, view, kWidth, kHeight) };
+			EXPECT_EQ(tree.live, flat.live);
+			EXPECT_EQ(tree.hwCount, flat.hwCount);
+			EXPECT_EQ(tree.markedTiles, flat.markedTiles);
+			for (uint32_t variant = 0; variant < tree.payload.size(); ++variant)
+			{
+				EXPECT_EQ(tree.payload[variant], flat.payload[0]);
+				EXPECT_EQ(tree.depthBits[variant], flat.depthBits[0]);
+			}
+		}
+		meshes.ReleaseMesh(handle);
+	}
+
 	MeshletVisBufferTest::SwWavePackComparison MeshletVisBufferTest::RunSwWavePackComparison(const MeshletScene& scene,
 		const Matrix44f& viewProj, const MeshletCullViewParams& poisonView, const MeshletCullViewParams& view, const uint32_t size,
 		const bool forceClipPath, const SwVariant variant)
@@ -2919,6 +3734,7 @@ namespace zen::test
 			plane[3] = 1.0e9f;
 		}
 		out.poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		out.poisonView.viewForward = CameraForwardFromWorldToView(worldToView);
 		out.poisonView.coneCullEnabled = false;
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
@@ -3093,6 +3909,7 @@ namespace zen::test
 			plane[3] = 1.0e9f;
 		}
 		poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		poisonView.viewForward = CameraForwardFromWorldToView(worldToView);
 		poisonView.coneCullEnabled = false;
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
@@ -3208,6 +4025,7 @@ namespace zen::test
 			plane[3] = 1.0e9f;
 		}
 		poisonView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		poisonView.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		poisonView.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
@@ -3270,6 +4088,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * 64.0f * m[5];
@@ -3305,6 +4124,7 @@ namespace zen::test
 		MeshletCullViewParams occView{};
 		BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
 		occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		occView.viewForward = CameraForwardFromWorldToView(worldToView);
 		{
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
@@ -3410,6 +4230,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = cameraPos1;
+			v.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
@@ -4677,6 +5498,7 @@ namespace zen::test
 		MeshletCullViewParams mainCullView{};
 		BuildMeshletFrustumPlanes(mainViewProj, mainCullView.frustumPlanes);
 		mainCullView.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		mainCullView.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 		mainCullView.lodScale = 0.5f * static_cast<float>(kMainRes);
 		mainCullView.lodPixelThreshold = 0.0f;
 		const MeshletCullOutputs mainCull{ cull.AddPasses(graph, receiverScene, mainCullView) };
@@ -5408,6 +6230,7 @@ namespace zen::test
 			MeshletCullViewParams perspective{ makeView(1.0e6f) };
 			perspective.orthoLod = false;
 			perspective.cameraPos = Vector3f{ 0.0f, 0.0f, -5.0f };
+			perspective.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			const std::array<uint32_t, 4> persp{ runCull(scene, perspective, false) };
 			EXPECT_EQ(persp[2], 2u) << "透視のビューで寄与カリングが効いた(平行投影だけの契約)";
 			meshes.ReleaseMesh(tiny);
@@ -5729,6 +6552,7 @@ namespace zen::test
 		MeshletCullViewParams cullView{};
 		BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
 		cullView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		cullView.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		cullView.lodScale = 0.5f * 64.0f * m[5];
@@ -5855,6 +6679,7 @@ namespace zen::test
 		MeshletCullViewParams cullView{};
 		BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
 		cullView.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		cullView.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 		cullView.lodScale = 0.5f * 64.0f;
 		cullView.lodPixelThreshold = 0.0f;
 
@@ -6008,6 +6833,7 @@ namespace zen::test
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
 			cullView.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			cullView.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			cullView.coneCullEnabled = false; // 幾何の向きに依存させない(スロット簿記のテストなので)
 			cullView.lodScale = 0.5f * 64.0f;
 			cullView.lodPixelThreshold = 0.0f;
@@ -6252,6 +7078,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			v.lodScale = 0.5f * 64.0f * m[5];
@@ -6287,6 +7114,7 @@ namespace zen::test
 		MeshletCullViewParams occView{};
 		BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
 		occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+		occView.viewForward = CameraForwardFromWorldToView(worldToView);
 		{ float m[16]; std::memcpy(m, &viewToClip, sizeof(m)); occView.lodScale = 0.5f * 64.0f * m[5]; }
 		occView.lodPixelThreshold = 0.0f;
 		const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
@@ -6383,6 +7211,7 @@ namespace zen::test
 			MeshletCullViewParams view{};
 			BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 			view.cameraPos = CameraPositionFromWorldToView(worldToView);
+			view.viewForward = CameraForwardFromWorldToView(worldToView);
 			float m[16];
 			std::memcpy(m, &viewToClip, sizeof(m));
 			view.lodScale = 0.5f * 64.0f * m[5];
@@ -6583,6 +7412,7 @@ namespace zen::test
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
 			cullView.cameraPos = cameraPos;
+			cullView.viewForward = CameraForwardFromWorldToView(worldToView);
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
@@ -6941,6 +7771,7 @@ namespace zen::test
 			MeshletCullViewParams cullView{};
 			BuildMeshletFrustumPlanes(viewProj, cullView.frustumPlanes);
 			cullView.cameraPos = cameraPos;
+			cullView.viewForward = CameraForwardFromWorldToView(worldToView);
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
@@ -8860,6 +9691,7 @@ namespace zen::test
 				MeshletCullViewParams v{};
 				BuildMeshletFrustumPlanes(perspectiveViewProj, v.frustumPlanes);
 				v.cameraPos = Vector3f{ 0.0f, 0.0f, -4.0f };
+				v.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 				v.lodScale = 0.5f * 512.0f * m[5];
 				v.lodPixelThreshold = 1.0f;
 				v.hierarchyCull = hierarchyCull;
@@ -8982,6 +9814,7 @@ namespace zen::test
 			MeshletCullViewParams occView{};
 			BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
 			occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+			occView.viewForward = CameraForwardFromWorldToView(worldToView);
 			occView.lodScale = 0.5f * 64.0f * m[5];
 			const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
 			const VisBufferOutput occVis{ visBuffer.AddPass(graph, 64, 64, occScene, occCull, viewProj) };
@@ -8990,6 +9823,7 @@ namespace zen::test
 			MeshletCullViewParams v{};
 			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
 			v.lodScale = 0.5f * 64.0f * m[5];
 			v.lodPixelThreshold = lodPixelThreshold;
 			v.prevViewProj = viewProj;
@@ -9153,6 +9987,7 @@ namespace zen::test
 				MeshletCullViewParams v{};
 				BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
 				v.cameraPos = CameraPositionFromWorldToView(worldToView);
+				v.viewForward = CameraForwardFromWorldToView(worldToView);
 				v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
 				v.lodPixelThreshold = 0.0f; // 最細のクラスタ(球が小さい = 半分を覆う遮蔽物に丸ごと隠れるクラスタができる)
 				v.prevViewProj = viewProj;
@@ -9257,207 +10092,311 @@ namespace zen::test
 	*/
 	TEST_F(MeshletVisBufferTest, PagedHierarchyCullMatchesFlatCullAndRequests)
 	{
-		// ページを読まない読み出し元(常駐は根だけのまま)。
-		class RootOnlyPageSource final : public IMeshPageSource
+		// 前半は根だけ、後半は要求した全ページを返す(実ストリーマ経由の常駐遷移を検証する)。
+		class TestPageSource final : public IMeshPageSource
 		{
 		public:
-			void Request(uint32_t, uint64_t, uint32_t) override {}
-			[[nodiscard]] Poll TryTake(uint32_t, std::vector<std::byte>&) override { return Poll::Failed; }
-			void Cancel(uint32_t) override {}
-		};
-		RenderMeshData meshData{ MakeBumpyGrid(96) };
-		BuildMeshlets(meshData);
-		ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: 木を持つ";
-		const zen::test::TempDirectory scratch{ "ZenPagedHierarchyCull" };
-		const std::filesystem::path file{ scratch / "paged.znasset" };
-		MeshWriteOptions writeOptions{};
-		writeOptions.enableStreaming = true;
-		writeOptions.streamingRootBudgetBytes = 8u * 1024u;
-		ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), meshData, writeOptions));
-		LoadedRenderMesh loaded{};
-		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
-		ASSERT_TRUE(loaded.view.streaming.paged) << "前提: ページ化される";
-		ASSERT_FALSE(loaded.view.meshletHierarchy.empty()) << "前提: ページ化の後も木を持つ";
-
-		MeshStreamer::Config config{};
-		config.rootPoolBytes = 1ull << 20;
-		config.pagePoolBytes = 8ull * MeshStreamer::kSlotBytes;
-		config.pageTableCapacity = 4096;
-		config.requestCapacity = 4096;
-		MeshStreamer streamer{ *_device, config };
-		ASSERT_TRUE(streamer.IsAvailable());
-		std::string error;
-		StaticMeshRenderResource paged{ StaticMeshRenderResource::CreatePaged(*_device, *_uploads, streamer, loaded.view,
-			std::make_shared<RootOnlyPageSource>(), &error, u8"PagedHierarchyGrid") };
-		ASSERT_TRUE(paged.IsValid()) << error;
-		ASSERT_NE(paged.MeshletHierarchyOffsetBytes(), 0u) << "木が根ブロックの後に置かれていない";
-		_uploads->Flush();
-		{
-			// 根ブロックをプールへ置く(フレームの最初のグラフのコピー)。
-			streamer.BeginFrame();
-			RenderGraph graph{ *_device, *_pool };
-			streamer.AddUploadPasses(graph);
-			graph.Compile();
-			_device->WaitCpu(graph.Execute());
-		}
-
-		MeshFeature meshes{ *_device };
-		std::vector<MeshHandle> handles{};
-		for (uint32_t i = 0; i < 24; ++i)
-		{
-			// 距離と大きさを変える = 近いものは細部(未常駐)を望み、遠いものは根で足りる。
-			const float scale{ 0.3f + 0.2f * static_cast<float>(i % 4) };
-			handles.push_back(meshes.AcquireMesh(paged, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
-				Vector3f{ scale, scale, scale }, Quaternion::Identity,
-				Vector3f{ -2.5f + 1.0f * static_cast<float>(i % 6), -1.5f + 1.0f * static_cast<float>(i / 6), 2.0f + 0.7f * static_cast<float>(i % 5) })));
-		}
-		MeshletScene scene{ *_device, &streamer };
-		scene.Update(meshes);
-		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
-		ASSERT_GT(capacity, 0u);
-
-		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
-		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
-		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
-		const Matrix44f viewProj{ viewToClip * worldToView };
-		float m[16];
-		std::memcpy(m, &viewToClip, sizeof(m));
-
-		struct Result
-		{
-			uint32_t counters[8]{};
-			uint32_t hierarchy[4]{};
-			uint32_t requestCount{ 0 };
-			std::vector<uint64_t> visible{};  // {インスタンス, クラスタ}(整列)
-			std::vector<uint64_t> requests{}; // {streamKey, page}(整列)
-			std::vector<uint64_t> uses{};
-		};
-		constexpr uint32_t kFeedbackHeaderBytes{ 16 };
-		constexpr uint32_t kFeedbackRecordBytes{ 12 };
-		const auto run = [&](const uint32_t hierarchyCull, const float lodPixelThreshold)
-		{
-			streamer.BeginFrame(); // 要求の印のフレーム番号を進める(同じページの要求を毎回出す)
-			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
-			RenderGraph graph{ *_device, *_pool };
-			streamer.AddUploadPasses(graph);
-			MeshletCullViewParams v{};
-			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
-			v.cameraPos = CameraPositionFromWorldToView(worldToView);
-			v.lodScale = 0.5f * 512.0f * m[5];
-			v.lodPixelThreshold = lodPixelThreshold;
-			v.hierarchyCull = hierarchyCull;
-			v.streamingFeedback = streamer.BeginFeedback(graph);
-			EXPECT_TRUE(v.streamingFeedback.IsValid()) << "前提: 要求を出す(r.MeshStreaming が有効)";
-			const MeshletCullOutputs outs{ cull.AddPasses(graph, scene, v) };
-			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
-			const uint64_t requestBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.requestCapacity } * kFeedbackRecordBytes, 16) };
-			const uint64_t useBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.useCapacity } * kFeedbackRecordBytes, 16) };
-			const uint64_t total{ listBytes + 48 + requestBytes + useBytes };
-			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = total,
-				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PagedHierarchyReadback" }) };
-			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PagedHierarchyReadback", readback,
-				rhi::BufferDesc{ .sizeInBytes = total, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
-				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-			struct CopyData
+			TestPageSource(std::vector<std::byte> bytes, const size_t pageCount) : _bytes{ std::move(bytes) }, _pending(pageCount) {}
+			void Request(const uint32_t page, const uint64_t offset, const uint32_t size) override
 			{
-				RGBufferReadAccess list{};
-				RGBufferReadAccess counters{};
-				RGBufferReadAccess hierarchy{};
-				RGBufferReadAccess requests{};
-				RGBufferReadAccess uses{};
-			};
-			graph.AddComputePass<CopyData>(u8"PagedHierarchyCopy",
-				[&](ComputePassBuilder& builder, CopyData& data)
-				{
-					data.list = builder.Read(outs.visibleList, rhi::PipelineAccess::CopySrc);
-					data.counters = builder.Read(outs.counters, rhi::PipelineAccess::CopySrc);
-					if (outs.hierarchyCounters.IsValid())
-					{
-						data.hierarchy = builder.Read(outs.hierarchyCounters, rhi::PipelineAccess::CopySrc);
-					}
-					data.requests = builder.Read(v.streamingFeedback.requestList, rhi::PipelineAccess::CopySrc);
-					data.uses = builder.Read(v.streamingFeedback.useList, rhi::PipelineAccess::CopySrc);
-					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
-				},
-				[readback, listBytes, requestBytes, useBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
-				{
-					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
-					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
-					if (data.hierarchy.IsValid())
-					{
-						ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.hierarchy), 0, 16);
-					}
-					ctx.CopyBuffer(readback, listBytes + 48, registry.GetBuffer(data.requests), 0, requestBytes);
-					ctx.CopyBuffer(readback, listBytes + 48 + requestBytes, registry.GetBuffer(data.uses), 0, useBytes);
-				});
-			graph.Compile();
-			_device->WaitCpu(graph.Execute());
-			Result r{};
-			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
-			std::memcpy(r.counters, bytes + listBytes, 32);
-			if (outs.hierarchyCounters.IsValid())
-			{
-				std::memcpy(r.hierarchy, bytes + listBytes + 32, 16);
+				ASSERT_LT(page, _pending.size());
+				ASSERT_LE(offset + size, _bytes.size());
+				_pending[page].assign(_bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+					_bytes.begin() + static_cast<std::ptrdiff_t>(offset + size));
 			}
-			const auto* list{ reinterpret_cast<const uint32_t*>(bytes) };
-			const uint32_t live{ (std::min)(r.counters[2], capacity) };
-			for (uint32_t i = 0; i < live; ++i)
+			[[nodiscard]] Poll TryTake(const uint32_t page, std::vector<std::byte>& out) override
 			{
-				r.visible.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+				if (page >= _pending.size() || _pending[page].empty()) return Poll::Failed;
+				out = std::move(_pending[page]);
+				return Poll::Ready;
 			}
-			const auto readRecords = [](const uint8_t* block, const uint32_t capacityRecords, std::vector<uint64_t>& out)
+			void Cancel(const uint32_t page) override { if (page < _pending.size()) _pending[page].clear(); }
+		private:
+			std::vector<std::byte> _bytes;
+			std::vector<std::vector<std::byte>> _pending;
+		};
+		for (const bool zeroErrors : { false, true })
+		{
+			SCOPED_TRACE(zeroErrors ? "誤差 0 の祖先を持つ DAG / 明示 LOD0" : "通常の DAG cut");
+			RenderMeshData meshData{ MakeBumpyGrid(96) };
+			BuildMeshlets(meshData);
+			ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: 木を持つ";
+			if (zeroErrors)
 			{
-				uint32_t count{ 0 };
-				std::memcpy(&count, block, 4);
-				const uint32_t stored{ (std::min)(count, capacityRecords) };
-				for (uint32_t i = 0; i < stored; ++i)
+				// 形状や段構造は固定し、合法な誤差 0 の DAG を作る。閾値 0 と LOD0 固定を混同すると落ちる。
+				for (MeshletCullInfo& cullInfo : meshData.meshletCullInfo)
 				{
-					uint32_t record[2];
-					std::memcpy(record, block + kFeedbackHeaderBytes + static_cast<size_t>(i) * kFeedbackRecordBytes, 8);
-					out.push_back((uint64_t{ record[0] } << 32) | record[1]);
+					cullInfo.lodError = 0.0f;
+					if (cullInfo.parentError < 1e30f) cullInfo.parentError = 0.0f;
 				}
-				std::sort(out.begin(), out.end());
-				return count;
+				const uint32_t nodeOffset{ meshlet_hierarchy::NodesWordOffset(meshData.meshletHierarchy[0]) };
+				for (uint32_t n = 0; n < meshData.meshletHierarchy[1]; ++n)
+				{
+					const uint32_t offset{ nodeOffset + n * meshlet_hierarchy::kNodeWords };
+					if (std::bit_cast<float>(meshData.meshletHierarchy[offset + 4]) < 1e30f) meshData.meshletHierarchy[offset + 4] = 0;
+					meshData.meshletHierarchy[offset + 5] = 0;
+				}
+			}
+			const zen::test::TempDirectory scratch{ "ZenPagedHierarchyCull" };
+			const std::filesystem::path file{ scratch / "paged.znasset" };
+			MeshWriteOptions writeOptions{};
+			writeOptions.enableStreaming = true;
+			writeOptions.streamingRootBudgetBytes = 8u * 1024u;
+			ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), meshData, writeOptions));
+			LoadedRenderMesh loaded{};
+			ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+			ASSERT_TRUE(loaded.view.streaming.paged) << "前提: ページ化される";
+			ASSERT_FALSE(loaded.view.meshletHierarchy.empty()) << "前提: ページ化の後も木を持つ";
+			std::vector<std::byte> pageBytes;
+			ASSERT_TRUE(ReadAssetBulkChunk(file.u8string().c_str(), loaded.pageChunk, pageBytes));
+
+			MeshStreamer::Config config{};
+			config.rootPoolBytes = 1ull << 20;
+			config.pagePoolBytes = loaded.view.streaming.pages.size() * uint64_t{ MeshStreamer::kSlotBytes };
+			config.maxLoadsInFlight = static_cast<uint32_t>(loaded.view.streaming.pages.size());
+			config.pageTableCapacity = 4096;
+			config.requestCapacity = 4096;
+			MeshStreamer streamer{ *_device, config };
+			ASSERT_TRUE(streamer.IsAvailable());
+			std::string error;
+			StaticMeshRenderResource paged{ StaticMeshRenderResource::CreatePaged(*_device, *_uploads, streamer, loaded.view,
+				std::make_shared<TestPageSource>(std::move(pageBytes), loaded.view.streaming.pages.size()), &error, u8"PagedHierarchyGrid") };
+			ASSERT_TRUE(paged.IsValid()) << error;
+			ASSERT_NE(paged.MeshletHierarchyOffsetBytes(), 0u) << "木が根ブロックの後に置かれていない";
+			_uploads->Flush();
+			{
+				// 根ブロックをプールへ置く(フレームの最初のグラフのコピー)。
+				streamer.BeginFrame();
+				RenderGraph graph{ *_device, *_pool };
+				streamer.AddUploadPasses(graph);
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+			}
+
+			MeshFeature meshes{ *_device };
+			std::vector<MeshHandle> handles{};
+			for (uint32_t i = 0; i < 24; ++i)
+			{
+				// 距離と大きさを変える = 近いものは細部(未常駐)を望み、遠いものは根で足りる。
+				const float scale{ 0.3f + 0.2f * static_cast<float>(i % 4) };
+				handles.push_back(meshes.AcquireMesh(paged, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ scale, scale, scale }, Quaternion::Identity,
+					Vector3f{ -2.5f + 1.0f * static_cast<float>(i % 6), -1.5f + 1.0f * static_cast<float>(i / 6), 2.0f + 0.7f * static_cast<float>(i % 5) })));
+			}
+			MeshletScene scene{ *_device, &streamer };
+			scene.Update(meshes);
+			const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+			ASSERT_GT(capacity, 0u);
+
+			const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+			const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+			const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+			const Matrix44f viewProj{ viewToClip * worldToView };
+			float m[16];
+			std::memcpy(m, &viewToClip, sizeof(m));
+
+			struct Result
+			{
+				uint32_t counters[8]{};
+				uint32_t hierarchy[4]{};
+				uint32_t requestCount{ 0 };
+				std::vector<uint64_t> visible{};  // {インスタンス, クラスタ}(整列)
+				std::vector<uint64_t> requests{}; // {streamKey, page}(整列)
+				std::vector<uint64_t> uses{};
 			};
-			r.requestCount = readRecords(bytes + listBytes + 48, v.streamingFeedback.requestCapacity, r.requests);
-			(void)readRecords(bytes + listBytes + 48 + requestBytes, v.streamingFeedback.useCapacity, r.uses);
-			std::sort(r.visible.begin(), r.visible.end());
-			_device->DestroyBuffer(readback);
-			return r;
-		};
-		for (const float threshold : { 1.0f, 0.0f })
-		{
-			SCOPED_TRACE(threshold > 0.0f ? "LOD 誤差 1 px" : "閾値 0(最細を望む)");
-			const Result base{ run(0, threshold) };
-			const Result all{ run(2, threshold) };
-			const Result pruned{ run(1, threshold) };
-			std::printf("[pagedhierarchy] 閾値 %.0f: 予約 %u / 生存 %u / 要求 %u / 仕事 %u→%u\n", threshold, base.counters[1], base.counters[2],
-				base.requestCount, all.hierarchy[1], pruned.hierarchy[1]);
-			ASSERT_GT(base.counters[2], 0u) << "前提: 描くクラスタがある";
-			ASSERT_GT(base.requestCount, 0u) << "前提: 未常駐の細部を要求する";
-			ASSERT_LE(base.requestCount, config.requestCapacity) << "前提: 要求があふれない";
-			EXPECT_EQ(all.hierarchy[1], base.counters[1]) << "枝を捨てない木の経路は予約した全スロットを判定する";
-			EXPECT_GT(pruned.hierarchy[1], 0u) << "木の経路を通っていない";
-			if (threshold > 0.0f)
+			constexpr uint32_t kFeedbackHeaderBytes{ 16 };
+			constexpr uint32_t kFeedbackRecordBytes{ 12 };
+			const auto run = [&](const uint32_t hierarchyCull, const float lodPixelThreshold, const bool clusterLodEnabled)
 			{
-				EXPECT_LT(pruned.hierarchy[1], base.counters[1]) << "細かすぎの枝が捨てられていない";
-			}
-			for (const Result* r : { &all, &pruned })
+				streamer.BeginFrame(); // 要求の印のフレーム番号を進める(同じページの要求を毎回出す)
+				MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+				RenderGraph graph{ *_device, *_pool };
+				streamer.AddUploadPasses(graph);
+				MeshletCullViewParams v{};
+				if (!zeroErrors) BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+				v.coneCullEnabled = !zeroErrors;
+				v.clusterLodEnabled = clusterLodEnabled;
+				v.cameraPos = CameraPositionFromWorldToView(worldToView);
+				v.viewForward = CameraForwardFromWorldToView(worldToView);
+				v.lodScale = 0.5f * 512.0f * m[5];
+				v.lodPixelThreshold = lodPixelThreshold;
+				v.hierarchyCull = hierarchyCull;
+				v.streamingFeedback = streamer.BeginFeedback(graph);
+				EXPECT_TRUE(v.streamingFeedback.IsValid()) << "前提: 要求を出す(r.MeshStreaming が有効)";
+				const MeshletCullOutputs outs{ cull.AddPasses(graph, scene, v) };
+				const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+				const uint64_t requestBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.requestCapacity } * kFeedbackRecordBytes, 16) };
+				const uint64_t useBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ v.streamingFeedback.useCapacity } * kFeedbackRecordBytes, 16) };
+				const uint64_t total{ listBytes + 48 + requestBytes + useBytes };
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = total,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PagedHierarchyReadback" }) };
+				const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PagedHierarchyReadback", readback,
+					rhi::BufferDesc{ .sizeInBytes = total, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+				struct CopyData
+				{
+					RGBufferReadAccess list{};
+					RGBufferReadAccess counters{};
+					RGBufferReadAccess hierarchy{};
+					RGBufferReadAccess requests{};
+					RGBufferReadAccess uses{};
+				};
+				graph.AddComputePass<CopyData>(u8"PagedHierarchyCopy",
+					[&](ComputePassBuilder& builder, CopyData& data)
+					{
+						data.list = builder.Read(outs.visibleList, rhi::PipelineAccess::CopySrc);
+						data.counters = builder.Read(outs.counters, rhi::PipelineAccess::CopySrc);
+						if (outs.hierarchyCounters.IsValid())
+						{
+							data.hierarchy = builder.Read(outs.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+						}
+						data.requests = builder.Read(v.streamingFeedback.requestList, rhi::PipelineAccess::CopySrc);
+						data.uses = builder.Read(v.streamingFeedback.useList, rhi::PipelineAccess::CopySrc);
+						(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+					},
+					[readback, listBytes, requestBytes, useBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
+						ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
+						if (data.hierarchy.IsValid())
+						{
+							ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.hierarchy), 0, 16);
+						}
+						ctx.CopyBuffer(readback, listBytes + 48, registry.GetBuffer(data.requests), 0, requestBytes);
+						ctx.CopyBuffer(readback, listBytes + 48 + requestBytes, registry.GetBuffer(data.uses), 0, useBytes);
+					});
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+				Result r{};
+				const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+				std::memcpy(r.counters, bytes + listBytes, 32);
+				if (outs.hierarchyCounters.IsValid())
+				{
+					std::memcpy(r.hierarchy, bytes + listBytes + 32, 16);
+				}
+				const auto* list{ reinterpret_cast<const uint32_t*>(bytes) };
+				const uint32_t live{ (std::min)(r.counters[2], capacity) };
+				for (uint32_t i = 0; i < live; ++i)
+				{
+					r.visible.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+				}
+				const auto readRecords = [](const uint8_t* block, const uint32_t capacityRecords, std::vector<uint64_t>& out)
+				{
+					uint32_t count{ 0 };
+					std::memcpy(&count, block, 4);
+					const uint32_t stored{ (std::min)(count, capacityRecords) };
+					for (uint32_t i = 0; i < stored; ++i)
+					{
+						uint32_t record[2];
+						std::memcpy(record, block + kFeedbackHeaderBytes + static_cast<size_t>(i) * kFeedbackRecordBytes, 8);
+						out.push_back((uint64_t{ record[0] } << 32) | record[1]);
+					}
+					std::sort(out.begin(), out.end());
+					return count;
+				};
+				r.requestCount = readRecords(bytes + listBytes + 48, v.streamingFeedback.requestCapacity, r.requests);
+				(void)readRecords(bytes + listBytes + 48 + requestBytes, v.streamingFeedback.useCapacity, r.uses);
+				std::sort(r.visible.begin(), r.visible.end());
+				_device->DestroyBuffer(readback);
+				return r;
+			};
+			const auto* cullInfos{ reinterpret_cast<const MeshletCullInfo*>(loaded.view.streaming.rootBlock.data()
+				+ loaded.view.streaming.root.cullInfoOffset) };
+			const auto expectedFinest = [&](const bool allResident)
 			{
-				EXPECT_EQ(r->counters[2], base.counters[2]) << "生存数";
-				EXPECT_TRUE(r->visible == base.visible) << "描く {インスタンス, クラスタ} の集合";
-				EXPECT_EQ(r->requestCount, base.requestCount) << "要求の数";
-				EXPECT_TRUE(r->requests == base.requests) << "要求ページの集合";
-				EXPECT_TRUE(r->uses == base.uses) << "使用ページの集合";
+				std::vector<uint64_t> expected;
+				for (uint32_t instance = 0; instance < handles.size(); ++instance)
+				{
+					for (uint32_t cluster = 0; cluster < loaded.view.streaming.clusterCount; ++cluster)
+					{
+						const uint32_t self{ std::bit_cast<uint32_t>(cullInfos[cluster]._pad0) };
+						const uint32_t child{ std::bit_cast<uint32_t>(cullInfos[cluster]._pad1) };
+						const bool leaf{ child == kMeshStreamingNoChild };
+						if (allResident ? leaf : self == kMeshStreamingNoPage && (leaf || child != kMeshStreamingNoPage))
+						{
+							expected.push_back((uint64_t{ instance } << 32) | cluster);
+						}
+					}
+				}
+				return expected;
+			};
+			std::vector<uint64_t> finestPages;
+			const uint32_t streamKey{ streamer.StreamKeyOf(paged.StreamingHandle()) };
+			for (uint32_t cluster = 0; cluster < loaded.view.streaming.clusterCount; ++cluster)
+			{
+				const uint32_t self{ std::bit_cast<uint32_t>(cullInfos[cluster]._pad0) };
+				if (std::bit_cast<uint32_t>(cullInfos[cluster]._pad1) == kMeshStreamingNoChild && self != kMeshStreamingNoPage)
+				{
+					finestPages.push_back((uint64_t{ streamKey } << 32) | self);
+				}
 			}
+			std::sort(finestPages.begin(), finestPages.end());
+			finestPages.erase(std::unique(finestPages.begin(), finestPages.end()), finestPages.end());
+			for (const float threshold : { 1.0f, 0.0f })
+			{
+				SCOPED_TRACE(threshold > 0.0f ? "LOD 誤差 1 px" : "閾値 0(最細を望む)");
+				const Result base{ run(0, threshold, !zeroErrors) };
+				const Result all{ run(2, threshold, !zeroErrors) };
+				const Result pruned{ run(1, threshold, !zeroErrors) };
+				std::printf("[pagedhierarchy] 閾値 %.0f: 予約 %u / 生存 %u / 要求 %u / 仕事 %u→%u\n", threshold, base.counters[1], base.counters[2],
+					base.requestCount, all.hierarchy[1], pruned.hierarchy[1]);
+				ASSERT_GT(base.counters[2], 0u) << "前提: 描くクラスタがある";
+				ASSERT_GT(base.requestCount, 0u) << "前提: 未常駐の細部を要求する";
+				ASSERT_LE(base.requestCount, config.requestCapacity) << "前提: 要求があふれない";
+				if (zeroErrors)
+				{
+					EXPECT_EQ(base.visible, expectedFinest(false)) << "未常駐時は根の中で最細の切り口を描く";
+					EXPECT_EQ(base.requests, finestPages) << "誤差 0 の祖先でも未常駐の LOD0 ページを全て要求する";
+				}
+				EXPECT_EQ(all.hierarchy[1], base.counters[1]) << "枝を捨てない木の経路は予約した全スロットを判定する";
+				EXPECT_GT(pruned.hierarchy[1], 0u) << "木の経路を通っていない";
+				if (threshold > 0.0f && !zeroErrors)
+				{
+					EXPECT_LT(pruned.hierarchy[1], base.counters[1]) << "細かすぎの枝が捨てられていない";
+				}
+				for (const Result* r : { &all, &pruned })
+				{
+					EXPECT_EQ(r->counters[2], base.counters[2]) << "生存数";
+					EXPECT_TRUE(r->visible == base.visible) << "描く {インスタンス, クラスタ} の集合";
+					EXPECT_EQ(r->requestCount, base.requestCount) << "要求の数";
+					EXPECT_TRUE(r->requests == base.requests) << "要求ページの集合";
+					EXPECT_TRUE(r->uses == base.uses) << "使用ページの集合";
+				}
+			}
+			if (zeroErrors)
+			{
+				// GPU が要求した LOD0 ページだけを投入する。途中の祖先はストリーマの依存展開で入る。
+				std::vector<MeshStreamingFeedbackRecord> requested;
+				for (const uint64_t page : finestPages)
+				{
+					requested.push_back({ streamKey, static_cast<uint32_t>(page), 0.0f });
+				}
+				streamer.SubmitFeedback({}, { requested.data(), requested.size() }, false, false, streamer.FeedbackFrame());
+				for (uint32_t frame = 0; frame < 4; ++frame)
+				{
+					streamer.BeginFrame();
+					RenderGraph graph{ *_device, *_pool };
+					streamer.AddUploadPasses(graph);
+					graph.Compile();
+					_device->WaitCpu(graph.Execute());
+				}
+				ASSERT_EQ(streamer.GetStats().policy.residentPages, loaded.view.streaming.pages.size()) << "LOD0 と全祖先が常駐した前提";
+				for (const uint32_t hierarchyMode : { 0u, 1u, 2u })
+				{
+					const Result finest{ run(hierarchyMode, 1.0f, false) };
+					EXPECT_EQ(finest.visible, expectedFinest(true)) << "全常駐なら LOD0 だけを描く。ゼロ誤差祖先は描かない";
+					EXPECT_TRUE(finest.requests.empty());
+					EXPECT_EQ(finest.uses, finestPages);
+				}
+			}
+			for (const MeshHandle handle : handles)
+			{
+				meshes.ReleaseMesh(handle);
+			}
+			_device->WaitIdle();
+			paged.Destroy(*_device);
 		}
-		for (const MeshHandle handle : handles)
-		{
-			meshes.ReleaseMesh(handle);
-		}
-		_device->WaitIdle();
-		paged.Destroy(*_device);
 	}
 
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)
@@ -9484,6 +10423,7 @@ namespace zen::test
 		MeshletCullViewParams view{};
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		EXPECT_NEAR(view.cameraPos.GetZ(), -2.0f, 1e-4f);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
@@ -9618,6 +10558,7 @@ namespace zen::test
 				plane[3] = 1.0f;
 			}
 			view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+			view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
@@ -9746,6 +10687,7 @@ namespace zen::test
 			plane[3] = 1.0f;
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 		// 相2 なし = レガシー判定は深度の差だけ / 相2 あり(全画面の相2 payload)= 深度が変わっても相2 の画素はリゾルブ対象。
 		for (const bool withPhase2 : { false, true })
 		{
@@ -9938,6 +10880,7 @@ namespace zen::test
 			plane[3] = 1.0f;
 		}
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		rhi::SyncPoint lastSync{};
 		for (uint32_t frame = 0; frame < kFrames; ++frame)
@@ -10047,6 +10990,7 @@ namespace zen::test
 		view.frustumPlanes[0][2] = 1.0f;
 		view.frustumPlanes[0][3] = -1.0f;
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		constexpr uint32_t kFrames{ 32 };
 		constexpr uint32_t kSlotBytes{ 16 };
@@ -10201,6 +11145,7 @@ namespace zen::test
 		MeshletCullViewParams view{};
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
 		view.cameraPos = CameraPositionFromWorldToView(worldToView);
+		view.viewForward = CameraForwardFromWorldToView(worldToView);
 		float m[16];
 		std::memcpy(m, &viewToClip, sizeof(m));
 		view.lodScale = 0.5f * 1080.0f * m[5];
@@ -10305,6 +11250,7 @@ namespace zen::test
 		view.frustumPlanes[0][2] = 1.0f;
 		view.frustumPlanes[0][3] = -100.0f;
 		view.cameraPos = Vector3f{ 0.0f, 0.0f, -2.0f };
+		view.viewForward = Vector3f{ 0.0f, 0.0f, 1.0f };
 
 		const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = 16,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,

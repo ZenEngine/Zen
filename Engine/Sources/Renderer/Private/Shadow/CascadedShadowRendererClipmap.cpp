@@ -86,6 +86,7 @@ namespace zen
 		if (meshlet != nullptr)
 		{
 			shape.Add(meshlet->lodPixelThreshold);
+			shape.Add(meshlet->maskedLodPixelThreshold);
 			shape.Add(meshlet->clusterLodEnabled);
 			shape.Add(meshlet->minContributionTexels);
 			// SW ラスタを実際に使うか(履歴二相 = Occlusion 1 では使わない。CascadedShadowRenderer::BuildCascadeCullView と同じ条件。

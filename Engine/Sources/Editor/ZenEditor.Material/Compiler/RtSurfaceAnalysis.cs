@@ -7,8 +7,8 @@ namespace ZenEditor.Material.Compiler
 {
     /// <summary>
     /// レイトレースで読む値(ベースカラー / マスク)の所在(<c>MaterialProductRtSource</c> の C# 側)。
-    /// 生成 PS はレイから実行できないので、lower 済みの式が「テクスチャ(高々 1 つ)× 動的係数(高々 1 つ)× 定数倍率」の
-    /// 形のときだけ <see cref="Supported"/> になる(Docs/Design/RayTracing.md §2.1)。
+    /// 生成 PS はレイから実行できないので、lower 済みの式が「テクスチャ(高々 1 つ)× 動的係数(高々 1 つ)× 頂点カラー(高々 1 つ)
+    /// × 定数倍率」の形のときだけ <see cref="Supported"/> になる(Docs/Design/RayTracing.md §2.1)。
     /// </summary>
     public sealed record RtSourceAnalysis
     {
@@ -37,6 +37,12 @@ namespace ZenEditor.Material.Compiler
         /// <summary>定数項の積(マスクは X だけ使う)。</summary>
         public Vector3 ConstantScale { get; init; } = new(1.0f, 1.0f, 1.0f);
 
+        /// <summary>
+        /// 頂点カラーを掛ける(マスク = <c>color0.a</c> / ベースカラー = <c>color0.rgb</c>)。glTF の取り込み(COLOR_0 を持つメッシュ)が
+        /// BaseColor と Alpha に掛ける形(GltfMaterialGraph)。
+        /// </summary>
+        public bool VertexColor { get; init; }
+
         /// <summary>受けなかった理由(診断表示用)。</summary>
         public string? Reason { get; init; }
     }
@@ -44,7 +50,8 @@ namespace ZenEditor.Material.Compiler
     /// <summary>
     /// BaseColor / OpacityMask の式をレイトレース用に解析する。乗算を項へ平坦化し、各項を
     /// テクスチャ項(<c>Tex(uv).c</c> / <c>Tex(uv).rgb</c>、UV は UV0/UV1 素通し)・動的係数項(<see cref="ParamExpr"/> とその成分)・
-    /// 定数項(<see cref="ConstantExpr"/> / <c>float3(定数×3)</c>)へ分類する。それ以外の項・テクスチャ 2 つ以上・動的係数 2 つ以上は受けない。
+    /// 頂点カラー項(マスク = <c>color0.a</c> / ベースカラー = <c>color0.rgb</c>)・定数項(<see cref="ConstantExpr"/> / <c>float3(定数×3)</c>)へ
+    /// 分類する。それ以外の項・テクスチャ 2 つ以上・動的係数 2 つ以上・頂点カラー 2 つ以上は受けない。
     /// </summary>
     public static class RtSurfaceAnalysis
     {
@@ -72,9 +79,19 @@ namespace ZenEditor.Material.Compiler
             int factorComponent = 0;
             int factorCount = 0;
             Vector3 scale = new(1.0f, 1.0f, 1.0f);
+            bool vertexColor = false;
 
             foreach (MaterialExpr term in terms)
             {
+                if (IsVertexColor(term, vector))
+                {
+                    if (vertexColor)
+                    {
+                        return RtSourceAnalysis.Unsupported("頂点カラーの項が 2 つ以上ある");
+                    }
+                    vertexColor = true;
+                    continue;
+                }
                 if (TryTexture(term, vector, out Guid textureId, out int channel, out int uv))
                 {
                     if (textureIndex >= 0)
@@ -123,7 +140,29 @@ namespace ZenEditor.Material.Compiler
                 FactorComponent = factorComponent,
                 FactorComponentCount = factorCount,
                 ConstantScale = vector ? scale : new Vector3(scale.X, 1.0f, 1.0f),
+                VertexColor = vertexColor,
             };
+        }
+
+        /// <summary>
+        /// 頂点カラー項: マスク(スカラ)は <c>color0.a</c>、ベースカラー(ベクトル)は <c>color0.rgb</c> だけ(実行時が掛ける成分)。
+        /// <c>color0.r</c> などの別の成分は受けない(呼び側で「受けない項」になる)。
+        /// </summary>
+        private static bool IsVertexColor(MaterialExpr term, bool vector)
+        {
+            string swizzle;
+            switch (term)
+            {
+                case VertexColorExpr color:
+                    swizzle = color.Swizzle;
+                    break;
+                case SwizzleExpr { Operand: VertexColorExpr { Swizzle: "" } } outer:
+                    swizzle = outer.Mask;
+                    break;
+                default:
+                    return false;
+            }
+            return vector ? IsRgb(swizzle) : swizzle is "a" or "w";
         }
 
         /// <summary>乗算を項へ平坦化する(型変換 = スカラのブロードキャストは素通し)。</summary>

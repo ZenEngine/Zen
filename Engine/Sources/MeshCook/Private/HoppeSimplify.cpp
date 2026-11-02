@@ -247,7 +247,7 @@ namespace zen::hoppe_simplify_detail
 		std::vector<uint32_t> tris{};
 		std::vector<uint32_t> wedges{};
 		PlaneQuadric shape{};      // 面の平面(形の誤差)
-		PlaneQuadric constraint{}; // 開いた縁・不連続線の拘束の平面(配置と優先度だけ。誤差には入れない)
+		PlaneQuadric constraint{}; // 開いた縁・不連続線の拘束の平面(配置・優先度と、形の誤差の下限)
 	};
 
 	struct Triangle final
@@ -366,6 +366,7 @@ namespace zen::hoppe_simplify_detail
 			HoppeWeightReference reference{};
 			reference.valid = true;
 			reference.meanEdge = _meanEdge;
+			reference.meanArea = _meanArea;
 			reference.uvDensity = _uvDensity;
 			reference.uv1Density = _uv1Density;
 			return reference;
@@ -426,10 +427,23 @@ namespace zen::hoppe_simplify_detail
 			}
 		}
 
+		void SetRankingHook(const HoppeRankingHook* const hook)
+		{
+			_hook = hook;
+		}
+
 		void RunQueue(const size_t targetIndexCount)
 		{
 			while (_aliveTriangles * 3 > targetIndexCount && !_heap.empty())
 			{
+				if (_hook != nullptr && _hook->candidates > 1 && _aliveTriangles * 3 <= _hook->startIndexCount)
+				{
+					if (!RankedStep())
+					{
+						break;
+					}
+					continue;
+				}
 				const Candidate top{ _heap.top() };
 				_heap.pop();
 				if (!_positions[top.a].alive || !_positions[top.b].alive
@@ -461,6 +475,137 @@ namespace zen::hoppe_simplify_detail
 				else
 				{
 					PushCandidatesOf(_kept);
+				}
+			}
+		}
+
+		// 順位フック(HoppeRankingHook)の 1 歩: キューから有効な候補を費用順に N 本取り出し、各候補を写しに適用した形の点数で選ぶ。
+		// 先頭(最初の有効な候補)より前の候補は従来と同じ扱い(古い = 捨てる、費用が上がった = 積み直す)。先頭より後ろは**覗くだけ**で、
+		// 有効か・費用が上がったかに関わらず取り出したままキューへ戻す(従来の経路はそれらを縮約の後に評価するので、ここで捨てると結果が変わる)。
+		// evaluate が null か同点なら先頭を縮約する = 従来の順と同じ結果。false = 候補が尽きた。
+		[[nodiscard]] bool RankedStep()
+		{
+			struct Pooled final
+			{
+				Candidate top{};
+				CollapsePlan plan{};
+			};
+			std::vector<Pooled> pool{};
+			std::vector<Candidate> peeked{};
+			while (pool.size() < _hook->candidates && !_heap.empty())
+			{
+				const Candidate top{ _heap.top() };
+				_heap.pop();
+				if (!_positions[top.a].alive || !_positions[top.b].alive
+					|| _positions[top.a].version != top.versionA || _positions[top.b].version != top.versionB)
+				{
+					continue; // 古い候補は従来どおり捨てる(版は戻らない)
+				}
+				CollapsePlan plan{};
+				EvaluateCollapse(top.a, top.b, plan);
+				const bool costRose{ plan.cost > top.cost * (1.0 + 1.0e-9) + 1.0e-300 };
+				if (pool.empty())
+				{
+					if (!plan.valid)
+					{
+						continue;
+					}
+					if (costRose)
+					{
+						_heap.push(Candidate{ plan.cost, top.a, top.b, top.versionA, top.versionB });
+						continue;
+					}
+					pool.push_back(Pooled{ top, std::move(plan) });
+					continue;
+				}
+				peeked.push_back(top);
+				if (plan.valid && !costRose)
+				{
+					pool.push_back(Pooled{ top, std::move(plan) });
+				}
+			}
+			if (pool.empty())
+			{
+				return false;
+			}
+			size_t best{ 0 };
+			if (_hook->evaluate != nullptr && pool.size() > 1)
+			{
+				double bestScore{ 0.0 };
+				for (size_t i = 0; i < pool.size(); ++i)
+				{
+					// 写しに適用する(本体の二次形式・属性・隣接・キューは触らない)。
+					Simplifier trial{ *this };
+					trial.Collapse(pool[i].top.a, pool[i].top.b, pool[i].plan);
+					HoppePreviewMesh preview{};
+					trial.ExtractPreview(preview);
+					const double score{ _hook->evaluate(_hook->context, preview) };
+					if (_hook->outEvaluations != nullptr)
+					{
+						++*_hook->outEvaluations;
+					}
+					if (i == 0 || score < bestScore)
+					{
+						bestScore = score;
+						best = i;
+					}
+				}
+			}
+			// 覗いた候補は取り出したままキューへ戻す(選んだものを除く)。先頭を選ばなかったときは先頭も戻す。
+			const Candidate chosenTop{ pool[best].top };
+			for (const Candidate& candidate : peeked)
+			{
+				if (!(candidate.a == chosenTop.a && candidate.b == chosenTop.b && candidate.versionA == chosenTop.versionA && candidate.versionB == chosenTop.versionB))
+				{
+					_heap.push(candidate);
+				}
+			}
+			if (best != 0)
+			{
+				_heap.push(pool[0].top);
+			}
+			const Pooled& chosen{ pool[best] };
+			Collapse(chosen.top.a, chosen.top.b, chosen.plan);
+			_maxShape2 = std::max(_maxShape2, chosen.plan.shape2);
+			_maxAttribute2 = std::max(_maxAttribute2, chosen.plan.attribute2);
+			_maxTotal2 = std::max(_maxTotal2, chosen.plan.total2);
+			_maxRemoved2 = std::max(_maxRemoved2, chosen.plan.removed2);
+			if (_settings.quadricUpdate == HoppeQuadricUpdate::Memoryless)
+			{
+				RecomputeAround(_kept);
+			}
+			else
+			{
+				PushCandidatesOf(_kept);
+			}
+			return true;
+		}
+
+		// 途中の形(生きている三角形。頂点はウェッジごと。位置 = 今の位置、法線 = 解いた法線を正規化。硬いエッジの分割はしない)。本体は変えない。
+		void ExtractPreview(HoppePreviewMesh& preview) const
+		{
+			std::vector<uint32_t> wedgeOutput(_wedges.size(), UINT32_MAX);
+			preview.indices.reserve(_aliveTriangles * 3);
+			for (const Triangle& tri : _triangles)
+			{
+				if (!tri.alive)
+				{
+					continue;
+				}
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					const uint32_t w{ Root(tri.w[k]) };
+					if (wedgeOutput[w] == UINT32_MAX)
+					{
+						wedgeOutput[w] = static_cast<uint32_t>(preview.positions.size() / 3);
+						const Vec3& p{ _positions[_wedges[w].pos].p };
+						preview.positions.insert(preview.positions.end(), { static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]) });
+						const std::array<double, kMaxAttributes>& s{ _wedges[w].s };
+						const double l{ std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) };
+						const double inv{ l > 0.0 ? 1.0 / l : 0.0 };
+						preview.normals.insert(preview.normals.end(), { static_cast<float>(s[0] * inv), static_cast<float>(s[1] * inv), static_cast<float>(s[2] * inv) });
+					}
+					preview.indices.push_back(wedgeOutput[w]);
 				}
 			}
 		}
@@ -581,10 +726,12 @@ namespace zen::hoppe_simplify_detail
 					_carry.positions.emplace_back(canonicalOfPos[p], shape, constraint);
 				}
 			}
-			result.shapeError = static_cast<float>(std::sqrt(std::max(0.0, _maxShape2)));
-			result.attributeError = static_cast<float>(std::sqrt(std::max(0.0, _maxAttribute2)));
-			result.error = static_cast<float>(std::sqrt(std::max(0.0, _maxTotal2)));
-			result.partRemovalError = static_cast<float>(std::sqrt(std::max(0.0, _maxRemoved2)));
+			// §41: 資産ごとの係数(既定 1)。順位・配置には入れない。
+			const double errorScale{ std::max(0.0, static_cast<double>(_settings.reportedErrorScale)) };
+			result.shapeError = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxShape2)));
+			result.attributeError = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxAttribute2)));
+			result.error = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxTotal2)));
+			result.partRemovalError = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxRemoved2)));
 			result.appendedVertices = _appended;
 			result.nonManifoldLockedPositions = _nonManifoldLocked;
 			result.relaxedTopology = _relaxed;
@@ -724,12 +871,19 @@ namespace zen::hoppe_simplify_detail
 		void ComputeWeights()
 		{
 			double edgeSum{ 0.0 };
+			double areaSum{ 0.0 };
 			double uvSum{ 0.0 }, uvEdge{ 0.0 };
 			double uv1Sum{ 0.0 }, uv1Edge{ 0.0 };
 			uint64_t edges{ 0 };
 			const uint32_t uv1Offset{ 5u + (_hasColor ? 4u : 0u) };
 			for (const Triangle& tri : _triangles)
 			{
+				{
+					const Vec3 e1{ Sub3(_positions[_wedges[tri.w[1]].pos].p, _positions[_wedges[tri.w[0]].pos].p) };
+					const Vec3 e2{ Sub3(_positions[_wedges[tri.w[2]].pos].p, _positions[_wedges[tri.w[0]].pos].p) };
+					const Vec3 n{ Cross3(e1, e2) };
+					areaSum += 0.5 * std::sqrt(Dot3(n, n));
+				}
 				for (uint32_t k = 0; k < 3; ++k)
 				{
 					const Wedge& w0{ _wedges[tri.w[k]] };
@@ -760,15 +914,24 @@ namespace zen::hoppe_simplify_detail
 			double meanEdge{ edges > 0 ? edgeSum / static_cast<double>(edges) : 0.0 };
 			double uvDensity{ uvSum > 0.0 ? uvEdge / uvSum : 0.0 };
 			double uv1Density{ uv1Sum > 0.0 ? uv1Edge / uv1Sum : 0.0 };
+			double meanArea{ _triangles.empty() ? 0.0 : areaSum / static_cast<double>(_triangles.size()) };
 			_meanEdge = meanEdge;
+			_meanArea = meanArea;
 			_uvDensity = uvDensity;
 			_uv1Density = uv1Density;
 			// §21: 尺度を基準の値で決める(LOD0 全体から 1 回決めた値。全段・全グループで同じ重み)。
 			if (_settings.reference.valid)
 			{
 				meanEdge = _settings.reference.meanEdge;
+				meanArea = _settings.reference.meanArea;
 				uvDensity = _settings.reference.uvDensity;
 				uv1Density = _settings.reference.uv1Density;
+			}
+			// §40: 平均面積を A0 にそろえる縮尺 s = √(A0 ÷ 平均面積)。縮尺後の空間で一定の重み w は元の空間の w ÷ s と等価
+			// (HoppeScaleNormalization の注記)。法線・色の「長さの尺度」を 1 ÷ s に置き換える。
+			if (_settings.scaleNormalization == HoppeScaleNormalization::GroupMeanArea && _settings.groupMeanArea > 0.0f)
+			{
+				meanEdge = std::sqrt(std::max(0.0, meanArea) / static_cast<double>(_settings.groupMeanArea));
 			}
 			uint32_t k{ 0 };
 			for (uint32_t i = 0; i < 3; ++i)
@@ -2338,8 +2501,18 @@ namespace zen::hoppe_simplify_detail
 					continue;
 				}
 				const double area{ weight > 0.0 ? weight : 1.0 };
-				trial.total2 = std::max(std::max(0.0, total) / area, removedRadius2);
-				trial.shape2 = std::max(std::max(0.0, shape) / area, removedRadius2);
+				// 面内で縁・不連続線がずれても面の二次誤差は 0 になりうる。拘束も同じ面積で割り、形と合計の下限にする。
+				// 拘束の重みを含む推定値(距離の上界ではない)。属性の項や面積の分母には足さない。
+				// Unweighted(§38)= 拘束の重みの和で割る(縁・継ぎ目の平面からの距離の 2 乗の重み付き平均。重みの倍率を含まない)。
+				const double constraintWeight{ pa.constraint.w + pb.constraint.w };
+				const double constraint2{ _settings.constraintError == HoppeConstraintError::None ? 0.0
+					: _settings.constraintError == HoppeConstraintError::Unweighted ? (constraintWeight > 0.0 ? std::max(0.0, constraint) / constraintWeight : 0.0)
+					: std::max(0.0, constraint) / area };
+				trial.shape2 = std::max({ std::max(0.0, shape) / area, constraint2, removedRadius2 });
+				// §39: 返す誤差の属性の項だけを k 倍する(順位の cost は属性込みのまま)。k = 1 で従来と同じ式。
+				const double reportedScale{ std::max(0.0, static_cast<double>(_settings.reportedAttributeScale)) };
+				const double reportedTotal{ reportedScale == 1.0 ? total : shape + reportedScale * (total - shape) };
+				trial.total2 = std::max(std::max(0.0, reportedTotal) / area, trial.shape2);
 				trial.removed2 = removedRadius2;
 				trial.attribute2 = std::max(0.0, total - shape) / area;
 				if (!haveBest || trial.cost < best.cost)
@@ -2706,6 +2879,7 @@ namespace zen::hoppe_simplify_detail
 		std::array<double, kMaxAttributes> _weights{};
 		std::array<double, kMaxAttributes> _weights2{};
 		double _meanEdge{ 0.0 };
+		double _meanArea{ 0.0 };
 		Vec3 _center{};
 		std::vector<Wedge> _wedges{};
 		std::vector<Position> _positions{};
@@ -2735,6 +2909,7 @@ namespace zen::hoppe_simplify_detail
 		std::vector<PlaneQuadric> _initialConstraint{};
 		std::vector<unsigned char> _positionFromStore{};
 		CarryDelta _carry{};
+		const HoppeRankingHook* _hook{ nullptr }; // 計測用の順位フック(null = 従来)
 	};
 }
 
@@ -2841,10 +3016,12 @@ namespace zen
 namespace zen
 {
 	HoppeSimplifyResult SimplifyHoppe(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
-		const std::vector<uint32_t>& indices, const HoppeSimplifySettings& settings, const size_t targetIndexCount, const HoppeQuadricStore* const store)
+		const std::vector<uint32_t>& indices, const HoppeSimplifySettings& settings, const size_t targetIndexCount, const HoppeQuadricStore* const store,
+		const HoppeRankingHook* const hook)
 	{
 		const hoppe_simplify_detail::StoreData* const data{ store != nullptr ? &store->GetImpl()->data : nullptr };
 		hoppe_simplify_detail::Simplifier simplifier{ mesh, positionRemap, lock, indices, settings, data };
+		simplifier.SetRankingHook(hook);
 		simplifier.Run(targetIndexCount);
 		HoppeSimplifyResult result{ simplifier.Emit() };
 		if (data != nullptr)

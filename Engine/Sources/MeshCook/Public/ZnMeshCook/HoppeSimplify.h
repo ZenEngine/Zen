@@ -28,11 +28,13 @@ namespace zen
 	struct HoppeSimplifyResult final
 	{
 		std::vector<uint32_t> indices; // 出力の index 列(mesh.vertices の index。末尾へ足した頂点を含みうる)
-		// 形の誤差 = 行った縮約の「位置の二次形式の値 ÷ 面積の和」の最大の平方根(面の平面までの距離の面積加重の二乗平均の根。上界ではなく近似)。
+		// 形の誤差 = 行った縮約の「位置の二次形式の値 ÷ 面積の和」の最大の平方根。開いた縁・不連続線の拘束と部品削除も下限にする。
+		// 面の距離の面積加重の二乗平均に基づく近似で、距離の上界ではない。拘束の項は boundaryWeight / seamWeight の平方根にも比例する。
 		float shapeError{ 0.0f };
 		// 属性の誤差 = 同じく属性の項(重み付き = 長さの単位)の最大の平方根。
 		float attributeError{ 0.0f };
-		// 位置 + 属性の合計の最大の平方根(縮約ごとの合計の最大。shapeError と attributeError の二乗和以下)。
+		// 位置 + 属性の合計の最大の平方根(形の誤差と同じ下限を含む。shapeError 以上、shapeError と attributeError の二乗和の平方根以下)。
+		// 属性の項は settings.reportedAttributeScale 倍して足す(§39。既定 1)。
 		float error{ 0.0f };
 		// 消した部品・耳の三角形の半径の最大(部品の誤差。呼び出し側は辺の長さの上限を掛けた後の下限に入れる = PruneFreeComponents と同じ扱い)。
 		float partRemovalError{ 0.0f };
@@ -81,6 +83,31 @@ namespace zen
 		std::unique_ptr<Impl> _impl;
 	};
 
+	/** 順位フックへ渡す途中の形(計測用)。三角形ごとに 3 つの頂点(位置 xyz・法線 xyz)。頂点はウェッジごと(index は positions / normals の要素番号 ÷ 3)。 */
+	struct HoppePreviewMesh final
+	{
+		std::vector<float> positions{};
+		std::vector<float> normals{};
+		std::vector<uint32_t> indices{};
+	};
+
+	/**
+	* 縮約候補の順位を外から決める計測用のフック(MeshletCookQuality.md §50。既定では使わない = cook の経路は変えない)。
+	* - candidates(N)> 1 かつ残りの index 数が startIndexCount 以下のとき、キューから費用の低い順に有効な候補を N 本取り出し、各候補を**状態の写し**に
+	*   適用した形(HoppePreviewMesh)を evaluate に渡して点数を取り、最小の候補を本体へ適用する。同点・evaluate が null のときは費用順の先頭 = 既定と同じ順。
+	*   取り出した残りの候補は取り出したときの費用のままキューへ戻す(= 既定と同じキューの状態)。候補の辺・配置・属性の解き直し・境界の固定は変えない。
+	* - 試しは写しの上で行うので本体の二次形式・属性・隣接・キューは変わらない(HoppeRankingHookWithoutEvaluatorMatchesDefault が検査)。
+	* - 点数は呼び手が決める(元メッシュとの画像差など)。outEvaluations に evaluate の呼び出し回数を足す(費用の計測)。
+	*/
+	struct HoppeRankingHook final
+	{
+		uint32_t candidates{ 0 };
+		size_t startIndexCount{ 0 };
+		double (*evaluate)(void* context, const HoppePreviewMesh& preview){ nullptr };
+		void* context{ nullptr };
+		uint64_t* outEvaluations{ nullptr };
+	};
+
 	/** 属性の重みの尺度(平均辺長・UV 密度)を indices の面から決める(SimplifyHoppe が入力から決めるのと同じ値)。 */
 	[[nodiscard]] HoppeWeightReference ComputeHoppeWeightReference(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap,
 		const std::vector<uint32_t>& indices);
@@ -93,9 +120,10 @@ namespace zen
 	*   その位置は動かない。
 	* - 属性 = 法線・UV0・[色]・[UV1](vertexAttributeFlags)。接線は解かず、出力で新しい法線へ直交化する(w は元のまま)。
 	* - store(null 可): HoppeQuadricUpdate::Carry の持ち越し。渡すと二次形式と重みを store から読み、result.carry に差分を返す。
+	* - hook(null 可): 候補の順位を外から決める計測用(HoppeRankingHook)。null か candidates <= 1 なら従来どおり。
 	* 決定的(同じ入力で同じ出力)。
 	*/
 	[[nodiscard]] HoppeSimplifyResult SimplifyHoppe(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap,
 		const std::vector<unsigned char>& lock, const std::vector<uint32_t>& indices, const HoppeSimplifySettings& settings,
-		size_t targetIndexCount, const HoppeQuadricStore* store = nullptr);
+		size_t targetIndexCount, const HoppeQuadricStore* store = nullptr, const HoppeRankingHook* hook = nullptr);
 }

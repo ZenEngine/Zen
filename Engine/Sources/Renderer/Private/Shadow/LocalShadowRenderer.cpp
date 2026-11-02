@@ -68,8 +68,8 @@ namespace zen
 		LocalShadowOutput output{};
 
 		// メッシュレット GPU 駆動のライト空間カリング(透視・標準 Z)。コーン無効(CullMode::None と整合)・
-		// オクルージョン無し。LOD はライト位置からの距離基準(lodScale = 0.5·解像度·m11)。
-		const auto addMeshletCull = [&](const Matrix44f& viewProj, const Vector3f& lightPos,
+		// オクルージョン無し。LOD はライトの投影方向を含めた画面誤差(lodScale = 0.5·解像度·m11)。
+		const auto addMeshletCull = [&](const Matrix44f& viewProj, const Vector3f& lightPos, const Vector3f& viewForward,
 			const float lodScale, const bool pancake) -> MeshletCullOutputs
 		{
 			MeshletCullOutputs cull{};
@@ -87,6 +87,7 @@ namespace zen
 					BuildMeshletFrustumPlanesStandardZ(viewProj, cullView.frustumPlanes);
 				}
 				cullView.cameraPos = lightPos;
+				cullView.viewForward = viewForward;
 				cullView.coneCullEnabled = false;
 				cullView.hierarchyCull = meshlet->hierarchyCull;
 				// Masked のスロットもここで拾う(インスタンスごとは除外しない)。スポットの深度はバケット毎の Masked 影 MS、
@@ -139,7 +140,7 @@ namespace zen
 				// LOD 換算(px): 0.5·解像度·m11(m11 = 1/tan(fov/2)。正方形)。
 				const float spotLodScale{
 					0.5f * static_cast<float>(_settings.spotResolution) / std::tan(fov * 0.5f) };
-				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, spotLodScale, /*pancake=*/true) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, forward, spotLodScale, /*pancake=*/true) };
 				// Masked のビン分け(スポットは深度の経路 = Masked のバケットを描く。ポイントの距離マップは描かない)。
 				const MeshletShadowBins maskedBins{ (meshlet != nullptr && meshletCull.capacity > 0)
 					? meshlet->shadowPass->AddBinPasses(graph, *meshlet->scene, meshletCull, meshletCull.meshDispatchArgs)
@@ -225,7 +226,7 @@ namespace zen
 				const FaceBasis& basis{ kFaces[face] };
 				const Vector3f back{ -basis.forward.GetX(), -basis.forward.GetY(), -basis.forward.GetZ() };
 				const Matrix44f viewProj{ proj * MakeLightView(basis.right, basis.up, back, position) };
-				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, pointLodScale, /*pancake=*/false) };
+				const MeshletCullOutputs meshletCull{ addMeshletCull(viewProj, position, basis.forward, pointLodScale, /*pancake=*/false) };
 				const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(_device, viewProj) };
 
 				rhi::TextureDesc distanceDesc{};

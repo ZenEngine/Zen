@@ -215,10 +215,75 @@ public uint4 LoadMeshletHeader(ByteAddressBuffer meshletData, uint meshletIndex)
     return meshletData.Load4(meshletIndex * kMeshletStrideBytes + 16);
 }
 
-// counts フィールドのデコード(vertexCount | triCount<<8 | materialSlot<<16)。
+// counts フィールドのデコード(vertexCount | triCount<<8 | slotField<<16)。
+// slotField < 0xFF00 = 単一材質の slot / >= 0xFF00 = 多材質(下位 8 bit = 範囲数 2..64)で、三角形語の直後に範囲表
+// {slot:16 | firstTri:8 | triCount:8} × 範囲数(slot 昇順・連続。三角形は slot 順)。cook 側 RenderMesh.h の定数と一致する契約
+// (Docs/Design/MeshletMultiMaterialClusters.md F1 / F2)。三角形の slot は MeshletMaterialSlotOfTriangle で引く(header から直接引かない)。
 public uint MeshletVertexCount(uint4 header) { return header.w & 0xFF; }
 public uint MeshletTriangleCount(uint4 header) { return (header.w >> 8) & 0xFF; }
-public uint MeshletMaterialSlot(uint4 header) { return header.w >> 16; }
+public static const uint kMeshletMultiMaterialTag = 0xFF00u;
+public static const uint kMeshletMaxMaterialRanges = 64;
+public bool MeshletIsMultiMaterial(uint4 header) { return (header.w >> 24) == 0xFFu; }
+/** 範囲数(単一材質 = 1)。 */
+public uint MeshletMaterialRangeCount(uint4 header) { return MeshletIsMultiMaterial(header) ? ((header.w >> 16) & 0xFFu) : 1u; }
+/** 単一材質クラスタの slot(多材質の header で呼ばない = 呼び手は MeshletIsMultiMaterial で分けた後だけ)。 */
+public uint MeshletSingleMaterialSlot(uint4 header) { return header.w >> 16; }
+
+public struct MeshletMaterialRange
+{
+    public uint slot;
+    public uint firstTriangle;
+    public uint triangleCount;
+};
+
+/**
+* 範囲 r(0 ≤ r < MeshletMaterialRangeCount)。単一材質は r = 0 が全三角形(表を読まない)。
+* meshletData は呼び手のハンドル(MeshletData() / MeshletDataGroupUniform() = 一様性は呼び手で決まる)。
+*/
+public MeshletMaterialRange LoadMeshletMaterialRange(ByteAddressBuffer meshletData, uint trianglesOffsetBytes, uint4 header, uint r)
+{
+    MeshletMaterialRange range;
+    if (!MeshletIsMultiMaterial(header))
+    {
+        range.slot = MeshletSingleMaterialSlot(header);
+        range.firstTriangle = 0;
+        range.triangleCount = MeshletTriangleCount(header);
+        return range;
+    }
+    const uint word = meshletData.Load(trianglesOffsetBytes + (header.z + MeshletTriangleCount(header) + r) * 4);
+    range.slot = word & 0xFFFFu;
+    range.firstTriangle = (word >> 16) & 0xFFu;
+    range.triangleCount = word >> 24;
+    return range;
+}
+
+/** 三角形 → slot。単一材質なら追加ロード 0。多材質は Load4 で 4 範囲ずつ(範囲 ≤ 4 なら 1 ロード)。 */
+public uint MeshletMaterialSlotOfTriangle(ByteAddressBuffer meshletData, uint trianglesOffsetBytes, uint4 header, uint triangleIndex)
+{
+    if (!MeshletIsMultiMaterial(header))
+    {
+        return MeshletSingleMaterialSlot(header);
+    }
+    const uint count = (header.w >> 16) & 0xFFu;
+    const uint tableBytes = trianglesOffsetBytes + (header.z + MeshletTriangleCount(header)) * 4;
+    uint slot = 0; // cook / ロード検査が「範囲は全三角形を覆う」を保証する(見つからないことは無い)
+    [loop]
+    for (uint r = 0; r < count; r += 4)
+    {
+        const uint4 words = meshletData.Load4(tableBytes + r * 4); // 表の末尾を超えた語は count のガードで使わない
+        [unroll]
+        for (uint i = 0; i < 4; ++i)
+        {
+            const uint word = words[i];
+            const uint first = (word >> 16) & 0xFFu;
+            if (r + i < count && triangleIndex >= first && triangleIndex < first + (word >> 24))
+            {
+                slot = word & 0xFFFFu;
+            }
+        }
+    }
+    return slot;
+}
 
 /**
 * スロットテーブル(8B/要素 {paramOffset, bucketWord}・C++ MeshletScene::SlotGpu と 1:1)の読み。
@@ -250,32 +315,131 @@ public uint2 LoadMeshletSlotRecord(uint slotsSrv, uint slotTableOffset, uint mat
     return slots.Load2((slotTableOffset + materialSlot) * 8);
 }
 
+/** 三角形の slot のスロットレコード {paramOffset, bucketWord}(リゾルブ・デバッグ表示・SW ラスタ)。 */
+public uint2 LoadMeshletSlotRecordOfTriangle(
+    uint slotsSrv, ByteAddressBuffer meshletData, MeshletInstanceRecord instance, uint4 header, uint triangleIndex)
+{
+    return LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset,
+        MeshletMaterialSlotOfTriangle(meshletData, instance.trianglesOffsetBytes, header, triangleIndex));
+}
+
 /**
-* このメッシュレットのマテリアルスロットのバケット語に flag が立っているか(masked / TwoSided 共用)。
-* sceneHasFlag = シーンにそのフラグのバケットが 1 つでもあるか(0 ならスロットを読まずに false =
-* コンテンツが無い限り追加コストは無い)。
+* クラスタの**いずれかの**範囲の slot のバケット語に flag が立っているか(masked / TwoSided 共用。保守的 = カリングの
+* 「Masked を含む → HW」「TwoSided を含む → 裏向きでも残す」と統計)。sceneHasFlag = シーンにそのフラグのバケットが 1 つでもあるか
+* (0 ならスロットを読まずに false = コンテンツが無い限り追加コストは無い)。単一材質 = 従来の 1 ロード。
 */
-public bool MeshletSlotHasBucketFlag(
-    uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasFlag, uint flag)
+public bool MeshletAnySlotHasBucketFlag(
+    uint slotsSrv, ByteAddressBuffer meshletData, MeshletInstanceRecord instance, uint4 header, uint sceneHasFlag, uint flag)
 {
     if (sceneHasFlag == 0)
     {
         return false;
     }
-    const uint bucketWord = LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header)).y;
-    return MeshletSlotBucketHasFlag(bucketWord, flag);
+    const uint count = MeshletMaterialRangeCount(header);
+    bool any = false;
+    [loop]
+    for (uint r = 0; r < count && !any; ++r)
+    {
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, instance.trianglesOffsetBytes, header, r);
+        any = MeshletSlotBucketHasFlag(LoadMeshletSlotRecord(slotsSrv, instance.slotTableOffset, range.slot).y, flag);
+    }
+    return any;
 }
 
-/** masked スロットか(opaque ラスタはスキップ・SW/hybrid は HW へ強制)。 */
-public bool MeshletSlotIsMasked(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasMasked)
+/** いずれかの範囲が masked か(カリングは HW へ強制・統計)。三角形ごとの判定は MeshletTriangleBucketWord。 */
+public bool MeshletAnySlotIsMasked(uint slotsSrv, ByteAddressBuffer meshletData, MeshletInstanceRecord instance, uint4 header, uint sceneHasMasked)
 {
-    return MeshletSlotHasBucketFlag(slotsSrv, instance, header, sceneHasMasked, kMeshletSlotBucketMasked);
+    return MeshletAnySlotHasBucketFlag(slotsSrv, meshletData, instance, header, sceneHasMasked, kMeshletSlotBucketMasked);
 }
 
-/** TwoSided スロットか(Foliage.md M1。HW は cull None の別 dispatch・SW は背面を巻き順反転)。 */
-public bool MeshletSlotIsTwoSided(uint slotsSrv, MeshletInstanceRecord instance, uint4 header, uint sceneHasTwoSided)
+/** いずれかの範囲が TwoSided か(Foliage.md M1。裏向きのコーンでも残す)。 */
+public bool MeshletAnySlotIsTwoSided(uint slotsSrv, ByteAddressBuffer meshletData, MeshletInstanceRecord instance, uint4 header, uint sceneHasTwoSided)
 {
-    return MeshletSlotHasBucketFlag(slotsSrv, instance, header, sceneHasTwoSided, kMeshletSlotBucketTwoSided);
+    return MeshletAnySlotHasBucketFlag(slotsSrv, meshletData, instance, header, sceneHasTwoSided, kMeshletSlotBucketTwoSided);
+}
+
+/**
+* 三角形の slot のバケット語(SW ラスタの三角形ごとの Masked / TwoSided)。needsSlot == false ならスロットを読まずに 0
+* (= どのフラグも立たない。シーンに Masked も TwoSided も無い)。単一材質は三角形に依らず同じ語。
+*/
+public uint MeshletTriangleBucketWord(
+    uint slotsSrv, ByteAddressBuffer meshletData, MeshletInstanceRecord instance, uint4 header, uint triangleIndex, bool needsSlot)
+{
+    return needsSlot ? LoadMeshletSlotRecordOfTriangle(slotsSrv, meshletData, instance, header, triangleIndex).y : 0u;
+}
+
+/**
+* HW メッシュシェーダの範囲単位の出力(Docs/Design/MeshletMultiMaterialClusters.md R3 (c))。採る範囲の集合(64 bit のマスク)と
+* その三角形数の和を持ち、スレッド番号 → 元の三角形番号・slot を範囲の再走査で写す。単一材質 = 範囲 1 つ(今と同じ)。
+*/
+public struct MeshletRangeSelection
+{
+    public uint2 keepMask;     // 範囲 r を採るか(bit r。範囲 ≤ 64)
+    public uint keptTriangles; // 採った範囲の三角形数の和(SetMeshOutputCounts の三角形数)
+};
+
+public bool MeshletRangeSelected(MeshletRangeSelection selection, uint r)
+{
+    return ((r < 32 ? selection.keepMask.x >> r : selection.keepMask.y >> (r - 32)) & 1u) != 0;
+}
+
+public void MeshletSelectRange(inout MeshletRangeSelection selection, uint r, uint triangleCount)
+{
+    if (r < 32)
+    {
+        selection.keepMask.x |= 1u << r;
+    }
+    else
+    {
+        selection.keepMask.y |= 1u << (r - 32);
+    }
+    selection.keptTriangles += triangleCount;
+}
+
+/**
+* 出力スレッド thread(< keptTriangles)→ 元の三角形番号(payload / 三角形の読みに使う)と範囲の slot。範囲は排他なので各三角形は
+* ちょうど 1 つのスレッドに写る。単一材質で採るなら thread がそのまま三角形番号。
+*/
+public uint MeshletSelectedTriangle(
+    ByteAddressBuffer meshletData, uint trianglesOffsetBytes, uint4 header, MeshletRangeSelection selection, uint thread, out uint slot)
+{
+    slot = 0;
+    uint triangle = thread;
+    uint base = 0;
+    bool found = false;
+    const uint count = MeshletMaterialRangeCount(header);
+    [loop]
+    for (uint r = 0; r < count && !found; ++r)
+    {
+        if (!MeshletRangeSelected(selection, r))
+        {
+            continue;
+        }
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, trianglesOffsetBytes, header, r);
+        if (thread < base + range.triangleCount)
+        {
+            triangle = range.firstTriangle + (thread - base);
+            slot = range.slot;
+            found = true;
+        }
+        base += range.triangleCount;
+    }
+    return triangle;
+}
+
+/**
+* 三角形番号だけ(範囲の slot を使わない不透明の MS 用)。全範囲を採るとき(多材質クラスタの大半 = 範囲が同じ描画の分類)は
+* 三角形番号 = thread なので表を引かない。keptTriangles はグループ内で一様 = 分岐は割れない。
+*/
+public uint MeshletSelectedTriangleIndex(
+    ByteAddressBuffer meshletData, uint trianglesOffsetBytes, uint4 header, MeshletRangeSelection selection, uint thread)
+{
+    if (selection.keptTriangles == MeshletTriangleCount(header))
+    {
+        return thread;
+    }
+    uint slot;
+    return MeshletSelectedTriangle(meshletData, trianglesOffsetBytes, header, selection, thread, slot);
 }
 
 /** meshlet ローカル三角形(u8 × 3 パック)のデコード。mirrored は巻き順反転の補正(i1↔i2 入替)。 */

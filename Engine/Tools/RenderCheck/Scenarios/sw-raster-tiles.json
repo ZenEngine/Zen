@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "name": "sw-raster-tiles",
+  "description": "主ビューのハイブリッド描画で、全面処理と部分タイル処理の画像一致を確認する。HW先行とSW先行は、それぞれ同じ順序同士で比較する。同値深度の勝者が順序で変わる点はRendererTestsで別に検証する。",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "frame": 300,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=3",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer=1",
+    "r.VisBuffer.Occlusion=0",
+    "r.VisBuffer.SwRaster=2",
+    "r.VisBuffer.SwPixelThreshold=16",
+    "r.Streaming.Enabled=0",
+    "r.MeshStreaming.ForceAllResident=1",
+    "r.DebugView.Label=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    {
+      "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponzaが参照するソースの無いStaticMeshと古いcooked。texture-streaming.jsonと同じ許可。レベル側の参照を解消したら外す"
+    }
+  ],
+  "captures": {
+    "fullHwFirst": { "cvars": ["r.VisBuffer.SwRaster.PartialTiles=0", "r.VisBuffer.SwRaster.SwFirst=0"] },
+    "partialHwFirst": { "cvars": ["r.VisBuffer.SwRaster.PartialTiles=1", "r.VisBuffer.SwRaster.SwFirst=0"] },
+    "fullSwFirst": { "cvars": ["r.VisBuffer.SwRaster.PartialTiles=0", "r.VisBuffer.SwRaster.SwFirst=1"] },
+    "partialSwFirst": { "cvars": ["r.VisBuffer.SwRaster.PartialTiles=1", "r.VisBuffer.SwRaster.SwFirst=1"] },
+    "hybridClass": { "cvars": ["r.VisBuffer.SwRaster.PartialTiles=1", "r.VisBuffer.SwRaster.SwFirst=0"], "setup": ["viewport.viewmode 19"], "repeat": false },
+    "hwClass": { "cvars": ["r.VisBuffer.SwRaster=0"], "setup": ["viewport.viewmode 19"], "repeat": false }
+  },
+  "checks": [
+    { "type": "exact", "a": "fullHwFirst", "b": "partialHwFirst", "why": "HW先行の同じラスタ結果を部分クリア・合成しても画素が変わらない" },
+    { "type": "exact", "a": "fullSwFirst", "b": "partialSwFirst", "why": "SW先行の背景初期化と部分合成が全面処理と一致する" },
+    { "type": "differs", "a": "hybridClass", "b": "hwClass", "minChangedRatio": 0.001, "why": "比較するシーンにSW担当の可視画素が存在すること。SWが描かれていないだけで一致する比較を通さない" }
+  ]
+}

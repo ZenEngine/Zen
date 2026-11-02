@@ -322,6 +322,7 @@ namespace zen
 			RGBufferHandle meshDispatchArgs{};
 			RGBufferHandle hwDispatchArgs{}; // 2 区画に詰めるときだけ
 			RGBufferHandle swDispatchArgs{};
+			RGBufferHandle swTileArgs{};
 			RGBufferHandle compactedList{};
 			RGBufferHandle compactedClass{}; // hybrid だけ
 			bool append{ false };
@@ -377,6 +378,7 @@ namespace zen
 				RGBufferWriteAccess meshDispatchArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess hwDispatchArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess swDispatchArgs[kMaxHierarchyViews]{};
+				RGBufferWriteAccess swTileArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess compactedList[kMaxHierarchyViews]{}; // 起動端数の空きマーカー
 				RGBufferWriteAccess scatterArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess deferredArgs[kMaxHierarchyViews]{};
@@ -397,6 +399,7 @@ namespace zen
 							data.hwDispatchArgs[v] = builder.Write(io[v].hwDispatchArgs, rhi::PipelineAccess::UavCompute);
 							data.swDispatchArgs[v] = builder.Write(io[v].swDispatchArgs, rhi::PipelineAccess::UavCompute);
 						}
+						if (io[v].swTileArgs.IsValid()) { data.swTileArgs[v] = builder.Write(io[v].swTileArgs, rhi::PipelineAccess::UavCompute); }
 						// 相 1 は密リストの最初の書き手、相 2 は相 1 の密リストの末尾への部分書き込み。
 						data.compactedList[v] = io[v].append ? builder.ReadWrite(io[v].compactedList, rhi::PipelineAccess::UavCompute)
 							: builder.Write(io[v].compactedList, rhi::PipelineAccess::UavCompute);
@@ -420,6 +423,7 @@ namespace zen
 						constants.meshDispatchArgsUav = registry.GetUavIndex(data.meshDispatchArgs[v]);
 						constants.hwDispatchArgsUav = data.hwDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.hwDispatchArgs[v]) : 0u;
 						constants.swDispatchArgsUav = data.swDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.swDispatchArgs[v]) : 0u;
+						constants.swTileArgsUav = data.swTileArgs[v].IsValid() ? registry.GetUavIndex(data.swTileArgs[v]) : 0xFFFFFFFFu;
 						constants.compactedListUav = registry.GetUavIndex(data.compactedList[v]);
 						constants.scatterArgsUav = registry.GetUavIndex(data.scatterArgs[v]);
 						constants.deferredArgsUav = data.deferredArgs[v].IsValid() ? registry.GetUavIndex(data.deferredArgs[v]) : 0xFFFFFFFFu;
@@ -562,6 +566,19 @@ namespace zen
 
 	namespace
 	{
+		// 印の初期化は InstanceCull、OR はクラスタ判定だけ。その他の entry は無効 index のままにする。
+		void ApplySwTileConstants(MeshletCullConstants& base, const MeshletCullViewParams& view)
+		{
+			base.swTileMarksUav = 0xFFFFFFFFu;
+			base.swTileArgsUav = 0xFFFFFFFFu;
+			if (!view.swTileMarks.IsValid()) { return; }
+			ZEN_ASSERT(view.swTileWidth > 0 && view.swTileHeight > 0 && view.swPixelThreshold > 0.0f);
+			ZEN_ASSERT(!view.occlusionOrtho && !view.cascadeFit.IsValid()); // 現在の reverse-Z 主ビュー用
+			base.swTileWidth = view.swTileWidth;
+			base.swTileHeight = view.swTileHeight;
+			std::memcpy(&base.swTileViewProj, &view.swTileViewProj, sizeof(base.swTileViewProj));
+		}
+
 		// メッシュのページストリーミングの定数(Docs/Design/MeshStreaming.md §5)。ストリーマが無ければ常駐表は無効
 		// (ページ化メッシュは根だけで描く)。使用 / 要求リストはビューごとにパスの中で決める(既定 = 出さない)。
 		// 生成構造体はゼロ初期化 = index 0 が有効値なので、無効は明示する。
@@ -704,6 +721,11 @@ namespace zen
 					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				outputs.swDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsSw",
 					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				if (view.swTileMarks.IsValid())
+				{
+					outputs.swTileArgs = graph.CreateBuffer(u8"MeshletSwTileArgs",
+						MakeRawBufferDesc(32, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				}
 			}
 		}
 		// DispatchMesh のグループ総数上限(2^22)。起動数はシェーダが TiledDispatchMeshArgs で頭打ちにする(超えた引数は未定義の動作)。
@@ -744,7 +766,9 @@ namespace zen
 		base.visibleMeshletCapacity = outputs.capacity;
 		base.lodScale = view.lodScale;
 		base.lodPixelThreshold = view.lodPixelThreshold;
+		base.maskedLodPixelThreshold = view.maskedLodPixelThreshold;
 		base.swPixelThreshold = hybridClassify ? view.swPixelThreshold : 0.0f;
+		ApplySwTileConstants(base, view);
 		base.partitionByRasterClass = outputs.hwDispatchArgs.IsValid() ? 1u : 0u; // hybrid かつ詰める経路
 		// Masked 統合: 除外フラグ(シャドウビュー = hasMasked 除外)と、SW/hybrid 分類の HW 強制用の
 		// スロットテーブル。masked が無ければ hasMaskedBuckets=0 でスロットを読まない。
@@ -758,7 +782,7 @@ namespace zen
 		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
 		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u; // TwoSided スロットはコーンで落とさない
 		base.orthoLod = view.orthoLod ? 1u : 0u;             // シャドウカスケード/正射影ビュー = 距離不変 LOD
-		base.viewForward = view.viewForward;                  // 平行投影のコーンカリング視線
+		base.viewForward = view.viewForward;                  // 透視の LOD 投影 / 正射影のコーンカリング視線
 		base.coneCullEnabled = view.coneCullEnabled ? 1u : 0u; // シャドウ = コーン無効(片面キャスター)
 		base.occlusionOrtho = view.occlusionOrtho ? 1u : 0u;  // シャドウ = ortho 標準 Z の HZB 判定
 		base.occlusionCurrentFrame = view.occlusionCurrentFrame ? 1u : 0u; // 受光面の再投影 = 今フレームの HZB
@@ -834,6 +858,7 @@ namespace zen
 		struct InstanceCullPassData
 		{
 			RGBufferWriteAccess visibleInstances{};
+			RGBufferWriteAccess swTileMarks{}; // 既存の先頭 group で初期化
 			RGBufferWriteAccess counters{}; // 順序なしだけ(アトミックで予約総数を足す)
 			RGTextureSRV hzb{};
 			RGBufferReadAccess cascadeFit{};
@@ -851,6 +876,7 @@ namespace zen
 				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.visibleInstances = builder.Write(outputs.visibleInstances, rhi::PipelineAccess::UavCompute);
+				if (view.swTileMarks.IsValid()) { data.swTileMarks = builder.Write(view.swTileMarks, rhi::PipelineAccess::UavCompute); }
 				if (unordered) { data.counters = builder.ReadWrite(outputs.counters, rhi::PipelineAccess::UavCompute); }
 				if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
 				if (cascadeFit) { data.cascadeFit = builder.Read(view.cascadeFit, rhi::PipelineAccess::SrvCompute); }
@@ -861,6 +887,7 @@ namespace zen
 			{
 				MeshletCullConstants constants{ base };
 				constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances);
+				if (data.swTileMarks.IsValid()) { constants.swTileMarksUav = registry.GetUavIndex(data.swTileMarks); }
 				if (data.counters.IsValid()) { constants.countersUav = registry.GetUavIndex(data.counters); }
 				constants.hzbSrv = data.hzb.IsValid() ? registry.GetSrvIndex(data.hzb) : 0xFFFFFFFFu;
 				if (data.cascadeFit.IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit); }
@@ -1032,6 +1059,7 @@ namespace zen
 			// 生存 / 退避の一覧へ(§8.2)。 ----
 			struct JudgeData
 			{
+				RGBufferWriteAccess swTileMarks{};
 				RGBufferReadAccess args{};
 				RGBufferReadAccess work{};
 				RGBufferReadAccess visibleInstances{};
@@ -1055,6 +1083,7 @@ namespace zen
 			graph.AddComputePass<JudgeData>(u8"MeshletCullWork",
 				[&](ComputePassBuilder& builder, JudgeData& data)
 				{
+					if (view.swTileMarks.IsValid()) { data.swTileMarks = builder.ReadWrite(view.swTileMarks, rhi::PipelineAccess::UavCompute); }
 					DeclareStreamingReads(builder, graph, scene, data.streaming);
 					if (streamingFeedback.IsValid() && streamer != nullptr && streamer->IsAvailable())
 					{
@@ -1083,6 +1112,7 @@ namespace zen
 					const RenderGraphRegistry& registry, const JudgeData& data, rhi::CommandContext& ctx)
 				{
 					MeshletCullConstants constants{ base };
+					if (data.swTileMarks.IsValid()) { constants.swTileMarksUav = registry.GetUavIndex(data.swTileMarks); }
 					if (data.useList.IsValid())
 					{
 						constants.useListUav = registry.GetUavIndex(data.useList);
@@ -1110,6 +1140,7 @@ namespace zen
 		{
 		struct MeshletCullPassData
 		{
+			RGBufferWriteAccess swTileMarks{};
 			RGBufferReadAccess visibleInstances{};
 			RGBufferReadAccess counters{};
 			RGBufferReadAccess cullDispatchArgs{};
@@ -1135,6 +1166,7 @@ namespace zen
 		graph.AddComputePass<MeshletCullPassData>(u8"MeshletCull",
 			[&](ComputePassBuilder& builder, MeshletCullPassData& data)
 			{
+				if (view.swTileMarks.IsValid()) { data.swTileMarks = builder.ReadWrite(view.swTileMarks, rhi::PipelineAccess::UavCompute); }
 				DeclareStreamingReads(builder, graph, scene, data.streaming);
 				if (streamingFeedback.IsValid() && streamer != nullptr && streamer->IsAvailable())
 				{
@@ -1182,6 +1214,7 @@ namespace zen
 				const RenderGraphRegistry& registry, const MeshletCullPassData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ base };
+				if (data.swTileMarks.IsValid()) { constants.swTileMarksUav = registry.GetUavIndex(data.swTileMarks); }
 				if (data.useList.IsValid())
 				{
 					constants.useListUav = registry.GetUavIndex(data.useList);
@@ -1228,6 +1261,7 @@ namespace zen
 				RGBufferWriteAccess compactedList{}; // 起動端数の空きマーカー
 				RGBufferWriteAccess hwDispatchArgs{}; // 2 区画に詰めるときだけ
 				RGBufferWriteAccess swDispatchArgs{};
+				RGBufferWriteAccess swTileArgs{};
 			};
 			graph.AddComputePass<CompactScanData>(u8"MeshletCompactScan",
 				[&](ComputePassBuilder& builder, CompactScanData& data)
@@ -1242,6 +1276,7 @@ namespace zen
 						data.hwDispatchArgs = builder.Write(outputs.hwDispatchArgs, rhi::PipelineAccess::UavCompute);
 						data.swDispatchArgs = builder.Write(outputs.swDispatchArgs, rhi::PipelineAccess::UavCompute);
 					}
+					if (outputs.swTileArgs.IsValid()) { data.swTileArgs = builder.Write(outputs.swTileArgs, rhi::PipelineAccess::UavCompute); }
 				},
 				[device = &_device, pipeline = _compactScanPipeline, base](
 					const RenderGraphRegistry& registry, const CompactScanData& data, rhi::CommandContext& ctx)
@@ -1253,6 +1288,7 @@ namespace zen
 					constants.compactedListUav = registry.GetUavIndex(data.compactedList);
 					constants.hwDispatchArgsUav = data.hwDispatchArgs.IsValid() ? registry.GetUavIndex(data.hwDispatchArgs) : 0u;
 					constants.swDispatchArgsUav = data.swDispatchArgs.IsValid() ? registry.GetUavIndex(data.swDispatchArgs) : 0u;
+					constants.swTileArgsUav = data.swTileArgs.IsValid() ? registry.GetUavIndex(data.swTileArgs) : 0xFFFFFFFFu;
 					ctx.SetPipeline(pipeline);
 					UploadPassConstants(*device, ctx, constants);
 					ctx.Dispatch(1, 1, 1);
@@ -1321,6 +1357,7 @@ namespace zen
 			io.meshDispatchArgs = outputs.meshDispatchArgs;
 			io.hwDispatchArgs = outputs.hwDispatchArgs;
 			io.swDispatchArgs = outputs.swDispatchArgs;
+			io.swTileArgs = outputs.swTileArgs;
 			io.compactedList = compactedList;
 			io.compactedClass = compactedClass;
 			io.append = false;
@@ -1428,6 +1465,11 @@ namespace zen
 					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				outputs.swDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsSwMv",
 					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				if (views[v].swTileMarks.IsValid())
+				{
+					outputs.swTileArgs = graph.CreateBuffer(u8"MeshletSwTileArgsMv",
+						MakeRawBufferDesc(32, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				}
 				outputs.slotClass = compactedClass[v];
 			}
 		}
@@ -1450,6 +1492,7 @@ namespace zen
 			base.visibleMeshletCapacity = capacity;
 			base.lodScale = view.lodScale;
 			base.lodPixelThreshold = view.lodPixelThreshold;
+			base.maskedLodPixelThreshold = view.maskedLodPixelThreshold;
 			base.excludeFlagsMask = view.excludeFlagsMask;
 			base.layerSelect = view.layerBits.IsValid() ? view.layerSelect : 0u;
 			base.layerBitsSrv = base.layerSelect != 0 ? view.layerBitsSrv : 0xFFFFFFFFu;
@@ -1478,6 +1521,7 @@ namespace zen
 			base.clusterLodEnabled = view.clusterLodEnabled ? 1u : 0u;
 			base.occlusionEnabled = (view.occlusionEnabled && view.hzb.IsValid()) ? 1u : 0u;
 			base.swPixelThreshold = view.swPixelThreshold > 0.0f ? view.swPixelThreshold : 0.0f;
+			ApplySwTileConstants(base, view);
 			base.partitionByRasterClass = outResults[v].hwDispatchArgs.IsValid() ? 1u : 0u; // [HW][SW] の 2 区画に詰める
 			ApplyStreamingConstants(base, scene); // 影の一括カリング = 要求は出さない(常駐しているもので描く)
 			bases[v] = base;
@@ -1524,6 +1568,7 @@ namespace zen
 		struct MultiInstanceCullData
 		{
 			RGBufferWriteAccess visibleInstances[kMaxMultiViews]{};
+			RGBufferWriteAccess swTileMarks[kMaxMultiViews]{};
 			RGBufferWriteAccess counters[kMaxMultiViews]{}; // 順序なしのビューだけ(アトミックで予約総数を足す)
 			RGTextureSRV hzb[kMaxMultiViews]{};
 			RGBufferReadAccess cascadeFit[kMaxMultiViews]{};
@@ -1543,6 +1588,7 @@ namespace zen
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
 					data.visibleInstances[v] = builder.Write(outResults[v].visibleInstances, rhi::PipelineAccess::UavCompute);
+					if (views[v].swTileMarks.IsValid()) { data.swTileMarks[v] = builder.Write(views[v].swTileMarks, rhi::PipelineAccess::UavCompute); }
 					if (views[v].unorderedSlots)
 					{
 						data.counters[v] = builder.ReadWrite(outResults[v].counters, rhi::PipelineAccess::UavCompute);
@@ -1566,6 +1612,7 @@ namespace zen
 				{
 					MeshletCullConstants constants{ baseSpan[v] };
 					constants.visibleInstancesUav = registry.GetUavIndex(data.visibleInstances[v]);
+					if (data.swTileMarks[v].IsValid()) { constants.swTileMarksUav = registry.GetUavIndex(data.swTileMarks[v]); }
 					if (data.counters[v].IsValid()) { constants.countersUav = registry.GetUavIndex(data.counters[v]); }
 					constants.hzbSrv = data.hzb[v].IsValid() ? registry.GetSrvIndex(data.hzb[v]) : 0xFFFFFFFFu;
 					if (data.cascadeFit[v].IsValid()) { constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit[v]); }
@@ -1713,6 +1760,7 @@ namespace zen
 		// 木のビュー = 仕事の一覧 1 件 = 1 スレッド(結果はスロットの bit と生存の一覧)。どちらも DispatchIndirect。 ----
 		struct MultiMeshletCullData
 		{
+			RGBufferWriteAccess swTileMarks[kMaxMultiViews]{};
 			RGBufferReadAccess visibleInstances[kMaxMultiViews]{};
 			RGBufferReadAccess counters[kMaxMultiViews]{};
 			RGBufferReadAccess dispatchArgs[kMaxMultiViews]{};   // 従来 = cullDispatchArgs / 木 = judgeArgs
@@ -1744,6 +1792,7 @@ namespace zen
 				for (uint32_t v{ 0 }; v < viewCount; ++v)
 				{
 					data.visibleInstances[v] = builder.Read(outResults[v].visibleInstances, rhi::PipelineAccess::SrvCompute);
+					if (views[v].swTileMarks.IsValid()) { data.swTileMarks[v] = builder.ReadWrite(views[v].swTileMarks, rhi::PipelineAccess::UavCompute); }
 					data.counters[v] = builder.Read(outResults[v].counters, rhi::PipelineAccess::SrvCompute);
 					if (hierarchyView[v])
 					{
@@ -1785,6 +1834,7 @@ namespace zen
 				{
 					MeshletCullConstants constants{ baseSpan[v] };
 					const bool tree{ data.workList[v].IsValid() };
+					if (data.swTileMarks[v].IsValid()) { constants.swTileMarksUav = registry.GetUavIndex(data.swTileMarks[v]); }
 					ctx.SetPipeline(tree ? workPipeline : pipeline);
 					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances[v]);
 					constants.countersSrv = registry.GetSrvIndex(data.counters[v]);
@@ -1821,6 +1871,7 @@ namespace zen
 			RGBufferWriteAccess compacted[kMaxMultiViews]{}; // 起動端数の空きマーカー
 			RGBufferWriteAccess hwDispatchArgs[kMaxMultiViews]{}; // 2 区画に詰めるビューだけ
 			RGBufferWriteAccess swDispatchArgs[kMaxMultiViews]{};
+			RGBufferWriteAccess swTileArgs[kMaxMultiViews]{};
 		};
 		bool anyFlat{ false };
 		for (uint32_t v{ 0 }; v < viewCount; ++v)
@@ -1847,6 +1898,7 @@ namespace zen
 						data.hwDispatchArgs[v] = builder.Write(outResults[v].hwDispatchArgs, rhi::PipelineAccess::UavCompute);
 						data.swDispatchArgs[v] = builder.Write(outResults[v].swDispatchArgs, rhi::PipelineAccess::UavCompute);
 					}
+					if (outResults[v].swTileArgs.IsValid()) { data.swTileArgs[v] = builder.Write(outResults[v].swTileArgs, rhi::PipelineAccess::UavCompute); }
 				}
 			},
 			[device = &_device, pipeline = _compactScanPipeline, baseSpan, viewCount](
@@ -1866,6 +1918,7 @@ namespace zen
 					constants.compactedListUav = registry.GetUavIndex(data.compacted[v]);
 					constants.hwDispatchArgsUav = data.hwDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.hwDispatchArgs[v]) : 0u;
 					constants.swDispatchArgsUav = data.swDispatchArgs[v].IsValid() ? registry.GetUavIndex(data.swDispatchArgs[v]) : 0u;
+					constants.swTileArgsUav = data.swTileArgs[v].IsValid() ? registry.GetUavIndex(data.swTileArgs[v]) : 0xFFFFFFFFu;
 					UploadPassConstants(*device, ctx, constants);
 					ctx.Dispatch(1, 1, 1);
 				}
@@ -1945,6 +1998,7 @@ namespace zen
 				io.meshDispatchArgs = outResults[v].meshDispatchArgs;
 				io.hwDispatchArgs = outResults[v].hwDispatchArgs;
 				io.swDispatchArgs = outResults[v].swDispatchArgs;
+				io.swTileArgs = outResults[v].swTileArgs;
 				io.compactedList = compactedList[v];
 				io.compactedClass = compactedClass[v];
 				io.append = false;

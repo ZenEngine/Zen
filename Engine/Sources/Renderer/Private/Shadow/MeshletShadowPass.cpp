@@ -10,6 +10,7 @@
 #include <Passes/MeshletShadowRaster.MsMeshletShadowRaster.g.h>
 #include <Passes/MeshletShadowBin.CsShadowBinPrepare.g.h>
 #include <Passes/MeshletShadowSwRaster.CsShadowSwRaster.g.h>
+#include <algorithm>
 
 namespace zen
 {
@@ -373,15 +374,17 @@ namespace zen
 		bins.opaqueBinBase = withOpaqueBins ? maskedBinCount : 0xFFFFFFFFu;
 		// SW ラスタ: カリングが [HW][SW] に詰めている = SW 区画(slot >= counters[byte16])の不透明は SW ラスタが描く。
 		const bool opaqueHwOnly{ withOpaqueBins && cull.swDispatchArgs.IsValid() };
+		const uint64_t binnedCapacity{ static_cast<uint64_t>(cull.capacity) * MeshletShadowBins::kMembershipBudget };
 		bins.binnedList = graph.CreateBuffer(u8"MeshletShadowBinnedList",
-			MakeRawBufferDesc(static_cast<uint64_t>(cull.capacity) * 4, kUavSrv));
+			MakeRawBufferDesc(binnedCapacity * 4, kUavSrv));
 		bins.binRanges = graph.CreateBuffer(u8"MeshletShadowBinRanges",
 			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 8, kUavSrv));
 		bins.binArgs = graph.CreateBuffer(u8"MeshletShadowBinArgs",
 			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * MeshletShadowBins::kArgsStrideBytes,
 				kUavSrv | rhi::BufferUsage::Indirect));
+		// 末尾 2 語 = {延べ所属数, 超過}(Reserve が毎回書く)。
 		const RGBufferHandle binCounters{ graph.CreateBuffer(u8"MeshletShadowBinCounters",
-			MakeRawBufferDesc(static_cast<uint64_t>(bins.binCount) * 4, kUavSrv)) };
+			MakeRawBufferDesc((static_cast<uint64_t>(bins.binCount) + 2u) * 4, kUavSrv)) };
 		const RGBufferHandle classifyArgs{ graph.CreateBuffer(u8"MeshletShadowBinClassifyArgs",
 			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect)) };
 
@@ -394,6 +397,7 @@ namespace zen
 		base.binCount = bins.binCount;
 		base.opaqueBinBase = bins.opaqueBinBase;
 		base.opaqueHwOnly = opaqueHwOnly ? 1u : 0u;
+		base.binnedCapacity = static_cast<uint32_t>(std::min<uint64_t>(binnedCapacity, 0xFFFFFFFFull));
 
 		struct PrepareData
 		{
@@ -417,7 +421,7 @@ namespace zen
 				constants.classifyArgsUav = registry.GetUavIndex(data.classifyArgs);
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
-				ctx.Dispatch((constants.binCount + 63u) / 64u, 1, 1);
+				ctx.Dispatch((constants.binCount + 2u + 63u) / 64u, 1, 1);
 			});
 
 		// Classify / Scatter は同じ入力で同じ要素を走査する(Scatter は Reserve 後のカーソルで書く)。

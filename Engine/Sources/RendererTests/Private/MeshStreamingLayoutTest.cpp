@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -142,6 +143,9 @@ TEST(MeshStreamingLayoutTest, CullInfoPagesMatchPlacementAndRootIsUpwardClosed)
 	const MeshStreamingLayout& layout{ fixture.layout };
 	ASSERT_TRUE(layout.paged);
 	const auto* cull{ reinterpret_cast<const MeshletCullInfo*>(layout.rootBlock.data() + layout.root.cullInfoOffset) };
+	uint32_t streamFlags{};
+	std::memcpy(&streamFlags, layout.rootBlock.data() + layout.root.streamHeaderOffset + 12u, sizeof(streamFlags));
+	ASSERT_NE(streamFlags & kMeshStreamingHeaderFlagLeafMarker, 0u);
 	std::vector<uint32_t> pageOfCluster(layout.clusterCount, kMeshStreamingNoPage);
 	for (uint32_t p = 0; p < layout.pages.size(); ++p)
 	{
@@ -154,7 +158,9 @@ TEST(MeshStreamingLayoutTest, CullInfoPagesMatchPlacementAndRootIsUpwardClosed)
 	{
 		EXPECT_EQ(AsU32(cull[n]._pad0), pageOfCluster[n]) << "自分のグループのページ = 置かれたページ(根は NoPage)";
 		const uint32_t childPage{ AsU32(cull[n]._pad1) };
-		if (childPage != kMeshStreamingNoPage)
+		const bool leaf{ fixture.mesh.meshletChildGroup[layout.sourceClusterOf[n]] == kNoMeshletDagGroup };
+		EXPECT_EQ(childPage == kMeshStreamingNoChild, leaf) << "LOD0 は根常駐の子と区別される";
+		if (childPage != kMeshStreamingNoPage && childPage != kMeshStreamingNoChild)
 		{
 			ASSERT_LT(childPage, layout.pages.size());
 			// 子グループは自分より細かい = 自分のページと同じか後ろのページ(1 ページに隣り合う段が同居しうる)。
@@ -312,6 +318,92 @@ TEST(MeshStreamingLayoutTest, FallbackIsAValidCutOfTheDag)
 			EXPECT_EQ(hits[x], (std::set<uint32_t>{ 1u })) << "LOD0 cluster " << x;
 		}
 	}
+}
+
+// 代用形状は三角形ごとの slot で分ける(MeshletMultiMaterialClusters.md K7。粗い段のクラスタは材質をまたぐ): 各サブメッシュの代用範囲の三角形数 =
+// 代用形状に入ったクラスタの三角形のうち、そのサブメッシュの slot の三角形の数(範囲表で数える)。
+TEST(MeshStreamingLayoutTest, FallbackSplitsTrianglesBySlot)
+{
+	const PagedFixture fixture{ MakePaged(128, 8u * 1024u) };
+	const MeshStreamingLayout& layout{ fixture.layout };
+	const RenderMeshData& mesh{ fixture.mesh };
+	ASSERT_TRUE(layout.paged);
+	const std::vector<uint32_t> newToOld{ MapNewToOld(fixture) };
+	const auto* cull{ reinterpret_cast<const MeshletCullInfo*>(layout.rootBlock.data() + layout.root.cullInfoOffset) };
+	std::map<uint32_t, uint64_t> trianglesOfSlot{};
+	uint32_t multiMaterialInFallback{ 0 };
+	for (uint32_t n = 0; n < layout.rootClusterCount; ++n)
+	{
+		const uint32_t old{ newToOld[n] };
+		const bool childInRoot{ mesh.meshletChildGroup[old] != kNoMeshletDagGroup && AsU32(cull[n]._pad1) == kMeshStreamingNoPage };
+		if (childInRoot)
+		{
+			continue;
+		}
+		const StaticMeshMeshlet& meshlet{ mesh.meshlets[old] };
+		const uint32_t triangleCount{ (meshlet.counts >> 8) & 0xFFu };
+		if (!MeshletIsMultiMaterial(meshlet))
+		{
+			trianglesOfSlot[MeshletSingleMaterialSlot(meshlet)] += triangleCount;
+			continue;
+		}
+		++multiMaterialInFallback;
+		for (uint32_t r = 0; r < MeshletMaterialTableWords(meshlet); ++r)
+		{
+			const MeshletMaterialRange range{ UnpackMeshletMaterialRange(mesh.meshletTriangles[meshlet.triangleOffset + triangleCount + r]) };
+			trianglesOfSlot[range.slot] += range.triangleCount;
+		}
+	}
+	EXPECT_GT(multiMaterialInFallback, 0u) << "前提: 代用形状に材質をまたぐクラスタがある";
+	ASSERT_EQ(layout.fallbackRanges.size(), mesh.subMeshes.size());
+	for (size_t s = 0; s < mesh.subMeshes.size(); ++s)
+	{
+		EXPECT_EQ(layout.fallbackRanges[s].materialSlot, mesh.subMeshes[s].materialSlot);
+		EXPECT_EQ(uint64_t{ layout.fallbackRanges[s].indexCount }, trianglesOfSlot[mesh.subMeshes[s].materialSlot] * 3) << "サブメッシュ " << s;
+	}
+}
+
+// ページは多材質クラスタの範囲表を三角形語の直後に運び(F3)、導入時の検査(ValidateMeshStreamingPage)が表の中身を見る(F4-3):
+// 正しいページは通り、表の slot を maxSlot より大きくする・範囲を 1 ずらす・maxSlot を下げると拒む。
+TEST(MeshStreamingLayoutTest, PageCarriesMaterialTable)
+{
+	const PagedFixture fixture{ MakePaged(128, 8u * 1024u) };
+	const MeshStreamingLayout& layout{ fixture.layout };
+	ASSERT_TRUE(layout.paged);
+	const auto* headers{ reinterpret_cast<const StaticMeshMeshlet*>(layout.rootBlock.data() + layout.root.meshletViewOffset) };
+	uint32_t pagesWithMultiMaterial{ 0 };
+	for (uint32_t p = 0; p < layout.pages.size(); ++p)
+	{
+		const MeshStreamingPage& page{ layout.pages[p] };
+		const Span<const StaticMeshMeshlet> pageHeaders{ headers + page.firstCluster, page.clusterCount };
+		std::vector<std::byte> bytes(layout.pageData.begin() + page.dataOffset, layout.pageData.begin() + page.dataOffset + page.dataSize);
+		ASSERT_TRUE(ValidateMeshStreamingPage(page, bytes, pageHeaders, 3)) << "ページ " << p;
+		uint32_t multi{ UINT32_MAX };
+		for (uint32_t c = 0; c < page.clusterCount && multi == UINT32_MAX; ++c)
+		{
+			multi = MeshletIsMultiMaterial(pageHeaders[c]) ? c : UINT32_MAX;
+		}
+		if (multi == UINT32_MAX)
+		{
+			continue;
+		}
+		++pagesWithMultiMaterial;
+		EXPECT_FALSE(ValidateMeshStreamingPage(page, bytes, pageHeaders, 2)) << "ページ " << p << ": slot > maxSlot を通した";
+		const StaticMeshMeshlet& header{ pageHeaders[multi] };
+		const size_t tableByte{ (size_t{ header.triangleOffset } + ((header.counts >> 8) & 0xFFu)) * 4 };
+		uint32_t word;
+		std::memcpy(&word, bytes.data() + tableByte, 4);
+		const MeshletMaterialRange range{ UnpackMeshletMaterialRange(word) };
+		for (const MeshletMaterialRange broken : { MeshletMaterialRange{ 4, range.firstTriangle, range.triangleCount },
+			MeshletMaterialRange{ range.slot, range.firstTriangle + 1, range.triangleCount } })
+		{
+			std::vector<std::byte> corrupted{ bytes };
+			const uint32_t brokenWord{ PackMeshletMaterialRange(broken) };
+			std::memcpy(corrupted.data() + tableByte, &brokenWord, 4);
+			EXPECT_FALSE(ValidateMeshStreamingPage(page, corrupted, pageHeaders, 3)) << "ページ " << p << ": 壊した範囲表を通した";
+		}
+	}
+	EXPECT_GT(pagesWithMultiMaterial, 0u) << "前提: 多材質クラスタを含むページがある";
 }
 
 // 書き出し → 読み込み(MeshStreaming.md §4.7): ページ化 product は根ブロック・代用形状・ページ表を往復し、ページ本体はロードで読まない

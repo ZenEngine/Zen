@@ -588,6 +588,181 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     C++ の神託・矩形版・HW と全画素一致)/ `SwRasterScanlineGbvTest.*`(GBV)/ `MeshletVisBufferTest.SwRasterScanlineMatchesPerClusterKernel`(hybrid・near クリップの経路)/
     `SwRasterWavePackMatchesOnCookedAssets`(スキャンライン版も)/ `ShadowSwRasterScanlineMatchesRectKernel` / `MeshletShadowSwRasterMatchesHw`(スキャンライン版も)。
   - わざと壊して落ちること: 端の補正を外す / 上端の丸めを floor → round / top-left のバイアスを無視 / 区間のループを 1 画素短く(主ビュー・影)/ wave の選択を常に矩形版。
+- **外部の読み取り監査(hybrid の SW ラスタ)の確認**(2026-10-15。以下は試作前の既定経路の監査。試作・計測は後掲。QEM / DAG 側は `MeshletCookQuality.md` §35):
+  LOD 投影・LOD0 固定・簡約器の境界誤差については、2026-10-16 の修正を同 §36 に記録する。以下の SW 方式比較と別の変更で、LOD 補正は描画量を増やす方向に働く。
+  1. **事実**: 順序は HW(`GBufferNode.cpp` の `rasterize`)→ `VisBufferSwClear` → `VisBufferSwRaster` → `VisBufferSwMerge`、全部グラフィックスのキュー。
+     SW のバッファはプールの使い回しで前フレームの最後が合成の `SrvPixel` = クリアの前にグローバルバリア SrvPixel → UavCompute
+     (`RenderGraph.cpp` の `AddGlobalTransition`。PIXEL_SHADING を待つ)が出て、先行する HW のピクセル処理を待つ。Karis 2021 p.87 は HW も
+     色・深度を持たず 64bit 原子書き込みで同じ UAV に書き、合成を省いて SW と非同期に重ねる構成。Zen で HW を UAV 書きにしても、後段(Hi-Z・レガシー
+     描画・リゾルブ)が D32 / R32 を要るので展開処理は残る。HW/SW のラスタを重ねる場合も、両者の結果を読む展開はその完了後。
+     Nanite 自身も p.102 で通常深度と HTILE を出力する。Anvil GDC 2026 p.52 の 0.24 ms は HW ラスタ部分の差(64bit UAV 590 μs → RT 350 μs)。
+     SW→合成→HW は SW 深度を HW に渡す逐次実行。別キューへ移す案では、RenderGraph の読み取り同士にも張られる待ち(共有 visibleList / slotClass)を解決する必要がある。
+  2. **事実**: クリア(`DispatchTiled2D` で全画素)と合成(全画面三角形・未書きは discard)は CPU の `slotClass.IsValid()` しか見ず、SW 担当 0 でも走る
+     (`VisBufferSwRasterPass.cpp` の `AddMergePass` / `AddClearAndRasterPasses`)。案: カリングで SW クラスタが触るタイルの bit を立て(Anvil p.53–55)、
+     クリアと合成をそのタイルへ限定する。削減幅は未計測で、SW の画素率に単純比例しない(安全側のクラスタ範囲でタイルへ印を付ける)。Anvil p.56 の clear+resolve は 186 → 124 μs。
+  3. **事実**: 振り分けはクラスタの球の投影半径 < `r.VisBuffer.SwPixelThreshold`(既定 8 px。`MeshletCull.slang` の hybrid 分類)。Karis 2021 p.88 は
+     「三角形の辺が 32 px 未満のクラスタ」= 三角形の大きさ。同じ半径でも三角形数で辺の長さが変わる。案: cook でクラスタの最大辺長を持ち、投影した辺長で分ける。
+  4. **事実(既定の矩形版)/ 一部(スキャンライン版)**: 矩形版は画素ごとに `EdgeFixed` を 3 回(int64 の積 6。DXIL でも内側のループに残る)、深度は画素ごとに
+     重心から(`WriteSwPixel`。`precise`)。スキャンライン版は区間の中の辺を int32 の加算で進めるが、深度は画素ごとの重心のまま。Karis 2021 p.86 は辺と深度を
+     加算で更新。案: 矩形版も span < 64 px は int32 の増分に(面積の判定は既に int32 の経路あり)、深度は `z0 + dzdx·x` の増分に(深度のビットが変わる =
+     スキャンラインとの一致の取り方を作り直す)。期待(推定): SW ラスタのパスの 1〜3 割。閾値 8 では SW ラスタ自体が 0.1 ms なので全体では小さい。
+  5. **事実(訂正として正しい)**: パスの区間の開始タイムスタンプはバリアの前(`RenderGraph.cpp` の `ExecutePass`。「バリアのコストもパスに含めて計測する」)。
+     ただし D3D12 の timestamp は先行処理完了時の BOP 採取。開始がバリア前という事実だけでは、§33 のクリア 0.04 ms に先行 HW の残り待ちが含まれるとは判断できない。
+
+- **主ビューの部分タイル処理と SW 先行の比較経路**(2026-10-15):
+  - `r.VisBuffer.SwRaster.PartialTiles=1`: hybrid(モード 2)の SW バッファのクリア・合成を、対象クラスタが触れる **32×32 画素**のタイルに限定する。
+    既定 0 は従来の全面処理。タイル個数を固定する構成ではない。全 SW(モード 1)は従来の全面処理を使う。
+  - 通常の compact/hybrid 経路では、既存の `MeshletInstanceCull` がタイル bitset を 0 初期化し、カリングの SW 分類時に印を付ける。
+    頂点を再フェッチせず、クラスタのローカル境界球を包む箱の 8 隅を実インスタンス行列と**現在のラスタと同じジッタ込み VP**で投影する。
+    非一様スケール・鏡映・せん断も実行列を使う。スキン・風・インポスタのフラグを持つ SW クラスタ、無効な境界球、
+    near より手前・w<=0・非有限の投影隅を含む箱は安全側に全画面へ退避する。guard band はラスタと共通の `ProjectClip` の clamp を使い、
+    別エントリの投影の丸め差に備えて画素矩形を 1 画素広げる。印は保守的で、最終的に書く画素より広くてよい。
+  - 既存の `FinishCompaction`(flat の CompactScan / 階層の BitScan 共通)が、確定した SW 件数から `swTileArgs`(32 B: dispatch@0 / draw@16)を生成する。
+    消費側はカリングの同じ RG ハンドルを使い、clear / merge の `IndirectArgs` 読みとタイル印の SRV 読みで依存を張る。
+    通常経路の末端は SW clear → raster → merge で、タイル用の独立した準備パスは追加しない。箱の投影・印付け・引数生成の費用はカリング側の計測に含まれる。
+    カリング済みの印を渡さない standalone 互換経路だけ、初稿の `VisBufferSwTileInit` + `VisBufferSwTileMark`(実頂点の追加変換)を使う。
+    印はあるが SW 区画を持たない疎な経路では、印を保持したまま `VisBufferSwTileInit` で引数だけを生成する。
+  - SW 区画のある経路では、GPU の SW 件数が 0 なら clear dispatch.x / merge instanceCount も 0。
+    通常の compact 経路では bitset 初期化も既存 InstanceCull 内で済む。SW 区画なしの互換経路は印で画素処理を省くが、起動自体は容量に基づく。
+    `VisBufferSwClear` は対象タイルの画素だけを初期化し、`VisBufferSwMerge` は非対象タイルの三角形を VS で退化させる。
+    部分化してもラスタ本体・深度計算・マージの PS は同じ。処理対象タイルは毎回先にクリアするため、前フレームの未使用領域を読む必要がない。
+  - `r.VisBuffer.SwRaster.SwFirst=1`: hybrid を SW → 合成 → HW の順にする。既定 0 は HW → SW → 合成。
+    SW 先行では最終 RT / DS を先に確保し、合成の Clear_Store で背景まで初期化し、HW は Load_Store で追記する。
+    SW が 0 件でも RT / DS のクリアは行う。分類バッファのない経路では従来の HW 初期化へ戻る。
+    深度比較は Greater のままなので、完全に同値の HW/SW 面では先行側の payload を保持する(順序間の完全一致は契約にしない)。
+  - 両設定とも比較用・既定 0。カリングと HW/SW の処理は同じ Graphics キュー上で順次実行し、非同期に重ねない。
+    二相遮蔽の相 1 は HW/SW の合成を終えてから Hi-Z を作り、相 2 は HW 追記を維持する(相 1 のタイル印・引数を再初期化しない)。
+    LOD・簡約・描画対象の分類基準は変えない。`sw-raster-tiles` RenderCheck が各順序の全面 / 部分処理を比較する。
+
+- **初回試作(独立の頂点マークパスあり)の計測結果**(2026-10-15): 以下は改善前の記録。**既定 OFF を維持**。
+  - RTX 3070 / driver 576.02 / Profile、VeniceAll、実寸 **1280×720**。LOD 誤差 0.8 px、SW 球半径閾値 8 px、矩形カーネル、WavePack OFF、
+    主ビューの二相遮蔽 ON、影の SW OFF。同じプロセスで 5 条件を往復 2 回(各条件 4 区間)。各区間は切替後 100 フレームを捨て、
+    100 フレーム平均 2 本と RG 9 標本を採る。合計 GPU 平均 40 本 / RG 180 標本。GPU フレーム列は区間内平均 2 本の中央値をさらに 4 区間で集計。
+    パス列も区間ごとに合計してから中央値を取り、単純な個別中央値の足し算ではない。単一 GPU / 単一シーンの結果。
+
+    | 条件 | GPU フレーム (ms) | 主ビュー HW+SW ラスタ関連合計 (ms) | SW 全パス (ms) |
+    |---|---:|---:|---:|
+    | 全 HW | 8.7960 | 0.8007 | 0 |
+    | 従来 hybrid / 全面 / HW 先行 | 8.7948 | 0.8208 | 0.1440 |
+    | 部分 / HW 先行 | 9.0183 | 1.0358 | 0.3605 |
+    | 全面 / SW 先行 | 8.7873 | 0.8182 | 0.1455 |
+    | 部分 / SW 先行 | 9.0010 | 1.0311 | 0.3595 |
+
+  - HW 先行同士の clear+merge は **0.0435 → 0.0256 ms** と減ったが、TileInit+TileMark が **0.2350 ms** 増えた。
+    SW ラスタ自体は約 0.100 ms。準備費用を含めると約 0.2165 ms 増え、GPU フレームも約 0.2235 ms 悪化した。
+    全面処理での SW 先行の差は約 -0.0075 ms、各区間のばらつきと比べ小さいため明確な優位とは判定しない。
+    全 HW と従来 hybrid のフレームもほぼ互角。この結果は追加の頂点変換パスを持つ**この試作**の評価で、Anvil の部分処理一般の否定ではない。
+  - この結果を受け、別頂点パスを廃止してカリングへ統合した(現在の契約は前掲、再計測は後掲)。
+    永続 SW バッファと前回 dirty tile の管理は未実装。初回・リサイズ・ビュー再使用・GPU 実行中フレームの寿命設計が必要。
+    キューの非同期化は行っていない。
+  - 証拠: `Saved/SwPartialExperiment/inprocess_threshold8_scanline0/{plan,result}.json` と `run.log`、RG 180 ファイル。
+    初回の別プロセス 20 回比較は解像度要求 1920×1080 を満たさなかったため不採用(`--embedded` では `r.SetRes` が窓へ適用されない)。
+    影と HW ラスタに起動ごとの大きな揺れもあった。既存の約 0.09 ms と今回の 0.0435 ms は同条件の比較として扱わない。
+  - 正しさ: Profile の関連 94 件と、重なり/Scanline/WavePack の条件を強化した追加 3 件の Debug 実行(GBV を含む)は通過。
+    Debug の既存 `gpu-validation` RenderCheck も通過。ただし新規 `sw-raster-tiles` は **FAIL**: 同順序の全面/部分で Sponza の Lit が
+    633 画素(0.0687%、最大 4/255)違う。閾値や警告許可は緩めていない。診断では Depth / Meshlet / SSAO / Lit+SSAO無効は一致したが、
+    BaseColor 1,981 画素・Normal 2,003 画素に差がある。BaseColor の差は線形 UNORM8 の最小 1 段と整合するが原因は未確定。
+    PNG の Depth/Meshlet 一致は生の float depth / triangle payload 一致を証明しない。この未解決差もあるため出荷可能な変更とは判定しない。
+    証拠は `Saved/RenderCheck/20261015-212727/sw-raster-tiles/report.json` と `Saved/SwPartialExperiment/DiagnosticImages/`。
+  - 移動時の検証は VeniceAll / 二相遮蔽 ON / 1280×720、カメラ回転 21 枚＋並進 21 枚を各条件で撮影。
+    露出補正 +3 の最終撮影 210 枚は非黒率 58〜69% で成立し、同順序の全面/部分 2 ペアと従来 hybrid の再実行 1 ペア、
+    計 **3×42 枚が RGBA 完全一致**。保存ログ・画像寸法・同一バイナリも照合した。`Saved/SwPartialExperiment/movement_bright/analysis-movement-1280/summary.json`。
+    暗すぎた旧撮影と、時刻が異なり従来経路の反復から差の出る同一プロセス撮影は画像合格の根拠にしていない。
+  - ビルドは Debug / Profile とも成功。全作業ツリーの presubmit は既存 `tmp/` 監査生成物の絶対パスで失敗したため別記とし、
+    今回の製品・テスト・設計書 10 ファイルは既存規則で限定検査して違反 0・抑止 0。検査規則は変更していない。
+
+- **カリング統合版の再計測**(2026-10-15): 独立の TileMark と TileInit を除去した。既定は引き続き OFF。
+  - 同じ RTX 3070 / Profile / VeniceAll / 実寸 1280×720 / 二相遮蔽 ON。しきい値 8 と 16 をそれぞれ同一プロセスで
+    5 条件×4 区間、GPU 100 フレーム平均 40 本と RG 180 標本で測定。両測定の exe SHA は同じ。
+    全標本で独立 TileInit / TileMark / 診断 RawCopy が存在しないことを確認した。カリングへ移った仕事を隠さないため、
+    以下の「関連合計」は各標本の主ラスタと主カリング(相 1/2、影・Multi・Stats を除く)を足してから集計する。
+
+    | SW 半径しきい値 | HW 先行の全面→部分 | 全面 (ms) | 部分 (ms) |
+    |---|---|---:|---:|
+    | 8 px | clear + merge | 0.04300 | 0.02450 |
+    | 8 px | SW 全パス | 0.14390 | 0.12335 |
+    | 8 px | 主ラスタ + 主カリング | 1.46330 | 1.44945 |
+    | 8 px | GPU フレーム | 8.74950 | 8.76800 |
+    | 16 px | clear + merge | 0.04560 | 0.03490 |
+    | 16 px | SW 全パス | 0.25040 | 0.23920 |
+    | 16 px | 主ラスタ + 主カリング | 1.44390 | 1.44235 |
+    | 16 px | GPU フレーム | 8.74850 | 8.75000 |
+
+  - 8 px の clear + merge は約 43% 減り、カリング増分込みの関連合計も往復 2 round で **13.50 / 14.30 µs** 減った。
+    ただし GPU フレーム差は **+19.50 / −17.25 µs** と符号が逆で、全体の優位は未実証。
+    16 px は clear + merge の削減が小さく、カリング増分も大きいため、関連合計の削減は **2.15 / 3.10 µs** に留まる。
+    16 px の GPU フレーム差も **+5.25 / −10.25 µs** と安定しない。しきい値を大きくすれば得になるという結果ではない。
+  - SW 先行の全面→部分も関連合計は減る(8 px で 12.80 / 13.90 µs、16 px で 3.90 / 4.50 µs)。
+    これは同じ順序内での部分化の比較。SW 先行そのものの優位や、HW と SW の同時実行を証明しない。
+  - 証拠: `Saved/SwPartialExperiment/inprocess_integrated_threshold8/`、`inprocess_integrated_threshold16/`、
+    `main_cull_integrated_8_16.json`。途中の「カリングマーク + 独立 TileInit」版は `inprocess_cull_threshold8/` と
+    `inprocess_cull_threshold16/` に別保存した。初回試作との別起動の絶対時間差は高速化量に使わない。
+  - 解像度の制限: embedded 起動は `r.SetRes` を適用せず、親エディタからリサイズされない場合は窓の既定 1280×720。
+    今回は実寸を RG と PNG で確認した。1920×1080 の結果とは扱わず、過去に言及された 0.09 ms と直接比較しない。
+  - **非同期化の実装上の障害**: `RenderGraph.cpp` の buffer アクセス処理は read 同士でも queue が違えば直前 batch に待ちを張り、
+    reader も `lastBatchIndex` を更新する。したがって Cull(Graphics)→SW(Compute)→HW(Graphics) と登録するだけでは、
+    共通の visibleList / slotClass 読みが SW→HW の待ちを作る。単純な AsyncComputeScope 追加では重ならない(コード監査、今回動的試作なし)。
+    共有 reader の追跡と次の writer/alias への待ちを含めた RG の設計変更、または SW 用コピーの費用比較が必要。
+    Read 宣言の削除や同一資源の二重 Import で待ちを消す方法は正しくない。
+    SW が直接参照する skin / wind 等の外部入力も、現在は先行 Graphics producer と cull の順序に依存するため、
+    静的メッシュだけの検証を全入力の同期保証に拡張しない。
+
+- **実景の色差の追加切り分け**(2026-10-15): 部分処理 OFF の同じ設定でも 633 画素の差が再現し、ResolveAsync=0 でも消えなかった。
+  - カリング統合版の `sw-raster-tiles` は同じ partialSwFirst の再撮影が不一致で INVALID。
+    同期リゾルブ診断も fullHwFirst の再撮影が不一致で INVALID。比較基準・警告許可は変更していない。
+    証拠: `Saved/RenderCheck/20261015-221000/sw-raster-tiles/`、`Saved/SwPartialExperiment/SyncDiagnosticCull/`。
+  - `r.VisBuffer.DumpRaw <識別名>` を診断用に追加した(既定空/0で無効)。次の Lit 主ビューの GBuffer 解決後・decal 前で、
+    payload / depth / BaseColor / Normal / visibleList / counters を readback し、GPU 完了後に
+    `ProjectSaved/VisBufferRaw/` の新規フォルダへ行のパディングを除いて保存する。既存結果を上書きしない。
+    時刻・device/view frame・行列・CVar・形式は metadata に保存する。名前は英数字・`_`・`-` の 80 字以内。
+    複数ビューの device frame は共通。pending 保存中や対象なしはエラー、終了前に消費できなければ警告を残す。
+    コピーは Graphics で async を待つため、診断自体が順序・資源寿命を変える点を明記する。
+  - `raw_integrated_sync` の 6 起動で PNG の 2 群を再現。同じ全面/HW 先行の `00` と `02` は、時刻・行列・設定、
+    **生 payload・復号 ID・float depth がバイト一致**した一方、BaseColor 2,177 画素(RGB 最大 1 段、alpha 一致)、
+    Normal 16,999 画素、最終 PNG 633 画素(最大 4/255)が異なった。全て描画面上の差。
+    Normal の八面体復号後の角度差は中央値 0.0283° / 95% 点 0.131° / 最大 0.663°。
+    符号化値の最大差約 0.982 は継ぎ目なので、大きな法線破綻と読み替えない。
+  - この対では差の発生を可視性決定以後へ絞れたが、材質・頂点入力の一致は未確認で、原因確定や修正済みとはしない。
+    別起動では instance 登録順も変わり得るため、復号 ID の相違だけを幾何の相違と解釈しない。
+    visibleList の未使用末尾も比較しない。DebugView は上流の RG パスを cull するため、別表示の Depth PNG 一致はこの証拠の代わりにならない。
+    証拠: `Saved/SwPartialExperiment/raw_integrated_sync/comparison.json` と各起動の raw/PNG/metadata/ログ。
+  - 同じ条件の RG 付き追撮 2 起動(`raw_integrated_sync_rg/`)でも同じ色差を再現し、両方で
+    GBufferLegacy / VisBufferResolveCaptureDepth / VisBufferResolveMarkLegacy がなく、VisBufferRawCopy が存在した。
+    この条件の legacy 合成経路は除外できる。追撮対の ID は登録順が異なるため一致とは扱わない。
+    RG の JSON 形式は実フレーム番号を出さないので、要求 tick=329、raw の viewFrame=329/device frame=330 と分けて記録した。
+
+- **カリング統合版の検証**: Debug / Profile ビルド成功、Profile の関連 96 件、追加/拡張 5 件の Debug 実行(GBV を含む)が成功。
+  既存 `gpu-validation` RenderCheck も Debug で PASS(333.7 秒、`Saved/RenderCheck/20261015-223306/gpu-validation/report.json`)。
+  VeniceAll / 二相遮蔽 ON / 実寸 1280×720 の回転21＋並進21フレーム×5起動、210枚も再撮影し、
+  同順序の全面/部分と全面の再実行の **3ペア×42枚が RGBA 完全一致**した。
+  証拠: `Saved/SwPartialExperiment/movement_integrated/analysis-movement-1280/summary.json`。
+  最終版の `sw-raster-tiles` 再実行も、部分処理 OFF の fullHwFirst 再撮影が約0.069%不一致で INVALID
+  (`Saved/RenderCheck/20261015-224308/sw-raster-tiles/report.json`)。この失敗を合格へ読み替えない。
+  ただし上述の実景の完全一致検査は未合格なので、出荷可能とする判断や既定値の変更は行わない。
+
+- **LOD 投影補正後の再計測**(2026-10-16。`MeshletCookQuality.md` §36): VeniceAll c01、Profile / RTX 3070、1280×720、AA なし、
+  T=0.8、全ページ常駐、影 HW、閾値 8、スキャンライン 0。描画量の統計は無効。同一プロセスで 5 設定を往復 2 回(20 区間)、
+  各切替後 100 tick を捨てて 200 tick を観測、40 GPU 窓 / 180 RG。独立した TileInit / TileMark パスは全標本で 0。
+  §36 の修正前後比較は `stats.Meshlet=100` のため、そちらの約 9 ms と下表を直接比較しない。
+
+  | 方式 | GPU 中央値[区間の範囲] ms | clear + merge ms | 主ラスタ + カリング ms |
+  |---|---:|---:|---:|
+  | HW | 7.8625 [7.8525–7.9185] | 0 | 1.41425 |
+  | 全面・HW 先行 | 7.8643 [7.8270–7.9355] | 0.04360 | 1.40455 |
+  | 部分・HW 先行 | 7.8230 [7.8020–7.8680] | 0.02560 | 1.39115 |
+  | 全面・SW 先行 | 7.8498 [7.7960–7.8870] | 0.04560 | 1.39890 |
+  | 部分・SW 先行 | 7.8448 [7.7825–7.8580] | 0.03020 | 1.38915 |
+
+  - 全面 → 部分(HW 先行)で clear + merge は約 18 μs 減った。カリングへ移した印付けを含む主ラスタ + カリングも、
+    往復の各ラウンドで 12.30 / 16.00 μs 短縮した。SW 先行の全面 → 部分でも 9.75 / 9.65 μs 短縮。
+  - 部分処理同士で HW 先行 → SW 先行は主ラスタ + カリングが −3.05 / +3.55 μs と符号反転、GPU は +1.75 / +5.25 μs。
+    **部分処理の局所的な改善は再現したが、SW 先行の優位は確認できない**。GPU 全体には各方式内でも 66〜109 μs の区間変動があり、
+    表の全体差をそのまま因果的な短縮量とはしない。全て Graphics のままで、真の HW/SW 並走や共有 64bit UAV の比較ではない。
+  - 引用された「固定費と順序が得を食った」は、固定費の寄与はこの削減で支持される。順序が主因という部分は未確定。
+    共通 UAV 方式で残る深度展開は、HW と SW の結果を使う以上、両ラスタの完了後になる。重ねる候補は HW と SW のラスタ処理。
+    現在の Zen では部分処理を先に評価する根拠があり、Nanite の方式と Anvil の方式の普遍的な優劣を示す比較ではない。
+  - 結果: `Saved/MeshletCorrectness/sw-after/{result,main_cull_analysis}.json`。描画の修正後検証は `MeshletCookQuality.md` §36.1。
+    過去に確認した `sw-raster-tiles` の同一設定再撮影の不一致は別途未解決で、今回の性能結果で解消扱いにしない。既定値は変更しない。
 
 ### 2-1-e. ノード登録の定型(2026-09-22)
 

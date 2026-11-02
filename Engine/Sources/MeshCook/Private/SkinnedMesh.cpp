@@ -6,6 +6,7 @@
 #include <ZnMesh/MeshTypes.h>
 #include <ZnAsset/AssetFile.h>
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -70,6 +71,26 @@ namespace zen
 			out.resize(count);
 			std::memcpy(out.data(), bytes.data(), static_cast<size_t>(count) * sizeof(T));
 			return true;
+		}
+
+		/** クラスタの材質(単一材質の slot・多材質の範囲表)の検査(MeshletMultiMaterialClusters.md F4-2。外れたら stderr に理由を出して false)。 */
+		[[nodiscard]] bool ValidateSkinnedMeshletMaterials(const char8_t* path, const RenderMeshView& view)
+		{
+			uint32_t maxSlot{ 0 };
+			for (const StaticMeshSubMesh& subMesh : view.subMeshes)
+			{
+				maxSlot = std::max(maxSlot, subMesh.materialSlot);
+			}
+			std::string error{};
+			if (ValidateMeshletMaterialTables(view.meshlets, view.meshletTriangles, 0, maxSlot, &error))
+			{
+				return true;
+			}
+			std::string message{ "ReadSkinnedMeshAsset: " };
+			message += reinterpret_cast<const char*>(path != nullptr ? path : u8"");
+			message += ": " + error + "\n";
+			PlatformMisc::WriteToStdErr(reinterpret_cast<const char8_t*>(message.c_str()));
+			return false;
 		}
 
 		/** bulk チャンクのバイト列を読み、型付き span を開く(RenderMesh.cpp の ReadBulkSpan と同じ)。 */
@@ -639,7 +660,8 @@ namespace zen
 				|| !ReadSkinnedBulkSpan(path, header, product.meshletVertexChunk, product.meshletVertexCount, outMesh.bulk[3], base.meshletVertices)
 				|| !ReadSkinnedBulkSpan(path, header, product.meshletTriangleChunk, product.meshletTriangleCount, outMesh.bulk[4], base.meshletTriangles)
 				|| !ReadSkinnedBulkSpan(path, header, product.meshletCullInfoChunk, product.meshletCullInfoCount, outMesh.bulk[5], base.meshletCullInfo)
-				|| !ReadSkinnedBulkSpan(path, header, product.skinWeightChunk, product.vertexCount, outMesh.bulk[6], view.weights))
+				|| !ReadSkinnedBulkSpan(path, header, product.skinWeightChunk, product.vertexCount, outMesh.bulk[6], view.weights)
+				|| !ValidateSkinnedMeshletMaterials(path, base))
 			{
 				return false;
 			}
@@ -703,7 +725,8 @@ namespace zen
 					|| !ReadSkinnedBulkSpan(path, header, entry.meshletVertexChunk, entry.meshletVertexCount, lodStorage[3], lodBase.meshletVertices)
 					|| !ReadSkinnedBulkSpan(path, header, entry.meshletTriangleChunk, entry.meshletTriangleCount, lodStorage[4], lodBase.meshletTriangles)
 					|| !ReadSkinnedBulkSpan(path, header, entry.meshletCullInfoChunk, entry.meshletCullInfoCount, lodStorage[5], lodBase.meshletCullInfo)
-					|| !ReadSkinnedBulkSpan(path, header, entry.skinWeightChunk, entry.vertexCount, lodStorage[6], lod.view.weights))
+					|| !ReadSkinnedBulkSpan(path, header, entry.skinWeightChunk, entry.vertexCount, lodStorage[6], lod.view.weights)
+					|| !ValidateSkinnedMeshletMaterials(path, lodBase))
 				{
 					return false;
 				}

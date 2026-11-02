@@ -31,6 +31,9 @@ namespace zen
 			return psoCache.GetOrCreate(desc);
 		};
 		_clearPipeline = makeCompute("CsVisBufferSwClear", u8"VisBufferSwClear");
+		_tileInitPipeline = makeCompute("CsVisBufferSwTileInit", u8"VisBufferSwTileInit");
+		_tileMarkPipeline = makeCompute("CsVisBufferSwTileMark", u8"VisBufferSwTileMark");
+		_tileClearPipeline = makeCompute("CsVisBufferSwTileClear", u8"VisBufferSwTileClear");
 		_rasterPipeline = makeCompute("CsVisBufferSwRaster", u8"VisBufferSwRaster");
 		_rasterPackedPipeline = makeCompute("CsVisBufferSwRasterPacked", u8"VisBufferSwRasterPacked");
 		_rasterScanlinePipeline = makeCompute("CsVisBufferSwRasterScanline", u8"VisBufferSwRasterScanline");
@@ -56,10 +59,24 @@ namespace zen
 		desc.depthStencil.depthCompareOp = rhi::CompareOp::Greater;
 		desc.debugName = u8"VisBufferSwMerge";
 		_mergePipeline = psoCache.GetOrCreate(desc);
+		desc.vertexShader = shaders.GetBytecode("Passes.VisBufferSwMaterialize", "VsVisBufferSwTileMaterialize");
+		desc.debugName = u8"VisBufferSwTileMerge";
+		_tileMergePipeline = psoCache.GetOrCreate(desc);
 	}
 
 	VisBufferSwRasterPass::~VisBufferSwRasterPass()
 	{
+	}
+
+	RGBufferHandle VisBufferSwRasterPass::CreateTileMarks(RenderGraph& graph, const uint32_t width, const uint32_t height)
+	{
+		const uint32_t tilesX{ (width + kVisBufferSwTileSize - 1) / kVisBufferSwTileSize };
+		const uint32_t tilesY{ (height + kVisBufferSwTileSize - 1) / kVisBufferSwTileSize };
+		rhi::BufferDesc desc{};
+		desc.sizeInBytes = static_cast<uint64_t>((tilesX * tilesY + 31) / 32) * 4;
+		desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc;
+		desc.memory = rhi::MemoryAccess::GpuOnly;
+		return graph.CreateBuffer(u8"VisBufferSwTileMarks", desc);
 	}
 
 	VisBufferOutput VisBufferSwRasterPass::AddPass(
@@ -69,7 +86,7 @@ namespace zen
 		VisBufferOutput output{};
 
 		// 全 SW: クリア+SW ラスタ(共通部)→ materialize で最終ターゲットへ展開。
-		const RGBufferHandle swBuffer{ AddClearAndRasterPasses(
+		const RasterOutput raster{ AddClearAndRasterPasses(
 			graph, width, height, scene, cull, viewProj, /*useSlotClass*/ false, u8"VisBufferSw64") };
 
 		// ---- materialize(fullscreen: 64bit → R32_UINT VisBuffer + D32 深度)。 ----
@@ -94,7 +111,7 @@ namespace zen
 			{
 				builder.UseColorTarget(graph.CreateRTV(output.visBuffer), rhi::RenderTargetAction::Clear_Store);
 				builder.UseDepthTarget(graph.CreateDSV(output.depth), rhi::DepthStencilTargetAction::Clear_Store, 0.0f);
-				data.sw = builder.Read(swBuffer, rhi::PipelineAccess::SrvPixel);
+				data.sw = builder.Read(raster.pixels, rhi::PipelineAccess::SrvPixel);
 			},
 			[device = &_device, pipeline = _materializePipeline, width, height](
 				const RenderGraphRegistry& registry, const MaterializeData& data, rhi::CommandContext& ctx)
@@ -114,26 +131,43 @@ namespace zen
 	void VisBufferSwRasterPass::AddMergePass(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const VisBufferOutput& hwTarget)
+		const VisBufferOutput& hwTarget, const bool clearTarget, const RGBufferHandle precomputedTileMarks)
 	{
+		_lastTileMarks = {};
+		_lastTileArgs = {};
 		if (!cull.slotClass.IsValid())
 		{
 			return; // ハイブリッド分類なし(カリング側が slotClass を書いていない)= SW 担当なし
 		}
 		// SW 担当スロットのみ: クリア+SW ラスタ(共通部)→ HW ターゲットへマージ追記。
-		const RGBufferHandle swBuffer{ AddClearAndRasterPasses(
-			graph, width, height, scene, cull, viewProj, /*useSlotClass*/ true, u8"VisBufferSw64Merge") };
+		const RasterOutput raster{ AddClearAndRasterPasses(
+			graph, width, height, scene, cull, viewProj, /*useSlotClass*/ true, u8"VisBufferSw64Merge", precomputedTileMarks) };
+		_lastTileMarks = raster.tileMarks;
+		_lastTileArgs = raster.tileArgs;
 
 		// merge: HW ターゲット(hwTarget)へ深度テスト Greater で追記。SW 未書き画素は discard で HW を保持。
-		struct MergeData { RGBufferReadAccess sw{}; };
+		struct MergeData
+		{
+			RGBufferReadAccess sw{};
+			RGBufferReadAccess marks{};
+			RGBufferReadAccess args{};
+		};
+		const bool partial{ raster.tileMarks.IsValid() };
 		graph.AddRasterPass<MergeData>(u8"VisBufferSwMerge",
 			[&](RasterPassBuilder& builder, MergeData& data)
 			{
-				builder.UseColorTarget(graph.CreateRTV(hwTarget.visBuffer), rhi::RenderTargetAction::Load_Store);
-				builder.UseDepthTarget(graph.CreateDSV(hwTarget.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f);
-				data.sw = builder.Read(swBuffer, rhi::PipelineAccess::SrvPixel);
+				builder.UseColorTarget(graph.CreateRTV(hwTarget.visBuffer), clearTarget
+					? rhi::RenderTargetAction::Clear_Store : rhi::RenderTargetAction::Load_Store);
+				builder.UseDepthTarget(graph.CreateDSV(hwTarget.depth), clearTarget
+					? rhi::DepthStencilTargetAction::Clear_Store : rhi::DepthStencilTargetAction::Load_Store, 0.0f);
+				data.sw = builder.Read(raster.pixels, rhi::PipelineAccess::SrvPixel);
+				if (partial)
+				{
+					data.marks = builder.Read(raster.tileMarks, rhi::PipelineAccess::SrvNonPixel);
+					data.args = builder.Read(raster.tileArgs, rhi::PipelineAccess::IndirectArgs);
+				}
 			},
-			[device = &_device, pipeline = _mergePipeline, width, height](
+			[device = &_device, pipeline = partial ? _tileMergePipeline : _mergePipeline, width, height](
 				const RenderGraphRegistry& registry, const MergeData& data, rhi::CommandContext& ctx)
 			{
 				MaterializeConstants constants{};
@@ -141,16 +175,22 @@ namespace zen
 				constants.outputWidth = width;
 				constants.outputHeight = height;
 				constants.discardEmpty = 1u; // SW 未書き = HW を保持(上書きしない)
+				if (data.marks.IsValid())
+				{
+					constants.tileMarksSrv = registry.GetSrvIndex(data.marks);
+					constants.tilesX = (width + kVisBufferSwTileSize - 1) / kVisBufferSwTileSize;
+				}
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
-				ctx.Draw(3, 1, 0, 0);
+				if (data.args.IsValid()) { ctx.DrawIndirect(registry.GetBuffer(data.args), 16, 1); }
+				else { ctx.Draw(3, 1, 0, 0); }
 			});
 	}
 
-	RGBufferHandle VisBufferSwRasterPass::AddClearAndRasterPasses(
+	VisBufferSwRasterPass::RasterOutput VisBufferSwRasterPass::AddClearAndRasterPasses(
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const Matrix44f& viewProj,
-		const bool useSlotClass, const char8_t* bufferName)
+		const bool useSlotClass, const char8_t* bufferName, const RGBufferHandle precomputedTileMarks)
 	{
 		// スクリーンサイズの 64bit バッファ(depth<<32 | payload)。SW ラスタが InterlockedMax64 で書く。
 		rhi::BufferDesc swDesc{};
@@ -158,26 +198,73 @@ namespace zen
 		swDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess;
 		swDesc.memory = rhi::MemoryAccess::GpuOnly;
 		swDesc.debugName = bufferName;
-		const RGBufferHandle swBuffer{ graph.CreateBuffer(bufferName, swDesc) };
-
-		// ---- 0 クリア(compute・2D タイル化 = 4K はピクセル数/64 が 1D の 65535 上限を超える)。 ----
-		struct ClearData { RGBufferWriteAccess sw{}; };
-		graph.AddComputePass<ClearData>(u8"VisBufferSwClear",
-			[&](ComputePassBuilder& builder, ClearData& data)
+		RasterOutput output{};
+		output.pixels = graph.CreateBuffer(bufferName, swDesc);
+		const bool swPartition{ useSlotClass && cull.swDispatchArgs.IsValid() };
+		const bool wavePack{ swPartition && _wavePack };
+		const bool partial{ useSlotClass && _partialTiles };
+		const bool precomputedMarks{ partial && precomputedTileMarks.IsValid() };
+		const uint32_t tilesX{ (width + kVisBufferSwTileSize - 1) / kVisBufferSwTileSize };
+		const uint32_t tilesY{ (height + kVisBufferSwTileSize - 1) / kVisBufferSwTileSize };
+		SwRasterConstants base{};
+		base.viewProj = viewProj;
+		base.outputWidth = width;
+		base.outputHeight = height;
+		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
+		base.visibleMeshletCapacity = cull.capacity;
+		base.slotsSrv = scene.SlotsSrv();
+		base.hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u;
+		base.hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u;
+		base.windSrv = scene.FoliageWindSrv();
+		base.cameraPos = scene.ImpostorCameraPos();
+		base.impostorViewsPerAxis = scene.ImpostorViewsPerAxis();
+		base.forceClipPath = _forceClipPath ? 1u : 0u;
+		base.testCountersUav = 0xFFFFFFFFu;
+		base.tilesX = tilesX;
+		base.tilesY = tilesY;
+		base.tileMarkClustersPerGroup = wavePack ? kVisBufferSwPackClustersPerGroup : 1u;
+		if (partial)
+		{
+			output.tileMarks = precomputedMarks ? precomputedTileMarks : CreateTileMarks(graph, width, height);
+			output.tileArgs = precomputedMarks ? cull.swTileArgs : RGBufferHandle{};
+		}
+		if (partial && !output.tileArgs.IsValid())
+		{
+			// 密な SW 区画はカリングの詰め処理で引数も作る。疎な互換経路だけ別途初期化する。
+			rhi::BufferDesc tileDesc{};
+			tileDesc.sizeInBytes = 32;
+			tileDesc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopySrc;
+			tileDesc.memory = rhi::MemoryAccess::GpuOnly;
+			tileDesc.usage |= rhi::BufferUsage::Indirect;
+			output.tileArgs = graph.CreateBuffer(u8"VisBufferSwTileArgs", tileDesc);
+			struct InitData
 			{
-				data.sw = builder.Write(swBuffer, rhi::PipelineAccess::UavCompute);
-			},
-			[device = &_device, pipeline = _clearPipeline, width, height](
-				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
-			{
-				SwRasterConstants constants{};
-				constants.swVisBufferUav = registry.GetUavIndex(data.sw);
-				constants.outputWidth = width;
-				constants.outputHeight = height;
-				ctx.SetPipeline(pipeline);
-				UploadPassConstants(*device, ctx, constants);
-				DispatchTiled2D(ctx, (width * height + 63) / 64);
-			});
+				RGBufferWriteAccess marks{};
+				RGBufferWriteAccess args{};
+				RGBufferReadAccess counters{};
+			};
+			graph.AddComputePass<InitData>(u8"VisBufferSwTileInit",
+				[&](ComputePassBuilder& builder, InitData& data)
+				{
+					if (!precomputedMarks) { data.marks = builder.Write(output.tileMarks, rhi::PipelineAccess::UavCompute); }
+					data.args = builder.Write(output.tileArgs, rhi::PipelineAccess::UavCompute);
+					if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
+				},
+				[device = &_device, pipeline = _tileInitPipeline, base, tilesX, tilesY](
+					const RenderGraphRegistry& registry, const InitData& data, rhi::CommandContext& ctx)
+				{
+					SwRasterConstants constants{ base };
+					// カリング済みの印は保持する。無効 index は印の初期化を省く契約。
+					constants.tileMarksUav = data.marks.IsValid() ? registry.GetUavIndex(data.marks) : 0xFFFFFFFFu;
+					constants.tileArgsUav = registry.GetUavIndex(data.args);
+					constants.slotBaseFromCounters = data.counters.IsValid() ? 1u : 0u;
+					constants.countersSrv = data.counters.IsValid() ? registry.GetSrvIndex(data.counters) : 0u;
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					DispatchTiled2D(ctx, ((tilesX * tilesY + 31) / 32 + 63) / 64);
+				});
+		}
 
 		// ---- SW ラスタ(compute・DispatchIndirect: グループ数 = カリングのスロット数・2D タイル化)。
 		// useSlotClass = ハイブリッド(カリングが分類した SW スロットのみ描く。判定はカリングの1箇所)。 ----
@@ -185,61 +272,73 @@ namespace zen
 		{
 			RGBufferReadAccess visibleList{};
 			RGBufferReadAccess slotClass{};
-			RGBufferWriteAccess sw{};
+			RGBufferWriteAccess target{}; // mark = bitset、raster = 64bit pixels
 			RGBufferReadAccess dispatchArgs{};
 			RGBufferReadAccess counters{}; // SW 区画の先頭(2 区画に詰めたときだけ)
 			RGBufferWriteAccess testCounters{}; // 検証用(SetTestCountersForTests)
 		};
-		// hybrid でカリングが密リストを [HW 担当][SW 担当] に詰めていれば、SW 区画だけを起動する(位置 = counters[byte16] から)。
-		const bool swPartition{ useSlotClass && cull.swDispatchArgs.IsValid() };
-		// wave 詰め版は SW 区画だけを読む(区画 = [counters[byte16], counters[byte8]))。起動の引数はカリングが
-		// ceil(SW 担当 / kVisBufferSwPackClustersPerGroup) で書いている(SetWavePack と SwClustersPerGroup の対)。
-		const bool wavePack{ swPartition && _wavePack };
-		graph.AddComputePass<RasterData>(u8"VisBufferSwRaster",
-			[&](ComputePassBuilder& builder, RasterData& data)
+		const auto addGeometryPass = [&](const bool markOnly)
+		{
+			const rhi::PipelineHandle pipeline{ markOnly ? _tileMarkPipeline
+				: wavePack ? _rasterPackedPipeline : (_scanline ? _rasterScanlinePipeline : _rasterPipeline) };
+			graph.AddComputePass<RasterData>(markOnly ? u8"VisBufferSwTileMark" : u8"VisBufferSwRaster",
+				[&](ComputePassBuilder& builder, RasterData& data)
+				{
+					data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
+					if (useSlotClass) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvCompute); }
+					data.target = builder.ReadWrite(markOnly ? output.tileMarks : output.pixels, rhi::PipelineAccess::UavCompute);
+					data.dispatchArgs = builder.Read(swPartition ? cull.swDispatchArgs : cull.meshDispatchArgs,
+						rhi::PipelineAccess::IndirectArgs);
+					if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
+					if (!markOnly && _testCounters.IsValid()) { data.testCounters = builder.ReadWrite(_testCounters, rhi::PipelineAccess::UavCompute); }
+				},
+				[device = &_device, pipeline, base, markOnly](
+					const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
+				{
+					SwRasterConstants constants{ base };
+					constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
+					constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
+					constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
+					constants.slotBaseFromCounters = data.counters.IsValid() ? 1u : 0u;
+					constants.countersSrv = data.counters.IsValid() ? registry.GetSrvIndex(data.counters) : 0u;
+					constants.testCountersUav = data.testCounters.IsValid() ? registry.GetUavIndex(data.testCounters) : 0xFFFFFFFFu;
+					if (markOnly) { constants.tileMarksUav = registry.GetUavIndex(data.target); }
+					else { constants.swVisBufferUav = registry.GetUavIndex(data.target); }
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchIndirect(registry.GetBuffer(data.dispatchArgs), 0);
+				});
+		};
+		if (partial && !precomputedMarks) { addGeometryPass(true); }
+
+		struct ClearData
+		{
+			RGBufferWriteAccess sw{};
+			RGBufferReadAccess marks{};
+			RGBufferReadAccess args{};
+		};
+		graph.AddComputePass<ClearData>(u8"VisBufferSwClear",
+			[&](ComputePassBuilder& builder, ClearData& data)
 			{
-				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
-				if (useSlotClass) { data.slotClass = builder.Read(cull.slotClass, rhi::PipelineAccess::SrvCompute); }
-				data.sw = builder.ReadWrite(swBuffer, rhi::PipelineAccess::UavCompute); // クリア済みへ atomic
-				data.dispatchArgs = builder.Read(swPartition ? cull.swDispatchArgs : cull.meshDispatchArgs,
-					rhi::PipelineAccess::IndirectArgs);
-				if (swPartition) { data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute); }
-				if (_testCounters.IsValid()) { data.testCounters = builder.ReadWrite(_testCounters, rhi::PipelineAccess::UavCompute); }
+				data.sw = builder.Write(output.pixels, rhi::PipelineAccess::UavCompute);
+				if (partial)
+				{
+					data.marks = builder.Read(output.tileMarks, rhi::PipelineAccess::SrvCompute);
+					data.args = builder.Read(output.tileArgs, rhi::PipelineAccess::IndirectArgs);
+				}
 			},
-			[device = &_device, pipeline = wavePack ? _rasterPackedPipeline : (_scanline ? _rasterScanlinePipeline : _rasterPipeline), instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
-				width, height, viewProj, capacity = cull.capacity,
-				slotsSrv = scene.SlotsSrv(), hasMaskedBuckets = scene.HasMaskedBuckets() ? 1u : 0u,
-				hasTwoSidedBuckets = scene.HasTwoSidedBuckets() ? 1u : 0u, windSrv = scene.FoliageWindSrv(),
-				impostorCameraPos = scene.ImpostorCameraPos(), impostorViews = scene.ImpostorViewsPerAxis(),
-				forceClipPath = _forceClipPath ? 1u : 0u](
-				const RenderGraphRegistry& registry, const RasterData& data, rhi::CommandContext& ctx)
+			[device = &_device, pipeline = partial ? _tileClearPipeline : _clearPipeline, base, width, height](
+				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
 			{
-				SwRasterConstants constants{};
-				constants.forceClipPath = forceClipPath;
-				constants.testCountersUav = data.testCounters.IsValid() ? registry.GetUavIndex(data.testCounters) : 0xFFFFFFFFu;
-				constants.viewProj = viewProj;
-				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
-				constants.instancesSrv = instancesSrv;
-				constants.meshesSrv = meshesSrv;
+				SwRasterConstants constants{ base };
 				constants.swVisBufferUav = registry.GetUavIndex(data.sw);
-				constants.outputWidth = width;
-				constants.outputHeight = height;
-				constants.useSlotClass = data.slotClass.IsValid() ? 1u : 0u;
-				constants.slotClassSrv = data.slotClass.IsValid() ? registry.GetSrvIndex(data.slotClass) : 0u;
-				constants.slotBaseFromCounters = data.counters.IsValid() ? 1u : 0u;
-				constants.countersSrv = data.counters.IsValid() ? registry.GetSrvIndex(data.counters) : 0u;
-				constants.visibleMeshletCapacity = capacity; // 2D タイル化 dispatch の端数ガード
-				// Masked スロットは SW では描かない(HW のマスクラスタが AddMaskedPass で追記する)。
-				constants.slotsSrv = slotsSrv;
-				constants.hasMaskedBuckets = hasMaskedBuckets;
-				constants.hasTwoSidedBuckets = hasTwoSidedBuckets; // 背面三角形を巻き順反転で描く
-				constants.windSrv = windSrv;
-				constants.cameraPos = impostorCameraPos;
-				constants.impostorViewsPerAxis = impostorViews;
+				if (data.marks.IsValid()) { constants.tileMarksUav = registry.GetSrvIndex(data.marks); }
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
-				ctx.DispatchIndirect(registry.GetBuffer(data.dispatchArgs), 0);
+				if (data.args.IsValid()) { ctx.DispatchIndirect(registry.GetBuffer(data.args), 0); }
+				else { DispatchTiled2D(ctx, (width * height + 63) / 64); }
 			});
-		return swBuffer;
+		addGeometryPass(false);
+		return output;
 	}
 }

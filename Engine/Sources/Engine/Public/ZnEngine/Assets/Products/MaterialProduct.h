@@ -197,6 +197,12 @@ namespace zen
 		/** 定数項の積(マスクは x だけ使う)。 */
 		ZNPROPERTY(Field = 8)
 		Vector3f constantScale{ 1.0f, 1.0f, 1.0f };
+		/**
+		* 1 = ヒット点の頂点カラーを掛ける(マスク = color0.a / ベースカラー = color0.rgb。glTF の取り込みの COLOR_0)。
+		* しきい値では 0 が必須。
+		*/
+		ZNPROPERTY(Field = 9)
+		uint8_t vertexColor{ 0 };
 	};
 
 	/**

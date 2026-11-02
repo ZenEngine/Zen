@@ -110,17 +110,27 @@ void MsVisBufferRaster(
     // ラスタ側での再計算は FMA 契約の差で SW と食い違う(穴/二重描画)ため禁止。
     const bool skipSmall = gVisBufferRaster.useSlotClass != 0 && !empty
         && MeshletSlotIsSw(gVisBufferRaster.slotClassSrv, slot);
+    // 範囲(材質)ごとに採否を決める(多材質クラスタ = MeshletMultiMaterialClusters.md R3 (c)。単一材質 = 範囲 1 つで今と同じ)。
     // Masked スロットは opaque uber PSO では描かない(MsVisBufferRasterMasked のバケット毎 dispatch が描く)。
-    // hasMaskedBuckets == 0(masked 無し)ならスロットを読まないのでコンテンツが無い限り追加コストは無い。
-    const bool skipMasked = !empty
-        && MeshletSlotIsMasked(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.hasMaskedBuckets);
     // TwoSided スロットは cull None の別 dispatch(twoSidedPass=1)が描く。逆にその dispatch は片面スロットを描かない。
-    // hasTwoSidedBuckets == 0(両面無し)なら twoSided は常に false で、twoSidedPass=0 の通常 dispatch は従来どおり。
-    const bool twoSided = !empty
-        && MeshletSlotIsTwoSided(gVisBufferRaster.slotsSrv, instance, header, gVisBufferRaster.hasTwoSidedBuckets);
-    const bool skipTwoSided = !empty && (twoSided != (gVisBufferRaster.twoSidedPass != 0));
-    const uint vertexCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = (empty || skipSmall || skipMasked || skipTwoSided) ? 0 : MeshletTriangleCount(header);
+    // hasMaskedBuckets / hasTwoSidedBuckets がどちらも 0 ならスロットを読まない(コンテンツが無い限り追加コストは無い)。
+    const bool needsSlot = gVisBufferRaster.hasMaskedBuckets != 0 || gVisBufferRaster.hasTwoSidedBuckets != 0;
+    MeshletRangeSelection selection = {};
+    const uint rangeCount = (empty || skipSmall) ? 0 : MeshletMaterialRangeCount(header);
+    [loop]
+    for (uint r = 0; r < rangeCount; ++r)
+    {
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, instance.trianglesOffsetBytes, header, r);
+        const uint bucketWord = needsSlot ? LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, range.slot).y : 0u;
+        const bool masked = gVisBufferRaster.hasMaskedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketMasked);
+        const bool twoSided = gVisBufferRaster.hasTwoSidedBuckets != 0 && MeshletSlotBucketHasFlag(bucketWord, kMeshletSlotBucketTwoSided);
+        if (!masked && twoSided == (gVisBufferRaster.twoSidedPass != 0))
+        {
+            MeshletSelectRange(selection, r, range.triangleCount);
+        }
+    }
+    const uint triangleCount = selection.keptTriangles;
+    const uint vertexCount = triangleCount != 0 ? MeshletVertexCount(header) : 0;
 
     // **SetMeshOutputCounts は 1 グループにつき 1 回しか呼べない**(DXC が弾く)ので、空きスロットも
     // 早期 return させず「0 個を出力する」と宣言して通す(以降のループは空回りする)。
@@ -149,11 +159,12 @@ void MsVisBufferRaster(
         // ミラー(負スケール)は巻き順が画面上で反転し CullMode::Back が表面を消すため、
         // インデックス順を入れ替えて補正する(リゾルブは巻き順非依存なので payload はそのまま)。
         const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        const uint triangle = MeshletSelectedTriangleIndex(meshletData, instance.trianglesOffsetBytes, header, selection, thread);
         outTriangles[thread] = LoadMeshletTriangle(
-            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+            meshletData, instance.trianglesOffsetBytes, header, triangle, mirrored);
 
         VisBufferPrimitive primitive;
-        primitive.payload = ((slot << 7) | thread) + 1; // 0 = 無効(クリア値)
+        primitive.payload = ((slot << 7) | triangle) + 1; // 0 = 無効(クリア値)。元の三角形番号(形式不変)
         primitive.fade = FoliageFadeByte(instance.flags);
         outPrimitives[thread] = primitive;
     }
@@ -249,14 +260,24 @@ void MsVisBufferRasterMasked(
     ByteAddressBuffer meshletData = instance.MeshletDataGroupUniform();
     const uint4 header = LoadMeshletHeader(meshletData, empty ? 0 : visible.y);
 
-    // このバケットの masked スロットだけを描く(他バケット/opaque は縮退)。masked は SW/hybrid の
+    // このバケットの masked スロットの範囲だけを描く(他バケット/opaque の範囲は出さない。R4)。masked を含むクラスタは SW/hybrid の
     // 分類対象外(常に HW)なので slotClass は見ない。
-    const uint2 slotRecord = empty ? uint2(0, 0xFFFFFFFF)
-        : LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, MeshletMaterialSlot(header));
-    const bool mismatch = empty || slotRecord.y == kMeshletSlotBucketUnused
-        || (MeshletSlotBucket(slotRecord.y) != gVisBufferRaster.maskedRasterBucket);
-    const uint vertexCount = mismatch ? 0 : MeshletVertexCount(header);
-    const uint triangleCount = mismatch ? 0 : MeshletTriangleCount(header);
+    MeshletRangeSelection selection = {};
+    uint singleParamOffset = 0; // 単一材質のパラメータの引き先(三角形ごとに読み直さない)
+    const uint rangeCount = empty ? 0 : MeshletMaterialRangeCount(header);
+    [loop]
+    for (uint r = 0; r < rangeCount; ++r)
+    {
+        const MeshletMaterialRange range = LoadMeshletMaterialRange(meshletData, instance.trianglesOffsetBytes, header, r);
+        const uint2 slotRecord = LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, range.slot);
+        if (slotRecord.y != kMeshletSlotBucketUnused && MeshletSlotBucket(slotRecord.y) == gVisBufferRaster.maskedRasterBucket)
+        {
+            MeshletSelectRange(selection, r, range.triangleCount);
+            singleParamOffset = slotRecord.x;
+        }
+    }
+    const uint triangleCount = selection.keptTriangles;
+    const uint vertexCount = triangleCount != 0 ? MeshletVertexCount(header) : 0;
 
     SetMeshOutputCounts(vertexCount, triangleCount);
 
@@ -286,12 +307,16 @@ void MsVisBufferRasterMasked(
     if (thread < triangleCount)
     {
         const bool mirrored = (instance.flags & kMeshletInstanceFlagMirrored) != 0;
+        uint rangeSlot;
+        const uint triangle = MeshletSelectedTriangle(meshletData, instance.trianglesOffsetBytes, header, selection, thread, rangeSlot);
         outTriangles[thread] = LoadMeshletTriangle(
-            meshletData, instance.trianglesOffsetBytes, header, thread, mirrored);
+            meshletData, instance.trianglesOffsetBytes, header, triangle, mirrored);
 
         VisBufferMaskPrimitive primitive;
-        primitive.payload = ((slot << 7) | thread) + 1; // 0 = 無効(opaque と同一の凍結契約)
-        primitive.paramOffsetBytes = slotRecord.x;
+        primitive.payload = ((slot << 7) | triangle) + 1; // 0 = 無効(opaque と同一の凍結契約)。元の三角形番号
+        // パラメータの引き先は範囲(三角形)の slot ごと(per-primitive 属性 = cook 済みマスク PS の契約は不変)。
+        primitive.paramOffsetBytes = MeshletIsMultiMaterial(header)
+            ? LoadMeshletSlotRecord(gVisBufferRaster.slotsSrv, instance.slotTableOffset, rangeSlot).x : singleParamOffset;
         primitive.materialBufferSrv = gVisBufferRaster.materialBufferSrv;
         primitive.timeSeconds = gVisBufferRaster.timeSeconds;
         primitive.fade = FoliageFadeByte(instance.flags);

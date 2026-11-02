@@ -43,9 +43,14 @@ namespace
 				return false;
 			}
 			subMesh.materialSlot = slotMap[subMesh.materialSlot];
+			if (subMesh.materialSlot > zen::kMeshletMaxMaterialSlot)
+			{
+				// 0xFF00.. はクラスタの多材質の印(MeshletMultiMaterialClusters.md F1)。黙って飽和させず cook を失敗にする。
+				zen::PlatformMisc::WriteToStdErr(u8"[MeshCookHost] materialSlot が上限(0xFEFF)を超える\n");
+				return false;
+			}
 		}
-		// meshlet はサブメッシュ単位で生成され counts に materialSlot を焼くため、
-		// remap は BuildMeshlets **より前**に行うこと(呼び出し側の順序契約)。
+		// クラスタの範囲表と counts に materialSlot を焼くため、remap は BuildMeshlets **より前**に行うこと(呼び出し側の順序契約)。
 		return true;
 	}
 
@@ -56,18 +61,44 @@ namespace
 	// **cook の変種の実験はここに上書きを書く**(MeshletCookQuality.md §13.3・MeshletBoundaryPricing.md §9。例 `.discontinuityBound = ...`):
 	// MeshCookHost_Win64.vcxproj を Profile で再ビルドすれば、cook ツールのソース閉包スタンプが変わり、次の cook で全メッシュが cook し直しになる。
 	// 既定そのものを変えるなら構造体の既定を変える(エディタのプレビュー・植生のランタイム生成・テストも同じ既定になる)。
-	constexpr zen::MeshletBuildOptions kCookMeshletOptions{};
+	// constexpr にしない(MeshletBuildOptions は std::string の欄 = levelOverrideFile を持つ)。
+	const zen::MeshletBuildOptions kCookMeshletOptions{};
+
+	// cook の変種(実験用。zen.exe の `--meshlet-variant <印>` → ZenSetMeshletCookVariant。既定 = 空 = 構造体の既定)。
+	// 印の解釈は ApplyMeshletBuildVariant(MeshletCookQuality.md §51.12)。C# 側は印を cook のキー(CacheStamp)に足すので、
+	// 変種ごとに別の product として焼き直される(派生キャッシュが別の変種の成果物を返さない)。
+	std::string gMeshletCookVariant{};
 
 	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const bool aggregateGeometry)
 	{
 		zen::MeshletBuildOptions options{ kCookMeshletOptions };
 		options.aggregateGeometry = aggregateGeometry;
+		if (!gMeshletCookVariant.empty() && !zen::ApplyMeshletBuildVariant(options, gMeshletCookVariant))
+		{
+			// ZenSetMeshletCookVariant で検証済みなので来ない。来たら既定で焼かず止める(黙って既定にしない)。
+			zen::PlatformMisc::WriteToStdErr(u8"MeshCookHost: invalid meshlet variant\n");
+			std::abort();
+		}
 		return options;
 	}
 }
 
 extern "C"
 {
+	// cook の変種(実験用)をプロセス全体に設定する。utf8 = '+' 区切りの印(空 / null = 既定)。戻り 0 = 受理、1 = 知らない印(設定は変えない)。
+	// 以後の ZenCookStaticMesh / ZenCookSkinnedMesh のメッシュレット構築に効く(集合体は aggregateGeometry のまま)。MeshletCookQuality.md §51.12。
+	__declspec(dllexport) int32_t ZenSetMeshletCookVariant(const char* utf8)
+	{
+		const std::string text{ utf8 != nullptr ? utf8 : "" };
+		zen::MeshletBuildOptions probe{ kCookMeshletOptions };
+		if (!zen::ApplyMeshletBuildVariant(probe, text))
+		{
+			return 1;
+		}
+		gMeshletCookVariant = text;
+		return 0;
+	}
+
 	// StaticMesh source(.znasset: payload=C# ZTFS・bulk[0]=ImportedMeshGeometry)を読み、
 	// クック済みランタイム .znasset(ZPRB MeshProduct + defaultMaterials + 6 bulk)を outputPath へ書く。
 	// materialGuids = 16B×materialCount(low u64, high u64 LE)。**永続 Materials 順**。

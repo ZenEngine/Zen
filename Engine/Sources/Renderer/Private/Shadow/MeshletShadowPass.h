@@ -52,6 +52,8 @@ namespace zen
 		MeshletShadowPass* shadowPass{};
 		const MeshletScene* scene{};
 		float lodPixelThreshold{ 1.0f }; // r.VisBuffer.LodPixelError(シャドウはシャドウテクセル基準で適用)
+		// r.Shadow.Meshlet.LodPixelError.Masked: Masked のスロットを含むインスタンスだけの閾値(> 0 で lodPixelThreshold を置き換える)。
+		float maskedLodPixelThreshold{ 0.0f };
 		bool clusterLodEnabled{ true };  // r.VisBuffer.ClusterLod
 		// シャドウの二相オクルージョン(r.Shadow.Meshlet.Occlusion 1。CSM カスケードのみ):
 		// 前フレームのシャドウマップ HZB(Max 縮小・標準 Z)で相1をカリングし、occluded は退避 →
@@ -135,7 +137,11 @@ namespace zen
 	{
 		static constexpr uint32_t kRasterKinds{ 2 };
 		static constexpr uint32_t kArgsStrideBytes{ 16 };
-		RGBufferHandle binnedList{}; // uint × capacity(可視リストの slot index)
+		// 所属リストの要素数 = 可視数 × これ(多材質クラスタは自分の範囲が属するビンにそれぞれ 1 回入る = 多重所属。
+		// Docs/Design/MeshletMultiMaterialClusters.md R7)。所属が 2 以上になるのは片面・両面・Masked のバケットをまたぐ多材質クラスタだけ。
+		// 超えた所属は書かない(区画を丸める)。延べ所属数と超過はビンのカウンタの末尾 2 語に毎回書く。
+		static constexpr uint32_t kMembershipBudget{ 2 };
+		RGBufferHandle binnedList{}; // uint × capacity × kMembershipBudget(可視リストの slot index)
 		RGBufferHandle binRanges{};  // uint2 {offset, count} × binCount
 		RGBufferHandle binArgs{};    // DispatchMesh 引数 × binCount(16B 間隔)
 		uint32_t binCount{ 0 };

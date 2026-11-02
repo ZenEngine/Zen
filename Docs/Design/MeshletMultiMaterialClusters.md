@@ -1,6 +1,8 @@
 # メッシュレットの多材質クラスタ(三角形を材質順に並べた範囲表)— 段階 3 の設計
 
-状態: 設計(2026-10-12。未実装・未計測)。`MeshletBoundaryPricing.md` の段階 1(継ぎ目の値段づけ = Protect 全段外し + D2')は別ワークフローが実装中で、
+状態: **3a を実装(2026-10-31。全体 DAG・粗い段だけ多材質・LOD0 はサブメッシュごと)。c01 の A/B で GPU +1.1%・画質わずかに悪化
+(§9.1)。ユーザー決定「器を先に、簡約器はその中」で既定のまま残し、差は器の中で詰める。** 実装の記録と設計からの差は §9。以下の本文は設計時(2026-10-12)のまま。
+元の状態: 設計(2026-10-12。未実装・未計測)。`MeshletBoundaryPricing.md` の段階 1(継ぎ目の値段づけ = Protect 全段外し + D2')は別ワークフローが実装中で、
 本書はその上に載せる。同書の**段階 2(親クラスタを材質で分けて 1 材質クラスタを保つ D6〜D8'')は廃止**し、付録 A(段階 3)を本書で直接設計する。
 D7 の「材質を頂点で運ぶ局所 one-hot + 多数決」は、簡約後の三角形に材質を付ける機構として**残す**(多材質クラスタでも必要)。
 ユーザー決定(2026-10-12): 「まず Nanite と同じ速度にすることが目的。公開資料 [K21] にあった方法で実装する」= クラスタは複数材質を持ち、三角形を材質順に
@@ -667,3 +669,161 @@ Masked ビン: `bucket == maskedShadowBucket`)だけを上の範囲単位で出�
 | テスト | §4.1 の書き換え 1、§4.2 の cook 側(T1〜T10c)2、GPU fixture と T11〜T16(全 SW モード・ビンの超過を含む)2 | 5 |
 | 再 cook + 検証 | 全メッシュ + 全マテリアル再 cook、`.\Verify.ps1`、`-RenderChecks`(`gpu-validation`)、§5 の 1〜7 を「印なし → 3a → 3b → 重み」で | 2 |
 | 合計 | | **18〜21 日**(`MeshletBoundaryPricing.md` 付録 A の 8〜12 日、ランタイム調査の 12〜15 日より増: cook 側の同一性の引き・局所配列・診断・失敗条件と、テスト(3 つの読み手の拒否・ページの表・影の多重所属と容量・全 SW モード)を含めた) |
+
+## 9. 実装の記録(2026-10-31・3a)
+
+入ったもの(形式・cook・ランタイム・テスト)。行番号は書かない(別ワークフローの編集でずれる)。
+
+- **形式(F1〜F4)**: `RenderMesh.h` に `kMeshletMultiMaterialTag` / `kMeshletMaxMaterialSlot` / `kMeshletMaxMaterialRanges`、範囲の pack / unpack、
+  `MeshletIsMultiMaterial` / `MeshletMaterialTableWords` / `MeshletSingleMaterialSlot`、純関数 `BuildMeshletMaterialTable`(安定ソート + 範囲表)、
+  `MeshletTriangleIdentityIndex`(K5 の引き)、`ValidateMeshletMaterialTables`(F4)。読み手 3 つ(`ReadMeshAsset*` の非ページ化と根、
+  `ReadSkinnedMeshAsset` の本体と全離散 LOD、`ValidateMeshStreamingPage(…, maxSlot)` = ページ導入。`MeshStreamer` が maxSlot を持つ)と、
+  cook のページ書き出し直後(`BuildMeshStreamingLayout`)に同じ検査。`EmitMeshlet` の黙った slot の飽和は削除(slot > 0xFEFF は
+  `RemapMaterialSlots` が cook 失敗・`BuildMeshlets` はメッシュレットを作らず stderr)。product の欄は足していない。
+- **cook(K1〜K8)**: `MeshletBuildOptions::wholeMeshDag`(既定 true。変種の印 `SD` = false)。全体 DAG = 全サブメッシュの LOD0 クラスタを 1 つの段で
+  始め、`BuildCrossSubmeshLock` は従来経路だけ。`WorkCluster::triangleSlots` を段から段へ運ぶ。`meshletSubMesh` は廃止(代用形状は三角形ごとの slot →
+  その slot を持つ最小番号のサブメッシュ)。従来経路 = 集合体・QEM・**Hoppe・段の差し替え(levelOverrideFile)**・`wholeMeshDag = false`。
+- **ランタイム(R1〜R10)**: `MeshletGpuScene.slang` に解決関数(`LoadMeshletMaterialRange` / `MeshletMaterialSlotOfTriangle` /
+  `LoadMeshletSlotRecordOfTriangle` / `MeshletAnySlotIsMasked` / `MeshletAnySlotIsTwoSided` / `MeshletTriangleBucketWord` / 範囲の選択
+  `MeshletRangeSelection` + `MeshletSelectedTriangle`)。旧 `MeshletMaterialSlot` / `MeshletSlotIsMasked` / `MeshletSlotIsTwoSided` は削除(呼び手は全部差し替え)。
+  HW の不透明・Masked MS と影の共有・Masked MS は範囲単位(R3 (c))、主ビュー / 影の SW ラスタ(1 クラスタ版と wave 詰め版)は三角形ごとの Masked / 両面
+  (wave 演算の前に分岐を作らないよう、描かない三角形は掛け算で scanline の判定から外し、wave 演算の後で飛ばす)、カリングは「いずれかの範囲」、
+  影ビンは多重所属(所属リスト = 可視数 × 2・超過は丸めて末尾 2 語に数える)、リゾルブ・デバッグ表示は画素の三角形の slot、統計は Masked の範囲の三角形数。
+
+**設計からの差(理由つき)**
+
+| 設計 | 実装 | 理由 |
+|---|---|---|
+| K3: グループ局所の配列 `(globalIndex, slot)` → 局所頂点・one-hot k 成分 | 全頂点で 1 つの配列 `MaterialSimplifyAttributes` に「slot を単位球の点(フィボナッチ球)へ写した 3 成分」を足す(頂点の値 = その頂点を使う LOD0 の三角形の点の平均)。2 材質以上のグループの**通常簡約だけ**に使う(1 材質のグループの簡約の入力は従来と同じ) | 簡約の経路(通常・頂点を動かす・属性の取り直し・sloppy)を全部局所配列に作り直さずに済む。属性の数がメッシュの材質数に依らず 3(上限 32 に当たらない = `groupsMaterialChannelDropped` が要らない)。境界の頂点の値が段で更新されない(LOD0 の所属のまま)近似。重み = `materialAttributeWeight`(既定 0.5 で入れ、c01 の掃引の結果で 0 に変えた。§9.1) |
+| K3: 出力三角形の材質 = 3 局所頂点の slot の多数決 | 角ごとの候補 = 入力(グループの子の三角形)でその頂点を使う三角形の slot の集合(無ければ取り直しの複製元、次に位置の代表)を数え、最多(同数は小さい方)。候補が無ければグループで最多の slot(`AssignSimplifiedTriangleSlots`) | 頂点がサブメッシュ間で index を共有する(取り込みの溶接で全属性一致)境界でも決まる。頂点を足す簡約(取り直し・頂点を動かす)の出力にも同じ関数で付けられる |
+| K4: 2 材質以上のグループは sloppy を使わない | 使う | 出力の角は既存の頂点 = 上の多数決で材質が決まる |
+| K4: D2' に `kMeshDiscontinuityMaterial` | 未実装 | cook の既定は D2' Off(§9.7)。opt-in で材質境界のずれを測るなら足す |
+| K8: Hoppe は全体 DAG | 従来経路 | opt-in の実験経路。足した頂点の扱いを確かめていない |
+| R7: 超過を読み戻して警告ログ 1 回 | カウンタの末尾 2 語に毎回書くまで(読み戻し・警告は未実装) | 予算 2 で超えるのは分類をまたぐ多材質クラスタが可視数の半分を超えるときだけ。計測(§5)で `shadowBinMembership` を見てから |
+| K9: 診断の欄 11 個 | `groupsMultiMaterial` / `clustersMultiMaterial` / `emittedMaterialRanges` の 3 つ | 最初に見る数(多材質の割合・範囲数)だけ |
+| §4.2 T5 / T7 / T10a〜c / T13〜T16 | 未実装(下の「テスト」以外) | 3a の最初の一式に絞った。読み手の拒否は純関数(`ValidateMeshletMaterialTables`)とページ導入で見ている |
+
+**テスト(2026-10-31 に足した / 変えた)**: `MeshletCookTest.KeepsMaterialSlotPartition`(書き換え)/ `MaterialTableSortsAndCoversTriangles` /
+`TriangleIdentityLookupRules` / `WholeMeshDagRootsBelowSubmeshCount` / `AggregateAndQuadricKeepLegacySubmeshDag` / `MaterialTableValidationRejectsBrokenTables`、
+`DagLevelDiagnosticsMatchCookOutput`(格子でサブメッシュ境界を固定しない)、`MeshStreamingLayoutTest.FallbackSplitsTrianglesBySlot` / `PageCarriesMaterialTable`、
+`MeshletVisBufferGbvTest.MultiMaterialClusterRastersEachRangeOnce`(手書きの 3 範囲クラスタ = HW の不透明・両面・Masked と全 SW ラスタ、正面と裏)、
+`MeshletCookedAssetAudit`(cooked 全件に `ValidateMeshletMaterialTables` と slot < 0xFF00)。
+
+**検証(2026-10-31)**: Debug / Profile ビルド、全テスト(`Verify.ps1 -SkipRegen -SkipPresubmit`、25 exe・失敗 0)。RenderCheck は RenderCheck が使う
+27 レベルを今の cook ツールで cook し直して 8 シナリオ PASS。`distant-shadows` だけ一括実行で「2 回撮りの不一致 0.339%」の INVALID になったが、単独 4 回は全 PASS
+(10-07 / 10-13 にも同じ症状の記録がある既知の間欠。本書の変更とは無関係と判断)。今の RenderCheck に Golden 画像は無い(条件間の比較だけ)。
+
+### 9.1 c01 の計測(2026-10-31・3a。採否の条件を満たさない)
+
+条件: 同じ cook ツール(Profile、`meshCookToolStamp` ss:B6D81C76…)で c01 の閉包(1,335 資産)を 2 通り cook。A = 変種 `SD`(サブメッシュごとの DAG)、
+B = 既定(全体 DAG)。置き場は `E:/Temp/tb/c01/MM_A|MM_B`(運用中の Cooked は触らない)。両方が同じシェーダ(本書のランタイム変更入り)で動くので、差は DAG の作り方だけ。
+Profile の Zen-Entry、`--cooked-dir`、1920x1080、`r.AA 0`・`r.Streaming.PoolSizeMB 512`・固定の時間刻み、カメラ c01_canal_ew。A と B で product 261 個・cas 277 個が違う。
+
+| | A(サブメッシュごと) | B(全体 DAG) | 差 |
+|---|---|---|---|
+| `[GpuFrame]` 中央値(ABBA 4 往復、700 フレーム、ウォームアップ 2 区間を捨てた n 32)| 11.831(11.803..11.894) | 11.962(11.887..12.003) | **+0.131 ms(+1.1%)**。run ごとの中央値は A ≤ 11.886、B ≥ 11.897 で重ならない |
+| `予約 capacity=` | 5,338,370 | 5,335,141 | |
+| 主ビューのクラスタ / 三角形 | 34,993 / 3,365,963 | 34,757 / 3,347,106 | −0.7% / −0.6% |
+| 主ビューの根のクラスタ | 465 | 92 | −80% |
+| 主ビューの Masked クラスタ(いずれかの範囲が Masked)| 9,486 | 9,592 | +1.1% |
+| 影 cascade1 / 2 / 3 のクラスタ | 23,580 / 46,323 / 42,200 | 23,549 / 45,307 / 40,929 | −0.1% / −2.2% / −3.0% |
+| 影 cascade1 の Masked クラスタ | 7,090 | 7,201 | +1.6% |
+| 画質: 参照(同じ cook の T = 0.125)から外れた画素 > 8(最終色 / 法線ビュー、水面 y ≥ 560 を除く)| 24,987 / 33,692 | 26,396 / 34,203 | **+5.6% / +1.5%** |
+
+- 床: 同じ cook を 2 回撮った差は 0 画素(完全に決定的)。参照どうし(A と B の T = 0.125)の差は 836 画素(> 8)= 参照は同等とみなせる。T = 0.125 でも B が +0.09 ms 遅い。
+- パスごとの GPU 時間(`rendergraph.dump` × 10 の中央値、A, B, B, A の平均): ShadowCascade2 +0.030、ShadowCascade3 +0.024、ShadowCascade1 +0.020、VisBufferRaster +0.010、
+  VisBufferResolveBinCount +0.006、VisBufferResolve +0.005、MeshletShadowBinClassify +0.005、ShadowCascade0 +0.005。カリング(HierarchyLevelMulti −0.005、CullMulti −0.003)は少し下がる。
+- 描く量は減るのに、ラスタと影が伸びる。最初は「分類をまたぐ多材質クラスタの二重起動」と推定したが、数えると違った(下の表)。
+- `stats.Meshlet` に多材質の欄を足して数えた(`[MeshletStatsMulti]`。B、既定の T):
+
+  | ビュー | 多材質クラスタ / 可視 | 範囲数の平均 | 分類(Masked / 両面)をまたぐもの |
+  |---|---|---|---|
+  | 主ビュー | 1,255 / 34,757(3.6%) | 2.06 | 16 |
+  | cascade1 | 946 / 23,549(4.0%) | 2.04 | 4 |
+  | cascade2 | 3,449 / 45,307(7.6%) | 2.06 | 22 |
+  | cascade3 | 5,288 / 40,929(12.9%) | 2.12 | 19 |
+
+  二重起動はほぼ無い(0.05% 未満)。Masked クラスタ数の +1% は DAG の切り口の違い(Masked だけのクラスタが増えた)。多材質の割合は遠いカスケードほど高く、伸びもそこに出る。
+- 原因 = 不透明の MS が、全範囲を採るとき(多材質クラスタのほぼ全部)もスレッドごとに範囲表を引いて三角形番号へ写していた(`MeshletSelectedTriangle` のループ)。
+  **直した(2026-10-31)**: `MeshletSelectedTriangleIndex`(`MeshletGpuScene.slang`)= 採った三角形数がクラスタの三角形数と同じなら三角形番号 = スレッド番号で表を引かない
+  (`keptTriangles` はグループ内で一様 = 分岐は割れない)。不透明の主ビュー MS と影 MS が使う。Masked の MS は範囲の slot を使うので従来どおり。
+  ABBA をやり直した結果(`mm_ab2`): A 11.788(11.724..11.819)/ B 11.820(11.788..11.849)= **+0.032 ms(+0.27%)**(前は +0.131)。run ごとの中央値は A 11.74〜11.81、
+  B 11.80〜11.84 で、まだ B が上。残りの差と画質の差は簡約の側(重みの掃引へ)。
+- **材質の罰金の重みの掃引**(変種の印 `M<w>` を足した。`MM_M1` / `MM_M0` = MM_B を供給元にメッシュだけ cook し直し。多材質のメッシュ 261 個だけ変わる)。
+  参照(A の T = 0.125)から外れた画素 > 8:
+
+  | | 最終色 | 法線ビュー | 主ビューの三角形 |
+  |---|---|---|---|
+  | A(サブメッシュごと) | 24,987 | 33,692 | 3,365,963 |
+  | B(重み 0.5) | 26,925 | 34,247 | 3,347,106 |
+  | M1(重み 1.0) | 26,608 | 33,893 | 3,348,848 |
+  | **M0(重み 0)** | **26,063** | **33,566** | 3,346,817 |
+
+  重みを下げるほど良い。M0 は法線ビューで A より参照に近く、最終色の A との差は +7.8% → +4.3%。c01 では材質の境界を守るより形を守るほうが効く。
+  GPU(ABBA `mm_ab3`、A 対 M0): 遅い状態の run どうしで A 11.72〜11.84 / M0 11.76〜11.86 = +0.03 ms 前後(B と同じ)。
+  **既定を `materialAttributeWeight = 0` に変えた**(器の中の改善 = B → M0 で画質が上がり時間は同じ)。0 では `BuildMaterialSimplifyAttributes` は空を返す(罰金なし・
+  簡約後の三角形の材質は角の多数決だけ)。
+- **run ごとの二つの状態(別件・未解決)**: 同じ cook・同じ条件でも、run 全体が 1.2 ms 速い状態に入ることがある(B / M0 で約 30 run 中 3 回、A は約 40 run で 0 回)。
+  速い run は影の 4 カスケードが 20〜28%・VisBufferRaster が 4% 速く、他のパスと描く量は同じ = ラスタの処理効率が run ごとに違う(深度ターゲットの配置など起動時に決まる
+  状態を疑う。未確認)。A/B は遅い状態の run どうしで比べた。原因が分かれば 1 ms 規模の改善の余地。
+- **3b を opt-in で入れた(2026-10-31)**: `MeshletBuildOptions::lod0WholeMesh`(既定 false、変種の印 `W`)= LOD0 も全サブメッシュの三角形を 1 回の `BuildAndEmit` に渡し、
+  材質をまたぐ LOD0 クラスタは範囲表を持つ。テスト `MeshletCookTest.Lod0WholeMeshKeepsTrianglesAndSlots`(LOD0 の (三角形, slot) の多重集合が元と一致・LOD0 に多材質あり・水密)。
+  **c01 の結果 = 不採用(opt-in のまま)**: `MM_W`(W、重み 0)対 `MM_M0`。参照から外れた画素 > 8 は最終色 26,064 → 27,722・法線 33,566 → 34,103(悪化)、
+  主ビューの三角形 +0.5%、多材質クラスタ 1,210 → 2,438・分類をまたぐもの 15 → 154、予約 capacity 5,335,757 → 5,327,450(−0.16%)。
+  ABBA(`mm_ab4`): M0 11.349 / W 11.445 = **+0.096 ms**、run ごとの中央値は M0 11.30〜11.36・W 11.40〜11.45 で重ならない。
+- 材質の重み 0 で 2 本のテストの前提がぎりぎりで崩れた(`WeightedGroupingReleasesMoreBorderVerticesThroughBuildMeshlets` = 割合 82.5% 対 82.8% で逆転、
+  `AttributeResolveKeepsDagWatertightAndLockedVertices` = 「1 点標本」の 1 頂点の接線が 54°。後者は作業前の基準でも同じ型で落ちていた)。どちらも材質の罰金を見るテストでは
+  ないので、テストの中で検証済みの重み 0.5 を明示した(上限・比較は変えていない。既定 0 の経路はこの 2 本では見ない)。
+- GPU 時間の絶対値は時間帯で動く(同じ A が 11.8 → 11.35)。比べるのは同じ ABBA の中だけ。
+- **頂点カラーの重みの掃引**(2026-10-31、ユーザーの指摘「色の重みが大きすぎでは」。変種の印 `C<w>` を足した)。`colorAttributeWeight` の既定 0.5 は法線と同じ値で
+  RGBA の 4 成分に掛かり、段の誤差(簡約の誤差を辺の長さで頭打ち)にもそのまま入る。c01 で頂点カラーを持つメッシュは 25 個(重みで product が変わった数)。
+  同じビルドの既定 `MM_D`(= MM_M0 とビット一致)に対して、参照から外れた画素 > 8(同じ実行の中で比べた):
+
+  | 色の重み | 最終色 | 法線ビュー | 主ビューの三角形 |
+  |---|---|---|---|
+  | 0.5(既定) | 26,194 | 33,737 | 3,346,817 |
+  | 0.1 | 26,093 | 33,544 | 3,346,911 |
+  | 0 | 25,725(−1.8%) | 33,462(−0.8%) | 3,346,141 |
+
+  ABBA(`mm_ab5`、0.5 対 0): 11.354 / 11.357 = +0.003 ms(同じ)。
+  **0〜0.2 の細かい掃引**(`mm_color2`。参照 T = 0.125 を同じ時間帯に撮り直し。影響域 = どれかの重みで画が変わった画素、最終色 17,496 / 法線 8,043):
+
+  | 色の重み | 最終色 > 8 | 法線 > 8 | 影響域の平均誤差(最終色 / 法線) |
+  |---|---|---|---|
+  | 0.5(既定) | 25,622 | 33,544 | 2.64 / 2.42 |
+  | 0 | 25,285 | 33,448 | 1.87 / 1.81 |
+  | 0.05 | 25,710 | 33,544 | 2.73 / 2.72 |
+  | 0.1 | 25,646 | 33,515 | 2.51 / 2.36 |
+  | 0.15 | 25,627 | 33,495 | 2.50 / 2.26 |
+  | 0.2 | 25,646 | 33,488 | 2.53 / 2.38 |
+
+  良くなるのは 0 だけで、0.05〜0.2 は 0.5 と同じ水準(重みの大きさではなく「色を見るか見ないか」のスイッチとして効いている)。推定: c01 の頂点カラーは
+  塗り分け(三角形内で一定)で、色の飛びをまたぐ縮約の費用 = 重み × 色の差が 0.05 でも位置の誤差より大きく、どの重みでも同じ縮約を避ける(未確認)。
+  **既定は 0.5 のまま(2026-11-01 ユーザー判断)**: 0 にすると `MeshVertexAttributes.SimplificationKeepsColorFeatures`(既定の重みに頼る。`VertexColorUv1.md` §2.5「簡約は色を見る」の見張り)が落ちる = 縞の頂点が色を見ない簡約と同じ 81 個になり、頂点カラーの模様が粗い段で消える。c01 の得(25 メッシュで参照からの差 −1.8%)より約束を優先した。
+- **法線 × 色の重みの組み合わせ**(2026-10-31、ユーザー指示。変種の印 `N<w>` を足した。法線 {0, 0.1, 0.25, 0.5, 0.75, 1} × 色 {0, 0.5} の 12 通り)。
+  法線の重みは同じ T で三角形数を大きく動かす(主ビュー 0.1 で −36%・1.0 で +29%)= LOD のしきい値と同じ「どこまで粗くするか」のつまみなので、同じ T では比べられない。
+  組み合わせごとに主ビュー T = 0.8k・影 T = 1.0k の k を振って画質とコストの曲線を作り(`mm_tsweep`、`t_sweep.py` / `t_table.py`)、既定(法線 0.5・色 0・k = 1)と
+  同じ画質での三角形数を補間した(log 線形)。色は全部の法線の重みで 0 が同等以上だったので色 0 で曲線を作った。
+
+  | 法線の重み | 最終色の平均誤差 1.35 での主ビュー / 影の三角形 | 法線ビューの平均誤差 1.639 での主ビュー / 影の三角形 |
+  |---|---|---|
+  | 0 | 7.05M / 26.0M | 6.36M / 23.1M |
+  | 0.1 | 3.93M / 13.6M | 3.82M / 13.3M |
+  | 0.25 | 3.53M / 12.2M | 3.42M / 11.8M |
+  | **0.5(既定)** | **3.33M / 11.3M** | **3.35M / 11.3M** |
+  | 0.75 | 3.60M / 12.3M | 3.51M / 12.1M |
+  | 1.0 | 3.80M / 13.1M | 3.56M / 12.4M |
+
+  **法線の重みは既定 0.5 が最良**(どちらの画質の基準でも、同じ画質で三角形が最も少ない。両隣の 0.25 / 0.75 より 2〜8% 少ない)。0 は形だけを見るので同じ画質に
+  約 2 倍の三角形が要る。= 法線の重みは大きすぎない。**ベスト = 法線 0.5・色 0**(色 0 は同じ三角形数・同じ GPU 時間で画質だけ良い。`mm_ab5`)。
+- 計測の罠: Git Bash から python に `label=/e/Temp/...:0.1,0.2` のように `:` を含む引数を渡すと MSYS がパスを Windows 形式に直さず、Zen-Entry に `/e/Temp/...` が
+  渡ってレベルを読めない(「product の decode に失敗」)。パスは `E:/Temp/...` で渡す。`t_sweep.py` は統計が空の run を結果にせず止める。
+- 判定: **同じ T で画質がわずかに悪く、GPU も遅い = 採否の条件(同等画質で悪化しない)を満たさない。** §5 の順では次は 3b・`materialAttributeWeight` の掃引・
+  `kOptimizeClusters`。
+- **ユーザー決定(2026-10-31): 「器を先に、簡約器はその中」。** 器 = 1 メッシュ 1 DAG と多材質クラスタの形式を先に確定し、既定 `wholeMeshDag = true` を残す。
+  簡約器(と cook の切り方)の改善はこの器の中で行う。上の +1.1% / 画質差は器を戻す理由にせず、器の中で詰める課題として扱う(§5 の採否の条件は、
+  器そのものではなく器の中の各改善に掛ける)。従来経路(`SD`)は A/B の基準として残す。
+- 計測スクリプト(以前の `c01_ab.py` / `zen_perf.py` は消えていたので作り直した。リポジトリには取り込んでいない): `E:/Temp/tb/c01/mm_scripts/` の `c01_ab.py`(ABBA)、
+  `c01_detail.py`(パスごとの時間・`stats.Meshlet`・撮影)、`cook_mm.sh`(c01 の 2 変種)、`cook_rc.sh`(RenderCheck の 27 レベル)。生データは `E:/Temp/tb/c01/mm_ab1`・`mm_detail`・`mm_ref`。
+
+**未実施**: 階層カリング 0 での A/B、生成 DXIL の確認(§5 の 3)、重み 0.25、`kOptimizeClusters`、run ごとの二つの状態の原因。
