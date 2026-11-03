@@ -106,8 +106,11 @@ namespace zen
 	// 47 → 80 クラスタに増えることを確かめて下げた(テスト StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold)。
 	CVarInt GCVarVisBufferOcclusionMinTexels(u8"r.VisBuffer.Occlusion.MinHzbTexels", 1,
 		u8"メインビューの occlusion をスキップする粗さ閾値(この mip で HZB がこの値未満なら可視扱い)。1=常に判定(既定) 大=保守的");
-	CVarInt GCVarShadowMeshletOcclusionMinTexels(u8"r.Shadow.Meshlet.Occlusion.MinHzbTexels", 32,
-		u8"シャドウ meshlet の occlusion をスキップする粗さ閾値(r.VisBuffer.Occlusion.MinHzbTexels のシャドウ版。未検証のため旧既定 32 のまま)");
+	// 既定 1(2026-11-03。旧既定 32 は受光面の再投影より前の前提のまま残っていた)。1 にすると受光面の HZB で落ちるクラスタが 10〜23% 増え、GPU −0.22〜−0.34 ms
+	// (Venice c01〜c03・ABBA)。影は受光面の判定を切った画と差 ≤ 1/255(止まった画・カメラを動かした 49 フレーム × Venice / Sponza / distant-shadows。
+	// MeshletCookQuality.md §76.1・§77.1)。
+	CVarInt GCVarShadowMeshletOcclusionMinTexels(u8"r.Shadow.Meshlet.Occlusion.MinHzbTexels", 1,
+		u8"シャドウ meshlet の occlusion をスキップする粗さ閾値(r.VisBuffer.Occlusion.MinHzbTexels のシャドウ版)。1=常に判定(既定) 大=保守的");
 	CVarInt GCVarVisBufferClusterLod(u8"r.VisBuffer.ClusterLod", 1,
 		u8"クラスタ LOD DAG cut: 0=LOD0を要求(未常駐は代用、旧cookは誤差0の切り口) 1=per-cluster cut(近細/遠粗)");
 	CVarInt GCVarVisBufferSwRaster(u8"r.VisBuffer.SwRaster", 0,

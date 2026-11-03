@@ -313,8 +313,10 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     全フレームの深度が OFF とバイト一致。判定の走査で最後の行・列を読まない変異で落ちる)。
     未検証: 動くカメラ・動体、SW / hybrid(単相)、正射影ビューでの閾値 1 の実描画。旧不具合そのもの(粗い mip × 巨大な範囲 ×
     画面端)は合成シーンで再現できていない(Hi-Z を非 2 冪へ戻してもこのテストは落ちない)。
-  - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: 既定 32 のまま(閾値 1 は未検証。シャドウのオクルージョンは 2026-10-13 に既定 2 =
-    受光面の再投影になった = `ShadowReceiverReprojectionGpuFit.md` §7・§8。32 はその既定化の検証の前提のまま)。
+  - シャドウ `r.Shadow.Meshlet.Occlusion.MinHzbTexels`: **2026-11-03 に既定 32 → 1**(ユーザー承認)。受光面の再投影(2026-10-13 に既定 2。
+    `ShadowReceiverReprojectionGpuFit.md` §7・§8)の上で、受光面の判定を切った画と直接光だけの画で差 ≤ 1/255(止まった画: Venice c01〜c03。
+    カメラを動かした 49 フレーム: Venice c01〜c03・Sponza・distant-shadows)、受光面で落ちるクラスタが 10〜23% 増え、GPU −0.22〜−0.34 ms
+    (`MeshletCookQuality.md` §76.1・§77.1)。旧既定 32 は再投影より前の検証の前提のまま残っていた。
 - **判定の矩形の 2 つの修正**(2026-10-14。メインビューだけ。**既定 1**(2026-10-14 ユーザー決定で 0 → 1)。`MeshletCookQuality.md` §28・§28.8):
   - 値は粗さの閾値 `occlusionMinHzbTexels` の上位 2 bit で運ぶ(`kHzbProbeClampToScreen` = bit31 / `kHzbProbeExactSphere` = bit30。
     下位 bit が閾値のまま。`MeshletCullMath.slang` の `FinishHzbProbeSetup` / `ComputeHzbProbe`)。影のビューは立てない。
