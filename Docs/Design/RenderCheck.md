@@ -104,6 +104,8 @@
 - 撮影の `level`: その撮影だけ別のレベルで撮る(省略 = シナリオの `level`)。`/Game/...` のソース(`<project>/Assets/...znasset`)が無ければ
   起動前に失敗。repeat も同じレベル。解決したレベルは `report.json` の `captures.<名前>.level`。
 - 撮影の `knownGaps`: その撮影で既知の「エンジンが表現できない」差(文字列配列)。`report.json` に載せるだけで合否には使わない。
+- 撮影の `cookedDir`(2026-11-04): リポジトリ相対の cooked の置き場。その撮影だけ `--cooked-dir` で読む(無ければ起動前に失敗)。
+  cook の変種どうしを同じ視点で比べる(例: 木の作り方の試作 = MeshletCookQuality.md §81.1。置き場は `Engine/Tools/MeshletBench/c01_cook.py` が作る)。
 - シナリオの `resolution`: `[幅, 高さ]`。撮った画像の寸法が違えば失敗(カメラの構図を計算した前提が崩れている)。
   撮影寸法は Invoke-RenderCheck が `--cvars` の先頭に `r.SetRes=<幅>x<高さ>`(`resolution` が無ければ 1280x720)を足して**指定する**。
   `r.SetRes` はコマンドラインで立てるとユーザー設定(`%LOCALAPPDATA%\Zen\<Project>\Settings.toml` の `[Display]`)より強い

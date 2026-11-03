@@ -56,9 +56,13 @@ function Test-Scenario($scenario)
 	foreach ($captureName in $captureNames)
 	{
 		$capture = $scenario.captures.$captureName
-		foreach ($key in 'level', 'knownGaps')
+		foreach ($key in 'level', 'knownGaps', 'cookedDir')
 		{
 			if ($null -ne $capture.$key -and $scenario.version -lt 2) { $errors.Add("撮影 $captureName の $key は version 2 のキー") }
+		}
+		if ($null -ne $capture.cookedDir -and -not (Test-Path (Join-Path $root ([string]$capture.cookedDir))))
+		{
+			$errors.Add("撮影 $captureName の cookedDir が見つからない: $($capture.cookedDir)")
 		}
 		# 撮影が実際に使うレベル(撮影の level、省略ならシナリオの level)を起動前に検証する。
 		$level = Get-CaptureLevel $scenario $capture
@@ -172,7 +176,9 @@ function Invoke-Capture($scenario, [string]$captureName, $capture, [string]$suff
 		$(if ($setup.Count -gt 0) { " --exec-at=`"1:$($setup -join ';')`"" } else { '' }) +
 		" --screenshot-frame=$frame --screenshot-settle-frames=$settle --screenshot-max-wait=$maxWait" +
 		" --screenshot-name=$shotName --exit-frame=$($frame + $maxWait + 60)" +
-		$(if ($scenario.gpuValidation -eq $true) { ' --gpuvalidation' } else { '' }) # D3D12 の ERROR は無人実行で Check 失敗 = 撮影失敗
+		$(if ($scenario.gpuValidation -eq $true) { ' --gpuvalidation' } else { '' }) + # D3D12 の ERROR は無人実行で Check 失敗 = 撮影失敗
+		# 撮影ごとの cooked の置き場(リポジトリ相対。cook の変種どうしを比べる = MeshletCookQuality.md §81.1)。無ければプロジェクトの既定。
+		$(if ($null -ne $capture.cookedDir) { " --cooked-dir=`"$(Join-Path $root ([string]$capture.cookedDir))`"" } else { '' })
 	$timeoutSec = [int](Get-OrDefault $scenario.captureTimeoutSec $CaptureTimeoutSec) # GPU-based validation は遅い
 	$log = Join-Path $scenarioDir "$captureName$suffix.log"
 	# 未処理例外のミニダンプ先(Core の無人実行ハンドラが起動引数から読む。環境変数では渡さない = AGENTS.md §7)。
