@@ -7452,7 +7452,7 @@ c01 の遮蔽なしの比で、§30 = Zen 22.79M ÷ UE 16.13M = 1.41、§64 = Ze
 | 8 MB 最大 | 97 × 5 | 0 / 0 / 0 / 85 / 85 |
 - 4 MB はモード 2 がモード 0 の分布に収まる(最も悪い回はどちらも 9,242 = 同じ状態に落ちた回)。8 MB はモード 2 の方が少ない。§77.2 の 4 MB の 1 回ずつの数は
   この分布で置き換える。
-- **提案: `r.Meshlet.HierarchyCull.Occlusion` の既定を 0 → 2 に**(GPU −0.14〜−0.28 ms = §77.2・テスト `PagedNodeOcclusionKeepsHiddenPagesInUse`)。既定は変えていない。
+- **提案: `r.Meshlet.HierarchyCull.Occlusion` の既定を 0 → 2 に**(GPU −0.14〜−0.28 ms = §77.2・テスト `PagedNodeOcclusionKeepsHiddenPagesInUse`)→ 2026-11-03 にユーザー承認で既定 2(別コミット)。
 
 ### 78.4 カスケードの重なり: 内側が受け持つ受光面を外側で印さない(`ShadowReceiverReprojectionGpuFit.md` §9。opt-in `r.Shadow.Meshlet.Occlusion.ReceiverSlices`)
 - 受光面の散布を、その画素が引くカスケード(スライス k と、境目の帯のディザ昇格・被覆漏れの逃がし先の k + 1)だけへ印す。境目に要る幅 = 帯の k + 1。

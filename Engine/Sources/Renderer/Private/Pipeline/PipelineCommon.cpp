@@ -54,10 +54,12 @@ namespace zen
 		u8"メッシュレットの階層カリング(主ビュー・影): 0=予約した全スロットを判定(従来) "
 		u8"1=木の段ごとの走査で判定する仕事を絞り、スロットの bit から詰める(既定。結果は 0 と同じ。Venice c01 で −0.4 ms) "
 		u8"2=木の経路だが枝を捨てない(切り分け用)。Docs/Design/MeshletHierarchyCull.md §8");
-	CVarInt GCVarMeshletHierarchyCullOcclusion(u8"r.Meshlet.HierarchyCull.Occlusion", 0,
-		u8"主ビューの木のノード(根 = インスタンス)の遮蔽(木の経路の二相だけ。描く集合は 0 と同じ): 0=しない(既定。遮蔽はクラスタで判定) "
+	// 既定 2(2026-11-03 ユーザー承認)。Venice c01〜c03 で GPU −0.14〜−0.28 ms・描く集合は 0 と同じ・プールが足りないときもポップインは 0 と同じ分布
+	// (MeshletHierarchyCull.md §9.4・MeshletCookQuality.md §77.2・§78.3)。
+	CVarInt GCVarMeshletHierarchyCullOcclusion(u8"r.Meshlet.HierarchyCull.Occlusion", 2,
+		u8"主ビューの木のノード(根 = インスタンス)の遮蔽(木の経路の二相だけ。描く集合は 0 と同じ): 0=しない(遮蔽はクラスタで判定) "
 		u8"1=相 1 で前フレームの Hi-Z に隠れたノードを退避し、相 2 で判定し直す(ページ化メッシュは対象外) "
-		u8"2=ページ化メッシュも対象(隠れたままのページ化ノードは判定せずに辿り、常駐ページに使用の印を付け続ける) "
+		u8"2=ページ化メッシュも対象(既定。隠れたままのページ化ノードは判定せずに辿り、常駐ページに使用の印を付け続ける) "
 		u8"3=2 と同じだが印を付けない(計測用)。Docs/Design/MeshletHierarchyCull.md §9");
 	CVarInt GCVarShadowMeshletUnorderedSlots(u8"r.Shadow.Meshlet.UnorderedSlots", 1,
 		u8"CSM カスケードのカリングのスロット確保: 0=決定的なスキャン + 二分探索 1=順序なし(wave のアトミック + スロット表。"
