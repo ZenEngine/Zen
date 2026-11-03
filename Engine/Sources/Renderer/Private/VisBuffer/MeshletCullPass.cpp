@@ -80,6 +80,7 @@ namespace zen
 			bool nodeOcclusion{ false };    // ノードの遮蔽: seed / 段で Hi-Z を束ねてノードを判定する(主ビュー = 前フレーム、影 = 受光面の HZB)
 			bool deferNodes{ false };       // 主ビューの二相の相 1 だけ: 隠れたノードを退避のノードの一覧へ(影は単相 = その場で捨てる)
 			RGTextureHandle hzb{};          // nodeOcclusion のとき: 判定に使う Hi-Z
+			RGBufferHandle audit{};         // 監査(MeshletHierarchyCull.md §13。主ビュー相 1 だけ。クリアはこの走査のクリアが行う)
 			// 出力。
 			RGBufferHandle hierCounters{};  // 256 B(kHierCounter*)
 			RGBufferHandle workList{};      // uint2 × 容量
@@ -164,6 +165,7 @@ namespace zen
 				RGBufferReadAccess cullCounters[kMaxHierarchyViews]{}; // 予約した枠の数(bitset は範囲の中だけ消す)
 				RGBufferWriteAccess hwBits[kMaxHierarchyViews]{};
 				RGBufferWriteAccess swBits[kMaxHierarchyViews]{};
+				RGBufferWriteAccess audit[kMaxHierarchyViews]{};
 			};
 			graph.AddComputePass<ClearData>(multi ? u8"MeshletHierarchyClearMulti" : u8"MeshletHierarchyClear",
 				[&](ComputePassBuilder& builder, ClearData& data)
@@ -173,6 +175,7 @@ namespace zen
 						data.counters[v] = builder.Write(io[v].hierCounters, rhi::PipelineAccess::UavCompute);
 						data.cullCounters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
 						data.hwBits[v] = builder.Write(io[v].hwBits, rhi::PipelineAccess::UavCompute);
+						if (io[v].audit.IsValid()) { data.audit[v] = builder.Write(io[v].audit, rhi::PipelineAccess::UavCompute); }
 						if (io[v].swBits.IsValid())
 						{
 							data.swBits[v] = builder.Write(io[v].swBits, rhi::PipelineAccess::UavCompute);
@@ -191,8 +194,14 @@ namespace zen
 						constants.countersSrv = registry.GetSrvIndex(data.cullCounters[v]);
 						constants.hwBitsUav = registry.GetUavIndex(data.hwBits[v]);
 						constants.swBitsUav = data.swBits[v].IsValid() ? registry.GetUavIndex(data.swBits[v]) : 0xFFFFFFFFu;
+						uint64_t auditWords{ 0 };
+						if (data.audit[v].IsValid())
+						{
+							constants.auditUavPlusOne = registry.GetUavIndex(data.audit[v]) + 1u;
+							auditWords = 16u * 8u + uint64_t{ constants.instanceCount } * 8u; // MeshletCull.slang の kAuditLevelBytes / 4 + インスタンス × 8
+						}
 						UploadPassConstants(*device, ctx, constants);
-						const uint64_t words{ (std::max)(HierarchyBitWords(constants.visibleMeshletCapacity), uint64_t{ 64 }) };
+						const uint64_t words{ (std::max)((std::max)(HierarchyBitWords(constants.visibleMeshletCapacity), uint64_t{ 64 }), auditWords) };
 						DispatchTiled2D(ctx, static_cast<uint32_t>((words + 63) / 64));
 					}
 				});
@@ -210,6 +219,7 @@ namespace zen
 				RGBufferWriteAccess judgeArgs[kMaxHierarchyViews]{};
 				RGTextureSRV hzb[kMaxHierarchyViews]{};                  // ノードの遮蔽(前フレームの Hi-Z)
 				RGBufferWriteAccess deferredNodes[kMaxHierarchyViews]{}; // ノードの遮蔽: 退避のノードの一覧
+				RGBufferWriteAccess audit[kMaxHierarchyViews]{};         // 監査(主ビュー相 1 だけ)
 				RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload → 読み edge)
 				RGBufferReadAccess sceneMeshes{};
 				RGBufferReadAccess scenePrev{};      // ノードの遮蔽: 前フレームの変換
@@ -245,6 +255,7 @@ namespace zen
 						{
 							data.deferredNodes[v] = builder.Write(io[v].deferredNodes, rhi::PipelineAccess::UavCompute);
 						}
+						if (io[v].audit.IsValid()) { data.audit[v] = builder.ReadWrite(io[v].audit, rhi::PipelineAccess::UavCompute); }
 					}
 					if (anyNodeOcclusion)
 					{
@@ -275,6 +286,7 @@ namespace zen
 						{
 							constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
 						}
+						if (data.audit[v].IsValid()) { constants.auditUavPlusOne = registry.GetUavIndex(data.audit[v]) + 1u; }
 						UploadPassConstants(*device, ctx, constants);
 						DispatchTiled2D(ctx, (constants.instanceCount + 63) / 64); // 1 スレッド = 1 インスタンス(シェーダは同じ式で起動数を求める)
 					}
@@ -295,6 +307,7 @@ namespace zen
 				RGBufferWriteAccess judgeArgs[kMaxHierarchyViews]{};
 				RGTextureSRV hzb[kMaxHierarchyViews]{};
 				RGBufferWriteAccess deferredNodes[kMaxHierarchyViews]{};
+				RGBufferWriteAccess audit[kMaxHierarchyViews]{};
 				RGBufferReadAccess sceneInstances{};
 				RGBufferReadAccess sceneMeshes{};
 				RGBufferReadAccess scenePrev{};
@@ -335,6 +348,7 @@ namespace zen
 							{
 								data.deferredNodes[v] = builder.ReadWrite(io[v].deferredNodes, rhi::PipelineAccess::UavCompute); // 段をまたいで追記
 							}
+							if (io[v].audit.IsValid()) { data.audit[v] = builder.ReadWrite(io[v].audit, rhi::PipelineAccess::UavCompute); }
 						}
 						if (anyNodeOcclusion)
 						{
@@ -366,6 +380,7 @@ namespace zen
 							{
 								constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
 							}
+							if (data.audit[v].IsValid()) { constants.auditUavPlusOne = registry.GetUavIndex(data.audit[v]) + 1u; }
 							UploadPassConstants(*device, ctx, constants);
 							ctx.DispatchIndirect(registry.GetBuffer(data.args[v]), 0);
 						}
@@ -621,6 +636,7 @@ namespace zen
 		_countersClearPipeline = makeComputePipeline("CsMeshletCountersClear", u8"MeshletCountersClear");
 		_slotFillPipeline = makeComputePipeline("CsMeshletSlotFill", u8"MeshletSlotFill");
 		_hierarchyClearPipeline = makeComputePipeline("CsMeshletHierarchyClear", u8"MeshletHierarchyClear");
+		_auditMeshesPipeline = makeComputePipeline("CsMeshletAuditMeshes", u8"MeshletAuditMeshes");
 		_hierarchySeedPipeline = makeComputePipeline("CsMeshletHierarchySeed", u8"MeshletHierarchySeed");
 		_hierarchyLevelPipeline = makeComputePipeline("CsMeshletHierarchyLevel", u8"MeshletHierarchyLevel");
 		_meshletCullWorkPipeline = makeComputePipeline("CsMeshletCullWork", u8"MeshletCullWork");
@@ -1077,6 +1093,38 @@ namespace zen
 			hierarchyIo.nodeOcclusion = nodeOcclusion;
 			hierarchyIo.deferNodes = nodeOcclusion;
 			hierarchyIo.hzb = nodeOcclusion ? view.hzb : RGTextureHandle{};
+			if (view.audit)
+			{
+				// 監査(MeshletHierarchyCull.md §13): インスタンス・段ごと(クリアは木のクリアのパス)と、メッシュごとの木の形(ここで 1 パス)。
+				outputs.auditInstanceCount = scene.InstanceCount();
+				outputs.auditMeshCount = scene.MeshRecordCount();
+				outputs.auditInstances = graph.CreateBuffer(u8"MeshletAuditInstances",
+					MakeRawBufferDesc((16u * 8u + uint64_t{ outputs.auditInstanceCount } * 8u) * 4u, kUavSrv | rhi::BufferUsage::CopySrc));
+				outputs.auditMeshes = graph.CreateBuffer(u8"MeshletAuditMeshes",
+					MakeRawBufferDesc((std::max)(uint64_t{ outputs.auditMeshCount }, uint64_t{ 1 }) * 22u * 4u, kUavSrv | rhi::BufferUsage::CopySrc));
+				hierarchyIo.audit = outputs.auditInstances;
+				struct AuditMeshesData final
+				{
+					RGBufferWriteAccess meshes{};
+					RGBufferReadAccess sceneMeshes{};
+				};
+				graph.AddComputePass<AuditMeshesData>(u8"MeshletAuditMeshes",
+					[&](ComputePassBuilder& builder, AuditMeshesData& data)
+					{
+						data.meshes = builder.Write(outputs.auditMeshes, rhi::PipelineAccess::UavCompute);
+						data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					},
+					[device = &_device, pipeline = _auditMeshesPipeline, base, meshCount = outputs.auditMeshCount](
+						const RenderGraphRegistry& registry, const AuditMeshesData& data, rhi::CommandContext& ctx)
+					{
+						MeshletCullConstants constants{ base };
+						constants.instanceCount = meshCount; // このパスではメッシュレコードの数
+						constants.auditUavPlusOne = registry.GetUavIndex(data.meshes) + 1u;
+						ctx.SetPipeline(pipeline);
+						UploadPassConstants(*device, ctx, constants);
+						DispatchTiled2D(ctx, (std::max)((meshCount + 63) / 64, 1u));
+					});
+			}
 			const Span<MeshletCullConstants> hierarchyBases{ graph.AllocateFrameArray<MeshletCullConstants>(1) };
 			hierarchyBases[0] = base;
 			const uint32_t levelCount{ (std::max)(scene.MaxHierarchyDepth(), 1u) }; // 葉は親の段で展開 = 段数は内部ノードの深さ
@@ -1195,6 +1243,7 @@ namespace zen
 				RGBufferWriteAccess stamps{};      // 要求の印(使用 / 要求を出すビューだけ)
 				RGBufferWriteAccess useList{};
 				RGBufferWriteAccess requestList{};
+				RGBufferWriteAccess audit{};       // 監査(主ビュー相 1)
 			};
 			graph.AddComputePass<JudgeData>(u8"MeshletCullWork",
 				[&](ComputePassBuilder& builder, JudgeData& data)
@@ -1222,6 +1271,7 @@ namespace zen
 					data.survivors = builder.Write(hierarchyIo.survivorList, rhi::PipelineAccess::UavCompute);
 					if (twoPhaseDeferred) { data.deferred = builder.Write(hierarchyIo.deferredList, rhi::PipelineAccess::UavCompute); }
 					if (occlusion) { data.hzb = builder.Read(graph.CreateSRV(view.hzb)); }
+					if (hierarchyIo.audit.IsValid()) { data.audit = builder.ReadWrite(hierarchyIo.audit, rhi::PipelineAccess::UavCompute); }
 				},
 				[device = &_device, pipeline = _meshletCullWorkPipeline, base,
 					useCapacity = streamingFeedback.useCapacity, requestCapacity = streamingFeedback.requestCapacity](
@@ -1236,6 +1286,7 @@ namespace zen
 						constants.useListCapacity = useCapacity;
 						constants.requestListCapacity = requestCapacity;
 					}
+					if (data.audit.IsValid()) { constants.auditUavPlusOne = registry.GetUavIndex(data.audit) + 1u; }
 					constants.workListSrv = registry.GetSrvIndex(data.work);
 					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
 					constants.countersSrv = registry.GetSrvIndex(data.counters);

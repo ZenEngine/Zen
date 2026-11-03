@@ -182,7 +182,7 @@ struct MeshletCullConstants
     uint swTileArgsUav; // RW raw 32 B: dispatch@0 / draw@16。相 1 の詰めの仕上げだけが書く。0xFFFFFFFF = 無効
     uint deferredNodeListUav;   // uint2 {インスタンス, ノード}: 相 1 で遮蔽により退避したノード(kHierCounterDeferredNodes 件)
     uint deferredNodeListSrv;
-    uint _padTail1;             // 16 B 境界までの詰め物(次の float4x4)
+    uint auditUavPlusOne;       // 監査(stats.Meshlet.DumpVisible のフレームの主ビュー相 1。MeshletHierarchyCull.md §13)。0 = しない、それ以外 = UAV + 1
     uint _padTail2;
     float4x4 swTileViewProj; // 現在フレームのラスタと同じジッタ込み行列(prevViewProj とは別)
 };
@@ -1416,8 +1416,20 @@ void MarkSwClusterTiles(MeshletInstanceRecord instance, float4 boundsLocal)
     }
 }
 
+// 統計: CullResolvedSlot / KeepHierarchyNode が落とした理由(スレッドごと。直前の呼び出しの結果)。描画には使わない。
+static const uint kCullReasonNone = 0;
+static const uint kCullReasonFrustum = 1;
+static const uint kCullReasonLod = 2;          // クラスタ: LOD の切り口の外(ページ化は描かない段も)
+static const uint kCullReasonContribution = 3;
+static const uint kCullReasonOccluded = 4;     // 遮蔽(相 1 は退避、単相は捨てる)
+static const uint kCullReasonBackface = 5;
+static const uint kCullReasonFine = 6;         // ノード: 細かすぎ(下に切り口が無い)
+static const uint kCullReasonCoarse = 7;       // ノード: 粗すぎ
+static uint gCullReason = 0;
+
 void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, inout uint2 deferredEntry, inout uint rasterKind)
 {
+    gCullReason = kCullReasonNone;
     ByteAddressBuffer visibleInstances = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.visibleInstancesSrv;
     const uint4 visible = visibleInstances.Load4(instanceIndex * 16); // {lodOffset, lodCount, baseOffset, 0}
     const uint m = slot - visible.z;
@@ -1445,6 +1457,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
             * instance.maxScale;
         if (!SphereInFrustum(centerWorld, radiusWorld))
         {
+            gCullReason = kCullReasonFrustum;
             return; // frustum 外は常にカリング(空きマーカーが書かれる)
         }
 
@@ -1481,6 +1494,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                 }
                 if ((cut & kClusterCutDraw) == 0)
                 {
+                    gCullReason = kCullReasonLod;
                     return; // 描かない(未常駐 / 別の段が描く)
                 }
             }
@@ -1489,6 +1503,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                 const bool parentTooCoarse = isRoot || parentError > threshold;
                 if (!(selfError <= threshold && parentTooCoarse))
                 {
+                    gCullReason = kCullReasonLod;
                     return; // この LOD レベルは cut の外(別レベルのクラスタが描く)
                 }
             }
@@ -1497,6 +1512,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
         // 寄与カリング(クラスタが小さい)。LOD の切り口とストリーミングの印の後に置く(切り口の判定は変えない)。
         if (BelowMinContribution(radiusWorld))
         {
+            gCullReason = kCullReasonContribution;
             return;
         }
 
@@ -1527,6 +1543,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
         // 単相(deferred 無し・非 debug): occluded は即カリング。二相/debug は下で振り分け(deferred/赤塗り)。
         if (occluded && gMeshletCull.occlusionDebug == 0 && gMeshletCull.deferredEnabled == 0)
         {
+            gCullReason = kCullReasonOccluded;
             return;
         }
 
@@ -1564,6 +1581,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
                 if (backfacing && !MeshletAnySlotIsTwoSided(
                         gMeshletCull.slotsSrv, meshletData, instance, header, gMeshletCull.hasTwoSidedBuckets))
                 {
+                    gCullReason = kCullReasonBackface;
                     return;
                 }
             }
@@ -1575,6 +1593,7 @@ void CullResolvedSlot(uint slot, uint instanceIndex, inout uint2 visibleEntry, i
         // それ以外(可視・または debug で occluded を赤描画)は visibleList へ。
         if (occluded && gMeshletCull.deferredEnabled != 0 && gMeshletCull.occlusionDebug == 0)
         {
+            gCullReason = kCullReasonOccluded;
             deferredEntry = uint2(instanceIndex, meshletIndex);
         }
         else
@@ -2037,7 +2056,11 @@ static const uint kHierarchyMaxLevels = 16;   // 段の上限(木の深さ ≤ m
 static const uint kHierCounterNodeTests = 160;        // 判定したノードの数(根を含む。落ちた子も数える = 判定の手間。印だけの走査は数えない)
 static const uint kHierCounterInstancesVisible = 164; // 相 1 で根が残ったインスタンス(LOD・視錐台・遮蔽を通った根が 1 本以上。木を使わないインスタンスも数える)
 static const uint kHierCounterRootsRevived = 168;     // 相 2 で今フレームの Hi-Z で見えた根(= 相 1 で遮蔽により退避したインスタンス単位の復活)
-static const uint kHierCounterNodeVisits = 172;       // 訪ねたノードの数 = 判定に残って処理されたノード(根を含む。葉も含む。公開の NodeVisits の定義に合わせる)
+static const uint kHierCounterNodeVisits = 172;       // 訪ねたノードの数 = 判定に残って処理されたノード(根を含む。葉も含む。表とログの NodeVisits は
+                                                       // これから葉 kHierCounterLeaves を引いた内部ノード = UE の NaniteStats と同じ数え方。MeshletCookQuality.md §80.3)
+// 落ちた理由(統計。相 2 で消さない = 累計)。ノード: 細かすぎ / 粗すぎ / 視錐台 / 寄与 / 遮蔽。クラスタ(判定 = Candidates): 視錐台 / LOD / 寄与 / 遮蔽 / 裏向き。
+static const uint kHierCounterNodeReasonBase = 176;   // + 4 × {0 細かすぎ, 1 粗すぎ, 2 視錐台, 3 寄与, 4 遮蔽}
+static const uint kHierCounterClusterReasonBase = 196; // + 4 × {0 視錐台, 1 LOD, 2 寄与, 3 遮蔽, 4 裏向き}
 // 起動引数は 16 B のバッファを段ごと・判定・散布・相 2 で分ける(間接引数として読むバッファを同じディスパッチの中で UAV として書かない)。
 
 // 投影誤差の下限(ノードの球の中のどのクラスタの投影誤差もこれ以上): 透視は最も遠い点の距離で割る。平行投影は距離を使わない。
@@ -2103,6 +2126,7 @@ HierarchyPruneContext MakePruneContext(MeshletInstanceRecord instance, ByteAddre
 // ノード 1 つを残すか(§8.1)。球は下の全クラスタの LOD 球・親の球・描画の球を包む(形式の版 3)ので、どの条件も平らな判定より保守的。
 bool KeepHierarchyNode(MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint nodeBase, HierarchyPruneContext ctx)
 {
+    gCullReason = kCullReasonNone;
     if (!ctx.prune)
     {
         return true;
@@ -2111,10 +2135,12 @@ bool KeepHierarchyNode(MeshletInstanceRecord instance, ByteAddressBuffer meshlet
     const uint2 errors = meshletData.Load2(nodeBase + 16); // {maxParentError, minSelfError}
     if (ctx.pruneFine && ProjectedClusterError(instance, sphere.xyz, sphere.w, asfloat(errors.x)) <= ctx.threshold)
     {
+        gCullReason = kCullReasonFine;
         return false; // 細かすぎ: 下のどのグループの親の誤差も閾値以下 = 切り口にならない
     }
     if (ctx.pruneCoarse && ProjectedClusterErrorLowerBound(instance, sphere.xyz, sphere.w, asfloat(errors.y)) > ctx.threshold)
     {
+        gCullReason = kCullReasonCoarse;
         return false; // 粗すぎ: 下のどのクラスタの自分の誤差も閾値より大きい
     }
     if (ctx.pruneBounds)
@@ -2126,10 +2152,12 @@ bool KeepHierarchyNode(MeshletInstanceRecord instance, ByteAddressBuffer meshlet
         const float margin = (length(centerWorld) + radiusWorld) * 4e-6;
         if (!SphereInFrustum(centerWorld, radiusWorld + margin))
         {
+            gCullReason = kCullReasonFrustum;
             return false;
         }
         if (ctx.pruneContribution && BelowMinContribution(radiusWorld * (1.0 + 4e-6)))
         {
+            gCullReason = kCullReasonContribution;
             return false;
         }
     }
@@ -2197,6 +2225,36 @@ void CountHierarchyStat(RWByteAddressBuffer counters, uint counterByte, bool hit
         uint unused;
         counters.InterlockedAdd(counterByte, waveCount, unused);
     }
+}
+
+// 監査(主ビュー相 1 の木の歩き方。stats.Meshlet.DumpVisible のフレームだけ。MeshletHierarchyCull.md §13)。
+// レイアウト(uint): 段ごと 8 個 × 16 段 {判定, 訪問, 細かすぎ, 粗すぎ, 視錐台, 寄与, 遮蔽, 0} の後に、インスタンスごと 8 個
+// {判定したノード, 訪ねたノード, Candidates, 描いたクラスタ, 描いた三角形, 届いた深さ + 1, LOD で落ちたクラスタ, 遮蔽で落ちたクラスタ}。
+static const uint kAuditLevelStride = 8;
+static const uint kAuditLevelBytes = 16 * kAuditLevelStride * 4;
+static const uint kAuditInstanceStride = 8;
+bool AuditEnabled()
+{
+    return gMeshletCull.auditUavPlusOne != 0;
+}
+uint AuditInstanceByte(uint instanceIndex, uint field)
+{
+    return kAuditLevelBytes + (instanceIndex * kAuditInstanceStride + field) * 4;
+}
+void AuditAdd(uint byteOffset, uint value)
+{
+    if (value != 0)
+    {
+        RWByteAddressBuffer audit = (DescriptorHandle<RWByteAddressBuffer>)(gMeshletCull.auditUavPlusOne - 1);
+        uint unused;
+        audit.InterlockedAdd(byteOffset, value, unused);
+    }
+}
+void AuditMax(uint byteOffset, uint value)
+{
+    RWByteAddressBuffer audit = (DescriptorHandle<RWByteAddressBuffer>)(gMeshletCull.auditUavPlusOne - 1);
+    uint unused;
+    audit.InterlockedMax(byteOffset, value, unused);
 }
 
 // アトミックな読み(通常の Load は同じキャッシュ行の古い値を返しうる。書き手は全部アトミック)。
@@ -2282,7 +2340,33 @@ bool EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuf
     MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint nodesOffset, uint nodeCount, uint instanceIndex, uint node,
     uint levelCounterByte, bool keep, HierarchyPruneContext ctx)
 {
+    const uint keepReason = gCullReason; // 直前の KeepHierarchyNode の理由(呼び手が keep を渡す直前に呼ぶ。相 2 の判定し直しは none)
     const bool occluded = keep && HierarchyNodeOccluded(instance, meshletData, instanceIndex, nodesOffset + node * kHierarchyNodeStrideBytes, ctx);
+    CountHierarchyStat(hierCounters, kHierCounterNodeReasonBase + 0, !keep && keepReason == kCullReasonFine);
+    CountHierarchyStat(hierCounters, kHierCounterNodeReasonBase + 4, !keep && keepReason == kCullReasonCoarse);
+    CountHierarchyStat(hierCounters, kHierCounterNodeReasonBase + 8, !keep && keepReason == kCullReasonFrustum);
+    CountHierarchyStat(hierCounters, kHierCounterNodeReasonBase + 12, !keep && keepReason == kCullReasonContribution);
+    CountHierarchyStat(hierCounters, kHierCounterNodeReasonBase + 16, occluded);
+    if (AuditEnabled())
+    {
+        // 段 = 呼び手の一覧の件数の位置(seed = 段 0、段のカーネル = その段)。相 2 の判定し直しは監査しない(定数が 0)。
+        const uint level = min((levelCounterByte - kHierCounterLevelBase) / 4, 15u);
+        const bool nodeVisible = keep && !occluded;
+        const uint levelByte = level * kAuditLevelStride * 4;
+        AuditAdd(levelByte + 0, 1u);
+        AuditAdd(levelByte + 4, nodeVisible ? 1u : 0u);
+        AuditAdd(levelByte + 8, (!keep && keepReason == kCullReasonFine) ? 1u : 0u);
+        AuditAdd(levelByte + 12, (!keep && keepReason == kCullReasonCoarse) ? 1u : 0u);
+        AuditAdd(levelByte + 16, (!keep && keepReason == kCullReasonFrustum) ? 1u : 0u);
+        AuditAdd(levelByte + 20, (!keep && keepReason == kCullReasonContribution) ? 1u : 0u);
+        AuditAdd(levelByte + 24, occluded ? 1u : 0u);
+        AuditAdd(AuditInstanceByte(instanceIndex, 0), 1u);
+        AuditAdd(AuditInstanceByte(instanceIndex, 1), nodeVisible ? 1u : 0u);
+        if (nodeVisible)
+        {
+            AuditMax(AuditInstanceByte(instanceIndex, 5), level + 1);
+        }
+    }
     EmitHierarchyNode(hierCounters, nodeListOut, workList, meshletData, nodesOffset, nodeCount, instanceIndex, node, levelCounterByte,
         keep && !occluded);
     // 相 2 で隠れたままのページ化メッシュのノードは捨てずに、印だけの走査へ(ページの使用の印を付け続ける)。
@@ -2338,6 +2422,11 @@ void CsMeshletHierarchyClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
     {
         RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
         counters.Store(word * 4, 0u);
+    }
+    if (AuditEnabled() && gMeshletCull.hierarchyLevel == 0 && word < kAuditLevelBytes / 4 + gMeshletCull.instanceCount * kAuditInstanceStride)
+    {
+        RWByteAddressBuffer audit = (DescriptorHandle<RWByteAddressBuffer>)(gMeshletCull.auditUavPlusOne - 1);
+        audit.Store(word * 4, 0u);
     }
     // 相 2 でノードを判定し直す(hierarchyNodeOcclusion の相 2): 仕事の数と段の件数・完了数を 0 に(相 2 の走査が使い直す)。
     // 葉の数・生存・退避・復活・退避ノードの数は残す。
@@ -2535,6 +2624,7 @@ void CsMeshletHierarchyRetestNodes(uint3 groupId : SV_GroupID, uint3 gtid : SV_G
         const uint nodeCount = meshletData.Load(hierarchyOffset + 4);
         const uint nodesOffset = HierarchyNodesOffset(meshletData, hierarchyOffset);
         const HierarchyPruneContext ctx = MakePruneContext(instance, meshletData, threshold);
+        gCullReason = kCullReasonNone; // keep = true で呼ぶ(LOD・視錐台は相 1 で通っている)
         const bool visible = EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount,
             entry.x, entry.y, kHierCounterLevelBase, true, ctx);
         // 統計: 退避した根が今フレームで見えた = インスタンス単位の復活(木の根の番号と比べる。木は ≤ 32 本)。
@@ -2574,10 +2664,28 @@ void CsMeshletCullWork(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID
         slot = reservation.z + (work.y - reservation.x);
         CullResolvedSlot(slot, work.x, visibleEntry, deferredEntry, rasterKind);
     }
+    const uint clusterReason = valid ? gCullReason : kCullReasonNone;
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 0, clusterReason == kCullReasonFrustum);
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 4, clusterReason == kCullReasonLod);
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 8, clusterReason == kCullReasonContribution);
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 12, clusterReason == kCullReasonOccluded);
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 16, clusterReason == kCullReasonBackface);
     ApplyVertexRefinePhase1(visibleEntry, deferredEntry, rasterKind, gtid.x); // グループの全スレッド(分岐の外)
     // 担当(平らな判定と同じ規則): 2 区画に詰める構成だけ分類どおり、それ以外は全部 HW。
     const bool visible = visibleEntry.y != kEmptyMeshlet;
     const bool sw = visible && gMeshletCull.partitionByRasterClass != 0 && rasterKind == kCompactKindSw;
+    if (valid && AuditEnabled())
+    {
+        AuditAdd(AuditInstanceByte(work.x, 2), 1u);
+        AuditAdd(AuditInstanceByte(work.x, 6), clusterReason == kCullReasonLod ? 1u : 0u);
+        AuditAdd(AuditInstanceByte(work.x, 7), clusterReason == kCullReasonOccluded ? 1u : 0u);
+        if (visible)
+        {
+            const MeshletInstanceRecord auditInstance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, work.x);
+            AuditAdd(AuditInstanceByte(work.x, 3), 1u);
+            AuditAdd(AuditInstanceByte(work.x, 4), MeshletTriangleCount(LoadMeshletHeader(auditInstance.MeshletData(), work.y)));
+        }
+    }
     if (visible)
     {
         // スロットの bit(担当ごとの bitset。語ごとの popcount が詰めの順位になる = 密リストの並びはスロット順のまま)。
@@ -2795,5 +2903,110 @@ void CsMeshletBitScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThread
     {
         RWByteAddressBuffer compactedClass = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.compactedClassUav;
         compactedClass.Store(outIndex * 4, sw ? 1u : 0u);
+    }
+}
+
+// メッシュごとの監査(stats.Meshlet.DumpVisible のフレームだけ。MeshletHierarchyCull.md §13)。1 スレッド = 1 メッシュレコード(instanceCount = レコード数)。
+// 出力 22 uint / メッシュ: {全クラスタ, 全三角形, 根のクラスタ(= いちばん粗い段), 根の三角形, 木の数, ノード数, 葉, 最大の深さ(根 = 0), 内部ノード,
+// 子の数の分布 1〜8(内部ノード)× 8, 葉のメンバーの合計, 旗(bit0 ページ化 / bit1 木あり / bit2 走査の積み上げが溢れた), 誤差 0 のクラスタ(= いちばん細かい段),
+// 根のクラスタの誤差の最大(float のビット), その根の LOD 球の半径(float のビット)}。
+static const uint kAuditMeshValues = 22;
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletAuditMeshes(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint mesh = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    if (mesh >= gMeshletCull.instanceCount || !AuditEnabled())
+    {
+        return;
+    }
+    RWByteAddressBuffer audit = (DescriptorHandle<RWByteAddressBuffer>)(gMeshletCull.auditUavPlusOne - 1);
+    ByteAddressBuffer meshes = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.meshesSrv;
+    const uint recordBase = mesh * kMeshletMeshStrideBytes;
+    const uint cullInfoOffset = meshes.Load(recordBase + 28);
+    const uint totalMeshlets = meshes.Load(recordBase + 44);
+    const uint meshletSrv = meshes.Load(recordBase + 52);
+    const uint hierarchyOffset = meshes.Load(recordBase + 72);
+    uint values[kAuditMeshValues];
+    for (uint i = 0; i < kAuditMeshValues; ++i)
+    {
+        values[i] = 0;
+    }
+    if (totalMeshlets != 0 && meshletSrv != 0)
+    {
+        ByteAddressBuffer data = nonuniform((DescriptorHandle<ByteAddressBuffer>)meshletSrv); // スレッドごとに違うメッシュ
+        values[0] = totalMeshlets;
+        bool paged = false;
+        if (cullInfoOffset != 0)
+        {
+            paged = (data.Load4(cullInfoOffset + totalMeshlets * kMeshletCullInfoStrideBytes).w & kStreamHeaderFlagPaged) != 0;
+        }
+        values[18] |= paged ? 1u : 0u;
+        for (uint m = 0; m < totalMeshlets; ++m)
+        {
+            const uint triangles = MeshletTriangleCount(LoadMeshletHeader(data, m));
+            values[1] += triangles;
+            if (cullInfoOffset != 0)
+            {
+                const ClusterCullInfo cull = LoadClusterCullInfo(data, cullInfoOffset, m);
+                if (cull.parentError > 1e30)
+                {
+                    values[2] += 1;
+                    values[3] += triangles;
+                    if (asuint(cull.lodError) >= values[20])
+                    {
+                        values[20] = asuint(cull.lodError); // 非負の float はビットの大小 = 値の大小
+                        values[21] = asuint(cull.lodRadius);
+                    }
+                }
+                values[19] += cull.lodError <= 0.0 ? 1u : 0u;
+            }
+        }
+        if (hierarchyOffset != 0 && data.Load(hierarchyOffset + 12) == kHierarchyFormatVersion)
+        {
+            values[18] |= 2u;
+            const uint treeCount = min(data.Load(hierarchyOffset + 0), 32u);
+            const uint nodeCount = data.Load(hierarchyOffset + 4);
+            const uint nodesOffset = HierarchyNodesOffset(data, hierarchyOffset);
+            values[4] = treeCount;
+            values[5] = nodeCount;
+            uint2 stack[128]; // {ノード, 深さ}
+            for (uint tree = 0; tree < treeCount; ++tree)
+            {
+                uint top = 0;
+                stack[top++] = uint2(data.Load(hierarchyOffset + (4u + tree) * 4u), 0u);
+                while (top > 0)
+                {
+                    const uint2 item = stack[--top];
+                    const uint nodeBase = nodesOffset + item.x * kHierarchyNodeStrideBytes;
+                    const uint2 children = data.Load2(nodeBase + 24); // {firstChild, childCount}
+                    const uint2 members = data.Load2(nodeBase + 32);  // {memberOffset, memberCount}
+                    values[7] = max(values[7], item.y);
+                    if (members.y != 0)
+                    {
+                        values[6] += 1;
+                        values[17] += members.y;
+                        continue;
+                    }
+                    values[8] += 1;
+                    values[9 + clamp(children.y, 1u, 8u) - 1] += 1;
+                    for (uint c = 0; c < children.y; ++c)
+                    {
+                        if (top < 128)
+                        {
+                            stack[top++] = uint2(children.x + c, item.y + 1);
+                        }
+                        else
+                        {
+                            values[18] |= 4u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (uint i = 0; i < kAuditMeshValues; ++i)
+    {
+        audit.Store((mesh * kAuditMeshValues + i) * 4, values[i]);
     }
 }

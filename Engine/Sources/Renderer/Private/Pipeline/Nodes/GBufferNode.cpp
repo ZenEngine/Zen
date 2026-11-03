@@ -350,6 +350,7 @@ namespace zen
 				VisBufferOutput visBuffer{};
 				// 描画量の計数(stats.Meshlet): MaxFramesInFlight 前の結果を読んで集計・ログ(無効なら何もしない)。
 				_meshletStats->BeginFrame(view.FrameIndex());
+				cullView.audit = _meshletStats->DumpRequested(); // 監査(MeshletHierarchyCull.md §13): 書き出しのフレームの主ビュー相 1
 				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
 				bool legacyComposited{ false };   // インターリーブ順 = レガシーを相1 直後に描き済み(リゾルブは相2 の後)
 				RGTextureHandle interleavedPreLegacyDepth{}; // インターリーブ順: レガシー描画前の深度(レガシー無し = 無効)

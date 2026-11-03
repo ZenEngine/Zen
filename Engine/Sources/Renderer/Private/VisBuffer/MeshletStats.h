@@ -39,7 +39,9 @@ namespace zen
 		// [28] 判定したノード(落ちた子を含む)/ [29] 相 1 で根が残ったインスタンス / [30] 相 2 で見えた根 / [31] 訪ねたノード(残って処理された)
 		// (木のカウンタ byte 160..175 の写し。木の経路だけ。相 2 の後は相 1 + 相 2 の累計 = MeshletCull.slang の kHierCounterNodeTests /
 		// InstancesVisible / RootsRevived / NodeVisits)。
-		static constexpr uint32_t kValuesPerSlot{ 32 };
+		// [32..36] ノードが落ちた理由 {細かすぎ, 粗すぎ, 視錐台, 寄与, 遮蔽} / [37..41] クラスタ(Candidates)が落ちた理由 {視錐台, LOD, 寄与, 遮蔽, 裏向き}
+		// (木のカウンタ byte 176..215 の写し。相 2 の後は累計 = MeshletCull.slang の kHierCounterNodeReasonBase / kHierCounterClusterReasonBase)。
+		static constexpr uint32_t kValuesPerSlot{ 42 };
 		static constexpr uint32_t kSlotCount{ static_cast<uint32_t>(Slot::Count) };
 
 		/**
@@ -74,6 +76,9 @@ namespace zen
 
 		/** stats.Meshlet か stats.MicroPoly が有効か(無効なら呼び出し側は AddCount を積まない)。 */
 		[[nodiscard]] static bool Enabled();
+
+		/** 今フレームが可視リストの書き出し(stats.Meshlet.DumpVisible)を写すフレームか(BeginFrame の後)。主ビューの監査の旗に使う。 */
+		[[nodiscard]] bool DumpRequested() const noexcept { return _dumpRequested; }
 
 		/** フレームの頭で呼ぶ: MaxFramesInFlight 前の結果を読んで集計し、N フレームごとにログへ出す。 */
 		void BeginFrame(uint64_t frameIndex);
@@ -115,5 +120,13 @@ namespace zen
 		std::array<uint64_t, kSlotCount> _dumpReadbackBytes{};
 		std::array<uint32_t, kSlotCount> _dumpCapacity{};
 		std::string _dumpSnapshot{};   // 写したときのインスタンス / メッシュレコードの控え(テキスト)
+		// 監査(MeshletHierarchyCull.md §13): 主ビュー相 1 の木の歩き方(段・インスタンス)とメッシュの木の形。書き出しのファイルへ L / A / T の行で足す。
+		rhi::BufferHandle _auditInstancesReadback{};
+		rhi::BufferHandle _auditMeshesReadback{};
+		uint64_t _auditInstancesBytes{ 0 };
+		uint64_t _auditMeshesBytes{ 0 };
+		uint32_t _auditInstanceCount{ 0 };
+		uint32_t _auditMeshCount{ 0 };
+		bool _auditCopied{ false };
 	};
 }

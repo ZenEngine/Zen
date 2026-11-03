@@ -122,6 +122,13 @@ namespace zen
 				_device.DestroyBuffer(buffer);
 			}
 		}
+		for (const rhi::BufferHandle buffer : { _auditInstancesReadback, _auditMeshesReadback })
+		{
+			if (buffer.IsValid())
+			{
+				_device.DestroyBuffer(buffer);
+			}
+		}
 	}
 
 	void MeshletStats::WriteVisibleDump()
@@ -165,6 +172,56 @@ namespace zen
 				out << line;
 			}
 			total += count;
+		}
+		if (_auditCopied)
+		{
+			// 監査(MeshletHierarchyCull.md §13)。L = 段ごと {段, 判定, 訪問, 細かすぎ, 粗すぎ, 視錐台, 寄与, 遮蔽}、
+			// A = インスタンスごと {インスタンス, 判定したノード, 訪ねたノード, Candidates, 描いたクラスタ, 描いた三角形, 届いた深さ + 1, LOD で落ちた, 遮蔽で落ちた}
+			// (判定 0 は省く)、T = メッシュレコードごと(MeshletCull.slang の CsMeshletAuditMeshes の 22 値)。
+			const auto* audit{ static_cast<const uint32_t*>(_device.GetMappedAddress(_auditInstancesReadback)) };
+			std::string line{};
+			for (uint32_t level{ 0 }; level < 16; ++level)
+			{
+				line = "L " + std::to_string(level);
+				for (uint32_t k{ 0 }; k < 7; ++k)
+				{
+					line += ' ';
+					line += std::to_string(audit[level * 8 + k]);
+				}
+				out << line << '\n';
+			}
+			for (uint32_t i{ 0 }; i < _auditInstanceCount; ++i)
+			{
+				const uint32_t* v{ audit + 128 + i * 8 };
+				if (v[0] == 0 && v[2] == 0)
+				{
+					continue;
+				}
+				line = "A " + std::to_string(i);
+				for (uint32_t k{ 0 }; k < 8; ++k)
+				{
+					line += ' ';
+					line += std::to_string(v[k]);
+				}
+				out << line << '\n';
+			}
+			const auto* meshes{ static_cast<const uint32_t*>(_device.GetMappedAddress(_auditMeshesReadback)) };
+			for (uint32_t m{ 0 }; m < _auditMeshCount; ++m)
+			{
+				const uint32_t* v{ meshes + m * 22 };
+				if (v[0] == 0)
+				{
+					continue;
+				}
+				line = "T " + std::to_string(m);
+				for (uint32_t k{ 0 }; k < 22; ++k)
+				{
+					line += ' ';
+					line += std::to_string(v[k]);
+				}
+				out << line << '\n';
+			}
+			_auditCopied = false;
 		}
 		ZEN_LOG(LogMeshletStats, Info, u8"[MeshletStats] 可視リストを書き出しました: {Count} 件 → {Path}", total, pathValue.c_str());
 	}
@@ -262,9 +319,21 @@ namespace zen
 				if (_sums[slot][28] != 0)
 				{
 					// 木の統計(MeshletCull.slang の kHierCounterNodeTests / InstancesVisible / RootsRevived / NodeVisits)。相 2 の行は相 1 + 相 2 の累計。
+					// nodeVisits = 訪ねた内部ノード(根を含み葉を除く = カウンタ [31] − 葉 [8])、leafVisits = 訪ねた葉(stats.MicroPoly と同じ数え方)。
+					const uint64_t leafVisits{ avg(8) };
+					const uint64_t visits{ avg(31) };
 					ZEN_LOG(LogMeshletStats, Info,
-						u8"[MeshletStatsHier] {Frames}f avg {Slot}: nodeVisits {NodeVisits} nodeTests {NodeTests} instancesVisible {InstancesVisible} rootsRevived {RootsRevived}",
-						_samples[slot], kSlotNames[slot], avg(31), avg(28), avg(29), avg(30));
+						u8"[MeshletStatsHier] {Frames}f avg {Slot}: nodeVisits {NodeVisits} leafVisits {LeafVisits} nodeTests {NodeTests} "
+						u8"instancesVisible {InstancesVisible} rootsRevived {RootsRevived}",
+						_samples[slot], kSlotNames[slot], visits >= leafVisits ? visits - leafVisits : 0u, leafVisits, avg(28), avg(29), avg(30));
+				}
+				if (_sums[slot][28] != 0)
+				{
+					// 落ちた理由(MeshletCull.slang の kHierCounterNodeReasonBase / kHierCounterClusterReasonBase)。相 2 の行は相 1 + 相 2 の累計。
+					ZEN_LOG(LogMeshletStats, Info,
+						u8"[MeshletStatsReasons] {Frames}f avg {Slot}: node fine {NF} coarse {NC} frustum {NFr} contribution {NCo} occluded {NO} / "
+						u8"cluster frustum {CFr} lod {CL} contribution {CCo} occluded {CO} backface {CB}",
+						_samples[slot], kSlotNames[slot], avg(32), avg(33), avg(34), avg(35), avg(36), avg(37), avg(38), avg(39), avg(40), avg(41));
 				}
 				if (_sums[slot][23] != 0)
 				{
@@ -329,6 +398,49 @@ namespace zen
 		base.visibleMeshletCapacity = cull.capacity;
 		base.dumpUav = kNoDumpUav;
 		base.dumpCapacity = 0;
+
+		// 監査(MeshletHierarchyCull.md §13): 主ビュー相 1 の木の歩き方とメッシュの木の形を、書き出しと同じフレームで写す。
+		if (_dumpRequested && slot == Slot::MainPhase1 && cull.auditInstances.IsValid() && cull.auditMeshes.IsValid())
+		{
+			const uint64_t instancesBytes{ (16u * 8u + uint64_t{ cull.auditInstanceCount } * 8u) * 4u };
+			const uint64_t meshesBytes{ (std::max)(uint64_t{ cull.auditMeshCount }, uint64_t{ 1 }) * 22u * 4u };
+			const auto ensure = [this](rhi::BufferHandle& buffer, uint64_t& bytes, const uint64_t need, const char8_t* name)
+			{
+				if (!buffer.IsValid() || bytes < need)
+				{
+					if (buffer.IsValid())
+					{
+						_device.DestroyBuffer(buffer);
+					}
+					buffer = _device.CreateBuffer({ .sizeInBytes = need, .usage = rhi::BufferUsage::CopyDst,
+						.memory = rhi::MemoryAccess::Readback, .debugName = name });
+					bytes = need;
+				}
+			};
+			ensure(_auditInstancesReadback, _auditInstancesBytes, instancesBytes, u8"MeshletAuditInstancesReadback");
+			ensure(_auditMeshesReadback, _auditMeshesBytes, meshesBytes, u8"MeshletAuditMeshesReadback");
+			_auditInstanceCount = cull.auditInstanceCount;
+			_auditMeshCount = cull.auditMeshCount;
+			_auditCopied = true;
+			struct AuditCopyData
+			{
+				RGBufferReadAccess instances{};
+				RGBufferReadAccess meshes{};
+			};
+			graph.AddComputePass<AuditCopyData>(u8"MeshletAuditReadback",
+				[&](ComputePassBuilder& builder, AuditCopyData& data)
+				{
+					data.instances = builder.Read(cull.auditInstances, rhi::PipelineAccess::CopySrc);
+					data.meshes = builder.Read(cull.auditMeshes, rhi::PipelineAccess::CopySrc);
+					builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
+				},
+				[instancesReadback = _auditInstancesReadback, meshesReadback = _auditMeshesReadback, instancesBytes, meshesBytes](
+					const RenderGraphRegistry& registry, const AuditCopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(instancesReadback, 0, registry.GetBuffer(data.instances), 0, instancesBytes);
+					ctx.CopyBuffer(meshesReadback, 0, registry.GetBuffer(data.meshes), 0, meshesBytes);
+				});
+		}
 
 		// 可視リストの書き出し(主ビューの相 1 / 相 2 とカスケード。カスケードはカスケード間の重なりの計測用 = MeshletCookQuality.md §76)。
 		const int32_t dumpPhase{ static_cast<int32_t>(slot) };
@@ -483,7 +595,7 @@ namespace zen
 				if (data.hierarchy.IsValid())
 				{
 					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);
-					ctx.CopyBuffer(readback, offset + 28 * 4, registry.GetBuffer(data.hierarchy), 160, 4 * 4); // kHierCounterNodeTests .. NodeVisits
+					ctx.CopyBuffer(readback, offset + 28 * 4, registry.GetBuffer(data.hierarchy), 160, 14 * 4); // kHierCounterNodeTests .. 落ちた理由
 				}
 				if (data.dump.IsValid())
 				{
@@ -497,10 +609,10 @@ namespace zen
 			uint32_t* v{ values + (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kValuesPerSlot };
 			v[8] = 0;
 			v[9] = 0;
-			v[28] = 0;
-			v[29] = 0;
-			v[30] = 0;
-			v[31] = 0;
+			for (uint32_t i{ 28 }; i < kValuesPerSlot; ++i)
+			{
+				v[i] = 0;
+			}
 		}
 	}
 }

@@ -49,6 +49,9 @@ namespace zen
 	/** カリングのビューパラメータ(フラスタム平面はワールド空間・法線内向き)。 */
 	struct MeshletCullViewParams final
 	{
+		// 監査(stats.Meshlet.DumpVisible のフレームの主ビュー相 1。MeshletHierarchyCull.md §13): 木の歩き方をインスタンス・段ごとに、
+		// メッシュの木の形をメッシュごとに数えて MeshletCullOutputs::auditInstances / auditMeshes へ出す。
+		bool audit{ false };
 		float frustumPlanes[6][4]{};
 		Vector3f cameraPos{};
 		float lodScale{ 0.0f };          // 投影誤差換算係数(誤差[world]*lodScale/距離 = px)
@@ -153,6 +156,12 @@ namespace zen
 	/** カリングの出力(後段 = VisBuffer ラスタが消費)。 */
 	struct MeshletCullOutputs final
 	{
+		// 監査(MeshletCullViewParams::audit のときだけ有効)。auditInstances = 段ごと 8 uint × 16 + インスタンスごと 8 uint、
+		// auditMeshes = メッシュレコードごと 22 uint(MeshletCull.slang の CsMeshletAuditMeshes)。
+		RGBufferHandle auditInstances{};
+		RGBufferHandle auditMeshes{};
+		uint32_t auditInstanceCount{ 0 };
+		uint32_t auditMeshCount{ 0 };
 		// [byte0]=可視インスタンス数 [byte4]=合計スロット数 [byte8]=相1の生存クラスタ数(詰め後。
 		// 相2の追記詰めベース+相2ラスタの slotBase)[byte12]=相2の復活クラスタ数(二相のみ)
 		// [byte16]=HW 担当の数(詰め後。2 区画に詰めたときの SW 区画の先頭。詰めない経路では未定義)。32B。
@@ -284,6 +293,7 @@ namespace zen
 		rhi::PipelineHandle _slotFillPipeline{};
 		// 段ごとの走査と bit の詰め(Docs/Design/MeshletHierarchyCull.md §8)。
 		rhi::PipelineHandle _hierarchyClearPipeline{};
+		rhi::PipelineHandle _auditMeshesPipeline{}; // 監査(CsMeshletAuditMeshes)
 		rhi::PipelineHandle _hierarchySeedPipeline{};
 		rhi::PipelineHandle _hierarchyLevelPipeline{};
 		rhi::PipelineHandle _meshletCullWorkPipeline{};

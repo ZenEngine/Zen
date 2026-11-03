@@ -34,16 +34,16 @@ struct MeshletStatsConstants
 };
 ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
 
-static const uint kMeshletStatsValues = 32; // C++ の MeshletStats::kValuesPerSlot と同じ([28..31] は C++ が木のカウンタを写す)
+static const uint kMeshletStatsValues = 42; // C++ の MeshletStats::kValuesPerSlot と同じ([28..41] は C++ が木のカウンタを写す)
 
 [numthreads(32, 1, 1)]
 [shader("compute")]
 void CsMeshletStatsClear(uint3 dtid : SV_DispatchThreadID)
 {
     RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
-    if (dtid.x < kMeshletStatsValues)
+    for (uint i = dtid.x; i < kMeshletStatsValues; i += 32)
     {
-        stats.Store(dtid.x * 4, 0);
+        stats.Store(i * 4, 0);
     }
     if (dtid.x == 0 && gMeshletStats.dumpUav != 0xFFFFFFFFu)
     {
