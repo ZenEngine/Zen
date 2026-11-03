@@ -25,6 +25,7 @@ struct MeshletStatsConstants
                                //           [21] Σ頂点 [22] Σ32·ceil(頂点/32)
                                //           多材質クラスタ(Docs/Design/MeshletMultiMaterialClusters.md §5): [23] クラスタ [24] 三角形 [25] Σ範囲数
                                //           [26] 範囲の描画の分類(Masked / 両面)が 2 種以上 = 複数のバケット(影は複数のビン)で起動されるクラスタ
+                               //           [27] Σ頂点(全クラスタ。stats.MicroPoly の Verts)
     uint dumpUav;              // 可視リストの書き出し(stats.Meshlet.DumpVisible)。0xFFFFFFFF = 書かない。[0] 件数、byte 16 から uint2 {instance, meshlet}
     uint dumpCapacity;         // 書き出しの最大件数
     uint _pad0;
@@ -33,7 +34,7 @@ struct MeshletStatsConstants
 };
 ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
 
-static const uint kMeshletStatsValues = 27; // C++ の MeshletStats::kValuesPerSlot と同じ
+static const uint kMeshletStatsValues = 28; // C++ の MeshletStats::kValuesPerSlot と同じ
 
 [numthreads(32, 1, 1)]
 [shader("compute")]
@@ -108,6 +109,7 @@ void CsMeshletStatsCount(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThread
     RWByteAddressBuffer stats = (DescriptorHandle<RWByteAddressBuffer>)gMeshletStats.statsUav;
     stats.InterlockedAdd(0, 1);
     stats.InterlockedAdd(4, triangles);
+    stats.InterlockedAdd(108, MeshletVertexCount(header)); // [27] 全クラスタの頂点
     if (sw)
     {
         stats.InterlockedAdd(8, 1);

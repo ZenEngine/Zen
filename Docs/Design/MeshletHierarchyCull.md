@@ -381,3 +381,22 @@ Work Lists Tier 2 の continuation にそのまま載る形。狙いは 2 つ: (
 - 直接光だけの画の差は最大 1/255(c02 の最大 7 は水面 = 比べない範囲)。
 - **効かない**: 段ごとに受光面の HZB を読む費用(段のカーネル +0.03 ms)が、判定の削減(−6〜19%)を上回る。主ビューと違い、影の判定の大半は
   受光面の粗い判定では落ちない大きなノード(`MinHzbTexels 32` では大きいノードの判定が飛ばされる)。既定はオフのまま。
+
+## 11. マイクロポリゴンの描画量の表 `stats.MicroPoly`(2026-11-03)
+- 画面の右上に、メッシュレットの描画量を表で出す(UE の `NaniteStats` と同じ使い方。名前はエンジン固有語を避けて一般名詞寄りに = ユーザー決定)。
+  - `stats.MicroPoly`(引数なし)/ `main` = 主ビュー(列 = Main = 相 1 / Post = 相 2 / Total)
+  - `stats.MicroPoly shadow` = 影の全カスケード(列 = Cascade0〜3 / Total)、`shadow 0〜3` = 1 カスケード
+  - `stats.MicroPoly list` = ビューの一覧(ログ)、`off` = 消す
+- 行の名前は「意味が分かりやすい方」(ユーザー決定): UE の NaniteStats と同じで明確な語(NodeVisits / Clusters* / Tris / Verts)はそのまま、曖昧なものは
+  Zen の語(UE の Post-Cull → Instances、Candidates → Leaves = 数えているのは木の葉でクラスタではない)。Pre-Cull は出さない。
+  Instances(可視インスタンス = カリングの counters[0])/ ClusterSlots(可視インスタンスのクラスタの枠の合計 = 全 LOD)/ NodeVisits(木の段で判定した仕事 =
+  階層カリングのカウンタ)/ Leaves(葉 = DAG のグループ)/ ClustersSW / ClustersHW / Clusters / Tris / Verts(全クラスタの頂点。集計の [27] を足した)/
+  Masked(Masked の範囲を持つクラスタ)/ Roots(根のクラスタ)。Total の列は足せる行(Clusters 系・Tris・Verts)だけ。
+- 仕組み: 数は `stats.Meshlet` と同じ GPU の集計(`MeshletStats`。表示中は `stats.Meshlet 0` でも計数のパスを積む = GPU 約 0.45 ms 増える)。
+  読み戻した直近の 1 フレーム(MaxFramesInFlight フレーム前。平均しない)をパス定数で S2H の印字パス(`MicroPolyStatsPass` / `MicroPolyStats.slang`)へ渡す。
+  置き場所は SceneOverlay ノード(ゲームの view でも残る。置き換え表示 = DebugView / Wireframe では出ない)。表の外の画素はシェーダがすぐ捨てる。
+- Post の列: Instances / ClusterSlots は相 1 のカウンタの写し(Main と同じ)なので "-"。木のカウンタは相 2 で消さない(`MeshletHierarchyClear2`)ので、
+  Leaves は累計 − Main = 相 2 の分を出す。NodeVisits はノードの遮蔽が有効(既定 2)なら相 2 で 0 から数え直した値、無効なら累計 − Main。
+- テスト `MicroPolyStats.CommandSelectsView`(引数の解釈)/ `TableIsDrawnOnlyInsideItsRectangle`(表の外の画素はバイト一致 = 計数のパスも表も
+  シーンの描画に影響しない・表の中は変わる)。
+- 数の合計は毎回同じ(原子演算の順に依らない)。読み戻しがまだのビューは "-"。1 つの描画パイプラインの主ビューを想定する(`stats.Meshlet` と同じ制限)。

@@ -6,6 +6,9 @@
 #include "../../Debug/DebugDrawPass.h"
 #include "../../Debug/HistoryDebugPass.h"
 #include "../../Editor/TerrainBrushRingPass.h"
+#include "../../Debug/MicroPolyStatsPass.h"
+#include "GBufferNode.h"
+#include "../../VisBuffer/MeshletStats.h"
 
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/TerrainEditSession.h>
@@ -33,6 +36,7 @@ namespace zen
 	{
 		_debugDrawPass = std::make_unique<DebugDrawPass>(context.device, context.shaders, context.psoCache);
 		_historyDebugPass = std::make_unique<HistoryDebugPass>(context.device, context.shaders, context.psoCache);
+		_microPolyStatsPass = std::make_unique<MicroPolyStatsPass>(context.device, context.shaders, context.psoCache);
 		if (context.settings.editorOverlays)
 		{
 			_gridPass = std::make_unique<GridPass>(context.device, context.shaders, context.psoCache);
@@ -95,6 +99,16 @@ namespace zen
 		{
 			ldrColor = _historyDebugPass->AddPass(graph, view, ldrColor, sceneDepth, historyDebugMode,
 				ctx.state.historyDebugHistory);
+		}
+
+		// ---- マイクロポリゴンの描画量の表(stats.MicroPoly): メッシュレットの集計(GBuffer ノードが持つ MeshletStats)の直近の値を右上へ。 ----
+		// 表示の真実はコンソールのコマンド(off なら何も積まない)。値は読み戻し済み = パス定数で渡す(グラフのリソースは読まない)。
+		if (MeshletStats::CurrentOverlayView() != MeshletStats::OverlayView::Off)
+		{
+			if (GBufferNode* const gbuffer{ ctx.pipeline.FindNode<GBufferNode>() }; gbuffer != nullptr)
+			{
+				ldrColor = _microPolyStatsPass->AddPass(graph, ldrColor, gbuffer->Stats(), ctx.outputWidth, ctx.outputHeight);
+			}
 		}
 
 		ctx.Write<FinalColorProduct>(ldrColor);

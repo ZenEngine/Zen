@@ -35,8 +35,33 @@ namespace zen
 			Count,
 		};
 		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)、
-		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方、[23..26] 多材質クラスタ(MeshletStats.slang)。
-		static constexpr uint32_t kValuesPerSlot{ 27 };
+		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方、[23..26] 多材質クラスタ、[27] 全クラスタの頂点(MeshletStats.slang)。
+		static constexpr uint32_t kValuesPerSlot{ 28 };
+		static constexpr uint32_t kSlotCount{ static_cast<uint32_t>(Slot::Count) };
+
+		/**
+		* `stats.MicroPoly` の画面の表で選んだビュー(コンソールのコマンド。ゲームスレッドが書き、描画が読む)。Off 以外では計数のパスを積む
+		* (stats.Meshlet が 0 でも)。表は MicroPolyStatsPass(SceneOverlay ノード)。
+		*/
+		enum class OverlayView : uint32_t
+		{
+			Off = 0,
+			Main,     // 主ビュー(Main = 相 1 / Post = 相 2 / Total)
+			Shadow,   // 影の全カスケード(0〜3 / Total)
+			Cascade0, // 影の 1 カスケード
+			Cascade1,
+			Cascade2,
+			Cascade3,
+		};
+		[[nodiscard]] static OverlayView CurrentOverlayView() noexcept;
+
+		/** 直近に読み戻した各スロットの値(平均しない = MaxFramesInFlight フレーム前の 1 フレーム)。validMask = 読めたスロット(Slot の bit)。 */
+		struct LatestValues final
+		{
+			std::array<std::array<uint32_t, kValuesPerSlot>, kSlotCount> values{};
+			uint32_t validMask{ 0 };
+		};
+		[[nodiscard]] const LatestValues& Latest() const noexcept { return _latest; }
 
 		MeshletStats(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~MeshletStats();
@@ -44,7 +69,7 @@ namespace zen
 		MeshletStats(const MeshletStats&) = delete;
 		MeshletStats& operator=(const MeshletStats&) = delete;
 
-		/** stats.Meshlet が有効か(無効なら呼び出し側は AddCount を積まない)。 */
+		/** stats.Meshlet か stats.MicroPoly が有効か(無効なら呼び出し側は AddCount を積まない)。 */
 		[[nodiscard]] static bool Enabled();
 
 		/** フレームの頭で呼ぶ: MaxFramesInFlight 前の結果を読んで集計し、N フレームごとにログへ出す。 */
@@ -58,7 +83,7 @@ namespace zen
 			RGBufferHandle rangeArgs, bool appendRange, bool swSplit, Slot slot);
 
 	private:
-		static constexpr uint32_t kSlotCount{ static_cast<uint32_t>(Slot::Count) };
+		LatestValues _latest{};
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _clearPipeline{};

@@ -10,6 +10,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -25,6 +26,63 @@ namespace zen
 
 		CVarInt GCVarStatsMeshlet(u8"stats.Meshlet", 0,
 			u8"メッシュレットの描画量(可視クラスタ数・三角形数。主ビュー相 1/2・CSM カスケード)を N フレームごとの平均でログ出力(0=Off)");
+
+		// stats.MicroPoly の表示するビュー(MeshletStats::OverlayView。0 = off)。
+		std::atomic<uint32_t> GMicroPolyView{ 0 };
+
+		void LogMicroPolyViews()
+		{
+			ZEN_LOG(LogMeshletStats, Info, u8"stats.MicroPoly のビュー: (引数なし)/ main = 主ビュー(Main = 相 1 / Post = 相 2)、shadow = 影の全カスケード、"
+				u8"shadow 0〜3 = 影の 1 カスケード、off = 消す");
+		}
+
+		// マイクロポリゴンの描画量の表を画面に出す(引数で主ビュー / 影を選ぶ)。計数は stats.Meshlet と同じ GPU の集計。
+		ConsoleCommand GCmdStatsMicroPoly{ u8"stats.MicroPoly",
+			u8"マイクロポリゴンの描画量(インスタンス・木の段・クラスタ・三角形・頂点)を画面の右上に表で出す: "
+			u8"(引数なし)/ main = 主ビュー、shadow [0-3] = 影(全カスケード / 1 カスケード)、list = ビューの一覧(ログ)、off = 消す",
+			[](const Span<const StringView> args)
+			{
+				using View = MeshletStats::OverlayView;
+				View view{ View::Main };
+				if (!args.empty())
+				{
+					const StringView first{ args[0] };
+					if (first.EqualsIgnoreCase(u8"off") || first.Equals(u8"0"))
+					{
+						view = View::Off;
+					}
+					else if (first.EqualsIgnoreCase(u8"main") || first.EqualsIgnoreCase(u8"primary") || first.Equals(u8"1"))
+					{
+						view = View::Main;
+					}
+					else if (first.EqualsIgnoreCase(u8"shadow"))
+					{
+						view = View::Shadow;
+						if (args.size() > 1)
+						{
+							const StringView index{ args[1] };
+							if (index.Len() != 1 || index[0] < u8'0' || index[0] > u8'3')
+							{
+								ZEN_LOG(LogMeshletStats, Warning, u8"stats.MicroPoly shadow の番号は 0〜3: {Index}", index);
+								return;
+							}
+							view = static_cast<View>(static_cast<uint32_t>(View::Cascade0) + static_cast<uint32_t>(index[0] - u8'0'));
+						}
+					}
+					else if (first.EqualsIgnoreCase(u8"list"))
+					{
+						LogMicroPolyViews();
+						return;
+					}
+					else
+					{
+						ZEN_LOG(LogMeshletStats, Warning, u8"stats.MicroPoly: 知らない引数 {Arg}", first);
+						LogMicroPolyViews();
+						return;
+					}
+				}
+				GMicroPolyView.store(static_cast<uint32_t>(view), std::memory_order::relaxed);
+			} };
 
 		CVarString GCVarStatsMeshletDump(u8"stats.Meshlet.DumpVisible", u8"",
 			u8"stats.Meshlet のログを出すたびに、主ビューの可視クラスタ・インスタンス・メッシュレコードをこのパスへ書き出す(空=Off。上書き)");
@@ -113,7 +171,12 @@ namespace zen
 
 	bool MeshletStats::Enabled()
 	{
-		return GCVarStatsMeshlet.Get() > 0;
+		return GCVarStatsMeshlet.Get() > 0 || GMicroPolyView.load(std::memory_order::relaxed) != 0;
+	}
+
+	MeshletStats::OverlayView MeshletStats::CurrentOverlayView() noexcept
+	{
+		return static_cast<OverlayView>(GMicroPolyView.load(std::memory_order::relaxed));
 	}
 
 	void MeshletStats::BeginFrame(const uint64_t frameIndex)
@@ -129,12 +192,17 @@ namespace zen
 			_dumpSnapshot.clear();
 		}
 		const uint32_t interval{ static_cast<uint32_t>((std::max)(GCVarStatsMeshlet.Get(), 0)) };
+		const bool overlay{ GMicroPolyView.load(std::memory_order::relaxed) != 0 }; // stats.MicroPoly(直近の 1 フレームを表に出す)
 		if (interval == 0)
 		{
 			_framesAccumulated = 0;
 			_sums = {};
 			_samples = {};
-			return;
+			if (!overlay)
+			{
+				_latest.validMask = 0;
+				return;
+			}
 		}
 		// このリングの位置は MaxFramesInFlight 前のフレームが書いた(BeginFrame は GPU の完了を待機済み)。今フレームの copy は
 		// graph の実行(この後)なので読み出しと競合しない。
@@ -143,6 +211,7 @@ namespace zen
 			&& _writtenFrame[ring] == (frameIndex - rhi::MaxFramesInFlight) + 1)
 		{
 			const auto* values{ static_cast<const uint32_t*>(_device.GetMappedAddress(_readback)) };
+			_latest.validMask = 0;
 			for (uint32_t slot{ 0 }; slot < kSlotCount; ++slot)
 			{
 				if ((_writtenMask[ring] & (1u << slot)) == 0)
@@ -150,18 +219,27 @@ namespace zen
 					continue;
 				}
 				const uint32_t* v{ values + (ring * kSlotCount + slot) * kValuesPerSlot };
+				std::copy(v, v + kValuesPerSlot, _latest.values[slot].begin());
+				_latest.validMask |= 1u << slot;
+				if (interval == 0)
+				{
+					continue; // stats.MicroPoly だけ(平均とログは stats.Meshlet のとき)
+				}
 				for (uint32_t i{ 0 }; i < kValuesPerSlot; ++i)
 				{
 					_sums[slot][i] += v[i];
 				}
 				++_samples[slot];
 			}
-			++_framesAccumulated;
+			if (interval != 0)
+			{
+				++_framesAccumulated;
+			}
 		}
 		_writtenMask[ring] = 0;
 		_writtenFrame[ring] = frameIndex + 1;
 
-		if (_framesAccumulated >= interval)
+		if (interval != 0 && _framesAccumulated >= interval)
 		{
 			// シーンのバケット構成(スロット共通。VisBufferRaster の全数再起動の本数 = 1 + twoSided + masked。
 			// Docs/Design/VeniceGpuGapPlan.md §3 C2-a: 空グループの単価を測る前に本数 K を確定する)。
