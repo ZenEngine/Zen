@@ -1,4 +1,5 @@
-﻿#include <ZnRenderer/PostProcess/PostProcessResolve.h>
+﻿#include <ZnRenderCore/PassConstantsCapture.h>
+#include <ZnRenderer/PostProcess/PostProcessResolve.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnEngine/ViewportContext.h>
@@ -199,6 +200,7 @@ namespace zen
 
 		const rhi::TransientAllocation viewConstants{ device.AllocateTransient(sizeof(PerViewConstants), 256) };
 		std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));
+		PassConstantsCapture::Record(u8"view", &perView, sizeof(PerViewConstants)); // 切り分け用の書き出し(取り込み中だけ)
 		view.SetViewConstants(viewConstants.gpuAddress);
 
 		// TAA 後のオーバーレイ(グリッド/ギズモ/アイコン等)用の unjittered 版。ジッタ入りで描くと蓄積を

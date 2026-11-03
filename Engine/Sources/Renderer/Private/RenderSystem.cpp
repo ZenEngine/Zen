@@ -1,3 +1,4 @@
+#include <ZnRenderCore/PassConstantsCapture.h>
 #include <ZnRenderer/PostProcess/PostProcessRegistry.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/Diagnostics/GpuMemoryDump.h>
@@ -334,6 +335,7 @@ namespace zen
 		ZEN_ASSERT_MSG(!_inRenderFrame, u8"BeginRenderFrame が EndRenderFrame を挟まずに 2 回呼ばれた");
 		_inRenderFrame = true;
 		_device->BeginFrame();       // transient リング前進 + MaxFramesInFlight 前のフェンス待ち + 遅延解放
+		PassConstantsCapture::BeginFrame(); // 切り分け用(r.Debug.DumpPassConstants): このフレームの定数を取り込む
 		_uploads.RetireCompleted();  // フェンス完了済みアップロードページの回収
 
 		// ビデオメモリ予算に応じた内部解像度の上限(Device::BeginFrame が今フレームの予算/使用量を確定した直後)。
@@ -416,6 +418,7 @@ namespace zen
 		ZEN_ASSERT_MSG(_inRenderFrame, u8"EndRenderFrame が BeginRenderFrame と対になっていない");
 		// RenderGraph の一時リソースのプール: キャッシュのエージング・使われないヒープの破棄(全窓の Execute の後 = 1 フレーム 1 回)。
 		_transientPool.EndFrame();
+		PassConstantsCapture::EndFrame(); // 取り込んだ定数をログへ(取り込んでいなければ何もしない)
 		if (_gpuMemoryDumpRequested)
 		{
 			_gpuMemoryDumpRequested = false;

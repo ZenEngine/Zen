@@ -7,6 +7,7 @@
 #include <ZnCore/Tasks/TaskSystem.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h>
 #include <ZnRenderCore/RenderPhaseStats.h>
+#include <ZnRenderCore/PassConstantsCapture.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnRhi/RhiGpuProfiling.h>
 #include <ZnCore/AssertionMacros.h>
@@ -2018,6 +2019,7 @@ namespace zen
 		[[maybe_unused]] const char* zoneName{ pass._name ? AsChar(pass._name) : "<unnamed pass>" };
 		ZEN_PROFILE_ZONE();
 		ZEN_PROFILE_ZONE_NAME(zoneName, std::strlen(zoneName));
+		const PassConstantsCapture::CurrentPassScope passConstantsScope{ pass._name }; // 切り分け用の定数の書き出しが記録するパス名(このスレッド)
 
 		// パス境界のGPUタイムスタンプ(バリアのコストもパスに含めて計測する)。
 		uint32_t beginTimestamp{ 0 };
