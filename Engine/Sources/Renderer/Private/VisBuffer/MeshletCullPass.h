@@ -130,6 +130,10 @@ namespace zen
 		// 0 = 予約した全スロットを判定 / 1 = 木で判定する仕事を絞る / 2 = 木の経路だが枝を捨てない(全部の葉を積む。経路の一致の確認用)。
 		// 詰める経路(occlusionDebug 以外)だけ。
 		uint32_t hierarchyCull{ 0 };
+		// 木のノード(根 = インスタンス)の遮蔽(r.Meshlet.HierarchyCull.Occlusion。MeshletHierarchyCull.md §9。既定 0)。木の経路の二相
+		// (hierarchyCull != 0 かつ twoPhaseDeferred)だけ効く: 1 = 相 1 で前フレームの Hi-Z に隠れたノードを展開せずに退避し、相 2 が今フレームの
+		// Hi-Z で判定し直す(ページ化メッシュは対象外 = 遮蔽の前に要求を出す契約)/ 2 = ページ化メッシュも対象(計測用)。描く集合は 0 と同じ。
+		uint32_t hierarchyNodeOcclusion{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
 		RGBufferHandle cascadeFit{};
@@ -168,6 +172,12 @@ namespace zen
 		RGBufferHandle deferredList{};     // uint2 {instanceIndex, meshletIndex} × capacity(相1 で occluded)
 		bool deferredListIsCompact{ false };
 		RGBufferHandle hierarchyDeferredArgs{}; // 木の経路の二相だけ: 相 2(退避の一覧の再判定)の起動引数(相 1 の BitScan が書く)
+		// ノードの遮蔽(hierarchyNodeOcclusion)のときだけ: 相 1 で退避したノード uint2 {インスタンス, ノード}(件数 = hierarchyCounters[byte20])と、
+		// 相 2 の再判定の起動引数(相 1 の BitScan が書く)、相 1 の定数(フレームの配列。相 2 の判定が LOD・視錐台の定数をそのまま使う)と段数。
+		RGBufferHandle hierarchyDeferredNodes{};
+		RGBufferHandle hierarchyDeferredNodeArgs{};
+		const void* hierarchyPhase1Constants{ nullptr };
+		uint32_t hierarchyLevelCount{ 0 };
 		// ハイブリッド分類(uint/slot: 0=HW, 1=SW)。swPixelThreshold>0 のときだけ確保・書き込み。
 		RGBufferHandle slotClass{};
 		// 2 区画に詰めたとき(hybrid かつ詰める経路)だけ有効: 密リスト = [HW 担当][SW 担当]。HW ラスタは hwDispatchArgs で先頭から、
@@ -260,6 +270,9 @@ namespace zen
 		/** 相 1 が木の経路(deferredListIsCompact)のときの相 2(退避の一覧の再判定 + bit の詰めの追記)。 */
 		[[nodiscard]] MeshletDeferredCullOutputs AddDeferredCullListPasses(
 			RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1, const MeshletCullViewParams& hzb1View);
+		/** ノードの遮蔽(MeshletHierarchyCull.md §9)の相 2: 退避したノードを hzb1 で判定し直し、走査と判定を相 2 の bitset / 復活の一覧へ足す。 */
+		void AddNodeRetestPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1, const MeshletCullViewParams& hzb1View,
+			RGBufferHandle hwBits2, RGBufferHandle survivors2);
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _visibleListClearPipeline{};
@@ -273,6 +286,7 @@ namespace zen
 		rhi::PipelineHandle _hierarchyLevelPipeline{};
 		rhi::PipelineHandle _meshletCullWorkPipeline{};
 		rhi::PipelineHandle _deferredCullListPipeline{};
+		rhi::PipelineHandle _hierarchyRetestPipeline{}; // ノードの遮蔽の相 2 の入口(CsMeshletHierarchyRetestNodes)
 		rhi::PipelineHandle _bitBlockScanPipeline{};
 		rhi::PipelineHandle _bitScanPipeline{};
 		rhi::PipelineHandle _bitScatterPipeline{};

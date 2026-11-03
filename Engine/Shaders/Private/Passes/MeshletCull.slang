@@ -169,14 +169,21 @@ struct MeshletCullConstants
     // > 0 ならそのインスタンスは lodPixelThreshold の代わりにこれを使う(r.Shadow.Meshlet.LodPixelError.Masked。影のビューだけ入れる。
     // 葉の影は深度だけ = 粗い切り口でも画に出にくいので、葉だけ粗くして影の費用を下げる試み)。<= 0 で lodPixelThreshold と同じ。
     float maskedLodPixelThreshold;
-    uint _padTail1;
-    uint _padTail2;
+    // 木のノード(根 = インスタンス)の遮蔽(r.Meshlet.HierarchyCull.Occlusion。MeshletHierarchyCull.md §9)。bit の組み合わせ:
+    // kNodeOcclusionDefer = 相 1 で前フレームの Hi-Z に隠れたノードを展開せず退避のノードの一覧へ、kNodeOcclusionPaged = ページ化メッシュも対象
+    // (遮蔽の前に要求を出す契約を外れる = 計測用)、kNodeOcclusionPhase2 = 相 2(今フレームの Hi-Z で判定し、隠れたノードは捨てる)。0 = しない。
+    uint hierarchyNodeOcclusion;
+    uint deferredNodeArgsUav;   // RW raw 16 B: 相 2 の退避ノードの再判定の起動引数(相 1 の BitScan が書く。0xFFFFFFFF = 無い)
 
     // 主ビュー SW の部分処理。InstanceCull が 0 初期化、SW 分類時にクラスタの保守的矩形を OR。
     uint swTileMarksUav; // 32px タイルの row-major bitset。0xFFFFFFFF = 無効
     uint swTileWidth;
     uint swTileHeight;
     uint swTileArgsUav; // RW raw 32 B: dispatch@0 / draw@16。相 1 の詰めの仕上げだけが書く。0xFFFFFFFF = 無効
+    uint deferredNodeListUav;   // uint2 {インスタンス, ノード}: 相 1 で遮蔽により退避したノード(kHierCounterDeferredNodes 件)
+    uint deferredNodeListSrv;
+    uint _padTail1;             // 16 B 境界までの詰め物(次の float4x4)
+    uint _padTail2;
     float4x4 swTileViewProj; // 現在フレームのラスタと同じジッタ込み行列(prevViewProj とは別)
 };
 ConstantBuffer<MeshletCullConstants> gMeshletCull : register(b2);
@@ -2015,6 +2022,11 @@ static const uint kHierCounterWork = 4;       // 仕事(判定するクラスタ
 static const uint kHierCounterSurvivors = 8;  // 相 1 の生存(見えたもの)の数
 static const uint kHierCounterDeferred = 12;  // 相 1 で退避した数
 static const uint kHierCounterRevived = 16;   // 相 2 の復活(生存の一覧 2)の数
+static const uint kHierCounterDeferredNodes = 20; // 相 1 で遮蔽により退避したノードの数(hierarchyNodeOcclusion)
+// hierarchyNodeOcclusion の bit(C++ の kNodeOcclusion* と一致)。
+static const uint kNodeOcclusionDefer = 1;
+static const uint kNodeOcclusionPaged = 2;
+static const uint kNodeOcclusionPhase2 = 4;
 static const uint kHierCounterLevelBase = 32; // + 4 × 段: 段の一覧の件数(seed が書くのは段 0 の一覧)
 static const uint kHierCounterDoneBase = 96;  // + 4 × 段: 段の完了グループ数(seed = 段 0)
 static const uint kHierarchyMaxLevels = 16;   // 段の上限(木の深さ ≤ meshlet_hierarchy::kMaxDepth = 15 → 段数 ≤ 16)
@@ -2116,6 +2128,40 @@ bool KeepHierarchyNode(MeshletInstanceRecord instance, ByteAddressBuffer meshlet
     return true;
 }
 
+// ノードの遮蔽(hierarchyNodeOcclusion)。ノードの球は下の全クラスタの球を包む(形式の版 3)= ノードが Hi-Z に隠れるなら、下のどのクラスタの
+// 球も同じ Hi-Z に隠れる(小さい矩形は同じか細かい mip = 最遠は同じか手前)。だから相 1 でノードを退避しても、相 1 / 相 2 で描く集合は
+// クラスタで退避したときと変わらない(画は同じ)。相 1 は前フレームの空間(前の変換 × prevViewProj × 前の Hi-Z)、相 2 は今フレームの球と
+// hzb1(prevViewProj に今の行列が入っている)。スキン(球を信用しない)と、既定ではページ化メッシュ(遮蔽の前に要求を出す契約)は判定しない。
+bool HierarchyNodeOccluded(MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint instanceIndex, uint nodeBase,
+    HierarchyPruneContext ctx)
+{
+    const uint mode = gMeshletCull.hierarchyNodeOcclusion;
+    if (mode == 0 || gMeshletCull.hzbSrv == 0xFFFFFFFFu || gMeshletCull.occlusionEnabled == 0 || !ctx.pruneBounds)
+    {
+        return false;
+    }
+    if ((mode & kNodeOcclusionPaged) == 0 && IsPagedMesh(meshletData, instance))
+    {
+        return false;
+    }
+    const float4 sphere = asfloat(meshletData.Load4(nodeBase));
+    float3 center;
+    float radius;
+    if ((mode & kNodeOcclusionPhase2) != 0)
+    {
+        center = TransformPoint(instance, sphere.xyz);
+        radius = (sphere.w + ctx.windSlack) * instance.maxScale;
+    }
+    else
+    {
+        const MeshletPrevTransform prevXf = LoadMeshletPrevTransform(gMeshletCull.prevInstancesSrv, instanceIndex);
+        center = TransformPointPrev(prevXf, sphere.xyz);
+        radius = (sphere.w + ctx.windSlack) * prevXf.maxScale;
+    }
+    HzbProbe probe;
+    return IsOccludedByHzb(center, radius, probe);
+}
+
 // 一覧へ 1 件追記する(wave でまとめて 1 回のアトミック。発散したループの中から呼んでよい = 今いるレーンでまとめる)。
 // counterByte = hierCounters の件数の位置。容量を超えた分は落ちる(カウンタは真の値のまま = 統計で分かる。§8.3 の上界により起きない)。
 void AppendHierarchyItem(RWByteAddressBuffer counters, uint counterByte, RWByteAddressBuffer list, bool emit, uint2 item)
@@ -2174,6 +2220,22 @@ void EmitHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nod
     }
 }
 
+// EmitHierarchyNode の前にノードの遮蔽を判定する(hierarchyNodeOcclusion が 0 なら EmitHierarchyNode と同じ)。相 1 は隠れたノードを
+// 退避のノードの一覧へ(相 2 が今フレームの Hi-Z で判定し直す)、相 2 は捨てる。発散したループの中から呼んでよい。
+void EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nodeListOut, RWByteAddressBuffer workList,
+    MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint nodesOffset, uint nodeCount, uint instanceIndex, uint node,
+    uint levelCounterByte, bool keep, HierarchyPruneContext ctx)
+{
+    const bool occluded = keep && HierarchyNodeOccluded(instance, meshletData, instanceIndex, nodesOffset + node * kHierarchyNodeStrideBytes, ctx);
+    EmitHierarchyNode(hierCounters, nodeListOut, workList, meshletData, nodesOffset, nodeCount, instanceIndex, node, levelCounterByte,
+        keep && !occluded);
+    if ((gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionDefer) != 0 && (gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionPhase2) == 0)
+    {
+        RWByteAddressBuffer deferredNodes = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredNodeListUav;
+        AppendHierarchyItem(hierCounters, kHierCounterDeferredNodes, deferredNodes, occluded, uint2(instanceIndex, node));
+    }
+}
+
 // 段のカーネルの最後のグループ: 次の段(level + 1)と判定の起動引数を書く(全スレッドが呼ぶ。中でグループ同期)。
 // 判定の引数は全部の段が上書きで書く(途中の段が空になると後の段も空 = 仕事はもう増えない。直前の段の値が最終値)。
 void FinishHierarchyLevel(uint level, uint launchedGroups, uint threadInGroup)
@@ -2211,6 +2273,14 @@ void CsMeshletHierarchyClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
 {
     const uint word = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
     if (word < 64 && gMeshletCull.hierarchyLevel == 0)
+    {
+        RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
+        counters.Store(word * 4, 0u);
+    }
+    // 相 2 でノードを判定し直す(hierarchyNodeOcclusion の相 2): 仕事の数と段の件数・完了数を 0 に(相 2 の走査が使い直す)。
+    // 葉の数・生存・退避・復活・退避ノードの数は残す。
+    if (gMeshletCull.hierarchyLevel == 1 && (gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionPhase2) != 0
+        && (word == kHierCounterWork / 4 || (word >= kHierCounterLevelBase / 4 && word < (kHierCounterDoneBase / 4 + kHierarchyMaxLevels))))
     {
         RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
         counters.Store(word * 4, 0u);
@@ -2274,7 +2344,9 @@ void CsMeshletHierarchySeed(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThr
             {
                 const uint root = meshletData.Load(hierarchyOffset + (4u + tree) * 4u);
                 const bool keep = KeepHierarchyNode(instance, meshletData, nodesOffset + root * kHierarchyNodeStrideBytes, ctx);
-                EmitHierarchyNode(hierCounters, nodeList, workList, meshletData, nodesOffset, nodeCount, instanceIndex, root, kHierCounterLevelBase, keep);
+                // 根の遮蔽 = インスタンス単位の遮蔽(根の球 ⊇ インスタンスの描画の球。hierarchyNodeOcclusion のときだけ)。
+                EmitOrDeferHierarchyNode(hierCounters, nodeList, workList, instance, meshletData, nodesOffset, nodeCount, instanceIndex, root,
+                    kHierCounterLevelBase, keep, ctx);
             }
         }
     }
@@ -2341,12 +2413,42 @@ void CsMeshletHierarchyLevel(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
                 const HierarchyPruneContext ctx = MakePruneContext(instance, meshletData, threshold);
                 const uint child = children.x + lane;
                 const bool keep = KeepHierarchyNode(instance, meshletData, nodesOffset + child * kHierarchyNodeStrideBytes, ctx);
-                EmitHierarchyNode(hierCounters, nodeListOut, workList, meshletData, nodesOffset, nodeCount, entry.x, child,
-                    kHierCounterLevelBase + level * 4, keep);
+                EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
+                    kHierCounterLevelBase + level * 4, keep, ctx);
             }
         }
     }
     FinishHierarchyLevel(level, launchedGroups, gtid.x);
+}
+
+// 相 2 の入口(hierarchyNodeOcclusion): 相 1 で遮蔽により退避したノードの一覧の 1 件 = 1 スレッド。今フレームの Hi-Z(hzb1)で判定し直し、
+// 見えるものは段 0 の一覧(内部ノード)か仕事の一覧(葉のメンバー)へ。LOD・視錐台・寄与は相 1 で通っている(同じフレーム = 結果は同じ)。
+// 最後のグループが段 1 と判定の起動引数を書く(起動数は相 1 の BitScan が書いた引数と同じ式)。
+[numthreads(64, 1, 1)]
+[shader("compute")]
+void CsMeshletHierarchyRetestNodes(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    const uint item = FlatTiledGroupIndex(groupId) * 64 + gtid.x;
+    RWByteAddressBuffer hierCounters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
+    RWByteAddressBuffer nodeListOut = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.nodeListOutUav;
+    RWByteAddressBuffer workList = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.workListUav;
+    const uint count = min(AtomicLoad(hierCounters, kHierCounterDeferredNodes), gMeshletCull.hierarchyListCapacity);
+    if (item < count)
+    {
+        ByteAddressBuffer deferredNodes = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.deferredNodeListSrv;
+        const uint2 entry = deferredNodes.Load2(item * 8); // {インスタンス, ノード}
+        const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, entry.x);
+        ByteAddressBuffer meshletData = instance.MeshletData(); // スレッドごとに違うインスタンス
+        uint hierarchyOffset = 0;
+        float threshold = 0.0;
+        UsesHierarchy(instance, meshletData, hierarchyOffset, threshold); // 相 1 で木を使ったインスタンスだけが載っている
+        const uint nodeCount = meshletData.Load(hierarchyOffset + 4);
+        const uint nodesOffset = HierarchyNodesOffset(meshletData, hierarchyOffset);
+        const HierarchyPruneContext ctx = MakePruneContext(instance, meshletData, threshold);
+        EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, entry.y,
+            kHierCounterLevelBase, true, ctx);
+    }
+    FinishHierarchyLevel(0, TiledGroupsLaunched(max((count + 63) / 64, 1u)), gtid.x);
 }
 
 // 判定: 仕事の一覧の 1 件 = 1 スロット。結果はスロットの bit(担当の bitset)と生存の一覧へ、二相の相 1 で遮蔽されたものは退避の一覧へ。
@@ -2394,7 +2496,9 @@ void CsMeshletCullWork(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID
         }
     }
     RWByteAddressBuffer survivors = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.survivorListUav;
-    AppendHierarchyItem(hierCounters, kHierCounterSurvivors, survivors, visible, uint2(work.x | (sw ? kSurvivorSwBit : 0u), work.y));
+    // 相 2 の判定(compactAppendMode。退避したノードの下のクラスタ)は復活の一覧へ(相 2 の詰めが読む件数)。
+    AppendHierarchyItem(hierCounters, gMeshletCull.compactAppendMode != 0 ? kHierCounterRevived : kHierCounterSurvivors, survivors, visible,
+        uint2(work.x | (sw ? kSurvivorSwBit : 0u), work.y));
     if (gMeshletCull.deferredEnabled != 0)
     {
         RWByteAddressBuffer deferred = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredListUav;
@@ -2523,6 +2627,13 @@ void CsMeshletBitScan(uint3 gtid : SV_GroupThreadID)
             const uint deferred = min(AtomicLoad(hierCounters, kHierCounterDeferred), gMeshletCull.hierarchyListCapacity);
             RWByteAddressBuffer deferredArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredArgsUav;
             deferredArgs.Store3(0, TiledDispatchArgs((deferred + 63) / 64));
+        }
+        if (gMeshletCull.compactAppendMode == 0 && gMeshletCull.deferredNodeArgsUav != 0xFFFFFFFFu)
+        {
+            // 相 2 の退避ノードの再判定(CsMeshletHierarchyRetestNodes)。空でも 1 グループ(最後のグループが段 1 の引数を書く連鎖を切らない)。
+            const uint nodes = min(AtomicLoad(hierCounters, kHierCounterDeferredNodes), gMeshletCull.hierarchyListCapacity);
+            RWByteAddressBuffer nodeArgs = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredNodeArgsUav;
+            nodeArgs.Store3(0, TiledDispatchArgs(max((nodes + 63) / 64, 1u)));
         }
     }
 }

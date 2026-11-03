@@ -42,6 +42,7 @@ namespace zen
 	extern CVarInt GCVarShadowMeshletOcclusionForwardReceivers;
 	extern CVarInt GCVarShadowMeshletOcclusionReceiverReach;
 	extern CVarInt GCVarMeshletHierarchyCull;
+	extern CVarInt GCVarMeshletHierarchyCullOcclusion;
 	extern CVarInt GCVarShadowMeshletUnorderedSlots;
 	extern CVarInt GCVarShadowMeshletSwRaster;
 	extern CVarInt GCVarShadowMeshletSwRasterWavePack;

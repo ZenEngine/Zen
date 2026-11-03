@@ -9975,7 +9975,7 @@ namespace zen::test
 			uint32_t hierarchy[8]{};
 			std::vector<uint64_t> list{}; // 密リスト [0, n1 + n2)(並びのまま)
 		};
-		const auto run = [&](const uint32_t hierarchyCull)
+		const auto run = [&](const uint32_t hierarchyCull, const uint32_t nodeOcclusion)
 		{
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
@@ -9998,6 +9998,7 @@ namespace zen::test
 				v.occlusionEnabled = hzb.IsValid();
 				v.occlusionMinHzbTexels = 1;
 				v.hierarchyCull = hierarchyCull;
+				v.hierarchyNodeOcclusion = nodeOcclusion;
 				return v;
 			};
 			// 遮蔽物の深度 → 前フレームの Hi-Z。
@@ -10061,8 +10062,11 @@ namespace zen::test
 			_device->DestroyBuffer(readback);
 			return r;
 		};
-		const Result flat{ run(0) };
-		const Result tree{ run(1) };
+		const Result flat{ run(0, 0) };
+		const Result tree{ run(1, 0) };
+		// ノードの遮蔽(MeshletHierarchyCull.md §9): 奥の格子の根(= インスタンス)とノードは前フレームの Hi-Z(遮蔽物)に隠れて相 1 で退避され、
+		// 相 2 で今フレームの Hi-Z で判定し直される。描く集合・密リストの並び・相 2 の起動引数は木の経路と同じ。
+		const Result node{ run(1, 1) };
 		std::printf("[hierarchytwophase] 予約 %u / 相 1 生存 %u / 復活 %u / 木: 仕事 %u・生存 %u・退避 %u・復活 %u\n",
 			flat.counters[1], flat.counters[2], flat.counters[3], tree.hierarchy[1], tree.hierarchy[2], tree.hierarchy[3], tree.hierarchy[4]);
 		ASSERT_GT(flat.counters[2], 0u) << "前提: 相 1 で描くクラスタがある";
@@ -10075,6 +10079,16 @@ namespace zen::test
 		EXPECT_EQ(tree.hierarchy[4], flat.counters[3]) << "木の復活の一覧の件数";
 		EXPECT_EQ(0, std::memcmp(tree.args2, flat.args2, 12)) << "相 2 の起動引数";
 		EXPECT_TRUE(tree.list == flat.list) << "密リスト(相 1 + 相 2 の追記)の並び";
+		std::printf("[hierarchytwophase] ノードの遮蔽: 退避したノード %u / 相 2 の仕事 %u・復活 %u\n", node.hierarchy[5], node.hierarchy[1], node.hierarchy[4]);
+		EXPECT_GT(node.hierarchy[5], 0u) << "前提: 相 1 でノードを退避した";
+		EXPECT_EQ(tree.hierarchy[5], 0u) << "ノードの遮蔽を切ったときは退避しない";
+		EXPECT_EQ(node.counters[1], tree.counters[1]) << "ノードの遮蔽: 予約総数";
+		EXPECT_EQ(node.counters[2], tree.counters[2]) << "ノードの遮蔽: 相 1 の生存数";
+		EXPECT_EQ(node.counters[3], tree.counters[3]) << "ノードの遮蔽: 相 2 の復活数";
+		EXPECT_EQ(node.counters[4], tree.counters[4]) << "ノードの遮蔽: HW 担当の数";
+		EXPECT_EQ(node.hierarchy[4], tree.hierarchy[4]) << "ノードの遮蔽: 復活の一覧の件数";
+		EXPECT_EQ(0, std::memcmp(node.args2, tree.args2, 12)) << "ノードの遮蔽: 相 2 の起動引数";
+		EXPECT_TRUE(node.list == tree.list) << "ノードの遮蔽: 密リスト(相 1 + 相 2 の追記)の並び";
 
 		for (const MeshHandle grid : grids)
 		{

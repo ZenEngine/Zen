@@ -64,6 +64,10 @@ namespace zen
 		constexpr uint64_t kHierCountersBytes{ 256 };
 		constexpr uint32_t kHierarchyMaxLevels{ 16 };
 		constexpr uint64_t kHierarchyArgsBytes{ 16 };
+		// hierarchyNodeOcclusion の bit(MeshletCull.slang の kNodeOcclusion* と一致)。
+		constexpr uint32_t kNodeOcclusionDefer{ 1 };
+		constexpr uint32_t kNodeOcclusionPaged{ 2 };
+		constexpr uint32_t kNodeOcclusionPhase2{ 4 };
 
 		// ビュー 1 つ分の入出力。入力は予約まで済んだカリングのバッファ、出力は AddHierarchyTraversal が作る。
 		struct HierarchyViewIo final
@@ -73,6 +77,8 @@ namespace zen
 			RGBufferHandle cascadeFit{};    // GPU フィットのときだけ(ortho の平面 / lodScale をフィットバッファから読む)
 			bool hybrid{ false };           // 2 区画(HW / SW)に詰める = SW の bitset を持つ
 			bool deferred{ false };         // 二相の相 1 = 退避の一覧を持つ
+			bool nodeOcclusion{ false };    // ノードの遮蔽(相 1): 前フレームの Hi-Z でノードを判定し、隠れたノードを退避のノードの一覧へ
+			RGTextureHandle hzb{};          // nodeOcclusion のとき: 前フレームの Hi-Z
 			// 出力。
 			RGBufferHandle hierCounters{};  // 256 B(kHierCounter*)
 			RGBufferHandle workList{};      // uint2 × 容量
@@ -85,6 +91,8 @@ namespace zen
 			RGBufferHandle judgeArgs{};     // 16 B(判定の起動引数。段のカーネルが書く)
 			RGBufferHandle scatterArgs{};   // 16 B(BitScan が書く)
 			RGBufferHandle deferredArgs{};  // 16 B(二相の相 1 だけ。BitScan が書く)
+			RGBufferHandle deferredNodes{};    // uint2 × 容量(nodeOcclusion だけ。件数 = hierCounters[byte20])
+			RGBufferHandle deferredNodeArgs{}; // 16 B(nodeOcclusion だけ。相 2 の再判定の起動引数。BitScan が書く)
 		};
 
 		constexpr uint32_t kMaxHierarchyViews{ 8 }; // MeshletCullPass::kMaxMultiViews と同じ
@@ -133,6 +141,12 @@ namespace zen
 				{
 					io[v].deferredList = graph.CreateBuffer(u8"MeshletHierarchyDeferred", MakeRawBufferDesc(listBytes, kUavSrv | rhi::BufferUsage::CopySrc));
 					io[v].deferredArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+				}
+				if (io[v].nodeOcclusion)
+				{
+					io[v].deferredNodes = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodes", MakeRawBufferDesc(listBytes, kUavSrv));
+					io[v].deferredNodeArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodeArgs",
+						MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
 				}
 				nodeList[v][0] = graph.CreateBuffer(u8"MeshletHierarchyNodesA", MakeRawBufferDesc(listBytes, kUavSrv));
 				nodeList[v][1] = graph.CreateBuffer(u8"MeshletHierarchyNodesB", MakeRawBufferDesc(listBytes, kUavSrv));
@@ -190,9 +204,17 @@ namespace zen
 				RGBufferWriteAccess work[kMaxHierarchyViews]{}; // 根が葉のメッシュはここで仕事を積む
 				RGBufferWriteAccess nextArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess judgeArgs[kMaxHierarchyViews]{};
+				RGTextureSRV hzb[kMaxHierarchyViews]{};                  // ノードの遮蔽(前フレームの Hi-Z)
+				RGBufferWriteAccess deferredNodes[kMaxHierarchyViews]{}; // ノードの遮蔽: 退避のノードの一覧
 				RGBufferReadAccess sceneInstances{}; // 順序フック(bindless 直読み。async 時の upload → 読み edge)
 				RGBufferReadAccess sceneMeshes{};
+				RGBufferReadAccess scenePrev{};      // ノードの遮蔽: 前フレームの変換
 			};
+			bool anyNodeOcclusion{ false };
+			for (uint32_t v{ 0 }; v < viewCount; ++v)
+			{
+				anyNodeOcclusion = anyNodeOcclusion || io[v].nodeOcclusion;
+			}
 			graph.AddComputePass<SeedData>(multi ? u8"MeshletHierarchySeedMulti" : u8"MeshletHierarchySeed",
 				[&](ComputePassBuilder& builder, SeedData& data)
 				{
@@ -211,6 +233,15 @@ namespace zen
 						data.work[v] = builder.Write(io[v].workList, rhi::PipelineAccess::UavCompute);
 						data.nextArgs[v] = builder.Write(levelArgs[v][1], rhi::PipelineAccess::UavCompute);
 						data.judgeArgs[v] = builder.Write(io[v].judgeArgs, rhi::PipelineAccess::UavCompute);
+						if (io[v].nodeOcclusion)
+						{
+							data.hzb[v] = builder.Read(graph.CreateSRV(io[v].hzb));
+							data.deferredNodes[v] = builder.Write(io[v].deferredNodes, rhi::PipelineAccess::UavCompute);
+						}
+					}
+					if (anyNodeOcclusion)
+					{
+						data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 					}
 				},
 				[device = &device, pipeline = pipelines.seed, bases, viewCount](
@@ -229,6 +260,11 @@ namespace zen
 						constants.workListUav = registry.GetUavIndex(data.work[v]);
 						constants.nextLevelArgsUav = registry.GetUavIndex(data.nextArgs[v]);
 						constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs[v]);
+						if (data.deferredNodes[v].IsValid())
+						{
+							constants.hzbSrv = registry.GetSrvIndex(data.hzb[v]);
+							constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
+						}
 						UploadPassConstants(*device, ctx, constants);
 						DispatchTiled2D(ctx, (constants.instanceCount + 63) / 64); // 1 スレッド = 1 インスタンス(シェーダは同じ式で起動数を求める)
 					}
@@ -247,8 +283,11 @@ namespace zen
 				RGBufferWriteAccess work[kMaxHierarchyViews]{};
 				RGBufferWriteAccess nextArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess judgeArgs[kMaxHierarchyViews]{};
+				RGTextureSRV hzb[kMaxHierarchyViews]{};
+				RGBufferWriteAccess deferredNodes[kMaxHierarchyViews]{};
 				RGBufferReadAccess sceneInstances{};
 				RGBufferReadAccess sceneMeshes{};
+				RGBufferReadAccess scenePrev{};
 				uint32_t level{ 0 };
 			};
 			for (uint32_t level{ 1 }; level <= levelCount; ++level)
@@ -278,6 +317,15 @@ namespace zen
 								data.nextArgs[v] = builder.Write(levelArgs[v][level + 1], rhi::PipelineAccess::UavCompute);
 							}
 							data.judgeArgs[v] = builder.ReadWrite(io[v].judgeArgs, rhi::PipelineAccess::UavCompute);
+							if (io[v].nodeOcclusion)
+							{
+								data.hzb[v] = builder.Read(graph.CreateSRV(io[v].hzb));
+								data.deferredNodes[v] = builder.ReadWrite(io[v].deferredNodes, rhi::PipelineAccess::UavCompute); // 段をまたいで追記
+							}
+						}
+						if (anyNodeOcclusion)
+						{
+							data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 						}
 					},
 					[device = &device, pipeline = pipelines.level, bases, viewCount](
@@ -297,6 +345,11 @@ namespace zen
 							constants.workListUav = registry.GetUavIndex(data.work[v]);
 							constants.nextLevelArgsUav = data.nextArgs[v].IsValid() ? registry.GetUavIndex(data.nextArgs[v]) : 0xFFFFFFFFu;
 							constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs[v]);
+							if (data.deferredNodes[v].IsValid())
+							{
+								constants.hzbSrv = registry.GetSrvIndex(data.hzb[v]);
+								constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
+							}
 							UploadPassConstants(*device, ctx, constants);
 							ctx.DispatchIndirect(registry.GetBuffer(data.args[v]), 0);
 						}
@@ -319,6 +372,7 @@ namespace zen
 			RGBufferHandle bitBlockSums{};
 			RGBufferHandle scatterArgs{};
 			RGBufferHandle deferredArgs{};   // 相 1 の二相だけ
+			RGBufferHandle deferredNodeArgs{}; // 相 1 のノードの遮蔽だけ(相 2 の退避ノードの再判定の起動引数)
 			RGBufferHandle meshDispatchArgs{};
 			RGBufferHandle hwDispatchArgs{}; // 2 区画に詰めるときだけ
 			RGBufferHandle swDispatchArgs{};
@@ -382,6 +436,7 @@ namespace zen
 				RGBufferWriteAccess compactedList[kMaxHierarchyViews]{}; // 起動端数の空きマーカー
 				RGBufferWriteAccess scatterArgs[kMaxHierarchyViews]{};
 				RGBufferWriteAccess deferredArgs[kMaxHierarchyViews]{};
+				RGBufferWriteAccess deferredNodeArgs[kMaxHierarchyViews]{};
 			};
 			graph.AddComputePass<ScanData>(multi ? u8"MeshletBitScanMulti" : (io[0].append ? u8"MeshletBitScan2" : u8"MeshletBitScan"),
 				[&](ComputePassBuilder& builder, ScanData& data)
@@ -408,6 +463,10 @@ namespace zen
 						{
 							data.deferredArgs[v] = builder.Write(io[v].deferredArgs, rhi::PipelineAccess::UavCompute);
 						}
+						if (io[v].deferredNodeArgs.IsValid())
+						{
+							data.deferredNodeArgs[v] = builder.Write(io[v].deferredNodeArgs, rhi::PipelineAccess::UavCompute);
+						}
 					}
 				},
 				[device = &device, pipeline = scanPipeline, bases, viewCount](
@@ -427,6 +486,8 @@ namespace zen
 						constants.compactedListUav = registry.GetUavIndex(data.compactedList[v]);
 						constants.scatterArgsUav = registry.GetUavIndex(data.scatterArgs[v]);
 						constants.deferredArgsUav = data.deferredArgs[v].IsValid() ? registry.GetUavIndex(data.deferredArgs[v]) : 0xFFFFFFFFu;
+						// 定数の既定 0 は有効な番号に見える = 束縛しないときは明示で無効にする。
+						constants.deferredNodeArgsUav = data.deferredNodeArgs[v].IsValid() ? registry.GetUavIndex(data.deferredNodeArgs[v]) : 0xFFFFFFFFu;
 						UploadPassConstants(*device, ctx, constants);
 						ctx.Dispatch(1, 1, 1);
 					}
@@ -548,6 +609,7 @@ namespace zen
 		_hierarchyLevelPipeline = makeComputePipeline("CsMeshletHierarchyLevel", u8"MeshletHierarchyLevel");
 		_meshletCullWorkPipeline = makeComputePipeline("CsMeshletCullWork", u8"MeshletCullWork");
 		_deferredCullListPipeline = makeComputePipeline("CsDeferredCullList", u8"MeshletDeferredCullList");
+		_hierarchyRetestPipeline = makeComputePipeline("CsMeshletHierarchyRetestNodes", u8"MeshletHierarchyRetestNodes");
 		_bitBlockScanPipeline = makeComputePipeline("CsMeshletBitBlockScan", u8"MeshletBitBlockScan");
 		_bitScanPipeline = makeComputePipeline("CsMeshletBitScan", u8"MeshletBitScan");
 		_bitScatterPipeline = makeComputePipeline("CsMeshletBitScatter", u8"MeshletBitScatter");
@@ -825,6 +887,13 @@ namespace zen
 		// ノードを寄与で捨てるのは、寄与の判定があり、このビューが要求を出さないときだけ(平らな判定は印を寄与より前に出す。§8.1)。
 		base.hierarchyPruneContribution = (view.minContributionPx > 0.0f
 			&& !(streamingFeedback.IsValid() && streamer != nullptr && streamer->IsAvailable())) ? 1u : 0u;
+		// ノードの遮蔽(Docs/Design/MeshletHierarchyCull.md §9): 木の経路の二相だけ。相 1 で隠れたノードを退避し、相 2 で判定し直す。
+		const bool nodeOcclusion{ hierarchy && twoPhaseDeferred && view.hierarchyNodeOcclusion != 0 };
+		base.hierarchyNodeOcclusion = nodeOcclusion
+			? (kNodeOcclusionDefer | (view.hierarchyNodeOcclusion >= 2 ? kNodeOcclusionPaged : 0u)) : 0u;
+		base.deferredNodeArgsUav = 0xFFFFFFFFu;
+		base.deferredNodeListUav = 0xFFFFFFFFu;
+		base.deferredNodeListSrv = 0xFFFFFFFFu;
 		RGBufferHandle slotInstance{};
 		if (unordered)
 		{
@@ -975,16 +1044,26 @@ namespace zen
 			hierarchyIo.cascadeFit = cascadeFit ? view.cascadeFit : RGBufferHandle{};
 			hierarchyIo.hybrid = outputs.hwDispatchArgs.IsValid();
 			hierarchyIo.deferred = twoPhaseDeferred;
+			hierarchyIo.nodeOcclusion = nodeOcclusion;
+			hierarchyIo.hzb = nodeOcclusion ? view.hzb : RGTextureHandle{};
 			const Span<MeshletCullConstants> hierarchyBases{ graph.AllocateFrameArray<MeshletCullConstants>(1) };
 			hierarchyBases[0] = base;
+			const uint32_t levelCount{ (std::max)(scene.MaxHierarchyDepth(), 1u) }; // 葉は親の段で展開 = 段数は内部ノードの深さ
 			AddHierarchyTraversal(_device, HierarchyPipelines{ _hierarchyClearPipeline, _hierarchySeedPipeline, _hierarchyLevelPipeline },
-				graph, scene, Span<const MeshletCullConstants>{ hierarchyBases.data(), 1 }, &hierarchyIo, 1, false, (std::max)(scene.MaxHierarchyDepth(), 1u) /* 葉は親の段で展開 = 段数は内部ノードの深さ */);
+				graph, scene, Span<const MeshletCullConstants>{ hierarchyBases.data(), 1 }, &hierarchyIo, 1, false, levelCount);
 			outputs.hierarchyCounters = hierarchyIo.hierCounters;
 			if (twoPhaseDeferred)
 			{
 				outputs.deferredList = hierarchyIo.deferredList;
 				outputs.deferredListIsCompact = true;
 				outputs.hierarchyDeferredArgs = hierarchyIo.deferredArgs;
+			}
+			if (nodeOcclusion)
+			{
+				outputs.hierarchyDeferredNodes = hierarchyIo.deferredNodes;
+				outputs.hierarchyDeferredNodeArgs = hierarchyIo.deferredNodeArgs;
+				outputs.hierarchyPhase1Constants = hierarchyBases.data();
+				outputs.hierarchyLevelCount = levelCount;
 			}
 		}
 
@@ -1354,6 +1433,7 @@ namespace zen
 			io.bitBlockSums = hierarchyIo.bitBlockSums;
 			io.scatterArgs = hierarchyIo.scatterArgs;
 			io.deferredArgs = hierarchyIo.deferredArgs;
+			io.deferredNodeArgs = hierarchyIo.deferredNodeArgs;
 			io.meshDispatchArgs = outputs.meshDispatchArgs;
 			io.hwDispatchArgs = outputs.hwDispatchArgs;
 			io.swDispatchArgs = outputs.swDispatchArgs;
@@ -2168,6 +2248,202 @@ namespace zen
 
 namespace zen
 {
+	void MeshletCullPass::AddNodeRetestPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1,
+		const MeshletCullViewParams& hzb1View, const RGBufferHandle hwBits2, const RGBufferHandle survivors2)
+	{
+		// 相 1 の定数(LOD・視錐台・寄与・ストリーミングの参照)をそのまま使い、遮蔽だけ今フレーム(hzb1 + 今の行列 + 今の球)にする。
+		// 判定の結果は相 2 の bitset(全部 HW 担当)と復活の一覧(compactAppendMode = kHierCounterRevived)へ = 相 2 の詰めがそのまま読む。
+		// 要求は出さない(相 1 と同じ: 相 1 の木の経路で退避したノードの下はページ化メッシュでない = 要求の契約の外。kNodeOcclusionPaged は計測用)。
+		MeshletCullConstants nodeBase{ *static_cast<const MeshletCullConstants*>(phase1.hierarchyPhase1Constants) };
+		std::memcpy(&nodeBase.prevViewProj, &hzb1View.prevViewProj, sizeof(nodeBase.prevViewProj));
+		nodeBase.hzbWidth = hzb1View.hzbWidth;
+		nodeBase.hzbHeight = hzb1View.hzbHeight;
+		nodeBase.hzbMipCount = hzb1View.hzbMipCount;
+		nodeBase.occlusionMinHzbTexels = hzb1View.occlusionMinHzbTexels;
+		nodeBase.occlusionEnabled = 1u;
+		nodeBase.occlusionCurrentFrame = 1u;
+		nodeBase.occlusionDebug = 0u;
+		nodeBase.deferredEnabled = 0u;
+		nodeBase.hierarchyNodeOcclusion = kNodeOcclusionPhase2 | (nodeBase.hierarchyNodeOcclusion & kNodeOcclusionPaged);
+		nodeBase.compactAppendMode = 1u;
+		nodeBase.partitionByRasterClass = 0u;
+		nodeBase.swTileMarksUav = 0xFFFFFFFFu;
+		nodeBase.swTileArgsUav = 0xFFFFFFFFu;
+		nodeBase.useListCapacity = 0u;
+		nodeBase.requestListCapacity = 0u;
+		nodeBase.deferredArgsUav = 0xFFFFFFFFu;
+		nodeBase.deferredNodeArgsUav = 0xFFFFFFFFu;
+		nodeBase.deferredNodeListUav = 0xFFFFFFFFu;
+		const uint32_t levelCount{ phase1.hierarchyLevelCount };
+		const uint64_t listBytes{ (std::max)(uint64_t{ nodeBase.hierarchyListCapacity }, uint64_t{ 1 }) * 8 };
+		const RGBufferHandle nodes[2]{ graph.CreateBuffer(u8"MeshletHierarchyNodes2A", MakeRawBufferDesc(listBytes, kUavSrv)),
+			graph.CreateBuffer(u8"MeshletHierarchyNodes2B", MakeRawBufferDesc(listBytes, kUavSrv)) };
+		const RGBufferHandle work{ graph.CreateBuffer(u8"MeshletHierarchyWork2", MakeRawBufferDesc(listBytes, kUavSrv)) };
+		const RGBufferHandle judgeArgs{ graph.CreateBuffer(u8"MeshletHierarchyJudgeArgs2", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect)) };
+		RGBufferHandle levelArgs[kHierarchyMaxLevels]{};
+		for (uint32_t level{ 1 }; level <= levelCount; ++level)
+		{
+			levelArgs[level] = graph.CreateBuffer(u8"MeshletHierarchyLevelArgs2", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+		}
+
+		// ---- 入口: 退避したノード 1 件 = 1 スレッド(起動引数は相 1 の BitScan が書いた)。見えるものを段 0 の一覧 / 仕事の一覧へ。 ----
+		struct RetestData
+		{
+			RGBufferReadAccess args{};
+			RGBufferReadAccess deferredNodes{};
+			RGBufferWriteAccess hierCounters{};
+			RGBufferWriteAccess nodesOut{};
+			RGBufferWriteAccess work{};
+			RGBufferWriteAccess nextArgs{};
+			RGBufferWriteAccess judgeArgs{};
+			RGTextureSRV hzb{};
+			RGBufferReadAccess sceneInstances{};
+			RGBufferReadAccess sceneMeshes{};
+		};
+		graph.AddComputePass<RetestData>(u8"MeshletHierarchyRetestNodes",
+			[&](ComputePassBuilder& builder, RetestData& data)
+			{
+				data.args = builder.Read(phase1.hierarchyDeferredNodeArgs, rhi::PipelineAccess::IndirectArgs);
+				data.deferredNodes = builder.Read(phase1.hierarchyDeferredNodes, rhi::PipelineAccess::SrvCompute);
+				data.hierCounters = builder.ReadWrite(phase1.hierarchyCounters, rhi::PipelineAccess::UavCompute);
+				data.nodesOut = builder.Write(nodes[0], rhi::PipelineAccess::UavCompute);
+				data.work = builder.Write(work, rhi::PipelineAccess::UavCompute);
+				data.nextArgs = builder.Write(levelArgs[1], rhi::PipelineAccess::UavCompute);
+				data.judgeArgs = builder.Write(judgeArgs, rhi::PipelineAccess::UavCompute);
+				data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+			},
+			[device = &_device, pipeline = _hierarchyRetestPipeline, nodeBase](
+				const RenderGraphRegistry& registry, const RetestData& data, rhi::CommandContext& ctx)
+			{
+				MeshletCullConstants constants{ nodeBase };
+				constants.hierarchyLevel = 0u;
+				constants.deferredNodeListSrv = registry.GetSrvIndex(data.deferredNodes);
+				constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
+				constants.nodeListOutUav = registry.GetUavIndex(data.nodesOut);
+				constants.workListUav = registry.GetUavIndex(data.work);
+				constants.nextLevelArgsUav = registry.GetUavIndex(data.nextArgs);
+				constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs);
+				constants.hzbSrv = registry.GetSrvIndex(data.hzb);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
+			});
+
+		// ---- 段 1..levelCount(相 1 と同じカーネル。遮蔽は今フレームで、隠れたノードは捨てる)。 ----
+		struct LevelData
+		{
+			RGBufferReadAccess args{};
+			RGBufferReadAccess nodesIn{};
+			RGBufferReadAccess visibleInstances{};
+			RGBufferReadAccess cullCounters{};
+			RGBufferWriteAccess hierCounters{};
+			RGBufferWriteAccess nodesOut{};
+			RGBufferWriteAccess work{};
+			RGBufferWriteAccess nextArgs{};
+			RGBufferWriteAccess judgeArgs{};
+			RGTextureSRV hzb{};
+			RGBufferReadAccess sceneInstances{};
+			RGBufferReadAccess sceneMeshes{};
+			uint32_t level{ 0 };
+		};
+		for (uint32_t level{ 1 }; level <= levelCount; ++level)
+		{
+			graph.AddComputePass<LevelData>(u8"MeshletHierarchyLevel2",
+				[&, level](ComputePassBuilder& builder, LevelData& data)
+				{
+					data.level = level;
+					data.args = builder.Read(levelArgs[level], rhi::PipelineAccess::IndirectArgs);
+					data.nodesIn = builder.Read(nodes[(level - 1) & 1], rhi::PipelineAccess::SrvCompute);
+					data.visibleInstances = builder.Read(phase1.visibleInstances, rhi::PipelineAccess::SrvCompute);
+					data.cullCounters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvCompute);
+					data.hierCounters = builder.ReadWrite(phase1.hierarchyCounters, rhi::PipelineAccess::UavCompute);
+					data.nodesOut = builder.ReadWrite(nodes[level & 1], rhi::PipelineAccess::UavCompute);
+					data.work = builder.ReadWrite(work, rhi::PipelineAccess::UavCompute);
+					if (level < levelCount)
+					{
+						data.nextArgs = builder.Write(levelArgs[level + 1], rhi::PipelineAccess::UavCompute);
+					}
+					data.judgeArgs = builder.ReadWrite(judgeArgs, rhi::PipelineAccess::UavCompute);
+					data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));
+					data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				},
+				[device = &_device, pipeline = _hierarchyLevelPipeline, nodeBase](
+					const RenderGraphRegistry& registry, const LevelData& data, rhi::CommandContext& ctx)
+				{
+					MeshletCullConstants constants{ nodeBase };
+					constants.hierarchyLevel = data.level;
+					constants.nodeListInSrv = registry.GetSrvIndex(data.nodesIn);
+					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
+					constants.countersSrv = registry.GetSrvIndex(data.cullCounters);
+					constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
+					constants.nodeListOutUav = registry.GetUavIndex(data.nodesOut);
+					constants.workListUav = registry.GetUavIndex(data.work);
+					constants.nextLevelArgsUav = data.nextArgs.IsValid() ? registry.GetUavIndex(data.nextArgs) : 0xFFFFFFFFu;
+					constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs);
+					constants.hzbSrv = registry.GetSrvIndex(data.hzb);
+					ctx.SetPipeline(pipeline);
+					UploadPassConstants(*device, ctx, constants);
+					ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
+				});
+		}
+
+		// ---- 判定(相 1 と同じカーネル): 退避したノードの下のクラスタを今フレームの Hi-Z で。結果は相 2 の bitset と復活の一覧へ。 ----
+		struct JudgeData
+		{
+			RGBufferReadAccess args{};
+			RGBufferReadAccess work{};
+			RGBufferReadAccess visibleInstances{};
+			RGBufferReadAccess counters{};
+			RGBufferWriteAccess hierCounters{};
+			RGBufferWriteAccess hwBits{};
+			RGBufferWriteAccess survivors{};
+			RGTextureSRV hzb{};
+			RGBufferReadAccess sceneInstances{};
+			RGBufferReadAccess sceneMeshes{};
+			RGBufferReadAccess scenePrev{};
+			RGBufferReadAccess sceneSlots{};
+			StreamingReads streaming{};
+		};
+		graph.AddComputePass<JudgeData>(u8"MeshletCullWork2",
+			[&](ComputePassBuilder& builder, JudgeData& data)
+			{
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
+				data.args = builder.Read(judgeArgs, rhi::PipelineAccess::IndirectArgs);
+				data.work = builder.Read(work, rhi::PipelineAccess::SrvCompute);
+				data.visibleInstances = builder.Read(phase1.visibleInstances, rhi::PipelineAccess::SrvCompute);
+				data.counters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvCompute);
+				data.hierCounters = builder.ReadWrite(phase1.hierarchyCounters, rhi::PipelineAccess::UavCompute);
+				data.hwBits = builder.ReadWrite(hwBits2, rhi::PipelineAccess::UavCompute);
+				data.survivors = builder.ReadWrite(survivors2, rhi::PipelineAccess::UavCompute); // 退避の一覧の再判定の後へ追記
+				data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));
+				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
+			},
+			[device = &_device, pipeline = _meshletCullWorkPipeline, nodeBase](
+				const RenderGraphRegistry& registry, const JudgeData& data, rhi::CommandContext& ctx)
+			{
+				MeshletCullConstants constants{ nodeBase };
+				constants.workListSrv = registry.GetSrvIndex(data.work);
+				constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
+				constants.countersSrv = registry.GetSrvIndex(data.counters);
+				constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
+				constants.hwBitsUav = registry.GetUavIndex(data.hwBits);
+				constants.swBitsUav = 0xFFFFFFFFu;
+				constants.survivorListUav = registry.GetUavIndex(data.survivors);
+				constants.deferredEnabled = 0u;
+				constants.deferredListUav = 0u;
+				constants.hzbSrv = registry.GetSrvIndex(data.hzb);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
+			});
+	}
+
 	MeshletDeferredCullOutputs MeshletCullPass::AddDeferredCullListPasses(
 		RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& phase1,
 		const MeshletCullViewParams& hzb1View)
@@ -2207,8 +2483,11 @@ namespace zen
 		base.orthoLod = hzb1View.orthoLod ? 1u : 0u;
 		base.cascadeFitSrv = 0xFFFFFFFFu;
 		ApplyStreamingConstants(base, scene); // 相2 は要求を出さない(相1 が遮蔽の前に出している)
+		// ノードの遮蔽(§9): 相 1 が退避したノードを、相 2 で今フレームの Hi-Z で判定し直して走査を続ける。
+		const bool nodeRetest{ phase1.hierarchyDeferredNodes.IsValid() && phase1.hierarchyDeferredNodeArgs.IsValid()
+			&& phase1.hierarchyPhase1Constants != nullptr && phase1.hierarchyLevelCount > 0 };
 
-		// ---- 相 2 の bitset を 0 に(カウンタは相 1 のまま = hierarchyLevel 1)。 ----
+		// ---- 相 2 の bitset を 0 に(カウンタは相 1 のまま = hierarchyLevel 1。ノードの遮蔽では仕事と段の件数・完了数も 0 に)。 ----
 		struct ClearData
 		{
 			RGBufferWriteAccess hwBits{};
@@ -2220,11 +2499,12 @@ namespace zen
 				data.hwBits = builder.Write(hwBits2, rhi::PipelineAccess::UavCompute);
 				data.hierCounters = builder.ReadWrite(phase1.hierarchyCounters, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _hierarchyClearPipeline, base](
+			[device = &_device, pipeline = _hierarchyClearPipeline, base, nodeRetest](
 				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ base };
 				constants.hierarchyLevel = 1u; // カウンタは消さない
+				constants.hierarchyNodeOcclusion = nodeRetest ? kNodeOcclusionPhase2 : 0u;
 				constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
 				constants.hwBitsUav = registry.GetUavIndex(data.hwBits);
 				constants.swBitsUav = 0xFFFFFFFFu;
@@ -2276,6 +2556,11 @@ namespace zen
 				UploadPassConstants(*device, ctx, constants);
 				ctx.DispatchIndirect(registry.GetBuffer(data.args), 0);
 			});
+
+		if (nodeRetest)
+		{
+			AddNodeRetestPasses(graph, scene, phase1, hzb1View, hwBits2, survivors2);
+		}
 
 		// ---- bit の詰め(追記): 復活分を相 1 の密リストの末尾へ。 ----
 		BitCompactionIo io{};

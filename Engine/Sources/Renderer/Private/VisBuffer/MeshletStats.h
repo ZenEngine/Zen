@@ -77,15 +77,15 @@ namespace zen
 		bool _hasTwoSidedBuckets{ false };
 
 		// 可視リストの書き出し(stats.Meshlet.DumpVisible = 書き出し先のパス。空 = しない。MeshletCookQuality.md §17)。
-		// ログを出したフレームの次のフレームで主ビューの相 1 / 相 2 の可視クラスタ {インスタンス, クラスタ} を専用の readback へ写し、
+		// ログを出したフレームの次のフレームで主ビューの相 1 / 相 2 と CSM カスケード 0〜3 の可視クラスタ {インスタンス, クラスタ} を専用の readback へ写し、
 		// MaxFramesInFlight フレーム後に、写したときのインスタンスとメッシュレコードの控えと一緒にテキストへ書く(上書き)。
 		void WriteVisibleDump();
 		bool _dumpRequested{ false };
 		uint64_t _dumpFrame{ 0 };      // 写したフレーム + 1(0 = 書き出し待ちなし)
-		uint32_t _dumpSlotMask{ 0 };   // 写したスロット(MainPhase1 / MainPhase2)
-		std::array<rhi::BufferHandle, 2> _dumpReadback{};
-		std::array<uint64_t, 2> _dumpReadbackBytes{};
-		std::array<uint32_t, 2> _dumpCapacity{};
+		uint32_t _dumpSlotMask{ 0 };   // 写したスロット(Slot の bit)
+		std::array<rhi::BufferHandle, kSlotCount> _dumpReadback{};
+		std::array<uint64_t, kSlotCount> _dumpReadbackBytes{};
+		std::array<uint32_t, kSlotCount> _dumpCapacity{};
 		std::string _dumpSnapshot{};   // 写したときのインスタンス / メッシュレコードの控え(テキスト)
 	};
 }

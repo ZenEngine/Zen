@@ -83,7 +83,8 @@ namespace zen
 		out << "# MeshletStats visible dump frame " << (_dumpFrame - 1) << "\n";
 		out << _dumpSnapshot;
 		uint64_t total{ 0 };
-		for (uint32_t phase{ 0 }; phase < 2; ++phase)
+		// P の番号 = スロット + 1(1 = 主ビュー相 1、2 = 相 2、3〜6 = カスケード 0〜3)。
+		for (uint32_t phase{ 0 }; phase < kSlotCount; ++phase)
 		{
 			if ((_dumpSlotMask & (1u << phase)) == 0 || !_dumpReadback[phase].IsValid())
 			{
@@ -244,8 +245,8 @@ namespace zen
 		base.dumpUav = kNoDumpUav;
 		base.dumpCapacity = 0;
 
-		// 可視リストの書き出し(主ビューの相 1 / 相 2 だけ)。
-		const int32_t dumpPhase{ slot == Slot::MainPhase1 ? 0 : (slot == Slot::MainPhase2 ? 1 : -1) };
+		// 可視リストの書き出し(主ビューの相 1 / 相 2 とカスケード。カスケードはカスケード間の重なりの計測用 = MeshletCookQuality.md §76)。
+		const int32_t dumpPhase{ static_cast<int32_t>(slot) };
 		const uint64_t dumpBytes{ 16 + static_cast<uint64_t>(cull.capacity) * 8 };
 		RGBufferHandle dump{};
 		if (_dumpRequested && dumpPhase >= 0)
