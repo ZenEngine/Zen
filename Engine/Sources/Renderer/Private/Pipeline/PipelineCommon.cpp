@@ -32,11 +32,11 @@ namespace zen
 	CVarInt GCVarShadow(u8"r.Shadow", 1, u8"太陽のカスケードシャドウ: 0=Off 1=On");
 	CVarInt GCVarShadowMeshlet(u8"r.Shadow.Meshlet", 1,
 		u8"シャドウのメッシュレット GPU 駆動描画(r.VisBuffer 有効時のみ): 0=レガシー packet 1=meshlet");
-	// 既定 1 = 1 影テクセル(2026-10-10 に主ビューの 1 px と同じ基準として決めた。主ビューの既定は 2026-10-13 に 0.8 へ下げ 2026-10-14 に 1 へ戻した。影は
-	// 深度だけで、同じ画質の比較(MeshletBoundaryPricing.md §9.7)も影を 1 のまま測ったので変えない)。0 は c01 で影の三角形が 4.6 倍
-	// (1 億 5,480 万 vs 3,360 万)・影 34.8 → 9.9 ms(Docs/Design/MeshletShadowMasked.md §3.4)。
-	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
-		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 1 影テクセル(既定)。0 = 誤差0の切り口(誤差0の粗い祖先も許す)");
+	// 既定 2 = 2 影テクセル(2026-11-03。MeshletCookQuality.md §74・§75)。基準 =「影の LOD の差が、主ビューで許している LOD の差
+	// (主ビューの T 0 対 既定)の 10% 以下」。直接光だけの画・葉を除く diff32 で c01 9% / c02 14% / c03 0%、c01 の GPU −0.45 ms。
+	// 経緯: 2026-10-10 に 0 → 1(主ビューの 1 px と同じ基準)。0 は c01 で影の三角形が 4.6 倍・影 34.8 → 9.9 ms(MeshletShadowMasked.md §3.4)。
+	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 2.0f,
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。2 = 2 影テクセル(既定)。0 = 誤差0の切り口(誤差0の粗い祖先も許す)");
 	// 既定 0 = 葉も r.Shadow.Meshlet.LodPixelError と同じ。c01 の GPU 時間は Masked(葉)の影の費用が主因(MeshletCookQuality.md §46)なので、
 	// 葉だけ粗い切り口にして影の費用と画の差を測る(§48)。
 	CVarFloat GCVarShadowMeshletLodErrorMasked(u8"r.Shadow.Meshlet.LodPixelError.Masked", 0.0f,
