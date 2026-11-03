@@ -29,17 +29,21 @@ namespace zen
 		// 行(MicroPolyStats.slang の PrintRowLabel と同じ順)。
 		enum Row : uint32_t
 		{
-			kRowInstances = 0, kRowInstVisible, kRowClusterSlots, kRowNodeVisits, kRowNodeTests, kRowCandidates, kRowLeaves,
+			kRowInstances = 0, kRowInstVisible, kRowClusterSlots, kRowNodeVisits, kRowNodeTests, kRowCandidates, kRowLeafVisits,
 			kRowClustersSw, kRowClustersHw, kRowClusters, kRowTris, kRowVerts, kRowMasked, kRowRootClusters,
 		};
 
 		Column ColumnFromSlot(const std::array<uint32_t, MeshletStats::kValuesPerSlot>& v)
 		{
-			// [6] 視錐台を通ったインスタンス(遮蔽は見ない)[29] 相 1 で根が残ったインスタンス [7] クラスタの枠の合計 [31] 訪ねたノード [28] 判定したノード
-			// [9] 判定したクラスタ(Candidates)[8] 葉 [2] SW クラスタ [0] クラスタ [1] 三角形 [27] 頂点 [4] Masked [10] 根のクラスタ
+			// [6] 視錐台を通ったインスタンス(遮蔽は見ない)[29] 相 1 で根が残ったインスタンス [7] クラスタの枠の合計 [31] 訪ねたノード(葉を含む)[28] 判定したノード
+			// [9] 判定したクラスタ(Candidates)[8] 訪ねた葉 [2] SW クラスタ [0] クラスタ [1] 三角形 [27] 頂点 [4] Masked [10] 根のクラスタ
+			// NodeVisits の行 = [31] − [8] = 葉を除いた内部ノード(根を含む)、葉は LeafVisits の行。UE の NaniteStats の NodeVisits は葉を数えない
+			// (出力の観察で確かめた。MeshletCookQuality.md §80.3)ので同じ数え方にする。
 			const uint32_t clusters{ v[0] };
 			const uint32_t sw{ v[2] };
-			return Column{ v[6], v[29], v[7], v[31], v[28], v[9], v[8], sw, clusters >= sw ? clusters - sw : 0u, clusters, v[1], v[27], v[4], v[10], 0u, 0u };
+			const uint32_t leafVisits{ v[8] };
+			const uint32_t nodeVisits{ v[31] >= leafVisits ? v[31] - leafVisits : 0u };
+			return Column{ v[6], v[29], v[7], nodeVisits, v[28], v[9], leafVisits, sw, clusters >= sw ? clusters - sw : 0u, clusters, v[1], v[27], v[4], v[10], 0u, 0u };
 		}
 	}
 
@@ -113,7 +117,7 @@ namespace zen
 				columns[1][kRowInstVisible] = phase2[30];
 				columns[1][kRowNodeVisits] = minus(columns[1][kRowNodeVisits], columns[0][kRowNodeVisits]);
 				columns[1][kRowNodeTests] = minus(columns[1][kRowNodeTests], columns[0][kRowNodeTests]);
-				columns[1][kRowLeaves] = minus(columns[1][kRowLeaves], columns[0][kRowLeaves]);
+				columns[1][kRowLeafVisits] = minus(columns[1][kRowLeafVisits], columns[0][kRowLeafVisits]);
 				if (GCVarMeshletHierarchyCullOcclusion.Get() == 0)
 				{
 					columns[1][kRowCandidates] = minus(columns[1][kRowCandidates], columns[0][kRowCandidates]);

@@ -25,7 +25,7 @@ struct MicroPolyStatsConstants
     uint pad1;
     // 列ごとの隠す行(bit = 行)。相 2(Post)の Instances / Slots は相 1 のカウンタの写し = Main と同じ値なので隠す。
     uint4 hiddenRows[2];
-    // 列ごとに 16 値(行の順): Instances, InstVisible, ClusterSlots, NodeVisits, NodeTests, Candidates, Leaves, ClustersSW, ClustersHW, Clusters,
+    // 列ごとに 16 値(行の順): Instances, InstVisible, ClusterSlots, NodeVisits(葉を除く), NodeTests, Candidates, LeafVisits, ClustersSW, ClustersHW, Clusters,
     // Tris, Verts, Masked, RootClusters, 未使用 × 2
     uint4 values[kMicroPolySections * 4];
 };
@@ -81,10 +81,10 @@ void PrintRowLabel(inout ContextGather ui, uint row)
     case 0: s2h_printSpace(ui, 3.0); s2h_printTxt(ui, _I, _n, _s, _t, _a, _n); s2h_printTxt(ui, _c, _e, _s); break;             // Instances(視錐台を通った。遮蔽は見ない)
     case 1: s2h_printSpace(ui, 1.0); s2h_printTxt(ui, _I, _n, _s, _t, _V, _i); s2h_printTxt(ui, _s, _i, _b, _l, _e); break;    // InstVisible(根の遮蔽を通った)
     case 2: s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _S, _l, _o, _t, _s); break;                         // ClusterSlots
-    case 3: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _N, _o, _d, _e, _V, _i); s2h_printTxt(ui, _s, _i, _t, _s); break;        // NodeVisits(訪ねた = 残って処理されたノード)
+    case 3: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _N, _o, _d, _e, _V, _i); s2h_printTxt(ui, _s, _i, _t, _s); break;        // NodeVisits(訪ねた = 残って処理された内部ノード。根を含み、葉は除く = LeafVisits)
     case 4: s2h_printSpace(ui, 3.0); s2h_printTxt(ui, _N, _o, _d, _e, _T, _e); s2h_printTxt(ui, _s, _t, _s); break;            // NodeTests(判定したノード。落ちた子を含む)
     case 5: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _a, _n, _d, _i, _d); s2h_printTxt(ui, _a, _t, _e, _s); break;        // Candidates(判定したクラスタ)
-    case 6: s2h_printSpace(ui, 6.0); s2h_printTxt(ui, _L, _e, _a, _v, _e, _s); break;                                          // Leaves(木の葉 = DAG のグループ)
+    case 6: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _L, _e, _a, _f, _V, _i); s2h_printTxt(ui, _s, _i, _t, _s); break;        // LeafVisits(訪ねた葉 = DAG のグループ)
     case 7: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _S, _W); break;        // ClustersSW
     case 8: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _H, _W); break;        // ClustersHW
     case 9: s2h_printSpace(ui, 4.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s); break;                // Clusters
