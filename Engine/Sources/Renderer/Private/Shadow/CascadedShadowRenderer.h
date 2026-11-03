@@ -170,7 +170,7 @@ namespace zen
 		*/
 		[[nodiscard]] ReceiverHzbSet AddReceiverHzbPasses(RenderGraph& graph,
 			const MeshletShadowContext& meshlet, uint32_t cascadeCount, const Matrix44f* cascadeViewProj,
-			RGBufferHandle cascadeFit = {});
+			RGBufferHandle cascadeFit = {}, float sliceNearPlane = 0.0f);
 		// cascadeFit が有効(GPU フィット SDSM)なら cascadeViewProj は使わず(null 可)、カスケード行列をフィットバッファから読む。
 
 		/** 受光面の格子の一辺(影の解像度の 1/4 を 2 冪に切り上げ。下限 64)。 */

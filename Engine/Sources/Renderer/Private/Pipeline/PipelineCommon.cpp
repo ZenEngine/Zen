@@ -42,6 +42,9 @@ namespace zen
 	CVarFloat GCVarShadowMeshletLodErrorMasked(u8"r.Shadow.Meshlet.LodPixelError.Masked", 0.0f,
 		u8"Masked(アルファテスト)のスロットを含むインスタンスだけのシャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。"
 		u8"0 = r.Shadow.Meshlet.LodPixelError と同じ(既定)。> 0 でそのインスタンスだけこの値");
+	CVarInt GCVarShadowMeshletOcclusionReceiverSlices(u8"r.Shadow.Meshlet.Occlusion.ReceiverSlices", 0,
+		u8"r.Shadow.Meshlet.Occlusion 2 の受光面を、その画素が引くカスケード(ビュー深度のスライス k と、境目の帯・逃がし先の k + 1)にだけ印す: "
+		u8"0=入る全カスケードへ(既定) 1=スライスだけ(内側のカスケードが受け持つ受光面に落ちる影のキャスターを外側で落とす。GPU フィット SDSM のときだけ)");
 	CVarInt GCVarShadowMeshletHierarchyOcclusion(u8"r.Shadow.Meshlet.HierarchyOcclusion", 0,
 		u8"CSM カスケードの木のノードを受光面の HZB(r.Shadow.Meshlet.Occlusion 2)で判定する: 0=しない(既定。受光面はクラスタで判定) "
 		u8"1=ノードで判定し隠れた枝を捨てる(描く集合は 0 と同じ)。Docs/Design/MeshletHierarchyCull.md §10");

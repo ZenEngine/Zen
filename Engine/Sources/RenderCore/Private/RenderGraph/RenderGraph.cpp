@@ -450,6 +450,11 @@ namespace zen
 		// キュー間の待ちの位置(Docs/Design/RenderGraphQueueWaitPoints.md)。同一ビルドで交互 A/B するための切り替え。
 		CVarInt GCVarWaitAtDependency{ u8"r.RenderGraph.WaitAtDependency", 1,
 			u8"RenderGraph のキュー間 GPU 待ちの位置: 0=バッチ先頭で全部待つ(従来) 1=依存する最初のパスの直前(提出を待ち点で分ける)" };
+		// 切り分け用(既定 0)。一時テクスチャを最後の使用パスで解放せず、グラフの実行後(ReleaseTransients)まで持つ = グラフ内のエイリアスを切る。
+		// 2 は加えて、最初の使用が読み取りの一時テクスチャ(未書き込みの内容を読む宣言)をログに出す。撮影の決定性の切り分け(MeshletCookQuality.md §78.5)。
+		CVarInt GCVarRenderGraphNoAliasing{ u8"r.RenderGraph.Debug.NoAliasing", 0,
+			u8"切り分け用: 0=最後の使用で一時テクスチャのメモリを解放(既定。後のパスがエイリアスする) 1=グラフの終わりまで解放しない(エイリアスなし) "
+			u8"2=1 + 最初の使用が読み取りの一時テクスチャをログに出す" };
 	}
 
 	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler,
@@ -1145,6 +1150,11 @@ namespace zen
 					rhi::PipelineAccess target{ access.access };
 					if (!access.write)
 					{
+						if (GCVarRenderGraphNoAliasing.Get() >= 2)
+						{
+							ZEN_LOG(LogRenderGraph, Warning, u8"RenderGraph: 一時テクスチャの最初の使用が読み取り(未書き込みの内容を読む): {Name} (pass: {Pass})",
+								record.name != nullptr ? record.name : u8"<unknown>", pass._name != nullptr ? pass._name : u8"<unknown>");
+						}
 						// 最初の使用が読み取り(未書き込みの内容を読む=通常は宣言バグだが従来挙動を維持)。
 						// 目標は束縛バージョンの readUnion(先頭サブリソースの被覆から代表を取る)。
 						ForEachCoveringSubresource(record.versions, access.baseMip, 1, access.baseSlice, 1,
@@ -1354,7 +1364,8 @@ namespace zen
 				TextureRecord& record{ _textures[access.textureIndex] };
 				if (record.acquiredFromPool
 					&& record.poolAllocationId != InvalidPoolAllocationId
-					&& record.state.lastUsePassIndex == passIndex)
+					&& record.state.lastUsePassIndex == passIndex
+					&& GCVarRenderGraphNoAliasing.Get() == 0)
 				{
 					// 解放バッチ(キュー付き)を記録 = 別キューの後続 Acquire が wait edge を張る根拠。
 					_pool.ReleaseTexture(record.poolAllocationId, record.state.accessUnion,

@@ -485,7 +485,9 @@ namespace zen
 				ReceiverHzbSet receivers{};
 				if (meshlet->occlusionReproject)
 				{
-					receivers = AddReceiverHzbPasses(graph, *meshlet, output.count, nullptr, output.fitBuffer);
+					// 受光面のスライス(r.Shadow.Meshlet.Occlusion.ReceiverSlices): GPU フィットは透視だけ = viewDepth = near / depth。
+					receivers = AddReceiverHzbPasses(graph, *meshlet, output.count, nullptr, output.fitBuffer,
+						meshlet->receiverSlices ? nearPlane : 0.0f);
 				}
 				MeshletCullViewParams cullViews[ShadowOutput::kCascadeCount]{};
 				for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
@@ -942,7 +944,7 @@ namespace zen
 
 	CascadedShadowRenderer::ReceiverHzbSet CascadedShadowRenderer::AddReceiverHzbPasses(
 		RenderGraph& graph, const MeshletShadowContext& meshlet, const uint32_t cascadeCount,
-		const Matrix44f* cascadeViewProj, const RGBufferHandle cascadeFit)
+		const Matrix44f* cascadeViewProj, const RGBufferHandle cascadeFit, const float sliceNearPlane)
 	{
 		ReceiverHzbSet set{};
 		const bool fitMode{ cascadeFit.IsValid() };
@@ -1173,7 +1175,7 @@ namespace zen
 					data.uintUav[c] = builder.ReadWrite(graph.CreateUAV(uintTex[c]));
 				}
 			},
-			[device = &_device, pipeline = _receiverScatterPipeline, count, fillCommon,
+			[device = &_device, pipeline = _receiverScatterPipeline, count, fillCommon, sliceNearPlane,
 				sceneW = meshlet.sceneWidth, sceneH = meshlet.sceneHeight,
 				m0 = reproj[0], m1 = reproj[1], m2 = reproj[2], m3 = reproj[3]](
 				const RenderGraphRegistry& registry, const ReceiverPassData& data, rhi::CommandContext& ctx)
@@ -1188,6 +1190,7 @@ namespace zen
 				if (data.cascadeFit.IsValid())
 				{
 					constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit);
+					constants.sliceNearPlane = sliceNearPlane; // フィットバッファの分割距離で受光面のスライスを決める(0 = 従来)
 				}
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);

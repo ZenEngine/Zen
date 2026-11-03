@@ -36,8 +36,10 @@ struct ShadowReceiverConstants
     // タップ(半径 2)+ 比較の双線形(1)だけ横へ届くので、受光面の印をその分だけ広げないと、受光点の隣の影テクセルに落ちる
     // キャスターを「受光面の無い所」として消してしまう(Venice c02 で実測。ShadowReceiverReprojectionGpuFit.md §7)。
     uint receiverDilation;
-    // C++ ミラー(Matrix44f = alignas16)と sizeof を一致させる 16B 境界パディング。
-    uint pad2;
+    // 受光面を「その画素が引くカスケード」にだけ印す(r.Shadow.Meshlet.Occlusion.ReceiverSlices。MeshletCookQuality.md §78.4)。> 0 = 主カメラの
+    // near(ライティングと同じ viewDepth = near / depth)。0 = 従来どおり、入る全カスケードへ。GPU フィットのときだけ(分割距離はフィットバッファ)。
+    // ここは C++ ミラー(Matrix44f = alignas16)と sizeof を一致させる 16B 境界の 4 番目の欄(旧 pad2)。
+    float sliceNearPlane;
     // 境界箱の印(CsReceiverMarkBounds): 箱 1 つ(ワールド。xyz だけ使う)。dispatch ごとに 1 箱。
     float4 markBoundsMin;
     float4 markBoundsMax;
@@ -139,7 +141,26 @@ void CsReceiverScatter(uint3 tid : SV_DispatchThreadID)
         }
         positionWorld = world.xyz / world.w;
     }
-    for (uint c = 0; c < gShadowReceiver.cascadeCount; ++c)
+    // 受光面のスライス(ライティングの SelectShadowCascade と同じ: viewDepth <= そのカスケードの far 分割距離の最初の段)。画素が引くのは
+    // スライス k と、境目の帯のディザ昇格・被覆漏れの逃がし先の k + 1 だけ(SceneLighting.slang の ComputeSunShadow)= それ以外へは印さない。
+    // 分割の外(SDSM の可視レンジ外)は従来どおり全カスケードへ(保守側)。
+    uint firstCascade = 0;
+    uint lastCascade = gShadowReceiver.cascadeCount;
+    if (fitMode && gShadowReceiver.sliceNearPlane > 0.0)
+    {
+        const float viewDepth = gShadowReceiver.sliceNearPlane / depth;
+        ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gShadowReceiver.cascadeFitSrv;
+        for (uint k = 0; k < gShadowReceiver.cascadeCount; ++k)
+        {
+            if (viewDepth <= asfloat(fit.Load(k * 256 + 68))) // ShadowCascadeFit.slang の far 分割距離(+68)
+            {
+                firstCascade = k;
+                lastCascade = min(k + 2, gShadowReceiver.cascadeCount);
+                break;
+            }
+        }
+    }
+    for (uint c = firstCascade; c < lastCascade; ++c)
     {
         const float4 clip = fitMode ? FitCascadeClip(c, positionWorld) : mul(gShadowReceiver.reprojMatrix[c], ndcPos);
         ScatterReceiverClip(c, clip);
