@@ -67,7 +67,18 @@
       "setup": ["camera.set 0 6 12 0 -35 60"], "nonBlackExempt": true },
     "glassUnmarked": { "level": "/Game/AnalyticTest/PL_ShadowReceivers",
       "cvars": ["r.AutoExposure.Compensation=2", "r.Ocean=0", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ForwardReceivers=0"],
-      "setup": ["camera.set 0 6 12 0 -35 60"], "nonBlackExempt": true, "repeat": false }
+      "setup": ["camera.set 0 6 12 0 -35 60"], "nonBlackExempt": true, "repeat": false },
+    "bandOcc0": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand", "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=0"],
+      "setup": ["camera.set 0 4 12 0 -25 60"] },
+    "bandOcc2Slices": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=1"],
+      "setup": ["camera.set 0 4 12 0 -25 60"] },
+    "bandOcc2AllCascades": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=0"],
+      "setup": ["camera.set 0 4 12 0 -25 60"] },
+    "bandSliceOnly": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=2"],
+      "setup": ["camera.set 0 4 12 0 -25 60"], "repeat": false }
   },
   "checks": [
     { "type": "exact", "a": "sponzaOcc0", "b": "sponzaOcc2",
@@ -95,6 +106,12 @@
     { "type": "exact", "a": "glassOcc0", "b": "glassOcc2",
       "why": "海を消して半透明のガラスだけを受光面にしても同じ(半透明の印 = packet のラスタ単独)" },
     { "type": "differs", "a": "glassOcc0", "b": "glassUnmarked", "minChangedRatio": 0.002,
-      "why": "負例(ガラスだけ): 印を止めるとガラスの影が消える(2026-10-13 実測 1.1%)" }
+      "why": "負例(ガラスだけ): 印を止めるとガラスの影が消える(2026-10-13 実測 1.1%)" },
+    { "type": "exact", "a": "bandOcc0", "b": "bandOcc2Slices",
+      "why": "カスケードの境目の帯だけに落ちる小さい影(PL_ShadowCascadeBand)も、受光面をスライス k と k + 1 にだけ印して同じに描かれる(ShadowReceiverReprojectionGpuFit.md §9)" },
+    { "type": "exact", "a": "bandOcc0", "b": "bandOcc2AllCascades",
+      "why": "同じ場面で、受光面を入る全カスケードへ印す従来の経路も同じ" },
+    { "type": "differs", "a": "bandOcc0", "b": "bandSliceOnly", "minChangedRatio": 0.00003,
+      "why": "負例: 受光面をスライス k だけに印す(帯のディザで k + 1 を引く画素の分を外す = ReceiverSlices 2)と帯の影が欠ける(2026-11-03 実測 67 画素 = 0.0073%・最大差 48)。欠けなければこのレベルは k + 1 を試していない。r.Shadow.Distance 300 = 帯を広げる(既定 60m では帯が 1〜3m で、粗い受光面の判定の足跡が次のスライスに届き負例が効かない)" }
   ]
 }

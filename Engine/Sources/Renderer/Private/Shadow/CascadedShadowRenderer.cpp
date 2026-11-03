@@ -486,8 +486,10 @@ namespace zen
 				if (meshlet->occlusionReproject)
 				{
 					// 受光面のスライス(r.Shadow.Meshlet.Occlusion.ReceiverSlices): GPU フィットは透視だけ = viewDepth = near / depth。
-					receivers = AddReceiverHzbPasses(graph, *meshlet, output.count, nullptr, output.fitBuffer,
-						meshlet->receiverSlices ? nearPlane : 0.0f);
+					// 符号で範囲を運ぶ(+ = スライス k と k + 1、− = k だけ = 検査用の負例)。
+					const float sliceNearPlane{ meshlet->receiverSliceMode == 0 ? 0.0f
+						: (meshlet->receiverSliceMode == 2 ? -nearPlane : nearPlane) };
+					receivers = AddReceiverHzbPasses(graph, *meshlet, output.count, nullptr, output.fitBuffer, sliceNearPlane);
 				}
 				MeshletCullViewParams cullViews[ShadowOutput::kCascadeCount]{};
 				for (uint32_t cascade{ 0 }; cascade < output.count; ++cascade)
@@ -1190,7 +1192,7 @@ namespace zen
 				if (data.cascadeFit.IsValid())
 				{
 					constants.cascadeFitSrv = registry.GetSrvIndex(data.cascadeFit);
-					constants.sliceNearPlane = sliceNearPlane; // フィットバッファの分割距離で受光面のスライスを決める(0 = 従来)
+					constants.sliceNearPlane = sliceNearPlane; // フィットバッファの分割距離で受光面のスライスを決める(0 = 従来。符号 = 範囲)
 				}
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);

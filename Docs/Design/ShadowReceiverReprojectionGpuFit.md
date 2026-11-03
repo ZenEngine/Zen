@@ -183,7 +183,7 @@ GPU 壁時計 = `[GpuFrame]`(ウォームアップ 2 区間を捨てる)。影�
 - 但し書き: 計測中、デスクトップ等が GPU を 6〜24% 使っていた(夜間なので閉じていない)。Occlusion 0 の 1 run だけ 13.6 ms の外れ値
   (他の 3 run は 16.07。中央値には効かない。同じ外れ値は前日の計測にもあった)。出力 `E:/Temp/UeSceneComparison/all/perf_zen_x/shadow_occ_default`。
 
-## 9. 受光面をその画素が引くカスケードだけに印す(2026-11-03・実装済み・**既定オフ** `r.Shadow.Meshlet.Occlusion.ReceiverSlices 0`)
+## 9. 受光面をその画素が引くカスケードだけに印す(2026-11-03・実装済み・**既定 1**(2026-11-03 ユーザー承認)`r.Shadow.Meshlet.Occlusion.ReceiverSlices`)
 - 問題: 受光面の散布(`CsReceiverScatter`)は、深度の画素を「投影して入る全カスケード」へ印していた。カスケードは入れ子なので、近い受光面は
   外側のカスケードにも印され、外側のカスケードで内側が受け持つ受光面に落ちる影のキャスターまで残る(外側では使われない)。
 - 方針: ライティングが画素ごとに引くカスケードは、スライス k(`SelectShadowCascade` = ビュー深度 `near / depth` ≦ フィットバッファの far 分割距離 +68 の
@@ -200,4 +200,11 @@ GPU 壁時計 = `[GpuFrame]`(ウォームアップ 2 区間を捨てる)。影�
     (Venice 最大 1・Sponza 最大 3〜4 = 撮影の決定性の揺れ・distant-shadows は 2 フレームで同じ 1 画素)。カスケードの境目の継ぎ目は出ない。
   - Venice の残るクラスタ(4 カスケード。オフ → オン): c01 70,153 → 49,970(−29%。カスケード 0〜2 で −35〜−53%)・c02 52,395 → 42,764(−18%)・
     c03 102,778 → 91,489(−11%)。GPU(ABBA × 3)**c01 −0.79・c02 −0.34・c03 −0.35 ms**。
-- 既定は変えていない(既定化は承認の後)。
+- 検査用の負例 `ReceiverSlices 2` = スライス k だけ(定数 `sliceNearPlane` の符号が負)。RenderCheck の `PL_ShadowCascadeBand`(`RenderCheck.md` §6e)で、
+  k + 1 を外すと帯の影が欠ける(67 画素・最大差 48)ことを毎回確かめる。上の「k + 1 を外しても落ちない」は Sponza・PL_ShadowReceivers の話で、
+  原因は帯の狭さ(影の距離 60m では 1〜3m)対 受光面の判定の粗さ(受光面の HZB = 影の解像度の 1/8・広げ 5 テクセル)= 帯の影のキャスターの足跡が
+  次のスライスの受光面に届いて残る。影の距離を 300m にして帯を広げたシーンで負例が効く。
+- 既定化の全テストで見つかった不具合: スライスでは散布のカスケード `c` が画素ごとに違う = 散布格子の UAV の index が wave 内で一様でない。
+  GPU-based validation(`FarShadowTest.HandoffAcrossCsmBoundaryHasNoGap`)が ERROR(非一様の index)で落とした。`CsReceiverScatter` は
+  `nonuniform(...)` を付けた `ScatterReceiverClipPerPixelCascade` を使う(印のパスの `ScatterReceiverClip` は `c` が一様のまま)。
+- 2026-11-03 にユーザー承認で既定 1(MeshletCookQuality.md §79.1)。

@@ -96,8 +96,9 @@ namespace zen
 		uint32_t hierarchyCull{ 0 };
 		// r.Shadow.Meshlet.HierarchyOcclusion: 木のノードを受光面の HZB で判定する(MeshletHierarchyCull.md §10。既定 0)。
 		uint32_t hierarchyNodeOcclusion{ 0 };
-		// r.Shadow.Meshlet.Occlusion.ReceiverSlices: 受光面をその画素が引くカスケード(スライス k と k + 1)にだけ印す(既定 false = 入る全カスケード)。
-		bool receiverSlices{ false };
+		// r.Shadow.Meshlet.Occlusion.ReceiverSlices: 0 = 入る全カスケードへ印す / 1 = その画素が引くカスケード(スライス k と k + 1)だけ(既定) /
+		// 2 = スライス k だけ(検査用の負例。境目の帯の影が欠ける)。
+		uint32_t receiverSliceMode{ 1 };
 		float swPixelThreshold{ 8.0f }; // r.Shadow.Meshlet.SwPixelThreshold
 		// 寄与カリング(r.Shadow.Meshlet.MinContribution): 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス /
 		// クラスタを描かない(影マップの画素にほとんど寄与しない)。<=0 で無効。CSM カスケード(平行投影)だけが使う。

@@ -36,8 +36,9 @@ struct ShadowReceiverConstants
     // タップ(半径 2)+ 比較の双線形(1)だけ横へ届くので、受光面の印をその分だけ広げないと、受光点の隣の影テクセルに落ちる
     // キャスターを「受光面の無い所」として消してしまう(Venice c02 で実測。ShadowReceiverReprojectionGpuFit.md §7)。
     uint receiverDilation;
-    // 受光面を「その画素が引くカスケード」にだけ印す(r.Shadow.Meshlet.Occlusion.ReceiverSlices。MeshletCookQuality.md §78.4)。> 0 = 主カメラの
-    // near(ライティングと同じ viewDepth = near / depth)。0 = 従来どおり、入る全カスケードへ。GPU フィットのときだけ(分割距離はフィットバッファ)。
+    // 受光面を「その画素が引くカスケード」にだけ印す(r.Shadow.Meshlet.Occlusion.ReceiverSlices。MeshletCookQuality.md §78.4)。絶対値 = 主カメラの
+    // near(ライティングと同じ viewDepth = near / depth)。> 0 = スライス k と k + 1、< 0 = スライス k だけ(検査用の負例 = 境目の帯の影が欠ける)。
+    // 0 = 従来どおり、入る全カスケードへ。GPU フィットのときだけ(分割距離はフィットバッファ)。
     // ここは C++ ミラー(Matrix44f = alignas16)と sizeof を一致させる 16B 境界の 4 番目の欄(旧 pad2)。
     float sliceNearPlane;
     // 境界箱の印(CsReceiverMarkBounds): 箱 1 つ(ワールド。xyz だけ使う)。dispatch ごとに 1 箱。
@@ -77,23 +78,51 @@ float4 MarkCascadeClip(uint c, float3 positionWorld)
     return mul(gShadowReceiver.reprojMatrix[c], float4(positionWorld, 1.0));
 }
 
-// カスケード c の clip 位置の受光面を格子へ印す(最遠 z の InterlockedMax。カスケードの外は捨てる)。
-void ScatterReceiverClip(uint c, float4 clip)
+// clip 位置 → 散布格子のテクセルと格子へ書く値(最遠 z)。カスケードの外は false。
+bool ReceiverTexel(float4 clip, out uint2 texel, out uint value)
 {
+    texel = uint2(0, 0);
+    value = 0;
     if (clip.w <= 0.0)
     {
-        return; // メイン射影の同次除算前係数が合成されている(透視メインビューでは w = 元の視深度)
+        return false; // メイン射影の同次除算前係数が合成されている(透視メインビューでは w = 元の視深度)
     }
     const float3 s = clip.xyz / clip.w;
     const float2 shadowUv = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
     if (any(shadowUv < 0.0) || any(shadowUv >= 1.0))
     {
-        return; // このカスケードの外
+        return false; // このカスケードの外
     }
-    const uint2 texel = min(uint2(shadowUv * gShadowReceiver.receiverDim), gShadowReceiver.receiverDim - 1);
-    DescriptorHandle<RWTexture2D<uint>> handle = (DescriptorHandle<RWTexture2D<uint>>)gShadowReceiver.receiverUavs[c];
-    RWTexture2D<uint> output = handle;
-    InterlockedMax(output[texel], asuint(saturate(s.z))); // 標準 Z: 非負 float は asuint が単調
+    texel = min(uint2(shadowUv * gShadowReceiver.receiverDim), gShadowReceiver.receiverDim - 1);
+    value = asuint(saturate(s.z)); // 標準 Z: 非負 float は asuint が単調
+    return true;
+}
+
+// カスケード c の clip 位置の受光面を格子へ印す(最遠 z の InterlockedMax。カスケードの外は捨てる)。c が wave 内で一様な呼び手用
+// (dispatch / 描画単位でカスケードを回す: 印のパス)。
+void ScatterReceiverClip(uint c, float4 clip)
+{
+    uint2 texel;
+    uint value;
+    if (!ReceiverTexel(clip, texel, value))
+    {
+        return;
+    }
+    RWTexture2D<uint> output = (DescriptorHandle<RWTexture2D<uint>>)gShadowReceiver.receiverUavs[c];
+    InterlockedMax(output[texel], value);
+}
+
+// 同上、c が画素ごとに違う呼び手用(CsReceiverScatter: 受光面のスライスで画素ごとに印すカスケードの範囲が変わる = AGENTS.md §4 の nonuniform)。
+void ScatterReceiverClipPerPixelCascade(uint c, float4 clip)
+{
+    uint2 texel;
+    uint value;
+    if (!ReceiverTexel(clip, texel, value))
+    {
+        return;
+    }
+    RWTexture2D<uint> output = nonuniform((DescriptorHandle<RWTexture2D<uint>>)gShadowReceiver.receiverUavs[c]);
+    InterlockedMax(output[texel], value);
 }
 
 // 散布格子のクリア(0 = 受光面なし)。dispatch z = カスケード。
@@ -146,16 +175,17 @@ void CsReceiverScatter(uint3 tid : SV_DispatchThreadID)
     // 分割の外(SDSM の可視レンジ外)は従来どおり全カスケードへ(保守側)。
     uint firstCascade = 0;
     uint lastCascade = gShadowReceiver.cascadeCount;
-    if (fitMode && gShadowReceiver.sliceNearPlane > 0.0)
+    if (fitMode && gShadowReceiver.sliceNearPlane != 0.0)
     {
-        const float viewDepth = gShadowReceiver.sliceNearPlane / depth;
+        const float viewDepth = abs(gShadowReceiver.sliceNearPlane) / depth;
+        const uint sliceSpan = gShadowReceiver.sliceNearPlane > 0.0 ? 2u : 1u; // k と k + 1 / k だけ(負例)
         ByteAddressBuffer fit = (DescriptorHandle<ByteAddressBuffer>)gShadowReceiver.cascadeFitSrv;
         for (uint k = 0; k < gShadowReceiver.cascadeCount; ++k)
         {
             if (viewDepth <= asfloat(fit.Load(k * 256 + 68))) // ShadowCascadeFit.slang の far 分割距離(+68)
             {
                 firstCascade = k;
-                lastCascade = min(k + 2, gShadowReceiver.cascadeCount);
+                lastCascade = min(k + sliceSpan, gShadowReceiver.cascadeCount);
                 break;
             }
         }
@@ -163,7 +193,7 @@ void CsReceiverScatter(uint3 tid : SV_DispatchThreadID)
     for (uint c = firstCascade; c < lastCascade; ++c)
     {
         const float4 clip = fitMode ? FitCascadeClip(c, positionWorld) : mul(gShadowReceiver.reprojMatrix[c], ndcPos);
-        ScatterReceiverClip(c, clip);
+        ScatterReceiverClipPerPixelCascade(c, clip); // スライスでは c が画素ごとに違う(GBV の ERROR 1451 = 2026-11-03 に既定化で見つかった)
     }
 }
 
