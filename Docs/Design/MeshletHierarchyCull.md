@@ -390,15 +390,17 @@ Work Lists Tier 2 の continuation にそのまま載る形。狙いは 2 つ: (
 - 行の名前は「意味が分かりやすい方」(ユーザー決定): UE の NaniteStats と同じで明確な語(NodeVisits / Clusters* / Tris / Verts)はそのまま、曖昧なものは
   Zen の語。行(14):
   Instances(視錐台を通ったインスタンス = カリングの counters[0]。遮蔽は見ない = UE の Pre-Cull に近い)/ InstVisible(相 1 で根が残ったインスタンス =
-  LOD・視錐台・**根の遮蔽**を通った。Post は相 2 で見えた根)/ ClusterSlots(可視インスタンスのクラスタの枠の合計 = 全 LOD)/ NodeVisits(訪ねたノード = 判定に残って
-  処理されたノード。根と葉を含む。公開の解説「訪ねた BVH のノードの数。インスタンスごとに最低 1」に合わせた)/ NodeTests(判定したノード = 根 + 段のカーネルで
+  LOD・視錐台・**根の遮蔽**を通った。Post は相 2 で見えた根)/ ClusterSlots(可視インスタンスのクラスタの枠の合計 = 全 LOD)/ NodeVisits(訪ねた内部ノード = 判定に残って
+  処理されたノードのうち葉でないもの。根を含む。公開の解説「訪ねた BVH のノードの数。インスタンスごとに最低 1」に合わせ、葉は数えない =
+  UE の NaniteStats と同じ数え方。2026-11-04 に変更。MeshletCookQuality.md §80.3)/ NodeTests(判定したノード = 根 + 段のカーネルで
   判定した子。落ちた子も数える = 判定の手間。印だけの走査は数えない)/ Candidates(判定したクラスタ = 木の「仕事」の数。UE の Candidates と同じ意味)/
-  Leaves(葉 = DAG のグループ)/ ClustersSW / ClustersHW / Clusters / Tris / Verts(全クラスタの頂点。集計の [27])/ Masked(Masked の範囲を持つクラスタ)/
+  LeafVisits(訪ねた葉 = DAG のグループ。2026-11-04 までの Leaves)/ ClustersSW / ClustersHW / Clusters / Tris / Verts(全クラスタの頂点。集計の [27])/ Masked(Masked の範囲を持つクラスタ)/
   RootClusters(根のクラスタ = 親で代替できない)。Total の列は足せる行(Clusters 系・Tris・Verts)だけ。
   - 木の統計のカウンタ(`MeshletCull.slang` の hierCounters byte 160 / 164 / 168 / 172 = kHierCounterNodeTests / InstancesVisible / RootsRevived / NodeVisits。
     wave でまとめて 1 回のアトミック = 常に数える)を集計の [28..31] へ写す。`stats.Meshlet` のログにも `[MeshletStatsHier]` の行で出る。
   - 最初の版の NodeVisits は木の「仕事」(= 判定したクラスタ)を出していた(誤り)→ Candidates に改めた。次の版は「判定したノード」を NodeVisits と
     していたが、公開の定義(訪ねた = 処理したノード)と違うので NodeTests へ移し、NodeVisits は残って処理されたノードにした(2026-11-03)。
+    さらに葉を除く(カウンタ [31] − 葉 [8])に改め、葉は LeafVisits の行へ分けた(2026-11-04。`[MeshletStatsHier]` のログも nodeVisits / leafVisits)。
 - 仕組み: 数は `stats.Meshlet` と同じ GPU の集計(`MeshletStats`。表示中は `stats.Meshlet 0` でも計数のパスを積む = GPU 約 0.45 ms 増える)。
   読み戻した直近の 1 フレーム(MaxFramesInFlight フレーム前。平均しない)をパス定数で S2H の印字パス(`MicroPolyStatsPass` / `MicroPolyStats.slang`)へ渡す。
   置き場所は SceneOverlay ノード(ゲームの view でも残る。置き換え表示 = DebugView / Wireframe では出ない)。表の外の画素はシェーダがすぐ捨てる。
@@ -438,7 +440,30 @@ Zen はインスタンスのカリング(視錐台だけ)ではなく木の根(�
   描くクラスタも 2.1〜2.8 倍(主に簡約器の差 = MeshletCookQuality.md §65〜§73)。
 - NodeVisits: 公開の解説(Tricky Bits「Nanite Deep Dive - Part 1」2024: 「訪ねた BVH のノードの数。インスタンスごとに最低 1」)に合わせて
   「残って処理されたノード」を数えると **UE の 6.0〜6.5 倍**(見えるインスタンス 1 件あたり 7.4 / 5.9 / 5.8 対 1.7 / 2.1 / 1.6)。最初に出した 13〜23 倍は
-  落ちた子まで数えた値(NodeTests)だった。葉を数えない場合(UE が葉を数えるかは未確認)は 25,602 − 葉 16,098 = 約 9.5k(c01。2.4 倍)。
+  落ちた子まで数えた値(NodeTests)だった。**UE は葉を数えていない(2026-11-04 に確認 = MeshletCookQuality.md §80.3)**。同じ数え方(葉を除く)では 25,602 − 葉 16,098 = 約 9.5k(c01。2.4 倍)。
   相 2(Post)は 50 / 125(c01)で同じ桁。
 - 結論(提案まで): インスタンスの段へ遮蔽を前倒し(資料の形そのもの)の得は小さい(スロットの固定費だけ)。差の本体は (1) 根の判定で残るインスタンスが
   UE の 1.5〜2.2 倍、(2) 1 インスタンスあたりの判定クラスタが 1.4〜3.3 倍。次に見るなら (2) = 木の下のほうの剪定(LOD の切り口の手前で止まらない枝)。
+
+## 12. 遮蔽の判定の行列とジッタ / bitset の範囲(2026-11-04)
+- **行列**: 視錐台と LOD はジッタ無し(`GBufferNode.cpp` の `unjitteredViewProj`)。Hi-Z は前フレーム(相 1)も今フレーム(相 2 の hzb1)もジッタ付きの射影で描いた
+  深度から作る。遮蔽の判定は既定で相 1 = `view.PrevViewProj()`(ジッタ無し)、相 2 = `unjitteredViewProj` = Hi-Z と判定がジッタの分(1 画素未満)ずれる。
+- 試した `r.VisBuffer.Occlusion.MatchJitter`(**効果なしでコードから外した**。2026-11-04)。1 = 判定もジッタ付き(相 1 = 前フレームの行列 × 前フレームのジッタ `RenderView::PrevJitterX/Y`、
+  相 2 = `view.ViewProj()`)。視錐台・LOD は常にジッタ無し。AA ありの c01 で 1 にしても Candidates の揺れ(σ 10.8k)・GPU(+0.04 ms = 雑音)とも変わらなかった
+  (MeshletCookQuality.md §80.1)ので外した(遮蔽の判定は今もジッタ無しの行列のまま)。揺れは判定の行列ではなく、ジッタ付きの深度で画素以下の隙間が位相ごとに開閉することから来る。
+- **bitset の範囲**: 相 1 / 相 2 の bitset の消去(`MeshletHierarchyClear*`)はカリングの counters[byte 4](今フレームに予約した枠の数)を読んで範囲の中だけを消し、
+  `MeshletBitBlockScan` は範囲の外のブロックのグループを返す。範囲の外に前のフレームの bit が残っても、判定・詰めは同じ範囲しか読まない。
+  counters を渡さない呼び手(`countersSrv` = 0xFFFFFFFF)は容量ぶんを消す。ディスパッチの数は容量から決めたまま(間接にはしていない)。
+  効果は主ビュー −0.011〜0.013 ms・影 −0.035〜0.038 ms(§80.1a)。
+
+## 13. 木の歩き方の監査(`stats.Meshlet.DumpVisible` のフレームだけ・2026-11-04)
+- 目的: 剪定の前の調査(MeshletCookQuality.md §80.2)。主ビュー相 1 の木の歩き方を段・インスタンスごとに数え、メッシュごとの木の形を書き出す。
+  書き出しのフレーム以外は定数 `auditUavPlusOne` = 0 で何もしない(数えるパスも足さない)。
+- 書き出しのファイル(`MeshletStats.cpp` の `WriteVisibleDump`)に足す行:
+  - `L <段> 判定 訪問 細かすぎ 粗すぎ 視錐台 寄与 遮蔽`(16 段。段 = 呼び手の一覧の位置 = seed が 0)。
+  - `A <インスタンス> 判定したノード 訪ねたノード Candidates 描いたクラスタ 描いた三角形 届いた深さ+1 LOD で落ちた 遮蔽で落ちた`(判定 0 は省く)。
+  - `T <メッシュレコード> …`(22 値。`CsMeshletAuditMeshes` = 1 スレッド 1 メッシュで木を深さ優先にたどる): 全クラスタ・全三角形・根のクラスタ / 三角形・木の数・ノード数・
+    葉・最大の深さ・内部ノード・子の数の度数 1〜8・葉のメンバーの合計・旗(ページ化 / 木あり / 積み上げの溢れ)・誤差 0 のクラスタ・根の誤差の最大と
+    その LOD 球の半径(float のビット)。
+- 数えるのは `EmitOrDeferHierarchyNode`(ノード)と `CsMeshletCullWork`(クラスタ)。相 2 の判定し直しは数えない。消去は `MeshletHierarchyClear`(段 0)。
+- 監査の A 行の「訪ねたノード」は葉を含む(表とログの NodeVisits は葉を除く = §11)。
