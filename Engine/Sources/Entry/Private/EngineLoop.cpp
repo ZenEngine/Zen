@@ -1571,6 +1571,14 @@ namespace zen
 			}
 		}
 
+		// メッシュのページストリーミングの大きさは描画系を作るときに 1 回だけ読む(RenderMeshSystem。「起動時のみ」)。--cvars の残りは
+		// 描画系の後で適用するので、これらだけ先に入れる(r.SetRes と同じ。後でもう一度同じ値が入るだけ)。
+		for (const std::string_view name : { "r.MeshStreaming.RootPoolMB", "r.MeshStreaming.PagePoolMB", "r.MeshStreaming.EvictGraceFrames",
+			"r.MeshStreaming.WantTimeoutFrames", "r.MeshStreaming.RequestCapacity" })
+		{
+			ApplyCommandLineCVars(name, {});
+		}
+
 		// Rhiの初期化を行う。GPUプロファイラのバックエンドは起動引数から決めてDeviceDescで渡す。
 		// 生成は合成ルート(ここ)、所有は RenderSystem(「device 寿命で1個」を所有で構造化)。
 		_renderSystem = std::make_unique<RenderSystem>(rhi::CreateDevice(rhi::DeviceDesc{

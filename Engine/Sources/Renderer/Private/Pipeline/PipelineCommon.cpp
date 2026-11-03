@@ -42,6 +42,9 @@ namespace zen
 	CVarFloat GCVarShadowMeshletLodErrorMasked(u8"r.Shadow.Meshlet.LodPixelError.Masked", 0.0f,
 		u8"Masked(アルファテスト)のスロットを含むインスタンスだけのシャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。"
 		u8"0 = r.Shadow.Meshlet.LodPixelError と同じ(既定)。> 0 でそのインスタンスだけこの値");
+	CVarInt GCVarShadowMeshletHierarchyOcclusion(u8"r.Shadow.Meshlet.HierarchyOcclusion", 0,
+		u8"CSM カスケードの木のノードを受光面の HZB(r.Shadow.Meshlet.Occlusion 2)で判定する: 0=しない(既定。受光面はクラスタで判定) "
+		u8"1=ノードで判定し隠れた枝を捨てる(描く集合は 0 と同じ)。Docs/Design/MeshletHierarchyCull.md §10");
 	CVarInt GCVarShadowMeshletAsync(u8"r.Shadow.Meshlet.Async", 1,
 		u8"シャドウ meshlet のカリング/受光面 HZB を async compute で並走: 0=Off 1=On(履歴二相 mode 1 は対象外)");
 	CVarInt GCVarMeshletHierarchyCull(u8"r.Meshlet.HierarchyCull", 1,
@@ -51,7 +54,8 @@ namespace zen
 	CVarInt GCVarMeshletHierarchyCullOcclusion(u8"r.Meshlet.HierarchyCull.Occlusion", 0,
 		u8"主ビューの木のノード(根 = インスタンス)の遮蔽(木の経路の二相だけ。描く集合は 0 と同じ): 0=しない(既定。遮蔽はクラスタで判定) "
 		u8"1=相 1 で前フレームの Hi-Z に隠れたノードを退避し、相 2 で判定し直す(ページ化メッシュは対象外) "
-		u8"2=ページ化メッシュも対象(遮蔽の前に要求を出す契約を外れる = 計測用)。Docs/Design/MeshletHierarchyCull.md §9");
+		u8"2=ページ化メッシュも対象(隠れたままのページ化ノードは判定せずに辿り、常駐ページに使用の印を付け続ける) "
+		u8"3=2 と同じだが印を付けない(計測用)。Docs/Design/MeshletHierarchyCull.md §9");
 	CVarInt GCVarShadowMeshletUnorderedSlots(u8"r.Shadow.Meshlet.UnorderedSlots", 1,
 		u8"CSM カスケードのカリングのスロット確保: 0=決定的なスキャン + 二分探索 1=順序なし(wave のアトミック + スロット表。"
 		u8"深度だけなので結果は同じ。Docs/Design/MeshletUnorderedSlotAlloc.md)");

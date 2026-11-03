@@ -10413,6 +10413,252 @@ namespace zen::test
 		}
 	}
 
+	/**
+	* ノードの遮蔽のモード 2(MeshletHierarchyCull.md §9.4): 遮蔽物の奥で相 1・相 2 とも隠れたままのページ化メッシュも、常駐ページに使用の印が
+	* 付き続ける(隠れている間に追い出されない)。モード 0(クラスタで判定 = 遮蔽の前に印を出す)の使用ページを全て含み、描く集合は同じ。
+	* 印を付けないモード 3 では、隠れたメッシュのページが使用から抜ける(= この比較が落ちる側の確認)。
+	*/
+	TEST_F(MeshletVisBufferTest, PagedNodeOcclusionKeepsHiddenPagesInUse)
+	{
+		class AllPagesSource final : public IMeshPageSource
+		{
+		public:
+			AllPagesSource(std::vector<std::byte> bytes, const size_t pageCount) : _bytes{ std::move(bytes) }, _pending(pageCount) {}
+			void Request(const uint32_t page, const uint64_t offset, const uint32_t size) override
+			{
+				ASSERT_LT(page, _pending.size());
+				ASSERT_LE(offset + size, _bytes.size());
+				_pending[page].assign(_bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+					_bytes.begin() + static_cast<std::ptrdiff_t>(offset + size));
+			}
+			[[nodiscard]] Poll TryTake(const uint32_t page, std::vector<std::byte>& out) override
+			{
+				if (page >= _pending.size() || _pending[page].empty()) return Poll::Failed;
+				out = std::move(_pending[page]);
+				return Poll::Ready;
+			}
+			void Cancel(const uint32_t page) override { if (page < _pending.size()) _pending[page].clear(); }
+		private:
+			std::vector<std::byte> _bytes;
+			std::vector<std::vector<std::byte>> _pending;
+		};
+		RenderMeshData meshData{ MakeBumpyGrid(96) };
+		BuildMeshlets(meshData);
+		ASSERT_FALSE(meshData.meshletHierarchy.empty()) << "前提: 木を持つ";
+		const zen::test::TempDirectory scratch{ "ZenPagedNodeOcclusion" };
+		const std::filesystem::path file{ scratch / "paged.znasset" };
+		MeshWriteOptions writeOptions{};
+		writeOptions.enableStreaming = true;
+		writeOptions.streamingRootBudgetBytes = 8u * 1024u;
+		ASSERT_TRUE(WriteMeshAssetFile(file.u8string().c_str(), Guid::Generate(), meshData, writeOptions));
+		LoadedRenderMesh loaded{};
+		ASSERT_TRUE(ReadMeshAssetFile(file.u8string().c_str(), loaded));
+		ASSERT_TRUE(loaded.view.streaming.paged) << "前提: ページ化される";
+		std::vector<std::byte> pageBytes;
+		ASSERT_TRUE(ReadAssetBulkChunk(file.u8string().c_str(), loaded.pageChunk, pageBytes));
+		MeshStreamer::Config config{};
+		config.rootPoolBytes = 1ull << 20;
+		config.pagePoolBytes = loaded.view.streaming.pages.size() * uint64_t{ MeshStreamer::kSlotBytes };
+		config.maxLoadsInFlight = static_cast<uint32_t>(loaded.view.streaming.pages.size());
+		config.pageTableCapacity = 4096;
+		config.requestCapacity = 4096;
+		MeshStreamer streamer{ *_device, config };
+		ASSERT_TRUE(streamer.IsAvailable());
+		std::string error;
+		StaticMeshRenderResource paged{ StaticMeshRenderResource::CreatePaged(*_device, *_uploads, streamer, loaded.view,
+			std::make_shared<AllPagesSource>(std::move(pageBytes), loaded.view.streaming.pages.size()), &error, u8"PagedNodeOcclusionGrid") };
+		ASSERT_TRUE(paged.IsValid()) << error;
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"PagedNodeOcclusionOccluder");
+		_uploads->Flush();
+		{
+			streamer.BeginFrame();
+			RenderGraph graph{ *_device, *_pool };
+			streamer.AddUploadPasses(graph);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+		// 全ページを常駐させる(ページ = 印の対象)。
+		const uint32_t streamKey{ streamer.StreamKeyOf(paged.StreamingHandle()) };
+		std::vector<MeshStreamingFeedbackRecord> requested;
+		for (uint32_t page = 0; page < loaded.view.streaming.pages.size(); ++page)
+		{
+			requested.push_back({ streamKey, page, 0.0f });
+		}
+		streamer.SubmitFeedback({}, { requested.data(), requested.size() }, false, false, streamer.FeedbackFrame());
+		for (uint32_t frame = 0; frame < 4; ++frame)
+		{
+			streamer.BeginFrame();
+			RenderGraph graph{ *_device, *_pool };
+			streamer.AddUploadPasses(graph);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+		}
+		ASSERT_EQ(streamer.GetStats().policy.residentPages, loaded.view.streaming.pages.size()) << "前提: 全ページが常駐";
+
+		// 画面を覆う遮蔽物(z = 0.5。ページ化しない)と、その奥のページ化の格子 6 つ(相 1・相 2 とも隠れたまま)。見える格子を置かない =
+		// 使用ページは全部が隠れた格子のもの(同じメッシュを共有するので、見える格子があると隠れた格子のページと区別できない)。
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> handles{};
+		const MeshHandle occluder{ meshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 20.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, 0.5f })) };
+		for (uint32_t i = 0; i < 6; ++i)
+		{
+			handles.push_back(meshes.AcquireMesh(paged, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 0.25f, 0.25f, 0.25f }, Quaternion::Identity,
+				Vector3f{ -1.2f + 2.4f * static_cast<float>(i % 2), -0.6f + 0.6f * static_cast<float>(i / 2), 4.0f + 0.5f * static_cast<float>(i) })));
+		}
+		MeshletScene scene{ *_device, &streamer };
+		scene.Update(meshes);
+		const uint32_t capacity{ scene.VisibleMeshletCapacity() };
+		ASSERT_GT(capacity, 0u);
+
+		constexpr uint32_t kSize{ 64 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+
+		struct Result
+		{
+			uint32_t counters[8]{};
+			uint32_t hierarchy[8]{};
+			std::vector<uint64_t> visible{}; // 密リスト [0, n1 + n2)(整列)
+			std::vector<uint64_t> uses{};    // {streamKey, page}(整列)
+			uint32_t requestCount{ 0 };
+		};
+		constexpr uint32_t kFeedbackHeaderBytes{ 16 };
+		constexpr uint32_t kFeedbackRecordBytes{ 12 };
+		const auto run = [&](const uint32_t nodeOcclusion)
+		{
+			streamer.BeginFrame(); // 印のフレーム番号を進める
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			HzbPass prevHzbPass{ *_device, *_shaders, *_psoCache };
+			HzbPass phase1Hzb{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			streamer.AddUploadPasses(graph);
+			const auto makeView = [&](const RGTextureHandle hzb, const uint32_t mips)
+			{
+				MeshletCullViewParams v{};
+				BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+				v.cameraPos = CameraPositionFromWorldToView(worldToView);
+				v.viewForward = CameraForwardFromWorldToView(worldToView);
+				v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+				v.lodPixelThreshold = 0.0f; // 最細を望む = 隠れた格子の使用ページは細部のページ(根の木のクラスタは根ブロック = ページ無し)
+				v.clusterLodEnabled = true;
+				v.prevViewProj = viewProj;
+				v.hzb = hzb;
+				v.hzbWidth = HzbPass::HalfDimension(kSize);
+				v.hzbHeight = HzbPass::HalfDimension(kSize);
+				v.hzbMipCount = mips;
+				v.occlusionEnabled = hzb.IsValid();
+				v.occlusionMinHzbTexels = 1;
+				v.hierarchyCull = 1;
+				v.hierarchyNodeOcclusion = nodeOcclusion;
+				return v;
+			};
+			// 前のフレーム(遮蔽なし)の深度 → 前フレームの Hi-Z。
+			const MeshletCullOutputs prevCull{ cull.AddPasses(graph, scene, makeView(RGTextureHandle{}, 0)) };
+			const VisBufferOutput prevVis{ visBuffer.AddPass(graph, kSize, kSize, scene, prevCull, viewProj) };
+			const HzbResult prevHzb{ prevHzbPass.AddPass(graph, prevVis.depth, kSize, kSize) };
+			// 相 1(二相・印を出す)→ 相 1 の深度の Hi-Z → 相 2。
+			MeshletCullViewParams phase1View{ makeView(prevHzb.texture, prevHzb.mipLevels) };
+			phase1View.twoPhaseDeferred = true;
+			phase1View.streamingFeedback = streamer.BeginFeedback(graph);
+			EXPECT_TRUE(phase1View.streamingFeedback.IsValid());
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, phase1View) };
+			const VisBufferOutput vis1{ visBuffer.AddPass(graph, kSize, kSize, scene, cull1, viewProj) };
+			const HzbResult hzb1{ phase1Hzb.AddPass(graph, vis1.depth, kSize, kSize) };
+			const MeshletDeferredCullOutputs deferredOut{ cull.AddDeferredCullPass(graph, scene, cull1, makeView(hzb1.texture, hzb1.mipLevels)) };
+			EXPECT_TRUE(deferredOut.meshDispatchArgs.IsValid());
+			const uint64_t listBytes{ uint64_t{ capacity } * 8 };
+			const uint64_t useBytes{ Math::AlignUp(uint64_t{ kFeedbackHeaderBytes } + uint64_t{ phase1View.streamingFeedback.useCapacity } * kFeedbackRecordBytes, 16) };
+			const uint64_t total{ listBytes + 32 + 32 + 16 + useBytes };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = total,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PagedNodeOcclusionReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PagedNodeOcclusionReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = total, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess list{}; RGBufferReadAccess counters{}; RGBufferReadAccess hierarchy{}; RGBufferReadAccess requests{}; RGBufferReadAccess uses{}; };
+			graph.AddComputePass<CopyData>(u8"PagedNodeOcclusionCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.list = builder.Read(cull1.visibleList, rhi::PipelineAccess::CopySrc); // 相 2 の追記の後
+					data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+					data.hierarchy = builder.Read(cull1.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+					data.requests = builder.Read(phase1View.streamingFeedback.requestList, rhi::PipelineAccess::CopySrc);
+					data.uses = builder.Read(phase1View.streamingFeedback.useList, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback, listBytes, useBytes](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.list), 0, listBytes);
+					ctx.CopyBuffer(readback, listBytes, registry.GetBuffer(data.counters), 0, 32);
+					ctx.CopyBuffer(readback, listBytes + 32, registry.GetBuffer(data.hierarchy), 0, 32);
+					ctx.CopyBuffer(readback, listBytes + 64, registry.GetBuffer(data.requests), 0, 16);
+					ctx.CopyBuffer(readback, listBytes + 80, registry.GetBuffer(data.uses), 0, useBytes);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			Result r{};
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			std::memcpy(r.counters, bytes + listBytes, 32);
+			std::memcpy(r.hierarchy, bytes + listBytes + 32, 32);
+			std::memcpy(&r.requestCount, bytes + listBytes + 64, 4);
+			const auto* list{ reinterpret_cast<const uint32_t*>(bytes) };
+			const uint32_t n{ (std::min)(r.counters[2] + r.counters[3], capacity) };
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				r.visible.push_back((uint64_t{ list[i * 2] } << 32) | list[i * 2 + 1]);
+			}
+			std::sort(r.visible.begin(), r.visible.end());
+			uint32_t useCount{ 0 };
+			std::memcpy(&useCount, bytes + listBytes + 80, 4);
+			const uint32_t stored{ (std::min)(useCount, phase1View.streamingFeedback.useCapacity) };
+			for (uint32_t i = 0; i < stored; ++i)
+			{
+				uint32_t record[2];
+				std::memcpy(record, bytes + listBytes + 80 + kFeedbackHeaderBytes + static_cast<size_t>(i) * kFeedbackRecordBytes, 8);
+				r.uses.push_back((uint64_t{ record[0] } << 32) | record[1]);
+			}
+			std::sort(r.uses.begin(), r.uses.end());
+			_device->DestroyBuffer(readback);
+			return r;
+		};
+		const Result base{ run(0) };
+		const Result stamped{ run(2) };
+		const Result unstamped{ run(3) };
+		std::printf("[pagednodeocclusion] 描く %zu / 使用ページ: 0 = %zu・2 = %zu・3 = %zu / 退避ノード 2 = %u・3 = %u\n", base.visible.size(),
+			base.uses.size(), stamped.uses.size(), unstamped.uses.size(), stamped.hierarchy[5], unstamped.hierarchy[5]);
+		std::printf("[pagednodeocclusion] モード 0: 予約 %u・相 1 生存 %u・復活 %u・木の仕事 %u・退避クラスタ %u\n", base.counters[1], base.counters[2],
+			base.counters[3], base.hierarchy[1], base.hierarchy[3]);
+		std::printf("[pagednodeocclusion] モード 2: 相 1 生存 %u・復活 %u・仕事 %u・退避クラスタ %u・葉 %u\n", stamped.counters[2], stamped.counters[3],
+			stamped.hierarchy[1], stamped.hierarchy[3], stamped.hierarchy[0]);
+		ASSERT_FALSE(base.visible.empty()) << "前提: 描くクラスタがある";
+		ASSERT_FALSE(base.uses.empty()) << "前提: 使用の印が出る";
+		ASSERT_GT(stamped.hierarchy[5], 0u) << "前提: 相 1 でノードを退避した";
+		EXPECT_TRUE(stamped.visible == base.visible) << "描く集合はモード 0 と同じ";
+		EXPECT_TRUE(unstamped.visible == base.visible) << "描く集合はモード 0 と同じ(印なし)";
+		EXPECT_TRUE(std::includes(stamped.uses.begin(), stamped.uses.end(), base.uses.begin(), base.uses.end()))
+			<< "モード 2 の使用ページがモード 0 の使用ページを含まない(隠れたページ化メッシュのページが追い出されうる)";
+		EXPECT_FALSE(std::includes(unstamped.uses.begin(), unstamped.uses.end(), base.uses.begin(), base.uses.end()))
+			<< "前提: 印なし(モード 3)では隠れたメッシュのページが使用から抜ける(この比較が失敗を拾える)";
+		EXPECT_EQ(base.requestCount, 0u) << "全常駐 = 要求は無い";
+
+		for (const MeshHandle handle : handles)
+		{
+			meshes.ReleaseMesh(handle);
+		}
+		meshes.ReleaseMesh(occluder);
+		_device->WaitIdle();
+		paged.Destroy(*_device);
+	}
+
 	TEST_F(MeshletVisBufferTest, PerspectiveViewCullsAndResolvesGolden)
 	{
 		// 実運用と同じ構成: PerspectiveInfiniteReverseRh + 実カメラ view + BuildMeshletFrustumPlanes +

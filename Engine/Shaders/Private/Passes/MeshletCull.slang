@@ -2006,6 +2006,9 @@ void CsMeshletCompactScatter(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
 // 一覧の種別ビット: 立っていれば木を使わないインスタンスの予約範囲の塊(下位 31 bit = 塊の番号)、立っていなければ木のノード番号。
 // 塊の番号は容量(MeshletScene の上限 2^23 スロット)/ 64 < 2^17、ノード番号はクラスタ数未満 = どちらも 31 bit に収まる。
 static const uint kHierarchyRangeLeafBit = 0x80000000u;
+// 印だけの走査(ノードの遮蔽の相 2・ページ化メッシュ): 隠れたままのノードの下を判定せずに辿り、葉(= DAG の 1 グループ = 1 ページ)の
+// 常駐ページに使用の印を付ける(隠れている間に追い出されない)。ノード番号はクラスタ数未満 < 2^30。
+static const uint kHierarchyStampOnlyBit = 0x40000000u;
 static const uint kHierarchyNodeStrideBytes = 48; // MeshletHierarchyNode(meshlet_hierarchy::kFormatVersion 4): {球 16, 誤差 8, firstChild, childCount, memberOffset, memberCount, pad 8}
 static const uint kHierarchyFormatVersion = 4;    // meshlet_hierarchy::kFormatVersion(違う版の木は使わない = 予約範囲の塊で判定)
 // 予約範囲を表す葉(木を使わないインスタンス)= 64 クラスタの塊 1 つ。
@@ -2220,6 +2223,42 @@ void EmitHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nod
     }
 }
 
+// 印だけの走査で残ったノード: 葉ならそのグループのページ(メンバーの先頭の selfPage。グループ = ページ)が常駐していれば使用の印を付け、
+// 内部ノードなら印だけの印を付けて次の段の一覧へ。要求は出さない(隠れている = 今は描かない)。発散したループの中から呼んでよい。
+bool StampsHiddenPages(MeshletInstanceRecord instance, ByteAddressBuffer meshletData)
+{
+    return gMeshletCull.useListUav != 0xFFFFFFFFu && (gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionPaged) != 0
+        && IsPagedMesh(meshletData, instance) && instance.cullInfoOffsetBytes != 0;
+}
+
+void EmitStampOnlyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nodeListOut, MeshletInstanceRecord instance,
+    ByteAddressBuffer meshletData, uint nodesOffset, uint nodeCount, uint instanceIndex, uint node, uint levelCounterByte, bool keep,
+    HierarchyPruneContext ctx)
+{
+    // 印は理想の切り口のページだけ(クラスタの判定の ideal と同じ: 粗すぎの枝は捨てる)。ページ化メッシュは描くときの代用のために粗すぎの
+    // 枝を残す(pruneCoarse = false)が、印だけの走査は描かないので捨ててよい = 粗い祖先のページで少ないプールを埋めない。
+    if (keep && ctx.prune)
+    {
+        const float4 sphere = asfloat(meshletData.Load4(nodesOffset + node * kHierarchyNodeStrideBytes));
+        const float minSelfError = asfloat(meshletData.Load(nodesOffset + node * kHierarchyNodeStrideBytes + 20));
+        keep = ProjectedClusterErrorLowerBound(instance, sphere.xyz, sphere.w, minSelfError) <= ctx.threshold;
+    }
+    const uint2 members = keep ? meshletData.Load2(nodesOffset + node * kHierarchyNodeStrideBytes + 32) : uint2(0, 0);
+    const bool leaf = keep && members.y != 0;
+    AppendHierarchyItem(hierCounters, levelCounterByte, nodeListOut, keep && !leaf, uint2(instanceIndex, node | kHierarchyStampOnlyBit));
+    if (leaf)
+    {
+        const uint membersOffset = nodesOffset + nodeCount * kHierarchyNodeStrideBytes + members.x * 4;
+        const uint cluster = meshletData.Load(membersOffset);
+        const ClusterCullInfo cull = LoadClusterCullInfo(meshletData, instance.cullInfoOffsetBytes, cluster);
+        const uint4 streamHeader = LoadStreamHeader(meshletData, instance);
+        if (IsPageResident(streamHeader.x, cull.selfPage))
+        {
+            EmitStreamingFeedback(streamHeader, cull.selfPage, true, 0.0);
+        }
+    }
+}
+
 // EmitHierarchyNode の前にノードの遮蔽を判定する(hierarchyNodeOcclusion が 0 なら EmitHierarchyNode と同じ)。相 1 は隠れたノードを
 // 退避のノードの一覧へ(相 2 が今フレームの Hi-Z で判定し直す)、相 2 は捨てる。発散したループの中から呼んでよい。
 void EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nodeListOut, RWByteAddressBuffer workList,
@@ -2229,6 +2268,11 @@ void EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuf
     const bool occluded = keep && HierarchyNodeOccluded(instance, meshletData, instanceIndex, nodesOffset + node * kHierarchyNodeStrideBytes, ctx);
     EmitHierarchyNode(hierCounters, nodeListOut, workList, meshletData, nodesOffset, nodeCount, instanceIndex, node, levelCounterByte,
         keep && !occluded);
+    // 相 2 で隠れたままのページ化メッシュのノードは捨てずに、印だけの走査へ(ページの使用の印を付け続ける)。
+    if ((gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionPhase2) != 0 && StampsHiddenPages(instance, meshletData))
+    {
+        EmitStampOnlyNode(hierCounters, nodeListOut, instance, meshletData, nodesOffset, nodeCount, instanceIndex, node, levelCounterByte, occluded, ctx);
+    }
     if ((gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionDefer) != 0 && (gMeshletCull.hierarchyNodeOcclusion & kNodeOcclusionPhase2) == 0)
     {
         RWByteAddressBuffer deferredNodes = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredNodeListUav;
@@ -2404,7 +2448,9 @@ void CsMeshletHierarchyLevel(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
             const uint hierarchyOffset = LoadHierarchyOffset(instance);
             const uint nodeCount = meshletData.Load(hierarchyOffset + 4);
             const uint nodesOffset = HierarchyNodesOffset(meshletData, hierarchyOffset);
-            const uint2 children = meshletData.Load2(nodesOffset + entry.y * kHierarchyNodeStrideBytes + 24); // {firstChild, childCount}
+            const bool stampOnly = (entry.y & kHierarchyStampOnlyBit) != 0;
+            const uint node = entry.y & ~kHierarchyStampOnlyBit;
+            const uint2 children = meshletData.Load2(nodesOffset + node * kHierarchyNodeStrideBytes + 24); // {firstChild, childCount}
             if (lane < children.y)
             {
                 float threshold = 0.0;
@@ -2413,8 +2459,17 @@ void CsMeshletHierarchyLevel(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
                 const HierarchyPruneContext ctx = MakePruneContext(instance, meshletData, threshold);
                 const uint child = children.x + lane;
                 const bool keep = KeepHierarchyNode(instance, meshletData, nodesOffset + child * kHierarchyNodeStrideBytes, ctx);
-                EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
-                    kHierCounterLevelBase + level * 4, keep, ctx);
+                if (stampOnly)
+                {
+                    // 印だけの走査: LOD・視錐台で残る子を辿り、葉のページに使用の印(遮蔽は見ない = 隠れた枝の中)。
+                    EmitStampOnlyNode(hierCounters, nodeListOut, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
+                        kHierCounterLevelBase + level * 4, keep, ctx);
+                }
+                else
+                {
+                    EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
+                        kHierCounterLevelBase + level * 4, keep, ctx);
+                }
             }
         }
     }

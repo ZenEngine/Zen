@@ -250,6 +250,7 @@ namespace zen
 			meshletShadowContext.material.timeSeconds = view.TimeSeconds();
 			meshletShadowContext.unorderedSlots = GCVarShadowMeshletUnorderedSlots.Get() != 0;
 			meshletShadowContext.hierarchyCull = static_cast<uint32_t>((std::clamp)(GCVarMeshletHierarchyCull.Get(), 0, 2));
+			meshletShadowContext.hierarchyNodeOcclusion = GCVarShadowMeshletHierarchyOcclusion.Get() != 0 ? 1u : 0u;
 			meshletShadowContext.swRaster = GCVarShadowMeshletSwRaster.Get() != 0;
 			meshletShadowContext.swPixelThreshold = GCVarShadowMeshletSwPixelThreshold.Get();
 			meshletShadowContext.minContributionTexels = GCVarShadowMeshletMinContribution.Get();

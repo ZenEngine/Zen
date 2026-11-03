@@ -168,6 +168,8 @@ DAG の構築(`BuildMeshlets.cpp` の `BuildDagLevel`)は、同じクラスタ�
   - ページのスロットは根の領域より後ろにあるので、どちらの SRV からも正の offset で届く。
 - raw SRV の要素数の上限(2^27 × 4 B = 512 MB)から、**プール全体は 512 MB 以下**。raw ビューの先頭は 16 B 境界(D3D12 の制約)。
 - 大きさは CVar(`r.MeshStreaming.RootPoolMB` 既定 64、`r.MeshStreaming.PagePoolMB` 既定 256)。起動時に確保し、実行中は変えない。
+  起動時のみの CVar(`RootPoolMB` / `PagePoolMB` / `EvictGraceFrames` / `WantTimeoutFrames` / `RequestCapacity`)は、Zen-Entry の `--cvars` の中から
+  描画系を作る前に先に適用する(2026-11-03。それまでは `--cvars` が描画系の後で入り、起動引数では効かなかった。`EngineLoop.cpp`)。
 
 ### 5.2 ページ状態の表(全メッシュ共通)
 

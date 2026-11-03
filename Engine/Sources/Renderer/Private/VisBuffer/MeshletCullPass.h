@@ -132,7 +132,8 @@ namespace zen
 		uint32_t hierarchyCull{ 0 };
 		// 木のノード(根 = インスタンス)の遮蔽(r.Meshlet.HierarchyCull.Occlusion。MeshletHierarchyCull.md §9。既定 0)。木の経路の二相
 		// (hierarchyCull != 0 かつ twoPhaseDeferred)だけ効く: 1 = 相 1 で前フレームの Hi-Z に隠れたノードを展開せずに退避し、相 2 が今フレームの
-		// Hi-Z で判定し直す(ページ化メッシュは対象外 = 遮蔽の前に要求を出す契約)/ 2 = ページ化メッシュも対象(計測用)。描く集合は 0 と同じ。
+		// Hi-Z で判定し直す(ページ化メッシュは対象外 = 遮蔽の前に要求を出す契約)/ 2 = ページ化メッシュも対象(隠れたままのノードの下の
+		// 常駐ページに使用の印を付け続ける)/ 3 = 2 の印なし(計測用)。描く集合は 0 と同じ。
 		uint32_t hierarchyNodeOcclusion{ 0 };
 		// 真 SDSM(GPU フィット): 有効時、フラスタム平面と lodScale は上の CPU 値でなく
 		// このバッファ(ShadowCascadeFit.slang レイアウト・cascade*256 ブロック)から GPU が読む。
@@ -178,6 +179,7 @@ namespace zen
 		RGBufferHandle hierarchyDeferredNodeArgs{};
 		const void* hierarchyPhase1Constants{ nullptr };
 		uint32_t hierarchyLevelCount{ 0 };
+		MeshStreamingFeedback hierarchyStreamingFeedback{}; // 相 2 の判定と印だけの走査が書く使用 / 要求のリスト(主ビューだけ)
 		// ハイブリッド分類(uint/slot: 0=HW, 1=SW)。swPixelThreshold>0 のときだけ確保・書き込み。
 		RGBufferHandle slotClass{};
 		// 2 区画に詰めたとき(hybrid かつ詰める経路)だけ有効: 密リスト = [HW 担当][SW 担当]。HW ラスタは hwDispatchArgs で先頭から、

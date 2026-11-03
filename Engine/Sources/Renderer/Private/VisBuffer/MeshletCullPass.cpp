@@ -77,8 +77,9 @@ namespace zen
 			RGBufferHandle cascadeFit{};    // GPU フィットのときだけ(ortho の平面 / lodScale をフィットバッファから読む)
 			bool hybrid{ false };           // 2 区画(HW / SW)に詰める = SW の bitset を持つ
 			bool deferred{ false };         // 二相の相 1 = 退避の一覧を持つ
-			bool nodeOcclusion{ false };    // ノードの遮蔽(相 1): 前フレームの Hi-Z でノードを判定し、隠れたノードを退避のノードの一覧へ
-			RGTextureHandle hzb{};          // nodeOcclusion のとき: 前フレームの Hi-Z
+			bool nodeOcclusion{ false };    // ノードの遮蔽: seed / 段で Hi-Z を束ねてノードを判定する(主ビュー = 前フレーム、影 = 受光面の HZB)
+			bool deferNodes{ false };       // 主ビューの二相の相 1 だけ: 隠れたノードを退避のノードの一覧へ(影は単相 = その場で捨てる)
+			RGTextureHandle hzb{};          // nodeOcclusion のとき: 判定に使う Hi-Z
 			// 出力。
 			RGBufferHandle hierCounters{};  // 256 B(kHierCounter*)
 			RGBufferHandle workList{};      // uint2 × 容量
@@ -142,7 +143,7 @@ namespace zen
 					io[v].deferredList = graph.CreateBuffer(u8"MeshletHierarchyDeferred", MakeRawBufferDesc(listBytes, kUavSrv | rhi::BufferUsage::CopySrc));
 					io[v].deferredArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
 				}
-				if (io[v].nodeOcclusion)
+				if (io[v].deferNodes)
 				{
 					io[v].deferredNodes = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodes", MakeRawBufferDesc(listBytes, kUavSrv));
 					io[v].deferredNodeArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodeArgs",
@@ -236,6 +237,9 @@ namespace zen
 						if (io[v].nodeOcclusion)
 						{
 							data.hzb[v] = builder.Read(graph.CreateSRV(io[v].hzb));
+						}
+						if (io[v].deferNodes)
+						{
 							data.deferredNodes[v] = builder.Write(io[v].deferredNodes, rhi::PipelineAccess::UavCompute);
 						}
 					}
@@ -260,9 +264,12 @@ namespace zen
 						constants.workListUav = registry.GetUavIndex(data.work[v]);
 						constants.nextLevelArgsUav = registry.GetUavIndex(data.nextArgs[v]);
 						constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs[v]);
-						if (data.deferredNodes[v].IsValid())
+						if (data.hzb[v].IsValid())
 						{
 							constants.hzbSrv = registry.GetSrvIndex(data.hzb[v]);
+						}
+						if (data.deferredNodes[v].IsValid())
+						{
 							constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
 						}
 						UploadPassConstants(*device, ctx, constants);
@@ -320,6 +327,9 @@ namespace zen
 							if (io[v].nodeOcclusion)
 							{
 								data.hzb[v] = builder.Read(graph.CreateSRV(io[v].hzb));
+							}
+							if (io[v].deferNodes)
+							{
 								data.deferredNodes[v] = builder.ReadWrite(io[v].deferredNodes, rhi::PipelineAccess::UavCompute); // 段をまたいで追記
 							}
 						}
@@ -345,9 +355,12 @@ namespace zen
 							constants.workListUav = registry.GetUavIndex(data.work[v]);
 							constants.nextLevelArgsUav = data.nextArgs[v].IsValid() ? registry.GetUavIndex(data.nextArgs[v]) : 0xFFFFFFFFu;
 							constants.judgeArgsUav = registry.GetUavIndex(data.judgeArgs[v]);
-							if (data.deferredNodes[v].IsValid())
+							if (data.hzb[v].IsValid())
 							{
 								constants.hzbSrv = registry.GetSrvIndex(data.hzb[v]);
+							}
+							if (data.deferredNodes[v].IsValid())
+							{
 								constants.deferredNodeListUav = registry.GetUavIndex(data.deferredNodes[v]);
 							}
 							UploadPassConstants(*device, ctx, constants);
@@ -657,6 +670,20 @@ namespace zen
 			base.requestListCapacity = 0;
 			// 植生の風の振幅の上界(境界の膨張・法錐の無効化)。ビューによらずシーンの値(全判定で同じ膨張を使う)。
 			base.foliageWindBound = scene.FoliageWindAmplitudeBound();
+		}
+
+		// 使用 / 要求のリストを定数へ(束縛したときだけ。束縛しないパスは ApplyStreamingConstants の無効値のまま = 印を出さない)。
+		void ApplyFeedbackBindings(MeshletCullConstants& constants, const RenderGraphRegistry& registry, const RGBufferWriteAccess& useList,
+			const RGBufferWriteAccess& requestList, const MeshStreamingFeedback& feedback)
+		{
+			if (!useList.IsValid())
+			{
+				return;
+			}
+			constants.useListUav = registry.GetUavIndex(useList);
+			constants.requestListUav = registry.GetUavIndex(requestList);
+			constants.useListCapacity = feedback.useCapacity;
+			constants.requestListCapacity = feedback.requestCapacity;
 		}
 
 		// プールと常駐表の読み(順序フック。async compute のカリングでもストリーミングのコピー → 読みの待ちを張る)。
@@ -1045,6 +1072,7 @@ namespace zen
 			hierarchyIo.hybrid = outputs.hwDispatchArgs.IsValid();
 			hierarchyIo.deferred = twoPhaseDeferred;
 			hierarchyIo.nodeOcclusion = nodeOcclusion;
+			hierarchyIo.deferNodes = nodeOcclusion;
 			hierarchyIo.hzb = nodeOcclusion ? view.hzb : RGTextureHandle{};
 			const Span<MeshletCullConstants> hierarchyBases{ graph.AllocateFrameArray<MeshletCullConstants>(1) };
 			hierarchyBases[0] = base;
@@ -1064,6 +1092,12 @@ namespace zen
 				outputs.hierarchyDeferredNodeArgs = hierarchyIo.deferredNodeArgs;
 				outputs.hierarchyPhase1Constants = hierarchyBases.data();
 				outputs.hierarchyLevelCount = levelCount;
+				// 相 2 の判定と印だけの走査が使用 / 要求の印を出す(モード 2 = 退避したページ化メッシュの下のページ)。
+				// モード 3 = 印を付けない(計測用: 隠れたページ化メッシュのページが追い出されたときのポップインの比較)。
+				if (view.hierarchyNodeOcclusion != 3 && streamingFeedback.IsValid() && streamer != nullptr && streamer->IsAvailable())
+				{
+					outputs.hierarchyStreamingFeedback = streamingFeedback;
+				}
 			}
 		}
 
@@ -1820,6 +1854,12 @@ namespace zen
 				io.hybrid = outResults[v].hwDispatchArgs.IsValid();
 				io.deferred = false; // マルチビューは二相なし(上の assert)
 				hierarchyBases[hierarchyCount] = bases[v];
+				// ノードでの受け手の判定(r.Shadow.Meshlet.HierarchyOcclusion。MeshletHierarchyCull.md §10): 今フレームの受光面の HZB でノードを判定し、
+				// 隠れたノードはその場で捨てる(単相 = 退避しない。影は要求を出さないのでページ化メッシュも対象)。描く集合は判定しないときと同じ。
+				const bool nodeOcclusion{ views[v].hierarchyNodeOcclusion != 0 && bases[v].occlusionEnabled != 0 && views[v].occlusionCurrentFrame };
+				io.nodeOcclusion = nodeOcclusion;
+				io.hzb = nodeOcclusion ? views[v].hzb : RGTextureHandle{};
+				hierarchyBases[hierarchyCount].hierarchyNodeOcclusion = nodeOcclusion ? (kNodeOcclusionPhase2 | kNodeOcclusionPaged) : 0u;
 				hierarchyViewOf[hierarchyCount] = v;
 				++hierarchyCount;
 			}
@@ -2271,6 +2311,11 @@ namespace zen
 		nodeBase.swTileArgsUav = 0xFFFFFFFFu;
 		nodeBase.useListCapacity = 0u;
 		nodeBase.requestListCapacity = 0u;
+		// 印(MeshletHierarchyCull.md §9.4): 相 2 の判定(相 1 で判定しなかったクラスタ)と、隠れたままのページ化ノードの印だけの走査が、
+		// 相 1 と同じ使用 / 要求のリストへ書く。相 1 と同じフレームの値 = 1 ページ 1 フレーム 1 件の規則はそのまま。
+		const MeshStreamingFeedback feedback{ phase1.hierarchyStreamingFeedback };
+		MeshStreamer* const streamer{ scene.Streamer() };
+		const bool stamps{ feedback.IsValid() && streamer != nullptr && streamer->IsAvailable() };
 		nodeBase.deferredArgsUav = 0xFFFFFFFFu;
 		nodeBase.deferredNodeArgsUav = 0xFFFFFFFFu;
 		nodeBase.deferredNodeListUav = 0xFFFFFFFFu;
@@ -2299,6 +2344,10 @@ namespace zen
 			RGTextureSRV hzb{};
 			RGBufferReadAccess sceneInstances{};
 			RGBufferReadAccess sceneMeshes{};
+			StreamingReads streaming{};
+			RGBufferWriteAccess stamps{};
+			RGBufferWriteAccess useList{};
+			RGBufferWriteAccess requestList{};
 		};
 		graph.AddComputePass<RetestData>(u8"MeshletHierarchyRetestNodes",
 			[&](ComputePassBuilder& builder, RetestData& data)
@@ -2313,11 +2362,19 @@ namespace zen
 				data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));
 				data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+				DeclareStreamingReads(builder, graph, scene, data.streaming);
+				if (stamps)
+				{
+					data.stamps = builder.ReadWrite(streamer->StampHandle(graph), rhi::PipelineAccess::UavCompute);
+					data.useList = builder.ReadWrite(feedback.useList, rhi::PipelineAccess::UavCompute);
+					data.requestList = builder.ReadWrite(feedback.requestList, rhi::PipelineAccess::UavCompute);
+				}
 			},
-			[device = &_device, pipeline = _hierarchyRetestPipeline, nodeBase](
+			[device = &_device, pipeline = _hierarchyRetestPipeline, nodeBase, feedback](
 				const RenderGraphRegistry& registry, const RetestData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ nodeBase };
+				ApplyFeedbackBindings(constants, registry, data.useList, data.requestList, feedback);
 				constants.hierarchyLevel = 0u;
 				constants.deferredNodeListSrv = registry.GetSrvIndex(data.deferredNodes);
 				constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
@@ -2346,6 +2403,10 @@ namespace zen
 			RGTextureSRV hzb{};
 			RGBufferReadAccess sceneInstances{};
 			RGBufferReadAccess sceneMeshes{};
+			StreamingReads streaming{};
+			RGBufferWriteAccess stamps{};
+			RGBufferWriteAccess useList{};
+			RGBufferWriteAccess requestList{};
 			uint32_t level{ 0 };
 		};
 		for (uint32_t level{ 1 }; level <= levelCount; ++level)
@@ -2369,11 +2430,19 @@ namespace zen
 					data.hzb = builder.Read(graph.CreateSRV(hzb1View.hzb));
 					data.sceneInstances = builder.Read(scene.InstancesHandle(graph), rhi::PipelineAccess::SrvCompute);
 					data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
+					DeclareStreamingReads(builder, graph, scene, data.streaming);
+					if (stamps)
+					{
+						data.stamps = builder.ReadWrite(streamer->StampHandle(graph), rhi::PipelineAccess::UavCompute);
+						data.useList = builder.ReadWrite(feedback.useList, rhi::PipelineAccess::UavCompute);
+						data.requestList = builder.ReadWrite(feedback.requestList, rhi::PipelineAccess::UavCompute);
+					}
 				},
-				[device = &_device, pipeline = _hierarchyLevelPipeline, nodeBase](
+				[device = &_device, pipeline = _hierarchyLevelPipeline, nodeBase, feedback](
 					const RenderGraphRegistry& registry, const LevelData& data, rhi::CommandContext& ctx)
 				{
 					MeshletCullConstants constants{ nodeBase };
+					ApplyFeedbackBindings(constants, registry, data.useList, data.requestList, feedback);
 					constants.hierarchyLevel = data.level;
 					constants.nodeListInSrv = registry.GetSrvIndex(data.nodesIn);
 					constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
@@ -2406,6 +2475,9 @@ namespace zen
 			RGBufferReadAccess scenePrev{};
 			RGBufferReadAccess sceneSlots{};
 			StreamingReads streaming{};
+			RGBufferWriteAccess stamps{};
+			RGBufferWriteAccess useList{};
+			RGBufferWriteAccess requestList{};
 		};
 		graph.AddComputePass<JudgeData>(u8"MeshletCullWork2",
 			[&](ComputePassBuilder& builder, JudgeData& data)
@@ -2423,11 +2495,18 @@ namespace zen
 				data.sceneMeshes = builder.Read(scene.MeshesHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.scenePrev = builder.Read(scene.PrevTransformsHandle(graph), rhi::PipelineAccess::SrvCompute);
 				data.sceneSlots = builder.Read(scene.SlotsHandle(graph), rhi::PipelineAccess::SrvCompute);
+				if (stamps)
+				{
+					data.stamps = builder.ReadWrite(streamer->StampHandle(graph), rhi::PipelineAccess::UavCompute);
+					data.useList = builder.ReadWrite(feedback.useList, rhi::PipelineAccess::UavCompute);
+					data.requestList = builder.ReadWrite(feedback.requestList, rhi::PipelineAccess::UavCompute);
+				}
 			},
-			[device = &_device, pipeline = _meshletCullWorkPipeline, nodeBase](
+			[device = &_device, pipeline = _meshletCullWorkPipeline, nodeBase, feedback](
 				const RenderGraphRegistry& registry, const JudgeData& data, rhi::CommandContext& ctx)
 			{
 				MeshletCullConstants constants{ nodeBase };
+				ApplyFeedbackBindings(constants, registry, data.useList, data.requestList, feedback);
 				constants.workListSrv = registry.GetSrvIndex(data.work);
 				constants.visibleInstancesSrv = registry.GetSrvIndex(data.visibleInstances);
 				constants.countersSrv = registry.GetSrvIndex(data.counters);
