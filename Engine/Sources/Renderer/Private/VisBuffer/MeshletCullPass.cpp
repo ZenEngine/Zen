@@ -161,6 +161,7 @@ namespace zen
 			struct ClearData final
 			{
 				RGBufferWriteAccess counters[kMaxHierarchyViews]{};
+				RGBufferReadAccess cullCounters[kMaxHierarchyViews]{}; // 予約した枠の数(bitset は範囲の中だけ消す)
 				RGBufferWriteAccess hwBits[kMaxHierarchyViews]{};
 				RGBufferWriteAccess swBits[kMaxHierarchyViews]{};
 			};
@@ -170,6 +171,7 @@ namespace zen
 					for (uint32_t v{ 0 }; v < viewCount; ++v)
 					{
 						data.counters[v] = builder.Write(io[v].hierCounters, rhi::PipelineAccess::UavCompute);
+						data.cullCounters[v] = builder.Read(io[v].counters, rhi::PipelineAccess::SrvCompute);
 						data.hwBits[v] = builder.Write(io[v].hwBits, rhi::PipelineAccess::UavCompute);
 						if (io[v].swBits.IsValid())
 						{
@@ -186,6 +188,7 @@ namespace zen
 						MeshletCullConstants constants{ bases[v] };
 						constants.hierarchyLevel = 0u; // 相 1 = カウンタも 0 にする
 						constants.hierCountersUav = registry.GetUavIndex(data.counters[v]);
+						constants.countersSrv = registry.GetSrvIndex(data.cullCounters[v]);
 						constants.hwBitsUav = registry.GetUavIndex(data.hwBits[v]);
 						constants.swBitsUav = data.swBits[v].IsValid() ? registry.GetUavIndex(data.swBits[v]) : 0xFFFFFFFFu;
 						UploadPassConstants(*device, ctx, constants);
@@ -2571,12 +2574,14 @@ namespace zen
 		{
 			RGBufferWriteAccess hwBits{};
 			RGBufferWriteAccess hierCounters{}; // 読み書きしない(クリアはしない)が、同じカーネルの束縛のため UAV bind
+			RGBufferReadAccess cullCounters{};  // 予約した枠の数(bitset は範囲の中だけ消す)
 		};
 		graph.AddComputePass<ClearData>(u8"MeshletHierarchyClear2",
 			[&](ComputePassBuilder& builder, ClearData& data)
 			{
 				data.hwBits = builder.Write(hwBits2, rhi::PipelineAccess::UavCompute);
 				data.hierCounters = builder.ReadWrite(phase1.hierarchyCounters, rhi::PipelineAccess::UavCompute);
+				data.cullCounters = builder.Read(phase1.counters, rhi::PipelineAccess::SrvCompute);
 			},
 			[device = &_device, pipeline = _hierarchyClearPipeline, base, nodeRetest](
 				const RenderGraphRegistry& registry, const ClearData& data, rhi::CommandContext& ctx)
@@ -2585,6 +2590,7 @@ namespace zen
 				constants.hierarchyLevel = 1u; // カウンタは消さない
 				constants.hierarchyNodeOcclusion = nodeRetest ? kNodeOcclusionPhase2 : 0u;
 				constants.hierCountersUav = registry.GetUavIndex(data.hierCounters);
+				constants.countersSrv = registry.GetSrvIndex(data.cullCounters);
 				constants.hwBitsUav = registry.GetUavIndex(data.hwBits);
 				constants.swBitsUav = 0xFFFFFFFFu;
 				ctx.SetPipeline(pipeline);

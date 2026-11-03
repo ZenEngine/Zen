@@ -2347,7 +2347,15 @@ void CsMeshletHierarchyClear(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
         RWByteAddressBuffer counters = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hierCountersUav;
         counters.Store(word * 4, 0u);
     }
-    if (word < (gMeshletCull.visibleMeshletCapacity + 31) / 32)
+    // bitset は今フレームに予約した枠の範囲だけを消す(countersSrv = カリングの counters[byte4]。読み手 = 判定・詰めも同じ範囲だけを見るので、
+    // 範囲の外に前のフレームの bit が残っても読まれない。MeshletHierarchyCull.md §12)。counters が無い呼び手は容量ぶん。
+    uint clearWords = (gMeshletCull.visibleMeshletCapacity + 31) / 32;
+    if (gMeshletCull.countersSrv != 0xFFFFFFFFu)
+    {
+        ByteAddressBuffer cullCounters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
+        clearWords = (min(cullCounters.Load(4), gMeshletCull.visibleMeshletCapacity) + 31) / 32;
+    }
+    if (word < clearWords)
     {
         RWByteAddressBuffer hwBits = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.hwBitsUav;
         hwBits.Store(word * 4, 0u);
@@ -2647,6 +2655,10 @@ void CsMeshletBitBlockScan(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThre
     ByteAddressBuffer counters = (DescriptorHandle<ByteAddressBuffer>)gMeshletCull.countersSrv;
     const uint reservedSlots = min(counters.Load(4), gMeshletCull.visibleMeshletCapacity);
     const uint words = (reservedSlots + 31) / 32;
+    if (block != 0 && block >= (words + kBitBlockWords - 1) / kBitBlockWords)
+    {
+        return; // 予約した枠の範囲の外のブロック(グループごとに一様)。走査 2 も範囲の中のブロックだけを読む
+    }
     uint2 value = uint2(0, 0);
     if (word < words)
     {
