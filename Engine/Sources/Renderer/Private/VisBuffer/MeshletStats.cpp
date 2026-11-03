@@ -259,6 +259,13 @@ namespace zen
 					u8"(SW clusters {SwClusters} triangles {SwTriangles} / Masked clusters {MaskedClusters} triangles {MaskedTriangles}) "
 					u8"instances {Instances} slots {Slots} judged {Judged} leaves {Leaves} root clusters {RootClusters} triangles {RootTriangles}",
 					_samples[slot], kSlotNames[slot], avg(0), avg(1), avg(2), avg(3), avg(4), avg(5), avg(6), avg(7), avg(9), avg(8), avg(10), avg(11));
+				if (_sums[slot][28] != 0)
+				{
+					// 木の統計(MeshletCull.slang の kHierCounterNodeTests / InstancesVisible / RootsRevived / NodeVisits)。相 2 の行は相 1 + 相 2 の累計。
+					ZEN_LOG(LogMeshletStats, Info,
+						u8"[MeshletStatsHier] {Frames}f avg {Slot}: nodeVisits {NodeVisits} nodeTests {NodeTests} instancesVisible {InstancesVisible} rootsRevived {RootsRevived}",
+						_samples[slot], kSlotNames[slot], avg(31), avg(28), avg(29), avg(30));
+				}
 				if (_sums[slot][23] != 0)
 				{
 					// 多材質クラスタ(Docs/Design/MeshletMultiMaterialClusters.md §5)。crossBuckets = 範囲の描画の分類(Masked / 両面)が
@@ -470,12 +477,13 @@ namespace zen
 				readback = _readback, offset = (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kSlotBytes](
 				const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
 			{
-				// [0..7] [10] [11] は計数(MeshletStats.slang)。[8] [9] は木のカウンタ(無ければ 0 のまま = 下で消す)。
+				// [0..7] [10..27] は計数(MeshletStats.slang)。[8] [9] [28..31] は木のカウンタ(無ければ 0 のまま = 下で消す)。
 				ctx.CopyBuffer(readback, offset, registry.GetBuffer(data.stats), 0, 8 * 4);
-				ctx.CopyBuffer(readback, offset + 10 * 4, registry.GetBuffer(data.stats), 10 * 4, (kValuesPerSlot - 10) * 4);
+				ctx.CopyBuffer(readback, offset + 10 * 4, registry.GetBuffer(data.stats), 10 * 4, (28 - 10) * 4);
 				if (data.hierarchy.IsValid())
 				{
 					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);
+					ctx.CopyBuffer(readback, offset + 28 * 4, registry.GetBuffer(data.hierarchy), 160, 4 * 4); // kHierCounterNodeTests .. NodeVisits
 				}
 				if (data.dump.IsValid())
 				{
@@ -489,6 +497,10 @@ namespace zen
 			uint32_t* v{ values + (static_cast<uint64_t>(ring) * kSlotCount + static_cast<uint32_t>(slot)) * kValuesPerSlot };
 			v[8] = 0;
 			v[9] = 0;
+			v[28] = 0;
+			v[29] = 0;
+			v[30] = 0;
+			v[31] = 0;
 		}
 	}
 }

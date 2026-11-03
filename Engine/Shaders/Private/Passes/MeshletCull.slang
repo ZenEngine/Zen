@@ -2033,6 +2033,11 @@ static const uint kNodeOcclusionPhase2 = 4;
 static const uint kHierCounterLevelBase = 32; // + 4 × 段: 段の一覧の件数(seed が書くのは段 0 の一覧)
 static const uint kHierCounterDoneBase = 96;  // + 4 × 段: 段の完了グループ数(seed = 段 0)
 static const uint kHierarchyMaxLevels = 16;   // 段の上限(木の深さ ≤ meshlet_hierarchy::kMaxDepth = 15 → 段数 ≤ 16)
+// 統計(stats.MicroPoly / stats.Meshlet。描画には使わない。相 2 で消さない = 相 2 の後は相 1 + 相 2 の累計)。DoneBase + 4 × 段の後ろ。
+static const uint kHierCounterNodeTests = 160;        // 判定したノードの数(根を含む。落ちた子も数える = 判定の手間。印だけの走査は数えない)
+static const uint kHierCounterInstancesVisible = 164; // 相 1 で根が残ったインスタンス(LOD・視錐台・遮蔽を通った根が 1 本以上。木を使わないインスタンスも数える)
+static const uint kHierCounterRootsRevived = 168;     // 相 2 で今フレームの Hi-Z で見えた根(= 相 1 で遮蔽により退避したインスタンス単位の復活)
+static const uint kHierCounterNodeVisits = 172;       // 訪ねたノードの数 = 判定に残って処理されたノード(根を含む。葉も含む。公開の NodeVisits の定義に合わせる)
 // 起動引数は 16 B のバッファを段ごと・判定・散布・相 2 で分ける(間接引数として読むバッファを同じディスパッチの中で UAV として書かない)。
 
 // 投影誤差の下限(ノードの球の中のどのクラスタの投影誤差もこれ以上): 透視は最も遠い点の距離で割る。平行投影は距離を使わない。
@@ -2183,6 +2188,17 @@ void AppendHierarchyItem(RWByteAddressBuffer counters, uint counterByte, RWByteA
     }
 }
 
+// 統計のカウンタに wave でまとめて足す(1 wave 1 回のアトミック)。発散したループの中から呼んでよい。
+void CountHierarchyStat(RWByteAddressBuffer counters, uint counterByte, bool hit)
+{
+    const uint waveCount = WaveActiveCountBits(hit);
+    if (WaveIsFirstLane() && waveCount != 0)
+    {
+        uint unused;
+        counters.InterlockedAdd(counterByte, waveCount, unused);
+    }
+}
+
 // アトミックな読み(通常の Load は同じキャッシュ行の古い値を返しうる。書き手は全部アトミック)。
 uint AtomicLoad(RWByteAddressBuffer buffer, uint byteOffset)
 {
@@ -2261,7 +2277,8 @@ void EmitStampOnlyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nod
 
 // EmitHierarchyNode の前にノードの遮蔽を判定する(hierarchyNodeOcclusion が 0 なら EmitHierarchyNode と同じ)。相 1 は隠れたノードを
 // 退避のノードの一覧へ(相 2 が今フレームの Hi-Z で判定し直す)、相 2 は捨てる。発散したループの中から呼んでよい。
-void EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nodeListOut, RWByteAddressBuffer workList,
+// 返り値 = ノードが残った(LOD・視錐台・寄与・遮蔽を通った)。
+bool EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuffer nodeListOut, RWByteAddressBuffer workList,
     MeshletInstanceRecord instance, ByteAddressBuffer meshletData, uint nodesOffset, uint nodeCount, uint instanceIndex, uint node,
     uint levelCounterByte, bool keep, HierarchyPruneContext ctx)
 {
@@ -2278,6 +2295,7 @@ void EmitOrDeferHierarchyNode(RWByteAddressBuffer hierCounters, RWByteAddressBuf
         RWByteAddressBuffer deferredNodes = (DescriptorHandle<RWByteAddressBuffer>)gMeshletCull.deferredNodeListUav;
         AppendHierarchyItem(hierCounters, kHierCounterDeferredNodes, deferredNodes, occluded, uint2(instanceIndex, node));
     }
+    return keep && !occluded;
 }
 
 // 段のカーネルの最後のグループ: 次の段(level + 1)と判定の起動引数を書く(全スレッドが呼ぶ。中でグループ同期)。
@@ -2361,6 +2379,7 @@ void CsMeshletHierarchySeed(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThr
         reservation = visibleInstances.Load2(instanceIndex * 16 + 4);
     }
     const bool reserved = reservation.x != 0 && reservation.y < processed;
+    bool instanceVisible = false; // 統計: 根が 1 本以上残った(木を使わないインスタンスは遮蔽を見ないので残る扱い)
     if (reserved)
     {
         const MeshletInstanceRecord instance = LoadMeshletInstance(gMeshletCull.instancesSrv, gMeshletCull.meshesSrv, instanceIndex);
@@ -2377,6 +2396,7 @@ void CsMeshletHierarchySeed(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThr
             {
                 AppendHierarchyItem(hierCounters, kHierCounterLevelBase, nodeList, true, uint2(instanceIndex, kHierarchyRangeLeafBit | chunk));
             }
+            instanceVisible = true;
         }
         else
         {
@@ -2389,11 +2409,15 @@ void CsMeshletHierarchySeed(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThr
                 const uint root = meshletData.Load(hierarchyOffset + (4u + tree) * 4u);
                 const bool keep = KeepHierarchyNode(instance, meshletData, nodesOffset + root * kHierarchyNodeStrideBytes, ctx);
                 // 根の遮蔽 = インスタンス単位の遮蔽(根の球 ⊇ インスタンスの描画の球。hierarchyNodeOcclusion のときだけ)。
-                EmitOrDeferHierarchyNode(hierCounters, nodeList, workList, instance, meshletData, nodesOffset, nodeCount, instanceIndex, root,
-                    kHierCounterLevelBase, keep, ctx);
+                const bool rootVisible = EmitOrDeferHierarchyNode(hierCounters, nodeList, workList, instance, meshletData, nodesOffset, nodeCount,
+                    instanceIndex, root, kHierCounterLevelBase, keep, ctx);
+                instanceVisible = instanceVisible || rootVisible;
+                CountHierarchyStat(hierCounters, kHierCounterNodeTests, true);
+                CountHierarchyStat(hierCounters, kHierCounterNodeVisits, rootVisible);
             }
         }
     }
+    CountHierarchyStat(hierCounters, kHierCounterInstancesVisible, reserved && instanceVisible);
     FinishHierarchyLevel(0, TiledGroupsLaunched((gMeshletCull.instanceCount + 63) / 64), gtid.x);
 }
 
@@ -2465,11 +2489,14 @@ void CsMeshletHierarchyLevel(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupTh
                     EmitStampOnlyNode(hierCounters, nodeListOut, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
                         kHierCounterLevelBase + level * 4, keep, ctx);
                 }
-                else
+                bool visible = false;
+                if (!stampOnly)
                 {
-                    EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, child,
-                        kHierCounterLevelBase + level * 4, keep, ctx);
+                    visible = EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x,
+                        child, kHierCounterLevelBase + level * 4, keep, ctx);
                 }
+                CountHierarchyStat(hierCounters, kHierCounterNodeTests, !stampOnly);
+                CountHierarchyStat(hierCounters, kHierCounterNodeVisits, !stampOnly && visible);
             }
         }
     }
@@ -2500,8 +2527,18 @@ void CsMeshletHierarchyRetestNodes(uint3 groupId : SV_GroupID, uint3 gtid : SV_G
         const uint nodeCount = meshletData.Load(hierarchyOffset + 4);
         const uint nodesOffset = HierarchyNodesOffset(meshletData, hierarchyOffset);
         const HierarchyPruneContext ctx = MakePruneContext(instance, meshletData, threshold);
-        EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount, entry.x, entry.y,
-            kHierCounterLevelBase, true, ctx);
+        const bool visible = EmitOrDeferHierarchyNode(hierCounters, nodeListOut, workList, instance, meshletData, nodesOffset, nodeCount,
+            entry.x, entry.y, kHierCounterLevelBase, true, ctx);
+        // 統計: 退避した根が今フレームで見えた = インスタンス単位の復活(木の根の番号と比べる。木は ≤ 32 本)。
+        bool isRoot = false;
+        const uint treeCount = min(meshletData.Load(hierarchyOffset + 0), 32u);
+        for (uint tree = 0; tree < treeCount; ++tree)
+        {
+            isRoot = isRoot || meshletData.Load(hierarchyOffset + (4u + tree) * 4u) == entry.y;
+        }
+        CountHierarchyStat(hierCounters, kHierCounterNodeTests, true);
+        CountHierarchyStat(hierCounters, kHierCounterNodeVisits, visible);
+        CountHierarchyStat(hierCounters, kHierCounterRootsRevived, visible && isRoot);
     }
     FinishHierarchyLevel(0, TiledGroupsLaunched(max((count + 63) / 64, 1u)), gtid.x);
 }

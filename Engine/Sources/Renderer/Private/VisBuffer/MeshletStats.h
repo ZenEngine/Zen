@@ -35,8 +35,11 @@ namespace zen
 			Count,
 		};
 		// [0..7] = MeshletStats.slang の計数、[8] 葉の数 / [9] 判定した仕事の数(階層カリングのカウンタの写し。木の経路だけ)、
-		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方、[23..26] 多材質クラスタ、[27] 全クラスタの頂点(MeshletStats.slang)。
-		static constexpr uint32_t kValuesPerSlot{ 28 };
+		// [10] 根のクラスタ / [11] 根の三角形、[12..22] SW 担当のレーンの埋まり方、[23..26] 多材質クラスタ、[27] 全クラスタの頂点(MeshletStats.slang)、
+		// [28] 判定したノード(落ちた子を含む)/ [29] 相 1 で根が残ったインスタンス / [30] 相 2 で見えた根 / [31] 訪ねたノード(残って処理された)
+		// (木のカウンタ byte 160..175 の写し。木の経路だけ。相 2 の後は相 1 + 相 2 の累計 = MeshletCull.slang の kHierCounterNodeTests /
+		// InstancesVisible / RootsRevived / NodeVisits)。
+		static constexpr uint32_t kValuesPerSlot{ 32 };
 		static constexpr uint32_t kSlotCount{ static_cast<uint32_t>(Slot::Count) };
 
 		/**

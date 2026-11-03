@@ -6,7 +6,7 @@ import ZnShaders.Core.FullscreenTriangle;
 import ZnShaders.Debug.S2h;
 
 static const uint kMicroPolySections = 6; // C++ の MicroPolyStatsPass::kMaxSections と同じ
-static const uint kMicroPolyRows = 11;
+static const uint kMicroPolyRows = 14;
 static const uint kLabelChars = 12;       // 行の名前の列の幅(文字)
 static const uint kValueChars = 11;       // 値の列の幅(文字)
 
@@ -25,8 +25,9 @@ struct MicroPolyStatsConstants
     uint pad1;
     // 列ごとの隠す行(bit = 行)。相 2(Post)の Instances / Slots は相 1 のカウンタの写し = Main と同じ値なので隠す。
     uint4 hiddenRows[2];
-    // 列ごとに 12 値: [0] {Instances, Slots, NodeVisits, Leaves} [1] {ClustersSW, ClustersHW, Clusters, Tris} [2] {Verts, Masked, Roots, 未使用}
-    uint4 values[kMicroPolySections * 3];
+    // 列ごとに 16 値(行の順): Instances, InstVisible, ClusterSlots, NodeVisits, NodeTests, Candidates, Leaves, ClustersSW, ClustersHW, Clusters,
+    // Tris, Verts, Masked, RootClusters, 未使用 × 2
+    uint4 values[kMicroPolySections * 4];
 };
 ConstantBuffer<MicroPolyStatsConstants> gMicroPolyStats : register(b2);
 
@@ -38,7 +39,7 @@ FullscreenVsOut VsMicroPolyStats(uint id : SV_VertexID)
 
 uint RowValue(uint section, uint row)
 {
-    const uint flat = section * 12 + row;
+    const uint flat = section * 16 + row;
     const uint4 v = gMicroPolyStats.values[flat / 4];
     const uint lane = flat % 4;
     return lane == 0 ? v.x : (lane == 1 ? v.y : (lane == 2 ? v.z : v.w));
@@ -77,17 +78,20 @@ void PrintRowLabel(inout ContextGather ui, uint row)
 {
     switch (row)
     {
-    case 0: s2h_printSpace(ui, 3.0); s2h_printTxt(ui, _I, _n, _s, _t, _a, _n); s2h_printTxt(ui, _c, _e, _s); break;             // Instances(可視インスタンス)
-    case 1: s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _S, _l, _o, _t, _s); break;                         // ClusterSlots(可視インスタンスのクラスタの枠の合計)
-    case 2: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _N, _o, _d, _e, _V, _i); s2h_printTxt(ui, _s, _i, _t, _s); break;        // NodeVisits
-    case 3: s2h_printSpace(ui, 6.0); s2h_printTxt(ui, _L, _e, _a, _v, _e, _s); break;                                          // Leaves(木の葉 = DAG のグループ)
-    case 4: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _S, _W); break;        // ClustersSW
-    case 5: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _H, _W); break;        // ClustersHW
-    case 6: s2h_printSpace(ui, 4.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s); break;                // Clusters
-    case 7: s2h_printSpace(ui, 8.0); s2h_printTxt(ui, _T, _r, _i, _s); break;                                                  // Tris
-    case 8: s2h_printSpace(ui, 7.0); s2h_printTxt(ui, _V, _e, _r, _t, _s); break;                                              // Verts
-    case 9: s2h_printSpace(ui, 6.0); s2h_printTxt(ui, _M, _a, _s, _k, _e, _d); break;                                          // Masked
-    default: s2h_printSpace(ui, 7.0); s2h_printTxt(ui, _R, _o, _o, _t, _s); break;                                             // Roots
+    case 0: s2h_printSpace(ui, 3.0); s2h_printTxt(ui, _I, _n, _s, _t, _a, _n); s2h_printTxt(ui, _c, _e, _s); break;             // Instances(視錐台を通った。遮蔽は見ない)
+    case 1: s2h_printSpace(ui, 1.0); s2h_printTxt(ui, _I, _n, _s, _t, _V, _i); s2h_printTxt(ui, _s, _i, _b, _l, _e); break;    // InstVisible(根の遮蔽を通った)
+    case 2: s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _S, _l, _o, _t, _s); break;                         // ClusterSlots
+    case 3: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _N, _o, _d, _e, _V, _i); s2h_printTxt(ui, _s, _i, _t, _s); break;        // NodeVisits(訪ねた = 残って処理されたノード)
+    case 4: s2h_printSpace(ui, 3.0); s2h_printTxt(ui, _N, _o, _d, _e, _T, _e); s2h_printTxt(ui, _s, _t, _s); break;            // NodeTests(判定したノード。落ちた子を含む)
+    case 5: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _a, _n, _d, _i, _d); s2h_printTxt(ui, _a, _t, _e, _s); break;        // Candidates(判定したクラスタ)
+    case 6: s2h_printSpace(ui, 6.0); s2h_printTxt(ui, _L, _e, _a, _v, _e, _s); break;                                          // Leaves(木の葉 = DAG のグループ)
+    case 7: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _S, _W); break;        // ClustersSW
+    case 8: s2h_printSpace(ui, 2.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s, _H, _W); break;        // ClustersHW
+    case 9: s2h_printSpace(ui, 4.0); s2h_printTxt(ui, _C, _l, _u, _s, _t, _e); s2h_printTxt(ui, _r, _s); break;                // Clusters
+    case 10: s2h_printSpace(ui, 8.0); s2h_printTxt(ui, _T, _r, _i, _s); break;                                                 // Tris
+    case 11: s2h_printSpace(ui, 7.0); s2h_printTxt(ui, _V, _e, _r, _t, _s); break;                                             // Verts
+    case 12: s2h_printSpace(ui, 6.0); s2h_printTxt(ui, _M, _a, _s, _k, _e, _d); break;                                         // Masked
+    default: s2h_printTxt(ui, _R, _o, _o, _t, _C, _l); s2h_printTxt(ui, _u, _s, _t, _e, _r, _s); break;                        // RootClusters(根のクラスタ)
     }
 }
 
@@ -172,11 +176,11 @@ float4 PsMicroPolyStats(FullscreenVsOut input) : SV_Target0
         {
             const bool total = gMicroPolyStats.totalColumn != 0 && section + 1 == gMicroPolyStats.sectionCount;
             const bool valid = (gMicroPolyStats.validMask & (1u << section)) != 0;
-            // 合計の列は ClustersSW / ClustersHW / Clusters / Tris / Verts の行だけ(他のビューと足せない数は出さない)。
+            // 合計の列は ClustersSW / ClustersHW / Clusters / Tris / Verts の行(7〜11)だけ(他のビューと足せない数は出さない)。
             const uint4 hiddenWord = gMicroPolyStats.hiddenRows[section / 4];
             const uint lane = section % 4;
             const uint hidden = lane == 0 ? hiddenWord.x : (lane == 1 ? hiddenWord.y : (lane == 2 ? hiddenWord.z : hiddenWord.w));
-            const bool shown = valid && (!total || (row >= 4 && row <= 8)) && (hidden & (1u << row)) == 0;
+            const bool shown = valid && (!total || (row >= 7 && row <= 11)) && (hidden & (1u << row)) == 0;
             if (shown)
             {
                 PrintValueRight(s2h, RowValue(section, row));

@@ -388,15 +388,57 @@ Work Lists Tier 2 の continuation にそのまま載る形。狙いは 2 つ: (
   - `stats.MicroPoly shadow` = 影の全カスケード(列 = Cascade0〜3 / Total)、`shadow 0〜3` = 1 カスケード
   - `stats.MicroPoly list` = ビューの一覧(ログ)、`off` = 消す
 - 行の名前は「意味が分かりやすい方」(ユーザー決定): UE の NaniteStats と同じで明確な語(NodeVisits / Clusters* / Tris / Verts)はそのまま、曖昧なものは
-  Zen の語(UE の Post-Cull → Instances、Candidates → Leaves = 数えているのは木の葉でクラスタではない)。Pre-Cull は出さない。
-  Instances(可視インスタンス = カリングの counters[0])/ ClusterSlots(可視インスタンスのクラスタの枠の合計 = 全 LOD)/ NodeVisits(木の段で判定した仕事 =
-  階層カリングのカウンタ)/ Leaves(葉 = DAG のグループ)/ ClustersSW / ClustersHW / Clusters / Tris / Verts(全クラスタの頂点。集計の [27] を足した)/
-  Masked(Masked の範囲を持つクラスタ)/ Roots(根のクラスタ)。Total の列は足せる行(Clusters 系・Tris・Verts)だけ。
+  Zen の語。行(14):
+  Instances(視錐台を通ったインスタンス = カリングの counters[0]。遮蔽は見ない = UE の Pre-Cull に近い)/ InstVisible(相 1 で根が残ったインスタンス =
+  LOD・視錐台・**根の遮蔽**を通った。Post は相 2 で見えた根)/ ClusterSlots(可視インスタンスのクラスタの枠の合計 = 全 LOD)/ NodeVisits(訪ねたノード = 判定に残って
+  処理されたノード。根と葉を含む。公開の解説「訪ねた BVH のノードの数。インスタンスごとに最低 1」に合わせた)/ NodeTests(判定したノード = 根 + 段のカーネルで
+  判定した子。落ちた子も数える = 判定の手間。印だけの走査は数えない)/ Candidates(判定したクラスタ = 木の「仕事」の数。UE の Candidates と同じ意味)/
+  Leaves(葉 = DAG のグループ)/ ClustersSW / ClustersHW / Clusters / Tris / Verts(全クラスタの頂点。集計の [27])/ Masked(Masked の範囲を持つクラスタ)/
+  RootClusters(根のクラスタ = 親で代替できない)。Total の列は足せる行(Clusters 系・Tris・Verts)だけ。
+  - 木の統計のカウンタ(`MeshletCull.slang` の hierCounters byte 160 / 164 / 168 / 172 = kHierCounterNodeTests / InstancesVisible / RootsRevived / NodeVisits。
+    wave でまとめて 1 回のアトミック = 常に数える)を集計の [28..31] へ写す。`stats.Meshlet` のログにも `[MeshletStatsHier]` の行で出る。
+  - 最初の版の NodeVisits は木の「仕事」(= 判定したクラスタ)を出していた(誤り)→ Candidates に改めた。次の版は「判定したノード」を NodeVisits と
+    していたが、公開の定義(訪ねた = 処理したノード)と違うので NodeTests へ移し、NodeVisits は残って処理されたノードにした(2026-11-03)。
 - 仕組み: 数は `stats.Meshlet` と同じ GPU の集計(`MeshletStats`。表示中は `stats.Meshlet 0` でも計数のパスを積む = GPU 約 0.45 ms 増える)。
   読み戻した直近の 1 フレーム(MaxFramesInFlight フレーム前。平均しない)をパス定数で S2H の印字パス(`MicroPolyStatsPass` / `MicroPolyStats.slang`)へ渡す。
   置き場所は SceneOverlay ノード(ゲームの view でも残る。置き換え表示 = DebugView / Wireframe では出ない)。表の外の画素はシェーダがすぐ捨てる。
 - Post の列: Instances / ClusterSlots は相 1 のカウンタの写し(Main と同じ)なので "-"。木のカウンタは相 2 で消さない(`MeshletHierarchyClear2`)ので、
-  Leaves は累計 − Main = 相 2 の分を出す。NodeVisits はノードの遮蔽が有効(既定 2)なら相 2 で 0 から数え直した値、無効なら累計 − Main。
+  Leaves / NodeVisits / NodeTests は累計 − Main = 相 2 の分を出す。Candidates はノードの遮蔽が有効(既定 2)なら相 2 で 0 から数え直した値、無効なら累計 − Main。
+  InstVisible の Post = 相 2 で見えた根(RootsRevived)。
 - テスト `MicroPolyStats.CommandSelectsView`(引数の解釈)/ `TableIsDrawnOnlyInsideItsRectangle`(表の外の画素はバイト一致 = 計数のパスも表も
   シーンの描画に影響しない・表の中は変わる)。
 - 数の合計は毎回同じ(原子演算の順に依らない)。読み戻しがまだのビューは "-"。1 つの描画パイプラインの主ビューを想定する(`stats.Meshlet` と同じ制限)。
+- **訂正(2026-11-03)**: 最初の版で「UE の Post-Cull → Instances」と書いたのは誤り。Zen のインスタンスのカリング(`CsInstanceCull` の
+  `ReserveInstanceSlots`)は**視錐台だけ**で遮蔽を見ない(遮蔽は木の中 = ノードの遮蔽 §9 で初めて見る)。Instances は UE の **Pre-Cull に近い**数で、
+  UE の Post-Cull(インスタンスの遮蔽の後)に当たる数は Zen には無い。
+  - c01 の主ビュー(UE の NaniteStats は §79.2 の撮影。Zen は既定の T 0.8): インスタンス UE 11,698 → 2,250(遮蔽で 81% 落とす)/ Zen 11,191(視錐台だけ)。
+    NodeVisits UE 3,925 / Zen 110,438(28 倍。1 インスタンスあたり 1.7 対 9.9)= Zen は視錐台の中の全インスタンスの木をたどる。
+    Clusters 13,869 / 35,201・Tris 1.55M / 3.38M(三角形の差は簡約器 = MeshletCookQuality.md §65〜§73)。ClustersSW UE 9,497(68%)/ Zen 0(SW は既定オフ)。
+
+### 11.1 インスタンス単位の遮蔽は足りているか(2026-11-03・c01〜c03・Zen は既定 = ノードの遮蔽 2・T 0.8。UE は §79.2 の NaniteStats)
+問い: 公開資料の二相(Haar & Aaltonen 2015 p52: 1 回目に前フレームの深度ピラミッドで物体とクラスタを落とし、2 回目に判定し直す)の「物体」の段を、
+Zen はインスタンスのカリング(視錐台だけ)ではなく木の根(§9)でやっている。表の Instances だけを見ると UE の Post-Cull の 3〜24 倍に見えたので、
+根の遮蔽を通った数(InstVisible)を数えて比べた。
+
+| | c01 Zen / UE | c02 Zen / UE | c03 Zen / UE |
+|---|---|---|---|
+| 視錐台の中のインスタンス(Zen Instances / UE Pre-Cull)| 11,191 / 11,698 | 19,674 / 14,640 | 21,461 / 25,248 |
+| 遮蔽を通ったインスタンス(Zen InstVisible 相 1 / UE Post-Cull)| **3,444 / 2,250(1.53 倍)** | **1,747 / 814(2.15 倍)** | **8,078 / 4,888(1.65 倍)** |
+| 相 2 で見えた根(Zen)/ UE Post の Post-Cull | 42 / 0 | 10 / 0 | 66 / 0 |
+| NodeVisits(相 1。訪ねた = 残って処理されたノード)| **25,602 / 3,925(6.5 倍)** | **10,282 / 1,685(6.1 倍)** | **47,117 / 7,811(6.0 倍)** |
+| (参考)NodeTests(相 1。判定したノード = 落ちた子を含む)| 57,428 / — | 39,130 / — | 100,205 / — |
+| Candidates(相 1。判定したクラスタ)| **113,724 / 24,793(4.6 倍)** | **43,691 / 14,280(3.1 倍)** | **206,457 / 38,212(5.4 倍)** |
+| 描いたクラスタ(相 1)| 35,026 / 13,869 | 13,449 / 6,497 | 56,858 / 20,017 |
+
+- **根の遮蔽はもう効いている**: 視錐台の中のインスタンスの 69〜91% を根で落としている(UE 81〜94%)。残る数は UE の 1.5〜2.2 倍。
+  遮蔽をインスタンスのカリングの段へ前倒ししても、同じ判定(根の球 = インスタンスを包む球)なら残る数は同じ = **得はスロットの確保と走査
+  (ClusterSlots 159 万〜224 万の枠)の固定費だけ**(§75.3 の見積もりでスロットの走査は約 0.09 ms)。
+- 残る数が UE の 1.5〜2.2 倍なのは判定の形の差かもしれない(Zen = 根の球 × 前フレームの Hi-Z。UE のインスタンスの判定の形は未確認)。
+- **大きい差は根より下**: 判定したクラスタ(Candidates)が UE の 3.1〜5.4 倍、見えるインスタンス 1 件あたりでも 33 / 25 / 26 対 11 / 18 / 8(3.0 / 1.4 / 3.3 倍)。
+  描くクラスタも 2.1〜2.8 倍(主に簡約器の差 = MeshletCookQuality.md §65〜§73)。
+- NodeVisits: 公開の解説(Tricky Bits「Nanite Deep Dive - Part 1」2024: 「訪ねた BVH のノードの数。インスタンスごとに最低 1」)に合わせて
+  「残って処理されたノード」を数えると **UE の 6.0〜6.5 倍**(見えるインスタンス 1 件あたり 7.4 / 5.9 / 5.8 対 1.7 / 2.1 / 1.6)。最初に出した 13〜23 倍は
+  落ちた子まで数えた値(NodeTests)だった。葉を数えない場合(UE が葉を数えるかは未確認)は 25,602 − 葉 16,098 = 約 9.5k(c01。2.4 倍)。
+  相 2(Post)は 50 / 125(c01)で同じ桁。
+- 結論(提案まで): インスタンスの段へ遮蔽を前倒し(資料の形そのもの)の得は小さい(スロットの固定費だけ)。差の本体は (1) 根の判定で残るインスタンスが
+  UE の 1.5〜2.2 倍、(2) 1 インスタンスあたりの判定クラスタが 1.4〜3.3 倍。次に見るなら (2) = 木の下のほうの剪定(LOD の切り口の手前で止まらない枝)。

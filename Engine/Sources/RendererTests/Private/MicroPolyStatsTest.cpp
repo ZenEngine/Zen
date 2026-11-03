@@ -60,14 +60,14 @@ namespace zen::test
 		AddPartitionRoom(boxes, 0.6f, true);
 		const PostProcessSnapshot postProcess{ MakeManualExposure(-2.0f) };
 
-		// 512×256: 表は 1 倍の文字(高さ < 1000)。幅 (12 + 1 + 3 列 × 11 + 1) × 8 = 376、高さ (11 行 + 3) × 8 = 112、
+		// 512×256: 表は 1 倍の文字(高さ < 1000)。幅 (12 + 1 + 3 列 × 11 + 1) × 8 = 376、高さ (14 行 + 3) × 8 = 136、
 		// 右端から 8 画素・上から 32 画素(MicroPolyStatsPass.cpp)。
 		constexpr uint32_t kWidth{ 512 };
 		constexpr uint32_t kHeight{ 256 };
 		constexpr uint32_t kLeft{ kWidth - 376 - 8 };
 		constexpr uint32_t kTop{ 32 };
 		constexpr uint32_t kRight{ kLeft + 376 };
-		constexpr uint32_t kBottom{ kTop + 112 };
+		constexpr uint32_t kBottom{ kTop + 136 };
 		const auto capture = [&](const uint32_t viewId)
 		{
 			PipelineCaptureDesc desc{ MakeGiView(Vector3f{ -2.7f, 1.5f, 0.0f }, Quaternion::FromRotationY(-Math::Pi * 0.5f),

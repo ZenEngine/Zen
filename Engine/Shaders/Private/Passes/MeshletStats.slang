@@ -34,7 +34,7 @@ struct MeshletStatsConstants
 };
 ConstantBuffer<MeshletStatsConstants> gMeshletStats : register(b2);
 
-static const uint kMeshletStatsValues = 28; // C++ の MeshletStats::kValuesPerSlot と同じ
+static const uint kMeshletStatsValues = 32; // C++ の MeshletStats::kValuesPerSlot と同じ([28..31] は C++ が木のカウンタを写す)
 
 [numthreads(32, 1, 1)]
 [shader("compute")]
