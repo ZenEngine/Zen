@@ -41,7 +41,10 @@ namespace zen
 		// InstancesVisible / RootsRevived / NodeVisits)。
 		// [32..36] ノードが落ちた理由 {細かすぎ, 粗すぎ, 視錐台, 寄与, 遮蔽} / [37..41] クラスタ(Candidates)が落ちた理由 {視錐台, LOD, 寄与, 遮蔽, 裏向き}
 		// (木のカウンタ byte 176..215 の写し。相 2 の後は累計 = MeshletCull.slang の kHierCounterNodeReasonBase / kHierCounterClusterReasonBase)。
-		static constexpr uint32_t kValuesPerSlot{ 42 };
+		// [42] 頂点の矩形で隠れた(判定は通ったが VertexRefine で退避 / 落とした)/ [43] 判定しなかった(予約の外 = 保険の早期 return)
+		// (byte 216..223 の写し。同じく累計)/ [44] 相 1 の生存の一覧の件数(byte 8。描いたクラスタ [0] との差 = 同じスロットの重複)。
+		// 相 1 の恒等式: Candidates [9] = Σ[37..43] + [44](MeshletCookQuality.md §86)。
+		static constexpr uint32_t kValuesPerSlot{ 45 };
 		static constexpr uint32_t kSlotCount{ static_cast<uint32_t>(Slot::Count) };
 
 		/**

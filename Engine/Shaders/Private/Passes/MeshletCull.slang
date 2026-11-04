@@ -2060,7 +2060,8 @@ static const uint kHierCounterNodeVisits = 172;       // 訪ねたノードの�
                                                        // これから葉 kHierCounterLeaves を引いた内部ノード = UE の NaniteStats と同じ数え方。MeshletCookQuality.md §80.3)
 // 落ちた理由(統計。相 2 で消さない = 累計)。ノード: 細かすぎ / 粗すぎ / 視錐台 / 寄与 / 遮蔽。クラスタ(判定 = Candidates): 視錐台 / LOD / 寄与 / 遮蔽 / 裏向き。
 static const uint kHierCounterNodeReasonBase = 176;   // + 4 × {0 細かすぎ, 1 粗すぎ, 2 視錐台, 3 寄与, 4 遮蔽}
-static const uint kHierCounterClusterReasonBase = 196; // + 4 × {0 視錐台, 1 LOD, 2 寄与, 3 遮蔽, 4 裏向き}
+static const uint kHierCounterClusterReasonBase = 196; // + 4 × {0 視錐台, 1 LOD, 2 寄与, 3 遮蔽, 4 裏向き, 5 頂点の矩形, 6 判定しなかった}
+                                                        // 相 1 の恒等式: kHierCounterWork = この 7 つの和 + kHierCounterSurvivors(MeshletCookQuality.md §86)
 // 起動引数は 16 B のバッファを段ごと・判定・散布・相 2 で分ける(間接引数として読むバッファを同じディスパッチの中で UAV として書かない)。
 
 // 投影誤差の下限(ノードの球の中のどのクラスタの投影誤差もこれ以上): 透視は最も遠い点の距離で割る。平行投影は距離を使わない。
@@ -2670,9 +2671,14 @@ void CsMeshletCullWork(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID
     CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 8, clusterReason == kCullReasonContribution);
     CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 12, clusterReason == kCullReasonOccluded);
     CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 16, clusterReason == kCullReasonBackface);
+    const bool passedJudge = visibleEntry.y != kEmptyMeshlet; // 頂点の矩形の前
     ApplyVertexRefinePhase1(visibleEntry, deferredEntry, rasterKind, gtid.x); // グループの全スレッド(分岐の外)
     // 担当(平らな判定と同じ規則): 2 区画に詰める構成だけ分類どおり、それ以外は全部 HW。
     const bool visible = visibleEntry.y != kEmptyMeshlet;
+    // 理由の残り 2 つ(Candidates = 理由の和 + 生存 にする): 判定は通ったが頂点の矩形で隠れた(退避 / 落とした)と、
+    // 判定しなかった(CullResolvedSlot の保険の早期 return = 予約の外。理由も印も出さない)。
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 20, passedJudge && !visible);
+    CountHierarchyStat(hierCounters, kHierCounterClusterReasonBase + 24, valid && clusterReason == kCullReasonNone && !passedJudge);
     const bool sw = visible && gMeshletCull.partitionByRasterClass != 0 && rasterKind == kCompactKindSw;
     if (valid && AuditEnabled())
     {

@@ -9922,6 +9922,169 @@ namespace zen::test
 	}
 
 	/**
+	* 木の経路の相 1 の数の恒等式(MeshletCookQuality.md §86): 判定したクラスタ(Candidates = hierCounters[byte4])= 落ちた理由の和
+	* (byte 196..223 = 視錐台 / LOD / 寄与 / 遮蔽 / 裏向き / 頂点の矩形 / 判定しなかった)+ 相 1 の生存(byte 8)。生存は詰めた後の
+	* 描くクラスタの数(カリングの counters[byte8])とも一致する(同じスロットを 2 回生存に積まない)。stats.Meshlet の
+	* [MeshletStatsReasons] の行はこのカウンタの写し。視錐台・LOD・遮蔽が実際に出る場面で、頂点の矩形(VertexRefine)の有無・
+	* ノードの遮蔽の有無の 4 通りで確かめる。
+	*/
+	TEST_F(MeshletVisBufferTest, HierarchyCullCandidatesEqualReasonsPlusSurvivors)
+	{
+		RenderMeshData quadData{ MakeQuadMesh() };
+		BuildMeshlets(quadData);
+		_resource = StaticMeshRenderResource::Create(*_device, *_uploads, quadData, u8"CandidatesIdentityOccluder");
+		RenderMeshData gridData{ MakeBumpyGrid(96) };
+		BuildMeshlets(gridData);
+		StaticMeshRenderResource gridResource{ StaticMeshRenderResource::Create(*_device, *_uploads, gridData, u8"CandidatesIdentityGrid") };
+		_uploads->Flush();
+		ASSERT_NE(gridResource.MeshletHierarchyOffsetBytes(), 0u) << "前提: 格子は木を持つ";
+
+		constexpr uint32_t kSize{ 256 };
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi), Vector3f{ 0.0f, 0.0f, -2.0f }) };
+		const Matrix44f worldToView{ cameraToWorld.InverseFast() };
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, 0.1f) };
+		const Matrix44f viewProj{ viewToClip * worldToView };
+		float m[16];
+		std::memcpy(m, &viewToClip, sizeof(m));
+
+		// 遮蔽物(画面の左半分を覆う板。z = 0.5)。格子: 板の奥(遮蔽)・右半分の奥(見える)・画面の右端をまたぐ(視錐台)・手前(見える)。
+		MeshFeature occMeshes{ *_device };
+		const MeshHandle occ{ occMeshes.AcquireMesh(_resource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+			Vector3f{ 10.0f, 20.0f, 1.0f }, Quaternion::Identity, Vector3f{ -5.0f, 0.0f, 0.5f })) };
+		MeshletScene occScene{ *_device };
+		occScene.Update(occMeshes);
+		MeshFeature meshes{ *_device };
+		std::vector<MeshHandle> grids{};
+		const auto addGrid = [&](const float scale, const Vector3f position, const float yaw)
+		{
+			grids.push_back(meshes.AcquireMesh(gridResource, { MakeDefaultBinding() }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ scale, scale, scale }, Quaternion::FromRotationY(yaw), position)));
+		};
+		for (uint32_t i = 0; i < 4; ++i)
+		{
+			const float f{ static_cast<float>(i) };
+			addGrid(0.6f, Vector3f{ -1.6f - 0.4f * f, -0.8f + 0.5f * f, 4.0f + f }, 0.3f * f);
+			addGrid(0.6f, Vector3f{ 1.2f + 0.3f * f, -0.8f + 0.5f * f, 4.0f + f }, 0.5f + 0.3f * f);
+		}
+		addGrid(2.5f, Vector3f{ 3.4f, 0.0f, 4.0f }, 0.2f);   // 画面の右端をまたぐ
+		addGrid(0.15f, Vector3f{ 0.3f, 0.1f, -1.0f }, 0.4f); // 手前(遮蔽物より前)
+		MeshletScene scene{ *_device };
+		scene.Update(meshes);
+
+		struct Counts
+		{
+			uint32_t hierarchy[64]{};
+			uint32_t counters[8]{};
+		};
+		const auto runPhase1 = [&](const bool vertexRefine, const uint32_t nodeOcclusion)
+		{
+			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
+			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
+			HzbPass hzbPass{ *_device, *_shaders, *_psoCache };
+			RenderGraph graph{ *_device, *_pool };
+			MeshletCullViewParams occView{};
+			BuildMeshletFrustumPlanes(viewProj, occView.frustumPlanes);
+			occView.cameraPos = CameraPositionFromWorldToView(worldToView);
+			occView.viewForward = CameraForwardFromWorldToView(worldToView);
+			occView.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+			const MeshletCullOutputs occCull{ cull.AddPasses(graph, occScene, occView) };
+			const VisBufferOutput occVis{ visBuffer.AddPass(graph, kSize, kSize, occScene, occCull, viewProj) };
+			const HzbResult prevHzb{ hzbPass.AddPass(graph, occVis.depth, kSize, kSize) };
+
+			MeshletCullViewParams v{};
+			BuildMeshletFrustumPlanes(viewProj, v.frustumPlanes);
+			v.cameraPos = CameraPositionFromWorldToView(worldToView);
+			v.viewForward = CameraForwardFromWorldToView(worldToView);
+			v.lodScale = 0.5f * static_cast<float>(kSize) * m[5];
+			v.lodPixelThreshold = 1.0f; // 既定の T(段の違うクラスタが LOD で落ちる)
+			v.clusterLodEnabled = true;
+			v.prevViewProj = viewProj;
+			v.hzb = prevHzb.texture;
+			v.hzbWidth = HzbPass::HalfDimension(kSize);
+			v.hzbHeight = HzbPass::HalfDimension(kSize);
+			v.hzbMipCount = prevHzb.mipLevels;
+			v.occlusionEnabled = true;
+			v.occlusionMinHzbTexels = 1;
+			v.occlusionVertexRefine = vertexRefine;
+			v.twoPhaseDeferred = true;
+			v.hierarchyCull = 1;
+			v.hierarchyNodeOcclusion = nodeOcclusion;
+			const MeshletCullOutputs cull1{ cull.AddPasses(graph, scene, v) };
+			EXPECT_TRUE(cull1.hierarchyCounters.IsValid()) << "木の経路を通っていない";
+			constexpr uint64_t kBytes{ 256 + 32 };
+			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kBytes,
+				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"CandidatesIdentityReadback" }) };
+			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"CandidatesIdentityReadback", readback,
+				rhi::BufferDesc{ .sizeInBytes = kBytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct CopyData { RGBufferReadAccess counters{}; RGBufferReadAccess hierarchy{}; };
+			graph.AddComputePass<CopyData>(u8"CandidatesIdentityCopy",
+				[&](ComputePassBuilder& builder, CopyData& data)
+				{
+					data.counters = builder.Read(cull1.counters, rhi::PipelineAccess::CopySrc);
+					data.hierarchy = builder.Read(cull1.hierarchyCounters, rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(readbackHandle, rhi::PipelineAccess::CopyDst);
+				},
+				[readback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+				{
+					ctx.CopyBuffer(readback, 0, registry.GetBuffer(data.hierarchy), 0, 256);
+					ctx.CopyBuffer(readback, 256, registry.GetBuffer(data.counters), 0, 32);
+				});
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			Counts result{};
+			const auto* bytes{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			std::memcpy(result.hierarchy, bytes, 256);
+			std::memcpy(result.counters, bytes + 256, 32);
+			_device->DestroyBuffer(readback);
+			return result;
+		};
+
+		// hierCounters の語(MeshletCull.slang の kHierCounter*): [1] 仕事 = Candidates / [2] 相 1 の生存 /
+		// [49..53] 視錐台・LOD・寄与・遮蔽・裏向き / [54] 頂点の矩形 / [55] 判定しなかった。カリングの counters[2] = 詰めた後の生存数。
+		uint32_t refineTotal{ 0 };
+		for (const bool vertexRefine : { false, true })
+		{
+			for (const uint32_t nodeOcclusion : { 0u, 1u })
+			{
+				SCOPED_TRACE(testing::Message() << "vertexRefine " << vertexRefine << " nodeOcclusion " << nodeOcclusion);
+				const Counts c{ runPhase1(vertexRefine, nodeOcclusion) };
+				const uint32_t* h{ c.hierarchy };
+				uint32_t reasons{ 0 };
+				for (uint32_t i = 49; i <= 55; ++i)
+				{
+					reasons += h[i];
+				}
+				std::printf("[candidates] refine %d node %u: Candidates %u = 視錐台 %u + LOD %u + 寄与 %u + 遮蔽 %u + 裏向き %u + 頂点の矩形 %u"
+					" + 判定せず %u + 生存 %u(差 %d)/ 描く %u\n", vertexRefine ? 1 : 0, nodeOcclusion, h[1], h[49], h[50], h[51], h[52], h[53],
+					h[54], h[55], h[2], static_cast<int32_t>(h[1]) - static_cast<int32_t>(reasons + h[2]), c.counters[2]);
+				ASSERT_GT(h[49], 0u) << "前提: 視錐台で落ちるクラスタがある";
+				ASSERT_GT(h[50], 0u) << "前提: LOD で落ちるクラスタがある";
+				ASSERT_GT(h[52] + h[54], 0u) << "前提: 遮蔽で落ちるクラスタがある";
+				ASSERT_GT(h[2], 0u) << "前提: 生存がある";
+				EXPECT_EQ(h[1], reasons + h[2]) << "Candidates が落ちた理由の和 + 生存と一致しない";
+				EXPECT_EQ(h[2], c.counters[2]) << "生存の一覧の件数が詰めた後の描くクラスタの数と違う";
+				EXPECT_EQ(h[55], 0u) << "判定しなかった仕事がある(予約の外)";
+				if (!vertexRefine)
+				{
+					EXPECT_EQ(h[54], 0u) << "VertexRefine を切っても頂点の矩形の理由が出る";
+				}
+				refineTotal += h[54];
+			}
+		}
+		EXPECT_GT(refineTotal, 0u) << "前提: 頂点の矩形で隠れるクラスタがある(理由の行を外すと恒等式が崩れることを確かめる側)";
+
+		for (const MeshHandle grid : grids)
+		{
+			meshes.ReleaseMesh(grid);
+		}
+		occMeshes.ReleaseMesh(occ);
+		_device->WaitIdle();
+		gridResource.Destroy(*_device);
+	}
+
+	/**
 	* 二相 render-once の相 2 も木の経路(Docs/Design/MeshletHierarchyCull.md §8.2)で従来と同じ: 相 1 の密リスト [0, n1) と相 2 の追記
 	* [n1, n1 + n2) が並びまで一致し、生存数 n1・復活数 n2・相 2 の起動引数も一致する。相 1 は前フレームの Hi-Z(遮蔽物)、相 2 は
 	* 相 1 の深度の Hi-Z で再判定する(遮蔽物の無い面が復活する)。

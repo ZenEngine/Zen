@@ -8131,3 +8131,31 @@ UE の既定と同じ画質で、主ビューの三角形は Zen が UE の 1.6�
   VisBuffer を使わない撮影(`*_legacy` 24 枚)と PL_ShadowReceivers・distant-shadows は 0。普通の画では Sponza 6,916 画素(0.75%・> 32/255 は 78)、
   glTF の球 33k〜44k(3.6〜4.7%・> 32 は 435〜539)、gpu-validation の lit 43,926(4.8%・> 32 は 167)。クラスタの可視化は選ぶクラスタが変わるので大きく変わる
   (ClearCoatTest_clusters 14.5%)。前後とも同じ設定の 2 回は一致 = 差は T の変更だけ。
+
+## 86. 計測の前の確認: 統計のパスの費用 / Candidates と理由の和(2026-11-04)
+
+### 86.1 統計を切ると計測のパスは積まれない・費用は 0.45 ms
+- 統計を全部切った run(`stats.Meshlet` / `stats.MicroPoly` を使わない。新しい道具 `E:/Temp/tb/a85/zrun.py` = `c01_lib.run` から `stats.Meshlet 100` を外した形)の
+  `rendergraph.dump` には `MeshletStats*` / `MicroPoly*` のパスが 1 つも無い(c01・4 run × 15 回のダンプ)。ログの `[MeshletStats*]` 行も 0。
+  コードでも、計数のパスは `MeshletStats::Enabled()`(`stats.Meshlet > 0` か `stats.MicroPoly` の表示中)のときだけ積む(`MeshletStats::AddCount`)。
+- 統計あり(`stats.Meshlet 100` = §74 以降の計測の条件)と、なしの GpuFrame(c01・Profile・AA なし・T 1.0・交互 4 往復・100 フレームの区間の中央値):
+  なし **8.956 ms**(8.995 / 8.918 / 8.956 / 8.956)、あり **9.408 ms**(9.349 / 9.401 / 9.479 / 9.415)= **+0.45 ms**。パスの和(`MeshletStatsCount` 0.38 +
+  `Clear` 0.03 + `Readback` 0.03 = 0.448 ms)とほぼ同じ = 他のパスへの波及は無い。
+- **§74 以降の合計には入っていた**: `c01_lib.run` が常に `stats.Meshlet 100` を足すので、§74〜§84 の GpuFrame はすべて計測のパスを含む
+  (§74.1・§79.2 は「計測 0.44 を含む」と書き、パスの分け方では別に数えていた = 主ビューのカリング・影の欄には入っていない)。
+  **§79.2 の表の Zen の合計は 0.44〜0.45 ms 引く**: c01 9.40 → 約 8.96、c02 8.59 → 約 8.15、c03 10.93 → 約 10.48(UE との差はその分広がる側ではなく縮む側)。
+  §80〜§84 の T や構成どうしの差は、両方に同じ量が入っているので変わらない。
+- 未計測: カリングのシェーダの中の木の統計のアトミック(`CountHierarchyStat`。wave で 1 回にまとめて足す)は統計を切っても常に動く。外す切り替えが無いので費用は測っていない。
+
+### 86.2 Candidates が理由の和より 395 多い件の正体 = 裏向きの行の書き落とし
+- §80.1 の表の和(LOD 48,282 + 遮蔽 20,541 + 視錐台 5,391 + 描いたクラスタ 34,755 = 108,969)と Candidates 109,364 の差 395 は、
+  **裏向き(backface)で落ちたクラスタ**。§80 の撮影のログ(`E:/Temp/tb/a80/aa0.log`)の `[MeshletStatsReasons]` に `backface 395`(AA 1 でも 387〜397)があり、
+  表に行を書き落としていた(数え方の不具合ではない)。
+- 新しい既定(T 1.0)の c01 相 1: Candidates 100,849 = 視錐台 5,344 + LOD 45,891 + 寄与 0 + 遮蔽 18,355 + 裏向き 317 + 生存 30,942(差 0)。AA 1 でも差 0。
+- それでも恒等式が崩れうる経路が 2 つあったので、理由の行に足した(`MeshletCull.slang` の `kHierCounterClusterReasonBase` + 20 / + 24、統計の値 [42] [43]、
+  相 1 の生存 [44]。`[MeshletStatsReasons]` の行に `vertexRefine` / `notJudged` / `survivors`):
+  (a) 頂点の矩形(`r.VisBuffer.Occlusion.VertexRefine`。既定 0)= 判定は通ったが、後で生存から退避へ移す。理由も生存も数えない。
+  (b) 判定しなかった仕事(`CullResolvedSlot` の保険の早期 return = 予約の外)。どちらも既定の c01 では 0。
+- 自動テスト `MeshletVisBufferTest.HierarchyCullCandidatesEqualReasonsPlusSurvivors`: 相 1 の木のカウンタで Candidates = 7 つの理由 + 生存、生存 = 詰めた後の描くクラスタ数、
+  判定しなかった = 0 を、VertexRefine の有無 × ノードの遮蔽の有無の 4 通りで確かめる。場面は視錐台・LOD・遮蔽が実際に出るもの(Candidates 1,411 = 視錐台 159 +
+  LOD 557 + 遮蔽 189 + 生存 506。VertexRefine ありでは頂点の矩形 26 + 生存 480)。頂点の矩形の行を外すと VertexRefine ありの 2 通りで差 26 になって落ちる。

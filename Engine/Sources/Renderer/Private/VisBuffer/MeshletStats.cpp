@@ -332,8 +332,10 @@ namespace zen
 					// 落ちた理由(MeshletCull.slang の kHierCounterNodeReasonBase / kHierCounterClusterReasonBase)。相 2 の行は相 1 + 相 2 の累計。
 					ZEN_LOG(LogMeshletStats, Info,
 						u8"[MeshletStatsReasons] {Frames}f avg {Slot}: node fine {NF} coarse {NC} frustum {NFr} contribution {NCo} occluded {NO} / "
-						u8"cluster frustum {CFr} lod {CL} contribution {CCo} occluded {CO} backface {CB}",
-						_samples[slot], kSlotNames[slot], avg(32), avg(33), avg(34), avg(35), avg(36), avg(37), avg(38), avg(39), avg(40), avg(41));
+						u8"cluster frustum {CFr} lod {CL} contribution {CCo} occluded {CO} backface {CB} vertexRefine {CV} notJudged {CN} / "
+						u8"survivors {Survivors}",
+						_samples[slot], kSlotNames[slot], avg(32), avg(33), avg(34), avg(35), avg(36), avg(37), avg(38), avg(39), avg(40), avg(41),
+						avg(42), avg(43), avg(44));
 				}
 				if (_sums[slot][23] != 0)
 				{
@@ -595,7 +597,8 @@ namespace zen
 				if (data.hierarchy.IsValid())
 				{
 					ctx.CopyBuffer(readback, offset + 8 * 4, registry.GetBuffer(data.hierarchy), 0, 8);
-					ctx.CopyBuffer(readback, offset + 28 * 4, registry.GetBuffer(data.hierarchy), 160, 14 * 4); // kHierCounterNodeTests .. 落ちた理由
+					ctx.CopyBuffer(readback, offset + 28 * 4, registry.GetBuffer(data.hierarchy), 160, 16 * 4); // kHierCounterNodeTests .. 落ちた理由
+					ctx.CopyBuffer(readback, offset + 44 * 4, registry.GetBuffer(data.hierarchy), 8, 4);        // kHierCounterSurvivors(相 1 の生存)
 				}
 				if (data.dump.IsValid())
 				{
