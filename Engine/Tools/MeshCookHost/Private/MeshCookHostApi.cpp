@@ -57,7 +57,8 @@ namespace
 	// cook のメッシュレット設定(StaticMesh / SkinnedMesh の全メッシュ共通。集合体かどうかだけ呼び出しごと)。
 	// **cook の既定 = RenderMesh.h の MeshletBuildOptions の構造体の既定**(既定値の出どころは構造体の 1 か所。2026-10-13 の V3 =
 	// MeshletBoundaryPricing.md §9.7: 不連続線のずれを段の誤差の下限に入れない・属性の重みに辺長の係数を掛けない・重み 法線 0.5 / UV0 0.25 /
-	// 色 0.5 / UV1 0.25・ErrorClamped なし。同じ画質になる主ビューの T は 0.8 = r.VisBuffer.LodPixelError の既定。PipelineCommon.cpp)。
+	// 色 0.5 / UV1 0.25・ErrorClamped なし。V3 にしたとき旧 cook の T 1 と同じ画質になる主ビューの T は 0.8 だった。主ビューの T の既定は
+	// r.VisBuffer.LodPixelError = 2026-11-04 から UE の既定に合わせた 1.0。PipelineCommon.cpp・MeshletCookQuality.md §85)。
 	// **cook の変種の実験はここに上書きを書く**(MeshletCookQuality.md §13.3・MeshletBoundaryPricing.md §9。例 `.discontinuityBound = ...`):
 	// MeshCookHost_Win64.vcxproj を Profile で再ビルドすれば、cook ツールのソース閉包スタンプが変わり、次の cook で全メッシュが cook し直しになる。
 	// 既定そのものを変えるなら構造体の既定を変える(エディタのプレビュー・植生のランタイム生成・テストも同じ既定になる)。

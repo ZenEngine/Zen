@@ -54,7 +54,7 @@ namespace zen::test
 		constexpr uint32_t kScreenWidth{ 1920 };
 		constexpr uint32_t kScreenHeight{ 1080 };
 		constexpr double kFovYDegrees{ 58.7155 };
-		constexpr double kBaseThreshold{ 0.8 };   // c01 の主ビューの既定(r.VisBuffer.LodPixelError)
+		constexpr double kBaseThreshold{ 0.8 };   // 比較の基準の T(§27 以降の監査の値 = 2026-11-04 までの主ビューの既定。今の既定は 1.0)
 		constexpr double kViewElevationDegrees{ 10.0 };
 		constexpr double kNearPlane{ 0.01 };
 		constexpr double kAutoDistanceRadii{ 6.0 }; // 距離 auto = 境界球の半径 × これ(縦 1080 px の約 1/3 に映る)

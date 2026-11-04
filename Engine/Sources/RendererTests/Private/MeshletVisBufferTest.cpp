@@ -4032,7 +4032,7 @@ namespace zen::test
 		poisonView.lodPixelThreshold = 0.0f;
 		MeshletCullViewParams view{ poisonView };
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
-		view.lodPixelThreshold = 0.8f; // 既定の T
+		view.lodPixelThreshold = 1.0f; // 既定の T(r.VisBuffer.LodPixelError)
 		view.swPixelThreshold = 8.0f;  // 既定の SW のしきい値
 
 		// wave 詰めとスキャンライン版(r.VisBuffer.SwRaster.Scanline)の両方を旧版(矩形版)と比べる。

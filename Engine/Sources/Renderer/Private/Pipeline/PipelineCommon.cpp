@@ -96,13 +96,13 @@ namespace zen
 		u8"r.Shadow.Meshlet.Occlusion 2 の受光面を広げる距離(影テクセル)。影の参照(法線オフセット + PCF + 双線形)が受光点から横へ届く分。"
 		u8"0 = 広げない(切り分け用。影の縁が 0 と違いうる)");
 	CVarInt GCVarVisBuffer(u8"r.VisBuffer", 1, u8"メッシュレット GPU 駆動 + VisBuffer: 0=Off(レガシー G-Buffer。地形/海洋は Default マテリアル外見になる) 1=On(既定)");
-	// 既定 0.8(2026-10-14 ユーザー決定。同日にいったん 1.0 にしたが 0.8 に戻した): AA 無し同士で Venice c01 を参照
-	// (Zen = LOD0 / UE = 最細)と比べると、diff8(8/255 超の画素)と diff32(32/255 超)の両方が UE の既定(MaxPixelsPerEdge 1)
-	// 以下になる最も粗い点が T 0.8(T 1.0 は diff8 では同水準だが diff32 が UE より 22% 多い。MeshletCookQuality.md §27・§28.8)。
-	// 経緯: 2026-10-13 に cook の既定を V3 に変えたとき、段階 1 の前の cook の T 1 と同じ画質に揃えて 0.8 にしていた(MeshletBoundaryPricing.md §9.7)。
-	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 0.8f,
-		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 0.8 = AA 無しの比較で diff8 と diff32 の両方が UE の既定"
-		u8"(MaxPixelsPerEdge 1)以下になる最も粗い点(Venice c01。MeshletCookQuality.md §27・§28.8)");
+	// 既定 1.0(2026-11-04 ユーザー決定): 画質の基準を UE の既定に合わせる。AA 無し・G-Buffer の最終法線(法線マップ込み)で、
+	// それぞれ自分の細かい画(Zen = T 0.2 / UE = MaxPixelsPerEdge 0.25)からの離れ方(diff8 / diff32)が UE の既定(MaxPixelsPerEdge 1)と
+	// 同じになる T は c01 1.1〜1.3 / c02 1.0〜1.2 / c03 1.0。どのカメラでも UE より崩れない値として 1.0(MeshletCookQuality.md §84.1・§85)。
+	// 経緯: 2026-10-14 から 0.8(Zen の LOD0 と UE の最細を直接比べ、diff8 と diff32 の両方が UE の既定以下になる最も粗い点。§27・§28.8)。
+	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 1.0 = 自分の細かい画からの離れ方が UE の既定"
+		u8"(MaxPixelsPerEdge 1)を超えない値(Venice c01〜c03。MeshletCookQuality.md §84.1・§85)");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
