@@ -43,10 +43,12 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogShadowCache, Info, All);
 		CVarInt GCVarStatsShadowCache(u8"stats.ShadowCache", 0,
-			u8"影のキャッシュ(r.Shadow.Cache 2)の統計を 100 フレームごとにログへ出す: 段ごとの汚れたタイルの平均・全段を捨てた回数・"
+			u8"影のキャッシュ(r.Shadow.Cache 2)の統計を stats.ShadowCache.Interval(既定 100)フレームごとにログへ出す: 段ごとの汚れたタイルの平均・全段を捨てた回数・"
 			u8"汚した境界の平均・静的 / 動いた後の待ちのインスタンス数。0=Off 1=On");
+		CVarInt GCVarStatsShadowCacheInterval(u8"stats.ShadowCache.Interval", 100,
+			u8"stats.ShadowCache の集計のフレーム数(1 = 毎フレーム = 汚れたタイルの推移を見る。既定 100)");
 
-		/** stats.ShadowCache の 100 フレームの集計(プロセスで 1 つ。複数の viewport が描くと混ざる = 主ビューだけを見るときに使う)。 */
+		/** stats.ShadowCache の集計(stats.ShadowCache.Interval フレーム。プロセスで 1 つ。複数の viewport が描くと混ざる = 主ビューだけを見るときに使う)。 */
 		struct ShadowCacheStatsWindow final
 		{
 			uint64_t dirtyTiles[4]{};
@@ -62,7 +64,7 @@ namespace zen
 			}
 			window.dirtyAabbs += stats.dirtyAabbs;
 			window.fullInvalidates += stats.fullInvalidate ? 1u : 0u;
-			if (++window.frames < 100)
+			if (++window.frames < static_cast<uint32_t>((std::max)(GCVarStatsShadowCacheInterval.Get(), 1)))
 			{
 				return;
 			}
