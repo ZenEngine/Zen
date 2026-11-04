@@ -420,7 +420,7 @@ namespace ZenEditor.Tests
             graph.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(profileId);
 
             ParsedMaterial cooked = CookGraph(graph, out AssetFileHeader header);
-            Assert.Equal(2, cooked.Flags); // UsesSubsurface
+            Assert.Equal(2 | 4, cooked.Flags); // UsesSubsurface | ResolveSrgbBaseColor
             // プロファイルは Hard import(閉包に入り、ランタイムの汎用ローダが先にロードする)。
             Assert.Contains(header.Imports, import => import.Id == profileId && import.Kind == AssetRefKind.Hard);
             foreach (int chunk in new[] { (int)cooked.PixelShaderChunk, (int)cooked.ResolveShaderChunk })
@@ -862,19 +862,21 @@ namespace ZenEditor.Tests
         public void Cook_WritesProductFlags_TwoSidedAndUsesSubsurface()
         {
             // cook 後の product(C++ の MaterialProduct::flags@64)にフラグが実際に載ること。
-            // bit0 = TwoSided(kMaterialProductFlagTwoSided)/ bit1 = UsesSubsurface(kMaterialProductFlagUsesSubsurface)。
-            Assert.Equal(0, CookGraph(new MaterialGraph(), out _).Flags);
+            // bit0 = TwoSided(kMaterialProductFlagTwoSided)/ bit1 = UsesSubsurface(kMaterialProductFlagUsesSubsurface)/
+            // bit2 = ResolveSrgbBaseColor(kMaterialProductFlagResolveSrgbBaseColor。このビルドの cook は常に立てる)。
+            const int srgb = 4;
+            Assert.Equal(srgb, CookGraph(new MaterialGraph(), out _).Flags);
 
             var skin = new MaterialGraph();
             skin.Output.ShadingModel = MaterialShadingModel.Subsurface;
-            Assert.Equal(2, CookGraph(skin, out _).Flags);
+            Assert.Equal(2 | srgb, CookGraph(skin, out _).Flags);
 
             skin.Output.TwoSided = true;
-            Assert.Equal(3, CookGraph(skin, out _).Flags);
+            Assert.Equal(3 | srgb, CookGraph(skin, out _).Flags);
 
             var twoSided = new MaterialGraph();
             twoSided.Output.TwoSided = true;
-            Assert.Equal(1, CookGraph(twoSided, out _).Flags);
+            Assert.Equal(1 | srgb, CookGraph(twoSided, out _).Flags);
         }
 
         [Fact]

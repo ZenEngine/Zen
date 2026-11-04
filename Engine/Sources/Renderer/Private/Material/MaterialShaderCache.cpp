@@ -371,6 +371,7 @@ namespace zen
 			desc.depthStencil.depthWriteEnable = false;
 			desc.numColorTargets = 3;
 			desc.colorFormats[0] = kGBufferBaseColorFormat;
+			desc.colorSrgb[0] = kGBufferBaseColorSrgb;
 			desc.colorFormats[1] = kGBufferNormalFormat;
 			desc.colorFormats[2] = kGBufferRoughnessMetallicFormat;
 			desc.depthFormat = kGBufferDepthFormat;
@@ -431,6 +432,7 @@ namespace zen
 		}
 		desc.numColorTargets = 4;
 		desc.colorFormats[0] = kGBufferBaseColorFormat;        // baseColor
+		desc.colorSrgb[0] = kGBufferBaseColorSrgb;            // RTV は sRGB(書き込みで GPU が符号化)
 		desc.colorFormats[1] = kGBufferNormalFormat;           // 法線(octahedral)
 		desc.colorFormats[2] = kGBufferRoughnessMetallicFormat; // roughness, metallic
 		desc.colorFormats[3] = kGBufferEmissiveFormat;         // エミッシブ + マテリアル AO(GBufferEmissiveAoUnlit.md)

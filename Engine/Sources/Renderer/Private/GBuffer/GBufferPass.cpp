@@ -12,12 +12,13 @@ namespace zen
 	{
 		// G-Buffer 4 枚: baseColor / 法線(octahedral RG16F) / roughness・metallic・clearCoat・clearCoatRoughness(RGBA8) /
 		// エミッシブ + マテリアル AO(RGBA16F。クリア = エミッシブ 0・AO 1)。
-		const auto makeGBuffer = [&](const char8_t* name, rhi::TextureFormat format, const float* clearColor) -> RGTextureHandle
+		const auto makeGBuffer = [&](const char8_t* name, rhi::TextureFormat format, const float* clearColor, const bool srgb = false) -> RGTextureHandle
 		{
 			rhi::TextureDesc desc{};
 			desc.width = width;
 			desc.height = height;
 			desc.format = format;
+			desc.srgb = srgb;
 			desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 			if (clearColor != nullptr)
 			{
@@ -25,7 +26,7 @@ namespace zen
 			}
 			return graph.CreateTexture(name, desc);
 		};
-		const RGTextureHandle baseColor{ makeGBuffer(u8"GBufferBaseColor", kGBufferBaseColorFormat, nullptr) };
+		const RGTextureHandle baseColor{ makeGBuffer(u8"GBufferBaseColor", kGBufferBaseColorFormat, nullptr, kGBufferBaseColorSrgb) };
 		const RGTextureHandle normal{ makeGBuffer(u8"GBufferNormal", kGBufferNormalFormat, nullptr) };
 		const RGTextureHandle rm{ makeGBuffer(u8"GBufferRoughnessMetallic", kGBufferRoughnessMetallicFormat, nullptr) };
 		const RGTextureHandle emissive{ makeGBuffer(u8"GBufferEmissive", kGBufferEmissiveFormat, kGBufferEmissiveClearColor) };

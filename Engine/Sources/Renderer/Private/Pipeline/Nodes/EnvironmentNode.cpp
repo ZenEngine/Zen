@@ -221,16 +221,17 @@ namespace zen
 			}
 		
 			// ---- 面の G-Buffer(トランジェント 128²)。 ----
-			const auto makeFaceTexture = [&](const char8_t* name, rhi::TextureFormat format) -> RGTextureHandle
+			const auto makeFaceTexture = [&](const char8_t* name, rhi::TextureFormat format, const bool srgb = false) -> RGTextureHandle
 			{
 				rhi::TextureDesc desc{};
 				desc.width = kFaceSize;
 				desc.height = kFaceSize;
 				desc.format = format;
+				desc.srgb = srgb;
 				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 				return graph.CreateTexture(name, desc);
 			};
-			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", kGBufferBaseColorFormat) };
+			const RGTextureHandle faceBaseColor{ makeFaceTexture(u8"ProbeFaceBaseColor", kGBufferBaseColorFormat, kGBufferBaseColorSrgb) };
 			const RGTextureHandle faceNormal{ makeFaceTexture(u8"ProbeFaceNormal", kGBufferNormalFormat) };
 			const RGTextureHandle faceRm{ makeFaceTexture(u8"ProbeFaceRoughnessMetallic", kGBufferRoughnessMetallicFormat) };
 			// G-Buffer3(エミッシブ + マテリアル AO)。G-Buffer PSO は 4 枚を要求する(GBufferEmissiveAoUnlit.md)。

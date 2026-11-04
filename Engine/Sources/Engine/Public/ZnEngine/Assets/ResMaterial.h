@@ -330,6 +330,9 @@ namespace zen
 		*/
 		[[nodiscard]] bool UsesSubsurface() const noexcept { return _usesSubsurface; }
 
+		/** VisBuffer のリゾルブがベースカラーを sRGB へ符号化して書く(product flags bit2)。false = 旧 cooked のリゾルブ(線形で書く = 使えない)。 */
+		[[nodiscard]] bool ResolveWritesSrgbBaseColor() const noexcept { return _resolveWritesSrgbBaseColor; }
+
 		/** プロファイルの枠番号の欄が無いときの SubsurfaceProfileOffset の値。 */
 		static constexpr uint32_t kNoSubsurfaceProfileOffset{ 0xFFFFFFFFu };
 
@@ -379,6 +382,7 @@ namespace zen
 		float _opacityMaskClipValue{ 0.3333f };
 		bool _twoSided{ false };
 		bool _usesSubsurface{ false };
+		bool _resolveWritesSrgbBaseColor{ false };
 		Guid _subsurfaceProfile{};
 		uint32_t _subsurfaceProfileOffset{ kNoSubsurfaceProfileOffset };
 		Guid _cookedSubsurfaceProfile{}; // cook 済みインスタンスのプロファイルの上書き(無効 = 根の指定のまま。Link で適用)

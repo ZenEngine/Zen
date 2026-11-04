@@ -329,6 +329,7 @@ namespace zen
 		* マテリアルフラグ(bit 集合。Foliage.md M1)。bit0 = TwoSided(裏面も描く: raster PSO は cull None、
 		* VisBuffer は両面バケットの別 dispatch、法線は裏面で視線側へ反転)。旧 cooked は再 cook で供給(0 = 片面)。
 		* bit1 = UsesSubsurface(肌の拡散を分離する描画が要る = Shading Model が Subsurface 系で有効。SubsurfaceScattering.md §8.2)。
+		* bit2 = ResolveSrgbBaseColor(VisBuffer のリゾルブがベースカラーを sRGB へ符号化して書く。無い = 旧 cooked のリゾルブ = 使わない)。
 		* シェーディングモデルの列挙値は載せない(画素の印でしか区別しない)。これは「分離バッファが要るか」という描画側の要求だけ。
 		*/
 		ZNPROPERTY(Field = 14)
@@ -411,6 +412,9 @@ namespace zen
 
 	inline constexpr uint8_t kMaterialProductFlagTwoSided{ 0x1 };
 	inline constexpr uint8_t kMaterialProductFlagUsesSubsurface{ 0x2 };
+	// bit2 = VisBuffer のリゾルブ(resolveShaderChunk)がベースカラーを sRGB へ符号化して UAV に書く(G-Buffer のベースカラーは 8 bit の sRGB。
+	// SceneTextures.h kGBufferBaseColorSrgb)。この印の無い旧 cooked のリゾルブは線形のまま書く = 使わずにレガシー描画へ回す(MaterialBindingCache)。
+	inline constexpr uint8_t kMaterialProductFlagResolveSrgbBaseColor{ 0x4 };
 
 	// MaterialProduct::surfaceContextReads のビット(C# ZenEditor.Material.Compiler.SurfaceContextReads と一致させる)。
 	inline constexpr uint8_t kMaterialSurfaceReadTime{ 1u << 0 };

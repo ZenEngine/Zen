@@ -559,7 +559,7 @@ namespace zen
 		pending->items = {{
 			{ .name = u8"payload.bin", .format = "R32_UINT", .texture = visBuffer },
 			{ .name = u8"depth.bin", .format = "D32_FLOAT", .texture = gbuffer.depth },
-			{ .name = u8"baseColor.bin", .format = "B8G8R8A8_UNORM", .texture = gbuffer.baseColor },
+			{ .name = u8"baseColor.bin", .format = "B8G8R8A8_UNORM_SRGB", .texture = gbuffer.baseColor }, // RGB は sRGB で符号化した値(kGBufferBaseColorSrgb)
 			{ .name = u8"normal.bin", .format = "R16G16_FLOAT", .texture = gbuffer.normal },
 			{ .name = u8"visibleList.bin", .format = "UINT2", .buffer = cull.visibleList, .bytes = uint64_t{ cull.capacity } * 8 },
 			{ .name = u8"counters.bin", .format = "UINT32", .buffer = cull.counters, .bytes = 32 }

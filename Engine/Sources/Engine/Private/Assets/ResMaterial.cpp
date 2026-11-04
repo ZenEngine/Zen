@@ -27,6 +27,7 @@ namespace zen
 		_opacityMaskClipValue = root._opacityMaskClipValue;
 		_twoSided = root._twoSided;
 		_usesSubsurface = root._usesSubsurface;
+		_resolveWritesSrgbBaseColor = root._resolveWritesSrgbBaseColor;
 		_surfaceContextReads = root._surfaceContextReads; // 同じグラフ = 同じ文脈
 		_subsurfaceProfile = root._subsurfaceProfile;         // 同じブロックのレイアウト = 同じ欄。インスタンスの上書きは Link が後から載せる
 		_subsurfaceProfileOffset = root._subsurfaceProfileOffset;
@@ -601,6 +602,7 @@ namespace zen
 		_opacityMaskClipValue = product.opacityMaskClipValue;
 		_twoSided = (product.flags & kMaterialProductFlagTwoSided) != 0;
 		_usesSubsurface = (product.flags & kMaterialProductFlagUsesSubsurface) != 0;
+		_resolveWritesSrgbBaseColor = (product.flags & kMaterialProductFlagResolveSrgbBaseColor) != 0;
 		_surfaceContextReads = product.surfaceContextReads;
 		_subsurfaceProfile = product.subsurfaceProfile;
 		_subsurfaceProfileOffset = subsurfaceProfileOffset;

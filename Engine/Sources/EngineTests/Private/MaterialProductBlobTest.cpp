@@ -61,7 +61,9 @@ namespace
 		EXPECT_EQ(offsetof(MaterialProduct, flags), 64u);
 		EXPECT_EQ(kMaterialProductFlagTwoSided, 0x1);
 		EXPECT_EQ(kMaterialProductFlagUsesSubsurface, 0x2);
+		EXPECT_EQ(kMaterialProductFlagResolveSrgbBaseColor, 0x4);
 		EXPECT_EQ(kMaterialProductFlagTwoSided & kMaterialProductFlagUsesSubsurface, 0) << "ビットが重ならない";
+		EXPECT_EQ((kMaterialProductFlagTwoSided | kMaterialProductFlagUsesSubsurface) & kMaterialProductFlagResolveSrgbBaseColor, 0) << "ビットが重ならない";
 	}
 
 	// サブサーフェスのプロファイルの欄(SubsurfaceScattering.md §8.1)。書き手が設定しない product(この golden・マテリアル

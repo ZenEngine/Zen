@@ -31,6 +31,7 @@ module "ZnShaders.Shading.VisBufferResolve";
 // cook 済み DXIL が読む契約は必ず ZnShaders/ のモジュールに置くこと。
 import ZnShaders.Scene.ZenMaterial;
 import ZnShaders.Core.Normal;
+import ZnShaders.Core.Color; // LinearToSrgb(ベースカラーの UAV は sRGB へ手で符号化する)
 import ZnShaders.Shading.Subsurface; // G-Buffer0 alpha のシェーディングモデル符号化
 import ZnShaders.Shading.Foliage;    // 植生モデルの符号化(同じ alpha の別帯)
 import ZnShaders.Shading.ClearCoat;  // クリアコートの符号化(alpha の印 + G-Buffer2 b/a)
@@ -329,7 +330,9 @@ public void VisBufferResolveComputeStage<M : IMaterial>(uint groupIndex, uint la
         RWTexture2D<float2> normal = (DescriptorHandle<RWTexture2D<float2>>)gGBufferNormalUav;
         RWTexture2D<float4> rm = (DescriptorHandle<RWTexture2D<float4>>)gGBufferRmUav;
         RWTexture2D<float4> emissive = (DescriptorHandle<RWTexture2D<float4>>)gGBufferEmissiveUav;
-        baseColor[pixel] = output.baseColor;
+        // ベースカラーの G-Buffer は 8 bit の sRGB(kGBufferBaseColorSrgb)。sRGB の形式は UAV にできないので、UAV は線形のビュー =
+        // RGB をここで sRGB へ符号化して書く(RTV の経路は GPU が符号化する)。A はシェーディングモデルの印 = 線形のまま。
+        baseColor[pixel] = float4(LinearToSrgb(saturate(output.baseColor.rgb)), output.baseColor.a);
         normal[pixel] = output.normal;
         rm[pixel] = output.rm;
         emissive[pixel] = output.emissive;

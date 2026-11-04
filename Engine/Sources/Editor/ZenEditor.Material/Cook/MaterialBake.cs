@@ -554,8 +554,9 @@ namespace ZenEditor.Material.Cook
                 VisBufferMaskShaderChunk = visBufferMaskChunk,
                 VertexShaderChunk = vertexChunk,
                 BlendMode = (byte)bake.Compiled.BlendMode,
-                // MaterialProduct::flags: bit0 = TwoSided / bit1 = UsesSubsurface(肌の拡散の分離が要る)。
-                Flags = (byte)((bake.Compiled.TwoSided ? 1 : 0) | (bake.Compiled.UsesSubsurface ? 2 : 0)),
+                // MaterialProduct::flags: bit0 = TwoSided / bit1 = UsesSubsurface(肌の拡散の分離が要る)/ bit2 = ResolveSrgbBaseColor
+                // (このビルドのリゾルブはベースカラーを sRGB へ符号化して UAV に書く。C++ kMaterialProductFlagResolveSrgbBaseColor)。
+                Flags = (byte)((bake.Compiled.TwoSided ? 1 : 0) | (bake.Compiled.UsesSubsurface ? 2 : 0) | 4),
                 // 真実はパラメータブロック(well-known Guid の "OpacityMaskClipValue" 行。インスタンスの
                 // override 反映済み)。product 欄は生成 PS を使わない経路(シャドウ等)と診断表示用の複製。
                 OpacityMaskClipValue = ReadClipValue(bake, paramBlock),

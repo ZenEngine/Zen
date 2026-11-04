@@ -4,7 +4,7 @@
 GltfFeatureTests.md の段 3 の最初の 3 項目(エミッシブ → AO → Unlit)。2026-10-01 起草。
 
 ## 1. 現状と問題
-- G-Buffer は 3 枚 + 深度で空きが無い(SceneTextures.h): baseColor RGBA8(a = シェーディングモデル)/ normal RG16F(octahedral)/
+- G-Buffer は 3 枚 + 深度で空きが無い(SceneTextures.h): baseColor RGBA8(sRGB。a = シェーディングモデル。§5)/ normal RG16F(octahedral)/
   rm RGBA8(粗さ・金属度・クリアコート量・クリアコート粗さ)。
 - `MaterialSurface.emissive` は評価されるが、不透明では G-Buffer に置き場が無く捨てている(Material.slang)。半透明(forward)だけが使う。
 - AO: マテリアルの出力ピンも `MaterialSurface` のフィールドも無い。地形のリゾルブは AO を計算しているのに捨てている(TerrainResolve.slang)。
@@ -104,3 +104,19 @@ GltfFeatureTests.md の段 3 の最初の 3 項目(エミッシブ → AO → Un
 - テスト: `MeshletVisBufferGbvTest.GBufferEmissiveAoAndUnlitEncodedByBothWriters`(テスト材 = `ZnShaders.Scene.GBufferTestMaterials`)、
   `AnalyticLightingTest` の 3 件(エミッシブ加算・Unlit はライト不変・AO は min で環境光だけ。掛け算に壊すと落ちることを確認済み)、
   C# の `MaterialCookerTests` / `GltfMaterialGraphTests`。
+
+## 5. ベースカラーは 8 bit の sRGB(2026-11-05)
+- 問題: ベースカラーを線形の 8 bit(`B8G8R8A8_Unorm`)で持っていたので、ほぼ黒のアルベド(Venice の運河の水 0.003〜0.02)が
+  チャンネルごとに 9〜10 段しか取れず、R/G/B の段のずれが色の塊になって強い直接光の下で「油膜」に見えた。
+- 決定: `kGBufferBaseColorSrgb = true`(SceneTextures.h)。資源は `TextureDesc::srgb`(D3D12 では UNORM の資源に UNORM_SRGB の
+  RTV / SRV を作る)。RTV で書く経路(レガシーの G-Buffer・グラフィクスのリゾルブ・デカール・プローブ面)は GPU が書き込みで符号化、
+  SRV で読む側(ライティング・SSS・植生・デバッグ表示)は GPU が読み出しで線形へ戻すので、シェーダは変えない。
+  デカールのブレンドも線形の空間で行われる。
+- sRGB の形式は UAV にできない(どの API でも同じ)。UAV で書く**コンピュートのリゾルブだけ**は線形のビューへ、シェーダで
+  `LinearToSrgb` してから書く(`VisBufferResolve.slang`)。A(シェーディングモデルの印)は sRGB の変換の対象外 = 線形のまま。
+  手で符号化した値と ROP の符号化は丸めが 1 ULP 違いうる(許容)。
+- 旧 cooked の検出: マテリアルの product の flags bit2 `kMaterialProductFlagResolveSrgbBaseColor`(このビルドの cook は常に立てる)。
+  印の無い旧 cooked のリゾルブ(線形で書く = 暗くずれる)は使わずにレガシー描画へ回し、警告を 1 回出す(`MaterialBindingCache`)。
+  product の版は上げない(旧 cooked も読めて、正しい色で描ける)。
+- 確認: Venice の運河の見下ろしで、ベースカラーを 8 倍した表示の段がチャンネルあたり 9〜10 段 → 30〜38 段、色の塊は消えた。
+  RTV の経路とコンピュートの経路の平均の線形値は一致。

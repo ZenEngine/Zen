@@ -98,7 +98,9 @@ namespace zen
 		};
 		GBufferOutput output{};
 		output.depth = visBuffer.depth; // 深度は VisBuffer ラスタが確定済み(reverse-Z 共有契約)
-		output.baseColor = graph.CreateTexture(u8"VisBufferGBufferBaseColor", makeTargetDesc(kGBufferBaseColorFormat));
+		rhi::TextureDesc baseColorDesc{ makeTargetDesc(kGBufferBaseColorFormat) };
+		baseColorDesc.srgb = kGBufferBaseColorSrgb; // RTV / SRV は sRGB・UAV は線形のビュー(コンピュートのリゾルブが符号化して書く)
+		output.baseColor = graph.CreateTexture(u8"VisBufferGBufferBaseColor", baseColorDesc);
 		output.normal = graph.CreateTexture(u8"VisBufferGBufferNormal", makeTargetDesc(kGBufferNormalFormat));
 		output.rm = graph.CreateTexture(u8"VisBufferGBufferRm", makeTargetDesc(kGBufferRoughnessMetallicFormat));
 		rhi::TextureDesc emissiveDesc{ makeTargetDesc(kGBufferEmissiveFormat) };

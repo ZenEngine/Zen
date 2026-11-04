@@ -8,6 +8,11 @@ namespace zen
 	// G-Buffer のレイアウト(単一定義。G-Buffer 書き手=MeshFeature/VisBufferResolve/Decal と読み手=
 	// SSAO/SSR/ライティング/デバッグ表示/拡張パスがこの契約を共有する)。
 	inline constexpr rhi::TextureFormat kGBufferBaseColorFormat{ rhi::TextureFormat::B8G8R8A8_Unorm };
+	// ベースカラーは 8 bit の sRGB で持つ(TextureDesc::srgb。RTV は書き込みで符号化・SRV は読み出しで線形へ戻す = GPU が自動で行う)。
+	// 線形のまま 8 bit だと暗いアルベド(水 0.003 など)が 1〜数段にしかならず、チャンネルごとの段のずれが色の塊になる(運河の「油膜」)。
+	// sRGB の形式は UAV にできないので、UAV で書くコンピュートのリゾルブだけはシェーダで符号化する(VisBufferResolve.slang)。
+	// A(シェーディングモデルの印)は sRGB の変換の対象外 = 線形のまま。
+	inline constexpr bool kGBufferBaseColorSrgb{ true };
 	inline constexpr rhi::TextureFormat kGBufferNormalFormat{ rhi::TextureFormat::R16G16_Float };     // octahedral 法線
 	// r = roughness / g = metallic / b = clearCoat / a = clearCoatRoughness(ClearCoat.slang。非コートは b/a = 0。デカールは writeMask RG)
 	inline constexpr rhi::TextureFormat kGBufferRoughnessMetallicFormat{ rhi::TextureFormat::R8G8B8A8_Unorm };

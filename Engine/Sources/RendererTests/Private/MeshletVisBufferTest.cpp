@@ -11135,7 +11135,16 @@ namespace zen::test
 			};
 			GBufferOutput gbuffer{};
 			gbuffer.depth = vis.depth;
-			gbuffer.baseColor = makeTarget(u8"LegacyTestBaseColor", kGBufferBaseColorFormat);
+			gbuffer.baseColor = [&]
+			{
+				rhi::TextureDesc desc{};
+				desc.width = 64;
+				desc.height = 64;
+				desc.format = kGBufferBaseColorFormat;
+				desc.srgb = kGBufferBaseColorSrgb; // 本番の G-Buffer と同じ(PSO の出力形式と合わせる)
+				desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess;
+				return graph.CreateTexture(u8"LegacyTestBaseColor", desc);
+			}();
 			gbuffer.normal = makeTarget(u8"LegacyTestNormal", kGBufferNormalFormat);
 			gbuffer.rm = makeTarget(u8"LegacyTestRm", kGBufferRoughnessMetallicFormat);
 			gbuffer.emissive = makeTarget(u8"LegacyTestEmissive", kGBufferEmissiveFormat); // G-Buffer3(リゾルブが UAV で書く)

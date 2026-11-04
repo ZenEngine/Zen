@@ -462,10 +462,22 @@ namespace zen
 		{
 			binding.resolvePipeline = _shaders.DefaultPipeline(MaterialVertexPath::VisBufferResolve);
 		}
-		else if (material.HasResolveShader())
+		else if (material.HasResolveShader() && material.ResolveWritesSrgbBaseColor())
 		{
 			binding.resolvePipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.ResolveShader(), MaterialVertexPath::VisBufferResolve);
+		}
+		else if (material.HasResolveShader())
+		{
+			// 旧 cooked のリゾルブ(ベースカラーを線形のまま書く。G-Buffer は sRGB = 暗くずれる)は使わない = 無効のまま
+			// (MeshletPathSupported がレガシー描画へ落とす。レガシーは RTV で書く = GPU が符号化する = 正しい色)。再 cook で直る。
+			static bool warned{ false };
+			if (!warned)
+			{
+				warned = true;
+				ZEN_LOG(LogMaterialBinding, Warning, u8"材質 {Guid} の VisBuffer リゾルブは旧 cook です(ベースカラーを sRGB で書かない)。"
+					u8"再 cook されるまで、この印の無いマテリアルはレガシー描画で描きます", guid.ToString().GetData());
+			}
 		}
 		// シャドウ depth の per-material PSO。Masked = マスク評価 PS(+WPO なら生成 VS)、
 		// Opaque+WPO = 生成 VS のみの depth-only(PS 空を GetOrCreate が許す)。どちらでもない場合は
