@@ -6,6 +6,8 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Logging/Log.h>
 // パス定数(b2)の生成ミラー(レイアウトは static_assert 済み)。
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
 // 3 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
@@ -15,6 +17,15 @@
 
 namespace zen
 {
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSkyLight, Info, All);
+		// 切り分け用(既定 0。MeshletCookQuality.md §89 の撮影の 2 状態): 1 にしたフレームの放射照度 SH9(float4 × 9)を読み戻し、
+		// MaxFramesInFlight 後にログへ書く(10 進と 16 進のビット)。書いた後は 0 に戻る。
+		CVarInt GCVarDebugDumpSkyLightSh{ u8"r.Debug.DumpSkyLightSh", 0,
+			u8"切り分け用: 1 にしたフレームのスカイライトの SH9 を読み戻してログへ書く(書いたら 0 に戻る)" };
+	}
+
 	SkyLightFeature::SkyLightFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
@@ -72,15 +83,62 @@ namespace zen
 	SkyLightFeature::~SkyLightFeature()
 	{
 		if (_irradianceSh.IsValid()) { _device.DestroyBuffer(_irradianceSh); }
+		if (_debugShReadback.IsValid()) { _device.DestroyBuffer(_debugShReadback); }
 		if (_prefilteredCubemap.IsValid()) { _device.DestroyTexture(_prefilteredCubemap); }
 		if (_sourceCubemap.IsValid()) { _device.DestroyTexture(_sourceCubemap); }
 		if (_envBrdfLut.IsValid()) { _device.DestroyTexture(_envBrdfLut); }
+	}
+
+	void SkyLightFeature::AddDebugShDump(RenderGraph& graph, const uint64_t frameIndex)
+	{
+		constexpr uint64_t kShBytes{ 9 * 16 };
+		if (_debugShCopiedFrame != 0 && frameIndex >= _debugShCopiedFrame + rhi::MaxFramesInFlight)
+		{
+			float values[36]{};
+			std::memcpy(values, _device.GetMappedAddress(_debugShReadback), sizeof(values));
+			for (uint32_t i{ 0 }; i < 9; ++i)
+			{
+				uint32_t bits[4]{};
+				std::memcpy(bits, values + i * 4, sizeof(bits));
+				ZEN_LOG(LogSkyLight, Info, u8"[SkyLightSh] frame {Frame} sh[{I}] = {X:.9g} {Y:.9g} {Z:.9g} {W:.9g} bits {BX:08x} {BY:08x} {BZ:08x} {BW:08x}",
+					_debugShCopiedFrame, i, values[i * 4], values[i * 4 + 1], values[i * 4 + 2], values[i * 4 + 3], bits[0], bits[1], bits[2], bits[3]);
+			}
+			_debugShCopiedFrame = 0;
+		}
+		if (GCVarDebugDumpSkyLightSh.Get() == 0 || _debugShCopiedFrame != 0 || !_irradianceSh.IsValid() || !_captured)
+		{
+			return;
+		}
+		GCVarDebugDumpSkyLightSh.Set(0);
+		if (!_debugShReadback.IsValid())
+		{
+			_debugShReadback = _device.CreateBuffer({ .sizeInBytes = kShBytes, .usage = rhi::BufferUsage::CopyDst,
+				.memory = rhi::MemoryAccess::Readback, .debugName = u8"SkyLightShDebugReadback" });
+		}
+		const RGBufferHandle sh{ graph.ImportBuffer(u8"SkyLightIrradianceShDebug", _irradianceSh, _device.GetBufferDesc(_irradianceSh),
+			rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
+		const RGBufferHandle readback{ graph.ImportBuffer(u8"SkyLightShDebugReadback", _debugShReadback, _device.GetBufferDesc(_debugShReadback),
+			rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+		struct CopyData { RGBufferReadAccess sh{}; };
+		graph.AddComputePass<CopyData>(u8"SkyLightShDebugCopy",
+			[&](ComputePassBuilder& builder, CopyData& data)
+			{
+				data.sh = builder.Read(sh, rhi::PipelineAccess::CopySrc);
+				(void)builder.Write(readback, rhi::PipelineAccess::CopyDst);
+				builder.SideEffect();
+			},
+			[target = _debugShReadback](const RenderGraphRegistry& registry, const CopyData& data, rhi::CommandContext& ctx)
+			{
+				ctx.CopyBuffer(target, 0, registry.GetBuffer(data.sh), 0, kShBytes);
+			});
+		_debugShCopiedFrame = frameIndex;
 	}
 
 	void SkyLightFeature::AddPasses(RenderGraph& graph, const uint64_t frameIndex)
 	{
 		// キャプチャ翌フレームからサンプル可能(終端 SRV 遷移がグラフ末尾のため。ヘッダ参照)。
 		_readyForSampling = _captured;
+		AddDebugShDump(graph, frameIndex);
 
 		if (_envBrdfBaked)
 		{

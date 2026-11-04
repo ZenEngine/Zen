@@ -142,6 +142,7 @@ namespace zen
 		[[nodiscard]] uint32_t PrefilteredCubemapSrv() const;
 
 	private:
+		void AddDebugShDump(RenderGraph& graph, uint64_t frameIndex);
 		/** 焼いた結果を、同じグラフの後続パスが宣言なしの bindless で読める状態(SRV)へここで遷移させる。 */
 		void PublishForBindlessReads(RenderGraph& graph, RGTextureHandle sourceCube, RGTextureHandle prefiltered,
 			RGBufferHandle shBuffer);
@@ -157,6 +158,9 @@ namespace zen
 		rhi::TextureHandle _envBrdfLut{};         // 永続(初回フレームに一度だけ焼く)
 		rhi::TextureHandle _sourceCubemap{};      // 永続(キャプチャ時に焼き直す)
 		rhi::TextureHandle _prefilteredCubemap{}; // 永続(同上)
+		// 切り分け用(r.Debug.DumpSkyLightSh。MeshletCookQuality.md §89): SH9 を読み戻す先と、写したフレーム(0 = 写していない)。
+		rhi::BufferHandle _debugShReadback{};
+		uint64_t _debugShCopiedFrame{ 0 };
 		rhi::BufferHandle _irradianceSh{};        // 永続(同上)
 
 		// TextureCube ビュー(消費側が TextureCube<float4> で読むための専用 descriptor。既定 SRV は 2DArray)。
