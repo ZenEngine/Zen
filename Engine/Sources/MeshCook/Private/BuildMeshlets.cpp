@@ -4817,6 +4817,22 @@ namespace zen
 			options.singleGroupBelowClusters = static_cast<uint32_t>(value); // §69 の試作: クラスタ数がこれ以下の段は 1 グループ
 			return true;
 		}
+		if (token.size() >= 3 && token.substr(0, 2) == "UN" && numberAfter(2, 0.5f, value) && value >= 0.0f)
+		{
+			options.vertexUpdateNormalWeight = value; // §16: 頂点を動かす段の法線の重み(UN<w>。U<段> と組み合わせる)
+			return true;
+		}
+		if (token.size() >= 2 && token[0] == 'U' && token[1] != 'N' && numberAfter(1, 1.0f, value) && value >= 1.0f && value <= 64.0f)
+		{
+			options.vertexUpdateFromLevel = static_cast<uint32_t>(value); // §16 / §90: 頂点を動かす簡約(meshopt_simplifyWithUpdate)を段 U<n> から
+			return true;
+		}
+		if (token.size() >= 2 && token.substr(0, 2) == "FA" && numberAfter(2, 1.0f, value) && value >= 0.0f)
+		{
+			options.clusterPartitioning = MeshletClusterPartitioning::FillAware; // §14.3 / §87: 充填を考える分割(全段)。FA<k> = 接続の重み(既定 1 = §14.5 の版)
+			options.fillAwareConnectivityWeight = value;
+			return true;
+		}
 		if (token == "W")
 		{
 			options.lod0WholeMesh = true; // MeshletMultiMaterialClusters.md 3b: LOD0 もメッシュ全体で 1 回のクラスタ化

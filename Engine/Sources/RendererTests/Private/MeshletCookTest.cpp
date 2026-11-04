@@ -6343,6 +6343,18 @@ TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
 	EXPECT_TRUE(material.lod0WholeMesh);
 	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "C0.1"));
 	EXPECT_FLOAT_EQ(material.colorAttributeWeight, 0.1f);
+
+	// MeshletCookQuality.md §87 / §90: FA<k> = 充填を考える分割(接続の重み k。既定 1)、U<n> = 頂点を動かす簡約を段 n から、UN<w> = その段の法線の重み。
+	MeshletBuildOptions partition{};
+	EXPECT_TRUE(ApplyMeshletBuildVariant(partition, "FA+U1+UN0.5"));
+	EXPECT_EQ(partition.clusterPartitioning, MeshletClusterPartitioning::FillAware);
+	EXPECT_FLOAT_EQ(partition.fillAwareConnectivityWeight, 1.0f);
+	EXPECT_EQ(partition.vertexUpdateFromLevel, 1u);
+	EXPECT_FLOAT_EQ(partition.vertexUpdateNormalWeight, 0.5f);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(partition, "FA0"));
+	EXPECT_FLOAT_EQ(partition.fillAwareConnectivityWeight, 0.0f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(partition, "U0"));  // 段 0 は無い
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(partition, "UNx")); // 数でない
 	EXPECT_FALSE(ApplyMeshletBuildVariantToken(material, "C-1"));
 	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "GC"));
 	EXPECT_EQ(material.clusterPartitioning, MeshletClusterPartitioning::GraphCut);
