@@ -41,6 +41,11 @@ namespace zen
 			u8"ストリーミングで常駐させるタイルの上限[MB](0 = 上限なし。OS の VRAM 予算超過時は別途落とす)");
 		CVarInt GCVarStreamingForceTopMip(u8"r.Streaming.ForceTopMip", -1,
 			u8"診断: 全テクスチャの要求をこの mip に固定する(-1 = 無効。0 = 全部最高解像度)");
+		// 統計(既定 0): N フレームごとに 1 行(N = 1 で毎フレーム)。予算超過・常駐 / 追い出し待ち / 転送中の量・読み込み / 落とす / 戻すの数・
+		// 30 フレーム以内に上げ下げが反転した mip の数(行ったり来たり)。ShadowCache.md §14.4。
+		CVarInt GCVarStatsTextureStreaming(u8"stats.TextureStreaming", 0,
+			u8"テクスチャストリーミングの出し入れの統計を N フレームごとにログへ出す(1 = 毎フレーム。0 = Off)");
+		constexpr uint64_t kFlipWindowFrames{ 30 };
 		CVarInt GCVarStreamingEstimateMode(u8"r.Streaming.EstimateMode", 1,
 			u8"見積もり(AccumulateView)の実装: 1 = 密な番号の表 + チャンク並列(テクスチャごとに ppu の最大を残し mip を 1 回求める)、"
 			u8"0 = 従来の逐次(要求ごとに表を引いて mip を求める)。結果は同じ(比較・計測用の切り替え)");
@@ -988,6 +993,9 @@ namespace zen
 		PublishCompleted();
 		_mipsStreamedInLastFrame = 0;
 		_mipsDroppedLastFrame = 0;
+		_mipsRestoredLastFrame = 0;
+		_flipsLastFrame = 0;
+		_overBudgetLastFrame = false;
 		if (_entries.empty())
 		{
 			FlushMinMipTable();
@@ -1006,6 +1014,7 @@ namespace zen
 		const rhi::VideoMemoryStatus& memory{ _device.GetVideoMemoryStatus() };
 		uint64_t residentBytes{ GetStats().residentBytes };
 		const bool overBudget{ memory.IsOverBudget() || (poolCap > 0 && residentBytes > poolCap) };
+		_overBudgetLastFrame = overBudget;
 
 		struct Candidate final
 		{
@@ -1169,6 +1178,43 @@ namespace zen
 		// 揃った要求を Ready に(常駐は転送完了を見てから数えている = 描画キューはその後に並ぶ)。
 		UpdateReadyRequests();
 		FlushMinMipTable();
+		LogFrameStats();
+	}
+
+	void TextureStreamer::NoteMipChange(Entry& entry, const bool up)
+	{
+		const uint64_t frame{ _device.FrameCount() };
+		const uint64_t opposite{ up ? entry.lastDownFrame : entry.lastUpFrame };
+		if (opposite != 0 && frame - opposite <= kFlipWindowFrames)
+		{
+			++_flipsLastFrame;
+		}
+		(up ? entry.lastUpFrame : entry.lastDownFrame) = frame;
+	}
+
+	void TextureStreamer::LogFrameStats()
+	{
+		const int32_t interval{ GCVarStatsTextureStreaming.Get() };
+		if (interval <= 0 || _device.FrameCount() % static_cast<uint64_t>(interval) != 0)
+		{
+			return;
+		}
+		uint64_t pendingBytes{ 0 };
+		for (const PendingRelease& pending : _pendingReleases)
+		{
+			pendingBytes += static_cast<uint64_t>(pending.tiles.TileCount()) * rhi::ReservedTileSizeInBytes;
+		}
+		uint64_t inFlightBytes{ 0 };
+		for (const auto& [srv, entry] : _entries)
+		{
+			inFlightBytes += entry.inFlightMip != 0xFF ? static_cast<uint64_t>(entry.inFlightTiles.TileCount()) * rhi::ReservedTileSizeInBytes : 0u;
+		}
+		const Stats stats{ GetStats() };
+		ZEN_LOG(LogTextureStreaming, Info, u8"[TextureStreaming] frame {Frame} overBudget {Over} resident {Resident:.1f} MB pending {Pending:.1f} MB "
+			u8"inFlight {InFlight:.1f} MB / in {In} drop {Drop} restore {Restore} flips {Flips}",
+			_device.FrameCount(), _overBudgetLastFrame ? 1 : 0, static_cast<double>(stats.residentBytes) / 1048576.0,
+			static_cast<double>(pendingBytes) / 1048576.0, static_cast<double>(inFlightBytes) / 1048576.0,
+			_mipsStreamedInLastFrame, _mipsDroppedLastFrame, _mipsRestoredLastFrame, _flipsLastFrame);
 	}
 
 	bool TextureStreamer::TryRestorePending(Entry& entry, const uint8_t mip)
@@ -1186,6 +1232,8 @@ namespace zen
 		entry.residentTop = mip;
 		_pendingReleases.erase(it);
 		SetMinMip(entry.srvIndex, static_cast<uint8_t>(mip | kMinMipStreamedFlag));
+		++_mipsRestoredLastFrame;
+		NoteMipChange(entry, /*up*/ true);
 		return true;
 	}
 
@@ -1273,6 +1321,7 @@ namespace zen
 			entry.mipTiles[mip] = tiles;
 			entry.residentTop = mip;
 			SetMinMip(entry.srvIndex, static_cast<uint8_t>(mip | kMinMipStreamedFlag));
+			NoteMipChange(entry, /*up*/ true);
 		}
 	}
 
@@ -1331,6 +1380,7 @@ namespace zen
 			.frame = _device.FrameCount() });
 		entry.mipTiles[mip] = TileAllocation{};
 		++_mipsDroppedLastFrame;
+		NoteMipChange(entry, /*up*/ false);
 	}
 
 	void TextureStreamer::ProcessPendingReleases(const bool force)

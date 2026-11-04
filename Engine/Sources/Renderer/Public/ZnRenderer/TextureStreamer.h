@@ -350,6 +350,9 @@ namespace zen
 			uint8_t requestedTop{ 0xFF }; // 今フレームに集めている要求(0xFF = 要求なし)
 			uint8_t wantedTop{ 0xFF };    // 前フレームの要求(決定に使う)
 			uint32_t coarserFrames{ 0 };  // 要求が常駐より粗い状態が続いたフレーム数(追い出しの遅延)
+			// 統計(stats.TextureStreaming。ShadowCache.md §14.4): 最後に mip を上げた / 下げたフレーム(行ったり来たりの検出)。
+			uint64_t lastUpFrame{ 0 };
+			uint64_t lastDownFrame{ 0 };
 			uint8_t targetTop{ 0xFF };    // 直近の決定の目標 mip(0xFF = まだ決めていない = mip tail の表示前。Stats の収束観測用)
 			// 受け入れ済みの常駐要求が守る最も細かい mip(0xFF = 要求なし)。これより粗い mip は落とさない。
 			uint8_t requiredTop{ 0xFF };
@@ -480,6 +483,11 @@ namespace zen
 		uint64_t _committedBytes{ 0 };
 		uint32_t _mipsStreamedInLastFrame{ 0 };
 		uint32_t _mipsDroppedLastFrame{ 0 };
+		uint32_t _mipsRestoredLastFrame{ 0 }; // 追い出し待ちのタイルを戻した(stats.TextureStreaming)
+		uint32_t _flipsLastFrame{ 0 };        // 30 フレーム以内に上げ下げの向きが反転した mip の数(stats.TextureStreaming)
+		bool _overBudgetLastFrame{ false };
+		void NoteMipChange(Entry& entry, bool up);
+		void LogFrameStats();
 	};
 
 	/**
