@@ -30,6 +30,9 @@ public struct VisBufferMaskVertex
     public float3 positionWS : MASK_POSITIONWS;
 };
 
+// VisBufferMaskPrimitive.fade の bit 9: マスクのテクスチャを mip tail でクランプする(影の Masked。r.Shadow.Masked.TailMips)。
+public static const uint kMaskPrimitiveClampToTailMip = 0x200u;
+
 public struct VisBufferMaskPrimitive
 {
     public nointerpolation uint payload : VIS_PAYLOAD;
@@ -70,6 +73,8 @@ public uint VisBufferMaskPixelStage<M : IMaterial>(VisBufferMaskVertex vertex, V
     ctx.uv1Ddy = ddy(vertex.uv1);
     SetNeutralObjectContext(ctx); // マスクの式では Object 系・Exposure のノードは cook が拒否する(MaterialObjectContext.md O5 まで)
 
+    // 影の MS は fade に kMaskPrimitiveClampToTailMip を立てる(影は距離フェードの対象外 = 下位 9 bit は 0)。
+    gMaterialClampToTailMip = (primitive.fade & kMaskPrimitiveClampToTailMip) != 0;
     M material;
     if (!material.alphaTestPasses(ctx, params))
     {

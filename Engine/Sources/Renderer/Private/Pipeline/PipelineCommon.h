@@ -106,6 +106,7 @@ namespace zen
 	extern CVarInt GCVarShadowCacheInvalidate;
 	extern CVarInt GCVarShadowCacheSettleFrames;
 	extern CVarInt GCVarShadowCacheDebugSkipStaticRedraw;
+	extern CVarInt GCVarShadowMaskedTailMips;
 	extern CVarInt GCVarDebugLightingSpheres;
 	extern CVarInt GCVarDebugInjectNaN;
 	extern CVarInt GCVarAA;

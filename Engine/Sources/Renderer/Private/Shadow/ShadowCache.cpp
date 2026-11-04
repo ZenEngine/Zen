@@ -1,5 +1,6 @@
 #include "ShadowCache.h"
 #include "../VisBuffer/MeshletScene.h"
+#include "../Pipeline/PipelineCommon.h" // GCVarShadowMaskedTailMips
 #include <ZnRenderer/MaterialCollectionBuffer.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/MeshStreamer.h>
@@ -393,7 +394,9 @@ namespace zen
 			const uint64_t textureSerial{ TextureStreamer::MinMipChangeSerial() };
 			const uint64_t collectionSerial{ inputs.collections != nullptr ? inputs.collections->ValueChangeSerial() : 0 };
 			const uint64_t materialRevision{ _materials != nullptr ? _materials->FlushedRevision() : 0 };
-			const bool textureChanged{ textureSerial != _textureSerial && GCVarShadowCacheDebugSkipTextureMipInvalidation.Get() == 0 };
+			// 影の Masked を mip tail でクランプしている(r.Shadow.Masked.TailMips)なら、影は常駐 mip に左右されない = 描き直さない。
+			const bool textureChanged{ textureSerial != _textureSerial && GCVarShadowCacheDebugSkipTextureMipInvalidation.Get() == 0
+				&& GCVarShadowMaskedTailMips.Get() == 0 };
 			const bool maskAll{ textureChanged || collectionSerial != _collectionSerial };
 			const bool maskRevisions{ materialRevision != _materialRevision };
 			_textureSerial = textureSerial;

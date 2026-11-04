@@ -3,6 +3,7 @@
 #include <ZnRenderer/PsoCache.h>
 #include "../VisBuffer/MeshletCullPass.h"
 #include "../VisBuffer/MeshletScene.h"
+#include "../Pipeline/PipelineCommon.h" // GCVarShadowMaskedTailMips
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/PassConstants.h>
@@ -270,6 +271,7 @@ namespace zen
 					continue;
 				}
 				constants.maskedShadowBucket = bucket;
+				constants.maskedTailMips = GCVarShadowMaskedTailMips.Get() != 0 ? 1u : 0u;
 				ctx.SetPipeline(buckets[bucket]);
 				UploadPassConstants(_device, ctx, constants);
 				ctx.DispatchMeshIndirect(binArgs, static_cast<uint64_t>(hwBin) * MeshletShadowBins::kArgsStrideBytes);

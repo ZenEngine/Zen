@@ -9,6 +9,10 @@ module "ZnShaders.Scene.TextureStreaming";
 
 public static const uint kWellKnownSrvTextureMinMip = 0u;
 public static const uint kTextureStreamedFlag = 0x80u;
+// 同じバッファの後半(byte = kTextureTailMipTableOffset + SRV index)= mip tail の先頭(常に常駐する最も細かい mip。対象外は 0)。
+// C++ TextureStreamer::kTailMipTableOffset(= rhi::BindlessResourceCapacity)と同じ値。影の Masked の切り抜きが
+// ストリーミングに左右されないようにクランプする(ShadowCache.md §14.2 の (b))。
+public static const uint kTextureTailMipTableOffset = 65536u;
 
 /** 表の生の 1 バイト(bit 7 = ストリーミング中の印)。 */
 public uint LoadTextureStreamingByte(uint srvIndex)
@@ -17,6 +21,12 @@ public uint LoadTextureStreamingByte(uint srvIndex)
     ByteAddressBuffer table = tableHandle;
     const uint word = table.Load(srvIndex & ~3u);
     return (word >> ((srvIndex & 3u) * 8u)) & 0xFFu;
+}
+
+/** mip tail の先頭(常に常駐する最も細かい mip。ストリーミング対象外は 0 = 全 mip が常駐)。 */
+public float LoadTextureTailMip(uint srvIndex)
+{
+    return float(LoadTextureStreamingByte(kTextureTailMipTableOffset + srvIndex));
 }
 
 /** サンプルのクランプ値(常駐している最も細かい mip。対象外は 0)。 */

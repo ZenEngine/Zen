@@ -196,6 +196,11 @@ namespace zen
 		u8"動いた物を静的な層へ戻すまでの、動かなかったフレーム数");
 	CVarInt GCVarShadowCacheDebugSkipStaticRedraw(u8"r.Shadow.Cache.Debug.SkipStaticRedraw", 0,
 		u8"検査の自己検証: 1 = 汚れたタイルを空にするだけで静的なキャスターを描かない(静的な影が消える = 同値の検査が働くことの確認)");
+	// 影の Masked の切り抜きを mip tail(常に常駐する粗い mip)でクランプする(ShadowCache.md §14.2 の (b)。既定 0 = 今の挙動)。
+	// 影がテクスチャのストリーミングに左右されなくなり、影のキャッシュ(r.Shadow.Cache 2)は mip の変化で Masked の静的なキャスターを
+	// 描き直さない。主ビューは変わらない。マスクの PS は cook 産なので、効くのはこの変更の後に cook したマテリアルだけ。
+	CVarInt GCVarShadowMaskedTailMips(u8"r.Shadow.Masked.TailMips", 0,
+		u8"影の Masked の切り抜きを mip tail でクランプする(影がストリーミングに左右されない。キャッシュは mip の変化で描き直さない): 0=Off(既定) 1=On");
 	CVarInt GCVarDebugInjectNaN(u8"r.Debug.InjectNaN", 0,
 		u8"検査の自己検証: 1 = 遅延ライティングが画面中央の 1 画素に NaN を書く(RenderCheck gpu-validation の numericCheckInjected)");
 	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,

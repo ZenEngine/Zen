@@ -61,9 +61,15 @@ public float4 sampleBindlessCubeLevel0(uint index, float3 direction)
 
 // テクスチャストリーミング: 常駐している最も細かい mip でサンプルをクランプする(未マップの mip = 読み出し 0 を
 // サンプラに選ばせない)。表は ZnShaders.Scene.TextureStreaming(ストリーミング対象外は 0 = クランプなし)。
+// 影の Masked の切り抜き(VisBufferMaskPixelStage が影の印で立てる。ShadowCache.md §14.2 の (b)): mip tail より細かい mip を読まない
+// = 影がテクスチャのストリーミングに左右されない(影のキャッシュは mip の変化で描き直さなくてよい)。主ビューでは常に false。
+public static bool gMaterialClampToTailMip = false;
+
 public float materialTextureMinMip(uint packedRef)
 {
-    return LoadTextureMinMip(packedRef & kMaterialTextureSrvMask);
+    const uint srv = packedRef & kMaterialTextureSrvMask;
+    const float resident = LoadTextureMinMip(srv);
+    return gMaterialClampToTailMip ? max(resident, LoadTextureTailMip(srv)) : resident;
 }
 
 // Material Parameter Collection の参照欄(ZnRenderer/MaterialCollectionBuffer.h のパック: 下位 20bit = コレクション

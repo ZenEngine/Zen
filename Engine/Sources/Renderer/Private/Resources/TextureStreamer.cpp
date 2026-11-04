@@ -155,10 +155,11 @@ namespace zen
 		, _uploads{ uploads }
 	{
 		// 常駐下限 mip 表: bindless SRV index ごとに 1 バイト。GpuOnly は非ゼロ初期化なので全体を 0 で書く(= クランプなし)。
-		_minMipTable.assign(rhi::BindlessResourceCapacity, 0u);
+		// 後半(kTailMipTableOffset から)= mip tail の先頭の表(影の Masked のクランプ用。ShadowCache.md §14.2)。
+		_minMipTable.assign(static_cast<size_t>(kTailMipTableOffset) + rhi::BindlessResourceCapacity, 0u);
 		_denseBySrv.assign(rhi::BindlessResourceCapacity, kNoDense);
 		_minMipBuffer = _device.CreateBuffer(rhi::BufferDesc{
-			.sizeInBytes = rhi::BindlessResourceCapacity,
+			.sizeInBytes = kTailMipTableOffset + rhi::BindlessResourceCapacity,
 			.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst,
 			.memory = rhi::MemoryAccess::GpuOnly,
 			.debugName = u8"TextureStreamingMinMip" });
@@ -315,6 +316,7 @@ namespace zen
 		}
 		// 書けていない mip tail は BeginFrame が取り出し口から非同期に読む(LoadPendingTails)。それまで表示できない。
 		SetMinMip(entry.srvIndex, static_cast<uint8_t>(entry.residentTop | kMinMipStreamedFlag));
+		SetTableByte(kTailMipTableOffset + entry.srvIndex, FirstPackedMip(entry));
 
 		const Created created{ .texture = texture, .srvIndex = entry.srvIndex };
 		const auto [inserted, added]{ _entries.emplace(entry.srvIndex, std::move(entry)) };
@@ -642,6 +644,7 @@ namespace zen
 				}
 			}
 			SetMinMip(entry.srvIndex, 0);
+			SetTableByte(kTailMipTableOffset + entry.srvIndex, 0);
 			// 生きている常駐要求: 揃う前なら明示的に失敗(記録は呼び出し側が返すまで残す)。守っていたバイトは返す。
 			for (auto& [id, record] : _residency)
 			{
@@ -1562,6 +1565,17 @@ namespace zen
 		_minMipTable[srvIndex] = mip;
 		_dirtyBegin = (std::min)(_dirtyBegin, srvIndex);
 		_dirtyEnd = (std::max)(_dirtyEnd, srvIndex + 1);
+	}
+
+	void TextureStreamer::SetTableByte(const uint32_t index, const uint8_t value)
+	{
+		if (index >= _minMipTable.size() || _minMipTable[index] == value)
+		{
+			return;
+		}
+		_minMipTable[index] = value;
+		_dirtyBegin = (std::min)(_dirtyBegin, index);
+		_dirtyEnd = (std::max)(_dirtyEnd, index + 1);
 	}
 
 	void TextureStreamer::FlushMinMipTable()

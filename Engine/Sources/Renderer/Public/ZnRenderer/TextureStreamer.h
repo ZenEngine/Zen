@@ -274,6 +274,9 @@ namespace zen
 		* (デバッグ表示が「対象外(0)」と「mip 0 まで常駐(0x80)」を見分ける)。シェーダは & 0x7F で読む。
 		*/
 		static constexpr uint8_t kMinMipStreamedFlag{ 0x80 };
+		/** 表のバッファの後半(この位置 + SRV index)= mip tail の先頭(常に常駐する最も細かい mip。対象外は 0)。
+		* シェーダ ZnShaders.Scene.TextureStreaming の kTextureTailMipTableOffset と同じ値(影の Masked のクランプ。ShadowCache.md §14.2)。 */
+		static constexpr uint32_t kTailMipTableOffset{ rhi::BindlessResourceCapacity };
 
 		/** 常駐下限 mip 表の GPU バッファ(テスト/診断用)。 */
 		[[nodiscard]] rhi::BufferHandle MinMipTableBuffer() const noexcept { return _minMipBuffer; }
@@ -447,6 +450,8 @@ namespace zen
 		void DropFinestMip(Entry& entry);
 		void SetMinMip(uint32_t srvIndex, uint8_t mip);
 		void FlushMinMipTable();
+		/** 表の 1 バイトを書く(mip の通し番号は進めない。mip tail の先頭の表 = 後半に使う)。 */
+		void SetTableByte(uint32_t index, uint8_t value);
 		void ProcessPendingReleases(bool force);
 		[[nodiscard]] uint8_t FirstPackedMip(const Entry& entry) const noexcept;
 

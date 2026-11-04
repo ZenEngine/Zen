@@ -58,7 +58,7 @@ struct MeshletShadowRasterConstants
     // 共有 MS の起動元: 0xFFFFFFFF = 可視リスト全体(従来。Masked / 片面・両面はグループごとに判定して飛ばす)。
     // それ以外 = この不透明のビン(片面 or 両面。Docs/Design/ShadowOpaqueBins.md)の区画だけを起動する(判定はビンで済んでいる)。
     uint opaqueBin;
-    uint _binPad1;
+    uint maskedTailMips;     // 1 = Masked の切り抜きを mip tail でクランプする(r.Shadow.Masked.TailMips。ShadowCache.md §14.2 の (b))
 };
 ConstantBuffer<MeshletShadowRasterConstants> gMeshletShadowRaster : register(b2);
 
@@ -287,7 +287,8 @@ void MsMeshletShadowRasterMasked(
             ? LoadMeshletSlotRecord(gMeshletShadowRaster.slotsSrv, instance.slotTableOffset, rangeSlot).x : singleParamOffset;
         primitive.materialBufferSrv = gMeshletShadowRaster.materialBufferSrv;
         primitive.timeSeconds = gMeshletShadowRaster.timeSeconds;
-        primitive.fade = 0; // 距離フェードは影の対象外
+        // 距離フェードは影の対象外(下位 9 bit = 0)。bit 9 = マスクのテクスチャを mip tail でクランプ(r.Shadow.Masked.TailMips)。
+        primitive.fade = gMeshletShadowRaster.maskedTailMips != 0 ? kMaskPrimitiveClampToTailMip : 0u;
         outPrimitives[thread] = primitive;
     }
 }
