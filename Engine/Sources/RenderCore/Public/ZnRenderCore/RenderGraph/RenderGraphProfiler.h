@@ -29,6 +29,10 @@ namespace zen
 			String passName{};
 			rhi::CommandQueueType queue{ rhi::CommandQueueType::Graphics };
 			double milliseconds{ 0.0 };
+			// 開始・終了 = そのフレームのグラフィックスキューの最初のタイムスタンプからの ms(タイムライン用。ShadowCache.md §14.3)。
+			// 別のキューの値は、キューのタイムスタンプが同じ時計のときだけ比べられる(RHI は較正していない = 出力で確かめる)。
+			double beginMs{ 0.0 };
+			double endMs{ 0.0 };
 		};
 
 		/**

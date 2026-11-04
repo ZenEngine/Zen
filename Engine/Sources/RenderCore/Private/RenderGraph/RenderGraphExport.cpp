@@ -576,6 +576,9 @@ namespace zen
 				json += QueueToString(timings[i].queue);
 				json += u8"\", \"milliseconds\": ";
 				json += AsUtf8(milliseconds);
+				char span[64];
+				std::snprintf(span, sizeof(span), ", \"beginMs\": %.4f, \"endMs\": %.4f", timings[i].beginMs, timings[i].endMs);
+				json += AsUtf8(span);
 				json += u8"}";
 				json += (i + 1 < timings.size()) ? u8",\n" : u8"\n";
 			}

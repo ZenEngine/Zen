@@ -53,6 +53,27 @@ namespace zen
 				graphicsFrequency = frequency;
 			}
 		}
+		// 開始・終了の時刻(グラフィックスキューの先頭からの ms。キューごとの周波数で換算)。
+		if (frameMinTicks != ~0ull)
+		{
+			size_t timingIndex{ 0 };
+			for (const PassRange& range : completedRanges)
+			{
+				if (range.beginTimestamp >= timestamps.size() || range.endTimestamp >= timestamps.size())
+				{
+					continue;
+				}
+				const uint64_t frequency{ _device.GetTimestampFrequency(range.queue) };
+				if (frequency == 0 || timingIndex >= _latestTimings.size())
+				{
+					continue;
+				}
+				const double toMs{ 1000.0 / static_cast<double>(frequency) };
+				PassTiming& timing{ _latestTimings[timingIndex++] };
+				timing.beginMs = (static_cast<double>(timestamps[range.beginTimestamp]) - static_cast<double>(frameMinTicks)) * toMs;
+				timing.endMs = (static_cast<double>(timestamps[range.endTimestamp]) - static_cast<double>(frameMinTicks)) * toMs;
+			}
+		}
 		if (graphicsFrequency != 0 && frameMaxTicks > frameMinTicks)
 		{
 			_latestGpuFrameMs = static_cast<double>(frameMaxTicks - frameMinTicks) * 1000.0
