@@ -6,6 +6,7 @@
 #include <ZnRenderer/TextureStreamer.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/Console/Console.h>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -16,6 +17,10 @@ namespace zen
 {
 	namespace
 	{
+		// 切り分け用(既定 0。ShadowCache.md §14.1): テクスチャの常駐 mip が変わっても Masked の静的なキャスターを描き直さない
+		// (影は正しくなくなりうる)。マテリアルの版・コレクションの値の変化では今までどおり描き直す。
+		CVarInt GCVarShadowCacheDebugSkipTextureMipInvalidation(u8"r.Shadow.Cache.Debug.SkipTextureMipInvalidation", 0,
+			u8"切り分け用: テクスチャの常駐 mip の変化で Masked の静的なキャスターを描き直さない(影は正しくなくなりうる): 0=Off(既定) 1=On");
 		// 粗い LOD がわずかに AABB をはみ出す分・ラスタの丸めの余白(テクセル。§4.1)。
 		constexpr float kShadowCacheDirtyMarginTexels{ 2.0f };
 		// 太陽が「動き続けている」とみなす変化の回数(直近 8 フレームのうち。§4.2)。
@@ -388,7 +393,8 @@ namespace zen
 			const uint64_t textureSerial{ TextureStreamer::MinMipChangeSerial() };
 			const uint64_t collectionSerial{ inputs.collections != nullptr ? inputs.collections->ValueChangeSerial() : 0 };
 			const uint64_t materialRevision{ _materials != nullptr ? _materials->FlushedRevision() : 0 };
-			const bool maskAll{ textureSerial != _textureSerial || collectionSerial != _collectionSerial };
+			const bool textureChanged{ textureSerial != _textureSerial && GCVarShadowCacheDebugSkipTextureMipInvalidation.Get() == 0 };
+			const bool maskAll{ textureChanged || collectionSerial != _collectionSerial };
 			const bool maskRevisions{ materialRevision != _materialRevision };
 			_textureSerial = textureSerial;
 			_collectionSerial = collectionSerial;
