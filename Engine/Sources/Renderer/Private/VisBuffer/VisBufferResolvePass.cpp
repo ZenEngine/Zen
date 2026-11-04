@@ -33,6 +33,11 @@ namespace zen
 			u8"VisBuffer のコンピュートリゾルブ(分類 + バケット毎 DispatchIndirect)を async compute キューで回す: "
 			u8"0=Off(グラフィックスキュー) 1=On(シャドウのラスタと重なる。シャドウの meshlet カリングはグラフィックスへ戻す)");
 
+		// 切り分け用(既定 0。MeshletCookQuality.md §84.1): G-Buffer の法線を法線マップの前の頂点法線にする。法線ビュー(viewmode 3)で
+		// 「法線マップ込み」と「無し」の画を撮り分けるため。VisBuffer のリゾルブだけ(レガシーのラスタ経路は変えない)。ライティングにも効く。
+		CVarInt GCVarDebugGBufferVertexNormal(u8"r.Debug.GBufferVertexNormal", 0,
+			u8"切り分け用: G-Buffer の法線を法線マップを当てる前の頂点法線にする(VisBuffer のリゾルブだけ): 0=Off(既定) 1=On");
+
 		constexpr uint32_t kTileSizePixels{ 128 };  // VisBufferResolveBin.slang の kTileSizePixels
 		constexpr uint32_t kQuadsPerGroup{ 16 };    // VisBufferResolve.slang の kVisBufferResolveQuadsPerGroup
 		constexpr uint32_t kMaxBuckets{ 0xFFFFu };  // quad エントリのバケット欄(16bit)と ScanTiles の Dispatch 上限
@@ -442,6 +447,7 @@ namespace zen
 				width, height, viewProj, cameraPos,
 				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
 				exposureStateSrvPlusOne = _exposureStateSrvPlusOne, manualExposure = _manualExposure, slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
+				debugVertexNormal = GCVarDebugGBufferVertexNormal.Get() != 0,
 				twoSided = Span<const uint8_t>{ twoSidedCopy.data(), twoSidedCopy.size() }, windSrv = scene.FoliageWindSrv(),
 				impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const ResolvePassData& data, rhi::CommandContext& ctx)
@@ -456,6 +462,7 @@ namespace zen
 				constants.gResolveMeshesSrv = meshesSrv;
 				constants.gResolveExposureStateSrvPlusOne = exposureStateSrvPlusOne;
 				constants.gResolveManualExposure = manualExposure;
+				constants.gResolveDebugVertexNormal = debugVertexNormal ? 1u : 0u;
 				constants.gSlotsSrv = slotsSrv;
 				constants.gMaterialBufferSrv = materialBufferSrv;
 				constants.gOutputWidth = width;

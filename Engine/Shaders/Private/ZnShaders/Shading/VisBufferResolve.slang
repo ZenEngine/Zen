@@ -78,7 +78,7 @@ cbuffer VisBufferResolveConstants : register(b2)
     // 自動露出の状態バッファ SRV + 1(0 = 無し)と Manual の露出(Exposure ノード。PerView と同じ規約。MaterialObjectContext.md O4)。
     uint gResolveExposureStateSrvPlusOne;
     float gResolveManualExposure;
-    float _pad3;
+    uint gResolveDebugVertexNormal; // デバッグ(r.Debug.GBufferVertexNormal。既定 0): 1 = G-Buffer の法線に法線マップを当てる前の法線(頂点法線の補間)を書く
     float _pad4;
     float _pad5;
 };
@@ -281,7 +281,8 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
     output.baseColor = float4(surface.baseColor, EncodeShadingModelGBufferAlpha(
         subsurfaceThickness, material.evalFoliageTranslucency(ctx, params), clearCoat.x, unlit));
     output.emissive = EncodeGBufferEmissive(surface.emissive, material.evalAmbientOcclusion(ctx, params), unlit);
-    output.normal = OctEncode(normalize(surface.normalWS));
+    // 既定 = マテリアルが返す法線(法線マップを当てた後)。デバッグの切り替えでは頂点法線(両面の反転は済み)を書く(MeshletCookQuality.md §84.1)。
+    output.normal = OctEncode(normalize(gResolveDebugVertexNormal != 0 ? ctx.normalWS : surface.normalWS));
     // 幾何スペキュラ AA(ラスタ経路の MeshMaterialPixelStage と同一の量・同一の式)。マテリアルが opt-in したときだけ。
     // b/a = クリアコートの量/粗さ(非コートは 0/0)。コートの粗さにも同じ AA(ラスタ経路の MeshMaterialPixelStage と同一)。
     const float specularAaStrength = material.usesSpecularAntiAliasing() ? gResolveSpecularAaStrength : 0.0;

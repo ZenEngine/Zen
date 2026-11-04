@@ -3389,4 +3389,208 @@ namespace zen::test
 		json << "]\n";
 	}
 
+	// ---------------------------------------------------------------------------------------------------------------------------------------
+	// §84.2 簡略化の効率の分解(合否なし・opt-in)。資産ごとに既定で cook し(段ごとの診断つき)、DAG の段 L の切り口と、同じ設定の簡略化
+	// (meshopt_simplifyWithAttributes・ErrorAbsolute | Permissive・cook と同じ属性の重み)を**グループに分けずメッシュ全体に一度に**かけて同じ三角形の数にしたものを、
+	// 元の形(LOD0)からの両方向の標本距離(最大・平均)と、法線のずれ(標本点の頂点法線と、元の面の最近点の頂点法線の角度。平均・P95)で比べる。
+	// 段ごとの三角形の減り方(前の段との比)と、簡約の入力の一意位置のうち固定・継ぎ目の割合(cook の診断 = グループ境界 / サブメッシュ境界 = 材質の境 /
+	// UV などの継ぎ目)も出す。依頼: Samples/Sandbox/Saved/MeshletEfficiencyRequest.txt の行 `asset <GUID 16 進 32 文字> <名前>`。
+	// 出力: Saved/MeshletEfficiency/efficiency.json。動かす: --gtest_also_run_disabled_tests --gtest_filter=MeshletProxyMetric.DISABLED_SimplifyEfficiencyBreakdown
+	namespace efficiency
+	{
+		using error_scale_estimate::Grid;
+
+		struct SurfaceStats final
+		{
+			double maxFrom{ 0.0 }, meanFrom{ 0.0 }, maxTo{ 0.0 }, meanTo{ 0.0 };
+			double normalMeanDeg{ 0.0 }, normalP95Deg{ 0.0 };
+		};
+
+		// p に最も近い三角形 (a, b, c) 上の点の重心座標(Ericson「Real-Time Collision Detection」5.1.5 の領域分け)。
+		[[nodiscard]] std::array<double, 3> ClosestBarycentric(const float* p, const float* a, const float* b, const float* c)
+		{
+			const auto sub = [](const float* x, const float* y) { return std::array<double, 3>{ double(x[0]) - y[0], double(x[1]) - y[1], double(x[2]) - y[2] }; };
+			const std::array<double, 3> ab{ sub(b, a) }, ac{ sub(c, a) }, ap{ sub(p, a) };
+			const double d1{ Dot(ab, ap) }, d2{ Dot(ac, ap) };
+			if (d1 <= 0.0 && d2 <= 0.0) return { 1.0, 0.0, 0.0 };
+			const std::array<double, 3> bp{ sub(p, b) };
+			const double d3{ Dot(ab, bp) }, d4{ Dot(ac, bp) };
+			if (d3 >= 0.0 && d4 <= d3) return { 0.0, 1.0, 0.0 };
+			const double vc{ d1 * d4 - d3 * d2 };
+			if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) { const double v{ d1 / (d1 - d3) }; return { 1.0 - v, v, 0.0 }; }
+			const std::array<double, 3> cp{ sub(p, c) };
+			const double d5{ Dot(ab, cp) }, d6{ Dot(ac, cp) };
+			if (d6 >= 0.0 && d5 <= d6) return { 0.0, 0.0, 1.0 };
+			const double vb{ d5 * d2 - d1 * d6 };
+			if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) { const double w{ d2 / (d2 - d6) }; return { 1.0 - w, 0.0, w }; }
+			const double va{ d3 * d6 - d5 * d4 };
+			if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) { const double w{ (d4 - d3) / ((d4 - d3) + (d5 - d6)) }; return { 0.0, 1.0 - w, w }; }
+			const double denom{ 1.0 / (va + vb + vc) };
+			const double v{ vb * denom }, w{ vc * denom };
+			return { 1.0 - v - w, v, w };
+		}
+
+		[[nodiscard]] std::array<double, 3> NormalAt(const RenderMeshData& mesh, const std::vector<uint32_t>& tris, const size_t t, const std::array<double, 3>& w)
+		{
+			std::array<double, 3> n{};
+			for (uint32_t k = 0; k < 3; ++k)
+			{
+				const float* v{ mesh.vertices[tris[t * 3 + k]].normal };
+				for (uint32_t a = 0; a < 3; ++a) n[a] += w[k] * v[a];
+			}
+			const double l{ std::sqrt(Dot(n, n)) };
+			if (l > 0.0) for (double& x : n) x /= l;
+			return n;
+		}
+
+		// from の標本(頂点・辺の中点・重心)から to の面への距離と、法線の角度(withNormals のとき。from の頂点法線 vs to の最近点の頂点法線)。
+		void Sample(const RenderMeshData& fromMesh, const std::vector<uint32_t>& from, const RenderMeshData& toMesh, const std::vector<uint32_t>& to,
+			const Grid& toGrid, std::vector<double>& distances, std::vector<double>* angles)
+		{
+			constexpr double kThird{ 1.0 / 3.0 };
+			constexpr double kWeights[7][3]{ { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0.5, 0.5, 0 }, { 0, 0.5, 0.5 }, { 0.5, 0, 0.5 }, { kThird, kThird, kThird } };
+			for (size_t t = 0; t + 2 < from.size(); t += 3)
+			{
+				const float* a{ fromMesh.vertices[from[t]].position };
+				const float* b{ fromMesh.vertices[from[t + 1]].position };
+				const float* c{ fromMesh.vertices[from[t + 2]].position };
+				for (const auto& w : kWeights)
+				{
+					const float p[3]{ static_cast<float>(a[0] * w[0] + b[0] * w[1] + c[0] * w[2]), static_cast<float>(a[1] * w[0] + b[1] * w[1] + c[1] * w[2]),
+						static_cast<float>(a[2] * w[0] + b[2] * w[1] + c[2] * w[2]) };
+					const auto [d2, nearest] = toGrid.Nearest(p);
+					distances.push_back(std::sqrt(static_cast<double>(d2)));
+					if (angles != nullptr)
+					{
+						const std::array<double, 3> nFrom{ NormalAt(fromMesh, from, t / 3, { w[0], w[1], w[2] }) };
+						const float* ta{ toMesh.vertices[to[nearest * 3]].position };
+						const float* tb{ toMesh.vertices[to[nearest * 3 + 1]].position };
+						const float* tc{ toMesh.vertices[to[nearest * 3 + 2]].position };
+						const std::array<double, 3> nTo{ NormalAt(toMesh, to, nearest, ClosestBarycentric(p, ta, tb, tc)) };
+						angles->push_back(static_cast<double>(Math::RadiansToDegrees(static_cast<float>(std::acos(std::clamp(Dot(nFrom, nTo), -1.0, 1.0))))));
+					}
+				}
+			}
+		}
+
+		[[nodiscard]] SurfaceStats Compare(const RenderMeshData& lod0Mesh, const std::vector<uint32_t>& lod0, const Grid& lod0Grid,
+			const RenderMeshData& mesh, const std::vector<uint32_t>& tris, const double radius)
+		{
+			SurfaceStats out{};
+			const Grid grid{ level_error::GridOf(mesh, tris) };
+			std::vector<double> from{}, to{}, angles{};
+			Sample(lod0Mesh, lod0, mesh, tris, grid, from, nullptr);
+			Sample(mesh, tris, lod0Mesh, lod0, lod0Grid, to, &angles);
+			const auto maxMean = [&](const std::vector<double>& v, double& mx, double& mean)
+			{
+				mx = 0.0; mean = 0.0;
+				for (const double x : v) { mx = std::max(mx, x); mean += x; }
+				mean = v.empty() ? 0.0 : mean / static_cast<double>(v.size());
+				mx /= radius; mean /= radius;
+			};
+			maxMean(from, out.maxFrom, out.meanFrom);
+			maxMean(to, out.maxTo, out.meanTo);
+			if (!angles.empty())
+			{
+				double sum{ 0.0 };
+				for (const double a : angles) sum += a;
+				out.normalMeanDeg = sum / static_cast<double>(angles.size());
+				std::sort(angles.begin(), angles.end());
+				out.normalP95Deg = angles[std::min(angles.size() - 1, static_cast<size_t>(0.95 * static_cast<double>(angles.size())))];
+			}
+			return out;
+		}
+	}
+
+	TEST(MeshletProxyMetric, DISABLED_SimplifyEfficiencyBreakdown)
+	{
+		using namespace efficiency;
+		const std::filesystem::path cookedDir{ FindSandboxCookedDir() };
+		ASSERT_FALSE(cookedDir.empty());
+		const std::filesystem::path savedDir{ cookedDir.parent_path().parent_path() / "Saved" };
+		std::ifstream request{ savedDir / "MeshletEfficiencyRequest.txt" };
+		ASSERT_TRUE(request) << "MeshletEfficiencyRequest.txt が無い";
+		const std::map<std::string, std::filesystem::path> sources{ hoppe_audit::SourceAssets(cookedDir) };
+		std::vector<std::pair<std::string, std::string>> assets{};
+		std::string line{};
+		while (std::getline(request, line))
+		{
+			line = line.substr(0, line.find('#'));
+			std::istringstream in{ line };
+			std::string kind{}, guid{}, name{};
+			if (in >> kind >> guid >> name && kind == "asset")
+			{
+				assets.emplace_back(guid, name);
+			}
+		}
+		ASSERT_FALSE(assets.empty());
+		const std::filesystem::path outDir{ savedDir / "MeshletEfficiency" };
+		std::filesystem::create_directories(outDir);
+		std::ofstream json{ outDir / "efficiency.json" };
+		json << "[";
+		for (size_t ai = 0; ai < assets.size(); ++ai)
+		{
+			const auto found{ sources.find(assets[ai].first) };
+			ASSERT_TRUE(found != sources.end()) << "元の資産が無い: " << assets[ai].first;
+			RenderMeshData source{};
+			ASSERT_TRUE(hoppe_audit::LoadCookInput(found->second, source)) << found->second.string();
+			RenderMeshData mesh{ source };
+			MeshletBuildDiagnostics diagnostics{};
+			MeshletBuildOptions options{};
+			options.diagnostics = &diagnostics;
+			BuildMeshlets(mesh, options);
+			const std::array<double, 3> extent{ mesh.boundsMax.GetX() - mesh.boundsMin.GetX(), mesh.boundsMax.GetY() - mesh.boundsMin.GetY(),
+				mesh.boundsMax.GetZ() - mesh.boundsMin.GetZ() };
+			const double radius{ 0.5 * std::sqrt(Dot(extent, extent)) };
+			uint32_t maxLevel{ 0 };
+			for (uint32_t m = 0; m < static_cast<uint32_t>(mesh.meshlets.size()); ++m)
+			{
+				maxLevel = std::max(maxLevel, level_error::CreatedLevelOf(mesh, m));
+			}
+			const level_error::Cut lod0{ level_error::CutAtLevel(mesh, 0) };
+			const Grid lod0Grid{ level_error::GridOf(mesh, lod0.triangles) };
+			// 全体に一度にかける簡略化の入力 = cook の入力(LOD0)。属性の重みは cook と同じ(法線 3・UV0 2。追加の属性を持つメッシュは色 4・UV1 2 は使わない = 注記)。
+			const float weights[5]{ options.normalAttributeWeight, options.normalAttributeWeight, options.normalAttributeWeight, options.uv0AttributeWeight,
+				options.uv0AttributeWeight };
+			const uint32_t flags{ static_cast<uint32_t>(meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive) };
+			std::printf("[efficiency] %s R %.4f LOD0 %zu tris levels 0..%u vertexAttributes %d\n", assets[ai].second.c_str(), radius, lod0.triangles.size() / 3,
+				maxLevel, source.vertexAttributes.empty() ? 0 : 1);
+			json << (ai ? "," : "") << "{\"name\":\"" << assets[ai].second << "\",\"radius\":" << radius << ",\"levels\":[";
+			size_t previousTris{ lod0.triangles.size() / 3 };
+			for (uint32_t level = 1; level <= maxLevel; ++level)
+			{
+				const level_error::Cut cut{ level_error::CutAtLevel(mesh, level) };
+				const size_t cutTris{ cut.triangles.size() / 3 };
+				std::vector<uint32_t> whole(source.indices.size());
+				float wholeError{ 0.0f };
+				whole.resize(meshopt_simplifyWithAttributes(whole.data(), source.indices.data(), source.indices.size(), source.vertices[0].position,
+					source.vertices.size(), sizeof(StaticMeshVertex), source.vertices[0].normal, sizeof(StaticMeshVertex), weights, 5, nullptr, cutTris * 3, FLT_MAX,
+					flags, &wholeError));
+				const SurfaceStats dag{ Compare(mesh, lod0.triangles, lod0Grid, mesh, cut.triangles, radius) };
+				const SurfaceStats all{ Compare(mesh, lod0.triangles, lod0Grid, source, whole, radius) };
+				const MeshletBuildLevelDiagnostics* diag{ level < diagnostics.levels.size() ? &diagnostics.levels[level] : nullptr };
+				const double positions{ diag != nullptr ? static_cast<double>(std::max<uint64_t>(diag->uniquePositions, 1)) : 1.0 };
+				const double groupLocked{ diag != nullptr ? diag->lockedGroupBorder / positions : 0.0 };
+				const double submeshLocked{ diag != nullptr ? diag->lockedSubmeshBorder / positions : 0.0 };
+				const double seams{ diag != nullptr ? diag->seamPositions / positions : 0.0 };
+				std::printf("[efficiency] %s L%u tris %zu (x%.3f) locked group %.3f submesh %.3f seam %.3f | DAG max %.4f/%.4f mean %.5f/%.5f normal %.2f/%.2f deg | "
+					"whole %zu tris max %.4f/%.4f mean %.5f/%.5f normal %.2f/%.2f deg\n",
+					assets[ai].second.c_str(), level, cutTris, static_cast<double>(cutTris) / static_cast<double>(std::max<size_t>(previousTris, 1)),
+					groupLocked, submeshLocked, seams, dag.maxFrom, dag.maxTo, dag.meanFrom, dag.meanTo, dag.normalMeanDeg, dag.normalP95Deg,
+					whole.size() / 3, all.maxFrom, all.maxTo, all.meanFrom, all.meanTo, all.normalMeanDeg, all.normalP95Deg);
+				json << (level > 1 ? "," : "") << "{\"level\":" << level << ",\"tris\":" << cutTris << ",\"ratio\":"
+					<< static_cast<double>(cutTris) / static_cast<double>(std::max<size_t>(previousTris, 1))
+					<< ",\"lockedGroup\":" << groupLocked << ",\"lockedSubmesh\":" << submeshLocked << ",\"seams\":" << seams
+					<< ",\"dag\":{\"maxFrom\":" << dag.maxFrom << ",\"maxTo\":" << dag.maxTo << ",\"meanFrom\":" << dag.meanFrom << ",\"meanTo\":" << dag.meanTo
+					<< ",\"normalMean\":" << dag.normalMeanDeg << ",\"normalP95\":" << dag.normalP95Deg << "}"
+					<< ",\"whole\":{\"tris\":" << whole.size() / 3 << ",\"maxFrom\":" << all.maxFrom << ",\"maxTo\":" << all.maxTo << ",\"meanFrom\":" << all.meanFrom
+					<< ",\"meanTo\":" << all.meanTo << ",\"normalMean\":" << all.normalMeanDeg << ",\"normalP95\":" << all.normalP95Deg << "}}";
+				previousTris = cutTris;
+				std::fflush(stdout);
+			}
+			json << "]}";
+		}
+		json << "]\n";
+	}
+
 }
