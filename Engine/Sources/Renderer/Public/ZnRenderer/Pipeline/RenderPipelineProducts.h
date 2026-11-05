@@ -167,6 +167,8 @@ namespace zen
 			Span<const DrawPacket> wireframe{};      // ViewMode::Wireframe のみ(他モードは空)
 			Span<const DrawPacket> editorIcon{};     // エディタ開発アイコン(奥→手前ソート済み)
 			Span<const DrawPacket> translucent{};    // 半透明 forward(遠→手前ソート済み)
+			// DOF / モーションブラーの後に合成する半透明(TranslucentAfterDof リスト。遠→手前ソート済み。TranslucencyPass.md §10)
+			Span<const DrawPacket> translucentAfterDof{};
 			Span<const DrawPacket> water{};          // 水面 forward(Water リスト)
 			// 影の受光面の印(r.Shadow.Meshlet.Occlusion 2 のときだけ。半透明・水面の洗い済み packet。ShadowReceiver リスト)
 			Span<const DrawPacket> shadowReceiver{};
@@ -251,6 +253,17 @@ namespace zen
 		using Type = RGTextureHandle;
 	};
 
+	/**
+	* 測光用シーンカラー(PostProcess ノードが Bloom 合成の**直前**の HDR を書く。内部解像度・線形)。
+	* 自動露出 / ローカル露出はこれを計測する(Bloom 後の SceneColor を測ると「露出 → ブルーム量 → 露出」の
+	* フィードバックになり、輝点の周辺で適応が揺れる)。不在(PostProcess を積まない分岐)なら読み手は SceneColor へ戻る。
+	*/
+	struct PreBloomSceneColorProduct final
+	{
+		static constexpr const char8_t* kName{ u8"PreBloomSceneColor" };
+		using Type = RGTextureHandle;
+	};
+
 	/** シーン深度(D32・reverse-Z。G-Buffer 後から有効)。 */
 	struct SceneDepthProduct final
 	{
@@ -294,10 +307,25 @@ namespace zen
 		};
 	};
 
-	/** TAA velocity(動的メッシュ。水パスが RT1 として書き足す)。不在 = TAA なし。 */
+	/**
+	* Velocity(RG16F・UV 差 cur−prev。0 = 静止 = 消費者がカメラ再投影で埋める)。Velocity ノードが G-Buffer 直後に作り
+	* (動的メッシュ + メッシュレット再ラスタ)、水面 / 髪が書き足す。消費者 = SSR / RT 反射のテンポラル・TAA・DOF/MB・外部アップスケーラ。
+	* 不在 = このフレームに消費者が無い(TAA Off・水なし・MB Off・SSR Off)か、パストレーサが置き換える。
+	*/
 	struct VelocityProduct final
 	{
 		static constexpr const char8_t* kName{ u8"Velocity" };
+		using Type = RGTextureHandle;
+	};
+
+	/**
+	* 分離半透明の層(SceneColorHdr と同じ形式。rgb = premultiplied 色 / a = 透過率。TranslucencyPass.md §10)。
+	* Translucent ノードが TranslucentAfterDof リストから作り、PostProcess が DOF / モーションブラーの後・Bloom の前に
+	* scene × a + rgb で重ねる。不在 = DOF 後に合成する半透明が無い。
+	*/
+	struct SeparateTranslucencyProduct final
+	{
+		static constexpr const char8_t* kName{ u8"SeparateTranslucency" };
 		using Type = RGTextureHandle;
 	};
 

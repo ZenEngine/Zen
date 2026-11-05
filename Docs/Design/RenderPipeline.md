@@ -100,6 +100,10 @@ RenderGraph                  … GPU リソース依存(既存)
    (`Add(u8"Game.Blur", u8"Blur.Near")`)。FindNode<T> は実行順で最初、FindNode(instanceId) は個別。AddNode したノードも
    Recipe に要求として追記される(`Recipe()` が常に現在の構成)。同じ成果を差し替える(Modifies)ノード同士が**同じ位相キー**で
    After/Before の到達関係を持たないときは曖昧として compile エラー(順序を明示する。位相キーが違えば宣言された順)。
+   **差し替え(Modifies / ModifiesIfPresent)→ 読み手(Requires / Optional)も辺**(2026-11-05): 位相キーが前の modifier から
+   その成果の読み手へ順序辺を張る(優先度の並びだけに任せない。Before で逆転させると循環エラー)。読み手が modifier と
+   **同じ位相キー**で到達関係を持たないときも曖昧として compile エラー(差し替え前後のどちらを読むか決まらない。後着を外す)。
+   差し替え前を読みたいなら位相キーを modifier より前に置く。
 9. **失敗モード**: `RenderPipelineDesc::validationPolicy`。`Fail`(既定・開発時)= 全件ログ + `ZEN_EXPECTS` で落とす。
    `LastKnownGood` = 直前に検証を通った計画を使い続ける(無ければ違反ノードを外した計画)。アサート無効ビルドでは Fail も
    自動的に LastKnownGood と同じ挙動。直近の compile のエラーは `LastCompileErrors()`。
@@ -123,7 +127,7 @@ Public/ZnRenderer/Pipeline/
                                (= RenderCore TypedSlotStore を内包 + 宣言との突き合わせ)と公開の成果タグ。器(配置・型指紋・存在)は
                                ZnRenderCore/TypedSlotStore.h = Unity の ContextContainer が core パッケージにあるのと同じ層分け(2026-09-22)
                                (DrawLists/SunTransmittance/GBuffer/Ssao/Ssr/LightInputs/SceneColor/SceneDepth/SssDiffuse/PathTracerState/
-                               SkyLuts/FogVolume/Velocity/ThinLayer/UpscaledColor/Exposure/FinalColor)
+                               SkyLuts/FogVolume/Velocity/ThinLayer/SeparateTranslucency/UpscaledColor/Exposure/FinalColor)
   RenderFrame.h    … RenderScenePrepareContext(scene 準備。view 無し)/ RenderFrame(固定文脈 + frameIndex + 成果ストア参照)
   RenderPipelineExecution.h  … 実行状態(成果ストア・skipWarned・violations。ViewportHistory 所有)
   RenderPipelineRecipe.h     … NodeRequest / Recipe と DefaultRenderPipelineRecipe(settings)
@@ -154,7 +158,8 @@ Private/Pipeline/
 | 310 | CloudShadow | — | CloudShadow | |
 | 400 | Environment | GBuffer, ShadowMaps, SunTransmittance, After(Shadow) | (SkyLight/プローブ焼き。ベイク状態は前フレームのオブジェクト参照) | |
 | 200+50 | Ssao | GBuffer(Decal の後) | Ssao(2026-09-22 は Shadow の前 = r.SSAO.Async でシャドウと重ねる位置だったが、2026-09-28 に Shadow が G-Buffer 直後へ移り、重なる相手は Environment 以降になった。r.SSAO.Async は既定 Off) | |
-| 510 | Ssr | GBuffer | Ssr | |
+| 200+20 | Velocity | DrawLists, GBuffer(Decal の後), MeshletCull | Velocity(2026-11-05 に BeforeTransparents から移動。G-Buffer の深度に depth EQUAL。生成条件 = TAA/外部 AA・水・モーションブラー・SSR/反射・Velocity 表示のいずれか。PT が置き換えるフレームは作らない) | |
+| 510 | Ssr | GBuffer (+Velocity) | Ssr(Velocity があれば反射面の履歴と交点の前フレーム色を動体の速度で再投影。無い画素 = カメラ再投影) | |
 | 520 | Picking | DrawLists, GBuffer, MeshletCull | 能力 PickingServices | |
 | 530 | LightInputs | After(Environment) | LightInputs | |
 | 540 | RayTracing | LightInputs | ProbeBake | |
@@ -163,18 +168,17 @@ Private/Pipeline/
 | 610 | PathTracer | LightInputs, SceneColor | modifies SceneColor / PathTracerState | |
 | 700 | Sky | SceneColor, SceneDepth, LightInputs | modifies SceneColor / SkyLuts | |
 | 800 | VolumetricFog | SceneColor, SceneDepth, ShadowMaps, SunTransmittance, ClusterGrid, LightInputs (+CloudShadow, PathTracerState) | modifies SceneColor / FogVolume(**ViewPrepare**) | |
-| 900 | Velocity | DrawLists, SceneDepth, MeshletCull | Velocity | |
 | 450+40 | HairShadow | LightInputs | HairShadowMaps(Lighting / Translucent / Effect / Hair が Optional で受ける。`StrandHair.md` §6.3) | Main |
 | 900+5 | Hair | SceneColor, SceneDepth (+ShadowMaps, LightInputs, ClusterGrid, CloudShadow, SunTransmittance, ProbeBake, PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity(SceneDepth へも書く。`StrandHair.md` §4.1) | Main |
 | 910 | Water | DrawLists, SceneColor, SceneDepth, ShadowMaps, ClusterGrid, SunTransmittance, LightInputs (+FogVolume, CloudShadow, PathTracerState, SkyLuts, ProbeBake) | modifies SceneColor / modifiesIfPresent Velocity | |
-| 920 | Translucent | DrawLists, SceneColor, SceneDepth | modifies SceneColor | |
+| 920 | Translucent | DrawLists, SceneColor, SceneDepth (+照明資源) | modifies SceneColor / **SeparateTranslucency**(DOF 後に合成する半透明の層。TranslucentAfterDof リストがあるときだけ。`TranslucencyPass.md` §10) | |
 | 1000 | DebugSpheres | SceneColor, SceneDepth, LightInputs, ProbeBake (+PathTracerState) | modifies SceneColor | |
 | 1100 | Taa | SceneColor, SceneDepth, DrawLists, MeshletCull (+PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity / 能力 TemporalJitterProvider | |
-| 1100+10 | PostProcess | SceneColor, SceneDepth, DrawLists, MeshletCull (+Ssr, ThinLayer, PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity | |
+| 1100+10 | PostProcess | SceneColor, SceneDepth, DrawLists, MeshletCull (+Ssr, ThinLayer, PathTracerState, SeparateTranslucency) | modifies SceneColor / modifiesIfPresent Velocity / **PreBloomSceneColor**(Bloom 合成直前の HDR = 測光入力)。SeparateTranslucency があれば DOF / MB の後・Bloom の前に scene × a + rgb で重ねる | |
 | 1200 | (XeSS.Upscaler: プラグイン) | SceneColor, SceneDepth, Velocity (+PathTracerState) | **UpscaledColor{color}**(出力解像度の HDR。SceneColor は触らない)/ 能力 TemporalJitterProvider | Main |
-| 1200+50 | Exposure | SceneColor(**内部解像度**。両分岐で同じ測光入力) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
+| 1200+50 | Exposure | SceneColor (+**PreBloomSceneColor** = あれば Bloom 合成前を測る。**内部解像度**) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
 | 1200+100 | Upscale | SceneColor, SceneDepth (+UpscaledColor) | **OutputColor{color, depth}**(出力解像度。UpscaledColor があればその色、無くて内部≠出力ならバイリニア、深度はポイント。内部=出力ならハンドル素通し=**それでも必ず生成**) | Main |
-| 1200+75 | LocalExposure | SceneColor(内部解像度・測光と同じ色), Exposure | LocalExposure(ピボット相対の log 輝度のグリッド。**無効なフレームは書かない**。SceneColor は書き換えない。LocalExposureImplementationPlan.md) | Main |
+| 1200+75 | LocalExposure | SceneColor (+PreBloomSceneColor = 測光と同じ Bloom 前の色), Exposure | LocalExposure(ピボット相対の log 輝度のグリッド。**無効なフレームは書かない**。SceneColor は書き換えない。LocalExposureImplementationPlan.md) | Main |
 | 1200+200 | DebugView | GBuffer, SceneColor, SceneDepth, MeshletCull, LightInputs, Exposure (+Ssao …) | FinalColor | DebugView |
 | 1300+10 | Tonemap | OutputColor, Exposure (+LocalExposure = 画素ごとの EV 補正を全体露出へ掛ける) | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
 | 1300+20 | Fxaa | — | modifies FinalColor / modifiesIfPresent HdrOutputColor(r.AA=2 のとき。HDR 表示では HdrOutputColor へ掛け、luma は紙白を 1.0 にした sRGB で測る) | Main |

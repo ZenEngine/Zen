@@ -416,6 +416,9 @@ namespace zen
 		const bool wantSelection{ view.NeedsDrawList(DrawListTags::SelectionMask) };
 		const bool wantWireframe{ view.NeedsDrawList(DrawListTags::Wireframe) };
 		const bool wantTranslucent{ view.NeedsDrawList(DrawListTags::Translucent) };
+		// DOF 後に合成する半透明(マテリアルの Composite After DOF。TranslucencyPass.md §10)。
+		const bool wantTranslucentAfterDof{ view.NeedsDrawList(DrawListTags::TranslucentAfterDof) };
+		const bool wantAnyTranslucent{ wantTranslucent || wantTranslucentAfterDof };
 		const bool wantWater{ view.NeedsDrawList(DrawListTags::Water) };
 		// 影の受光面の印(r.Shadow.Meshlet.Occlusion 2): 半透明・水面のサブメッシュを別の packet で出す(洗い済み。WPO のマテリアルは
 		// 印の PSO 付き。深度に無い受光面。Docs/Design/ShadowReceiverReprojectionGpuFit.md §7)。
@@ -567,11 +570,11 @@ namespace zen
 					// 半透明ソート深度(v0: メッシュ全体 bounds 中心の view 前方距離。SubMesh は AABB を
 					// 持たないため。cook への per-submesh bounds 追加は後続 = TranslucencyPass.md §5)。
 					float translucentViewDepth{ 0.0f };
-					if (wantTranslucent && instance.translucentSortDepthOverride >= 0.0f)
+					if (wantAnyTranslucent && instance.translucentSortDepthOverride >= 0.0f)
 					{
 						translucentViewDepth = instance.translucentSortDepthOverride;
 					}
-					else if (wantTranslucent)
+					else if (wantAnyTranslucent)
 					{
 						const Vector3f centerLocal{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
 						const Vector4f centerWorld{ instance.transform
@@ -634,7 +637,11 @@ namespace zen
 						}
 						if (binding.translucent)
 						{
-							if ((wantTranslucent || wantShadowReceiver) && binding.forwardPipeline.IsValid())
+							// DOF 後に合成するマテリアルは別のリスト(別の層へ描く PSO が binding に入っている)。TAA の後で合成するので
+							// b1 は unjittered の per-view 定数(ジッタ入りで描くと層が毎フレーム ±0.5px 揺れる)。
+							const bool afterDof{ binding.translucentAfterDof };
+							const bool wantThisTranslucent{ afterDof ? wantTranslucentAfterDof : wantTranslucent };
+							if ((wantThisTranslucent || wantShadowReceiver) && binding.forwardPipeline.IsValid())
 							{
 								push.gMaterialParamOffset = binding.paramOffset;
 								push.gMaterialFlags = binding.twoSided ? 1u : 0u; // bit0 = TwoSided(PS が裏面で法線反転。push は使い回すので必ず書く)
@@ -643,7 +650,7 @@ namespace zen
 							{
 								emitShadowReceiver(ShadowReceiverPacketKind::Mesh);
 							}
-							if (wantTranslucent && binding.forwardPipeline.IsValid())
+							if (wantThisTranslucent && binding.forwardPipeline.IsValid())
 							{
 								// 安定 ID = インスタンスの slot 番号×サブメッシュ順(同深度バケットの順序を
 								// フレーム間で固定する。TranslucentSortKey.h)。
@@ -656,11 +663,11 @@ namespace zen
 									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 									subMesh.indexCount,
 									MakeTranslucentSortKey(translucentViewDepth, stableId)) };
-								packet.state.viewConstants = viewConstants;
+								packet.state.viewConstants = afterDof ? view.ViewConstantsUnjittered() : viewConstants;
 								packet.arguments.firstIndex = subMesh.firstIndex;
 								packet.arguments.vertexOffset = subMesh.baseVertex;
 								packet.SetPushConstants(push);
-								sink.Add(DrawListTags::Translucent, std::move(packet));
+								sink.Add(afterDof ? DrawListTags::TranslucentAfterDof : DrawListTags::Translucent, std::move(packet));
 							}
 							continue;
 						}

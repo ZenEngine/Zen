@@ -4,6 +4,7 @@
 #include "Post/BloomPass.h"
 #include "Post/TonemapPass.h"
 #include "Post/MotionBlurPass.h"
+#include "Post/SeparateTranslucencyCompositePass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -455,6 +456,60 @@ namespace zen::test
 			sumStill += ReadLuma(readbackStill, x, kRow);
 		}
 		EXPECT_NEAR(sumMoving, sumStill, sumStill * 0.15f) << "ブラーで明るさが大きく増減しない";
+	}
+
+	// 分離半透明の合成(TranslucencyPass.md §10): scene × layer.a + layer.rgb。層のクリア値 (0,0,0,1) の画素は scene を素通しし、
+	// 透過率 0.5 の画素は背景が半分残る。scene の alpha は素通し。
+	TEST_F(PostProcessPassTest, SeparateTranslucencyCompositeBlendsLayerOverScene)
+	{
+		constexpr uint32_t kLine0{ 60 };
+		constexpr uint32_t kLine1{ 68 };
+		const rhi::TextureHandle scene{ CreateColumns(u8"StTestScene", kLine0, kLine1) }; // 列 [60,68) が白・他は黒(alpha 1)
+		// 層: 上半分 = クリア値(0,0,0,1)= 何も描かれていない / 下半分 = premultiplied (0.25,0.25,0.25) + 透過率 0.5。
+		std::vector<uint16_t> layerData(static_cast<size_t>(kSize) * kSize * 4);
+		for (uint32_t y{ 0 }; y < kSize; ++y)
+		{
+			const bool drawn{ y >= kSize / 2 };
+			for (uint32_t x{ 0 }; x < kSize; ++x)
+			{
+				uint16_t* px{ &layerData[(static_cast<size_t>(y) * kSize + x) * 4] };
+				px[0] = px[1] = px[2] = FloatToHalf(drawn ? 0.25f : 0.0f);
+				px[3] = FloatToHalf(drawn ? 0.5f : 1.0f);
+			}
+		}
+		const rhi::TextureHandle layer{ CreateFilled(rhi::TextureFormat::R16G16B16A16_Float, u8"StTestLayer", layerData.data(), 8) };
+		const rhi::BufferHandle readback{ CreateReadback() };
+
+		SeparateTranslucencyCompositePass composite{ *_device, *_shaders, *_psoCache };
+		{
+			_device->BeginFrame();
+			RenderGraph graph{ *_device, *_pool };
+			const RGTextureHandle sceneHandle{ Import(graph, u8"StTestScene", scene) };
+			const RGTextureHandle layerHandle{ Import(graph, u8"StTestLayer", layer) };
+			const RGTextureHandle out{ composite.AddPass(graph, sceneHandle, layerHandle, kSize, kSize) };
+			ASSERT_TRUE(out.IsValid());
+			ASSERT_NE(out, sceneHandle) << "新しいテクスチャへ合成する(ポストの出力は RTV が無い = コンピュート)";
+			AddReadback(graph, out, readback);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			_device->EndFrame();
+		}
+		_device->WaitIdle();
+
+		constexpr uint32_t kRowClear{ kSize / 4 };     // 層が描かれていない行
+		constexpr uint32_t kRowDrawn{ kSize * 3 / 4 }; // 層が描かれた行
+		// 未描画の行 = scene 素通し。
+		EXPECT_NEAR(ReadLuma(readback, kLine0 + 4, kRowClear), 1.0f, 0.01f);
+		EXPECT_NEAR(ReadLuma(readback, kLine0 - 4, kRowClear), 0.0f, 0.01f);
+		// 描画された行 = scene × 0.5 + 0.25: 白の列は 0.75、黒の列は 0.25。
+		EXPECT_NEAR(ReadLuma(readback, kLine0 + 4, kRowDrawn), 0.75f, 0.01f);
+		EXPECT_NEAR(ReadLuma(readback, kLine0 - 4, kRowDrawn), 0.25f, 0.01f);
+		// scene の alpha(1)は素通し(層の透過率で置き換えない)。
+		{
+			const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
+			const uint16_t* texel{ reinterpret_cast<const uint16_t*>(mapped + kRowDrawn * kRowPitch + (kLine0 + 4) * 8) };
+			EXPECT_NEAR(HalfToFloat(texel[3]), 1.0f, 0.01f);
+		}
 	}
 
 	// 実パイプラインで r.DOF 2 / r.MotionBlur 2(強制 On)を回し、検証レイヤのエラーがなく画像が有限であることを見る

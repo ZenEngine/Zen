@@ -526,7 +526,7 @@ namespace zen
 	}
 
 	void EffectFeature::SetRendererMaterial(const EffectHandle handle, const uint32_t rendererIndex,
-		const rhi::PipelineHandle pipeline, const uint32_t paramOffset)
+		const rhi::PipelineHandle pipeline, const uint32_t paramOffset, const bool afterDof)
 	{
 		std::unique_ptr<EffectEntry>* entry{ _entries.get(handle) };
 		if (entry == nullptr || !*entry || rendererIndex >= (*entry)->renderers.size())
@@ -536,6 +536,7 @@ namespace zen
 		EffectRendererDesc& renderer{ (*entry)->renderers[rendererIndex] };
 		renderer.materialPipeline = pipeline;
 		renderer.materialParamOffset = paramOffset;
+		renderer.materialAfterDof = afterDof;
 	}
 
 	void EffectFeature::SetRendererMesh(const EffectHandle handle, const uint32_t rendererIndex, const StaticMeshRenderResource* mesh)
@@ -1516,7 +1517,10 @@ namespace zen
 
 	void EffectFeature::CollectDrawPackets(RenderView& view)
 	{
-		if (!view.NeedsDrawList(DrawListTags::Translucent))
+		// 組み込みスプライト / 通常のマテリアルは Translucent、Composite After DOF のマテリアルは TranslucentAfterDof(TranslucencyPass.md §10)。
+		const bool wantTranslucent{ view.NeedsDrawList(DrawListTags::Translucent) };
+		const bool wantTranslucentAfterDof{ view.NeedsDrawList(DrawListTags::TranslucentAfterDof) };
+		if (!wantTranslucent && !wantTranslucentAfterDof)
 		{
 			return;
 		}
@@ -1611,9 +1615,15 @@ namespace zen
 					packet.state.indexBufferSizeInBytes = renderer.meshIndexBytes;
 					packet.state.indexFormat = renderer.meshIndexFormat;
 				}
-				packet.state.viewConstants = view.ViewConstants();
+				// DOF 後に合成する層は TAA の後で重ねるので unjittered の b1(ジッタ入りで描くと毎フレーム ±0.5px 揺れる)。
+				const bool afterDof{ useMaterial && renderer.materialAfterDof };
+				if (afterDof ? !wantTranslucentAfterDof : !wantTranslucent)
+				{
+					continue;
+				}
+				packet.state.viewConstants = afterDof ? view.ViewConstantsUnjittered() : view.ViewConstants();
 				packet.SetPushConstants(push);
-				view.AddDrawPacket(DrawListTags::Translucent, std::move(packet));
+				view.AddDrawPacket(afterDof ? DrawListTags::TranslucentAfterDof : DrawListTags::Translucent, std::move(packet));
 			}
 		}
 	}

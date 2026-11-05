@@ -93,6 +93,7 @@ namespace ZenEditor.Material.Model.Nodes
         private float _opacityMaskClipValue = 0.3333f;
         private bool _twoSided;
         private bool _specularAntiAliasing;
+        private bool _compositeAfterDepthOfField;
         private HardAssetId<SubsurfaceProfileAsset> _subsurfaceProfile;
 
         /// <summary>
@@ -186,6 +187,24 @@ namespace ZenEditor.Material.Model.Nodes
         public bool IsSpecularAntiAliasingActive =>
             SpecularAntiAliasing && !IsUnlitActive
             && BlendMode is not (MaterialBlendMode.SingleLayerWater or MaterialBlendMode.Decal);
+
+        /// <summary>
+        /// 半透明を DOF / モーションブラーの**後**に合成する(分離半透明。TranslucencyPass.md §10)。cook は生成ソースを変えず
+        /// product の flags(bit3)に載せる = SourceHash/PSO 共有は不変で、ランタイムが別の層へ描く PSO とリストを選ぶ。
+        /// 背景の深度・速度でボケたり流れたりしなくなる(粒・火花・ガラス越しの表示向け)。代わりに TAA を受けない。
+        /// Translucent / Additive 以外では無視される。
+        /// </summary>
+        [ZnProperty]
+        [DisplayName("Composite After DOF")]
+        public bool CompositeAfterDepthOfField
+        {
+            get => _compositeAfterDepthOfField;
+            set => SetProperty(ref _compositeAfterDepthOfField, value);
+        }
+
+        /// <summary>DOF 後の合成が実際に効く組み合わせか(半透明 = Translucent / Additive だけ)。</summary>
+        public bool IsCompositeAfterDepthOfFieldActive =>
+            CompositeAfterDepthOfField && BlendMode is MaterialBlendMode.Translucent or MaterialBlendMode.Additive;
 
         /// <summary>
         /// サブサーフェスのプロファイル資産(Shading Model = SubsurfaceProfile のときだけ有効。SubsurfaceScattering.md §8.1)。

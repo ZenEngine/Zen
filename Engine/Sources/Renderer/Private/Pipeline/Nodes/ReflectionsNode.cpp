@@ -50,6 +50,7 @@ namespace zen
 	{
 		builder.Phase(RenderPhase::BeforeLighting, 45)
 			.Requires<GBufferProduct>().Requires<LightInputsProduct>().Requires<ProbeBakeProduct>()
+			.Optional<VelocityProduct>() // テンポラル蓄積の再投影(SSR と同じ resolve / temporal)
 			.Produces<ReflectionsProduct>();
 	}
 
@@ -164,7 +165,8 @@ namespace zen
 		}
 		inputs.probeVolume = MakeProbeVolumeLightingParams(probeVolume);
 
-		const SsrInputs gbuffer{ gbufferProduct.textures.depth, gbufferProduct.textures.normal, gbufferProduct.textures.rm };
+		const SsrInputs gbuffer{ gbufferProduct.textures.depth, gbufferProduct.textures.normal, gbufferProduct.textures.rm,
+			OptionalProduct<VelocityProduct>(ctx) };
 		ctx.Write<ReflectionsProduct>(_pass->AddRtPasses(ctx.graph, ctx.view, gbuffer, ctx.width, ctx.height, inputs,
 			ctx.state.reflectionsHistory));
 	}

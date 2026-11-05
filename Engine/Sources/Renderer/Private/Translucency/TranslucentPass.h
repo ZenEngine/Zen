@@ -6,6 +6,7 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Color.h> // LinearColor(分離半透明の層のクリア値)
 #include "../Pipeline/PipelineCommon.h"        // ShadowOutput / LocalShadowOutput / ShadowLightingParams
 #include "../Lighting/ClusteredLightCulling.h" // ClusteredLightGrid
 #include "../Sky/VolumetricCloudsPass.h"       // CloudShadowMapOutput
@@ -150,7 +151,22 @@ namespace zen
 			RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting,
 			RGTextureHandle oceanCopyColor = {}, RGTextureHandle oceanCopyDepth = {});
 
+		/**
+		* 分離半透明の層(TranslucencyPass.md §10): TranslucentAfterDof リストを SceneColorHdr と同じ形式の新しい層
+		* (rgb = premultiplied 色・クリア 0 / a = 透過率・クリア 1)へ描いて返す。深度は AddPass と同じ read-only。
+		* PostProcess が DOF / モーションブラーの後・Bloom の前に scene × a + rgb で重ねる(SeparateTranslucencyCompositePass)。
+		* `packets` が空なら無効ハンドル(層を作らない)。
+		*/
+		[[nodiscard]] RGTextureHandle AddSeparateLayerPass(RenderGraph& graph, RGTextureHandle sceneDepth, RenderView& view,
+			Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting);
+
 	private:
+		/** 両パスの共通部(ターゲットと Load / Clear の違いだけ)。 */
+		[[nodiscard]] RGTextureHandle AddDrawPass(RenderGraph& graph, const char8_t* passName, RGTextureHandle target,
+			rhi::RenderTargetAction targetAction, const LinearColor& clearColor, RGTextureHandle sceneDepth, RenderView& view,
+			Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting,
+			RGTextureHandle oceanCopyColor, RGTextureHandle oceanCopyDepth);
+
 		rhi::Device& _device; // パス定数(b2)の upload
 	};
 }

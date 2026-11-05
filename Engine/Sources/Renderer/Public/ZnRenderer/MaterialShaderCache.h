@@ -130,12 +130,15 @@ namespace zen
 		* (Opaque+WPO のシャドウ = マスク評価は不要だが頂点オフセットは必要)。
 		* mirrored は winding 反転バリアント(呼び出し側は Back cull の経路でのみ要求すること。
 		* **DXIL は PSO 化後に evict されるため、必要なバリアントは binding 構築時に同時作成する**)。
+		* separateLayer = 半透明 forward / 粒の経路で、SceneColorHdr ではなく分離半透明の層へ描くブレンド(alpha = 透過率の蓄積。
+		* TranslucencyPass.md §10)。他の経路では無視される。
 		*/
 		[[nodiscard]] rhi::PipelineHandle GetOrCreate(std::string_view sourceHash, Span<const std::byte> psBytecode,
 			MaterialVertexPath path = MaterialVertexPath::Standard,
 			Span<const std::byte> vsBytecode = Span<const std::byte>{},
 			bool mirrored = false,
-			bool twoSided = false);
+			bool twoSided = false,
+			bool separateLayer = false);
 
 		/**
 		* 影の受光面の印の PSO(MaterialVertexPath::ShadowReceiverMark)。WPO を持つ半透明・水のマテリアルの生成 VS(vsBytecode)と
@@ -151,6 +154,7 @@ namespace zen
 			MaterialVertexPath vertexPath{ MaterialVertexPath::Standard };
 			bool mirrored{ false };
 			bool twoSided{ false }; // cull None バリアント(Standard / VisBufferMask。Foliage.md M1)
+			bool separateLayer{ false }; // 分離半透明の層へ描くブレンド(TranslucentForward / Particle*。TranslucencyPass.md §10)
 
 			[[nodiscard]] bool operator==(const PipelineKey&) const = default;
 		};
@@ -161,14 +165,15 @@ namespace zen
 				return std::hash<std::string>{}(key.sourceHash)
 					^ (static_cast<size_t>(key.vertexPath) * 0x9E3779B97F4A7C15ull)
 					^ (key.mirrored ? 0x517CC1B727220A95ull : 0ull)
-					^ (key.twoSided ? 0x2545F4914F6CDD1Dull : 0ull);
+					^ (key.twoSided ? 0x2545F4914F6CDD1Dull : 0ull)
+					^ (key.separateLayer ? 0x6A09E667F3BCC909ull : 0ull);
 			}
 		};
 
 		[[nodiscard]] rhi::PipelineHandle CreateGBufferPipeline(
 			MaterialVertexPath path, Span<const std::byte> psBytecode, const char8_t* debugName,
 			Span<const std::byte> vsBytecode = Span<const std::byte>{}, bool mirrored = false,
-			bool twoSided = false) const;
+			bool twoSided = false, bool separateLayer = false) const;
 
 		rhi::Device& _device;
 		ShaderLibrary& _shaders;

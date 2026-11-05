@@ -136,7 +136,7 @@ namespace zen
 
 	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(std::string_view sourceHash,
 		Span<const std::byte> psBytecode, MaterialVertexPath path, Span<const std::byte> vsBytecode,
-		bool mirrored, bool twoSided)
+		bool mirrored, bool twoSided, bool separateLayer)
 	{
 		if (sourceHash.empty())
 		{
@@ -146,7 +146,7 @@ namespace zen
 		// **キャッシュ照合はバイトコード検査より先**に行う: ResMaterial の DXIL は PSO 化後に
 		// EvictCpuBulk で解放され得る(residency)。既存 PSO のヒットにバイト列は不要なので、
 		// evict 済み(= Span が空)でも同一 sourceHash の再解決はここで正しくヒットする。
-		PipelineKey key{ std::string{ sourceHash }, path, mirrored, twoSided };
+		PipelineKey key{ std::string{ sourceHash }, path, mirrored, twoSided, separateLayer };
 		const auto it{ _pipelines.find(key) };
 		if (it != _pipelines.end())
 		{
@@ -184,10 +184,12 @@ namespace zen
 			sourceHash.size() < 16 ? sourceHash.size() : 16 });
 
 		const rhi::PipelineHandle pipeline{
-			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored, twoSided) };
+			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored, twoSided, separateLayer) };
 		if (!pipeline.IsValid())
 		{
-			return DefaultPipeline(path, mirrored); // 生成失敗はフォールバックで描画継続(エディタを止めない)
+			// 生成失敗はフォールバックで描画継続(エディタを止めない)。分離半透明の層でも既定(SceneColorHdr 用ブレンド)で描く
+			// = 透過率が蓄積されず背景が残らないが、診断のマゼンタが見えればよい。
+			return DefaultPipeline(path, mirrored);
 		}
 		_pipelines.emplace(std::move(key), pipeline);
 		return pipeline;
@@ -225,7 +227,7 @@ namespace zen
 
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(MaterialVertexPath path,
 		Span<const std::byte> psBytecode, const char8_t* debugName, Span<const std::byte> vsBytecode,
-		bool mirrored, bool twoSided) const
+		bool mirrored, bool twoSided, bool separateLayer) const
 	{
 		if (path == MaterialVertexPath::SurfaceBake)
 		{
@@ -414,10 +416,12 @@ namespace zen
 			desc.blend[0].dstColor = rhi::BlendFactor::InvSrcAlpha;
 			desc.blend[0].colorOp = rhi::BlendOp::Add;
 			desc.blend[0].srcAlpha = rhi::BlendFactor::Zero;
-			desc.blend[0].dstAlpha = rhi::BlendFactor::One;
+			// 分離半透明の層(TranslucencyPass.md §10): a = 層の透過率(クリア 1)。alpha も premultiplied と同じ式で
+			// dst.a × (1 − src.a) と蓄積し、合成が scene × a + rgb で重ねる(Additive は alpha 0 = 透過率を変えない)。
+			desc.blend[0].dstAlpha = separateLayer ? rhi::BlendFactor::InvSrcAlpha : rhi::BlendFactor::One;
 			desc.blend[0].alphaOp = rhi::BlendOp::Add;
 			desc.numColorTargets = 1;
-			desc.colorFormats[0] = kSceneColorHdrFormat;
+			desc.colorFormats[0] = kSceneColorHdrFormat; // 分離半透明の層も同じ形式(TranslucentPass::AddSeparateLayerPass)
 			desc.depthFormat = kGBufferDepthFormat;
 			desc.debugName = debugName;
 			return _device.CreateGraphicsPipeline(desc);

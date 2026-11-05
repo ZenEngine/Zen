@@ -76,6 +76,9 @@ namespace zen
 		// kind に合う PSO(Sprite = ParticleSprite / Mesh = ParticleMesh)を binder が選んで渡す。
 		rhi::PipelineHandle materialPipeline{};
 		uint32_t materialParamOffset{ 0 };
+		// マテリアルが DOF / モーションブラーの後に合成する(Composite After DOF。TranslucencyPass.md §10)。materialPipeline は
+		// 分離半透明の層用のブレンドで作られており、packet は TranslucentAfterDof リストへ unjittered の b1 で出す。
+		bool materialAfterDof{ false };
 		// Mesh Renderer(kind = 1): indexed draw 引数の枠(Part 内 0..3)と、binder が SetRendererMesh で入れるメッシュの GPU 実体。
 		uint32_t drawSlot{ 0 };
 		uint32_t meshVertexSrv{ 0xFFFFFFFFu };
@@ -193,8 +196,10 @@ namespace zen
 		/**
 		* Renderer をマテリアルで描く(ParticleSprite PSO + パラメータブロック)。無効 PSO で組み込みスプライトへ戻す。
 		* シミュレーションは作り直さない(マテリアルの解決が資産のロードより遅れても再生は続く)。rendererIndex = EffectDesc::renderers の番号。
+		* afterDof = マテリアルが DOF / モーションブラーの後に合成する(pipeline は層用のブレンド = TranslucentAfterDof リストへ出す)。
 		*/
-		void SetRendererMaterial(EffectHandle handle, uint32_t rendererIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset);
+		void SetRendererMaterial(EffectHandle handle, uint32_t rendererIndex, rhi::PipelineHandle pipeline, uint32_t paramOffset,
+			bool afterDof = false);
 
 		/** 水面変位の Renderer(kind = 3)を持つ Effect が 1 つでも描かれているか(River.md §11)。 */
 		[[nodiscard]] bool HasWaterDisplacement() const noexcept;

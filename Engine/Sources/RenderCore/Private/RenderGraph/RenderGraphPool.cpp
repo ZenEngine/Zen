@@ -289,6 +289,20 @@ namespace zen
 		ZEN_ASSERT_NOENTRY(); // プール外のハンドルが返却された。
 	}
 
+	bool RenderGraphResourcePool::NoteReadBeforeWriteTransient(const char8_t* name)
+	{
+		const StringView view{ name != nullptr ? StringView{ name } : StringView{ u8"<unknown>" } };
+		for (const String& warned : _warnedReadBeforeWriteTransients)
+		{
+			if (warned == view)
+			{
+				return false;
+			}
+		}
+		_warnedReadBeforeWriteTransients.emplace_back(view);
+		return true;
+	}
+
 	void RenderGraphResourcePool::EndFrame()
 	{
 		// 取得の記録を「直近に終わったフレーム」へ回す(clear は容量を残す = 定常状態で確保しない)。

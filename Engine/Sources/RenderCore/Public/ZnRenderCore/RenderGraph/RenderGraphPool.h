@@ -86,6 +86,12 @@ namespace zen
 		/** フレーム終わりに呼ぶ。キャッシュのエージング・アクセス履歴の繰り越し・使われないヒープの破棄を行う。 */
 		void EndFrame();
 
+		/**
+		* 「最初の使用が読み取り」の一時テクスチャを名前で記録し、初回だけ true を返す(グラフは毎フレーム作り直されるので、
+		* 1 回だけ警告するための記憶はプールが持つ)。エイリアスしたページは DISCARD で再利用されるため、未書き込みの読みはゴミを読む。
+		*/
+		[[nodiscard]] bool NoteReadBeforeWriteTransient(const char8_t* name);
+
 		//------------------------------------------------------------------
 		// デバッグ・可視化(RenderGraphDebugWindow のヒープレイアウト表示用)
 		//------------------------------------------------------------------
@@ -258,5 +264,7 @@ namespace zen
 		/** 今フレームの取得 / 直近に終わったフレームの取得(EndFrame で入れ替える。CollectMemoryStats は後者を返す)。 */
 		FrameAcquisitionLog _thisFrameAcquisitions{};
 		FrameAcquisitionLog _lastFrameAcquisitions{};
+		/** 警告済みの「最初の使用が読み取り」の一時テクスチャ名(少数。線形探索)。 */
+		std::vector<String> _warnedReadBeforeWriteTransients{};
 	};
 }

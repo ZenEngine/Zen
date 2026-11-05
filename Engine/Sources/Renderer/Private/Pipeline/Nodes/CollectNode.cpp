@@ -306,6 +306,7 @@ namespace zen
 		}
 		drawListMask.Set(DrawListTags::GBuffer);
 		drawListMask.Set(DrawListTags::Translucent); // 半透明が無ければ空リスト = コストなし
+		drawListMask.Set(DrawListTags::TranslucentAfterDof); // DOF 後に合成する半透明(TranslucencyPass.md §10。無ければ空リスト)
 		drawListMask.Set(DrawListTags::Water);       // 水面(海が無ければ空リスト)
 		if (scene != nullptr && GCVarShadow.Get() != 0)
 		{
@@ -352,6 +353,7 @@ namespace zen
 		view.SortDrawList(DrawListTags::GBuffer); // 深度/ID 系リストは順序不問(ソート不要)
 		view.SortDrawList(DrawListTags::EditorIcon); // 奥→手前(sortKey = 反転 view 深度。アルファ合成順)
 		view.SortDrawList(DrawListTags::Translucent); // 遠→手前+安定 ID(MakeTranslucentSortKey)
+		view.SortDrawList(DrawListTags::TranslucentAfterDof); // 同じ sortKey(層の中で遠→手前)
 
 		// 各リストを graph 所有のフレームメモリへコピー(外部寿命に依存しない=暗黙 lifetime を排除)。
 		const auto copyList = [&graph, &view](DrawListTag tag) -> Span<const DrawPacket>
@@ -372,6 +374,7 @@ namespace zen
 		drawLists.selection = copyList(DrawListTags::SelectionMask);
 		drawLists.editorIcon = copyList(DrawListTags::EditorIcon);
 		drawLists.translucent = copyList(DrawListTags::Translucent);
+		drawLists.translucentAfterDof = copyList(DrawListTags::TranslucentAfterDof);
 		drawLists.water = copyList(DrawListTags::Water);
 		drawLists.shadowReceiver = copyList(DrawListTags::ShadowReceiver);
 

@@ -364,6 +364,9 @@ RenderGraph 上のパス列(1 つの Effect の compute を 1 本の連鎖とし
     粒以外の段では白なので、同じマテリアルをメッシュに貼っても色は変わらない。
   - binder は Renderer のマテリアルを解決して `EffectFeature::SetRendererMaterial` で PSO とパラメータ位置を入れる(シミュレーションは
     作り直さない。未ロード・粒用 PS の無いマテリアル・Opaque は組み込みスプライトで描く)。
+  - マテリアルの **Composite After DOF**(TranslucencyPass.md §10。2026-11-05)が立っていれば、その Renderer の粒は `TranslucentAfterDof` リストへ
+    unjittered の b1 で出し、別の層に描かれて DOF / モーションブラーの後に合成される(背景の深度・速度でボケたり流れたりしない)。
+    組み込みスプライトは常に DOF 前。
 - **SubUV フリップブック(2026-09-24 実装)**: Renderer.SubUVColumns × SubUVRows(1×1 = しない)。格子があると表示属性
   `SubUVIndex` を表示 SoA に載せ、VS がコマ番号(小数は切り捨て)のセルへ uv0 を写す。コマは標準モジュール
   `Zen.SubUVAnimation`(寿命に沿って frameCount コマを cycles 周)で進める。**コマ間のブレンドは未実装**(2 回サンプルが要るので

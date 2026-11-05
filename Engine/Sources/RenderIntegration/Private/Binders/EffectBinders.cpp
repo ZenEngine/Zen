@@ -261,7 +261,7 @@ namespace zen
 					const MeshMaterialBinding resolved{ _context.bridge.ResolveMaterial(*material) };
 					const rhi::PipelineHandle pipeline{ renderers[i].kind == 1u ? resolved.particleMeshPipeline
 						: renderers[i].kind == 2u ? resolved.particleRibbonPipeline : resolved.particlePipeline };
-					_feature.SetRendererMaterial(binding.instance, i, pipeline, resolved.paramOffset);
+					_feature.SetRendererMaterial(binding.instance, i, pipeline, resolved.paramOffset, resolved.translucentAfterDof);
 					binding.materialsBuilt[i] = material.Get();
 					if (!pipeline.IsValid())
 					{

@@ -535,6 +535,7 @@ namespace ZenEditor.Tests
             graph.Output.OpacityMaskClipValue = 0.75f;
             graph.Output.TwoSided = true;
             graph.Output.SpecularAntiAliasing = true;
+            graph.Output.CompositeAfterDepthOfField = true; // 分離半透明(TranslucencyPass.md §10。product flags bit3)
             graph.Output.SubsurfaceProfile = new HardAssetId<SubsurfaceProfileAsset>(AssetId.New());
             var defaults = new MaterialOutputNode();
             // 出力ノード自身が宣言したもの(基底の Id 等はノードの個体情報で、写しの対象ではない)。
@@ -877,6 +878,16 @@ namespace ZenEditor.Tests
             var twoSided = new MaterialGraph();
             twoSided.Output.TwoSided = true;
             Assert.Equal(1 | srgb, CookGraph(twoSided, out _).Flags);
+
+            // bit3 = TranslucencyAfterDof(kMaterialProductFlagTranslucencyAfterDof)。半透明のときだけ載る(不透明では無視)。
+            var afterDof = new MaterialGraph();
+            afterDof.Output.BlendMode = MaterialBlendMode.Translucent;
+            afterDof.Output.CompositeAfterDepthOfField = true;
+            Assert.Equal(8 | srgb, CookGraph(afterDof, out _).Flags);
+
+            var opaqueAfterDof = new MaterialGraph();
+            opaqueAfterDof.Output.CompositeAfterDepthOfField = true;
+            Assert.Equal(srgb, CookGraph(opaqueAfterDof, out _).Flags);
         }
 
         [Fact]

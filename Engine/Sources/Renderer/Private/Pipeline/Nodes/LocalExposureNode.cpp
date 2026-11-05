@@ -15,9 +15,10 @@ namespace zen
 {
 	void LocalExposureNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		// 入力は測光と同じ内部解像度の SceneColor。露出(ピボット)は Exposure の成果 = 同じフレームの値を読む。
+		// 入力は測光と同じ内部解像度の HDR(Bloom 合成前の PreBloomSceneColor。無ければ SceneColor)。
+		// 露出(ピボット)は Exposure の成果 = 同じフレームの値を読む。
 		builder.Phase(RenderPhase::AfterPostProcess, 75).Branches(RenderBranchMask::Main)
-			.Requires<SceneColorProduct>().Requires<ExposureProduct>().Produces<LocalExposureProduct>();
+			.Requires<SceneColorProduct>().Optional<PreBloomSceneColorProduct>().Requires<ExposureProduct>().Produces<LocalExposureProduct>();
 	}
 
 	LocalExposureNode::LocalExposureNode(const RenderPipelineBuildContext& context)
@@ -41,7 +42,10 @@ namespace zen
 		}
 		const ExposureParams& exposureParams{ postProcess.Get<ExposureParams>() };
 		const ExposureProduct::Type& exposure{ ctx.Read<ExposureProduct>() };
-		const RGTextureHandle sceneColor{ ctx.Read<SceneColorProduct>() };
+		// 測光と同じ色(Bloom 合成前)からグリッドを作る。適用側(Tonemap)は Bloom 後の色を読むが、ガイドは log 輝度なので
+		// 低強度のブルームの差は格子の補間に埋もれる。
+		const RGTextureHandle preBloom{ OptionalProduct<PreBloomSceneColorProduct>(ctx) };
+		const RGTextureHandle sceneColor{ preBloom.IsValid() ? preBloom : ctx.Read<SceneColorProduct>() };
 
 		LocalExposureGridInputs inputs{};
 		inputs.sceneColor = sceneColor;

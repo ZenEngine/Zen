@@ -21,6 +21,7 @@
 #include <Pipeline/Nodes/SkyNode.h>
 #include <Pipeline/Nodes/SsrNode.h>
 #include <Pipeline/Nodes/SubsurfaceNode.h>
+#include <Pipeline/Nodes/TranslucentNode.h>
 #include <Pipeline/Nodes/VolumetricFogNode.h>
 #include <Pipeline/Nodes/VelocityNode.h>
 #include <Pipeline/Nodes/WireframeNode.h>
@@ -102,6 +103,43 @@ namespace zen::test
 			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
 			{
 				builder.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>().Modifies<SceneColorProduct>();
+			}
+			void BuildGraph(RenderFrame&) override {}
+		};
+		/** FogOfWar と同じ位相キーで SceneColor を**読む**だけ = 差し替え前後のどちらを読むか曖昧(compile エラー)。 */
+		class SameKeyReaderNode final : public IRenderPipelineNode
+		{
+		public:
+			ZEN_RENDER_PIPELINE_NODE(u8"Test.SameKeyReader")
+			SameKeyReaderNode() = default;
+			explicit SameKeyReaderNode(const RenderPipelineBuildContext&) {}
+			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
+			{
+				builder.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>();
+			}
+			void BuildGraph(RenderFrame&) override {}
+		};
+		/** FogOfWar より後の位相キーで SceneColor を読むのに Before で前へ出そうとする = 差し替え→読み手の辺と循環(compile エラー)。 */
+		class ReaderBeforeModifierNode final : public IRenderPipelineNode
+		{
+		public:
+			ZEN_RENDER_PIPELINE_NODE(u8"Test.ReaderBeforeModifier")
+			ReaderBeforeModifierNode() = default;
+			explicit ReaderBeforeModifierNode(const RenderPipelineBuildContext&) {}
+			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
+			{
+				builder.Phase(RenderPhase::AfterSky, 60).Requires<SceneColorProduct>().Before(u8"Test.FogOfWar");
+			}
+			void BuildGraph(RenderFrame&) override {}
+		};
+		/** FogOfWar より後の位相キーで SceneColor を読む(辺 FogOfWar → 読み手が張られ、Recipe 順に関わらず後に並ぶ)。 */
+		class ReaderAfterModifierNode final : public IRenderPipelineNode
+		{
+		public:
+			ZEN_RENDER_PIPELINE_NODE(u8"Test.ReaderAfterModifier")
+			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
+			{
+				builder.Phase(RenderPhase::AfterSky, 60).Requires<SceneColorProduct>();
 			}
 			void BuildGraph(RenderFrame&) override {}
 		};
@@ -391,7 +429,8 @@ namespace zen::test
 		}
 		RenderSystem system{ std::move(fixture.device) };
 
-		// AddNode: AfterSky+50 = VolumetricFog(AfterSky+0) の後・Velocity(BeforeTransparents) の前。Recipe にも追記される。
+		// AddNode: AfterSky+50 = VolumetricFog(AfterSky+0) の後・Translucent(BeforeTransparents) の前。Recipe にも追記される。
+		// (Velocity は AfterGBuffer へ移った = 位相の前後関係の相手には使わない。)
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache() };
 		LightingNode* const lightingBefore{ pipeline.FindNode<LightingNode>() };
 		const RenderPipelineBuildContext context{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), pipeline.Settings() };
@@ -402,7 +441,11 @@ namespace zen::test
 		EXPECT_TRUE(pipeline.Recipe().Contains(StringId{ FogOfWarNode::kNodeId }));
 		const int idx{ IndexOf(pipeline, added) };
 		EXPECT_GT(idx, IndexOf(pipeline, pipeline.FindNode<VolumetricFogNode>()));
-		EXPECT_LT(idx, IndexOf(pipeline, pipeline.FindNode<VelocityNode>()));
+		EXPECT_LT(idx, IndexOf(pipeline, pipeline.FindNode<TranslucentNode>()));
+		EXPECT_GT(IndexOf(pipeline, pipeline.FindNode<VelocityNode>()), IndexOf(pipeline, pipeline.FindNode<GBufferNode>()))
+			<< "Velocity は G-Buffer の直後(AfterGBuffer)";
+		EXPECT_LT(IndexOf(pipeline, pipeline.FindNode<VelocityNode>()), IndexOf(pipeline, pipeline.FindNode<SsrNode>()))
+			<< "SSR は Velocity を読める位置(履歴の再投影)";
 		EXPECT_EQ(pipeline.FindNode<LightingNode>(), lightingBefore) << "AddNode は既存実体を流用する(作り直さない)";
 
 		// 登録簿 + Recipe: 登録しただけでは積まれず、Recipe が採用して初めて積まれる。
@@ -462,6 +505,57 @@ namespace zen::test
 		ASSERT_NE(ordered, nullptr) << FirstError(pipeline);
 		EXPECT_FALSE(pipeline.HasValidationErrors());
 		EXPECT_GT(IndexOf(pipeline, ordered), IndexOf(pipeline, pipeline.FindNode<FogOfWarNode>()));
+	}
+
+	TEST(RenderPipelineNodes, ReaderOrderAgainstModifierIsAnEdgeNotJustPriority)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), Lenient() };
+		const RenderPipelineBuildContext context{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), pipeline.Settings() };
+		IRenderPipelineNode* const fog{ pipeline.AddNode(std::make_unique<FogOfWarNode>(context)) };
+		ASSERT_NE(fog, nullptr) << FirstError(pipeline);
+		// 差し替えノードと同じ位相キーで読むだけのノード = 差し替え前後のどちらを読むか曖昧 → エラー(追加は捨てられる)。
+		EXPECT_EQ(pipeline.AddNode(std::make_unique<SameKeyReaderNode>()), nullptr);
+		EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"曖昧"));
+		EXPECT_EQ(pipeline.FindNode<SameKeyReaderNode>(), nullptr);
+		// 位相キーが後の読み手を Before で差し替えより前へ出す = 差し替え→読み手の辺と矛盾(循環)→ エラー。
+		EXPECT_EQ(pipeline.AddNode(std::make_unique<ReaderBeforeModifierNode>()), nullptr);
+		EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"循環"));
+		// 位相キーが後の読み手は辺で差し替えの後に固定される。
+		IRenderPipelineNode* const reader{ pipeline.AddNode(std::make_unique<ReaderAfterModifierNode>()) };
+		ASSERT_NE(reader, nullptr) << FirstError(pipeline);
+		EXPECT_FALSE(pipeline.HasValidationErrors());
+		EXPECT_GT(IndexOf(pipeline, reader), IndexOf(pipeline, fog));
+	}
+
+	TEST(RenderPipelineNodes, AmbiguousModifierIsDroppedWithoutCascadingCycleErrors)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		ScopedRegistration fog{ FogOfWarNode::kNodeId, &Make<FogOfWarNode>, &FogOfWarNode::Describe };
+		ScopedRegistration reader{ SameKeyReaderNode::kNodeId, &Make<SameKeyReaderNode>, &SameKeyReaderNode::Describe };
+		ScopedRegistration before{ ReaderBeforeModifierNode::kNodeId, &Make<ReaderBeforeModifierNode>, &ReaderBeforeModifierNode::Describe };
+		// Recipe 順: 読み手(50)→ 差し替え(50)→ 差し替えより後の読み手(60, Before(差し替え))。
+		// 読み手と差し替えが同じ位相キーで曖昧 → 後着の差し替え(FogOfWar)が外れる。差し替えが消えれば 3 つ目の Before は
+		// 相手不在で辺にならず循環しない = 残る(外したノードの辺を残してソートすると巻き添えで外れていた)。
+		RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe() };
+		recipe.Add(SameKeyReaderNode::kNodeId).Add(FogOfWarNode::kNodeId).Add(ReaderBeforeModifierNode::kNodeId);
+		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(), recipe, Lenient() };
+		EXPECT_TRUE(pipeline.HasValidationErrors());
+		EXPECT_TRUE(AnyErrorContains(pipeline.LastCompileErrors(), u8"曖昧"));
+		EXPECT_FALSE(AnyErrorContains(pipeline.LastCompileErrors(), u8"循環")) << FirstError(pipeline);
+		EXPECT_EQ(pipeline.FindNode<FogOfWarNode>(), nullptr) << "後着の差し替えが外れる";
+		EXPECT_NE(pipeline.FindNode<SameKeyReaderNode>(), nullptr) << "先着の読み手は残る";
+		EXPECT_NE(pipeline.FindNode<ReaderBeforeModifierNode>(), nullptr) << "外れたノードへの Before は循環にならない";
 	}
 
 	TEST(RenderPipelineNodes, ValidationKeepsLastKnownGoodPlanAndIsTransactional)

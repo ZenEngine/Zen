@@ -18,8 +18,19 @@
 ## パイプライン上の位置
 
 ```
-TAA → (SSR 色履歴 capture) → DOF → モーションブラー → Bloom → 自動露出 → トーンマップ
+TAA → (SSR 色履歴 capture) → DOF → モーションブラー → (分離半透明の合成) → [測光: PreBloomSceneColor] → Bloom → 自動露出(計測は Bloom 前の色) → トーンマップ
 ```
+
+- **分離半透明の合成**(2026-11-05。`SeparateTranslucencyProduct`、`TranslucencyPass.md` §10): マテリアルの Composite After DOF が立った
+  半透明は別の層(rgb = premultiplied 色 / a = 透過率)へ unjittered で描かれ、ここで `scene × a + rgb` で重ねる。DOF / MB の**後**なので
+  背景の深度・速度でボケたり流れたりしない(粒・火花向け)。Bloom の**前**なので発光する粒はにじむ(`r.Bloom.Async` のピラミッドは
+  DOF 前の HDR から積むため、async 時は層の輝点はブルームに乗らない)。層は TAA を受けない(ジッタ無しで描く)。
+- **Velocity は G-Buffer 直後に作られる**(2026-11-05。Velocity ノードが AfterGBuffer+20 へ移動): モーションブラーが有効なら
+  TAA Off / FXAA でも Velocity ノードが作る(`VelocityNode::IsWanted`)。PostProcess の作り直しは Velocity ノード不在の Recipe 向けの保険。
+
+- **自動露出 / ローカル露出の計測は Bloom 合成前の色**(2026-11-05。`PreBloomSceneColorProduct`): ブルームは輝点の周辺に偏って
+  乗るので、合成後を測ると露出がブルーム量に、ブルーム量が露出に依存するフィードバックになり適応が揺れる。ノードの並びは変えず、
+  PostProcess が Bloom 直前のハンドルを成果として渡す。
 
 - **TAA 後**: 線形 HDR でテンポラルに安定した画像へ掛ける(ボケ/流れの中でジッタが暴れない)。
 - **SSR capture 後**: 翌フレームの反射ソースはボケていない画像(反射がボケるのはレンズではなく水面の粗さ)。

@@ -25,10 +25,10 @@ namespace zen
 
 	void ExposureNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		// 測光入力は両分岐とも**内部解像度の SceneColor**(ヒストグラムは解像度非依存)。Upscale(+100)より前に置き、
-		// Main / DebugView で入力を変えない(分岐ごとの Optional で検証を逃げない)。DebugView ノード(+200)より前。
+		// 測光入力は両分岐とも**内部解像度の HDR**(ヒストグラムは解像度非依存)。Bloom 合成前の色(PreBloomSceneColor)が
+		// あればそれを、無い分岐(DebugView 等)は SceneColor を測る。Upscale(+100)より前に置き、DebugView ノード(+200)より前。
 		builder.Phase(RenderPhase::AfterPostProcess, 50).Branches(RenderBranchMask::MainAndDebugView)
-			.Requires<SceneColorProduct>().Produces<ExposureProduct>();
+			.Requires<SceneColorProduct>().Optional<PreBloomSceneColorProduct>().Produces<ExposureProduct>();
 	}
 
 	ExposureNode::ExposureNode(const RenderPipelineBuildContext& context)
@@ -56,7 +56,10 @@ namespace zen
 		}
 		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
 		ctx.state.ResetAutoExposureIfEpochChanged(ctx.view.TemporalEpoch());
-		result.autoState = _autoExposurePass->AddPasses(ctx.graph, ctx.Read<SceneColorProduct>(), ctx.state.autoExposure, exposure,
+		// 測光は Bloom 合成前の HDR(ブルームは輝点周辺に偏るので、合成後を測ると露出とブルーム量が相互依存して揺れる)。
+		const RGTextureHandle preBloom{ OptionalProduct<PreBloomSceneColorProduct>(ctx) };
+		const RGTextureHandle meteringColor{ preBloom.IsValid() ? preBloom : ctx.Read<SceneColorProduct>() };
+		result.autoState = _autoExposurePass->AddPasses(ctx.graph, meteringColor, ctx.state.autoExposure, exposure,
 			RealTimeSeconds()); // 適応の経過時間 = 実時間の差(一時停止中も撮影の待ち合わせ中も進む)
 		ctx.Write<ExposureProduct>(result);
 	}

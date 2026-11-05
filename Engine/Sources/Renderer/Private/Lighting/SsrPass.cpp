@@ -55,6 +55,7 @@ namespace zen
 			base.frameIndex = static_cast<uint32_t>(view.FrameIndex() % 64);
 			base.stochastic = GCVarSsrStochastic.Get() != 0 ? 1u : 0u;
 			base.maxRoughness = maxRoughness;
+			base.velocitySrv = rhi::InvalidBindlessIndex; // 読むパス(trace / temporal)だけが有効 index を入れる(ゼロ初期化は有効 index 0)
 			return base;
 		}
 
@@ -233,6 +234,7 @@ namespace zen
 			RGTextureUAV intersect{};
 			RGTextureUAV hitWorld{};
 			RGTextureSRV prevColor{};
+			RGTextureSRV velocity{}; // 交点の前フレーム色の再投影(無効 = カメラ再投影のみ)
 			RGBufferReadAccess rayList{};
 			RGBufferReadAccess rayArgs{};
 		};
@@ -246,6 +248,10 @@ namespace zen
 				data.intersect = builder.ReadWrite(graph.CreateUAV(intersect)); // 部分更新(分類が空にした画素はそのまま)
 				data.hitWorld = builder.ReadWrite(graph.CreateUAV(hitWorld));  // 部分更新(信頼度 0 の画素は読まれない)
 				data.prevColor = builder.Read(graph.CreateSRV(_frameColorHistory.prev));
+				if (inputs.velocity.IsValid())
+				{
+					data.velocity = builder.Read(graph.CreateSRV(inputs.velocity));
+				}
 				data.rayList = builder.Read(rayList, rhi::PipelineAccess::SrvCompute);
 				data.rayArgs = builder.Read(rayArgs, rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::IndirectArgs);
 			},
@@ -260,6 +266,7 @@ namespace zen
 				constants.intersectUav = registry.GetUavIndex(data.intersect);
 				constants.hitWorldUav = registry.GetUavIndex(data.hitWorld);
 				constants.prevColorSrv = registry.GetSrvIndex(data.prevColor);
+				constants.velocitySrv = data.velocity.IsValid() ? registry.GetSrvIndex(data.velocity) : rhi::InvalidBindlessIndex;
 				constants.rayListSrv = registry.GetSrvIndex(data.rayList);
 				constants.rayArgsSrv = registry.GetSrvIndex(data.rayArgs);
 				ctx.SetPipeline(pipeline);
@@ -328,6 +335,7 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV resolved{};
 			RGTextureSRV history{};
+			RGTextureSRV velocity{}; // 反射面の履歴の再投影(無効 = カメラ再投影のみ)
 			RGTextureUAV output{};
 		};
 		(void)graph.AddComputePass<TemporalPassData>(u8"SsrTemporal",
@@ -338,6 +346,10 @@ namespace zen
 				if (ssrHistoryHandles.valid)
 				{
 					data.history = builder.Read(graph.CreateSRV(ssrHistoryHandles.prev));
+					if (inputs.velocity.IsValid())
+					{
+						data.velocity = builder.Read(graph.CreateSRV(inputs.velocity));
+					}
 				}
 				data.output = builder.Write(graph.CreateUAV(ssrHistoryHandles.cur));
 			},
@@ -348,6 +360,7 @@ namespace zen
 				constants.depthSrv = registry.GetSrvIndex(data.depth);
 				constants.resolvedSrv = registry.GetSrvIndex(data.resolved);
 				constants.historySrv = data.history.IsValid() ? registry.GetSrvIndex(data.history) : 0u;
+				constants.velocitySrv = data.velocity.IsValid() ? registry.GetSrvIndex(data.velocity) : rhi::InvalidBindlessIndex;
 				constants.outputUav = registry.GetUavIndex(data.output);
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);

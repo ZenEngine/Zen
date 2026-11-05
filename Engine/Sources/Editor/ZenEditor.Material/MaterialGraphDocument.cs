@@ -83,6 +83,7 @@ namespace ZenEditor.Material
                     graph.Output.OpacityMaskClipValue = restored.OpacityMaskClipValue;
                     graph.Output.TwoSided = restored.TwoSided; // 写し漏れると保存で両面が消える(product flags bit0)
                     graph.Output.SpecularAntiAliasing = restored.SpecularAntiAliasing; // 写し漏れると保存で幾何スペキュラ AA が消える
+                    graph.Output.CompositeAfterDepthOfField = restored.CompositeAfterDepthOfField; // 写し漏れると保存で DOF 後合成が消える(product flags bit3)
                     graph.Output.SubsurfaceProfile = restored.SubsurfaceProfile; // 写し漏れると保存でプロファイルの指定が消える
                     indexToNode[i] = graph.Output;
                     continue;

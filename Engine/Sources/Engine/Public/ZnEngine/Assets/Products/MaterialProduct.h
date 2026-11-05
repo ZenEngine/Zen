@@ -415,6 +415,10 @@ namespace zen
 	// bit2 = VisBuffer のリゾルブ(resolveShaderChunk)がベースカラーを sRGB へ符号化して UAV に書く(G-Buffer のベースカラーは 8 bit の sRGB。
 	// SceneTextures.h kGBufferBaseColorSrgb)。この印の無い旧 cooked のリゾルブは線形のまま書く = 使わずにレガシー描画へ回す(MaterialBindingCache)。
 	inline constexpr uint8_t kMaterialProductFlagResolveSrgbBaseColor{ 0x4 };
+	// bit3 = 半透明(Translucent / Additive)を DOF / モーションブラーの**後**に合成する(分離半透明。TranslucencyPass.md §10)。
+	// 半透明は別の層(rgb = premultiplied 色・a = 透過率)へ unjittered で描かれ、PostProcess が DOF / MB の後・Bloom の前に重ねる
+	// = 背景の深度・速度でボケたり流れたりしない(粒・火花・ガラス越しの UI 向け)。TAA は受けない。半透明以外では意味を持たない。
+	inline constexpr uint8_t kMaterialProductFlagTranslucencyAfterDof{ 0x8 };
 
 	// MaterialProduct::surfaceContextReads のビット(C# ZenEditor.Material.Compiler.SurfaceContextReads と一致させる)。
 	inline constexpr uint8_t kMaterialSurfaceReadTime{ 1u << 0 };

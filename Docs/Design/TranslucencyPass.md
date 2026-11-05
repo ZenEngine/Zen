@@ -224,3 +224,50 @@ PS が読むなら **SrvPixel**。sortKey はエミッタ bounds の view 深度
 
 OIT(交差の正確解決)/ per-particle 全体ソート / 半透明の受影シャドウ高品質化 /
 ディザ半透明(Dithered)による deferred 縮退。いずれも需要の実証まで作らない。
+
+## 10. DOF 後の合成(分離半透明。2026-11-05)
+
+### 問題
+§2 の半透明は TAA / DOF / モーションブラーの前に SceneColorHdr へ直接重なる。半透明は深度を書かないので、DOF と MB は
+その画素を**背景の深度・速度**で処理する = 手前の粒・火花・ガラス越しの表示が背景と一緒にボケたり流れたりする。
+
+### 決定
+- **マテリアル単位の opt-in**: 出力ノードの **Composite After DOF**(C# `MaterialOutputNode.CompositeAfterDepthOfField`)。
+  Translucent / Additive のときだけ効き、cook は生成ソースを変えず product の **flags bit3**(`kMaterialProductFlagTranslucencyAfterDof`)へ載せる
+  = SourceHash / PSO 共有は不変。ランタイム(`MaterialBindingCache`)は `MeshMaterialBinding::translucentAfterDof` を立て、
+  forward / 粒の PSO を**層用のブレンド**で作る(`MaterialShaderCache::GetOrCreate(..., separateLayer)`)。
+- **別のリスト**: `DrawListTags::TranslucentAfterDof`(Collect が常に集め・同じ sortKey で遠→手前ソート)。提出 = MeshFeature(半透明サブメッシュ)と
+  EffectFeature(Renderer.Material にこのマテリアルを指定した粒。組み込みスプライトは常に DOF 前)。packet の **b1 は unjittered**
+  (`RenderView::ViewConstantsUnjittered`)= TAA の後に合成するので、ジッタ入りで描くと層が毎フレーム ±0.5px 揺れる。
+- **層**(`TranslucentPass::AddSeparateLayerPass`、成果 `SeparateTranslucencyProduct`): Translucent ノードが同じ位置(BeforeTransparents+20・同じ照明資源・
+  同じ read-only 深度)で、SceneColorHdr と同じ形式の新しいテクスチャへ描く。クリア (0,0,0,1)。
+  ブレンド = color One / InvSrcAlpha(premultiplied。§3 と同じ)、**alpha Zero / InvSrcAlpha** = a は層の透過率 Π(1 − opacity)。
+  Additive は alpha 0 を出すので透過率を変えない(背景が暗くならない)。
+- **合成**(`SeparateTranslucencyCompositePass`、PostProcess): DOF → MB の**後**・Bloom の**前**に `scene.rgb × layer.a + layer.rgb`
+  (コンピュート。ポストの出力は UAV 専用で RTV が無い)。scene の alpha は素通し。
+  - DOF / MB の後 = 層は背景の深度・速度で処理されない。層自身もボケず流れない(粒は「常に合焦・シャッター無し」= 一般的な妥協)。
+  - Bloom の前 = 発光する粒はブルームに乗る。`r.Bloom.Async` のピラミッドは DOF 前の HDR から積むので、async 時は層の輝点はブルームに乗らない(既知)。
+- **TAA を受けない**(ジッタ無しで描くので幾何エッジは AA なし)。ガラスのような大きな面には向かない = 既定は Off(従来どおり DOF 前)。
+  粒・火花・小さな板に使う。
+
+### 変更一覧
+| 場所 | 変更 |
+|---|---|
+| `MaterialProduct.h` / `ResMaterial` | flags bit3 `kMaterialProductFlagTranslucencyAfterDof` / `TranslucencyAfterDof()` |
+| C# `MaterialOutputNode` / `SlangMaterialCompiler` / `MaterialBake` / `MaterialGraphDocument` | Composite After DOF(半透明だけ bit3。保存の写し) |
+| `MaterialShaderCache` | `separateLayer`(PipelineKey に加える。alpha = Zero / InvSrcAlpha) |
+| `MeshMaterialBinding::translucentAfterDof` / `MaterialBindingCache` | forward / mirrored / 粒 3 種の PSO を層用で作る |
+| `RendererDrawListTags::TranslucentAfterDof` / `CollectNode` / `DrawListsProduct::translucentAfterDof` | 収集・ソート・コピー |
+| `MeshFeature` / `EffectFeature`(`SetRendererMaterial(..., afterDof)`)| リストの振り分けと unjittered の b1 |
+| `TranslucentPass::AddSeparateLayerPass` / `TranslucentNode`(Produces SeparateTranslucency) | 層の生成 |
+| `Post/SeparateTranslucencyCompositePass` / `Passes/SeparateTranslucencyComposite.slang` / `PostProcessNode` | 合成 |
+
+### 検証
+- `PostProcessPassTest.SeparateTranslucencyCompositeBlendsLayerOverScene`: クリア値の画素は scene 素通し、透過率 0.5 + 0.25 の画素は
+  白 → 0.75 / 黒 → 0.25、alpha 素通し。
+- C# `MaterialCookerTests.Cook_WritesProductFlags_TwoSidedAndUsesSubsurface`: Translucent + Composite After DOF で bit3、Opaque では載らない。
+- `MaterialProductBlobTest.FlagBitsMatchCookWriter`: bit3 = 0x8 とビットの非重複。
+- RenderCheck の既存シナリオは Composite After DOF のマテリアルを持たないので、層は作られない(= 従来と同じ絵)。
+
+### 残
+MB だけ除外して DOF は受ける、の分離(今は 1 つの選択)。層への TAA(reactive mask と一緒に検討)。半透明の屈折(§7 T3)。

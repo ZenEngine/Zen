@@ -125,6 +125,12 @@ namespace zen
 		*/
 		bool translucent{ false };
 		/**
+		* 半透明を DOF / モーションブラーの後に合成する(product flags bit3。分離半透明。TranslucencyPass.md §10)。
+		* true のサブメッシュは TranslucentAfterDof リストへ提出し、forwardPipeline / forwardMirroredPipeline / particle*Pipeline は
+		* 別の層へ描くブレンド(alpha = 透過率を蓄積)で作られている。packet の b1 は unjittered の per-view 定数(TAA の後で合成するため)。
+		*/
+		bool translucentAfterDof{ false };
+		/**
 		* 水面(SingleLayerWater)か。true のサブメッシュは Water リストへ forwardPipeline
 		* (MaterialVertexPath::WaterForward = 深度書き + velocity MRT)で提出し、GBuffer/ShadowDepth/
 		* Translucent へは載せない。push 定数の gPrevVertexBufferIndex に overridePrevVertexSrv を載せる。

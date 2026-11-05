@@ -333,6 +333,12 @@ namespace zen
 		/** VisBuffer のリゾルブがベースカラーを sRGB へ符号化して書く(product flags bit2)。false = 旧 cooked のリゾルブ(線形で書く = 使えない)。 */
 		[[nodiscard]] bool ResolveWritesSrgbBaseColor() const noexcept { return _resolveWritesSrgbBaseColor; }
 
+		/**
+		* 半透明を DOF / モーションブラーの後に合成する(product flags bit3。分離半透明。TranslucencyPass.md §10)。
+		* 半透明(IsTranslucent)のときだけ意味を持つ。ランタイムは別の層へ描く PSO(alpha = 透過率を蓄積)と TranslucentAfterDof リストを選ぶ。
+		*/
+		[[nodiscard]] bool TranslucencyAfterDof() const noexcept { return _translucencyAfterDof; }
+
 		/** プロファイルの枠番号の欄が無いときの SubsurfaceProfileOffset の値。 */
 		static constexpr uint32_t kNoSubsurfaceProfileOffset{ 0xFFFFFFFFu };
 
@@ -383,6 +389,7 @@ namespace zen
 		bool _twoSided{ false };
 		bool _usesSubsurface{ false };
 		bool _resolveWritesSrgbBaseColor{ false };
+		bool _translucencyAfterDof{ false };
 		Guid _subsurfaceProfile{};
 		uint32_t _subsurfaceProfileOffset{ kNoSubsurfaceProfileOffset };
 		Guid _cookedSubsurfaceProfile{}; // cook 済みインスタンスのプロファイルの上書き(無効 = 根の指定のまま。Link で適用)

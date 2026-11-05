@@ -79,6 +79,11 @@ struct SsrConstants
     uint quadOffsetY;
     uint hitWorldUav;       // ヒットレコード 2(RGBA32F: 交点の world(unjittered 復元), pdf。pdf 0 = 色なし)
     uint hitWorldSrv;
+
+    uint velocitySrv;       // Velocity(RG16F・UV 差 cur−prev。無効 = カメラ再投影のみ)。trace(交点の前フレーム色)と temporal(反射面の履歴)が読む
+    uint _padSsr0;
+    uint _padSsr1;
+    uint _padSsr2;
 };
 ConstantBuffer<SsrConstants> gSsr : register(b2);
 
@@ -126,6 +131,32 @@ float3 ReconstructWorldUnjittered(float2 uv, float depth)
     const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     const float4 world = mul(gSsr.invViewProjUnjittered, float4(ndc, depth, 1.0));
     return world.xyz / world.w;
+}
+
+/**
+* 画素の前フレーム UV。velocity があり非ゼロならその画素は動体(メッシュ / スキン / 風の植生 / 水面)なので velocity で、
+* ゼロ(静止物・空)なら prevViewProj(unjittered)のカメラ再投影で求める(TAA の使い分けと同じ)。
+* 範囲外・カメラ背後は (2,2)(呼び出し側の範囲判定で必ず捨てられる値)。
+*/
+float2 PreviousUv(int2 pixel, float2 uv, float depth)
+{
+    if (gSsr.velocitySrv != kInvalidIndex)
+    {
+        Texture2D<float2> velocityTex = (DescriptorHandle<Texture2D<float2>>)gSsr.velocitySrv;
+        const float2 velocity = velocityTex.Load(int3(pixel, 0));
+        if (any(velocity != 0.0))
+        {
+            return uv - velocity;
+        }
+    }
+    const float3 worldPos = ReconstructWorldUnjittered(uv, depth);
+    const float4 prevClip = mul(gSsr.prevViewProj, float4(worldPos, 1.0));
+    if (prevClip.w <= 1.0e-4)
+    {
+        return float2(2.0, 2.0);
+    }
+    const float2 prevNdc = prevClip.xy / prevClip.w;
+    return float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
 }
 
 /** world → (uv, depth)。w <= 0(カメラ背後)は呼び出し側で先にクリップしておくこと。 */
@@ -258,16 +289,14 @@ SsrHitRecord TraceRay(int2 pixel)
     // 持つので上限クランプは結果をほぼ変えない)。
     // 交点の world を復元し(prevViewProj = unjittered と組むので unjittered で)、交点の色 = 前フレーム HDR を
     // 交点の再投影位置で引く(1 フレーム遅れの標準トリック)。レイ 1 本につき 1 回 = resolve の各タップで繰り返さない。
+    // 交点が動体なら velocity で再投影する(カメラ再投影だと動く物の映り込みが前フレームの背景の色を拾う)。
     SsrHitRecord record;
-    const float hitDepth = LoadDepth(hitPixel);
-    const float3 hitWorld = ReconstructWorldUnjittered(hitUv, max(hitDepth, 1.0e-7));
+    const float hitDepth = max(LoadDepth(hitPixel), 1.0e-7);
+    const float3 hitWorld = ReconstructWorldUnjittered(hitUv, hitDepth);
     record.color = float4(0.0, 0.0, 0.0, confidence);
     record.world = float4(hitWorld, 0.0); // pdf 0 = 色なし(下で取れたら pdf を入れる)
-    const float4 prevClip = mul(gSsr.prevViewProj, float4(hitWorld, 1.0));
-    if (prevClip.w > 1.0e-4)
     {
-        const float2 prevNdc = prevClip.xy / prevClip.w;
-        const float2 prevUv = float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+        const float2 prevUv = PreviousUv(hitPixel, hitUv, hitDepth);
         if (all(prevUv >= float2(0.0, 0.0)) && all(prevUv <= float2(1.0, 1.0)))
         {
             Texture2D<float4> prevColor = (DescriptorHandle<Texture2D<float4>>)gSsr.prevColorSrv;
@@ -577,19 +606,11 @@ void CsSsrTemporal(uint3 dispatchThreadId : SV_DispatchThreadID)
         return;
     }
 
-    // サーフェス再投影(反射面自身の動き。映り込み内容の動きまでは追わない = 標準の妥協点)。
-    // prevViewProj(unjittered)と揃えるため unjittered 空間で復元する。
+    // サーフェス再投影(反射面自身の動き。映り込み内容の動きは trace 側の交点の再投影が担う)。
+    // 動体は velocity、静止物は prevViewProj(unjittered)のカメラ再投影(PreviousUv)。
     const float2 screenSize = float2(float(gSsr.width), float(gSsr.height));
     const float2 uv = (float2(pixel) + 0.5) / screenSize;
-    const float3 worldPos = ReconstructWorldUnjittered(uv, depth);
-    const float4 prevClip = mul(gSsr.prevViewProj, float4(worldPos, 1.0));
-    if (prevClip.w <= 1.0e-4)
-    {
-        output[pixel] = current;
-        return;
-    }
-    const float2 prevNdc = prevClip.xy / prevClip.w;
-    const float2 prevUv = float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    const float2 prevUv = PreviousUv(pixel, uv, depth);
     if (any(prevUv < float2(0.0, 0.0)) || any(prevUv > float2(1.0, 1.0)))
     {
         output[pixel] = current;

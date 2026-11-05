@@ -16,7 +16,8 @@ namespace zen
 {
 	void SsrNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
-		builder.Phase(RenderPhase::BeforeLighting, 10).Requires<GBufferProduct>().Produces<SsrProduct>();
+		// Velocity(AfterGBuffer+20)は Optional: あれば反射面の履歴と交点の前フレーム色を動体の速度で再投影する。
+		builder.Phase(RenderPhase::BeforeLighting, 10).Requires<GBufferProduct>().Optional<VelocityProduct>().Produces<SsrProduct>();
 	}
 
 	SsrNode::SsrNode(const RenderPipelineBuildContext& context)
@@ -51,8 +52,9 @@ namespace zen
 		{
 			return;
 		}
-		const SsrInputs inputs{ gbufferProduct.textures.depth, gbufferProduct.textures.normal, gbufferProduct.textures.rm };
-				ctx.Write<SsrProduct>(ssrPass->AddPasses(ctx.graph, ctx.view, inputs, ctx.width, ctx.height,
+		const SsrInputs inputs{ gbufferProduct.textures.depth, gbufferProduct.textures.normal, gbufferProduct.textures.rm,
+			OptionalProduct<VelocityProduct>(ctx) };
+		ctx.Write<SsrProduct>(ssrPass->AddPasses(ctx.graph, ctx.view, inputs, ctx.width, ctx.height,
 			ctx.state.ssrColorHistory, ctx.state.ssrHistory));
 	}
 

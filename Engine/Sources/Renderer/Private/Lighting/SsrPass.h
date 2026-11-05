@@ -14,12 +14,17 @@ namespace zen
 	class PsoCache;
 	class ShaderLibrary;
 
-	/** SSR の入力(G-Buffer 一式)。 */
+	/** SSR の入力(G-Buffer 一式 + 任意の velocity)。 */
 	struct SsrInputs final
 	{
 		RGTextureHandle depth{};
 		RGTextureHandle normal{};
 		RGTextureHandle roughnessMetallic{};
+		/**
+		* Velocity(RG16F・UV 差 cur−prev。無効 = カメラ再投影のみ)。有効なら、反射面の履歴の再投影と交点の
+		* 前フレーム色の取得で、非ゼロの画素は velocity を使い、ゼロ(静止物・空)は prevViewProj のカメラ再投影へ倒す(TAA と同じ使い分け)。
+		*/
+		RGTextureHandle velocity{};
 	};
 
 	/**

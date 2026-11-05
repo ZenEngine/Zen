@@ -19,6 +19,12 @@ namespace zen
 		*/
 		extern ZNRENDERER_API const DrawListTag Translucent;
 		/**
+		* DOF / モーションブラーの後に合成する半透明(分離半透明。TranslucencyPass.md §10)。提出 = MeshFeature / EffectFeature
+		* (マテリアルの Composite After DOF = product flags bit3)、消費 = TranslucentPass::AddSeparateLayerPass(Translucent と同じ位置で
+		* 別の層へ描く)。sortKey は Translucent と同じ。PSO は層用のブレンド(alpha = 透過率の蓄積)、b1 は unjittered の per-view 定数。
+		*/
+		extern ZNRENDERER_API const DrawListTag TranslucentAfterDof;
+		/**
 		* 水面 forward(Ocean.md)。提出 = MeshFeature(MeshMaterialBinding::water)、消費 = WaterPass
 		* (スカイ/雲の後・半透明の前)。深度 + velocity を書く準不透明で、CSM/雲影/クラスタライトを b2 で受ける。
 		*/

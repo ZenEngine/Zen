@@ -194,9 +194,10 @@ namespace zen
 			changed = false;
 			const size_t errorsBefore{ plan->errors.size() };
 
-			// 4a) producer / provider 表(enabled のみ)。同じ分岐で重複する producer は後着を外す。
+			// 4a) producer / provider / modifier 表(enabled のみ)。同じ分岐で重複する producer は後着を外す。
 			std::unordered_map<uint32_t, std::vector<size_t>> producerOf{};
 			std::unordered_map<uint32_t, std::vector<size_t>> providerOf{};
+			std::unordered_map<uint32_t, std::vector<size_t>> modifierOf{}; // Modifies / ModifiesIfPresent(読み手への順序辺に使う)
 			std::unordered_map<uint32_t, size_t> byId{};
 			for (size_t i{ 0 }; i < n; ++i)
 			{
@@ -205,6 +206,13 @@ namespace zen
 					continue;
 				}
 				byId.emplace(entries[i].declaration.id.GetValue(), i);
+				for (const std::vector<StringId>* list : { &entries[i].declaration.modifies, &entries[i].declaration.modifiesIfPresent })
+				{
+					for (const StringId product : *list)
+					{
+						modifierOf[product.GetValue()].push_back(i);
+					}
+				}
 				for (const StringId product : entries[i].declaration.produces)
 				{
 					std::vector<size_t>& list{ producerOf[product.GetValue()] };
@@ -369,6 +377,19 @@ namespace zen
 								addEdge(producer, i, i);
 							}
 						}
+						// 差し替え(Modifies)→ 読み手: 位相キーが前の modifier は、この読み手より前に走ることを**辺**で固定する
+						// (優先度の並びだけに任せない)。読み手が「差し替え前」を読みたいなら位相キーを modifier より前に置く。
+						// 同じ位相キーは 4d で曖昧(エラー)。modifier 同士の辺にもなる(差し替えの連鎖の順序)。
+						if (const auto it{ modifierOf.find(product.GetValue()) }; it != modifierOf.end())
+						{
+							for (const size_t modifier : it->second)
+							{
+								if (modifier != i && OrderLess(entries[modifier].declaration, d))
+								{
+									addEdge(modifier, i, i);
+								}
+							}
+						}
 					}
 				}
 				for (const StringId capability : d.requiresCapabilities)
@@ -417,15 +438,12 @@ namespace zen
 				{
 					return entries[i].enabled && Includes(entries[i].declaration.branches, branch);
 				};
-				// 辺を張った時点の所属(曖昧判定で外れたノードも、この反復では辺の解放のために走査する)。
-				std::vector<uint8_t> member(n, 0);
-				for (size_t i{ 0 }; i < n; ++i)
-				{
-					member[i] = inBranch(i) ? 1 : 0;
-				}
+				// この分岐の曖昧判定が何かを外したら、辺を張り直すために収束ループへ戻る(外したノードの辺を残したまま
+				// ソートすると、そのノードを含む循環に巻き込まれた残存ノードまで循環として外れる)。
+				const size_t errorsBeforeBranch{ plan->errors.size() };
 				for (const Edge& edge : edges)
 				{
-					if (member[edge.before] != 0 && member[edge.after] != 0)
+					if (inBranch(edge.before) && inBranch(edge.after))
 					{
 						successors[edge.before].push_back(edge.after);
 						++indegree[edge.after];
@@ -469,10 +487,57 @@ namespace zen
 						}
 					}
 				}
+				// 曖昧な読み手: 差し替える(Modifies)ノードと同じ位相キーで成果を読み、到達関係が無い = 差し替え前後のどちらを
+				// 読むか優先度では決まらない。後着(Recipe 順)を外す(読み手でも modifier でも)。
+				for (size_t i{ 0 }; i < n; ++i)
+				{
+					if (!inBranch(i))
+					{
+						continue;
+					}
+					for (const std::vector<StringId>* list : { &entries[i].declaration.required, &entries[i].declaration.optional })
+					{
+						for (const StringId product : *list)
+						{
+							const auto it{ modifierOf.find(product.GetValue()) };
+							if (it == modifierOf.end())
+							{
+								continue;
+							}
+							for (const size_t modifier : it->second)
+							{
+								if (modifier == i || !inBranch(modifier) || !SameOrderKey(entries[modifier].declaration, entries[i].declaration))
+								{
+									continue;
+								}
+								if (!Reaches(successors, modifier, i) && !Reaches(successors, i, modifier))
+								{
+									const size_t later{ entries[i].recipeIndex > entries[modifier].recipeIndex ? i : modifier };
+									fail(entries[later], u8"成果 '" + ToU8(product) + u8"' を読む '" + ToU8(entries[i].declaration.id)
+										+ u8"' と差し替える '" + ToU8(entries[modifier].declaration.id)
+										+ u8"' の順序が曖昧です(同じ位相キーで After/Before の関係が無い。順序を明示する)");
+									break;
+								}
+							}
+							if (!entries[i].enabled)
+							{
+								break;
+							}
+						}
+						if (!entries[i].enabled)
+						{
+							break;
+						}
+					}
+				}
+				if (plan->errors.size() != errorsBeforeBranch)
+				{
+					break; // 外したノードの辺が successors/indegree に残っている。4a から張り直す(changed = true)
+				}
 				std::vector<size_t> ready{};
 				for (size_t i{ 0 }; i < n; ++i)
 				{
-					if (member[i] != 0 && indegree[i] == 0)
+					if (inBranch(i) && indegree[i] == 0)
 					{
 						ready.push_back(i);
 					}
@@ -484,10 +549,7 @@ namespace zen
 					const auto best{ std::min_element(ready.begin(), ready.end(), better) };
 					const size_t i{ *best };
 					ready.erase(best);
-					if (inBranch(i)) // 曖昧判定で外れたノードは列に入れない(辺は残っているので後続の解放だけ行う)
-					{
-						sorted.push_back(static_cast<uint32_t>(i));
-					}
+					sorted.push_back(static_cast<uint32_t>(i));
 					for (const size_t s : successors[i])
 					{
 						if (--indegree[s] == 0)

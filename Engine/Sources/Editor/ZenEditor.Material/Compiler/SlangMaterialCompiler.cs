@@ -117,6 +117,12 @@ namespace ZenEditor.Material.Compiler
         public bool TwoSided { get; init; }
 
         /// <summary>
+        /// 半透明を DOF / モーションブラーの後に合成する(出力ノードの Composite After DOF。半透明のときだけ true)。
+        /// ソースには焼かれず product の flags(bit3)へ載る(TranslucencyPass.md §10)。
+        /// </summary>
+        public bool TranslucencyAfterDof { get; init; }
+
+        /// <summary>
         /// デカール(Blend Mode = Decal)が書く出力の組(<see cref="DecalWrites"/>)。つないだピンから決まり、デカールの PS の
         /// writes 引数に焼かれる(つないでいない出力は書かない。Docs/Design/Decal.md §3.1)。デカール以外は None。
         /// </summary>
@@ -328,6 +334,7 @@ namespace ZenEditor.Material.Compiler
                 // 両面は水以外(半透明も cull None + 裏面の法線反転。LitTranslucency.md §2.4)。
                 TwoSided = graph.Output.TwoSided
                     && graph.Output.BlendMode is not (MaterialBlendMode.SingleLayerWater or MaterialBlendMode.Decal),
+                TranslucencyAfterDof = graph.Output.IsCompositeAfterDepthOfFieldActive, // 半透明だけ(flags bit3)
                 DecalWrites = decalWrites,
                 UsesSubsurface = graph.Output.IsSubsurfaceActive,
                 UsesSubsurfaceProfileSlot = graph.Output.IsSubsurfaceProfileActive,

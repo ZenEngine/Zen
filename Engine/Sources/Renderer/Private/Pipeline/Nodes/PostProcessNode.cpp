@@ -9,6 +9,7 @@
 #include "../../Post/BloomPass.h"
 #include "../../Post/DepthOfFieldPass.h"
 #include "../../Post/MotionBlurPass.h"
+#include "../../Post/SeparateTranslucencyCompositePass.h"
 #include "../../Post/VelocityPass.h"
 #include "../../Lighting/SsrPass.h"
 
@@ -35,7 +36,9 @@ namespace zen
 		builder.Phase(RenderPhase::BeforePostProcess, 10) // Taa(priority 0)の後
 			.Requires<SceneColorProduct>().Requires<SceneDepthProduct>().Requires<DrawListsProduct>().Requires<MeshletCullProduct>()
 			.Optional<SsrProduct>().Optional<ThinLayerProduct>().Optional<PathTracerStateProduct>()
-			.Modifies<SceneColorProduct>().ModifiesIfPresent<VelocityProduct>();
+			.Optional<SeparateTranslucencyProduct>() // DOF 後に合成する半透明の層(Translucent ノード。TranslucencyPass.md §10)
+			.Modifies<SceneColorProduct>().ModifiesIfPresent<VelocityProduct>()
+			.Produces<PreBloomSceneColorProduct>(); // 測光入力(Bloom 合成前の HDR)。Exposure / LocalExposure が読む
 	}
 
 	PostProcessNode::PostProcessNode(const RenderPipelineBuildContext& context)
@@ -44,6 +47,7 @@ namespace zen
 		_bloomPass = std::make_unique<BloomPass>(context.device, context.shaders, context.psoCache);
 		_depthOfFieldPass = std::make_unique<DepthOfFieldPass>(context.device, context.shaders, context.psoCache);
 		_motionBlurPass = std::make_unique<MotionBlurPass>(context.device, context.shaders, context.psoCache);
+		_separateTranslucencyComposite = std::make_unique<SeparateTranslucencyCompositePass>(context.device, context.shaders, context.psoCache);
 	}
 
 	PostProcessNode::~PostProcessNode()
@@ -56,7 +60,7 @@ namespace zen
 		const bool pathTracerActive{ OptionalProduct<PathTracerStateProduct>(ctx).active };
 		const DrawListsProduct::Type& drawLists{ ctx.Read<DrawListsProduct>() };
 		const MeshletCullProduct::Type& meshletCullProduct{ ctx.Read<MeshletCullProduct>() };
-		const RGTextureHandle velocityProduct{ OptionalProduct<VelocityProduct>(ctx) };
+		RGTextureHandle velocityProduct{ OptionalProduct<VelocityProduct>(ctx) };
 		const RGTextureHandle thinLayer{ OptionalProduct<ThinLayerProduct>(ctx) };
 		const RGTextureHandle sceneColorIn{ ctx.Read<SceneColorProduct>() };
 		const RGTextureHandle sceneDepthIn{ ctx.Read<SceneDepthProduct>() };
@@ -119,9 +123,11 @@ namespace zen
 			const MotionBlurParams& motionBlur{ pp.Get<MotionBlurParams>() };
 			if (viewSettings.IsShown(ShowFlags::MotionBlur) && motionBlur.IsActive() && _motionBlurPass != nullptr)
 			{
-				if (!velocityProduct.IsValid())
+				// 通常は VelocityNode(AfterGBuffer)がモーションブラー有効時も作っている。無い経路(VelocityNode 不在の Recipe 等)の保険。
+				// 作った実体を MB の入力に使う(成果へ書くだけでローカル変数を更新しないと、MB は無効入力として色を素通しする)。
+				if (!velocityProduct.IsValid() && velocityPass != nullptr)
 				{
-					ctx.Write<VelocityProduct>(velocityPass->AddPass(graph, sceneDepth, velocityPackets, view,
+					velocityProduct = ctx.Write<VelocityProduct>(velocityPass->AddPass(graph, sceneDepth, velocityPackets, view,
 						meshletVelocityDraw.capacity > 0 ? &meshletVelocityDraw : nullptr));
 				}
 				MotionBlurInputs inputs{};
@@ -132,8 +138,19 @@ namespace zen
 					}
 		}
 
+		// ---- 分離半透明(TranslucencyPass.md §10): DOF / モーションブラーの**後**・Bloom の**前**に重ねる = 背景の深度・速度で
+		//      ボケたり流れたりしない。Bloom 前なので発光する粒はにじむ(r.Bloom.Async のピラミッドは DOF 前の HDR から積むため
+		//      async 時は層の輝点はブルームに乗らない)。層は Translucent ノードが PT 無効のときだけ作る。 ----
+		const RGTextureHandle separateTranslucency{ OptionalProduct<SeparateTranslucencyProduct>(ctx) };
+		if (separateTranslucency.IsValid())
+		{
+			sceneColor = _separateTranslucencyComposite->AddPass(graph, sceneColor, separateTranslucency, ctx.width, ctx.height);
+		}
+
 		// ---- Bloom: TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。r.Bloom 0 は解決側で strength 0 に畳み込み済み。 ----
-		// 自動露出は bloom 合成後を計測する(strength≈4% の一様加算なので実害なし)。
+		// 自動露出 / ローカル露出は **bloom 合成前**を計測する(PreBloomSceneColor)。ブルームは輝点の周辺に偏って乗るので、
+		// 合成後を測ると露出がブルーム量に、ブルーム量が露出に依存するフィードバックになり、適応が揺れる。
+		ctx.Write<PreBloomSceneColorProduct>(sceneColor);
 		if (bloomAsync)
 		{
 			sceneColor = _bloomPass->AddCompositePass(graph, sceneColor, bloomPyramid, view, bloom); // ピラミッドは上で async 済み

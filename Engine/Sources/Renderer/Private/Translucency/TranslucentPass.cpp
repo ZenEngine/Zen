@@ -25,6 +25,7 @@ namespace zen
 	{
 		// Renderer モジュールのタグ payout(static init。提出側/消費側はこの const で合流する)。
 		const DrawListTag Translucent{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"translucent" }) };
+		const DrawListTag TranslucentAfterDof{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"translucentAfterDof" }) };
 		const DrawListTag Water{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"water" }) };
 		const DrawListTag ShadowReceiver{ GetDrawListTagRegistry().AcquireTag(StringId{ u8"shadowReceiver" }) };
 	}
@@ -152,12 +153,44 @@ namespace zen
 		RGTextureHandle sceneDepth, RenderView& view, Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting,
 		const RGTextureHandle oceanCopyColor, const RGTextureHandle oceanCopyDepth)
 	{
-		// b0/b1 は packet が運ぶ。パスは b2(TranslucentPassConstants: シーン深度 SRV = ソフトフェード)を全 packet の前に 1 回だけ設定する。
 		if (packets.empty())
 		{
 			return sceneColor; // 半透明なし = パス自体を積まない(恒常コスト 0)
 		}
+		// SceneColorHdr へ Load で重ねる(premultiplied。alpha は温存 = PSO 側 Zero/One)。
+		return AddDrawPass(graph, u8"Translucent", sceneColor, rhi::RenderTargetAction::Load_Store, LinearColor{},
+			sceneDepth, view, packets, lighting, oceanCopyColor, oceanCopyDepth);
+	}
 
+	RGTextureHandle TranslucentPass::AddSeparateLayerPass(RenderGraph& graph, RGTextureHandle sceneDepth, RenderView& view,
+		Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting)
+	{
+		if (packets.empty())
+		{
+			return RGTextureHandle{}; // 層なし = PostProcess は合成を積まない
+		}
+		// 層(TranslucencyPass.md §10): rgb = premultiplied の色(クリア 0)/ a = 透過率(クリア 1。PSO が dst.a × (1 − src.a) で蓄積)。
+		// 形式は SceneColorHdr と同じ(半透明 forward PSO の RTV 契約を共有する)。
+		rhi::TextureDesc layerDesc{};
+		layerDesc.width = view.Width();
+		layerDesc.height = view.Height();
+		layerDesc.format = kSceneColorHdrFormat;
+		layerDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+		layerDesc.clearColor[0] = 0.0f;
+		layerDesc.clearColor[1] = 0.0f;
+		layerDesc.clearColor[2] = 0.0f;
+		layerDesc.clearColor[3] = 1.0f;
+		const RGTextureHandle layer{ graph.CreateTexture(u8"SeparateTranslucency", layerDesc) };
+		return AddDrawPass(graph, u8"TranslucentAfterDof", layer, rhi::RenderTargetAction::Clear_Store,
+			LinearColor{ 0.0f, 0.0f, 0.0f, 1.0f }, sceneDepth, view, packets, lighting, RGTextureHandle{}, RGTextureHandle{});
+	}
+
+	RGTextureHandle TranslucentPass::AddDrawPass(RenderGraph& graph, const char8_t* passName, const RGTextureHandle target,
+		const rhi::RenderTargetAction targetAction, const LinearColor& clearColor, const RGTextureHandle sceneDepth, RenderView& view,
+		Span<const DrawPacket> packets, const TranslucentLightingInputs& lighting,
+		const RGTextureHandle oceanCopyColor, const RGTextureHandle oceanCopyDepth)
+	{
+		// b0/b1 は packet が運ぶ。パスは b2(TranslucentPassConstants: シーン深度 SRV = ソフトフェード)を全 packet の前に 1 回だけ設定する。
 		struct TranslucentPassData
 		{
 			RGTextureHandle output{};
@@ -167,11 +200,12 @@ namespace zen
 			TranslucentLightingReads lighting{};
 		};
 		const TranslucentPassData& pass{ graph.AddRasterPass<TranslucentPassData>(
-			u8"Translucent",
+			passName,
 			[&](RasterPassBuilder& builder, TranslucentPassData& passData)
 			{
-				passData.output = builder.UseColorTarget(
-					graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
+				passData.output = targetAction == rhi::RenderTargetAction::Clear_Store
+					? builder.UseColorTarget(graph.CreateRTV(target), targetAction, clearColor)
+					: builder.UseColorTarget(graph.CreateRTV(target), targetAction);
 				// 深度は read-only(テストのみ)。半透明は深度を書かない(TranslucencyPass.md §2)。
 				(void)builder.UseDepthTarget(graph.CreateDSV(sceneDepth),
 					rhi::DepthStencilTargetAction::Load_Store, 0.0f, /*readOnly=*/true);
@@ -203,8 +237,8 @@ namespace zen
 				static_assert(sizeof(constants.lighting) == sizeof(light), "LightingPassConstants のネストと遅延ミラーのレイアウトが一致すること");
 				std::memcpy(&constants.lighting, &light, sizeof(light));
 				UploadPassConstants(*device, commandContext, constants);
-				// TAA 前の HDR 段 = ジッタあり座標で描く(unjittered 規約は TAA 後オーバーレイのもの)。
-				// PSO/b0/b1 は packet が運ぶ(遠→手前ソート済み。GBuffer リストと同じ規約)。
+				// PSO/b0/b1 は packet が運ぶ(遠→手前ソート済み。GBuffer リストと同じ規約)。SceneColorHdr へ描く packet は
+				// TAA 前の HDR 段 = ジッタあり座標、分離半透明の層の packet は TAA 後に合成するので unjittered の b1(提出側が選ぶ)。
 				for (const DrawPacket& packet : passData.packets)
 				{
 					packet.Execute(commandContext);

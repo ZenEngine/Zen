@@ -405,14 +405,16 @@ namespace zen
 			binding.translucent = true;
 			// 両面の半透明は cull None の PSO + PS の裏面法線反転(push の gMaterialFlags bit0。LitTranslucency.md §2.4)。
 			binding.twoSided = material.TwoSided();
+			// DOF 後の合成(分離半透明。TranslucencyPass.md §10): 別の層へ描く PSO(alpha = 透過率の蓄積)を選ぶ。
+			binding.translucentAfterDof = material.TranslucencyAfterDof();
 			// 生成失敗/空は DefaultPipeline(TranslucentForward)= マゼンタ 50% で描画継続。
 			// 鏡映バリアントは**ここで同時作成**する(DXIL は下の EvictCpuBulk で解放されるため遅延不可)。
 			binding.forwardPipeline = _shaders.GetOrCreate(material.SourceHash(),
 				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader,
-				/*mirrored*/ false, binding.twoSided);
+				/*mirrored*/ false, binding.twoSided, binding.translucentAfterDof);
 			binding.forwardMirroredPipeline = _shaders.GetOrCreate(material.SourceHash(),
 				material.ForwardPixelShader(), MaterialVertexPath::TranslucentForward, vertexShader,
-				/*mirrored*/ true, binding.twoSided);
+				/*mirrored*/ true, binding.twoSided, binding.translucentAfterDof);
 			if (!binding.forwardPipeline.IsValid())
 			{
 				binding.forwardPipeline = _shaders.DefaultPipeline(MaterialVertexPath::TranslucentForward);
@@ -428,11 +430,14 @@ namespace zen
 			if (material.HasParticlePixelShader())
 			{
 				binding.particlePipeline = _shaders.GetOrCreate(material.SourceHash(),
-					material.ParticlePixelShader(), MaterialVertexPath::ParticleSprite, Span<const std::byte>{});
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleSprite, Span<const std::byte>{},
+					/*mirrored*/ false, /*twoSided*/ false, binding.translucentAfterDof);
 				binding.particleMeshPipeline = _shaders.GetOrCreate(material.SourceHash(),
-					material.ParticlePixelShader(), MaterialVertexPath::ParticleMesh, Span<const std::byte>{});
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleMesh, Span<const std::byte>{},
+					/*mirrored*/ false, /*twoSided*/ false, binding.translucentAfterDof);
 				binding.particleRibbonPipeline = _shaders.GetOrCreate(material.SourceHash(),
-					material.ParticlePixelShader(), MaterialVertexPath::ParticleRibbon, Span<const std::byte>{});
+					material.ParticlePixelShader(), MaterialVertexPath::ParticleRibbon, Span<const std::byte>{},
+					/*mirrored*/ false, /*twoSided*/ false, binding.translucentAfterDof);
 			}
 			_bindings.emplace(guid, binding);
 			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。

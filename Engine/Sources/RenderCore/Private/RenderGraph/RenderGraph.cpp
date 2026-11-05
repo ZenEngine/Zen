@@ -452,10 +452,11 @@ namespace zen
 		CVarInt GCVarWaitAtDependency{ u8"r.RenderGraph.WaitAtDependency", 1,
 			u8"RenderGraph のキュー間 GPU 待ちの位置: 0=バッチ先頭で全部待つ(従来) 1=依存する最初のパスの直前(提出を待ち点で分ける)" };
 		// 切り分け用(既定 0)。一時テクスチャを最後の使用パスで解放せず、グラフの実行後(ReleaseTransients)まで持つ = グラフ内のエイリアスを切る。
-		// 2 は加えて、最初の使用が読み取りの一時テクスチャ(未書き込みの内容を読む宣言)をログに出す。撮影の決定性の切り分け(MeshletCookQuality.md §78.5)。
+		// 2 は加えて、最初の使用が読み取りの一時テクスチャ(未書き込みの内容を読む宣言)を**毎フレーム**ログに出す。撮影の決定性の切り分け
+		// (MeshletCookQuality.md §78.5)。既定(0/1)でもテクスチャ名ごとに 1 回は警告する(エイリアス後の DISCARD でゴミを読む宣言バグ)。
 		CVarInt GCVarRenderGraphNoAliasing{ u8"r.RenderGraph.Debug.NoAliasing", 0,
 			u8"切り分け用: 0=最後の使用で一時テクスチャのメモリを解放(既定。後のパスがエイリアスする) 1=グラフの終わりまで解放しない(エイリアスなし) "
-			u8"2=1 + 最初の使用が読み取りの一時テクスチャをログに出す" };
+			u8"2=1 + 最初の使用が読み取りの一時テクスチャを毎フレームログに出す(0/1 でも名前ごとに 1 回は警告)" };
 	}
 
 	RenderGraph::RenderGraph(rhi::Device& device, RenderGraphResourcePool& pool, RenderGraphProfiler* profiler,
@@ -1151,7 +1152,10 @@ namespace zen
 					rhi::PipelineAccess target{ access.access };
 					if (!access.write)
 					{
-						if (GCVarRenderGraphNoAliasing.Get() >= 2)
+						// 既定でも名前ごとに 1 回は警告する(エイリアスしたページは DISCARD で再利用される = 未書き込みの読みはゴミ)。
+						// NoAliasing>=2 は毎フレーム(切り分け用)。
+						const bool firstTime{ _pool.NoteReadBeforeWriteTransient(record.name) };
+						if (firstTime || GCVarRenderGraphNoAliasing.Get() >= 2)
 						{
 							ZEN_LOG(LogRenderGraph, Warning, u8"RenderGraph: 一時テクスチャの最初の使用が読み取り(未書き込みの内容を読む): {Name} (pass: {Pass})",
 								record.name != nullptr ? record.name : u8"<unknown>", pass._name != nullptr ? pass._name : u8"<unknown>");

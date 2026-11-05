@@ -62,8 +62,11 @@ namespace
 		EXPECT_EQ(kMaterialProductFlagTwoSided, 0x1);
 		EXPECT_EQ(kMaterialProductFlagUsesSubsurface, 0x2);
 		EXPECT_EQ(kMaterialProductFlagResolveSrgbBaseColor, 0x4);
+		EXPECT_EQ(kMaterialProductFlagTranslucencyAfterDof, 0x8); // C# MaterialBake の bit3(Composite After DOF)
 		EXPECT_EQ(kMaterialProductFlagTwoSided & kMaterialProductFlagUsesSubsurface, 0) << "ビットが重ならない";
 		EXPECT_EQ((kMaterialProductFlagTwoSided | kMaterialProductFlagUsesSubsurface) & kMaterialProductFlagResolveSrgbBaseColor, 0) << "ビットが重ならない";
+		EXPECT_EQ((kMaterialProductFlagTwoSided | kMaterialProductFlagUsesSubsurface | kMaterialProductFlagResolveSrgbBaseColor)
+			& kMaterialProductFlagTranslucencyAfterDof, 0) << "ビットが重ならない";
 	}
 
 	// サブサーフェスのプロファイルの欄(SubsurfaceScattering.md §8.1)。書き手が設定しない product(この golden・マテリアル
