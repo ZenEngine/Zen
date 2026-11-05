@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -23,7 +24,7 @@ namespace zen
 		FxaaPass(const FxaaPass&) = delete;
 		FxaaPass& operator=(const FxaaPass&) = delete;
 
-		/** FXAA パスを graph へ積み、AA 済み LDR(B8G8R8A8)のハンドルを返す。 */
+		/** FXAA パスを graph へ積み、AA 済み LDR(入力と同じ形式 = B8G8R8A8 か R10G10B10A2)のハンドルを返す。 */
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
 			uint32_t width, uint32_t height);
 
@@ -39,7 +40,7 @@ namespace zen
 			rhi::TextureFormat format, rhi::PipelineHandle pipeline, float hdrLumaScale);
 
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};
+		LdrPipelines _pipeline{};
 		rhi::PipelineHandle _hdrPipeline{};
 	};
 }

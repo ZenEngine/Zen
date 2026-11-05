@@ -166,7 +166,7 @@ namespace zen
 			desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 			desc.blend[0].alphaOp = rhi::BlendOp::Add;
 			desc.debugName = u8"EditorIconPipeline";
-			_colorPipeline = psoCache.GetOrCreate(desc);
+			_colorPipeline = CreateLdrPipelines(psoCache, desc);
 		}
 
 		// ピッキング ID PSO。PickingPass の ID ターゲット(R32_Uint)+シーン深度(DSV)構成に一致させる。
@@ -429,8 +429,10 @@ namespace zen
 				const float depth{ (std::max)(clip.GetW(), 0.0f) };
 				uint32_t depthBits{ 0 };
 				std::memcpy(&depthBits, &depth, sizeof(depthBits));
-				DrawPacket packet{ DrawPacket::CreateDraw(
-					StringId{ u8"EditorIcon" }, _colorPipeline, 6, ~static_cast<uint64_t>(depthBits)) };
+				// PSO は packet が運ぶので、描く先(SceneOverlay の FinalColor = view の表示先の形式)をここで決める。
+				// 描く側(EditorIconPass)が描く先の形式と一致することを確かめる。
+				DrawPacket packet{ DrawPacket::CreateDraw(StringId{ u8"EditorIcon" },
+					_colorPipeline.For(LdrOutputFormat(view.GetDisplayOutput())), 6, ~static_cast<uint64_t>(depthBits)) };
 				packet.SetPushConstants(push);
 				view.AddDrawPacket(DrawListTags::EditorIcon, std::move(packet));
 			}

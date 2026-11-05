@@ -4,10 +4,13 @@
 //    (中途半端な状態を残さない)。
 //  - 切り替えた後も描いて Present できる(バックバッファの作り直しが正しい)。sRGB へ戻すと元の形式に戻る。
 //  - ディスプレイ情報: 窓が載っているモニタが特定できる。
+//  - SDR の形式(SetSdrFormat): 8 bit(B8G8R8A8)/ 10 bit(R10G10B10A2)を切り替えられ、HDR を挟んでも SDR へ戻ると保たれる。
+//    10 bit のバックバッファの画素の並び(R = 下位 10 bit)は撮影の変換(ConvertRgb10A2ToBgra8)の前提 = 読み戻して確かめる。
 #include "RhiTestFixture.h"
 
 #if defined(ZEN_RHI_D3D12)
 #include <Windows.h>
+#include <cstring>
 
 namespace zen::test
 {
@@ -105,6 +108,72 @@ namespace zen::test
 		ASSERT_TRUE(swapChain->SetColorSpace(rhi::SwapChainColorSpace::Srgb));
 		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::B8G8R8A8_Unorm);
 		EXPECT_EQ(Device().GetTextureDesc(swapChain->GetCurrentBackBuffer()).format, rhi::TextureFormat::B8G8R8A8_Unorm);
+		ClearAndPresent(Device(), *swapChain);
+	}
+
+	TEST_F(RhiTest, SwapChainSwitchesSdrBackBufferBetween8And10Bit)
+	{
+		const HiddenWindow window{};
+		ASSERT_NE(window.Get(), nullptr);
+		const std::unique_ptr<rhi::SwapChain> swapChain{ Device().CreateSwapChain(rhi::SwapChainDesc{
+			.width = 64, .height = 32, .format = rhi::TextureFormat::B8G8R8A8_Unorm, .windowHandle = window.Get(), .waitable = false }) };
+		ASSERT_NE(swapChain, nullptr);
+		EXPECT_EQ(swapChain->GetSdrFormat(), rhi::TextureFormat::B8G8R8A8_Unorm);
+
+		// sRGB の形式でない・SDR に使えない形式は拒否し、何も変えない。
+		EXPECT_FALSE(swapChain->SetSdrFormat(rhi::TextureFormat::R16G16B16A16_Float));
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::B8G8R8A8_Unorm);
+
+		// 10 bit: 形式が変わり、描いて Present できる。
+		ASSERT_TRUE(swapChain->SetSdrFormat(rhi::TextureFormat::R10G10B10A2_Unorm));
+		EXPECT_EQ(swapChain->GetColorSpace(), rhi::SwapChainColorSpace::Srgb);
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::R10G10B10A2_Unorm);
+		EXPECT_EQ(Device().GetTextureDesc(swapChain->GetCurrentBackBuffer()).format, rhi::TextureFormat::R10G10B10A2_Unorm);
+
+		// 画素の並び: (0.25, 0.75, 1.0, 1.0) でクリアして読み戻す = R 256 / G 767 / B 1023 / A 3(R が下位 10 bit)。
+		{
+			const rhi::TextureHandle backBuffer{ swapChain->GetCurrentBackBuffer() };
+			const rhi::TextureUploadLayout layout{ Device().GetTextureUploadLayout(backBuffer, 0) };
+			const rhi::BufferHandle readback{ Device().CreateBuffer({ .sizeInBytes = layout.totalBytes, .usage = rhi::BufferUsage::CopyDst,
+				.memory = rhi::MemoryAccess::Readback, .debugName = u8"SwapChain10BitReadback" }) };
+			rhi::CommandContext* context{ Device().AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->TextureLayoutBarrier({ .texture = backBuffer, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::Rtv });
+			rhi::RenderingInfo info{};
+			info.numColorAttachments = 1;
+			info.colorAttachments[0] = { .texture = backBuffer, .action = rhi::RenderTargetAction::Clear_Store,
+				.clearColor = LinearColor{ 0.25f, 0.75f, 1.0f, 1.0f } };
+			context->BeginRendering(info);
+			context->EndRendering();
+			context->TextureLayoutBarrier({ .texture = backBuffer, .before = rhi::PipelineAccess::Rtv, .after = rhi::PipelineAccess::CopySrc });
+			context->CopyTextureToBuffer(readback, 0, backBuffer, 0, 0);
+			context->TextureLayoutBarrier({ .texture = backBuffer, .before = rhi::PipelineAccess::CopySrc, .after = rhi::PipelineAccess::Present });
+			rhi::CommandContext* contexts[]{ context };
+			Device().WaitCpu(Device().GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			uint32_t packed{ 0 };
+			std::memcpy(&packed, Device().GetMappedAddress(readback), sizeof(packed));
+			EXPECT_EQ(packed & 0x3FFu, 256u) << "R(下位 10 bit)";
+			EXPECT_EQ((packed >> 10) & 0x3FFu, 767u) << "G";
+			EXPECT_EQ((packed >> 20) & 0x3FFu, 1023u) << "B";
+			EXPECT_EQ(packed >> 30, 3u) << "A(2 bit)";
+			Device().DestroyBuffer(readback);
+			swapChain->Present(0);
+		}
+
+		// HDR(scRGB)を挟んでも、SDR へ戻ると 10 bit のまま。HDR の間の SetSdrFormat は記録だけ(形式は FP16 のまま)。
+		ASSERT_TRUE(swapChain->SetColorSpace(rhi::SwapChainColorSpace::ScRgb));
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::R16G16B16A16_Float);
+		ASSERT_TRUE(swapChain->SetColorSpace(rhi::SwapChainColorSpace::Srgb));
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::R10G10B10A2_Unorm);
+		ASSERT_TRUE(swapChain->SetColorSpace(rhi::SwapChainColorSpace::ScRgb));
+		ASSERT_TRUE(swapChain->SetSdrFormat(rhi::TextureFormat::B8G8R8A8_Unorm));
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::R16G16B16A16_Float);
+		ASSERT_TRUE(swapChain->SetColorSpace(rhi::SwapChainColorSpace::Srgb));
+		EXPECT_EQ(swapChain->GetDesc().format, rhi::TextureFormat::B8G8R8A8_Unorm);
+
+		// サイズ変更後も 10 bit を保つ。
+		ASSERT_TRUE(swapChain->SetSdrFormat(rhi::TextureFormat::R10G10B10A2_Unorm));
+		ASSERT_TRUE(swapChain->Resize(48, 24));
+		EXPECT_EQ(Device().GetTextureDesc(swapChain->GetCurrentBackBuffer()).format, rhi::TextureFormat::R10G10B10A2_Unorm);
 		ClearAndPresent(Device(), *swapChain);
 	}
 

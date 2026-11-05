@@ -39,7 +39,7 @@ namespace zen
 		desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"GridPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 	}
 
 	GridPass::~GridPass()
@@ -65,7 +65,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(), settings,
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(sceneColor).format), viewConstantsVa = view.ViewConstantsUnjittered(), settings,
 				orthographic](
 				const RenderGraphRegistry& registry, const GridPassData& passData, rhi::CommandContext& commandContext)
 			{

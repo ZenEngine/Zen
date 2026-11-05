@@ -162,7 +162,7 @@ namespace zen
 		desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"ViewAxesPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 	}
 
 	ViewAxesPass::~ViewAxesPass()
@@ -274,7 +274,7 @@ namespace zen
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, vertexSrv, vertexOffset, vertexCount](
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), vertexSrv, vertexOffset, vertexCount](
 				const RenderGraphRegistry&, const ViewAxesPassData&, rhi::CommandContext& commandContext)
 			{
 				shadergen::gViewAxesCB constants{};

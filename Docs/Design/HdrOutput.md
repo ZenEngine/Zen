@@ -7,7 +7,9 @@
 - **シーンだけを HDR にし、UI・オーバーレイ・置き換え表示は SDR として作って最後に「紙白」の明るさで重ねる。**
 - **符号化は最後の 1 か所**(窓の合成の最終パス)。パイプラインは「表示リニア・1.0 = 100 nits・Rec.709 原色」までを作る。
 - **SDR 出力はこれまでどおり**(トーンマップ + sRGB を FinalColor に書き、B8G8R8A8 のバックバッファへ貼る)。HDR 対応で SDR の画素は変わらない。
+  SDR は 10 bit(R10G10B10A2)のバックバッファも選べる(`r.Output.SdrBits`。既定 8 = §11)。
 - **撮影(RenderCheck・サムネイル・viewport capture・スクリーンショット)は SDR の 8bit で固定。** HDR 表示中は紙白を 1.0 にして SDR へ落としてから読む。
+  SDR の 10 bit は読み戻した所で決まった整数の式で 8 bit へ落とす(§11.4)。
 
 参考にした事例(要点は §8): Polyphony Digital(GT Sport SIGGRAPH Asia 2018 / GT7 SIGGRAPH 2025・CEDEC 2026)、
 Frostbite(GDC 2017)、Call of Duty: WWII(2018)、UE / Unity の公式ドキュメント、Microsoft の Advanced Color の資料。
@@ -22,6 +24,7 @@ Frostbite(GDC 2017)、Call of Duty: WWII(2018)、UE / Unity の公式ドキュ�
 | `r.HDR.AllowOnSdrDisplay` | false | OS の HDR が無効なディスプレイでも HDR の経路で出す(検証用。DWM が SDR へ切り詰める) |
 | `r.HDR.PeakNits` | 0 | トーンマップの到達点。0 = ディスプレイの申告値(`DXGI_OUTPUT_DESC1::MaxLuminance`。取れなければ 1000) |
 | `r.HDR.PaperWhiteNits` | 0 | SDR の白(UI・オーバーレイ・置き換え表示)を置く明るさ。0 = OS の「SDR コンテンツの明るさ」(取れなければ 200) |
+| `r.Output.SdrBits` | 8 | SDR 表示のバックバッファの bit 数。8 = B8G8R8A8 / 10 = R10G10B10A2(§11)。HDR 表示の間は記録だけ |
 
 - HDR は**ディスプレイの HDR が OS で有効なとき**(出力の色空間が `G2084_NONE_P2020`)だけ効く。scRGB を既定の HDR 形式にしているのは
   Microsoft が汎用として勧める形(FP16・範囲外の値も運べる)だから。
@@ -40,7 +43,7 @@ Frostbite(GDC 2017)、Call of Duty: WWII(2018)、UE / Unity の公式ドキュ�
 
 | 成果 | SDR 表示 | HDR 表示 |
 |---|---|---|
-| `FinalColor`(B8G8R8A8・sRGB) | 不透明の完成画像(α 未使用) | **シーンの上に重ねる SDR の層**(premultiplied α。Tonemap が (0,0,0,0) でクリアし、オーバーレイが One/InvSrcAlpha で積む) |
+| `FinalColor`(B8G8R8A8・sRGB。SDR の 10 bit の窓のシーンは R10G10B10A2 = §11) | 不透明の完成画像(α 未使用) | **シーンの上に重ねる SDR の層**(premultiplied α。Tonemap が (0,0,0,0) でクリアし、オーバーレイが One/InvSrcAlpha で積む) |
 | `HdrOutputColor`(R16G16B16A16_Float) | 生成しない | **表示リニア・1.0 = 100 nits・Rec.709 原色**。上限はピーク。Rec.709 の外の色は負の成分として残る |
 
 - オーバーレイ(グリッド・アイコン・デバッグ線・選択アウトライン・ギズモ・軸ナビ・メッシュ統計)は全部 α を One/InvSrcAlpha で積んでいるので、
@@ -139,3 +142,65 @@ UCS はチャンネルごとのカーブの結果を 40% 残すことでこれ�
 - HDR の撮影(EXR)。CoD のように識別用の情報を埋めると検査しやすい。
 - ACES の 3D LUT 化(ピーク別に焼く)。今は毎画素の解析計算(従来どおり)。
 - エディタの設定 UI(今はコンソールの CVar)。
+
+## 11. SDR の 10 bit 出力(2026-11-05)
+
+8 bit の SDR 出力は、暗い面・空・霧のゆるいグラデーションで帯(バンディング)が見える。対策の 1 つとして、SDR のバックバッファを
+10 bit(R10G10B10A2_UNORM)にできるようにした(もう 1 つはディザ = §12)。**既定は 8 bit のまま**(10 bit を既定にするかは実機で見てから決める)。
+
+### 11.1 下調べ: 今の SDR の経路と 8 bit に丸める所
+
+| 段 | 形式 | 丸め |
+|---|---|---|
+| シーン(SceneColor・ブルーム後) | R16G16B16A16_Float | — |
+| Tonemap(PsTonemap: トーンマップ → `LinearToSrgb` → 画面フェード) | FinalColor = B8G8R8A8_Unorm | **最初の 8 bit への量子化** |
+| FXAA(`r.AA 2`) | FinalColor → FinalColor | エッジで混ぜて再び量子化 |
+| オーバーレイ(グリッド・アイコン・デバッグ線・選択・統計・ギズモ・軸) | FinalColor へ One/InvSrcAlpha(sRGB の空間で混ぜる) | 同じ bit 数 |
+| Composite(UiRenderer。PsComposite が SRV で読んで 1:1 で書く) | バックバッファ B8G8R8A8_Unorm | 値は変わらない(形式が違えば変換) |
+| GameUi / ImGui | バックバッファへ直接 | 同じ bit 数 |
+
+- **sRGB の符号化はシェーダ**(`Tonemap.slang` の `LinearToSrgb`)。ハードウェアの sRGB 形式は使っていない。R10G10B10A2 には sRGB の形式が無いが、
+  符号化が初めからシェーダなので、8 bit と 10 bit で同じ式・同じ符号化前の色になる。
+- **バックバッファだけ 10 bit にしても効かない**(シーンは FinalColor で 8 bit に丸まっている)。シーンの FinalColor(Tonemap・FXAA・オーバーレイ)も 10 bit にする。
+- DebugView / Wireframe(置き換え表示)は自分の B8G8R8A8 を FinalColor にする(Composite はシェーダで読むので形式が違っても貼れる)。
+
+### 11.2 決定
+
+- `r.Output.SdrBits`(UiRenderer)= 8 / 10。毎フレーム `SwapChain::SetSdrFormat` で SDR の形式を合わせる(変わったときだけバッファを作り直す)。
+  HDR の間は記録だけで、SDR へ戻るときに使う。合成のシェーダ(RenderSystem)の無い構成は 8 bit のまま。
+- 表示先 `DisplayOutput::sdrBits` = **実際のバックバッファの形式**から(切り替えに失敗したら 8 bit = PSO と形式が食い違わない)。
+  UiRenderer は SDR の窓の viewport にこれだけを渡す(ピーク・紙白は HDR でだけ意味を持つ)。窓を持たない viewport(サムネイル・プローブ)は 8 bit。
+- `LdrOutputFormat(display)`(`ZnRenderer/Pipeline/LdrOutput.h`)= SDR かつ 10 bit なら R10G10B10A2、それ以外は B8G8R8A8。
+  **HDR 表示の SDR の層(FinalColor・UI の層)は α を使うので常に 8 bit**(R10G10B10A2 の α は 2 bit)。
+- FinalColor に描く PSO は 8 bit / 10 bit の **2 版を ctor で作り**(`CreateLdrPipelines`)、記録時に描く先の形式で選ぶ(`LdrPipelines::For`)。
+  実行時に初見の PSO は増えない。対象: Tonemap・FXAA・グリッド・アイコン・地形ブラシの円・デバッグ線・マイクロポリゴンの表・
+  選択アウトライン・メッシュ統計・ギズモ・軸ナビ。UiRenderer の Composite・GameUi・ImGui も 2 版(描く先 = バックバッファの形式)。
+- アイコンは PSO を描画パケットが運ぶので、集める時点で view の表示先から選び、描くパス(EditorIconPass)が描く先の形式と一致することを確かめる(違えば CHECK)。
+
+### 11.3 α
+
+R10G10B10A2 の α は 2 bit。SDR で FinalColor / バックバッファの α を読む所は無い(スワップチェーンは `DXGI_ALPHA_MODE_IGNORE`・
+窓の透過も DComp も使っていない・撮影は α を読まずに 255 を入れる)。α を読むのは HDR の合成(`DisplayComposite.slang`)だけで、
+その層は 8 bit のまま。
+
+### 11.4 撮影(スクリーンショット・viewport capture・RenderCheck)
+
+- 受け手(PNG・サムネイル・`viewport.screenshot`・RenderCheck の比較)の約束は **BGRA8 のまま**。10 bit は読み戻した所で
+  `ConvertRgb10A2ToBgra8`(c8 = (c10 × 255 + 511) / 1023 の整数の式 = 最も近い 8 bit の段。同じ入力なら必ず同じ出力)で 8 bit へ落とす。
+  - スクリーンショット: `WriteScreenshotPng` がバックバッファの形式を受け取り、行ごとに変換する。
+  - viewport capture: `HarvestCompletedCaptures` が回収時に変換する(読み戻しは 4 B/画素のまま)。
+- **エディタの viewport は変換しない**: ランタイムの窓を子 HWND として埋め込むだけ(`NativeAppHost` / `ExternalHwndHost`)で、
+  ピクセルのコピーも共有テクスチャも無い。10 bit のスワップチェーンを DWM がそのまま合成する = エディタでも 10 bit で出る。
+- 10 bit で撮った画は 8 bit に落とした分だけ帯が戻る(撮影は 8 bit の約束)。帯の見え方の比較は実機の目視で行う。
+
+### 11.5 検証
+
+| テスト | 何を確かめるか |
+|---|---|
+| `RhiTests: RhiTest.SwapChainSwitchesSdrBackBufferBetween8And10Bit` | 8 / 10 bit の切り替え・SDR に使えない形式の拒否・HDR を挟んでも SDR の形式が保たれる・サイズ変更で保たれる・10 bit の画素の並び(R が下位 10 bit)を読み戻して確かめる |
+| `RendererTests: LdrOutput.TenToEightBitIsNearestAndKeepsBgraOrder` | 10 → 8 bit の変換が全 1024 値で最も近い段・BGRA の並び・HDR の層は 8 bit |
+| `SdrOutputBits.TenBitFinalColorMatchesEightBitWithFinerSteps` | sdrBits 10 の view の最終色が R10G10B10A2・8 bit との差が量子化の誤差(0.6 段 × 2)以内・8 bit で表せない値が半分以上(途中で 8 bit に丸めていない)・FXAA / グリッド / 軸ナビの 10 bit の PSO でデバッグレイヤーの ERROR 0 |
+
+実機(Venice c01・Profile): `r.Output.SdrBits 10` で起動して「SDR のバックバッファの形式を切り替えました: 10 bit」。スクリーンショットは 8 bit の撮影と
+99.99% の画素が ±1 以内(残りは同じ設定の 2 回の撮影でも違う画素と重なる)。**10 bit の帯の見え方の目視は未確認**(この開発機のディスプレイが
+10 bit を出せるかを含め、人が実機で見る)。

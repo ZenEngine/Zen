@@ -28,7 +28,7 @@ namespace zen
 		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
 		desc.depthFormat = rhi::TextureFormat::Undefined;
 		desc.debugName = u8"FxaaPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 
 		desc.colorFormats[0] = rhi::TextureFormat::R16G16B16A16_Float;
 		desc.debugName = u8"FxaaHdrPipeline";
@@ -42,7 +42,9 @@ namespace zen
 	RGTextureHandle FxaaPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
 		uint32_t width, uint32_t height)
 	{
-		return AddPassInternal(graph, ldrColor, width, height, rhi::TextureFormat::B8G8R8A8_Unorm, _pipeline, 0.0f);
+		// 出力は入力と同じ形式(FinalColor の 8 / 10 bit)。
+		const rhi::TextureFormat format{ graph.GetTextureDesc(ldrColor).format };
+		return AddPassInternal(graph, ldrColor, width, height, format, _pipeline.For(format), 0.0f);
 	}
 
 	RGTextureHandle FxaaPass::AddPassHdr(RenderGraph& graph, RGTextureHandle hdrColor,

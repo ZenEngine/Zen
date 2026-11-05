@@ -25,6 +25,7 @@
 #include <ZnEngine/ViewportContext.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnRenderer/DisplayCompositor.h>
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -159,6 +160,10 @@ namespace
 		u8"HDR のピーク輝度(nits)。0 = ディスプレイの申告値(取れなければ 1000)" };
 	zen::CVarFloat g_cvarHdrPaperWhiteNits{ u8"r.HDR.PaperWhiteNits", 0.0f,
 		u8"HDR 表示で SDR の白(UI・オーバーレイ)を置く明るさ(nits)。0 = OS の SDR コンテンツの明るさ(取れなければ 200)" };
+	// SDR のバックバッファの bit 数(Docs/Design/HdrOutput.md §11)。10 = R10G10B10A2(符号化はシェーダ。シーンの FinalColor も
+	// 10 bit で作る)。既定は 8 bit のまま(10 bit を既定にするかは実機で見てから決める)。
+	zen::CVarInt g_cvarSdrOutputBits{ u8"r.Output.SdrBits", 8,
+		u8"SDR 出力の bit 数: 8 = B8G8R8A8(既定)/ 10 = R10G10B10A2。窓のバックバッファとシーンの最終出力の形式。HDR 表示では使わない" };
 
 	enum class ConsoleDisplayMode
 	{
@@ -248,6 +253,10 @@ namespace zen
 		{
 			_device->DestroyPipeline(_compositePipeline);
 		}
+		if (_device != nullptr && _compositePipeline10Bit.IsValid())
+		{
+			_device->DestroyPipeline(_compositePipeline10Bit);
+		}
 		// 未回収の capture readback を解放(rhi の遅延破棄に乗る)。
 		if (_device != nullptr)
 		{
@@ -276,6 +285,9 @@ namespace zen
 		desc.colorFormats[0] = rhi::TextureFormat::B8G8R8A8_Unorm;
 		desc.debugName = u8"CompositePipeline";
 		_compositePipeline = _device->CreateGraphicsPipeline(desc);
+		desc.colorFormats[0] = rhi::TextureFormat::R10G10B10A2_Unorm; // SDR の 10 bit のバックバッファ
+		desc.debugName = u8"CompositePipeline10Bit";
+		_compositePipeline10Bit = _device->CreateGraphicsPipeline(desc);
 	}
 
 	void UiRenderer::OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight)
@@ -496,6 +508,15 @@ namespace zen
 			const auto* mapped{ static_cast<const std::byte*>(_device->GetMappedAddress(capture.readback)) };
 			const size_t bytes{ static_cast<size_t>(capture.rowPitch) * capture.height };
 			completed.result.pixels.assign(mapped, mapped + bytes);
+			if (capture.format == rhi::TextureFormat::R10G10B10A2_Unorm)
+			{
+				// 受け手(サムネイル・viewport.screenshot)の約束は BGRA8 のまま。10 bit は決まった整数の式で 8 bit へ落とす。
+				for (uint32_t y{ 0 }; y < capture.height; ++y)
+				{
+					uint8_t* const row{ reinterpret_cast<uint8_t*>(completed.result.pixels.data()) + static_cast<size_t>(y) * capture.rowPitch };
+					ConvertRgb10A2ToBgra8(row, row, capture.width);
+				}
+			}
 			_device->DestroyBuffer(capture.readback);
 			_completedCaptures.push_back(std::move(completed));
 			_pendingCaptures.erase(_pendingCaptures.begin() + static_cast<ptrdiff_t>(i));
@@ -538,7 +559,7 @@ namespace zen
 		const rhi::SyncPoint syncPoint{ _device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts) };
 		_device->WaitCpu(syncPoint); // GPU 完了を待つ = 以降 mapped は有効
 
-		WriteScreenshotPng(static_cast<const uint8_t*>(_device->GetMappedAddress(readback)), layout.rowPitchInBytes, width, height);
+		WriteScreenshotPng(static_cast<const uint8_t*>(_device->GetMappedAddress(readback)), layout.rowPitchInBytes, width, height, desc.format);
 		_device->DestroyBuffer(readback);
 	}
 
@@ -548,7 +569,8 @@ namespace zen
 		return _renderSystem->GetTransientResourcePool();
 	}
 
-	void UiRenderer::WriteScreenshotPng(const uint8_t* mapped, const uint32_t rowPitch, const uint32_t width, const uint32_t height)
+	void UiRenderer::WriteScreenshotPng(const uint8_t* mapped, const uint32_t rowPitch, const uint32_t width, const uint32_t height,
+		const rhi::TextureFormat format)
 	{
 		// 出力先: Saved/ScreenShots/<name>.png(name 省略時はタイムスタンプ。連写で上書きしないようミリ秒まで)。
 		IFileProvider& files{ IFileProvider::GetPhysicalProvider() };
@@ -572,14 +594,21 @@ namespace zen
 			std::strstr(nameBuffer, ".png") != nullptr ? "%s" : "%s.png", nameBuffer);
 		const Path outPath{ PathOps::Combine(directory, reinterpret_cast<const char8_t*>(fileName)) };
 
-		// BGRA(バックバッファ / SDR 化した画像) → RGBA、行ピッチ(256B アライン)を詰める。
+		// BGRA(バックバッファ / SDR 化した画像) → RGBA、行ピッチ(256B アライン)を詰める。10 bit のバックバッファは
+		// 行ごとに BGRA8 へ落としてから(ConvertRgb10A2ToBgra8 = 同じ入力なら同じ出力)。
 		bool wroteFile{ false };
 		if (mapped != nullptr)
 		{
 			std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4u);
+			std::vector<uint8_t> converted(format == rhi::TextureFormat::R10G10B10A2_Unorm ? static_cast<size_t>(width) * 4u : 0u);
 			for (uint32_t y{ 0 }; y < height; ++y)
 			{
 				const uint8_t* srcRow{ mapped + static_cast<size_t>(y) * rowPitch };
+				if (!converted.empty())
+				{
+					ConvertRgb10A2ToBgra8(srcRow, converted.data(), width);
+					srcRow = converted.data();
+				}
 				uint8_t* dstRow{ rgba.data() + static_cast<size_t>(y) * width * 4u };
 				for (uint32_t x{ 0 }; x < width; ++x)
 				{
@@ -623,6 +652,24 @@ namespace zen
 		}
 		const rhi::DisplayInfo& info{ swapChain.GetDisplayInfo() };
 
+		// SDR のバックバッファの形式(r.Output.SdrBits)。HDR の間は記録だけで、SDR に戻ったときに使われる(SwapChain::SetSdrFormat)。
+		// 合成のシェーダ(RenderSystem)が無い構成は 8 bit のまま(シーンの FinalColor を作るパイプラインが無い)。
+		const rhi::TextureFormat sdrFormat{ _renderSystem != nullptr && g_cvarSdrOutputBits.Get() == 10
+			? rhi::TextureFormat::R10G10B10A2_Unorm : rhi::TextureFormat::B8G8R8A8_Unorm };
+		if (swapChain.GetSdrFormat() != sdrFormat)
+		{
+			if (swapChain.SetSdrFormat(sdrFormat))
+			{
+				ZEN_LOG(LogDisplayOutput, Info, u8"SDR のバックバッファの形式を切り替えました: {Bits} bit",
+					sdrFormat == rhi::TextureFormat::R10G10B10A2_Unorm ? 10 : 8);
+			}
+			else
+			{
+				ZEN_LOG(LogDisplayOutput, Error, u8"SDR のバックバッファの形式を切り替えられませんでした({Bits} bit)",
+					sdrFormat == rhi::TextureFormat::R10G10B10A2_Unorm ? 10 : 8);
+			}
+		}
+
 		// 要求(CVar)→ 色空間。HDR はディスプレイの HDR が OS で有効なときだけ(検証用に無効でも出せる)。
 		// 合成のシェーダ(RenderSystem)が無い構成は SDR のまま。
 		rhi::SwapChainColorSpace desired{ rhi::SwapChainColorSpace::Srgb };
@@ -664,6 +711,8 @@ namespace zen
 		}
 
 		DisplayOutput output{};
+		// SDR の bit 数は実際のバックバッファの形式から(切り替えに失敗したら 8 bit のまま描く = PSO と形式が食い違わない)。
+		output.sdrBits = swapChain.GetDesc().format == rhi::TextureFormat::R10G10B10A2_Unorm ? uint8_t{ 10 } : uint8_t{ 8 };
 		switch (swapChain.GetColorSpace())
 		{
 		case rhi::SwapChainColorSpace::ScRgb: output.mode = DisplayOutputMode::HdrScRgb; break;
@@ -839,7 +888,11 @@ namespace zen
 		auto addCapture = [&](const ViewportId captureId, const uint32_t captureWidth, const uint32_t captureHeight,
 							  const RGTextureHandle captureColor)
 		{
-			// 出力はパイプラインの最終カラー(TonemapPass の B8G8R8A8_Unorm = 4B/px)。
+			// 出力はパイプラインの最終カラー(B8G8R8A8_Unorm、または SDR の 10 bit の窓の R10G10B10A2_Unorm。どちらも 4B/px)。
+			// 10 bit は回収時に BGRA8 へ落とす(HarvestCompletedCaptures)。
+			const rhi::TextureFormat captureFormat{ renderGraph.GetTextureDesc(captureColor).format };
+			ZEN_CHECK_MSG(captureFormat == rhi::TextureFormat::B8G8R8A8_Unorm || captureFormat == rhi::TextureFormat::R10G10B10A2_Unorm,
+				u8"viewport capture: 読み戻す最終カラーが 4B/px の LDR でない");
 			// 行ピッチは CopyTextureToBuffer(GetCopyableFootprints)の 256B 整列。
 			const uint32_t captureRowPitch{ (captureWidth * 4u + 255u) & ~255u };
 			const rhi::BufferHandle captureReadback{ _device->CreateBuffer({
@@ -875,7 +928,7 @@ namespace zen
 			}
 			_pendingCaptures.push_back(PendingViewportCapture{
 				.id = captureId, .readback = captureReadback,
-				.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch });
+				.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch, .format = captureFormat });
 		};
 
 		// draw item(リスト順=下から手前)ごとに: context 解決 → サイズ追従 → オフスクリーン描画 → item 矩形へ合成。
@@ -904,8 +957,11 @@ namespace zen
 					viewportContext->InvalidateTemporalHistory();
 				}
 				// 表示先は窓の性質(HDR 表示なら viewport もピーク・紙白つきで HDR を出す)。
+				// SDR 表示は bit 数だけを渡す(ピーク・紙白は HDR でだけ意味を持つ)。
+				DisplayOutput sdrDisplay{};
+				sdrDisplay.sdrBits = display.sdrBits;
 				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *viewportContext,
-					hdrDisplay ? display : DisplayOutput{}) };
+					hdrDisplay ? display : sdrDisplay) };
 				const RGTextureHandle sceneColor{ rendered.color };
 				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は
 				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
@@ -940,14 +996,15 @@ namespace zen
 						passData.source = builder.Read(renderGraph.CreateSRV(sceneColor));
 						passData.output = builder.UseColorTarget(renderGraph.CreateRTV(composedColor), rhi::RenderTargetAction::Load_Store);
 					},
-					[this, item](const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
+					[this, item, pipeline = backBufferDesc.format == rhi::TextureFormat::R10G10B10A2_Unorm ? _compositePipeline10Bit : _compositePipeline](
+						const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
 					{
 						// パス定数(b2)。Fullscreen.slang の CompositePassConstants の生成ミラー。
 						generated::targets::windows_dx12::gCompositeConstantsCB constants{};
 						constants.sourceTextureIndex = registry.GetSrvIndex(passData.source);
 						constants.destOriginX = item.x; // SV_Position(backbuffer px)→ source ローカルへの変換原点
 						constants.destOriginY = item.y;
-						commandContext.SetPipeline(_compositePipeline);
+						commandContext.SetPipeline(pipeline);
 						UploadPassConstants(*_device, commandContext, constants);
 						// fullscreen triangle を item 矩形の viewport/scissor に絞って描く=ソース全面→矩形へ 1:1。
 						commandContext.SetViewport(rhi::Viewport{
@@ -1047,10 +1104,11 @@ namespace zen
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(gameUiTarget), rhi::RenderTargetAction::Load_Store);
 				},
-				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin](
+				[gameUi, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin,
+					targetFormat = renderGraph.GetTextureDesc(gameUiTarget).format](
 					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
-					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin);
+					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin, targetFormat);
 				}) };
 			gameUiTarget = gameUiPass.output;
 		}
@@ -1074,9 +1132,10 @@ namespace zen
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(imguiTarget), rhi::RenderTargetAction::Load_Store);
 				},
-				[imguiRenderer](const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
+				[imguiRenderer, targetFormat = renderGraph.GetTextureDesc(imguiTarget).format](
+					const RenderGraphRegistry& /*registry*/, const ImGuiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
-					imguiRenderer->Render(commandContext);
+					imguiRenderer->Render(commandContext, targetFormat);
 				}) };
 			imguiTarget = imguiPass.output;
 		}

@@ -50,9 +50,9 @@ namespace zen
 		const DisplayOutput& display{ ctx.view.GetDisplayOutput() };
 		if (!display.IsHdr())
 		{
-			// SDR 表示: sRGB の LDR(α 未使用)= FinalColor。
+			// SDR 表示: sRGB の LDR(α 未使用)= FinalColor。形式は表示先の bit 数(8 / 10。LdrOutputFormat)。
 			ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure,
-				ctx.view.Settings().screenFade, localExposure, look));
+				ctx.view.Settings().screenFade, localExposure, look, LdrOutputFormat(display)));
 			return;
 		}
 		// HDR 表示(HdrOutput.md §3): シーン = 表示リニア(HdrOutputColor)、FinalColor = その上に重ねる SDR の層(透明でクリア)。

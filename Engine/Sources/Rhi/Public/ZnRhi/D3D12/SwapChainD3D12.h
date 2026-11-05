@@ -57,6 +57,13 @@ namespace zen::rhi
 		*/
 		bool SetColorSpace(SwapChainColorSpace colorSpace);
 		[[nodiscard]] SwapChainColorSpace GetColorSpace() const noexcept { return _colorSpace; }
+		/**
+		* SDR(SwapChainColorSpace::Srgb)のときのバックバッファの形式を切り替える。B8G8R8A8_Unorm(既定)か R10G10B10A2_Unorm
+		* (SDR の 10 bit 出力 = Docs/Design/HdrOutput.md §11。どちらも sRGB の形式ではない = 符号化はシェーダ)。それ以外の形式は false。
+		* Srgb の間はバックバッファを作り直す(GPU の完了を待つ = 稀な操作)。HDR の間は記録だけして、Srgb へ戻るときに使う。
+		*/
+		bool SetSdrFormat(TextureFormat format);
+		[[nodiscard]] TextureFormat GetSdrFormat() const noexcept { return _sdrFormat; }
 
 		/**
 		* 窓が載っているディスプレイの情報を更新する。毎フレーム呼んでよい(窓のモニタが変わったとき・アダプタ/出力の
@@ -75,7 +82,7 @@ namespace zen::rhi
 		uint32_t _currentBackBufferIndex{ 0 };
 		std::vector<TextureHandle> _backBuffers{};
 		HANDLE _frameLatencyWaitable{ nullptr }; // FRAME_LATENCY_WAITABLE_OBJECT のイベント(所有)
-		TextureFormat _sdrFormat{ TextureFormat::B8G8R8A8_Unorm }; // Srgb のときの形式(生成時の SwapChainDesc::format)
+		TextureFormat _sdrFormat{ TextureFormat::B8G8R8A8_Unorm }; // Srgb のときの形式(生成時の SwapChainDesc::format。SetSdrFormat で変わる)
 		SwapChainColorSpace _colorSpace{ SwapChainColorSpace::Srgb };
 
 		// ディスプレイ情報(RefreshDisplayInfo)。列挙用のファクトリはデバイスのものが古くなったら作り直す。

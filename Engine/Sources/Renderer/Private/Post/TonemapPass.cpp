@@ -190,7 +190,7 @@ namespace zen
 	TonemapPass::TonemapPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 	{
-		_pipeline = psoCache.GetOrCreate(MakeTonemapPipelineDesc(shaders, "PsTonemap",
+		_pipeline = CreateLdrPipelines(psoCache, MakeTonemapPipelineDesc(shaders, "PsTonemap",
 			rhi::TextureFormat::B8G8R8A8_Unorm, u8"TonemapPipeline"));
 		_hdrPipeline = psoCache.GetOrCreate(MakeTonemapPipelineDesc(shaders, "PsTonemapHdr",
 			rhi::TextureFormat::R16G16B16A16_Float, u8"TonemapHdrPipeline"));
@@ -215,13 +215,13 @@ namespace zen
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
+		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat)
 	{
-		// LDR 出力(backbuffer と同形式。UiRenderer の合成はこれを 1:1 コピーする)。
+		// LDR 出力(8 bit = B8G8R8A8 / 10 bit = R10G10B10A2。UiRenderer の合成はこれをバックバッファへ 1:1 で写す)。
 		rhi::TextureDesc ldrDesc{};
 		ldrDesc.width = width;
 		ldrDesc.height = height;
-		ldrDesc.format = rhi::TextureFormat::B8G8R8A8_Unorm;
+		ldrDesc.format = ldrFormat == rhi::TextureFormat::R10G10B10A2_Unorm ? ldrFormat : rhi::TextureFormat::B8G8R8A8_Unorm;
 		ldrDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle tonemappedColor{ graph.CreateTexture(u8"TonemappedColor", ldrDesc) };
 
@@ -235,7 +235,7 @@ namespace zen
 		CopyUcsParams(constants, sdrUcs);
 		FillLocalExposure(constants, localExposure);
 		FillLook(constants, look, width, height);
-		return RecordTonemapPass(graph, _device, _pipeline, u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
+		return RecordTonemapPass(graph, _device, _pipeline.For(ldrDesc.format), u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
 			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}
 

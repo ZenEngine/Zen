@@ -97,6 +97,10 @@ namespace zen
 		{
 			_device.DestroyPipeline(_pipeline);
 		}
+		if (_pipeline10Bit.IsValid())
+		{
+			_device.DestroyPipeline(_pipeline10Bit);
+		}
 		// DestroyContext は呼ばない(所有者の仕事)。
 	}
 
@@ -286,6 +290,10 @@ namespace zen
 
 		_pipeline = _device.CreateGraphicsPipeline(desc);
 		ZEN_ASSERT(_pipeline.IsValid());
+		desc.colorFormats[0] = rhi::TextureFormat::R10G10B10A2_Unorm; // SDR の 10 bit のバックバッファ
+		desc.debugName = u8"ImGuiPipeline10Bit";
+		_pipeline10Bit = _device.CreateGraphicsPipeline(desc);
+		ZEN_ASSERT(_pipeline10Bit.IsValid());
 	}
 
 	void ImGuiRenderer::NewFrame(uint32_t framebufferWidth, uint32_t framebufferHeight)
@@ -337,7 +345,7 @@ namespace zen
 		ProcessTextureRequests();
 	}
 
-	void ImGuiRenderer::Render(rhi::CommandContext& commandContext)
+	void ImGuiRenderer::Render(rhi::CommandContext& commandContext, const rhi::TextureFormat targetFormat)
 	{
 		// PrepareRender(ImGui::Render + テクスチャ要求処理)済みが前提。ここは記録スレッドで
 		// 走り得るため、デバイス操作はトランジェント確保と描画コマンドのみ。
@@ -372,7 +380,7 @@ namespace zen
 			}
 		}
 
-		commandContext.SetPipeline(_pipeline);
+		commandContext.SetPipeline(targetFormat == rhi::TextureFormat::R10G10B10A2_Unorm ? _pipeline10Bit : _pipeline);
 		commandContext.SetIndexBuffer(indexMemory.gpuAddress, indexBytes, rhi::IndexFormat::Uint16);
 
 		ImGuiPushConstants pushConstants{};

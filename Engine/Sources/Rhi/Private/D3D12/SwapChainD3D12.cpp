@@ -297,6 +297,29 @@ namespace zen::rhi
 		return resized && _colorSpace == colorSpace;
 	}
 
+	bool SwapChainD3D12::SetSdrFormat(const TextureFormat format)
+	{
+		if (!IsSdrSwapChainFormat(format))
+		{
+			return false;
+		}
+		if (format == _sdrFormat)
+		{
+			return true;
+		}
+		_sdrFormat = format;
+		if (_colorSpace != SwapChainColorSpace::Srgb)
+		{
+			return true; // HDR の間は形式を変えない(Srgb へ戻るときに使う)
+		}
+		_desc.format = format;
+		if (_desc.width == 0 || _desc.height == 0)
+		{
+			return true; // 最小化中: 次の Resize で適用
+		}
+		return Resize(_desc.width, _desc.height);
+	}
+
 	bool SwapChainD3D12::RefreshDisplayInfo()
 	{
 		const HWND window{ static_cast<HWND>(_desc.windowHandle) };

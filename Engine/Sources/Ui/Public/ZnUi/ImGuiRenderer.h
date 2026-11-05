@@ -76,8 +76,9 @@ namespace zen
 		* 掴んだものを使う。ImGui のカレントコンテキストはただのグローバル変数なので、並列記録
 		* ワーカーから GetDrawData() を引くと「たまたま最後に設定されたコンテキスト」を読む。
 		* コンテキストが 1 個のうちは偶然動くが、窓ごとに分けた瞬間に壊れる。
+		* targetFormat = 描く先の形式(バックバッファ / UI の層。B8G8R8A8 か R10G10B10A2 = SDR の 10 bit 出力)。
 		*/
-		void Render(rhi::CommandContext& commandContext);
+		void Render(rhi::CommandContext& commandContext, rhi::TextureFormat targetFormat = rhi::TextureFormat::B8G8R8A8_Unorm);
 
 		/** このレンダラが受け持つコンテキスト(非所有)。 */
 		[[nodiscard]] ImGuiContext* Context() const { return _context; }
@@ -103,7 +104,8 @@ namespace zen
 		rhi::Device& _device;
 		ImGuiContext* _context{};   // 非所有(所有者が生成/破棄する)。カレント検査にだけ使う
 		ImDrawData* _drawData{};    // PrepareRender が掴む。Render はこれだけを見る
-		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _pipeline{};       // B8G8R8A8
+		rhi::PipelineHandle _pipeline10Bit{};  // R10G10B10A2(SDR の 10 bit のバックバッファ。HdrOutput.md §11)
 		std::unordered_map<ImTextureData*, rhi::TextureHandle> _textures{};
 		PlatformInstant _lastFrameTime{ PlatformInstant::Now() };
 	};

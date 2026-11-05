@@ -3,7 +3,9 @@
 #include <ZnRenderCore/PassConstants.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRhi/Rhi.h>
+#include <ZnCore/AssertionMacros.h>
 // パス定数(b2)の生成ミラー(レイアウトは .g.h の static_assert が保証)。
 #include <Passes/EditorIcon.PsEditorIcon.g.h>
 
@@ -27,6 +29,10 @@ namespace zen
 		{
 			return ldrColor; // アイコンなし/表示 OFF = 何もしない(パスも積まない)
 		}
+		// packet の PSO は EditorIconFeature が view の表示先の形式(LdrOutputFormat)で選んでいる。描く先がそれと違う
+		// (8 bit / 10 bit の取り違え)と PSO と RTV の形式が合わない = 契約違反。
+		ZEN_CHECK_MSG(graph.GetTextureDesc(ldrColor).format == LdrOutputFormat(view.GetDisplayOutput()),
+			u8"EditorIconPass: 描く先の形式が view の表示先の形式(LdrOutputFormat)と違う");
 
 		struct IconPassData
 		{

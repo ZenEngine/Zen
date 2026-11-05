@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderer/Pipeline/RenderPipelineProducts.h> // LocalExposureProduct
 #include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
 #include <ZnRenderer/PostProcess/ColorGradingParams.h>
@@ -42,7 +43,7 @@ namespace zen
 		TonemapPass& operator=(const TonemapPass&) = delete;
 
 		/**
-		* トーンマップパスを graph へ積み、LDR 出力(B8G8R8A8)のハンドルを返す。
+		* トーンマップパスを graph へ積み、LDR 出力(`ldrFormat` = B8G8R8A8 か R10G10B10A2。LdrOutputFormat)のハンドルを返す。
 		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
 		* 無効なら `manualExposure`(ExposureNode が ExposureParams から解決した線形露出)を使う。
 		* トーンマッパーは露出の設定を持たない(露出は ExposureParams の 1 グループ。UE / O3DE / HDRP と同じ)。
@@ -52,7 +53,8 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
-			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
+			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {},
+			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm);
 
 		/**
 		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
@@ -71,7 +73,7 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};
+		LdrPipelines _pipeline{}; // SDR(FinalColor の 8 / 10 bit の 2 版)
 		rhi::PipelineHandle _hdrPipeline{};
 		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(SDR 100 nits。不変。Upload 常駐・raw SRV)
 		rhi::BufferHandle _acesHdrParams{}; // 同 HDR(_acesHdrPeakNits 用。ピークが変わったら作り直す)

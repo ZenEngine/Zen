@@ -35,6 +35,13 @@ namespace zen::rhi
 		/** D3D12 版と同じ契約(形式を色空間に合わせてバックバッファを作り直す)。Null は常に受け付ける。 */
 		bool SetColorSpace(SwapChainColorSpace colorSpace);
 		[[nodiscard]] SwapChainColorSpace GetColorSpace() const noexcept { return _colorSpace; }
+		/**
+		* SDR(SwapChainColorSpace::Srgb)のときのバックバッファの形式を切り替える。B8G8R8A8_Unorm(既定)か R10G10B10A2_Unorm
+		* (SDR の 10 bit 出力 = Docs/Design/HdrOutput.md §11。どちらも sRGB の形式ではない = 符号化はシェーダ)。それ以外の形式は false。
+		* Srgb の間はバックバッファを作り直す(GPU の完了を待つ = 稀な操作)。HDR の間は記録だけして、Srgb へ戻るときに使う。
+		*/
+		bool SetSdrFormat(TextureFormat format);
+		[[nodiscard]] TextureFormat GetSdrFormat() const noexcept { return _sdrFormat; }
 		/** Null にディスプレイは無い(DisplayInfo は常に invalid)。 */
 		bool RefreshDisplayInfo() noexcept { return false; }
 		[[nodiscard]] const DisplayInfo& GetDisplayInfo() const noexcept { return _displayInfo; }

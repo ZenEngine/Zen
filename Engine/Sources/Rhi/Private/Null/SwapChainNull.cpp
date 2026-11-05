@@ -58,4 +58,23 @@ namespace zen::rhi
 			: _sdrFormat;
 		return Resize(_desc.width, _desc.height);
 	}
+
+	bool SwapChainNull::SetSdrFormat(const TextureFormat format)
+	{
+		if (!IsSdrSwapChainFormat(format))
+		{
+			return false;
+		}
+		if (format == _sdrFormat)
+		{
+			return true;
+		}
+		_sdrFormat = format;
+		if (_colorSpace != SwapChainColorSpace::Srgb)
+		{
+			return true;
+		}
+		_desc.format = format;
+		return Resize(_desc.width, _desc.height);
+	}
 }

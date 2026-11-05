@@ -36,7 +36,7 @@ namespace zen
 		desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"MeshStatsPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 	}
 
 	MeshStatsPass::~MeshStatsPass()
@@ -56,7 +56,7 @@ namespace zen
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, triangleCount, vertexCount, uvChannelCount](
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), triangleCount, vertexCount, uvChannelCount](
 				const RenderGraphRegistry&, const MeshStatsPassData&, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。MeshStats.slang の MeshStatsPassConstants の生成ミラー。

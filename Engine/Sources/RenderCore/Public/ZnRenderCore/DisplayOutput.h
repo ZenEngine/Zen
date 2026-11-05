@@ -6,7 +6,7 @@ namespace zen
 	/** 表示先の出力形式。設計 = Docs/Design/HdrOutput.md。 */
 	enum class DisplayOutputMode : uint8_t
 	{
-		Sdr,      // 8bit sRGB(従来)
+		Sdr,      // sRGB(8 bit / 10 bit = DisplayOutput::sdrBits)
 		HdrScRgb, // R16G16B16A16_Float + scRGB(リニア Rec.709・1.0 = 80 nits)
 		Hdr10,    // R10G10B10A2_Unorm + ST 2084(PQ)・Rec.2020
 	};
@@ -23,6 +23,11 @@ namespace zen
 		DisplayOutputMode mode{ DisplayOutputMode::Sdr };
 		float peakNits{ 1000.0f };
 		float paperWhiteNits{ 200.0f };
+		/**
+		* SDR 表示のときのバックバッファの bit 数(8 = B8G8R8A8 / 10 = R10G10B10A2。HdrOutput.md §11)。パイプラインはシーンの
+		* FinalColor(トーンマップ・FXAA・オーバーレイ)をこの bit 数で作り、出力のディザの 1 段をこれに合わせる。HDR 表示では使わない。
+		*/
+		uint8_t sdrBits{ 8 };
 
 		[[nodiscard]] constexpr bool IsHdr() const noexcept { return mode != DisplayOutputMode::Sdr; }
 		[[nodiscard]] constexpr bool operator==(const DisplayOutput&) const noexcept = default;

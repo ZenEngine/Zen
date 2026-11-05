@@ -33,7 +33,8 @@ namespace zen
 		*/
 		void Render(
 			rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale, Vector2f origin = Vector2f{});
+			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale, Vector2f origin = Vector2f{},
+			rhi::TextureFormat targetFormat = rhi::TextureFormat::B8G8R8A8_Unorm);
 
 		/** FreeType アトラス(id 0x40000000〜)の解決元(非所有。null なら ImGui atlas / ゲームテクスチャのみ)。 */
 		void SetFontAtlas(const UiFontAtlasUploader* atlas) noexcept { _fontAtlas = atlas; }
@@ -45,6 +46,7 @@ namespace zen
 		rhi::Device& _device;
 		ImGuiRenderer& _imgui;	// フォントatlas更新(テクスチャ要求処理)の共有先
 		const UiFontAtlasUploader* _fontAtlas{ nullptr };
-		rhi::PipelineHandle _pipeline{};
+		rhi::PipelineHandle _pipeline{};       // B8G8R8A8
+		rhi::PipelineHandle _pipeline10Bit{};  // R10G10B10A2(SDR の 10 bit のバックバッファ。HdrOutput.md §11)
 	};
 }

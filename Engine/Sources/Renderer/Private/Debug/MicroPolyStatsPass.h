@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -33,6 +34,6 @@ namespace zen
 
 	private:
 		rhi::Device& _device;
-		rhi::PipelineHandle _pipeline{};
+		LdrPipelines _pipeline{}; // 描く先(FinalColor)の形式で選ぶ
 	};
 }

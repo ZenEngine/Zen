@@ -62,7 +62,7 @@ namespace zen
 			desc.blend[0].alphaOp = rhi::BlendOp::Add;
 			desc.depthFormat = rhi::TextureFormat::Undefined;
 			desc.debugName = u8"SelectionOutlinePipeline";
-			_compositePipeline = psoCache.GetOrCreate(desc);
+			_compositePipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 		}
 		{
 			rhi::ComputePipelineDesc desc{};
@@ -179,7 +179,7 @@ namespace zen
 				passData.mask = builder.Read(graph.CreateSRV(maskAfterVis));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _compositePipeline, width, height](
+			[device = &_device, pipeline = _compositePipeline.For(graph.GetTextureDesc(ldrColor).format), width, height](
 				const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gOutlineConstantsCB constants{};

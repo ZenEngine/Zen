@@ -54,6 +54,10 @@ namespace zen
 		{
 			_device.DestroyPipeline(_pipeline);
 		}
+		if (_pipeline10Bit.IsValid())
+		{
+			_device.DestroyPipeline(_pipeline10Bit);
+		}
 	}
 
 	void UiBatchRenderer::CreatePipeline()
@@ -80,6 +84,10 @@ namespace zen
 
 		_pipeline = _device.CreateGraphicsPipeline(desc);
 		ZEN_ASSERT(_pipeline.IsValid());
+		desc.colorFormats[0] = rhi::TextureFormat::R10G10B10A2_Unorm; // SDR の 10 bit のバックバッファ
+		desc.debugName = u8"ZenUiPipeline10Bit";
+		_pipeline10Bit = _device.CreateGraphicsPipeline(desc);
+		ZEN_ASSERT(_pipeline10Bit.IsValid());
 	}
 
 	uint32_t UiBatchRenderer::ResolveTexture(const uint32_t texture) const
@@ -104,7 +112,8 @@ namespace zen
 
 	void UiBatchRenderer::Render(
 		rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
-		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale, const Vector2f origin)
+		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale, const Vector2f origin,
+		const rhi::TextureFormat targetFormat)
 	{
 		// shaping が要求した新グリフの atlas 反映は、グラフ構築時の ImGuiRenderer::PrepareRender が
 		// 一括処理済み(テクスチャ生成は記録スレッド不可=デバイスのスレッディング契約)。
@@ -137,7 +146,7 @@ namespace zen
 			shapeOffsetBytes = shapeMemory.offsetInBytes;
 		}
 
-		commandContext.SetPipeline(_pipeline);
+		commandContext.SetPipeline(targetFormat == rhi::TextureFormat::R10G10B10A2_Unorm ? _pipeline10Bit : _pipeline);
 		commandContext.SetIndexBuffer(indexMemory.gpuAddress, indexBytes, rhi::IndexFormat::Uint32);
 
 		// DrawList は論理px。射影で contentScale を掛けて物理pxへ(頂点は論理のまま=変換はGPU)。

@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Math/Color.h>
@@ -107,7 +108,7 @@ namespace zen
 		uint32_t _atlasCells{ 1 };                     // 詰めたセル数(0 = プレースホルダ込み)
 		std::unordered_map<StringId, uint32_t> _iconCells{}; // icon 名 → セル index
 		std::unordered_set<StringId> _warnedIcons{};   // 未知名の警告を 1 回に抑える
-		rhi::PipelineHandle _colorPipeline{};          // LDR 合成(EditorIcon リスト。深度は PS 手動)
+		LdrPipelines _colorPipeline{};                 // LDR 合成(EditorIcon リスト。深度は PS 手動)。FinalColor の 8 / 10 bit の 2 版
 		rhi::PipelineHandle _idPipeline{};             // ピッキング ID(R32_Uint + シーン深度 GreaterEqual)
 		rhi::PipelineHandle _maskPipeline{};           // 選択マスク(R8_Unorm・深度なし)
 		dod::slot_map<EditorIconInstance> _icons{};    // 保持型(handle で増分更新)

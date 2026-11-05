@@ -208,8 +208,10 @@ namespace zen
 		[[nodiscard]] DisplayOutput ResolveWindowDisplayOutput(rhi::SwapChain& swapChain);
 		// backbuffer(Present 状態)を同期コピーで readback し、即 PNG 書き出す(グラフ外・Present 前)。SDR 表示の窓用。
 		void CaptureScreenshot(rhi::TextureHandle backBuffer);
-		// 読み戻した B8G8R8A8 の画素を PNG へ書き出して通知する(SDR / HDR 両経路の共通の後半)。
-		void WriteScreenshotPng(const uint8_t* mapped, uint32_t rowPitch, uint32_t width, uint32_t height);
+		// 読み戻した画素(B8G8R8A8、または SDR の 10 bit の R10G10B10A2 = ConvertRgb10A2ToBgra8 で 8 bit へ)を PNG へ書き出して
+		// 通知する(SDR / HDR 両経路の共通の後半)。
+		void WriteScreenshotPng(const uint8_t* mapped, uint32_t rowPitch, uint32_t width, uint32_t height,
+			rhi::TextureFormat format = rhi::TextureFormat::B8G8R8A8_Unorm);
 		// RenderGraph の一時リソースのプール(持ち主は RenderSystem。描画は SetRenderSystem の後にしか走らない)。
 		[[nodiscard]] RenderGraphResourcePool& TransientResourcePool() const;
 		std::unordered_map<UiWindow*, std::unique_ptr<rhi::SwapChain>> _windowToViewport;
@@ -246,7 +248,8 @@ namespace zen
 		// エディタオーバーレイ(ImGui/console/GameUi/screenshot)を載せる窓。ImGui コンテキストは
 		// プロセスに 1 個という実制約の表現(最初に CreateViewport した窓=メイン)。
 		UiWindow* _overlayWindow{ nullptr };
-		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成)
+		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成。B8G8R8A8)
+		rhi::PipelineHandle _compositePipeline10Bit{}; // 同 R10G10B10A2(SDR の 10 bit のバックバッファ。HdrOutput.md §11)
 		std::unique_ptr<DisplayCompositor> _displayCompositor{}; // HDR 表示の窓の合成と符号化(遅延生成)
 		// スワップチェーンが受け付けなかった色空間(要求かディスプレイが変わるまで再試行しない)。
 		std::unordered_map<const rhi::SwapChain*, rhi::SwapChainColorSpace> _rejectedColorSpaces{};
@@ -283,6 +286,7 @@ namespace zen
 			uint32_t width{ 0 };
 			uint32_t height{ 0 };
 			uint32_t rowPitch{ 0 };
+			rhi::TextureFormat format{ rhi::TextureFormat::B8G8R8A8_Unorm }; // 読み戻した元の形式(10 bit は回収時に BGRA8 へ)
 			rhi::SyncPoint sync{};
 			bool submitted{ false }; // Execute 済み(sync 有効)
 		};

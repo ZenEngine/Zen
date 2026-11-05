@@ -1,4 +1,5 @@
 #pragma once
+#include <ZnRenderer/Pipeline/LdrOutput.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/Span.h>
@@ -57,7 +58,7 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		rhi::PipelineHandle _maskPipeline{};      // 選択インスタンス → R8_Unorm マスク
-		rhi::PipelineHandle _compositePipeline{}; // マスクのエッジ検出 → LDR へブレンド合成
+		LdrPipelines _compositePipeline{}; // マスクのエッジ検出 → LDR へブレンド合成(描く先の形式で選ぶ)
 		rhi::PipelineHandle _visMaskPipeline{};   // CsSelectionMaskFromVisBuffer(GPU 生成の植生の選択)
 	};
 }

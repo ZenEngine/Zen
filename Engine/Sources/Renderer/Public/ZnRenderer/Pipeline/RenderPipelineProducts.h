@@ -380,7 +380,7 @@ namespace zen
 	};
 
 	/**
-	* 最終出力。契約 = **LDR・sRGB 符号化**・B8G8R8A8・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
+	* 最終出力。契約 = **LDR・sRGB 符号化**・B8G8R8A8(SDR の 10 bit の窓のシーンは R10G10B10A2 = LdrOutputFormat。HdrOutput.md §11)・出力解像度(Main)。Tonemap ノード(または置き換え表示 Wireframe / DebugView)
 	* が確定し、Fxaa(BeforeOutput)と AfterOutput のオーバーレイが差し替える。Tonemap を差し替えるノードはこの契約で書く。
 	*
 	* α の意味は表示先で変わる(Docs/Design/HdrOutput.md §3):

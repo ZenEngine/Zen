@@ -221,7 +221,7 @@ namespace zen
 		desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"GizmoHandlesPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 	}
 
 	GizmoPass::~GizmoPass()
@@ -438,7 +438,7 @@ namespace zen
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(),
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), viewConstantsVa = view.ViewConstantsUnjittered(),
 				vertexSrv, vertexOffset, vertexCount](
 				const RenderGraphRegistry&, const GizmoPassData&, rhi::CommandContext& commandContext)
 			{

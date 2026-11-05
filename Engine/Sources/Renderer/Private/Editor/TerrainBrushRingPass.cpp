@@ -38,7 +38,7 @@ namespace zen
 		desc.blend[0].dstAlpha = rhi::BlendFactor::InvSrcAlpha;
 		desc.blend[0].alphaOp = rhi::BlendOp::Add;
 		desc.debugName = u8"TerrainBrushRingPipeline";
-		_pipeline = psoCache.GetOrCreate(desc);
+		_pipeline = CreateLdrPipelines(psoCache, desc); // FinalColor の 8 / 10 bit の 2 版(LdrOutput.h)
 	}
 
 	TerrainBrushRingPass::~TerrainBrushRingPass() = default;
@@ -79,7 +79,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstantsUnjittered(), constants](
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(sceneColor).format), viewConstantsVa = view.ViewConstantsUnjittered(), constants](
 				const RenderGraphRegistry& registry, const RingPassData& passData, rhi::CommandContext& commandContext) mutable
 			{
 				constants.depthTextureIndex = registry.GetSrvIndex(passData.depth);
