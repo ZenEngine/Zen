@@ -7,9 +7,17 @@
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
+#include <ZnCore/Console/Console.h>
 
 namespace zen
 {
+	// 出力のディザ(Docs/Design/HdrOutput.md §12)。SDR の FinalColor へ丸める直前に、符号化後の空間で ±1 段の三角分布を足す。
+	static CVarInt GCVarOutputDither(u8"r.Output.Dither", 1,
+		u8"SDR 出力のディザ: 0 = 無し / 1 = ブルーノイズの三角分布 ±1 段(1 段 = 出力の bit 数。8 bit = 1/255・10 bit = 1/1023)");
+	// 既定は固定の模様(止まった画面は前後のフレームで同じ画 = フレーム間の比較・撮影の道具の前提を崩さない)。ずらすかは実機で見て決める。
+	static CVarBool GCVarOutputDitherAnimate(u8"r.Output.Dither.Animate", false,
+		u8"ディザの模様をフレーム番号でずらす(既定 false = 固定の模様。どちらでも同じフレームは同じ画)");
+
 	void TonemapNode::Describe(RenderPipelineNodeDeclarationBuilder& builder)
 	{
 		// 入力は OutputColor(出力解像度の HDR。Upscale の成果)= 内部解像度の SceneColor は読まない。
@@ -51,8 +59,13 @@ namespace zen
 		if (!display.IsHdr())
 		{
 			// SDR 表示: sRGB の LDR(α 未使用)= FinalColor。形式は表示先の bit 数(8 / 10。LdrOutputFormat)。
+			// 出力のディザ(HdrOutput.md §12): 最後の量子化(FinalColor の bit 数)の直前に掛ける。模様はフレーム番号から。
+			OutputDitherSettings dither{};
+			dither.enabled = GCVarOutputDither.Get() != 0;
+			dither.animate = GCVarOutputDitherAnimate.Get();
+			dither.frameIndex = ctx.view.FrameIndex();
 			ctx.Write<FinalColorProduct>(_tonemapPass->AddPass(graph, sceneColor, width, height, exposure.autoState, exposure.manualExposure,
-				ctx.view.Settings().screenFade, localExposure, look, LdrOutputFormat(display)));
+				ctx.view.Settings().screenFade, localExposure, look, LdrOutputFormat(display), dither));
 			return;
 		}
 		// HDR 表示(HdrOutput.md §3): シーン = 表示リニア(HdrOutputColor)、FinalColor = その上に重ねる SDR の層(透明でクリア)。

@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "output-dither",
+  "description": "SDR 出力のディザと 10 bit のバックバッファ: ディザは ±1 段だけ動かす・10 bit の撮影は 8 bit と同じ色(Docs/Design/HdrOutput.md §11 / §12、RenderCheck.md §5)",
+  "project": "Samples/Sandbox",
+  "level": "/Game/Sponza/PL_Sponza",
+  "frame": 300,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=3",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer.Occlusion=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "camera.set -8 1.6 -2.5 -90 -5"
+  ],
+  "minNonBlackRatio": 0.2,
+  "allowedWarnings": [
+    { "pattern": "4e0dca2321f22305-224f12687e1efa8e|4db928a95afac268-87401ab2559556bf|49d95dfb9016228b-69d9bbfe9574b587",
+      "reason": "既知の問題(2026-09-30): PL_Sponza がソースの無い StaticMesh 2 つ(21f22305-… / 5afac268-…)を参照していて、古い cooked が decode できない。texture-streaming.json と同じ。解消したらこの許可を外す" }
+  ],
+  "captures": {
+    "ditherOff": { "cvars": ["r.Output.Dither=0"] },
+    "ditherOn": { "cvars": [] },
+    "animated": { "cvars": ["r.Output.Dither.Animate=1"] },
+    "tenBitOff": { "cvars": ["r.Output.SdrBits=10", "r.Output.Dither=0"] },
+    "tenBitOn": { "cvars": ["r.Output.SdrBits=10"] }
+  },
+  "checks": [
+    { "type": "differs", "a": "ditherOff", "b": "ditherOn", "minChangedRatio": 0.05,
+      "why": "感度の保証: ディザ(既定 r.Output.Dither 1)が掛かっている。掛かっていなければ以下の比較が意味を持たない" },
+    { "type": "similar", "a": "ditherOff", "b": "ditherOn", "threshold": 1, "maxChangedRatio": 0.002,
+      "why": "ディザは ±1 段(8 bit = 1/255)の三角分布だけ動かす(OutputDither.slang)。±1 を超える画素は Sponza の撮影ごとの状態の揺れ(RenderCheck.md §2.1。0.1% 前後)の分だけ許す" },
+    { "type": "differs", "a": "ditherOn", "b": "animated", "minChangedRatio": 0.05,
+      "why": "模様のずらし: r.Output.Dither.Animate 1 はフレーム番号で模様が動く = 同じフレームでも固定の模様(既定)とは違う画になる。各撮影の 2 回目(repeat)が同じフレームで同じ画を確かめる" },
+    { "type": "similar", "a": "ditherOff", "b": "tenBitOff", "threshold": 1, "maxChangedRatio": 0.002,
+      "why": "10 bit のバックバッファの撮影(ConvertRgb10A2ToBgra8 で 8 bit へ)は、同じ色を 8 bit で量子化した画と ±1 段以内(符号化前の色が同じ)" },
+    { "type": "similar", "a": "ditherOn", "b": "tenBitOn", "threshold": 2, "maxChangedRatio": 0.002,
+      "why": "10 bit のディザ(±1/1023)を 8 bit へ落とした値と 8 bit のディザ(±1/255)の差は ±2 段以内" }
+  ]
+}

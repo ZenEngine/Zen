@@ -25,6 +25,7 @@
  → カラーグレーディング(§4。AP1 リニア → ACEScct → Primaries → AP1 リニア → Rec.709 リニア)
  → ビネット(リニアで掛ける)
  → トーンマップ(ACES 2.0 / GT / UCS)→ 表示
+    SDR: → sRGB 符号化 → 画面フェード → 出力のディザ(HdrOutput.md §12)→ FinalColor(8 / 10 bit)
 ```
 
 - シーン参照(トーンマップ前)で掛けるので、SDR と HDR 表示で同じグレードが同じ意味を持つ(Resolve のカラーマネージドの作業と同じ考え方。

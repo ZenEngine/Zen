@@ -3,6 +3,7 @@
 #include "UcsToneMapping.h"
 #include <ZnRenderer/PostProcess/LocalExposureMath.h> // kTilePixels(uv → タイル座標の倍率)
 #include <ZnRenderer/PostProcess/ColorGradeMath.h>
+#include <ZnRenderer/PostProcess/OutputDitherMath.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -32,6 +33,20 @@ namespace zen
 	namespace
 	{
 		// ACES 2.0 パラメータ(~12KB)を GPU へ置く(Upload 常駐・raw SRV。staging コピー不要)。
+#include "BlueNoise64.inl" // kBlueNoise64(生成物。gen_blue_noise.py)
+
+		[[nodiscard]] rhi::BufferHandle CreateBlueNoiseBuffer(rhi::Device& device)
+		{
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = sizeof(kBlueNoise64);
+			desc.usage = rhi::BufferUsage::ShaderResource;
+			desc.memory = rhi::MemoryAccess::Upload;
+			desc.debugName = u8"OutputDitherBlueNoise";
+			const rhi::BufferHandle buffer{ device.CreateBuffer(desc) };
+			std::memcpy(device.GetMappedAddress(buffer), kBlueNoise64, sizeof(kBlueNoise64));
+			return buffer;
+		}
+
 		[[nodiscard]] rhi::BufferHandle CreateAcesParamsBuffer(rhi::Device& device, const aces2::Params& params, const char8_t* debugName)
 		{
 			rhi::BufferDesc acesDesc{};
@@ -205,17 +220,20 @@ namespace zen
 			return built;
 		}() };
 		_acesParams = CreateAcesParamsBuffer(device, params, u8"Aces2OutputTransformParams");
+		_blueNoise = CreateBlueNoiseBuffer(device);
 	}
 
 	TonemapPass::~TonemapPass()
 	{
 		if (_acesParams.IsValid()) { _device.DestroyBuffer(_acesParams); }
 		if (_acesHdrParams.IsValid()) { _device.DestroyBuffer(_acesHdrParams); }
+		if (_blueNoise.IsValid()) { _device.DestroyBuffer(_blueNoise); }
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat)
+		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat,
+		const OutputDitherSettings& dither)
 	{
 		// LDR 出力(8 bit = B8G8R8A8 / 10 bit = R10G10B10A2。UiRenderer の合成はこれをバックバッファへ 1:1 で写す)。
 		rhi::TextureDesc ldrDesc{};
@@ -235,6 +253,12 @@ namespace zen
 		CopyUcsParams(constants, sdrUcs);
 		FillLocalExposure(constants, localExposure);
 		FillLook(constants, look, width, height);
+		// 出力のディザ(HdrOutput.md §12)。1 段 = 描く先の形式の段。模様のずらしはフレーム番号だけから(同じフレームは同じ画)。
+		constants.dither.noiseIndex = dither.enabled ? _device.GetSrvIndex(_blueNoise) : rhi::InvalidBindlessIndex;
+		constants.dither.levels = dither.enabled ? LdrOutputLevels(ldrDesc.format) : 0.0f;
+		const outputdither::Offset ditherOffset{ outputdither::FrameOffset(dither.frameIndex, dither.animate) };
+		constants.dither.offsetX = ditherOffset.x;
+		constants.dither.offsetY = ditherOffset.y;
 		return RecordTonemapPass(graph, _device, _pipeline.For(ldrDesc.format), u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
 			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
 	}

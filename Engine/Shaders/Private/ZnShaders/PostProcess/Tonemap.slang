@@ -1,5 +1,5 @@
 // トーンマップのフルスクリーンパス。HDR シーンカラー(RGBA16F)を表示用へ変換する。
-//  - PsTonemap    : SDR 表示。トーンマップ + sRGB OETF → LDR(B8G8R8A8)= FinalColor。
+//  - PsTonemap    : SDR 表示。トーンマップ + sRGB OETF + 出力のディザ → LDR(B8G8R8A8 / R10G10B10A2)= FinalColor。
 //  - PsTonemapHdr : HDR 表示。トーンマップ(ピーク = 表示のピーク)→ 表示リニア(1.0 = 100 nits・Rec.709・RGBA16F)
 //                   = HdrOutputColor。符号化(scRGB / PQ)は表示側(DisplayComposite.slang)。設計 = Docs/Design/HdrOutput.md。
 // 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang = フル出力変換)、
@@ -9,6 +9,7 @@
 import ZnShaders.PostProcess.UcsTonemap; // UcsTonemapParams(定数バッファのメンバ)
 import ZnShaders.PostProcess.LocalExposure; // LocalExposureApplyParams(定数バッファのメンバ)と適用の式
 import ZnShaders.PostProcess.ColorGrade; // ColorGradeConstants / LensConstants(定数バッファのメンバ)と式(Docs/Design/ColorGrading.md)
+import ZnShaders.PostProcess.OutputDither; // OutputDitherParams(定数バッファのメンバ)と式(Docs/Design/HdrOutput.md §12)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
@@ -25,6 +26,7 @@ struct TonemapPassConstants
     LocalExposureApplyParams localExposure; // ローカル露出(gridSrv = 0xFFFFFFFF なら掛けない = 追加の読みもしない)
     ColorGradeConstants grade; // カラーグレーディング(enabled = 0 なら掛けない)
     LensConstants lens;        // ビネット・色収差(強さ 0 なら掛けない。色収差 0 ならシーンは従来どおり 1:1 で読む)
+    OutputDitherParams dither; // 出力のディザ(PsTonemap だけ。levels = 0 なら掛けない)
 };
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
 import ZnShaders.Scene.ZenMaterial; // gLinearClamp(静的サンプラの単一宣言。色収差でずらして読むときだけ使う)
@@ -216,7 +218,8 @@ float4 PsTonemap(FullscreenVsOut input) : SV_Target0
     // FinalColor の契約 = LDR・sRGB 符号化・**α 未使用**(後段の FXAA は luma を自前計算する。旧: α に luma を事前計算)。
     // 画面フェード(暗転): 表示値を黒へ寄せる(トーンマップ後 = 露出・色に依らず 1 で完全な黒)。
     const float3 srgb = LinearToSrgb(display) * (1.0 - saturate(gTonemapConstants.screenFade));
-    return float4(srgb, 1.0);
+    // 出力のディザ: 描く先の UNORM(8 / 10 bit)へ丸める直前 = 符号化後の空間で ±1 段の三角分布(OutputDither.slang)。
+    return float4(ApplyOutputDither(srgb, uint2(input.position.xy), gTonemapConstants.dither), 1.0);
 }
 
 // HDR 表示: 表示リニア(1.0 = 100 nits・Rec.709)。上限はピーク。Rec.709 の外の色(UCS の Rec.2020 出力)は負の

@@ -58,6 +58,8 @@ namespace zen::test
 		ScopedCVars cvars{};
 		SetGiTestCVars(cvars); // 時間方向・画面空間の項を止める(同じ入力なら同じ画像)
 		(void)cvars.Set(u8"r.SkyLight", u8"0");
+		// 比べるのは符号化前の色 = 出力のディザ(各 bit 数の ±1 段の雑音。HdrOutput.md §12)は止める。ディザは OutputDitherTest が見る。
+		(void)cvars.Set(u8"r.Output.Dither", u8"0");
 		// 点光源の減衰で床・壁・仕切りに滑らかな明暗が付く(暗部の段を数えられる)。
 		AddPartitionRoom(boxes, 0.6f, true);
 		GpuPointLight point{};

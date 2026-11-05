@@ -46,6 +46,8 @@
 | distant-shadows(`cam1_lit` / `cam2_lit`)| 0.647〜0.693%・最大 12/255(2026-11-04 は cam1_lit 0.001%、別の回に cam2_lit 0.390%・最大 10/255)| §78.5・§79.1・§85 | Sponza と同じ原因かは未確認 |
 | Venice のライティング(c01〜c03。1920×1080・AA なし)| 数画素(0.000%)| MeshletCookQuality.md §81.1 | RenderCheck の比較では repeat なし + similar にした |
 | Venice c03 の影(ライティングだけのビュー 30・主ビュー LOD0・影の T 2)| diff8 が 464 / 240 画素(基準に対して。同じ設定の 2 枚)| MeshletCookQuality.md §83.2 | 未調査。c01 / c02 の同じ撮影は一致 |
+| Sponza の `sw-raster-tiles`(`fullHwFirst`)・`shadow-occlusion-equivalence`(`sponzaCpuFitOcc0`)| 357 / 667 / 940 画素(0.04〜0.10%)・ほぼ全部 ±1、最大 7/255。いくつかの決まった状態のどれか | 2026-11-05(HdrOutput.md §11 の作業中)| 正しい状態の画は変更の前後でバイト一致(変更のせいではない)。画面全体に散った ±1 = 全体に効く値がわずかに違う形。上の Sponza の行と同じ原因かは未確認 |
+| `shadow-occlusion-equivalence` の `receiversOcc0` / `receiversOcc2Slices`(PL_ShadowReceivers)| 0.003%(約 28 画素)| 2026-11-05 | 未調査。単独で回し直すと一致することが多い |
 
 ## 3. 失敗の拾い方(黙って緑にしない)
 
@@ -260,6 +262,23 @@ Sandbox は git 管理外なので、検証機ではまずスクリプトで作�
 `r.Shadow.Distance=300` が要る: 既定 60m では帯の幅が 1〜3m で、受光面の判定の足跡(受光面の HZB = 影の解像度の 1/8 + 広げ)が次のスライスに届き、
 k だけにしても画が変わらなかった(Sponza・PL_ShadowReceivers でも k + 1 を外して落ちなかった = §78.4)。
 cook は今の CLI で行うこと(古い zen.dll で cook すると共有のマテリアル SR_Grey が古い形式で書き直され、ランタイムが decode できない警告が出る)。
+
+## 6f. SDR 出力のディザと 10 bit のシナリオ(`output-dither.json`。2026-11-05)
+
+HdrOutput.md §11(10 bit のバックバッファ)/ §12(出力のディザ)の本番の経路(TakeScreenShot = バックバッファを読み戻す)を Sponza で撮る。
+撮影: `ditherOff`(`r.Output.Dither=0`)/ `ditherOn`(既定)/ `animated`(`r.Output.Dither.Animate=1`)/ `tenBitOff` / `tenBitOn`(`r.Output.SdrBits=10`)。
+
+| 比較 | 何を確かめるか | 2026-11-05 実測 |
+|---|---|---|
+| `differs(ditherOff, ditherOn)` 0.05 以上 | ディザが掛かっている(感度の保証) | 29.463% |
+| `similar(ditherOff, ditherOn)` threshold 1 | ディザは ±1 段だけ動かす | 変化 0%・最大差 1 |
+| `differs(ditherOn, animated)` 0.05 以上 | 模様のずらしがフレーム番号で効く(各撮影の 2 回撮りが同じフレームで同じ画を確かめる) | 34.584%・最大差 2 |
+| `similar(ditherOff, tenBitOff)` threshold 1 | 10 bit の撮影(ConvertRgb10A2ToBgra8)は 8 bit と同じ色 | 変化 0%・最大差 1 |
+| `similar(ditherOn, tenBitOn)` threshold 2 | 10 bit のディザ(±1/1023)を 8 bit へ落とした値と 8 bit のディザ(±1/255)の差 | 変化 0%・最大差 2 |
+
+`maxChangedRatio` 0.002 = Sponza の撮影ごとの状態の揺れ(§2.1。0.04〜0.10%)の分。揺れた回は 2 回撮りの不一致で INVALID になる
+(2026-11-05 の全体の回で `animated` が 0.032% の不一致。単独で 2 回回して 2 回とも PASS)。
+帯が消えることそのものは Sponza では測れない(なめらかな暗いグラデーションが無い)= `OutputDitherGpuTest.RampLosesBandsWithinOneStep` が見る。
 
 ## 7. 採らないもの
 

@@ -26,6 +26,17 @@ namespace zen
 	};
 
 	/**
+	* 出力のディザ(SDR の FinalColor へ丸める直前。Docs/Design/HdrOutput.md §12)。既定値 = 掛けない(直接呼ぶテストは従来どおりの値)。
+	* 1 段の幅は描く先の形式から決まる(8 bit = 1/255 / 10 bit = 1/1023)。模様のずらしは frameIndex だけから決める(animate = false なら固定)。
+	*/
+	struct OutputDitherSettings final
+	{
+		bool enabled{ false };
+		bool animate{ true };
+		uint64_t frameIndex{ 0 };
+	};
+
+	/**
 	* HDR シーンカラー(RGBA16F)を表示用へ変換するフルスクリーンパス。SDR 表示は LDR(B8G8R8A8・sRGB)= AddPass、
 	* HDR 表示は表示リニア(RGBA16F・1.0 = 100 nits・Rec.709)= AddPassHdr(Docs/Design/HdrOutput.md §4)。
 	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT・3=UCS)。
@@ -54,7 +65,7 @@ namespace zen
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
 			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {},
-			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm);
+			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm, const OutputDitherSettings& dither = {});
 
 		/**
 		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
@@ -76,6 +87,7 @@ namespace zen
 		LdrPipelines _pipeline{}; // SDR(FinalColor の 8 / 10 bit の 2 版)
 		rhi::PipelineHandle _hdrPipeline{};
 		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(SDR 100 nits。不変。Upload 常駐・raw SRV)
+		rhi::BufferHandle _blueNoise{};  // 出力のディザの模様(64×64 バイト = BlueNoise64.inl。不変。Upload 常駐・raw SRV)
 		rhi::BufferHandle _acesHdrParams{}; // 同 HDR(_acesHdrPeakNits 用。ピークが変わったら作り直す)
 		float _acesHdrPeakNits{ 0.0f };
 	};

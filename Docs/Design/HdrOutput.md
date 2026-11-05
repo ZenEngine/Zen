@@ -66,6 +66,7 @@ Frostbite(GDC 2017)、Call of Duty: WWII(2018)、UE / Unity の公式ドキュ�
     **SDR は「紙白 250 nits の HDR」として処理して 100/250 倍**する = 中間調の絶対輝度が SDR と HDR で揃う(0.18 → HDR 18 nits / SDR 0.072)。
     ACES(0.18 → 10 nits)より中間調が明るい。どちらを既定にするかは見た目の比較で決める(未決)。
 - 画面フェード: SDR は符号化後に掛ける(従来)、HDR は表示リニアに掛ける(1 で完全な黒は同じ。途中の明るさの進み方は異なる)。
+- SDR は最後に出力のディザを掛ける(画面フェードの後 = FinalColor の bit 数へ丸める直前。§12)。HDR(`PsTonemapHdr`)には掛けない。
 - 露出(手動・自動)は HDR でも同じ値。HDR だからといって露出を変えない(中間調はほぼ同じ所に来るので、ハイライトだけが伸びる)。
 
 ## 5. FXAA
@@ -204,3 +205,43 @@ R10G10B10A2 の α は 2 bit。SDR で FinalColor / バックバッファの α 
 実機(Venice c01・Profile): `r.Output.SdrBits 10` で起動して「SDR のバックバッファの形式を切り替えました: 10 bit」。スクリーンショットは 8 bit の撮影と
 99.99% の画素が ±1 以内(残りは同じ設定の 2 回の撮影でも違う画素と重なる)。**10 bit の帯の見え方の目視は未確認**(この開発機のディスプレイが
 10 bit を出せるかを含め、人が実機で見る)。
+
+## 12. 出力のディザ(2026-11-05)
+
+SDR の帯のもう 1 つの対策。**最後に量子化する所**(SDR の FinalColor = 8 / 10 bit へ丸める直前 = PsTonemap の最後)で、
+**符号化後の空間(sRGB)**に ±1 段の三角分布(TPDF)の雑音を足す。既定で有効(`r.Output.Dither 1`)。
+
+| CVar | 既定 | 意味 |
+|---|---|---|
+| `r.Output.Dither` | 1 | 0 = 無し / 1 = ブルーノイズの三角分布 ±1 段(1 段 = 出力の bit 数。8 bit = 1/255・10 bit = 1/1023) |
+| `r.Output.Dither.Animate` | false | 模様をフレーム番号でずらす。既定 false = 固定の模様(下の 12.1) |
+
+### 12.1 式(`ZnShaders/PostProcess/OutputDither.slang`。C++ の対 = `OutputDitherMath.h`)
+
+- 模様 = **64×64 のブルーノイズの表**(1 画素 1 バイト。raw バッファ)。`Engine/Tools/Python/gen_blue_noise.py` が void-and-cluster
+  (R. Ulichney, SPIE 1913, 1993。σ = 1.5)で作り、`Renderer/Private/Post/BlueNoise64.inl` として埋め込む(種は固定 = 同じスクリプトから同じ表。
+  実行時に作らない = 起動と構成で変わらない)。各値 0..255 がちょうど 16 回(一様分布)、低い周波数(0 < |k| ≤ 4)のパワーは白色雑音の 1/10000。
+- 値 u =(値 + 0.5)/ 256 を三角分布の逆累積で [-1, 1] へ写す(平均 0・分散 1/6。±1 段の TPDF は量子化の誤差の平均と分散を入力によらなくする)。
+- 足す量 = n × 振れ幅 / levels。**振れ幅は 0 と 1 から 1 段以内で比例して絞る**(真っ黒・真っ白は変えない = 画面フェードの黒・UI の白が濁らない。
+  端から 1 段以内の画素だけ量子化の平均がわずかに偏る)。**RGB に同じ値**を足す(色の雑音を出さない)。
+- 模様のずらし: R2 列(M. Roberts 2018。黄金比の 2 次元版)× 64 をフレーム番号から(`FrameOffset`)。**時刻・乱数の種は使わない**
+  (同じフレームは必ず同じ画。撮影の 2 回撮りの一致を壊さない)。
+  **既定は固定の模様**(`r.Output.Dither.Animate 0`): 動かすと止まった画面でも前後のフレームの画が ±1 段ずつ違い、フレーム間で画を比べるテスト
+  (遠景影の有無のバイト一致・パストレーサの暫定フレームの判定・空の LUT の共有・async compute との一致 = 5 件)が全部落ちた。
+  時間方向に動かす方が見た目は良いとされるが、±1 段では固定でも模様は見えない見込み。どちらを既定にするかは実機で見て決める。
+- 掛けないもの: HDR の出力(表示側の符号化。今回の範囲外)・置き換え表示(DebugView / Wireframe はデータの表示で自前の符号化)・オーバーレイ
+  (線・UI は帯が問題にならない)。FXAA(`r.AA 2`)はディザ後の値を混ぜる(エッジ以外はそのまま通る)。
+- `TonemapPass::AddPass` の既定は「ディザ無し」(`OutputDitherSettings{}`)。掛けるのは TonemapNode(CVar)= パスを直接呼ぶテストは従来どおりの値。
+
+### 12.2 検証
+
+| テスト | 何を確かめるか |
+|---|---|
+| `RendererTests: OutputDither.BlueNoiseTableIsUniformAndBlue` | 表の各値が 16 回・低域のパワー / 白色雑音 < 0.01(実測 0.0001) |
+| `OutputDither.TriangularMappingAndEndsAndFrameOffset` | 写像が単調で [-1, 1]・平均 0・分散 1/6・端はそのまま・ずらしはフレーム番号だけで決まり固定なら 0 |
+| `OutputDitherGpuTest.RampLosesBandsWithinOneStep` | 出力で 4 段しか変わらないランプ: ディザ無しは 4 段の階段、ディザ有りは列の平均が 40 種類に細かくなり単調(帯が消える)・各画素はディザ無しから ±1 段以内・同じフレームは同じ画・ずらし有りはフレームで変わる・固定は変わらない(8 bit / 10 bit) |
+| `OutputDitherGpuTest.BlackStaysBlack` | 黒の入力は全画素 0 のまま(8 bit / 10 bit) |
+| `SdrOutputBits.TenBitFinalColorMatchesEightBitWithFinerSteps` | 符号化前の色の比較なのでディザを止めて撮る(`r.Output.Dither 0`) |
+| RenderCheck `output-dither.json` | Sponza で: ディザ有り / 無しの差は ±1 段・ずらし有りと固定は違う画・10 bit の撮影は 8 bit と ±1 段(ディザ無し)/ ±2 段(ディザ有り)以内(RenderCheck.md §6f) |
+
+**実機での帯の見え方の目視は未確認**(暗い空・霧・暗部のグラデーションで、8 bit + ディザ / 10 bit + ディザ / ディザ無しを人が見比べる)。
