@@ -29,12 +29,18 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 #include <functional>
 
+// 空の関数を呼んだとき。例外を切った構成(エンジン既定 _HAS_EXCEPTIONS=0 /EHs-)では throw を書けない(clang はエラー)ので止める。
 #ifndef ZEN_INPLACE_FUNCTION_THROW
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
 #define ZEN_INPLACE_FUNCTION_THROW(x) throw (x)
+#else
+#define ZEN_INPLACE_FUNCTION_THROW(x) std::abort()
+#endif
 #endif
 
 namespace zen

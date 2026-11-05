@@ -35,11 +35,11 @@
                     <CheckBox Content="Streaming" IsChecked="{Binding StreamingEnabled, Mode=TwoWay}" FontSize="11"
                               ToolTip.Tip="セルに分けて流す(cook がセル単位に分け、ランタイムはカメラの近くだけ出す)。レベルに保存される" />
                     <TextBlock Classes="toolbar-label" Text="Cell Size" />
-                    <c:NumericBox Width="90" Value="{Binding CellSize, Mode=TwoWay}" Minimum="1" Increment="1" Step="8"
+                    <c:FloatBox Width="90" Value="{Binding CellSize, Mode=TwoWay}" Minimum="1" Increment="1" Step="8"
                                   FormatString="0.##" ToolTip.Tip="セル一辺(ワールド単位)。レベルに保存される" />
                     <TextBlock Classes="toolbar-label" Text="Origin" />
-                    <c:NumericBox Width="70" Value="{Binding OriginX, Mode=TwoWay}" Increment="1" FormatString="0.##" ToolTip.Tip="グリッド原点 X" />
-                    <c:NumericBox Width="70" Value="{Binding OriginZ, Mode=TwoWay}" Increment="1" FormatString="0.##" ToolTip.Tip="グリッド原点 Z" />
+                    <c:FloatBox Width="70" Value="{Binding OriginX, Mode=TwoWay}" Increment="1" FormatString="0.##" ToolTip.Tip="グリッド原点 X" />
+                    <c:FloatBox Width="70" Value="{Binding OriginZ, Mode=TwoWay}" Increment="1" FormatString="0.##" ToolTip.Tip="グリッド原点 Z" />
                     <Rectangle Width="1" Height="20" Fill="#3A4149" Margin="4,0" />
                     <Button Content="Load Region" Command="{Binding LoadSelectionCommand}" ToolTip.Tip="選択セルをロード領域にする (L / Shift+ドラッグ)" />
                     <Button Content="Unload Region" Command="{Binding UnloadSelectionCommand}" ToolTip.Tip="選択セルをロード領域から外す (U / Ctrl+ドラッグ)" />

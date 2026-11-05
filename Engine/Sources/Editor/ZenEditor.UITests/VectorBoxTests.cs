@@ -8,7 +8,7 @@ using ZenEditor.Controls;
 
 namespace ZenEditor.UITests
 {
-    /// <summary>VectorBox: Dimension ぶんの NumericBox を生成し、成分操作を添字付きで通知する。</summary>
+    /// <summary>VectorBox: Dimension ぶんの FloatBox を生成し、成分操作を添字付きで通知する。</summary>
     public sealed class VectorBoxTests
     {
         private static VectorBox Mount(VectorBox box)
@@ -24,7 +24,7 @@ namespace ZenEditor.UITests
             VectorBox box = Mount(new VectorBox { Dimension = 3, X = 1, Y = 2, Z = 3 });
 
             Assert.Equal(3, box.Components.Count);
-            Assert.Equal(3, box.GetVisualDescendants().OfType<NumericBox>().Count());
+            Assert.Equal(3, box.GetVisualDescendants().OfType<FloatBox>().Count());
             Assert.Equal(new[] { 1.0, 2.0, 3.0 }, box.Components.Select(c => c.Value));
             Assert.All(box.Components, c => Assert.True(c.HasAxis)); // 軸色はリソースから結線
             Assert.Equal("Y", ToolTip.GetTip(box.Components[1]));

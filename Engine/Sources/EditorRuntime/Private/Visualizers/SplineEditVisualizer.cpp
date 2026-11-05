@@ -5,9 +5,18 @@
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/FoliagePaintedComponent.h>
 #include <ZnRenderCore/DebugDraw.h>
+#include <ZnCore/Math/Color.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnEngine/Entity/WorldTransform.h>
+#include <ZnRenderCore/DebugDrawCategory.h>
+#include <ZnEngine/Spline/SplineCurve.h>
+#include <ZnEngine/Spline/SplinePoint.h>
+#include <ZnRenderCore/TransformGizmo.h>
+#include <ZnAppCore/PlatformBase/InputTypes.h>
 
 #include <cmath>
 #include <memory>
+#include <cstdint>
 
 // SplineComponent のビューポート編集(Docs/Design/Spline.md §5)。枠組みの上の 1 型ぶんの実装 = プラグインが書くものと同じ形。
 namespace zen
@@ -40,7 +49,7 @@ namespace zen
 		constexpr uint32_t kMinPoints{ 2 }; // Delete で下回らせない点の数
 
 		const LinearColor kPointColor{ 1.0f, 1.0f, 1.0f, 1.0f };
-		const LinearColor kSelectedColor{ 1.0f, 0.8f, 0.1f, 1.0f };
+		const LinearColor kSplineEditVisualizerSelectedColor{ 1.0f, 0.8f, 0.1f, 1.0f };
 		const LinearColor kTangentColor{ 0.35f, 0.75f, 1.0f, 1.0f };
 
 		// Hermite の接線 ↔ ベジエの制御点(= ハンドルの先端)の距離の比。
@@ -86,7 +95,7 @@ namespace zen
 					if (half > 0.0f)
 					{
 						// 深度テストなし = 地面やメッシュに埋まっても見えて掴める。
-						DebugDraw::Box(center, Vector3f{ half, half, half }, Quaternion::Identity, color, 0.0f, /*depthTest*/ false);
+						context.Draw().Box(center, Vector3f{ half, half, half }, Quaternion::Identity, color, 0.0f, /*depthTest*/ false);
 					}
 				} };
 
@@ -106,7 +115,7 @@ namespace zen
 					const bool isSelectedPoint{ hasSelection && i == _point };
 					const Vector3f position{ ToWorldPoint(world, curve.PointPosition(i)) };
 					drawBox(position, isSelectedPoint ? kSelectedPointHalfPx : kPointHalfPx,
-						isSelectedPoint && _kind == ProxyKind::Point ? kSelectedColor : kPointColor);
+						isSelectedPoint && _kind == ProxyKind::Point ? kSplineEditVisualizerSelectedColor : kPointColor);
 					context.AddPointProxy(position, kHandlePickPx, MakeProxyId(ProxyKind::Point, i));
 					if (!isSelectedPoint)
 					{
@@ -116,8 +125,8 @@ namespace zen
 					for (const ProxyKind kind : { ProxyKind::ArriveTangent, ProxyKind::LeaveTangent })
 					{
 						const Vector3f tip{ HandleWorldPosition(curve, world, i, kind) };
-						const LinearColor color{ _kind == kind ? kSelectedColor : kTangentColor };
-						DebugDraw::Line(position, tip, color, 0.0f, /*depthTest*/ false);
+						const LinearColor color{ _kind == kind ? kSplineEditVisualizerSelectedColor : kTangentColor };
+						context.Draw().Line(position, tip, color, 0.0f, /*depthTest*/ false);
 						drawBox(tip, kTangentHalfPx, color);
 						context.AddPointProxy(tip, kHandlePickPx, MakeProxyId(kind, i));
 					}

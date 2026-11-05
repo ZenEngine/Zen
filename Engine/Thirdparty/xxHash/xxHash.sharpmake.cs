@@ -4,8 +4,8 @@ using System.IO;
 namespace Zen
 {
     // xxHash プレビルト(ZenThirdparty で生成したプレビルド)。
-    //   - lib/win64/debug/xxHash.lib   … /MTd。Engine の Debug 構成が消費する。
-    //   - lib/win64/release/xxHash.lib … /MT。Engine の Profile/Retail/Asan が共用する。
+    //   - lib/win64/debug/xxHash.lib   … /MDd。Engine の Debug 構成が消費する。
+    //   - lib/win64/release/xxHash.lib … /MD。Engine の Profile/Retail/Asan が共用する。
     // 利用側は conf.AddPublicDependency<XxHashProject>(target) で参照し、#include <xxhash.h> を使う。
     [Sharpmake.Export]
     public class XxHashProject : CommonProject

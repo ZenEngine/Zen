@@ -10,7 +10,7 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// <c>terrain.import-heightmap</c>: 既存の Terrain へハイトマップ(と任意でマテリアル ID マップ)を取り込んで保存する
     /// (読む → 取り込む → 確定。エディタでは開いている実体へ当てる)。
     /// </summary>
-    internal sealed class TerrainImportHeightmapHandler(IAssetEditHost host)
+    internal sealed class TerrainImportHeightmapHandler(AssetEditing editing)
         : IOperationHandler<TerrainImportHeightmapRequest, TerrainImportHeightmapResponse>
     {
         public async Task<TerrainImportHeightmapResponse> HandleAsync(TerrainImportHeightmapRequest request, OperationContext context)
@@ -23,7 +23,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             {
                 throw new OperationException($"Material ID map not found: {request.MaterialIds}", OperationExitCode.InvalidArguments);
             }
-            AssetEdit<TerrainAsset> edit = await host.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
+            AssetEdit<TerrainAsset> edit = await editing.OpenAsync<TerrainAsset>(request.AssetPath, TerrainOpsShared.Open, context.Cancellation).ConfigureAwait(true);
             TerrainAsset terrain = edit.Asset;
             string? error = TerrainSourceImport.ApplyHeightmapFile(terrain, request.File);
             if (error != null)

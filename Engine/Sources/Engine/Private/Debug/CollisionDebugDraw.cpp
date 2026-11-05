@@ -24,16 +24,16 @@ namespace zen
 		// 深度テストありだと z-fight で消える。可視化は常に手前(depthTest=false)で描く。
 		constexpr bool kDepthTest{ false };
 
-		void DrawTriangleEdges(const Vector3f& a, const Vector3f& b, const Vector3f& c,
+		void DrawTriangleEdges(DebugDrawQueue& draw, const Vector3f& a, const Vector3f& b, const Vector3f& c,
 			const LinearColor& color)
 		{
-			DebugDraw::Line(a, b, color, 0.0f, kDepthTest);
-			DebugDraw::Line(b, c, color, 0.0f, kDepthTest);
-			DebugDraw::Line(c, a, color, 0.0f, kDepthTest);
+			draw.Line(a, b, color, 0.0f, kDepthTest);
+			draw.Line(b, c, color, 0.0f, kDepthTest);
+			draw.Line(c, a, color, 0.0f, kDepthTest);
 		}
 	}
 
-	void DrawCollisionHullWires(const Span<const float> pointsXyz,
+	void DrawCollisionHullWires(DebugDrawQueue& draw, const Span<const float> pointsXyz,
 		const Span<const uint32_t> hullPointCounts, const Span<const uint32_t> indices,
 		const Span<const uint32_t> hullIndexCounts, const WorldTransform& transform,
 		const LinearColor& color)
@@ -64,7 +64,7 @@ namespace zen
 				}
 				const Vector3f mid{ (mn.GetX() + mx.GetX()) * 0.5f, (mn.GetY() + mx.GetY()) * 0.5f,
 					(mn.GetZ() + mx.GetZ()) * 0.5f };
-				DebugDraw::Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()),
+				draw.Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()),
 					Vector3f{ (mx.GetX() - mn.GetX()) * 0.5f * transform.scale.GetX(),
 						(mx.GetY() - mn.GetY()) * 0.5f * transform.scale.GetY(),
 						(mx.GetZ() - mn.GetZ()) * 0.5f * transform.scale.GetZ() },
@@ -87,7 +87,7 @@ namespace zen
 				const float* p0{ base + static_cast<size_t>(i0) * 3 };
 				const float* p1{ base + static_cast<size_t>(i1) * 3 };
 				const float* p2{ base + static_cast<size_t>(i2) * 3 };
-				DrawTriangleEdges(
+				DrawTriangleEdges(draw,
 					TransformPoint(transform, p0[0], p0[1], p0[2]),
 					TransformPoint(transform, p1[0], p1[1], p1[2]),
 					TransformPoint(transform, p2[0], p2[1], p2[2]), color);
@@ -97,7 +97,7 @@ namespace zen
 		}
 	}
 
-	void DrawStaticMeshCollision(const ResStaticMesh& mesh, const WorldTransform& transform,
+	void DrawStaticMeshCollision(DebugDrawQueue& draw, const ResStaticMesh& mesh, const WorldTransform& transform,
 		const LinearColor& hullColor, const LinearColor& trimeshColor)
 	{
 		const RenderMeshView* view{ mesh.MeshData() };
@@ -132,7 +132,7 @@ namespace zen
 					}
 					const Vector3f mid{ (mn.GetX() + mx.GetX()) * 0.5f, (mn.GetY() + mx.GetY()) * 0.5f,
 						(mn.GetZ() + mx.GetZ()) * 0.5f };
-					DebugDraw::Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()),
+					draw.Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()),
 						Vector3f{ (mx.GetX() - mn.GetX()) * 0.5f * transform.scale.GetX(),
 							(mx.GetY() - mn.GetY()) * 0.5f * transform.scale.GetY(),
 							(mx.GetZ() - mn.GetZ()) * 0.5f * transform.scale.GetZ() },
@@ -157,7 +157,7 @@ namespace zen
 					const CollisionHullPoint& p0{ view->collisionHullPoints[i0] };
 					const CollisionHullPoint& p1{ view->collisionHullPoints[i1] };
 					const CollisionHullPoint& p2{ view->collisionHullPoints[i2] };
-					DrawTriangleEdges(
+					DrawTriangleEdges(draw,
 						TransformPoint(transform, p0.x, p0.y, p0.z),
 						TransformPoint(transform, p1.x, p1.y, p1.z),
 						TransformPoint(transform, p2.x, p2.y, p2.z), hullColor);
@@ -190,7 +190,7 @@ namespace zen
 				const CollisionHullPoint& p0{ view->complexPositions[i0] };
 				const CollisionHullPoint& p1{ view->complexPositions[i1] };
 				const CollisionHullPoint& p2{ view->complexPositions[i2] };
-				DrawTriangleEdges(
+				DrawTriangleEdges(draw,
 					TransformPoint(transform, p0.x, p0.y, p0.z),
 					TransformPoint(transform, p1.x, p1.y, p1.z),
 					TransformPoint(transform, p2.x, p2.y, p2.z), trimeshColor);
@@ -207,7 +207,7 @@ namespace zen
 			(view->boundsMax.GetX() - view->boundsMin.GetX()) * 0.5f * transform.scale.GetX(),
 			(view->boundsMax.GetY() - view->boundsMin.GetY()) * 0.5f * transform.scale.GetY(),
 			(view->boundsMax.GetZ() - view->boundsMin.GetZ()) * 0.5f * transform.scale.GetZ() };
-		DebugDraw::Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()), half,
+		draw.Box(TransformPoint(transform, mid.GetX(), mid.GetY(), mid.GetZ()), half,
 			transform.rotation, trimeshColor, 0.0f, kDepthTest);
 	}
 }

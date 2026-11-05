@@ -15,7 +15,7 @@ Claude Code と Codex の両方がこのファイルを読む(Claude Code は `C
 | `Engine/Sources/Editor/` | エディタ(C# / .NET 10 / Avalonia / MVVM) |
 | `Engine/Shaders/Private/` | Slang。`Passes/` = パスのエントリ、`ZnShaders/` = 共有モジュール(パス同士は import 不可) |
 | `Engine/Plugins/` | プラグイン(`.zplugin`) |
-| `Engine/Skills/<name>/SKILL.md` | エージェント向けの手順書(正本)。エディタ / ランタイムを外から操作して確かめるときは `zen-operations` を先に読む |
+| `.claude/skills/<name>/SKILL.md` | エージェント向けの手順書(正本。Claude Code はスキルとして読み、Codex はここを開く)。エディタ / ランタイムを外から操作して確かめるときは `zen-operations` を先に読む |
 | `Docs/Design/` | **設計の真実**。挙動を変えるときは該当ドキュメントも更新する |
 | `Samples/` | サンプルプロジェクト |
 

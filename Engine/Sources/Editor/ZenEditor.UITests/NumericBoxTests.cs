@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Headless;
@@ -12,12 +13,12 @@ using ZenEditor.Controls;
 namespace ZenEditor.UITests
 {
     /// <summary>
-    /// NumericBox(lookless 数値入力)の振る舞い。値/表示の分離・キーボードステップ・クランプ・
+    /// FloatBox(lookless 数値入力)の振る舞い。値/表示の分離・キーボードステップ・クランプ・
     /// 編集セッション(EditStarted/EditEnded)・:invalid 擬似クラスを、ヘッドレス窓に載せて検証する。
     /// </summary>
     public sealed class NumericBoxTests
     {
-        private static (Window Window, NumericBox Box) Mount(NumericBox box)
+        private static (Window Window, TBox Box) Mount<TBox>(TBox box) where TBox : NumericBoxBase
         {
             var window = new Window { Content = box, Width = 200, Height = 60 };
             window.Show();
@@ -28,7 +29,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void DefaultTheme_AppliesHeadless_AndBindsText()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 1.5 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 1.5 });
             var textBox = box.FindDescendantOfType<TextBox>();
 
             Assert.NotNull(textBox); // テンプレートは自前ロード(ホストのリソース登録不要)
@@ -39,7 +40,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void StepBy_UpDown_WithModifiers()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 10, Step = 1 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 10, Step = 1 });
             var changes = new List<(double Old, double New)>();
             box.ValueChanged += (_, e) => changes.Add((e.OldValue, e.NewValue));
 
@@ -57,9 +58,23 @@ namespace ZenEditor.UITests
         }
 
         [AvaloniaFact]
+        public void StepBy_TargetIsDecidedBeforeEditStarted()
+        {
+            // EditStarted のハンドラが Step を変えても、その押下の行き先は押した時点の Step で決まる。
+            (_, FloatBox box) = Mount(new FloatBox { Value = 10, Step = 1 });
+            var changes = new List<(double Old, double New)>();
+            box.ValueChanged += (_, e) => changes.Add((e.OldValue, e.NewValue));
+            box.EditStarted += (_, _) => box.Step = 10;
+
+            box.StepBy(+1);
+            Assert.Equal(11, box.Value);
+            Assert.Equal((10, 11), changes.Single());
+        }
+
+        [AvaloniaFact]
         public void StepBy_ClampsToMinMax_AndRoundsInteger()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 9, Step = 5, Minimum = 0, Maximum = 10 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 9, Step = 5, Minimum = 0, Maximum = 10 });
             box.StepBy(+1);
             Assert.Equal(10, box.Value);
             box.StepBy(-1);
@@ -67,16 +82,16 @@ namespace ZenEditor.UITests
             box.StepBy(-1);
             Assert.Equal(0, box.Value);
 
-            (_, NumericBox intBox) = Mount(new NumericBox { Value = 3, IsInteger = true, Step = 0.4 });
-            intBox.StepBy(+1);
-            Assert.Equal(4, intBox.Value); // 整数モードは最小 1 ステップ
+            (_, IntegerBox intBox) = Mount(new IntegerBox { Value = 3, Step = 1 });
+            intBox.StepBy(+1, KeyModifiers.Control);
+            Assert.Equal(4, intBox.Value); // 整数は Ctrl ×0.1 でも最小 1 ステップ
             Assert.Equal("4", intBox.Text);
         }
 
         [AvaloniaFact]
         public void Edit_EnterCommits_EvaluatesExpression_AndBracketsSession()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 2 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 2 });
             int started = 0, ended = 0;
             box.EditStarted += (_, _) => started++;
             box.EditEnded += (_, _) => ended++;
@@ -98,7 +113,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void Edit_EscCancels_RestoresText_NoValueChanged()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 7 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 7 });
             int changed = 0;
             box.ValueChanged += (_, _) => changed++;
 
@@ -115,7 +130,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void Edit_InvalidText_SetsInvalidPseudoClass_UntilFixed()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 1 });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 1 });
             box.BeginEdit();
 
             box.Text = "abc";
@@ -133,7 +148,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void ProgrammaticValue_DoesNotEcho_ValueChanged_AndUnsetShowsPlaceholder()
         {
-            (_, NumericBox box) = Mount(new NumericBox { Value = 1, PlaceholderText = "複数の値" });
+            (_, FloatBox box) = Mount(new FloatBox { Value = 1, PlaceholderText = "複数の値" });
             int changed = 0;
             box.ValueChanged += (_, _) => changed++;
 
@@ -154,7 +169,7 @@ namespace ZenEditor.UITests
 
         // 窓(高さ 60)の中で箱は縦中央(y≈19..41)に置かれるので y=30 を叩く。
         // ヘッドレスは 2 つ目の窓へポインタを配らないことがあるので、1 テスト 1 窓で中身だけ差し替える。
-        private static NumericBox Remount(Window window, NumericBox box)
+        private static TBox Remount<TBox>(Window window, TBox box) where TBox : NumericBoxBase
         {
             window.Content = box;
             window.UpdateLayout();
@@ -175,7 +190,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void Scrub_SensitivityScalesWithStartValue()
         {
-            (Window w1, NumericBox box) = Mount(new NumericBox { Value = 0, Increment = 0.02 });
+            (Window w1, FloatBox box) = Mount(new FloatBox { Value = 0, Increment = 0.02 });
             int started = 0, ended = 0;
             box.EditStarted += (_, _) => started++;
             box.EditEnded += (_, _) => ended++;
@@ -185,7 +200,7 @@ namespace ZenEditor.UITests
             Assert.Equal(1, ended);
             Assert.False(box.IsEditing); // ドラッグして離しても編集モードには入らない
 
-            NumericBox big = Remount(w1, new NumericBox { Value = 100, Increment = 0.02 });
+            FloatBox big = Remount(w1, new FloatBox { Value = 100, Increment = 0.02 });
             Scrub(w1, 10, 65);
             Assert.Equal(110.0, big.Value, 6); // √100 = 10 倍
         }
@@ -193,35 +208,95 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void Scrub_ShiftIsCoarse_CtrlIsFine_IntegerCtrlSnapsToStep()
         {
-            (Window w1, NumericBox shift) = Mount(new NumericBox { Value = 0, Increment = 0.02 });
+            (Window w1, FloatBox shift) = Mount(new FloatBox { Value = 0, Increment = 0.02 });
             Scrub(w1, 10, 65, RawInputModifiers.Shift);
             Assert.Equal(10.0, shift.Value, 6); // ×10
 
-            NumericBox ctrl = Remount(w1, new NumericBox { Value = 0, Increment = 0.02 });
+            FloatBox ctrl = Remount(w1, new FloatBox { Value = 0, Increment = 0.02 });
             Scrub(w1, 10, 65, RawInputModifiers.Control);
             Assert.Equal(0.1, ctrl.Value, 6); // ×0.1
 
-            NumericBox intBox = Remount(w1, new NumericBox { Value = 0, Increment = 0.25, IsInteger = true, Step = 5 });
+            IntegerBox intBox = Remount(w1, new IntegerBox { Value = 0, Increment = 0.25, Step = 5 });
             Scrub(w1, 10, 65, RawInputModifiers.Control); // 50px × 0.25 × 0.1 = 1.25 → Step=5 の倍数へ吸着 → 0
             Assert.Equal(0, intBox.Value);
             Scrub(w1, 10, 165, RawInputModifiers.Control); // 150px → 3.75 → 5
             Assert.Equal(5, intBox.Value);
         }
 
+        /// <summary>整数の Ctrl の吸着は、変位の小数を残したまま最も近い Step の倍数へ(先に整数へ丸めて境界の手前で次の倍数へ行かない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_CtrlSnapKeepsTheFractionUntilTheStepBoundary()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 61, RawInputModifiers.Control); // 46px × 1 × 0.1 = 4.6 → 最も近い 10 の倍数は 0
+            Assert.Equal(0, box.Value);
+            IntegerBox right = Remount(w1, new IntegerBox { Value = 0, Increment = 1, Step = 10 });
+            Scrub(w1, 10, 66, RawInputModifiers.Control); // 51px → 5.1 → 10
+            Assert.Equal(10, right.Value);
+
+            // 真ん中ちょうどは倍数の番号が偶数の側(開始値の商が奇数でも、最終の番号で決める)。
+            // 開始値 9(感度 = Increment × √9 = 1)+ 120px × 0.1 = 12 → 21 = 6 × 3.5 → 番号 4(偶数)= 24。
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 9, Increment = 1.0 / 3.0, Step = 6 });
+            Scrub(w1, 10, 135, RawInputModifiers.Control);
+            Assert.Equal(24, tie.Value);
+
+            // Step が ulong の最大でも、double を経由せずに最も近い倍数(ulong の最大)へ。
+            const ulong start = 9223372036854775809;
+            UnsignedIntegerBox huge = Remount(w1, new UnsignedIntegerBox
+            {
+                Value = start, Step = ulong.MaxValue, Increment = 1.0 / Math.Sqrt(start),
+            });
+            Scrub(w1, 10, 25, RawInputModifiers.Control); // 10px × 0.1 ≈ 1
+            Assert.Equal(ulong.MaxValue, huge.Value);
+        }
+
+        /// <summary>途方もない変位でも、型の端で止まる(Int128 の足し算が先に溢れて反対の端へ折り返さない)。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_HugeScrubSaturatesInsteadOfWrapping()
+        {
+            (Window w1, IntegerBox box) = Mount(new IntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(long.MaxValue, box.Value);
+            UnsignedIntegerBox unsigned = Remount(w1, new UnsignedIntegerBox { Value = 1, Increment = 1e40 });
+            Scrub(w1, 10, 25);
+            Assert.Equal(ulong.MaxValue, unsigned.Value);
+            IntegerBox negative = Remount(w1, new IntegerBox { Value = -1, Increment = 1e40 });
+            Scrub(w1, 60, 20); // 左へ
+            Assert.Equal(long.MinValue, negative.Value);
+        }
+
+        /// <summary>整数のステップは double を経由しない(2^53 + 1 の Step・long の端)。Ctrl ×0.1 は偶数丸め。</summary>
+        [AvaloniaFact]
+        public void IntegerBox_StepsStayExact()
+        {
+            (Window w1, IntegerBox big) = Mount(new IntegerBox { Value = 0, Step = 9007199254740993 });
+            big.StepBy(+1);
+            Assert.Equal(9007199254740993, big.Value);
+            IntegerBox edge = Remount(w1, new IntegerBox { Value = long.MinValue, Step = long.MaxValue });
+            edge.StepBy(+1);
+            Assert.Equal(-1, edge.Value);
+            IntegerBox tie = Remount(w1, new IntegerBox { Value = 0, Step = 25 });
+            tie.StepBy(+1, KeyModifiers.Control); // 2.5 → 2(偶数丸め)
+            Assert.Equal(2, tie.Value);
+            IntegerBox up = Remount(w1, new IntegerBox { Value = 0, Step = 35 });
+            up.StepBy(+1, KeyModifiers.Control); // 3.5 → 4
+            Assert.Equal(4, up.Value);
+        }
+
         /// <summary>スライダ範囲 = soft が両方 → それ、無ければ hard が両方 → それ、どちらも無ければ無し。</summary>
         [AvaloniaFact]
         public void SliderRange_FromSoftOrHard_ExposesFraction()
         {
-            var soft = new NumericBox { Value = 2.5, SoftMinimum = 0, SoftMaximum = 10, Minimum = -100, Maximum = 100 };
+            var soft = new FloatBox { Value = 2.5, SoftMinimum = 0, SoftMaximum = 10, Minimum = -100, Maximum = 100 };
             Assert.True(soft.HasSliderRange);
             Assert.Equal(0.25, soft.SliderFraction, 6);
             Assert.Contains(":slider", soft.Classes);
 
-            var hard = new NumericBox { Value = 50, Minimum = 0, Maximum = 200 };
+            var hard = new FloatBox { Value = 50, Minimum = 0, Maximum = 200 };
             Assert.True(hard.HasSliderRange);
             Assert.Equal(0.25, hard.SliderFraction, 6);
 
-            var none = new NumericBox { Value = 3, SoftMaximum = 10, Maximum = 100 }; // 片側だけでは範囲にならない
+            var none = new FloatBox { Value = 3, SoftMaximum = 10, Maximum = 100 }; // 片側だけでは範囲にならない
             Assert.False(none.HasSliderRange);
             Assert.Equal(0.0, none.SliderFraction);
             Assert.DoesNotContain(":slider", none.Classes);
@@ -234,15 +309,15 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void SliderMode_DragMapsWidthToRange()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 0, Minimum = 0, Maximum = 100, Increment = 0.02 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 0, Minimum = 0, Maximum = 100, Increment = 0.02 });
             Scrub(w, 10, 65); // 起点 15 → 65 = 50px / 幅 200 → 範囲 100 の 1/4 = 25
             Assert.Equal(25.0, box.Value, 0.5);
 
-            NumericBox fromTwenty = Remount(w, new NumericBox { Value = 20, Minimum = 0, Maximum = 100, Increment = 0.02 });
+            FloatBox fromTwenty = Remount(w, new FloatBox { Value = 20, Minimum = 0, Maximum = 100, Increment = 0.02 });
             Scrub(w, 10, 65);
             Assert.Equal(45.0, fromTwenty.Value, 0.5); // 開始値が大きくても速度は変わらない
 
-            NumericBox shift = Remount(w, new NumericBox { Value = 0, Minimum = 0, Maximum = 100 });
+            FloatBox shift = Remount(w, new FloatBox { Value = 0, Minimum = 0, Maximum = 100 });
             Scrub(w, 10, 65, RawInputModifiers.Shift); // ×10 = 250 → 範囲でクランプ
             Assert.Equal(100.0, shift.Value, 0.5);
         }
@@ -251,11 +326,11 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void SliderFill_WidthFollowsFraction()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 25, Minimum = 0, Maximum = 100 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 25, Minimum = 0, Maximum = 100 });
             Border fill = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "PART_Fill");
             TextBox textBox = box.FindDescendantOfType<TextBox>()!;
             w.UpdateLayout();
-            double inset = NumericBox.FillInset;
+            double inset = NumericBoxBase.FillInset;
 
             Assert.True(fill.IsVisible);
             Assert.Equal(0.25 * (textBox.Bounds.Width - inset * 2), fill.Width, 1.0);
@@ -272,11 +347,11 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void SliderFill_InsetLeavesGapInsideBorder()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 100, Minimum = 0, Maximum = 100 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 100, Minimum = 0, Maximum = 100 });
             Border fill = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "PART_Fill");
             TextBox textBox = box.FindDescendantOfType<TextBox>()!;
             w.UpdateLayout();
-            double inset = NumericBox.FillInset;
+            double inset = NumericBoxBase.FillInset;
 
             Assert.True(inset >= 2.0); // 枠 1px の内側に最低 1px の隙間
             Assert.Equal(inset, Canvas.GetLeft(fill));
@@ -290,7 +365,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void IsSliderFillEnabled_False_HidesFill()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 25, Minimum = 0, Maximum = 100, IsSliderFillEnabled = false, Increment = 0.02 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 25, Minimum = 0, Maximum = 100, IsSliderFillEnabled = false, Increment = 0.02 });
             Border fill = box.GetVisualDescendants().OfType<Border>().First(b => b.Name == "PART_Fill");
 
             Assert.False(box.HasSliderRange);
@@ -304,7 +379,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void SoftRange_StopsScrub_ButNotTypedInput()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 0, Increment = 1, SoftMaximum = 10, Maximum = 100 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 0, Increment = 1, SoftMaximum = 10, Maximum = 100 });
             Scrub(w, 10, 100); // 85px × 1 = 85 だが soft で 10 に止まる
             Assert.Equal(10, box.Value);
 
@@ -322,7 +397,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void Wheel_StepsOnlyWhenFocusedOrCtrl_OneGesturePerNotch()
         {
-            (Window w, NumericBox box) = Mount(new NumericBox { Value = 5, Step = 1 });
+            (Window w, FloatBox box) = Mount(new FloatBox { Value = 5, Step = 1 });
             int started = 0, ended = 0;
             box.EditStarted += (_, _) => started++;
             box.EditEnded += (_, _) => ended++;
@@ -344,7 +419,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void AxisBrush_TogglesAxisPart()
         {
-            (_, NumericBox box) = Mount(new NumericBox());
+            (_, FloatBox box) = Mount(new FloatBox());
             Assert.False(box.HasAxis);
             box.AxisBrush = Avalonia.Media.Brushes.Red;
             Assert.True(box.HasAxis);
@@ -357,7 +432,7 @@ namespace ZenEditor.UITests
         [AvaloniaFact]
         public void DisplayMode_InnerCursorIsScrubArrow_EditMode_IsIBeam()
         {
-            (Window window, NumericBox box) = Mount(new NumericBox { Value = 1 });
+            (Window window, FloatBox box) = Mount(new FloatBox { Value = 1 });
             var presenter = box.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>().First();
 
             Assert.Equal("SizeWestEast", presenter.Cursor?.ToString());

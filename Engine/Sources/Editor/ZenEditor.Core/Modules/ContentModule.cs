@@ -73,7 +73,8 @@ namespace ZenEditor.Core.Modules
                 // 遅延解決(呼び出し時に引く)で循環を断つ。ヘッドレス構成では null。
                 () => sp.GetService<ISceneAssetPipeline>(),
                 sp.GetRequiredService<IImportLedger>(),
-                sp.GetService<ISceneAnimationComposer>())); // Mesh モジュールが提供(Skeleton/AnimClip の組み立て)
+                sp.GetService<ISceneAnimationComposer>(), // Mesh モジュールが提供(Skeleton/AnimClip の組み立て)
+                sp.GetService<ILogService>())); // 合成で運べなかったものの届け先
             // ディレクトリ列挙の既定は BCL。プラットフォーム固有の高速版(Win32)は ZenEditor.Platform.Windows の
             // モジュールが後から上書き登録する(Core はプラットフォームアセンブリに依存しない)。
             services.AddSingleton<IDirectoryEnumerator>(_ => new ManagedDirectoryEnumerator());

@@ -12,8 +12,8 @@ namespace ZenEditor.Operations.Hosting
     /// </summary>
     public sealed record OperationContractAssembly(System.Reflection.Assembly Assembly);
 
-    /// <summary>Affinity=Ui のハンドラを UI スレッドで走らせる口(エディタが Avalonia Dispatcher で実装。zen.exe には無い)。</summary>
-    public interface IUiThreadInvoker
+    /// <summary>Affinity=Main のハンドラをメインスレッドで走らせる口(エディタ = Avalonia Dispatcher、zen.exe = <see cref="MainThreadInvoker"/> の専用スレッド)。</summary>
+    public interface IMainThreadInvoker
     {
         Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation);
     }
@@ -27,16 +27,16 @@ namespace ZenEditor.Operations.Hosting
     {
         private readonly IServiceProvider _services;
         private readonly IReadOnlySet<string> _capabilities;
-        private readonly IUiThreadInvoker? _ui;
+        private readonly IMainThreadInvoker? _ui;
         private readonly IOperationPolicy _policy;
         private readonly SemaphoreSlim _assetWrites = new(1, 1);
 
-        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IUiThreadInvoker? ui = null,
+        public OperationInvoker(IServiceProvider services, IReadOnlySet<string>? capabilities = null, IMainThreadInvoker? ui = null,
             IOperationPolicy? policy = null)
         {
             _services = services;
             _capabilities = capabilities ?? new HashSet<string>();
-            _ui = ui ?? services.GetService<IUiThreadInvoker>();
+            _ui = ui ?? services.GetService<IMainThreadInvoker>();
             // 実行方針(AgentOperations.md §8)。全入口がこの 1 点を通る = CLI / JSON-RPC / MCP / eval / script で同じ判定。
             _policy = policy ?? services.GetService<IOperationPolicy>() ?? OperationPolicy.AllowAll;
         }
@@ -60,7 +60,12 @@ namespace ZenEditor.Operations.Hosting
                 }
             }
 
-            if (_services.GetService(descriptor.HandlerType) is not IOperationHandler handler)
+            // ハンドラの有無はここで確かめるが、**実体の解決はハンドラを走らせるスレッドで行う**(下の run)。ハンドラが引く singleton
+            // (Undo の履歴 = 作ったスレッドに縛られる、AssetManager)が、初回の解決で呼び出しスレッドの持ち物になってしまうのを防ぐ。
+            bool registered = _services.GetService<IServiceProviderIsService>() is { } check
+                ? check.IsService(descriptor.HandlerType)
+                : _services.GetService(descriptor.HandlerType) != null; // 有無を問えないコンテナだけ、ここで解決して確かめる
+            if (!registered)
             {
                 return OperationOutcome.Failure(descriptor, new OperationError(OperationErrorKind.NoHandler,
                     $"No handler is registered for operation '{descriptor.Name}' on this host."));
@@ -97,10 +102,17 @@ namespace ZenEditor.Operations.Hosting
 
             try
             {
-                Func<Task<object?>> run = () => handler.HandleObjectAsync(request, context);
+                Func<Task<object?>> run = () =>
+                {
+                    if (_services.GetService(descriptor.HandlerType) is not IOperationHandler handler)
+                    {
+                        throw new InvalidOperationException($"No handler is registered for operation '{descriptor.Name}' on this host.");
+                    }
+                    return handler.HandleObjectAsync(request, context);
+                };
                 object? result = descriptor.Affinity switch
                 {
-                    ThreadAffinity.Ui when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),
+                    ThreadAffinity.Main when _ui != null => await _ui.InvokeAsync(run, linked.Token).ConfigureAwait(false),
                     ThreadAffinity.Worker => await Task.Run(run, linked.Token).ConfigureAwait(false),
                     _ => await run().ConfigureAwait(false),
                 };

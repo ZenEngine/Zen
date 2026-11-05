@@ -26,6 +26,7 @@
 #include <ZnCore/AssertionMacros.h>      // Get<T> の未登録 check
 #include <ZnCore/Reflection/TypeInfo.h>  // HashReflectedName(feature 型キー)
 #include <ZnRenderCore/SamplerCache.h>
+#include <ZnRenderCore/DebugDraw.h>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
@@ -195,6 +196,13 @@ namespace zen
 		/** この scene の世代(プロセス内で一意・生成ごとに増える)。packet の宛先照合に使う。 */
 		[[nodiscard]] uint64_t Epoch() const noexcept { return _epoch; }
 
+		/**
+		* このシーンのデバッグ線のキュー。生産者は World 経由(Engine の DebugDraw::Line(World&, …))かプレビューの持ち主。
+		* 描くのはこのシーンを描くビューの DebugDrawPass だけ(他のシーンのビューへは出ない)。公開は RenderSystem::PublishDebugDraw。
+		*/
+		[[nodiscard]] DebugDrawQueue& DebugLines() noexcept { return _debugLines; }
+		[[nodiscard]] const DebugDrawQueue& DebugLines() const noexcept { return _debugLines; }
+
 		/** DrawPacket を提出する feature 群(RenderViewport が毎フレーム回す)。 */
 		[[nodiscard]] const std::vector<IRenderFeature*>& Features() const noexcept { return _features; }
 
@@ -272,6 +280,7 @@ namespace zen
 				drawFeature);
 		}
 
+		DebugDrawQueue _debugLines{};
 		bool _volumetricCloudsEnabled{ true };
 		bool _giProbeBakeEnabled{ true }; // gi.bakevolume の対象(プレビュー系シーンは false)
 		mutable uint64_t _preparedFrame{ 0 }; // TryBeginFramePrepare(最後に PrepareScene したフレーム+1)

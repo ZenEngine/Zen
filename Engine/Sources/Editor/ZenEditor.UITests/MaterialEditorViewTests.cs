@@ -406,6 +406,9 @@ namespace ZenEditor.UITests
             double midX = (a.X + b.X) / 2;
             double midY = (a.Y + b.Y) / 2;
 
+            // 押す前に起点へ動かす(実際の操作と同じ。動かさずに押すと、自動パンが古いポインタの位置で走ってビューがずれることがある)。
+            window.MouseMove(new Point(midX, midY - 60), RawInputModifiers.Control);
+            Dispatcher.UIThread.RunJobs();
             window.MouseDown(new Point(midX, midY - 60), MouseButton.Left, RawInputModifiers.Control);
             Dispatcher.UIThread.RunJobs();
             window.MouseMove(new Point(midX, midY),

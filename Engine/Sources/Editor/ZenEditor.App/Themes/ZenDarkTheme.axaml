@@ -98,7 +98,7 @@
                  行の高さを押し広げて浮いて見える。下のキーは Fluent の Slider ControlTheme が引くものなので、
                  テンプレートを丸ごと書き直さずに見た目だけを差し替えられる(= Avalonia 更新でテンプレートが
                  変わっても壊れにくい)。
-                 色は無彩色のコントラスト(NumericBox のスクラブ帯と同じ考え方)+ 値側だけアクセント。 -->
+                 色は無彩色のコントラスト(FloatBox のスクラブ帯と同じ考え方)+ 値側だけアクセント。 -->
             <x:Double x:Key="SliderHorizontalHeight">20</x:Double>
             <x:Double x:Key="SliderVerticalWidth">20</x:Double>
             <x:Double x:Key="SliderTrackThemeHeight">4</x:Double>

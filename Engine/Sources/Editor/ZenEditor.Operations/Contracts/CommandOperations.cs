@@ -7,7 +7,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen command list</c> — 外部から実行できるコマンド(<c>ExternallyInvocable</c>)の一覧と現在の CanExecute。</summary>
     [Operation("command.list", Description = "List editor commands that may be invoked externally, with their current enabled state",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record CommandListRequest : IOperationRequest<CommandListResponse>
     {
         [Option("all", Description = "Include commands that are not externally invocable (listed as unavailable)")]
@@ -35,7 +35,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen command invoke &lt;id&gt;</c> — <c>ExternallyInvocable</c> なコマンドを実行する(GUI と同じ経路=undo 統合済)。</summary>
     [Operation("command.invoke", Description = "Invoke an externally invocable editor command by id (same path as the menu/shortcut)",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 30)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 30)]
     public sealed record CommandInvokeRequest : IOperationRequest<CommandInvokeResponse>
     {
         [Argument(Description = "Command id (see `zen command list`)")]

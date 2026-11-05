@@ -411,6 +411,14 @@ namespace zen
 		}
 	}
 
+	void RenderSystem::PublishDebugDraw(const float deltaSeconds)
+	{
+		for (RenderScene* scene : _scenes)
+		{
+			scene->DebugLines().PublishFrame(deltaSeconds);
+		}
+	}
+
 	void RenderSystem::EndRenderFrame()
 	{
 		ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),

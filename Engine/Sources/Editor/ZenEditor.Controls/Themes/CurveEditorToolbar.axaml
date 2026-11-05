@@ -27,7 +27,7 @@
                     <TextBlock Classes="label" Text="Snap" />
                     <ToggleButton Name="PART_TimeSnap" Content="Time" ToolTip.Tip="Snap key times to whole ticks" />
                     <ToggleButton Name="PART_ValueSnap" Content="Value" ToolTip.Tip="Snap key values to the step" />
-                    <c:NumericBox Name="PART_ValueSnapStep" Width="52" Step="0.01" Increment="0.01" Minimum="0.0001" FormatString="0.####"
+                    <c:FloatBox Name="PART_ValueSnapStep" Width="52" Step="0.01" Increment="0.01" Minimum="0.0001" FormatString="0.####"
                                   Value="0.1" ToolTip.Tip="Value snap step" />
                     <ToggleButton Name="PART_KeySnap" Content="Keys" ToolTip.Tip="Snap dragged key times to other keys and the playhead" />
                     <TextBlock Classes="label" Text="Edit" />
@@ -35,7 +35,7 @@
                     <Button Name="PART_Distribute" Content="Distribute ▾" ToolTip.Tip="Space selected keys evenly (per curve, ends fixed)" />
                     <Button Name="PART_Tangents" Content="Tangents ▾" ToolTip.Tip="Tangent modes and operations" />
                     <TextBlock Classes="label" Text="Retime" />
-                    <c:NumericBox Name="PART_RetimeFactor" Width="52" Step="0.1" Increment="0.01" Minimum="0.001" FormatString="0.###"
+                    <c:FloatBox Name="PART_RetimeFactor" Width="52" Step="0.1" Increment="0.01" Minimum="0.001" FormatString="0.###"
                                   Value="1" ToolTip.Tip="Time scale factor (2 = twice as long)" />
                     <ComboBox Name="PART_RetimePivot" FontSize="11" VerticalAlignment="Center" ToolTip.Tip="Pivot of the time scale" />
                     <Button Name="PART_Retime" Content="Apply" ToolTip.Tip="Scale selected key times by the factor around the pivot" />

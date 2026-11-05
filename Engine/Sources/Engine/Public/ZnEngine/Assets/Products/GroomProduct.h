@@ -20,11 +20,11 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct GroomProductPoint final
 	{
-		ZNPROPERTY(Field = 1) uint16_t x{ 0 };
-		ZNPROPERTY(Field = 2) uint16_t y{ 0 };
-		ZNPROPERTY(Field = 3) uint16_t z{ 0 };
-		ZNPROPERTY(Field = 4) uint8_t radius{ 0 };
-		ZNPROPERTY(Field = 5) uint8_t u{ 0 };
+		ZNPROPERTY() uint16_t x{ 0 };
+		ZNPROPERTY() uint16_t y{ 0 };
+		ZNPROPERTY() uint16_t z{ 0 };
+		ZNPROPERTY() uint8_t radius{ 0 };
+		ZNPROPERTY() uint8_t u{ 0 };
 	};
 
 	/**
@@ -34,33 +34,33 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct GroomProductStrand final
 	{
-		ZNPROPERTY(Field = 1) uint32_t pointOffset0{ 0 };
-		ZNPROPERTY(Field = 2) uint32_t pointOffset1{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t pointOffset2{ 0 };
+		ZNPROPERTY() uint32_t pointOffset0{ 0 };
+		ZNPROPERTY() uint32_t pointOffset1{ 0 };
+		ZNPROPERTY() uint32_t pointOffset2{ 0 };
 		/** 根から先までの長さ(m)。 */
-		ZNPROPERTY(Field = 4) float length{ 0.0f };
+		ZNPROPERTY() float length{ 0.0f };
 		/** 頭皮の UV(0..65535)。 */
-		ZNPROPERTY(Field = 5) uint16_t rootU{ 0 };
-		ZNPROPERTY(Field = 6) uint16_t rootV{ 0 };
-		ZNPROPERTY(Field = 7) uint16_t cluster{ 0 };
+		ZNPROPERTY() uint16_t rootU{ 0 };
+		ZNPROPERTY() uint16_t rootV{ 0 };
+		ZNPROPERTY() uint16_t cluster{ 0 };
 		/** ストランドごとの乱数(シェーダの揺らぎ・間引きの判定)。 */
-		ZNPROPERTY(Field = 8) uint16_t seed{ 0 };
+		ZNPROPERTY() uint16_t seed{ 0 };
 		/** 従うガイド(GroomProduct::guides の番号。無し = kGroomProductNoGuide)と重み(和 = 255)。 */
-		ZNPROPERTY(Field = 9) uint16_t guide0{ kGroomProductNoGuide };
-		ZNPROPERTY(Field = 10) uint16_t guide1{ kGroomProductNoGuide };
-		ZNPROPERTY(Field = 11) uint16_t guide2{ kGroomProductNoGuide };
-		ZNPROPERTY(Field = 12) uint8_t guideWeight0{ 0 };
-		ZNPROPERTY(Field = 13) uint8_t guideWeight1{ 0 };
-		ZNPROPERTY(Field = 14) uint8_t guideWeight2{ 0 };
+		ZNPROPERTY() uint16_t guide0{ kGroomProductNoGuide };
+		ZNPROPERTY() uint16_t guide1{ kGroomProductNoGuide };
+		ZNPROPERTY() uint16_t guide2{ kGroomProductNoGuide };
+		ZNPROPERTY() uint8_t guideWeight0{ 0 };
+		ZNPROPERTY() uint8_t guideWeight1{ 0 };
+		ZNPROPERTY() uint8_t guideWeight2{ 0 };
 		/** 各 LOD の点数(2 以上。段が粗いほど少ない)。 */
-		ZNPROPERTY(Field = 15) uint8_t pointCount0{ 0 };
-		ZNPROPERTY(Field = 16) uint8_t pointCount1{ 0 };
-		ZNPROPERTY(Field = 17) uint8_t pointCount2{ 0 };
+		ZNPROPERTY() uint8_t pointCount0{ 0 };
+		ZNPROPERTY() uint8_t pointCount1{ 0 };
+		ZNPROPERTY() uint8_t pointCount2{ 0 };
 		/** グループ(髪 / 眉 / まつ毛 …)= マテリアルスロット。 */
-		ZNPROPERTY(Field = 18) uint8_t group{ 0 };
-		ZNPROPERTY(Field = 19) uint8_t reserved0{ 0 };
-		ZNPROPERTY(Field = 20) uint8_t reserved1{ 0 };
-		ZNPROPERTY(Field = 21) uint8_t reserved2{ 0 };
+		ZNPROPERTY() uint8_t group{ 0 };
+		ZNPROPERTY() uint8_t reserved0{ 0 };
+		ZNPROPERTY() uint8_t reserved1{ 0 };
+		ZNPROPERTY() uint8_t reserved2{ 0 };
 	};
 
 	/** クラスタ(カリング・LOD・シミュレーションの単位)。ストランドは [firstStrand, firstStrand + strandCount) に並ぶ。 */
@@ -68,20 +68,20 @@ namespace zen
 	struct GroomProductCluster final
 	{
 		/** 全点(LOD0)の境界箱(m)。点の量子化の基準。 */
-		ZNPROPERTY(Field = 1) float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 2) float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 3) float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 4) float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 5) float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 6) float boundsMaxZ{ 0.0f };
+		ZNPROPERTY() float boundsMinX{ 0.0f };
+		ZNPROPERTY() float boundsMinY{ 0.0f };
+		ZNPROPERTY() float boundsMinZ{ 0.0f };
+		ZNPROPERTY() float boundsMaxX{ 0.0f };
+		ZNPROPERTY() float boundsMaxY{ 0.0f };
+		ZNPROPERTY() float boundsMaxZ{ 0.0f };
 		/** 根の重心。 */
-		ZNPROPERTY(Field = 7) float rootCenterX{ 0.0f };
-		ZNPROPERTY(Field = 8) float rootCenterY{ 0.0f };
-		ZNPROPERTY(Field = 9) float rootCenterZ{ 0.0f };
+		ZNPROPERTY() float rootCenterX{ 0.0f };
+		ZNPROPERTY() float rootCenterY{ 0.0f };
+		ZNPROPERTY() float rootCenterZ{ 0.0f };
 		/** クラスタ内の最長のストランド(m)。 */
-		ZNPROPERTY(Field = 10) float maxLength{ 0.0f };
-		ZNPROPERTY(Field = 11) uint32_t firstStrand{ 0 };
-		ZNPROPERTY(Field = 12) uint32_t strandCount{ 0 };
+		ZNPROPERTY() float maxLength{ 0.0f };
+		ZNPROPERTY() uint32_t firstStrand{ 0 };
+		ZNPROPERTY() uint32_t strandCount{ 0 };
 	};
 
 	/**
@@ -94,21 +94,21 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct GroomProduct final
 	{
-		ZNPROPERTY(Field = 1) ProductSpan<GroomProductPoint> points0{};
-		ZNPROPERTY(Field = 2) ProductSpan<GroomProductPoint> points1{};
-		ZNPROPERTY(Field = 3) ProductSpan<GroomProductPoint> points2{};
-		ZNPROPERTY(Field = 4) ProductSpan<GroomProductStrand> strands{};
-		ZNPROPERTY(Field = 5) ProductSpan<GroomProductCluster> clusters{};
+		ZNPROPERTY() ProductSpan<GroomProductPoint> points0{};
+		ZNPROPERTY() ProductSpan<GroomProductPoint> points1{};
+		ZNPROPERTY() ProductSpan<GroomProductPoint> points2{};
+		ZNPROPERTY() ProductSpan<GroomProductStrand> strands{};
+		ZNPROPERTY() ProductSpan<GroomProductCluster> clusters{};
 		/** ガイドのストランド番号(strands の添字)。 */
-		ZNPROPERTY(Field = 6) ProductSpan<uint32_t> guides{};
+		ZNPROPERTY() ProductSpan<uint32_t> guides{};
 		/** 半径の量子化の基準(m)。 */
-		ZNPROPERTY(Field = 7) float maxRadius{ 0.0f };
+		ZNPROPERTY() float maxRadius{ 0.0f };
 		/** グルーム全体の境界箱(m)。 */
-		ZNPROPERTY(Field = 8) float boundsMinX{ 0.0f };
-		ZNPROPERTY(Field = 9) float boundsMinY{ 0.0f };
-		ZNPROPERTY(Field = 10) float boundsMinZ{ 0.0f };
-		ZNPROPERTY(Field = 11) float boundsMaxX{ 0.0f };
-		ZNPROPERTY(Field = 12) float boundsMaxY{ 0.0f };
-		ZNPROPERTY(Field = 13) float boundsMaxZ{ 0.0f };
+		ZNPROPERTY() float boundsMinX{ 0.0f };
+		ZNPROPERTY() float boundsMinY{ 0.0f };
+		ZNPROPERTY() float boundsMinZ{ 0.0f };
+		ZNPROPERTY() float boundsMaxX{ 0.0f };
+		ZNPROPERTY() float boundsMaxY{ 0.0f };
+		ZNPROPERTY() float boundsMaxZ{ 0.0f };
 	};
 }

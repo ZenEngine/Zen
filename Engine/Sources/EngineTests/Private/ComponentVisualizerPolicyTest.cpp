@@ -43,7 +43,7 @@ namespace zen::test
 			bool IsEnabled() const override { return true; }
 			DebugDrawCategory Category() const override { return _category; }
 			ComponentVisualizerScope Scope() const override { return _scope; }
-			void Visualize(const EntityComponent& component, const WorldTransform&, const bool) const override
+			void Visualize(const EntityComponent& component, const WorldTransform&, const bool, DebugDrawQueue&) const override
 			{
 				_calls.push_back(static_cast<const PlayerStartComponent&>(component).GetPlayerIndex());
 			}
@@ -91,6 +91,7 @@ namespace zen::test
 
 		struct Fixture final
 		{
+			DebugDrawQueue lines{}; // world の描画シーンのキュー役(world より先に作り、後に壊す)
 			World world{};
 			WorldDebugVisualizer visualizer{};
 			std::vector<int32_t> markerCalls{}; // AllInstances(スプライン等の「置いた物の印」役)
@@ -106,6 +107,7 @@ namespace zen::test
 					ComponentVisualizerScope::SelectedOnly, DebugDrawCategory::LightGizmo, rangeCalls));
 				visualizer.Register(std::make_unique<RecordingVisualizer>(
 					ComponentVisualizerScope::AllInstances, DebugDrawCategory::Collision, collisionCalls));
+				world.SetDebugDrawSink(&lines);
 				a = MakeMarked(world, 1);
 				b = MakeMarked(world, 2);
 				const uint64_t selected[]{ static_cast<uint64_t>(b) };
@@ -137,6 +139,19 @@ namespace zen::test
 			EXPECT_EQ(Sorted(f.markerCalls), (std::vector<int32_t>{ 1, 2 }));
 			EXPECT_EQ(f.rangeCalls, (std::vector<int32_t>{ 2 }));
 			EXPECT_EQ(Sorted(f.collisionCalls), (std::vector<int32_t>{ 1, 2 }));
+		}
+
+		TEST(ComponentVisualizerPolicy, WorldWithoutDebugDrawSinkIsNotVisualized)
+		{
+			// 描画の添付が無い World(描くシーンが無い)には発行しない = 誰も描かない線を積まない・他のシーンへも回らない。
+			const ScopedVizMode mode{ u8"2" };
+			Fixture f{};
+			f.visualizer.SetEditorAttached(true);
+			f.world.SetDebugDrawSink(nullptr);
+			f.visualizer.VisualizeWorld(f.world);
+			EXPECT_TRUE(f.markerCalls.empty());
+			EXPECT_TRUE(f.rangeCalls.empty());
+			EXPECT_TRUE(f.collisionCalls.empty());
 		}
 
 		TEST(ComponentVisualizerPolicy, HiddenCategoriesAreNotVisualized)
@@ -209,10 +224,10 @@ namespace zen::test
 		// ---- 本番の visualizer(RegisterEngineVisualizers)の方針と分類 ----
 
 		/** 積みかけの線分を分類ごとに数える。 */
-		uint32_t CountSegments(const DebugDrawCategory category)
+		uint32_t CountSegments(const DebugDrawQueue& lines, const DebugDrawCategory category)
 		{
 			uint32_t count{ 0 };
-			for (const DebugLineSegment& segment : DebugDrawQueue::Get().Segments())
+			for (const DebugLineSegment& segment : lines.Segments())
 			{
 				count += segment.category == category ? 1u : 0u;
 			}
@@ -229,23 +244,17 @@ namespace zen::test
 			return id;
 		}
 
-		/** DebugDrawQueue(グローバル)をテストの前後で空にする。 */
-		struct ScopedDebugDrawClear final
-		{
-			ScopedDebugDrawClear() { DebugDrawQueue::Get().Clear(); }
-			~ScopedDebugDrawClear() { DebugDrawQueue::Get().Clear(); }
-		};
-
 		TEST(ComponentVisualizerPolicy, EngineVisualizersUseTheirScopeAndOwnCategory)
 		{
 			const ScopedVizMode mode{ u8"1" };
-			const ScopedDebugDrawClear clear{};
 			ResourceManager resources{};
 			WorldDebugVisualizer visualizer{};
 			RegisterEngineVisualizers(visualizer, resources);
 			visualizer.SetEditorAttached(true);
 
+			DebugDrawQueue lines{};
 			World world{};
+			world.SetDebugDrawSink(&lines);
 			MakeWith<SplineComponent>(world, "Spline");
 			MakeWith<PlayerStartComponent>(world, "Start");
 			MakeWith<TerrainPatchComponent>(world, "Patch");
@@ -254,25 +263,25 @@ namespace zen::test
 
 			// 何も選んでいない: 置いた物の印(スプライン・開始地点・地形ボリューム・コリジョン)は出る。範囲(ライト)は出ない。
 			visualizer.VisualizeWorld(world);
-			EXPECT_GT(CountSegments(DebugDrawCategory::SplineGizmo), 0u);
-			EXPECT_GT(CountSegments(DebugDrawCategory::PlayerStartGizmo), 0u);
-			EXPECT_GT(CountSegments(DebugDrawCategory::TerrainVolumeGizmo), 0u); // スプラインとは別の分類
-			EXPECT_GT(CountSegments(DebugDrawCategory::Collision), 0u);
-			EXPECT_EQ(CountSegments(DebugDrawCategory::LightGizmo), 0u);
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::SplineGizmo), 0u);
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::PlayerStartGizmo), 0u);
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::TerrainVolumeGizmo), 0u); // スプラインとは別の分類
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::Collision), 0u);
+			EXPECT_EQ(CountSegments(lines, DebugDrawCategory::LightGizmo), 0u);
 
 			// ライトを選ぶと範囲が出る。
-			DebugDrawQueue::Get().Clear();
+			lines.Clear();
 			const uint64_t selected[]{ static_cast<uint64_t>(light) };
 			visualizer.SetSelectedEntities(Span<const uint64_t>{ selected, 1 });
 			visualizer.VisualizeWorld(world);
-			EXPECT_GT(CountSegments(DebugDrawCategory::LightGizmo), 0u);
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::LightGizmo), 0u);
 
 			// 既定のビュー(コリジョン OFF)ではコライダーの線を積まない。
-			DebugDrawQueue::Get().Clear();
+			lines.Clear();
 			visualizer.VisualizeWorld(world,
 				ComponentVisualizeContext{ .shownCategories = ~DebugDrawCategoryBit(DebugDrawCategory::Collision) });
-			EXPECT_EQ(CountSegments(DebugDrawCategory::Collision), 0u);
-			EXPECT_GT(CountSegments(DebugDrawCategory::SplineGizmo), 0u);
+			EXPECT_EQ(CountSegments(lines, DebugDrawCategory::Collision), 0u);
+			EXPECT_GT(CountSegments(lines, DebugDrawCategory::SplineGizmo), 0u);
 		}
 	}
 }

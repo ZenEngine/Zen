@@ -64,6 +64,9 @@ ApplyNamedFieldDocument / ApplyNamedFields の 7 通り)は「経路ごとに別
 - スクリプトの部品には「作る(追加の通知。値は空)→ 値を読む(値の通知)」の 2 回届く。購読者(ScriptHost)のライフサイクルは
   `World::BeginAttachBatch` 〜 `EndAttachBatch` の間止まるので、初期化コードは値の入った状態しか見ない(cooked の実体化とエディタの
   スナップショット受信がバッチで括る)。
+- スクリプトの `World.CreateEntity`(ScriptHost の `NativeCreateEntity`)は Transform を付けた**その場で完成を通知する**
+  (Unity の `new GameObject` と同じ = 部品は生きている Entity へ後から足す)。以後の `AddComponent` は各層の「完成後の追加」の
+  結線要求になる(後から足したスキンメッシュが動かなかった #88 はこれで閉じる。2026-10-27 の main 取り込み)。
 - エディタ同期は差分で届くので、① と ② を部品ごとに続けて呼ぶ(個体を対応表へ登録してから値を読む = 自分を指す参照も引ける)。
   個体の特定(エディタのコンポーネント id。0 = id を持たない旧送信側は型で最初の 1 個)は `SceneSyncWorldApplier` の中にある。
 

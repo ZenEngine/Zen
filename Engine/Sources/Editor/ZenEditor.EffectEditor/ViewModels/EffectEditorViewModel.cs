@@ -507,7 +507,7 @@ namespace ZenEditor.EffectEditor.ViewModels
             MarkDirty();
         }
 
-        /// <summary>数値欄のドラッグ / 入力の開始と終了(View が NumericBox / VectorBox のバブルイベントから呼ぶ)。</summary>
+        /// <summary>数値欄のドラッグ / 入力の開始と終了(View が FloatBox / VectorBox のバブルイベントから呼ぶ)。</summary>
         public void BeginGesture() => Document?.BeginGesture();
 
         public void EndGesture()

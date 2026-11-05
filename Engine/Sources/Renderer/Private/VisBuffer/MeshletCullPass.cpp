@@ -31,9 +31,9 @@ namespace zen
 		constexpr uint32_t kDispatchTileWidth{ 4096 };
 
 		// カリングの中間バッファは全部 raw(RWByteAddressBuffer)+GPU 専用。
-		constexpr rhi::BufferUsage kUavSrv{ rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess };
+		constexpr rhi::BufferUsage kMeshletCullPassUavSrv{ rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess };
 
-		[[nodiscard]] rhi::BufferDesc MakeRawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
+		[[nodiscard]] rhi::BufferDesc MeshletCullPassMakeRawBufferDesc(const uint64_t sizeInBytes, const rhi::BufferUsage usage)
 		{
 			rhi::BufferDesc desc{};
 			desc.sizeInBytes = sizeInBytes;
@@ -126,35 +126,35 @@ namespace zen
 				const uint32_t capacity{ bases[v].visibleMeshletCapacity };
 				const uint64_t listBytes{ (std::max)(uint64_t{ bases[v].hierarchyListCapacity }, uint64_t{ 1 }) * 8 };
 				const uint64_t words{ (std::max)(HierarchyBitWords(capacity), uint64_t{ 1 }) };
-				io[v].hierCounters = graph.CreateBuffer(u8"MeshletHierarchyCounters", MakeRawBufferDesc(kHierCountersBytes, kUavSrv | rhi::BufferUsage::CopySrc));
-				io[v].workList = graph.CreateBuffer(u8"MeshletHierarchyWork", MakeRawBufferDesc(listBytes, kUavSrv));
-				io[v].survivorList = graph.CreateBuffer(u8"MeshletHierarchySurvivors", MakeRawBufferDesc(listBytes, kUavSrv | rhi::BufferUsage::CopySrc));
-				io[v].hwBits = graph.CreateBuffer(u8"MeshletHierarchyHwBits", MakeRawBufferDesc(words * 4, kUavSrv));
+				io[v].hierCounters = graph.CreateBuffer(u8"MeshletHierarchyCounters", MeshletCullPassMakeRawBufferDesc(kHierCountersBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
+				io[v].workList = graph.CreateBuffer(u8"MeshletHierarchyWork", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv));
+				io[v].survivorList = graph.CreateBuffer(u8"MeshletHierarchySurvivors", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
+				io[v].hwBits = graph.CreateBuffer(u8"MeshletHierarchyHwBits", MeshletCullPassMakeRawBufferDesc(words * 4, kMeshletCullPassUavSrv));
 				if (io[v].hybrid)
 				{
-					io[v].swBits = graph.CreateBuffer(u8"MeshletHierarchySwBits", MakeRawBufferDesc(words * 4, kUavSrv));
+					io[v].swBits = graph.CreateBuffer(u8"MeshletHierarchySwBits", MeshletCullPassMakeRawBufferDesc(words * 4, kMeshletCullPassUavSrv));
 				}
-				io[v].bitPrefix = graph.CreateBuffer(u8"MeshletHierarchyBitPrefix", MakeRawBufferDesc(words * 8, kUavSrv));
+				io[v].bitPrefix = graph.CreateBuffer(u8"MeshletHierarchyBitPrefix", MeshletCullPassMakeRawBufferDesc(words * 8, kMeshletCullPassUavSrv));
 				io[v].bitBlockSums = graph.CreateBuffer(u8"MeshletHierarchyBitBlockSums",
-					MakeRawBufferDesc((std::max)(HierarchyBitBlocks(capacity), uint64_t{ 1 }) * 8, kUavSrv));
-				io[v].judgeArgs = graph.CreateBuffer(u8"MeshletHierarchyJudgeArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
-				io[v].scatterArgs = graph.CreateBuffer(u8"MeshletHierarchyScatterArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+					MeshletCullPassMakeRawBufferDesc((std::max)(HierarchyBitBlocks(capacity), uint64_t{ 1 }) * 8, kMeshletCullPassUavSrv));
+				io[v].judgeArgs = graph.CreateBuffer(u8"MeshletHierarchyJudgeArgs", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
+				io[v].scatterArgs = graph.CreateBuffer(u8"MeshletHierarchyScatterArgs", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 				if (io[v].deferred)
 				{
-					io[v].deferredList = graph.CreateBuffer(u8"MeshletHierarchyDeferred", MakeRawBufferDesc(listBytes, kUavSrv | rhi::BufferUsage::CopySrc));
-					io[v].deferredArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+					io[v].deferredList = graph.CreateBuffer(u8"MeshletHierarchyDeferred", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
+					io[v].deferredArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredArgs", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 				}
 				if (io[v].deferNodes)
 				{
-					io[v].deferredNodes = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodes", MakeRawBufferDesc(listBytes, kUavSrv));
+					io[v].deferredNodes = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodes", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv));
 					io[v].deferredNodeArgs = graph.CreateBuffer(u8"MeshletHierarchyDeferredNodeArgs",
-						MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+						MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 				}
-				nodeList[v][0] = graph.CreateBuffer(u8"MeshletHierarchyNodesA", MakeRawBufferDesc(listBytes, kUavSrv));
-				nodeList[v][1] = graph.CreateBuffer(u8"MeshletHierarchyNodesB", MakeRawBufferDesc(listBytes, kUavSrv));
+				nodeList[v][0] = graph.CreateBuffer(u8"MeshletHierarchyNodesA", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv));
+				nodeList[v][1] = graph.CreateBuffer(u8"MeshletHierarchyNodesB", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv));
 				for (uint32_t level{ 1 }; level <= levelCount; ++level)
 				{
-					levelArgs[v][level] = graph.CreateBuffer(u8"MeshletHierarchyLevelArgs", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+					levelArgs[v][level] = graph.CreateBuffer(u8"MeshletHierarchyLevelArgs", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 				}
 			}
 
@@ -757,45 +757,45 @@ namespace zen
 
 		// counters は末尾で count buffer(IndirectArgs)としても読まれるため Indirect も付ける。
 		outputs.counters = graph.CreateBuffer(u8"MeshletCounters",
-			MakeRawBufferDesc(kCountersBytes, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(kCountersBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 		outputs.visibleInstances = graph.CreateBuffer(u8"MeshletVisibleInstances",
-			MakeRawBufferDesc(static_cast<uint64_t>(scene.InstanceCount()) * 16, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(scene.InstanceCount()) * 16, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 		// 疎の候補リスト(カリングが予約スロットへ直接書く)。compaction 有効時はこの後の 3 パスで
 		// 密リストへ詰め、outputs.visibleList はそちらを指す(消費側は形式不変で透過)。木の経路は持たない。
 		RGBufferHandle candidateList{};
 		if (!hierarchy)
 		{
 			candidateList = graph.CreateBuffer(u8"MeshletCandidateList",
-				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 			outputs.visibleList = candidateList; // 既定=疎(compaction 時に下で密リストへ差し替え)
 		}
 		// dispatch args は **1 コマンド**(D3D12_DISPATCH_MESH_ARGUMENTS = グループ数 xyz)。スキャンが書く。
 		outputs.meshDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgs",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 		// CsMeshletCull(スロット中心=1スレッド1スロット)用の dispatch 引数。スキャンが書く。
 		const RGBufferHandle cullDispatchArgs{ graph.CreateBuffer(u8"MeshletCullDispatchArgs",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect)) };
+			MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect)) };
 		// debug: per-slot occluded フラグ(occlusionDebug 時のみ書き込む。可視化用)。
 		outputs.occludedFlags = graph.CreateBuffer(u8"MeshletOccludedFlags",
-			MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 		// debug: occlusion 判定の集計(固定 4 KiB。occlusionDebug 時のみ。CPU が readback してログ。256B 以降は診断の分類の度数)。
 		outputs.occlusionProbe = graph.CreateBuffer(u8"MeshletOcclusionProbe",
-			MakeRawBufferDesc(kMeshletOcclusionProbeBytes, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(kMeshletOcclusionProbeBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 		// 診断(r.VisBuffer.OcclusionDebug 2): スロットの分類 uint2 とインスタンスの OR(MeshletCookQuality.md §31)。
 		const bool occlusionClassify{ view.occlusionClassify && view.occlusionDebug && view.occlusionEnabled && view.hzb.IsValid() };
 		if (occlusionClassify)
 		{
 			outputs.occlusionClass = graph.CreateBuffer(u8"MeshletOcclusionClass",
-				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kUavSrv));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kMeshletCullPassUavSrv));
 			outputs.occlusionInstanceFlags = graph.CreateBuffer(u8"MeshletOcclusionInstanceFlags",
-				MakeRawBufferDesc(static_cast<uint64_t>((std::max)(scene.InstanceCount(), 1u)) * 4, kUavSrv));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>((std::max)(scene.InstanceCount(), 1u)) * 4, kMeshletCullPassUavSrv));
 		}
 		// 二相 render-once: 相1 で occluded だったクラスタの退避先(相2 が hzb1 再判定する)。
 		const bool twoPhaseDeferred{ view.twoPhaseDeferred && view.occlusionEnabled && view.hzb.IsValid() };
 		if (twoPhaseDeferred && !hierarchy) // 木の経路の退避は密の一覧(AddHierarchyTraversal が作る)
 		{
 			outputs.deferredList = graph.CreateBuffer(u8"MeshletDeferredList",
-				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 		}
 		// ハイブリッド SW/HW 分類(uint/slot)。カリングが1回だけ判定し、両ラスタは読むだけ。
 		const bool hybridClassify{ view.swPixelThreshold > 0.0f };
@@ -803,7 +803,7 @@ namespace zen
 		if (hybridClassify && !hierarchy) // 木の経路は担当を生存の一覧に持つ(疎の表は無い)
 		{
 			sparseSlotClass = graph.CreateBuffer(u8"MeshletSlotClass",
-				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kUavSrv));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kMeshletCullPassUavSrv));
 			outputs.slotClass = sparseSlotClass; // compaction 時に下で密版へ差し替え
 		}
 
@@ -816,23 +816,23 @@ namespace zen
 			{
 				const uint32_t numBlocks{ (outputs.capacity + 63) / 64 };
 				blockSums = graph.CreateBuffer(u8"MeshletCompactBlockSums",
-					MakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kUavSrv));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kMeshletCullPassUavSrv));
 			}
 			compactedList = graph.CreateBuffer(u8"MeshletVisibleList",
-				MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 			if (hybridClassify)
 			{
 				compactedClass = graph.CreateBuffer(u8"MeshletSlotClassCompacted",
-					MakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(outputs.capacity) * 4, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 				// 2 区画(HW 担当 → SW 担当)に詰めて、区画ごとの起動引数を出す。
 				outputs.hwDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsHw",
-					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				outputs.swDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsSw",
-					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				if (view.swTileMarks.IsValid())
 				{
 					outputs.swTileArgs = graph.CreateBuffer(u8"MeshletSwTileArgs",
-						MakeRawBufferDesc(32, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+						MeshletCullPassMakeRawBufferDesc(32, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				}
 			}
 		}
@@ -948,7 +948,7 @@ namespace zen
 			if (!hierarchy)
 			{
 				slotInstance = graph.CreateBuffer(u8"MeshletSlotInstance",
-					MakeRawBufferDesc(static_cast<uint64_t>((std::max)(outputs.capacity, 1u)) * 4, kUavSrv));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>((std::max)(outputs.capacity, 1u)) * 4, kMeshletCullPassUavSrv));
 			}
 			struct CountersClearData
 			{
@@ -1099,9 +1099,9 @@ namespace zen
 				outputs.auditInstanceCount = scene.InstanceCount();
 				outputs.auditMeshCount = scene.MeshRecordCount();
 				outputs.auditInstances = graph.CreateBuffer(u8"MeshletAuditInstances",
-					MakeRawBufferDesc((16u * 8u + uint64_t{ outputs.auditInstanceCount } * 8u) * 4u, kUavSrv | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc((16u * 8u + uint64_t{ outputs.auditInstanceCount } * 8u) * 4u, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 				outputs.auditMeshes = graph.CreateBuffer(u8"MeshletAuditMeshes",
-					MakeRawBufferDesc((std::max)(uint64_t{ outputs.auditMeshCount }, uint64_t{ 1 }) * 22u * 4u, kUavSrv | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc((std::max)(uint64_t{ outputs.auditMeshCount }, uint64_t{ 1 }) * 22u * 4u, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 				hierarchyIo.audit = outputs.auditInstances;
 				struct AuditMeshesData final
 				{
@@ -1593,7 +1593,7 @@ namespace zen
 			else if (views[v].unorderedSlots)
 			{
 				slotInstance[v] = graph.CreateBuffer(u8"MeshletSlotInstanceMv",
-					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kMeshletCullPassUavSrv));
 				anyUnordered = true;
 			}
 			else
@@ -1602,41 +1602,41 @@ namespace zen
 			}
 			outputs.capacity = capacity;
 			outputs.counters = graph.CreateBuffer(u8"MeshletCountersMv",
-				MakeRawBufferDesc(kCountersBytes, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(kCountersBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 			outputs.visibleInstances = graph.CreateBuffer(u8"MeshletVisibleInstancesMv",
-				MakeRawBufferDesc(static_cast<uint64_t>(scene.InstanceCount()) * 16, kUavSrv | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(scene.InstanceCount()) * 16, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 			// 疎の候補リスト・ブロック生存数・疎の分類は従来の経路だけ(木の経路は仕事 / 生存の一覧と bitset)。
 			if (!hierarchyView[v])
 			{
 				candidateList[v] = graph.CreateBuffer(u8"MeshletCandidateListMv",
-					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 				blockSums[v] = graph.CreateBuffer(u8"MeshletCompactBlockSumsMv",
-					MakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kUavSrv));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kMeshletCullPassUavSrv));
 			}
 			outputs.meshDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsMv",
-				MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 			cullDispatchArgs[v] = graph.CreateBuffer(u8"MeshletCullDispatchArgsMv",
-				MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+				MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 			compactedList[v] = graph.CreateBuffer(u8"MeshletVisibleListMv",
-				MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+				MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 			outputs.visibleList = compactedList[v]; // 密リスト(消費側は形式不変で透過)
 			if (views[v].swPixelThreshold > 0.0f)
 			{
 				if (!hierarchyView[v])
 				{
 					sparseSlotClass[v] = graph.CreateBuffer(u8"MeshletSlotClassMv",
-						MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv));
+						MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kMeshletCullPassUavSrv));
 				}
 				compactedClass[v] = graph.CreateBuffer(u8"MeshletSlotClassCompactedMv",
-					MakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kUavSrv | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(capacity) * 4, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 				outputs.hwDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsHwMv",
-					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				outputs.swDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgsSwMv",
-					MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+					MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				if (views[v].swTileMarks.IsValid())
 				{
 					outputs.swTileArgs = graph.CreateBuffer(u8"MeshletSwTileArgsMv",
-						MakeRawBufferDesc(32, kUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
+						MeshletCullPassMakeRawBufferDesc(32, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect | rhi::BufferUsage::CopySrc));
 				}
 				outputs.slotClass = compactedClass[v];
 			}
@@ -2198,12 +2198,12 @@ namespace zen
 			return AddDeferredCullListPasses(graph, scene, phase1, hzb1View);
 		}
 		outputs.revivedList = graph.CreateBuffer(u8"MeshletVisibleList2",
-			MakeRawBufferDesc(static_cast<uint64_t>(phase1.capacity) * 8, kUavSrv | rhi::BufferUsage::CopySrc));
+			MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(phase1.capacity) * 8, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
 		outputs.meshDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgs2",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+			MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 		const uint32_t numBlocks{ (phase1.capacity + 63) / 64 };
 		const RGBufferHandle blockSums{ graph.CreateBuffer(u8"MeshletCompactBlockSums2",
-			MakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kUavSrv)) };
+			MeshletCullPassMakeRawBufferDesc(static_cast<uint64_t>(numBlocks) * kBlockSumsStride, kMeshletCullPassUavSrv)) };
 		const RGBufferHandle visibleList2{ outputs.revivedList };
 
 		// 定数: hzb1(= 相1 深度から作った今フレーム Hi-Z)+ 現フレーム unjittered 行列で IsOccludedByHzb を回す。
@@ -2375,14 +2375,14 @@ namespace zen
 		nodeBase.deferredNodeListUav = 0xFFFFFFFFu;
 		const uint32_t levelCount{ phase1.hierarchyLevelCount };
 		const uint64_t listBytes{ (std::max)(uint64_t{ nodeBase.hierarchyListCapacity }, uint64_t{ 1 }) * 8 };
-		const RGBufferHandle nodes[2]{ graph.CreateBuffer(u8"MeshletHierarchyNodes2A", MakeRawBufferDesc(listBytes, kUavSrv)),
-			graph.CreateBuffer(u8"MeshletHierarchyNodes2B", MakeRawBufferDesc(listBytes, kUavSrv)) };
-		const RGBufferHandle work{ graph.CreateBuffer(u8"MeshletHierarchyWork2", MakeRawBufferDesc(listBytes, kUavSrv)) };
-		const RGBufferHandle judgeArgs{ graph.CreateBuffer(u8"MeshletHierarchyJudgeArgs2", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect)) };
+		const RGBufferHandle nodes[2]{ graph.CreateBuffer(u8"MeshletHierarchyNodes2A", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv)),
+			graph.CreateBuffer(u8"MeshletHierarchyNodes2B", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv)) };
+		const RGBufferHandle work{ graph.CreateBuffer(u8"MeshletHierarchyWork2", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv)) };
+		const RGBufferHandle judgeArgs{ graph.CreateBuffer(u8"MeshletHierarchyJudgeArgs2", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect)) };
 		RGBufferHandle levelArgs[kHierarchyMaxLevels]{};
 		for (uint32_t level{ 1 }; level <= levelCount; ++level)
 		{
-			levelArgs[level] = graph.CreateBuffer(u8"MeshletHierarchyLevelArgs2", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect));
+			levelArgs[level] = graph.CreateBuffer(u8"MeshletHierarchyLevelArgs2", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 		}
 
 		// ---- 入口: 退避したノード 1 件 = 1 スレッド(起動引数は相 1 の BitScan が書いた)。見えるものを段 0 の一覧 / 仕事の一覧へ。 ----
@@ -2587,13 +2587,13 @@ namespace zen
 		ZEN_ASSERT(phase1.hierarchyCounters.IsValid() && phase1.hierarchyDeferredArgs.IsValid());
 		const uint64_t listBytes{ (std::max)(uint64_t{ phase1.capacity } + scene.InstanceCount(), uint64_t{ 1 }) * 8 };
 		const uint64_t words{ (std::max)(HierarchyBitWords(phase1.capacity), uint64_t{ 1 }) };
-		const RGBufferHandle survivors2{ graph.CreateBuffer(u8"MeshletHierarchySurvivors2", MakeRawBufferDesc(listBytes, kUavSrv | rhi::BufferUsage::CopySrc)) };
-		const RGBufferHandle hwBits2{ graph.CreateBuffer(u8"MeshletHierarchyHwBits2", MakeRawBufferDesc(words * 4, kUavSrv)) };
-		const RGBufferHandle bitPrefix2{ graph.CreateBuffer(u8"MeshletHierarchyBitPrefix2", MakeRawBufferDesc(words * 8, kUavSrv)) };
-		const RGBufferHandle scatterArgs2{ graph.CreateBuffer(u8"MeshletHierarchyScatterArgs2", MakeRawBufferDesc(kHierarchyArgsBytes, kUavSrv | rhi::BufferUsage::Indirect)) };
+		const RGBufferHandle survivors2{ graph.CreateBuffer(u8"MeshletHierarchySurvivors2", MeshletCullPassMakeRawBufferDesc(listBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc)) };
+		const RGBufferHandle hwBits2{ graph.CreateBuffer(u8"MeshletHierarchyHwBits2", MeshletCullPassMakeRawBufferDesc(words * 4, kMeshletCullPassUavSrv)) };
+		const RGBufferHandle bitPrefix2{ graph.CreateBuffer(u8"MeshletHierarchyBitPrefix2", MeshletCullPassMakeRawBufferDesc(words * 8, kMeshletCullPassUavSrv)) };
+		const RGBufferHandle scatterArgs2{ graph.CreateBuffer(u8"MeshletHierarchyScatterArgs2", MeshletCullPassMakeRawBufferDesc(kHierarchyArgsBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect)) };
 		outputs.revivedList = survivors2;
 		outputs.meshDispatchArgs = graph.CreateBuffer(u8"MeshletDispatchArgs2",
-			MakeRawBufferDesc(16, kUavSrv | rhi::BufferUsage::Indirect));
+			MeshletCullPassMakeRawBufferDesc(16, kMeshletCullPassUavSrv | rhi::BufferUsage::Indirect));
 
 		// 定数: hzb1(= 相1 深度から作った今フレーム Hi-Z)+ 現フレーム unjittered 行列で IsOccludedByHzb を回す。
 		MeshletCullConstants base{};
@@ -2707,7 +2707,7 @@ namespace zen
 		io.hwBits = hwBits2;
 		io.bitPrefix = bitPrefix2;
 		io.bitBlockSums = graph.CreateBuffer(u8"MeshletHierarchyBitBlockSums2",
-			MakeRawBufferDesc((std::max)(HierarchyBitBlocks(phase1.capacity), uint64_t{ 1 }) * 8, kUavSrv));
+			MeshletCullPassMakeRawBufferDesc((std::max)(HierarchyBitBlocks(phase1.capacity), uint64_t{ 1 }) * 8, kMeshletCullPassUavSrv));
 		io.scatterArgs = scatterArgs2;
 		io.meshDispatchArgs = outputs.meshDispatchArgs;
 		io.compactedList = phase1.visibleList;

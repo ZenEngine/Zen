@@ -2515,15 +2515,13 @@ namespace zen
 			_renderSystem->GetUploads().Flush();
 		}
 
-		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer が DebugDrawQueue へ発行する。
+		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer がこの world の描画シーンのキューへ発行する
+		// (World::DebugDrawSink = そのシーンのビューにだけ出る。プレビュー等の他シーンへは漏れない)。
 		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
-		// チャネル=この world のシーン(プレビュー等の他シーンのビューへ線が漏れない)。
 		g_framePhaseTimer.Begin(FramePhase::PreDraw);
 		{
 			WorldRenderAttachment* activeRender{
 				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
-			const DebugDrawChannelScope vizChannel{
-				activeRender != nullptr ? reinterpret_cast<uint64_t>(&activeRender->Scene()) : 0ull };
 			// 表示中の分類 = この world を描くビューのショーフラグの和(どのビューでも隠れている分類は発行しない)。
 			ComponentVisualizeContext vizContext{ .shownCategories = 0u, .playWorld = _worldContext.IsPlaying() };
 			for (const ViewportContext& context : _viewports)
@@ -2579,7 +2577,10 @@ namespace zen
 
 		// デバッグ描画を描画入力として公開する(今フレームの生産者 = 各位相の tick と上の VisualizeWorld は発行済み)。
 		// 公開と同時に寿命を進める(one-shot 消去・timed 減衰)。以後に積まれた線分は次フレームの公開に載る。
-		DebugDrawQueue::Get().PublishFrame(deltaSeconds);
+		if (_renderSystem)
+		{
+			_renderSystem->PublishDebugDraw(deltaSeconds);
+		}
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
 		// UiState::Set が全て済んだ後、描画発行(UiApplication::Tick)の直前に UI 状態を確定する。

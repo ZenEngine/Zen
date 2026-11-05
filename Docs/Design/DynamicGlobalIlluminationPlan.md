@@ -41,7 +41,7 @@ Claude Code 向けの引き継ぎ。2026年10月5日のコード確認と方式�
 - `Docs/Design/RayTracing.md`、`RenderPipeline.md`、`RenderCheck.md`、`UnattendedMode.md`。
 - `Docs/Design/LitTranslucency.md`、`Ocean.md`。不透明以外の GI 消費経路も把握する。
 - 上表の実装、`RenderScene.cpp`、GI パラメータを各パスへ渡す呼び出し側。
-- エディタやランタイムを外部操作する前に `Engine/Skills/zen-operations/SKILL.md`。
+- エディタやランタイムを外部操作する前に `.claude/skills/zen-operations/SKILL.md`。
 
 `git status` を確認すること。計画作成時点で多数の未コミット変更があるため、作業木がクリーンであると仮定しない。コミットは別途依頼がある場合のみ。
 

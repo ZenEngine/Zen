@@ -11,6 +11,7 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Core.Services;
 using ZenEditor.Core.Sync;
 using ZenEditor.Operations;
+using ZenEditor.Operations.Hosting;
 
 namespace ZenEditor.CLI.Bench
 {

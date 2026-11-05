@@ -17,7 +17,7 @@ namespace ZenEditor.Prefab.Cook
     /// <para>
     /// コンポーネントの値は **ZTFS v2 名前キー document**(<see cref="StructValueTaggedCodec"/>。SceneSync の
     /// AttachComponent・スクリプトの値と同じエンコーダ)を hex で載せる。cook host はそれを解釈し直さずに cooked へ書き、
-    /// ランタイムは SceneSync と同じ読み口(C++ <c>ApplyNamedFields</c>)で読む = PIE とスタンドアロンで値の形式・読み口が
+    /// ランタイムは SceneSync と同じ読み口(C++ <c>ReadComponentValues</c>)で読む = PIE とスタンドアロンで値の形式・読み口が
     /// 1 つ(Docs/Design/PlayPathUnificationPlan.md D1)。v4 までは名前駆動の JSON → C++ reflection → タグ付きバイナリで、
     /// 読み口が 2 本あった(片方だけ String を捨てていた #54)。
     /// </para>
@@ -153,7 +153,7 @@ namespace ZenEditor.Prefab.Cook
             foreach (ComponentInstance component in entity.Components)
             {
                 // 値は ZTFS v2(SceneSync の AttachComponent と同一エンコーダ)。hex は JSON に安全に載せるためだけの表記。
-                // native もスクリプトも同じ document で、native はランタイムの ApplyNamedFields が、スクリプトは managed が読む。
+                // native もスクリプトも同じ document で、native はランタイムの ReadComponentValues が、スクリプトは managed が読む。
                 byte[] fields = StructValueTaggedCodec.Encode(component.Type, component.Values, registry, ToCookedIds);
                 if (IsScriptComponentType(component.Type))
                 {

@@ -100,7 +100,7 @@ namespace ZenEditor.Tests
             OperationDescriptor write = Descriptor<WriteRequest>();
             Assert.True(write.WritesAssets);
             Assert.True(write.EditorOwnsWrites);
-            Assert.Equal(ThreadAffinity.Ui, write.Affinity); // エディタの中では UI スレッド(AssetManager・Undo・ブラシと直列)
+            Assert.Equal(ThreadAffinity.Main, write.Affinity); // エディタの中では UI スレッド(AssetManager・Undo・ブラシと直列)
 
             OperationDescriptor bulk = Descriptor<BulkRequest>();
             Assert.True(bulk.WritesAssets);

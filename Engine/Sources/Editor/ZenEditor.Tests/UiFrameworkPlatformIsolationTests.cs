@@ -13,7 +13,7 @@ namespace ZenEditor.Tests
     /// <c>ZenEditor.Platform.Windows.Ui</c> が実装する —— shell32 の P/Invoke が UI 層へ戻ったら即検出する。
     /// <para>
     /// 現状の例外(意図的に残している P/Invoke): HWND 埋め込み(<c>ExternalHwndHost</c>/<c>NativeAppHost</c> の
-    /// user32/gdi32/kernel32)と <c>CursorWarp</c>(NumericBox のスクラブで画面端に達したカーソルを反対側へ巻く・user32)。これらは Avalonia に相当 API が無い
+    /// user32/gdi32/kernel32)と <c>CursorWarp</c>(FloatBox のスクラブで画面端に達したカーソルを反対側へ巻く・user32)。これらは Avalonia に相当 API が無い
     /// ネイティブ窓ホスティングそのもので、seam 化は別課題。許可 DLL 集合を超えたら失敗する。
     /// </para>
     /// </summary>

@@ -21,6 +21,11 @@
 
 namespace zen
 {
+	class DebugDrawQueue;
+
+	/** World::RuntimeId の払い出し(プロセス内で単調増加。DLL ごとに別の数え方にならないよう Engine の 1 か所に置く)。 */
+	[[nodiscard]] ZNENGINE_API uint64_t AllocateWorldRuntimeId() noexcept;
+
 	/**
 	* Entity の生成の記述(<see cref="World::CreateEntity(const EntitySpawnDesc&)"/>)。供給元(エディタ同期・cooked の実体化・
 	* World の複製・ゲームの spawn)が違っても Entity を作る入口はこれ 1 つ(Docs/Design/EntityCreationAndValues.md)。
@@ -74,6 +79,12 @@ namespace zen
 
 		World(const World&) = delete;
 		World& operator=(const World&) = delete;
+
+		/**
+		* プロセス内で一意の番号(World を作るたびに増える。0 は使わない)。アドレスと違って、壊した World の番号を
+		* 後から作った World が引き継がない = 古い参照(C# の WorldContext 等)が別の World を指さない。保存しない。
+		*/
+		[[nodiscard]] uint64_t RuntimeId() const noexcept { return _runtimeId; }
 
 		/** per-world サブシステムのコレクション(所有)。Register/Initialize/BeginPlay/EndPlay/Deinitialize。 */
 		[[nodiscard]] WorldSubsystemCollection& Subsystems() noexcept { return _subsystems; }
@@ -521,6 +532,14 @@ namespace zen
 			}
 		}
 
+		/**
+		* この World の線を受けるデバッグ描画キュー(非所有。描画の添付 = WorldRenderAttachment が自分の RenderScene の
+		* キューを付け、外れるとき null に戻す)。null = 描くシーンが無い(サーバー・描画無しのテスト)= 積んでも捨てる。
+		* 積むのは ZnEngine/Debug/WorldDebugDraw.h の DebugDraw::Line(World&, …) 等。
+		*/
+		void SetDebugDrawSink(DebugDrawQueue* const sink) noexcept { _debugDrawSink = sink; }
+		[[nodiscard]] DebugDrawQueue* DebugDrawSink() const noexcept { return _debugDrawSink; }
+
 	private:
 		friend class Entity; // component 追加/削除の通知点(Entity の API から発火)
 
@@ -782,6 +801,8 @@ namespace zen
 		EntityRegistry _entities{};
 		std::vector<EntityHandle> _roots{};
 		uint64_t _spawnSerial{ 0 };               // 安定キー(Spawned)の通し番号。再利用しない
+		const uint64_t _runtimeId{ AllocateWorldRuntimeId() }; // RuntimeId(プロセス内で一意)
+		DebugDrawQueue* _debugDrawSink{ nullptr }; // 非所有(描画の添付が付け外しする)
 		uint32_t _changeTick{ 1 };                // 1 始まり(コンポーネント初期値 0 と衝突しない=「一度もマークされていない」と区別する)
 		std::vector<WorldObserver*> _observers{}; // 非所有(購読者が RAII で登録/解除。dtor で残存 check)
 		/** 変更の購読 1 件 = sink と、その未消費表(records が積まれた順の本体、index は entity → records の添字)。 */

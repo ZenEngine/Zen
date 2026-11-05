@@ -12,15 +12,15 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct AnimBlendSpaceSample final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		Guid clip{};
 
 		/** 軸上の位置。samples は position 昇順・同位置なし(cook が保証し、ロードが検証する)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float position{ 0.0f };
 
 		/** 再生速度の倍率(正)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float rate{ 1.0f };
 	};
 
@@ -33,24 +33,24 @@ namespace zen
 	struct AnimBlendSpaceProduct final
 	{
 		/** 軸の数。v1 は 1 のみ(2 は予約。1 以外はロード失敗)。 */
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint8_t dimensions{ 1 };
 
 		/** パラメータの追従の時定数(秒。0 = 即時)。 */
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		float parameterSmoothing{ 0.0f };
 
 		/** bit0 = ScaleRateToMatchSpeed(軸を速度と見なし、混ぜた移動速度がパラメータに合うよう再生速度を掛ける)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint8_t flags{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		float rateScaleMin{ 0.5f };
 
-		ZNPROPERTY(Field = 5)
+		ZNPROPERTY()
 		float rateScaleMax{ 2.0f };
 
-		ZNPROPERTY(Field = 6)
+		ZNPROPERTY()
 		ProductSpan<AnimBlendSpaceSample> samples{};
 	};
 

@@ -40,6 +40,9 @@ Engine/Thirdparty/Windows/AgilitySDK/*
 Engine/Thirdparty/Windows/Pix/*
 !Engine/Thirdparty/Windows/Pix/Pix.sharpmake.cs
 
+# .NET ホスティング(ZenDependencies が ZenDeps.json から取得。ヘッダは git 管理)
+Engine/Thirdparty/NetHost/native/
+
 Engine/Thirdparty/FbxSdk/include
 
 # ZenThirdparty プレビルド(ZenDependencies が ZenDeps.json から取得。git管理は .sharpmake.cs のみ)
@@ -84,6 +87,10 @@ Engine/Thirdparty/D3D12MemoryAllocator/*
 !Engine/Thirdparty/D3D12MemoryAllocator/D3D12MemoryAllocator.sharpmake.cs
 Engine/Thirdparty/mimalloc/*
 !Engine/Thirdparty/mimalloc/mimalloc.sharpmake.cs
+Engine/Thirdparty/acl/*
+!Engine/Thirdparty/acl/acl.sharpmake.cs
+Engine/Thirdparty/CoACD/*
+!Engine/Thirdparty/CoACD/CoACD.sharpmake.cs
 
 
 # material cook temp slang (MaterialPixelShaderCompiler writes into Shaders/Private; leftovers from aborted runs)

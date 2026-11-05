@@ -33,17 +33,13 @@ namespace ZenEditor.Operations.Headless.Handlers
 
     /// <summary>
     /// <c>effect.apply</c>(読む → 検査 → エラーが無ければ確定)。検査(コンパイル)は時間がかかるので、保存済みのファイルに対して
-    /// 先に済ませ、通ってから <see cref="IAssetEditHost"/> で開いて書き換える。エディタでエフェクトのタブが開いている場合は拒否する
+    /// 先に済ませ、通ってから <see cref="AssetEditing"/> で開いて書き換える。エディタでエフェクトのタブが開いている場合は拒否する
     /// (開いている文書へは <c>effect.edit</c>)。
     /// </summary>
-    internal sealed class EffectApplyHandler(IContentMount mount, AssetSerializer serializer, IAssetRegistry registry, IAssetEditHost host)
+    internal sealed class EffectApplyHandler(IContentMount mount, AssetSerializer serializer, IAssetRegistry registry, AssetEditing editing)
         : IOperationHandler<EffectApplyRequest, EffectApplyResponse>
     {
-        private static readonly AssetOpenOptions Open = new()
-        {
-            Kind = "Effect",
-            OpenSessionHint = "The effect is open in the editor: use effect.edit to change the open document, or close the tab first.",
-        };
+        private static readonly AssetOpenOptions Open = new() { Kind = "Effect" };
 
         public async Task<EffectApplyResponse> HandleAsync(EffectApplyRequest request, OperationContext context)
         {
@@ -80,7 +76,7 @@ namespace ZenEditor.Operations.Headless.Handlers
             bool write = parsed != null && (errors == 0 || request.Force);
             if (write)
             {
-                AssetEdit<EffectAsset> edit = await host.OpenAsync<EffectAsset>(request.AssetPath, Open, context.Cancellation).ConfigureAwait(true);
+                AssetEdit<EffectAsset> edit = await editing.OpenAsync<EffectAsset>(request.AssetPath, Open, context.Cancellation).ConfigureAwait(true);
                 EffectToml.CopyInto(parsed!, edit.Asset);
                 await edit.CommitAsync(new AssetCommit("Apply Effect (operation)"), context.Cancellation).ConfigureAwait(true);
             }

@@ -71,7 +71,7 @@ namespace zen
 					const float half{ HalfWidthAt(terrainSpline, i) };
 					const Vector3f left{ center - right * half };
 					const Vector3f rightPos{ center + right * half };
-					DebugDraw::Line(left, rightPos, base, 0.0f, /*depthTest*/ false);
+					context.Draw().Line(left, rightPos, base, 0.0f, /*depthTest*/ false);
 					for (const Side side : { Side::Left, Side::Right })
 					{
 						const Vector3f& position{ side == Side::Left ? left : rightPos };
@@ -79,7 +79,7 @@ namespace zen
 						const float halfPx{ context.PixelsToWorld(position, selected ? kWidthSelectedHalfPx : kWidthHandleHalfPx) };
 						if (halfPx > 0.0f)
 						{
-							DebugDraw::Box(position, Vector3f{ halfPx, halfPx, halfPx }, Quaternion::Identity,
+							context.Draw().Box(position, Vector3f{ halfPx, halfPx, halfPx }, Quaternion::Identity,
 								selected ? kWidthSelectedColor : base, 0.0f, /*depthTest*/ false);
 						}
 						context.AddPointProxy(position, kWidthPickPx, MakeWidthProxyId(side, i));

@@ -79,7 +79,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen scene dump [--depth N] [--entity ID] [--components]</c> — アクティブシーンのエンティティ階層。</summary>
     [Operation("scene.dump", Description = "Dump the active scene's entity hierarchy (optionally with component values)",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 30)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 30)]
     public sealed record SceneDumpRequest : IOperationRequest<SceneDumpResponse>
     {
         [Option("depth", Description = "Maximum depth below the root/entity (default 3, 0 = unlimited)")]
@@ -127,7 +127,7 @@ namespace ZenEditor.Operations.Contracts
 
     /// <summary><c>zen selection get</c> — 現在の選択(エンティティ id と名前)。</summary>
     [Operation("selection.get", Description = "Return the current editor selection",
-        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 10)]
+        Target = OperationTarget.Editor, ReadOnly = true, Affinity = ThreadAffinity.Main, TimeoutSeconds = 10)]
     public sealed record SelectionGetRequest : IOperationRequest<SelectionGetResponse>;
 
     public sealed record SelectedItemDto(string Kind, long? EntityId, string Display);

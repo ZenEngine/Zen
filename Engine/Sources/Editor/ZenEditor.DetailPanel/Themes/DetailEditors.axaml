@@ -47,7 +47,7 @@
         </Setter>
     </Style>
 
-    <Style Selector="c|NumericBox.detail-editor">
+    <Style Selector="c|FloatBox.detail-editor">
         <Setter Property="MinHeight" Value="{StaticResource DetailEditorHeight}" />
     </Style>
 

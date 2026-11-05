@@ -4,11 +4,11 @@ using System.IO;
 namespace Zen
 {
     // OpenEXR 3.4 プレビルト(ZenThirdparty の CMake フローで生成した静的ライブラリ)。
-    //   - lib/win64/debug/*.lib   … /MTd。Engine の Debug 構成が消費する。
-    //   - lib/win64/release/*.lib … /MT。Engine の Profile/Retail/Asan が共用する。
+    //   - lib/win64/debug/*.lib   … /MDd。Engine の Debug 構成が消費する。
+    //   - lib/win64/release/*.lib … /MD。Engine の Profile/Retail/Asan が共用する。
     // Imath に依存する(AddPublicDependency で連鎖リンクされる)。
     // ヘッダは include/OpenEXR/ 配下。<OpenEXR/ImfRgbaFile.h> と <ImfRgbaFile.h> の両方を許容する。
-    // 注意: OpenEXR は例外を使う。利用側モジュールは _HAS_EXCEPTIONS=0 を外し /EHsc を有効にすること。
+    // 注意: OpenEXR は例外を使う。Engine は全体で例外を有効にしている(/EHsc)。例外はこのライブラリを包むモジュールの中で捕まえる。
     [Sharpmake.Export]
     public class OpenEXRProject : CommonProject
     {

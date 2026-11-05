@@ -57,13 +57,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct StaticMeshSubMesh final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t firstIndex{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t indexCount{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t materialSlot{ 0 };
 	};
 
@@ -71,17 +71,17 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct CollisionHullRange final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t pointOffset{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t pointCount{ 0 };
 
 		/** ワイヤ可視化用の三角形リスト範囲(index はハルローカル 0..pointCount-1。物理は点だけを使う)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t indexOffset{ 0 };
 
-		ZNPROPERTY(Field = 4)
+		ZNPROPERTY()
 		uint32_t indexCount{ 0 };
 	};
 
@@ -89,9 +89,9 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct CollisionHullPoint final
 	{
-		ZNPROPERTY(Field = 1) float x{ 0.0f };
-		ZNPROPERTY(Field = 2) float y{ 0.0f };
-		ZNPROPERTY(Field = 3) float z{ 0.0f };
+		ZNPROPERTY() float x{ 0.0f };
+		ZNPROPERTY() float y{ 0.0f };
+		ZNPROPERTY() float z{ 0.0f };
 	};
 
 	// メッシュレットの上限(GPU 側シェーダのデコードと共有する契約)。
@@ -206,13 +206,13 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct StaticMeshMeshletLod final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t meshletOffset{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t meshletCount{ 0 };
 
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		float error{ 0.0f };
 	};
 	// GPU セクションへ memcpy 1:1(meshlet バッファの LOD テーブル区画)。
@@ -546,29 +546,29 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MeshStreamingPage final
 	{
-		ZNPROPERTY(Field = 1) uint32_t dataOffset{ 0 };       // ページ本体(全ページ連結)の中の byte 位置(16 B 境界)
-		ZNPROPERTY(Field = 2) uint32_t dataSize{ 0 };         // byte 数(<= kMeshStreamingPageBytes)
-		ZNPROPERTY(Field = 3) uint32_t firstCluster{ 0 };     // このページのクラスタ(クラスタ番号は連続)
-		ZNPROPERTY(Field = 4) uint32_t clusterCount{ 0 };
-		ZNPROPERTY(Field = 5) uint32_t vertexRefCount{ 0 };   // 頂点参照 u32 の数(ページ先頭から)
-		ZNPROPERTY(Field = 6) uint32_t triangleCount{ 0 };    // 三角形 u32 の数(頂点参照の直後)
-		ZNPROPERTY(Field = 7) uint32_t vertexDataOffset{ 0 }; // ページ先頭から頂点(16 B)の区画までの byte 数(16 B 境界)
-		ZNPROPERTY(Field = 8) uint32_t vertexCount{ 0 };
-		ZNPROPERTY(Field = 9) uint32_t firstDependency{ 0 };  // dependencies の範囲(このページが常駐するのに要る、より粗いページ)
-		ZNPROPERTY(Field = 10) uint32_t dependencyCount{ 0 };
+		ZNPROPERTY() uint32_t dataOffset{ 0 };       // ページ本体(全ページ連結)の中の byte 位置(16 B 境界)
+		ZNPROPERTY() uint32_t dataSize{ 0 };         // byte 数(<= kMeshStreamingPageBytes)
+		ZNPROPERTY() uint32_t firstCluster{ 0 };     // このページのクラスタ(クラスタ番号は連続)
+		ZNPROPERTY() uint32_t clusterCount{ 0 };
+		ZNPROPERTY() uint32_t vertexRefCount{ 0 };   // 頂点参照 u32 の数(ページ先頭から)
+		ZNPROPERTY() uint32_t triangleCount{ 0 };    // 三角形 u32 の数(頂点参照の直後)
+		ZNPROPERTY() uint32_t vertexDataOffset{ 0 }; // ページ先頭から頂点(16 B)の区画までの byte 数(16 B 境界)
+		ZNPROPERTY() uint32_t vertexCount{ 0 };
+		ZNPROPERTY() uint32_t firstDependency{ 0 };  // dependencies の範囲(このページが常駐するのに要る、より粗いページ)
+		ZNPROPERTY() uint32_t dependencyCount{ 0 };
 	};
 
 	/** 根ブロック内の区画の位置(byte。根ブロックの先頭から)。 */
 	ZNSTRUCT(Product)
 	struct MeshStreamingRootLayout final
 	{
-		ZNPROPERTY(Field = 1) uint32_t meshletViewOffset{ 0 };  // クラスタヘッダの先頭(= メッシュレット SRV の先頭。32)
-		ZNPROPERTY(Field = 2) uint32_t lodsOffset{ 0 };
-		ZNPROPERTY(Field = 3) uint32_t cullInfoOffset{ 0 };
-		ZNPROPERTY(Field = 4) uint32_t streamHeaderOffset{ 0 };
-		ZNPROPERTY(Field = 5) uint32_t clusterDataOffset{ 0 };  // 根の集合のクラスタデータ(頂点参照 → 三角形)
-		ZNPROPERTY(Field = 6) uint32_t vertexDataOffset{ 0 };   // 根の集合の頂点(16 B 境界)
-		ZNPROPERTY(Field = 7) uint32_t vertexCount{ 0 };
+		ZNPROPERTY() uint32_t meshletViewOffset{ 0 };  // クラスタヘッダの先頭(= メッシュレット SRV の先頭。32)
+		ZNPROPERTY() uint32_t lodsOffset{ 0 };
+		ZNPROPERTY() uint32_t cullInfoOffset{ 0 };
+		ZNPROPERTY() uint32_t streamHeaderOffset{ 0 };
+		ZNPROPERTY() uint32_t clusterDataOffset{ 0 };  // 根の集合のクラスタデータ(頂点参照 → 三角形)
+		ZNPROPERTY() uint32_t vertexDataOffset{ 0 };   // 根の集合の頂点(16 B 境界)
+		ZNPROPERTY() uint32_t vertexCount{ 0 };
 	};
 
 	/** ランタイム描画に必要な最小メッシュ(MeshDescriptor を flatten したもの)。 */
@@ -775,107 +775,107 @@ namespace zen
 	ZNSTRUCT(Product)
 	struct MeshProduct final
 	{
-		ZNPROPERTY(Field = 1)
+		ZNPROPERTY()
 		uint32_t vertexCount{ 0 };
 
-		ZNPROPERTY(Field = 2)
+		ZNPROPERTY()
 		uint32_t indexCount{ 0 };
 
 		/** sizeof(StaticMeshVertex)。不一致 = 頂点レイアウト契約が違う(読み手が拒否)。 */
-		ZNPROPERTY(Field = 3)
+		ZNPROPERTY()
 		uint32_t vertexStride{ 0 };
 
 		// Field 6..9 は旧 boundsMin/Max の成分散らし(tombstone)。
-		ZNPROPERTY(Field = 4)  Vector3f boundsMin{};
-		ZNPROPERTY(Field = 5)  Vector3f boundsMax{};
+		ZNPROPERTY()  Vector3f boundsMin{};
+		ZNPROPERTY()  Vector3f boundsMax{};
 
-		ZNPROPERTY(Field = 10)
+		ZNPROPERTY()
 		ProductSpan<StaticMeshSubMesh> subMeshes{};
 
 		/** LOD 範囲テーブル(空 = meshlet 無し=レガシー描画へフォールバック)。 */
-		ZNPROPERTY(Field = 11)
+		ZNPROPERTY()
 		ProductSpan<StaticMeshMeshletLod> meshletLods{};
 
-		ZNPROPERTY(Field = 12) uint32_t meshletCount{ 0 };
-		ZNPROPERTY(Field = 13) uint32_t meshletVertexCount{ 0 };
-		ZNPROPERTY(Field = 14) uint32_t meshletTriangleCount{ 0 };
-		ZNPROPERTY(Field = 15) uint32_t meshletCullInfoCount{ 0 };
+		ZNPROPERTY() uint32_t meshletCount{ 0 };
+		ZNPROPERTY() uint32_t meshletVertexCount{ 0 };
+		ZNPROPERTY() uint32_t meshletTriangleCount{ 0 };
+		ZNPROPERTY() uint32_t meshletCullInfoCount{ 0 };
 
 		//--- bulk チャンク参照(BulkIndex 行番号)---
-		ZNPROPERTY(Field = 16) uint32_t vertexChunk{ 0 };
-		ZNPROPERTY(Field = 17) uint32_t indexChunk{ 0 };
-		ZNPROPERTY(Field = 18) uint32_t meshletChunk{ 0 };
-		ZNPROPERTY(Field = 19) uint32_t meshletVertexChunk{ 0 };
-		ZNPROPERTY(Field = 20) uint32_t meshletTriangleChunk{ 0 };
-		ZNPROPERTY(Field = 21) uint32_t meshletCullInfoChunk{ 0 };
+		ZNPROPERTY() uint32_t vertexChunk{ 0 };
+		ZNPROPERTY() uint32_t indexChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletVertexChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletTriangleChunk{ 0 };
+		ZNPROPERTY() uint32_t meshletCullInfoChunk{ 0 };
 
 		/** slot 順の既定マテリアル(永続 Materials 順。index = StaticMeshSubMesh.materialSlot)。 */
-		ZNPROPERTY(Field = 22) ProductSpan<Guid> defaultMaterials{};
+		ZNPROPERTY() ProductSpan<Guid> defaultMaterials{};
 
 		//--- simple コリジョン(エディタ生成の凸包群。空 = 未生成=トライメッシュ複雑コリジョンのみ)---
 		// ソース(C# StaticMeshAsset.CollisionHulls)が真実で、cook はここへ詰め替えるだけ。
 		// ハル表(範囲)は小さいので payload 内 span。点列は物理 bulk(Field 34/35。描画と独立に常駐/解放)。
 		// Field 24 = 旧 collisionHullPoints(payload 内 span)の tombstone。
-		ZNPROPERTY(Field = 23) ProductSpan<CollisionHullRange> collisionHulls{};
-		ZNPROPERTY(Field = 25) ProductSpan<uint32_t> collisionHullIndices{}; // ハルローカル三角形リスト(可視化用)
+		ZNPROPERTY() ProductSpan<CollisionHullRange> collisionHulls{};
+		ZNPROPERTY() ProductSpan<uint32_t> collisionHullIndices{}; // ハルローカル三角形リスト(可視化用)
 
 		/** コリジョン設定フラグ(kCollisionFlag*)。 */
-		ZNPROPERTY(Field = 26) uint32_t collisionFlags{ 0 };
+		ZNPROPERTY() uint32_t collisionFlags{ 0 };
 
 		//--- complex コリジョン(UseComplexAsSimple のときだけ cook が生成する専用トライメッシュ。
 		//    位置 weld 済み=レンダー頂点より小さく、レンダー CPU の evict と独立に常駐する)---
-		ZNPROPERTY(Field = 27) uint32_t complexPositionCount{ 0 };
-		ZNPROPERTY(Field = 28) uint32_t complexIndexCount{ 0 };
-		ZNPROPERTY(Field = 29) uint32_t complexPositionChunk{ 0 }; // BulkIndex 行番号(=6)
-		ZNPROPERTY(Field = 30) uint32_t complexIndexChunk{ 0 };    // BulkIndex 行番号(=7)
+		ZNPROPERTY() uint32_t complexPositionCount{ 0 };
+		ZNPROPERTY() uint32_t complexIndexCount{ 0 };
+		ZNPROPERTY() uint32_t complexPositionChunk{ 0 }; // BulkIndex 行番号(=6)
+		ZNPROPERTY() uint32_t complexIndexChunk{ 0 };    // BulkIndex 行番号(=7)
 
 		/** 植生頂点ストリーム(FoliageVertexData × vertexCount。0 = 植生でない)。Foliage.md M3。 */
-		ZNPROPERTY(Field = 31) uint32_t foliageVertexCount{ 0 };
-		ZNPROPERTY(Field = 32) uint32_t foliageChunk{ 0 };         // BulkIndex 行番号(=8)
+		ZNPROPERTY() uint32_t foliageVertexCount{ 0 };
+		ZNPROPERTY() uint32_t foliageChunk{ 0 };         // BulkIndex 行番号(=8)
 
 		//--- コリジョン方針・物理 bulk(Collision.md §3-2)---
 		/** 既定コリジョン方針(CollisionDefaultPolicy。配置側が AssetDefault のときの解決先)。 */
-		ZNPROPERTY(Field = 33) uint32_t collisionDefault{ 0 };
+		ZNPROPERTY() uint32_t collisionDefault{ 0 };
 		/** 凸包点列(CollisionHullPoint × count)。物理 bulk = 描画 bulk と独立に常駐/解放。 */
-		ZNPROPERTY(Field = 34) uint32_t collisionHullPointCount{ 0 };
-		ZNPROPERTY(Field = 35) uint32_t collisionHullPointChunk{ 0 }; // BulkIndex 行番号(=9)
+		ZNPROPERTY() uint32_t collisionHullPointCount{ 0 };
+		ZNPROPERTY() uint32_t collisionHullPointChunk{ 0 }; // BulkIndex 行番号(=9)
 		/** 物理 bulk + フラグ + 既定方針の内容ハッシュ(ComputeCollisionHash。形状キャッシュの世代キー)。 */
-		ZNPROPERTY(Field = 36) uint64_t collisionHash{ 0 };
+		ZNPROPERTY() uint64_t collisionHash{ 0 };
 		/** kMeshProductFlag*(bit0 = 描画データ無し = Server profile の strip)。 */
-		ZNPROPERTY(Field = 37) uint32_t productFlags{ 0 };
+		ZNPROPERTY() uint32_t productFlags{ 0 };
 		/**
 		* サブメッシュごとの UV 密度(subMeshes と同じ index。物体空間 1 単位あたりの uv0 の単位数。
 		* ComputeSubMeshUvDensity)。テクスチャストリーミングの見積もりが「画面 1px に何テクセル載るか」を出すのに使う。
 		* 0 = 不明(UV 退化等)。空 = この版より古い/算出しない書き出し(見積もりは近似へフォールバック)。
 		*/
-		ZNPROPERTY(Field = 38) ProductSpan<float> subMeshUvDensity{};
+		ZNPROPERTY() ProductSpan<float> subMeshUvDensity{};
 
 		//--- ページ化メッシュ(productFlags の kMeshProductFlagPaged。MeshStreaming.md §4.7)---
 		// LOD0 の頂点/index/メッシュレット群(Field 1/2/12..21)は 0 で、描画はこれらを使う。bulk は全部 CAS。
-		ZNPROPERTY(Field = 39) ProductSpan<MeshStreamingPage> streamingPages{};
-		ZNPROPERTY(Field = 40) ProductSpan<uint32_t> streamingDependencies{};
-		ZNPROPERTY(Field = 41) ProductSpan<StaticMeshSubMesh> streamingFallbackRanges{};
-		ZNPROPERTY(Field = 42) MeshStreamingRootLayout streamingRoot{};
-		ZNPROPERTY(Field = 43) uint32_t streamingClusterCount{ 0 };
-		ZNPROPERTY(Field = 44) uint32_t streamingRootClusterCount{ 0 };
-		ZNPROPERTY(Field = 45) uint32_t streamingFallbackVertexCount{ 0 };
-		ZNPROPERTY(Field = 46) uint32_t streamingFallbackIndexCount{ 0 };
-		ZNPROPERTY(Field = 47) Vector3f streamingPositionBias{};
-		ZNPROPERTY(Field = 48) float streamingPositionStep{ 0.0f };
-		ZNPROPERTY(Field = 49) uint32_t streamingRootChunk{ 0 };          // BulkIndex 行番号(=10)
-		ZNPROPERTY(Field = 50) uint32_t streamingFallbackIndexChunk{ 0 }; // (=11)
-		ZNPROPERTY(Field = 51) uint32_t streamingPageChunk{ 0 };          // (=12)
-		ZNPROPERTY(Field = 52) uint32_t streamingLod0VertexCount{ 0 };    // 統計用(元メッシュ)
-		ZNPROPERTY(Field = 53) uint32_t streamingLod0TriangleCount{ 0 };
+		ZNPROPERTY() ProductSpan<MeshStreamingPage> streamingPages{};
+		ZNPROPERTY() ProductSpan<uint32_t> streamingDependencies{};
+		ZNPROPERTY() ProductSpan<StaticMeshSubMesh> streamingFallbackRanges{};
+		ZNPROPERTY() MeshStreamingRootLayout streamingRoot{};
+		ZNPROPERTY() uint32_t streamingClusterCount{ 0 };
+		ZNPROPERTY() uint32_t streamingRootClusterCount{ 0 };
+		ZNPROPERTY() uint32_t streamingFallbackVertexCount{ 0 };
+		ZNPROPERTY() uint32_t streamingFallbackIndexCount{ 0 };
+		ZNPROPERTY() Vector3f streamingPositionBias{};
+		ZNPROPERTY() float streamingPositionStep{ 0.0f };
+		ZNPROPERTY() uint32_t streamingRootChunk{ 0 };          // BulkIndex 行番号(=10)
+		ZNPROPERTY() uint32_t streamingFallbackIndexChunk{ 0 }; // (=11)
+		ZNPROPERTY() uint32_t streamingPageChunk{ 0 };          // (=12)
+		ZNPROPERTY() uint32_t streamingLod0VertexCount{ 0 };    // 統計用(元メッシュ)
+		ZNPROPERTY() uint32_t streamingLod0TriangleCount{ 0 };
 
 		/** 追加の頂点属性(StaticMeshVertexAttributes × vertexAttributeCount。0 = 持たない)。VertexColorUv1.md §2.3。 */
-		ZNPROPERTY(Field = 54) uint32_t vertexAttributeCount{ 0 };
-		ZNPROPERTY(Field = 55) uint32_t vertexAttributeChunk{ 0 }; // BulkIndex 行番号(=13)
-		ZNPROPERTY(Field = 56) uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*
+		ZNPROPERTY() uint32_t vertexAttributeCount{ 0 };
+		ZNPROPERTY() uint32_t vertexAttributeChunk{ 0 }; // BulkIndex 行番号(=13)
+		ZNPROPERTY() uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*
 
 		/** 階層カリングの木(uint × meshletHierarchyWordCount。0 = 木なし)。MeshletHierarchyCull.md §2.1。 */
-		ZNPROPERTY(Field = 57) uint32_t meshletHierarchyWordCount{ 0 };
-		ZNPROPERTY(Field = 58) uint32_t meshletHierarchyChunk{ 0 }; // BulkIndex 行番号(=14)
+		ZNPROPERTY() uint32_t meshletHierarchyWordCount{ 0 };
+		ZNPROPERTY() uint32_t meshletHierarchyChunk{ 0 }; // BulkIndex 行番号(=14)
 	};
 
 	/**

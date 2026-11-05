@@ -326,7 +326,7 @@ PlacementLayer{
 - 精度: 加算順が cook と異なるので ulp 単位でずれ得る(`SetInitialDelta` と同じ扱い)。保存される差分はエディタの bulk が正本で、再 cook は source + 全層から作り直すので最終結果は変わらない。
 
 **(f) ブラシ円(段階 1)**
-- `TerrainBrushSubsystem` が、ツール有効かつホバーが地形に当たっている間、毎フレーム `DebugDrawQueue` で描く(担当ビューポートのチャネル)。ネイティブ埋め込み窓の上には Avalonia を重ねられない(airspace。`ViewportView.axaml` 冒頭)ため、エディタ側では描かない。
+- `TerrainBrushSubsystem` が、ツール有効かつホバーが地形に当たっている間、毎フレーム描画シーンへブラシ円の値を置き、GPU の `TerrainBrushRingPass` が描く(段階 4 の項。以前の DebugDraw の線は廃止)。ネイティブ埋め込み窓の上には Avalonia を重ねられない(airspace。`ViewportView.axaml` 冒頭)ため、エディタ側では描かない。
 - **スタンプと同じ値から出す**: 中心 = `IntersectTerrain`(スタンプと同じ関数)、半径 r・硬さ h = `_tool.params`(IPC 値を丸めた後の値)。外周 = r(重み 0)、内周 = r·h(重み 1 の平坦部の端)= `TerrainBrushWeightSq` の定義そのまま。
 - 円周は 64 分割し、各点の高さを同じ `TerrainHeightSampler` で取って地表に沿わせる(+数 cm 持ち上げ。depthTest あり + 隠れた部分を薄く depthTest なしで重ねる)。色は書ける / 書けない / ドラッグ中で変える。
 - 制限: sampler は物理高さ(ストローク終了ごとに更新)を読むので、**ドラッグ中の円とヒット点はストローク開始前の面**に乗る。ブラシの作用は XZ 平面上で決まる(スタンプ = XZ + 重み)ので作用範囲とはずれない。ずれるのは円の高さだけ。ストローク終了後は追従する。ドラッグ中も追従させるなら、GPU の composed を読む円描画パスを別に作る(後回し)。
@@ -342,7 +342,7 @@ PlacementLayer{
 
 **実装状況(2026-09-25)**: 段階 1 と、段階 2 の前提になる (a)〜(d)(f) を実装。
 - IPC: `TerrainBrushToolMsg{ canWrite(Field 3), layerId(Field 13) }`・`TerrainEditSessionBeganMsg.layerId`(Field 6)・`TerrainEditSectorDeltaMsg.layerId`(Field 11)・`TerrainEditUploadDeltaMsg.layerId`(Field 7)。旧 `layerIndex`(各 Field 2/3/4)は欠番、`kTerrainErosionLayerAuto` は削除(侵食結果は layerId 空)。
-- ランタイム `TerrainBrushSubsystem`: セッションは layerId に束縛し α/単位は開始時に固定(`SessionMatchesTool` = 層だけ比較)。不一致はドラッグ中・読み戻し待ちの間保留 → `EndSession`+`EnsureSession` で張り直し。押した時点で `CanStartStroke()` が偽ならそのドラッグはスタンプしない(`_strokeBlocked`)。層違いの Upload は捨てる。ブラシ円 = `DrawBrushRing`(`DebugDrawQueue`、チャネル = RenderScene。外周 64 分割・深度テストあり / 内周 r·h と中心の十字は深度テストなし。色 = 白 / ストローク中 橙 / 書けない 赤)。
+- ランタイム `TerrainBrushSubsystem`: セッションは layerId に束縛し α/単位は開始時に固定(`SessionMatchesTool` = 層だけ比較)。不一致はドラッグ中・読み戻し待ちの間保留 → `EndSession`+`EnsureSession` で張り直し。押した時点で `CanStartStroke()` が偽ならそのドラッグはスタンプしない(`_strokeBlocked`)。層違いの Upload は捨てる。ブラシ円 = `DrawBrushRing`(描画シーンの `TerrainEditSession::SetBrushPreview` に値を置く。描くのは GPU の `TerrainBrushRingPass` = 段階 4 の項)。
 - エディタ: 書き込み先の決め方 = `ZenEditor.Terrain/TerrainBrushTargeting.cs`(`Resolve`/`Check`/`Describe`/`UniqueLayerName`)。`TerrainEditContribution` は SessionBegan で地形を掴み `RefreshTarget`(ブラシ有効中は 0.5 秒ごとにも = 詳細パネルでのロック/可視/alpha 変更を拾う)→ `ViewportService.TerrainBrush{ LayerId, CanWrite, HeightAlpha, HeightUnit }` と `TerrainBrushTarget`(表示)。書き戻しはメッセージの layerId の層へ(見つからなければ捨てる・開始後ロックでも書く・自動作成しない)。initial は SessionBegan の層。ツールバー = 書き込み先の文言(書けないと赤)・「+ Paint 層」(Paint 層が無いときだけ)・Erode は区切り線の後ろへ分離。`AssetId.FromGuid/ToGuid` を追加(層 id の wire 変換)。
 - テスト: `ZenEditor.Tests/TerrainBrushTargetTests.cs`(選択の保持・既定の選び方・理由・名前の重複回避・Guid 往復・書き戻しがセッション層へ/不明層は捨てて層を作らない/開始後ロックでも書く/Undo)。C# 全 1365 本・EditorRuntimeTests 緑。ランタイムの保留/張り直し/円は GPU シーンが要るので実機で確かめる(下の実機手順)。
 - コマンド(`zen command invoke` / キーマップ / 段階 2 のパネルから同じ操作): `Terrain.ToggleBrush` / `Terrain.AddPaintLayer` / `Terrain.SelectNextPaintLayer`(書けない層も選べる)/ `Terrain.ToggleTargetLayerLock`(Undo 1 段)。書き込み先の文言が変わると Output Log に `地形ブラシ: …` を出す。

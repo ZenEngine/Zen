@@ -122,6 +122,8 @@ namespace ZenEditor.Tests
             public AssetId ActiveSceneId => SceneId;
             public Task<bool> OpenSceneAsync(AssetId scene, CancellationToken cancellationToken = default)
                 => Task.FromResult(false);
+            public System.Threading.Tasks.Task<ZenEditor.Core.Assets.EntityDocument?> PrepareSceneAsync(AssetId scene, System.Threading.CancellationToken cancellationToken = default) => throw new System.NotSupportedException();
+            public void ActivateScene(ZenEditor.Core.Assets.EntityDocument document, AssetId scene) => throw new System.NotSupportedException();
             public event Action? ActiveSceneChanged { add { } remove { } }
             public event Action? SceneContentChanged { add { } remove { } }
             public event Action<SceneChangeBatch>? Edited { add { } remove { } }
@@ -147,6 +149,7 @@ namespace ZenEditor.Tests
                 where T : Asset => Task.FromResult(default(AssetHandle<T>));
             public Task SaveAsync(Asset assetToSave) => Task.CompletedTask;
             public void NotifyExternalOverwrite(AssetId id, Asset? reloaded = null) { }
+            public void Replace(AssetId id, Asset asset, string? editorMetadata) => throw new System.NotSupportedException();
             public AssetHandle<T> Register<T>(AssetId id, T asset) where T : Asset => new(id);
             public bool TryGet<T>(AssetHandle<T> handle, out T asset) where T : Asset { asset = null!; return false; }
             public T Get<T>(AssetHandle<T> handle) where T : Asset => throw new KeyNotFoundException();

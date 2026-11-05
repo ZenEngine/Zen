@@ -126,7 +126,7 @@
                                             <DataTemplate DataType="vm:PlacementParameterRow">
                                                 <Grid ColumnDefinitions="110,*" Margin="0,2">
                                                     <TextBlock Grid.Column="0" Text="{Binding Label}" Foreground="#B0B7BE" FontSize="12" VerticalAlignment="Center" />
-                                                    <c:NumericBox Grid.Column="1" Value="{Binding Value, Mode=TwoWay}" Increment="0.01" FormatString="0.###"
+                                                    <c:FloatBox Grid.Column="1" Value="{Binding Value, Mode=TwoWay}" Increment="0.01" FormatString="0.###"
                                                                   IsVisible="{Binding IsNumber}" />
                                                     <ComboBox Grid.Column="1" ItemsSource="{Binding LayerChoices}" SelectedItem="{Binding SelectedLayerChoice, Mode=TwoWay}"
                                                               HorizontalAlignment="Stretch" IsVisible="{Binding IsLayer}"

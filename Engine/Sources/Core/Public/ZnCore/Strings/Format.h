@@ -47,6 +47,12 @@ namespace zen
 			return value >= u8'0' && value <= u8'9';
 		}
 
+		// 書式文字列の誤りをコンパイル時に知らせる。constexpr でない関数を consteval の中で呼ぶと、その評価がコンパイルエラーになり、
+		// エラーに関数名(= 誤りの内容)が出る。throw は例外を切った構成(エンジン既定)では clang が受け付けない。定義は持たない(呼ばれない)。
+		void UnmatchedOpenBraceInFormatString();
+		void UnmatchedCloseBraceInFormatString();
+		void FormatArgumentCountDoesNotMatchTemplate();
+
 		template<typename... Args>
 		class FormatString final
 		{
@@ -73,7 +79,7 @@ namespace zen
 						}
 						if (index == _size)
 						{
-							throw "Unmatched '{' in Zen format string.";
+							UnmatchedOpenBraceInFormatString();
 						}
 					}
 					else if (text[index] == u8'}')
@@ -83,12 +89,12 @@ namespace zen
 							++index;
 							continue;
 						}
-						throw "Unmatched '}' in Zen format string.";
+						UnmatchedCloseBraceInFormatString();
 					}
 				}
 				if (argumentCount != sizeof...(Args))
 				{
-					throw "Zen format argument count does not match the template.";
+					FormatArgumentCountDoesNotMatchTemplate();
 				}
 			}
 

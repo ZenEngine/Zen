@@ -8,7 +8,6 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
 #include <ZnRhi/Rhi.h>
-#include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -17,6 +16,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
+#include <cstddef>
+#include <memory>
+#include <ZnRenderer/TerrainRenderResource.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnCore/Math/Matrix44.h>
+#include <ZnRenderer/TerrainCut.h>
+#include <ZnRenderer/TerrainGenerationRef.h>
+#include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Math/Vector4.h>
+#include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderer/TerrainSurfaceComposeRef.h>
+#include <utility>
+#include <vector>
 
 #include <Passes/TerrainVertexGen.CsTerrainVertexGen.g.h>
 #include <Passes/TerrainSurfaceCompose.CsTerrainSurfaceCompose.g.h>
@@ -32,7 +45,7 @@ namespace zen
 		static CVarInt GCVarTerrainDisplacement(u8"r.Terrain.Displacement", 1,
 			u8"地形の表面変位バッファ(TerrainFeature::SetSurfaceDisplacement)を頂点生成に足す: 0=Off 1=On");
 
-		constexpr uint64_t kNodeVertexBufferBytes{
+		constexpr uint64_t kTerrainFeatureNodeVertexBufferBytes{
 			kPackedMeshVertexHeaderBytes + static_cast<uint64_t>(kTerrainRenderVerticesPerNode) * kPackedMeshVertexStride };
 
 	}
@@ -282,7 +295,7 @@ namespace zen
 			return buffer;
 		}
 		rhi::BufferDesc desc{};
-		desc.sizeInBytes = kNodeVertexBufferBytes;
+		desc.sizeInBytes = kTerrainFeatureNodeVertexBufferBytes;
 		desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::CopyDst;
 		desc.memory = rhi::MemoryAccess::GpuOnly;
 		desc.debugName = u8"TerrainNodeVertices";

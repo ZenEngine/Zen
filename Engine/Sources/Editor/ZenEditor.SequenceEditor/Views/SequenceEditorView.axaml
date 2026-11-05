@@ -99,7 +99,7 @@
       </StackPanel>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
         <TextBlock Text="Length" Opacity="0.6" VerticalAlignment="Center" />
-        <c:NumericBox Width="72" IsInteger="True" Step="1" Increment="0.25" Minimum="1"
+        <c:IntegerBox Width="72" Step="1" Increment="0.25" Minimum="1"
                       Value="{Binding DurationTicks, Mode=TwoWay}" ToolTip.Tip="Sequence length (frames)" />
       </StackPanel>
     </DockPanel>

@@ -24,13 +24,13 @@
                                 <Setter Property="Margin" Value="0,0,4,0" />
                                 <Setter Property="Foreground" Value="{DynamicResource ZenControlsDimForegroundBrush}" />
                             </Style>
-                            <Style Selector="ctrl|NumericBox">
+                            <Style Selector="ctrl|FloatBox">
                                 <Setter Property="FontSize" Value="11" />
                                 <Setter Property="MinHeight" Value="20" />
                             </Style>
                         </Grid.Styles>
                         <TextBlock Grid.Column="0" Classes="lbl" Text="Pos" />
-                        <ctrl:NumericBox Grid.Column="1" Name="PART_Position" Minimum="0" Maximum="1" Step="0.01" Increment="0.001"
+                        <ctrl:FloatBox Grid.Column="1" Name="PART_Position" Minimum="0" Maximum="1" Step="0.01" Increment="0.001"
                                          FormatString="0.###" ToolTip.Tip="Stop position (0..1)"
                                          Value="{Binding $parent[ctrl:ColorGradientEditor].StopPosition, Mode=TwoWay}" />
                         <ctrl:ColorPickerButton Grid.Column="3" Name="PART_Color" Width="40" Height="20" IsAlphaEnabled="False"
@@ -40,7 +40,7 @@
                                                 Color="{Binding $parent[ctrl:ColorGradientEditor].StopColor, Mode=TwoWay}" />
                         <StackPanel Grid.Column="3" Name="PART_AlphaRow" Orientation="Horizontal">
                             <TextBlock Classes="lbl" Text="Alpha" />
-                            <ctrl:NumericBox Name="PART_Alpha" Width="64" Minimum="0" Maximum="1" SoftMinimum="0" SoftMaximum="1"
+                            <ctrl:FloatBox Name="PART_Alpha" Width="64" Minimum="0" Maximum="1" SoftMinimum="0" SoftMaximum="1"
                                              Step="0.01" Increment="0.001" FormatString="0.###" ToolTip.Tip="Stop opacity (0..1)"
                                              Value="{Binding $parent[ctrl:ColorGradientEditor].StopAlpha, Mode=TwoWay}" />
                         </StackPanel>
@@ -68,7 +68,7 @@
         <Style Selector="^:alpha /template/ ctrl|ColorPickerButton#PART_Color">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="^:empty /template/ ctrl|NumericBox#PART_Position">
+        <Style Selector="^:empty /template/ ctrl|FloatBox#PART_Position">
             <Setter Property="IsEnabled" Value="False" />
         </Style>
         <Style Selector="^:empty /template/ ctrl|ColorPickerButton#PART_Color">

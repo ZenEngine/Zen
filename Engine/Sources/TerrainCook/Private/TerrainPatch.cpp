@@ -3,17 +3,20 @@
 #pragma float_control(precise, on)
 #pragma fp_contract(off)
 #include <ZnTerrainCook/TerrainPatch.h>
+#include <ZnTerrainCook/WorldDataBuild.h>
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <numeric>
 #include <vector>
+#include <cstdint>
+#include <cstddef>
 
 namespace zen
 {
 	namespace
 	{
-		[[nodiscard]] inline bool IsHole(const float h) noexcept { return h >= FLT_MAX; }
+		[[nodiscard]] inline bool TerrainPatchIsHole(const float h) noexcept { return h >= FLT_MAX; }
 
 		[[nodiscard]] inline float SmoothStep01(const float t) noexcept
 		{
@@ -372,7 +375,7 @@ namespace zen
 				int16_t delta{ 0 };
 				uint8_t id{ 0 };
 				uint8_t weight{ 0 };
-				if (!IsHole(base))
+				if (!TerrainPatchIsHole(base))
 				{
 					const float fx{ static_cast<float>(x) };
 					const float fz{ static_cast<float>(z) };

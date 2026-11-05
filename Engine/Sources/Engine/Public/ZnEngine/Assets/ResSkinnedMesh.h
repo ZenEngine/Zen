@@ -39,13 +39,13 @@ namespace zen
 		* 手続き生成: 骨格結合だけを持つ空メッシュ(MeshData()=null。描画には使えない)。
 		* アニメ評価(WorldAnimationAttachment の skeleton 解決)だけを立てる dev/テスト用。
 		*/
-		ZNENGINE_API [[nodiscard]] static ResSkinnedMesh FromSkeletonBinding(const Guid& skeletonGuid);
+		[[nodiscard]] ZNENGINE_API static ResSkinnedMesh FromSkeletonBinding(const Guid& skeletonGuid);
 
 		/** cooked データへの view(未ロード/失敗は null)。 */
-		ZNENGINE_API [[nodiscard]] const SkinnedRenderMeshView* MeshData() const noexcept;
+		[[nodiscard]] ZNENGINE_API const SkinnedRenderMeshView* MeshData() const noexcept;
 
 		/** 離散 LOD(LOD1..。空 = LOD なし。SkinnedMeshLod.md)。 */
-		ZNENGINE_API [[nodiscard]] Span<const LoadedSkinnedMeshLod> Lods() const noexcept;
+		[[nodiscard]] ZNENGINE_API Span<const LoadedSkinnedMeshLod> Lods() const noexcept;
 
 		/** 参照するアニメ骨格(SkinBinding の結合先)。 */
 		[[nodiscard]] const Guid& SkeletonGuid() const noexcept { return _skeletonGuid; }

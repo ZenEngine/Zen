@@ -56,7 +56,7 @@ namespace ZenEditor.Operations.Contracts
     /// 以後は console.exec(例: <c>app.quit</c>)/ viewport.screenshot / game.* がそのゲームへ届く。
     /// </summary>
     [Operation("runtime.launch", Description = "Cook the level and start it as a standalone game window connected to the editor (becomes the operation target on connect). Use --level to pick a level other than the active one; stop it later with `console exec app.quit`",
-        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Ui, TimeoutSeconds = 600)]
+        Target = OperationTarget.Editor, ReadOnly = false, Affinity = ThreadAffinity.Main, TimeoutSeconds = 600)]
     public sealed record RuntimeLaunchRequest : IOperationRequest<RuntimeLaunchResponse>
     {
         [Option("level", Description = "Virtual path of the level (default: the level open in the editor, which must be saved)")]

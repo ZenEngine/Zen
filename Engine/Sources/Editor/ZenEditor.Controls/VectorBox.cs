@@ -35,15 +35,15 @@ namespace ZenEditor.Controls
     }
 
     /// <summary>
-    /// N 成分(2..4)の数値ベクトル編集(lookless)。成分ごとに <see cref="NumericBox"/> を横に並べ、
+    /// N 成分(2..4)の数値ベクトル編集(lookless)。成分ごとに <see cref="FloatBox"/> を横に並べ、
     /// 各成分の左端に軸色ストライプ(<c>ZenControlsAxisX/Y/Z/WBrush</c>)を出す。
     /// <para>
     /// 値は <see cref="X"/>/<see cref="Y"/>/<see cref="Z"/>/<see cref="W"/>。ユーザー操作は
     /// <see cref="ComponentChanged"/>(添字付き)で通知し、プログラムからの代入はエコーしない。
-    /// 編集ジェスチャは成分の <see cref="NumericBox.EditStarted"/>/<see cref="NumericBox.EditEnded"/> をそのまま転送する。
+    /// 編集ジェスチャは成分の <see cref="FloatBox.EditStarted"/>/<see cref="FloatBox.EditEnded"/> をそのまま転送する。
     /// </para>
     /// <para>
-    /// テンプレート部品: <c>PART_Panel</c>(Panel)。成分数が動的なので、NumericBox 自体はテンプレートに書かず
+    /// テンプレート部品: <c>PART_Panel</c>(Panel)。成分数が動的なので、FloatBox 自体はテンプレートに書かず
     /// コントロールが <see cref="Dimension"/> に従って PART_Panel へ生成する(テンプレートは並べ方だけを決める)。
     /// </para>
     /// </summary>
@@ -82,17 +82,15 @@ namespace ZenEditor.Controls
         public static readonly StyledProperty<double> StepProperty =
             AvaloniaProperty.Register<VectorBox, double>(nameof(Step), 0.1);
         public static readonly StyledProperty<string> FormatStringProperty =
-            AvaloniaProperty.Register<VectorBox, string>(nameof(FormatString), NumericBox.DefaultFormat);
-        /// <summary>読み取り専用(全成分へ転送。<see cref="NumericBox.IsReadOnly"/> 参照)。</summary>
+            AvaloniaProperty.Register<VectorBox, string>(nameof(FormatString), FloatBox.DefaultFormat);
+        /// <summary>読み取り専用(全成分へ転送。<see cref="FloatBox.IsReadOnly"/> 参照)。</summary>
         public static readonly StyledProperty<bool> IsReadOnlyProperty =
             AvaloniaProperty.Register<VectorBox, bool>(nameof(IsReadOnly));
-        public static readonly StyledProperty<bool> IsIntegerProperty =
-            AvaloniaProperty.Register<VectorBox, bool>(nameof(IsInteger));
         public static readonly StyledProperty<double?> MinimumProperty =
             AvaloniaProperty.Register<VectorBox, double?>(nameof(Minimum));
         public static readonly StyledProperty<double?> MaximumProperty =
             AvaloniaProperty.Register<VectorBox, double?>(nameof(Maximum));
-        /// <summary>スクラブで止まる範囲(soft)。各成分の NumericBox へ転送。未指定なら hard range。</summary>
+        /// <summary>スクラブで止まる範囲(soft)。各成分の FloatBox へ転送。未指定なら hard range。</summary>
         public static readonly StyledProperty<double?> SoftMinimumProperty =
             AvaloniaProperty.Register<VectorBox, double?>(nameof(SoftMinimum));
         public static readonly StyledProperty<double?> SoftMaximumProperty =
@@ -134,7 +132,7 @@ namespace ZenEditor.Controls
         private static readonly StyledProperty<double>[] ComponentProperties = { XProperty, YProperty, ZProperty, WProperty };
 
         private Panel? _panel;
-        private readonly List<NumericBox> _boxes = new();
+        private readonly List<FloatBox> _boxes = new();
         private bool _syncing;
         private int _editingCount;
 
@@ -158,7 +156,6 @@ namespace ZenEditor.Controls
         public double Increment { get => GetValue(IncrementProperty); set => SetValue(IncrementProperty, value); }
         public double Step { get => GetValue(StepProperty); set => SetValue(StepProperty, value); }
         public string FormatString { get => GetValue(FormatStringProperty); set => SetValue(FormatStringProperty, value); }
-        public bool IsInteger { get => GetValue(IsIntegerProperty); set => SetValue(IsIntegerProperty, value); }
         public bool IsReadOnly { get => GetValue(IsReadOnlyProperty); set => SetValue(IsReadOnlyProperty, value); }
         public double? Minimum { get => GetValue(MinimumProperty); set => SetValue(MinimumProperty, value); }
         public double? Maximum { get => GetValue(MaximumProperty); set => SetValue(MaximumProperty, value); }
@@ -177,7 +174,7 @@ namespace ZenEditor.Controls
         public void SetComponent(int index, double value) => SetValue(ComponentProperties[index], value);
 
         /// <summary>生成済みの成分ボックス(テンプレート適用後)。テストと細かな調整用。</summary>
-        public IReadOnlyList<NumericBox> Components => _boxes;
+        public IReadOnlyList<FloatBox> Components => _boxes;
 
         protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
         {
@@ -215,25 +212,24 @@ namespace ZenEditor.Controls
                 }
             }
             else if (change.Property == IncrementProperty || change.Property == StepProperty
-                || change.Property == FormatStringProperty || change.Property == IsIntegerProperty
+                || change.Property == FormatStringProperty
                 || change.Property == IsReadOnlyProperty
                 || change.Property == MinimumProperty || change.Property == MaximumProperty
                 || change.Property == SoftMinimumProperty || change.Property == SoftMaximumProperty
                 || change.Property == PlaceholderTextProperty || change.Property == ComponentWidthProperty)
             {
-                foreach (NumericBox box in _boxes)
+                foreach (FloatBox box in _boxes)
                 {
                     ApplyShared(box);
                 }
             }
         }
 
-        private void ApplyShared(NumericBox box)
+        private void ApplyShared(FloatBox box)
         {
             box.Increment = Increment;
             box.Step = Step;
             box.FormatString = FormatString;
-            box.IsInteger = IsInteger;
             box.IsReadOnly = IsReadOnly;
             box.Minimum = Minimum;
             box.Maximum = Maximum;
@@ -256,7 +252,7 @@ namespace ZenEditor.Controls
             for (int i = 0; i < n; i++)
             {
                 int index = i;
-                var box = new NumericBox
+                var box = new FloatBox
                 {
                     Value = GetComponent(i),
                     IsValueUnset = (UnsetMask & (1 << i)) != 0,
@@ -264,7 +260,7 @@ namespace ZenEditor.Controls
                 };
                 ApplyShared(box);
                 // 軸色はリソース参照(ホストのパレットに追従)。
-                box.Bind(NumericBox.AxisBrushProperty, box.GetResourceObservable(AxisBrushKeys[i]));
+                box.Bind(FloatBox.AxisBrushProperty, box.GetResourceObservable(AxisBrushKeys[i]));
                 string label = labels != null && i < labels.Count ? labels[i] : DefaultLabels[i];
                 ToolTip.SetTip(box, label);
                 box.ValueChanged += (_, e) =>

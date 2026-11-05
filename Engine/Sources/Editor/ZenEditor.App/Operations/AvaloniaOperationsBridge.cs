@@ -13,7 +13,7 @@ namespace ZenEditor.App.Operations
     /// Operations 基盤へ Avalonia 固有の 2 点(UI スレッド実行・シャットダウン)を供給する。
     /// ZenEditor.Operations.Editor 自体は Avalonia を知らない。
     /// </summary>
-    internal sealed class AvaloniaOperationsBridge : IUiThreadInvoker, IEditorLifetime
+    internal sealed class AvaloniaOperationsBridge : IMainThreadInvoker, IEditorLifetime
     {
         public Task<T> InvokeAsync<T>(Func<Task<T>> func, CancellationToken cancellation)
             => Dispatcher.UIThread.InvokeAsync(func, DispatcherPriority.Normal, cancellation).GetTask().Unwrap();

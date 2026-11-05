@@ -2,8 +2,8 @@
 
 #include "MemoryBackend.h"
 #include <ZnCore/Windows/WindowsMisc.h>
+#include <ZnCore/BuildConfig.h>
 
-#include <ZnCore/Hal/PlatformMisc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +13,9 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <cstdint>
+#include <cstddef>
+#include <source_location>
 
 #if ZEN_MEMORY_TRACKING
 	#include <mutex>
@@ -171,7 +174,7 @@ namespace zen::Memory
 		}
 #endif
 
-		[[nodiscard]] size_t NormalizeAlignment(size_t alignment) noexcept
+		[[nodiscard]] size_t MemoryNormalizeAlignment(size_t alignment) noexcept
 		{
 			if (alignment < alignof(AllocationHeader))
 			{
@@ -207,7 +210,7 @@ namespace zen::Memory
 		{
 			size = 1;
 		}
-		alignment = NormalizeAlignment(alignment);
+		alignment = MemoryNormalizeAlignment(alignment);
 		if (size > (std::numeric_limits<size_t>::max)() - sizeof(AllocationHeader) - alignment)
 		{
 			ReportOutOfMemory("allocation size overflow", size, alignment, tag, location);
