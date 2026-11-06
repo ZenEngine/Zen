@@ -6344,6 +6344,17 @@ TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
 	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "C0.1"));
 	EXPECT_FLOAT_EQ(material.colorAttributeWeight, 0.1f);
 
+	// MeshletCookQuality.md §94: GM = 段の誤差を max で積む、GA<a> = max + a × min(1 = 既定の和)。
+	MeshletBuildOptions seams{};
+	EXPECT_FALSE(seams.groupErrorMax);
+	EXPECT_TRUE(ApplyMeshletBuildVariant(seams, "GM"));
+	EXPECT_TRUE(seams.groupErrorMax);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(seams, "GMx"));
+	EXPECT_FLOAT_EQ(MeshletBuildOptions{}.groupErrorMinWeight, 1.0f);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(seams, "GA0.5"));
+	EXPECT_FLOAT_EQ(seams.groupErrorMinWeight, 0.5f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(seams, "GA1.5")); // 0..1 の外
+
 	// MeshletCookQuality.md §87 / §90: FA<k> = 充填を考える分割(接続の重み k。既定 1)、U<n> = 頂点を動かす簡約を段 n から、UN<w> = その段の法線の重み。
 	MeshletBuildOptions partition{};
 	EXPECT_TRUE(ApplyMeshletBuildVariant(partition, "FA+U1+UN0.5"));

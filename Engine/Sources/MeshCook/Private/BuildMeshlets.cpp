@@ -3802,7 +3802,11 @@ namespace zen
 				// LOD0 からの距離(kLodErrorFromLod0 / Lod0Sampled)は累積ではないので max(子, 距離)で単調にする。
 				const float groupError{ (options.aggregateGeometry || kGroupErrorMax || options.groupErrorMax || (kLodErrorFromLod0 && groupLod0 != nullptr)
 					|| lod0Sampled)
-					? std::max(maxChildError, absoluteError) : maxChildError + absoluteError };
+					? std::max(maxChildError, absoluteError)
+					: options.groupErrorMinWeight != 1.0f
+						// §94(opt-in): 積み上げと max の中間 = max + a × min(a = 1 は従来の和)。
+						? std::max(maxChildError, absoluteError) + std::max(options.groupErrorMinWeight, 0.0f) * std::min(maxChildError, absoluteError)
+						: maxChildError + absoluteError };
 				// 簡約結果に材質を付け(多数決)、再クラスタ化して発行(新クラスタの lodBounds = グループ球・lodError = groupError)。
 				// クラスタは材質で分けない(材質をまたぐクラスタは範囲表を持つ。MeshletMultiMaterialClusters.md K3〜K6)。
 				const std::vector<uint32_t> simplifiedSlots{ AssignSimplifiedTriangleSlots(groupIndices, groupSlots, simplified, positionRemap, resolveOrigin) };
@@ -4740,6 +4744,11 @@ namespace zen
 			out = std::strtof(text.c_str(), &end);
 			return end != nullptr && *end == '\0' && std::isfinite(out);
 		};
+		if (token == "GM")
+		{
+			options.groupErrorMax = true; // §94: 段の誤差を max(子の最大, 段の誤差) で積む(既定は子の最大 + 段の誤差)
+			return true;
+		}
 		if (token == "H")
 		{
 			options.simplifier = MeshletSimplifier::Hoppe;
@@ -4781,6 +4790,11 @@ namespace zen
 			return true;
 		}
 		float value{ 0.0f };
+		if (token.size() > 2 && token.substr(0, 2) == "GA" && numberAfter(2, 0.5f, value) && value >= 0.0f && value <= 1.0f)
+		{
+			options.groupErrorMinWeight = value; // §94: グループ誤差 = max(子, 段) + a × min(子, 段)(1 = 既定の和・0 = GM)
+			return true;
+		}
 		if (token.size() > 1 && token[0] == 'Q' && numberAfter(1, 1.0f, value) && value > 0.0f && value <= 1.0f)
 		{
 			options.lodErrorLod0Quantile = value; // §52.2 C2-b の診断: Lod0Sampled の分位(1 = 最大)

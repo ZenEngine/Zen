@@ -1536,6 +1536,11 @@ namespace zen
 		* どちらも親 ≥ 子(単調)。
 		*/
 		bool groupErrorMax{ false };
+		/**
+		* グループ誤差の積み方の中間(MeshletCookQuality.md §94。変種の印 GA<a>)。max(子の最大, 段の誤差) + a × min(子の最大, 段の誤差)。
+		* 1(既定)= 子の最大 + 段の誤差(従来の式をそのまま通す)、0 = groupErrorMax と同じ。groupErrorMax・集合体・LOD0 からの誤差のときは使わない。単調(親 ≥ 子)。
+		*/
+		float groupErrorMinWeight{ 1.0f };
 		/** 1 グループの目標クラスタ数(0 = 既定の 8。上限は目標 + 目標 / 3)。§20 のグループ境界の切り分け用の opt-in。 */
 		uint32_t groupTargetClusters{ 0 };
 		/**
