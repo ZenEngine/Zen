@@ -1474,6 +1474,12 @@ namespace zen
 		*/
 		bool simplifyErrorClamped{ false };
 		/**
+		* 継ぎ目(複製の間で UV0 / 色 / UV1 が違う位置)の頂点に meshopt_SimplifyVertex_Protect を付ける(MeshletCookQuality.md §95。既定 false)。
+		* 簡約は Permissive(継ぎ目をまたぐ縮約を許す)なので、Protect の付いた頂点では継ぎ目をまたがない(公開の clusterlod.h の
+		* attribute_protect_mask と同じ使い方)。法線の割れは対象にしない(属性の重みで抑える)。変種の印 PS。
+		*/
+		bool protectSeams{ false };
+		/**
 		* グループの簡約(meshopt_simplifyWithAttributes。通常の経路と集合体の連結面)に meshopt_SimplifySparse を付ける(MeshletCookQuality.md §25)。
 		* true(既定。2026-10-18 から)= グループが参照する頂点だけで位置を正規化する(メッシュの中の位置で簡約の誤差が変わらない。簡約も約 2 倍速い)。
 		* false = 全頂点を渡す旧既定(meshoptimizer は渡した全頂点の範囲で位置を正規化するので、範囲の遠い側の部品で誤差が崩れる。§25.2)。比較用。

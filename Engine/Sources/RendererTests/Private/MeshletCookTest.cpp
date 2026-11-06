@@ -6344,11 +6344,15 @@ TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
 	EXPECT_TRUE(ApplyMeshletBuildVariantToken(material, "C0.1"));
 	EXPECT_FLOAT_EQ(material.colorAttributeWeight, 0.1f);
 
-	// MeshletCookQuality.md §94: GM = 段の誤差を max で積む、GA<a> = max + a × min(1 = 既定の和)。
+	// MeshletCookQuality.md §94 / §95: EC = meshopt_SimplifyErrorClamped、GM = 段の誤差を max で積む、PS = 継ぎ目の頂点に Protect。
 	MeshletBuildOptions seams{};
+	EXPECT_FALSE(seams.simplifyErrorClamped);
 	EXPECT_FALSE(seams.groupErrorMax);
-	EXPECT_TRUE(ApplyMeshletBuildVariant(seams, "GM"));
+	EXPECT_FALSE(seams.protectSeams);
+	EXPECT_TRUE(ApplyMeshletBuildVariant(seams, "EC+GM+PS"));
+	EXPECT_TRUE(seams.simplifyErrorClamped);
 	EXPECT_TRUE(seams.groupErrorMax);
+	EXPECT_TRUE(seams.protectSeams);
 	EXPECT_FALSE(ApplyMeshletBuildVariantToken(seams, "GMx"));
 	EXPECT_FLOAT_EQ(MeshletBuildOptions{}.groupErrorMinWeight, 1.0f);
 	EXPECT_TRUE(ApplyMeshletBuildVariantToken(seams, "GA0.5"));

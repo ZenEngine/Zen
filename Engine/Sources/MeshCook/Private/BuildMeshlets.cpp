@@ -3139,6 +3139,18 @@ namespace zen
 				lock = permanentLock;
 				lock.resize(mesh.vertices.size(), 0);
 			}
+			if (options.protectSeams)
+			{
+				// §95(opt-in): 継ぎ目の位置の頂点(複製の全部)に Protect。Permissive の簡約が継ぎ目をまたいで縮約しない。
+				for (size_t v = 0; v < lock.size() && v < positionRemap.size(); ++v)
+				{
+					const uint32_t canonical{ positionRemap[v] };
+					if (canonical < seamOfCanonical.size() && seamOfCanonical[canonical] != 0)
+					{
+						lock[v] |= static_cast<unsigned char>(meshopt_SimplifyVertex_Protect);
+					}
+				}
+			}
 			if (options.diagnostics != nullptr && !previousBorder.empty())
 			{
 				// 診断: 前の段の境界のうち、この段のクラスタが参照した頂点と、そのうちグループの内側に入った(この段で簡約できる)頂点。
@@ -4744,9 +4756,19 @@ namespace zen
 			out = std::strtof(text.c_str(), &end);
 			return end != nullptr && *end == '\0' && std::isfinite(out);
 		};
+		if (token == "EC")
+		{
+			options.simplifyErrorClamped = true; // §95: meshopt_SimplifyErrorClamped(属性の誤差を位置の尺度へ抑える。公開の clusterlod.h の既定)
+			return true;
+		}
 		if (token == "GM")
 		{
 			options.groupErrorMax = true; // §94: 段の誤差を max(子の最大, 段の誤差) で積む(既定は子の最大 + 段の誤差)
+			return true;
+		}
+		if (token == "PS")
+		{
+			options.protectSeams = true; // §95: 継ぎ目の頂点に meshopt_SimplifyVertex_Protect
 			return true;
 		}
 		if (token == "H")
@@ -5099,8 +5121,8 @@ namespace zen
 				permanentLock[v] |= static_cast<unsigned char>(options.pinnedVertexLock[v] & meshopt_SimplifyVertex_Lock);
 			}
 		}
-		// 診断用の継ぎ目の印(D13-1。診断なしなら数えない)。
-		const std::vector<unsigned char> seamOfCanonical{ options.diagnostics != nullptr ? BuildSeamPositions(mesh, positionRemap)
+		// 継ぎ目の印(D13-1 の診断 / protectSeams。どちらも無ければ数えない)。
+		const std::vector<unsigned char> seamOfCanonical{ options.diagnostics != nullptr || options.protectSeams ? BuildSeamPositions(mesh, positionRemap)
 			: std::vector<unsigned char>{} };
 		ExtendedSimplifyAttributes extendedAttributes{ BuildExtendedSimplifyAttributes(mesh, options) };
 		// 材質の罰金(全体 DAG で 2 材質以上のメッシュだけ。MaterialSimplifyAttributes)。
