@@ -15,7 +15,29 @@ public struct HiZTraceParams
     public uint maxSteps;
     public float cameraNear;     // reverse-Z 無限遠の線形化: viewZ = near / depth
     public float thickness;      // 厚み(ビュー距離 m)
+    /**
+    * 実深度判定でレイが面の裏へ厚み以上に入っていたら走査を打ち切る(ミス)。出荷タイトルの SSR の標準的な扱い
+    * (RenderPipeline.md §2-1-n)。false = 薄い遮蔽物の背後へ抜けたとみなしてテクセル単位で歩き続ける(従来。粗い面のレイが
+    * 面に沿って這うと歩数の上限まで使い切る = SSR の Trace の時間の主因だった)。
+    */
+    public bool stopBehind;
+    /**
+    * mip0 の実深度判定をセル(半解像度 = 2×2 テクセル)単位で 1 回にし、外れたらセルごと進む(§2-1-n ②。粗い面向け。
+    * 交点が 1〜2 テクセルずれても resolve / denoiser が均す)。false = テクセル単位の DDA(鏡面付近)。
+    */
+    public bool coarseFine;
+    /**
+    * wave の残存レイ数による打ち切り(FFX SSSR の min_traversal_occupancy と同じ): 走査中の wave でまだ歩いているレイがこの数以下になったら
+    * 残りのレイをミスにする(少数の長いレイに wave 全体の時間を使わせない)。0 = 無効。鏡面のレイは呼び手が 0 を渡す(映り込みがそのまま見えるので打ち切らない)。
+    */
+    public uint minTraversalOccupancy;
+    public uint debugFlags;      // 切り分け用(r.SSR.Debug.TraceAblation。通常 0): kHiZDebugSkipFineDda / kHiZDebugNoMipAscent / kHiZDebugCoarseFine
 };
+
+/** 切り分け用の旗(時間の内訳を測るためだけ。画は壊れる)。 */
+public static const uint kHiZDebugSkipFineDda = 2u;  // mip0 で潜在ヒットなら実深度の厚み判定(テクセル単位の DDA)をせず即ヒット
+public static const uint kHiZDebugNoMipAscent = 8u;  // mip を上げない(mip0 のセル単位で進む = Hi-Z の効きを測る)
+public static const uint kHiZDebugCoarseFine = 64u;  // 実深度判定を Hi-Z mip0 のセル(半解像度)単位で 1 回だけ行い、外れたらセルを抜ける(テクセル刻みにしない)
 
 float HiZLoad(uint srv, int2 cell, uint mip)
 {
@@ -82,8 +104,26 @@ public float HiZCellExitT(float3 origin, float3 direction, float2 crossOffset, f
 */
 public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out float2 outHitUv, out float outHitT)
 {
+    uint iterations;
+    uint cause;
+    return TraceHiZCounted(p, origin, direction, outHitUv, outHitT, iterations, cause);
+}
+
+/** 走査の終わり方(切り分け用の統計)。 */
+public static const uint kHiZEndHit = 0u;        // ヒット
+public static const uint kHiZEndOffscreen = 1u;  // 画面外へ出た(t が上限に届いた)
+public static const uint kHiZEndBudget = 2u;     // 歩数の上限
+public static const uint kHiZEndBehind = 3u;     // 面の裏へ厚み以上に入った(stopBehind)
+public static const uint kHiZEndOccupancy = 4u;  // wave の残存レイ数による打ち切り
+
+/** TraceHiZ + 使った反復数と終わり方(切り分け用の統計。通常の呼び手は TraceHiZ)。 */
+public bool TraceHiZCounted(HiZTraceParams p, float3 origin, float3 direction, out float2 outHitUv, out float outHitT,
+    out uint outIterations, out uint outCause)
+{
     outHitUv = float2(0.0, 0.0);
     outHitT = 0.0;
+    outIterations = 0;
+    outCause = kHiZEndOffscreen;
 
     // uv 範囲 [0,1] へのクリップ(スクリーン外へ出る t を上限に)。
     float tMax = 1.0;
@@ -117,6 +157,12 @@ public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out floa
     [loop]
     for (uint iteration = 0; iteration < p.maxSteps && t < tMax; ++iteration)
     {
+        outIterations = iteration + 1;
+        if (p.minTraversalOccupancy != 0 && WaveActiveCountBits(true) <= p.minTraversalOccupancy)
+        {
+            outCause = kHiZEndOccupancy;
+            return false; // wave に残っているレイが少ない → 残りはミス(FFX SSSR と同じ)
+        }
         const float3 pos = origin + direction * t;
         const float2 cellCount = HiZMipCellCount(p, mip);
         const int2 cell = clamp(int2(floor(pos.xy * cellCount)), int2(0, 0), int2(cellCount) - 1);
@@ -131,13 +177,20 @@ public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out floa
         {
             // セル区間全体が最近サーフェスより手前 → セルをスキップして粗く。
             t = tExit;
-            mip = min(mip + 1, p.hzbMipCount - 1);
+            mip = (p.debugFlags & kHiZDebugNoMipAscent) != 0 ? 0u : min(mip + 1, p.hzbMipCount - 1);
             continue;
         }
         if (mip > 0)
         {
             mip -= 1; // 潜在ヒット → 細分化(前進しない)
             continue;
+        }
+        if ((p.debugFlags & kHiZDebugSkipFineDda) != 0)
+        {
+            outHitUv = pos.xy;
+            outHitT = t;
+            outCause = kHiZEndHit;
+            return true;
         }
 
         // mip0: フル解像度テクセル単位の DDA で厚み判定(Hi-Z mip0 は半解像度なので最終判定は実深度)。
@@ -157,11 +210,18 @@ public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out floa
         {
             outHitUv = pos.xy;
             outHitT = t;
+            outCause = kHiZEndHit;
             return true;
         }
-        // 薄い遮蔽物の背後へ抜けた(または半解像度セルの偽陽性)→ 1 テクセル進んで続行
+        if (p.stopBehind && surface > 0.0 && rayNearLinear > surfaceLinear + p.thickness)
+        {
+            outCause = kHiZEndBehind;
+            return false; // 面の裏へ厚み以上に入った → 打ち切り(ミス。合成はプローブ / 空へ落ちる)
+        }
+        // 手前にいる(半解像度セルの偽陽性)か、stopBehind でなく薄い遮蔽物の背後へ抜けた → 1 テクセル(coarseFine ならセル)進んで続行
         // (スキップ可能になれば次の反復で Hi-Z が再び粗くする)。
-        t = tExitFine;
+        t = (p.coarseFine || (p.debugFlags & kHiZDebugCoarseFine) != 0) ? tExit : tExitFine;
     }
+    outCause = t < tMax ? kHiZEndBudget : kHiZEndOffscreen;
     return false;
 }

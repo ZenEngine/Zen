@@ -145,6 +145,8 @@ namespace zen::test
 			bool quadShare{ true };    // r.SSR.QuadShareRoughness 既定(粗い面は 2×2 で 1 本)/ false = 共有しない(全画素トレース)
 			float wallStep{ 1.0f };    // 1 未満: 段差の画素の壁をこの倍率で手前へ = 平行な別の面
 			bool wallStepCorners{ false }; // false = 画面右半分(px > size/2。2×2 の境界をまたぐ奇数列から)/ true = 全 2×2 の右下の画素だけ
+			bool denoiser{ false };    // r.SSR.Denoiser 1(SsrDenoise.slang の再投影 → 空間フィルタ → テンポラル。履歴 3 枚を足して渡す)
+			float denoiserVarianceThreshold{ 0.0f }; // r.SSR.Denoiser.VarianceThreshold(負 = 分散で追加のレイを飛ばさない)
 		};
 
 		/** 壁の z(段差の画素は wallStep 倍 = 手前の平行な別の面)。 */
@@ -288,11 +290,21 @@ namespace zen::test
 				{
 					(void)cvars.Set(u8"r.SSR.QuadShareRoughness", u8"2");
 				}
+				(void)cvars.Set(u8"r.SSR.Denoiser", scene.denoiser ? u8"1" : u8"0");
+				{
+					char buffer[32]{};
+					(void)std::snprintf(buffer, sizeof(buffer), "%g", static_cast<double>(scene.denoiserVarianceThreshold));
+					(void)cvars.Set(u8"r.SSR.Denoiser.VarianceThreshold", reinterpret_cast<const char8_t*>(buffer));
+				}
 
 				SsrPass ssr{ *_device, *_shaders, *_psoCache };
 				// 履歴は view 状態(ViewportHistory)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
 				HistoryTexture colorHistory{ *_device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute };
 				HistoryTexture ssrHistory{ *_device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute };
+				HistoryTexture momentsHistory{ *_device, u8"SsrMomentsHistory", rhi::PipelineAccess::SrvCompute };
+				HistoryTexture surfaceHistory{ *_device, u8"SsrSurfaceHistory", rhi::PipelineAccess::SrvCompute };
+				HistoryTexture depthHistory{ *_device, u8"SsrDepthHistory", rhi::PipelineAccess::SrvCompute };
+				const SsrDenoiserHistories denoiserHistories{ &momentsHistory, &surfaceHistory, &depthHistory };
 				const uint32_t rowPitch{ (size * 8 + 255) & ~255u }; // テクスチャ→バッファのコピーは行を 256B 境界に揃える(2 冪でない size)
 				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = rowPitch * size,
 					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback,
@@ -325,7 +337,8 @@ namespace zen::test
 						importInput(u8"SsrTestRm", rmTex) };
 					const RGTextureHandle colorHandle{ importInput(u8"SsrTestColor", colorTex) };
 
-					const RGTextureHandle term{ ssr.AddPasses(graph, view, inputs, size, size, colorHistory, ssrHistory) };
+					const RGTextureHandle term{ ssr.AddPasses(graph, view, inputs, size, size, colorHistory, ssrHistory,
+						scene.denoiser ? denoiserHistories : SsrDenoiserHistories{}) };
 					if (frame == 0)
 					{
 						EXPECT_FALSE(term.IsValid()) << "初回は前フレーム色が無い = SSR term なし";
@@ -452,6 +465,15 @@ namespace zen::test
 		EXPECT_GT(VerifyMirrorFloorColors(image), 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
 	}
 
+	// r.SSR.Denoiser 1(SsrDenoise.slang・RenderPipeline.md §2-1-m): 鏡面は denoiser を素通りする(空間フィルタは粗さ 0 を除外・テンポラルは静止で恒等)ので
+	// 従来と同じ鏡像の色になるはず。履歴 3 枚(分散 / 法線 / 深度)の配線と 3 CS の実行の確認。
+	TEST_F(SsrPassTest, DenoiserMirrorFloorReflectsWallFromPreviousFrameColor)
+	{
+		const SsrImage image{ RunSsr(SsrScene{ .denoiser = true }) };
+		ASSERT_EQ(image.size, 128u) << "SSR term が作られない";
+		EXPECT_GT(VerifyMirrorFloorColors(image), 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
+	}
+
 	TEST_F(SsrPassTest, OutputsAreFiniteNonNegativeAndConfidenceInRange)
 	{
 		struct Case final { const char* name; SsrScene scene; };
@@ -461,6 +483,9 @@ namespace zen::test
 			{ "粗さ 0.55(フェード帯)", SsrScene{ .roughness = 0.55f } },
 			{ "粗さ 0.03・確率的(pdf の上限)", SsrScene{ .roughness = 0.03f, .stochastic = true } },
 			{ "壁なし(空へ抜ける)", SsrScene{ .wall = false } },
+			{ "denoiser・粗さ 0.3・確率的", SsrScene{ .roughness = 0.3f, .stochastic = true, .denoiser = true } },
+			{ "denoiser・鏡", SsrScene{ .denoiser = true } },
+			{ "denoiser・壁なし", SsrScene{ .wall = false, .denoiser = true } },
 		};
 		for (const Case& c : cases)
 		{
@@ -552,6 +577,42 @@ namespace zen::test
 		EXPECT_GT(stats.region, 2000u) << "前提: 検証する領域が十分ある";
 		EXPECT_EQ(stats.holes, 0u) << "2 冪でない解像度で床の反射に穴(自己交差で横縞)がある";
 		EXPECT_EQ(stats.confidenceOutliers, 0u) << "信頼度に孤立した外れ値(画素の欠け)がある";
+	}
+
+	// denoiser の分類(RenderPipeline.md §2-1-m): 2×2 に 1 本(r.SSR.Denoiser.SamplesPerQuad 1。平面の判定なし)+ 前フレームの分散が
+	// 閾値を超えた画素に 1 本。分散の追加を切ると(閾値 負)粗い床のレイは全画素の 1/4 前後、分散の追加を入れる(閾値 0)と増える。
+	// 鏡面(粗さ ≈ 0)は denoiser を通らないので常に全画素。
+	TEST_F(SsrPassTest, DenoiserClassifyTracesOneRayPerQuadPlusVarianceGuidedRays)
+	{
+		SsrScene scene{};
+		scene.roughness = 0.4f;
+		scene.stochastic = true;
+		scene.quadShare = false; // 従来の共有は切って全画素の本数を測る
+		const SsrImage perPixel{ RunSsr(scene) };
+		scene.denoiser = true;
+		scene.denoiserVarianceThreshold = -1.0f;
+		const SsrImage quadOnly{ RunSsr(scene) };
+		scene.denoiserVarianceThreshold = 0.0f;
+		const SsrImage varianceGuided{ RunSsr(scene) };
+		ASSERT_EQ(perPixel.size, 128u);
+		ASSERT_EQ(quadOnly.size, 128u);
+		ASSERT_EQ(varianceGuided.size, 128u);
+		std::printf("[ssr denoiser classify] レイ 全画素 %u / 2×2 に 1 本 %u / + 分散 %u\n", perPixel.rayCount, quadOnly.rayCount, varianceGuided.rayCount);
+		EXPECT_GT(quadOnly.rayCount, 0u);
+		EXPECT_LT(quadOnly.rayCount, perPixel.rayCount * 3 / 10) << "denoiser の分類で 2×2 に 1 本になっていない";
+		EXPECT_GE(quadOnly.rayCount, perPixel.rayCount / 5) << "2×2 に 1 本より少ない(要る画素を落としている)";
+		EXPECT_GE(varianceGuided.rayCount, quadOnly.rayCount) << "分散で追加するレイが 2×2 に 1 本より少ない";
+		EXPECT_LE(varianceGuided.rayCount, perPixel.rayCount) << "分散の追加で全画素より多い";
+
+		// 鏡面の床は denoiser でも全画素(粗さ 0 の分散は 0 で履歴の分散も立たない)。
+		SsrScene mirror{};
+		mirror.denoiser = true;
+		mirror.quadShare = false;
+		const SsrImage mirrorDenoiser{ RunSsr(mirror) };
+		mirror.denoiser = false;
+		const SsrImage mirrorLegacy{ RunSsr(mirror) };
+		std::printf("[ssr denoiser classify] 鏡 denoiser %u / 従来 %u\n", mirrorDenoiser.rayCount, mirrorLegacy.rayCount);
+		EXPECT_EQ(mirrorDenoiser.rayCount, mirrorLegacy.rayCount) << "鏡面のレイを 2×2 で共有している";
 	}
 
 	// 粗い面は 2×2 で 1 本のレイを共有する(r.SSR.QuadShareRoughness。トレースの本数を減らす)。共有しても見た目

@@ -330,6 +330,10 @@ bool WaterTraceHiZ(WaterShadingHeader header, float3 origin, float3 direction, f
     p.maxSteps = gLightingConstants.waterSsrHiZSteps;
     p.cameraNear = header.cameraNear;
     p.thickness = thicknessWs;
+    p.stopBehind = false; // 水面は従来どおり(薄い物の背後へ抜ける)。SSR 側の既定化(§2-1-n)とは別に判断する
+    p.coarseFine = false;
+    p.minTraversalOccupancy = 0u;
+    p.debugFlags = 0u;
     float hitT;
     return TraceHiZ(p, origin, direction, outHitUv, hitT);
 }

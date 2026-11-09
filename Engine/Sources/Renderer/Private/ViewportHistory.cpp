@@ -12,6 +12,9 @@ namespace zen
 		, historyDebugHistory{ device, u8"HistoryDebug", rhi::PipelineAccess::SrvPixel }
 		, ssrColorHistory{ device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute }
 		, ssrHistory{ device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute }
+		, ssrMomentsHistory{ device, u8"SsrMomentsHistory", rhi::PipelineAccess::SrvCompute }
+		, ssrSurfaceHistory{ device, u8"SsrSurfaceHistory", rhi::PipelineAccess::SrvCompute }
+		, ssrDepthHistory{ device, u8"SsrDepthHistory", rhi::PipelineAccess::SrvCompute }
 		, reflectionsHistory{ device, u8"ReflectionsHistory", rhi::PipelineAccess::SrvCompute }
 		, visBufferHzbHistory{ device, u8"VisBufferHzb", rhi::PipelineAccess::SrvCompute }
 		, fogHistory{ device, u8"VolumetricFogHistory", rhi::PipelineAccess::SrvCompute }

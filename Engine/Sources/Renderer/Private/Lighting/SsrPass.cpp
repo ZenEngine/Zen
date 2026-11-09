@@ -14,6 +14,7 @@
 
 // パス定数(b2)の生成ミラー。
 #include <Passes/Ssr.CsSsrTrace.g.h>
+#include <Passes/SsrDenoise.CsSsrDenoiseReproject.g.h>
 
 namespace zen
 {
@@ -34,6 +35,37 @@ namespace zen
 		// 粗い面は 2×2 で 1 本を共有し(ローブが広く resolve が近傍を再利用するので見た目は変わらない)、鏡に近い面だけ全画素で飛ばす。
 		static CVarFloat GCVarSsrQuadShareRoughness(u8"r.SSR.QuadShareRoughness", 0.25f,
 			u8"この粗さ以上で 2×2 画素が同じ平面ならレイ 1 本を共有する(> 1 = 共有しない = 全画素トレース)");
+		// denoiser(RenderPipeline.md §2-1-m。SsrDenoise.slang = FidelityFX SDK の反射 denoiser の構成を Slang へ移したもの)。既定 0 = 従来の resolve + temporal
+		// (2026-11-09 時点。SSR 項の画と時間の A/B の後に既定化を判断)。
+		static CVarInt GCVarSsrDenoiser(u8"r.SSR.Denoiser", 0,
+			u8"SSR の後段: 0=従来(近傍 9 タップの resolve + 0.9 蓄積のテンポラル。既定) 1=再投影 → 空間フィルタ → テンポラルの denoiser(分散・標本数・履歴の法線/深度を持つ)");
+		static CVarFloat GCVarSsrDenoiserStability(u8"r.SSR.Denoiser.TemporalStability", 0.7f,
+			u8"denoiser の履歴のクリップ幅の係数(大 = 雑音が減るが残像が出やすい。0.7 = 参照実装の既定)");
+		static CVarInt GCVarSsrDenoiserMaxSamples(u8"r.SSR.Denoiser.MaxSamples", 32,
+			u8"denoiser の標本数の上限(粗さで 1 − exp(−100 r) 倍。下限 8。32 = 参照実装の既定)");
+		// denoiser の分類(参照実装の classify_tiles): 2×2 に samplesPerQuad 本(平面の判定なし)+ 前フレームの分散が閾値を超えた画素に 1 本。
+		static CVarInt GCVarSsrDenoiserSamplesPerQuad(u8"r.SSR.Denoiser.SamplesPerQuad", 1,
+			u8"denoiser 時の 2×2 あたりのレイ数(1 / 2 / 4。鏡面は常に全画素。1 = 参照実装の既定)");
+		static CVarFloat GCVarSsrDenoiserVarianceThreshold(u8"r.SSR.Denoiser.VarianceThreshold", 0.0f,
+			u8"denoiser 時、前フレームの分散がこの値より大きい画素は共有せず自分のレイを飛ばす(0 = 分散のある画素は全部。負 = 無効)");
+		// 面の裏へ厚み以上に入ったレイは打ち切る(出荷タイトルの SSR の標準。RenderPipeline.md §2-1-n)。0 = 従来(薄い物の背後へ抜けるが、
+		// 粗い面のレイが面に沿って這うと歩数の上限まで使い切る。c01 で Trace 0.94 → 0.72ms・画はほぼ同じ)。
+		static CVarInt GCVarSsrStopBehind(u8"r.SSR.StopBehind", 1,
+			u8"SSR の走査: 1=面の裏へ厚み以上に入ったら打ち切る(既定) 0=薄い遮蔽物の背後へ抜けたとみなして歩き続ける(従来)");
+		// 粗い面の走査を粗く(§2-1-n ②): この粗さ以上は歩数の上限を半分(下限 8)、mip0 の実深度判定をセル単位 1 回に。> 1 = 無効。
+		// 既定 0.5: 0.3 だと SSR 項の壁(粗い面)の平均が 34 → 20 に落ちる(映り込みの形がまだ分かる帯)。0.5 なら 34 → 32 で Trace −0.03ms。
+		static CVarFloat GCVarSsrRoughTraceRoughness(u8"r.SSR.RoughTraceRoughness", 0.5f,
+			u8"SSR の走査: この粗さ以上のレイは歩数の上限を半分・交点の判定を半解像度セル単位にする(> 1 = 無効。resolve / denoiser が均す前提)");
+		// wave の残存レイ数による打ち切り(FFX SSSR の min_traversal_occupancy。§2-1-n)。0 = 無効。鏡面のレイは対象外。
+		// 既定 4(参照実装と同じ): c01 で Trace 0.71 → 0.63ms。水辺の杭の細い映り込みがわずかに痩せ、静止のちらつきが 1 割増える(§2-1-n)。
+		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 4,
+			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効。鏡面は対象外。既定 4 = 参照実装と同じ)");
+		// 切り分け用(時間の内訳。画は壊れる。RenderPipeline.md §2-1-n)。
+		static CVarInt GCVarSsrTraceAblation(u8"r.SSR.Debug.TraceAblation", 0,
+			u8"切り分け用の旗の和(0 = 通常): 1=走査せず全部ミス 2=mip0 の実深度判定を省く 4=ヒット後の交点色/法線の取得を省く 8=Hi-Z の mip を上げない "
+			u8"16=反復数の統計を SSR 項へ(viewmode 27: r=0.25×反復/上限 g=0.25 b=0.25×ヒット) 32=終わり方(r=画面外 b=歩数上限) 64=実深度判定をセル単位 1 回に "
+			u8"128=終わり方(r=面の裏 b=wave 残存) 256=ヒット後(r=背面棄却 b=前フレーム色なし) 512=壁(|N.y|<0.5)のレイを除く 2048=床/水面のレイを除く "
+			u8"1024=背面棄却の切り分け(r=幾何法線なら表 b=交点まで<4px) 4096=発射側(r=発射方向が幾何法線の下 b=背面棄却かつ下)");
 
 
 		// 共有するときの発射元(2×2 内)の巡回。4 フレームで全画素を 1 回ずつ発射元にする(対角を先に)。
@@ -87,11 +119,21 @@ namespace zen
 		_resolvePipeline = makeComputePipeline("CsSsrResolve", u8"SsrResolvePipeline");
 		_temporalPipeline = makeComputePipeline("CsSsrTemporal", u8"SsrTemporalPipeline");
 		_copyColorPipeline = makeComputePipeline("CsSsrCopyColor", u8"SsrCopyColorPipeline");
+		const auto makeDenoisePipeline = [&](const char* entryPoint, const char8_t* debugName)
+		{
+			rhi::ComputePipelineDesc desc{};
+			desc.computeShader = shaders.GetBytecode("Passes.SsrDenoise", entryPoint);
+			desc.debugName = debugName;
+			return psoCache.GetOrCreate(desc);
+		};
+		_denoiseReprojectPipeline = makeDenoisePipeline("CsSsrDenoiseReproject", u8"SsrDenoiseReprojectPipeline");
+		_denoisePrefilterPipeline = makeDenoisePipeline("CsSsrDenoisePrefilter", u8"SsrDenoisePrefilterPipeline");
+		_denoiseResolveTemporalPipeline = makeDenoisePipeline("CsSsrDenoiseResolveTemporal", u8"SsrDenoiseResolveTemporalPipeline");
 	}
 
 	RGTextureHandle SsrPass::AddPasses(RenderGraph& graph, const RenderView& view,
 		const SsrInputs& inputs, const uint32_t width, const uint32_t height,
-		HistoryTexture& colorHistory, HistoryTexture& ssrHistory)
+		HistoryTexture& colorHistory, HistoryTexture& ssrHistory, const SsrDenoiserHistories& denoiser)
 	{
 		_lastRayArgs = {};
 		// 色履歴(前フレーム最終 HDR)。cur はフレーム末の AddSceneColorCapture が必ず書く契約。
@@ -119,6 +161,52 @@ namespace zen
 		const uint32_t* quadOffset{ kQuadOffsets[view.FrameIndex() % 4] };
 		base.quadOffsetX = quadOffset[0];
 		base.quadOffsetY = quadOffset[1];
+		base.traceAblation = static_cast<uint32_t>((std::max)(GCVarSsrTraceAblation.Get(), 0));
+		base.stopBehind = GCVarSsrStopBehind.Get() != 0 ? 1u : 0u;
+		base.roughTraceRoughness = GCVarSsrRoughTraceRoughness.Get();
+		base.minTraversalOccupancy = static_cast<uint32_t>((std::max)(GCVarSsrMinTraversalOccupancy.Get(), 0));
+		base.varianceSrv = rhi::InvalidBindlessIndex;
+		base.tileFlagsUav = rhi::InvalidBindlessIndex;
+		base.tileListUav = rhi::InvalidBindlessIndex;
+		base.tileArgsUav = rhi::InvalidBindlessIndex;
+
+		// ---- denoiser(r.SSR.Denoiser 1)の履歴とタイル資源。分類が前フレームの分散を読むのでここで import する。 ----
+		const bool useDenoiser{ GCVarSsrDenoiser.Get() != 0 && denoiser.Complete() };
+		DenoiserFrame denoiserFrame{};
+		const uint32_t tilesX{ (width + 7) / 8 };
+		const uint32_t tilesY{ (height + 7) / 8 };
+		if (useDenoiser)
+		{
+			const auto makeHistoryDesc = [&](const rhi::TextureFormat format) -> rhi::TextureDesc
+			{
+				rhi::TextureDesc desc{};
+				desc.width = width;
+				desc.height = height;
+				desc.format = format;
+				desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+				return desc;
+			};
+			// term と分散 / 法線 / 深度は同じ key で import する(初回・リサイズ・無効化は 4 つとも同時)。
+			denoiserFrame.term = ssrHistory.Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey());
+			denoiserFrame.moments = denoiser.moments->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16_Float), view.HistoryKey());
+			denoiserFrame.surface = denoiser.surface->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey());
+			denoiserFrame.depth = denoiser.depth->Import(graph, makeHistoryDesc(rhi::TextureFormat::R32_Float), view.HistoryKey());
+			denoiserFrame.historyValid = denoiserFrame.term.valid && denoiserFrame.moments.valid && denoiserFrame.surface.valid && denoiserFrame.depth.valid;
+			rhi::TextureDesc flagsDesc{};
+			flagsDesc.width = tilesX;
+			flagsDesc.height = tilesY;
+			flagsDesc.format = rhi::TextureFormat::R8_Uint;
+			flagsDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			denoiserFrame.tileFlags = graph.CreateTexture(u8"SsrDenoiseTileFlags", flagsDesc);
+			denoiserFrame.tileList = graph.CreateBuffer(u8"SsrDenoiseTileList",
+				RawBufferDesc(static_cast<uint64_t>(tilesX) * tilesY * 4, rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource));
+			denoiserFrame.tileArgs = graph.CreateBuffer(u8"SsrDenoiseTileArgs",
+				RawBufferDesc(16, rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::Indirect));
+			base.denoiserClassify = 1u;
+			base.samplesPerQuad = static_cast<uint32_t>(std::clamp(GCVarSsrDenoiserSamplesPerQuad.Get(), 1, 4));
+			base.samplesPerQuad = base.samplesPerQuad == 3u ? 4u : base.samplesPerQuad;
+			base.varianceThreshold = GCVarSsrDenoiserVarianceThreshold.Get();
+		}
 
 		// ---- Hi-Z(Max 縮小 = reverse-Z のタイル最近面。SSR 専用のトランジェント)。 ----
 		rhi::TextureDesc hzbDesc{};
@@ -157,17 +245,23 @@ namespace zen
 		struct RayArgsPassData
 		{
 			RGBufferWriteAccess rayArgs{};
+			RGBufferWriteAccess tileArgs{}; // denoiser のタイル数(使うときだけ)
 		};
 		(void)graph.AddComputePass<RayArgsPassData>(u8"SsrClearRays",
 			[&](ComputePassBuilder& builder, RayArgsPassData& data)
 			{
 				data.rayArgs = builder.Write(rayArgs, rhi::PipelineAccess::UavCompute);
+				if (useDenoiser)
+				{
+					data.tileArgs = builder.Write(denoiserFrame.tileArgs, rhi::PipelineAccess::UavCompute);
+				}
 			},
-			[device = &_device, pipeline = _clearRaysPipeline, base](
+			[device = &_device, pipeline = _clearRaysPipeline, base, useDenoiser](
 				const RenderGraphRegistry& registry, const RayArgsPassData& data, rhi::CommandContext& ctx)
 			{
 				ssrgen::gSsrCB constants{ base };
 				constants.rayArgsUav = registry.GetUavIndex(data.rayArgs);
+				constants.tileArgsUav = useDenoiser ? registry.GetUavIndex(data.tileArgs) : rhi::InvalidBindlessIndex;
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.Dispatch(1, 1, 1);
@@ -178,12 +272,17 @@ namespace zen
 			RGTextureSRV depth{};
 			RGTextureSRV normal{};
 			RGTextureSRV rm{};
+			RGTextureSRV variance{}; // denoiser: 前フレームの {分散, 標本数}(履歴が有効なとき)
 			RGTextureUAV intersect{};
+			RGTextureUAV tileFlags{};
 			RGBufferWriteAccess rayList{};
 			RGBufferWriteAccess rayArgs{};
+			RGBufferWriteAccess tileList{};
+			RGBufferWriteAccess tileArgs{};
 		};
 		const uint32_t quadGroupsX{ ((width + 1) / 2 + 7) / 8 };
 		const uint32_t quadGroupsY{ ((height + 1) / 2 + 7) / 8 };
+		const bool classifyReadsVariance{ useDenoiser && denoiserFrame.historyValid };
 		(void)graph.AddComputePass<ClassifyPassData>(u8"SsrClassify",
 			[&](ComputePassBuilder& builder, ClassifyPassData& data)
 			{
@@ -193,8 +292,18 @@ namespace zen
 				data.intersect = builder.Write(graph.CreateUAV(intersect));
 				data.rayList = builder.Write(rayList, rhi::PipelineAccess::UavCompute);
 				data.rayArgs = builder.ReadWrite(rayArgs, rhi::PipelineAccess::UavCompute);
+				if (useDenoiser)
+				{
+					if (classifyReadsVariance)
+					{
+						data.variance = builder.Read(graph.CreateSRV(denoiserFrame.moments.prev));
+					}
+					data.tileFlags = builder.Write(graph.CreateUAV(denoiserFrame.tileFlags));
+					data.tileList = builder.Write(denoiserFrame.tileList, rhi::PipelineAccess::UavCompute);
+					data.tileArgs = builder.ReadWrite(denoiserFrame.tileArgs, rhi::PipelineAccess::UavCompute);
+				}
 			},
-			[device = &_device, pipeline = _classifyPipeline, base, quadGroupsX, quadGroupsY](
+			[device = &_device, pipeline = _classifyPipeline, base, quadGroupsX, quadGroupsY, useDenoiser, classifyReadsVariance](
 				const RenderGraphRegistry& registry, const ClassifyPassData& data, rhi::CommandContext& ctx)
 			{
 				ssrgen::gSsrCB constants{ base };
@@ -204,6 +313,13 @@ namespace zen
 				constants.intersectUav = registry.GetUavIndex(data.intersect);
 				constants.rayListUav = registry.GetUavIndex(data.rayList);
 				constants.rayArgsUav = registry.GetUavIndex(data.rayArgs);
+				if (useDenoiser)
+				{
+					constants.varianceSrv = classifyReadsVariance ? registry.GetSrvIndex(data.variance) : rhi::InvalidBindlessIndex;
+					constants.tileFlagsUav = registry.GetUavIndex(data.tileFlags);
+					constants.tileListUav = registry.GetUavIndex(data.tileList);
+					constants.tileArgsUav = registry.GetUavIndex(data.tileArgs);
+				}
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
 				ctx.Dispatch(quadGroupsX, quadGroupsY, 1);
@@ -274,7 +390,199 @@ namespace zen
 				ctx.DispatchIndirect(registry.GetBuffer(data.rayArgs), 4); // 先頭語はレイ数・後ろ 3 語が引数
 			});
 
+		if (useDenoiser)
+		{
+			return AddDenoiser(graph, view, inputs, intersect, hitWorld, width, height, denoiserFrame, base.maxRoughness);
+		}
 		return AddResolveAndTemporal(graph, view, inputs, intersect, hitWorld, width, height, ssrHistory, base.maxRoughness);
+	}
+
+	RGTextureHandle SsrPass::AddDenoiser(RenderGraph& graph, const RenderView& view,
+		const SsrInputs& inputs, const RGTextureHandle intersect, const RGTextureHandle hitWorld,
+		const uint32_t width, const uint32_t height, const DenoiserFrame& frame, const float maxRoughness)
+	{
+		ZEN_EXPECTS(frame.tileFlags.IsValid() && frame.tileList.IsValid() && frame.tileArgs.IsValid());
+		namespace dnsgen = generated::targets::windows_dx12;
+		const auto makeDesc = [&](const rhi::TextureFormat format, const uint32_t w, const uint32_t h) -> rhi::TextureDesc
+		{
+			rhi::TextureDesc desc{};
+			desc.width = w;
+			desc.height = h;
+			desc.format = format;
+			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+			return desc;
+		};
+		const uint32_t avgWidth{ (width + 7) / 8 };
+		const uint32_t avgHeight{ (height + 7) / 8 };
+		// 履歴は AddPasses が import 済み(分類が前フレームの分散を読むため)。
+		const HistoryTextureHandles& term{ frame.term };
+		const HistoryTextureHandles& moments{ frame.moments };
+		const HistoryTextureHandles& surface{ frame.surface };
+		const HistoryTextureHandles& depthHistory{ frame.depth };
+		const bool historyValid{ frame.historyValid };
+		// トランジェント。
+		const RGTextureHandle reprojected{ graph.CreateTexture(u8"SsrDenoiseReprojected", makeDesc(rhi::TextureFormat::R16G16B16A16_Float, width, height)) };
+		const RGTextureHandle momentsCur{ graph.CreateTexture(u8"SsrDenoiseMoments", makeDesc(rhi::TextureFormat::R16G16_Float, width, height)) };
+		const RGTextureHandle avgRadiance{ graph.CreateTexture(u8"SsrDenoiseAverageRadiance", makeDesc(rhi::TextureFormat::R16G16B16A16_Float, avgWidth, avgHeight)) };
+		const RGTextureHandle prefiltered{ graph.CreateTexture(u8"SsrDenoisePrefiltered", makeDesc(rhi::TextureFormat::R16G16B16A16_Float, width, height)) };
+		const RGTextureHandle prefilteredMoments{ graph.CreateTexture(u8"SsrDenoisePrefilteredMoments", makeDesc(rhi::TextureFormat::R16G16_Float, width, height)) };
+
+		dnsgen::gSsrDenoiseCB base{};
+		base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast();
+		base.prevViewProj = view.PrevViewProj();
+		base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
+		base.nearPlane = view.NearPlane();
+		base.width = width;
+		base.height = height;
+		base.avgWidth = avgWidth;
+		base.avgHeight = avgHeight;
+		base.historyValid = historyValid ? 1u : 0u;
+		base.roughnessThreshold = maxRoughness;
+		base.temporalStability = std::clamp(GCVarSsrDenoiserStability.Get(), 0.0f, 1.0f);
+		base.maxSamples = static_cast<uint32_t>(std::clamp(GCVarSsrDenoiserMaxSamples.Get(), 8, 256));
+		base.velocitySrv = rhi::InvalidBindlessIndex;
+		const uint32_t groupsX{ (width + 7) / 8 };
+		const uint32_t groupsY{ (height + 7) / 8 };
+
+		// ---- 1. 再投影(履歴の選択・分散・標本数・8×8 の平均)。タイル一覧の分だけ(DispatchIndirect)。 ----
+		struct ReprojectData
+		{
+			RGTextureSRV depth{}, normal{}, rm{}, velocity{}, radiance{}, hitWorld{}, tileFlags{};
+			RGTextureSRV historyRadiance{}, historyMoments{}, historySurface{}, historyDepth{};
+			RGTextureUAV reprojected{}, moments{}, avgRadiance{};
+			RGBufferReadAccess tileList{}, tileArgs{};
+		};
+		(void)graph.AddComputePass<ReprojectData>(u8"SsrDenoiseReproject",
+			[&](ComputePassBuilder& builder, ReprojectData& data)
+			{
+				data.tileFlags = builder.Read(graph.CreateSRV(frame.tileFlags));
+				data.tileList = builder.Read(frame.tileList, rhi::PipelineAccess::SrvCompute);
+				data.tileArgs = builder.Read(frame.tileArgs, rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::IndirectArgs);
+				data.depth = builder.Read(graph.CreateSRV(inputs.depth));
+				data.normal = builder.Read(graph.CreateSRV(inputs.normal));
+				data.rm = builder.Read(graph.CreateSRV(inputs.roughnessMetallic));
+				if (inputs.velocity.IsValid()) { data.velocity = builder.Read(graph.CreateSRV(inputs.velocity)); }
+				data.radiance = builder.Read(graph.CreateSRV(intersect));
+				data.hitWorld = builder.Read(graph.CreateSRV(hitWorld));
+				if (historyValid)
+				{
+					data.historyRadiance = builder.Read(graph.CreateSRV(term.prev));
+					data.historyMoments = builder.Read(graph.CreateSRV(moments.prev));
+					data.historySurface = builder.Read(graph.CreateSRV(surface.prev));
+					data.historyDepth = builder.Read(graph.CreateSRV(depthHistory.prev));
+				}
+				data.reprojected = builder.Write(graph.CreateUAV(reprojected));
+				data.moments = builder.Write(graph.CreateUAV(momentsCur));
+				data.avgRadiance = builder.Write(graph.CreateUAV(avgRadiance));
+			},
+			[device = &_device, pipeline = _denoiseReprojectPipeline, base, historyValid](
+				const RenderGraphRegistry& registry, const ReprojectData& data, rhi::CommandContext& ctx)
+			{
+				dnsgen::gSsrDenoiseCB constants{ base };
+				constants.tileFlagsSrv = registry.GetSrvIndex(data.tileFlags);
+				constants.tileListSrv = registry.GetSrvIndex(data.tileList);
+				constants.depthSrv = registry.GetSrvIndex(data.depth);
+				constants.normalSrv = registry.GetSrvIndex(data.normal);
+				constants.rmSrv = registry.GetSrvIndex(data.rm);
+				constants.velocitySrv = data.velocity.IsValid() ? registry.GetSrvIndex(data.velocity) : rhi::InvalidBindlessIndex;
+				constants.radianceSrv = registry.GetSrvIndex(data.radiance);
+				constants.hitWorldSrv = registry.GetSrvIndex(data.hitWorld);
+				constants.historyRadianceSrv = historyValid ? registry.GetSrvIndex(data.historyRadiance) : rhi::InvalidBindlessIndex;
+				constants.historyMomentsSrv = historyValid ? registry.GetSrvIndex(data.historyMoments) : rhi::InvalidBindlessIndex;
+				constants.historySurfaceSrv = historyValid ? registry.GetSrvIndex(data.historySurface) : rhi::InvalidBindlessIndex;
+				constants.historyDepthSrv = historyValid ? registry.GetSrvIndex(data.historyDepth) : rhi::InvalidBindlessIndex;
+				constants.reprojectedUav = registry.GetUavIndex(data.reprojected);
+				constants.momentsUav = registry.GetUavIndex(data.moments);
+				constants.avgRadianceUav = registry.GetUavIndex(data.avgRadiance);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.DispatchIndirect(registry.GetBuffer(data.tileArgs), 0); // { タイル数, 1, 1 }
+			});
+
+		// ---- 2. 空間フィルタ(タイル一覧の分だけ)。 ----
+		struct PrefilterData
+		{
+			RGTextureSRV depth{}, normal{}, rm{}, radiance{}, moments{}, avgRadiance{}, tileFlags{};
+			RGTextureUAV prefiltered{}, prefilteredMoments{};
+			RGBufferReadAccess tileList{}, tileArgs{};
+		};
+		(void)graph.AddComputePass<PrefilterData>(u8"SsrDenoisePrefilter",
+			[&](ComputePassBuilder& builder, PrefilterData& data)
+			{
+				data.tileFlags = builder.Read(graph.CreateSRV(frame.tileFlags));
+				data.tileList = builder.Read(frame.tileList, rhi::PipelineAccess::SrvCompute);
+				data.tileArgs = builder.Read(frame.tileArgs, rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::IndirectArgs);
+				data.depth = builder.Read(graph.CreateSRV(inputs.depth));
+				data.normal = builder.Read(graph.CreateSRV(inputs.normal));
+				data.rm = builder.Read(graph.CreateSRV(inputs.roughnessMetallic));
+				data.radiance = builder.Read(graph.CreateSRV(intersect));
+				data.moments = builder.Read(graph.CreateSRV(momentsCur));
+				data.avgRadiance = builder.Read(graph.CreateSRV(avgRadiance));
+				data.prefiltered = builder.Write(graph.CreateUAV(prefiltered));
+				data.prefilteredMoments = builder.Write(graph.CreateUAV(prefilteredMoments));
+			},
+			[device = &_device, pipeline = _denoisePrefilterPipeline, base](
+				const RenderGraphRegistry& registry, const PrefilterData& data, rhi::CommandContext& ctx)
+			{
+				dnsgen::gSsrDenoiseCB constants{ base };
+				constants.tileFlagsSrv = registry.GetSrvIndex(data.tileFlags);
+				constants.tileListSrv = registry.GetSrvIndex(data.tileList);
+				constants.depthSrv = registry.GetSrvIndex(data.depth);
+				constants.normalSrv = registry.GetSrvIndex(data.normal);
+				constants.rmSrv = registry.GetSrvIndex(data.rm);
+				constants.radianceSrv = registry.GetSrvIndex(data.radiance);
+				constants.momentsSrv = registry.GetSrvIndex(data.moments);
+				constants.avgRadianceSrv = registry.GetSrvIndex(data.avgRadiance);
+				constants.prefilteredUav = registry.GetUavIndex(data.prefiltered);
+				constants.prefilteredMomentsUav = registry.GetUavIndex(data.prefilteredMoments);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.DispatchIndirect(registry.GetBuffer(data.tileArgs), 0);
+			});
+
+		// ---- 3. テンポラル(出力 = term = 履歴 cur。次フレームの分散 / 法線 / 深度も書くので全画素で回る。対象外のタイルは 0)。 ----
+		struct TemporalData
+		{
+			RGTextureSRV depth{}, normal{}, rm{}, prefiltered{}, prefilteredMoments{}, reprojected{}, avgRadiance{}, tileFlags{};
+			RGTextureUAV output{}, outMoments{}, outSurface{}, outDepth{};
+		};
+		(void)graph.AddComputePass<TemporalData>(u8"SsrDenoiseResolveTemporal",
+			[&](ComputePassBuilder& builder, TemporalData& data)
+			{
+				data.tileFlags = builder.Read(graph.CreateSRV(frame.tileFlags));
+				data.depth = builder.Read(graph.CreateSRV(inputs.depth));
+				data.normal = builder.Read(graph.CreateSRV(inputs.normal));
+				data.rm = builder.Read(graph.CreateSRV(inputs.roughnessMetallic));
+				data.prefiltered = builder.Read(graph.CreateSRV(prefiltered));
+				data.prefilteredMoments = builder.Read(graph.CreateSRV(prefilteredMoments));
+				data.reprojected = builder.Read(graph.CreateSRV(reprojected));
+				data.avgRadiance = builder.Read(graph.CreateSRV(avgRadiance));
+				data.output = builder.Write(graph.CreateUAV(term.cur));
+				data.outMoments = builder.Write(graph.CreateUAV(moments.cur));
+				data.outSurface = builder.Write(graph.CreateUAV(surface.cur));
+				data.outDepth = builder.Write(graph.CreateUAV(depthHistory.cur));
+			},
+			[device = &_device, pipeline = _denoiseResolveTemporalPipeline, base, groupsX, groupsY](
+				const RenderGraphRegistry& registry, const TemporalData& data, rhi::CommandContext& ctx)
+			{
+				dnsgen::gSsrDenoiseCB constants{ base };
+				constants.tileFlagsSrv = registry.GetSrvIndex(data.tileFlags);
+				constants.depthSrv = registry.GetSrvIndex(data.depth);
+				constants.normalSrv = registry.GetSrvIndex(data.normal);
+				constants.rmSrv = registry.GetSrvIndex(data.rm);
+				constants.prefilteredSrv = registry.GetSrvIndex(data.prefiltered);
+				constants.prefilteredMomentsSrv = registry.GetSrvIndex(data.prefilteredMoments);
+				constants.reprojectedSrv = registry.GetSrvIndex(data.reprojected);
+				constants.avgRadianceSrv = registry.GetSrvIndex(data.avgRadiance);
+				constants.outputUav = registry.GetUavIndex(data.output);
+				constants.outMomentsUav = registry.GetUavIndex(data.outMoments);
+				constants.outSurfaceUav = registry.GetUavIndex(data.outSurface);
+				constants.outDepthUav = registry.GetUavIndex(data.outDepth);
+				ctx.SetPipeline(pipeline);
+				UploadPassConstants(*device, ctx, constants);
+				ctx.Dispatch(groupsX, groupsY, 1);
+			});
+		return term.cur;
 	}
 
 	RGTextureHandle SsrPass::AddResolveAndTemporal(RenderGraph& graph, const RenderView& view,

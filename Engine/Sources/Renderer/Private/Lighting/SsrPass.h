@@ -28,6 +28,18 @@ namespace zen
 	};
 
 	/**
+	* SSR の denoiser(r.SSR.Denoiser 1。SsrDenoise.slang。RenderPipeline.md §2-1-m)が使う履歴。view 状態(ViewportHistory)が所有する。
+	* null(いずれか)なら従来の resolve + temporal。
+	*/
+	struct SsrDenoiserHistories final
+	{
+		HistoryTexture* moments{ nullptr }; // {分散, 標本数}(RG16F)
+		HistoryTexture* surface{ nullptr }; // {法線 xyz, 粗さ}(RGBA16F)
+		HistoryTexture* depth{ nullptr };   // 深度(R32F)
+		[[nodiscard]] bool Complete() const noexcept { return moments != nullptr && surface != nullptr && depth != nullptr; }
+	};
+
+	/**
 	* Stochastic Screen-Space Reflections。構成と出典は Ssr.slang 冒頭を参照
 	* (VNDF レイ + Hi-Z 走査 + 近傍レイ再利用 + テンポラル蓄積)。
 	*
@@ -54,7 +66,31 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const RenderView& view,
 			const SsrInputs& inputs, uint32_t width, uint32_t height,
-			HistoryTexture& colorHistory, HistoryTexture& ssrHistory);
+			HistoryTexture& colorHistory, HistoryTexture& ssrHistory, const SsrDenoiserHistories& denoiser = {});
+
+		/**
+		* r.SSR.Denoiser 1 の 1 フレーム分の資源: import 済みの履歴 4 つ(同じ key。初回・リサイズは 4 つとも無効)と、分類が作る
+		* denoiser のタイル(8×8)の旗 / 一覧 / DispatchIndirect の引数。AddPasses が分類の前に用意する(分類が前フレームの分散を読む)。
+		*/
+		struct DenoiserFrame final
+		{
+			HistoryTextureHandles term{};    // SSR term(rgb, 信頼度)
+			HistoryTextureHandles moments{}; // {分散, 標本数}
+			HistoryTextureHandles surface{}; // {法線, 粗さ}
+			HistoryTextureHandles depth{};   // 深度
+			bool historyValid{ false };
+			RGTextureHandle tileFlags{};     // R8_Uint(ceil(w/8) × ceil(h/8))
+			RGBufferHandle tileList{};       // uint × タイル数
+			RGBufferHandle tileArgs{};       // { タイル数, 1, 1, 0 }
+		};
+
+		/**
+		* r.SSR.Denoiser 1: ヒットレコードから FidelityFX 型の denoiser(再投影 → 空間フィルタ → テンポラル。SsrDenoise.slang)を積み、
+		* ライティングが読む term(= frame.term.cur)を返す。AddResolveAndTemporal の代わり。再投影と空間フィルタはタイル一覧の分だけ回る。
+		*/
+		[[nodiscard]] RGTextureHandle AddDenoiser(RenderGraph& graph, const RenderView& view,
+			const SsrInputs& inputs, RGTextureHandle intersect, RGTextureHandle hitWorld,
+			uint32_t width, uint32_t height, const DenoiserFrame& frame, float maxRoughness);
 
 		/**
 		* ヒットレコード 2 枚(intersect = RGBA16F {交点の色, 信頼度} / hitWorld = RGBA32F {交点の world, pdf。0 = 色なし})から
@@ -87,6 +123,9 @@ namespace zen
 		rhi::PipelineHandle _resolvePipeline{};
 		rhi::PipelineHandle _temporalPipeline{};
 		rhi::PipelineHandle _copyColorPipeline{};
+		rhi::PipelineHandle _denoiseReprojectPipeline{};       // SsrDenoise.slang(r.SSR.Denoiser 1)
+		rhi::PipelineHandle _denoisePrefilterPipeline{};
+		rhi::PipelineHandle _denoiseResolveTemporalPipeline{};
 
 		HzbPass _hzb; // SSR 専用の Hi-Z 生成(SPD atomic は同一グラフ内で共有不可 = 専用実体)
 

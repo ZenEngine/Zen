@@ -38,6 +38,9 @@ namespace zen
 		HistoryTexture historyDebugHistory;    // 履歴基盤の検証用(HistoryDebugPass。r.HistoryDebug)
 		HistoryTexture ssrColorHistory;        // 前フレーム最終 HDR(SSR resolve の色ソース)
 		HistoryTexture ssrHistory;             // SSR テンポラル蓄積
+		HistoryTexture ssrMomentsHistory;      // SSR denoiser(r.SSR.Denoiser 1)の {分散, 標本数}(RG16F。RenderPipeline.md §2-1-m)
+		HistoryTexture ssrSurfaceHistory;      // 同・前フレームの {法線 xyz, 粗さ}(RGBA16F)
+		HistoryTexture ssrDepthHistory;        // 同・前フレームの深度(R32F)
 		HistoryTexture reflectionsHistory;     // RT 反射(r.Reflections.Mode 3)のテンポラル蓄積(モードごとに履歴を混ぜない)
 		HistoryTexture visBufferHzbHistory;    // 前フレーム Hi-Z(VisBuffer 二相オクルージョン)
 		HistoryTexture fogHistory;             // Volumetric Fog の froxel 散乱(3D。時間再投影の履歴)

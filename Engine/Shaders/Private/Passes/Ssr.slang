@@ -81,9 +81,26 @@ struct SsrConstants
     uint hitWorldSrv;
 
     uint velocitySrv;       // Velocity(RG16F・UV 差 cur−prev。無効 = カメラ再投影のみ)。trace(交点の前フレーム色)と temporal(反射面の履歴)が読む
-    uint _padSsr0;
-    uint _padSsr1;
-    uint _padSsr2;
+    // denoiser(r.SSR.Denoiser 1)の分類(SsrDenoise.slang の冒頭を参照。FidelityFX SDK の classify_tiles の構成):
+    uint denoiserClassify;  // 1 = 2×2 に samplesPerQuad 本(平面の判定なし。穴は denoiser が埋める)+ 履歴の分散が閾値を超えた画素に追加の 1 本。タイル一覧も作る
+    uint samplesPerQuad;    // 1 / 2 / 4(1 = 左上だけ・2 = 対角・4 = 全部)
+    float varianceThreshold; // 履歴の分散がこれより大きい画素は共有せず自分の 1 本(0 = 分散がある画素は全部)
+    uint varianceSrv;       // 前フレームの {分散, 標本数}(RG16F。無効 = 履歴なし)
+
+    uint tileFlagsUav;      // 8×8 画素ごとの旗(R8_Uint。1 = SSR の画素を含む = denoiser を回すタイル)
+    uint tileListUav;       // denoiser を回すタイルの一覧(uint: x | y << 16)
+    uint tileArgsUav;       // { タイル数, 1, 1, 0 }(先頭 3 語が DispatchIndirect の引数)
+
+    uint traceAblation;     // 切り分け用(r.SSR.Debug.TraceAblation。通常 0。時間の内訳を測る旗の和。画は壊れる): 1 = 走査せず全部ミス
+                            // 2 = mip0 の実深度判定を省く 4 = ヒット後の交点色 / 法線の取得を省く 8 = Hi-Z の mip を上げない
+                            // 16 = 反復数の統計を SSR 項へ書く(r = 0.25 × 反復 / 上限、g = 0.25、b = 0.25 × ヒット)
+                            // 32 = 終わり方(r = 画面外・b = 歩数上限) 128 = 終わり方(r = 面の裏・b = wave 残存) 256 = ヒット後(r = 背面棄却・b = 前フレーム色なし)
+                            // 512 = 壁(|N.y| < 0.5)のレイを一覧生成で除く 2048 = 床 / 水面(|N.y| >= 0.5)のレイを除く(領域ごとの走査費用の目安)
+                            // 1024 = 背面棄却の切り分け(r = 幾何法線なら棄却されない・b = 交点までの画面距離 < 4 px)
+                            // 4096 = 発射側(r = 発射方向が発射元の幾何法線の下・b = 背面棄却かつ発射方向が幾何法線の下)
+    uint stopBehind;        // 1 = 面の裏へ厚み以上に入ったら走査を打ち切る(r.SSR.StopBehind。既定 1。HiZTraceParams::stopBehind)
+    uint minTraversalOccupancy; // wave の残存レイ数がこれ以下なら残りを打ち切る(r.SSR.MinTraversalOccupancy。0 = 無効。鏡面は対象外)
+    float roughTraceRoughness; // この粗さ以上のレイは歩数の上限を半分・mip0 の判定をセル単位に(r.SSR.RoughTraceRoughness。> 1 = 無効)
 };
 ConstantBuffer<SsrConstants> gSsr : register(b2);
 
@@ -189,18 +206,47 @@ float GgxD(float noh, float alpha)
 //----------------------------------------------------------------------
 
 // 走査本体は ZnShaders.Shading.HiZTrace(水面の反射と共有の正典)。ここは SSR の定数から入力を詰めるだけ。
-HiZTraceParams SsrHiZParams()
+/** 深度から復元した幾何法線(切り分け用。+x / +y の隣との外積。縁では粗い)。 */
+float3 GeometricNormalFromDepth(int2 pixel)
+{
+    const float2 screenSize = float2(float(gSsr.width), float(gSsr.height));
+    const int2 px = min(pixel + int2(1, 0), int2(screenSize) - 1);
+    const int2 py = min(pixel + int2(0, 1), int2(screenSize) - 1);
+    const float3 p0 = ReconstructWorld((float2(pixel) + 0.5) / screenSize, max(LoadDepth(pixel), 1.0e-7));
+    const float3 p1 = ReconstructWorld((float2(px) + 0.5) / screenSize, max(LoadDepth(px), 1.0e-7));
+    const float3 p2 = ReconstructWorld((float2(py) + 0.5) / screenSize, max(LoadDepth(py), 1.0e-7));
+    float3 n = normalize(cross(p1 - p0, p2 - p0));
+    return dot(n, gSsr.cameraPos - p0) < 0.0 ? -n : n; // カメラ側を表にする
+}
+
+/** 診断(旗 512 / 2048): 向きで領域を分けてレイを除く。壁 = |N.y| < 0.5。 */
+bool DiagnosticExcluded(int2 pixel)
+{
+    if ((gSsr.traceAblation & (512u | 2048u)) == 0)
+    {
+        return false;
+    }
+    const bool wall = abs(LoadNormal(pixel).y) < 0.5;
+    return (gSsr.traceAblation & 512u) != 0 ? wall : !wall;
+}
+
+HiZTraceParams SsrHiZParams(float roughness)
 {
     HiZTraceParams p;
+    const bool rough = roughness >= gSsr.roughTraceRoughness; // 粗い面: 歩数半分 + セル単位の判定(§2-1-n ②)
     p.hzbSrv = gSsr.hzbSrv;
     p.depthSrv = gSsr.depthSrv;
     p.hzbWidth = gSsr.hzbWidth;
     p.hzbHeight = gSsr.hzbHeight;
     p.hzbMipCount = gSsr.hzbMipCount;
     p.screenSize = float2(float(gSsr.width), float(gSsr.height));
-    p.maxSteps = gSsr.maxSteps;
+    p.maxSteps = rough ? max(gSsr.maxSteps / 2u, 8u) : gSsr.maxSteps;
     p.cameraNear = gSsr.nearPlane;
     p.thickness = gSsr.thickness;
+    p.stopBehind = gSsr.stopBehind != 0;
+    p.coarseFine = rough;
+    p.minTraversalOccupancy = roughness > 0.02 ? gSsr.minTraversalOccupancy : 0u; // 鏡面(SampleReflectionDirection のミラー帯)は打ち切らない
+    p.debugFlags = gSsr.traceAblation;
     return p;
 }
 
@@ -245,6 +291,7 @@ SsrHitRecord TraceRay(int2 pixel)
     {
         return MissRecord();
     }
+    const bool belowGeometric = dot(rayDir, GeometricNormalFromDepth(pixel)) <= 0.0; // 切り分け(旗 4096)
 
     // レイ終端(world)。カメラ側へ向かう場合は near 平面手前でクリップして射影を守る。
     const float kMaxDistance = 100.0;
@@ -263,11 +310,44 @@ SsrHitRecord TraceRay(int2 pixel)
     const float3 endPoint = ProjectToUvDepth(worldPos + rayDir * max(rayLength, 1.0e-3));
     const float3 direction = endPoint - origin;
 
-    float2 hitUv;
-    float hitT;
-    if (!TraceHiZ(SsrHiZParams(), origin, direction, hitUv, hitT))
+    if ((gSsr.traceAblation & 1u) != 0) // 切り分け: 走査せず全部ミス(レイの準備とミスの書きの費用)
     {
         return MissRecord();
+    }
+    float2 hitUv;
+    float hitT;
+    uint iterations;
+    uint endCause;
+    const bool hit = TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause);
+    if ((gSsr.traceAblation & (32u | 128u)) != 0)
+    {
+        // 切り分け: 走査の終わり方の統計(g = 0.25 が露出の基準)。32: r = 画面外・b = 歩数の上限。128: r = 面の裏で打ち切り・b = wave の残存レイ数で打ち切り。
+        const bool first = (gSsr.traceAblation & 32u) != 0;
+        SsrHitRecord stat;
+        stat.color = float4(0.25 * ((first ? endCause == kHiZEndOffscreen : endCause == kHiZEndBehind) ? 1.0 : 0.0), 0.25,
+            0.25 * ((first ? endCause == kHiZEndBudget : endCause == kHiZEndOccupancy) ? 1.0 : 0.0), 1.0);
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
+    }
+    if ((gSsr.traceAblation & 16u) != 0)
+    {
+        // 切り分け: 反復数の統計を SSR 項へ(viewmode 27 で撮って読む)。r = 0.25 × 反復 / 上限、g = 0.25(露出の基準)、b = 0.25 × ヒット。
+        // 全レコードを信頼度 1・pdf 1 にして resolve / temporal を素通りさせる(近傍の平均にはなる)。
+        SsrHitRecord stat;
+        stat.color = float4(0.25 * float(iterations) / float(max(gSsr.maxSteps, 1u)), 0.25, hit ? 0.25 : 0.0, 1.0); // 上限は r.SSR.MaxSteps 基準(粗い面は半分)
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
+    }
+    if (!hit)
+    {
+        return MissRecord();
+    }
+    if ((gSsr.traceAblation & 4u) != 0) // 切り分け: ヒット後の交点色 / 法線の取得を省く(走査だけの費用)
+    {
+        SsrHitRecord bare;
+        bare.color = float4(0.0, 0.0, 0.0, 1.0);
+        bare.world = float4(0.0, 0.0, 0.0, 1.0);
+        return bare;
     }
 
     // 信頼度: 画面端フェード × 背面ヒット棄却(裏から刺さった見た目のスミア防止)。
@@ -281,6 +361,36 @@ SsrHitRecord TraceRay(int2 pixel)
     if (dot(hitNormal, rayDir) > 0.0)
     {
         confidence = 0.0;
+    }
+    if ((gSsr.traceAblation & (1024u | 4096u)) != 0)
+    {
+        // 切り分け: 背面棄却の原因。1024: r = 法線マップ込みの法線では背面だが幾何法線(深度)では表 = 法線マップ由来の棄却、
+        // b = 交点までの画面距離 < 4 px(自己ヒットの疑い)。4096: r = 発射方向が発射元の幾何法線の下、b = 背面棄却かつ発射方向が幾何法線の下。
+        const bool rejected = confidence <= 0.0;
+        const bool rejectedGeometric = dot(GeometricNormalFromDepth(hitPixel), rayDir) > 0.0;
+        const float screenDistance = length((hitUv - uv) * float2(float(gSsr.width), float(gSsr.height)));
+        SsrHitRecord stat;
+        if ((gSsr.traceAblation & 1024u) != 0)
+        {
+            stat.color = float4(rejected && !rejectedGeometric ? 0.25 : 0.0, 0.25, rejected && screenDistance < 4.0 ? 0.25 : 0.0, 1.0);
+        }
+        else
+        {
+            stat.color = float4(belowGeometric ? 0.25 : 0.0, 0.25, rejected && belowGeometric ? 0.25 : 0.0, 1.0);
+        }
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
+    }
+    if ((gSsr.traceAblation & 256u) != 0)
+    {
+        // 切り分け: ヒット後の棄却の統計。r = 背面で棄却、b = 交点の前フレーム色が画面外(ヒットしたレイだけが来る。ミスは上で 0)。
+        const float hitDepthStat = max(LoadDepth(hitPixel), 1.0e-7);
+        const float2 prevUvStat = PreviousUv(hitPixel, hitUv, hitDepthStat);
+        const bool colorMissing = any(prevUvStat < float2(0.0, 0.0)) || any(prevUvStat > float2(1.0, 1.0));
+        SsrHitRecord stat;
+        stat.color = float4(confidence <= 0.0 ? 0.25 : 0.0, 0.25, colorMissing ? 0.25 : 0.0, 1.0);
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
     }
 
     // pdf は RGBA16F 格納 — VNDF pdf のピーク ≈ 1/(4π α²) は α=1e-3(roughness≈0.032)で
@@ -314,10 +424,46 @@ SsrHitRecord TraceRay(int2 pixel)
     return record;
 }
 
-uint PackRay(int2 pixel, bool shared)
+/**
+* レイの一覧の 1 語: x(16 bit)| y(13 bit = 8191 まで)| コピー先のマスク(3 bit: bit 29 = 横(x^1)・bit 30 = 縦(y^1)・bit 31 = 対角)。
+* トレースは発射元の画素と、マスクの立った隣(2×2 の中で座標を xor した画素)へ同じレコードを書く。従来の共有 = 3 bit 全部。
+*/
+uint PackRay(int2 pixel, uint copyMask)
 {
-    return uint(pixel.x) | (uint(pixel.y) << 16) | (shared ? 0x80000000u : 0u);
+    return uint(pixel.x) | (uint(pixel.y) << 16) | (copyMask << 29);
 }
+
+static const uint kCopyHorizontal = 1u;
+static const uint kCopyVertical = 2u;
+static const uint kCopyDiagonal = 4u;
+static const uint kCopyAll = 7u;
+
+/**
+* denoiser の分類(FidelityFX SDK の classify_tiles と同じ規則): 2×2 の中で samplesPerQuad に応じた位置の画素が基本のレイ
+* (1 = 左上、2 = 対角、4 = 全部)。鏡面(粗さ ≈ 0)は denoiser を通らないので常に自分の 1 本。
+*/
+bool IsBaseRay(int2 pixel)
+{
+    switch (gSsr.samplesPerQuad)
+    {
+    case 1u: return ((uint(pixel.x) & 1u) | (uint(pixel.y) & 1u)) == 0u;
+    case 2u: return (uint(pixel.x) & 1u) == (uint(pixel.y) & 1u);
+    default: return true;
+    }
+}
+
+/** 前フレームの denoiser の分散(履歴が無ければ 0)。 */
+float LoadVarianceHistory(int2 pixel)
+{
+    if (gSsr.varianceSrv == kInvalidIndex)
+    {
+        return 0.0;
+    }
+    Texture2D<float2> tex = (DescriptorHandle<Texture2D<float2>>)gSsr.varianceSrv;
+    return tex.Load(int3(pixel, 0)).x;
+}
+
+groupshared uint gSsrTileCount[2][2]; // 分類の 1 グループ = 16×16 画素 = denoiser のタイル(8×8)4 つ
 
 /**
 * 2×2 画素(スレッド 1 本)ごとの分類。要る画素(空でなく粗さ ≤ maxRoughness)のレイを一覧へ積み、要らない画素の
@@ -325,14 +471,99 @@ uint PackRay(int2 pixel, bool shared)
 * 粗さに比例した半径で再利用するので、隣の画素から飛ばしたレイとの差は見えない)。鏡に近い面は 1 画素 1 本
 * (反射がそのまま見えるので全画素で解像する)。一覧への書き込み位置は wave 単位で 1 回の atomic で確保する。
 */
+/**
+* denoiser(r.SSR.Denoiser 1)の分類。2×2 の needMask(SSR の要る画素)から、飛ばすレイと各レイのコピー先を決めて一覧へ積む。
+* 規則(FidelityFX SDK の classify_tiles): 鏡面は自分の 1 本。それ以外は samplesPerQuad の位置(基本のレイ)だけ飛ばし、
+* 残りは基本のレイのレコードをコピーする(平面の判定はしない。縁の違いは denoiser の法線 / 深度の重みが受け持つ)。
+* 前フレームの分散が閾値を超えた画素は共有せず自分の 1 本(variance-guided)。
+*/
+void ClassifyQuadForDenoiser(int2 quad, int2 screen, uint needMask)
+{
+    uint rayMask = 0;     // 飛ばす画素
+    uint copyMask[4] = { 0, 0, 0, 0 };
+    bool mirror[4];
+    [unroll]
+    for (uint k = 0; k < 4; ++k)
+    {
+        const int2 p = quad * 2 + int2(int(k & 1u), int(k >> 1));
+        const bool need = (needMask & (1u << k)) != 0;
+        mirror[k] = need && LoadRoughness(p) < 0.0001;
+        bool needsRay = need && (mirror[k] || IsBaseRay(p));
+        if (need && !needsRay && gSsr.varianceThreshold >= 0.0 && LoadVarianceHistory(p) > gSsr.varianceThreshold)
+        {
+            needsRay = true;
+        }
+        rayMask |= needsRay ? (1u << k) : 0u;
+    }
+    // コピー先: 要るのに飛ばさない画素は、同じ 2×2 の基本のレイからもらう。基本のレイが複数ある(2 / 4)ときは
+    // 横(x^1)の相手を優先し、無ければ縦・対角(FFX の copy_horizontal / vertical / diagonal と同じ順)。
+    // 基本の位置が SSR の要らない画素(空・粗すぎ)でもらえないときは自分の 1 本(FFX は黒のまま denoiser に埋めさせる。Zen のミスは
+    // 信頼度 0 でプローブへ落ちるので、穴にせず飛ばす)。
+    [unroll]
+    for (uint k = 0; k < 4; ++k)
+    {
+        const bool need = (needMask & (1u << k)) != 0;
+        if (!need || (rayMask & (1u << k)) != 0)
+        {
+            continue;
+        }
+        const uint candidates[3] = { k ^ 1u, k ^ 2u, k ^ 3u }; // 横・縦・対角
+        const uint copyBits[3] = { kCopyHorizontal, kCopyVertical, kCopyDiagonal };
+        bool assigned = false;
+        [unroll]
+        for (uint c = 0; c < 3; ++c)
+        {
+            const uint s = candidates[c];
+            const int2 sp = quad * 2 + int2(int(s & 1u), int(s >> 1));
+            if (!assigned && (rayMask & (1u << s)) != 0 && IsBaseRay(sp))
+            {
+                copyMask[s] |= copyBits[c];
+                assigned = true;
+            }
+        }
+        rayMask |= assigned ? 0u : (1u << k);
+    }
+
+    const uint rayCount = countbits(rayMask);
+    const uint waveTotal = WaveActiveSum(rayCount);
+    const uint wavePrefix = WavePrefixSum(rayCount);
+    RWByteAddressBuffer rayArgs = (DescriptorHandle<RWByteAddressBuffer>)gSsr.rayArgsUav;
+    uint waveBase = 0;
+    if (WaveIsFirstLane() && waveTotal > 0)
+    {
+        rayArgs.InterlockedAdd(0, waveTotal, waveBase);
+    }
+    waveBase = WaveReadLaneFirst(waveBase);
+    if (rayCount > 0) // 呼び手がこの後にグループ同期を置くので early return しない
+    {
+        RWByteAddressBuffer rayList = (DescriptorHandle<RWByteAddressBuffer>)gSsr.rayListUav;
+        uint slot = waveBase + wavePrefix;
+        [unroll]
+        for (uint k = 0; k < 4; ++k)
+        {
+            if ((rayMask & (1u << k)) != 0)
+            {
+                rayList.Store(slot * 4, PackRay(quad * 2 + int2(int(k & 1u), int(k >> 1)), copyMask[k]));
+                ++slot;
+            }
+        }
+    }
+}
+
 [numthreads(8, 8, 1)]
 [shader("compute")]
-void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID)
+void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID)
 {
     const int2 screen = int2(int(gSsr.width), int(gSsr.height));
     const int2 quad = int2(dispatchThreadId.xy);
     const bool inside = all(quad * 2 < screen);
     RWTexture2D<float4> intersect = (DescriptorHandle<RWTexture2D<float4>>)gSsr.intersectUav;
+    const int2 localTile = int2(groupThreadId.xy) / 4; // この 2×2 が属する denoiser のタイル(グループ内 2×2 の格子)
+    if (all((groupThreadId.xy & 3u) == 0u))
+    {
+        gSsrTileCount[localTile.y][localTile.x] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
 
     uint needMask = 0;
     bool allRough = true;
@@ -349,7 +580,7 @@ void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
             const float depth = LoadDepth(p);
             const float roughness = LoadRoughness(p);
-            if (depth > 0.0 && roughness <= gSsr.maxRoughness)
+            if (depth > 0.0 && roughness <= gSsr.maxRoughness && !DiagnosticExcluded(p))
             {
                 needMask |= 1u << k;
                 allRough = allRough && roughness >= gSsr.quadShareRoughness;
@@ -359,6 +590,37 @@ void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID)
                 intersect[p] = float4(0.0, 0.0, 0.0, 0.0);
             }
         }
+    }
+
+    if (gSsr.denoiserClassify != 0)
+    {
+        // タイルの旗と一覧(SSR の画素を 1 つでも含む 8×8 が denoiser の対象)。
+        if (needMask != 0)
+        {
+            InterlockedAdd(gSsrTileCount[localTile.y][localTile.x], 1u);
+        }
+        ClassifyQuadForDenoiser(quad, screen, needMask);
+        GroupMemoryBarrierWithGroupSync();
+        if (all((groupThreadId.xy & 3u) == 0u))
+        {
+            const int2 tile = quad / 4; // 8×8 画素のタイル座標(= 2×2 を 4 つ束ねたもの)
+            const int2 tileCount = (screen + 7) / 8;
+            if (all(tile < tileCount))
+            {
+                const bool active = gSsrTileCount[localTile.y][localTile.x] != 0;
+                RWTexture2D<uint> tileFlags = (DescriptorHandle<RWTexture2D<uint>>)gSsr.tileFlagsUav;
+                tileFlags[tile] = active ? 1u : 0u;
+                if (active)
+                {
+                    RWByteAddressBuffer tileArgs = (DescriptorHandle<RWByteAddressBuffer>)gSsr.tileArgsUav;
+                    uint tileSlot;
+                    tileArgs.InterlockedAdd(0, 1u, tileSlot);
+                    RWByteAddressBuffer tileList = (DescriptorHandle<RWByteAddressBuffer>)gSsr.tileListUav;
+                    tileList.Store(tileSlot * 4, uint(tile.x) | (uint(tile.y) << 16));
+                }
+            }
+        }
+        return;
     }
 
     // 共有: 4 画素とも要り・粗く・**同じ 1 枚の面**。法線は法線マップ込みで画素ごとに揺れるので面の判定には使わず、
@@ -412,7 +674,7 @@ void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID)
     uint slot = waveBase + wavePrefix;
     if (shared)
     {
-        rayList.Store(slot * 4, PackRay(source, true));
+        rayList.Store(slot * 4, PackRay(source, kCopyAll));
         return;
     }
     [unroll]
@@ -420,19 +682,24 @@ void CsSsrClassify(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         if ((needMask & (1u << k)) != 0)
         {
-            rayList.Store(slot * 4, PackRay(quad * 2 + int2(int(k & 1u), int(k >> 1)), false));
+            rayList.Store(slot * 4, PackRay(quad * 2 + int2(int(k & 1u), int(k >> 1)), 0u));
             ++slot;
         }
     }
 }
 
-/** レイ数を初期化(0)。分類の atomic の前に 1 回。 */
+/** レイ数(と denoiser のタイル数)を初期化(0)。分類の atomic の前に 1 回。 */
 [numthreads(1, 1, 1)]
 [shader("compute")]
 void CsSsrClearRays(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
     RWByteAddressBuffer rayArgs = (DescriptorHandle<RWByteAddressBuffer>)gSsr.rayArgsUav;
     rayArgs.Store4(0, uint4(0, 0, 1, 1));
+    if (gSsr.tileArgsUav != kInvalidIndex)
+    {
+        RWByteAddressBuffer tileArgs = (DescriptorHandle<RWByteAddressBuffer>)gSsr.tileArgsUav;
+        tileArgs.Store4(0, uint4(0, 1, 1, 0));
+    }
 }
 
 /** レイ数から DispatchIndirect の引数(64 本 / グループ。X は 32768 で折り返して Y へ)を作る。 */
@@ -463,23 +730,25 @@ void CsSsrTrace(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThread
     }
     ByteAddressBuffer rayList = (DescriptorHandle<ByteAddressBuffer>)gSsr.rayListSrv;
     const uint packed = rayList.Load(index * 4);
-    const int2 pixel = int2(int(packed & 0xFFFFu), int((packed >> 16) & 0x7FFFu));
+    const int2 pixel = int2(int(packed & 0xFFFFu), int((packed >> 16) & 0x1FFFu));
+    const uint copyMask = packed >> 29;
     const SsrHitRecord record = TraceRay(pixel);
     RWTexture2D<float4> colorOut = (DescriptorHandle<RWTexture2D<float4>>)gSsr.intersectUav;
     RWTexture2D<float4> worldOut = (DescriptorHandle<RWTexture2D<float4>>)gSsr.hitWorldUav;
-    if ((packed & 0x80000000u) == 0)
-    {
-        colorOut[pixel] = record.color;
-        worldOut[pixel] = record.world;
-        return;
-    }
-    const int2 quadOrigin = (pixel / 2) * 2;
+    colorOut[pixel] = record.color;
+    worldOut[pixel] = record.world;
+    // コピー先(2×2 の中で座標を xor した隣。分類が画面内と SSR の要る画素だけを立てる)。
+    const uint copyBits[3] = { kCopyHorizontal, kCopyVertical, kCopyDiagonal };
+    const int2 copyXor[3] = { int2(1, 0), int2(0, 1), int2(1, 1) };
     [unroll]
-    for (uint k = 0; k < 4; ++k)
+    for (uint c = 0; c < 3; ++c)
     {
-        const int2 target = quadOrigin + int2(int(k & 1u), int(k >> 1)); // 共有は 4 画素とも画面内のときだけ(分類が保証)
-        colorOut[target] = record.color;
-        worldOut[target] = record.world;
+        if ((copyMask & copyBits[c]) != 0)
+        {
+            const int2 target = int2(uint2(pixel) ^ uint2(copyXor[c]));
+            colorOut[target] = record.color;
+            worldOut[target] = record.world;
+        }
     }
 }
 

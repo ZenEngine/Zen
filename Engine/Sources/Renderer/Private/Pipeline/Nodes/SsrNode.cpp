@@ -54,8 +54,10 @@ namespace zen
 		}
 		const SsrInputs inputs{ gbufferProduct.textures.depth, gbufferProduct.textures.normal, gbufferProduct.textures.rm,
 			OptionalProduct<VelocityProduct>(ctx) };
+		// denoiser(r.SSR.Denoiser 1)の履歴も view 状態から渡す(使うかは SsrPass が CVar で決める)。
+		const SsrDenoiserHistories denoiser{ &ctx.state.ssrMomentsHistory, &ctx.state.ssrSurfaceHistory, &ctx.state.ssrDepthHistory };
 		ctx.Write<SsrProduct>(ssrPass->AddPasses(ctx.graph, ctx.view, inputs, ctx.width, ctx.height,
-			ctx.state.ssrColorHistory, ctx.state.ssrHistory));
+			ctx.state.ssrColorHistory, ctx.state.ssrHistory, denoiser));
 	}
 
 }
