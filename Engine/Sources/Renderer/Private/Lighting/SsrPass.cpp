@@ -48,25 +48,18 @@ namespace zen
 			u8"denoiser 時の 2×2 あたりのレイ数(1 / 2 / 4。鏡面は常に全画素。1 = 参照実装の既定)");
 		static CVarFloat GCVarSsrDenoiserVarianceThreshold(u8"r.SSR.Denoiser.VarianceThreshold", 0.0f,
 			u8"denoiser 時、前フレームの分散がこの値より大きい画素は共有せず自分のレイを飛ばす(0 = 分散のある画素は全部。負 = 無効)");
-		// 面の裏へ厚み以上に入ったレイは打ち切る(出荷タイトルの SSR の標準。RenderPipeline.md §2-1-n)。0 = 従来(薄い物の背後へ抜けるが、
-		// 粗い面のレイが面に沿って這うと歩数の上限まで使い切る。c01 で Trace 0.94 → 0.72ms・画はほぼ同じ)。
-		static CVarInt GCVarSsrStopBehind(u8"r.SSR.StopBehind", 1,
-			u8"SSR の走査: 1=面の裏へ厚み以上に入ったら打ち切る(既定) 0=薄い遮蔽物の背後へ抜けたとみなして歩き続ける(従来)");
-		// 粗い面の走査を粗く(§2-1-n ②): この粗さ以上は歩数の上限を半分(下限 8)、mip0 の実深度判定をセル単位 1 回に。> 1 = 無効。
+		// 粗い面の走査を粗く(§2-1-n ②): この粗さ以上は歩数の上限を半分(下限 8)。> 1 = 無効。
 		// 既定 0.5: 0.3 だと SSR 項の壁(粗い面)の平均が 34 → 20 に落ちる(映り込みの形がまだ分かる帯)。0.5 なら 34 → 32 で Trace −0.03ms。
 		static CVarFloat GCVarSsrRoughTraceRoughness(u8"r.SSR.RoughTraceRoughness", 0.5f,
-			u8"SSR の走査: この粗さ以上のレイは歩数の上限を半分・交点の判定を半解像度セル単位にする(> 1 = 無効。resolve / denoiser が均す前提)");
+			u8"SSR の走査: この粗さ以上のレイは歩数の上限を半分にする(> 1 = 無効。resolve / denoiser が均す前提)");
 		// wave の残存レイ数による打ち切り(FFX SSSR の min_traversal_occupancy。§2-1-n)。0 = 無効。鏡面のレイは対象外。
 		// 既定 4(参照実装と同じ): c01 で Trace 0.71 → 0.63ms。水辺の杭の細い映り込みがわずかに痩せ、静止のちらつきが 1 割増える(§2-1-n)。
 		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 4,
 			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効。鏡面は対象外。既定 4 = 参照実装と同じ)");
-		// 走査の実装の比較(§2-1-n): 1 = FidelityFX SSSR の階層走査(HiZTrace.slang の TraceHiZFfx。同じレイ・同じ Hi-Z・同じ最終判定)。既定 0 = Zen。
-		static CVarInt GCVarSsrTraceKernel(u8"r.SSR.TraceKernel", 0,
-			u8"SSR の走査の実装: 0=Zen の Hi-Z(既定) 1=FFX SSSR の階層走査(比較用。面を跨いだ所で止まる = 裏抜けの継続なし)");
 		// 切り分け用(時間の内訳。画は壊れる。RenderPipeline.md §2-1-n)。
 		static CVarInt GCVarSsrTraceAblation(u8"r.SSR.Debug.TraceAblation", 0,
-			u8"切り分け用の旗の和(0 = 通常): 1=走査せず全部ミス 2=mip0 の実深度判定を省く 4=ヒット後の交点色/法線の取得を省く 8=Hi-Z の mip を上げない "
-			u8"16=反復数の統計を SSR 項へ(viewmode 27: r=0.25×反復/上限 g=0.25 b=0.25×ヒット) 32=終わり方(r=画面外 b=歩数上限) 64=実深度判定をセル単位 1 回に "
+			u8"切り分け用の旗の和(0 = 通常): 1=走査せず全部ミス 4=ヒット後の交点色/法線の取得を省く "
+			u8"16=反復数の統計を SSR 項へ(viewmode 27: r=0.25×反復/上限 g=0.25 b=0.25×ヒット) 32=終わり方(r=画面外 b=歩数上限) "
 			u8"128=終わり方(r=面の裏 b=wave 残存) 256=ヒット後(r=背面棄却 b=前フレーム色なし) 512=壁(|N.y|<0.5)のレイを除く 2048=床/水面のレイを除く "
 			u8"1024=背面棄却の切り分け(r=幾何法線なら表 b=交点まで<4px) 4096=発射側(r=発射方向が幾何法線の下 b=背面棄却かつ下) "
 			u8"8192=深度読み出し/128(r)と反復/128(b) 16384=画面外レイの反復/64(r)と画面外(b) 32768=実発射レイ数(r=0.25/(1+コピー数))");
@@ -166,10 +159,8 @@ namespace zen
 		base.quadOffsetX = quadOffset[0];
 		base.quadOffsetY = quadOffset[1];
 		base.traceAblation = static_cast<uint32_t>((std::max)(GCVarSsrTraceAblation.Get(), 0));
-		base.stopBehind = GCVarSsrStopBehind.Get() != 0 ? 1u : 0u;
 		base.roughTraceRoughness = GCVarSsrRoughTraceRoughness.Get();
 		base.minTraversalOccupancy = static_cast<uint32_t>((std::max)(GCVarSsrMinTraversalOccupancy.Get(), 0));
-		base.traceKernel = GCVarSsrTraceKernel.Get() == 1 ? 1u : 0u;
 		base.varianceSrv = rhi::InvalidBindlessIndex;
 		base.tileFlagsUav = rhi::InvalidBindlessIndex;
 		base.tileListUav = rhi::InvalidBindlessIndex;

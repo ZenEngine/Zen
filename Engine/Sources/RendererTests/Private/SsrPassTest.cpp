@@ -147,7 +147,6 @@ namespace zen::test
 			bool wallStepCorners{ false }; // false = 画面右半分(px > size/2。2×2 の境界をまたぐ奇数列から)/ true = 全 2×2 の右下の画素だけ
 			bool denoiser{ false };    // r.SSR.Denoiser 1(SsrDenoise.slang の再投影 → 空間フィルタ → テンポラル。履歴 3 枚を足して渡す)
 			float denoiserVarianceThreshold{ 0.0f }; // r.SSR.Denoiser.VarianceThreshold(負 = 分散で追加のレイを飛ばさない)
-			int32_t traceKernel{ 0 };  // r.SSR.TraceKernel(0 = Zen の Hi-Z / 1 = FFX SSSR の階層走査。比較用)
 		};
 
 		/** 壁の z(段差の画素は wallStep 倍 = 手前の平行な別の面)。 */
@@ -292,7 +291,6 @@ namespace zen::test
 					(void)cvars.Set(u8"r.SSR.QuadShareRoughness", u8"2");
 				}
 				(void)cvars.Set(u8"r.SSR.Denoiser", scene.denoiser ? u8"1" : u8"0");
-				(void)cvars.Set(u8"r.SSR.TraceKernel", scene.traceKernel == 1 ? u8"1" : u8"0");
 				{
 					char buffer[32]{};
 					(void)std::snprintf(buffer, sizeof(buffer), "%g", static_cast<double>(scene.denoiserVarianceThreshold));
@@ -476,14 +474,6 @@ namespace zen::test
 		EXPECT_GT(VerifyMirrorFloorColors(image), 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
 	}
 
-	// 比較用の FFX SSSR の階層走査(r.SSR.TraceKernel 1。RenderPipeline.md §2-1-n)でも、鏡の床は壁を前フレームの色で映す。
-	TEST_F(SsrPassTest, FfxTraceKernelMirrorFloorReflectsWallFromPreviousFrameColor)
-	{
-		const SsrImage image{ RunSsr(SsrScene{ .traceKernel = 1 }) };
-		ASSERT_EQ(image.size, 128u) << "SSR term が作られない";
-		EXPECT_GT(VerifyMirrorFloorColors(image), 20u) << "検証対象の床ピクセルが少なすぎる(シーン合成の破れ)";
-	}
-
 	TEST_F(SsrPassTest, OutputsAreFiniteNonNegativeAndConfidenceInRange)
 	{
 		struct Case final { const char* name; SsrScene scene; };
@@ -496,8 +486,6 @@ namespace zen::test
 			{ "denoiser・粗さ 0.3・確率的", SsrScene{ .roughness = 0.3f, .stochastic = true, .denoiser = true } },
 			{ "denoiser・鏡", SsrScene{ .denoiser = true } },
 			{ "denoiser・壁なし", SsrScene{ .wall = false, .denoiser = true } },
-			{ "FFX 走査・粗さ 0.3・確率的", SsrScene{ .roughness = 0.3f, .stochastic = true, .traceKernel = 1 } },
-			{ "FFX 走査・壁なし", SsrScene{ .wall = false, .traceKernel = 1 } },
 		};
 		for (const Case& c : cases)
 		{

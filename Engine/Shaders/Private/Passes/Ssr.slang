@@ -92,7 +92,7 @@ struct SsrConstants
     uint tileArgsUav;       // { タイル数, 1, 1, 0 }(先頭 3 語が DispatchIndirect の引数)
 
     uint traceAblation;     // 切り分け用(r.SSR.Debug.TraceAblation。通常 0。時間の内訳を測る旗の和。画は壊れる): 1 = 走査せず全部ミス
-                            // 2 = mip0 の実深度判定を省く 4 = ヒット後の交点色 / 法線の取得を省く 8 = Hi-Z の mip を上げない
+                            // 4 = ヒット後の交点色 / 法線の取得を省く
                             // 16 = 反復数の統計を SSR 項へ書く(r = 0.25 × 反復 / 上限、g = 0.25、b = 0.25 × ヒット)
                             // 32 = 終わり方(r = 画面外・b = 歩数上限) 128 = 終わり方(r = 面の裏・b = wave 残存) 256 = ヒット後(r = 背面棄却・b = 前フレーム色なし)
                             // 512 = 壁(|N.y| < 0.5)のレイを一覧生成で除く 2048 = 床 / 水面(|N.y| >= 0.5)のレイを除く(領域ごとの走査費用の目安)
@@ -100,14 +100,9 @@ struct SsrConstants
                             // 8192 = 深度読み出し回数 / 128(r)と反復 / 128(b) 16384 = 画面外で終わったレイの反復 / 64(r)と画面外(b)
                             // 32768 = 実発射レイ数(トレースが r = 0.25 / (1 + コピー数) を書く。SSR 画素の平均 × 画素数 = レイ数)
                             // 4096 = 発射側(r = 発射方向が発射元の幾何法線の下・b = 背面棄却かつ発射方向が幾何法線の下)
-    uint stopBehind;        // 1 = 面の裏へ厚み以上に入ったら走査を打ち切る(r.SSR.StopBehind。既定 1。HiZTraceParams::stopBehind)
     uint minTraversalOccupancy; // wave の残存レイ数がこれ以下なら残りを打ち切る(r.SSR.MinTraversalOccupancy。0 = 無効。鏡面は対象外)
-    float roughTraceRoughness; // この粗さ以上のレイは歩数の上限を半分・mip0 の判定をセル単位に(r.SSR.RoughTraceRoughness。> 1 = 無効)
-
-    uint traceKernel;       // 走査の実装(r.SSR.TraceKernel): 0 = Zen の Hi-Z(TraceHiZ) 1 = FFX SSSR の階層走査(TraceHiZFfx。比較用。§2-1-n)
-    uint _padSsr1;
-    uint _padSsr2;
-    uint _padSsr3;
+    float roughTraceRoughness; // この粗さ以上のレイは歩数の上限を半分(r.SSR.RoughTraceRoughness。> 1 = 無効)
+    uint _padSsr0;          // 末尾は 16 B 境界に揃える(C++ ミラーの size 検査)
 };
 ConstantBuffer<SsrConstants> gSsr : register(b2);
 
@@ -240,7 +235,7 @@ bool DiagnosticExcluded(int2 pixel)
 HiZTraceParams SsrHiZParams(float roughness)
 {
     HiZTraceParams p;
-    const bool rough = roughness >= gSsr.roughTraceRoughness; // 粗い面: 歩数半分 + セル単位の判定(§2-1-n ②)
+    const bool rough = roughness >= gSsr.roughTraceRoughness; // 粗い面: 歩数半分(§2-1-n ②)
     p.hzbSrv = gSsr.hzbSrv;
     p.depthSrv = gSsr.depthSrv;
     p.hzbWidth = gSsr.hzbWidth;
@@ -250,10 +245,7 @@ HiZTraceParams SsrHiZParams(float roughness)
     p.maxSteps = rough ? max(gSsr.maxSteps / 2u, 8u) : gSsr.maxSteps;
     p.cameraNear = gSsr.nearPlane;
     p.thickness = gSsr.thickness;
-    p.stopBehind = gSsr.stopBehind != 0;
-    p.coarseFine = rough;
     p.minTraversalOccupancy = roughness > 0.02 ? gSsr.minTraversalOccupancy : 0u; // 鏡面(SampleReflectionDirection のミラー帯)は打ち切らない
-    p.debugFlags = gSsr.traceAblation;
     return p;
 }
 
@@ -326,9 +318,7 @@ SsrHitRecord TraceRay(int2 pixel)
     uint iterations;
     uint endCause;
     uint depthReads;
-    const bool hit = gSsr.traceKernel == 1u
-        ? TraceHiZFfx(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads)
-        : TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads);
+    const bool hit = TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads);
     if ((gSsr.traceAblation & 8192u) != 0)
     {
         // 切り分け: 深度読み出し回数と反復数(r = 0.25 × 読み出し / 128、g = 0.25、b = 0.25 × 反復 / 128)。
