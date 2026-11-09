@@ -97,10 +97,17 @@ struct SsrConstants
                             // 32 = 終わり方(r = 画面外・b = 歩数上限) 128 = 終わり方(r = 面の裏・b = wave 残存) 256 = ヒット後(r = 背面棄却・b = 前フレーム色なし)
                             // 512 = 壁(|N.y| < 0.5)のレイを一覧生成で除く 2048 = 床 / 水面(|N.y| >= 0.5)のレイを除く(領域ごとの走査費用の目安)
                             // 1024 = 背面棄却の切り分け(r = 幾何法線なら棄却されない・b = 交点までの画面距離 < 4 px)
+                            // 8192 = 深度読み出し回数 / 128(r)と反復 / 128(b) 16384 = 画面外で終わったレイの反復 / 64(r)と画面外(b)
+                            // 32768 = 実発射レイ数(トレースが r = 0.25 / (1 + コピー数) を書く。SSR 画素の平均 × 画素数 = レイ数)
                             // 4096 = 発射側(r = 発射方向が発射元の幾何法線の下・b = 背面棄却かつ発射方向が幾何法線の下)
     uint stopBehind;        // 1 = 面の裏へ厚み以上に入ったら走査を打ち切る(r.SSR.StopBehind。既定 1。HiZTraceParams::stopBehind)
     uint minTraversalOccupancy; // wave の残存レイ数がこれ以下なら残りを打ち切る(r.SSR.MinTraversalOccupancy。0 = 無効。鏡面は対象外)
     float roughTraceRoughness; // この粗さ以上のレイは歩数の上限を半分・mip0 の判定をセル単位に(r.SSR.RoughTraceRoughness。> 1 = 無効)
+
+    uint traceKernel;       // 走査の実装(r.SSR.TraceKernel): 0 = Zen の Hi-Z(TraceHiZ) 1 = FFX SSSR の階層走査(TraceHiZFfx。比較用。§2-1-n)
+    uint _padSsr1;
+    uint _padSsr2;
+    uint _padSsr3;
 };
 ConstantBuffer<SsrConstants> gSsr : register(b2);
 
@@ -318,7 +325,27 @@ SsrHitRecord TraceRay(int2 pixel)
     float hitT;
     uint iterations;
     uint endCause;
-    const bool hit = TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause);
+    uint depthReads;
+    const bool hit = gSsr.traceKernel == 1u
+        ? TraceHiZFfx(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads)
+        : TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads);
+    if ((gSsr.traceAblation & 8192u) != 0)
+    {
+        // 切り分け: 深度読み出し回数と反復数(r = 0.25 × 読み出し / 128、g = 0.25、b = 0.25 × 反復 / 128)。
+        SsrHitRecord stat;
+        stat.color = float4(0.25 * float(depthReads) / 128.0, 0.25, 0.25 * float(iterations) / 128.0, 1.0);
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
+    }
+    if ((gSsr.traceAblation & 16384u) != 0)
+    {
+        // 切り分け: 画面外で終わったレイの反復数(r = 0.25 × 反復 / 64 を画面外のレイだけ、b = 0.25 × 画面外)。平均反復 = r / b × 64。
+        const bool offscreen = endCause == kHiZEndOffscreen;
+        SsrHitRecord stat;
+        stat.color = float4(offscreen ? 0.25 * float(iterations) / 64.0 : 0.0, 0.25, offscreen ? 0.25 : 0.0, 1.0);
+        stat.world = float4(0.0, 0.0, 0.0, 1.0);
+        return stat;
+    }
     if ((gSsr.traceAblation & (32u | 128u)) != 0)
     {
         // 切り分け: 走査の終わり方の統計(g = 0.25 が露出の基準)。32: r = 画面外・b = 歩数の上限。128: r = 面の裏で打ち切り・b = wave の残存レイ数で打ち切り。
@@ -732,7 +759,13 @@ void CsSsrTrace(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThread
     const uint packed = rayList.Load(index * 4);
     const int2 pixel = int2(int(packed & 0xFFFFu), int((packed >> 16) & 0x1FFFu));
     const uint copyMask = packed >> 29;
-    const SsrHitRecord record = TraceRay(pixel);
+    SsrHitRecord record = TraceRay(pixel);
+    if ((gSsr.traceAblation & 32768u) != 0)
+    {
+        // 切り分け: 実発射レイ数。レコードを受け取る画素 1 つあたり 1 / (1 + コピー数) の重みを書く(画素の総和 = レイ数)。
+        record.color = float4(0.25 / float(1u + countbits(copyMask)), 0.25, 0.0, 1.0);
+        record.world = float4(0.0, 0.0, 0.0, 1.0);
+    }
     RWTexture2D<float4> colorOut = (DescriptorHandle<RWTexture2D<float4>>)gSsr.intersectUav;
     RWTexture2D<float4> worldOut = (DescriptorHandle<RWTexture2D<float4>>)gSsr.hitWorldUav;
     colorOut[pixel] = record.color;

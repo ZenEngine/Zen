@@ -60,12 +60,16 @@ namespace zen
 		// 既定 4(参照実装と同じ): c01 で Trace 0.71 → 0.63ms。水辺の杭の細い映り込みがわずかに痩せ、静止のちらつきが 1 割増える(§2-1-n)。
 		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 4,
 			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効。鏡面は対象外。既定 4 = 参照実装と同じ)");
+		// 走査の実装の比較(§2-1-n): 1 = FidelityFX SSSR の階層走査(HiZTrace.slang の TraceHiZFfx。同じレイ・同じ Hi-Z・同じ最終判定)。既定 0 = Zen。
+		static CVarInt GCVarSsrTraceKernel(u8"r.SSR.TraceKernel", 0,
+			u8"SSR の走査の実装: 0=Zen の Hi-Z(既定) 1=FFX SSSR の階層走査(比較用。面を跨いだ所で止まる = 裏抜けの継続なし)");
 		// 切り分け用(時間の内訳。画は壊れる。RenderPipeline.md §2-1-n)。
 		static CVarInt GCVarSsrTraceAblation(u8"r.SSR.Debug.TraceAblation", 0,
 			u8"切り分け用の旗の和(0 = 通常): 1=走査せず全部ミス 2=mip0 の実深度判定を省く 4=ヒット後の交点色/法線の取得を省く 8=Hi-Z の mip を上げない "
 			u8"16=反復数の統計を SSR 項へ(viewmode 27: r=0.25×反復/上限 g=0.25 b=0.25×ヒット) 32=終わり方(r=画面外 b=歩数上限) 64=実深度判定をセル単位 1 回に "
 			u8"128=終わり方(r=面の裏 b=wave 残存) 256=ヒット後(r=背面棄却 b=前フレーム色なし) 512=壁(|N.y|<0.5)のレイを除く 2048=床/水面のレイを除く "
-			u8"1024=背面棄却の切り分け(r=幾何法線なら表 b=交点まで<4px) 4096=発射側(r=発射方向が幾何法線の下 b=背面棄却かつ下)");
+			u8"1024=背面棄却の切り分け(r=幾何法線なら表 b=交点まで<4px) 4096=発射側(r=発射方向が幾何法線の下 b=背面棄却かつ下) "
+			u8"8192=深度読み出し/128(r)と反復/128(b) 16384=画面外レイの反復/64(r)と画面外(b) 32768=実発射レイ数(r=0.25/(1+コピー数))");
 
 
 		// 共有するときの発射元(2×2 内)の巡回。4 フレームで全画素を 1 回ずつ発射元にする(対角を先に)。
@@ -165,6 +169,7 @@ namespace zen
 		base.stopBehind = GCVarSsrStopBehind.Get() != 0 ? 1u : 0u;
 		base.roughTraceRoughness = GCVarSsrRoughTraceRoughness.Get();
 		base.minTraversalOccupancy = static_cast<uint32_t>((std::max)(GCVarSsrMinTraversalOccupancy.Get(), 0));
+		base.traceKernel = GCVarSsrTraceKernel.Get() == 1 ? 1u : 0u;
 		base.varianceSrv = rhi::InvalidBindlessIndex;
 		base.tileFlagsUav = rhi::InvalidBindlessIndex;
 		base.tileListUav = rhi::InvalidBindlessIndex;
