@@ -55,9 +55,11 @@ namespace zen
 		static CVarFloat GCVarSsrRoughTraceRoughness(u8"r.SSR.RoughTraceRoughness", 0.5f,
 			u8"SSR の走査: この粗さ以上のレイは歩数の上限を半分にする(> 1 = 無効。resolve / denoiser が均す前提)");
 		// wave の残存レイ数による打ち切り(FFX SSSR の min_traversal_occupancy。§2-1-n)。0 = 無効。鏡面のレイは対象外。
-		// 既定 4(参照実装と同じ): c01 で Trace 0.71 → 0.63ms。水辺の杭の細い映り込みがわずかに痩せ、静止のちらつきが 1 割増える(§2-1-n)。
-		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 4,
-			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効。鏡面は対象外。既定 4 = 参照実装と同じ)");
+		// 既定 0: 4(参照実装の既定)は c01 で Trace −0.08ms だが、分類がレイ一覧を wave 単位の atomic で詰めるので一覧の並び = wave の組が
+		// 実行ごとに変わり、打ち切られるレイが変わって**非決定的**になる(同じ設定で 2 回撮ると lit の 8% が不一致。RenderCheck の決定性に反する)。
+		// 一覧の詰め方を決定的(prefix sum)にすれば 4 に戻せる(2026-11-09)。
+		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 0,
+			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効・既定。参照実装は 4 だがレイ一覧の並びが非決定的なので画が毎回変わる。鏡面は対象外)");
 		// レイ生成の乱数(§2-1-n): 1 = FFX SSSR のブルーノイズ(画素ごとの基底値を黄金比でフレームごとに回す。時間方向の収束が速い) 0 = IGN。
 		static CVarInt GCVarSsrBlueNoise(u8"r.SSR.BlueNoise", 1,
 			u8"SSR のレイ生成の乱数: 1=ブルーノイズ(既定。FFX SSSR の表) 0=Interleaved Gradient Noise");
