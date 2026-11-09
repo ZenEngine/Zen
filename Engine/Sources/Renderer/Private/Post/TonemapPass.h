@@ -47,6 +47,18 @@ namespace zen
 	class ZNRENDERER_API TonemapPass final
 	{
 	public:
+		/**
+		* 焼いた 3D LUT(永続。SDR / HDR で別。HdrOutput.md §13)。key = 焼きに効く定数(演算子・UCS・ピーク・ACES の表・一辺)のハッシュ。
+		* 一致するフレームは焼かずに読むだけ(設定が変わったときだけ焼く)。実装の詳細だが、記録の関数(TonemapPass.cpp の無名名前空間)が触るので公開。
+		*/
+		struct LutCache final
+		{
+			rhi::TextureHandle texture{};
+			uint32_t size{ 0 };
+			uint64_t key{ 0 };
+			bool baked{ false };
+		};
+
 		TonemapPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
 		~TonemapPass();
 
@@ -86,6 +98,9 @@ namespace zen
 		rhi::Device& _device;
 		LdrPipelines _pipeline{}; // SDR(FinalColor の 8 / 10 bit の 2 版)
 		rhi::PipelineHandle _hdrPipeline{};
+		rhi::PipelineHandle _lutBakePipeline{}; // 3D LUT を焼く CS(r.Tonemap.Lut > 0 のときだけ使う。HdrOutput.md §13)
+		LutCache _lutSdr{};
+		LutCache _lutHdr{};
 		rhi::BufferHandle _acesParams{}; // ACES 2.0 パラメータ + 色相表(SDR 100 nits。不変。Upload 常駐・raw SRV)
 		rhi::BufferHandle _blueNoise{};  // 出力のディザの模様(64×64 バイト = BlueNoise64.inl。不変。Upload 常駐・raw SRV)
 		rhi::BufferHandle _acesHdrParams{}; // 同 HDR(_acesHdrPeakNits 用。ピークが変わったら作り直す)

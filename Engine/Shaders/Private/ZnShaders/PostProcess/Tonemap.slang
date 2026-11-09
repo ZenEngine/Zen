@@ -4,12 +4,22 @@
 //                   = HdrOutputColor。符号化(scRGB / PQ)は表示側(DisplayComposite.slang)。設計 = Docs/Design/HdrOutput.md。
 // 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang = フル出力変換)、
 // 3=UCS(UcsTonemap.slang。SDR と HDR で中間調の絶対輝度を揃える)。
-// 将来は ACES 変換を 3D LUT へベイクして LUT サンプルに置き換える(同モジュールの関数を焼くだけ)。
+// 3D LUT(r.Tonemap.Lut。Docs/Design/HdrOutput.md §13): CsTonemapLutBake が演算子 + 符号化(SDR = sRGB / HDR = 表示リニア)を size³ の LUT に焼き、
+// PsTonemap / PsTonemapHdr は lut.srv が有効なら露出・グレード・ビネットの後の値を log2 のシェーパーで引いて LUT を 1 回サンプルする(演算子は評価しない)。
 
 import ZnShaders.PostProcess.UcsTonemap; // UcsTonemapParams(定数バッファのメンバ)
 import ZnShaders.PostProcess.LocalExposure; // LocalExposureApplyParams(定数バッファのメンバ)と適用の式
 import ZnShaders.PostProcess.ColorGrade; // ColorGradeConstants / LensConstants(定数バッファのメンバ)と式(Docs/Design/ColorGrading.md)
 import ZnShaders.PostProcess.OutputDither; // OutputDitherParams(定数バッファのメンバ)と式(Docs/Design/HdrOutput.md §12)
+
+// 3D LUT のパラメータ。srv / uav は bindless の index(0xFFFFFFFF = 無し)。size = 一辺のテクセル数。hdrOutput = 1 なら HDR 表示(表示リニアを焼く)。
+struct TonemapLutParams
+{
+    uint srv;
+    uint uav;
+    uint size;
+    uint hdrOutput;
+};
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
@@ -27,7 +37,23 @@ struct TonemapPassConstants
     ColorGradeConstants grade; // カラーグレーディング(enabled = 0 なら掛けない)
     LensConstants lens;        // ビネット・色収差(強さ 0 なら掛けない。色収差 0 ならシーンは従来どおり 1:1 で読む)
     OutputDitherParams dither; // 出力のディザ(PsTonemap だけ。levels = 0 なら掛けない)
+    TonemapLutParams lut;      // 3D LUT(srv = 0xFFFFFFFF なら使わず演算子を画素ごとに評価する = 従来)
 };
+
+// LUT のシェーパー(入力の符号化): 露出後のシーンリニア c を log2 で [kTonemapLutMinLog2, kTonemapLutMinLog2 + kTonemapLutRangeLog2] → [0, 1] へ。
+// 2^-14(ほぼ黒。8 bit の 1 段に届かない)から 2^10(= 1024。どの演算子も白に張り付く)の 24 段。LUT の格子はこの空間で等間隔 = 暗部ほど細かい。
+static const float kTonemapLutMinLog2 = -14.0;
+static const float kTonemapLutRangeLog2 = 24.0;
+
+float3 TonemapLutEncode(float3 hdr)
+{
+    return saturate((log2(max(hdr, exp2(kTonemapLutMinLog2))) - kTonemapLutMinLog2) / kTonemapLutRangeLog2);
+}
+
+float3 TonemapLutDecode(float3 encoded)
+{
+    return exp2(encoded * kTonemapLutRangeLog2 + kTonemapLutMinLog2);
+}
 ConstantBuffer<TonemapPassConstants> gTonemapConstants : register(b2);
 import ZnShaders.Scene.ZenMaterial; // gLinearClamp(静的サンプラの単一宣言。色収差でずらして読むときだけ使う)
 
@@ -191,33 +217,89 @@ float3 TonemapAces2Bound(float3 hdr)
     return TonemapAces2(hdr, table.buffer.Load<Aces2Params>(0), table);
 }
 
+// SDR の表示リニア(演算子の評価。画素ごとの経路と LUT の焼き込みの両方が使う)。
+float3 TonemapDisplaySdr(float3 hdr)
+{
+    if (gTonemapConstants.tonemapOperator == 2)
+    {
+        // ACES 2.0 出力変換(AcesTonemap.slang)。表示リニア。ガマット圧縮後の僅かな残差を saturate。
+        return saturate(TonemapAces2Bound(hdr));
+    }
+    if (gTonemapConstants.tonemapOperator == 3)
+    {
+        // UCS(SDR パラメータ = 紙白 250 nits の HDR として処理して 100/250 倍)。Rec.2020 で処理し Rec.709 へ戻す。
+        return saturate(Rec2020ToRec709(UcsTonemap(Rec709ToRec2020(hdr), gTonemapConstants.ucs)));
+    }
+    return saturate(TonemapGT(hdr)); // GT(Uchimura)フォールバック
+}
+
+// HDR の表示リニア(1.0 = 100 nits。上限はピーク。Rec.709 の外の色は負の成分として残す)。
+float3 TonemapDisplayHdr(float3 hdr, float peak)
+{
+    if (gTonemapConstants.tonemapOperator == 2)
+    {
+        // パラメータはピーク用に生成済み(出力は 1.0 = 100 nits)。ガマット圧縮後の僅かな残差を [0, peak] へ。
+        return clamp(TonemapAces2Bound(hdr), 0.0, peak);
+    }
+    if (gTonemapConstants.tonemapOperator == 3)
+    {
+        return Rec2020ToRec709(UcsTonemap(Rec709ToRec2020(hdr), gTonemapConstants.ucs));
+    }
+    return clamp(TonemapGTPeak(hdr, peak), 0.0, peak);
+}
+
+// LUT の格子 → サンプル座標(テクセルの中心に乗せる)。
+float3 TonemapLutUvw(float3 encoded, uint size)
+{
+    const float n = float(size);
+    return encoded * ((n - 1.0) / n) + 0.5 / n;
+}
+
+float3 SampleTonemapLut(float3 hdr)
+{
+    Texture3D<float4> lut = (DescriptorHandle<Texture3D<float4>>)gTonemapConstants.lut.srv;
+    return lut.SampleLevel(gLinearClamp, TonemapLutUvw(TonemapLutEncode(hdr), gTonemapConstants.lut.size), 0.0).rgb;
+}
+
+// 3D LUT を焼く(1 スレッド = 1 テクセル。格子 i / (size − 1) をシェーパーの逆で露出後のシーンリニアへ戻し、演算子 + 符号化を評価して書く)。
+// SDR = sRGB 符号化した値(補間が知覚の空間で起きる)、HDR = 表示リニア(1.0 = 100 nits)。
+[numthreads(8, 8, 1)]
+[shader("compute")]
+void CsTonemapLutBake(uint3 id : SV_DispatchThreadID)
+{
+    const uint size = gTonemapConstants.lut.size;
+    if (any(id >= size))
+    {
+        return;
+    }
+    const float3 hdr = TonemapLutDecode(float3(id) / float(size - 1));
+    float3 value;
+    if (gTonemapConstants.lut.hdrOutput != 0)
+    {
+        value = TonemapDisplayHdr(hdr, gTonemapConstants.hdrPeak);
+    }
+    else
+    {
+        value = LinearToSrgb(TonemapDisplaySdr(hdr));
+    }
+    RWTexture3D<float4> lut = (DescriptorHandle<RWTexture3D<float4>>)gTonemapConstants.lut.uav;
+    lut[id] = float4(value, 1.0);
+}
+
 [shader("pixel")]
 float4 PsTonemap(FullscreenVsOut input) : SV_Target0
 {
     const float3 hdr = LoadGradedScene(input);
-    float3 display;
-    if (gTonemapConstants.tonemapOperator == 2)
-    {
-        // ACES 2.0 出力変換(AcesTonemap.slang)。表示リニア。ガマット圧縮後の僅かな残差を saturate。
-        display = saturate(TonemapAces2Bound(hdr));
-    }
-    else if (gTonemapConstants.tonemapOperator == 3)
-    {
-        // UCS(SDR パラメータ = 紙白 250 nits の HDR として処理して 100/250 倍)。Rec.2020 で処理し Rec.709 へ戻す。
-        display = saturate(Rec2020ToRec709(UcsTonemap(Rec709ToRec2020(hdr), gTonemapConstants.ucs)));
-    }
-    else
-    {
-        display = saturate(TonemapGT(hdr)); // GT(Uchimura)フォールバック
-    }
+    // LUT があれば符号化済み(sRGB)の値を 1 回のサンプルで得る。無ければ演算子を評価して符号化する。
+    float3 srgb = gTonemapConstants.lut.srv != 0xFFFFFFFF ? SampleTonemapLut(hdr) : LinearToSrgb(TonemapDisplaySdr(hdr));
     float3 localExposureDebug;
     if (TryLocalExposureDebugColor(input, localExposureDebug))
     {
-        display = localExposureDebug;
+        srgb = LinearToSrgb(localExposureDebug);
     }
     // FinalColor の契約 = LDR・sRGB 符号化・**α 未使用**(後段の FXAA は luma を自前計算する。旧: α に luma を事前計算)。
     // 画面フェード(暗転): 表示値を黒へ寄せる(トーンマップ後 = 露出・色に依らず 1 で完全な黒)。
-    const float3 srgb = LinearToSrgb(display) * (1.0 - saturate(gTonemapConstants.screenFade));
+    srgb *= (1.0 - saturate(gTonemapConstants.screenFade));
     // 出力のディザ: 描く先の UNORM(8 / 10 bit)へ丸める直前 = 符号化後の空間で ±1 段の三角分布(OutputDither.slang)。
     return float4(ApplyOutputDither(srgb, uint2(input.position.xy), gTonemapConstants.dither), 1.0);
 }
@@ -229,20 +311,7 @@ float4 PsTonemapHdr(FullscreenVsOut input) : SV_Target0
 {
     const float3 hdr = LoadGradedScene(input);
     const float peak = gTonemapConstants.hdrPeak;
-    float3 display;
-    if (gTonemapConstants.tonemapOperator == 2)
-    {
-        // パラメータはピーク用に生成済み(出力は 1.0 = 100 nits)。ガマット圧縮後の僅かな残差を [0, peak] へ。
-        display = clamp(TonemapAces2Bound(hdr), 0.0, peak);
-    }
-    else if (gTonemapConstants.tonemapOperator == 3)
-    {
-        display = Rec2020ToRec709(UcsTonemap(Rec709ToRec2020(hdr), gTonemapConstants.ucs));
-    }
-    else
-    {
-        display = clamp(TonemapGTPeak(hdr, peak), 0.0, peak);
-    }
+    float3 display = gTonemapConstants.lut.srv != 0xFFFFFFFF ? SampleTonemapLut(hdr) : TonemapDisplayHdr(hdr, peak);
     float3 localExposureDebug;
     if (TryLocalExposureDebugColor(input, localExposureDebug))
     {

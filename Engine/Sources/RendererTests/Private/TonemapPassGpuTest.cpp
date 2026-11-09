@@ -160,7 +160,16 @@ namespace zen::test
 		// ---- ACES 2.0 を明示(既定と同じだが CVar 状態に依存しない)。 ----
 		ConsoleRegistry& console{ ConsoleRegistry::Get() };
 		(void)console.Execute(u8"r.Tonemap 2");
+		auto params{ std::make_unique<aces2::Params>() };
+		aces2::BuildParams(*params);
 
+		// 画素ごとの評価と 3D LUT(r.Tonemap.Lut 65。HdrOutput.md §13)を同じ入力・同じ許容(±2/255)で比べる。
+		// 格子の粗さの実測(2026-11-09): 33³ = 最大 12/255・49³ = 5/255・65³ = 1/255(彩度の高い赤・青でガマット圧縮の非線形が効く)。
+		struct Config { const char8_t* lutCommand; int32_t tolerance; const char* label; };
+		const Config configs[]{ { u8"r.Tonemap.Lut 0", 2, "per-pixel" }, { u8"r.Tonemap.Lut 65", 2, "LUT 65" } };
+		for (const Config& config : configs)
+		{
+		(void)console.Execute(config.lutCommand);
 		{
 			TonemapPass tonemap{ *_device, *_shaders, *_psoCache };
 			constexpr float kManualExposure{ 1.0f }; // 自動露出バッファ無し = マニュアル露出 1.0
@@ -193,8 +202,6 @@ namespace zen::test
 		}
 
 		// ---- CPU 参照と比較(B8G8R8A8 = 8bit sRGB)。 ----
-		auto params{ std::make_unique<aces2::Params>() };
-		aces2::BuildParams(*params);
 		const uint8_t* mapped{ static_cast<const uint8_t*>(_device->GetMappedAddress(readback)) };
 		int worst{ 0 };
 		for (uint32_t y{ 0 }; y < kHeight; ++y)
@@ -213,12 +220,14 @@ namespace zen::test
 				{
 					const int d{ std::abs(actual[c] - expected[c]) };
 					worst = (std::max)(worst, d);
-					EXPECT_LE(d, 2) << "px(" << x << "," << y << ") ch" << c << " in=(" << in.GetX() << "," << in.GetY() << "," << in.GetZ()
+					EXPECT_LE(d, config.tolerance) << config.label << " px(" << x << "," << y << ") ch" << c << " in=(" << in.GetX() << "," << in.GetY() << "," << in.GetZ()
 						<< ") expected=" << expected[c] << " actual=" << actual[c];
 				}
 			}
 		}
-		std::printf("[Tonemap GPU] ACES 2.0 vs CPU reference: worst |diff| = %d / 255\n", worst);
+		std::printf("[Tonemap GPU] ACES 2.0 (%s) vs CPU reference: worst |diff| = %d / 255\n", config.label, worst);
+		}
+		(void)console.Execute(u8"r.Tonemap.Lut 0");
 
 		_device->DestroyBuffer(readback);
 		_device->DestroyTexture(hdr);

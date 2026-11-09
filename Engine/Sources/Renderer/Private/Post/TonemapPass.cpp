@@ -29,6 +29,20 @@ namespace zen
 	// 3=UCS(SDR と HDR で中間調の絶対輝度を揃える。mid-gray 0.18 → 18 nits。Docs/Design/HdrOutput.md §4)。
 	static CVarInt GCVarTonemap(u8"r.Tonemap", 2,
 		u8"トーンマップ演算子: 1=GT(Uchimura) 2=ACES 2.0 3=UCS(SDR/HDR で中間調を揃える)");
+	// 3D LUT(Docs/Design/HdrOutput.md §13): 演算子 + 符号化を毎フレーム CS で size³ の LUT に焼き、画素は log2 のシェーパーで 1 回サンプルする。
+	// 既定 0 = 従来どおり画素ごとに演算子を評価(2026-11-09 時点。精度と GPU の計測の後に既定化を判断)。
+	// 格子の精度(CPU 参照との 8 bit の最大差。TonemapPassGpuTest): 33³ = 12/255・49³ = 5/255・65³ = 1/255 → 使うなら 65。
+	static CVarInt GCVarTonemapLut(u8"r.Tonemap.Lut", 0,
+		u8"トーンマップの 3D LUT: 0=使わない(既定。画素ごとに演算子を評価) 17〜65=一辺のテクセル数(65 で画素ごとの評価と ±1/255。33 は 12/255 ずれる)。毎フレーム焼き直す");
+
+	namespace
+	{
+		[[nodiscard]] uint32_t ResolveTonemapLutSize()
+		{
+			const int32_t value{ GCVarTonemapLut.Get() };
+			return value <= 0 ? 0u : static_cast<uint32_t>(std::clamp(value, 17, 65));
+		}
+	}
 
 	namespace
 	{
@@ -115,8 +129,98 @@ namespace zen
 			RGTextureSRV sceneColor{};
 			RGBufferReadAccess autoExposure{};
 			RGBufferReadAccess localExposureGrid{};
+			RGTextureSRV lut{};
 			RGTextureHandle output{};
 		};
+
+		// 焼きに効く定数のハッシュ(FNV-1a)。演算子・ピーク・ACES の表(SRV の index = SDR は不変・HDR はピークで作り直す)・UCS の定数・一辺・SDR/HDR。
+		[[nodiscard]] uint64_t TonemapLutKey(const shadergen::gTonemapConstantsCB& constants, const uint32_t lutSize, const bool hdrOutput)
+		{
+			uint64_t hash{ 1469598103934665603ull };
+			const auto mix = [&hash](const void* data, const size_t bytes)
+			{
+				const uint8_t* p{ static_cast<const uint8_t*>(data) };
+				for (size_t i = 0; i < bytes; ++i)
+				{
+					hash ^= p[i];
+					hash *= 1099511628211ull;
+				}
+			};
+			mix(&constants.tonemapOperator, sizeof(constants.tonemapOperator));
+			mix(&constants.hdrPeak, sizeof(constants.hdrPeak));
+			mix(&constants.acesParamsIndex, sizeof(constants.acesParamsIndex));
+			mix(&constants.ucs, sizeof(constants.ucs));
+			mix(&lutSize, sizeof(lutSize));
+			const uint32_t hdr{ hdrOutput ? 1u : 0u };
+			mix(&hdr, sizeof(hdr));
+			return hash;
+		}
+
+		/**
+		* 3D LUT(r.Tonemap.Lut > 0)。永続の size³ RGBA16F(cache)を graph へ import し、焼きに効く定数が前回と違うフレームだけ CsTonemapLutBake で
+		* 演算子 + 符号化を書き直す(同じなら読むだけ = 焼きの 0.035 ms を払わない)。定数は PS と同じ。戻り = LUT のハンドル(size 0 なら無効)。
+		*/
+		[[nodiscard]] RGTextureHandle RecordTonemapLutBake(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
+			const uint32_t lutSize, const bool hdrOutput, const shadergen::gTonemapConstantsCB& baseConstants, TonemapPass::LutCache& cache)
+		{
+			if (lutSize == 0 || !pipeline.IsValid())
+			{
+				return RGTextureHandle{};
+			}
+			if (!cache.texture.IsValid() || cache.size != lutSize)
+			{
+				if (cache.texture.IsValid())
+				{
+					device.DestroyTexture(cache.texture); // 破棄は RHI が GPU 完了まで遅らせる
+				}
+				rhi::TextureCreateDesc lutDesc{};
+				lutDesc.width = lutSize;
+				lutDesc.height = lutSize;
+				lutDesc.depthOrArraySize = static_cast<uint16_t>(lutSize);
+				lutDesc.dimension = rhi::TextureDimension::Texture3D;
+				lutDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+				lutDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
+				lutDesc.debugName = hdrOutput ? u8"TonemapLutHdr" : u8"TonemapLut";
+				cache.texture = device.CreateTexture(lutDesc);
+				cache.size = lutSize;
+				cache.baked = false;
+			}
+			const uint64_t key{ TonemapLutKey(baseConstants, lutSize, hdrOutput) };
+			const bool bake{ !cache.baked || cache.key != key };
+			constexpr rhi::PipelineAccess kSteady{ rhi::PipelineAccess::SrvPixel };
+			const RGTextureHandle lut{ graph.ImportTexture(hdrOutput ? u8"TonemapLutHdr" : u8"TonemapLut", cache.texture, device.GetTextureDesc(cache.texture),
+				cache.baked ? kSteady : rhi::PipelineAccess::Undefined, kSteady) };
+			if (!bake)
+			{
+				return lut;
+			}
+			cache.key = key;
+			cache.baked = true;
+			struct BakeData
+			{
+				RGTextureUAV lut{};
+			};
+			(void)graph.AddComputePass<BakeData>(
+				u8"TonemapLutBake",
+				[&](ComputePassBuilder& builder, BakeData& data)
+				{
+					data.lut = builder.Write(graph.CreateUAV(lut));
+				},
+				[device = &device, pipeline, baseConstants, lutSize, hdrOutput](
+					const RenderGraphRegistry& registry, const BakeData& data, rhi::CommandContext& commandContext)
+				{
+					shadergen::gTonemapConstantsCB constants{ baseConstants };
+					constants.lut.srv = rhi::InvalidBindlessIndex;
+					constants.lut.uav = registry.GetUavIndex(data.lut);
+					constants.lut.size = lutSize;
+					constants.lut.hdrOutput = hdrOutput ? 1u : 0u;
+					commandContext.SetPipeline(pipeline);
+					UploadPassConstants(*device, commandContext, constants);
+					const uint32_t groups{ (lutSize + 7) / 8 };
+					commandContext.Dispatch(groups, groups, lutSize);
+				});
+			return lut;
+		}
 
 		/** ローカル露出の適用パラメータ(grid の SRV 以外)。localExposure が無効なら「掛けない」。 */
 		void FillLocalExposure(shadergen::gTonemapConstantsCB& constants, const LocalExposureProduct::Type* const localExposure)
@@ -163,13 +267,18 @@ namespace zen
 		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド以外は呼び出し側が詰める。
 		[[nodiscard]] RGTextureHandle RecordTonemapPass(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
 			const char8_t* passName, const RGTextureHandle sceneColorHdr, const RGTextureHandle output, const RGBufferHandle autoExposureState,
-			const RGBufferHandle localExposureGrid, const shadergen::gTonemapConstantsCB& baseConstants)
+			const RGBufferHandle localExposureGrid, const shadergen::gTonemapConstantsCB& baseConstants, const RGTextureHandle lut = RGTextureHandle{},
+			const uint32_t lutSize = 0)
 		{
 			const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
 				passName,
 				[&](RasterPassBuilder& builder, TonemapPassData& passData)
 				{
 					passData.sceneColor = builder.Read(graph.CreateSRV(sceneColorHdr));
+					if (lut.IsValid())
+					{
+						passData.lut = builder.Read(graph.CreateSRV(lut)); // CS が書いた LUT(UAV → SRV のバリアは依存宣言から)
+					}
 					if (autoExposureState.IsValid())
 					{
 						// 自動露出の縮約 CS の出力を読む(依存宣言で UAV 書き → SRV 読みのバリアが引かれる)。
@@ -182,12 +291,15 @@ namespace zen
 					}
 					passData.output = builder.UseColorTarget(graph.CreateRTV(output), rhi::RenderTargetAction::Clear_Store);
 				},
-				[device = &device, pipeline, baseConstants](
+				[device = &device, pipeline, baseConstants, lutSize](
 					const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
 				{
 					// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
 					shadergen::gTonemapConstantsCB constants{ baseConstants };
 					constants.sceneColorIndex = registry.GetSrvIndex(passData.sceneColor);
+					constants.lut.srv = passData.lut.IsValid() ? registry.GetSrvIndex(passData.lut) : rhi::InvalidBindlessIndex;
+					constants.lut.uav = rhi::InvalidBindlessIndex;
+					constants.lut.size = lutSize;
 					constants.exposureBufferIndex = passData.autoExposure.IsValid()
 						? registry.GetSrvIndex(passData.autoExposure)
 						: rhi::InvalidBindlessIndex;
@@ -209,6 +321,12 @@ namespace zen
 			rhi::TextureFormat::B8G8R8A8_Unorm, u8"TonemapPipeline"));
 		_hdrPipeline = psoCache.GetOrCreate(MakeTonemapPipelineDesc(shaders, "PsTonemapHdr",
 			rhi::TextureFormat::R16G16B16A16_Float, u8"TonemapHdrPipeline"));
+		{
+			rhi::ComputePipelineDesc lutDesc{};
+			lutDesc.computeShader = shaders.GetBytecode("ZnShaders.PostProcess.Tonemap", "CsTonemapLutBake");
+			lutDesc.debugName = u8"TonemapLutBakePipeline";
+			_lutBakePipeline = psoCache.GetOrCreate(lutDesc);
+		}
 
 		// ACES 2.0 パラメータ + 色相表(SDR 100 nits / Rec.709)。表の探索は数 ms(Debug ~10ms)で、パイプラインは
 		// viewport ごと(プレビュー窓/サムネイルで生成・破棄を繰り返す)なので CPU 側の表はプロセスで
@@ -228,6 +346,8 @@ namespace zen
 		if (_acesParams.IsValid()) { _device.DestroyBuffer(_acesParams); }
 		if (_acesHdrParams.IsValid()) { _device.DestroyBuffer(_acesHdrParams); }
 		if (_blueNoise.IsValid()) { _device.DestroyBuffer(_blueNoise); }
+		if (_lutSdr.texture.IsValid()) { _device.DestroyTexture(_lutSdr.texture); }
+		if (_lutHdr.texture.IsValid()) { _device.DestroyTexture(_lutHdr.texture); }
 	}
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
@@ -259,8 +379,12 @@ namespace zen
 		const outputdither::Offset ditherOffset{ outputdither::FrameOffset(dither.frameIndex, dither.animate) };
 		constants.dither.offsetX = ditherOffset.x;
 		constants.dither.offsetY = ditherOffset.y;
+		constants.lut.srv = rhi::InvalidBindlessIndex;
+		constants.lut.uav = rhi::InvalidBindlessIndex;
+		const uint32_t lutSize{ ResolveTonemapLutSize() };
+		const RGTextureHandle lut{ RecordTonemapLutBake(graph, _device, _lutBakePipeline, lutSize, /*hdrOutput*/ false, constants, _lutSdr) };
 		return RecordTonemapPass(graph, _device, _pipeline.For(ldrDesc.format), u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
-			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants, lut, lutSize);
 	}
 
 	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
@@ -295,8 +419,12 @@ namespace zen
 		CopyUcsParams(constants, ucstonemap::MakeHdrParams(peak));
 		FillLocalExposure(constants, localExposure);
 		FillLook(constants, look, width, height);
+		constants.lut.srv = rhi::InvalidBindlessIndex;
+		constants.lut.uav = rhi::InvalidBindlessIndex;
+		const uint32_t lutSize{ ResolveTonemapLutSize() };
+		const RGTextureHandle lut{ RecordTonemapLutBake(graph, _device, _lutBakePipeline, lutSize, /*hdrOutput*/ true, constants, _lutHdr) };
 		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState,
-			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants);
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants, lut, lutSize);
 	}
 
 	RGTextureHandle TonemapPass::AddTransparentOverlayLayer(RenderGraph& graph, const uint32_t width, const uint32_t height)

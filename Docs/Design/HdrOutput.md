@@ -245,3 +245,23 @@ SDR の帯のもう 1 つの対策。**最後に量子化する所**(SDR の Fin
 | RenderCheck `output-dither.json` | Sponza で: ディザ有り / 無しの差は ±1 段・ずらし有りと固定は違う画・10 bit の撮影は 8 bit と ±1 段(ディザ無し)/ ±2 段(ディザ有り)以内(RenderCheck.md §6f) |
 
 **実機での帯の見え方の目視は未確認**(暗い空・霧・暗部のグラデーションで、8 bit + ディザ / 10 bit + ディザ / ディザ無しを人が見比べる)。
+
+## 13. トーンマップの 3D LUT(2026-11-09・opt-in `r.Tonemap.Lut`・既定は変えていない)
+- 動機: ACES 2.0 のフル出力変換を画素ごとに評価する Tonemap パスが 0.29 ms(UE は 3D LUT を 1 回引くだけで 0.07 ms。MeshletCookQuality.md の 11-06 の比較)。
+- 形: `CsTonemapLutBake`(Tonemap.slang)が毎フレーム、演算子(r.Tonemap の GT / ACES 2.0 / UCS。同じ定数・同じ ACES の表・同じピーク)+ 符号化を size³ の RGBA16F
+  (トランジェント `TonemapLut`)に焼く。PsTonemap / PsTonemapHdr は `lut.srv` が有効なら、露出・ローカル露出・カラーグレード・ビネットの後の値を log2 のシェーパーで引いて
+  LUT を 1 回サンプルする(演算子は評価しない)。画面フェードと出力のディザは LUT の後(従来どおり)。
+  - シェーパー: `TonemapLutEncode` = (log2(max(c, 2^-14)) + 14) / 24 → [0, 1]。2^-14(8 bit の 1 段に届かない黒)〜 2^10(どの演算子も白に張り付く)の 24 段で等間隔
+    = 暗部ほど細かい。サンプルはテクセルの中心に乗せる(`TonemapLutUvw`)。
+  - SDR は **sRGB 符号化した値**を焼く(補間が知覚の空間で起きる)。HDR は表示リニア(1.0 = 100 nits。上限ピーク)を焼く。
+  - グレード・ビネットは LUT に入れない(画素ごと。空間で変わるビネットと、毎フレーム変わりうるグレードを LUT の作り直しの条件にしないため)。
+- 精度(`TonemapPassGpuTest`。CPU 参照 `aces2::Apply` + sRGB との 8 bit の最大差): 画素ごと 1/255。LUT **33³ = 12/255・49³ = 5/255・65³ = 1/255**。
+  ずれるのは彩度の高い赤・青(ガマット圧縮の非線形)で、UE と同じ 32³ では足りない。使うなら 65(274,625 テクセル = 1080p の画素の 1/8)。テストは 65 を画素ごとと同じ
+  許容 ±2/255 で固定。
+- GPU(c01・1080p・AA なし・統計なし・ABBA × 2・各 712 フレーム・`E:/Temp/tb/a90/ab90.py tonemapLut65`): Tonemap **0.292 → 0.061 ms** + LUT 焼き 0.035 ms = 0.096 ms
+  (**−0.196 ms**)。フレーム 11.69 → 11.45 ms(A の 1 run は 10.08 = 既知の 2 状態)。UE の 0.07 ms との差は焼きの分。
+- 焼きのキャッシュ(同日): LUT は TonemapPass の永続テクスチャ(SDR / HDR 別。`LutCache`)で、焼きに効く定数(演算子・ピーク・ACES の表の index・UCS の定数・一辺・SDR/HDR)の
+  FNV-1a ハッシュが前回と同じフレームは焼かずに import して読むだけ。変わったフレーム(起動・r.Tonemap の切替・ピークの変更)だけ CsTonemapLutBake。
+  A/B(同条件・`tonemapLut65c`): Tonemap **0.292 → 0.0625 ms・焼き 0(中央値)= −0.229 ms**、フレーム 11.70 → 11.47 ms。UE の 0.07 ms と同じ水準。
+- 残り(未実施): OCIO などで焼いた外部の LUT を同じ口で読む
+  (シェーパーの定義 = 上の log2 24 段・Rec.709 を揃える。ColorGrading.md G3)。既定化は RenderChecks と場面の画の確認の後(ユーザー判断)。
