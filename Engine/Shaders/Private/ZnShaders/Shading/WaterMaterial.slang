@@ -331,6 +331,7 @@ bool WaterTraceHiZ(WaterShadingHeader header, float3 origin, float3 direction, f
     p.cameraNear = header.cameraNear;
     p.thickness = thicknessWs;
     p.minTraversalOccupancy = 0u;
+    p.mostDetailedMip = 0u;
     float hitT;
     return TraceHiZ(p, origin, direction, outHitUv, hitT);
 }

@@ -22,6 +22,11 @@ public struct HiZTraceParams
     * 残りのレイをミスにする(少数の長いレイに wave 全体の時間を使わせない)。0 = 無効。鏡面のレイは呼び手が 0 を渡す。
     */
     public uint minTraversalOccupancy;
+    /**
+    * 最詳細 mip(FFX SSSR の most_detailed_mip): 0 = フル解像度の深度で面を跨ぐ位置を決める、1 = Hi-Z の mip 0(半解像度の最近面)で決める。
+    * 粗い面は 1 にして半解像度で止め、ずれは resolve / denoiser に任せる(FFX の既定)。鏡面は 0。発射元の深度もこの mip から読む。
+    */
+    public uint mostDetailedMip;
 };
 
 float HiZLoad(uint srv, int2 cell, uint mip)
@@ -59,7 +64,8 @@ public bool TraceHiZ(HiZTraceParams p, float3 origin, float3 direction, out floa
     uint iterations;
     uint cause;
     uint depthReads;
-    return TraceHiZCounted(p, origin, direction, outHitUv, outHitT, iterations, cause, depthReads);
+    float surfaceDistance;
+    return TraceHiZCounted(p, origin, direction, outHitUv, outHitT, iterations, cause, depthReads, surfaceDistance);
 }
 
 // @thirdparty Begin - FidelityFX-SDK
@@ -119,20 +125,28 @@ bool FfxAdvanceRay(float3 origin, float3 direction, float3 invDirection, float2 
 * FFX SSSR の階層走査 + 使った反復数・終わり方・深度読み出し回数(切り分け用の統計)。終わり方: 最詳細 mip の面を跨いだ(候補ヒット → 呼び手が実深度と厚みで判定)/ 画面外 / 歩数の上限 / wave 残存。
 * FFX は面を跨いだ位置でその都度止まる = 面の裏へ入ったレイがそのまま歩き続けることはない(薄い遮蔽物の背後へ抜けて歩き続けることはない)。
 */
-public bool TraceHiZCounted(HiZTraceParams p, float3 origin, float3 direction, out float2 outHitUv, out float outHitT,
-    out uint outIterations, out uint outCause, out uint outDepthReads)
+public bool TraceHiZCounted(HiZTraceParams p, float3 originIn, float3 direction, out float2 outHitUv, out float outHitT,
+    out uint outIterations, out uint outCause, out uint outDepthReads, out float outSurfaceDistance)
 {
     outHitUv = float2(0.0, 0.0);
     outHitT = 0.0;
     outIterations = 0;
     outCause = kHiZEndOffscreen;
     outDepthReads = 0;
+    outSurfaceDistance = 0.0;
+    const int mostDetailedMip = int(p.mostDetailedMip);
+    // 発射元の深度は最詳細 mip から読む(FFX と同じ。mip 1 なら半解像度セルの最近面 = 面の少し手前から出る)。
+    float3 origin = originIn;
+    if (mostDetailedMip > 0)
+    {
+        origin.z = FfxLoadDepth(p, int2(origin.xy * FfxMipResolution(p, mostDetailedMip)), mostDetailedMip);
+        ++outDepthReads;
+    }
 
     const float3 invDirection = float3(
         direction.x != 0.0 ? 1.0 / direction.x : kFfxFloatMax,
         direction.y != 0.0 ? 1.0 / direction.y : kFfxFloatMax,
         direction.z != 0.0 ? 1.0 / direction.z : kFfxFloatMax);
-    const int mostDetailedMip = 0;
     const int maxMip = int(p.hzbMipCount); // FFX の mip k = Zen の Hi-Z mip k−1。Zen と同じ全段を使う(FFX は 6 で止める)
     int mip = mostDetailedMip;
     float2 mipResolution = FfxMipResolution(p, mip);
@@ -187,14 +201,15 @@ public bool TraceHiZCounted(HiZTraceParams p, float3 origin, float3 direction, o
         outCause = kHiZEndBudget;
         return false;
     }
-    // 最詳細 mip の面を跨いだ → Zen と同じ実深度 + 厚みの判定(レイが面の手前〜厚みの中にあるか)。
-    const int2 pixel = clamp(int2(position.xy * p.screenSize), int2(0, 0), int2(p.screenSize) - 1);
-    const float surface = HiZLoad(p.depthSrv, pixel, 0u);
+    // 最詳細 mip の面を跨いだ → その mip の深度と厚みで判定(レイが面の手前〜厚みの中にあるか)。面との線形距離は呼び手が
+    // 信頼度(1 − smoothstep(0, 厚み, 距離))² に使う(FFX の ValidateHit)。
+    const float surface = FfxLoadDepth(p, int2(position.xy * FfxMipResolution(p, mostDetailedMip)), mostDetailedMip);
     ++outDepthReads;
     const float surfaceLinear = HiZLinearViewZ(p.cameraNear, surface);
     const float rayLinear = HiZLinearViewZ(p.cameraNear, position.z);
     if (surface > 0.0 && rayLinear >= surfaceLinear - 1.0e-4 && rayLinear <= surfaceLinear + p.thickness)
     {
+        outSurfaceDistance = max(rayLinear - surfaceLinear, 0.0);
         outCause = kHiZEndHit;
         return true;
     }

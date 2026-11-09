@@ -55,6 +55,7 @@ namespace zen
 	{
 	public:
 		SsrPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache);
+		~SsrPass();
 
 		SsrPass(const SsrPass&) = delete;
 		SsrPass& operator=(const SsrPass&) = delete;
@@ -132,5 +133,11 @@ namespace zen
 		// 履歴(色/蓄積)は view 状態(ViewportHistory)が所有し、AddPasses が参照で受け取る。
 		HistoryTextureHandles _frameColorHistory{}; // 今グラフの import 結果(AddPasses → capture で共有)
 		bool _colorHistoryImported{ false };
+
+		// レイ生成のブルーノイズ(SsrBlueNoiseTable。128×128 × 2 次元の 8 bit = 32 KB)。初回の AddPasses でステージングから GPU へ写し、以後は SRV で読む。
+		rhi::BufferHandle _blueNoise{};
+		rhi::BufferHandle _blueNoiseStaging{};
+		rhi::PipelineAccess _blueNoiseAccess{ rhi::PipelineAccess::Undefined };
+		bool _blueNoiseUploaded{ false };
 	};
 }

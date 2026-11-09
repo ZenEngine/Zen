@@ -102,7 +102,12 @@ struct SsrConstants
                             // 4096 = 発射側(r = 発射方向が発射元の幾何法線の下・b = 背面棄却かつ発射方向が幾何法線の下)
     uint minTraversalOccupancy; // wave の残存レイ数がこれ以下なら残りを打ち切る(r.SSR.MinTraversalOccupancy。0 = 無効。鏡面は対象外)
     float roughTraceRoughness; // この粗さ以上のレイは歩数の上限を半分(r.SSR.RoughTraceRoughness。> 1 = 無効)
-    uint _padSsr0;          // 末尾は 16 B 境界に揃える(C++ ミラーの size 検査)
+    uint blueNoiseSrv;      // レイ生成の乱数(ByteAddressBuffer。128×128 画素 × 2 次元の 8 bit。r.SSR.BlueNoise。無効 = IGN)
+
+    uint mostDetailedMip;   // 鏡面以外の最詳細 mip(r.SSR.MostDetailedMip。0 = フル解像度 1 = Hi-Z の mip 0。HiZTraceParams::mostDetailedMip)
+    uint thicknessFade;     // 1 = 厚みの信頼度を柔らかく(r.SSR.ThicknessFade。面の奥へ厚みの半分を超えて入った所から 0 へ)0 = 厚みの中は信頼度 1
+    uint _padSsr2;          // 末尾は 16 B 境界に揃える(C++ ミラーの size 検査)
+    uint _padSsr3;
 };
 ConstantBuffer<SsrConstants> gSsr : register(b2);
 
@@ -246,6 +251,7 @@ HiZTraceParams SsrHiZParams(float roughness)
     p.cameraNear = gSsr.nearPlane;
     p.thickness = gSsr.thickness;
     p.minTraversalOccupancy = roughness > 0.02 ? gSsr.minTraversalOccupancy : 0u; // 鏡面(SampleReflectionDirection のミラー帯)は打ち切らない
+    p.mostDetailedMip = roughness > 0.02 ? gSsr.mostDetailedMip : 0u;             // 鏡面はフル解像度で止める(FFX と同じ)
     return p;
 }
 
@@ -269,6 +275,23 @@ SsrHitRecord MissRecord()
 }
 
 /** pixel から 1 本トレースしたヒットレコード(当たらなければ空)。 */
+/** レイ生成の乱数 u ∈ [0,1)²。ブルーノイズの基底値(128×128 × 2 次元)に (frameIndex & 255) × 黄金比を足して回す(FFX SSSR の SampleRandomVector2D)。 */
+float2 SsrRandom2D(int2 pixel)
+{
+    if (gSsr.blueNoiseSrv == kInvalidIndex)
+    {
+        return float2(InterleavedGradientNoise(float2(pixel), gSsr.frameIndex % 64),
+            InterleavedGradientNoise(float2(pixel.yx), (gSsr.frameIndex * 3 + 1) % 64));
+    }
+    ByteAddressBuffer table = (DescriptorHandle<ByteAddressBuffer>)gSsr.blueNoiseSrv;
+    const uint index = ((uint(pixel.y) & 127u) * 128u + (uint(pixel.x) & 127u)) * 2u; // バイト位置(2 次元が隣り合う)
+    const uint word = table.Load(index & ~3u);
+    const uint shift = (index & 3u) * 8u;
+    const float2 base = float2(float((word >> shift) & 0xFFu), float((word >> (shift + 8u)) & 0xFFu));
+    const float golden = 1.61803398875;
+    return frac((base + 0.5) / 256.0 + float(gSsr.frameIndex & 0xFFu) * golden);
+}
+
 SsrHitRecord TraceRay(int2 pixel)
 {
     const float depth = LoadDepth(pixel);
@@ -284,8 +307,9 @@ SsrHitRecord TraceRay(int2 pixel)
     const float3 view = normalize(gSsr.cameraPos - worldPos);
 
     // レイ方向: VNDF サンプル(ミラー方向まわりの GGX ローブ)or ミラー(正典 = ZnShaders.Shading.ReflectionRay)。
+    // 乱数はブルーノイズ(FFX SSSR の表。画素ごとの基底値を黄金比でフレームごとに回す)。表が無ければ IGN。
     float pdf;
-    const float3 rayDir = SampleReflectionDirection(pixel, gSsr.frameIndex, gSsr.stochastic != 0, normal, view, roughness, pdf);
+    const float3 rayDir = SampleReflectionDirectionWithRandom(SsrRandom2D(pixel), gSsr.stochastic != 0, normal, view, roughness, pdf);
     if (dot(rayDir, normal) <= 1.0e-4) // 面の下へ向かうサンプルは棄却
     {
         return MissRecord();
@@ -318,7 +342,8 @@ SsrHitRecord TraceRay(int2 pixel)
     uint iterations;
     uint endCause;
     uint depthReads;
-    const bool hit = TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads);
+    float surfaceDistance;
+    const bool hit = TraceHiZCounted(SsrHiZParams(roughness), origin, direction, hitUv, hitT, iterations, endCause, depthReads, surfaceDistance);
     if ((gSsr.traceAblation & 8192u) != 0)
     {
         // 切り分け: 深度読み出し回数と反復数(r = 0.25 × 読み出し / 128、g = 0.25、b = 0.25 × 反復 / 128)。
@@ -367,11 +392,21 @@ SsrHitRecord TraceRay(int2 pixel)
         return bare;
     }
 
-    // 信頼度: 画面端フェード × 背面ヒット棄却(裏から刺さった見た目のスミア防止)。
+    // FFX の ValidateHit にある「発射元から 2 px 以内のヒットを捨てる」は入れない: 走査が発射元のセルを抜けてから始まるので自己ヒットは
+    // 起きず、入れると床と壁の接線の映り込みが抜ける(SsrPassTest.MirrorReflectionHasNoHoles* で 1〜2% の穴)。
+    // 信頼度: 画面端フェード × 厚みの信頼度 × 背面ヒット棄却(裏から刺さった見た目のスミア防止)。
     const float2 edge = min(hitUv, float2(1.0, 1.0) - hitUv);
     // smoothstep = フェードの両端で傾き 0(線形だと u = 0.07 で傾きが折れ、反射の縁に明暗の筋 = マッハバンドが出る。
     // RendererTests SsrPassTest.ScreenEdgeFadeHasNoStepsReversalsOrKinks)。
     float confidence = smoothstep(0.0, 1.0, min(edge.x, edge.y) / 0.07);
+    // 厚みの縁を柔らかく(FFX の ValidateHit は (1 − smoothstep(0, 厚み, 面との距離))²)。二値だと映り込みが厚みの境で切れる。
+    // Zen は面の奥へ厚みの半分までは 1 のまま(FFX のように 0 から落とすと、深度の段差に正面から当たる普通のヒットでも
+    // セル境界で面の奥に入った分だけ暗くなり、鏡の床の反射に 2% の抜けが出た = SsrPassTest.MirrorReflectionHasNoHolesOrIsolatedOutliers)。
+    if (gSsr.thicknessFade != 0)
+    {
+        const float thicknessConfidence = 1.0 - smoothstep(0.5 * gSsr.thickness, gSsr.thickness, surfaceDistance);
+        confidence *= thicknessConfidence * thicknessConfidence;
+    }
     // ラフネス上限のフェードは resolve が**各画素の**粗さで掛ける(共有したレイで 2×2 に段差を出さない)。
     const int2 hitPixel = int2(hitUv * float2(float(gSsr.width), float(gSsr.height)));
     const float3 hitNormal = LoadNormal(hitPixel);

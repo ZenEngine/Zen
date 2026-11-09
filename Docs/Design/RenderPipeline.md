@@ -911,6 +911,25 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     FFX の走査になった**(薄い遮蔽物の背後へ抜けて歩き続けない)。②(`r.SSR.RoughTraceRoughness`)は歩数を半分にするだけになった
     (セル単位の判定は FFX の走査に含まれる)。SSR 合計 約 0.96ms(Trace 約 0.55)。画の差は上の A/B の通り(lit 32 超 0.42%・
     水面の静止ちらつき 1 割増・杭と舟の映り込みは同じ)。
+- **SSSR の残りの部品を移植(2026-11-09。ユーザー決定「優れている所は移植」)**:
+  - **ブルーノイズ**(`r.SSR.BlueNoise` 既定 1): FFX SDK v1.1.4 の SSSR の表(Heitz の SIGGRAPH 2019 標本器。Owen-scrambled Sobol +
+    スクランブル・タイル)から、prepare_blue_noise_texture が毎フレーム計算する基底値(標本 0・次元 0, 1)を 128×128 × 2 の 8 bit に前計算して
+    埋め込み(`Renderer/Private/Lighting/SsrBlueNoiseTable.cpp`・@thirdparty + 同フォルダの `FidelityFX-SDK.tps`・32 KB)。初回の AddPasses で
+    ステージングから GPU へ写し、トレースが `(v + 0.5) / 256 + (frameIndex & 255) × 黄金比` の小数部で使う(FFX の SampleRandomVector2D)。
+    `SampleReflectionDirectionWithRandom`(ReflectionRay.slang)で乱数を外から渡す。0 = 従来の Interleaved Gradient Noise。
+  - **鏡面以外の最詳細 mip**(`r.SSR.MostDetailedMip`。FFX の既定は 1 = 粗い面のレイは Hi-Z の mip 0 = 半解像度の最近面で止め、発射元の深度も
+    その mip から読む。`HiZTraceParams::mostDetailedMip`。鏡面と水面は 0)。**Zen の既定は 0**: 1 だと Trace 0.56 → 0.50ms(−0.065)だが、
+    止めた位置の法線を全解像度の 1 テクセルから読むので輪郭で別の面の法線を拾い、背面棄却が 20 → 45%(水面 10 → 30%)、水面の SSR 項の
+    平均 55 → 51・非ゼロ 40 → 38%。FFX は denoiser と環境マップの lerp で埋める前提。時間と画の交換なので採用しない(CVar で切替可)。
+  - **厚みの信頼度**(`r.SSR.ThicknessFade` 既定 1): ヒットの信頼度に (1 − smoothstep(厚み/2, 厚み, 面の奥への距離))² を掛ける。FFX の ValidateHit は
+    0 から落とすが、それだと深度の段差に正面から当たる普通のヒット(セル境界で面の奥に入る)まで暗くなり鏡の床に 2% の抜けが出たので、
+    厚みの半分までは 1 にした(`SsrPassTest.MirrorReflectionHasNoHoles*`)。FFX の「発射元から 2 px 以内の自己ヒット棄却」は入れない
+    (走査が発射元のセルを抜けてから始まるので不要で、床と壁の接線の映り込みが抜ける)。
+  - 計測(c01・1080p・AA なし・新既定 = ブルーノイズ + 厚みの信頼度・mip 0): SSR 合計は直前と同じ 0.96ms(ブルーノイズ・厚みの信頼度は時間 0)。
+    画は lit mean|Δ| 1.4・32 超 0.29%(水面 0.56%)、SSR 項の非ゼロ 40.1 → 39.9%・水面の平均 55.3 → 55.2(= 同じ)。
+    静止 5 フレーム差の水面のちらつきはブルーノイズの有無で差なし(AA なし 4.02 対 4.04・TAA 2.61 対 2.63)= この物差しでは効果が見えない。
+    ブルーノイズの利点は蓄積の収束(フレーム間の低食い違い)で、5 フレーム差では測れていない(未確認)。費用 0 なので FFX と同じ既定 1。
+    **TAA 条件の denoiser**: 静止の水面のちらつき 2.78 → 1.81(−35%)、移動中の差 32 超 2.7%・残像なし。denoiser は +0.37ms の画質オプションのまま。
 - **wave の残存レイ数による打ち切り**(`r.SSR.MinTraversalOccupancy`。FFX の min_traversal_occupancy。鏡面は対象外。**既定 4 に採用**):
   4 で Trace 0.71 → 0.63(lit mean|Δ| 1.1・32 超 0.46%・SSR 項 非ゼロ −1.3pt)、8 で 0.57(32 超 1.5%・非ゼロ −3.4pt)。打ち切られるのは
   壁 10% / 水面 4%(4 のとき)。局所と動画の確認(4): 差は水辺(岸沿いの杭・舟の細い映り込み)に集まり、拡大では杭の映り込みがわずかに

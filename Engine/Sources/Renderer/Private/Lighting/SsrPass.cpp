@@ -1,4 +1,6 @@
 #include "SsrPass.h"
+#include "SsrBlueNoiseTable.h"
+#include <cstring>
 #include "../VisBuffer/MeshletCullPass.h" // CameraPositionFromWorldToView
 #include "../Common/SpdPass.h"
 #include <ZnRenderCore/RenderGraph/RenderGraphRegistry.h>
@@ -56,6 +58,16 @@ namespace zen
 		// 既定 4(参照実装と同じ): c01 で Trace 0.71 → 0.63ms。水辺の杭の細い映り込みがわずかに痩せ、静止のちらつきが 1 割増える(§2-1-n)。
 		static CVarInt GCVarSsrMinTraversalOccupancy(u8"r.SSR.MinTraversalOccupancy", 4,
 			u8"SSR の走査: wave でまだ歩いているレイがこの数以下になったら残りをミスにする(0 = 無効。鏡面は対象外。既定 4 = 参照実装と同じ)");
+		// レイ生成の乱数(§2-1-n): 1 = FFX SSSR のブルーノイズ(画素ごとの基底値を黄金比でフレームごとに回す。時間方向の収束が速い) 0 = IGN。
+		static CVarInt GCVarSsrBlueNoise(u8"r.SSR.BlueNoise", 1,
+			u8"SSR のレイ生成の乱数: 1=ブルーノイズ(既定。FFX SSSR の表) 0=Interleaved Gradient Noise");
+		// 鏡面以外の最詳細 mip(§2-1-n ③。FFX の most_detailed_mip)。既定 0: 1(FFX の既定 = 半解像度で止める)は c01 で Trace −0.065ms だが、
+		// 止めた位置の法線を全解像度の 1 テクセルから読むため輪郭で別の面を拾い、背面棄却 20 → 45%・水面の SSR 項 −8%(2026-11-09 の計測)。
+		static CVarInt GCVarSsrMostDetailedMip(u8"r.SSR.MostDetailedMip", 0,
+			u8"SSR の走査で鏡面以外のレイが止まる最詳細 mip: 0=フル解像度の深度(既定) 1=Hi-Z の mip 0(半解像度。参照実装の既定。輪郭で背面棄却が増える)");
+		// 厚みの信頼度(§2-1-n ④。FFX の ValidateHit の柔らかい厚み。Zen は厚みの半分までは 1)。
+		static CVarInt GCVarSsrThicknessFade(u8"r.SSR.ThicknessFade", 1,
+			u8"SSR のヒットの信頼度: 1=面の奥へ厚みの半分を超えて入った所から 0 へ落とす(既定) 0=厚みの中は 1(二値)");
 		// 切り分け用(時間の内訳。画は壊れる。RenderPipeline.md §2-1-n)。
 		static CVarInt GCVarSsrTraceAblation(u8"r.SSR.Debug.TraceAblation", 0,
 			u8"切り分け用の旗の和(0 = 通常): 1=走査せず全部ミス 4=ヒット後の交点色/法線の取得を省く "
@@ -98,10 +110,33 @@ namespace zen
 		}
 	}
 
+	SsrPass::~SsrPass()
+	{
+		if (_blueNoise.IsValid()) { _device.DestroyBuffer(_blueNoise); }
+		if (_blueNoiseStaging.IsValid()) { _device.DestroyBuffer(_blueNoiseStaging); }
+	}
+
 	SsrPass::SsrPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
 		: _device{ device }
 		, _hzb{ device, shaders, psoCache }
 	{
+		// ブルーノイズの表(CPU の定数)を GPU へ。GPU 側は初回の AddPasses で写す(ステージングは Upload ヒープに置いたまま)。
+		{
+			const Span<const uint8_t> table{ SsrBlueNoiseTable() };
+			rhi::BufferDesc desc{};
+			desc.sizeInBytes = table.size();
+			desc.usage = rhi::BufferUsage::ShaderResource | rhi::BufferUsage::CopyDst;
+			desc.memory = rhi::MemoryAccess::GpuOnly;
+			desc.debugName = u8"SsrBlueNoise";
+			_blueNoise = _device.CreateBuffer(desc);
+			rhi::BufferDesc stagingDesc{};
+			stagingDesc.sizeInBytes = table.size();
+			stagingDesc.usage = rhi::BufferUsage::CopySrc;
+			stagingDesc.memory = rhi::MemoryAccess::Upload;
+			stagingDesc.debugName = u8"SsrBlueNoiseStaging";
+			_blueNoiseStaging = _device.CreateBuffer(stagingDesc);
+			std::memcpy(_device.GetMappedAddress(_blueNoiseStaging), table.data(), table.size());
+		}
 		const auto makeComputePipeline = [&](const char* entryPoint, const char8_t* debugName)
 		{
 			rhi::ComputePipelineDesc desc{};
@@ -161,6 +196,36 @@ namespace zen
 		base.traceAblation = static_cast<uint32_t>((std::max)(GCVarSsrTraceAblation.Get(), 0));
 		base.roughTraceRoughness = GCVarSsrRoughTraceRoughness.Get();
 		base.minTraversalOccupancy = static_cast<uint32_t>((std::max)(GCVarSsrMinTraversalOccupancy.Get(), 0));
+		base.mostDetailedMip = GCVarSsrMostDetailedMip.Get() != 0 ? 1u : 0u;
+		base.thicknessFade = GCVarSsrThicknessFade.Get() != 0 ? 1u : 0u;
+		base.blueNoiseSrv = rhi::InvalidBindlessIndex;
+
+		// ---- ブルーノイズの表(初回だけ GPU へ写す。以後は SRV 読み)。 ----
+		const bool useBlueNoise{ GCVarSsrBlueNoise.Get() != 0 && _blueNoise.IsValid() };
+		RGBufferHandle blueNoise{};
+		if (useBlueNoise)
+		{
+			blueNoise = graph.ImportBuffer(u8"SsrBlueNoise", _blueNoise, _device.GetBufferDesc(_blueNoise), _blueNoiseAccess, rhi::PipelineAccess::SrvCompute);
+			_blueNoiseAccess = rhi::PipelineAccess::SrvCompute;
+			if (!_blueNoiseUploaded)
+			{
+				_blueNoiseUploaded = true;
+				struct UploadPassData final
+				{
+					RGBufferWriteAccess dst{};
+				};
+				(void)graph.AddComputePass<UploadPassData>(u8"SsrBlueNoiseUpload",
+					[&](ComputePassBuilder& builder, UploadPassData& data)
+					{
+						data.dst = builder.Write(blueNoise, rhi::PipelineAccess::CopyDst);
+					},
+					[staging = _blueNoiseStaging, bytes = SsrBlueNoiseTable().size()](
+						const RenderGraphRegistry& registry, const UploadPassData& data, rhi::CommandContext& ctx)
+					{
+						ctx.CopyBuffer(registry.GetBuffer(data.dst), 0, staging, 0, bytes);
+					});
+			}
+		}
 		base.varianceSrv = rhi::InvalidBindlessIndex;
 		base.tileFlagsUav = rhi::InvalidBindlessIndex;
 		base.tileListUav = rhi::InvalidBindlessIndex;
@@ -349,6 +414,7 @@ namespace zen
 			RGTextureSRV velocity{}; // 交点の前フレーム色の再投影(無効 = カメラ再投影のみ)
 			RGBufferReadAccess rayList{};
 			RGBufferReadAccess rayArgs{};
+			RGBufferReadAccess blueNoise{};
 		};
 		(void)graph.AddComputePass<TracePassData>(u8"SsrTrace",
 			[&](ComputePassBuilder& builder, TracePassData& data)
@@ -366,11 +432,16 @@ namespace zen
 				}
 				data.rayList = builder.Read(rayList, rhi::PipelineAccess::SrvCompute);
 				data.rayArgs = builder.Read(rayArgs, rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::IndirectArgs);
+				if (useBlueNoise)
+				{
+					data.blueNoise = builder.Read(blueNoise, rhi::PipelineAccess::SrvCompute);
+				}
 			},
-			[device = &_device, pipeline = _tracePipeline, base](
+			[device = &_device, pipeline = _tracePipeline, base, useBlueNoise](
 				const RenderGraphRegistry& registry, const TracePassData& data, rhi::CommandContext& ctx)
 			{
 				ssrgen::gSsrCB constants{ base };
+				constants.blueNoiseSrv = useBlueNoise ? registry.GetSrvIndex(data.blueNoise) : rhi::InvalidBindlessIndex;
 				constants.depthSrv = registry.GetSrvIndex(data.depth);
 				constants.normalSrv = registry.GetSrvIndex(data.normal);
 				constants.rmSrv = registry.GetSrvIndex(data.rm);

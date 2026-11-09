@@ -26,6 +26,14 @@ public float ReflectionVndfPdf(float noh, float nov, float alpha)
 public float3 SampleReflectionDirection(int2 pixel, uint frameIndex, bool stochastic, float3 normal, float3 view, float roughness,
     out float pdf)
 {
+    const float2 u = float2(InterleavedGradientNoise(float2(pixel), frameIndex % 64),
+        InterleavedGradientNoise(float2(pixel.yx), (frameIndex * 3 + 1) % 64));
+    return SampleReflectionDirectionWithRandom(u, stochastic, normal, view, roughness, pdf);
+}
+
+/** 同上。乱数 u ∈ [0,1)² を呼び手が渡す(SSR のブルーノイズなど)。 */
+public float3 SampleReflectionDirectionWithRandom(float2 u, bool stochastic, float3 normal, float3 view, float roughness, out float pdf)
+{
     pdf = 1.0;
     if (stochastic && roughness > 0.02)
     {
@@ -34,8 +42,6 @@ public float3 SampleReflectionDirection(int2 pixel, uint frameIndex, bool stocha
         float3 bitangent;
         BuildOrthonormalBasis(normal, tangent, bitangent);
         const float3 viewTangent = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
-        const float2 u = float2(InterleavedGradientNoise(float2(pixel), frameIndex % 64),
-            InterleavedGradientNoise(float2(pixel.yx), (frameIndex * 3 + 1) % 64));
         const float3 halfTangent = SampleGgxVndf(viewTangent, alpha, u);
         const float3 halfWorld = tangent * halfTangent.x + bitangent * halfTangent.y + normal * halfTangent.z;
         const float noh = saturate(dot(normal, halfWorld));
