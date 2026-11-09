@@ -1675,7 +1675,7 @@ namespace zen
 				const StaticMeshMeshlet& clusterHeader{ headers[c] };
 				const uint32_t vertexCount{ clusterHeader.counts & 0xFFu };
 				const uint32_t triangleCount{ (clusterHeader.counts >> 8) & 0xFFu };
-				if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVertices || triangleCount > kMeshletMaxTriangles)
+				if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVerticesLimit || triangleCount > kMeshletMaxTriangles)
 				{
 					return false;
 				}

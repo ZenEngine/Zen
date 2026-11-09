@@ -112,6 +112,11 @@ namespace zen
 		_hair->EndFrame();        // 髪の速度も同じ(インスタンスの前フレームの変換)
 	}
 
+	RenderMeshSystem& RenderScene::GetRenderMeshSystem() const noexcept
+	{
+		return _system.GetRenderMeshSystem();
+	}
+
 	RenderScene::~RenderScene()
 	{
 		_system.UnregisterScene(*this);

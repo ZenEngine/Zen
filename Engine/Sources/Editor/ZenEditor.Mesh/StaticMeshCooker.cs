@@ -66,7 +66,8 @@ namespace ZenEditor.Core.Assets
                 asset.UseImportedTangents ? 1 : 0, // 既定 0 = cook が MikkTSpace 再計算(派生の真実は cook 側)
                 asset.AggregateLod ? 1u : 0u,      // bit0 = 集合体(植生)LOD
                 (uint)asset.CollisionDefault,      // CollisionDefaultPolicy(C++ と同番号。Collision.md §3-1)
-                0u);                               // cookFlags(bit0 = 描画 strip。profile 配線は未=常に 0)
+                0u,                                // cookFlags(bit0 = 描画 strip。profile 配線は未=常に 0)
+                MeshCookInterop.Lod0KeepRatioOf(asset)); // LOD0 に残す元の三角形の割合(1 = 全部。MeshletCookQuality.md §116.6)
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -77,6 +78,15 @@ namespace ZenEditor.Core.Assets
     /// <summary>mesh cook C ABI との相互運用ヘルパ(guid のバイト順契約はここ 1 箇所)。</summary>
     internal static class MeshCookInterop
     {
+        /// <summary>LOD0 Keep Ratio の有効範囲。下限より小さい値・1 以上・非数は 1(全部)として渡す(native 側も同じ扱い)。</summary>
+        public const float Lod0KeepRatioMin = 0.05f;
+
+        public static float Lod0KeepRatioOf(StaticMeshAsset asset)
+        {
+            float r = asset.Lod0KeepRatio;
+            return float.IsFinite(r) && r >= Lod0KeepRatioMin && r < 1.0f ? r : 1.0f;
+        }
+
         /// <summary>
         /// 永続 Materials 順の guid 配列を 16B×n(Low u64 LE, High u64 LE)へ。
         /// native 側 DecodeGuids(zen::Guid{low,high} の memcpy)とバイト順契約を共有する。
@@ -140,7 +150,8 @@ namespace ZenEditor.Core.Assets
             int useImportedTangents,
             uint meshletFlags,
             uint collisionDefault,
-            uint cookFlags);
+            uint cookFlags,
+            float lod0KeepRatio);
 
         /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
         [StructLayout(LayoutKind.Sequential)]

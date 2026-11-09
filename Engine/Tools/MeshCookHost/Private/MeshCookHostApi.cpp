@@ -10,6 +10,7 @@
 #include <ZnCore/Modules/ModuleManager.h>
 
 #include <cstdint>
+#include <cmath>
 #include <string>
 #include <cstdio>
 #include <cstring>
@@ -70,10 +71,15 @@ namespace
 	// 変種ごとに別の product として焼き直される(派生キャッシュが別の変種の成果物を返さない)。
 	std::string gMeshletCookVariant{};
 
-	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const bool aggregateGeometry)
+	// lod0KeepRatio = 資産の設定(C# StaticMeshAsset.Lod0KeepRatio)。0.05 ≤ r < 1 のときだけ効く(それ以外 = 1 = 全部)。変種(LK<r>)は後から上書きできる。
+	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const bool aggregateGeometry, const float lod0KeepRatio)
 	{
 		zen::MeshletBuildOptions options{ kCookMeshletOptions };
 		options.aggregateGeometry = aggregateGeometry;
+		if (std::isfinite(lod0KeepRatio) && lod0KeepRatio >= 0.05f && lod0KeepRatio < 1.0f)
+		{
+			options.lod0KeepRatio = lod0KeepRatio;
+		}
 		if (!gMeshletCookVariant.empty() && !zen::ApplyMeshletBuildVariant(options, gMeshletCookVariant))
 		{
 			// ZenSetMeshletCookVariant で検証済みなので来ない。来たら既定で焼かず止める(黙って既定にしない)。
@@ -111,6 +117,7 @@ extern "C"
 	// useImportedTangents: 0(既定)= MikkTSpace 接線を cook がここで再計算(派生データの真実は cook 側。
 	// ツール更新の再 cook だけで全メッシュへ反映)/ 1 = ZMGI に焼かれたオーサリング済み接線を採用。
 	// meshletFlags: bit0 = kMeshletFlagAggregateGeometry(植生 = 葉群の面積保存 LOD。Foliage.md M5)。
+	// lod0KeepRatio: LOD0 に残す元の三角形の割合(C# StaticMeshAsset.Lod0KeepRatio。1 = 全部。MeshletCookQuality.md §116.6)。集合体では無視。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗 / 6=slotMap 範囲外。
 	// クック = 検証+slot remap+メッシュレット/LOD 生成。本 DLL の再ビルドは
 	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
@@ -124,7 +131,8 @@ extern "C"
 		int32_t useImportedTangents,
 		uint32_t meshletFlags,
 		uint32_t collisionDefault,
-		uint32_t cookFlags)
+		uint32_t cookFlags,
+		float lod0KeepRatio)
 	{
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
@@ -203,7 +211,7 @@ extern "C"
 			zen::PlatformMisc::WriteToStdErr(
 				u8"[MeshCookHost] 警告: 集合体 cook(aggregateGeometry)は頂点カラー / UV1 を運べないので捨てた\n");
 		}
-		zen::BuildMeshlets(mesh, CookMeshletOptions(aggregateGeometry));
+		zen::BuildMeshlets(mesh, CookMeshletOptions(aggregateGeometry, lod0KeepRatio));
 
 		// アセット identity(GUID)は C# import が確定済み。source envelope から維持する。
 		zen::Guid guid{ zen::Guid::Generate() };
@@ -276,7 +284,7 @@ extern "C"
 		mesh.base.defaultMaterials = DecodeGuids(materialGuids, materialCount);
 		mesh.skeletonGuid = skeleton;
 
-		zen::BuildSkinnedMeshlets(mesh, CookMeshletOptions(false)); // 頂点を動かす簡約は使わない(ウェイトの並列配列)
+		zen::BuildSkinnedMeshlets(mesh, CookMeshletOptions(false, 1.0f)); // 頂点を動かす簡約は使わない(ウェイトの並列配列)
 
 		// 離散 LOD(bulk[1..] = GeometryLod1..。SkinnedMeshLod.md)。LOD も同じ remap+meshlet 生成を通す
 		// (slot は LOD0 と同じ imported 空間で焼かれている=同一 slotMap が正)。
@@ -295,7 +303,7 @@ extern "C"
 			{
 				return 6;
 			}
-			zen::BuildSkinnedMeshlets(lod, CookMeshletOptions(false));
+			zen::BuildSkinnedMeshlets(lod, CookMeshletOptions(false, 1.0f));
 		}
 
 		zen::Guid guid{ zen::Guid::Generate() };

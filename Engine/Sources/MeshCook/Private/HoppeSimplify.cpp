@@ -1,7 +1,14 @@
 #include <ZnMeshCook/HoppeSimplify.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Hal/PlatformInstant.h> // 計測(§112.5)。Windows の実装が min / max のマクロを持ち込むので下で外す(このファイルは std::max({ ... }) を使う)
 #include <ZnCore/Math/MathUtility.h>
+#if defined(max)
+#undef max
+#endif
+#if defined(min)
+#undef min
+#endif
 #include <ZnCore/Misc/ThirdPartyWarnings.h>
 
 ZEN_THIRD_PARTY_INCLUDES_START
@@ -12,6 +19,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <numbers>
 #include <cstdint>
 #include <iterator>
 #include <memory>
@@ -240,6 +248,7 @@ namespace zen::hoppe_simplify_detail
 		Vec3 original{};
 		uint32_t canonical{ 0 };
 		bool locked{ false };
+		bool protect{ false }; // meshopt_SimplifyVertex_Protect: 不連続線の上にあれば、その線に沿った辺でだけ端点へ潰れる(§97)
 		bool nonManifoldLocked{ false }; // 3 枚以上が使う辺の端点として固定した(Lock ではない。止まったら外す)
 		bool boundary{ false }; // 入力で開いた縁か不連続線の上(診断)
 		bool alive{ true };
@@ -300,7 +309,9 @@ namespace zen::hoppe_simplify_detail
 		{
 			const double off{ a[1] * a[1] + a[2] * a[2] + a[5] * a[5] };
 			const double diag{ a[0] * a[0] + a[4] * a[4] + a[8] * a[8] };
-			if (!(off > 1.0e-30 * diag))
+			// 収束の判定。1e-30(= 倍精度の ε² の近く)だと丸めの雑音で下がりきらず毎回 32 回まで回っていた(§112.5: 配置の時間の半分)。
+			// 1e-24(非対角 ÷ 対角 の 2 乗 = 固有値の相対誤差 ~1e-12)で止める。
+			if (!(off > 1.0e-24 * diag))
 			{
 				break;
 			}
@@ -434,6 +445,13 @@ namespace zen::hoppe_simplify_detail
 
 		void RunQueue(const size_t targetIndexCount)
 		{
+			const PlatformInstant total{ PlatformInstant::Now() };
+			RunQueueBody(targetIndexCount);
+			_profileTotal += total.ElapsedAsSeconds();
+		}
+
+		void RunQueueBody(const size_t targetIndexCount)
+		{
 			while (_aliveTriangles * 3 > targetIndexCount && !_heap.empty())
 			{
 				if (_hook != nullptr && _hook->candidates > 1 && _aliveTriangles * 3 <= _hook->startIndexCount)
@@ -444,15 +462,23 @@ namespace zen::hoppe_simplify_detail
 					}
 					continue;
 				}
+				_profileHeapMax = std::max<uint64_t>(_profileHeapMax, _heap.size());
 				const Candidate top{ _heap.top() };
 				_heap.pop();
+				++_profilePops;
 				if (!_positions[top.a].alive || !_positions[top.b].alive
 					|| _positions[top.a].version != top.versionA || _positions[top.b].version != top.versionB)
 				{
+					++_profileStalePops;
 					continue;
 				}
-				CollapsePlan plan{};
-				EvaluateCollapse(top.a, top.b, plan);
+				CollapsePlan& plan{ _scratchResultPlan }; // §112.5: 使い回し(Collapse の後は使わない。作り直しの PushCandidate も同じ入れ物を使う)
+				{
+					const PlatformInstant start{ PlatformInstant::Now() };
+					EvaluateCollapse(top.a, top.b, plan);
+					_profileEvaluate += start.ElapsedAsSeconds();
+					++_profileEvaluations;
+				}
 				if (!plan.valid)
 				{
 					continue;
@@ -463,11 +489,18 @@ namespace zen::hoppe_simplify_detail
 					_heap.push(Candidate{ plan.cost, top.a, top.b, top.versionA, top.versionB });
 					continue;
 				}
-				Collapse(top.a, top.b, plan);
+				RecordTrace(top.a, top.b, plan);
+				{
+					const PlatformInstant start{ PlatformInstant::Now() };
+					Collapse(top.a, top.b, plan);
+					InvalidateBoundaryAround(_kept); // §112.6: 残る位置とその輪の縁の数を捨てる(積み直しの評価より前)
+					_profileCollapse += start.ElapsedAsSeconds();
+				}
 				_maxShape2 = std::max(_maxShape2, plan.shape2);
 				_maxAttribute2 = std::max(_maxAttribute2, plan.attribute2);
 				_maxTotal2 = std::max(_maxTotal2, plan.total2);
 				_maxRemoved2 = std::max(_maxRemoved2, plan.removed2);
+				const PlatformInstant requeueStart{ PlatformInstant::Now() };
 				if (_settings.quadricUpdate == HoppeQuadricUpdate::Memoryless)
 				{
 					RecomputeAround(_kept); // 残る位置と隣の二次形式を今の面から作り直し、候補を積み直す
@@ -476,6 +509,7 @@ namespace zen::hoppe_simplify_detail
 				{
 					PushCandidatesOf(_kept);
 				}
+				_profileRecompute += requeueStart.ElapsedAsSeconds();
 			}
 		}
 
@@ -566,6 +600,7 @@ namespace zen::hoppe_simplify_detail
 			}
 			const Pooled& chosen{ pool[best] };
 			Collapse(chosen.top.a, chosen.top.b, chosen.plan);
+			InvalidateBoundaryAround(_kept); // §112.6
 			_maxShape2 = std::max(_maxShape2, chosen.plan.shape2);
 			_maxAttribute2 = std::max(_maxAttribute2, chosen.plan.attribute2);
 			_maxTotal2 = std::max(_maxTotal2, chosen.plan.total2);
@@ -735,6 +770,16 @@ namespace zen::hoppe_simplify_detail
 			result.appendedVertices = _appended;
 			result.nonManifoldLockedPositions = _nonManifoldLocked;
 			result.relaxedTopology = _relaxed;
+			result.profileEvaluateSeconds = _profileEvaluate;
+			result.profileRecomputeSeconds = _profileRecompute;
+			result.profileCollapseSeconds = _profileCollapse;
+			result.traces = _traces;
+			result.profileTotalSeconds = _profileTotal;
+			result.profileEvaluations = _profileEvaluations;
+			result.profilePops = _profilePops;
+			result.profileStalePops = _profileStalePops;
+			result.profileHeapMaxSize = _profileHeapMax;
+			for (uint32_t i = 0; i < 4; ++i) { result.profileEvaluatePhaseSeconds[i] = _profilePhase[i]; }
 			result.inputMeanEdge = _meanEdge;
 			result.inputUvDensity = _uvDensity;
 			result.usedMeanEdge = _settings.normalScale > 0.0f ? _weights[0] / static_cast<double>(_settings.normalScale) : 0.0;
@@ -797,6 +842,7 @@ namespace zen::hoppe_simplify_detail
 				wedge.locked = (flags & meshopt_SimplifyVertex_Lock) != 0;
 				LoadAttributes(global, wedge);
 				_positions[wedge.pos].locked |= wedge.locked;
+				_positions[wedge.pos].protect |= (flags & meshopt_SimplifyVertex_Protect) != 0;
 				_positions[wedge.pos].wedges.push_back(wedge.remap);
 				wedgeOfGlobal[global] = wedge.remap;
 				_wedges.push_back(std::move(wedge));
@@ -1081,6 +1127,11 @@ namespace zen::hoppe_simplify_detail
 			std::vector<uint32_t> tris{};
 			for (const uint32_t t : _positions[kept].tris)
 			{
+				// §112: kept に触れる面は縮約で位置か属性が変わったのでキャッシュを捨てる(輪の他の面は触れていないので前回の値のまま)。
+				if (!_faceCache.empty())
+				{
+					_faceCache[t].state = 0;
+				}
 				if (!_triangles[t].alive)
 				{
 					continue;
@@ -1121,7 +1172,7 @@ namespace zen::hoppe_simplify_detail
 				const uint32_t r0{ Root(tri.w[0]) }, r1{ Root(tri.w[1]) }, r2{ Root(tri.w[2]) };
 				PlaneQuadric plane{};
 				WedgeQuadric q{};
-				if (!FaceQuadric(r0, r1, r2, plane, q))
+				if (!CachedFaceQuadric(t, r0, r1, r2, plane, q))
 				{
 					continue;
 				}
@@ -1198,14 +1249,46 @@ namespace zen::hoppe_simplify_detail
 							}
 							return UINT32_MAX;
 						};
-						if (!SameAttributes(rootAt(edgeTris[0], pos), rootAt(edgeTris[1], pos))
-							|| !SameAttributes(rootAt(edgeTris[0], other), rootAt(edgeTris[1], other)))
+						if (SeamConstraintWanted(edgeTris[0], edgeTris[1], rootAt(edgeTris[0], pos), rootAt(edgeTris[1], pos), rootAt(edgeTris[0], other), rootAt(edgeTris[1], other)))
 						{
 							AddEdgeConstraintTo(pos, pos, other, edgeTris[0], static_cast<double>(_settings.seamWeight));
 							AddEdgeConstraintTo(pos, pos, other, edgeTris[1], static_cast<double>(_settings.seamWeight));
 						}
 					}
 				}
+			}
+			if (_settings.memorylessRequeueRingEdges)
+			{
+				// @thirdparty Begin - MeshProcessingLibrary
+				// 再評価の範囲の規則は Mesh Processing Library(Hugues Hoppe / Microsoft、MIT。progs/MeshSimplify/MeshSimplify.cpp の affectpq = 2 =
+				// 縮約後に費用を更新する辺 = 残る頂点の辺と、その周りの面の対辺)を基にした。コードは写していない(規則だけ)。
+				// Copyright (c) Microsoft Corporation. MIT License(全文 = 同じフォルダの MeshProcessingLibrary.tps)。
+				// §112.4(opt-in): 積み直すのは kept の辺と、kept 周りの面の対辺(輪の中の辺)だけ。輪の位置から外へ出る辺は取り出し時の再評価に任せる。
+				++_positions[kept].version;
+				PushCandidatesOf(kept);
+				for (const uint32_t t : _positions[kept].tris)
+				{
+					if (!_triangles[t].alive) { continue; }
+					uint32_t others[2]{ UINT32_MAX, UINT32_MAX };
+					uint32_t count{ 0 };
+					for (const uint32_t w : _triangles[t].w)
+					{
+						const uint32_t pos{ _wedges[Root(w)].pos };
+						if (pos != kept && count < 2) { others[count++] = pos; }
+					}
+					if (count == 2 && others[0] != others[1]) { PushCandidate(std::min(others[0], others[1]), std::max(others[0], others[1])); }
+				}
+				return;
+				// @thirdparty End - MeshProcessingLibrary
+			}
+			if (_settings.memorylessLazyRequeue)
+			{
+				// §112.2(opt-in): 輪の候補は積み直さない。輪の位置の二次形式は変わったが、ヒープの候補は取り出すときに今の二次形式で評価し直す
+				// (費用が上がっていれば積み直す = 主ループの既存の規則)ので、順序の誤差(費用が下がった候補が遅れて出る)と引き換えに評価の回数を減らす。
+				// kept は位相(隣)が変わったので従来どおり版を上げて積み直す。
+				++_positions[kept].version;
+				PushCandidatesOf(kept);
+				return;
 			}
 			for (const uint32_t pos : ring)
 			{
@@ -1239,13 +1322,44 @@ namespace zen::hoppe_simplify_detail
 			_positions[target].constraint.AddPlane(plane, -Dot3(plane, pa), weight);
 		}
 
+		// 面 t の二次形式(キャッシュ経由。Memoryless かつ設定が有効なときだけキャッシュを持つ)。false = 退化。
+		[[nodiscard]] bool CachedFaceQuadric(const uint32_t t, const uint32_t r0, const uint32_t r1, const uint32_t r2, PlaneQuadric& plane, WedgeQuadric& q)
+		{
+			if (_faceCache.empty())
+			{
+				return FaceQuadric(r0, r1, r2, plane, q);
+			}
+			FaceCache& cache{ _faceCache[t] };
+			if (cache.state == 0)
+			{
+				++_faceCacheMisses;
+				cache.state = FaceQuadric(r0, r1, r2, cache.plane, cache.q) ? 1 : 2;
+			}
+			else
+			{
+				++_faceCacheHits;
+			}
+			if (cache.state == 2)
+			{
+				return false;
+			}
+			plane = cache.plane;
+			q = cache.q;
+			return true;
+		}
+
 		void BuildQuadrics()
 		{
-			for (const Triangle& tri : _triangles)
+			if (_settings.quadricUpdate == HoppeQuadricUpdate::Memoryless && _settings.memorylessFaceCache)
 			{
+				_faceCache.assign(_triangles.size(), FaceCache{});
+			}
+			for (uint32_t t = 0; t < static_cast<uint32_t>(_triangles.size()); ++t)
+			{
+				const Triangle& tri{ _triangles[t] };
 				PlaneQuadric plane{};
 				WedgeQuadric q{};
-				if (!FaceQuadric(tri.w[0], tri.w[1], tri.w[2], plane, q))
+				if (!CachedFaceQuadric(t, tri.w[0], tri.w[1], tri.w[2], plane, q))
 				{
 					continue;
 				}
@@ -1308,7 +1422,7 @@ namespace zen::hoppe_simplify_detail
 				else
 				{
 					const uint32_t t0{ edges[i].tri }, t1{ edges[i + 1].tri };
-					if (!SameAttributes(WedgeAt(t0, a), WedgeAt(t1, a)) || !SameAttributes(WedgeAt(t0, b), WedgeAt(t1, b)))
+					if (SeamConstraintWanted(t0, t1, WedgeAt(t0, a), WedgeAt(t1, a), WedgeAt(t0, b), WedgeAt(t1, b)))
 					{
 						AddEdgeConstraint(a, b, t0, static_cast<double>(_settings.seamWeight));
 						AddEdgeConstraint(a, b, t1, static_cast<double>(_settings.seamWeight));
@@ -1348,6 +1462,56 @@ namespace zen::hoppe_simplify_detail
 				}
 			}
 			return true;
+		}
+
+		// 2 面の二面角(度。面の法線の間の角)。§110: 継ぎ目の拘束を「本当の硬い辺」(二面角が settings.seamConstraintMinDegrees 以上)に限るための判定。
+		[[nodiscard]] double DihedralDegrees(const uint32_t t0, const uint32_t t1) const
+		{
+			const auto normalOf = [&](const uint32_t t)
+			{
+				const Triangle& tri{ _triangles[t] };
+				return Cross3(Sub3(_positions[_wedges[tri.w[1]].pos].p, _positions[_wedges[tri.w[0]].pos].p),
+					Sub3(_positions[_wedges[tri.w[2]].pos].p, _positions[_wedges[tri.w[0]].pos].p));
+			};
+			const Vec3 n0{ normalOf(t0) }, n1{ normalOf(t1) };
+			const double l{ std::sqrt(Dot3(n0, n0) * Dot3(n1, n1)) };
+			if (!(l > 0.0))
+			{
+				return 0.0;
+			}
+			const double c{ std::clamp(Dot3(n0, n1) / l, -1.0, 1.0) };
+			return std::acos(c) * (180.0 / std::numbers::pi);
+		}
+
+		[[nodiscard]] bool SeamConstraintApplies(const uint32_t t0, const uint32_t t1) const
+		{
+			return _settings.seamConstraintMinDegrees <= 0.0f || DihedralDegrees(t0, t1) >= static_cast<double>(_settings.seamConstraintMinDegrees);
+		}
+
+		// 法線以外の属性(UV0 / 色 / UV1 = s[3..])が違うか(法線だけの継ぎ目と UV の継ぎ目を分ける。§110.5)。
+		[[nodiscard]] bool DiffersInNonNormalAttributes(const uint32_t x, const uint32_t y) const
+		{
+			if (x == y) { return false; }
+			if (x == UINT32_MAX || y == UINT32_MAX) { return true; }
+			for (uint32_t j = 3; j < _m; ++j)
+			{
+				if (_wedges[x].s[j] != _wedges[y].s[j]) { return true; }
+			}
+			return false;
+		}
+
+		// 不連続線 (a, b)(面 t0 / t1、両端のウェッジ x0/x1・y0/y1)に継ぎ目の拘束を掛けるか。
+		// - 属性が同じなら掛けない。UV / 色 / UV1 が違う(= テクスチャの継ぎ目)なら常に掛ける(外すと UV がずれて法線マップの画が変わる。§110.5 の壁)。
+		// - 法線だけが違う(硬い辺)なら、seamConstraintUvOnly が true のときは二面角の門(seamConstraintMinDegrees > 0 のときだけ)を通る辺だけ、
+		//   false のときは従来どおり(門があれば門を通る辺だけ)。
+		[[nodiscard]] bool SeamConstraintWanted(const uint32_t t0, const uint32_t t1, const uint32_t x0, const uint32_t x1, const uint32_t y0, const uint32_t y1) const
+		{
+			const bool differs{ !SameAttributes(x0, x1) || !SameAttributes(y0, y1) };
+			if (!differs) { return false; }
+			const bool uvDiffers{ DiffersInNonNormalAttributes(x0, x1) || DiffersInNonNormalAttributes(y0, y1) };
+			if (uvDiffers) { return true; }
+			if (_settings.seamConstraintUvOnly && _settings.seamConstraintMinDegrees <= 0.0f) { return false; }
+			return SeamConstraintApplies(t0, t1);
 		}
 
 		void AddEdgeConstraint(const uint32_t a, const uint32_t b, const uint32_t t, const double scale)
@@ -1439,8 +1603,13 @@ namespace zen::hoppe_simplify_detail
 
 		void PushCandidate(const uint32_t a, const uint32_t b)
 		{
-			CollapsePlan plan{};
-			EvaluateCollapse(a, b, plan);
+			CollapsePlan& plan{ _scratchResultPlan }; // §112.5: 使い回し
+			{
+				const PlatformInstant start{ PlatformInstant::Now() };
+				EvaluateCollapse(a, b, plan);
+				_profileEvaluate += start.ElapsedAsSeconds();
+				++_profileEvaluations;
+			}
 			if (!plan.valid)
 			{
 				return;
@@ -1451,7 +1620,8 @@ namespace zen::hoppe_simplify_detail
 		// ウェッジの組: 消える三角形(a と b を持つ)に a 側と b 側の両方が乗っていれば 1 つにまとめる(Hoppe 1999 §5)。相手のないウェッジは単独。
 		void BuildGroups(const uint32_t a, const uint32_t b, CollapsePlan& plan) const
 		{
-			std::vector<uint32_t> members{};
+			std::vector<uint32_t>& members{ _scratchMembers }; // §112.5: 評価ごとの確保を避ける(使い回し)
+			members.clear();
 			for (const uint32_t pos : { a, b })
 			{
 				for (const uint32_t w : _positions[pos].wedges)
@@ -1462,10 +1632,14 @@ namespace zen::hoppe_simplify_detail
 					}
 				}
 			}
-			std::vector<uint32_t> group(members.size());
+			std::vector<uint32_t>& group{ _scratchGroup };
+			group.assign(members.size(), 0);
+			std::vector<unsigned char>& hasLocked{ _scratchHasLocked }; // 根ごと: その組に固定(Lock)のウェッジがあるか
+			hasLocked.assign(members.size(), 0);
 			for (uint32_t i = 0; i < members.size(); ++i)
 			{
 				group[i] = i;
+				hasLocked[i] = _wedges[members[i]].locked ? 1 : 0;
 			}
 			const auto indexOf = [&](const uint32_t w) -> uint32_t
 			{
@@ -1517,12 +1691,17 @@ namespace zen::hoppe_simplify_detail
 				}
 				const uint32_t ra{ find(ia) };
 				const uint32_t rb{ find(ib) };
-				if (ra != rb)
+				// 固定(Lock)のウェッジ同士は 1 つにまとめない(§97): 固定の位置の属性の違う複製(継ぎ目の両側)を 1 つに束ねると、固定の頂点の
+				// 属性が変わって(片方が出力から消えて)隣のグループと食い違う。自由なウェッジは先に出会った固定の組に付く。
+				if (ra != rb && !(hasLocked[ra] != 0 && hasLocked[rb] != 0))
 				{
-					group[std::max(ra, rb)] = std::min(ra, rb);
+					const uint32_t root{ std::min(ra, rb) }, child{ std::max(ra, rb) };
+					group[child] = root;
+					hasLocked[root] |= hasLocked[child];
 				}
 			}
-			std::vector<uint32_t> groupIndex(members.size(), UINT32_MAX);
+			std::vector<uint32_t>& groupIndex{ _scratchGroupIndex };
+			groupIndex.assign(members.size(), UINT32_MAX);
 			for (uint32_t i = 0; i < members.size(); ++i)
 			{
 				const uint32_t r{ find(i) };
@@ -1791,7 +1970,13 @@ namespace zen::hoppe_simplify_detail
 		// リンク条件(Dey ら 1999): a と b の共通の隣が消える三角形の第 3 頂点だけなら、縮約は位相を保つ。
 		[[nodiscard]] bool ViolatesLinkCondition(const uint32_t a, const uint32_t b) const
 		{
-			std::vector<uint32_t> neighboursA{}, neighboursB{}, thirds{};
+			// §112.5: 評価ごとの確保を避ける(作業用の配列を使い回す。clear は容量を保つ)。
+			std::vector<uint32_t>& neighboursA{ _scratchNeighboursA };
+			std::vector<uint32_t>& neighboursB{ _scratchNeighboursB };
+			std::vector<uint32_t>& thirds{ _scratchThirds };
+			neighboursA.clear();
+			neighboursB.clear();
+			thirds.clear();
 			const auto collect = [&](const uint32_t pos, const uint32_t other, std::vector<uint32_t>& out)
 			{
 				for (const uint32_t t : _positions[pos].tris)
@@ -2100,10 +2285,46 @@ namespace zen::hoppe_simplify_detail
 				? EdgeKind::Interior : EdgeKind::Seam;
 		}
 
-		// 位置 pos に触れる開いた縁・不連続線の辺の数(今の三角形で)。
+		// 位置 pos に触れる開いた縁・不連続線の辺の数(今の三角形で)。§112.6: 位置ごとにキャッシュし、縮約で変わった輪の位置だけ無効にする
+		// (InvalidateBoundaryAround)。結果は計算し直したものと同じ。
 		[[nodiscard]] BoundaryCounts CountBoundaryEdges(const uint32_t pos) const
 		{
-			std::vector<uint32_t> neighbours{};
+			if (_boundaryCacheValid.size() != _positions.size())
+			{
+				_boundaryCacheValid.assign(_positions.size(), 0);
+				_boundaryCache.assign(_positions.size(), BoundaryCounts{});
+			}
+			if (_boundaryCacheValid[pos])
+			{
+				return _boundaryCache[pos];
+			}
+			const BoundaryCounts counts{ ComputeBoundaryEdges(pos) };
+			_boundaryCache[pos] = counts;
+			_boundaryCacheValid[pos] = 1;
+			return counts;
+		}
+
+		// 縮約で三角形が変わった位置(kept とその輪)の縁の数のキャッシュを捨てる。
+		void InvalidateBoundaryAround(const uint32_t pos)
+		{
+			if (_boundaryCacheValid.empty())
+			{
+				return;
+			}
+			_boundaryCacheValid[pos] = 0;
+			for (const uint32_t t : _positions[pos].tris)
+			{
+				for (const uint32_t w : _triangles[t].w)
+				{
+					_boundaryCacheValid[_wedges[Root(w)].pos] = 0;
+				}
+			}
+		}
+
+		[[nodiscard]] BoundaryCounts ComputeBoundaryEdges(const uint32_t pos) const
+		{
+			std::vector<uint32_t>& neighbours{ _scratchBoundaryNeighbours };
+			neighbours.clear();
 			for (const uint32_t t : _positions[pos].tris)
 			{
 				if (!_triangles[t].alive)
@@ -2260,7 +2481,12 @@ namespace zen::hoppe_simplify_detail
 
 		void EvaluateCollapse(const uint32_t a, const uint32_t b, CollapsePlan& plan) const
 		{
-			plan = CollapsePlan{};
+			plan.groups.clear(); // 使い回しの入れ物の容量を保ったまま空にする(CollapsePlan{} の代入だと容量を捨てる)
+			plan.removeTriangles.clear();
+			plan.p = Vec3{};
+			plan.cost = plan.shape2 = plan.attribute2 = plan.total2 = plan.removed2 = 0.0;
+			plan.valid = false;
+			const PlatformInstant phase0{ PlatformInstant::Now() }; // §112.5 の内訳(早期 return の分は数えない)
 			const Position& pa{ _positions[a] };
 			const Position& pb{ _positions[b] };
 			if (pa.locked && pb.locked)
@@ -2302,25 +2528,37 @@ namespace zen::hoppe_simplify_detail
 				}
 				RemovedTriangleExtent(a, b, removedArea, removedRadius2);
 			}
+			_profilePhase[0] += phase0.ElapsedAsSeconds();
+			const PlatformInstant phase1{ PlatformInstant::Now() };
 			CollapsePlan base{};
 			BuildGroups(a, b, base);
 			if (base.groups.empty())
 			{
 				return;
 			}
-			std::vector<WedgeQuadric> quadrics(base.groups.size());
+			std::vector<WedgeQuadric>& quadrics{ _scratchQuadrics }; // §112.5: 使い回し(WedgeQuadric は大きいので確保が目立つ)
+			quadrics.resize(base.groups.size());
 			for (uint32_t g = 0; g < base.groups.size(); ++g)
 			{
 				quadrics[g] = GroupQuadric(base.groups[g]);
 			}
+			_profilePhase[1] += phase1.ElapsedAsSeconds();
+			const PlatformInstant phase2{ PlatformInstant::Now() };
 			// 端点の候補: 動けない側(Lock)・開いた縁の上で縁に沿わない側は動かさない(開いた縁は縁の辺に沿ってだけ潰す)。
 			// 不連続線(継ぎ目・硬いエッジ)は端点の候補では固定しない(またいだ分は属性と拘束の二次形式の費用に入る)。
 			const EdgeKind edgeKind{ ClassifyEdge(a, b) };
 			const BoundaryCounts countA{ CountBoundaryEdges(a) };
 			const BoundaryCounts countB{ CountBoundaryEdges(b) };
-			const bool aMayMove{ !pa.locked && (countA.open == 0 || edgeKind == EdgeKind::Open) };
-			const bool bMayMove{ !pb.locked && (countB.open == 0 || edgeKind == EdgeKind::Open) };
-			std::vector<Vec3> candidates{};
+			// Protect(meshopt_SimplifyVertex_Protect。§97): 不連続線の上の位置は、その線に沿った辺(Seam)でだけ端点へ動く。開いた縁と重なる端は動かない。
+			// 線の上でなければ効かない(meshoptimizer の Permissive + Protect と同じ: 継ぎ目をまたぐ縮約だけを頂点ごとに禁じる)。
+			const bool aProtected{ pa.protect && countA.seam > 0 };
+			const bool bProtected{ pb.protect && countB.seam > 0 };
+			const bool aMayMove{ !pa.locked && (countA.open == 0 || edgeKind == EdgeKind::Open)
+				&& (!aProtected || (edgeKind == EdgeKind::Seam && countA.open == 0)) };
+			const bool bMayMove{ !pb.locked && (countB.open == 0 || edgeKind == EdgeKind::Open)
+				&& (!bProtected || (edgeKind == EdgeKind::Seam && countB.open == 0)) };
+			std::vector<Vec3>& candidates{ _scratchCandidates }; // §112.5: 使い回し
+			candidates.clear();
 			if (bMayMove)
 			{
 				candidates.push_back(pa.p); // b が a へ
@@ -2340,7 +2578,16 @@ namespace zen::hoppe_simplify_detail
 				const bool alongLine{ (count.open > 0 && edgeKind == EdgeKind::Open) || (count.open == 0 && edgeKind == EdgeKind::Seam) };
 				return alongLine && count.open + count.seam <= 2;
 			};
-			if (_settings.optimalPlacement && aMayMove && bMayMove && lineEndpointOk(countA) && lineEndpointOk(countB))
+			const bool lineA{ lineEndpointOk(countA) };
+			const bool lineB{ lineEndpointOk(countB) };
+			_lastGate = (pa.locked ? 1u : 0u) | (pb.locked ? 2u : 0u) | (aProtected ? 4u : 0u) | (bProtected ? 8u : 0u) | (lineA ? 0u : 16u) | (lineB ? 0u : 32u)
+				| (_settings.optimalPlacement ? 0u : 512u);
+			_lastOptimalCost = -1.0;
+			size_t optimalIndex{ SIZE_MAX };
+			// §115.3: 線から線へ渡る辺(両端が不連続線の上・辺はどの線にも沿わない = 帯の幅方向)だけ最適解を許す版(HOL2)。
+			const bool betweenLines{ countA.seam + countA.open > 0 && countB.seam + countB.open > 0 && edgeKind == EdgeKind::Interior };
+			const bool acrossOk{ _settings.optimalAcrossLines && (!_settings.optimalAcrossLinesOnlyBetweenLines || betweenLines) };
+			if (_settings.optimalPlacement && aMayMove && bMayMove && !aProtected && !bProtected && (acrossOk || (lineA && lineB)))
 			{
 				// 属性を消去した位置の縮約形 K と r(固定の組は属性を固定値で代入)+ 開いた縁・不連続線の拘束。
 				Mat3 k{};
@@ -2454,23 +2701,30 @@ namespace zen::hoppe_simplify_detail
 				}
 				if (inside)
 				{
+					optimalIndex = candidates.size();
 					candidates.push_back(optimal);
 				}
 				else
 				{
 					++_rejectedOptimal;
+					_lastGate |= 64u;
 				}
 				candidates.push_back(mid);
 			}
-			CollapsePlan best{};
+			_profilePhase[2] += phase2.ElapsedAsSeconds();
+			const PlatformInstant phase3{ PlatformInstant::Now() };
+			CollapsePlan& best{ _scratchBest }; // §112.5: 候補ごとの計画の複製を使い回す(代入は容量を保つ。best と trial は swap で入れ替える)
 			bool haveBest{ false };
-			for (const Vec3& p : candidates)
+			for (size_t candidateIndex = 0; candidateIndex < candidates.size(); ++candidateIndex)
 			{
+				const Vec3& p{ candidates[candidateIndex] };
 				if (FlipsTriangles(a, b, p))
 				{
+					if (candidateIndex == optimalIndex) { _lastGate |= 128u; }
 					continue;
 				}
-				CollapsePlan trial{ base };
+				CollapsePlan& trial{ _scratchTrial };
+				trial = base;
 				trial.p = p;
 				double total{ 0.0 };
 				double weight{ 0.0 };
@@ -2500,6 +2754,7 @@ namespace zen::hoppe_simplify_detail
 				{
 					continue;
 				}
+				if (candidateIndex == optimalIndex) { _lastOptimalCost = trial.cost; }
 				const double area{ weight > 0.0 ? weight : 1.0 };
 				// 面内で縁・不連続線がずれても面の二次誤差は 0 になりうる。拘束も同じ面積で割り、形と合計の下限にする。
 				// 拘束の重みを含む推定値(距離の上界ではない)。属性の項や面積の分母には足さない。
@@ -2517,36 +2772,104 @@ namespace zen::hoppe_simplify_detail
 				trial.attribute2 = std::max(0.0, total - shape) / area;
 				if (!haveBest || trial.cost < best.cost)
 				{
-					best = std::move(trial);
+					std::swap(best, trial);
 					haveBest = true;
 				}
 			}
+			_profilePhase[3] += phase3.ElapsedAsSeconds();
 			if (!haveBest)
 			{
 				return;
 			}
-			plan = std::move(best);
+			if (optimalIndex != SIZE_MAX && _lastOptimalCost >= 0.0 && best.cost < _lastOptimalCost) { _lastGate |= 256u; }
+			plan = best; // 複製(plan が使い回しの入れ物なら容量を保つ)。best は次の評価でも使い回す
 			plan.valid = true;
+		}
+
+		// §115.2(診断): 端点が traceBox の中にある縮約を記録する(適用の直前に呼ぶ = 位置は縮約前)。箱が無効(min > max)なら何もしない。
+		void RecordTrace(const uint32_t a, const uint32_t b, const CollapsePlan& plan)
+		{
+			++_traceOrder;
+			const float* lo{ _settings.traceBoxMin };
+			const float* hi{ _settings.traceBoxMax };
+			if (lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2])
+			{
+				return;
+			}
+			const Vec3& pa{ _positions[a].p };
+			const Vec3& pb{ _positions[b].p };
+			const auto inside = [&](const Vec3& q) {
+				const double x{ q[0] + _center[0] }, y{ q[1] + _center[1] }, z{ q[2] + _center[2] };
+				return x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2];
+			};
+			if (!inside(pa) && !inside(pb))
+			{
+				return;
+			}
+			HoppeCollapseTrace t{};
+			t.order = _traceOrder;
+			for (uint32_t k = 0; k < 3; ++k)
+			{
+				// 位置はグループの中心 _center からの相対なので、メッシュ空間へ戻して記録する(箱の判定も同じ)。
+				t.a[k] = static_cast<float>(pa[k] + _center[k]);
+				t.b[k] = static_cast<float>(pb[k] + _center[k]);
+				t.p[k] = static_cast<float>(plan.p[k] + _center[k]);
+			}
+			t.cost = static_cast<float>(plan.cost);
+			t.shape2 = static_cast<float>(plan.shape2);
+			t.attribute2 = static_cast<float>(plan.attribute2);
+			t.removed2 = static_cast<float>(plan.removed2);
+			t.removal = plan.removeTriangles.empty() ? 0u : 1u;
+			const auto same = [](const Vec3& x, const Vec3& y) { return std::abs(x[0] - y[0]) + std::abs(x[1] - y[1]) + std::abs(x[2] - y[2]) < 1.0e-9; };
+			const Vec3 mid{ 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2]) };
+			t.placement = same(plan.p, pa) ? 1u : same(plan.p, pb) ? 2u : same(plan.p, mid) ? 3u : 0u;
+			t.wedgesA = static_cast<uint32_t>(_positions[a].wedges.size());
+			t.wedgesB = static_cast<uint32_t>(_positions[b].wedges.size());
+			t.optimalGate = _lastGate;
+			t.optimalCost = static_cast<float>(_lastOptimalCost);
+			_traces.push_back(t);
 		}
 
 		void Collapse(const uint32_t a, const uint32_t b, const CollapsePlan& plan)
 		{
 			if (!plan.removeTriangles.empty())
 			{
+				// 部品の全頂点(a・b だけでなく)の三角形の一覧を詰め、版を進めて古い候補を捨て、三角形を失った位置は死んだことにする(§97)。
+				// 直す前は a・b 以外の頂点の候補が残り、三角形を 1 枚も持たない頂点同士の「縮約」が誤差(二次形式の値)を積んでいた。
+				std::vector<uint32_t> touched{ a, b };
 				for (const uint32_t t : plan.removeTriangles)
 				{
 					if (_triangles[t].alive)
 					{
+						for (const uint32_t w : _triangles[t].w)
+						{
+							touched.push_back(_wedges[Root(w)].pos);
+						}
 						_triangles[t].alive = false;
 						--_aliveTriangles;
 					}
 				}
-				for (const uint32_t pos : { a, b })
+				std::sort(touched.begin(), touched.end());
+				touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+				for (const uint32_t pos : touched)
 				{
 					Position& position{ _positions[pos] };
 					position.tris.erase(std::remove_if(position.tris.begin(), position.tris.end(),
 						[&](const uint32_t t0) { return !_triangles[t0].alive; }), position.tris.end());
 					++position.version;
+					if (position.tris.empty())
+					{
+						position.alive = false;
+					}
+				}
+				// 別の部品とも頂点を共有していて生き残った位置は、候補を積み直す(版を進めたので古い候補は捨てられる)。
+				for (const uint32_t pos : touched) { InvalidateBoundaryAround(pos); } // §112.6: 消した三角形に触れた位置の縁の数を捨ててから積み直す
+				for (const uint32_t pos : touched)
+				{
+					if (pos != a && _positions[pos].alive)
+					{
+						PushCandidatesOf(pos);
+					}
 				}
 				_kept = a;
 				return;
@@ -2644,6 +2967,7 @@ namespace zen::hoppe_simplify_detail
 			keptPos.shape.Add(otherPos.shape);
 			keptPos.constraint.Add(otherPos.constraint);
 			keptPos.locked = keptPos.locked || otherPos.locked;
+			keptPos.protect = keptPos.protect || otherPos.protect;
 			keptPos.boundary = keptPos.boundary || otherPos.boundary;
 			for (const uint32_t t0 : otherPos.tris)
 			{
@@ -2884,6 +3208,44 @@ namespace zen::hoppe_simplify_detail
 		std::vector<Wedge> _wedges{};
 		std::vector<Position> _positions{};
 		std::vector<Triangle> _triangles{};
+		// §112: 面ごとの二次形式のキャッシュ(HoppeQuadricUpdate::Memoryless の作り直しで、縮約に触れていない面は前回の値を使う。Hoppe 1999 §6.1 の
+		// 「面の二次形式をキャッシュして更新する」)。state 0 = 未計算 / 1 = 有効 / 2 = 退化(面積 0)。kept に触れる面だけ縮約のたびに無効にする。
+		struct FaceCache final
+		{
+			PlaneQuadric plane{};
+			WedgeQuadric q{};
+			uint8_t state{ 0 };
+		};
+		std::vector<FaceCache> _faceCache{};
+		uint64_t _faceCacheHits{ 0 };
+		uint64_t _faceCacheMisses{ 0 };
+		// §112.5: 評価ごとの確保を避ける作業用の配列(EvaluateCollapse は const なので mutable。決定性に影響しない = 中身は毎回作り直す)。
+		mutable std::vector<uint32_t> _scratchNeighboursA{}, _scratchNeighboursB{}, _scratchThirds{};
+		mutable std::vector<uint32_t> _scratchMembers{}, _scratchGroup{}, _scratchGroupIndex{};
+		mutable std::vector<unsigned char> _scratchHasLocked{};
+		mutable std::vector<WedgeQuadric> _scratchQuadrics{};
+		mutable std::vector<Vec3> _scratchCandidates{};
+		mutable CollapsePlan _scratchBest{};
+		mutable CollapsePlan _scratchTrial{};
+		mutable double _profilePhase[4]{ 0.0, 0.0, 0.0, 0.0 }; // EvaluateCollapse の内訳(§112.5)
+		// §112.6: 位置ごとの縁の数のキャッシュ(CountBoundaryEdges)。縮約で変わった輪だけ InvalidateBoundaryAround で捨てる。
+		mutable std::vector<BoundaryCounts> _boundaryCache{};
+		mutable std::vector<uint8_t> _boundaryCacheValid{};
+		mutable std::vector<uint32_t> _scratchBoundaryNeighbours{};
+		CollapsePlan _scratchResultPlan{}; // 主ループと PushCandidate が評価結果を受ける入れ物(容量を保つ)
+		// §112.5 の計測(秒・回数)。
+		double _profileEvaluate{ 0.0 };
+		double _profileRecompute{ 0.0 };
+		double _profileCollapse{ 0.0 };
+		std::vector<HoppeCollapseTrace> _traces{}; // §115.2: traceBox の中の縮約
+		uint32_t _traceOrder{ 0 };
+		mutable uint32_t _lastGate{ 0 };          // §115.3: 直前の EvaluateCollapse の最適解の門
+		mutable double _lastOptimalCost{ -1.0 };  // 同・最適解の候補の費用(評価できなければ −1)
+		double _profileTotal{ 0.0 };
+		uint64_t _profileEvaluations{ 0 };
+		uint64_t _profilePops{ 0 };
+		uint64_t _profileStalePops{ 0 };
+		uint64_t _profileHeapMax{ 0 };
 		size_t _aliveTriangles{ 0 };
 		std::priority_queue<Candidate, std::vector<Candidate>, std::greater<Candidate>> _heap{};
 		double _maxShape2{ 0.0 };

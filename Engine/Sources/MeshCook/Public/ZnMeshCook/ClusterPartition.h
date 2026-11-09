@@ -3,6 +3,7 @@
 // クラスタ(メッシュレット)を「頂点を共有する・近い」もの同士でグループに分ける(Docs/Design/MeshletCookQuality.md §11)。
 // meshopt_partitionClusters と同じ入力に、頂点ごとの重みと「共有が少ない隣接を切る」しきい値を足したもの。重みは、前の段でグループ境界
 // だった(固定されて簡約できなかった)頂点を共有する隣接を優先して、古い境界をグループの内側に入れるために使う。
+#include <ZnMeshCook/GraphPartition.h> // GraphPartitionBackend(§100)
 #include <cstddef>
 #include <cstdint>
 
@@ -26,6 +27,12 @@ namespace zen
 		/** 共有する頂点の数(重み無し)がこれ未満の隣接は切る(角で触れるだけの隣を相手にしない)。0 = 切らない。 */
 		uint32_t minSharedVertices{ 0 };
 		size_t targetPartitionSize{ 8 };               // 1 グループの目標クラスタ数(上限 = 目標 + 目標 / 3)
+		/** 隣接で併合しきれなかった小さいグループを、つながりなしに空間の近さで併合する(位置があるときだけ。既定 true)。false は §96 の比較用。 */
+		bool spatialMerge{ true };
+		/** PartitionClustersGraphCut の二分割の実装(GraphPartition.h。§100)。 */
+		GraphPartitionBackend graphBackend{ GraphPartitionBackend::Own };
+		/** PartitionClustersGraphCut を METIS の k-way(PartitionGraphKway)で行う(§100 の印 GKM)。graphBackend が Metis のときだけ意味を持つ。 */
+		bool graphKway{ false };
 	};
 
 	/**

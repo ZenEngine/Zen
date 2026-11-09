@@ -871,7 +871,7 @@ namespace zen::test
 				float pixelError;
 			};
 			// 既定の LOD(r.VisBuffer.LodPixelError の既定 1.0。PipelineCommon.cpp)と、LOD0 固定(誤差しきい値 0 = 三角形がいちばん小さくなる)。
-			const LodCase lodCases[]{ { "LOD 既定", u8"r.VisBuffer.LodPixelError 1.0", 1.0f }, { "LOD0 固定", u8"r.VisBuffer.LodPixelError 0", 0.0f } };
+			const LodCase lodCases[]{ { "LOD 既定", u8"r.VisBuffer.LodPixelError 0.73", 0.73f }, { "LOD0 固定", u8"r.VisBuffer.LodPixelError 0", 0.0f } };
 			for (const BenchView& benchView : views)
 			{
 				for (const LodCase& lodCase : lodCases)
@@ -931,7 +931,7 @@ namespace zen::test
 					}
 				}
 			}
-			(void)console.Execute(u8"r.VisBuffer.LodPixelError 1.0"); // 既定へ戻す
+			(void)console.Execute(u8"r.VisBuffer.LodPixelError 0.73"); // 既定へ戻す(MeshletCookQuality.md §99)
 			(void)console.Execute(u8"r.VisBuffer.SwPixelThreshold 8");
 			system.GetDevice().WaitIdle();
 			system.GetDevice().DestroyBuffer(classReadback);

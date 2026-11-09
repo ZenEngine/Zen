@@ -19,6 +19,7 @@
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/PostProcessView.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/ReflectionProbeFeature.h>
@@ -37,14 +38,18 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iterator>
 #include <limits>
 #include <locale>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace zen
 {
@@ -70,8 +75,8 @@ namespace zen
 			u8"メインビューの遮蔽の判定で読む Hi-Z のテクセルの 1 辺の上限(4 = 既定 = 矩形が 4×4 テクセル以内に収まる最も細かい mip。"
 			u8"1〜63 = 1 辺がこの数以内に収まる限り細かい mip へ下げる。0 = 従来(2×2 の mip、1 段細かい mip で 4×4 に収まればそちら)。"
 			u8"透視・正射影の主ビュー(影は対象外)。従来の mip で隠れなかった物だけを細かい mip で判定し直す)。MeshletCookQuality.md §31");
-		CVarInt GCVarVisBufferOcclusionClusterBox(u8"r.VisBuffer.Occlusion.ClusterBox", 0,
-			u8"メインビューの遮蔽の判定で、球で隠れていないクラスタを cook のクラスタの箱(8 隅)で判定し直す(1 = On。既定 0)。"
+		CVarInt GCVarVisBufferOcclusionClusterBox(u8"r.VisBuffer.Occlusion.ClusterBox", 1,
+			u8"メインビューの遮蔽の判定で、球で隠れていないクラスタを cook のクラスタの箱(8 隅)で判定し直す(1 = On = 既定(2026-11-09)。0 = 球だけ)。"
 			u8"透視・正射影の主ビュー。箱の無い古い cook・スキン・インポスタは球のまま。相 2 も同じ判定。RenderPipeline.md §2-1-h");
 		CVarInt GCVarVisBufferConeCull(u8"r.VisBuffer.ConeCull", 1,
 			u8"メインビューのクラスタの背面の法錐カリング(1 = 既定)。0 = しない(遮蔽の効きを法錐なしで数える計測用。MeshletCookQuality.md §31)");
@@ -92,6 +97,10 @@ namespace zen
 			uint64_t bytes{};
 		};
 		std::array<Item, 6> items{};
+		// CPU 側で採取した付帯ファイル(GPU の読み戻しを待たずに揃う。メッシュレットのインスタンス表・メッシュ表・資産の Guid)。
+		// 画素 → payload のスロット → visibleList の {instance, meshlet} → インスタンスの行列・メッシュの資産 → cook の誤差球、を外で辿るため
+		// (MeshletCookQuality.md §104: 返す誤差の値 対 画の差)。
+		std::vector<std::pair<std::u8string, std::vector<std::byte>>> cpuFiles{};
 		rhi::BufferHandle readback{};
 		uint64_t frameIndex{};
 		bool recorded{ false };
@@ -153,6 +162,7 @@ namespace zen
 		MeshletVelocityDraw& meshletVelocityDraw{ meshletCullProduct.velocityDraw }; // メッシュレット経路の velocity(MS 再ラスタ)。capacity 0 = 無効
 		RGTextureHandle& phase1HzbTexture{ gbufferProduct.phase1HzbTexture };  // 二相化の相1 Hi-Z(hzb1)。Hi-Z 可視化(ViewMode::Hzb)でこれを表示して中身を検証する
 		uint32_t& phase1HzbMips{ gbufferProduct.phase1HzbMips };
+		std::optional<MeshletCullViewParams> dumpCullView{}; // 診断のダンプに LOD 選択のカメラ係数を残す(VisBuffer 経路のときだけ)
 		if (visBufferEnabled)
 		{
 			// meshletScene->Update は collect 前(シャドウの meshlet カリング対応)に済んでいる。
@@ -197,6 +207,7 @@ namespace zen
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
 				cullView.hierarchyCull = static_cast<uint32_t>((std::clamp)(GCVarMeshletHierarchyCull.Get(), 0, 2)); // Docs/Design/MeshletHierarchyCull.md
 				cullView.hierarchyNodeOcclusion = static_cast<uint32_t>((std::clamp)(GCVarMeshletHierarchyCullOcclusion.Get(), 0, 3)); // 同 §9
+				dumpCullView = cullView;
 				// メッシュのページストリーミング(Docs/Design/MeshStreaming.md §7): メインビューのカリングが使用 / 要求リストを書く。
 				// コピーと公開はリストのクリア・カリングより前(グラフごとに 1 回)。
 				MeshStreamer* const meshStreamer{ meshletScene->Streamer() };
@@ -524,13 +535,13 @@ namespace zen
 		{
 			gbuffer = AddGBufferPass(graph, width, height, gbufferPackets);
 		}
-		AddRawDump(ctx, gbuffer, visBufferTexture, meshletCull);
+		AddRawDump(ctx, gbuffer, visBufferTexture, meshletCull, dumpCullView ? &*dumpCullView : nullptr);
 		ctx.Write<GBufferProduct>(gbufferProduct);
 		ctx.Write<MeshletCullProduct>(meshletCullProduct);
 	}
 
 	void GBufferNode::AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, const RGTextureHandle visBuffer,
-		const MeshletCullOutputs& cull)
+		const MeshletCullOutputs& cull, const MeshletCullViewParams* cullView)
 	{
 		const String request{ GCVarVisBufferDumpRaw.Get() };
 		if (request.empty() || request.ToView() == StringView{ u8"0" }) { return; }
@@ -641,12 +652,65 @@ namespace zen
 			json << (i == 0 ? "" : ",") << std::quoted(reinterpret_cast<const char*>(cvarNames[i])) << ':'
 				<< std::quoted(reinterpret_cast<const char*>(value.c_str()));
 		}
-		json << "},\n\"files\":[";
+		json << "}";
+		// LOD 選択のカメラ係数(MeshletCull.slang の ProjectClusterErrorPx と同じ入力。外で「返す誤差 px」を再計算するため)。
+		if (cullView != nullptr)
+		{
+			json << ",\n\"lod\":{\"cameraPos\":[" << cullView->cameraPos.GetX() << ',' << cullView->cameraPos.GetY() << ',' << cullView->cameraPos.GetZ()
+				<< "],\"viewForward\":[" << cullView->viewForward.GetX() << ',' << cullView->viewForward.GetY() << ',' << cullView->viewForward.GetZ()
+				<< "],\"lodScale\":" << cullView->lodScale << ",\"lodPixelThreshold\":" << cullView->lodPixelThreshold
+				<< ",\"orthoLod\":" << (cullView->orthoLod ? "true" : "false") << '}';
+		}
+		// メッシュレットのインスタンス表(MeshletInstanceGpu 80B × InstanceCount)・メッシュ表(MeshletMeshGpu 80B × MeshRecordCount)の CPU ミラーと、
+		// メッシュ表の番号 → 資産の Guid(ファイル頭の 16 バイトと同じ並びの 16 進 32 桁。"-" = 実体が引けない)。
+		if (ctx.meshletScene != nullptr && ctx.scene != nullptr)
+		{
+			const MeshletScene& scene{ *ctx.meshletScene };
+			std::vector<std::byte> instances{};
+			instances.resize(size_t{ scene.InstanceCount() } * sizeof(MeshletInstanceGpu));
+			for (uint32_t slot{ 0 }; slot < scene.InstanceCount(); ++slot)
+			{
+				std::memcpy(instances.data() + size_t{ slot } * sizeof(MeshletInstanceGpu), &scene.InstanceRecordAt(slot), sizeof(MeshletInstanceGpu));
+			}
+			pending->cpuFiles.emplace_back(std::u8string{ u8"instances.bin" }, std::move(instances));
+			std::vector<std::byte> meshes{};
+			meshes.resize(size_t{ scene.MeshRecordCount() } * sizeof(MeshletMeshGpu));
+			std::string assets{};
+			const RenderMeshSystem& meshSystem{ ctx.scene->GetRenderMeshSystem() };
+			for (uint32_t index{ 0 }; index < scene.MeshRecordCount(); ++index)
+			{
+				std::memcpy(meshes.data() + size_t{ index } * sizeof(MeshletMeshGpu), &scene.MeshRecord(index), sizeof(MeshletMeshGpu));
+				const RenderAssetKey* const key{ meshSystem.FindKeyOf(scene.MeshRecordResource(index)) };
+				assets += std::to_string(index) + ' ';
+				if (key != nullptr)
+				{
+					unsigned char raw[sizeof(Guid)]{};
+					std::memcpy(raw, &key->id, sizeof(raw));
+					for (const unsigned char byte : raw)
+					{
+						char hex[4]{};
+						std::snprintf(hex, sizeof(hex), "%02x", byte);
+						assets += hex;
+					}
+					assets += ' ' + std::to_string(key->generation);
+				}
+				else { assets += "- 0"; }
+				assets += ' ' + std::to_string(scene.MeshRecord(index).totalMeshletCount) + '\n';
+			}
+			pending->cpuFiles.emplace_back(std::u8string{ u8"meshRecords.bin" }, std::move(meshes));
+			std::vector<std::byte> assetBytes{ reinterpret_cast<const std::byte*>(assets.data()), reinterpret_cast<const std::byte*>(assets.data() + assets.size()) };
+			pending->cpuFiles.emplace_back(std::u8string{ u8"meshAssets.txt" }, std::move(assetBytes));
+		}
+		json << ",\n\"files\":[";
 		for (uint32_t i{ 0 }; i < pending->items.size(); ++i)
 		{
 			const auto& item{ pending->items[i] };
 			json << (i == 0 ? "" : ",") << "{\"name\":" << std::quoted(reinterpret_cast<const char*>(item.name))
 				<< ",\"format\":" << std::quoted(item.format) << ",\"bytes\":" << item.bytes << '}';
+		}
+		for (const auto& [name, bytes] : pending->cpuFiles)
+		{
+			json << ",{\"name\":" << std::quoted(reinterpret_cast<const char*>(name.c_str())) << ",\"format\":\"cpu\",\"bytes\":" << bytes.size() << '}';
 		}
 		json << "]\n}\n";
 		pending->metadata = json.str();
@@ -710,6 +774,14 @@ namespace zen
 				}
 			}
 			else if (success) { success = file->Write(Span<const std::byte>{ data + item.offset, static_cast<size_t>(item.bytes) }); }
+			if (file != nullptr) { success = file->Flush() && success; }
+		}
+		for (const auto& [name, bytes] : _rawDump->cpuFiles)
+		{
+			if (!success) { break; }
+			const Path path{ PathOps::Combine(_rawDump->directory.ToView(), name.c_str()) };
+			const std::unique_ptr<IFileHandle> file{ files.OpenWrite(path.ToView()) };
+			success = file != nullptr && file->Write(Span<const std::byte>{ bytes.data(), bytes.size() });
 			if (file != nullptr) { success = file->Flush() && success; }
 		}
 		// metadata は全binの保存成功後にだけ作る。不完全なフォルダを成功した採取として扱わせない。

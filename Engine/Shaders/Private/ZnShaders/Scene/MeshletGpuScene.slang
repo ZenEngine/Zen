@@ -13,7 +13,8 @@ module "ZnShaders.Scene.MeshletGpuScene";
 // メッシュレットの上限(cook 側 ZnMeshCook/RenderMesh.h の kMeshletMax* と一致する契約)。
 // 128v/128t(cook 側 RenderMesh.h と一致)。三角形 index は payload の 7bit(0..127)にちょうど収まる。
 // 旧 cook(64v/124t)は上限以下なのでそのまま描ける(counts はヘッダ実値を読む)。
-public static const uint kMeshletMaxVertices = 128;
+// 頂点の上限は配列と MS の出力の大きさ(256)。cook が実際に入れる数は ≤ 255(ヘッダの 8 bit。MeshletBuildOptions::maxClusterVertices・既定 128。§114.12)。
+public static const uint kMeshletMaxVertices = 256;
 public static const uint kMeshletMaxTriangles = 128;
 
 // 可視リストの空きスロットマーカー(meshletIndex 側。instanceIndex 側の形式は凍結契約なので変えない)。

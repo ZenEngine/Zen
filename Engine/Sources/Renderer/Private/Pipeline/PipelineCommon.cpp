@@ -35,8 +35,10 @@ namespace zen
 	// 既定 2 = 2 影テクセル(2026-11-03。MeshletCookQuality.md §74・§75)。基準 =「影の LOD の差が、主ビューで許している LOD の差
 	// (主ビューの T 0 対 既定)の 10% 以下」。直接光だけの画・葉を除く diff32 で c01 9% / c02 14% / c03 0%、c01 の GPU −0.45 ms。
 	// 経緯: 2026-10-10 に 0 → 1(主ビューの 1 px と同じ基準)。0 は c01 で影の三角形が 4.6 倍・影 34.8 → 9.9 ms(MeshletShadowMasked.md §3.4)。
-	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 2.0f,
-		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。2 = 2 影テクセル(既定)。0 = 誤差0の切り口(誤差0の粗い祖先も許す)");
+	// 2026-11-07: cook の段の誤差を max で積む(MeshletCookQuality.md §99)ようになり、同じ影の画質になる値は 2 → 1(§94.3。c02 は 1 でも少し粗い側)。
+	CVarFloat GCVarShadowMeshletLodError(u8"r.Shadow.Meshlet.LodPixelError", 1.0f,
+		u8"シャドウ meshlet の LOD 誤差閾値(シャドウテクセル)。1 = 1 影テクセル(既定。max で積む cook での 2026-11-06 までの 2 と同じ画質)。"
+		u8"0 = 誤差0の切り口(誤差0の粗い祖先も許す)");
 	// 既定 0 = 葉も r.Shadow.Meshlet.LodPixelError と同じ。c01 の GPU 時間は Masked(葉)の影の費用が主因(MeshletCookQuality.md §46)なので、
 	// 葉だけ粗い切り口にして影の費用と画の差を測る(§48)。
 	CVarFloat GCVarShadowMeshletLodErrorMasked(u8"r.Shadow.Meshlet.LodPixelError.Masked", 0.0f,
@@ -100,9 +102,11 @@ namespace zen
 	// それぞれ自分の細かい画(Zen = T 0.2 / UE = MaxPixelsPerEdge 0.25)からの離れ方(diff8 / diff32)が UE の既定(MaxPixelsPerEdge 1)と
 	// 同じになる T は c01 1.1〜1.3 / c02 1.0〜1.2 / c03 1.0。どのカメラでも UE より崩れない値として 1.0(MeshletCookQuality.md §84.1・§85)。
 	// 経緯: 2026-10-14 から 0.8(Zen の LOD0 と UE の最細を直接比べ、diff8 と diff32 の両方が UE の既定以下になる最も粗い点。§27・§28.8)。
-	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 1.0f,
-		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 1.0 = 自分の細かい画からの離れ方が UE の既定"
-		u8"(MaxPixelsPerEdge 1)を超えない値(Venice c01〜c03。MeshletCookQuality.md §84.1・§85)");
+	// 2026-11-07: cook の段の誤差を max で積む(MeshletCookQuality.md §99)ようになり、1.0 と同じ画質(diff8)になる値は c01 0.734 / c02 0.753 / c03 0.717 → 0.73(§94.3)。
+	// 画質の基準(UE の既定と同じ崩れ方)は変えていない。誤差の値が小さく付くようになった分だけ T を下げる。
+	CVarFloat GCVarVisBufferLodError(u8"r.VisBuffer.LodPixelError", 0.73f,
+		u8"LOD 選択の許容スクリーン誤差(px)。0 以下で常に LOD0。既定 0.73 = max で積む cook(§99)で、自分の細かい画からの離れ方が UE の既定"
+		u8"(MaxPixelsPerEdge 1)を超えない値(Venice c01〜c03。MeshletCookQuality.md §84.1・§85・§94.3)");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,

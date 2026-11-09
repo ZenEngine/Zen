@@ -40,6 +40,9 @@ namespace Zen
 
             // MikkTSpace 接線生成(RenderMesh.cpp BuildRenderMesh)。プレビルド静的 lib(win64 のみ)。
             conf.AddPrivateDependency<MikkTSpaceProject>(target);
+
+            // METIS(グラフ分割の実験用 opt-in。GraphPartition.cpp。MeshletCookQuality.md §100)。プレビルド静的 lib(win64 のみ)。ZEN_WITH_METIS=1。
+            conf.AddPrivateDependency<MetisProject>(target);
         }
     }
 }

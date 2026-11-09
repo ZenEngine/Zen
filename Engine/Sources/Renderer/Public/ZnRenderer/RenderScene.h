@@ -46,6 +46,7 @@ namespace zen
 	class HairFeature;
 	class RenderSceneApplier;
 	class RenderSystem;
+	class RenderMeshSystem;
 
 	/**
 	* 描画対象のシーン = **render features の所有者**(O3DE の RPI::Scene が FeatureProcessor を所有するのと同型)。
@@ -140,6 +141,8 @@ namespace zen
 
 		/** 共有マテリアルバッファ(RenderSystem 所有・非所有参照)。結線層が scene 経由で内部解決するための口。 */
 		[[nodiscard]] MaterialSystem& GetMaterialSystem() const noexcept { return _materials; }
+		/** メッシュ GPU 実体の所有者(RenderSystem 所有・全シーン共有)。診断(VisBuffer のダンプ)が実体から資産の Guid を逆引きする口。 */
+		[[nodiscard]] RenderMeshSystem& GetRenderMeshSystem() const noexcept;
 		/** Material Parameter Collection の値バッファ(RenderSystem 所有・全シーン共有)。結線層が参照を焼き込む/値を書く口。 */
 		[[nodiscard]] MaterialCollectionBuffer& GetMaterialCollectionBuffer() const noexcept { return _materialCollections; }
 

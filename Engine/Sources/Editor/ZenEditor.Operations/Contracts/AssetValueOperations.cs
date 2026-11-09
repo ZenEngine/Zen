@@ -76,7 +76,7 @@ namespace ZenEditor.Operations.Contracts
     }
 
     /// <summary><c>zen assets set &lt;path&gt; &lt;json&gt; [--no-save] [--dry-run]</c> — 検証・変更・保存・再読込のどこまで完了したかを返す。</summary>
-    [Operation("assets.set", Description = "Set field values of a data asset (ScriptData) from a JSON object; validates types/ranges/choices first, then applies, saves and reports how far it got (validated/applied/undo/saved/reloaded). Delegated to the running editor when one owns the project",
+    [Operation("assets.set", Description = "Set field values of an asset from a JSON object (ScriptData values, or the [ZnProperty] fields of any other asset = the same fields as assets.describe); validates types/ranges/choices first, then applies, saves and reports how far it got (validated/applied/undo/saved/reloaded). Delegated to the running editor when one owns the project",
         Target = OperationTarget.Headless, ReadOnly = false, TimeoutSeconds = 60)]
     public sealed record AssetsSetRequest : IOperationRequest<AssetsSetResponse>
     {

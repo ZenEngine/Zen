@@ -70,6 +70,20 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void StaticMesh_Lod0KeepRatio_DefaultsToOne_AndRoundTrips()
+        {
+            AssetId wall = AssetId.New();
+            AssetId roof = AssetId.New();
+            StaticMeshAsset asset = MakeStatic(wall, roof);
+            Assert.Equal(1.0f, asset.Lod0KeepRatio); // 既定 = 元のまま(旧アセットも項目が無ければこの値)
+            asset.Lod0KeepRatio = 0.5f;
+            string path = Path.Combine(_root, "keep.znasset");
+            File.WriteAllBytes(path, _serializer.Write(asset, AssetId.New(), editorMetadata: null));
+            var restored = Assert.IsType<StaticMeshAsset>(_serializer.Read(path));
+            Assert.Equal(0.5f, restored.Lod0KeepRatio);
+        }
+
+        [Fact]
         public void StaticMesh_Resave_PreservesGeometryBulk()
         {
             AssetId id = AssetId.New();

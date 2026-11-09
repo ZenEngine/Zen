@@ -49,7 +49,7 @@ op があるかどうかは設計書ではなく `zen <group> --help` で確か�
 | レベルのコンポーネントの値を変える | `level set <Level> <EntityId> <ComponentId か型名> '<JSON>' [--dry-run] [--no-save]`(書いたフィールドだけ。値の形は `scene dump --components` と同じ。開いているレベルは GUI と同じ Undo に乗る)|
 | アセットの項目・制約・今の値を知る(どの型も。詳細パネルと同じ集合) | `assets describe <Path> [object]` / `assets get <Path> [object]`(`object` 省略 = 本体、`fields/Rate` か `Rate` = 本体の項目、レベルでは `e<id>` / `Root/Lamp` = エンティティ、`e<id>/type/<型>` = コンポーネント、`…/fields/<項目>`)|
 | エンティティの名前・親・子・コンポーネントを知る | `entity describe [Level] <e<id> か Root/Lamp>`(`[Level]` 省略 = 開いている World)|
-| データ資産(ScriptData)の値を変える | `assets describe` で項目を確かめ → `assets set <Path> '<JSON>' [--dry-run] [--no-save]` |
+| アセット本体の値を変える(ScriptData の値・それ以外は詳細パネルと同じ [ZnProperty] の項目。例 StaticMesh の `Lod0KeepRatio`)| `assets describe` で項目を確かめ → `assets set <Path> '<JSON>' [--dry-run] [--no-save]` |
 | 画で確かめる | `viewport screenshot [--view N] [--out path]`(一覧は `viewport list`) |
 | ログで確かめる | `log tail --min-level warning [--source Runtime]` |
 | コンソール変数・コマンド | `console exec "<line>"` |

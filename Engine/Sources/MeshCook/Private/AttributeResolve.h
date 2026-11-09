@@ -17,6 +17,11 @@ namespace zen
 		bool fit{ false };
 		/** 同じ頂点の角を 1 頂点にまとめる法線の角度の余弦(これ以上なら溶接)。 */
 		float weldCos{ 0.0f };
+		/**
+		* true = 元の面を見ず、角の法線 = その角の出力の三角形の面法線(溶接の重み = 面積 / 3)、接線 = 元の接線(MeshletAttributeResolve::Geometric。§98)。
+		* fit は無視する。sourceTriangles は使わない(空でよい)。
+		*/
+		bool geometric{ false };
 	};
 
 	struct WedgeResolveStats final
@@ -47,6 +52,34 @@ namespace zen
 	*/
 	[[nodiscard]] std::vector<std::vector<uint32_t>> PartitionSourceTriangles(const RenderMeshData& mesh,
 		const std::vector<uint32_t>& sourceTriangles, const std::vector<const std::vector<uint32_t>*>& targets);
+
+	/** 位置の当てはめ(MeshletBuildOptions::positionFit。MeshletCookQuality.md §102)の設定。 */
+	struct PositionFitSettings final
+	{
+		float maxMove{ 0.0f };     // 位置の代表ごとの移動の上限(world。0 以下 = 何もしない)
+		uint32_t iterations{ 4 };  // Jacobi の反復
+	};
+
+	struct PositionFitStats final
+	{
+		uint32_t positions{ 0 };        // 動かせる位置(Lock・開いた縁を除く)
+		uint32_t movedPositions{ 0 };   // 実際に動かした位置
+		uint32_t appendedVertices{ 0 }; // 足した頂点
+		float maxMove{ 0.0f };
+		double moveSum{ 0.0 };
+		double errorBefore{ 0.0 };      // 標本点から元の面への距離の二乗平均(当てはめの前)
+		double errorAfter{ 0.0 };       // 同・後
+	};
+
+	/**
+	* indices(出力の三角形の列。入出力)の、Lock(meshopt_SimplifyVertex_Lock)でも開いた縁(openBorder の位置の代表)でもない頂点の位置を、
+	* 出力の三角形の標本点(9 点)から sourceTriangles(元の面)の最近点への二乗距離の和が小さくなるように動かす(Jacobi 反復・移動は位置の代表ごとに
+	* maxMove 以内・三角形が裏返る移動はその回を戻す)。同じ位置の頂点(継ぎ目の複製)は一緒に動く。動かした位置の頂点は複製を末尾へ足して indices を
+	* 付け替える(元の頂点は変えない)。positionRemap / appendedFrom は ResolveWedgeNormals と同じ契約。決定的。
+	*/
+	[[nodiscard]] PositionFitStats FitVertexPositions(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+		const std::vector<unsigned char>& openBorder, const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices,
+		const PositionFitSettings& settings, std::vector<uint32_t>* appendedFrom = nullptr);
 
 	/**
 	* 溶接の角度(度)を元のメッシュの硬いエッジから決める。indices が参照する頂点を位置の代表でまとめ、同じ位置で法線が 1° 以上違う

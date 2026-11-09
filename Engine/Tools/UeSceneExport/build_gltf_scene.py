@@ -190,9 +190,15 @@ class SceneBuilder:
         else:
             idx = np.arange(len(pos), dtype=np.int64).reshape(-1, 3)
         face = np.cross(pos[idx[:, 1]] - pos[idx[:, 0]], pos[idx[:, 2]] - pos[idx[:, 0]])
-        normals = np.zeros_like(pos)
+        # UE の glTF は 3 頂点 / 三角形(溶接なし)で来るので、頂点番号ごとに足すと面法線(平坦)になる(MeshletCookQuality.md §110.5: 街灯 02_01 が位置あたり 6 頂点・
+        # 法線の割れ 100% で取り込まれた原因)。位置(量子化)で溶接してから面積重みで足し、滑らかな法線にする。
+        key = np.round(pos * 1.0e4).astype(np.int64)
+        _, inverse = np.unique(key, axis=0, return_inverse=True)
+        inverse = inverse.reshape(-1)
+        accum = np.zeros((int(inverse.max()) + 1, 3), dtype=np.float64)
         for k in range(3):
-            np.add.at(normals, idx[:, k], face)
+            np.add.at(accum, inverse[idx[:, k]], face.astype(np.float64))
+        normals = accum[inverse].astype(np.float32)
         length = np.linalg.norm(normals, axis=1, keepdims=True)
         normals = np.where(length > 1e-12, normals / np.maximum(length, 1e-12), np.array([0.0, 1.0, 0.0], dtype=np.float32))
         data = normals.astype(np.float32).tobytes()

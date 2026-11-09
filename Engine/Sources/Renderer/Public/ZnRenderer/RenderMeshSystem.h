@@ -131,6 +131,16 @@ namespace zen
 
 		[[nodiscard]] size_t Count() const noexcept { return _meshes.size() + _skinned.size(); }
 
+		/** GPU 実体からキー(資産の Guid・世代)を逆引きする(診断のダンプ用。線形探索)。無ければ nullptr。 */
+		[[nodiscard]] const RenderAssetKey* FindKeyOf(const StaticMeshRenderResource* mesh) const noexcept
+		{
+			for (const auto& [key, value] : _meshes)
+			{
+				if (value.get() == mesh) { return &key; }
+			}
+			return nullptr;
+		}
+
 	private:
 		rhi::Device& _device;
 		GpuUploadManager& _uploads;

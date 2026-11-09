@@ -3,6 +3,7 @@ using System.ComponentModel;
 using ZenEditor.Core.Assets;
 using ZenEditor.Core.Serialization;
 using ZenEditor.Material;
+using ZenEditor.Reflection.Config;
 
 namespace ZenEditor.Core.Assets
 {
@@ -115,6 +116,19 @@ namespace ZenEditor.Core.Assets
         [Description("植生向けLOD: 葉など非連結の小要素を面積保存で統合して粗くする(既定OFF=通常簡約。木・低木でON)")]
         [ZnProperty]
         public bool AggregateLod { get; set; }
+
+        /// <summary>
+        /// 元の三角形のうち最も細かい段(LOD0)に残す割合(0 &lt; x &lt; 1 で有効。1 = 全部 = 既定)。
+        /// cook がサブメッシュごとに通常の簡約でこの割合まで落としてから DAG を作る(サブメッシュ境界は固定)。
+        /// 元メッシュが見た目に対して細かすぎる資産(写真計測・プロキシ)で、最も細かい段ごと軽くする明示の設定。
+        /// 集合体(AggregateLod)では無視する。MeshletCookQuality.md §116.6。
+        /// </summary>
+        [DisplayName("LOD0 Keep Ratio")]
+        [Description("最も細かい段(LOD0)に残す元の三角形の割合(0.05〜1。1 = 元のまま)。細かすぎる元メッシュを最細段ごと軽くする。集合体LODでは無視")]
+        [Min(0.05)]
+        [Max(1)]
+        [ZnProperty]
+        public float Lod0KeepRatio { get; set; } = 1.0f;
 
         /// <summary>分解の許容凹み(CoACD threshold)。小さいほどハルが増え形状に忠実(生成が遅くなる)。</summary>
         [DisplayName("Collision Threshold")]

@@ -383,9 +383,10 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel, bo
     const float2 screenSize = float2(gSwRaster.outputWidth, gSwRaster.outputHeight);
 
     // ---- 頂点を **clip 空間**のまま groupshared へ(near クリップは透視除算前に行う)。 ----
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         float2 impostorUv = float2(0.0, 0.0);
         const float3 positionLocal = ApplyImpostorVertexInstance(instance, gSwRaster.cameraPos, gSwRaster.impostorViewsPerAxis,
@@ -393,15 +394,15 @@ void SwRasterCluster(uint3 groupId, uint3 groupThreadId, bool scanlineKernel, bo
                 LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gSwRaster.windSrv, true),
             impostorUv);
         const float4 clip = mul(gSwRaster.viewProj, float4(TransformPoint(instance, positionLocal), 1.0));
-        gClip[thread] = clip;
+        gClip[vertexIndex] = clip;
         // near より奥(ClipTriangleNear の可視側と同じ条件 d = w - z >= 0)なら、ここで 1 回だけ投影しておく。
         const bool inside = (clip.w - clip.z) >= 0.0;
-        gProjectedInside[thread] = inside ? 1u : 0u;
+        gProjectedInside[vertexIndex] = inside ? 1u : 0u;
         if (inside)
         {
             const ProjectedVertex projected = ProjectClip(clip, screenSize);
-            gProjectedFp[thread] = projected.fp;
-            gProjectedZ[thread] = projected.z;
+            gProjectedFp[vertexIndex] = projected.fp;
+            gProjectedZ[vertexIndex] = projected.z;
         }
     }
 

@@ -1,6 +1,13 @@
 #include <ZnMeshCook/GraphPartition.h>
 
 #include <ZnCore/AssertionMacros.h>
+#include <ZnCore/Misc/ThirdPartyWarnings.h>
+#if ZEN_WITH_METIS
+// §100: METIS 5.2(Engine/Thirdparty/metis。Apache 2.0)。include/metis.h は IDXTYPEWIDTH / REALTYPEWIDTH = 32 を定義済み。
+ZEN_THIRD_PARTY_INCLUDES_START
+#include <metis.h>
+ZEN_THIRD_PARTY_INCLUDES_END
+#endif
 
 #include <algorithm>
 #include <array>
@@ -611,7 +618,69 @@ namespace zen
 		return cut;
 	}
 
-	std::vector<uint8_t> BisectGraph(const PartitionGraph& graph, uint64_t minLeftWeight, uint64_t maxLeftWeight)
+	bool IsMetisAvailable() noexcept
+	{
+#if ZEN_WITH_METIS
+		return true;
+#else
+		return false;
+#endif
+	}
+
+#if ZEN_WITH_METIS
+	namespace
+	{
+		// §100: METIS_PartGraphRecursive の 2 分割。左の目標 = 窓の中央 ÷ 全体、許容 = 窓の端 ÷ 目標(1.001 以上)。
+		// 失敗(METIS_ERROR*)なら空を返し、呼び出し側が自前に落とす。
+		[[nodiscard]] std::vector<uint8_t> BisectGraphMetis(const PartitionGraph& graph, const uint64_t minLeftWeight, const uint64_t maxLeftWeight,
+			const uint64_t total)
+		{
+			const uint32_t n{ graph.NodeCount() };
+			std::vector<idx_t> xadj(graph.offsets.begin(), graph.offsets.end());
+			std::vector<idx_t> adjncy(graph.neighbors.begin(), graph.neighbors.end());
+			std::vector<idx_t> adjwgt{};
+			adjwgt.reserve(graph.edgeWeights.size());
+			for (const uint32_t w : graph.edgeWeights)
+			{
+				adjwgt.push_back(static_cast<idx_t>(std::max<uint32_t>(1, std::min<uint32_t>(w, 0x3FFFFFFFu))));
+			}
+			std::vector<idx_t> vwgt{};
+			vwgt.reserve(n);
+			for (const uint32_t w : graph.nodeWeights)
+			{
+				vwgt.push_back(static_cast<idx_t>(std::max<uint32_t>(1, std::min<uint32_t>(w, 0x3FFFFFFFu))));
+			}
+			const double target{ std::clamp(0.5 * static_cast<double>(minLeftWeight + maxLeftWeight) / static_cast<double>(std::max<uint64_t>(1, total)), 0.01, 0.99) };
+			const double slack{ std::max(1.001, static_cast<double>(maxLeftWeight) / std::max(1.0, target * static_cast<double>(total))) };
+			idx_t nvtxs{ static_cast<idx_t>(n) };
+			idx_t ncon{ 1 };
+			idx_t nparts{ 2 };
+			real_t tpwgts[2]{ static_cast<real_t>(target), static_cast<real_t>(1.0 - target) };
+			real_t ubvec{ static_cast<real_t>(std::min(slack, 1.5)) };
+			idx_t options[METIS_NOPTIONS];
+			METIS_SetDefaultOptions(options);
+			options[METIS_OPTION_SEED] = 0;
+			options[METIS_OPTION_NUMBERING] = 0;
+			options[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_CUT;
+			idx_t edgecut{ 0 };
+			std::vector<idx_t> result(n, 0);
+			const int32_t status{ METIS_PartGraphRecursive(&nvtxs, &ncon, xadj.data(), adjncy.data(), vwgt.data(), nullptr, adjwgt.empty() ? nullptr : adjwgt.data(),
+				&nparts, tpwgts, &ubvec, options, &edgecut, result.data()) };
+			if (status != METIS_OK)
+			{
+				return {};
+			}
+			std::vector<uint8_t> side(n);
+			for (uint32_t u = 0; u < n; ++u)
+			{
+				side[u] = result[u] == 0 ? uint8_t{ 0 } : uint8_t{ 1 };
+			}
+			return side;
+		}
+	}
+#endif
+
+	std::vector<uint8_t> BisectGraph(const PartitionGraph& graph, uint64_t minLeftWeight, uint64_t maxLeftWeight, const GraphPartitionBackend backend)
 	{
 		const uint32_t n{ graph.NodeCount() };
 		if (n < 2)
@@ -620,6 +689,27 @@ namespace zen
 		}
 		minLeftWeight = std::min(minLeftWeight, maxLeftWeight);
 		const uint64_t total{ TotalWeight(graph) };
+#if ZEN_WITH_METIS
+		if (backend == GraphPartitionBackend::Metis)
+		{
+			std::vector<uint8_t> side{ BisectGraphMetis(graph, minLeftWeight, maxLeftWeight, total) };
+			if (!side.empty())
+			{
+				const size_t leftCount{ static_cast<size_t>(std::count(side.begin(), side.end(), uint8_t{ 0 })) };
+				if (leftCount == 0)
+				{
+					side[0] = 0;
+				}
+				else if (leftCount == side.size())
+				{
+					side[side.size() - 1] = 1;
+				}
+				return side;
+			}
+		}
+#else
+		(void)backend;
+#endif
 		// 粗くする(参照が動かないよう deque に積む)。
 		std::deque<PartitionGraph> levels{};
 		std::deque<std::vector<uint32_t>> maps{};
@@ -698,7 +788,7 @@ namespace zen
 	}
 
 	std::vector<uint32_t> PartitionGraphRecursive(const PartitionGraph& graph, const uint32_t partCount, const uint32_t maxPartSize,
-		uint32_t& outPartCount)
+		uint32_t& outPartCount, const GraphPartitionBackend backend)
 	{
 		const uint32_t n{ graph.NodeCount() };
 		std::vector<uint32_t> part(n, kNone);
@@ -734,11 +824,94 @@ namespace zen
 			uint64_t hi{ 0 };
 			SplitWindow(nodes.size(), k, maxSize, lo, hi);
 			const PartitionGraph sub{ InducedSubgraph(graph, nodes, localOf) };
-			SplitBySide(nodes, BisectGraph(sub, lo, hi), left, right);
+			SplitBySide(nodes, BisectGraph(sub, lo, hi, backend), left, right);
 			stack.emplace_back(right, k - k / 2);
 			stack.emplace_back(left, k / 2);
 		}
 		return part;
+	}
+
+	std::vector<uint32_t> PartitionGraphKway(const PartitionGraph& graph, const uint32_t partCount, const uint32_t maxPartSize, uint32_t& outPartCount)
+	{
+#if ZEN_WITH_METIS
+		const uint32_t n{ graph.NodeCount() };
+		outPartCount = 0;
+		std::vector<uint32_t> part(n, kNone);
+		if (n == 0)
+		{
+			return part;
+		}
+		const uint32_t maxSize{ std::max(1u, maxPartSize) };
+		const uint32_t k{ std::max<uint32_t>({ 1, partCount, (n + maxSize - 1) / maxSize }) };
+		if (k < 2 || n < 2)
+		{
+			std::fill(part.begin(), part.end(), 0u);
+			outPartCount = 1;
+			return part;
+		}
+		// METIS の k-way。節の重みは全部 1(呼び出し側の契約)。許容 = 上限 ÷ 平均(1.03 以上)。
+		std::vector<idx_t> xadj(graph.offsets.begin(), graph.offsets.end());
+		std::vector<idx_t> adjncy(graph.neighbors.begin(), graph.neighbors.end());
+		std::vector<idx_t> adjwgt{};
+		adjwgt.reserve(graph.edgeWeights.size());
+		for (const uint32_t w : graph.edgeWeights)
+		{
+			adjwgt.push_back(static_cast<idx_t>(std::max<uint32_t>(1, std::min<uint32_t>(w, 0x3FFFFFFFu))));
+		}
+		idx_t nvtxs{ static_cast<idx_t>(n) };
+		idx_t ncon{ 1 };
+		idx_t nparts{ static_cast<idx_t>(k) };
+		real_t ubvec{ static_cast<real_t>(std::max(1.03, static_cast<double>(maxSize) * static_cast<double>(k) / static_cast<double>(n))) };
+		idx_t options[METIS_NOPTIONS];
+		METIS_SetDefaultOptions(options);
+		options[METIS_OPTION_SEED] = 0;
+		options[METIS_OPTION_NUMBERING] = 0;
+		options[METIS_OPTION_OBJTYPE] = METIS_OBJTYPE_CUT;
+		idx_t edgecut{ 0 };
+		std::vector<idx_t> result(n, 0);
+		const int32_t status{ METIS_PartGraphKway(&nvtxs, &ncon, xadj.data(), adjncy.data(), nullptr, nullptr, adjwgt.empty() ? nullptr : adjwgt.data(),
+			&nparts, nullptr, &ubvec, options, &edgecut, result.data()) };
+		if (status != METIS_OK)
+		{
+			return PartitionGraphRecursive(graph, partCount, maxPartSize, outPartCount, GraphPartitionBackend::Metis);
+		}
+		// 塊ごとに節を集め、上限を超えた塊だけ再帰的な二分割で分け直す(番号は塊の昇順 → 分け直しの深さ優先)。
+		std::vector<std::vector<uint32_t>> members(k);
+		for (uint32_t u = 0; u < n; ++u)
+		{
+			const idx_t p{ result[u] };
+			members[static_cast<size_t>(std::clamp<idx_t>(p, 0, static_cast<idx_t>(k) - 1))].push_back(u);
+		}
+		std::vector<uint32_t> localOf(n, kNone);
+		for (const std::vector<uint32_t>& nodes : members)
+		{
+			if (nodes.empty())
+			{
+				continue;
+			}
+			if (nodes.size() <= maxSize)
+			{
+				for (const uint32_t u : nodes)
+				{
+					part[u] = outPartCount;
+				}
+				++outPartCount;
+				continue;
+			}
+			const PartitionGraph sub{ InducedSubgraph(graph, nodes, localOf) };
+			uint32_t subCount{ 0 };
+			const std::vector<uint32_t> subPart{ PartitionGraphRecursive(sub, static_cast<uint32_t>((nodes.size() + maxSize - 1) / maxSize), maxSize, subCount,
+				GraphPartitionBackend::Metis) };
+			for (size_t i = 0; i < nodes.size(); ++i)
+			{
+				part[nodes[i]] = outPartCount + subPart[i];
+			}
+			outPartCount += subCount;
+		}
+		return part;
+#else
+		return PartitionGraphRecursive(graph, partCount, maxPartSize, outPartCount, GraphPartitionBackend::Own);
+#endif
 	}
 
 	GraphCutClusters BuildGraphCutClusters(const std::vector<uint32_t>& indices, const float* positions, const size_t positionStride,
@@ -894,7 +1067,7 @@ namespace zen
 			uint64_t hi{ 0 };
 			SplitWindow(triangles.size(), k, settings.maxTriangles, lo, hi);
 			const PartitionGraph sub{ InducedSubgraph(dual, triangles, localOf) };
-			SplitBySide(triangles, BisectGraph(sub, lo, hi), left, right);
+			SplitBySide(triangles, BisectGraph(sub, lo, hi, settings.backend), left, right);
 			stack.emplace_back(right, k - k / 2);
 			stack.emplace_back(left, k / 2);
 		}

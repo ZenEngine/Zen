@@ -27,10 +27,22 @@ namespace zen
 	};
 
 	/**
+	* 二分割の実装(MeshletCookQuality.md §100)。Own = 自前の多段階法(上の説明)。Metis = METIS 5.2 の METIS_PartGraphRecursive(2 分割・目標の重み比と
+	* 許容を [minLeftWeight, maxLeftWeight] から渡す。seed 0 = 決定的)。ZEN_WITH_METIS が無いビルドでは Metis は使えない(IsMetisAvailable が false)。
+	*/
+	enum class GraphPartitionBackend : uint8_t
+	{
+		Own,
+		Metis,
+	};
+	[[nodiscard]] bool IsMetisAvailable() noexcept;
+
+	/**
 	* 二分割。返り値 = 節ごとの側(0 = 左 / 1 = 右)。左の重みの和が [minLeftWeight, maxLeftWeight] に入る分け方のうち、切った辺の重みの和が
 	* 小さいものを探す(最小の保証はない)。節の重みが粗くて範囲に入れられないときは、範囲に最も近い分け方を返す。節が 2 つ以上なら両側とも空でない。
 	*/
-	[[nodiscard]] std::vector<uint8_t> BisectGraph(const PartitionGraph& graph, uint64_t minLeftWeight, uint64_t maxLeftWeight);
+	[[nodiscard]] std::vector<uint8_t> BisectGraph(const PartitionGraph& graph, uint64_t minLeftWeight, uint64_t maxLeftWeight,
+		GraphPartitionBackend backend = GraphPartitionBackend::Own);
 
 	/** 側の違う節を結ぶ辺の重みの和(各辺 1 回)。 */
 	[[nodiscard]] uint64_t CutWeight(const PartitionGraph& graph, const std::vector<uint8_t>& side);
@@ -41,12 +53,21 @@ namespace zen
 	* outPartCount = 塊の数。
 	*/
 	[[nodiscard]] std::vector<uint32_t> PartitionGraphRecursive(const PartitionGraph& graph, uint32_t partCount, uint32_t maxPartSize,
-		uint32_t& outPartCount);
+		uint32_t& outPartCount, GraphPartitionBackend backend = GraphPartitionBackend::Own);
+
+	/**
+	* 節の重みが全部 1 のグラフを METIS の k-way 分割(METIS_PartGraphKway・切った辺の重みの最小化・seed 0)で partCount 個に分け、節の数が
+	* maxPartSize を超えた塊だけ再帰的な二分割(Metis)で分け直す(塊の数は partCount 以上になりうる)。返り値 = 節ごとの塊の番号。outPartCount = 塊の数。
+	* ZEN_WITH_METIS が無いビルドでは PartitionGraphRecursive(Own)に落とす。
+	*/
+	[[nodiscard]] std::vector<uint32_t> PartitionGraphKway(const PartitionGraph& graph, uint32_t partCount, uint32_t maxPartSize, uint32_t& outPartCount);
 
 	struct GraphCutClusterSettings final
 	{
 		uint32_t maxVertices{ 128 };
 		uint32_t maxTriangles{ 128 };
+		/** 二分割の実装(§100)。 */
+		GraphPartitionBackend backend{ GraphPartitionBackend::Own };
 		/**
 		* 見積もるクラスタ数 = 三角形 / (maxTriangles × これ) と 頂点 / (maxVertices × これ) の大きい方(切り上げ)。1 = 満杯を狙う。
 		* 格子 64 × 64 では 1.0 が貪欲と同じクラスタ数で共有する辺が理論上の最小(8 × 8 の正方形)、0.9 / 0.95 はクラスタが増えて辺も減らない(§53)。

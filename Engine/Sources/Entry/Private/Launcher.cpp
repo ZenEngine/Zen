@@ -189,7 +189,10 @@ namespace zen
 		gameControl.reset();                    // サブシステムより先に外す(tick 解除・ScriptHost の応答先を戻す)
 		editorEngine.DeinitializeSubsystems();  // tick 解除 → applier 破棄 → フック解除 → 切断(逆順 Deinit)
 		engineLoop.Shutdown();
-		moduleManager.UnloadModule(u8"Project");
+		// 読んだ順の逆(プラグインの Game モジュール → Project)で全部ここで下ろす。Project だけ下ろしてプラグインを静的破棄
+		// (ModuleManager のデストラクタ = Core の DLL の atexit)に任せると、Renderer の登録簿(RenderPipelineNodeRegistry 等)が
+		// 先に壊れた後で ShutdownModule が登録解除を呼び、Debug では vector の erase の検査で落ちる(2026-11-07 RenderCheck の全撮影)。
+		moduleManager.UnloadAll();
 		return 0;
 	}
 }

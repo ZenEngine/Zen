@@ -361,7 +361,7 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     - GPU: `MeshletVisBufferTest.StaticCameraOcclusionWithVertexRefineAndProbeTexelsConverges`(収束テストのシーンにオクルーダのすぐ後ろの隠れた小クアッドを足した) / `TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithVertexRefine`。
     - GPU(既定 4 の確かめ): `StaticCameraOcclusionWithDefaultProbeTexelsConverges` / `OrthoStaticCameraOcclusionWithProbeTexelsConverges`(正射影。オクルーダの縁のすぐ内側の小クアッドが 4 で落ち、bit なしでは落ちない) /
       `TwoPhaseRescuesScreenClampedClusterWhenCameraPansWithProbeTexels` / `...WhenOrthoCameraPansWithProbeTexels`。
-- **クラスタの箱による遮蔽の判定**(`r.VisBuffer.Occlusion.ClusterBox`。2026-10-15 設計。opt-in・**既定 0**。結果は `MeshletCookQuality.md` §32):
+- **クラスタの箱による遮蔽の判定**(`r.VisBuffer.Occlusion.ClusterBox`。2026-10-15 設計・opt-in で導入 → **2026-11-09 に既定 1**(ユーザー決定。`MeshletCookQuality.md` §116.8)。0 = 球だけ(旧既定)。結果は `MeshletCookQuality.md` §32):
   - 狙い: 球が保守的で残るクラスタ(§31.2 の「球が保守的」「両方が要る」)を、頂点を読む VertexRefine ではなく、cook で持つクラスタの箱の 8 隅で落とす
     (Karis 2021 の Nanite もクラスタの箱で遮蔽を判定する)。変えるのは**遮蔽の判定の境界だけ**。LOD 選択の球(誤差の投影)・視錐台・法錐・寄与は球のまま。
   - **cook のデータ** `MeshletOcclusionBox`(8 B / クラスタ。クラスタ番号並列):
@@ -395,7 +395,7 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
     - 対象外(球のまま): スキン(インスタンス球で代用している)・インポスタ・影のビュー(`occlusionOrtho`)。風の植生は箱の各辺を風の変位の上界
       (`FoliageWindBoundsSlack`。球に足すのと同じローカルの量)だけ広げて使う。箱の無いメッシュ(古い cook・DAG なし)と箱なしのクラスタは球だけ。
     - 球と箱の組み合わせは「どちらかで隠れれば隠れている」(どちらも幾何を包む)。矩形の共通部分で 1 回だけ判定する形は今回入れない。
-  - CVar `r.VisBuffer.Occlusion.ClusterBox`(0 / 1。既定 0)= 定数 `occlusionClusterBox`。GBufferNode が主ビューだけ立てる。
+  - CVar `r.VisBuffer.Occlusion.ClusterBox`(0 / 1。既定 1 = 2026-11-09 から。0 = 球だけ)= 定数 `occlusionClusterBox`。GBufferNode が主ビューだけ立てる。箱の無い古い cook は 1 でも球のまま(壊れない)。
   - 結果(Venice c01・T 0.95・AA 無し。`MeshletCookQuality.md` §32): 主ビューの三角形 −12.3%(既定 = ProbeTexels 4 に対して)、画は既定と一致、
     GPU は差なし(カリング +0.04 ms・ラスタ −0.04 ms)。cook の増分は箱を持つメッシュの 0.21%(8 B / クラスタ)。
   - 合否のテスト(Codex 設計レビューの指摘で明記。わざと壊して落ちることも確かめる):

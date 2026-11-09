@@ -52,6 +52,19 @@ namespace zen
 		double usedUvDensity{ 0.0 };
 		// 持ち越しの差分(store を渡したときだけ。呼び出し側が結果を採ったら HoppeQuadricStore::Commit に渡す)。
 		std::shared_ptr<const HoppeCarryDelta> carry{};
+		// 時間の内訳(MeshletCookQuality.md §112.5 の計測。秒。PlatformInstant で測る = 計測の費用は呼び出しあたり数十 ns)。
+		double profileEvaluateSeconds{ 0.0 };  // EvaluateCollapse(候補の評価。積むときと取り出すとき)
+		double profileRecomputeSeconds{ 0.0 }; // RecomputeAround(memoryless の作り直し。中の評価の時間も含む)
+		double profileCollapseSeconds{ 0.0 };  // Collapse(位相の更新・頂点の追加)
+		double profileTotalSeconds{ 0.0 };     // RunQueue 全体
+		uint64_t profileEvaluations{ 0 };      // EvaluateCollapse の回数
+		uint64_t profilePops{ 0 };             // ヒープから取り出した回数
+		uint64_t profileStalePops{ 0 };        // そのうち版の不一致・死んだ位置で捨てた回数
+		uint64_t profileHeapMaxSize{ 0 };      // ヒープの最大の大きさ
+		// EvaluateCollapse の内訳(秒): [0] 位相の検査(固定・リンク条件・縁)、[1] ウェッジの組と二次形式の和、[2] 最適な位置(K の組み立て・体積・固有分解)、[3] 候補ごとの属性の解と費用
+		double profileEvaluatePhaseSeconds[4]{ 0.0, 0.0, 0.0, 0.0 };
+		// §115.2: traceBox が有効なときだけ埋まる。
+		std::vector<HoppeCollapseTrace> traces{};
 	};
 
 	/**

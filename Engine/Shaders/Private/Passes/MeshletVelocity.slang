@@ -67,9 +67,10 @@ void MsMeshletVelocity(
     const uint triangleCount = empty ? 0 : MeshletTriangleCount(header);
     SetMeshOutputCounts(vertexCount, triangleCount);
 
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const float3 rawPositionLocal = LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes);
         const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex, rawPositionLocal,
@@ -94,7 +95,7 @@ void MsMeshletVelocity(
         vertex.curClip = vertex.position;
         vertex.curClip.xy -= gViewParams.jitter * vertex.curClip.w; // unjitter(MeshVelocity と同一規約)
         vertex.prevClip = mul(gViewParams.prevViewProj, float4(prevPositionWorld, 1.0));
-        outVertices[thread] = vertex;
+        outVertices[vertexIndex] = vertex;
     }
 
     if (thread < triangleCount)

@@ -167,9 +167,10 @@ void MsMeshletShadowRaster(
     // SetMeshOutputCounts は 1 グループ 1 回だけ(空きスロットも 0,0 を宣言して通す)。
     SetMeshOutputCounts(vertexCount, triangleCount);
 
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const float3 positionLocal = ApplyFoliageWind(instance, vertices, globalVertex,
             LoadMeshVertexPosition(vertices, globalVertex * kMeshVertexStrideBytes), gMeshletShadowRaster.windSrv, true);
@@ -178,7 +179,7 @@ void MsMeshletShadowRaster(
         MeshletShadowVertex vertex;
         vertex.position = TransformToLightClip(positionWorld);
         vertex.positionWorld = positionWorld;
-        outVertices[thread] = vertex;
+        outVertices[vertexIndex] = vertex;
     }
 
     if (thread < triangleCount)
@@ -253,9 +254,10 @@ void MsMeshletShadowRasterMasked(
 
     SetMeshOutputCounts(vertexCount, triangleCount);
 
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
         const float2 uv = LoadMeshVertex(vertices, vertexBase).uv;
@@ -270,7 +272,7 @@ void MsMeshletShadowRasterMasked(
         vertex.color0 = attributes.color0;
         vertex.uv1 = attributes.uv1;
         vertex.positionWS = positionWorld;
-        outVertices[thread] = vertex;
+        outVertices[vertexIndex] = vertex;
     }
 
     if (thread < triangleCount)

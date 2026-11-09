@@ -7,11 +7,12 @@ using ZenEditor.Core.Assets;
 using ZenEditor.Operations;
 using ZenEditor.Operations.Contracts;
 using ZenEditor.Reflection;
+using ZenEditor.Reflection.Config;
 using ZenEditor.ScriptData;
 
 namespace ZenEditor.Operations.Headless.Handlers
 {
-    /// <summary>assets.set の共通部(ScriptData 限定。段 3 で全アセット型へ)。読みは <see cref="AssetReading"/> / <see cref="AssetObjects"/>。</summary>
+    /// <summary>assets.set の共通部。読みは <see cref="AssetReading"/> / <see cref="AssetObjects"/>。</summary>
     internal static class AssetsValueFiles
     {
         public static TypeRegistry RequireRegistry(TypeRegistry? registry) => AssetObjects.RequireSchema(registry);
@@ -98,18 +99,23 @@ namespace ZenEditor.Operations.Headless.Handlers
     /// <summary>
     /// assets.set: 検証 → 適用 → 確定(<see cref="AssetEditing"/>)。エディタでは開いている実体へ当てて dirty・Undo 1 段・保存。
     /// 開いているタブは値を取り直さない(段階 1 の既知の制約 = reloaded.editor は "stale-if-open")。
+    /// ScriptData はスキーマの値(<see cref="ScriptDataValueOperations"/>)、それ以外のアセットは本体の [ZnProperty](詳細パネルと同じ面 =
+    /// <see cref="ConfigReflector"/>)へ <see cref="PropertyValuePatch"/> で当てる(Operations.md §6f 段 3 の本体の部分。<c>object</c> は未)。
     /// </summary>
     internal sealed class AssetsSetHandler(AssetEditing editing, TypeRegistry? registry = null)
         : IOperationHandler<AssetsSetRequest, AssetsSetResponse>
     {
-        private static readonly AssetOpenOptions Open = new() { Kind = "ScriptData" };
+        private static readonly AssetOpenOptions Open = new() { Kind = "The" };
 
         public async Task<AssetsSetResponse> HandleAsync(AssetsSetRequest request, OperationContext context)
         {
             JsonObject values = AssetsValueFiles.ParseValues(request.Values);
+            AssetEdit<Asset> edit = await editing.OpenAsync<Asset>(request.Path, Open, context.Cancellation).ConfigureAwait(true);
+            if (edit.Asset is not ScriptDataAsset asset)
+            {
+                return await SetReflectedAsync(edit, values, request, context).ConfigureAwait(true);
+            }
             TypeRegistry reg = AssetsValueFiles.RequireRegistry(registry);
-            AssetEdit<ScriptDataAsset> edit = await editing.OpenAsync<ScriptDataAsset>(request.Path, Open, context.Cancellation).ConfigureAwait(true);
-            ScriptDataAsset asset = edit.Asset;
             ZnClass cls = AssetsValueFiles.RequireClass(reg, asset, request.Path);
 
             ScriptDataValueOperations.ApplyResult result = ScriptDataValueOperations.Apply(reg, cls, asset.Values, values);
@@ -139,6 +145,51 @@ namespace ZenEditor.Operations.Headless.Handlers
             }, context.Cancellation).ConfigureAwait(true);
             // Play 中の ScriptData は共有インスタンス(読み取り専用)なので、ランタイムへは次の game.reset で反映される(§8.3)。
             // headless: 再読込の相手はいない(次の cook / エディタ起動で読まれる)。
+            return new AssetsSetResponse(request.Path,
+                new AssetsSetStages(true, true, editor ? "entry" : "n/a", saved, editor ? "stale-if-open" : "n/a", saved ? "pending" : "n/a"),
+                [], change, editing.HostName);
+        }
+
+        /// <summary>
+        /// ScriptData 以外のアセット本体: [ZnProperty] の面(<see cref="ConfigReflector.BuildSchema"/> = assets.describe と同じ項目)へ JSON を当てる。
+        /// 複製に当てて検証し、通ったときだけ実体へ書く(Undo = 前の値を書き戻す)。
+        /// </summary>
+        private async Task<AssetsSetResponse> SetReflectedAsync(AssetEdit<Asset> edit, JsonObject values, AssetsSetRequest request, OperationContext context)
+        {
+            Asset asset = edit.Asset;
+            ConfigSchema schema = ConfigReflector.BuildSchema(asset.GetType());
+            StructValue before = ConfigReflector.ReadValues(asset);
+            var working = (StructValue)before.Clone();
+            PropertyValuePatch.Result result = PropertyValuePatch.Apply(schema.Registry, schema.Root.Fields, working, values);
+            if (!result.Validated)
+            {
+                foreach (string error in result.Errors)
+                {
+                    context.Error(error);
+                }
+                throw new OperationException("validation failed: " + string.Join("; ", result.Errors), OperationExitCode.InvalidArguments)
+                    { Hint = "Run assets.describe to see the field types, ranges and choices." };
+            }
+            var fields = new Dictionary<string, OperationFieldChange>(StringComparer.Ordinal);
+            foreach (PropertyValuePatch.FieldChange c in result.Changes)
+            {
+                fields[c.Path] = new OperationFieldChange(c.Before, c.After);
+            }
+            bool wouldChange = fields.Count > 0;
+            var change = new OperationChange(wouldChange, [new OperationChangeEntry("asset", request.Path, fields)]);
+            if (request.DryRun)
+            {
+                return new AssetsSetResponse(request.Path, new AssetsSetStages(true, false, "n/a", false, "n/a", "n/a"), [], change, editing.HostName);
+            }
+            bool editor = editing.HostName == OperationHosts.Editor;
+            ConfigReflector.WriteValues(asset, working);
+            bool saved = await edit.CommitAsync(new AssetCommit("Set Asset Values (operation)")
+            {
+                Save = !request.NoSave,
+                Undo = () => ConfigReflector.WriteValues(asset, before),
+                Redo = () => ConfigReflector.WriteValues(asset, working),
+            }, context.Cancellation).ConfigureAwait(true);
+            // 派生物(cook の成果・サムネイル)は次の cook / 再読込で作り直される(値の変更で資産の中身が変わる = スタンプが変わる)。
             return new AssetsSetResponse(request.Path,
                 new AssetsSetStages(true, true, editor ? "entry" : "n/a", saved, editor ? "stale-if-open" : "n/a", saved ? "pending" : "n/a"),
                 [], change, editing.HostName);

@@ -359,11 +359,13 @@ namespace zen
 			ZEN_ASSERT(indices.size() % 3 == 0);
 			ZEN_ASSERT(positionRemap.size() == mesh.vertices.size());
 			ZEN_ASSERT(mesh.vertexAttributes.empty() || mesh.vertexAttributes.size() == mesh.vertices.size());
-			if (indices.empty() || sourceTriangles.size() < 3)
+			if (indices.empty() || (!settings.geometric && sourceTriangles.size() < 3))
 			{
 				return stats;
 			}
-			const FacingTriangleGrid grid{ mesh, sourceTriangles };
+			// Geometric(§98)は元の面を見ないので格子を作らない(空の列で作る = 問い合わせない)。
+			static const std::vector<uint32_t> kNoTriangles{};
+			const FacingTriangleGrid grid{ mesh, settings.geometric ? kNoTriangles : sourceTriangles };
 			const auto isLocked = [&](const uint32_t v) { return v < lock.size() && (lock[v] & 1u) != 0; };
 
 			// 元の面の点 hit の補間した法線(単位)と接線。接線は元の頂点の w が target の w と同じ符号のときだけ足す。
@@ -416,7 +418,27 @@ namespace zen
 				V3 faceNormal{};
 				const bool hasFacing{ TryNormalize(cross, faceNormal) };
 				const V3* const facing{ hasFacing ? &faceNormal : nullptr };
-				if (settings.fit)
+				if (settings.geometric)
+				{
+					// §98: 角の法線 = 自分の三角形の面法線(退化した三角形の角は元のまま)。溶接の重み = 面積 / 3(面積で重み付けた頂点法線)。
+					// 接線は元の接線(溶接後に新しい法線へ直交化する)。
+					for (uint32_t k = 0; k < 3; ++k)
+					{
+						CornerFit& corner{ corners[tIndex * 3 + k] };
+						if (corner.locked)
+						{
+							continue;
+						}
+						if (hasFacing)
+						{
+							corner.normalSum = faceNormal;
+							corner.tangentSum = TangentOf(mesh, tri[k]);
+							corner.matched = true;
+						}
+						corner.weight = std::max(area, 1.0e-30f) / 3.0f;
+					}
+				}
+				else if (settings.fit)
 				{
 					// 3 分割した 9 個の小三角形の重心(等面積)。各点は重心座標が最大の角へ(同じ値の角は等分)。
 					constexpr float kThird{ 1.0f / 3.0f };
@@ -1686,5 +1708,244 @@ namespace zen
 	void BuildRefitSourceRaster(const RenderMeshData& mesh, const std::vector<uint32_t>& sourceTriangles, const MeshletRefitSettings& settings, RefitSourceRaster& out)
 	{
 		wedge_refit::BuildSourceRaster(mesh, sourceTriangles, settings, out);
+	}
+
+	// §102: 位置の当てはめ。出力の三角形の 9 点の標本から元の面の最近点への二乗距離の和を、固定されていない位置(位置の代表)について Jacobi で減らす。
+	namespace wedge_resolve
+	{
+		PositionFitStats FitVertexPositionsImpl(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+			const std::vector<unsigned char>& openBorder, const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices,
+			const PositionFitSettings& settings, std::vector<uint32_t>* const appendedFrom)
+		{
+			constexpr uint32_t kNoVertex{ UINT32_MAX };
+			PositionFitStats stats{};
+			ZEN_ASSERT(indices.size() % 3 == 0);
+			ZEN_ASSERT(positionRemap.size() == mesh.vertices.size());
+			if (indices.size() < 3 || sourceTriangles.size() < 3 || !(settings.maxMove > 0.0f))
+			{
+				return stats;
+			}
+			const FacingTriangleGrid grid{ mesh, sourceTriangles };
+			const auto isLocked = [&](const uint32_t v) { return v < lock.size() && (lock[v] & 1u) != 0; };
+			const auto isOpen = [&](const uint32_t canonical) { return canonical < openBorder.size() && openBorder[canonical] != 0; };
+
+			// 位置の代表 → 局所番号。動かせるのは、その代表のどの頂点も Lock でなく、開いた縁でない位置。
+			std::vector<uint32_t> canonicalOf(indices.size());
+			std::vector<uint32_t> canonicals{};
+			std::vector<uint32_t> localOf{};
+			{
+				std::vector<std::pair<uint32_t, uint32_t>> order{}; // (代表, 頂点)
+				order.reserve(indices.size());
+				for (const uint32_t v : indices)
+				{
+					order.emplace_back(positionRemap[v], v);
+				}
+				std::sort(order.begin(), order.end());
+				order.erase(std::unique(order.begin(), order.end()), order.end());
+				for (const auto& [c, v] : order)
+				{
+					if (canonicals.empty() || canonicals.back() != c)
+					{
+						canonicals.push_back(c);
+					}
+				}
+			}
+			const uint32_t positionCount{ static_cast<uint32_t>(canonicals.size()) };
+			const auto localIndexOf = [&](const uint32_t canonical)
+			{
+				return static_cast<uint32_t>(std::lower_bound(canonicals.begin(), canonicals.end(), canonical) - canonicals.begin());
+			};
+			std::vector<uint8_t> movable(positionCount, 1);
+			std::vector<V3> original(positionCount);
+			std::vector<V3> current(positionCount);
+			for (uint32_t c = 0; c < positionCount; ++c)
+			{
+				movable[c] = isOpen(canonicals[c]) ? uint8_t{ 0 } : uint8_t{ 1 };
+			}
+			for (size_t i = 0; i < indices.size(); ++i)
+			{
+				const uint32_t v{ indices[i] };
+				const uint32_t c{ localIndexOf(positionRemap[v]) };
+				canonicalOf[i] = c;
+				original[c] = PositionOf(mesh, v);
+				current[c] = original[c];
+				if (isLocked(v))
+				{
+					movable[c] = 0;
+				}
+			}
+			for (uint32_t c = 0; c < positionCount; ++c)
+			{
+				stats.positions += movable[c] != 0 ? 1u : 0u;
+			}
+			if (stats.positions == 0)
+			{
+				return stats;
+			}
+
+			constexpr float kThird{ 1.0f / 3.0f };
+			constexpr float kSamples[9][3]{
+				{ (2 + kThird) / 3, kThird / 3, kThird / 3 }, { kThird / 3, (2 + kThird) / 3, kThird / 3 }, { kThird / 3, kThird / 3, (2 + kThird) / 3 },
+				{ (1 + kThird) / 3, (1 + kThird) / 3, kThird / 3 }, { (1 + kThird) / 3, kThird / 3, (1 + kThird) / 3 }, { kThird / 3, (1 + kThird) / 3, (1 + kThird) / 3 },
+				{ (1 + 2 * kThird) / 3, 2 * kThird / 3, 2 * kThird / 3 }, { 2 * kThird / 3, (1 + 2 * kThird) / 3, 2 * kThird / 3 },
+				{ 2 * kThird / 3, 2 * kThird / 3, (1 + 2 * kThird) / 3 } };
+			const size_t triangleCount{ indices.size() / 3 };
+			std::vector<V3> faceNormal(triangleCount);
+			std::vector<V3> numerator(positionCount);
+			std::vector<float> denominator(positionCount);
+			// 1 回の走査: 標本の誤差を集め(move = true なら勾配も)、二乗平均を返す。
+			const auto accumulate = [&](const bool move) -> double
+			{
+				double error{ 0.0 };
+				double weightSum{ 0.0 };
+				if (move)
+				{
+					std::fill(numerator.begin(), numerator.end(), V3{ 0.0f, 0.0f, 0.0f });
+					std::fill(denominator.begin(), denominator.end(), 0.0f);
+				}
+				for (size_t t = 0; t < triangleCount; ++t)
+				{
+					const uint32_t c[3]{ canonicalOf[t * 3], canonicalOf[t * 3 + 1], canonicalOf[t * 3 + 2] };
+					const V3 p[3]{ current[c[0]], current[c[1]], current[c[2]] };
+					const V3 cross{ Cross(Sub(p[1], p[0]), Sub(p[2], p[0])) };
+					const float area{ 0.5f * Length(cross) };
+					V3 n{};
+					const bool hasFacing{ TryNormalize(cross, n) };
+					faceNormal[t] = hasFacing ? n : V3{ 0.0f, 0.0f, 0.0f };
+					if (!(area > 1.0e-30f))
+					{
+						continue;
+					}
+					const float w{ area / 9.0f };
+					for (const auto& b : kSamples)
+					{
+						const V3 s{ Add(Add(Scale(p[0], b[0]), Scale(p[1], b[1])), Scale(p[2], b[2])) };
+						const FacingTriangleGrid::Hit hit{ grid.Nearest(s, hasFacing ? &n : nullptr) };
+						if (hit.triangle == UINT32_MAX)
+						{
+							continue;
+						}
+						V3 q{ 0.0f, 0.0f, 0.0f };
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							q = Add(q, Scale(PositionOf(mesh, sourceTriangles[static_cast<size_t>(hit.triangle) * 3 + k]), hit.bary[k]));
+						}
+						const V3 d{ Sub(s, q) };
+						error += static_cast<double>(w) * static_cast<double>(Dot(d, d));
+						weightSum += static_cast<double>(w);
+						if (move)
+						{
+							for (uint32_t k = 0; k < 3; ++k)
+							{
+								if (movable[c[k]] != 0)
+								{
+									numerator[c[k]] = Add(numerator[c[k]], Scale(d, w * b[k]));
+									denominator[c[k]] += w * b[k] * b[k];
+								}
+							}
+						}
+					}
+				}
+				return weightSum > 0.0 ? error / weightSum : 0.0;
+			};
+
+			stats.errorBefore = accumulate(/*move*/ true);
+			std::vector<V3> previous(positionCount);
+			for (uint32_t iteration = 0; iteration < std::max(1u, settings.iterations); ++iteration)
+			{
+				if (iteration > 0)
+				{
+					(void)accumulate(/*move*/ true);
+				}
+				previous = current;
+				constexpr float kDamping{ 0.7f };
+				for (uint32_t c = 0; c < positionCount; ++c)
+				{
+					if (movable[c] == 0 || !(denominator[c] > 0.0f))
+					{
+						continue;
+					}
+					V3 next{ Sub(current[c], Scale(numerator[c], kDamping / denominator[c])) };
+					const V3 displacement{ Sub(next, original[c]) };
+					const float length{ Length(displacement) };
+					if (length > settings.maxMove)
+					{
+						next = Add(original[c], Scale(displacement, settings.maxMove / length));
+					}
+					current[c] = next;
+				}
+				// 裏返った三角形の角は前の位置へ戻す(戻した角を含む他の三角形は次の反復で見直す)。
+				for (size_t t = 0; t < triangleCount; ++t)
+				{
+					const uint32_t c[3]{ canonicalOf[t * 3], canonicalOf[t * 3 + 1], canonicalOf[t * 3 + 2] };
+					const V3 cross{ Cross(Sub(current[c[1]], current[c[0]]), Sub(current[c[2]], current[c[0]])) };
+					if (Dot(cross, faceNormal[t]) < 0.0f)
+					{
+						for (const uint32_t k : c)
+						{
+							current[k] = previous[k];
+						}
+					}
+				}
+			}
+			stats.errorAfter = accumulate(/*move*/ false);
+
+			// 動かした位置の頂点を複製して付け替える(同じ位置の複製 = 継ぎ目の頂点は同じ新しい代表)。
+			std::vector<uint32_t> replacement(mesh.vertices.size(), kNoVertex);
+			std::vector<uint32_t> newCanonical(positionCount, kNoVertex);
+			for (size_t i = 0; i < indices.size(); ++i)
+			{
+				const uint32_t v{ indices[i] };
+				const uint32_t c{ canonicalOf[i] };
+				if (movable[c] == 0)
+				{
+					continue;
+				}
+				const V3 displacement{ Sub(current[c], original[c]) };
+				const float length{ Length(displacement) };
+				if (!(length > 1.0e-7f))
+				{
+					continue;
+				}
+				if (replacement[v] == kNoVertex)
+				{
+					StaticMeshVertex vertex{ mesh.vertices[v] };
+					vertex.position[0] = current[c].x;
+					vertex.position[1] = current[c].y;
+					vertex.position[2] = current[c].z;
+					const uint32_t index{ static_cast<uint32_t>(mesh.vertices.size()) };
+					mesh.vertices.push_back(vertex);
+					if (!mesh.vertexAttributes.empty())
+					{
+						const StaticMeshVertexAttributes attributes{ mesh.vertexAttributes[v] };
+						mesh.vertexAttributes.push_back(attributes);
+					}
+					if (newCanonical[c] == kNoVertex)
+					{
+						newCanonical[c] = index;
+						++stats.movedPositions;
+						stats.maxMove = std::max(stats.maxMove, length);
+						stats.moveSum += static_cast<double>(length);
+					}
+					positionRemap.push_back(newCanonical[c]);
+					if (appendedFrom != nullptr)
+					{
+						appendedFrom->push_back(v);
+					}
+					replacement.push_back(kNoVertex);
+					replacement[v] = index;
+					++stats.appendedVertices;
+				}
+				indices[i] = replacement[v];
+			}
+			return stats;
+		}
+	}
+
+	PositionFitStats FitVertexPositions(RenderMeshData& mesh, std::vector<uint32_t>& positionRemap, const std::vector<unsigned char>& lock,
+		const std::vector<unsigned char>& openBorder, const std::vector<uint32_t>& sourceTriangles, std::vector<uint32_t>& indices,
+		const PositionFitSettings& settings, std::vector<uint32_t>* const appendedFrom)
+	{
+		return wedge_resolve::FitVertexPositionsImpl(mesh, positionRemap, lock, openBorder, sourceTriangles, indices, settings, appendedFrom);
 	}
 }

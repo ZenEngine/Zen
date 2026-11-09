@@ -101,6 +101,9 @@ namespace zen
 	// (Bevy 0.15 実測: 大クラスタ化で DAG 段数が理論値に到達・粗段 fill 20→76%。Capcom も 128t 採用)。
 	inline constexpr uint32_t kMeshletMaxVertices{ 128 };
 	inline constexpr uint32_t kMeshletMaxTriangles{ 128 };
+	// §114.12: クラスタの頂点数の上限の最大。ヘッダ(StaticMeshMeshlet::counts)の頂点数は 8 bit なので 255。シェーダの配列(MeshletGpuScene.slang の
+	// kMeshletMaxVertices = 256)と MS の出力(D3D12 の上限 256)はこれを受けられる。cook は MeshletBuildOptions::maxClusterVertices(既定 kMeshletMaxVertices)で選ぶ。
+	inline constexpr uint32_t kMeshletMaxVerticesLimit{ 255 };
 
 	/** メッシュレット 1 個(32B・GPU セクションへ 1:1 でアップロードする)。bounds はメッシュローカル空間。 */
 	struct StaticMeshMeshlet final
@@ -1032,6 +1035,8 @@ namespace zen
 		uint64_t carriedTriangles{ 0 };       // 持ち越したグループの入力三角形(理由を問わず)
 		uint64_t groupsPruned{ 0 };           // 部品を消したグループ
 		uint64_t groupsSloppyAdopted{ 0 };    // sloppy の結果を採用したグループ
+		uint64_t budgetGroupsLoosened{ 0 };   // §111 の配分で目標を 1/2 より緩めた(残す割合 > 0.55)グループ
+		uint64_t budgetGroupsTightened{ 0 };  // §111 の配分で目標を 1/2 より締めた(残す割合 < 0.45)グループ
 		//--- 頂点を動かす簡約(MeshletBuildOptions::vertexUpdateFromLevel。MeshletCookQuality.md §16)---
 		uint64_t groupsVertexUpdated{ 0 };    // meshopt_simplifyWithUpdate で簡約したグループ
 		uint64_t vertexUpdateAppendedVertices{ 0 }; // そのグループで mesh.vertices の末尾へ足した頂点(後で使われずに詰めた分も含む)
@@ -1060,6 +1065,14 @@ namespace zen
 		uint64_t attributeResolveCorners{ 0 };          // 見た角(Lock されていない頂点の角)
 		uint64_t attributeResolveUnmatchedCorners{ 0 }; // 同じ向きの元の面が見つからず元の値のままにした角
 		uint64_t attributeResolveAppendedVertices{ 0 }; // mesh.vertices の末尾へ足した頂点(後で使われずに詰めた分も含む)
+		//--- 位置の当てはめ(MeshletBuildOptions::positionFit。MeshletCookQuality.md §102)---
+		uint64_t positionFitGroups{ 0 };            // 当てはめを行ったグループ(簡約が進み予算 > 0)
+		uint64_t positionFitMovedPositions{ 0 };    // 動かした位置(位置の代表ごと)
+		uint64_t positionFitAppendedVertices{ 0 };  // 動かした位置の複製として足した頂点
+		double positionFitMaxMove{ 0.0 };           // 動かした距離の最大(world)
+		double positionFitMoveSum{ 0.0 };           // 動かした距離の和(平均 = ÷ positionFitMovedPositions)
+		double positionFitErrorBefore{ 0.0 };       // 当てはめの前の、出力の標本点から元の面(この段の入力)への距離の二乗平均の和(グループごとの値の和)
+		double positionFitErrorAfter{ 0.0 };        // 同・後
 		uint64_t attributeResolveSplitVertices{ 0 };    // 角を 2 つ以上の頂点に分けた(硬いエッジを作った)頂点。Refit では「組の数 − 入力の一意頂点」(共有の分割で増えた分)
 		uint64_t attributeResolveMatchedExisting{ 0 };  // Refit: 既にある頂点(前の段の複製など)と法線 1° 未満で一致した組(reuseExisting が false なら複製を足した = 無駄な複製の数)
 		uint64_t attributeResolveReusedExisting{ 0 };   // Refit: そのうち実際に既にある頂点を使った組(reuseExisting = true)
@@ -1207,6 +1220,13 @@ namespace zen
 		// (MeshletCookQuality.md §24。§7 の E4 の範囲を直したもの)。分位 = lodErrorLod0Quantile(1 = 最大)、法線の項 = lodErrorLod0NormalScale
 		// (0 = 形だけ)。段の増分を積まない(グループの誤差 = max(子の最大, これ))。辺の上限・部品の下限・sloppy の ×2 は掛けない。集合体では使わない。
 		Lod0Sampled,
+		/**
+		* §101(opt-in・印 SG<k>): 段の誤差 = この段の入力(グループの三角形)と出力の両方向の標本誤差で、標本点の誤差 = min_t max(距離, k × L × 法線の角度差 [rad])、
+		* L = グループの入力の平均辺長(= Lod0Sampled の GroupMeanEdge の形を LOD0 ではなく段の増分に使う)。属性の項の長さの基準を「三角形の辺」から
+		* 「グループの大きさ」にする(UE の "assume most clusters draw at constant screen size" の読み)。辺の上限・部品の下限・不連続線のずれは Simplify と同じ順で掛け、
+		* 積み方は groupErrorMax に従う(既定 max)。集合体では使わない。
+		*/
+		StepSampled,
 	};
 
 	/** Lod0Sampled の法線の項の形と局所の長さ(MeshletBuildOptions::lodErrorLod0NormalLength。MeshletCookQuality.md §57)。 */
@@ -1247,6 +1267,13 @@ namespace zen
 		Point, // 角から重心側へ少し寄せた 1 点の最近点で補間した値
 		Fit,   // 角が代表する出力三角形の 1/3 の範囲(9 点の標本のうち、その角の重みが最大の点)の最近点で補間した値の面積重み付き平均
 		Refit, // §51: 固定方向のラスタの観測で角ごとの法線を解き、損失の増分で共有(組)を予算まで併合し、組で解き直す(設定 = MeshletBuildOptions::refit)
+		/**
+		* §98: 元の面を見ず、角の法線 = その角の出力の三角形の面法線(面積の重み)として、同じ頂点の角を溶接の角度(= 硬い辺の角度)で
+		* まとめる。LOD0 で分かれていたウェッジ(別の index)はそのまま分かれる = 元の硬い辺は保ち、粗い面の折れが角度を超えた所にだけ新しい
+		* 硬い辺を作る。接線は元の接線を新しい法線へ直交化。「簡約後に法線を粗い面から計算し直す」簡約器の作り(Simplygon の公開文書の
+		* NormalCalculation = 既定 on)を Zen で測るための opt-in(印 RN<角度>)。
+		*/
+		Geometric,
 	};
 
 	/** 法線の共有の選び直しと再最適化(MeshletAttributeResolve::Refit。MeshletCookQuality.md §51)。 */
@@ -1329,6 +1356,26 @@ namespace zen
 	};
 
 	/** 属性の重みの決め方(§19 の「重みの尺度」)。どれも「属性の差 1 単位 = 何の長さの形の誤差と同じ重さか」を局所の長さで決める。 */
+	/** §115.2: 縮約 1 件の追跡(HoppeSimplifySettings::traceBox の中に端点がある縮約だけ記録。診断用)。 */
+	struct HoppeCollapseTrace final
+	{
+		uint32_t order{ 0 };       // この呼び出しの中で何番目に適用した縮約か
+		float a[3]{ 0, 0, 0 };     // 端点の位置(適用前)
+		float b[3]{ 0, 0, 0 };
+		float p[3]{ 0, 0, 0 };     // 新しい位置
+		float cost{ 0 };           // 縮約の費用(キューの順位)
+		float shape2{ 0 };         // 位置の二次形式の値
+		float attribute2{ 0 };     // 属性の項
+		float removed2{ 0 };       // 消した部品の項
+		uint8_t placement{ 0 };    // 0 = 最適な位置、1 = 端点 a、2 = 端点 b、3 = 中点(p が一致した候補)
+		uint8_t removal{ 0 };      // 1 = 縮約ではなく部品の削除
+		uint32_t wedgesA{ 0 }, wedgesB{ 0 }; // 端点のウェッジ数(属性の分かれ方)
+		// 最適な位置の門(ビット): 1 = a が Lock、2 = b が Lock、4 = a が Protect、8 = b が Protect、16 = a が線の上で辺が線に沿わない、32 = 同 b、
+		// 64 = 最適解が近傍の箱・移動の上限で退避、128 = 最適解が三角形を裏返す、256 = 最適解を評価したが端点/中点より高かった、512 = optimalPlacement が無効。
+		uint32_t optimalGate{ 0 };
+		float optimalCost{ -1.0f }; // 最適解の候補の費用(評価できなかったら −1)
+	};
+
 	struct HoppeSimplifySettings final
 	{
 		// 法線の差(単位ベクトルの差 ≒ ラジアン)1 = 入力の平均辺長 × normalScale の距離。
@@ -1344,6 +1391,32 @@ namespace zen
 		float boundaryWeight{ 16.0f };
 		// 不連続線(UV の継ぎ目・硬いエッジ・色 / UV1 の境界)の拘束の重み(同じ定義)。
 		float seamWeight{ 1.0f };
+		/**
+		* 継ぎ目の拘束を掛ける辺の二面角の下限(度。MeshletCookQuality.md §110。変種の印 HSA<deg>。0 = 既定 = 全部の不連続線に掛ける)。
+		* 回転体の輪のような浅い法線の割れ(§109: 街灯は位置の 90% が 10° 超で割れ、中央値 31°)は拘束せず、建物の角のような本当の硬い辺だけ残すための門。
+		*/
+		float seamConstraintMinDegrees{ 0.0f };
+		/**
+		* 継ぎ目の拘束を UV / 色 / UV1 の不連続線だけに掛ける(§110.5。変種の印 HSU。既定 false = 法線だけの不連続線にも掛ける)。
+		* 法線だけの継ぎ目(回転体の輪・硬い辺)は、seamConstraintMinDegrees > 0 なら二面角の門を通る辺だけ拘束し、0 なら拘束しない。
+		* UV の継ぎ目を外すと UV がずれて法線マップの画が変わる(c02 の壁 1 枚で diff8 360 → 8,496)ので UV は常に拘束する。
+		*/
+		bool seamConstraintUvOnly{ false };
+		/**
+		* memoryless(quadricUpdate = Memoryless)の作り直しで面ごとの二次形式をキャッシュする(MeshletCookQuality.md §112。Hoppe 1999 §6.1 の面のキャッシュ)。
+		* 縮約に触れた面だけ計算し直す。結果は同じで時間だけ変わる。false は時間の A/B 用(変種の印 HNC)。
+		*/
+		bool memorylessFaceCache{ true };
+		/**
+		* memoryless の作り直しで、輪の位置の候補を積み直さない(§112.2。変種の印 HLZ。既定 false = 全部積み直す)。ヒープの候補は取り出すときに今の二次形式で評価し直す
+		* (費用が上がっていれば積み直す)ので、費用が下がった候補が遅れて出る順序の誤差と引き換えに、縮約あたりの評価の回数を輪の辺の数 → kept の辺の数に減らす。
+		*/
+		bool memorylessLazyRequeue{ false };
+		/**
+		* memoryless の作り直しで積み直す候補を「kept の辺 + kept 周りの面の対辺(輪の中の辺)」に限る(§112.4。変種の印 HLR。既定 false = 輪の外へ出る辺も積み直す)。
+		* Hoppe 本人の実装(MIT・MeshSimplify)の既定 affectpq = 2 と同じ範囲。輪の外の辺は取り出し時の再評価に任せる。memorylessLazyRequeue より優先。
+		*/
+		bool memorylessRequeueRingEdges{ false };
 		// 法線を位置 p で解き直す。false = 組のウェッジのうち p に最も近いものの法線をそのまま使う(UV などの他の属性は解く)。
 		bool solveNormals{ true };
 		// 段階 ②: 端点に加えて最適な位置(と中点)を候補にする。false = 段階 ①(端点の候補だけ。採点と残す属性はウェッジごとの最適化)。
@@ -1352,6 +1425,13 @@ namespace zen
 		bool optimalPlacement{ true };
 		// 体積を保つ拘束(Hoppe 1999 §6.2)。最適な位置にだけ効く。
 		bool preserveVolume{ true };
+		/** §115.3(診断・印 HOL): 不連続線(継ぎ目・硬い辺)の上の端点でも、辺が線に沿っていなくても最適な位置の候補を試す(既定 false = 線に沿う辺だけ)。 */
+		bool optimalAcrossLines{ false };
+		/** §115.3(診断・印 HOL2): optimalAcrossLines を「両端が不連続線の上で、辺がどの線にも沿わない(線から線へ渡る = 帯の幅方向)」辺に限る。 */
+		bool optimalAcrossLinesOnlyBetweenLines{ false };
+		/** §115.2(診断): 端点がこの箱(メッシュ空間・min ≤ max のとき有効)の中にある縮約を HoppeSimplifyResult::traces に記録する。既定は無効(min > max)。 */
+		float traceBoxMin[3]{ 1.0f, 1.0f, 1.0f };
+		float traceBoxMax[3]{ 0.0f, 0.0f, 0.0f };
 		// 縮約の優先度を二次形式の値 ÷ 面積の和(= 距離の 2 乗の次元)にする。false = 面積で重み付けした生の値(Garland–Heckbert / Hoppe の
 		// 優先度。小さな三角形が先に潰れ、大きさの揃わない資産では小さな部品の大きなずれが先に選ばれる)。
 		bool normalizedPriority{ false };
@@ -1433,6 +1513,16 @@ namespace zen
 		*/
 		uint32_t groupLockedBorderWeight{ 0 };
 		uint32_t groupMinSharedVertices{ 0 };
+		/**
+		* §114.6(opt-in・印 GSW<k>): グループ化の隣接で、UV0 / 色 / UV1 の継ぎ目の位置の頂点に付ける重み(通常の共有頂点は 1)。0 = 継ぎ目の頂点は
+		* 共有に数えない(継ぎ目だけで触れるクラスタは隣接しない = グループが継ぎ目で切れやすくなる)。既定 1 = 従来。
+		*/
+		uint32_t groupSeamVertexWeight{ 1 };
+		/**
+		* 隣接で併合しきれなかった小さいグループを、つながりなしに空間の近さで併合する(ClusterPartitionInput::spatialMerge。既定 true)。
+		* false = 隣り合うクラスタだけでグループを作る(MeshletCookQuality.md §96 の比較用)。変種の印 NC。
+		*/
+		bool groupSpatialMerge{ true };
 		/** 診断の出力先(null 可)。 */
 		MeshletBuildDiagnostics* diagnostics{ nullptr };
 		/**
@@ -1466,6 +1556,8 @@ namespace zen
 		float uv0AttributeWeight{ 0.25f };
 		float colorAttributeWeight{ 0.5f };
 		float uv1AttributeWeight{ 0.25f };
+		/** 簡約に meshopt_SimplifyPermissive を付ける(継ぎ目をまたいで潰す)。false = meshoptimizer 既定の継ぎ目の扱い(継ぎ目の頂点は継ぎ目に沿ってだけ潰す)。§114.5 の実験(印 NP)。既定 true。 */
+		bool simplifyPermissive{ true };
 		/** 不連続線のずれの下限(MeshletDiscontinuityBound)。既定 Off(2026-10-13 から。Full = 段階 1 の挙動は実験・テスト用の opt-in)。 */
 		MeshletDiscontinuityBound discontinuityBound{ MeshletDiscontinuityBound::Off };
 		/**
@@ -1479,6 +1571,12 @@ namespace zen
 		* attribute_protect_mask と同じ使い方)。法線の割れは対象にしない(属性の重みで抑える)。変種の印 PS。
 		*/
 		bool protectSeams{ false };
+		/**
+		* UV の島の中の法線の割れを滑らかにしてから作る(MeshletCookQuality.md §96。既定 false = LOD0 の見た目が変わる診断用)。
+		* 同じ位置・同じ UV0(と色 / UV1 / 植生の欄 / 接線の向き)で法線だけが違う頂点の法線を平均し、接線を直交し直し、同じになった頂点を
+		* 1 つに溶接する(UV の継ぎ目の割れは残す)。法線の割れがグループ境界と簡約の属性の誤差に効く分を見るための変種。変種の印 SN。
+		*/
+		bool softNormalsWithinCharts{ false };
 		/**
 		* グループの簡約(meshopt_simplifyWithAttributes。通常の経路と集合体の連結面)に meshopt_SimplifySparse を付ける(MeshletCookQuality.md §25)。
 		* true(既定。2026-10-18 から)= グループが参照する頂点だけで位置を正規化する(メッシュの中の位置で簡約の誤差が変わらない。簡約も約 2 倍速い)。
@@ -1538,15 +1636,34 @@ namespace zen
 		*/
 		MeshletLod0NormalLength lodErrorLod0NormalLength{ MeshletLod0NormalLength::Triangle };
 		/**
-		* グループ誤差の積み方(MeshletCookQuality.md §20 の比較用 opt-in)。false = 子の最大 + 段の誤差(既定 = 従来)、true = max(子の最大, 段の誤差)。
-		* どちらも親 ≥ 子(単調)。
+		* グループ誤差の積み方。true(既定・2026-11-07 ユーザー決定 = MeshletCookQuality.md §99)= max(子の最大, 段の誤差)、false = 子の最大 + 段の誤差
+		* (2026-11-07 までの既定。変種の印 GS)。どちらも親 ≥ 子(単調)。max にすると同じ画質で主ビューの三角形 −6〜−12%・GPU −0.12〜−0.30 ms(§94)。
+		* 誤差の値だけが変わる(簡約の形・頂点・ページは同じ)。同じ画質の T は 1.0 → 0.73(主ビュー)・2 → 1(影)= PipelineCommon.cpp の既定。
 		*/
-		bool groupErrorMax{ false };
+		bool groupErrorMax{ true };
 		/**
 		* グループ誤差の積み方の中間(MeshletCookQuality.md §94。変種の印 GA<a>)。max(子の最大, 段の誤差) + a × min(子の最大, 段の誤差)。
 		* 1(既定)= 子の最大 + 段の誤差(従来の式をそのまま通す)、0 = groupErrorMax と同じ。groupErrorMax・集合体・LOD0 からの誤差のときは使わない。単調(親 ≥ 子)。
 		*/
 		float groupErrorMinWeight{ 1.0f };
+		/**
+		* 段に依存する誤差の係数(MeshletCookQuality.md §105。変種の印 LD<k>。opt-in・既定 0 = 掛けない)。DAG を組んだ後の後処理で、段 L のグループの誤差
+		* (= 生成したクラスタの lodError・members の parentError)に (1 + k)^(L + 1) を掛ける。§104 の「同じ返す誤差でも粗い段ほど画の差が大きい」への補正。
+		* 簡約の形・頂点・ページは変わらず誤差の値だけが変わる。親 ≥ 子の単調性は保つ(子のグループの誤差 ≤ 親のグループの誤差で、係数は段とともに増える)。
+		*/
+		float levelErrorGrowth{ 0.0f };
+		/**
+		* LOD0 のクラスタをまとめる最初の段(段 0 のグループ)だけの簡約の目標(残す三角形の割合。MeshletCookQuality.md §106。変種の印 FR<r>。
+		* 0(既定)= 他の段と同じ kSimplifyTargetRatio = 0.5)。0.75 なら LOD0 と従来の親(0.5)の間の形状が段 1 になり、以後の段はそこから半分ずつ。
+		* §104 の「LOD0 の次の段の誤差が 4T 以上の画素が 15〜52%」(間の段が無い)を確かめる実験用。グループの組み方・境界の固定は変えない。
+		*/
+		float firstLevelTargetRatio{ 0.0f };
+		/**
+		* 段の中で削減量を配分する(MeshletCookQuality.md §111。変種の印 GB<k>。0 = 既定 = 全グループ一律 1/2)。各グループを meshopt で 1/2 まで試しに簡約して誤差を測り、
+		* 段の中央値 median に対し 0.5 × (median / err)^k を目標の割合(0.3〜0.75)にして、段全体の目標(入力の 1/2)は変えない。§108 の「グループをまとめるだけで −11 pt」を
+		* グループの範囲(= 切り口の適応性)を変えずに取るための実験。
+		*/
+		float groupBudgetBalance{ 0.0f };
 		/** 1 グループの目標クラスタ数(0 = 既定の 8。上限は目標 + 目標 / 3)。§20 のグループ境界の切り分け用の opt-in。 */
 		uint32_t groupTargetClusters{ 0 };
 		/**
@@ -1554,6 +1671,13 @@ namespace zen
 		* false(既定)= 貪欲な併合(PartitionClustersWeighted)。隣接の重み(前の段の境界の重み・共有の少ない隣接の切り捨て)はどちらも同じ。
 		*/
 		bool graphCutGrouping{ false };
+		/**
+		* グラフ分割(GraphCut のクラスタ化・graphCutGrouping のグループ化)の二分割の実装(MeshletCookQuality.md §100)。0 = Own(自前の多段階法・§53)、
+		* 1 = Metis(METIS 5.2。ZEN_WITH_METIS のビルドだけ)。GraphPartition.h の GraphPartitionBackend と同じ値(この header から含めない)。印 GCM / GGM。
+		*/
+		uint8_t graphPartitionBackend{ 0 };
+		/** グループ化を METIS の k-way(PartitionGraphKway)で行う(印 GKM。graphCutGrouping かつ Metis のときだけ)。 */
+		bool graphCutGroupingKway{ false };
 		/**
 		* 診断(MeshletCookQuality.md §69): グループの縁の頂点を固定しない(LockGroupBorders の印を捨てる。サブメッシュ境界などの permanentLock は残す)。
 		* 隣のグループと頂点が食い違い、ひびが出てよい = 縁の固定がどれだけ画質当たりの三角形を損しているかを見るためだけ。既定 false。
@@ -1580,7 +1704,8 @@ namespace zen
 		float hoppeCarrySmallPartsMeanTriangles{ 0.0f };
 		/**
 		* 元の三角形のうち LOD0 に残す割合(0 < x < 1 なら、サブメッシュごとに通常の簡約でこの割合まで落としてから LOD0 にする。1 = 全部)。
-		* UE の Nanite 設定 Keep Triangle Percent に相当する比較用の診断 opt-in(MeshletCookQuality.md §17.5)。集合体では使わない。
+		* 資産の設定(C# StaticMeshAsset.Lod0KeepRatio → MeshCookHost)から来る。元が見た目に対して細かすぎる資産を最細段ごと軽くする
+		* (UE の Nanite 設定 Keep Triangle Percent と同じ役。MeshletCookQuality.md §17.5・§116.6)。変種 LK<r> は診断用の一律上書き。集合体では使わない。
 		*/
 		float lod0KeepRatio{ 1.0f };
 		/**
@@ -1602,6 +1727,15 @@ namespace zen
 		* 段の誤差(LOD 選択)は変えない。
 		*/
 		MeshletAttributeResolve attributeResolve{ MeshletAttributeResolve::Off };
+		/**
+		* §102(opt-in・印 PF<k>): 段 1 以上の各グループで簡約の後、接続を固定したまま固定されていない頂点の位置を「出力の面の標本点から元の面(そのグループが覆う
+		* LOD0)の最近点」への最小二乗で動かす(頂点を動かさない簡約 = 元の頂点の部分集合、が元の面から外れる分を取り戻す。§68・§84.4)。動かす量は位置の代表ごとに
+		* positionFitBudget × その段の誤差まで(段の誤差・LOD 選択・球はそのまま)。動かした位置は複製を末尾へ足す(頂点は増える)。
+		* Lock・開いた縁は動かさず、継ぎ目の複製は同じ位置として一緒に動く(ひび割れなし)。法線は動かさない(attributeResolve と組めば取り直す)。
+		*/
+		bool positionFit{ false };
+		float positionFitBudget{ 1.0f };
+		uint32_t positionFitIterations{ 4 };
 		/** attributeResolve = Refit の設定(§51。Hoppe・meshoptimizer のどちらの出力にも掛かる。集合体・QEM は対象外)。 */
 		MeshletRefitSettings refit{};
 		/**
@@ -1618,6 +1752,24 @@ namespace zen
 		bool attributeResolveFeedback{ true };
 		/** クラスタ分割の方式(全段)。既定 Default = BuildMeshlets.cpp の定数に従う。診断の A/B 以外では変えない。 */
 		MeshletClusterPartitioning clusterPartitioning{ MeshletClusterPartitioning::Default };
+		/**
+		* §114.12: 1 クラスタの一意頂点の上限(3..kMeshletMaxVerticesLimit)。三角形の上限(kMeshletMaxTriangles = 128)とは別。継ぎ目で頂点が分かれる資産は
+		* 128 だと頂点で先に閉じて三角形が 90 枚前後しか入らない(Building で 60% のクラスタ)。255 にすると三角形 128 枚まで埋まりクラスタが減る。
+		* 変種の印 MV<n>。既定は従来の 128。
+		*/
+		uint32_t maxClusterVertices{ kMeshletMaxVertices };
+		/** §114.12: 1 クラスタの三角形の上限(4..kMeshletMaxTriangles)。Simplygon の既定 100 / 200 を試すための印 MT<n>。既定 128。 */
+		uint32_t maxClusterTriangles{ kMeshletMaxTriangles };
+		/** §115.2(診断): Hoppe の縮約の追跡の受け皿(null 可)。段・グループごとに hoppe.traceBox の中の縮約を足す。 */
+		struct HoppeTraceEntry final
+		{
+			uint32_t level{ 0 };
+			uint32_t group{ 0 };
+			uint32_t inputTriangles{ 0 };
+			uint32_t targetTriangles{ 0 };
+			HoppeCollapseTrace trace{};
+		};
+		std::vector<HoppeTraceEntry>* hoppeTraceSink{ nullptr };
 		/**
 		* LOD0 だけのクラスタ分割(MeshletCookQuality.md §14 の段ごとの A/B)。Default = clusterPartitioning と同じ。
 		* 例: clusterPartitioning = Spatial・これ = Greedy で「親の段だけ Spatial」、逆で「LOD0 だけ Spatial」。

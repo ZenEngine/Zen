@@ -17,6 +17,7 @@ namespace zen
 	class VisBufferSwRasterPass;
 	class VisBufferResolvePass;
 	struct MeshletCullOutputs;
+	struct MeshletCullViewParams;
 	struct GBufferOutput;
 
 	/**
@@ -43,7 +44,7 @@ namespace zen
 		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state);
 		/** 明示要求された Lit フレームだけを変換せず読み戻す診断。通常描画では何も確保しない。 */
 		void AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, RGTextureHandle visBuffer,
-			const MeshletCullOutputs& cull);
+			const MeshletCullOutputs& cull, const MeshletCullViewParams* cullView);
 		void ConsumeRawDump(uint64_t frameIndex);
 		struct RawDumpState;
 

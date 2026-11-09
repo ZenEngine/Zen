@@ -136,9 +136,10 @@ void MsVisBufferRaster(
     // 早期 return させず「0 個を出力する」と宣言して通す(以降のループは空回りする)。
     SetMeshOutputCounts(vertexCount, triangleCount);
 
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         float2 impostorUv = float2(0.0, 0.0);
         const float3 positionLocal = ApplyImpostorVertexInstance(instance, gVisBufferRaster.cameraPos,
@@ -151,7 +152,7 @@ void MsVisBufferRaster(
         VisBufferVertex vertex;
         vertex.position = mul(gVisBufferRaster.viewProj, float4(positionWorld, 1.0));
         vertex._slangMeshPad = 0;
-        outVertices[thread] = vertex;
+        outVertices[vertexIndex] = vertex;
     }
 
     if (thread < triangleCount)
@@ -281,9 +282,10 @@ void MsVisBufferRasterMasked(
 
     SetMeshOutputCounts(vertexCount, triangleCount);
 
-    if (thread < vertexCount)
+    // 頂点は最大 kMeshletMaxVertices(cook は 255 まで)なので 128 スレッドで 2 周する(MeshletCookQuality.md §114.12)。
+    for (uint vertexIndex = thread; vertexIndex < vertexCount; vertexIndex += 128)
     {
-        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, thread);
+        const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, vertexIndex);
         ByteAddressBuffer vertices = instance.VerticesGroupUniform();
         const uint vertexBase = globalVertex * kMeshVertexStrideBytes;
         float2 uv = LoadMeshVertex(vertices, vertexBase).uv;
@@ -301,7 +303,7 @@ void MsVisBufferRasterMasked(
         vertex.color0 = attributes.color0;
         vertex.uv1 = attributes.uv1;
         vertex.positionWS = positionWorld; // マスクの World Position
-        outVertices[thread] = vertex;
+        outVertices[vertexIndex] = vertex;
     }
 
     if (thread < triangleCount)

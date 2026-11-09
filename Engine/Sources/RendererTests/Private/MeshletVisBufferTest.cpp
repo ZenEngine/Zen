@@ -4032,8 +4032,10 @@ namespace zen::test
 		poisonView.lodPixelThreshold = 0.0f;
 		MeshletCullViewParams view{ poisonView };
 		BuildMeshletFrustumPlanes(viewProj, view.frustumPlanes);
-		view.lodPixelThreshold = 1.0f; // 既定の T(r.VisBuffer.LodPixelError)
-		view.swPixelThreshold = 8.0f;  // 既定の SW のしきい値
+		view.lodPixelThreshold = 0.73f; // 既定の T(r.VisBuffer.LodPixelError。MeshletCookQuality.md §99)
+		// SW のしきい値は既定(8 px)より大きくする: §99 の cook(段の誤差を max で積む)では既定の切り口が粗く、8 px では SW 担当が 100 個に届かない
+		// (T 1.0 で 29 個・T 0.3 でも 76 個)。この検査は wave 詰めと矩形版の一致を見るもので、しきい値は SW 担当を十分に作るための値。
+		view.swPixelThreshold = 16.0f;
 
 		// wave 詰めとスキャンライン版(r.VisBuffer.SwRaster.Scanline)の両方を旧版(矩形版)と比べる。
 		for (const SwVariant variant : { SwVariant::WavePack, SwVariant::Scanline })

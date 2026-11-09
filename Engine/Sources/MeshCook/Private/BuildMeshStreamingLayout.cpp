@@ -559,7 +559,7 @@ namespace zen
 		{
 			const uint32_t vertexCount{ header.counts & 0xFFu };
 			const uint32_t triangleCount{ (header.counts >> 8) & 0xFFu };
-			if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVertices || triangleCount > kMeshletMaxTriangles
+			if (vertexCount == 0 || triangleCount == 0 || vertexCount > kMeshletMaxVerticesLimit || triangleCount > kMeshletMaxTriangles
 				|| uint64_t{ header.vertexOffset } + vertexCount > page.vertexRefCount
 				|| header.triangleOffset < page.vertexRefCount
 				|| uint64_t{ header.triangleOffset } + triangleCount + MeshletMaterialTableWords(header) > uint64_t{ page.vertexRefCount } + page.triangleCount)

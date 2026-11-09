@@ -137,6 +137,10 @@ namespace zen
 				{
 					const uint32_t v{ clusterIndices[j] };
 					const uint32_t w{ input.vertexWeights != nullptr ? input.vertexWeights[v] : 1u };
+					if (w == 0)
+					{
+						continue; // 重み 0 の頂点は共有に数えない(MeshletBuildOptions::groupSeamVertexWeight = 0)
+					}
 					for (size_t k = refOffsets[v]; k < refOffsets[v + 1]; ++k)
 					{
 						const uint32_t c{ refData[k] };
@@ -512,8 +516,8 @@ namespace zen
 			HeapPush(order.data(), pending++, top);
 		}
 
-		// 位置があれば、小さいグループを空間の近さだけで併合する。
-		if (useBounds)
+		// 位置があれば、小さいグループを空間の近さだけで併合する(spatialMerge = false で外す。MeshletCookQuality.md §96 の比較用)。
+		if (useBounds && input.spatialMerge)
 		{
 			std::vector<uint32_t> mergeOrder;
 			mergeOrder.reserve(clusterCount);
@@ -574,8 +578,10 @@ namespace zen
 		const size_t target{ std::max<size_t>(1, input.targetPartitionSize) };
 		const size_t parts{ groupCount != 0 ? groupCount : (clusterCount + target - 1) / target };
 		uint32_t actualCount{ 0 };
-		const std::vector<uint32_t> group{ PartitionGraphRecursive(graph, static_cast<uint32_t>(parts), static_cast<uint32_t>(target + target / 3),
-			actualCount) };
+		// §100: METIS の k-way(GKM)か、再帰的な二分割(Own / Metis)。
+		const std::vector<uint32_t> group{ (input.graphKway && input.graphBackend == GraphPartitionBackend::Metis)
+			? PartitionGraphKway(graph, static_cast<uint32_t>(parts), static_cast<uint32_t>(target + target / 3), actualCount)
+			: PartitionGraphRecursive(graph, static_cast<uint32_t>(parts), static_cast<uint32_t>(target + target / 3), actualCount, input.graphBackend) };
 		std::copy(group.begin(), group.end(), destination);
 		return actualCount;
 	}
