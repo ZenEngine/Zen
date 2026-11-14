@@ -22,6 +22,7 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreateSkinnedMeshRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateLightRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateSkyAtmosphereRenderBinder(const RenderBindContext& context);
+	std::unique_ptr<IComponentRenderBinder> CreateSkyLightRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateVolumetricCloudsRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateVolumetricFogRenderBinder(const RenderBindContext& context);
 	std::unique_ptr<IComponentRenderBinder> CreateFogVolumeRenderBinder(const RenderBindContext& context);

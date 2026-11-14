@@ -450,6 +450,7 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   入力 = `SkyAtmosphereConstants` から視線行列・画面解像度・パディング・カメラ位置を除いたもの(大気の媒質・太陽の方向と照度・LUT の寸法)+
   カメラの高度(焼いたときから 10 m 以上動いたら焼き直す。SkyView LUT は地表の真上と太陽の方向が基準なので、視線の向き・水平位置には依らない)。
   1 フレームに判定するのは最初のビューだけ(SkyLight はシーンに 1 つ)。外部キューブを焼いたら手続きの記録を無効にする。
+  `SkyLightComponent` の 強さ × 色・下半球の黒(`SetProceduralScale`。`SkyLight.md`)も鍵に含める(値を変えたフレームに焼き直す)。
 - 止まった空では 1080p で約 0.96ms(プリフィルタ 0.9 + SH + キューブ展開)が消える。時刻を動かすと毎フレーム焼く(従来どおり)。
 - 焼き直しを飛ばしたフレームは import しない。結果は直前のキャプチャが `PublishForBindlessReads` で SRV へ公開した状態のまま読まれる。
 - テスト: `SkyLightUnitsTest.ProceduralSkyRecapturesOnlyWhenTheSkyInputsChange`(LUT だけ差し替えて SH が変わらない = 焼いていない、

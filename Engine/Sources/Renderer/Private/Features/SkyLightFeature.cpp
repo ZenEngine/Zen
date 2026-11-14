@@ -204,6 +204,12 @@ namespace zen
 		return _cubeSourceIntensity * kHdriToSceneRadiance;
 	}
 
+	void SkyLightFeature::SetProceduralScale(const float r, const float g, const float b, const bool lowerHemisphereBlack) noexcept
+	{
+		_proceduralScale = { r, g, b };
+		_proceduralLowerHemisphereBlack = lowerHemisphereBlack;
+	}
+
 	bool SkyLightFeature::HasCubeSource() const noexcept
 	{
 		return _externalCubeSrv != rhi::InvalidBindlessIndex;
@@ -385,14 +391,20 @@ namespace zen
 		_proceduralCaptureFrame = frame;
 		constexpr float kRecaptureAltitudeKm{ 0.01f };
 		if (_captured && _proceduralCaptureKeyValid && keyBytes == _proceduralCaptureKey
-			&& std::abs(altitudeKm - _proceduralCaptureAltitudeKm) < kRecaptureAltitudeKm)
+			&& std::abs(altitudeKm - _proceduralCaptureAltitudeKm) < kRecaptureAltitudeKm
+			&& _proceduralScale == _proceduralCaptureScale && _proceduralLowerHemisphereBlack == _proceduralCaptureLowerHemisphereBlack)
 		{
 			return;
 		}
 		_proceduralCaptureKey = keyBytes;
 		_proceduralCaptureAltitudeKm = altitudeKm;
+		_proceduralCaptureScale = _proceduralScale;
+		_proceduralCaptureLowerHemisphereBlack = _proceduralLowerHemisphereBlack;
 		_proceduralCaptureKeyValid = true;
 		_captured = true;
+		// 環境光の強さ(SkyLightComponent)。SkyView → キューブの展開で掛ける(後段の SH9 / プリフィルタは等倍)。
+		constants.proceduralScale = Vector3f{ _proceduralScale[0], _proceduralScale[1], _proceduralScale[2] };
+		constants.proceduralLowerHemisphereBlack = _proceduralLowerHemisphereBlack ? 1u : 0u;
 
 		const RGTextureHandle sourceCube{ graph.ImportTexture(u8"SkyLightSourceCubemap", _sourceCubemap,
 			_device.GetTextureDesc(_sourceCubemap), rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvCompute) };

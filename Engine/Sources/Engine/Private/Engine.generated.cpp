@@ -46,6 +46,7 @@
 #include <ZnEngine/Components/ScriptComponent.h>
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/SkyLightComponent.h>
 #include <ZnEngine/Components/SphereColliderComponent.h>
 #include <ZnEngine/Components/SplineComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
@@ -1093,6 +1094,20 @@ ZEN_BEGIN_REFLECT_CLASS(SkyAtmosphereComponent)
 	ZEN_REFLECT_FIELD(_renderSunDisk)
 	ZEN_REFLECT_FIELD(_useDirectionalLightAsSun)
 ZEN_END_REFLECT(SkyAtmosphereComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(SkyLightComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Sky Light")
+	ZEN_REFLECT_FIELD(_intensity)
+	ZEN_REFLECT_FIELD_SETTER(_intensity, SetIntensity)
+	ZEN_REFLECT_FIELD(_color)
+	ZEN_REFLECT_FIELD_SETTER(_color, SetColor)
+	ZEN_REFLECT_FIELD(_lowerHemisphereBlack)
+	ZEN_REFLECT_FIELD_SETTER(_lowerHemisphereBlack, SetLowerHemisphereBlack)
+ZEN_END_REFLECT(SkyLightComponent)
 }
 
 namespace zen

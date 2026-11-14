@@ -96,6 +96,15 @@ namespace zen
 			Span<const std::byte> atmosphereConstants);
 
 		/**
+		* 手続きスカイ(SkyView)キャプチャに掛ける 強さ × 色 と、下半球を 0 にするか(SkyLightComponent の値。
+		* 結線が無ければ既定 = (1,1,1)・false で従来どおり)。焼き込む前のソースキューブに掛けるので消費側は無改造。
+		* 変えたら次の CaptureFromSkyView で焼き直す(焼き直しの鍵に含める)。外部キューブ経路には効かない。
+		*/
+		void SetProceduralScale(float r, float g, float b, bool lowerHemisphereBlack) noexcept;
+		[[nodiscard]] const std::array<float, 3>& ProceduralScale() const noexcept { return _proceduralScale; }
+		[[nodiscard]] bool ProceduralLowerHemisphereBlack() const noexcept { return _proceduralLowerHemisphereBlack; }
+
+		/**
 		* 消費(ライティングでのサンプル)が安全か。キャプチャの**翌フレーム**から true になる:
 		* import した永続リソースの SRV への終端遷移はグラフ末尾で行われるため、キャプチャと同じ
 		* フレームのライティングが読むと UAV 状態のまま読む競合になる(1 フレーム遅延で回避)。
@@ -178,6 +187,10 @@ namespace zen
 		float _proceduralCaptureAltitudeKm{ 0.0f };
 		uint64_t _proceduralCaptureFrame{ ~0ull }; // 最後に判定したフレーム(rhi::Device::FrameCount)
 		bool _proceduralCaptureKeyValid{ false };
+		std::array<float, 3> _proceduralScale{ 1.0f, 1.0f, 1.0f }; // 強さ × 色(SkyLightComponent)
+		bool _proceduralLowerHemisphereBlack{ false };
+		std::array<float, 3> _proceduralCaptureScale{ 1.0f, 1.0f, 1.0f }; // 最後に焼いたときの値(鍵の一部)
+		bool _proceduralCaptureLowerHemisphereBlack{ false };
 		bool _readyForSampling{ false };
 
 		// 外部ソース(設定時は Procedural キャプチャより優先。所有は設定側=feature は index を預かるだけ)。

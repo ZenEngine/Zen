@@ -186,6 +186,17 @@ namespace ZenEditor.Mesh
             sky.AddComponent(skyComponent);
             sky.ActiveComponent = skyComponent;
             list.Add(new ComposedEntity(sky, EntityId.None, -1));
+
+            // 空の環境光の強さ(既定 1.0 = 物理値。Docs/Design/SkyLight.md)。古い SchemaDump に型が無ければ省く。
+            ComponentInstance? skyLightComponent = Create(factory, "SkyLightComponent", ids, strict: false, null, "SkyLight");
+            if (skyLightComponent is not null)
+            {
+                var skyLight = new Entity { Id = ids.NextEntityId(), Name = "SkyLight", TypeLabel = "SkyLightComponent" };
+                skyLight.AddComponent(Create(factory, "TransformComponent", ids, strict: true, null, "SkyLight")!);
+                skyLight.AddComponent(skyLightComponent);
+                skyLight.ActiveComponent = skyLightComponent;
+                list.Add(new ComposedEntity(skyLight, EntityId.None, -1));
+            }
             return list;
         }
 

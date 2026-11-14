@@ -26,7 +26,9 @@
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 #include "TestUniformCube.h"
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -125,6 +127,69 @@ namespace zen::test
 				return coefficients[0] * kY0;
 			}
 
+			/** 一様な SkyView LUT(192x108・RGBA16F)。手続きスカイのキャプチャの入力。 */
+			[[nodiscard]] rhi::TextureHandle MakeUniformSkyViewLut(const float r, const float g, const float b)
+			{
+				rhi::TextureCreateDesc desc{};
+				desc.width = 192;
+				desc.height = 108;
+				desc.format = rhi::TextureFormat::R16G16B16A16_Float;
+				desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+				desc.debugName = u8"SkyRecaptureTestLut";
+				const rhi::TextureHandle texture{ _device->CreateTexture(desc) };
+				_textures.push_back(texture);
+				const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
+				const rhi::BufferHandle staging{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
+					.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"SkyRecaptureTestStaging" }) };
+				_buffers.push_back(staging);
+				uint8_t* mapped{ static_cast<uint8_t*>(_device->GetMappedAddress(staging)) };
+				const uint16_t texel[4]{ FloatToHalf(r), FloatToHalf(g), FloatToHalf(b), FloatToHalf(1.0f) };
+				for (uint32_t y{ 0 }; y < desc.height; ++y)
+				{
+					for (uint32_t x{ 0 }; x < desc.width; ++x)
+					{
+						std::memcpy(mapped + y * layout.rowPitchInBytes + x * sizeof(texel), texel, sizeof(texel));
+					}
+				}
+				rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+				context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
+				context->CopyBufferToTexture(texture, 0, 0, staging, 0);
+				context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvCompute });
+				rhi::CommandContext* contexts[]{ context };
+				_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+				return texture;
+			}
+
+			/** 手続きスカイのキャプチャを 1 フレーム回す(実運用と同じ入口 = CaptureFromSkyView)。 */
+			void CaptureSkyView(const rhi::TextureHandle lut, const void* constants, const size_t constantsSize)
+			{
+				_device->BeginFrame();
+				RenderGraph graph{ *_device, *_pool };
+				const RGTextureHandle lutHandle{ graph.ImportTexture(u8"SkyRecaptureTestLut", lut, _device->GetTextureDesc(lut),
+					rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
+				_feature->CaptureFromSkyView(graph, lutHandle,
+					Span<const std::byte>{ static_cast<const std::byte*>(constants), constantsSize });
+				graph.Compile();
+				_device->WaitCpu(graph.Execute());
+				_device->EndFrame();
+			}
+
+			/** 焼けた SH9 の DC 係数(RGB)を CPU へ読み戻す。 */
+			[[nodiscard]] std::array<float, 3> ReadSh0Rgb()
+			{
+				constexpr size_t kShBytes{ 9 * 4 * sizeof(float) };
+				const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kShBytes,
+					.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SkyRecaptureShReadback" }) };
+				_buffers.push_back(readback);
+				rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
+				context->CopyBuffer(readback, 0, _feature->IrradianceShBuffer(), 0, kShBytes);
+				rhi::CommandContext* contexts[]{ context };
+				_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+				float coefficients[9 * 4]{};
+				std::memcpy(coefficients, _device->GetMappedAddress(readback), kShBytes);
+				return { coefficients[0], coefficients[1], coefficients[2] };
+			}
+
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
 			std::unique_ptr<ShaderLibrary> _shaders{};
@@ -212,70 +277,53 @@ namespace zen::test
 		}
 	}
 
+	// ================================================================================================
+	// SkyLightComponent の 強さ × 色 と下半球の黒(Docs/Design/SkyLight.md)。
+	//  - 倍率は焼き込む前のソースキューブに掛かる(SH9 が線形に動く)。
+	//  - 値を変えたら同じ空の入力でも焼き直す(鍵に含める)。含め忘れると値を変えても画が動かない。
+	//  - 一様な LUT で下半球を 0 にすると DC 成分は半分(上半球だけの積分)。
+	// ================================================================================================
+	TEST_F(SkyLightUnitsTest, ProceduralScaleMultipliesTheSkyIrradianceAndRecaptures)
+	{
+		const rhi::TextureHandle lut{ MakeUniformSkyViewLut(1.0f, 0.5f, 0.25f) };
+		const SkyAtmosphereConstantsMirror constants{ MakeSkyCaptureConstants(0.002f) };
+
+		CaptureSkyView(lut, &constants, sizeof(constants));
+		const std::array<float, 3> unit{ ReadSh0Rgb() };
+		ASSERT_GT(unit[0], 0.0f) << "前提: 倍率 1 で焼けている";
+
+		_feature->SetProceduralScale(2.0f, 1.0f, 4.0f, false);
+		CaptureSkyView(lut, &constants, sizeof(constants)); // 空の入力は同じ = 鍵に倍率が無いと焼き直さない
+		const std::array<float, 3> scaled{ ReadSh0Rgb() };
+		EXPECT_NEAR(scaled[0], unit[0] * 2.0f, unit[0] * 0.02f) << "強さが SH に掛かっていない(鍵に含まれず焼き直していない可能性)";
+		EXPECT_NEAR(scaled[1], unit[1] * 1.0f, unit[1] * 0.02f);
+		EXPECT_NEAR(scaled[2], unit[2] * 4.0f, unit[2] * 0.02f) << "色の成分ごとの倍率が効いていない";
+
+		_feature->SetProceduralScale(1.0f, 1.0f, 1.0f, true);
+		CaptureSkyView(lut, &constants, sizeof(constants));
+		const std::array<float, 3> upperOnly{ ReadSh0Rgb() };
+		EXPECT_NEAR(upperOnly[0], unit[0] * 0.5f, unit[0] * 0.03f) << "下半球を 0 にしても DC が半分になっていない";
+
+		_feature->SetProceduralScale(1.0f, 1.0f, 1.0f, false);
+		CaptureSkyView(lut, &constants, sizeof(constants));
+		const std::array<float, 3> back{ ReadSh0Rgb() };
+		EXPECT_NEAR(back[0], unit[0], unit[0] * 0.02f) << "既定へ戻したのに焼き直していない";
+	}
+
 	TEST_F(SkyLightUnitsTest, ProceduralSkyRecapturesOnlyWhenTheSkyInputsChange)
 	{
-		// 一様な SkyView LUT(192x108・RGBA16F)を色ごとに作る。
-		const auto makeLut = [&](const float r, const float g, const float b) -> rhi::TextureHandle
-		{
-			rhi::TextureCreateDesc desc{};
-			desc.width = 192;
-			desc.height = 108;
-			desc.format = rhi::TextureFormat::R16G16B16A16_Float;
-			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
-			desc.debugName = u8"SkyRecaptureTestLut";
-			const rhi::TextureHandle texture{ _device->CreateTexture(desc) };
-			_textures.push_back(texture);
-			const rhi::TextureUploadLayout layout{ _device->GetTextureUploadLayout(texture, 0) };
-			const rhi::BufferHandle staging{ _device->CreateBuffer({ .sizeInBytes = layout.totalBytes,
-				.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"SkyRecaptureTestStaging" }) };
-			_buffers.push_back(staging);
-			uint8_t* mapped{ static_cast<uint8_t*>(_device->GetMappedAddress(staging)) };
-			const uint16_t texel[4]{ FloatToHalf(r), FloatToHalf(g), FloatToHalf(b), FloatToHalf(1.0f) };
-			for (uint32_t y{ 0 }; y < desc.height; ++y)
-			{
-				for (uint32_t x{ 0 }; x < desc.width; ++x)
-				{
-					std::memcpy(mapped + y * layout.rowPitchInBytes + x * sizeof(texel), texel, sizeof(texel));
-				}
-			}
-			rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
-			context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
-			context->CopyBufferToTexture(texture, 0, 0, staging, 0);
-			context->TextureLayoutBarrier({ .texture = texture, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvCompute });
-			rhi::CommandContext* contexts[]{ context };
-			_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
-			return texture;
-		};
-		const rhi::TextureHandle redLut{ makeLut(1.0f, 0.0f, 0.0f) };
-		const rhi::TextureHandle blueLut{ makeLut(0.0f, 0.0f, 1.0f) };
-
+		const rhi::TextureHandle redLut{ MakeUniformSkyViewLut(1.0f, 0.0f, 0.0f) };
+		const rhi::TextureHandle blueLut{ MakeUniformSkyViewLut(0.0f, 0.0f, 1.0f) };
 		const auto capture = [&](const rhi::TextureHandle lut, const SkyAtmosphereConstantsMirror& constants)
 		{
-			_device->BeginFrame();
-			RenderGraph graph{ *_device, *_pool };
-			const RGTextureHandle lutHandle{ graph.ImportTexture(u8"SkyRecaptureTestLut", lut, _device->GetTextureDesc(lut),
-				rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
-			_feature->CaptureFromSkyView(graph, lutHandle,
-				Span<const std::byte>{ reinterpret_cast<const std::byte*>(&constants), sizeof(constants) });
-			graph.Compile();
-			_device->WaitCpu(graph.Execute());
-			_device->EndFrame();
+			CaptureSkyView(lut, &constants, sizeof(constants));
 		};
 		// SH の DC 成分の赤と青の比(> 1 = 赤い LUT から焼いた / < 1 = 青い LUT から焼いた)。
 		const auto redOverBlue = [&]() -> float
 		{
-			constexpr size_t kShBytes{ 9 * 4 * sizeof(float) };
-			const rhi::BufferHandle readback{ _device->CreateBuffer({ .sizeInBytes = kShBytes,
-				.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"SkyRecaptureShReadback" }) };
-			_buffers.push_back(readback);
-			rhi::CommandContext* context{ _device->AcquireContext(rhi::CommandQueueType::Graphics) };
-			context->CopyBuffer(readback, 0, _feature->IrradianceShBuffer(), 0, kShBytes);
-			rhi::CommandContext* contexts[]{ context };
-			_device->WaitCpu(_device->GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
-			float coefficients[9 * 4]{};
-			std::memcpy(coefficients, _device->GetMappedAddress(readback), kShBytes);
-			std::printf("[sky recapture] SH0 rgb = %g %g %g\n", coefficients[0], coefficients[1], coefficients[2]);
-			return coefficients[0] / (std::max)(coefficients[2], 1.0e-12f);
+			const std::array<float, 3> sh0{ ReadSh0Rgb() };
+			std::printf("[sky recapture] SH0 rgb = %g %g %g\n", sh0[0], sh0[1], sh0[2]);
+			return sh0[0] / (std::max)(sh0[2], 1.0e-12f);
 		};
 
 		const SkyAtmosphereConstantsMirror base{ MakeSkyCaptureConstants(0.002f) };

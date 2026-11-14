@@ -77,13 +77,13 @@ namespace zen::test
 		ComponentRenderBinderRegistry& registry{ ComponentRenderBinderRegistry::Get() };
 		registry.Clear();
 		RegisterEngineComponentRenderBinders();
-		EXPECT_EQ(registry.Count(), 21u); // Groom/StaticMesh/Skinned/Light/Sky/Clouds/Fog/FogVolume/Probe/Decal/Effect/Terrain/TerrainSpline(川/道)/Ocean/FoliageScatter/FoliagePainted/PlacedInstances/Biome + PostProcessVolume/Camera/PostProcessEffect
+		EXPECT_EQ(registry.Count(), 22u); // Groom/StaticMesh/Skinned/Light/Sky/SkyLight(SkyLight.md)/Clouds/Fog/FogVolume/Probe/Decal/Effect/Terrain/TerrainSpline(川/道)/Ocean/FoliageScatter/FoliagePainted/PlacedInstances/Biome + PostProcessVolume/Camera/PostProcessEffect
 		EXPECT_GE(registry.FindIndex(PointLightComponent::StaticTypeInfo()), 0);
 		EXPECT_GE(registry.FindIndex(StaticMeshComponent::StaticTypeInfo()), 0);
 		EXPECT_GE(registry.FindIndex(EffectComponent::StaticTypeInfo()), 0);
 		EXPECT_EQ(registry.FindIndex(TransformComponent::StaticTypeInfo()), -1);
 		// 冪等: もう一度呼んでも増えない。
 		RegisterEngineComponentRenderBinders();
-		EXPECT_EQ(registry.Count(), 21u);
+		EXPECT_EQ(registry.Count(), 22u);
 	}
 }

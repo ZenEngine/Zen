@@ -26,7 +26,9 @@ struct SkyCapturePassConstants
     float roughness;         // CsPrefilterEnvMap
     float sourceYaw;         // ソースキューブの Y 軸回転(rad。外部 HDRI の向き合わせ。CsSkyViewToCube は未使用)
     float sourceScale;       // ソース輝度スケール(環境強度 × HDRI 単位換算。C++ は SkyLightFeature::CubeSourceRadianceScale() の実値を必ず充填する)
-    float3 pad1;             // 16B 境界合わせ
+    float3 proceduralScale;  // CsSkyViewToCube: 手続きスカイに掛ける 強さ × 色(SkyLightComponent。無ければ 1)
+    uint proceduralLowerHemisphereBlack; // CsSkyViewToCube: 1 で下半球(world Y < 0)を 0 にする
+    float3 pad1;             // 16B 境界合わせ(C++ ミラーの sizeof と一致させる)
 };
 ConstantBuffer<SkyCapturePassConstants> gSkyCapture : register(b2);
 
@@ -289,7 +291,13 @@ void CsSkyViewToCube(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     DescriptorHandle<Texture2D<float4>> skyViewHandle = (DescriptorHandle<Texture2D<float4>>)gSkyCapture.skyViewLutIndex;
     Texture2D<float4> skyViewLut = skyViewHandle;
-    const float3 luminance = skyViewLut.SampleLevel(gSkyLinearClampSampler, lutUv, 0).rgb;
+    float3 luminance = skyViewLut.SampleLevel(gSkyLinearClampSampler, lutUv, 0).rgb;
+    // 環境光の強さ(SkyLightComponent)はここで掛ける = SH9 / プリフィルタ / ソースキューブの消費者が全部同じ値を見る。
+    luminance *= gSkyCapture.proceduralScale;
+    if (gSkyCapture.proceduralLowerHemisphereBlack != 0u && worldDir.y < 0.0)
+    {
+        luminance = 0.0;
+    }
 
     DescriptorHandle<RWTexture2DArray<float4>> outputHandle = (DescriptorHandle<RWTexture2DArray<float4>>)gSkyCapture.outputUavIndex;
     RWTexture2DArray<float4> output = outputHandle;

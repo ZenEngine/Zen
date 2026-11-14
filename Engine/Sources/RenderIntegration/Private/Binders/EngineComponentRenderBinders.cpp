@@ -4,6 +4,7 @@
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/SkyLightComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
 #include <ZnEngine/Components/FogVolumeComponent.h>
@@ -31,6 +32,7 @@ namespace zen
 		registry.Register(SkinnedMeshComponent::StaticTypeInfo(), &CreateSkinnedMeshRenderBinder);
 		registry.Register(LightComponent::StaticTypeInfo(), &CreateLightRenderBinder); // Point/Spot/Directional を基底で受ける
 		registry.Register(SkyAtmosphereComponent::StaticTypeInfo(), &CreateSkyAtmosphereRenderBinder);
+		registry.Register(SkyLightComponent::StaticTypeInfo(), &CreateSkyLightRenderBinder); // 空の環境光の強さ(SkyLight.md)
 		registry.Register(VolumetricCloudComponent::StaticTypeInfo(), &CreateVolumetricCloudsRenderBinder);
 		registry.Register(VolumetricFogComponent::StaticTypeInfo(), &CreateVolumetricFogRenderBinder);
 		registry.Register(FogVolumeComponent::StaticTypeInfo(), &CreateFogVolumeRenderBinder);

@@ -1,12 +1,14 @@
-// 単一レコード系(SkyAtmosphere / VolumetricClouds / VolumetricFog)の binder。
+// 単一レコード系(SkyAtmosphere / SkyLight / VolumetricClouds / VolumetricFog)の binder。
 // いずれも feature は「1 シーン 1 レコード」で、複数 component があれば最後に同期されたものが勝つ。
 #include "BinderCommon.h"
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
+#include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/VolumetricCloudsFeature.h>
 #include <ZnRenderer/VolumetricFogFeature.h>
 #include <ZnRenderer/LightUnits.h> // kLightPreExposure
 #include <ZnEngine/Components/SkyAtmosphereComponent.h>
+#include <ZnEngine/Components/SkyLightComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -41,6 +43,8 @@ namespace zen
 
 		protected:
 			void Track(const uint64_t componentHandle) { _tracked.insert(componentHandle); }
+			[[nodiscard]] bool IsTracked(const uint64_t componentHandle) const { return _tracked.contains(componentHandle); }
+			[[nodiscard]] size_t TrackedCount() const noexcept { return _tracked.size(); }
 			virtual void ClearRecord() = 0;
 
 		private:
@@ -117,6 +121,47 @@ namespace zen
 
 		private:
 			SkyAtmosphereFeature& _feature;
+		};
+
+		/** SkyLightComponent → SkyLightFeature の手続きスカイの倍率(Docs/Design/SkyLight.md)。無ければ既定(1・下半球あり)。 */
+		class SkyLightRenderBinder final : public SingleRecordBinderBase
+		{
+		public:
+			explicit SkyLightRenderBinder(const RenderBindContext& context)
+				: _feature{ context.scene.GetSkyLightFeature() }
+			{
+			}
+
+			~SkyLightRenderBinder() override { ReleaseAll(); }
+
+			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
+			{
+				return SkyLightComponent::StaticTypeInfo();
+			}
+
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& /*state*/, ChangeKind /*kind*/) override
+			{
+				const SkyLightComponent& component{ *Cast<SkyLightComponent>(&base) };
+				const uint64_t handle{ component.GetComponentHandle().serial };
+				if (!_warnedMultiple && TrackedCount() != 0 && !IsTracked(handle))
+				{
+					_warnedMultiple = true;
+					ZEN_LOG(LogRenderSceneBinder, Warning, u8"SkyLightComponent が 1 つの世界に複数あります。最後に同期したものが勝ちます");
+				}
+				const LinearColor color{ component.GetColor() };
+				const float intensity{ (std::max)(component.GetIntensity(), 0.0f) };
+				_feature.SetProceduralScale(color.GetR() * intensity, color.GetG() * intensity, color.GetB() * intensity,
+					component.GetLowerHemisphereBlack());
+				Track(handle);
+				return ComponentSyncResult::Tracked;
+			}
+
+		protected:
+			void ClearRecord() override { _feature.SetProceduralScale(1.0f, 1.0f, 1.0f, false); }
+
+		private:
+			SkyLightFeature& _feature;
+			bool _warnedMultiple{ false };
 		};
 
 		class VolumetricCloudsRenderBinder final : public SingleRecordBinderBase
@@ -256,6 +301,11 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreateSkyAtmosphereRenderBinder(const RenderBindContext& context)
 	{
 		return std::make_unique<SkyAtmosphereRenderBinder>(context);
+	}
+
+	std::unique_ptr<IComponentRenderBinder> CreateSkyLightRenderBinder(const RenderBindContext& context)
+	{
+		return std::make_unique<SkyLightRenderBinder>(context);
 	}
 
 	std::unique_ptr<IComponentRenderBinder> CreateVolumetricCloudsRenderBinder(const RenderBindContext& context)

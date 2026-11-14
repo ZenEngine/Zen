@@ -26,7 +26,8 @@ namespace ZenEditor.Tests
           { "name":"AnimationComponent", "id":5, "category":"record", "super":"EntityComponent", "fields":[] },
           { "name":"MeshColliderComponent", "id":6, "category":"record", "super":"EntityComponent", "fields":[] },
           { "name":"DirectionalLightComponent", "id":7, "category":"record", "super":"EntityComponent", "fields":[] },
-          { "name":"SkyAtmosphereComponent", "id":8, "category":"record", "super":"EntityComponent", "fields":[] }
+          { "name":"SkyAtmosphereComponent", "id":8, "category":"record", "super":"EntityComponent", "fields":[] },
+          { "name":"SkyLightComponent", "id":9, "category":"record", "super":"EntityComponent", "fields":[] }
         ] }
         """;
 
@@ -114,7 +115,7 @@ namespace ZenEditor.Tests
                 .Concat(SceneLevelComposer.ComposeScene(TwoNodeManifest(), "Root", MeshIds(), factory, ids, strict: true, new List<string>()))
                 .ToList();
             List<Entity> roots = SceneLevelComposer.BuildTree(list);
-            Assert.Equal(3, roots.Count); // 太陽・空・シーンのルート
+            Assert.Equal(4, roots.Count); // 太陽・空・空の環境光・シーンのルート
             Assert.Equal(2, roots.Single(r => r.Name == "Root").Children.Count);
 
             var reversed = new List<ComposedEntity> { list[^1], list[^3] }; // 子が親より先
@@ -127,6 +128,7 @@ namespace ZenEditor.Tests
             List<ComposedEntity> env = SceneLevelComposer.StandardEnvironment(Factory(FullSchema), new SequentialEntityIdSource());
             Entity sun = env.Single(e => e.Entity.Components.Any(c => c.Type.Name == "DirectionalLightComponent")).Entity;
             Assert.Contains(env, e => e.Entity.Components.Any(c => c.Type.Name == "SkyAtmosphereComponent"));
+            Assert.Contains(env, e => e.Entity.Components.Any(c => c.Type.Name == "SkyLightComponent"));
             var q = (StructValue)sun.Components.Single(c => c.Type.Name == "TransformComponent").Values.Fields["_rotation"];
             double x = Convert.ToDouble(((ScalarValue)q.Fields["_x"]).Boxed), y = Convert.ToDouble(((ScalarValue)q.Fields["_y"]).Boxed);
             double z = Convert.ToDouble(((ScalarValue)q.Fields["_z"]).Boxed), w = Convert.ToDouble(((ScalarValue)q.Fields["_w"]).Boxed);
