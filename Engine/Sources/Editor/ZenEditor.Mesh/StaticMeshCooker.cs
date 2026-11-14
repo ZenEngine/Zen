@@ -67,7 +67,8 @@ namespace ZenEditor.Core.Assets
                 asset.AggregateLod ? 1u : 0u,      // bit0 = 集合体(植生)LOD
                 (uint)asset.CollisionDefault,      // CollisionDefaultPolicy(C++ と同番号。Collision.md §3-1)
                 0u,                                // cookFlags(bit0 = 描画 strip。profile 配線は未=常に 0)
-                MeshCookInterop.Lod0KeepRatioOf(asset)); // LOD0 に残す元の三角形の割合(1 = 全部。MeshletCookQuality.md §116.6)
+                MeshCookInterop.Lod0KeepRatioOf(asset), // LOD0 に残す元の三角形の割合(1 = 全部。MeshletCookQuality.md §116.6)
+                (uint)asset.ReductionQuality);          // 簡約の品質の段(C++ MeshReductionQuality と同番号。MeshReduction.md)
             return code == 0
                 ? AssetCookResult.Ok()
                 : AssetCookResult.Fail(
@@ -151,7 +152,8 @@ namespace ZenEditor.Core.Assets
             uint meshletFlags,
             uint collisionDefault,
             uint cookFlags,
-            float lod0KeepRatio);
+            float lod0KeepRatio,
+            uint reductionQuality);
 
         /// <summary>凸包生成結果(native 所有。ZenFreeConvexHulls で解放)。</summary>
         [StructLayout(LayoutKind.Sequential)]

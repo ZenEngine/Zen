@@ -88,4 +88,10 @@ namespace zen
 	inline constexpr uint32_t kMeshProductFlagNoRenderData{ 1u << 0 };
 	/** ページ化メッシュ(Docs/Design/MeshStreaming.md)。LOD0 の頂点/index/メッシュレット群は持たず、根ブロック・ページ・代用形状を持つ。 */
 	inline constexpr uint32_t kMeshProductFlagPaged{ 1u << 1 };
+	/**
+	* 非ページ化メッシュの頂点の bulk が fp32(48 B)ではなく、GPU に置く形そのまま(頂点ヘッダ 32 B + 16 B × 頂点 + 植生 8 B × 頂点 +
+	* 追加属性 8 B × 頂点。MeshVertexPack.h の BuildPackedMeshVertexStream)。植生・追加属性の bulk は空(数と flags は product に残る)。
+	* MeshProduct::vertexStride は kPackedMeshVertexStride。Docs/Design/MeshVertexCompression.md 段 A。
+	*/
+	inline constexpr uint32_t kMeshProductFlagPackedVertexStream{ 1u << 2 };
 }

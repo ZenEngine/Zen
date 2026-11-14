@@ -2,6 +2,7 @@
 
 #include <ZnMeshCook/ImportedMeshGeometry.h>
 #include <ZnMeshCook/MeshStreamingLayout.h>
+#include <ZnMeshCook/MeshVertexPack.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMesh/MeshDescriptor.h>
 #include <ZnCore/Math/Color.h>
@@ -216,6 +217,85 @@ TEST(MeshVertexAttributes, ProductRoundTripEvictAndAdopt)
 	EXPECT_EQ(std::memcmp(loaded.view.vertexAttributes.data(), mesh.vertexAttributes.data(),
 		mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes)), 0);
 	EXPECT_TRUE(fresh.view.vertexAttributes.empty());
+}
+
+// 詰めた頂点の製品(Docs/Design/MeshVertexCompression.md 段 A): 頂点の bulk は GPU に置く形そのまま = 実行時が fp32 から詰めるのと同じバイト列。
+// fp32 の製品より小さく、退避・再取得で span が戻り、fp32 への復号は量子化の刻みの内に収まる。
+TEST(MeshVertexAttributes, PackedVertexStreamProductMatchesRuntimePackingAndDecodes)
+{
+	const MeshDescriptor colored{ MakeQuad(PerTriangle, true) };
+	RenderMeshData mesh{ BuildRenderMesh(colored, nullptr, AllAttributes()) };
+	BuildMeshlets(mesh);
+	const zen::test::TempDirectory scratch{ "ZenMeshVertexPacked" };
+	const std::filesystem::path packedFile{ scratch / "packed.znasset" };
+	const std::filesystem::path plainFile{ scratch / "plain.znasset" };
+	std::string error;
+	MeshWriteOptions packedOptions{};
+	packedOptions.outError = &error;
+	packedOptions.packVertexStream = true;
+	ASSERT_TRUE(WriteMeshAssetFile(packedFile.u8string().c_str(), Guid::Generate(), mesh, packedOptions)) << error;
+	MeshWriteOptions plainOptions{};
+	plainOptions.outError = &error;
+	ASSERT_TRUE(WriteMeshAssetFile(plainFile.u8string().c_str(), Guid::Generate(), mesh, plainOptions)) << error;
+	EXPECT_LT(std::filesystem::file_size(packedFile), std::filesystem::file_size(plainFile)) << "詰めた製品が fp32 の製品より小さくない";
+
+	// 実行時が fp32 から作るバイト列(同じ関数)。
+	std::vector<std::byte> expected{};
+	MeshVertexQuantization quant{};
+	bool hasFoliage{ false };
+	BuildPackedMeshVertexStream(mesh.View(), expected, quant, hasFoliage);
+	ASSERT_EQ(expected.size(), kPackedMeshVertexHeaderBytes + mesh.vertices.size() * (kPackedMeshVertexStride + kPackedMeshVertexAttributeStride));
+
+	LoadedRenderMesh loaded{};
+	ASSERT_TRUE(ReadMeshAssetFile(packedFile.u8string().c_str(), loaded));
+	EXPECT_TRUE(loaded.view.vertices.empty()) << "詰めた製品が fp32 の頂点も持っている";
+	EXPECT_TRUE(loaded.view.vertexAttributes.empty()) << "追加属性は頂点の bulk の中のはず";
+	EXPECT_EQ(loaded.view.vertexAttributeFlags, kMeshVertexAttributeAll) << "「持つ」は製品に残る";
+	EXPECT_EQ(loaded.view.packedVertexCount, static_cast<uint32_t>(mesh.vertices.size()));
+	ASSERT_EQ(loaded.view.packedVertexStream.size(), expected.size());
+	EXPECT_EQ(std::memcmp(loaded.view.packedVertexStream.data(), expected.data(), expected.size()), 0)
+		<< "cook が詰めた頂点が、実行時が fp32 から詰めるバイト列と違う";
+	EXPECT_EQ(loaded.view.indices.size(), mesh.indices.size());
+	EXPECT_EQ(loaded.view.meshlets.size(), mesh.meshlets.size());
+
+	// 退避 → 再取得で span が戻る(宙に浮かない)。
+	loaded.EvictRenderBulk();
+	EXPECT_TRUE(loaded.view.packedVertexStream.empty()) << "退避後に解放済みのバッファを指している";
+	LoadedRenderMesh fresh{};
+	ASSERT_TRUE(ReadMeshAssetFile(packedFile.u8string().c_str(), fresh));
+	loaded.AdoptRenderBulkFrom(fresh);
+	ASSERT_EQ(loaded.view.packedVertexStream.size(), expected.size()) << "再取得で詰めた頂点が戻らない";
+	EXPECT_EQ(std::memcmp(loaded.view.packedVertexStream.data(), expected.data(), expected.size()), 0);
+	EXPECT_TRUE(fresh.view.packedVertexStream.empty());
+
+	// fp32 への復号(道具・テストの読み方): 位置は刻みの内、法線は 0.1° 以内、UV は half の精度、追加属性は 8 bit / half で一致。
+	RenderMeshData decoded{};
+	ASSERT_TRUE(ReadMeshAssetFile(packedFile.u8string().c_str(), decoded));
+	ASSERT_EQ(decoded.vertices.size(), mesh.vertices.size());
+	ASSERT_EQ(decoded.vertexAttributes.size(), mesh.vertexAttributes.size());
+	EXPECT_EQ(decoded.vertexAttributeFlags, kMeshVertexAttributeAll);
+	for (size_t v = 0; v < mesh.vertices.size(); ++v)
+	{
+		for (uint32_t axis = 0; axis < 3; ++axis)
+		{
+			EXPECT_NEAR(decoded.vertices[v].position[axis], mesh.vertices[v].position[axis], quant.step) << "頂点 " << v;
+		}
+		const float dot{ decoded.vertices[v].normal[0] * mesh.vertices[v].normal[0] + decoded.vertices[v].normal[1] * mesh.vertices[v].normal[1]
+			+ decoded.vertices[v].normal[2] * mesh.vertices[v].normal[2] };
+		EXPECT_GT(dot, 0.999998f) << "頂点 " << v << " の法線が 0.1° より離れた";
+		EXPECT_NEAR(decoded.vertices[v].uv[0], mesh.vertices[v].uv[0], 1.0e-3f);
+		EXPECT_NEAR(decoded.vertices[v].uv[1], mesh.vertices[v].uv[1], 1.0e-3f);
+		EXPECT_EQ(std::memcmp(decoded.vertexAttributes[v].color0, mesh.vertexAttributes[v].color0, 4), 0);
+		EXPECT_NEAR(decoded.vertexAttributes[v].uv1[0], mesh.vertexAttributes[v].uv1[0], 1.0e-3f);
+		EXPECT_NEAR(decoded.vertexAttributes[v].uv1[1], mesh.vertexAttributes[v].uv1[1], 1.0e-3f);
+		if (mesh.vertices[v].tangent[3] != 0.0f)
+		{
+			const float tangentDot{ decoded.vertices[v].tangent[0] * mesh.vertices[v].tangent[0] + decoded.vertices[v].tangent[1] * mesh.vertices[v].tangent[1]
+				+ decoded.vertices[v].tangent[2] * mesh.vertices[v].tangent[2] };
+			EXPECT_GT(tangentDot, 0.9999f) << "頂点 " << v << " の接線";
+			EXPECT_EQ(decoded.vertices[v].tangent[3], mesh.vertices[v].tangent[3]) << "頂点 " << v << " の向き";
+		}
+	}
 }
 
 // 頂点と数が合わない追加属性・未知のビットは書かない(壊れた製品を作らない)。

@@ -107,7 +107,7 @@ namespace zen
 			RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::Resolve(paged)");
 			return _meshes.emplace(key, std::move(resource)).first->second.get();
 		}
-		if (data.vertices.empty())
+		if (data.vertices.empty() && data.packedVertexStream.empty())
 		{
 			return nullptr; // CPU データ無し(復号失敗/未ロード)= 未解決
 		}

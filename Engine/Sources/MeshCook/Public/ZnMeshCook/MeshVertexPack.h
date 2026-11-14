@@ -329,6 +329,116 @@ namespace zen
 		std::memcpy(packed.data() + kPackedMeshVertexHeaderAttributeFlags, &flags, sizeof(flags));
 	}
 
+	inline void PackMeshVertex(const StaticMeshVertex& v, const MeshVertexQuantization& quant, std::byte* out);
+
+	/**
+	* メッシュの頂点を GPU に置く形のバイト列にする: [頂点ヘッダ 32 B][16 B × 頂点][植生 8 B × 頂点(あれば)][追加属性 8 B × 頂点(あれば)]。
+	* 実行時の GPU 化(StaticMeshRenderResource::Create)と cook(WriteMeshAssetFile の packVertexStream)が同じ関数を使う = 同じ入力から同じバイト列。
+	* 量子化は bounds から決まる(ComputeMeshVertexQuantization)。植生は頂点数と合うときだけ足し、ヘッダ +16 に offset・+28 に葉の届く距離を書く。
+	*/
+	inline void BuildPackedMeshVertexStream(const RenderMeshView& data, std::vector<std::byte>& packedVertices,
+		MeshVertexQuantization& outQuant, bool& outHasFoliage)
+	{
+		const float quantMin[3]{ data.boundsMin.GetX(), data.boundsMin.GetY(), data.boundsMin.GetZ() };
+		const float quantMax[3]{ data.boundsMax.GetX(), data.boundsMax.GetY(), data.boundsMax.GetZ() };
+		outQuant = ComputeMeshVertexQuantization(quantMin, quantMax);
+		packedVertices.assign(kPackedMeshVertexHeaderBytes + data.vertices.size() * kPackedMeshVertexStride, std::byte{ 0 });
+		WriteMeshVertexHeader(packedVertices.data(), outQuant);
+		for (size_t i{ 0 }; i < data.vertices.size(); ++i)
+		{
+			PackMeshVertex(data.vertices[i], outQuant,
+				packedVertices.data() + kPackedMeshVertexHeaderBytes + i * kPackedMeshVertexStride);
+		}
+		// 植生頂点ストリーム(Foliage.md M3): 16B パック列の**末尾**に 8B/頂点で追加し、ヘッダ +16 に offset を書く
+		// (ヘッダ予約 16B の先頭 4B。0 = 無し)。頂点 index が同じなので全消費者は同じ SRV から引ける。
+		outHasFoliage = !data.foliage.empty() && data.foliage.size() == data.vertices.size();
+		if (outHasFoliage)
+		{
+			const uint32_t foliageOffset{ static_cast<uint32_t>(packedVertices.size()) };
+			const size_t foliageBytes{ data.foliage.size() * sizeof(FoliageVertexData) };
+			packedVertices.resize(static_cast<size_t>(foliageOffset) + foliageBytes);
+			std::memcpy(packedVertices.data() + foliageOffset, data.foliage.data(), foliageBytes);
+			std::memcpy(packedVertices.data() + 16, &foliageOffset, sizeof(foliageOffset));
+			// ヘッダ +28 = 葉の頂点から要素重心までの最大距離(シェーダ kFoliageLeafReachHeaderOffset)。風で葉が重心まわりに回る
+			// ぶんだけカリングの境界を広げるのに使う。シェーダが読むのと同じ half の復号値で測る。0 は「不明」なので正の値にする。
+			float leafReach{ 0.0f };
+			for (const FoliageVertexData& foliage : data.foliage)
+			{
+				if (foliage.kind != 1)
+				{
+					continue;
+				}
+				const float x{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[0]) };
+				const float y{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[1]) };
+				const float z{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[2]) };
+				leafReach = (std::max)(leafReach, std::sqrt(x * x + y * y + z * z));
+			}
+			leafReach = std::nextafter((std::max)(leafReach, 1e-6f), std::numeric_limits<float>::infinity());
+			std::memcpy(packedVertices.data() + kPackedMeshVertexHeaderFoliageLeafReach, &leafReach, sizeof(leafReach));
+		}
+		// 追加の頂点属性(頂点カラー / UV1。VertexColorUv1.md §2.2): 植生の後ろへ 8B/頂点、ヘッダ +20 = offset / +24 = ビット。
+		AppendPackedMeshVertexAttributes(packedVertices, data.vertexAttributes.data(), data.vertexAttributes.size(),
+			data.vertices.size(), data.vertexAttributeFlags);
+	}
+
+	/** 頂点ヘッダ(32 B)から量子化の定数(bias / step)を読む。minQ / exponent は入らない(ヘッダに無い)。 */
+	inline void ReadMeshVertexHeaderQuantization(const std::byte* header, float outBias[3], float& outStep)
+	{
+		std::memcpy(outBias, header, sizeof(float) * 3);
+		std::memcpy(&outStep, header + 12, sizeof(float));
+	}
+
+	/**
+	* 詰めた頂点ストリームを fp32 の頂点へ復号する(道具・テスト用。実行時は復号せずに GPU へ置く)。位置 = bias + s × step、法線 = 八面体、
+	* UV = half。接線は量子化済みの法線まわりの角度から戻す(0 = 接線なし → w = 0)。stream が短ければ false。
+	*/
+	[[nodiscard]] inline bool DecodePackedMeshVertexStream(const Span<const std::byte> stream, const uint32_t vertexCount,
+		std::vector<StaticMeshVertex>& outVertices)
+	{
+		if (stream.size() < kPackedMeshVertexHeaderBytes + static_cast<size_t>(vertexCount) * kPackedMeshVertexStride)
+		{
+			return false;
+		}
+		float bias[3]{};
+		float step{ 0.0f };
+		ReadMeshVertexHeaderQuantization(stream.data(), bias, step);
+		outVertices.assign(vertexCount, StaticMeshVertex{});
+		for (uint32_t i{ 0 }; i < vertexCount; ++i)
+		{
+			const std::byte* in{ stream.data() + kPackedMeshVertexHeaderBytes + static_cast<size_t>(i) * kPackedMeshVertexStride };
+			int16_t position[4]{};
+			int16_t normal[2]{};
+			uint16_t uv[2]{};
+			std::memcpy(position, in, sizeof(position));
+			std::memcpy(normal, in + 8, sizeof(normal));
+			std::memcpy(uv, in + 12, sizeof(uv));
+			StaticMeshVertex& v{ outVertices[i] };
+			for (int32_t axis{ 0 }; axis < 3; ++axis)
+			{
+				v.position[axis] = bias[axis] + static_cast<float>(position[axis]) * step;
+			}
+			DecodeOctNormalSnorm16(normal, v.normal);
+			v.uv[0] = MeshVertexHalfToFloat(uv[0]);
+			v.uv[1] = MeshVertexHalfToFloat(uv[1]);
+			const uint16_t frame{ static_cast<uint16_t>(position[3]) };
+			const uint32_t angleBits{ frame & 0x7FFFu };
+			if (angleBits != 0)
+			{
+				float b1[3], b2[3];
+				BuildNormalBasis(v.normal, b1, b2);
+				const float angle{ static_cast<float>(angleBits - 1u) * (Math::TwoPi / 32766.0f) };
+				const float c{ std::cos(angle) };
+				const float s{ std::sin(angle) };
+				for (int32_t axis{ 0 }; axis < 3; ++axis)
+				{
+					v.tangent[axis] = b1[axis] * c + b2[axis] * s;
+				}
+				v.tangent[3] = (frame & 0x8000u) != 0 ? -1.0f : 1.0f;
+			}
+		}
+		return true;
+	}
+
 	// StaticMeshVertex(48B fp32)→ 16B パック。out は 16 バイト以上。
 	inline void PackMeshVertex(const StaticMeshVertex& v, const MeshVertexQuantization& quant, std::byte* out)
 	{

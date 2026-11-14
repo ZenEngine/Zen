@@ -41,6 +41,17 @@ namespace ZenEditor.Core.Assets
         Complex = 3,
     }
 
+    /// <summary>
+    /// 簡約の品質の段(C++ <c>zen::MeshReductionQuality</c> と同番号・wire 値凍結。Docs/Design/MeshReduction.md)。
+    /// </summary>
+    public enum StaticMeshReductionQuality
+    {
+        /// <summary>既定の簡約器(速い)。</summary>
+        Standard = 0,
+        /// <summary>ウェッジごとの二次形式 + 最適配置の簡約器。同じ許容誤差でより少ない三角形になるが、cook の CPU 時間が数倍で頂点が増える。</summary>
+        High = 1,
+    }
+
     [AssetType("Zen.StaticMesh")]
     public sealed class StaticMeshAsset : Asset, IAssetLocalBounds
     {
@@ -129,6 +140,15 @@ namespace ZenEditor.Core.Assets
         [Max(1)]
         [ZnProperty]
         public float Lod0KeepRatio { get; set; } = 1.0f;
+
+        /// <summary>
+        /// 簡約の品質の段(既定 Standard = 従来の cook)。High は同じ許容誤差でより少ない三角形・より良い陰影になる簡約器を使う
+        /// (cook の CPU 時間が数倍・製品の頂点が増える)。集合体(AggregateLod)の統合には効かない。Docs/Design/MeshReduction.md。
+        /// </summary>
+        [DisplayName("Reduction Quality")]
+        [Description("簡約の品質の段。Standard = 既定(速い)。High = 同じ許容誤差でより少ない三角形・より良い陰影(cook が数倍遅く、頂点が増える)")]
+        [ZnProperty]
+        public StaticMeshReductionQuality ReductionQuality { get; set; } = StaticMeshReductionQuality.Standard;
 
         /// <summary>分解の許容凹み(CoACD threshold)。小さいほどハルが増え形状に忠実(生成が遅くなる)。</summary>
         [DisplayName("Collision Threshold")]

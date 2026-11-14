@@ -84,6 +84,21 @@ namespace ZenEditor.Tests
         }
 
         [Fact]
+        public void StaticMesh_ReductionQuality_DefaultsToStandard_AndRoundTrips()
+        {
+            StaticMeshAsset asset = MakeStatic(AssetId.New(), AssetId.New());
+            Assert.Equal(StaticMeshReductionQuality.Standard, asset.ReductionQuality); // 既定 = 従来の cook(旧アセットも項目が無ければこの値)
+            // wire 値は C++ の zen::MeshReductionQuality と同番号(cook へそのまま渡す。MeshReduction.md)。
+            Assert.Equal(0, (int)StaticMeshReductionQuality.Standard);
+            Assert.Equal(1, (int)StaticMeshReductionQuality.High);
+            asset.ReductionQuality = StaticMeshReductionQuality.High;
+            string path = Path.Combine(_root, "quality.znasset");
+            File.WriteAllBytes(path, _serializer.Write(asset, AssetId.New(), editorMetadata: null));
+            var restored = Assert.IsType<StaticMeshAsset>(_serializer.Read(path));
+            Assert.Equal(StaticMeshReductionQuality.High, restored.ReductionQuality);
+        }
+
+        [Fact]
         public void StaticMesh_Resave_PreservesGeometryBulk()
         {
             AssetId id = AssetId.New();

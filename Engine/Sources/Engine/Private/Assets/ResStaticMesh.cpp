@@ -92,7 +92,8 @@ namespace zen
 		// 描画ありなのに頂点が空なのは破損。ただしページ化メッシュは LOD0 の頂点を持たず、根ブロックが描画データ
 		// (MeshStreaming.md §4.7。整合は ReadMeshAsset が検証済み)。
 		const MeshStreamingView& streaming{ mesh->view.streaming };
-		if (mesh->view.hasRenderData && mesh->view.vertices.empty() && !(streaming.paged && !streaming.rootBlock.empty()))
+		if (mesh->view.hasRenderData && mesh->view.vertices.empty() && mesh->view.packedVertexStream.empty()
+			&& !(streaming.paged && !streaming.rootBlock.empty()))
 		{
 			return false;
 		}
@@ -111,7 +112,8 @@ namespace zen
 		// 統計キャッシュ: レンダー CPU bulk は GPU 化直後に evict され view の span が空になるため、
 		// カウントはここで確定しておく(プレビューのメッシュ統計オーバーレイ等が読む)。
 		// ページ化メッシュは元メッシュの数を product が持つ(LOD0 の span は無い)。
-		_vertexCount = streaming.paged ? streaming.lod0VertexCount : static_cast<uint32_t>(mesh->view.vertices.size());
+		_vertexCount = streaming.paged ? streaming.lod0VertexCount
+			: !mesh->view.packedVertexStream.empty() ? mesh->view.packedVertexCount : static_cast<uint32_t>(mesh->view.vertices.size());
 		_indexCount = streaming.paged ? streaming.lod0TriangleCount * 3u : static_cast<uint32_t>(mesh->view.indices.size());
 		_collisionHash = mesh->view.collisionHash;
 

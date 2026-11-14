@@ -114,46 +114,25 @@ namespace zen
 		// 復元(bias+scale)は RayTracingScene が TLAS インスタンス変換へ合成する。
 		const float quantMin[3]{ data.boundsMin.GetX(), data.boundsMin.GetY(), data.boundsMin.GetZ() };
 		const float quantMax[3]{ data.boundsMax.GetX(), data.boundsMax.GetY(), data.boundsMax.GetZ() };
-		const MeshVertexQuantization quant{ ComputeMeshVertexQuantization(quantMin, quantMax) };
-		std::vector<std::byte> packedVertices(
-			kPackedMeshVertexHeaderBytes + data.vertices.size() * kPackedMeshVertexStride);
-		WriteMeshVertexHeader(packedVertices.data(), quant);
-		for (size_t i{ 0 }; i < data.vertices.size(); ++i)
+		// 量子化の定数は bounds から決まる(cook が詰めた頂点も同じ関数で詰めている = ヘッダの bias / step と一致する)。
+		MeshVertexQuantization quant{ ComputeMeshVertexQuantization(quantMin, quantMax) };
+		std::vector<std::byte> packedVertices{};
+		bool hasFoliage{ false };
+		// cook が詰めた頂点(MeshVertexCompression.md 段 A)はそのまま置く。fp32 の頂点はここで同じ関数で詰める。
+		const bool prepacked{ !data.packedVertexStream.empty() };
+		const size_t vertexCount{ prepacked ? static_cast<size_t>(data.packedVertexCount) : data.vertices.size() };
+		if (prepacked)
 		{
-			PackMeshVertex(data.vertices[i], quant,
-				packedVertices.data() + kPackedMeshVertexHeaderBytes + i * kPackedMeshVertexStride);
+			uint32_t foliageOffset{ 0 };
+			std::memcpy(&foliageOffset, data.packedVertexStream.data() + 16, sizeof(foliageOffset));
+			hasFoliage = foliageOffset != 0;
 		}
-		// 植生頂点ストリーム(Foliage.md M3): 16B パック列の**末尾**に 8B/頂点で追加し、ヘッダ +16 に offset を書く
-		// (ヘッダ予約 16B の先頭 4B。0 = 無し)。頂点 index が同じなので全消費者は同じ SRV から引ける。
-		const bool hasFoliage{ !data.foliage.empty() && data.foliage.size() == data.vertices.size() };
-		if (hasFoliage)
+		else
 		{
-			const uint32_t foliageOffset{ static_cast<uint32_t>(packedVertices.size()) };
-			const size_t foliageBytes{ data.foliage.size() * sizeof(FoliageVertexData) };
-			packedVertices.resize(static_cast<size_t>(foliageOffset) + foliageBytes);
-			std::memcpy(packedVertices.data() + foliageOffset, data.foliage.data(), foliageBytes);
-			std::memcpy(packedVertices.data() + 16, &foliageOffset, sizeof(foliageOffset));
-			// ヘッダ +28 = 葉の頂点から要素重心までの最大距離(シェーダ kFoliageLeafReachHeaderOffset)。風で葉が重心まわりに回る
-			// ぶんだけカリングの境界を広げるのに使う。シェーダが読むのと同じ half の復号値で測る。0 は「不明」なので正の値にする。
-			float leafReach{ 0.0f };
-			for (const FoliageVertexData& foliage : data.foliage)
-			{
-				if (foliage.kind != 1)
-				{
-					continue;
-				}
-				const float x{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[0]) };
-				const float y{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[1]) };
-				const float z{ MeshVertexHalfToFloat(foliage.pivotOffsetHalf[2]) };
-				leafReach = (std::max)(leafReach, std::sqrt(x * x + y * y + z * z));
-			}
-			leafReach = std::nextafter((std::max)(leafReach, 1e-6f), std::numeric_limits<float>::infinity());
-			std::memcpy(packedVertices.data() + kPackedMeshVertexHeaderFoliageLeafReach, &leafReach, sizeof(leafReach));
+			BuildPackedMeshVertexStream(data, packedVertices, quant, hasFoliage);
 		}
-		// 追加の頂点属性(頂点カラー / UV1。VertexColorUv1.md §2.2): 植生の後ろへ 8B/頂点、ヘッダ +20 = offset / +24 = ビット。
-		AppendPackedMeshVertexAttributes(packedVertices, data.vertexAttributes.data(), data.vertexAttributes.size(),
-			data.vertices.size(), data.vertexAttributeFlags);
-		const Span<const std::byte> vertexBytes{ packedVertices.data(), packedVertices.size() };
+		const Span<const std::byte> vertexBytes{ prepacked ? data.packedVertexStream
+			: Span<const std::byte>{ packedVertices.data(), packedVertices.size() } };
 		const Span<const std::byte> indexBytes{
 			reinterpret_cast<const std::byte*>(data.indices.data()), data.indices.size() * sizeof(uint32_t) };
 		StaticMeshRenderResource mesh{ Create(device, uploads, vertexBytes, kPackedMeshVertexStride,
@@ -166,7 +145,7 @@ namespace zen
 		mesh._positionBias = Vector3f{ quant.bias[0], quant.bias[1], quant.bias[2] };
 		mesh._positionStep = quant.step;
 		mesh._hasFoliageWind = hasFoliage;
-		mesh._blasVertexCount = static_cast<uint32_t>(data.vertices.size()); // 頂点ヘッダの後ろ(植生ストリームは含めない)
+		mesh._blasVertexCount = static_cast<uint32_t>(vertexCount); // 頂点ヘッダの後ろ(植生ストリームは含めない)
 
 		// メッシュレット一式(schema v2)。無ければレガシー描画のまま(HasMeshlets()=false)。
 		// [meshlets][lods][meshletVertices][meshletTriangles] を 1 本の raw バッファへ連結する

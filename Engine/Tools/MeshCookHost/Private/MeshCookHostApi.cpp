@@ -1,6 +1,7 @@
 // MeshCook を C ABI で公開する cooker DLL。エディタ(StaticMeshCooker.cs)が P/Invoke する。
 #include <ZnMeshCook/ImportedAnimation.h>
 #include <ZnMeshCook/ImportedMeshGeometry.h>
+#include <ZnMeshCook/MeshReduction.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnAsset/AssetFile.h>
@@ -71,15 +72,11 @@ namespace
 	// 変種ごとに別の product として焼き直される(派生キャッシュが別の変種の成果物を返さない)。
 	std::string gMeshletCookVariant{};
 
-	// lod0KeepRatio = 資産の設定(C# StaticMeshAsset.Lod0KeepRatio)。0.05 ≤ r < 1 のときだけ効く(それ以外 = 1 = 全部)。変種(LK<r>)は後から上書きできる。
-	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const bool aggregateGeometry, const float lod0KeepRatio)
+	// 資産の設定(MeshReductionSettings。Docs/Design/MeshReduction.md)→ cook の内部設定。入口は MakeMeshletBuildOptions の 1 つ。
+	// 変種(計測用の印)はその結果に後から掛ける上書き(LK<r> で残す割合も上書きできる)。
+	[[nodiscard]] zen::MeshletBuildOptions CookMeshletOptions(const zen::MeshReductionSettings& settings)
 	{
-		zen::MeshletBuildOptions options{ kCookMeshletOptions };
-		options.aggregateGeometry = aggregateGeometry;
-		if (std::isfinite(lod0KeepRatio) && lod0KeepRatio >= 0.05f && lod0KeepRatio < 1.0f)
-		{
-			options.lod0KeepRatio = lod0KeepRatio;
-		}
+		zen::MeshletBuildOptions options{ zen::MakeMeshletBuildOptions(settings) };
 		if (!gMeshletCookVariant.empty() && !zen::ApplyMeshletBuildVariant(options, gMeshletCookVariant))
 		{
 			// ZenSetMeshletCookVariant で検証済みなので来ない。来たら既定で焼かず止める(黙って既定にしない)。
@@ -118,6 +115,7 @@ extern "C"
 	// ツール更新の再 cook だけで全メッシュへ反映)/ 1 = ZMGI に焼かれたオーサリング済み接線を採用。
 	// meshletFlags: bit0 = kMeshletFlagAggregateGeometry(植生 = 葉群の面積保存 LOD。Foliage.md M5)。
 	// lod0KeepRatio: LOD0 に残す元の三角形の割合(C# StaticMeshAsset.Lod0KeepRatio。1 = 全部。MeshletCookQuality.md §116.6)。集合体では無視。
+	// reductionQuality: 簡約の品質の段(zen::MeshReductionQuality と同番号。C# StaticMeshAsset.ReductionQuality。MeshReduction.md)。知らない値は 1 = 引数不正。
 	// 戻り値: 0=成功 / 1=引数不正 / 2=入力読込失敗 / 3=空メッシュ / 4=書込失敗 / 6=slotMap 範囲外。
 	// クック = 検証+slot remap+メッシュレット/LOD 生成。本 DLL の再ビルドは
 	// CacheStamp(ツールバイナリ内容ハッシュ)経由で全対象の自動再クックを引き起こす。
@@ -132,8 +130,13 @@ extern "C"
 		uint32_t meshletFlags,
 		uint32_t collisionDefault,
 		uint32_t cookFlags,
-		float lod0KeepRatio)
+		float lod0KeepRatio,
+		uint32_t reductionQuality)
 	{
+		if (!zen::IsValidMeshReductionQuality(reductionQuality))
+		{
+			return 1;
+		}
 		if (inputPath == nullptr || outputPath == nullptr
 			|| (materialCount > 0 && materialGuids == nullptr)
 			|| (slotMapCount > 0 && slotMap == nullptr)
@@ -211,7 +214,11 @@ extern "C"
 			zen::PlatformMisc::WriteToStdErr(
 				u8"[MeshCookHost] 警告: 集合体 cook(aggregateGeometry)は頂点カラー / UV1 を運べないので捨てた\n");
 		}
-		zen::BuildMeshlets(mesh, CookMeshletOptions(aggregateGeometry, lod0KeepRatio));
+		zen::MeshReductionSettings reduction{};
+		reduction.quality = static_cast<zen::MeshReductionQuality>(reductionQuality);
+		reduction.keepTriangleRatio = lod0KeepRatio;
+		reduction.aggregate = aggregateGeometry;
+		zen::BuildMeshlets(mesh, CookMeshletOptions(reduction));
 
 		// アセット identity(GUID)は C# import が確定済み。source envelope から維持する。
 		zen::Guid guid{ zen::Guid::Generate() };
@@ -226,6 +233,7 @@ extern "C"
 		zen::MeshWriteOptions writeOptions{};
 		writeOptions.stripRenderData = (cookFlags & 0x1u) != 0;
 		writeOptions.outError = &writeError;
+		writeOptions.packVertexStream = true; // 非ページ化の頂点を GPU に置く形で書く(MeshVertexCompression.md 段 A)
 		if (!zen::WriteMeshAssetFile(out8, guid, mesh, writeOptions))
 		{
 			if (!writeError.empty())
@@ -284,7 +292,7 @@ extern "C"
 		mesh.base.defaultMaterials = DecodeGuids(materialGuids, materialCount);
 		mesh.skeletonGuid = skeleton;
 
-		zen::BuildSkinnedMeshlets(mesh, CookMeshletOptions(false, 1.0f)); // 頂点を動かす簡約は使わない(ウェイトの並列配列)
+		zen::BuildSkinnedMeshlets(mesh, CookMeshletOptions(zen::MeshReductionSettings{})); // 頂点を動かす簡約は使わない(ウェイトの並列配列)
 
 		// 離散 LOD(bulk[1..] = GeometryLod1..。SkinnedMeshLod.md)。LOD も同じ remap+meshlet 生成を通す
 		// (slot は LOD0 と同じ imported 空間で焼かれている=同一 slotMap が正)。
@@ -303,7 +311,7 @@ extern "C"
 			{
 				return 6;
 			}
-			zen::BuildSkinnedMeshlets(lod, CookMeshletOptions(false, 1.0f));
+			zen::BuildSkinnedMeshlets(lod, CookMeshletOptions(zen::MeshReductionSettings{}));
 		}
 
 		zen::Guid guid{ zen::Guid::Generate() };

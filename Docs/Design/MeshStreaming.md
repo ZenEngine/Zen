@@ -89,6 +89,8 @@ DAG の構築(`BuildMeshlets.cpp` の `BuildDagLevel`)は、同じクラスタ�
   ページは読んだまま GPU へ送るので、量子化を cook へ移す。量子化の関数(`MeshVertexPack.h`)は `MeshCook` の公開ヘッダへ移し、
   cook と Renderer が同じ関数を使う(量子化の定数 = bounds から決まる bias/step は cook が決め、根ブロックの頂点ヘッダに書く)。
 - ページをまたいで頂点を複製するので、位置が完全に同じ値になる(同じ量子化の関数・同じ bias/step)。クラスタ境界に亀裂は出ない。
+- 非ページ化メッシュも、cook は頂点を同じ 16 B の形(+ 追加属性 8 B)で書く(2026-11-12。`MeshVertexCompression.md` 段 A。製品の旗
+  `kMeshProductFlagPackedVertexStream`)。実行時が fp32 から詰めるのは、テスト・プレビュー・手続きメッシュの fp32 の view だけ。
 
 ### 4.3 ページへの詰め方と依存
 

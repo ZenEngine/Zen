@@ -855,6 +855,15 @@ namespace zen
 				return WritePagedMeshAssetFile(path, assetGuid, mesh, layout, options.outError);
 			}
 		}
+		// MeshVertexCompression.md 段 A: 頂点を GPU に置く形で書く(実行時の GPU 化と同じ関数 = 同じバイト列)。
+		const bool packVertices{ !strip && options.packVertexStream && !mesh.vertices.empty() };
+		std::vector<std::byte> packedVertexStream{};
+		if (packVertices)
+		{
+			MeshVertexQuantization quant{};
+			bool hasFoliage{ false };
+			BuildPackedMeshVertexStream(mesh.View(), packedVertexStream, quant, hasFoliage);
+		}
 		ProductBlobBuilder<MeshProduct> builder{};
 		{
 			MeshProduct& product{ builder.Root() };
@@ -904,6 +913,12 @@ namespace zen
 			product.collisionHullPointChunk = mesh_bulk::kCollisionHullPoints;
 			product.collisionHash = ComputeCollisionHash(mesh);
 			product.productFlags = strip ? kMeshProductFlagNoRenderData : 0u;
+			if (packVertices)
+			{
+				// MeshVertexCompression.md 段 A: 頂点の bulk = GPU に置く形。植生・追加属性はその中(数と flags は product に残す)。
+				product.vertexStride = kPackedMeshVertexStride;
+				product.productFlags |= kMeshProductFlagPackedVertexStream;
+			}
 		}
 		const std::vector<std::byte> payloadBytes{ builder.Finish() };
 		const Span<const std::byte> payload{ payloadBytes.data(), payloadBytes.size() };
@@ -912,7 +927,9 @@ namespace zen
 			return strip ? Span<const std::byte>{} : Span<const std::byte>{ static_cast<const std::byte*>(data), size };
 		} };
 		Span<const std::byte> bulks[mesh_bulk::kCount]{};
-		bulks[mesh_bulk::kVertices] = renderBytes(mesh.vertices.data(), mesh.vertices.size() * sizeof(StaticMeshVertex));
+		bulks[mesh_bulk::kVertices] = packVertices
+			? Span<const std::byte>{ packedVertexStream.data(), packedVertexStream.size() }
+			: renderBytes(mesh.vertices.data(), mesh.vertices.size() * sizeof(StaticMeshVertex));
 		bulks[mesh_bulk::kIndices] = renderBytes(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t));
 		bulks[mesh_bulk::kMeshlets] = renderBytes(mesh.meshlets.data(), mesh.meshlets.size() * sizeof(StaticMeshMeshlet));
 		bulks[mesh_bulk::kMeshletVertices] = renderBytes(mesh.meshletVertices.data(), mesh.meshletVertices.size() * sizeof(uint32_t));
@@ -920,9 +937,12 @@ namespace zen
 		bulks[mesh_bulk::kMeshletCullInfo] = renderBytes(mesh.meshletCullInfo.data(), mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo));
 		bulks[mesh_bulk::kComplexPositions] = { reinterpret_cast<const std::byte*>(mesh.complexPositions.data()), mesh.complexPositions.size() * sizeof(CollisionHullPoint) };
 		bulks[mesh_bulk::kComplexIndices] = { reinterpret_cast<const std::byte*>(mesh.complexIndices.data()), mesh.complexIndices.size() * sizeof(uint32_t) };
-		bulks[mesh_bulk::kFoliage] = renderBytes(mesh.foliageVertices.data(), mesh.foliageVertices.size() * sizeof(FoliageVertexData));
-		bulks[mesh_bulk::kVertexAttributes] = renderBytes(
-			mesh.vertexAttributes.data(), mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
+		if (!packVertices) // 詰めた形では植生・追加属性は頂点の bulk の中
+		{
+			bulks[mesh_bulk::kFoliage] = renderBytes(mesh.foliageVertices.data(), mesh.foliageVertices.size() * sizeof(FoliageVertexData));
+			bulks[mesh_bulk::kVertexAttributes] = renderBytes(
+				mesh.vertexAttributes.data(), mesh.vertexAttributes.size() * sizeof(StaticMeshVertexAttributes));
+		}
 		bulks[mesh_bulk::kMeshletHierarchy] = renderBytes(mesh.meshletHierarchy.data(), mesh.meshletHierarchy.size() * sizeof(uint32_t));
 		// クラスタの遮蔽の箱(メッシュレットと同数のときだけ。数の合わない箱は書かない = 箱なし)。
 		if (mesh.meshletBoxes.size() == mesh.meshlets.size())
@@ -1375,6 +1395,7 @@ namespace zen
 		// 描画グループ(頂点/index/meshlet 群/植生)だけ解放する。payload(subMeshes/ハル表/フラグ)と
 		// 物理グループ(bulk 6,7,9)は常駐のまま=物理/可視化/再バインドは動き続ける。
 		view.vertices = {};
+		view.packedVertexStream = {};
 		view.indices = {};
 		view.meshlets = {};
 		view.meshletVertices = {};
@@ -1431,6 +1452,8 @@ namespace zen
 		}
 		// span は fresh の view から引き継ぐ(実体は move 済みバッファ = アドレス不変)。
 		view.vertices = fresh.view.vertices;
+		view.packedVertexStream = fresh.view.packedVertexStream;
+		view.packedVertexCount = fresh.view.packedVertexCount;
 		view.indices = fresh.view.indices;
 		view.meshlets = fresh.view.meshlets;
 		view.meshletVertices = fresh.view.meshletVertices;
@@ -1785,11 +1808,16 @@ namespace zen
 				return false;
 			}
 			const MeshProduct& product{ blob->Root() };
-			if (product.vertexStride != sizeof(StaticMeshVertex))
+			// MeshVertexCompression.md 段 A: 詰めた頂点の製品は stride = 16 B。ページ化とは両立しない(ページは自分で詰める)。
+			const bool packedVertices{ (product.productFlags & kMeshProductFlagPackedVertexStream) != 0 };
+			if (product.vertexStride != (packedVertices ? kPackedMeshVertexStride : static_cast<uint32_t>(sizeof(StaticMeshVertex)))
+				|| (packedVertices && (product.productFlags & (kMeshProductFlagPaged | kMeshProductFlagNoRenderData)) != 0))
 			{
 				return false; // 頂点レイアウト契約が違う
 			}
 			RenderMeshView& view{ outMesh.view };
+			view.packedVertexStream = {};
+			view.packedVertexCount = 0;
 			view.boundsMin = product.boundsMin;
 			view.boundsMax = product.boundsMax;
 
@@ -1821,8 +1849,28 @@ namespace zen
 			}
 
 			// 描画グループ(strip 済み product はカウント 0 = 空 span のまま)。
-			if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[mesh_bulk::kVertices], view.vertices)
-				|| !ReadBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[mesh_bulk::kIndices], view.indices))
+			if (packedVertices)
+			{
+				// 頂点の bulk = GPU に置く形。大きさは「ヘッダ + 16 B × 頂点 + 植生 8 B × 植生の数 + 追加属性 8 B × 追加属性の数」と一致すること(fail-loud)。
+				std::vector<std::byte>& storage{ outMesh.bulk[mesh_bulk::kVertices] };
+				view.vertices = {};
+				const uint64_t expected{ uint64_t{ kPackedMeshVertexHeaderBytes } + uint64_t{ product.vertexCount } * kPackedMeshVertexStride
+					+ uint64_t{ product.foliageVertexCount } * sizeof(FoliageVertexData)
+					+ uint64_t{ product.vertexAttributeCount } * kPackedMeshVertexAttributeStride };
+				if (product.vertexCount == 0 || product.vertexChunk >= header.bulkChunks.size()
+					|| (product.foliageVertexCount != 0 && product.foliageVertexCount != product.vertexCount)
+					|| !ReadAssetBulkChunk(path, header.bulkChunks[product.vertexChunk], storage) || storage.size() != expected)
+				{
+					return false;
+				}
+				view.packedVertexStream = Span<const std::byte>{ storage.data(), storage.size() };
+				view.packedVertexCount = product.vertexCount;
+			}
+			else if (!ReadBulkSpan(path, header, product.vertexChunk, product.vertexCount, outMesh.bulk[mesh_bulk::kVertices], view.vertices))
+			{
+				return false;
+			}
+			if (!ReadBulkSpan(path, header, product.indexChunk, product.indexCount, outMesh.bulk[mesh_bulk::kIndices], view.indices))
 			{
 				return false;
 			}
@@ -1863,8 +1911,9 @@ namespace zen
 						reinterpret_cast<const MeshletOcclusionBox*>(storage.data()), product.meshletCount };
 				}
 			}
-			// 植生頂点ストリーム(集合体 cook のみ非空。頂点数と一致しないものは無視 = 風なし)。
-			if (!ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[mesh_bulk::kFoliage], view.foliage))
+			// 植生頂点ストリーム(集合体 cook のみ非空。頂点数と一致しないものは無視 = 風なし)。詰めた形では頂点の bulk の中(ここでは読まない)。
+			if (!packedVertices
+				&& !ReadBulkSpan(path, header, product.foliageChunk, product.foliageVertexCount, outMesh.bulk[mesh_bulk::kFoliage], view.foliage))
 			{
 				return false;
 			}
@@ -1874,7 +1923,7 @@ namespace zen
 			}
 			// 追加の頂点属性(VertexColorUv1.md §2.3)。植生と違い、数・flags が合わない製品は破損として失敗する
 			// (黙って既定値で描くと「色が出ない」が原因不明になる)。
-			if (!ReadBulkSpan(path, header, product.vertexAttributeChunk, product.vertexAttributeCount,
+			if (!packedVertices && !ReadBulkSpan(path, header, product.vertexAttributeChunk, product.vertexAttributeCount,
 				outMesh.bulk[mesh_bulk::kVertexAttributes], view.vertexAttributes))
 			{
 				return false;
@@ -1985,10 +2034,41 @@ namespace zen
 		}
 		const RenderMeshView& view{ loaded.view };
 		outMesh.vertices.assign(view.vertices.begin(), view.vertices.end());
+		const bool packedVertices{ !view.packedVertexStream.empty() };
+		if (packedVertices)
+		{
+			// 詰めた頂点の製品(MeshVertexCompression.md 段 A): fp32 へ復号する(量子化済みの値。道具・テスト用)。追加属性は頂点の bulk の中。
+			if (!DecodePackedMeshVertexStream(view.packedVertexStream, view.packedVertexCount, outMesh.vertices))
+			{
+				return false;
+			}
+			uint32_t attributeOffset{ 0 };
+			std::memcpy(&attributeOffset, view.packedVertexStream.data() + kPackedMeshVertexHeaderAttributeOffset, sizeof(attributeOffset));
+			outMesh.vertexAttributes.clear();
+			outMesh.vertexAttributeFlags = 0;
+			if (attributeOffset != 0 && view.vertexAttributeFlags != 0
+				&& uint64_t{ attributeOffset } + uint64_t{ view.packedVertexCount } * kPackedMeshVertexAttributeStride <= view.packedVertexStream.size())
+			{
+				outMesh.vertexAttributes.assign(view.packedVertexCount, StaticMeshVertexAttributes{});
+				for (uint32_t i = 0; i < view.packedVertexCount; ++i)
+				{
+					const std::byte* in{ view.packedVertexStream.data() + attributeOffset + static_cast<size_t>(i) * kPackedMeshVertexAttributeStride };
+					uint16_t uv1[2]{};
+					std::memcpy(outMesh.vertexAttributes[i].color0, in, 4);
+					std::memcpy(uv1, in + 4, sizeof(uv1));
+					outMesh.vertexAttributes[i].uv1[0] = MeshVertexHalfToFloat(uv1[0]);
+					outMesh.vertexAttributes[i].uv1[1] = MeshVertexHalfToFloat(uv1[1]);
+				}
+				outMesh.vertexAttributeFlags = view.vertexAttributeFlags;
+			}
+		}
 		// 追加の頂点属性(頂点カラー / UV1)も複製する: 落とすと cook し直し(テストの計測)で継ぎ目の判定と属性誤差が元と変わり、
 		// 描画(StaticMeshRenderResource)でも属性が無いメッシュとして積まれる。
-		outMesh.vertexAttributes.assign(view.vertexAttributes.begin(), view.vertexAttributes.end());
-		outMesh.vertexAttributeFlags = view.vertexAttributes.empty() ? 0u : view.vertexAttributeFlags;
+		if (!packedVertices)
+		{
+			outMesh.vertexAttributes.assign(view.vertexAttributes.begin(), view.vertexAttributes.end());
+			outMesh.vertexAttributeFlags = view.vertexAttributes.empty() ? 0u : view.vertexAttributeFlags;
+		}
 		outMesh.indices.assign(view.indices.begin(), view.indices.end());
 		outMesh.subMeshes.assign(view.subMeshes.begin(), view.subMeshes.end());
 		outMesh.boundsMin = view.boundsMin;
