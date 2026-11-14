@@ -3872,6 +3872,7 @@ namespace zen::test
 		double threshold{ 1.0 };
 		float traceBox[6]{ 0, 0, 0, 0, 0, 0 };
 		bool traceBoxSet{ false };
+		bool dumpGeometry{ false };
 		float normalScale{ 0.5f };
 		std::vector<std::pair<std::string, std::string>> assets{};
 		std::map<std::string, std::vector<Place>> places{};
@@ -3891,6 +3892,7 @@ namespace zen::test
 			else if (kind == "height") { in >> height; }
 			else if (kind == "threshold") { in >> threshold; }
 			else if (kind == "normalscale") { in >> normalScale; }
+			else if (kind == "dumpgeom") { dumpGeometry = true; } // §117.4: 全クラスタの三角形(位置・法線・UV0・UV1・色)を <tag>_<資産>_geom.bin に書く
 			else if (kind == "tracebox")
 			{
 				// §115.2: 追跡の箱(メッシュ空間・min x y z max x y z)。Hoppe の縮約のうち端点がこの箱に入るものを <tag>_<資産>_trace.json に書く。
@@ -4394,6 +4396,46 @@ namespace zen::test
 						<< ",\"wedgesA\":" << t.wedgesA << ",\"wedgesB\":" << t.wedgesB << ",\"gate\":" << t.optimalGate << ",\"optimalCost\":" << t.optimalCost << "}";
 				}
 				tj << "\n]\n";
+			}
+			if (dumpGeometry)
+			{
+				// 三角形 1 枚 = u32 × 4(作られた段・クラスタ・クラスタ内の三角形番号・材質の枠)+ 頂点 3 つ × float 14(位置 3・法線 3・UV0 2・UV1 2・色 4)。
+				std::ofstream gb{ outDir / (tag + "_" + assets[ai].second + "_geom.bin"), std::ios::binary };
+				const bool hasAttributes{ mesh.vertexAttributes.size() == mesh.vertices.size() };
+				// クラスタごとの誤差球(MeshletCullInfo 48 B をそのまま。切り口の再現用)を <tag>_<資産>_cull.bin に。
+				{
+					std::ofstream cb{ outDir / (tag + "_" + assets[ai].second + "_cull.bin"), std::ios::binary };
+					cb.write(reinterpret_cast<const char*>(mesh.meshletCullInfo.data()), static_cast<std::streamsize>(mesh.meshletCullInfo.size() * sizeof(MeshletCullInfo)));
+				}
+				for (uint32_t m = 0; m < clusterCount; ++m)
+				{
+					std::vector<uint32_t> triangles{};
+					std::vector<uint32_t> slots{};
+					cluster_audit::AppendCluster(mesh, m, triangles, slots);
+					for (uint32_t t = 0; t < static_cast<uint32_t>(triangles.size() / 3); ++t)
+					{
+						const uint32_t header[4]{ level_error::CreatedLevelOf(mesh, m), m, t, t < slots.size() ? slots[t] : 0u };
+						gb.write(reinterpret_cast<const char*>(header), sizeof(header));
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							const uint32_t v{ triangles[t * 3 + k] };
+							const StaticMeshVertex& vertex{ mesh.vertices[v] };
+							float row[14]{ vertex.position[0], vertex.position[1], vertex.position[2], vertex.normal[0], vertex.normal[1], vertex.normal[2],
+								vertex.uv[0], vertex.uv[1], 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+							if (hasAttributes)
+							{
+								const StaticMeshVertexAttributes& extra{ mesh.vertexAttributes[v] };
+								row[8] = extra.uv1[0];
+								row[9] = extra.uv1[1];
+								for (uint32_t c = 0; c < 4; ++c)
+								{
+									row[10 + c] = static_cast<float>(extra.color0[c]) / 255.0f;
+								}
+							}
+							gb.write(reinterpret_cast<const char*>(row), sizeof(row));
+						}
+					}
+				}
 			}
 			std::printf("[dag91] %s R %.3f lod0 %zu clusters %u cook %.1fs placements %zu\n", assets[ai].second.c_str(), radius, lod0.triangles.size() / 3,
 				clusterCount, cookSeconds, placeIt != places.end() ? placeIt->second.size() : size_t{ 0 });

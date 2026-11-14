@@ -378,11 +378,26 @@ namespace zen
 
 		/**
 		* 簡約(+ 部品の削除・sloppy・属性の取り直し)の出力三角形に材質を付ける(MeshletMultiMaterialClusters.md K3 の多数決)。
-		* 角ごとの候補 = 入力でその頂点を使う三角形の slot の集合(無ければ取り直しの複製元、それも無ければ位置の代表で引く = 足した頂点)。
+		* 角ごとの候補 = 入力でその頂点を使う三角形の slot の集合(無ければ取り直しの複製元、頂点を動かす簡約が足した頂点はそのウェッジの元の入力頂点
+		* = appendedOrigins(足した頂点の昇順)、それも無ければ位置の代表で引く)。
+		* appendedOrigins が無いと、3 つの角が全部足した頂点の三角形はグループで最多の slot になり、別の材質の面が最多の材質で描かれる(§117.4)。
+		* exactSlots(頂点の三つ組 = 最小の頂点を先頭に回した並び → slot)があれば多数決より先に引く: 簡約器が「出力の三角形 → 入力の三角形」を
+		* 返せるとき(Hoppe)の材質そのもの。部品の削除は三角形を変えないので引ける。sloppy・属性の取り直しで作り直された三角形は多数決に落ちる。
 		* 3 つの角の候補を数え、最多の slot(同数は小さい方)。どの角にも候補が無ければグループで最多の slot。入力が 1 材質なら全部それ。
 		*/
+		/** 三角形の頂点の三つ組を、向きを保ったまま最小の頂点が先頭になるように回したもの(三角形の同一性の鍵)。 */
+		[[nodiscard]] std::array<uint32_t, 3> TriangleKeyOf(const uint32_t a, const uint32_t b, const uint32_t c) noexcept
+		{
+			if (a <= b && a <= c)
+			{
+				return { a, b, c };
+			}
+			return b <= c ? std::array<uint32_t, 3>{ b, c, a } : std::array<uint32_t, 3>{ c, a, b };
+		}
+
 		[[nodiscard]] std::vector<uint32_t> AssignSimplifiedTriangleSlots(const std::vector<uint32_t>& input, const std::vector<uint32_t>& inputSlots,
-			const std::vector<uint32_t>& output, const std::vector<uint32_t>& positionRemap, const std::vector<uint32_t>& resolveOrigin)
+			const std::vector<uint32_t>& output, const std::vector<uint32_t>& positionRemap, const std::vector<uint32_t>& resolveOrigin,
+			const std::vector<std::pair<uint32_t, uint32_t>>& appendedOrigins = {}, const std::map<std::array<uint32_t, 3>, uint32_t>* const exactSlots = nullptr)
 		{
 			ZEN_ASSERT(inputSlots.size() == input.size() / 3);
 			std::vector<uint32_t> result(output.size() / 3, inputSlots.empty() ? 0u : inputSlots[0]);
@@ -441,6 +456,15 @@ namespace zen
 			std::vector<std::pair<uint32_t, uint32_t>> tally{}; // (slot, 角の数)
 			for (size_t t = 0; t < result.size(); ++t)
 			{
+				if (exactSlots != nullptr)
+				{
+					const auto found{ exactSlots->find(TriangleKeyOf(output[t * 3], output[t * 3 + 1], output[t * 3 + 2])) };
+					if (found != exactSlots->end())
+					{
+						result[t] = found->second;
+						continue;
+					}
+				}
 				tally.clear();
 				for (size_t corner = 0; corner < 3; ++corner)
 				{
@@ -450,6 +474,14 @@ namespace zen
 					{
 						v = resolveOrigin[v];
 						range = candidatesOf(byVertex, v);
+					}
+					if (range.first == range.second && !appendedOrigins.empty())
+					{
+						const auto origin{ std::lower_bound(appendedOrigins.begin(), appendedOrigins.end(), std::pair<uint32_t, uint32_t>{ v, 0u }) };
+						if (origin != appendedOrigins.end() && origin->first == v)
+						{
+							range = candidatesOf(byVertex, origin->second);
+						}
 					}
 					if (range.first == range.second)
 					{
@@ -2765,6 +2797,72 @@ namespace zen
 			diag.stepErrorMax = std::max(diag.stepErrorMax, stepError);
 			diag.groupErrorMax = std::max(diag.groupErrorMax, groupError);
 		}
+
+		// 診断(MeshletBuildOptions::groupTermDumpFile。MeshletCookQuality.md §116.12): 親を作れたグループ 1 つを 1 行(空白区切り)で追記する。
+		// 列: level group inTris outTris maxChild simplify sloppy edgeLimit prune discontinuity source stepError groupError radius cx cy cz
+		//     shapeDev normalDev areaIn areaOut normalDev50 positionOnly positionOnlyTris positionNormal positionUv members <n> <id...> generated <n> <id...>
+		// 項は「その段で測った値」(無い = -1。例: sloppy を試していない)。source = StepErrorSource の番号。
+		// positionOnly = 同じ入力・目標・固定を属性の重み 0 で簡約した返り値(通常の簡約の経路だけ。別の切り口なので参考)。
+		// shapeDev = 入力と出力の両方向の標本距離の最大(m)。normalDev = 両方向の標本の max(距離, 法線の角度差 [rad])の最大(角度は 75° で頭打ち。
+		// 平らな面では距離 ≪ 角度なので値 ≈ 角度)。面積は三角形の面積の和(被覆の粗い代わり。消えた部品・穴は面積に出る)。
+		struct GroupTermValues final
+		{
+			float simplify{ -1.0f };
+			float sloppy{ -1.0f };
+			float edgeLimit{ -1.0f };
+			float prune{ -1.0f };
+			float discontinuity{ -1.0f };
+			float positionOnly{ -1.0f };   // 同じ入力・同じ目標を属性の重み 0 で簡約した返り値(別の切り口。簡約の返り値のうち属性の項の目安)
+			uint32_t positionOnlyTriangles{ 0 };
+			float positionNormal{ -1.0f }; // 法線の重みだけ残した(UV0 / 色 / UV1 の重み 0)返り値
+			float positionUv{ -1.0f };     // 法線の重みだけ 0 にした(UV0 / 色 / UV1 はそのまま)返り値
+		};
+		void AppendGroupTermDump(const std::string& path, const RenderMeshData& mesh, const std::vector<uint32_t>& input, const std::vector<uint32_t>& output,
+			const MeshletDagGroup& record, const float maxChildError, const GroupTermValues& terms, const StepErrorSource source, const float stepError)
+		{
+			const auto areaOf = [&](const std::vector<uint32_t>& indices)
+			{
+				double sum{ 0.0 };
+				for (size_t i = 0; i + 2 < indices.size(); i += 3)
+				{
+					const float* const a{ mesh.vertices[indices[i]].position };
+					const float* const b{ mesh.vertices[indices[i + 1]].position };
+					const float* const c{ mesh.vertices[indices[i + 2]].position };
+					const double ux{ static_cast<double>(b[0]) - a[0] }, uy{ static_cast<double>(b[1]) - a[1] }, uz{ static_cast<double>(b[2]) - a[2] };
+					const double vx{ static_cast<double>(c[0]) - a[0] }, vy{ static_cast<double>(c[1]) - a[1] }, vz{ static_cast<double>(c[2]) - a[2] };
+					const double nx{ uy * vz - uz * vy }, ny{ uz * vx - ux * vz }, nz{ ux * vy - uy * vx };
+					sum += 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+				}
+				return sum;
+			};
+			const float shapeDev{ MaxSampleDistance(mesh, input, output) };
+			// normalScale × normalLength = 1 → 標本点の誤差 = max(距離, 角度 [rad])。最大と中央値(最大は硬い縁の標本で 75° の頭打ちに貼り付く)。
+			const float normalDev{ Lod0SampleError(mesh, input, output, 0, 1.0f, 1.0f, 1.0f) };
+			const float normalDev50{ Lod0SampleError(mesh, input, output, 0, 0.5f, 1.0f, 1.0f) };
+			std::ofstream file{ std::filesystem::path{ std::u8string{ reinterpret_cast<const char8_t*>(path.c_str()) } }, std::ios::app };
+			if (!file)
+			{
+				PlatformMisc::WriteToStdErr(u8"[BuildMeshlets] 警告: groupTermDumpFile に追記できない\n");
+				return;
+			}
+			file << record.level << ' ' << (mesh.dagGroups.size() - 1) << ' ' << input.size() / 3 << ' ' << output.size() / 3 << ' ' << maxChildError << ' '
+				<< terms.simplify << ' ' << terms.sloppy << ' ' << terms.edgeLimit << ' ' << terms.prune << ' ' << terms.discontinuity << ' '
+				<< static_cast<uint32_t>(source) << ' ' << stepError << ' ' << record.error << ' ' << record.radius << ' '
+				<< record.center[0] << ' ' << record.center[1] << ' ' << record.center[2] << ' '
+				<< shapeDev << ' ' << normalDev << ' ' << areaOf(input) << ' ' << areaOf(output) << ' ' << normalDev50 << ' '
+				<< terms.positionOnly << ' ' << terms.positionOnlyTriangles << ' ' << terms.positionNormal << ' ' << terms.positionUv
+				<< " members " << record.members.size();
+			for (const uint32_t m : record.members)
+			{
+				file << ' ' << m;
+			}
+			file << " generated " << record.generated.size();
+			for (const uint32_t m : record.generated)
+			{
+				file << ' ' << m;
+			}
+			file << '\n';
+		}
 		// 診断: LOD 球の肥大の比(VeniceGpuGapPlan.md §4 P0(1))。退化(分母 0)は、分子も 0 なら比 1、そうでなければ +∞(最後の箱)。
 		[[nodiscard]] float LodSphereRatio(const float radius, const float denominator)
 		{
@@ -3434,6 +3532,87 @@ namespace zen
 					}
 				}
 			}
+			// §117.9(opt-in: groupBudgetGlobal = 印 GQ): Hoppe の段の中の配分を、全グループ共通の費用のしきい値で決める。
+			if (options.groupBudgetGlobal && options.simplifier == MeshletSimplifier::Hoppe && options.hoppeMaxLevel == 0 && groupCount > 1 && !options.aggregateGeometry)
+			{
+				constexpr float kMinRatio{ 0.25f };
+				constexpr float kMaxRatio{ 0.8f };
+				HoppeSimplifySettings trialSettings{ hoppeSettings };
+				trialSettings.recordCostCurve = true;
+				std::vector<std::vector<std::pair<uint32_t, double>>> curves(groupCount); // (縮約後の三角形数, それまでの費用の最大)
+				std::vector<size_t> groupTriangles(groupCount, 0);
+				std::vector<double> allCosts{};
+				size_t totalTriangles{ 0 };
+				for (uint32_t g = 0; g < groupCount; ++g)
+				{
+					std::vector<uint32_t> indices{};
+					for (size_t c = 0; c < currentLevel.size(); ++c)
+					{
+						if (partition[c] == g) { indices.insert(indices.end(), currentLevel[c].indices.begin(), currentLevel[c].indices.end()); }
+					}
+					groupTriangles[g] = indices.size() / 3;
+					totalTriangles += groupTriangles[g];
+					if (indices.size() < 12)
+					{
+						continue;
+					}
+					// 試しの簡約: Hoppe は動かした頂点を末尾へ足すので、終わったら足した分を切り落として元へ戻す(結果は捨てる)。
+					const size_t vertexCountBefore{ mesh.vertices.size() };
+					const size_t attributeCountBefore{ mesh.vertexAttributes.size() };
+					const size_t remapCountBefore{ positionRemap.size() };
+					const size_t trialTarget{ std::max<size_t>(3, static_cast<size_t>(static_cast<float>(indices.size()) * kMinRatio) / 3 * 3) };
+					HoppeSimplifyResult trial{ SimplifyHoppe(mesh, positionRemap, lock, indices, trialSettings, trialTarget, nullptr) };
+					mesh.vertices.resize(vertexCountBefore);
+					mesh.vertexAttributes.resize(attributeCountBefore);
+					positionRemap.resize(remapCountBefore);
+					double running{ 0.0 };
+					curves[g].reserve(trial.costCurve.size());
+					for (const auto& [triangles, cost] : trial.costCurve)
+					{
+						running = std::max(running, cost);
+						curves[g].emplace_back(triangles, running);
+						allCosts.push_back(running);
+					}
+				}
+				if (!allCosts.empty() && totalTriangles > 0)
+				{
+					std::sort(allCosts.begin(), allCosts.end());
+					// しきい値 limit までの縮約を行ったときの三角形数(グループ g)。曲線は費用の最大で単調。
+					const auto trianglesAt = [&](const uint32_t g, const double limit) -> size_t
+					{
+						const auto& curve{ curves[g] };
+						const auto it{ std::upper_bound(curve.begin(), curve.end(), limit,
+							[](const double value, const std::pair<uint32_t, double>& entry) { return value < entry.second; }) };
+						const size_t kept{ it == curve.begin() ? groupTriangles[g] : static_cast<size_t>(std::prev(it)->first) };
+						const size_t lowest{ static_cast<size_t>(static_cast<float>(groupTriangles[g]) * kMinRatio) };
+						const size_t highest{ static_cast<size_t>(static_cast<float>(groupTriangles[g]) * kMaxRatio) };
+						return std::clamp(kept, lowest, std::max(lowest, highest));
+					};
+					const size_t wanted{ static_cast<size_t>(static_cast<float>(totalTriangles) * kSimplifyTargetRatio) };
+					size_t low{ 0 };
+					size_t high{ allCosts.size() - 1 };
+					while (low < high) // 合計が wanted 以下になる最小のしきい値
+					{
+						const size_t mid{ (low + high) / 2 };
+						size_t sum{ 0 };
+						for (uint32_t g = 0; g < groupCount; ++g) { sum += trianglesAt(g, allCosts[mid]); }
+						if (sum <= wanted) { high = mid; } else { low = mid + 1; }
+					}
+					groupTargetRatio.assign(groupCount, kSimplifyTargetRatio);
+					for (uint32_t g = 0; g < groupCount; ++g)
+					{
+						if (groupTriangles[g] > 0 && !curves[g].empty())
+						{
+							groupTargetRatio[g] = static_cast<float>(trianglesAt(g, allCosts[low])) / static_cast<float>(groupTriangles[g]);
+						}
+						if (levelDiag != nullptr)
+						{
+							levelDiag->budgetGroupsLoosened += groupTargetRatio[g] > kSimplifyTargetRatio + 0.05f ? 1u : 0u;
+							levelDiag->budgetGroupsTightened += groupTargetRatio[g] < kSimplifyTargetRatio - 0.05f ? 1u : 0u;
+						}
+					}
+				}
+			}
 			for (uint32_t g = 0; g < groupCount; ++g)
 			{
 				// グループの三角形を連結 + 子の最大誤差 + 子メッシュレット index + 子球(グループ球用)。
@@ -3511,8 +3690,11 @@ namespace zen
 				float hoppePartError{ 0.0f }; // simplifier = Hoppe が消した部品の誤差(§19)
 				std::shared_ptr<const HoppeCarryDelta> hoppeCarry{}; // 二次形式の持ち越しの差分(HoppeQuadricUpdate::Carry。§21。結果を採ったら store へ)
 				HoppeQuadricStore* groupStore{ nullptr }; // このグループの簡約に渡した持ち越しの入れ物(§23 の切り替えでは持ち越しのグループだけ)
+				std::map<std::array<uint32_t, 3>, uint32_t> hoppeExactSlots{}; // simplifier = Hoppe の出力の三角形 → 入力の三角形の材質(§117.4)
+				std::vector<std::pair<uint32_t, uint32_t>> hoppeAppendedOrigins{}; // simplifier = Hoppe が足した頂点 → ウェッジの元の入力頂点(材質の多数決用。§117.4)
 				float hoppeShapeError{ 0.0f }; // simplifier = Hoppe の形の誤差(lodErrorSource = HoppeShape の段の誤差。sloppy を採ればその誤差との max。§20)
 				StepErrorSource stepSource{ StepErrorSource::Simplify }; // 診断: stepError を決めた項
+				GroupTermValues termValues{}; // 診断(groupTermDumpFile): 各項の値。式は変えない
 				if (options.aggregateGeometry)
 				{
 					// 集合体: 連結成分に分け、葉要素(小成分)は統合置換、それ以外(幹/枝)は通常簡約。
@@ -3588,7 +3770,23 @@ namespace zen
 							w *= scale;
 						}
 					}
-					if (options.simplifier == MeshletSimplifier::Hoppe) // §19。集合体モードと sloppy の退避は meshoptimizer のまま
+					// §116.17(hoppeMaxLevel・印 HLV<n>): 段 n 以上のグループは meshoptimizer に戻す(段ごとの簡約器の混成)。0 = 全段 Hoppe。
+					const bool useHoppe{ options.simplifier == MeshletSimplifier::Hoppe && (options.hoppeMaxLevel == 0 || memberLevel < options.hoppeMaxLevel) };
+					float meshoptReferenceError{ 0.0f }; // §117(印 HEM): Hoppe の段と同じ入力を meshoptimizer に簡約させた返り値
+					if (useHoppe && options.hoppeErrorFromMeshopt)
+					{
+						// Hoppe が頂点を足す前に測る(入力は groupIndices。前のグループが足した頂点にも属性の配列を伸ばす)。結果の index は捨てる。
+						SyncExtendedSimplifyAttributes(mesh, extendedAttributes);
+						const SimplifyAttributeView referenceAttributes{ SimplifyAttributesOf(mesh, extendedAttributes) };
+						std::vector<uint32_t> reference(groupIndices.size(), 0);
+						(void)meshopt_simplifyWithAttributes(
+							reference.data(), groupIndices.data(), groupIndices.size(),
+							PositionsOf(mesh), mesh.vertices.size(), sizeof(StaticMeshVertex),
+							referenceAttributes.data, referenceAttributes.stride, weights.data(), referenceAttributes.count,
+							lock.data(), targetIndexCount, simplifyMaxError,
+							simplifyFlags | sparseFlag, &meshoptReferenceError);
+					}
+					if (useHoppe) // §19。集合体モードと sloppy の退避は meshoptimizer のまま
 					{
 						// 動いた頂点・属性を解き直した頂点は mesh.vertices の末尾へ足される(positionRemap も伸びる)。lock はこの後の prune が引くので伸ばす。
 						// hoppeSettings = options.hoppe(§21 の重みの基準を入れた写し)。hoppeStore = 二次形式の持ち越し(null = 使わない)。
@@ -3623,6 +3821,16 @@ namespace zen
 								entry.targetTriangles = static_cast<uint32_t>(targetIndexCount / 3);
 								entry.trace = trace;
 								options.hoppeTraceSink->push_back(entry);
+							}
+						}
+						hoppeAppendedOrigins = std::move(hoppe.appendedOrigins); // 足した順 = 頂点番号の昇順
+						if (groupMultiMaterial && hoppe.sourceTriangles.size() == hoppe.indices.size() / 3)
+						{
+							// §117.4: 出力の三角形の材質 = 対応する入力の三角形の材質(頂点の多数決より先に引く)。
+							for (size_t t = 0; t < hoppe.sourceTriangles.size(); ++t)
+							{
+								hoppeExactSlots[TriangleKeyOf(hoppe.indices[t * 3], hoppe.indices[t * 3 + 1], hoppe.indices[t * 3 + 2])]
+									= groupSlots[hoppe.sourceTriangles[t]];
 							}
 						}
 						hoppeCarry = std::move(hoppe.carry);
@@ -3686,8 +3894,9 @@ namespace zen
 						// 属性の取り直し(§18)を使う設定では、取り直しで足した頂点が前の段の結果から入力に現れるので全頂点を渡し、追加の属性の配列も伸ばす。
 						const size_t vertexCount{ (options.vertexUpdateFromLevel != 0 && wedgeResolve == nullptr) ? sourceVertexCount : mesh.vertices.size() };
 						ZEN_ASSERT(std::all_of(groupIndices.begin(), groupIndices.end(), [&](const uint32_t v) { return v < vertexCount; }));
-						if (wedgeResolve != nullptr || options.positionFit)
+						if (wedgeResolve != nullptr || options.positionFit || options.simplifier == MeshletSimplifier::Hoppe)
 						{
+							// Hoppe の段が足した頂点(§116.17 の混成で meshopt に戻った段から見える)にも属性の配列を伸ばす。
 							SyncExtendedSimplifyAttributes(mesh, extendedAttributes);
 						}
 						simplified.assign(groupIndices.size(), 0);
@@ -3712,6 +3921,38 @@ namespace zen
 							lock.data(), targetIndexCount, simplifyMaxError,
 							simplifyFlags | sparseFlag, &absoluteError) };
 						simplified.resize(resultCount);
+						if (!options.groupTermDumpFile.empty())
+						{
+							// 診断(groupTermDumpFile): 同じ入力を属性の重み 0 で簡約した返り値。結果は捨てる(簡約の結果も誤差も変えない)。
+							std::vector<float> zeroWeights(attributes.count, 0.0f);
+							std::vector<uint32_t> positionOnly(groupIndices.size(), 0);
+							float positionOnlyError{ 0.0f };
+							const size_t positionOnlyCount{ meshopt_simplifyWithAttributes(
+								positionOnly.data(), groupIndices.data(), groupIndices.size(),
+								PositionsOf(mesh), vertexCount, sizeof(StaticMeshVertex),
+								attributes.data, attributes.stride, attributes.count != 0 ? zeroWeights.data() : nullptr, attributes.count,
+								lock.data(), targetIndexCount, simplifyMaxError,
+								simplifyFlags | sparseFlag, &positionOnlyError) };
+							termValues.positionOnly = positionOnlyError;
+							termValues.positionOnlyTriangles = static_cast<uint32_t>(positionOnlyCount / 3);
+							// 法線だけ / 法線以外だけの重み(配列の並びは ExtendedSimplifyAttributes: 法線 3・UV0 2・[色 4]・[UV1 2]。材質の罰金つきは末尾 3 = 法線以外)。
+							if (attributes.count >= 3 && weights.size() >= attributes.count)
+							{
+								std::vector<float> normalOnly(weights.begin(), weights.begin() + static_cast<std::ptrdiff_t>(attributes.count));
+								std::vector<float> uvOnly{ normalOnly };
+								std::fill(normalOnly.begin() + 3, normalOnly.end(), 0.0f);
+								std::fill(uvOnly.begin(), uvOnly.begin() + 3, 0.0f);
+								float error{ 0.0f };
+								(void)meshopt_simplifyWithAttributes(positionOnly.data(), groupIndices.data(), groupIndices.size(), PositionsOf(mesh), vertexCount,
+									sizeof(StaticMeshVertex), attributes.data, attributes.stride, normalOnly.data(), attributes.count, lock.data(), targetIndexCount,
+									simplifyMaxError, simplifyFlags | sparseFlag, &error);
+								termValues.positionNormal = error;
+								(void)meshopt_simplifyWithAttributes(positionOnly.data(), groupIndices.data(), groupIndices.size(), PositionsOf(mesh), vertexCount,
+									sizeof(StaticMeshVertex), attributes.data, attributes.stride, uvOnly.data(), attributes.count, lock.data(), targetIndexCount,
+									simplifyMaxError, simplifyFlags | sparseFlag, &error);
+								termValues.positionUv = error;
+							}
+						}
 					}
 					// 今回の段の誤差(Docs/Design/MeshletCookQuality.md §1・§3 と MeshletBoundaryPricing.md D2' の式):
 					//   stepError = max(min(max(簡約の誤差, sloppy の誤差 × 2), 辺の長さの上限), 削除した部品の誤差, 不連続線のずれ)
@@ -3720,6 +3961,7 @@ namespace zen
 					// Off = 入れない(測らない)。どれでも簡約の結果は同じ(誤差の値だけ)。
 					// 診断用の途中の値(simplifyError / 三角形数)は式を変えない(足し込むだけ)。
 					const float simplifyError{ absoluteError };
+					termValues.simplify = simplifyError;
 					// 不連続線(継ぎ目)の入力側の辺。出力側は簡約 / 部品の削除 / sloppy の採用の後に測る(経路に依らず出力から)。
 					const bool measureDiscontinuity{ options.discontinuityBound != MeshletDiscontinuityBound::Off };
 					const std::vector<MeshDiscontinuityEdge> inputDiscontinuity{ measureDiscontinuity
@@ -3732,6 +3974,7 @@ namespace zen
 					}
 					// ウェッジごとの簡約(§19)が自分で消した部品の誤差も、部品の削除と同じく辺の長さの上限を掛けない下限にする。
 					pruneError = std::max(pruneError, hoppePartError);
+					termValues.prune = pruneError;
 					const size_t prunedTriangleCount{ simplified.size() / 3 };
 					bool sloppyAdopted{ false };
 					if (options.sloppyFallback && simplified.size() > targetIndexCount)
@@ -3742,6 +3985,7 @@ namespace zen
 						std::vector<uint32_t> sloppy{};
 						const float sloppyError{ SimplifySloppyFallback(mesh, groupIndices, lock, positionRemap, openBorder,
 							targetIndexCount, sloppy) };
+						termValues.sloppy = sloppyError;
 						if (!sloppy.empty() && sloppy.size() < simplified.size())
 						{
 							simplified = std::move(sloppy);
@@ -3803,6 +4047,7 @@ namespace zen
 						if (kSimplifyErrorEdgeLimit > 0.0f)
 						{
 							const float edgeLimit{ ErrorEdgeLimit(mesh, groupIndices) };
+							termValues.edgeLimit = edgeLimit;
 							if (edgeLimit < absoluteError)
 							{
 								stepSource = StepErrorSource::EdgeCapped;
@@ -3812,13 +4057,20 @@ namespace zen
 					}
 					else if (kSimplifyErrorEdgeLimit > 0.0f)
 					{
-						if (options.lodErrorSource == MeshletLodErrorSource::HoppeShape && options.simplifier == MeshletSimplifier::Hoppe)
+						if (options.lodErrorSource == MeshletLodErrorSource::HoppeShape && useHoppe)
 						{
 							// §20: 段の誤差を形の誤差だけにする(属性の項を外す)。辺の上限・部品の下限・sloppy の扱いは Simplify と同じ。
 							absoluteError = hoppeShapeError;
 							stepSource = StepErrorSource::Other;
 						}
+						if (options.hoppeErrorFromMeshopt && useHoppe)
+						{
+							// §117: 段の誤差を meshoptimizer の尺度へ(形の誤差を下回らせない)。辺の上限・部品の下限は Simplify と同じ。
+							absoluteError = std::max(meshoptReferenceError, hoppeShapeError);
+							stepSource = StepErrorSource::Other;
+						}
 						const float edgeLimit{ ErrorEdgeLimit(mesh, groupIndices) };
+						termValues.edgeLimit = edgeLimit;
 						if (edgeLimit < absoluteError) // std::min が上限側を返す条件そのもの
 						{
 							stepSource = StepErrorSource::EdgeCapped;
@@ -3840,6 +4092,7 @@ namespace zen
 						{
 							discontinuityDeviation = std::min(discontinuityDeviation, ErrorEdgeLimit(mesh, groupIndices));
 						}
+						termValues.discontinuity = discontinuityDeviation;
 						if (absoluteError < discontinuityDeviation)
 						{
 							stepSource = StepErrorSource::Discontinuity;
@@ -4103,16 +4356,19 @@ namespace zen
 				// 集合体は max(子, 今回): 統合の重心移動は段ごとに独立で、加算すると段数分だけ過大になり
 				// 葉 LOD が遠景でしか効かなくなる。max でも parent >= child(単調)は保たれる。
 				// LOD0 からの距離(kLodErrorFromLod0 / Lod0Sampled)は累積ではないので max(子, 距離)で単調にする。
-				const float groupError{ (options.aggregateGeometry || kGroupErrorMax || options.groupErrorMax || (kLodErrorFromLod0 && groupLod0 != nullptr)
+				const float groupErrorValue{ (options.aggregateGeometry || kGroupErrorMax || options.groupErrorMax || (kLodErrorFromLod0 && groupLod0 != nullptr)
 					|| lod0Sampled)
 					? std::max(maxChildError, absoluteError)
 					: options.groupErrorMinWeight != 1.0f
 						// §94(opt-in): 積み上げと max の中間 = max + a × min(a = 1 は従来の和)。
 						? std::max(maxChildError, absoluteError) + std::max(options.groupErrorMinWeight, 0.0f) * std::min(maxChildError, absoluteError)
 						: maxChildError + absoluteError };
+				// §116.13(診断・opt-in): 段 forceLevelBelow 未満のグループの誤差を 0 にして、その段のクラスタを実行時に選ばせない(強制選択の手段)。
+				const float groupError{ memberLevel < options.forceLevelBelow ? 0.0f : groupErrorValue };
 				// 簡約結果に材質を付け(多数決)、再クラスタ化して発行(新クラスタの lodBounds = グループ球・lodError = groupError)。
 				// クラスタは材質で分けない(材質をまたぐクラスタは範囲表を持つ。MeshletMultiMaterialClusters.md K3〜K6)。
-				const std::vector<uint32_t> simplifiedSlots{ AssignSimplifiedTriangleSlots(groupIndices, groupSlots, simplified, positionRemap, resolveOrigin) };
+				const std::vector<uint32_t> simplifiedSlots{ AssignSimplifiedTriangleSlots(groupIndices, groupSlots, simplified, positionRemap, resolveOrigin,
+					hoppeAppendedOrigins, hoppeExactSlots.empty() ? nullptr : &hoppeExactSlots) };
 				std::vector<WorkCluster> newClusters{ BuildAndEmit(mesh, simplified, simplifiedSlots,
 					groupCenter, groupBounds.radius, groupError, clusterizer, levelDiag, sameMaterialSibling) };
 				if (newClusters.empty())
@@ -4174,6 +4430,10 @@ namespace zen
 				record.center[2] = groupCenter[2];
 				record.radius = groupBounds.radius;
 				mesh.dagGroups.push_back(std::move(record));
+				if (!options.groupTermDumpFile.empty())
+				{
+					AppendGroupTermDump(options.groupTermDumpFile, mesh, groupIndices, simplified, mesh.dagGroups.back(), maxChildError, termValues, stepSource, absoluteError);
+				}
 				if (viewRecords != nullptr && viewImportance != nullptr)
 				{
 					viewRecords->push_back(viewRecord); // dagGroups と同じ並び
@@ -5229,6 +5489,24 @@ namespace zen
 			options.errorScaleFile = std::string{ token.substr(2) }; // §71 の診断: 資産ごとの誤差の係数の一覧
 			return true;
 		}
+		if (token.size() > 2 && token.substr(0, 2) == "GT")
+		{
+			options.groupTermDumpFile = std::string{ token.substr(2) }; // §116.12 の診断: グループごとの段の誤差の項の内訳を追記
+			return true;
+		}
+		if (token.size() > 2 && token.substr(0, 2) == "FL")
+		{
+			// §116.13 の診断: 段 n 未満のグループの誤差を 0(段 n の形から始める強制選択)。数でなければ知らない印。
+			const std::string digits{ token.substr(2) };
+			char* end{ nullptr };
+			const uint64_t forcedLevel{ std::strtoull(digits.c_str(), &end, 10) };
+			if (end == nullptr || *end != '\0' || forcedLevel == 0 || forcedLevel > 64)
+			{
+				return false;
+			}
+			options.forceLevelBelow = static_cast<uint32_t>(forcedLevel);
+			return true;
+		}
 		if (token == "FB")
 		{
 			options.freeGroupBorders = true; // §69 の診断: グループの縁を固定しない(ひびが出てよい)
@@ -5368,6 +5646,72 @@ namespace zen
 		if (token.size() > 2 && token.substr(0, 2) == "MT" && numberAfter(2, 128.0f, value) && value >= 4.0f && value <= static_cast<float>(kMeshletMaxTriangles))
 		{
 			options.maxClusterTriangles = static_cast<uint32_t>(value); // §114.12: クラスタの三角形の上限(Simplygon 100/200 の試し)
+			return true;
+		}
+		if (token == "HSG")
+		{
+			options.hoppe.shrinkGuard = true; // §116.16: 局所の体積を減らす候補を捨てる(細い棒の被覆を保つ配置の規則)
+			return true;
+		}
+		if (token == "HSN")
+		{
+			options.hoppe.shareNormals = true; // §116.19: 入力で同じ位置・同じ法線だったウェッジの法線を縮約後も 1 つの値として解く
+			return true;
+		}
+		if (token == "HUL")
+		{
+			options.hoppe.lerpUvs = true; // §117.3: UV0 を解かず、縮約する辺の上で線形補間する(チャートの外へ出さない)
+			return true;
+		}
+		if (token == "HNV")
+		{
+			options.hoppe.solveNormals = false; // §116.19: 法線を解き直さず、組のウェッジのうち位置に最も近いものの法線をそのまま使う(頂点法線の段の切り分け)
+			return true;
+		}
+		if (token.size() > 3 && token.substr(0, 3) == "HHE" && numberAfter(3, 45.0f, value) && value > 0.0f && value <= 180.0f)
+		{
+			options.hoppe.hardEdgeDegrees = value; // §116.19: 出力で硬いエッジを作るしきい値(度)。既定 0 = 作らない
+			return true;
+		}
+		if (token == "GQ")
+		{
+			options.groupBudgetGlobal = true; // §117.9: 段の中の配分を全グループ共通の費用のしきい値で(Hoppe の段だけ)
+			return true;
+		}
+		if (token == "HWG")
+		{
+			// §117.6(診断): 属性の重みの尺度(平均辺長・UV 密度)を LOD0 で固定せず、グループの入力から決める(HM / HS の後ろに書く)。
+			// 段が粗くなると三角形が大きくなる分、法線と UV の重みも大きくなる(meshoptimizer の経路の尺度不変の重みと同じ向き)。
+			options.hoppe.weightsFromSource = false;
+			return true;
+		}
+		if (token == "HNR")
+		{
+			// §117(診断): 位相の規則(リンク条件・非多様体の固定)で止まっても規則を外して続けない。目標に届かない分は呼び出し側(部品の削除・sloppy・持ち越し)に任せる。
+			options.hoppe.relaxTopologyWhenStalled = false;
+			return true;
+		}
+		if (token == "HEM")
+		{
+			options.hoppeErrorFromMeshopt = true; // §117: Hoppe の段の誤差を meshoptimizer の尺度へ
+			return true;
+		}
+		if (token == "HVO")
+		{
+			options.hoppe.outwardPlacement = true; // §116.17: 外へ増やす側の配置(体積の不等式 + 端点を体積 0 へ外側に動かした候補)
+			return true;
+		}
+		if (token.size() > 3 && token.substr(0, 3) == "HLV")
+		{
+			// §116.17: 段 n 未満だけ Hoppe・段 n 以上は meshoptimizer(混成)。数でなければ知らない印。
+			const std::string digits{ token.substr(3) };
+			char* end{ nullptr };
+			const uint64_t hoppeLevels{ std::strtoull(digits.c_str(), &end, 10) };
+			if (end == nullptr || *end != '\0' || hoppeLevels == 0 || hoppeLevels > 64)
+			{
+				return false;
+			}
+			options.hoppeMaxLevel = static_cast<uint32_t>(hoppeLevels);
 			return true;
 		}
 		if (token == "HOL2")

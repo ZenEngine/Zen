@@ -702,6 +702,13 @@ namespace zen
 		bool hasRenderData{ true };
 		/** ページ化メッシュ(paged のとき vertices/indices/meshlet 群は空で、描画は streaming を使う)。 */
 		MeshStreamingView streaming{};
+		/**
+		* cook が詰めた頂点ストリーム(kMeshProductFlagPackedVertexStream の製品。MeshVertexCompression.md 段 A)。空でなければ
+		* vertices / foliage / vertexAttributes は空で、GPU へはこのバイト列をそのまま置く(頂点数 = packedVertexCount)。
+		* fp32 が要る道具は DecodePackedMeshVertexStream で復号する。
+		*/
+		Span<const std::byte> packedVertexStream{};
+		uint32_t packedVertexCount{ 0 };
 	};
 
 	/** bulk チャンクの行番号(WriteMeshAssetFile が焼く順。LoadedRenderMesh::bulk の添字と同じ)。 */
@@ -1419,12 +1426,35 @@ namespace zen
 		bool memorylessRequeueRingEdges{ false };
 		// 法線を位置 p で解き直す。false = 組のウェッジのうち p に最も近いものの法線をそのまま使う(UV などの他の属性は解く)。
 		bool solveNormals{ true };
+		/**
+		* §117.3(印 HUL): UV0 を二次形式で解かず、組のウェッジの UV を縮約する辺の上の位置(p を線分へ射影した係数)で線形補間する。
+		* 組が片方の端点のウェッジしか持たない(継ぎ目で相手が別の組)ときはその UV のまま。解いた UV が UV チャートの外へ出て隣のチャートの
+		* 模様を拾う(継ぎ目の上の頂点を動かしたとき)のを防ぐ。費用の評価も同じ UV で行う。false(既定)= 従来どおり解く。
+		*/
+		bool lerpUvs{ false };
 		// 段階 ②: 端点に加えて最適な位置(と中点)を候補にする。false = 段階 ①(端点の候補だけ。採点と残す属性はウェッジごとの最適化)。
 		// 最適な位置は、両端が動けて、開いた縁・不連続線の上の端点はその線に沿った辺(線の分岐でない)のときだけ候補にし、近傍の外・
 		// 線分 ab から |ab| の半分より離れる・三角形が裏返る / 法線が 60° より回るなら採らない(端点・中点へ戻す)。
 		bool optimalPlacement{ true };
 		// 体積を保つ拘束(Hoppe 1999 §6.2)。最適な位置にだけ効く。
 		bool preserveVolume{ true };
+		/**
+		* §116.16(診断・印 HSG): 縮約の位置の候補(端点 a / b・中点・最適解)のうち、a と b に触れる三角形の符号つき体積を減らす候補(局所の形が縮む側)を、
+		* 減らさない候補が 1 つでもあれば捨てる(片側の体積の守り)。係数は無く、許容は |Σ N_f| × |ab| × 1e-3(= 辺の長さの 1/1000 の押し込み)。細い棒の被覆を
+		* 保つための配置の規則で、順位の費用・返す誤差・属性の重みは変えない。preserveVolume の等式の拘束(最適解だけ)とは別。既定 false。
+		*/
+		bool shrinkGuard{ false };
+		/**
+		* §117.9(診断): 行った縮約ごとの(縮約後の三角形数, その縮約の費用)を HoppeSimplifyResult::costCurve に残す。
+		* BuildMeshlets の段の中の配分(groupBudgetGlobal)が、グループをまたいで同じ費用のしきい値まで簡約するために使う。結果は変えない。
+		*/
+		bool recordCostCurve{ false };
+		/**
+		* §116.17(診断・印 HVO): 外へ増やす側の配置。(a) 最適解の体積の拘束を等式でなく不等式 Σ N_f·(p − v_f) ≥ 0 にする(縮む解にだけ等式を掛ける)、
+		* (b) 両端が動ける辺では、端点を Σ N_f の向きへ動かして体積の変化を 0 にした位置も候補に足す(端点の近くに留まりつつ断面の面積を保つ)。
+		* 順位の費用・返す誤差・属性の重みは変えない。既定 false。
+		*/
+		bool outwardPlacement{ false };
 		/** §115.3(診断・印 HOL): 不連続線(継ぎ目・硬い辺)の上の端点でも、辺が線に沿っていなくても最適な位置の候補を試す(既定 false = 線に沿う辺だけ)。 */
 		bool optimalAcrossLines{ false };
 		/** §115.3(診断・印 HOL2): optimalAcrossLines を「両端が不連続線の上で、辺がどの線にも沿わない(線から線へ渡る = 帯の幅方向)」辺に限る。 */
@@ -1664,6 +1694,12 @@ namespace zen
 		* グループの範囲(= 切り口の適応性)を変えずに取るための実験。
 		*/
 		float groupBudgetBalance{ 0.0f };
+		/**
+		* §117.9(診断・印 GQ): simplifier = Hoppe の段の中で、グループごとの目標を一律 1/2 にせず、**全グループ共通の費用のしきい値**まで簡約したときの三角形数にする
+		* (段全体の合計は入力の 1/2 のまま。全体を 1 つの待ち行列で簡約したときの配分を、グループの範囲を変えずに取る)。各グループを 1/4 まで試しに簡約して
+		* 費用の曲線を取り(結果は捨てる)、合計が 1/2 になるしきい値を二分探索する。割合は [0.25, 0.8] に丸める。cook の Hoppe の時間は約 2 倍。false(既定)= しない。
+		*/
+		bool groupBudgetGlobal{ false };
 		/** 1 グループの目標クラスタ数(0 = 既定の 8。上限は目標 + 目標 / 3)。§20 のグループ境界の切り分け用の opt-in。 */
 		uint32_t groupTargetClusters{ 0 };
 		/**
@@ -1693,6 +1729,29 @@ namespace zen
 		* グループの誤差)に、その資産の係数を掛ける = 実行時の T を資産ごとに変えるのと同じ。形式は BuildMeshlets.cpp の LookupErrorScale。
 		*/
 		std::string errorScaleFile{};
+		/**
+		* 診断(MeshletCookQuality.md §116.12): 親を作れたグループごとに、段の誤差 stepError を決めた各項の値(簡約の返り値 / sloppy / 辺の上限 /
+		* 消した部品 / 不連続線のずれ)と、入力 → 出力の実変化(形 = 両方向の標本距離・法線の角度差・面積)を 1 行ずつ追記するファイル(空 = しない。既定)。
+		* 簡約の結果も誤差の値も変えない。形式は BuildMeshlets.cpp の AppendGroupTermDump。変種の印は `GT<path>`。
+		*/
+		std::string groupTermDumpFile{};
+		/**
+		* 診断(MeshletCookQuality.md §116.13・印 `FL<n>`): 段 n 未満のグループの誤差(= その generated の lodError と members の parentError)を 0 にする。
+		* 実行時の切り口は親の誤差 0 ≤ T なので段 n 未満のクラスタは選ばれず、段 n の形(境界整合はグループ単位で保たれる)から始まる。簡約の結果・重み・
+		* 段 ≥ n の記録誤差は変えない。0(既定)= しない。
+		*/
+		uint32_t forceLevelBelow{ 0 };
+		/**
+		* §116.17(診断・印 HLV<n>): simplifier = Hoppe のとき、段 n 未満のグループだけ Hoppe で簡約し、段 n 以上は meshoptimizer に戻す(段ごとの簡約器の混成)。
+		* 0(既定)= 全段 Hoppe。HoppeShape の段の誤差は Hoppe で簡約したグループにだけ使う。
+		*/
+		uint32_t hoppeMaxLevel{ 0 };
+		/**
+		* §117(診断・印 HEM): simplifier = Hoppe で簡約したグループの段の誤差を、同じ入力・同じ目標・同じ重みで meshoptimizer に簡約させた返り値
+		* (結果は捨てる)と Hoppe の形の誤差の大きい方にする。混成(hoppeMaxLevel)で Hoppe の段と meshoptimizer の段の誤差の尺度を揃えるため
+		* (実行時の T は meshoptimizer の尺度で校正されている)。簡約の結果は変えない(誤差の値だけ)。false(既定)= しない。
+		*/
+		bool hoppeErrorFromMeshopt{ false };
 		/** clusterPartitioning = GraphCut の充填の目標(GraphCutClusterSettings::fillTarget)。 */
 		float graphCutFillTarget{ 1.0f };
 		/**
@@ -1825,6 +1884,11 @@ namespace zen
 		/** ページ化してよいか(条件を満たすメッシュだけページ化される。MeshStreaming.md §4.1)。 */
 		bool enableStreaming{ true };
 		uint32_t streamingRootBudgetBytes{ kMeshStreamingDefaultRootBudgetBytes };
+		/**
+		* 非ページ化メッシュの頂点を GPU に置く形(16 B + 追加属性 8 B)で書く(MeshVertexCompression.md 段 A)。fp32(48 B + 12 B)は書かない。
+		* false(既定)= 従来どおり fp32。cook(MeshCookHost)が立てる。テスト・プレビューの書き出しは fp32 のまま。
+		*/
+		bool packVertexStream{ false };
 		/** 失敗の理由(非 null なら書く)。 */
 		std::string* outError{ nullptr };
 	};

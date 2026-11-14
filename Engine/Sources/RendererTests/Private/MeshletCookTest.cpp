@@ -7644,6 +7644,62 @@ TEST(MeshletCookTest, ViewImportanceFlagsVanishedRodAndHiddenGroups)
 }
 
 // §51.12: cook の変種の印(zen.exe --meshlet-variant と DagMatchCut が共有)。知らない印は false で、その印の前までしか当たらない。
+// MeshletCookQuality.md §117.4: 頂点を動かす簡約(Hoppe)が足した頂点だけでできた三角形にも、元の材質が付く。
+// 足した頂点は入力の三角形に現れないので、材質の多数決に「そのウェッジの元の入力頂点」(HoppeSimplifyResult::appendedOrigins)を渡さないと、
+// グループで最多の材質になる(Venice の柱で、側面の材質の三角形が上下面の材質で描かれて別の模様を拾った)。
+TEST(MeshletCookTest, HoppeKeepsMaterialSlotOfTrianglesMadeOfAppendedVertices)
+{
+	constexpr uint32_t kCells{ 48 };
+	RenderMeshData mesh{ MakeGridMesh(kCells, kCells, 0.6f) }; // 起伏あり = 最適配置で頂点が動く
+	const uint32_t originalVertexCount{ static_cast<uint32_t>(mesh.vertices.size()) };
+	MeshletBuildOptions options{};
+	for (const char* token : { "H", "HWD", "HA0", "HM", "HSU", "HLR", "HOL2", "HEM" })
+	{
+		ASSERT_TRUE(ApplyMeshletBuildVariantToken(options, token)) << token;
+	}
+	BuildMeshlets(mesh, options);
+	ASSERT_FALSE(mesh.meshlets.empty());
+	const uint32_t lod0Count{ mesh.meshletLods[0].meshletCount };
+	const float splitZ{ static_cast<float>(kCells / 2) }; // MakeGridMesh: z < splitZ が slot 0、以降が slot 3
+	uint32_t checked{ 0 };
+	uint32_t appendedOnly{ 0 };
+	uint32_t wrong{ 0 };
+	for (uint32_t m = lod0Count; m < mesh.meshlets.size(); ++m)
+	{
+		const StaticMeshMeshlet& meshlet{ mesh.meshlets[m] };
+		const std::vector<uint32_t> slots{ TriangleSlotsOf(mesh, meshlet) };
+		const std::vector<std::array<uint32_t, 3>> triangles{ ExpandTriangles(mesh, meshlet) };
+		ASSERT_EQ(slots.size(), triangles.size()) << "クラスタ " << m;
+		for (size_t t = 0; t < triangles.size(); ++t)
+		{
+			float minZ{ FLT_MAX };
+			float maxZ{ -FLT_MAX };
+			bool allAppended{ true };
+			for (const uint32_t v : triangles[t])
+			{
+				minZ = std::min(minZ, mesh.vertices[v].position[2]);
+				maxZ = std::max(maxZ, mesh.vertices[v].position[2]);
+				allAppended = allAppended && v >= originalVertexCount;
+			}
+			// 境の列をまたぐ三角形は判定しない(どちらの材質でもよい)。
+			if (!(maxZ < splitZ - 0.5f) && !(minZ > splitZ + 0.5f))
+			{
+				continue;
+			}
+			++checked;
+			appendedOnly += allAppended ? 1u : 0u;
+			if (slots[t] != (maxZ < splitZ ? 0u : 3u))
+			{
+				++wrong;
+				std::printf("[slot] cluster %u tri %zu slot %u z %.2f..%.2f appended %d\n", m, t, slots[t], minZ, maxZ, allAppended ? 1 : 0);
+			}
+		}
+	}
+	ASSERT_GT(checked, 0u);
+	EXPECT_GT(appendedOnly, 0u) << "足した頂点だけの三角形が 1 枚も無い(検査の対象が出ていない)";
+	EXPECT_EQ(wrong, 0u) << checked << " 枚中 " << wrong << " 枚の材質が場所と合わない";
+}
+
 TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
 {
 	MeshletBuildOptions options{};
@@ -7683,6 +7739,61 @@ TEST(MeshletCookTest, BuildVariantTokensApplyAndRejectUnknown)
 	EXPECT_FALSE(untouched.refit.linearSolve);
 	EXPECT_FALSE(ApplyMeshletBuildVariantToken(untouched, "Rabc")); // 数でない
 	EXPECT_FALSE(ApplyMeshletBuildVariantToken(untouched, "S8"));   // 格子が小さすぎる
+	// MeshletCookQuality.md §116.12: GT<path> = グループごとの段の誤差の項の内訳を追記する(診断・opt-in)。
+	MeshletBuildOptions groupTerms{};
+	EXPECT_TRUE(groupTerms.groupTermDumpFile.empty());
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "GTSaved/gt.txt"));
+	EXPECT_EQ(groupTerms.groupTermDumpFile, "Saved/gt.txt");
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "GT")); // パスが無い = 知らない印
+	// MeshletCookQuality.md §116.13: FL<n> = 段 n 未満のグループの誤差を 0 にする強制選択(診断・opt-in)。
+	EXPECT_EQ(groupTerms.forceLevelBelow, 0u);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "FL1"));
+	EXPECT_EQ(groupTerms.forceLevelBelow, 1u);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "FL0"));  // 0 = しない、は印では表せない
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "FLx"));  // 数でない
+	// MeshletCookQuality.md §116.16: HSG = Hoppe の縮約の位置の候補のうち局所の体積を減らす側を捨てる(診断・opt-in)。
+	EXPECT_FALSE(groupTerms.hoppe.shrinkGuard);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HSG"));
+	EXPECT_TRUE(groupTerms.hoppe.shrinkGuard);
+	// MeshletCookQuality.md §116.17: HVO = 外へ増やす配置、HLV<n> = 段 n 未満だけ Hoppe(混成)。
+	EXPECT_FALSE(groupTerms.hoppe.outwardPlacement);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HVO"));
+	EXPECT_TRUE(groupTerms.hoppe.outwardPlacement);
+	EXPECT_EQ(groupTerms.hoppeMaxLevel, 0u);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HLV1"));
+	EXPECT_EQ(groupTerms.hoppeMaxLevel, 1u);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "HLV0"));
+	// §117: HEM = Hoppe の段の誤差を meshoptimizer の尺度へ。
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HEM"));
+	EXPECT_TRUE(groupTerms.hoppeErrorFromMeshopt);
+	EXPECT_TRUE(groupTerms.hoppe.relaxTopologyWhenStalled);
+	{
+		MeshletBuildOptions weights{};
+		EXPECT_TRUE(ApplyMeshletBuildVariantToken(weights, "HM"));
+		EXPECT_TRUE(weights.hoppe.weightsFromSource);
+		EXPECT_TRUE(ApplyMeshletBuildVariantToken(weights, "HWG")); // §117.6: 重みの尺度をグループの入力から
+		EXPECT_FALSE(weights.hoppe.weightsFromSource);
+	}
+	EXPECT_FALSE(groupTerms.groupBudgetGlobal);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "GQ")); // §117.9: 段の中の配分を共通の費用のしきい値で
+	EXPECT_TRUE(groupTerms.groupBudgetGlobal);
+	EXPECT_FALSE(groupTerms.hoppe.lerpUvs);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HUL")); // §117.3: UV0 の線形補間
+	EXPECT_TRUE(groupTerms.hoppe.lerpUvs);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HNR"));
+	EXPECT_FALSE(groupTerms.hoppe.relaxTopologyWhenStalled);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "HLVx"));
+	// MeshletCookQuality.md §116.19: HNV = 法線を解き直さない、HHE<deg> = 出力で硬いエッジを作るしきい値。
+	EXPECT_TRUE(groupTerms.hoppe.solveNormals);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HNV"));
+	EXPECT_FALSE(groupTerms.hoppe.solveNormals);
+	EXPECT_FLOAT_EQ(groupTerms.hoppe.hardEdgeDegrees, 0.0f);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HHE45"));
+	EXPECT_FLOAT_EQ(groupTerms.hoppe.hardEdgeDegrees, 45.0f);
+	EXPECT_FALSE(ApplyMeshletBuildVariantToken(groupTerms, "HHE0"));
+	EXPECT_FALSE(groupTerms.hoppe.shareNormals);
+	EXPECT_TRUE(ApplyMeshletBuildVariantToken(groupTerms, "HSN"));
+	EXPECT_TRUE(groupTerms.hoppe.shareNormals);
 
 	// MeshletMultiMaterialClusters.md §5: SD = サブメッシュごとの DAG、M<w> = 材質の罰金の重み。
 	MeshletBuildOptions material{};

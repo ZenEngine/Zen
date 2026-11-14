@@ -278,11 +278,43 @@ namespace zen::hoppe_simplify_detail
 		}
 	};
 
+	// 縮約の組のウェッジの一覧。ほとんどの組は数個なので kInline 個までは確保せずに持つ(候補の評価のたびの確保を避ける。
+	// MeshletCookQuality.md §118.2)。並びは push_back の順(std::vector のときと同じ)。
+	struct WedgeList final
+	{
+		static constexpr uint32_t kInline{ 8 };
+		void push_back(const uint32_t w)
+		{
+			if (_count < kInline)
+			{
+				_local[_count] = w;
+			}
+			else
+			{
+				if (_count == kInline)
+				{
+					_overflow.assign(_local.begin(), _local.end());
+				}
+				_overflow.push_back(w);
+			}
+			++_count;
+		}
+		[[nodiscard]] const uint32_t* begin() const { return _count <= kInline ? _local.data() : _overflow.data(); }
+		[[nodiscard]] const uint32_t* end() const { return begin() + _count; }
+		[[nodiscard]] size_t size() const { return _count; }
+		[[nodiscard]] uint32_t operator[](const size_t i) const { return begin()[i]; }
+
+	private:
+		uint32_t _count{ 0 };
+		std::array<uint32_t, kInline> _local{};
+		std::vector<uint32_t> _overflow{}; // kInline を超えたら全部ここ(連続した並びを保つ)
+	};
+
 	struct CollapsePlan final
 	{
 		struct Group final
 		{
-			std::vector<uint32_t> wedges{};
+			WedgeList wedges{};
 			std::array<double, kMaxAttributes> s{};
 			bool fixed{ false };
 			uint32_t fixedWedge{ 0 };
@@ -500,6 +532,10 @@ namespace zen::hoppe_simplify_detail
 				_maxAttribute2 = std::max(_maxAttribute2, plan.attribute2);
 				_maxTotal2 = std::max(_maxTotal2, plan.total2);
 				_maxRemoved2 = std::max(_maxRemoved2, plan.removed2);
+				if (_settings.recordCostCurve)
+				{
+					_costCurve.emplace_back(static_cast<uint32_t>(_aliveTriangles), plan.cost);
+				}
 				const PlatformInstant requeueStart{ PlatformInstant::Now() };
 				if (_settings.quadricUpdate == HoppeQuadricUpdate::Memoryless)
 				{
@@ -633,7 +669,7 @@ namespace zen::hoppe_simplify_detail
 					if (wedgeOutput[w] == UINT32_MAX)
 					{
 						wedgeOutput[w] = static_cast<uint32_t>(preview.positions.size() / 3);
-						const Vec3& p{ _positions[_wedges[w].pos].p };
+						const Vec3& p{ _positions[_wedgePos[w]].p };
 						preview.positions.insert(preview.positions.end(), { static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]) });
 						const std::array<double, kMaxAttributes>& s{ _wedges[w].s };
 						const double l{ std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) };
@@ -660,8 +696,8 @@ namespace zen::hoppe_simplify_detail
 					}
 					for (uint32_t k = 0; k < 3; ++k)
 					{
-						const uint32_t a{ _wedges[Root(tri.w[k])].pos };
-						const uint32_t b{ _wedges[Root(tri.w[(k + 1) % 3])].pos };
+						const uint32_t a{ _wedgePos[Root(tri.w[k])] };
+						const uint32_t b{ _wedgePos[Root(tri.w[(k + 1) % 3])] };
 						edges.emplace_back(std::min(a, b), std::max(a, b));
 					}
 				}
@@ -704,6 +740,7 @@ namespace zen::hoppe_simplify_detail
 				{
 					continue;
 				}
+				result.sourceTriangles.push_back(_triangleInput[t]);
 				for (uint32_t k = 0; k < 3; ++k)
 				{
 					if (cornerVertex[t * 3 + k] != UINT32_MAX)
@@ -768,6 +805,8 @@ namespace zen::hoppe_simplify_detail
 			result.error = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxTotal2)));
 			result.partRemovalError = static_cast<float>(errorScale * std::sqrt(std::max(0.0, _maxRemoved2)));
 			result.appendedVertices = _appended;
+			result.appendedOrigins = std::move(_appendedOrigins);
+			result.costCurve = std::move(_costCurve);
 			result.nonManifoldLockedPositions = _nonManifoldLocked;
 			result.relaxedTopology = _relaxed;
 			result.profileEvaluateSeconds = _profileEvaluate;
@@ -845,6 +884,8 @@ namespace zen::hoppe_simplify_detail
 				_positions[wedge.pos].protect |= (flags & meshopt_SimplifyVertex_Protect) != 0;
 				_positions[wedge.pos].wedges.push_back(wedge.remap);
 				wedgeOfGlobal[global] = wedge.remap;
+				_wedgePos.push_back(wedge.pos);
+				_wedgeRemap.push_back(wedge.remap);
 				_wedges.push_back(std::move(wedge));
 				return wedgeOfGlobal[global];
 			};
@@ -855,9 +896,9 @@ namespace zen::hoppe_simplify_detail
 				{
 					tri.w[k] = wedgeOf(indices[i + k]);
 				}
-				const uint32_t p0{ _wedges[tri.w[0]].pos };
-				const uint32_t p1{ _wedges[tri.w[1]].pos };
-				const uint32_t p2{ _wedges[tri.w[2]].pos };
+				const uint32_t p0{ _wedgePos[tri.w[0]] };
+				const uint32_t p1{ _wedgePos[tri.w[1]] };
+				const uint32_t p2{ _wedgePos[tri.w[2]] };
 				if (p0 == p1 || p1 == p2 || p0 == p2)
 				{
 					continue; // 退化三角形は入力から落とす
@@ -867,6 +908,7 @@ namespace zen::hoppe_simplify_detail
 				_positions[p1].tris.push_back(t);
 				_positions[p2].tris.push_back(t);
 				_triangles.push_back(tri);
+				_triangleInput.push_back(static_cast<uint32_t>(i / 3));
 			}
 			_aliveTriangles = _triangles.size();
 			// 法線の印: 位置ごとに、法線が同じウェッジへ同じ印(最初のウェッジの番号)。
@@ -925,8 +967,8 @@ namespace zen::hoppe_simplify_detail
 			for (const Triangle& tri : _triangles)
 			{
 				{
-					const Vec3 e1{ Sub3(_positions[_wedges[tri.w[1]].pos].p, _positions[_wedges[tri.w[0]].pos].p) };
-					const Vec3 e2{ Sub3(_positions[_wedges[tri.w[2]].pos].p, _positions[_wedges[tri.w[0]].pos].p) };
+					const Vec3 e1{ Sub3(_positions[_wedgePos[tri.w[1]]].p, _positions[_wedgePos[tri.w[0]]].p) };
+					const Vec3 e2{ Sub3(_positions[_wedgePos[tri.w[2]]].p, _positions[_wedgePos[tri.w[0]]].p) };
 					const Vec3 n{ Cross3(e1, e2) };
 					areaSum += 0.5 * std::sqrt(Dot3(n, n));
 				}
@@ -1050,9 +1092,9 @@ namespace zen::hoppe_simplify_detail
 		// 面の二次形式(位置の平面と、ウェッジの位置 + 属性)。退化した面は false。w0〜w2 は今のウェッジ(属性は今の値)。
 		[[nodiscard]] bool FaceQuadric(const uint32_t wi0, const uint32_t wi1, const uint32_t wi2, PlaneQuadric& plane, WedgeQuadric& q) const
 		{
-			const Vec3& p0{ _positions[_wedges[wi0].pos].p };
-			const Vec3& p1{ _positions[_wedges[wi1].pos].p };
-			const Vec3& p2{ _positions[_wedges[wi2].pos].p };
+			const Vec3& p0{ _positions[_wedgePos[wi0]].p };
+			const Vec3& p1{ _positions[_wedgePos[wi1]].p };
+			const Vec3& p2{ _positions[_wedgePos[wi2]].p };
 			const Vec3 e1{ Sub3(p1, p0) };
 			const Vec3 e2{ Sub3(p2, p0) };
 			Vec3 n{ Cross3(e1, e2) };
@@ -1123,26 +1165,23 @@ namespace zen::hoppe_simplify_detail
 		// (両方に触れる面は 2 回数える。足し続ける方式と同じ数え方)。
 		void RecomputeAround(const uint32_t kept)
 		{
-			std::vector<uint32_t> ring{ kept };
-			std::vector<uint32_t> tris{};
-			for (const uint32_t t : _positions[kept].tris)
+			// 作業用の配列は使い回す(縮約のたびの確保を避ける)。ring = kept とその隣(昇順・重複なし)。
+			std::vector<uint32_t>& ring{ _scratchRing };
+			std::vector<uint32_t>& tris{ _scratchRingTris };
+			tris.clear();
+			if (!_faceCache.empty())
 			{
 				// §112: kept に触れる面は縮約で位置か属性が変わったのでキャッシュを捨てる(輪の他の面は触れていないので前回の値のまま)。
-				if (!_faceCache.empty())
+				for (const uint32_t t : _positions[kept].tris)
 				{
 					_faceCache[t].state = 0;
 				}
-				if (!_triangles[t].alive)
-				{
-					continue;
-				}
-				for (const uint32_t w : _triangles[t].w)
-				{
-					ring.push_back(_wedges[Root(w)].pos);
-				}
 			}
-			std::sort(ring.begin(), ring.end());
-			ring.erase(std::unique(ring.begin(), ring.end()), ring.end());
+			{
+				const std::vector<uint32_t>& keptNeighbours{ NeighboursOf(kept) };
+				ring.assign(keptNeighbours.begin(), keptNeighbours.end());
+				ring.insert(std::lower_bound(ring.begin(), ring.end(), kept), kept);
+			}
 			const auto inRing = [&](const uint32_t pos) { return std::binary_search(ring.begin(), ring.end(), pos); };
 			for (const uint32_t pos : ring)
 			{
@@ -1151,7 +1190,7 @@ namespace zen::hoppe_simplify_detail
 				position.constraint = PlaneQuadric{};
 				for (const uint32_t w : position.wedges)
 				{
-					if (_wedges[w].remap == w)
+					if (_wedgeRemap[w] == w)
 					{
 						_wedges[w].q = WedgeQuadric{};
 					}
@@ -1178,7 +1217,7 @@ namespace zen::hoppe_simplify_detail
 				}
 				for (const uint32_t r : { r0, r1, r2 })
 				{
-					const uint32_t pos{ _wedges[r].pos };
+					const uint32_t pos{ _wedgePos[r] };
 					if (inRing(pos))
 					{
 						_positions[pos].shape.Add(plane);
@@ -1189,24 +1228,7 @@ namespace zen::hoppe_simplify_detail
 			// 縁の拘束: 位置ごとに、今の開いた縁(1 枚)と不連続線(2 枚で端点のウェッジの属性が違う)の辺の平面を自分にだけ足す。
 			for (const uint32_t pos : ring)
 			{
-				std::vector<uint32_t> neighbours{};
-				for (const uint32_t t : _positions[pos].tris)
-				{
-					if (!_triangles[t].alive)
-					{
-						continue;
-					}
-					for (const uint32_t w : _triangles[t].w)
-					{
-						const uint32_t other{ _wedges[Root(w)].pos };
-						if (other != pos)
-						{
-							neighbours.push_back(other);
-						}
-					}
-				}
-				std::sort(neighbours.begin(), neighbours.end());
-				neighbours.erase(std::unique(neighbours.begin(), neighbours.end()), neighbours.end());
+				const std::vector<uint32_t>& neighbours{ NeighboursOf(pos) };
 				for (const uint32_t other : neighbours)
 				{
 					std::array<uint32_t, 3> edgeTris{};
@@ -1220,7 +1242,7 @@ namespace zen::hoppe_simplify_detail
 						bool hasOther{ false };
 						for (const uint32_t w : _triangles[t].w)
 						{
-							hasOther |= _wedges[Root(w)].pos == other;
+							hasOther |= _wedgePos[Root(w)] == other;
 						}
 						if (hasOther)
 						{
@@ -1242,7 +1264,7 @@ namespace zen::hoppe_simplify_detail
 							for (const uint32_t w : _triangles[t].w)
 							{
 								const uint32_t r{ Root(w) };
-								if (_wedges[r].pos == p)
+								if (_wedgePos[r] == p)
 								{
 									return r;
 								}
@@ -1273,7 +1295,7 @@ namespace zen::hoppe_simplify_detail
 					uint32_t count{ 0 };
 					for (const uint32_t w : _triangles[t].w)
 					{
-						const uint32_t pos{ _wedges[Root(w)].pos };
+						const uint32_t pos{ _wedgePos[Root(w)] };
 						if (pos != kept && count < 2) { others[count++] = pos; }
 					}
 					if (count == 2 && others[0] != others[1]) { PushCandidate(std::min(others[0], others[1]), std::max(others[0], others[1])); }
@@ -1304,8 +1326,8 @@ namespace zen::hoppe_simplify_detail
 		void AddEdgeConstraintTo(const uint32_t target, const uint32_t a, const uint32_t b, const uint32_t t, const double scale)
 		{
 			const Triangle& tri{ _triangles[t] };
-			const Vec3 normal{ Cross3(Sub3(_positions[_wedges[Root(tri.w[1])].pos].p, _positions[_wedges[Root(tri.w[0])].pos].p),
-				Sub3(_positions[_wedges[Root(tri.w[2])].pos].p, _positions[_wedges[Root(tri.w[0])].pos].p)) };
+			const Vec3 normal{ Cross3(Sub3(_positions[_wedgePos[Root(tri.w[1])]].p, _positions[_wedgePos[Root(tri.w[0])]].p),
+				Sub3(_positions[_wedgePos[Root(tri.w[2])]].p, _positions[_wedgePos[Root(tri.w[0])]].p)) };
 			const Vec3& pa{ _positions[a].p };
 			const Vec3 edge{ Sub3(_positions[b].p, pa) };
 			Vec3 plane{ Cross3(edge, normal) };
@@ -1365,7 +1387,7 @@ namespace zen::hoppe_simplify_detail
 				}
 				for (const uint32_t w : tri.w)
 				{
-					_positions[_wedges[w].pos].shape.Add(plane);
+					_positions[_wedgePos[w]].shape.Add(plane);
 				}
 				for (const uint32_t w : tri.w)
 				{
@@ -1385,8 +1407,8 @@ namespace zen::hoppe_simplify_detail
 				const Triangle& tri{ _triangles[t] };
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					const uint32_t a{ _wedges[tri.w[k]].pos };
-					const uint32_t b{ _wedges[tri.w[(k + 1) % 3]].pos };
+					const uint32_t a{ _wedgePos[tri.w[k]] };
+					const uint32_t b{ _wedgePos[tri.w[(k + 1) % 3]] };
 					edges.push_back(EdgeUse{ std::min(a, b), std::max(a, b), t });
 				}
 			}
@@ -1436,7 +1458,7 @@ namespace zen::hoppe_simplify_detail
 		{
 			for (const uint32_t w : _triangles[t].w)
 			{
-				if (_wedges[w].pos == pos)
+				if (_wedgePos[w] == pos)
 				{
 					return w;
 				}
@@ -1470,8 +1492,8 @@ namespace zen::hoppe_simplify_detail
 			const auto normalOf = [&](const uint32_t t)
 			{
 				const Triangle& tri{ _triangles[t] };
-				return Cross3(Sub3(_positions[_wedges[tri.w[1]].pos].p, _positions[_wedges[tri.w[0]].pos].p),
-					Sub3(_positions[_wedges[tri.w[2]].pos].p, _positions[_wedges[tri.w[0]].pos].p));
+				return Cross3(Sub3(_positions[_wedgePos[tri.w[1]]].p, _positions[_wedgePos[tri.w[0]]].p),
+					Sub3(_positions[_wedgePos[tri.w[2]]].p, _positions[_wedgePos[tri.w[0]]].p));
 			};
 			const Vec3 n0{ normalOf(t0) }, n1{ normalOf(t1) };
 			const double l{ std::sqrt(Dot3(n0, n0) * Dot3(n1, n1)) };
@@ -1517,8 +1539,8 @@ namespace zen::hoppe_simplify_detail
 		void AddEdgeConstraint(const uint32_t a, const uint32_t b, const uint32_t t, const double scale)
 		{
 			const Triangle& tri{ _triangles[t] };
-			const Vec3 normal{ Cross3(Sub3(_positions[_wedges[tri.w[1]].pos].p, _positions[_wedges[tri.w[0]].pos].p),
-				Sub3(_positions[_wedges[tri.w[2]].pos].p, _positions[_wedges[tri.w[0]].pos].p)) };
+			const Vec3 normal{ Cross3(Sub3(_positions[_wedgePos[tri.w[1]]].p, _positions[_wedgePos[tri.w[0]]].p),
+				Sub3(_positions[_wedgePos[tri.w[2]]].p, _positions[_wedgePos[tri.w[0]]].p)) };
 			const Vec3& pa{ _positions[a].p };
 			const Vec3 edge{ Sub3(_positions[b].p, pa) };
 			Vec3 plane{ Cross3(edge, normal) };
@@ -1540,9 +1562,9 @@ namespace zen::hoppe_simplify_detail
 
 		[[nodiscard]] uint32_t Root(uint32_t w) const
 		{
-			while (_wedges[w].remap != w)
+			while (_wedgeRemap[w] != w)
 			{
-				w = _wedges[w].remap;
+				w = _wedgeRemap[w];
 			}
 			return w;
 		}
@@ -1559,8 +1581,8 @@ namespace zen::hoppe_simplify_detail
 				}
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					const uint32_t a{ _wedges[Root(tri.w[k])].pos };
-					const uint32_t b{ _wedges[Root(tri.w[(k + 1) % 3])].pos };
+					const uint32_t a{ _wedgePos[Root(tri.w[k])] };
+					const uint32_t b{ _wedgePos[Root(tri.w[(k + 1) % 3])] };
 					if (a != b)
 					{
 						edges.emplace_back(std::min(a, b), std::max(a, b));
@@ -1575,9 +1597,22 @@ namespace zen::hoppe_simplify_detail
 			}
 		}
 
-		void PushCandidatesOf(const uint32_t pos)
+		// 位置 pos と辺でつながる位置(今の生きている三角形で。昇順・重複なし)。位置ごとにキャッシュし、縮約で三角形が変わった位置
+		// (kept とその輪・部品削除で触れた位置)だけ InvalidateBoundaryAround で捨てる(縁の数のキャッシュ §112.6 と同じ無効化)。
+		// 返す参照は、その位置が無効にされるまで有効(他の位置を引いても動かない)。結果は毎回集め直したものと同じ。
+		[[nodiscard]] const std::vector<uint32_t>& NeighboursOf(const uint32_t pos) const
 		{
-			std::vector<uint32_t> neighbours{};
+			if (_neighbourCacheValid.size() != _positions.size())
+			{
+				_neighbourCacheValid.assign(_positions.size(), 0);
+				_neighbourCache.resize(_positions.size());
+			}
+			std::vector<uint32_t>& neighbours{ _neighbourCache[pos] };
+			if (_neighbourCacheValid[pos])
+			{
+				return neighbours;
+			}
+			neighbours.clear();
 			for (const uint32_t t : _positions[pos].tris)
 			{
 				if (!_triangles[t].alive)
@@ -1586,7 +1621,7 @@ namespace zen::hoppe_simplify_detail
 				}
 				for (const uint32_t w : _triangles[t].w)
 				{
-					const uint32_t other{ _wedges[Root(w)].pos };
+					const uint32_t other{ _wedgePos[Root(w)] };
 					if (other != pos)
 					{
 						neighbours.push_back(other);
@@ -1595,6 +1630,14 @@ namespace zen::hoppe_simplify_detail
 			}
 			std::sort(neighbours.begin(), neighbours.end());
 			neighbours.erase(std::unique(neighbours.begin(), neighbours.end()), neighbours.end());
+			_neighbourCacheValid[pos] = 1;
+			return neighbours;
+		}
+
+		void PushCandidatesOf(const uint32_t pos)
+		{
+			// 評価(PushCandidate)は pos の三角形を変えないので、回している間この参照は有効。
+			const std::vector<uint32_t>& neighbours{ NeighboursOf(pos) };
 			for (const uint32_t other : neighbours)
 			{
 				PushCandidate(std::min(pos, other), std::max(pos, other));
@@ -1626,7 +1669,7 @@ namespace zen::hoppe_simplify_detail
 			{
 				for (const uint32_t w : _positions[pos].wedges)
 				{
-					if (_wedges[w].remap == w)
+					if (_wedgeRemap[w] == w)
 					{
 						members.push_back(w);
 					}
@@ -1671,11 +1714,11 @@ namespace zen::hoppe_simplify_detail
 				for (const uint32_t raw : tri.w)
 				{
 					const uint32_t w{ Root(raw) };
-					if (_wedges[w].pos == a)
+					if (_wedgePos[w] == a)
 					{
 						wa = w;
 					}
-					else if (_wedges[w].pos == b)
+					else if (_wedgePos[w] == b)
 					{
 						wb = w;
 					}
@@ -1737,7 +1780,7 @@ namespace zen::hoppe_simplify_detail
 					bool hasA{ false }, hasB{ false };
 					for (uint32_t k = 0; k < 3; ++k)
 					{
-						const uint32_t q{ _wedges[Root(tri.w[k])].pos };
+						const uint32_t q{ _wedgePos[Root(tri.w[k])] };
 						before[k] = _positions[q].p;
 						after[k] = (q == a || q == b) ? p : _positions[q].p;
 						hasA |= q == a;
@@ -1775,7 +1818,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasB{ false };
 				for (const uint32_t w : tri.w)
 				{
-					const uint32_t pos{ _wedges[Root(w)].pos };
+					const uint32_t pos{ _wedgePos[Root(w)] };
 					if (pos == b)
 					{
 						hasB = true;
@@ -1799,7 +1842,7 @@ namespace zen::hoppe_simplify_detail
 					bool ua{ false }, ub{ false };
 					for (const uint32_t w : _triangles[u].w)
 					{
-						const uint32_t pos{ _wedges[Root(w)].pos };
+						const uint32_t pos{ _wedgePos[Root(w)] };
 						ua |= pos == a;
 						ub |= pos == b;
 					}
@@ -1835,7 +1878,7 @@ namespace zen::hoppe_simplify_detail
 						bool ua{ false }, ub{ false };
 						for (const uint32_t w : _triangles[t].w)
 						{
-							const uint32_t q{ _wedges[Root(w)].pos };
+							const uint32_t q{ _wedgePos[Root(w)] };
 							ua |= q == a;
 							ub |= q == b;
 						}
@@ -1858,7 +1901,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasB{ false };
 				for (const uint32_t w : tri.w)
 				{
-					const uint32_t pos{ _wedges[Root(w)].pos };
+					const uint32_t pos{ _wedgePos[Root(w)] };
 					if (pos == b)
 					{
 						hasB = true;
@@ -1882,7 +1925,7 @@ namespace zen::hoppe_simplify_detail
 					bool ua{ false }, ub{ false };
 					for (const uint32_t w : _triangles[u].w)
 					{
-						const uint32_t pos{ _wedges[Root(w)].pos };
+						const uint32_t pos{ _wedgePos[Root(w)] };
 						ua |= pos == a;
 						ub |= pos == b;
 					}
@@ -1914,7 +1957,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasB{ false };
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					q[k] = _wedges[Root(tri.w[k])].pos;
+					q[k] = _wedgePos[Root(tri.w[k])];
 					hasB |= q[k] == b;
 				}
 				if (!hasB)
@@ -1942,7 +1985,7 @@ namespace zen::hoppe_simplify_detail
 							bool ua{ false }, ub{ false }, uThird{ false };
 							for (const uint32_t w : other.w)
 							{
-								const uint32_t p{ _wedges[Root(w)].pos };
+								const uint32_t p{ _wedgePos[Root(w)] };
 								ua |= p == a;
 								ub |= p == b;
 								uThird |= p == third;
@@ -1970,49 +2013,42 @@ namespace zen::hoppe_simplify_detail
 		// リンク条件(Dey ら 1999): a と b の共通の隣が消える三角形の第 3 頂点だけなら、縮約は位相を保つ。
 		[[nodiscard]] bool ViolatesLinkCondition(const uint32_t a, const uint32_t b) const
 		{
-			// §112.5: 評価ごとの確保を避ける(作業用の配列を使い回す。clear は容量を保つ)。
-			std::vector<uint32_t>& neighboursA{ _scratchNeighboursA };
-			std::vector<uint32_t>& neighboursB{ _scratchNeighboursB };
+			// 共通の隣 = 隣の位置の一覧(NeighboursOf。位置ごとのキャッシュ)の積。a は a の隣に、b は b の隣に入らないので、積に a・b は現れない
+			// (相手を除いてから積を取るのと同じ集合)。作業用の配列は使い回す(clear は容量を保つ)。
 			std::vector<uint32_t>& thirds{ _scratchThirds };
-			neighboursA.clear();
-			neighboursB.clear();
 			thirds.clear();
-			const auto collect = [&](const uint32_t pos, const uint32_t other, std::vector<uint32_t>& out)
+			for (const uint32_t t : _positions[a].tris)
 			{
-				for (const uint32_t t : _positions[pos].tris)
+				const Triangle& tri{ _triangles[t] };
+				if (!tri.alive)
 				{
-					const Triangle& tri{ _triangles[t] };
-					if (!tri.alive)
+					continue;
+				}
+				std::array<uint32_t, 3> q{};
+				bool hasB{ false };
+				for (uint32_t k = 0; k < 3; ++k)
+				{
+					q[k] = _wedgePos[Root(tri.w[k])];
+					hasB |= q[k] == b;
+				}
+				if (!hasB)
+				{
+					continue;
+				}
+				for (const uint32_t other : q)
+				{
+					if (other != a && other != b)
 					{
-						continue;
-					}
-					std::array<uint32_t, 3> q{};
-					bool hasOther{ false };
-					for (uint32_t k = 0; k < 3; ++k)
-					{
-						q[k] = _wedges[Root(tri.w[k])].pos;
-						hasOther |= q[k] == other;
-					}
-					for (const uint32_t p : q)
-					{
-						if (p != pos && p != other)
-						{
-							out.push_back(p);
-							if (hasOther && pos == a)
-							{
-								thirds.push_back(p);
-							}
-						}
+						thirds.push_back(other);
 					}
 				}
-				std::sort(out.begin(), out.end());
-				out.erase(std::unique(out.begin(), out.end()), out.end());
-			};
-			collect(a, b, neighboursA);
-			collect(b, a, neighboursB);
+			}
 			std::sort(thirds.begin(), thirds.end());
 			thirds.erase(std::unique(thirds.begin(), thirds.end()), thirds.end());
-			std::vector<uint32_t> common{};
+			const std::vector<uint32_t>& neighboursA{ NeighboursOf(a) };
+			const std::vector<uint32_t>& neighboursB{ NeighboursOf(b) };
+			std::vector<uint32_t>& common{ _scratchCommon };
+			common.clear();
 			std::set_intersection(neighboursA.begin(), neighboursA.end(), neighboursB.begin(), neighboursB.end(), std::back_inserter(common));
 			return common != thirds;
 		}
@@ -2047,7 +2083,7 @@ namespace zen::hoppe_simplify_detail
 				std::array<uint32_t, 3> q{};
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					q[k] = _wedges[Root(_triangles[t].w[k])].pos;
+					q[k] = _wedgePos[Root(_triangles[t].w[k])];
 					if (_positions[q[k]].locked)
 					{
 						return false;
@@ -2065,7 +2101,7 @@ namespace zen::hoppe_simplify_detail
 						bool has1{ false };
 						for (const uint32_t w : _triangles[u].w)
 						{
-							has1 |= _wedges[Root(w)].pos == e1;
+							has1 |= _wedgePos[Root(w)] == e1;
 						}
 						if (has1)
 						{
@@ -2093,7 +2129,7 @@ namespace zen::hoppe_simplify_detail
 				std::array<Vec3, 3> v{};
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					v[k] = _positions[_wedges[Root(_triangles[t].w[k])].pos].p;
+					v[k] = _positions[_wedgePos[Root(_triangles[t].w[k])]].p;
 				}
 				const Vec3 n{ Cross3(Sub3(v[1], v[0]), Sub3(v[2], v[0])) };
 				area += 0.5 * std::sqrt(Dot3(n, n));
@@ -2145,7 +2181,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasB{ false };
 				for (uint32_t k = 0; k < 3; ++k)
 				{
-					const uint32_t q{ _wedges[Root(tri.w[k])].pos };
+					const uint32_t q{ _wedgePos[Root(tri.w[k])] };
 					v[k] = _positions[q].p;
 					hasB |= q == b;
 				}
@@ -2250,7 +2286,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasB{ false };
 				for (const uint32_t w : _triangles[t].w)
 				{
-					hasB |= _wedges[Root(w)].pos == b;
+					hasB |= _wedgePos[Root(w)] == b;
 				}
 				if (hasB)
 				{
@@ -2274,7 +2310,7 @@ namespace zen::hoppe_simplify_detail
 				for (const uint32_t w : _triangles[t].w)
 				{
 					const uint32_t r{ Root(w) };
-					if (_wedges[r].pos == pos)
+					if (_wedgePos[r] == pos)
 					{
 						return r;
 					}
@@ -2307,41 +2343,37 @@ namespace zen::hoppe_simplify_detail
 		// 縮約で三角形が変わった位置(kept とその輪)の縁の数のキャッシュを捨てる。
 		void InvalidateBoundaryAround(const uint32_t pos)
 		{
-			if (_boundaryCacheValid.empty())
+			// 縁の数と隣の位置(NeighboursOf)の 2 つのキャッシュを同じ範囲で捨てる。死んだ三角形も回す(消えた三角形の第 3 頂点は隣を失っている)。
+			const bool boundary{ !_boundaryCacheValid.empty() };
+			const bool neighbour{ !_neighbourCacheValid.empty() };
+			if (!boundary && !neighbour)
 			{
 				return;
 			}
-			_boundaryCacheValid[pos] = 0;
+			const auto invalidate = [&](const uint32_t q)
+			{
+				if (boundary)
+				{
+					_boundaryCacheValid[q] = 0;
+				}
+				if (neighbour)
+				{
+					_neighbourCacheValid[q] = 0;
+				}
+			};
+			invalidate(pos);
 			for (const uint32_t t : _positions[pos].tris)
 			{
 				for (const uint32_t w : _triangles[t].w)
 				{
-					_boundaryCacheValid[_wedges[Root(w)].pos] = 0;
+					invalidate(_wedgePos[Root(w)]);
 				}
 			}
 		}
 
 		[[nodiscard]] BoundaryCounts ComputeBoundaryEdges(const uint32_t pos) const
 		{
-			std::vector<uint32_t>& neighbours{ _scratchBoundaryNeighbours };
-			neighbours.clear();
-			for (const uint32_t t : _positions[pos].tris)
-			{
-				if (!_triangles[t].alive)
-				{
-					continue;
-				}
-				for (const uint32_t w : _triangles[t].w)
-				{
-					const uint32_t other{ _wedges[Root(w)].pos };
-					if (other != pos)
-					{
-						neighbours.push_back(other);
-					}
-				}
-			}
-			std::sort(neighbours.begin(), neighbours.end());
-			neighbours.erase(std::unique(neighbours.begin(), neighbours.end()), neighbours.end());
+			const std::vector<uint32_t>& neighbours{ NeighboursOf(pos) };
 			BoundaryCounts counts{};
 			for (const uint32_t other : neighbours)
 			{
@@ -2387,7 +2419,7 @@ namespace zen::hoppe_simplify_detail
 				double best{ DBL_MAX };
 				for (const uint32_t w : g.wedges)
 				{
-					const Vec3 d{ Sub3(_positions[_wedges[w].pos].p, p) };
+					const Vec3 d{ Sub3(_positions[_wedgePos[w]].p, p) };
 					const double d2{ Dot3(d, d) };
 					if (d2 < best)
 					{
@@ -2398,6 +2430,34 @@ namespace zen::hoppe_simplify_detail
 				for (uint32_t j = 0; j < 3; ++j)
 				{
 					g.s[j] = _wedges[nearest].s[j];
+				}
+			}
+			if (_settings.lerpUvs && _m >= 5)
+			{
+				// UV0(s[3..4])を、組のウェッジが乗る 2 つの位置の間で p の射影の係数で線形補間する(1 つの位置だけならその UV)。
+				const uint32_t first{ g.wedges[0] };
+				uint32_t second{ UINT32_MAX };
+				for (const uint32_t w : g.wedges)
+				{
+					if (_wedgePos[w] != _wedgePos[first])
+					{
+						second = w;
+						break;
+					}
+				}
+				if (second == UINT32_MAX)
+				{
+					g.s[3] = _wedges[first].s[3];
+					g.s[4] = _wedges[first].s[4];
+				}
+				else
+				{
+					const Vec3 pa{ _positions[_wedgePos[first]].p };
+					const Vec3 ab{ Sub3(_positions[_wedgePos[second]].p, pa) };
+					const double length2{ Dot3(ab, ab) };
+					const double t{ length2 > 0.0 ? std::clamp(Dot3(Sub3(p, pa), ab) / length2, 0.0, 1.0) : 0.0 };
+					g.s[3] = _wedges[first].s[3] + t * (_wedges[second].s[3] - _wedges[first].s[3]);
+					g.s[4] = _wedges[first].s[4] + t * (_wedges[second].s[4] - _wedges[first].s[4]);
 				}
 			}
 			if (_hasColor)
@@ -2530,7 +2590,12 @@ namespace zen::hoppe_simplify_detail
 			}
 			_profilePhase[0] += phase0.ElapsedAsSeconds();
 			const PlatformInstant phase1{ PlatformInstant::Now() };
-			CollapsePlan base{};
+			CollapsePlan& base{ _scratchBase }; // 使い回し(評価ごとの確保を避ける)。BuildGroups が組を積む前に、作りたての計画と同じ中身に戻す
+			base.groups.clear();
+			base.removeTriangles.clear();
+			base.p = Vec3{};
+			base.cost = base.shape2 = base.attribute2 = base.total2 = base.removed2 = 0.0;
+			base.valid = false;
 			BuildGroups(a, b, base);
 			if (base.groups.empty())
 			{
@@ -2587,6 +2652,66 @@ namespace zen::hoppe_simplify_detail
 			// §115.3: 線から線へ渡る辺(両端が不連続線の上・辺はどの線にも沿わない = 帯の幅方向)だけ最適解を許す版(HOL2)。
 			const bool betweenLines{ countA.seam + countA.open > 0 && countB.seam + countB.open > 0 && edgeKind == EdgeKind::Interior };
 			const bool acrossOk{ _settings.optimalAcrossLines && (!_settings.optimalAcrossLinesOnlyBetweenLines || betweenLines) };
+			// 体積の拘束(Hoppe 1999 §6.2 / Lindstrom & Turk 1998): a・b に触れる三角形 f について Σ N_f·(p − v_f) = 0(N_f = 2A n)。
+			// 最適解の拘束(preserveVolume)と、候補の縮む側の判定(shrinkGuard。§116.16)の両方で使うので、最適解を試さないときも数える。
+			Vec3 volumeG{};
+			double volumeD{ 0.0 };
+			Vec3 boxMin{ DBL_MAX, DBL_MAX, DBL_MAX };
+			Vec3 boxMax{ -DBL_MAX, -DBL_MAX, -DBL_MAX };
+			for (const uint32_t pos : { a, b })
+			{
+				for (const uint32_t t : _positions[pos].tris)
+				{
+					const Triangle& tri{ _triangles[t] };
+					if (!tri.alive)
+					{
+						continue;
+					}
+					std::array<Vec3, 3> v{};
+					bool hasA{ false };
+					for (uint32_t c = 0; c < 3; ++c)
+					{
+						const uint32_t q{ _wedgePos[Root(tri.w[c])] };
+						v[c] = _positions[q].p;
+						hasA |= q == a;
+						for (uint32_t i = 0; i < 3; ++i)
+						{
+							boxMin[i] = std::min(boxMin[i], v[c][i]);
+							boxMax[i] = std::max(boxMax[i], v[c][i]);
+						}
+					}
+					if (pos == b && hasA)
+					{
+						continue; // a と b の両方に触れる三角形は 1 回だけ数える
+					}
+					const Vec3 n{ Cross3(Sub3(v[1], v[0]), Sub3(v[2], v[0])) };
+					for (uint32_t i = 0; i < 3; ++i)
+					{
+						volumeG[i] += n[i];
+					}
+					volumeD -= Dot3(n, v[0]);
+				}
+			}
+			// §116.17(outwardPlacement): 端点 a / b を Σ N_f の向きへ動かして局所の体積の変化を 0 にした位置を候補に足す(縮む端点だけ。端点の近くに留まりつつ
+			// 断面の面積を保つ = UE の段 1 の「太らせる」側の動きの試し)。両端が動けて守られていない辺だけ。
+			if (_settings.outwardPlacement && aMayMove && bMayMove && !aProtected && !bProtected)
+			{
+				const double gg{ Dot3(volumeG, volumeG) };
+				const Vec3 abOut{ Sub3(pb.p, pa.p) };
+				const double outwardTolerance{ std::sqrt(gg) * std::sqrt(Dot3(abOut, abOut)) * 1.0e-3 };
+				if (gg > 0.0)
+				{
+					for (const Vec3& e : { pa.p, pb.p })
+					{
+						const double dv{ Dot3(volumeG, e) + volumeD };
+						if (dv < -outwardTolerance)
+						{
+							candidates.push_back(Vec3{ e[0] - dv / gg * volumeG[0], e[1] - dv / gg * volumeG[1], e[2] - dv / gg * volumeG[2] });
+							++_outwardCandidates;
+						}
+					}
+				}
+			}
 			if (_settings.optimalPlacement && aMayMove && bMayMove && !aProtected && !bProtected && (acrossOk || (lineA && lineB)))
 			{
 				// 属性を消去した位置の縮約形 K と r(固定の組は属性を固定値で代入)+ 開いた縁・不連続線の拘束。
@@ -2642,47 +2767,13 @@ namespace zen::hoppe_simplify_detail
 						r[i] += cq.b[i];
 					}
 				}
-				// 体積の拘束(Hoppe 1999 §6.2 / Lindstrom & Turk 1998): a・b に触れる三角形 f について Σ N_f·(p − v_f) = 0(N_f = 2A n)。
-				Vec3 volumeG{};
-				double volumeD{ 0.0 };
-				Vec3 boxMin{ DBL_MAX, DBL_MAX, DBL_MAX };
-				Vec3 boxMax{ -DBL_MAX, -DBL_MAX, -DBL_MAX };
-				for (const uint32_t pos : { a, b })
-				{
-					for (const uint32_t t : _positions[pos].tris)
-					{
-						const Triangle& tri{ _triangles[t] };
-						if (!tri.alive)
-						{
-							continue;
-						}
-						std::array<Vec3, 3> v{};
-						bool hasA{ false };
-						for (uint32_t c = 0; c < 3; ++c)
-						{
-							const uint32_t q{ _wedges[Root(tri.w[c])].pos };
-							v[c] = _positions[q].p;
-							hasA |= q == a;
-							for (uint32_t i = 0; i < 3; ++i)
-							{
-								boxMin[i] = std::min(boxMin[i], v[c][i]);
-								boxMax[i] = std::max(boxMax[i], v[c][i]);
-							}
-						}
-						if (pos == b && hasA)
-						{
-							continue; // a と b の両方に触れる三角形は 1 回だけ数える
-						}
-						const Vec3 n{ Cross3(Sub3(v[1], v[0]), Sub3(v[2], v[0])) };
-						for (uint32_t i = 0; i < 3; ++i)
-						{
-							volumeG[i] += n[i];
-						}
-						volumeD -= Dot3(n, v[0]);
-					}
-				}
 				const Vec3 mid{ 0.5 * (pa.p[0] + pb.p[0]), 0.5 * (pa.p[1] + pb.p[1]), 0.5 * (pa.p[2] + pb.p[2]) };
-				const Vec3 optimal{ SolvePosition(k, r, mid, _settings.preserveVolume, volumeG, volumeD) };
+				Vec3 optimal{ SolvePosition(k, r, mid, _settings.preserveVolume && !_settings.outwardPlacement, volumeG, volumeD) };
+				// §116.17(outwardPlacement): 体積の拘束を不等式 Σ N_f·(p − v_f) ≥ 0 にする = 縮む解にだけ等式を掛け直す。
+				if (_settings.outwardPlacement && _settings.preserveVolume && Dot3(volumeG, optimal) + volumeD < 0.0)
+				{
+					optimal = SolvePosition(k, r, mid, true, volumeG, volumeD);
+				}
 				const Vec3 ab{ Sub3(pb.p, pa.p) };
 				const double margin{ kNeighbourhoodMargin * std::sqrt(Dot3(ab, ab)) };
 				bool inside{ std::isfinite(optimal[0]) && std::isfinite(optimal[1]) && std::isfinite(optimal[2]) };
@@ -2715,9 +2806,27 @@ namespace zen::hoppe_simplify_detail
 			const PlatformInstant phase3{ PlatformInstant::Now() };
 			CollapsePlan& best{ _scratchBest }; // §112.5: 候補ごとの計画の複製を使い回す(代入は容量を保つ。best と trial は swap で入れ替える)
 			bool haveBest{ false };
+			// §116.16(shrinkGuard): 局所の符号つき体積の変化 Σ N_f·(p − v_f) = volumeG·p + volumeD が −許容 より小さい候補(縮む側)は、縮まない候補が
+			// 1 つでもあれば捨てる。許容 = |Σ N_f| × |ab| × 1e-3。全部が縮むなら従来どおり費用で選ぶ(規則で縮約が止まらないようにする)。
+			bool shrinkGuardActive{ false };
+			double shrinkTolerance{ 0.0 };
+			if (_settings.shrinkGuard)
+			{
+				const Vec3 abEdge{ Sub3(pb.p, pa.p) };
+				shrinkTolerance = std::sqrt(Dot3(volumeG, volumeG)) * std::sqrt(Dot3(abEdge, abEdge)) * 1.0e-3;
+				for (const Vec3& candidate : candidates)
+				{
+					shrinkGuardActive |= Dot3(volumeG, candidate) + volumeD >= -shrinkTolerance;
+				}
+			}
 			for (size_t candidateIndex = 0; candidateIndex < candidates.size(); ++candidateIndex)
 			{
 				const Vec3& p{ candidates[candidateIndex] };
+				if (shrinkGuardActive && Dot3(volumeG, p) + volumeD < -shrinkTolerance)
+				{
+					++_shrinkGuardRejected;
+					continue;
+				}
 				if (FlipsTriangles(a, b, p))
 				{
 					if (candidateIndex == optimalIndex) { _lastGate |= 128u; }
@@ -2731,7 +2840,7 @@ namespace zen::hoppe_simplify_detail
 				for (uint32_t g = 0; g < trial.groups.size(); ++g)
 				{
 					CollapsePlan::Group& group{ trial.groups[g] };
-					group.unchanged = !group.fixed && group.wedges.size() == 1 && _positions[_wedges[group.wedges[0]].pos].p == p;
+					group.unchanged = !group.fixed && group.wedges.size() == 1 && _positions[_wedgePos[group.wedges[0]]].p == p;
 					SolveAttributes(quadrics[g], p, group);
 				}
 				if (_settings.shareNormals)
@@ -2843,7 +2952,7 @@ namespace zen::hoppe_simplify_detail
 					{
 						for (const uint32_t w : _triangles[t].w)
 						{
-							touched.push_back(_wedges[Root(w)].pos);
+							touched.push_back(_wedgePos[Root(w)]);
 						}
 						_triangles[t].alive = false;
 						--_aliveTriangles;
@@ -2895,7 +3004,7 @@ namespace zen::hoppe_simplify_detail
 				bool hasA{ false }, hasB{ false };
 				for (const uint32_t w : tri.w)
 				{
-					const uint32_t pos{ _wedges[Root(w)].pos };
+					const uint32_t pos{ _wedgePos[Root(w)] };
 					hasA |= pos == a;
 					hasB |= pos == b;
 				}
@@ -2903,6 +3012,15 @@ namespace zen::hoppe_simplify_detail
 				{
 					tri.alive = false;
 					--_aliveTriangles;
+					// 消える三角形の第 3 頂点は a・b を隣から失う。この三角形は下で kept の一覧から外れるので、後の InvalidateBoundaryAround(kept) は
+					// 第 3 頂点が kept と他の三角形でつながっていないとき(耳の三角形)に届かない。隣の位置のキャッシュはここで捨てる。
+					if (!_neighbourCacheValid.empty())
+					{
+						for (const uint32_t w : tri.w)
+						{
+							_neighbourCacheValid[_wedgePos[Root(w)]] = 0;
+						}
+					}
 				}
 			}
 			for (const CollapsePlan::Group& g : plan.groups)
@@ -2912,7 +3030,7 @@ namespace zen::hoppe_simplify_detail
 				{
 					for (const uint32_t w : g.wedges)
 					{
-						if (_wedges[w].pos == kept)
+						if (_wedgePos[w] == kept)
 						{
 							rep = w;
 							break;
@@ -2942,11 +3060,13 @@ namespace zen::hoppe_simplify_detail
 					if (w != rep)
 					{
 						_wedges[w].remap = rep;
+						_wedgeRemap[w] = rep;
 					}
 				}
 				if (wedge.pos != kept)
 				{
 					wedge.pos = kept;
+					_wedgePos[rep] = kept;
 					wedge.modified = true;
 					_positions[kept].wedges.push_back(rep);
 				}
@@ -2958,7 +3078,7 @@ namespace zen::hoppe_simplify_detail
 				keptPos.p = plan.p;
 				for (const uint32_t w : keptPos.wedges)
 				{
-					if (_wedges[w].remap == w)
+					if (_wedgeRemap[w] == w)
 					{
 						_wedges[w].modified = true;
 					}
@@ -2981,7 +3101,7 @@ namespace zen::hoppe_simplify_detail
 			otherPos.wedges.clear();
 			++keptPos.version;
 			keptPos.wedges.erase(std::remove_if(keptPos.wedges.begin(), keptPos.wedges.end(),
-				[&](const uint32_t w) { return _wedges[w].remap != w; }), keptPos.wedges.end());
+				[&](const uint32_t w) { return _wedgeRemap[w] != w; }), keptPos.wedges.end());
 			keptPos.tris.erase(std::remove_if(keptPos.tris.begin(), keptPos.tris.end(),
 				[&](const uint32_t t0) { return !_triangles[t0].alive; }), keptPos.tris.end());
 			std::sort(keptPos.tris.begin(), keptPos.tris.end());
@@ -3025,9 +3145,9 @@ namespace zen::hoppe_simplify_detail
 				for (const auto& [t, k] : cornersOf[w])
 				{
 					const Triangle& tri{ _triangles[t] };
-					const Vec3& p0{ _positions[_wedges[Root(tri.w[0])].pos].p };
-					const Vec3& p1{ _positions[_wedges[Root(tri.w[1])].pos].p };
-					const Vec3& p2{ _positions[_wedges[Root(tri.w[2])].pos].p };
+					const Vec3& p0{ _positions[_wedgePos[Root(tri.w[0])]].p };
+					const Vec3& p1{ _positions[_wedgePos[Root(tri.w[1])]].p };
+					const Vec3& p2{ _positions[_wedgePos[Root(tri.w[2])]].p };
 					const Vec3 n{ Cross3(Sub3(p1, p0), Sub3(p2, p0)) };
 					faceNormals.push_back(n);
 					const double length{ std::sqrt(Dot3(n, n)) };
@@ -3166,6 +3286,7 @@ namespace zen::hoppe_simplify_detail
 			vertex.uv[1] = static_cast<float>(wedge.s[4]);
 			const uint32_t index{ static_cast<uint32_t>(_mesh.vertices.size()) };
 			_mesh.vertices.push_back(vertex);
+			_appendedOrigins.emplace_back(index, wedge.global);
 			if (!_mesh.vertexAttributes.empty())
 			{
 				StaticMeshVertexAttributes attributes{ wedge.global < _mesh.vertexAttributes.size()
@@ -3220,7 +3341,15 @@ namespace zen::hoppe_simplify_detail
 		uint64_t _faceCacheHits{ 0 };
 		uint64_t _faceCacheMisses{ 0 };
 		// §112.5: 評価ごとの確保を避ける作業用の配列(EvaluateCollapse は const なので mutable。決定性に影響しない = 中身は毎回作り直す)。
-		mutable std::vector<uint32_t> _scratchNeighboursA{}, _scratchNeighboursB{}, _scratchThirds{};
+		mutable std::vector<uint32_t> _scratchThirds{}, _scratchCommon{};
+		std::vector<uint32_t> _scratchRing{}, _scratchRingTris{}; // RecomputeAround の作業用
+		mutable CollapsePlan _scratchBase{}; // EvaluateCollapse の土台の計画
+		// 位置ごとの隣の位置(NeighboursOf)。_neighbourCacheValid が空 = まだ 1 度も引いていない。
+		mutable std::vector<std::vector<uint32_t>> _neighbourCache{};
+		mutable std::vector<uint8_t> _neighbourCacheValid{};
+		// ウェッジの pos / remap の写し(_wedges[w].pos / .remap と常に同じ値)。Wedge は二次形式を抱えて大きいので、位相の走査
+		// (Root と位置の解決)はこの詰まった配列だけを読む。書く所は入力の組み立てと Collapse の 2 か所。
+		std::vector<uint32_t> _wedgePos{}, _wedgeRemap{};
 		mutable std::vector<uint32_t> _scratchMembers{}, _scratchGroup{}, _scratchGroupIndex{};
 		mutable std::vector<unsigned char> _scratchHasLocked{};
 		mutable std::vector<WedgeQuadric> _scratchQuadrics{};
@@ -3231,7 +3360,6 @@ namespace zen::hoppe_simplify_detail
 		// §112.6: 位置ごとの縁の数のキャッシュ(CountBoundaryEdges)。縮約で変わった輪だけ InvalidateBoundaryAround で捨てる。
 		mutable std::vector<BoundaryCounts> _boundaryCache{};
 		mutable std::vector<uint8_t> _boundaryCacheValid{};
-		mutable std::vector<uint32_t> _scratchBoundaryNeighbours{};
 		CollapsePlan _scratchResultPlan{}; // 主ループと PushCandidate が評価結果を受ける入れ物(容量を保つ)
 		// §112.5 の計測(秒・回数)。
 		double _profileEvaluate{ 0.0 };
@@ -3254,7 +3382,12 @@ namespace zen::hoppe_simplify_detail
 		double _maxRemoved2{ 0.0 };
 		uint32_t _kept{ 0 };
 		uint32_t _appended{ 0 };
+		std::vector<std::pair<uint32_t, uint32_t>> _appendedOrigins{}; // (足した頂点, ウェッジの元の入力頂点)
+		std::vector<std::pair<uint32_t, double>> _costCurve{}; // recordCostCurve: (縮約後の三角形数, 費用)
+		std::vector<uint32_t> _triangleInput{}; // _triangles と並列: 入力の三角形の番号(退化して落とした分を飛ばす)
 		mutable uint64_t _rejectedOptimal{ 0 };
+		mutable uint64_t _shrinkGuardRejected{ 0 }; // §116.16: shrinkGuard が捨てた候補の数(診断)
+		mutable uint64_t _outwardCandidates{ 0 }; // §116.17: outwardPlacement が足した候補の数(診断)
 		double _maxNormalDeviationCos{ 0.5 };
 		size_t _targetIndexCount{ 0 };
 		mutable uint32_t _lastReject{ 0 };

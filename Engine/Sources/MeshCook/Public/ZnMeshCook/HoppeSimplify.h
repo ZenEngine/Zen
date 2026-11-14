@@ -39,6 +39,13 @@ namespace zen
 		// 消した部品・耳の三角形の半径の最大(部品の誤差。呼び出し側は辺の長さの上限を掛けた後の下限に入れる = PruneFreeComponents と同じ扱い)。
 		float partRemovalError{ 0.0f };
 		uint32_t appendedVertices{ 0 };
+		// 足した頂点ごとの (足した頂点, そのウェッジの元の入力頂点)。呼び出し側が三角形の材質を引くのに使う(足した頂点は入力の三角形に現れないため。§117.4)。
+		std::vector<std::pair<uint32_t, uint32_t>> appendedOrigins;
+		// 出力の三角形ごとの「入力の三角形の番号」(入力の index 列の i / 3。indices と同じ並び)。縮約は三角形を消すか残すかなので、残った三角形は
+		// 入力の 1 枚に対応する。呼び出し側は材質などの三角形ごとの値をここから引く(頂点の多数決では、材質の境をまたいで潰れた三角形を取り違える)。
+		std::vector<uint32_t> sourceTriangles;
+		// settings.recordCostCurve のとき: 行った縮約ごとの(縮約後の三角形数, 費用)。行った順。
+		std::vector<std::pair<uint32_t, double>> costCurve;
 		uint32_t hardEdgeSplits{ 0 }; // 硬いエッジのために足した頂点
 		uint32_t movedBoundaryPositions{ 0 }; // 動いた位置のうち、入力で開いた縁か不連続線の上にあったもの
 		// 目標に届かなかったとき、残った辺が縮約できない理由ごとの数(両端が固定 / リンク条件 / 固定同士の辺を失う / 候補の位置が使えない)。
