@@ -178,61 +178,9 @@ namespace zen
 	};
 
 	/**
-	* **型を落とした**ピン(AddRef/Release で参照先を生かす RAII)。`TResourcePtr<T>` は T が完全型であることを
-	* 要求する(ResourceType 制約)ため、**自分と同じ型の Resource を参照するメンバ**(例: Dynamic Material Instance が
-	* 親 ResMaterial を持つ)では使えない。そのための最小の口。型付きで見せるのは持ち主の責務(static_cast)。
-	* 非直列化(wire は id の Guid のみ)。コピー/移動は参照カウントを正しく運ぶ。
-	*/
-	class ResourcePin final
-	{
-	public:
-		ResourcePin() = default;
-		explicit ResourcePin(const Resource* ptr) noexcept
-			: _id{ ptr != nullptr ? ptr->SourceGuid() : Guid{} }, _ptr{ ptr }
-		{
-			if (_ptr != nullptr) { _ptr->AddRef(); }
-		}
-		ResourcePin(const ResourcePin& other) noexcept : _id{ other._id }, _ptr{ other._ptr }
-		{
-			if (_ptr != nullptr) { _ptr->AddRef(); }
-		}
-		ResourcePin(ResourcePin&& other) noexcept : _id{ other._id }, _ptr{ other._ptr } { other._ptr = nullptr; }
-		ResourcePin& operator=(const ResourcePin& other) noexcept
-		{
-			if (other._ptr != nullptr) { other._ptr->AddRef(); }
-			if (_ptr != nullptr) { _ptr->Release(); }
-			_id = other._id;
-			_ptr = other._ptr;
-			return *this;
-		}
-		ResourcePin& operator=(ResourcePin&& other) noexcept
-		{
-			if (this != &other)
-			{
-				if (_ptr != nullptr) { _ptr->Release(); }
-				_id = other._id;
-				_ptr = other._ptr;
-				other._ptr = nullptr;
-			}
-			return *this;
-		}
-		~ResourcePin()
-		{
-			if (_ptr != nullptr) { _ptr->Release(); }
-		}
-
-		[[nodiscard]] const Guid& GetResourceId() const noexcept { return _id; }
-		[[nodiscard]] const Resource* Get() const noexcept { return _ptr; }
-		[[nodiscard]] bool IsValid() const noexcept { return _ptr != nullptr; }
-
-	private:
-		Guid _id{};
-		const Resource* _ptr{ nullptr };
-	};
-
-	/**
-	* `Resource` 派生かつ wire 型 ID を持つ具象 Resource 型。`Load<T>`/`Add<T>`/`TResourcePtr<T>` の制約。
+	* `Resource` 派生かつ wire 型 ID を持つ具象 Resource 型。`Load<T>`/`Add<T>` の制約。
 	* `ZN_ASSET_TYPE` を書き忘れた型はここで弾かれる(型 ID の宣言は**必須**)。
+	* `TResourcePtr<T>` 自体はこの制約を掛けない(下の説明)。
 	*/
 	template<class T>
 	concept ResourceType = std::derived_from<T, Resource> && requires
@@ -267,22 +215,34 @@ namespace zen
 	* 非直列化・保持中は AddRef でピン)** を束ねる。`Load<T>`/`Add<T>` の戻り値。未解決/型不一致は
 	* `!ptr`/`IsValid()==false`。直列化の wire は Guid 16B のみ(コピー/破棄のカウント操作は wire に影響しない)。
 	*
-	* `kResourceTypeId`(=`T::kTypeId`)はリフレクションが本型を「T 型アセットへの参照」と分類するための signal
-	* (ZnCore の `AddField` がこの静的定数をダックタイプで検出 → `ReflectedKind::ResourceRef`。ZnCore は本型を
-	* 直接知らずに済む)。`_id` は**先頭メンバ**(reflection が field.offset で Guid を読めるように)。
+	* リフレクションは、型の別名 `ResourceClass`(= 指している資産の型 T)と `kOwnsResource` で本型を「T 型アセットへの参照」と
+	* 分類する(ZnCore の `AddField` がダックタイプで検出 → `ReflectedKind::ResourceRef`。ZnCore は本型を直接知らずに済む)。
+	* 参照先の wire 型 ID は本型が持たない: リフレクションに載せる時に、資産の型から直接読む(`ResourceClass::kTypeId`)。
+	* `_id` は**先頭メンバ**(reflection が field.offset で Guid を読めるように)。
 	* リフレクション経由の代入は型消去 memcpy ではなく `resourceAssignFn`(=SetAssetId)を通すこと(参照の解放漏れ防止)。
+	*
+	* **T は宣言の時点で完全型でなくてよい**(前方宣言の型のメンバ・自分と同じ型を指すメンバを書ける)。完全型が要るのは、
+	* 実際に参照を増減する所(コンストラクタ・デストラクタ・代入が実体化される翻訳単位)と、リフレクションに載せる所だけ。
+	* T は `Resource` か、その派生(デストラクタが確かめる)。
+	*  - 具象の資産型(`TResourcePtr<ResStaticMesh>`): 普通の使い方。リフレクションに載せられる。
+	*  - 基底の `TResourcePtr<Resource>`: 型を問わずに資産を生かしておくピン(再読み込み中の前の世代の保持など)。
+	*    wire 型 ID(`Resource::kTypeId`)が無いので、リフレクションに載せるとコンパイルできない。
 	*/
-	template<ResourceType T>
+	template<class T>
 	class TResourcePtr final
 	{
 	public:
-		/** リフレクション signal: 参照先アセットの wire 型 ID(schema の resourceTypeId → エディタが型制約に使う)。 */
-		static constexpr AssetTypeId kResourceTypeId{ T::kTypeId };
+		/**
+		* リフレクション signal: 指している資産の型。リフレクションは、ここから wire 型 ID(`ResourceClass::kTypeId`)を読んで
+		* schema の resourceTypeId にする(エディタが、欄に入れられる資産の型を絞るのに使う)。
+		* 型の別名なので、T が前方宣言の型でも宣言できる(型 ID を読むのは、リフレクションに載せる翻訳単位だけ)。
+		*/
+		using ResourceClass = T;
 
 		/**
 		* 本型は参照先を**所有する**(参照カウントでピンし、cook の ImportMap では kind=Hard =
 		* 親の Ready 閉包に入る)。非所有の `TResourceId<T>` と区別するための signal で、
-		* リフレクションがダックタイプで読む(`kResourceTypeId` は「何を指すか」しか運ばない)。
+		* リフレクションがダックタイプで読む(`ResourceClass` は「何を指すか」しか運ばない)。
 		*/
 		static constexpr bool kOwnsResource{ true };
 
@@ -324,6 +284,7 @@ namespace zen
 		}
 		~TResourcePtr()
 		{
+			static_assert(std::derived_from<T, Resource>, "TResourcePtr<T>: T は Resource かその派生(ここで T は完全型であること)");
 			if (_ptr != nullptr) { _ptr->Release(); }
 		}
 

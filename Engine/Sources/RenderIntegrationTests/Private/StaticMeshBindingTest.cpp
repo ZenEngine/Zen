@@ -5,7 +5,10 @@
 //  - 再読み込み(同じ Guid の新しい世代)で、描画が新しい世代のメッシュへ差し替わる
 //  - マテリアルのスロットは「上書き → メッシュの既定 → fallback」の順で決まり、まだ読めていない既定は読めた時に入る
 // 途中のフレームの見え方(再読み込みの間に一度消えるか)は、ここでは固定しない(§7-6 で変える予定の所)。
+// 各テストは 2 つの経路で回す: その場で GPU 実体を作る経路(プレビュー・ツール)と、準備を描画側の段へ出す経路
+// (フレーム駆動。§7-6 の段 2)。後者では、同期点の中で GPU 実体が作られないこと・準備中の資産が生かされることも確かめる。
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
+#include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderer/MeshFeature.h>
@@ -65,11 +68,63 @@ namespace zen::test
 			void PumpFrame()
 			{
 				resources.PumpLoads();
-				system.BeginRenderFrame();
-				binder.FlushChangedEntities();
+				system.BeginRenderFrame(); // 準備待ちの GPU 実体はここで作られる(RenderMeshSystem::BeginFrame)
+				if (deferred)
+				{
+					DeliverResults();
+					Sync();
+					HandOff();
+				}
+				else
+				{
+					binder.FlushChangedEntities();
+				}
 				binder.BeginFrame(++frame);
 				system.GetUploads().Flush();
 				system.EndRenderFrame();
+			}
+
+			// ---- フレーム駆動(EngineLoop)と同じ段を 1 つずつ(deferred のテストが間を観測する)----
+			/** 描画側で終わった準備の結果を結線層へ配る(tick の頭)。 */
+			void DeliverResults()
+			{
+				FrameResults results{};
+				CollectMeshPreparationResults(system, results);
+				binder.OnMeshPreparationResults(Span<const RenderMeshSystem::PrepareResult>{ results.preparedMeshes.data(), results.preparedMeshes.size() });
+			}
+			/** 同期点(結線)。フレーム駆動の経路 = 準備の要求と scene の更新は積んだまま残る。 */
+			void Sync() { binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred); }
+			/** 積まれた要求と scene の更新をフレームパケットへ載せて公開し、描画側へ渡して退役させる。 */
+			void HandOff()
+			{
+				FramePacketSet& packets{ handoff.BeginBuild(frame, 0.0, 0.0f) };
+				std::vector<RenderMeshSystem::PrepareRequest> requests{};
+				if (bridge.TakePendingMeshPreparations(requests))
+				{
+					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene))->requests = std::move(requests);
+				}
+				RenderSceneUpdate update{};
+				const bool hasUpdate{ binder.TakePendingUpdate(update) };
+				if (hasUpdate)
+				{
+					FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
+					sceneUpdate->scene = &scene;
+					sceneUpdate->update = std::move(update);
+				}
+				handoff.Publish();
+				const FramePacketSet& published{ *handoff.Published() };
+				for (const MeshPrepareFramePacket& prepare : published.All<MeshPrepareFramePacket>())
+				{
+					ApplyMeshPrepare(system, prepare);
+					published.MarkApplied(prepare);
+				}
+				if (hasUpdate)
+				{
+					const SceneUpdateFramePacket* const sceneUpdate{ published.Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
+					binder.CompleteUpdate(ApplyFrameSceneUpdate(system, *sceneUpdate));
+					published.MarkApplied(*sceneUpdate);
+				}
+				handoff.Retire();
 			}
 
 			/** 条件が成り立つまでフレームを回す(資産の読み込みは非同期)。成り立たなければ false。 */
@@ -180,7 +235,9 @@ namespace zen::test
 			RenderScene scene;
 			RenderResourceBridge bridge;
 			RenderSceneBinder binder;
+			FrameHandoff handoff{};
 			uint64_t frame{ 0 };
+			bool deferred{ false }; // true = フレーム駆動の経路(準備を描画側の段へ出す)
 		};
 
 		[[nodiscard]] std::unique_ptr<rhi::Device> CreateTestDevice()
@@ -190,7 +247,9 @@ namespace zen::test
 		}
 	}
 
-	TEST(StaticMeshBinding, UnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound)
+	namespace
+	{
+	void RunUnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound(const bool deferred)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
 		if (!device)
@@ -199,6 +258,7 @@ namespace zen::test
 		}
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(device) };
+		h.deferred = deferred;
 		h.PumpFrame(); // 初回の同期点(サンプラ設定の初回確認)を先に済ませる
 
 		const Guid meshGuid{ 0x5E01, 0x1 };
@@ -250,8 +310,14 @@ namespace zen::test
 		h.PumpFrame();
 		EXPECT_EQ(h.InstanceCount(), 0u);
 	}
+	}
 
-	TEST(StaticMeshBinding, ReloadSwapsTheInstanceToTheNewGeneration)
+	TEST(StaticMeshBinding, UnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound) { RunUnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound(false); }
+	TEST(StaticMeshBinding, UnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound_DeferredPreparation) { RunUnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound(true); }
+
+	namespace
+	{
+	void RunReloadSwapsTheInstanceToTheNewGeneration(const bool deferred)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
 		if (!device)
@@ -260,6 +326,7 @@ namespace zen::test
 		}
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(device) };
+		h.deferred = deferred;
 		h.PumpFrame();
 
 		const Guid meshGuid{ 0x5E02, 0x1 };
@@ -301,8 +368,14 @@ namespace zen::test
 		EXPECT_EQ(triangleCountOf(), 2u);
 		EXPECT_EQ(h.InstanceCount(), 1u);
 	}
+	}
 
-	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback)
+	TEST(StaticMeshBinding, ReloadSwapsTheInstanceToTheNewGeneration) { RunReloadSwapsTheInstanceToTheNewGeneration(false); }
+	TEST(StaticMeshBinding, ReloadSwapsTheInstanceToTheNewGeneration_DeferredPreparation) { RunReloadSwapsTheInstanceToTheNewGeneration(true); }
+
+	namespace
+	{
+	void RunMaterialSlotsResolveOverrideThenMeshDefaultThenFallback(const bool deferred)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
 		if (!device)
@@ -311,6 +384,7 @@ namespace zen::test
 		}
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(device) };
+		h.deferred = deferred;
 		h.PumpFrame();
 
 		// マテリアル 4 つ: 上書き用・既定(読み込み済み)・既定(上書きで隠れる)・既定(まだ読めていない)。
@@ -390,5 +464,138 @@ namespace zen::test
 			EXPECT_EQ(instance->slotMaterials[0].paramOffset, offsetOf(shadowedLoaded)) << "上書きを外したら、隠れていた既定が出る";
 			EXPECT_NE(instance->slotMaterials[0].paramOffset, offsetOf(overrideLoaded));
 		}
+	}
+	}
+
+	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback) { RunMaterialSlotsResolveOverrideThenMeshDefaultThenFallback(false); }
+	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback_DeferredPreparation) { RunMaterialSlotsResolveOverrideThenMeshDefaultThenFallback(true); }
+
+	// 準備を描画側の段へ出す経路(§7-6 の段 2)を、フレーム駆動の段を 1 つずつ進めて確かめる:
+	// 同期点の中では GPU 実体を作らない → 要求が描画側の待ち行列へ渡る → 描画フレームの頭で作られる → 結果で結び直される。
+	TEST(StaticMeshBinding, DeferredPreparationCreatesTheGpuMeshOutsideTheSyncPoint)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.deferred = true;
+		h.PumpFrame();
+		RenderMeshSystem& renderMeshes{ h.system.GetRenderMeshSystem() };
+
+		const Guid meshGuid{ 0x5E08, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		const TResourcePtr<ResStaticMesh> mesh{ h.resources.LoadSync<ResStaticMesh>(ResourceId{ meshGuid }) };
+		ASSERT_TRUE(mesh.IsValid());
+		const RenderAssetKey key{ meshGuid, mesh->Generation() };
+		ASSERT_NE(mesh->MeshData(), nullptr);
+		ASSERT_FALSE(mesh->MeshData()->vertices.empty() && mesh->MeshData()->packedVertexStream.empty()) << "読んだ直後は CPU の描画データがある";
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid) };
+
+		// (1) 同期点: 資産は読めているが、GPU 実体は作られない。準備が要求され、物体は未解決のまま待つ。
+		h.resources.PumpLoads();
+		h.system.BeginRenderFrame();
+		h.DeliverResults();
+		h.Sync();
+		EXPECT_EQ(renderMeshes.Find(key), nullptr) << "同期点の中で GPU 実体が作られた";
+		EXPECT_EQ(h.FindInstance(entity), nullptr);
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 1u) << "準備待ちの表が資産を掴んでいる";
+		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 0u) << "まだ描画側へ渡していない";
+
+		// 同じ同期点でもう 1 回結線しても、要求は増えない(同じ資産の要求は 1 回だけ)。
+		h.world.GetEntity(entity)->FindComponentByType<StaticMeshComponent>()->MarkChanged();
+		h.Sync();
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 1u);
+
+		// (2) 公開して描画側へ渡す: 待ち行列に入るだけで、まだ作られない。
+		h.HandOff();
+		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 1u) << "要求は 1 件だけ渡る";
+		EXPECT_EQ(renderMeshes.Find(key), nullptr);
+		h.binder.BeginFrame(++h.frame);
+		h.system.GetUploads().Flush();
+		h.system.EndRenderFrame();
+
+		// (3) 次の描画フレームの頭: ここで GPU 実体が作られる(同期点の外)。
+		h.resources.PumpLoads();
+		h.system.BeginRenderFrame();
+		EXPECT_NE(renderMeshes.Find(key), nullptr) << "描画フレームの頭で準備されていない";
+		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 0u);
+		EXPECT_EQ(h.FindInstance(entity), nullptr) << "結果を受け取るまでは結ばれない";
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 1u) << "結果が返るまでピンを持つ";
+
+		// (4) 結果を配る: ピンが外れ、CPU の bulk が捨てられる。
+		h.DeliverResults();
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
+		EXPECT_TRUE(mesh->MeshData()->vertices.empty() && mesh->MeshData()->packedVertexStream.empty()) << "GPU 化の後は CPU の bulk を捨てる";
+
+		// (5) 同じ tick の同期点: 準備ができた通知で結び直され、描画に出る(GPU 実体はもう作られない = 引くだけ)。
+		const size_t meshCount{ renderMeshes.Count() };
+		h.Sync();
+		ASSERT_NE(h.FindInstance(entity), nullptr) << "準備ができても結び直されない";
+		EXPECT_EQ(h.FindInstance(entity)->mesh, renderMeshes.Find(key));
+		EXPECT_EQ(renderMeshes.Count(), meshCount) << "同期点の中で GPU 実体が増えた";
+		h.HandOff();
+		h.binder.BeginFrame(++h.frame);
+		h.system.GetUploads().Flush();
+		h.system.EndRenderFrame();
+
+		// 準備済みの資産を使う 2 つ目の物体は、待たずに次の同期点で出る。
+		const EntityHandle second{ h.AddMeshEntity("second", meshGuid) };
+		h.PumpFrame();
+		EXPECT_NE(h.FindInstance(second), nullptr);
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
+	}
+
+	// 準備の途中で再読み込みが来たら、古い世代の要求は取り消され、新しい世代で準備し直される。
+	TEST(StaticMeshBinding, ReloadWhilePreparingCancelsTheOldRequest)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.deferred = true;
+		h.PumpFrame();
+		RenderMeshSystem& renderMeshes{ h.system.GetRenderMeshSystem() };
+
+		const Guid meshGuid{ 0x5E09, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		const uint32_t generation0{ h.resources.LoadSync<ResStaticMesh>(ResourceId{ meshGuid })->Generation() };
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid) };
+
+		// 同期点で準備を要求し、描画側の待ち行列へ渡す(まだ作られていない)。
+		h.resources.PumpLoads();
+		h.system.BeginRenderFrame();
+		h.DeliverResults();
+		h.Sync();
+		h.HandOff();
+		ASSERT_EQ(renderMeshes.PendingPreparationCount(), 1u);
+		h.binder.BeginFrame(++h.frame);
+		h.system.GetUploads().Flush();
+		h.system.EndRenderFrame();
+
+		// 作られる前に再読み込み: 三角形 2 枚で書き直して登録し直す。次の同期点が古い世代の要求を取り消す。
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 2));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		h.binder.OnAssetPathRegistered(meshGuid);
+
+		const auto triangleCountOf = [&]() -> size_t
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			return instance != nullptr && instance->mesh != nullptr ? instance->mesh->SubMeshes().size() : 0u;
+		};
+		ASSERT_TRUE(h.PumpUntil([&]() { return triangleCountOf() == 2u; })) << "再読み込みの後、新しい世代で出ない(三角形 " << triangleCountOf() << " 枚)";
+		EXPECT_EQ(renderMeshes.Find(RenderAssetKey{ meshGuid, generation0 }), nullptr) << "取り消した古い世代の GPU 実体が残っている";
+		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
+		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 0u);
+		EXPECT_EQ(h.InstanceCount(), 1u);
 	}
 }

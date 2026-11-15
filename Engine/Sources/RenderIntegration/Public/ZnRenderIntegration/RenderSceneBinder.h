@@ -5,6 +5,7 @@
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>     // World の直接操作(destroy/detach)でも binding をリークさせない
 #include <ZnRenderer/EditorIconFeature.h>      // EditorIconHandle(kind 非依存の側面データ)
+#include <ZnRenderer/RenderMeshSystem.h>       // PrepareResult(メッシュの GPU への準備の結果)
 #include <ZnCore/Misc/Guid.h>
 #include <ZnCore/Containers/Span.h>
 #include <cstdint>
@@ -97,6 +98,13 @@ namespace zen
 		/** 結線先の RenderScene / GPU 実体ブリッジ(非所有)。地形ブラシ等、World と描画実体の両方を扱うブリッジ向けの口。 */
 		[[nodiscard]] RenderScene& Scene() noexcept { return _scene; }
 		[[nodiscard]] RenderResourceBridge& Bridge() noexcept { return _bridge; }
+
+		/**
+		* メッシュの GPU への準備の結果を受け取る(フレーム駆動側が、描画の走っていない時に配る。§7-6)。
+		* 自分の bridge が頼んだ物について後始末をし、準備ができた資産は「描画の準備ができた」として積む
+		* (次の FlushChangedEntities が、その資産を参照する entity を結び直す = 資産の Ready と同じ経路)。
+		*/
+		void OnMeshPreparationResults(Span<const RenderMeshSystem::PrepareResult> results);
 
 		/**
 		* entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。
@@ -238,7 +246,7 @@ namespace zen
 		*/
 		struct PendingAssetEvent final
 		{
-			enum class Kind : uint8_t { Ready, Failed, PathRegistered, Unloaded };
+			enum class Kind : uint8_t { Ready, Failed, PathRegistered, Unloaded, RenderReady };
 			Kind kind{ Kind::Ready };
 			Guid guid{};
 			AssetTypeId typeId{};                     // Ready / Failed のみ
@@ -298,6 +306,7 @@ namespace zen
 		std::vector<uint64_t> _affectedScratch{};     // ResyncAffectedEntities の収集先(容量再利用)
 		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::vector<PendingAssetEvent> _pendingAssetEvents{}; // 同期点待ちの資産イベント(到着順)
+		std::vector<Guid> _preparedMeshScratch{};             // OnMeshPreparationResults の作業用
 		std::vector<uint64_t> _pendingReleases{};     // 同期点待ちの解放(窓の外で破棄 / 取り外された component の ComponentHandle)
 		std::vector<uint64_t> _pendingSelection{};    // 同期点待ちの選択セット(後勝ち)
 		bool _hasPendingSelection{ false };           // 空セット(選択解除)と「要求なし」を区別する

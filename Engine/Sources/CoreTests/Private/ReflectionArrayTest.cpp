@@ -12,15 +12,21 @@
 
 // 動的配列フィールドのリフレクション検証。
 // - TArray も std::vector と同じく kind=Vector として reflect されること(両対応)。
-// - 要素が ResourceRef(kResourceTypeId を持つダック型=TResourcePtr 相当)のとき、
+// - 要素が ResourceRef(ResourceClass を持つダック型=TResourcePtr 相当)のとき、
 //   element.kind=ResourceRef + element.resourceTypeId + resourceAssignFn が入ること
 //   (配列に ResXXX を入れる要件の土台)。
 namespace
 {
-	// TResourcePtr 相当のダック型(kResourceTypeId + kOwnsResource + SetResourceIdInternal)。
+	// 資産の型に当たるダック型(wire 型 ID を持つ)。
+	struct FakeResource final
+	{
+		static constexpr zen::AssetTypeId kTypeId{ 0xABCD1234u };
+	};
+
+	// TResourcePtr 相当のダック型(ResourceClass + kOwnsResource + SetResourceIdInternal)。型 ID は指している型から読まれる。
 	struct FakeResourceRef final
 	{
-		static constexpr zen::AssetTypeId kResourceTypeId{ 0xABCD1234u };
+		using ResourceClass = FakeResource;
 		static constexpr bool kOwnsResource{ true };
 		zen::Guid id{};
 		const void* resolved{ nullptr };
@@ -68,7 +74,7 @@ namespace
 
 		EXPECT_EQ(refs->type.kind, zen::ReflectedKind::Vector);
 		EXPECT_EQ(refs->element.kind, zen::ReflectedKind::ResourceRef);
-		EXPECT_EQ(refs->element.resourceTypeId, FakeResourceRef::kResourceTypeId);
+		EXPECT_EQ(refs->element.resourceTypeId, FakeResource::kTypeId);
 		EXPECT_EQ(refs->elementSize, sizeof(FakeResourceRef));
 	}
 
@@ -116,6 +122,6 @@ namespace
 		const zen::ReflectedField* single{ FindFieldByName(type, u8"single") };
 		ASSERT_NE(single, nullptr);
 		EXPECT_EQ(single->type.kind, zen::ReflectedKind::ResourceRef);
-		EXPECT_EQ(single->type.resourceTypeId, FakeResourceRef::kResourceTypeId);
+		EXPECT_EQ(single->type.resourceTypeId, FakeResource::kTypeId);
 	}
 }

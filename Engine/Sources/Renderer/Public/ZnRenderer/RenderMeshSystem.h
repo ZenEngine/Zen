@@ -52,6 +52,36 @@ namespace zen
 		[[nodiscard]] const StaticMeshRenderResource* Resolve(
 			const RenderAssetKey& key, const RenderMeshView& data, std::shared_ptr<IMeshPageSource> pageSource = nullptr);
 
+		//------------------------------------------------------------------
+		// 準備(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6): GPU 実体を作る重い仕事を、ゲーム側の同期点から
+		// 切り離して描画フレームの頭(BeginFrame)で行う。ゲーム側は要求を出して待ち、結果(終わったキー)を受け取ってから結ぶ。
+		//------------------------------------------------------------------
+
+		/** 準備の要求 1 件。data は、要求した側が結果を受け取るまで生かす(ゲーム側の資産のピンが守る。描画側は写しを持たない)。 */
+		struct PrepareRequest final
+		{
+			RenderAssetKey key{};
+			const RenderMeshView* data{ nullptr };
+			std::shared_ptr<IMeshPageSource> pageSource{}; // ページ化メッシュの読み出し元(無ければ null)
+		};
+		/** 準備の結果 1 件(ok = GPU 実体ができた。false = 作れなかった / 取り消された)。 */
+		struct PrepareResult final
+		{
+			RenderAssetKey key{};
+			bool ok{ false };
+		};
+
+		/** 準備済みの GPU 実体を引く(作らない)。無ければ nullptr。 */
+		[[nodiscard]] const StaticMeshRenderResource* Find(const RenderAssetKey& key) const noexcept;
+		/** 準備の要求を待ち行列へ積む(描画側の仕事。フレーム駆動側が、公開したフレームパケットの要求をここへ渡す)。 */
+		void EnqueuePreparation(PrepareRequest request);
+		/** 待ち行列の要求を先頭から準備する(BeginFrame が呼ぶ)。maxCount = 1 回に進める件数の上限(0 = 無制限)。 */
+		void ProcessPreparations(uint32_t maxCount);
+		/** 終わった準備の結果を out へ移す(フレーム駆動側が、描画の走っていない時に引き取ってゲーム側へ配る)。 */
+		void TakePreparationResults(std::vector<PrepareResult>& out);
+		/** 待ち行列に残っている要求の数(撮影・ロード画面が「揃った」を判定するのに使う)。 */
+		[[nodiscard]] size_t PendingPreparationCount() const noexcept { return _pendingPreparations.size(); }
+
 		/** メッシュのページストリーミング(Docs/Design/MeshStreaming.md)。描画フレームの頭に BeginFrame を呼ぶ。 */
 		[[nodiscard]] MeshStreamer& Streamer() noexcept { return *_streamer; }
 		[[nodiscard]] const MeshStreamer& Streamer() const noexcept { return *_streamer; }
@@ -153,5 +183,7 @@ namespace zen
 		uint64_t _invalidateSerial{ 0 };
 		std::unique_ptr<MeshStreamer> _streamer{};
 		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedPaged{}; // 登録に失敗したページ化メッシュ(繰り返さない)
+		std::vector<PrepareRequest> _pendingPreparations{};  // 準備待ち(到着順)
+		std::vector<PrepareResult> _preparationResults{};    // 終わった準備(TakePreparationResults が引き取るまで)
 	};
 }

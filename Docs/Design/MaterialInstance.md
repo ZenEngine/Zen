@@ -58,7 +58,7 @@ Reference なし」(内容を畳む。今のまま)に分かれる。
    (例: テクスチャ T → 根(T を Hard import = 今も読み直される)→ MI(根に結び付け = 新たに読み直される))。
    Hard import しているだけで結び付けていない資産(メッシュ → マテリアル。Guid だけ持つ)へは広げない(テクスチャ 1 枚の更新で
    全メッシュを読み直さない)。
-4. **ResMaterial のインスタンス**: `Link` で根を引き、`ResourcePin` で生かし、表・SourceHash・フラグを根の blob 内 view で共有する
+4. **ResMaterial のインスタンス**: `Link` で根を引き、`TResourcePtr<ResMaterial>` で生かし、表・SourceHash・フラグを根の blob 内 view で共有する
    (`CreateDynamicInstance` と同じ手順を共通化)。ブロック = 根の既定ブロックの写し + 上書きの適用。テクスチャの上書きは
    「上書きあり」の印付き(今の `_textureOverrides` の「無効 Guid = 継承」に、明示的な解除を表す印を足す)。
    DXIL のアクセサと常駐の問い合わせ(`HasBulkResident`)は根へ委譲(動的インスタンスと同じ)。**bulk の再取得・退避は根の Guid を渡す**

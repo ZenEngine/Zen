@@ -92,7 +92,8 @@ namespace zen
 				binding.entityRaw = state.entityRaw;
 				binding.meshId = mesh.GetResourceId();
 
-				const StaticMeshRenderResource* resource{ mesh ? _context.bridge.ResolveMesh(*mesh) : nullptr };
+				// 準備済みの GPU 実体を引く。まだなら準備を要求して未解決のまま待つ(準備が終わると Ready の通知で結び直される。§7-6)。
+				const StaticMeshRenderResource* resource{ mesh ? _context.bridge.FindOrRequestMesh(*mesh) : nullptr };
 				if (resource == nullptr)
 				{
 					// 未解決(パス未登録/ロード失敗/GPU 生成失敗): 取得済み handle は外して Ready/再登録を待つ。

@@ -199,7 +199,7 @@ namespace zen
 		* candidates のうち、使われていない正本を外す(正本の所有を手放し、行を未ロードへ戻す)。外したものを外した順に返す。
 		* 外す条件(全部):
 		*  - 正本がある・行が終端(Ready / 失敗)= 読み込みの途中ではない・行を待っているリクエストが無い
-		*  - 参照 0(TResourcePtr / ResourcePin / リクエストのピンが 1 つも無い)
+		*  - 参照 0(TResourcePtr / リクエストのピンが 1 つも無い)
 		*  - 依存元が無い(この資産を Hard import する正本・結び付いた正本が残っていない)・再ロード中の旧世代でない
 		* 外した資産の Hard import(依存先)も候補に足して評価し直す = 閉包を上から順に外す(マテリアル → テクスチャ)。
 		* 依存元が残る資産(常時常駐の資産が使うテクスチャ等)は外さない。外した後の Load は普通に読み直す。
@@ -257,6 +257,12 @@ namespace zen
 		* identity/ヘッダ/メタは常駐のまま(正本・ピンは不変)。非対応型/未ロードは no-op。
 		*/
 		ZNENGINE_API void EvictCpuBulk(const ResourceId& id);
+		/**
+		* **そのインスタンス**の CPU bulk を落とす(id で引かない)。再読み込みの間は、同じ id に「前の世代」と「読み込み中の新しい世代」が
+		* 同時にいる。GPU へ載せ終えた世代だけを落としたい呼び手(描画の結線)は、id ではなく自分が持っているインスタンスを渡す
+		* (id で引くと、まだ GPU へ載せていない新しい世代の bulk を落としうる)。非対応型は no-op。
+		*/
+		ZNENGINE_API void EvictCpuBulk(const Resource& instance);
 
 		/**
 		* 落とした bulk の非同期再取得(policy=SelfOnly 相当)。ローダが同 id を decode し直し、
@@ -367,7 +373,7 @@ namespace zen
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _unloadListeners{};
 		std::unordered_map<Guid, AssetRefUsage> _declaredUsage{};
 		// 再ロード中の旧世代(Reload 直前に Ready だった正本)。新しい世代が ReadyWithHardDeps で手放す。失敗なら保持を続ける。
-		std::unordered_map<Guid, ResourcePin> _previousGenerations{};
+		std::unordered_map<Guid, TResourcePtr<Resource>> _previousGenerations{}; // 型を問わないピン
 		std::vector<std::pair<uint64_t, Guid>> _usageDeclarationLog{}; // (通し番号, 資産)。古いものから捨てる
 		uint64_t _usageDeclarationSequence{ 0 };
 		uint32_t _nextListenerToken{ 1 };
@@ -391,7 +397,7 @@ namespace zen
 	* ImportMap の kind がここから決まる(型 = RefKind。アノテーション別指定はしない)。
 	*
 	* **未配線(2026-09)**: 上の 2 つとも、まだ実装が追いついていない。
-	*  - ZnCore の TypeInfo は `kResourceTypeId`(TResourcePtr 側)しかダックタイプ検出しないため、
+	*  - ZnCore の TypeInfo は TResourcePtr 側しかダックタイプ検出しないため、
 	*    本型のフィールドはアセット参照として分類されない。
 	*  - cook の依存導出(AssetCookDriver)は ImportMap の Hard だけを拾うため、本型で指した先が
 	*    cook・同梱される保証が無い。
@@ -401,11 +407,12 @@ namespace zen
 	{
 	public:
 		/**
-		* reflection 分類 signal。**`TResourcePtr` と同じ名前・同じ値**(= 指す先のリソース型 id)で、
+		* reflection 分類 signal。**`TResourcePtr` と同じ名前**(= 指している資産の型)で、
 		* 「これはリソース参照である」をダックタイプ検出の 1 本の分岐で拾えるようにする。
+		* 型 ID は本型が持たない(リフレクションが `ResourceClass::kTypeId` を読む)。
 		* 所有するか否かは別の signal で表す(参照であることと所有することは別の性質)。
 		*/
-		static constexpr AssetTypeId kResourceTypeId{ T::kTypeId };
+		using ResourceClass = T;
 
 		/**
 		* 本型は参照先を**所有しない**(ピンせず、cook の ImportMap では kind=Soft = 親の Ready 閉包に

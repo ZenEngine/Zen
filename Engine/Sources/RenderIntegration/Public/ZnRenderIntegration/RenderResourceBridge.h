@@ -4,6 +4,8 @@
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding(結線レコード)
 #include <ZnRenderer/TerrainGenerationRef.h> // 地形世代の保持ハンドル(HoldTerrain)
 #include <ZnRenderer/RenderAssetKey.h>        // 準備中の地形ジョブのキー
+#include <ZnRenderer/RenderMeshSystem.h>      // PrepareRequest / PrepareResult(メッシュの準備の要求と結果)
+#include <ZnEngine/Assets/Resource.h>         // TResourcePtr(準備中の資産のピン。ResStaticMesh は前方宣言のまま)
 #include <ZnCore/Tasks/TaskSystem.h>          // TaskHandle(地形 bulk 読みのワーカージョブ)
 #include <unordered_map>
 #include <ZnRhi/RhiFwd.h>
@@ -57,8 +59,34 @@ namespace zen
 		RenderResourceBridge(const RenderResourceBridge&) = delete;
 		RenderResourceBridge& operator=(const RenderResourceBridge&) = delete;
 
-		/** メッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
+		/** メッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。**その場で GPU 実体を作る**。 */
 		[[nodiscard]] const StaticMeshRenderResource* ResolveMesh(const ResStaticMesh& mesh);
+
+		//--- メッシュの GPU への準備(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 2)---
+		/** 準備のしかた。Immediate = 要求した時点でその場で作る(プレビュー・テスト・ツール)。Deferred = 要求を積み、描画側の準備の段で作る。 */
+		enum class MeshPreparation : uint8_t
+		{
+			Immediate,
+			Deferred,
+		};
+		void SetMeshPreparation(const MeshPreparation mode) noexcept { _meshPreparation = mode; }
+		[[nodiscard]] MeshPreparation GetMeshPreparation() const noexcept { return _meshPreparation; }
+		/**
+		* 準備済みの GPU 実体を返す。まだなら準備を要求して nullptr を返す(同じ資産の要求は 1 回だけ)。
+		* nullptr を受けた結線は「未解決」のまま待つ: 準備が終わると、資産の Ready と同じ通知で結び直される
+		* (RenderSceneBinder::OnMeshPreparationResults)。Immediate のときは ResolveMesh と同じ(その場で作る)。
+		* 同期点の中で呼んでも、Deferred なら GPU の生成は走らない。
+		*/
+		[[nodiscard]] const StaticMeshRenderResource* FindOrRequestMesh(const ResStaticMesh& mesh);
+		/** 積んだ準備の要求を out へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
+		bool TakePendingMeshPreparations(std::vector<RenderMeshSystem::PrepareRequest>& out);
+		/**
+		* 準備の結果を受け取る(フレーム駆動側 → 結線層。描画の走っていない時)。自分が要求したキーについて、資産のピンを外し、
+		* できた物は CPU の bulk を捨てる。準備ができた資産の Guid を outReady へ足す(呼び手が結び直しの通知にする)。
+		*/
+		void CompleteMeshPreparations(Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady);
+		/** 準備を要求して結果を待っている資産の数(テスト・診断用)。 */
+		[[nodiscard]] size_t PreparingMeshCount() const noexcept { return _preparingMeshes.size(); }
 
 		/** スキンメッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
 		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinnedMesh(const ResSkinnedMesh& mesh);
@@ -184,6 +212,8 @@ namespace zen
 	private:
 		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */
 		void ReleaseTerrainHolders(const TerrainRenderResource& terrain);
+		/** この Guid のメッシュの準備の要求を取り下げる(差し替わる / 外れる資産)。 */
+		void DropMeshPreparations(const Guid& guid);
 		struct TerrainPrepareJob;
 		/** 読み終えたジョブから GPU 実体を作る(メインスレッド: 層テクスチャ解決 + Resolve)。 */
 		[[nodiscard]] const TerrainRenderResource* CreateTerrainFromJob(TerrainPrepareJob& job);
@@ -215,5 +245,14 @@ namespace zen
 		/** 層テクスチャ 1 枚の今の SRV(準備状態を見るだけ。使えなければ Invalid)。 */
 		[[nodiscard]] uint32_t ResolveTerrainLayerTexture(const Guid& guid);
 		TaskSystem* _tasks{ nullptr };        // 非所有(null = 同期)
+
+		// メッシュの準備(§7-6)。
+		MeshPreparation _meshPreparation{ MeshPreparation::Immediate };
+		std::vector<RenderMeshSystem::PrepareRequest> _pendingMeshRequests{}; // 積んだ要求(TakePendingMeshPreparations が引き取るまで)
+		/**
+		* 準備を要求して結果を待っている資産のピン(準備待ちの表)。準備は CPU のデータを読むので、結果が返るまで資産を生かす
+		* (結線が先に参照を放しても消えない)。外すのはゲーム側(CompleteMeshPreparations)= 参照 0 の処理をメインスレッドに保つ。
+		*/
+		std::unordered_map<RenderAssetKey, TResourcePtr<ResStaticMesh>, RenderAssetKeyHash> _preparingMeshes{};
 	};
 }

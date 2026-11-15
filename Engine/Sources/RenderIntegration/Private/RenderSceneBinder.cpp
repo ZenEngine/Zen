@@ -129,6 +129,20 @@ namespace zen
 		_pendingAssetEvents.push_back(std::move(event));
 	}
 
+	void RenderSceneBinder::OnMeshPreparationResults(const Span<const RenderMeshSystem::PrepareResult> results)
+	{
+		_preparedMeshScratch.clear();
+		_bridge.CompleteMeshPreparations(results, _preparedMeshScratch);
+		for (const Guid& guid : _preparedMeshScratch)
+		{
+			PendingAssetEvent event{};
+			event.kind = PendingAssetEvent::Kind::RenderReady;
+			event.guid = guid;
+			event.typeId = ResStaticMesh::kTypeId;
+			_pendingAssetEvents.push_back(std::move(event));
+		}
+	}
+
 	void RenderSceneBinder::OnResourceFailed(const Guid& id, const AssetTypeId typeId)
 	{
 		// RequestRoots の中(カタログ未登録の即確定)からも届く = 結線の途中でも積むだけ(適用は同期点)。
@@ -411,6 +425,12 @@ namespace zen
 					ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 				}
 			}
+			else if (event.kind == PendingAssetEvent::Kind::RenderReady)
+			{
+				// GPU への準備ができた = その資産を待っていた結線を結び直す(binder からは資産の Ready と同じに見える)。
+				const RenderAssetChange change{ RenderAssetChange::Kind::Ready, event.guid, event.typeId };
+				ResyncAffectedEntities(Span<const RenderAssetChange>{ &change, 1 });
+			}
 			else if (event.kind == PendingAssetEvent::Kind::Unloaded)
 			{
 				// 外れた資産は誰も使っていない(参照 0・依存元なし)。GPU 実体を退役させ、念のため参照している結線を引き直す
@@ -431,6 +451,10 @@ namespace zen
 		ZEN_PROFILE_ZONE_NAMED("FlushChangedEntities");
 		// ここが World → 描画の同期点そのもの(所有側が外側で窓を開いていれば入れ子になるだけ)。
 		const RenderSceneSyncWindowScope syncWindow{};
+		// GPU への準備のしかたも適用のしかたに合わせる: フレーム駆動(Deferred)は要求を積んで描画側の準備の段で作り、
+		// それ以外(プレビュー・テスト・ツール)はその場で作る(§7-6)。
+		_bridge.SetMeshPreparation(apply == SyncPointApply::Deferred
+			? RenderResourceBridge::MeshPreparation::Deferred : RenderResourceBridge::MeshPreparation::Immediate);
 
 		// 窓の外で起きた破棄 / component の取り外しの解放を先に行う(以後の再同期が、消えた物の結線を見ない)。
 		FlushPendingReleases();

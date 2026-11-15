@@ -608,7 +608,7 @@ C++:
 0. **第 1 段階の契約を先に固定する**: 付け替えの保証範囲(方針 3)。U4 は P1 と一緒に決めた(実装済み)
 1. `ComponentHandle` に `owner` を足す(等値・ハッシュは `serial` のまま)。`TComponentHandle<T>` を追加。`GetComponentHandle()` は
    呼ばれた時点の `owner` を詰めて返す
-2. reflection に参照の kind を追加: `EntityHandle` / `ComponentHandle` / `TComponentHandle<T>`(`kResourceTypeId` と同じ
+2. reflection に参照の kind を追加: `EntityHandle` / `ComponentHandle` / `TComponentHandle<T>`(資産への参照の `ResourceClass` と同じ
    ダックタイプ検出で `T` の型 id を運ぶ)。参照プロパティを列挙する API(複製・PIE・付け替えで共用)
 3. `PrefabInstantiator`: 参照プロパティの 2 パス目(`localToNative` + コンポーネントの表でハンドルへ変換)
 4. `SceneSyncWorldApplier`: 参照プロパティの変換(id → ハンドルの表。§5)。エディタ側は参照元の再送。`CloneWorld`: `ComponentHandle` の remap と参照プロパティへの適用

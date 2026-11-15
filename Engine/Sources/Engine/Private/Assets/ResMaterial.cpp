@@ -18,7 +18,7 @@ namespace zen
 
 	void ResMaterial::AdoptRoot(const ResMaterial& root)
 	{
-		_dynamicParent = ResourcePin{ &root };
+		_dynamicParent = TResourcePtr<ResMaterial>{ &root };
 		_textures = root._textures;                    // 根の blob 内 view(根を生かすので有効)
 		_parameters = root._parameters;
 		_collections = root._collections;

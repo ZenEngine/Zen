@@ -1057,6 +1057,14 @@ namespace zen
 		}
 	}
 
+	void ResourceManager::EvictCpuBulk(const Resource& instance)
+	{
+		if (instance.SupportsBulkEviction())
+		{
+			const_cast<Resource&>(instance).EvictBulk(); // 参照は const で配られる(TResourcePtr)。bulk の出し入れは管理側の操作
+		}
+	}
+
 	ResourceLoadRequestPtr ResourceManager::EnsureCpuBulk(Span<const ResourceId> ids)
 	{
 		ResourceLoadRequestPtr request{ new ResourceLoadRequest{ *this } };
@@ -1329,7 +1337,7 @@ namespace zen
 		{
 			return;
 		}
-		_previousGenerations.emplace(id, ResourcePin{ canonical->second.get() });
+		_previousGenerations.emplace(id, TResourcePtr<Resource>{ canonical->second.get() });
 	}
 
 	void ResourceManager::ResetRowAndQueue(const Guid& id)

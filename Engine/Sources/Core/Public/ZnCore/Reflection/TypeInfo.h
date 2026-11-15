@@ -121,7 +121,7 @@ namespace zen
 	/**
 	* 「この型は Entity への参照ハンドルである」という名乗り。ZnCore は `EntityHandle` を知らないので、
 	* 定義側(ZnEngine の EntityHandle.h)が `true` へ特殊化する(`DescribeReflectedType` が EntityRef と分類する)。
-	* コンポーネント参照は静的メンバ `kIsComponentRef` のダックタイプで検出する(`kResourceTypeId` と同じ流儀)。
+	* コンポーネント参照は静的メンバ `kIsComponentRef` のダックタイプで検出する(資産への参照の `ResourceClass` と同じ流儀)。
 	*/
 	template<typename T>
 	inline constexpr bool kIsReflectedEntityRef{ false };
@@ -677,14 +677,16 @@ namespace zen
 				// TComponentHandle<T> は T::StaticTypeInfo() を引くので、登録する翻訳単位で T が完全型であること。
 				return ReflectedTypeDesc{ .kind = ReflectedKind::ComponentRef, .structType = Decayed::ComponentRefType() };
 			}
-			else if constexpr (requires { Decayed::kResourceTypeId; })
+			else if constexpr (requires { typename Decayed::ResourceClass; Decayed::kOwnsResource; })
 			{
-				// TResourcePtr<T> 等のアセット参照ハンドル(静的 kResourceTypeId を持つ型)をダックタイプで検出する。
-				// ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
+				// TResourcePtr<T> 等のアセット参照ハンドルをダックタイプで検出する: 型の別名 ResourceClass(指している資産の型)と
+				// kOwnsResource を持つ型。ZnCore は TResourcePtr を直接知らずに「T 型アセットへの参照」と分類できる(レイヤリング維持)。
+				// 参照先の wire 型 ID は、ハンドルの型ではなく資産の型から読む(ResourceClass::kTypeId)。ここで資産の型は完全型で、
+				// 型 ID を宣言していること(前方宣言の型・基底の Resource を指すハンドルは、リフレクションに載せられない)。
 				// 代入フックも同じダックタイプで具象型から生成する(所有ハンドルの参照解放は SetResourceIdInternal が行う)。
 				return ReflectedTypeDesc{
 					.kind = ReflectedKind::ResourceRef,
-					.resourceTypeId = Decayed::kResourceTypeId,
+					.resourceTypeId = Decayed::ResourceClass::kTypeId,
 					.ownsResource = Decayed::kOwnsResource,
 					.resourceAssignFn = [](void* ref, const Guid& id) { static_cast<Decayed*>(ref)->SetResourceIdInternal(id); },
 				};

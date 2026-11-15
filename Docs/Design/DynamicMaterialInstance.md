@@ -105,7 +105,7 @@ ScriptingTests `ScriptDynamicMaterialTest`(C# `DynamicMaterialProbeScript` の 8
 - 個体を登録(`AddProcedural`)した直後の Ready 通知は、同期点で `InvalidateMaterialBinding` として適用される。登録 → 同期点 →
   結線の順(実運用の順)なら何も起きない。同期点より先に結線すると一度だけ結線を捨てて引き直す(ブロックが 1 つ追記される)。
 - サンプラ設定の変更(`r.Material.MaxAnisotropy`)は全結線を捨てて引き直す = 個体もブロックを追記する(まれな設定変更の割り切り)。
-- 親マテリアルの再ロードに個体は追従しない(個体は作成時の親を `ResourcePin` で保持。表・SourceHash はその世代のまま)。
+- 親マテリアルの再ロードに個体は追従しない(個体は作成時の親を `TResourcePtr<ResMaterial>` で保持。表・SourceHash はその世代のまま)。
 
 ### 5.4 却下
 - Engine 側(`SetTextureParameterValue`)で同期ロード: ゲームスレッドを止める。

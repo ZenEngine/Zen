@@ -70,7 +70,7 @@ namespace zen
 		/** 根(cook 済み ResMaterial。ピン済み)。根を持たなければ nullptr。 */
 		[[nodiscard]] const ResMaterial* InstanceRoot() const noexcept
 		{
-			return static_cast<const ResMaterial*>(_dynamicParent.Get());
+			return _dynamicParent.Get();
 		}
 		/** 根の identity(Guid)。根を持たなければ無効。 */
 		[[nodiscard]] const Guid& InstanceRootId() const noexcept { return _dynamicParent.GetResourceId(); }
@@ -409,7 +409,7 @@ namespace zen
 		uint8_t _surfaceContextReads{ 0 }; // kMaterialSurfaceRead*(product。旧 cooked は 0)
 		// 根を持つマテリアル(cook 済みのインスタンス・動的インスタンス。MaterialInstance.md / DynamicMaterialInstance.md):
 		// 根(表/DXIL の持ち主・生かす)、テクスチャ上書き(Textures() と同じ並び)、値の世代。
-		ResourcePin _dynamicParent{}; // 根。同型の参照なので TResourcePtr<ResMaterial>(完全型要求)は使えない
+		TResourcePtr<ResMaterial> _dynamicParent{}; // 根(自分と同じ型への参照。リフレクションには載せない = 直列化しない)
 		/** テクスチャ上書き 1 欄。overridden = 上書きあり(texture が無効 = 明示的な解除 = 欠落用の既定)、false = 根を継承。 */
 		struct TextureOverrideSlot final
 		{

@@ -2455,7 +2455,21 @@ namespace zen
 				const uint32_t pendingTextures{ _renderSystem->GetRenderTextureSystem().PendingTextureCount() };
 				// 「静か」= 直近で何も起きていない、だけでなく「要求を満たした」(目標 mip = 常駐 mip・転送中なし)まで見る。
 				// I/O 待ち・予算による保留は目標と常駐の不一致として残るので、落ち着かずに上限でエラーになる。
-				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && streaming.mipsStreamedInLastFrame == 0
+				// メッシュの GPU への準備(§7-6)が残っている間は、まだ出ていない物がある。
+				// 「描画側の待ち行列に残っている数」+「結線層が頼んで、まだ結果を受け取っていない数」。
+				size_t pendingMeshes{ _renderSystem->GetRenderMeshSystem().PendingPreparationCount() };
+				if (WorldRenderAttachment* const render{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
+				{
+					pendingMeshes += render->Binding().Bridge().PreparingMeshCount();
+				}
+				if (World* const gameWorld{ _worldContext.Game() })
+				{
+					if (WorldRenderAttachment* const render{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
+					{
+						pendingMeshes += render->Binding().Bridge().PreparingMeshCount();
+					}
+				}
+				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && pendingMeshes == 0 && streaming.mipsStreamedInLastFrame == 0
 					&& streaming.mipsDroppedLastFrame == 0 && streaming.pendingTails == 0
 					&& streaming.unsettledTextures == 0 && streaming.inFlightMips == 0 };
 				// メッシュのページストリーミング(Docs/Design/MeshStreaming.md §9): 読み込み・導入待ちが無く、最後の導入より後の
@@ -2882,6 +2896,14 @@ namespace zen
 				return;
 			}
 			RenderSceneUpdate update{};
+			// メッシュの GPU への準備の要求(上の flush で結線層が積んだ分。§7-6)。描画側の待ち行列へ渡すのは公開の後(下)。
+			{
+				std::vector<RenderMeshSystem::PrepareRequest> requests{};
+				if (attachment->Binding().Bridge().TakePendingMeshPreparations(requests))
+				{
+					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&attachment->Scene()))->requests = std::move(requests);
+				}
+			}
 			if (attachment->Binding().TakePendingUpdate(update))
 			{
 				FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&attachment->Scene())) };
@@ -3009,6 +3031,16 @@ namespace zen
 			}
 		}
 
+		// メッシュの準備の要求を描画側の待ち行列へ渡す(作るのは次の描画フレームの頭 = RenderMeshSystem::BeginFrame)。
+		if (_renderSystem)
+		{
+			for (const MeshPrepareFramePacket& prepare : published->All<MeshPrepareFramePacket>())
+			{
+				ApplyMeshPrepare(*_renderSystem, prepare);
+				published->MarkApplied(prepare);
+			}
+		}
+
 		// スキニングの入力を書く(scene の更新の後 = 今フレームに足されたスキンメッシュは作られている)。
 		if (_renderSystem && skinScene != nullptr)
 		{
@@ -3044,6 +3076,25 @@ namespace zen
 		if (_renderSystem)
 		{
 			CollectPickResults(*_renderSystem, *_frameResults);
+			// メッシュの GPU への準備の結果は、頼んだ結線層へ配る(viewport 宛てではない)。結線層は次の同期点で、
+			// その資産を待っていた entity を結び直す。
+			CollectMeshPreparationResults(*_renderSystem, *_frameResults);
+			if (!_frameResults->preparedMeshes.empty())
+			{
+				const Span<const RenderMeshSystem::PrepareResult> prepared{
+					_frameResults->preparedMeshes.data(), _frameResults->preparedMeshes.size() };
+				if (WorldRenderAttachment* const render{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
+				{
+					render->Binding().OnMeshPreparationResults(prepared);
+				}
+				if (World* const gameWorld{ _worldContext.Game() })
+				{
+					if (WorldRenderAttachment* const render{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
+					{
+						render->Binding().OnMeshPreparationResults(prepared);
+					}
+				}
+			}
 		}
 		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{

@@ -8,6 +8,8 @@
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnMeshCook/SkinnedMesh.h>
 #include <ZnRhi/Rhi.h>
+#include <algorithm>
+#include <cstddef>
 #include <utility>
 
 namespace zen
@@ -40,6 +42,14 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		// 準備の予算(§7-6): 1 フレームに GPU 実体を作る件数の上限。時間ではなく件数で置く(読み込みの順が同じなら結果が再現する)。
+		// 0 = 無制限(要求の次の描画フレームで全部作る)。
+		CVarInt GCVarMeshPrepareMaxPerFrame{ u8"r.AssetPrep.MaxMeshesPerFrame", 0,
+			u8"1 フレームに準備(GPU 実体の生成)するメッシュの数の上限(0 = 無制限)" };
+	}
+
 	RenderMeshSystem::RenderMeshSystem(rhi::Device& device, GpuUploadManager& uploads)
 		: _device{ device }
 		, _uploads{ uploads }
@@ -49,7 +59,45 @@ namespace zen
 
 	void RenderMeshSystem::BeginFrame()
 	{
+		// 準備待ちの GPU 実体を作る(ゲーム側の同期点の外。転送は、このフレームの描画より前の submit に乗る)。
+		ProcessPreparations(static_cast<uint32_t>((std::max)(GCVarMeshPrepareMaxPerFrame.Get(), 0)));
 		_streamer->BeginFrame();
+	}
+
+	const StaticMeshRenderResource* RenderMeshSystem::Find(const RenderAssetKey& key) const noexcept
+	{
+		const auto it{ _meshes.find(key) };
+		return it != _meshes.end() ? it->second.get() : nullptr;
+	}
+
+	void RenderMeshSystem::EnqueuePreparation(PrepareRequest request)
+	{
+		_pendingPreparations.push_back(std::move(request));
+	}
+
+	void RenderMeshSystem::ProcessPreparations(const uint32_t maxCount)
+	{
+		if (_pendingPreparations.empty())
+		{
+			return;
+		}
+		const size_t count{ maxCount == 0 ? _pendingPreparations.size()
+			: (std::min)(_pendingPreparations.size(), static_cast<size_t>(maxCount)) };
+		for (size_t i{ 0 }; i < count; ++i)
+		{
+			PrepareRequest& request{ _pendingPreparations[i] };
+			// 同じキーの要求が複数あってもよい(別の scene の結線が同じ資産を頼んだ): 2 件目以降は既存を引くだけ。
+			const StaticMeshRenderResource* const resource{ request.data != nullptr
+				? Resolve(request.key, *request.data, std::move(request.pageSource)) : nullptr };
+			_preparationResults.push_back(PrepareResult{ request.key, resource != nullptr });
+		}
+		_pendingPreparations.erase(_pendingPreparations.begin(), _pendingPreparations.begin() + static_cast<std::ptrdiff_t>(count));
+	}
+
+	void RenderMeshSystem::TakePreparationResults(std::vector<PrepareResult>& out)
+	{
+		out.insert(out.end(), _preparationResults.begin(), _preparationResults.end());
+		_preparationResults.clear();
 	}
 
 	RenderMeshSystem::~RenderMeshSystem()
@@ -148,6 +196,20 @@ namespace zen
 	bool RenderMeshSystem::Invalidate(const Guid& id)
 	{
 		bool any{ false };
+		// 準備待ちの要求は取り消す(この Guid の資産は差し替わる / 外れる。data の指す先も要求した側が放す)。
+		// 取り消しは「作れなかった」結果として返す = 要求した側がピンを放せる。
+		for (auto it{ _pendingPreparations.begin() }; it != _pendingPreparations.end();)
+		{
+			if (it->key.id == id)
+			{
+				_preparationResults.push_back(PrepareResult{ it->key, false });
+				it = _pendingPreparations.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
 		for (auto it{ _failedPaged.begin() }; it != _failedPaged.end();)
 		{
 			it = it->first.id == id ? _failedPaged.erase(it) : std::next(it); // 再 cook 後に登録を試し直す

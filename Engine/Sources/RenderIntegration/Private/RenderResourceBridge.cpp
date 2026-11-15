@@ -8,6 +8,7 @@
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Hal/PlatformInstant.h> // 準備(bulk 読み / 生成)の計測(ResourceGenerationSwap.md §0)
+#include <algorithm>
 #include <vector>
 #include <ZnEngine/Assets/ResMaterial.h> // SourceGuid(Resolve のキー)
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -26,6 +27,11 @@
 
 namespace zen
 {
+	namespace
+	{
+		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderResourceBridge, Info, All);
+	}
+
 	RenderResourceBridge::RenderResourceBridge(ResourceManager& resources, RenderScene& scene,
 		RenderTextureSystem& renderTextures, RenderMeshSystem& renderMeshes, RenderTerrainSystem& renderTerrains)
 		: _resources{ resources }
@@ -94,9 +100,96 @@ namespace zen
 			// GPU 化済み = レンダー CPU bulk は不要(upload は staging へ同期 memcpy 済み)。
 			// GPU 実体はグローバル共有(Guid+世代キー)なので evict は無条件で安全。payload
 			// (subMeshes/凸包)と complex コリジョンは常駐のまま=物理/可視化は動き続ける。
-			_resources.EvictCpuBulk(ResourceId{ mesh.SourceGuid() });
+			// 落とすのは GPU 化したこのインスタンス(id で引かない: 再読み込みの間は、id が読み込み中の新しい世代を指しうる)。
+			_resources.EvictCpuBulk(mesh);
 		}
 		return resource;
+	}
+
+	const StaticMeshRenderResource* RenderResourceBridge::FindOrRequestMesh(const ResStaticMesh& mesh)
+	{
+		if (_meshPreparation == MeshPreparation::Immediate)
+		{
+			return ResolveMesh(mesh); // その場で作る(プレビュー・テスト・ツール)
+		}
+		const RenderAssetKey key{ mesh.SourceGuid(), mesh.Generation() };
+		if (const StaticMeshRenderResource* const resource{ _renderMeshes.Find(key) })
+		{
+			return resource; // 準備済み(ほかの scene の結線が先に頼んだ場合も含む)
+		}
+		if (_preparingMeshes.contains(key))
+		{
+			return nullptr; // 要求済み・結果待ち
+		}
+		const RenderMeshView* const data{ mesh.MeshData() };
+		if (data == nullptr || !data->hasRenderData)
+		{
+			return nullptr; // 未ロード / 復号失敗 / 描画データ無し(ResolveMesh と同じ判定)
+		}
+		// CPU の描画データが無い資産(GPU 化の後に bulk を捨てた古い世代)は、作り直せないので要求しない
+		// (再読み込み中に ResourceManager が返す前の世代。新しい世代の Ready で別のキーとして頼み直される)。
+		const bool hasBulk{ data->streaming.paged
+			? (!data->streaming.rootBlock.empty() && !data->streaming.fallbackIndices.empty())
+			: (!data->vertices.empty() || !data->packedVertexStream.empty()) };
+		if (!hasBulk)
+		{
+			return nullptr;
+		}
+		RenderMeshSystem::PrepareRequest request{};
+		request.key = key;
+		request.data = data;
+		if (data->streaming.paged && mesh.PageChunkSource() != nullptr)
+		{
+			if (!_meshPageReader)
+			{
+				_meshPageReader = std::make_shared<TextureMipReader>();
+			}
+			String label{ u8"StaticMesh " };
+			label += mesh.SourceGuid().ToString();
+			request.pageSource = std::make_shared<CookedMeshPageSource>(_meshPageReader, mesh.PageChunkSource(), std::u8string{ label.c_str() });
+		}
+		_pendingMeshRequests.push_back(std::move(request));
+		_preparingMeshes.emplace(key, TResourcePtr<ResStaticMesh>{ &mesh }); // 結果が返るまで資産を生かす
+		return nullptr;
+	}
+
+	bool RenderResourceBridge::TakePendingMeshPreparations(std::vector<RenderMeshSystem::PrepareRequest>& out)
+	{
+		if (_pendingMeshRequests.empty())
+		{
+			return false;
+		}
+		for (RenderMeshSystem::PrepareRequest& request : _pendingMeshRequests)
+		{
+			out.push_back(std::move(request));
+		}
+		_pendingMeshRequests.clear();
+		return true;
+	}
+
+	void RenderResourceBridge::CompleteMeshPreparations(const Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady)
+	{
+		for (const RenderMeshSystem::PrepareResult& result : results)
+		{
+			const auto it{ _preparingMeshes.find(result.key) };
+			if (it == _preparingMeshes.end())
+			{
+				continue; // 自分が頼んだ物ではない(ほかの scene の結線の要求)
+			}
+			if (result.ok)
+			{
+				// GPU 化済み = レンダー CPU bulk は不要(ResolveMesh と同じ)。落とすのは**準備した世代のインスタンス**
+				// (id で引かない: 準備の間に再読み込みが始まっていると、id は読み込み中の新しい世代を指す)。
+				_resources.EvictCpuBulk(*it->second.Get());
+				outReady.push_back(result.key.id);
+			}
+			else
+			{
+				ZEN_LOG(LogRenderResourceBridge, Warning, u8"メッシュの GPU への準備ができませんでした(描かれません): {Guid} 世代 {Generation}",
+					result.key.id.ToString(), result.key.generation);
+			}
+			_preparingMeshes.erase(it); // ピンを外す(ゲーム側 = 参照 0 の処理はメインスレッド)
+		}
 	}
 
 	const SkinnedMeshRenderResource* RenderResourceBridge::ResolveSkinnedMesh(const ResSkinnedMesh& mesh)
@@ -217,11 +310,6 @@ namespace zen
 			readMs = start.ElapsedAsSeconds() * 1000.0;
 		}
 	};
-
-	namespace
-	{
-		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderResourceBridge, Info, All);
-	}
 
 	const TerrainRenderResource* RenderResourceBridge::CreateTerrainFromJob(TerrainPrepareJob& job)
 	{
@@ -399,6 +487,7 @@ namespace zen
 	bool RenderResourceBridge::InvalidateMesh(const Guid& guid)
 	{
 		// static/skinned 共通の全世代 retire(所有者=RenderMeshSystem)。skinned 専用口は互換のため残す。
+		DropMeshPreparations(guid);
 		return _renderMeshes.Invalidate(guid);
 	}
 
@@ -486,8 +575,17 @@ namespace zen
 		_materials->MarkDynamicInstancesUsingTexture(texture);
 	}
 
+	void RenderResourceBridge::DropMeshPreparations(const Guid& guid)
+	{
+		// この Guid の準備の要求を取り下げる(差し替わる / 外れる資産)。まだ渡していない要求は捨て、ピンを外す。
+		// 渡し済みの要求は RenderMeshSystem::Invalidate が取り消す(届く結果は、表に無いので無視される)。
+		std::erase_if(_pendingMeshRequests, [&guid](const RenderMeshSystem::PrepareRequest& request) { return request.key.id == guid; });
+		std::erase_if(_preparingMeshes, [&guid](const auto& entry) { return entry.first.id == guid; });
+	}
+
 	void RenderResourceBridge::EvictUnloaded(const Guid& guid)
 	{
+		DropMeshPreparations(guid);
 		(void)_renderMeshes.Invalidate(guid);
 		_renderTextures.Invalidate(guid);
 		_materials->Evict(guid);

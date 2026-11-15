@@ -7,6 +7,7 @@
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
+#include <ZnRenderer/RenderMeshSystem.h> // PrepareRequest / PrepareResult(メッシュの準備の要求と結果)
 #include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnCore/AssertionMacros.h>
@@ -521,6 +522,23 @@ namespace zen
 	};
 
 	/**
+	* メッシュの GPU への準備の要求(scene ごと = 結線層の bridge ごと。§7-6 の段 2)。**変更**: 描画側の準備の待ち行列へ
+	* ちょうど 1 回渡す(ApplyMeshPrepare → FramePacketSet::MarkApplied)。要求が指す CPU のデータは、結果が返るまで
+	* ゲーム側の準備待ちの表が生かす(パケットはピンを持たない)。
+	*/
+	struct MeshPrepareFramePacket final
+	{
+		static constexpr const char8_t* kFramePacketName{ u8"MeshPrepareFramePacket" };
+		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
+
+		std::vector<RenderMeshSystem::PrepareRequest> requests{};
+	};
+
+	/** 準備の要求を描画側の待ち行列へ渡す(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ)。実際に作るのは次の描画フレームの頭。 */
+	ZNRENDERINTEGRATION_API void ApplyMeshPrepare(RenderSystem& system, const MeshPrepareFramePacket& prepare);
+
+	/**
 	* scene の変更 1 件を保持型シーンへ適用する(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ。重ねる段では
 	* 描画の連鎖の先頭)。宛先の scene が破棄済み / 世代違いなら rejected を返す(破棄済みの scene には触らない)。
 	*/
@@ -548,14 +566,20 @@ namespace zen
 		};
 		std::vector<Pick> picks{};
 		std::vector<Capture> captures{};
+		/** メッシュの GPU への準備の結果(§7-6)。宛先は viewport ではなく、頼んだ結線層(RenderSceneBinder::OnMeshPreparationResults)。 */
+		std::vector<RenderMeshSystem::PrepareResult> preparedMeshes{};
 
-		[[nodiscard]] bool IsEmpty() const noexcept { return picks.empty() && captures.empty(); }
+		[[nodiscard]] bool IsEmpty() const noexcept { return picks.empty() && captures.empty() && preparedMeshes.empty(); }
 		void Clear() noexcept
 		{
 			picks.clear();
 			captures.clear();
+			preparedMeshes.clear();
 		}
 	};
+
+	/** 描画側(RenderMeshSystem)で終わったメッシュの準備の結果を results へ移す。描画が走っていない時に、フレーム駆動側が呼ぶ。 */
+	ZNRENDERINTEGRATION_API void CollectMeshPreparationResults(RenderSystem& system, FrameResults& results);
 
 	/** 描画側(RenderSystem)が回収したピックの結果を results へ移す。描画が走っていない時に、フレーム駆動側が呼ぶ。 */
 	ZNRENDERINTEGRATION_API void CollectPickResults(RenderSystem& system, FrameResults& results);
@@ -563,6 +587,7 @@ namespace zen
 	/**
 	* 集めた結果を宛先の ViewportContext へ配り、results を空にする。宛先の viewport がもう無い結果は捨てる
 	* (閉じた viewport 宛て。ViewportId は世代つきなので、同じ枠を使い回した別の viewport へは届かない)。戻り値 = 配った数。
+	* 配るのは viewport 宛ての物(ピック・撮影)。メッシュの準備の結果は、呼び手が先に結線層へ配る(results.preparedMeshes)。
 	*/
 	ZNRENDERINTEGRATION_API uint32_t DeliverFrameResults(FrameResults& results, ViewportContextRegistry& viewports);
 }

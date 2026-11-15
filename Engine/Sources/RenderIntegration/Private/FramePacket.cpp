@@ -217,6 +217,20 @@ namespace zen
 		return sceneUpdate.scene->Applier().Apply(sceneUpdate.update);
 	}
 
+	void ApplyMeshPrepare(RenderSystem& system, const MeshPrepareFramePacket& prepare)
+	{
+		RenderMeshSystem& meshes{ system.GetRenderMeshSystem() };
+		for (const RenderMeshSystem::PrepareRequest& request : prepare.requests)
+		{
+			meshes.EnqueuePreparation(request);
+		}
+	}
+
+	void CollectMeshPreparationResults(RenderSystem& system, FrameResults& results)
+	{
+		system.GetRenderMeshSystem().TakePreparationResults(results.preparedMeshes);
+	}
+
 	void CollectPickResults(RenderSystem& system, FrameResults& results)
 	{
 		std::vector<RenderSystem::PickResult> harvested{};
@@ -248,7 +262,7 @@ namespace zen
 				++delivered;
 			}
 		}
-		results.Clear();
+		results.Clear(); // preparedMeshes も空にする(呼び手が先に結線層へ配っている)
 		return delivered;
 	}
 }
