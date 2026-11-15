@@ -539,6 +539,24 @@ namespace zen
 	ZNRENDERINTEGRATION_API void ApplyMeshPrepare(RenderSystem& system, const MeshPrepareFramePacket& prepare);
 
 	/**
+	* 静的メッシュの GPU 実体の退役(scene ごと = 結線層の bridge ごと。§7-6 の段 2)。**変更**: その世代の資産がゲーム側で消えた。
+	* 宛先は scene ではなく、全 scene が共有する資産の表(RenderMeshSystem)。**全 scene の SceneUpdateFramePacket の後**に適用する:
+	* その世代を使っていた描画物の差し替え / 取り外しは、同じフレームか、それより前のフレームの scene の更新に載っている
+	* (結線層は、差し替えを積むまで資産をピンで生かす)。複数の scene が同じキーを送ってもよい(2 回目以降は何もしない)。
+	*/
+	struct MeshRetireFramePacket final
+	{
+		static constexpr const char8_t* kFramePacketName{ u8"MeshRetireFramePacket" };
+		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
+
+		std::vector<RenderAssetKey> keys{};
+	};
+
+	/** 退役を資産の表へ適用する(描画側の仕事。全 scene の更新を適用した後に呼ぶ)。 */
+	ZNRENDERINTEGRATION_API void ApplyMeshRetire(RenderSystem& system, const MeshRetireFramePacket& retire);
+
+	/**
 	* scene の変更 1 件を保持型シーンへ適用する(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ。重ねる段では
 	* 描画の連鎖の先頭)。宛先の scene が破棄済み / 世代違いなら rejected を返す(破棄済みの scene には触らない)。
 	*/

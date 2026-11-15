@@ -1,6 +1,6 @@
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneApplier.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
@@ -214,7 +214,16 @@ namespace zen
 			result.rejected = true; // 公開後に scene が破棄された / 別の scene が同じアドレスに作られた
 			return result;
 		}
-		return sceneUpdate.scene->Applier().Apply(sceneUpdate.update);
+		return sceneUpdate.scene->ApplyUpdate(sceneUpdate.update);
+	}
+
+	void ApplyMeshRetire(RenderSystem& system, const MeshRetireFramePacket& retire)
+	{
+		RenderMeshSystem& meshes{ system.GetRenderMeshSystem() };
+		for (const RenderAssetKey& key : retire.keys)
+		{
+			(void)meshes.Retire(key);
+		}
 	}
 
 	void ApplyMeshPrepare(RenderSystem& system, const MeshPrepareFramePacket& prepare)

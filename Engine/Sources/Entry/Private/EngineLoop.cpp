@@ -2903,6 +2903,12 @@ namespace zen
 				{
 					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&attachment->Scene()))->requests = std::move(requests);
 				}
+				// 消えた世代の GPU 実体の退役(同じく flush で積まれた分)。適用は、全 scene の更新の後(下)。
+				std::vector<RenderAssetKey> retires{};
+				if (attachment->Binding().Bridge().TakePendingMeshRetires(retires))
+				{
+					packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&attachment->Scene()))->keys = std::move(retires);
+				}
 			}
 			if (attachment->Binding().TakePendingUpdate(update))
 			{
@@ -3038,6 +3044,12 @@ namespace zen
 			{
 				ApplyMeshPrepare(*_renderSystem, prepare);
 				published->MarkApplied(prepare);
+			}
+			// 消えた世代の GPU 実体を退役させる(全 scene の更新の後 = その世代を指す描画物はもう無い)。
+			for (const MeshRetireFramePacket& retire : published->All<MeshRetireFramePacket>())
+			{
+				ApplyMeshRetire(*_renderSystem, retire);
+				published->MarkApplied(retire);
 			}
 		}
 

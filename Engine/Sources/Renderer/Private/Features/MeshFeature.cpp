@@ -241,8 +241,26 @@ namespace zen
 		}
 	}
 
+	void MeshFeature::SetSelectionList(const SelectionGroup group, const Span<const MeshHandle> handles)
+	{
+		std::vector<MeshHandle>& list{ _selectionLists[static_cast<size_t>(group)] };
+		for (const MeshHandle handle : list)
+		{
+			SetSelected(handle, false); // もう無いハンドルは no-op
+		}
+		list.assign(handles.begin(), handles.end());
+		for (const MeshHandle handle : list)
+		{
+			SetSelected(handle, true);
+		}
+	}
+
 	void MeshFeature::ClearSelection()
 	{
+		for (std::vector<MeshHandle>& list : _selectionLists)
+		{
+			list.clear();
+		}
 		if (_selectedCount == 0)
 		{
 			return;

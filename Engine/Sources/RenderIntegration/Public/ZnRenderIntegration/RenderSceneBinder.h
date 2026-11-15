@@ -76,7 +76,7 @@ namespace zen
 		* flush 中〜以降のマークは表へ再び入り、次フレームの flush が拾う(取り零しなし)。
 		*
 		* apply = 同期点の末尾で、binder が積んだ所有 packet(RenderSceneUpdate)をどうするか。
-		*  - Immediate(既定): その場で scene の Applier へ渡す(プレビュー・テスト・ツール)。
+		*  - Immediate(既定): その場で RenderScene::ApplyUpdate へ渡す(プレビュー・テスト・ツール)。
 		*  - Deferred: 適用せずに残す。呼び手が TakePendingUpdate で取り出してフレームパケットへ載せ、適用した後に
 		*    CompleteUpdate を呼ぶ(フレーム駆動側 = EngineLoop)。
 		*/
@@ -246,10 +246,11 @@ namespace zen
 		*/
 		struct PendingAssetEvent final
 		{
-			enum class Kind : uint8_t { Ready, Failed, PathRegistered, Unloaded, RenderReady };
+			enum class Kind : uint8_t { Ready, Failed, PathRegistered, Unloaded, RenderReady, Destroyed };
 			Kind kind{ Kind::Ready };
 			Guid guid{};
-			AssetTypeId typeId{};                     // Ready / Failed のみ
+			AssetTypeId typeId{};                     // PathRegistered 以外
+			uint32_t generation{ 0 };                 // Destroyed のみ: 消えたインスタンスの世代
 			std::vector<RenderAssetChange> reloaded{}; // PathRegistered のみ: Reload が detach した Resource(Kind::Reloaded)
 		};
 
@@ -265,7 +266,7 @@ namespace zen
 		void ApplyPendingSelection();
 
 		/**
-		* binder が積んだ所有 packet(_pendingUpdate)を scene の Applier へ渡し、ID 台帳の同期点を締める。
+		* binder が積んだ所有 packet(_pendingUpdate)を RenderScene::ApplyUpdate へ渡し、ID 台帳の同期点を締める。
 		* 同スレッドの今は即適用。sim と描画を重ねる段ではここがキューへの push になる(binder は無変更)。
 		*/
 		void ApplyPendingUpdate();
@@ -276,10 +277,10 @@ namespace zen
 		RenderResourceBridge& _bridge;              // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		EditorIconFeature& _editorIcons;            // 実体は scene が所有
 		PickingIdTable _picking{};                  // ピッキング ID の採番/解決(binder は context 経由で借りる)
-		// 所有 packet 経路(§7-4)。binder が積み、core が同期点の末尾(と即時解放の直後)に scene の Applier へ渡す。
+		// 所有 packet 経路(§7-4)。binder が積み、core が同期点の末尾(と即時解放の直後)に RenderScene::ApplyUpdate へ渡す。
 		RenderSceneUpdate _pendingUpdate{};
 		SkinFrameUpdate _pendingSkinFrame{};        // BeginFrame が求めたスキニングの入力(Immediate はその場で適用して空にする)
-		RenderObjectIdAllocator _objectIds{};
+		RenderObjectIds _objectIds{};
 		uint64_t _updateSequence{ 0 };
 		// 常駐要求の状態が変わったテクスチャの通し番号(RenderResourceBridge::CollectTextureResidencyChangesSince の読み位置)。
 		uint64_t _fullResidencySequence{ 0 };
@@ -295,6 +296,7 @@ namespace zen
 		std::unordered_map<const TypeInfo*, IComponentRenderBinder*> _binderByType{}; // 型解決キャッシュ
 		uint32_t _resourceFailedToken{ 0 };         // ResourceManager の失敗リスナー(ctor 登録・dtor 解除)
 		uint32_t _resourceUnloadToken{ 0 };         // ResourceManager の解放リスナー(World Partition のセル単位の解放)
+		uint32_t _resourceDestroyedToken{ 0 }; // 資産の 1 世代が消えた通知(静的メッシュの GPU 実体の退役)
 		uint32_t _resourceReadyToken{ 0 };          // ResourceManager の Ready リスナー(ctor 登録・dtor 解除)
 
 		/**

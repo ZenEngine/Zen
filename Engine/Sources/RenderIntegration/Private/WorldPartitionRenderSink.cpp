@@ -4,8 +4,8 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnRenderer/MeshFeature.h> // InstanceRandomSeedFrom
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -15,14 +15,14 @@
 namespace zen
 {
 	/**
-	* セル 1 個ぶん: 準備で解決した資産と、公開中の描画ハンドル。TResourcePtr は所有しない参照(資産は ResourceManager の正本が持つ。
-	* 参照 0 での解放は無い = セル単位の資産の解放は §14.8 の次段で lease にする)。
+	* セル 1 個ぶん: 準備で解決した資産と、公開中の描画物の ID。meshes のピンが、描画物が使っている世代の資産(と、その GPU 実体)を
+	* 生かす(外す変更を積んでから放す = RemoveCell → ReleaseCell の順。§7-6 の寿命の規則)。
 	*/
 	struct WorldPartitionRenderSink::CellBinding final
 	{
 		std::vector<TResourcePtr<ResStaticMesh>> meshes{};      // chunk.assets と同じ並び(メッシュでない枡は空)
 		std::vector<TResourcePtr<ResMaterial>> materials{};     // 同上(マテリアルでない枡は空)
-		std::vector<MeshHandle> handles{};                      // 公開中の個体(AddCell 〜 RemoveCell)
+		std::vector<RenderObjectId> objects{};                  // 公開中の個体(AddCell 〜 RemoveCell)
 		bool requested{ false };                                // 初回のロード要求を出したか
 	};
 
@@ -33,18 +33,23 @@ namespace zen
 
 	WorldPartitionRenderSink::~WorldPartitionRenderSink()
 	{
-		// 契約では World Partition が先に全セルを外す。残っていても描画側へ返してから死ぬ(取り残さない)。
+		// 契約では World Partition が先に全セルを外す。残っていても「外す」を積んでから死ぬ(取り残さない)。
+		// 積んだ分は、結線層の次の同期点か、結線層の破棄(binding はこの sink より後に死ぬ)で適用される。
 		for (auto& [cell, binding] : _cells)
 		{
-			if (!binding->handles.empty())
-			{
-				const RenderSceneSyncWindowScope window{};
-				for (const MeshHandle handle : binding->handles)
-				{
-					_attachment.Scene().GetMeshFeature().ReleaseMesh(handle);
-				}
-			}
+			RemoveObjects(*binding);
 		}
+	}
+
+	void WorldPartitionRenderSink::RemoveObjects(CellBinding& binding)
+	{
+		const RenderBindContext& context{ _attachment.Binding().BindContext() };
+		for (const RenderObjectId object : binding.objects)
+		{
+			context.update.staticMeshes.removes.push_back(object);
+			context.objectIds.staticMeshes.Release(object);
+		}
+		binding.objects.clear();
 	}
 
 	bool WorldPartitionRenderSink::PrepareCell(const uint32_t cell, const wp::StaticGeometryChunk& chunk)
@@ -55,7 +60,8 @@ namespace zen
 			slot = std::make_unique<CellBinding>();
 		}
 		CellBinding& binding{ *slot };
-		ResourceManager& resources{ _attachment.Binding().BindContext().resources };
+		const RenderBindContext& context{ _attachment.Binding().BindContext() };
+		ResourceManager& resources{ context.resources };
 		binding.meshes.resize(chunk.assets.size());
 		binding.materials.resize(chunk.assets.size());
 
@@ -97,11 +103,17 @@ namespace zen
 			}
 		}
 		// メッシュの既定マテリアルも揃うまで待つ(未達の slot を fallback で焼き込まない)。
+		// メッシュの GPU への準備も待つ(読めた時点で要求を出す。準備済みの資産だけを描画へ送る = §7-6)。
+		// 準備できない資産(描画データなし・生成に失敗)は待たない: その個体は AddCell が飛ばす。
 		for (const TResourcePtr<ResStaticMesh>& mesh : binding.meshes)
 		{
 			if (!mesh)
 			{
 				continue;
+			}
+			if (context.bridge.RequestMesh(*mesh) == RenderResourceBridge::MeshReadiness::Preparing)
+			{
+				ready = false;
 			}
 			for (const ResourceId& material : mesh->DefaultMaterials())
 			{
@@ -129,16 +141,19 @@ namespace zen
 		}
 		CellBinding& binding{ *found->second };
 		const RenderBindContext& context{ _attachment.Binding().BindContext() };
-		MeshFeature& meshes{ _attachment.Scene().GetMeshFeature() };
-		const RenderSceneSyncWindowScope window{};
-		binding.handles.reserve(chunk.instances.size());
+		// 描画シーンへは書かない: 個体ごとの「今の状態」を結線層の packet に積むだけ(適用は次の同期点の後。StaticMeshComponent の結線と同じ経路)。
+		binding.objects.reserve(chunk.instances.size());
+		context.update.staticMeshes.states.reserve(context.update.staticMeshes.states.size() + chunk.instances.size());
+		uint32_t instanceIndex{ 0 };
 		for (const wp::StaticGeometryInstance& instance : chunk.instances)
 		{
+			const uint32_t index{ instanceIndex++ };
 			const TResourcePtr<ResStaticMesh>& mesh{ binding.meshes[instance.mesh] };
-			const StaticMeshRenderResource* resource{ mesh ? context.bridge.ResolveMesh(*mesh) : nullptr };
+			// 準備済みの GPU 実体(PrepareCell が待った)。無い = 準備できない資産(描画データなし・生成に失敗。bridge がログを出す)。
+			const StaticMeshRenderResource* resource{ mesh ? context.bridge.FindOrRequestMesh(*mesh) : nullptr };
 			if (resource == nullptr)
 			{
-				continue; // GPU 実体を作れない(ResolveMesh がログを出す)
+				continue;
 			}
 			uint32_t slotCount{ 1 };
 			for (const SubMesh& subMesh : resource->SubMeshes())
@@ -151,33 +166,35 @@ namespace zen
 				overrides.Add(material != wp::kDefaultMaterial ? binding.materials[material] : TResourcePtr<ResMaterial>{});
 			}
 			SlotMaterialResolution resolved{ ResolveSlotMaterials(context, slotCount, overrides, mesh->DefaultMaterials()) };
-			const Matrix44f transform{ Matrix44f::FromScaleRotationTranslation(instance.scale, instance.rotation, instance.translation) };
-			binding.handles.push_back(meshes.AcquireMesh(*resource, std::move(resolved.slots), transform));
+			StaticMeshState state{};
+			state.object = context.objectIds.staticMeshes.Allocate();
+			state.mesh = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
+			state.materials = std::move(resolved.slots);
+			state.transform = Matrix44f::FromScaleRotationTranslation(instance.scale, instance.rotation, instance.translation);
+			state.pickingId = 0; // Entity が無いので選択の対象外
+			// Per-Instance Random の種 = セルと、セルの中の順番から(同じ個体は読み直しても同じ値)。
+			state.randomSeed = MeshFeature::InstanceRandomSeedFrom((static_cast<uint64_t>(cell) << 32) | index);
+			binding.objects.push_back(state.object);
+			context.update.staticMeshes.states.push_back(std::move(state));
 		}
 	}
 
 	void WorldPartitionRenderSink::RemoveCell(const uint32_t cell)
 	{
 		const auto found{ _cells.find(cell) };
-		if (found == _cells.end() || found->second->handles.empty())
+		if (found == _cells.end() || found->second->objects.empty())
 		{
 			return;
 		}
-		MeshFeature& meshes{ _attachment.Scene().GetMeshFeature() };
-		const RenderSceneSyncWindowScope window{};
-		for (const MeshHandle handle : found->second->handles)
-		{
-			meshes.ReleaseMesh(handle);
-		}
-		found->second->handles.clear();
+		RemoveObjects(*found->second);
 	}
 
 	void WorldPartitionRenderSink::ReleaseCell(const uint32_t cell)
 	{
 		const auto found{ _cells.find(cell) };
-		if (found != _cells.end() && found->second->handles.empty())
+		if (found != _cells.end() && found->second->objects.empty())
 		{
-			_cells.erase(found); // 準備の結果を捨てる
+			_cells.erase(found); // 準備の結果を捨てる(資産のピンもここで放す = 「外す」を積んだ後)
 		}
 	}
 
@@ -186,7 +203,7 @@ namespace zen
 		uint32_t count{ 0 };
 		for (const auto& [cell, binding] : _cells)
 		{
-			count += static_cast<uint32_t>(binding->handles.size());
+			count += static_cast<uint32_t>(binding->objects.size());
 		}
 		return count;
 	}

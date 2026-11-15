@@ -217,6 +217,16 @@ namespace zen
 		[[nodiscard]] ZNENGINE_API uint32_t AddUnloadListener(ResourceReadyFn listener);
 		ZNENGINE_API void RemoveUnloadListener(uint32_t token);
 
+		/**
+		* 資産のインスタンス(1 世代)が破棄される直前に呼ばれる(ゲームスレッド。CollectGarbage の中 = 参照 0 の非正本)。
+		* generation = そのインスタンスの世代(Guid + 世代 = 描画側の GPU 実体のキー)。描画の結線が、その世代の GPU 実体を
+		* 退役させるのに使う(GPU 実体の寿命 = その世代の資産の寿命。Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6)。
+		* リスナーの中で資産を取得 / 解放しない(積むだけにする)。マネージャの破棄後に消えるインスタンスでは呼ばれない。
+		*/
+		using ResourceDestroyedFn = InplaceFunction<void(const ResourceId& id, AssetTypeId typeId, uint32_t generation)>;
+		[[nodiscard]] ZNENGINE_API uint32_t AddDestroyedListener(ResourceDestroyedFn listener);
+		ZNENGINE_API void RemoveDestroyedListener(uint32_t token);
+
 		//--- 参照の使われ方の宣言(依存解決時)-----------------------------------------------
 
 		/**
@@ -371,6 +381,7 @@ namespace zen
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _failedListeners{};
 		// 解放リスナー(描画の結線が GPU 実体を退役させる)。
 		std::vector<std::pair<uint32_t, ResourceReadyFn>> _unloadListeners{};
+		std::vector<std::pair<uint32_t, ResourceDestroyedFn>> _destroyedListeners{};
 		std::unordered_map<Guid, AssetRefUsage> _declaredUsage{};
 		// 再ロード中の旧世代(Reload 直前に Ready だった正本)。新しい世代が ReadyWithHardDeps で手放す。失敗なら保持を続ける。
 		std::unordered_map<Guid, TResourcePtr<Resource>> _previousGenerations{}; // 型を問わないピン

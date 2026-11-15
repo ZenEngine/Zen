@@ -31,8 +31,10 @@ namespace zen
 	* per-scene の RayTracingScene には持たせず、mesh render resource キーで全シーンが共有する。
 	* 参照が切れた BLAS の回収は tick ベースの sweep(BeginBlasUpdate 参照)。
 	*
-	* hot-reload: 新世代は新キーで自然に別実体。旧世代は Invalidate(reload 経路)で retire →
-	* DrainRetired(フレーム末)で実破棄(in-flight は RHI の遅延破棄が守る)。
+	* 寿命(§7-6): 静的メッシュの GPU 実体は、その世代の資産(ゲーム側の ResStaticMesh のインスタンス)と同じだけ生きる。
+	* 再読み込みの新しい世代は新しいキーで別の実体になり、古い世代は、使う側がピンを放して資産が消えた時に Retire で退役する
+	* (再読み込みの間も、古い世代で描き続けられる)。退役した実体は DrainRetired(フレーム末)で破棄する
+	* (in-flight は RHI の遅延破棄が守る)。スキンメッシュは今も Guid 単位の即時回収(InvalidateSkinned)。
 	*/
 	class ZNRENDERER_API RenderMeshSystem final
 	{
@@ -92,11 +94,21 @@ namespace zen
 			const RenderAssetKey& key, const SkinnedRenderMeshView& data,
 			Span<const LoadedSkinnedMeshLod> lods = Span<const LoadedSkinnedMeshLod>{});
 
+		/** 解決済みのスキンメッシュの GPU 実体を引く(作らない)。無ければ nullptr。 */
+		[[nodiscard]] const SkinnedMeshRenderResource* FindSkinned(const RenderAssetKey& key) const noexcept;
+
 		/**
-		* 指定 identity の全世代を retire する(reload の即時回収)。対応する BLAS は即時破棄
+		* 指定 identity の全世代(静的・スキン)を retire する(資産が外れた時の回収)。対応する BLAS は即時破棄
 		* (in-flight は RHI の遅延破棄が守る)。true = エントリがあった(呼び側が再バインドする)。
 		*/
 		bool Invalidate(const Guid& id);
+		/**
+		* 静的メッシュの 1 世代を retire する(その世代の資産がゲーム側で消えた)。BLAS は即時破棄、その世代の準備待ちの要求は
+		* 取り消す。true = エントリがあった。同じキーで何度呼んでもよい。
+		*/
+		bool Retire(const RenderAssetKey& key);
+		/** スキンメッシュの全世代を retire する(reload の即時回収)。静的メッシュには触れない。true = エントリがあった。 */
+		bool InvalidateSkinned(const Guid& id);
 
 		/** retire 済み GPU 実体の実破棄(フレーム末。複数シーンの bridge が呼んでも安全=2 回目以降は空)。 */
 		void DrainRetired();
@@ -148,7 +160,7 @@ namespace zen
 		[[nodiscard]] bool TouchBlas(const StaticMeshRenderResource& mesh, rhi::AccelStructHandle expected, uint64_t tick);
 
 		/**
-		* Invalidate(hot reload の即時回収)が実体を retire した回数。据え置いた TLAS は、収集のときと値が違えば使わない
+		* Invalidate / Retire が実体を retire した回数。据え置いた TLAS は、収集のときと値が違えば使わない
 		* (retire した実体の BLAS は即時破棄され、実体も DrainRetired で消える = 一覧のポインタを辿れない)。
 		*/
 		[[nodiscard]] uint64_t InvalidateSerial() const noexcept { return _invalidateSerial; }

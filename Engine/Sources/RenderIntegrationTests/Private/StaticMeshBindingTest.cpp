@@ -82,6 +82,7 @@ namespace zen::test
 				binder.BeginFrame(++frame);
 				system.GetUploads().Flush();
 				system.EndRenderFrame();
+				resources.CollectGarbage(); // フレーム末: 参照 0 になった古い世代の資産が消える(→ その世代の GPU 実体の退役)
 			}
 
 			// ---- フレーム駆動(EngineLoop)と同じ段を 1 つずつ(deferred のテストが間を観測する)----
@@ -103,6 +104,11 @@ namespace zen::test
 				{
 					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene))->requests = std::move(requests);
 				}
+				std::vector<RenderAssetKey> retires{};
+				if (bridge.TakePendingMeshRetires(retires))
+				{
+					packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&scene))->keys = std::move(retires);
+				}
 				RenderSceneUpdate update{};
 				const bool hasUpdate{ binder.TakePendingUpdate(update) };
 				if (hasUpdate)
@@ -123,6 +129,11 @@ namespace zen::test
 					const SceneUpdateFramePacket* const sceneUpdate{ published.Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
 					binder.CompleteUpdate(ApplyFrameSceneUpdate(system, *sceneUpdate));
 					published.MarkApplied(*sceneUpdate);
+				}
+				for (const MeshRetireFramePacket& retire : published.All<MeshRetireFramePacket>())
+				{
+					ApplyMeshRetire(system, retire); // scene の更新の後
+					published.MarkApplied(retire);
 				}
 				handoff.Retire();
 			}
@@ -349,9 +360,21 @@ namespace zen::test
 		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
 		h.binder.OnAssetPathRegistered(meshGuid);
 
-		// 新しい世代が読めたら、描画は新しい世代のメッシュへ差し替わる(途中のフレームの見え方はここでは固定しない)。
-		ASSERT_TRUE(h.PumpUntil([&]() { return triangleCountOf() == 2u; })) << "再読み込みしても描画が新しい世代へ差し替わらない(三角形 "
-			<< triangleCountOf() << " 枚のまま)";
+		// 新しい世代が読めたら、描画は新しい世代のメッシュへ差し替わる。それまでの間は、古い世代で描き続ける(消えない。§7-6)。
+		RenderMeshSystem& renderMeshes{ h.system.GetRenderMeshSystem() };
+		const RenderAssetKey oldKey{ meshGuid, generation0 };
+		ASSERT_NE(renderMeshes.Find(oldKey), nullptr);
+		uint32_t framesWithoutInstance{ 0 };
+		uint32_t framesOnOldGeneration{ 0 };
+		ASSERT_TRUE(h.PumpUntil([&]()
+		{
+			const size_t triangles{ triangleCountOf() };
+			framesWithoutInstance += triangles == 0u ? 1u : 0u;
+			framesOnOldGeneration += triangles == 1u ? 1u : 0u;
+			return triangles == 2u;
+		})) << "再読み込みしても描画が新しい世代へ差し替わらない(三角形 " << triangleCountOf() << " 枚のまま)";
+		EXPECT_EQ(framesWithoutInstance, 0u) << "再読み込みの間に描画から消えたフレームがある";
+		EXPECT_GT(framesOnOldGeneration, 0u) << "新しい世代を待つ間は古い世代で描くはず";
 		const TResourcePtr<ResStaticMesh> reloaded{ h.resources.TryGet<ResStaticMesh>(ResourceId{ meshGuid }) };
 		ASSERT_TRUE(reloaded.IsValid());
 		EXPECT_GT(reloaded->Generation(), generation0) << "再読み込みは新しい世代を作る";
@@ -367,6 +390,9 @@ namespace zen::test
 		}
 		EXPECT_EQ(triangleCountOf(), 2u);
 		EXPECT_EQ(h.InstanceCount(), 1u);
+		// 古い世代の GPU 実体は、使う物がなくなって資産が消えた後に退役している(新しい世代は残る)。
+		EXPECT_EQ(renderMeshes.Find(oldKey), nullptr) << "古い世代の GPU 実体が残っている";
+		EXPECT_NE(renderMeshes.Find(RenderAssetKey{ meshGuid, reloaded->Generation() }), nullptr);
 	}
 	}
 
@@ -470,6 +496,72 @@ namespace zen::test
 	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback) { RunMaterialSlotsResolveOverrideThenMeshDefaultThenFallback(false); }
 	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback_DeferredPreparation) { RunMaterialSlotsResolveOverrideThenMeshDefaultThenFallback(true); }
 
+	namespace
+	{
+	void RunSelectionFollowsTheRenderObject(const bool deferred)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.deferred = deferred;
+		h.PumpFrame();
+
+		const Guid meshGuid{ 0x5E0A, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		const EntityHandle first{ h.AddMeshEntity("first", meshGuid) };
+		const EntityHandle second{ h.AddMeshEntity("second", meshGuid) };
+		h.Request(meshGuid);
+		ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(first) != nullptr && h.FindInstance(second) != nullptr; }));
+		EXPECT_FALSE(h.FindInstance(first)->selected);
+
+		// 選択する → 次の同期点の後で印が付く(選んでいない方には付かない)。
+		const uint64_t selectFirst[]{ static_cast<uint64_t>(first) };
+		h.binder.SetSelectedEntities(Span<const uint64_t>{ selectFirst, 1 });
+		h.PumpFrame();
+		EXPECT_TRUE(h.FindInstance(first)->selected);
+		EXPECT_FALSE(h.FindInstance(second)->selected);
+
+		// 選択中の物体を、まだ読めていない別の資産へ指し替える(描画物は外れて待つ)→ 読めたら描画物は作り直される
+		// (新しい ID)。結線は続いているので、選択は付いたまま出る。
+		const Guid otherGuid{ 0x5E0B, 0x1 };
+		const std::u8string otherPath{ h.PathOf("other.znasset") };
+		ASSERT_TRUE(h.WriteMesh(otherPath, otherGuid, 2));
+		h.resources.RegisterAssetPath(ResourceId{ otherGuid }, otherPath);
+		StaticMeshComponent* const component{ h.world.GetEntity(first)->FindComponentByType<StaticMeshComponent>() };
+		ASSERT_NE(component, nullptr);
+		component->SetMesh(TResourcePtr<ResStaticMesh>{ otherGuid });
+		h.PumpFrame();
+		ASSERT_EQ(h.FindInstance(first), nullptr) << "別の資産へ指し替えたら、読めるまでは描かない";
+		h.Request(otherGuid);
+		ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(first) != nullptr; }));
+		EXPECT_EQ(h.FindInstance(first)->mesh->SubMeshes().size(), 2u);
+		EXPECT_TRUE(h.FindInstance(first)->selected) << "描画物を作り直したら選択の印が落ちた";
+		EXPECT_FALSE(h.FindInstance(second)->selected);
+
+		// 選択を入れ替える → 前の印は外れ、新しい方に付く。
+		const uint64_t selectSecond[]{ static_cast<uint64_t>(second) };
+		h.binder.SetSelectedEntities(Span<const uint64_t>{ selectSecond, 1 });
+		h.PumpFrame();
+		EXPECT_FALSE(h.FindInstance(first)->selected);
+		EXPECT_TRUE(h.FindInstance(second)->selected);
+
+		// 選択を外す。
+		h.binder.SetSelectedEntities(Span<const uint64_t>{});
+		h.PumpFrame();
+		EXPECT_FALSE(h.FindInstance(first)->selected);
+		EXPECT_FALSE(h.FindInstance(second)->selected);
+	}
+	}
+
+	TEST(StaticMeshBinding, SelectionFollowsTheRenderObject) { RunSelectionFollowsTheRenderObject(false); }
+	TEST(StaticMeshBinding, SelectionFollowsTheRenderObject_DeferredPreparation) { RunSelectionFollowsTheRenderObject(true); }
+
 	// 準備を描画側の段へ出す経路(§7-6 の段 2)を、フレーム駆動の段を 1 つずつ進めて確かめる:
 	// 同期点の中では GPU 実体を作らない → 要求が描画側の待ち行列へ渡る → 描画フレームの頭で作られる → 結果で結び直される。
 	TEST(StaticMeshBinding, DeferredPreparationCreatesTheGpuMeshOutsideTheSyncPoint)
@@ -532,13 +624,15 @@ namespace zen::test
 		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
 		EXPECT_TRUE(mesh->MeshData()->vertices.empty() && mesh->MeshData()->packedVertexStream.empty()) << "GPU 化の後は CPU の bulk を捨てる";
 
-		// (5) 同じ tick の同期点: 準備ができた通知で結び直され、描画に出る(GPU 実体はもう作られない = 引くだけ)。
+		// (5) 同じ tick の同期点: 準備ができた通知で結び直され、状態が packet に積まれる(GPU 実体はもう作られない = 引くだけ)。
 		const size_t meshCount{ renderMeshes.Count() };
 		h.Sync();
+		EXPECT_EQ(renderMeshes.Count(), meshCount) << "同期点の中で GPU 実体が増えた";
+		EXPECT_EQ(h.FindInstance(entity), nullptr) << "同期点の中で描画シーンへ書いた(静的メッシュは packet に積むだけ)";
+		// (6) packet を描画側へ渡して適用: ここで描画に出る。
+		h.HandOff();
 		ASSERT_NE(h.FindInstance(entity), nullptr) << "準備ができても結び直されない";
 		EXPECT_EQ(h.FindInstance(entity)->mesh, renderMeshes.Find(key));
-		EXPECT_EQ(renderMeshes.Count(), meshCount) << "同期点の中で GPU 実体が増えた";
-		h.HandOff();
 		h.binder.BeginFrame(++h.frame);
 		h.system.GetUploads().Flush();
 		h.system.EndRenderFrame();
@@ -550,8 +644,9 @@ namespace zen::test
 		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
 	}
 
-	// 準備の途中で再読み込みが来たら、古い世代の要求は取り消され、新しい世代で準備し直される。
-	TEST(StaticMeshBinding, ReloadWhilePreparingCancelsTheOldRequest)
+	// 準備の途中で再読み込みが来ても、古い世代の準備は取り消さない(準備待ちの表が資産を生かしている)。最後は新しい世代で描き、
+	// 古い世代の GPU 実体は、資産が消えた後に退役する。
+	TEST(StaticMeshBinding, ReloadWhilePreparingEndsOnTheNewGenerationAndRetiresTheOld)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
 		if (!device)
@@ -582,7 +677,7 @@ namespace zen::test
 		h.system.GetUploads().Flush();
 		h.system.EndRenderFrame();
 
-		// 作られる前に再読み込み: 三角形 2 枚で書き直して登録し直す。次の同期点が古い世代の要求を取り消す。
+		// 作られる前に再読み込み: 三角形 2 枚で書き直して登録し直す。
 		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 2));
 		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
 		h.binder.OnAssetPathRegistered(meshGuid);
@@ -593,7 +688,9 @@ namespace zen::test
 			return instance != nullptr && instance->mesh != nullptr ? instance->mesh->SubMeshes().size() : 0u;
 		};
 		ASSERT_TRUE(h.PumpUntil([&]() { return triangleCountOf() == 2u; })) << "再読み込みの後、新しい世代で出ない(三角形 " << triangleCountOf() << " 枚)";
-		EXPECT_EQ(renderMeshes.Find(RenderAssetKey{ meshGuid, generation0 }), nullptr) << "取り消した古い世代の GPU 実体が残っている";
+		ASSERT_TRUE(h.PumpUntil([&]() { return renderMeshes.Find(RenderAssetKey{ meshGuid, generation0 }) == nullptr; }))
+			<< "古い世代の資産が消えても GPU 実体が残っている";
+		EXPECT_EQ(triangleCountOf(), 2u);
 		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
 		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 0u);
 		EXPECT_EQ(h.InstanceCount(), 1u);

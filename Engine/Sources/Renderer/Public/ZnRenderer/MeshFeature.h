@@ -1,16 +1,21 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/IRenderFeature.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/SlotMap.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <cstdint>
 #include <vector>
 
 namespace zen
 {
+	class RenderMeshSystem;   // ZnRenderer/RenderMeshSystem.h
+	struct StaticMeshChanges; // ZnRenderer/RenderSceneUpdate.h
+
 	struct SkinnedInstance;
 	/** SkinningFeature のインスタンスハンドル(SkinningFeature.h と同じ型。ここではタグとしてだけ使う)。 */
 	using SkinningHandle = dod::slot_map_key64<SkinnedInstance>;
@@ -373,11 +378,30 @@ namespace zen
 		/** 半透明ソート深度の上書き(負 = 自動)。値が大きいほど先に描かれる(遠→手前)。 */
 		void SetTranslucentSortDepth(MeshHandle handle, float viewDepth);
 
-		/** 全インスタンスの選択を解除する(選択セット差し替えの起点)。 */
+		/** 全インスタンスの選択を解除する(選択セット差し替えの起点)。SetSelectionList の一覧も空になる。 */
 		void ClearSelection();
+
+		/**
+		* 選択を一覧で入れ替える(差分ではなく「今の選択」そのものを渡す。所有 packet 経路 = ApplyChanges が使う)。
+		* 一覧は組(送り手の種類)ごと: 同じ組の前の一覧で付けた印を外し、新しい一覧に付ける。ほかの組の印と、SetSelected で
+		* 個別に付けた印には触れない。一覧の中の、もう無いハンドルは無視する(外れた / 作り直された描画物)。
+		*/
+		enum class SelectionGroup : uint8_t { StaticMesh, SkinnedMesh, Count };
+		void SetSelectionList(SelectionGroup group, Span<const MeshHandle> handles);
 
 		/** 選択中のインスタンスが 1 つでもあるか(アウトラインパスの実行判定)。 */
 		[[nodiscard]] bool HasSelection() const noexcept { return _selectedCount > 0; }
+
+		/**
+		* 描画シーンの更新(RenderSceneUpdate)の、静的メッシュの節を適用する: 外す → 状態(無ければ作り、あれば置き換える)→
+		* 姿勢だけの更新 → 選択。資産はキーで meshSystem から引く(準備済みの物だけが送られてくる。引けないのは契約違反)。
+		* **ゲーム側(結線層)の入口はこれだけ**: ハンドルの入口(AcquireMesh / SetMesh / SetTransform / ReleaseMesh / SetSelected …)は
+		* 描画側の内部(ほかの Feature)とテストの物で、結線層からは呼ばない(presubmit の規則 render-integration-no-feature-handle-api)。
+		* ID(RenderObjectId)→ ハンドルの表はこの Feature が持つ。
+		*/
+		void ApplyChanges(const StaticMeshChanges& changes, const RenderMeshSystem& meshSystem);
+		/** packet 経路で作られて生きている静的メッシュの数(テスト・診断用)。 */
+		[[nodiscard]] size_t StaticObjectCount() const noexcept { return _staticObjects.Count(); }
 
 		/** 全インスタンスの読み取り走査(RayTracingScene の TLAS 収集用)。 */
 		[[nodiscard]] const dod::slot_map<MeshInstance>& Instances() const noexcept { return _instances; }
@@ -485,6 +509,9 @@ namespace zen
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
+		RenderObjectTable<MeshHandle> _staticObjects{}; // RenderObjectId → ハンドル(packet 経路の静的メッシュ)
+		// SetSelectionList で印を付けた一覧(組ごと。次の一覧と入れ替える)
+		std::vector<MeshHandle> _selectionLists[static_cast<size_t>(SelectionGroup::Count)]{};
 		uint64_t _rayTracingSerial{ 0 };             // RT シーンの中身が変わりうる変更の通し番号(RayTracingChangeSerial)
 		uint64_t _setMeshCalls{ 0 };                 // SetMesh の呼び出し回数(SetMeshCallCount。テスト・診断用)
 		uint64_t _setTransformCalls{ 0 };            // SetTransform の呼び出し回数(SetTransformCallCount。テスト・診断用)

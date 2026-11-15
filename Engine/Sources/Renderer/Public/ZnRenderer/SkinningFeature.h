@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/GpuSceneArray.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
@@ -50,6 +51,12 @@ namespace zen
 		bool rayTracingBlasBuilt{ false }; // 1 回目のビルドを要求済み(以後は refit)
 	};
 	using SkinningHandle = dod::slot_map_key64<SkinnedInstance>;
+
+	class MeshFeature;          // ZnRenderer/MeshFeature.h
+	class RenderMeshSystem;     // ZnRenderer/RenderMeshSystem.h
+	struct MeshInstance;
+	using MeshHandle = dod::slot_map_key64<MeshInstance>; // MeshFeature.h と同じ別名
+	struct SkinnedMeshChanges;  // ZnRenderer/RenderSceneUpdate.h
 
 	/**
 	* コンピュートスキニング(pre-skinning cache)の feature。per-instance のスキン済み頂点バッファ
@@ -125,6 +132,17 @@ namespace zen
 		/** インスタンスの読み取り(テスト用。無効ハンドルは null)。 */
 		[[nodiscard]] const SkinnedInstance* GetInstance(SkinningHandle handle) const { return _instances.get(handle); }
 
+		/**
+		* 描画シーンの更新(RenderSceneUpdate)の、スキンメッシュの節を適用する: 外す → 状態 → 選択。スキンメッシュの描画物 1 つ =
+		* MeshFeature のインスタンス(表示ジオメトリ)+ この Feature のインスタンス(スキン済みの頂点)。両方をここで作り / 外す。
+		* 資産はキーで meshSystem から引く。**ゲーム側(結線層)の入口はこれと、毎フレームの入力(ApplySkinFrame)だけ**。
+		*/
+		void ApplyChanges(const SkinnedMeshChanges& changes, MeshFeature& meshes, const RenderMeshSystem& meshSystem);
+		/** packet 経路の描画物のハンドルを引く(ApplySkinFrame が ID から辿る)。無い ID / 旧世代は false。 */
+		[[nodiscard]] bool TryGetObject(RenderObjectId id, MeshHandle& outMesh, SkinningHandle& outSkinning) const noexcept;
+		/** packet 経路で作られて生きているスキンメッシュの数(テスト・診断用)。 */
+		[[nodiscard]] size_t ObjectCount() const noexcept { return _objects.Count(); }
+
 		/** レイトレース用の今フレームの BLAS(RayTracingScene が毎フレーム 1 回求める)。 */
 		struct RayTracingBlas final
 		{
@@ -142,6 +160,14 @@ namespace zen
 		[[nodiscard]] RayTracingBlas AcquireRayTracingBlas(SkinningHandle handle, const StaticMeshRenderResource& mesh);
 
 	private:
+		/** packet 経路のスキンメッシュ 1 つが持つ内部ハンドル。 */
+		struct SkinnedObject final
+		{
+			MeshHandle mesh{};
+			SkinningHandle skinning{};
+		};
+		RenderObjectTable<SkinnedObject> _objects{}; // RenderObjectId → ハンドル
+
 		void ReleaseBuffers(SkinnedInstance& instance);
 
 		/** overflow readback リング 1 スロットの管理(提出フレームを記録し、N フレーム後に読む)。 */

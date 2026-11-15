@@ -554,7 +554,7 @@ core(`RenderSceneBinder`)側: エディタアイコンの Acquire / Update / Rel
   `RenderSceneApplier`(RenderScene が所有。`RenderScene::Applier()` / `Epoch()`)。**適用側は `ZnEngine/` を include しない**。
 - RenderIntegration: `RenderObjectIdAllocator`(core が所有。`RenderBindContext::objectIds` / `update` で binder へ)。
   `RenderSceneBinder::ApplyPendingUpdate` が同期点の末尾(`FlushChangedEntities`)・即時解放の直後(`OnEntityDestroyed` /
-  `OnComponentRemoving`)・`Reset`・dtor で packet を Applier へ渡し、台帳の同期点を締める。
+  `OnComponentRemoving`)・`Reset`・dtor で packet を適用側(当時は `RenderSceneApplier`。今は `RenderScene::ApplyUpdate`。§7-6)へ渡し、台帳の同期点を締める。
 - `LightRenderBinder` は feature を呼ばず、種類ごとの状態と外す ID を積むだけ。持つのは `RenderObjectId` のみ。
 - レビュー指摘(2026-09-21)への対応: **削除順序** = 適用順 removes → upserts 固定+解放 index は次の同期点まで保留(同 packet 内で
   再利用しない)。**scene 寿命** = `sceneEpoch` 不一致は丸ごと rejected。**sequence** = 正規 producer は単調増加(逆行は assert)、
@@ -1261,6 +1261,67 @@ Zen でこの形から外れているのは、メッシュとマテリアル(と
 - **段 4: 残りの種類**(スキンメッシュ・地形・海・デカール・散布系)。地形の同期読みと `FindTerrain` の全走査(§7-4 の X)はここ。
 - 完了の基準: 同期点の中から bridge の `Resolve*` が呼ばれない(その場で準備する経路を除く)。結線が集中するフレームでも、
   同期点の時間が entity の数に比例する小さい値になり、準備の段が予算を超えない(段 0 の数字と比べる)。RenderChecks と全テストが変わらない。
+
+### 実装の状況
+
+- **段 1 = 済**(RenderIntegrationTests `StaticMeshBinding`)。
+- **段 2a(準備を同期点の外へ)= 済(2026-11-15)**。`RenderMeshSystem` の準備の待ち行列(`EnqueuePreparation` /
+  `ProcessPreparations` = 描画フレームの頭 / `TakePreparationResults`)、`RenderResourceBridge::FindOrRequestMesh`(準備済みなら返し、
+  まだなら要求を積む。準備待ちの表が資産をピンで持つ)、要求は `MeshPrepareFramePacket`、結果は `FrameResults::preparedMeshes` →
+  `RenderSceneBinder::OnMeshPreparationResults` →「描画の準備ができた」を資産の Ready と同じ経路で流す。
+  予算 `r.AssetPrep.MaxMeshesPerFrame`(件数。既定 0 = 無制限)。
+- **段 2c(状態をキーで運ぶ)= 済(2026-11-16)**。静的メッシュの結線は Feature を呼ばない。同期点では
+  `RenderSceneUpdate` の静的メッシュの節に積むだけ: `states`(`StaticMeshState` = 資産のキー・材質の結線・姿勢・ピッキング ID・乱数の種)、
+  `transforms`(姿勢だけの変更)、`removes`、`selection`(選択中の一覧そのもの)。結線が持つのは `RenderObjectId` と、
+  送った世代の資産のピン(`boundMesh`)。
+- **適用側の形(2026-11-16。下の「適用側の形」)**: 中央の `RenderSceneApplier` をやめ、各 Feature が自分の節を適用する。
+- **段 2b(寿命)= 済(2026-11-16)**。
+  - 資産のインスタンスが消える時の通知を足した(`ResourceManager::AddDestroyedListener`。`CollectGarbage` が delete する直前。
+    Guid・型・世代)。結線層(`RenderSceneBinder`)は静的メッシュの通知を同期点まで繰り延べ、bridge に積む
+    (`QueueMeshRetire`)。フレーム駆動は `MeshRetireFramePacket`(変更)に載せ、**全 scene の更新を適用した後**に
+    `RenderMeshSystem::Retire(キー)`(BLAS は即時破棄・据え置いた TLAS は使わせない)。scene の更新(`RenderSceneUpdate`)には
+    載せない(資産の表は全 scene の共有物で、scene 宛ての変更ではない)。その場の適用は `ApplyPendingMeshRetires`。
+  - 再読み込みで静的メッシュの全世代を退役させるのをやめた(`RenderResourceBridge::InvalidateMesh` を削除)。新しい世代が
+    準備済みになるまで、古い世代で描き続ける。別の資産へ指し替えた時だけ、読めるまで描画物を外す。
+  - 準備の途中の再読み込みでも、古い世代の要求は取り消さない(準備待ちの表が資産を生かしている。結果は普通に返る)。
+  - 正本のアンロード(`UnloadUnreferenced`)でも、静的メッシュは同じ通知で世代ごとに退役する(外れたインスタンスはフレーム末に消える)。
+    `EvictUnloaded` は静的メッシュをその場では退役させない(描画物の「外す」が描画側へ適用される前に GPU 実体を外さない)。
+    スキンメッシュ・テクスチャ・材質の結線は今までどおり `EvictUnloaded` が Guid 単位で外す。
+  - 準備に失敗した世代は覚えておき、頼み直さない(待つ側が毎 tick 要求を積まない。`RenderResourceBridge::RequestMesh` が
+    `Ready / Preparing / Unavailable` を返し、World Partition のセルの準備は `Unavailable` を待たない)。
+  - 確かめた前提: BLAS は GPU 実体のポインタをキーに `RenderMeshSystem` が持ち、`Retire` で一緒に破棄される。
+    据え置いた TLAS は `InvalidateSerial` で無効になる。
+- 段 2 でまだ新しい経路に乗っていない物: `ResolveMesh` をその場で呼ぶほかの呼び手(植生・配置・バイオーム・エフェクト)。
+  GPU 実体の表は共有していて、寿命の規則(資産が消えたら退役)は同じに効く。これらは資産の Ready /
+  差し替えの通知で結び直す今の作りのままなので、古い世代の資産が消える前に新しい世代へ移っている(これらの呼び手を通すテストは無い。実機も未確認)。
+- 選択の印は、描画物を作り直しても結線が続いていれば付いたまま出る(結線が選択中の component を覚え、新しい ID で一覧を送り直す)。
+  参照を空にして結線ごと外した時は、今までどおり選択は落ちる。
+- 未確認: 実機(Sponza のプレイ・`r.FramePacket.DeferConsume` の両方)と、同期点の時間の前後比較。
+
+### 適用側の形(2026-11-16)
+
+最初の実装は、中央の `RenderSceneApplier` が全種類の ID → ハンドルの表を持ち、種類ごとの `switch` で Feature を呼んでいた。
+2 つの歪みがあった: (1) 種類が増えるたびに中央のクラスが伸びる、(2) 描画物の ID が 2 系統(ゲーム側が振る `RenderObjectId` と、
+描画側が `AcquireMesh` で返す `MeshHandle`)あり、スキンメッシュの結線と World Partition の受け手は後者を直接使っていた
+(sim と描画を重ねると、ゲーム側からは取れない番号)。次の形に直した。
+
+| 項目 | 形 |
+|---|---|
+| ゲーム側が見る ID | `RenderObjectId` だけ。空間は**種類ごと**(`RenderObjectIds` = 種類ごとの採番台帳)。ハンドル(`MeshHandle` など)は描画側の内部の物 |
+| packet | `RenderSceneUpdate` は種類ごとの節: `pointLights` / `spotLights` / `directionalLights`(`RenderObjectChanges<State>` = removes + states)、`staticMeshes`(+ transforms + selection)、`skinnedMeshes`(+ selection) |
+| 適用 | `RenderScene::ApplyUpdate` が宛先の世代と連番を確かめ、節を宣言順に各 Feature の `ApplyChanges` へ渡す。ID → ハンドルの表(`RenderObjectTable`)は Feature が持つ。`RenderSceneApplier` は削除 |
+| スキンメッシュ | 作る / 外す / 資産の差し替えは `SkinnedMeshState`(`SkinningFeature::ApplyChanges` が MeshFeature のインスタンスとスキニングのインスタンスを両方作る)。毎フレームの入力(`SkinFrameEntry`)は同じ ID で指し、結線は描画シーンを読まない(GPU 実体への参照は結線が持つ) |
+| World Partition の受け手 | `StaticMeshComponent` の結線と同じ節・同じ台帳を使う。`PrepareCell` がメッシュの GPU への準備まで待ち、`AddCell` / `RemoveCell` は packet に積むだけ |
+| 守り方 | presubmit の規則 `render-integration-no-feature-handle-api`: `RenderIntegration/` から Feature のハンドルの入口を呼ぶ行を拒否する |
+
+残っている物:
+- ハンドルの入口(`AcquireMesh` など)は公開のまま。描画側のほかの Feature(植生・海・川・地形)と RendererTests が使うため。
+  ゲーム側から呼ばせない事は、型ではなく presubmit の規則で守っている。
+- Feature の内部のインスタンスの置き場は `MeshHandle` で引く slot map のまま(メッシュレット・レイトレが使う)。表は 1 段残るが、
+  Feature の中に閉じている。
+- `PreviewScene` のキーライトは `AcquireLight` を直接呼んでいる(既存。規則は追加行だけに当たるので通る)。
+- スキンメッシュの GPU 実体は、まだ同期点の中で作る(準備を外へ出すのは段 4)。再読み込みも Guid 単位の即時回収のまま。
+- スキンメッシュの結線を通しで確かめるテストは無い(適用側は RendererTests `SkinFrameUpdate.EntriesAreThisFramesValues`)。
 
 ### 決める事項
 

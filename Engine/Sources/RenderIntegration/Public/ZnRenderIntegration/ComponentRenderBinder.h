@@ -84,13 +84,33 @@ namespace zen
 		size_t _live{ 0 };
 	};
 
+	/** 種類ごとの採番台帳(RenderObjectId の空間は種類ごと = 描画側の Feature ごとの表と同じ index 空間)。 */
+	struct RenderObjectIds final
+	{
+		RenderObjectIdAllocator pointLights{};
+		RenderObjectIdAllocator spotLights{};
+		RenderObjectIdAllocator directionalLights{};
+		RenderObjectIdAllocator staticMeshes{};   // StaticMeshComponent の結線と、World Partition の静的ジオメトリの受け手が共有する
+		RenderObjectIdAllocator skinnedMeshes{};
+
+		/** 同期点の締め(packet の適用後に core が呼ぶ)。 */
+		void CommitSyncPoint()
+		{
+			pointLights.CommitSyncPoint();
+			spotLights.CommitSyncPoint();
+			directionalLights.CommitSyncPoint();
+			staticMeshes.CommitSyncPoint();
+			skinnedMeshes.CommitSyncPoint();
+		}
+	};
+
 	/**
 	* binder が結線に使う共有サービス群(core が所有し、binder の生成時に渡す。binder の寿命中は有効)。
 	* binder は World / RenderScene / ResourceManager / bridge を**ここからだけ**引く。
 	*
 	* **update / objectIds**(所有 packet 経路。§7-4): 移行済みの binder は feature を直接呼ばず、
-	* `update` に Upsert / Remove を積み、`objectIds` で採番した RenderObjectId で描画物を指す。
-	* core が同期点の末尾(と即時解放の直後)に `update` を RenderScene の Applier へ渡す。
+	* `update` の自分の種類の節に状態 / 外す ID を積み、`objectIds` の自分の種類の台帳で採番した RenderObjectId で描画物を指す。
+	* core が同期点の末尾(と即時解放の直後)に `update` を RenderScene::ApplyUpdate へ渡す。
 	*/
 	struct RenderBindContext final
 	{
@@ -100,7 +120,7 @@ namespace zen
 		RenderResourceBridge& bridge;
 		PickingIdTable& picking;
 		RenderSceneUpdate& update;
-		RenderObjectIdAllocator& objectIds;
+		RenderObjectIds& objectIds;
 	};
 
 	/**

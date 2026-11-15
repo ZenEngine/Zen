@@ -3,7 +3,7 @@
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include "Binders/BinderCommon.h" // LogRenderSceneBinder(extern 宣言)
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneApplier.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
@@ -60,6 +60,21 @@ namespace zen
 			event.typeId = typeId;
 			_pendingAssetEvents.push_back(std::move(event));
 		});
+		// 資産の 1 世代が消えた = その世代の GPU 実体を退役させる(同期点で bridge に積む。§7-6)。
+		_resourceDestroyedToken = _resources.AddDestroyedListener(
+			[this](const ResourceId& id, AssetTypeId typeId, uint32_t generation)
+		{
+			if (typeId != ResStaticMesh::kTypeId)
+			{
+				return; // 今、資産の寿命に GPU 実体を合わせているのは静的メッシュだけ
+			}
+			PendingAssetEvent event{};
+			event.kind = PendingAssetEvent::Kind::Destroyed;
+			event.guid = id.value;
+			event.typeId = typeId;
+			event.generation = generation;
+			_pendingAssetEvents.push_back(std::move(event));
+		});
 	}
 
 	RenderSceneBinder::~RenderSceneBinder()
@@ -67,6 +82,7 @@ namespace zen
 		_resources.RemoveReadyListener(_resourceReadyToken);
 		_resources.RemoveFailedListener(_resourceFailedToken);
 		_resources.RemoveUnloadListener(_resourceUnloadToken);
+		_resources.RemoveDestroyedListener(_resourceDestroyedToken);
 		_world.UnsubscribeChanges(*this);
 		_world.RemoveObserver(*this);
 		const RenderSceneBarrierScope barrier{}; // 結線の破棄 = 描画側の所有物の寿命操作(描画の連鎖が終わってから)
@@ -80,7 +96,7 @@ namespace zen
 		if (!_pendingUpdate.IsEmpty())
 		{
 			_pendingUpdate.sequence = ++_updateSequence;
-			const RenderSceneUpdateResult result{ _scene.Applier().Apply(_pendingUpdate) };
+			const RenderSceneUpdateResult result{ _scene.ApplyUpdate(_pendingUpdate) };
 			ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
 			_pendingUpdate.Clear();
 		}
@@ -243,7 +259,8 @@ namespace zen
 		// GPU 実体キャッシュの retire(新結線は Ready 通知で完成する)。
 		// テクスチャは全世代 retire(新世代は Guid+世代キーで次の Resolve が再常駐する。VRAM 即時回収)。
 		_bridge.InvalidateTexture(guid);
-		(void)_bridge.InvalidateMesh(guid);
+		// 静的メッシュはここで捨てない: GPU 実体は世代ごとで、新しい世代が使えるようになるまで古い世代で描き続ける。
+		// 古い世代は、使う側がピンを放して資産が消えた時に退役する(Kind::Destroyed。§7-6)。
 		(void)_bridge.InvalidateSkinnedMesh(guid);
 		// 地形は「置き換え予定」にするだけ(ResourceGenerationSwap.md §2.6): 旧世代は保持者(インスタンス / 編集セッション /
 		// 植生の結線)が新世代へ付け替えるまで描画・編集に使い続け、保持 0 になった世代からフレーム末に退役する。
@@ -431,6 +448,11 @@ namespace zen
 				const RenderAssetChange change{ RenderAssetChange::Kind::Ready, event.guid, event.typeId };
 				ResyncAffectedEntities(Span<const RenderAssetChange>{ &change, 1 });
 			}
+			else if (event.kind == PendingAssetEvent::Kind::Destroyed)
+			{
+				// 消えた世代の GPU 実体の退役を積む(退役させるのは、描画物の差し替え / 取り外しが描画側へ適用された後)。
+				_bridge.QueueMeshRetire(RenderAssetKey{ event.guid, event.generation });
+			}
 			else if (event.kind == PendingAssetEvent::Kind::Unloaded)
 			{
 				// 外れた資産は誰も使っていない(参照 0・依存元なし)。GPU 実体を退役させ、念のため参照している結線を引き直す
@@ -466,6 +488,7 @@ namespace zen
 		if (apply == SyncPointApply::Immediate)
 		{
 			ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
+			_bridge.ApplyPendingMeshRetires(); // 消えた世代の GPU 実体の退役(scene の更新の後)
 		}
 		// Deferred: 積んだまま残す。フレーム駆動側が TakePendingUpdate → フレームパケット → 適用 → CompleteUpdate。
 	}

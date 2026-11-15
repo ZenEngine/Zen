@@ -78,6 +78,15 @@ namespace zen
 		* 同期点の中で呼んでも、Deferred なら GPU の生成は走らない。
 		*/
 		[[nodiscard]] const StaticMeshRenderResource* FindOrRequestMesh(const ResStaticMesh& mesh);
+		/** メッシュの GPU への準備の状態(待つ側が「待てば来るか」を見分ける)。 */
+		enum class MeshReadiness : uint8_t
+		{
+			Ready,       // 準備済み(FindOrRequestMesh が実体を返す)
+			Preparing,   // 要求済み・結果待ち(待てば Ready か Unavailable になる)
+			Unavailable, // 準備できない(描画データなし・CPU の中身が無い・生成に失敗)。待っても来ない
+		};
+		/** FindOrRequestMesh と同じく、まだなら準備を要求する。返すのは状態(World Partition のセルの準備が、待つかどうかを決める)。 */
+		[[nodiscard]] MeshReadiness RequestMesh(const ResStaticMesh& mesh);
 		/** 積んだ準備の要求を out へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
 		bool TakePendingMeshPreparations(std::vector<RenderMeshSystem::PrepareRequest>& out);
 		/**
@@ -85,6 +94,16 @@ namespace zen
 		* できた物は CPU の bulk を捨てる。準備ができた資産の Guid を outReady へ足す(呼び手が結び直しの通知にする)。
 		*/
 		void CompleteMeshPreparations(Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady);
+		/**
+		* 静的メッシュの 1 世代の GPU 実体の退役を積む(その世代の資産がゲーム側で消えた。§7-6)。その場では退役させない:
+		* その世代を使っていた描画物の差し替え / 取り外しが描画側へ適用された後に退役させる
+		* (フレーム駆動 = TakePendingMeshRetires → MeshRetireFramePacket。その場の適用 = ApplyPendingMeshRetires)。
+		*/
+		void QueueMeshRetire(const RenderAssetKey& key);
+		/** 積んだ退役を out へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
+		bool TakePendingMeshRetires(std::vector<RenderAssetKey>& out);
+		/** 積んだ退役をその場で行う(プレビュー・テスト・ツール。scene の更新を適用した後に呼ぶ)。 */
+		void ApplyPendingMeshRetires();
 		/** 準備を要求して結果を待っている資産の数(テスト・診断用)。 */
 		[[nodiscard]] size_t PreparingMeshCount() const noexcept { return _preparingMeshes.size(); }
 
@@ -151,7 +170,9 @@ namespace zen
 		[[nodiscard]] MeshMaterialBinding FallbackMaterial() const;
 
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
-		bool InvalidateMesh(const Guid& guid);
+		// 静的メッシュに reload の即時回収は無い: GPU 実体は世代ごとで、その世代の資産が消えた時に退役する
+		// (QueueMeshRetire → MeshRetireFramePacket → RenderMeshSystem::Retire。§7-6)。
+		/** スキンメッシュの全世代を retire する(静的メッシュには触れない)。 */
 		bool InvalidateSkinnedMesh(const Guid& guid);
 		/**
 		* 地形の reload: 常駐中の全世代を「置き換え予定」にする(RenderTerrainSystem::Supersede)。旧世代は保持者が
@@ -166,7 +187,7 @@ namespace zen
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 		/**
-		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: メッシュ(全世代・BLAS)・テクスチャ(全世代。置き換え待ちを作らない)・
+		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: スキンメッシュ(全世代)・テクスチャ(全世代。置き換え待ちを作らない)・
 		* 材質の結線(旧い組を残さない)。GPU 実体の破棄は既存の退役の順(RenderSystem::EndRenderFrame の DrainRetired → RHI のフェンス)。
 		*/
 		void EvictUnloaded(const Guid& guid);
@@ -212,8 +233,6 @@ namespace zen
 	private:
 		/** retire される地形実体をこのシーンの保持者から外す(RenderTerrainSystem のリスナー)。 */
 		void ReleaseTerrainHolders(const TerrainRenderResource& terrain);
-		/** この Guid のメッシュの準備の要求を取り下げる(差し替わる / 外れる資産)。 */
-		void DropMeshPreparations(const Guid& guid);
 		struct TerrainPrepareJob;
 		/** 読み終えたジョブから GPU 実体を作る(メインスレッド: 層テクスチャ解決 + Resolve)。 */
 		[[nodiscard]] const TerrainRenderResource* CreateTerrainFromJob(TerrainPrepareJob& job);
@@ -249,6 +268,9 @@ namespace zen
 		// メッシュの準備(§7-6)。
 		MeshPreparation _meshPreparation{ MeshPreparation::Immediate };
 		std::vector<RenderMeshSystem::PrepareRequest> _pendingMeshRequests{}; // 積んだ要求(TakePendingMeshPreparations が引き取るまで)
+		std::vector<RenderAssetKey> _pendingMeshRetires{};                    // 積んだ退役(TakePendingMeshRetires / ApplyPendingMeshRetires まで)
+		// 準備に失敗した世代(同じ世代は頼み直さない = 待つ側が毎 tick 要求を積まない。その世代の資産が消えたら忘れる)。
+		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedMeshPreparations{};
 		/**
 		* 準備を要求して結果を待っている資産のピン(準備待ちの表)。準備は CPU のデータを読むので、結果が返るまで資産を生かす
 		* (結線が先に参照を放しても消えない)。外すのはゲーム側(CompleteMeshPreparations)= 参照 0 の処理をメインスレッドに保つ。

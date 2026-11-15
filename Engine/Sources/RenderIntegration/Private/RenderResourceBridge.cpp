@@ -117,9 +117,9 @@ namespace zen
 		{
 			return resource; // 準備済み(ほかの scene の結線が先に頼んだ場合も含む)
 		}
-		if (_preparingMeshes.contains(key))
+		if (_preparingMeshes.contains(key) || _failedMeshPreparations.contains(key))
 		{
-			return nullptr; // 要求済み・結果待ち
+			return nullptr; // 要求済み・結果待ち / この世代は準備に失敗した(頼み直さない)
 		}
 		const RenderMeshView* const data{ mesh.MeshData() };
 		if (data == nullptr || !data->hasRenderData)
@@ -153,6 +153,17 @@ namespace zen
 		return nullptr;
 	}
 
+	RenderResourceBridge::MeshReadiness RenderResourceBridge::RequestMesh(const ResStaticMesh& mesh)
+	{
+		if (FindOrRequestMesh(mesh) != nullptr)
+		{
+			return MeshReadiness::Ready;
+		}
+		// 上の呼び出しが要求を積んだ(または前から結果待ち)なら準備中。それ以外は、待っても来ない。
+		return _preparingMeshes.contains(RenderAssetKey{ mesh.SourceGuid(), mesh.Generation() })
+			? MeshReadiness::Preparing : MeshReadiness::Unavailable;
+	}
+
 	bool RenderResourceBridge::TakePendingMeshPreparations(std::vector<RenderMeshSystem::PrepareRequest>& out)
 	{
 		if (_pendingMeshRequests.empty())
@@ -165,6 +176,32 @@ namespace zen
 		}
 		_pendingMeshRequests.clear();
 		return true;
+	}
+
+	void RenderResourceBridge::QueueMeshRetire(const RenderAssetKey& key)
+	{
+		_failedMeshPreparations.erase(key);
+		_pendingMeshRetires.push_back(key);
+	}
+
+	bool RenderResourceBridge::TakePendingMeshRetires(std::vector<RenderAssetKey>& out)
+	{
+		if (_pendingMeshRetires.empty())
+		{
+			return false;
+		}
+		out.insert(out.end(), _pendingMeshRetires.begin(), _pendingMeshRetires.end());
+		_pendingMeshRetires.clear();
+		return true;
+	}
+
+	void RenderResourceBridge::ApplyPendingMeshRetires()
+	{
+		for (const RenderAssetKey& key : _pendingMeshRetires)
+		{
+			(void)_renderMeshes.Retire(key);
+		}
+		_pendingMeshRetires.clear();
 	}
 
 	void RenderResourceBridge::CompleteMeshPreparations(const Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady)
@@ -187,6 +224,7 @@ namespace zen
 			{
 				ZEN_LOG(LogRenderResourceBridge, Warning, u8"メッシュの GPU への準備ができませんでした(描かれません): {Guid} 世代 {Generation}",
 					result.key.id.ToString(), result.key.generation);
+				_failedMeshPreparations.emplace(result.key, true);
 			}
 			_preparingMeshes.erase(it); // ピンを外す(ゲーム側 = 参照 0 の処理はメインスレッド)
 		}
@@ -484,16 +522,9 @@ namespace zen
 		return _materials->Fallback();
 	}
 
-	bool RenderResourceBridge::InvalidateMesh(const Guid& guid)
-	{
-		// static/skinned 共通の全世代 retire(所有者=RenderMeshSystem)。skinned 専用口は互換のため残す。
-		DropMeshPreparations(guid);
-		return _renderMeshes.Invalidate(guid);
-	}
-
 	bool RenderResourceBridge::InvalidateSkinnedMesh(const Guid& guid)
 	{
-		return _renderMeshes.Invalidate(guid);
+		return _renderMeshes.InvalidateSkinned(guid);
 	}
 
 	bool RenderResourceBridge::InvalidateMaterialBinding(const Guid& guid)
@@ -575,18 +606,11 @@ namespace zen
 		_materials->MarkDynamicInstancesUsingTexture(texture);
 	}
 
-	void RenderResourceBridge::DropMeshPreparations(const Guid& guid)
-	{
-		// この Guid の準備の要求を取り下げる(差し替わる / 外れる資産)。まだ渡していない要求は捨て、ピンを外す。
-		// 渡し済みの要求は RenderMeshSystem::Invalidate が取り消す(届く結果は、表に無いので無視される)。
-		std::erase_if(_pendingMeshRequests, [&guid](const RenderMeshSystem::PrepareRequest& request) { return request.key.id == guid; });
-		std::erase_if(_preparingMeshes, [&guid](const auto& entry) { return entry.first.id == guid; });
-	}
-
 	void RenderResourceBridge::EvictUnloaded(const Guid& guid)
 	{
-		DropMeshPreparations(guid);
-		(void)_renderMeshes.Invalidate(guid);
+		// 静的メッシュはここで退役させない: 外れた資産のインスタンスはフレーム末に消え、その通知で世代ごとに退役する
+		// (QueueMeshRetire。描画物の「外す」が描画側へ適用された後になる)。準備待ちの資産はピンがあるので、そもそも外れない。
+		(void)_renderMeshes.InvalidateSkinned(guid);
 		_renderTextures.Invalidate(guid);
 		_materials->Evict(guid);
 	}

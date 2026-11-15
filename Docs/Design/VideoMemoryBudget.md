@@ -298,7 +298,8 @@ Runtime Virtual Texture を含む)にも対応する。テクスチャ単位の�
   - 検証: EngineTests `ReloadServesPreviousGenerationUntilNewIsReadyAndOnFailure`、RendererTests
     `SupersededGenerationWaitsForHoldsAndSuccessorResidency`、実機 Sponza(`asset.reload <guid> [新パス]` 開発コマンドでカーテンの
     テクスチャを再ロード: 直後は「旧い組で描きます」→ 約 0.3 秒で「新しい結線を採用」。存在しないパスで失敗させても既定の材質へ落ちない)。
-  - 対象外(未対応): メッシュ自身の再ロードは従来どおり(`InvalidateMesh` で GPU 実体を即時に退役 → 旧世代を描き直す)。
+  - 静的メッシュ自身の再ロードも、新しい世代が使えるまで旧世代で描く(2026-11-16。GPU 実体は世代ごとで、その世代の資産が
+    消えた時に退役する。`RenderThread_WorldPartition_FastGeo_Review.md` §7-6)。スキンメッシュは従来どおり即時に退役。
 - **ゲート・先読みの接続(残件 2・2026-09-29)**:
   - **ショット切り替え**: 実行時のショット切り替え = CameraDirector のカット(`Cut` / C# `Camera.Cut` / `camera.cut`)。ランタイムの
     シーケンス再生器はまだ無い(`SequenceEvaluation` は純関数のみ)ので、シーケンスのショット表からの先読みは**未接続**。

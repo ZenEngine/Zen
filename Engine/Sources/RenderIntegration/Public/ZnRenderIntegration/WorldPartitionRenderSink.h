@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
-#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 
 #include <memory>
 #include <unordered_map>
@@ -13,12 +13,13 @@ namespace zen
 
 	/**
 	* World Partition の静的ジオメトリ(Entity を作らない個体)を描画へ登録する受け手(FastGeo 相当。Docs/Design/WorldPartition.md §14.6)。
-	* StaticMeshComponent の結線と同じ境界(MeshFeature の AcquireMesh / ReleaseMesh、マテリアルの解決規則 ResolveSlotMaterials)を通す
-	* = 描画の内部にこの経路専用の分岐は無い。メッシュの個体なのでレイトレーシングの TLAS(MeshFeature::Instances)にも入る。
+	* StaticMeshComponent の結線と同じ経路(所有 packet = RenderSceneUpdate の StaticMeshState / removes、マテリアルの解決規則
+	* ResolveSlotMaterials)を通す = 描画シーンへは直接書かない。描画の内部にこの経路専用の分岐は無い。メッシュの個体なので
+	* レイトレーシングの TLAS(MeshFeature::Instances)にも入る。
 	*
-	* - PrepareCell: メッシュとマテリアルが使えるまで待つ(初回はロードを要求する)。揃ったら true
-	* - AddCell: 同期窓の中で AcquireMesh(準備済みなので失敗しない)
-	* - RemoveCell: ReleaseMesh。ReleaseCell: 準備の結果を捨てる
+	* - PrepareCell: メッシュとマテリアルが使えて、メッシュの GPU への準備が済むまで待つ(初回はロードを要求する)。揃ったら true
+	* - AddCell: 個体の状態を結線層の packet に積む(描画に出るのは、次の同期点の packet が適用された後)
+	* - RemoveCell: 「外す」を積む。ReleaseCell: 準備の結果(資産のピン)を捨てる
 	* 対象外(今の段): ピッキング id(Entity が無いので選択の対象外)・ホットリロードへの追従(cooked の実行で使う経路)。
 	*/
 	class ZNRENDERINTEGRATION_API WorldPartitionRenderSink final : public wp::IStaticGeometrySink
@@ -40,6 +41,8 @@ namespace zen
 
 	private:
 		struct CellBinding;
+		/** セルの個体の「外す」を積み、ID を返す。 */
+		void RemoveObjects(CellBinding& binding);
 
 		WorldRenderAttachment& _attachment;
 		std::unordered_map<uint32_t, std::unique_ptr<CellBinding>> _cells{};

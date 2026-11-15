@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
-#include <ZnRenderer/MeshFeature.h>
-#include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/RenderSceneUpdate.h> // RenderObjectId
+#include <ZnRenderer/SkinningFeature.h>   // SkinningPaletteRecord
 #include <ZnCore/Math/Vector3.h>
 #include <cstdint>
 #include <vector>
@@ -19,8 +19,7 @@ namespace zen
 	*/
 	struct SkinFrameEntry final
 	{
-		SkinningHandle skinning{};
-		MeshHandle mesh{};
+		RenderObjectId object{};       // スキンメッシュの描画物(SkinnedMeshState で作った物。適用側がハンドルへ引く。無い ID は飛ばす)
 		uint32_t lod{ 0 };             // 今フレームの離散 LOD(表示ジオメトリとスキニング)
 		bool posed{ false };           // true = palettes[paletteOffset, +paletteCount) が今フレームのポーズ / false = ポーズの供給なし(変形なし)
 		uint32_t paletteOffset{ 0 };

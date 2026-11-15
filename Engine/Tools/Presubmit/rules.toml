@@ -308,6 +308,31 @@ unless = '-Encoding\b'
 hit = ["$lines = Get-Content $log", "Get-Content -LiteralPath $p -Raw"]
 miss = ["$lines = Get-Content $log -Encoding UTF8", "# Get-Content には -Encoding を付ける"]
 
+# ---- 結線層(ゲーム側)→ 描画シーン -----------------------------------------------------------------------------------
+
+[[rule]]
+id = "render-integration-no-feature-handle-api"
+message = "結線層から Feature のハンドルの入口(AcquireMesh / SetMesh / ReleaseMesh / AcquireLight …)を呼ばない。RenderSceneUpdate の節に状態と外す ID を積む(適用は RenderScene::ApplyUpdate → 各 Feature の ApplyChanges)(RenderThread_WorldPartition_FastGeo_Review.md §7-6)"
+extensions = [".h", ".cpp"]
+paths = ["Engine/Sources/RenderIntegration/**"]
+view = "code"
+pattern = '(?:Get(?:Mesh|PointLight|SpotLight|DirectionalLight|Skinning)Feature\(\)|\b_?(?:mesh|skinning|pointLight|spotLight|directionalLight)Feature\b)\s*\.\s*(?:AcquireMesh|SetMesh|SetTransform|ReleaseMesh|SetSelected|ClearSelection|SetPickingId|SetInstanceRandomSeed|AcquireLight|UpdateLight|ReleaseLight|Acquire|Release|SetLod)\b'
+hit = [
+    "binding.mesh = _meshFeature.AcquireMesh(*resource, std::move(materials.slots), state.transform);",
+    "_attachment.Scene().GetMeshFeature().ReleaseMesh(handle);",
+    "scene.GetPointLightFeature().UpdateLight(handle, record, castShadows);",
+    "_skinningFeature.Release(binding.skinning);",
+    "_context.scene.GetMeshFeature().ClearSelection();",
+]
+miss = [
+    "_context.update.staticMeshes.states.push_back(std::move(meshState));",
+    "meshState.randomSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw);",
+    "for (const MeshInstance& instance : scene.GetMeshFeature().Instances())",
+    "render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());",
+    "// GetMeshFeature().AcquireMesh は呼ばない",
+    "_context.objectIds.staticMeshes.Release(binding.object);",
+]
+
 # ---- 文字コード(既知のテキスト拡張子)-------------------------------------------------------------------------------------
 
 [[rule]]

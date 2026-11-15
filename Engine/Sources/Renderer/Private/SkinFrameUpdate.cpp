@@ -1,4 +1,5 @@
 #include <ZnRenderer/SkinFrameUpdate.h>
+#include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnCore/Containers/Span.h>
@@ -16,10 +17,17 @@ namespace zen
 		skinning.BeginFrame(update.frameIndex); // ping-pong の入れ替え(スキンメッシュが無くても毎フレーム)
 		for (const SkinFrameEntry& entry : update.entries)
 		{
-			const SkinnedInstance* const instance{ skinning.GetInstance(entry.skinning) };
+			// ID → メッシュとスキニングのインスタンス(scene の更新が先に適用されている = 今フレームに作られた物も引ける)。
+			MeshHandle meshHandle{};
+			SkinningHandle skinningHandle{};
+			if (!skinning.TryGetObject(entry.object, meshHandle, skinningHandle))
+			{
+				continue; // まだ作られていない / もう外れた描画物宛て
+			}
+			const SkinnedInstance* const instance{ skinning.GetInstance(skinningHandle) };
 			if (instance == nullptr || instance->source == nullptr)
 			{
-				continue; // 入力を作った後に外れた(同じ同期点の中では起きない。防御)
+				continue;
 			}
 			// LOD: 入力は今フレームの値。今の LOD と違うときだけ、表示ジオメトリ(頂点/インデックス/メッシュレット/submesh)と
 			// スキニングを同時に切り替える。マテリアルの結線は全 LOD で共有なので、メッシュのインスタンスが持つ物を使い回す。
@@ -27,26 +35,26 @@ namespace zen
 			const uint32_t lod{ entry.lod < lodCount ? entry.lod : lodCount - 1 };
 			if (lod != instance->lodIndex)
 			{
-				if (const MeshInstance* const meshInstance{ meshes.TryGetInstance(entry.mesh) })
+				if (const MeshInstance* const meshInstance{ meshes.TryGetInstance(meshHandle) })
 				{
 					std::vector<MeshMaterialBinding> slotMaterials{ meshInstance->slotMaterials };
-					meshes.SetMesh(entry.mesh, instance->source->LodBase(lod), std::move(slotMaterials));
+					meshes.SetMesh(meshHandle, instance->source->LodBase(lod), std::move(slotMaterials));
 				}
-				skinning.SetLod(entry.skinning, lod);
+				skinning.SetLod(skinningHandle, lod);
 			}
 			// パレット: ポーズがあれば設定。無ければ「変形なし」へ戻す(前のフレームまでポーズがあったときだけ書く)。
 			if (entry.posed)
 			{
-				skinning.SetPalette(entry.skinning,
+				skinning.SetPalette(skinningHandle,
 					Span<const SkinningPaletteRecord>{ update.palettes.data() + entry.paletteOffset, entry.paletteCount });
 			}
 			else
 			{
-				skinning.ClearPalette(entry.skinning);
+				skinning.ClearPalette(skinningHandle);
 			}
-			skinning.SetFrameBounds(entry.skinning, entry.windowCenter, entry.windowRadius);
-			const SkinningFeature::FrameState frameState{ skinning.GetFrameState(entry.skinning) };
-			meshes.SetSkinnedFrameState(entry.mesh, frameState.curSrv, frameState.prevSrv, entry.boundsCenter, entry.boundsRadius, entry.skinning);
+			skinning.SetFrameBounds(skinningHandle, entry.windowCenter, entry.windowRadius);
+			const SkinningFeature::FrameState frameState{ skinning.GetFrameState(skinningHandle) };
+			meshes.SetSkinnedFrameState(meshHandle, frameState.curSrv, frameState.prevSrv, entry.boundsCenter, entry.boundsRadius, skinningHandle);
 		}
 		return true;
 	}

@@ -310,6 +310,10 @@ namespace zen
 				continue; // 正本はマネージャがピンしている(参照ゼロでも生かす)
 			}
 			_allLive.erase(resource);
+			for (auto& [token, listener] : _destroyedListeners)
+			{
+				listener(ResourceId{ resource->SourceGuid() }, resource->TypeId(), resource->Generation());
+			}
 			delete resource;
 		}
 	}
@@ -637,6 +641,18 @@ namespace zen
 	void ResourceManager::RemoveUnloadListener(uint32_t token)
 	{
 		std::erase_if(_unloadListeners, [token](const auto& entry) { return entry.first == token; });
+	}
+
+	uint32_t ResourceManager::AddDestroyedListener(ResourceDestroyedFn listener)
+	{
+		const uint32_t token{ _nextListenerToken++ };
+		_destroyedListeners.emplace_back(token, std::move(listener));
+		return token;
+	}
+
+	void ResourceManager::RemoveDestroyedListener(uint32_t token)
+	{
+		std::erase_if(_destroyedListeners, [token](const auto& entry) { return entry.first == token; });
 	}
 
 	void ResourceManager::CollectHardClosure(const Guid& id, std::vector<Guid>& outClosure) const

@@ -1,8 +1,7 @@
 #include "BinderCommon.h"
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/MeshFeature.h>
-#include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/MeshFeature.h> // InstanceRandomSeedFrom
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
@@ -27,16 +26,18 @@ namespace zen
 			u8"スキンメッシュ離散LOD強制: -1=自動(画面被覆率) 0..=固定");
 
 		/**
-		* SkinnedMeshComponent → MeshFeature(base ジオメトリ)+ SkinningFeature(スキン済み VB×2+palette)。
-		* 毎フレーム(BeginFrame)でポーズ palette・swept 境界・離散 LOD を確定し、スキン済み SRV を MeshFeature へ差し込む。
+		* SkinnedMeshComponent → 描画シーンのスキンメッシュ(所有 packet 経路)。**feature を呼ばない・描画シーンを読まない**:
+		*  - 同期点(Sync): 「今の状態」(RenderSceneUpdate の SkinnedMeshState = 資産のキー・材質の結線・姿勢)と外す ID を積む。
+		*    適用側(SkinningFeature::ApplyChanges)が MeshFeature(base ジオメトリ)+ SkinningFeature(スキン済み VB×2 + palette)を作る。
+		*  - 毎フレーム(BeginFrame): ポーズ palette・swept 境界・離散 LOD を求めて、同じ ID 宛ての入力(SkinFrameUpdate)に積む。
+		* 持つのは RenderObjectId・送った世代の資産のピン・GPU 実体への読み取り用の参照(境界・LOD・joint の表を読む)。
+		* スキンメッシュの GPU 実体は、まだ同期点の中で作る(準備を同期点の外へ出すのは §7-6 の段 4)。
 		*/
 		class SkinnedMeshRenderBinder final : public IComponentRenderBinder
 		{
 		public:
 			explicit SkinnedMeshRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _meshFeature{ context.scene.GetMeshFeature() }
-				, _skinningFeature{ context.scene.GetSkinningFeature() }
 			{
 			}
 
@@ -90,11 +91,8 @@ namespace zen
 				const SkinnedMeshRenderResource* resource{ mesh ? _context.bridge.ResolveSkinnedMesh(*mesh) : nullptr };
 				if (resource == nullptr)
 				{
-					// 未解決(参照はあるがロード/GPU 化未完)。取得済みの handle は外して再試行を待つ。
-					_meshFeature.ReleaseMesh(binding.mesh);
-					_skinningFeature.Release(binding.skinning);
-					binding.mesh = MeshHandle{};
-					binding.skinning = SkinningHandle{};
+					// 未解決(参照はあるがロード/GPU 化未完)。描画物は外して再試行を待つ。
+					ReleaseObject(binding);
 					binding.unresolved = true;
 					return ComponentSyncResult::Tracked;
 				}
@@ -112,40 +110,33 @@ namespace zen
 					ResolveSlotMaterials(_context, slotCount, component.OverrideMaterials(), mesh->DefaultMaterials()) };
 				binding.unresolved = unresolved || materials.unresolved;
 				binding.materialIds = std::move(materials.materialIds);
-				// Sync 直後の表示とスキニングは LOD0(下の AcquireMesh / SetMesh + SetLod(0))。LOD の選択は毎フレーム BeginFrame が
-				// 視点から求めて「今フレームの LOD」として渡し、切り替えは適用側が今の状態と比べて行う。
+				// 適用の直後の表示とスキニングは LOD0。LOD の選択は毎フレーム BeginFrame が視点から求めて「今フレームの LOD」として
+				// 渡し、切り替えは適用側が今の状態と比べて行う。
 
-				if (binding.mesh == MeshHandle{})
+				const bool created{ !binding.object.IsValid() };
+				if (created)
 				{
-					// MeshFeature には base(頂点/メッシュレット)を登録し、スキン済み SRV は毎フレーム
-					// BeginFrame が差し込む(vertexBufferSrv 差し替えの一点接続)。
-					binding.mesh = _meshFeature.AcquireMesh(resource->Base(), std::move(materials.slots), state.transform);
-					binding.skinning = _skinningFeature.Acquire(resource);
+					binding.object = _context.objectIds.skinnedMeshes.Allocate();
 					if (binding.pickingId == 0)
 					{
 						binding.pickingId = _context.picking.Allocate(state.entityRaw);
 					}
-					_meshFeature.SetPickingId(binding.mesh, binding.pickingId);
-					// Per-Instance Random の種 = entity から(同じ entity は作り直しても同じ値。永続化はレベルの読み順に依存 = MaterialObjectContext.md §3.2)。
-					_meshFeature.SetInstanceRandomSeed(binding.mesh, MeshFeature::InstanceRandomSeedFrom(state.entityRaw));
 				}
-				else
+				// 今の状態を丸ごと積む(適用側は「無ければ作り、あれば置き換える」。資産の差し替えではスキニングの source も作り直す)。
+				SkinnedMeshState meshState{};
+				meshState.object = binding.object;
+				meshState.mesh = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
+				meshState.materials = std::move(materials.slots);
+				meshState.transform = state.transform;
+				meshState.pickingId = binding.pickingId;
+				// Per-Instance Random の種 = entity から(同じ entity は作り直しても同じ値。永続化はレベルの読み順に依存 = MaterialObjectContext.md §3.2)。
+				meshState.randomSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw);
+				_context.update.skinnedMeshes.states.push_back(std::move(meshState));
+				binding.resource = resource;
+				binding.boundMesh = mesh; // 送った世代を生かす
+				if (created && IsSelected(componentHandle))
 				{
-					_meshFeature.SetMesh(binding.mesh, resource->Base(), std::move(materials.slots));
-					_meshFeature.SetTransform(binding.mesh, state.transform);
-					// メッシュ差し替え(hot-reload の新世代)は SkinningFeature の source ごと作り直す —
-					// weight/inverseBind/頂点容量は source 所有で、SetLod だけでは旧メッシュのスキン定義で
-					// 新ジオメトリを変形してしまう。Acquire は palette=identity で初期化される。
-					const SkinnedInstance* instance{ _skinningFeature.GetInstance(binding.skinning) };
-					if (instance == nullptr || instance->source != resource)
-					{
-						_skinningFeature.Release(binding.skinning);
-						binding.skinning = _skinningFeature.Acquire(resource);
-					}
-					else
-					{
-						_skinningFeature.SetLod(binding.skinning, 0); // 表示(LOD0)とスキニングの整合
-					}
+					EmitSelection(); // 選択中の component の描画物を作り直した: 新しい ID で選択を送り直す
 				}
 				return ComponentSyncResult::Tracked;
 			}
@@ -157,17 +148,21 @@ namespace zen
 				{
 					return;
 				}
-				ReleaseHandles(it->second);
+				ReleaseObject(it->second);
+				_context.picking.Free(it->second.pickingId);
 				_bindings.erase(it);
+				std::erase(_selected, componentHandle.serial);
 			}
 
 			void ReleaseAll() override
 			{
 				for (auto& [componentHandle, binding] : _bindings)
 				{
-					ReleaseHandles(binding);
+					ReleaseObject(binding);
+					_context.picking.Free(binding.pickingId);
 				}
 				_bindings.clear();
+				_selected.clear();
 			}
 
 			void CollectAffectedEntities(const RenderAssetChange& change, std::vector<uint64_t>& out) override
@@ -183,19 +178,30 @@ namespace zen
 
 			void ClearSelection() override
 			{
-				_meshFeature.ClearSelection();
+				_selected.clear();
+				EmitSelection();
 			}
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (!_bindings.contains(componentHandle.serial))
 				{
-					_meshFeature.SetSelected(it->second.mesh, selected);
+					return;
 				}
+				const auto it{ std::find(_selected.begin(), _selected.end(), componentHandle.serial) };
+				if (selected && it == _selected.end())
+				{
+					_selected.push_back(componentHandle.serial);
+				}
+				else if (!selected && it != _selected.end())
+				{
+					_selected.erase(it);
+				}
+				EmitSelection();
 			}
 
 			/**
-			* 今フレームの入力を求める(フレームに 1 回・描画より前・アニメ評価より後)。**描画シーンへは書かない**:
+			* 今フレームの入力を求める(フレームに 1 回・描画より前・アニメ評価より後)。**描画シーンへは書かない・読まない**:
 			* 求めた値を frame.skinFrame(SkinFrameUpdate)へ積み、書くのは適用側(ApplySkinFrame)。
 			* 積むのは**今フレームの値そのもの**(前のフレームとの差ではない)。「前に何を渡したか」をここでは覚えない。
 			* 各 binding について
@@ -213,16 +219,11 @@ namespace zen
 				std::vector<SkinningPaletteRecord>& palette{ _paletteScratch };
 				for (auto& [componentHandle, binding] : _bindings)
 				{
-					if (binding.skinning == SkinningHandle{} || binding.mesh == MeshHandle{})
+					if (!binding.object.IsValid() || binding.resource == nullptr)
 					{
-						continue;
+						continue; // 描画物が無い(未解決)
 					}
-					const SkinnedInstance* instance{ _skinningFeature.GetInstance(binding.skinning) };
-					if (instance == nullptr || instance->source == nullptr)
-					{
-						continue;
-					}
-					const SkinnedMeshRenderResource& source{ *instance->source };
+					const SkinnedMeshRenderResource& source{ *binding.resource };
 
 					// 境界: swept(前∪現ポーズ)を優先。ポーズ未評価は cook の量子化 AABB(常に保守的)。
 					// LOD 選択にも使うため palette より先に確定する。joint 集合は LOD0(全 LOD で安定)。
@@ -273,8 +274,7 @@ namespace zen
 						}
 					}
 					SkinFrameEntry entry{};
-					entry.skinning = binding.skinning;
-					entry.mesh = binding.mesh;
+					entry.object = binding.object;
 					// 今フレームの LOD。表示ジオメトリとスキニングの切り替えは、適用側が今の LOD と比べて行う。
 					entry.lod = desiredLod;
 					const uint32_t activeLod{ desiredLod };
@@ -309,8 +309,11 @@ namespace zen
 		private:
 			struct State final
 			{
-				MeshHandle mesh{};
-				SkinningHandle skinning{};
+				RenderObjectId object{};                              // 描画側の描画物(無効 = まだ無い / 外した)
+				// 描画物が使っている GPU 実体(読み取り専用: 境界・LOD・joint の表)。object が有効な間だけ非 null。
+				// 寿命: 再読み込み / アンロードで退役する同じ同期点の中で、資産の通知がこの結線を結び直す(BeginFrame より前)。
+				const SkinnedMeshRenderResource* resource{ nullptr };
+				TResourcePtr<ResSkinnedMesh> boundMesh{};             // 描画物が使っている世代の資産
 				uint32_t pickingId{ 0 };
 				bool unresolved{ false };
 				uint64_t entityRaw{ 0 };
@@ -318,11 +321,37 @@ namespace zen
 				std::vector<Guid> materialIds{};
 			};
 
-			void ReleaseHandles(State& binding)
+			/** 描画物を外す変更を積み、ID と資産のピンを放す(ピッキング ID は残す = 同じ entity は同じ ID で出し直す)。 */
+			void ReleaseObject(State& binding)
 			{
-				_meshFeature.ReleaseMesh(binding.mesh);
-				_skinningFeature.Release(binding.skinning);
-				_context.picking.Free(binding.pickingId);
+				if (binding.object.IsValid())
+				{
+					_context.update.skinnedMeshes.removes.push_back(binding.object);
+					_context.objectIds.skinnedMeshes.Release(binding.object);
+					binding.object = RenderObjectId{};
+				}
+				binding.resource = nullptr;
+				binding.boundMesh = TResourcePtr<ResSkinnedMesh>{};
+			}
+
+			[[nodiscard]] bool IsSelected(const uint64_t componentHandle) const noexcept
+			{
+				return std::find(_selected.begin(), _selected.end(), componentHandle) != _selected.end();
+			}
+
+			/** 選択中のスキンメッシュの一覧を、今の値そのものとして積む(差分ではない。適用側が前の一覧と入れ替える)。 */
+			void EmitSelection()
+			{
+				SkinnedMeshChanges& update{ _context.update.skinnedMeshes };
+				update.hasSelection = true;
+				update.selection.clear();
+				for (const uint64_t componentHandle : _selected)
+				{
+					if (const auto it{ _bindings.find(componentHandle) }; it != _bindings.end() && it->second.object.IsValid())
+					{
+						update.selection.push_back(it->second.object);
+					}
+				}
 			}
 
 			[[nodiscard]] static bool IsAffected(const State& binding, const RenderAssetChange& change) noexcept
@@ -356,9 +385,8 @@ namespace zen
 			}
 
 			const RenderBindContext& _context;
-			MeshFeature& _meshFeature;
-			SkinningFeature& _skinningFeature;
 			std::unordered_map<uint64_t, State> _bindings{};
+			std::vector<uint64_t> _selected{}; // 選択中の component(ComponentHandle.serial)
 			std::vector<SkinningPaletteRecord> _paletteScratch{};
 		};
 	}

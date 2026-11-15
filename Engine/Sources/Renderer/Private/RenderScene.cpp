@@ -1,5 +1,5 @@
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneApplier.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <atomic>
 #include <ZnRenderer/RenderSystem.h>
@@ -61,7 +61,6 @@ namespace zen
 		, _meshletScene{ std::make_unique<MeshletScene>(system.GetDevice(), &system.GetRenderMeshSystem().Streamer()) }
 		, _subsurfaceProfiles{ std::make_unique<SubsurfaceProfileBuffer>(system.GetDevice()) }
 		, _hair{ std::make_unique<HairFeature>(system.GetDevice(), system.GetUploads()) }
-		, _applier{ std::make_unique<RenderSceneApplier>(*this) }
 		, _epoch{ NextSceneEpoch() }
 		, _system{ system }
 		, _materials{ system.GetMaterialSystem() }
@@ -115,6 +114,41 @@ namespace zen
 	RenderMeshSystem& RenderScene::GetRenderMeshSystem() const noexcept
 	{
 		return _system.GetRenderMeshSystem();
+	}
+
+	RenderSceneUpdateResult RenderScene::ApplyUpdate(const RenderSceneUpdate& update)
+	{
+		RenderSceneUpdateResult result{};
+		result.sequence = update.sequence;
+		if (update.sceneEpoch != _epoch)
+		{
+			// 破棄済み(または別の)scene 宛て。キューを跨いで遅着した packet は丸ごと捨てる。
+			result.rejected = true;
+			return result;
+		}
+		// 同一 producer からの packet は単調増加で届く契約(同スレッドの今は常に成立。並行段ではキューが FIFO なので保たれる)。
+		// 逆順は producer 側の採番バグ。sequence = 0 は「順序主張なし」(テスト / ツールの手作り packet)で、記録も更新しない
+		// = 正規 producer の連番を追い越さない。
+		if (update.sequence != 0)
+		{
+			ZEN_ASSERT_MSG(update.sequence > _lastUpdateSequence,
+				u8"RenderSceneUpdate の sequence が逆行した({Seq} <= {Last})", update.sequence, _lastUpdateSequence);
+			_lastUpdateSequence = update.sequence;
+		}
+		// 種類ごとの節を、その種類の Feature へ(節どうしは独立。順は宣言順で固定)。
+		GetPointLightFeature().ApplyChanges(update.pointLights);
+		GetSpotLightFeature().ApplyChanges(update.spotLights);
+		GetDirectionalLightFeature().ApplyChanges(update.directionalLights);
+		const RenderMeshSystem& meshSystem{ GetRenderMeshSystem() };
+		GetMeshFeature().ApplyChanges(update.staticMeshes, meshSystem);
+		GetSkinningFeature().ApplyChanges(update.skinnedMeshes, GetMeshFeature(), meshSystem);
+		return result;
+	}
+
+	size_t RenderScene::UpdateObjectCount() const noexcept
+	{
+		return GetPointLightFeature().ObjectCount() + GetSpotLightFeature().ObjectCount() + GetDirectionalLightFeature().ObjectCount()
+			+ GetMeshFeature().StaticObjectCount() + GetSkinningFeature().ObjectCount();
 	}
 
 	RenderScene::~RenderScene()

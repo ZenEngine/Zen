@@ -22,7 +22,7 @@ namespace zen
 		*
 		* **feature を直接呼ばない**(§7-4 の段 1): World を読んで値だけの状態(PointLightState 等)を作り、context.update に積む。
 		* 描画側の feature ハンドルは持たず、producer 側の RenderObjectId だけを持つ。適用(Acquire / Update /
-		* Release の判断と feature 呼び出し)は RenderSceneApplier。
+		* Release の判断と feature 呼び出し)は 各ライトの Feature(ApplyChanges)。
 		*/
 		class LightRenderBinder final : public IComponentRenderBinder
 		{
@@ -56,17 +56,21 @@ namespace zen
 				// 1 箇所で全経路(自動露出の物理 EV100 換算を含む)と整合する。
 				const float intensity{ component.GetIntensity() * kLightPreExposure };
 
-				RenderObjectId& object{ _bindings[componentHandle] }; // 既存 or 新規(無効)
-				if (!object.IsValid())
+				// ライトの種類は component のクラスで決まり、同じ ComponentHandle の間は変わらない(ID の空間は種類ごと)。
+				const LightKind lightKind{ component.GetLightKind() };
+				Binding& binding{ _bindings[componentHandle] }; // 既存 or 新規(無効)
+				if (!binding.object.IsValid())
 				{
-					object = _context.objectIds.Allocate();
+					binding.kind = lightKind;
+					binding.object = Allocator(lightKind).Allocate();
 				}
+				const RenderObjectId object{ binding.object };
 
 				const bool castShadows{ component.GetCastShadows() };
 
-				if (component.GetLightKind() == LightKind::Point)
+				if (lightKind == LightKind::Point)
 				{
-					PointLightState& light{ _context.update.pointLights.emplace_back() };
+					PointLightState& light{ _context.update.pointLights.states.emplace_back() };
 					light.object = object;
 					light.castShadows = castShadows;
 					GpuPointLight& record{ light.light };
@@ -78,10 +82,10 @@ namespace zen
 					record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
 					record.sourceRadius = (std::max)(0.0f, Cast<PointLightComponent>(&component)->GetSourceRadius());
 				}
-				else if (component.GetLightKind() == LightKind::Spot)
+				else if (lightKind == LightKind::Spot)
 				{
 					const SpotLightComponent* spot{ Cast<SpotLightComponent>(&component) };
-					SpotLightState& light{ _context.update.spotLights.emplace_back() };
+					SpotLightState& light{ _context.update.spotLights.states.emplace_back() };
 					light.object = object;
 					light.castShadows = castShadows;
 					GpuSpotLight& record{ light.light };
@@ -104,7 +108,7 @@ namespace zen
 				}
 				else
 				{
-					DirectionalLightState& light{ _context.update.directionalLights.emplace_back() };
+					DirectionalLightState& light{ _context.update.directionalLights.states.emplace_back() };
 					light.object = object;
 					light.castShadows = castShadows;
 					GpuDirectionalLight& record{ light.light };
@@ -136,25 +140,40 @@ namespace zen
 
 			void ReleaseAll() override
 			{
-				for (auto& [componentHandle, object] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					ReleaseObject(object);
+					ReleaseObject(binding);
 				}
 				_bindings.clear();
 			}
 
 		private:
-			void ReleaseObject(const RenderObjectId object)
+			struct Binding final
 			{
-				if (object.IsValid())
+				RenderObjectId object{};
+				LightKind kind{ LightKind::Point }; // object が有効な間だけ意味を持つ
+			};
+
+			[[nodiscard]] RenderObjectIdAllocator& Allocator(const LightKind kind) const noexcept
+			{
+				return kind == LightKind::Point ? _context.objectIds.pointLights
+					: kind == LightKind::Spot ? _context.objectIds.spotLights : _context.objectIds.directionalLights;
+			}
+
+			void ReleaseObject(const Binding& binding)
+			{
+				if (!binding.object.IsValid())
 				{
-					_context.update.removes.push_back(object);
-					_context.objectIds.Release(object); // index は次の同期点まで保留(同 packet 内の再利用なし)
+					return;
 				}
+				std::vector<RenderObjectId>& removes{ binding.kind == LightKind::Point ? _context.update.pointLights.removes
+					: binding.kind == LightKind::Spot ? _context.update.spotLights.removes : _context.update.directionalLights.removes };
+				removes.push_back(binding.object);
+				Allocator(binding.kind).Release(binding.object); // index は次の同期点まで保留(同 packet 内の再利用なし)
 			}
 
 			const RenderBindContext& _context;
-			std::unordered_map<uint64_t, RenderObjectId> _bindings{}; // ComponentHandle → producer 側 ID
+			std::unordered_map<uint64_t, Binding> _bindings{}; // ComponentHandle → producer 側 ID
 		};
 	}
 

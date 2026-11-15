@@ -193,6 +193,12 @@ namespace zen
 		return _skinned.emplace(key, std::move(resource)).first->second.get();
 	}
 
+	const SkinnedMeshRenderResource* RenderMeshSystem::FindSkinned(const RenderAssetKey& key) const noexcept
+	{
+		const auto it{ _skinned.find(key) };
+		return it != _skinned.end() ? it->second.get() : nullptr;
+	}
+
 	bool RenderMeshSystem::Invalidate(const Guid& id)
 	{
 		bool any{ false };
@@ -252,6 +258,60 @@ namespace zen
 		if (any)
 		{
 			++_invalidateSerial; // 据え置いた TLAS を使わせない(RayTracingScene の据え置き)
+		}
+		return any;
+	}
+
+	bool RenderMeshSystem::Retire(const RenderAssetKey& key)
+	{
+		for (auto it{ _pendingPreparations.begin() }; it != _pendingPreparations.end();)
+		{
+			if (it->key == key)
+			{
+				_preparationResults.push_back(PrepareResult{ it->key, false });
+				it = _pendingPreparations.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+		_failedPaged.erase(key);
+		const auto it{ _meshes.find(key) };
+		if (it == _meshes.end())
+		{
+			return false;
+		}
+		if (const auto blasIt{ _blas.find(it->second.get()) }; blasIt != _blas.end())
+		{
+			ResetBlas(blasIt->second);
+			_blas.erase(blasIt);
+		}
+		_retiredMeshes.push_back(std::move(it->second));
+		_meshes.erase(it);
+		++_invalidateSerial; // 据え置いた TLAS を使わせない
+		return true;
+	}
+
+	bool RenderMeshSystem::InvalidateSkinned(const Guid& id)
+	{
+		bool any{ false };
+		for (auto it{ _skinned.begin() }; it != _skinned.end();)
+		{
+			if (it->first.id == id)
+			{
+				_retiredSkinned.push_back(std::move(it->second));
+				it = _skinned.erase(it);
+				any = true;
+			}
+			else
+			{
+				++it;
+			}
+		}
+		if (any)
+		{
+			++_invalidateSerial;
 		}
 		return any;
 	}

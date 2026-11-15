@@ -2,7 +2,9 @@
 #include <ZnRenderer/SkinningFeature.h>
 #include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
@@ -307,9 +309,13 @@ namespace zen::test
 			weight.joints[0] = 0;
 			weight.weights[0] = 65535;
 		}
-		SkinnedMeshRenderResource resource{ SkinnedMeshRenderResource::Create(gpu, system.GetUploads(), lod0, u8"SkinFrameLod0") };
-		ASSERT_TRUE(resource.IsValid());
-		resource.AddLod(gpu, system.GetUploads(), lod1.View(), 0.25f, u8"SkinFrameLod1");
+		// 資産の表に登録する(描画物はキーで資産を指す)。
+		const RenderAssetKey key{ Guid{ 0x5C11, 0x1 }, 1 };
+		const LoadedSkinnedMeshLod extraLods[]{ LoadedSkinnedMeshLod{ lod1.View(), 0.25f } };
+		const SkinnedMeshRenderResource* const resolved{ system.GetRenderMeshSystem().ResolveSkinned(
+			key, lod0.View(), Span<const LoadedSkinnedMeshLod>{ extraLods, 1 }) };
+		ASSERT_NE(resolved, nullptr);
+		const SkinnedMeshRenderResource& resource{ *resolved };
 		ASSERT_EQ(resource.LodCount(), 2u);
 		{
 			RenderScene scene{ system };
@@ -317,12 +323,22 @@ namespace zen::test
 			SkinningFeature& skinning{ scene.GetSkinningFeature() };
 			MeshMaterialBinding material{};
 			material.paramOffset = 7; // LOD を切り替えても同じ結線が残ることの目印
+			// 描画物は scene の更新(SkinnedMeshState)で作る。毎フレームの入力は同じ ID で指す。
+			const RenderObjectId object{ 0, 1 };
 			MeshHandle mesh{};
 			SkinningHandle skin{};
 			{
+				RenderSceneUpdate create{};
+				create.sceneEpoch = scene.Epoch();
+				SkinnedMeshState state{};
+				state.object = object;
+				state.mesh = key;
+				state.materials = { material };
+				state.transform = Matrix44f::Identity;
+				create.skinnedMeshes.states.push_back(std::move(state));
 				const RenderSceneSyncWindowScope window{};
-				mesh = meshes.AcquireMesh(resource.Base(), { material }, Matrix44f::Identity);
-				skin = skinning.Acquire(&resource);
+				EXPECT_FALSE(scene.ApplyUpdate(create).rejected);
+				ASSERT_TRUE(skinning.TryGetObject(object, mesh, skin));
 			}
 
 			uint64_t frame{ 0 };
@@ -335,8 +351,7 @@ namespace zen::test
 				update.frameIndex = ++frame;
 				update.sceneEpoch = scene.Epoch();
 				SkinFrameEntry entry{};
-				entry.skinning = skin;
-				entry.mesh = mesh;
+				entry.object = object;
 				entry.lod = lod;
 				entry.posed = posed;
 				if (posed)
@@ -405,18 +420,23 @@ namespace zen::test
 				EXPECT_FALSE(ApplySkinFrame(scene, stale));
 			}
 
+			// もう無い描画物宛ての入力は飛ばされる(適用そのものは成功する)。
 			{
+				RenderSceneUpdate remove{};
+				remove.sceneEpoch = scene.Epoch();
+				remove.skinnedMeshes.removes.push_back(object);
 				const RenderSceneSyncWindowScope window{};
-				skinning.Release(skin);
-				meshes.ReleaseMesh(mesh);
+				EXPECT_FALSE(scene.ApplyUpdate(remove).rejected);
+				EXPECT_FALSE(skinning.TryGetObject(object, mesh, skin));
+				EXPECT_EQ(scene.UpdateObjectCount(), 0u);
 			}
+			apply(1, true);
 			// scene が積んだ転送を、壊す前に流す。
 			system.BeginRenderFrame();
 			system.GetUploads().Flush();
 			system.EndRenderFrame();
 			gpu.WaitIdle();
 		}
-		resource.Destroy(gpu);
 		gpu.WaitIdle();
 	}
 }

@@ -3,7 +3,7 @@
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneApplier.h>
+#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/PointLightFeature.h>
@@ -233,7 +233,7 @@ namespace zen::test
 		EXPECT_EQ(h.binder.ResolvePickingId(0), 0u);
 	}
 
-	// 所有 packet 経路(§7-4 段 1): ライトは binder が feature を呼ばず RenderSceneUpdate を積み、Applier が適用する。
+	// 所有 packet 経路(§7-4 段 1): ライトは binder が feature を呼ばず RenderSceneUpdate を積み、RenderScene::ApplyUpdate(→ 各 Feature)が適用する。
 	//  - 同一同期点で Remove と再 Upsert が並んでも index は再利用されない(Release → 次の同期点まで保留)
 	//  - 破棄済み scene 世代宛ての packet は捨てられる(rejected)
 	//  - 旧世代 ID への遅着 Upsert は無視される
@@ -246,12 +246,11 @@ namespace zen::test
 		}
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(fixture.device) };
-		RenderSceneApplier& applier{ h.scene.Applier() };
 
 		const EntityHandle a{ h.AddPointLightEntity("a") };
 		EXPECT_EQ(h.PointLights(), 1u);
-		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
-		const uint64_t firstSequence{ applier.LastAppliedSequence() };
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
+		const uint64_t firstSequence{ h.scene.LastAppliedUpdateSequence() };
 		EXPECT_GE(firstSequence, 1u);
 
 		// 破棄 → Remove → 再生成 → Upsert。同じ tick 内でも index は再利用されず、件数は 1 で安定する。
@@ -259,11 +258,11 @@ namespace zen::test
 		h.world.FlushPendingDestroys();
 		h.binder.FlushChangedEntities(); // 「外す」は積まれるだけ。同期点で適用される
 		EXPECT_EQ(h.PointLights(), 0u);
-		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 0u);
 		(void)h.AddPointLightEntity("b");
 		EXPECT_EQ(h.PointLights(), 1u);
-		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
-		EXPECT_GT(applier.LastAppliedSequence(), firstSequence);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
+		EXPECT_GT(h.scene.LastAppliedUpdateSequence(), firstSequence);
 
 		// 遅着: 存在しない旧世代 ID への Upsert は無視され、件数が増えない。
 		{
@@ -273,11 +272,11 @@ namespace zen::test
 			stale.sceneEpoch = h.scene.Epoch();
 			PointLightState light{};
 			light.object = RenderObjectId{ 0, 1 }; // index 0 は世代 2 以上が占有(または空き)= 旧世代
-			stale.pointLights.push_back(light);
-			const RenderSceneUpdateResult result{ applier.Apply(stale) };
+			stale.pointLights.states.push_back(light);
+			const RenderSceneUpdateResult result{ h.scene.ApplyUpdate(stale) };
 			EXPECT_FALSE(result.rejected);
 		}
-		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
 
 		// 宛先世代の不一致は丸ごと捨てる。
 		{
@@ -286,15 +285,15 @@ namespace zen::test
 			wrongScene.sceneEpoch = h.scene.Epoch() + 1000;
 			PointLightState light{};
 			light.object = RenderObjectId{ 50, 1 };
-			wrongScene.pointLights.push_back(light);
-			EXPECT_TRUE(applier.Apply(wrongScene).rejected);
+			wrongScene.pointLights.states.push_back(light);
+			EXPECT_TRUE(h.scene.ApplyUpdate(wrongScene).rejected);
 		}
 		EXPECT_EQ(h.PointLights(), 1u);
 
-		// Reset で全解放(Applier の対応表も空になる)。
+		// Reset で全解放(Feature の対応表も空になる)。
 		h.binder.Reset();
 		EXPECT_EQ(h.PointLights(), 0u);
-		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 0u);
 	}
 
 	// フレームパケット経由の適用(§7-5 の段 1): Deferred の flush は所有 packet を適用せずに残し、呼び手が取り出して
@@ -308,7 +307,6 @@ namespace zen::test
 		}
 		RegisterEngineComponentRenderBinders();
 		Harness h{ std::move(fixture.device) };
-		RenderSceneApplier& applier{ h.scene.Applier() };
 
 		const EntityHandle id{ h.world.CreateEntity("light") };
 		h.world.GetEntity(id)->AddComponent(new PointLightComponent());
@@ -321,9 +319,9 @@ namespace zen::test
 		ASSERT_TRUE(h.binder.TakePendingUpdate(update));
 		EXPECT_GE(update.sequence, 1u);
 		EXPECT_EQ(update.sceneEpoch, h.scene.Epoch());
-		EXPECT_EQ(update.pointLights.size(), 1u);
-		EXPECT_TRUE(update.spotLights.empty());
-		EXPECT_TRUE(update.directionalLights.empty());
+		EXPECT_EQ(update.pointLights.states.size(), 1u);
+		EXPECT_TRUE(update.spotLights.IsEmpty());
+		EXPECT_TRUE(update.directionalLights.IsEmpty());
 		RenderSceneUpdate none{};
 		EXPECT_FALSE(h.binder.TakePendingUpdate(none)) << "取り出した後は積んだ物が無い";
 		EXPECT_EQ(h.PointLights(), 0u) << "取り出しただけでは適用されない";
@@ -346,7 +344,7 @@ namespace zen::test
 		EXPECT_FALSE(result.rejected);
 		h.binder.CompleteUpdate(result);
 		EXPECT_EQ(h.PointLights(), 1u);
-		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
 		handoff.Retire();
 
 		// 次のフレームは空から始まる(前の scene の更新を引き継がない)。
@@ -372,11 +370,11 @@ namespace zen::test
 		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
 		RenderSceneUpdate afterDestroy{};
 		ASSERT_TRUE(h.binder.TakePendingUpdate(afterDestroy));
-		EXPECT_EQ(afterDestroy.removes.size(), 1u);
-		EXPECT_TRUE(afterDestroy.pointLights.empty());
+		EXPECT_EQ(afterDestroy.pointLights.removes.size(), 1u);
+		EXPECT_TRUE(afterDestroy.pointLights.states.empty());
 		{
 			const RenderSceneSyncWindowScope applyWindow{};
-			h.binder.CompleteUpdate(applier.Apply(afterDestroy));
+			h.binder.CompleteUpdate(h.scene.ApplyUpdate(afterDestroy));
 		}
 		EXPECT_EQ(h.PointLights(), 0u);
 		RenderSceneUpdate none2{};
