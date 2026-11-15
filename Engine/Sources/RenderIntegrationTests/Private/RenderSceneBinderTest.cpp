@@ -127,17 +127,20 @@ namespace zen::test
 		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 1u);
 
-		// component 除去 → WorldObserver 経由で解放。
+		// component 除去 → WorldObserver 経由で解放。同期点の窓の外の通知は描画シーンへ書かず、次の flush で外れる。
 		Entity* entityA{ h.world.GetEntity(a) };
 		entityA->DestroyComponent(entityA->FindComponentByType<PointLightComponent>()->GetComponentHandle());
-		h.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
-		EXPECT_EQ(h.PointLights(), 0u);
+		h.world.FlushPendingDestroys(); // 破棄は遅延。テストは World の所有者として明示する
+		EXPECT_EQ(h.PointLights(), 1u) << "窓の外の通知では描画シーンへ書かない";
 		h.binder.FlushChangedEntities();
+		EXPECT_EQ(h.PointLights(), 0u);
 		EXPECT_FALSE(h.binder.IsEntityBound(a));
 
-		// entity 破棄 → 全 binding 解放。
+		// entity 破棄 → 全 binding 解放(呼んだ直後から結線なしの扱い。描画シーンからは次の flush で外れる)。
 		h.world.DestroyEntity(b);
-		h.world.FlushPendingDestroys(); // 同期点(破棄は遅延。テストは World の所有者として明示する)
+		h.world.FlushPendingDestroys();
+		EXPECT_FALSE(h.binder.IsEntityBound(b));
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.SpotLights(), 0u);
 		EXPECT_EQ(h.DirectionalLights(), 0u);
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 0u);
@@ -253,6 +256,7 @@ namespace zen::test
 		// 破棄 → Remove → 再生成 → Upsert。同じ tick 内でも index は再利用されず、件数は 1 で安定する。
 		h.world.DestroyEntity(a);
 		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(); // 「外す」は積まれるだけ。同期点で適用される
 		EXPECT_EQ(h.PointLights(), 0u);
 		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
 		(void)h.AddPointLightEntity("b");
@@ -266,10 +270,9 @@ namespace zen::test
 			RenderSceneUpdate stale{};
 			stale.sequence = 0;
 			stale.sceneEpoch = h.scene.Epoch();
-			LightUpsert light{};
+			PointLightState light{};
 			light.object = RenderObjectId{ 0, 1 }; // index 0 は世代 2 以上が占有(または空き)= 旧世代
-			light.kind = RenderLightKind::Point;
-			stale.lights.push_back(light);
+			stale.pointLights.push_back(light);
 			const RenderSceneUpdateResult result{ applier.Apply(stale) };
 			EXPECT_FALSE(result.rejected);
 		}
@@ -280,10 +283,9 @@ namespace zen::test
 			RenderSceneUpdate wrongScene{};
 			wrongScene.sequence = 0;
 			wrongScene.sceneEpoch = h.scene.Epoch() + 1000;
-			LightUpsert light{};
+			PointLightState light{};
 			light.object = RenderObjectId{ 50, 1 };
-			light.kind = RenderLightKind::Point;
-			wrongScene.lights.push_back(light);
+			wrongScene.pointLights.push_back(light);
 			EXPECT_TRUE(applier.Apply(wrongScene).rejected);
 		}
 		EXPECT_EQ(h.PointLights(), 1u);
@@ -318,35 +320,42 @@ namespace zen::test
 		ASSERT_TRUE(h.binder.TakePendingUpdate(update));
 		EXPECT_GE(update.sequence, 1u);
 		EXPECT_EQ(update.sceneEpoch, h.scene.Epoch());
-		EXPECT_EQ(update.lights.size(), 1u);
+		EXPECT_EQ(update.pointLights.size(), 1u);
+		EXPECT_TRUE(update.spotLights.empty());
+		EXPECT_TRUE(update.directionalLights.empty());
 		RenderSceneUpdate none{};
 		EXPECT_FALSE(h.binder.TakePendingUpdate(none)) << "取り出した後は積んだ物が無い";
 		EXPECT_EQ(h.PointLights(), 0u) << "取り出しただけでは適用されない";
 
 		// フレームパケットに載せて適用する(公開 → 適用 → 結果を binder へ)。
 		FrameHandoff handoff{};
-		(void)handoff.BeginBuild(1, 0.0, 0.0f);
-		handoff.AddSceneUpdate(&h.scene, std::move(update));
+		{
+			FramePacketSet& packets{ handoff.BeginBuild(1, 0.0, 0.0f) };
+			FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(&h.scene) };
+			sceneUpdate->scene = &h.scene;
+			sceneUpdate->update = std::move(update);
+		}
 		handoff.Publish();
-		const FramePacket* const packet{ handoff.Published() };
-		ASSERT_NE(packet, nullptr);
-		ASSERT_EQ(packet->sceneUpdates.size(), 1u);
-		const RenderSceneUpdateResult result{ ApplyFrameSceneUpdate(h.system, packet->sceneUpdates[0]) };
+		const FramePacketSet* const packets{ handoff.Published() };
+		ASSERT_NE(packets, nullptr);
+		const SceneUpdateFramePacket* const published{ packets->Find<SceneUpdateFramePacket>(&h.scene) };
+		ASSERT_NE(published, nullptr);
+		const RenderSceneUpdateResult result{ ApplyFrameSceneUpdate(h.system, *published) };
 		EXPECT_FALSE(result.rejected);
 		h.binder.CompleteUpdate(result);
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
 		handoff.Retire();
 
-		// 次のパケットは空から始まる(前の scene の更新を引き継がない)。
+		// 次のフレームは空から始まる(前の scene の更新を引き継がない)。
 		(void)handoff.BeginBuild(2, 0.0, 0.0f);
 		handoff.Publish();
-		EXPECT_TRUE(handoff.Published()->sceneUpdates.empty());
+		EXPECT_EQ(handoff.Published()->Find<SceneUpdateFramePacket>(&h.scene), nullptr);
 		handoff.Retire();
 
 		// 宛先の scene が生きていない更新は捨てる(破棄済みの scene には触らない)。
 		{
-			FrameSceneUpdate stale{};
+			SceneUpdateFramePacket stale{};
 			stale.scene = &h.scene;
 			stale.update.sequence = 0;
 			stale.update.sceneEpoch = h.scene.Epoch() + 1000; // 別の世代 = 同じアドレスに作られた別の scene 宛て
@@ -354,13 +363,22 @@ namespace zen::test
 		}
 		EXPECT_EQ(h.PointLights(), 1u);
 
-		// 破棄(即時の解放 = 既存の経路)の後も、Deferred の経路は続けて使える。
+		// 破棄: 「外す」もその場では適用されず、次の同期点の packet に載る(窓の外の即時適用は無い)。
 		h.world.DestroyEntity(id);
 		h.world.FlushPendingDestroys();
-		EXPECT_EQ(h.PointLights(), 0u);
+		EXPECT_EQ(h.PointLights(), 1u) << "破棄の通知だけでは描画シーンは変わらない";
 		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
 		RenderSceneUpdate afterDestroy{};
-		EXPECT_FALSE(h.binder.TakePendingUpdate(afterDestroy));
+		ASSERT_TRUE(h.binder.TakePendingUpdate(afterDestroy));
+		EXPECT_EQ(afterDestroy.removes.size(), 1u);
+		EXPECT_TRUE(afterDestroy.pointLights.empty());
+		{
+			const RenderSceneSyncWindowScope applyWindow{};
+			h.binder.CompleteUpdate(applier.Apply(afterDestroy));
+		}
+		EXPECT_EQ(h.PointLights(), 0u);
+		RenderSceneUpdate none2{};
+		EXPECT_FALSE(h.binder.TakePendingUpdate(none2));
 	}
 
 	// 単一 writer / freeze 契約(RenderSceneWriteGate): 同期点の外の書き込みは数えられ、窓の中は数えられない。
@@ -385,15 +403,37 @@ namespace zen::test
 			h.world.DestroyEntity(a);
 			h.world.FlushPendingDestroys();
 		}
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
 
-		// 窓の外の破棄通知 → 解放は行われる(寿命に縛られる)が、窓外書き込みとして現れる。
+		// 窓の外の破棄通知 → 描画シーンへ書かない(解放は次の同期点へ繰り延べる)= 窓外書き込みは出ない。
 		h.world.DestroyEntity(b);
 		h.world.FlushPendingDestroys();
+		EXPECT_FALSE(h.binder.IsEntityBound(b));
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 0u);
-		EXPECT_GE(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 1u);
-		EXPECT_GE(sites[0].count, 1u);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
+
+		// 全消し(Reset)はバリアの中で行う寿命操作 = 窓の外でも数えない。
+		(void)h.AddPointLightEntity("c");
+		h.binder.Reset();
+		EXPECT_EQ(h.PointLights(), 0u);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
+
+		// 窓でもバリアでもない所の書き込みは数えられる。
+		static constexpr const char8_t* kSite{ u8"RenderSceneBinderTest::OutOfWindow" };
+		RenderSceneWriteGate::NoteWrite(kSite);
+		ASSERT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 1u);
+		EXPECT_EQ(sites[0].site, kSite);
+		EXPECT_EQ(sites[0].count, 1u);
+		{
+			const RenderSceneBarrierScope barrier{};
+			RenderSceneWriteGate::NoteWrite(kSite);
+		}
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
 	}
 
 #if ZEN_ENABLE_ASSERT
@@ -448,13 +488,18 @@ namespace zen::test
 			EXPECT_EQ(counter.count, 0);
 			EXPECT_EQ(h.PointLights(), 1u);
 
-			// 即時系: 破棄通知による解放は freeze 中なら契約違反。
+			// 破棄通知も繰り延べ系: freeze 中でも描画シーンへ書かない(解放は次の同期点)。
 			h.world.DestroyEntity(a);
 			h.world.FlushPendingDestroys();
+			EXPECT_EQ(counter.count, 0);
+			EXPECT_EQ(h.PointLights(), 1u);
+
+			// 即時系: 全消し(バリアの中で行う寿命操作)は freeze 中なら契約違反。
+			h.binder.Reset();
 			EXPECT_GE(counter.count, 1);
 		}
 
-		h.binder.FlushChangedEntities(); // freeze 解除後の同期点で late が載る
+		h.binder.FlushChangedEntities(); // freeze 解除後の同期点で late が載る(a は破棄済み)
 		EXPECT_EQ(h.PointLights(), 1u);
 	}
 #endif

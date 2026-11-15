@@ -69,6 +69,7 @@ namespace zen
 		_resources.RemoveUnloadListener(_resourceUnloadToken);
 		_world.UnsubscribeChanges(*this);
 		_world.RemoveObserver(*this);
+		const RenderSceneBarrierScope barrier{}; // 結線の破棄 = 描画側の所有物の寿命操作(描画の連鎖が終わってから)
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
 		ApplyPendingUpdate(); // binder の dtor が積んだ Remove を流す(packet 経路の binder は自分で feature を呼ばない)
@@ -81,8 +82,7 @@ namespace zen
 			_pendingUpdate.sequence = ++_updateSequence;
 			const RenderSceneUpdateResult result{ _scene.Applier().Apply(_pendingUpdate) };
 			ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
-			_pendingUpdate.removes.clear();
-			_pendingUpdate.lights.clear();
+			_pendingUpdate.Clear();
 		}
 		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
 	}
@@ -287,9 +287,10 @@ namespace zen
 	void RenderSceneBinder::OnEntityDestroyed(EntityHandle id, Entity& /*entity*/)
 	{
 		// 遅延破棄の通知は同期点(FlushPendingDestroys)から届く。*Immediate 経由(オーケストレーション層)は
-		// 窓外になり得る = ゲートが数える。解放自体は entity の寿命に合わせて即時でなければならない。
+		// 窓の外になり得る: そのときは描画シーンへ書かず、解放を次の同期点へ繰り延べる(RemoveEntity)。binder は component の
+		// ポインタを持たない(解放は ComponentHandle だけで引く)ので、entity が先に消えていても解放できる。
+		// 所有 packet 経路(ライト)の「外す」は積んだまま残り、次の同期点の packet に載る(その場では適用しない)。
 		RemoveEntity(id); // 未登録は no-op(SceneSync 経由の破棄でも二重解放にならない=冪等)
-		ApplyPendingUpdate(); // 解放は寿命に縛られる = 積んだ Remove をその場で流す
 		// 他の entity の結果に効いていた entity(川の障害物の岩など)の破棄 = 影響先を次の同期点で再同期する。
 		const uint64_t destroyedRaw{ static_cast<uint64_t>(id) };
 		std::vector<uint64_t> affected{};
@@ -322,9 +323,38 @@ namespace zen
 	{
 		// 対象 component の binding だけを解放する(非追跡 component は no-op)。_entities 索引に残る
 		// ComponentHandle は冪等な ReleaseComponent と次の SyncEntity の diff が吸収する。
-		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::OnComponentRemoving");
-		ReleaseComponent(component.GetComponentHandle().serial);
-		ApplyPendingUpdate(); // 同上
+		// 窓の外なら描画シーンへ書かず、次の同期点へ繰り延べる(OnEntityDestroyed と同じ)。
+		const uint64_t componentHandle{ component.GetComponentHandle().serial };
+		if (CanWriteSceneNow())
+		{
+			ReleaseComponent(componentHandle);
+		}
+		else if (_components.find(componentHandle) != _components.end())
+		{
+			_pendingReleases.push_back(componentHandle);
+		}
+	}
+
+	bool RenderSceneBinder::CanWriteSceneNow() noexcept
+	{
+		return RenderSceneWriteGate::IsInSyncWindow() || RenderSceneWriteGate::IsInBarrier();
+	}
+
+	void RenderSceneBinder::FlushPendingReleases()
+	{
+		if (_pendingReleases.empty())
+		{
+			return;
+		}
+		// 解放中に積まれることは無い(binder の Release は World を触らない)が、引き取ってから回す。
+		std::vector<uint64_t> releases{};
+		releases.swap(_pendingReleases);
+		for (const uint64_t componentHandle : releases)
+		{
+			ReleaseComponent(componentHandle); // 既に外れていれば no-op(SyncEntity の diff が先に外した等)
+		}
+		releases.clear();
+		_pendingReleases.swap(releases); // 容量を使い回す
 	}
 
 	void RenderSceneBinder::ApplyPendingAssetEvents()
@@ -402,6 +432,8 @@ namespace zen
 		// ここが World → 描画の同期点そのもの(所有側が外側で窓を開いていれば入れ子になるだけ)。
 		const RenderSceneSyncWindowScope syncWindow{};
 
+		// 窓の外で起きた破棄 / component の取り外しの解放を先に行う(以後の再同期が、消えた物の結線を見ない)。
+		FlushPendingReleases();
 		// 繰り延べた資産イベント(Ready / パス登録)を先に適用する: GPU 実体の retire が先、その後の
 		// SyncEntity(下の変更リスト分も含む)が新世代を引く。
 		ApplyPendingAssetEvents();
@@ -684,17 +716,28 @@ namespace zen
 		{
 			return; // 未登録(描画対象を持たない entity / Reset 済み)は no-op(冪等)
 		}
-		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::RemoveEntity");
-		for (const uint64_t componentHandle : it->second)
+		if (CanWriteSceneNow())
 		{
-			ReleaseComponent(componentHandle);
+			RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::RemoveEntity");
+			for (const uint64_t componentHandle : it->second)
+			{
+				ReleaseComponent(componentHandle);
+			}
 		}
-		_entities.erase(it);
+		else
+		{
+			// 同期点の窓の外: 描画シーンへは書かない。解放は次の同期点(FlushChangedEntities の先頭)。
+			_pendingReleases.insert(_pendingReleases.end(), it->second.begin(), it->second.end());
+		}
+		_entities.erase(it); // 以後この entity は結線を持たない扱い(IsEntityBound = false)
 	}
 
 	void RenderSceneBinder::Reset()
 	{
+		// 全消し = 描画側の所有物の寿命操作。即時に行う(レベルロードの前提)代わりに、バリアの中で行う。
+		const RenderSceneBarrierScope barrier{};
 		RenderSceneWriteGate::NoteWrite(u8"RenderSceneBinder::Reset");
+		_pendingReleases.clear(); // 下の ReleaseAll が全部外す
 		// 繰り延べ中の選択は対象 entity ごと消える。資産イベントは**捨てない**(GPU 実体キャッシュの retire を
 		// 含む = 捨てると旧世代が bridge に残る。次の flush で影響 entity 0 件として適用される)。
 		_pendingSelection.clear();

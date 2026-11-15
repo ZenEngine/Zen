@@ -97,10 +97,18 @@ namespace zen
 		[[nodiscard]] RenderScene& Scene() noexcept { return _scene; }
 		[[nodiscard]] RenderResourceBridge& Bridge() noexcept { return _bridge; }
 
-		/** entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。 */
+		/**
+		* entity 破棄: その全 binding を解放する。未登録 id は no-op(冪等)。
+		* 同期点の窓(かバリア)の中ならその場で解放する。**窓の外なら描画シーンへ書かず、次の FlushChangedEntities の先頭へ
+		* 繰り延べる**(呼んだ直後から IsEntityBound は false)。所有 packet 経路(ライト)の「外す」はどちらでも積むだけで、
+		* 次の同期点の packet に載る。
+		*/
 		void RemoveEntity(EntityHandle id);
 
-		/** レベル全消し(BeginLoad): 全 binding を解放する。World 側の破棄より**先に**呼ぶこと。 */
+		/**
+		* レベル全消し(BeginLoad): 全 binding を解放する。World 側の破棄より**先に**呼ぶこと。
+		* 即時に行う。描画側の所有物の寿命操作なので中でバリア(RenderSceneBarrierScope)を開く。
+		*/
 		void Reset();
 
 		/**
@@ -194,6 +202,10 @@ namespace zen
 
 		/** binding を(あれば)解放して外す。未登録は no-op(冪等)。 */
 		void ReleaseComponent(uint64_t componentHandle);
+		/** いま描画シーンへ書いてよいか(同期点の窓かバリアの中)。 */
+		[[nodiscard]] static bool CanWriteSceneNow() noexcept;
+		/** 窓の外で起きた破棄 / 取り外しの解放を行う(flush の先頭)。 */
+		void FlushPendingReleases();
 
 		/** component 型 → binder(完全一致優先 → 基底チェーン。結果は registry 世代でキャッシュ)。無ければ null。 */
 		[[nodiscard]] IComponentRenderBinder* FindBinder(const TypeInfo& type);
@@ -278,6 +290,7 @@ namespace zen
 		std::vector<uint64_t> _affectedScratch{};     // ResyncAffectedEntities の収集先(容量再利用)
 		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::vector<PendingAssetEvent> _pendingAssetEvents{}; // 同期点待ちの資産イベント(到着順)
+		std::vector<uint64_t> _pendingReleases{};     // 同期点待ちの解放(窓の外で破棄 / 取り外された component の ComponentHandle)
 		std::vector<uint64_t> _pendingSelection{};    // 同期点待ちの選択セット(後勝ち)
 		bool _hasPendingSelection{ false };           // 空セット(選択解除)と「要求なし」を区別する
 		std::unordered_map<uint64_t, ComponentRecord> _components{};    // runtime ComponentHandle → 追跡記録

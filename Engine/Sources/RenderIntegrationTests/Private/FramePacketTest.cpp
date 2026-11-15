@@ -1,9 +1,11 @@
-// フレームパケット(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 1)を検証する:
-//  - FrameHandoff の位相(組み立て → 公開 → 退役)と、パケットの連番・完了の問い合わせ・配列の確保
-//  - RenderViewport が view の入力(FrameViewInput)だけで描くこと(実デバイス):
+// フレームパケット(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5)を検証する:
+//  - FramePacketSet: 型で作る → 書ける間だけのハンドル → 登録で封じる。範囲(フレーム / view / scene)ごとに 1 つ。
+//    登録前は引けない・スコープを抜けると登録される・Cancel は登録しない・退役でデストラクタが呼ばれる
+//  - FrameHandoff の位相(組み立て → 公開 → 退役)と連番・完了の問い合わせ
+//  - RenderViewport が XxxFramePacket だけで描くこと(実デバイス):
 //     前フレームの視点行列は描画側の ViewState が持ち、入力の履歴の世代が変わると無効になる
-//     ピックの要求は入力から ViewState へ渡り、その描画で PickingPass が消費する。結果は DeliverPickResults で初めてゲーム側へ渡る
-//     デバッグ線とギズモの見た目は入力の値だけから描かれる(シーンのキュー / グローバルのギズモを描画が読まない)
+//     ピックの要求は PickRequestFramePacket から ViewState へ渡り、その描画で PickingPass が消費する。結果は DeliverPickResults で初めてゲーム側へ渡る
+//     デバッグ線とギズモの見た目は DebugLinesFramePacket / GizmoFramePacket だけから描かれる
 //     入力が指す scene が破棄済みなら空シーンとして描く(破棄済みのポインタを触らない)
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
@@ -38,21 +40,42 @@ namespace zen::test
 				.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
 		}
 
-		/** 既定のカメラ(原点の手前 z = 3 から -Z を見る)で scene を描く view の入力。frameCount は描画フレーム番号。 */
-		[[nodiscard]] FrameViewInput MakeViewInput(const RenderSystem& system, const ViewportId viewport, RenderScene* const scene,
-			const uint32_t historyEpoch)
+		/** テスト用の XxxFramePacket(寿命の確認用。デストラクタの回数を数える)。 */
+		struct CountingFramePacket final
 		{
-			FrameViewInput input{};
-			input.viewport = viewport;
-			input.outputWidth = kSize;
-			input.outputHeight = kSize;
-			input.hasCamera = true;
-			input.scene = scene;
-			input.sceneEpoch = scene != nullptr ? scene->Epoch() : 0;
-			input.frameCount = system.RenderFrameIndex();
-			input.timeSeconds = static_cast<double>(system.RenderFrameIndex()) / 60.0;
-			input.historyEpoch = historyEpoch;
-			return input;
+			static constexpr const char8_t* kFramePacketName{ u8"Test.CountingFramePacket" };
+			static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
+			~CountingFramePacket()
+			{
+				if (destroyed != nullptr)
+				{
+					++*destroyed;
+				}
+			}
+			uint32_t* destroyed{ nullptr };
+			int32_t value{ 0 };
+		};
+
+		/** 1 フレームぶんの入力(テストが 1 つずつ足す)。 */
+		struct FrameInputs final
+		{
+			RenderScene* scene{ nullptr };
+			uint64_t sceneEpoch{ 0 };
+			uint32_t historyEpoch{ 1 };
+			bool pick{ false };
+			uint32_t pickX{ 0 };
+			uint32_t pickY{ 0 };
+			Span<const DebugLineSegment> debugLines{};
+			const GizmoDrawState* gizmo{ nullptr };
+		};
+
+		[[nodiscard]] FrameInputs InputsFor(RenderScene* const scene, const uint32_t historyEpoch)
+		{
+			FrameInputs inputs{};
+			inputs.scene = scene;
+			inputs.sceneEpoch = scene != nullptr ? scene->Epoch() : 0;
+			inputs.historyEpoch = historyEpoch;
+			return inputs;
 		}
 
 		/** 描かずに描画フレームを 1 つ進める(積まれた転送を流す・読み戻しを回収する)。 */
@@ -113,14 +136,49 @@ namespace zen::test
 		};
 
 		/**
-		* view の入力 1 つを描画フレーム 1 回ぶん描く(RenderSystem の括り → グラフの構築 → 実行)。
+		* 入力からフレームパケットを組み立てて公開し、既定のカメラ(原点の手前 z = 3 から -Z を見る)の view 1 つを
+		* 描画フレーム 1 回ぶん描いて退役させる(RenderSystem の括り → グラフの構築 → 実行)。
 		* outImage を渡すと最終カラーを読み戻す(GPU の完了を待つ)。
 		*/
-		void RenderOneFrame(RenderSystem& system, FrameViewInput input, Image* const outImage = nullptr)
+		void RenderOneFrame(RenderSystem& system, FrameHandoff& handoff, const ViewportId viewport, const FrameInputs& inputs,
+			Image* const outImage = nullptr)
 		{
 			rhi::Device& gpu{ system.GetDevice() };
 			system.BeginRenderFrame();
-			input.frameCount = system.RenderFrameIndex(); // 読み戻しのリングは描画フレーム番号で回る
+			{
+				FramePacketSet& packets{ handoff.BeginBuild(system.RenderFrameIndex(), 0.0, 0.0f) };
+				{
+					FramePacketWriter<ViewFramePacket> view{ packets.Create<ViewFramePacket>(viewport) };
+					view->viewport = viewport;
+					view->outputWidth = kSize;
+					view->outputHeight = kSize;
+					view->hasCamera = true;
+					view->scene = inputs.scene;
+					view->sceneEpoch = inputs.sceneEpoch;
+					view->frameCount = system.RenderFrameIndex(); // 読み戻しのリングは描画フレーム番号で回る
+					view->timeSeconds = static_cast<double>(system.RenderFrameIndex()) / 60.0;
+					view->historyEpoch = inputs.historyEpoch;
+				}
+				if (inputs.pick)
+				{
+					FramePacketWriter<PickRequestFramePacket> pick{ packets.Create<PickRequestFramePacket>(viewport) };
+					pick->x = inputs.pickX;
+					pick->y = inputs.pickY;
+				}
+				if (!inputs.debugLines.empty())
+				{
+					packets.Create<DebugLinesFramePacket>(inputs.scene)->lines = inputs.debugLines;
+				}
+				if (inputs.gizmo != nullptr)
+				{
+					packets.Create<GizmoFramePacket>()->state = *inputs.gizmo;
+				}
+			}
+			handoff.Publish();
+			const FramePacketSet& packets{ *handoff.Published() };
+			const ViewFramePacket* const view{ packets.Find<ViewFramePacket>(viewport) };
+			ASSERT_NE(view, nullptr);
+
 			system.GetUploads().Flush();
 			const uint32_t rowPitch{ (kSize * 4 + 255) & ~255u };
 			rhi::BufferHandle readback{};
@@ -131,7 +189,7 @@ namespace zen::test
 			}
 			{
 				RenderGraph graph{ gpu, system.GetTransientResourcePool() };
-				const RGTextureHandle color{ RenderViewport(graph, system, input) };
+				const RGTextureHandle color{ RenderViewport(graph, system, packets, *view) };
 				EXPECT_TRUE(color.IsValid());
 				if (outImage != nullptr)
 				{
@@ -157,6 +215,7 @@ namespace zen::test
 				gpu.WaitCpu(graph.Execute());
 			}
 			system.EndRenderFrame();
+			handoff.Retire(); // 描画フレームは閉じた = 入力の寿命の終わり
 			if (outImage != nullptr)
 			{
 				gpu.WaitIdle();
@@ -168,62 +227,98 @@ namespace zen::test
 		}
 	}
 
-	TEST(FramePacket, HandoffGoesThroughBuildPublishRetire)
+	TEST(FramePacket, PacketsAreCreatedByTypeSealedOnRegisterAndDestroyedOnRetire)
 	{
 		FrameHandoff handoff{};
-		EXPECT_EQ(handoff.Published(), nullptr) << "組み立て前は公開済みのパケットが無い";
+		EXPECT_EQ(handoff.Published(), nullptr) << "組み立て前は公開済みの物が無い";
 		EXPECT_EQ(handoff.LastCompletedPacketId(), 0u);
 
-		// 組み立て: 配列はパケットのアロケータから取る。公開するまで読む側には見えない。
-		FramePacket& building{ handoff.BeginBuild(/*simFrame=*/10, /*timeSeconds=*/1.5, /*deltaSeconds=*/0.25f) };
-		EXPECT_EQ(building.packetId, 1u);
-		const Span<FrameViewInput> views{ handoff.AllocateArray<FrameViewInput>(2) };
-		ASSERT_EQ(views.size(), 2u);
-		new (&views[0]) FrameViewInput{};
-		new (&views[1]) FrameViewInput{};
-		views[0].outputWidth = 320;
-		views[1].outputWidth = 640;
 		// ViewportId はレジストリが採番する。ここでは実物と同じ手順で 2 つ作る。
 		ViewportContextRegistry registry{};
 		const ViewportId first{ registry.emplace() };
 		const ViewportId second{ registry.emplace() };
-		views[0].viewport = first;
-		views[1].viewport = second;
-		building.views = Span<const FrameViewInput>{ views.data(), views.size() };
-		EXPECT_GE(handoff.AllocatedBytes(), sizeof(FrameViewInput) * 2);
+		uint32_t destroyed{ 0 };
+
+		FramePacketSet& building{ handoff.BeginBuild(/*simFrame=*/10, /*timeSeconds=*/1.5, /*deltaSeconds=*/0.25f) };
+		EXPECT_EQ(building.packetId, 1u);
+
+		// 作る → 書く → 登録。登録するまでは引けない。登録した後はハンドルから触れない。
+		{
+			FramePacketWriter<CountingFramePacket> counting{ building.Create<CountingFramePacket>() };
+			counting->destroyed = &destroyed;
+			counting->value = 777;
+			EXPECT_EQ(building.Find<CountingFramePacket>(), nullptr) << "登録前は引けない";
+			counting.Register();
+			EXPECT_FALSE(static_cast<bool>(counting)) << "登録した後はハンドルが空になる";
+		}
+		ASSERT_NE(building.Find<CountingFramePacket>(), nullptr);
+		EXPECT_EQ(building.Find<CountingFramePacket>()->value, 777);
+
+		// スコープを抜けると登録される。view ごとの型は viewport で引く(無い viewport は null = 描かない)。
+		{
+			FramePacketWriter<ViewFramePacket> view{ building.Create<ViewFramePacket>(first) };
+			view->viewport = first;
+			view->outputWidth = 320;
+		}
+		{
+			FramePacketWriter<ViewFramePacket> view{ building.Create<ViewFramePacket>(second) };
+			view->viewport = second;
+			view->outputWidth = 640;
+		}
+		// Cancel した物は登録されない。
+		{
+			FramePacketWriter<PickRequestFramePacket> pick{ building.Create<PickRequestFramePacket>(first) };
+			pick->x = 1;
+			pick.Cancel();
+		}
+		EXPECT_EQ(building.Find<PickRequestFramePacket>(first), nullptr);
+		EXPECT_EQ(building.PacketCount(), 3u);
 		EXPECT_EQ(handoff.Published(), nullptr) << "組み立て中は公開されていない";
 
-		// 公開: 読むだけ。viewport で view の入力を引ける(無い viewport は null = 描かない)。
+		// 公開: 読むだけ。
 		handoff.Publish();
-		const FramePacket* const published{ handoff.Published() };
+		const FramePacketSet* const published{ handoff.Published() };
 		ASSERT_NE(published, nullptr);
 		EXPECT_EQ(published->packetId, 1u);
 		EXPECT_EQ(published->simFrame, 10u);
 		EXPECT_EQ(published->timeSeconds, 1.5);
 		EXPECT_EQ(published->deltaSeconds, 0.25f);
-		ASSERT_NE(published->FindView(second), nullptr);
-		EXPECT_EQ(published->FindView(second)->outputWidth, 640u);
-		EXPECT_EQ(published->FindView(first)->outputWidth, 320u);
-		EXPECT_EQ(published->FindView(ViewportId::invalid()), nullptr);
-		EXPECT_TRUE(published->sceneUpdates.empty());
+		ASSERT_NE(published->Find<ViewFramePacket>(second), nullptr);
+		EXPECT_EQ(published->Find<ViewFramePacket>(second)->outputWidth, 640u);
+		EXPECT_EQ(published->Find<ViewFramePacket>(first)->outputWidth, 320u);
+		EXPECT_EQ(published->Find<ViewFramePacket>(ViewportId::invalid()), nullptr);
+		EXPECT_EQ(published->Find<GizmoFramePacket>(), nullptr) << "置いていない型は無い";
+		// All は登録順。
+		uint32_t index{ 0 };
+		for (const ViewFramePacket& view : published->All<ViewFramePacket>())
+		{
+			EXPECT_EQ(view.outputWidth, index == 0 ? 320u : 640u);
+			++index;
+		}
+		EXPECT_EQ(index, 2u);
+		EXPECT_TRUE(published->All<CaptureRequestFramePacket>().empty());
 		EXPECT_EQ(handoff.LastCompletedPacketId(), 0u) << "退役するまで完了ではない";
+		EXPECT_EQ(destroyed, 0u) << "退役するまで生きている";
 
-		// 退役: 完了の連番が進み、公開済みのパケットは無くなる。
+		// 退役: デストラクタが呼ばれ、完了の連番が進み、公開済みの物は無くなる。
 		handoff.Retire();
+		EXPECT_EQ(destroyed, 1u);
 		EXPECT_EQ(handoff.Published(), nullptr);
 		EXPECT_EQ(handoff.LastCompletedPacketId(), 1u);
 
-		// 次のパケット: 連番が進み、中身は空から始まる(前のパケットの配列は引き継がない)。
-		FramePacket& next{ handoff.BeginBuild(11, 1.75, 0.25f) };
+		// 次のフレーム: 連番が進み、空から始まる(前のフレームの物は引き継がない)。
+		FramePacketSet& next{ handoff.BeginBuild(11, 1.75, 0.25f) };
 		EXPECT_EQ(next.packetId, 2u);
-		EXPECT_TRUE(next.views.empty());
-		EXPECT_EQ(handoff.AllocatedBytes(), 0u);
+		EXPECT_EQ(next.PacketCount(), 0u);
+		EXPECT_EQ(next.Find<CountingFramePacket>(), nullptr);
+		EXPECT_TRUE(next.All<ViewFramePacket>().empty());
 		handoff.Publish();
 		handoff.Retire();
 		EXPECT_EQ(handoff.LastCompletedPacketId(), 2u);
+		EXPECT_EQ(destroyed, 1u);
 	}
 
-	TEST(FramePacket, RenderViewportDrawsFromTheViewInputAndKeepsHistoryInViewState)
+	TEST(FramePacket, RenderViewportDrawsFromFramePacketsAndKeepsHistoryInViewState)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
 		if (!device)
@@ -235,17 +330,18 @@ namespace zen::test
 		ViewportContextRegistry registry{};
 		const ViewportId viewport{ registry.emplace() };
 		const uint64_t viewId{ static_cast<uint64_t>(viewport) };
+		FrameHandoff handoff{};
 
 		// ---- 前フレームの視点行列は描画側の状態(ViewState)----
 		EXPECT_FALSE(system.GetOrCreateViewState(viewId).viewMatrices.valid) << "描く前は無い";
-		RenderOneFrame(system, MakeViewInput(system, viewport, &scene, /*historyEpoch=*/1));
+		RenderOneFrame(system, handoff, viewport, InputsFor(&scene, /*historyEpoch=*/1));
 		{
 			const ViewState::ViewMatrixHistory& history{ system.GetOrCreateViewState(viewId).viewMatrices };
 			EXPECT_TRUE(history.valid);
 			EXPECT_EQ(history.epoch, 1u);
 		}
 		// 履歴の世代が変わった入力(カメラカット・リサイズ)で描くと、保存される世代も変わる(前の行列は使われない)。
-		RenderOneFrame(system, MakeViewInput(system, viewport, &scene, /*historyEpoch=*/2));
+		RenderOneFrame(system, handoff, viewport, InputsFor(&scene, /*historyEpoch=*/2));
 		{
 			const ViewState::ViewMatrixHistory& history{ system.GetOrCreateViewState(viewId).viewMatrices };
 			EXPECT_TRUE(history.valid);
@@ -254,11 +350,11 @@ namespace zen::test
 
 		// ---- ピック: 要求は入力 → ViewState → その描画で PickingPass が消費する。結果は渡すまでゲーム側から見えない ----
 		{
-			FrameViewInput input{ MakeViewInput(system, viewport, &scene, 2) };
-			input.pickRequested = true;
-			input.pickX = 10;
-			input.pickY = 20;
-			RenderOneFrame(system, input);
+			FrameInputs inputs{ InputsFor(&scene, 2) };
+			inputs.pick = true;
+			inputs.pickX = 10;
+			inputs.pickY = 20;
+			RenderOneFrame(system, handoff, viewport, inputs);
 			const ViewState::PickingState& picking{ system.GetOrCreateViewState(viewId).picking };
 			EXPECT_FALSE(picking.hasRequest) << "要求は描画で消費される";
 			EXPECT_TRUE(picking.readback.IsValid()) << "読み戻しのリングが作られている = PickingPass が積まれた";
@@ -280,7 +376,7 @@ namespace zen::test
 		const auto isMagenta = [](const uint8_t r, const uint8_t g, const uint8_t b) { return r > 200 && g < 60 && b > 200; };
 		{
 			Image without{};
-			RenderOneFrame(system, MakeViewInput(system, viewport, &scene, 2), &without);
+			RenderOneFrame(system, handoff, viewport, InputsFor(&scene, 2), &without);
 			EXPECT_EQ(without.Count(isMagenta), 0u);
 
 			DebugLineSegment line{};
@@ -288,10 +384,10 @@ namespace zen::test
 			line.b = Vector3f{ 1.0f, 0.0f, 0.0f };
 			line.color = LinearColor{ 1.0f, 0.0f, 1.0f, 1.0f };
 			line.depthTest = false;
-			FrameViewInput input{ MakeViewInput(system, viewport, &scene, 2) };
-			input.debugLines = Span<const DebugLineSegment>{ &line, 1 };
+			FrameInputs inputs{ InputsFor(&scene, 2) };
+			inputs.debugLines = Span<const DebugLineSegment>{ &line, 1 };
 			Image with{};
-			RenderOneFrame(system, input, &with);
+			RenderOneFrame(system, handoff, viewport, inputs, &with);
 			EXPECT_GT(with.Count(isMagenta), 8u) << "入力の線分が画面を横切って描かれる";
 			EXPECT_EQ(scene.DebugLines().PublishedSegments().Num(), 0u) << "シーンのキューは使っていない";
 		}
@@ -301,18 +397,18 @@ namespace zen::test
 		{
 			Image withoutA{};
 			Image withoutB{};
-			RenderOneFrame(system, MakeViewInput(system, viewport, &scene, 2), &withoutA);
-			RenderOneFrame(system, MakeViewInput(system, viewport, &scene, 2), &withoutB);
+			RenderOneFrame(system, handoff, viewport, InputsFor(&scene, 2), &withoutA);
+			RenderOneFrame(system, handoff, viewport, InputsFor(&scene, 2), &withoutB);
 
 			GizmoDrawState gizmo{};
 			gizmo.visible = true;
 			gizmo.mode = GizmoMode::Translate;
 			gizmo.position = Vector3f{ 0.0f, 0.0f, 0.0f };
 			gizmo.worldSize = 1.0f;
-			FrameViewInput input{ MakeViewInput(system, viewport, &scene, 2) };
-			input.gizmo = &gizmo;
+			FrameInputs inputs{ InputsFor(&scene, 2) };
+			inputs.gizmo = &gizmo;
 			Image with{};
-			RenderOneFrame(system, input, &with);
+			RenderOneFrame(system, handoff, viewport, inputs, &with);
 
 			const uint32_t noise{ withoutA.CountDifferent(withoutB, 40) };
 			const uint32_t changed{ withoutB.CountDifferent(with, 40) };
@@ -334,10 +430,10 @@ namespace zen::test
 		}
 		EXPECT_FALSE(system.IsLiveScene(deadScene, deadEpoch));
 		{
-			FrameViewInput input{ MakeViewInput(system, viewport, nullptr, 2) };
-			input.scene = deadScene; // 比べるだけで、触られない
-			input.sceneEpoch = deadEpoch;
-			RenderOneFrame(system, input);
+			FrameInputs inputs{ InputsFor(nullptr, 2) };
+			inputs.scene = deadScene; // 比べるだけで、触られない
+			inputs.sceneEpoch = deadEpoch;
+			RenderOneFrame(system, handoff, viewport, inputs);
 			EXPECT_TRUE(system.GetOrCreateViewState(viewId).viewMatrices.valid);
 		}
 

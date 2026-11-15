@@ -8,18 +8,19 @@ namespace zen
 {
 	class RenderGraph;
 	class RenderSystem;
-	struct FrameViewInput;
+	class FramePacketSet;
+	struct ViewFramePacket;
 
 	/**
-	* view の入力(視点 + 出力サイズ + scene。フレームパケットの FrameViewInput)を 1 枚のオフスクリーン color へ描き、color を返す。
+	* view 1 つ(視点 + 出力サイズ + scene = ViewFramePacket)を 1 枚のオフスクリーン color へ描き、color を返す。
 	* 「どう描くか」(ライティング PSO 等の技術)は `RenderSystem` から取り、input は「何をどこから描くか」
-	* (scene/camera/size)だけを運ぶ。ここでローカル RenderView を組み(per-view CBV を device で upload=ViewSrg)、
+	* (scene/camera/size)だけを運ぶ。その view に付く他の入力(ピックの要求・デバッグ線・ギズモ)は packets から型で引く。ここでローカル RenderView を組み(per-view CBV を device で upload=ViewSrg)、
 	* feature から DrawPacket を集約 → packet を graph フレームメモリへコピー → パス群が Span を Execute。
 	* **ゲーム側の ViewportContext は読まない・書かない**: 前フレームの視点行列は描画側の ViewState が持ち、
 	* ピックの要求は input から ViewState へ写す。input.scene は生存と世代を確かめてから使う(破棄済みなら空シーン)。
 	*/
 	[[nodiscard]] ZNRENDERINTEGRATION_API RGTextureHandle RenderViewport(
-		RenderGraph& graph, RenderSystem& system, const FrameViewInput& input);
+		RenderGraph& graph, RenderSystem& system, const FramePacketSet& packets, const ViewFramePacket& input);
 
 	/** RenderViewport の出力(表示先つき)。 */
 	struct ViewportRenderOutput final
@@ -34,5 +35,6 @@ namespace zen
 	* 引数で受ける(Docs/Design/HdrOutput.md §3)。
 	*/
 	[[nodiscard]] ZNRENDERINTEGRATION_API ViewportRenderOutput RenderViewport(
-		RenderGraph& graph, RenderSystem& system, const FrameViewInput& input, const DisplayOutput& display);
+		RenderGraph& graph, RenderSystem& system, const FramePacketSet& packets, const ViewFramePacket& input,
+		const DisplayOutput& display);
 }

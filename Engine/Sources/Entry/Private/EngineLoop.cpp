@@ -844,9 +844,10 @@ namespace zen
 
 		// 位相の区切り(EngineLoop::Tick の実行順)。
 		//   BeginFrame = Device::BeginFrame(N-MaxFramesInFlight のフェンス待ち=GPU 律速ならここが膨らむ)+回収
-		//   Sim        = PumpLoads〜PreRender tick(入力・UI 配送・カメラ・Update・自動化フック)
-		//   Extract    = 遅延破棄 flush〜FlushChangedEntities〜UpdateSkinnedFrames〜Uploads.Flush(World→描画の同期点)
-		//   PreDraw    = 可視化・ギズモ・ゲームUI の layout/paint・viewport draw item 発行
+		//   Sim        = PumpLoads〜PreRender tick(入力・UI 配送・カメラ・Update・自動化フック)〜遅延破棄 flush
+		//   PreDraw    = 可視化・ギズモ・ゲームUI の layout/paint・viewport draw item 発行(ゲーム側の準備)
+		//   Extract    = ExtractFrame(FlushChangedEntities〜UpdateSkinnedFrames〜フレームパケットの組み立て〜Uploads.Flush〜公開。
+		//                ゲーム側 → 描画側の受け渡しはここだけ)
 		//   Render     = UiApplication::Tick(OS メッセージ+グラフ構築/記録/Submit)から待ちを除いた CPU 実作業
 		//   RenderWait = Render 内の待ち(frame latency ゲート+Present)。GPU 律速ならここが膨らむ
 		//   PostRender = PostRender tick+フレーム末処理+Device::EndFrame
@@ -1088,7 +1089,7 @@ namespace zen
 			_renderSystem.CancelViewPrefetch(ticket);
 		}
 
-		/** 1 フレーム進める(全 viewport の CaptureView の直前)。フェード量はメイン viewport の設定へ写す。 */
+		/** 1 フレーム進める(ExtractFrame が view の入力を写す直前)。フェード量はメイン viewport の設定へ写す。 */
 		void Update(const float deltaSeconds)
 		{
 			ViewportContext* const context{ _viewports.get(_mainViewport) };
@@ -2441,19 +2442,11 @@ namespace zen
 			}
 		}
 
-		// 変更検出の flush: セッターの MarkChanged / 構造変更が積んだ「変更 Entity リスト」を描画へ反映する
-		// (binder が SyncEntity)。全位相のコンポーネント書き込みより後・描画発行(UiApplication::Tick)より
-		// 前の単一点。editor/game 両 world を flush する(非アクティブ側の binding も新鮮に保つ=play 終了時の
-		// 巻き戻りが即時。プレビュー World は PreviewSessionSubsystem 等の所有側が自前で flush する)。
-		//
-		// その直前が**遅延破棄の同期点**(Docs/Design/DeferredDestroy.md): 全位相(FrameBegin/Update/PreRender)で
-		// 要求された破棄をここでまとめて実行する。描画反映より前=破棄済みのものが今フレームに描かれない。
-		// 観測者の通知(binder の解放・スクリプトの detach・物理の unbind)もここで飛び、破棄が積む変更マークは
-		// 直後の flush が同フレームで拾う。PostRender で要求された破棄は次フレームのこの点で実行される。
-		//
-		// ここから Uploads.Flush までが **World → 描画の同期点**(RenderSceneWriteGate の SyncWindow)。
-		// 破棄通知による binding 解放も窓の中で行う(FlushChangedEntities / UpdateSkinnedFrames は自分で窓を開く)。
-		g_framePhaseTimer.Begin(FramePhase::Extract);
+		// **遅延破棄の同期点**(Docs/Design/DeferredDestroy.md): 全位相(FrameBegin/Update/PreRender)で要求された破棄を
+		// ここでまとめて実行する。描画へ渡す前 = 破棄済みのものが今フレームに描かれない。観測者の通知(binder の解放・
+		// スクリプトの detach・物理の unbind)もここで飛び、破棄が積む変更マークは下の Extract が同フレームで拾う。
+		// PostRender で要求された破棄は次フレームのこの点で実行される。
+		// 破棄通知による binding の解放は描画シーンへの書き込みなので、同期点の窓(RenderSceneWriteGate の SyncWindow)を開く。
 		{
 			const RenderSceneSyncWindowScope destroySyncWindow{};
 			_worldContext.Editor().FlushPendingDestroys();
@@ -2462,66 +2455,13 @@ namespace zen
 				gameWorld->FlushPendingDestroys();
 			}
 		}
-		if (WorldRenderAttachment* editorRender{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
-		{
-			// 積んだ所有 packet(ライト)は適用せずに残し、フレームパケットへ載せる(PublishFramePacket)。
-			editorRender->Binding().FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
-		}
-		if (World* gameWorld{ _worldContext.Game() })
-		{
-			if (WorldRenderAttachment* gameRender{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
-			{
-				gameRender->Binding().FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
-			}
-		}
 
-		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push+離散 LOD 選択)。
-		// アニメ評価(PreRender tick)より後・描画(UiApplication::Tick)より前に 1 回。
-		// LOD 選択の視点はメインビューポートのカメラ(game camera モード込みで context が指す現物)。
-		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
-		{
-			RenderSceneBinder::SkinnedLodView lodView{};
-			if (const ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
-			{
-				if (const CameraState* camera{ mainContext->Camera() })
-				{
-					lodView.position = camera->position;
-					lodView.tanHalfFovY = std::tan(camera->fovYRadians * 0.5f);
-					lodView.valid = true;
-				}
-			}
-			render->Binding().UpdateSkinnedFrames(renderFrameIndex,
-				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
-		}
-
-		// 画面フェード(暗転明けはテクスチャの先読みのゲートを待つ)をメイン viewport の設定へ写す(CaptureView の前)。
-		if (_viewPresentation)
-		{
-			_viewPresentation->Update(deltaSeconds);
-		}
-
-		// 全 viewport の描画入力(視点・設定・時刻・scene)を確定する。以後、描画(RenderViewport)はこの
-		// 値コピーだけを読む = client の CameraState / Settings() を描画中に覗かない。全位相の更新
-		// (カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の SetFrameCount)より後であること。
-		for (ViewportContext& context : _viewports)
-		{
-			context.CaptureView();
-		}
-
-		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に
-		// 1 回だけ submit する(同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。
-		// 位置は **UpdateSkinnedFrames / FlushChangedEntities / PreRender より後**: それらが積む転送
-		// (SetFrameBounds の dst 量子化ヘッダ、Acquire の VB ヘッダ)を今フレームの描画が読むため。
-		// Update より前に置くと 1 フレーム遅れて着地し、CS の書き込み(新窓)とヘッダ(旧窓)が食い違う。
-		if (_renderSystem)
-		{
-			_renderSystem->GetUploads().Flush();
-		}
-
+		// ---- PreDraw: ゲーム側の、描画へ渡す物の準備(可視化・ギズモ・ゲーム UI・viewport の矩形)----
+		// ここまでがゲーム側の仕事。描画シーンにも描画側の状態にも書かない(下の Extract がまとめて渡す)。
+		g_framePhaseTimer.Begin(FramePhase::PreDraw);
 		// コンポーネント可視化(viz.Mode / viz.<型>): 登録済み visualizer がこの world の描画シーンのキューへ発行する
 		// (World::DebugDrawSink = そのシーンのビューにだけ出る。プレビュー等の他シーンへは漏れない)。
 		// 描画フラッシュ(UiApplication::Tick)より前・one-shot なので毎フレームここで積み直す。
-		g_framePhaseTimer.Begin(FramePhase::PreDraw);
 		{
 			WorldRenderAttachment* activeRender{
 				_worldContext.Active().Subsystems().Get<WorldRenderAttachment>() };
@@ -2558,7 +2498,7 @@ namespace zen
 		//
 		// ホバー/ドラッグの解決(Update)は入力処理なので**ゲーム側のここ**で行い、見た目だけを描画入力として
 		// 公開する(GizmoPass は公開済みの GizmoDrawState を読むだけ = 描画パスがギズモ本体を読み書きしない)。
-		// 視点は担当 view の確定済み描画入力(上の CaptureView)= 描かれる絵と同じカメラで解く。
+		// 視点は担当 view の今のカメラ(全位相の更新の後 = この後の Extract が描画へ渡すのと同じ値)。
 		{
 			const ViewportId focusedViewport{ _clientList.Focus() };
 			TransformGizmo& gizmo{ TransformGizmo::Get() };
@@ -2566,23 +2506,16 @@ namespace zen
 			const ViewportId gizmoViewport{ focusedViewport == ViewportId::invalid() ? _mainViewportId : focusedViewport };
 			if (const ViewportContext* gizmoContext{ _viewports.get(gizmoViewport) })
 			{
-				const ViewportContext::CapturedView& input{ gizmoContext->GetCapturedView() };
+				const CameraState* const camera{ gizmoContext->Camera() };
 				const uint32_t width{ gizmoContext->GetViewport().Width() };
 				const uint32_t height{ gizmoContext->GetViewport().Height() };
-				if (input.hasCamera && width > 0 && height > 0)
+				if (camera != nullptr && width > 0 && height > 0)
 				{
-					const RenderView gizmoView{ BuildRenderView(input.camera, width, height) };
+					const RenderView gizmoView{ BuildRenderView(*camera, width, height) };
 					gizmo.Update(TransformGizmo::MakeFrameView(gizmoView));
 				}
 			}
 			gizmo.PublishDrawState();
-		}
-
-		// デバッグ描画を描画入力として公開する(今フレームの生産者 = 各位相の tick と上の VisualizeWorld は発行済み)。
-		// 公開と同時に寿命を進める(one-shot 消去・timed 減衰)。以後に積まれた線分は次フレームの公開に載る。
-		if (_renderSystem)
-		{
-			_renderSystem->PublishDebugDraw(deltaSeconds);
 		}
 
 		// ゲームUI: binding flush → layout → (dirty時のみ)paint。PreRender 後=ゲーム/エディタの
@@ -2646,9 +2579,11 @@ namespace zen
 			_clientList.SetDrawItems(itemSpan);
 		}
 
-		// このフレームの描画入力(フレームパケット)を組み立てて公開する。draw item の発行より後 = viewport の寸法が決まっている。
-		// 以後、描画(UiRenderer → RenderViewport)は viewport の視点・寸法・scene をパケットからだけ読む。
-		PublishFramePacket(deltaSeconds);
+		// ---- Extract: ゲーム側 → 描画側の受け渡しはここだけ(ExtractFrame)----
+		// 全位相の更新(カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の PreDraw)より後・描画発行より前。
+		// 以後、描画(UiRenderer → RenderViewport)はフレームパケットと描画側の状態だけを読む。
+		g_framePhaseTimer.Begin(FramePhase::Extract);
+		ExtractFrame(deltaSeconds, renderFrameIndex);
 
 		// OSメッセージのポンプと描画処理を実行。
 		g_framePhaseTimer.Begin(FramePhase::Render);
@@ -2699,7 +2634,7 @@ namespace zen
 		++_frameCount;
 	}
 
-	void EngineLoop::PublishFramePacket(const float deltaSeconds)
+	void EngineLoop::ExtractFrame(const float deltaSeconds, const uint64_t renderFrameIndex)
 	{
 		if (!_frameHandoff)
 		{
@@ -2707,9 +2642,61 @@ namespace zen
 		}
 		UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() };
 
-		// viewport のオフスクリーンを合成先の矩形(draw item)の寸法に追従させる(**変化時のみ** = リサイズドラッグ中の
+		// ---- 1. 保持型シーンへの変更 ----
+		// 変更検出の flush: セッターの MarkChanged / 構造変更が積んだ「変更 Entity リスト」を描画へ反映する(binder が SyncEntity)。
+		// editor/game 両 world を flush する(非アクティブ側の binding も新鮮に保つ = play 終了時の巻き戻りが即時。
+		// プレビュー World は PreviewSessionSubsystem 等の所有側が自前で flush する)。窓の外で起きた破棄の解放もここで行われる。
+		// FlushChangedEntities は自分で同期点の窓(RenderSceneWriteGate の SyncWindow)を開く。
+		// 所有 packet(ライト)は適用せずに残し、下でフレームパケットへ載せる。
+		if (WorldRenderAttachment* editorRender{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
+		{
+			editorRender->Binding().FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		}
+		if (World* gameWorld{ _worldContext.Game() })
+		{
+			if (WorldRenderAttachment* gameRender{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
+			{
+				gameRender->Binding().FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+			}
+		}
+
+		// ---- 2. 毎フレームの入力(スキニング)----
+		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push+離散 LOD 選択)。
+		// アニメ評価(PreRender tick)より後・描画より前に 1 回。
+		// LOD 選択の視点はメインビューポートのカメラ(game camera モード込みで context が指す現物)。
+		if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
+		{
+			RenderSceneBinder::SkinnedLodView lodView{};
+			if (const ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
+			{
+				if (const CameraState* camera{ mainContext->Camera() })
+				{
+					lodView.position = camera->position;
+					lodView.tanHalfFovY = std::tan(camera->fovYRadians * 0.5f);
+					lodView.valid = true;
+				}
+			}
+			render->Binding().UpdateSkinnedFrames(renderFrameIndex,
+				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
+		}
+
+		// 画面フェードをメイン viewport の設定へ写す(view の入力を写す前)。ゲーム側の更新だが、暗転明けの先読みが
+		// 今フレームに結線されたメッシュを見る必要があるので、上の flush より後に置く。
+		if (_viewPresentation)
+		{
+			_viewPresentation->Update(deltaSeconds);
+		}
+
+		// デバッグ描画を描画入力として公開する(今フレームの生産者 = 各位相の tick と PreDraw の VisualizeWorld は発行済み)。
+		// 公開と同時に寿命を進める(one-shot 消去・timed 減衰)。以後に積まれた線分は次フレームの公開に載る。
+		if (_renderSystem)
+		{
+			_renderSystem->PublishDebugDraw(deltaSeconds);
+		}
+
+		// ---- 3. viewport の寸法 ----
+		// オフスクリーンを合成先の矩形(draw item。PreDraw で発行済み)の寸法に追従させる(**変化時のみ** = リサイズドラッグ中の
 		// RT 再確保を毎フレームにしない)。サイズが変わったら視点履歴(TAA 等)は無効化する。
-		// 描画側(UiRenderer)がゲーム側の ViewportContext へ書いていた処理を、組み立て側へ移したもの。
 		_framePacketDrawItems.clear();
 		if (renderer != nullptr)
 		{
@@ -2730,12 +2717,14 @@ namespace zen
 			}
 		}
 
-		FramePacket& packet{ _frameHandoff->BeginBuild(_frameCount, _timeSeconds, deltaSeconds) };
+		// ---- 4. フレームパケットの組み立て(値を写すだけ)----
+		FramePacketSet& packets{ _frameHandoff->BeginBuild(_frameCount, _timeSeconds, deltaSeconds) };
 
-		// scene の更新: 同期点で結線層が積んだ所有 packet(ライト)を、エディタ World → ゲーム World の順に載せる。
+		// scene の更新: 上の flush で結線層が積んだ所有 packet(ライト)を、エディタ World → ゲーム World の順に置く。
 		// 適用は公開の後(下)。binder は適用結果を受け取って ID 台帳の同期点を締める。
 		RenderSceneBinder* updateBinders[2]{};
-		size_t updateBinderCount{ 0 };
+		const RenderScene* updateScenes[2]{};
+		size_t updateCount{ 0 };
 		const auto addSceneUpdate = [&](WorldRenderAttachment* const attachment)
 		{
 			if (attachment == nullptr)
@@ -2745,8 +2734,12 @@ namespace zen
 			RenderSceneUpdate update{};
 			if (attachment->Binding().TakePendingUpdate(update))
 			{
-				_frameHandoff->AddSceneUpdate(&attachment->Scene(), std::move(update));
-				updateBinders[updateBinderCount++] = &attachment->Binding();
+				FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(&attachment->Scene()) };
+				sceneUpdate->scene = &attachment->Scene();
+				sceneUpdate->update = std::move(update);
+				updateBinders[updateCount] = &attachment->Binding();
+				updateScenes[updateCount] = &attachment->Scene();
+				++updateCount;
 			}
 		};
 		addSceneUpdate(_worldContext.Editor().Subsystems().Get<WorldRenderAttachment>());
@@ -2755,97 +2748,100 @@ namespace zen
 			addSceneUpdate(gameWorld->Subsystems().Get<WorldRenderAttachment>());
 		}
 
-		// ギズモの見た目(PublishDrawState の公開値)。view の入力はパケットの中のこの値を指す。
-		packet.gizmo = TransformGizmo::Get().PublishedDrawState();
+		// ギズモの見た目(PreDraw の PublishDrawState の公開値)。
+		packets.Create<GizmoFramePacket>()->state = TransformGizmo::Get().PublishedDrawState();
 
-		// キャプチャの要求(サムネイル・viewport の撮影)を view の入力へ載せる。
+		// キャプチャの要求(サムネイル・viewport の撮影)。
 		_framePacketCaptureIds.clear();
 		if (renderer != nullptr)
 		{
 			renderer->TakeViewportCaptureRequests(_framePacketCaptureIds);
 		}
 
-		// デバッグ線: view が描くシーンごとに、公開済みの線分(PublishDebugDraw)をパケットへ写す(同じシーンの view は同じ配列を指す)。
-		struct SceneDebugLines final
-		{
-			const RenderScene* scene{ nullptr };
-			Span<const DebugLineSegment> lines{};
-		};
-		const Span<SceneDebugLines> sceneDebugLines{ _frameHandoff->AllocateArray<SceneDebugLines>(_viewports.size()) };
-		size_t sceneDebugLineCount{ 0 };
-		const auto debugLinesOf = [&](const RenderScene* const scene) -> Span<const DebugLineSegment>
-		{
-			if (scene == nullptr)
-			{
-				return {};
-			}
-			for (size_t i{ 0 }; i < sceneDebugLineCount; ++i)
-			{
-				if (sceneDebugLines[i].scene == scene)
-				{
-					return sceneDebugLines[i].lines;
-				}
-			}
-			const TArray<DebugLineSegment>& published{ scene->DebugLines().PublishedSegments() };
-			const Span<DebugLineSegment> copy{ _frameHandoff->AllocateArray<DebugLineSegment>(published.Num()) };
-			for (size_t i{ 0 }; i < copy.size(); ++i)
-			{
-				new (&copy[i]) DebugLineSegment{ published[static_cast<TArray<DebugLineSegment>::SizeType>(i)] };
-			}
-			new (&sceneDebugLines[sceneDebugLineCount]) SceneDebugLines{ scene, Span<const DebugLineSegment>{ copy.data(), copy.size() } };
-			return sceneDebugLines[sceneDebugLineCount++].lines;
-		};
-
-		// view の入力: 全 viewport の確定済みの描画入力(同期点の CaptureView)と、追従後の寸法・履歴の世代を値で写す。
-		const Span<FrameViewInput> views{ _frameHandoff->AllocateArray<FrameViewInput>(_viewports.size()) };
-		size_t viewCount{ 0 };
+		// view ごとの入力: 全 viewport の今の視点・設定・時刻・scene と、追従後の寸法・履歴の世代を値で写す。
+		// 以後、描画(RenderViewport)はこの値だけを読む = client の CameraState / Settings() を描画中に覗かない。
 		for (ViewportContext& context : _viewports)
 		{
-			if (!context.IsCapturedViewCurrent())
+			const CameraState* const camera{ context.Camera() };
+			RenderScene* const scene{ context.Scene() };
 			{
-				context.CaptureView(); // 同期点より後に作られた viewport(今フレームの値で確定する)
+				FramePacketWriter<ViewFramePacket> view{ packets.Create<ViewFramePacket>(context.Id()) };
+				view->viewport = context.Id();
+				view->outputWidth = context.GetViewport().Width();
+				view->outputHeight = context.GetViewport().Height();
+				view->hasCamera = camera != nullptr;
+				if (camera != nullptr)
+				{
+					view->camera = *camera;
+				}
+				view->scene = scene;
+				view->sceneEpoch = scene != nullptr ? scene->Epoch() : 0;
+				view->frameCount = context.FrameCount();
+				view->timeSeconds = context.TimeSecondsPrecise();
+				view->settings = context.Settings();
+				view->historyEpoch = context.History().epoch;
 			}
-			const ViewportContext::CapturedView& captured{ context.GetCapturedView() };
-			FrameViewInput& view{ *new (&views[viewCount]) FrameViewInput{} };
-			++viewCount;
-			view.viewport = context.Id();
-			view.outputWidth = context.GetViewport().Width();
-			view.outputHeight = context.GetViewport().Height();
-			view.hasCamera = captured.hasCamera;
-			view.camera = captured.camera;
-			view.scene = captured.scene;
-			view.sceneEpoch = captured.scene != nullptr ? captured.scene->Epoch() : 0;
-			view.frameCount = captured.frameCount;
-			view.timeSeconds = captured.timeSeconds;
-			view.settings = captured.settings;
-			view.historyEpoch = context.History().epoch;
-			if (_renderSystem)
+			context.NoteSubmittedCamera(camera); // ゲーム側の控え(画面に出ている絵と同じカメラで解く入力処理用)
+
+			// ポストプロセスの基底(変えたフレームだけ)。
+			if (_renderSystem && _renderSystem->HasPendingViewPostProcessBase(static_cast<uint64_t>(context.Id())))
 			{
-				view.pickRequested = _renderSystem->TakePickRequest(static_cast<uint64_t>(context.Id()), view.pickX, view.pickY);
+				FramePacketWriter<PostProcessFramePacket> postProcess{ packets.Create<PostProcessFramePacket>(context.Id()) };
+				(void)_renderSystem->TakeViewPostProcessBase(static_cast<uint64_t>(context.Id()), postProcess->base);
 			}
-			view.captureRequested = std::find(_framePacketCaptureIds.begin(), _framePacketCaptureIds.end(), context.Id())
-				!= _framePacketCaptureIds.end();
-			view.debugLines = debugLinesOf(captured.scene);
-			view.gizmo = &packet.gizmo;
+			uint32_t pickX{ 0 };
+			uint32_t pickY{ 0 };
+			if (_renderSystem && _renderSystem->TakePickRequest(static_cast<uint64_t>(context.Id()), pickX, pickY))
+			{
+				FramePacketWriter<PickRequestFramePacket> pick{ packets.Create<PickRequestFramePacket>(context.Id()) };
+				pick->x = pickX;
+				pick->y = pickY;
+			}
+			if (std::find(_framePacketCaptureIds.begin(), _framePacketCaptureIds.end(), context.Id()) != _framePacketCaptureIds.end())
+			{
+				packets.Create<CaptureRequestFramePacket>(context.Id()).Register();
+			}
+			// デバッグ線: view が描くシーンごとに 1 回だけ、公開済みの線分(上の PublishDebugDraw)を写す。
+			if (scene != nullptr && packets.Find<DebugLinesFramePacket>(scene) == nullptr)
+			{
+				const TArray<DebugLineSegment>& published{ scene->DebugLines().PublishedSegments() };
+				const Span<DebugLineSegment> copy{ packets.AllocateArray<DebugLineSegment>(published.Num()) };
+				for (size_t i{ 0 }; i < copy.size(); ++i)
+				{
+					new (&copy[i]) DebugLineSegment{ published[static_cast<TArray<DebugLineSegment>::SizeType>(i)] };
+				}
+				packets.Create<DebugLinesFramePacket>(scene)->lines = Span<const DebugLineSegment>{ copy.data(), copy.size() };
+			}
 		}
-		packet.views = Span<const FrameViewInput>{ views.data(), viewCount };
+
+		// ---- 5. 積まれた転送の submit ----
+		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に 1 回だけ submit する
+		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。位置は **UpdateSkinnedFrames / FlushChangedEntities /
+		// PreRender より後**: それらが積む転送(SetFrameBounds の dst 量子化ヘッダ、Acquire の VB ヘッダ)を今フレームの描画が読むため。
+		if (_renderSystem)
+		{
+			_renderSystem->GetUploads().Flush();
+		}
+
+		// ---- 6. 公開 ----
 		_frameHandoff->Publish();
-		const FramePacket* const published{ _frameHandoff->Published() };
+		const FramePacketSet* const published{ _frameHandoff->Published() };
 
 		// 適用: scene の更新を保持型シーンへ流す(描画側の仕事。今は公開の直後に同じスレッドで行う。重ねる段では描画の連鎖の先頭)。
 		// 描画シーンへの書き込みなので同期点の窓を開く(RenderSceneWriteGate)。
-		if (_renderSystem && !published->sceneUpdates.empty())
+		if (_renderSystem && updateCount > 0)
 		{
 			const RenderSceneSyncWindowScope applyWindow{};
-			for (size_t i{ 0 }; i < published->sceneUpdates.size(); ++i)
+			for (size_t i{ 0 }; i < updateCount; ++i)
 			{
-				updateBinders[i]->CompleteUpdate(ApplyFrameSceneUpdate(*_renderSystem, published->sceneUpdates[i]));
+				const SceneUpdateFramePacket* const sceneUpdate{ published->Find<SceneUpdateFramePacket>(updateScenes[i]) };
+				updateBinders[i]->CompleteUpdate(ApplyFrameSceneUpdate(*_renderSystem, *sceneUpdate));
 			}
 		}
 
 		if (renderer != nullptr)
 		{
-			renderer->SetFramePacket(published);
+			renderer->SetFramePackets(published);
 		}
 	}
 
@@ -2857,7 +2853,7 @@ namespace zen
 		}
 		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{
-			renderer->SetFramePacket(nullptr);
+			renderer->SetFramePackets(nullptr);
 			// 描画側が回収した結果(キャプチャ)をゲーム側の棚へ渡す。描画側 → ゲーム側が越える点(描画フレームは閉じている)。
 			renderer->DeliverCompletedCaptures();
 		}

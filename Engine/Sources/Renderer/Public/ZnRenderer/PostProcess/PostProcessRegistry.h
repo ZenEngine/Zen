@@ -25,7 +25,7 @@ namespace zen
 	* 反射済み(TypeInfo)/ 既定構築可(T{} = 登録既定値)/ BlendOverridden(dst, src, alpha)/ IsActive()。
 	*/
 	template<typename T>
-	concept PostProcessParams = ReflectedStruct<T> && std::is_default_constructible_v<T>
+	concept PostProcessParams = ReflectedStruct<T> && std::is_default_constructible_v<T> && std::is_copy_assignable_v<T>
 		&& requires(T& dst, const T& src, float alpha) { T::BlendOverridden(dst, src, alpha); }
 		&& requires(const T& params) { { params.IsActive() } -> std::convertible_to<bool>; };
 
@@ -33,6 +33,7 @@ namespace zen
 	{
 		const TypeInfo* type{ nullptr };
 		void (*blend)(void* dst, const void* src, float alpha){ nullptr }; // → T::BlendOverridden
+		void (*copy)(void* dst, const void* src){ nullptr };               // → *dst = *src(Override フラグごと写す。PostProcessSnapshot::CopyFrom)
 		uint32_t offset{ 0 };                                              // PostProcessSnapshot のバッファ内の位置(Register 時に採番)
 	};
 
@@ -53,6 +54,10 @@ namespace zen
 				.blend = [](void* dst, const void* src, const float alpha)
 				{
 					T::BlendOverridden(*static_cast<T*>(dst), *static_cast<const T*>(src), alpha);
+				},
+				.copy = [](void* dst, const void* src)
+				{
+					*static_cast<T*>(dst) = *static_cast<const T*>(src);
 				},
 			});
 		}

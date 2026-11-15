@@ -26,7 +26,7 @@ namespace zen::ui
 
 namespace zen
 {
-	struct FramePacket;
+	class FramePacketSet;
 	class TaskSystem;
 	class UiWindow;
 	class RenderGraphResourcePool;
@@ -59,13 +59,13 @@ namespace zen
 		* このフレームの描画入力(フレームパケット。所有しない)。フレーム駆動側が描画発行の直前に渡し、描画の後で null に戻す。
 		* viewport の視点・寸法・scene はここからだけ読む(ゲーム側の ViewportContext を読まない)。null = viewport を描かない。
 		*/
-		void SetFramePacket(const FramePacket* packet) { _framePacket = packet; }
+		void SetFramePackets(const FramePacketSet* packets) { _framePackets = packets; }
 
 		/** いま設定されている全ウィンドウの draw item を out へ足す(フレームパケットの組み立てが viewport の寸法を追従させるのに使う)。 */
 		void GatherViewportDrawItems(std::vector<ViewportDrawItem>& out) const;
 
 		/**
-		* 未処理の viewport capture の要求を out へ移す(フレームパケットの組み立てが view の入力 = captureRequested へ載せる)。
+		* 未処理の viewport capture の要求を out へ移す(フレームパケットの組み立てが CaptureRequestFramePacket として載せる)。
 		* 描画はパケットの要求だけを見る。そのフレームに描かれなかった viewport の要求は捨てられる(要求側が出し直す)。
 		*/
 		void TakeViewportCaptureRequests(std::vector<ViewportId>& out);
@@ -259,7 +259,7 @@ namespace zen
 		std::unordered_map<UiWindow*, WindowImGui> _windowImGui{};
 		std::unique_ptr<ConsoleWindow> _console{};
 		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル
-		const FramePacket* _framePacket{ nullptr };              // このフレームの描画入力(所有しない)
+		const FramePacketSet* _framePackets{ nullptr };          // このフレームの描画入力(所有しない)
 		// このフレームの合成矩形(**ウィンドウごと**・発行順=合成順。毎フレーム供給)
 		std::unordered_map<UiWindow*, std::vector<ViewportDrawItem>> _windowDrawItems{};
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)

@@ -224,9 +224,8 @@ namespace zen
 		}
 		const uint32_t width{ context->GetViewport().Width() };
 		const uint32_t height{ context->GetViewport().Height() };
-		// 描かれている絵と同じカメラ(確定済みの描画入力)を優先し、まだ無ければ現在のカメラ。
-		const ViewportContext::CapturedView& captured{ context->GetCapturedView() };
-		const CameraState* camera{ captured.hasCamera ? &captured.camera : context->Camera() };
+		// 描かれている絵と同じカメラ(最後に描画へ渡した視点)を優先し、まだ無ければ現在のカメラ。
+		const CameraState* camera{ context->SubmittedCamera() != nullptr ? context->SubmittedCamera() : context->Camera() };
 		if (camera == nullptr || width == 0 || height == 0)
 		{
 			return false;

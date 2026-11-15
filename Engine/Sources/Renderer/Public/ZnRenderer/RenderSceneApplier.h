@@ -38,15 +38,28 @@ namespace zen
 		[[nodiscard]] uint64_t LastAppliedSequence() const noexcept { return _lastSequence; }
 
 	private:
+		/** 対応表の 1 件がどの feature のハンドルを持つか。 */
+		enum class LightKind : uint8_t
+		{
+			Point,
+			Spot,
+			Directional,
+		};
+
 		struct LightEntry final
 		{
 			uint32_t generation{ 0 }; // 0 = 空き
-			RenderLightKind kind{ RenderLightKind::Directional };
+			LightKind kind{ LightKind::Directional };
 			PointLightHandle point{};
 			SpotLightHandle spot{};
 			DirectionalLightHandle directional{};
 		};
 
+		/**
+		* その ID の枠を用意する。戻り値 null = 捨てる(無効な ID / 旧世代宛ての遅着)。
+		* outAcquire = true なら枠は空で、呼び手が feature から取得してハンドルを入れる。false なら既存を更新する。
+		*/
+		[[nodiscard]] LightEntry* PrepareLightEntry(RenderObjectId id, LightKind kind, bool& outAcquire);
 		void ReleaseLight(LightEntry& entry);
 
 		RenderScene& _scene;

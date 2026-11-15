@@ -179,6 +179,26 @@ namespace zen
 		_constructed = true;
 	}
 
+	void PostProcessSnapshot::CopyFrom(const PostProcessSnapshot& src)
+	{
+		if (this == &src)
+		{
+			return;
+		}
+		Reset(); // 今の登録に合わせて既定値で作り直す(バッファは再利用)
+		if (!src._constructed)
+		{
+			return;
+		}
+		const Span<const PostProcessEffectDesc> effects{ PostProcessRegistry::Get().Effects() };
+		const size_t common{ (std::min)(static_cast<size_t>((std::min)(_slotCount, src._slotCount)), effects.size()) };
+		for (size_t slot{ 0 }; slot < common; ++slot)
+		{
+			ZEN_CHECK(effects[slot].copy != nullptr);
+			effects[slot].copy(_base + effects[slot].offset, src._base + effects[slot].offset);
+		}
+	}
+
 	void PostProcessSnapshot::ResetSlot(const int32_t slot)
 	{
 		const Span<const PostProcessEffectDesc> effects{ PostProcessRegistry::Get().Effects() };

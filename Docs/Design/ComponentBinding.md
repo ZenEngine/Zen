@@ -248,7 +248,7 @@ Ready 後の Added(走っている Entity に C# から剛体を足す)は同じ
    子孫へは **Transform** として伝播(伝播範囲は Kind と独立)。資産イベントの再同期は Structure、`CollectAffectedByEntityChanges` の影響先は Fields。
    `IComponentRenderBinder::Sync(component, state, kind)`: StaticMesh は `kind == Transform` かつインスタンス取得済みなら `SetTransform` だけ
    (資産の解決・材質の結線・`SetMesh` を走らせない。インスタンスが無ければ通常経路)。**Light は Kind を見ない**: packet は値だけで位置・向きも
-   レコードの一部 = 同じ `LightUpsert` を作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る。§7-4 の packet 化の中で
+   レコードの一部 = 同じ状態(`PointLightState` 等)を丸ごと作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る。§7-4 の packet 化の中で
    必要になれば足す)。他の 19 binder も Kind を無視(従来どおり全部 upsert)。観測点 = `MeshFeature::SetMeshCallCount / SetTransformCallCount`。
    テスト = `RenderSceneBinderTest.TransformOnlyChangesSkipMeshUpsertAndPropagateToDescendants`(姿勢だけ → upsert 0 / 3 つの姿勢更新、
    Fields → upsert 1・子孫へ波及なし、混合 → 親だけ upsert・子孫は姿勢追従、親替え → 孫まで追従・upsert 0)。

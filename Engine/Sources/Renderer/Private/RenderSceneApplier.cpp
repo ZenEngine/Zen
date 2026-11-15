@@ -37,10 +37,9 @@ namespace zen
 			_lastSequence = update.sequence;
 		}
 
-		// ---- removes を先に(同 packet 内で index が再利用されない契約と合わせて、Remove が Upsert を消さない)。 ----
-		for (const RemoveObject& remove : update.removes)
+		// ---- removes を先に(同 packet 内で index が再利用されない契約と合わせて、removes が同 packet の状態を消さない)。 ----
+		for (const RenderObjectId id : update.removes)
 		{
-			const RenderObjectId id{ remove.object };
 			if (id.index >= _lights.size())
 			{
 				continue;
@@ -55,74 +54,94 @@ namespace zen
 			--_trackedCount;
 		}
 
-		// ---- lights ----
-		for (const LightUpsert& light : update.lights)
+		// ---- 種類ごとの状態(無ければ作り、あれば置き換える)----
+		for (const PointLightState& state : update.pointLights)
 		{
-			const RenderObjectId id{ light.object };
-			if (!id.IsValid())
+			bool acquire{ false };
+			if (LightEntry* const entry{ PrepareLightEntry(state.object, LightKind::Point, acquire) })
 			{
-				continue;
-			}
-			if (id.index >= _lights.size())
-			{
-				_lights.resize(static_cast<size_t>(id.index) + 1);
-			}
-			LightEntry& entry{ _lights[id.index] };
-			if (entry.generation != 0 && entry.generation != id.generation)
-			{
-				// index を占有しているのは別世代。旧世代宛ての遅着なら捨てる。新世代宛てなら旧を外して差し替える
-				// (producer は Remove を先に送る契約なので、ここへ来るのは遅着だけ = 世代が小さい方を捨てる)。
-				if (id.generation < entry.generation)
+				if (acquire)
 				{
-					continue;
+					entry->point = _scene.GetPointLightFeature().AcquireLight(state.light, state.castShadows);
 				}
-				ReleaseLight(entry);
-				entry = LightEntry{};
-				--_trackedCount;
-			}
-			const bool acquire{ entry.generation == 0 };
-			if (!acquire && entry.kind != light.kind)
-			{
-				// 同一 ID で種別が変わることは producer 側で起きない(component 型は不変)。防御として作り直す。
-				ReleaseLight(entry);
-				entry = LightEntry{};
-				--_trackedCount;
-			}
-			if (entry.generation == 0)
-			{
-				entry.generation = id.generation;
-				entry.kind = light.kind;
-				++_trackedCount;
-				switch (light.kind)
+				else
 				{
-				case RenderLightKind::Point:
-					entry.point = _scene.GetPointLightFeature().AcquireLight(light.point, light.castShadows);
-					break;
-				case RenderLightKind::Spot:
-					entry.spot = _scene.GetSpotLightFeature().AcquireLight(light.spot, light.castShadows);
-					break;
-				default:
-					entry.directional = _scene.GetDirectionalLightFeature().AcquireLight(light.directional, light.castShadows);
-					break;
+					_scene.GetPointLightFeature().UpdateLight(entry->point, state.light, state.castShadows);
 				}
 			}
-			else
+		}
+		for (const SpotLightState& state : update.spotLights)
+		{
+			bool acquire{ false };
+			if (LightEntry* const entry{ PrepareLightEntry(state.object, LightKind::Spot, acquire) })
 			{
-				switch (light.kind)
+				if (acquire)
 				{
-				case RenderLightKind::Point:
-					_scene.GetPointLightFeature().UpdateLight(entry.point, light.point, light.castShadows);
-					break;
-				case RenderLightKind::Spot:
-					_scene.GetSpotLightFeature().UpdateLight(entry.spot, light.spot, light.castShadows);
-					break;
-				default:
-					_scene.GetDirectionalLightFeature().UpdateLight(entry.directional, light.directional, light.castShadows);
-					break;
+					entry->spot = _scene.GetSpotLightFeature().AcquireLight(state.light, state.castShadows);
+				}
+				else
+				{
+					_scene.GetSpotLightFeature().UpdateLight(entry->spot, state.light, state.castShadows);
+				}
+			}
+		}
+		for (const DirectionalLightState& state : update.directionalLights)
+		{
+			bool acquire{ false };
+			if (LightEntry* const entry{ PrepareLightEntry(state.object, LightKind::Directional, acquire) })
+			{
+				if (acquire)
+				{
+					entry->directional = _scene.GetDirectionalLightFeature().AcquireLight(state.light, state.castShadows);
+				}
+				else
+				{
+					_scene.GetDirectionalLightFeature().UpdateLight(entry->directional, state.light, state.castShadows);
 				}
 			}
 		}
 		return result;
+	}
+
+	RenderSceneApplier::LightEntry* RenderSceneApplier::PrepareLightEntry(const RenderObjectId id, const LightKind kind, bool& outAcquire)
+	{
+		outAcquire = false;
+		if (!id.IsValid())
+		{
+			return nullptr;
+		}
+		if (id.index >= _lights.size())
+		{
+			_lights.resize(static_cast<size_t>(id.index) + 1);
+		}
+		LightEntry& entry{ _lights[id.index] };
+		if (entry.generation != 0 && entry.generation != id.generation)
+		{
+			// index を占有しているのは別世代。旧世代宛ての遅着なら捨てる。新世代宛てなら旧を外して差し替える
+			// (producer は removes を先に送る契約なので、ここへ来るのは遅着だけ = 世代が小さい方を捨てる)。
+			if (id.generation < entry.generation)
+			{
+				return nullptr;
+			}
+			ReleaseLight(entry);
+			entry = LightEntry{};
+			--_trackedCount;
+		}
+		if (entry.generation != 0 && entry.kind != kind)
+		{
+			// 同一 ID で種類が変わることは producer 側で起きない(component 型は不変)。防御として作り直す。
+			ReleaseLight(entry);
+			entry = LightEntry{};
+			--_trackedCount;
+		}
+		if (entry.generation == 0)
+		{
+			entry.generation = id.generation;
+			entry.kind = kind;
+			++_trackedCount;
+			outAcquire = true;
+		}
+		return &entry;
 	}
 
 	void RenderSceneApplier::ReleaseAll()
@@ -142,8 +161,8 @@ namespace zen
 	{
 		switch (entry.kind)
 		{
-		case RenderLightKind::Point: _scene.GetPointLightFeature().ReleaseLight(entry.point); break;
-		case RenderLightKind::Spot: _scene.GetSpotLightFeature().ReleaseLight(entry.spot); break;
+		case LightKind::Point: _scene.GetPointLightFeature().ReleaseLight(entry.point); break;
+		case LightKind::Spot: _scene.GetSpotLightFeature().ReleaseLight(entry.spot); break;
 		default: _scene.GetDirectionalLightFeature().ReleaseLight(entry.directional); break;
 		}
 	}

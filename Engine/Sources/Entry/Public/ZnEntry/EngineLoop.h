@@ -182,7 +182,11 @@ namespace zen
 		std::unique_ptr<FrameHandoff> _frameHandoff{};
 		std::vector<ViewportDrawItem> _framePacketDrawItems{}; // 組み立ての作業領域(毎フレームの確保を避ける)
 		std::vector<ViewportId> _framePacketCaptureIds{};      // 同上(キャプチャ要求の宛先)
-		void PublishFramePacket(float deltaSeconds); // 描画発行の直前: viewport の寸法を追従させ、view の入力を組み立てて公開する
+		/**
+		* **Extract**: ゲーム側 → 描画側の受け渡しを行う唯一の点(描画発行の直前)。保持型シーンへの変更(FlushChangedEntities)・
+		* 毎フレームの入力(スキニング)・フレームパケットの組み立てと公開・積まれた転送の submit をここで行う。
+		*/
+		void ExtractFrame(float deltaSeconds, uint64_t renderFrameIndex);
 		void RetireFramePacket();                    // 描画フレームが閉じた後: 描画側の参照を外して退役させる
 		// EditorWorld(authored)+ GameWorld(play 中のみ)を束ねる。描画アスペクト(scene/bridge/binding)は
 		// WorldRenderAttachment として各 World へ添付。現段階は GameWorld 未生成=Active は常に EditorWorld。

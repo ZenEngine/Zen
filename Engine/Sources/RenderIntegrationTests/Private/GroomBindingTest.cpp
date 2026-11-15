@@ -224,12 +224,16 @@ namespace zen::test
 		}
 
 		// 外す: 1 つ目でインスタンスが減り、最後の 1 つでグルームも手放す。
+		// 同期点の窓の外の破棄は描画シーンへ書かない。次の同期点(flush)で外れる。
 		h.world.DestroyEntity(a);
 		h.world.FlushPendingDestroys();
+		EXPECT_EQ(h.Hair().InstanceCount(), 2u) << "窓の外の通知では描画シーンへ書かない";
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.Hair().InstanceCount(), 1u);
 		EXPECT_EQ(h.Hair().GroomCount(), 1u);
 		h.world.DestroyEntity(b);
 		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.Hair().InstanceCount(), 0u);
 		EXPECT_EQ(h.Hair().GroomCount(), 0u);
 		EXPECT_EQ(h.binder.TrackedComponentCount(), 0u);
@@ -393,6 +397,7 @@ namespace zen::test
 
 		h.world.DestroyEntity(entity);
 		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(); // 破棄の解放は同期点で行われる
 		ASSERT_EQ(h.Hair().InstanceCount(), 0u);
 		const std::vector<uint8_t> withoutHair{ capture() };
 

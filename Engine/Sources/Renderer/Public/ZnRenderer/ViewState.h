@@ -32,7 +32,7 @@ namespace zen
 
 		/**
 		* 前フレームの視点行列(テンポラルリプロジェクション用。RenderViewport が描いた後に更新する)。
-		* 有効なのは valid かつ epoch が今フレームの入力(FrameViewInput::historyEpoch)と同じときだけ
+		* 有効なのは valid かつ epoch が今フレームの入力(ViewFramePacket::historyEpoch)と同じときだけ
 		* (カメラカット・リサイズ・シーン差し替えで世代が進む = 前の行列は使わない)。無効なら現在値で代用する。
 		*/
 		struct ViewMatrixHistory final

@@ -44,12 +44,13 @@ namespace zen
 
 	// 結線層の責務は **view の準備だけ**: view の入力(camera/size。フレームパケット)から RenderView を組み、
 	// per-view 定数を upload する。パス構成(G-Buffer → ライティング)の実行は Renderer の RenderPipeline。
-	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, const FrameViewInput& input)
+	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, const FramePacketSet& packets, const ViewFramePacket& input)
 	{
-		return RenderViewport(graph, system, input, DisplayOutput{}).color;
+		return RenderViewport(graph, system, packets, input, DisplayOutput{}).color;
 	}
 
-	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, const FrameViewInput& input, const DisplayOutput& display)
+	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, const FramePacketSet& packets,
+		const ViewFramePacket& input, const DisplayOutput& display)
 	{
 		rhi::Device& device{ system.GetDevice() };
 
@@ -146,6 +147,11 @@ namespace zen
 		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
 		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。ビュー定数(露出)が読むので、その前に解決する。
 		{
+			// 基底の差し替え(ゲーム側が変えたフレームだけ届く)。描画側の状態へ写して、以後のフレームもこれを使う。
+			if (const PostProcessFramePacket* const postProcess{ packets.Find<PostProcessFramePacket>(input.viewport) })
+			{
+				viewState.postProcessBase.CopyFrom(postProcess->base);
+			}
 			PostProcessResolveInputs resolveInputs{};
 			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
 			resolveInputs.scene = scene != nullptr ? &scene->GetPostProcessVolumeFeature() : nullptr;
@@ -245,19 +251,22 @@ namespace zen
 		// コピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
 		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
-		// デバッグ線とギズモの見た目もパケットの値(描画はシーンのキューやグローバルのギズモを読まない)。
-		// デバッグ線はそのシーンのものなので、scene を使わない(破棄済み)ときは描かない。
-		view.SetDebugLines(scene != nullptr ? input.debugLines : Span<const DebugLineSegment>{});
-		view.SetGizmoDrawState(input.gizmo);
+		// デバッグ線とギズモの見た目もフレームパケットの値(描画はシーンのキューやグローバルのギズモを読まない)。
+		// デバッグ線はそのシーンのもの(scene で引く)。scene を使わない(無い / 破棄済み)ときは描かない。
+		const DebugLinesFramePacket* const debugLines{ scene != nullptr ? packets.Find<DebugLinesFramePacket>(scene) : nullptr };
+		view.SetDebugLines(debugLines != nullptr ? debugLines->lines : Span<const DebugLineSegment>{});
+		const GizmoFramePacket* const gizmo{ packets.Find<GizmoFramePacket>() };
+		view.SetGizmoDrawState(gizmo != nullptr ? &gizmo->state : nullptr);
 
 
 		// GPU ピックの要求は view の状態へ置く(このあとの描画で PickingPass が消費する)。ピッキングを持たない
 		// パイプライン(ゲーム view)への要求は捨てる(消費者が居ないので残すと溜まる)。
-		if (input.pickRequested && pipeline.SupportsPicking())
+		if (const PickRequestFramePacket* const pick{ packets.Find<PickRequestFramePacket>(input.viewport) };
+			pick != nullptr && pipeline.SupportsPicking())
 		{
 			viewState.picking.hasRequest = true;
-			viewState.picking.requestX = input.pickX;
-			viewState.picking.requestY = input.pickY;
+			viewState.picking.requestX = pick->x;
+			viewState.picking.requestY = pick->y;
 		}
 
 		// テクスチャストリーミングの見積もり(このビューの距離と解像度 → マテリアルのテクスチャへ要求)。

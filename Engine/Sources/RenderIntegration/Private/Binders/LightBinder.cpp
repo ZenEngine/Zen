@@ -16,11 +16,11 @@ namespace zen
 	namespace
 	{
 		/**
-		* LightComponent(Point / Spot / Directional 派生)→ 所有 packet(RenderSceneUpdate::lights)。
+		* LightComponent(Point / Spot / Directional 派生)→ 所有 packet(RenderSceneUpdate の種類ごとの配列)。
 		* 基底型で登録するので派生 3 種を 1 binder が受け、kind(クラス型=同一 ComponentHandle の間は不変)で
-		* レコードを使い分ける。
+		* 積む先を使い分ける。
 		*
-		* **feature を直接呼ばない**(§7-4 の段 1): World を読んで値だけの LightUpsert を作り、context.update に積む。
+		* **feature を直接呼ばない**(§7-4 の段 1): World を読んで値だけの状態(PointLightState 等)を作り、context.update に積む。
 		* 描画側の feature ハンドルは持たず、producer 側の RenderObjectId だけを持つ。適用(Acquire / Update /
 		* Release の判断と feature 呼び出し)は RenderSceneApplier。
 		*/
@@ -43,7 +43,7 @@ namespace zen
 			}
 
 			// kind は見ない: ライトの packet は値だけ(資産の解決が無い)で、位置・向きもレコードの一部。姿勢だけの変更でも
-			// 同じ LightUpsert を作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る)。
+			// 同じ状態を丸ごと作るのが最も安い(姿勢だけの packet を別に設けると適用側に部分更新の併合が要る)。
 			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
 			{
 				LightComponent& component{ *Cast<LightComponent>(&base) };
@@ -62,14 +62,14 @@ namespace zen
 					object = _context.objectIds.Allocate();
 				}
 
-				LightUpsert light{};
-				light.object = object;
-				light.castShadows = component.GetCastShadows();
+				const bool castShadows{ component.GetCastShadows() };
 
 				if (component.GetLightKind() == LightKind::Point)
 				{
-					light.kind = RenderLightKind::Point;
-					GpuPointLight& record{ light.point };
+					PointLightState& light{ _context.update.pointLights.emplace_back() };
+					light.object = object;
+					light.castShadows = castShadows;
+					GpuPointLight& record{ light.light };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -80,9 +80,11 @@ namespace zen
 				}
 				else if (component.GetLightKind() == LightKind::Spot)
 				{
-					light.kind = RenderLightKind::Spot;
 					const SpotLightComponent* spot{ Cast<SpotLightComponent>(&component) };
-					GpuSpotLight& record{ light.spot };
+					SpotLightState& light{ _context.update.spotLights.emplace_back() };
+					light.object = object;
+					light.castShadows = castShadows;
+					GpuSpotLight& record{ light.light };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -102,8 +104,10 @@ namespace zen
 				}
 				else
 				{
-					light.kind = RenderLightKind::Directional;
-					GpuDirectionalLight& record{ light.directional };
+					DirectionalLightState& light{ _context.update.directionalLights.emplace_back() };
+					light.object = object;
+					light.castShadows = castShadows;
+					GpuDirectionalLight& record{ light.light };
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -116,7 +120,6 @@ namespace zen
 					std::memcpy(record.direction, &direction, sizeof(record.direction));
 				}
 
-				_context.update.lights.push_back(light);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -145,7 +148,7 @@ namespace zen
 			{
 				if (object.IsValid())
 				{
-					_context.update.removes.push_back(RemoveObject{ object });
+					_context.update.removes.push_back(object);
 					_context.objectIds.Release(object); // index は次の同期点まで保留(同 packet 内の再利用なし)
 				}
 			}

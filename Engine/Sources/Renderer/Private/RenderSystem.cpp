@@ -463,10 +463,12 @@ namespace zen
 
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)
 	{
-		// ゲーム側(viewport の所有者)が描画側の所有物を壊す寿命操作。描画中は契約違反、それ以外は窓外書き込みとして
-		// 数える(sim と描画を重ねる段では「描画側が手持ちのフレームを処理し終えるまで待つ」バリアの内側へ入れる)。
+		// ゲーム側(viewport の所有者)が描画側の所有物を壊す寿命操作 = バリアの中で行う(描画中は契約違反。
+		// sim と描画を重ねる段では、バリアが「描画側が手持ちのフレームを処理し終えるまで」待つ)。
+		const RenderSceneBarrierScope barrier{};
 		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewportPipeline");
 		_viewportPipelines.erase(viewportId);
+		std::erase_if(_pendingPostProcessBases, [viewportId](const PendingPostProcessBase& p) { return p.viewportId == viewportId; });
 		// この viewport 宛ての要求/結果は宛先ごと消える(同じ id の再利用で古い結果を拾わない)。
 		std::erase_if(_pickRequests, [viewportId](const PickRequest& r) { return r.viewportId == viewportId; });
 		std::erase_if(_pickResults, [viewportId](const PickResult& r) { return r.viewportId == viewportId; });
@@ -490,8 +492,49 @@ namespace zen
 
 	void RenderSystem::DestroyViewState(const uint64_t viewportId)
 	{
-		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewState"); // DestroyViewportPipeline と同じ寿命操作
+		const RenderSceneBarrierScope barrier{}; // DestroyViewportPipeline と同じ寿命操作
+		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewState");
 		_viewStates.erase(viewportId);
+		std::erase_if(_pendingPostProcessBases, [viewportId](const PendingPostProcessBase& p) { return p.viewportId == viewportId; });
+	}
+
+	void RenderSystem::SetViewPostProcessBase(const uint64_t viewportId, PostProcessSnapshot base)
+	{
+		for (PendingPostProcessBase& pending : _pendingPostProcessBases)
+		{
+			if (pending.viewportId == viewportId)
+			{
+				pending.base = std::move(base); // 後勝ち
+				return;
+			}
+		}
+		_pendingPostProcessBases.push_back(PendingPostProcessBase{ viewportId, std::move(base) });
+	}
+
+	bool RenderSystem::HasPendingViewPostProcessBase(const uint64_t viewportId) const noexcept
+	{
+		for (const PendingPostProcessBase& pending : _pendingPostProcessBases)
+		{
+			if (pending.viewportId == viewportId)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool RenderSystem::TakeViewPostProcessBase(const uint64_t viewportId, PostProcessSnapshot& outBase)
+	{
+		for (size_t i{ 0 }; i < _pendingPostProcessBases.size(); ++i)
+		{
+			if (_pendingPostProcessBases[i].viewportId == viewportId)
+			{
+				outBase = std::move(_pendingPostProcessBases[i].base);
+				_pendingPostProcessBases.erase(_pendingPostProcessBases.begin() + static_cast<std::ptrdiff_t>(i));
+				return true;
+			}
+		}
+		return false;
 	}
 
 	GpuMaterial RenderSystem::RegisterDevFallbackMaterial(uint32_t albedoSrvIndex)

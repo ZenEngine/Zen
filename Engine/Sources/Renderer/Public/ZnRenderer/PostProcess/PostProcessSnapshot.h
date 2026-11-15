@@ -35,6 +35,11 @@ namespace zen
 		void Reset();
 		/** 1 slot だけ登録既定値に戻す(Effect が外れた / active=false になったレイヤ用)。 */
 		void ResetSlot(int32_t slot);
+		/**
+		* src の全 slot の値を、Override フラグごとそのまま写す(Blend と違い、フラグの立っていない項目も写る)。
+		* バッファは再利用する。src が持たない slot は既定値になる。src がムーブ元(IsValid = false)なら既定値だけになる。
+		*/
+		void CopyFrom(const PostProcessSnapshot& src);
 		/** 構築済みか(ムーブ元でなければ常に true)。 */
 		[[nodiscard]] bool IsValid() const noexcept { return _constructed; }
 

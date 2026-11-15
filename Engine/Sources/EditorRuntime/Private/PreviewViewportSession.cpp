@@ -313,9 +313,11 @@ namespace zen
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
 		// プレビューは固定露出(カメラ移動で明るさが揺れない)。
 		{
-			// 固定露出(Manual)。view の基底(Override 付き)へ書く = Volume が入っても基底として下に敷かれる。
-			PostProcessSnapshot& base{ _renderSystem.GetOrCreateViewState(_state->viewportId.raw).postProcessBase };
+			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。
+			// 描画側の状態(ViewState)へは直接書かない: 値を渡し、フレームパケット経由で描画側が写す。
+			PostProcessSnapshot base{};
 			base.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+			_renderSystem.SetViewPostProcessBase(_state->viewportId.raw, std::move(base));
 		}
 		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
 		context->Settings().showEditorIcons = false;

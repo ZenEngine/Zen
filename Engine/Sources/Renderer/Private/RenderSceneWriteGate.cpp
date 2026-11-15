@@ -9,6 +9,7 @@ namespace zen
 		// IsFrozen は記録ワーカーからも読めるよう atomic(変更はゲームスレッドのみ)。
 		std::atomic<int32_t> g_freezeDepth{ 0 };
 		int32_t g_syncWindowDepth{ 0 };
+		int32_t g_barrierDepth{ 0 };
 
 		// 窓外書き込みの site 別カウンタ。site はリテラルのアドレス = 種類は書き込み口の数で頭打ち。
 		constexpr size_t kMaxSites{ 32 };
@@ -19,6 +20,7 @@ namespace zen
 	void RenderSceneWriteGate::BeginFreeze() noexcept
 	{
 		ZEN_ASSERT_MSG(g_syncWindowDepth == 0, u8"同期点(SyncWindow)の中で描画の freeze を開始した");
+		ZEN_ASSERT_MSG(g_barrierDepth == 0, u8"バリア(描画側の所有物の寿命操作)の中で描画の freeze を開始した");
 		g_freezeDepth.fetch_add(1, std::memory_order_relaxed);
 	}
 
@@ -40,6 +42,24 @@ namespace zen
 		--g_syncWindowDepth;
 	}
 
+	void RenderSceneWriteGate::BeginBarrier() noexcept
+	{
+		// 描画の連鎖をタスクにする段では、ここで「手持ちのフレームの完了」を待つ。今は同じスレッドで終わっている。
+		ZEN_ASSERT_MSG(!IsFrozen(), u8"描画がシーンを読んでいる間にバリア(描画側の所有物の寿命操作)へ入った");
+		++g_barrierDepth;
+	}
+
+	void RenderSceneWriteGate::EndBarrier() noexcept
+	{
+		ZEN_ASSERT_MSG(g_barrierDepth > 0, u8"EndBarrier が BeginBarrier と対になっていない");
+		--g_barrierDepth;
+	}
+
+	bool RenderSceneWriteGate::IsInBarrier() noexcept
+	{
+		return g_barrierDepth > 0;
+	}
+
 	bool RenderSceneWriteGate::IsFrozen() noexcept
 	{
 		return g_freezeDepth.load(std::memory_order_relaxed) > 0;
@@ -55,7 +75,7 @@ namespace zen
 		ZEN_ASSERT_MSG(!IsFrozen(),
 			u8"描画がシーンを読んでいる間(グラフ構築〜Execute)にゲーム側から描画シーンへ書き込んだ(freeze 契約違反): {Site}",
 			site);
-		if (g_syncWindowDepth > 0)
+		if (g_syncWindowDepth > 0 || g_barrierDepth > 0)
 		{
 			return;
 		}
@@ -64,7 +84,7 @@ namespace zen
 
 	void RenderSceneWriteGate::NoteSharedServiceUse(const char8_t* site) noexcept
 	{
-		if (IsFrozen() || g_syncWindowDepth > 0)
+		if (IsFrozen() || g_syncWindowDepth > 0 || g_barrierDepth > 0)
 		{
 			return; // 描画側の利用 / 同期点でのゲーム側の利用 = どちらも契約どおり
 		}

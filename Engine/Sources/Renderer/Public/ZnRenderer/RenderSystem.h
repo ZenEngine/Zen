@@ -134,7 +134,7 @@ namespace zen
 		//  - **sim フレーム番号**(EngineLoop の tick 数。TickInfo::frameNumber・自動化の --*-frame)
 		//  - **描画フレーム番号**(<see cref="RenderFrameIndex"/>。view.FrameIndex・履歴パリティ・readback リングの
 		//    スロット・binder の BeginFrame)。描画しなかった tick では進まない = sim と 1:1 とは限らない。
-		// 描画へ渡る値は同期点で CapturedView に写したコピーで、描画中に GT のカウンタを読む経路は無い。
+		// 描画へ渡る値は同期点で ViewFramePacket に写したコピーで、描画中に GT のカウンタを読む経路は無い。
 
 		/**
 		* 描画フレームを開く(Device::BeginFrame + アップロードページ回収 + 完了したピック結果の回収)。
@@ -201,7 +201,7 @@ namespace zen
 		//--- ゲーム側 ⇔ 描画側の受け渡し口(§7-3 の 5。ゲーム側は RenderPipeline のメソッドを直接呼ばない) ---
 
 		/**
-		* GPU ピックを要求する(ゲーム側)。要求は次のフレームパケットの組み立てで view の入力(FrameViewInput)へ載る。
+		* GPU ピックを要求する(ゲーム側)。要求は次のフレームパケットの組み立てで PickRequestFramePacket として載る。
 		* 同一 viewport の未消化要求は後勝ち。ピック非対応の viewport(ゲーム view)への要求は描画側で捨てられる。
 		*/
 		void RequestPick(uint64_t viewportId, uint32_t x, uint32_t y);
@@ -223,6 +223,17 @@ namespace zen
 		* true = outX / outY 有効(要求は消える)。座標は出力解像度のピクセル。
 		*/
 		[[nodiscard]] bool TakePickRequest(uint64_t viewportId, uint32_t& outX, uint32_t& outY);
+
+		/**
+		* view のポストプロセスの基底(Override 付きの Params。例: プレビューの固定露出)を差し替える(ゲーム側)。
+		* 値は次のフレームパケットの組み立てで PostProcessFramePacket として載り、描画側が ViewState::postProcessBase へ写す
+		* (ゲーム側は ViewState へ直接書かない)。同じ viewport の未消化の値は後勝ち。変えたときだけ呼べばよい(描画側が保持する)。
+		*/
+		void SetViewPostProcessBase(uint64_t viewportId, PostProcessSnapshot base);
+		/** この viewport 宛ての未消化の基底があるか(組み立て側が、無いフレームに入れ物を作らないための問い合わせ)。 */
+		[[nodiscard]] bool HasPendingViewPostProcessBase(uint64_t viewportId) const noexcept;
+		/** この viewport 宛ての未消化の基底を取り出す(フレームパケットを組み立てる側が呼ぶ)。true = outBase 有効。 */
+		[[nodiscard]] bool TakeViewPostProcessBase(uint64_t viewportId, PostProcessSnapshot& outBase);
 
 		/**
 		* scene が生きていて世代が一致するか(描画側。パケットに載った scene の参照を使う前に確かめる)。
@@ -287,6 +298,12 @@ namespace zen
 		};
 		// 受け渡し口の実体。今は単一スレッドなので素の配列(重ねる段では同期点で受け渡すか、ここだけ排他する)。
 		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、フレームパケットの組み立てが引き取る
+		struct PendingPostProcessBase final
+		{
+			uint64_t viewportId{ 0 };
+			PostProcessSnapshot base{};
+		};
+		std::vector<PendingPostProcessBase> _pendingPostProcessBases; // ゲーム側が積み、フレームパケットの組み立てが引き取る
 		std::vector<PickResult> _harvestedPickResults; // 描画側が BeginRenderFrame で積む(ゲーム側は読まない)
 		std::vector<PickResult> _pickResults;          // ゲーム側の棚(DeliverPickResults が渡し、TryTakePickResult が取り出す)
 		uint64_t _renderFrameIndex{ 0 };

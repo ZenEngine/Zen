@@ -22,28 +22,31 @@ namespace zen
 		}
 	};
 
-	/** Renderer 側のライト種別(Engine の LightKind とは独立。結線層が写す)。 */
-	enum class RenderLightKind : uint8_t
-	{
-		Point,
-		Spot,
-		Directional,
-	};
+	// ---- 描画物の「今の状態」(同期点で確定した値。資産参照なし)。種類ごとに 1 つの型 ----
+	// 適用側の規則: その ID の描画物が無ければ作り、あれば置き換える。
 
-	/** ライト 1 件の upsert(値だけ。資産参照なし)。kind に対応するレコードだけ有効。 */
-	struct LightUpsert final
+	/** ポイントライト 1 件の状態。 */
+	struct PointLightState final
 	{
 		RenderObjectId object{};
-		RenderLightKind kind{ RenderLightKind::Directional };
-		GpuPointLight point{};
-		GpuSpotLight spot{};
-		GpuDirectionalLight directional{};
+		GpuPointLight light{};
 		bool castShadows{ false };
 	};
 
-	struct RemoveObject final
+	/** スポットライト 1 件の状態。 */
+	struct SpotLightState final
 	{
 		RenderObjectId object{};
+		GpuSpotLight light{};
+		bool castShadows{ false };
+	};
+
+	/** ディレクショナルライト 1 件の状態。 */
+	struct DirectionalLightState final
+	{
+		RenderObjectId object{};
+		GpuDirectionalLight light{};
+		bool castShadows{ false };
 	};
 
 	/**
@@ -51,18 +54,32 @@ namespace zen
 	* **所有データだけ**を持つ(World / Component / Resource へのポインタは載せない)= 適用側は
 	* Engine を知らずに処理でき、そのままキューに積んで別の位相で適用できる。
 	*
-	* 適用順(RenderSceneApplier::Apply)は **removes → 各 upsert** で固定。同じ packet の中で index を
-	* 再利用しない(producer 側の RenderObjectIdAllocator が解放 index を次の同期点まで保留する)ので、
-	* Remove が同 packet の Upsert を消すことは起きない。
+	* 種類ごとの配列で持つ(変わった物だけが載る)。適用順(RenderSceneApplier::Apply)は
+	* **removes → 種類ごとの状態(宣言順)** で固定。同じ packet の中で index を再利用しない(producer 側の
+	* RenderObjectIdAllocator が解放 index を次の同期点まで保留する)ので、removes が同 packet の状態を消すことは起きない。
 	*/
 	struct RenderSceneUpdate final
 	{
 		uint64_t sequence{ 0 };   // 同期点の連番(producer が採番。適用順・遅着判定)
 		uint64_t sceneEpoch{ 0 }; // 宛先 RenderScene の世代(不一致 = 破棄済み scene 宛て = 丸ごと捨てる)
-		std::vector<RemoveObject> removes{};
-		std::vector<LightUpsert> lights{};
+		std::vector<RenderObjectId> removes{}; // 外す描画物
+		std::vector<PointLightState> pointLights{};
+		std::vector<SpotLightState> spotLights{};
+		std::vector<DirectionalLightState> directionalLights{};
 
-		[[nodiscard]] bool IsEmpty() const noexcept { return removes.empty() && lights.empty(); }
+		[[nodiscard]] bool IsEmpty() const noexcept
+		{
+			return removes.empty() && pointLights.empty() && spotLights.empty() && directionalLights.empty();
+		}
+
+		/** 中身を空にする(確保済みの容量は残す。連番と宛先の世代は変えない)。 */
+		void Clear() noexcept
+		{
+			removes.clear();
+			pointLights.clear();
+			spotLights.clear();
+			directionalLights.clear();
+		}
 	};
 
 	/** 適用側 → producer の帰還(同期点で受け取る)。 */

@@ -163,7 +163,7 @@ Private/Pipeline/
 |---|---|---|
 | シーン単位(マテリアル/メッシュレット GPU シーン/feature の永続資源) | `RenderScene`(feature 群) | シーン破棄 |
 | ビュー単位の履歴と状態(TAA/SSR/雲/霧/DOF/Hi-Z の HistoryTexture・露出適応・PP 基底/解決結果・ピックの要求と読み戻しのリング・水面の不透明シーンコピー) | `ViewState`(RenderSystem が ViewportId で所有。**パイプラインと別キー**) | `DestroyViewState` のみ |
-| 履歴世代 epoch | `ViewportContext::ViewHistory`(Engine。世代だけ。フレームパケットの `FrameViewInput::historyEpoch` で描画へ渡る) | `InvalidateTemporalHistory()` が**唯一の口** |
+| 履歴世代 epoch | `ViewportContext::ViewHistory`(Engine。世代だけ。フレームパケットの `ViewFramePacket::historyEpoch` で描画へ渡る) | `InvalidateTemporalHistory()` が**唯一の口** |
 | 前フレーム視点行列 | `ViewState::viewMatrices`(描画側。保存時の世代を持ち、入力の世代と違えば無効) | 世代の変化 / `DestroyViewState` |
 | フレームだけ(RenderFrame の blackboard・Render のローカル変数・RenderGraph の transient) | `RenderPipeline::Render` のスタック / RenderGraph | Render を抜けたら消える |
 | デバイス共有(PSO・シェーダバイトコード・サンプラ) | `PsoCache` / `ShaderLibrary` | RenderSystem 破棄 |

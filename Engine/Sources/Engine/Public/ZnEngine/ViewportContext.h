@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include <ZnCore/Math/Matrix44.h>
-#include <ZnEngine/CameraState.h> // CapturedView が値で持つ
+#include <ZnEngine/CameraState.h> // 最後に描画へ渡した視点を値で持つ
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -20,7 +20,7 @@ namespace zen
 	{
 	public:
 		/**
-		* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、描画入力(FrameViewInput::historyEpoch → RenderView::HistoryKey())
+		* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、描画入力(ViewFramePacket::historyEpoch → RenderView::HistoryKey())
 		* 経由で前フレームの視点行列・全履歴テクスチャ(TAA/SSR/雲/霧/DOF/Hi-Z)・露出適応が同じ世代で一括無効化される
 		* (行列だけ無効にして色履歴が残る、という分離事故を構造的に防ぐ)。
 		* 前フレームの視点行列そのものは描画側の状態(ViewState::viewMatrices)で、ここには置かない = 描画がゲーム側へ書かない。
@@ -28,24 +28,6 @@ namespace zen
 		struct ViewHistory final
 		{
 			uint32_t epoch{ 1 };
-		};
-
-		/**
-		* **描画入力のスナップショット**(同期点で確定する値コピー)。描画(RenderViewport)はこれだけを読み、
-		* client 所有の CameraState や Settings() の生状態を描画中に覗かない = sim と描画を重ねても
-		* 「このフレームをどの視点・どの設定で描くか」が描画の途中で動かない。
-		* 出力寸法(Viewport)と履歴の世代(ViewHistory)は含めない: フレームパケットを組み立てる側(フレーム駆動側)が
-		* draw item の寸法へ追従させた後の値を FrameViewInput へ写す。
-		*/
-		struct CapturedView final
-		{
-			bool valid{ false };           // 一度でも Capture されたか
-			bool hasCamera{ false };       // camera 未設定の viewport(寸法だけの view)
-			CameraState camera{};
-			RenderScene* scene{ nullptr };
-			uint64_t frameCount{ 0 };      // Capture 時点の Engine フレーム番号(鮮度判定にも使う)
-			double timeSeconds{ 0.0 };
-			RenderViewSettings settings{};
 		};
 
 		ViewportContext() = default;
@@ -115,29 +97,23 @@ namespace zen
 		[[nodiscard]] const RenderViewSettings& Settings() const { return _settings; }
 
 		/**
-		* 今の camera / scene / 設定 / 時刻を描画入力として確定する。フレーム駆動側が**同期点**
-		* (全位相の更新より後・描画発行より前。EngineLoop は SetFrameCount より後)で全 viewport に 1 回呼ぶ。
+		* **最後に描画へ渡した視点**(ゲーム側の控え)。フレーム駆動側が Extract で ViewFramePacket へ視点を写したときに記録する。
+		* 用途 = 「いま画面に出ている絵と同じカメラ」で解きたい入力処理(編集ハンドルの当たり判定など)。
+		* 描画はこれを読まない(描画が読むのは ViewFramePacket だけ)。camera 未設定の view を渡したら「無し」になる。
 		*/
-		void CaptureView()
+		void NoteSubmittedCamera(const CameraState* camera)
 		{
-			_capturedView.valid = true;
-			_capturedView.hasCamera = _camera != nullptr;
-			if (_camera != nullptr)
+			_hasSubmittedCamera = camera != nullptr;
+			if (camera != nullptr)
 			{
-				_capturedView.camera = *_camera;
+				_submittedCamera = *camera;
 			}
-			_capturedView.scene = _scene;
-			_capturedView.frameCount = _frameCount;
-			_capturedView.timeSeconds = _timeSeconds;
-			_capturedView.settings = _settings;
 		}
-
-		/** 今フレームの描画入力が確定済みか(未確定で描くのはフレーム駆動側の Capture 漏れ)。 */
-		[[nodiscard]] bool IsCapturedViewCurrent() const noexcept
+		/** 最後に描画へ渡した視点(まだ渡していない / camera 未設定なら null)。 */
+		[[nodiscard]] const CameraState* SubmittedCamera() const noexcept
 		{
-			return _capturedView.valid && _capturedView.frameCount == _frameCount;
+			return _hasSubmittedCamera ? &_submittedCamera : nullptr;
 		}
-		[[nodiscard]] const CapturedView& GetCapturedView() const noexcept { return _capturedView; }
 
 	private:
 		ViewportId _id{};
@@ -148,7 +124,8 @@ namespace zen
 		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};
 		RenderViewSettings _settings{};
-		CapturedView _capturedView{};
+		CameraState _submittedCamera{};     // 最後に描画へ渡した視点(NoteSubmittedCamera)
+		bool _hasSubmittedCamera{ false };
 		uint32_t _consumedCameraDiscontinuity{ 0 }; // ConsumeCameraDiscontinuity が最後に受けた番号
 	};
 }

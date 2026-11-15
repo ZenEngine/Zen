@@ -215,9 +215,11 @@ namespace zen
 				.applyGlobalPathTracer = false, .environmentBackground = false });
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
 		{
-			// 固定露出(Manual)。view の基底(Override 付き)へ書く = Volume が入っても基底として下に敷かれる。
-			PostProcessSnapshot& base{ _renderSystem.GetOrCreateViewState(_stage->viewportId.raw).postProcessBase };
+			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。
+			// 描画側の状態(ViewState)へは直接書かない: 値を渡し、フレームパケット経由で描画側が写す。
+			PostProcessSnapshot base{};
 			base.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+			_renderSystem.SetViewPostProcessBase(_stage->viewportId.raw, std::move(base));
 		}
 		context->Settings().showGrid = false;
 		context->Settings().showEditorIcons = false; // サムネにライト等の開発アイコンを焼き込まない

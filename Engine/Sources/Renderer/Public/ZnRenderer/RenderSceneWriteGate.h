@@ -15,11 +15,13 @@ namespace zen
 	*  - **描画側**(RenderPipeline::PrepareScene 配下の feature 更新・GPU Scene 再構築): 描画フレームの
 	*    一部として走る。対象外(将来 RenderThread が所有する側)。
 	*
-	* 状態は 3 つ(プロセスで 1 つ。描画は全シーンを同じフレームで読むのでシーン別にしない):
+	* 状態は 4 つ(プロセスで 1 つ。描画は全シーンを同じフレームで読むのでシーン別にしない):
 	*  - **Frozen**: 描画がシーンを読んでいる(グラフ構築〜Execute)。ゲーム側の書き込みは**契約違反 = assert**。
 	*    収集はポインタ配列を並列に読むので、ここでの書き込みは再配置・破棄後参照になる。
-	*  - **SyncWindow**: World → 描画の同期点(遅延破棄 flush 〜 FlushChangedEntities 〜 BeginFrame)。
+	*  - **SyncWindow**: World → 描画の同期点(遅延破棄 flush / Extract = FlushChangedEntities 〜 BeginFrame 〜 packet の適用)。
 	*    ゲーム側の書き込みが本来あるべき場所。
+	*  - **Barrier**: 描画側の所有物の寿命操作(全消し・view 状態 / パイプラインの破棄。RenderSceneBarrierScope)。
+	*    フレームのどこからでも入れるが、描画の連鎖が終わってから行う契約(Frozen 中に入ると assert)。
 	*  - **Open**: どちらでもない。単一スレッドの今は安全だが、sim と描画を重ねると描画中と同義になる。
 	*    ここでの書き込みは**窓外書き込み**として site 別に数える(stats.SceneWrites で一覧。
 	*    RenderThread 化の前に SyncWindow へ寄せる対象の洗い出し用)。
@@ -45,8 +47,12 @@ namespace zen
 		static void BeginSyncWindow() noexcept;
 		static void EndSyncWindow() noexcept;
 
+		static void BeginBarrier() noexcept;
+		static void EndBarrier() noexcept;
+
 		[[nodiscard]] static bool IsFrozen() noexcept;
 		[[nodiscard]] static bool IsInSyncWindow() noexcept;
+		[[nodiscard]] static bool IsInBarrier() noexcept;
 
 		/**
 		* ゲーム側の書き込み口の先頭で呼ぶ。Frozen なら assert、Open なら窓外書き込みとして数える。
@@ -87,5 +93,22 @@ namespace zen
 		~RenderSceneSyncWindowScope() { RenderSceneWriteGate::EndSyncWindow(); }
 		RenderSceneSyncWindowScope(const RenderSceneSyncWindowScope&) = delete;
 		RenderSceneSyncWindowScope& operator=(const RenderSceneSyncWindowScope&) = delete;
+	};
+
+	/**
+	* **バリア**: 描画側の所有物の寿命操作(scene の全消し・view 状態 / パイプラインの破棄)を囲う
+	* (Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 2)。
+	* 契約 = 「描画の連鎖が手持ちのフレームを処理し終えてから行う」。同期点の窓とは別物で、フレームのどこからでも呼べるが、
+	* 描画中(Frozen)に入るのは契約違反(assert)。中の書き込みは窓外として数えない。
+	* 今は描画が同じスレッドで終わっているので待つ物は無い。描画の連鎖をタスクにする段で、ここが完了待ちの置き場になる。
+	* 入れ子可。
+	*/
+	class RenderSceneBarrierScope final
+	{
+	public:
+		RenderSceneBarrierScope() noexcept { RenderSceneWriteGate::BeginBarrier(); }
+		~RenderSceneBarrierScope() { RenderSceneWriteGate::EndBarrier(); }
+		RenderSceneBarrierScope(const RenderSceneBarrierScope&) = delete;
+		RenderSceneBarrierScope& operator=(const RenderSceneBarrierScope&) = delete;
 	};
 }

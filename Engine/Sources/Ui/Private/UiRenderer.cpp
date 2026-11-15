@@ -966,7 +966,7 @@ namespace zen
 		// draw item(リスト順=下から手前)ごとに: view の入力を引く → オフスクリーン描画 → item 矩形へ合成。
 		// 矩形の真実は発行側(合成ルート/UI layout)にあり、ここは受け取った矩形へ貼るだけ(UI は scene を所有しない)。
 		// viewport の寸法の追従(と履歴の無効化)はフレームパケットの組み立てが済ませている(描画はゲーム側へ書かない)。
-		if (_framePacket != nullptr && _renderSystem != nullptr)
+		if (_framePackets != nullptr && _renderSystem != nullptr)
 		{
 			EnsureCompositePipeline();
 			static const std::vector<ViewportDrawItem> kNoItems{};
@@ -975,8 +975,8 @@ namespace zen
 				itemsIter != _windowDrawItems.end() ? itemsIter->second : kNoItems };
 			for (const ViewportDrawItem& item : windowItems)
 			{
-				// 描画対象はフレームパケットの view の入力(id で引く。パケットに無い = このフレームは描かない)。
-				const FrameViewInput* const viewInput{ _framePacket->FindView(item.id) };
+				// 描画対象はフレームパケットの view の入力(id で引く。無い = このフレームは描かない)。
+				const ViewFramePacket* const viewInput{ _framePackets->Find<ViewFramePacket>(item.id) };
 				if (viewInput == nullptr || item.width == 0 || item.height == 0
 					|| viewInput->outputWidth == 0 || viewInput->outputHeight == 0)
 				{
@@ -994,13 +994,13 @@ namespace zen
 				// SDR 表示は bit 数だけを渡す(ピーク・紙白は HDR でだけ意味を持つ)。
 				DisplayOutput sdrDisplay{};
 				sdrDisplay.sdrBits = display.sdrBits;
-				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *viewInput,
+				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *_framePackets, *viewInput,
 					hdrDisplay ? display : sdrDisplay) };
 				const RGTextureHandle sceneColor{ rendered.color };
 				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は
 				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
 				// HDR 表示の viewport は SDR の 8bit へ落としてから取る(撮影は SDR 固定 = HdrOutput.md §7)。
-				if (viewInput->captureRequested
+				if (_framePackets->Find<CaptureRequestFramePacket>(item.id) != nullptr
 					&& std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), item.id) == _capturedThisFrame.end())
 				{
 					const RGTextureHandle captureSource{ rendered.hdrColor.IsValid()
@@ -1055,11 +1055,11 @@ namespace zen
 
 		// 窓を持たない viewport の capture(サムネイル生成): armed viewport をここで 1 回描画して readback する
 		// (オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。窓に描かれた viewport は上のループで消化済み。
-		if (overlay && _framePacket != nullptr && _renderSystem != nullptr)
+		if (overlay && _framePackets != nullptr && _renderSystem != nullptr)
 		{
-			for (const FrameViewInput& captureInput : _framePacket->views)
+			for (const ViewFramePacket& captureInput : _framePackets->All<ViewFramePacket>())
 			{
-				if (!captureInput.captureRequested
+				if (_framePackets->Find<CaptureRequestFramePacket>(captureInput.viewport) == nullptr
 					|| std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), captureInput.viewport) != _capturedThisFrame.end())
 				{
 					continue;
@@ -1069,7 +1069,7 @@ namespace zen
 				{
 					continue; // 未初期化
 				}
-				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, captureInput) };
+				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, *_framePackets, captureInput) };
 				addCapture(captureInput.viewport, captureInput.outputWidth, captureInput.outputHeight, captureColor);
 			}
 		}
