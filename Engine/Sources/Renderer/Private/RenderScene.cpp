@@ -74,7 +74,7 @@ namespace zen
 		// (専用 PSO 持ち)がメッシュ packet(PSO 無効 = パス側 set-once)の後に並ぶ前提のため。
 		_features.push_back(_meshFeature.get());
 		_features.push_back(_editorIcons.get());
-		_features.push_back(_effects.get()); // Translucent リストへ DrawIndirect(シミュレーションは EffectNode)
+		_features.push_back(_effects.get()); // Translucent リストへ DrawIndirect(シミュレーションは AddEffectSimulation)
 		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
 		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
 		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());

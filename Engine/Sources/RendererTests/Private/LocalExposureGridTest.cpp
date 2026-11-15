@@ -3,7 +3,7 @@
 #include "TestCVars.h"
 #include <ZnRenderer/PostProcess/LocalExposureMath.h>
 #include <ZnRenderer/PostProcess/LocalExposureParams.h>
-#include <ZnRenderer/Pipeline/RenderPipelineProducts.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/PassConstants.h>
 #include <Passes/LocalExposureTest.CsLocalExposureTestEvaluate.g.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -348,7 +348,7 @@ namespace zen::test
 					const RGTextureHandle targetColor{ graph.ImportTexture(u8"LocalExposureApplyTarget", targetTexture,
 						_device->GetTextureDesc(targetTexture), rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
 
-					LocalExposureProduct::Type product{};
+					FrameLocalExposure product{};
 					product.grid = grid.grid;
 					product.gridWidth = grid.gridWidth;
 					product.gridHeight = grid.gridHeight;
@@ -541,7 +541,7 @@ namespace zen::test
 					RenderGraph graph{ *_device, *_pool };
 					const RGTextureHandle color{ graph.ImportTexture(u8"LocalExposureTonemapColor", imageTexture, _device->GetTextureDesc(imageTexture),
 						rhi::PipelineAccess::SrvCompute, rhi::PipelineAccess::SrvCompute) };
-					LocalExposureProduct::Type product{};
+					FrameLocalExposure product{};
 					if (gridSource != nullptr)
 					{
 						LocalExposureGridInputs inputs{};
@@ -563,7 +563,7 @@ namespace zen::test
 						product.maxDarkenEV = params.maxDarkenEV;
 						product.softMix = params.softMix;
 					}
-					const LocalExposureProduct::Type* const productOrNull{ gridSource != nullptr ? &product : nullptr };
+					const FrameLocalExposure* const productOrNull{ gridSource != nullptr ? &product : nullptr };
 					const RGTextureHandle output{ hdr
 						? _tonemap->AddPassHdr(graph, color, width, height, RGBufferHandle{}, kMiddleGray, 0.0f, 1000.0f, productOrNull)
 						: _tonemap->AddPass(graph, color, width, height, RGBufferHandle{}, kMiddleGray, 0.0f, productOrNull) };

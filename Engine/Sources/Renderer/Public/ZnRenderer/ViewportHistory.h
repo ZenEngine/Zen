@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
-#include <ZnRenderer/Pipeline/RenderPipelineExecution.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
@@ -109,9 +108,6 @@ namespace zen
 		PostProcessSnapshot postProcessBase{};
 		/** 解決結果(既定値 → 基底 → Volume → カメラ → runtime 層)。ViewportRenderer が毎フレーム組み、RenderView がこれを指す。描画中は不変。 */
 		PostProcessSnapshot postProcess{};
-
-		//--- パイプラインの実行状態(成果ストア・診断)。view ごとに独立 = 複数 view の並列構築を許す。 ---
-		RenderPipelineExecution pipelineExecution{};
 
 	private:
 		rhi::Device& _device;

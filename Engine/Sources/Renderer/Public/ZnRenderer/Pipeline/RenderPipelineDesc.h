@@ -1,18 +1,15 @@
 #pragma once
+#include <ZnRhi/RhiFwd.h>
 #include <cstdint>
 
 namespace zen
 {
-	enum class RenderPipelineValidationPolicy : uint8_t
-	{
-		Fail = 0,
-		LastKnownGood = 1,
-	};
+	class PsoCache;
+	class ShaderLibrary;
 
 	/**
-	* view 種別ごとの**設定**(ノードが読む値)。既定 = フル(エディタ overlay 込み)。
-	* 「どのノードを積むか」は <see cref="RenderPipelineRecipe"/> の責務で、ここには機能 bool を増やさない。
-	* editorOverlays / enableSsr / enableLocalExposure は DefaultRenderPipelineRecipe が Recipe へ写す(Picking / Ssr / LocalExposure を外す)。
+	* view 種別ごとの**設定**(パイプライン生成時に決まり、パスとステップが読む値)。既定 = フル(エディタ overlay 込み)。
+	* editorOverlays / enableSsr / enableLocalExposure が false のものは生成自体をしない(RenderPipeline.cpp の RenderPipeline::Impl のコメント)。
 	*/
 	struct RenderPipelineDesc final
 	{
@@ -38,7 +35,7 @@ namespace zen
 		bool enableSsr{ true };
 
 		/**
-		* ローカル露出(画素ごとの EV 補正)を積むか。false = ノードを生成しない。
+		* ローカル露出(画素ごとの EV 補正)を積むか。false = パスを生成しない。
 		* アセットプレビュー / サムネイルは false にする(アセットそのものの明暗を見る view。view の基底を強度 0 にしても
 		* Volume が上から効き得るので、構成で外す)。
 		*/
@@ -61,13 +58,14 @@ namespace zen
 		* サムネイル/アセットプレビューは false にして被写体のシルエットを立てる。
 		*/
 		bool environmentBackground{ true };
+	};
 
-		/**
-		* compile の検証エラーをどう扱うか。
-		*  - Fail        : 開発時の既定。エラーを全件ログした上で ZEN_EXPECTS を落とす(構成ミスをその場で直す)。
-		*                  アサート無効ビルド(出荷)では自動的に LastKnownGood と同じ振る舞いになる。
-		*  - LastKnownGood: 直前に検証を通った計画があればそれを使い続け、無ければ違反ノードを外した計画で続行する。
-		*/
-		RenderPipelineValidationPolicy validationPolicy{ RenderPipelineValidationPolicy::Fail };
+	/** パス / ステップ / 外部アップスケーラの生成時に渡す共有サービス(パイプライン生成時の 1 回。必要な参照は各自が保持する)。 */
+	struct RenderPipelineBuildContext final
+	{
+		rhi::Device& device;
+		ShaderLibrary& shaders;
+		PsoCache& psoCache;
+		const RenderPipelineDesc& settings;
 	};
 }

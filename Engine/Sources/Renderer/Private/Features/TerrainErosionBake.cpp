@@ -283,7 +283,7 @@ namespace zen
 		{
 			return;
 		}
-		// CollectNode がビューごとに呼ぶので、フレームで最初のグラフだけが積む(TerrainFeature と同じ FrameGate)。
+		// CollectDrawLists がビューごとに呼ぶので、フレームで最初のグラフだけが積む(TerrainFeature と同じ FrameGate)。
 		if (!_passGate.Begin(frameIndex))
 		{
 			return;

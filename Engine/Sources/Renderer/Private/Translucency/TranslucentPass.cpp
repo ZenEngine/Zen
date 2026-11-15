@@ -10,7 +10,7 @@
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/SkyLightFeature.h> // kPrefilteredMipCount
-#include "../Pipeline/InternalProducts.h"
+#include "../Pipeline/FrameBlackboardTypes.h"
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <algorithm>
 #include <cstring>
@@ -122,14 +122,14 @@ namespace zen
 
 	TranslucentLightingInputs GatherTranslucentLightingInputs(const RenderFrame& ctx)
 	{
-		const ShadowMapsProduct::Type shadowMaps{ OptionalProduct<ShadowMapsProduct>(ctx) };
-		const LightInputsProduct::Type lightInputs{ OptionalProduct<LightInputsProduct>(ctx) };
+		const FrameShadowMaps shadowMaps{ ctx.blackboard.Get<FrameShadowMaps>() };
+		const FrameLightInputs lightInputs{ ctx.blackboard.Get<FrameLightInputs>() };
 		TranslucentLightingInputs lighting{};
 		lighting.sun = shadowMaps.sun;
 		lighting.local = shadowMaps.local;
-		lighting.cloudShadow = OptionalProduct<CloudShadowProduct>(ctx);
-		lighting.hairShadow = OptionalProduct<HairShadowMapsProduct>(ctx).shadow;
-		lighting.clusterGrid = OptionalProduct<ClusterGridProduct>(ctx);
+		lighting.cloudShadow = ctx.blackboard.Get<CloudShadowMapOutput>();
+		lighting.hairShadow = ctx.blackboard.Get<FrameHairShadowMaps>().shadow;
+		lighting.clusterGrid = ctx.blackboard.Get<ClusteredLightGrid>();
 		lighting.pointLights = lightInputs.pointLights;
 		lighting.spotLights = lightInputs.spotLights;
 		lighting.directionalLights = lightInputs.directionalLights;
@@ -138,8 +138,8 @@ namespace zen
 		lighting.envBrdfLutSrv = lightInputs.envBrdfLutSrv;
 		lighting.reflectionProbeBufferSrv = lightInputs.reflectionProbeBufferSrv;
 		lighting.reflectionProbeCount = lightInputs.reflectionProbeCount;
-		lighting.probeVolume = MakeProbeVolumeLightingParams(OptionalProduct<ProbeBakeProduct>(ctx).volume);
-		lighting.sunTransmittance = OptionalProduct<SunTransmittanceProduct>(ctx).camera;
+		lighting.probeVolume = MakeProbeVolumeLightingParams(ctx.blackboard.Get<FrameProbeVolume>().volume);
+		lighting.sunTransmittance = ctx.blackboard.Get<FrameSunTransmittance>().camera;
 		if (shadowMaps.csmRenderer != nullptr && shadowMaps.localRenderer != nullptr)
 		{
 			lighting.shadowParams = MakeShadowLightingParams(*shadowMaps.csmRenderer, *shadowMaps.localRenderer, 0u);

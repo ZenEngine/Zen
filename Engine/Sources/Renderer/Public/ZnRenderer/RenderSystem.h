@@ -80,8 +80,8 @@ namespace zen
 		* ビューポート閉鎖 = DestroyViewportPipeline で確実に解放される(旧: ViewId map が残存)。
 		* key は ViewportId の raw 値(Renderer を Engine 層に依存させないため素の uint64)。
 		* desc は**初回生成時のみ**使う(生成済みならそのまま返す。構成を変えるには一度 Destroy する)。
-		* 生成済みでも登録簿の世代が進んでいれば(プラグインの登録/解除・Recipe カスタマイザの入力変化)、
-		* GPU を待ってからその場で作り直す(RebuildStalePipelines と同じ手順・同じフォールバック)。
+		* 生成済みでも外部アップスケーラの登録世代が進んでいれば(プラグインの登録/解除・有効化 CVar の変化。
+		* TemporalUpscaler.h)、GPU を待ってからその実体だけを作り直す。
 		*/
 		[[nodiscard]] RenderPipeline& GetOrCreateViewportPipeline(
 			uint64_t viewportId, const RenderPipelineDesc& desc = {});
@@ -90,20 +90,11 @@ namespace zen
 		[[nodiscard]] RenderPipeline* FindViewportPipeline(uint64_t viewportId) noexcept;
 
 		/**
-		* 登録簿(RenderPipelineNodeRegistry)の世代が進んでから生成されていないパイプラインを Recipe から作り直す。
-		* プラグインのノード登録/解除の後(unload 前)に呼ぶ(古い DLL のノードを所有したまま残さない)。
-		* 呼び側は GPU がそれらの永続リソースを使い終えていることを保証すること(WaitIdle)。
-		* 失敗したパイプラインは標準 Recipe(DefaultRenderPipelineRecipe(settings))へ**フォールバック**して作り直す
-		* (= 古いプラグインコードへの参照を必ず断つ)。それも失敗したものは `failed` に数え、その間は unload してはいけない。
+		* 外部アップスケーラの登録世代が進んでから実体を作り直していないパイプラインを、今の登録で作り直す(返値 = 作り直した数)。
+		* プラグインの解除の後(unload 前)に呼ぶ(古い DLL のコードを指す実体を残さない)。
+		* 呼び側は GPU がそれらの資源を使い終えていることを保証すること(WaitIdle)。
 		*/
-		struct RebuildReport final
-		{
-			uint32_t rebuilt{ 0 };    // Recipe どおりに作り直せた
-			uint32_t fellBack{ 0 };   // Recipe は通らず、標準 Recipe で作り直した(構成は失われた。ログ参照)
-			uint32_t failed{ 0 };     // 標準 Recipe でも通らず、古い実体のまま(unload 不可)
-			[[nodiscard]] bool SafeToUnload() const noexcept { return failed == 0; }
-		};
-		RebuildReport RebuildStalePipelines();
+		uint32_t RefreshTemporalUpscalers();
 
 		/**
 		* viewport 毎の ViewportHistory(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
@@ -122,12 +113,6 @@ namespace zen
 		* 完了していること(WaitIdle か MaxFramesInFlight 経過)を保証すること。
 		*/
 		void DestroyViewportPipeline(uint64_t viewportId);
-
-		/**
-		* 診断: viewport パイプラインの計画と直近の Render をログへ出す(コンソール `renderpipeline.dump [viewportId]`。
-		* 省略 = 全 viewport)。内容は RenderPipeline::DescribePlan。
-		*/
-		void DumpViewportPipelines(uint64_t viewportId = ~0ull) const;
 
 		/**
 		* dev 用の既定(fallback)マテリアルを登録する(**一時的**: 将来レベル/ワールドのロードに置き換える)。
@@ -250,8 +235,6 @@ namespace zen
 		void UnregisterScene(RenderScene& scene);
 
 	private:
-		/** 1 パイプラインを Recipe から作り直す(失敗なら標準 Recipe へフォールバック)。report に計上する。 */
-		void RebuildPipeline(uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report);
 		/** GPU メモリのダンプを書く(EndRenderFrame から。RequestGpuMemoryDump の説明)。 */
 		void WriteGpuMemoryDump(StringView fileName);
 

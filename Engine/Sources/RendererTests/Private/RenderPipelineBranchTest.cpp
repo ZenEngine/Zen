@@ -197,12 +197,8 @@ namespace zen::test
 					view.SetViewConstantsUnjittered(viewConstants.gpuAddress);
 
 					RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(spec.id) };
-					const uint32_t before{ pipeline.DeclarationViolations() };
 					colors.push_back(pipeline.Render(graph, &scene, view, system.GetOrCreateViewState(spec.id)));
 					EXPECT_TRUE(colors.back().IsValid());
-					EXPECT_EQ(pipeline.DeclarationViolations() - before, 0u)
-						<< "frame " << frameIndex << " viewport " << spec.id << " mode " << static_cast<int>(spec.mode) << ": 宣言違反(ログ参照)";
-					EXPECT_FALSE(pipeline.HasValidationErrors());
 				}
 				// 出力を読む側が無いと最終パスがカリングされるので、各 view の出力を dummy の読みで固定する。
 				// ついでに最終画像が**出力解像度**であること(内部解像度 < 出力でもフォールバックで揃う)を確認する。
@@ -237,13 +233,6 @@ namespace zen::test
 			system.GetDevice().WaitIdle();
 			EXPECT_EQ(outputSizeMismatches.load(), 0u) << "最終画像は常に出力解像度";
 
-			for (const uint64_t id : { 1u, 2u, 3u })
-			{
-				if (RenderPipeline* const pipeline{ system.FindViewportPipeline(id) })
-				{
-					EXPECT_EQ(pipeline->DeclarationViolations(), 0u) << "viewport " << id;
-				}
-			}
 			for (const String& message : system.GetDevice().DrainValidationMessages())
 			{
 				const char* text{ AsChar(message.c_str()) };

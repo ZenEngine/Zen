@@ -85,7 +85,7 @@ namespace zen
 		uint32_t sceneWidth{ 0 };
 		uint32_t sceneHeight{ 0 };
 		Matrix44f invMainViewProj{ Matrix44f::Identity }; // メイン NDC+depth → world(深度描画と同じジッタ入り行列の逆)
-		MeshletShadowMaterialInputs material{}; // Masked の影のマスク評価(CollectNode が充填)
+		MeshletShadowMaterialInputs material{}; // Masked の影のマスク評価(CollectDrawLists が充填)
 		// r.Shadow.Meshlet.SwRaster: CSM カスケードの小さい不透明クラスタを SW ラスタ(32bit アトミックの深度)で描く。
 		// カリングが投影半径 < swPixelThreshold(シャドウテクセル)のクラスタを SW 担当に振り分ける(Masked は常に HW)。
 		bool swRaster{ false };
@@ -103,7 +103,7 @@ namespace zen
 		// 寄与カリング(r.Shadow.Meshlet.MinContribution): 投影した境界球の直径がこのシャドウテクセル数未満のインスタンス /
 		// クラスタを描かない(影マップの画素にほとんど寄与しない)。<=0 で無効。CSM カスケード(平行投影)だけが使う。
 		float minContributionTexels{ 0.0f };
-		MeshletStats* stats{ nullptr };  // 描画量の計数(stats.Meshlet。GBufferNode 所有。null = 数えない)
+		MeshletStats* stats{ nullptr };  // 描画量の計数(stats.Meshlet。GBufferRenderer 所有。null = 数えない)
 	};
 
 	/**

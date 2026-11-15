@@ -223,7 +223,7 @@ namespace zen
 		}
 
 		/** ローカル露出の適用パラメータ(grid の SRV 以外)。localExposure が無効なら「掛けない」。 */
-		void FillLocalExposure(shadergen::gTonemapConstantsCB& constants, const LocalExposureProduct::Type* const localExposure)
+		void FillLocalExposure(shadergen::gTonemapConstantsCB& constants, const FrameLocalExposure* const localExposure)
 		{
 			constants.localExposure = {};
 			constants.localExposure.gridSrv = rhi::InvalidBindlessIndex;
@@ -352,7 +352,7 @@ namespace zen
 
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const LocalExposureProduct::Type* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat,
+		const FrameLocalExposure* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat,
 		const OutputDitherSettings& dither)
 	{
 		// LDR 出力(8 bit = B8G8R8A8 / 10 bit = R10G10B10A2。UiRenderer の合成はこれをバックバッファへ 1:1 で写す)。
@@ -389,7 +389,7 @@ namespace zen
 
 	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const float peakNits, const LocalExposureProduct::Type* const localExposure, const TonemapLook& look)
+		const float peakNits, const FrameLocalExposure* const localExposure, const TonemapLook& look)
 	{
 		// ピークは UCS の受け付け範囲に揃える(全演算子で同じ到達点)。1 nit 単位に丸めて ACES 表の作り直しを抑える。
 		const float peak{ std::round(std::clamp(peakNits, ucstonemap::kMinHdrPeakNits, ucstonemap::kMaxHdrPeakNits)) };

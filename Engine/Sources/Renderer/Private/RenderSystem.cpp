@@ -30,28 +30,8 @@ namespace zen
 		CVarFloat GCVarRenderScaleVramLimitMin(u8"r.RenderScale.VramLimitMin", 0.5f,
 			u8"r.RenderScale.VramLimit で下げる内部解像度比の下限(0.25..1)");
 
-		// renderpipeline.dump の対象(最初に生成された RenderSystem = アプリのもの。テストの多重生成では最初のだけ)。
+		// コンソールコマンドの対象(最初に生成された RenderSystem = アプリのもの。テストの多重生成では最初のだけ)。
 		RenderSystem* g_consoleRenderSystem{ nullptr };
-
-		ConsoleCommand g_cmdRenderPipelineDump{
-			u8"renderpipeline.dump",
-			u8"viewport パイプラインの計画(分岐ごとの実行順とその理由・宣言・検証落ち・成果配置)と直近の Render(分岐・飛ばしたノード)をログへ出す。 renderpipeline.dump [viewportId](省略で全部)",
-			[](Span<const StringView> args)
-			{
-				if (g_consoleRenderSystem == nullptr)
-				{
-					ZEN_LOG(LogRenderSystem, Warning, u8"[renderpipeline.dump] RenderSystem 未初期化");
-					return;
-				}
-				uint64_t viewportId{ ~0ull };
-				if (!args.empty())
-				{
-					const std::string text{ reinterpret_cast<const char*>(args[0].data()), args[0].size() };
-					viewportId = std::strtoull(text.c_str(), nullptr, 10);
-				}
-				g_consoleRenderSystem->DumpViewportPipelines(viewportId);
-			}
-		};
 
 		ConsoleCommand g_cmdGpuMemory{
 			u8"gpu.memory",
@@ -174,37 +154,6 @@ namespace zen
 			StringView{ outPath.c_str() }, breakdown.status.usageBytes >> 20, breakdown.status.budgetBytes >> 20);
 	}
 
-	void RenderSystem::DumpViewportPipelines(const uint64_t viewportId) const
-	{
-		size_t dumped{ 0 };
-		for (const auto& [id, pipeline] : _viewportPipelines)
-		{
-			if (viewportId != ~0ull && id != viewportId)
-			{
-				continue;
-			}
-			const auto stateIt{ _viewStates.find(id) };
-			const RenderPipelineExecution* const execution{ stateIt != _viewStates.end() ? &stateIt->second->pipelineExecution : nullptr };
-			ZEN_LOG(LogRenderSystem, Info, u8"[renderpipeline.dump] viewport {Id}", id);
-			const std::u8string text{ pipeline->DescribePlan(execution) };
-			// 1 行ずつ(ログの 1 レコード = 1 行。長文を 1 レコードにしない)。
-			size_t begin{ 0 };
-			while (begin < text.size())
-			{
-				size_t end{ text.find(u8'\n', begin) };
-				if (end == std::u8string::npos) { end = text.size(); }
-				const std::u8string line{ text.substr(begin, end - begin) };
-				ZEN_LOG(LogRenderSystem, Info, u8"{Line}", line.c_str());
-				begin = end + 1;
-			}
-			++dumped;
-		}
-		if (dumped == 0)
-		{
-			ZEN_LOG(LogRenderSystem, Warning, u8"[renderpipeline.dump] 該当する viewport パイプラインがありません(id={Id})", viewportId);
-		}
-	}
-
 	RenderSystem::RenderSystem(std::unique_ptr<rhi::Device> device)
 		: _device{ std::move(device) }
 		, _uploads{ *_device }
@@ -220,10 +169,9 @@ namespace zen
 		, _rtSurfaceBake{ *_device, _shaders, _materials }
 		, _transientPool{ *_device }
 	{
-		RegisterDefaultRenderPipelineNodes(); // 語彙(未登録の id だけ。プラグインの差し替えは上書きしない)
 		if (g_consoleRenderSystem == nullptr)
 		{
-			g_consoleRenderSystem = this; // renderpipeline.dump の対象
+			g_consoleRenderSystem = this;
 		}
 	}
 
@@ -456,13 +404,12 @@ namespace zen
 		if (it != _viewportPipelines.end())
 		{
 			RenderPipeline& pipeline{ *it->second };
-			if (pipeline.RegistryGeneration() != RenderPipelineNodeRegistry::Get().Generation())
+			if (pipeline.TemporalUpscalerGenerationAtCreate() != TemporalUpscalerGeneration())
 			{
-				// 登録簿/カスタマイザの世代が進んだ(プラグインの load/unload・r.XeSS 等の切替)。ノードは永続リソース
-				// (履歴以外の GPU 実体・SDK コンテキスト)を所有するので、破棄前に GPU を待つ(切替は稀な操作)。
+				// 外部アップスケーラの登録が変わった(プラグインの load/unload・r.XeSS 等の切替)。実体は SDK の GPU 資源を
+				// 所有し得るので、破棄前に GPU を待つ(切替は稀な操作)。
 				_device->WaitIdle();
-				RebuildReport report{};
-				RebuildPipeline(viewportId, pipeline, report);
+				pipeline.RecreateTemporalUpscaler();
 			}
 			return pipeline;
 		}
@@ -476,43 +423,19 @@ namespace zen
 		return it != _viewportPipelines.end() ? it->second.get() : nullptr;
 	}
 
-	RenderSystem::RebuildReport RenderSystem::RebuildStalePipelines()
+	uint32_t RenderSystem::RefreshTemporalUpscalers()
 	{
-		const uint64_t generation{ RenderPipelineNodeRegistry::Get().Generation() };
-		RebuildReport report{};
+		const uint64_t generation{ TemporalUpscalerGeneration() };
+		uint32_t recreated{ 0 };
 		for (auto& [id, pipeline] : _viewportPipelines)
 		{
-			if (pipeline->RegistryGeneration() == generation)
+			if (pipeline->TemporalUpscalerGenerationAtCreate() != generation)
 			{
-				continue;
+				pipeline->RecreateTemporalUpscaler();
+				++recreated;
 			}
-			RebuildPipeline(id, *pipeline, report);
 		}
-		return report;
-	}
-
-	void RenderSystem::RebuildPipeline(const uint64_t viewportId, RenderPipeline& pipeline, RebuildReport& report)
-	{
-		if (pipeline.Rebuild())
-		{
-			++report.rebuilt;
-			return;
-		}
-		// Recipe が通らない(プラグインのノードが消えた/能力が欠けた)。標準 Recipe へ戻して古いコードへの参照を断つ。
-		ZEN_LOG(LogRenderSystem, Warning,
-			u8"[RenderSystem] viewport {Id} のパイプラインは現在の登録簿では Recipe を再構成できません。標準 Recipe へフォールバックします",
-			viewportId);
-		if (pipeline.RebuildWithRecipe(DefaultRenderPipelineRecipe(pipeline.Settings())))
-		{
-			++report.fellBack;
-		}
-		else
-		{
-			ZEN_LOG(LogRenderSystem, Error,
-				u8"[RenderSystem] viewport {Id} のパイプラインは標準 Recipe でも再構成できません(古い実体のまま。プラグインを unload してはいけない)",
-				viewportId);
-			++report.failed;
-		}
+		return recreated;
 	}
 
 	void RenderSystem::DestroyViewportPipeline(const uint64_t viewportId)

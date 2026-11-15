@@ -37,7 +37,7 @@ namespace zen
 		: _device{ device }
 		, _resolve{ device, shaders, psoCache }
 	{
-		// RayQuery を含む PSO は RT 対応デバイスでだけ作る(非対応機では作ろうとしない。モードは ReflectionsNode が従来へ落とす)。
+		// RayQuery を含む PSO は RT 対応デバイスでだけ作る(非対応機では作ろうとしない。モードは AddRtReflections が従来へ落とす)。
 		if (device.SupportsRayTracing())
 		{
 			rhi::ComputePipelineDesc desc{};

@@ -29,8 +29,8 @@ namespace zen
 		using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 
 		// 内部解像度 / 出力解像度(通常描画の分岐のみ。置き換え表示(ワイヤ/バッファ可視化)は等倍)。
-		// アップスケーラ(FSR/XeSS ノード)が無い構成では Output がバイリニアでフォールバックする。
-		// アップスケーラノードが品質段階から内部解像度を決めるときは、その希望(ITemporalJitterProvider)が優先される。
+		// 外部アップスケーラ(FSR/XeSS 等)が無い構成では AddUpscale がバイリニアでフォールバックする。
+		// 外部アップスケーラが品質段階から内部解像度を決めるときは、その希望(ITemporalUpscaler::ResolveTemporalSetup)が優先される。
 		CVarFloat GCVarRenderScale(u8"r.RenderScale", 1.0f, u8"内部解像度の比(0.25..1。1 = 等倍)。Main 分岐のみ。アップスケーラが希望を持てばそちらが優先");
 
 		[[nodiscard]] uint32_t ScaledExtent(const uint32_t extent, const float scale) noexcept
@@ -73,9 +73,9 @@ namespace zen
 		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
 		ViewportHistory& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
 
-		// テンポラル設定(内部解像度比 + ジッタ)はパイプラインの provider(Taa / アップスケーラノード)が決める。
+		// テンポラル設定(内部解像度比 + ジッタ)はパイプライン(標準 TAA か外部アップスケーラ)が決める。
 		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。
-		ITemporalJitterProvider::Request temporalRequest{};
+		TemporalViewSetupRequest temporalRequest{};
 		temporalRequest.frameIndex = input.frameCount;
 		temporalRequest.outputWidth = width;
 		temporalRequest.outputHeight = height;
@@ -83,7 +83,7 @@ namespace zen
 		// 品質段階から自前の比を返す構成ではそちらが優先される(既に内部解像度が低い)。
 		temporalRequest.requestedRenderScale = std::clamp(
 			(std::min)(GCVarRenderScale.Get(), system.VideoMemoryRenderScaleLimitValue()), 0.25f, 1.0f);
-		const ITemporalJitterProvider::Result temporal{ pipeline.ResolveTemporalViewSetup(input.settings, temporalRequest) };
+		const TemporalViewSetup temporal{ pipeline.ResolveTemporalViewSetup(input.settings, temporalRequest) };
 
 		// 内部(レンダー)解像度: viewport(出力)サイズ × 比。置き換え表示の分岐は等倍(アップスケーラを通らない)。
 		const float renderScale{ std::clamp(temporal.renderScale, 0.25f, 1.0f) };

@@ -8,7 +8,7 @@
 namespace zen
 {
 	/**
-	* SDR の最終出力(FinalColorProduct)の形式。設計 = Docs/Design/HdrOutput.md §11。
+	* SDR の最終出力(FrameFinalOutput::color)の形式。設計 = Docs/Design/HdrOutput.md §11。
 	*  - 8 bit : B8G8R8A8_Unorm(既定。窓を持たない viewport・置き換え表示・HDR 表示の SDR の層も常にこれ)
 	*  - 10 bit: R10G10B10A2_Unorm(SDR 表示の窓が 10 bit のバックバッファのとき = DisplayOutput::sdrBits == 10)
 	* どちらも sRGB の形式ではない(符号化はシェーダ)。10 bit の α は 2 bit だが、SDR で FinalColor の α を読む所は無い

@@ -455,7 +455,7 @@ namespace zen
 		case ViewMode::SssProfile:          return static_cast<int32_t>(DebugViewMode::SssProfile);
 		case ViewMode::SssThickness:        return static_cast<int32_t>(DebugViewMode::SssThickness);
 		// ライティング内訳(30-33)は **通常描画のまま**ライティングパス側で差し替える経路なので、
-		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingNode が view の ViewMode を直接読む。
+		// バッファ可視化は 0(= DebugView 分岐へ入れない)。LightingRenderer が view の ViewMode を直接読む。
 		default:                            return 0;
 		}
 	}

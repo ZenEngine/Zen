@@ -12,7 +12,6 @@
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
-#include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderView.h>
@@ -415,45 +414,31 @@ namespace zen::test
 			return result;
 		}
 
-		/** HDR シーンカラーをリードバックバッファへ落とすだけのノード(テスト専用の観測点)。 */
-		class CaptureSceneColorNode final : public IRenderPipelineNode
+		/**
+		* HDR シーンカラー(Render が返す最終の内部解像度 HDR)をリードバックバッファへ落とすパスを積む(テスト専用の観測点)。
+		* 読み戻しはグラフ内で完結させる(PostProcessPassTest と同じ作法: SRV として読み宣言し、実行では CopyTextureToBuffer)。
+		*/
+		void AddSceneColorReadback(RenderGraph& graph, const RGTextureHandle sceneColor, const rhi::BufferHandle readbackBuffer,
+			const uint64_t readbackBytes)
 		{
-		public:
-			ZEN_RENDER_PIPELINE_NODE(u8"Test.CaptureSceneColor")
-			static void Describe(RenderPipelineNodeDeclarationBuilder& builder)
-			{
-				// AfterOutput = HDR シーンカラーへの書き手がもう居ない位置。
-				builder.Phase(RenderPhase::AfterOutput).Branches(RenderBranchMask::Main).Requires<SceneColorProduct>();
-			}
-			void BuildGraph(RenderFrame& ctx) override
-			{
-				// 読み戻しはグラフ内で完結させる(PostProcessPassTest と同じ作法: SRV として読み宣言し、
-				// 実行では CopyTextureToBuffer でリードバックバッファへ落とす)。
-				const RGTextureHandle sceneColor{ ctx.Read<SceneColorProduct>() };
-				const RGBufferHandle target{ ctx.graph.ImportBuffer(u8"SkyLightUnitsReadback", readbackBuffer,
-					rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst,
-						.memory = rhi::MemoryAccess::Readback },
-					rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
-				struct ReadbackData final { RGTextureSRV source{}; };
-				ctx.graph.AddComputePass<ReadbackData>(u8"SkyLightUnitsReadbackCopy",
-					[&](ComputePassBuilder& builder, ReadbackData& data)
-					{
-						data.source = builder.Read(ctx.graph.CreateSRV(sceneColor), rhi::PipelineAccess::CopySrc);
-						(void)builder.Write(target, rhi::PipelineAccess::CopyDst);
-						builder.SideEffect(); // グラフ外へ出す読み戻し = カリングさせない
-					},
-					[buffer = readbackBuffer, sceneColor](const RenderGraphRegistry& registry, const ReadbackData&,
-						rhi::CommandContext& commandContext)
-					{
-						commandContext.CopyTextureToBuffer(buffer, 0, registry.GetTexture(sceneColor), 0, 0);
-					});
-				++captures;
-			}
-
-			rhi::BufferHandle readbackBuffer{};
-			uint64_t readbackBytes{ 0 };
-			uint32_t captures{ 0 };
-		};
+			const RGBufferHandle target{ graph.ImportBuffer(u8"SkyLightUnitsReadback", readbackBuffer,
+				rhi::BufferDesc{ .sizeInBytes = readbackBytes, .usage = rhi::BufferUsage::CopyDst,
+					.memory = rhi::MemoryAccess::Readback },
+				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			struct ReadbackData final { RGTextureSRV source{}; };
+			graph.AddComputePass<ReadbackData>(u8"SkyLightUnitsReadbackCopy",
+				[&](ComputePassBuilder& builder, ReadbackData& data)
+				{
+					data.source = builder.Read(graph.CreateSRV(sceneColor), rhi::PipelineAccess::CopySrc);
+					(void)builder.Write(target, rhi::PipelineAccess::CopyDst);
+					builder.SideEffect(); // グラフ外へ出す読み戻し = カリングさせない
+				},
+				[buffer = readbackBuffer, sceneColor](const RenderGraphRegistry& registry, const ReadbackData&,
+					rhi::CommandContext& commandContext)
+				{
+					commandContext.CopyTextureToBuffer(buffer, 0, registry.GetTexture(sceneColor), 0, 0);
+				});
+		}
 	}
 
 	TEST(SkyLightUnitsPipeline, EnvironmentBackgroundPixelCarriesTheSameUnitConversionAsTheIbl)
@@ -516,11 +501,6 @@ namespace zen::test
 			ASSERT_TRUE(readback.IsValid());
 
 			RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(1) };
-			auto captureNode{ std::make_unique<CaptureSceneColorNode>() };
-			captureNode->readbackBuffer = readback;
-			captureNode->readbackBytes = kRowPitch * kHeight;
-			CaptureSceneColorNode* const captureNodePtr{ captureNode.get() };
-			ASSERT_NE(pipeline.AddNode(std::move(captureNode)), nullptr) << "観測ノードを積めない";
 
 			// ジオメトリを置かない = 全画素が背景(reverse-Z の深度 0)。
 			const Matrix44f worldToView{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
@@ -566,15 +546,17 @@ namespace zen::test
 
 			{
 				RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
-				const RGTextureHandle output{ pipeline.Render(graph, &scene, view, system.GetOrCreateViewState(1)) };
+				RenderPipelineDebugOutputs debugOutputs{};
+				const RGTextureHandle output{ pipeline.Render(graph, &scene, view, system.GetOrCreateViewState(1), nullptr, &debugOutputs) };
 				ASSERT_TRUE(output.IsValid());
-				EXPECT_EQ(pipeline.DeclarationViolations(), 0u);
+				ASSERT_EQ(debugOutputs.branch, RenderBranch::Main);
+				ASSERT_TRUE(debugOutputs.sceneColor.IsValid()) << "HDR シーンカラーが無い(分岐の取り違え)";
+				AddSceneColorReadback(graph, debugOutputs.sceneColor, readback, kRowPitch * kHeight);
 				graph.Compile();
 				system.GetDevice().WaitCpu(graph.Execute());
 			} // グラフを畳んでからフレームを閉じる(import したリソースを壊すのはこの後)
 			system.GetDevice().EndFrame();
 			system.GetDevice().WaitIdle();
-			ASSERT_EQ(captureNodePtr->captures, 1u) << "観測ノードが積まれていない(分岐/位相の取り違え)";
 
 			// ---- 画素の読み取り(中央 1 画素。一様環境なので方向に依らず同じ値)。 ----
 			const uint8_t* pixels{ static_cast<const uint8_t*>(system.GetDevice().GetMappedAddress(readback)) };
@@ -583,7 +565,7 @@ namespace zen::test
 
 			const float expected{ kCubeValue * kIntensity * kHdriToSceneRadiance };
 			EXPECT_NEAR(green, expected, expected * 0.02f)
-				<< "背景の画素が IBL と同じ単位換算を通っていない(SkyNode が背景へ渡す係数の取り違え)";
+				<< "背景の画素が IBL と同じ単位換算を通っていない(Sky 段が背景へ渡す係数の取り違え)";
 
 			system.GetDevice().WaitIdle();
 			system.GetDevice().DestroyBuffer(readback);

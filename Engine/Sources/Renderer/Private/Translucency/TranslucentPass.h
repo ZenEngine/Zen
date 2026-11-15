@@ -118,7 +118,7 @@ namespace zen
 
 	struct RenderFrame;
 
-	/** パイプラインの product から照明資源を集める(TranslucentNode / EffectNode。無いものは無効のまま)。 */
+	/** frame の共通の値から照明資源を集める(AddTranslucency / AddEffectSimulation / HairRenderer。無いものは無効のまま)。 */
 	[[nodiscard]] TranslucentLightingInputs GatherTranslucentLightingInputs(const RenderFrame& ctx);
 
 	/**

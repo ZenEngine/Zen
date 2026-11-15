@@ -151,7 +151,7 @@ namespace zen
 
 		/**
 		* 植生の風を今フレームの値に更新する(Update/FlushUploads より前に、描画するビューごと)。prevTime は
-		* 呼び出し側(CollectNode)が渡す「そのビューの履歴を描いたときの time」(velocity が前フレームの変位を
+		* 呼び出し側(CollectDrawLists)が渡す「そのビューの履歴を描いたときの time」(velocity が前フレームの変位を
 		* 同じ式で再評価するため。シーンで 1 つの「前回呼び出し」では複数ビュー・描画の飛びで履歴と食い違う)。
 		*/
 		void SetFoliageWind(const FoliageWindParams& params);

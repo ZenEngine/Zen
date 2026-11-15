@@ -32,7 +32,7 @@ namespace zen
 	};
 	static_assert(sizeof(HairShadowTileGpu) == 96);
 
-	/** 影を作るインスタンス 1 つ(Hair ノードと同じグルームの RG ハンドル = 同じグラフへ 2 回 import しない)。 */
+	/** 影を作るインスタンス 1 つ(HairRenderer と同じグルームの RG ハンドル = 同じグラフへ 2 回 import しない)。 */
 	struct HairSunShadowInstance final
 	{
 		uint32_t instance{ 0 };       // HairFeature のインスタンスのハンドル(髪が自分の影を除くための番号)

@@ -1,247 +1,180 @@
-# RenderPipeline 設計(Recipe → compile → 実行計画 / 型付き成果 / 分岐)
+# RenderPipeline 設計(順に呼ぶ Render / パス+ステップ / 共通の値と引数)
 
-作成: 2026-09-05。状態: **実装済**(Renderer/Entry/RendererTests/RenderIntegrationTests ビルド通過。GPU テストは末尾)。
-第 2 レビュー(同日)対応済: 能力(Capability)による Output 差し替え、分岐別の検証、Declare の実行時強制、成果の固定 slot、
-PrepareScene のエンジンフレーム境界、NodeRequest(instanceId/params)、検証ポリシー(Fail / LastKnownGood)、登録簿世代と Rebuild。
-第 3 レビュー(2026-09-06)対応済: 能力は成果を読まない(引数渡し)、PrepareScene は分岐非依存・view 無し文脈(RenderScenePrepareContext)、
-scene 共有 feature へは device フレーム番号、成果の生成相(ViewPrepare/GraphBuild)の compile/実行時検査、実行状態(RenderPipelineExecution =
-ViewportHistory 所有)の分離で計画は不変・並列構築可、同一位相キーの Modifies 曖昧順序をエラー、sealed ノード(登録簿が差し替え拒否)、
-**静的 Describe → compile → 通った構成だけ実体化**、transactional な AddNode/Rebuild(失敗時は既存の計画/実体が無傷)。
-第 4 レビュー(2026-09-06)対応済: PrepareView にも Requires<T>(ViewPrepare) の実行時ゲート、RebuildStalePipelines は失敗を成功に数えず
-標準 Recipe へフォールバック(それも失敗なら failed = unload 不可を報告)、位相の並びは (phase, priority) の tuple 比較(位相跨ぎ無し)、
-スレッド契約を「1 実体 = 直列、並列は viewport ごとの別実体」に明文化、露出解決は per-call 値(ノードのパス設定を書かない)。
-FSR/XeSS の土台(2026-09-06): **内部解像度と出力解像度の分離**(§5)と **RHI のネイティブ資源公開**(§6)。
-XeSS プラグイン(2026-09-06): **Taa を独立ノード化**(差し替え単位)、**ジッタ系列の能力化**(ITemporalJitterProvider)、
-**AaMode External**、**Recipe カスタマイザ**(プラグインが標準 Recipe へ介入)、**XessUpscaler モジュール**(§7)。
-据え置き: Recipe の型付き versioned schema と登録簿の GUID/ABI version(アセット化・バイナリプラグイン配布の直前に入れる)。
-動機: 旧 `RenderPipeline.cpp`(3702 行)は `Render()` に 14 段の `Add*Passes` が固定順で手書きされ、feature は
-型付き getter で直接引き、全パスのオブジェクトを 1 クラスが所有していた(「閉じた登録簿」)。第 1 段で
-「core + 登録制ステージ(SortKey 順)」へ分解したが、レビューで次が残った:
-(1) PrepareFrame が分岐を無視して全ステージで走る (2) FindPass の null 契約と参照外しの矛盾
-(3) 名前ハッシュ+static_cast の型不安全 (4) completed 打ち切りで AfterOutput が実行されない
-(5) 可変フィールド群+Blackboard の二重管理 (6) 登録簿が「作れる」と「使う」を混同 (7) enableSsr が SSS を道連れ。
-本設計はこれらを、**依存を宣言して compile で検証し、確定した実行計画で回す**形に格上げしたもの。
+作成: 2026-09-05。**2026-11-14 に全面的に置き換えた**(ノード・登録簿・Recipe・compile・宣言付き Blackboard・能力を廃止)。
+それ以前の設計(Recipe → compile → 実行計画)は git の履歴にある。§2-1-f 以降の個別機能の節は当時の用語(「ノード」「成果」
+「位相+優先度」)のまま残っている箇所がある — 読み替えは §2-1 の表(段の名前と今の実体)。
+
+状態: **実装済**(§4 に検証の範囲)。
+
+## 0. なぜ置き換えたか
+
+旧設計は「各ノードが位相・優先度・読む成果・書く成果を宣言し、compile が検証して実行順を導く」ものだった。問題は次のとおり。
+
+- **差し替え・挿入の利用者が XeSS プラグイン 1 つだけ**だったのに、登録簿・Recipe・compile・transactional な Rebuild・検証ポリシーを
+  実行時に持っていた(機構だけで約 4,000 行)。
+- **実行順がコードから読めなかった**(37 ノードの並びは位相+優先度+成果の依存から compile が決める。順番を知るには
+  `renderpipeline.dump` が要った)。
+- **疎結合の建前と実態が合っていなかった**。標準ノード同士は具象型で結合しており(`FindNode<GBufferNode>()` が約 20 か所)、
+  そのために sealed という例外が要った。
+- **入出力を 2 回書いていた**(Describe の宣言と、BuildGraph の Read / Write)。食い違いは実行時に「宣言違反」として数えていた。
+
+公開されている設計(§3)と照らすと、順序を依存から導く設計と、宣言付き Blackboard の実行時検査には類例が無かった。
+相対位置でパスを登録する方式は Anvil(多数のゲームが 1 つのリポジトリを共有)にあるが、当事者が「制御とスケールが難しい。
+並べ替えると相対位置で登録していた側が壊れる」と述べており、Zen にはその方式を要する組織的な理由が無い。
 
 ---
 
-## 1. 原則(UE / URP / O3DE の良い部分の組み合わせ)
+## 1. 原則
 
 ```
-RenderPipelineNodeRegistry   … 作れるノード(語彙。O3DE の Pass Template 登録)
-        │
-RenderPipelineRecipe         … 使うノード(構成。Add/Disable/Replace/InsertAfter。O3DE の Pass Request 列)
-        │  compile・validate
-RenderPipelinePlan           … 不変の実行計画(依存順・分岐別の列・検証エラー)
-        │
-RenderFrame        … 型付き成果ストア(Read/TryRead/Write。URP の ContextContainer / UE RDG の Blackboard)
-        │                       + 能力(Capability<C>: ノードの振る舞いの契約。IPickingServices / ITemporalJitterProvider)
-RenderGraph                  … GPU リソース依存(既存)
+RenderPipeline::Render        … 実行順・分岐・値の流れが書いてある 1 つの関数(RenderPipeline.cpp)
+   │  呼ぶ
+   ├─ ステップ関数 AddXxx(frame, pass, 入力…) → 出力   … 「つなぎ」。持ち物が無いもの(Pipeline/PipelineSteps.h)
+   └─ ステップのクラス XxxRenderer::AddPasses(frame, 入力…) … 「つなぎ」。持ち物(複数のパス・状態)があるもの(Pipeline/Renderers)
+          │  使う
+       パス XxxPass / XxxRenderer(PSO・永続リソースの所有者) … GPU の仕事。パイプラインを知らない(入力は引数)
+          │
+       RenderGraph                                      … GPU リソースの依存・寿命・バリア・カリング
 ```
 
-1. **core は型に依らない**: `RenderPipeline` = Recipe → 登録簿の**静的宣言**(`static Describe`)で compile → 通った構成だけ
-   factory で実体化(PSO 等の GPU 資源は検証後にしか確保されない)→ 分岐選択、PrepareScene/PrepareView/BuildGraph の駆動、
-   `FindNode<T>` / `Capability<C>`。AddNode/Rebuild は **transactional**(新しい構成が検証を通ったときだけ差し替え。失敗なら
-   既存の計画と実体はそのまま。AddNode は null を返す・Rebuild は false)。
-2. **順序の真実は依存宣言**: 各ノードは `Declare()` で `Phase`(既定優先度)と
-   `Requires<T>/Optional<T>/Produces<T>/Modifies<T>/ModifiesIfPresent<T>`、`ProvidesCapability<C>/RequiresCapability<C>`、
-   `After(id)/Before(id)`、分岐を宣言する。compile は **分岐ごと**に producer の存在(ノードが走る各分岐に producer が要る)・
-   重複(同分岐)、能力の存在・重複、instanceId 重複、成果の型指紋(同名の別型)、循環(分岐ごと)、位相逆走を検証する。
-   依存辺は同じ分岐を走るノード間にだけ張る。違反ノードを外すと依存先が消えるので**収束まで再検証**する。
-   実行時は Requires/**Modifies** の成果が揃わないノードを飛ばす(フォールバック)。ModifiesIfPresent は順序だけ拘束し不在でも走る
-   (Velocity を書き足す Water/PostProcess、MeshletShadowContext を埋める Shadow)。
-3. **成果は型付き・固定 slot**: `ctx.Write<SceneColorProduct>(h)` / `ctx.Read<GBufferProduct>()` / `ctx.TryRead<SsrProduct>()`。
-   compile が全ノードの宣言から `RenderPipelineProductLayout`(名前 → offset/size/align)を作り、ストアは整列済み arena に
-   1 回だけ bind する(フレームごとの確保・`vector<byte>` への reinterpret_cast は無い)。型は名前 + サイズ + 整列の指紋で照合。
-   **宣言は実行時に強制される**: core が各ノードの呼び出し前にその宣言と実行中の相をストアへ渡し、Requires/Modifies に無い成果の Read、
-   Optional の Read、Produces/Modifies/ModifiesIfPresent に無い Write、相の逆行を違反として 1 回ログ + 計数する
-   (`RenderPipeline::DeclarationViolations()`。FullPipelineStability / RenderPipelineBranch が 0 を確認)。
-   **成果には生成相がある**: `Produces<T>(RenderProductPhase::ViewPrepare)` は PrepareView で書く成果(SunTransmittance/FogVolume)、
-   既定の GraphBuild は BuildGraph で書く成果。読む側は `Requires<T>(readPhase)` で読む相を宣言し、compile が readPhase >= 生成相 を
-   検査する(BuildGraph 生成の成果を PrepareView で読む構成は compile エラー)。scene 単位の準備は成果を持たない。
-   **実行状態は計画から分離**: 成果ストアと診断(skipWarned/violations)は `RenderPipelineExecution`(ViewportHistory 所有)にあり、
-   `RenderPipelinePlan` は不変・共有可能。
-   **スレッド契約**: 1 つの RenderPipeline 実体は Render 呼び出し単位で単一スレッド(ノードはパス実体と永続リソースを所有し、
-   view 依存の可変状態を持ち得る)。並列に描くときは viewport ごとに別実体(RenderSystem::GetOrCreateViewportPipeline。PSO は
-   PsoCache 共有)。同一実体で複数 view を並列構築する契約は**持たない**(VR 左右眼で要るなら、ノードの view 依存状態を
-   ViewportHistory へ移す監査を済ませてから広げる)。露出のような view 依存の値は成果(ExposureProduct)として Render ごとに
-   解決し、パス設定(TonemapParams 等)には書かない = その第一歩。
-   **実行時ゲートは両相**: Requires/Modifies の成果が無いノードは BuildGraph を飛ばす。PrepareView では `Requires<T>(ViewPrepare)`
-   と宣言した成果だけがゲート対象(BuildGraph 生成の成果は無くて当然)。
-   誰が書くかは Declare が唯一の真実。SceneColor の現在値はここだけ(Blackboard の二重書きは廃止)。
-   パス私有型の成果(シャドウ行列群・メッシュレット出力)は Renderer 内部の InternalProducts.h。
-4'. **振る舞いは能力(Capability)で引く**: 成果はデータ、能力はサービス(`RenderPipelineCapabilities.h`)。Picking は
-   `IPickingServices`、TAA/アップスケーラは `ITemporalJitterProvider` を `ProvidesCapability<C>()` + `QueryCapability()` で提供し、
-   Wireframe/Collect は `RequiresCapability<C>()` + `ctx.pipeline.Capability<C>()` で引く(具象ノード型への FindNode 依存は無い)。
-   能力はパイプライン単位の singleton(分岐を跨いで使う。provider 重複はエラー、Requires したノードでは non-null 保証)。
-   **能力の実装は成果ストアを読まない**(必要な値は引数で受ける: AddWireframePickPasses(ctx, picking))。成果アクセスの監査は
-   呼び出し元ノードの宣言で行われるため。
-   **能力にするのは振る舞いだけ**(2026-09-22 に旧 `IOutputServices` を廃止): 露出の解決は成果 `ExposureProduct`(Exposure ノードが
-   Main/DebugView 両分岐で作る)、置き換え表示へのオーバーレイ合成は AfterOutput の `EditorHud`(全分岐)、選択アウトライン/アイコンの
-   有無は `RenderPipelineDesc.editorOverlays`(Collect が読む)へ分解した。「Output が持っているから他が借りに来る」構造は無い。
-   → Recipe で `Replace(u8"Tonemap", u8"Game.FilmTonemap")` しても、FinalColor を Produces すれば置き換え表示/オーバーレイはそのまま動く。
-   標準ノード同士の内部結合(GBuffer の Hzb/MeshletCull、Shadow の MeshletShadow 等)は **sealed** なノードにだけ許す
-   (`FindNode<T>()`・null 可)。sealed = GBuffer/Shadow/Sky/Picking/Ssr/RayTracing/Lighting/Subsurface/PathTracer/Velocity。
-   登録簿は sealed な id の Register/Unregister を拒否する(エラーログ)。差し替え可能にしたいものは能力へ昇格させてから sealed を外す。
-4. **分岐は事前に選ぶ**: core が view の表示モードから `RenderBranch`(Main / Wireframe / DebugView)を 1 つ選び、
-   その分岐に宣言されたノードだけ Prepare も BuildGraph も回す。AfterOutput のノードは既定で全分岐(共通 finalizer)。
-   `completed` による打ち切りは無い。
-5. **Prepare は 3 相**: `PrepareScene`(scene につき**エンジンフレーム** 1 回 = `RenderScene::TryBeginFramePrepare(device.FrameCount())`。
-   **分岐に依らず全ノード**を view の無い文脈 `RenderScenePrepareContext{pipeline, graph, scene, frameIndex}` で回す = どの表示モードの
-   viewport が先に描いても準備は同じ。scene 共有 feature の「同一 frameIndex の再呼び出しは no-op」契約には device のフレーム番号を渡す。
-   `RenderPipeline::PrepareScene(graph, scene)` として単独でも呼べる)/ `PrepareView`(view ごと・活性分岐のみ。カメラ依存の地形 LOD は
-   ここ。ctx.frameIndex = device フレーム)/ `BuildGraph`(依存順)。
-6. **1 ノード = 1 クラス = 1 ファイル**(`Private/Pipeline/Nodes/*`)。ノードは自分のパス群/PSO/永続リソースを所有し、
-   他ノードのオブジェクトが要るときだけ `ctx.pipeline.FindNode<T>()`(null 可・名前文字列も照合)。
-7. **命名**: PipelineNode(構成上の単位・オーケストレータ)/ Renderer(状態を持つ再利用描画実装。CascadedShadowRenderer 等)/
-   RenderGraph Pass・AddXxxPass(実際の GPU 処理)。
-7'. **既定の並びは (phase, priority) の tuple 比較**: priority は位相内の相対順で、値が大きくても次の位相へ食い込まない
-   (旧 phase+offset は priority >= 100 で位相を跨いだため廃止)。同一 (phase, priority) の並びは Recipe 順。
-8. **Recipe は NodeRequest 列**: `{instanceId, typeId, params}`。同じ型を 2 回積むときは instanceId を分ける
-   (`Add(u8"Game.Blur", u8"Blur.Near")`)。FindNode<T> は実行順で最初、FindNode(instanceId) は個別。AddNode したノードも
-   Recipe に要求として追記される(`Recipe()` が常に現在の構成)。同じ成果を差し替える(Modifies)ノード同士が**同じ位相キー**で
-   After/Before の到達関係を持たないときは曖昧として compile エラー(順序を明示する。位相キーが違えば宣言された順)。
-   **差し替え(Modifies / ModifiesIfPresent)→ 読み手(Requires / Optional)も辺**(2026-11-05): 位相キーが前の modifier から
-   その成果の読み手へ順序辺を張る(優先度の並びだけに任せない。Before で逆転させると循環エラー)。読み手が modifier と
-   **同じ位相キー**で到達関係を持たないときも曖昧として compile エラー(差し替え前後のどちらを読むか決まらない。後着を外す)。
-   差し替え前を読みたいなら位相キーを modifier より前に置く。
-9. **失敗モード**: `RenderPipelineDesc::validationPolicy`。`Fail`(既定・開発時)= 全件ログ + `ZEN_EXPECTS` で落とす。
-   `LastKnownGood` = 直前に検証を通った計画を使い続ける(無ければ違反ノードを外した計画)。アサート無効ビルドでは Fail も
-   自動的に LastKnownGood と同じ挙動。直近の compile のエラーは `LastCompileErrors()`。
-10. **登録簿の世代**: `RegisterDefaultRenderPipelineNodes()` は**未登録の id だけ**登録する(RenderSystem 生成時と
-   RenderPipeline 生成時。プラグインが同じ id "Tonemap" を差し替えていても標準実装で上書きしない)。Register/Unregister で
-   `Generation()` が進み、`RenderSystem::RebuildStalePipelines()` が古い世代のパイプラインを Recipe から作り直す
-   (プラグイン unload 前に呼ぶ。AddNode で足した所有ノードは登録簿に無いので失われる=警告)。返値 `RebuildReport{rebuilt, fellBack,
-   failed}`: Recipe が通らなければ標準 Recipe へフォールバック(`RebuildWithRecipe`。古いプラグインコードへの参照を必ず断つ)、
-   それも通らなければ failed(`SafeToUnload()==false` の間は unload してはいけない)。
+1. **実行順はコードに書く**。`RenderPipeline::Render` が上から順に呼ぶ。順番を変える = 行を入れ替える。
+   分岐(Main / Wireframe / DebugView)は関数の中の `if`。依存から順序を導く仕組みは持たない。
+   RenderGraph に任せるのは機械が得意な部分(未使用パスのカリング・資源の寿命・バリア)だけ。
+2. **GPU の仕事の単位はパス**。定義は所有の形ではなく**境界**: `RenderFrame` を受けず、明示された入力(引数)で GPU の処理を
+   グラフへ積むもの(テストや別の経路から直接呼べる)。形は 3 つある: クラス `XxxPass`(PSO をコンストラクタで作って持つ。
+   初見 PSO を実行時に作らない = AGENTS.md §7)/ 自由関数(`AddGBufferPass`。PSO は draw packet 側)/ 名前が Renderer のクラス
+   (`CascadedShadowRenderer`。`SkyAtmosphereRenderer` は PSO を feature から引く)。クラスのパスはパイプラインが生成時に全部作って持つ
+   (`RenderPipeline` の非公開の実装 `RenderPipeline::Impl`。RenderPipeline.cpp)。パスを包むだけの層(旧ノード)は作らない。
+3. **つなぎはステップ**。パスをこのフレームの入力に結び付けるコード(CVar・ショーフラグの判定、入力の束ね、`RenderFrame` の読み書き)。
+   持ち物が無ければ自由関数 `AddXxx(RenderFrame&, XxxPass&, 入力…)`(`Pipeline/PipelineSteps.h`)。
+4. **持ち物があるステップだけクラス**(`Pipeline/Renderers` の `XxxRenderer`。今は 11 個: GBuffer / Shadow / Picking / Lighting / Sky / Hair /
+   Water / DebugSpheres / PostProcess / SceneOverlay / EditorHud)。持ち物 = 3 つ以上のパス、PSO、または view 依存の状態
+   (保留中のピック要求・海のシーンコピー 等)。持ち物が無いもの・パス 1〜2 個で済むものは関数にする(パスは引数で受ける)。
+   公開されている設計では Frostbite の「永続レンダーモジュール」が同じ形(主流は状態を持たない関数で、クラスは持ち物があるときだけ。§3)。
+   名前は `XxxRenderer`(機能ひとまとまりを描く持ち主。`XxxStep` / `XxxPasses` は検討して不採用)。置き場で見分ける:
+   `Pipeline/Renderers` にあるものがステップのクラスで `RenderFrame` を受ける。機能フォルダにある `CascadedShadowRenderer` 等はパス(受けない)。
+5. **値の受け渡しは 2 段**。
+   - **多くの段が読む共通の値**は `RenderFrame::blackboard`(`RenderBlackboard`)に置き、**型で引く**。
+     作る段が `Create<T>()`、読む段が `Get<T>()`(無ければ check 失敗 = 並びの誤り)か `TryGet<T>()`(null = 作る段が走っていない分岐)。
+     公開できる型は RenderFrame.h(FrameDrawLists / FrameSunTransmittance / FrameGBuffer / FrameVelocity / FrameLightInputs /
+     FrameSceneColor / FrameFinalOutput)、パス私有型を持つものは Private の FrameBlackboardTypes.h(FrameMeshletShadow /
+     FrameMeshletCull / FrameShadowMaps / FrameHairShadowMaps / FrameProbeVolume / CloudShadowMapOutput / ClusteredLightGrid)。
+     置ける型は `ZEN_RENDER_BLACKBOARD_TYPE(型)` を付けたもの(キー = 型名のハッシュ。RTTI なし・DLL をまたいでも同じ)。
+     **置き場だけ**で、宣言・登録・実行時の読み書き検査は持たない(旧 Blackboard との違い。誰が作るかは Render の並びが表す)。
+     メモリはグラフのフレームアロケータ(trivially destructible のみ・16 バイト整列まで・型は 32 個まで)。
+     `RenderFrame` 自体は固定情報(graph / scene / view / state / 解像度 / 分岐 / フレーム番号)だけを欄に持つ = 段を足しても
+     `RenderFrame` の定義は変わらない。
+   - **作ってすぐ隣が使う値**(SSAO・SSR・反射・肌の拡散・大気 LUT・フォグ・分離半透明・Bloom 前の色・露出・ローカル露出・
+     出力解像度の色)は `Render` の中の**ローカル変数**で、引数と戻り値で渡す。Render を読めば流れが分かる。
+   - 既定値は「まだ作られていない / その機能は Off」(無効ハンドル)。読む側は無効を Off として扱う。
+6. **他のステップが持つパスを借りるときは引数で受ける**(例: `CollectDrawLists(frame, meshletCullPass, …)`)。
+   持ち物の一覧を引き回して中から探さない。
+7. **拡張点は固定位置の名前付きだけ**。今あるのは外部のテンポラルアップスケーラ 1 つ(`ITemporalUpscaler`。§2-2)。
+   登録・相対挿入・データ駆動の構成は、2 つ目の利用者が現れるまで作らない。
+8. **準備は 3 相**(変更なし): `PrepareScene`(scene につき**エンジンフレーム** 1 回 = `RenderScene::TryBeginFramePrepare(device.FrameCount())`。
+   view の無い文脈 `RenderScenePrepareContext{graph, scene, frameIndex}`。分岐に依らない)/ `PrepareView`(view ごと。カメラ依存の
+   地形 LOD・フォグの永続ボリューム・海洋)/ グラフの構築。
+9. **スレッド契約**(変更なし): 1 つの RenderPipeline 実体は Render 呼び出し単位で単一スレッド。並列に描くときは viewport ごとに
+   別実体(`RenderSystem::GetOrCreateViewportPipeline`。PSO は PsoCache 共有)。
 
 ## 2. 構造
 
 ```
+Public/ZnRenderer/RenderPipeline.h      … RenderPipeline(PrepareScene / Render / SelectBranch / ResolveTemporalViewSetup /
+                                          RequestPick / TemporalUpscaler)と RenderPipelineDebugOutputs(テスト・診断用)
 Public/ZnRenderer/Pipeline/
-  RenderPhase.h              … 位相(既定優先度)+ RenderBranch/RenderBranchMask(Overlaps/Includes/RenderBranchName)
-  RenderPipelineDeclaration.h… ノード宣言(RenderPipelineNodeDeclaration)+ 成果の型指紋 + アクセス種別(Allows)
-  IRenderPipelineNode.h      … ノード契約(Declare/PrepareScene/PrepareView/BuildGraph/QueryCapability)、宣言ビルダ、BuildContext
-                               (request 付き)、RenderPipelineNodeRegistry(id → factory・Generation)、ZEN_RENDER_PIPELINE_NODE
-  RenderPipelineCapabilities.h … 能力の契約(IPickingServices / ITemporalJitterProvider)
-  RenderPipelineProducts.h   … RenderPipelineProductLayout(= RenderCore TypedSlotLayout + 生成相)/ RenderPipelineBlackboard
-                               (= RenderCore TypedSlotStore を内包 + 宣言との突き合わせ)と公開の成果タグ。器(配置・型指紋・存在)は
-                               ZnRenderCore/TypedSlotStore.h = Unity の ContextContainer が core パッケージにあるのと同じ層分け(2026-09-22)
-                               (DrawLists/SunTransmittance/GBuffer/Ssao/Ssr/LightInputs/SceneColor/SceneDepth/SssDiffuse/PathTracerState/
-                               SkyLuts/FogVolume/Velocity/ThinLayer/SeparateTranslucency/UpscaledColor/Exposure/FinalColor)
-  RenderFrame.h    … RenderScenePrepareContext(scene 準備。view 無し)/ RenderFrame(固定文脈 + frameIndex + 成果ストア参照)
-  RenderPipelineExecution.h  … 実行状態(成果ストア・skipWarned・violations。ViewportHistory 所有)
-  RenderPipelineRecipe.h     … NodeRequest / Recipe と DefaultRenderPipelineRecipe(settings)
-  RenderPipelinePlan.h       … 候補(RenderPipelineNodeCandidate = 静的 describe/factory or 既存実体)→ compile 済み計画(不変。
-                               分岐列・能力 provider 表・成果配置(相付き)・errors)。Bind で実体を結び付ける
-  RenderPipelineDesc.h       … view 種別の設定 + validationPolicy(ノードが読む。機能 bool は増やさない)
-  SceneTextures.h            … GBufferOutput と G-Buffer フォーマット(公開契約)
-Public/ZnRenderer/RenderPipeline.h … core(PrepareScene/Render/Capability<C>/FindNode/Plan/AddNode(transactional)/Rebuild(transactional)/DeclarationViolations)
+  RenderFrame.h           … RenderBranch、共通の値の型(FrameDrawLists / FrameGBuffer / FrameLightInputs / …)、
+                            RenderScenePrepareContext、RenderFrame(固定文脈 + blackboard)
+  RenderBlackboard.h      … 共通の値の置き場(型で引く。Create / Get / TryGet)と ZEN_RENDER_BLACKBOARD_TYPE
+  RenderPipelineDesc.h    … view 種別の設定(RenderPipelineDesc)とパス / ステップの生成文脈(RenderPipelineBuildContext)
+  SceneTextures.h         … GBufferOutput と G-Buffer フォーマット(公開契約)
+  LdrOutput.h             … SDR の最終出力の形式
+Public/ZnRenderer/Upscale/
+  TemporalUpscaler.h      … ITemporalUpscaler と登録(RegisterTemporalUpscaler …)。唯一の差し込み口
+  TemporalUpscalerInputs.h / UpscalerVelocityPass.h … 外部アップスケーラ向けの共通の入口
+Private/RenderPipeline.cpp … 持ち物(RenderPipeline::Impl = パスとステップ。null 可のものはここに明記)と Render(実行順)
 Private/Pipeline/
-  RenderPipelinePlan.cpp     … compile/validate(分岐別・収束)/実行順/分岐列/配置
-  RenderPipelineProducts.cpp … 配置とストアの実装(arena・宣言違反の検出)
-  InternalProducts.h         … 内部成果タグ(MeshletShadowContext/ShadowMaps/MeshletCull/ProbeBake/CloudShadow/ClusterGrid)
-  PipelineCommon.h/.cpp      … 共有 CVar・純関数ヘルパ・OptionalProduct<T>
-  RenderPipelineRecipe.cpp   … Recipe/登録簿/既定 Recipe
-  Nodes/DefaultRenderPipelineNodes.cpp … 標準 24 ノードの登録
-  Nodes/<Node>.h/.cpp        … 各ノード、SkyAtmosphereRenderer
+  FrameBlackboardTypes.h  … blackboard に置く型のうちパス私有型を持つもの
+  RenderBlackboard.cpp    … 置き場の実装
+  PipelineSteps.h         … ステップ関数の宣言
+  PipelineSteps<Xxx>.cpp  … ステップ関数の実装(Collect / Geometry / Environment / RayTracing / HairShadow / Lighting /
+                            VolumetricFog / Output)
+  PipelineCommon.h/.cpp   … 共有 CVar・純関数ヘルパ・ライティング定数の充填
+  Renderers/<Xxx>Renderer.h/.cpp  … 持ち物があるステップ(クラス)
 ```
 
-### 2-1. 標準ノード(既定 Recipe 順 = 位相順)
+### 2-1. 実行順(`RenderPipeline::Render` の並び)
 
-| 位相+優先度 | ノード | Requires | Produces / Modifies | 分岐 |
-|---:|---|---|---|---|
-| 0 | Collect | (能力: Picking は任意。選択/アイコン収集の有無は Desc.editorOverlays) | DrawLists, SunTransmittance(**ViewPrepare**・地形 LOD もここ), MeshletShadowContext。PrepareScene = マテリアル flush + スキニング | All |
-| 10 | Wireframe | DrawLists | FinalColor | Wireframe |
-| 100 | GBuffer | DrawLists | GBuffer, MeshletCull | Main+Debug |
-| 200+0 | Shadow | DrawLists, GBuffer(深度だけ読む) | ShadowMaps / modifiesIfPresent MeshletShadowContext(**G-Buffer 直後** = VisBuffer リゾルブの async と重なる位置。2026-09-28) | |
-| 200+10 | Decal | GBuffer | modifies GBuffer | |
-| 310 | CloudShadow | — | CloudShadow | |
-| 400 | Environment | GBuffer, ShadowMaps, SunTransmittance, After(Shadow) | (SkyLight/プローブ焼き。ベイク状態は前フレームのオブジェクト参照) | |
-| 200+50 | Ssao | GBuffer(Decal の後) | Ssao(2026-09-22 は Shadow の前 = r.SSAO.Async でシャドウと重ねる位置だったが、2026-09-28 に Shadow が G-Buffer 直後へ移り、重なる相手は Environment 以降になった。r.SSAO.Async は既定 Off) | |
-| 200+20 | Velocity | DrawLists, GBuffer(Decal の後), MeshletCull | Velocity(2026-11-05 に BeforeTransparents から移動。G-Buffer の深度に depth EQUAL。生成条件 = TAA/外部 AA・水・モーションブラー・SSR/反射・Velocity 表示のいずれか。PT が置き換えるフレームは作らない) | |
-| 510 | Ssr | GBuffer (+Velocity) | Ssr(Velocity があれば反射面の履歴と交点の前フレーム色を動体の速度で再投影。無い画素 = カメラ再投影) | |
-| 520 | Picking | DrawLists, GBuffer, MeshletCull | 能力 PickingServices | |
-| 530 | LightInputs | After(Environment) | LightInputs | |
-| 540 | RayTracing | LightInputs | ProbeBake | |
-| 550 | Lighting | GBuffer, ShadowMaps, LightInputs, SunTransmittance, ProbeBake (+Ssao, Ssr, CloudShadow) | SceneColor, SceneDepth, SssDiffuse, ClusterGrid | |
-| 600 | Subsurface | SceneColor, SceneDepth, GBuffer (+SssDiffuse) | modifies SceneColor | |
-| 610 | PathTracer | LightInputs, SceneColor | modifies SceneColor / PathTracerState | |
-| 700 | Sky | SceneColor, SceneDepth, LightInputs | modifies SceneColor / SkyLuts | |
-| 800 | VolumetricFog | SceneColor, SceneDepth, ShadowMaps, SunTransmittance, ClusterGrid, LightInputs (+CloudShadow, PathTracerState) | modifies SceneColor / FogVolume(**ViewPrepare**) | |
-| 450+40 | HairShadow | LightInputs | HairShadowMaps(Lighting / Translucent / Effect / Hair が Optional で受ける。`StrandHair.md` §6.3) | Main |
-| 900+5 | Hair | SceneColor, SceneDepth (+ShadowMaps, LightInputs, ClusterGrid, CloudShadow, SunTransmittance, ProbeBake, PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity(SceneDepth へも書く。`StrandHair.md` §4.1) | Main |
-| 910 | Water | DrawLists, SceneColor, SceneDepth, ShadowMaps, ClusterGrid, SunTransmittance, LightInputs (+FogVolume, CloudShadow, PathTracerState, SkyLuts, ProbeBake) | modifies SceneColor / modifiesIfPresent Velocity | |
-| 920 | Translucent | DrawLists, SceneColor, SceneDepth (+照明資源) | modifies SceneColor / **SeparateTranslucency**(DOF 後に合成する半透明の層。TranslucentAfterDof リストがあるときだけ。`TranslucencyPass.md` §10) | |
-| 1000 | DebugSpheres | SceneColor, SceneDepth, LightInputs, ProbeBake (+PathTracerState) | modifies SceneColor | |
-| 1100 | Taa | SceneColor, SceneDepth, DrawLists, MeshletCull (+PathTracerState) | modifies SceneColor / modifiesIfPresent Velocity / 能力 TemporalJitterProvider | |
-| 1100+10 | PostProcess | SceneColor, SceneDepth, DrawLists, MeshletCull (+Ssr, ThinLayer, PathTracerState, SeparateTranslucency) | modifies SceneColor / modifiesIfPresent Velocity / **PreBloomSceneColor**(Bloom 合成直前の HDR = 測光入力)。SeparateTranslucency があれば DOF / MB の後・Bloom の前に scene × a + rgb で重ねる | |
-| 1200 | (XeSS.Upscaler: プラグイン) | SceneColor, SceneDepth, Velocity (+PathTracerState) | **UpscaledColor{color}**(出力解像度の HDR。SceneColor は触らない)/ 能力 TemporalJitterProvider | Main |
-| 1200+50 | Exposure | SceneColor (+**PreBloomSceneColor** = あれば Bloom 合成前を測る。**内部解像度**) | Exposure(manualExposure / autoState。Auto なら自動露出パスを積む = 適応は 1 フレーム 1 回) | Main+Debug |
-| 1200+100 | Upscale | SceneColor, SceneDepth (+UpscaledColor) | **OutputColor{color, depth}**(出力解像度。UpscaledColor があればその色、無くて内部≠出力ならバイリニア、深度はポイント。内部=出力ならハンドル素通し=**それでも必ず生成**) | Main |
-| 1200+75 | LocalExposure | SceneColor (+PreBloomSceneColor = 測光と同じ Bloom 前の色), Exposure | LocalExposure(ピボット相対の log 輝度のグリッド。**無効なフレームは書かない**。SceneColor は書き換えない。LocalExposureImplementationPlan.md) | Main |
-| 1200+200 | DebugView | GBuffer, SceneColor, SceneDepth, MeshletCull, LightInputs, Exposure (+Ssao …) | FinalColor | DebugView |
-| 1300+10 | Tonemap | OutputColor, Exposure (+LocalExposure = 画素ごとの EV 補正を全体露出へ掛ける) | FinalColor(LDR・sRGB)/ **HdrOutputColor**(HDR 表示のときだけ。表示リニア 1.0 = 100 nits・RGBA16F。このとき FinalColor は (0,0,0,0) の透明な層 = HdrOutput.md §3) | Main |
-| 1300+20 | Fxaa | — | modifies FinalColor / modifiesIfPresent HdrOutputColor(r.AA=2 のとき。HDR 表示では HdrOutputColor へ掛け、luma は紙白を 1.0 にした sRGB で測る) | Main |
-| 1400 | SceneOverlay | OutputColor(深度), DrawLists | modifies FinalColor(グリッド / 開発アイコン / デバッグ描画 / 履歴検証 = **深度を読む**群。グリッド/アイコンは Desc.editorOverlays のときだけ持つ) | **Main のみ**(明示) |
-| 1400+10 | EditorHud | DrawLists (+GBuffer, MeshletCull) | modifies FinalColor(選択アウトライン / メッシュ統計 / ギズモ / 軸ナビ = 深度を読まない HUD) | All(editorOverlays=false の Recipe は積まない) |
+**真実は RenderPipeline.cpp**。下は読み替え用の写し(旧ノード名 → 今の実体)。「→」はその段が blackboard に作る(または書き足す)共通の値(欄名は略記。`internal.` 付きは FrameBlackboardTypes.h の型)、*斜体*はローカル変数。
 
-FinalColor は分岐ごとに別 producer(Wireframe / DebugView / Tonemap)。compile は分岐が重ならない限り重複 producer を許す。
-SceneOverlay を Main に限定するのは、深度 SRV の Read が可視化モードの参照カウントカリング(表示に寄与しないパスの自動削除)を壊すため。
-**解像度は成果名で契約する**: SceneColor / SceneDepth は常に内部解像度、OutputColor だけが出力解像度。出力解像度で動く段(Tonemap / Fxaa /
-SceneOverlay)は OutputColor を Requires するので、Upscale を外すと producer 不在で compile が落ちる(位相順だけでは「順序」は保証できても
-「意味」は保証できない — 2026-09-22 に一度その穴を作って直した)。
-`DefaultRenderPipelineRecipe(settings)`: editorOverlays=false → Picking / EditorHud を外す、enableSsr=false → Ssr を外す(SSS は独立)、
-enableLocalExposure=false → LocalExposure を外す(アセットプレビュー / サムネイル)。
-末尾で登録簿の **Recipe カスタマイザ**(`RenderPipelineNodeRegistry::AddRecipeCustomizer`)を登録順に適用する = プラグインの介入点
-(XeSS: r.XeSS 有効なら `Disable("Taa")` + `InsertBefore("Upscale", "XeSS.Upscaler")`)。判断材料(CVar)が変わったら
-`NotifyRecipeInputsChanged()` で世代を進める → 標準 Recipe 由来のパイプラインは `RenderSystem::GetOrCreateViewportPipeline` の
-次の取得時(WaitIdle 後)に `Rebuild()` が Recipe を再生成して作り直す(明示 Recipe のものはそのまま)。
+| 順 | 段(旧ノード名) | 今の実体 | 入力 | 出力 | 分岐 |
+|---:|---|---|---|---|---|
+| 準備 | Collect | `PrepareViewFeatures` | — | → sunTransmittance(地形 LOD もここ) | 全部 |
+| 準備 | VolumetricFog | `PrepareVolumetricFog` | — | *fogVolume* | Main / Debug |
+| 準備 | Water | `WaterRenderer::PrepareView` | *fogVolume* | (海洋 / 川の view 依存の更新) | Main / Debug |
+| 1 | Collect | `CollectDrawLists` | GBuffer / Shadow のメッシュレットのパス、Picking | → drawLists / internal.meshletShadow | 全部 |
+| 2 | Wireframe | `AddWireframe` | drawLists | → finalColor | Wireframe(この後は EditorHud だけ) |
+| 3 | GBuffer | `GBufferRenderer::AddPasses` | drawLists | → gbuffer / internal.meshletCull | Main / Debug(以下同じ) |
+| 4 | Shadow | `ShadowRenderer::AddPasses` | gbuffer(深度だけ) | → internal.shadowMaps | |
+| 5 | Decal | `AddDecals` | gbuffer | gbuffer を書き足す | |
+| 6 | Velocity | `AddVelocity` | gbuffer, internal.meshletCull | → velocity(消費者が居るフレームだけ) | |
+| 7 | Ssao | `AddSsao` | gbuffer | *ssao* | |
+| 8 | CloudShadow | `SkyRenderer::AddCloudShadowMap` | — | → internal.cloudShadow | |
+| 9 | Environment | `AddEnvironmentCapture` | ライティング PSO、internal.shadowMaps | (SkyLight / プローブの焼き込み) | |
+| 10 | Ssr | `AddSsr` | gbuffer, velocity | *ssr*(term / ran) | |
+| 11 | Picking | `PickingRenderer::AddPasses` | drawLists, gbuffer | (要求があるフレームだけ) | |
+| 12 | LightInputs | `ResolveLightInputs` | scene | → lightInputs | |
+| 13 | RayTracing | `ResolveProbeVolume` | — | → internal.probeVolume(RT シーンと GI ベイクは scene の準備 = `PrepareRayTracingScene`) | |
+| 14 | HairShadow | `AddHairShadows` | lightInputs | → internal.hairShadowMaps | |
+| 15 | Reflections | `AddRtReflections` | gbuffer, lightInputs, velocity | *rtReflections* | |
+| 16 | Lighting | `LightingRenderer::AddPasses` | *ssao*、反射の層(*rtReflections* か *ssr.term*) | → sceneColor / sceneDepth / internal.clusterGrid、*sssDiffuse* | |
+| 17 | Subsurface | `AddSubsurface` | *sssDiffuse* | sceneColor | |
+| 18 | PathTracer | `AddPathTracer` | lightInputs | sceneColor、→ pathTracerActive | |
+| 19 | Sky | `SkyRenderer::AddPasses` | lightInputs | sceneColor、*skyLuts* | |
+| 20 | VolumetricFog | `AddVolumetricFog` | *fogVolume* | sceneColor | |
+| 21 | Hair | `HairRenderer::AddPasses` | 照明の共通の値 | sceneColor(velocity を書き足す) | |
+| 22 | Water | `WaterRenderer::AddPasses` | *skyLuts* | sceneColor(velocity を書き足す) | |
+| 23 | Effect | `AddEffectSimulation` | sceneDepth | (描画は半透明のリスト) | |
+| 24 | Translucent | `AddTranslucency` | drawLists | sceneColor、*separateTranslucency* | |
+| 25 | DebugSpheres | `DebugSpheresRenderer::AddPasses` | lightInputs | sceneColor | |
+| 26 | Taa | `AddTaa`(外部アップスケーラがあれば呼ばない) | velocity | sceneColor | |
+| 27 | PostProcess | `PostProcessRenderer::AddPasses` | *separateTranslucency*、SSR の色履歴の取り込み先 | sceneColor、*preBloomSceneColor* | |
+| 28 | (XeSS) | `ITemporalUpscaler::AddPasses` | sceneColor, sceneDepth, velocity | *upscaledColor* | Main |
+| 29 | Exposure | `AddExposure` | *preBloomSceneColor* | *exposure* | Main / Debug |
+| 30 | DebugView | `AddDebugView` | *ssao* / *ssr* / *sssDiffuse* / *fogVolume* / *exposure* | → finalColor | Debug |
+| 31 | LocalExposure | `AddLocalExposure` | *exposure*, *preBloomSceneColor* | *localExposure* | Main |
+| 32 | Upscale | `AddUpscale` | *upscaledColor* | *outputColor*(色 + 深度。出力解像度) | Main |
+| 33 | Tonemap | `AddTonemap` | *outputColor*, *exposure*, *localExposure* | → finalColor / hdrOutputColor | Main |
+| 34 | Fxaa | `AddFxaa` | — | finalColor(HDR 表示は hdrOutputColor) | Main |
+| 35 | SceneOverlay | `SceneOverlayRenderer::AddPasses` | *outputColor.depth* | finalColor | Main |
+| 36 | EditorHud | `EditorHudRenderer::AddPasses` | drawLists | finalColor | 全部 |
 
-### 2-1-b. 公開面(凍結する id と契約。2026-09-22)
+- この並びは旧 compile の結果(位相 → 優先度 → Recipe 順。依存辺はどれもこの順と矛盾しなかった)を手で写したもの。
+- **解像度の契約**: sceneColor / sceneDepth は常に内部解像度。出力解像度の色と深度は `AddUpscale` の戻り値だけで、出力解像度で動く
+  段(Tonemap / SceneOverlay)はそれを引数で受ける(内部 == 出力ならハンドルは同じ)。
+- SceneOverlay を Main に限るのは、深度の読みがバッファ可視化の参照カウントカリング(表示に寄与しないパスの自動削除)を壊すため。
+- **持たないもの**(`RenderPipelineDesc` で決まる。`RenderPipeline::Impl` のコメント): editorOverlays=false → Picking / EditorHud、
+  enableSsr=false → SSR / RT 反射のパス(肌 SSS は独立)、enableLocalExposure=false → ローカル露出のパス。
 
-10 年保守のために**外部(ゲーム側 Recipe / プラグイン)へ約束する id は少数に絞る**。それ以外の標準ノード id は内部扱い = 改名・統合・分割してよい
-(O3DE は全パス名を公開して柔軟さを取り、UE はフックだけ公開して安定を取る。Zen は O3DE の機構で UE の姿勢を取る)。
-
-| 公開 id | 操作 | 差し替え先が満たす契約 |
-|---|---|---|
-| `Tonemap` | Replace | `Requires<OutputColor, Exposure>` → `Produces<FinalColor>`(LDR・sRGB 符号化・出力解像度)。HDR 表示(`view.GetDisplayOutput()`)に対応するなら `Produces<HdrOutputColor>` も書き、FinalColor を透明な層にする(HdrOutput.md §3)。対応しない差し替えは SDR の不透明画像のまま = 表示側が紙白で載せる |
-| `Upscale` | Replace / `InsertBefore` の anchor | `Requires<SceneColor, SceneDepth>` (+UpscaledColor) → `Produces<OutputColor{color, depth}>`(出力解像度。内部=出力でも生成) |
-| `Taa` | Disable(+アップスケーラを InsertBefore("Upscale")) | ジッタ provider は `ProvidesCapability<ITemporalJitterProvider>`。アップスケーラは `Produces<UpscaledColor>`(SceneColor は触らない) |
-| `Ssr` | Disable | 消費側は全て Optional |
-| `Picking` | Disable | 能力 `IPickingServices` は任意(ゲーム view は無し) |
-| `EditorHud` | Disable | `Modifies<FinalColor>` のみ(ゲーム view は無し) |
-
-- 接続位置の語彙は **`RenderPhase`**(位相)。Recipe の `InsertBefore/After` は同じ位相キーのタイブレークにしか効かず、実行順の真実はノードの
-  位相と依存宣言。anchor 不在の `Replace/InsertBefore/InsertAfter` は**検証エラー**(`RenderPipelineRecipe::Errors()` → compile の
-  `LastCompileErrors()`。黙って先頭/末尾へ落とさない)。
-- 「外したらどうなるか」の表は `RenderPipelineNodeTest.DisablingEachStandardNodeMatchesTheContractTable` が固定する(通るべきものは通り、
-  壊れるべきものは producer 不在で落ちる)。内部 id を改名するときはこの表と公開 id 表を更新する。
-
-### 2-1-c. 状態の寿命(所有者と無効化。2026-09-22)
+### 2-1-c. 状態の寿命(所有者と無効化)
 
 | 種類 | 所有者 | 捨てる契機 |
 |---|---|---|
-| シーン単位(マテリアル/メッシュレット GPU シーン/feature の永続資源) | `RenderScene`(feature 群) | シーン破棄。view/パイプラインの再構築では動かない |
-| ビュー単位の履歴(TAA/SSR/雲/霧/DOF/Hi-Z の HistoryTexture・露出適応・PP 基底/解決結果) | `ViewportHistory`(RenderSystem が ViewportId で所有。**パイプラインと別キー**) | `DestroyViewState` のみ。Recipe 再構築・登録簿の世代進行を跨いで**同じ実体**(テスト `ViewStateSurvivesPipelineRebuild`) |
-| 前フレーム視点行列・履歴世代 epoch | `ViewportContext::ViewHistory`(Engine。GPU 資源を持たない) | `InvalidateTemporalHistory()`(カメラカット・シーン差し替え・リサイズ・サムネイルのジョブ切替)が**唯一の口** |
-| フレームだけ(成果ストア・RenderGraph の transient) | `RenderPipelineExecution`(ViewportHistory 内)/ RenderGraph | 毎 Render で Clear |
+| シーン単位(マテリアル/メッシュレット GPU シーン/feature の永続資源) | `RenderScene`(feature 群) | シーン破棄 |
+| ビュー単位の履歴(TAA/SSR/雲/霧/DOF/Hi-Z の HistoryTexture・露出適応・PP 基底/解決結果) | `ViewportHistory`(RenderSystem が ViewportId で所有。**パイプラインと別キー**) | `DestroyViewState` のみ |
+| 前フレーム視点行列・履歴世代 epoch | `ViewportContext::ViewHistory`(Engine。GPU 資源を持たない) | `InvalidateTemporalHistory()` が**唯一の口** |
+| フレームだけ(RenderFrame の blackboard・Render のローカル変数・RenderGraph の transient) | `RenderPipeline::Render` のスタック / RenderGraph | Render を抜けたら消える |
 | デバイス共有(PSO・シェーダバイトコード・サンプラ) | `PsoCache` / `ShaderLibrary` | RenderSystem 破棄 |
-| **ノード所有の状態**(XeSS の SDK コンテキスト/履歴 等、プラグイン固有) | そのノード(= パイプライン所有。再構築で作り直される) | 上と同じ**無効化通知に従う**: `view.TemporalEpoch()` の変化 = InvalidateTemporalHistory を必ず見る(XeSS は view 切替/リサイズ/フレーム飛びに加えて epoch でもリセット。テスト XessUpscaler.PipelineUpscales… の frame 2) |
+| パスとステップ(PSO ハンドル・パス固有の永続資源・ステップの状態) | `RenderPipeline`(非公開の `Impl`) | パイプライン破棄 |
+| 外部アップスケーラの状態(XeSS の SDK コンテキスト 等) | その `ITemporalUpscaler` の実体(パイプライン所有) | 登録世代が進んだら作り直し(§2-2)。履歴は `view.TemporalEpoch()` の変化でリセット |
 
-無効化の口は `TemporalHistoryKey{frameIndex, epoch}` 1 つ(RenderView::HistoryKey / TemporalEpoch)。履歴を持つノードを足すときは
-HistoryTexture を使って key を渡すか、自前状態なら epoch 変化でリセットする。巨大な「ViewportHistory へ全部統合」はしない
-(共通なのは識別と通知だけ。実体はそれぞれの所有者に置く)。
+無効化の口は `TemporalHistoryKey{frameIndex, epoch}` 1 つ(RenderView::HistoryKey / TemporalEpoch)。履歴を持つパスを足すときは
+HistoryTexture を使って key を渡すか、自前状態なら epoch 変化でリセットする。
 
-### 2-1-d. 診断(`renderpipeline.dump [viewportId]`。2026-09-22)
+### 2-1-d. 診断
 
-`RenderPipeline::DescribePlan(execution)` をログへ出す。将来の担当者が**コードを読まずに**答えられるようにするもの:
-- 分岐ごとの実行順と**その理由**: 各ノードについて「この分岐で自分より前にいる、自分が読む/差し替える成果の最後の書き手」(例:
-  `Upscale→OutputColor Exposure→Exposure`)と After。辺が無ければ「位相順」= (位相, 優先度) → Recipe 順のタイブレーク。
-- 各ノードの宣言(requires/optional/produces/modifies/能力)と分岐マスク、位相+優先度、Recipe 上の位置。
-- 検証で外れたノードと理由(compile のエラー文)、Recipe の構成エラー(anchor 不在)。
-- 成果の配置(サイズ/整列/生成相)。
-- 直近の Render: 選ばれた分岐、成果不足で飛ばしたノードと不足していた成果(`RenderPipelineExecution::skippedLastRender`)、宣言違反の累計。
-RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.debug` / `rendergraph.dump`。
+実行順は RenderPipeline.cpp を読む(コンソールの `renderpipeline.dump` は廃止)。積まれたパス・リソース・バリアは従来どおり
+`rendergraph.debug` / `rendergraph.dump`。テストが分岐や中間結果を見る口は `RenderPipeline::Render` の `RenderPipelineDebugOutputs`。
 
 ### 2-1-f. async compute(SSAO / Bloom。2026-09-22 実測で既定 Off)
 
@@ -941,12 +874,6 @@ RenderGraph 層(パス/リソース/バリア)は従来どおり `rendergraph.de
   痩せる程度で消えてはいない。静止 5 フレーム差の水面のちらつきは mean|Δ| 3.85 → 4.05(8 超 12.9 → 14.3%)で 1 割増、カメラ移動中の
   差は水面 32 超 0.47%・残像なし。8 は杭の映り込みの欠けが見えるので不採用。`r.SSR.MaxSteps 32` は Trace 0.43 だが水面の SSR 項が 56 → 22 で不可。UE 品質 2 の 0.09ms には届かない(近似マーチ + TAA 任せ)。
 
-### 2-1-e. ノード登録の定型(2026-09-22)
-
-`RenderPipelineNodeRegistry::Register<T>() / RegisterIfAbsent<T>(sealed) / Unregister<T>()` が kNodeId・factory・static Describe を型から取る。
-新ノードの追加 = クラス 1 つ + `RegisterIfAbsent<T>()` 1 行(DefaultRenderPipelineNodes.cpp)。Pass に Describe を持たせる案は不採用
-(GPU 実装が Pipeline の分岐と成果を知る結合が増える。RenderFrameContextCleanup.md §5-5)。
-
 ### 2-1-a. 共有マテリアルバッファの RenderGraph 依存(2026-09-06)
 
 `MaterialSystem` は append-only の CPU 正本を `Flush(graph)`(Collect の PrepareScene)で差分 CopyBuffer する。読み手は
@@ -1003,57 +930,66 @@ mip ではなくスクリーン空間微分になっただけ。
   持ち、遅延ライティング/水面の鏡面は `DeferredCommon.DirectionalLightSpecularDir`(角半径の円錐 = 距離 1 の球面光源として
   代表方向 + Karis のエネルギー正規化)で評価する。滑らかな面ほど効く(α ≈ sinθ/2 ≈ 0.0023 の水面・磨いた金属)。
 
-### 2-2. 拡張ノードの書き方
+### 2-2. 足し方と拡張点
+
+**段を足す**(エンジン内):
+
+- パス 1 つで済むもの = `XxxPass` を書き、`RenderPipeline::Impl` にメンバを足し(RenderPipeline.cpp)、
+  `PipelineSteps.h` にステップ関数を足して、`Render` の該当位置で呼ぶ。入力は引数、出力は戻り値(多くの段が読むなら型を作って `ZEN_RENDER_BLACKBOARD_TYPE` を付け、blackboard に `Create` する)。
 
 ```cpp
-class FogOfWarNode final : public IRenderPipelineNode
-{
-public:
-	ZEN_RENDER_PIPELINE_NODE(u8"Game.FogOfWar")
-	explicit FogOfWarNode(const RenderPipelineBuildContext&) {}
-	void Declare(RenderPipelineNodeDeclarationBuilder& b) const override
-	{
-		b.Phase(RenderPhase::AfterSky, 50).Requires<SceneColorProduct>().Modifies<SceneColorProduct>();
-	}
-	void BuildGraph(RenderFrame& ctx) override
-	{
-		const RGTextureHandle in{ ctx.Read<SceneColorProduct>() };
-		ctx.Write<SceneColorProduct>(AddFogOfWarPass(ctx.graph, in, ctx.view));
-	}
-};
-// 起動時: 語彙へ登録(これだけでは積まれない)
-RenderPipelineNodeRegistry::Get().Register(FogOfWarNode::kNodeId, [](const RenderPipelineBuildContext& c)
-	-> std::unique_ptr<IRenderPipelineNode> { return std::make_unique<FogOfWarNode>(c); });
-// 構成: Recipe で採用(全 viewport なら既定 Recipe を差し替える / 特定 viewport なら pipeline.AddNode)
-RenderPipelineRecipe recipe{ DefaultRenderPipelineRecipe(settings) };
-recipe.InsertAfter(u8"Sky", u8"Game.FogOfWar").Disable(u8"Ssr").Replace(u8"Tonemap", u8"Game.FilmTonemap");
-// Tonemap の差し替え先は FinalColor を Produces するだけ(露出は Exposure 成果を読む。オーバーレイは AfterOutput のノードが乗せる):
-class FilmTonemapNode final : public IRenderPipelineNode
-{
-	ZEN_RENDER_PIPELINE_NODE(u8"Game.FilmTonemap")
-	static void Describe(RenderPipelineNodeDeclarationBuilder& b)
-	{
-		b.Phase(RenderPhase::BeforeOutput, 10).Branches(RenderBranchMask::Main)
-			.Requires<SceneColorProduct>().Requires<ExposureProduct>().Produces<FinalColorProduct>();
-	}
-	void BuildGraph(RenderFrame& ctx) override
-	{
-		const ExposureProduct::Type& exposure{ ctx.Read<ExposureProduct>() };
-		ctx.Write<FinalColorProduct>(AddFilmPass(ctx.graph, ctx.Read<SceneColorProduct>(), exposure, ctx.outputWidth, ctx.outputHeight));
-	}
-};
-// 登録は静的宣言付き(compile はインスタンスを作らずに検証し、通った構成だけ factory を呼ぶ):
-RenderPipelineNodeRegistry::Get().Register(FilmTonemapNode::kNodeId, &MakeFilmTonemap, &FilmTonemapNode::Describe);
+// PipelineSteps.h
+void AddFogOfWar(RenderFrame& frame, FogOfWarPass& pass, RGTextureHandle skyTransmittance);
+// RenderPipeline.cpp の Render(空の後・フォグの前へ置きたいなら、その行の間に書く)
+const FrameSkyLuts skyLuts{ p.sky->AddPasses(frame) };
+AddFogOfWar(frame, *p.fogOfWarPass, skyLuts.transmittance); // 中で frame.blackboard.Get<FrameSceneColor>().color を差し替える
+p.volumetricFog->AddPasses(frame, fogVolume);
 ```
 
-## 3. 他エンジンとの対応
+- つなぎに持ち物(view 依存の可変状態・複数のパス)が要るもの = `Pipeline/Renderers` に `XxxRenderer` を書く。
+- 順番を変える = `Render` の行を入れ替える。前後関係の理由はその行のコメントに書く。
 
-| | 語彙/構成 | 順序 | フレームデータ | 分岐 |
+**拡張点(プラグイン)**: 外部のテンポラルアップスケーラ(`ZnRenderer/Upscale/TemporalUpscaler.h`)。
+
+- `ITemporalUpscaler`: `ResolveTemporalSetup`(ジッタ系列と内部解像度比)と `AddPasses(RenderFrame&)`(ポスト後の内部解像度 HDR →
+  出力解像度の HDR を返す。無効ハンドル = 今回は作らなかった = `AddUpscale` がバイリニアで揃える)。
+- 登録は `RegisterTemporalUpscaler(factory)`(プロセスに 1 つ)。factory はパイプラインごとに 1 回呼ばれ、null を返せば積まれない
+  (プラグインは自分の有効化 CVar を見て返す)。実体があるパイプラインでは**標準 TAA の代わり**に走る(位置は固定 = ポストの後・露出の前)。
+- 登録 / 解除 / `NotifyTemporalUpscalerChanged()` は世代を進める。既存のパイプラインは次の取得時
+  (`RenderSystem::GetOrCreateViewportPipeline`。GPU を待ってから)か `RenderSystem::RefreshTemporalUpscalers()` で実体を作り直す。
+  プラグインを unload する前は、解除してから `RefreshTemporalUpscalers()` を呼ぶ(古い DLL のコードを指す実体を残さない)。
+- これ以外の差し替え(Tonemap の置き換え等)は口を持たない。必要になったら、同じ形(固定位置・名前付き・インターフェース 1 つ)で足す。
+
+## 3. 公開されている設計との対応(2026-11-14 に一次資料で確認)
+
+| | 1 ステップの単位 | 順序の決め方 | 受け渡し | 拡張 |
 |---|---|---|---|---|
-| UE | 固定 Render*() + ViewExtension | 固定関数呼び順 | FViewInfo + RDG Blackboard | 関数内 if |
-| URP | RendererFeature → ScriptableRenderPass | RenderPassEvent | ContextContainer | Setup で enqueue を選ぶ |
-| O3DE | Pass Template / Pass Request(.pass) | パスツリー+スロット接続 | パスの Input/Output スロット | ParentPass の有効化 |
-| Zen | NodeRegistry / Recipe | Declare(依存)→ compile | RenderFrame(型付き成果) | RenderBranch(事前選択) |
+| UE(公式ドキュメント) | `AddPass`(パラメータ構造体 + ラムダ) | 「C++ でパス関数を呼ぶ順で静的に決まる」 | RDG リソースを構造体・引数で。Blackboard もある | 固定位置のコールバック、アップスケーラ専用インターフェース |
+| Unity SRP Core / HDRP | `AddRenderPass`(PassData + レンダー関数) | 「カリングされなかったパスを宣言順に実行」 | ハンドルを戻り値で | 注入点 + 優先度 |
+| Unity URP | `ScriptableRenderPass` のクラス | 注入点の列挙値 | 型で引くフレームデータ | RendererFeature(ユーザー・アセットストア向け) |
+| O3DE Atom | Pass のクラス + テンプレート(.pass) | データファイルの子の並び | データ中のスロット接続 | データ / Gem(代償を明記: 性能と柔軟性) |
+| Frostbite FrameGraph(GDC 2017) | setup / execute のラムダ(パスごとのクラスは却下: コードの流れを壊す・定型が多い) | コードの流れ | ハンドルの引数 / 戻り値、モジュール間は型付き blackboard | モジュール(主流は状態を持たない自由関数。永続リソースがあるときだけ状態付き) |
+| Activision Task Graph(REAC 2023) | 宣言(資源アクセス)+ 描画関数(タスクごとのクラスは却下: 二重に書く) | `RendererSetup` 1 関数(「初めて全体を 1 か所で上から下へ読めた」) | ハンドルの引数(参照渡しで入出力) | グラフ定数の `if` |
+| Ubisoft Anvil(REAC 2025) | Producer クラス(入出力宣言 + Render) | コードの明示スケジュール + 依存での引き込み | 他の Producer のコールバック | パッケージが相対位置でパスを登録(本人の評価: 制御とスケールが難しい) |
+| SEED Halcyon | ラムダ(構築 + 評価) | — | 明示の連結をやめて型付き scope へ(結合が汚く、存在チェックだらけになったため) | — |
+| **Zen** | パス(クラス。PSO を生成時に作るため)+ ステップ(関数。持ち物があればクラス) | `Render` に書いた順 | 共通の値は型で引く Blackboard(置き場だけ)、近い値は引数 / 戻り値 | 固定位置のアップスケーラ 1 つ |
+
+読み取ったこと:
+
+- **単位はパス**で一致している。クラスにするかラムダにするかは割れるが、パスを包むだけの層は無い。
+- **順序はコードの順が主流**。依存の宣言はカリング・寿命・同期点に使い、意味上の順序は人が書く。
+- **受け渡しは「近い所は明示、遠くまで運ぶ共通のものは型付きの置き場」**の併用。全部引数(Halcyon が破綻を報告)も、全部グローバル
+  (Activision が脱した)も採らない。
+- **登録・挿入の仕組みは、本体を触れない利用者が多い所にだけある**(URP・O3DE・Anvil)。技術的な優劣ではなく組織の規模への対価。
+- Frostbite や UE がつなぎを「状態を持たない関数」だけで書けるのは、シェーダ / PSO をグローバルに引けるから。Zen は PSO を生成時に作って
+  持たせる方針なので、パスはクラス、つなぎは関数、という分担になる。
+
+出典(スライドは発表原稿付きの PDF を直接、またはスライド全文の書き起こしで確認。UE と Unity は公式ドキュメント。UE のソースは見ていない):
+Activision「Task Graph Renderer at Activision」(REAC 2023)/ Ubisoft「Anvil Rendering Architecture」(REAC 2025)/
+4A Games(REAC 2024。フレームグラフを持たない構成)/ O'Donnell「FrameGraph: Extensible Rendering Architecture in Frostbite」(GDC 2017)/
+Wihlidal「Halcyon Architecture」/ Epic「Render Dependency Graph」「Graphics Programming Overview」「Temporal Upscalers」/
+Unity「Render graph fundamentals」「Execution order reference」「Write a render pass using the render graph system in URP」/
+O3DE「Pass System」。
 
 ## 5. 内部解像度と出力解像度(アップスケーラの土台)
 
@@ -1109,20 +1045,21 @@ RenderPipelineNodeRegistry::Get().Register(FilmTonemapNode::kNodeId, &MakeFilmTo
   Entry へのリンクと起動時の `ModuleManager::LoadModule` は解決結果(.zplugin + プロジェクトの選択)から PluginCatalog が決める(Plugins.md §3・§5。無くても起動は続く)。
   テストは `Zen-XeSSTests.exe`(`Plugins/XeSS/Tests/XeSSTests`)。公開 API は `ZnXessUpscaler/XessUpscaler.h`
   (RegisterXessUpscaler / UnregisterXessUpscaler / IsXessSdkAvailable / QueryXessSdkVersion / DidXessUpscaleLastRender)。
-- **ノード** `XeSS.Upscaler`(AfterPostProcess・Main): 入力 = ポスト後 HDR(内部解像度)+ SceneDepth + Velocity(UpscalerVelocityPass で密な
-  ピクセル MV へ)。出力 = 出力解像度の HDR(UAV)。SceneColor を差し替え UpscaledColor を Produces = Output はリサンプルしない。
-  SDK コンテキストはノード所有(パイプライン = viewport 専属)。出力解像度/品質の変化で `xessD3D12Init` し直し、破棄前に `WaitIdle`。
+- **アップスケーラ** `XessTemporalUpscaler`(`ITemporalUpscaler` の実装。ポストの後・露出の前・Main 分岐。§2-2): 入力 = ポスト後 HDR
+  (内部解像度)+ sceneDepth + velocity(UpscalerVelocityPass で密なピクセル MV へ)。出力 = 出力解像度の HDR(UAV)を返す
+  (sceneColor は触らない)= `AddUpscale` はリサンプルしない。velocity が無いフレームは作らない(= バイリニアへ)。
+  SDK コンテキストはアップスケーラの実体が所有(パイプライン = viewport 専属)。出力解像度/品質の変化で `xessD3D12Init` し直し、破棄前に `WaitIdle`。
   RenderGraph の compute パスで入力 3 枚を SrvCompute・出力を UavCompute と宣言し(= SDK が要求する状態)、execute ラムダで
   `GetD3D12Resource` を渡して `xessD3D12Execute` → `RestoreGlobalBindings`。初期化フラグ = INVERTED_DEPTH | ENABLE_AUTOEXPOSURE
   (HDR の非プリエクスポーズ入力・低解像度 MV・非ジッタ MV)。履歴リセット = 初回/view 切替/入力解像度変化/フレーム飛び/履歴世代の変化
   (判定とジッタの変換は共通の入口 `TemporalUpscalerInputs` / `TemporalUpscalerHistory`。Docs/Design/TemporalAntiAliasing.md §6)。
 - **ジッタ規約の写像**: エンジンの NDC ジッタ(`view.Jitter*`、ndc += 2 * px / size)→ 内部解像度ピクセル。XeSS の jitterOffsetY は
   射影行列 [2][1] から**減算**する規約なので y を反転して渡す。MV は「現在 → 前フレーム(prev = cur + mv)・ピクセル・y 下向き」。
-- **CVar**: `r.XeSS`(0=Off 既定 / 1=On。On で r.AA を 3=External にし、Recipe カスタマイザが Taa → XeSS.Upscaler に差し替える。
-  Off で r.AA を 1 に戻す)、`r.XeSS.Quality`(0=NativeAA 1.0x / 1=UQ+ 1.3x / 2=UQ 1.5x / 3=Q 1.7x / 4=Balanced 2.0x 既定 /
+- **CVar**: `r.XeSS`(0=Off 既定 / 1=On。On で r.AA を 3=External にする。切替は `NotifyTemporalUpscalerChanged()` で既存パイプラインへ
+  伝わり、次の取得時に実体が作られる / 外れる = 標準 TAA の代わりに走る / 標準 TAA へ戻る。Off で r.AA を 1 に戻す)、`r.XeSS.Quality`(0=NativeAA 1.0x / 1=UQ+ 1.3x / 2=UQ 1.5x / 3=Q 1.7x / 4=Balanced 2.0x 既定 /
   5=Perf 2.3x / 6=UltraPerf 3.0x / -1=r.RenderScale に従う)。
-- **テスト**: RendererTests XessUpscaler.*(SDK バージョン / Recipe カスタマイザの差し替えと世代 / 実パイプライン 1/2 解像度で
-  xessD3D12Execute・出力解像度・宣言違反 0・検証レイヤ 0・r.XeSS 0 で標準構成へ復帰)。SDK 初期化不能な環境はフォールバック確認のみ。
+- **テスト**: Zen-XeSSTests XessUpscaler.*(SDK バージョン / r.XeSS の切替で登録世代が進み r.AA が追従 / 実パイプライン 1/2 解像度で
+  xessD3D12Execute・出力解像度・検証レイヤ 0・r.XeSS 0 で標準 TAA へ復帰)。SDK 初期化不能な環境はフォールバック確認のみ。
 - **残**: 実機目視(ジッタ符号/MV 規約の最終確認は目視が要る)、出力解像度ポスト(DOF/MB/Bloom を XeSS の後へ)、反射マスク
   (半透明/水面の RPM)、露出テクスチャ連携(自動露出を SDK 内蔵からエンジンの AutoExposure へ)、FSR/DLSS の同型プラグイン。
 
@@ -1130,22 +1067,17 @@ RenderPipelineNodeRegistry::Get().Register(FilmTonemapNode::kNodeId, &MakeFilmTo
 
 - MaterialSystem の寿命モデル(ブロック解放/再利用/安定ハンドル。§2-1-a)。
 
-- 成果タグの型は trivially copyable に限る(ハンドル束)。ストアは compile 済み配置の固定 slot(arena に 1 回 bind)。
-  型指紋は名前 + サイズ + 整列(RTTI 無し)なので、同サイズ・同整列の別型に同じ名前を付けると区別できない — 名前が成果の同一性の契約。
-- 能力は現状 2 つ(PickingServices / TemporalJitterProvider。OutputServices は 2026-09-22 に成果+AfterOutput ノードへ分解して廃止)。
-  内部結合が残る標準ノードは sealed(登録簿が差し替えを拒否)。
-  差し替え対象にする段階で能力へ昇格させ sealed を外す。
-- Recipe はまだ C++ のみ(NodeRequest{instanceId,typeId,params} はアセット化と同形)。params は float のみ = **型・範囲・既定値・
-  schema version・migration は未**。アセット化の前に versioned typed schema を定義する(据え置き。登録簿の GUID/ABI version も同時期)。
-- 並列構築: 計画は不変・実行状態は view ごと(ViewportHistory)なので構造上は可能だが、実際に複数スレッドから Render を呼ぶ検証は未。
-- アップスケーラプラグインの土台は済(Taa 独立ノード / ITemporalJitterProvider / AaMode External / Recipe カスタマイザ / XeSS = §7)。
-  残 = 反射マスク成果(任意)、出力解像度ポスト、FSR/DLSS。ビルド形態は Profile/Release が静的ライブラリなので、プラグインは同じ exe に
-  リンクする別モジュール(DLL ロードは Debug のみ)。
-- Rebuild(登録簿世代)は AddNode で足した所有ノードを復元できない(登録簿に無い)。プラグインのノードは登録簿 + Recipe で表すこと。
+- 並列構築: パスとステップは view 依存の可変状態を持ち得るので 1 実体 = 直列の契約のまま。複数スレッドから別実体の Render を同時に呼ぶ検証は未。
+- アップスケーラプラグインの土台は済(ITemporalUpscaler / AaMode External / XeSS = §7)。
+  残 = 反射マスク(任意)、出力解像度ポスト、FSR/DLSS。ビルド形態は Profile/Release が静的ライブラリなので、プラグインは同じ exe に
+  リンクする別モジュール(DLL ロードは Debug のみ)。外部アップスケーラの登録はプロセスに 1 つ = 2 つ目が来たら選択の仕組みが要る。
+- ステップのクラスの整理が残っている(挙動には関係しない。その機能を次に触るときに行う):
+  (a) パスを複数持つだけのもの(PostProcess 4 / Hair 5 / Shadow 4 / EditorHud 4 / SceneOverlay 6)は、パスの束をどう渡すかを決めれば関数にできる。
+  (b) パスの中身(PSO と描画ラムダ)を直接書いているもの(Lighting / Water / VolumetricFog / DebugSpheres)は `XxxPass` へ切り出す。
+  (c) `AddEnvironmentCapture` は SDSM / スカイライト / 反射プローブという別々の仕事を 1 つの関数に抱えている。
+  (d) `RenderFrame` の引数名が `ctx`(クラス)と `frame`(関数)で不揃い。ローカル変数名に旧い呼び名(`gbufferProduct` 等)が残る。
 - include は「ヘッダの宣言識別子 × TU の使用識別子」で削減済み(1,105 → 590 行。IWYU 相当のツールが無いため自作。メンバ経由でしか現れない ShaderLibrary/PsoCache/RenderView/ViewportHistory/RenderGraph は使用パターンで残す)。
-- 実機目視(エディタ viewport)は未。GPU テスト: FullPipelineStability(+宣言違反 0)/ **RenderPipelineBranch(Wireframe/DebugView 分岐・
-  同一フレームの複数 viewport を順序違いで・宣言違反 0・検証レイヤ 0)** / VolumetricFogPipeline / PostProcessPass / MeshletVisBuffer /
-  RenderPipelineNodes(compile・分岐列・Recipe/NodeRequest・LastKnownGood+transactional AddNode・instanceId 重複・分岐別/相の検証・型指紋・
-  Modifies 曖昧順序・Output 差し替え(能力)・登録簿の同 id 差し替え・sealed 拒否・世代と transactional Rebuild・**RebuildStalePipelines の
-  失敗計上とフォールバック(failed → unload 不可 / fellBack → 標準 Recipe)**)/
-  RenderPipelineProducts(配置とストアの宣言強制・相の逆行。デバイス不要)。
+- 実機目視(エディタ viewport)は未。GPU テスト: FullPipelineStability / **RenderPipelineBranch(Wireframe/DebugView 分岐・
+  同一フレームの複数 viewport を順序違いで・検証レイヤ 0)** / RenderPipelineOutputResolution / VolumetricFogPipeline / PostProcessPass /
+  MeshletVisBuffer / LocalExposurePipeline / SkyLightUnitsPipeline。構造のテスト: RenderPipelineStructure(ゲーム view がピック要求を受け付けないこと・
+  分岐の選択・外部アップスケーラの登録が 1 つであることと世代による作り直し)。

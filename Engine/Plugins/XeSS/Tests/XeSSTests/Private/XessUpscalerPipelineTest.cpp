@@ -10,8 +10,7 @@
 #include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
-#include <ZnRenderer/Pipeline/IRenderPipelineNode.h>
-#include <ZnRenderer/Pipeline/RenderPipelineCapabilities.h>
+#include <ZnRenderer/Upscale/TemporalUpscaler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRenderCore/RenderView.h>
@@ -33,9 +32,9 @@
 
 // XeSS プラグイン(XessUpscaler モジュール)のスモーク:
 //  - SDK の配布/リンク/DLL コピー(ZenDeps.json "XeSS" + XeSS.sharpmake.cs)= バージョン問い合わせが通る。
-//  - 登録 → r.XeSS 1 で標準 Recipe が「Taa 無し + XeSS.Upscaler(Output の前)」になり、ジッタ能力の provider が XeSS ノードになる。
-//  - 実パイプライン(内部 1/2 解像度)で xessD3D12Execute を積み、最終画像が出力解像度・宣言違反 0・検証レイヤ 0。
-//  - r.XeSS 0 で既存パイプラインが次の取得時に標準構成へ戻る(登録簿世代 → GetOrCreateViewportPipeline が作り直す)。
+//  - 登録 → r.XeSS 1 でパイプラインが外部アップスケーラ(XeSS)の実体を持ち、ジッタと内部解像度比を XeSS が決める。
+//  - 実パイプライン(内部 1/2 解像度)で xessD3D12Execute を積み、最終画像が出力解像度・検証レイヤ 0。
+//  - r.XeSS 0 で既存パイプラインが次の取得時に標準 TAA へ戻る(登録世代 → GetOrCreateViewportPipeline が実体を作り直す)。
 namespace zen::test
 {
 	namespace
@@ -73,39 +72,22 @@ namespace zen::test
 		}
 	}
 
-	TEST(XessUpscaler, RecipeCustomizerSwapsTaaForXessNode)
+	TEST(XessUpscaler, ToggleAdvancesUpscalerGenerationAndSyncsAaMode)
 	{
 		ScopedXessRegistration registration{};
 		ConsoleRegistry& console{ ConsoleRegistry::Get() };
 
 		(void)console.Execute(u8"r.XeSS 0");
-		const RenderPipelineRecipe off{ DefaultRenderPipelineRecipe() };
-		EXPECT_TRUE(off.Contains(StringId{ u8"Taa" }));
-		EXPECT_FALSE(off.Contains(StringId{ kXessUpscalerNodeId }));
-
-		const uint64_t before{ RenderPipelineNodeRegistry::Get().Generation() };
+		const uint64_t before{ TemporalUpscalerGeneration() };
 		(void)console.Execute(u8"r.XeSS 1");
-		EXPECT_NE(RenderPipelineNodeRegistry::Get().Generation(), before) << "r.XeSS の切替で登録簿世代が進む(パイプラインが作り直される)";
-		const RenderPipelineRecipe on{ DefaultRenderPipelineRecipe() };
-		EXPECT_FALSE(on.Contains(StringId{ u8"Taa" }));
-		EXPECT_TRUE(on.Contains(StringId{ kXessUpscalerNodeId }));
-		// XeSS.Upscaler は Upscale(フォールバックのリサンプル)の直前に入る。
-		const std::vector<RenderPipelineNodeRequest>& nodes{ on.Nodes() };
-		size_t xessIndex{ nodes.size() };
-		size_t outputIndex{ nodes.size() };
-		for (size_t i{ 0 }; i < nodes.size(); ++i)
-		{
-			if (nodes[i].instanceId == StringId{ kXessUpscalerNodeId }) { xessIndex = i; }
-			if (nodes[i].instanceId == StringId{ u8"Upscale" }) { outputIndex = i; }
-		}
-		ASSERT_LT(xessIndex, nodes.size());
-		ASSERT_LT(outputIndex, nodes.size());
-		EXPECT_EQ(xessIndex + 1, outputIndex);
+		EXPECT_NE(TemporalUpscalerGeneration(), before) << "r.XeSS の切替で登録世代が進む(パイプラインが実体を作り直す)";
 		// r.XeSS 1 は r.AA 3(External)を含意する。
 		EXPECT_EQ(AaModeCVar(), 3) << "r.AA = 3(External)";
+		(void)console.Execute(u8"r.XeSS 0");
+		EXPECT_EQ(AaModeCVar(), 1) << "r.XeSS 0 で r.AA は 1(TAA)へ戻る";
 	}
 
-	TEST(XessUpscaler, PipelineUpscalesToOutputResolutionWithoutViolations)
+	TEST(XessUpscaler, PipelineUpscalesToOutputResolution)
 	{
 		if (!IsXessSdkAvailable())
 		{
@@ -163,19 +145,17 @@ namespace zen::test
 				RenderGraph graph{ system.GetDevice(), pool, nullptr, &taskSystem };
 
 				RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(kViewportId) };
-				EXPECT_TRUE(pipeline.Recipe().Contains(StringId{ kXessUpscalerNodeId })) << "r.XeSS 1 の標準 Recipe に XeSS ノードが入る";
-				EXPECT_FALSE(pipeline.Recipe().Contains(StringId{ u8"Taa" }));
-				EXPECT_NE(pipeline.Capability<ITemporalJitterProvider>(), nullptr) << "ジッタ能力の provider は XeSS ノード";
+				ASSERT_NE(pipeline.TemporalUpscaler(), nullptr) << "r.XeSS 1 のパイプラインは外部アップスケーラの実体を持つ(標準 TAA の代わり)";
 
-				// ジッタ/内部解像度は provider が決める(結線層と同じ手順)。
-				ITemporalJitterProvider::Request request{};
+				// ジッタ/内部解像度はアップスケーラが決める(結線層と同じ手順)。
+				TemporalViewSetupRequest request{};
 				request.frameIndex = frameIndex;
 				request.outputWidth = kWidth;
 				request.outputHeight = kHeight;
 				request.requestedRenderScale = kRenderScale;
 				// view 設定全体を渡す(ViewMode に加えて ShowFlags::AntiAliasing も見られる)。
 				const RenderViewSettings temporalSettings{};
-				const ITemporalJitterProvider::Result temporal{
+				const TemporalViewSetup temporal{
 					pipeline.ResolveTemporalViewSetup(temporalSettings, request) };
 				EXPECT_TRUE(temporal.active);
 				EXPECT_FLOAT_EQ(temporal.renderScale, kRenderScale);
@@ -214,11 +194,8 @@ namespace zen::test
 				view.SetViewConstants(viewConstants.gpuAddress);
 				view.SetViewConstantsUnjittered(viewConstants.gpuAddress);
 
-				const uint32_t before{ pipeline.DeclarationViolations() };
 				const RGTextureHandle color{ pipeline.Render(graph, &scene, view, system.GetOrCreateViewState(kViewportId)) };
 				EXPECT_TRUE(color.IsValid());
-				EXPECT_EQ(pipeline.DeclarationViolations() - before, 0u) << "frame " << frameIndex << ": 宣言違反(ログ参照)";
-				EXPECT_FALSE(pipeline.HasValidationErrors());
 				if (DidXessUpscaleLastRender(pipeline))
 				{
 					executedAny = true;
@@ -256,18 +233,17 @@ namespace zen::test
 			EXPECT_EQ(outputSizeMismatches.load(), 0u) << "最終画像は常に出力解像度";
 			if (initFailed && !executedAny)
 			{
-				std::printf("[xess] SDK を初期化できない環境(非対応 GPU/ドライバ)。Output のバイリニアへフォールバックしたことだけを確認\n");
+				std::printf("[xess] SDK を初期化できない環境(非対応 GPU/ドライバ)。Upscale 段のバイリニアへフォールバックしたことだけを確認\n");
 			}
 			else
 			{
 				EXPECT_TRUE(executedAny) << "xessD3D12Execute が積まれる";
 			}
 
-			// r.XeSS 0 → 登録簿世代が進み、次の取得で標準構成(Taa あり・XeSS 無し)へ作り直される。
+			// r.XeSS 0 → 登録世代が進み、次の取得で外部アップスケーラの実体が外れる(標準 TAA へ戻る)。
 			(void)console.Execute(u8"r.XeSS 0");
-			RenderPipeline& rebuilt{ system.GetOrCreateViewportPipeline(kViewportId) };
-			EXPECT_FALSE(rebuilt.Recipe().Contains(StringId{ kXessUpscalerNodeId }));
-			EXPECT_TRUE(rebuilt.Recipe().Contains(StringId{ u8"Taa" }));
+			RenderPipeline& refreshed{ system.GetOrCreateViewportPipeline(kViewportId) };
+			EXPECT_EQ(refreshed.TemporalUpscaler(), nullptr);
 			EXPECT_EQ(AaModeCVar(), 1) << "r.XeSS 0 で r.AA は 1(TAA)へ戻る";
 
 			for (const String& message : system.GetDevice().DrainValidationMessages())

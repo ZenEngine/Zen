@@ -159,7 +159,7 @@ namespace zen
 		//--- view 変換 + 寸法(旧 simple RenderView struct を統合)。feature が viewProj/aspect に使う。
 		/**
 		* **内部(レンダー)解像度**: シーンを描く寸法(G-Buffer/ライティング/TAA 等の全パスがこれで確保する)。
-		* 出力解像度と違えば(r.RenderScale < 1)、Output 段でアップスケール(アップスケーラノード or フォールバック)される。
+		* 出力解像度と違えば(r.RenderScale < 1)、出力段でアップスケール(外部アップスケーラ or バイリニアのフォールバック)される。
 		*/
 		void SetDimensions(uint32_t width, uint32_t height) noexcept { _width = width; _height = height; }
 		[[nodiscard]] uint32_t Width() const noexcept { return _width; }
@@ -226,7 +226,7 @@ namespace zen
 		[[nodiscard]] float JitterY() const noexcept { return _jitterY; }
 
 		//--- このフレームでテンポラル蓄積(TAA / 外部アップスケーラ)が実際に走るか。ジッタ注入側が provider の
-		//    結果(ITemporalJitterProvider::Result::active)をそのまま載せる。AA モードの設定値では分からない状態
+		//    結果(TemporalViewSetup::active)をそのまま載せる。AA モードの設定値では分からない状態
 		//    (外部アップスケーラの初期化失敗 = モードは External のままジッタも蓄積も無い)を、時間位相を回す
 		//    パス(SSAO / 肌 SSS のノイズ)が見分けるために使う。既定 false。
 		void SetTemporalAccumulationActive(bool active) noexcept { _temporalAccumulationActive = active; }

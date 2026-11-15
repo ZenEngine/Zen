@@ -3,7 +3,7 @@
 // パイプライン共通(組み込みステージが共有する CVar・純関数ヘルパ・ライティング定数の充填)。
 // RenderPipeline.md §3。ここに置くのは「複数ステージが読む」ものだけ(1 ステージ専用の CVar は各 .cpp)。
 #include <ZnRenderer/Pipeline/RenderFrame.h>
-#include "InternalProducts.h"
+#include "FrameBlackboardTypes.h"
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Console/Console.h>
@@ -28,7 +28,7 @@ namespace zen
 	extern CVarInt GCVarSsaoQuality;
 	extern CVarInt GCVarSsaoAsync;
 	extern CVarInt GCVarSsr;
-	extern CVarInt GCVarReflectionsMode; // r.Reflections.Mode(ReflectionsNode.cpp。SsrNode が 0 以外で退く)
+	extern CVarInt GCVarReflectionsMode; // r.Reflections.Mode(PipelineStepsLighting.cpp。AddSsr が 0 以外で退く)
 	extern CVarInt GCVarDecal;
 	extern CVarInt GCVarSss;
 	extern CVarInt GCVarSpecularAa;
@@ -122,18 +122,10 @@ namespace zen
 	extern CVarInt GCVarSelectionOutline;
 	extern CVarInt GCVarGiShowProbes;
 
-	/** 任意成果の読み(不在は既定値=「その機能 Off」)。 */
-	template<class Tag>
-	[[nodiscard]] typename Tag::Type OptionalProduct(const RenderFrame& ctx)
-	{
-		const typename Tag::Type* value{ ctx.TryRead<Tag>() };
-		return value != nullptr ? *value : typename Tag::Type{};
-	}
-
 	/**
 	* アンチエイリアシングのモード(単一ノブ r.AA)。
-	* External = 外部のテンポラルアップスケーラ(XeSS/FSR 等のプラグインノード)が AA を担う: 標準 TAA は走らず、
-	* velocity は集め、ジッタは ITemporalJitterProvider(そのノード)が決める。
+	* External = 外部のテンポラルアップスケーラ(XeSS/FSR 等のプラグイン。ITemporalUpscaler)が AA を担う: 標準 TAA は走らず、
+	* velocity は集め、ジッタはそのアップスケーラが決める。
 	*/
 	enum class AaMode : int32_t
 	{

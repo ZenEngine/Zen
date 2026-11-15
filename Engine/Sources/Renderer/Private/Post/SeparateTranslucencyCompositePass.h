@@ -12,8 +12,8 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* 分離半透明の合成(Docs/Design/TranslucencyPass.md §10)。Translucent ノードが別の層へ描いた半透明
-	* (rgb = premultiplied 色 / a = 透過率。SeparateTranslucencyProduct)を、DOF / モーションブラーの後・Bloom の前に
+	* 分離半透明の合成(Docs/Design/TranslucencyPass.md §10)。AddTranslucency が別の層へ描いた半透明
+	* (rgb = premultiplied 色 / a = 透過率)を、DOF / モーションブラーの後・Bloom の前に
 	* scene × a + rgb で重ねた新しいシーンカラーを返す(ポストの出力は UAV 専用で RTV が無いためコンピュートで合成する)。
 	*/
 	class ZNRENDERER_API SeparateTranslucencyCompositePass final

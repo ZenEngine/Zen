@@ -140,7 +140,7 @@ namespace zen::test
 		}
 	}
 
-	// 適用条件: 成果(= グリッドのパス)は有効なときだけ書かれる。強度 0・診断球の表示中・構成で外した view では書かれない
+	// 適用条件: グリッド(frame.localExposure)は有効なときだけ作られる。強度 0・診断球の表示中・構成で外した view では書かれない
 	// (画像のバイト一致だけでは「積んだが効果が 0」と区別できないので、成果の有無を直接見る)。
 	TEST(LocalExposurePipeline, ProductIsWrittenOnlyWhenActive)
 	{
@@ -152,32 +152,23 @@ namespace zen::test
 		}
 		RoomFixture room{ std::move(device) };
 		constexpr float kEv{ 20.0f };
-		const auto hasProduct = [&room](const uint32_t viewId)
-		{
-			return room.system.GetOrCreateViewState(viewId).pipelineExecution.products.Has<LocalExposureProduct>();
-		};
 
-		(void)room.Capture(MakePostProcess(kEv, Enabled()), 1);
-		EXPECT_TRUE(hasProduct(1)) << "有効なのに成果が無い";
+		EXPECT_TRUE(room.Capture(MakePostProcess(kEv, Enabled()), 1).localExposure) << "有効なのに成果が無い";
 
-		(void)room.Capture(MakePostProcess(kEv, LocalExposureParams{}), 2);
-		EXPECT_FALSE(hasProduct(2)) << "強度 0 で成果が書かれた";
+		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, LocalExposureParams{}), 2).localExposure) << "強度 0 で成果が書かれた";
 
 		LocalExposureParams neutral{ Enabled() };
 		neutral.shadowContrast = 1.0f;
 		neutral.highlightContrast = 1.0f;
-		(void)room.Capture(MakePostProcess(kEv, neutral), 3);
-		EXPECT_FALSE(hasProduct(3)) << "中立で成果が書かれた";
+		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, neutral), 3).localExposure) << "中立で成果が書かれた";
 
 		// 構成で外した view(アセットプレビュー / サムネイルと同じ desc)。先に desc つきで作っておくと、撮影側の取得は同じ実体を使う。
 		(void)room.system.GetOrCreateViewportPipeline(4, RenderPipelineDesc{ .enableLocalExposure = false });
-		(void)room.Capture(MakePostProcess(kEv, Enabled()), 4);
-		EXPECT_FALSE(hasProduct(4)) << "enableLocalExposure = false の view で成果が書かれた";
+		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, Enabled()), 4).localExposure) << "enableLocalExposure = false の view で成果が書かれた";
 
 		// 診断球(r.GI.ShowProbes)を表示しているあいだは積まない。
 		ASSERT_TRUE(room.cvars.Set(u8"r.GI.ShowProbes", u8"1"));
-		(void)room.Capture(MakePostProcess(kEv, Enabled()), 5);
-		EXPECT_FALSE(hasProduct(5)) << "診断球の表示中に成果が書かれた";
+		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, Enabled()), 5).localExposure) << "診断球の表示中に成果が書かれた";
 	}
 
 	// 測光は局所補正前の色を読む: 自動露出の状態(適応後の EV・露出)が、ローカル露出の有無で一致する。

@@ -78,7 +78,7 @@ namespace zen
 
 	void ApplyDevelopmentPostProcessOverrides(PostProcessSnapshot& resolved)
 	{
-		// 開発用 CVar は**ここでだけ**解決結果へ畳む(ノードは IsActive() と per-view のショーフラグしか見ない)。
+		// 開発用 CVar は**ここでだけ**解決結果へ畳む(描画側は IsActive() と per-view のショーフラグしか見ない)。
 		// 0 = キル(中立値へ)/ 1 = 設定に従う / 2 = 強制 On(CVar の値)。
 
 		// ---- Bloom: r.Bloom 0 = strength 0(中立)。 ----

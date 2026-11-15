@@ -125,7 +125,7 @@ namespace zen
 		const uint32_t resetAdaptation{ viewState.resetAdaptation ? 1u : 0u };
 		viewState.resetAdaptation = false;
 
-		// フレーム間隔(適応速度用)= 呼び手が渡す時刻(timeSeconds)の差。描画では実時間(ExposureNode。一時停止中も進む =
+		// フレーム間隔(適応速度用)= 呼び手が渡す時刻(timeSeconds)の差。描画では実時間(AddExposure。一時停止中も進む =
 		// PlayPause.md §3.3)、テストは任意の時刻を渡して適応を決定的に確かめる。初回・時刻の巻き戻りは 0。
 		// **置換ではなくクランプ**にする: 旧実装は 0.25 秒超を 1/60 に化かしていたため、
 		// 250ms で 52.8% / 251ms で 4.9%(speedUp 3)と 1ms の差で追従率が飛んでいた。

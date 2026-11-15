@@ -11,7 +11,7 @@ namespace zen
 
 	/**
 	* 解像度変換(内部解像度 → 出力解像度)のフルスクリーンリサンプル(ZnShaders/PostProcess/Resample.slang)。
-	*  - AddColorPass: 色をバイリニアで出力サイズへ。アップスケーラ(FSR/XeSS 等のノード)が無い構成で、
+	*  - AddColorPass: 色をバイリニアで出力サイズへ。アップスケーラ(FSR/XeSS 等のプラグイン)が無い構成で、
 	*    r.RenderScale < 1 のときの**フォールバック**。アップスケーラがあるときは積まれない。
 	*  - AddDepthPass: 深度(reverse-Z)をポイントで出力サイズの R32_FLOAT へ。出力解像度で動くオーバーレイ
 	*    (グリッド/アイコン/デバッグ線)が Load(pixel) で深度テストするため、深度も出力サイズに揃える。

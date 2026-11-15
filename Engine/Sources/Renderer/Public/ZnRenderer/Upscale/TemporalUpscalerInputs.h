@@ -40,7 +40,7 @@ namespace zen
 	};
 
 	/**
-	* 外部アップスケーラの履歴のリセット判定(エンジンの HistoryTexture と同じ条件)。プラグインのノードが 1 つ持ち、
+	* 外部アップスケーラの履歴のリセット判定(エンジンの HistoryTexture と同じ条件)。プラグインのアップスケーラが 1 つ持ち、
 	* 毎フレーム Update を 1 回呼ぶ。SDK の初期化し直し(出力解像度・品質の変化)の後は Invalidate を呼ぶ。
 	*/
 	class ZNRENDERER_API TemporalUpscalerHistory final
@@ -59,7 +59,7 @@ namespace zen
 	};
 
 	/**
-	* 入力の束を作る。テクスチャの成果は呼び出し側が自分の宣言(Describe)どおりに読んで渡す(この関数は成果を読まない)。
+	* 入力の束を作る。テクスチャは呼び出し側が frame.blackboard から読んで渡す(この関数は blackboard を読まない)。
 	* 残りの欄(解像度・ジッタ・リセット・カメラ・露出)は ctx と view から埋める。history.Update はここで 1 回呼ぶ。
 	*/
 	[[nodiscard]] ZNRENDERER_API TemporalUpscalerInputs MakeTemporalUpscalerInputs(RenderFrame& ctx, rhi::Device& device, TemporalUpscalerHistory& history,

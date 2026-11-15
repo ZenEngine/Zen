@@ -283,8 +283,6 @@ namespace zen::test
 					std::printf("[fullpipeline] 非ゼロ画素=%u / %u\n", nonZeroPixels, kWidth * kHeight);
 					EXPECT_GT(nonZeroPixels, kWidth * kHeight / 20) << "画面がほぼ真っ黒(描けていない)";
 				}
-				// 成果の宣言違反(Requires せず Read / Optional を Read / Produces せず Write)は全ノード同居で 0 であること。
-				EXPECT_EQ(system.GetOrCreateViewportPipeline(1).DeclarationViolations(), 0u) << "ノードの Declare と実アクセスが食い違っている(ログ参照)";
 				int unstableFrames{ 0 };
 				for (uint32_t frame = kBaseline + 1; frame < kFrames && unstableFrames < 3; ++frame)
 				{

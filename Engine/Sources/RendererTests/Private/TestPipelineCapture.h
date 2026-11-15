@@ -52,6 +52,7 @@ namespace zen::test
 		rhi::TextureFormat format{ rhi::TextureFormat::Undefined }; // 最終色の形式(B8G8R8A8 / R10G10B10A2)
 		uint32_t width{ 0 };
 		uint32_t height{ 0 };
+		bool localExposure{ false };     // 最後のフレームでローカル露出のグリッドが作られた(RenderPipelineDebugOutputs)
 
 		[[nodiscard]] double MeanChannel(const uint32_t channel) const
 		{
@@ -77,6 +78,7 @@ namespace zen::test
 		const uint32_t rowPitch{ (desc.width * 4 + 255) & ~255u };
 		const uint32_t bytes{ rowPitch * desc.height };
 		rhi::TextureFormat format{ rhi::TextureFormat::Undefined };
+		RenderPipelineDebugOutputs debugOutputs{};
 		const rhi::BufferHandle readback{ device.CreateBuffer({ .sizeInBytes = bytes,
 			.usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback, .debugName = u8"PipelineCaptureReadback" }) };
 		for (uint32_t i = 0; i < frames; ++i)
@@ -115,7 +117,7 @@ namespace zen::test
 
 			RenderGraph graph{ device, pool };
 			const RGTextureHandle color{ system.GetOrCreateViewportPipeline(desc.viewId).Render(
-				graph, &scene, view, system.GetOrCreateViewState(desc.viewId)) };
+				graph, &scene, view, system.GetOrCreateViewState(desc.viewId), nullptr, &debugOutputs) };
 			format = graph.GetTextureDesc(color).format;
 			const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"PipelineCaptureReadback", readback,
 				rhi::BufferDesc{ .sizeInBytes = bytes, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
@@ -143,6 +145,7 @@ namespace zen::test
 		capture.width = desc.width;
 		capture.height = desc.height;
 		capture.format = format;
+		capture.localExposure = debugOutputs.localExposure;
 		capture.bgra.resize(static_cast<size_t>(desc.width) * desc.height * 4);
 		const auto* mapped{ static_cast<const uint8_t*>(device.GetMappedAddress(readback)) };
 		for (uint32_t y = 0; y < desc.height; ++y)

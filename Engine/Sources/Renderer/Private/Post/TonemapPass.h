@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/LdrOutput.h>
-#include <ZnRenderer/Pipeline/RenderPipelineProducts.h> // LocalExposureProduct
+#include <ZnRenderer/Pipeline/RenderFrame.h> // FrameLocalExposure
 #include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
 #include <ZnRenderer/PostProcess/ColorGradingParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
@@ -68,7 +68,7 @@ namespace zen
 		/**
 		* トーンマップパスを graph へ積み、LDR 出力(`ldrFormat` = B8G8R8A8 か R10G10B10A2。LdrOutputFormat)のハンドルを返す。
 		* `autoExposureState` が有効なら露出はそのバッファ(AutoExposurePass が書く GPU 常駐値)から読み、
-		* 無効なら `manualExposure`(ExposureNode が ExposureParams から解決した線形露出)を使う。
+		* 無効なら `manualExposure`(AddExposure が ExposureParams から解決した線形露出)を使う。
 		* トーンマッパーは露出の設定を持たない(露出は ExposureParams の 1 グループ。UE / O3DE / HDRP と同じ)。
 		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		* `localExposure` が有効(grid あり)なら、画素ごとの EV 補正を全体露出へ掛ける(LocalExposure ノードの成果)。
@@ -76,7 +76,7 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
-			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {},
+			const FrameLocalExposure* localExposure = nullptr, const TonemapLook& look = {},
 			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm, const OutputDitherSettings& dither = {});
 
 		/**
@@ -86,7 +86,7 @@ namespace zen
 		*/
 		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits,
-			const LocalExposureProduct::Type* localExposure = nullptr, const TonemapLook& look = {});
+			const FrameLocalExposure* localExposure = nullptr, const TonemapLook& look = {});
 
 		/**
 		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。

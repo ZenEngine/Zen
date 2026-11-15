@@ -7,7 +7,7 @@
 #include <ZnRenderer/ViewportHistory.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/GpuLight.h>
-#include <ZnRenderer/Pipeline/RenderPipelineProducts.h>
+#include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphPool.h>
 #include <ZnRenderCore/RenderView.h>
@@ -113,11 +113,8 @@ namespace zen::test
 					view.SetViewConstants(viewConstants.gpuAddress);
 					view.SetViewConstantsUnjittered(viewConstants.gpuAddress);
 
-					const uint32_t before{ pipeline.DeclarationViolations() };
 					const RGTextureHandle color{ pipeline.Render(graph, &scene, view, system.GetOrCreateViewState(kViewportId)) };
 					EXPECT_TRUE(color.IsValid());
-					EXPECT_EQ(pipeline.DeclarationViolations() - before, 0u) << "async=" << reinterpret_cast<const char*>(mode) << " frame " << f;
-					EXPECT_FALSE(pipeline.HasValidationErrors());
 
 					struct KeepAlive final { RGTextureSRV color{}; };
 					graph.AddComputePass<KeepAlive>(u8"AsyncKeepAlive",
