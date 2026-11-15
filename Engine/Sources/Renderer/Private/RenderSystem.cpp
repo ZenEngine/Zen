@@ -302,8 +302,8 @@ namespace zen
 		PollViewPrefetches();         // 先読みのゲート(揃った / 失敗 / 時間切れ = 要求を返す)
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
-		// そのフレームの readback はここで読める。ゲーム側へは DeliverPickResults が渡す(フレーム駆動側がこの直後に呼ぶ
-		// = ゲーム側は同じ tick の PreRender で結果を受け取れる)。
+		// そのフレームの readback はここで読める。ゲーム側へはフレーム駆動側が配る(この直後に TakeHarvestedPickResults で引き取り、
+		// 宛先の ViewportContext へ置く = ゲーム側は同じ tick の PreRender で結果を受け取れる)。
 		for (auto& [viewportId, viewState] : _viewStates)
 		{
 			uint32_t pickingId{ 0 };
@@ -314,60 +314,10 @@ namespace zen
 		}
 	}
 
-	void RenderSystem::DeliverPickResults()
+	void RenderSystem::TakeHarvestedPickResults(std::vector<PickResult>& out)
 	{
-		_pickResults.insert(_pickResults.end(), _harvestedPickResults.begin(), _harvestedPickResults.end());
+		out.insert(out.end(), _harvestedPickResults.begin(), _harvestedPickResults.end());
 		_harvestedPickResults.clear();
-		// 受け取り手のいない結果(診断用の要求など)を溜め込まない。古い順に捨てる。
-		constexpr size_t kMaxPendingPickResults{ 16 };
-		if (_pickResults.size() > kMaxPendingPickResults)
-		{
-			_pickResults.erase(_pickResults.begin(),
-				_pickResults.end() - static_cast<std::ptrdiff_t>(kMaxPendingPickResults));
-		}
-	}
-
-	void RenderSystem::RequestPick(const uint64_t viewportId, const uint32_t x, const uint32_t y)
-	{
-		for (PickRequest& request : _pickRequests)
-		{
-			if (request.viewportId == viewportId)
-			{
-				request.x = x; // 後勝ち
-				request.y = y;
-				return;
-			}
-		}
-		_pickRequests.push_back(PickRequest{ viewportId, x, y });
-	}
-
-	bool RenderSystem::TryTakePickResult(const uint64_t viewportId, uint32_t& outPickingId)
-	{
-		for (size_t i{ 0 }; i < _pickResults.size(); ++i)
-		{
-			if (_pickResults[i].viewportId == viewportId)
-			{
-				outPickingId = _pickResults[i].pickingId;
-				_pickResults.erase(_pickResults.begin() + static_cast<std::ptrdiff_t>(i));
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool RenderSystem::TakePickRequest(const uint64_t viewportId, uint32_t& outX, uint32_t& outY)
-	{
-		for (size_t i{ 0 }; i < _pickRequests.size(); ++i)
-		{
-			if (_pickRequests[i].viewportId == viewportId)
-			{
-				outX = _pickRequests[i].x;
-				outY = _pickRequests[i].y;
-				_pickRequests.erase(_pickRequests.begin() + static_cast<std::ptrdiff_t>(i));
-				return true; // viewport ごとに高々 1 件(RequestPick が後勝ちで畳む)
-			}
-		}
-		return false;
 	}
 
 	bool RenderSystem::IsLiveScene(const RenderScene* const scene, const uint64_t sceneEpoch) const noexcept
@@ -468,10 +418,8 @@ namespace zen
 		const RenderSceneBarrierScope barrier{};
 		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewportPipeline");
 		_viewportPipelines.erase(viewportId);
-		std::erase_if(_pendingPostProcessBases, [viewportId](const PendingPostProcessBase& p) { return p.viewportId == viewportId; });
-		// この viewport 宛ての要求/結果は宛先ごと消える(同じ id の再利用で古い結果を拾わない)。
-		std::erase_if(_pickRequests, [viewportId](const PickRequest& r) { return r.viewportId == viewportId; });
-		std::erase_if(_pickResults, [viewportId](const PickResult& r) { return r.viewportId == viewportId; });
+		// この viewport 宛ての要求 / 結果はゲーム側の ViewportContext にあり、viewport と一緒に消える。回収済みでまだ配っていない
+		// 結果(_harvestedPickResults)は、配る時に宛先が無ければ捨てられる(ViewportId は世代つきなので、同じ枠の再利用で拾われない)。
 	}
 
 	ViewState& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
@@ -495,46 +443,6 @@ namespace zen
 		const RenderSceneBarrierScope barrier{}; // DestroyViewportPipeline と同じ寿命操作
 		RenderSceneWriteGate::NoteWrite(u8"RenderSystem::DestroyViewState");
 		_viewStates.erase(viewportId);
-		std::erase_if(_pendingPostProcessBases, [viewportId](const PendingPostProcessBase& p) { return p.viewportId == viewportId; });
-	}
-
-	void RenderSystem::SetViewPostProcessBase(const uint64_t viewportId, PostProcessSnapshot base)
-	{
-		for (PendingPostProcessBase& pending : _pendingPostProcessBases)
-		{
-			if (pending.viewportId == viewportId)
-			{
-				pending.base = std::move(base); // 後勝ち
-				return;
-			}
-		}
-		_pendingPostProcessBases.push_back(PendingPostProcessBase{ viewportId, std::move(base) });
-	}
-
-	bool RenderSystem::HasPendingViewPostProcessBase(const uint64_t viewportId) const noexcept
-	{
-		for (const PendingPostProcessBase& pending : _pendingPostProcessBases)
-		{
-			if (pending.viewportId == viewportId)
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool RenderSystem::TakeViewPostProcessBase(const uint64_t viewportId, PostProcessSnapshot& outBase)
-	{
-		for (size_t i{ 0 }; i < _pendingPostProcessBases.size(); ++i)
-		{
-			if (_pendingPostProcessBases[i].viewportId == viewportId)
-			{
-				outBase = std::move(_pendingPostProcessBases[i].base);
-				_pendingPostProcessBases.erase(_pendingPostProcessBases.begin() + static_cast<std::ptrdiff_t>(i));
-				return true;
-			}
-		}
-		return false;
 	}
 
 	GpuMaterial RenderSystem::RegisterDevFallbackMaterial(uint32_t albedoSrvIndex)

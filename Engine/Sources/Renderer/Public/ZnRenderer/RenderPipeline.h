@@ -87,7 +87,7 @@ namespace zen
 
 		/**
 		* GPU ピッキングを積めるか(editorOverlays 有効のパイプラインだけ)。要求と結果の持ち主は view の状態
-		* (ViewState::picking)で、パイプラインは持たない。入口は RenderSystem::RequestPick / TryTakePickResult。
+		* (ViewState::picking)で、パイプラインは持たない。入口(ゲーム側)は ViewportContext::RequestPick / TryTakePickResult。
 		*/
 		[[nodiscard]] bool SupportsPicking() const noexcept { return _settings.editorOverlays; }
 

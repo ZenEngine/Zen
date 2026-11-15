@@ -4,11 +4,25 @@
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/RenderViewSettings.h>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace zen
 {
 	class RenderScene;
+	class PostProcessSnapshot; // Renderer の型(Engine は中身を知らない。持ち主とフレーム駆動側だけが触る)
+
+	/** view の絵の読み戻し(撮影)の結果。BGRA8(sRGB エンコード済みの最終カラー)。行は rowPitchInBytes ごと。 */
+	struct ViewportCaptureResult final
+	{
+		uint32_t width{ 0 };
+		uint32_t height{ 0 };
+		uint32_t rowPitchInBytes{ 0 };
+		std::vector<std::byte> pixels{}; // rowPitch × height
+	};
 
 	/**
 	* ビューポートの「視点記述子」: `ViewportId` + 出力(`Viewport` サイズ) + 視点(`CameraState*`, client 所有)
@@ -38,7 +52,11 @@ namespace zen
 		[[nodiscard]] Viewport& GetViewport() { return _viewport; }
 		[[nodiscard]] const Viewport& GetViewport() const { return _viewport; }
 
-		/** 視点状態(client 所有)を関連付ける。RenderView は描画時に RenderViewport が生成する。 */
+		/**
+		* 視点状態(client 所有)を関連付ける。RenderView は描画時に RenderViewport が生成する。
+		* 所有しない生ポインタ: client は viewport より長く生かすか、先に SetCamera(nullptr) する(呼び手の約束。
+		* client は unique_ptr で持ち主が決まっているので、ここでは共有にしていない)。
+		*/
 		void SetCamera(const CameraState* camera) { _camera = camera; }
 		[[nodiscard]] const CameraState* Camera() const { return _camera; }
 
@@ -74,6 +92,16 @@ namespace zen
 			}
 		}
 		[[nodiscard]] RenderScene* Scene() const { return _scene; }
+
+		/**
+		* この view のポストプロセスの基底(Override 付きの Params。例: プレビューの固定露出)を関連付ける(null = 基底なし)。
+		* 値は view の持ち主と共有する(shared_ptr): 持ち主が先に消えても、viewport が指している間は値が生きる = 寿命の約束を
+		* 呼び手に負わせない。Engine は Renderer の型の中身を知らないので、値そのものは持てない。
+		* **真実は持ち主の値**: フレーム駆動側が Extract で毎フレーム PostProcessFramePacket へ値を写し、描画はその写しだけを読む
+		* (描画側は基底を持ち越さない)。持ち主は好きな時に値を書き換えてよい(次の Extract から効く)。
+		*/
+		void SetPostProcessBase(std::shared_ptr<const PostProcessSnapshot> base) { _postProcessBase = std::move(base); }
+		[[nodiscard]] const PostProcessSnapshot* PostProcessBase() const { return _postProcessBase.get(); }
 
 		/** Engine のフレーム番号(EngineLoop::Tick が毎フレーム描画前に書き込む)。履歴のパリティ/ノイズ index 用。 */
 		void SetFrameCount(uint64_t frameCount) { _frameCount = frameCount; }
@@ -115,11 +143,96 @@ namespace zen
 			return _hasSubmittedCamera ? &_submittedCamera : nullptr;
 		}
 
+		// ---- 描画への要求と、その結果(ゲーム側の置き場はここ 1 か所。viewport と同じ寿命)----
+		// 要求: ゲーム側のコードが RequestXxx で置く → フレーム駆動側が Extract で TakeXxxRequest し、要求のフレームパケットへ移す。
+		// 結果: 描画側が回収した物を、フレーム駆動側が描画の走っていない 1 点で DeliverXxx する → 要求した側が TryTakeXxx で受け取る。
+		// viewport を閉じると、未処理の要求も受け取っていない結果も一緒に消える(閉じた後に届いた結果は配り先が無く捨てられる)。
+
+		/** GPU ピックを要求する(座標は出力解像度のピクセル)。まだ Extract に引き取られていない要求は後勝ち。 */
+		void RequestPick(const uint32_t x, const uint32_t y) noexcept
+		{
+			_hasPickRequest = true;
+			_pickRequestX = x;
+			_pickRequestY = y;
+		}
+		/** 未処理のピック要求を取り出す(フレーム駆動側。true = outX / outY 有効。要求は消える)。 */
+		[[nodiscard]] bool TakePickRequest(uint32_t& outX, uint32_t& outY) noexcept
+		{
+			if (!_hasPickRequest)
+			{
+				return false;
+			}
+			_hasPickRequest = false;
+			outX = _pickRequestX;
+			outY = _pickRequestY;
+			return true;
+		}
+		/** ピックの結果を置く(フレーム駆動側)。受け取り手のいない結果は溜め込まない(古い順に捨てる)。 */
+		void DeliverPickResult(const uint32_t pickingId)
+		{
+			if (_pickResults.size() >= kMaxPendingResults)
+			{
+				_pickResults.erase(_pickResults.begin());
+			}
+			_pickResults.push_back(pickingId);
+		}
+		/** 完了したピックの結果を 1 件取り出す(true = outPickingId 有効。0 = 何もない場所)。届いた順。 */
+		[[nodiscard]] bool TryTakePickResult(uint32_t& outPickingId)
+		{
+			if (_pickResults.empty())
+			{
+				return false;
+			}
+			outPickingId = _pickResults.front();
+			_pickResults.erase(_pickResults.begin());
+			return true;
+		}
+
+		/**
+		* この view の絵の読み戻し(撮影)を要求する。次のフレームで 1 回描いて読み戻す(窓に出ていない view も描く)。
+		* 受け取っていない結果がある間は要求しない(受け取るまで出し直さない)。読み戻し中の同じ view への要求は描画側が無視する。
+		*/
+		void RequestCapture() noexcept
+		{
+			if (_captureResults.empty())
+			{
+				_hasCaptureRequest = true;
+			}
+		}
+		/** 未処理の撮影の要求を取り出す(フレーム駆動側。true = 要求あり。要求は消える)。 */
+		[[nodiscard]] bool TakeCaptureRequest() noexcept
+		{
+			const bool requested{ _hasCaptureRequest };
+			_hasCaptureRequest = false;
+			return requested;
+		}
+		/** 撮影の結果を置く(フレーム駆動側)。受け取り手のいない結果は溜め込まない(古い順に捨てる)。 */
+		void DeliverCapture(ViewportCaptureResult&& result)
+		{
+			if (_captureResults.size() >= kMaxPendingResults)
+			{
+				_captureResults.erase(_captureResults.begin());
+			}
+			_captureResults.push_back(std::move(result));
+		}
+		/** 完了した撮影の結果を 1 件取り出す(true = out 有効。GPU の完了待ちの間は false)。届いた順。 */
+		[[nodiscard]] bool TryTakeCapture(ViewportCaptureResult& out)
+		{
+			if (_captureResults.empty())
+			{
+				return false;
+			}
+			out = std::move(_captureResults.front());
+			_captureResults.erase(_captureResults.begin());
+			return true;
+		}
+
 	private:
 		ViewportId _id{};
 		Viewport _viewport{};
 		const CameraState* _camera{ nullptr };
 		RenderScene* _scene{ nullptr };
+		std::shared_ptr<const PostProcessSnapshot> _postProcessBase{}; // view の持ち主と共有(SetPostProcessBase)
 		uint64_t _frameCount{ 0 };
 		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};
@@ -127,5 +240,14 @@ namespace zen
 		CameraState _submittedCamera{};     // 最後に描画へ渡した視点(NoteSubmittedCamera)
 		bool _hasSubmittedCamera{ false };
 		uint32_t _consumedCameraDiscontinuity{ 0 }; // ConsumeCameraDiscontinuity が最後に受けた番号
+
+		// 描画への要求(Extract が引き取るまで)と、届いた結果(要求した側が受け取るまで)。
+		static constexpr size_t kMaxPendingResults{ 4 };
+		bool _hasPickRequest{ false };
+		uint32_t _pickRequestX{ 0 };
+		uint32_t _pickRequestY{ 0 };
+		bool _hasCaptureRequest{ false };
+		std::vector<uint32_t> _pickResults{};
+		std::vector<ViewportCaptureResult> _captureResults{};
 	};
 }

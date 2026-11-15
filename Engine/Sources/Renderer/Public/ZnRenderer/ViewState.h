@@ -151,11 +151,8 @@ namespace zen
 		OceanSceneCopyState oceanSceneCopy{};
 
 		//--- ポストプロセス(Docs/Design/PostProcessRegistry.md §5)。 ---
-		/**
-		* この view の**基底**(Override フラグ付きの Params)。書き手はサムネイル / プレビュー(Manual 露出)等の view の持ち主。
-		* 初回の Reset は結線層が行う(未 Reset = 基底なし)。Volume / カメラ層はここではなく解決時に重ねる。
-		*/
-		PostProcessSnapshot postProcessBase{};
+		// view の基底(Override 付きの Params)はここに置かない: 真実は view の持ち主の値で、毎フレームの入力
+		// (PostProcessFramePacket)として届く。描画側が持つのは解決結果だけ。
 		/** 解決結果(既定値 → 基底 → Volume → カメラ → runtime 層)。ViewportRenderer が毎フレーム組み、RenderView がこれを指す。描画中は不変。 */
 		PostProcessSnapshot postProcess{};
 

@@ -14,6 +14,11 @@ namespace zen
 		constexpr size_t kInitialBytes{ 64 * 1024 }; // 足りなければ monotonic_buffer_resource が上流から足す
 	}
 
+	FrameSceneKey FrameSceneKey::Of(const RenderScene* const scene) noexcept
+	{
+		return FrameSceneKey{ scene != nullptr ? scene->Epoch() : 0 };
+	}
+
 	FramePacketSet::FramePacketSet()
 		: _memory{ kInitialBytes }
 	{
@@ -66,6 +71,7 @@ namespace zen
 			}
 		}
 		node.nextOfType = nullptr;
+		node.registered = true;
 		if (list->last != nullptr)
 		{
 			list->last->nextOfType = &node;
@@ -110,6 +116,19 @@ namespace zen
 			}
 		}
 		return nullptr;
+	}
+
+	uint32_t FramePacketSet::UnappliedChangeCount() const noexcept
+	{
+		uint32_t count{ 0 };
+		for (const frame_packet_detail::Node* node{ _created }; node != nullptr; node = node->nextCreated)
+		{
+			if (node->registered && node->kind == FramePacketKind::Change && !node->applied)
+			{
+				++count;
+			}
+		}
+		return count;
 	}
 
 	void FramePacketSet::DestroyAll() noexcept
@@ -160,8 +179,29 @@ namespace zen
 	void FrameHandoff::Retire()
 	{
 		ZEN_ASSERT_MSG(_phase == Phase::Published, u8"FrameHandoff: 公開していないフレームを Retire した");
+		// 変更は「ちょうど 1 回適用する」契約。適用されないまま捨てると、ゲーム側は渡したつもり・描画側は受け取っていない、でずれる。
+		if (_set.UnappliedChangeCount() != 0)
+		{
+			for (const frame_packet_detail::Node* node{ _set._created }; node != nullptr; node = node->nextCreated)
+			{
+				if (node->registered && node->kind == FramePacketKind::Change && !node->applied)
+				{
+					ZEN_LOG(LogFramePacket, Error, u8"[FramePacket] 変更 {Type} が適用されないまま退役しました(フレーム {Id})",
+						StringView{ node->name }, _set.packetId);
+				}
+			}
+			ZEN_ASSERT_MSG(false, u8"FrameHandoff: 適用されていない変更(FramePacketKind::Change)を残したまま Retire した");
+		}
 		_lastCompletedPacketId = _set.packetId;
 		_set.DestroyAll(); // 寿命の終わり = ここで XxxFramePacket のデストラクタが走る
+		_phase = Phase::Idle;
+	}
+
+	void FrameHandoff::Discard()
+	{
+		ZEN_ASSERT_MSG(_phase == Phase::Published, u8"FrameHandoff: 公開していないフレームを Discard した");
+		// 描かずに捨てる: 完了の連番は進めない(このフレームは描画が使い終えていない)。
+		_set.DestroyAll();
 		_phase = Phase::Idle;
 	}
 
@@ -175,5 +215,40 @@ namespace zen
 			return result;
 		}
 		return sceneUpdate.scene->Applier().Apply(sceneUpdate.update);
+	}
+
+	void CollectPickResults(RenderSystem& system, FrameResults& results)
+	{
+		std::vector<RenderSystem::PickResult> harvested{};
+		system.TakeHarvestedPickResults(harvested);
+		for (const RenderSystem::PickResult& result : harvested)
+		{
+			ViewportId viewport{};
+			viewport.raw = result.viewportId;
+			results.picks.push_back(FrameResults::Pick{ viewport, result.pickingId });
+		}
+	}
+
+	uint32_t DeliverFrameResults(FrameResults& results, ViewportContextRegistry& viewports)
+	{
+		uint32_t delivered{ 0 };
+		for (const FrameResults::Pick& pick : results.picks)
+		{
+			if (ViewportContext* const context{ viewports.get(pick.viewport) })
+			{
+				context->DeliverPickResult(pick.pickingId);
+				++delivered;
+			}
+		}
+		for (FrameResults::Capture& capture : results.captures)
+		{
+			if (ViewportContext* const context{ viewports.get(capture.viewport) })
+			{
+				context->DeliverCapture(std::move(capture.result));
+				++delivered;
+			}
+		}
+		results.Clear();
+		return delivered;
 	}
 }

@@ -139,7 +139,7 @@ Engine/Tools/Presubmit/
 
 ### 4.5 対象外
 - `Engine/Thirdparty/**`、`Engine/Tools/Sharpmake/**`、`Engine/Sources/Editor/Avalonia.Controls.TreeDataGrid/**`、
-  `*.generated.*`、`Engine/binaries/**`、`Engine/Intermediate/**`、`Saved/**`、`.codex-build/**`。
+  `*.generated.*`、`Engine/binaries/**`、`Engine/Intermediate/**`、`Saved/**`、`.codex-build/**`、`tmp/**`(作業用の置き場。調査・計測の出力にマシンの絶対パスが入る)。
 - 既知のテキスト拡張子(`.h .cpp .inl .slang .cs .xaml .ps1 .bat .py .toml .json .yml .md .sharpmake.cs` …)は、
   NUL や UTF-16 の BOM を含めば **`text-utf8` 違反**にする(UTF-16 で保存されたソースをバイナリとして素通りさせない)。
   バイナリ判定(NUL を含む → 対象外)はそれ以外の拡張子にだけ使う。

@@ -518,10 +518,11 @@ namespace zen::test
 			view.SetSettings(viewSettings);
 			// 固定露出は view の基底(Override 付き)へ。解決は本来 ViewportRenderer がするが、ここは直接 Render するので手で組む。
 			ViewState& viewState{ system.GetOrCreateViewState(1) };
-			viewState.postProcessBase.Reset();
-			viewState.postProcessBase.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
+			PostProcessSnapshot postProcessBase{};
+			postProcessBase.Reset();
+			postProcessBase.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
 			viewState.postProcess.Reset();
-			viewState.postProcess.BlendAll(viewState.postProcessBase, 1.0f);
+			viewState.postProcess.BlendAll(postProcessBase, 1.0f);
 			view.SetPostProcess(&viewState.postProcess);
 			view.SetFrameIndex(0);
 

@@ -332,16 +332,17 @@ namespace zen::test
 		FrameHandoff handoff{};
 		{
 			FramePacketSet& packets{ handoff.BeginBuild(1, 0.0, 0.0f) };
-			FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(&h.scene) };
+			FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)) };
 			sceneUpdate->scene = &h.scene;
 			sceneUpdate->update = std::move(update);
 		}
 		handoff.Publish();
 		const FramePacketSet* const packets{ handoff.Published() };
 		ASSERT_NE(packets, nullptr);
-		const SceneUpdateFramePacket* const published{ packets->Find<SceneUpdateFramePacket>(&h.scene) };
+		const SceneUpdateFramePacket* const published{ packets->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)) };
 		ASSERT_NE(published, nullptr);
 		const RenderSceneUpdateResult result{ ApplyFrameSceneUpdate(h.system, *published) };
+		packets->MarkApplied(*published); // 変更は適用の印を付けてから退役させる
 		EXPECT_FALSE(result.rejected);
 		h.binder.CompleteUpdate(result);
 		EXPECT_EQ(h.PointLights(), 1u);
@@ -351,7 +352,7 @@ namespace zen::test
 		// 次のフレームは空から始まる(前の scene の更新を引き継がない)。
 		(void)handoff.BeginBuild(2, 0.0, 0.0f);
 		handoff.Publish();
-		EXPECT_EQ(handoff.Published()->Find<SceneUpdateFramePacket>(&h.scene), nullptr);
+		EXPECT_EQ(handoff.Published()->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)), nullptr);
 		handoff.Retire();
 
 		// 宛先の scene が生きていない更新は捨てる(破棄済みの scene には触らない)。

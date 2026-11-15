@@ -12,20 +12,19 @@ namespace zen
 
 	/**
 	* スキンメッシュ 1 つの、描画フレーム 1 回ぶんの入力(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 4)。
-	* 結線層が同期点で求めた値だけを持つ(ポーズ・境界・LOD の**計算は済んでいる**)。適用側(ApplySkinFrame)は書くだけ。
-	* 配列(パレット・LOD 切替時のマテリアル)は SkinFrameUpdate の配列の中の範囲で指す。
+	* 結線層が同期点で求めた値だけを持つ(ポーズ・境界・LOD の**計算は済んでいる**)。
+	* **どの欄も今フレームの値そのもの**(前のフレームとの差ではない)。「前と違うか」は適用側(ApplySkinFrame)が描画側の今の状態と
+	* 比べて決める = 1 フレーム届かなくても、次のフレームの入力だけで正しい状態になる。
+	* パレットは SkinFrameUpdate::palettes の中の範囲で指す。
 	*/
 	struct SkinFrameEntry final
 	{
 		SkinningHandle skinning{};
 		MeshHandle mesh{};
-		uint32_t lod{ 0 };
-		bool lodChanged{ false };      // true = 表示ジオメトリとスキニングをこの LOD へ切り替える
-		bool setPalette{ false };      // true = palettes[paletteOffset, +paletteCount) を設定する(false = 前の値のまま)
+		uint32_t lod{ 0 };             // 今フレームの離散 LOD(表示ジオメトリとスキニング)
+		bool posed{ false };           // true = palettes[paletteOffset, +paletteCount) が今フレームのポーズ / false = ポーズの供給なし(変形なし)
 		uint32_t paletteOffset{ 0 };
 		uint32_t paletteCount{ 0 };
-		uint32_t materialOffset{ 0 };  // lodChanged のときだけ: materials[materialOffset, +materialCount)
-		uint32_t materialCount{ 0 };
 		Vector3f windowCenter{};       // dst 量子化窓(ローカル球)
 		float windowRadius{ 0.0f };
 		Vector3f boundsCenter{};       // メッシュの境界(ローカル球。カリング用)
@@ -44,7 +43,6 @@ namespace zen
 		bool valid{ false };       // このフレームの入力が入っているか(BeginFrame を通ったか)
 		std::vector<SkinFrameEntry> entries{};
 		std::vector<SkinningPaletteRecord> palettes{};
-		std::vector<MeshMaterialBinding> materials{};
 
 		/** 中身を空にする(確保済みの容量は残す)。 */
 		void Clear() noexcept
@@ -52,13 +50,15 @@ namespace zen
 			valid = false;
 			entries.clear();
 			palettes.clear();
-			materials.clear();
 		}
 	};
 
 	/**
-	* スキニングの入力を描画シーンへ書く(描画側の仕事): バッファの入れ替え → 各スキンメッシュの LOD 切替 / パレット /
-	* 量子化窓 / 境界。宛先の世代が違えば何もしない(破棄済み / 別の scene)。戻り値 = 適用したか。
+	* スキニングの入力を描画シーンへ書く(描画側の仕事): バッファの入れ替え → 各スキンメッシュについて、
+	*  - LOD: 今の LOD と違えば表示ジオメトリとスキニングを切り替える(マテリアルの結線はメッシュのインスタンスが持つ物を使い回す)
+	*  - パレット: posed なら設定、そうでなければ前のポーズを消す(既に変形なしなら何もしない)
+	*  - 量子化窓 / 境界
+	* 宛先の世代が違えば何もしない(破棄済み / 別の scene)。戻り値 = 適用したか。
 	*/
 	ZNRENDERER_API bool ApplySkinFrame(RenderScene& scene, const SkinFrameUpdate& update);
 }

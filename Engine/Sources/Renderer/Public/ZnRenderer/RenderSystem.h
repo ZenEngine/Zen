@@ -198,42 +198,20 @@ namespace zen
 		/** 今の(開いていなければ次に開く)描画フレームの番号。EndRenderFrame で進む。 */
 		[[nodiscard]] uint64_t RenderFrameIndex() const noexcept { return _renderFrameIndex; }
 
-		//--- ゲーム側 ⇔ 描画側の受け渡し口(§7-3 の 5。ゲーム側は RenderPipeline のメソッドを直接呼ばない) ---
+		//--- 描画側 → ゲーム側の結果(§7-5。要求と結果のゲーム側の置き場は ViewportContext。ここは描画側が回収した分だけを持つ) ---
 
+		/** 描画側が回収したピックの結果 1 件(宛先の viewport と、読み戻した pickingId。0 = 何もない場所)。 */
+		struct PickResult final
+		{
+			uint64_t viewportId{ 0 };
+			uint32_t pickingId{ 0 };
+		};
 		/**
-		* GPU ピックを要求する(ゲーム側)。要求は次のフレームパケットの組み立てで PickRequestFramePacket として載る。
-		* 同一 viewport の未消化要求は後勝ち。ピック非対応の viewport(ゲーム view)への要求は描画側で捨てられる。
+		* 描画側が回収したピックの結果(BeginRenderFrame が GPU の完了した読み戻しから集めた分)を out へ移す。
+		* **描画が走っていない時に、フレーム駆動側が呼ぶ**(描画側 → ゲーム側の結果が越える点。宛先への配布はフレーム駆動側の仕事)。
+		* ピックの要求はここを通らない: ゲーム側は ViewportContext::RequestPick に置き、Extract が PickRequestFramePacket へ移す。
 		*/
-		void RequestPick(uint64_t viewportId, uint32_t x, uint32_t y);
-
-		/**
-		* 完了したピック結果を 1 件取り出す(ゲーム側。true = outPickingId 有効。0 = 何もない場所)。
-		* 読むのは DeliverPickResults が渡した分だけ(描画側が回収中の配列は読まない)。
-		*/
-		[[nodiscard]] bool TryTakePickResult(uint64_t viewportId, uint32_t& outPickingId);
-
-		/**
-		* 描画側が回収したピック結果(BeginRenderFrame)をゲーム側の棚へ渡す。**描画が走っていない時に、フレーム駆動側が呼ぶ**
-		* (今は BeginRenderFrame の直後 = tick の頭。重ねる段では同期点の頭)。描画側 → ゲーム側の結果が越える唯一の点。
-		*/
-		void DeliverPickResults();
-
-		/**
-		* この viewport 宛ての未消化のピック要求を取り出す(ゲーム側。フレームパケットを組み立てる側が呼ぶ)。
-		* true = outX / outY 有効(要求は消える)。座標は出力解像度のピクセル。
-		*/
-		[[nodiscard]] bool TakePickRequest(uint64_t viewportId, uint32_t& outX, uint32_t& outY);
-
-		/**
-		* view のポストプロセスの基底(Override 付きの Params。例: プレビューの固定露出)を差し替える(ゲーム側)。
-		* 値は次のフレームパケットの組み立てで PostProcessFramePacket として載り、描画側が ViewState::postProcessBase へ写す
-		* (ゲーム側は ViewState へ直接書かない)。同じ viewport の未消化の値は後勝ち。変えたときだけ呼べばよい(描画側が保持する)。
-		*/
-		void SetViewPostProcessBase(uint64_t viewportId, PostProcessSnapshot base);
-		/** この viewport 宛ての未消化の基底があるか(組み立て側が、無いフレームに入れ物を作らないための問い合わせ)。 */
-		[[nodiscard]] bool HasPendingViewPostProcessBase(uint64_t viewportId) const noexcept;
-		/** この viewport 宛ての未消化の基底を取り出す(フレームパケットを組み立てる側が呼ぶ)。true = outBase 有効。 */
-		[[nodiscard]] bool TakeViewPostProcessBase(uint64_t viewportId, PostProcessSnapshot& outBase);
+		void TakeHarvestedPickResults(std::vector<PickResult>& out);
 
 		/**
 		* scene が生きていて世代が一致するか(描画側。パケットに載った scene の参照を使う前に確かめる)。
@@ -285,27 +263,7 @@ namespace zen
 		RenderGraphResourcePool _transientPool; // RenderGraph の一時リソース(device より後に宣言 = device より先に破棄)
 		bool _gpuMemoryDumpRequested{ false };
 		String _gpuMemoryDumpFileName{};
-		struct PickRequest final
-		{
-			uint64_t viewportId{ 0 };
-			uint32_t x{ 0 };
-			uint32_t y{ 0 };
-		};
-		struct PickResult final
-		{
-			uint64_t viewportId{ 0 };
-			uint32_t pickingId{ 0 };
-		};
-		// 受け渡し口の実体。今は単一スレッドなので素の配列(重ねる段では同期点で受け渡すか、ここだけ排他する)。
-		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、フレームパケットの組み立てが引き取る
-		struct PendingPostProcessBase final
-		{
-			uint64_t viewportId{ 0 };
-			PostProcessSnapshot base{};
-		};
-		std::vector<PendingPostProcessBase> _pendingPostProcessBases; // ゲーム側が積み、フレームパケットの組み立てが引き取る
-		std::vector<PickResult> _harvestedPickResults; // 描画側が BeginRenderFrame で積む(ゲーム側は読まない)
-		std::vector<PickResult> _pickResults;          // ゲーム側の棚(DeliverPickResults が渡し、TryTakePickResult が取り出す)
+		std::vector<PickResult> _harvestedPickResults; // 描画側が BeginRenderFrame で積む(フレーム駆動側が TakeHarvestedPickResults で引き取る)
 		uint64_t _renderFrameIndex{ 0 };
 		struct ViewPrefetch final
 		{

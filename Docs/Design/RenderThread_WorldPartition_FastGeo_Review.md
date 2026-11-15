@@ -405,8 +405,8 @@ assert はしない)。実測(Sponza + play/stop): レベルロード・play 開
 
 | 経路 | 対応 |
 |---|---|
-| GPU ピック(`FindViewportPipeline` → `RequestPick` / `TryConsumePick`) | **受け渡し口へ移行**: `RenderSystem::RequestPick(viewportId,x,y)` → 描画側が viewport を描く直前に引き取る(`DispatchViewportRequests`)。結果は `BeginRenderFrame` が全パイプラインから回収 → `TryTakePickResult`。遅延は従来と同じ(要求から `MaxFramesInFlight` フレーム)。ゲーム側は `RenderPipeline` を呼ばない |
-| viewport capture(`TryTakeViewportCapture` が Device のフェンス照会・mapped 読み・バッファ破棄をしていた) | **完成品の棚へ移行**: 描画側(`UiRenderer::BeginFrame/EndFrame`)が回収して写し取り、ゲーム側は取り出すだけ。要求(`RequestViewportCapture` / `RequestScreenshot`)は元から値を積むだけ |
+| GPU ピック(`FindViewportPipeline` → `RequestPick` / `TryConsumePick`) | (2026-11-15: 要求と結果の置き場は `ViewportContext` + `FrameResults` へ移した = §7-5。以下は移す前の記録)**受け渡し口へ移行**: `RenderSystem::RequestPick(viewportId,x,y)` → 描画側が viewport を描く直前に引き取る(`DispatchViewportRequests`)。結果は `BeginRenderFrame` が全パイプラインから回収 → `TryTakePickResult`。遅延は従来と同じ(要求から `MaxFramesInFlight` フレーム)。ゲーム側は `RenderPipeline` を呼ばない |
+| viewport capture(`TryTakeViewportCapture` が Device のフェンス照会・mapped 読み・バッファ破棄をしていた) | (2026-11-15: 同上。以下は移す前の記録)**完成品の棚へ移行**: 描画側(`UiRenderer::BeginFrame/EndFrame`)が回収して写し取り、ゲーム側は取り出すだけ。要求(`RequestViewportCapture` / `RequestScreenshot`)は元から値を積むだけ |
 | パイプライン / ViewState の破棄(`DestroyViewportPipeline` / `DestroyViewState`) | 寿命操作。ゲートで計数(描画中は assert)。バリアの内側へ入れる対象 |
 | 地形ツールの即時 GPU 実行(`TerrainEditSession::ReadbackTexture`、`TerrainErosionBake::Begin` / `EnsureReadback`) | ゲーム側が GPU 作業を発行して CPU で待つ。ゲートで計数(描画中は assert)。バリアの内側で行う操作として残す |
 | パイプライン / ViewState の生成(`GetOrCreate*` を viewport の所有者が呼ぶ) | 未対応。描画側(`RenderViewport`)も同じ関数で遅延生成するので gate を置けない。生成要求を入力へ載せる形にする |
@@ -787,23 +787,79 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
 
 **今ある型**:
 
-| 型 | 範囲 | 中身 |
-|---|---|---|
-| `ViewFramePacket` | view | viewport・出力の寸法・視点・scene と世代・フレーム番号・時刻・設定・履歴の世代 |
-| `PickRequestFramePacket` | view | ピックの座標(ある = 要求あり) |
-| `CaptureRequestFramePacket` | view | view の絵の読み戻しの要求(ある = 要求あり) |
-| `DebugLinesFramePacket` | scene | デバッグ線の写し |
-| `GizmoFramePacket` | フレーム | ギズモの見た目の写し |
-| `SceneUpdateFramePacket` | scene | 保持型シーンへの変更(`RenderSceneUpdate`) |
-| `PostProcessFramePacket` | view | ポストプロセスの基底の差し替え(**変えたフレームだけ**置く。描画側が `ViewState::postProcessBase` へ写して保持する) |
-| `SkinFramePacket` | scene | スキニングの毎フレームの入力(パレット・量子化窓・境界・LOD。`SkinFrameUpdate`) |
-| `GameUiFramePacket`(Ui モジュール) | window | ゲーム UI の描画データ(DrawList の 4 つの配列の写し・倍率・原点) |
-| `UiFontAtlasFramePacket`(Ui モジュール) | フレーム | ゲーム UI のフォントアトラスの変わったページの画素(**変わったフレームだけ**) |
+| 型 | 範囲 | 種類 | 中身 |
+|---|---|---|---|
+| `ViewFramePacket` | view | 入力 | viewport・出力の寸法・視点・scene と世代・フレーム番号・時刻・設定・履歴の世代 |
+| `PostProcessFramePacket` | view | 入力 | ポストプロセスの基底(基底を持つ view に**毎フレーム**、持ち主の今の値の写しを置く。描画側は持ち越さない) |
+| `DebugLinesFramePacket` | scene | 入力 | デバッグ線の写し |
+| `GizmoFramePacket` | フレーム | 入力 | ギズモの見た目の写し |
+| `SkinFramePacket` | scene | 入力 | スキニングの今フレームの値(LOD・ポーズの有無とパレット・量子化窓・境界。`SkinFrameUpdate`) |
+| `GameUiFramePacket`(Ui モジュール) | window | 入力 | ゲーム UI の描画データ(DrawList の 4 つの配列の写し・倍率・原点) |
+| `SceneUpdateFramePacket` | scene | 変更 | 保持型シーンへの変更(`RenderSceneUpdate`。いまはライトと解放) |
+| `UiFontAtlasFramePacket`(Ui モジュール) | フレーム | 変更 | ゲーム UI のフォントアトラスの変わったページの画素(**変わったフレームだけ**) |
+| `PickRequestFramePacket` | view | 要求 | ピックの座標(ある = 要求あり) |
+| `CaptureRequestFramePacket` | view | 要求 | view の絵の読み戻しの要求(ある = 要求あり) |
 
-範囲は 4 つ: フレームに 1 つ / viewport ごと / `RenderScene` ごと / ウィンドウごと(`FrameWindowKey` = ウィンドウのアドレス。描画側は比べるだけ)。
+範囲は 4 つ: フレームに 1 つ / viewport ごと / `RenderScene` ごと / ウィンドウごと。キーは次のとおり(2026-11-15 に scene をアドレスから世代へ変えた)。
+
+| 範囲 | キー | 取り違えへの備え |
+|---|---|---|
+| viewport ごと | `ViewportId`(世代つきのハンドル) | 閉じた viewport の枠を使い回しても別の id |
+| scene ごと | `FrameSceneKey`(`RenderScene::Epoch`。プロセス内で一意) | 破棄された scene と同じアドレスに別の scene が作られても別のキー。描画側は `ViewFramePacket::sceneEpoch` から作る(ポインタを読まない) |
+| ウィンドウごと | `FrameWindowKey`(ウィンドウのアドレス。描画側は比べるだけ) | **備えなし**(ウィンドウに id が無い)。モデル A では公開から退役の間にウィンドウの生成・破棄が挟まらないので起きない。重ねる段で id を持たせる |
+
+残した形と理由:
+
+- `PostProcessFramePacket` は `ViewFramePacket` の欄にしない。`PostProcessSnapshot` は作った時点で全 slot の値を確保する(ヒープ)ので、
+  欄にすると基底を持たない view でも毎フレーム確保が走る。「無い = 基底なし」を、置かないことで表す。
+- `GizmoFramePacket` はフレームに 1 つ。ギズモは「エディタの選択」に 1 つの物で、view や scene の物ではない。どの view に描くかは
+  view の側(パイプラインの `desc.showGizmo`)が決める。
+- `ViewportContext` が指す値の寿命: ポストプロセスの基底は持ち主と `shared_ptr` で共有する(持ち主が先に消えても壊れない)。
+  視点(`SetCamera`)は生ポインタのまま = client を viewport より長く生かす約束(client は `unique_ptr` で持ち主が決まっている。
+  共有にするには client の持ち方を変える必要がある)。
+
+**種類(`FramePacketKind`。型が `kKind` で宣言する。2026-11-15 追加)**。物の性質で決める(渡し方の都合で決めない)。
+
+| 種類 | 契約 | 入れ物の検査 |
+|---|---|---|
+| 入力(`Input`) | そのフレームの値そのもの。真実はゲーム側にあり、毎フレーム今の値を置く。1 フレーム届かなくても、次の入力だけで正しい状態になる | なし |
+| 変更(`Change`) | 描画側が保持している状態(保持型シーン・GPU の資源)への変更。ちょうど 1 回、置いた順に適用する | 適用した側が `FramePacketSet::MarkApplied` で印を付ける。印の無い変更を残して `FrameHandoff::Retire` したら止める(`UnappliedChangeCount`) |
+| 要求(`Request`) | 1 回だけの依頼。結果は別の道で戻る。描けなかったフレームでは落ちてよい | なし |
+
+- 見分け方: 「描画側が、その値から作った物をフレームをまたいで持ち続け、次の入力だけでは元に戻せないか」。はい = 変更。
+  入力が大きいことは変更にする理由にしない(重さは受け渡しの内側で減らす)。
+- 変更を入力と同じ入れ物に載せるのは、最終形(モデル B = 描画側がフレームの頭で適用する)でも同じ: フレーム N の変更と入力が一緒に届き、
+  描画側が「変更を適用 → 入力を読んで描く」の順で処理する。いま `ExtractFrame` が公開の直後に自分で適用しているのは、モデル A の間の形。
+- 結線層が同期点の中で Feature を直接書いている種類(メッシュ・マテリアル・テクスチャ・地形など)は、変更の列へまだ移していない物
+  (§7-4 の段 2〜4。モデル B へ進む条件)。
+- 描かずに終わるフレーム(終了要求で `UiApplication::Tick` が早期 return・終了時に持ち越していた分)は、`Retire` ではなく
+  `FrameHandoff::Discard`(検査なし・完了の連番を進めない)。描画側で適用する変更(フォントアトラス)が未適用のまま残るため。
 
 これから足す型(案): ImGui の描画データ(window。構築をゲーム側へ移した後)、資産系(メッシュ・マテリアルなど。保持型シーンへの変更の側)。
-結果(描画側 → ゲーム側)は下の「実装の状況」のとおり、まだ 1 つにまとめていない。
+
+**要求と結果の置き場(2026-11-15 に揃えた)**。要求は「ゲーム側 → 描画側」、結果は「描画側 → ゲーム側」で、往復の両端をゲーム側は
+`ViewportContext`(viewport ごと・viewport と同じ寿命)の 1 か所で持つ。
+
+| 段 | ピック | 撮影(viewport の絵の読み戻し) |
+|---|---|---|
+| 要求を置く(ゲーム側のコード) | `ViewportContext::RequestPick(x, y)`(後勝ち) | `ViewportContext::RequestCapture()`(受け取っていない結果がある間は置かない) |
+| 要求を運ぶ(`ExtractFrame`) | `TakePickRequest` → `PickRequestFramePacket` | `TakeCaptureRequest` → `CaptureRequestFramePacket` |
+| 描画側が処理する | `ViewState::picking` → `PickingPass` → 読み戻しのリング | `UiRenderer` が view を描いて読み戻す(読み戻し中の view への重ねての要求は捨てる) |
+| 描画側が回収する | `RenderSystem::BeginRenderFrame` | `UiRenderer::BeginFrame` / `EndFrame` |
+| 結果を配る(フレーム駆動側・1 点) | `CollectPickResults` → `FrameResults::picks` | `UiRenderer::CollectCaptureResults` → `FrameResults::captures` |
+| 結果を受け取る(要求した側) | `ViewportContext::TryTakePickResult` | `ViewportContext::TryTakeCapture` |
+
+- **結果が越える点は 1 つ**: `EngineLoop::DeliverFrameResults`(tick の頭 = `BeginRenderFrame` の直後。描画は走っていない)。
+  回収済みの分を `FrameResults` に集め、`DeliverFrameResults(results, viewports)` が宛先の `ViewportContext` へ配る。
+- **閉じた viewport**: 要求も、受け取っていない結果も、viewport と一緒に消える。閉じた後に届いた結果は配り先が無く捨てる
+  (`ViewportId` は世代つきなので、同じ枠を使い回した別の viewport へは届かない)。以前の「宛先の id で配列を掃除する」処理は無い。
+- **受け取り手のいない結果**は溜め込まない(viewport ごとに数件まで。古い順に捨てる)。
+- 以前の形(不採用にした理由): ピックの要求と結果は `RenderSystem` の棚(描画側の物の中にゲーム側の棚があった)、撮影の要求と結果は
+  `UiRenderer` の棚、Extract が引き取る撮影の宛先は `EngineLoop` の配列、結果を渡す点も 2 つ(ピック = tick の頭、撮影 = 退役時)だった。
+  同じ性質の往復が、物ごとに別の場所・別の手順を持っていた。
+- 配る点を tick の頭にしたのは、ピックの回収が `BeginRenderFrame`(tick の頭)にあるため(退役時にまとめると、ピックの結果が 1 フレーム遅れる)。
+  撮影は、回収(描画フレームの中)から受け取り(次の tick)までの間に配ればよいので、どちらでも受け取りの時点は変わらない。
+- テスト: RenderIntegrationTests `FrameResults.RequestsAndResultsLiveOnTheViewportContext`、`FramePacket.RenderViewport…`(ピックの往復を実デバイスで)。
 
 **確保と寿命**:
 
@@ -836,8 +892,8 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
 | スキニングのパレット・境界・LOD | `SkinningFeature::SetPalette` 等で描画側の配列を直接書く | `SkinFramePacket`(未実装) |
 | デバッグ線 | `DebugDrawQueue::PublishFrame` の公開配列 | `DebugLinesFramePacket` |
 | ギズモの見た目 | `TransformGizmo::PublishDrawState` | `GizmoFramePacket` |
-| ピック要求 / 結果 | `RenderSystem::_pickRequests` / `_pickResults`(要求の保持先は `ViewState::picking`) | `PickRequestFramePacket` / `FrameResults::picks`(`ViewState::picking` は描画側の読み戻しのリングだけを持つ) |
-| キャプチャ・スクリーンショット | `UiRenderer::_captureRequests` と完成品の棚 | `CaptureRequestFramePacket` / window の型(未実装)/ `FrameResults::captures` |
+| ピック要求 / 結果 | `RenderSystem::_pickRequests` / `_pickResults`(要求の保持先は `ViewState::picking`) | 要求と結果の置き場 = `ViewportContext`。運ぶのは `PickRequestFramePacket` / `FrameResults::picks`(`ViewState::picking` は描画側の読み戻しのリングだけを持つ)= 済 |
+| キャプチャ・スクリーンショット | `UiRenderer::_captureRequests` と完成品の棚 | 撮影: 要求と結果の置き場 = `ViewportContext`。運ぶのは `CaptureRequestFramePacket` / `FrameResults::captures` = 済。窓のスクリーンショット(`RequestScreenshot`)は window の型(未実装) |
 | ゲーム UI・ImGui | 記録ラムダがゲーム側の DrawList をポインタで読む。ImGui は `DrawWindow` の中で構築 | window の型(未実装。構築はゲーム側の PreDraw へ) |
 | CVar | パスが直接読む(`Renderer/Private` に 255 か所) | **パケットには載せない**。CVar の側で「描画が読む値」を公開時に切り替える(別項目) |
 
@@ -866,12 +922,13 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
   `EngineLoop::PublishFramePacket` が draw item の発行の後・描画発行の直前に組み立てて公開し、`RetireFramePacket` が
   描画フレームを閉じた後に退役させる。`RenderViewport` の引数は `const FramePacketSet&` と `const ViewFramePacket&`(`ViewportContext` を受けない)。
   描画側が `ViewportContext` へ書いていた 2 つをなくした: 前フレームの視点行列(→ `ViewState::viewMatrices`)と、
-  寸法の追従 + 履歴の無効化(→ 組み立て側)。ピック要求は `RenderSystem::TakePickRequest` で組み立てが取り出し、
+  寸法の追従 + 履歴の無効化(→ 組み立て側)。ピック要求は組み立てが取り出し(当初は `RenderSystem::TakePickRequest`。いまは `ViewportContext::TakePickRequest`)、
   `PickRequestFramePacket` に載せ、`RenderViewport` が `ViewState::picking` へ置く。scene は `RenderSystem::IsLiveScene` で生存と世代を確かめてから使う。
   `UiRenderer` は viewport のレジストリを持たない(`SetFramePackets`)。
   テスト: RenderIntegrationTests `FramePacket.*`(位相と連番 / view の入力だけで描く・行列の履歴・ピック・破棄済み scene)。
 - **段 1 の残り = 済(2026-11-15)**。
-  - キャプチャ要求: `UiRenderer::TakeViewportCaptureRequests` を組み立てが引き取り、`CaptureRequestFramePacket` へ。
+  - キャプチャ要求: 組み立てが引き取り、`CaptureRequestFramePacket` へ(当初は `UiRenderer::TakeViewportCaptureRequests`。
+    いまは `ViewportContext::TakeCaptureRequest` = 上の「要求と結果の置き場」)。
     描画はパケットの要求だけを見る(そのフレームに描かれなかった viewport の要求は捨てる)。
   - デバッグ線: `PublishDebugDraw` の公開値を、view が描くシーンごとに写す(`DebugLinesFramePacket`。scene ごとに 1 つ)。`RenderView::DebugLines()` 経由で `DebugDrawPass` が読む(シーンのキューを描画が読まない)。
   - ギズモ: `TransformGizmo::PublishDrawState` の公開値を `GizmoFramePacket` へ写し、`RenderView::GizmoDrawStateOrNull()` 経由で
@@ -880,12 +937,9 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
     組み立てが `TakePendingUpdate` で取り出して `SceneUpdateFramePacket` へ載せ、公開の直後に `ApplyFrameSceneUpdate` で適用して
     `CompleteUpdate` へ結果を返す(今は同じスレッド。重ねる段では描画の連鎖の先頭)。宛先の scene の生存と世代を確かめる。
     プレビュー・テスト・ツールは既定の `Immediate`(その場で適用)のまま。即時の適用箇所(破棄 / `Reset` / デストラクタ)は段 2 の対象。
-  - 結果の受け渡し: **`FrameResults` という 1 つの構造体にはしていない**。描画側が回収する配列とゲーム側が読む棚を分け、
-    フレーム駆動側が「描画が走っていない時」に明示的に渡す形にした: ピック = `RenderSystem::DeliverPickResults`
-    (`BeginRenderFrame` の直後)、キャプチャ = `UiRenderer::DeliverCompletedCaptures`(パケットの退役時)。
-    理由: 結果は読み戻しなので要求の数フレーム後に出る(パケット N の結果ではない)うえ、回収の位置が `BeginRenderFrame` の暫定位置
-    (tick の頭)に結び付いている。パケットの退役で一括して返す形にすると、ピックの結果が今より 1 フレーム遅れる。
-    回収を同期点へ寄せる段(§7-3 の 1 の残り)で、渡す点を 1 つにまとめて `FrameResults` にする。
+  - 結果の受け渡し: 当初は `FrameResults` にまとめず、ピック = `RenderSystem::DeliverPickResults`(`BeginRenderFrame` の直後)、
+    キャプチャ = `UiRenderer::DeliverCompletedCaptures`(パケットの退役時)の 2 点で渡していた。**2026-11-15 に `FrameResults` へまとめ、
+    渡す点を 1 つ(tick の頭)にした**(上の「要求と結果の置き場」)。結果は読み戻しなので要求の数フレーム後に出る(パケット N の結果ではない)。
   - テスト: RenderIntegrationTests `FramePacket.*`(型で作る・登録で封じる・退役で壊す・位相と連番 / view の入力だけで描く・行列の履歴・ピックの要求と結果の受け渡し・
     デバッグ線とギズモが入力の値だけから描かれる・破棄済み scene)、`RenderSceneBinder.DeferredFlushHandsTheUpdateToTheFramePacket`。
   - draw item は `UiRenderer` がウィンドウごとに持ったまま(UI の段で window の型へ)。
@@ -908,9 +962,18 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
     結線されたメッシュを見る必要がある(flush より前に置くと、ロード直後に何も待たずに明ける)。
   - 残る不純物: `ExtractFrame` の 1〜2 は「写すだけ」ではない(資産の解決・GPU 実体の生成・World の走査。§7-4 の段 2〜4 と
     `SkinFramePacket` で減らす)。画面フェードの更新はゲーム側の仕事。
-- **`PostProcessFramePacket` = 済(2026-11-15)**。ゲーム側(プレビュー窓・サムネイル)が `ViewState::postProcessBase` へ直接書いて
-  いたのをやめた。`RenderSystem::SetViewPostProcessBase` で値を渡し、`ExtractFrame` が取り出してパケットに載せ、`RenderViewport` が
-  `PostProcessSnapshot::CopyFrom`(Override フラグごとの写し。新設)で `ViewState` へ写す。届くのは変えたフレームだけ。
+- **`PostProcessFramePacket` = 済(2026-11-15)。入力として渡す**。
+  - 真実は view の持ち主の値(プレビュー窓の `State::postProcessBase`・サムネイルの `Stage::postProcessBase`)。`ViewportContext` は
+    視点と同じく、持ち主の値へのポインタだけを持つ(`SetPostProcessBase` / `PostProcessBase`。Engine は Renderer の型を持てない)。
+  - `ExtractFrame` は、基底を持つ view について**毎フレーム**、持ち主の今の値を `PostProcessSnapshot::CopyFrom`
+    (Override フラグごとの写し)でパケットへ写す。`RenderViewport` はパケットの値をそのまま解決の基底に使い、何も持ち越さない
+    (`ViewState::postProcessBase` は削除)。
+  - 最初の実装は「変えたフレームだけ置き、描画側が `ViewState` へ写して保持する」形だった(`RenderSystem::SetViewPostProcessBase` の棚から
+    取り出して消す)。これは入力を、写しの費用を理由に「描画側の状態への変更」へ作り替えた誤りで、真実がゲーム側から消える・
+    その view を描かないフレームに置くと取りこぼす、という歪みがあったのでやめた。
+  - **種類の見分け方**: 描画側が、その値から作った物(GPU の資源・保持型シーンの中身)をフレームをまたいで持ち続けるなら「変更」
+    (ちょうど 1 回届ける)、持ち続けないなら「入力」(毎フレーム今の値を届ける。真実はゲーム側)。入力が大きいことは種類を変える
+    理由にしない(重さは受け渡しの内側で減らす)。
 - **段 2(窓の外の適用をなくす)= 結線層の分は済(2026-11-15)**。
   - 破棄 / component の取り外しの通知(`OnEntityDestroyed` / `OnComponentRemoving` / `RemoveEntity`): 同期点の窓の中なら
     その場で解放する。**窓の外なら描画シーンへ書かず、次の `FlushChangedEntities` の先頭へ繰り延べる**(呼んだ直後から
@@ -980,6 +1043,16 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
   - **ImGui(コンソール・統計・デバッグ窓・窓ごとのフック)は描画の中で `NewFrame` → 構築 → 確定をしたまま**。構築をゲーム側へ移すには、
     OS メッセージの処理と描画(`UiApplication::Tick`)を分けること、確定した描画データの複製、動的フォントテクスチャの更新要求と
     その結果の書き戻しの受け渡しが要る。
+- **スキニングの入力は今フレームの値そのもの(2026-11-15 に直した)**。最初の実装の `SkinFrameEntry` は差分だった
+  (`lodChanged` + 切り替え用のマテリアル列・`setPalette = false` は「前の値のまま」)。結線層が「前に何を渡したか」
+  (`binding.lod` / `paletteDriven` / `slotMaterials`)を覚える形で、1 フレーム届かないと描画側とずれる = 入力の顔をした変更だった。
+  - いまの欄: `lod`(今フレームの LOD)・`posed`(ポーズの供給があるか)とパレット・量子化窓・境界。
+  - LOD の切り替えは `ApplySkinFrame` が描画側の今の LOD(`SkinnedInstance::lodIndex`)と比べて行う。マテリアルの結線は全 LOD で共有なので、
+    メッシュのインスタンスが持つ物(`MeshInstance::slotMaterials`)を使い回す(入力に載せない)。
+  - ポーズが止まった時の戻しは `SkinningFeature::ClearPalette`(描画側の `palettePosed` を見て、ポーズが入っている時だけ書く)。
+  - 結線層の `binding.lod` / `paletteDriven` / `slotMaterials` は削除。
+  - テスト: RendererTests `SkinFrameUpdate.EntriesAreThisFramesValues`(LOD を渡すだけで切り替わる・同じ値では切り替えが起きない・
+    ポーズなしで戻る・途中のフレームが届かなくても同じ結果)。
 - **段 4 のうちスキニング = 済(2026-11-15)/ 資産系は未着手**。
   - `SkinnedMeshBinder::BeginFrame` を「求める」と「書く」に分けた。結線層はパレット・量子化窓・境界・LOD を求めて `SkinFrameUpdate`
     (所有データだけ)へ積み、描画シーンへは書かない。書くのは `ApplySkinFrame`(Renderer。`SkinningFeature::BeginFrame` → LOD 切替 →

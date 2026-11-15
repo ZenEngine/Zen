@@ -1,5 +1,10 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/SkinFrameUpdate.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
@@ -24,6 +29,8 @@
 // パック済みソース頂点 → SkinningFeature(palette: joint0=identity / joint1=+X 平行移動)→
 // スキン済みバッファを読み戻し、CPU リファレンス(同じ量子化契約)と比較する。
 // 位置は ±1 格子(丸め差)、oct 法線は ±2、uv はビット一致を要求 = フォーマット契約の凍結。
+// SkinFrameUpdate.EntriesAreThisFramesValues: スキニングの毎フレームの入力(ApplySkinFrame)は今フレームの値そのもので、
+// LOD の切り替えとポーズの戻しは描画側の今の状態と比べて行う(前のフレームとの差を渡さない)。
 namespace zen::test
 {
 	namespace
@@ -275,5 +282,141 @@ namespace zen::test
 
 		feature.Release(handle);
 		resource.Destroy(*_device);
+	}
+
+	TEST(SkinFrameUpdate, EntriesAreThisFramesValues)
+	{
+		std::unique_ptr<rhi::Device> device{ rhi::CreateDevice(rhi::DeviceDesc{
+			.validationLevel = rhi::ValidationLevel::DebugLayer, .rootSignature = zen::MakeGlobalRootSignatureDesc() }) };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(device) };
+		rhi::Device& gpu{ system.GetDevice() };
+
+		// LOD0 = joint 2 つ、LOD1 = joint 1 つ(LOD で joint 集合が変わる)。
+		const SkinnedRenderMeshData lod0{ MakeTestMesh() };
+		SkinnedRenderMeshData lod1{ MakeTestMesh() };
+		lod1.skinJointPathHashes = { HashJointPath(u8"root") };
+		lod1.inverseBind.resize(12);
+		lod1.jointBounds = { 1.5f };
+		for (SkinWeight& weight : lod1.weights)
+		{
+			weight = SkinWeight{};
+			weight.joints[0] = 0;
+			weight.weights[0] = 65535;
+		}
+		SkinnedMeshRenderResource resource{ SkinnedMeshRenderResource::Create(gpu, system.GetUploads(), lod0, u8"SkinFrameLod0") };
+		ASSERT_TRUE(resource.IsValid());
+		resource.AddLod(gpu, system.GetUploads(), lod1.View(), 0.25f, u8"SkinFrameLod1");
+		ASSERT_EQ(resource.LodCount(), 2u);
+		{
+			RenderScene scene{ system };
+			MeshFeature& meshes{ scene.GetMeshFeature() };
+			SkinningFeature& skinning{ scene.GetSkinningFeature() };
+			MeshMaterialBinding material{};
+			material.paramOffset = 7; // LOD を切り替えても同じ結線が残ることの目印
+			MeshHandle mesh{};
+			SkinningHandle skin{};
+			{
+				const RenderSceneSyncWindowScope window{};
+				mesh = meshes.AcquireMesh(resource.Base(), { material }, Matrix44f::Identity);
+				skin = skinning.Acquire(&resource);
+			}
+
+			uint64_t frame{ 0 };
+			// 入力 1 フレームぶんを適用する(posed = ポーズの供給があるか。joint 数は LOD に合わせる)。
+			const auto apply = [&](const uint32_t lod, const bool posed)
+			{
+				system.BeginRenderFrame();
+				SkinFrameUpdate update{};
+				update.valid = true;
+				update.frameIndex = ++frame;
+				update.sceneEpoch = scene.Epoch();
+				SkinFrameEntry entry{};
+				entry.skinning = skin;
+				entry.mesh = mesh;
+				entry.lod = lod;
+				entry.posed = posed;
+				if (posed)
+				{
+					const uint32_t jointCount{ static_cast<uint32_t>(resource.LodSkinJointPathHashes(lod).size()) };
+					SkinningPaletteRecord record{};
+					record.rows[0] = record.rows[5] = record.rows[10] = 1.0f;
+					record.rows[3] = 1.0f; // +X 1 m
+					entry.paletteCount = jointCount;
+					update.palettes.assign(jointCount, record);
+				}
+				entry.windowCenter = entry.boundsCenter = Vector3f{ 0.0f, 1.0f, 0.0f };
+				entry.windowRadius = entry.boundsRadius = 2.0f;
+				update.entries.push_back(entry);
+				{
+					const RenderSceneSyncWindowScope window{};
+					EXPECT_TRUE(ApplySkinFrame(scene, update));
+				}
+				system.GetUploads().Flush();
+				system.EndRenderFrame();
+			};
+			const auto lodOf = [&]() { return skinning.GetInstance(skin)->lodIndex; };
+			const auto posedOf = [&]() { return skinning.GetInstance(skin)->palettePosed; };
+			const auto meshOf = [&]() { return meshes.TryGetInstance(mesh)->mesh; };
+
+			// LOD0 + ポーズあり。
+			apply(0, true);
+			EXPECT_EQ(lodOf(), 0u);
+			EXPECT_TRUE(posedOf());
+			EXPECT_EQ(meshOf(), &resource.Base());
+
+			// 「今フレームは LOD1」と渡すだけで、表示ジオメトリとスキニングが切り替わる(結線はそのまま)。
+			apply(1, true);
+			EXPECT_EQ(lodOf(), 1u);
+			EXPECT_EQ(meshOf(), &resource.LodBase(1));
+			ASSERT_EQ(meshes.TryGetInstance(mesh)->slotMaterials.size(), 1u);
+			EXPECT_EQ(meshes.TryGetInstance(mesh)->slotMaterials[0].paramOffset, 7u);
+
+			// 同じ値をもう 1 回渡しても、切り替えは起きない(入力は差分ではない)。
+			const uint64_t setMeshCalls{ meshes.SetMeshCallCount() };
+			apply(1, true);
+			EXPECT_EQ(lodOf(), 1u);
+			EXPECT_EQ(meshes.SetMeshCallCount(), setMeshCalls);
+
+			// ポーズの供給が止まった: 「ポーズなし」と渡すだけで、変形なしへ戻る。LOD も今フレームの値(0)へ戻る。
+			apply(0, false);
+			EXPECT_EQ(lodOf(), 0u);
+			EXPECT_FALSE(posedOf());
+			EXPECT_EQ(meshOf(), &resource.Base());
+
+			// ポーズなしを続けても何も起きない。途中のフレームが届かなくても、次の入力だけで正しい状態になる
+			// (LOD1 + ポーズあり → 次に届いたのが LOD0 + ポーズなし、でも結果は同じ)。
+			apply(0, false);
+			apply(1, true);
+			apply(0, false);
+			EXPECT_EQ(lodOf(), 0u);
+			EXPECT_FALSE(posedOf());
+
+			// 世代の違う入力(別の scene 宛て)は適用しない。
+			{
+				SkinFrameUpdate stale{};
+				stale.valid = true;
+				stale.frameIndex = ++frame;
+				stale.sceneEpoch = scene.Epoch() + 1;
+				const RenderSceneSyncWindowScope window{};
+				EXPECT_FALSE(ApplySkinFrame(scene, stale));
+			}
+
+			{
+				const RenderSceneSyncWindowScope window{};
+				skinning.Release(skin);
+				meshes.ReleaseMesh(mesh);
+			}
+			// scene が積んだ転送を、壊す前に流す。
+			system.BeginRenderFrame();
+			system.GetUploads().Flush();
+			system.EndRenderFrame();
+			gpu.WaitIdle();
+		}
+		resource.Destroy(gpu);
+		gpu.WaitIdle();
 	}
 }

@@ -18,6 +18,7 @@ namespace zen
 {
 	class TaskSystem;
 	class FrameHandoff;
+	struct FrameResults;
 	class RenderSystem;
 	class RenderScene;
 	class IViewportClient;
@@ -181,7 +182,7 @@ namespace zen
 		// フレームパケット(描画フレーム 1 回ぶんのゲーム側 → 描画側の受け渡し。RenderThread_WorldPartition_FastGeo_Review.md §7-5)。
 		std::unique_ptr<FrameHandoff> _frameHandoff{};
 		std::vector<ViewportDrawItem> _framePacketDrawItems{}; // 組み立ての作業領域(毎フレームの確保を避ける)
-		std::vector<ViewportId> _framePacketCaptureIds{};      // 同上(キャプチャ要求の宛先)
+		std::unique_ptr<FrameResults> _frameResults{};         // 描画側 → ゲーム側の結果を集める作業用(DeliverFrameResults)
 		/**
 		* **Extract**: ゲーム側 → 描画側の受け渡しを行う唯一の点(描画発行の直前)。保持型シーンへの変更(FlushChangedEntities)・
 		* 毎フレームの入力(スキニング)・フレームパケットの組み立てと公開・積まれた転送の submit をここで行う。
@@ -189,7 +190,13 @@ namespace zen
 		void ExtractFrame(float deltaSeconds, uint64_t renderFrameIndex, bool refreshViewFrameIndex);
 		/** OS メッセージのポンプと描画(公開済みのフレームパケットを消費する)。 */
 		void RenderPublishedFrame();
-		void RetireFramePacket();                    // 描画フレームが閉じた後: 描画側の参照を外して退役させる
+		/**
+		* 描画側が回収した結果(ピック・撮影)を集めて、宛先の ViewportContext へ配る。**描画側 → ゲーム側の結果が越える唯一の点**。
+		* 描画が走っていない時(tick の頭。重ねる段では同期点の頭)に 1 回呼ぶ。
+		*/
+		void DeliverFrameResults();
+		/** 描画フレームが閉じた後: 描画側の参照を外して退役させる。discard = 描かずに捨てる(終了時。未適用の変更があってもよい)。 */
+		void RetireFramePacket(bool discard = false);
 		// EditorWorld(authored)+ GameWorld(play 中のみ)を束ねる。描画アスペクト(scene/bridge/binding)は
 		// WorldRenderAttachment として各 World へ添付。現段階は GameWorld 未生成=Active は常に EditorWorld。
 		WorldContext _worldContext{};

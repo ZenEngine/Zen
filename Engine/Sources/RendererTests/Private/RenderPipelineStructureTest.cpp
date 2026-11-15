@@ -83,23 +83,11 @@ namespace zen::test
 			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false } };
 		EXPECT_TRUE(editorPipeline.SupportsPicking());
 
-		// ピックの要求は RenderSystem が預かり、フレームパケットの組み立てが viewport ごとに 1 回だけ取り出す(後勝ち)。
-		// view の状態へ置くのは RenderViewport(ピッキングを持たないパイプラインへの要求はそこで捨てる = FramePacketTest)。
-		const uint64_t viewportId{ 7 };
-		uint32_t x{ 0 };
-		uint32_t y{ 0 };
-		EXPECT_FALSE(system.TakePickRequest(viewportId, x, y)) << "要求していない";
-		system.RequestPick(viewportId, 3, 5);
-		system.RequestPick(viewportId, 4, 6); // 後勝ち
-		system.RequestPick(viewportId + 1, 9, 9); // 別の viewport 宛て
-		ASSERT_TRUE(system.TakePickRequest(viewportId, x, y));
-		EXPECT_EQ(x, 4u);
-		EXPECT_EQ(y, 6u);
-		EXPECT_FALSE(system.TakePickRequest(viewportId, x, y)) << "取り出した要求は残らない";
-		ASSERT_TRUE(system.TakePickRequest(viewportId + 1, x, y));
-		EXPECT_EQ(x, 9u);
-		uint32_t pickingId{ 0 };
-		EXPECT_FALSE(system.TryTakePickResult(viewportId, pickingId)) << "描いていないので結果はまだ無い";
+		// ピックの要求と結果のゲーム側の置き場は ViewportContext(RenderIntegrationTests の FrameResults.* / FramePacketTest)。
+		// 描画側が持つのは回収した結果だけ: 描いていなければ、引き取っても何も無い。
+		std::vector<RenderSystem::PickResult> harvested{};
+		system.TakeHarvestedPickResults(harvested);
+		EXPECT_TRUE(harvested.empty()) << "描いていないので結果はまだ無い";
 	}
 
 	TEST(RenderPipelineStructure, BranchFollowsViewMode)

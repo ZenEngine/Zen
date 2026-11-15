@@ -1030,7 +1030,7 @@ O3DE「Pass System」。
   `ctx.outputWidth/outputHeight` を使う。Exposure は内部解像度の SceneColor を測光する(両分岐で同じ入力)。
 - アップスケーラノードの契約: **AfterPostProcess 相・Main 分岐**で `Requires<SceneColor/SceneDepth/Velocity>` + `Produces<UpscaledColor>` +
   `ProvidesCapability<ITemporalJitterProvider>`、出力サイズは `ctx.outputWidth/outputHeight`。SceneColor を Modifies しない。
-- ピッキング: `RenderSystem::RequestPick(viewportId, x, y)` は出力解像度(マウス)座標。要求は view の状態(`ViewState::picking`)に置かれ、`PickingPass` が描画時に内部解像度へ写す(ID バッファは内部解像度)。ピッキングを持たないパイプライン(ゲーム view)への要求は捨てる。
+- ピッキング: `ViewportContext::RequestPick(x, y)` は出力解像度(マウス)座標。要求は Extract が `PickRequestFramePacket` へ移し、描画側で view の状態(`ViewState::picking`)に置かれ、`PickingPass` が描画時に内部解像度へ写す(ID バッファは内部解像度)。ピッキングを持たないパイプライン(ゲーム view)への要求は捨てる。
 - (旧: アップスケーラが `Modifies<SceneColor>` で出力解像度へ差し替える契約は 2026-09-22 に廃止。上記のとおり別成果で渡す。)
   BeforePostProcess でなく AfterPostProcess なのは、DOF/MB/Bloom の各パスが `view.Width()` = 内部解像度で確保するため
   (出力解像度ポストは将来課題。ポスト後の HDR を再構成する = ブルーム/ボケも蓄積対象になる)。

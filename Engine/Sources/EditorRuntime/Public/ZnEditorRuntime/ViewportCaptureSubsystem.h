@@ -28,7 +28,8 @@ namespace zen
 		ZEN_REFLECT_BODY()
 
 	public:
-		ViewportCaptureSubsystem(EditorEngine& editor, IViewportClient& mainViewport, TickScheduler& tickScheduler);
+		ViewportCaptureSubsystem(EditorEngine& editor, IViewportClient& mainViewport, ViewportContextRegistry& viewports,
+			TickScheduler& tickScheduler);
 		~ViewportCaptureSubsystem() override;
 
 		void DeclareDependencies(EditorSubsystemDependencyBuilder& builder) const override;
@@ -59,6 +60,7 @@ namespace zen
 		void Fail(const Request& request, const char8_t* reason);
 
 		IViewportClient& _mainViewport;
+		ViewportContextRegistry& _viewports; // 撮影の要求を置く先・結果を受け取る先(viewport ごと)
 		TickScheduler& _tickScheduler;
 		EditorLinkSubsystem* _link{ nullptr };
 		SceneViewportSubsystem* _panes{ nullptr }; // sessionId → viewport(Required 依存=初期化済み保証)

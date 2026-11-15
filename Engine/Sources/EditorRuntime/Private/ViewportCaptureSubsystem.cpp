@@ -9,6 +9,7 @@
 
 #include <ZnCore/Logging/Log.h>
 #include <ZnEngine/IViewportClient.h>
+#include <ZnEngine/ViewportContext.h>
 #include <ZnUi/UiApplication.h>
 #include <ZnUi/UiRenderer.h>
 
@@ -32,7 +33,7 @@ namespace zen
 	{
 		// BGRA8(rowPitch 詰め)→ RGB8 を、幅/高さの上限に収まる整数縮小率でボックスフィルタしながら詰める。
 		// 縮小率は ceil(max(w/maxW, h/maxH))(整数)。元が上限以下なら 1(=スウィズルのみ)。
-		void ToRgbDownscaled(const UiRenderer::ViewportCaptureResult& capture, const uint32_t maxWidth,
+		void ToRgbDownscaled(const ViewportCaptureResult& capture, const uint32_t maxWidth,
 			const uint32_t maxHeight, std::vector<uint8_t>& outRgb, uint32_t& outWidth, uint32_t& outHeight)
 		{
 			uint32_t factor{ 1 };
@@ -80,9 +81,10 @@ namespace zen
 	}
 
 	ViewportCaptureSubsystem::ViewportCaptureSubsystem(EditorEngine& editor, IViewportClient& mainViewport,
-		TickScheduler& tickScheduler)
+		ViewportContextRegistry& viewports, TickScheduler& tickScheduler)
 		: EditorSubsystem{ editor }
 		, _mainViewport{ mainViewport }
+		, _viewports{ viewports }
 		, _tickScheduler{ tickScheduler }
 	{
 	}
@@ -182,8 +184,18 @@ namespace zen
 						: u8"scene pane is not open (enable the viewport split, or check `zen viewport list`)");
 				return;
 			}
+			ViewportContext* const context{ _viewports.get(viewport) };
+			if (context == nullptr)
+			{
+				Fail(_current, u8"viewport is closed");
+				return;
+			}
 			_currentViewport = viewport;
-			renderer->RequestViewportCapture(viewport);
+			// 前の撮影(タイムアウト・取り消し)の結果がこの viewport に残っていれば捨てる(前の画像を今回の結果として受け取らない)。
+			for (ViewportCaptureResult stale{}; context->TryTakeCapture(stale);)
+			{
+			}
+			context->RequestCapture(); // 要求は viewport に置く。次の Extract が CaptureRequestFramePacket へ移す
 			ZEN_LOG(LogViewportCapture, Info, u8"viewport capture armed (request={Id}, viewport={Vp})",
 				_current.requestId, static_cast<uint64_t>(viewport.raw));
 			_phase = Phase::CaptureWait;
@@ -191,8 +203,9 @@ namespace zen
 			return;
 		}
 
-		UiRenderer::ViewportCaptureResult capture{};
-		if (!renderer->TryTakeViewportCapture(_currentViewport, capture))
+		ViewportCaptureResult capture{};
+		ViewportContext* const captureContext{ _viewports.get(_currentViewport) };
+		if (captureContext == nullptr || !captureContext->TryTakeCapture(capture))
 		{
 			if (_framesInPhase > kCaptureTimeoutFrames)
 			{

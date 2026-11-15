@@ -96,7 +96,7 @@ namespace zen
 			engineLoop.GetEditorWorld(), engineLoop.GetViewports(), engineLoop.GetClientList(),
 			engineLoop.GetTickScheduler());
 		editorEngine.RegisterSubsystem<EditorPickingSubsystem>(
-			engineLoop.GetRenderSystem(), renderBinding,
+			engineLoop.GetViewports(), renderBinding,
 			engineLoop.GetClientList(), engineLoop.GetTickScheduler());
 		// コンテンツブラウザからの D&D 中の配置プレビュー(ゴースト表示+接地平面レイ配置)。
 		// 描画反映は変更マーク → binder flush に一本化(binder への直接依存なし)。
@@ -131,7 +131,7 @@ namespace zen
 			engineLoop.GetViewports(), engineLoop.GetTickScheduler());
 		// viewport.screenshot(CaptureViewportMsg → メインビューポートのヘッドレス描画 → PNG → ReadyMsg)。
 		editorEngine.RegisterSubsystem<ViewportCaptureSubsystem>(
-			engineLoop.GetViewportClient(), engineLoop.GetTickScheduler());
+			engineLoop.GetViewportClient(), engineLoop.GetViewports(), engineLoop.GetTickScheduler());
 		// play/stop(実行/編集モード)の統括(policy)。機構(GameWorld 生成/複製/破棄)は EngineLoop 側。
 		// エディタ上のプレイ(PIE)の開始・停止を決める唯一の場所。
 		editorEngine.RegisterSubsystem<PlaySessionSubsystem>(engineLoop.GetTickScheduler());

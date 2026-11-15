@@ -402,7 +402,7 @@ public static async ZnTask Run(PlayTestContext ctx)
 |---|---|
 | テストの中でレベルを読み直すと、実行中のテスト自身が取り消される | `game.reset` は実行中のプレイテストを取り消す(`GameControlOperations.cpp` の reset 処理)。Play 停止は全 ZnTask を取り消す(`ScriptHost.cs`) |
 | 撮影を待つ間の時計が決まらない | 実効 Pause 中のフレームでは C# の ZnTask を進めない(`ScriptHost.cs` の非進行フレーム)。tick を進めて待てば、I/O の速さで撮影時の状態が変わる |
-| 撮影の取り消し後に、次のテストが前の画像を受け取りうる | 同じ viewport に未回収の撮影があると新しい要求を無視する(`UiRenderer::RequestViewportCapture`) |
+| 撮影の取り消し後に、次のテストが前の画像を受け取りうる | 同じ viewport に受け取っていない結果があると新しい要求を置かない(`ViewportContext::RequestCapture`)。読み戻し中の重ねての要求は描画側が捨てる。`ViewportCaptureSubsystem` は要求の前に、残っている結果を捨てる(読み戻し中だった前の撮影が後から届く場合は残る) |
 
 したがって PlayTest は **`game.reset` を呼ばない・撮らない**。最初のレベルは実行の前に決める(§9.4.3)。Play 中にレベルを替えるときは、
 ゲームと同じレベル遷移(`LevelTransition.md`。未実装)を通り、プレイテストはセッションの層にいるので遷移をまたいで生き残る(`LevelTransition.md` §10)。絵で確かめたいゲームプレイは

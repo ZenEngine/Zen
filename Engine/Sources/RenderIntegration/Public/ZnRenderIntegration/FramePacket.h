@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnEngine/CameraState.h>
+#include <ZnEngine/ViewportContext.h> // ViewportCaptureResult(結果の値)・ViewportContextRegistry(結果の配り先)
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -17,9 +18,10 @@
 #include <new>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 // 描画フレーム 1 回ぶんの、ゲーム側 → 描画側の受け渡し(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5)。
-//  - XxxFramePacket : 機能ごとの入力の型(固定の struct。名前と範囲を自分で宣言する)
+//  - XxxFramePacket : 機能ごとの型(固定の struct。名前・範囲・種類を自分で宣言する)
 //  - FramePacketSet : 1 フレームぶんの XxxFramePacket の入れ物(型で作る・型で引く)
 //  - FrameHandoff   : FramePacketSet の持ち主と位相(組み立て → 公開 → 退役)
 namespace zen
@@ -33,13 +35,44 @@ namespace zen
 	{
 		Frame, // フレームに 1 つ
 		View,  // viewport ごとに 1 つ
-		Scene, // RenderScene ごとに 1 つ
+		Scene, // RenderScene ごとに 1 つ(FrameSceneKey)
 		Window, // ウィンドウごとに 1 つ(FrameWindowKey)
+	};
+
+	/**
+	* XxxFramePacket の種類。**物の性質で決める**(渡し方の都合で決めない):
+	*  - Input  : そのフレームの値そのもの。真実はゲーム側にあり、毎フレーム今の値を置く。描画側は次のフレームへ持ち越さない
+	*             (持ち越すとしても、次の入力だけで正しい状態に戻れる)。1 フレーム届かなくても壊れない。
+	*  - Change : 描画側が保持している状態(保持型シーン・GPU の資源)への変更。**ちょうど 1 回、置いた順に適用する**。
+	*             適用したら FramePacketSet::MarkApplied で印を付ける。印の無いまま退役させるのは契約違反(状態がずれる)。
+	*  - Request: 1 回だけの依頼(ピック・撮影)。結果は別の道で戻る。描けなかったフレームでは落ちてよい。
+	* 見分け方: 「描画側が、その値から作った物をフレームをまたいで持ち続け、次の入力だけでは元に戻せないか」。はい = Change。
+	* 入力が大きいことは Change にする理由にならない(重さは受け渡しの内側で減らす)。
+	*/
+	enum class FramePacketKind : uint8_t
+	{
+		Input,
+		Change,
+		Request,
+	};
+
+	/**
+	* scene の識別(scene ごとの XxxFramePacket のキー)。値は RenderScene の世代(RenderScene::Epoch。プロセス内で一意・生成ごとに増える)。
+	* アドレスではない = 公開した後に scene が破棄され、同じアドレスに別の scene が作られても、前の scene 宛ての物を取り違えない。
+	* 描画側は、ViewFramePacket::sceneEpoch など手元の世代からそのまま作れる(scene のポインタを読まない)。0 = scene なし。
+	*/
+	struct FrameSceneKey final
+	{
+		uint64_t epoch{ 0 };
+		/** scene の世代からキーを作る(null は 0 = scene なし)。**生きている scene** のポインタを渡すこと。 */
+		[[nodiscard]] ZNRENDERINTEGRATION_API static FrameSceneKey Of(const RenderScene* scene) noexcept;
 	};
 
 	/**
 	* ウィンドウの識別(ウィンドウごとの XxxFramePacket のキー)。値はウィンドウのオブジェクトのアドレス(描画側は比べるだけで、
 	* 指す先を読まない)。結線層はウィンドウの型を知らないので、型の無いキーで受ける。
+	* ウィンドウには世代つきの id が無いので、いまはアドレスのまま(ウィンドウを閉じて同じアドレスに開き直すと取り違えうる。
+	* モデル A では公開から退役の間にウィンドウの生成・破棄が挟まらないので起きない。重ねる段で id を持たせる)。
 	*/
 	struct FrameWindowKey final
 	{
@@ -51,9 +84,10 @@ namespace zen
 	};
 
 	/**
-	* FramePacketSet に置ける型の条件: 自分の名前(キーと診断)と範囲を宣言していること。
+	* FramePacketSet に置ける型の条件: 自分の名前(キーと診断)・範囲・種類を宣言していること。
 	*   static constexpr const char8_t* kFramePacketName{ u8"GizmoFramePacket" };
 	*   static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
+	*   static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 	* 中央の一覧は無い(機能が自分の型を定義して置く)。同じ名前を別の型に付けてはいけない。
 	*/
 	template<class T>
@@ -61,6 +95,7 @@ namespace zen
 	{
 		{ T::kFramePacketName } -> std::convertible_to<const char8_t*>;
 		{ T::kScope } -> std::convertible_to<FramePacketScope>;
+		{ T::kKind } -> std::convertible_to<FramePacketKind>;
 	} && std::is_default_constructible_v<T> && std::is_destructible_v<T>;
 
 	namespace frame_packet_detail
@@ -71,8 +106,12 @@ namespace zen
 			Node* nextOfType{ nullptr };     // 同じ型の次(登録順)
 			Node* nextCreated{ nullptr };    // 作った順の逆(破棄用)
 			void (*destroy)(Node*){ nullptr };
-			uint64_t scopeKey{ 0 };          // Frame = 0 / View = ViewportId / Scene = RenderScene のアドレス / Window = FrameWindowKey
+			uint64_t scopeKey{ 0 };          // Frame = 0 / View = ViewportId / Scene = FrameSceneKey(世代)/ Window = FrameWindowKey
+			const char8_t* name{ nullptr };  // 型の名前(診断用)
+			FramePacketKind kind{ FramePacketKind::Input };
 			bool alive{ false };             // 本体のデストラクタをまだ呼んでいない
+			bool registered{ false };        // FramePacketSet に登録済み(Cancel した物は false のまま)
+			mutable bool applied{ false };   // Change だけ: 適用済みの印(FramePacketSet::MarkApplied)
 		};
 
 		template<class T>
@@ -162,6 +201,7 @@ namespace zen
 	* **1 フレームぶんの XxxFramePacket の入れ物**。同期点の後(描画発行の直前)にゲーム側が Create で置き、
 	* 公開の後は描画側が Find / All で読むだけ。描画フレームの完了(FrameHandoff::Retire)で中身を壊す(デストラクタを呼ぶ)。
 	* 規則: 置けるのは組み立て中だけ。登録した XxxFramePacket は変更しない。同じ型は範囲のキーごとに 1 つ。
+	* 種類が Change の物は、適用した側が MarkApplied で印を付ける。印の無い Change を残したまま退役させない。
 	*/
 	class ZNRENDERINTEGRATION_API FramePacketSet final
 	{
@@ -185,7 +225,7 @@ namespace zen
 		[[nodiscard]] FramePacketWriter<T> Create(const ViewportId viewport) { return CreateWithKey<T>(static_cast<uint64_t>(viewport)); }
 
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Scene)
-		[[nodiscard]] FramePacketWriter<T> Create(const RenderScene* const scene) { return CreateWithKey<T>(SceneKey(scene)); }
+		[[nodiscard]] FramePacketWriter<T> Create(const FrameSceneKey scene) { return CreateWithKey<T>(scene.epoch); }
 
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Window)
 		[[nodiscard]] FramePacketWriter<T> Create(const FrameWindowKey window) { return CreateWithKey<T>(window.value); }
@@ -198,7 +238,7 @@ namespace zen
 		[[nodiscard]] const T* Find(const ViewportId viewport) const noexcept { return FindWithKey<T>(static_cast<uint64_t>(viewport)); }
 
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Scene)
-		[[nodiscard]] const T* Find(const RenderScene* const scene) const noexcept { return FindWithKey<T>(SceneKey(scene)); }
+		[[nodiscard]] const T* Find(const FrameSceneKey scene) const noexcept { return FindWithKey<T>(scene.epoch); }
 
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Window)
 		[[nodiscard]] const T* Find(const FrameWindowKey window) const noexcept { return FindWithKey<T>(window.value); }
@@ -219,6 +259,27 @@ namespace zen
 			return Span<T>{ static_cast<T*>(Allocate(sizeof(T) * count, alignof(T))), count };
 		}
 
+		/**
+		* 変更(種類が Change の XxxFramePacket)を適用し終えた印を付ける。適用した側が呼ぶ(宛先が破棄済みで捨てた場合も
+		* 「処理した」として呼ぶ)。packet はこの入れ物から Find / All で引いた物であること。
+		*/
+		template<FramePacketType T> requires (T::kKind == FramePacketKind::Change)
+		void MarkApplied(const T& packet) const
+		{
+			for (const frame_packet_detail::Node* node{ FirstNode(KeyOf<T>()) }; node != nullptr; node = node->nextOfType)
+			{
+				if (&static_cast<const frame_packet_detail::NodeOf<T>*>(node)->packet == &packet)
+				{
+					node->applied = true;
+					return;
+				}
+			}
+			ZEN_ASSERT_MSG(false, u8"FramePacketSet::MarkApplied: この入れ物に登録されていない XxxFramePacket を渡した");
+		}
+
+		/** 登録済みの Change のうち、まだ適用の印が無い物の数(0 でなければ、このまま退役させると状態がずれる)。 */
+		[[nodiscard]] uint32_t UnappliedChangeCount() const noexcept;
+
 		/** いま置かれている XxxFramePacket の数と、アロケータから取ったバイト数(統計用)。 */
 		[[nodiscard]] uint32_t PacketCount() const noexcept { return _packetCount; }
 		[[nodiscard]] size_t AllocatedBytes() const noexcept { return _allocatedBytes; }
@@ -237,7 +298,6 @@ namespace zen
 
 		template<FramePacketType T>
 		[[nodiscard]] static constexpr uint64_t KeyOf() noexcept { return frame_packet_detail::HashName(T::kFramePacketName); }
-		[[nodiscard]] static uint64_t SceneKey(const RenderScene* const scene) noexcept { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(scene)); }
 
 		template<FramePacketType T>
 		[[nodiscard]] FramePacketWriter<T> CreateWithKey(const uint64_t scopeKey)
@@ -245,6 +305,8 @@ namespace zen
 			using NodeType = frame_packet_detail::NodeOf<T>;
 			NodeType* const node{ new (Allocate(sizeof(NodeType), alignof(NodeType))) NodeType{} };
 			node->scopeKey = scopeKey;
+			node->name = T::kFramePacketName;
+			node->kind = T::kKind;
 			node->destroy = [](frame_packet_detail::Node* const base) { static_cast<NodeType*>(base)->packet.~T(); };
 			TrackCreated(*node);
 			return FramePacketWriter<T>{ *this, *node };
@@ -301,6 +363,8 @@ namespace zen
 	*  - BeginBuild: 組み立て中の FramePacketSet を返す。公開中のまま呼んだら契約違反。
 	*  - Publish   : 書き込みを閉じる。以後は Published() で読むだけ。
 	*  - Retire    : 描画フレームが完了した(全窓の Execute と EndRenderFrame の後)。中身を壊し、LastCompletedPacketId が進む。
+	*                適用の印が無い Change が残っていたら契約違反(止める)。
+	*  - Discard   : 公開したフレームを**描かずに捨てる**(終了時など)。Change が未適用でも止めない(描画側の状態ごと捨てる時だけ使う)。
 	*/
 	class ZNRENDERINTEGRATION_API FrameHandoff final
 	{
@@ -315,6 +379,7 @@ namespace zen
 		/** 公開済みの FramePacketSet(組み立て中・退役後は null)。 */
 		[[nodiscard]] const FramePacketSet* Published() const noexcept;
 		void Retire();
+		void Discard();
 
 		/** 最後に退役したフレームの連番(0 = まだ無い)。「フレーム X を描画が使い終えたか」の判定に使う。 */
 		[[nodiscard]] uint64_t LastCompletedPacketId() const noexcept { return _lastCompletedPacketId; }
@@ -334,8 +399,8 @@ namespace zen
 	};
 
 	// ============================================================================================
-	// 機能ごとの入力(XxxFramePacket)。値だけを持つ: 描画はこれと描画側の状態(ViewState / パイプライン / RenderScene)
-	// だけを読み、ゲーム側のオブジェクト(ViewportContext 等)を読まない・書かない。
+	// 機能ごとの XxxFramePacket。値だけを持つ: 描画はこれと描画側の状態(ViewState / パイプライン / RenderScene)
+	// だけを読み、ゲーム側のオブジェクト(ViewportContext 等)を読まない・書かない。種類(kKind)は FramePacketKind の説明を参照。
 	// ============================================================================================
 
 	/**
@@ -346,6 +411,7 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"ViewFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::View };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		ViewportId viewport{};          // ViewState とパイプラインのキー
 		uint32_t outputWidth{ 0 };      // 出力(合成先の矩形)の寸法。内部解像度は描画側がここから決める
@@ -365,13 +431,17 @@ namespace zen
 	};
 
 	/**
-	* view のポストプロセスの基底の差し替え(viewport ごと。Override 付きの Params。例: プレビューの固定露出)。
-	* **変えたフレームだけ**置く(ある = 差し替え)。描画側が ViewState::postProcessBase へ写して保持する。
+	* view のポストプロセスの基底(viewport ごと。Override 付きの Params。例: プレビューの固定露出)。**入力**:
+	* 真実は view の持ち主の値(ViewportContext::PostProcessBase)で、基底を持つ view には毎フレームその写しを置く。
+	* 無い = その view に基底は無い。描画側はこの値から何も持ち越さない(ポストプロセスの解決は毎フレームやり直す)。
+	* ViewFramePacket の欄にしない理由: PostProcessSnapshot は作った時点で全 slot の値を確保する(ヒープ)。欄にすると、基底を持たない
+	* view(ほとんどの view)でも毎フレーム確保と破棄が走る。別の型にして「無い = 基底なし」を置かないことで表す。
 	*/
 	struct PostProcessFramePacket final
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"PostProcessFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::View };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		PostProcessSnapshot base{};
 	};
@@ -381,6 +451,7 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"PickRequestFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::View };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Request };
 
 		uint32_t x{ 0 };
 		uint32_t y{ 0 };
@@ -391,6 +462,7 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"CaptureRequestFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::View };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Request };
 	};
 
 	/** シーンのデバッグ線(scene ごと。同期点で公開された線分の写し。配列は FramePacketSet が持つ)。 */
@@ -398,37 +470,51 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"DebugLinesFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		Span<const DebugLineSegment> lines{};
 	};
 
-	/** ギズモの見た目(フレームに 1 つ。TransformGizmo::PublishDrawState の公開値の写し)。 */
+	/**
+	* ギズモの見た目(フレームに 1 つ。TransformGizmo::PublishDrawState の公開値の写し)。
+	* フレームに 1 つなのは、ギズモが「エディタの選択」に 1 つだからで、view や scene の物ではない(分割したどのペインにも同じ物が出る)。
+	* どの view に描くかは view の側が決める(パイプラインの desc.showGizmo。プレビュー窓とサムネイルは持たない)。
+	*/
 	struct GizmoFramePacket final
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"GizmoFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		GizmoDrawState state{};
 	};
 
-	/** 保持型シーンへの変更(scene ごと。結線層が同期点で積んだ所有 packet。§7-4)。描画の前に適用する。 */
+	/**
+	* 保持型シーンへの変更(scene ごと。結線層が同期点で積んだ所有 packet。§7-4)。**変更**: 描画の前に、ちょうど 1 回適用する
+	* (ApplyFrameSceneUpdate → FramePacketSet::MarkApplied)。いま載っているのはライトと解放だけで、ほかの種類(メッシュ・マテリアル等)は
+	* 結線層が同期点の中で直接書いている(移行の途中。最終形では全部がここを通り、適用は描画側の頭になる)。
+	*/
 	struct SceneUpdateFramePacket final
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"SceneUpdateFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
 
 		RenderScene* scene{ nullptr }; // 宛先(描画側の所有物。適用の前に生存と世代を確かめる)
 		RenderSceneUpdate update{};
 	};
 
 	/**
-	* スキニングの毎フレームの入力(scene ごと。結線層が同期点で求めたパレット・境界・LOD。§7-5 の段 4)。描画の前に
-	* ApplySkinFrame で書く。保持型シーンへの変更(SceneUpdateFramePacket)の**後**に適用する(新しく足されたスキンメッシュを先に作る)。
+	* スキニングの毎フレームの入力(scene ごと。結線層が同期点で求めたパレット・境界・LOD。§7-5 の段 4)。**入力**:
+	* どの値も今フレームの値そのもので、前のフレームとの差ではない(LOD の切り替え・ポーズが止まった時の戻しは、
+	* ApplySkinFrame が描画側の今の状態と比べて行う)。描画の前に ApplySkinFrame で書く。保持型シーンへの変更
+	* (SceneUpdateFramePacket)の**後**に適用する(新しく足されたスキンメッシュを先に作る)。
 	*/
 	struct SkinFramePacket final
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"SkinFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		RenderScene* scene{ nullptr }; // 宛先(描画側の所有物。適用の前に生存と世代を確かめる)
 		SkinFrameUpdate update{};
@@ -440,4 +526,43 @@ namespace zen
 	*/
 	[[nodiscard]] ZNRENDERINTEGRATION_API RenderSceneUpdateResult ApplyFrameSceneUpdate(
 		const RenderSystem& system, const SceneUpdateFramePacket& sceneUpdate);
+
+	// ============================================================================================
+	// 描画側 → ゲーム側の結果(要求への返事)。フレームパケットの逆向き。
+	//  - 描画側は、GPU の完了した読み戻しを自分の中に回収しておく(ピック = RenderSystem、撮影 = UiRenderer)。
+	//  - フレーム駆動側が、**描画の走っていない 1 点**で回収済みの分を FrameResults に集め(CollectPickResults など)、
+	//    DeliverFrameResults で宛先の ViewportContext へ配る。結果が描画側からゲーム側へ越えるのはここだけ。
+	//  - 要求した側は ViewportContext::TryTakePickResult / TryTakeCapture で受け取る(要求も ViewportContext に置く)。
+	// ============================================================================================
+	struct FrameResults final
+	{
+		struct Pick final
+		{
+			ViewportId viewport{};
+			uint32_t pickingId{ 0 }; // 0 = 何もない場所
+		};
+		struct Capture final
+		{
+			ViewportId viewport{};
+			ViewportCaptureResult result{};
+		};
+		std::vector<Pick> picks{};
+		std::vector<Capture> captures{};
+
+		[[nodiscard]] bool IsEmpty() const noexcept { return picks.empty() && captures.empty(); }
+		void Clear() noexcept
+		{
+			picks.clear();
+			captures.clear();
+		}
+	};
+
+	/** 描画側(RenderSystem)が回収したピックの結果を results へ移す。描画が走っていない時に、フレーム駆動側が呼ぶ。 */
+	ZNRENDERINTEGRATION_API void CollectPickResults(RenderSystem& system, FrameResults& results);
+
+	/**
+	* 集めた結果を宛先の ViewportContext へ配り、results を空にする。宛先の viewport がもう無い結果は捨てる
+	* (閉じた viewport 宛て。ViewportId は世代つきなので、同じ枠を使い回した別の viewport へは届かない)。戻り値 = 配った数。
+	*/
+	ZNRENDERINTEGRATION_API uint32_t DeliverFrameResults(FrameResults& results, ViewportContextRegistry& viewports);
 }

@@ -42,6 +42,7 @@ namespace zen
 		uint8_t curIndex{ 0 };            // ping-pong(BeginFrame で flip)
 		bool firstFrame{ true };          // prev 未確定 = prev として cur を提出する(LOD 切替でも立て直す)
 		bool paletteValid{ false };       // SetPalette 済み(未設定はバインドポーズ=identity で埋め済み)
+		bool palettePosed{ false };       // palette 区画にポーズが入っている(SetPalette で立ち、ClearPalette で落ちる)
 		// レイトレースの BLAS(AcquireRayTracingBlas が初めて求められたときに作る。更新可能 = 毎フレーム refit)。
 		// LOD 切替で頂点数・インデックスが変わるので作り直す。
 		rhi::AccelStructHandle rayTracingBlas{};
@@ -84,6 +85,11 @@ namespace zen
 
 		/** palette(row-major 3x4 × jointCount)を設定する(毎フレーム。単位は m・シーングローバル)。 */
 		void SetPalette(SkinningHandle handle, Span<const SkinningPaletteRecord> palette);
+		/**
+		* palette を「変形なし」(identity)へ戻す。ポーズの供給が無いフレームに呼ぶ(SetPalette は永続なので、戻さないと
+		* 最後のポーズで固まる)。既に変形なしなら何もしない = 毎フレーム呼んでよい。区画全体(全 LOD の最大 joint 数)を戻す。
+		*/
+		void ClearPalette(SkinningHandle handle);
 
 		/**
 		* 今フレームのポーズ境界(ローカル球)から cur バッファの dst 量子化窓を張り直す

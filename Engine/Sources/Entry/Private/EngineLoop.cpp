@@ -2183,8 +2183,8 @@ namespace zen
 			{
 				_renderSystem->BeginRenderFrame();
 			}
-			// 描画側が回収した結果(ピック)をゲーム側の棚へ渡す。描画側 → ゲーム側が越える点(描画は走っていない)。
-			_renderSystem->DeliverPickResults();
+			// 描画側が回収した結果(ピック・撮影)を宛先の ViewportContext へ配る。描画側 → ゲーム側が越える唯一の点(描画は走っていない)。
+			DeliverFrameResults();
 		}
 		// 描画フレーム番号(view.FrameIndex / 履歴パリティ / readback リング / binder の BeginFrame が使う系列)。
 		// sim フレーム番号(_frameCount = tick 数)とは別系列: 描画を発行しなかった tick では進まない。
@@ -2515,15 +2515,19 @@ namespace zen
 				width = context->GetViewport().Width() / 2;
 				height = context->GetViewport().Height() / 2;
 			}
-			// 要求は RenderSystem の受け渡し口へ(描画側がメインビューポートを描く直前に引き取る)。
-			_renderSystem->RequestPick(static_cast<uint64_t>(_mainViewportId), width, height);
+			// 要求は viewport(ゲーム側)に置く。次の Extract が PickRequestFramePacket へ移す。
+			if (ViewportContext* const context{ _viewports.get(_mainViewportId) })
+			{
+				context->RequestPick(width, height);
+			}
 			ZEN_LOG(LogEngineLoop, Info, u8"[PickDiag] フレーム {Frame} で中央へピック要求", _frameCount);
 		}
 		// 診断の結果受け取り(要求の往復 = 受け渡し口 → 描画 → readback → 受け渡し口 を 1 本で確認できる)。
 		if (_pickFrame != 0 && _frameCount > _pickFrame && _renderSystem)
 		{
 			uint32_t pickingId{ 0 };
-			if (_renderSystem->TryTakePickResult(static_cast<uint64_t>(_mainViewportId), pickingId))
+			ViewportContext* const pickContext{ _viewports.get(_mainViewportId) };
+			if (pickContext != nullptr && pickContext->TryTakePickResult(pickingId))
 			{
 				uint64_t entityRaw{ 0 };
 				if (WorldRenderAttachment* render{ _worldContext.Active().Subsystems().Get<WorldRenderAttachment>() })
@@ -2564,7 +2568,8 @@ namespace zen
 		if (consumedDeferred)
 		{
 			RenderPublishedFrame();
-			RetireFramePacket();
+			// 描画側が描画フレームを閉じていない = 描いていない(終了要求)。その場合は退役ではなく、描かずに捨てる。
+			RetireFramePacket(/*discard=*/_renderSystem && _renderSystem->IsInRenderFrame());
 			// 次の描画フレームを開く(このあとの Extract が積む転送・スキニングの入力は、次に描くフレームのもの)。
 			if (_renderSystem && !_renderSystem->IsInRenderFrame())
 			{
@@ -2741,11 +2746,14 @@ namespace zen
 		// 検証モードでは閉じない・退役させない(公開したパケットと開いた描画フレームを次の tick へ持ち越す)。
 		if (!deferConsume)
 		{
-			if (_renderSystem && _renderSystem->IsInRenderFrame())
+			// 描画側が閉じていない = このフレームは描いていない。描画側で適用する変更(フォントアトラス)が未適用のまま残るので、
+			// 退役ではなく「描かずに捨てる」にする(起きるのは終了要求の tick だけ = 描画側の状態ごと捨てる)。
+			const bool notDrawn{ _renderSystem && _renderSystem->IsInRenderFrame() };
+			if (notDrawn)
 			{
 				_renderSystem->EndRenderFrame();
 			}
-			RetireFramePacket(); // 描画フレームは閉じている = 描画はもうパケットを読まない
+			RetireFramePacket(/*discard=*/notDrawn); // 描画フレームは閉じている = 描画はもうパケットを読まない
 		}
 		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
 		// 描画の CPU 内訳(stats.RenderPhases。Render 位相の中身。Docs/Design/RenderPhaseStats.md)も同じフレーム境界で締める。
@@ -2883,7 +2891,7 @@ namespace zen
 			RenderSceneUpdate update{};
 			if (attachment->Binding().TakePendingUpdate(update))
 			{
-				FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(&attachment->Scene()) };
+				FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&attachment->Scene())) };
 				sceneUpdate->scene = &attachment->Scene();
 				sceneUpdate->update = std::move(update);
 				updateBinders[updateCount] = &attachment->Binding();
@@ -2904,7 +2912,7 @@ namespace zen
 			SkinFrameUpdate skinFrame{};
 			if (skinAttachment->Binding().TakePendingSkinFrame(skinFrame))
 			{
-				FramePacketWriter<SkinFramePacket> skin{ packets.Create<SkinFramePacket>(&skinAttachment->Scene()) };
+				FramePacketWriter<SkinFramePacket> skin{ packets.Create<SkinFramePacket>(FrameSceneKey::Of(&skinAttachment->Scene())) };
 				skin->scene = &skinAttachment->Scene();
 				skin->update = std::move(skinFrame);
 				skinScene = &skinAttachment->Scene();
@@ -2913,13 +2921,6 @@ namespace zen
 
 		// ギズモの見た目(PreDraw の PublishDrawState の公開値)。
 		packets.Create<GizmoFramePacket>()->state = TransformGizmo::Get().PublishedDrawState();
-
-		// キャプチャの要求(サムネイル・viewport の撮影)。
-		_framePacketCaptureIds.clear();
-		if (renderer != nullptr)
-		{
-			renderer->TakeViewportCaptureRequests(_framePacketCaptureIds);
-		}
 
 		// view ごとの入力: 全 viewport の今の視点・設定・時刻・scene と、追従後の寸法・履歴の世代を値で写す。
 		// 以後、描画(RenderViewport)はこの値だけを読む = client の CameraState / Settings() を描画中に覗かない。
@@ -2951,26 +2952,27 @@ namespace zen
 			}
 			context.NoteSubmittedCamera(camera); // ゲーム側の控え(画面に出ている絵と同じカメラで解く入力処理用)
 
-			// ポストプロセスの基底(変えたフレームだけ)。
-			if (_renderSystem && _renderSystem->HasPendingViewPostProcessBase(static_cast<uint64_t>(context.Id())))
+			// ポストプロセスの基底(基底を持つ view だけ。毎フレーム、持ち主の今の値を写す = 入力。描画側は持ち越さない)。
+			if (const PostProcessSnapshot* const base{ context.PostProcessBase() })
 			{
 				FramePacketWriter<PostProcessFramePacket> postProcess{ packets.Create<PostProcessFramePacket>(context.Id()) };
-				(void)_renderSystem->TakeViewPostProcessBase(static_cast<uint64_t>(context.Id()), postProcess->base);
+				postProcess->base.CopyFrom(*base);
 			}
 			uint32_t pickX{ 0 };
 			uint32_t pickY{ 0 };
-			if (_renderSystem && _renderSystem->TakePickRequest(static_cast<uint64_t>(context.Id()), pickX, pickY))
+			// 要求(ピック・撮影): viewport に置かれた未処理の要求を、要求のフレームパケットへ移す。
+			if (context.TakePickRequest(pickX, pickY))
 			{
 				FramePacketWriter<PickRequestFramePacket> pick{ packets.Create<PickRequestFramePacket>(context.Id()) };
 				pick->x = pickX;
 				pick->y = pickY;
 			}
-			if (std::find(_framePacketCaptureIds.begin(), _framePacketCaptureIds.end(), context.Id()) != _framePacketCaptureIds.end())
+			if (context.TakeCaptureRequest())
 			{
 				packets.Create<CaptureRequestFramePacket>(context.Id()).Register();
 			}
 			// デバッグ線: view が描くシーンごとに 1 回だけ、公開済みの線分(上の PublishDebugDraw)を写す。
-			if (scene != nullptr && packets.Find<DebugLinesFramePacket>(scene) == nullptr)
+			if (scene != nullptr && packets.Find<DebugLinesFramePacket>(FrameSceneKey::Of(scene)) == nullptr)
 			{
 				const TArray<DebugLineSegment>& published{ scene->DebugLines().PublishedSegments() };
 				const Span<DebugLineSegment> copy{ packets.AllocateArray<DebugLineSegment>(published.Num()) };
@@ -2978,7 +2980,7 @@ namespace zen
 				{
 					new (&copy[i]) DebugLineSegment{ published[static_cast<TArray<DebugLineSegment>::SizeType>(i)] };
 				}
-				packets.Create<DebugLinesFramePacket>(scene)->lines = Span<const DebugLineSegment>{ copy.data(), copy.size() };
+				packets.Create<DebugLinesFramePacket>(FrameSceneKey::Of(scene))->lines = Span<const DebugLineSegment>{ copy.data(), copy.size() };
 			}
 		}
 
@@ -3002,15 +3004,16 @@ namespace zen
 			const RenderSceneSyncWindowScope applyWindow{};
 			for (size_t i{ 0 }; i < updateCount; ++i)
 			{
-				const SceneUpdateFramePacket* const sceneUpdate{ published->Find<SceneUpdateFramePacket>(updateScenes[i]) };
+				const SceneUpdateFramePacket* const sceneUpdate{ published->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(updateScenes[i])) };
 				updateBinders[i]->CompleteUpdate(ApplyFrameSceneUpdate(*_renderSystem, *sceneUpdate));
+				published->MarkApplied(*sceneUpdate); // 変更は「ちょうど 1 回適用」の印を付ける(宛先が破棄済みで捨てた場合も処理済み)
 			}
 		}
 
 		// スキニングの入力を書く(scene の更新の後 = 今フレームに足されたスキンメッシュは作られている)。
 		if (_renderSystem && skinScene != nullptr)
 		{
-			const SkinFramePacket* const skin{ published->Find<SkinFramePacket>(skinScene) };
+			const SkinFramePacket* const skin{ published->Find<SkinFramePacket>(FrameSceneKey::Of(skinScene)) };
 			if (skin != nullptr && skin->scene != nullptr && _renderSystem->IsLiveScene(skin->scene, skin->update.sceneEpoch))
 			{
 				const RenderSceneSyncWindowScope applyWindow{};
@@ -3033,7 +3036,24 @@ namespace zen
 		}
 	}
 
-	void EngineLoop::RetireFramePacket()
+	void EngineLoop::DeliverFrameResults()
+	{
+		if (!_frameResults)
+		{
+			_frameResults = std::make_unique<FrameResults>();
+		}
+		if (_renderSystem)
+		{
+			CollectPickResults(*_renderSystem, *_frameResults);
+		}
+		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			renderer->CollectCaptureResults(*_frameResults);
+		}
+		(void)zen::DeliverFrameResults(*_frameResults, _viewports); // 宛先の viewport がもう無い結果は捨てる
+	}
+
+	void EngineLoop::RetireFramePacket(const bool discard)
 	{
 		if (!_frameHandoff || _frameHandoff->Published() == nullptr)
 		{
@@ -3042,10 +3062,15 @@ namespace zen
 		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{
 			renderer->SetFramePackets(nullptr);
-			// 描画側が回収した結果(キャプチャ)をゲーム側の棚へ渡す。描画側 → ゲーム側が越える点(描画フレームは閉じている)。
-			renderer->DeliverCompletedCaptures();
 		}
-		_frameHandoff->Retire();
+		if (discard)
+		{
+			_frameHandoff->Discard(); // 描かずに捨てる(終了時)。未適用の変更は描画側の状態ごと捨てる
+		}
+		else
+		{
+			_frameHandoff->Retire();
+		}
 		// 描画はフレームの入力を読み終えた = 溜めた CVar の書き込みを積んだ順に適用する(変更通知もここで飛ぶ)。
 		ConsoleRegistry::Get().FlushDeferredWrites();
 	}
@@ -3083,11 +3108,12 @@ namespace zen
 	void EngineLoop::Shutdown()
 	{
 		GCVarSetRes.SetOnChanged({}); // this を捕まえた通知を外す(CVar は静的寿命)
-		// 検証モード(r.FramePacket.DeferConsume)で持ち越した分を畳む: 公開したまま消費していないパケットを退役させ、
+		// 検証モード(r.FramePacket.DeferConsume)で持ち越した分を畳む: 公開したまま消費していないパケットを捨て、
 		// 開いたままの描画フレームを閉じる(以降の破棄が「描画フレームの外」で行われる前提を保つ)。
+		// 描いていないフレームなので、描画側で適用する変更(フォントアトラス)は未適用のまま = Retire ではなく Discard。
 		if (_frameHandoff && _frameHandoff->Published() != nullptr)
 		{
-			RetireFramePacket();
+			RetireFramePacket(/*discard=*/true);
 		}
 		if (_renderSystem && _renderSystem->IsInRenderFrame())
 		{

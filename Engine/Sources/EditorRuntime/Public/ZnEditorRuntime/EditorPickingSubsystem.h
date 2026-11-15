@@ -2,6 +2,7 @@
 #include <ZnEditorRuntime/EditorRuntimeApi.h>
 #include <ZnEditorRuntime/EditorSubsystem.h>
 #include <ZnEngine/Tick/TickScheduler.h>
+#include <ZnEngine/ViewportId.h>
 
 #include <cstdint>
 
@@ -27,7 +28,7 @@ namespace zen
 	{
 		ZEN_REFLECT_BODY()
 	public:
-		EditorPickingSubsystem(EditorEngine& editor, RenderSystem& renderSystem,
+		EditorPickingSubsystem(EditorEngine& editor, ViewportContextRegistry& viewports,
 			RenderSceneBinder& renderBinding, ViewportClientList& viewportClients, TickScheduler& tickScheduler);
 		~EditorPickingSubsystem() override;
 
@@ -38,7 +39,7 @@ namespace zen
 	private:
 		void BridgePicking(const TickInfo& info); // PreRender: 要求発行 + 完了結果の送信
 
-		RenderSystem& _renderSystem;
+		ViewportContextRegistry& _viewports; // ピックの要求を置く先・結果を受け取る先(viewport ごと)
 		RenderSceneBinder& _renderBinding; // pickingId → native EntityHandle の解決
 		ViewportClientList& _viewportClients; // 全ペインの client(pending 要求の消費対象)
 		TickScheduler& _tickScheduler;

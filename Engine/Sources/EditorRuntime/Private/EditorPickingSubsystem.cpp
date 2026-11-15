@@ -9,7 +9,7 @@
 #include <ZnEditorRuntime/ComponentEditVisualizerSubsystem.h>
 #include <ZnEngine/IViewportClient.h>
 #include <ZnEngine/ViewportClientList.h>
-#include <ZnRenderer/RenderSystem.h>
+#include <ZnEngine/ViewportContext.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 
 #include <cmath>
@@ -21,10 +21,10 @@ namespace zen
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogEditorPicking, Info, All);
 	}
 
-	EditorPickingSubsystem::EditorPickingSubsystem(EditorEngine& editor, RenderSystem& renderSystem,
+	EditorPickingSubsystem::EditorPickingSubsystem(EditorEngine& editor, ViewportContextRegistry& viewports,
 		RenderSceneBinder& renderBinding, ViewportClientList& viewportClients, TickScheduler& tickScheduler)
 		: EditorSubsystem{ editor }
-		, _renderSystem{ renderSystem }
+		, _viewports{ viewports }
 		, _renderBinding{ renderBinding }
 		, _viewportClients{ viewportClients }
 		, _tickScheduler{ tickScheduler }
@@ -145,9 +145,9 @@ namespace zen
 			uint32_t pickX{ 0 };
 			uint32_t pickY{ 0 };
 			uint8_t pickModifiers{ 0 };
-			// 要求と結果は RenderSystem の受け渡し口を通す(描画側の所有物である RenderPipeline を直接呼ばない)。
-			// 要求は次にその viewport を描く時に描画側が引き取り、結果は描画フレームの先頭で回収されてここへ届く。
-			const uint64_t pickViewport{ static_cast<uint64_t>(client.Viewport()) };
+			// 要求と結果は viewport(ViewportContext)に置く(描画側の所有物を直接呼ばない)。
+			// 要求は次の Extract がフレームパケットへ移し、結果は描画側が回収した後、フレーム駆動側が tick の頭でここへ配る。
+			ViewportContext* const pickContext{ _viewports.get(client.Viewport()) };
 			if (client.TryConsumePendingPick(pickX, pickY, pickModifiers))
 			{
 				if (_componentEdit != nullptr
@@ -159,13 +159,16 @@ namespace zen
 				else
 				{
 					_pendingPickModifiers = pickModifiers; // 結果送信時に添える(同時 in-flight は直近優先で十分)
-					_renderSystem.RequestPick(pickViewport, pickX, pickY);
+					if (pickContext != nullptr)
+					{
+						pickContext->RequestPick(pickX, pickY);
+					}
 					ZEN_LOG(LogEditorPicking, Info, u8"[Pick] 要求 ({X}, {Y}) mods={Mods}", pickX, pickY, pickModifiers);
 				}
 			}
 
 			uint32_t pickingId{ 0 };
-			if (_renderSystem.TryTakePickResult(pickViewport, pickingId))
+			if (pickContext != nullptr && pickContext->TryTakePickResult(pickingId))
 			{
 				// pickingId → native EntityHandle → エディタ採番 id へ越境変換して返す
 				// (エディタは自分の id 空間でしか Entity を引けない)。0 = 何もない場所(エディタ側で選択解除)。

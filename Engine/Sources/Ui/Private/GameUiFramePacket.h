@@ -18,6 +18,7 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"GameUiFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Window };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 
 		Span<const ui::UiVertex> vertices{};
 		Span<const uint32_t> indices{};
@@ -37,7 +38,8 @@ namespace zen
 	};
 
 	/**
-	* ゲーム UI のフォントアトラス(FreeType)の変更(フレームに 1 つ)。**変わったフレームだけ**置く。
+	* ゲーム UI のフォントアトラス(FreeType)の変更(フレームに 1 つ)。**変更**: 変わったフレームだけ置き、描画側がちょうど 1 回
+	* GPU テクスチャへ反映する(UiRenderer::BeginFrame → FramePacketSet::MarkApplied)。
 	* ゲーム側のアトラス(CPU 側の真実。グリフが足されると書き換わる)のうち、まだ描画側へ渡していないページと書き換わったページの
 	* 画素を値で写したもの。描画側(UiFontAtlasUploader)はこれだけを読んで GPU テクスチャを作る / 更新する
 	* = 描画中にゲーム側が次のフレームのグリフを足しても、読んでいる画素は変わらない。
@@ -46,6 +48,7 @@ namespace zen
 	{
 		static constexpr const char8_t* kFramePacketName{ u8"UiFontAtlasFramePacket" };
 		static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
+		static constexpr FramePacketKind kKind{ FramePacketKind::Change }; // GPU のテクスチャ(描画側が保持)を更新する
 
 		Span<const UiFontAtlasPageUpdate> pages{};
 	};

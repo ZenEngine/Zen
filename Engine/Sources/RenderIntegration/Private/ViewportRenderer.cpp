@@ -147,13 +147,10 @@ namespace zen
 		// → Scene の Volume 群(カメラ位置で距離 × Weight × Priority)→ カメラ層(この view の出どころ Entity)→ 開発用 CVar。
 		// 描画はこの解決結果だけを読む(RenderView が指す。次の同期点まで不変)。ビュー定数(露出)が読むので、その前に解決する。
 		{
-			// 基底の差し替え(ゲーム側が変えたフレームだけ届く)。描画側の状態へ写して、以後のフレームもこれを使う。
-			if (const PostProcessFramePacket* const postProcess{ packets.Find<PostProcessFramePacket>(input.viewport) })
-			{
-				viewState.postProcessBase.CopyFrom(postProcess->base);
-			}
+			// 基底はこのフレームの入力(基底を持つ view には毎フレーム届く。無い = 基底なし)。描画側は持ち越さない。
+			const PostProcessFramePacket* const postProcess{ packets.Find<PostProcessFramePacket>(input.viewport) };
 			PostProcessResolveInputs resolveInputs{};
-			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
+			resolveInputs.base = postProcess != nullptr ? &postProcess->base : nullptr;
 			resolveInputs.scene = scene != nullptr ? &scene->GetPostProcessVolumeFeature() : nullptr;
 			resolveInputs.hasPosition = inputCamera != nullptr;
 			if (inputCamera != nullptr)
@@ -262,8 +259,9 @@ namespace zen
 		}
 		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
 		// デバッグ線とギズモの見た目もフレームパケットの値(描画はシーンのキューやグローバルのギズモを読まない)。
-		// デバッグ線はそのシーンのもの(scene で引く)。scene を使わない(無い / 破棄済み)ときは描かない。
-		const DebugLinesFramePacket* const debugLines{ scene != nullptr ? packets.Find<DebugLinesFramePacket>(scene) : nullptr };
+		// デバッグ線はそのシーンのもの(入力の scene の世代で引く。ポインタは読まない)。scene を使わない(無い / 破棄済み)ときは描かない。
+		const DebugLinesFramePacket* const debugLines{ scene != nullptr
+			? packets.Find<DebugLinesFramePacket>(FrameSceneKey{ input.sceneEpoch }) : nullptr };
 		view.SetDebugLines(debugLines != nullptr ? debugLines->lines : Span<const DebugLineSegment>{});
 		const GizmoFramePacket* const gizmo{ packets.Find<GizmoFramePacket>() };
 		view.SetGizmoDrawState(gizmo != nullptr ? &gizmo->state : nullptr);

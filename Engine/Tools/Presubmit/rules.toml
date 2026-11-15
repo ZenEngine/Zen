@@ -22,6 +22,8 @@ exclude = [
     "Engine/Intermediate/**",
     "Saved/**",
     ".codex-build/**",
+    # 作業用の置き場(調査・計測の出力、取得した資料、uv のキャッシュ。git 管理外)。マシンの絶対パスを含む生成物が入る。
+    "tmp/**",
     # 規則の例(違反の見本)を中身に持つので、自分自身は検査しない。
     "Engine/Tools/Presubmit/rules.toml",
     "Engine/Tools/Presubmit/test_presubmit.py",

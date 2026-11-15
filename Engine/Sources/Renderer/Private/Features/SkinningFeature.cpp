@@ -231,6 +231,26 @@ namespace zen
 			_palettes.Set(instance->paletteOffset + joint, palette[joint]);
 		}
 		instance->paletteValid = true;
+		instance->palettePosed = true;
+	}
+
+	void SkinningFeature::ClearPalette(const SkinningHandle handle)
+	{
+		SkinnedInstance* instance{ _instances.get(handle) };
+		if (instance == nullptr || !instance->palettePosed)
+		{
+			return;
+		}
+		SkinningPaletteRecord identity{};
+		identity.rows[0] = 1.0f;
+		identity.rows[5] = 1.0f;
+		identity.rows[10] = 1.0f;
+		for (uint32_t joint = 0; joint < instance->paletteCapacity; ++joint)
+		{
+			_palettes.Set(instance->paletteOffset + joint, identity);
+		}
+		instance->paletteValid = true;
+		instance->palettePosed = false;
 	}
 
 	void SkinningFeature::SetFrameBounds(const SkinningHandle handle,

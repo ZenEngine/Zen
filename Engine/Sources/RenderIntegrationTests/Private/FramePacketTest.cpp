@@ -2,14 +2,18 @@
 //  - FramePacketSet: 型で作る → 書ける間だけのハンドル → 登録で封じる。範囲(フレーム / view / scene)ごとに 1 つ。
 //    登録前は引けない・スコープを抜けると登録される・Cancel は登録しない・退役でデストラクタが呼ばれる
 //  - FrameHandoff の位相(組み立て → 公開 → 退役)と連番・完了の問い合わせ
+//  - 種類(入力 / 変更 / 要求): 変更は適用の印が付くまで数えられる。描かずに捨てる Discard は連番を進めない
 //  - RenderViewport が XxxFramePacket だけで描くこと(実デバイス):
 //     前フレームの視点行列は描画側の ViewState が持ち、入力の履歴の世代が変わると無効になる
-//     ピックの要求は PickRequestFramePacket から ViewState へ渡り、その描画で PickingPass が消費する。結果は DeliverPickResults で初めてゲーム側へ渡る
+//     ピックの要求は PickRequestFramePacket から ViewState へ渡り、その描画で PickingPass が消費する。結果は FrameResults で配って初めてゲーム側へ渡る
+//  - FrameResults: 要求と結果のゲーム側の置き場は ViewportContext。結果は 1 点でまとめて配り、閉じた viewport 宛ては捨てる
+//     ポストプロセスの基底は PostProcessFramePacket が届いたフレームの解決にだけ効く(描画側は持ち越さない = 入力)
 //     デバッグ線とギズモの見た目は DebugLinesFramePacket / GizmoFramePacket だけから描かれる
 //     入力が指す scene が破棄済みなら空シーンとして描く(破棄済みのポインタを触らない)
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnEngine/ViewportContext.h> // ViewportContextRegistry で ViewportId を採番する(完全型が要る)
+#include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -45,6 +49,7 @@ namespace zen::test
 		{
 			static constexpr const char8_t* kFramePacketName{ u8"Test.CountingFramePacket" };
 			static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
+			static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 			~CountingFramePacket()
 			{
 				if (destroyed != nullptr)
@@ -61,7 +66,17 @@ namespace zen::test
 		{
 			static constexpr const char8_t* kFramePacketName{ u8"Test.WindowNoteFramePacket" };
 			static constexpr FramePacketScope kScope{ FramePacketScope::Window };
+			static constexpr FramePacketKind kKind{ FramePacketKind::Input };
 			int32_t note{ 0 };
+		};
+
+		/** テスト用の変更(view ごと。適用の印の確認用)。 */
+		struct TestChangeFramePacket final
+		{
+			static constexpr const char8_t* kFramePacketName{ u8"Test.ChangeFramePacket" };
+			static constexpr FramePacketScope kScope{ FramePacketScope::View };
+			static constexpr FramePacketKind kKind{ FramePacketKind::Change };
+			int32_t value{ 0 };
 		};
 
 		/** 1 フレームぶんの入力(テストが 1 つずつ足す)。 */
@@ -75,6 +90,7 @@ namespace zen::test
 			uint32_t pickY{ 0 };
 			Span<const DebugLineSegment> debugLines{};
 			const GizmoDrawState* gizmo{ nullptr };
+			const PostProcessSnapshot* postProcessBase{ nullptr }; // view の持ち主の基底(あれば毎フレーム写す)
 		};
 
 		[[nodiscard]] FrameInputs InputsFor(RenderScene* const scene, const uint32_t historyEpoch)
@@ -167,6 +183,10 @@ namespace zen::test
 					view->timeSeconds = static_cast<double>(system.RenderFrameIndex()) / 60.0;
 					view->historyEpoch = inputs.historyEpoch;
 				}
+				if (inputs.postProcessBase != nullptr)
+				{
+					packets.Create<PostProcessFramePacket>(viewport)->base.CopyFrom(*inputs.postProcessBase);
+				}
 				if (inputs.pick)
 				{
 					FramePacketWriter<PickRequestFramePacket> pick{ packets.Create<PickRequestFramePacket>(viewport) };
@@ -175,7 +195,7 @@ namespace zen::test
 				}
 				if (!inputs.debugLines.empty())
 				{
-					packets.Create<DebugLinesFramePacket>(inputs.scene)->lines = inputs.debugLines;
+					packets.Create<DebugLinesFramePacket>(FrameSceneKey{ inputs.sceneEpoch })->lines = inputs.debugLines;
 				}
 				if (inputs.gizmo != nullptr)
 				{
@@ -335,6 +355,126 @@ namespace zen::test
 		EXPECT_EQ(destroyed, 1u);
 	}
 
+	TEST(FramePacket, ChangesAreCountedUntilMarkedApplied)
+	{
+		ViewportContextRegistry registry{};
+		const ViewportId viewA{ registry.emplace() };
+		const ViewportId viewB{ registry.emplace() };
+		FrameHandoff handoff{};
+
+		FramePacketSet& packets{ handoff.BeginBuild(1, 0.0, 0.0f) };
+		packets.Create<TestChangeFramePacket>(viewA)->value = 1;
+		packets.Create<TestChangeFramePacket>(viewB)->value = 2;
+		packets.Create<CountingFramePacket>()->value = 3;           // 入力は数えない
+		packets.Create<PickRequestFramePacket>(viewA).Register();   // 要求も数えない(描けなかったフレームでは落ちてよい)
+		packets.Create<TestChangeFramePacket>(registry.emplace()).Cancel(); // 登録しなかった物は数えない
+		handoff.Publish();
+
+		const FramePacketSet& published{ *handoff.Published() };
+		EXPECT_EQ(published.UnappliedChangeCount(), 2u) << "適用の印が無い変更";
+		published.MarkApplied(*published.Find<TestChangeFramePacket>(viewA));
+		EXPECT_EQ(published.UnappliedChangeCount(), 1u);
+		published.MarkApplied(*published.Find<TestChangeFramePacket>(viewA)); // 2 回付けても同じ
+		EXPECT_EQ(published.UnappliedChangeCount(), 1u);
+		for (const TestChangeFramePacket& change : published.All<TestChangeFramePacket>())
+		{
+			published.MarkApplied(change);
+		}
+		EXPECT_EQ(published.UnappliedChangeCount(), 0u) << "全部適用した = 退役してよい";
+		handoff.Retire();
+		EXPECT_EQ(handoff.LastCompletedPacketId(), 1u);
+
+		// 描かずに捨てる(終了時): 未適用の変更があっても止めない。完了の連番は進まない。
+		FramePacketSet& next{ handoff.BeginBuild(2, 0.0, 0.0f) };
+		next.Create<TestChangeFramePacket>(viewA)->value = 4;
+		handoff.Publish();
+		EXPECT_EQ(handoff.Published()->UnappliedChangeCount(), 1u);
+		handoff.Discard();
+		EXPECT_EQ(handoff.Published(), nullptr);
+		EXPECT_EQ(handoff.LastCompletedPacketId(), 1u) << "捨てたフレームは完了していない";
+
+		// 捨てた後も次のフレームを組み立てられる。
+		(void)handoff.BeginBuild(3, 0.0, 0.0f);
+		handoff.Publish();
+		handoff.Retire();
+		EXPECT_EQ(handoff.LastCompletedPacketId(), 3u);
+	}
+
+	TEST(FrameResults, RequestsAndResultsLiveOnTheViewportContext)
+	{
+		ViewportContextRegistry registry{};
+		const ViewportId viewA{ registry.emplace() };
+		const ViewportId viewB{ registry.emplace() };
+		const ViewportId closed{ registry.emplace() };
+		registry.erase(closed); // 要求した後に閉じた viewport
+		ViewportContext& a{ *registry.get(viewA) };
+		ViewportContext& b{ *registry.get(viewB) };
+
+		// ---- 要求: viewport に置き、Extract が 1 回だけ引き取る ----
+		EXPECT_FALSE(a.TakeCaptureRequest()) << "要求していない";
+		a.RequestCapture();
+		a.RequestCapture(); // 重ねても 1 件
+		EXPECT_TRUE(a.TakeCaptureRequest());
+		EXPECT_FALSE(a.TakeCaptureRequest()) << "引き取った要求は残らない";
+		EXPECT_FALSE(b.TakeCaptureRequest()) << "別の viewport の要求とは独立";
+
+		// ---- 結果: 1 点でまとめて配る。宛先ごとに届き、閉じた viewport 宛ては捨てる ----
+		const auto makeCapture = [](const ViewportId viewport, const uint32_t width)
+		{
+			FrameResults::Capture capture{};
+			capture.viewport = viewport;
+			capture.result.width = width;
+			capture.result.height = 1;
+			capture.result.rowPitchInBytes = 256;
+			capture.result.pixels.assign(256, std::byte{ 0x7f });
+			return capture;
+		};
+		FrameResults results{};
+		results.picks.push_back(FrameResults::Pick{ viewA, 5 });
+		results.picks.push_back(FrameResults::Pick{ viewB, 6 });
+		results.picks.push_back(FrameResults::Pick{ closed, 7 });
+		results.captures.push_back(makeCapture(viewA, 16));
+		results.captures.push_back(makeCapture(closed, 32));
+		EXPECT_EQ(DeliverFrameResults(results, registry), 3u) << "閉じた viewport 宛ての 2 件は配らない";
+		EXPECT_TRUE(results.IsEmpty());
+
+		uint32_t pickingId{ 0 };
+		ASSERT_TRUE(a.TryTakePickResult(pickingId));
+		EXPECT_EQ(pickingId, 5u);
+		EXPECT_FALSE(a.TryTakePickResult(pickingId));
+		ASSERT_TRUE(b.TryTakePickResult(pickingId));
+		EXPECT_EQ(pickingId, 6u);
+
+		// 受け取っていない撮影の結果がある間は、新しい要求を置かない(受け取るまで出し直さない)。
+		a.RequestCapture();
+		EXPECT_FALSE(a.TakeCaptureRequest());
+		ViewportCaptureResult capture{};
+		ASSERT_TRUE(a.TryTakeCapture(capture));
+		EXPECT_EQ(capture.width, 16u);
+		EXPECT_EQ(capture.pixels.size(), 256u);
+		EXPECT_FALSE(a.TryTakeCapture(capture));
+		EXPECT_FALSE(b.TryTakeCapture(capture)) << "別の viewport へは届かない";
+		a.RequestCapture();
+		EXPECT_TRUE(a.TakeCaptureRequest()) << "受け取った後は要求できる";
+
+		// 受け取り手のいない結果は溜め込まない(古い順に捨てる。届いた順に取り出す)。
+		for (uint32_t i{ 0 }; i < 10; ++i)
+		{
+			results.picks.push_back(FrameResults::Pick{ viewB, 100 + i });
+		}
+		(void)DeliverFrameResults(results, registry);
+		uint32_t count{ 0 };
+		uint32_t last{ 0 };
+		while (b.TryTakePickResult(pickingId))
+		{
+			++count;
+			last = pickingId;
+		}
+		EXPECT_LT(count, 10u);
+		EXPECT_GT(count, 0u);
+		EXPECT_EQ(last, 109u) << "新しい結果が残る";
+	}
+
 	TEST(FramePacket, RenderViewportDrawsFromFramePacketsAndKeepsHistoryInViewState)
 	{
 		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
@@ -365,12 +505,47 @@ namespace zen::test
 			EXPECT_EQ(history.epoch, 2u);
 		}
 
-		// ---- ピック: 要求は入力 → ViewState → その描画で PickingPass が消費する。結果は渡すまでゲーム側から見えない ----
+		// ---- ポストプロセスの基底は入力: 届いたフレームの解決にだけ効き、描画側は持ち越さない ----
 		{
+			const auto resolvedMode = [&]() { return system.GetOrCreateViewState(viewId).postProcess.Get<ExposureParams>().mode; };
+			EXPECT_EQ(resolvedMode(), ExposureMode::Auto) << "基底なしの解決は登録既定値";
+
+			PostProcessSnapshot base{}; // 持ち主の値(真実はここ)
+			base.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
 			FrameInputs inputs{ InputsFor(&scene, 2) };
-			inputs.pick = true;
-			inputs.pickX = 10;
-			inputs.pickY = 20;
+			inputs.postProcessBase = &base;
+			RenderOneFrame(system, handoff, viewport, inputs);
+			EXPECT_EQ(resolvedMode(), ExposureMode::Manual) << "入力の基底が解決に入る";
+			RenderOneFrame(system, handoff, viewport, inputs);
+			EXPECT_EQ(resolvedMode(), ExposureMode::Manual) << "毎フレーム届けば毎フレーム効く";
+
+			// 持ち主が値を書き換えると、次に写したフレームから効く(渡し直しの手続きは無い)。
+			base.Edit<ExposureParams>([](ExposureParams& e) { e.mode = ExposureMode::Auto; });
+			RenderOneFrame(system, handoff, viewport, inputs);
+			EXPECT_EQ(resolvedMode(), ExposureMode::Auto);
+			base.Edit<ExposureParams>([](ExposureParams& e) { e.mode = ExposureMode::Manual; });
+			RenderOneFrame(system, handoff, viewport, inputs);
+			EXPECT_EQ(resolvedMode(), ExposureMode::Manual);
+
+			// 入力に無いフレームは基底なし(前のフレームの基底が描画側に残っていない)。
+			RenderOneFrame(system, handoff, viewport, InputsFor(&scene, 2));
+			EXPECT_EQ(resolvedMode(), ExposureMode::Auto) << "描画側は基底を持ち越さない";
+		}
+
+		// ---- ピック: 要求は viewport(ゲーム側)→ 要求のパケット → ViewState → その描画で PickingPass が消費する。
+		//      結果は描画側が回収し、FrameResults で配るまでゲーム側から見えない ----
+		{
+			ViewportContext& context{ *registry.get(viewport) };
+			context.RequestPick(10, 20);
+			context.RequestPick(11, 21); // 引き取られる前の要求は後勝ち
+			FrameInputs inputs{ InputsFor(&scene, 2) };
+			inputs.pick = context.TakePickRequest(inputs.pickX, inputs.pickY); // Extract の仕事
+			ASSERT_TRUE(inputs.pick);
+			EXPECT_EQ(inputs.pickX, 11u);
+			EXPECT_EQ(inputs.pickY, 21u);
+			uint32_t unusedX{ 0 };
+			uint32_t unusedY{ 0 };
+			EXPECT_FALSE(context.TakePickRequest(unusedX, unusedY)) << "引き取った要求は残らない";
 			RenderOneFrame(system, handoff, viewport, inputs);
 			const ViewState::PickingState& picking{ system.GetOrCreateViewState(viewId).picking };
 			EXPECT_FALSE(picking.hasRequest) << "要求は描画で消費される";
@@ -382,11 +557,18 @@ namespace zen::test
 				PumpFrame(system);
 			}
 			uint32_t pickingId{ 123 };
-			EXPECT_FALSE(system.TryTakePickResult(viewId, pickingId)) << "渡す前はゲーム側の棚に無い";
-			system.DeliverPickResults();
-			ASSERT_TRUE(system.TryTakePickResult(viewId, pickingId));
+			EXPECT_FALSE(context.TryTakePickResult(pickingId)) << "配る前はゲーム側に無い";
+			FrameResults results{};
+			CollectPickResults(system, results);
+			ASSERT_EQ(results.picks.size(), 1u);
+			EXPECT_EQ(results.picks[0].viewport, viewport);
+			EXPECT_EQ(DeliverFrameResults(results, registry), 1u);
+			EXPECT_TRUE(results.IsEmpty());
+			ASSERT_TRUE(context.TryTakePickResult(pickingId));
 			EXPECT_EQ(pickingId, 0u) << "空シーン = 何もない場所";
-			EXPECT_FALSE(system.TryTakePickResult(viewId, pickingId)) << "結果は 1 回だけ";
+			EXPECT_FALSE(context.TryTakePickResult(pickingId)) << "結果は 1 回だけ";
+			CollectPickResults(system, results);
+			EXPECT_TRUE(results.IsEmpty()) << "描画側に回収済みの結果は残らない";
 		}
 
 		// ---- デバッグ線: view の入力の線分だけから描かれる(シーンのキューは空のまま)----
@@ -446,6 +628,10 @@ namespace zen::test
 			system.GetDevice().WaitIdle();
 		}
 		EXPECT_FALSE(system.IsLiveScene(deadScene, deadEpoch));
+		// scene ごとのキーは世代(アドレスではない): 別の scene とは必ず違い、scene なしは 0。
+		EXPECT_EQ(FrameSceneKey::Of(&scene).epoch, scene.Epoch());
+		EXPECT_NE(FrameSceneKey::Of(&scene).epoch, deadEpoch);
+		EXPECT_EQ(FrameSceneKey::Of(nullptr).epoch, 0u);
 		{
 			FrameInputs inputs{ InputsFor(nullptr, 2) };
 			inputs.scene = deadScene; // 比べるだけで、触られない

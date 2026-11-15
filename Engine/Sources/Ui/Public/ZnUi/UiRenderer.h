@@ -4,6 +4,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnEngine/ViewportDrawItem.h> // 合成する viewport 矩形(発行側=合成ルート/UI layout)
+#include <ZnEngine/ViewportContext.h> // ViewportCaptureResult(撮影の結果の値)
 #include <ZnEngine/ViewportId.h> // ViewportId(draw item と capture 要求の宛先)
 #include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
@@ -27,6 +28,7 @@ namespace zen::ui
 namespace zen
 {
 	class FramePacketSet;
+	struct FrameResults;
 	class TaskSystem;
 	class UiWindow;
 	class RenderGraphResourcePool;
@@ -65,16 +67,13 @@ namespace zen
 		void GatherViewportDrawItems(std::vector<ViewportDrawItem>& out) const;
 
 		/**
-		* 未処理の viewport capture の要求を out へ移す(フレームパケットの組み立てが CaptureRequestFramePacket として載せる)。
-		* 描画はパケットの要求だけを見る。そのフレームに描かれなかった viewport の要求は捨てられる(要求側が出し直す)。
+		* 描画側が回収した viewport の撮影(完成品)を results へ移す。**描画が走っていない時に、フレーム駆動側が呼ぶ**
+		* (宛先の ViewportContext への配布は DeliverFrameResults)。
+		* 撮影の要求はここを通らない: ゲーム側は ViewportContext::RequestCapture に置き、Extract が CaptureRequestFramePacket へ移す。
+		* 描画はパケットの要求だけを見て、その view を 1 回描いて読み戻す(窓に出ていない view はオーバーレイ窓のグラフに相乗りして描く。
+		* backbuffer へは合成しない)。そのフレームに描けなかった view の要求と、読み戻し中の view への重ねての要求は捨てる(要求側が出し直す)。
 		*/
-		void TakeViewportCaptureRequests(std::vector<ViewportId>& out);
-
-		/**
-		* 描画側が回収した capture(完成品)をゲーム側の棚へ渡す。**描画が走っていない時に、フレーム駆動側が呼ぶ**
-		* (描画フレームを閉じた後 = フレームパケットの退役時)。TryTakeViewportCapture が読むのは渡した分だけ。
-		*/
-		void DeliverCompletedCaptures();
+		void CollectCaptureResults(FrameResults& results);
 
 		/**
 		* このフレームに合成する viewport 矩形(draw item)を**ウィンドウごと**に設定する
@@ -208,29 +207,6 @@ namespace zen
 		*/
 		[[nodiscard]] double LatestGpuFrameMs() const { return _profiler ? _profiler->GetLatestGpuFrameMs() : 0.0; }
 
-		/** ヘッドレス viewport capture の結果(ピクセルはパイプライン最終出力 B8G8R8A8_Unorm・行は rowPitch 詰め)。 */
-		struct ViewportCaptureResult final
-		{
-			uint32_t width{ 0 };
-			uint32_t height{ 0 };
-			uint32_t rowPitchInBytes{ 0 };
-			std::vector<std::byte> pixels{}; // rowPitch × height
-		};
-
-		/**
-		* **窓の draw item に依らず** viewport を次のフレームで 1 回描画し、出力(トーンマップ後の
-		* シーンカラー)を readback する(サムネイル生成等のヘッドレス用途)。描画はオーバーレイ窓の
-		* グラフに相乗りし、backbuffer へは合成しない。結果は <see cref="TryTakeViewportCapture"/> で
-		* 取り出す(GPU 完了までは false)。同一 id の再要求は前の要求が消費されるまで無視。
-		*/
-		void RequestViewportCapture(ViewportId id);
-
-		/**
-		* capture 結果の取り出し(ゲーム側)。GPU 完了の確認と readback の写し取りは描画側がフレームの前後で済ませており、
-		* ここは完成品を受け取るだけ(未完了なら false)。
-		*/
-		[[nodiscard]] bool TryTakeViewportCapture(ViewportId id, ViewportCaptureResult& out);
-
 	private:
 		void DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window);
 		void EnsureCompositePipeline();
@@ -312,8 +288,8 @@ namespace zen
 
 		double _blockedSeconds{ 0.0 }; // ConsumeBlockedSeconds 用の蓄積(frame latency 待ち+Present)
 
-		// ヘッドレス viewport capture(サムネイル生成)。armed → オーバーレイ窓のグラフで描画+copy →
-		// Execute の SyncPoint を控え、TryTake が fence 完了で回収する。
+		// viewport の撮影(サムネイル生成・viewport.screenshot)。要求(CaptureRequestFramePacket)→ グラフで描画 + copy →
+		// Execute の SyncPoint を控え、HarvestCompletedCaptures が fence 完了で回収する。
 		struct PendingViewportCapture final
 		{
 			ViewportId id{ ViewportId::invalid() };
@@ -325,21 +301,20 @@ namespace zen
 			rhi::SyncPoint sync{};
 			bool submitted{ false }; // Execute 済み(sync 有効)
 		};
-		std::vector<ViewportId> _captureRequests{};       // ゲーム側が積み、フレームパケットの組み立てが引き取る
 		std::vector<ViewportId> _capturedThisFrame{};     // このフレームに capture を積んだ(または見送った)viewport(二重に積まない)
 		std::vector<PendingViewportCapture> _pendingCaptures{};
 
-		// GPU 完了した capture を描画側(BeginFrame / EndFrame)が readback から写し取った完成品。
-		// _harvestedCaptures = 描画側が回収した分(ゲーム側は読まない)。_completedCaptures = ゲーム側の棚
-		// (DeliverCompletedCaptures が渡す。TryTakeViewportCapture はここから取り出すだけ = Device に触らない)。
+		// GPU 完了した capture を描画側(BeginFrame / EndFrame)が readback から写し取った完成品(ゲーム側は読まない。
+		// フレーム駆動側が CollectCaptureResults で引き取り、宛先の ViewportContext へ配る)。
 		struct CompletedViewportCapture final
 		{
 			ViewportId id{ ViewportId::invalid() };
 			ViewportCaptureResult result{};
 		};
 		std::vector<CompletedViewportCapture> _harvestedCaptures{};
-		std::vector<CompletedViewportCapture> _completedCaptures{};
 		/** fence 完了済みの capture を完成品の棚へ移し、readback バッファを破棄する(描画側専用)。 */
 		void HarvestCompletedCaptures();
+		/** この viewport の撮影が読み戻し中か、回収済みでまだ引き取られていないか(重ねての要求を捨てる = readback の多重生成を防ぐ)。 */
+		[[nodiscard]] bool IsCaptureInFlight(ViewportId id) const noexcept;
 	};
 }

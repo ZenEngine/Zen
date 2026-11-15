@@ -471,7 +471,7 @@ namespace zen
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
-		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を回収する(ゲーム側へは DeliverCompletedCaptures)
+		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を回収する(ゲーム側へはフレーム駆動側が CollectCaptureResults で引き取って配る)
 		_capturedThisFrame.clear();
 		// ゲーム UI のフォントアトラスの変更を GPU へ反映する(このフレームの入力に載っていれば)。窓を描く前・単一スレッド。
 		// 窓が描けないフレーム(最小化など)でも反映する = 更新を取りこぼさない(ゲーム側は渡した時点で「渡し済み」にしている)。
@@ -484,6 +484,7 @@ namespace zen
 					_gameUiFontAtlasUploader = std::make_unique<UiFontAtlasUploader>(*_device);
 				}
 				_gameUiFontAtlasUploader->Apply(atlas->pages);
+				_framePackets->MarkApplied(*atlas); // 変更は「ちょうど 1 回適用」の印を付ける
 			}
 		}
 	}
@@ -553,75 +554,32 @@ namespace zen
 		_screenshotWindow = window;
 	}
 
-	void UiRenderer::RequestViewportCapture(const ViewportId id)
+	bool UiRenderer::IsCaptureInFlight(const ViewportId id) const noexcept
 	{
-		// 同一 id の未消費要求/未回収 capture がある間は上書きしない(readback バッファの多重生成防止)。
-		for (const ViewportId pending : _captureRequests)
-		{
-			if (pending == id)
-			{
-				return;
-			}
-		}
 		for (const PendingViewportCapture& capture : _pendingCaptures)
 		{
 			if (capture.id == id)
 			{
-				return;
+				return true; // 読み戻し中
 			}
 		}
 		for (const CompletedViewportCapture& capture : _harvestedCaptures)
 		{
 			if (capture.id == id)
 			{
-				return; // 回収済みでまだゲーム側へ渡していない
+				return true; // 回収済みで、まだフレーム駆動側に引き取られていない
 			}
 		}
-		for (const CompletedViewportCapture& capture : _completedCaptures)
-		{
-			if (capture.id == id)
-			{
-				return; // 完成済みで未受け取り(受け取られるまで再要求しない = 旧来の「未回収 capture」と同じ扱い)
-			}
-		}
-		_captureRequests.push_back(id);
+		return false;
 	}
 
-	void UiRenderer::TakeViewportCaptureRequests(std::vector<ViewportId>& out)
-	{
-		out.insert(out.end(), _captureRequests.begin(), _captureRequests.end());
-		_captureRequests.clear();
-	}
-
-	void UiRenderer::DeliverCompletedCaptures()
+	void UiRenderer::CollectCaptureResults(FrameResults& results)
 	{
 		for (CompletedViewportCapture& capture : _harvestedCaptures)
 		{
-			_completedCaptures.push_back(std::move(capture));
+			results.captures.push_back(FrameResults::Capture{ capture.id, std::move(capture.result) });
 		}
 		_harvestedCaptures.clear();
-		// 受け取り手が消えた完成品(要求後に viewport ごと破棄された等)を溜め込まない。古い順に捨てる。
-		constexpr size_t kMaxCompletedCaptures{ 8 };
-		if (_completedCaptures.size() > kMaxCompletedCaptures)
-		{
-			_completedCaptures.erase(_completedCaptures.begin(),
-				_completedCaptures.end() - static_cast<ptrdiff_t>(kMaxCompletedCaptures));
-		}
-	}
-
-	bool UiRenderer::TryTakeViewportCapture(const ViewportId id, ViewportCaptureResult& out)
-	{
-		// 完成品の棚から取り出すだけ(Device には触らない。回収は HarvestCompletedCaptures = 描画側)。
-		for (size_t i = 0; i < _completedCaptures.size(); ++i)
-		{
-			if (_completedCaptures[i].id == id)
-			{
-				out = std::move(_completedCaptures[i].result);
-				_completedCaptures.erase(_completedCaptures.begin() + static_cast<ptrdiff_t>(i));
-				return true;
-			}
-		}
-		return false; // 未要求 / GPU 未完了(次フレーム以降に再ポーリング)
 	}
 
 	void UiRenderer::HarvestCompletedCaptures()
@@ -1096,7 +1054,8 @@ namespace zen
 				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
 				// HDR 表示の viewport は SDR の 8bit へ落としてから取る(撮影は SDR 固定 = HdrOutput.md §7)。
 				if (_framePackets->Find<CaptureRequestFramePacket>(item.id) != nullptr
-					&& std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), item.id) == _capturedThisFrame.end())
+					&& std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), item.id) == _capturedThisFrame.end()
+					&& !IsCaptureInFlight(item.id)) // 読み戻し中の view への重ねての要求は捨てる
 				{
 					const RGTextureHandle captureSource{ rendered.hdrColor.IsValid()
 						? _displayCompositor->AddSdrResolve(renderGraph, rendered.hdrColor, sceneColor,
@@ -1163,6 +1122,10 @@ namespace zen
 				if (captureInput.outputWidth == 0 || captureInput.outputHeight == 0)
 				{
 					continue; // 未初期化
+				}
+				if (IsCaptureInFlight(captureInput.viewport))
+				{
+					continue; // 読み戻し中の view への重ねての要求は捨てる
 				}
 				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, *_framePackets, captureInput) };
 				addCapture(captureInput.viewport, captureInput.outputWidth, captureInput.outputHeight, captureColor);

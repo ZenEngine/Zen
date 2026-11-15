@@ -104,6 +104,8 @@ namespace zen
 		std::unique_ptr<AnimationPreviewController> animController{};
 		std::unique_ptr<IViewportClient> client{};
 		ViewportId viewportId{ ViewportId::invalid() };
+		// この view のポストプロセスの基底(固定露出)。ここが持ち主で、viewport(ViewportContext)と値を共有する。
+		std::shared_ptr<PostProcessSnapshot> postProcessBase{ std::make_shared<PostProcessSnapshot>() };
 
 		// 既定環境(プレビュー窓と同じ同梱 HDR キューブ。無効=手続きスカイのまま)。
 		ResourceId defaultEnvironmentCube{};
@@ -216,10 +218,9 @@ namespace zen
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
 		{
 			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。
-			// 描画側の状態(ViewState)へは直接書かない: 値を渡し、フレームパケット経由で描画側が写す。
-			PostProcessSnapshot base{};
-			base.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
-			_renderSystem.SetViewPostProcessBase(_stage->viewportId.raw, std::move(base));
+			// 値はこのサブシステムが持ち、viewport へ関連付ける。描画へは毎フレームの入力(PostProcessFramePacket)として写しが渡る。
+			_stage->postProcessBase->Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+			context->SetPostProcessBase(_stage->postProcessBase);
 		}
 		context->Settings().showGrid = false;
 		context->Settings().showEditorIcons = false; // サムネにライト等の開発アイコンを焼き込まない
@@ -589,7 +590,10 @@ namespace zen
 			}
 			if (_framesInPhase >= warmup && environmentSettled && texturesSettled)
 			{
-				renderer->RequestViewportCapture(_stage->viewportId);
+				if (ViewportContext* const captureContext{ _viewports.get(_stage->viewportId) })
+				{
+					captureContext->RequestCapture(); // 要求は viewport に置く。次の Extract が CaptureRequestFramePacket へ移す
+				}
 				_phase = Phase::CaptureWait;
 				_framesInPhase = 0;
 			}
@@ -597,8 +601,9 @@ namespace zen
 		}
 		case Phase::CaptureWait:
 		{
-			UiRenderer::ViewportCaptureResult capture{};
-			if (!renderer->TryTakeViewportCapture(_stage->viewportId, capture))
+			ViewportCaptureResult capture{};
+			ViewportContext* const captureContext{ _viewports.get(_stage->viewportId) };
+			if (captureContext == nullptr || !captureContext->TryTakeCapture(capture))
 			{
 				if (_framesInPhase > kCaptureTimeoutFrames)
 				{

@@ -112,10 +112,8 @@ namespace zen
 					ResolveSlotMaterials(_context, slotCount, component.OverrideMaterials(), mesh->DefaultMaterials()) };
 				binding.unresolved = unresolved || materials.unresolved;
 				binding.materialIds = std::move(materials.materialIds);
-				// LOD 切替(BeginFrame)の SetMesh 用に slot 結線を保持し、Sync 直後は LOD0 に戻す
-				// (選択は次の BeginFrame が視点からやり直す)。
-				binding.slotMaterials = materials.slots;
-				binding.lod = 0;
+				// Sync 直後の表示とスキニングは LOD0(下の AcquireMesh / SetMesh + SetLod(0))。LOD の選択は毎フレーム BeginFrame が
+				// 視点から求めて「今フレームの LOD」として渡し、切り替えは適用側が今の状態と比べて行う。
 
 				if (binding.mesh == MeshHandle{})
 				{
@@ -123,7 +121,6 @@ namespace zen
 					// BeginFrame が差し込む(vertexBufferSrv 差し替えの一点接続)。
 					binding.mesh = _meshFeature.AcquireMesh(resource->Base(), std::move(materials.slots), state.transform);
 					binding.skinning = _skinningFeature.Acquire(resource);
-					binding.paletteDriven = false;
 					if (binding.pickingId == 0)
 					{
 						binding.pickingId = _context.picking.Allocate(state.entityRaw);
@@ -144,7 +141,6 @@ namespace zen
 					{
 						_skinningFeature.Release(binding.skinning);
 						binding.skinning = _skinningFeature.Acquire(resource);
-						binding.paletteDriven = false;
 					}
 					else
 					{
@@ -200,7 +196,9 @@ namespace zen
 
 			/**
 			* 今フレームの入力を求める(フレームに 1 回・描画より前・アニメ評価より後)。**描画シーンへは書かない**:
-			* 求めた値を frame.skinFrame(SkinFrameUpdate)へ積み、書くのは適用側(ApplySkinFrame)。各 binding について
+			* 求めた値を frame.skinFrame(SkinFrameUpdate)へ積み、書くのは適用側(ApplySkinFrame)。
+			* 積むのは**今フレームの値そのもの**(前のフレームとの差ではない)。「前に何を渡したか」をここでは覚えない。
+			* 各 binding について
 			*  - animation(null 可)からポーズ palette を引く(無ければ identity=変形なし)
 			*  - swept 境界(前∪現ポーズ)or cook の量子化 AABB(フォールバック)
 			*  - 離散 LOD の選択(画面被覆率 = 境界球半径 / (距離 × tan(fovY/2))。SkinnedMeshLod.md)
@@ -277,47 +275,23 @@ namespace zen
 					SkinFrameEntry entry{};
 					entry.skinning = binding.skinning;
 					entry.mesh = binding.mesh;
-					if (desiredLod != binding.lod)
-					{
-						binding.lod = desiredLod;
-						// 表示ジオメトリ(頂点/インデックス/メッシュレット/submesh)とスキニングを同時に切替(適用側)。
-						entry.lodChanged = true;
-						entry.materialOffset = static_cast<uint32_t>(out.materials.size());
-						entry.materialCount = static_cast<uint32_t>(binding.slotMaterials.size());
-						out.materials.insert(out.materials.end(), binding.slotMaterials.begin(), binding.slotMaterials.end());
-					}
-					entry.lod = binding.lod;
-					const uint32_t activeLod{ binding.lod };
+					// 今フレームの LOD。表示ジオメトリとスキニングの切り替えは、適用側が今の LOD と比べて行う。
+					entry.lod = desiredLod;
+					const uint32_t activeLod{ desiredLod };
 
-					// palette: アニメ評価済みならポーズから(生 float API)。joint 集合は**現 LOD の palette**。
-					// 供給が**止まった**とき(コンポーネント除去/プレビューのコントローラ切替)は identity へ
-					// 明示的に戻す — SetPalette は永続なので、戻さないと最後のアニメポーズで固まったままになる。
+					// palette: アニメ評価済みならポーズから(生 float API)。joint 集合は**今フレームの LOD の palette**。
+					// 供給が無いフレームは posed = false(変形なし)と伝える。前のポーズを消すのは適用側の仕事。
 					const Span<const uint64_t> paletteHashes{ source.LodSkinJointPathHashes(activeLod) };
 					palette.resize(paletteHashes.size());
 					static_assert(sizeof(SkinningPaletteRecord) == 12 * sizeof(float));
 					const bool driven{ animation != nullptr && animation->BuildPalette(binding.entityRaw,
 						paletteHashes, source.LodInverseBind(activeLod), reinterpret_cast<float*>(palette.data())) };
-					const auto pushPalette = [&]()
+					if (driven)
 					{
-						entry.setPalette = true;
+						entry.posed = true;
 						entry.paletteOffset = static_cast<uint32_t>(out.palettes.size());
 						entry.paletteCount = static_cast<uint32_t>(palette.size());
 						out.palettes.insert(out.palettes.end(), palette.begin(), palette.end());
-					};
-					if (driven)
-					{
-						pushPalette();
-						binding.paletteDriven = true;
-					}
-					else if (binding.paletteDriven)
-					{
-						for (SkinningPaletteRecord& record : palette)
-						{
-							for (int i = 0; i < 12; ++i) { record.rows[i] = 0.0f; }
-							record.rows[0] = record.rows[5] = record.rows[10] = 1.0f;
-						}
-						pushPalette();
-						binding.paletteDriven = false;
 					}
 
 					// dst 量子化窓をポーズ境界へ追従(cook AABB は自 FBX のクリップしか sweep していない)。
@@ -342,9 +316,6 @@ namespace zen
 				uint64_t entityRaw{ 0 };
 				Guid meshId{};
 				std::vector<Guid> materialIds{};
-				uint32_t lod{ 0 };                               // 離散 LOD(選択は BeginFrame)
-				bool paletteDriven{ false };                     // 前フレームにポーズ供給で SetPalette したか
-				std::vector<MeshMaterialBinding> slotMaterials{}; // LOD 切替時の SetMesh 用(全 LOD 共有)
 			};
 
 			void ReleaseHandles(State& binding)

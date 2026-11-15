@@ -92,7 +92,8 @@ struct PostProcessEffectDesc final
 |---|---|---|
 | `PostProcessRegistry`(型一覧 + blend)/ `PostProcessSnapshot`(解決結果の値)/ `Defaults()` / `RegisterDefaultPostProcessEffects()` | **Renderer Public** `ZnRenderer/PostProcess/` | Params と同じモジュール。ノードが読む。RenderCore には前方宣言ポインタ以外を置かない |
 | `ExposureParams / DepthOfFieldParams / MotionBlurParams`、`PostProcessBlend.h` | Renderer(RenderCore から移す) | `RenderViewSettings` から PP の 3 メンバを削除する |
-| view 基底(`postProcessBase`)と解決結果(`postProcess`) | `ViewState`(Renderer。ViewportId ごと・履歴と同じ寿命) | Engine は Renderer の Params を持てない。書き手(サムネイル / プレビュー)は既に `GetOrCreateViewState` を呼んでいる |
+| view 基底 | **view の持ち主**(プレビュー窓 / サムネイルが `PostProcessSnapshot` を持つ)。`ViewportContext::SetPostProcessBase` でポインタを関連付ける | Engine は Renderer の Params を持てない(前方宣言のポインタだけ)。真実はゲーム側。描画へは毎フレームの入力 `PostProcessFramePacket` として写しが届く |
+| 解決結果(`postProcess`) | `ViewState`(Renderer。ViewportId ごと) | 描画側が毎フレーム組み直す。基底は持ち越さない |
 | Volume / カメラ層の収集 | RenderIntegration(§6) | Engine から RenderScene の中身は見えない |
 
 ### 5-2. 型
@@ -124,8 +125,9 @@ concept `PostProcessParams<T>` = `ReflectedStruct` + 既定構築可 + `BlendOve
 ### 5-3. 結線
 
 ```text
-ViewState.postProcessBase   … 書き手: サムネイル / プレビュー(Manual 露出)、テスト。Override 付きで書く
-    ↓ ViewportRenderer(毎フレーム): viewState.postProcess.Reset(); BlendAll(postProcessBase, 1)   ← §6 で Volume / カメラ層が間に入る
+view の持ち主の基底           … 書き手: サムネイル / プレビュー(Manual 露出)。Override 付きで書く。ViewportContext::SetPostProcessBase で関連付け
+    ↓ ExtractFrame(毎フレーム): PostProcessFramePacket へ CopyFrom(入力。基底の無い view には置かない)
+    ↓ ViewportRenderer(毎フレーム): viewState.postProcess.Reset(); BlendAll(packet.base, 1)   ← §6 で Volume / カメラ層が間に入る
 RenderView::SetPostProcess(&viewState.postProcess)   … RenderCore は前方宣言ポインタだけ
 PostProcessOf(view).Get<BloomParams>()               … ノード。未設定 = Defaults()
 ```
