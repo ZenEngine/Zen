@@ -104,8 +104,9 @@ namespace zen
 		std::unique_ptr<AnimationPreviewController> animController{};
 		std::unique_ptr<IViewportClient> client{};
 		ViewportId viewportId{ ViewportId::invalid() };
-		// この view のポストプロセスの基底(固定露出)。ここが持ち主で、viewport(ViewportContext)と値を共有する。
-		std::shared_ptr<PostProcessSnapshot> postProcessBase{ std::make_shared<PostProcessSnapshot>() };
+		// この view のポストプロセスの基底(固定露出)。ここが持ち主 = viewport(ViewportContext が指す)より長く生きる
+		// (デストラクタは先に viewport を消す)。
+		PostProcessSnapshot postProcessBase{};
 
 		// 既定環境(プレビュー窓と同じ同梱 HDR キューブ。無効=手続きスカイのまま)。
 		ResourceId defaultEnvironmentCube{};
@@ -219,8 +220,8 @@ namespace zen
 		{
 			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。
 			// 値はこのサブシステムが持ち、viewport へ関連付ける。描画へは毎フレームの入力(PostProcessFramePacket)として写しが渡る。
-			_stage->postProcessBase->Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
-			context->SetPostProcessBase(_stage->postProcessBase);
+			_stage->postProcessBase.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+			context->SetPostProcessBase(&_stage->postProcessBase);
 		}
 		context->Settings().showGrid = false;
 		context->Settings().showEditorIcons = false; // サムネにライト等の開発アイコンを焼き込まない

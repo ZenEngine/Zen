@@ -7,7 +7,6 @@
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
@@ -101,13 +100,13 @@ namespace zen
 
 		/**
 		* この view のポストプロセスの基底(Override 付きの Params。例: プレビューの固定露出)を関連付ける(null = 基底なし)。
-		* 値は view の持ち主と共有する(shared_ptr): 持ち主が先に消えても、viewport が指している間は値が生きる = 寿命の約束を
-		* 呼び手に負わせない。Engine は Renderer の型の中身を知らないので、値そのものは持てない。
+		* 所有しない(scene・視点の client と同じ扱い): 値は view の持ち主が持ち、viewport より長く生かすか、先に
+		* SetPostProcessBase(nullptr) する(持ち主は先に viewport を消す)。Engine は Renderer の型の中身を知らないので、値そのものは持てない。
 		* **真実は持ち主の値**: フレーム駆動側が Extract で毎フレーム PostProcessFramePacket へ値を写し、描画はその写しだけを読む
 		* (描画側は基底を持ち越さない)。持ち主は好きな時に値を書き換えてよい(次の Extract から効く)。
 		*/
-		void SetPostProcessBase(std::shared_ptr<const PostProcessSnapshot> base) { _postProcessBase = std::move(base); }
-		[[nodiscard]] const PostProcessSnapshot* PostProcessBase() const { return _postProcessBase.get(); }
+		void SetPostProcessBase(const PostProcessSnapshot* base) { _postProcessBase = base; }
+		[[nodiscard]] const PostProcessSnapshot* PostProcessBase() const { return _postProcessBase; }
 
 		/** Engine のフレーム番号(EngineLoop::Tick が毎フレーム描画前に書き込む)。履歴のパリティ/ノイズ index 用。 */
 		void SetFrameCount(uint64_t frameCount) { _frameCount = frameCount; }
@@ -238,7 +237,7 @@ namespace zen
 		Viewport _viewport{};
 		const IViewportClient* _viewClient{ nullptr }; // 視点を答える client(所有しない。SetViewClient)
 		RenderScene* _scene{ nullptr };
-		std::shared_ptr<const PostProcessSnapshot> _postProcessBase{}; // view の持ち主と共有(SetPostProcessBase)
+		const PostProcessSnapshot* _postProcessBase{ nullptr }; // view の持ち主の値(所有しない。SetPostProcessBase)
 		uint64_t _frameCount{ 0 };
 		double _timeSeconds{ 0.0 };
 		ViewHistory _history{};

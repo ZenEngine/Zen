@@ -1,0 +1,394 @@
+// 静的メッシュの結線の「今の挙動」を、資産の読み込みを通して実デバイスで固定する
+// (Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 1。GPU への準備の経路を移す前の基準):
+//  - 資産がまだ読めていない参照は描画に出ず、読めた通知で現れる(結線層が資産へ解決したポインタを Component へ書き戻す)
+//  - 参照を外す / entity を壊すと、描画から消える
+//  - 再読み込み(同じ Guid の新しい世代)で、描画が新しい世代のメッシュへ差し替わる
+//  - マテリアルのスロットは「上書き → メッシュの既定 → fallback」の順で決まり、まだ読めていない既定は読めた時に入る
+// 途中のフレームの見え方(再読み込みの間に一度消えるか)は、ここでは固定しない(§7-6 で変える予定の所)。
+#include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnRenderer/MeshFeature.h>
+#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderCore/GpuUploadManager.h>
+#include <ZnRenderCore/ShaderConstantSlot.h>
+#include <ZnEngine/Assets/EngineResourceTypes.h>
+#include <ZnEngine/Assets/ResMaterial.h>
+#include <ZnEngine/Assets/ResStaticMesh.h>
+#include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Entity/Entity.h>
+#include <ZnEngine/Entity/TransformComponent.h>
+#include <ZnEngine/Entity/World.h>
+#include <ZnMeshCook/RenderMesh.h>
+#include <ZnRhi/Rhi.h>
+#include <ZenTesting/TempDirectory.h>
+#include <gtest/gtest.h>
+#include "TestMaterialAssets.h"
+
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace zen::test
+{
+	namespace
+	{
+		/** WorldRenderAttachment と同じ構成(宣言順 = 初期化順・逆順破棄)+ 資産を書く一時フォルダ。 */
+		struct Harness final
+		{
+			explicit Harness(std::unique_ptr<rhi::Device> device)
+				: system{ std::move(device) }
+				, scene{ system }
+				, bridge{ resources, scene, system.GetRenderTextureSystem(), system.GetRenderMeshSystem(), system.GetRenderTerrainSystem() }
+				, binder{ world, scene, resources, bridge }
+			{
+				RegisterEngineResourceTypes(resources);
+			}
+
+			~Harness()
+			{
+				system.GetUploads().Flush();
+				system.GetDevice().EndFrame();
+				system.GetDevice().WaitIdle();
+			}
+
+			/**
+			* フレーム駆動を 1 回ぶん回す: 資産の読み込みの進行 → 描画フレームを開く → 同期点(結線)→ 転送の submit → 描画フレームを閉じる
+			* (閉じる時に、退役した GPU 実体が破棄される)。
+			*/
+			void PumpFrame()
+			{
+				resources.PumpLoads();
+				system.BeginRenderFrame();
+				binder.FlushChangedEntities();
+				binder.BeginFrame(++frame);
+				system.GetUploads().Flush();
+				system.EndRenderFrame();
+			}
+
+			/** 条件が成り立つまでフレームを回す(資産の読み込みは非同期)。成り立たなければ false。 */
+			template<class Predicate>
+			[[nodiscard]] bool PumpUntil(Predicate&& predicate)
+			{
+				for (int32_t attempt{ 0 }; attempt < 2000; ++attempt)
+				{
+					PumpFrame();
+					if (predicate())
+					{
+						return true;
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+				}
+				return false;
+			}
+
+			[[nodiscard]] std::u8string PathOf(const char* const name) const { return (scratch / name).u8string(); }
+
+			/** 三角形 triangleCount 枚のメッシュを cooked .znasset として書く(各三角形 = 1 submesh。slot は三角形の番号)。 */
+			[[nodiscard]] bool WriteMesh(const std::u8string& path, const Guid& guid, const uint32_t triangleCount,
+				const std::vector<Guid>& defaultMaterials = {})
+			{
+				RenderMeshData mesh{};
+				for (uint32_t t{ 0 }; t < triangleCount; ++t)
+				{
+					const float x{ static_cast<float>(t) };
+					mesh.vertices.push_back(StaticMeshVertex{ { x - 0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } });
+					mesh.vertices.push_back(StaticMeshVertex{ { x + 0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f } });
+					mesh.vertices.push_back(StaticMeshVertex{ { x, 0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.5f, 1.0f } });
+					mesh.indices.push_back(t * 3);
+					mesh.indices.push_back(t * 3 + 1);
+					mesh.indices.push_back(t * 3 + 2);
+					mesh.subMeshes.push_back(StaticMeshSubMesh{ t * 3, 3, t });
+				}
+				mesh.boundsMin = Vector3f{ -0.5f, -0.5f, -0.5f };
+				mesh.boundsMax = Vector3f{ static_cast<float>(triangleCount), 0.5f, 0.5f };
+				mesh.defaultMaterials = defaultMaterials;
+				return WriteMeshAssetFile(path.c_str(), guid, mesh);
+			}
+
+			/** golden のマテリアルを書いて登録する(ロードはしない)。 */
+			[[nodiscard]] bool RegisterMaterial(const Guid& guid, const char* const name)
+			{
+				const std::u8string path{ PathOf(name) };
+				if (!WriteGoldenMaterialFile(path.c_str(), guid))
+				{
+					return false;
+				}
+				resources.RegisterAssetPath(ResourceId{ guid }, path);
+				return true;
+			}
+
+			/** Transform + StaticMesh(資産は Guid だけで指す = 未解決の参照)の entity を作って完成通知する。 */
+			[[nodiscard]] EntityHandle AddMeshEntity(const char* const name, const Guid& meshGuid,
+				const std::vector<Guid>& overrideMaterials = {})
+			{
+				const EntityHandle id{ world.CreateEntity(name) };
+				Entity* const entity{ world.GetEntity(id) };
+				entity->AddComponent(new TransformComponent{});
+				auto* const meshComponent{ new StaticMeshComponent{} };
+				for (const Guid& material : overrideMaterials)
+				{
+					meshComponent->OverrideMaterials().Add(TResourcePtr<ResMaterial>{ material });
+				}
+				meshComponent->SetMesh(TResourcePtr<ResStaticMesh>{ meshGuid });
+				entity->AddComponent(meshComponent);
+				world.NotifyEntityReady(id);
+				return id;
+			}
+
+			/** entity の描画インスタンス(ピッキング ID → entity の対応で引く)。無ければ null。 */
+			[[nodiscard]] const MeshInstance* FindInstance(const EntityHandle id)
+			{
+				for (const MeshInstance& instance : scene.GetMeshFeature().Instances())
+				{
+					if (instance.pickingId != 0 && binder.ResolvePickingId(instance.pickingId) == static_cast<uint64_t>(id))
+					{
+						return &instance;
+					}
+				}
+				return nullptr;
+			}
+
+			[[nodiscard]] uint32_t InstanceCount()
+			{
+				uint32_t count{ 0 };
+				for (const MeshInstance& instance : scene.GetMeshFeature().Instances())
+				{
+					(void)instance;
+					++count;
+				}
+				return count;
+			}
+
+			/** 読み込みを要求する(ゲーム側の「この資産が要る」)。 */
+			void Request(const Guid& guid)
+			{
+				const ResourceId id{ guid };
+				resources.RequestRoots(Span<const ResourceId>{ &id, 1 });
+			}
+
+			TempDirectory scratch{ "zen_static_mesh_binding" };
+			World world{};
+			ResourceManager resources{};
+			RenderSystem system;
+			RenderScene scene;
+			RenderResourceBridge bridge;
+			RenderSceneBinder binder;
+			uint64_t frame{ 0 };
+		};
+
+		[[nodiscard]] std::unique_ptr<rhi::Device> CreateTestDevice()
+		{
+			return rhi::CreateDevice(rhi::DeviceDesc{
+				.validationLevel = rhi::ValidationLevel::Disabled, .rootSignature = zen::MakeGlobalRootSignatureDesc() });
+		}
+	}
+
+	TEST(StaticMeshBinding, UnresolvedMeshAppearsWhenTheAssetBecomesReadyAndDisappearsWhenUnbound)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.PumpFrame(); // 初回の同期点(サンプラ設定の初回確認)を先に済ませる
+
+		const Guid meshGuid{ 0x5E01, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+
+		// まだ読めていない資産を指す entity: 描画には出ない(未解決のまま待つ)。
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid) };
+		h.PumpFrame();
+		h.PumpFrame();
+		EXPECT_EQ(h.FindInstance(entity), nullptr) << "資産が読めていないのに描画に出た";
+		EXPECT_EQ(h.InstanceCount(), 0u);
+		StaticMeshComponent* const component{ h.world.GetEntity(entity)->FindComponentByType<StaticMeshComponent>() };
+		ASSERT_NE(component, nullptr);
+		EXPECT_EQ(component->Mesh().Get(), nullptr) << "まだ解決していない";
+
+		// 読み込みを要求する → 読めた通知で結線し直され、描画に出る。
+		h.Request(meshGuid);
+		ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(entity) != nullptr; })) << "資産が読めても描画に出ない(state="
+			<< static_cast<int32_t>(h.resources.GetState(ResourceId{ meshGuid })) << ")";
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			ASSERT_NE(instance->mesh, nullptr);
+			ASSERT_EQ(instance->mesh->SubMeshes().size(), 1u);
+			EXPECT_EQ(instance->mesh->SubMeshes()[0].indexCount, 3u);
+			ASSERT_EQ(instance->slotMaterials.size(), 1u);
+			EXPECT_EQ(instance->slotMaterials[0].paramOffset, h.bridge.FallbackMaterial().paramOffset) << "既定のマテリアルが無い slot は fallback";
+		}
+		// 結線層は、資産へ解決したポインタを Component へ書き戻している(Component の参照が資産を生かす)。
+		ASSERT_NE(component->Mesh().Get(), nullptr);
+		EXPECT_EQ(component->Mesh().Get(), h.resources.TryGet<ResStaticMesh>(ResourceId{ meshGuid }).Get());
+		EXPECT_EQ(h.InstanceCount(), 1u);
+
+		// 参照を外す → 描画から消える。
+		component->SetMesh(TResourcePtr<ResStaticMesh>{});
+		h.PumpFrame();
+		EXPECT_EQ(h.FindInstance(entity), nullptr);
+		EXPECT_EQ(h.InstanceCount(), 0u);
+
+		// 指し直す(資産は読めている)→ 次の同期点で出る。
+		component->SetMesh(TResourcePtr<ResStaticMesh>{ meshGuid });
+		h.PumpFrame();
+		ASSERT_NE(h.FindInstance(entity), nullptr);
+
+		// entity を壊す → 描画から消える。
+		h.world.DestroyEntity(entity);
+		h.world.FlushPendingDestroys();
+		h.PumpFrame();
+		EXPECT_EQ(h.InstanceCount(), 0u);
+	}
+
+	TEST(StaticMeshBinding, ReloadSwapsTheInstanceToTheNewGeneration)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.PumpFrame();
+
+		const Guid meshGuid{ 0x5E02, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid) };
+		h.Request(meshGuid);
+		ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(entity) != nullptr; }));
+		const auto triangleCountOf = [&]() -> size_t
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			return instance != nullptr && instance->mesh != nullptr ? instance->mesh->SubMeshes().size() : 0u;
+		};
+		ASSERT_EQ(triangleCountOf(), 1u);
+		const uint32_t generation0{ h.resources.TryGet<ResStaticMesh>(ResourceId{ meshGuid })->Generation() };
+
+		// 同じ Guid のファイルを、三角形 2 枚のメッシュで書き直して登録し直す(エディタの再インポートと同じ入口)。
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 2));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		h.binder.OnAssetPathRegistered(meshGuid);
+
+		// 新しい世代が読めたら、描画は新しい世代のメッシュへ差し替わる(途中のフレームの見え方はここでは固定しない)。
+		ASSERT_TRUE(h.PumpUntil([&]() { return triangleCountOf() == 2u; })) << "再読み込みしても描画が新しい世代へ差し替わらない(三角形 "
+			<< triangleCountOf() << " 枚のまま)";
+		const TResourcePtr<ResStaticMesh> reloaded{ h.resources.TryGet<ResStaticMesh>(ResourceId{ meshGuid }) };
+		ASSERT_TRUE(reloaded.IsValid());
+		EXPECT_GT(reloaded->Generation(), generation0) << "再読み込みは新しい世代を作る";
+		StaticMeshComponent* const component{ h.world.GetEntity(entity)->FindComponentByType<StaticMeshComponent>() };
+		ASSERT_NE(component, nullptr);
+		EXPECT_EQ(component->Mesh().Get(), reloaded.Get()) << "Component の参照も新しい世代へ向き直る";
+		EXPECT_EQ(h.InstanceCount(), 1u) << "差し替えで描画インスタンスが増えていない";
+
+		// 差し替えの後も安定している(数フレーム回しても同じ)。
+		for (int32_t i{ 0 }; i < 4; ++i)
+		{
+			h.PumpFrame();
+		}
+		EXPECT_EQ(triangleCountOf(), 2u);
+		EXPECT_EQ(h.InstanceCount(), 1u);
+	}
+
+	TEST(StaticMeshBinding, MaterialSlotsResolveOverrideThenMeshDefaultThenFallback)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.PumpFrame();
+
+		// マテリアル 4 つ: 上書き用・既定(読み込み済み)・既定(上書きで隠れる)・既定(まだ読めていない)。
+		const Guid overrideMaterial{ 0x5E03, 0x10 };
+		const Guid shadowedDefault{ 0x5E04, 0x10 };
+		const Guid loadedDefault{ 0x5E05, 0x10 };
+		const Guid lateDefault{ 0x5E06, 0x10 };
+		ASSERT_TRUE(h.RegisterMaterial(overrideMaterial, "override.znasset"));
+		ASSERT_TRUE(h.RegisterMaterial(shadowedDefault, "shadowed.znasset"));
+		ASSERT_TRUE(h.RegisterMaterial(loadedDefault, "loaded.znasset"));
+		ASSERT_TRUE(h.RegisterMaterial(lateDefault, "late.znasset"));
+		const TResourcePtr<ResMaterial> overrideLoaded{ h.resources.LoadSync<ResMaterial>(ResourceId{ overrideMaterial }) };
+		const TResourcePtr<ResMaterial> shadowedLoaded{ h.resources.LoadSync<ResMaterial>(ResourceId{ shadowedDefault }) };
+		const TResourcePtr<ResMaterial> defaultLoaded{ h.resources.LoadSync<ResMaterial>(ResourceId{ loadedDefault }) };
+		ASSERT_TRUE(overrideLoaded.IsValid());
+		ASSERT_TRUE(shadowedLoaded.IsValid());
+		ASSERT_TRUE(defaultLoaded.IsValid());
+
+		// メッシュは slot 4 つ。既定 = { 隠れる既定, 読み込み済みの既定, まだ読めていない既定, なし }。
+		const Guid meshGuid{ 0x5E07, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 4, { shadowedDefault, loadedDefault, lateDefault, Guid{} }));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		// Component の上書きは slot 0 だけ。
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid, { overrideMaterial }) };
+		h.Request(meshGuid);
+		ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(entity) != nullptr; }));
+
+		// マテリアルの結線(パラメータブロックの位置)は、参照するテクスチャの状態が変わると作り直されて位置が変わりうる。
+		// だから「どのマテリアルか」は、比べる時点の結線で見る(前に控えた位置と比べない)。
+		const uint32_t fallbackOffset{ h.bridge.FallbackMaterial().paramOffset };
+		const auto offsetOf = [&](const TResourcePtr<ResMaterial>& material) { return h.bridge.ResolveMaterial(*material).paramOffset; };
+		const uint32_t overrideOffset{ offsetOf(overrideLoaded) };
+		const uint32_t shadowedOffset{ offsetOf(shadowedLoaded) };
+		const uint32_t defaultOffset{ offsetOf(defaultLoaded) };
+		// 見分けられる前提(違うマテリアルは違うパラメータブロック)。
+		ASSERT_NE(overrideOffset, fallbackOffset);
+		ASSERT_NE(overrideOffset, shadowedOffset);
+		ASSERT_NE(defaultOffset, shadowedOffset);
+		ASSERT_NE(defaultOffset, fallbackOffset);
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			ASSERT_EQ(instance->slotMaterials.size(), 4u);
+			EXPECT_EQ(instance->slotMaterials[0].paramOffset, overrideOffset) << "slot 0: 上書きが既定より優先";
+			EXPECT_EQ(instance->slotMaterials[1].paramOffset, defaultOffset) << "slot 1: 上書きが無ければメッシュの既定";
+			EXPECT_EQ(instance->slotMaterials[2].paramOffset, fallbackOffset) << "slot 2: 既定がまだ読めていない間は fallback";
+			EXPECT_EQ(instance->slotMaterials[3].paramOffset, fallbackOffset) << "slot 3: 上書きも既定も無ければ fallback";
+		}
+
+		// まだ読めていなかった既定が読めたら、その slot に入る(ほかの slot は変わらない)。
+		h.Request(lateDefault);
+		ASSERT_TRUE(h.PumpUntil([&]()
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			return instance != nullptr && instance->slotMaterials.size() == 4u && instance->slotMaterials[2].paramOffset != fallbackOffset;
+		})) << "既定のマテリアルが読めても slot に入らない";
+		{
+			const TResourcePtr<ResMaterial> lateLoaded{ h.resources.TryGet<ResMaterial>(ResourceId{ lateDefault }) };
+			ASSERT_TRUE(lateLoaded.IsValid());
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			EXPECT_EQ(instance->slotMaterials[2].paramOffset, offsetOf(lateLoaded));
+			EXPECT_EQ(instance->slotMaterials[0].paramOffset, offsetOf(overrideLoaded));
+			EXPECT_EQ(instance->slotMaterials[1].paramOffset, offsetOf(defaultLoaded));
+			EXPECT_EQ(instance->slotMaterials[3].paramOffset, fallbackOffset);
+		}
+
+		// 上書きを外すと、slot 0 はメッシュの既定へ戻る。
+		StaticMeshComponent* const component{ h.world.GetEntity(entity)->FindComponentByType<StaticMeshComponent>() };
+		ASSERT_NE(component, nullptr);
+		component->OverrideMaterials().Resize(0);
+		component->MarkChanged();
+		h.PumpFrame();
+		{
+			const MeshInstance* const instance{ h.FindInstance(entity) };
+			ASSERT_NE(instance, nullptr);
+			ASSERT_EQ(instance->slotMaterials.size(), 4u);
+			EXPECT_EQ(instance->slotMaterials[0].paramOffset, offsetOf(shadowedLoaded)) << "上書きを外したら、隠れていた既定が出る";
+			EXPECT_NE(instance->slotMaterials[0].paramOffset, offsetOf(overrideLoaded));
+		}
+	}
+}

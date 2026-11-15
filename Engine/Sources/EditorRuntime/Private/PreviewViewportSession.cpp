@@ -207,8 +207,9 @@ namespace zen
 		std::unique_ptr<AnimationPreviewController> animController{};
 		std::unique_ptr<UiLayoutPreviewController> uiLayoutController{};
 		ViewportId viewportId{ ViewportId::invalid() };
-		// この view のポストプロセスの基底(固定露出)。ここが持ち主で、viewport(ViewportContext)と値を共有する。
-		std::shared_ptr<PostProcessSnapshot> postProcessBase{ std::make_shared<PostProcessSnapshot>() };
+		// この view のポストプロセスの基底(固定露出)。ここが持ち主 = viewport(ViewportContext が指す)より長く生きる
+		// (デストラクタは先に viewport を消す)。
+		PostProcessSnapshot postProcessBase{};
 		InputAdapter adapter{};
 		bool environmentEnabled{ true };
 		float environmentYawDegrees{ 0.0f };  // preview.envrot
@@ -315,8 +316,8 @@ namespace zen
 		{
 			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。
 			// 値はこのセッションが持ち、viewport へ関連付ける。描画へは毎フレームの入力(PostProcessFramePacket)として写しが渡る。
-			_state->postProcessBase->Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
-			context->SetPostProcessBase(_state->postProcessBase);
+			_state->postProcessBase.Edit<ExposureParams>([](ExposureParams& exposure) { exposure.override_mode = true; exposure.mode = ExposureMode::Manual; });
+			context->SetPostProcessBase(&_state->postProcessBase);
 		}
 		// プレビューシーンの照明用ライト等に開発アイコンを出さない(アセットを見る窓なので既定 OFF)。
 		context->Settings().showEditorIcons = false;
