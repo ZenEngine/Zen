@@ -73,15 +73,10 @@ namespace zen
 	}
 
 	RGTextureHandle DebugDrawPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-		RGTextureHandle sceneDepth, RenderView& view, const DebugDrawQueue* const queue)
+		RGTextureHandle sceneDepth, RenderView& view, const Span<const DebugLineSegment> segments)
 	{
-		if (queue == nullptr)
-		{
-			return ldrColor;
-		}
-		// 同期点で公開済みの配列(描画中は不変)。生産者が積みかけの配列は読まない。キューはこのビューのシーンのもの
+		// segments は同期点で公開された線分の写し(持ち主はフレームパケット。描画中は不変)。このビューのシーンのもの
 		// = 他のシーン(プレビュー・サムネイル・PIE / 編集の別 World)の線分は最初から含まれない。
-		const TArray<DebugLineSegment>& segments{ queue->PublishedSegments() };
 		// 用途分類 → ショーフラグで絞る(Default = 分類なしは常に描く)= 4 分割で
 		// 「左はコリジョン表示・右は無し」が成立する。PIE は applyShowFlags=false で素通り。
 		const RenderViewSettings& settings{ view.Settings() };

@@ -70,7 +70,7 @@ namespace zen::test
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
 		RenderSystem system{ std::move(device) };
-		// ゲーム view(editorOverlays = false)はピッキングを持たない = RenderSystem は要求を view の状態へ置かずに捨てる。
+		// ゲーム view(editorOverlays = false)はピッキングを持たない。
 		// SSR / ローカル露出を持たない構成でも生成できること(null の持ち物を踏まない)もここで通す。
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(),
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false } };
@@ -78,22 +78,26 @@ namespace zen::test
 		EXPECT_EQ(pipeline.TemporalUpscaler(), nullptr) << "登録が無ければ標準 TAA";
 		EXPECT_FALSE(pipeline.SupportsPicking());
 
-		const uint64_t viewportId{ 7 };
-		system.RequestPick(viewportId, 1, 1);
-		system.DispatchViewportRequests(viewportId, pipeline);
-		EXPECT_FALSE(system.GetOrCreateViewState(viewportId).picking.hasRequest) << "ゲーム view への要求は残さない";
-
-		// エディタ view は同じ要求を view の状態へ置く(描くときに PickingPass が消費する。座標は出力解像度のまま)。
+		// エディタ view はピッキングを持つ。
 		RenderPipeline editorPipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(),
 			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false } };
 		EXPECT_TRUE(editorPipeline.SupportsPicking());
+
+		// ピックの要求は RenderSystem が預かり、フレームパケットの組み立てが viewport ごとに 1 回だけ取り出す(後勝ち)。
+		// view の状態へ置くのは RenderViewport(ピッキングを持たないパイプラインへの要求はそこで捨てる = FramePacketTest)。
+		const uint64_t viewportId{ 7 };
+		uint32_t x{ 0 };
+		uint32_t y{ 0 };
+		EXPECT_FALSE(system.TakePickRequest(viewportId, x, y)) << "要求していない";
 		system.RequestPick(viewportId, 3, 5);
 		system.RequestPick(viewportId, 4, 6); // 後勝ち
-		system.DispatchViewportRequests(viewportId, editorPipeline);
-		const ViewState::PickingState& picking{ system.GetOrCreateViewState(viewportId).picking };
-		EXPECT_TRUE(picking.hasRequest);
-		EXPECT_EQ(picking.requestX, 4u);
-		EXPECT_EQ(picking.requestY, 6u);
+		system.RequestPick(viewportId + 1, 9, 9); // 別の viewport 宛て
+		ASSERT_TRUE(system.TakePickRequest(viewportId, x, y));
+		EXPECT_EQ(x, 4u);
+		EXPECT_EQ(y, 6u);
+		EXPECT_FALSE(system.TakePickRequest(viewportId, x, y)) << "取り出した要求は残らない";
+		ASSERT_TRUE(system.TakePickRequest(viewportId + 1, x, y));
+		EXPECT_EQ(x, 9u);
 		uint32_t pickingId{ 0 };
 		EXPECT_FALSE(system.TryTakePickResult(viewportId, pickingId)) << "描いていないので結果はまだ無い";
 	}

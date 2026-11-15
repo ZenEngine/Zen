@@ -302,15 +302,22 @@ namespace zen
 		PollViewPrefetches();         // 先読みのゲート(揃った / 失敗 / 時間切れ = 要求を返す)
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
-		// そのフレームの readback はここで読める(= ゲーム側は同じ tick の PreRender で結果を受け取れる)。
+		// そのフレームの readback はここで読める。ゲーム側へは DeliverPickResults が渡す(フレーム駆動側がこの直後に呼ぶ
+		// = ゲーム側は同じ tick の PreRender で結果を受け取れる)。
 		for (auto& [viewportId, viewState] : _viewStates)
 		{
 			uint32_t pickingId{ 0 };
 			if (PickingPass::TryConsumeResult(*_device, viewState->picking, _renderFrameIndex, pickingId))
 			{
-				_pickResults.push_back(PickResult{ viewportId, pickingId });
+				_harvestedPickResults.push_back(PickResult{ viewportId, pickingId });
 			}
 		}
+	}
+
+	void RenderSystem::DeliverPickResults()
+	{
+		_pickResults.insert(_pickResults.end(), _harvestedPickResults.begin(), _harvestedPickResults.end());
+		_harvestedPickResults.clear();
 		// 受け取り手のいない結果(診断用の要求など)を溜め込まない。古い順に捨てる。
 		constexpr size_t kMaxPendingPickResults{ 16 };
 		if (_pickResults.size() > kMaxPendingPickResults)
@@ -348,25 +355,31 @@ namespace zen
 		return false;
 	}
 
-	void RenderSystem::DispatchViewportRequests(const uint64_t viewportId, RenderPipeline& pipeline)
+	bool RenderSystem::TakePickRequest(const uint64_t viewportId, uint32_t& outX, uint32_t& outY)
 	{
 		for (size_t i{ 0 }; i < _pickRequests.size(); ++i)
 		{
 			if (_pickRequests[i].viewportId == viewportId)
 			{
-				// 要求は view の状態へ置く(次にこの view を描くときに PickingPass が消費する)。ピッキングを持たない
-				// パイプライン(ゲーム view)への要求は捨てる(消費者が居ないので残すと溜まる)。
-				if (pipeline.SupportsPicking())
-				{
-					ViewState::PickingState& picking{ GetOrCreateViewState(viewportId).picking };
-					picking.hasRequest = true;
-					picking.requestX = _pickRequests[i].x;
-					picking.requestY = _pickRequests[i].y;
-				}
+				outX = _pickRequests[i].x;
+				outY = _pickRequests[i].y;
 				_pickRequests.erase(_pickRequests.begin() + static_cast<std::ptrdiff_t>(i));
-				return; // viewport ごとに高々 1 件(RequestPick が後勝ちで畳む)
+				return true; // viewport ごとに高々 1 件(RequestPick が後勝ちで畳む)
 			}
 		}
+		return false;
+	}
+
+	bool RenderSystem::IsLiveScene(const RenderScene* const scene, const uint64_t sceneEpoch) const noexcept
+	{
+		for (const RenderScene* const live : _scenes)
+		{
+			if (live == scene)
+			{
+				return live->Epoch() == sceneEpoch;
+			}
+		}
+		return false;
 	}
 
 	void RenderSystem::PublishDebugDraw(const float deltaSeconds)

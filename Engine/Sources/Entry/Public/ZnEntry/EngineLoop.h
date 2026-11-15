@@ -17,6 +17,7 @@
 namespace zen
 {
 	class TaskSystem;
+	class FrameHandoff;
 	class RenderSystem;
 	class RenderScene;
 	class IViewportClient;
@@ -177,6 +178,12 @@ namespace zen
 		ViewportClientList _clientList{};                   // 入力 fan-out + Update 駆動
 		std::unique_ptr<EngineViewPresentation> _viewPresentation{}; // スクリプト/コンソールから見える見せ方の口
 		ViewportContextRegistry _viewports{};               // ViewportContext のレジストリ(注入=本クラス所有)
+		// フレームパケット(描画フレーム 1 回ぶんのゲーム側 → 描画側の受け渡し。RenderThread_WorldPartition_FastGeo_Review.md §7-5)。
+		std::unique_ptr<FrameHandoff> _frameHandoff{};
+		std::vector<ViewportDrawItem> _framePacketDrawItems{}; // 組み立ての作業領域(毎フレームの確保を避ける)
+		std::vector<ViewportId> _framePacketCaptureIds{};      // 同上(キャプチャ要求の宛先)
+		void PublishFramePacket(float deltaSeconds); // 描画発行の直前: viewport の寸法を追従させ、view の入力を組み立てて公開する
+		void RetireFramePacket();                    // 描画フレームが閉じた後: 描画側の参照を外して退役させる
 		// EditorWorld(authored)+ GameWorld(play 中のみ)を束ねる。描画アスペクト(scene/bridge/binding)は
 		// WorldRenderAttachment として各 World へ添付。現段階は GameWorld 未生成=Active は常に EditorWorld。
 		WorldContext _worldContext{};

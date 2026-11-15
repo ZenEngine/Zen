@@ -396,7 +396,7 @@ namespace zen
 		}
 	}
 
-	void RenderSceneBinder::FlushChangedEntities()
+	void RenderSceneBinder::FlushChangedEntities(const SyncPointApply apply)
 	{
 		ZEN_PROFILE_ZONE_NAMED("FlushChangedEntities");
 		// ここが World → 描画の同期点そのもの(所有側が外側で窓を開いていれば入れ子になるだけ)。
@@ -407,7 +407,31 @@ namespace zen
 		ApplyPendingAssetEvents();
 		FlushChangedEntityList();
 		ApplyPendingSelection();
-		ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
+		if (apply == SyncPointApply::Immediate)
+		{
+			ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
+		}
+		// Deferred: 積んだまま残す。フレーム駆動側が TakePendingUpdate → フレームパケット → 適用 → CompleteUpdate。
+	}
+
+	bool RenderSceneBinder::TakePendingUpdate(RenderSceneUpdate& out)
+	{
+		if (_pendingUpdate.IsEmpty())
+		{
+			_objectIds.CommitSyncPoint(); // 適用する物が無い = 解放 index はすぐ再利用可能
+			return false;
+		}
+		_pendingUpdate.sequence = ++_updateSequence;
+		out = std::move(_pendingUpdate);
+		_pendingUpdate = RenderSceneUpdate{};
+		_pendingUpdate.sceneEpoch = out.sceneEpoch;
+		return true;
+	}
+
+	void RenderSceneBinder::CompleteUpdate(const RenderSceneUpdateResult& result)
+	{
+		ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
+		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
 	}
 
 	void RenderSceneBinder::FlushChangedEntityList()

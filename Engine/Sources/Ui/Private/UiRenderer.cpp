@@ -23,6 +23,7 @@
 #include <Passes/Fullscreen.PsComposite.g.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnEngine/ViewportContext.h>
+#include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
 #include <ZnRenderer/DisplayCompositor.h>
 #include <ZnRenderer/Pipeline/LdrOutput.h>
@@ -388,7 +389,8 @@ namespace zen
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
-		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を完成品の棚へ
+		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を回収する(ゲーム側へは DeliverCompletedCaptures)
+		_capturedThisFrame.clear();
 	}
 
 	void UiRenderer::DrawWindow(UiWindow* window)
@@ -429,6 +431,14 @@ namespace zen
 		}
 	}
 
+	void UiRenderer::GatherViewportDrawItems(std::vector<ViewportDrawItem>& out) const
+	{
+		for (const auto& [window, items] : _windowDrawItems)
+		{
+			out.insert(out.end(), items.begin(), items.end());
+		}
+	}
+
 	void UiRenderer::SetViewportDrawItems(UiWindow& window, Span<const ViewportDrawItem> items)
 	{
 		// リスト順=合成順(先頭が下)。発行側の paint 走査順がそのまま重なり順なので並べ替えない。
@@ -465,6 +475,13 @@ namespace zen
 				return;
 			}
 		}
+		for (const CompletedViewportCapture& capture : _harvestedCaptures)
+		{
+			if (capture.id == id)
+			{
+				return; // 回収済みでまだゲーム側へ渡していない
+			}
+		}
 		for (const CompletedViewportCapture& capture : _completedCaptures)
 		{
 			if (capture.id == id)
@@ -473,6 +490,28 @@ namespace zen
 			}
 		}
 		_captureRequests.push_back(id);
+	}
+
+	void UiRenderer::TakeViewportCaptureRequests(std::vector<ViewportId>& out)
+	{
+		out.insert(out.end(), _captureRequests.begin(), _captureRequests.end());
+		_captureRequests.clear();
+	}
+
+	void UiRenderer::DeliverCompletedCaptures()
+	{
+		for (CompletedViewportCapture& capture : _harvestedCaptures)
+		{
+			_completedCaptures.push_back(std::move(capture));
+		}
+		_harvestedCaptures.clear();
+		// 受け取り手が消えた完成品(要求後に viewport ごと破棄された等)を溜め込まない。古い順に捨てる。
+		constexpr size_t kMaxCompletedCaptures{ 8 };
+		if (_completedCaptures.size() > kMaxCompletedCaptures)
+		{
+			_completedCaptures.erase(_completedCaptures.begin(),
+				_completedCaptures.end() - static_cast<ptrdiff_t>(kMaxCompletedCaptures));
+		}
 	}
 
 	bool UiRenderer::TryTakeViewportCapture(const ViewportId id, ViewportCaptureResult& out)
@@ -518,15 +557,8 @@ namespace zen
 				}
 			}
 			_device->DestroyBuffer(capture.readback);
-			_completedCaptures.push_back(std::move(completed));
+			_harvestedCaptures.push_back(std::move(completed));
 			_pendingCaptures.erase(_pendingCaptures.begin() + static_cast<ptrdiff_t>(i));
-		}
-		// 受け取り手が消えた完成品(要求後に viewport ごと破棄された等)を溜め込まない。古い順に捨てる。
-		constexpr size_t kMaxCompletedCaptures{ 8 };
-		if (_completedCaptures.size() > kMaxCompletedCaptures)
-		{
-			_completedCaptures.erase(_completedCaptures.begin(),
-				_completedCaptures.end() - static_cast<ptrdiff_t>(kMaxCompletedCaptures));
 		}
 	}
 
@@ -931,9 +963,10 @@ namespace zen
 				.width = captureWidth, .height = captureHeight, .rowPitch = captureRowPitch, .format = captureFormat });
 		};
 
-		// draw item(リスト順=下から手前)ごとに: context 解決 → サイズ追従 → オフスクリーン描画 → item 矩形へ合成。
+		// draw item(リスト順=下から手前)ごとに: view の入力を引く → オフスクリーン描画 → item 矩形へ合成。
 		// 矩形の真実は発行側(合成ルート/UI layout)にあり、ここは受け取った矩形へ貼るだけ(UI は scene を所有しない)。
-		if (_viewportRegistry != nullptr && _renderSystem != nullptr)
+		// viewport の寸法の追従(と履歴の無効化)はフレームパケットの組み立てが済ませている(描画はゲーム側へ書かない)。
+		if (_framePacket != nullptr && _renderSystem != nullptr)
 		{
 			EnsureCompositePipeline();
 			static const std::vector<ViewportDrawItem> kNoItems{};
@@ -942,39 +975,40 @@ namespace zen
 				itemsIter != _windowDrawItems.end() ? itemsIter->second : kNoItems };
 			for (const ViewportDrawItem& item : windowItems)
 			{
-				// 描画対象は registry + id で都度解決する(動的再生成しても stale ポインタにならない)。
-				ViewportContext* viewportContext{ _viewportRegistry->get(item.id) };
-				if (viewportContext == nullptr || item.width == 0 || item.height == 0)
+				// 描画対象はフレームパケットの view の入力(id で引く。パケットに無い = このフレームは描かない)。
+				const FrameViewInput* const viewInput{ _framePacket->FindView(item.id) };
+				if (viewInput == nullptr || item.width == 0 || item.height == 0
+					|| viewInput->outputWidth == 0 || viewInput->outputHeight == 0)
 				{
 					continue;
 				}
-				// オフスクリーンを item 矩形の寸法に追従させる(**変化時のみ**=リサイズドラッグ中の
-				// RT 再確保を毎フレームにしない)。サイズが変わったら視点履歴(TAA 等)は無効化する。
-				Viewport& viewport{ viewportContext->GetViewport() };
-				if (viewport.Width() != item.width || viewport.Height() != item.height)
+				// オフスクリーンの寸法は view の入力のもの(組み立てが item 矩形へ追従させた値。同じ viewport を寸法の違う
+				// 複数の item へ貼る経路は無い前提 = 違えばソース全面を矩形へ 1:1 で貼れないので描かない)。
+				if (viewInput->outputWidth != item.width || viewInput->outputHeight != item.height)
 				{
-					viewport.Resize(item.width, item.height);
-					viewportContext->InvalidateTemporalHistory();
+					continue;
 				}
+				const uint32_t viewWidth{ viewInput->outputWidth };
+				const uint32_t viewHeight{ viewInput->outputHeight };
 				// 表示先は窓の性質(HDR 表示なら viewport もピーク・紙白つきで HDR を出す)。
 				// SDR 表示は bit 数だけを渡す(ピーク・紙白は HDR でだけ意味を持つ)。
 				DisplayOutput sdrDisplay{};
 				sdrDisplay.sdrBits = display.sdrBits;
-				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *viewportContext,
+				const ViewportRenderOutput rendered{ RenderViewport(renderGraph, *_renderSystem, *viewInput,
 					hdrDisplay ? display : sdrDisplay) };
 				const RGTextureHandle sceneColor{ rendered.color };
 				// この viewport への capture 要求は描画済みの sceneColor から取る(再描画しない)。capture pass は
 				// ReadWrite で新しい版を切るので、後続の Composite(SRV 読み)とは別遷移になる。
 				// HDR 表示の viewport は SDR の 8bit へ落としてから取る(撮影は SDR 固定 = HdrOutput.md §7)。
-				if (const auto captureIt{ std::find(_captureRequests.begin(), _captureRequests.end(), item.id) };
-					captureIt != _captureRequests.end())
+				if (viewInput->captureRequested
+					&& std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), item.id) == _capturedThisFrame.end())
 				{
 					const RGTextureHandle captureSource{ rendered.hdrColor.IsValid()
 						? _displayCompositor->AddSdrResolve(renderGraph, rendered.hdrColor, sceneColor,
-							viewport.Width(), viewport.Height(), display.paperWhiteNits)
+							viewWidth, viewHeight, display.paperWhiteNits)
 						: sceneColor };
-					addCapture(item.id, viewport.Width(), viewport.Height(), captureSource);
-					_captureRequests.erase(captureIt);
+					addCapture(item.id, viewWidth, viewHeight, captureSource);
+					_capturedThisFrame.push_back(item.id);
 				}
 
 				if (hdrDisplay)
@@ -1021,20 +1055,23 @@ namespace zen
 
 		// 窓を持たない viewport の capture(サムネイル生成): armed viewport をここで 1 回描画して readback する
 		// (オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。窓に描かれた viewport は上のループで消化済み。
-		if (overlay && !_captureRequests.empty() && _viewportRegistry != nullptr && _renderSystem != nullptr)
+		if (overlay && _framePacket != nullptr && _renderSystem != nullptr)
 		{
-			for (const ViewportId captureId : _captureRequests)
+			for (const FrameViewInput& captureInput : _framePacket->views)
 			{
-				ViewportContext* captureContext{ _viewportRegistry->get(captureId) };
-				if (captureContext == nullptr
-					|| captureContext->GetViewport().Width() == 0 || captureContext->GetViewport().Height() == 0)
+				if (!captureInput.captureRequested
+					|| std::find(_capturedThisFrame.begin(), _capturedThisFrame.end(), captureInput.viewport) != _capturedThisFrame.end())
 				{
-					continue; // 破棄済み/未初期化 = 要求ごと破棄
+					continue;
 				}
-				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, *captureContext) };
-				addCapture(captureId, captureContext->GetViewport().Width(), captureContext->GetViewport().Height(), captureColor);
+				_capturedThisFrame.push_back(captureInput.viewport); // 描けなくてもこのフレームの要求は終わり(要求ごと破棄)
+				if (captureInput.outputWidth == 0 || captureInput.outputHeight == 0)
+				{
+					continue; // 未初期化
+				}
+				const RGTextureHandle captureColor{ RenderViewport(renderGraph, *_renderSystem, captureInput) };
+				addCapture(captureInput.viewport, captureInput.outputWidth, captureInput.outputHeight, captureColor);
 			}
-			_captureRequests.clear();
 		}
 
 		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。

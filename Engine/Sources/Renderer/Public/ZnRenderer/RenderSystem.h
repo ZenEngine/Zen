@@ -201,16 +201,34 @@ namespace zen
 		//--- ゲーム側 ⇔ 描画側の受け渡し口(§7-3 の 5。ゲーム側は RenderPipeline のメソッドを直接呼ばない) ---
 
 		/**
-		* GPU ピックを要求する(ゲーム側)。要求は次にその viewport を描く時に描画側がパイプラインへ渡す。
-		* 同一 viewport の未消化要求は後勝ち。未生成/ピック非対応の viewport は描画側で捨てられる。
+		* GPU ピックを要求する(ゲーム側)。要求は次のフレームパケットの組み立てで view の入力(FrameViewInput)へ載る。
+		* 同一 viewport の未消化要求は後勝ち。ピック非対応の viewport(ゲーム view)への要求は描画側で捨てられる。
 		*/
 		void RequestPick(uint64_t viewportId, uint32_t x, uint32_t y);
 
-		/** 完了したピック結果を 1 件取り出す(ゲーム側。true = outPickingId 有効。0 = 何もない場所)。 */
+		/**
+		* 完了したピック結果を 1 件取り出す(ゲーム側。true = outPickingId 有効。0 = 何もない場所)。
+		* 読むのは DeliverPickResults が渡した分だけ(描画側が回収中の配列は読まない)。
+		*/
 		[[nodiscard]] bool TryTakePickResult(uint64_t viewportId, uint32_t& outPickingId);
 
-		/** viewport を描く直前に描画側(RenderViewport)が呼ぶ: この viewport 宛ての要求をパイプラインへ渡す。 */
-		void DispatchViewportRequests(uint64_t viewportId, RenderPipeline& pipeline);
+		/**
+		* 描画側が回収したピック結果(BeginRenderFrame)をゲーム側の棚へ渡す。**描画が走っていない時に、フレーム駆動側が呼ぶ**
+		* (今は BeginRenderFrame の直後 = tick の頭。重ねる段では同期点の頭)。描画側 → ゲーム側の結果が越える唯一の点。
+		*/
+		void DeliverPickResults();
+
+		/**
+		* この viewport 宛ての未消化のピック要求を取り出す(ゲーム側。フレームパケットを組み立てる側が呼ぶ)。
+		* true = outX / outY 有効(要求は消える)。座標は出力解像度のピクセル。
+		*/
+		[[nodiscard]] bool TakePickRequest(uint64_t viewportId, uint32_t& outX, uint32_t& outY);
+
+		/**
+		* scene が生きていて世代が一致するか(描画側。パケットに載った scene の参照を使う前に確かめる)。
+		* false = 公開後に破棄された / 別の scene が同じアドレスに作られた。
+		*/
+		[[nodiscard]] bool IsLiveScene(const RenderScene* scene, uint64_t sceneEpoch) const noexcept;
 
 		/**
 		* **描画フレームの末尾**(全窓の RenderGraph::Execute の後に 1 回。描画側 = UiRenderer::EndFrame が呼ぶ)。
@@ -268,8 +286,9 @@ namespace zen
 			uint32_t pickingId{ 0 };
 		};
 		// 受け渡し口の実体。今は単一スレッドなので素の配列(重ねる段では同期点で受け渡すか、ここだけ排他する)。
-		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、描画側が viewport を描く直前に引き取る
-		std::vector<PickResult> _pickResults;   // 描画側が BeginRenderFrame で積み、ゲーム側が取り出す
+		std::vector<PickRequest> _pickRequests; // ゲーム側が積み、フレームパケットの組み立てが引き取る
+		std::vector<PickResult> _harvestedPickResults; // 描画側が BeginRenderFrame で積む(ゲーム側は読まない)
+		std::vector<PickResult> _pickResults;          // ゲーム側の棚(DeliverPickResults が渡し、TryTakePickResult が取り出す)
 		uint64_t _renderFrameIndex{ 0 };
 		struct ViewPrefetch final
 		{

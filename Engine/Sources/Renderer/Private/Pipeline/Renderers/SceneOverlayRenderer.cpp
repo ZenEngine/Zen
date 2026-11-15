@@ -78,9 +78,8 @@ namespace zen
 
 		// ---- デバッグ描画(DebugDrawQueue): ライン群を LDR へ乗せる。キューが空なら no-op。 ----
 		// CVar は持たない(積まれた線分の有無がそのままトグル)。深度テストは線分ごとに PS で手動。
-		// キューはこのビューのシーンのもの(他のシーンの線分は出ない)。シーンの無いビューは描かない。
-		ldrColor = _debugDrawPass->AddPass(graph, ldrColor, sceneDepth, view,
-			ctx.scene != nullptr ? &ctx.scene->DebugLines() : nullptr);
+		// 線分は view が運ぶ(このビューのシーンの公開済みの線分。他のシーンの線分は出ない)。シーンの無いビューは空。
+		ldrColor = _debugDrawPass->AddPass(graph, ldrColor, sceneDepth, view, view.DebugLines());
 
 		// ---- 履歴バッファ検証(r.HistoryDebug): LDR へテンポラル蓄積を適用する(基盤の動作確認用)。 ----
 		// mode 1 = 残像(prev が前フレームである証明)、mode 2 = 再投影蓄積(prevViewProj の証明)。

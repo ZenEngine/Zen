@@ -20,22 +20,13 @@ namespace zen
 	{
 	public:
 		/**
-		* 前フレームの視点行列(テンポラルリプロジェクション用)。視点の時系列記述であり
-		* GPU リソースは含まない(履歴テクスチャ実体は消費側パスが ViewportId キーで所有する)。
-		* valid=false は「前フレームの値が無い」(初回/カメラカット)を意味し、fill 側は現在値で代用する。
+		* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、描画入力(FrameViewInput::historyEpoch → RenderView::HistoryKey())
+		* 経由で前フレームの視点行列・全履歴テクスチャ(TAA/SSR/雲/霧/DOF/Hi-Z)・露出適応が同じ世代で一括無効化される
+		* (行列だけ無効にして色履歴が残る、という分離事故を構造的に防ぐ)。
+		* 前フレームの視点行列そのものは描画側の状態(ViewState::viewMatrices)で、ここには置かない = 描画がゲーム側へ書かない。
 		*/
 		struct ViewHistory final
 		{
-			Matrix44f prevViewProj{ Matrix44f::Identity };    // unjittered(TAA ジッタは含めない)
-			Matrix44f prevInvViewProj{ Matrix44f::Identity }; // 同上
-			float prevJitterX{ 0.0f };                        // 前フレームの TAA ジッタ(NDC 単位)
-			float prevJitterY{ 0.0f };
-			bool valid{ false };
-			/**
-			* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、RenderView::HistoryKey() 経由で
-			* 全履歴テクスチャ(TAA/SSR/雲/霧/DOF/Hi-Z)と露出適応が同じ世代で一括無効化される
-			* (行列だけ valid=false にして色履歴が残る、という分離事故を構造的に防ぐ)。
-			*/
 			uint32_t epoch{ 1 };
 		};
 
@@ -43,8 +34,8 @@ namespace zen
 		* **描画入力のスナップショット**(同期点で確定する値コピー)。描画(RenderViewport)はこれだけを読み、
 		* client 所有の CameraState や Settings() の生状態を描画中に覗かない = sim と描画を重ねても
 		* 「このフレームをどの視点・どの設定で描くか」が描画の途中で動かない。
-		* 出力寸法(Viewport)とテンポラル履歴(ViewHistory)は含めない: どちらも描画側が draw item から
-		* 導出/更新する描画側の状態。
+		* 出力寸法(Viewport)と履歴の世代(ViewHistory)は含めない: フレームパケットを組み立てる側(フレーム駆動側)が
+		* draw item の寸法へ追従させた後の値を FrameViewInput へ写す。
 		*/
 		struct CapturedView final
 		{
@@ -81,11 +72,10 @@ namespace zen
 
 		/**
 		* テンポラル履歴を一括無効化する(カメラカット・リサイズ・シーン差し替え・ジョブ切替)。
-		* 前フレーム行列を valid=false にし、世代を進める。色履歴/露出は次の描画で世代差を見て自動的に捨てる。
+		* 世代を進める。前フレーム行列・色履歴・露出は次の描画で世代差を見て自動的に捨てる。
 		*/
 		void InvalidateTemporalHistory()
 		{
-			_history.valid = false;
 			++_history.epoch;
 		}
 		/**
@@ -113,8 +103,7 @@ namespace zen
 		/** double の経過時間(海洋の dt 差分など、float の ulp(1h で 0.24ms・8h で 2ms)が見える用途)。 */
 		[[nodiscard]] double TimeSecondsPrecise() const { return _timeSeconds; }
 
-		/** 前フレーム視点行列(RenderViewport が fill 後に更新する)。カメラカット時は valid=false に戻すこと。 */
-		[[nodiscard]] ViewHistory& History() { return _history; }
+		/** テンポラル履歴の世代(書くのは InvalidateTemporalHistory だけ)。 */
 		[[nodiscard]] const ViewHistory& History() const { return _history; }
 
 		/**

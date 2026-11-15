@@ -8,17 +8,18 @@ namespace zen
 {
 	class RenderGraph;
 	class RenderSystem;
-	class ViewportContext;
+	struct FrameViewInput;
 
 	/**
-	* ViewportContext(視点 + 出力サイズ)とその RenderScene を 1 枚のオフスクリーン color へ描き、color を返す。
-	* 「どう描くか」(ライティング PSO 等の技術)は `RenderSystem` から取り、context は「何をどこから描くか」
+	* view の入力(視点 + 出力サイズ + scene。フレームパケットの FrameViewInput)を 1 枚のオフスクリーン color へ描き、color を返す。
+	* 「どう描くか」(ライティング PSO 等の技術)は `RenderSystem` から取り、input は「何をどこから描くか」
 	* (scene/camera/size)だけを運ぶ。ここでローカル RenderView を組み(per-view CBV を device で upload=ViewSrg)、
 	* feature から DrawPacket を集約 → packet を graph フレームメモリへコピー → パス群が Span を Execute。
-	* context は非 const: fill 後に今フレームの視点行列を ViewHistory へ保存する(次フレームの prev 行列)。
+	* **ゲーム側の ViewportContext は読まない・書かない**: 前フレームの視点行列は描画側の ViewState が持ち、
+	* ピックの要求は input から ViewState へ写す。input.scene は生存と世代を確かめてから使う(破棄済みなら空シーン)。
 	*/
 	[[nodiscard]] ZNRENDERINTEGRATION_API RGTextureHandle RenderViewport(
-		RenderGraph& graph, RenderSystem& system, ViewportContext& context);
+		RenderGraph& graph, RenderSystem& system, const FrameViewInput& input);
 
 	/** RenderViewport の出力(表示先つき)。 */
 	struct ViewportRenderOutput final
@@ -33,5 +34,5 @@ namespace zen
 	* 引数で受ける(Docs/Design/HdrOutput.md §3)。
 	*/
 	[[nodiscard]] ZNRENDERINTEGRATION_API ViewportRenderOutput RenderViewport(
-		RenderGraph& graph, RenderSystem& system, ViewportContext& context, const DisplayOutput& display);
+		RenderGraph& graph, RenderSystem& system, const FrameViewInput& input, const DisplayOutput& display);
 }

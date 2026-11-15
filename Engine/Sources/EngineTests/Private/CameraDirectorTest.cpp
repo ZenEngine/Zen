@@ -517,11 +517,8 @@ TEST(ViewportContextTest, ConsumesCameraDiscontinuityOncePerSerialChange)
 	EXPECT_EQ(context.History().epoch, epoch0); // 初期値 0 と同じ = 何もしない
 	context.ConsumeCameraDiscontinuity(1);
 	EXPECT_EQ(context.History().epoch, epoch0 + 1u);
-	EXPECT_FALSE(context.History().valid);
-	context.History().valid = true;
 	context.ConsumeCameraDiscontinuity(1);
 	EXPECT_EQ(context.History().epoch, epoch0 + 1u); // 同じ番号の再通知は無視
-	EXPECT_TRUE(context.History().valid);
 	context.ConsumeCameraDiscontinuity(2);
 	EXPECT_EQ(context.History().epoch, epoch0 + 2u);
 }

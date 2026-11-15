@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <ZnRenderCore/DrawList.h>
+#include <ZnRenderCore/DebugDraw.h> // DebugLineSegment(この view に描くデバッグ線)
 #include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/DrawPacket.h>
 #include <ZnRenderCore/RenderCoreApi.h>
@@ -124,6 +125,7 @@ namespace zen
 	}
 
 	class PostProcessSnapshot; // ZnRenderer/PostProcess/PostProcessSnapshot.h(Renderer。RenderCore は指すだけ)
+	struct GizmoDrawState;     // ZnRenderCore/TransformGizmo.h(指すだけ)
 	struct RenderViewDesc final
 	{
 		StringId name{};
@@ -300,6 +302,20 @@ namespace zen
 		void SetDisplayOutput(const DisplayOutput& output) noexcept { _displayOutput = output; }
 		[[nodiscard]] const DisplayOutput& GetDisplayOutput() const noexcept { return _displayOutput; }
 
+		/**
+		* この view に描くデバッグ線(その view のシーンの、同期点で公開された線分。持ち主はフレームパケット)。
+		* 既定 = 空(描かない)。DebugDrawPass はこれだけを読む = シーンのキューを描画中に読まない。
+		*/
+		void SetDebugLines(const Span<const DebugLineSegment> lines) noexcept { _debugLines = lines; }
+		[[nodiscard]] Span<const DebugLineSegment> DebugLines() const noexcept { return _debugLines; }
+
+		/**
+		* このフレームのギズモの見た目(同期点で公開された値。持ち主はフレームパケット)。null = ギズモを描かない。
+		* GizmoPass はこれだけを読む = グローバルの TransformGizmo を描画中に読まない。
+		*/
+		void SetGizmoDrawState(const GizmoDrawState* const state) noexcept { _gizmoDrawState = state; }
+		[[nodiscard]] const GizmoDrawState* GizmoDrawStateOrNull() const noexcept { return _gizmoDrawState; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -349,6 +365,8 @@ namespace zen
 		RenderViewSettings _settings{}; // 既定 = Lit(probe capture 等のミニ view はこの既定のまま)
 		const PostProcessSnapshot* _postProcess{ nullptr };
 		DisplayOutput _displayOutput{}; // 既定 = SDR
+		Span<const DebugLineSegment> _debugLines{};
+		const GizmoDrawState* _gizmoDrawState{ nullptr };
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };
 		// リストは registry 容量ぶん静的に持つ(タグ数は起動後に増えないが、view 生成時点の

@@ -72,8 +72,26 @@ namespace zen
 		* <see cref="SyncEntity"/> する(毎フレーム Extract・描画発行より前に 1 回。所有側が呼ぶ)。
 		* 表は entity ごとに 1 件(World が併合済み)。引き取った**直後に** change tick を前進させる(フレームの区切り)。
 		* flush 中〜以降のマークは表へ再び入り、次フレームの flush が拾う(取り零しなし)。
+		*
+		* apply = 同期点の末尾で、binder が積んだ所有 packet(RenderSceneUpdate)をどうするか。
+		*  - Immediate(既定): その場で scene の Applier へ渡す(プレビュー・テスト・ツール)。
+		*  - Deferred: 適用せずに残す。呼び手が TakePendingUpdate で取り出してフレームパケットへ載せ、適用した後に
+		*    CompleteUpdate を呼ぶ(フレーム駆動側 = EngineLoop)。
 		*/
-		void FlushChangedEntities();
+		enum class SyncPointApply : uint8_t
+		{
+			Immediate,
+			Deferred,
+		};
+		void FlushChangedEntities(SyncPointApply apply = SyncPointApply::Immediate);
+
+		/**
+		* 積んである所有 packet を取り出す(連番を採番する)。true = out 有効。false = 積んだ物が無い(ID 台帳の同期点はここで締める)。
+		* 取り出した packet は呼び手が適用し、結果を CompleteUpdate へ渡すこと。
+		*/
+		[[nodiscard]] bool TakePendingUpdate(RenderSceneUpdate& out);
+		/** TakePendingUpdate で取り出した packet の適用結果を受け取り、ID 台帳の同期点を締める。 */
+		void CompleteUpdate(const RenderSceneUpdateResult& result);
 
 		/** 結線先の RenderScene / GPU 実体ブリッジ(非所有)。地形ブラシ等、World と描画実体の両方を扱うブリッジ向けの口。 */
 		[[nodiscard]] RenderScene& Scene() noexcept { return _scene; }

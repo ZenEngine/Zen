@@ -4,6 +4,7 @@
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Math/Matrix44.h>
 #include <cstdint>
 
 namespace zen
@@ -28,6 +29,22 @@ namespace zen
 
 		ViewState(const ViewState&) = delete;
 		ViewState& operator=(const ViewState&) = delete;
+
+		/**
+		* 前フレームの視点行列(テンポラルリプロジェクション用。RenderViewport が描いた後に更新する)。
+		* 有効なのは valid かつ epoch が今フレームの入力(FrameViewInput::historyEpoch)と同じときだけ
+		* (カメラカット・リサイズ・シーン差し替えで世代が進む = 前の行列は使わない)。無効なら現在値で代用する。
+		*/
+		struct ViewMatrixHistory final
+		{
+			Matrix44f prevViewProj{ Matrix44f::Identity };    // unjittered(TAA ジッタは含めない)
+			Matrix44f prevInvViewProj{ Matrix44f::Identity }; // 同上
+			float prevJitterX{ 0.0f };                        // 前フレームの TAA ジッタ(NDC 単位)
+			float prevJitterY{ 0.0f };
+			uint32_t epoch{ 0 };                              // この行列を保存したときの履歴の世代
+			bool valid{ false };
+		};
+		ViewMatrixHistory viewMatrices{};
 
 		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
 		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass / TemporalAntiAliasingPass の色)

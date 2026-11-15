@@ -2,13 +2,13 @@
 #include <ZnRenderer/PostProcess/PostProcessResolve.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderIntegration/ViewportRenderer.h>
-#include <ZnEngine/ViewportContext.h>
+#include <ZnRenderIntegration/FramePacket.h>
 #include <ZnEngine/CameraState.h>
 #include <ZnEngine/RenderViewBuilder.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/TemporalJitter.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnCore/Logging/Log.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
@@ -23,6 +23,8 @@
 
 namespace zen
 {
+	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogViewportRenderer, Info, All);
+
 	namespace
 	{
 		// 手書きミラーは廃止。レイアウトは .g.h の static_assert が保証する。
@@ -40,38 +42,39 @@ namespace zen
 
 	}
 
-	// 結線層の責務は **view の準備だけ**: ViewportContext(camera/size・Engine)から RenderView を組み、
+	// 結線層の責務は **view の準備だけ**: view の入力(camera/size。フレームパケット)から RenderView を組み、
 	// per-view 定数を upload する。パス構成(G-Buffer → ライティング)の実行は Renderer の RenderPipeline。
-	// context は非 const: fill 後に今フレームの視点行列を ViewHistory へ保存する(次フレームの prev 行列)。
-	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context)
+	RGTextureHandle RenderViewport(RenderGraph& graph, RenderSystem& system, const FrameViewInput& input)
 	{
-		return RenderViewport(graph, system, context, DisplayOutput{}).color;
+		return RenderViewport(graph, system, input, DisplayOutput{}).color;
 	}
 
-	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, ViewportContext& context, const DisplayOutput& display)
+	ViewportRenderOutput RenderViewport(RenderGraph& graph, RenderSystem& system, const FrameViewInput& input, const DisplayOutput& display)
 	{
 		rhi::Device& device{ system.GetDevice() };
 
-		// 視点・設定・時刻・scene は**同期点で確定したスナップショット**だけを読む(client の CameraState や
-		// Settings() の生状態を描画中に覗かない)。未確定はフレーム駆動側の Capture 漏れ: 描画中(freeze)なら
-		// 契約違反として assert し、その場で確定して描く(テスト等の単発描画は freeze 外 = 自動確定のみ)。
-		if (!context.IsCapturedViewCurrent())
-		{
-			ZEN_ASSERT_MSG(!RenderSceneWriteGate::IsFrozen(),
-				u8"描画入力が未確定の viewport を描こうとした(同期点での ViewportContext::CaptureView 漏れ)");
-			context.CaptureView();
-		}
-		const ViewportContext::CapturedView& input{ context.GetCapturedView() };
+		// 視点・設定・時刻・scene・寸法は**フレームパケットの値**だけを読む(同期点で確定し、描画発行の直前に写したもの)。
+		// ゲーム側の ViewportContext / CameraState は読まない。
 		const CameraState* const inputCamera{ input.hasCamera ? &input.camera : nullptr };
+		const uint64_t viewId{ static_cast<uint64_t>(input.viewport) };
 
-		const uint32_t width{ context.GetViewport().Width() };
-		const uint32_t height{ context.GetViewport().Height() };
+		// scene は描画側の所有物。パケットの公開後に破棄されていないか(世代も)確かめてから使う。
+		RenderScene* scene{ input.scene };
+		if (scene != nullptr && !system.IsLiveScene(scene, input.sceneEpoch))
+		{
+			ZEN_LOG(LogViewportRenderer, Warning,
+				u8"[RenderViewport] view の入力が指す scene は破棄済みです(viewport {Viewport})。空シーンとして描きます", viewId);
+			scene = nullptr;
+		}
+
+		const uint32_t width{ input.outputWidth };
+		const uint32_t height{ input.outputHeight };
 
 		// viewport 専属のパイプライン(パス構成)と view 状態(テンポラル履歴・露出適応の所有者)。
 		// 状態は ViewportId 対応で pipeline と別管理=パイプライン再生成でも履歴を失わない。
 		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline/DestroyViewState。
-		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
-		ViewState& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
+		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(viewId) };
+		ViewState& viewState{ system.GetOrCreateViewState(viewId) };
 
 		// テンポラル設定(内部解像度比 + ジッタ)はパイプライン(標準 TAA か外部アップスケーラ)が決める。
 		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。
@@ -145,7 +148,7 @@ namespace zen
 		{
 			PostProcessResolveInputs resolveInputs{};
 			resolveInputs.base = viewState.postProcessBase.IsValid() ? &viewState.postProcessBase : nullptr;
-			resolveInputs.scene = input.scene != nullptr ? &input.scene->GetPostProcessVolumeFeature() : nullptr;
+			resolveInputs.scene = scene != nullptr ? &scene->GetPostProcessVolumeFeature() : nullptr;
 			resolveInputs.hasPosition = inputCamera != nullptr;
 			if (inputCamera != nullptr)
 			{
@@ -172,15 +175,17 @@ namespace zen
 
 		// 前フレーム行列(テンポラルリプロジェクション用)。初回/カメラカット(valid=false)は現在値で
 		// 代用し、再投影を恒等にする=ゴーストを出さない。
-		ViewportContext::ViewHistory& history{ context.History() };
+		// 行列は描画側の状態(ViewState)。入力の世代が保存時と違えば無効 = カメラカット・リサイズ・シーン差し替え。
+		ViewState::ViewMatrixHistory& history{ viewState.viewMatrices };
+		const bool historyValid{ history.valid && history.epoch == input.historyEpoch };
 		// カメラカット等でテンポラル履歴が切れた = 新しいショットの見え方。見積もり(1 フレーム遅れ・要求は優先度なし)を
 		// 待たずに先読みの要求を出す(前のショットの先読みは打ち切る。60 フレームで開くので待ち続けない)。
-		if (!history.valid && inputCamera != nullptr && input.scene != nullptr)
+		if (!historyValid && inputCamera != nullptr && scene != nullptr)
 		{
-			system.PrefetchAfterCut(static_cast<uint64_t>(context.Id()), view, input.scene->GetMeshFeature());
+			system.PrefetchAfterCut(viewId, view, scene->GetMeshFeature());
 		}
-		perView.prevViewProj = history.valid ? history.prevViewProj : unjitteredViewProj;
-		perView.prevInvViewProj = history.valid ? history.prevInvViewProj : unjitteredInvViewProj;
+		perView.prevViewProj = historyValid ? history.prevViewProj : unjitteredViewProj;
+		perView.prevInvViewProj = historyValid ? history.prevInvViewProj : unjitteredInvViewProj;
 		view.SetPrevViewProj(perView.prevViewProj); // GPU オクルージョンも前フレーム Hi-Z を前フレーム行列で引く
 		perView.frameIndex = static_cast<uint32_t>(input.frameCount);
 		// マテリアルの Exposure ノード(MaterialObjectContext.md O4): 常駐の自動露出の状態(= 前フレームの確定値)。設定は今フレームに
@@ -188,13 +193,13 @@ namespace zen
 		// (前の Auto の値・前のショットの値が残っているため)。
 		{
 			const ExposureParams& exposureSettings{ viewState.postProcess.Get<ExposureParams>() };
-			const bool useState{ exposureSettings.mode != ExposureMode::Manual && viewState.AutoExposureStateUsableFor(history.epoch) };
+			const bool useState{ exposureSettings.mode != ExposureMode::Manual && viewState.AutoExposureStateUsableFor(input.historyEpoch) };
 			perView.exposureStateSrvPlusOne = useState ? device.GetSrvIndex(viewState.autoExposure.exposure) + 1u : 0u;
 			perView.manualExposure = exposureSettings.ManualExposure();
 		}
 		const float jitter[2]{ jitterX, jitterY };
-		const float prevJitter[2]{ history.valid ? history.prevJitterX : jitterX,
-			history.valid ? history.prevJitterY : jitterY };
+		const float prevJitter[2]{ historyValid ? history.prevJitterX : jitterX,
+			historyValid ? history.prevJitterY : jitterY };
 		std::memcpy(&perView.jitter, jitter, sizeof(jitter));
 		std::memcpy(&perView.prevJitter, prevJitter, sizeof(prevJitter));
 
@@ -226,35 +231,45 @@ namespace zen
 		history.prevInvViewProj = unjitteredInvViewProj;
 		history.prevJitterX = jitterX;
 		history.prevJitterY = jitterY;
+		history.epoch = input.historyEpoch;
 		history.valid = true;
 
 		// 視点依存リソース(履歴テクスチャ等)のキーと時刻。Renderer 層を Engine 層(ViewportId)に
 		// 依存させないため素の uint64 で運ぶ。
-		view.SetViewId(static_cast<uint64_t>(context.Id()));
+		view.SetViewId(viewId);
 		view.SetFrameIndex(input.frameCount);
-		view.SetTemporalEpoch(history.epoch); // 履歴テクスチャ/露出が世代差で一括無効化するためのキー
+		view.SetTemporalEpoch(input.historyEpoch); // 履歴テクスチャ/露出が世代差で一括無効化するためのキー
 		view.SetTimeSeconds(input.timeSeconds);
 
-		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのは同期点で
-		// 確定したコピー。パイプラインは view.Settings() を読むだけ。
+		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのはフレームパケットの
+		// コピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
 		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
+		// デバッグ線とギズモの見た目もパケットの値(描画はシーンのキューやグローバルのギズモを読まない)。
+		// デバッグ線はそのシーンのものなので、scene を使わない(破棄済み)ときは描かない。
+		view.SetDebugLines(scene != nullptr ? input.debugLines : Span<const DebugLineSegment>{});
+		view.SetGizmoDrawState(input.gizmo);
 
 
-		// ゲーム側がこの viewport 宛てに積んだ要求(GPU ピック)を、描く直前に描画側が引き取ってパイプラインへ渡す
-		// (ゲーム側は RenderPipeline を直接呼ばない)。
-		system.DispatchViewportRequests(static_cast<uint64_t>(context.Id()), pipeline);
+		// GPU ピックの要求は view の状態へ置く(このあとの描画で PickingPass が消費する)。ピッキングを持たない
+		// パイプライン(ゲーム view)への要求は捨てる(消費者が居ないので残すと溜まる)。
+		if (input.pickRequested && pipeline.SupportsPicking())
+		{
+			viewState.picking.hasRequest = true;
+			viewState.picking.requestX = input.pickX;
+			viewState.picking.requestY = input.pickY;
+		}
 
 		// テクスチャストリーミングの見積もり(このビューの距離と解像度 → マテリアルのテクスチャへ要求)。
 		// 決定は次の描画フレームの先頭(RenderSystem::BeginRenderFrame)= 1 フレーム遅れ。
-		if (input.scene != nullptr)
+		if (scene != nullptr)
 		{
-			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, input.scene->GetMeshFeature());
+			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, scene->GetMeshFeature());
 		}
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。
 		ViewportRenderOutput output{};
-		output.color = pipeline.Render(graph, input.scene, view, viewState, &output.hdrColor);
+		output.color = pipeline.Render(graph, scene, view, viewState, &output.hdrColor);
 		return output;
 	}
 }

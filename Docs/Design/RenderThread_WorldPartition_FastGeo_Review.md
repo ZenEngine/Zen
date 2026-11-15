@@ -315,8 +315,9 @@ palette の値が push 済み。
 
 **残り**(GT/RT overlap の段で要対応。今回は触っていない):
 
-- `ViewportContext::ViewHistory`(prev 行列・epoch)と `Viewport` 寸法: 描画側(`RenderViewport` / `UiRenderer`)が
-  ゲーム側オブジェクトへ書いている。履歴は `ViewState`(描画側所有)へ移し、epoch の無効化要求だけを入力に載せる。
+- ~~`ViewportContext::ViewHistory`(prev 行列・epoch)と `Viewport` 寸法: 描画側(`RenderViewport` / `UiRenderer`)が
+  ゲーム側オブジェクトへ書いている。~~ **済(2026-11-15。§7-5 の段 1)**: 前フレーム行列は `ViewState::viewMatrices` へ、
+  寸法の追従と履歴の無効化はフレームパケットの組み立て(ゲーム側)へ移した。描画は `ViewportContext` を読まない・書かない。
 - ゲーム UI の `UiDrawList*` と ImGui: 記録ラムダがゲーム側の DrawList をポインタで読む。ImGui は UI 構築
   (コンソール実行を含む)自体が `DrawWindow` の中で走る。二重バッファ化と、UI 構築のゲーム側への移動が要る。
 - パスが構築時に直接読む CVar。screenshot / capture 要求のキュー。
@@ -689,7 +690,7 @@ view を並列に組む段(§7 の「必要なら後段」)で直す対象。
 
 1. **置き場の寿命**。今のスナップショットはゲーム側のオブジェクトの中にある。`ViewportContext` は `dod::slot_map` の要素で、
    描画は `ViewportContext&` を受けて `GetCapturedView()` を読み、`History()` と寸法へ書く。sim N+1 が viewport を
-   閉じる / 足すと、描画 N が読んでいる置き場そのものが無くなり得る(slot_map の再配置の有無は未確認)。値の確定だけでは守れない。
+   閉じると、描画 N が読んでいる置き場そのものが無くなり得る(slot_map はページ式で、足しても既存の要素は動かないが、閉じた枠は次の viewport に使い回される)。値の確定だけでは守れない。
 2. **窓の外の仕事の入力**。GPU 実体の解決(§7-4 の G)を窓の外 = 描画の連鎖の先頭へ出すと、それは sim N+1 と並行に走る。
    そこで読む物は、ゲーム側の状態から切れた所有データでなければならない。
 3. **完了の単位**。lease の返却、未解決の資産の帰還、ピックやキャプチャの結果は「描画フレーム N が終わった」に紐づく。
@@ -718,7 +719,7 @@ view を並列に組む段(§7 の「必要なら後段」)で直す対象。
 描画の連鎖が消費し、`EndRenderFrame` で退役する。描画の連鎖は、パケットと描画側が所有する状態(`RenderScene` / `ViewState` /
 パイプライン)**だけ**を読む。
 
-**名前**: `FramePacket` / `FrameResults`(Renderer。`ZnRenderer/FramePacket.h`)。既存の `RenderFrame`(パイプラインの
+**名前と置き場**: `FramePacket` / `FrameResults`(**RenderIntegration**。`ZnRenderIntegration/FramePacket.h`。view の入力が Engine の `CameraState` を値で持ち、Renderer は Engine に依存しないため、ゲーム側と描画側の境界を持つ結線層に置く)。持ち主は `FrameHandoff`(位相と完了の連番。フレーム駆動側 = `EngineLoop` が 1 つ持つ)。既存の `RenderFrame`(パイプラインの
 view 1 回ぶんの文脈)・`RenderFrameContext`(binder の `BeginFrame` の引数)と紛れるので `RenderFrame…` は使わない。
 
 **位相**(検査は `RenderSceneWriteGate` を拡張する):
@@ -851,10 +852,46 @@ struct FrameResults final
 7. **重ねる**: 描画の連鎖をタスクにし、ゲーム側は同期点の頭で前の連鎖の完了を待つ(モデル A)。単一スレッドへ戻すスイッチは
    段 1 の「即消費」をそのまま残す。
 
+**決まったこと(2026-11-15)**: 重ね方はモデル A。名前は `FramePacket`。
+
+**実装の状況**:
+
+- **段 1 のうち view の入力 = 済(2026-11-15)**。`FrameHandoff`(組み立て → 公開 → 退役。`LastCompletedPacketId`)と
+  `FrameViewInput`(viewport・出力の寸法・視点・scene と世代・フレーム番号・時刻・設定・履歴の世代・ピック要求)。
+  `EngineLoop::PublishFramePacket` が draw item の発行の後・描画発行の直前に組み立てて公開し、`RetireFramePacket` が
+  描画フレームを閉じた後に退役させる。`RenderViewport` の引数は `const FrameViewInput&`(`ViewportContext` を受けない)。
+  描画側が `ViewportContext` へ書いていた 2 つをなくした: 前フレームの視点行列(→ `ViewState::viewMatrices`)と、
+  寸法の追従 + 履歴の無効化(→ 組み立て側)。ピック要求は `RenderSystem::TakePickRequest` で組み立てが取り出し、
+  `RenderViewport` が `ViewState::picking` へ置く。scene は `RenderSystem::IsLiveScene` で生存と世代を確かめてから使う。
+  `UiRenderer` は viewport のレジストリを持たない(`SetFramePacket`)。
+  テスト: RenderIntegrationTests `FramePacket.*`(位相と連番 / view の入力だけで描く・行列の履歴・ピック・破棄済み scene)。
+- **段 1 の残り = 済(2026-11-15)**。
+  - キャプチャ要求: `UiRenderer::TakeViewportCaptureRequests` を組み立てが引き取り、`FrameViewInput::captureRequested` へ。
+    描画はパケットの要求だけを見る(そのフレームに描かれなかった viewport の要求は捨てる)。
+  - デバッグ線: `PublishDebugDraw` の公開値を、view が描くシーンごとにパケットへ写す(`FrameViewInput::debugLines`。同じシーンの view は
+    同じ配列を指す)。`RenderView::DebugLines()` 経由で `DebugDrawPass` が読む(シーンのキューを描画が読まない)。
+  - ギズモ: `TransformGizmo::PublishDrawState` の公開値を `FramePacket::gizmo` へ写し、`RenderView::GizmoDrawStateOrNull()` 経由で
+    `GizmoPass` が読む(グローバルの `TransformGizmo` を描画が読まない)。
+  - scene の更新(ライト): `RenderSceneBinder::FlushChangedEntities(SyncPointApply::Deferred)` は所有 packet を適用せずに残す。
+    組み立てが `TakePendingUpdate` で取り出して `FramePacket::sceneUpdates` へ載せ、公開の直後に `ApplyFrameSceneUpdate` で適用して
+    `CompleteUpdate` へ結果を返す(今は同じスレッド。重ねる段では描画の連鎖の先頭)。宛先の scene の生存と世代を確かめる。
+    プレビュー・テスト・ツールは既定の `Immediate`(その場で適用)のまま。即時の適用箇所(破棄 / `Reset` / デストラクタ)は段 2 の対象。
+  - 結果の受け渡し: **`FrameResults` という 1 つの構造体にはしていない**。描画側が回収する配列とゲーム側が読む棚を分け、
+    フレーム駆動側が「描画が走っていない時」に明示的に渡す形にした: ピック = `RenderSystem::DeliverPickResults`
+    (`BeginRenderFrame` の直後)、キャプチャ = `UiRenderer::DeliverCompletedCaptures`(パケットの退役時)。
+    理由: 結果は読み戻しなので要求の数フレーム後に出る(パケット N の結果ではない)うえ、回収の位置が `BeginRenderFrame` の暫定位置
+    (tick の頭)に結び付いている。パケットの退役で一括して返す形にすると、ピックの結果が今より 1 フレーム遅れる。
+    回収を同期点へ寄せる段(§7-3 の 1 の残り)で、渡す点を 1 つにまとめて `FrameResults` にする。
+  - テスト: RenderIntegrationTests `FramePacket.*`(位相と連番 / view の入力だけで描く・行列の履歴・ピックの要求と結果の受け渡し・
+    デバッグ線とギズモが入力の値だけから描かれる・破棄済み scene)、`RenderSceneBinder.DeferredFlushHandsTheUpdateToTheFramePacket`。
+  - draw item は `UiRenderer` がウィンドウごとに持ったまま(UI の段で `FrameWindowInput` へ)。
+- 既知の前提: 公開してから描画が終わるまでの間(`UiApplication::Tick` の OS メッセージ処理を含む)に viewport を破棄する経路は無いものとしている
+  (破棄されると、その viewport の入力で `GetOrCreateViewportPipeline` が呼ばれ得る。scene の破棄は `IsLiveScene` が防ぐ)。
+  メッセージ処理を同期点の前へ移すか、viewport の生成・破棄をバリアにするのは段 2。
+
 **未決**:
 
-- モデル A / B(上の表。勧めは A)。
-- 名前(`FramePacket` でよいか。パイプラインの `RenderFrame` を `ViewFrame` 等へ変えて語を空けるか)。
+- パイプラインの `RenderFrame`(view 1 回ぶんの文脈)を `ViewFrame` 等へ変えて語を空けるか。
 - scene の識別を生ポインタ + 世代のままにするか、描画側の ID にするか(生成・破棄をバリアに限るなら前者で足りる)。
 - プレビュー / サムネイルの scene(所有側が自前で flush している)を同じパケットへ入れる入口。
 - CVar の切り替えの方式(全 CVar を二重に持つか、描画が読む物に印を付けるか)。

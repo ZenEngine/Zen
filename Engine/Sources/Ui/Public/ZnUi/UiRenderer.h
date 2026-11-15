@@ -4,7 +4,7 @@
 #include <ZnRhi/RhiTypes.h>
 #include <ZnAppCore/PlatformBase/WindowEventListener.h>
 #include <ZnEngine/ViewportDrawItem.h> // 合成する viewport 矩形(発行側=合成ルート/UI layout)
-#include <ZnEngine/ViewportId.h> // ViewportId / ViewportContextRegistry(描画対象を id で解決)
+#include <ZnEngine/ViewportId.h> // ViewportId(draw item と capture 要求の宛先)
 #include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphProfiler.h> // LatestGpuFrameMs をインラインで引くため(完全型が要る)
@@ -26,6 +26,7 @@ namespace zen::ui
 
 namespace zen
 {
+	struct FramePacket;
 	class TaskSystem;
 	class UiWindow;
 	class RenderGraphResourcePool;
@@ -54,8 +55,26 @@ namespace zen
 		void DrawWindow(UiWindow* window);
 		void EndFrame();
 
-		/** ViewportId → context の解決元(所有しない)。矩形は持たない=どこへ描くかは draw item が決める。 */
-		void SetViewportRegistry(ViewportContextRegistry* registry) { _viewportRegistry = registry; }
+		/**
+		* このフレームの描画入力(フレームパケット。所有しない)。フレーム駆動側が描画発行の直前に渡し、描画の後で null に戻す。
+		* viewport の視点・寸法・scene はここからだけ読む(ゲーム側の ViewportContext を読まない)。null = viewport を描かない。
+		*/
+		void SetFramePacket(const FramePacket* packet) { _framePacket = packet; }
+
+		/** いま設定されている全ウィンドウの draw item を out へ足す(フレームパケットの組み立てが viewport の寸法を追従させるのに使う)。 */
+		void GatherViewportDrawItems(std::vector<ViewportDrawItem>& out) const;
+
+		/**
+		* 未処理の viewport capture の要求を out へ移す(フレームパケットの組み立てが view の入力 = captureRequested へ載せる)。
+		* 描画はパケットの要求だけを見る。そのフレームに描かれなかった viewport の要求は捨てられる(要求側が出し直す)。
+		*/
+		void TakeViewportCaptureRequests(std::vector<ViewportId>& out);
+
+		/**
+		* 描画側が回収した capture(完成品)をゲーム側の棚へ渡す。**描画が走っていない時に、フレーム駆動側が呼ぶ**
+		* (描画フレームを閉じた後 = フレームパケットの退役時)。TryTakeViewportCapture が読むのは渡した分だけ。
+		*/
+		void DeliverCompletedCaptures();
 
 		/**
 		* このフレームに合成する viewport 矩形(draw item)を**ウィンドウごと**に設定する
@@ -240,7 +259,7 @@ namespace zen
 		std::unordered_map<UiWindow*, WindowImGui> _windowImGui{};
 		std::unique_ptr<ConsoleWindow> _console{};
 		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル
-		ViewportContextRegistry* _viewportRegistry{ nullptr };   // 描画対象の解決元(所有しない)
+		const FramePacket* _framePacket{ nullptr };              // このフレームの描画入力(所有しない)
 		// このフレームの合成矩形(**ウィンドウごと**・発行順=合成順。毎フレーム供給)
 		std::unordered_map<UiWindow*, std::vector<ViewportDrawItem>> _windowDrawItems{};
 		RenderSystem* _renderSystem{ nullptr };   // レンダラのグローバルサービス(所有しない)
@@ -290,16 +309,19 @@ namespace zen
 			rhi::SyncPoint sync{};
 			bool submitted{ false }; // Execute 済み(sync 有効)
 		};
-		std::vector<ViewportId> _captureRequests{};
+		std::vector<ViewportId> _captureRequests{};       // ゲーム側が積み、フレームパケットの組み立てが引き取る
+		std::vector<ViewportId> _capturedThisFrame{};     // このフレームに capture を積んだ(または見送った)viewport(二重に積まない)
 		std::vector<PendingViewportCapture> _pendingCaptures{};
 
-		// GPU 完了した capture を描画側(BeginFrame / EndFrame)が readback から写し取って置く完成品の棚。
-		// ゲーム側の TryTakeViewportCapture はここから取り出すだけ = Device(フェンス照会・mapped 読み・破棄)に触らない。
+		// GPU 完了した capture を描画側(BeginFrame / EndFrame)が readback から写し取った完成品。
+		// _harvestedCaptures = 描画側が回収した分(ゲーム側は読まない)。_completedCaptures = ゲーム側の棚
+		// (DeliverCompletedCaptures が渡す。TryTakeViewportCapture はここから取り出すだけ = Device に触らない)。
 		struct CompletedViewportCapture final
 		{
 			ViewportId id{ ViewportId::invalid() };
 			ViewportCaptureResult result{};
 		};
+		std::vector<CompletedViewportCapture> _harvestedCaptures{};
 		std::vector<CompletedViewportCapture> _completedCaptures{};
 		/** fence 完了済みの capture を完成品の棚へ移し、readback バッファを破棄する(描画側専用)。 */
 		void HarvestCompletedCaptures();

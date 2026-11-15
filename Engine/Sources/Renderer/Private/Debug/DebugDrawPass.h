@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnRenderer/Pipeline/LdrOutput.h>
+#include <ZnRenderCore/DebugDraw.h> // DebugLineSegment
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 
@@ -10,7 +12,6 @@ namespace zen
 	class RenderView;
 	class PsoCache;
 	class ShaderLibrary;
-	class DebugDrawQueue;
 
 	/**
 	* RenderScene の DebugDrawQueue(RenderCore)が積んだ線分を LineList で 1 パス描くフラッシュ。頂点はフレームリングの
@@ -28,12 +29,12 @@ namespace zen
 		DebugDrawPass& operator=(const DebugDrawPass&) = delete;
 
 		/**
-		* このビューが描くシーンのキュー(queue)の公開済みの線分を graph へ積み、合成後の LDR カラー(入力と同じハンドル)を返す。
-		* queue=nullptr(シーンの無いビュー)・空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
-		* 他のシーンの線分はここへ来ない(キューがシーンごと)。
+		* このビューに描く線分(segments = view.DebugLines()。その view のシーンの公開済みの線分)を graph へ積み、合成後の
+		* LDR カラー(入力と同じハンドル)を返す。空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
+		* 他のシーンの線分はここへ来ない(線分はシーンごとに公開される)。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle ldrColor,
-			RGTextureHandle sceneDepth, RenderView& view, const DebugDrawQueue* queue);
+			RGTextureHandle sceneDepth, RenderView& view, Span<const DebugLineSegment> segments);
 
 	private:
 		rhi::Device& _device;

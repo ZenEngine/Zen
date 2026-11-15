@@ -230,9 +230,14 @@ namespace zen
 
 	RGTextureHandle GizmoPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor, RenderView& view)
 	{
-		// 読むのは**同期点で公開済みの見た目**だけ(値コピー)。ホバー/ドラッグの解決(TransformGizmo::Update)は
-		// 入力処理としてゲーム側が済ませている = 描画パスがギズモ本体を読み書きしない。
-		const GizmoDrawState& gizmo{ TransformGizmo::Get().PublishedDrawState() };
+		// 読むのは**同期点で公開済みの見た目**だけ(view が運ぶ値。持ち主はフレームパケット)。ホバー/ドラッグの解決
+		// (TransformGizmo::Update)は入力処理としてゲーム側が済ませている = 描画パスがギズモ本体を読み書きしない。
+		const GizmoDrawState* const gizmoState{ view.GizmoDrawStateOrNull() };
+		if (gizmoState == nullptr)
+		{
+			return ldrColor; // この view へはギズモの見た目が渡されていない
+		}
+		const GizmoDrawState& gizmo{ *gizmoState };
 		// Select モードはハンドルを描かない(visible に畳んである)。
 		if (!gizmo.visible)
 		{

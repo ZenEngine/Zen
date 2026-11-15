@@ -1,5 +1,6 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
+#include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneApplier.h>
@@ -291,6 +292,75 @@ namespace zen::test
 		h.binder.Reset();
 		EXPECT_EQ(h.PointLights(), 0u);
 		EXPECT_EQ(applier.TrackedObjectCount(), 0u);
+	}
+
+	// フレームパケット経由の適用(§7-5 の段 1): Deferred の flush は所有 packet を適用せずに残し、呼び手が取り出して
+	// フレームパケットへ載せ、適用した後に結果を返す(フレーム駆動側 = EngineLoop の経路)。
+	TEST(RenderSceneBinder, DeferredFlushHandsTheUpdateToTheFramePacket)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		RenderSceneApplier& applier{ h.scene.Applier() };
+
+		const EntityHandle id{ h.world.CreateEntity("light") };
+		h.world.GetEntity(id)->AddComponent(new PointLightComponent());
+		h.world.NotifyEntityReady(id);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		EXPECT_EQ(h.PointLights(), 0u) << "Deferred は適用しない(積んだまま)";
+
+		// 取り出す: 連番が付き、宛先の世代を持つ。2 回目は無い。
+		RenderSceneUpdate update{};
+		ASSERT_TRUE(h.binder.TakePendingUpdate(update));
+		EXPECT_GE(update.sequence, 1u);
+		EXPECT_EQ(update.sceneEpoch, h.scene.Epoch());
+		EXPECT_EQ(update.lights.size(), 1u);
+		RenderSceneUpdate none{};
+		EXPECT_FALSE(h.binder.TakePendingUpdate(none)) << "取り出した後は積んだ物が無い";
+		EXPECT_EQ(h.PointLights(), 0u) << "取り出しただけでは適用されない";
+
+		// フレームパケットに載せて適用する(公開 → 適用 → 結果を binder へ)。
+		FrameHandoff handoff{};
+		(void)handoff.BeginBuild(1, 0.0, 0.0f);
+		handoff.AddSceneUpdate(&h.scene, std::move(update));
+		handoff.Publish();
+		const FramePacket* const packet{ handoff.Published() };
+		ASSERT_NE(packet, nullptr);
+		ASSERT_EQ(packet->sceneUpdates.size(), 1u);
+		const RenderSceneUpdateResult result{ ApplyFrameSceneUpdate(h.system, packet->sceneUpdates[0]) };
+		EXPECT_FALSE(result.rejected);
+		h.binder.CompleteUpdate(result);
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(applier.TrackedObjectCount(), 1u);
+		handoff.Retire();
+
+		// 次のパケットは空から始まる(前の scene の更新を引き継がない)。
+		(void)handoff.BeginBuild(2, 0.0, 0.0f);
+		handoff.Publish();
+		EXPECT_TRUE(handoff.Published()->sceneUpdates.empty());
+		handoff.Retire();
+
+		// 宛先の scene が生きていない更新は捨てる(破棄済みの scene には触らない)。
+		{
+			FrameSceneUpdate stale{};
+			stale.scene = &h.scene;
+			stale.update.sequence = 0;
+			stale.update.sceneEpoch = h.scene.Epoch() + 1000; // 別の世代 = 同じアドレスに作られた別の scene 宛て
+			EXPECT_TRUE(ApplyFrameSceneUpdate(h.system, stale).rejected);
+		}
+		EXPECT_EQ(h.PointLights(), 1u);
+
+		// 破棄(即時の解放 = 既存の経路)の後も、Deferred の経路は続けて使える。
+		h.world.DestroyEntity(id);
+		h.world.FlushPendingDestroys();
+		EXPECT_EQ(h.PointLights(), 0u);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		RenderSceneUpdate afterDestroy{};
+		EXPECT_FALSE(h.binder.TakePendingUpdate(afterDestroy));
 	}
 
 	// 単一 writer / freeze 契約(RenderSceneWriteGate): 同期点の外の書き込みは数えられ、窓の中は数えられない。
