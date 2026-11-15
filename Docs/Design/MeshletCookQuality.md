@@ -3101,7 +3101,7 @@ c01 の主ビュー(Zen T 1・UE MaxPixelsPerEdge 1。§27 で同じくらいの
 - UE の数は `-game` の c01 で、遮蔽の切り替え以外は §27 と同じ止め方で取った。NaniteStats の Total(Main + Post)を HighResShot から読んだ。
 
 ### 28.2 遮蔽の差の原因と修正(opt-in)
-**原因の切り分け**(`r.VisBuffer.OcclusionDebug 1` の集計。判定だけして落とさない)
+**原因の切り分け**(`viewport.occlusiondebug 1` の集計。判定だけして落とさない)
 - 判定したクラスタは 237.7k。そのうち遮蔽と判定したのは 196.5k。
 - 判定せずに可視にしたもの: 画面からはみ出す 11.9k。near・粗い mip による保守化は 0。
 - 残る 41.2k のうち **29% は「球の矩形が画面からはみ出すので判定しなかった」クラスタ**(`FinishHzbProbeSetup` の reason 4)。
@@ -3625,7 +3625,7 @@ c01 の主ビュー(Zen T 1・UE MaxPixelsPerEdge 1。§27 で同じくらいの
 - そこで「理想」も数えた: 遮蔽なしで描いた VisBuffer に画素を持つクラスタ(31.2)。
 
 ### 31.2 Zen の内訳: 残るクラスタの 59% は画素を持たない
-**診断** `r.VisBuffer.OcclusionDebug 2`(新設。値 1 は従来の赤塗りと集計)
+**診断** `viewport.occlusiondebug 2`(新設。値 1 は従来の赤塗りと集計)
 - 判定だけしてカリングしない従来の debug の経路(疎のリストを全部描く。静止カメラでは Hi-Z = 遮蔽なしの最終深度)で、遮蔽の判定まで来たクラスタ(視錐台・LOD・法錐を通った = 遮蔽なしで描く物)ごとに次を記録する:
   - 今の判定の結果: 球・二相の既定と同じ bit = ClampToScreen + ExactSphere。
   - 代わりの判定の結果: 下の表の各判定。
@@ -3758,7 +3758,7 @@ c01 の主ビュー(Zen T 1・UE MaxPixelsPerEdge 1。§27 で同じくらいの
   - 純関数は `MeshletCullMath.slang` の `ProjectedPointBounds` / `ComputeHzbProbeFromPointBounds`。
 - `r.VisBuffer.ConeCull 0`: 計測用。主ビューの法錐カリングを切る(既定 1)。
 
-**診断** `r.VisBuffer.OcclusionDebug 2`
+**診断** `viewport.occlusiondebug 2`
 - 31.2 の分類。MeshletCull.slang の `WriteOcclusionClass` / `CsOcclusionClassify*` と `MeshletCullPass::AddOcclusionClassifyPasses`。
 - 読み戻しは GBufferNode の `[OcclusionClass]`。集計のバッファは 256 B → 4 KiB(`kMeshletOcclusionProbeBytes`)。
 

@@ -45,7 +45,7 @@ namespace zen::test
 
 		constexpr uint32_t kWidth{ 1280 };
 		constexpr uint32_t kHeight{ 720 };
-		constexpr uint32_t kSubPixelCycle{ 16 };  // r.cloud.resolutionDivisor 4 = 4x4
+		constexpr uint32_t kSubPixelCycle{ 16 };  // r.VolumetricClouds.ResolutionDivisor 4 = 4x4
 		// 太陽方向を変えると太陽グリッドの周回がやり直しになる(既定 2 スライス/フレームで 16 フレーム)。
 		// 完成後の定常だけを測るため、ウォームアップは 1 周回ぶん + 余裕を取る。
 		constexpr uint32_t kWarmupFrames{ 24 };
@@ -264,8 +264,8 @@ namespace zen::test
 		(void)console.Execute(u8"r.SSR 0");
 		(void)console.Execute(u8"r.VolumetricFog 0");
 		(void)console.Execute(u8"r.VolumetricClouds 1");
-		(void)console.Execute(u8"r.cloud.resolutionDivisor 4");
-		(void)console.Execute(u8"r.cloud.sunGridSlices 2");
+		(void)console.Execute(u8"r.VolumetricClouds.ResolutionDivisor 4");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGridSlices 2");
 
 		VolumetricCloudsParams clouds{};
 		clouds.weather.evolutionSpeed = 0.0f; // 天候の進化を止める
@@ -280,12 +280,12 @@ namespace zen::test
 		const Vector3f sunHigh{ 0.20f, -0.96f, 0.20f };
 		const Vector3f sunLow{ 0.30f, -0.06f, 0.95f };
 		RunScenarios(harness, console, {
-			Scenario{ "sunGrid=1 sun=high", u8"r.cloud.sunGrid 1", sunHigh },
-			Scenario{ "sunGrid=1 sun=low",  u8"r.cloud.sunGrid 1", sunLow },
-			Scenario{ "sunGrid=0 sun=high", u8"r.cloud.sunGrid 0", sunHigh },
-			Scenario{ "sunGrid=0 sun=low",  u8"r.cloud.sunGrid 0", sunLow },
+			Scenario{ "sunGrid=1 sun=high", u8"r.VolumetricClouds.SunGrid 1", sunHigh },
+			Scenario{ "sunGrid=1 sun=low",  u8"r.VolumetricClouds.SunGrid 1", sunLow },
+			Scenario{ "sunGrid=0 sun=high", u8"r.VolumetricClouds.SunGrid 0", sunHigh },
+			Scenario{ "sunGrid=0 sun=low",  u8"r.VolumetricClouds.SunGrid 0", sunLow },
 		});
-		(void)console.Execute(u8"r.cloud.sunGrid 1");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGrid 1");
 	}
 
 	// 設定変更で完成グリッドを捨てた直後の推移。既定 2 スライス/フレームなら 32 スライス = 16 フレームで復帰する。
@@ -310,9 +310,9 @@ namespace zen::test
 		(void)console.Execute(u8"r.SSR 0");
 		(void)console.Execute(u8"r.VolumetricFog 0");
 		(void)console.Execute(u8"r.VolumetricClouds 1");
-		(void)console.Execute(u8"r.cloud.resolutionDivisor 4");
-		(void)console.Execute(u8"r.cloud.sunGrid 1");
-		(void)console.Execute(u8"r.cloud.sunGridSlices 2");
+		(void)console.Execute(u8"r.VolumetricClouds.ResolutionDivisor 4");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGrid 1");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGridSlices 2");
 
 		VolumetricCloudsParams clouds{};
 		clouds.weather.evolutionSpeed = 0.0f;

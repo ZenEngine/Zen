@@ -124,7 +124,7 @@ namespace zen
 		desc.debugName = u8"ProbeVolumeCommitPipeline";
 		_commitPipeline = psoCache.GetOrCreate(desc);
 
-		// デバッグ球(r.GI.ShowProbes)。HDR シーンカラーへ不透明で描く。シーン深度を深度ターゲットに
+		// デバッグ球(viewport.giprobes)。HDR シーンカラーへ不透明で描く。シーン深度を深度ターゲットに
 		// 固定機能の GREATER テスト+書き込み(reverse-Z)=シーンとの遮蔽と球同士の前後の両方が正しくなる。
 		{
 			rhi::GraphicsPipelineDesc debugDesc{};
@@ -753,12 +753,12 @@ namespace zen
 	{
 		if (!_pools[0].IsValid() || _totalProbes == 0 || !_debugSpheresPipeline.IsValid() || !_frameDataValid)
 		{
-			// 「r.GI.ShowProbes を 1 にしたのに何も出ない」を無言にしない(どの前提が欠けたかを 1 回だけ出す)。
+			// 「viewport.giprobes を 1 にしたのに何も出ない」を無言にしない(どの前提が欠けたかを 1 回だけ出す)。
 			if (!_debugSkipLogged)
 			{
 				_debugSkipLogged = true;
 				ZEN_LOG(LogProbeBake, Warning,
-					u8"[GI] r.GI.ShowProbes: デバッグ球を描けません(プール={Pool} プローブ数={Probes}"
+					u8"[GI] viewport.giprobes: デバッグ球を描けません(プール={Pool} プローブ数={Probes}"
 					u8" PSO={Pso} フレームデータ={Frame})。gi.bakevolume 実行前ならこれが正常です",
 					_pools[0].IsValid() ? 1 : 0, _totalProbes,
 					_debugSpheresPipeline.IsValid() ? 1 : 0, _frameDataValid ? 1 : 0);

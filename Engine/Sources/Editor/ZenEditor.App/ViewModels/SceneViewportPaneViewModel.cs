@@ -11,7 +11,7 @@ namespace ZenEditor.App.ViewModels
     /// シーンビューポート追加ペイン(4 分割の右上/左下/右下)の ViewModel。
     /// per-view 設定(表示モード/グリッド/アイコン)の真実は <see cref="ViewportService.SceneViewportPane"/> で、
     /// 変更のたび宣言的全量(SetSceneViewportSettingsMsg)をランタイムへ送る。
-    /// パストレーサ(r.PathTracer)はグローバルのためペインの選択肢には出さない。
+    /// パストレーサ(viewport.pathtracer)はメインビューポートのコマンドだけなので、ペインの選択肢には出さない。
     /// </summary>
     public sealed partial class SceneViewportPaneViewModel : ObservableObject
     {

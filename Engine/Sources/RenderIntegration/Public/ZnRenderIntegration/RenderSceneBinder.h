@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
+#include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnRenderIntegration/ComponentRenderBinder.h>
 #include <ZnEngine/Entity/EntityHandle.h>
 #include <ZnEngine/Entity/WorldObserver.h>     // World の直接操作(destroy/detach)でも binding をリークさせない
@@ -135,13 +136,19 @@ namespace zen
 		* スキンメッシュの palette / 境界 / 離散 LOD 確定はここで SkinnedMesh binder が行う。
 		*/
 		void BeginFrame(uint64_t frameIndex, const ISkinnedPoseSource* animation = nullptr,
-			const SkinnedLodView& lodView = SkinnedLodView{});
+			const SkinnedLodView& lodView = SkinnedLodView{}, SyncPointApply apply = SyncPointApply::Immediate);
+
+		/**
+		* BeginFrame(Deferred) が求めたスキニングの入力を取り出す(フレーム駆動側がフレームパケットへ載せ、ApplySkinFrame で適用する)。
+		* true = out 有効。false = このフレームの入力が無い(BeginFrame を Deferred で呼んでいない / スキンメッシュの binder が無い)。
+		*/
+		[[nodiscard]] bool TakePendingSkinFrame(SkinFrameUpdate& out);
 
 		/** 旧名互換。<see cref="BeginFrame"/> と同じ。 */
 		void UpdateSkinnedFrames(const uint64_t frameIndex, const ISkinnedPoseSource* animation = nullptr,
-			const SkinnedLodView& lodView = SkinnedLodView{})
+			const SkinnedLodView& lodView = SkinnedLodView{}, const SyncPointApply apply = SyncPointApply::Immediate)
 		{
-			BeginFrame(frameIndex, animation, lodView);
+			BeginFrame(frameIndex, animation, lodView, apply);
 		}
 
 		/**
@@ -263,6 +270,7 @@ namespace zen
 		PickingIdTable _picking{};                  // ピッキング ID の採番/解決(binder は context 経由で借りる)
 		// 所有 packet 経路(§7-4)。binder が積み、core が同期点の末尾(と即時解放の直後)に scene の Applier へ渡す。
 		RenderSceneUpdate _pendingUpdate{};
+		SkinFrameUpdate _pendingSkinFrame{};        // BeginFrame が求めたスキニングの入力(Immediate はその場で適用して空にする)
 		RenderObjectIdAllocator _objectIds{};
 		uint64_t _updateSequence{ 0 };
 		// 常駐要求の状態が変わったテクスチャの通し番号(RenderResourceBridge::CollectTextureResidencyChangesSince の読み位置)。

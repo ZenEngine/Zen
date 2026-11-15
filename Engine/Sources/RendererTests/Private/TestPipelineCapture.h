@@ -42,6 +42,8 @@ namespace zen::test
 		uint8_t sdrBits{ 8 };              // SDR 表示の bit 数(DisplayOutput::sdrBits。10 = FinalColor が R10G10B10A2)
 		bool showGrid{ false };            // 床グリッド(SceneOverlay のオーバーレイの PSO を通す)
 		bool showViewAxes{ true };         // 軸ナビ(EditorHud。RenderViewSettings の既定と同じ)
+		bool pathTracing{ false };         // パストレーサで描く(RenderViewSettings::pathTracing)
+		bool showGiProbes{ false };        // GI プローブのデバッグ球(RenderViewSettings::showGiProbes)
 	};
 
 	/** 撮影結果(行詰め BGRA8)と平均。 */
@@ -97,6 +99,8 @@ namespace zen::test
 			viewSettings.showGrid = desc.showGrid;
 			viewSettings.showViewAxes = desc.showViewAxes;
 			viewSettings.viewMode = desc.viewMode;
+			viewSettings.pathTracing = desc.pathTracing;
+			viewSettings.showGiProbes = desc.showGiProbes;
 			view.SetSettings(viewSettings);
 			DisplayOutput display{};
 			display.sdrBits = desc.sdrBits;

@@ -7,6 +7,7 @@
 #include <ZnEngine/Components/SkyLightComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
+#include <ZnEngine/Components/WindComponent.h>
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/DecalComponent.h>
@@ -33,6 +34,7 @@ namespace zen
 		registry.Register(LightComponent::StaticTypeInfo(), &CreateLightRenderBinder); // Point/Spot/Directional を基底で受ける
 		registry.Register(SkyAtmosphereComponent::StaticTypeInfo(), &CreateSkyAtmosphereRenderBinder);
 		registry.Register(SkyLightComponent::StaticTypeInfo(), &CreateSkyLightRenderBinder); // 空の環境光の強さ(SkyLight.md)
+		registry.Register(WindComponent::StaticTypeInfo(), &CreateWindRenderBinder); // 場面の風(植生の揺れ。Foliage.md M4)
 		registry.Register(VolumetricCloudComponent::StaticTypeInfo(), &CreateVolumetricCloudsRenderBinder);
 		registry.Register(VolumetricFogComponent::StaticTypeInfo(), &CreateVolumetricFogRenderBinder);
 		registry.Register(FogVolumeComponent::StaticTypeInfo(), &CreateFogVolumeRenderBinder);

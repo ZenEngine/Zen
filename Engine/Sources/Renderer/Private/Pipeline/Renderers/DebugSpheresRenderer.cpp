@@ -78,9 +78,9 @@ namespace zen
 		const uint32_t prefilteredEnvSrv{ lightInputs.prefilteredEnvSrv };
 		const uint32_t envBrdfLutSrv{ lightInputs.envBrdfLutSrv };
 
-		// ---- プローブ格子のデバッグ球(r.GI.ShowProbes): 焼かれた SH がそのまま見える。 ----
+		// ---- プローブ格子のデバッグ球(viewport.giprobes): 焼かれた SH がそのまま見える。 ----
 		// HDR ラスタなので TAA より前(TAA/Bloom 出力は RTV 無し)。遮蔽は深度 SRV の手動比較。
-		if (GCVarGiShowProbes.Get() != 0)
+		if (view.Settings().showGiProbes)
 		{
 			if (!pathTracerActive && probeVolume != nullptr && _device.SupportsRayTracing())
 			{
@@ -99,7 +99,7 @@ namespace zen
 				// この view では描く前提が揃っていない。黙って描かないと原因が追えないので 1 回だけ出す。
 				_showProbesSkipLogged = true;
 				ZEN_LOG(LogDebugSpheres, Warning,
-					u8"[GI] r.GI.ShowProbes: この view では描けません(パストレーサ={Pt} ボリューム={Volume}"
+					u8"[GI] viewport.giprobes: この view では描けません(パストレーサ={Pt} ボリューム={Volume}"
 					u8" レイトレ対応={Rt})",
 					pathTracerActive ? 1 : 0, probeVolume != nullptr ? 1 : 0,
 					_device.SupportsRayTracing() ? 1 : 0);

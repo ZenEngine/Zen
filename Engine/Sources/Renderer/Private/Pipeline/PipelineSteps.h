@@ -10,6 +10,7 @@
 #include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderer/Upscale/TemporalUpscaler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
+#include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRhi/RhiFwd.h>
 #include <cstdint>
 
@@ -170,9 +171,9 @@ namespace zen
 	/**
 	* パストレーサがこのフレームを置き換える見込みか(view を組む前・velocity の要否の判定用。RT シーンの準備は見ない)。
 	*/
-	[[nodiscard]] bool WouldPathTrace(const RenderPipelineDesc& settings, const PathTracerPass& pass);
+	[[nodiscard]] bool WouldPathTrace(const RenderViewSettings& viewSettings, const PathTracerPass& pass);
 	/**
-	* リファレンス・パストレーサ(r.PathTracer): FrameSceneColor::color をパストレース結果へ差し替え、FrameSceneColor::pathTraced を立てる。
+	* リファレンス・パストレーサ(viewport.pathtracer): FrameSceneColor::color をパストレース結果へ差し替え、FrameSceneColor::pathTraced を立てる。
 	* 以降の空 / 雲 / 半透明 / TAA は pathTracerActive を見てスキップする(蓄積が AA と GI を担う)。
 	*/
 	void AddPathTracer(RenderFrame& frame, PathTracerPass& pass);

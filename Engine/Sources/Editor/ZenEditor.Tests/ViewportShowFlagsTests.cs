@@ -203,7 +203,7 @@ namespace ZenEditor.Tests
 
             SearchPaletteItem probes = vm.BuildShowFlagItems().Single(i => i.DisplayName == "GI プローブ球");
             Assert.True(probes.IsCheckable);
-            Assert.False(probes.GetIsChecked!()); // r.GI.ShowProbes の既定は OFF
+            Assert.False(probes.GetIsChecked!()); // viewport.giprobes の既定は OFF
 
             int notified = 0;
             service.GiProbesVisibilityChanged += () => notified++;

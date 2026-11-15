@@ -843,7 +843,7 @@ namespace ZenEditor.App.ViewModels
         private int _selectedPaintAttribute;
         private bool _showPaintOverlay;
 
-        /// <summary>塗った値の熱図を地形に重ねる(表示モード 38 = Terrain WorldData + r.Terrain.WorldDataView。§13.7)。オフで Lit に戻す。</summary>
+        /// <summary>塗った値の熱図を地形に重ねる(表示モード 38 = Terrain WorldData + viewport.terrainworlddata。§13.7)。オフで Lit に戻す。</summary>
         public bool ShowPaintOverlay
         {
             get => _showPaintOverlay;

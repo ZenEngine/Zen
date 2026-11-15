@@ -61,10 +61,12 @@ namespace zen::test
 				boxes.Release();
 			}
 
-			[[nodiscard]] PipelineCapture Capture(const PostProcessSnapshot& postProcess, const uint32_t viewId)
+			[[nodiscard]] PipelineCapture Capture(const PostProcessSnapshot& postProcess, const uint32_t viewId, const bool showGiProbes = false)
 			{
 				uint64_t frameCounter{ 0 };
-				return CapturePipelineFrames(system, scene, pool, MakeLitRoomView(postProcess, viewId), kFrames, frameCounter);
+				PipelineCaptureDesc view{ MakeLitRoomView(postProcess, viewId) };
+				view.showGiProbes = showGiProbes;
+				return CapturePipelineFrames(system, scene, pool, view, kFrames, frameCounter);
 			}
 
 			RenderSystem system;
@@ -166,9 +168,8 @@ namespace zen::test
 		(void)room.system.GetOrCreateViewportPipeline(4, RenderPipelineDesc{ .enableLocalExposure = false });
 		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, Enabled()), 4).localExposure) << "enableLocalExposure = false の view で成果が書かれた";
 
-		// 診断球(r.GI.ShowProbes)を表示しているあいだは積まない。
-		ASSERT_TRUE(room.cvars.Set(u8"r.GI.ShowProbes", u8"1"));
-		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, Enabled()), 5).localExposure) << "診断球の表示中に成果が書かれた";
+		// 診断球(view の設定 showGiProbes)を表示しているあいだは積まない。
+		EXPECT_FALSE(room.Capture(MakePostProcess(kEv, Enabled()), 5, /*showGiProbes=*/true).localExposure) << "診断球の表示中に成果が書かれた";
 	}
 
 	// 測光は局所補正前の色を読む: 自動露出の状態(適応後の EV・露出)が、ローカル露出の有無で一致する。

@@ -781,7 +781,7 @@ namespace zen
 		// debug: occlusion 判定の集計(固定 4 KiB。occlusionDebug 時のみ。CPU が readback してログ。256B 以降は診断の分類の度数)。
 		outputs.occlusionProbe = graph.CreateBuffer(u8"MeshletOcclusionProbe",
 			MeshletCullPassMakeRawBufferDesc(kMeshletOcclusionProbeBytes, kMeshletCullPassUavSrv | rhi::BufferUsage::CopySrc));
-		// 診断(r.VisBuffer.OcclusionDebug 2): スロットの分類 uint2 とインスタンスの OR(MeshletCookQuality.md §31)。
+		// 診断(viewport.occlusiondebug 2): スロットの分類 uint2 とインスタンスの OR(MeshletCookQuality.md §31)。
 		const bool occlusionClassify{ view.occlusionClassify && view.occlusionDebug && view.occlusionEnabled && view.hzb.IsValid() };
 		if (occlusionClassify)
 		{

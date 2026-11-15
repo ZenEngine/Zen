@@ -739,7 +739,7 @@ namespace zen
 		};
 		add(demand.gateDisabled, u8"ゲート無効(r.RayTracing.ConsumerGate 0)");
 		add(demand.reflections, u8"RT 反射(r.Reflections.Mode 3)");
-		add(demand.pathTracer, u8"パストレーサ(r.PathTracer)");
+		add(demand.pathTracer, u8"パストレーサ(viewport.pathtracer)");
 		add(demand.giVolume, u8"GI プローブ(ベイク / 動的更新)");
 		add(demand.viewLatch, u8"DebugView の RT 表示(前のフレーム)");
 		if (quietLog)

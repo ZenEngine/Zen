@@ -198,7 +198,7 @@ namespace zen
 					ShadowClipmapPassInputs clipmapInputs{};
 					clipmapInputs.mode = cacheMode >= 2 ? 2u : 1u;
 					clipmapInputs.forceRebuild = GCVarShadowCacheForceRebuild.Get() != 0;
-					clipmapInputs.invalidateCounter = static_cast<uint32_t>(GCVarShadowCacheInvalidate.Get());
+					clipmapInputs.invalidateCounter = GShadowCacheInvalidateCounter.load(std::memory_order::relaxed);
 					clipmapInputs.settleFrames = static_cast<uint32_t>((std::max)(GCVarShadowCacheSettleFrames.Get(), 0));
 					clipmapInputs.debugSkipStaticRedraw = GCVarShadowCacheDebugSkipStaticRedraw.Get() != 0;
 					clipmapInputs.materials = &scene->GetMaterialSystem();

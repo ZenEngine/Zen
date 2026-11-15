@@ -3,6 +3,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/SkinningFeature.h>
+#include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
 #include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Animation/SkinnedPoseSource.h>
@@ -198,15 +199,17 @@ namespace zen
 			}
 
 			/**
-			* 今フレーム状態の確定(フレームに 1 回・描画より前・アニメ評価より後):
-			* SkinningFeature::BeginFrame(ping-pong flip)→ 各 binding について
-			*  - animation(null 可)からポーズ palette を引いて SetPalette(無ければ identity=変形なし)
-			*  - swept 境界(前∪現ポーズ)or cook の量子化 AABB(フォールバック)を MeshFeature へ push
+			* 今フレームの入力を求める(フレームに 1 回・描画より前・アニメ評価より後)。**描画シーンへは書かない**:
+			* 求めた値を frame.skinFrame(SkinFrameUpdate)へ積み、書くのは適用側(ApplySkinFrame)。各 binding について
+			*  - animation(null 可)からポーズ palette を引く(無ければ identity=変形なし)
+			*  - swept 境界(前∪現ポーズ)or cook の量子化 AABB(フォールバック)
 			*  - 離散 LOD の選択(画面被覆率 = 境界球半径 / (距離 × tan(fovY/2))。SkinnedMeshLod.md)
 			*/
 			void BeginFrame(const RenderFrameContext& frame) override
 			{
-				_skinningFeature.BeginFrame(frame.frameIndex);
+				SkinFrameUpdate& out{ *frame.skinFrame };
+				out.valid = true; // スキンメッシュが無くても、バッファの入れ替え(SkinningFeature::BeginFrame)は毎フレーム要る
+				out.frameIndex = frame.frameIndex;
 				const ISkinnedPoseSource* animation{ frame.animation };
 				const SkinnedLodView& lodView{ frame.lodView };
 				std::vector<SkinningPaletteRecord>& palette{ _paletteScratch };
@@ -271,14 +274,19 @@ namespace zen
 							}
 						}
 					}
+					SkinFrameEntry entry{};
+					entry.skinning = binding.skinning;
+					entry.mesh = binding.mesh;
 					if (desiredLod != binding.lod)
 					{
 						binding.lod = desiredLod;
-						// 表示ジオメトリ(頂点/インデックス/メッシュレット/submesh)とスキニングを同時に切替。
-						_meshFeature.SetMesh(binding.mesh, source.LodBase(desiredLod),
-							std::vector<MeshMaterialBinding>{ binding.slotMaterials });
-						_skinningFeature.SetLod(binding.skinning, desiredLod);
+						// 表示ジオメトリ(頂点/インデックス/メッシュレット/submesh)とスキニングを同時に切替(適用側)。
+						entry.lodChanged = true;
+						entry.materialOffset = static_cast<uint32_t>(out.materials.size());
+						entry.materialCount = static_cast<uint32_t>(binding.slotMaterials.size());
+						out.materials.insert(out.materials.end(), binding.slotMaterials.begin(), binding.slotMaterials.end());
 					}
+					entry.lod = binding.lod;
 					const uint32_t activeLod{ binding.lod };
 
 					// palette: アニメ評価済みならポーズから(生 float API)。joint 集合は**現 LOD の palette**。
@@ -289,10 +297,16 @@ namespace zen
 					static_assert(sizeof(SkinningPaletteRecord) == 12 * sizeof(float));
 					const bool driven{ animation != nullptr && animation->BuildPalette(binding.entityRaw,
 						paletteHashes, source.LodInverseBind(activeLod), reinterpret_cast<float*>(palette.data())) };
+					const auto pushPalette = [&]()
+					{
+						entry.setPalette = true;
+						entry.paletteOffset = static_cast<uint32_t>(out.palettes.size());
+						entry.paletteCount = static_cast<uint32_t>(palette.size());
+						out.palettes.insert(out.palettes.end(), palette.begin(), palette.end());
+					};
 					if (driven)
 					{
-						_skinningFeature.SetPalette(binding.skinning,
-							Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
+						pushPalette();
 						binding.paletteDriven = true;
 					}
 					else if (binding.paletteDriven)
@@ -302,8 +316,7 @@ namespace zen
 							for (int i = 0; i < 12; ++i) { record.rows[i] = 0.0f; }
 							record.rows[0] = record.rows[5] = record.rows[10] = 1.0f;
 						}
-						_skinningFeature.SetPalette(binding.skinning,
-							Span<const SkinningPaletteRecord>{ palette.data(), palette.size() });
+						pushPalette();
 						binding.paletteDriven = false;
 					}
 
@@ -311,11 +324,11 @@ namespace zen
 					// ただし **palette が駆動されているときだけ**: BuildSweptBounds が境界を返しても BuildPalette が
 					// 拒否 = identity(bind pose 頂点)なら、ポーズ窓は bind 位置を包まないので cook AABB へ戻す。
 					const bool poseWindow{ haveSwept && driven };
-					_skinningFeature.SetFrameBounds(binding.skinning,
-						poseWindow ? center : cookCenter, poseWindow ? radius : cookRadius);
-
-					const SkinningFeature::FrameState frameState{ _skinningFeature.GetFrameState(binding.skinning) };
-					_meshFeature.SetSkinnedFrameState(binding.mesh, frameState.curSrv, frameState.prevSrv, center, radius, binding.skinning);
+					entry.windowCenter = poseWindow ? center : cookCenter;
+					entry.windowRadius = poseWindow ? radius : cookRadius;
+					entry.boundsCenter = center;
+					entry.boundsRadius = radius;
+					out.entries.push_back(entry);
 				}
 			}
 

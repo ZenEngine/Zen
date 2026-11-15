@@ -42,16 +42,6 @@ namespace zen
 		bool enableLocalExposure{ true };
 
 		/**
-		* グローバルなリファレンス・パストレーサ CVar(r.PathTracer)をこの viewport にも適用するか。
-		* r.PathTracer はグローバルスイッチのため、true のままだと有効化時に RT シーンが Ready な
-		* 全 viewport(アセットプレビュー窓/サムネイル)まで PT 化して混線する。
-		* プレビュー/サムネイルは false にする(viewport 単位の opt-out)。
-		* 表示モード(バッファ可視化含む)にこの種の opt-out は無い — per-view の
-		* RenderViewSettings.viewMode が唯一の真実で、そもそもグローバル系統が存在しない。
-		*/
-		bool applyGlobalPathTracer{ true };
-
-		/**
 		* 環境(HDR キューブ/大気散乱/雲)を背景として描くか。
 		* false = 背景を落ち着いたグレー2色のチェッカーボードに置き換える。
 		* IBL は SkyLight がキューブ/スカイから焼いたものがそのまま効く=映り込み・質感は落ちない。

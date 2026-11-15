@@ -1,4 +1,5 @@
 #include "UiFontAtlasUploader.h"
+#include "GameUiFramePacket.h"
 
 #include <ZnCore/AssertionMacros.h>
 #include <ZnRhi/Rhi.h>
@@ -33,13 +34,11 @@ namespace zen
 		return index < _pages.size() && _pages[index].texture.IsValid() ? _pages[index].srvIndex : invalidIndex;
 	}
 
-	void UiFontAtlasUploader::Sync(ui::IUiFontAtlasSource& source)
+	void UiFontAtlasUploader::Apply(const Span<const UiFontAtlasPageUpdate> updates)
 	{
-		const Span<ui::UiFontAtlasPage> pages{ source.GetAtlasPages() };
-		for (std::size_t i{ 0 }; i < pages.size(); ++i)
+		for (const UiFontAtlasPageUpdate& update : updates)
 		{
-			ui::UiFontAtlasPage& page{ pages[i] };
-			ZEN_ASSERT(page.textureId == kFirstTextureId + static_cast<uint32_t>(i));
+			const std::size_t i{ update.pageIndex };
 			if (i >= _pages.size())
 			{
 				_pages.resize(i + 1);
@@ -49,27 +48,23 @@ namespace zen
 			if (!gpu.texture.IsValid())
 			{
 				rhi::TextureCreateDesc desc{};
-				desc.width = page.width;
-				desc.height = page.height;
+				desc.width = update.width;
+				desc.height = update.height;
 				desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 				desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
 				desc.debugName = u8"UiFontAtlasPage";
 				gpu.texture = _device.CreateTexture(desc);
 				ZEN_ASSERT(gpu.texture.IsValid());
 				gpu.srvIndex = static_cast<uint32_t>(_device.GetSrvIndex(gpu.texture));
-				gpu.width = page.width;
-				gpu.height = page.height;
+				gpu.width = update.width;
+				gpu.height = update.height;
 				firstCreate = true;
 			}
-			if (firstCreate || page.dirty)
-			{
-				Upload(gpu, page, firstCreate);
-				page.ClearDirty();
-			}
+			Upload(gpu, update, firstCreate);
 		}
 	}
 
-	void UiFontAtlasUploader::Upload(const PageGpu& page, const ui::UiFontAtlasPage& source, const bool firstCreate)
+	void UiFontAtlasUploader::Upload(const PageGpu& page, const UiFontAtlasPageUpdate& source, const bool firstCreate)
 	{
 		// ImGuiRenderer::UploadTexturePixels と同じ経路(ステージング → コピー → CPU 待ち)。
 		// グリフ追加時のみ走るので同期待ちで十分。
@@ -84,7 +79,7 @@ namespace zen
 		const rhi::BufferHandle staging{ _device.CreateBuffer(stagingDesc) };
 		uint8_t* const mapped{ static_cast<uint8_t*>(_device.GetMappedAddress(staging)) };
 		const uint32_t sourceRowBytes{ source.width * 4 };
-		const uint8_t* const pixels{ source.pixels.GetData() };
+		const uint8_t* const pixels{ source.pixels.data() };
 		for (uint32_t row{ 0 }; row < layout.numRows && row < source.height; ++row)
 		{
 			std::memcpy(mapped + row * layout.rowPitchInBytes, pixels + static_cast<std::size_t>(row) * sourceRowBytes, sourceRowBytes);

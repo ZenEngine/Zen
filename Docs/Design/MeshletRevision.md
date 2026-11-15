@@ -155,7 +155,7 @@ cooked の全メッシュ(2634 個・16290 クラスタ)を 4×4 に複製 = **4
 
 ### A2. 風の最大変位と境界
 
-**事実**: `ApplyFoliageWindRaw` の変位は振幅 `A = S·k·(1 + G·sin(…))` に比例する(S = `r.Foliage.Wind.Strength`、G = `…Gust`、k = インスタンスの強さ n/64 ≤ 3.98。
+**事実**: `ApplyFoliageWindRaw` の変位は振幅 `A = S·k·(1 + G·sin(…))` に比例する(S = 場面の風の強さ(`WindComponent` の Strength。旧 `r.Foliage.Wind.Strength`)、G = ガスト、k = インスタンスの強さ n/64 ≤ 3.98。
 S・G はクランプ無し)。膨張量は半径の 8% 固定で、既定値(A ≤ 1.5)では足りるが余裕は 1.7%、k = 1.5 の草では不足する。
 
 **変位の上界**(式から導く。R = 変位の式が使う半径 = `max(ローカル半径, 1e-3)`(本体と同じ下限。関数 1 つを両方から呼ぶ)、h ∈ [0,1]、|windLocal| = 1。
@@ -448,7 +448,7 @@ far で SW 100% のとき、何も描かない HW ラスタに 0.59〜0.87ms か
 
 設計:
 
-- **密リストの並びを「HW 担当 → SW 担当」の 2 区画にする**(hybrid **かつ詰める経路**のときだけ。`r.VisBuffer.OcclusionDebug` は詰めないので、
+- **密リストの並びを「HW 担当 → SW 担当」の 2 区画にする**(hybrid **かつ詰める経路**のときだけ。`viewport.occlusiondebug` は詰めないので、
   区画ごとの起動引数を出さない = 両ラスタとも従来どおり全数を起動して分類の検査で読み飛ばす。`MeshletCullOutputs::hwDispatchArgs` が有効かで切り替える。`H` = HW 担当の数、`W` = SW 担当の数、`n1 = H + W`)。
   HW 担当 = `[0, H)`、SW 担当 = `[H, n1)`。区画の中の順序は今と同じ予約スロット順(安定な分割 = 決定的)。
   payload = 密リストの index という契約は変わらない(hybrid のときだけ番号の振り方が変わる。cook 済みのリゾルブは index からエントリを引くだけ)。

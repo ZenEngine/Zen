@@ -14,8 +14,16 @@ namespace zen
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogPassConstants, Info, All);
 
-		CVarInt GCVarDumpPassConstants{ u8"r.Debug.DumpPassConstants", 0,
-			u8"切り分け用: 1 = 次の描画フレームの全パスの定数(b2)と view 定数(b1)をログへ出す(1 回だけ。出したら 0 に戻る)。MeshletCookQuality.md §79.3" };
+		// 1 回だけの操作なので CVar ではなくコマンド(描画側が CVar を書き戻さない)。
+		std::atomic<bool> GDumpPassConstantsRequested{ false };
+		ConsoleCommand GCmdDumpPassConstants{
+			u8"r.Debug.DumpPassConstants",
+			u8"切り分け用: 次の描画フレームの全パスの定数(b2)と view 定数(b1)をログへ出す(1 回だけ)。MeshletCookQuality.md §79.3",
+			[](Span<const StringView>)
+			{
+				GDumpPassConstantsRequested.store(true, std::memory_order::relaxed);
+			}
+		};
 
 		struct CapturedConstants final
 		{
@@ -70,11 +78,10 @@ namespace zen
 
 	void PassConstantsCapture::BeginFrame()
 	{
-		if (GCVarDumpPassConstants.Get() == 0)
+		if (!GDumpPassConstantsRequested.exchange(false, std::memory_order::relaxed))
 		{
 			return;
 		}
-		GCVarDumpPassConstants.Set(0);
 		{
 			const std::lock_guard lock{ GMutex };
 			GEntries.clear();

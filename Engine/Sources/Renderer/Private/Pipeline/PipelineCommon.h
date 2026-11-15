@@ -7,6 +7,7 @@
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Console/Console.h>
+#include <atomic>
 #include <ZnCore/Math/Vector3.h>
 #include <Passes/DeferredLighting.PsDeferredLighting.g.h> // gLightingConstantsCB(ライティング/フォグ/水/プローブが共有)
 #include "../Shadow/CascadedShadowRenderer.h" // ShadowOutput::kCascadeCount
@@ -54,7 +55,6 @@ namespace zen
 	extern CVarInt GCVarVisBuffer;
 	extern CVarFloat GCVarVisBufferLodError;
 	extern CVarInt GCVarVisBufferOcclusion;
-	extern CVarInt GCVarVisBufferOcclusionDebug;
 	extern CVarInt GCVarVisBufferOcclusionTwoPhase;
 	extern CVarInt GCVarVisBufferOcclusionMinTexels;
 	extern CVarInt GCVarShadowMeshletOcclusionMinTexels;
@@ -103,14 +103,14 @@ namespace zen
 	extern CVarInt GCVarShadowSdsmGpu;
 	extern CVarInt GCVarShadowCache;
 	extern CVarInt GCVarShadowCacheForceRebuild;
-	extern CVarInt GCVarShadowCacheInvalidate;
+	/** r.Shadow.Cache.Invalidate(コマンド)の実行回数。値が変わったフレームに影のキャッシュの全段を捨てる。 */
+	extern std::atomic<uint32_t> GShadowCacheInvalidateCounter;
 	extern CVarInt GCVarShadowCacheSettleFrames;
 	extern CVarInt GCVarShadowCacheDebugSkipStaticRedraw;
 	extern CVarInt GCVarShadowMaskedTailMips;
 	extern CVarInt GCVarDebugLightingSpheres;
 	extern CVarInt GCVarDebugInjectNaN;
 	extern CVarInt GCVarAA;
-	extern CVarInt GCVarPathTracer;
 	extern CVarInt GCVarPathTracerBounces;
 	extern CVarFloat GCVarPathTracerClamp;
 	extern CVarInt GCVarHistoryDebug;
@@ -120,7 +120,6 @@ namespace zen
 	extern CVarInt GCVarVolumetricClouds;
 	extern CVarInt GCVarClusteredLighting;
 	extern CVarInt GCVarSelectionOutline;
-	extern CVarInt GCVarGiShowProbes;
 
 	/**
 	* アンチエイリアシングのモード(単一ノブ r.AA)。

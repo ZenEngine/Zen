@@ -55,8 +55,8 @@ namespace zen::test
 			(void)console.Execute(u8"r.AA 0");
 			(void)console.Execute(u8"r.VolumetricClouds 1");
             (void)console.Execute(u8"r.VolumetricFog 0");
-            (void)console.Execute(u8"r.cloud.sunGridSlices 8");
-            (void)console.Execute(u8"r.cloud.resolutionDivisor 2");
+            (void)console.Execute(u8"r.VolumetricClouds.SunGridSlices 8");
+            (void)console.Execute(u8"r.VolumetricClouds.ResolutionDivisor 2");
 			(void)console.Execute(u8"r.AutoExposure 0");
 			(void)console.Execute(u8"r.SSR 0");
 
@@ -100,8 +100,8 @@ namespace zen::test
                     clouds.settings.extinction *= 1.5f;
                     scene.GetVolumetricCloudsFeature().SetParameters(clouds);
                 }
-                if (frame == 12) (void)console.Execute(u8"r.cloud.sunGrid 0");
-                if (frame == 14) (void)console.Execute(u8"r.cloud.sunGrid 1");
+                if (frame == 12) (void)console.Execute(u8"r.VolumetricClouds.SunGrid 0");
+                if (frame == 14) (void)console.Execute(u8"r.VolumetricClouds.SunGrid 1");
 				system.GetDevice().BeginFrame();
 				system.GetUploads().RetireCompleted();
 				system.GetUploads().Flush();
@@ -194,8 +194,8 @@ namespace zen::test
                 EXPECT_LT(meanLuma(frame),0.99) << frame;
             }
             (void)console.Execute(u8"r.VolumetricFog 1");
-            (void)console.Execute(u8"r.cloud.sunGridSlices 2");
-            (void)console.Execute(u8"r.cloud.resolutionDivisor 4");
+            (void)console.Execute(u8"r.VolumetricClouds.SunGridSlices 2");
+            (void)console.Execute(u8"r.VolumetricClouds.ResolutionDivisor 4");
 
 			system.GetDevice().DestroyBuffer(readback);
 			system.GetDevice().WaitIdle();

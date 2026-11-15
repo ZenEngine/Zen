@@ -280,6 +280,21 @@ HdrOutput.md §11(10 bit のバックバッファ)/ §12(出力のディザ)の�
 (2026-11-05 の全体の回で `animated` が 0.032% の不一致。単独で 2 回回して 2 回とも PASS)。
 帯が消えることそのものは Sponza では測れない(なめらかな暗いグラデーションが無い)= `OutputDitherGpuTest.RampLosesBandsWithinOneStep` が見る。
 
+## 6g. フレームパケットを遅らせて消費する検証モードのシナリオ(`frame-packet-defer.json`。2026-11-15)
+
+`r.FramePacket.DeferConsume 1`(RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 3)は、公開したフレームパケットを次の tick の sim の後に
+消費する。描画がパケットと描画側の状態だけを読んでいれば、表示が 1 フレーム遅れるだけで絵は変わらない。**動かない場面**
+(glTF のテスト用ステージ)で比べる = 1 フレームの遅れが絵に出ない(Sponza は水面が時間で動くので使えない)。
+
+| 検査 | 確かめること | 2026-11-15 の実測 |
+|---|---|---|
+| `exact(game, gameDeferred)` | 視点・設定・シーンの変更がパケットだけで渡っている | 差分 0 |
+| `exact(gameUnlit, gameUnlitDeferred)` | view の設定(表示モード)もパケットで渡っている | 差分 0 |
+| `differs(game, gameUnlit)` 0.05 以上 | 比べている絵が設定の違いに反応する(感度の保証) | 99.662% |
+| `exact(lamp, lampDeferred)` | ライト(所有 packet で渡る保持型シーンの変更)が同じ | 差分 0 |
+
+見ていないもの: 動く場面・Play・レベルの切り替え・viewport の生成と破棄(§7-5 の「まだ確かめていないこと」)。
+
 ## 7. 採らないもの
 
 - **他エンジンの出力を正解にする比較**: トーンマップ・露出・シェーディングモデル・時間方向の処理が違うので画素は必ずずれ、

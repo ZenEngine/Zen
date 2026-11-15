@@ -18,6 +18,7 @@
 #include <ZnEngine/Components/SpotLightComponent.h>
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
+#include <ZnEngine/Components/WindComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -781,5 +782,72 @@ namespace zen::test
 			}
 		}
 		meshResource->Release();
+	}
+
+	// 場面の風(WindComponent → RenderScene::WindSettings。Foliage.md M4): 部品が無ければ既定の風、置けば部品の値、
+	// 風向は Entity の向き(前方 = −Z を水平面へ落とした向き)、外せば既定へ戻る。
+	TEST(RenderSceneBinder, WindComponentDrivesTheSceneWindSettings)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+
+		// 部品なし: 既定(強さ 1・速さ 1・+X・ガスト 0.5)。
+		const RenderScene::WindSettings defaults{};
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().strength, 1.0f);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().direction[0], 1.0f);
+
+		const EntityHandle id{ h.world.CreateEntity("wind") };
+		Entity* const entity{ h.world.GetEntity(id) };
+		auto* const wind{ new WindComponent() };
+		wind->SetStrength(2.5f);
+		wind->SetSpeed(0.75f);
+		wind->SetGust(3.0f); // 範囲外 → 1 へ丸める
+		entity->AddComponent(wind); // RequireComponent で Transform が先に付く
+		h.world.NotifyEntityReady(id);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().strength, defaults.strength) << "Ready だけでは描画シーンへ書かない";
+		h.binder.FlushChangedEntities();
+		{
+			const RenderScene::WindSettings& settings{ h.scene.GetWindSettings() };
+			EXPECT_FLOAT_EQ(settings.strength, 2.5f);
+			EXPECT_FLOAT_EQ(settings.speed, 0.75f);
+			EXPECT_FLOAT_EQ(settings.gust, 1.0f);
+			// 回転なし = 前方 −Z。
+			EXPECT_NEAR(settings.direction[0], 0.0f, 1.0e-5f);
+			EXPECT_NEAR(settings.direction[2], -1.0f, 1.0e-5f);
+		}
+
+		// 向きを変える(Y 軸まわりに −90° = 前方が +X)。姿勢だけの変更でも風向が追従する。
+		entity->FindComponentByType<TransformComponent>()->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f },
+			Quaternion::FromRotationY(-1.5707964f), Vector3f{ 1.0f, 1.0f, 1.0f });
+		h.binder.FlushChangedEntities();
+		EXPECT_NEAR(h.scene.GetWindSettings().direction[0], 1.0f, 1.0e-4f);
+		EXPECT_NEAR(h.scene.GetWindSettings().direction[2], 0.0f, 1.0e-4f);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().direction[1], 0.0f);
+
+		// 真下を向く(水平成分なし)→ 既定の +X。
+		entity->FindComponentByType<TransformComponent>()->SetLocalTransform(Vector3f{ 0.0f, 0.0f, 0.0f },
+			Quaternion::FromRotationX(-1.5707964f), Vector3f{ 1.0f, 1.0f, 1.0f });
+		h.binder.FlushChangedEntities();
+		EXPECT_NEAR(h.scene.GetWindSettings().direction[0], 1.0f, 1.0e-3f);
+		EXPECT_NEAR(h.scene.GetWindSettings().direction[2], 0.0f, 1.0e-3f);
+
+		// 値の変更(セッター → MarkChanged → flush)。
+		wind->SetStrength(0.0f);
+		h.binder.FlushChangedEntities();
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().strength, 0.0f);
+
+		// 外す → 既定の風へ戻る。
+		h.world.DestroyEntity(id);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities();
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().strength, defaults.strength);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().speed, defaults.speed);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().gust, defaults.gust);
+		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().direction[0], defaults.direction[0]);
 	}
 }

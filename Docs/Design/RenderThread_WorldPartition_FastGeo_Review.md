@@ -796,8 +796,13 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
 | `GizmoFramePacket` | フレーム | ギズモの見た目の写し |
 | `SceneUpdateFramePacket` | scene | 保持型シーンへの変更(`RenderSceneUpdate`) |
 | `PostProcessFramePacket` | view | ポストプロセスの基底の差し替え(**変えたフレームだけ**置く。描画側が `ViewState::postProcessBase` へ写して保持する) |
+| `SkinFramePacket` | scene | スキニングの毎フレームの入力(パレット・量子化窓・境界・LOD。`SkinFrameUpdate`) |
+| `GameUiFramePacket`(Ui モジュール) | window | ゲーム UI の描画データ(DrawList の 4 つの配列の写し・倍率・原点) |
+| `UiFontAtlasFramePacket`(Ui モジュール) | フレーム | ゲーム UI のフォントアトラスの変わったページの画素(**変わったフレームだけ**) |
 
-これから足す型(案): `SkinFramePacket`(scene。パレット + 境界 + LOD)、`WindowUiFramePacket`(UI の描画データ。範囲に window を足す)。
+範囲は 4 つ: フレームに 1 つ / viewport ごと / `RenderScene` ごと / ウィンドウごと(`FrameWindowKey` = ウィンドウのアドレス。描画側は比べるだけ)。
+
+これから足す型(案): ImGui の描画データ(window。構築をゲーム側へ移した後)、資産系(メッシュ・マテリアルなど。保持型シーンへの変更の側)。
 結果(描画側 → ゲーム側)は下の「実装の状況」のとおり、まだ 1 つにまとめていない。
 
 **確保と寿命**:
@@ -919,6 +924,75 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
     `TerrainErosionBake::*`)、`PreviewScene::SetEnvironmentCube` / `SetEnvironmentTransform`、窓の外からの GPU 実体の解決
     (`Render*System::Resolve` の共有サービス利用)。viewport とパイプライン / view 状態 / scene の**生成**はバリアにしていない。
     play / stop を通した窓外書き込みゼロの確認はまだ(未計測)。
+- **段 3(遅らせて消費する検証モード)= 済(2026-11-15)**。CVar `r.FramePacket.DeferConsume`(既定 0)。
+  - 動き: 公開したフレームパケットを、**次の tick の sim の全位相の後・同期点(遅延破棄の flush と Extract)の前**に消費する
+    (`EngineLoop::RenderPublishedFrame`)。重ね方のモデル A と同じ順で、スレッドは増やさない。表示は 1 フレーム遅れる。
+  - 描画フレームの括り: このモードでは、描画の直後に次の描画フレームを開く(`BeginRenderFrame`)。Extract が積む転送と
+    スキニングの入力は、次に描くフレームのもの。view の描画フレーム番号も Extract の時点の値を入れ直す。
+  - 切り替え: 公開済みのパケットが残っていれば、CVar に関わらず先に消費する(モードを切った tick は 2 回描く)。
+    終了時は持ち越したパケットを退役させ、開いたままの描画フレームを閉じる。
+  - 確かめたこと: RenderCheck `frame-packet-defer`(動かない場面で、既定と On の絵が画素単位で一致 = 視点・表示モード・ライト)。
+    Sponza の Play(240 フレーム)と途中の切り替えで assert / 警告の増加なし。
+  - **まだ確かめていないこと**(このモードで回すべき残り): play / stop・レベルの切り替え・viewport の生成と破棄・リサイズ・
+    スキンメッシュのある場面・エディタからの編集(ホットリロード、資産の差し替え)。動く場面の絵の比較(1 フレームずらした基準が要る)。
+    ここで落ちた箇所が「パケットに載っていない入力」の一覧になる。
+- **view の設定に当たる CVar の移し替え = 4 つ済(2026-11-15)**。エディタが「1 つの viewport の見え方」を変えるために書いていた
+  グローバル CVar を、`RenderViewSettings`(= `ViewFramePacket::settings` で描画へ渡る)へ移した。グローバル系統は残していない。
+
+  | 旧 CVar | view の設定 | メインビューポートのコマンド |
+  |---|---|---|
+  | `r.PathTracer` | `pathTracing` | `viewport.pathtracer [0|1]` |
+  | `r.GI.ShowProbes` | `showGiProbes` | `viewport.giprobes [0|1]` |
+  | `r.Terrain.WorldDataView` | `terrainWorldDataSlot` | `viewport.terrainworlddata <slot>` |
+  | `r.VisBuffer.OcclusionDebug` | `occlusionDebug`(0 / 1 / 2) | `viewport.occlusiondebug [0|1|2]` |
+
+  - パストレーサ: `RenderPipelineDesc::applyGlobalPathTracer`(プレビュー / サムネイルの opt-out)は不要になり削除。
+    scene の準備(TLAS を作るか)は scene につきフレーム 1 回・最初に描いた view から決まるので、結線層が
+    `FramePacketSet` の全 `ViewFramePacket` から「同じ scene を描く view のどれかが使うか」を求めて `RenderView::ScenePathTracerDemand` に載せる
+    (入れたフレームから TLAS を作る挙動は同じ)。調整(`r.PathTracer.Bounces` など)は CVar のまま。
+  - 選び方: 描画の CVar 232 個のうち、エディタ(C#)が viewport の操作として書いていたのがこの 4 つ。残りは次の 3 種で、CVar のままにした:
+    エンジン全体のキルスイッチ / 品質段(ショーフラグと AND で効く。`r.Bloom` など)、開発用の調整(`r.SSR.*` など)、
+    ポストプロセスの開発用の上書き(`r.DOF.FStop` など。値の真実はポストプロセスの解決)。
+  - 残る候補(未着手): 個別のデバッグ表示の CVar(`r.DOF.DebugView` / `r.Fog.DebugView` / `r.MotionBlur.DebugView` / `r.LocalExposure.DebugView` /
+    `r.Ocean.DebugView` / `r.River.DebugView` / `r.Shadow.Visualize` / `r.HistoryDebug` / `r.DebugLightingSpheres`)は性質としては view の表示モードだが、
+    エディタからは書いていない(コンソールで使う開発用)。`r.Foliage.Wind.*` は view ではなく scene の設定だったので、`WindComponent` → `RenderScene::WindSettings` へ移した(2026-11-15。Foliage.md M4)。
+  - 「1 回だけ実行する操作」だった CVar はコマンドへ(2026-11-15): `r.Debug.DumpSkyLightSh` / `r.Debug.DumpPassConstants` / `r.VisBuffer.DumpRaw` /
+    `r.Shadow.Cache.Invalidate`。前の 3 つは描画側が CVar を書き戻していた(= CVar の書き込みを同期点まで溜める方式と両立しない)。
+    名前は同じで、要求はコマンド → 描画が 1 回だけ引き取る。起動引数 `--cvars` では渡せない(`--exec-at` で渡す)。
+  - 肌の既定のプロファイル(`r.SSS.RadiusCm` など 9 個)は CVar のまま: プロファイル資産を割り当てていない材質の既定値で、
+    資産を割り当てれば資産が勝つ(SubsurfaceScattering.md の表)。`r.Effect.FixedDeltaTime` も CVar のまま(シミュレーション専用の
+    別プロセスの起動オプションとして使っている)。
+- **段 6(CVar の書き込みを同期点まで溜める)= 済(2026-11-15)**。
+  - 方式: 値を 2 つ持たず、パケットにも流さない。描画がフレームの入力を読んでいる間(フレームパケットの公開 〜 退役)は、
+    CVar への書き込み(`TCVar::Set` / `SetFromString` / `RestoreState`)を `ConsoleRegistry` の待ち行列に積み、退役の直後に積んだ順で適用する
+    (`SetDeferWrites` / `FlushDeferredWrites`)。読む側は `Get()` のまま。変更通知(`SetOnChanged`)は適用の時に飛ぶ。
+  - 繰り延べ中にゲーム側が読むと、書く前の値が返る。不正な値・ReadOnly・低優先は積む時に拒否する。積んだまま消えた CVar 宛ては捨てる。
+  - 通常の順(公開してすぐ描いて退役)では、溜まるのは描画中にコンソールへ打った分だけ。検証モードと、重ねた時に効く。
+  - 前提として、描画側が CVar を書く所をなくした(1 回だけの操作の CVar をコマンドへ。上の「view の設定に当たる CVar」の項)。
+  - テスト: CoreTests `ConsoleTest.DeferredWritesApplyOnFlushInOrder` / `DeferredRestoreStateAndUnregister`。
+- **段 5(UI)= ゲーム UI とフォントアトラスは済(2026-11-15)/ ImGui は未着手**。
+  - ゲーム UI: `UiRenderer::BuildGameUiFramePackets`(`ExtractFrame` から呼ぶ)が、UI の paint 済みの DrawList をウィンドウごとに
+    `GameUiFramePacket` へ値で写す。GameUi パスの記録はパケットの配列だけを読む(以前は記録ラムダがゲーム側の `UiDrawList` をポインタで読んでいた)。
+  - フォントアトラス(FreeType): まだ渡していないページと書き換わったページの画素をページ全体で `UiFontAtlasFramePacket` へ写す。
+    描画側(`UiFontAtlasUploader::Apply`)は `UiRenderer::BeginFrame` で反映する(窓が描けないフレームでも取りこぼさない)。
+    以前はグラフの構築中に、ゲーム側のアトラスを直接読んでいた。
+  - 確かめたこと: ゲーム UI のデモ(HUD・設定ウィンドウ・日本語)を既定と検証モード On で表示。途中のタブ切り替えで足された文字も出る。
+  - **ImGui(コンソール・統計・デバッグ窓・窓ごとのフック)は描画の中で `NewFrame` → 構築 → 確定をしたまま**。構築をゲーム側へ移すには、
+    OS メッセージの処理と描画(`UiApplication::Tick`)を分けること、確定した描画データの複製、動的フォントテクスチャの更新要求と
+    その結果の書き戻しの受け渡しが要る。
+- **段 4 のうちスキニング = 済(2026-11-15)/ 資産系は未着手**。
+  - `SkinnedMeshBinder::BeginFrame` を「求める」と「書く」に分けた。結線層はパレット・量子化窓・境界・LOD を求めて `SkinFrameUpdate`
+    (所有データだけ)へ積み、描画シーンへは書かない。書くのは `ApplySkinFrame`(Renderer。`SkinningFeature::BeginFrame` → LOD 切替 →
+    パレット → 窓 → 境界)。フレーム駆動側は `SkinFramePacket` に載せ、公開の後・scene の更新の後に適用する。
+    プレビュー・テスト・ツールは既定の `Immediate`(その場で適用)のまま。
+  - これに合わせて `ExtractFrame` の順を「組み立て → 公開 → 適用(scene の更新 → スキニング)→ 転送の submit」にした
+    (適用が積む転送を、同じフレームの描画が読むため)。
+  - 結線層は、境界と関節の表を読むために描画側の資源(`SkinnedMeshRenderResource`。作った後は変わらない)を同期点の中で読む(モデル A では可)。
+  - 未対応: 可視判定でパレットを飛ばす・全 view の LOD(§7-5 の問題 3)。
+  - 確かめたこと: レンダラのスキン関係 26 件・結線 37 件。スキンメッシュのキャラクターがいるレベルの Play を既定と検証モード On で 240 フレーム。
+  - **資産系(メッシュ・マテリアル・テクスチャ・地形)は結線層が Feature の API を直接呼んだまま**。資産の寿命を保つ仕組み(lease)と、
+    GPU 実体の解決を窓の外で行う段が要る(§7-4 の段 2〜4)。`RenderSceneBinder::BeginFrame` の中の、サンプラ設定の変更・
+    Material Parameter Collection・Dynamic Material Instance の同期も直接書き込みのまま。
 - 既知の前提: 公開してから描画が終わるまでの間(`UiApplication::Tick` の OS メッセージ処理を含む)に viewport を破棄する経路は無いものとしている
   (破棄されると、その viewport の入力で `GetOrCreateViewportPipeline` が呼ばれ得る。scene の破棄は `IsLiveScene` が防ぐ)。
   メッセージ処理を同期点の前へ移すか、viewport の生成・破棄をバリアにするのは段 2。

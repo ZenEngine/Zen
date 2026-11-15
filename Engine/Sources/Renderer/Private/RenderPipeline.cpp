@@ -201,7 +201,7 @@ namespace zen
 		return DebugViewValueFromViewMode(viewMode) != 0 ? RenderBranch::DebugView : RenderBranch::Main;
 	}
 
-	void RenderPipeline::PrepareScene(RenderGraph& graph, const RenderScene& scene)
+	void RenderPipeline::PrepareScene(RenderGraph& graph, const RenderScene& scene, const bool pathTracerDemand)
 	{
 		// scene につき**エンジンフレーム** 1 回(複数 view が同じ scene を描いても最初だけ)。フレームの真実は device の
 		// フレーム番号。view の分岐に依らない = どの表示モードの viewport が先に描いても準備は同じ。
@@ -212,7 +212,7 @@ namespace zen
 		}
 		ZEN_PROFILE_ZONE_NAMED("RenderPipeline::PrepareScene");
 		const RenderPhaseScope phaseScope{ RenderPhaseZone::PrepareScene }; // stats.RenderPhases
-		RenderScenePrepareContext ctx{ graph, scene, frameIndex };
+		RenderScenePrepareContext ctx{ graph, scene, frameIndex, pathTracerDemand };
 		PrepareSceneResources(ctx);           // マテリアルバッファの転送・肌プロファイルの表・コンピュートスキニング
 		PrepareRayTracingScene(ctx, _device); // RT シーン(BLAS refit はスキニングの後)・プローブボリューム GI のベイク
 	}
@@ -227,7 +227,8 @@ namespace zen
 		ZEN_PROFILE_ZONE_NAMED("RenderPipeline::Render");
 		if (scene != nullptr)
 		{
-			PrepareScene(graph, *scene);
+			// パストレーサの需要 = この view か、同じ scene を描く他の view(結線層がフレームの入力から求めて view に載せる)。
+			PrepareScene(graph, *scene, view.Settings().pathTracing || view.ScenePathTracerDemand());
 		}
 		// stats.RenderPhases: ここから関数の終わりまで = この view の準備とグラフの構築(scene の準備を除く)。
 		const RenderPhaseScope viewBuildPhase{ RenderPhaseZone::ViewBuild };
@@ -315,7 +316,7 @@ namespace zen
 		AddDecals(frame, *p.decalPass);                // FrameGBuffer を書き足す(法線を変えるので SSAO より前)
 		// Velocity はデカールの後・SSAO / SSR の前。履歴再投影の消費者(SSR / RT 反射・TAA・DOF / MB・外部アップスケーラ)が
 		// 全員読める位置。パストレーサが置き換える見込みのフレームは消費者が居ないので積まない。
-		AddVelocity(frame, *p.velocityPass, WouldPathTrace(_settings, *p.pathTracerPass)); // → FrameVelocity
+		AddVelocity(frame, *p.velocityPass, WouldPathTrace(frame.view.Settings(), *p.pathTracerPass)); // → FrameVelocity
 		// r.SSAO.Async で compute キューへ積むと、後続のグラフィックス作業(Environment 以降)と重なる(RenderPipeline.md §2-1-f)。
 		const RGTextureHandle ssao{ AddSsao(frame, *p.ssaoPass) };
 		p.sky->AddCloudShadowMap(frame);               // → CloudShadowMapOutput
@@ -351,7 +352,7 @@ namespace zen
 		p.water->AddPasses(frame, skyLuts);            // velocity を書き足す
 		AddEffectSimulation(frame, _device);           // 水の後・半透明の前(描画は半透明が Translucent リストから)
 		const RGTextureHandle separateTranslucency{ AddTranslucency(frame, *p.translucentPass) };
-		p.debugSpheres->AddPasses(frame);              // GI プローブ球(r.GI.ShowProbes)/ ライティング参照球(r.DebugLightingSpheres)
+		p.debugSpheres->AddPasses(frame);              // GI プローブ球(viewport.giprobes)/ ライティング参照球(r.DebugLightingSpheres)
 
 		// ---- テンポラル AA とポストプロセス(内部解像度)----
 		if (_temporalUpscaler == nullptr)
@@ -423,7 +424,7 @@ namespace zen
 			return result;
 		}
 		result.renderScale = request.requestedRenderScale;
-		if (WouldPathTrace(_settings, *_impl->pathTracerPass))
+		if (WouldPathTrace(settings, *_impl->pathTracerPass))
 		{
 			return result; // PT が全経路を描く = 蓄積が AA を担う。ジッタ注入もアップスケールも止める
 		}

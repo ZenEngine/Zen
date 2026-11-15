@@ -109,7 +109,7 @@ namespace zen
 		};
 		FoliageWindHistory foliageWind{};
 
-		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。r.VisBuffer.OcclusionDebug)。 ---
+		//--- VisBuffer occlusion 判定集計の readback リング(256B×4。viewport.occlusiondebug)。 ---
 		struct OcclusionProbeState final
 		{
 			rhi::BufferHandle readback{};

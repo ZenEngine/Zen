@@ -518,8 +518,8 @@ PlacementLayer{
 
 ### 13.3 検証(実装済)
 - **実機 2 回目(2026-09-27 夕・同レベル・zen CLI = MCP と同じ Operations 層)**:
-  - 熱図(§13.7): `Terrain.PaintTool` → ドラッグ → `viewport.viewmode 38` + `r.Terrain.WorldDataView 10` = 塗った帯が赤〜緑の熱図で Lit に重なる。
-    `r.Terrain.WorldDataView 7` で道の DistanceRoad(帯 = 距離 0 が暗、Log で外へ落ちる)を真上から確認。
+  - 熱図(§13.7): `Terrain.PaintTool` → ドラッグ → `viewport.viewmode 38` + `viewport.terrainworlddata 10` = 塗った帯が赤〜緑の熱図で Lit に重なる。
+    `viewport.terrainworlddata 7` で道の DistanceRoad(帯 = 距離 0 が暗、Log で外へ落ちる)を真上から確認。
   - 道(§13.8): `Terrain.AddRoadSpline` → 地形中央 (256, 256) に X 方向 ±24 m の 2 点。ライブ cook 1.9 s(edit layers 2 = 1 generated / 1 splines・
     worlddata mask 0x01cf → 0x01ef)。`terrain.probe`: z = 253..259 が 34.108 で平ら(半幅 3 m)、x = 230..280 は 48.2 → 40.4 → 34.1 → 31.0 → 30.2
     = 中心線が地形に沿う(FollowTerrain)。z = 250/262 は帯の外(33.8 / 35.6)。
@@ -557,7 +557,7 @@ PlacementLayer{
 - 表示モード `ViewMode::TerrainWorldData`(38。メニュー Terrain › WorldData Heatmap)= `DebugViewMode::TerrainWorldData`(33)。
   `DebugView.slang` が深度 → ワールド XZ → `SampleTerrainWorldDataUnorm`(地表合成・配置と同じサンプラ・LOD0)で層の値を取り、
   Lit(露出後)に熱図(暗青 0 → 青 → 緑 → 黄 → 赤 1。値が小さいほど地形が透ける)を重ねる。地形の外・層なし・地形なしは Lit のまま。
-- 層の選択 = CVar `r.Terrain.WorldDataView`(0..15 = TerrainWorldDataSlot。既定 10 = Paint0)。Terrain パネル「塗りを表示」が
+- 層の選択 = CVar `viewport.terrainworlddata`(0..15 = TerrainWorldDataSlot。既定 10 = Paint0)。Terrain パネル「塗りを表示」が
   表示モード 38 と CVar(10 + 属性)をまとめて切り替え、属性を変えると追従、オフで Lit(0)に戻す。
 - 地形の参照は `TerrainFeature::FirstWorldData()`(最初の地形。配置の平行移動込み)。CB は `TerrainWorldDataParams` を平坦に運ぶ(48B + slot)。
 - テスト: `RenderPipelineBranchTest` に 38 のフレーム(地形なしで宣言違反 0)。未: 実機目視・凡例(値スケール)の表示・複数地形。
@@ -872,7 +872,7 @@ WorldData ペイント = `ZenEditor.Terrain/TerrainPaintBrush.cs`(同じ重み�
 - product `TerrainNodeRecord` Field 23 / 24 = `reliefChunk` / `sunExposureChunk`(product 版が変わる = 地形は再 cook)。
 - `TerrainWorldDataLayer`(cook)14 / 15、`TerrainWorldDataSlot`(Engine)・`PlacementWorldDataLayer`(C++ / C#)16 / 17。
   C# の `PlacementWorldDataLayer.None` は 16 → 18(既定値なので保存されない = 既存アセットに影響なし)。
-- GPU 行 `TerrainWorldDataRowGpu` 64B → 72B(18 列)。`WorldData.slang` の行ストライドとスロット定数。デバッグ表示(表示モード 38 + `r.Terrain.WorldDataView 16 / 17`)。
+- GPU 行 `TerrainWorldDataRowGpu` 64B → 72B(18 列)。`WorldData.slang` の行ストライドとスロット定数。デバッグ表示(表示モード 38 + `viewport.terrainworlddata 16 / 17`)。
 - 配置: 焼き(`PlacementBakeHost` の層 → chunk)・配置グラフの WorldData ノードの層の選択肢(列挙から自動)。
 - **GPU の viability(実行時層)の層の対応表を恒等にした**: 旧 `PlacementWorldDataLayerToSlot` は 0..3(Height / Slope / Curvature / MaterialId)だけを写し、
   Flow / Occlusion / Distance* / Occupancy / Paint0..3 / BiomeId / BiomeWeight は常に「層なし」だった(= 実行時層がそれらを読めなかった)。今は全 18 層を読む。

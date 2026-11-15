@@ -98,6 +98,14 @@ namespace zen
 		* ImGui の間に GameUi パスが入り、毎フレームその内容を発行する(エディタImGuiが常に最前面)。
 		*/
 		void SetGameUiSource(const ui::UiDrawList* drawList) { _gameUiDrawList = drawList; }
+
+		/**
+		* このフレームのゲーム UI(オーバーレイ窓の DrawList と、窓ごとの DrawList)を値でフレームパケットへ写す
+		* (GameUiFramePacket。ウィンドウごと)。**ゲーム側**(フレームパケットを組み立てる側)が、UI の paint の後に呼ぶ。
+		* 以後、描画はゲーム側の UiDrawList を読まない(写した配列だけを読む)。空の DrawList は置かない。
+		* フォントアトラス(FreeType)の変わったページの画素も写す(UiFontAtlasFramePacket。変わったフレームだけ)。
+		*/
+		void BuildGameUiFramePackets(FramePacketSet& packets);
 		/**
 		* 追加ウィンドウのゲームUI(UiSystem の窓サーフェス)。窓ごとの DrawList と論理→物理スケール。
 		* null で解除。オーバーレイ窓(最初の窓)は SetGameUiSource/SetGameUiContentScale のまま。
@@ -109,7 +117,14 @@ namespace zen
 		* ゲームUIのフォントアトラス供給元(FreeTypeFontProvider。非所有。null 可)。設定すると毎フレーム
 		* グラフ構築時に dirty ページを GPU へ反映し、GameUi パスのテクスチャ解決に使う。
 		*/
-		void SetGameUiFontAtlas(ui::IUiFontAtlasSource* source) { _gameUiFontAtlas = source; }
+		void SetGameUiFontAtlas(ui::IUiFontAtlasSource* source)
+		{
+			if (_gameUiFontAtlas != source)
+			{
+				_gameUiFontAtlasPagesPublished = 0; // 別のアトラス = 全ページを渡し直す
+			}
+			_gameUiFontAtlas = source;
+		}
 
 		/** ゲームUIのカーソル要求(ImGui が矢印のときだけ使う)。null で無効。 */
 		/** ImGui フレーム内(オーバーレイ窓)で呼ぶ追加の描画フック(UiSystem の Inspector 等)。 */
@@ -283,7 +298,8 @@ namespace zen
 			Vector2f origin{};	// 論理 (0,0) を置く物理px(決めた解像度を中央へ寄せるプレビュー用)
 		};
 		std::unordered_map<UiWindow*, WindowGameUiSource> _windowGameUiSources{};
-		ui::IUiFontAtlasSource* _gameUiFontAtlas{ nullptr };	// FreeType アトラス(非所有)
+		ui::IUiFontAtlasSource* _gameUiFontAtlas{ nullptr };	// FreeType アトラス(非所有。読むのはゲーム側 = BuildGameUiFramePackets だけ)
+		uint32_t _gameUiFontAtlasPagesPublished{ 0 };	// 描画側へ画素を渡し終えたページの数(ゲーム側の控え)
 		GameUiCursorProvider _gameUiCursorProvider{ nullptr };
 		ImGuiOverlayDraw _imguiOverlayDraw{ nullptr };
 		std::unique_ptr<class UiFontAtlasUploader> _gameUiFontAtlasUploader{};	// 遅延生成

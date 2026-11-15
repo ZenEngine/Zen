@@ -306,10 +306,8 @@ namespace zen
 		// プローブ→スカイのフォールバックが担う)。
 		// 表示モードは per-view の ViewMode(preview.viewmode)が唯一の真実 — メインビューポートの
 		// 表示モード変更はここへ波及しない(グローバル系統は存在しない)。
-		// applyGlobalPathTracer=false: r.PathTracer(グローバル)はプレビューへ波及させない。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_state->viewportId.raw,
-			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false,
-				.applyGlobalPathTracer = false });
+			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false });
 		(void)_renderSystem.GetOrCreateViewState(_state->viewportId.raw);
 		// プレビューは固定露出(カメラ移動で明るさが揺れない)。
 		{

@@ -175,7 +175,7 @@ namespace zen
 		[[nodiscard]] float NormalBiasWs() const noexcept { return _minSpacing * 0.25f; }
 
 		/**
-		* プローブのデバッグ球(r.GI.ShowProbes)。各プローブ位置に SH で陰影づけした小球を描く
+		* プローブのデバッグ球(viewport.giprobes)。各プローブ位置に SH で陰影づけした小球を描く
 		* (半径=所属ブリックの間隔比例・validity 低は赤)。ベイク中も描く(進捗が見える)。
 		* レイアウト未構築なら no-op。
 		*/

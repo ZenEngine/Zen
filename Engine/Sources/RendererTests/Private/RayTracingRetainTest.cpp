@@ -708,7 +708,6 @@ namespace zen::test
 			EXPECT_TRUE(cvars.Set(u8"r.SkyLight", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RayTracing.Retain", retain));
 			EXPECT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"3"));
-			EXPECT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 
 			GiBoxScene boxes{ system, scene };

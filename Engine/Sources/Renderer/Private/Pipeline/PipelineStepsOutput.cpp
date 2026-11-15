@@ -48,8 +48,6 @@ namespace zen
 		CVarBool GCVarOutputDitherAnimate(u8"r.Output.Dither.Animate", false,
 			u8"ディザの模様をフレーム番号でずらす(既定 false = 固定の模様。どちらでも同じフレームは同じ画)");
 
-		CVarInt GCVarTerrainWorldDataView(u8"r.Terrain.WorldDataView", 10,
-			u8"表示モード Terrain WorldData(38)で重ねる WorldData 層のスロット: 0 Height 1 Slope 2 Curvature 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10-13 Paint0..3 14 BiomeId 15 BiomeWeight 16 Relief 17 SunExposure");
 
 		/** プロセス内で単調増加する実時間(秒)。自動露出の適応は実時間で進む(一時停止中も止めない = PlayPause.md §3.3)。 */
 		[[nodiscard]] double RealTimeSeconds()
@@ -138,7 +136,7 @@ namespace zen
 		// 値は解決済み(r.LocalExposure も同期点で畳み込み済み = ApplyDevelopmentPostProcessOverrides)。範囲と有限値はここで保証する。
 		const PostProcessSnapshot& postProcess{ PostProcessOf(frame.view) };
 		const LocalExposureParams params{ postProcess.Get<LocalExposureParams>().Sanitized() };
-		if (!params.IsActive() || !frame.view.Settings().IsShown(ShowFlags::PostProcessing) || GCVarGiShowProbes.Get() != 0)
+		if (!params.IsActive() || !frame.view.Settings().IsShown(ShowFlags::PostProcessing) || frame.view.Settings().showGiProbes)
 		{
 			return {}; // 無効 = Tonemap は従来どおり(追加の読みもしない)
 		}
@@ -216,11 +214,11 @@ namespace zen
 		// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分。
 		const float nearPlane{ view.ViewToClip().GetColumn(3).GetZ() };
 		DebugViewInputs inputs{};
-		// 地形 WorldData ビュー(38): 最初の地形の層を r.Terrain.WorldDataView のスロットで表示する。
+		// 地形 WorldData ビュー(38): 最初の地形の層を viewport.terrainworlddata のスロットで表示する。
 		if (scene != nullptr && debugMode == DebugViewMode::TerrainWorldData)
 		{
 			inputs.terrainWorldData = scene->GetTerrainFeature().FirstWorldData();
-			inputs.terrainWorldDataSlot = static_cast<uint32_t>(std::clamp(GCVarTerrainWorldDataView.Get(), 0, static_cast<int32_t>(kTerrainRenderWorldDataSlotCount) - 1));
+			inputs.terrainWorldDataSlot = (std::min)(static_cast<uint32_t>(frame.view.Settings().terrainWorldDataSlot), kTerrainRenderWorldDataSlotCount - 1u);
 		}
 		inputs.albedo = gbuffer.baseColor;
 		inputs.normal = gbuffer.normal;
@@ -289,7 +287,7 @@ namespace zen
 		inputs.meshletCounters = meshletCull.counters;
 		inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
 		inputs.meshletVisibleList = meshletCull.visibleList;
-		if (GCVarVisBufferOcclusionDebug.Get() != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
+		if (frame.view.Settings().occlusionDebug != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
 		inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効
 		inputs.swRasterAll = meshletCullData.swRasterAll;
 		inputs.overdraw = gbufferData.overdrawBuffer;           // Overdraw モードのときだけラスタが計上している

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <cstring>
 #include <system_error>
 
 namespace zen
@@ -40,7 +41,11 @@ namespace zen
 		{
 			return false;
 		}
-		_setBy = state.setBy;
+		// 繰り延べ中は値がまだ入っていない: 優先度を戻すのも、値の適用の後へ回す。
+		if (!ConsoleRegistry::Get().DeferSetByRestore(*this, state.setBy))
+		{
+			_setBy = state.setBy;
+		}
 		return true;
 	}
 
@@ -60,6 +65,76 @@ namespace zen
 		return Format(u8"{}", value);
 	}
 
+	namespace
+	{
+		template<typename T>
+		[[nodiscard]] uint32_t ToCVarBits(const T value) noexcept
+		{
+			if constexpr (std::is_same_v<T, bool>) { return value ? 1u : 0u; }
+			else
+			{
+				uint32_t bits{ 0 };
+				std::memcpy(&bits, &value, sizeof(bits));
+				return bits;
+			}
+		}
+
+		template<typename T>
+		[[nodiscard]] T FromCVarBits(const uint32_t bits) noexcept
+		{
+			if constexpr (std::is_same_v<T, bool>) { return bits != 0; }
+			else
+			{
+				T value{};
+				std::memcpy(&value, &bits, sizeof(value));
+				return value;
+			}
+		}
+	}
+
+	template<typename T>
+	void TCVar<T>::Set(T value, CVarSetBy setBy)
+	{
+		if (static_cast<uint8_t>(setBy) < static_cast<uint8_t>(_setBy))
+		{
+			return; // 低優先は上書きしない。
+		}
+		CVarDeferredWrite write{};
+		write.cvar = this;
+		write.setBy = setBy;
+		write.numericBits = ToCVarBits(value);
+		if (ConsoleRegistry::Get().TryDeferWrite(std::move(write)))
+		{
+			return; // 適用は FlushDeferredWrites
+		}
+		ApplyNow(value, setBy);
+	}
+
+	template<typename T>
+	void TCVar<T>::ApplyNow(T value, CVarSetBy setBy)
+	{
+		_setBy = setBy;
+		_value.store(value, std::memory_order::relaxed);
+		if (_onChanged)
+		{
+			_onChanged(*this);
+		}
+	}
+
+	template<typename T>
+	void TCVar<T>::ApplyDeferredWrite(const CVarDeferredWrite& write)
+	{
+		if (write.restoreSetBy)
+		{
+			_setBy = write.setBy;
+			return;
+		}
+		// 積んだ後に、より強い設定元の値が入っていれば捨てる。
+		if (static_cast<uint8_t>(write.setBy) >= static_cast<uint8_t>(_setBy))
+		{
+			ApplyNow(FromCVarBits<T>(write.numericBits), write.setBy);
+		}
+	}
 	template<typename T>
 	bool TCVar<T>::SetFromString(StringView value, CVarSetBy setBy)
 	{
@@ -130,13 +205,40 @@ namespace zen
 		{
 			return false; // 形式違い: 値も設定元も変えない
 		}
+		CVarDeferredWrite write{};
+		write.cvar = this;
+		write.setBy = setBy;
+		write.text = String{ value };
+		if (ConsoleRegistry::Get().TryDeferWrite(std::move(write)))
+		{
+			return true; // 受け付けた(適用は FlushDeferredWrites)
+		}
+		ApplyNow(value, setBy);
+		return true;
+	}
+
+	void CVarString::ApplyNow(StringView value, CVarSetBy setBy)
+	{
 		_setBy = setBy;
 		_value = String{ value };
 		if (_onChanged)
 		{
 			_onChanged(*this);
 		}
-		return true;
+	}
+
+	void CVarString::ApplyDeferredWrite(const CVarDeferredWrite& write)
+	{
+		if (write.restoreSetBy)
+		{
+			_setBy = write.setBy;
+			return;
+		}
+		// 積んだ後に、より強い設定元の値が入っていれば捨てる。検証は積む時に済んでいる。
+		if (static_cast<uint8_t>(write.setBy) >= static_cast<uint8_t>(_setBy))
+		{
+			ApplyNow(StringView{ write.text }, write.setBy);
+		}
 	}
 
 	//----------------------------------------------------------------------
@@ -196,6 +298,47 @@ namespace zen
 	void ConsoleRegistry::UnregisterCVar(ICVar* cvar)
 	{
 		EraseRegistration(_cvars, cvar);
+		// 積んだまま消える CVar 宛ての書き込みを捨てる(プラグイン DLL のアンロード)。
+		std::erase_if(_deferredWrites, [cvar](const CVarDeferredWrite& write) { return write.cvar == cvar; });
+	}
+
+	bool ConsoleRegistry::TryDeferWrite(CVarDeferredWrite&& write)
+	{
+		if (!_deferWrites)
+		{
+			return false;
+		}
+		_deferredWrites.push_back(std::move(write));
+		return true;
+	}
+
+	bool ConsoleRegistry::DeferSetByRestore(ICVar& cvar, const CVarSetBy setBy)
+	{
+		if (!_deferWrites)
+		{
+			return false;
+		}
+		CVarDeferredWrite write{};
+		write.cvar = &cvar;
+		write.setBy = setBy;
+		write.restoreSetBy = true;
+		_deferredWrites.push_back(std::move(write));
+		return true;
+	}
+
+	void ConsoleRegistry::FlushDeferredWrites()
+	{
+		_deferWrites = false; // 適用中の変更通知が書く CVar は、その場で入る
+		if (_deferredWrites.empty())
+		{
+			return;
+		}
+		std::vector<CVarDeferredWrite> writes{};
+		writes.swap(_deferredWrites);
+		for (const CVarDeferredWrite& write : writes)
+		{
+			write.cvar->ApplyDeferredWrite(write);
+		}
 	}
 
 	void ConsoleRegistry::UnregisterCommand(ConsoleCommand* command)
@@ -257,8 +400,18 @@ namespace zen
 
 		if (ICVar* cvar{ FindCVar(name) })
 		{
-			if (args.empty() || cvar->SetFromString(args[0], setBy))
+			if (args.empty())
 			{
+				return ExecuteResult{ .message = String{ cvar->GetName() } + u8" = " + cvar->GetValueString(), .succeeded = true };
+			}
+			if (cvar->SetFromString(args[0], setBy))
+			{
+				// 繰り延べ中は値がまだ入っていない(今の値を「設定した値」として見せない)。
+				if (_deferWrites)
+				{
+					return ExecuteResult{ .message = String{ cvar->GetName() } + u8" = " + String{ args[0] } + u8"(描画フレームの終わりに反映)",
+						.succeeded = true };
+				}
 				return ExecuteResult{ .message = String{ cvar->GetName() } + u8" = " + cvar->GetValueString(), .succeeded = true };
 			}
 			return ExecuteResult{ .message = String{ u8"失敗: '" } + String{ cvar->GetName() } + u8"' に '" + String{ args[0] }

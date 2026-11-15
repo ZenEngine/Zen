@@ -7,6 +7,7 @@
 #include <ZnRenderCore/TransformGizmo.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderer/RenderSceneUpdate.h>
+#include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/Span.h>
 #include <concepts>
@@ -33,6 +34,20 @@ namespace zen
 		Frame, // フレームに 1 つ
 		View,  // viewport ごとに 1 つ
 		Scene, // RenderScene ごとに 1 つ
+		Window, // ウィンドウごとに 1 つ(FrameWindowKey)
+	};
+
+	/**
+	* ウィンドウの識別(ウィンドウごとの XxxFramePacket のキー)。値はウィンドウのオブジェクトのアドレス(描画側は比べるだけで、
+	* 指す先を読まない)。結線層はウィンドウの型を知らないので、型の無いキーで受ける。
+	*/
+	struct FrameWindowKey final
+	{
+		uint64_t value{ 0 };
+		[[nodiscard]] static FrameWindowKey Of(const void* const window) noexcept
+		{
+			return FrameWindowKey{ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window)) };
+		}
 	};
 
 	/**
@@ -56,7 +71,7 @@ namespace zen
 			Node* nextOfType{ nullptr };     // 同じ型の次(登録順)
 			Node* nextCreated{ nullptr };    // 作った順の逆(破棄用)
 			void (*destroy)(Node*){ nullptr };
-			uint64_t scopeKey{ 0 };          // Frame = 0 / View = ViewportId / Scene = RenderScene のアドレス
+			uint64_t scopeKey{ 0 };          // Frame = 0 / View = ViewportId / Scene = RenderScene のアドレス / Window = FrameWindowKey
 			bool alive{ false };             // 本体のデストラクタをまだ呼んでいない
 		};
 
@@ -172,6 +187,9 @@ namespace zen
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Scene)
 		[[nodiscard]] FramePacketWriter<T> Create(const RenderScene* const scene) { return CreateWithKey<T>(SceneKey(scene)); }
 
+		template<FramePacketType T> requires (T::kScope == FramePacketScope::Window)
+		[[nodiscard]] FramePacketWriter<T> Create(const FrameWindowKey window) { return CreateWithKey<T>(window.value); }
+
 		// ---- 引く(登録済みの物だけ。無ければ null = その入力はこのフレームに無い)----
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Frame)
 		[[nodiscard]] const T* Find() const noexcept { return FindWithKey<T>(0); }
@@ -181,6 +199,9 @@ namespace zen
 
 		template<FramePacketType T> requires (T::kScope == FramePacketScope::Scene)
 		[[nodiscard]] const T* Find(const RenderScene* const scene) const noexcept { return FindWithKey<T>(SceneKey(scene)); }
+
+		template<FramePacketType T> requires (T::kScope == FramePacketScope::Window)
+		[[nodiscard]] const T* Find(const FrameWindowKey window) const noexcept { return FindWithKey<T>(window.value); }
 
 		/** その型の登録済みの物を登録順に全部(view ごと・scene ごとの型を回すとき)。 */
 		template<FramePacketType T>
@@ -398,6 +419,19 @@ namespace zen
 
 		RenderScene* scene{ nullptr }; // 宛先(描画側の所有物。適用の前に生存と世代を確かめる)
 		RenderSceneUpdate update{};
+	};
+
+	/**
+	* スキニングの毎フレームの入力(scene ごと。結線層が同期点で求めたパレット・境界・LOD。§7-5 の段 4)。描画の前に
+	* ApplySkinFrame で書く。保持型シーンへの変更(SceneUpdateFramePacket)の**後**に適用する(新しく足されたスキンメッシュを先に作る)。
+	*/
+	struct SkinFramePacket final
+	{
+		static constexpr const char8_t* kFramePacketName{ u8"SkinFramePacket" };
+		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+
+		RenderScene* scene{ nullptr }; // 宛先(描画側の所有物。適用の前に生存と世代を確かめる)
+		SkinFrameUpdate update{};
 	};
 
 	/**

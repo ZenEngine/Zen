@@ -256,7 +256,7 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
   可視リストの全域クリアと詰めの計数パスは無い: 判定パスが予約スロットの全部へ必ず書き(落ちたら空きマーカー)、同じグループでブロックの生存数も数える。
   密リストで有効なのは `[0, 生存数)` と、ラスタの起動端数(4,096 グループの倍数への切り上げ分。走査パスが空きマーカーで埋める)だけ。
   それより先は未初期化なので、密リストを読む新しい経路は「payload の slot から読む」か「起動範囲を読む」のどちらかに限る。
-  相2(DeferredCull → CompactScan2 → CompactScatter2)と影の一括カリングも同じ。`r.VisBuffer.OcclusionDebug` のときだけ全域クリアを積む。
+  相2(DeferredCull → CompactScan2 → CompactScatter2)と影の一括カリングも同じ。`viewport.occlusiondebug` のときだけ全域クリアを積む。
 - クラスタ・インスタンスの境界は量子化後の頂点(GPU が描く形)から作る(`MeshletRevision.md` A1)。
 - hybrid(`r.VisBuffer.SwRaster 2`)のカリングは、密リストを **[HW 担当][SW 担当] の 2 区画**に詰める(`MeshletRevision.md` B4-a)。
   HW ラスタは HW 担当の数だけ先頭から、SW ラスタは SW 担当の数だけ `counters[16]` の位置から起動する。区画の中は予約スロット順。
@@ -270,7 +270,7 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
     解像度で、粗い mip の判定に落ちた可視物が深度・次フレームの Hi-Z から欠けて消え続ける)の緩和策だった。その後 07-19 に Hi-Z を
     2 冪サイズに固定(`HzbPass::HalfDimension`。非 2 冪では端の列・行が欠ける)しており、これが根因だったとみているが因果は未確定。
   - 下げた根拠(2026-10-01): Sponza 5 視点で閾値 1 にしても二相・単相ともオクルージョン OFF と絵が変わらない(変化 ≤0.008%、
-    最大差 13/255)。視点 `-8 1.6 -2.5 -90 -5` で遮蔽と判定されたクラスタは 47 → 80(`r.VisBuffer.OcclusionDebug` の集計)。
+    最大差 13/255)。視点 `-8 1.6 -2.5 -90 -5` で遮蔽と判定されたクラスタは 47 → 80(`viewport.occlusiondebug` の集計)。
     テスト `MeshletVisBufferTest.StaticCameraOcclusionConvergesToNoOcclusionAtFinestThreshold`(320×136・閾値 1・静止 4 フレームの
     全フレームの深度が OFF とバイト一致。判定の走査で最後の行・列を読まない変異で落ちる)。
     未検証: 動くカメラ・動体、SW / hybrid(単相)、正射影ビューでの閾値 1 の実描画。旧不具合そのもの(粗い mip × 巨大な範囲 ×
@@ -311,7 +311,7 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
     - クラスタの AABB を cook で持つ形(Nanite と同じ)が次の候補(未実装)。
     - **VertexRefine は opt-in のまま**(2026-10-15 ユーザー決定。三角形 −21% だがカリング +0.31 ms で GPU 赤字)。代案 = cook でクラスタの AABB を持つ方式は未決定。
   - `r.VisBuffer.ConeCull 0`: 計測用。主ビューの法錐カリングを切る。
-  - `r.VisBuffer.OcclusionDebug 2`: 分類の診断。debug の経路で、遮蔽の判定まで来たクラスタごとに次を記録し、度数を `[OcclusionClass]` のログへ出す。
+  - `viewport.occlusiondebug 2`: 分類の診断。debug の経路で、遮蔽の判定まで来たクラスタごとに次を記録し、度数を `[OcclusionClass]` のログへ出す。
     - 今の判定と代わりの判定(細かい mip・頂点の矩形・頂点の AABB・インスタンスの球 / AABB)の結果。
     - 遮蔽なしの VisBuffer に画素を持つか。
   - テスト:

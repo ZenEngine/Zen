@@ -74,7 +74,7 @@ namespace zen
 		// 球で隠れていないクラスタを cook のクラスタの箱(8 隅)で判定し直す(r.VisBuffer.Occlusion.ClusterBox。主ビューの透視・正射影だけ効く。
 		// 相 2 にも同じ値を渡すこと。RenderPipeline.md §2-1-h)。
 		bool occlusionClusterBox{ false };
-		// 診断(r.VisBuffer.OcclusionDebug 2。occlusionDebug のときだけ): 代わりの判定の分類をスロットごとに書く(AddOcclusionClassifyPasses が集計)。
+		// 診断(viewport.occlusiondebug 2。occlusionDebug のときだけ): 代わりの判定の分類をスロットごとに書く(AddOcclusionClassifyPasses が集計)。
 		bool occlusionClassify{ false };
 		uint32_t classifyWidth{ 0 };  // 診断: 画面の大きさ(画素中心を含まない矩形の判定)
 		uint32_t classifyHeight{ 0 };
@@ -271,7 +271,7 @@ namespace zen
 			const MeshletCullViewParams& hzb1View);
 
 		/**
-		* 診断(r.VisBuffer.OcclusionDebug 2。MeshletCookQuality.md §31): 遮蔽なしで描いた VisBuffer の画素を持つスロットに印を付け、
+		* 診断(viewport.occlusiondebug 2。MeshletCookQuality.md §31): 遮蔽なしで描いた VisBuffer の画素を持つスロットに印を付け、
 		* スロットの分類(数・三角形)とインスタンスの OR の度数を cull.occlusionProbe へ足す。cull.occlusionClass が無効なら何もしない。
 		*/
 		void AddOcclusionClassifyPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,

@@ -12,6 +12,7 @@
 #include <Passes/EnvBrdfLut.CsEnvBrdfLut.g.h>
 // 3 エントリは共有の gSkyCapture(b2)を使う=生成ミラーは gSkyCaptureCB(どのエントリの .g.h でも同一)。
 #include <Passes/SkyLightCapture.CsSkyIrradianceSh.g.h>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -20,10 +21,18 @@ namespace zen
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogSkyLight, Info, All);
-		// 切り分け用(既定 0。MeshletCookQuality.md §89 の撮影の 2 状態): 1 にしたフレームの放射照度 SH9(float4 × 9)を読み戻し、
-		// MaxFramesInFlight 後にログへ書く(10 進と 16 進のビット)。書いた後は 0 に戻る。
-		CVarInt GCVarDebugDumpSkyLightSh{ u8"r.Debug.DumpSkyLightSh", 0,
-			u8"切り分け用: 1 にしたフレームのスカイライトの SH9 を読み戻してログへ書く(書いたら 0 に戻る)" };
+		// 切り分け用(MeshletCookQuality.md §89 の撮影の 2 状態): 次に描くフレームの放射照度 SH9(float4 × 9)を読み戻し、
+		// MaxFramesInFlight 後にログへ書く(10 進と 16 進のビット)。1 回だけの操作なので CVar ではなくコマンド
+		// (描画側が CVar を書き戻さない。要求はコマンド → 描画が 1 回だけ引き取る)。
+		std::atomic<bool> g_dumpSkyLightShRequested{ false };
+		ConsoleCommand g_cmdDumpSkyLightSh{
+			u8"r.Debug.DumpSkyLightSh",
+			u8"切り分け用: 次に描くフレームのスカイライトの SH9 を読み戻してログへ書く(1 回だけ)",
+			[](Span<const StringView>)
+			{
+				g_dumpSkyLightShRequested.store(true, std::memory_order::relaxed);
+			}
+		};
 	}
 
 	SkyLightFeature::SkyLightFeature(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -105,11 +114,12 @@ namespace zen
 			}
 			_debugShCopiedFrame = 0;
 		}
-		if (GCVarDebugDumpSkyLightSh.Get() == 0 || _debugShCopiedFrame != 0 || !_irradianceSh.IsValid() || !_captured)
+		// 読み戻せる状態になってから要求を引き取る(揃うまでは要求を残す)。
+		if (_debugShCopiedFrame != 0 || !_irradianceSh.IsValid() || !_captured
+			|| !g_dumpSkyLightShRequested.exchange(false, std::memory_order::relaxed))
 		{
 			return;
 		}
-		GCVarDebugDumpSkyLightSh.Set(0);
 		if (!_debugShReadback.IsValid())
 		{
 			_debugShReadback = _device.CreateBuffer({ .sizeInBytes = kShBytes, .usage = rhi::BufferUsage::CopyDst,

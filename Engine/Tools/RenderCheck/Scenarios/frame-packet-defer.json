@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "name": "frame-packet-defer",
+  "description": "フレームパケットを次の tick の sim の後に消費する検証モード(r.FramePacket.DeferConsume。RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 3)でも、同じ絵が出ることを確かめる。公開したパケットと描画側の状態だけで描けていれば、表示が 1 フレーム遅れるだけで絵は変わらない。動かない場面(glTF のテスト用ステージ)で比べる = 1 フレームの遅れが絵に出ない。",
+  "project": "Samples/Sandbox",
+  "level": "/Game/GltfFeatureTests/PL_ABeautifulGame",
+  "resolution": [1280, 720],
+  "frame": 120,
+  "settleFrames": 30,
+  "maxWaitFrames": 1800,
+  "cvars": [
+    "app.FixedDeltaSeconds=0.0166667",
+    "stats.FPS=0",
+    "r.AA=0",
+    "r.AutoExposure=0",
+    "r.AutoExposure.Compensation=2",
+    "r.VolumetricClouds=0",
+    "r.VolumetricFog=0",
+    "r.SSR=0",
+    "r.VisBuffer.Occlusion=0",
+    "viz.Mode=0"
+  ],
+  "setup": [
+    "viewport.icons 0",
+    "viewport.viewaxes 0",
+    "viewport.grid 0"
+  ],
+  "captures": {
+    "game": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "setup": ["camera.set 0 0.0845 0.7479 0 0 60"] },
+    "gameDeferred": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0 0.0845 0.7479 0 0 60"] },
+    "gameUnlit": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "setup": ["camera.set 0 0.0845 0.7479 0 0 60", "viewport.viewmode 1"], "repeat": false },
+    "gameUnlitDeferred": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0 0.0845 0.7479 0 0 60", "viewport.viewmode 1"], "repeat": false },
+    "lamp": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] },
+    "lampDeferred": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] }
+  },
+  "checks": [
+    { "type": "exact", "a": "game", "b": "gameDeferred", "why": "遅らせて消費しても絵が変わらない(視点・設定・シーンの変更がパケットだけで渡っている)" },
+    { "type": "exact", "a": "gameUnlit", "b": "gameUnlitDeferred", "why": "view の設定(表示モード)もパケットで渡っている" },
+    { "type": "differs", "a": "game", "b": "gameUnlit", "minChangedRatio": 0.05, "why": "比べている絵が設定の違いに反応する(一致が「何も描いていない」から来ていない)" },
+    { "type": "exact", "a": "lamp", "b": "lampDeferred", "why": "ライト(所有 packet で渡る保持型シーンの変更)が遅らせて消費しても同じ" }
+  ]
+}

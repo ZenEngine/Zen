@@ -207,12 +207,12 @@ namespace zen
 		context->SetId(_stage->viewportId);
 		// サムネイルはエディタ装飾なし(グリッド/ギズモ/SSR なし)+固定露出+TAA 履歴なしの 1 発描き。
 		// 表示モードは per-view の ViewMode が唯一の真実(既定 Lit のまま)= どの viewport の
-		// 可視化中でもサムネは常に Lit で焼ける。r.PathTracer(グローバル)だけは opt-out する。
+		// 可視化中でもサムネは常に Lit で焼ける(パストレーサも view の設定なので波及しない)。
 		// environmentBackground=false: 環境は IBL にだけ使い、背景は無地のチェッカーボード
 		// (被写体のシルエットを立てる。ContentBrowser の小さい表示サイズでは写真背景はノイズになる)。
 		(void)_renderSystem.GetOrCreateViewportPipeline(_stage->viewportId.raw,
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false,
-				.applyGlobalPathTracer = false, .environmentBackground = false });
+				.environmentBackground = false });
 		(void)_renderSystem.GetOrCreateViewState(_stage->viewportId.raw);
 		{
 			// 固定露出(Manual)。view の基底(Override 付き)= Volume が入っても基底として下に敷かれる。

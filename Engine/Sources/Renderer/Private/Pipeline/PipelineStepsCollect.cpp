@@ -43,18 +43,6 @@
 namespace zen
 {
 
-	namespace
-	{
-		// 植生の風(Foliage.md M4)。v1 はグローバル定数(CVar)。Engine 側の風コンポーネント/局所力は後続。
-		static CVarFloat GCVarFoliageWindStrength(
-			u8"r.Foliage.Wind.Strength", 1.0f, u8"植生の風の強さ(振幅スケール。0 = 無風)");
-		static CVarFloat GCVarFoliageWindSpeed(
-			u8"r.Foliage.Wind.Speed", 1.0f, u8"植生の風の速さ(揺れの周波数スケール)");
-		static CVarFloat GCVarFoliageWindDirection(
-			u8"r.Foliage.Wind.Direction", 0.0f, u8"植生の風向(度。0 = +X、90 = +Z)");
-		static CVarFloat GCVarFoliageWindGust(
-			u8"r.Foliage.Wind.Gust", 0.5f, u8"植生の風のガスト(脈動の深さ 0..1)");
-	}
 	void PrepareSceneResources(RenderScenePrepareContext& ctx)
 	{
 		// scene につきエンジンフレーム 1 回(複数 view が同じ scene を描いても最初だけ。core が絞る)。view は無い。
@@ -162,11 +150,12 @@ namespace zen
 			// 植生の風(全メッシュレット消費者が同じレコードを読む。Update/Flush より前)。
 			{
 				FoliageWindParams wind{};
-				const float radians{ GCVarFoliageWindDirection.Get() * 0.017453292f };
-				wind.direction[0] = std::cos(radians);
-				wind.direction[1] = 0.0f;
-				wind.direction[2] = std::sin(radians);
-				wind.speed = GCVarFoliageWindSpeed.Get();
+				// 風は場面の設定(WindComponent。無ければ RenderScene::WindSettings の既定)。
+				const RenderScene::WindSettings& sceneWind{ scene->GetWindSettings() };
+				wind.direction[0] = sceneWind.direction[0];
+				wind.direction[1] = sceneWind.direction[1];
+				wind.direction[2] = sceneWind.direction[2];
+				wind.speed = sceneWind.speed;
 				wind.time = view.TimeSeconds();
 				// 前時刻 = このビューの履歴画像を描いたときの時刻(Docs/Design/GameTime.md §4.2)。履歴が無効
 				// (初回・シーン差し替え・リサイズ・カメラカット)なら今の時刻 = 動き 0。止まった直後の最初の描画では
@@ -176,8 +165,8 @@ namespace zen
 					? windHistory.time : wind.time;
 				windHistory = ViewState::FoliageWindHistory{
 					.time = wind.time, .epoch = view.TemporalEpoch(), .valid = true };
-				wind.gust = GCVarFoliageWindGust.Get();
-				wind.strength = GCVarFoliageWindStrength.Get();
+				wind.gust = sceneWind.gust;
+				wind.strength = sceneWind.strength;
 				meshletScene->SetFoliageWind(wind);
 			}
 			// 八面体インポスタのビルボード基準(メインカメラ。Foliage.md M6)。

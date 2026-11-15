@@ -34,14 +34,14 @@ namespace zen
 	// (→ VolumetricCloudsFeature → ApplySceneParams)だけが真実で、CVar では上書きしない。
 	namespace
 	{
-		CVarInt GCloudResolutionDivisor{ u8"r.cloud.resolutionDivisor", 4, u8"マーチ解像度の除数 1/2/4(4 = 4x4 の 1/16 更新 = 2022)" };
-		CVarInt GCloudShadow{ u8"r.cloud.shadow", 1, u8"雲影マップ 0=強制無効 1=コンポーネント設定に従う" };
-		CVarInt GCloudSunGrid{ u8"r.cloud.sunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(層出口まで明示積分) 1=有効" };
-		CVarFloat GCloudSunGridExtentKm{ u8"r.cloud.sunGridKm", 24.0f, u8"密度グリッドの XY 1 辺 km" };
-		CVarInt GCloudSunGridSlices{ u8"r.cloud.sunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
-		CVarFloat GCloudCoarseStep{ u8"r.cloud.coarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
-		CVarInt GCloudNoiseSet{ u8"r.cloud.noiseSet", 0, u8"3D ノイズ 0=2022(Perlin-Worley+Worley) 1=2023(Alligator)。変更で再ベイク" };
-		CVarFloat GCloudNdfEvolutionStep{ u8"r.cloud.ndfEvolutionStep", 0.1f, u8"NDF 生成器を再生成する進化時間の刻み(秒)。入力(天候/Influence/進化時間)が変わらない限り再生成しない" };
+		CVarInt GCloudResolutionDivisor{ u8"r.VolumetricClouds.ResolutionDivisor", 4, u8"マーチ解像度の除数 1/2/4(4 = 4x4 の 1/16 更新 = 2022)" };
+		CVarInt GCloudShadow{ u8"r.VolumetricClouds.Shadow", 1, u8"雲影マップ 0=強制無効 1=コンポーネント設定に従う" };
+		CVarInt GCloudSunGrid{ u8"r.VolumetricClouds.SunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(層出口まで明示積分) 1=有効" };
+		CVarFloat GCloudSunGridExtentKm{ u8"r.VolumetricClouds.SunGridKm", 24.0f, u8"密度グリッドの XY 1 辺 km" };
+		CVarInt GCloudSunGridSlices{ u8"r.VolumetricClouds.SunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
+		CVarFloat GCloudCoarseStep{ u8"r.VolumetricClouds.CoarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
+		CVarInt GCloudNoiseSet{ u8"r.VolumetricClouds.NoiseSet", 0, u8"3D ノイズ 0=2022(Perlin-Worley+Worley) 1=2023(Alligator)。変更で再ベイク" };
+		CVarFloat GCloudNdfEvolutionStep{ u8"r.VolumetricClouds.NdfEvolutionStep", 0.1f, u8"NDF 生成器を再生成する進化時間の刻み(秒)。入力(天候/Influence/進化時間)が変わらない限り再生成しない" };
 	}
 
 	VolumetricCloudsPass::VolumetricCloudsPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)

@@ -56,6 +56,14 @@ namespace zen::test
 			int32_t value{ 0 };
 		};
 
+		/** テスト用の、ウィンドウごとの XxxFramePacket。 */
+		struct WindowNoteFramePacket final
+		{
+			static constexpr const char8_t* kFramePacketName{ u8"Test.WindowNoteFramePacket" };
+			static constexpr FramePacketScope kScope{ FramePacketScope::Window };
+			int32_t note{ 0 };
+		};
+
 		/** 1 フレームぶんの入力(テストが 1 つずつ足す)。 */
 		struct FrameInputs final
 		{
@@ -273,6 +281,15 @@ namespace zen::test
 		}
 		EXPECT_EQ(building.Find<PickRequestFramePacket>(first), nullptr);
 		EXPECT_EQ(building.PacketCount(), 3u);
+
+		// ウィンドウごとの型はウィンドウのキー(アドレス)で引く。別のウィンドウには無い。
+		const int32_t windowA{ 0 };
+		const int32_t windowB{ 0 };
+		building.Create<WindowNoteFramePacket>(FrameWindowKey::Of(&windowA))->note = 11;
+		ASSERT_NE(building.Find<WindowNoteFramePacket>(FrameWindowKey::Of(&windowA)), nullptr);
+		EXPECT_EQ(building.Find<WindowNoteFramePacket>(FrameWindowKey::Of(&windowA))->note, 11);
+		EXPECT_EQ(building.Find<WindowNoteFramePacket>(FrameWindowKey::Of(&windowB)), nullptr);
+		EXPECT_EQ(building.PacketCount(), 4u);
 		EXPECT_EQ(handoff.Published(), nullptr) << "組み立て中は公開されていない";
 
 		// 公開: 読むだけ。

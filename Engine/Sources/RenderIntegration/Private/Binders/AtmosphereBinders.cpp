@@ -1,4 +1,4 @@
-// 単一レコード系(SkyAtmosphere / SkyLight / VolumetricClouds / VolumetricFog)の binder。
+// 単一レコード系(SkyAtmosphere / SkyLight / VolumetricClouds / VolumetricFog / Wind)の binder。
 // いずれも feature は「1 シーン 1 レコード」で、複数 component があれば最後に同期されたものが勝つ。
 #include "BinderCommon.h"
 #include <ZnRenderer/RenderScene.h>
@@ -11,6 +11,7 @@
 #include <ZnEngine/Components/SkyLightComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
+#include <ZnEngine/Components/WindComponent.h>
 #include <ZnCore/Reflection/Cast.h>
 #include <algorithm>
 #include <cstring>
@@ -164,6 +165,60 @@ namespace zen
 			bool _warnedMultiple{ false };
 		};
 
+		/**
+		* 場面の風(WindComponent → RenderScene::WindSettings)。風向は Entity の向き(前方 = −Z)を水平面へ落とした単位ベクトル。
+		* 姿勢だけの変更でも値が変わるので、変更の種類に依らず毎回書く。
+		*/
+		class WindRenderBinder final : public SingleRecordBinderBase
+		{
+		public:
+			explicit WindRenderBinder(const RenderBindContext& context)
+				: _scene{ context.scene }
+			{
+			}
+
+			~WindRenderBinder() override { ReleaseAll(); }
+
+			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
+			{
+				return WindComponent::StaticTypeInfo();
+			}
+
+			[[nodiscard]] ComponentSyncResult Sync(EntityComponent& base, const EntityRenderState& state, ChangeKind /*kind*/) override
+			{
+				const WindComponent& component{ *Cast<WindComponent>(&base) };
+				const uint64_t handle{ component.GetComponentHandle().serial };
+				if (!_warnedMultiple && TrackedCount() != 0 && !IsTracked(handle))
+				{
+					_warnedMultiple = true;
+					ZEN_LOG(LogRenderSceneBinder, Warning, u8"WindComponent が 1 つの世界に複数あります。最後に同期したものが勝ちます");
+				}
+				RenderScene::WindSettings settings{};
+				// 進行方向 = 回転 × forward(−Z)。水平成分が無い(真上 / 真下)なら既定の +X。
+				const Vector3f forward{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
+				// 水平成分がごく小さいときは、丸め誤差の向きを拾わないよう既定へ(しきい値 = 単位ベクトルの 1/1000)。
+				const float horizontalSq{ forward.GetX() * forward.GetX() + forward.GetZ() * forward.GetZ() };
+				const Vector3f horizontal{ horizontalSq > 1.0e-6f
+					? Vector3f{ forward.GetX(), 0.0f, forward.GetZ() }.NormalizedUnsafe() : Vector3f{ 1.0f, 0.0f, 0.0f } };
+				settings.direction[0] = horizontal.GetX();
+				settings.direction[1] = 0.0f;
+				settings.direction[2] = horizontal.GetZ();
+				settings.strength = (std::max)(component.GetStrength(), 0.0f);
+				settings.speed = (std::max)(component.GetSpeed(), 0.0f);
+				settings.gust = std::clamp(component.GetGust(), 0.0f, 1.0f);
+				_scene.SetWindSettings(settings);
+				Track(handle);
+				return ComponentSyncResult::Tracked;
+			}
+
+		protected:
+			void ClearRecord() override { _scene.SetWindSettings(RenderScene::WindSettings{}); }
+
+		private:
+			RenderScene& _scene;
+			bool _warnedMultiple{ false };
+		};
+
 		class VolumetricCloudsRenderBinder final : public SingleRecordBinderBase
 		{
 		public:
@@ -306,6 +361,11 @@ namespace zen
 	std::unique_ptr<IComponentRenderBinder> CreateSkyLightRenderBinder(const RenderBindContext& context)
 	{
 		return std::make_unique<SkyLightRenderBinder>(context);
+	}
+
+	std::unique_ptr<IComponentRenderBinder> CreateWindRenderBinder(const RenderBindContext& context)
+	{
+		return std::make_unique<WindRenderBinder>(context);
 	}
 
 	std::unique_ptr<IComponentRenderBinder> CreateVolumetricCloudsRenderBinder(const RenderBindContext& context)

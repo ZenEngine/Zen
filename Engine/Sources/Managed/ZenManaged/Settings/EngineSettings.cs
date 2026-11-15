@@ -122,7 +122,7 @@ internal static class EngineSettingsAppliers
         UserSettings.RegisterApplier<GraphicsSettings>(ApplyGraphics);
         // 窓の大きさ・画面モードは r.SetRes(コマンドライン / コンソール)で固定できる(自動検証が撮影寸法を固定する口)。
         UserSettings.RegisterLockCheck<DisplaySettings>(static (current, proposed) =>
-            (current.VSync != proposed.VSync ? LockedCVar("r.vsync", nameof(DisplaySettings.VSync)) : null)
+            (current.VSync != proposed.VSync ? LockedCVar("r.VSync", nameof(DisplaySettings.VSync)) : null)
             ?? (current.FrameRateLimit != proposed.FrameRateLimit ? LockedCVar("r.MaxFPS", nameof(DisplaySettings.FrameRateLimit)) : null)
             ?? (current.Width != proposed.Width ? LockedCVar(WindowSizeCVar, nameof(DisplaySettings.Width)) : null)
             ?? (current.Height != proposed.Height ? LockedCVar(WindowSizeCVar, nameof(DisplaySettings.Height)) : null)
@@ -148,7 +148,7 @@ internal static class EngineSettingsAppliers
         {
             return;
         }
-        SetCVar("r.vsync", s.VSync ? "1" : "0");
+        SetCVar("r.VSync", s.VSync ? "1" : "0");
         SetCVar("r.MaxFPS", s.FrameRateLimit.ToString(CultureInfo.InvariantCulture));
         // r.SetRes で固定されているときは窓を動かさない(設定の読み直し settings.reload でも撮影寸法を崩さない)。
         if (_windowCreated && !WindowSizeLocked)

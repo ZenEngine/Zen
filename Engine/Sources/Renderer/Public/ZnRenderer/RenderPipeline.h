@@ -57,7 +57,7 @@ namespace zen
 		* scene につきエンジンフレーム(device のフレーム番号)1 回だけ実際に走る(RenderScene::TryBeginFramePrepare)。
 		* Render() が内部で呼ぶので通常は呼ばなくてよい。view の分岐に依らない。
 		*/
-		void PrepareScene(RenderGraph& graph, const RenderScene& scene);
+		void PrepareScene(RenderGraph& graph, const RenderScene& scene, bool pathTracerDemand = false);
 
 		/**
 		* view 1 枚ぶんのパス群を graph へ積み、最終色を返す。

@@ -189,7 +189,7 @@ PreRender 位相
 ### 5.3 実機の計測(#99 の確認方法。2026-10-25 実施)
 
 手順: RPG の `PL_Town` に計測用スクリプト(毎 PreRender に主人公の `CharacterControllerComponent.TryGetState` の位置・`Entity.GetWorldTransform`・カメラの位置をログ)を一時的に付け、
-`zen runtime run /Game/Levels/PL_Town.znasset --frames 1500 --exe binaries/win64/profile/Zen-Entry.exe --at "1:r.vsync 0;r.MaxFPS 0"`(自動操縦)。
+`zen runtime run /Game/Levels/PL_Town.znasset --frames 1500 --exe binaries/win64/profile/Zen-Entry.exe --at "1:r.VSync 0;r.MaxFPS 0"`(自動操縦)。
 解析は 20 フレーム窓の物理の移動から速さを推定し、速さ 1〜6 m/s の区間(1240 フレーム)だけを数えた。平均 3.6 ms/フレーム(約 280 FPS)。
 
 | | 補間 On(既定) | 補間 Off(`physics.DisplayInterpolation 0`) |

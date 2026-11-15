@@ -255,11 +255,10 @@ namespace zen
 			profileBufferSrv, kernelBufferSrv, SubsurfaceScatteringPass::CurrentBlurSettings(temporalAccumulation));
 	}
 
-	bool WouldPathTrace(const RenderPipelineDesc& settings, const PathTracerPass& pass)
+	bool WouldPathTrace(const RenderViewSettings& viewSettings, const PathTracerPass& pass)
 	{
-		// r.PathTracer はグローバル CVar のため、適用可否は desc の applyGlobalPathTracer で viewport ごとに選ぶ
-		// (プレビュー/サムネイルは false)。
-		return settings.applyGlobalPathTracer && GCVarPathTracer.Get() != 0 && pass.IsSupported();
+		// パストレーサは view の設定(RenderViewSettings::pathTracing)。プレビュー窓 / サムネイルは立てないので波及しない。
+		return viewSettings.pathTracing && pass.IsSupported();
 	}
 
 	void AddPathTracer(RenderFrame& frame, PathTracerPass& pass)
@@ -268,7 +267,7 @@ namespace zen
 		// 空はミスシェーディング(スカイキューブ)・AA/GI は蓄積が担うため、後続のスカイ/雲/デバッグ球/TAA は
 		// スキップする。ラスタのライティングは消費者を失い graph の参照カウントで淘汰される(深度は
 		// グリッド/ピッキングが読むので生きる)。露出/トーンマップは共通経路 = ラスタと直接比較できる。
-		const bool pathTracerActive{ WouldPathTrace(frame.settings, pass)
+		const bool pathTracerActive{ WouldPathTrace(frame.view.Settings(), pass)
 			&& scene != nullptr && scene->GetRayTracingScene().IsReady() };
 		if (pathTracerActive)
 		{

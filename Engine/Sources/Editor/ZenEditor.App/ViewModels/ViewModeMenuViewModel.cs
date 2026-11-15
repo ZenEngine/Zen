@@ -141,7 +141,7 @@ namespace ZenEditor.App.ViewModels
         /// <summary>
         /// シーンビューポートの表示モードツリー(値 = C++ RenderViewSettings::ViewMode)。
         /// MPH(マイクロポリゴン)系のデバッグビューはグループにまとめる。
-        /// includePathTracer = メインビューポートのみ(r.PathTracer はグローバル系統のためペインには出さない)。
+        /// includePathTracer = メインビューポートのみ(viewport.pathtracer はメインビューポートのコマンドだけなのでペインには出さない)。
         /// </summary>
         public static IReadOnlyList<ViewModeNode> BuildSceneModes(bool includePathTracer)
         {
@@ -154,7 +154,7 @@ namespace ZenEditor.App.ViewModels
             };
             if (includePathTracer)
             {
-                viewModes.Add(new ViewModeNode("Path Traced", -1)); // 別系統 r.PathTracer の番兵
+                viewModes.Add(new ViewModeNode("Path Traced", -1)); // 別系統 viewport.pathtracer の番兵
             }
             List<ViewModeNode> roots = new();
             roots.AddRange(InSection("View Mode", viewModes));
@@ -253,7 +253,7 @@ namespace ZenEditor.App.ViewModels
                 }),
                 new ViewModeNode("Terrain", new ViewModeNode[]
                 {
-                    // 地形 WorldData 層の熱図(r.Terrain.WorldDataView のスロット。Terrain パネル「塗りを表示」が切り替える)。
+                    // 地形 WorldData 層の熱図(viewport.terrainworlddata のスロット。Terrain パネル「塗りを表示」が切り替える)。
                     new ViewModeNode("WorldData Heatmap", 38),
                 }),
             }));

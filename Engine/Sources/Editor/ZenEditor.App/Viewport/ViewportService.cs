@@ -163,19 +163,19 @@ namespace ZenEditor.App.Viewport
         /// バッファ可視化 Depth/SSAO/Hi-Z 等も同じ enum に統合済み)をランタイムへ送る。
         /// プレビュー窓/サムネイルには波及しない(それぞれ per-view 設定を持つ)。未接続なら何もしない。
         /// </summary>
-        /// <summary>表示モード Terrain WorldData(38)で重ねる層スロット(r.Terrain.WorldDataView。10..13 = Paint0..3)。</summary>
+        /// <summary>表示モード Terrain WorldData(38)で重ねる層スロット(viewport.terrainworlddata。10..13 = Paint0..3)。</summary>
         public void SetTerrainWorldDataView(int slot) =>
-            _ = Channel?.SendConsoleCommandAsync($"r.Terrain.WorldDataView {System.Math.Clamp(slot, 0, 17)}");
+            _ = Channel?.SendConsoleCommandAsync($"viewport.terrainworlddata {System.Math.Clamp(slot, 0, 17)}");
 
         public void SetViewMode(int viewMode)
         {
             _ = Channel?.SendConsoleCommandAsync($"viewport.viewmode {viewMode}");
         }
 
-        /// <summary>リファレンス・パストレーサ(r.PathTracer)の有効/無効をランタイムへ送る。未接続なら何もしない。</summary>
+        /// <summary>リファレンス・パストレーサ(viewport.pathtracer)の有効/無効をランタイムへ送る。未接続なら何もしない。</summary>
         public void SetPathTracerEnabled(bool enabled)
         {
-            _ = Channel?.SendConsoleCommandAsync($"r.PathTracer {(enabled ? 1 : 0)}");
+            _ = Channel?.SendConsoleCommandAsync($"viewport.pathtracer {(enabled ? 1 : 0)}");
         }
 
         /// <summary>
@@ -278,7 +278,7 @@ namespace ZenEditor.App.Viewport
         }
 
         /// <summary>
-        /// メッシュレットのオクルージョン判定の可視化(r.VisBuffer.OcclusionDebug。グローバル CVar)。
+        /// メッシュレットのオクルージョン判定の可視化(viewport.occlusiondebug。メインビューポートの view 設定)。
         /// ON = カリングせず judgement だけ記録し、MPH ▸ Meshlet ビューで「消される判定のクラスタ」を赤く塗る
         /// (見えているのに赤 = 過剰カリング)。グリッドと同じ UI 用複製で、常に明示値を送る。
         /// </summary>
@@ -300,11 +300,11 @@ namespace ZenEditor.App.Viewport
         /// <summary>保持している状態をそのままランタイムへ送る(再接続時の再適用)。</summary>
         public void PushOcclusionDebug()
         {
-            _ = Channel?.SendConsoleCommandAsync($"r.VisBuffer.OcclusionDebug {(IsOcclusionDebug ? 1 : 0)}");
+            _ = Channel?.SendConsoleCommandAsync($"viewport.occlusiondebug {(IsOcclusionDebug ? 1 : 0)}");
         }
 
         /// <summary>
-        /// GI プローブのデバッグ球(r.GI.ShowProbes。グローバル CVar)。ON = ベイク済みプローブ位置に
+        /// GI プローブのデバッグ球(viewport.giprobes。メインビューポートの view 設定)。ON = ベイク済みプローブ位置に
         /// SH で陰影づけした小球を描く(Build ▸ Build Lighting の結果確認)。グリッドと同じ UI 用複製で、
         /// 常に明示値を送る。既定 OFF(ランタイム側 CVar の既定と一致)。
         /// </summary>
@@ -328,7 +328,7 @@ namespace ZenEditor.App.Viewport
         /// <summary>保持している状態をそのままランタイムへ送る(再接続時の再適用)。</summary>
         public void PushGiProbesVisible()
         {
-            _ = Channel?.SendConsoleCommandAsync($"r.GI.ShowProbes {(IsGiProbesVisible ? 1 : 0)}");
+            _ = Channel?.SendConsoleCommandAsync($"viewport.giprobes {(IsGiProbesVisible ? 1 : 0)}");
         }
 
         /// <summary>

@@ -250,6 +250,16 @@ namespace zen
 		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのはフレームパケットの
 		// コピー。パイプラインは view.Settings() を読むだけ。
 		view.SetSettings(input.settings);
+		// 同じ scene を描く view のどれかがパストレーサを使うか(scene の準備は最初に描いた view から 1 回だけ決まる)。
+		if (scene != nullptr)
+		{
+			bool pathTracerDemand{ false };
+			for (const ViewFramePacket& other : packets.All<ViewFramePacket>())
+			{
+				pathTracerDemand = pathTracerDemand || (other.scene == scene && other.settings.pathTracing);
+			}
+			view.SetScenePathTracerDemand(pathTracerDemand);
+		}
 		view.SetDisplayOutput(display); // 表示先(窓の性質。HdrOutput.md §3)
 		// デバッグ線とギズモの見た目もフレームパケットの値(描画はシーンのキューやグローバルのギズモを読まない)。
 		// デバッグ線はそのシーンのもの(scene で引く)。scene を使わない(無い / 破棄済み)ときは描かない。

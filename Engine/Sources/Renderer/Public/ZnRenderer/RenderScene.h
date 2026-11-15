@@ -161,6 +161,20 @@ namespace zen
 		void SetGiProbeBakeEnabled(const bool enabled) noexcept { _giProbeBakeEnabled = enabled; }
 		[[nodiscard]] bool GiProbeBakeEnabled() const noexcept { return _giProbeBakeEnabled; }
 
+		/**
+		* 場面の風(植生の揺れ。Docs/Design/Foliage.md M4)。書き手は結線層(WindComponent の binder。同期点の中)。
+		* 既定値 = 風の部品が無い場面の風(以前のグローバル CVar r.Foliage.Wind.* の既定と同じ値)。
+		*/
+		struct WindSettings final
+		{
+			float direction[3]{ 1.0f, 0.0f, 0.0f }; // 水平面の単位ベクトル(世界空間)
+			float strength{ 1.0f };                 // 揺れの振幅の倍率(0 = 無風)
+			float speed{ 1.0f };                    // 揺れの周波数の倍率
+			float gust{ 0.5f };                     // 脈動の深さ(0..1)
+		};
+		void SetWindSettings(const WindSettings& settings) noexcept { _wind = settings; }
+		[[nodiscard]] const WindSettings& GetWindSettings() const noexcept { return _wind; }
+
 		/** マテリアルシェーダの PSO キャッシュ(RenderSystem 所有・非所有参照)。結線層が PSO を解決する口。 */
 		[[nodiscard]] MaterialShaderCache& GetMaterialShaderCache() const noexcept { return _materialShaders; }
 
@@ -286,6 +300,7 @@ namespace zen
 		DebugDrawQueue _debugLines{};
 		bool _volumetricCloudsEnabled{ true };
 		bool _giProbeBakeEnabled{ true }; // gi.bakevolume の対象(プレビュー系シーンは false)
+		WindSettings _wind{};
 		mutable uint64_t _preparedFrame{ 0 }; // TryBeginFramePrepare(最後に PrepareScene したフレーム+1)
 		std::unique_ptr<MeshFeature> _meshFeature;
 		std::unique_ptr<SkinningFeature> _skinning; // コンピュートスキニング(pre-skinning cache)

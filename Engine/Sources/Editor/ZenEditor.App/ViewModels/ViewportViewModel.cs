@@ -26,7 +26,7 @@ namespace ZenEditor.App.ViewModels
         ///  - 表示モード = per-view の ViewMode(viewport.viewmode。C++ RenderViewSettings.viewMode。
         ///    バッファ可視化 Depth/SSAO/… も同じ enum に統合済み。**メインビューポートだけに効く** —
         ///    プレビュー窓/サムネイルは各自の per-view 設定を持つ)
-        ///  - Path Traced(ViewMode &lt; 0 の番兵)= 別系統 r.PathTracer(グローバル CVar)
+        ///  - Path Traced(ViewMode &lt; 0 の番兵)= 別系統 viewport.pathtracer(メインビューポートの view 設定)
         /// 選択時は他系統を必ず解除する(混線防止)。
         /// </summary>
         public ViewModeMenuViewModel ViewModeMenu { get; }
@@ -184,7 +184,7 @@ namespace ZenEditor.App.ViewModels
                 GetIsChecked = () => IsEditorIconsVisible,
                 SetIsChecked = v => IsEditorIconsVisible = v,
             },
-            // GI プローブのデバッグ球(r.GI.ShowProbes)。Build ▸ Build Lighting の結果確認用。
+            // GI プローブのデバッグ球(viewport.giprobes)。Build ▸ Build Lighting の結果確認用。
             new SearchPaletteItem
             {
                 DisplayName = "GI プローブ球",
@@ -192,7 +192,7 @@ namespace ZenEditor.App.ViewModels
                 GetIsChecked = () => _viewport.IsGiProbesVisible,
                 SetIsChecked = v => _viewport.SetGiProbesVisible(v),
             },
-            // MPH: オクルージョン判定の赤塗り(r.VisBuffer.OcclusionDebug)。MPH ▸ Meshlet ビューと併用。
+            // MPH: オクルージョン判定の赤塗り(viewport.occlusiondebug)。MPH ▸ Meshlet ビューと併用。
             new SearchPaletteItem
             {
                 DisplayName = "オクルージョン赤塗り (MPH)",
@@ -249,7 +249,7 @@ namespace ZenEditor.App.ViewModels
         {
             if (viewMode < 0)
             {
-                // パストレーサは別系統(r.PathTracer)。per-view 表示モードを Lit へ戻して有効化する。
+                // パストレーサは別系統(viewport.pathtracer)。per-view 表示モードを Lit へ戻して有効化する。
                 _viewport.SetViewMode(0);
                 _viewport.SetPathTracerEnabled(true);
             }

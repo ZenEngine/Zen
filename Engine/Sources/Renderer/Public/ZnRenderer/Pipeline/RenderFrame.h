@@ -213,6 +213,11 @@ namespace zen
 		RenderGraph& graph;
 		const RenderScene& scene;
 		const uint64_t frameIndex;
+		/**
+		* この scene を描く view のどれかがパストレーサを使う(RenderViewSettings::pathTracing)。scene の準備は scene につき
+		* フレーム 1 回で、最初に描いた view から呼ばれるので、他の view のぶんは結線層が RenderView::ScenePathTracerDemand へ載せて渡す。
+		*/
+		const bool pathTracerDemand{ false };
 	};
 
 	/**

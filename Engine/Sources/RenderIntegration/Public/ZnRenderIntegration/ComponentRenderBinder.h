@@ -15,6 +15,7 @@
 
 namespace zen
 {
+	struct SkinFrameUpdate;
 	class EntityComponent;
 	class ISkinnedPoseSource;
 	class RenderResourceBridge;
@@ -143,6 +144,11 @@ namespace zen
 		uint64_t frameIndex{ 0 };
 		const ISkinnedPoseSource* animation{ nullptr }; // null 可(ポーズ供給なし=bind pose)
 		SkinnedLodView lodView{};
+		/**
+		* スキニングの毎フレームの入力の書き先(必ず有効)。SkinnedMesh の binder は描画シーンへ直接書かず、求めた値を
+		* ここへ積む(適用は RenderSceneBinder::BeginFrame の末尾か、フレームパケット経由)。
+		*/
+		SkinFrameUpdate* skinFrame{ nullptr };
 	};
 
 	enum class ComponentSyncResult : uint8_t

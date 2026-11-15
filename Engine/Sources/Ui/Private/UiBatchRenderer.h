@@ -18,6 +18,18 @@ namespace zen
 	*   (フォント atlas は成長で SRV が変わり得るため、shaping 時に固定しない)。
 	* - RenderGraph の raster パス内(BeginRendering 中)から Render を呼ぶ契約。
 	*/
+	/**
+	* 描く物(ゲーム UI の DrawList の中身)。描画はゲーム側の UiDrawList を読まず、フレームパケットへ写した配列だけを読む
+	* (GameUiFramePacket。配列の寿命はフレームパケットの退役まで)。
+	*/
+	struct UiDrawSpans final
+	{
+		Span<const ui::UiVertex> vertices{};
+		Span<const uint32_t> indices{};
+		Span<const ui::UiDrawCommand> commands{};
+		Span<const ui::UiShapeParams> shapes{};
+	};
+
 	class UiBatchRenderer final
 	{
 	public:
@@ -32,7 +44,7 @@ namespace zen
 		* origin = 論理座標 (0,0) を置く物理px 位置(既定 0。決めた解像度を窓の中央へ寄せて映すプレビュー用)。
 		*/
 		void Render(
-			rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
+			rhi::CommandContext& commandContext, const UiDrawSpans& drawList,
 			uint32_t framebufferWidth, uint32_t framebufferHeight, float contentScale, Vector2f origin = Vector2f{},
 			rhi::TextureFormat targetFormat = rhi::TextureFormat::B8G8R8A8_Unorm);
 

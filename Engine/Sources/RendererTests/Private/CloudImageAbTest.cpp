@@ -205,9 +205,9 @@ namespace zen::test
 		(void)console.Execute(u8"r.SSR 0");
 		(void)console.Execute(u8"r.VolumetricFog 0");
 		(void)console.Execute(u8"r.VolumetricClouds 1");
-		(void)console.Execute(u8"r.cloud.resolutionDivisor 4");
-		(void)console.Execute(u8"r.cloud.sunGrid 1");
-		(void)console.Execute(u8"r.cloud.sunGridSlices 2");
+		(void)console.Execute(u8"r.VolumetricClouds.ResolutionDivisor 4");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGrid 1");
+		(void)console.Execute(u8"r.VolumetricClouds.SunGridSlices 2");
 
 		VolumetricCloudsParams clouds{};
 		clouds.weather.evolutionSpeed = 0.0f;

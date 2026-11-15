@@ -316,6 +316,13 @@ namespace zen
 		void SetGizmoDrawState(const GizmoDrawState* const state) noexcept { _gizmoDrawState = state; }
 		[[nodiscard]] const GizmoDrawState* GizmoDrawStateOrNull() const noexcept { return _gizmoDrawState; }
 
+		/**
+		* この view と同じ scene を描く**他の** view がパストレーサを使う(RenderViewSettings::pathTracing)。scene の準備(TLAS を作るか)は
+		* scene につきフレーム 1 回・最初に描いた view から決まるので、結線層がフレームの入力(全 view の設定)から求めて載せる。
+		*/
+		void SetScenePathTracerDemand(const bool demand) noexcept { _scenePathTracerDemand = demand; }
+		[[nodiscard]] bool ScenePathTracerDemand() const noexcept { return _scenePathTracerDemand; }
+
 		void SetViewport(const rhi::Viewport& viewport) noexcept;
 		void ClearViewport() noexcept;
 
@@ -367,6 +374,7 @@ namespace zen
 		DisplayOutput _displayOutput{}; // 既定 = SDR
 		Span<const DebugLineSegment> _debugLines{};
 		const GizmoDrawState* _gizmoDrawState{ nullptr };
+		bool _scenePathTracerDemand{ false };
 		// 既定マスクは GBuffer のみ(probe capture 等のミニ view が明示設定なしで従来動作)。
 		DrawListMask _collectMask{ DrawListMask::Bit(DrawListTags::GBuffer) };
 		// リストは registry 容量ぶん静的に持つ(タグ数は起動後に増えないが、view 生成時点の

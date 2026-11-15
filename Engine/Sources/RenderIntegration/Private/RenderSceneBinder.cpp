@@ -768,7 +768,7 @@ namespace zen
 	}
 
 	void RenderSceneBinder::BeginFrame(const uint64_t frameIndex, const ISkinnedPoseSource* animation,
-		const SkinnedLodView& lodView)
+		const SkinnedLodView& lodView, const SyncPointApply apply)
 	{
 		// フレーム駆動側が描画より前に呼ぶ同期点の一部(FlushChangedEntities と同じ窓)。
 		const RenderSceneSyncWindowScope syncWindow{};
@@ -812,6 +812,10 @@ namespace zen
 		frame.frameIndex = frameIndex;
 		frame.animation = animation;
 		frame.lodView = lodView;
+		// スキニングの入力: binder は描画シーンへ書かず、求めた値をここへ積む。
+		_pendingSkinFrame.Clear();
+		_pendingSkinFrame.sceneEpoch = _scene.Epoch();
+		frame.skinFrame = &_pendingSkinFrame;
 		for (const std::unique_ptr<IComponentRenderBinder>& binder : _binders)
 		{
 			if (binder)
@@ -819,6 +823,24 @@ namespace zen
 				binder->BeginFrame(frame);
 			}
 		}
+		if (apply == SyncPointApply::Immediate)
+		{
+			// プレビュー・テスト・ツール: その場で書く(同じ窓の中)。
+			(void)ApplySkinFrame(_scene, _pendingSkinFrame);
+			_pendingSkinFrame.Clear();
+		}
+		// Deferred: 積んだまま残す。フレーム駆動側が TakePendingSkinFrame → フレームパケット → ApplySkinFrame。
+	}
+
+	bool RenderSceneBinder::TakePendingSkinFrame(SkinFrameUpdate& out)
+	{
+		if (!_pendingSkinFrame.valid)
+		{
+			return false;
+		}
+		out = std::move(_pendingSkinFrame);
+		_pendingSkinFrame = SkinFrameUpdate{};
+		return true;
 	}
 
 	uint64_t RenderSceneBinder::ResolvePickingId(const uint32_t pickingId) const

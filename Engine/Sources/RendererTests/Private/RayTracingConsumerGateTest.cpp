@@ -160,7 +160,6 @@ namespace zen::test
 			SetGiTestCVars(cvars);
 			ASSERT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", u8"1"));
 			ASSERT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			ASSERT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.RtSurfaceBake", u8"1"));
 
@@ -236,7 +235,16 @@ namespace zen::test
 				EXPECT_GT(rayTracing.BlasCount(), 0u) << reinterpret_cast<const char*>(name) << ": BLAS を作り直していない";
 			};
 			expectOpensNow(u8"r.Reflections.Mode", u8"3", [](const RayTracingScene::Demand& d) { return d.reflections; });
-			expectOpensNow(u8"r.PathTracer", u8"1", [](const RayTracingScene::Demand& d) { return d.pathTracer; });
+			// パストレーサは view の設定(RenderViewSettings::pathTracing)。入れたフレームから作るのは同じ。
+			{
+				PipelineCaptureDesc pathTracerView{ view };
+				pathTracerView.pathTracing = true;
+				const RenderGraphDebugSnapshot snapshot{ RunFrame(system, scene, pool, pathTracerView, frameCounter) };
+				EXPECT_TRUE(rayTracing.LastDemand().pathTracer);
+				EXPECT_TRUE(rayTracing.IsReady()) << "パストレーサ: 入れたフレームに TLAS が無い";
+				EXPECT_TRUE(HasPass(snapshot, kBuildPassName));
+				EXPECT_GT(rayTracing.BlasCount(), 0u) << "パストレーサ: BLAS を作り直していない";
+			}
 			// 抜いたフレームから閉じる。
 			{
 				const RenderGraphDebugSnapshot snapshot{ RunFrame(system, scene, pool, view, frameCounter) };
@@ -329,7 +337,6 @@ namespace zen::test
 			SetGiTestCVars(cvars);
 			ASSERT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", u8"1"));
 			ASSERT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			ASSERT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.RtSurfaceBake", u8"1"));
 
@@ -412,7 +419,6 @@ namespace zen::test
 			EXPECT_TRUE(cvars.Set(u8"r.SkyLight", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", gate));
 			EXPECT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			EXPECT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 
 			GiBoxScene boxes{ system, scene };
@@ -445,9 +451,8 @@ namespace zen::test
 			}
 			// パストレーサへ切り替える(新しい view = 蓄積は 0 から)。
 			{
-				ScopedCVars pathTracer{};
-				EXPECT_TRUE(pathTracer.Set(u8"r.PathTracer", u8"1"));
-				const PipelineCaptureDesc pathTracerView{ MakeFloorView(postProcess, 3) };
+				PipelineCaptureDesc pathTracerView{ MakeFloorView(postProcess, 3) };
+				pathTracerView.pathTracing = true;
 				for (uint32_t i{ 0 }; i < 3; ++i)
 				{
 					out.pathTracer.push_back(CapturePipelineFrames(system, scene, pool, pathTracerView, 1, frameCounter));
@@ -523,7 +528,6 @@ namespace zen::test
 			SetGiTestCVars(cvars);
 			ASSERT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", u8"1"));
 			ASSERT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			ASSERT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 			ASSERT_TRUE(cvars.Set(u8"r.RtSurfaceBake", u8"1"));
 			ASSERT_TRUE(cvars.Set(u8"r.RtSurfaceBake.MaxPerFrame", u8"1")); // 2 個の焼き直しが 1 フレームに収まらない
@@ -632,7 +636,6 @@ namespace zen::test
 			EXPECT_TRUE(cvars.Set(u8"r.SkyLight", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", gate));
 			EXPECT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			EXPECT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RtSurfaceBake", u8"1"));
 
@@ -660,10 +663,9 @@ namespace zen::test
 
 			// パストレーサを入れる(新しい view = 蓄積は 0 から)。
 			{
-				ScopedCVars pathTracer{};
-				EXPECT_TRUE(pathTracer.Set(u8"r.PathTracer", u8"1"));
-				const PipelineCaptureDesc pathTracerView{ MakeGiView(Vector3f{ 0.0f, 0.5f, 3.0f }, Quaternion::Identity,
+				PipelineCaptureDesc pathTracerView{ MakeGiView(Vector3f{ 0.0f, 0.5f, 3.0f }, Quaternion::Identity,
 					Math::Pi * 40.0f / 180.0f, postProcess, 2) };
+				pathTracerView.pathTracing = true;
 				for (uint32_t i{ 0 }; i < kMaxFrames && out.settled.size() < kSettledFrames; ++i)
 				{
 					PipelineCapture capture{ CapturePipelineFrames(system, scene, pool, pathTracerView, 1, frameCounter) };
@@ -744,7 +746,6 @@ namespace zen::test
 			EXPECT_TRUE(cvars.Set(u8"r.SkyLight", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RayTracing.ConsumerGate", gate));
 			EXPECT_TRUE(cvars.Set(u8"r.Reflections.Mode", u8"0"));
-			EXPECT_TRUE(cvars.Set(u8"r.PathTracer", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.GI.Dynamic", u8"0"));
 			EXPECT_TRUE(cvars.Set(u8"r.RtSurfaceBake", u8"1"));
 			EXPECT_TRUE(cvars.Set(u8"r.RtSurfaceBake.Resolution", u8"16")); // 材質が多いので焼き先を小さく
@@ -781,9 +782,8 @@ namespace zen::test
 			}
 
 			{
-				ScopedCVars pathTracer{};
-				EXPECT_TRUE(pathTracer.Set(u8"r.PathTracer", u8"1"));
-				const PipelineCaptureDesc pathTracerView{ makeView(2) };
+				PipelineCaptureDesc pathTracerView{ makeView(2) };
+				pathTracerView.pathTracing = true;
 				for (uint32_t i{ 0 }; i < kMaxFrames && out.settled.size() < kSettledFrames; ++i)
 				{
 					PipelineCapture capture{ CapturePipelineFrames(system, scene, pool, pathTracerView, 1, frameCounter) };

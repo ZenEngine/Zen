@@ -45,6 +45,7 @@
 #include <iterator>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -55,9 +56,19 @@ namespace zen
 {
 	namespace
 	{
-		CVarString GCVarVisBufferDumpRaw(u8"r.VisBuffer.DumpRaw", u8"",
+		// 1 回だけの操作なので CVar ではなくコマンド(描画側が CVar を書き戻さない。要求の名前はコマンド → 描画が 1 回だけ引き取る)。
+		std::mutex g_rawDumpRequestMutex{};
+		String g_rawDumpRequest{};
+		ConsoleCommand g_cmdVisBufferDumpRaw{
+			u8"r.VisBuffer.DumpRaw",
 			u8"診断: 次の Lit 主ビューの VisBuffer/深度/GBuffer/可視リストを ProjectSaved/VisBufferRaw へ1回保存する。"
-			u8"値は英数字・_・-だけの識別名(空または0=Off)。例: r.VisBuffer.DumpRaw full01。GPU完了まで数フレーム描画を続ける");
+			u8" r.VisBuffer.DumpRaw <識別名>(英数字・_・-だけ。例: r.VisBuffer.DumpRaw full01。引数なし / 0 = 要求を取り消す)。GPU完了まで数フレーム描画を続ける",
+			[](Span<const StringView> args)
+			{
+				const std::lock_guard lock{ g_rawDumpRequestMutex };
+				g_rawDumpRequest = (args.empty() || args[0] == StringView{ u8"0" }) ? String{} : String{ args[0] };
+			}
+		};
 		CVarInt GCVarVisBufferSwPartialTiles(u8"r.VisBuffer.SwRaster.PartialTiles", 0,
 			u8"ハイブリッドの SW クリア・合成を、対象クラスタが触れるタイルだけで行う(1=部分処理、0=全面処理。比較用、既定0)");
 		CVarInt GCVarVisBufferSwFirst(u8"r.VisBuffer.SwRaster.SwFirst", 0,
@@ -237,7 +248,7 @@ namespace zen
 						cullView.hzbHeight = hzbH;
 						cullView.hzbMipCount = hzbLevels;
 						cullView.occlusionEnabled = true;
-						cullView.occlusionDebug = GCVarVisBufferOcclusionDebug.Get() != 0; // 赤塗り可視化(カリングしない)
+						cullView.occlusionDebug = view.Settings().occlusionDebug != 0; // 赤塗り可視化(カリングしない)
 					}
 				}
 
@@ -338,8 +349,8 @@ namespace zen
 				cullView.occlusionVertexRefine = GCVarVisBufferOcclusionVertexRefine.Get() != 0;
 				cullView.occlusionClusterBox = GCVarVisBufferOcclusionClusterBox.Get() != 0;
 				cullView.coneCullEnabled = GCVarVisBufferConeCull.Get() != 0;
-				// r.VisBuffer.OcclusionDebug 2 = 分類の診断: 二相の既定と同じ判定(画面の中の部分の矩形)で、代わりの判定の結果も数える。
-				const bool occlusionClassify{ cullView.occlusionDebug && GCVarVisBufferOcclusionDebug.Get() == 2 };
+				// viewport.occlusiondebug 2 = 分類の診断: 二相の既定と同じ判定(画面の中の部分の矩形)で、代わりの判定の結果も数える。
+				const bool occlusionClassify{ cullView.occlusionDebug && view.Settings().occlusionDebug == 2 };
 				if (occlusionClassify)
 				{
 					cullView.occlusionClassify = true;
@@ -519,7 +530,7 @@ namespace zen
 						_hzbPass->AddPassInto(graph, gbuffer.depth, width, height, hzbCur, hzbLevels);
 					}
 					// occlusion 判定の集計ダンプ(occlusionDebug 時のみ。over-cull の原因特定用)。
-					if (GCVarVisBufferOcclusionDebug.Get() != 0)
+					if (view.Settings().occlusionDebug != 0)
 					{
 						AddOcclusionProbeReadback(graph, cullOutputs, ctx.state);
 					}
@@ -537,11 +548,15 @@ namespace zen
 	void GBufferRenderer::AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, const RGTextureHandle visBuffer,
 		const MeshletCullOutputs& cull, const MeshletCullViewParams* cullView)
 	{
-		const String request{ GCVarVisBufferDumpRaw.Get() };
-		if (request.empty() || request.ToView() == StringView{ u8"0" }) { return; }
-		// 別用途のミニビューでは要求を消費しない。Lit の同じグラフを観測し、デバッグ表示へ切り替えない。
-		if (ctx.view.Settings().viewMode != ViewMode::Lit || ctx.branch != RenderBranch::Main) { return; }
-		(void)GCVarVisBufferDumpRaw.SetFromString(u8"", CVarSetBy::Console);
+		// 別用途のミニビューでは要求を消費しない(下の判定)。消費するときだけ引き取る。
+		String request{};
+		{
+			const std::lock_guard lock{ g_rawDumpRequestMutex };
+			if (g_rawDumpRequest.empty()) { return; }
+			if (ctx.view.Settings().viewMode != ViewMode::Lit || ctx.branch != RenderBranch::Main) { return; }
+			request = std::move(g_rawDumpRequest);
+			g_rawDumpRequest = String{};
+		}
 		if (_rawDump || !visBuffer.IsValid() || !cull.visibleList.IsValid() || !cull.counters.IsValid())
 		{
 			ZEN_LOG(LogVisBuffer, Error, u8"[VisBufferRaw] 要求を処理できません(前の保存が未完了、またはVisBufferがありません): {Name}", request.c_str());
@@ -852,7 +867,7 @@ namespace zen
 					u8"[OcclusionProbe] sample{Idx}: reason={Reason} mip={Mip} near={Near} far={Far} uv=[{UMinX},{UMinY}..{UMaxX},{UMaxY}]",
 					i, r[0], r[1], asF(r[2]), asF(r[3]), asF(r[4]), asF(r[5]), asF(r[6]), asF(r[7]));
 			}
-			// 診断(r.VisBuffer.OcclusionDebug 2。MeshletCookQuality.md §31): 分類の度数(MeshletCull.slang の kClsHistoBase 以降)。
+			// 診断(viewport.occlusiondebug 2。MeshletCookQuality.md §31): 分類の度数(MeshletCull.slang の kClsHistoBase 以降)。
 			// 区分 = bit0 球で隠れる / bit1 球・細かい mip / bit2 頂点の矩形 / bit3 頂点の矩形・細かい mip / bit4 頂点の AABB /
 			// bit5 判定しない / bit6 マスク / bit7 画素を持つ。インスタンスの区分 = bit0 今の判定で残る / bit1 画素 / bit2 頂点・細かい mip で残る /
 			// bit3 インスタンスの球で隠れる / bit4 インスタンスの AABB で隠れる / bit5 頂点・今の mip で残る。30 フレームおき。

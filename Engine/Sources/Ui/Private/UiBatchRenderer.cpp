@@ -111,22 +111,22 @@ namespace zen
 	}
 
 	void UiBatchRenderer::Render(
-		rhi::CommandContext& commandContext, const ui::UiDrawList& drawList,
+		rhi::CommandContext& commandContext, const UiDrawSpans& drawList,
 		const uint32_t framebufferWidth, const uint32_t framebufferHeight, const float contentScale, const Vector2f origin,
 		const rhi::TextureFormat targetFormat)
 	{
 		// shaping が要求した新グリフの atlas 反映は、グラフ構築時の ImGuiRenderer::PrepareRender が
 		// 一括処理済み(テクスチャ生成は記録スレッド不可=デバイスのスレッディング契約)。
 		// ここでは現在の atlas SRV index を解決して描くだけ。
-		const Span<const ui::UiVertex> vertices{ drawList.Vertices() };
-		const Span<const uint32_t> indices{ drawList.Indices() };
-		const Span<const ui::UiDrawCommand> commands{ drawList.Commands() };
+		const Span<const ui::UiVertex> vertices{ drawList.vertices };
+		const Span<const uint32_t> indices{ drawList.indices };
+		const Span<const ui::UiDrawCommand> commands{ drawList.commands };
 		if (commands.empty() || vertices.empty() || framebufferWidth == 0 || framebufferHeight == 0)
 		{
 			return;
 		}
 
-		const Span<const ui::UiShapeParams> shapes{ drawList.Shapes() };
+		const Span<const ui::UiShapeParams> shapes{ drawList.shapes };
 
 		const uint64_t vertexBytes{ vertices.size_bytes() };
 		const uint64_t indexBytes{ indices.size_bytes() };

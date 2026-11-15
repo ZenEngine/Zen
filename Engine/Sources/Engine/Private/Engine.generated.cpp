@@ -56,6 +56,7 @@
 #include <ZnEngine/Components/TerrainSplineComponent.h>
 #include <ZnEngine/Components/VolumetricCloudComponent.h>
 #include <ZnEngine/Components/VolumetricFogComponent.h>
+#include <ZnEngine/Components/WindComponent.h>
 #include <ZnEngine/Curves/RuntimeCurve.h>
 #include <ZnEngine/Entity/EntityComponent.h>
 #include <ZnEngine/Entity/TransformComponent.h>
@@ -1382,6 +1383,22 @@ ZEN_BEGIN_REFLECT_CLASS(VolumetricFogComponent)
 	ZEN_REFLECT_FIELD(_windZ)
 	ZEN_REFLECT_FIELD(_temporalBlend)
 ZEN_END_REFLECT(VolumetricFogComponent)
+}
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_CLASS(WindComponent)
+	ZEN_REFLECT_SUPER(EntityComponent)
+	ZEN_REFLECT_REQUIRE(TransformComponent)
+	ZEN_REFLECT_DISALLOW_MULTIPLE()
+	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Environment/Wind")
+	ZEN_REFLECT_FIELD(_strength)
+	ZEN_REFLECT_FIELD_SETTER(_strength, SetStrength)
+	ZEN_REFLECT_FIELD(_speed)
+	ZEN_REFLECT_FIELD_SETTER(_speed, SetSpeed)
+	ZEN_REFLECT_FIELD(_gust)
+	ZEN_REFLECT_FIELD_SETTER(_gust, SetGust)
+ZEN_END_REFLECT(WindComponent)
 }
 
 namespace zen

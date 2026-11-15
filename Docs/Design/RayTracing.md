@@ -27,7 +27,7 @@ TLAS のフルビルド(GPU)・BLAS 584 個ぶんの VRAM が丸ごと要らな�
   | 読み手 | 判定 | 開くフレーム |
   |---|---|---|
   | RT 反射 | `r.Reflections.Mode 3`(`ReflectionsNode::RequestedModeTracesRays`。Hybrid を実装したらそこへ足す) | CVar を入れたフレームから |
-  | パストレーサ | `r.PathTracer != 0`(プレビュー等の `applyGlobalPathTracer = false` の view しか描かないシーンでも作る = 従来と同じ) | 同上 |
+  | パストレーサ | `viewport.pathtracer != 0`(プレビュー等の `applyGlobalPathTracer = false` の view しか描かないシーンでも作る = 従来と同じ) | 同上 |
   | GI プローブ | 静的ベイクの進行中(`HasPendingVolumeWork`)・このフレームのベイク要求・動的更新中・動的の開始待ち(`r.GI.Dynamic` かつ空) | 要求のフレームから |
   | DebugView の RT 表示(8〜10) | `DebugViewNode::BuildGraph` が `NoteViewDemand()` を立てる → 次のフレームの判定が `ConsumeViewDemand()` で読む(latch) | 切り替えた**次の**フレームから(最初のフレームは「RT シーン未構築」の暗い赤) |
   | (戻し用) | `r.RayTracing.ConsumerGate 0` = 従来どおり毎フレーム作る | — |

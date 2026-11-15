@@ -9,6 +9,7 @@
 #include "ConsoleWindow.h"
 #include "RenderGraphDebugWindow.h"
 #include "UiBatchRenderer.h"
+#include "GameUiFramePacket.h"
 #include "UiFontAtlasUploader.h"
 #include <ZnCore/Windows/WindowsInstant.h>
 #include <ZnEngine/Viewport.h>
@@ -150,7 +151,7 @@ namespace
 	// 既定 OFF。ウィンドウが複数ある(エディタ+アセットプレビュー等)と、窓ごとの Present が同一スレッドで
 	// 順に vblank 待ちに入り、開いた瞬間にアプリ全体のフレームレートが落ちる。ペーシングは vsync ではなく
 	// フレームリミッタ(r.MaxFPS)が単一の決定として担う。vsync は窓によらず一様に適用する。
-	zen::CVarBool g_cvarVSync{ u8"r.vsync", false, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可(ペーシングは r.MaxFPS)" };
+	zen::CVarBool g_cvarVSync{ u8"r.VSync", false, u8"Present時にVSyncを待つ。falseならDXGI_PRESENT_ALLOW_TEARINGを許可(ペーシングは r.MaxFPS)" };
 
 	// ---- HDR 出力(Docs/Design/HdrOutput.md §2)。既定は SDR = 従来と同じ経路。 ----
 	zen::CVarInt g_cvarHdrOutput{ u8"r.HDR.Output", 0,
@@ -385,12 +386,106 @@ namespace zen
 		_windowGameUiSources[&window] = WindowGameUiSource{ drawList, contentScale, origin };
 	}
 
+	namespace
+	{
+		/** 配列をフレームパケットのメモリへ写す(寿命 = 退役まで)。 */
+		template<class T>
+		[[nodiscard]] Span<const T> CopyToPackets(FramePacketSet& packets, const Span<const T> source)
+		{
+			if (source.empty())
+			{
+				return {};
+			}
+			const Span<T> copy{ packets.AllocateArray<T>(source.size()) };
+			std::memcpy(copy.data(), source.data(), source.size_bytes());
+			return Span<const T>{ copy.data(), copy.size() };
+		}
+
+		void AddGameUiFramePacket(FramePacketSet& packets, const void* const window, const ui::UiDrawList& drawList,
+			const float contentScale, const Vector2f origin)
+		{
+			if (drawList.IsEmpty())
+			{
+				return; // 描く物が無い窓には置かない(無い = その窓にゲーム UI は無い)
+			}
+			FramePacketWriter<GameUiFramePacket> gameUi{ packets.Create<GameUiFramePacket>(FrameWindowKey::Of(window)) };
+			gameUi->vertices = CopyToPackets(packets, drawList.Vertices());
+			gameUi->indices = CopyToPackets(packets, drawList.Indices());
+			gameUi->commands = CopyToPackets(packets, drawList.Commands());
+			gameUi->shapes = CopyToPackets(packets, drawList.Shapes());
+			gameUi->contentScale = contentScale;
+			gameUi->origin = origin;
+		}
+	}
+
+	void UiRenderer::BuildGameUiFramePackets(FramePacketSet& packets)
+	{
+		// フォントアトラス: まだ渡していないページと、書き換わったページの画素をページ全体で写す(グリフが足された時だけ起きる)。
+		if (_gameUiFontAtlas != nullptr)
+		{
+			const Span<ui::UiFontAtlasPage> pages{ _gameUiFontAtlas->GetAtlasPages() };
+			uint32_t updateCount{ 0 };
+			for (std::size_t i{ 0 }; i < pages.size(); ++i)
+			{
+				updateCount += (i >= _gameUiFontAtlasPagesPublished || pages[i].dirty) ? 1u : 0u;
+			}
+			if (updateCount > 0)
+			{
+				const Span<UiFontAtlasPageUpdate> updates{ packets.AllocateArray<UiFontAtlasPageUpdate>(updateCount) };
+				uint32_t next{ 0 };
+				for (std::size_t i{ 0 }; i < pages.size(); ++i)
+				{
+					ui::UiFontAtlasPage& page{ pages[i] };
+					if (i < _gameUiFontAtlasPagesPublished && !page.dirty)
+					{
+						continue;
+					}
+					ZEN_ASSERT(page.textureId == UiFontAtlasUploader::kFirstTextureId + static_cast<uint32_t>(i));
+					UiFontAtlasPageUpdate& update{ *new (&updates[next++]) UiFontAtlasPageUpdate{} };
+					update.pageIndex = static_cast<uint32_t>(i);
+					update.width = page.width;
+					update.height = page.height;
+					update.pixels = CopyToPackets(packets, Span<const uint8_t>{ page.pixels.GetData(), static_cast<size_t>(page.width) * page.height * 4 });
+					page.ClearDirty();
+				}
+				_gameUiFontAtlasPagesPublished = (std::max)(_gameUiFontAtlasPagesPublished, static_cast<uint32_t>(pages.size()));
+				packets.Create<UiFontAtlasFramePacket>()->pages = Span<const UiFontAtlasPageUpdate>{ updates.data(), updates.size() };
+			}
+		}
+
+		// オーバーレイ窓 = UiSystem のメインの DrawList。それ以外の窓 = 窓サーフェスの DrawList。
+		if (_overlayWindow != nullptr && _gameUiDrawList != nullptr)
+		{
+			AddGameUiFramePacket(packets, _overlayWindow, *_gameUiDrawList, _gameUiContentScale, Vector2f{});
+		}
+		for (const auto& [window, source] : _windowGameUiSources)
+		{
+			if (window != _overlayWindow && source.drawList != nullptr)
+			{
+				AddGameUiFramePacket(packets, window, *source.drawList, source.contentScale, source.origin);
+			}
+		}
+	}
+
 	void UiRenderer::BeginFrame()
 	{
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
 		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を回収する(ゲーム側へは DeliverCompletedCaptures)
 		_capturedThisFrame.clear();
+		// ゲーム UI のフォントアトラスの変更を GPU へ反映する(このフレームの入力に載っていれば)。窓を描く前・単一スレッド。
+		// 窓が描けないフレーム(最小化など)でも反映する = 更新を取りこぼさない(ゲーム側は渡した時点で「渡し済み」にしている)。
+		if (_framePackets != nullptr)
+		{
+			if (const UiFontAtlasFramePacket* const atlas{ _framePackets->Find<UiFontAtlasFramePacket>() })
+			{
+				if (_gameUiFontAtlasUploader == nullptr)
+				{
+					_gameUiFontAtlasUploader = std::make_unique<UiFontAtlasUploader>(*_device);
+				}
+				_gameUiFontAtlasUploader->Apply(atlas->pages);
+			}
+		}
 	}
 
 	void UiRenderer::DrawWindow(UiWindow* window)
@@ -1085,32 +1180,12 @@ namespace zen
 		// 実装であること。ImGuiRenderer::Render は PrepareRender が掴んだ draw data だけを見る。
 		imguiScope.reset();
 
-		// この窓のゲームUI DrawList(オーバーレイ窓=UiSystem のメイン、それ以外=窓サーフェス)。
-		const ui::UiDrawList* windowGameUi{ overlay ? _gameUiDrawList : nullptr };
-		float windowGameUiScale{ _gameUiContentScale };
-		Vector2f windowGameUiOrigin{};
-		if (!overlay)
-		{
-			if (const auto sourceIt{ _windowGameUiSources.find(&window) }; sourceIt != _windowGameUiSources.end())
-			{
-				windowGameUi = sourceIt->second.drawList;
-				windowGameUiScale = sourceIt->second.contentScale;
-				windowGameUiOrigin = sourceIt->second.origin;
-			}
-		}
-
-		// ゲームUIのフォントアトラス(FreeType)の GPU 反映。ImGui と同じく**構築時(単一スレッド)**で行う。
-		if (windowGameUi != nullptr && _gameUiFontAtlas != nullptr)
-		{
-			if (_gameUiFontAtlasUploader == nullptr)
-			{
-				_gameUiFontAtlasUploader = std::make_unique<UiFontAtlasUploader>(*_device);
-			}
-			_gameUiFontAtlasUploader->Sync(*_gameUiFontAtlas);
-		}
+		// この窓のゲーム UI(フレームパケットへ写した配列。ゲーム側の UiDrawList は読まない)。
+		const GameUiFramePacket* const windowGameUi{ _framePackets != nullptr
+			? _framePackets->Find<GameUiFramePacket>(FrameWindowKey::Of(&window)) : nullptr };
 
 		// ゲームUI(ZnUiCore の DrawList)を合成結果へ重ねる(ImGui より先=エディタUIが常に最前面)。
-		if (windowGameUi != nullptr && !windowGameUi->IsEmpty() && _overlayWindow != nullptr
+		if (windowGameUi != nullptr && !windowGameUi->commands.empty() && _overlayWindow != nullptr
 			&& _windowImGui.find(_overlayWindow) != _windowImGui.end())
 		{
 			if (_gameUi == nullptr)
@@ -1125,11 +1200,12 @@ namespace zen
 				RGTextureHandle output{};
 			};
 			UiBatchRenderer* const gameUi{ _gameUi.get() };
-			const ui::UiDrawList* const gameUiDrawList{ windowGameUi };
+			// 記録ラムダへは配列の束を値で渡す(指す先はフレームパケット = 退役まで生きる)。
+			const UiDrawSpans gameUiDrawList{ windowGameUi->vertices, windowGameUi->indices, windowGameUi->commands, windowGameUi->shapes };
 			const uint32_t gameUiWidth{ backBufferDesc.width };
 			const uint32_t gameUiHeight{ backBufferDesc.height };
-			const float gameUiScale{ windowGameUiScale };
-			const Vector2f gameUiOrigin{ windowGameUiOrigin };
+			const float gameUiScale{ windowGameUi->contentScale };
+			const Vector2f gameUiOrigin{ windowGameUi->origin };
 			if (hdrDisplay && !uiLayer.IsValid())
 			{
 				uiLayer = DisplayCompositor::AddUiLayer(renderGraph, backBufferDesc.width, backBufferDesc.height);
@@ -1145,7 +1221,7 @@ namespace zen
 					targetFormat = renderGraph.GetTextureDesc(gameUiTarget).format](
 					const RenderGraphRegistry& /*registry*/, const GameUiPassData& /*passData*/, rhi::CommandContext& commandContext)
 				{
-					gameUi->Render(commandContext, *gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin, targetFormat);
+					gameUi->Render(commandContext, gameUiDrawList, gameUiWidth, gameUiHeight, gameUiScale, gameUiOrigin, targetFormat);
 				}) };
 			gameUiTarget = gameUiPass.output;
 		}

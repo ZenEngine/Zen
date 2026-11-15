@@ -158,7 +158,7 @@ namespace zen
 		{
 			bool gateDisabled{ false }; // r.RayTracing.ConsumerGate 0(従来どおり毎フレーム作る。A/B と戻し用)
 			bool reflections{ false };  // r.Reflections.Mode 3(RT 反射)
-			bool pathTracer{ false };   // r.PathTracer != 0
+			bool pathTracer{ false };   // この scene を描く view のどれかがパストレーサを使う(RenderViewSettings::pathTracing)
 			bool giVolume{ false };     // GI プローブ: 静的ベイクの進行中・このフレームの要求・動的更新(開始待ちを含む)
 			bool viewLatch{ false };    // 前のフレームに view の消費者(DebugView の RT 表示)が需要を出した
 

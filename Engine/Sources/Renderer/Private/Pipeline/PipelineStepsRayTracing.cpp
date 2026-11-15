@@ -152,11 +152,11 @@ namespace zen
 
 			// ---- 消費者ゲート: このフレームに TLAS の読み手がいるか。 ----
 			// view の消費者(DebugView の RT 表示)は view のグラフ構築(AddDebugView)で初めて分かる = 前のフレームの需要(latch)。
-			// 反射とパストレーサはグローバル CVar(view より前に決まる)なので、切り替えたフレームから作る(縮退のフレームを増やさない)。
+			// 反射はグローバル CVar、パストレーサは view の設定をフレームの入力から求めた値(どちらも view より前に決まる)なので、切り替えたフレームから作る(縮退のフレームを増やさない)。
 			RayTracingScene::Demand demand{};
 			demand.gateDisabled = GCVarRayTracingConsumerGate.Get() == 0;
 			demand.reflections = RequestedReflectionsModeTracesRays();
-			demand.pathTracer = GCVarPathTracer.Get() != 0;
+			demand.pathTracer = ctx.pathTracerDemand;
 			demand.giVolume = bakeRequestedThisFrame || probeVolume.HasPendingVolumeWork() || probeVolume.IsDynamic()
 				|| (wantDynamic && !switchingToDynamic && probeVolume.IsEmpty()); // 動的の開始(下の StartDynamic が同じフレームの TLAS を読む)
 			demand.viewLatch = rayTracing.ConsumeViewDemand();

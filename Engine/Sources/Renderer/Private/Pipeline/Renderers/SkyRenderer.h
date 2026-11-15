@@ -34,7 +34,7 @@ namespace zen
 
 		[[nodiscard]] SkyAtmosphereRenderer& Atmosphere() noexcept { return _atmosphere; }
 		[[nodiscard]] VolumetricCloudsPass& Clouds() noexcept { return *_volumetricCloudsPass; }
-		/** このシーンで雲を描くか(scene 設定 × feature の有無 × r.cloud.forceScene)。 */
+		/** このシーンで雲を描くか(scene 設定 × feature の有無 × r.VolumetricClouds.ForceScene)。 */
 		[[nodiscard]] bool SceneWantsVolumetricClouds(const RenderScene* scene) const;
 		/** scene の雲パラメータを雲パスへ反映する(revision で差分適用)。 */
 		void ApplySceneCloudParams(const RenderScene* scene);

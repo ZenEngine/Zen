@@ -310,4 +310,72 @@ namespace
 			ConsoleRegistry::Get().GetCompletions(u8"zentest.complete.", 10) };
 		EXPECT_FALSE(Contains(all, u8"zentest.complete.hidden"));
 	}
+
+	// 書き込みの繰り延べ: 繰り延べ中の Set は値を変えず、FlushDeferredWrites で積んだ順に入る。変更通知は適用の時に飛ぶ。
+	TEST(ConsoleTest, DeferredWritesApplyOnFlushInOrder)
+	{
+		ConsoleRegistry& registry{ ConsoleRegistry::Get() };
+		zen::CVarInt local{ u8"zentest.defer.int", 1, u8"defer" };
+		zen::CVarFloat localFloat{ u8"zentest.defer.float", 0.5f, u8"defer" };
+		zen::CVarString localString{ u8"zentest.defer.string", u8"before", u8"defer" };
+		int32_t callbackCount{ 0 };
+		int32_t seenInCallback{ 0 };
+		local.SetOnChanged([&](const zen::CVarInt& cvar) { ++callbackCount; seenInCallback = cvar.Get(); });
+
+		registry.SetDeferWrites(true);
+		EXPECT_TRUE(registry.IsDeferringWrites());
+		local.Set(2);
+		local.Set(3);
+		localFloat.Set(0.1f); // 2 進で割り切れない値がそのまま入る(文字列を経由しない)
+		EXPECT_TRUE(localString.SetFromString(u8"after", CVarSetBy::Console));
+		EXPECT_TRUE(registry.ExecuteWithStatus(u8"zentest.defer.int 4").succeeded);
+		EXPECT_EQ(local.Get(), 1) << "繰り延べ中は値が変わらない";
+		EXPECT_EQ(localFloat.Get(), 0.5f);
+		EXPECT_EQ(localString.Get(), u8"before");
+		EXPECT_EQ(callbackCount, 0) << "変更通知は適用の時";
+		EXPECT_EQ(registry.DeferredWriteCount(), 5u);
+		// 不正な値は積む前に拒否される(積まれない)。
+		EXPECT_FALSE(registry.ExecuteWithStatus(u8"zentest.defer.int notanumber").succeeded);
+		EXPECT_EQ(registry.DeferredWriteCount(), 5u);
+
+		registry.FlushDeferredWrites();
+		EXPECT_FALSE(registry.IsDeferringWrites());
+		EXPECT_EQ(registry.DeferredWriteCount(), 0u);
+		EXPECT_EQ(local.Get(), 4) << "積んだ順に適用 = 最後の値";
+		EXPECT_EQ(localFloat.Get(), 0.1f);
+		EXPECT_EQ(localString.Get(), u8"after");
+		EXPECT_EQ(callbackCount, 3);
+		EXPECT_EQ(seenInCallback, 4);
+
+		// 繰り延べていなければ、その場で入る。
+		local.Set(9);
+		EXPECT_EQ(local.Get(), 9);
+	}
+
+	// 繰り延べ中の RestoreState は、値の適用の後に設定元(優先度)を戻す。積んだまま消えた CVar 宛ての書き込みは捨てる。
+	TEST(ConsoleTest, DeferredRestoreStateAndUnregister)
+	{
+		ConsoleRegistry& registry{ ConsoleRegistry::Get() };
+		zen::CVarInt local{ u8"zentest.defer.restore", 10, u8"defer" };
+		const zen::CVarState original{ local.CaptureState() };
+		local.Set(20, CVarSetBy::Console);
+		EXPECT_EQ(local.GetSetBy(), CVarSetBy::Console);
+
+		registry.SetDeferWrites(true);
+		EXPECT_TRUE(local.RestoreState(original));
+		EXPECT_EQ(local.Get(), 20) << "繰り延べ中は値が変わらない";
+		EXPECT_EQ(local.GetSetBy(), CVarSetBy::Console);
+		registry.FlushDeferredWrites();
+		EXPECT_EQ(local.Get(), 10);
+		EXPECT_EQ(local.GetSetBy(), CVarSetBy::Constructor) << "値の後に設定元も戻る";
+
+		registry.SetDeferWrites(true);
+		{
+			zen::CVarInt scoped{ u8"zentest.defer.scoped", 1, u8"defer" };
+			scoped.Set(2);
+			EXPECT_EQ(registry.DeferredWriteCount(), 1u);
+		}
+		EXPECT_EQ(registry.DeferredWriteCount(), 0u) << "消えた CVar 宛ての書き込みが残っている";
+		registry.FlushDeferredWrites(); // 解放済みの CVar へ触れない
+	}
 }

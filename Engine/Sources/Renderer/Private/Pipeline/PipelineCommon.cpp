@@ -109,8 +109,6 @@ namespace zen
 		u8"(MaxPixelsPerEdge 1)を超えない値(Venice c01〜c03。MeshletCookQuality.md §84.1・§85・§94.3)");
 	CVarInt GCVarVisBufferOcclusion(u8"r.VisBuffer.Occlusion", 1,
 		u8"VisBuffer GPU オクルージョンカリング(前フレーム Hi-Z): 0=Off 1=On");
-	CVarInt GCVarVisBufferOcclusionDebug(u8"r.VisBuffer.OcclusionDebug", 0,
-		u8"debug: カリングせず occlusion 判定を記録し Meshlet 可視化(viewport.viewmode 15)で赤塗り(見えているのに消える物の可視化): 0=Off 1=On");
 	CVarInt GCVarVisBufferOcclusionTwoPhase(u8"r.VisBuffer.Occlusion.TwoPhase", 1,
 		u8"VisBuffer 二相オクルージョン(Phase B): 0=単相(Phase A) 1=二相(既定)");
 	// 既定 1 = 粗い mip でも判定する。32(旧既定)は 2026-07 の過剰カリング(粗い mip で可視物が消え続ける)の緩和策だった。
@@ -194,8 +192,16 @@ namespace zen
 		u8"2=クリップマップ + 静的なキャスターのキャッシュ(汚れたタイルだけ描き直す。Docs/Design/ShadowCache.md)");
 	CVarInt GCVarShadowCacheForceRebuild(u8"r.Shadow.Cache.ForceRebuild", 0,
 		u8"r.Shadow.Cache 2 で毎フレーム全タイルを汚して描き直す(キャッシュあり / なしの同値の比較用): 0=Off 1=On");
-	CVarInt GCVarShadowCacheInvalidate(u8"r.Shadow.Cache.Invalidate", 0,
-		u8"値を変えたフレームに影のキャッシュの全段を一度捨てる(値そのものに意味は無い。例: 1 → 2 → 3)");
+	// 1 回だけの操作なので CVar ではなくコマンド(以前は「値を変えたら捨てる」CVar で、値そのものに意味が無かった)。
+	std::atomic<uint32_t> GShadowCacheInvalidateCounter{ 0 };
+	ConsoleCommand GCmdShadowCacheInvalidate{
+		u8"r.Shadow.Cache.Invalidate",
+		u8"影のキャッシュの全段を一度捨てる(次に描くフレームで作り直す)",
+		[](Span<const StringView>)
+		{
+			GShadowCacheInvalidateCounter.fetch_add(1, std::memory_order::relaxed);
+		}
+	};
 	CVarInt GCVarShadowCacheSettleFrames(u8"r.Shadow.Cache.SettleFrames", 60,
 		u8"動いた物を静的な層へ戻すまでの、動かなかったフレーム数");
 	CVarInt GCVarShadowCacheDebugSkipStaticRedraw(u8"r.Shadow.Cache.Debug.SkipStaticRedraw", 0,
@@ -210,15 +216,13 @@ namespace zen
 	CVarInt GCVarDebugLightingSpheres(u8"r.DebugLightingSpheres", 0,
 		u8"ライティング参照スフィア: 0=Off 1=鏡面 2=Diffuse+Specular 3=roughnessグラデ列");
 	CVarInt GCVarAA(u8"r.AA", 1, u8"アンチエイリアシング: 0=Off 1=TAA 2=FXAA 3=External(外部テンポラルアップスケーラのノードが担う。r.XeSS 等)");
-	CVarInt GCVarPathTracer(u8"r.PathTracer", 0,
-		u8"リファレンス・パストレーサ: 0=Off 1=On(DXR 必須。NEE+MIS・プログレッシブ蓄積)");
 	CVarInt GCVarPathTracerBounces(u8"r.PathTracer.Bounces", 4,
 		u8"パストレーサの最大バウンス数(1=直接光のみ)");
 	CVarFloat GCVarPathTracerClamp(u8"r.PathTracer.Clamp", 0.0f,
 		u8"パス放射輝度の上限(ファイアフライ抑制。0=クランプなし=完全無バイアス)");
 	CVarInt GCVarHistoryDebug(u8"r.HistoryDebug", 0,
 		u8"履歴バッファ検証: 0=Off 1=Accumulate(残像) 2=ReprojectedAccumulate(再投影蓄積)");
-	CVarInt GCVarCloudForceScene(u8"r.cloud.forceScene", 0,
+	CVarInt GCVarCloudForceScene(u8"r.VolumetricClouds.ForceScene", 0,
 		u8"デバッグ: 1 でシーン側の雲無効設定(プレビュー等)と VolumetricCloudComponent 不在を無視して既定パラメータで雲と雲影を積む");
 	CVarInt GCVarVolumetricFog(u8"r.VolumetricFog", 1, u8"Volumetric Fog(froxel): 0=Off 1=On");
 	CVarInt GCVarFogDebugView(u8"r.Fog.DebugView", 0, u8"フォグのデバッグ表示: 0=通常 1=透過率 2=in-scatter 3=密度");
@@ -227,8 +231,6 @@ namespace zen
 	CVarInt GCVarClusteredLighting(u8"r.Lighting.Clustered", 1,
 		u8"Clustered Deferred のポイントライトカリング: 0=Off(全画素ブルート) 1=On(froxel リスト)");
 	CVarInt GCVarSelectionOutline(u8"r.SelectionOutline", 1, u8"選択アウトライン表示: 0=Off 1=On");
-	CVarInt GCVarGiShowProbes(u8"r.GI.ShowProbes", 0,
-		u8"プローブボリュームのデバッグ球: 0=Off 1=On(gi.bakevolume 後。ベイク中も進捗が見える)");
 
 	AaMode GetAaMode()
 	{

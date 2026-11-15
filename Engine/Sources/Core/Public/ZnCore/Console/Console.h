@@ -28,6 +28,11 @@
 *
 * スレッド: 数値CVarの読み取りはロックフリー(relaxed atomic)。設定・登録・コマンド実行は
 * ゲームスレッド前提([[rhi-threading-model]])。防御的mutexは置かない。
+*
+* **書き込みの繰り延べ**(ConsoleRegistry::SetDeferWrites / FlushDeferredWrites。
+* Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 6): 描画がフレームの入力を読んでいる間(フレームパケットの
+* 公開〜退役)は、CVar への書き込みを待ち行列に積み、描画が終わった点でまとめて適用する = 描画は 1 フレームの間ずっと同じ値を読む
+* (値を 2 つ持たない・読む側は Get() のまま)。繰り延べ中にゲーム側が読むと、書く前の値が返る。変更通知(SetOnChanged)は適用の時に飛ぶ。
 */
 namespace zen
 {
@@ -66,11 +71,22 @@ namespace zen
 		CVarSetBy setBy{ CVarSetBy::Constructor };
 	};
 
+	class ICVar;
+
+	/** 繰り延べた CVar の書き込み 1 件(ConsoleRegistry の待ち行列の要素)。 */
+	struct CVarDeferredWrite final
+	{
+		ICVar* cvar{ nullptr };
+		CVarSetBy setBy{ CVarSetBy::Console };
+		uint32_t numericBits{ 0 };  // 数値 / 真偽の値(型ごとのビット)
+		String text{};              // 文字列の値
+		bool restoreSetBy{ false }; // true = 値は入れず、設定元だけを setBy へ戻す(ICVar::RestoreState の後半)
+	};
+
 	/** CVarの型消去インターフェース(コンソールUI・名前経由set/get用)。 */
 	class ZNCORE_API ICVar
 	{
-	public:
-		/**
+	public:		/**
 		* デストラクタで登録簿から自分を外す(登録はコンストラクタ)= オブジェクトの寿命と登録が一致する。
 		* プラグイン DLL が静的初期化の後にアンロードされても登録簿にぶら下がりポインタが残らない。
 		*/
@@ -103,6 +119,9 @@ namespace zen
 		*/
 		bool RestoreState(const CVarState& state);
 
+		/** 繰り延べた書き込み 1 件を適用する(ConsoleRegistry::FlushDeferredWrites が呼ぶ)。 */
+		virtual void ApplyDeferredWrite(const CVarDeferredWrite& write) = 0;
+
 	protected:
 		ICVar(const char8_t* name, const char8_t* help, CVarFlags flags, CVarType type);
 
@@ -129,26 +148,17 @@ namespace zen
 
 		[[nodiscard]] T Get() const noexcept { return _value.load(std::memory_order::relaxed); }
 
-		void Set(T value, CVarSetBy setBy = CVarSetBy::Console)
-		{
-			if (static_cast<uint8_t>(setBy) < static_cast<uint8_t>(_setBy))
-			{
-				return; // 低優先は上書きしない。
-			}
-			_setBy = setBy;
-			_value.store(value, std::memory_order::relaxed);
-			if (_onChanged)
-			{
-				_onChanged(*this);
-			}
-		}
+		/** 値を設定する。低優先は上書きしない。書き込みの繰り延べ中は待ち行列に積む(適用は FlushDeferredWrites)。 */
+		void Set(T value, CVarSetBy setBy = CVarSetBy::Console);
 
 		void SetOnChanged(ChangedCallback callback) { _onChanged = std::move(callback); }
 
 		[[nodiscard]] String GetValueString() const override;
 		bool SetFromString(StringView value, CVarSetBy setBy) override;
+		void ApplyDeferredWrite(const CVarDeferredWrite& write) override;
 
 	private:
+		void ApplyNow(T value, CVarSetBy setBy);
 		[[nodiscard]] static constexpr CVarType DeduceType()
 		{
 			if constexpr (std::is_same_v<T, bool>) { return CVarType::Bool; }
@@ -192,8 +202,10 @@ namespace zen
 
 		[[nodiscard]] String GetValueString() const override { return _value; }
 		bool SetFromString(StringView value, CVarSetBy setBy) override;
+		void ApplyDeferredWrite(const CVarDeferredWrite& write) override;
 
 	private:
+		void ApplyNow(StringView value, CVarSetBy setBy);
 		String _value;
 		ChangedCallback _onChanged{};
 		Validator _validator{};
@@ -284,9 +296,31 @@ namespace zen
 		*/
 		[[nodiscard]] std::vector<String> GetCompletions(StringView prefix, size_t maxResults = 16) const;
 
+		//--- 書き込みの繰り延べ(このファイル冒頭の説明)---
+
+		/**
+		* true にすると、以後の CVar への書き込みを待ち行列に積む(値は変わらない)。フレーム駆動側が、描画がフレームの入力を
+		* 読み始める点(フレームパケットの公開)で立てる。false にしただけでは積んだ分は適用されない(FlushDeferredWrites を使う)。
+		*/
+		void SetDeferWrites(bool defer) noexcept { _deferWrites = defer; }
+		[[nodiscard]] bool IsDeferringWrites() const noexcept { return _deferWrites; }
+		/** 積んである書き込みの数(統計・テスト用)。 */
+		[[nodiscard]] size_t DeferredWriteCount() const noexcept { return _deferredWrites.size(); }
+		/**
+		* 繰り延べをやめ、積んだ書き込みを積んだ順に適用する(変更通知もここで飛ぶ)。フレーム駆動側が、描画がフレームの入力を
+		* 読み終えた点(フレームパケットの退役)で呼ぶ。適用中の変更通知が書いた CVar は、その場で入る。
+		*/
+		void FlushDeferredWrites();
+
+		/** 繰り延べ中なら write を積んで true(呼び手は値を入れない)。CVar の実装が呼ぶ。 */
+		[[nodiscard]] bool TryDeferWrite(CVarDeferredWrite&& write);
+		/** 繰り延べ中なら「設定元だけを戻す」を積んで true。ICVar::RestoreState が呼ぶ。 */
+		[[nodiscard]] bool DeferSetByRestore(ICVar& cvar, CVarSetBy setBy);
+
 	private:
 		ConsoleRegistry() = default;
-		std::vector<ICVar*> _cvars{};
-		std::vector<ConsoleCommand*> _commands{};
+		std::vector<CVarDeferredWrite> _deferredWrites{};
+		bool _deferWrites{ false };
+		std::vector<ICVar*> _cvars{};		std::vector<ConsoleCommand*> _commands{};
 	};
 }

@@ -237,6 +237,29 @@ namespace zen
 		/** 環境背景のぼかし(サンプルする mip。0 = 鮮明)。IBL には影響しない(背景の見た目だけ)。 */
 		float environmentBackgroundBlur{ 0.0f };
 
+		// ---- 以前はグローバル CVar だった「この view の見え方」(2026-11-15 に移した。グローバル系統は無い)----
+		// CVar のままだと、1 つの viewport の見え方を変えるつもりが全 viewport(プレビュー窓・サムネイル)へ波及する。
+		// メインビューポートは viewport.* のコンソールコマンドが書く(エディタのツールバーも同じコマンドを送る)。
+
+		/**
+		* リファレンス・パストレーサで描く(DXR 必須。NEE+MIS・プログレッシブ蓄積。旧 r.PathTracer)。
+		* 非対応の機種・TLAS が未完成のフレームは通常の描画になる。バウンス数などの調整は r.PathTracer.* の CVar のまま。
+		*/
+		bool pathTracing{ false };
+		/** GI のプローブボリュームのデバッグ球を重ねる(gi.bakevolume 後。ベイク中も進捗が見える。旧 r.GI.ShowProbes)。 */
+		bool showGiProbes{ false };
+		/**
+		* 表示モード TerrainWorldData で重ねる WorldData 層のスロット(旧 r.Terrain.WorldDataView。既定 10 = Paint0):
+		* 0 Height 1 Slope 2 Curvature 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10〜 Paint / 属性。
+		* 範囲外は描画側が丸める。
+		*/
+		uint8_t terrainWorldDataSlot{ 10 };
+		/**
+		* メッシュレットの遮蔽カリングの可視化(旧 r.VisBuffer.OcclusionDebug): 0 = Off / 1 = カリングせずに判定を記録し、
+		* 表示モード Meshlet で赤く塗る(見えているのに消える物の可視化)/ 2 = 1 に加えて、代わりの判定の結果も数える(分類の診断)。
+		*/
+		uint8_t occlusionDebug{ 0 };
+
 		/**
 		* この view でその機能を表示するか。ポストプロセス群の子(Bloom / DOF / モーションブラー)は
 		* **親 PostProcessing も同時に要求する**ので、呼び出し側が親を気にする必要はない。

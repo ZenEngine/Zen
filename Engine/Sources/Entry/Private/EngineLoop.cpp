@@ -693,6 +693,110 @@ namespace zen
 			}
 		};
 
+		// ---- 以前はグローバル CVar だった、メインビューポートの見え方(真実は per-view の RenderViewSettings)----
+		// r.PathTracer / r.GI.ShowProbes / r.Terrain.WorldDataView / r.VisBuffer.OcclusionDebug を置き換える。
+		// グローバルのままだと、メインの見え方を変えるつもりがプレビュー窓 / サムネイルへ波及する。
+
+		// viewport.pathtracer — リファレンス・パストレーサで描く(DXR 必須)。調整は r.PathTracer.* の CVar のまま。
+		zen::ConsoleCommand g_cmdViewportPathTracer{
+			u8"viewport.pathtracer",
+			u8"メインビューポートをリファレンス・パストレーサで描く(DXR 必須。NEE+MIS・プログレッシブ蓄積)。"
+			u8" viewport.pathtracer [0|1](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.pathtracer] ビューポート未初期化");
+					return;
+				}
+				const bool on{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().pathTracing };
+				context->Settings().pathTracing = on;
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.pathtracer] {State}", on ? u8"ON" : u8"OFF");
+			}
+		};
+
+		// viewport.giprobes — GI のプローブボリュームのデバッグ球。
+		zen::ConsoleCommand g_cmdViewportGiProbes{
+			u8"viewport.giprobes",
+			u8"メインビューポートに GI プローブのデバッグ球を重ねる(gi.bakevolume 後。ベイク中も進捗が見える)。"
+			u8" viewport.giprobes [0|1](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.giprobes] ビューポート未初期化");
+					return;
+				}
+				const bool on{ args.size() >= 1
+					? (ParseFloatOr(args[0], 1.0f) != 0.0f) : !context->Settings().showGiProbes };
+				context->Settings().showGiProbes = on;
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.giprobes] {State}", on ? u8"ON" : u8"OFF");
+			}
+		};
+
+		// viewport.terrainworlddata — 表示モード TerrainWorldData(viewport.viewmode 38)で重ねる層のスロット。
+		zen::ConsoleCommand g_cmdViewportTerrainWorldData{
+			u8"viewport.terrainworlddata",
+			u8"メインビューポートの表示モード Terrain WorldData(38)で重ねる WorldData 層のスロット: 0 Height 1 Slope 2 Curvature"
+			u8" 3 MaterialId 4 Flow 5 Occlusion 6 DistWater 7 DistRoad 8 DistObject 9 Occupancy 10〜 Paint / 属性。"
+			u8" viewport.terrainworlddata <slot>",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.terrainworlddata] ビューポート未初期化");
+					return;
+				}
+				if (args.empty())
+				{
+					ZEN_LOG(LogEngineLoop, Info, u8"[viewport.terrainworlddata] {Slot}",
+						static_cast<uint32_t>(context->Settings().terrainWorldDataSlot));
+					return;
+				}
+				const int32_t slot{ static_cast<int32_t>(ParseFloatOr(args[0], 10.0f)) };
+				if (slot < 0 || slot > 255)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.terrainworlddata] 引数不正。 viewport.terrainworlddata <slot>");
+					return;
+				}
+				context->Settings().terrainWorldDataSlot = static_cast<uint8_t>(slot); // 層の数を超える値は描画側が丸める
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.terrainworlddata] {Slot}", slot);
+			}
+		};
+
+		// viewport.occlusiondebug — メッシュレットの遮蔽カリングの可視化(表示モード Meshlet = viewport.viewmode 15 と併用)。
+		zen::ConsoleCommand g_cmdViewportOcclusionDebug{
+			u8"viewport.occlusiondebug",
+			u8"メインビューポートの遮蔽カリングの可視化: 0=Off 1=カリングせず判定を記録し Meshlet 可視化(viewport.viewmode 15)で赤塗り"
+			u8" 2=1 に加えて代わりの判定の結果も数える(分類の診断)。 viewport.occlusiondebug [0|1|2](省略でトグル)",
+			[](Span<const StringView> args)
+			{
+				ViewportContext* context{ g_consoleViewports != nullptr
+					? g_consoleViewports->get(g_consoleMainViewportId) : nullptr };
+				if (context == nullptr)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.occlusiondebug] ビューポート未初期化");
+					return;
+				}
+				const int32_t mode{ args.size() >= 1
+					? static_cast<int32_t>(ParseFloatOr(args[0], 1.0f)) : (context->Settings().occlusionDebug != 0 ? 0 : 1) };
+				if (mode < 0 || mode > 2)
+				{
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.occlusiondebug] 引数不正。 viewport.occlusiondebug [0|1|2]");
+					return;
+				}
+				context->Settings().occlusionDebug = static_cast<uint8_t>(mode);
+				ZEN_LOG(LogEngineLoop, Info, u8"[viewport.occlusiondebug] {Mode}", mode);
+			}
+		};
+
 		// gizmo.space — トランスフォームギズモの軸空間(World/Local)。コンソール用の入り口
 		// (エディタとの同期は GizmoStateMsg の双方向 LWW — ここで変えても watcher が検出して
 		// エディタへ送られる。エディタ UI は ViewportService が同メッセージで送ってくる)。
@@ -730,11 +834,11 @@ namespace zen
 		};
 
 
-		// フレームレート上限(0=無制限)。**ペーシングの単一の決定点**で、既定の vsync OFF(r.vsync)と対。
+		// フレームレート上限(0=無制限)。**ペーシングの単一の決定点**で、既定の vsync OFF(r.VSync)と対。
 		// vsync は窓ごとの Present に紐づくため、ウィンドウが増えると vblank 待ちが直列化してフレーム
 		// レートが落ちる。ループに 1 つのリミッタなら窓数に依存しない。
 		CVarInt GCVarMaxFps{ u8"r.MaxFPS", 120,
-			u8"フレームレート上限(0=無制限)。ペーシングはこれが担う(r.vsync は既定 OFF)" };
+			u8"フレームレート上限(0=無制限)。ペーシングはこれが担う(r.VSync は既定 OFF)" };
 
 		// メインの窓のクライアント寸法(画素)。"WxH"(例 1280x720)= 枠付きの窓をその大きさにする。空 = ユーザー設定(Settings.toml の
 		// [Display])と既定に任せる。コマンドライン(--cvars r.SetRes=1280x720)で立てると窓を作る前に効き、ユーザー設定より強い
@@ -976,6 +1080,11 @@ namespace zen
 		// 描画シーンへの**窓外書き込み**(同期点の外でのゲーム側書き込み)を site 別に N フレームごとにログへ出す。
 		// RenderThread 化の前に同期点へ寄せる(または描画側の所有へ移す)対象の洗い出し用。
 		// 描画中(freeze)の書き込みはこれとは別に常時 assert(RenderSceneWriteGate)。
+		// 検証モード(RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 3): 公開したフレームパケットを、次の tick の sim の後に消費する。
+		// スレッドは増やさない。「公開後にゲーム側が進んでも描画が壊れない」を確かめるためのスイッチで、表示は 1 フレーム遅れる。
+		CVarInt GCVarFramePacketDeferConsume{ u8"r.FramePacket.DeferConsume", 0,
+			u8"フレームパケットを次の tick の sim の後に消費する(検証用。0=Off / 1=On。表示が 1 フレーム遅れる)" };
+
 		CVarInt GCVarStatsSceneWrites{ u8"stats.SceneWrites", 0,
 			u8"描画シーンへの窓外書き込みを site 別に N フレームごとにログ出力(0=Off)" };
 
@@ -2049,7 +2158,7 @@ namespace zen
 		}
 
 		// 起動時 CVar 設定(自動チューニング用): --cvars="name=value,name2=value2,..."
-		// 例: --cvars="r.cloud.resolutionDivisor=2,r.AutoExposure=0"。r.SetRes は窓を作る前に適用済み。
+		// 例: --cvars="r.VolumetricClouds.ResolutionDivisor=2,r.AutoExposure=0"。r.SetRes は窓を作る前に適用済み。
 		ApplyCommandLineCVars({}, "r.SetRes");
 
 		_lastTickTime = PlatformInstant::Now();
@@ -2069,7 +2178,11 @@ namespace zen
 		g_framePhaseTimer.Begin(FramePhase::BeginFrame);
 		if (_renderSystem)
 		{
-			_renderSystem->BeginRenderFrame();
+			// 遅らせて消費する検証モード(r.FramePacket.DeferConsume)では、前の tick の描画の直後に次の描画フレームを開いてある。
+			if (!_renderSystem->IsInRenderFrame())
+			{
+				_renderSystem->BeginRenderFrame();
+			}
 			// 描画側が回収した結果(ピック)をゲーム側の棚へ渡す。描画側 → ゲーム側が越える点(描画は走っていない)。
 			_renderSystem->DeliverPickResults();
 		}
@@ -2442,6 +2555,24 @@ namespace zen
 			}
 		}
 
+		// ---- 検証モード(r.FramePacket.DeferConsume。§7-5 の段 3): 前の tick で公開したフレームパケットを、今 tick の sim の後に消費する ----
+		// スレッドは増やさずに「公開した後にゲーム側が 1 フレーム進んでも、描画が壊れない」を確かめる。位置は sim の全位相の後・
+		// 同期点(遅延破棄の flush と Extract)の前 = 重ね方のモデル A(描画 N が終わってから同期点 N+1 に入る)と同じ順。
+		// 公開済みのパケットが残っていれば、CVar に関わらず先に消費する(モードを切った tick の持ち越しぶん)。
+		const bool deferConsume{ GCVarFramePacketDeferConsume.Get() != 0 };
+		const bool consumedDeferred{ _frameHandoff && _frameHandoff->Published() != nullptr };
+		if (consumedDeferred)
+		{
+			RenderPublishedFrame();
+			RetireFramePacket();
+			// 次の描画フレームを開く(このあとの Extract が積む転送・スキニングの入力は、次に描くフレームのもの)。
+			if (_renderSystem && !_renderSystem->IsInRenderFrame())
+			{
+				_renderSystem->BeginRenderFrame();
+			}
+			g_framePhaseTimer.Begin(FramePhase::Sim);
+		}
+
 		// **遅延破棄の同期点**(Docs/Design/DeferredDestroy.md): 全位相(FrameBegin/Update/PreRender)で要求された破棄を
 		// ここでまとめて実行する。描画へ渡す前 = 破棄済みのものが今フレームに描かれない。観測者の通知(binder の解放・
 		// スクリプトの detach・物理の unbind)もここで飛び、破棄が積む変更マークは下の Extract が同フレームで拾う。
@@ -2583,21 +2714,16 @@ namespace zen
 		// 全位相の更新(カメラ LateUpdate・PreRender のプレビュー/サムネイル更新・上の PreDraw)より後・描画発行より前。
 		// 以後、描画(UiRenderer → RenderViewport)はフレームパケットと描画側の状態だけを読む。
 		g_framePhaseTimer.Begin(FramePhase::Extract);
-		ExtractFrame(deltaSeconds, renderFrameIndex);
+		// 描画フレーム番号は今の値を渡す(検証モードで先に消費した tick では、tick の先頭より 1 つ進んでいる)。
+		ExtractFrame(deltaSeconds, _renderSystem ? _renderSystem->RenderFrameIndex() : renderFrameIndex, consumedDeferred);
 
-		// OSメッセージのポンプと描画処理を実行。
-		g_framePhaseTimer.Begin(FramePhase::Render);
-		UiApplication::GetInstance()->Tick();
-
+		// OSメッセージのポンプと描画処理を実行(検証モードでは次の tick の sim の後まで遅らせる)。
+		if (!deferConsume)
+		{
+			RenderPublishedFrame();
+		}
 		// PostRender: 描画発行の後(readback 消費・World への書き戻し)。
 		g_framePhaseTimer.Begin(FramePhase::PostRender);
-		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
-		{
-			g_framePhaseTimer.Move(FramePhase::Render, FramePhase::RenderWait, renderer->ConsumeBlockedSeconds() * 1000.0);
-			// GPU 壁時計: UiRenderer::BeginFrame(Tick の中)が MaxFramesInFlight 前のフレームの計測を回収した値。
-			// Tick の後に読む = 今フレームで回収した値(0 = 未回収。平均に数えない)。
-			g_framePhaseTimer.AddGpuFrameMs(renderer->LatestGpuFrameMs());
-		}
 		_tickScheduler.Tick(TickGroup::PostRender, tickInfo);
 
 
@@ -2612,11 +2738,15 @@ namespace zen
 
 		// 描画フレームは通常、描画側(UiRenderer::EndFrame)が閉じている。描画を 1 度も発行しなかった tick
 		// (終了要求で UiApplication::Tick が早期 return した等)だけ、開きっぱなしにしないようここで閉じる。
-		if (_renderSystem && _renderSystem->IsInRenderFrame())
+		// 検証モードでは閉じない・退役させない(公開したパケットと開いた描画フレームを次の tick へ持ち越す)。
+		if (!deferConsume)
 		{
-			_renderSystem->EndRenderFrame();
+			if (_renderSystem && _renderSystem->IsInRenderFrame())
+			{
+				_renderSystem->EndRenderFrame();
+			}
+			RetireFramePacket(); // 描画フレームは閉じている = 描画はもうパケットを読まない
 		}
-		RetireFramePacket(); // 描画フレームは閉じている = 描画はもうパケットを読まない
 		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
 		// 描画の CPU 内訳(stats.RenderPhases。Render 位相の中身。Docs/Design/RenderPhaseStats.md)も同じフレーム境界で締める。
 		RenderPhaseStats::EndFrame();
@@ -2634,7 +2764,23 @@ namespace zen
 		++_frameCount;
 	}
 
-	void EngineLoop::ExtractFrame(const float deltaSeconds, const uint64_t renderFrameIndex)
+	void EngineLoop::RenderPublishedFrame()
+	{
+		// OSメッセージのポンプと描画処理を実行。描画(UiRenderer)は公開済みのフレームパケットと描画側の状態だけを読む。
+		g_framePhaseTimer.Begin(FramePhase::Render);
+		UiApplication::GetInstance()->Tick();
+
+		g_framePhaseTimer.Begin(FramePhase::PostRender);
+		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			g_framePhaseTimer.Move(FramePhase::Render, FramePhase::RenderWait, renderer->ConsumeBlockedSeconds() * 1000.0);
+			// GPU 壁時計: UiRenderer::BeginFrame(Tick の中)が MaxFramesInFlight 前のフレームの計測を回収した値。
+			// Tick の後に読む = 今フレームで回収した値(0 = 未回収。平均に数えない)。
+			g_framePhaseTimer.AddGpuFrameMs(renderer->LatestGpuFrameMs());
+		}
+	}
+
+	void EngineLoop::ExtractFrame(const float deltaSeconds, const uint64_t renderFrameIndex, const bool refreshViewFrameIndex)
 	{
 		if (!_frameHandoff)
 		{
@@ -2661,6 +2807,7 @@ namespace zen
 		}
 
 		// ---- 2. 毎フレームの入力(スキニング)----
+		WorldRenderAttachment* skinAttachment{ nullptr };
 		// スキンメッシュの今フレーム状態を確定(ping-pong flip+palette+境界の push+離散 LOD 選択)。
 		// アニメ評価(PreRender tick)より後・描画より前に 1 回。
 		// LOD 選択の視点はメインビューポートのカメラ(game camera モード込みで context が指す現物)。
@@ -2676,8 +2823,10 @@ namespace zen
 					lodView.valid = true;
 				}
 			}
+			// 描画シーンへは書かない(Deferred): 求めた入力は下でフレームパケットへ載せ、公開の後に適用する。
 			render->Binding().UpdateSkinnedFrames(renderFrameIndex,
-				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView);
+				_worldContext.Active().Subsystems().Get<WorldAnimationAttachment>(), lodView, RenderSceneBinder::SyncPointApply::Deferred);
+			skinAttachment = render;
 		}
 
 		// 画面フェードをメイン viewport の設定へ写す(view の入力を写す前)。ゲーム側の更新だが、暗転明けの先読みが
@@ -2748,6 +2897,20 @@ namespace zen
 			addSceneUpdate(gameWorld->Subsystems().Get<WorldRenderAttachment>());
 		}
 
+		// スキニングの入力(上で結線層が求めたパレット・境界・LOD)。適用は公開の後(scene の更新の後)。
+		const RenderScene* skinScene{ nullptr };
+		if (skinAttachment != nullptr)
+		{
+			SkinFrameUpdate skinFrame{};
+			if (skinAttachment->Binding().TakePendingSkinFrame(skinFrame))
+			{
+				FramePacketWriter<SkinFramePacket> skin{ packets.Create<SkinFramePacket>(&skinAttachment->Scene()) };
+				skin->scene = &skinAttachment->Scene();
+				skin->update = std::move(skinFrame);
+				skinScene = &skinAttachment->Scene();
+			}
+		}
+
 		// ギズモの見た目(PreDraw の PublishDrawState の公開値)。
 		packets.Create<GizmoFramePacket>()->state = TransformGizmo::Get().PublishedDrawState();
 
@@ -2762,6 +2925,11 @@ namespace zen
 		// 以後、描画(RenderViewport)はこの値だけを読む = client の CameraState / Settings() を描画中に覗かない。
 		for (ViewportContext& context : _viewports)
 		{
+			if (refreshViewFrameIndex)
+			{
+				// 検証モードで先に前のパケットを消費した tick: tick の先頭で入れた描画フレーム番号は、もう消費済みのフレームのもの。
+				context.SetFrameCount(renderFrameIndex);
+			}
 			const CameraState* const camera{ context.Camera() };
 			RenderScene* const scene{ context.Scene() };
 			{
@@ -2814,19 +2982,19 @@ namespace zen
 			}
 		}
 
-		// ---- 5. 積まれた転送の submit ----
-		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に 1 回だけ submit する
-		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。位置は **UpdateSkinnedFrames / FlushChangedEntities /
-		// PreRender より後**: それらが積む転送(SetFrameBounds の dst 量子化ヘッダ、Acquire の VB ヘッダ)を今フレームの描画が読むため。
-		if (_renderSystem)
+		// ゲーム UI(PreDraw で paint 済みの DrawList)をウィンドウごとに値で写す。以後、描画はゲーム側の DrawList を読まない。
+		if (renderer != nullptr)
 		{
-			_renderSystem->GetUploads().Flush();
+			renderer->BuildGameUiFramePackets(packets);
 		}
 
-		// ---- 6. 公開 ----
+		// ---- 5. 公開 ----
 		_frameHandoff->Publish();
+		// ここから退役まで、描画はこのフレームの入力を読む = CVar への書き込みを溜める(描画は 1 フレームの間ずっと同じ値を読む)。
+		ConsoleRegistry::Get().SetDeferWrites(true);
 		const FramePacketSet* const published{ _frameHandoff->Published() };
 
+		// ---- 6. 適用 ----
 		// 適用: scene の更新を保持型シーンへ流す(描画側の仕事。今は公開の直後に同じスレッドで行う。重ねる段では描画の連鎖の先頭)。
 		// 描画シーンへの書き込みなので同期点の窓を開く(RenderSceneWriteGate)。
 		if (_renderSystem && updateCount > 0)
@@ -2837,6 +3005,26 @@ namespace zen
 				const SceneUpdateFramePacket* const sceneUpdate{ published->Find<SceneUpdateFramePacket>(updateScenes[i]) };
 				updateBinders[i]->CompleteUpdate(ApplyFrameSceneUpdate(*_renderSystem, *sceneUpdate));
 			}
+		}
+
+		// スキニングの入力を書く(scene の更新の後 = 今フレームに足されたスキンメッシュは作られている)。
+		if (_renderSystem && skinScene != nullptr)
+		{
+			const SkinFramePacket* const skin{ published->Find<SkinFramePacket>(skinScene) };
+			if (skin != nullptr && skin->scene != nullptr && _renderSystem->IsLiveScene(skin->scene, skin->update.sceneEpoch))
+			{
+				const RenderSceneSyncWindowScope applyWindow{};
+				(void)ApplySkinFrame(*skin->scene, skin->update);
+			}
+		}
+
+		// ---- 7. 積まれた転送の submit ----
+		// フレーム中に積まれたバッチ転送(メッシュ VB/IB・スキン済み VB ヘッダ等)を描画発行の直前に 1 回だけ submit する
+		// (同一 Graphics キューの FIFO 順序が描画前の完了を保証する)。位置は **scene の更新とスキニングの入力の適用 / FlushChangedEntities /
+		// PreRender より後**: それらが積む転送(SetFrameBounds の dst 量子化ヘッダ、Acquire の VB ヘッダ)を今フレームの描画が読むため。
+		if (_renderSystem)
+		{
+			_renderSystem->GetUploads().Flush();
 		}
 
 		if (renderer != nullptr)
@@ -2858,6 +3046,8 @@ namespace zen
 			renderer->DeliverCompletedCaptures();
 		}
 		_frameHandoff->Retire();
+		// 描画はフレームの入力を読み終えた = 溜めた CVar の書き込みを積んだ順に適用する(変更通知もここで飛ぶ)。
+		ConsoleRegistry::Get().FlushDeferredWrites();
 	}
 
 	TaskSystem& EngineLoop::GetTaskSystem()
@@ -2893,6 +3083,16 @@ namespace zen
 	void EngineLoop::Shutdown()
 	{
 		GCVarSetRes.SetOnChanged({}); // this を捕まえた通知を外す(CVar は静的寿命)
+		// 検証モード(r.FramePacket.DeferConsume)で持ち越した分を畳む: 公開したまま消費していないパケットを退役させ、
+		// 開いたままの描画フレームを閉じる(以降の破棄が「描画フレームの外」で行われる前提を保つ)。
+		if (_frameHandoff && _frameHandoff->Published() != nullptr)
+		{
+			RetireFramePacket();
+		}
+		if (_renderSystem && _renderSystem->IsInRenderFrame())
+		{
+			_renderSystem->EndRenderFrame();
+		}
 		// play 中に stop せず終了した場合は先に GameWorld を畳む(サブシステムが Initialized のまま
 		// World dtor に入ると残存 check に当たるため)。ExitPlay は冪等(非 playing は no-op)。
 		ExitPlay();
