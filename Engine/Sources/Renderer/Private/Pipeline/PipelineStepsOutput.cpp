@@ -22,7 +22,7 @@
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/TerrainFeature.h>
 #include <ZnRenderer/TerrainRenderResource.h> // kTerrainRenderWorldDataSlotCount
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderViewSettings.h>

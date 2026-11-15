@@ -4,6 +4,8 @@
 #include <ZnRenderer/Diagnostics/GpuMemoryDump.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnRenderer/ViewState.h>
+#include "Editor/PickingPass.h"
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Console/Console.h>
@@ -301,10 +303,10 @@ namespace zen
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
 		// そのフレームの readback はここで読める(= ゲーム側は同じ tick の PreRender で結果を受け取れる)。
-		for (auto& [viewportId, pipeline] : _viewportPipelines)
+		for (auto& [viewportId, viewState] : _viewStates)
 		{
 			uint32_t pickingId{ 0 };
-			if (pipeline->TryConsumePick(_renderFrameIndex, pickingId))
+			if (PickingPass::TryConsumeResult(*_device, viewState->picking, _renderFrameIndex, pickingId))
 			{
 				_pickResults.push_back(PickResult{ viewportId, pickingId });
 			}
@@ -352,7 +354,15 @@ namespace zen
 		{
 			if (_pickRequests[i].viewportId == viewportId)
 			{
-				pipeline.RequestPick(_pickRequests[i].x, _pickRequests[i].y);
+				// 要求は view の状態へ置く(次にこの view を描くときに PickingPass が消費する)。ピッキングを持たない
+				// パイプライン(ゲーム view)への要求は捨てる(消費者が居ないので残すと溜まる)。
+				if (pipeline.SupportsPicking())
+				{
+					ViewState::PickingState& picking{ GetOrCreateViewState(viewportId).picking };
+					picking.hasRequest = true;
+					picking.requestX = _pickRequests[i].x;
+					picking.requestY = _pickRequests[i].y;
+				}
 				_pickRequests.erase(_pickRequests.begin() + static_cast<std::ptrdiff_t>(i));
 				return; // viewport ごとに高々 1 件(RequestPick が後勝ちで畳む)
 			}
@@ -449,17 +459,17 @@ namespace zen
 		std::erase_if(_pickResults, [viewportId](const PickResult& r) { return r.viewportId == viewportId; });
 	}
 
-	ViewportHistory& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
+	ViewState& RenderSystem::GetOrCreateViewState(const uint64_t viewportId)
 	{
 		const auto it{ _viewStates.find(viewportId) };
 		if (it != _viewStates.end())
 		{
 			return *it->second;
 		}
-		return *_viewStates.emplace(viewportId, std::make_unique<ViewportHistory>(*_device)).first->second;
+		return *_viewStates.emplace(viewportId, std::make_unique<ViewState>(*_device)).first->second;
 	}
 
-	ViewportHistory* RenderSystem::FindViewState(const uint64_t viewportId) noexcept
+	ViewState* RenderSystem::FindViewState(const uint64_t viewportId) noexcept
 	{
 		const auto it{ _viewStates.find(viewportId) };
 		return it != _viewStates.end() ? it->second.get() : nullptr;

@@ -7418,12 +7418,12 @@ namespace zen::test
 			MeshletCullPass cull{ *_device, *_shaders, *_psoCache };
 			VisBufferPass visBuffer{ *_device, *_shaders, *_psoCache };
 			VisBufferResolvePass resolve{ *_device, *_shaders, *_psoCache };
-			resolve.SetViewExposure(exposureStateSrvPlusOne, manualExposure);
 			RenderGraph graph{ *_device, *_pool };
 			const MeshletCullOutputs outputs{ cull.AddPasses(graph, scene, cullView) };
 			const VisBufferOutput vis{ visBuffer.AddPass(graph, 64, 64, scene, outputs, viewProj) };
 			const GBufferOutput gbuffer{ resolve.AddPass(graph, 64, 64, scene, outputs, vis, viewProj, cameraPos,
-				MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }) };
+				MaterialBufferRef{ .srvIndex = _device->GetSrvIndex(materialParams) }, 0.0f,
+				VisBufferResolveExposure{ exposureStateSrvPlusOne, manualExposure }) };
 			const Probe probe{ readCenter(graph, gbuffer) };
 			meshes.ReleaseMesh(handle);
 			return probe;

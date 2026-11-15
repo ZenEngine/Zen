@@ -4,8 +4,8 @@
 #include <ZnCore/Containers/Span.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnRenderer/ViewState.h>
 #include <cstdint>
-#include <optional>
 
 namespace zen
 {
@@ -21,6 +21,7 @@ namespace zen
 	* (シーン深度に depth EQUAL = 可視フラグメントのみ ID が残る。遮蔽物が非ピック対象でも
 	* 正しく「何もない」になる)。CsPickingExtract がカーソル位置の 1 texel を 4B バッファへ抽出し、
 	* readback リング(SDSM と同じ MaxFramesInFlight スロット)経由で N フレーム後に CPU が読む。
+	* **状態は持たない**: 要求と readback リングは view の状態(ViewState::PickingState)で、引数で受ける。
 	*
 	* CPU レイキャストではなく ID バッファ方式なのは、将来メッシュレット/GPU-driven 化しても
 	* 「per-instance の pickingId をラスタで書く」だけで互換が保てるため。フル解像度 ID ターゲットは
@@ -36,14 +37,9 @@ namespace zen
 		PickingPass(const PickingPass&) = delete;
 		PickingPass& operator=(const PickingPass&) = delete;
 
-		/** ピクセル座標でピックを要求する(最後の要求が勝つ。結果は TryConsumeResult で受け取る)。 */
-		void RequestPick(uint32_t x, uint32_t y);
-
-		/** 未処理のピック要求があるか(パイプラインが Picking リストの収集要否=DrawListMask を決める判定)。 */
-		[[nodiscard]] bool HasPendingPick() const noexcept { return _pending.has_value(); }
-
 		/**
-		* 要求があれば ID パス+抽出+readback コピーを graph へ積む(無ければ何もしない)。
+		* 要求(state.hasRequest)があれば消費して、ID パス+抽出+readback コピーを graph へ積む(無ければ何もしない)。
+		* 要求の座標は出力解像度(outputWidth × outputHeight)で、ここで内部解像度(view.Width × Height)へ写す。
 		* `packets` は Picking リスト(MeshFeature が pickingId 付き push で提出済み。graph フレームメモリ上)。
 		* `sceneDepth` は G-Buffer の深度(EQUAL テスト用)。view の FrameIndex でリングスロットを回す。
 		*
@@ -57,36 +53,22 @@ namespace zen
 		* 面は当たらず**線そのもの**に当たる(DCC のワイヤ表示のクリック選択)。sceneDepth は使わない
 		* (無効ハンドル可)。
 		*/
-		void AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
+		void AddPasses(RenderGraph& graph, ViewState::PickingState& state, uint32_t outputWidth, uint32_t outputHeight,
+			Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
 			RGTextureHandle visBuffer = {}, RGBufferHandle meshletVisibleList = {}, uint32_t meshletInstancesSrv = 0,
-			bool wireframeLines = false, uint32_t meshletMeshesSrv = 0);
+			bool wireframeLines = false, uint32_t meshletMeshesSrv = 0) const;
 
 		/**
 		* 完了したピック結果を取り出す(GPU 完了済み=提出から MaxFramesInFlight 後)。
 		* 取り出せたら true(outPickingId は 0 = 何もない、それ以外 = binder の採番 ID)。
 		*/
-		[[nodiscard]] bool TryConsumeResult(uint64_t currentFrameIndex, uint32_t& outPickingId);
+		[[nodiscard]] static bool TryConsumeResult(rhi::Device& device, ViewState::PickingState& state,
+			uint64_t currentFrameIndex, uint32_t& outPickingId);
 
 	private:
-		struct PendingPick final
-		{
-			uint32_t x{ 0 };
-			uint32_t y{ 0 };
-		};
-
-		/** readback リング 1 スロットの管理(提出フレームを記録し、N フレーム後に読む)。 */
-		struct InFlightSlot final
-		{
-			uint64_t frameIndex{ 0 };
-			bool armed{ false };
-		};
-
 		rhi::Device& _device;
 		rhi::PipelineHandle _idPipeline{};      // VsMeshPicking/PsMeshPicking(R32_Uint + depth EQUAL)
 		rhi::PipelineHandle _idWirePipeline{};  // 同シェーダのラインラスタ版(自前深度 Greater。ワイヤ表示用)
 		rhi::PipelineHandle _extractPipeline{}; // CsPickingExtract(1 texel → 4B バッファ)
-		rhi::BufferHandle _readback{};          // 4B × MaxFramesInFlight のリング(Readback ヒープ)
-		std::optional<PendingPick> _pending{};
-		InFlightSlot _inFlight[rhi::MaxFramesInFlight]{};
 	};
 }

@@ -2,7 +2,7 @@
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/LocalExposureParams.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <gtest/gtest.h>
 #include "TestGiScenes.h"
 

@@ -2,7 +2,7 @@
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/PostProcessView.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRhi/Rhi.h>
 #include <cmath>

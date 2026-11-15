@@ -20,14 +20,14 @@ namespace zen
 	* あって GPU リソースではないため)。カメラカット等の細粒度 invalidation フラグは、
 	* 消費者(呼び出し側)が出来た時に足す — 投機 API は持たない。
 	*/
-	class ZNRENDERER_API ViewportHistory final
+	class ZNRENDERER_API ViewState final
 	{
 	public:
-		explicit ViewportHistory(rhi::Device& device);
-		~ViewportHistory();
+		explicit ViewState(rhi::Device& device);
+		~ViewState();
 
-		ViewportHistory(const ViewportHistory&) = delete;
-		ViewportHistory& operator=(const ViewportHistory&) = delete;
+		ViewState(const ViewState&) = delete;
+		ViewState& operator=(const ViewState&) = delete;
 
 		//--- テンポラル履歴(HistoryTexture が物理 2 枚+パリティ+リサイズ時の無効化を管理)。 ---
 		HistoryTexture taaHistory;             // TAA 蓄積(TaaPass / TemporalAntiAliasingPass の色)
@@ -99,6 +99,39 @@ namespace zen
 			uint64_t frame{ 0 };
 		};
 		OcclusionProbeState occlusionProbe{};
+
+		//--- GPU ピッキング(エディタの view だけ)。要求と readback リングの持ち主。バッファの作り方と読み方は PickingPass。 ---
+		struct PickingState final
+		{
+			/** readback リング 1 スロット(提出フレームを記録し、MaxFramesInFlight 後に読む)。 */
+			struct InFlightSlot final
+			{
+				uint64_t frameIndex{ 0 };
+				bool armed{ false };
+			};
+			bool hasRequest{ false }; // 未処理の要求(最後の要求が勝つ)。次にこの view を描くときに PickingPass が消費する
+			uint32_t requestX{ 0 };   // **出力解像度**のピクセル座標(マウス)。内部解像度へは描くときに写す
+			uint32_t requestY{ 0 };
+			rhi::BufferHandle readback{}; // 4B × MaxFramesInFlight(Readback ヒープ。最初の要求で PickingPass が作る)
+			InFlightSlot inFlight[rhi::MaxFramesInFlight]{};
+		};
+		PickingState picking{};
+
+		/**
+		* 水面 forward(海 / 川)の不透明シーンコピー(屈折の背景 + 水厚)。永続 = SRV が安定して packet 定数に載る。
+		* 確保 / リサイズと書き込みは WaterRenderer(知識はそちら)、所有と寿命はここ(view ごと = 解像度が view で違う)。
+		*/
+		struct OceanSceneCopyState final
+		{
+			rhi::TextureHandle color{};   // R16G16B16A16_Float
+			rhi::TextureHandle depth{};   // R32_Float
+			uint32_t colorSrv{ 0xFFFFFFFFu };
+			uint32_t depthSrv{ 0xFFFFFFFFu };
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			bool written{ false };        // 1 回でも書いた(import 時の前状態を決める)
+		};
+		OceanSceneCopyState oceanSceneCopy{};
 
 		//--- ポストプロセス(Docs/Design/PostProcessRegistry.md §5)。 ---
 		/**

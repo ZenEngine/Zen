@@ -19,7 +19,7 @@ namespace zen
 	class RenderView;
 	class SkyLightFeature;
 	class SpotLightFeature;
-	class ViewportHistory;
+	class ViewState;
 	struct RenderPipelineDesc;
 
 	/** 実行分岐(view の表示モードから RenderPipeline::SelectBranch が 1 つ選ぶ)。 */
@@ -225,7 +225,7 @@ namespace zen
 	struct ZNRENDERER_API RenderFrame final
 	{
 		RenderFrame(const RenderPipelineDesc& settings, RenderGraph& graph,
-			const RenderScene* scene, RenderView& view, ViewportHistory& state, RenderBranch branch, uint64_t frameIndex);
+			const RenderScene* scene, RenderView& view, ViewState& state, RenderBranch branch, uint64_t frameIndex);
 
 		RenderFrame(const RenderFrame&) = delete;
 		RenderFrame& operator=(const RenderFrame&) = delete;
@@ -234,7 +234,7 @@ namespace zen
 		RenderGraph& graph;
 		const RenderScene* const scene;   // null = 空シーン(クリアのみ)
 		RenderView& view;
-		ViewportHistory& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
+		ViewState& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
 		MeshletScene* const meshletScene; // シーン寿命(RenderScene 所有)。null = scene 無し
 		const uint32_t width;             // 内部(レンダー)解像度 = view.Width()。シーンを描く全パスはこれで確保する
 		const uint32_t height;

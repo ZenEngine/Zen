@@ -201,11 +201,11 @@ namespace zen
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-		const float timeSeconds)
+		const float timeSeconds, const VisBufferResolveExposure& exposure)
 	{
 		const GBufferOutput output{ CreateTargets(graph, width, height, visBuffer) };
 		AddResolvePasses(graph, width, height, scene, cull, visBuffer, viewProj, cameraPos, materials, timeSeconds,
-			output, RGTextureHandle{});
+			output, RGTextureHandle{}, {}, exposure);
 		return output;
 	}
 
@@ -213,7 +213,8 @@ namespace zen
 		RenderGraph& graph, const uint32_t width, const uint32_t height,
 		const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 		const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-		const float timeSeconds, const GBufferOutput& target, const RGTextureHandle legacyMask, const Span<const RGTextureHandle> extraReads)
+		const float timeSeconds, const GBufferOutput& target, const RGTextureHandle legacyMask, const Span<const RGTextureHandle> extraReads,
+		const VisBufferResolveExposure& exposure)
 	{
 		const Span<const rhi::PipelineHandle> buckets{ scene.ResolveBuckets() };
 		// バケット数は quad エントリの 16bit 欄に収まる前提(実運用は数十〜数百)。超過分は分類 CS が対象外にする。
@@ -448,7 +449,7 @@ namespace zen
 			[device = &_device, buckets = Span<const rhi::PipelineHandle>{ bucketCopy.data(), bucketCopy.size() },
 				width, height, viewProj, cameraPos,
 				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
-				exposureStateSrvPlusOne = _exposureStateSrvPlusOne, manualExposure = _manualExposure, slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
+				exposureStateSrvPlusOne = exposure.stateSrvPlusOne, manualExposure = exposure.manual, slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
 				debugVertexNormal = GCVarDebugGBufferVertexNormal.Get() != 0,
 				twoSided = Span<const uint8_t>{ twoSidedCopy.data(), twoSidedCopy.size() }, windSrv = scene.FoliageWindSrv(),
 				impostorViews = scene.ImpostorViewsPerAxis()](

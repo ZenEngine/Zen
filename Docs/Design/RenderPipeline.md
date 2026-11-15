@@ -47,9 +47,10 @@ RenderPipeline::Render        … 実行順・分岐・値の流れが書いて�
    (`RenderPipeline` の非公開の実装 `RenderPipeline::Impl`。RenderPipeline.cpp)。パスを包むだけの層(旧ノード)は作らない。
 3. **つなぎはステップ**。パスをこのフレームの入力に結び付けるコード(CVar・ショーフラグの判定、入力の束ね、`RenderFrame` の読み書き)。
    持ち物が無ければ自由関数 `AddXxx(RenderFrame&, XxxPass&, 入力…)`(`Pipeline/PipelineSteps.h`)。
-4. **持ち物があるステップだけクラス**(`Pipeline/Renderers` の `XxxRenderer`。今は 11 個: GBuffer / Shadow / Picking / Lighting / Sky / Hair /
-   Water / DebugSpheres / PostProcess / SceneOverlay / EditorHud)。持ち物 = 3 つ以上のパス、PSO、または view 依存の状態
-   (保留中のピック要求・海のシーンコピー 等)。持ち物が無いもの・パス 1〜2 個で済むものは関数にする(パスは引数で受ける)。
+4. **持ち物があるステップだけクラス**(`Pipeline/Renderers` の `XxxRenderer`。今は 10 個: GBuffer / Shadow / Lighting / Sky / Hair /
+   Water / DebugSpheres / PostProcess / SceneOverlay / EditorHud)。持ち物 = 3 つ以上のパス、または PSO。
+   持ち物が無いもの・パス 1〜2 個で済むものは関数にする(パスは引数で受ける)。
+   **フレームをまたぐ view ごとの状態は持ち物にしない**(`ViewState` に置いて `frame.state` で受ける。§2-1-c)。
    公開されている設計では Frostbite の「永続レンダーモジュール」が同じ形(主流は状態を持たない関数で、クラスは持ち物があるときだけ。§3)。
    名前は `XxxRenderer`(機能ひとまとまりを描く持ち主。`XxxStep` / `XxxPasses` は検討して不採用)。置き場で見分ける:
    `Pipeline/Renderers` にあるものがステップのクラスで `RenderFrame` を受ける。機能フォルダにある `CascadedShadowRenderer` 等はパス(受けない)。
@@ -112,7 +113,7 @@ Private/Pipeline/
 | 準備 | Collect | `PrepareViewFeatures` | — | → sunTransmittance(地形 LOD もここ) | 全部 |
 | 準備 | VolumetricFog | `PrepareVolumetricFog` | — | *fogVolume* | Main / Debug |
 | 準備 | Water | `WaterRenderer::PrepareView` | *fogVolume* | (海洋 / 川の view 依存の更新) | Main / Debug |
-| 1 | Collect | `CollectDrawLists` | GBuffer / Shadow のメッシュレットのパス、Picking | → drawLists / internal.meshletShadow | 全部 |
+| 1 | Collect | `CollectDrawLists` | GBuffer / Shadow のメッシュレットのパス、ピック要求の有無(`frame.state.picking`) | → drawLists / internal.meshletShadow | 全部 |
 | 2 | Wireframe | `AddWireframe` | drawLists | → finalColor | Wireframe(この後は EditorHud だけ) |
 | 3 | GBuffer | `GBufferRenderer::AddPasses` | drawLists | → gbuffer / internal.meshletCull | Main / Debug(以下同じ) |
 | 4 | Shadow | `ShadowRenderer::AddPasses` | gbuffer(深度だけ) | → internal.shadowMaps | |
@@ -122,7 +123,7 @@ Private/Pipeline/
 | 8 | CloudShadow | `SkyRenderer::AddCloudShadowMap` | — | → internal.cloudShadow | |
 | 9 | Environment | `AddEnvironmentCapture` | ライティング PSO、internal.shadowMaps | (SkyLight / プローブの焼き込み) | |
 | 10 | Ssr | `AddSsr` | gbuffer, velocity | *ssr*(term / ran) | |
-| 11 | Picking | `PickingRenderer::AddPasses` | drawLists, gbuffer | (要求があるフレームだけ) | |
+| 11 | Picking | `AddPicking` | drawLists, gbuffer、要求 = `frame.state.picking` | (要求があるフレームだけ) | |
 | 12 | LightInputs | `ResolveLightInputs` | scene | → lightInputs | |
 | 13 | RayTracing | `ResolveProbeVolume` | — | → internal.probeVolume(RT シーンと GI ベイクは scene の準備 = `PrepareRayTracingScene`) | |
 | 14 | HairShadow | `AddHairShadows` | lightInputs | → internal.hairShadowMaps | |
@@ -161,7 +162,7 @@ Private/Pipeline/
 | 種類 | 所有者 | 捨てる契機 |
 |---|---|---|
 | シーン単位(マテリアル/メッシュレット GPU シーン/feature の永続資源) | `RenderScene`(feature 群) | シーン破棄 |
-| ビュー単位の履歴(TAA/SSR/雲/霧/DOF/Hi-Z の HistoryTexture・露出適応・PP 基底/解決結果) | `ViewportHistory`(RenderSystem が ViewportId で所有。**パイプラインと別キー**) | `DestroyViewState` のみ |
+| ビュー単位の履歴と状態(TAA/SSR/雲/霧/DOF/Hi-Z の HistoryTexture・露出適応・PP 基底/解決結果・ピックの要求と読み戻しのリング・水面の不透明シーンコピー) | `ViewState`(RenderSystem が ViewportId で所有。**パイプラインと別キー**) | `DestroyViewState` のみ |
 | 前フレーム視点行列・履歴世代 epoch | `ViewportContext::ViewHistory`(Engine。GPU 資源を持たない) | `InvalidateTemporalHistory()` が**唯一の口** |
 | フレームだけ(RenderFrame の blackboard・Render のローカル変数・RenderGraph の transient) | `RenderPipeline::Render` のスタック / RenderGraph | Render を抜けたら消える |
 | デバイス共有(PSO・シェーダバイトコード・サンプラ) | `PsoCache` / `ShaderLibrary` | RenderSystem 破棄 |
@@ -170,6 +171,29 @@ Private/Pipeline/
 
 無効化の口は `TemporalHistoryKey{frameIndex, epoch}` 1 つ(RenderView::HistoryKey / TemporalEpoch)。履歴を持つパスを足すときは
 HistoryTexture を使って key を渡すか、自前状態なら epoch 変化でリセットする。
+
+**パスとステップが持ってよい状態(2026-11-15 に整理)**。規則は 3 つ:
+
+1. **呼び出しの間で値を運ぶメンバを作らない**(setter で入れて後の `AddPass` が読む、`AddPasses` が覚えて次の関数が使う、の形)。
+   引数と戻り値にする。例: `VisBufferResolvePass` の露出は `VisBufferResolveExposure` を引数で、`SsrPass::AddPasses` は
+   `FrameOutput{term, colorHistory, rayArgs}` を返し、`AddSceneColorCapture` はその `colorHistory` を受ける。
+2. **フレームをまたぐ view ごとの状態は `ViewState`**(作り方と読み方の知識はパス、所有と寿命は view の状態)。
+   例: ピックの要求と読み戻しのリング(`ViewState::picking`。`PickingPass` は状態なし)、水面の不透明シーンコピー
+   (`ViewState::oceanSceneCopy`)、自動露出の適応状態。
+3. **生成時に決まって変わらないもの**(PSO・サンプラ・不変の表)はパスが持つ。状態とは数えない。
+
+今も残っている、規則 1・2 に当てはまるメンバ(パイプライン = 1 viewport 専属・描画は 1 スレッドなので、今の構成では不具合にならない。
+同じパイプラインを複数の view で使い回すか、view を並列に組むときに移す):
+
+| 種類 | どこ | 中身 |
+|---|---|---|
+| 設定を setter で入れて後の呼び出しが読む | `VisBufferSwRasterPass`(`SetWavePack` / `SetScanline` / `SetPartialTiles`)、`MeshletShadowPass`(`SetSwWavePack` / `SetSwScanline`)、`CascadedShadowRenderer` / `LocalShadowRenderer` / `FarTerrainShadowRenderer` の `_settings` | CVar から毎フレーム入れる核の選択・影の設定。消費者が定数を埋めるのにレンダラへ問い合わせる |
+| 検証用の出し入れ | `VisBufferSwRasterPass`(`SetTestCountersForTests` / `LastTileMarksForTests` / `SetForceClipPathForTests`)、`MeshletShadowPass`(`SetSwTestCountersForTests`) | テストだけが使う |
+| view ごとの永続状態がパスにある | `CascadedShadowRenderer`(SDSM の状態・カスケードの Hi-Z 履歴・クリップマップのキャッシュ)、`PathTracerPass::_viewState`、`AutoExposurePass::_histogram`、`MeshletStats`(読み戻しのリング) | 1 viewport 専属を前提にしている |
+| view の表をパスが自分で引く | `VolumetricFogPass::_views`、`VolumetricCloudsPass::_prevCameras` | viewId で引く。雲はシーン共有の状態(NDF・太陽グリッド・天候)も同じ実体にある |
+| デバイス寿命の資源を初回に作る | `SpdPass`(atomic / scratch)、`SsrPass`(ブルーノイズ)、`TonemapPass`(LUT・ACES の表)、`VolumetricCloudsPass`(ノイズ) | 内容は不変か設定で決まる。状態というより遅延初期化 |
+| 作業領域 | `DecalPass` の `std::vector` 群 | フレームごとの確保を避けるための使い回し |
+| 1 回だけのログの旗 | `DebugSpheresRenderer` / `ReflectionsPass` | 診断 |
 
 ### 2-1-d. 診断
 
@@ -376,7 +400,7 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
   Hi-Z mip0(半解像度)で行う(−18%)。走査の反復の大半は交点付近の全解像度の詰めで、ここを削ると当たるべきレイが外れる。
 - テスト: `SsrPassTest.QuadSharedRaysMatchPerPixelRaysOnRoughFloor`(共有でレイが 1/4・見た目の平均が変わらない)/
   `QuadSharingDoesNotCrossNearbyParallelSurfaces`(列の段差)/ `QuadSharingDoesNotCrossASingleCornerPixelSurface`(右下 1 画素の段差)。
-  レイ数は `SsrPass::LastRayArgs()` を読み戻す。
+  レイ数は `SsrPass::AddPasses` が返す `FrameOutput::rayArgs` を読み戻す。
 
 ### 2-1-k. 手続きスカイの IBL の焼き直し(2026-10-05)
 - `SkyLightFeature::CaptureFromSkyView`(SkyView LUT → キューブ → SH9 + GGX プリフィルタ)は**空の入力が変わったフレームだけ**焼く。
@@ -715,7 +739,7 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
   2. **Prefilter**: 15 タップ(Halton(2,3) を [−3, 3])の空間フィルタ。重み = 法線^512 × 深度 × 放射輝度(平均との差・分散) × 分散の係数。
   3. **ResolveTemporal**: 9×9 ガウスの局所統計で履歴を箱クリップ(幅 = (σ + |平均 − 8×8 平均|) × `r.SSR.Denoiser.TemporalStability` 0.7 × 1.4)、
      標本数 1/N で蓄積。次フレームの履歴 {法線, 粗さ}(RGBA16F)と深度(R32F)も書く(FFX はアプリが前フレームの G-Buffer を渡す。Zen は
-     `ViewportHistory` の `ssrMomentsHistory / ssrSurfaceHistory / ssrDepthHistory` で持つ)。出力の信頼度に §2-1-j と同じ粗さのフェードを掛ける。
+     `ViewState` の `ssrMomentsHistory / ssrSurfaceHistory / ssrDepthHistory` で持つ)。出力の信頼度に §2-1-j と同じ粗さのフェードを掛ける。
   定数は `ffx_denoiser_reflections_config.h` の値そのまま。
 - **Zen で変えた点(ミス = 標本なし)**: FFX はミスを環境マップで埋めるので全画素に放射輝度があるが、Zen のミスは {0, 信頼度 0}
   (合成でプローブ / 空へ落ちる層構造)。そのまま移すと平均・空間フィルタ・箱クリップが黒へ寄り、SSR 項の壁の明るさが半分以下になった
@@ -1005,7 +1029,7 @@ O3DE「Pass System」。
   `ctx.outputWidth/outputHeight` を使う。Exposure は内部解像度の SceneColor を測光する(両分岐で同じ入力)。
 - アップスケーラノードの契約: **AfterPostProcess 相・Main 分岐**で `Requires<SceneColor/SceneDepth/Velocity>` + `Produces<UpscaledColor>` +
   `ProvidesCapability<ITemporalJitterProvider>`、出力サイズは `ctx.outputWidth/outputHeight`。SceneColor を Modifies しない。
-- ピッキング: `RequestPick(x, y)` は出力解像度(マウス)座標。Picking ノードが描画時に内部解像度へ写す(ID バッファは内部解像度)。
+- ピッキング: `RenderSystem::RequestPick(viewportId, x, y)` は出力解像度(マウス)座標。要求は view の状態(`ViewState::picking`)に置かれ、`PickingPass` が描画時に内部解像度へ写す(ID バッファは内部解像度)。ピッキングを持たないパイプライン(ゲーム view)への要求は捨てる。
 - (旧: アップスケーラが `Modifies<SceneColor>` で出力解像度へ差し替える契約は 2026-09-22 に廃止。上記のとおり別成果で渡す。)
   BeforePostProcess でなく AfterPostProcess なのは、DOF/MB/Bloom の各パスが `view.Width()` = 内部解像度で確保するため
   (出力解像度ポストは将来課題。ポスト後の HDR を再構成する = ブルーム/ボケも蓄積対象になる)。
@@ -1067,7 +1091,7 @@ O3DE「Pass System」。
 
 - MaterialSystem の寿命モデル(ブロック解放/再利用/安定ハンドル。§2-1-a)。
 
-- 並列構築: パスとステップは view 依存の可変状態を持ち得るので 1 実体 = 直列の契約のまま。複数スレッドから別実体の Render を同時に呼ぶ検証は未。
+- 並列構築: パスの一部はまだ view 依存の可変状態を持つ(§2-1-c の表)ので 1 実体 = 直列の契約のまま。複数スレッドから別実体の Render を同時に呼ぶ検証は未。
 - アップスケーラプラグインの土台は済(ITemporalUpscaler / AaMode External / XeSS = §7)。
   残 = 反射マスク(任意)、出力解像度ポスト、FSR/DLSS。ビルド形態は Profile/Release が静的ライブラリなので、プラグインは同じ exe に
   リンクする別モジュール(DLL ロードは Debug のみ)。外部アップスケーラの登録はプロセスに 1 つ = 2 つ目が来たら選択の仕組みが要る。
@@ -1076,8 +1100,8 @@ O3DE「Pass System」。
   (b) パスの中身(PSO と描画ラムダ)を直接書いているもの(Lighting / Water / VolumetricFog / DebugSpheres)は `XxxPass` へ切り出す。
   (c) `AddEnvironmentCapture` は SDSM / スカイライト / 反射プローブという別々の仕事を 1 つの関数に抱えている。
   (d) `RenderFrame` の引数名が `ctx`(クラス)と `frame`(関数)で不揃い。ローカル変数名に旧い呼び名(`gbufferProduct` 等)が残る。
-- include は「ヘッダの宣言識別子 × TU の使用識別子」で削減済み(1,105 → 590 行。IWYU 相当のツールが無いため自作。メンバ経由でしか現れない ShaderLibrary/PsoCache/RenderView/ViewportHistory/RenderGraph は使用パターンで残す)。
+- include は「ヘッダの宣言識別子 × TU の使用識別子」で削減済み(1,105 → 590 行。IWYU 相当のツールが無いため自作。メンバ経由でしか現れない ShaderLibrary/PsoCache/RenderView/ViewState/RenderGraph は使用パターンで残す)。
 - 実機目視(エディタ viewport)は未。GPU テスト: FullPipelineStability / **RenderPipelineBranch(Wireframe/DebugView 分岐・
   同一フレームの複数 viewport を順序違いで・検証レイヤ 0)** / RenderPipelineOutputResolution / VolumetricFogPipeline / PostProcessPass /
-  MeshletVisBuffer / LocalExposurePipeline / SkyLightUnitsPipeline。構造のテスト: RenderPipelineStructure(ゲーム view がピック要求を受け付けないこと・
+  MeshletVisBuffer / LocalExposurePipeline / SkyLightUnitsPipeline。構造のテスト: RenderPipelineStructure(ゲーム view へのピック要求を残さないこと・エディタ view では view の状態へ置くこと・Blackboard・
   分岐の選択・外部アップスケーラの登録が 1 つであることと世代による作り直し)。

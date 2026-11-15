@@ -15,7 +15,7 @@ namespace zen
 	class RenderGraph;
 	class RenderScene;
 	class RenderView;
-	class ViewportHistory;
+	class ViewState;
 	class ShaderLibrary;
 
 	/** Render の副産物(テスト / 診断用。ハンドルは渡した graph の Execute までだけ有効)。 */
@@ -40,7 +40,7 @@ namespace zen
 	*
 	* Render は「準備済みの view(定数 upload 済み)+ scene」を受けて RenderGraph へパス群を積み、最終色を返す。
 	* view の準備(camera → RenderView・per-view 定数)は結線層(RenderViewport)の責務。
-	* テンポラル履歴は ViewportHistory(RenderSystem 所有・ViewportId 対応)が所有し、パイプライン再生成で失わない。
+	* テンポラル履歴は ViewState(RenderSystem 所有・ViewportId 対応)が所有し、パイプライン再生成で失わない。
 	*/
 	class ZNRENDERER_API RenderPipeline final
 	{
@@ -68,7 +68,7 @@ namespace zen
 		* hdrOutputColor(表示リニア)をそこへ返す(SDR 表示・置き換え表示では無効ハンドル)。HdrOutput.md §3。
 		*/
 		[[nodiscard]] RGTextureHandle Render(RenderGraph& graph, const RenderScene* scene,
-			RenderView& view, ViewportHistory& state, RGTextureHandle* outHdrOutputColor = nullptr,
+			RenderView& view, ViewState& state, RGTextureHandle* outHdrOutputColor = nullptr,
 			RenderPipelineDebugOutputs* outDebug = nullptr);
 
 		/** 生成時の設定(パスとステップが読む)。 */
@@ -85,10 +85,11 @@ namespace zen
 		[[nodiscard]] TemporalViewSetup ResolveTemporalViewSetup(const RenderViewSettings& settings,
 			const TemporalViewSetupRequest& request) const;
 
-		/** GPU ピックを要求する(editorOverlays 無効のパイプラインは no-op)。 */
-		void RequestPick(uint32_t x, uint32_t y);
-		/** 完了したピック結果を取り出す(true = outPickingId 有効。0 = 何もない)。 */
-		[[nodiscard]] bool TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId);
+		/**
+		* GPU ピッキングを積めるか(editorOverlays 有効のパイプラインだけ)。要求と結果の持ち主は view の状態
+		* (ViewState::picking)で、パイプラインは持たない。入口は RenderSystem::RequestPick / TryTakePickResult。
+		*/
+		[[nodiscard]] bool SupportsPicking() const noexcept { return _settings.editorOverlays; }
 
 		//--- 外部のテンポラルアップスケーラ(TemporalUpscaler.h)---
 

@@ -19,7 +19,7 @@ SSR の作り直し(モード 2・4)は後で入れる。
 |---|---|---|
 | ✓ | `r.Reflections.Mode`(0..4)・`r.Reflections.MaxDistance`(200 m)・`r.Reflections.MaxRoughness`(0.6) | `Pipeline/Nodes/ReflectionsNode.cpp`、`Lighting/ReflectionsPass.cpp` |
 | ✓ | `ReflectionsNode`(BeforeLighting 45)・`ReflectionsProduct`。Lighting は `ReflectionsProduct` を `SsrProduct` より優先。モード 1〜4 では `SsrNode` が退く。実行できない要求(モード 2・4 = 未実装、RT 非対応)は**従来 SSR へ落とし 1 回警告**(計画の「2 へ落とす」は 2 の実装後)。TLAS 未準備のフレームも従来へ | 同上・`SsrNode.cpp`・`LightingNode.cpp`・`RenderPipelineRecipe.cpp` |
-| ✓ | モード 3: 1 画素 1 本・VNDF(SSR と同じ方向・pdf)・`RtTraceClosest`。ヒット面は共有の照明(下)。空は SkyLight のソースキューブ(無ければ信頼度 0)。履歴は `ViewportHistory::reflectionsHistory`(モードごとに混ぜない) | `Passes/Reflections.slang` |
+| ✓ | モード 3: 1 画素 1 本・VNDF(SSR と同じ方向・pdf)・`RtTraceClosest`。ヒット面は共有の照明(下)。空は SkyLight のソースキューブ(無ければ信頼度 0)。履歴は `ViewState::reflectionsHistory`(モードごとに混ぜない) | `Passes/Reflections.slang` |
 | ✓ | resolve / テンポラルは SSR のものをそのまま使う(`SsrPass::AddResolveAndTemporal` に切り出し。SSR の挙動は不変) | `Lighting/SsrPass.cpp` |
 | ✓ | 共有の正典: ヒット面の照明 `ZnShaders.Scene.RtSurfaceLighting`(ProbeBake の `ShadeHit` を移設 = GI のベイクと同じ式)、レイ生成 `ZnShaders.Shading.ReflectionRay`(SSR から移設) | 既存の SSR・GI・RT のテスト 41 件が不変で通過 |
 | ✓ | **既存の不具合の修正**: 空も反射プローブも無いと環境 BRDF の LUT が渡らず、鏡面の環境光ごと 0 = SSR / RT の反射の層が黙って捨てられていた。反射の層があるときは LUT を渡す | `LightingNode.cpp` |
@@ -90,7 +90,7 @@ SSR の色(前フレームの、カメラへ向かう放射輝度)は反射方�
 - 新ノード `ReflectionsNode`(id `Reflections`): `BeforeLighting, 45`(ライト入力 30・TLAS / プローブ 40 の後、Lighting 50 の前)。モード 0 では何も積まない。
   モード 1〜4 では `SsrNode` が積まない(同じフレームに両方は走らない)。
 - `ReflectionsProduct` = resolve 後のテクスチャ(D2)。Lighting は `Optional<ReflectionsProduct>` を `SsrProduct` より優先して同じ引数(ssr)へ渡す。合成の式は変えない。
-- 色履歴(前フレーム HDR)は `ViewportHistory` の既存の実体を使い続ける。ただし capture は「直前の `AddPasses` が立てた内部状態」に依存している(§0)ので、
+- 色履歴(前フレーム HDR)は `ViewState` の既存の実体を使い続ける。ただし capture は「直前の `AddPasses` が立てた内部状態」に依存している(§0)ので、
   条件を変えるだけでは新経路から書けない。**Import はフレームに 1 回、SSR を使う経路の担当(モード 0 = `SsrPass`、モード 2・4 = `ReflectionsPass`)が行い、
   得た cur の RG ハンドルを `ReflectionsProduct`(モード 0 は `SsrProduct` の隣)に載せて PostProcess へ渡す**。capture はそのハンドルを引数で受け取る形へ直す
   (パスの「直前の呼び出し」に依存させない)。色履歴が無い初回 / リサイズのフレームは SSR のトレースだけが休み、**capture は行い、RT は動く**。
@@ -98,7 +98,7 @@ SSR の色(前フレームの、カメラへ向かう放射輝度)は反射方�
 - SSR のコードの共有: `HzbPass` と `ZnShaders.Shading.HiZTrace` はそのまま使い、レイの生成・分類・ヒットの記録への変換を共有の関数へ出す。
   `SsrPass::AddPasses` 全体は流用しない(履歴と resolve まで結合している)。水の独自 SSR は新しいレコードへ合わせない。
 - すべて **Graphics キュー**。TLAS・GI プール・ライトバッファは bindless の直読みで、RenderGraph はキュー間の依存を導けない(§0)。async 化は範囲外。
-- 履歴は view ごと(`ViewportHistory`)。モード・デノイザ設定の変更は履歴の世代を進める。同じ物理テクスチャを 1 つのグラフへ 2 回 Import しない。
+- 履歴は view ごと(`ViewState`)。モード・デノイザ設定の変更は履歴の世代を進める。同じ物理テクスチャを 1 つのグラフへ 2 回 Import しない。
 - 必要なシェーダ variant はビルド対象として列挙する(実行時に初見の PSO を作らない)。
 
 ### D4. ヒット面のマテリアル(DGI 実装計画 M1-3 と一体)

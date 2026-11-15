@@ -127,13 +127,13 @@ GPU の記録ではない)で渡せば、行列を使う全消費側を直さず
 - 今のフレームの自動露出はマテリアルを評価した結果(SceneColor)から求めるので、マテリアルからは**前フレームの確定値**を読む。初回・カメラカット・
   Manual への切替では Manual 値。ローカル露出は含まない(単一の値では相殺できない)。Tonemap は今のフレームの値を掛けるので、完全な相殺にはならない(近似と明記)。
 
-**O4 の実装(2026-10-09)**: 常駐の自動露出の状態バッファ(`ViewportHistory::autoExposure.exposure`。描画時点では前フレームの確定値)の SRV を渡し、
+**O4 の実装(2026-10-09)**: 常駐の自動露出の状態バッファ(`ViewState::autoExposure.exposure`。描画時点では前フレームの確定値)の SRV を渡し、
 `ResolveExposure`(Tonemap と同じ解決)で読む。宣言なしの bindless 読み = スプライト(EffectNode)・DebugSpheres と同じ扱い。
 - ラスタ・水・粒子: ビュー定数 `PerView.exposureStateSrvPlusOne`(0 = 無し。既定のゼロ初期化を「無し」にするため +1)と `manualExposure`(0 = 1)。
   ViewportRenderer が詰める(ポストプロセスを今フレームの設定で解決してから = リゾルブ・Tonemap と同じ設定)。
 - VisBuffer リゾルブ: リゾルブの定数(`VisBufferResolvePass::SetViewExposure`。GBufferNode が今フレームの設定から詰める)。
 - Manual の view は状態を使わない(状態バッファには前の Auto の値が残っている)。影の段・焼き・マスクは 1。
-- 初回・カメラカット(履歴世代が変わった)・適応のやり直し待ちは状態を使わず Manual の値(`ViewportHistory::AutoExposureStateUsableFor`。
+- 初回・カメラカット(履歴世代が変わった)・適応のやり直し待ちは状態を使わず Manual の値(`ViewState::AutoExposureStateUsableFor`。
   ビュー定数とリゾルブで同じ判定。やり直しはマテリアルより後の Exposure ノードで起きるので世代は自分で比べる)。
 - ラスタの push 定数(`MeshPushConstants`)は 128B(float3 の範囲 2 本 + 種 + 末尾の詰め物。cbuffer の総サイズを 16B の倍数に保つ約束)。
 

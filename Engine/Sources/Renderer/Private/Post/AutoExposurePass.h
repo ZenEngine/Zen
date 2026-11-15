@@ -2,7 +2,7 @@
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
-#include <ZnRenderer/ViewportHistory.h> // AutoExposureState(適応状態は view 状態が所有)
+#include <ZnRenderer/ViewState.h> // AutoExposureState(適応状態は view 状態が所有)
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 
@@ -39,7 +39,7 @@ namespace zen
 		* 設定は呼び出しごとに受け取る(パスは設定を持たない)。
 		*/
 		[[nodiscard]] RGBufferHandle AddPasses(RenderGraph& graph, RGTextureHandle sceneColorHdr,
-			ViewportHistory::AutoExposureState& viewState, const ExposureParams& settings, double timeSeconds);
+			ViewState::AutoExposureState& viewState, const ExposureParams& settings, double timeSeconds);
 
 	private:
 		rhi::Device& _device;
@@ -47,7 +47,7 @@ namespace zen
 		rhi::PipelineHandle _reducePipeline{};
 
 		// ヒストグラム(uint × 64。縮約 CS が読み取り後にゼロクリア=フレームを跨ぐ意味を持たないスクラッチ)。
-		// 露出状態バッファと適応タイマは view 状態(ViewportHistory::AutoExposureState)が所有する。
+		// 露出状態バッファと適応タイマは view 状態(ViewState::AutoExposureState)が所有する。
 		rhi::BufferHandle _histogram{};
 
 	};

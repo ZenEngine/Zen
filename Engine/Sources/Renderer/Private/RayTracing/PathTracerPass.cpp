@@ -45,7 +45,7 @@ namespace zen
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
 
-		ViewState& state{ _viewState }; // パイプライン = 1 viewport 専属なので単一
+		AccumulationState& state{ _viewState }; // パイプライン = 1 viewport 専属なので単一
 
 		// カメラが動いたら蓄積をリセットする(unjittered viewProj のビット比較。パストレーサ有効時は
 		// TAA ジッタが注入されない=静止カメラで完全一致する)。リサイズは HistoryTexture が自動検出。

@@ -7,7 +7,7 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/PointLightFeature.h>
@@ -517,7 +517,7 @@ namespace zen::test
 			viewSettings.showGrid = false;
 			view.SetSettings(viewSettings);
 			// 固定露出は view の基底(Override 付き)へ。解決は本来 ViewportRenderer がするが、ここは直接 Render するので手で組む。
-			ViewportHistory& viewState{ system.GetOrCreateViewState(1) };
+			ViewState& viewState{ system.GetOrCreateViewState(1) };
 			viewState.postProcessBase.Reset();
 			viewState.postProcessBase.Edit<ExposureParams>([](ExposureParams& e) { e.override_mode = true; e.mode = ExposureMode::Manual; });
 			viewState.postProcess.Reset();

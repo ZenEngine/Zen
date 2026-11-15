@@ -1,10 +1,10 @@
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRhi/Rhi.h>
 
 namespace zen
 {
 	// steadyAccess は各パスの消費形態に一致させる(旧: パス内メンバの初期化子と同値)。
-	ViewportHistory::ViewportHistory(rhi::Device& device)
+	ViewState::ViewState(rhi::Device& device)
 		: taaHistory{ device, u8"TaaHistory" }
 		, taaAccumulationHistory{ device, u8"TaaAccumulationHistory", rhi::PipelineAccess::SrvCompute }
 		, cloudsHistory{ device, u8"CloudHistory", rhi::PipelineAccess::SrvPixel }
@@ -24,7 +24,7 @@ namespace zen
 	{
 	}
 
-	void ViewportHistory::ResetAutoExposureIfEpochChanged(const uint32_t epoch)
+	void ViewState::ResetAutoExposureIfEpochChanged(const uint32_t epoch)
 	{
 		if (autoExposure.epoch == epoch)
 		{
@@ -36,10 +36,13 @@ namespace zen
 		autoExposure.resetAdaptation = true;
 	}
 
-	ViewportHistory::~ViewportHistory()
+	ViewState::~ViewState()
 	{
 		// 遅延生成バッファの回収(rhi の遅延解放=フェンス完了待ちに乗るためインフライトでも安全)。
 		if (autoExposure.exposure.IsValid()) { _device.DestroyBuffer(autoExposure.exposure); }
 		if (occlusionProbe.readback.IsValid()) { _device.DestroyBuffer(occlusionProbe.readback); }
+		if (picking.readback.IsValid()) { _device.DestroyBuffer(picking.readback); }
+		if (oceanSceneCopy.color.IsValid()) { _device.DestroyTexture(oceanSceneCopy.color); }
+		if (oceanSceneCopy.depth.IsValid()) { _device.DestroyTexture(oceanSceneCopy.depth); }
 	}
 }

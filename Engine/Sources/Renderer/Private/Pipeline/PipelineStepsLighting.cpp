@@ -23,7 +23,7 @@
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/SubsurfaceProfileBuffer.h>
-#include <ZnRenderer/ViewportHistory.h> // frame.state(SSR / 反射の履歴・常駐の露出状態)
+#include <ZnRenderer/ViewState.h> // frame.state(SSR / 反射の履歴・常駐の露出状態)
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -166,9 +166,16 @@ namespace zen
 		const SsrDenoiserHistories denoiser{ &frame.state.ssrMomentsHistory, &frame.state.ssrSurfaceHistory, &frame.state.ssrDepthHistory };
 		SsrResult result{};
 		result.ran = true;
-		result.term = pass.AddPasses(frame.graph, frame.view, inputs, frame.width, frame.height,
-			frame.state.ssrColorHistory, frame.state.ssrHistory, denoiser);
+		const SsrPass::FrameOutput output{ pass.AddPasses(frame.graph, frame.view, inputs, frame.width, frame.height,
+			frame.state.ssrColorHistory, frame.state.ssrHistory, denoiser) };
+		result.term = output.term;
+		result.colorHistory = output.colorHistory;
 		return result;
+	}
+
+	void AddSsrColorCapture(RenderFrame& frame, const SsrPass& pass, const SsrResult& ssr)
+	{
+		pass.AddSceneColorCapture(frame.graph, frame.blackboard.Get<FrameSceneColor>().color, frame.width, frame.height, ssr.colorHistory);
 	}
 
 	RGTextureHandle AddRtReflections(RenderFrame& frame, ReflectionsPass& pass, const ReflectionsMode effectiveMode)

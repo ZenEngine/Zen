@@ -42,7 +42,7 @@ namespace zen
 		historyDesc.height = height;
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。ViewportHistory)が所有
+		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。ViewState)が所有
 		const HistoryTextureHandles handles{ history.Import(graph, historyDesc, view.HistoryKey()) };
 
 		struct TaaPassData

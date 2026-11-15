@@ -165,23 +165,23 @@ namespace zen
 		_denoiseResolveTemporalPipeline = makeDenoisePipeline("CsSsrDenoiseResolveTemporal", u8"SsrDenoiseResolveTemporalPipeline");
 	}
 
-	RGTextureHandle SsrPass::AddPasses(RenderGraph& graph, const RenderView& view,
+	SsrPass::FrameOutput SsrPass::AddPasses(RenderGraph& graph, const RenderView& view,
 		const SsrInputs& inputs, const uint32_t width, const uint32_t height,
 		HistoryTexture& colorHistory, HistoryTexture& ssrHistory, const SsrDenoiserHistories& denoiser)
 	{
-		_lastRayArgs = {};
+		FrameOutput output{};
 		// 色履歴(前フレーム最終 HDR)。cur はフレーム末の AddSceneColorCapture が必ず書く契約。
 		rhi::TextureDesc colorDesc{};
 		colorDesc.width = width;
 		colorDesc.height = height;
 		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		colorDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		_frameColorHistory = colorHistory.Import(graph, colorDesc, view.HistoryKey());
-		_colorHistoryImported = true;
+		output.colorHistory = colorHistory.Import(graph, colorDesc, view.HistoryKey());
+		const HistoryTextureHandles& frameColorHistory{ output.colorHistory };
 
-		if (!_frameColorHistory.valid)
+		if (!frameColorHistory.valid)
 		{
-			return RGTextureHandle{}; // 前フレーム色が無い(初回/リサイズ)= 今フレームは SSR なし
+			return output; // 前フレーム色が無い(初回/リサイズ)= 今フレームは SSR なし(term は無効のまま)
 		}
 
 		// ---- 定数の共通部(SRV/UAV index は execute で確定)。 ----
@@ -304,7 +304,7 @@ namespace zen
 		const RGBufferHandle rayArgs{ graph.CreateBuffer(u8"SsrRayArgs",
 			RawBufferDesc(16, rhi::BufferUsage::UnorderedAccess | rhi::BufferUsage::ShaderResource | rhi::BufferUsage::Indirect
 				| rhi::BufferUsage::CopySrc)) };
-		_lastRayArgs = rayArgs;
+		output.rayArgs = rayArgs;
 		struct RayArgsPassData
 		{
 			RGBufferWriteAccess rayArgs{};
@@ -427,7 +427,7 @@ namespace zen
 				data.hzb = builder.Read(graph.CreateSRV(hzb));
 				data.intersect = builder.ReadWrite(graph.CreateUAV(intersect)); // 部分更新(分類が空にした画素はそのまま)
 				data.hitWorld = builder.ReadWrite(graph.CreateUAV(hitWorld));  // 部分更新(信頼度 0 の画素は読まれない)
-				data.prevColor = builder.Read(graph.CreateSRV(_frameColorHistory.prev));
+				data.prevColor = builder.Read(graph.CreateSRV(frameColorHistory.prev));
 				if (inputs.velocity.IsValid())
 				{
 					data.velocity = builder.Read(graph.CreateSRV(inputs.velocity));
@@ -461,9 +461,11 @@ namespace zen
 
 		if (useDenoiser)
 		{
-			return AddDenoiser(graph, view, inputs, intersect, hitWorld, width, height, denoiserFrame, base.maxRoughness);
+			output.term = AddDenoiser(graph, view, inputs, intersect, hitWorld, width, height, denoiserFrame, base.maxRoughness);
+			return output;
 		}
-		return AddResolveAndTemporal(graph, view, inputs, intersect, hitWorld, width, height, ssrHistory, base.maxRoughness);
+		output.term = AddResolveAndTemporal(graph, view, inputs, intersect, hitWorld, width, height, ssrHistory, base.maxRoughness);
+		return output;
 	}
 
 	RGTextureHandle SsrPass::AddDenoiser(RenderGraph& graph, const RenderView& view,
@@ -748,10 +750,9 @@ namespace zen
 	}
 
 	void SsrPass::AddSceneColorCapture(RenderGraph& graph, const RGTextureHandle sceneColor,
-		const uint32_t width, const uint32_t height, HistoryTexture&)
+		const uint32_t width, const uint32_t height, const HistoryTextureHandles& colorHistory) const
 	{
-		ZEN_EXPECTS(_colorHistoryImported); // AddPasses と同一グラフで対になっている前提
-		_colorHistoryImported = false;
+		ZEN_EXPECTS(colorHistory.cur.IsValid()); // 同じグラフの AddPasses が返した import 結果を渡す前提
 
 		struct CapturePassData
 		{
@@ -764,7 +765,7 @@ namespace zen
 			[&](ComputePassBuilder& builder, CapturePassData& data)
 			{
 				data.source = builder.Read(graph.CreateSRV(sceneColor));
-				data.output = builder.Write(graph.CreateUAV(_frameColorHistory.cur));
+				data.output = builder.Write(graph.CreateUAV(colorHistory.cur));
 			},
 			[device = &_device, pipeline = _copyColorPipeline, width, height, groupsX, groupsY](
 				const RenderGraphRegistry& registry, const CapturePassData& data, rhi::CommandContext& ctx)

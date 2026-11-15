@@ -48,39 +48,40 @@ namespace zen
 		csDesc.debugName = u8"PickingExtractPipeline";
 		_extractPipeline = psoCache.GetOrCreate(csDesc);
 
-		// readback リング(4B × MaxFramesInFlight。スロット = frameIndex % N。SDSM と同じ規約)。
-		rhi::BufferDesc readbackDesc{};
-		readbackDesc.sizeInBytes = 4ull * rhi::MaxFramesInFlight;
-		readbackDesc.usage = rhi::BufferUsage::CopyDst;
-		readbackDesc.memory = rhi::MemoryAccess::Readback;
-		readbackDesc.debugName = u8"PickingReadback";
-		_readback = device.CreateBuffer(readbackDesc);
 	}
 
-	PickingPass::~PickingPass()
-	{
-		if (_readback.IsValid()) { _device.DestroyBuffer(_readback); }
-	}
+	PickingPass::~PickingPass() = default;
 
-	void PickingPass::RequestPick(uint32_t x, uint32_t y)
-	{
-		_pending = PendingPick{ x, y };
-	}
-
-	void PickingPass::AddPasses(RenderGraph& graph, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
+	void PickingPass::AddPasses(RenderGraph& graph, ViewState::PickingState& state, const uint32_t outputWidth,
+		const uint32_t outputHeight, Span<const DrawPacket> packets, RGTextureHandle sceneDepth, RenderView& view,
 		const RGTextureHandle visBuffer, const RGBufferHandle meshletVisibleList, const uint32_t meshletInstancesSrv,
-		const bool wireframeLines, const uint32_t meshletMeshesSrv)
+		const bool wireframeLines, const uint32_t meshletMeshesSrv) const
 	{
-		if (!_pending.has_value())
+		if (!state.hasRequest)
 		{
 			return; // 要求なし = パスを積まない(オンデマンド)
 		}
+		state.hasRequest = false;
 		const uint32_t width{ view.Width() };
 		const uint32_t height{ view.Height() };
 		const uint64_t frameIndex{ view.FrameIndex() };
-		const uint32_t pickX{ (std::min)(_pending->x, width > 0 ? width - 1 : 0u) };
-		const uint32_t pickY{ (std::min)(_pending->y, height > 0 ? height - 1 : 0u) };
-		_pending.reset();
+		// 出力解像度のピクセル → 内部解像度のピクセル(ID バッファは内部解像度で描く)。
+		const uint32_t requestX{ outputWidth > 0
+			? static_cast<uint32_t>((static_cast<uint64_t>(state.requestX) * width) / outputWidth) : state.requestX };
+		const uint32_t requestY{ outputHeight > 0
+			? static_cast<uint32_t>((static_cast<uint64_t>(state.requestY) * height) / outputHeight) : state.requestY };
+		const uint32_t pickX{ (std::min)(requestX, width > 0 ? width - 1 : 0u) };
+		const uint32_t pickY{ (std::min)(requestY, height > 0 ? height - 1 : 0u) };
+		if (!state.readback.IsValid())
+		{
+			// readback リング(4B × MaxFramesInFlight。スロット = frameIndex % N。SDSM と同じ規約)。持ち主は view の状態。
+			rhi::BufferDesc readbackDesc{};
+			readbackDesc.sizeInBytes = 4ull * rhi::MaxFramesInFlight;
+			readbackDesc.usage = rhi::BufferUsage::CopyDst;
+			readbackDesc.memory = rhi::MemoryAccess::Readback;
+			readbackDesc.debugName = u8"PickingReadback";
+			state.readback = _device.CreateBuffer(readbackDesc);
+		}
 
 		// ---- ID ターゲット(R32_Uint、クリア 0 = 何もない)。 ----
 		rhi::TextureDesc idDesc{};
@@ -201,27 +202,32 @@ namespace zen
 				passData.buffer = builder.Read(extractBuffer, rhi::PipelineAccess::CopySrc);
 				builder.SideEffect(); // 出力(readback バッファ)はグラフ外リソース
 			},
-			[readback = _readback, slotOffset = (frameIndex % rhi::MaxFramesInFlight) * 4ull](
+			[readback = state.readback, slotOffset = (frameIndex % rhi::MaxFramesInFlight) * 4ull](
 				const RenderGraphRegistry& registry, const ReadbackPassData& passData, rhi::CommandContext& commandContext)
 			{
 				commandContext.CopyBuffer(readback, slotOffset, registry.GetBuffer(passData.buffer), 0, 4);
 			});
 
-		InFlightSlot& slot{ _inFlight[frameIndex % rhi::MaxFramesInFlight] };
+		ViewState::PickingState::InFlightSlot& slot{ state.inFlight[frameIndex % rhi::MaxFramesInFlight] };
 		slot.frameIndex = frameIndex;
 		slot.armed = true;
 	}
 
-	bool PickingPass::TryConsumeResult(uint64_t currentFrameIndex, uint32_t& outPickingId)
+	bool PickingPass::TryConsumeResult(rhi::Device& device, ViewState::PickingState& state,
+		const uint64_t currentFrameIndex, uint32_t& outPickingId)
 	{
-		const void* mapped{ _device.GetMappedAddress(_readback) };
+		if (!state.readback.IsValid())
+		{
+			return false; // まだ 1 回も要求されていない
+		}
+		const void* mapped{ device.GetMappedAddress(state.readback) };
 		if (mapped == nullptr)
 		{
 			return false;
 		}
 		for (uint32_t slotIndex = 0; slotIndex < rhi::MaxFramesInFlight; ++slotIndex)
 		{
-			InFlightSlot& slot{ _inFlight[slotIndex] };
+			ViewState::PickingState::InFlightSlot& slot{ state.inFlight[slotIndex] };
 			// 提出から MaxFramesInFlight 経過 = BeginFrame がそのフレームの GPU 完了を待機済み(SDSM と同じ根拠)。
 			if (slot.armed && currentFrameIndex >= slot.frameIndex + rhi::MaxFramesInFlight)
 			{

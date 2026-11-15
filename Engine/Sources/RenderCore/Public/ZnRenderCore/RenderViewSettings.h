@@ -80,7 +80,7 @@ namespace zen
 	* 残りの機能をそれに揃えたもの。4 分割で「左は SSR あり・右は無し」の並置比較ができる。
 	*
 	* ここに無い機能は**既に per-view が真実**なので足していない:
-	*  - 露出(自動/固定)= ポストプロセスの基底(ViewportHistory.postProcessBase の ExposureParams)/ グリッド・アイコン・軸ナビ = show* の bool
+	*  - 露出(自動/固定)= ポストプロセスの基底(ViewState.postProcessBase の ExposureParams)/ グリッド・アイコン・軸ナビ = show* の bool
 	*  - トーンマップの素通し = ViewMode::SceneColorHdr(露出のみの生 HDR)が同じ絵を出す
 	*/
 	enum class ShowFlags : uint32_t

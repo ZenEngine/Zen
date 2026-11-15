@@ -121,7 +121,7 @@ Zen は Settings と Renderer の対応付け、非 POD の設定型を許す点
 | Bloom は `Renderer/Private/Post/BloomPass.h` のパス所有設定 | View ごとの設定を `AddPass` 引数で渡す形へ変更 |
 | AutoExposure の大半はパス設定、補正値は `OutputNode::ResolveExposure` が CVar から取得 | 補正・測光・適応設定を解決済み入力へ集約 |
 | `ViewportContext::CapturedView` を同期点で確定 | 同じ同期点で PP を解決し、描画中はそのコピーだけを読む |
-| `ViewportHistory` は View ごとに DOF 履歴・露出状態等を所有 | 履歴の所有者は維持。SettingsSet に履歴を入れない |
+| `ViewState` は View ごとに DOF 履歴・露出状態等を所有 | 履歴の所有者は維持。SettingsSet に履歴を入れない |
 | Pipeline の Recipe / 宣言 / compile が既に存在 | PP 専用の別パイプライングラフを新設しない |
 
 表のパスは `Engine/Sources/` からの相対パス。
@@ -355,7 +355,7 @@ Settings 実体は適切に構築された型付きオブジェクトで、参�
 結線時に ready な描画用資源を解決し、その世代を使用終了まで保持する。
 描画 Pass オブジェクトへの参照も技術的には保持できるが、可変な Pass を Volume の補間対象にはしない。
 Effect の登録情報が Settings の型と renderer/node factory を対応付け、Pipeline/renderer が Pass/PSO を所有する。
-View ごとの履歴は既存 ViewportHistory 側に保持する。必要な Pass/サービス間連携は型付き context/capability で渡す。
+View ごとの履歴は既存 ViewState 側に保持する。必要な Pass/サービス間連携は型付き context/capability で渡す。
 設定と renderer を一組として参照できる構造は許すが、SettingsSet の clone が Pass/PSO まで複製する意味にはしない。
 
 連続領域への配置自体は POD を要求しない。非 POD を配置するなら正しい構築・コピー/移動・破棄と alignment を管理する。
@@ -374,7 +374,7 @@ AA/upscaler の選択、解像度、照明等の全 Renderer 設定をこの変�
 | フレームで共通の品質・開発用操作 | 全 View の入力確定前に一度取得。View ごとの解決には同じ不変データを渡す |
 | 描画する PP の値 | `PostProcessSnapshot`。登録された型ごとの最終値と小さな実行制限 metadata |
 | ViewMode / ShowFlags / editor 表示 | `RenderViewSettings` に残す。ShowFlags は PP の実行制限を確定する入力にも使う |
-| 時間的な履歴・適応済み露出 | `ViewportHistory`。設定 Snapshot に入れない |
+| 時間的な履歴・適応済み露出 | `ViewState`。設定 Snapshot に入れない |
 | PSO / shader / ACES の不変表 | Pass / Pipeline。設定を変えても再生成を要求しない |
 
 `RenderViewSettings.exposure / depthOfField / motionBlur` は全呼出側の移行後に削除する。

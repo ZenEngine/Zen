@@ -756,7 +756,7 @@ namespace zen
 				// 半透明のみのインスタンス(海洋ノード等)は提出しない: 深度を書かないので EQUAL 再ラスタでは
 				// 1 ピクセルも通らず、129 描画 × 8 万頂点が毎ピックで無駄になるだけ(TranslucencyPass.md の残課題)。
 				// ワイヤフレーム表示は線そのものを ID ラインラスタ+自前深度で当てる(深度 EQUAL を使わない)ので、
-				// 線を描くインスタンスはすべて選べる(PickingRenderer::AddWireframePickPasses)。
+				// 線を描くインスタンスはすべて選べる(AddWireframe が積む PickingPass)。
 				if (wantPicking && instance.pickingId != 0 && !gbufferByMeshletPath && (wantWireframe || anyOpaqueSubMesh))
 				{
 					PickingPushConstants push{};

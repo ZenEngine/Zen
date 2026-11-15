@@ -9,7 +9,6 @@
 #include "../../Post/MotionBlurPass.h"
 #include "../../Post/SeparateTranslucencyCompositePass.h"
 #include "../../Post/VelocityPass.h"
-#include "../../Lighting/SsrPass.h"
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
@@ -25,7 +24,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnCore/Containers/Span.h>
 #include <cstdint>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 
 namespace zen
 {
@@ -43,7 +42,7 @@ namespace zen
 
 	}
 
-	RGTextureHandle PostProcessRenderer::AddPasses(RenderFrame& ctx, VelocityPass& velocityPassRef, SsrPass* const ssrColorCapture,
+	RGTextureHandle PostProcessRenderer::AddPasses(RenderFrame& ctx, VelocityPass& velocityPassRef,
 		const RGTextureHandle separateTranslucency)
 	{
 		const bool pathTracerActive{ ctx.blackboard.Get<FrameSceneColor>().pathTraced };
@@ -64,13 +63,6 @@ namespace zen
 		MeshletVelocityDraw meshletVelocityDraw{ meshletCullProduct.velocityDraw };
 
 		// ---- TAA は直前の AddTaa。ここは TAA 後の HDR を受け取る。 ----
-
-		// ---- SSR の色履歴(翌フレームの反射ソース): TAA 後・**Bloom 前**の HDR を取る。Bloom 後だと反射に
-		//      乗ったブルームが翌フレームの Bloom で再びにじみ、反射面でエネルギーが二重加算される。 ----
-		if (ssrColorCapture != nullptr)
-		{
-			ssrColorCapture->AddSceneColorCapture(graph, sceneColor, ctx.width, ctx.height, ctx.state.ssrColorHistory);
-		}
 
 		// ---- Bloom のピラミッド(r.Bloom.Async): DOF/モーションブラーと**重ねる**ため、DOF 前の HDR から compute キューで先に積む。
 		//      入力がボケ前になる(旧: DOF 後 = ボケた輝点にもブルーム)が、しきい値なし低強度合成では差が見えない。

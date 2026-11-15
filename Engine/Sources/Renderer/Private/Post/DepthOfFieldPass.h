@@ -26,7 +26,7 @@ namespace zen
 		RGTextureHandle thinLayer{};
 		/** velocity(RG16F UV 差。任意)。テンポラル蓄積の再投影に使う(無効 = カメラ再投影のみ)。 */
 		RGTextureHandle velocity{};
-		/** far/near 層の履歴(任意。両方 non-null でテンポラル蓄積が有効)。ViewportHistory が所有。 */
+		/** far/near 層の履歴(任意。両方 non-null でテンポラル蓄積が有効)。ViewState が所有。 */
 		HistoryTexture* farHistory{ nullptr };
 		HistoryTexture* nearHistory{ nullptr };
 	};

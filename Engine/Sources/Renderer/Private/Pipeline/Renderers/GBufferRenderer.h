@@ -12,7 +12,7 @@ namespace zen
 	class MeshletCullPass;
 	class MeshletStats;
 	class RenderGraph;
-	class ViewportHistory;
+	class ViewState;
 	class VisBufferPass;
 	class VisBufferSwRasterPass;
 	class VisBufferResolvePass;
@@ -39,7 +39,7 @@ namespace zen
 
 	private:
 		/** occlusion 判定の集計(256B)を readback して 1 行ログする(occlusionDebug 時のみ)。 */
-		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state);
+		void AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewState& state);
 		/** 明示要求された Lit フレームだけを変換せず読み戻す診断。通常描画では何も確保しない。 */
 		void AddRawDump(RenderFrame& ctx, const GBufferOutput& gbuffer, RGTextureHandle visBuffer,
 			const MeshletCullOutputs& cull, const MeshletCullViewParams* cullView);

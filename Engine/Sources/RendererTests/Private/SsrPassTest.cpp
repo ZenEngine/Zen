@@ -298,7 +298,7 @@ namespace zen::test
 				}
 
 				SsrPass ssr{ *_device, *_shaders, *_psoCache };
-				// 履歴は view 状態(ViewportHistory)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
+				// 履歴は view 状態(ViewState)所有の設計 — テストではフレームを跨ぐ実体をここで持つ。
 				HistoryTexture colorHistory{ *_device, u8"SsrColorHistory", rhi::PipelineAccess::SrvCompute };
 				HistoryTexture ssrHistory{ *_device, u8"SsrHistory", rhi::PipelineAccess::SrvCompute };
 				HistoryTexture momentsHistory{ *_device, u8"SsrMomentsHistory", rhi::PipelineAccess::SrvCompute };
@@ -337,13 +337,14 @@ namespace zen::test
 						importInput(u8"SsrTestRm", rmTex) };
 					const RGTextureHandle colorHandle{ importInput(u8"SsrTestColor", colorTex) };
 
-					const RGTextureHandle term{ ssr.AddPasses(graph, view, inputs, size, size, colorHistory, ssrHistory,
+					const SsrPass::FrameOutput ssrOutput{ ssr.AddPasses(graph, view, inputs, size, size, colorHistory, ssrHistory,
 						scene.denoiser ? denoiserHistories : SsrDenoiserHistories{}) };
+					const RGTextureHandle term{ ssrOutput.term };
 					if (frame == 0)
 					{
 						EXPECT_FALSE(term.IsValid()) << "初回は前フレーム色が無い = SSR term なし";
 					}
-					ssr.AddSceneColorCapture(graph, colorHandle, size, size, colorHistory); // AddPasses と対(履歴 cur の書き込み契約)
+					ssr.AddSceneColorCapture(graph, colorHandle, size, size, ssrOutput.colorHistory); // AddPasses と対(履歴 cur の書き込み契約)
 
 					if (term.IsValid() && frame == 2)
 					{
@@ -368,7 +369,7 @@ namespace zen::test
 						termValid = true;
 
 						// トレースしたレイの本数(分類が積んだ一覧の長さ)。
-						const RGBufferHandle rayArgs{ ssr.LastRayArgs() };
+						const RGBufferHandle rayArgs{ ssrOutput.rayArgs };
 						const RGBufferHandle rayReadbackHandle{ graph.ImportBuffer(u8"SsrTestRayReadback", rayReadback,
 							rhi::BufferDesc{ .sizeInBytes = 16, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
 							rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };

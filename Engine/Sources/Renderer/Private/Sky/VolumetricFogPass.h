@@ -8,11 +8,11 @@ namespace zen
 {
 	class ShaderLibrary;
 	class PsoCache;
-	class ViewportHistory;
+	class ViewState;
 
 	/**
-	* Volumetric Fog(froxel 型)のリソース保持(Docs/Design/VolumetricFog.md)。PSO と、ビュー(ViewportHistory)ごとの
-	* 永続「積分済みボリューム」(水パス等が bindless の安定 SRV で読むため永続。履歴は ViewportHistory::fogHistory)。
+	* Volumetric Fog(froxel 型)のリソース保持(Docs/Design/VolumetricFog.md)。PSO と、ビュー(ViewState)ごとの
+	* 永続「積分済みボリューム」(水パス等が bindless の安定 SRV で読むため永続。履歴は ViewState::fogHistory)。
 	* グラフのパス構築は RenderPipeline::AddVolumetricFogPasses が行う(シャドウ/クラスタの Read 宣言と
 	* LightingPassConstants の充填を遅延/水パスと同じ helper で共有するため)。
 	*/
@@ -30,11 +30,11 @@ namespace zen
 		VolumetricFogPass& operator=(const VolumetricFogPass&) = delete;
 
 		/** ビューの永続リソース(積分済みボリューム)を確保/リサイズし、その安定 SRV を返す(フレーム頭に呼ぶ)。 */
-		[[nodiscard]] uint32_t PrepareView(const ViewportHistory& state, uint32_t width, uint32_t height);
-		[[nodiscard]] rhi::TextureHandle IntegratedTexture(const ViewportHistory& state) const noexcept;
+		[[nodiscard]] uint32_t PrepareView(const ViewState& state, uint32_t width, uint32_t height);
+		[[nodiscard]] rhi::TextureHandle IntegratedTexture(const ViewState& state) const noexcept;
 		/** 積分済みボリュームが一度でも書かれたか(import の現在状態の決定用)。 */
-		[[nodiscard]] bool IntegratedWritten(const ViewportHistory& state) const noexcept;
-		void MarkIntegratedWritten(const ViewportHistory& state) noexcept;
+		[[nodiscard]] bool IntegratedWritten(const ViewState& state) const noexcept;
+		void MarkIntegratedWritten(const ViewState& state) noexcept;
 
 		[[nodiscard]] rhi::PipelineHandle InjectPipeline() const noexcept { return _inject; }
 		[[nodiscard]] rhi::PipelineHandle ScatterPipeline() const noexcept { return _scatter; }
@@ -47,15 +47,15 @@ namespace zen
 	private:
 		struct ViewResources final
 		{
-			const ViewportHistory* key{ nullptr };
+			const ViewState* key{ nullptr };
 			rhi::TextureHandle integrated{};
 			uint32_t srv{ 0xFFFFFFFFu };
 			uint32_t gridX{ 0 };
 			uint32_t gridY{ 0 };
 			bool written{ false };
 		};
-		[[nodiscard]] ViewResources* Find(const ViewportHistory& state) noexcept;
-		[[nodiscard]] const ViewResources* Find(const ViewportHistory& state) const noexcept;
+		[[nodiscard]] ViewResources* Find(const ViewState& state) noexcept;
+		[[nodiscard]] const ViewResources* Find(const ViewState& state) const noexcept;
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _inject{};

@@ -10,7 +10,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Math/Matrix44.h>
@@ -71,7 +71,7 @@ namespace zen
 		// 状態は ViewportId 対応で pipeline と別管理=パイプライン再生成でも履歴を失わない。
 		// PSO は PsoCache 共有なので初回生成も薄い。閉鎖時は DestroyViewportPipeline/DestroyViewState。
 		RenderPipeline& pipeline{ system.GetOrCreateViewportPipeline(static_cast<uint64_t>(context.Id())) };
-		ViewportHistory& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
+		ViewState& viewState{ system.GetOrCreateViewState(static_cast<uint64_t>(context.Id())) };
 
 		// テンポラル設定(内部解像度比 + ジッタ)はパイプライン(標準 TAA か外部アップスケーラ)が決める。
 		// 置き換え表示の分岐とパストレーサは等倍・ジッタ無し(ResolveTemporalViewSetup が返す)。

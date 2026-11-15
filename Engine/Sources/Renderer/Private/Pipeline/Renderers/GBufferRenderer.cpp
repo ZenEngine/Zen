@@ -15,7 +15,7 @@
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/PostProcessView.h>
 #include <ZnRenderer/RenderScene.h>
@@ -463,13 +463,13 @@ namespace zen
 					meshletVelocityDraw.capacity = cullOutputs.capacity;
 					// マテリアルの Exposure 段(MaterialObjectContext.md O4): 常駐の自動露出の状態 = 前フレームの確定値。
 					// Manual の view・カメラカットは状態を使わず設定値(前の Auto の値・前のショットの値が残っている。ビュー定数と同じ判定)。
+					VisBufferResolveExposure resolveExposure{};
 					{
 						const ExposureParams& exposureSettings{ PostProcessOf(view).Get<ExposureParams>() };
 						const bool useState{ exposureSettings.mode != ExposureMode::Manual
 							&& ctx.state.AutoExposureStateUsableFor(view.TemporalEpoch()) };
-						_visBufferResolvePass->SetViewExposure(
-							useState ? _device.GetSrvIndex(ctx.state.autoExposure.exposure) + 1u : 0u,
-							exposureSettings.ManualExposure());
+						resolveExposure.stateSrvPlusOne = useState ? _device.GetSrvIndex(ctx.state.autoExposure.exposure) + 1u : 0u;
+						resolveExposure.manual = exposureSettings.ManualExposure();
 					}
 					if (legacyComposited)
 					{
@@ -483,7 +483,8 @@ namespace zen
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
 							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
-							scene->GetTerrainFeature().SurfaceWrites(graph)); // 地形の合成地表(今フレーム書き)への依存
+							scene->GetTerrainFeature().SurfaceWrites(graph), // 地形の合成地表(今フレーム書き)への依存
+							resolveExposure);
 					}
 					else
 					{
@@ -508,7 +509,8 @@ namespace zen
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
 							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
 							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
-							scene->GetTerrainFeature().SurfaceWrites(graph)); // 地形の合成地表(今フレーム書き)への依存
+							scene->GetTerrainFeature().SurfaceWrites(graph), // 地形の合成地表(今フレーム書き)への依存
+							resolveExposure);
 					}
 					// 今フレームの最終深度(メッシュレット + レガシー)から Hi-Z を生成し履歴 cur へ書く。
 					// 次フレームの相1 がこれを prev として引く。オクルーダにレガシーも含める。
@@ -791,7 +793,7 @@ namespace zen
 		_rawDump.reset();
 	}
 
-	void GBufferRenderer::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewportHistory& state)
+	void GBufferRenderer::AddOcclusionProbeReadback(RenderGraph& graph, const MeshletCullOutputs& cullOutputs, ViewState& state)
 	{
 		if (!cullOutputs.occlusionProbe.IsValid())
 		{
@@ -799,7 +801,7 @@ namespace zen
 		}
 		constexpr uint32_t kSlots{ 4 };
 		constexpr uint32_t kBytes{ kMeshletOcclusionProbeBytes };
-		ViewportHistory::OcclusionProbeState& probeState{ state.occlusionProbe };
+		ViewState::OcclusionProbeState& probeState{ state.occlusionProbe };
 		if (!probeState.readback.IsValid())
 		{
 			probeState.readback = _device.CreateBuffer({ .sizeInBytes = kSlots * kBytes,

@@ -28,7 +28,7 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/LightUnits.h>   // ExposureFromEv100 / PhysicalEv100ToMeasurement
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnCore/Logging/Log.h>
 
 namespace zen

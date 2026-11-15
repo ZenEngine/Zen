@@ -10,7 +10,7 @@
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/RtSurfaceBakeCache.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/VideoMemoryRenderScaleLimit.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/SamplerCache.h>
@@ -97,12 +97,12 @@ namespace zen
 		uint32_t RefreshTemporalUpscalers();
 
 		/**
-		* viewport 毎の ViewportHistory(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
+		* viewport 毎の ViewState(テンポラル履歴・露出適応の所有者。UE FSceneViewState 同形)。
 		* パイプラインと**別キー管理**: パイプラインを作り直しても履歴は失わない。viewport 生成時に
 		* 明示生成し(GetOrCreateViewportPipeline と対で呼ぶ)、閉鎖時は DestroyViewState で破棄する。
 		*/
-		[[nodiscard]] ViewportHistory& GetOrCreateViewState(uint64_t viewportId);
-		[[nodiscard]] ViewportHistory* FindViewState(uint64_t viewportId) noexcept;
+		[[nodiscard]] ViewState& GetOrCreateViewState(uint64_t viewportId);
+		[[nodiscard]] ViewState* FindViewState(uint64_t viewportId) noexcept;
 
 		/** ビューポート閉鎖時に呼ぶ(履歴 GPU 実体は rhi の遅延解放に乗る)。未生成なら no-op。 */
 		void DestroyViewState(uint64_t viewportId);
@@ -285,7 +285,7 @@ namespace zen
 		bool _inRenderFrame{ false };
 		VideoMemoryRenderScaleLimit _videoMemoryRenderScaleLimit{};
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
-		std::unordered_map<uint64_t, std::unique_ptr<ViewportHistory>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
+		std::unordered_map<uint64_t, std::unique_ptr<ViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄
 	};
 }

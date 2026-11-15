@@ -23,7 +23,7 @@
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <cstdint>
 #include <cstring>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 
 namespace zen
 {

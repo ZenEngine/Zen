@@ -7,7 +7,6 @@
 
 namespace zen
 {
-	class SsrPass;
 	class VelocityPass;
 	class BloomPass;
 	class DepthOfFieldPass;
@@ -27,11 +26,10 @@ namespace zen
 
 		/**
 		* FrameSceneColor::color へ DOF → モーションブラー → 分離半透明の合成 → Bloom を掛ける(velocity が無ければ velocityPass で作る)。
-		* ssrColorCapture = SSR がこのフレームに走ったときだけその SsrPass(翌フレームの反射ソースの色履歴を Bloom 前で取る)。
 		* separateTranslucency = DOF / MB の後に重ねる半透明の層(無効 = 無し)。
 		* 戻り値 = Bloom 合成の直前の HDR(露出の測光入力。Bloom 後を測るとフィードバックで揺れる)。
 		*/
-		[[nodiscard]] RGTextureHandle AddPasses(RenderFrame& ctx, VelocityPass& velocityPass, SsrPass* ssrColorCapture,
+		[[nodiscard]] RGTextureHandle AddPasses(RenderFrame& ctx, VelocityPass& velocityPass,
 			RGTextureHandle separateTranslucency);
 
 	private:

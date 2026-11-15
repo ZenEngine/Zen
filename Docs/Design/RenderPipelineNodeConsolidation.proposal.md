@@ -63,7 +63,7 @@ Private/Pipeline/Nodes/DefaultRenderPipelineNodes.cpp、RendererTests/Private/{S
 2. RenderGraph = GPU リソースの read/write、バリア、寿命、GPU 実行。Node の Product 依存はこれを代替しない。
 3. 再利用部品 = 明示的な入力を受ける描画処理。Recipe / FindNode / Product ストアを知らない。
    複数の本番呼び出し元、または複雑なアルゴリズムの独立テストに実益がある場合に残す。名称の全面変更はしない。
-4. 永続履歴は従来どおり ViewportHistory。フレーム内の RG ハンドルは値として Product / PassData に渡す。
+4. 永続履歴は従来どおり ViewState。フレーム内の RG ハンドルは値として Product / PassData に渡す。
    Node にフレームごとの RG ハンドルを隠して後の別 Node に借りさせない。
 5. Capability はジッタ選択や Picking のような本来のサービスに限定する。
    Pass() を GetRenderer() に変えたり、描画部品の貸し出し Capability を量産して同じ結合を残さない。

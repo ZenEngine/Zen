@@ -4,7 +4,7 @@
 #include <ZnRenderer/LightUnits.h>
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/RenderSystem.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
@@ -172,7 +172,7 @@ namespace zen::test
 			{
 				_viewState.reset();
 				_pass = std::make_unique<AutoExposurePass>(*_device, *_shaders, *_psoCache);
-				_viewState = std::make_unique<ViewportHistory>(*_device);
+				_viewState = std::make_unique<ViewState>(*_device);
 				_viewTimeSeconds = 10.0; // 渡す時刻(適応の経過時間 = この差。0 始まりでなくてよい)
 			}
 
@@ -249,7 +249,7 @@ namespace zen::test
 			std::unique_ptr<ShaderLibrary> _shaders{};
 			std::unique_ptr<PsoCache> _psoCache{};
 			std::unique_ptr<AutoExposurePass> _pass{};
-			std::unique_ptr<ViewportHistory> _viewState{};
+			std::unique_ptr<ViewState> _viewState{};
 			std::vector<rhi::TextureHandle> _textures{};
 			std::vector<rhi::BufferHandle> _buffers{};
 			double _viewTimeSeconds{ 10.0 };

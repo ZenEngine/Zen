@@ -16,7 +16,7 @@
 | 項目 | 実装 | 根拠 |
 |---|---|---|
 | TAA | compute 1 パス・内部解像度。3×3 closest-depth dilation → velocity / カメラ再投影 → Catmull-Rom 9 タップ → YCoCg 分散クリップ(γ=1)→ 輝度重み付き固定ブレンド 0.9 | `Passes/TaaResolve.slang`、`Post/TaaPass.cpp`、`Pipeline/Nodes/TaaNode.cpp` |
-| 履歴 | RGBA16F 1 枚(`ViewportHistory::taaHistory`)。view の epoch(カメラカット)で自動的に無効 | `RenderView::HistoryKey`、`HistoryTexture` |
+| 履歴 | RGBA16F 1 枚(`ViewState::taaHistory`)。view の epoch(カメラカット)で自動的に無効 | `RenderView::HistoryKey`、`HistoryTexture` |
 | ジッタ | Halton(2,3) 8 位相。NDC で `+2px/W`・`+2py/H`(画面 = y 下向きでは `(+px, −py)` ピクセルずれる) | `ViewportRenderer.cpp:104-135`、`TaaNode::ResolveTemporalSetup` |
 | velocity | RG16F・UV 空間・`prevUv = uv − velocity`。動く物だけ書く(静止画素は 0 = カメラ再投影)。スキン(前フレームのスキン済み VB)・植生の風を含む。半透明・粒は書かない | `MeshletVelocity.slang`、`MeshletScene.cpp:86`、`HairComposite.slang`、`OceanForward.slang` |
 | 前フレームの変換 | `MeshInstance::prevTransform` = 前の描画フレームに描いた transform。描画フレーム末の `MeshFeature::EndFrame` が追従させる。追従させるのは前回の EndFrame から `SetTransform` で transform が変わったインスタンスだけ(SetTransform が重複を除いて列に積む。2026-10-13〜)。transform の書き手は `AcquireMesh`(prev も同じ値で始まる)と `SetTransform` だけなので、**EndFrame の後は全インスタンスで prev == transform**(全件を写していたときと同じ)。解放後に列に残ったハンドルは版が違うので飛ばす | `MeshFeature.cpp` の `SetTransform` / `EndFrame`、RendererTests `MeshFeatureEndFrameTest`(全件を写す模型との乱数突き合わせ) |
@@ -56,7 +56,7 @@ FSR 3.1 の GPU 側(`sdk/include/FidelityFX/gpu/fsr3upscaler/`)は 8 パス。�
 [TaaSharpen]  RCAS(r.TAA.Sharpness > 0 のときだけ。履歴は汚さず別のテクスチャへ書く)
 ```
 
-- 履歴は 2 本(色 RGBA16F・蓄積 R8_Unorm)。どちらも `ViewportHistory` が持ち、同じ key で import する。**どちらか一方でも無効
+- 履歴は 2 本(色 RGBA16F・蓄積 R8_Unorm)。どちらも `ViewState` が持ち、同じ key で import する。**どちらか一方でも無効
   (初回・リサイズ・epoch・フレーム飛び。HistoryTexture の判定)なら両方とも読まない**(リセット = 新しい画素の扱い)。
 - 色の履歴は「露出を掛けない線形」で持ち、使うときに前フレームの露出を掛ける(露出の変化で履歴が飛ばない)。
 - 深度の比較は**カメラからの前向きの距離(正の値・m)**で行う: 投影行列の z・w 行から `distance = |(B − d·D) / (d·C − A)|`
@@ -117,7 +117,7 @@ FSR 3.1 の GPU 側(`sdk/include/FidelityFX/gpu/fsr3upscaler/`)は 8 パス。�
 | 済 | 内容 | 実体 |
 |---|---|---|
 | ✓ | 4 パス(Clear / Prepare / Resolve / Sharpen)。`r.TAA.Method`(既定 1)・`r.TAA.Sharpness`(既定 0.25) | `Passes/TemporalAntiAliasing.slang`、`ZnShaders/PostProcess/TemporalAntiAliasing.slang`(FSR 由来の式。`@thirdparty` + `FidelityFX-SDK.tps`)、`Post/TemporalAntiAliasingPass.*`、`Pipeline/Nodes/TaaNode.cpp` |
-| ✓ | 履歴 2 本(`ViewportHistory::taaHistory` / `taaAccumulationHistory`) | `ViewportHistory.*` |
+| ✓ | 履歴 2 本(`ViewState::taaHistory` / `taaAccumulationHistory`) | `ViewState.*` |
 | ✓ | 共通の入口と XeSS の移し替え | `ZnRenderer/Upscale/TemporalUpscalerInputs.h`、`Private/Upscale/TemporalUpscalerInputs.cpp`、`Plugins/XeSS/.../XessUpscalerNode.*` |
 | ✓ | 共有の関数: `PreviousUvFromCameraMotion`(静止画素の再投影)、`SampleCatmullRom5` | `ZnShaders/Core/View.slang`、`ZnShaders/Core/Sampling.slang` |
 | ✓ | テスト `TemporalAntiAliasingTest.*`(5 件)。壊して落ちることを確認: ディスオクルージョンを 0 → 残像のテスト(0.17 → 0.65)/ reactive を無視 → reactive のテスト / ジッタの符号の反転 → 縁のテスト(誤差 0.067 → 0.178) | `RendererTests/Private/TemporalAntiAliasingTest.cpp` |

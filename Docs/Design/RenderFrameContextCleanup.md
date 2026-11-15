@@ -56,8 +56,8 @@
 | `RenderInput` | **`CapturedView`**(`ViewportContext::CaptureView()` / `GetCapturedView()`) | 「同期点で確定した視点の値コピー」。Bevy `ExtractedView`、UE `FSceneViewInitOptions` にあたる。`Snapshot` はスクショと紛れるので使わない |
 | `ViewportContext` | **`Viewport`**(現 `Viewport`(寸法)は `ViewportRect` へ) | 「窓」そのもの。Context ではない |
 | `RenderPipelineContext` | **`RenderFrame`** | 1 描画の文脈。`ctx.view` / `ctx.graph` の呼び出し側は `frame.view` になる |
-| `RenderViewState` | **`ViewportHistory`** | 中身は履歴テクスチャ・露出適応・PP 基底/解決結果 = viewport ごとに前フレームから持ち越す状態 |
-| `ViewportContext::ViewHistory` | `ViewportHistory` へ統合(prev 行列・epoch を移す) | 「前フレームの状態」を 1 箇所に。Engine 側には `epoch` の進め口(`InvalidateTemporalHistory`)だけ残す |
+| `RenderViewState` | **`ViewState`** | 中身は履歴テクスチャ・露出適応・PP 基底/解決結果 = viewport ごとに前フレームから持ち越す状態 |
+| `ViewportContext::ViewHistory` | `ViewState` へ統合(prev 行列・epoch を移す) | 「前フレームの状態」を 1 箇所に。Engine 側には `epoch` の進め口(`InvalidateTemporalHistory`)だけ残す |
 | `RenderViewSettings` | そのまま | 構成(永続)なので Settings で正しい |
 | `RenderView` | そのまま | O3DE `RPI::View` / Bevy `ExtractedView` と同じ位置(RenderCore、feature が draw packet を積む相手) |
 | `RenderPipelineProductStore` | **`RenderPipelineBlackboard`**(当初案は旧 `RenderGraphBlackboard` の名を引き継ぐだったが、RenderGraph は所有もアクセスもしないので修飾語をパイプラインに変えた。2026-09-22) | 役割 = Blackboard(UE / Unity と同じ語)。修飾語 = 所有者 |
@@ -118,11 +118,11 @@ class RenderView {
 分割後の既定 Recipe の末尾: `… Taa, PostProcess, [XessUpscaler], Upscale, DebugView, Exposure, Tonemap, EditorOverlay`。
 `Output` という id は無くなるので、Recipe / sealed 判定 / テスト(`RenderPipelineNodeTest` 等)の id 参照を更新する。
 
-### 2-5. `ViewportHistory` への統合(prev 行列・epoch)
+### 2-5. `ViewState` への統合(prev 行列・epoch)
 
-- `ViewportContext::ViewHistory` の `prevViewProj / prevInvViewProj / prevJitter / valid / epoch` を `ViewportHistory`(旧 `RenderViewState`)へ移す。
+- `ViewportContext::ViewHistory` の `prevViewProj / prevInvViewProj / prevJitter / valid / epoch` を `ViewState`(旧 `RenderViewState`)へ移す。
 - `ViewportRenderer` が毎フレーム「今フレームの unjittered viewProj を history へ保存」しているのは今と同じ場所(RenderIntegration)。
-- Engine 側に残すのは `Viewport::InvalidateTemporalHistory()`(epoch を進める要求)だけ。実体は RenderIntegration が同期点で `ViewportHistory.epoch` へ写す。
+- Engine 側に残すのは `Viewport::InvalidateTemporalHistory()`(epoch を進める要求)だけ。実体は RenderIntegration が同期点で `ViewState.epoch` へ写す。
   → Engine は履歴を持たなくなり、「履歴 = 描画側の状態」で統一される。
 - 利用箇所は 6 ファイル(`ViewHistory` の参照)。
 
@@ -133,7 +133,7 @@ class RenderView {
 | 1 | 旧 `RenderPipelineBlackboard` 削除 — **済**(`RenderPipelineBlackboard.h` / `RenderGraph::Blackboard()` / `_blackboard` / `RenderGraphBlackboardTest.cpp` を削除。残していた version-less テストは `RenderGraphVersionlessTest.cpp` へ。RenderCoreTests 56/56 PASS) | 完全に独立・最小 | ビルド + RenderCoreTests |
 | 2 | `OutputNode` 分割(§2-4)— **済**。実装: `Upscale`(AfterPostProcess+100 / Main。SceneColor+SceneDepth を Modifies)/ `Exposure`(+150 / Main+DebugView。`ExposureProduct`)/ `DebugView` は +200 へ / `Tonemap`(BeforeOutput+10 / Main。FinalColor)/ `SceneOverlay`(AfterOutput+0 / **Main 明示**。Grid・EditorIcon・DebugDraw・HistoryDebug)/ `EditorHud`(AfterOutput+10 / All。SelectionOutline・MeshStats・Gizmo・ViewAxes。editorOverlays=false の Recipe は積まない)。`IOutputServices` 削除、Collect は `Settings().editorOverlays` を読む。XeSS は `InsertBefore("Upscale")`。標準 29 ノード。意図的な差: HistoryDebug の蓄積が HUD(ギズモ/軸ナビ)より前になった(HUD が残像に巻き込まれない)、DebugView 分岐でも Auto 露出の適応が毎フレーム進む(旧: 露出を使うモードのみ) | 独立。ノード追加/削除と id 更新 | RenderPipelineNodeTest / RenderPipelineBranch / XessUpscaler 全 PASS(2026-09-22)。実機目視は未 |
 | 3 | 改名(§2-1)+ `ProductStore → RenderPipelineBlackboard` | 機械的。2 の後にやると新ノードも一緒に直る | 全体ビルド |
-| 4 | 3 段コピー解消(§2-2)+ `ViewportHistory` 統合(§2-5) | 3 の後 | RenderIntegrationTests / EditorRuntime / 実機(サムネイル・プレビュー・4 分割) |
+| 4 | 3 段コピー解消(§2-2)+ `ViewState` 統合(§2-5) | 3 の後 | RenderIntegrationTests / EditorRuntime / 実機(サムネイル・プレビュー・4 分割) |
 
 2 が最も価値が高く、かつ最もリスクがある(分岐の画像が変わり得る)ので、1 → 2 の順で先に通し、名前の一括置換(3)は差分が読みやすいように単独のコミットにする。
 
@@ -146,10 +146,10 @@ class RenderView {
 |---|---|---|
 | 1 | **契約修正 + 公開面の凍結** — `OutputColorProduct{color, depth}`(Upscale が必ず Produces。SceneColor/SceneDepth は内部解像度のまま)/ XeSS は `UpscaledColor{color}` を Produces し SceneColor を触らない / FXAA を独立ノード `Fxaa` にし luma を RGB から自前計算(Tonemap の差し替え範囲から外す)/ Exposure は両分岐とも内部解像度の SceneColor を測光(Upscale の前)/ Recipe の anchor 不在 = 検証エラー / 公開 id 表と契約を RenderPipeline.md §2-1-b に明記 / cooked 依存テストの探索を exe 相対に統一(TestPaths.h) | **済**(2026-09-22)。検証 = RenderPipelineNodeTest(Disable 表・anchor・Tonemap 差し替えで Fxaa 残存)/ RenderPipelineOutputResolutionTest(内部≠出力・内部=出力・DebugView で最終画像の実寸と違反 0)/ XessUpscaler / FullPipelineStability |
 | 2 | 差し替え単位の確定 — 公開 id 以外を内部扱いに / 各差し替え点の入出力契約を成果で書く | **済**(1 と同時。公開 id 表 = RenderPipeline.md §2-1-b。Upscale の Replace は `PassthroughUpscaleNode` で検証) |
-| 3 | 状態の寿命 — シーン / ビュー履歴 / フレーム / デバイス共有 / ノード所有 の分類と所有者・捨てる契機を RenderPipeline.md §2-1-c に明記。XeSS 固有状態はプラグイン所有のまま `TemporalEpoch` の変化でリセット(旧: view 切替/リサイズ/フレーム飛びだけで、カメラカットを見ていなかった)。§2-5 の「`ViewportHistory` へ統合」は**やらない**(共通なのは識別と通知だけ) | **済**(2026-09-22)。テスト = `ViewStateSurvivesPipelineRebuild` / XeSS の frame 2 epoch リセット / 既存 HistoryTextureTest・AutoExposureTest |
+| 3 | 状態の寿命 — シーン / ビュー履歴 / フレーム / デバイス共有 / ノード所有 の分類と所有者・捨てる契機を RenderPipeline.md §2-1-c に明記。XeSS 固有状態はプラグイン所有のまま `TemporalEpoch` の変化でリセット(旧: view 切替/リサイズ/フレーム飛びだけで、カメラカットを見ていなかった)。§2-5 の「`ViewState` へ統合」は**やらない**(共通なのは識別と通知だけ) | **済**(2026-09-22)。テスト = `ViewStateSurvivesPipelineRebuild` / XeSS の frame 2 epoch リセット / 既存 HistoryTextureTest・AutoExposureTest |
 | 4 | 診断と回帰 — `renderpipeline.dump [viewportId]`(RenderPipeline::DescribePlan: 分岐ごとの実行順と理由・宣言・検証落ち・成果配置・直近 Render の分岐と飛ばしたノード)。回帰 = 内部≠出力 / Tonemap 交換 / 表示モード切替(RenderPipelineBranch) / カメラカット(XeSS epoch・AutoExposureTest) | **済**(2026-09-22)。ImGui パネル化は未(ログで足りるうちはやらない) |
 | 5 | 定型削減 — `RenderPipelineNodeRegistry::Register<T>() / RegisterIfAbsent<T>(sealed)`(kNodeId / factory / Describe を型から取る)。DefaultRenderPipelineNodes.cpp は 1 行/ノード。Pass に Describe を持たせる案は不採用 | **済**(2026-09-22) |
-| 6 | 改名(§2-1)— `RenderInput→CapturedView`(`CaptureView/GetCapturedView/IsCapturedViewCurrent`)/ `RenderPipelineContext→RenderFrame`(Pipeline/RenderFrame.h)/ `RenderViewState→ViewportHistory`(ViewportHistory.h/.cpp)/ `RenderPipelineProductStore→RenderPipelineBlackboard`(置き場所は Renderer のまま)。`ViewportContext` は据え置き。§2-2(3 段コピー解消)は未・§2-5 は 3 の結論で不要 | **改名は済**(2026-09-22。101 ファイル・機械置換・単独コミット向け)。§2-2 は未 |
+| 6 | 改名(§2-1)— `RenderInput→CapturedView`(`CaptureView/GetCapturedView/IsCapturedViewCurrent`)/ `RenderPipelineContext→RenderFrame`(Pipeline/RenderFrame.h)/ `RenderViewState→ViewState`(ViewState.h/.cpp)/ `RenderPipelineProductStore→RenderPipelineBlackboard`(置き場所は Renderer のまま)。`ViewportContext` は据え置き。§2-2(3 段コピー解消)は未・§2-5 は 3 の結論で不要 | **改名は済**(2026-09-22。101 ファイル・機械置換・単独コミット向け)。§2-2 は未 |
 
 ## 4. 決めたこと(2026-09-22。旧「決めていないこと」)
 

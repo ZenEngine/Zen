@@ -15,7 +15,7 @@
 #include <ZnRenderer/TerrainRenderResource.h>
 
 #include <ZnRenderer/Pipeline/RenderFrame.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>

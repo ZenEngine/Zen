@@ -50,7 +50,7 @@ namespace zen
 		}
 	}
 
-	VolumetricFogPass::ViewResources* VolumetricFogPass::Find(const ViewportHistory& state) noexcept
+	VolumetricFogPass::ViewResources* VolumetricFogPass::Find(const ViewState& state) noexcept
 	{
 		for (uint32_t i = 0; i < _viewCount; ++i)
 		{
@@ -62,7 +62,7 @@ namespace zen
 		return nullptr;
 	}
 
-	const VolumetricFogPass::ViewResources* VolumetricFogPass::Find(const ViewportHistory& state) const noexcept
+	const VolumetricFogPass::ViewResources* VolumetricFogPass::Find(const ViewState& state) const noexcept
 	{
 		for (uint32_t i = 0; i < _viewCount; ++i)
 		{
@@ -74,7 +74,7 @@ namespace zen
 		return nullptr;
 	}
 
-	uint32_t VolumetricFogPass::PrepareView(const ViewportHistory& state, const uint32_t width, const uint32_t height)
+	uint32_t VolumetricFogPass::PrepareView(const ViewState& state, const uint32_t width, const uint32_t height)
 	{
 		const uint32_t gridX{ GridX(width) };
 		const uint32_t gridY{ GridY(height) };
@@ -122,19 +122,19 @@ namespace zen
 		return view->srv;
 	}
 
-	rhi::TextureHandle VolumetricFogPass::IntegratedTexture(const ViewportHistory& state) const noexcept
+	rhi::TextureHandle VolumetricFogPass::IntegratedTexture(const ViewState& state) const noexcept
 	{
 		const ViewResources* view{ Find(state) };
 		return view != nullptr ? view->integrated : rhi::TextureHandle{};
 	}
 
-	bool VolumetricFogPass::IntegratedWritten(const ViewportHistory& state) const noexcept
+	bool VolumetricFogPass::IntegratedWritten(const ViewState& state) const noexcept
 	{
 		const ViewResources* view{ Find(state) };
 		return view != nullptr && view->written;
 	}
 
-	void VolumetricFogPass::MarkIntegratedWritten(const ViewportHistory& state) noexcept
+	void VolumetricFogPass::MarkIntegratedWritten(const ViewState& state) noexcept
 	{
 		if (ViewResources* view{ Find(state) })
 		{

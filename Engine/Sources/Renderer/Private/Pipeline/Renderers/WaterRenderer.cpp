@@ -56,14 +56,6 @@ namespace zen
 
 	WaterRenderer::~WaterRenderer()
 	{
-		if (_oceanSceneColorCopy.IsValid())
-		{
-			_device.DestroyTexture(_oceanSceneColorCopy);
-		}
-		if (_oceanSceneDepthCopy.IsValid())
-		{
-			_device.DestroyTexture(_oceanSceneDepthCopy);
-		}
 	}
 
 	void WaterRenderer::PrepareView(RenderFrame& ctx, const FrameFogVolume& fogVolume)
@@ -103,10 +95,10 @@ namespace zen
 			// 定数確定(このあとの AddPasses のヘッダ upload)後も有効。コピーの内容は
 			// AddTranslucentPass 直前の CS が同フレーム内で書く。
 			{
-				EnsureOceanSceneCopy(view.Width(), view.Height());
+				EnsureOceanSceneCopy(ctx.state.oceanSceneCopy, view.Width(), view.Height());
 				WaterForwardInputs inputs{};
-				inputs.sceneColorCopySrv = _oceanSceneColorCopySrv;
-				inputs.sceneDepthCopySrv = _oceanSceneDepthCopySrv;
+				inputs.sceneColorCopySrv = ctx.state.oceanSceneCopy.colorSrv;
+				inputs.sceneDepthCopySrv = ctx.state.oceanSceneCopy.depthSrv;
 				const DirectionalLightFeature& dirLights{ scene->GetDirectionalLightFeature() };
 				inputs.dirLightBufferSrv = dirLights.LightCount() > 0 ? dirLights.BufferSrv() : rhi::InvalidBindlessIndex;
 				inputs.dirLightCount = dirLights.LightCount();
@@ -189,16 +181,17 @@ namespace zen
 		RGTextureHandle oceanCopyColor{};
 		RGTextureHandle oceanCopyDepth{};
 		const bool riverActive{ ctx.scene != nullptr && GCVarRiver.Get() != 0 && !ctx.scene->GetRiverFeature().IsEmpty() };
-		if (ctx.scene != nullptr && _oceanSceneColorCopy.IsValid()
+		ViewState::OceanSceneCopyState& oceanCopy{ ctx.state.oceanSceneCopy };
+		if (ctx.scene != nullptr && oceanCopy.color.IsValid()
 			&& ((GCVarOcean.Get() != 0 && !ctx.scene->GetOceanFeature().IsEmpty()) || riverActive))
 		{
 			constexpr rhi::PipelineAccess kCopySteady{ rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvPixel };
-			const rhi::PipelineAccess current{ _oceanCopyWritten ? kCopySteady : rhi::PipelineAccess::Undefined };
-			oceanCopyColor = ctx.graph.ImportTexture(u8"OceanSceneColorCopy", _oceanSceneColorCopy,
-				_device.GetTextureDesc(_oceanSceneColorCopy), current, kCopySteady);
-			oceanCopyDepth = ctx.graph.ImportTexture(u8"OceanSceneDepthCopy", _oceanSceneDepthCopy,
-				_device.GetTextureDesc(_oceanSceneDepthCopy), current, kCopySteady);
-			_oceanCopyWritten = true;
+			const rhi::PipelineAccess current{ oceanCopy.written ? kCopySteady : rhi::PipelineAccess::Undefined };
+			oceanCopyColor = ctx.graph.ImportTexture(u8"OceanSceneColorCopy", oceanCopy.color,
+				_device.GetTextureDesc(oceanCopy.color), current, kCopySteady);
+			oceanCopyDepth = ctx.graph.ImportTexture(u8"OceanSceneDepthCopy", oceanCopy.depth,
+				_device.GetTextureDesc(oceanCopy.depth), current, kCopySteady);
+			oceanCopy.written = true;
 
 			struct OceanSceneCopyData final
 			{
@@ -207,8 +200,8 @@ namespace zen
 				RGTextureUAV dstColor{};
 				RGTextureUAV dstDepth{};
 			};
-			const uint32_t width{ _oceanCopyWidth };
-			const uint32_t height{ _oceanCopyHeight };
+			const uint32_t width{ oceanCopy.width };
+			const uint32_t height{ oceanCopy.height };
 			rhi::Device* const device{ &_device };
 			const rhi::PipelineHandle pipeline{ _oceanSceneCopyPipeline };
 			(void)ctx.graph.AddComputePass<OceanSceneCopyData>(u8"OceanSceneCopy",
@@ -474,19 +467,20 @@ namespace zen
 		ctx.blackboard.Get<FrameSceneColor>().color = pass.output;
 	}
 
-	void WaterRenderer::EnsureOceanSceneCopy(const uint32_t width, const uint32_t height)
+	void WaterRenderer::EnsureOceanSceneCopy(ViewState::OceanSceneCopyState& copy, const uint32_t width,
+		const uint32_t height) const
 	{
-		if (width == 0 || height == 0 || (width == _oceanCopyWidth && height == _oceanCopyHeight))
+		if (width == 0 || height == 0 || (width == copy.width && height == copy.height))
 		{
 			return;
 		}
-		if (_oceanSceneColorCopy.IsValid())
+		if (copy.color.IsValid())
 		{
-			_device.DestroyTexture(_oceanSceneColorCopy);
+			_device.DestroyTexture(copy.color);
 		}
-		if (_oceanSceneDepthCopy.IsValid())
+		if (copy.depth.IsValid())
 		{
-			_device.DestroyTexture(_oceanSceneDepthCopy);
+			_device.DestroyTexture(copy.depth);
 		}
 		const auto make{ [&](const rhi::TextureFormat format, const char8_t* name) {
 			rhi::TextureCreateDesc desc{};
@@ -497,13 +491,13 @@ namespace zen
 			desc.debugName = name;
 			return _device.CreateTexture(desc);
 		} };
-		_oceanSceneColorCopy = make(rhi::TextureFormat::R16G16B16A16_Float, u8"OceanSceneColorCopy");
-		_oceanSceneDepthCopy = make(rhi::TextureFormat::R32_Float, u8"OceanSceneDepthCopy");
-		_oceanSceneColorCopySrv = _device.GetSrvIndex(_oceanSceneColorCopy);
-		_oceanSceneDepthCopySrv = _device.GetSrvIndex(_oceanSceneDepthCopy);
-		_oceanCopyWidth = width;
-		_oceanCopyHeight = height;
-		_oceanCopyWritten = false;
+		copy.color = make(rhi::TextureFormat::R16G16B16A16_Float, u8"OceanSceneColorCopy");
+		copy.depth = make(rhi::TextureFormat::R32_Float, u8"OceanSceneDepthCopy");
+		copy.colorSrv = _device.GetSrvIndex(copy.color);
+		copy.depthSrv = _device.GetSrvIndex(copy.depth);
+		copy.width = width;
+		copy.height = height;
+		copy.written = false;
 	}
 
 }

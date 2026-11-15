@@ -1,7 +1,8 @@
 #include "PipelineSteps.h"
 #include "PipelineCommon.h"
 #include "FrameBlackboardTypes.h"
-#include "Renderers/PickingRenderer.h"
+#include "../Editor/PickingPass.h"
+#include "../VisBuffer/MeshletScene.h"
 
 #include "../Debug/WireframePass.h"
 #include "../GBuffer/DecalPass.h"
@@ -20,17 +21,36 @@
 
 namespace zen
 {
-	void AddWireframe(RenderFrame& frame, WireframePass& pass, PickingRenderer* const picking)
+	void AddWireframe(RenderFrame& frame, WireframePass& pass, const PickingPass* const picking)
 	{
 		const FrameDrawLists& drawLists{ frame.blackboard.Get<FrameDrawLists>() };
 		const WireframeOutput wireframe{ pass.AddPass(frame.graph, drawLists.wireframe, frame.view) };
 		// クリック選択(GPU ピッキング): ワイヤ表示向けのピックパス(面ではなく線そのものに当てる)。
 		if (picking != nullptr)
 		{
-			picking->AddWireframePickPasses(frame, drawLists.picking);
+			// 面ではなく**線そのもの**に当てる(wireframeLines = ID ラインラスタ + 自前深度 + 近傍探索)。
+			// メッシュレット直引きは不要(ワイヤ収集は全インスタンス legacy 提出)。
+			picking->AddPasses(frame.graph, frame.state.picking, frame.outputWidth, frame.outputHeight, drawLists.picking,
+				RGTextureHandle{}, frame.view, RGTextureHandle{}, RGBufferHandle{}, 0, /*wireframeLines=*/true);
 		}
 		// 選択アウトライン / ギズモ / 軸ナビは EditorHud が全分岐共通で finalColor へ乗せる。
 		frame.blackboard.Create<FrameFinalOutput>().color = wireframe.color;
+	}
+
+	void AddPicking(RenderFrame& frame, const PickingPass& pass)
+	{
+		const FrameGBuffer& gbuffer{ frame.blackboard.Get<FrameGBuffer>() };
+		// VisBuffer 経路ではメッシュレット経路のインスタンスを ID ラスタに提出しない(深度 EQUAL が DAG 簡約 / MS 変換式差で
+		// 成立しない)ため、payload → pickingId 直引きの入力を渡す。
+		const bool fromVisBuffer{ gbuffer.fromVisBuffer };
+		const MeshletScene* const meshletScene{ frame.meshletScene };
+		pass.AddPasses(frame.graph, frame.state.picking, frame.outputWidth, frame.outputHeight,
+			frame.blackboard.Get<FrameDrawLists>().picking, gbuffer.textures.depth, frame.view,
+			fromVisBuffer ? gbuffer.visBufferTexture : RGTextureHandle{},
+			fromVisBuffer ? frame.blackboard.Get<FrameMeshletCull>().cull.visibleList : RGBufferHandle{},
+			fromVisBuffer && meshletScene != nullptr ? meshletScene->InstancesSrv() : 0u,
+			/*wireframeLines=*/false,
+			fromVisBuffer && meshletScene != nullptr ? meshletScene->MeshesSrv() : 0u);
 	}
 
 	void AddDecals(RenderFrame& frame, DecalPass& pass)

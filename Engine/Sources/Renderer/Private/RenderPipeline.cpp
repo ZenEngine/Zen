@@ -1,6 +1,6 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderCore/RenderView.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
 #include <ZnRenderCore/RenderPhaseStats.h>
@@ -15,7 +15,7 @@
 #include "Pipeline/Renderers/GBufferRenderer.h"
 #include "Pipeline/Renderers/HairRenderer.h"
 #include "Pipeline/Renderers/LightingRenderer.h"
-#include "Pipeline/Renderers/PickingRenderer.h"
+#include "Editor/PickingPass.h"
 #include "Pipeline/Renderers/PostProcessRenderer.h"
 #include "Pipeline/Renderers/SceneOverlayRenderer.h"
 #include "Pipeline/Renderers/ShadowRenderer.h"
@@ -47,7 +47,7 @@ namespace zen
 	ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderPipeline, Info, All);
 
 	RenderFrame::RenderFrame(const RenderPipelineDesc& settings_, RenderGraph& graph_,
-		const RenderScene* scene_, RenderView& view_, ViewportHistory& state_, const RenderBranch branch_, const uint64_t frameIndex_)
+		const RenderScene* scene_, RenderView& view_, ViewState& state_, const RenderBranch branch_, const uint64_t frameIndex_)
 		: settings{ settings_ }
 		, graph{ graph_ }
 		, scene{ scene_ }
@@ -79,7 +79,7 @@ namespace zen
 	* 並びはおおよその実行順で、破棄はその逆順(後段が前段の所有物を参照し得る)。実行順そのものは下の Render。
 	*
 	* null になり得るのは次だけ(生成時の RenderPipelineDesc で決まる。それ以外は必ず有効):
-	*  - picking / editorHud        : editorOverlays = false(ゲーム view)
+	*  - pickingPass / editorHud    : editorOverlays = false(ゲーム view)
 	*  - ssrPass / reflectionsPass  : enableSsr = false(テンポラルが不向きな view)
 	*  - localExposurePass          : enableLocalExposure = false(アセットを見る view)
 	*/
@@ -94,7 +94,7 @@ namespace zen
 		std::unique_ptr<DecalPass> decalPass;
 		std::unique_ptr<VelocityPass> velocityPass;
 		std::unique_ptr<SSAOPass> ssaoPass;
-		std::unique_ptr<PickingRenderer> picking;                  // null 可
+		std::unique_ptr<PickingPass> pickingPass;                  // null 可
 
 		// ---- ライティング ----
 		std::unique_ptr<HairSunShadowPass> hairSunShadowPass;
@@ -135,7 +135,7 @@ namespace zen
 		, velocityPass{ MakePass<VelocityPass>(context) }
 		, ssaoPass{ MakePass<SSAOPass>(context) }
 		// ゲーム view はピッキングとエディタ HUD(選択アウトライン/ギズモ/軸ナビ/統計)を持たない。
-		, picking{ context.settings.editorOverlays ? std::make_unique<PickingRenderer>(context) : nullptr }
+		, pickingPass{ context.settings.editorOverlays ? MakePass<PickingPass>(context) : nullptr }
 		, hairSunShadowPass{ MakePass<HairSunShadowPass>(context) }
 		, hairDensityPass{ MakePass<HairDensityPass>(context) }
 		// SSR / 反射の層はテンポラル(前フレームの最終 HDR + 履歴)。静的なアセットプレビュー等には積まない。
@@ -218,7 +218,7 @@ namespace zen
 	}
 
 	RGTextureHandle RenderPipeline::Render(RenderGraph& graph, const RenderScene* scene, RenderView& view,
-		ViewportHistory& state, RGTextureHandle* const outHdrOutputColor, RenderPipelineDebugOutputs* const outDebug)
+		ViewState& state, RGTextureHandle* const outHdrOutputColor, RenderPipelineDebugOutputs* const outDebug)
 	{
 		if (outHdrOutputColor != nullptr)
 		{
@@ -294,12 +294,12 @@ namespace zen
 		//  - ローカル変数 = 作ってすぐ隣が使う値(引数と戻り値で渡す)。
 		// ============================================================================================
 		// → FrameDrawLists / FrameMeshletShadow(メッシュレット経路の準備に GBuffer / Shadow のパスを借りる)
-		CollectDrawLists(frame, p.gbuffer->MeshletCull(), p.shadow->MeshletShadow(), p.gbuffer->Stats(), p.picking.get());
+		CollectDrawLists(frame, p.gbuffer->MeshletCull(), p.shadow->MeshletShadow(), p.gbuffer->Stats());
 
 		// ---- ワイヤフレーム: 線描画でパイプラインを丸ごと置き換える ----
 		if (branch == RenderBranch::Wireframe)
 		{
-			AddWireframe(frame, *p.wireframePass, p.picking.get()); // → FrameFinalOutput::color(+ 線に当てるピッキング)
+			AddWireframe(frame, *p.wireframePass, p.pickingPass.get()); // → FrameFinalOutput::color(+ 線に当てるピッキング)
 			if (p.editorHud != nullptr && hasFinalColor())
 			{
 				p.editorHud->AddPasses(frame);         // 選択アウトライン / ギズモ / 軸ナビ
@@ -325,9 +325,9 @@ namespace zen
 		// ---- 反射の層(従来 SSR か RT 反射のどちらか 1 つ)とピッキング ----
 		const ReflectionsMode reflectionsMode{ EffectiveReflectionsMode(frame, _device, p.reflectionsPass.get()) };
 		const SsrResult ssr{ p.ssrPass != nullptr ? AddSsr(frame, *p.ssrPass, reflectionsMode) : SsrResult{} };
-		if (p.picking != nullptr)
+		if (p.pickingPass != nullptr)
 		{
-			p.picking->AddPasses(frame);               // GPU ピッキング(要求があるフレームだけ)
+			AddPicking(frame, *p.pickingPass);         // GPU ピッキング(要求 = frame.state.picking があるフレームだけ)
 		}
 
 		// ---- ライティングの入力 ----
@@ -358,9 +358,12 @@ namespace zen
 		{
 			AddTaa(frame, *p.legacyTaaPass, *p.taaPass, *p.velocityPass);
 		}
-		// DOF → モーションブラー → 分離半透明の合成 → Bloom。SSR が走ったフレームは翌フレーム用の色履歴を Bloom 前で取る。
-		const RGTextureHandle preBloomSceneColor{ p.postProcess->AddPasses(frame, *p.velocityPass,
-			ssr.ran ? p.ssrPass.get() : nullptr, separateTranslucency) };
+		if (ssr.ran)
+		{
+			AddSsrColorCapture(frame, *p.ssrPass, ssr);  // 翌フレームの反射ソース(TAA 後・Bloom 前の HDR)
+		}
+		// DOF → モーションブラー → 分離半透明の合成 → Bloom。
+		const RGTextureHandle preBloomSceneColor{ p.postProcess->AddPasses(frame, *p.velocityPass, separateTranslucency) };
 		RGTextureHandle upscaledColor{};
 		if (_temporalUpscaler != nullptr && branch == RenderBranch::Main)
 		{
@@ -432,18 +435,5 @@ namespace zen
 			result.renderScale = request.requestedRenderScale;
 		}
 		return result;
-	}
-
-	void RenderPipeline::RequestPick(uint32_t x, uint32_t y)
-	{
-		if (_impl->picking != nullptr) // editorOverlays 無効のパイプラインは no-op
-		{
-			_impl->picking->RequestPick(x, y);
-		}
-	}
-
-	bool RenderPipeline::TryConsumePick(uint64_t currentFrameIndex, uint32_t& outPickingId)
-	{
-		return _impl->picking != nullptr && _impl->picking->TryConsumePick(currentFrameIndex, outPickingId);
 	}
 }

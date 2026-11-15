@@ -1,5 +1,6 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderSystem.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/Upscale/TemporalUpscaler.h>
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>
@@ -69,15 +70,32 @@ namespace zen::test
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
 		RenderSystem system{ std::move(device) };
-		// ゲーム view(editorOverlays = false)はピッキングを持たない = 要求は no-op、結果は出ない。
+		// ゲーム view(editorOverlays = false)はピッキングを持たない = RenderSystem は要求を view の状態へ置かずに捨てる。
 		// SSR / ローカル露出を持たない構成でも生成できること(null の持ち物を踏まない)もここで通す。
 		RenderPipeline pipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(),
 			RenderPipelineDesc{ .editorOverlays = false, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false } };
 		EXPECT_FALSE(pipeline.Settings().editorOverlays);
 		EXPECT_EQ(pipeline.TemporalUpscaler(), nullptr) << "登録が無ければ標準 TAA";
+		EXPECT_FALSE(pipeline.SupportsPicking());
+
+		const uint64_t viewportId{ 7 };
+		system.RequestPick(viewportId, 1, 1);
+		system.DispatchViewportRequests(viewportId, pipeline);
+		EXPECT_FALSE(system.GetOrCreateViewState(viewportId).picking.hasRequest) << "ゲーム view への要求は残さない";
+
+		// エディタ view は同じ要求を view の状態へ置く(描くときに PickingPass が消費する。座標は出力解像度のまま)。
+		RenderPipeline editorPipeline{ system.GetDevice(), system.GetShaderLibrary(), system.GetPsoCache(),
+			RenderPipelineDesc{ .editorOverlays = true, .showGizmo = false, .enableSsr = false, .enableLocalExposure = false } };
+		EXPECT_TRUE(editorPipeline.SupportsPicking());
+		system.RequestPick(viewportId, 3, 5);
+		system.RequestPick(viewportId, 4, 6); // 後勝ち
+		system.DispatchViewportRequests(viewportId, editorPipeline);
+		const ViewState::PickingState& picking{ system.GetOrCreateViewState(viewportId).picking };
+		EXPECT_TRUE(picking.hasRequest);
+		EXPECT_EQ(picking.requestX, 4u);
+		EXPECT_EQ(picking.requestY, 6u);
 		uint32_t pickingId{ 0 };
-		pipeline.RequestPick(1, 1); // no-op
-		EXPECT_FALSE(pipeline.TryConsumePick(0, pickingId));
+		EXPECT_FALSE(system.TryTakePickResult(viewportId, pickingId)) << "描いていないので結果はまだ無い";
 	}
 
 	TEST(RenderPipelineStructure, BranchFollowsViewMode)

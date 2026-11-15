@@ -72,9 +72,9 @@ namespace zen
 
 	private:
 		/** 蓄積状態(単一。パイプライン = 1 viewport 専属)。 */
-		struct ViewState final
+		struct AccumulationState final
 		{
-			explicit ViewState(rhi::Device& device)
+			explicit AccumulationState(rhi::Device& device)
 				: accumulation{ device, u8"PathTracerAccum" }
 			{
 			}
@@ -88,6 +88,6 @@ namespace zen
 
 		rhi::Device& _device;
 		rhi::PipelineHandle _pipeline{};
-		ViewState _viewState;
+		AccumulationState _viewState;
 	};
 }

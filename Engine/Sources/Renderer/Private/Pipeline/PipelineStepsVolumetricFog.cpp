@@ -29,7 +29,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 
 namespace zen
 {
@@ -86,7 +86,7 @@ namespace zen
 		const uint32_t gridY{ VolumetricFogPass::GridY(frame.height) };
 		constexpr uint32_t kSlices{ VolumetricFogPass::kSlices };
 
-		// ---- リソース: material(トランジェント 3D)/ scatter(履歴 = ViewportHistory::fogHistory)/ integrated(永続)----
+		// ---- リソース: material(トランジェント 3D)/ scatter(履歴 = ViewState::fogHistory)/ integrated(永続)----
 		rhi::TextureDesc volumeDesc{};
 		volumeDesc.width = gridX;
 		volumeDesc.height = gridY;

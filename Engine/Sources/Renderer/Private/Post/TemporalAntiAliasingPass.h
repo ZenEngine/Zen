@@ -33,7 +33,7 @@ namespace zen
 	/**
 	* 既定の TAA(Passes/TemporalAntiAliasing.slang)。Clear → Prepare → Resolve(→ Sharpen)を積み、新しいシーンカラーを返す。
 	* 履歴は 2 本(色 RGBA16F・蓄積 R8)を同じ key で import し、**両方が有効なときだけ**前フレームを読む(片方だけの継続を許さない)。
-	* パスは stateless(履歴は view の状態 = ViewportHistory が持つ)。
+	* パスは stateless(履歴は view の状態 = ViewState が持つ)。
 	*/
 	class ZNRENDERER_API TemporalAntiAliasingPass final
 	{

@@ -99,7 +99,7 @@ Main / DebugView / Wireframe の実行集合を現行 Plan の結果と照合し
 DebugView を「何もしない分岐」にしない。表示に必要な GBuffer や Velocity 等を生成する。
 PathTracer の現行経路も監査する。PrepareScene は view 分岐やポスト処理の有効性から独立して維持する。
 シーン準備で最初の view の設定が scene 全体の準備を決めてしまわないよう、既存入口を確認する。
-履歴は ViewportHistory、SDK コンテキストは viewport 専用サービス、RG ハンドルはフレーム内に置く。
+履歴は ViewState、SDK コンテキストは viewport 専用サービス、RG ハンドルはフレーム内に置く。
 同一パイプライン実体の構築は直列という現行契約を維持し、多 view 並列化は別作業とする。
 
 ## 5. 残す拡張点と削る自由度

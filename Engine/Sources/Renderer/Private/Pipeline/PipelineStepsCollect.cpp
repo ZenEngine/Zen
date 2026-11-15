@@ -4,7 +4,6 @@
 #include <cmath>
 #include "PipelineCommon.h"
 #include "FrameBlackboardTypes.h"
-#include "Renderers/PickingRenderer.h"
 
 #include "../VisBuffer/MeshletScene.h"
 #include "../VisBuffer/VisBufferResolvePass.h" // VisBufferResolveAsyncEnabled
@@ -18,7 +17,7 @@
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/ViewportHistory.h> // 植生の風の前時刻(ビューごと)
+#include <ZnRenderer/ViewState.h> // 植生の風の前時刻(ビューごと)
 #include <ZnRenderer/MaterialSystem.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
@@ -117,7 +116,7 @@ namespace zen
 	}
 
 	void CollectDrawLists(RenderFrame& frame, MeshletCullPass& meshletCull, MeshletShadowPass& meshletShadow,
-		MeshletStats& meshletStats, PickingRenderer* const picking)
+		MeshletStats& meshletStats)
 	{
 		FrameDrawLists& drawLists{ frame.blackboard.Create<FrameDrawLists>() };
 		FrameMeshletShadow& meshletShadowProduct{ frame.blackboard.Create<FrameMeshletShadow>() };
@@ -172,10 +171,10 @@ namespace zen
 				// 前時刻 = このビューの履歴画像を描いたときの時刻(Docs/Design/GameTime.md §4.2)。履歴が無効
 				// (初回・シーン差し替え・リサイズ・カメラカット)なら今の時刻 = 動き 0。止まった直後の最初の描画では
 				// 前回描いた時刻から止まった時刻までの動きが正しく出る(差を強制的に 0 にしない)。
-				ViewportHistory::FoliageWindHistory& windHistory{ frame.state.foliageWind };
+				ViewState::FoliageWindHistory& windHistory{ frame.state.foliageWind };
 				wind.prevTime = (windHistory.valid && windHistory.epoch == view.TemporalEpoch())
 					? windHistory.time : wind.time;
-				windHistory = ViewportHistory::FoliageWindHistory{
+				windHistory = ViewState::FoliageWindHistory{
 					.time = wind.time, .epoch = view.TemporalEpoch(), .valid = true };
 				wind.gust = GCVarFoliageWindGust.Get();
 				wind.strength = GCVarFoliageWindStrength.Get();
@@ -248,7 +247,7 @@ namespace zen
 				drawListMask.Set(DrawListTags::SelectionMask);
 			}
 			// クリック選択も通常どおり効かせる(ワイヤ表示は ID ラインラスタ=線そのものに当てる)。
-			if (picking != nullptr && picking->HasPendingPick())
+			if (frame.settings.editorOverlays && frame.state.picking.hasRequest)
 			{
 				drawListMask.Set(DrawListTags::Picking);
 			}
@@ -299,7 +298,7 @@ namespace zen
 		{
 			drawListMask.Set(DrawListTags::Velocity); // TAA / 外部アップスケーラ用。パストレーサ有効時は未消費(収集コストのみ)
 		}
-		if (picking != nullptr && picking->HasPendingPick())
+		if (frame.settings.editorOverlays && frame.state.picking.hasRequest)
 		{
 			drawListMask.Set(DrawListTags::Picking);
 		}

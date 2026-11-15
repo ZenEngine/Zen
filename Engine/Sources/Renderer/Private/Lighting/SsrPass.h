@@ -28,7 +28,7 @@ namespace zen
 	};
 
 	/**
-	* SSR の denoiser(r.SSR.Denoiser 1。SsrDenoise.slang。RenderPipeline.md §2-1-m)が使う履歴。view 状態(ViewportHistory)が所有する。
+	* SSR の denoiser(r.SSR.Denoiser 1。SsrDenoise.slang。RenderPipeline.md §2-1-m)が使う履歴。view 状態(ViewState)が所有する。
 	* null(いずれか)なら従来の resolve + temporal。
 	*/
 	struct SsrDenoiserHistories final
@@ -60,12 +60,19 @@ namespace zen
 		SsrPass(const SsrPass&) = delete;
 		SsrPass& operator=(const SsrPass&) = delete;
 
+		/** AddPasses の結果(同じグラフの中でだけ有効)。 */
+		struct FrameOutput final
+		{
+			RGTextureHandle term{};               // SSR term(RGBA16F)。無効 = 前フレーム色が未確定(初回 / リサイズ)= 今フレームは SSR なし
+			HistoryTextureHandles colorHistory{}; // 今グラフへ import した色履歴。同じフレームの AddSceneColorCapture へそのまま渡す
+			RGBufferHandle rayArgs{};             // レイの一覧の引数({レイ数, グループ数 X, Y, 1}・raw 16B・CopySrc 可)。検証用
+		};
+
 		/**
-		* SSR 一式(Hi-Z 生成 → trace → resolve → temporal)を積み、SSR term(RGBA16F)を返す。
-		* 前フレーム色が未確定(初回/リサイズ)は無効ハンドル = 呼び出し側はライティングへ渡さない。
-		* 返り値が有効なら同一フレームで AddSceneColorCapture を必ず呼ぶこと。
+		* SSR 一式(Hi-Z 生成 → trace → resolve → temporal)を積む。term が無効なら呼び出し側はライティングへ渡さない。
+		* **呼んだら同じフレームで AddSceneColorCapture を必ず呼ぶこと**(term が無効でも。色履歴の cur を書く契約)。
 		*/
-		[[nodiscard]] RGTextureHandle AddPasses(RenderGraph& graph, const RenderView& view,
+		[[nodiscard]] FrameOutput AddPasses(RenderGraph& graph, const RenderView& view,
 			const SsrInputs& inputs, uint32_t width, uint32_t height,
 			HistoryTexture& colorHistory, HistoryTexture& ssrHistory, const SsrDenoiserHistories& denoiser = {});
 
@@ -103,20 +110,13 @@ namespace zen
 			const SsrInputs& inputs, RGTextureHandle intersect, RGTextureHandle hitWorld,
 			uint32_t width, uint32_t height, HistoryTexture& history, float maxRoughness);
 
-		/**
-		* 直前の AddPasses が作ったレイの一覧の引数バッファ({レイ数, グループ数 X, Y, 1}・raw 16B・CopySrc 可)。
-		* 同じグラフの中でだけ有効。検証(トレースした本数の読み戻し)用。
-		*/
-		[[nodiscard]] RGBufferHandle LastRayArgs() const noexcept { return _lastRayArgs; }
-
 		/** フレーム末: 最終 HDR シーンカラーを色履歴へコピーする(翌フレームの SSR 色ソース)。
-		* colorHistory は同一フレームの AddPasses と同じ実体を渡すこと。 */
+		* colorHistory は同一フレームの AddPasses が返した FrameOutput::colorHistory を渡すこと。 */
 		void AddSceneColorCapture(RenderGraph& graph, RGTextureHandle sceneColor,
-			uint32_t width, uint32_t height, HistoryTexture& colorHistory);
+			uint32_t width, uint32_t height, const HistoryTextureHandles& colorHistory) const;
 
 	private:
 		rhi::Device& _device;
-		RGBufferHandle _lastRayArgs{};
 		rhi::PipelineHandle _clearRaysPipeline{};
 		rhi::PipelineHandle _classifyPipeline{};
 		rhi::PipelineHandle _buildRayArgsPipeline{};
@@ -130,9 +130,8 @@ namespace zen
 
 		HzbPass _hzb; // SSR 専用の Hi-Z 生成(SPD atomic は同一グラフ内で共有不可 = 専用実体)
 
-		// 履歴(色/蓄積)は view 状態(ViewportHistory)が所有し、AddPasses が参照で受け取る。
-		HistoryTextureHandles _frameColorHistory{}; // 今グラフの import 結果(AddPasses → capture で共有)
-		bool _colorHistoryImported{ false };
+		// 履歴(色/蓄積)は view 状態(ViewState)が所有し、AddPasses が参照で受け取る。
+		// 今グラフの import 結果は AddPasses の戻り値(FrameOutput)で呼び手へ返す(メンバで運ばない)。
 
 		// レイ生成のブルーノイズ(SsrBlueNoiseTable。128×128 × 2 次元の 8 bit = 32 KB)。初回の AddPasses でステージングから GPU へ写し、以後は SRV で読む。
 		rhi::BufferHandle _blueNoise{};

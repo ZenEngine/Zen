@@ -7,6 +7,7 @@
 //  - 作ってすぐ隣が使う値(SSAO・SSR・露出・出力解像度の色 等)は引数と戻り値で渡す = Render を読めば流れが分かる。
 // 設計の根拠: Docs/Design/RenderPipeline.md §1。
 #include <ZnRenderer/Pipeline/RenderFrame.h>
+#include <ZnRenderCore/RenderGraph/HistoryTexture.h>
 #include <ZnRenderer/Upscale/TemporalUpscaler.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
@@ -26,7 +27,7 @@ namespace zen
 	class MeshletShadowPass;
 	class MeshletStats;
 	class PathTracerPass;
-	class PickingRenderer;
+	class PickingPass;
 	class ReflectionsPass;
 	class ResamplePass;
 	class SSAOPass;
@@ -52,10 +53,10 @@ namespace zen
 
 	/**
 	* view の draw list を集める → FrameDrawLists / FrameMeshletShadow。
-	* メッシュレット経路のシーン更新とカリングの準備に GBuffer / Shadow が持つパスを借りる。picking = null はゲーム view。
+	* メッシュレット経路のシーン更新とカリングの準備に GBuffer / Shadow が持つパスを借りる。ピック要求(frame.state.picking)が。
 	*/
 	void CollectDrawLists(RenderFrame& frame, MeshletCullPass& meshletCull, MeshletShadowPass& meshletShadow,
-		MeshletStats& meshletStats, PickingRenderer* picking);
+		MeshletStats& meshletStats);
 
 	// ============================================================================================
 	// G-Buffer 周り(PipelineStepsGeometry.cpp)
@@ -65,7 +66,12 @@ namespace zen
 	* ワイヤフレーム表示: 線描画でパイプラインを丸ごと置き換える → FrameFinalOutput::color。
 	* picking があれば、線そのものに当てるピックパスも積む(null = ゲーム view)。
 	*/
-	void AddWireframe(RenderFrame& frame, WireframePass& pass, PickingRenderer* picking);
+	void AddWireframe(RenderFrame& frame, WireframePass& pass, const PickingPass* picking);
+	/**
+	* GPU ピッキング(要求 = frame.state.picking があるフレームだけ。ID パス + 抽出 + readback)。シーン深度に depth EQUAL で
+	* 描くので G-Buffer の後。エディタの view だけ(ゲーム view はパスを持たない)。
+	*/
+	void AddPicking(RenderFrame& frame, const PickingPass& pass);
 
 	/**
 	* デカールを G-Buffer へ合成する(FrameGBuffer を書き足す)。G-Buffer 生成直後 = まだ誰も色を読んでいない区間。
@@ -141,10 +147,16 @@ namespace zen
 	struct SsrResult final
 	{
 		RGTextureHandle term{};  // rgb = 放射輝度, a = 信頼度。無効 = SSR Off / 履歴未確定
-		bool ran{ false };       // このフレームに SSR を積んだ(term が無効でも、ポストは翌フレーム用の色履歴を取る)
+		bool ran{ false };       // このフレームに SSR を積んだ(term が無効でも、AddSsrColorCapture が翌フレーム用の色履歴を取る)
+		HistoryTextureHandles colorHistory{}; // ran のとき: 今グラフへ import した色履歴(AddSsrColorCapture が cur へ書く)
 	};
 	/** 従来の SSR(実効モードが Legacy のときだけ。r.SSR 0 / ショーフラグ Off / 正射影では積まない)。 */
 	[[nodiscard]] SsrResult AddSsr(RenderFrame& frame, SsrPass& pass, ReflectionsMode effectiveMode);
+	/**
+	* SSR の色履歴(翌フレームの反射ソース)を取る。SSR を積んだフレーム(ssr.ran)だけ呼ぶ。位置は TAA 後・**Bloom 前**
+	* (Bloom 後だと反射に乗ったブルームが翌フレームの Bloom で再びにじみ、反射面でエネルギーが二重加算される)。
+	*/
+	void AddSsrColorCapture(RenderFrame& frame, const SsrPass& pass, const SsrResult& ssr);
 
 	/** RT 反射(実効モードが RtOnly のときだけ)。SSR と同じ契約(rgb = プリフィルタ済み放射輝度、a = 信頼度)。 */
 	[[nodiscard]] RGTextureHandle AddRtReflections(RenderFrame& frame, ReflectionsPass& pass, ReflectionsMode effectiveMode);

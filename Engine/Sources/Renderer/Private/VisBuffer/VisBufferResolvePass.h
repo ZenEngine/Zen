@@ -23,6 +23,16 @@ namespace zen
 	[[nodiscard]] ZNRENDERER_API bool VisBufferResolveAsyncEnabled();
 
 	/**
+	* マテリアルの Exposure ノードが読む露出(MaterialObjectContext.md O4)。描画時点では前フレームの確定値
+	* (今のフレームの自動露出はこの結果から求める)。既定 = 状態バッファなし・Manual 1.0。
+	*/
+	struct VisBufferResolveExposure final
+	{
+		uint32_t stateSrvPlusOne{ 0 }; // 自動露出の状態バッファの SRV + 1(0 = 無し = manual を使う)
+		float manual{ 1.0f };
+	};
+
+	/**
 	* VisBuffer のマテリアルリゾルブ(**コンピュート**): VisBuffer をデコードし、三角形再フェッチ+透視補正
 	* バリセントリックでインターポラントを復元、マテリアルを評価して G-Buffer へ UAV で書く。
 	*
@@ -86,29 +96,17 @@ namespace zen
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
 			float timeSeconds, const GBufferOutput& target, RGTextureHandle legacyMask,
-			Span<const RGTextureHandle> extraReads = {});
+			Span<const RGTextureHandle> extraReads = {}, const VisBufferResolveExposure& exposure = {});
 
 		/** CreateTargets(クリア)+ AddResolvePasses(レガシー無し)。 */
 		[[nodiscard]] GBufferOutput AddPass(
 			RenderGraph& graph, uint32_t width, uint32_t height,
 			const MeshletScene& scene, const MeshletCullOutputs& cull, const VisBufferOutput& visBuffer,
 			const Matrix44f& viewProj, const Vector3f& cameraPos, const MaterialBufferRef& materials,
-			float timeSeconds = 0.0f);
-
-		/**
-		* マテリアルの Exposure ノードが読む露出(MaterialObjectContext.md O4)。状態バッファの SRV + 1(0 = 無し)と Manual の値。
-		* 描画時点では前フレームの確定値(今のフレームの自動露出はこの結果から求める)。AddResolvePasses の前に設定する。
-		*/
-		void SetViewExposure(const uint32_t exposureStateSrvPlusOne, const float manualExposure) noexcept
-		{
-			_exposureStateSrvPlusOne = exposureStateSrvPlusOne;
-			_manualExposure = manualExposure;
-		}
+			float timeSeconds = 0.0f, const VisBufferResolveExposure& exposure = {});
 
 	private:
 		rhi::Device& _device;
-		uint32_t _exposureStateSrvPlusOne{ 0 };
-		float _manualExposure{ 1.0f };
 		rhi::PipelineHandle _clearPipeline{};        // CsResolveBinClear
 		rhi::PipelineHandle _captureDepthPipeline{}; // CsResolveBinCaptureDepth
 		rhi::PipelineHandle _markLegacyPipeline{};   // CsResolveBinMarkLegacy

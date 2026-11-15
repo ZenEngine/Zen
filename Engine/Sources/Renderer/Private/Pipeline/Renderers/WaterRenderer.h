@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderer/Pipeline/RenderFrame.h>
 #include <ZnRenderer/Pipeline/RenderPipelineDesc.h>
 #include <ZnRhi/RhiFwd.h>
@@ -27,20 +28,14 @@ namespace zen
 		void AddPasses(RenderFrame& ctx, const FrameSkyLuts& skyLuts);
 
 	private:
-		/** 海洋 forward の永続コピー確保/リサイズ。 */
-		void EnsureOceanSceneCopy(uint32_t width, uint32_t height);
+		/** 海洋 forward の永続コピー(view の状態が持つ)の確保 / リサイズ。 */
+		void EnsureOceanSceneCopy(ViewState::OceanSceneCopyState& copy, uint32_t width, uint32_t height) const;
 
 	private:
 		rhi::Device& _device;
 		HzbPass _hzb; // 水面 SSR の Hi-Z(不透明深度の Max 縮小。transient。SsrPass と同じ生成)
-		// ---- 海洋 forward(M2)の不透明シーンコピー(屈折の背景)。永続 = SRV が安定して packet 定数に載る。 ----
+		// 海洋 forward(M2)の不透明シーンコピー(屈折の背景)を作る CS。コピー先の永続テクスチャは view の状態
+		// (ViewState::oceanSceneCopy)が持つ = このクラスはフレームをまたぐ状態を持たない。
 		rhi::PipelineHandle _oceanSceneCopyPipeline{};
-		rhi::TextureHandle _oceanSceneColorCopy{};
-		rhi::TextureHandle _oceanSceneDepthCopy{};
-		uint32_t _oceanSceneColorCopySrv{ 0xFFFFFFFFu };
-		uint32_t _oceanSceneDepthCopySrv{ 0xFFFFFFFFu };
-		uint32_t _oceanCopyWidth{ 0 };
-		uint32_t _oceanCopyHeight{ 0 };
-		bool _oceanCopyWritten{ false };
 	};
 }

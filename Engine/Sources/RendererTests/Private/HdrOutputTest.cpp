@@ -16,7 +16,7 @@
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/SkyAtmosphereFeature.h>
-#include <ZnRenderer/ViewportHistory.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRenderCore/DisplayOutput.h>
 #include <ZnRenderCore/GpuUploadManager.h>
 #include <ZnRenderCore/RenderGraph/RenderGraph.h>

@@ -55,7 +55,7 @@ TAA → (SSR 色履歴 capture) → DOF → モーションブラー → (分離
 | 3 | `CsDofTileDilate` | タイル | 3×3 膨張。near の散乱半径をタイルへ広げる(scatter を gather で近似する要) |
 | 4 | `CsDofGather` | 半 | 3 リング 48 タップ。far は自 CoC を半径に「サンプル CoC ≥ 距離」で重み(手前の鮮明な物体は背景へ滲まない)。near はタイルの最大 near CoC を半径に同様に集め、被覆率(alpha)を出す。カーネルは**絞り多角形**(bladeCount)に沿わせ、**口径食**(vignetteStrength。画面中心からのオフセット円で切る = 猫目)の外は捨てる。IGN はフレームで位相を回す |
 | 5 | `VsDofScatter` / `PsDofScatter` | 半 | **輝点 scatter**(ハイブリッド)。Setup で輝度 > scatterThreshold の半解像度画素は閾値分だけ gather に残し、残差を raw バッファへ append(InterlockedAdd)。間接 draw(`DrawIndirect`)でスプライト(半径 = \|CoC\|)を描き、PS でボケ形状(多角形 ∧ 口径食)の内側に `残差 / 面積` を加算。far/near の 2 枚(RGBA16F・加算ブレンド)。上限 16384 個 |
-| 6 | `CsDofTemporal` | 半 | far/near 層の時間蓄積。prevUv = velocity か depth+prevViewProj のカメラ再投影。3×3 AABB クランプ、`lerp(cur, hist, temporalBlend)`。履歴は ViewportHistory::dofFarHistory / dofNearHistory |
+| 6 | `CsDofTemporal` | 半 | far/near 層の時間蓄積。prevUv = velocity か depth+prevViewProj のカメラ再投影。3×3 AABB クランプ、`lerp(cur, hist, temporalBlend)`。履歴は ViewState::dofFarHistory / dofNearHistory |
 | 7 | `CsDofComposite` | 全 | sharp → far + scatterFar(自 CoC でブレンド)→ near(被覆で上書き)+ scatterNear。**slight out of focus**(\|CoC\| < 6px)は全解像度の小 gather(2 リング 24 タップ、CoC 重み)で作り、4..6px で半解像度層へ移行 = 合焦付近に半解像度の階段を出さない。デバッグ表示 = CoC(R=near G=far) |
 
 `CsDofScatterClear`(1 スレッド)が毎フレーム間接引数 {6, 0, 0, 0} を初期化する。
