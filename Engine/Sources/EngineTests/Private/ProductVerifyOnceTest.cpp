@@ -110,7 +110,9 @@ namespace
 		EXPECT_EQ(AllReferenceSites(bytes).size(), 10u);
 		// 2026-10-09: surfaceBakeShaderChunk(u32)/ surfaceContextReads(u8)を追加(RtSurfaceBake.md。参照ではない = 表は 10 か所のまま)。
 		// 2026-11-01: MaterialProductRtSource に vertexColor(u8)を追加(MeshletCookQuality.md §60。参照ではない = 表は 10 か所のまま)。
-		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x580C0EA7u)
+		// 2026-11-15: フィールドの識別を番号から名前へ変えた(ZNPROPERTY(Field = N) の廃止)ので版のハッシュだけが変わった。
+		// 宣言の差分はフィールドの注釈と flags の定数の追加だけで、フィールドの増減は無い(blob のバイト列も版以外は同一)= 表は 10 か所のまま。
+		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x690841A6u)
 			<< "MaterialProduct のレイアウトが変わった: AllReferenceSites の表に参照の増減が無いか見直してから、この値を更新する";
 	}
 
