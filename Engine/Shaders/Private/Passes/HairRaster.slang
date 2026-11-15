@@ -919,13 +919,19 @@ void RasterizeStep<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink sink, 
 
 // 周回(256 本)の中の仕事の均し: 線分ごとの歩数の前置和を取り、歩数の総和を 256 スレッドへ均等に割る
 // (スレッドは線分の途中から引き継ぐ = wave が一番長い線分を待たない)。
-// 共有メモリは最小に(層の 16KB に足すと占有率が落ちる): 前置和は 16bit × 2 で 1 語(1 周回の歩数の和 < 65536)、wave の和は 8 語(lane 数 ≥ 32)。
-groupshared uint gHairStepScan[kHairTilePixels / 2];   // 周回の線分ごとの歩数の包含前置和(16bit × 2)
-groupshared uint gHairWaveTotals[8];                   // wave ごとの歩数の和(下位 16bit)と最大(上位 16bit)
+// 前置和は**スレッド番号(SV_GroupIndex)の順**で取る。wave の命令(WavePrefixSum / WaveActiveSum)は使わない: wave の中の lane の並びと
+// 「wave = スレッド番号の連続した塊」は実装依存で、それを前提にした前置和では断片が抜ける機種があった
+// (RTX 3070 / ドライバ 32.0.16.1088 で、1 画素に 21 本重ねたうち 10 本が抜けた。どちらの前提が崩れていたかは未確認)。
+// 取り方は 2 段: 16 スレッドずつの塊の和(塊の先頭のスレッドが書く)と、塊の中の自分より前の和(各スレッドが読む。最大 15 語)。
+// 共有メモリは最小に(層の 16KB に足すと占有率が落ちる): 歩数 / 前置和が 1 スレッド 1 語、塊の和が 16 語。1 周回の歩数の和 < 65536。
+static const uint kHairScanBlock = 16;
+static const uint kHairScanBlockCount = kHairTilePixels / kHairScanBlock;
+groupshared uint gHairStepScan[kHairTilePixels];           // 同期 1 の後: 自分の線分の歩数 → 同期 3 の後: 包含前置和(スレッド番号の順)
+groupshared uint gHairBlockTotals[kHairScanBlockCount];    // 塊ごとの歩数の和(下位 16bit)と最大(上位 16bit)
 
 uint StepScan(uint i)
 {
-    return (gHairStepScan[i / 2] >> ((i % 2) * 16)) & 0xFFFFu;
+    return gHairStepScan[i];
 }
 
 uint LoadRoundEntry(uint entryOffset, uint rank, bool useSorted)
@@ -943,35 +949,45 @@ void WriteTileFragments<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink s
     const uint base = round * kHairTilePixels;
     const uint n = min(count - base, kHairTilePixels);
 
-    // 1) 自分の線分の歩数 → 2) 前置和(wave 内は WavePrefixSum、wave 間は共有メモリ)。
+    // 1) 自分の線分の歩数を共有メモリへ置く(自分の語だけに書く)。
     uint steps = 0;
     if (groupIndex < n)
     {
         steps = ScanStepsUpperBound(LoadRoundEntry(entryOffset, base + groupIndex, useSorted), tileOrigin, tileLast);
     }
-    const uint laneCount = max(WaveGetLaneCount(), kHairTilePixels / 8); // lane 数 < 32 の機種は想定外(wave の和の枠が 8)
-    const uint waveIndex = groupIndex / laneCount;
-    const uint wavePrefix = WavePrefixSum(steps);
-    const uint waveTotal = WaveActiveSum(steps);
-    if (groupIndex < kHairTilePixels / 2)
+    gHairStepScan[groupIndex] = steps;
+    GroupMemoryBarrierWithGroupSync();
+
+    // 2) 塊の和と最大(塊の先頭のスレッド)、塊の中の自分より前の和(各スレッド)。読むのは同期 1 で確定した歩数だけ。
+    const uint block = groupIndex / kHairScanBlock;
+    const uint blockFirst = block * kHairScanBlock;
+    uint beforeInBlock = 0;
+    for (uint i = blockFirst; i < groupIndex; ++i)
     {
-        gHairStepScan[groupIndex] = 0u;
+        beforeInBlock += gHairStepScan[i];
     }
-    const uint waveMax = WaveActiveMax(steps);
-    if (WaveIsFirstLane())
+    if (groupIndex == blockFirst)
     {
-        gHairWaveTotals[waveIndex] = (waveTotal & 0xFFFFu) | (waveMax << 16);
+        uint blockTotal = 0;
+        uint blockMax = 0;
+        for (uint i = 0; i < kHairScanBlock; ++i)
+        {
+            const uint value = gHairStepScan[blockFirst + i];
+            blockTotal += value;
+            blockMax = max(blockMax, value);
+        }
+        gHairBlockTotals[block] = (blockTotal & 0xFFFFu) | (blockMax << 16);
     }
     GroupMemoryBarrierWithGroupSync();
-    uint waveBase = 0;
+    uint blockBase = 0;
     uint total = 0;
     uint maxSteps = 0;
-    for (uint w = 0; w < kHairTilePixels / laneCount; ++w)
+    for (uint b = 0; b < kHairScanBlockCount; ++b)
     {
-        const uint t = gHairWaveTotals[w] & 0xFFFFu;
-        waveBase += w < waveIndex ? t : 0u;
+        const uint t = gHairBlockTotals[b] & 0xFFFFu;
+        blockBase += b < block ? t : 0u;
         total += t;
-        maxSteps = max(maxSteps, gHairWaveTotals[w] >> 16);
+        maxSteps = max(maxSteps, gHairBlockTotals[b] >> 16);
     }
     // 歩数のばらつきが小さい周回(最大 × 256 ≤ 1.5 × 総和)は均さない: 1 スレッド 1 線分(段取りを 2 回しない・二分探索しない)。
     // ばらつきは全スレッドで同じ値から決まる(分岐は一様)。
@@ -987,7 +1003,8 @@ void WriteTileFragments<TSink : IHairFragmentSink, let kEarlyOut : bool>(TSink s
         }
         return;
     }
-    InterlockedOr(gHairStepScan[groupIndex / 2], ((waveBase + wavePrefix + steps) & 0xFFFFu) << ((groupIndex % 2) * 16)); // 包含前置和
+    // 自分の語を「歩数」から「包含前置和」へ書き換える(歩数を読む処理は同期 2 までに全スレッドが終えている)。
+    gHairStepScan[groupIndex] = blockBase + beforeInBlock + steps;
     GroupMemoryBarrierWithGroupSync();
 
     // 3) 自分の受け持ち = 歩数 [lo, hi)。包含前置和 > lo となる最初の線分を二分探索して、順に引き継ぐ。

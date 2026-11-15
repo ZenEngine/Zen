@@ -405,6 +405,7 @@ namespace zen::test
 		uint32_t brighter{ 0 };
 		uint32_t different{ 0 };
 		uint32_t narrowMismatch{ 0 };
+		int32_t narrowWorst{ 0 };
 		uint32_t thickBrighter{ 0 };
 		for (uint32_t y{ kSize / 2 - 16 }; y < kSize / 2 + 16; ++y)
 		{
@@ -417,12 +418,18 @@ namespace zen::test
 				different += lumaWith != lumaWithout ? 1u : 0u;
 				const int32_t lumaNarrow{ withNarrowAtomics[i] + withNarrowAtomics[i + 1] + withNarrowAtomics[i + 2] };
 				narrowMismatch += std::abs(lumaNarrow - lumaWith) > 12 ? 1u : 0u;
+				narrowWorst = (std::max)(narrowWorst, std::abs(lumaNarrow - lumaWith));
 				const int32_t lumaThick{ withThickPath[i] + withThickPath[i + 1] + withThickPath[i + 2] };
 				thickBrighter += lumaThick > lumaWithout + 6 ? 1u : 0u;
 			}
 		}
 		EXPECT_GT(brighter, 200u) << "毛玉が絵に出ていない(中央 32×32 のうち明るくなった画素 " << brighter << " / 違う画素 " << different << ")";
-		EXPECT_LT(narrowMismatch, 16u) << "32bit のアトミックの経路の絵が、64bit の経路と違う(中央 32×32 のうち " << narrowMismatch << " 画素)";
+		// 32bit の経路は 64bit の経路と「ほぼ同じ絵」: 層の色と透過率の持ち方が違う(64bit は R11G11B10 と 16bit に詰める・32bit は float で計算し直す)ので、
+		// 重なりの多い画素では数 % の差が出る(差の出どころがこの量子化だけかは未確認)。2026-11-15 の計測(RTX 3070。5 回): 輝度の和(0〜765)が 12 を超えて違う画素 18〜23 /
+		// 最大の差 39 / 48 を超える画素 0。同じ経路を 2 回撮った差(フレーム番号で変わるジッタ)は 2〜4 画素・最大 44。
+		// 経路が壊れているとき(断片が抜ける)は 714 画素だった = 画素数は 48 未満・最大の差は 96 未満で見分ける。
+		EXPECT_LT(narrowMismatch, 48u) << "32bit のアトミックの経路の絵が、64bit の経路と違う(中央 32×32 のうち " << narrowMismatch << " 画素)";
+		EXPECT_LT(narrowWorst, 96) << "32bit のアトミックの経路の絵が、64bit の経路と大きく違う画素がある(輝度の和の差 " << narrowWorst << ")";
 		EXPECT_GT(thickBrighter, 200u) << "太い毛の経路で毛玉が絵に出ていない(中央 32×32 のうち " << thickBrighter << " 画素)";
 		// 画面の隅(毛玉の外)は変わらない。
 		for (uint32_t c{ 0 }; c < 4; ++c)
