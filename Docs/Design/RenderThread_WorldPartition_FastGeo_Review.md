@@ -815,8 +815,14 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
 - `GizmoFramePacket` はフレームに 1 つ。ギズモは「エディタの選択」に 1 つの物で、view や scene の物ではない。どの view に描くかは
   view の側(パイプラインの `desc.showGizmo`)が決める。
 - `ViewportContext` が指す値の寿命: ポストプロセスの基底は持ち主と `shared_ptr` で共有する(持ち主が先に消えても壊れない)。
-  視点(`SetCamera`)は生ポインタのまま = client を viewport より長く生かす約束(client は `unique_ptr` で持ち主が決まっている。
-  共有にするには client の持ち方を変える必要がある)。
+  視点は viewport が持たない(2026-11-15): `ViewportContext::SetViewClient` で「視点を答える client」を覚え、`ExtractFrame` が
+  その client に視点(`Camera`)とカメラカットの番号(`CameraCutSerial`)を同じ時点で聞いて `ViewFramePacket` へ写す
+  (番号は既存の `ConsumeCameraCut` へ渡す)。以前は client の `CameraState` へのポインタを viewport に覚えさせ(`SetCamera`)、カメラカットだけ別のループで
+  client に聞いていた。視点の持ち主は client のまま(UE の viewport client と同じ側)。client を viewport より長く生かす約束は残る
+  (持ち主は先に viewport を消す)。
+- **向きの原則(種類ごと)**: 変更(保持型の状態)= ゲーム側が変わった物だけ push する(費用が変更の数で済む)。
+  入力(毎フレームの値)= Extract が持ち主から pull する(中継の写しを置かない。写し忘れ・古い写しが起きない)。
+  要求(1 回きり)= 置き場へ push する(後から聞ける相手がいない)。入力を中継の棚へ push する形(取り出したら消える)は取らない。
 
 **種類(`FramePacketKind`。型が `kKind` で宣言する。2026-11-15 追加)**。物の性質で決める(渡し方の都合で決めない)。
 

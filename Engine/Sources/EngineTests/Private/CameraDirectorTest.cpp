@@ -56,7 +56,7 @@ namespace
 	}
 }
 
-TEST(CameraDirectorTest, NoSourceOutputsFallbackWithoutDiscontinuity)
+TEST(CameraDirectorTest, NoSourceOutputsFallbackWithoutCameraCut)
 {
 	World world{};
 	CameraDirector director{};
@@ -65,7 +65,7 @@ TEST(CameraDirectorTest, NoSourceOutputsFallbackWithoutDiscontinuity)
 
 	EXPECT_FALSE(director.Frame().hasSource);
 	ExpectPosition(director.Frame().state, 1.0f, 2.0f, 3.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, 0u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, 0u);
 	EXPECT_FALSE(director.IsBlending());
 }
 
@@ -92,7 +92,7 @@ TEST(CameraDirectorTest, AutoPicksFirstCameraWithWorldPoseFovAndInheritsLensFrom
 	EXPECT_NEAR(frame.state.fovYRadians, Math::DegreesToRadians(90.0f), 1e-5f);
 	EXPECT_NEAR(frame.state.nearPlane, 0.25f, 1e-6f); // near/far は fallback から
 	EXPECT_EQ(frame.state.sourceEntityRaw, static_cast<uint64_t>(camera));
-	EXPECT_EQ(frame.discontinuitySerial, 1u); // 最初の source 出現 = カット(fallback から飛ぶ)
+	EXPECT_EQ(frame.cameraCutSerial, 1u); // 最初の source 出現 = カット(fallback から飛ぶ)
 }
 
 TEST(CameraDirectorTest, SetTargetBlendsLinearlyAndArrivesExactly)
@@ -104,19 +104,19 @@ TEST(CameraDirectorTest, SetTargetBlendsLinearlyAndArrivesExactly)
 	CameraDirector director{};
 	director.Advance(world, 0.016f); // 自動 = A
 	EXPECT_TRUE(director.Current() == a);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(b, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
 	director.Advance(world, 0.5f);
 	EXPECT_TRUE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 5.0f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial); // 連続ブレンド = 不連続ではない
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial); // 連続ブレンド = 不連続ではない
 	EXPECT_TRUE(director.Frame().sourceEntity == b);         // 入側が選択中
 
 	director.Advance(world, 0.5f);
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f); // 到着で厳密一致
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial);
 }
 
 TEST(CameraDirectorTest, SameTargetDoesNotRetransition)
@@ -125,16 +125,16 @@ TEST(CameraDirectorTest, SameTargetDoesNotRetransition)
 	const EntityHandle a{ MakeCamera(world, "A", Vector3f{ 0.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(a, CameraTransitionSpec::Blend(1.0f));
 	director.Advance(world, 0.1f);
 	EXPECT_FALSE(director.IsBlending());
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial);
 
 	director.SetTarget(a, CameraTransitionSpec::Cut());
 	director.Advance(world, 0.1f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial); // Cut 指定でも winner 不変なら不連続にしない
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial); // Cut 指定でも winner 不変なら不連続にしない
 }
 
 TEST(CameraDirectorTest, CutSpecSwitchesImmediatelyAndAdvancesSerial)
@@ -144,13 +144,13 @@ TEST(CameraDirectorTest, CutSpecSwitchesImmediatelyAndAdvancesSerial)
 	const EntityHandle b{ MakeCamera(world, "B", Vector3f{ 10.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(b, CameraTransitionSpec::Cut());
 	director.Advance(world, 0.016f);
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 TEST(CameraDirectorTest, InterruptRebasesFromCompositeWithoutRewindingClock)
@@ -160,7 +160,7 @@ TEST(CameraDirectorTest, InterruptRebasesFromCompositeWithoutRewindingClock)
 	const EntityHandle b{ MakeCamera(world, "B", Vector3f{ 10.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(b, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
 	director.Advance(world, 0.5f);
@@ -173,7 +173,7 @@ TEST(CameraDirectorTest, InterruptRebasesFromCompositeWithoutRewindingClock)
 	EXPECT_TRUE(director.IsBlending());
 	director.Advance(world, 0.5f);
 	ExpectPosition(director.Frame().state, 2.5f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial);
 	director.Advance(world, 0.5f);
 	ExpectPosition(director.Frame().state, 0.0f, 0.0f, 0.0f);
 	EXPECT_FALSE(director.IsBlending());
@@ -211,7 +211,7 @@ TEST(CameraDirectorTest, IncomingLostFallsBackToAutoWithCut)
 	director.SetTarget(b, CameraTransitionSpec::Cut());
 	director.Advance(world, 0.016f);
 	EXPECT_TRUE(director.Current() == b);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	world.DestroyEntity(b);
 	world.FlushPendingDestroys();
@@ -219,7 +219,7 @@ TEST(CameraDirectorTest, IncomingLostFallsBackToAutoWithCut)
 	EXPECT_TRUE(director.Current() == a); // 自動へ降格(ターゲット指定は残るが解決不能)
 	EXPECT_TRUE(director.HasTarget());
 	ExpectPosition(director.Frame().state, 0.0f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 	EXPECT_FALSE(director.IsBlending());
 }
 
@@ -231,7 +231,7 @@ TEST(CameraDirectorTest, OverrideBeatsTargetAndClearingReturnsAutomatically)
 	CameraDirector director{};
 	director.SetTarget(a, CameraTransitionSpec::Cut());
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetOverride(cine, CameraTransitionSpec::Blend(0.5f, CameraBlendCurve::Linear));
 	director.Advance(world, 0.25f);
@@ -240,7 +240,7 @@ TEST(CameraDirectorTest, OverrideBeatsTargetAndClearingReturnsAutomatically)
 	ExpectPosition(director.Frame().state, 0.0f, 0.0f, 10.0f);
 	director.Advance(world, 0.25f);
 	ExpectPosition(director.Frame().state, 0.0f, 0.0f, 20.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial);
 
 	// Sequence のカット区間終了 = override 解除。復元処理なしでターゲット(A)へ自動で戻る。
 	director.ClearOverride(CameraTransitionSpec::Cut());
@@ -248,7 +248,7 @@ TEST(CameraDirectorTest, OverrideBeatsTargetAndClearingReturnsAutomatically)
 	EXPECT_FALSE(director.HasOverride());
 	EXPECT_TRUE(director.Current() == a);
 	ExpectPosition(director.Frame().state, 0.0f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 TEST(CameraDirectorTest, ExplicitCutDropsBlendAndAdvancesSerial)
@@ -258,7 +258,7 @@ TEST(CameraDirectorTest, ExplicitCutDropsBlendAndAdvancesSerial)
 	const EntityHandle b{ MakeCamera(world, "B", Vector3f{ 10.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(b, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
 	director.Advance(world, 0.5f);
@@ -267,7 +267,7 @@ TEST(CameraDirectorTest, ExplicitCutDropsBlendAndAdvancesSerial)
 	director.Advance(world, 0.0f);
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 TEST(CameraDirectorTest, ProjectionAndOrthographicLensComeFromCameraNotFallback)
@@ -311,7 +311,7 @@ TEST(CameraDirectorTest, BlendAcrossProjectionsBecomesCut)
 	world.GetEntity(orthographic)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	// 投影の種類をまたぐブレンドは対応外 = 頼まれてもその場でカット(途中の値を作らない)。
 	director.SetTarget(orthographic, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
@@ -319,10 +319,10 @@ TEST(CameraDirectorTest, BlendAcrossProjectionsBecomesCut)
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
 	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Orthographic);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 
 	director.Advance(world, 0.5f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u); // 変わらなければ進めない
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u); // 変わらなければ進めない
 }
 
 TEST(CameraDirectorTest, ProjectionChangeOnSameCameraAdvancesSerialOnce)
@@ -331,14 +331,14 @@ TEST(CameraDirectorTest, ProjectionChangeOnSameCameraAdvancesSerialOnce)
 	const EntityHandle camera{ MakeCamera(world, "Cam", Vector3f{ 0.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	world.GetEntity(camera)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
 	director.Advance(world, 0.016f);
 	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Orthographic);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u); // 深度・速度の意味が変わる = 履歴を切る
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u); // 深度・速度の意味が変わる = 履歴を切る
 	director.Advance(world, 0.016f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 TEST(CameraDirectorTest, OutgoingProjectionChangeMidBlendCutsAndAdvancesSerial)
@@ -348,12 +348,12 @@ TEST(CameraDirectorTest, OutgoingProjectionChangeMidBlendCutsAndAdvancesSerial)
 	const EntityHandle b{ MakeCamera(world, "B", Vector3f{ 10.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	director.SetTarget(b, CameraTransitionSpec::Blend(1.0f, CameraBlendCurve::Linear));
 	director.Advance(world, 0.5f);
 	ASSERT_TRUE(director.IsBlending());
-	ASSERT_EQ(director.Frame().discontinuitySerial, serial);
+	ASSERT_EQ(director.Frame().cameraCutSerial, serial);
 
 	// 出側だけが正射影になる = 出力の投影(入側 = 透視)は変わらないが、視点は x=5 → 10 へ飛ぶ。
 	world.GetEntity(a)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
@@ -361,7 +361,7 @@ TEST(CameraDirectorTest, OutgoingProjectionChangeMidBlendCutsAndAdvancesSerial)
 	EXPECT_FALSE(director.IsBlending());
 	ExpectPosition(director.Frame().state, 10.0f, 0.0f, 0.0f);
 	EXPECT_EQ(director.Frame().state.projection, CameraProjection::Perspective);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 TEST(CameraDirectorTest, ExplicitCutWithProjectionChangeAdvancesSerialOnce)
@@ -370,12 +370,12 @@ TEST(CameraDirectorTest, ExplicitCutWithProjectionChangeAdvancesSerialOnce)
 	const EntityHandle camera{ MakeCamera(world, "Cam", Vector3f{ 0.0f, 0.0f, 0.0f }) };
 	CameraDirector director{};
 	director.Advance(world, 0.016f);
-	const uint32_t serial{ director.Frame().discontinuitySerial };
+	const uint32_t serial{ director.Frame().cameraCutSerial };
 
 	world.GetEntity(camera)->FindComponentByType<CameraComponent>()->SetProjection(CameraProjection::Orthographic);
 	director.Cut(); // 同じフレームの明示 Cut と投影の変化 = 不連続は 1 つ
 	director.Advance(world, 0.016f);
-	EXPECT_EQ(director.Frame().discontinuitySerial, serial + 1u);
+	EXPECT_EQ(director.Frame().cameraCutSerial, serial + 1u);
 }
 
 namespace
@@ -509,18 +509,93 @@ TEST(CameraTransitionTest, BlendCameraStatesInterpolatesPoseAndTakesDiscreteValu
 	EXPECT_EQ(half.sourceEntityRaw, 2u);
 }
 
-TEST(ViewportContextTest, ConsumesCameraDiscontinuityOncePerSerialChange)
+TEST(ViewportContextTest, ConsumesCameraCutOncePerSerialChange)
 {
 	ViewportContext context{};
 	const uint32_t epoch0{ context.History().epoch };
-	context.ConsumeCameraDiscontinuity(0);
+	context.ConsumeCameraCut(0);
 	EXPECT_EQ(context.History().epoch, epoch0); // 初期値 0 と同じ = 何もしない
-	context.ConsumeCameraDiscontinuity(1);
+	context.ConsumeCameraCut(1);
 	EXPECT_EQ(context.History().epoch, epoch0 + 1u);
-	context.ConsumeCameraDiscontinuity(1);
+	context.ConsumeCameraCut(1);
 	EXPECT_EQ(context.History().epoch, epoch0 + 1u); // 同じ番号の再通知は無視
-	context.ConsumeCameraDiscontinuity(2);
+	context.ConsumeCameraCut(2);
 	EXPECT_EQ(context.History().epoch, epoch0 + 2u);
+}
+
+namespace
+{
+	/** 視点と不連続番号だけを持つテスト用の client。 */
+	class StubViewClient final : public IViewportClient
+	{
+	public:
+		[[nodiscard]] CameraState& Camera() override { return camera; }
+		[[nodiscard]] const CameraState& Camera() const override { return camera; }
+		[[nodiscard]] uint32_t CameraCutSerial() const override { return serial; }
+		[[nodiscard]] ViewportId Viewport() const override { return viewport; }
+		void SetViewport(const ViewportId id) override { viewport = id; }
+
+		CameraState camera{};
+		uint32_t serial{ 0 };
+		ViewportId viewport{ ViewportId::invalid() };
+	};
+}
+
+// 視点の持ち主は client。viewport は「視点を答える client」を覚えるだけで、視点の値も値へのポインタも持たない。
+TEST(ViewportContextTest, AsksItsViewClientForTheCamera)
+{
+	// フレーム駆動側(ExtractFrame)が viewport ごとに行う手順: client に番号を聞いて、viewport に消費させる。
+	const auto consumeCameraCut = [](ViewportContext& target)
+	{
+		if (const IViewportClient* const viewClient{ target.ViewClient() })
+		{
+			target.ConsumeCameraCut(viewClient->CameraCutSerial());
+		}
+	};
+
+	ViewportContext context{};
+	EXPECT_EQ(context.Camera(), nullptr) << "client が無い = 視点なし";
+	EXPECT_EQ(context.ViewClient(), nullptr);
+	const uint32_t epoch0{ context.History().epoch };
+
+	StubViewClient client{};
+	client.camera.position = Vector3f{ 1.0f, 2.0f, 3.0f };
+	context.SetViewClient(&client);
+	ASSERT_NE(context.Camera(), nullptr);
+	EXPECT_FLOAT_EQ(context.Camera()->position.GetX(), 1.0f);
+
+	// client が視点を動かせば、viewport へ写し直さなくても、聞いた時の値が返る(写しを持っていない)。
+	client.camera.position = Vector3f{ 7.0f, 2.0f, 3.0f };
+	EXPECT_FLOAT_EQ(context.Camera()->position.GetX(), 7.0f);
+
+	// カメラカットの番号も同じ client に聞く。変わった時に一度だけ履歴を切る。
+	consumeCameraCut(context);
+	EXPECT_EQ(context.History().epoch, epoch0) << "番号が変わっていない";
+	client.serial = 1;
+	consumeCameraCut(context);
+	consumeCameraCut(context);
+	EXPECT_EQ(context.History().epoch, epoch0 + 1u) << "同じ番号では 2 回切らない";
+
+	// 1 つの client を 2 つの viewport が指してよい。どちらも同じ視点を返し、カメラカットは各自で一度ずつ切る。
+	ViewportContext second{};
+	const uint32_t secondEpoch0{ second.History().epoch };
+	second.SetViewClient(&client);
+	EXPECT_EQ(second.Camera(), context.Camera());
+	consumeCameraCut(second);
+	EXPECT_EQ(second.History().epoch, secondEpoch0 + 1u);
+	EXPECT_EQ(context.History().epoch, epoch0 + 1u);
+
+	// 視点の主の付け替え(play / stop): 別の client を指せば、視点も番号もその client の物になる。
+	StubViewClient other{};
+	other.camera.position = Vector3f{ -5.0f, 0.0f, 0.0f };
+	other.serial = 9;
+	context.SetViewClient(&other);
+	EXPECT_FLOAT_EQ(context.Camera()->position.GetX(), -5.0f);
+	consumeCameraCut(context);
+	EXPECT_EQ(context.History().epoch, epoch0 + 2u);
+
+	context.SetViewClient(nullptr);
+	EXPECT_EQ(context.Camera(), nullptr);
 }
 
 TEST(GameViewportClientTest, ReadsDirectorFrameFromWorldCameraAttachment)
@@ -544,7 +619,7 @@ TEST(GameViewportClientTest, ReadsDirectorFrameFromWorldCameraAttachment)
 	ExpectPosition(client.Camera(), 3.0f, 4.0f, 5.0f);
 	EXPECT_NEAR(client.Camera().fovYRadians, Math::DegreesToRadians(70.0f), 1e-5f);
 	EXPECT_NEAR(client.Camera().nearPlane, 0.25f, 1e-6f); // fallback の near を引き継ぐ
-	EXPECT_EQ(client.CameraDiscontinuitySerial(), 1u);   // 最初の source 出現 = カット
+	EXPECT_EQ(client.CameraCutSerial(), 1u);   // 最初の source 出現 = カット
 	EXPECT_EQ(client.Camera().sourceEntityRaw, static_cast<uint64_t>(camera));
 
 	// 添付の無い World(ヘッドレス)では fallback のまま・不連続も申告しない。
@@ -556,7 +631,7 @@ TEST(GameViewportClientTest, ReadsDirectorFrameFromWorldCameraAttachment)
 	EXPECT_FALSE(bareClient.HasActiveCamera());
 	EXPECT_EQ(bareClient.Director(), nullptr);
 	ExpectPosition(bareClient.Camera(), 1.0f, 2.0f, 3.0f);
-	EXPECT_EQ(bareClient.CameraDiscontinuitySerial(), 0u);
+	EXPECT_EQ(bareClient.CameraCutSerial(), 0u);
 
 	world.Subsystems().Deinitialize();
 }

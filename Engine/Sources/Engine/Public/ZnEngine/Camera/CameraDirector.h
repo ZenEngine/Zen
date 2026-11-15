@@ -22,14 +22,14 @@ namespace zen
 	*   3. 自動: World 内で最初に見つかった CameraComponent(ターゲット未指定のレベルがそのまま映る)
 	*   4. どれも無ければ fallback 視点(possess 時点の編集側視点など)
 	* source = TransformComponent(ワールド姿勢)+ CameraComponent(投影種別・FOV 度・正射影の高さと奥行き)。
-	* 透視の near/far は fallback から引き継ぐ。投影種別が違う source の間はブレンドせずカット(discontinuitySerial を進める)。
+	* 透視の near/far は fallback から引き継ぐ。投影種別が違う source の間はブレンドせずカット(cameraCutSerial を進める)。
 	*
 	* 遷移の契約(CameraModel.md §6-1 の標準 profile):
 	*   - winner が変わったときだけ遷移する。同じ source を再指定しても再遷移しない。
 	*   - duration>0: 出側は Live(旧 source が動き続ける)、入側は評価時刻の Live。到着で入側に厳密一致。
 	*   - ブレンド中の割込み: 現在の合成値から新 source へ再遷移(RebaseFromComposite)。時計は巻き戻さない。
 	*   - 出側 source が消えたら直前の値を凍結して継続。入側が消えたら再選択し、Cut で移る。
-	*   - duration<=0 = Cut = discontinuitySerial を進める(履歴リセットの根拠)。
+	*   - duration<=0 = Cut = cameraCutSerial を進める(履歴リセットの根拠)。
 	* 1 評価時刻に Advance は 1 回(呼ぶのは View の消費者=GameViewportClient::LateUpdate。複数出力で共有する
 	* 場合は合成ルートが 1 回に束ねる)。World を持たない=Advance の引数で受ける。
 	*/

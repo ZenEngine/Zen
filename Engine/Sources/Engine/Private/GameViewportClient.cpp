@@ -62,7 +62,7 @@ namespace zen
 		const CameraFrame& frame{ director->Frame() };
 		_camera = frame.state;
 		_hasActiveCamera = frame.hasSource;
-		_discontinuitySerial = frame.discontinuitySerial;
+		_cameraCutSerial = frame.cameraCutSerial;
 	}
 
 	void GameViewportClient::SetInputActive(const bool active)

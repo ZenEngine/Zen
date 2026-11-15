@@ -56,7 +56,7 @@ namespace zen
 		ZNENGINE_API void LateUpdate(float deltaSeconds) override;
 		[[nodiscard]] CameraState& Camera() override { return _camera; }
 		[[nodiscard]] const CameraState& Camera() const override { return _camera; }
-		[[nodiscard]] uint32_t CameraDiscontinuitySerial() const override { return _discontinuitySerial; }
+		[[nodiscard]] uint32_t CameraCutSerial() const override { return _cameraCutSerial; }
 		[[nodiscard]] ViewportId Viewport() const override { return _viewportId; }
 		void SetViewport(ViewportId id) override { _viewportId = id; }
 		[[nodiscard]] IWindowEventListener* InputListener() override { return this; }
@@ -76,7 +76,7 @@ namespace zen
 		CameraState _camera{};
 		ViewportId _viewportId{};
 		bool _hasActiveCamera{ false };
-		uint32_t _discontinuitySerial{ 0 }; // 直近 Frame の不連続番号(ViewportContext が消費)
+		uint32_t _cameraCutSerial{ 0 }; // 直近 Frame の不連続番号(ViewportContext が消費)
 		bool _inputActive{ false };
 		PendingPlayCommand _pendingCommand{ PendingPlayCommand::None };
 	};

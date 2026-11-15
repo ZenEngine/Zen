@@ -354,7 +354,7 @@ Sequence 内の authored blend は外側のこの rule lookup に渡さない。
 | 位置・回転 | 標準は位置の線形、正規化 quaternion の最短経路補間。行列を lerp しない |
 | 割込みの標準 | 現在の合成値から新 source へ再遷移する RebaseFromComposite |
 | 到着 | duration 到達で入側の値に厳密に一致し、旧枝を解放 |
-| 同 source の更新 | 再遷移しない。source 側の teleport 等は別の discontinuity |
+| 同 source の更新 | 再遷移しない。source 側の teleport 等は別の カメラカット |
 | A→B 中に A を要求 | 現合成値→現在の A へ再遷移。暗黙の時計逆再生はしない |
 
 LiveOutgoing は、旧要求を controller が保持し続けなければ動かないという意味ではない。
@@ -391,7 +391,7 @@ Rebase でも非線形 PP 合成の式は成長し得るため、pose の状態�
 
 OwnerScope 終了・Release・source 消失は容量不足を理由に拒否してはならない。
 View は必ず実行できる予算を予約した emergency policy を持つ。標準は次の検証済み source、
-なければ initial fallback への Cut とし、BudgetFallback と discontinuity を記録する。
+なければ initial fallback への Cut とし、BudgetFallback と カメラカット を記録する。
 この経路では通常の連続性保証を適用しない。より滑らかな保証が必要な構成は、その機能の予算も予約する。
 
 ### 6-3. レンズと座標
@@ -411,7 +411,7 @@ View は必ず実行できる予算を予約した emergency policy を持つ。
     `[_orthographicNearPlane, _orthographicFarPlane]`〔既定 0.1〜1000。near は負も可〕）。adapter（`CameraDirector::SampleSource`）が
     一度だけ半高へ変換する。正射影の深度は線形なので無限遠を許さず、範囲を狭くするほど分解能が上がる。
     投影種別の違う source の間のブレンドは Director がその場で Cut に切り替え（途中の値を作らない。ブレンド中に出側だけが
-    投影を変えた場合も同じ）、投影種別が変わったフレームとこの Cut のフレームは `discontinuitySerial` を進める
+    投影を変えた場合も同じ）、投影種別が変わったフレームとこの Cut のフレームは `cameraCutSerial` を進める
     （前回の出力から既に進んでいれば = 同じフレームの遷移の Cut・明示の `Cut()` とは二重に数えない）。
   - 正射影で積まない描画: 空・雲（無地の背景）、SSAO、SSR、DOF、モーションブラー、ボリュメトリックフォグ、肌 SSS、髪。
     クラスタのローカルライトは総当たりへ落とす。2D・盤面・カード等の用途ではこの組で足りる前提（足りない用途が出たら個別に直す）。
@@ -587,7 +587,7 @@ render 側で不正 effect を発見して camera の選択状態へ逆向きに
 
 ### 9-2. 不連続と temporal history
 
-Frame に View 内単調な `discontinuitySerial` と理由を持たせる。
+Frame に View 内単調な `cameraCutSerial` と理由を持たせる。
 Cut、Seek、Teleport、投影モデル変更、World/origin の非連続変更などを値として通知する。
 各 output は自分が最後に消費した serial と比較し、一度だけ履歴を無効化する。
 
@@ -597,7 +597,7 @@ Cut、Seek、Teleport、投影モデル変更、World/origin の非連続変更�
 
 - source ID が変わっても連続 blend ならリセットしない。
 - 同 source でも出力へ寄与する teleport / seek ならリセットする。
-  非選択・非寄与 source の Seek は画面の履歴を消さない。source の discontinuity を合成段で伝播判定する。
+  非選択・非寄与 source の Seek は画面の履歴を消さない。source の カメラカット を合成段で伝播判定する。
 - 単なる origin rebase は両フレームの座標と履歴を整合させられる場合、不連続にしない。
 - output の View 再接続では serial の一致に関係なくリセットする。
 - CapturedView は immutable publication を保持。次の simulation による上書きや寿命切れに影響されない。
@@ -606,7 +606,7 @@ Cut、Seek、Teleport、投影モデル変更、World/origin の非連続変更�
 
 `ReadDecision(view)` で、全要求の owner label、domain、activation order、enabled/available、
 winner/抑制理由、transition reason/profile/clock/progress、寄与 source、constraint correction、
-fallback、discontinuity を確認可能にする。「なぜこのカメラか」をログの推測にしない。
+fallback、カメラカット を確認可能にする。「なぜこのカメラか」をログの推測にしない。
 通常は compact な現在値を保持し、詳細履歴は有界 ring / capture にする。
 
 互換性の対象は次の三つを分ける。
@@ -681,7 +681,7 @@ native/managed teardown を確認する。映像評価は固定入力の capture
 ## 12. Zen への導入と既存仕様の更新点
 
 本案の採用時には、API と必要な評価境界をまとめて実装し、旧 v0 を正式 API として残さない。
-内部実装を段階化しても、所有権・View・適用位相・discontinuity の意味を後付けにしない。
+内部実装を段階化しても、所有権・View・適用位相・カメラカット の意味を後付けにしない。
 
 ### 12-0. 実装済みの本体（2026-09-22）— 薄い Director と継ぎ目
 
@@ -693,12 +693,12 @@ priority 整数・スタック・OwnerScope・DomainCapability は本体に**無
 
 | 実装 | 場所 | 役割 |
 |---|---|---|
-| `CameraFrame` | `ZnEngine/Camera/CameraFrame.h` | 確定した視点（CameraState）+ `discontinuitySerial` + 由来 Entity。消費側はこれだけを読む |
+| `CameraFrame` | `ZnEngine/Camera/CameraFrame.h` | 確定した視点（CameraState）+ `cameraCutSerial` + 由来 Entity。消費側はこれだけを読む |
 | `CameraTransitionSpec` / `BlendCameraStates` | `ZnEngine/Camera/CameraTransition.h` | duration（<=0 = Cut）+ 曲線。位置線形・回転 nlerp 最短経路・離散値は入側（§6-1） |
 | `CameraDirector` | `ZnEngine/Camera/CameraDirector.h` | View の唯一の書き手。`SetTarget/ClearTarget/SetOverride/ClearOverride/Cut/Advance`。winner 変化時だけ遷移、同 source 再指定は再遷移しない、出側 Live・消失で凍結、割込みは合成値から再遷移（RebaseFromComposite）、入側消失は自動へ Cut |
 | `WorldCameraAttachment` | `ZnEngine/Camera/WorldCameraAttachment.h` | WorldSubsystem。View（`CameraViewId`、0=メイン）ごとの Director を所有。EditorWorld にも登録されるが消費者が無ければ何もしない |
 | `GameViewportClient` | `ZnEngine/GameViewportClient.h` | View の消費者。LateUpdate で `Director::Advance` を 1 回呼び Frame を写す。判断・遷移状態を持たない（旧 `GameCamera.h` の `ResolveActiveCamera` は廃止） |
-| `IViewportClient::CameraDiscontinuitySerial` / `ViewportContext::ConsumeCameraDiscontinuity` | `ZnEngine/IViewportClient.h` / `ViewportContext.h` | 出力ごとに最後に消費した番号と比べ、一度だけ `InvalidateTemporalHistory`（§9-2）。EngineLoop が LateUpdate 直後に全 client で消費。possess/eject の供給元付け替えも無条件で無効化 |
+| `IViewportClient::CameraCutSerial` / `ViewportContext::ConsumeCameraCut` | `ZnEngine/IViewportClient.h` / `ViewportContext.h` | 出力ごとに最後に消費した番号と比べ、一度だけ `InvalidateTemporalHistory`（§9-2）。**2026-11-15 から**: viewport が「視点を答える client」を覚え（`ViewportContext::SetViewClient`）、`ExtractFrame` が viewport ごとに、番号（`ViewClient()->CameraCutSerial()` → `ConsumeCameraCut`）と視点（`Camera()`）を同じ client・同じ時点で聞く（以前は EngineLoop が LateUpdate 直後に全 client で消費し、視点は `SetCamera` で覚えさせた `CameraState` へのポインタから読んでいた）。possess/eject の供給元付け替えも無条件で無効化 |
 | C# `Camera` | `Managed/ZenManaged/Camera.cs` | `SetTarget(entity, blendSeconds, curve, view)` / `ClearTarget` / `Cut`。interop v21 |
 | console | `camera.target <name|-> [sec]` / `camera.cut` | 実機確認用（GameWorld の Director を叩く） |
 | Sequence 接続点 | `CameraDirector::SetOverride/ClearOverride` | CutsceneModel §2-7 の override slot。WorldSequenceAttachment 実装時にここを呼ぶ（本体側は完成） |
@@ -707,7 +707,7 @@ priority 整数・スタック・OwnerScope・DomainCapability は本体に**無
 1. **書き手は View ごとに Director 1 個**。上位は「どれを映すか」を Director へ指示し、出力を直接書かない。
 2. **source = CameraComponent を持つ Entity**（姿勢は Transform のワールド合成、FOV は度→ラジアン、投影種別と正射影の高さ・奥行きは CameraComponent から、透視の near/far は fallback から）。
    Rig パッケージは「出力用カメラ Entity の Transform/FOV を書く」か、将来の `ICameraSource`（未実装）で Director に値を返す。
-3. **不連続は番号**（Frame.discontinuitySerial）。連続ブレンドでは進まず、Cut / 初回 source 出現 / 入側消失 / 明示 Cut() で進む。
+3. **不連続は番号**（Frame.cameraCutSerial）。連続ブレンドでは進まず、Cut / 初回 source 出現 / 入側消失 / 明示 Cut() で進む。
 4. **Advance は 1 評価時刻に 1 回**。呼ぶのは View の消費者（現状 GameViewportClient::LateUpdate = ゲーム/物理 Update の後）。
 5. 本体に**無いもの**: priority / stack / handle / OwnerScope / Domain / Rig asset / 型付き parameter / C1 profile。必要になった時点で
    §12-1 のパッケージ側に置き、本体の継ぎ目は変えない。
@@ -728,7 +728,7 @@ Cut 番号・曲線・ViewportContext の一回消費・GameViewportClient 経�
 | SequenceProduct | 既存 Cut の意味を保持。authored blend は版付きの別表現 |
 | CameraState::sourceEntityRaw | PP の単独選択から provenance/効果合成へ分離。pose/lens は純データのまま |
 | PostProcessRegistry / RenderIntegration | source snapshot の capture と camera crossfade の合成規則を追加 |
-| ViewportContext::CapturedView/history | **済（§12-0）**: `ConsumeCameraDiscontinuity`（serial → 既存 history epoch、出力ごとに一回消費）。possess/eject の供給元付け替えも無効化 |
+| ViewportContext::CapturedView/history | **済（§12-0）**: `ConsumeCameraCut`（serial → 既存 history epoch、出力ごとに一回消費）。possess/eject の供給元付け替えも無効化 |
 
 API 公開前の縦切り受入は、分割画面、owner teardown、動く source 間の blend/割込み、
 Sequence Seek、PP 遷移、history reset を一つの実機サンプルで通す。

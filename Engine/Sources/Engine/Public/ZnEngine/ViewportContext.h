@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnEngine/CameraState.h> // 最後に描画へ渡した視点を値で持つ
+#include <ZnEngine/IViewportClient.h> // 視点を答える client(Camera() / CameraCutSerial())
 #include <ZnEngine/Viewport.h>
 #include <ZnEngine/ViewportId.h>
 #include <ZnRenderCore/RenderViewSettings.h>
@@ -53,12 +54,17 @@ namespace zen
 		[[nodiscard]] const Viewport& GetViewport() const { return _viewport; }
 
 		/**
-		* 視点状態(client 所有)を関連付ける。RenderView は描画時に RenderViewport が生成する。
-		* 所有しない生ポインタ: client は viewport より長く生かすか、先に SetCamera(nullptr) する(呼び手の約束。
-		* client は unique_ptr で持ち主が決まっているので、ここでは共有にしていない)。
+		* この viewport の**視点を答える client** を関連付ける(null = 視点なし = 寸法だけの view)。
+		* 視点の持ち主は client(IViewportClient が CameraState を持ち、入力と毎フレームの更新で動かす)。viewport は視点の値も、
+		* 値へのポインタも持たない: 要る時に client に聞く(Camera())。フレーム駆動側は Extract で、視点とカメラカットの番号を
+		* 同じ client から読んで ViewFramePacket へ写す(ViewClient()->CameraCutSerial() → ConsumeCameraCut、Camera())。
+		* 1 つの client を複数の viewport が指してよい(同じ視点を別の出力へ出す)。play / stop で視点の主が替わる時は、ここを付け替える。
+		* 所有しない: client は viewport より長く生かすか、先に SetViewClient(nullptr) する(持ち主は先に viewport を消す)。
 		*/
-		void SetCamera(const CameraState* camera) { _camera = camera; }
-		[[nodiscard]] const CameraState* Camera() const { return _camera; }
+		void SetViewClient(const IViewportClient* client) { _viewClient = client; }
+		[[nodiscard]] const IViewportClient* ViewClient() const { return _viewClient; }
+		/** 今の視点(client に聞く。client が無ければ null)。返るのは client の値への参照で、viewport は写しを持たない。 */
+		[[nodiscard]] const CameraState* Camera() const { return _viewClient != nullptr ? &_viewClient->Camera() : nullptr; }
 
 		/** 描画対象のシーンを関連付ける(所有しない)。別シーンへの差し替え(Play 切替・サムネイル型切替)は履歴を無効化する。 */
 		void SetScene(RenderScene* scene)
@@ -79,15 +85,15 @@ namespace zen
 			++_history.epoch;
 		}
 		/**
-		* 視点の不連続の通し番号(IViewportClient::CameraDiscontinuitySerial / CameraFrame::discontinuitySerial)を
+		* カメラカット(視点の不連続。テレポートを含む)の通し番号(IViewportClient::CameraCutSerial / CameraFrame::cameraCutSerial)を
 		* 消費する。最後に消費した値と違えば一度だけ InvalidateTemporalHistory する(同じ番号の再通知は無視)。
 		* 出力(viewport)ごとに自分の消費位置を持つ=同じ View を複数の出力が読んでも各自一度ずつ切れる。
 		*/
-		void ConsumeCameraDiscontinuity(const uint32_t serial)
+		void ConsumeCameraCut(const uint32_t serial)
 		{
-			if (serial != _consumedCameraDiscontinuity)
+			if (serial != _consumedCameraCut)
 			{
-				_consumedCameraDiscontinuity = serial;
+				_consumedCameraCut = serial;
 				InvalidateTemporalHistory();
 			}
 		}
@@ -230,7 +236,7 @@ namespace zen
 	private:
 		ViewportId _id{};
 		Viewport _viewport{};
-		const CameraState* _camera{ nullptr };
+		const IViewportClient* _viewClient{ nullptr }; // 視点を答える client(所有しない。SetViewClient)
 		RenderScene* _scene{ nullptr };
 		std::shared_ptr<const PostProcessSnapshot> _postProcessBase{}; // view の持ち主と共有(SetPostProcessBase)
 		uint64_t _frameCount{ 0 };
@@ -239,7 +245,7 @@ namespace zen
 		RenderViewSettings _settings{};
 		CameraState _submittedCamera{};     // 最後に描画へ渡した視点(NoteSubmittedCamera)
 		bool _hasSubmittedCamera{ false };
-		uint32_t _consumedCameraDiscontinuity{ 0 }; // ConsumeCameraDiscontinuity が最後に受けた番号
+		uint32_t _consumedCameraCut{ 0 }; // ConsumeCameraCut が最後に受けた番号
 
 		// 描画への要求(Extract が引き取るまで)と、届いた結果(要求した側が受け取るまで)。
 		static constexpr size_t kMaxPendingResults{ 4 };

@@ -161,7 +161,7 @@ namespace zen
 
 		_state->client = CreateEditorViewportClient();
 		_state->client->SetViewport(_state->viewportId);
-		context->SetCamera(&_state->client->Camera());
+		context->SetViewClient(_state->client.get());
 		// 視点はメインビューポート(ViewportClientList の先頭 client)の現在姿勢から開始。
 		if (_clients.Clients().size() > 0)
 		{

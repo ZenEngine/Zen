@@ -253,7 +253,7 @@ namespace zen
 			_stage->client->SetCameraPose(position,
 				Math::DegreesToRadians(-30.0f), Math::DegreesToRadians(-20.0f), fovY);
 		}
-		context->SetCamera(&_stage->client->Camera());
+		context->SetViewClient(_stage->client.get());
 	}
 
 	void AssetThumbnailSubsystem::ProcessQueue()

@@ -323,7 +323,7 @@ namespace zen
 
 		_state->client = CreateEditorViewportClient(); // orbit(具象は同モジュール=factory 注入は不要)
 		_state->client->SetViewport(_state->viewportId);
-		context->SetCamera(&_state->client->Camera());
+		context->SetViewClient(_state->client.get());
 		_state->adapter.clientListener = _state->client->InputListener();
 		_state->adapter.renderer = UiApplication::GetInstance()->GetRenderer();
 		_state->adapter.owner = this; // クリックピック(アニメプレビューのボーン選択)の届け先

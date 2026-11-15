@@ -355,7 +355,7 @@ namespace zen
 					return;
 				}
 				director->Cut();
-				ZEN_LOG(LogEngineLoop, Info, u8"[camera.cut] serial={Serial}", director->Frame().discontinuitySerial + 1u);
+				ZEN_LOG(LogEngineLoop, Info, u8"[camera.cut] serial={Serial}", director->Frame().cameraCutSerial + 1u);
 			}
 		};
 
@@ -1578,7 +1578,7 @@ namespace zen
 			to->SetInputActive(true);
 			if (ViewportContext* mainContext{ _viewports.get(_mainViewportId) })
 			{
-				mainContext->SetCamera(&to->Camera());
+				mainContext->SetViewClient(to); // 視点を答える client の付け替え(視点もカメラカットの番号もこの client に聞く)
 				// 出力の視点供給元の付け替え=不連続(自由カメラ⇄ゲームカメラは飛ぶ)。番号の一致に関係なく履歴を切る。
 				mainContext->InvalidateTemporalHistory();
 			}
@@ -1891,12 +1891,12 @@ namespace zen
 		g_consoleMainViewportId = _mainViewportId;
 
 		// 注入された client を id で context に疎結合し、ClientList に載せる。入力は ClientList を1つ登録。
-		// context は client の CameraState を参照する(RenderView は描画時に context が生成)。
+		// context は「視点を答える client」を覚える(視点の値は持たない。Extract が client に聞いて ViewFramePacket へ写す)。
 		// hit-test 矩形は毎フレーム draw item(UI layout 由来)で供給する(SetDrawItems)。
 		if (_viewportClient)
 		{
 			_viewportClient->SetViewport(_mainViewportId);
-			context->SetCamera(&_viewportClient->Camera());
+			context->SetViewClient(_viewportClient.get());
 			_clientList.Add(_viewportClient.get());
 			_clientList.SetFocus(_mainViewportId);
 			g_consoleViewportClient = _viewportClient.get(); // camera.set/get の対象
@@ -2131,7 +2131,7 @@ namespace zen
 			if (_viewportClient)
 			{
 				// 視点は暫定でメインと共有(視点記述子の独立はプレビュー用 client を作る段で)。
-				previewContext->SetCamera(&_viewportClient->Camera());
+				previewContext->SetViewClient(_viewportClient.get());
 			}
 		}
 
@@ -2549,15 +2549,8 @@ namespace zen
 		// エンジンは C# を知らない: スクリプトはカメラエンティティの transform を動かす/Director へ「どれを映すか」を
 		// 指示するだけ、client は確定 Frame を読むだけ。
 		_clientList.LateUpdate(deltaSeconds);
-		// 視点の不連続(カメラカット/テレポート)を各 viewport が一度だけ消費してテンポラル履歴を切る
-		// (番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
-		for (IViewportClient* const client : _clientList.Clients())
-		{
-			if (ViewportContext* context{ client != nullptr ? _viewports.get(client->Viewport()) : nullptr })
-			{
-				context->ConsumeCameraDiscontinuity(client->CameraDiscontinuitySerial());
-			}
-		}
+		// 視点の不連続(カメラカット/テレポート)は、Extract が視点と一緒に各 viewport の client から読む
+		// (ViewportContext::ConsumeCameraCut。番号の真実は client=Director の Frame。連続ブレンドでは進まない)。
 
 		// ---- 検証モード(r.FramePacket.DeferConsume。§7-5 の段 3): 前の tick で公開したフレームパケットを、今 tick の sim の後に消費する ----
 		// スレッドは増やさずに「公開した後にゲーム側が 1 フレーム進んでも、描画が壊れない」を確かめる。位置は sim の全位相の後・
@@ -2930,6 +2923,12 @@ namespace zen
 			{
 				// 検証モードで先に前のパケットを消費した tick: tick の先頭で入れた描画フレーム番号は、もう消費済みのフレームのもの。
 				context.SetFrameCount(renderFrameIndex);
+			}
+			// 視点: viewport の client に聞く(持ち主は client。viewport は写しを持たない)。カメラカットの番号も同じ client から
+			// 同じ時点で読み、変わっていれば履歴の世代を進める(下で historyEpoch として写す)。
+			if (const IViewportClient* const viewClient{ context.ViewClient() })
+			{
+				context.ConsumeCameraCut(viewClient->CameraCutSerial());
 			}
 			const CameraState* const camera{ context.Camera() };
 			RenderScene* const scene{ context.Scene() };

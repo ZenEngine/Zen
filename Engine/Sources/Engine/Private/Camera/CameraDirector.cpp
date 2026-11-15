@@ -200,7 +200,7 @@ namespace zen
 		// (深度・速度の意味が変わる / 視点が飛ぶ = テンポラル履歴を切る)。前回の出力から既に進んでいれば
 		// (winner の変化の Cut・明示の Cut())二重に進めない = 消費側から見て 1 フレームの不連続は 1 つ。
 		const bool projectionChanged{ _hasOutput && state.projection != _frame.state.projection };
-		if ((projectionChanged || projectionCut) && _serial == _frame.discontinuitySerial)
+		if ((projectionChanged || projectionCut) && _serial == _frame.cameraCutSerial)
 		{
 			++_serial;
 		}
@@ -209,6 +209,6 @@ namespace zen
 		_frame.state = state;
 		_frame.hasSource = hasSource;
 		_frame.sourceEntity = hasSource ? _current : EntityHandle{};
-		_frame.discontinuitySerial = _serial;
+		_frame.cameraCutSerial = _serial;
 	}
 }

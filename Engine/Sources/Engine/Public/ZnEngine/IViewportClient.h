@@ -14,8 +14,9 @@ namespace zen
 
 	/**
 	* ビューポートの操作主体。CameraState を所有し、入力(InputListener 経由)と
-	* 毎フレームの Update で視点を更新する。担当する ViewportContext は ViewportId で疎結合に紐づく
-	* (render 側=EngineLoop が id でこの client と context を対応付け、CameraState から RenderView を作る)。
+	* 毎フレームの Update で視点を更新する。担当する ViewportContext は ViewportId で疎結合に紐づく。
+	* 逆向き(viewport → 視点を答える client)は ViewportContext::SetViewClient: フレーム駆動側は Extract で、viewport の client に
+	* 視点(Camera)とカメラカットの番号(CameraCutSerial)を聞いて、描画へ渡す値を作る。
 	*/
 	class IViewportClient
 	{
@@ -38,16 +39,16 @@ namespace zen
 		*/
 		virtual void SetInputActive(bool active) { (void)active; }
 
-		/** この client が持つ視点状態(render 側が RenderView 合成に読む)。 */
+		/** この client が持つ視点状態(真実はここ。フレーム駆動側が Extract で読んで ViewFramePacket へ値で写す)。 */
 		[[nodiscard]] virtual CameraState& Camera() = 0;
 		[[nodiscard]] virtual const CameraState& Camera() const = 0;
 
 		/**
-		* 視点の不連続(カメラカット/テレポート)の通し番号。値が変わったフレームで担当 ViewportContext が
-		* テンポラル履歴を一度だけ無効化する(ViewportContext::ConsumeCameraDiscontinuity)。
+		* カメラカット(視点の不連続。テレポートを含む)の通し番号。値が変わったフレームで担当 ViewportContext が
+		* テンポラル履歴を一度だけ無効化する(ViewportContext::ConsumeCameraCut)。
 		* 連続移動では変えない。既定 0(不連続を申告しない client)。
 		*/
-		[[nodiscard]] virtual uint32_t CameraDiscontinuitySerial() const { return 0; }
+		[[nodiscard]] virtual uint32_t CameraCutSerial() const { return 0; }
 
 		/** 担当する ViewportContext の id(疎結合の紐づけ)。 */
 		[[nodiscard]] virtual ViewportId Viewport() const = 0;
