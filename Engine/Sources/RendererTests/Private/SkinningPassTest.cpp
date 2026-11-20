@@ -4,7 +4,6 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/SkinnedMeshRenderResource.h>
@@ -323,21 +322,13 @@ namespace zen::test
 			SkinningFeature& skinning{ scene.GetSkinningFeature() };
 			MeshMaterialBinding material{};
 			material.paramOffset = 7; // LOD を切り替えても同じ結線が残ることの目印
-			// 描画物は scene の更新(SkinnedMeshState)で作る。毎フレームの入力は同じ ID で指す。
-			const RenderObjectId object{ 0, 1 };
+			// 描画物はコマンドの宛先(SkinningFeature::SetSkinnedMesh)で作る。毎フレームの入力は同じ ID で指す。
+			const SkinnedMeshObjectId object{ 0, 1 };
 			MeshHandle mesh{};
 			SkinningHandle skin{};
 			{
-				RenderSceneUpdate create{};
-				create.sceneEpoch = scene.Epoch();
-				SkinnedMeshState state{};
-				state.object = object;
-				state.mesh = key;
-				state.materials = { material };
-				state.transform = Matrix44f::Identity;
-				create.skinnedMeshes.states.push_back(std::move(state));
 				const RenderSceneSyncWindowScope window{};
-				EXPECT_FALSE(scene.ApplyUpdate(create).rejected);
+				skinning.SetSkinnedMesh(object, key, { material }, Matrix44f::Identity, 0, 0);
 				ASSERT_TRUE(skinning.TryGetObject(object, mesh, skin));
 			}
 
@@ -422,11 +413,8 @@ namespace zen::test
 
 			// もう無い描画物宛ての入力は飛ばされる(適用そのものは成功する)。
 			{
-				RenderSceneUpdate remove{};
-				remove.sceneEpoch = scene.Epoch();
-				remove.skinnedMeshes.removes.push_back(object);
 				const RenderSceneSyncWindowScope window{};
-				EXPECT_FALSE(scene.ApplyUpdate(remove).rejected);
+				skinning.RemoveSkinnedMesh(object);
 				EXPECT_FALSE(skinning.TryGetObject(object, mesh, skin));
 				EXPECT_EQ(scene.UpdateObjectCount(), 0u);
 			}

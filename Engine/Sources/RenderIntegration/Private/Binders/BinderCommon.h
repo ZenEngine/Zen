@@ -1,6 +1,7 @@
 #pragma once
 // エンジン標準 binder 群の共有面(Private)。公開契約は ZnRenderIntegration/ComponentRenderBinder.h。
 #include <ZnRenderIntegration/ComponentRenderBinder.h>
+#include <ZnRenderer/FoliageFeature.h> // FoliageScatterState(植生の 4 つの結線が共有するコマンドの宛先)
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding
 #include <ZnEngine/Assets/ResourceId.h>
 #include <ZnEngine/Assets/Resource.h> // TResourcePtr
@@ -51,6 +52,9 @@ namespace zen
 		std::vector<MeshMaterialBinding> slots{};
 		std::vector<Guid> materialIds{};
 		bool unresolved{ false };
+		// 読めているが、PSO の生成を待っている slot がある(§7-6 の段 3a。unresolved も立つ)。その slot には前の結線か既定が入っている。
+		// 呼び手は、この間は描画物を作らない / 今の状態を保つ(既定のマテリアルで一瞬出るのを避ける)。揃うと Ready の通知で結び直される。
+		bool pipelinesPending{ false };
 	};
 
 	/**
@@ -63,6 +67,53 @@ namespace zen
 	*/
 	[[nodiscard]] SlotMaterialResolution ResolveSlotMaterials(const RenderBindContext& context, uint32_t slotCount,
 		TArray<TResourcePtr<ResMaterial>>& overrides, const std::vector<ResourceId>& defaults);
+
+	/**
+	* 描画物を外すコマンドを積んで、ID を台帳へ返す(id は無効に戻す。無効なら何もしない)。remove = その種類の Feature の「外す」。
+	* コマンドは積んだ順に適用されるので、同じ同期点の中で「状態を積む → 外す」と積んでも、描画物は残らない。
+	*/
+	template<RenderCommandName Name, class Feature, class IdT>
+	void ReleaseRenderObject(const RenderBindContext& context, IdT& id, void (Feature::*remove)(IdT), TRenderObjectIdAllocator<IdT>& allocator)
+	{
+		if (!id.IsValid())
+		{
+			return;
+		}
+		context.commands.template Push<Name>(remove, id);
+		allocator.Release(id);
+		id = IdT{};
+	}
+
+	/**
+	* 選択できる種類の描画物へ、選択の変更のコマンドを積む(無効な ID は何もしない)。select = その種類の Feature の「選択」。
+	* **その描画物を作るコマンド(Set)より後に積むこと**(無い ID への選択は、適用側で何もしない)。
+	*/
+	template<RenderCommandName Name, class Feature, class IdT>
+	void PushRenderObjectSelected(const RenderBindContext& context, const IdT id, const bool selected, void (Feature::*select)(IdT, bool))
+	{
+		if (id.IsValid())
+		{
+			context.commands.template Push<Name>(select, id, selected);
+		}
+	}
+
+	//--- 植生の範囲(散布 / ペイント / 焼き込み配置 / 実行時生成の 4 つの結線が、同じ種類 = FoliageFeature の範囲へ積む)---
+
+	/** 範囲の「今の状態」を積む(適用側は、形が同じなら定数だけ差し替え、違えば取り直す)。 */
+	inline void PushFoliageScatter(const RenderBindContext& context, FoliageScatterState&& state)
+	{
+		context.commands.Push<u8"Foliage.SetScatter">(&FoliageFeature::SetScatter, std::move(state));
+	}
+
+	inline void PushFoliageScatterSelected(const RenderBindContext& context, const FoliageScatterObjectId id, const bool selected)
+	{
+		PushRenderObjectSelected<u8"Foliage.SetScatterSelected">(context, id, selected, &FoliageFeature::SetScatterSelected);
+	}
+
+	inline void ReleaseFoliageScatter(const RenderBindContext& context, FoliageScatterObjectId& id)
+	{
+		ReleaseRenderObject<u8"Foliage.RemoveScatter">(context, id, &FoliageFeature::RemoveScatter, context.objectIds.foliageScatters);
+	}
 
 	/** Guid 群に id が含まれるか。 */
 	[[nodiscard]] inline bool ContainsGuid(const std::vector<Guid>& ids, const Guid& id) noexcept

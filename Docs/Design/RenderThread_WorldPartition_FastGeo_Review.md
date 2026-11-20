@@ -1077,6 +1077,59 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
   (破棄されると、その viewport の入力で `GetOrCreateViewportPipeline` が呼ばれ得る。scene の破棄は `IsLiveScene` が防ぐ)。
   メッセージ処理を同期点の前へ移すか、viewport の生成・破棄をバリアにするのは段 2。
 
+- **段 7(重ねる)= 実装済み・既定 Off(2026-11-16)**。CVar `r.FramePacket.Overlap`(既定 0)。順序は検証モード(`r.FramePacket.DeferConsume`)と
+  同じで、描画 N を別のスレッド(描画の連鎖)で sim N+1 と並行に走らせる。ゲーム側は同期点 N+1 の頭で描画 N の完了を待つ(モデル A)。
+  - **描画の連鎖** = `EngineLoop::RenderChain`(専用のスレッド 1 本。`KickRenderChain` で 1 フレームぶんを渡し、`WaitRenderChain` で待つ)。
+    走らせるのは `UiApplication::DrawWindows`(全窓のグラフ構築・記録・Submit・Present・描画フレームを閉じる)。
+    **TaskSystem のタスクにしなかった**: worker の上では `ParallelFor` が inline(直列)になり、描画の並列記録が効かなくなるため
+    (§7-5 の「固定の描画スレッドを作らず、ジョブの連鎖にする」とは違う形。下の「判断が要る点」)。
+  - **UI を 3 段に分けた**(`UiApplication`): `PumpMessages`(OS メッセージ。ウィンドウのスレッド)→ `BuildWindowUi`(ImGui の構築と確定 =
+    ゲーム側の処理。コンソールの実行・デバッグ表示がゲーム側の状態を読む)→ `DrawWindows`(描画)。既定でも同じ 3 段を順に呼ぶ(`Tick`)。
+    描画は確定済みの draw data を記録するだけで、ImGui の状態を読まない(カーソル形状も `BuildWindowUi` が決める)。
+    重ねるモードでは、OS メッセージを tick の頭で処理する(入力が今 tick の sim に届く)。
+  - **境界の待ち**: `RenderSceneWriteGate` が、同期点の窓とバリアへ入る前に、**次の tick へ持ち越した公開済みのフレームを片付ける**
+    (`SetRenderChainWaiter` → `EngineLoop::CompletePublishedFrame`: 描画を終わらせる = 連鎖へ渡してあれば待ち、渡していなければその場で描く →
+    退役 → 次の描画フレームを開く → 結果を配る)。同期点の頭(毎 tick)も同じ関数を呼ぶ。フレームの途中で自前の窓 / バリアを開く経路
+    (プレビューの flush・viewport や World の寿命操作)も、これで描画と重ならない。
+    検証モード(`r.FramePacket.DeferConsume`)にも同じ仕組みが効く = 「公開から描画の終わりまでの間に viewport を破棄する経路は無い」という
+    前提(上の「既知の前提」)は要らなくなった: 破棄(バリア)の前に、持ち越したフレームを描き終える。描画の連鎖のスレッドは
+    `MarkRenderChainThread` で印を付け、そこからの呼び出しは窓外書き込みに数えない。描画フレームの頭(`RenderSystem::BeginRenderFrame` =
+    資産の準備・ストリーミング。ゲームスレッドが、描画の止まっている時に走らせる描画側の仕事)も `RenderChainWorkScope` で同じ印を付ける。
+  - **寿命操作をバリアにした所**(今回足した分): scene の登録 / 解除(`RenderSystem::RegisterScene` / `UnregisterScene`)・
+    スワップチェーンの作り直し(`UiRenderer::OnWindowResized`)・窓の追加(`UiApplication::AddWindow` / `UiRenderer::CreateViewport`)・
+    プレイの開始 / 終了(`EngineLoop::EnterPlay` / `ExitPlay` = GameWorld の描画の添付を作る / 壊す)。viewport のパイプラインの破棄は元からバリア。
+  - **RHI の持ち主の受け渡し**: 「資源の生成 / 破棄は持ち主のスレッドから」の契約は変えず、持ち主を移す入口
+    (`Device::TransferResourceOwnerToCurrentThread`)を足した。描画の連鎖がフレームの頭で自分へ移し、ゲームスレッドが待ち終えた所で戻す。
+    排他ではない(同時に 1 スレッド、は順序 = 待ちで守る)。**この契約の assert が、重ねた時の違反の検出器になる**
+    (描画が走っている間にゲームスレッドが GPU 資源を作ると落ちる。プレイの開始がこれで見つかった)。
+  - **結果の返却**: 描画側 → ゲーム側の結果(ピック・撮影・メッシュの準備)は、描画の完了を待った直後(同期点の頭)に配る。
+    窓のスクリーンショットの完了通知も、描画が書き出して積み、ゲーム側が知らせる(`UiRenderer::DeliverScreenshotNotifications`)。
+  - 確かめたこと: Sponza のプレイ(スキンメッシュのキャラクター・静的メッシュ約 400)を 300 フレーム、既定・検証モード・重ねるモードで
+    エラー 0・assert 0。画は同じに見える(目視)。Sponza(編集表示)も重ねるモードで 240 フレーム。RenderCheck `frame-packet-defer` に
+    重ねるモードの撮影を足し、動かない場面 3 組で既定と**画素まで一致**(差分 0)。窓外書き込みは最初の 60 フレームに
+    `RenderTextureSystem::Resolve(create)` が 1 回(既定でも同じ。どこから来るかは未調査)、以後 0。
+  - **確かめていないこと(重ねるモードを既定にする前に要る)**: データ競合が無いことの証明は無い(見たのは assert と実行結果だけ)。
+    地形・川・海・植生・エフェクトのあるレベル、エディタに埋め込んだ実行(プレビュー・サムネイル・SceneSync)、窓のリサイズ / 最小化、
+    レベル遷移、長時間の実行、Profile ビルド。この場面は sim が 0.4 ms しかなく、フレーム時間の得は測れていない。
+  - **モデル A では要らないと分かった物**: 「同期点の中で Feature を直接呼ぶ結線」と「`RenderSceneBinder::BeginFrame` の直接書き込み」は、
+    同期点の窓の中(描画は止まっている)なので、重ねても安全。packet 経路へ移す意味は、窓の時間を縮めること(モデル B へ進む時は必須)。
+
+- **判断が要る点(2026-11-16。実装した側の見立てを添える)**:
+  1. **描画の連鎖を専用スレッドにしたこと**。§7-5 は「固定の描画スレッドを作らず、ジョブの連鎖にする」(Destiny / Naughty Dog と同じ)と
+     決めていたが、今の TaskSystem は worker の上の `ParallelFor` を inline にするので、タスクにすると描画の並列記録が直列になる。
+     ジョブの連鎖にするには、TaskSystem に「worker の上からの fork-join」を足す必要がある。今の形(専用スレッド 1 本)のままでも
+     モデル A は成り立つ。
+  2. **毎フレームの直接書き込みを packet 経路へ移すか**(`RenderSceneBinder::BeginFrame` のサンプラの変更・Material Parameter
+     Collection・Dynamic Material Instance)。モデル A では同期点の窓の中(描画は止まっている)なので安全で、移す意味は窓の時間を
+     縮めること。モデル B(同期点が描画の完了を待たない)へ進むなら必須。未着手。
+     **残りの結線(部品の結線 11 ファイル)は 2026-11-16 に packet 経路へ移した**(下の「残りの結線」)。
+  3. **マテリアルの結線の PSO 以外の部分**(ロード直後の同期点に 14 ms 残る)。`BuildBinding` を「ゲーム側の資産を読む所」と
+     「描画側へ書く所」に分ける設計が要る。今回は PSO だけを外へ出した。
+  4. **重ねるモードを既定にする条件**。上の「確かめていないこと」を潰す順(エディタ埋め込み・地形 / 植生のあるレベル・リサイズ・長時間)と、
+     データ競合を機械で探す手段(TSan は MSVC に無い)を決める必要がある。
+  5. **重ねるモードの入力の遅れ**。OS メッセージは tick の頭で処理するので sim には遅れずに届くが、表示は 1 フレーム遅れる
+     (検証モードと同じ)。フレーム時間が短くなる場面でなければ、体感は悪くなる。
+
 **未決**:
 
 - パイプラインの `RenderFrame`(view 1 回ぶんの文脈)を `ViewFrame` 等へ変えて語を空けるか。
@@ -1298,6 +1351,44 @@ Zen でこの形から外れているのは、メッシュとマテリアル(と
   参照を空にして結線ごと外した時は、今までどおり選択は落ちる。
 - 未確認: 実機(Sponza のプレイ・`r.FramePacket.DeferConsume` の両方)と、同期点の時間の前後比較。
 
+### 同期点の内訳(段 0 の計測。2026-11-16)
+
+CVar `stats.SyncPoint <ms>`: 所要時間がその値以上だった同期点(`FlushChangedEntities`)の内訳をログに出す(資産の通知 / entity の結線 /
+資産の解決の種類ごとの時間と回数 / PSO の時間と新規の数)。Sponza のプレイ(Debug・PSO のディスクキャッシュあり・1 回)で、
+ロード直後のいちばん重い同期点:
+
+| | 合計 | マテリアルの解決 | うち PSO | 残り(再結線の処理) |
+|---|---|---|---|---|
+| 段 3a の前 | 41.6 ms | 27.8 ms / 1269 回 | 14.7 ms / 新規 34 本 | 約 14 ms |
+| 段 3a の後 | 21.4 ms | 14.3 ms / 389 回 | 0.6 ms / 新規 0 本 | 約 7 ms |
+
+切り分け用の CVar `r.AssetPrep.Deferred`(既定 1。0 = フレーム駆動でも同期点の中で作る)。
+メッシュの解決は 0.01 ms 未満(段 2 で外へ出た)。普段の同期点は 0.15〜0.2 ms。PSO を外へ出した後に残るのは、マテリアルの結線の PSO 以外の
+部分(パラメータブロックの登録・テクスチャの焼き込み)と、資産 1 個ごとの再結線。
+
+### 段 3a: マテリアルの PSO を同期点の外で作る(2026-11-16)
+
+- `MaterialShaderCache` に「作らずに頼む」動作を足した: `BeginDeferredCreation` 〜 `EndDeferredCreation` の間の `GetOrCreate` は、
+  キャッシュに無い PSO を作らず、生成の要求を積んで無効なハンドルを返す(シェーダのバイト列は写しを持つ = 資産の寿命に依らない。
+  同じ PSO の要求は 1 回)。作るのは描画フレームの頭(`MaterialShaderCache::BeginFrame` → `ProcessDeferredCreations`。
+  予算 `r.AssetPrep.MaxPipelinesPerFrame`、既定 0 = 無制限)。作れなかった PSO は覚えて頼み直さない(今までの失敗時と同じく既定へ倒す)。
+- `MaterialBindingCache::FindOrRequest`: 結線がまだ無い時に、PSO を選ぶ部分だけ(`SelectPipelines`。`BuildBinding` から切り出した)を
+  「作らない」状態で走らせ、足りなければ結線を作らずに待つ。揃うと `CollectPipelineReady` が Guid を返し、結線層が資産の Ready と同じ通知で
+  結び直す。その場で作る経路(プレビュー・テスト・ツール = `ResolveMaterial`)は今までどおり。
+- 使うのは、通知で結び直せる結線だけ: メッシュの slot(`ResolveSlotMaterials` = 静的メッシュ・スキンメッシュ)と World Partition の受け手。
+  エフェクト・川・地形 / 海・ボリュームは `ResolveMaterial`(その場で作る)のまま。
+- **PSO を待つ間、物は出さない**(既定のマテリアルで一瞬出るのを避ける): まだ無い描画物は作らず、ある描画物は今の状態を保つ。
+  撮影の「落ち着いた」判定にも、PSO の準備の残りを足した。
+- 残り(段 3 の本体 = 未着手): 結線の PSO 以外の部分を同期点の外へ出すには、`BuildBinding` の「ゲーム側の資産を読む所」と
+  「描画側へ書く所」を分ける設計が要る(上の表の 14 ms)。
+
+### スキンメッシュの準備と寿命(2026-11-16)
+
+静的メッシュと同じ規則にした: 準備は描画フレームの頭(`RenderMeshSystem::EnqueueSkinnedPreparation`。予算は静的メッシュと共有)、
+結線は準備済みの物だけを使い(`RenderResourceBridge::FindOrRequestSkinnedMesh`)、GPU 実体は世代ごとで、その世代の資産が消えた時に
+退役する(`RetireSkinned`)。再読み込みの間は古い世代で描き続ける。Guid 単位の即時回収(`InvalidateSkinnedMesh`)は結線層から消えた。
+RenderIntegrationTests `SkinnedMeshBinding`(新規。出現・毎フレームの入力・再読み込みで消えない・古い世代の退役・解除)。
+
 ### 適用側の形(2026-11-16)
 
 最初の実装は、中央の `RenderSceneApplier` が全種類の ID → ハンドルの表を持ち、種類ごとの `switch` で Feature を呼んでいた。
@@ -1307,12 +1398,67 @@ Zen でこの形から外れているのは、メッシュとマテリアル(と
 
 | 項目 | 形 |
 |---|---|
-| ゲーム側が見る ID | `RenderObjectId` だけ。空間は**種類ごと**(`RenderObjectIds` = 種類ごとの採番台帳)。ハンドル(`MeshHandle` など)は描画側の内部の物 |
+| ゲーム側が見る ID | 種類ごとの型の ID(`TRenderObjectId<Tag>` = `StaticMeshObjectId` / `SkinnedMeshObjectId` / `PointLightObjectId` …)。空間は**種類ごと**で、種類は型で区別する(取り違えはコンパイルエラー)。採番台帳はゲーム側(`RenderObjectIds`。ロックなし)。ハンドル(`MeshHandle` など)は描画側の内部の物 |
 | packet | `RenderSceneUpdate` は種類ごとの節: `pointLights` / `spotLights` / `directionalLights`(`RenderObjectChanges<State>` = removes + states)、`staticMeshes`(+ transforms + selection)、`skinnedMeshes`(+ selection) |
 | 適用 | `RenderScene::ApplyUpdate` が宛先の世代と連番を確かめ、節を宣言順に各 Feature の `ApplyChanges` へ渡す。ID → ハンドルの表(`RenderObjectTable`)は Feature が持つ。`RenderSceneApplier` は削除 |
 | スキンメッシュ | 作る / 外す / 資産の差し替えは `SkinnedMeshState`(`SkinningFeature::ApplyChanges` が MeshFeature のインスタンスとスキニングのインスタンスを両方作る)。毎フレームの入力(`SkinFrameEntry`)は同じ ID で指し、結線は描画シーンを読まない(GPU 実体への参照は結線が持つ) |
 | World Partition の受け手 | `StaticMeshComponent` の結線と同じ節・同じ台帳を使う。`PrepareCell` がメッシュの GPU への準備まで待ち、`AddCell` / `RemoveCell` は packet に積むだけ |
-| 守り方 | presubmit の規則 `render-integration-no-feature-handle-api`: `RenderIntegration/` から Feature のハンドルの入口を呼ぶ行を拒否する |
+| 守り方 | presubmit の規則 `render-integration-no-feature-handle-api`: `RenderIntegration/` から Feature のハンドルの入口を呼ぶ行を拒否する。ほかの種類は `render-binder-no-feature-access`(下の「残りの結線」) |
+
+資料の照合(§7-5)の外にある点(根拠はコードと、今回読んだ他のエンジンのソース):
+- **ゲーム側が採番する ID(ロックなし)**: 照合で確かめたのは Bevy の対応表までで、「誰が番号を振るか」は見ていなかった。
+  Godot(4.2。`core/templates/rid_owner.h`)は、番号を呼び手のスレッドで確保して中身をサーバー側で作る形で、確保・引く・解放の全部で
+  スピンロックを取る。rafx(`rafx-framework/src/render_features/render_objects.rs`)は Feature ごとの置き場が発行し、置き場全体を
+  RwLock で守る(ID の値に Feature の番号を持つ)。Zen は、採番台帳をゲーム側だけが触り、表を描画側だけが触る = どちらもロックが要らない。
+  必要な約束は「packet を順に適用する」「同じ packet の中で番号を使い回さない」の 2 つ。
+- **種類ごとの節を Feature が適用する形**: 資料に直接の裏付けは無い(近いのは Bitsquid の「World ごとの型付きの変更の列」)。
+
+### 残りの結線(2026-11-16)
+
+静的メッシュ・スキン・ライト以外の部品の結線(`RenderIntegration/Private/Binders/` の 11 ファイル)も、Feature を呼ばずに
+`RenderSceneUpdate` の節へ積む形にした。結線が持つのは描画物の ID だけで、描画側の Feature への参照は持たない。
+
+| 種類 | 節(`RenderSceneUpdate`) | 適用 | 備考 |
+|---|---|---|---|
+| 空・環境光の倍率・風・雲・霧 | `environment`(`SceneRecordChange<値>` = 値か「無し」) | `RenderScene::ApplyUpdate` | 場面に 1 つ。「最後に同期した物が勝つ」「最後の 1 個が外れたら無し」は結線が決める |
+| 局所の霧 / 反射プローブ / デカール | `fogVolumes` / `reflectionProbes` / `decals`(`RenderObjectChanges<State>`) | 各 Feature の `ApplyChanges` | 値だけ。デカールのマテリアルは解決済みの値(PSO のハンドル)で載る |
+| ポストプロセス | `postProcess`(Volume / カメラ / レイヤ。鍵は entity の raw) | `PostProcessVolumeFeature::ApplyChanges` | Effect は Snapshot へ直接書く作りなので、結線が**ゲーム側にレイヤの写し**を持ち、写しごと送る |
+| 海 / 地形 / 川 / 道路 | `oceans` / `terrains` / `rivers` / `splineMeshes`(`SelectableObjectChanges<State>`) | 各 Feature の `ApplyChanges` | 地形は使う世代の保持(`TerrainGenerationRef`)を載せる。適用側が、違う世代なら作り直す。川と道路は断面列を所有して運ぶ |
+| 髪 | `hair`(グルーム + インスタンス) | `HairFeature::ApplyChanges` | グルームの中身は資産から写した所有データ(作る時の 1 回)。共有の参照数は結線が数える |
+| エフェクト | `effects` | `EffectFeature::ApplyChanges` | 定義(カーネルのバイト列など)は、作る時と資産の差し替えの時だけ所有コピーで載せる。メッシュはキー |
+| 植生(散布 / ペイント / 焼き込み配置 / 実行時生成) | `foliage`(4 つの結線が同じ節と同じ台帳を使う) | `FoliageFeature::ApplyChanges` | メッシュはキー。「形が同じならその場で定数だけ差し替える / 違えば取り直す」は適用側が決める |
+
+決めた規則:
+- **選択は差分で運ぶ**(`RenderObjectSelection{ID, 選択中か}`。states の後に適用)。静的メッシュは「今の選択の一覧」だが、植生は 4 つの結線が
+  同じ節へ積むので、一覧の入れ替えにすると互いの選択を消す。適用側は描画物ごとに「選択中か」を覚え、作り直した時に付け直す。
+- **外す時は、同じ packet に残っているその ID の状態を捨てる**(`ReleaseRenderObject`)。節の適用は「外す → 状態」の順なので、
+  同じ同期点で「状態を積む → 外す」と積むと、外すが先に空振りして描画物が残る。ポストプロセス(鍵が entity)も同じ。
+  静的メッシュ・スキン・ライトの結線は、この後始末をしていない。ライトは「変えて → 隠す」「作って → 壊す」を 1 つの同期点で試して
+  描画物が残らないことを見た(core が、隠れた / 壊れた entity を同期しないため)。静的メッシュとスキンは未確認。
+- **元データを載せない更新**(焼き込み配置の、変わっていないセクタ。`FoliageScatterState::sourceUnchanged`)は、適用側で取り直せない。
+  範囲の形が変わる条件(メッシュ・スロット結線 = 型の署名、インポスタの有無)は結線が先に見て、変わる時は元データごと送り直す。
+  約束が破れた時、適用側はエラーを出して前の状態を保つ(assert)。
+- 守り方: presubmit の規則 `render-binder-no-feature-access`(`Binders/` から、これらの Feature・`GetMeshletScene`・
+  `SetWindSettings` を引く行を拒否する)。
+
+変えていない物(この段の外):
+- **資産の GPU への準備は同期点のまま**: 地形(`ResolveTerrain`)・マテリアル(`ResolveMaterial`)・植生とエフェクトのメッシュ(`ResolveMesh`)・
+  密度マップ(`ResolveTexture`)は、結線が bridge を同期で呼ぶ。準備を同期点の外へ出すのは §7-6 の本線(静的メッシュ・スキン・マテリアルの PSO まで済み)。
+- **グルームとエフェクトの GPU 実体の生成は適用の時**(同期点の中から、packet の適用へ移っただけ。準備の予算には載っていない)。
+- **地形の世代の保持の数え方は非アトミック**(`TerrainGenerationRef`)。packet が保持を運ぶので、packet の適用と破棄が保持の数を動かす。
+  モデル A(描画が止まっている時だけゲーム側が触る)では競合しない。モデル B へ進む時は直す必要がある。
+- `RenderResourceBridge` は地形の退役の時に `TerrainFeature::ReleaseAllFor` / `FoliageFeature::InvalidateWorldData` を直接呼ぶ(既存)。
+  `PreviewScene` は空のパラメータと環境キューブを直接書く(既存)。
+
+確かめたこと: ビルド、presubmit 違反 0 件、RenderIntegrationTests 57 件(新規 `RenderSceneBinder.ValueObjectKindsBindThroughThePacketPath` =
+霧・プローブ・デカール・海の出現 / 上書き / 選択 / 隠す・戻す / 同じ同期点での「状態 → 外す」/ 破棄)。既存のテストのうち、風・髪・ポストプロセスは
+結線を通して描画側の結果を見ているので、そのまま packet 経路の確認になっている。
+RendererTests の関係 211 件・EditorRuntime 13・WorldPartition 15・Scripting 84・Physics 108 も通過(全テスト 25 本の通しは回していない)。
+実機(Debug): Sponza のプレイ 300 フレームと、地形のあるレベル(`PL_DistantShadows`)200 フレームを、既定と重ねるモードで実行して
+エラー 0・assert 0。`PL_DistantShadows` の定点の撮影は、変更前の画と**画素まで一致**(3 回)。ただしビルド直後の最初の 1 回だけ
+0.32% 違った(以後の 3 回は一致。RenderCheck `distant-shadows` で出た 1 回きりの不一致と同じ出方で、原因は未特定)。
+確かめていないこと: 川・道路・海・エフェクト・植生 4 種・髪・デカール・ポストプロセスの**画**(実機で撮っていない)。地形・川・道路・
+エフェクト・植生 4 種は、結線を通すテストも無い(資産が要る)。エディタでの選択の輪郭(地形・川・道路・植生)。RenderChecks は回していない。
 
 残っている物:
 - ハンドルの入口(`AcquireMesh` など)は公開のまま。描画側のほかの Feature(植生・海・川・地形)と RendererTests が使うため。
@@ -1320,8 +1466,7 @@ Zen でこの形から外れているのは、メッシュとマテリアル(と
 - Feature の内部のインスタンスの置き場は `MeshHandle` で引く slot map のまま(メッシュレット・レイトレが使う)。表は 1 段残るが、
   Feature の中に閉じている。
 - `PreviewScene` のキーライトは `AcquireLight` を直接呼んでいる(既存。規則は追加行だけに当たるので通る)。
-- スキンメッシュの GPU 実体は、まだ同期点の中で作る(準備を外へ出すのは段 4)。再読み込みも Guid 単位の即時回収のまま。
-- スキンメッシュの結線を通しで確かめるテストは無い(適用側は RendererTests `SkinFrameUpdate.EntriesAreThisFramesValues`)。
+- スキンメッシュの毎フレームの入力は、全部のパレットを毎フレーム作る(可視判定で飛ばさない。LOD は視点 1 つ。§7-5 の問題 3)。
 
 ### 決める事項
 
@@ -1342,6 +1487,350 @@ Zen でこの形から外れているのは、メッシュとマテリアル(と
 - UE が、準備の済んでいない資産の物体の生成を待つ仕組みと、PSO を事前に作る仕組み(文書で確認していない)。
 - rafx / hydrate は静的に読んだだけ(実行していない)。準備中に参照が切れた資産の後始末と、転送の提出が描画スレッドの提出と
   重なる時の排他は、読み切れていない。
+
+## 7-7. モデル B へ進む: 目標・最終形・判定基準(2026-11-16 提案。**2026-11-19 合意。B0 と、B1 の (1)(2) を実装**)
+
+経緯: §7-5 は「モデル A で始め、B へ移れる形で作る」、§7-6 は「B はやらない」としていた。2026-11-16 にユーザーが
+**「UE のように、モデル B まで行く」**と決めた。この節は、コードを書く前に合意する 1 枚。
+ここまでの実装は、目標を決めないまま形を足して、書いた直後に作り直すことを繰り返した(§7-6「適用側の形」「残りの結線」)。
+以後は、この節の判定基準で形を測る。
+
+### 目標
+
+- 同期点 N+1 は、描画 N の完了を待たない。ゲーム側は sim と同期点を続けて走らせ、描画側は自分の速さで packet を消費する。
+- 先行の上限は 1 フレーム: 同期点 N+2 の公開の手前で、描画 N の完了を待つ(生きている packet は「組み立て中 + 描画中」の 2 組)。
+- フレーム周期(CPU)= max(sim + 同期点, 描画)。モデル A は max(sim, 描画) + 同期点。
+- 手本にする原則(Epic の公式文書 Threaded Rendering。§7-5 で読んだ範囲): 描画側の物は描画側が所有し、ゲーム側は作った後に触れない。
+  ゲーム側は変更を積むだけで、遅れが上限を超えたら待つ。破棄はフェンス(バリア)と遅延削除で守る。
+
+### 判定基準(これを満たさない形は採らない)
+
+| # | 基準 | 確かめ方 |
+|---|---|---|
+| 1 | ゲーム側は、描画側が所有する物(`RenderScene` / Feature / `RenderXxxSystem` / `MaterialSystem` / `GpuUploadManager` / `Device`)を**読まない・書かない・ポインタを持たない**。同期点の窓の中でも同じ。例外はバリア(描画を止めてから行う寿命操作)だけ | ゲートを「同期点の窓の中の、描画側の読み書き」も数える形へ拡張し、0 件にする(段 B0) |
+| 2 | ゲーム側 → 描画側は `FramePacketSet` だけ、描画側 → ゲーム側は `FrameResults` だけ | 基準 1 の計数が 0 なら成り立つ |
+| 3 | packet に載るのは値・キー・所有バッファだけ(描画側の参照カウントやポインタを載せない。適用側が無視する欄を持たない) | 型を読む。packet 用の状態の型は、Feature の記述の型を流用しない |
+| 4 | 種類を 1 つ足す時に触るのは、その種類のファイルと、一覧 1 か所まで | 種類を足す手順を書いて数える |
+| 5 | 同じ概念の入口は 1 つ(作る / 外す・選択・資産の準備・Feature への書き込み) | 入口を表にする |
+| 6 | 単一スレッドへ戻すスイッチで、同じ絵が出る(画素まで一致) | RenderCheck `frame-packet-defer` |
+
+### 今のコードを基準に当てた結果(確認済みの事実。2026-11-16 の作業ツリー)
+
+| 経路 | 今 | 基準 | B での形 |
+|---|---|---|---|
+| 部品の結線 → Feature の呼び出し | packet 経路(`Binders/` 11 ファイル + 静的メッシュ・スキン・ライト) | 1 は満たす。**3・4・5 を満たさない**(下) | 形を直す(段 B1) |
+| 結線 → bridge の同期の解決(`ResolveMesh` 4 / `ResolveMaterial` 4 / `ResolveTerrain` 3 / `ResolveTexture` 2 か所) | 同期点の中で GPU 実体を作る | 1 に反する | 準備の要求(キー)へ。結果は `FrameResults` |
+| 結線が描画側の実体を読む(`resource->SubMeshes()` = スロット数、`terrainResource->WorldData()`、スキンの境界と関節の表、`FindOrRequest*` の戻りのポインタ) | 同期点の中で読む | 1 に反する | ゲーム側の資産(`ResXxx`)から読む。描画側でしか決まらない値(bindless の番号)は、適用側がキーから引く |
+| 地形の世代の保持(`TerrainGenerationRef`。非アトミック)を結線と packet が持つ | 持つ | 1・3 に反する | キーで指す。保持は描画側の中だけ |
+| マテリアルの結線(`MaterialBindingCache::BuildBinding`) | 同期点の中で `MaterialSystem` のパラメータ領域へ書く(PSO だけ外へ出した) | 1 に反する | 「資産を読む所(ゲーム側)」と「描画側へ書く所(適用)」に分ける |
+| `RenderSceneBinder::BeginFrame` の直接書き込み(サンプラ・Material Parameter Collection・Dynamic Material Instance) | 毎フレーム、同期点の中で描画側へ書く | 1 に反する | packet の変更にする |
+| `RenderSystem::BeginRenderFrame`(資産の準備・ストリーミング・結果の回収) | ゲームスレッドが、描画の止まっている時に走らせる | 1 に反する | 描画の連鎖の先頭へ移す |
+| `GpuUploadManager` | 位相で分ける契約(ゲーム側は描画が止まっている間だけ触る) | 1 に反する | ゲーム側は触らない(上の 2 つが済めば、触る経路が無くなる) |
+| GPU 資源の生成(`AssertResourceOwnerThread`) | 持ち主のスレッドを毎フレーム付け替える(`TransferResourceOwnerToCurrentThread`) | 1 を満たせば不要 | 生成は描画の連鎖だけ。付け替えは初期化とバリアだけ |
+| 焼き込み配置の「定数だけの更新」 | 結線が、描画側の条件(インポスタの有無)を先読みする | 5 に反する(同じ判断が 2 か所) | 適用の失敗を `FrameResults` で返し、結線が元データごと送り直す |
+| `PreviewScene`(空・環境キューブ・キーライトを直接書く)、`PreviewViewportSession`(自前の同期点の窓) | 直接書く | 1 に反する | packet 経路か、バリア操作のどちらかに決める |
+| 地形ツールの即時 GPU 実行(`TerrainEditSession` / `TerrainErosionBake`) | ゲートで計数。描画中は assert | バリアなら 1 の例外 | バリア操作のまま(エディタの低頻度の操作) |
+| scene・viewport・窓・プレイの寿命操作 | バリア(描画の完了を待つ) | 満たす | そのまま |
+| 毎フレームの入力(視点・スキニング・デバッグ線・ギズモ・UI・要求) | `XxxFramePacket` | 2 を満たす | そのまま。ゲーム UI の全コピーは未実装 |
+| `FramePacketSet` の実体 | 1 組 | — | 2 組を回す |
+
+部品の結線の packet が満たしていない点(§7-6「残りの結線」を書いた後の見直し):
+- 基準 3: `TerrainState` が保持を運ぶ。`FoliageScatterState` は使わない `desc.mesh` を、`EffectPartState` は使わない Span を持つ。
+- 基準 4: 種類を足すと 6 か所を直す(`RenderSceneUpdate` の欄・`IsEmpty`・`Clear`、`RenderScene::ApplyUpdate`・`UpdateObjectCount`、`RenderObjectIds`)。
+- 基準 5: 選択の運び方が 2 つ(静的メッシュ = 一覧、ほか = 差分)。「外す時に残りの状態を捨てる」をする結線としない結線がある。
+  Feature の古い入口(`AcquireDecal`・`LayerFor` など)が `ApplyChanges` と並んで公開されている。
+
+### 段取り(どの段も、単一スレッドとモデル A のままで検証できる)
+
+| 段 | 内容 | 終わりの条件 |
+|---|---|---|
+| B0 | ゲートを基準 1 の物差しにする: 同期点の窓の中でも、ゲーム側からの描画側の読み書きを場所ごとに数える(`stats.SceneWrites` の拡張) | 上の表の「1 に反する」経路が、数として全部出る |
+| B1 | packet の形を基準 3・4・5 に合わせる(下の「決める点」の 3 を決めてから) | 種類を足す手順が基準 4 を満たす。選択と後始末の流儀が 1 つ |
+| B2 | 資産の準備を要求にする: メッシュ(植生・エフェクト)・地形・テクスチャ・マテリアル。結線は描画側の実体を読まない | B0 の計数から、bridge の同期の解決と実体の読みが消える |
+| B3 | `BeginFrame` の直接書き込みを packet にする | 同上 |
+| B4 | `BeginRenderFrame` を描画の連鎖の先頭へ移す。`GpuUploadManager` と GPU 資源の生成を描画側だけにする | B0 の計数が 0(バリアを除く)。`TransferResourceOwnerToCurrentThread` を毎フレーム呼ばない |
+| B5 | packet を 2 組にし、待つ位置を「同期点の頭」から「公開の手前」へ移す(CVar。既定は Off) | 基準 6。Sponza と地形のあるレベルで、フレーム周期が式どおりに変わる |
+
+B2 が最も大きい(§7-6 の本線の続き)。B5 は B0 の計数が 0 になるまで入れない。
+
+### 他のエンジンとの照合(2026-11-16)
+
+最初に出した「決める点」の勧めは、照合せずに書いた(うち 1 つは「照合していない」と書いたまま勧めた)。ユーザーの指示
+「他のエンジンにも照らし合わせは必ずするようにして」を受けて、実ソースとスライド本文で照合した。
+読んだ物: Godot 4.2(`E:\godot`)、O3DE(`E:\o3de`)、rafx(スクラッチに取った複製)、スライド本文(Destiny 2015 / Naughty Dog 2015 /
+Unity REAC 2021 / Activision REAC 2021 / Roblox REAC 2021 / Saber REAC 2025)。UE は §7-5 で読んだ公式文書の範囲。
+読み方: 3 つの調査役が読んで行番号つきで報告し、要の 4 点(Godot の `sync` → `draw`、rafx の容量 1 のチャネルと待ち、Activision の
+「2 つの backend data」、O3DE の登録)だけ自分で本文を開いて確かめた。ほかの行は報告による。
+
+| 観点 | Godot 4.2 | O3DE | rafx | スライド | UE(公式文書) |
+|---|---|---|---|---|---|
+| 重ね方 | 別スレッドは既定で Off(実験扱い)。有効時は `draw` の前に `sync()` で前の描画を待つ = モデル A | 重ねない(sim と描画をメインスレッドで続けて走らせ、ジョブを待つ) | 次の extract の頭で前の描画を待つ = モデル A | **モデル B**: Activision(backend data が 2 つ。書き終えたら渡して、すぐ次を書く)、Naughty Dog(段は別のフレームを同時に処理。`FrameParams` 16 個)。Unity(描画スレッドは次のフレームに重なってよい。メインは提出が全部済んだら進む)。Destiny・Roblox は同期の間ゲーム側を止める | モデル B(コマンドを積み、遅れが上限を超えたら待つ) |
+| 先行の上限 | 1 フレーム | — | 1 フレーム(packet は 1 組) | Activision 2 組、Saber「2 フレームの遅れ」 | 1〜2 フレーム |
+| ゲーム側 → 描画側 | 全種類で 1 本の**順序のある**コマンド列。引数は値で写す(`Vector` は参照カウント付きの共有) | Feature を**直接呼ぶ**(キューなし。重ねないから成り立つ) | 描画物は共有の置き場へ直接(RwLock)。可視性の物はコマンドの列を extract の頭で適用 | Naughty Dog「状態は毎フレームこの構造体へ写す」。Roblox「変更を取り出す」。Destiny「extract だけが壁を越えてよい」 | 順序のあるコマンド |
+| ゲーム側が描画側を読む | getter はキューを往復して待つ。ゲーム側に写しは持たない | 直接の getter | — | Destiny・Roblox「描画の仕事はゲーム側の物に触れない」(逆向きは書かれていない) | 触れない |
+| 種類の一覧 | **閉じた enum** + 種類ごとの固定の API(1 種類で約 10 か所) | **登録制**(gem が足す。3 か所) | **登録制**(プラグイン。上限 64) | Activision は固定の集合(「硬さがある」と自分で書いている)。Saber「必要に応じて足せる」。Destiny・Roblox は機能ごとの結線(登録制かは書かれていない) | プロキシの派生(開いている) |
+| GPU 資源を作るスレッド | 初期化はキュー経由で描画スレッド。テクスチャだけ、RD バックエンドは呼んだスレッドで直接(デバイスが中でロック) | どのスレッドからでも(プールにロック) | メインスレッド(要求をチャネルで受けて作る) | Activision「backend = デバイスを所有するスレッド」。Roblox「描画スレッドが描画の構造を作る」 | — |
+| 描画のスレッド | 専用スレッド | 無い(提出と Present だけ別スレッド) | 専用スレッド | Activision・Roblox・Unity は専用。Naughty Dog・Destiny はジョブ | 専用 |
+
+照合から分かったこと:
+- **モデル B の実例は UE・Naughty Dog・Activision**。ソースを読めた 3 つ(Godot・O3DE・rafx)は、どれも A か、重ねない。B は少数派で、
+  実装の手本にできるソースは手元に無い(スライドと文書だけ)。B の実例に共通するのは「次のフレームぶんを書く置き場が、描画中の物と別にある」
+  「全部を写す」の 2 つ。
+- **「種類ごとの集合を、外す → 状態の固定順で適用する」形は、読んだ範囲に無い**。あるのは、順序のある列(Godot・UE・Bitsquid)か、直接の呼び出し
+  (O3DE・rafx)。今の `RenderSceneUpdate` の節は Zen だけの形で、「外す時に残りの状態を捨てる」後始末はその形から出た物。
+- **種類の一覧は割れている**。閉じた側(Godot・Activision)は、触る場所が多い / 硬い、という形になっている。Zen は両端が既に開いている:
+  結線は登録制(`ComponentRenderBinderRegistry`)、毎フレームの入力は「機能が自分の型を定義して置く。中央の一覧は無い」(`FramePacketSet`。
+  範囲に `Scene` がある)。閉じているのは間の `RenderSceneUpdate` だけ。
+- **GPU 資源を描画側だけで作る形には実例がある**(Activision・Roblox・Godot の既定)。ローダーのスレッドから作る実例(Godot のテクスチャ・O3DE)は、
+  デバイスかプールがロックを持つ。
+- **不変のバッファを参照カウントで共有して運ぶ実例がある**(Godot の `Vector`)。基準 3 の「所有バッファ」は、写しに限らなくてよい。
+
+### Bevy との照合(2026-11-17 追記)
+
+読んだ物(どれも自分で本文を開いた): 実ソース(MIT / Apache-2.0。スクラッチに取った複製。2026-11-15 の main)の
+`bevy_render/src/pipelined_rendering.rs`・`bevy_extract/src/extract_plugin.rs`・`sync_world.rs`・`extract_component.rs`、
+PR #6503(パイプライン化)・issue #5082(Extract のコマンドを遅らせる)・issue #12144 と PR #14449 / #15320(保持型の描画 World)・
+PR #15756(ID の型分け)の本文。PR のコメント欄の議論と `bevy_pbr`(メッシュ固有の Extract)は読んでいない。
+O3DE は、sim と描画を重ねる設計の議論を検索したが見つからなかった(公式文書と sig-graphics-audio を検索しただけ。無いとは言い切れない)。
+
+| 観点 | Bevy | Zen の最終形との関係 |
+|---|---|---|
+| 重ね方 | **モデル A**。描画の World ごと、容量 1 のチャネルで描画スレッドと受け渡す。メインは描画の World が戻るのを待ってから Extract する(`renderer_extract`。「両方のスケジュールが終わったら Extract」) | モデル B の実例ではない。持ち主を丸ごと受け渡すので、ロックも二重の置き場も無い |
+| Extract の中の書き込み | entity への変更はコマンドに積むだけ。Extract のスケジュールはコマンドを適用しない(`auto_insert_apply_deferred: false`)。適用は描画スレッドのスケジュールの先頭(`apply_extract_commands`) | 「同期点で閉じ、描画の連鎖の先頭で積んだ順に適用」と同じ位置。**モデル A でも、適用を同期点から出している** |
+| そうした理由(#5082) | コマンドの適用は高く、両方の World を排他で握る。大きい場面で Extract が長くなる。代案「World の間に明示の同期点を置く」は採らなかった | 同期点を短くする、という同じ理由 |
+| 作る / 消す | `SyncToSubWorld` の付け外しを観測して記録(Added / Removed / ComponentRemoved)を 1 本の配列に積み、Extract の頭で積んだ順に適用(`entity_sync_system`)。ここは両方の World を握ったまま直接書く | 作る / 消すも順序のある 1 本の列。ただし描画側の ID を描画の World が発行するので、同期点の中で直接書く必要がある。Zen はゲーム側が採番するので、ここも描画側へ出せる |
+| 値の運び方 | 既定の `extract_components` は、同期した entity の値を**毎フレーム全部**取り直してコマンドで入れ直す(変更の絞り込みは、読んだファイルには無い) | Zen は変更だけ運ぶ。Bevy のメッシュ固有の経路がどうしているかは未確認 |
+| 保持型にした理由(#12144・#14449) | 以前は描画の World の entity を毎フレーム全部消して作り直していた(メインと同じ ID を保つため)。やめた動機は ECS の都合(entity を基礎にする計画の妨げ)で、描画の速さではない | 保持型の理由としては参考にならない |
+| 保持型にして起きた事(#15756) | メインの ID と描画側の ID が別になり、取り違えのバグが出た。メイン由来の表の鍵を `MainEntity` 型にして型で分けた。#14449 自身も欠点に「どちらの World の entity か紛らわしい」を挙げている | Zen は ID をゲーム側の 1 種類だけにし、描画側のハンドルは Feature の表の中に隠す。種類ごとの型(`TRenderObjectId<Tag>`)も既にある |
+| 遅延 | 描画律速の時に入力の遅れを減らすため、メインの開始を遅らせる段(フレームペーシング用)を用意している | モデル A でも遅延は論点になっている |
+
+照合から分かったこと:
+- **「コマンドに積み、描画側で積んだ順に適用する」は、Bevy がモデル A のまま、同期点を短くするために選んだ形**。モデル B のためだけの形ではない
+  = B1 は、モデル A のままでも同期点の短縮として効く。
+- **ゲーム側が採番する ID は、Bevy に無い利点を持つ**(作る / 消すを同期点の外で適用できる。ID が 1 種類で取り違えが無い)。
+- **モデル B の、読めるソースは今回も増えなかった**(Godot・O3DE・rafx・Bevy のどれも A か、重ねない)。
+
+### コマンドの書き方の確認: ラムダが要る場面があるか(2026-11-17 追記)
+
+問い: 結線に見せる入口を「Feature のメソッド + 値の引数」に絞って足りるか。自由なラムダでないと書けない物があるか。
+
+**Zen の今の適用コードを洗った結果**(`RenderObjectChangesApply.cpp` の全部・`RenderScene::ApplyUpdate`・`EngineLoop.cpp` の「6. 適用」を読んだ):
+- 描画物の更新(適用の関数 15 本 + 場面の記録 5 つ)は、どれも「状態 1 つ → その種類の Feature の処理 1 つ」で、**ラムダでないと書けない物は 0**。
+  運ぶ値は今の `XxxState`(所有バッファ入り)がそのまま引数になる。
+- 追加の仕組みが要る物:
+  - 描画側の文脈を引数に取る適用が 4 本(静的メッシュ = メッシュの表 / スキン = `MeshFeature` とメッシュの表 / エフェクト = メッシュの表 /
+    植生 = `MeshletScene` とメッシュの表)。Feature が参照を持つか、メソッドの第 1 引数に文脈を受ける。
+  - 宛先が Feature でない物: 風(`RenderScene` 自身)、メッシュの準備の要求と退役(`RenderMeshSystem` = scene でなく system の物)。
+    B2 で資産の表(マテリアル・テクスチャ・地形)が増える。宛先の引き方は「scene の Feature」と「system の物」の 2 段が要る。
+  - 2 つの Feature にまたがる物は 1 本(スキン → `MeshFeature`)。今も `SkinningFeature` の中にある。
+- **ラムダでも解けない物**: 結線が bridge から値を読んでいる呼び出しが 30 種類ある(`ResolveMesh` / `ResolveMaterial` 各 4 か所、`ResolveTerrain` 3 か所など)。
+  これは描画側の読みで、書き方の話ではない(B2。結果は `FrameResults` で返す)。
+- 未確認: オーバーロードしたメソッドの数。`EngineLoop` の直接書き込み(粗い検索で 34 行。分類していない。B3)。
+
+**Epic の公開文書**(UE 5.9 の Threaded Rendering / Parallel Rendering Overview / Graphics Programming Overview。調査役が本文を取得して引用を報告。
+自分では本文を開いていない。4.27 の頁は 403 で読めず。ソースは読んでいない):
+- マクロは「2 つのスレッドの主な通信手段」で、「入れたコードを持つ、仮想の Execute を持つローカルクラスを作る」。文書に出る名前は旧式
+  (`ENQUEUE_UNIQUE_RENDER_COMMAND_XXXPARAMETER`)だけで、ラムダの形・捕まえてよい物の規則・実行順は書かれていない。
+- 例に出る使い方は、資源の初期化(`InitResource` を呼ぶコマンド)、毎フレームの動的データを写して渡す(「描画スレッドが写しを所有し、消す責任を持つ」)、
+  更新の処理をコマンドにする、の 3 つ = 場面の更新に限らない汎用の道具として書かれている。
+- 規則は約束で守る形: 「ゲームスレッドは、作って登録した後のプロキシのメモリに触れない」「描画スレッドはコンポーネントのメモリに触れない」
+  「データは、どちらのスレッドの持ち物かが明らかな別の構造体に分ける」「競合は網羅的にはテストできない。事象の順を説明できなければ競合を作っている」。
+- 先行は「1 フレーム(通常の構成)」「1〜2 フレーム」。ゲームスレッドは Tick の終わりで、描画が追いつくまで止まる。全部を待つ `FlushRenderingCommands` は
+  エディタの操作用で、「プレイ中に描画が完全に追いつくまで待つのは受け入れられない」。
+
+分かったこと: Zen の描画物の更新に、ラムダが要る場面は無い。UE の文書も「ラムダだから成り立つ」とは書いておらず、任意のコードを運ぶ汎用の道具として
+説明している。訂正: 前に会話で出したラムダ形の例と「4.22 でラムダに替わった」は記憶によるもので、読めた文書には無い。
+
+### 決める点(照合の後。合意してから B0 に入る)
+
+**3 と 4 は、下の「最終形」の節で置き換えた**(3 は調べて取り下げ、4 は「種類ごと」から「全種類で 1 本」へ)。7 の「B1 で直す」の中身も同じ節。
+
+| # | 決める点 | 勧め | 照合 |
+|---|---|---|---|
+| 1 | 先行の上限 | 1 フレーム | Godot・rafx は 1。Activision は置き場 2 つ(= 1 フレーム先行)。UE は 1〜2、Saber は 2 |
+| 2 | GPU 資源を作るスレッド | 描画側だけ + フレームごとの予算。ローダーから直接作る形は、律速が測れてから(その時はプールをチャンク式にしてロックを持つ) | 描画側だけ = Activision・Roblox・Godot の既定。ローダーから = Godot のテクスチャ・O3DE(どちらもロックあり) |
+| 3 | 種類の一覧の持ち方 | **閉じた構造体をやめ、種類ごとの変更を `FramePacketSet` の Scene 範囲の型にする**(機能が自分の型を定義して置く。中央の一覧なし)。前の勧め「閉じた一覧を 1 か所に」は取り下げる | 開いている = O3DE・rafx・UE・Saber。閉じている = Godot・Activision(触る場所が多い / 硬い)。Zen の両端と `FramePacketSet` は既に開いている。**未確認**: 同期点の外の適用(即時の解放・`Reset`・デストラクタ・テスト)を `FramePacketSet` に載せられるか。B1 の最初に調べる |
+| 4 | 変更の並べ方 | **種類ごとの、順序のある列にする**(作る / 置き換える・外す・選択を、積んだ順に適用)。前の勧め「固定順のまま、後始末の規則を決める」は取り下げる | 順序のある列 = Godot(全種類で 1 本)・UE・Bitsquid。今の固定順は読んだ範囲に無い。全種類で 1 本にするか種類ごとにするかは、種類をまたぐ順序の依存があるかで決まる(髪のグルーム → インスタンスは同じ Feature の中。ほかは B1 で洗う) |
+| 5 | 描画の連鎖 | 専用スレッドのまま | Godot・rafx・Activision・Roblox・Unity・UE が専用。ジョブの連鎖は Naughty Dog・Destiny |
+| 6 | packet の大きいデータ | 不変のバッファは、スレッド安全な参照カウントで共有してよい(髪のグルーム・エフェクトのカーネル)。描画側の持ち物の参照(`TerrainGenerationRef`)は載せない | Godot は `Vector`(参照カウント付き)をコマンドに積む。Naughty Dog は毎フレーム写す |
+| 7 | 今日の「残りの結線」の実装(未コミット) | 残す。B1 で 3・4・6 の形へ直す | 基準 1 は満たしていて、テストも通っている。ただし 3 と 4 の形が変わるので、節の型と適用のコードは書き直しになる(結線の中身 = 値の作り方は残る) |
+
+### 最終形: 変更は 1 本の、順序のあるコマンド列(2026-11-16 提案。2026-11-19 合意。実装の状況は下の「実装の状況」)
+
+上の「決める点」の 3 と 4 は、この節で置き換える。3(種類ごとの変更を `FramePacketSet` の Scene 範囲の型にする)は、調べて取り下げた:
+- `FramePacketSet` は「同じ型は範囲のキーごとに 1 つ」で、置く側に一覧は無いが、**適用する側は型を名指しして順に呼ぶ**
+  (`EngineLoop::ExtractFrame` の「6. 適用」= scene の更新 → 準備の要求 → 退役 → スキニング、が手書き)。種類ごとの型にすると、
+  この手書きの一覧が 17 行になるだけで、基準 4 は満たせない。
+- `FramePacketSet` は RenderIntegration にあり、Feature(Renderer)からは見えない。Feature が自分の型を引く形は、層が逆になる。
+
+#### 調べて確かめた事(確認済みの事実)
+
+| 問い | 答え | 根拠 |
+|---|---|---|
+| 同期点の外の適用は何があるか | (1) 結線の破棄と `Reset`(バリアの中)。(2) `SyncPointApply::Immediate`(既定の引数)= テストと、`PreviewViewportSession`・`AssetThumbnailSubsystem`。フレーム駆動(`Deferred`)は `EngineLoop` だけで、エディタ World とゲーム World の 2 つを名指ししている | `RenderSceneBinder.cpp:104-107`・`:859-883`・`:544-548`、`PreviewViewportSession.cpp:866`、`AssetThumbnailSubsystem.cpp:499-514`、`EngineLoop.cpp:3053-3063`・`:3130-3176` |
+| 種類をまたぐ順序の依存はあるか | 描画物どうしには無い。各 Feature の適用が受け取るのは、自分の節と、資産の表(`RenderMeshSystem`)・`MeshFeature`・`MeshletScene` だけで、ほかの種類の描画物の表を引かない。順序が要るのは (a) 髪のグルーム → インスタンス(同じ Feature の中)、(b) 資産 → 描画物(準備済みの資産だけを指す)、(c) 描画物 → 資産の退役、(d) 変更 → 毎フレームの入力(スキニング) | `RenderScene.cpp:139-209`、`RenderObjectChangesApply.cpp`、`FramePacket.h:512`・`:544` |
+| 解放した番号を「次の同期点まで保留」しているのは何のためか | 節の適用が「外す → 状態」の固定順だから。適用の完了を結線へ返す往復(`CompleteUpdate` → `CommitSyncPoint`)も、このためにある。積んだ順に適用するなら、世代つきの ID だけで足り、保留と往復は要らない | `ComponentRenderBinder.h:62-66`、`RenderSceneBinder.cpp:584-588` |
+| Godot 4.2 の列の実装 | 型を消したコマンド(仮想の `call()`)を 1 本のバイト列に積み、積んだ順に呼んで、呼んだ後にデストラクタを呼ぶ。作る時は、呼んだ側が ID(RID)を確保して、初期化をコマンドで積む。更新は粒の細かいコマンド(`instance_set_base` / `instance_set_transform` / `multimesh_set_buffer` / `multimesh_instance_set_transform`)。適用の失敗は描画側でログを出して戻るだけで、ゲーム側へは返さない(`ERR_FAIL_NULL`) | `E:\godot` の `core/templates/command_queue_mt.h`(`CommandBase` / `_flush`)、`servers/server_wrap_mt_common.h`(`FUNCRIDSPLIT`)、`servers/rendering/rendering_server_default.h`、`servers/rendering/renderer_scene_cull.cpp:511-513` |
+
+#### 形
+
+**保持型の物(描画シーンの描画物・場面の記録・資産の表)への変更は、全種類・全 scene で 1 本の、順序のあるコマンド列で運ぶ。**
+照合: Godot(上の表。自分で読んだ)、UE(公式文書の範囲: 描画コマンドを積む)、rafx の可視性(コマンドの列を extract の頭で適用。調査役の報告)。
+毎フレームの入力(視点・スキニング・デバッグ線・ギズモ)と要求(ピック・撮影)は、今の `XxxFramePacket` のまま。
+
+| 項目 | 規則 |
+|---|---|
+| コマンド | 値だけの小さい struct。**その種類の Feature が、自分のヘッダで定義する**(宛先の Feature を型で宣言する)。適用は Feature のメンバ(`Apply(const XxxCommand&)`)。中央の一覧は無い |
+| 列 | 型を消して 1 本の線形バッファに積む(適用の関数とデストラクタの関数を一緒に持つ)。列の型は Renderer に置く。積めるのはゲームスレッドだけ(ロックなし) |
+| 積む時 | いつでもよい(同期点の中に限らない)。宛先の scene は、コマンドごとに世代つきで持つ(破棄済みの scene 宛ては、適用の時に捨てる) |
+| 渡す時 | 同期点の締めで、積まれた列を `FramePacketSet` の 1 つの packet(フレーム範囲・変更)へ移して公開する。ゲーム側は、すぐ次の列へ積み始める |
+| 適用 | 描画の連鎖の先頭で、**積んだ順に、ちょうど 1 回**。その後に毎フレームの入力を読む(順序の規則は「コマンドが先、入力が後」の 1 つだけ) |
+| ID | ゲーム側が種類ごとの型で採番する(今のまま)。解放した番号はすぐ再利用してよい(世代で見分ける)。保留と、適用の完了を返す往復は無くす |
+| 1 種類のコマンド | 基本は `Set`(無ければ作り、あれば置き換える)と `Remove`。選択できる種類は `SetSelected`。**載せるデータが違う更新は、旗でなく別のコマンドにする**(姿勢だけ・定数だけ・入力だけ) |
+| 資産 | 同じ列に積む(準備の要求・退役・マテリアルの値)。資産 → 描画物 → 退役の順は、**積む順で成り立つ**: 結線は準備済みの資産だけを指し、差し替えか取り外しを積むまで資産をピンで生かすので、退役は必ずその後に積まれる。準備の結果だけは `FrameResults` で戻る(要求と結果は、もともと往復する物) |
+| 失敗 | 適用の失敗は、描画側でログ(契約違反は assert)。その描画物は「無い」ままにして、表の枠は残す。同じ ID の次の `Set` が、もう一度作るのを試す。ゲーム側へは返さない |
+| 同期点の外 | 寿命の操作(scene・結線の破棄、`Reset`)はバリア: 描画を待ち、積まれた列をその場で適用してから行う。テストとツールは、描画スレッドを持たない構成で同じ「その場で適用」を使う(= 基準 6 の単一スレッドの経路と同じコード)。プレビューとサムネイルの scene は、同じ列に積む(自前の即時適用をやめる) |
+| 大きいデータ | コマンドが所有する(move で渡す)。複数の描画物が共有する不変のバッファ(髪のグルーム・エフェクトのカーネル)は、スレッド安全な参照カウントで共有する |
+
+これで消える物: `RenderSceneUpdate` の節と `IsEmpty` / `Clear`、`RenderScene::ApplyUpdate` の手書きの振り分け、`RenderObjectIds` の一覧と
+`CommitSyncPoint`、`CompleteUpdate`、「外す時に残りの状態を捨てる」後始末(3 つの実装と、無い 4 か所)、`hasDefinition` / `forceReacquire` /
+`sourceUnchanged` / `requestCapture` / `hasSelection` の旗、髪とポストプロセスの固定の適用順、`EngineLoop` の適用の順の手書き。
+種類を足す時に触るのは、その種類の Feature と結線のファイル、Feature の登録(`RenderScene`。今もある)、結線の登録(今もある)。
+受け渡しのための共有ファイルは 0 になる(今は 7 か所。上の「6 か所」は `CommitSyncPoint` の数え漏れ)。
+
+Godot と変える所: Godot は呼び手がどのスレッドでもよい(列にロック)。Zen はゲームスレッドだけが積む(ロックなし。ワーカーが作った値は、
+同期点でゲームスレッドが積む = 今と同じ)。Godot は戻り値を待つコマンドを持つ。Zen は持たない(基準 1: ゲーム側は描画側を読まない)。
+
+取らなかった形:
+- scene ごとに 1 本: 資産は全 scene の共有物なので、「全 scene の変更の後に退役」を段として手で書くことになる(今の `EngineLoop` と同じ)。
+  1 本なら積む順で成り立つ。照合先(Godot・UE)も 1 本。
+- 種類ごとに 1 本: 種類をまたぐ順序は要らないので動くが、適用する側が種類を列挙することになる(上の取り下げの理由と同じ)。
+
+#### 全種類を当てた表
+
+| 種類 | コマンド | 収まるか | 残る事 |
+|---|---|---|---|
+| ライト(点・スポット・平行) | `Set` / `Remove` | 収まる | — |
+| 静的メッシュ | `Set` / `SetTransform` / `Remove` / `SetSelected` | 収まる | 選択を一覧の入れ替えから描画物ごとへ。マテリアルの持ち方(下の ※1) |
+| スキンメッシュ | `Set` / `Remove` / `SetSelected`(ポーズは入力のまま) | 収まる | 同上 |
+| 空・環境光・風・雲・霧(場面に 1 つ) | 記録ごとに `Set` / `Clear` | 収まる | 「最後に同期した物が勝つ」は結線のまま |
+| 局所の霧・反射プローブ・デカール | `Set` / `Remove`、プローブは `RequestCapture` | 収まる | 上限を超えた時の扱いを「次の `Set` で試す」に揃える(今は霧だけ)。デカールは ※1 |
+| ポストプロセス(volume・カメラ・レイヤ) | 記録ごとに `Set` / `Remove`(鍵は entity の値) | 収まる | 鍵だけ ID でなく entity の値(3 つの記録を描画側が entity で突き合わせるため) |
+| 海 | `Set` / `Remove` / `SetSelected` | 収まる | ※1 |
+| 地形 | `Set`(資産はキー)/ `Remove` / `SetSelected` | **今は収まらない** | 地形の GPU 実体の表が結線層(`RenderResourceBridge`)にあり、packet が保持(`TerrainGenerationRef`)を運んでいる。表を描画側へ移す(※2) |
+| 川・道路 | `Set`(断面列を所有)/ `Remove` / `SetSelected` | 収まる | ※1 |
+| 髪 | `CreateGroom` / `RemoveGroom` / `SetInstance` / `RemoveInstance` | 収まる | グルームの中身は参照カウントの共有バッファへ。順序は積む順 |
+| エフェクト | `Create`(定義)/ `Rebuild`(定義)/ `SetInstance` / `SetRendererMaterial` / `SetRendererMesh` / `SetInput` / `Remove` | 収まる | ※1 |
+| 植生(散布・ペイント・焼き込み配置・実行時生成) | `Create`(メッシュのキー・元データ・形を決める値・定数)/ `SetConstants` / `Remove` / `SetSelected` | **条件つき** | `FoliageScatterDesc` を「元データ」「形を決める値」「定数」に分ける。形を決める値(インポスタの有無 = 部品の値 `ImpostorDistance > 0`)が変わる時は、結線が `Create` を積む(描画側の判断の先読みではなく、コマンドの型の約束になる)。接地の高さ場は、地形の GPU の値を結線が読んで書き換えている(`FoliageScatterBinder.cpp:215-225`)→ 地形のキーとずらし量で運ぶ(※2) |
+
+- ※1 **マテリアル(5 種類)**: 今は、結線が同期点の中で `MaterialSystem` へ書いて、PSO のハンドルとパラメータの位置を packet に載せている。
+  B では、コマンドがマテリアルのキーを運び、適用側が引く形になる。**キーの形(資産 + 頂点の経路 + 上書きの有無)と、Dynamic Material Instance の
+  扱いは、この節では設計していない**。§7-6 の続き(段 B2)で、別に設計して照合する。
+- ※2 **地形の資産**: メッシュ(`RenderMeshSystem`)と同じ形 = 表は描画側、鍵は Guid + 世代、準備は要求と結果。これも B2。
+
+#### まだ確かめていない事
+
+- 植生の「形が違う」条件の全部(`TryUpdateInPlaceWithMesh` の中。読んだのはインポスタの有無と元データの旗だけ)。
+- サムネイルとプレビューが、同じ tick の中で「結線 → 描画」を前提にしていないか(列に積む形だと、適用は次の描画の頭になる)。
+- `RenderSceneUpdate` の中身を直接見ているテストの数(列を型で数える / たどる口へ書き直す量)。
+- レベルを開いた時のコマンドの数と時間(今の節の配列と同じ量を運ぶので、増えない見込み。未計測)。
+- UE は公式文書の範囲。rafx の行は調査役の報告。
+
+#### 段取りの直し
+
+B1 を次に置き換える: (1) 今の挙動を固定するテストを足す(「状態を積む → 外す」が同じ同期点に並ぶ場合。ライト・静的メッシュ・スキン・
+World Partition の受け手には後始末が無く、外した物が残る読みになる = **再現は未確認**)。(2) 列と、ライト・髪・静的メッシュの 3 種類
+(値だけ / 順序が要る / 資産と選択がある)を移す。(3) 上の表のとおりに残りを移し、`RenderSceneUpdate` を消す。(4) プレビューとサムネイルを
+列へ。地形と植生の高さ場とマテリアルは B2。B0・B2〜B5 は変えない。
+
+### 合意した事(2026-11-19)
+
+ユーザーの「やって」で、次の形で進める事にした。
+- 最終形は、上の「1 本の、順序のあるコマンド列」。
+- 結線に見せる入口は **「Feature のメソッド + 値の引数」**(`commands.Push<u8"名前">(&Feature::Method, 値...)`)。自由なラムダの入口は作らない
+  (要る場面が出たら、Renderer の中だけに置く。上の「コマンドの書き方の確認」)。「コマンド = 値だけの struct + `Apply`」の表記は、この形で読み替える。
+- マテリアルのキーの設計は B2 へ回す(B1 の間は、解決済みの値 = PSO のハンドルとパラメータの位置を、コマンドの引数に載せたままにする)。
+- 順番は B0 → B1 (1) 固定テスト → B1 (2) 列 + ライト・髪・静的メッシュ → B1 (3)(4) → B2 以降。
+
+### 実装の状況(2026-11-19)
+
+**B0(ゲートを基準 1 の物差しにする)= 実装済み。**
+- `RenderSceneWriteGate` に「同期点の窓の中の利用」の表を足した。`NoteRenderSideAccess(site)` = ゲーム側が描画側の持ち物を読んだ / 書いた所で呼ぶ
+  (assert しない。数えるだけ)。`NoteWrite` / `NoteSharedServiceUse` も、窓の中では同じ表に数える。バリアの中・描画の連鎖のスレッド・
+  `RenderChainWorkScope` の中は数えない。窓の中の計数は `SetInWindowCounting(true)` の間だけ(既定は数えない = 呼び出しの多い入口の負荷を 0 にする)。
+- 入口: 結線層の bridge(`RenderResourceBridge`)の、描画側に触る 31 の入口の全部。毎フレームの直接書き込み(サンプラ設定・
+  Material Parameter Collection・Dynamic Material Instance)も bridge の入口なので、ここで出る。
+- 「描画の連鎖が別にあるのに、ゲームスレッドが描画側の仕事を走らせた」も数える(`RenderChainWorkScope` の site 付きの形 →
+  `NoteRenderWorkOnGameThread`)。付けた所: `RenderSystem::BeginRenderFrame`・`EngineLoop::ExtractFrame` の適用・結線層のその場の適用。
+  描画の連鎖が無い(単一スレッド)時は数えない(基準 6 の経路は、全部が同じスレッドで正しい)。
+- 出力: `stats.SceneWrites N` が、窓外書き込み(`[SceneWrites]`)に加えて、窓の中の利用(`[SceneAccess]`。site ごとの回数と合計)を出す。
+- 数として出ない物(型の話なので、数えられない): packet が保持(`TerrainGenerationRef`)を運ぶ事、結線が bridge から受け取ったポインタの先を読む事
+  (bridge の入口の回数としては出る)、GPU 資源の持ち主のスレッドの付け替え。
+
+**B1 (1) 固定テスト = 実装済み。再現した。**
+`RenderSceneBinder.StateThenRemoveBeforeApplyLeavesNoObject`: 「状態を積む → 外す」が適用の前に並ぶと、節を固定順(外す → 状態)で適用していた形では、
+外したライトが残った(移行の前のコードで失敗を確かめた: 0 を期待して 1。番号の再利用を重ねると 1 を期待して 2)。
+実行時にこの並びが起きるのは、同じ同期点までの間に「足す → 外す」が続く経路(World Partition のセルを足してすぐ外す、など。ライトの結線だけでは、
+1 回の同期点の中で World の状態が変わらないので起きない)。コマンドへ移した後は通る。
+
+**B1 (2) 列と、ライト・髪・静的メッシュ = 実装済み。**
+
+| 物 | 場所 |
+|---|---|
+| 列 | `ZnRenderer/RenderCommandList.h`(`RenderCommandList` / 1 つの scene 宛てに積む口 `RenderSceneCommands` / 名前の型 `RenderCommandName`)。型を消したコマンドを、64 KiB のブロックに積んだ順で置く(置いた後は動かさない)。積めるのは値だけ: ポインタ・`Span`・`StringView`・非 const 参照の仮引数は `static_assert` で弾く |
+| 置き場 | `RenderSystem::PendingCommands()`(ゲームスレッドが積む。全 scene で 1 本)。`TakePendingCommands` / `ApplyCommands` / `ApplyPendingCommandsNow`(バリア・その場の適用) |
+| 受け渡し | `RenderCommandsFramePacket`(フレーム範囲・変更)。`PublishRenderCommands`(同期点の締めで列ごと移す)→ 公開 → `ApplyRenderCommands`(scene の更新・資産の退役・スキニングの入力より前) |
+| 宛先の引き方 | scene の Feature = `kFeatureName` の型キー(`RenderScene::FindFeatureByKey`)。`RenderScene` 自身も宛先にできる。宛先の scene が破棄済み / 世代違いなら、適用せずに捨てる |
+| ライト | `PointLightFeature::Set` / `Remove`(Spot・Directional も同じ) |
+| 静的メッシュ | `MeshFeature::SetStaticMesh` / `SetStaticMeshTransform` / `RemoveStaticMesh` / `SetStaticMeshSelected`。資産の表は Feature が参照で持つ(`SetMeshSystem`)。選択は一覧の入れ替えをやめて、描画物ごとの印にした |
+| 髪 | `HairFeature::CreateGroom` / `RemoveGroom` / `SetInstance` / `RemoveInstance`。固定の適用順と「外す時に残りの状態を捨てる」後始末は無くなった(積む順で成り立つ) |
+| 結線 | `LightBinder` / `GroomBinder` / `StaticMeshBinder` / `WorldPartitionRenderSink` が `context.commands.Push<u8"名前">(&Feature::Method, 値...)` で積む |
+| 消した物 | `RenderSceneUpdate` のライト 3 つ・静的メッシュ・髪の節と状態の型、各 Feature の `ApplyChanges`(この 3 種類の分) |
+
+**B1 (3) 残りの 12 種類と、`RenderSceneUpdate` の削除 = 実装済み(2026-11-20)。**
+
+保持型の物への変更は、全種類がコマンド列だけを通る。`RenderSceneUpdate`(節)・`RenderScene::ApplyUpdate`・`SceneUpdateFramePacket` /
+`ApplyFrameSceneUpdate`・結線の core の `TakePendingUpdate` / `CompleteUpdate`・各 Feature の `ApplyChanges` は消した。
+
+| 種類 | コマンドの宛先(Feature のメソッド) |
+|---|---|
+| スキンメッシュ | `SkinningFeature::SetSkinnedMesh` / `RemoveSkinnedMesh` / `SetSkinnedMeshSelection`(選択は一覧の入れ替えのまま) |
+| 空・環境光・雲・霧(場面に 1 つ) | 元からある設定のメソッドをそのまま積む: `SkyAtmosphereFeature::SetParameters` / `ClearParameters`、`SkyLightFeature::SetProceduralScale`、`VolumetricCloudsFeature` / `VolumetricFogFeature` の `SetParameters` / `ClearParameters` |
+| 風 | `RenderScene::SetWindSettings`(宛先が scene 自身のコマンド。「無し」= 既定値を積む) |
+| 局所の霧・反射プローブ・デカール | `VolumetricFogFeature::SetFogVolume` / `RemoveFogVolume`、`ReflectionProbeFeature::SetProbe` / `RemoveProbe`、`DecalFeature::SetDecal` / `RemoveDecal` |
+| ポストプロセス | 元からある書き手をそのまま積む: `PostProcessVolumeFeature::UpsertVolume` / `RemoveVolume` / `UpsertCamera` / `RemoveCamera` / `SetEffectLayer` / `RemoveEffectLayer` |
+| 海・地形・川・道路 | `OceanFeature::SetOcean` / `RemoveOcean` / `SetOceanSelected`。地形・川・道路(`SplineMeshFeature`)も同じ 3 つ組 |
+| エフェクト | `EffectFeature::SetEffect(EffectState)` / `RemoveEffect`(状態の型は `EffectFeature.h` へ移した) |
+| 植生(4 つの結線が共有) | `FoliageFeature::SetScatter(FoliageScatterState)` / `RemoveScatter` / `SetScatterSelected`(状態の型は `FoliageFeature.h` へ) |
+
+移行で変えた事と、その理由:
+- **同じ scene の中の相手は、Feature が参照で持つ**。コマンドは「メソッド 1 つ + 値の引数」なので、適用の時に相手を引数で渡せない。
+  `SkinningFeature::BindScene(MeshFeature, 資産の表)`・`FoliageFeature::BindScene(MeshletScene, 資産の表)`・`EffectFeature::SetMeshSystem` を
+  `RenderScene` が作る時に呼ぶ(静的メッシュの `MeshFeature::SetMeshSystem` と同じ形)。`FoliageFeature` は `kFeatureName` を宣言して登録した。
+- **選択は、作るコマンドの後に積む**。節の頃は「状態 → 選択」の固定順だったので、結線は「番号を採る → 選択を積む → 状態を積む」と書いていた
+  (海・地形・川・道路・植生の 7 か所)。積んだ順に適用すると、無い ID への選択は何もしないので、「作る → 選択」に書き直した。
+- **「外す時に、残っている状態を捨てる」後始末は消した**(`ReleaseRenderObject` の `erase_if`、ポストプロセスの `RemovePostProcessRecord`)。
+  節の固定順(外す → 状態)を補うための物で、積んだ順なら要らない。固定テスト `RenderSceneBinder.FogVolumeStateThenRemoveBeforeApplyLeavesNoObject` を足した。
+- **番号の台帳の保留を消した**(`CommitSyncPoint` と「次の同期点まで再利用しない」)。外した番号は、すぐ次の描画物に使ってよい:
+  「外す(古い世代)→ 作る(同じ番号の新しい世代)」は積んだ順に届き、適用側の表(`RenderObjectTable::Prepare`)は世代で遅着を弾く。
+- **ポストプロセスの Effect のレイヤ**: 節の頃は、同じ同期点で同じ Entity の Effect が続くと、積んである 1 件を上書きしていた。コマンドは
+  1 件ずつ写しを持つ(同じ Entity の Effect が N 個同期されると、写しも N 個。最後の 1 つが残る)。Effect は Entity に数個なので、そのままにした。
+- noexcept のメソッド(空・雲・霧の設定、風)も積めるように、`Push` に noexcept のメソッドのポインタを受ける口を足した。
+
+まだ残っている物(B1 (4) 以降):
+- 宛先は scene の Feature(と scene 自身)だけ。system の物(資産の表)を宛先にする口は未実装 = メッシュの準備の要求と退役は、今の packet のまま。
+  適用の順は「コマンド → 準備の要求 → 退役 → スキニングの入力」。
+- 適用する場所は今までと同じ(公開の直後に、同期点の中でゲームスレッドが適用する)。描画の連鎖の先頭へ移すのは B4 / B5。
+- 入口の `static_assert` は引数の型そのものしか見ないので、構造体の中のポインタや `Span` は弾けない。今ある物は 2 つ:
+  エフェクトの Part の記述(`EffectPartDesc` の `Span`。使わない約束で、適用側が所有バッファへ張り直す)と、植生の記述の
+  メッシュの欄(`FoliageScatterDesc::mesh`。使わない約束で、メッシュはキーで運ぶ)。植生の元データは所有の配列で運んでいる。
+- プレビューとサムネイルは、その場の適用(`ApplyPendingCommandsNow`)。全 scene で 1 本なので、ほかの scene 宛てに積まれていた分も、その時に一緒に(積んだ順で)適用される。
+
+### やらないこと
+
+- 複数の view を並列に組む(別の課題。§3.3)。
+- 描画側の中の段の分割(extract / prepare / submit を別スレッドにする)。
+- エディタの即時 GPU 操作(地形ツール)を packet にする。
 
 ## 8. ジョブシステム: 短期・長期・待機の扱い
 

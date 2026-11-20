@@ -104,7 +104,7 @@
 |---|---|
 | 追加ロードできる spawn(生成一覧を返す) | `SpawnLevel` / `SpawnCookedEntities` |
 | Entity 不要の描画登録 | `MeshFeature::AcquireMesh`、`MeshletScene::AcquireGpuInstanceRange`(first-fit で再利用) |
-| 所有 packet 経路(ライトのみ実装) | `RenderSceneUpdate` / `RenderSceneApplier` / `RenderObjectId` |
+| 描画側への変更の経路(全種類) | コマンド列 `RenderCommandList`(`context.commands.Push`)/ `RenderObjectId`(旧 `RenderSceneUpdate` は廃止。RenderThread_WorldPartition_FastGeo_Review.md §7-7) |
 | 物理の準備 → 一括公開 | `CookShape`(ワーカー可)/ `CreateBodyUnpublished` / `PublishBodies` / `DestroyBodies` |
 | セクタ単位チャンク product と差分 | 焼き込み配置(`ResPlacedInstances`、`PlacedSectorDiff.h`、`BulkChunkRef`) |
 | 準備 → 依存一式 Ready → 1 回で採用 | `GenerationAdoption.h`、`ResourceGenerationSwap.md` |
@@ -578,7 +578,7 @@ Zen での対策: `WorldStreamingSubsystem` の公開 API として最初から�
 ### 11.7 型 G: 修正が古い版へ戻せない
 
 衝突通知の修正は依存が広く、5.6 へ戻せなかった。軽量経路がレンダラー・物理・ワールド構築の内部へ広く手を入れているため。
-Zen では、チャンクは既存の受け渡し境界(`RenderSceneUpdate` の packet、`PublishBodies`)の **producer の 1 つ**として入れ、
+Zen では、チャンクは既存の受け渡し境界(描画側へのコマンド列 `RenderCommandList`、`PublishBodies`)の **producer の 1 つ**として入れ、
 描画・物理の内部にチャンク専用の分岐を作らない。
 
 ## 12. Assassin's Creed Shadows から取るもの

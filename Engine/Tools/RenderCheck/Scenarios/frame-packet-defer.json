@@ -1,7 +1,7 @@
 {
   "version": 2,
   "name": "frame-packet-defer",
-  "description": "フレームパケットを次の tick の sim の後に消費する検証モード(r.FramePacket.DeferConsume。RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 3)でも、同じ絵が出ることを確かめる。公開したパケットと描画側の状態だけで描けていれば、表示が 1 フレーム遅れるだけで絵は変わらない。動かない場面(glTF のテスト用ステージ)で比べる = 1 フレームの遅れが絵に出ない。",
+  "description": "フレームパケットを次の tick の sim の後に消費する検証モード(r.FramePacket.DeferConsume。RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 3)でも、同じ絵が出ることを確かめる。公開したパケットと描画側の状態だけで描けていれば、表示が 1 フレーム遅れるだけで絵は変わらない。動かない場面(glTF のテスト用ステージ)で比べる = 1 フレームの遅れが絵に出ない。sim と描画を重ねるモード(r.FramePacket.Overlap = 描画を別のスレッドで次の tick の sim と並行に走らせる。同 §7-5 の段 7)も、同じ絵が出ることを同じ場面で確かめる。",
   "project": "Samples/Sandbox",
   "level": "/Game/GltfFeatureTests/PL_ABeautifulGame",
   "resolution": [1280, 720],
@@ -31,12 +31,18 @@
     "gameUnlit": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "setup": ["camera.set 0 0.0845 0.7479 0 0 60", "viewport.viewmode 1"], "repeat": false },
     "gameUnlitDeferred": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0 0.0845 0.7479 0 0 60", "viewport.viewmode 1"], "repeat": false },
     "lamp": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] },
-    "lampDeferred": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] }
+    "lampDeferred": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "cvars": ["r.FramePacket.DeferConsume=1"], "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] },
+    "gameOverlapped": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "cvars": ["r.FramePacket.Overlap=1"], "setup": ["camera.set 0 0.0845 0.7479 0 0 60"] },
+    "gameUnlitOverlapped": { "level": "/Game/GltfFeatureTests/PL_ABeautifulGame", "cvars": ["r.FramePacket.Overlap=1"], "setup": ["camera.set 0 0.0845 0.7479 0 0 60", "viewport.viewmode 1"], "repeat": false },
+    "lampOverlapped": { "level": "/Game/GltfFeatureTests/PL_LightsPunctualLamp", "cvars": ["r.FramePacket.Overlap=1"], "setup": ["camera.set 0.2515 0.9428 2.2157 0 0 60"] }
   },
   "checks": [
     { "type": "exact", "a": "game", "b": "gameDeferred", "why": "遅らせて消費しても絵が変わらない(視点・設定・シーンの変更がパケットだけで渡っている)" },
     { "type": "exact", "a": "gameUnlit", "b": "gameUnlitDeferred", "why": "view の設定(表示モード)もパケットで渡っている" },
     { "type": "differs", "a": "game", "b": "gameUnlit", "minChangedRatio": 0.05, "why": "比べている絵が設定の違いに反応する(一致が「何も描いていない」から来ていない)" },
-    { "type": "exact", "a": "lamp", "b": "lampDeferred", "why": "ライト(所有 packet で渡る保持型シーンの変更)が遅らせて消費しても同じ" }
+    { "type": "exact", "a": "lamp", "b": "lampDeferred", "why": "ライト(所有 packet で渡る保持型シーンの変更)が遅らせて消費しても同じ" },
+    { "type": "exact", "a": "game", "b": "gameOverlapped", "why": "描画を別のスレッドで sim と並行に走らせても絵が変わらない(撮影の成否 = assert・RHI の持ち主の契約違反が無いこと、も本題)" },
+    { "type": "exact", "a": "gameUnlit", "b": "gameUnlitOverlapped", "why": "view の設定も、重ねるモードで同じ" },
+    { "type": "exact", "a": "lamp", "b": "lampOverlapped", "why": "ライトの変更も、重ねるモードで同じ" }
   ]
 }

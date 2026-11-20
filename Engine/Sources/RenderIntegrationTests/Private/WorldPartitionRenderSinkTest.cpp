@@ -1,5 +1,5 @@
 // World Partition の静的ジオメトリの受け手(WorldPartitionRenderSink)が、StaticMeshComponent の結線と同じ経路
-// (所有 packet = RenderSceneUpdate)で描画に出ることを、資産の読み込みを通して実デバイスで確かめる
+// (コマンド = RenderCommandList)で描画に出ることを、資産の読み込みを通して実デバイスで確かめる
 // (Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6):
 //  - セルの準備は、資産が読めて、メッシュの GPU への準備が済むまで待つ
 //  - AddCell / RemoveCell は描画シーンへ直接書かない(packet に積むだけ。次の同期点の packet が適用されて出る / 消える)
@@ -13,6 +13,7 @@
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -87,33 +88,31 @@ namespace zen::test
 			{
 				RenderScene& scene{ attachment.Scene() };
 				RenderResourceBridge& bridge{ attachment.Bridge() };
-				RenderSceneBinder& binder{ attachment.Binding() };
 				FramePacketSet& packets{ handoff.BeginBuild(frame, 0.0, 0.0f) };
 				std::vector<RenderMeshSystem::PrepareRequest> requests{};
-				if (bridge.TakePendingMeshPreparations(requests))
+				std::vector<RenderMeshSystem::SkinnedPrepareRequest> skinnedRequests{};
+				const bool hasRequests{ bridge.TakePendingMeshPreparations(requests) };
+				const bool hasSkinnedRequests{ bridge.TakePendingSkinnedMeshPreparations(skinnedRequests) };
+				if (hasRequests || hasSkinnedRequests)
 				{
-					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene))->requests = std::move(requests);
+					FramePacketWriter<MeshPrepareFramePacket> prepare{ packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene)) };
+					prepare->requests = std::move(requests);
+					prepare->skinnedRequests = std::move(skinnedRequests);
 				}
 				std::vector<RenderAssetKey> retires{};
-				if (bridge.TakePendingMeshRetires(retires))
+				std::vector<RenderAssetKey> skinnedRetires{};
+				if (bridge.TakePendingMeshRetires(retires, skinnedRetires))
 				{
-					packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&scene))->keys = std::move(retires);
+					FramePacketWriter<MeshRetireFramePacket> retire{ packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&scene)) };
+					retire->keys = std::move(retires);
+					retire->skinnedKeys = std::move(skinnedRetires);
 				}
-				RenderSceneUpdate update{};
-				const bool hasUpdate{ binder.TakePendingUpdate(update) };
-				if (hasUpdate)
-				{
-					FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
-					sceneUpdate->scene = &scene;
-					sceneUpdate->update = std::move(update);
-				}
+				PublishRenderCommands(system, packets);
 				handoff.Publish();
 				const FramePacketSet& published{ *handoff.Published() };
-				if (hasUpdate)
 				{
-					const SceneUpdateFramePacket* const sceneUpdate{ published.Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
-					binder.CompleteUpdate(ApplyFrameSceneUpdate(system, *sceneUpdate));
-					published.MarkApplied(*sceneUpdate);
+					const RenderSceneSyncWindowScope applyWindow{};
+					(void)ApplyRenderCommands(system, published); // 積んだ順に(資産の退役より前)
 				}
 				for (const MeshPrepareFramePacket& prepare : published.All<MeshPrepareFramePacket>())
 				{

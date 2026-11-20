@@ -8,9 +8,6 @@
 
 namespace zen
 {
-	template<class State> struct RenderObjectChanges; // ZnRenderer/RenderSceneUpdate.h
-	struct DirectionalLightState;
-
 	/** 保持レコード = GPU レコード + castShadows(CPU メタ。GPU レコードは詰め直し時のみ使う)。 */
 	struct DirectionalLightEntry final
 	{
@@ -49,11 +46,13 @@ namespace zen
 		void ReleaseLight(DirectionalLightHandle handle);
 
 		/**
-		* 描画シーンの更新(RenderSceneUpdate)の、この種類の節を適用する: 外す → 無ければ作り、あれば置き換える。
-		* ゲーム側(結線層)はハンドルの入口を呼ばず、ID(RenderObjectId)と値を packet で送る。ID → ハンドルの表はこの Feature が持つ。
+		* **ゲーム側(結線層)の入口**(コマンド。RenderCommandList に `&DirectionalLightFeature::Set` / `::Remove` と値を積む)。
+		* Set = その ID のライトを、無ければ作り、あれば置き換える。Remove = 外す(無い ID・世代違いは何もしない)。
+		* ID → ハンドルの表はこの Feature が持つ。ハンドルの入口(AcquireLight …)は、描画側の内部とテストの物。
 		*/
-		void ApplyChanges(const RenderObjectChanges<DirectionalLightState>& changes);
-		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		void Set(DirectionalLightObjectId id, const GpuDirectionalLight& record, bool castShadows);
+		void Remove(DirectionalLightObjectId id);
+		/** コマンドで作られて生きている描画物の数(テスト・診断用)。 */
 		[[nodiscard]] size_t ObjectCount() const noexcept { return _objects.Count(); }
 
 		/** ライティングパスが pull する GPU 面(バッファ SRV と件数)。 */
@@ -73,7 +72,7 @@ namespace zen
 		void Flush(); // 保持レコード → 連続配列 → GPU upload(変更時のみ呼ばれる)
 
 		dod::slot_map<DirectionalLightEntry> _lights{};
-		RenderObjectTable<DirectionalLightHandle> _objects{}; // RenderObjectId → ハンドル(packet 経路の描画物)
+		RenderObjectTable<DirectionalLightObjectId, DirectionalLightHandle> _objects{}; // RenderObjectId → ハンドル(packet 経路の描画物)
 		TGpuUploadArray<GpuDirectionalLight> _gpu;
 	};
 }

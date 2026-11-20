@@ -2,10 +2,12 @@
 // 3 系統とも同じ Entity 単位のレコード(RenderScene の PostProcessVolumeFeature)へ書く。紐づけは「同じ Entity」だけ:
 //   PostProcessVolume と同居 → その Volume のレイヤ / CameraComponent と同居 → そのカメラのレイヤ。
 // Effect 自身は「どちら用か」を持たない。core が Entity 単位で再同期するので、3 つの binder の呼ばれる順に依存しない(全て upsert)。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): PostProcessVolumeFeature の書き手を
+// コマンドで積む。鍵は entity の raw(ID の採番は要らない)。同じ鍵を同じ同期点の中で「積む → 外す」ことがあるが、
+// コマンドは積んだ順に適用されるので、そのまま成り立つ。
 #include "BinderCommon.h"
 #include <ZnRenderIntegration/PostProcess/PostProcessEffectComponent.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/PostProcess/PostProcessVolumeFeature.h>
+#include <ZnRenderer/PostProcess/PostProcessVolumeFeature.h> // PostProcessVolumeDesc
 #include <ZnEngine/Components/PostProcessVolume.h>
 #include <ZnEngine/Components/CameraComponent.h>
 #include <ZnCore/Reflection/Cast.h>
@@ -54,7 +56,7 @@ namespace zen
 		class PostProcessVolumeRenderBinder final : public IComponentRenderBinder
 		{
 		public:
-			explicit PostProcessVolumeRenderBinder(const RenderBindContext& context) : _feature{ context.scene.GetPostProcessVolumeFeature() } {}
+			explicit PostProcessVolumeRenderBinder(const RenderBindContext& context) : _context{ context } {}
 			~PostProcessVolumeRenderBinder() override { ReleaseAll(); }
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return PostProcessVolume::StaticTypeInfo(); }
@@ -63,7 +65,8 @@ namespace zen
 			{
 				const PostProcessVolume& volume{ *Cast<PostProcessVolume>(&base) };
 				_entities[volume.GetComponentHandle().serial] = state.entityRaw;
-				_feature.UpsertVolume(state.entityRaw, MakeVolumeDesc(volume, state));
+				_context.commands.Push<u8"PostProcess.UpsertVolume">(&PostProcessVolumeFeature::UpsertVolume, state.entityRaw,
+					MakeVolumeDesc(volume, state));
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -71,26 +74,29 @@ namespace zen
 			{
 				if (const auto it{ _entities.find(componentHandle.serial) }; it != _entities.end())
 				{
-					_feature.RemoveVolume(it->second);
+					_context.commands.Push<u8"PostProcess.RemoveVolume">(&PostProcessVolumeFeature::RemoveVolume, it->second);
 					_entities.erase(it);
 				}
 			}
 
 			void ReleaseAll() override
 			{
-				for (const auto& [serial, entityRaw] : _entities) { _feature.RemoveVolume(entityRaw); }
+				for (const auto& [serial, entityRaw] : _entities)
+				{
+					_context.commands.Push<u8"PostProcess.RemoveVolume">(&PostProcessVolumeFeature::RemoveVolume, entityRaw);
+				}
 				_entities.clear();
 			}
 
 		private:
-			PostProcessVolumeFeature& _feature;
+			const RenderBindContext& _context;
 			std::unordered_map<uint64_t, uint64_t> _entities{}; // ComponentHandle → entityRaw
 		};
 
 		class PostProcessCameraRenderBinder final : public IComponentRenderBinder
 		{
 		public:
-			explicit PostProcessCameraRenderBinder(const RenderBindContext& context) : _feature{ context.scene.GetPostProcessVolumeFeature() } {}
+			explicit PostProcessCameraRenderBinder(const RenderBindContext& context) : _context{ context } {}
 			~PostProcessCameraRenderBinder() override { ReleaseAll(); }
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return CameraComponent::StaticTypeInfo(); }
@@ -99,7 +105,8 @@ namespace zen
 			{
 				const CameraComponent& camera{ *Cast<CameraComponent>(&base) };
 				_entities[camera.GetComponentHandle().serial] = state.entityRaw;
-				_feature.UpsertCamera(state.entityRaw, camera.GetPostProcessWeight());
+				_context.commands.Push<u8"PostProcess.UpsertCamera">(&PostProcessVolumeFeature::UpsertCamera, state.entityRaw,
+					camera.GetPostProcessWeight());
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -107,27 +114,34 @@ namespace zen
 			{
 				if (const auto it{ _entities.find(componentHandle.serial) }; it != _entities.end())
 				{
-					_feature.RemoveCamera(it->second);
+					_context.commands.Push<u8"PostProcess.RemoveCamera">(&PostProcessVolumeFeature::RemoveCamera, it->second);
 					_entities.erase(it);
 				}
 			}
 
 			void ReleaseAll() override
 			{
-				for (const auto& [serial, entityRaw] : _entities) { _feature.RemoveCamera(entityRaw); }
+				for (const auto& [serial, entityRaw] : _entities)
+				{
+					_context.commands.Push<u8"PostProcess.RemoveCamera">(&PostProcessVolumeFeature::RemoveCamera, entityRaw);
+				}
 				_entities.clear();
 			}
 
 		private:
-			PostProcessVolumeFeature& _feature;
+			const RenderBindContext& _context;
 			std::unordered_map<uint64_t, uint64_t> _entities{};
 		};
 
-		/** 全 Effect(基底で受ける = BloomEffect 等の派生と、プラグインの Effect も同じ binder)。 */
+		/**
+		* 全 Effect(基底で受ける = BloomEffect 等の派生と、プラグインの Effect も同じ binder)。
+		* Entity ごとのレイヤ(その Entity の Effect 群の値)の**写しをゲーム側に持つ**: Effect は写しへ書き(ApplyTo は Snapshot へ
+		* 直接書く作り)、変わったレイヤの写しをコマンドで送る。描画側のレイヤは、適用の時に丸ごと置き換わる。
+		*/
 		class PostProcessEffectRenderBinder final : public IComponentRenderBinder
 		{
 		public:
-			explicit PostProcessEffectRenderBinder(const RenderBindContext& context) : _feature{ context.scene.GetPostProcessVolumeFeature() } {}
+			explicit PostProcessEffectRenderBinder(const RenderBindContext& context) : _context{ context } {}
 			~PostProcessEffectRenderBinder() override { ReleaseAll(); }
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override { return PostProcessEffectComponent::StaticTypeInfo(); }
@@ -143,21 +157,22 @@ namespace zen
 					return ComponentSyncResult::NotTracked;
 				}
 				Binding& binding{ _bindings[effect.GetComponentHandle().serial] };
+				EntityLayer& entityLayer{ _layers[state.entityRaw] }; // 無ければ作る(全 slot 既定値)
 				if (binding.slot < 0)
 				{
 					binding.entityRaw = state.entityRaw;
 					binding.slot = slot;
-					_feature.AddEffectRef(state.entityRaw);
+					++entityLayer.effectCount;
 				}
-				PostProcessSnapshot& layer{ _feature.LayerFor(state.entityRaw) };
 				if (effect.IsActive())
 				{
-					effect.ApplyTo(layer); // Override フラグ込みの値を代入(合成は解決時)
+					effect.ApplyTo(entityLayer.layer); // Override フラグ込みの値を代入(合成は解決時)
 				}
 				else
 				{
-					layer.ResetSlot(slot); // active=false = 何も主張しない(既定値・フラグなし)
+					entityLayer.layer.ResetSlot(slot); // active=false = 何も主張しない(既定値・フラグなし)
 				}
+				EmitLayer(state.entityRaw, entityLayer.layer);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -165,8 +180,7 @@ namespace zen
 			{
 				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
-					_feature.LayerFor(it->second.entityRaw).ResetSlot(it->second.slot);
-					_feature.ReleaseEffectRef(it->second.entityRaw);
+					ReleaseEffect(it->second);
 					_bindings.erase(it);
 				}
 			}
@@ -175,8 +189,7 @@ namespace zen
 			{
 				for (const auto& [serial, binding] : _bindings)
 				{
-					_feature.LayerFor(binding.entityRaw).ResetSlot(binding.slot);
-					_feature.ReleaseEffectRef(binding.entityRaw);
+					ReleaseEffect(binding);
 				}
 				_bindings.clear();
 			}
@@ -187,8 +200,51 @@ namespace zen
 				uint64_t entityRaw{ 0 };
 				int32_t slot{ -1 };
 			};
-			PostProcessVolumeFeature& _feature;
+			/** Entity 1 つのレイヤの写し(ゲーム側)と、そこへ書いている Effect の数。 */
+			struct EntityLayer final
+			{
+				PostProcessSnapshot layer{};
+				uint32_t effectCount{ 0 };
+			};
+
+			/**
+			* その Entity のレイヤを、今の値そのものとして積む(写しを 1 つ作って、コマンドに持たせる)。
+			* 同じ同期点で同じ Entity の Effect が N 個同期されると、写しも N 個積まれる(最後の 1 つが残る。Effect は Entity に数個)。
+			*/
+			void EmitLayer(const uint64_t entityRaw, const PostProcessSnapshot& layer)
+			{
+				PostProcessSnapshot copy{};
+				copy.CopyFrom(layer);
+				_context.commands.Push<u8"PostProcess.SetEffectLayer">(&PostProcessVolumeFeature::SetEffectLayer, entityRaw, std::move(copy));
+			}
+
+			/** Effect 1 つを外す: 写しの slot を既定へ戻し、最後の 1 つならレイヤごと外す。 */
+			void ReleaseEffect(const Binding& binding)
+			{
+				const auto it{ _layers.find(binding.entityRaw) };
+				if (it == _layers.end())
+				{
+					return;
+				}
+				it->second.layer.ResetSlot(binding.slot);
+				if (it->second.effectCount > 0)
+				{
+					--it->second.effectCount;
+				}
+				if (it->second.effectCount == 0)
+				{
+					_context.commands.Push<u8"PostProcess.RemoveEffectLayer">(&PostProcessVolumeFeature::RemoveEffectLayer, binding.entityRaw);
+					_layers.erase(it);
+				}
+				else
+				{
+					EmitLayer(binding.entityRaw, it->second.layer);
+				}
+			}
+
+			const RenderBindContext& _context;
 			std::unordered_map<uint64_t, Binding> _bindings{};
+			std::unordered_map<uint64_t, EntityLayer> _layers{}; // entityRaw → レイヤの写し
 		};
 	}
 

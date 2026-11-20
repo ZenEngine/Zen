@@ -75,14 +75,32 @@ namespace zen
 		_pendingPreparations.push_back(std::move(request));
 	}
 
+	void RenderMeshSystem::EnqueueSkinnedPreparation(SkinnedPrepareRequest request)
+	{
+		_pendingSkinnedPreparations.push_back(std::move(request));
+	}
+
 	void RenderMeshSystem::ProcessPreparations(const uint32_t maxCount)
 	{
+		// 予算(件数)は静的メッシュとスキンメッシュで共有する。静的メッシュが先。
+		const size_t staticCount{ maxCount == 0 ? _pendingPreparations.size()
+			: (std::min)(_pendingPreparations.size(), static_cast<size_t>(maxCount)) };
+		const size_t remaining{ maxCount == 0 ? _pendingSkinnedPreparations.size() : static_cast<size_t>(maxCount) - staticCount };
+		const size_t skinnedCount{ (std::min)(_pendingSkinnedPreparations.size(), remaining) };
+		for (size_t i{ 0 }; i < skinnedCount; ++i)
+		{
+			const SkinnedPrepareRequest& request{ _pendingSkinnedPreparations[i] };
+			const SkinnedMeshRenderResource* const resource{ request.data != nullptr
+				? ResolveSkinned(request.key, *request.data, request.lods) : nullptr };
+			_preparationResults.push_back(PrepareResult{ request.key, resource != nullptr, /*skinned=*/true });
+		}
+		_pendingSkinnedPreparations.erase(_pendingSkinnedPreparations.begin(),
+			_pendingSkinnedPreparations.begin() + static_cast<std::ptrdiff_t>(skinnedCount));
 		if (_pendingPreparations.empty())
 		{
 			return;
 		}
-		const size_t count{ maxCount == 0 ? _pendingPreparations.size()
-			: (std::min)(_pendingPreparations.size(), static_cast<size_t>(maxCount)) };
+		const size_t count{ staticCount };
 		for (size_t i{ 0 }; i < count; ++i)
 		{
 			PrepareRequest& request{ _pendingPreparations[i] };
@@ -216,6 +234,18 @@ namespace zen
 				++it;
 			}
 		}
+		for (auto it{ _pendingSkinnedPreparations.begin() }; it != _pendingSkinnedPreparations.end();)
+		{
+			if (it->key.id == id)
+			{
+				_preparationResults.push_back(PrepareResult{ it->key, false, /*skinned=*/true });
+				it = _pendingSkinnedPreparations.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
 		for (auto it{ _failedPaged.begin() }; it != _failedPaged.end();)
 		{
 			it = it->first.id == id ? _failedPaged.erase(it) : std::next(it); // 再 cook 後に登録を試し直す
@@ -293,9 +323,46 @@ namespace zen
 		return true;
 	}
 
+	bool RenderMeshSystem::RetireSkinned(const RenderAssetKey& key)
+	{
+		for (auto it{ _pendingSkinnedPreparations.begin() }; it != _pendingSkinnedPreparations.end();)
+		{
+			if (it->key == key)
+			{
+				_preparationResults.push_back(PrepareResult{ it->key, false, /*skinned=*/true });
+				it = _pendingSkinnedPreparations.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+		const auto it{ _skinned.find(key) };
+		if (it == _skinned.end())
+		{
+			return false;
+		}
+		_retiredSkinned.push_back(std::move(it->second));
+		_skinned.erase(it);
+		++_invalidateSerial;
+		return true;
+	}
+
 	bool RenderMeshSystem::InvalidateSkinned(const Guid& id)
 	{
 		bool any{ false };
+		for (auto it{ _pendingSkinnedPreparations.begin() }; it != _pendingSkinnedPreparations.end();)
+		{
+			if (it->key.id == id)
+			{
+				_preparationResults.push_back(PrepareResult{ it->key, false, /*skinned=*/true });
+				it = _pendingSkinnedPreparations.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
 		for (auto it{ _skinned.begin() }; it != _skinned.end();)
 		{
 			if (it->first.id == id)

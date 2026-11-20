@@ -6,9 +6,11 @@
 #include <ZnRenderCore/DebugDraw.h>
 #include <ZnRenderCore/RenderViewSettings.h>
 #include <ZnRenderCore/TransformGizmo.h>
+#include <ZnRenderer/RenderCommandList.h>
 #include <ZnRenderer/PostProcess/PostProcessSnapshot.h>
 #include <ZnRenderer/RenderMeshSystem.h> // PrepareRequest / PrepareResult(メッシュの準備の要求と結果)
-#include <ZnRenderer/RenderSceneUpdate.h>
+#include <ZnRenderer/RenderAssetKey.h>
+#include <ZnRenderer/RenderObjectId.h>
 #include <ZnRenderer/SkinFrameUpdate.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Containers/Span.h>
@@ -491,25 +493,34 @@ namespace zen
 	};
 
 	/**
-	* 保持型シーンへの変更(scene ごと。結線層が同期点で積んだ所有 packet。§7-4)。**変更**: 描画の前に、ちょうど 1 回適用する
-	* (ApplyFrameSceneUpdate → FramePacketSet::MarkApplied)。いま載っているのはライトと解放だけで、ほかの種類(メッシュ・マテリアル等)は
-	* 結線層が同期点の中で直接書いている(移行の途中。最終形では全部がここを通り、適用は描画側の頭になる)。
+	* 保持型の物への変更のコマンド列(フレームに 1 つ。全 scene で 1 本。§7-7 の最終形)。**変更**: 描画の前に、積んだ順に、
+	* ちょうど 1 回適用する(ApplyRenderCommands)。同期点の締めで、ゲーム側が積んだ列(RenderSystem::PendingCommands)を
+	* ここへ移す(PublishRenderCommands)。ゲーム側は、移した後すぐ次の列へ積み始めてよい。
+	* 適用は列の中身を消費するので、列は mutable(公開後に書き換わるのは、この「適用して空にする」1 回だけ)。
 	*/
-	struct SceneUpdateFramePacket final
+	struct RenderCommandsFramePacket final
 	{
-		static constexpr const char8_t* kFramePacketName{ u8"SceneUpdateFramePacket" };
-		static constexpr FramePacketScope kScope{ FramePacketScope::Scene };
+		static constexpr const char8_t* kFramePacketName{ u8"RenderCommandsFramePacket" };
+		static constexpr FramePacketScope kScope{ FramePacketScope::Frame };
 		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
 
-		RenderScene* scene{ nullptr }; // 宛先(描画側の所有物。適用の前に生存と世代を確かめる)
-		RenderSceneUpdate update{};
+		mutable RenderCommandList commands{};
 	};
+
+	/** 積まれたコマンドの列を取り出して、フレームパケットへ載せる(同期点の締め。ゲームスレッド。積まれた物が無ければ何も置かない)。 */
+	ZNRENDERINTEGRATION_API void PublishRenderCommands(RenderSystem& system, FramePacketSet& packets);
+	/**
+	* 公開されたフレームパケットのコマンド列を、積んだ順に適用して、適用の印を付ける(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ。
+	* 重ねる段では描画の連鎖の先頭)。**資産の退役・スキニングの入力より前**に呼ぶ。
+	* 戻り値 = 適用した件数(列が無ければ 0)。
+	*/
+	ZNRENDERINTEGRATION_API size_t ApplyRenderCommands(RenderSystem& system, const FramePacketSet& published);
 
 	/**
 	* スキニングの毎フレームの入力(scene ごと。結線層が同期点で求めたパレット・境界・LOD。§7-5 の段 4)。**入力**:
 	* どの値も今フレームの値そのもので、前のフレームとの差ではない(LOD の切り替え・ポーズが止まった時の戻しは、
 	* ApplySkinFrame が描画側の今の状態と比べて行う)。描画の前に ApplySkinFrame で書く。保持型シーンへの変更
-	* (SceneUpdateFramePacket)の**後**に適用する(新しく足されたスキンメッシュを先に作る)。
+	* (コマンド列 = RenderCommandsFramePacket)の**後**に適用する(新しく足されたスキンメッシュを先に作る)。
 	*/
 	struct SkinFramePacket final
 	{
@@ -533,6 +544,7 @@ namespace zen
 		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
 
 		std::vector<RenderMeshSystem::PrepareRequest> requests{};
+		std::vector<RenderMeshSystem::SkinnedPrepareRequest> skinnedRequests{};
 	};
 
 	/** 準備の要求を描画側の待ち行列へ渡す(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ)。実際に作るのは次の描画フレームの頭。 */
@@ -540,8 +552,8 @@ namespace zen
 
 	/**
 	* 静的メッシュの GPU 実体の退役(scene ごと = 結線層の bridge ごと。§7-6 の段 2)。**変更**: その世代の資産がゲーム側で消えた。
-	* 宛先は scene ではなく、全 scene が共有する資産の表(RenderMeshSystem)。**全 scene の SceneUpdateFramePacket の後**に適用する:
-	* その世代を使っていた描画物の差し替え / 取り外しは、同じフレームか、それより前のフレームの scene の更新に載っている
+	* 宛先は scene ではなく、全 scene が共有する資産の表(RenderMeshSystem)。**コマンド列(RenderCommandsFramePacket)の後**に適用する:
+	* その世代を使っていた描画物の差し替え / 取り外しは、同じフレームか、それより前のフレームのコマンド列に載っている
 	* (結線層は、差し替えを積むまで資産をピンで生かす)。複数の scene が同じキーを送ってもよい(2 回目以降は何もしない)。
 	*/
 	struct MeshRetireFramePacket final
@@ -551,17 +563,11 @@ namespace zen
 		static constexpr FramePacketKind kKind{ FramePacketKind::Change };
 
 		std::vector<RenderAssetKey> keys{};
+		std::vector<RenderAssetKey> skinnedKeys{}; // スキンメッシュ
 	};
 
 	/** 退役を資産の表へ適用する(描画側の仕事。全 scene の更新を適用した後に呼ぶ)。 */
 	ZNRENDERINTEGRATION_API void ApplyMeshRetire(RenderSystem& system, const MeshRetireFramePacket& retire);
-
-	/**
-	* scene の変更 1 件を保持型シーンへ適用する(描画側の仕事。今は公開の直後に同じスレッドで呼ぶ。重ねる段では
-	* 描画の連鎖の先頭)。宛先の scene が破棄済み / 世代違いなら rejected を返す(破棄済みの scene には触らない)。
-	*/
-	[[nodiscard]] ZNRENDERINTEGRATION_API RenderSceneUpdateResult ApplyFrameSceneUpdate(
-		const RenderSystem& system, const SceneUpdateFramePacket& sceneUpdate);
 
 	// ============================================================================================
 	// 描画側 → ゲーム側の結果(要求への返事)。フレームパケットの逆向き。

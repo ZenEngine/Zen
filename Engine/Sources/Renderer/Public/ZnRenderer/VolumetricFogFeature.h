@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <cstdint>
 #include <vector>
@@ -83,7 +84,16 @@ namespace zen
 		};
 		[[nodiscard]] const std::vector<Entry>& Volumes() const noexcept { return _volumes; }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		void SetFogVolume(FogVolumeObjectId id, const FogVolumeDesc& desc);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveFogVolume(FogVolumeObjectId id);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<FogVolumeObjectId, uint32_t> _sceneObjects{}; // ID → 局所ボリューム id(0 = 上限超過で取れていない)
 		VolumetricFogParams _params{};
 		bool _active{ false };
 		std::vector<Entry> _volumes{};

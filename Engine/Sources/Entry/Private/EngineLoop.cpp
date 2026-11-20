@@ -92,6 +92,9 @@
 // @TODO Remove
 #include <ZnUi/Widgets/UiWindow.h>
 
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 namespace zen
 {
 	namespace
@@ -975,6 +978,12 @@ namespace zen
 				_frameMs[static_cast<size_t>(to)] += ms;
 			}
 
+			// 別のスレッドで測った時間を位相へ足す(sim と描画を重ねるモードの Render)。
+			void Add(const FramePhase phase, const double ms)
+			{
+				_frameMs[static_cast<size_t>(phase)] += ms;
+			}
+
 			// このフレームで回収できた GPU 壁時計(ms)を足す。0 = 未回収(描画していない・MaxFramesInFlight 前の計測が無い)は
 			// 平均の分母に入れない(位相のフレーム数とは別に数える)。
 			void AddGpuFrameMs(const double ms)
@@ -1085,27 +1094,51 @@ namespace zen
 		CVarInt GCVarFramePacketDeferConsume{ u8"r.FramePacket.DeferConsume", 0,
 			u8"フレームパケットを次の tick の sim の後に消費する(検証用。0=Off / 1=On。表示が 1 フレーム遅れる)" };
 
+		// sim と描画を重ねる(§7-5 の段 7。モデル A): フレーム N の描画を別のスレッド(描画の連鎖)で走らせ、その間にフレーム N+1 の
+		// sim を進める。ゲーム側は同期点 N+1 の頭で描画 N の完了を待つ。順序は r.FramePacket.DeferConsume と同じで、描画が並行になる。
+		// 既定は Off(今までどおり、同じスレッドで公開の直後に描く)。
+		CVarInt GCVarFramePacketOverlap{ u8"r.FramePacket.Overlap", 0,
+			u8"フレーム N の描画と、フレーム N+1 の sim を並行に走らせる(0=Off / 1=On。表示は 1 フレーム遅れる)" };
+
 		CVarInt GCVarStatsSceneWrites{ u8"stats.SceneWrites", 0,
-			u8"描画シーンへの窓外書き込みを site 別に N フレームごとにログ出力(0=Off)" };
+			u8"ゲーム側からの描画側の利用を site 別に N フレームごとにログ出力(0=Off)。窓外書き込みと、同期点の窓の中の読み書き(§7-7 の基準 1)" };
 
 		void ReportOutOfWindowSceneWrites(const uint64_t frameCount)
 		{
 			const int32_t interval{ GCVarStatsSceneWrites.Get() };
+			// 窓の中の利用は、この統計を出す間だけ数える(呼び出しの多い入口の負荷を既定で 0 にする)。
+			RenderSceneWriteGate::SetInWindowCounting(interval > 0);
 			if (interval <= 0 || frameCount % static_cast<uint64_t>(interval) != 0)
 			{
 				return;
 			}
-			RenderSceneWriteGate::SiteCount sites[32]{};
+			RenderSceneWriteGate::SiteCount sites[96]{};
 			const size_t count{ RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)) };
 			if (count == 0)
 			{
 				ZEN_LOG(LogEngineLoop, Info, u8"[SceneWrites] 直近 {Frames}f: 窓外書き込みなし", interval);
-				return;
 			}
 			for (size_t i{ 0 }; i < count; ++i)
 			{
 				ZEN_LOG(LogEngineLoop, Info, u8"[SceneWrites] 直近 {Frames}f: {Site} x{Count}",
 					interval, sites[i].site, sites[i].count);
+			}
+			// 同期点の窓の中で、ゲーム側が描画側の持ち物を読み書きした回数(待たない形 = モデル B では 0 にする物。§7-7 の段 B0)。
+			const size_t windowCount{ RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)) };
+			if (windowCount == 0)
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[SceneAccess] 直近 {Frames}f: 窓の中の描画側の利用なし", interval);
+			}
+			uint64_t total{ 0 };
+			for (size_t i{ 0 }; i < windowCount; ++i)
+			{
+				total += sites[i].count;
+				ZEN_LOG(LogEngineLoop, Info, u8"[SceneAccess] 直近 {Frames}f: {Site} x{Count}",
+					interval, sites[i].site, sites[i].count);
+			}
+			if (windowCount != 0)
+			{
+				ZEN_LOG(LogEngineLoop, Info, u8"[SceneAccess] 直近 {Frames}f: 合計 {Sites} か所 / {Total} 回", interval, windowCount, total);
 			}
 		}
 
@@ -1272,8 +1305,181 @@ namespace zen
 		};
 	}
 
+	/**
+	* 描画の連鎖(sim と描画を重ねるモード): フレームの描画(UiApplication::DrawWindows = 全窓のグラフ構築・記録・Submit・Present・
+	* 描画フレームを閉じる)を走らせるスレッド。ゲームスレッドは Kick で 1 フレームぶんを渡し、Wait で完了を待つ。同時に渡せるのは 1 フレーム。
+	* TaskSystem のタスクにしないのは、worker の上では ParallelFor が inline(直列)になり、描画の並列記録が効かなくなるため。
+	*/
+	struct EngineLoop::RenderChain final
+	{
+		enum class State : uint8_t { Idle, Requested, Running, Done };
+
+		explicit RenderChain(rhi::Device& gpu)
+			: device{ gpu }
+			, thread{ [this]() { Run(); } }
+		{
+		}
+
+		~RenderChain()
+		{
+			{
+				const std::scoped_lock lock{ mutex };
+				quit = true;
+			}
+			wake.notify_all();
+			if (thread.joinable())
+			{
+				thread.join();
+			}
+		}
+
+		void Kick()
+		{
+			{
+				const std::scoped_lock lock{ mutex };
+				ZEN_ASSERT_MSG(state == State::Idle, u8"描画の連鎖が前のフレームを処理し終える前に、次のフレームを渡した");
+				state = State::Requested;
+			}
+			wake.notify_all();
+		}
+
+		/** 手持ちのフレームを処理し終えるまで待つ。戻り値 = 待った秒数(渡していなければ 0)。 */
+		double Wait()
+		{
+			std::unique_lock lock{ mutex };
+			if (state == State::Idle)
+			{
+				return 0.0;
+			}
+			const PlatformInstant start{ PlatformInstant::Now() };
+			done.wait(lock, [this]() { return state == State::Done; });
+			state = State::Idle;
+			// 描画の連鎖は止まった = デバイスを触るのは、待っていたこのスレッド(ゲームスレッド)へ戻る。
+			device.TransferResourceOwnerToCurrentThread();
+			return start.ElapsedAsSeconds();
+		}
+
+		void Run()
+		{
+			ZEN_PROFILE_THREAD_NAME("RenderChain");
+			RenderSceneWriteGate::MarkRenderChainThread(true);
+			for (;;)
+			{
+				{
+					std::unique_lock lock{ mutex };
+					wake.wait(lock, [this]() { return quit || state == State::Requested; });
+					if (quit)
+					{
+						return;
+					}
+					state = State::Running;
+				}
+				const PlatformInstant start{ PlatformInstant::Now() };
+				// このフレームの間、デバイスを触るのはこのスレッド(ゲームスレッドは、次の同期点の頭で完了を待つまで触らない)。
+				device.TransferResourceOwnerToCurrentThread();
+				UiApplication::GetInstance()->DrawWindows();
+				{
+					const std::scoped_lock lock{ mutex };
+					renderSeconds = start.ElapsedAsSeconds();
+					state = State::Done;
+				}
+				done.notify_all();
+			}
+		}
+
+		std::mutex mutex{};
+		std::condition_variable wake{};
+		std::condition_variable done{};
+		rhi::Device& device;
+		State state{ State::Idle };
+		bool quit{ false };
+		double renderSeconds{ 0.0 }; // 最後のフレームの描画の所要時間(Wait の後にゲームスレッドが読む)
+		std::thread thread;          // 最後に宣言(ほかのメンバの初期化の後に起動する)
+	};
+
 	EngineLoop::EngineLoop() = default;
 	EngineLoop::~EngineLoop() = default;
+
+	void EngineLoop::KickRenderChain()
+	{
+		UiApplication* const app{ UiApplication::GetInstance() };
+		if (app == nullptr || app->IsExitRequested())
+		{
+			return; // 終了要求が来ている = 描かない(公開したフレームは、次の同期点 / Shutdown が描かずに捨てる)
+		}
+		if (!_renderChain)
+		{
+			if (!_renderSystem)
+			{
+				return;
+			}
+			_renderChain = std::make_unique<RenderChain>(_renderSystem->GetDevice());
+		}
+		// UI(ImGui)の構築はゲーム側の処理(コンソールの実行・デバッグ表示がゲーム側の状態を読む)= 描画へ渡す前に、ここで済ませる。
+		app->BuildWindowUi();
+		_renderChain->Kick();
+		_renderChainKicked = true;
+	}
+
+	void EngineLoop::WaitRenderChain()
+	{
+		if (_renderChain)
+		{
+			const double waited{ _renderChain->Wait() };
+			if (waited > 0.0)
+			{
+				g_framePhaseTimer.Move(FramePhase::Sim, FramePhase::RenderWait, waited * 1000.0);
+			}
+		}
+	}
+
+	void EngineLoop::CompletePublishedFrame(const bool pumpMessages)
+	{
+		if (!_publishedFramePending || _completingPublishedFrame)
+		{
+			return;
+		}
+		_completingPublishedFrame = true;
+		const bool kicked{ _renderChainKicked };
+		if (kicked)
+		{
+			FinishRenderChainFrame(); // 描画の連鎖へ渡してある = 完了を待つ
+		}
+		else
+		{
+			RenderPublishedFrame(pumpMessages); // 渡していない(検証モード / 重ねるモードへ切り替えた直後 / 終了要求で蹴らなかった)= ここで描く
+		}
+		// 描画側が描画フレームを閉じていない = 描いていない(終了要求)。その場合は退役ではなく、描かずに捨てる。
+		RetireFramePacket(/*discard=*/_renderSystem && _renderSystem->IsInRenderFrame());
+		// 次の描画フレームを開く(このあとの Extract が積む転送・スキニングの入力は、次に描くフレームのもの)。
+		if (_renderSystem && !_renderSystem->IsInRenderFrame())
+		{
+			_renderSystem->BeginRenderFrame();
+		}
+		if (kicked && _renderSystem)
+		{
+			// tick の頭で配らなかった結果(ピック・撮影・メッシュの準備)を、ここで配る(描画は止まっている。この後の同期点が使える)。
+			DeliverFrameResults();
+		}
+		_publishedFramePending = false;
+		_completedPublishedFrameThisTick = true;
+		_completingPublishedFrame = false;
+	}
+
+	void EngineLoop::FinishRenderChainFrame()
+	{
+		WaitRenderChain();
+		_renderChainKicked = false;
+		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
+		{
+			// 描画の所要時間(描画の連鎖のスレッドで測った値。待ちを含む)。sim と並行なので、位相の合計はフレーム時間を超えうる。
+			g_framePhaseTimer.Add(FramePhase::Render, _renderChain ? _renderChain->renderSeconds * 1000.0 : 0.0);
+			(void)renderer->ConsumeBlockedSeconds();
+			g_framePhaseTimer.AddGpuFrameMs(renderer->LatestGpuFrameMs());
+		}
+		// 描画の CPU 内訳は描画の連鎖が書いた = 連鎖が止まっているここで締める。
+		RenderPhaseStats::EndFrame();
+	}
 
 	void EngineLoop::SetViewportClient(std::unique_ptr<IViewportClient> client)
 	{
@@ -1371,6 +1577,9 @@ namespace zen
 		{
 			return;
 		}
+		// GameWorld の描画の添付(RenderScene・GPU 資源)を作る = 描画側の所有物の寿命操作。sim と描画を重ねるモードでは、
+		// 描画の連鎖が手持ちのフレームを処理し終えてから行う(バリアが待つ)。
+		const RenderSceneBarrierScope lifetimeBarrier{};
 		// EditorWorld を複製して GameWorld を作る(play が編集世界を汚さない)。以後 WorldContext.Active() は
 		// GameWorld を返し、Tick の描画/カメラ/skinned は自動でそちらを見る。
 		World& gameWorld{ _worldContext.CreateGameWorld() };
@@ -1529,6 +1738,8 @@ namespace zen
 		{
 			return;
 		}
+		// GameWorld と、その描画の添付を壊す = 描画側の所有物の寿命操作(EnterPlay と同じ。バリアが描画の完了を待つ)。
+		const RenderSceneBarrierScope lifetimeBarrier{};
 		// スクリプト(item 2): game world がまだ生きているうちに editor world へ巻き戻す
 		// (game インスタンス破棄 → active world を editor へ戻し editor インスタンスを復元)。
 		if (_scriptHost)
@@ -2176,7 +2387,21 @@ namespace zen
 		// ここは Device を直接進めない)。閉じるのは描画側(UiRenderer::EndFrame → RenderSystem::EndRenderFrame)。
 		// 位置が tick の先頭なのは暫定(RenderSystem::BeginRenderFrame のコメント参照)。
 		g_framePhaseTimer.Begin(FramePhase::BeginFrame);
-		if (_renderSystem)
+		// sim と描画を重ねるモードで、前の tick のフレームを描画の連鎖が処理している間は、描画側の状態に触らない
+		// (描画フレームを開く・結果を配るのは、同期点の頭で描画の完了を待った後 = FinishRenderChainFrame の後)。
+		// OS メッセージは、ここ(ウィンドウのスレッド)で処理する: 入力が今 tick の sim に届く。リサイズなどの寿命操作はバリアが描画を待つ。
+		_completedPublishedFrameThisTick = false;
+		_pumpedMessagesThisTick = false;
+		if (GCVarFramePacketOverlap.Get() != 0)
+		{
+			(void)UiApplication::GetInstance()->PumpMessages();
+			_pumpedMessagesThisTick = true;
+		}
+		if (_renderChainKicked)
+		{
+			// 描画の連鎖が走っている: 描画側の状態に触らない。
+		}
+		else if (_renderSystem)
 		{
 			// 遅らせて消費する検証モード(r.FramePacket.DeferConsume)では、前の tick の描画の直後に次の描画フレームを開いてある。
 			if (!_renderSystem->IsInRenderFrame())
@@ -2188,7 +2413,8 @@ namespace zen
 		}
 		// 描画フレーム番号(view.FrameIndex / 履歴パリティ / readback リング / binder の BeginFrame が使う系列)。
 		// sim フレーム番号(_frameCount = tick 数)とは別系列: 描画を発行しなかった tick では進まない。
-		const uint64_t renderFrameIndex{ _renderSystem ? _renderSystem->RenderFrameIndex() : _frameCount };
+		// (描画の連鎖が走っている間は読まない。この値を使うのは描画側が無い時の代替だけ。)
+		const uint64_t renderFrameIndex{ _renderSystem && !_renderChainKicked ? _renderSystem->RenderFrameIndex() : _frameCount };
 
 		// デバッグ切替(task.SingleThreaded)をフレーム境界で TaskSystem へ反映する。
 		if (_taskSystem)
@@ -2457,16 +2683,18 @@ namespace zen
 				// I/O 待ち・予算による保留は目標と常駐の不一致として残るので、落ち着かずに上限でエラーになる。
 				// メッシュの GPU への準備(§7-6)が残っている間は、まだ出ていない物がある。
 				// 「描画側の待ち行列に残っている数」+「結線層が頼んで、まだ結果を受け取っていない数」。
-				size_t pendingMeshes{ _renderSystem->GetRenderMeshSystem().PendingPreparationCount() };
+				// マテリアルの PSO の準備(同じく §7-6)も数える(名前は pendingMeshes のまま = 「準備の残り」)。
+				size_t pendingMeshes{ _renderSystem->GetRenderMeshSystem().PendingPreparationCount()
+					+ _renderSystem->GetMaterialShaderCache().PendingDeferredCreationCount() };
 				if (WorldRenderAttachment* const render{ _worldContext.Editor().Subsystems().Get<WorldRenderAttachment>() })
 				{
-					pendingMeshes += render->Binding().Bridge().PreparingMeshCount();
+					pendingMeshes += render->Binding().Bridge().PreparingMeshCount() + render->Binding().Bridge().PreparingMaterialCount();
 				}
 				if (World* const gameWorld{ _worldContext.Game() })
 				{
 					if (WorldRenderAttachment* const render{ gameWorld->Subsystems().Get<WorldRenderAttachment>() })
 					{
-						pendingMeshes += render->Binding().Bridge().PreparingMeshCount();
+						pendingMeshes += render->Binding().Bridge().PreparingMeshCount() + render->Binding().Bridge().PreparingMaterialCount();
 					}
 				}
 				const bool quiet{ inFlightLoads == 0 && pendingTextures == 0 && pendingMeshes == 0 && streaming.mipsStreamedInLastFrame == 0
@@ -2570,20 +2798,25 @@ namespace zen
 		// スレッドは増やさずに「公開した後にゲーム側が 1 フレーム進んでも、描画が壊れない」を確かめる。位置は sim の全位相の後・
 		// 同期点(遅延破棄の flush と Extract)の前 = 重ね方のモデル A(描画 N が終わってから同期点 N+1 に入る)と同じ順。
 		// 公開済みのパケットが残っていれば、CVar に関わらず先に消費する(モードを切った tick の持ち越しぶん)。
-		const bool deferConsume{ GCVarFramePacketDeferConsume.Get() != 0 };
-		const bool consumedDeferred{ _frameHandoff && _frameHandoff->Published() != nullptr };
-		if (consumedDeferred)
+		// 重ねるモード(r.FramePacket.Overlap)は、同じ順序のまま、描画 N を別のスレッドで sim N+1 と並行に走らせる。
+		// ここ(同期点 N+1 の頭)では、走らせる代わりに完了を待つ。
+		const bool overlap{ GCVarFramePacketOverlap.Get() != 0 };
+		const bool deferConsume{ overlap || GCVarFramePacketDeferConsume.Get() != 0 };
+		if (_frameHandoff && _frameHandoff->Published() != nullptr)
 		{
-			RenderPublishedFrame();
-			// 描画側が描画フレームを閉じていない = 描いていない(終了要求)。その場合は退役ではなく、描かずに捨てる。
-			RetireFramePacket(/*discard=*/_renderSystem && _renderSystem->IsInRenderFrame());
-			// 次の描画フレームを開く(このあとの Extract が積む転送・スキニングの入力は、次に描くフレームのもの)。
-			if (_renderSystem && !_renderSystem->IsInRenderFrame())
-			{
-				_renderSystem->BeginRenderFrame();
-			}
+			_publishedFramePending = true; // モードを切った tick の持ち越しぶんも、ここで片付ける
+			CompletePublishedFrame(/*pumpMessages=*/!_pumpedMessagesThisTick);
+			_pumpedMessagesThisTick = true;
 			g_framePhaseTimer.Begin(FramePhase::Sim);
 		}
+		else if (deferConsume && !_pumpedMessagesThisTick)
+		{
+			// 持ち越したフレームを、フレームの途中の窓 / バリアが先に片付けた(その時は OS メッセージを処理していない)。
+			(void)UiApplication::GetInstance()->PumpMessages();
+			_pumpedMessagesThisTick = true;
+		}
+		// 今 tick の中で、持ち越したフレームを片付けた(ここ、または途中の窓 / バリア)。
+		const bool consumedDeferred{ _completedPublishedFrameThisTick };
 
 		// **遅延破棄の同期点**(Docs/Design/DeferredDestroy.md): 全位相(FrameBegin/Update/PreRender)で要求された破棄を
 		// ここでまとめて実行する。描画へ渡す前 = 破棄済みのものが今フレームに描かれない。観測者の通知(binder の解放・
@@ -2730,9 +2963,14 @@ namespace zen
 		ExtractFrame(deltaSeconds, _renderSystem ? _renderSystem->RenderFrameIndex() : renderFrameIndex, consumedDeferred);
 
 		// OSメッセージのポンプと描画処理を実行(検証モードでは次の tick の sim の後まで遅らせる)。
-		if (!deferConsume)
+		if (overlap)
 		{
-			RenderPublishedFrame();
+			KickRenderChain(); // 重ねるモード: このフレームの描画を描画の連鎖へ渡す。以後、次の同期点の頭まで描画側の状態に触らない
+		}
+		else if (!deferConsume)
+		{
+			RenderPublishedFrame(/*pumpMessages=*/!_pumpedMessagesThisTick);
+			_pumpedMessagesThisTick = true;
 		}
 		// PostRender: 描画発行の後(readback 消費・World への書き戻し)。
 		g_framePhaseTimer.Begin(FramePhase::PostRender);
@@ -2762,9 +3000,21 @@ namespace zen
 			}
 			RetireFramePacket(/*discard=*/notDrawn); // 描画フレームは閉じている = 描画はもうパケットを読まない
 		}
+		else if (_frameHandoff && _frameHandoff->Published() != nullptr)
+		{
+			// 公開済みのフレームを次の tick へ持ち越す。以後、同期点の窓 / バリアへ入る経路は、先にこのフレームを片付ける
+			// (RenderSceneWriteGate の待ち。次の tick の同期点の頭より前に、プレビューの flush や寿命操作が来てもよい)。
+			_publishedFramePending = true;
+			RenderSceneWriteGate::SetRenderChainWaiter(
+				[](void* const user) { static_cast<EngineLoop*>(user)->CompletePublishedFrame(/*pumpMessages=*/false); }, this);
+		}
 		g_framePhaseTimer.EndFrame(GCVarStatsFramePhases.Get());
 		// 描画の CPU 内訳(stats.RenderPhases。Render 位相の中身。Docs/Design/RenderPhaseStats.md)も同じフレーム境界で締める。
-		RenderPhaseStats::EndFrame();
+		// 描画の連鎖が走っている間は触らない(FinishRenderChainFrame が、連鎖が止まった所で締める)。
+		if (!_renderChainKicked)
+		{
+			RenderPhaseStats::EndFrame();
+		}
 		ReportOutOfWindowSceneWrites(_frameCount);
 
 		// フレームペーシング(r.MaxFPS)。vsync ではなくここで 1 回だけ待つので、ウィンドウが
@@ -2779,11 +3029,20 @@ namespace zen
 		++_frameCount;
 	}
 
-	void EngineLoop::RenderPublishedFrame()
+	void EngineLoop::RenderPublishedFrame(const bool pumpMessages)
 	{
 		// OSメッセージのポンプと描画処理を実行。描画(UiRenderer)は公開済みのフレームパケットと描画側の状態だけを読む。
+		// pumpMessages = false: OS メッセージは処理しない(tick の頭で済ませた / フレームの途中の窓 / バリアから呼ばれた)。
 		g_framePhaseTimer.Begin(FramePhase::Render);
-		UiApplication::GetInstance()->Tick();
+		if (pumpMessages)
+		{
+			UiApplication::GetInstance()->Tick();
+		}
+		else if (UiApplication* const app{ UiApplication::GetInstance() }; !app->IsExitRequested())
+		{
+			app->BuildWindowUi();
+			app->DrawWindows();
+		}
 
 		g_framePhaseTimer.Begin(FramePhase::PostRender);
 		if (UiRenderer* renderer{ UiApplication::GetInstance()->GetRenderer() })
@@ -2884,40 +3143,35 @@ namespace zen
 		// ---- 4. フレームパケットの組み立て(値を写すだけ)----
 		FramePacketSet& packets{ _frameHandoff->BeginBuild(_frameCount, _timeSeconds, deltaSeconds) };
 
-		// scene の更新: 上の flush で結線層が積んだ所有 packet(ライト)を、エディタ World → ゲーム World の順に置く。
-		// 適用は公開の後(下)。binder は適用結果を受け取って ID 台帳の同期点を締める。
-		RenderSceneBinder* updateBinders[2]{};
-		const RenderScene* updateScenes[2]{};
-		size_t updateCount{ 0 };
+		// 資産の準備と退役: 上の flush で結線層が積んだ分を、エディタ World → ゲーム World の順に置く。適用は公開の後(下)。
+		// 描画物への変更そのものは、コマンド列(RenderCommandsFramePacket)が運ぶ(下の PublishRenderCommands)。
 		const auto addSceneUpdate = [&](WorldRenderAttachment* const attachment)
 		{
 			if (attachment == nullptr)
 			{
 				return;
 			}
-			RenderSceneUpdate update{};
 			// メッシュの GPU への準備の要求(上の flush で結線層が積んだ分。§7-6)。描画側の待ち行列へ渡すのは公開の後(下)。
 			{
 				std::vector<RenderMeshSystem::PrepareRequest> requests{};
-				if (attachment->Binding().Bridge().TakePendingMeshPreparations(requests))
+				std::vector<RenderMeshSystem::SkinnedPrepareRequest> skinnedRequests{};
+				const bool hasRequests{ attachment->Binding().Bridge().TakePendingMeshPreparations(requests) };
+				const bool hasSkinnedRequests{ attachment->Binding().Bridge().TakePendingSkinnedMeshPreparations(skinnedRequests) };
+				if (hasRequests || hasSkinnedRequests)
 				{
-					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&attachment->Scene()))->requests = std::move(requests);
+					FramePacketWriter<MeshPrepareFramePacket> prepare{ packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&attachment->Scene())) };
+					prepare->requests = std::move(requests);
+					prepare->skinnedRequests = std::move(skinnedRequests);
 				}
 				// 消えた世代の GPU 実体の退役(同じく flush で積まれた分)。適用は、全 scene の更新の後(下)。
 				std::vector<RenderAssetKey> retires{};
-				if (attachment->Binding().Bridge().TakePendingMeshRetires(retires))
+				std::vector<RenderAssetKey> skinnedRetires{};
+				if (attachment->Binding().Bridge().TakePendingMeshRetires(retires, skinnedRetires))
 				{
-					packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&attachment->Scene()))->keys = std::move(retires);
+					FramePacketWriter<MeshRetireFramePacket> retire{ packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&attachment->Scene())) };
+					retire->keys = std::move(retires);
+					retire->skinnedKeys = std::move(skinnedRetires);
 				}
-			}
-			if (attachment->Binding().TakePendingUpdate(update))
-			{
-				FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&attachment->Scene())) };
-				sceneUpdate->scene = &attachment->Scene();
-				sceneUpdate->update = std::move(update);
-				updateBinders[updateCount] = &attachment->Binding();
-				updateScenes[updateCount] = &attachment->Scene();
-				++updateCount;
 			}
 		};
 		addSceneUpdate(_worldContext.Editor().Subsystems().Get<WorldRenderAttachment>());
@@ -3017,6 +3271,13 @@ namespace zen
 			renderer->BuildGameUiFramePackets(packets);
 		}
 
+		// 保持型の物への変更のコマンド(ライト・静的メッシュ・髪。全 scene で 1 本。上の flush で結線層が積んだ分)を、列ごと載せる。
+		// 以後にゲーム側が積むコマンドは、次のフレームの列に入る。
+		if (_renderSystem)
+		{
+			PublishRenderCommands(*_renderSystem, packets);
+		}
+
 		// ---- 5. 公開 ----
 		_frameHandoff->Publish();
 		// ここから退役まで、描画はこのフレームの入力を読む = CVar への書き込みを溜める(描画は 1 フレームの間ずっと同じ値を読む)。
@@ -3024,17 +3285,15 @@ namespace zen
 		const FramePacketSet* const published{ _frameHandoff->Published() };
 
 		// ---- 6. 適用 ----
-		// 適用: scene の更新を保持型シーンへ流す(描画側の仕事。今は公開の直後に同じスレッドで行う。重ねる段では描画の連鎖の先頭)。
+		// 適用: コマンドを保持型シーンへ流す(描画側の仕事。今は公開の直後に同じスレッドで行う。重ねる段では描画の連鎖の先頭)。
 		// 描画シーンへの書き込みなので同期点の窓を開く(RenderSceneWriteGate)。
-		if (_renderSystem && updateCount > 0)
+		// 描画の連鎖が別にある時(r.FramePacket.Overlap)にゲームスレッドがここを走らせた回数は、ゲートが数える(§7-7 の段 B0)。
+		const RenderChainWorkScope applyAsRenderSide{ u8"EngineLoop::ExtractFrame(適用)" };
+		// コマンドを、積んだ順に適用する(資産の退役・スキニングの入力より前)。
+		if (_renderSystem)
 		{
 			const RenderSceneSyncWindowScope applyWindow{};
-			for (size_t i{ 0 }; i < updateCount; ++i)
-			{
-				const SceneUpdateFramePacket* const sceneUpdate{ published->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(updateScenes[i])) };
-				updateBinders[i]->CompleteUpdate(ApplyFrameSceneUpdate(*_renderSystem, *sceneUpdate));
-				published->MarkApplied(*sceneUpdate); // 変更は「ちょうど 1 回適用」の印を付ける(宛先が破棄済みで捨てた場合も処理済み)
-			}
+			(void)ApplyRenderCommands(*_renderSystem, *published);
 		}
 
 		// メッシュの準備の要求を描画側の待ち行列へ渡す(作るのは次の描画フレームの頭 = RenderMeshSystem::BeginFrame)。
@@ -3111,6 +3370,7 @@ namespace zen
 		if (UiRenderer* const renderer{ UiApplication::GetInstance()->GetRenderer() })
 		{
 			renderer->CollectCaptureResults(*_frameResults);
+			renderer->DeliverScreenshotNotifications(); // 窓のスクリーンショットの完了も、ここ(ゲーム側)で知らせる
 		}
 		(void)zen::DeliverFrameResults(*_frameResults, _viewports); // 宛先の viewport がもう無い結果は捨てる
 	}
@@ -3170,6 +3430,19 @@ namespace zen
 	void EngineLoop::Shutdown()
 	{
 		GCVarSetRes.SetOnChanged({}); // this を捕まえた通知を外す(CVar は静的寿命)
+		// 重ねるモード: 描画の連鎖が手持ちのフレームを処理し終えるのを待ち、描いたフレームを退役させてから、連鎖のスレッドを畳む。
+		RenderSceneWriteGate::SetRenderChainWaiter(nullptr, nullptr); // 以後の窓 / バリアは待たない(下で自分で片付ける)
+		if (_renderChainKicked)
+		{
+			WaitRenderChain();
+			_renderChainKicked = false;
+			if (!(_renderSystem && _renderSystem->IsInRenderFrame()))
+			{
+				RetireFramePacket(/*discard=*/false); // 描画フレームは閉じている = 描き終えたフレーム
+			}
+		}
+		_publishedFramePending = false;
+		_renderChain.reset();
 		// 検証モード(r.FramePacket.DeferConsume)で持ち越した分を畳む: 公開したまま消費していないパケットを捨て、
 		// 開いたままの描画フレームを閉じる(以降の破棄が「描画フレームの外」で行われる前提を保つ)。
 		// 描いていないフレームなので、描画側で適用する変更(フォントアトラス)は未適用のまま = Retire ではなく Discard。

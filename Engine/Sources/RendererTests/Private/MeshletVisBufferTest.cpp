@@ -11003,6 +11003,9 @@ namespace zen::test
 				rhi::BufferDesc{ .sizeInBytes = uint64_t{ rowPitch } * kHeight, .usage = rhi::BufferUsage::CopyDst,
 					.memory = rhi::MemoryAccess::Readback },
 				rhi::PipelineAccess::CopyDst, rhi::PipelineAccess::CopyDst) };
+			// 行の余白(rowPitch − 幅 × 4 バイト)はコピーが書かない。バッファの元の中身は不定(ヒープは 0 初期化しない)なので、
+			// 回ごとに違う値で埋めておく = 余白を比べる誤りが入ったら、必ず落ちる。
+			std::memset(_device->GetMappedAddress(readback), async ? 0xAA : 0x55, size_t{ rowPitch } * kHeight);
 			struct CopyPassData
 			{
 				RGTextureSRV baseColor{};
@@ -11055,7 +11058,17 @@ namespace zen::test
 		EXPECT_EQ(mixedB[1], 255u) << "quad 83 の右画素 = B";
 
 		const std::vector<uint8_t> asyncQueue{ render(true) };
-		EXPECT_TRUE(asyncQueue == graphicsQueue) << "async compute でも同じ G-Buffer";
+		// 比べるのは画素だけ(行の余白はコピーが書かない不定値。丸ごと比べると、ヒープの元の中身しだいで落ちる)。
+		uint32_t asyncDiffs{ 0 };
+		for (uint32_t y = 0; y < kHeight; ++y)
+		{
+			const size_t row{ size_t{ y } * rowPitch };
+			if (std::memcmp(asyncQueue.data() + row, graphicsQueue.data() + row, size_t{ kWidth } * 4) != 0)
+			{
+				++asyncDiffs;
+			}
+		}
+		EXPECT_EQ(asyncDiffs, 0u) << "async compute でも同じ G-Buffer(違う行の数)";
 
 		meshes.ReleaseMesh(handleA);
 		meshes.ReleaseMesh(handleB);

@@ -1,8 +1,7 @@
 #include "BinderCommon.h"
 #include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/FoliageFeature.h>
+#include <ZnRenderer/FoliageFeature.h> // FoliageScatterDesc(範囲の宣言の形)
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/TerrainRenderResource.h>
 #include <ZnEngine/Components/FoliageScatterComponent.h>
@@ -31,7 +30,7 @@ namespace zen
 		/** 散布/ペイントの共通状態(component 1 個 = GPU 範囲 1 つ)。 */
 		struct FoliageBindingState final
 		{
-			FoliageScatterHandle scatter{};
+			FoliageScatterObjectId scatter{}; // 描画側の範囲(無効 = 無い)
 			uint32_t pickingId{ 0 };
 			bool unresolved{ false };
 			bool usesTerrain{ false };
@@ -49,14 +48,15 @@ namespace zen
 		/**
 		* 共通部: メッシュ/マテリアル結線の解決、地形の高さ場焼き、影響判定。散布(ハッシュ生成)と
 		* ペイント(元バッファ)の 2 binder が共有する。
+		* **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 範囲の宣言(FoliageScatterDesc)・
+		* メッシュのキー・外す ID・選択の変更をコマンドで積むだけ。範囲を取る / その場で更新するのは
+		* FoliageFeature::SetScatter(形が同じなら、その場更新)。
 		*/
 		class FoliageBinderBase : public IComponentRenderBinder
 		{
 		public:
 			explicit FoliageBinderBase(const RenderBindContext& context)
 				: _context{ context }
-				, _foliage{ context.scene.GetFoliageFeature() }
-				, _meshletScene{ context.scene.GetMeshletScene() }
 			{
 			}
 
@@ -72,7 +72,7 @@ namespace zen
 				{
 					return;
 				}
-				_foliage.Release(_meshletScene, it->second.scatter);
+				ReleaseFoliageScatter(_context, it->second.scatter);
 				_context.picking.Free(it->second.pickingId);
 				_bindings.erase(it);
 			}
@@ -81,7 +81,7 @@ namespace zen
 			{
 				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_foliage.Release(_meshletScene, binding.scatter);
+					ReleaseFoliageScatter(_context, binding.scatter);
 					_context.picking.Free(binding.pickingId);
 				}
 				_bindings.clear();
@@ -103,55 +103,67 @@ namespace zen
 			{
 				for (auto& [componentHandle, binding] : _bindings)
 				{
-					binding.selected = false;
-					_foliage.SetSelected(binding.scatter, false);
+					if (binding.selected)
+					{
+						binding.selected = false;
+						PushFoliageScatterSelected(_context, binding.scatter, false);
+					}
 				}
 			}
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
 					it->second.selected = selected;
-					_foliage.SetSelected(it->second.scatter, selected);
+					PushFoliageScatterSelected(_context, it->second.scatter, selected);
 				}
 			}
 
 		protected:
 			/**
-			* desc で散布を upsert する。形が同じ(FoliageFeature::TryUpdateInPlace が成立)なら範囲を取り直さず定数だけ
-			* 差し替える = transform 変化(gizmo ドラッグ/親の移動で子孫が毎フレーム再同期)で Release → Acquire を繰り返さない。
-			* 参照アセットの変化で入った同期は常に取り直す。
+			* desc の範囲の「今の状態」を積む。適用側は、形が同じなら範囲を取り直さず定数だけ差し替える = transform 変化
+			* (gizmo ドラッグ/親の移動で子孫が毎フレーム再同期)で Release → Acquire を繰り返さない。
+			* 参照アセットの変化で入った同期は、常に取り直させる(forceReacquire)。meshKey = desc のメッシュ(準備済み)のキー。
 			*/
-			void UpsertScatter(FoliageBindingState& binding, const FoliageScatterDesc& desc)
+			void UpsertScatter(FoliageBindingState& binding, FoliageScatterDesc&& desc, const RenderAssetKey& meshKey)
 			{
 				const bool assetsChanged{ binding.assetsChanged };
 				binding.assetsChanged = false;
-				if (!assetsChanged && binding.scatter.IsValid() && _foliage.TryUpdateInPlace(binding.scatter, desc, false))
+				const bool created{ !binding.scatter.IsValid() };
+				if (created)
 				{
-					return;
+					binding.scatter = _context.objectIds.foliageScatters.Allocate();
 				}
-				_foliage.Release(_meshletScene, binding.scatter);
-				binding.scatter = _foliage.Acquire(_meshletScene, desc);
-				_foliage.SetSelected(binding.scatter, binding.selected);
+				FoliageScatterState scatterState{};
+				scatterState.object = binding.scatter;
+				scatterState.mesh = meshKey;
+				scatterState.desc = std::move(desc);
+				scatterState.forceReacquire = assetsChanged;
+				PushFoliageScatter(_context, std::move(scatterState));
+				if (created && binding.selected)
+				{
+					PushFoliageScatterSelected(_context, binding.scatter, true); // 作るコマンドの後に、選択を付け直す
+				}
 			}
 
 			/** 範囲を返す(未解決で Ready 待ちに入るとき)。 */
 			void ReleaseScatter(FoliageBindingState& binding)
 			{
-				_foliage.Release(_meshletScene, binding.scatter);
-				binding.scatter = FoliageScatterHandle{};
+				ReleaseFoliageScatter(_context, binding.scatter);
 				binding.assetsChanged = false;
 			}
 
 			/**
 			* メッシュ参照の解決(staleness 規則 = 正本を引く/差し替え/未解決は Ready 待ち)と slot 結線。
 			* 戻り値 false = 参照なし(NotTracked)。resource==nullptr = 未解決(Tracked のまま待つ)。
+			* outMeshKey = 解決したメッシュのキー(状態にはポインタでなくキーを載せる。適用側が描画側の資産の表から引く)。
 			*/
 			bool ResolveMeshAndMaterials(TResourcePtr<ResStaticMesh>& mesh, FoliageBindingState& binding,
-				const StaticMeshRenderResource*& outResource, std::vector<MeshMaterialBinding>& outSlots)
+				const StaticMeshRenderResource*& outResource, RenderAssetKey& outMeshKey, std::vector<MeshMaterialBinding>& outSlots)
 			{
 				outResource = nullptr;
+				outMeshKey = RenderAssetKey{};
 				if (!mesh && !mesh.GetResourceId().IsValid())
 				{
 					return false;
@@ -190,6 +202,7 @@ namespace zen
 				binding.materialIds = std::move(materials.materialIds);
 				outSlots = std::move(materials.slots);
 				outResource = resource;
+				outMeshKey = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
 				return true;
 			}
 
@@ -238,16 +251,14 @@ namespace zen
 			}
 
 			const RenderBindContext& _context;
-			FoliageFeature& _foliage;
-			MeshletScene& _meshletScene;
 			std::unordered_map<uint64_t, FoliageBindingState> _bindings{};
 		};
 
 		/**
-		* FoliageScatterComponent → FoliageFeature(GPU 生成。Foliage.md M7 第 2 版)。
+		* FoliageScatterComponent → 植生の範囲(GPU 生成。Foliage.md M7 第 2 版)。
 		* component 1 個 = MeshletScene のスロット範囲 1 つ。CPU には木が 1 本も存在しない: 結線層は
-		* 「メッシュ/マテリアル結線 + 散布パラメータ + 高さ場(地形を焼いた R32F)+ 密度マップ SRV」を feature へ
-		* 渡すだけで、位置は毎フレーム compute が決める。地形は World の最初の有効な TerrainComponent が真実(TerrainLookup.h)。
+		* 「メッシュ/マテリアル結線 + 散布パラメータ + 高さ場(地形を焼いた R32F)+ 密度マップ SRV」を状態として
+		* 積むだけで、位置は毎フレーム compute が決める。地形は World の最初の有効な TerrainComponent が真実(TerrainLookup.h)。
 		*/
 		class FoliageScatterRenderBinder final : public FoliageBinderBase
 		{
@@ -269,8 +280,9 @@ namespace zen
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				const StaticMeshRenderResource* resource{ nullptr };
+				RenderAssetKey meshKey{};
 				std::vector<MeshMaterialBinding> slots{};
-				if (!ResolveMeshAndMaterials(mesh, binding, resource, slots))
+				if (!ResolveMeshAndMaterials(mesh, binding, resource, meshKey, slots))
 				{
 					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
@@ -285,8 +297,7 @@ namespace zen
 					return ComponentSyncResult::Tracked;
 				}
 
-				FoliageScatterDesc desc{};
-				desc.mesh = resource;
+				FoliageScatterDesc desc{}; // desc.mesh は入れない(メッシュはキーで送る)
 				desc.slotMaterials = std::move(slots);
 				desc.center = state.translation;
 				desc.radius = component.Radius();
@@ -357,13 +368,13 @@ namespace zen
 					}
 				}
 
-				UpsertScatter(binding, desc);
+				UpsertScatter(binding, std::move(desc), meshKey);
 				return ComponentSyncResult::Tracked;
 			}
 		};
 
 		/**
-		* FoliagePaintedComponent → FoliageFeature(元バッファモード)。保存されたインスタンス列をそのまま
+		* FoliagePaintedComponent → 植生の範囲(元バッファモード)。保存されたインスタンス列をそのまま
 		* GPU 範囲へ流し込む(= ペイント植生のストリーミング先は散布と同じ経路)。
 		*/
 		class FoliagePaintedRenderBinder final : public FoliageBinderBase
@@ -386,8 +397,9 @@ namespace zen
 
 				TResourcePtr<ResStaticMesh> mesh{ component.Mesh() };
 				const StaticMeshRenderResource* resource{ nullptr };
+				RenderAssetKey meshKey{};
 				std::vector<MeshMaterialBinding> slots{};
-				if (!ResolveMeshAndMaterials(mesh, binding, resource, slots) || component.InstanceCount() == 0)
+				if (!ResolveMeshAndMaterials(mesh, binding, resource, meshKey, slots) || component.InstanceCount() == 0)
 				{
 					Release(component.GetComponentHandle());
 					return ComponentSyncResult::NotTracked;
@@ -402,8 +414,7 @@ namespace zen
 					return ComponentSyncResult::Tracked;
 				}
 
-				FoliageScatterDesc desc{};
-				desc.mesh = resource;
+				FoliageScatterDesc desc{}; // desc.mesh は入れない(メッシュはキーで送る)
 				desc.slotMaterials = std::move(slots);
 				desc.center = state.translation;
 				desc.cullDistance = component.CullDistance();
@@ -439,7 +450,7 @@ namespace zen
 				}
 				desc.pickingId = binding.pickingId;
 
-				UpsertScatter(binding, desc);
+				UpsertScatter(binding, std::move(desc), meshKey);
 				return ComponentSyncResult::Tracked;
 			}
 		};

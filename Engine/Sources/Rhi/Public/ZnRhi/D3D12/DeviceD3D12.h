@@ -541,6 +541,14 @@ namespace zen::rhi
 		void WaitIdle();
 
 		/**
+		* 資源の持ち主のスレッド(Create / Destroy / view の遅延生成を呼んでよい唯一のスレッド)を、**今のスレッド**へ移す。
+		* sim と描画を重ねる時の受け渡し用: ゲームスレッドと描画の連鎖は同時にはデバイスを触らず(ゲームスレッドは同期点の頭で描画の完了を
+		* 待つ)、触る側が交代するたびに、交代した側が呼ぶ。**前の持ち主がもう触っていないこと**は呼び手が保証する
+		* (この関数は排他ではない。契約 = 「同時に 1 スレッド」は変わらない)。
+		*/
+		void TransferResourceOwnerToCurrentThread() noexcept;
+
+		/**
 		* デバイスロスト(TDR等)を検出した場合、DREDのブレッドクラム・ページフォルト情報から
 		* クラッシュレポート(Saved/GpuCrashReport.txt)を書き出してプロセスを終了する。
 		* 回復は試みない。BeginFrame/Present/Signal失敗時に自動で呼ばれる。
@@ -819,6 +827,7 @@ namespace zen::rhi
 		* (メンバは既存レイアウトを崩さないよう末尾に置く)
 		*/
 		void AssertResourceOwnerThread() const;
-		uint32_t _resourceOwnerThreadId{ 0 }; // Init で確定
+		// Init で確定。持ち主の交代(TransferResourceOwnerToCurrentThread)と、記録ワーカーからの確認が別スレッドなので atomic。
+		std::atomic<uint32_t> _resourceOwnerThreadId{ 0 };
 	};
 }

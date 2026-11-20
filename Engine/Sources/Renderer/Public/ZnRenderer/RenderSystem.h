@@ -8,6 +8,7 @@
 #include <ZnRenderer/RenderPipeline.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderer/RenderMeshSystem.h>
+#include <ZnRenderer/RenderCommandList.h>
 #include <ZnRenderer/RenderTerrainSystem.h>
 #include <ZnRenderer/RtSurfaceBakeCache.h>
 #include <ZnRenderer/ViewState.h>
@@ -219,6 +220,22 @@ namespace zen
 		*/
 		[[nodiscard]] bool IsLiveScene(const RenderScene* scene, uint64_t sceneEpoch) const noexcept;
 
+		//--- ゲーム側 → 描画側のコマンド(保持型の物への変更。§7-7。全 scene で 1 本)---
+		/**
+		* 積んでいる途中の列(**ゲームスレッドの持ち物**。ここは置き場)。結線層は RenderSceneCommands 経由で積む。
+		* 描画側は触らない: 描画側が読むのは、TakePendingCommands で取り出して渡された列だけ。
+		*/
+		[[nodiscard]] RenderCommandList& PendingCommands() noexcept { return _pendingCommands; }
+		/** 積まれた列を取り出す(同期点の締め。ゲームスレッド)。以後に積まれたコマンドは、次の列に入る。 */
+		[[nodiscard]] RenderCommandList TakePendingCommands() noexcept;
+		/** 列を、積んだ順に適用して空にする(描画側の仕事)。戻り値 = 適用した件数。 */
+		size_t ApplyCommands(RenderCommandList& commands);
+		/**
+		* 積まれている列を、その場で適用する(バリア・その場の適用 = プレビュー・テスト・ツール。描画が走っていない時にだけ呼ぶ)。
+		* 戻り値 = 適用した件数。
+		*/
+		size_t ApplyPendingCommandsNow();
+
 		/**
 		* **描画フレームの末尾**(全窓の RenderGraph::Execute の後に 1 回。描画側 = UiRenderer::EndFrame が呼ぶ)。
 		* 「描画がそのフレームを処理し終えた」ことに依存する後始末をここへ集める:
@@ -279,6 +296,7 @@ namespace zen
 		bool _inRenderFrame{ false };
 		VideoMemoryRenderScaleLimit _videoMemoryRenderScaleLimit{};
 		std::vector<RenderScene*> _scenes; // 生存中の RenderScene(非所有。scene の ctor/dtor が登録/解除)
+		RenderCommandList _pendingCommands{}; // ゲーム側が積んでいる途中のコマンド(ゲームスレッドだけが触る)
 		std::unordered_map<uint64_t, std::unique_ptr<ViewState>> _viewStates; // 履歴(pipeline より長寿=後に宣言しない)
 		std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> _viewportPipelines; // 最後に宣言 = 最初に破棄
 	};

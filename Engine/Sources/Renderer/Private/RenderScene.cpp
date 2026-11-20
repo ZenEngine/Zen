@@ -1,5 +1,4 @@
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <atomic>
 #include <ZnRenderer/RenderSystem.h>
@@ -77,7 +76,12 @@ namespace zen
 		// 共有マテリアルバッファは参照で結線(SRV index は feature が record 時に毎フレーム pull する。
 		// index をキャッシュするとバッファ再生成=SRV 変化で stale になるため、キャッシュ API は持たない)。
 		_meshFeature->SetMaterialSystem(&system.GetMaterialSystem());
+		_meshFeature->SetMeshSystem(&system.GetRenderMeshSystem()); // 静的メッシュのコマンドが、資産のキーから GPU 実体を引く
 		_effects->SetMaterialSystem(&system.GetMaterialSystem()); // 粒をマテリアルで描くときの共有パラメータバッファ
+		// コマンドの適用が使う、同じ scene の中の相手と資産の表(§7-7。コマンドは Feature のメソッド 1 つ = 引数は値だけ)。
+		_effects->SetMeshSystem(&system.GetRenderMeshSystem());
+		_skinning->BindScene(*_meshFeature, system.GetRenderMeshSystem());
+		_foliage->BindScene(*_meshletScene, system.GetRenderMeshSystem());
 		_rayTracing->SetSurfaceBake(&system.GetRtSurfaceBakeCache()); // ヒット面の焼き(全シーン共有。RtSurfaceBake.md)
 
 		// 型キー登録(Get<T>/Find<T>)。typed getter と同じ実体を指す非所有ビュー。
@@ -101,6 +105,8 @@ namespace zen
 		RegisterFeature(FeatureKey<EditorIconFeature>(), _editorIcons.get());
 		RegisterFeature(FeatureKey<RayTracingScene>(), _rayTracing.get());
 		RegisterFeature(FeatureKey<MeshletScene>(), _meshletScene.get());
+		RegisterFeature(FeatureKey<HairFeature>(), _hair.get());
+		RegisterFeature(FeatureKey<FoliageFeature>(), _foliage.get());
 
 		_system.RegisterScene(*this); // 描画フレーム末尾(RenderSystem::EndRenderFrame)の巡回対象
 	}
@@ -116,39 +122,14 @@ namespace zen
 		return _system.GetRenderMeshSystem();
 	}
 
-	RenderSceneUpdateResult RenderScene::ApplyUpdate(const RenderSceneUpdate& update)
-	{
-		RenderSceneUpdateResult result{};
-		result.sequence = update.sequence;
-		if (update.sceneEpoch != _epoch)
-		{
-			// 破棄済み(または別の)scene 宛て。キューを跨いで遅着した packet は丸ごと捨てる。
-			result.rejected = true;
-			return result;
-		}
-		// 同一 producer からの packet は単調増加で届く契約(同スレッドの今は常に成立。並行段ではキューが FIFO なので保たれる)。
-		// 逆順は producer 側の採番バグ。sequence = 0 は「順序主張なし」(テスト / ツールの手作り packet)で、記録も更新しない
-		// = 正規 producer の連番を追い越さない。
-		if (update.sequence != 0)
-		{
-			ZEN_ASSERT_MSG(update.sequence > _lastUpdateSequence,
-				u8"RenderSceneUpdate の sequence が逆行した({Seq} <= {Last})", update.sequence, _lastUpdateSequence);
-			_lastUpdateSequence = update.sequence;
-		}
-		// 種類ごとの節を、その種類の Feature へ(節どうしは独立。順は宣言順で固定)。
-		GetPointLightFeature().ApplyChanges(update.pointLights);
-		GetSpotLightFeature().ApplyChanges(update.spotLights);
-		GetDirectionalLightFeature().ApplyChanges(update.directionalLights);
-		const RenderMeshSystem& meshSystem{ GetRenderMeshSystem() };
-		GetMeshFeature().ApplyChanges(update.staticMeshes, meshSystem);
-		GetSkinningFeature().ApplyChanges(update.skinnedMeshes, GetMeshFeature(), meshSystem);
-		return result;
-	}
-
 	size_t RenderScene::UpdateObjectCount() const noexcept
 	{
 		return GetPointLightFeature().ObjectCount() + GetSpotLightFeature().ObjectCount() + GetDirectionalLightFeature().ObjectCount()
-			+ GetMeshFeature().StaticObjectCount() + GetSkinningFeature().ObjectCount();
+			+ GetMeshFeature().StaticObjectCount() + GetSkinningFeature().ObjectCount()
+			+ GetVolumetricFogFeature().SceneObjectCount() + GetReflectionProbeFeature().SceneObjectCount()
+			+ GetDecalFeature().SceneObjectCount() + GetOceanFeature().SceneObjectCount() + GetTerrainFeature().SceneObjectCount()
+			+ GetRiverFeature().SceneObjectCount() + GetSplineMeshFeature().SceneObjectCount() + GetHairFeature().SceneObjectCount()
+			+ GetEffectFeature().SceneObjectCount() + GetFoliageFeature().SceneObjectCount();
 	}
 
 	RenderScene::~RenderScene()

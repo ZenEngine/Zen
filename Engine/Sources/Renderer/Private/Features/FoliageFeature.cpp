@@ -356,7 +356,13 @@ namespace zen
 
 	FoliageScatterHandle FoliageFeature::Acquire(MeshletScene& scene, const FoliageScatterDesc& desc)
 	{
-		if (desc.mesh == nullptr || !desc.mesh->HasMeshlets())
+		return AcquireWithMesh(scene, desc, desc.mesh);
+	}
+
+	FoliageScatterHandle FoliageFeature::AcquireWithMesh(MeshletScene& scene, const FoliageScatterDesc& desc,
+		const StaticMeshRenderResource* const mesh)
+	{
+		if (mesh == nullptr || !mesh->HasMeshlets())
 		{
 			return FoliageScatterHandle{};
 		}
@@ -373,7 +379,7 @@ namespace zen
 
 		// MeshletScene のスロット範囲(1 セル = 1 スロット)。レコードの共通欄は CPU が確定し、生成 CS が毎フレーム書く。
 		GpuInstanceRangeTemplate record{};
-		const GpuInstanceRange range{ scene.AcquireGpuInstanceRange(*desc.mesh,
+		const GpuInstanceRange range{ scene.AcquireGpuInstanceRange(*mesh,
 			Span<const MeshMaterialBinding>{ desc.slotMaterials.data(), desc.slotMaterials.size() },
 			cellCount, desc.pickingId, record) };
 		if (!range.IsValid())
@@ -405,6 +411,7 @@ namespace zen
 		scatter.firstCellZ = grid.firstCellZ;
 		scatter.cellSize = grid.cellSize;
 		scatter.desc = desc;
+		scatter.desc.mesh = mesh; // 範囲が使っている GPU 実体(その場更新の「同じメッシュか」の比較に使う)
 		scatter.flagsExtra = (EncodeWindScale(desc.windStrengthScale) << 16) | (EncodeWindScale(desc.windSpeedScale) << 24);
 		scatter.record = record;
 		scatter.range = range;
@@ -419,7 +426,7 @@ namespace zen
 			binding.visBufferMaskPipeline = _impostorMaskPipeline;
 			binding.masked = true;
 			binding.twoSided = true;
-			const uint32_t atlasIndex{ AcquireAtlas(*desc.mesh, desc.slotMaterials, record) };
+			const uint32_t atlasIndex{ AcquireAtlas(*mesh, desc.slotMaterials, record) };
 			binding.paramOffset = _atlases[atlasIndex].paramOffset;
 			GpuInstanceRangeTemplate impostorRecord{};
 			// 境界球は木のもの(範囲専用のメッシュレコードに入る)。
@@ -499,21 +506,27 @@ namespace zen
 
 	bool FoliageFeature::TryUpdateInPlace(const FoliageScatterHandle handle, const FoliageScatterDesc& desc, const bool sourceUnchanged)
 	{
-		if (!handle.IsValid() || handle.index >= _scatters.size() || !_scatters[handle.index].live || desc.mesh == nullptr)
+		return TryUpdateInPlaceWithMesh(handle, desc, desc.mesh, sourceUnchanged);
+	}
+
+	bool FoliageFeature::TryUpdateInPlaceWithMesh(const FoliageScatterHandle handle, const FoliageScatterDesc& desc,
+		const StaticMeshRenderResource* const mesh, const bool sourceUnchanged)
+	{
+		if (!handle.IsValid() || handle.index >= _scatters.size() || !_scatters[handle.index].live || mesh == nullptr)
 		{
 			return false;
 		}
 		Scatter& scatter{ _scatters[handle.index] };
 		// 範囲の形(スロット数・スロットテーブル・レコード共通欄)を決める入力が同じか。
-		if (desc.mesh != scatter.desc.mesh || desc.pickingId != scatter.desc.pickingId
+		if (mesh != scatter.desc.mesh || desc.pickingId != scatter.desc.pickingId
 			|| !SameSlotMaterials(desc.slotMaterials, scatter.desc.slotMaterials))
 		{
 			return false;
 		}
 		// メッシュの GPU 実体が同一か(同じアドレスに再生成された別実体をレコード共通欄の SRV で弾く)。
-		if (desc.mesh->VertexSrv() != scatter.record.vertexBufferSrv
-			|| desc.mesh->MeshletSrv() != scatter.record.meshletBufferSrv
-			|| desc.mesh->MeshletCount() != scatter.record.totalMeshletCount)
+		if (mesh->VertexSrv() != scatter.record.vertexBufferSrv
+			|| mesh->MeshletSrv() != scatter.record.meshletBufferSrv
+			|| mesh->MeshletCount() != scatter.record.totalMeshletCount)
 		{
 			return false;
 		}

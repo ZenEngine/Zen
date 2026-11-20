@@ -56,6 +56,17 @@ namespace zen
 		void BeginFrame();
 		void DrawWindow(UiWindow* window);
 		void EndFrame();
+		/**
+		* この窓の ImGui を**ゲーム側で**構築して確定する(NewFrame → 構築 → フレームの確定 → カーソル形状)。sim と描画を重ねるモードで、
+		* 描画の連鎖を蹴る前に呼ぶ: UI の構築(コンソールの実行・デバッグ表示が読むゲーム側の状態)を描画スレッドで走らせない。
+		* これを呼んだ窓の DrawWindow は構築を飛ばし、確定済みの draw data を記録するだけになる。呼ばなければ今までどおり DrawWindow が構築する。
+		*/
+		void BuildWindowUi(UiWindow* window);
+		/**
+		* 書き出しの済んだスクリーンショットを、登録された受け手(SetScreenshotNotifier)へ知らせる。**ゲーム側が、描画の走っていない時に呼ぶ**
+		* (フレーム駆動 = 結果を配る所)。描画の連鎖は書き出して積むだけで、受け手を直接呼ばない。
+		*/
+		void DeliverScreenshotNotifications();
 
 		/**
 		* このフレームの描画入力(フレームパケット。所有しない)。フレーム駆動側が描画発行の直前に渡し、描画の後で null に戻す。
@@ -246,7 +257,19 @@ namespace zen
 			std::unique_ptr<ImGuiRenderer> renderer{};
 			ImGuiWindowDraw draw{ nullptr };  // その窓で呼ぶ描画フック(null = 何も描かない)
 			void* drawUser{ nullptr };
+			bool prebuilt{ false };           // BuildWindowUi が、このフレームの構築と確定を済ませた(DrawWindow が使って下ろす)
 		};
+		/** ImGui の中身の構築(呼び手がコンテキストをカレントにして NewFrame を済ませている)。 */
+		void BuildImGuiContents(WindowImGui& windowImGui, bool overlay, uint32_t width, uint32_t height);
+		/** 書き出しの済んだスクリーンショット(描画の連鎖が積み、ゲーム側が DeliverScreenshotNotifications で知らせる)。 */
+		struct ScreenshotCompletion final
+		{
+			String path{};
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			bool wroteFile{ false };
+		};
+		std::vector<ScreenshotCompletion> _screenshotCompletions{};
 		std::unordered_map<UiWindow*, WindowImGui> _windowImGui{};
 		std::unique_ptr<ConsoleWindow> _console{};
 		std::unique_ptr<RenderGraphDebugWindow> _renderGraphDebug{}; // rendergraph.debug の introspection パネル

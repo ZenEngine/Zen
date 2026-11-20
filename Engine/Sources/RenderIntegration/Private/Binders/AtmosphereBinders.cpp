@@ -1,7 +1,9 @@
 // 単一レコード系(SkyAtmosphere / SkyLight / VolumetricClouds / VolumetricFog / Wind)の binder。
-// いずれも feature は「1 シーン 1 レコード」で、複数 component があれば最後に同期されたものが勝つ。
+// いずれも「1 シーン 1 レコード」で、複数 component があれば最後に同期されたものが勝つ。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 値を作って、Feature の設定の
+// メソッドをコマンドで積む(最後の 1 個が外れたら「無し」= 既定へ戻すコマンドを積む)。書くのは描画側のコマンドの適用。
 #include "BinderCommon.h"
-#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderScene.h>              // コマンドの宛先(メソッドのポインタを積むだけ。呼ばない)。風は scene の欄
 #include <ZnRenderer/SkyAtmosphereFeature.h>
 #include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/VolumetricCloudsFeature.h>
@@ -56,7 +58,7 @@ namespace zen
 		{
 		public:
 			explicit SkyAtmosphereRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetSkyAtmosphereFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -112,16 +114,19 @@ namespace zen
 				params.renderSunDisk = component.GetRenderSunDisk();
 				params.useDirectionalLightAsSun = component.GetUseDirectionalLightAsSun();
 
-				_feature.SetParameters(params);
+				_context.commands.Push<u8"SkyAtmosphere.SetParameters">(&SkyAtmosphereFeature::SetParameters, params);
 				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 
 		protected:
-			void ClearRecord() override { _feature.ClearParameters(); }
+			void ClearRecord() override
+			{
+				_context.commands.Push<u8"SkyAtmosphere.ClearParameters">(&SkyAtmosphereFeature::ClearParameters);
+			}
 
 		private:
-			SkyAtmosphereFeature& _feature;
+			const RenderBindContext& _context;
 		};
 
 		/** SkyLightComponent → SkyLightFeature の手続きスカイの倍率(Docs/Design/SkyLight.md)。無ければ既定(1・下半球あり)。 */
@@ -129,7 +134,7 @@ namespace zen
 		{
 		public:
 			explicit SkyLightRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetSkyLightFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -151,29 +156,33 @@ namespace zen
 				}
 				const LinearColor color{ component.GetColor() };
 				const float intensity{ (std::max)(component.GetIntensity(), 0.0f) };
-				_feature.SetProceduralScale(color.GetR() * intensity, color.GetG() * intensity, color.GetB() * intensity,
-					component.GetLowerHemisphereBlack());
+				// 手続きスカイの環境光の倍率(色 × 強さ)と、下半球を黒にするか。
+				_context.commands.Push<u8"SkyLight.SetProceduralScale">(&SkyLightFeature::SetProceduralScale,
+					color.GetR() * intensity, color.GetG() * intensity, color.GetB() * intensity, component.GetLowerHemisphereBlack());
 				Track(handle);
 				return ComponentSyncResult::Tracked;
 			}
 
 		protected:
-			void ClearRecord() override { _feature.SetProceduralScale(1.0f, 1.0f, 1.0f, false); }
+			void ClearRecord() override // 無し = 1 倍・下半球あり
+			{
+				_context.commands.Push<u8"SkyLight.SetProceduralScale">(&SkyLightFeature::SetProceduralScale, 1.0f, 1.0f, 1.0f, false);
+			}
 
 		private:
-			SkyLightFeature& _feature;
+			const RenderBindContext& _context;
 			bool _warnedMultiple{ false };
 		};
 
 		/**
-		* 場面の風(WindComponent → RenderScene::WindSettings)。風向は Entity の向き(前方 = −Z)を水平面へ落とした単位ベクトル。
+		* 場面の風(WindComponent → 場面の風の記録)。風向は Entity の向き(前方 = −Z)を水平面へ落とした単位ベクトル。
 		* 姿勢だけの変更でも値が変わるので、変更の種類に依らず毎回書く。
 		*/
 		class WindRenderBinder final : public SingleRecordBinderBase
 		{
 		public:
 			explicit WindRenderBinder(const RenderBindContext& context)
-				: _scene{ context.scene }
+				: _context{ context }
 			{
 			}
 
@@ -206,16 +215,19 @@ namespace zen
 				settings.strength = (std::max)(component.GetStrength(), 0.0f);
 				settings.speed = (std::max)(component.GetSpeed(), 0.0f);
 				settings.gust = std::clamp(component.GetGust(), 0.0f, 1.0f);
-				_scene.SetWindSettings(settings);
+				_context.commands.Push<u8"Scene.SetWindSettings">(&RenderScene::SetWindSettings, settings);
 				Track(handle);
 				return ComponentSyncResult::Tracked;
 			}
 
 		protected:
-			void ClearRecord() override { _scene.SetWindSettings(RenderScene::WindSettings{}); }
+			void ClearRecord() override // 無し = 既定の風
+			{
+				_context.commands.Push<u8"Scene.SetWindSettings">(&RenderScene::SetWindSettings, RenderScene::WindSettings{});
+			}
 
 		private:
-			RenderScene& _scene;
+			const RenderBindContext& _context;
 			bool _warnedMultiple{ false };
 		};
 
@@ -223,7 +235,7 @@ namespace zen
 		{
 		public:
 			explicit VolumetricCloudsRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetVolumetricCloudsFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -294,23 +306,26 @@ namespace zen
 				s.shadowExtentKm = component.GetShadowExtentKm();
 				s.shadowResolution = static_cast<uint32_t>((std::max)(component.GetShadowResolution(), 64));
 
-				_feature.SetParameters(params);
+				_context.commands.Push<u8"VolumetricClouds.SetParameters">(&VolumetricCloudsFeature::SetParameters, params);
 				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 
 		protected:
-			void ClearRecord() override { _feature.ClearParameters(); }
+			void ClearRecord() override
+			{
+				_context.commands.Push<u8"VolumetricClouds.ClearParameters">(&VolumetricCloudsFeature::ClearParameters);
+			}
 
 		private:
-			VolumetricCloudsFeature& _feature;
+			const RenderBindContext& _context;
 		};
 
 		class VolumetricFogRenderBinder final : public SingleRecordBinderBase
 		{
 		public:
 			explicit VolumetricFogRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetVolumetricFogFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -340,16 +355,19 @@ namespace zen
 				params.windX = component.WindX();
 				params.windZ = component.WindZ();
 				params.temporalBlend = component.TemporalBlend();
-				_feature.SetParameters(params);
+				_context.commands.Push<u8"VolumetricFog.SetParameters">(&VolumetricFogFeature::SetParameters, params);
 				Track(component.GetComponentHandle().serial);
 				return ComponentSyncResult::Tracked;
 			}
 
 		protected:
-			void ClearRecord() override { _feature.ClearParameters(); }
+			void ClearRecord() override
+			{
+				_context.commands.Push<u8"VolumetricFog.ClearParameters">(&VolumetricFogFeature::ClearParameters);
+			}
 
 		private:
-			VolumetricFogFeature& _feature;
+			const RenderBindContext& _context;
 		};
 	}
 

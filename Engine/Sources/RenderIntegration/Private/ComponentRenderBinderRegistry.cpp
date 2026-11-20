@@ -55,7 +55,7 @@ namespace zen
 		_entities.clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
 	}
 
-	RenderObjectId RenderObjectIdAllocator::Allocate()
+	RenderObjectIdAllocator::Slot RenderObjectIdAllocator::Allocate()
 	{
 		uint32_t index{ 0 };
 		if (!_free.empty())
@@ -70,31 +70,24 @@ namespace zen
 		}
 		++_generations[index]; // 再利用でも新規でも世代を進める(0 は無効なので初回は 1)
 		++_live;
-		return RenderObjectId{ index, _generations[index] };
+		return Slot{ index, _generations[index] };
 	}
 
-	void RenderObjectIdAllocator::Release(const RenderObjectId id)
+	void RenderObjectIdAllocator::Release(const Slot id)
 	{
-		if (!id.IsValid() || id.index >= _generations.size() || _generations[id.index] != id.generation)
+		if (id.generation == 0 || id.index >= _generations.size() || _generations[id.index] != id.generation)
 		{
 			return; // 未割当 / 旧世代の二重解放
 		}
-		_releasedThisSync.push_back(id.index);
+		_free.push_back(id.index);
 		--_live;
-		// generation はここでは進めない(次の Allocate が進める)。Allocate は CommitSyncPoint 後にしか
-		// この index を返さないので、同一 packet 内で Remove と同 index の Upsert は並ばない。
-	}
-
-	void RenderObjectIdAllocator::CommitSyncPoint()
-	{
-		_free.insert(_free.end(), _releasedThisSync.begin(), _releasedThisSync.end());
-		_releasedThisSync.clear();
+		// generation はここでは進めない(次の Allocate が進める)。すぐ再利用されてもよい: コマンドは積んだ順に適用されるので、
+		// 「外す(この世代)」は、同じ index の次の世代を作るコマンドより先に届く。
 	}
 
 	void RenderObjectIdAllocator::Clear()
 	{
 		_free.clear();
-		_releasedThisSync.clear();
 		for (uint32_t index{ 0 }; index < _generations.size(); ++index)
 		{
 			if (_generations[index] != 0)

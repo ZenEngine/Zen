@@ -11,8 +11,10 @@
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/RenderSceneBinder.h>
+#include <ZnRenderer/MaterialShaderCache.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderCore/GpuUploadManager.h>
@@ -21,11 +23,15 @@
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnEngine/Assets/ResSkinnedMesh.h>
+#include <ZnEngine/Components/SkinnedMeshComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnMeshCook/RenderMesh.h>
+#include <ZnMeshCook/SkinnedMesh.h>
+#include <ZnRenderer/SkinningFeature.h>
 #include <ZnRhi/Rhi.h>
 #include <ZenTesting/TempDirectory.h>
 #include <gtest/gtest.h>
@@ -100,23 +106,24 @@ namespace zen::test
 			{
 				FramePacketSet& packets{ handoff.BeginBuild(frame, 0.0, 0.0f) };
 				std::vector<RenderMeshSystem::PrepareRequest> requests{};
-				if (bridge.TakePendingMeshPreparations(requests))
+				std::vector<RenderMeshSystem::SkinnedPrepareRequest> skinnedRequests{};
+				const bool hasRequests{ bridge.TakePendingMeshPreparations(requests) };
+				const bool hasSkinnedRequests{ bridge.TakePendingSkinnedMeshPreparations(skinnedRequests) };
+				if (hasRequests || hasSkinnedRequests)
 				{
-					packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene))->requests = std::move(requests);
+					FramePacketWriter<MeshPrepareFramePacket> prepare{ packets.Create<MeshPrepareFramePacket>(FrameSceneKey::Of(&scene)) };
+					prepare->requests = std::move(requests);
+					prepare->skinnedRequests = std::move(skinnedRequests);
 				}
 				std::vector<RenderAssetKey> retires{};
-				if (bridge.TakePendingMeshRetires(retires))
+				std::vector<RenderAssetKey> skinnedRetires{};
+				if (bridge.TakePendingMeshRetires(retires, skinnedRetires))
 				{
-					packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&scene))->keys = std::move(retires);
+					FramePacketWriter<MeshRetireFramePacket> retire{ packets.Create<MeshRetireFramePacket>(FrameSceneKey::Of(&scene)) };
+					retire->keys = std::move(retires);
+					retire->skinnedKeys = std::move(skinnedRetires);
 				}
-				RenderSceneUpdate update{};
-				const bool hasUpdate{ binder.TakePendingUpdate(update) };
-				if (hasUpdate)
-				{
-					FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
-					sceneUpdate->scene = &scene;
-					sceneUpdate->update = std::move(update);
-				}
+				PublishRenderCommands(system, packets);
 				handoff.Publish();
 				const FramePacketSet& published{ *handoff.Published() };
 				for (const MeshPrepareFramePacket& prepare : published.All<MeshPrepareFramePacket>())
@@ -124,11 +131,9 @@ namespace zen::test
 					ApplyMeshPrepare(system, prepare);
 					published.MarkApplied(prepare);
 				}
-				if (hasUpdate)
 				{
-					const SceneUpdateFramePacket* const sceneUpdate{ published.Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&scene)) };
-					binder.CompleteUpdate(ApplyFrameSceneUpdate(system, *sceneUpdate));
-					published.MarkApplied(*sceneUpdate);
+					const RenderSceneSyncWindowScope applyWindow{};
+					(void)ApplyRenderCommands(system, published); // 積んだ順に(資産の退役より前)
 				}
 				for (const MeshRetireFramePacket& retire : published.All<MeshRetireFramePacket>())
 				{
@@ -644,6 +649,66 @@ namespace zen::test
 		EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
 	}
 
+	// マテリアルの PSO の準備(§7-6 の段 3a): 同期点の中では PSO を作らずに生成を頼むだけで、作るのは描画フレームの頭。
+	// PSO が揃うまで物は出ない(既定のマテリアルで一瞬出ることが無い)。
+	TEST(StaticMeshBinding, DeferredMaterialPipelinesAreRequestedInTheSyncPointAndCreatedOutside)
+	{
+		std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+		if (!device)
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(device) };
+		h.deferred = true;
+		h.PumpFrame();
+		MaterialShaderCache& pipelines{ h.system.GetMaterialShaderCache() };
+
+		const Guid material{ 0x5E10, 0x10 };
+		ASSERT_TRUE(h.RegisterMaterial(material, "material.znasset"));
+		ASSERT_TRUE(h.resources.LoadSync<ResMaterial>(ResourceId{ material }).IsValid());
+		const Guid meshGuid{ 0x5E11, 0x1 };
+		const std::u8string meshPath{ h.PathOf("mesh.znasset") };
+		ASSERT_TRUE(h.WriteMesh(meshPath, meshGuid, 1));
+		h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+		ASSERT_TRUE(h.resources.LoadSync<ResStaticMesh>(ResourceId{ meshGuid }).IsValid());
+		const EntityHandle entity{ h.AddMeshEntity("mesh", meshGuid, { material }) };
+		const uint32_t fallbackOffset{ h.bridge.FallbackMaterial().paramOffset };
+
+		// フレーム駆動の段を 1 つずつ進める。同期点が PSO の生成を頼むのを見届け、その要求が次の描画フレームの頭で片付くことを確かめる。
+		bool sawRequest{ false };
+		bool appeared{ false };
+		for (int32_t frame{ 0 }; frame < 200 && !appeared; ++frame)
+		{
+			h.resources.PumpLoads();
+			h.system.BeginRenderFrame();
+			EXPECT_EQ(pipelines.PendingDeferredCreationCount(), 0u) << "描画フレームの頭で、頼まれた PSO が片付いていない";
+			h.DeliverResults();
+			const uint64_t createdBefore{ pipelines.CreatedPipelineCount() };
+			h.Sync();
+			EXPECT_EQ(pipelines.CreatedPipelineCount(), createdBefore) << "同期点の中で PSO を作った";
+			if (pipelines.PendingDeferredCreationCount() != 0)
+			{
+				sawRequest = true;
+				EXPECT_EQ(h.bridge.PreparingMaterialCount(), 1u) << "PSO を待っているマテリアルとして数えられていない";
+			}
+			h.HandOff();
+			if (const MeshInstance* const instance{ h.FindInstance(entity) })
+			{
+				appeared = true;
+				ASSERT_EQ(instance->slotMaterials.size(), 1u);
+				EXPECT_NE(instance->slotMaterials[0].paramOffset, fallbackOffset) << "PSO を待つ間に、既定のマテリアルで出た";
+			}
+			h.binder.BeginFrame(++h.frame);
+			h.system.GetUploads().Flush();
+			h.system.EndRenderFrame();
+			h.resources.CollectGarbage();
+		}
+		EXPECT_TRUE(appeared) << "PSO が片付いても物が出ない";
+		EXPECT_TRUE(sawRequest) << "同期点が PSO の生成を頼んでいない(その場で作った / 何も頼まなかった)";
+		EXPECT_EQ(h.bridge.PreparingMaterialCount(), 0u);
+	}
+
 	// 準備の途中で再読み込みが来ても、古い世代の準備は取り消さない(準備待ちの表が資産を生かしている)。最後は新しい世代で描き、
 	// 古い世代の GPU 実体は、資産が消えた後に退役する。
 	TEST(StaticMeshBinding, ReloadWhilePreparingEndsOnTheNewGenerationAndRetiresTheOld)
@@ -695,4 +760,125 @@ namespace zen::test
 		EXPECT_EQ(renderMeshes.PendingPreparationCount(), 0u);
 		EXPECT_EQ(h.InstanceCount(), 1u);
 	}
+
+	// ---- スキンメッシュの結線(所有 packet 経路。§7-6): 静的メッシュと同じ規則で、準備済みの資産だけを結び、再読み込みの間は古い世代で描く ----
+	namespace
+	{
+		/** joint 2 つのスキンメッシュ(三角形 triangleCount 枚)を cooked .znasset として書く。 */
+		[[nodiscard]] bool WriteSkinnedMesh(const std::u8string& path, const Guid& guid, const uint32_t triangleCount)
+		{
+			SkinnedRenderMeshData mesh{};
+			for (uint32_t t{ 0 }; t < triangleCount; ++t)
+			{
+				const float x{ static_cast<float>(t) };
+				mesh.base.vertices.push_back(StaticMeshVertex{ { x - 0.4f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f } });
+				mesh.base.vertices.push_back(StaticMeshVertex{ { x + 0.4f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f } });
+				mesh.base.vertices.push_back(StaticMeshVertex{ { x, 1.5f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.5f, 1.0f } });
+				for (uint32_t corner{ 0 }; corner < 3; ++corner)
+				{
+					SkinWeight weight{};
+					weight.joints[0] = corner == 2 ? uint16_t{ 1 } : uint16_t{ 0 };
+					weight.weights[0] = 65535;
+					mesh.weights.push_back(weight);
+					mesh.base.indices.push_back(t * 3 + corner);
+				}
+			}
+			mesh.base.subMeshes.push_back(StaticMeshSubMesh{ 0, triangleCount * 3, 0 });
+			mesh.base.boundsMin = Vector3f{ -0.5f, 0.0f, -0.5f };
+			mesh.base.boundsMax = Vector3f{ static_cast<float>(triangleCount), 1.5f, 0.5f };
+			mesh.skinJointPathHashes = { HashJointPath(u8"root"), HashJointPath(u8"root/spine") };
+			mesh.inverseBind.assign(24, 0.0f);
+			mesh.inverseBind[0] = mesh.inverseBind[5] = mesh.inverseBind[10] = 1.0f;
+			mesh.inverseBind[12] = mesh.inverseBind[17] = mesh.inverseBind[22] = 1.0f;
+			mesh.jointBounds = { 1.0f, 1.5f };
+			mesh.quantBoundsMin = Vector3f{ -2.0f, -1.0f, -2.0f };
+			mesh.quantBoundsMax = Vector3f{ static_cast<float>(triangleCount) + 2.0f, 3.0f, 2.0f };
+			return WriteSkinnedMeshAssetFile(path.c_str(), guid, mesh);
+		}
+
+		void RunSkinnedMeshAppearsReloadsAndDisappears(const bool deferred)
+		{
+			std::unique_ptr<rhi::Device> device{ CreateTestDevice() };
+			if (!device)
+			{
+				GTEST_SKIP() << "RHI デバイスを生成できません。";
+			}
+			RegisterEngineComponentRenderBinders();
+			Harness h{ std::move(device) };
+			h.deferred = deferred;
+			h.PumpFrame();
+			RenderMeshSystem& renderMeshes{ h.system.GetRenderMeshSystem() };
+			SkinningFeature& skinning{ h.scene.GetSkinningFeature() };
+
+			const Guid meshGuid{ 0x5E20, 0x1 };
+			const std::u8string meshPath{ h.PathOf("skinned.znasset") };
+			ASSERT_TRUE(WriteSkinnedMesh(meshPath, meshGuid, 1));
+			h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+
+			// まだ読めていない資産を指す entity: 描画には出ない。
+			const EntityHandle entity{ h.world.CreateEntity("skinned") };
+			h.world.GetEntity(entity)->AddComponent(new TransformComponent{});
+			auto* const component{ new SkinnedMeshComponent{} };
+			component->SetMesh(TResourcePtr<ResSkinnedMesh>{ meshGuid });
+			h.world.GetEntity(entity)->AddComponent(component);
+			h.world.NotifyEntityReady(entity);
+			h.PumpFrame();
+			EXPECT_EQ(h.FindInstance(entity), nullptr);
+			EXPECT_EQ(skinning.ObjectCount(), 0u);
+
+			// 読み込みを要求する → 読めて、GPU への準備が済んでから出る。
+			h.Request(meshGuid);
+			ASSERT_TRUE(h.PumpUntil([&]() { return h.FindInstance(entity) != nullptr; })) << "スキンメッシュが読めても描画に出ない(state="
+				<< static_cast<int32_t>(h.resources.GetState(ResourceId{ meshGuid })) << ")";
+			EXPECT_EQ(skinning.ObjectCount(), 1u);
+			const auto indexCountOf = [&]() -> uint32_t
+			{
+				const MeshInstance* const instance{ h.FindInstance(entity) };
+				return instance != nullptr && instance->mesh != nullptr && !instance->mesh->SubMeshes().empty()
+					? instance->mesh->SubMeshes()[0].indexCount : 0u;
+			};
+			EXPECT_EQ(indexCountOf(), 3u);
+			// 世代だけ控える(資産への参照をここで持ち続けない = 古い世代が消えるのを妨げない)。
+			RenderAssetKey oldKey{ meshGuid, 0 };
+			{
+				const TResourcePtr<ResSkinnedMesh> loaded{ h.resources.TryGet<ResSkinnedMesh>(ResourceId{ meshGuid }, LoadPolicy::SelfOnly) };
+				ASSERT_TRUE(loaded.IsValid());
+				oldKey.generation = loaded->Generation();
+			}
+			ASSERT_NE(renderMeshes.FindSkinned(oldKey), nullptr);
+			EXPECT_EQ(h.bridge.PreparingMeshCount(), 0u);
+			// 毎フレームの入力(ポーズ・境界・LOD)が同じ描画物へ届いている(スキン済みの頂点の供給元が入る)。
+			h.PumpFrame();
+			ASSERT_NE(h.FindInstance(entity), nullptr);
+			EXPECT_TRUE(h.FindInstance(entity)->skinning != SkinningHandle{}) << "毎フレームのスキニングの入力が描画物へ届いていない";
+
+			// 再読み込み(三角形 2 枚): 新しい世代が使えるまで古い世代で描き続け(消えない)、その後に差し替わる。
+			ASSERT_TRUE(WriteSkinnedMesh(meshPath, meshGuid, 2));
+			h.resources.RegisterAssetPath(ResourceId{ meshGuid }, meshPath);
+			h.binder.OnAssetPathRegistered(meshGuid);
+			uint32_t framesWithoutInstance{ 0 };
+			ASSERT_TRUE(h.PumpUntil([&]()
+			{
+				const uint32_t indexCount{ indexCountOf() };
+				framesWithoutInstance += indexCount == 0u ? 1u : 0u;
+				return indexCount == 6u;
+			})) << "再読み込みしても新しい世代へ差し替わらない(index " << indexCountOf() << ")";
+			EXPECT_EQ(framesWithoutInstance, 0u) << "再読み込みの間に描画から消えたフレームがある";
+			EXPECT_EQ(skinning.ObjectCount(), 1u) << "差し替えで描画物が増えていない";
+			EXPECT_EQ(h.InstanceCount(), 1u);
+			// 古い世代の GPU 実体は、資産が消えた後に退役する。
+			ASSERT_TRUE(h.PumpUntil([&]() { return renderMeshes.FindSkinned(oldKey) == nullptr; })) << "古い世代の GPU 実体が残っている";
+			EXPECT_EQ(indexCountOf(), 6u);
+
+			// 参照を外す → 描画から消える(メッシュのインスタンスもスキニングのインスタンスも)。
+			component->SetMesh(TResourcePtr<ResSkinnedMesh>{});
+			h.PumpFrame();
+			EXPECT_EQ(h.FindInstance(entity), nullptr);
+			EXPECT_EQ(skinning.ObjectCount(), 0u);
+			EXPECT_EQ(h.InstanceCount(), 0u);
+		}
+	}
+
+	TEST(SkinnedMeshBinding, AppearsAfterPreparationKeepsOldGenerationOnReloadAndDisappears) { RunSkinnedMeshAppearsReloadsAndDisappears(false); }
+	TEST(SkinnedMeshBinding, AppearsAfterPreparationKeepsOldGenerationOnReloadAndDisappears_Deferred) { RunSkinnedMeshAppearsReloadsAndDisappears(true); }
 }

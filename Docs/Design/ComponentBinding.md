@@ -29,7 +29,7 @@ Zen のコンポーネントは純データで、「いつ実体を作るか・�
 |---|---|
 | コンポーネントに dirty を立てる(`MarkRenderStateDirty`) | `EntityComponent::MarkChanged`(全セッター・reflection 適用・物理の書き戻し・C# 書き込み・`AddComponent` が呼ぶ。フレーム内 dedup。`ChangePropagation::Subtree` で子孫へ波及) |
 | Extract フェーズ | `FramePhase::Extract` = 遅延破棄 flush → `FlushChangedEntities` → skinned palette → `Uploads.Flush`。World → 描画の唯一の同期点。`RenderSceneWriteGate` が窓外の書き込みを計数・描画中は assert(§7-1) |
-| Binder が FeatureProcessor へコピー | `RenderSceneBinder::SyncEntity` → `IComponentRenderBinder::Sync` → `MeshFeature` / `LightFeature` の保持型レコード(slot_map + handle)へ upsert。ライトは所有 packet(`RenderSceneUpdate`)経由に移行済み(§7-4 段 1) |
+| Binder が FeatureProcessor へコピー | `RenderSceneBinder::SyncEntity` → `IComponentRenderBinder::Sync` → `MeshFeature` / `LightFeature` の保持型レコード(slot_map + handle)へ upsert。binder は Feature を呼ばず、順序のあるコマンド列(`RenderCommandList`。`context.commands.Push`)に積む。全種類が移行済み(RenderThread_WorldPartition_FastGeo_Review.md §7-7) |
 | 入力スナップショット | `ViewportContext::CapturedView` / `DebugDrawQueue::PublishFrame` / `GizmoDrawState`(§7-2) |
 
 つまり「dirty → Extract → feature へ差分」は実装済みで、**保持型 + 差分**(全量コピーしない)が Zen の選択。重ねる段で変わるのは

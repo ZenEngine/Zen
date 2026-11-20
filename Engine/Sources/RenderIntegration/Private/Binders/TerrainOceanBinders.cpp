@@ -1,10 +1,12 @@
-// 大域ジオメトリ系(Terrain / Ocean)の binder。どちらも feature がノード群を MeshFeature へ積む。
+// 大域ジオメトリ系(Terrain / Ocean)の binder。どちらも描画側の feature がノード群を MeshFeature へ積む。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 同期点では「今の状態」・外す ID・
+// 選択の変更をコマンドで積むだけ。描画シーンへ書くのは TerrainFeature::SetTerrain / OceanFeature::SetOcean(と、外す・選択)。
+// 資産の GPU への準備(bridge の ResolveTerrain / ResolveMaterial)は今までどおり同期点で行う(準備を外へ出すのは別の段)。
 #include "BinderCommon.h"
-#include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/OceanFeature.h>   // コマンドの宛先(メソッドのポインタを積むだけ。呼ばない)
 #include <ZnRenderer/TerrainFeature.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/TerrainRenderResource.h>
-#include <ZnRenderer/OceanFeature.h>
 #include <ZnEngine/Components/TerrainComponent.h>
 #include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -29,7 +31,6 @@ namespace zen
 		public:
 			explicit TerrainRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetTerrainFeature() }
 			{
 			}
 
@@ -116,27 +117,28 @@ namespace zen
 				}
 				binding.unresolved = false;
 
-				const TerrainInstance* current{ _feature.GetInstance(binding.terrain) };
-				if (current == nullptr || current->terrain != resource)
+				if (binding.hold.Get() != resource)
 				{
-					// 新規 or 資産差し替え(reload): インスタンスを作り直す(ノード群は feature が cut で積む)。
-					const PlatformInstant swapStart{ PlatformInstant::Now() };
-					if (current != nullptr)
-					{
-						_feature.Release(binding.terrain);
-					}
-					if (binding.pickingId == 0)
-					{
-						binding.pickingId = _context.picking.Allocate(state.entityRaw);
-					}
-					binding.terrain = _feature.Acquire(_context.bridge.HoldTerrain(*resource), state.transform, binding.pickingId, component.LodDistanceScale());
-					ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain インスタンスを差し替え: guid={Guid} 生成={ResolveMs}ms(生成あり={Created}) 差し替え={SwapMs}ms",
-						terrain.GetResourceId().ToString().GetData(), resolveMs, creating, swapStart.ElapsedAsSeconds() * 1000.0);
+					// 新規 or 資産差し替え(reload): 使う世代を保持し直す。インスタンスの作り直しは適用側(違う世代の状態が届いたら作り直す)。
+					binding.hold = _context.bridge.HoldTerrain(*resource);
+					ZEN_LOG(LogRenderSceneBinder, Info, u8"Terrain の世代を差し替え: guid={Guid} 生成={ResolveMs}ms(生成あり={Created})",
+						terrain.GetResourceId().ToString().GetData(), resolveMs, creating);
 				}
-				else
+				const bool created{ !binding.terrain.IsValid() };
+				if (created)
 				{
-					_feature.SetTransform(binding.terrain, state.transform);
-					_feature.SetLodDistanceScale(binding.terrain, component.LodDistanceScale());
+					binding.terrain = _context.objectIds.terrains.Allocate();
+				}
+				if (binding.pickingId == 0)
+				{
+					binding.pickingId = _context.picking.Allocate(state.entityRaw);
+				}
+				// 今の状態を丸ごと積む(適用側は「無ければ作り、世代が違えば作り直し、同じなら姿勢と LOD の係数を置き換える」)。
+				_context.commands.Push<u8"Terrain.Set">(&TerrainFeature::SetTerrain, binding.terrain, binding.hold, state.transform,
+					binding.pickingId, component.LodDistanceScale());
+				if (created && binding.selected)
+				{
+					PushSelected(binding.terrain, true); // 選択中の component の描画物を作り直した: 新しい ID へ選択を付け直す(作るコマンドの後)
 				}
 				return ComponentSyncResult::Tracked;
 			}
@@ -183,33 +185,46 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
-					_feature.SetSelected(it->second.terrain, selected);
+					it->second.selected = selected;
+					PushSelected(it->second.terrain, selected);
 				}
 			}
 
 			void ClearSelection() override
 			{
-				for (const auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_feature.SetSelected(binding.terrain, false);
+					if (binding.selected)
+					{
+						binding.selected = false;
+						PushSelected(binding.terrain, false);
+					}
 				}
 			}
 
 		private:
 			struct State final
 			{
-				TerrainHandle terrain{};
+				TerrainObjectId terrain{};     // 描画側の描画物(無効 = まだ無い)
+				TerrainGenerationRef hold{};   // 送った世代の GPU 実体の保持(状態にも同じ保持を載せる)
 				uint32_t pickingId{ 0 };
 				bool unresolved{ false };
+				bool selected{ false };
 				uint64_t entityRaw{ 0 };
 				Guid terrainId{};
 			};
 
+			void PushSelected(const TerrainObjectId terrain, const bool selected)
+			{
+				PushRenderObjectSelected<u8"Terrain.SetSelected">(_context, terrain, selected, &TerrainFeature::SetTerrainSelected);
+			}
+
 			void ReleaseHandles(State& binding)
 			{
-				_feature.Release(binding.terrain);
+				ReleaseRenderObject<u8"Terrain.Remove">(_context, binding.terrain, &TerrainFeature::RemoveTerrain, _context.objectIds.terrains);
+				binding.hold.Reset(); // 外すコマンドを積んだ後に放す(描画側のインスタンスが、適用まで自分の保持で生かしている)
 				_context.picking.Free(binding.pickingId);
 			}
 
@@ -228,7 +243,6 @@ namespace zen
 			}
 
 			const RenderBindContext& _context;
-			TerrainFeature& _feature;
 			std::unordered_map<uint64_t, State> _bindings{};
 			WorldTerrainGenerationAdoption* _adoption{ nullptr }; // 非所有(World の採用判断。無ければ null = 従来どおり)
 			bool _adoptionChecked{ false };
@@ -239,7 +253,6 @@ namespace zen
 		public:
 			explicit OceanRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetOceanFeature() }
 			{
 			}
 
@@ -330,18 +343,20 @@ namespace zen
 					}
 				}
 
-				if (_feature.GetInstance(binding.ocean) == nullptr)
+				const bool created{ !binding.ocean.IsValid() };
+				if (created)
 				{
-					if (binding.pickingId == 0)
-					{
-						binding.pickingId = _context.picking.Allocate(state.entityRaw);
-					}
-					binding.ocean = _feature.Acquire(settings, state.transform, binding.pickingId);
+					binding.ocean = _context.objectIds.oceans.Allocate();
 				}
-				else
+				if (binding.pickingId == 0)
 				{
-					_feature.SetSettings(binding.ocean, settings);
-					_feature.SetTransform(binding.ocean, state.transform);
+					binding.pickingId = _context.picking.Allocate(state.entityRaw);
+				}
+				// 今の状態を丸ごと積む(適用側は「無ければ作り、あれば設定と姿勢を置き換える」)。
+				_context.commands.Push<u8"Ocean.Set">(&OceanFeature::SetOcean, binding.ocean, settings, state.transform, binding.pickingId);
+				if (created && binding.selected)
+				{
+					PushSelected(binding.ocean, true); // 作るコマンドの後に、選択を付け直す
 				}
 				return ComponentSyncResult::Tracked;
 			}
@@ -391,38 +406,48 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
-					_feature.SetSelected(it->second.ocean, selected);
+					it->second.selected = selected;
+					PushSelected(it->second.ocean, selected);
 				}
 			}
 
 			void ClearSelection() override
 			{
-				for (const auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_feature.SetSelected(binding.ocean, false);
+					if (binding.selected)
+					{
+						binding.selected = false;
+						PushSelected(binding.ocean, false);
+					}
 				}
 			}
 
 		private:
 			struct State final
 			{
-				OceanHandle ocean{};
+				OceanObjectId ocean{}; // 描画側の描画物(無効 = まだ無い)
 				uint32_t pickingId{ 0 };
 				bool unresolved{ false };
+				bool selected{ false };
 				uint64_t entityRaw{ 0 };
 				Guid materialId{};
 			};
 
+			void PushSelected(const OceanObjectId ocean, const bool selected)
+			{
+				PushRenderObjectSelected<u8"Ocean.SetSelected">(_context, ocean, selected, &OceanFeature::SetOceanSelected);
+			}
+
 			void ReleaseHandles(State& binding)
 			{
-				_feature.Release(binding.ocean);
+				ReleaseRenderObject<u8"Ocean.Remove">(_context, binding.ocean, &OceanFeature::RemoveOcean, _context.objectIds.oceans);
 				_context.picking.Free(binding.pickingId);
 			}
 
 			const RenderBindContext& _context;
-			OceanFeature& _feature;
 			ResourceId _nonWaterWarned{}; // 非水マテリアル警告を出した material id(1 回だけ)
 			std::unordered_map<uint64_t, State> _bindings{};
 		};

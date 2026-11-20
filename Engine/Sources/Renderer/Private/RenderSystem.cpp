@@ -187,11 +187,14 @@ namespace zen
 
 	void RenderSystem::RegisterScene(RenderScene& scene)
 	{
+		// scene の一覧は描画の連鎖が読む(EndRenderFrame・生存の確認)= 生成 / 破棄は寿命操作(描画の連鎖が終わってから)。
+		const RenderSceneBarrierScope barrier{};
 		_scenes.push_back(&scene);
 	}
 
 	void RenderSystem::UnregisterScene(RenderScene& scene)
 	{
+		const RenderSceneBarrierScope barrier{};
 		const auto it{ std::find(_scenes.begin(), _scenes.end(), &scene) };
 		ZEN_ASSERT_MSG(it != _scenes.end(), u8"未登録の RenderScene を UnregisterScene した");
 		if (it != _scenes.end())
@@ -284,6 +287,8 @@ namespace zen
 	{
 		ZEN_ASSERT_MSG(!_inRenderFrame, u8"BeginRenderFrame が EndRenderFrame を挟まずに 2 回呼ばれた");
 		_inRenderFrame = true;
+		// ここは描画側の仕事(資産の準備・ストリーミング・結果の回収)。呼ぶのはゲームスレッドでも、描画の連鎖は止まっている。
+		const RenderChainWorkScope renderSideWork{ u8"RenderSystem::BeginRenderFrame" };
 		_device->BeginFrame();       // transient リング前進 + MaxFramesInFlight 前のフェンス待ち + 遅延解放
 		PassConstantsCapture::BeginFrame(); // 切り分け用(r.Debug.DumpPassConstants): このフレームの定数を取り込む
 		_uploads.RetireCompleted();  // フェンス完了済みアップロードページの回収
@@ -299,6 +304,8 @@ namespace zen
 		_renderTextures.BeginFrame(); // + 全 mip が揃ったテクスチャの記録(結線層の再解決用)
 		// メッシュのページストリーミング: 前のフレームの使用・要求の読み戻し → 読み込み → 導入 / 追い出し(コピーは各グラフの頭で積む)。
 		_renderMeshes.BeginFrame();
+		// マテリアルの PSO: 同期点が積んだ生成の要求をここで作る(同期点の外。§7-6 の段 3a)。
+		_materialShaders.BeginFrame();
 		PollViewPrefetches();         // 先読みのゲート(揃った / 失敗 / 時間切れ = 要求を返す)
 
 		// 完了したピック結果の回収。Device::BeginFrame が MaxFramesInFlight 前のフレームの完了を待った直後なので、
@@ -318,6 +325,29 @@ namespace zen
 	{
 		out.insert(out.end(), _harvestedPickResults.begin(), _harvestedPickResults.end());
 		_harvestedPickResults.clear();
+	}
+
+	RenderCommandList RenderSystem::TakePendingCommands() noexcept
+	{
+		RenderCommandList taken{ std::move(_pendingCommands) };
+		_pendingCommands = RenderCommandList{};
+		return taken;
+	}
+
+	size_t RenderSystem::ApplyCommands(RenderCommandList& commands)
+	{
+		return commands.Apply(RenderCommandContext{ *this });
+	}
+
+	size_t RenderSystem::ApplyPendingCommandsNow()
+	{
+		if (_pendingCommands.IsEmpty())
+		{
+			return 0;
+		}
+		// 取り出してから適用する(適用の途中で積まれた分は、次の列に入る)。
+		RenderCommandList commands{ TakePendingCommands() };
+		return ApplyCommands(commands);
 	}
 
 	bool RenderSystem::IsLiveScene(const RenderScene* const scene, const uint64_t sceneEpoch) const noexcept

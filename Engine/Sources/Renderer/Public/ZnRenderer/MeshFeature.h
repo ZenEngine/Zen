@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderCore/IRenderFeature.h>
+#include <ZnRenderer/RenderAssetKey.h>
 #include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
@@ -14,7 +15,6 @@
 namespace zen
 {
 	class RenderMeshSystem;   // ZnRenderer/RenderMeshSystem.h
-	struct StaticMeshChanges; // ZnRenderer/RenderSceneUpdate.h
 
 	struct SkinnedInstance;
 	/** SkinningFeature のインスタンスハンドル(SkinningFeature.h と同じ型。ここではタグとしてだけ使う)。 */
@@ -382,7 +382,7 @@ namespace zen
 		void ClearSelection();
 
 		/**
-		* 選択を一覧で入れ替える(差分ではなく「今の選択」そのものを渡す。所有 packet 経路 = ApplyChanges が使う)。
+		* 選択を一覧で入れ替える(差分ではなく「今の選択」そのものを渡す。スキンメッシュの節の適用が使う)。
 		* 一覧は組(送り手の種類)ごと: 同じ組の前の一覧で付けた印を外し、新しい一覧に付ける。ほかの組の印と、SetSelected で
 		* 個別に付けた印には触れない。一覧の中の、もう無いハンドルは無視する(外れた / 作り直された描画物)。
 		*/
@@ -393,14 +393,25 @@ namespace zen
 		[[nodiscard]] bool HasSelection() const noexcept { return _selectedCount > 0; }
 
 		/**
-		* 描画シーンの更新(RenderSceneUpdate)の、静的メッシュの節を適用する: 外す → 状態(無ければ作り、あれば置き換える)→
-		* 姿勢だけの更新 → 選択。資産はキーで meshSystem から引く(準備済みの物だけが送られてくる。引けないのは契約違反)。
-		* **ゲーム側(結線層)の入口はこれだけ**: ハンドルの入口(AcquireMesh / SetMesh / SetTransform / ReleaseMesh / SetSelected …)は
-		* 描画側の内部(ほかの Feature)とテストの物で、結線層からは呼ばない(presubmit の規則 render-integration-no-feature-handle-api)。
+		* **ゲーム側(結線層)の、静的メッシュの入口**(コマンド。RenderCommandList に `&MeshFeature::SetStaticMesh` などと値を積む)。
+		* 資産はキー(Guid + 世代)で指し、ここが資産の表(SetMeshSystem で渡された RenderMeshSystem)から引く。積んでよいのは
+		* GPU への準備が済んだ資産だけ(結線層の約束。引けないのは契約違反 = ログと assert。その描画物は作らない / 前の状態のまま)。
+		*  - SetStaticMesh: その ID の描画物を、無ければ作り、あれば置き換える(資産・材質・姿勢)。pickingId / randomSeed は作る時にだけ使う。
+		*  - SetStaticMeshTransform: 姿勢だけ(無い ID は何もしない)。
+		*  - RemoveStaticMesh: 外す(無い ID・世代違いは何もしない)。
+		*  - SetStaticMeshSelected: 選択の印(描画物ごと。無い ID は何もしない)。
+		* ハンドルの入口(AcquireMesh / SetMesh / SetTransform / ReleaseMesh / SetSelected …)は、描画側の内部(ほかの Feature)と
+		* テストの物で、結線層からは呼ばない(presubmit の規則 render-integration-no-feature-handle-api)。
 		* ID(RenderObjectId)→ ハンドルの表はこの Feature が持つ。
 		*/
-		void ApplyChanges(const StaticMeshChanges& changes, const RenderMeshSystem& meshSystem);
-		/** packet 経路で作られて生きている静的メッシュの数(テスト・診断用)。 */
+		void SetStaticMesh(StaticMeshObjectId id, const RenderAssetKey& mesh, std::vector<MeshMaterialBinding> materials,
+			const Matrix44f& transform, uint32_t pickingId, uint32_t randomSeed);
+		void SetStaticMeshTransform(StaticMeshObjectId id, const Matrix44f& transform);
+		void RemoveStaticMesh(StaticMeshObjectId id);
+		void SetStaticMeshSelected(StaticMeshObjectId id, bool selected);
+		/** 資産の表(非所有。RenderScene が作る時に渡す。SetStaticMesh がキーから GPU 実体を引く)。 */
+		void SetMeshSystem(const RenderMeshSystem* meshSystem) noexcept { _meshSystem = meshSystem; }
+		/** コマンドで作られて生きている静的メッシュの数(テスト・診断用)。 */
 		[[nodiscard]] size_t StaticObjectCount() const noexcept { return _staticObjects.Count(); }
 
 		/** 全インスタンスの読み取り走査(RayTracingScene の TLAS 収集用)。 */
@@ -507,9 +518,10 @@ namespace zen
 		rhi::Device& _device;
 		TaskSystem* _taskSystem{ nullptr };          // 収集並列化の供給元(非所有。null = 逐次)
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
+		const RenderMeshSystem* _meshSystem{ nullptr }; // 資産の表(非所有。SetStaticMesh がキーから引く)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
-		RenderObjectTable<MeshHandle> _staticObjects{}; // RenderObjectId → ハンドル(packet 経路の静的メッシュ)
+		RenderObjectTable<StaticMeshObjectId, MeshHandle> _staticObjects{}; // RenderObjectId → ハンドル(コマンドで作った静的メッシュ)
 		// SetSelectionList で印を付けた一覧(組ごと。次の一覧と入れ替える)
 		std::vector<MeshHandle> _selectionLists[static_cast<size_t>(SelectionGroup::Count)]{};
 		uint64_t _rayTracingSerial{ 0 };             // RT シーンの中身が変わりうる変更の通し番号(RayTracingChangeSerial)

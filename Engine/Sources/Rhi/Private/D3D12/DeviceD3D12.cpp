@@ -592,8 +592,14 @@ namespace zen::rhi
 	{
 		// 契約(クラスコメント): Create/Destroy/view 遅延生成は単一スレッドのみ。並列記録スレッドから
 		// 混入すると THandlePool の再配置で他スレッドの slot 参照が死ぬ(間欠クラッシュ)。
-		ZEN_ASSERT_MSG(_resourceOwnerThreadId == 0 || ::GetCurrentThreadId() == _resourceOwnerThreadId,
+		const uint32_t owner{ _resourceOwnerThreadId.load(std::memory_order_relaxed) };
+		ZEN_ASSERT_MSG(owner == 0 || ::GetCurrentThreadId() == owner,
 			u8"リソース生成/破棄/ビュー遅延生成がオーナースレッド以外から呼ばれた(スレッディング契約違反)");
+	}
+
+	void DeviceD3D12::TransferResourceOwnerToCurrentThread() noexcept
+	{
+		_resourceOwnerThreadId.store(::GetCurrentThreadId(), std::memory_order_relaxed);
 	}
 
 	// PipelineLibrary の補助(実装本体はファイル後半「PipelineLibrary」節)。

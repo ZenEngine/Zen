@@ -180,6 +180,8 @@ namespace zen::rhi
 		void WaitCpu(SyncPoint) {}
 		[[nodiscard]] bool IsSyncPointReached(SyncPoint) const { return true; }
 		void WaitIdle() { DrainRetireCallbacks(); }
+		/** 資源の持ち主のスレッドの受け渡し(DeviceD3D12 と同じ入口。Null は持ち主を確かめないので何もしない)。 */
+		void TransferResourceOwnerToCurrentThread() noexcept {}
 		void CheckDeviceRemoved() {}
 
 		//------------------------------------------------------------------

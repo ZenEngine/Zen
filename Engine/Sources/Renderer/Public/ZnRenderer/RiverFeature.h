@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/WaterShading.h> // WaterShadingHeaderGpu / WaterForwardInputs / WaterSlotParamsGpu(水の共有 params 形式)
 #include <ZnRenderer/FrameGate.h>
@@ -254,7 +255,20 @@ namespace zen
 		*/
 		[[nodiscard]] static std::vector<uint8_t> GenerateFoamPattern(uint32_t size);
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/** 川の水面 1 本(帯の断面列と、流れの焼きの入力を所有して受ける)。同じ帯なら何もしない。pickingId は作る時にだけ使う。 */
+		void SetRiver(RiverObjectId id, const RiverSettings& settings, std::vector<RiverRibbonSample> samples,
+			RiverFlowDomain flowDomain, uint32_t pickingId);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveRiver(RiverObjectId id);
+		/** 選択の印(無い ID は何もしない。描画物ごとに覚えるので、作り直しても付いたまま)。 */
+		void SetRiverSelected(RiverObjectId id, bool selected);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<RiverObjectId, TSelectableRenderObject<RiverHandle>> _sceneObjects{};
 		static constexpr uint32_t kParamsBufferBytes{ sizeof(WaterShadingHeaderGpu) + kMaxRivers * sizeof(RiverParamsGpu) };
 
 		void RebuildMesh(RiverInstance& instance);

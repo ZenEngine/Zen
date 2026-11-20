@@ -1,7 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
 #include <ZnWorldPartition/WorldPartitionSubsystem.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
+#include <ZnRenderer/RenderObjectId.h>
 
 #include <memory>
 #include <unordered_map>
@@ -13,7 +13,7 @@ namespace zen
 
 	/**
 	* World Partition の静的ジオメトリ(Entity を作らない個体)を描画へ登録する受け手(FastGeo 相当。Docs/Design/WorldPartition.md §14.6)。
-	* StaticMeshComponent の結線と同じ経路(所有 packet = RenderSceneUpdate の StaticMeshState / removes、マテリアルの解決規則
+	* StaticMeshComponent の結線と同じ経路(コマンド = MeshFeature::SetStaticMesh / RemoveStaticMesh、マテリアルの解決規則
 	* ResolveSlotMaterials)を通す = 描画シーンへは直接書かない。描画の内部にこの経路専用の分岐は無い。メッシュの個体なので
 	* レイトレーシングの TLAS(MeshFeature::Instances)にも入る。
 	*

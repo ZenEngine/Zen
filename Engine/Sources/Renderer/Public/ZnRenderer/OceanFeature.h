@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/WaterShading.h> // 水の共有 params ヘッダ / forward 入力 / スロット params
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/OceanCut.h>
@@ -190,6 +191,18 @@ namespace zen
 		void AddPasses(RenderGraph& graph, uint64_t frameIndex, double timeSeconds);
 
 		[[nodiscard]] bool IsEmpty() const noexcept { return _instances.empty(); }
+		/** 選択中の海があるか(テスト・診断用)。 */
+		[[nodiscard]] bool AnySelected() const noexcept
+		{
+			for (const OceanInstance& instance : _instances)
+			{
+				if (instance.selected)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
 		/** 海面高度(ワールド Y。インスタンス無し = 0)。太陽透過率の受光点高度などに使う。 */
 		[[nodiscard]] float SeaLevel() const noexcept
 		{
@@ -217,7 +230,19 @@ namespace zen
 		/** forward の外部入力(シーンコピー/太陽/IBL)。RenderPipeline が AddPasses の前に毎フレーム供給。 */
 		void SetForwardInputs(const WaterForwardInputs& inputs) noexcept { _forwardInputs = inputs; }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/** 水のマテリアルは解決済みの値で settings に入っている(無効 = 組み込みの水面)。pickingId は作る時にだけ使う。 */
+		void SetOcean(OceanObjectId id, const OceanSettings& settings, const Matrix44f& transform, uint32_t pickingId);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveOcean(OceanObjectId id);
+		/** 選択の印(無い ID は何もしない。描画物ごとに覚えるので、作り直しても付いたまま)。 */
+		void SetOceanSelected(OceanObjectId id, bool selected);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<OceanObjectId, TSelectableRenderObject<OceanHandle>> _sceneObjects{};
 		struct VertexSlot final
 		{
 			rhi::BufferHandle buffer[2]{};       // [0] = 常用 / [1] = velocity 用 ping-pong(遅延確保)

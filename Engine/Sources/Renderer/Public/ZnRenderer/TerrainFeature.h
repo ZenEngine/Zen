@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/FrameGate.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/TerrainCut.h>
@@ -184,7 +185,23 @@ namespace zen
 		/** 併合ヒステリシス(分割済みノードは 距離 < 辺長 × scale × これ まで分割を維持)。TerrainCut.h 参照。 */
 		static constexpr float kMergeHysteresis{ 1.1f };
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/**
+		* terrain = 使う世代の GPU 実体の保持(描画側の持ち物への参照。今と違う世代なら、インスタンスを作り直す)。
+		* pickingId は作る時にだけ使う。
+		*/
+		void SetTerrain(TerrainObjectId id, TerrainGenerationRef terrain, const Matrix44f& transform, uint32_t pickingId,
+			float lodDistanceScale);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveTerrain(TerrainObjectId id);
+		/** 選択の印(無い ID は何もしない。描画物ごとに覚えるので、作り直しても付いたまま)。 */
+		void SetTerrainSelected(TerrainObjectId id, bool selected);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<TerrainObjectId, TSelectableRenderObject<TerrainHandle>> _sceneObjects{};
 		[[nodiscard]] TerrainCutParams MakeCutParams(const TerrainInstance& instance) const;
 		void ApplyCut(TerrainInstance& instance, const std::vector<uint32_t>& cut);
 		void UpdateMorphState(TerrainInstance& instance);

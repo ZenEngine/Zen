@@ -34,7 +34,11 @@ namespace zen
 						firstResolve ? u8"解決" : u8"差し替え(reload)",
 						slot, slotCount, fresh.GetResourceId().ToString().GetData());
 				}
-				result.slots[slot] = context.bridge.ResolveMaterial(*fresh);
+				// PSO がまだ無ければ待つ(未解決。揃うと Ready と同じ通知で結び直される)。返るのは前の結線か既定。
+				bool pending{ false };
+				result.slots[slot] = context.bridge.FindOrRequestMaterial(*fresh, pending);
+				result.unresolved = result.unresolved || pending;
+				result.pipelinesPending = result.pipelinesPending || pending;
 				continue;
 			}
 
@@ -50,7 +54,10 @@ namespace zen
 					ZEN_LOG(LogRenderSceneBinder, Debug,
 						u8"Material を解決しました(メッシュ既定): slot={Slot}/{SlotCount} guid={Guid}",
 						slot, slotCount, defaults[slot].value.ToString().GetData());
-					result.slots[slot] = context.bridge.ResolveMaterial(*material);
+					bool pending{ false };
+					result.slots[slot] = context.bridge.FindOrRequestMaterial(*material, pending);
+					result.unresolved = result.unresolved || pending;
+				result.pipelinesPending = result.pipelinesPending || pending;
 				}
 				else
 				{

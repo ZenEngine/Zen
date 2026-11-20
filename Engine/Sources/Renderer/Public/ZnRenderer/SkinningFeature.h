@@ -9,6 +9,7 @@
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <cstdint>
+#include <vector>
 
 namespace zen
 {
@@ -56,7 +57,8 @@ namespace zen
 	class RenderMeshSystem;     // ZnRenderer/RenderMeshSystem.h
 	struct MeshInstance;
 	using MeshHandle = dod::slot_map_key64<MeshInstance>; // MeshFeature.h と同じ別名
-	struct SkinnedMeshChanges;  // ZnRenderer/RenderSceneUpdate.h
+	struct MeshMaterialBinding; // ZnRenderer/MeshFeature.h
+	struct RenderAssetKey;      // ZnRenderer/RenderAssetKey.h
 
 	/**
 	* コンピュートスキニング(pre-skinning cache)の feature。per-instance のスキン済み頂点バッファ
@@ -132,14 +134,27 @@ namespace zen
 		/** インスタンスの読み取り(テスト用。無効ハンドルは null)。 */
 		[[nodiscard]] const SkinnedInstance* GetInstance(SkinningHandle handle) const { return _instances.get(handle); }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。**ゲーム側(結線層)の入口はこれと、毎フレームの入力(ApplySkinFrame)だけ** ---
 		/**
-		* 描画シーンの更新(RenderSceneUpdate)の、スキンメッシュの節を適用する: 外す → 状態 → 選択。スキンメッシュの描画物 1 つ =
+		* スキンメッシュ 1 件の状態(作る / 資産の差し替え / 材質 / 姿勢)。無ければ作り、あれば置き換える。描画物 1 つ =
 		* MeshFeature のインスタンス(表示ジオメトリ)+ この Feature のインスタンス(スキン済みの頂点)。両方をここで作り / 外す。
-		* 資産はキーで meshSystem から引く。**ゲーム側(結線層)の入口はこれと、毎フレームの入力(ApplySkinFrame)だけ**。
+		* 資産はキーで指す(資産の表の FindSkinned で引く)。適用の直後の表示とスキニングは LOD0。毎フレームの値(ポーズ・境界・
+		* LOD)は SkinFrameUpdate(入力)が同じ ID で運ぶ。materials は全 LOD で共有。
 		*/
-		void ApplyChanges(const SkinnedMeshChanges& changes, MeshFeature& meshes, const RenderMeshSystem& meshSystem);
+		void SetSkinnedMesh(SkinnedMeshObjectId id, const RenderAssetKey& mesh, std::vector<MeshMaterialBinding> materials,
+			const Matrix44f& transform, uint32_t pickingId, uint32_t randomSeed);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveSkinnedMesh(SkinnedMeshObjectId id);
+		/** 選択中のスキンメッシュの一覧を入れ替える(差分ではない。無い ID は飛ばす)。 */
+		void SetSkinnedMeshSelection(std::vector<SkinnedMeshObjectId> selection);
+		/** 表示ジオメトリを置く Feature と、資産の表(どちらも非所有)。コマンドの適用が使う。RenderScene が作る時に渡す。 */
+		void BindScene(MeshFeature& meshes, const RenderMeshSystem& meshSystem) noexcept
+		{
+			_meshes = &meshes;
+			_meshSystem = &meshSystem;
+		}
 		/** packet 経路の描画物のハンドルを引く(ApplySkinFrame が ID から辿る)。無い ID / 旧世代は false。 */
-		[[nodiscard]] bool TryGetObject(RenderObjectId id, MeshHandle& outMesh, SkinningHandle& outSkinning) const noexcept;
+		[[nodiscard]] bool TryGetObject(SkinnedMeshObjectId id, MeshHandle& outMesh, SkinningHandle& outSkinning) const noexcept;
 		/** packet 経路で作られて生きているスキンメッシュの数(テスト・診断用)。 */
 		[[nodiscard]] size_t ObjectCount() const noexcept { return _objects.Count(); }
 
@@ -166,7 +181,9 @@ namespace zen
 			MeshHandle mesh{};
 			SkinningHandle skinning{};
 		};
-		RenderObjectTable<SkinnedObject> _objects{}; // RenderObjectId → ハンドル
+		RenderObjectTable<SkinnedMeshObjectId, SkinnedObject> _objects{}; // RenderObjectId → ハンドル
+		MeshFeature* _meshes{ nullptr };                // 表示ジオメトリを置く Feature(非所有)
+		const RenderMeshSystem* _meshSystem{ nullptr }; // 資産の表(非所有)
 
 		void ReleaseBuffers(SkinnedInstance& instance);
 

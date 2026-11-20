@@ -1,5 +1,7 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderAssetKey.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/MeshFeature.h> // MeshMaterialBinding / MeshHandle
 #include <ZnRenderer/TextureRenderResource.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
@@ -18,6 +20,7 @@
 
 namespace zen
 {
+	class RenderMeshSystem;
 	class GpuUploadManager;
 	class ShaderLibrary;
 	class PsoCache;
@@ -141,6 +144,23 @@ namespace zen
 	[[nodiscard]] ZNRENDERER_API Matrix44f FoliageImpostorViewProj(const Vector3f& center, float radius, const Vector3f& dir);
 
 	/**
+	* 範囲 1 つの状態(FoliageFeature::SetScatter のコマンドが運ぶ値)。メッシュは**キー**で指す(desc.mesh は使わない。
+	* 適用側が RenderMeshSystem から引く)。
+	* 適用側の規則: 範囲があり、形が同じなら、その場で定数だけ差し替える。形が違えば取り直す。
+	*  - forceReacquire: 参照する資産が変わった = その場更新を試さずに取り直す。
+	*  - sourceUnchanged: 元データ(desc.instanceData / placed* / viability*)は前回と同じで、desc に載せていない
+	*    = 定数だけの更新。範囲が無い / 形が違う時は取り直せない(送る側の契約違反)。
+	*/
+	struct FoliageScatterState final
+	{
+		FoliageScatterObjectId object{};
+		RenderAssetKey mesh{};
+		FoliageScatterDesc desc{};
+		bool forceReacquire{ false };
+		bool sourceUnchanged{ false };
+	};
+
+	/**
 	* 植生散布(GPU 生成)。散布 1 件 = MeshletScene のスロット範囲 1 つ(AcquireGpuInstanceRange)で、毎フレーム
 	* compute(CsFoliageScatterGen)が範囲の全スロットへ 128B レコードを直接書く。CPU には個体が存在しない
 	* (Horizon 型)。生成は (seed, ワールド格子セル) のハッシュだけの関数 = CPU 参照実装とビット一致。
@@ -150,6 +170,8 @@ namespace zen
 	class ZNRENDERER_API FoliageFeature final
 	{
 	public:
+		static constexpr const char8_t* kFeatureName{ u8"FoliageFeature" };
+
 		/** materialShaders/materials は無しでも動く(インポスタ無効 = テスト/ヘッドレス)。 */
 		FoliageFeature(rhi::Device& device, GpuUploadManager& uploads, ShaderLibrary& shaders, PsoCache& psoCache,
 			MaterialShaderCache* materialShaders = nullptr, MaterialSystem* materials = nullptr);
@@ -205,7 +227,30 @@ namespace zen
 		/** インポスタ用 unit quad(テスト用。インポスタ無効時は無効リソース)。 */
 		[[nodiscard]] const StaticMeshRenderResource& ImpostorQuad() const noexcept { return _quad; }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		void SetScatter(FoliageScatterState state);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveScatter(FoliageScatterObjectId id);
+		/** 選択の印(無い ID は何もしない。描画物ごとに覚えるので、作り直しても付いたまま)。 */
+		void SetScatterSelected(FoliageScatterObjectId id, bool selected);
+		/** この Feature の範囲を置く先と、資産の表(どちらも非所有)。コマンドの適用が使う。RenderScene が作る時に渡す。 */
+		void BindScene(MeshletScene& scene, const RenderMeshSystem& meshSystem) noexcept
+		{
+			_meshletScene = &scene;
+			_meshSystem = &meshSystem;
+		}
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		// メッシュを desc.mesh の代わりに引数で受ける版(packet 経路はメッシュをキーで受け、適用の時に引く。公開の入口は desc.mesh を渡す)。
+		[[nodiscard]] FoliageScatterHandle AcquireWithMesh(MeshletScene& scene, const FoliageScatterDesc& desc, const StaticMeshRenderResource* mesh);
+		[[nodiscard]] bool TryUpdateInPlaceWithMesh(FoliageScatterHandle handle, const FoliageScatterDesc& desc,
+			const StaticMeshRenderResource* mesh, bool sourceUnchanged);
+		RenderObjectTable<FoliageScatterObjectId, TSelectableRenderObject<FoliageScatterHandle>> _sceneObjects{};
+		MeshletScene* _meshletScene{ nullptr };          // コマンドの適用が範囲を置く先(非所有)
+		const RenderMeshSystem* _meshSystem{ nullptr }; // 資産の表(非所有)
 		struct ImpostorAtlas final
 		{
 			const StaticMeshRenderResource* mesh{ nullptr };

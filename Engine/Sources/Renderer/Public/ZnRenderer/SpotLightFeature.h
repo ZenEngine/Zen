@@ -9,9 +9,6 @@
 
 namespace zen
 {
-	template<class State> struct RenderObjectChanges; // ZnRenderer/RenderSceneUpdate.h
-	struct SpotLightState;
-
 	/** 保持レコード = GPU レコード + castShadows(CPU メタ)。 */
 	struct SpotLightEntry final
 	{
@@ -47,11 +44,13 @@ namespace zen
 		void ReleaseLight(SpotLightHandle handle);
 
 		/**
-		* 描画シーンの更新(RenderSceneUpdate)の、この種類の節を適用する: 外す → 無ければ作り、あれば置き換える。
-		* ゲーム側(結線層)はハンドルの入口を呼ばず、ID(RenderObjectId)と値を packet で送る。ID → ハンドルの表はこの Feature が持つ。
+		* **ゲーム側(結線層)の入口**(コマンド。RenderCommandList に `&SpotLightFeature::Set` / `::Remove` と値を積む)。
+		* Set = その ID のライトを、無ければ作り、あれば置き換える。Remove = 外す(無い ID・世代違いは何もしない)。
+		* ID → ハンドルの表はこの Feature が持つ。ハンドルの入口(AcquireLight …)は、描画側の内部とテストの物。
 		*/
-		void ApplyChanges(const RenderObjectChanges<SpotLightState>& changes);
-		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		void Set(SpotLightObjectId id, const GpuSpotLight& record, bool castShadows);
+		void Remove(SpotLightObjectId id);
+		/** コマンドで作られて生きている描画物の数(テスト・診断用)。 */
 		[[nodiscard]] size_t ObjectCount() const noexcept { return _objects.Count(); }
 
 		[[nodiscard]] uint32_t BufferSrv() const noexcept { return _gpu.Srv(); }
@@ -75,7 +74,7 @@ namespace zen
 		void Flush(); // 保持レコード → casters-first 連続配列 → GPU upload(変更時のみ)
 
 		dod::slot_map<SpotLightEntry> _lights{};
-		RenderObjectTable<SpotLightHandle> _objects{}; // RenderObjectId → ハンドル(packet 経路の描画物)
+		RenderObjectTable<SpotLightObjectId, SpotLightHandle> _objects{}; // RenderObjectId → ハンドル(packet 経路の描画物)
 		std::vector<GpuSpotLight> _packed{};   // GPU バッファと同順(casters-first)。TryGetLight が引く
 		uint32_t _shadowCasterCount{ 0 };
 		TGpuUploadArray<GpuSpotLight> _gpu;

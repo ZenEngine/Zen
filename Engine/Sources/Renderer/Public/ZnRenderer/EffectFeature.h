@@ -1,6 +1,8 @@
 #pragma once
 #include <ZnRenderer/WaterShading.h> // WaterDisplacementWindow
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderAssetKey.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderCore/IRenderFeature.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnCore/Containers/SlotMap.h>
@@ -18,6 +20,7 @@
 
 namespace zen
 {
+	class RenderMeshSystem;
 	class GpuUploadManager;
 	class MaterialSystem;
 	class PsoCache;
@@ -169,6 +172,70 @@ namespace zen
 	struct EffectEntry;
 	using EffectHandle = dod::slot_map_key64<std::unique_ptr<EffectEntry>>;
 
+	// ---- エフェクトのコマンド(EffectFeature::SetEffect)が運ぶ値。所有データだけを持つ ----
+
+	/** Part 1 つの定義。desc の Span は使わない(適用側が、下の所有バッファを指すように張り直す)。 */
+	struct EffectPartState final
+	{
+		EffectPartDesc desc{};
+		std::vector<std::byte> params{};
+		std::vector<std::byte> updateKernel{};
+		std::vector<std::byte> initKernel{};
+		std::vector<std::byte> evaluateKernel{};
+	};
+
+	/** エフェクトの定義(資産の中身の所有コピー。作る時と、資産が差し替わった時にだけ送る)。 */
+	struct EffectDefinitionState final
+	{
+		std::vector<EffectPartState> parts{};
+		std::vector<EffectRendererDesc> renderers{};
+		std::vector<std::byte> inputDefaults{};
+		uint32_t inputBlockBytes{ 16 };
+		Vector3f boundsMin{ -1.0f, -1.0f, -1.0f };
+		Vector3f boundsMax{ 1.0f, 1.0f, 1.0f };
+		uint32_t channelCount{ 0 };
+		uint32_t channelCapacity{ 0 };
+		uint32_t maxGeneration{ 4 };
+	};
+
+	/** Renderer のマテリアル(解決済みの値。pipeline が無効 = 組み込みスプライト)。 */
+	struct EffectRendererMaterialState final
+	{
+		uint32_t renderer{ 0 };
+		rhi::PipelineHandle pipeline{};
+		uint32_t paramOffset{ 0 };
+		bool afterDof{ false };
+	};
+
+	/** Mesh Renderer のメッシュ(キーで指す。適用側が RenderMeshSystem から引く。準備済みの物だけを送る)。 */
+	struct EffectRendererMeshState final
+	{
+		uint32_t renderer{ 0 };
+		RenderAssetKey mesh{};
+	};
+
+	/** Input 領域の 16B スロット 1 つへの書き込み。 */
+	struct EffectInputWrite final
+	{
+		uint32_t offset{ 0 };
+		float value[4]{};
+	};
+
+	/**
+	* エフェクト 1 件の状態。hasDefinition = 作る / 作り直す(最初から再生)。無ければ instance だけ更新する。
+	* materials / meshes / inputs は、変わった分だけ(定義の適用の後に、この順で書く)。
+	*/
+	struct EffectState final
+	{
+		EffectObjectId object{};
+		EffectInstanceState instance{};
+		bool hasDefinition{ false };
+		EffectDefinitionState definition{};
+		std::vector<EffectRendererMaterialState> materials{};
+		std::vector<EffectRendererMeshState> meshes{};
+		std::vector<EffectInputWrite> inputs{};
+	};
+
 	/**
 	* GPU パーティクルのエフェクト(Docs/Design/EffectSystem.md §3)。
 	* - Acquire で GPU 実体(Part ごとの保存属性 / 表示 / リスト / 引数バッファ、パラメータと Input の読み取り専用バッファ、PSO)を作る。
@@ -274,7 +341,18 @@ namespace zen
 		void RequestSnapshot() noexcept { _snapshotRequested = true; }
 		void TakeSnapshots(std::vector<EffectSnapshot>& out);
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		void SetEffect(EffectState state);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveEffect(EffectObjectId id);
+		/** 資産の表(非所有。SetEffect が Mesh Renderer のメッシュをキーから引く)。RenderScene が作る時に渡す。 */
+		void SetMeshSystem(const RenderMeshSystem* meshSystem) noexcept { _meshSystem = meshSystem; }
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<EffectObjectId, EffectHandle> _sceneObjects{};
 		void CreateGpu(EffectEntry& entry, const EffectDesc& desc);
 		void DestroyGpu(EffectEntry& entry);
 		void PollStats(EffectEntry& entry, uint64_t frameIndex);
@@ -284,6 +362,7 @@ namespace zen
 
 		rhi::Device& _device;
 		const MaterialSystem* _materials{ nullptr };
+		const RenderMeshSystem* _meshSystem{ nullptr };
 		GpuUploadManager& _uploads;
 		PsoCache& _psoCache;
 		rhi::PipelineHandle _resetPipeline{};

@@ -7,11 +7,19 @@
 namespace zen
 {
 	/**
-	* RenderObjectId → Feature の内部の持ち物(Entry = 内部ハンドルなど)の表。Feature が 1 種類につき 1 つ持つ。
+	* 描画物の ID(IdT = その種類の TRenderObjectId)→ Feature の内部の持ち物(Entry = 内部ハンドルなど)の表。Feature が 1 種類につき 1 つ持つ。
 	* index で直接引く(producer 側の採番台帳と同じ index 空間)。世代で、遅着・再利用・二重の「外す」を弾く。
 	* 表は Entry の中身を解放しない: 解放が要る所では、呼び手が渡す release(Entry&) を呼ぶ。
 	*/
-	template<class Entry>
+	/** 選択できる種類の表の中身(内部ハンドル + 選択中か。作り直した時に選択を付け直すために覚える)。 */
+	template<class Handle>
+	struct TSelectableRenderObject final
+	{
+		Handle handle{};
+		bool selected{ false };
+	};
+
+	template<class IdT, class Entry>
 	class RenderObjectTable final
 	{
 	public:
@@ -22,7 +30,7 @@ namespace zen
 		* (producer は「外す」を先に送る約束なので、ここへ来るのは遅着だけ = 世代が小さい方を捨てる)。
 		*/
 		template<class ReleaseFn>
-		[[nodiscard]] Entry* Prepare(const RenderObjectId id, bool& outAcquire, ReleaseFn&& release)
+		[[nodiscard]] Entry* Prepare(const IdT id, bool& outAcquire, ReleaseFn&& release)
 		{
 			outAcquire = false;
 			if (!id.IsValid())
@@ -54,7 +62,7 @@ namespace zen
 		}
 
 		/** その ID の生きている枠(無ければ null。遅着も null)。 */
-		[[nodiscard]] Entry* Find(const RenderObjectId id) noexcept
+		[[nodiscard]] Entry* Find(const IdT id) noexcept
 		{
 			if (!id.IsValid() || id.index >= _slots.size() || _slots[id.index].generation != id.generation)
 			{
@@ -62,7 +70,7 @@ namespace zen
 			}
 			return &_slots[id.index].entry;
 		}
-		[[nodiscard]] const Entry* Find(const RenderObjectId id) const noexcept
+		[[nodiscard]] const Entry* Find(const IdT id) const noexcept
 		{
 			if (!id.IsValid() || id.index >= _slots.size() || _slots[id.index].generation != id.generation)
 			{
@@ -73,7 +81,7 @@ namespace zen
 
 		/** 枠を外す(release で中身を放してから空に戻す)。無い ID / 世代違い(遅着・二重の「外す」)は false。 */
 		template<class ReleaseFn>
-		bool Remove(const RenderObjectId id, ReleaseFn&& release)
+		bool Remove(const IdT id, ReleaseFn&& release)
 		{
 			if (!id.IsValid() || id.index >= _slots.size() || _slots[id.index].generation != id.generation)
 			{
@@ -86,7 +94,7 @@ namespace zen
 		}
 
 		/** 作ろうとして失敗した枠を空に戻す(Prepare が outAcquire = true で返した直後だけ。中身は放さない)。 */
-		void Abandon(const RenderObjectId id) noexcept
+		void Abandon(const IdT id) noexcept
 		{
 			if (id.IsValid() && id.index < _slots.size() && _slots[id.index].generation == id.generation)
 			{

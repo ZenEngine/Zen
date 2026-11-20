@@ -13,6 +13,7 @@
 #include <thread>
 #include <utility>
 
+#include <ZnRenderer/RenderSceneWriteGate.h> // 窓の追加 = 寿命操作(バリア)
 namespace zen
 {
 	std::shared_ptr<UiApplication> UiApplication::_instance = nullptr;
@@ -52,12 +53,32 @@ namespace zen
 
 	void UiApplication::Tick()
 	{
-		_platformApp->PumpMessages();
-		if (_platformApp->IsExitRequested())
+		// 段は 3 つ: OS メッセージ → UI(ImGui)の構築 = ゲーム側の処理 → 描画。sim と描画を重ねるモード(EngineLoop)は、
+		// この 3 つを別々に呼ぶ(描画だけを描画の連鎖のスレッドで走らせる)。
+		if (!PumpMessages())
 		{
 			return;
 		}
+		BuildWindowUi();
 		DrawWindows();
+	}
+
+	bool UiApplication::PumpMessages()
+	{
+		_platformApp->PumpMessages();
+		return !_platformApp->IsExitRequested();
+	}
+
+	void UiApplication::BuildWindowUi()
+	{
+		for (const std::shared_ptr<UiWindow>& window : _windows)
+		{
+			const PlatformBaseWindow* platform{ window->GetPlatformWindow() };
+			if (window->IsVisible() && (platform == nullptr || platform->IsVisibleOnScreen()))
+			{
+				_renderer->BuildWindowUi(window.get());
+			}
+		}
 	}
 
 	bool UiApplication::IsExitRequested() const
@@ -85,6 +106,8 @@ namespace zen
 
 	void UiApplication::AddWindow(std::shared_ptr<UiWindow> window, const WindowCreateInfo& createInfo)
 	{
+		// 窓の一覧は描画の連鎖(DrawWindows)が読む = 追加は寿命操作(描画の連鎖が終わってから)。
+		const RenderSceneBarrierScope barrier{};
 		_windows.emplace_back(window);
 		std::shared_ptr<PlatformBaseWindow> newWindow{ MakeWindow(window, createInfo) };
 		window->Show();

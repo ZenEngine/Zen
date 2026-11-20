@@ -1,8 +1,7 @@
 #include "BinderCommon.h"
 #include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/FoliageFeature.h>
+#include <ZnRenderer/FoliageFeature.h> // FoliageScatterDesc(範囲の宣言の形)
 #include <ZnRenderer/PlacementViabilityGpu.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/TerrainRenderResource.h>
@@ -32,7 +31,8 @@ namespace zen
 
 		struct BiomeRangeBinding final
 		{
-			FoliageScatterHandle scatter{};
+			FoliageScatterObjectId scatter{};    // 描画側の範囲(無効 = 無い)
+			TResourcePtr<ResStaticMesh> mesh{};  // 送った世代のメッシュのピン(GPU 実体の寿命 = その世代の資産の寿命)
 			Guid meshId{};
 			std::vector<Guid> materialIds{};
 			bool unresolved{ false };
@@ -53,7 +53,9 @@ namespace zen
 		};
 
 		/**
-		* BiomeComponent → FoliageFeature(viability モード。ProceduralLandscape.md §7 Runtime tier)。
+		* BiomeComponent → 植生の範囲(viability モード。ProceduralLandscape.md §7 Runtime tier)。
+		* **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 範囲の宣言・メッシュのキー・
+		* 外す ID・選択の変更をコマンドで積むだけ(取る / その場で更新するのは FoliageFeature::SetScatter)。
 		* バイオーム product(レシピ)の Runtime tier レイヤーごと・種ごとに 1 範囲を予約し、命令列と規則を CS 定数へ渡す。
 		* 地形 = World の最初の有効な TerrainComponent(高さ/WorldData の真実。TerrainLookup.h)。タイルキャッシュは持たない(毎フレーム
 		* ハッシュ再生成 = 既存散布と同じ契約。WorldData は全ノード常駐なので §4.4 の保留規則は不要)。
@@ -63,8 +65,6 @@ namespace zen
 		public:
 			explicit BiomeRuntimeRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _foliage{ context.scene.GetFoliageFeature() }
-				, _meshletScene{ context.scene.GetMeshletScene() }
 			{
 			}
 
@@ -110,22 +110,26 @@ namespace zen
 			{
 				for (auto& [componentHandle, binding] : _bindings)
 				{
+					if (!binding.selected)
+					{
+						continue;
+					}
 					binding.selected = false;
 					for (BiomeRangeBinding& range : binding.ranges)
 					{
-						_foliage.SetSelected(range.scatter, false);
+						PushFoliageScatterSelected(_context, range.scatter, false);
 					}
 				}
 			}
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
 					it->second.selected = selected;
 					for (BiomeRangeBinding& range : it->second.ranges)
 					{
-						_foliage.SetSelected(range.scatter, selected);
+						PushFoliageScatterSelected(_context, range.scatter, selected);
 					}
 				}
 			}
@@ -136,8 +140,8 @@ namespace zen
 				const uint64_t componentHandle{ component.GetComponentHandle().serial };
 				BiomeBindingState& binding{ _bindings[componentHandle] };
 				binding.entityRaw = state.entityRaw;
-				// 前回の範囲は並び順(レイヤー × 種)で新しい宣言と突き合わせ、形が同じならその場更新で使い回す
-				// (Sync は transform 変化や無関係な再同期でも呼ばれる。毎回 Release → Acquire しない)。
+				// 前回の範囲は並び順(レイヤー × 種)で新しい宣言と突き合わせ、同じ並び位置なら同じ ID で状態を送る
+				// (形が同じなら適用側がその場更新する。Sync は transform 変化や無関係な再同期でも呼ばれる = 毎回取り直さない)。
 				std::vector<BiomeRangeBinding> previous{ std::move(binding.ranges) };
 				binding.ranges.clear();
 				const bool assetsChanged{ binding.assetsChanged };
@@ -145,8 +149,7 @@ namespace zen
 				const auto releasePrevious{ [&]() {
 					for (BiomeRangeBinding& range : previous)
 					{
-						_foliage.Release(_meshletScene, range.scatter);
-						range.scatter = FoliageScatterHandle{};
+						ReleaseFoliageScatter(_context, range.scatter);
 					}
 				} };
 
@@ -245,8 +248,7 @@ namespace zen
 						range.unresolved = materials.unresolved;
 						range.materialIds = std::move(materials.materialIds);
 
-						FoliageScatterDesc desc{};
-						desc.mesh = resource;
+						FoliageScatterDesc desc{}; // desc.mesh は入れない(メッシュはキーで送る)
 						desc.slotMaterials = std::move(materials.slots);
 						desc.center = terrainCenter;
 						desc.radius = terrainRadius;
@@ -296,19 +298,30 @@ namespace zen
 						desc.worldData.originX += terrainTranslation.GetX();
 						desc.worldData.originZ += terrainTranslation.GetZ();
 						desc.worldData.heightOffset += terrainTranslation.GetY();
-						// 同じ並び位置の前回範囲をその場更新できれば取り直さない(命令列/曲線は内容比較)。
+						// 同じ並び位置の前回の範囲があれば、その ID を引き継ぐ(適用側が、その場更新できれば取り直さない。
+						// 命令列/曲線は内容比較。参照アセットの変化で入った同期は取り直させる)。
 						const size_t position{ binding.ranges.size() };
-						if (!assetsChanged && position < previous.size() && previous[position].scatter.IsValid()
-							&& _foliage.TryUpdateInPlace(previous[position].scatter, desc, false))
+						const bool reused{ position < previous.size() && previous[position].scatter.IsValid() };
+						if (reused)
 						{
 							range.scatter = previous[position].scatter;
-							previous[position].scatter = FoliageScatterHandle{};
+							previous[position].scatter = FoliageScatterObjectId{};
 						}
 						else
 						{
-							range.scatter = _foliage.Acquire(_meshletScene, desc);
+							range.scatter = _context.objectIds.foliageScatters.Allocate();
 						}
-						_foliage.SetSelected(range.scatter, binding.selected);
+						FoliageScatterState scatterState{};
+						scatterState.object = range.scatter;
+						scatterState.mesh = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
+						scatterState.desc = std::move(desc);
+						scatterState.forceReacquire = assetsChanged;
+						PushFoliageScatter(_context, std::move(scatterState));
+						if (!reused && binding.selected)
+						{
+							PushFoliageScatterSelected(_context, range.scatter, true); // 作るコマンドの後に、選択を付ける
+						}
+						range.mesh = mesh; // 送った世代を生かす
 						binding.ranges.push_back(std::move(range));
 					}
 				}
@@ -321,8 +334,8 @@ namespace zen
 			{
 				for (BiomeRangeBinding& range : binding.ranges)
 				{
-					_foliage.Release(_meshletScene, range.scatter);
-					range.scatter = FoliageScatterHandle{};
+					ReleaseFoliageScatter(_context, range.scatter);
+					range.mesh = TResourcePtr<ResStaticMesh>{}; // 外すコマンドを積んだ後に放す
 				}
 			}
 
@@ -361,8 +374,6 @@ namespace zen
 			}
 
 			const RenderBindContext& _context;
-			FoliageFeature& _foliage;
-			MeshletScene& _meshletScene;
 			std::unordered_map<uint64_t, BiomeBindingState> _bindings{};
 		};
 	}

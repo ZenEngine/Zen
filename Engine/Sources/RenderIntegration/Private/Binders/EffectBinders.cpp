@@ -1,7 +1,6 @@
 #include "BinderCommon.h"
 #include <algorithm> // std::clamp(Input の飽和変換)
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/EffectFeature.h>
+#include <ZnRenderer/EffectFeature.h> // EffectPartDesc / EffectRendererDesc(定義の形)
 #include <ZnEngine/Components/EffectComponent.h>
 #include <ZnEngine/Assets/ResEffect.h>
 #include <ZnEngine/Assets/ResMaterial.h>
@@ -21,16 +20,18 @@ namespace zen
 	namespace
 	{
 		/**
-		* EffectComponent → EffectFeature(Docs/Design/EffectSystem.md §7)。
-		* 資産(ResEffect)の中身を EffectDesc に詰めて渡す(Renderer は Res* を知らない)。資産の差し替え(ホットリロード)は
-		* Rebuild = 最初から再生。transform の変化は Sync のたびに UpdateState で送る。
+		* EffectComponent → エフェクトの描画物(Docs/Design/EffectSystem.md §7)。
+		* **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 同期点では EffectState を
+		* コマンドで積むだけ。描画シーンへ書くのは EffectFeature::SetEffect / RemoveEffect。
+		* 資産(ResEffect)の中身は、作る時と差し替え(ホットリロード = 最初から再生)の時だけ、**所有コピー**の定義として載せる
+		* (適用は同期点の後 = 資産のメモリを指したままにしない)。transform の変化は Sync のたびに instance として送る。
+		* Renderer のマテリアル / メッシュ / Input は、変わった分だけを同じ状態に載せる。
 		*/
 		class EffectRenderBinder final : public IComponentRenderBinder
 		{
 		public:
 			explicit EffectRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetEffectFeature() }
 			{
 			}
 
@@ -78,47 +79,42 @@ namespace zen
 					: static_cast<uint32_t>(componentHandle * 0x9E3779B97F4A7C15ull >> 32) | 1u;
 				instance.playing = component.GetPlaying();
 
-				if (binding.instance == EffectHandle{} || binding.builtFrom != resource)
+				EffectState out{};
+				out.instance = instance;
+				if (!binding.instance.IsValid() || binding.builtFrom != resource)
 				{
-					std::vector<EffectPartDesc> parts{};
-					std::vector<EffectRendererDesc> renderers{};
-					std::vector<std::byte> inputs{};
-					const EffectDesc desc{ BuildDesc(*resource, parts, renderers, inputs) };
-					if (binding.instance == EffectHandle{})
+					// 作る / 資産が差し替わった(作り直して最初から再生): 定義を載せる。
+					out.hasDefinition = true;
+					BuildDefinition(*resource, out.definition);
+					if (!binding.instance.IsValid())
 					{
-						binding.instance = _feature.Acquire(desc, instance);
+						binding.instance = _context.objectIds.effects.Allocate();
 						// エンティティごとに 1 行なので Debug(F-018)。
 						ZEN_LOG(LogRenderSceneBinder, Debug, u8"Effect を結線しました: guid={Guid} parts={Parts}",
-							binding.effectId.ToString().c_str(), static_cast<uint32_t>(parts.size()));
-					}
-					else
-					{
-						_feature.Rebuild(binding.instance, desc);
-						_feature.UpdateState(binding.instance, instance);
+							binding.effectId.ToString().c_str(), static_cast<uint32_t>(out.definition.parts.size()));
 					}
 					binding.builtFrom = resource;
 					binding.inputsDirty = true; // 作り直した Input 領域は既定値に戻っている
-					// 作り直した Renderer は組み込みスプライトから始まる = マテリアルを入れ直す。
+					// 作り直した Renderer は組み込みスプライト・メッシュ無しから始まる = マテリアルとメッシュを入れ直す。
 					binding.materialIds.assign(resource->Renderers().size(), Guid{});
 					binding.materialsBuilt.assign(resource->Renderers().size(), nullptr);
 					binding.meshIds.assign(resource->Renderers().size(), Guid{});
-					binding.meshesBuilt.assign(resource->Renderers().size(), nullptr);
+					binding.meshesSent.assign(resource->Renderers().size(), RenderAssetKey{});
+					binding.meshPins.assign(resource->Renderers().size(), TResourcePtr<ResStaticMesh>{});
 				}
-				else
-				{
-					_feature.UpdateState(binding.instance, instance);
-				}
+				out.object = binding.instance;
 
-				ResolveMaterials(*resource, binding);
-				ResolveMeshes(*resource, binding);
+				ResolveMaterials(*resource, binding, out);
+				ResolveMeshes(*resource, binding, out);
 
 				// Input の上書き(変わったときだけ。GPU 実体を作り直したら全部入れ直す)。
 				if (binding.appliedInputVersion != component.GetInputVersion() || binding.inputsDirty)
 				{
-					ApplyInputs(*resource, component, binding.instance);
+					CollectInputs(*resource, component, out);
 					binding.appliedInputVersion = component.GetInputVersion();
 					binding.inputsDirty = false;
 				}
+				_context.commands.Push<u8"Effect.Set">(&EffectFeature::SetEffect, std::move(out));
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -171,8 +167,8 @@ namespace zen
 		private:
 			struct State final
 			{
-				EffectHandle instance{};
-				const ResEffect* builtFrom{ nullptr }; // GPU 実体を作った資産(差し替わったら作り直す)
+				EffectObjectId instance{};             // 描画側の描画物(無効 = 無い)
+				const ResEffect* builtFrom{ nullptr }; // 定義を送った資産(差し替わったら作り直す)
 				Guid effectId{};
 				uint64_t entityRaw{ 0 };
 				bool unresolved{ false };
@@ -182,9 +178,11 @@ namespace zen
 				std::vector<Guid> materialIds{};
 				std::vector<const ResMaterial*> materialsBuilt{};
 				bool materialsPending{ false }; // 未ロードのマテリアルがある(Ready で再同期)
-				// Mesh Renderer のメッシュ(Renderer ごと)。meshesBuilt = 入れたときの GPU 実体(差し替わったら入れ直す)。
+				// Mesh Renderer のメッシュ(Renderer ごと)。meshesSent = 送ったメッシュのキー(世代が変わったら送り直す)。
+				// meshPins = 送った世代の資産のピン(GPU 実体の寿命 = その世代の資産の寿命。描いている間は生かす)。
 				std::vector<Guid> meshIds{};
-				std::vector<const StaticMeshRenderResource*> meshesBuilt{};
+				std::vector<RenderAssetKey> meshesSent{};
+				std::vector<TResourcePtr<ResStaticMesh>> meshPins{};
 				bool meshesPending{ false };
 			};
 
@@ -198,12 +196,13 @@ namespace zen
 				return std::find(binding.meshIds.begin(), binding.meshIds.end(), id) != binding.meshIds.end();
 			}
 
-			/** Mesh Renderer のメッシュを解決して GPU 実体を入れる(未ロードは Ready で入れ直す。無効な参照は描かない)。 */
-			void ResolveMeshes(const ResEffect& effect, State& binding)
+			/** Mesh Renderer のメッシュを解決して、キーを状態に載せる(未ロードは Ready で入れ直す。無効な参照は描かない)。 */
+			void ResolveMeshes(const ResEffect& effect, State& binding, EffectState& out)
 			{
 				const Span<const EffectProductRenderer> renderers{ effect.Renderers() };
 				binding.meshIds.resize(renderers.size());
-				binding.meshesBuilt.resize(renderers.size(), nullptr);
+				binding.meshesSent.resize(renderers.size(), RenderAssetKey{});
+				binding.meshPins.resize(renderers.size());
 				binding.meshesPending = false;
 				for (uint32_t i = 0; i < renderers.size(); ++i)
 				{
@@ -220,12 +219,15 @@ namespace zen
 						binding.meshesPending = true;
 						continue;
 					}
-					if (binding.meshesBuilt[i] == resource)
+					// GPU への準備が済んだ物だけをキーで送る(適用側が描画側の資産の表から引く)。
+					const RenderAssetKey key{ mesh->SourceGuid(), mesh->Generation() };
+					if (binding.meshesSent[i] == key)
 					{
 						continue;
 					}
-					_feature.SetRendererMesh(binding.instance, i, resource);
-					binding.meshesBuilt[i] = resource;
+					out.meshes.push_back(EffectRendererMeshState{ i, key });
+					binding.meshesSent[i] = key;
+					binding.meshPins[i] = mesh; // 前の世代のピンはここで外れる(差し替えの状態を積んだ後)
 				}
 			}
 
@@ -234,7 +236,7 @@ namespace zen
 			* 未ロードは組み込みスプライトのまま描き、Ready で入れ直す。粒用 PS を持たないマテリアル(Opaque / 旧 cooked)も
 			* 組み込みスプライトのまま(PSO が無効)。マテリアルのロードは資産の Hard 参照(cook の ImportMap)が起こす。
 			*/
-			void ResolveMaterials(const ResEffect& effect, State& binding)
+			void ResolveMaterials(const ResEffect& effect, State& binding, EffectState& out)
 			{
 				const Span<const EffectProductRenderer> renderers{ effect.Renderers() };
 				binding.materialIds.resize(renderers.size());
@@ -261,7 +263,7 @@ namespace zen
 					const MeshMaterialBinding resolved{ _context.bridge.ResolveMaterial(*material) };
 					const rhi::PipelineHandle pipeline{ renderers[i].kind == 1u ? resolved.particleMeshPipeline
 						: renderers[i].kind == 2u ? resolved.particleRibbonPipeline : resolved.particlePipeline };
-					_feature.SetRendererMaterial(binding.instance, i, pipeline, resolved.paramOffset, resolved.translucentAfterDof);
+					out.materials.push_back(EffectRendererMaterialState{ i, pipeline, resolved.paramOffset, resolved.translucentAfterDof });
 					binding.materialsBuilt[i] = material.Get();
 					if (!pipeline.IsValid())
 					{
@@ -333,9 +335,15 @@ namespace zen
 				}
 			}
 
-			/** 上書きされた Input を、資産の Input の型に合わせて 16B スロットへ書く。資産に無い名前は無視する。 */
-			void ApplyInputs(const ResEffect& effect, const EffectComponent& component, EffectHandle instance)
+			/** 上書きされた Input を、資産の Input の型に合わせた 16B スロットへの書き込みとして状態に載せる。資産に無い名前は無視する。 */
+			static void CollectInputs(const ResEffect& effect, const EffectComponent& component, EffectState& out)
 			{
+				const auto write = [&out](const uint32_t offset, const float (&value)[4])
+				{
+					EffectInputWrite& input{ out.inputs.emplace_back() };
+					input.offset = offset;
+					std::memcpy(input.value, value, sizeof(input.value));
+				};
 				for (const EffectInputValue& input : component.GetInputs())
 				{
 					const EffectProductInput* slot{ effect.FindInput(input.nameHash) };
@@ -347,13 +355,13 @@ namespace zen
 					ConvertInput(input, slot->type, bits);
 					float value[4]{};
 					std::memcpy(value, bits, sizeof(value));
-					_feature.SetInput(instance, slot->offset, value);
+					write(slot->offset, value);
 					// 参照の Input に結び付いていれば同じ値を写す(型は cook で同じと確認済み。EffectSystem.md §1-1)。
 					for (const EffectProductInputCopy& copy : effect.InputCopies())
 					{
 						if (copy.source == slot->offset)
 						{
-							_feature.SetInput(instance, copy.destination, value);
+							write(copy.destination, value);
 						}
 					}
 				}
@@ -361,33 +369,32 @@ namespace zen
 
 			void ReleaseInstance(State& binding)
 			{
-				if (binding.instance != EffectHandle{})
-				{
-					_feature.Release(binding.instance);
-					binding.instance = {};
-				}
+				ReleaseRenderObject<u8"Effect.Remove">(_context, binding.instance, &EffectFeature::RemoveEffect, _context.objectIds.effects);
 				binding.builtFrom = nullptr;
+				binding.meshesSent.clear();
+				binding.meshPins.clear(); // 外す変更を積んだ後に放す
 			}
 
-			/** ResEffect → EffectDesc(parts / renderers / inputs は呼び出し側が持つ一時領域。Acquire / Rebuild の間だけ有効)。 */
-			static EffectDesc BuildDesc(const ResEffect& effect, std::vector<EffectPartDesc>& parts,
-				std::vector<EffectRendererDesc>& renderers, std::vector<std::byte>& inputs)
+			/** ResEffect → エフェクトの定義(所有コピー。適用側が Feature の記述へ張り直す)。 */
+			static void BuildDefinition(const ResEffect& effect, EffectDefinitionState& out)
 			{
+				const auto copyBytes = [](const Span<const std::byte> source) { return std::vector<std::byte>(source.begin(), source.end()); };
 				const Span<const EffectProductPart> productParts{ effect.Parts() };
-				parts.clear();
-				parts.reserve(productParts.size());
+				out.parts.clear();
+				out.parts.reserve(productParts.size());
 				for (uint32_t i = 0; i < productParts.size(); ++i)
 				{
 					const EffectProductPart& p{ productParts[i] };
-					EffectPartDesc desc{};
+					EffectPartState& part{ out.parts.emplace_back() };
+					EffectPartDesc& desc{ part.desc };
 					desc.capacity = p.capacity;
 					desc.particleBufferBytes = p.particleBufferBytes;
 					desc.displayBufferBytes = p.displayBufferBytes;
 					desc.listBufferBytes = p.listBufferBytes;
-					desc.params = effect.PartParams(i);
-					desc.updateKernel = effect.PartKernelBytes(i, ResEffect::PartKernel::Update);
-					desc.initKernel = effect.PartKernelBytes(i, ResEffect::PartKernel::Init);
-					desc.evaluateKernel = effect.PartKernelBytes(i, ResEffect::PartKernel::Evaluate);
+					part.params = copyBytes(effect.PartParams(i));
+					part.updateKernel = copyBytes(effect.PartKernelBytes(i, ResEffect::PartKernel::Update));
+					part.initKernel = copyBytes(effect.PartKernelBytes(i, ResEffect::PartKernel::Init));
+					part.evaluateKernel = copyBytes(effect.PartKernelBytes(i, ResEffect::PartKernel::Evaluate));
 					desc.displayPosition = p.displayPosition;
 					desc.displayColor = p.displayColor;
 					desc.displaySize = p.displaySize;
@@ -402,9 +409,8 @@ namespace zen
 					const auto column = [](const Vector3f& v, float w) { return Vector4f{ v.GetX(), v.GetY(), v.GetZ(), w }; };
 					desc.placement = Matrix44f::FromColumns(column(p.placementAxisX, 0.0f), column(p.placementAxisY, 0.0f),
 						column(p.placementAxisZ, 0.0f), column(p.placementPosition, 1.0f));
-					parts.push_back(desc);
 				}
-				renderers.clear();
+				out.renderers.clear();
 				for (const EffectProductRenderer& r : effect.Renderers())
 				{
 					EffectRendererDesc desc{};
@@ -420,32 +426,25 @@ namespace zen
 					desc.uvTiles = r.uvTiles;
 					desc.waterFoam = r.waterFoam;
 					desc.sortByDepth = r.sortByDepth;
-					renderers.push_back(desc);
+					out.renderers.push_back(desc);
 				}
 
 				// Input 領域の初期内容は cook が領域全体(親の Input の既定値 + 参照の Input ブロック)として書いたもの。
 				const Span<const std::byte> initial{ effect.InputInitial() };
-				inputs.assign(effect.InputBlockBytes(), std::byte{ 0 });
+				out.inputDefaults.assign(effect.InputBlockBytes(), std::byte{ 0 });
 				if (!initial.empty())
 				{
-					std::memcpy(inputs.data(), initial.data(), (std::min<size_t>)(initial.size(), inputs.size()));
+					std::memcpy(out.inputDefaults.data(), initial.data(), (std::min<size_t>)(initial.size(), out.inputDefaults.size()));
 				}
-
-				EffectDesc desc{};
-				desc.parts = Span<const EffectPartDesc>{ parts.data(), parts.size() };
-				desc.renderers = Span<const EffectRendererDesc>{ renderers.data(), renderers.size() };
-				desc.inputBlockBytes = effect.InputBlockBytes();
-				desc.inputDefaults = Span<const std::byte>{ inputs.data(), inputs.size() };
-				desc.boundsMin = effect.BoundsMin();
-				desc.boundsMax = effect.BoundsMax();
-				desc.channelCount = effect.ChannelCount();
-				desc.channelCapacity = effect.ChannelCapacity();
-				desc.maxGeneration = effect.MaxGeneration();
-				return desc;
+				out.inputBlockBytes = effect.InputBlockBytes();
+				out.boundsMin = effect.BoundsMin();
+				out.boundsMax = effect.BoundsMax();
+				out.channelCount = effect.ChannelCount();
+				out.channelCapacity = effect.ChannelCapacity();
+				out.maxGeneration = effect.MaxGeneration();
 			}
 
 			const RenderBindContext& _context;
-			EffectFeature& _feature;
 			std::unordered_map<uint64_t, State> _bindings{};
 		};
 	}

@@ -1,7 +1,7 @@
 #include "BinderCommon.h"
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderer/MeshFeature.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
+#include <ZnRenderer/RenderAssetKey.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Assets/ResMaterial.h>
@@ -19,9 +19,10 @@ namespace zen
 	namespace
 	{
 		/**
-		* StaticMeshComponent → 描画シーンの静的メッシュ(所有 packet 経路。Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6)。
-		* **feature を呼ばない**: 同期点では「今の状態」(RenderSceneUpdate の StaticMeshState = 資産のキー・材質の結線・姿勢)と
-		* 外す ID を積むだけ。描画シーンへ書くのは適用側(MeshFeature::ApplyChanges)。持つのは RenderObjectId と、送った世代の資産のピン。
+		* StaticMeshComponent → 描画シーンの静的メッシュ(コマンド。Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 / §7-7)。
+		* **feature を呼ばない**: 同期点では、MeshFeature のメソッド(SetStaticMesh / SetStaticMeshTransform / RemoveStaticMesh /
+		* SetStaticMeshSelected)と値(資産のキー・材質の結線・姿勢)のコマンドを積むだけ。描画シーンへ書くのは適用側(MeshFeature)。
+		* 持つのは RenderObjectId と、送った世代の資産のピン。
 		*
 		* 資産の扱い:
 		*  - 参照 Guid → Resource の解決は staleness 規則(常に正本を引く / 再読み込みで差し替え)で、解決結果は component へ書き戻す。
@@ -41,7 +42,7 @@ namespace zen
 
 			~StaticMeshRenderBinder() override
 			{
-				ReleaseAll(); // 外す ID を積むだけ(適用は core の dtor / Reset の ApplyPendingUpdate)
+				ReleaseAll(); // 外すコマンドを積むだけ(適用は core の dtor / Reset の ApplyPendingCommands)
 			}
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
@@ -62,7 +63,7 @@ namespace zen
 				{
 					if (const auto it{ _bindings.find(componentHandle) }; it != _bindings.end() && it->second.object.IsValid())
 					{
-						_context.update.staticMeshes.transforms.push_back(RenderObjectTransform{ it->second.object, state.transform });
+						PushTransform(it->second.object, state.transform);
 						return ComponentSyncResult::Tracked;
 					}
 				}
@@ -110,7 +111,7 @@ namespace zen
 					{
 						// 同じ資産の、まだ使えない世代を待っている(再読み込みで新しい世代を読み込み中 / 準備中)。今の表示を保つ:
 						// 描いているのは boundMesh の世代で、ピンが GPU 実体を生かしている。姿勢だけは追従させる。
-						_context.update.staticMeshes.transforms.push_back(RenderObjectTransform{ binding.object, state.transform });
+						PushTransform(binding.object, state.transform);
 					}
 					else
 					{
@@ -130,6 +131,16 @@ namespace zen
 					ResolveSlotMaterials(_context, slotCount, component.OverrideMaterials(), mesh->DefaultMaterials()) };
 				binding.unresolved = unresolved || materials.unresolved;
 				binding.materialIds = std::move(materials.materialIds);
+				if (materials.pipelinesPending)
+				{
+					// マテリアルの PSO を待っている: 既定のマテリアルで一瞬出さない。まだ無い描画物は作らず、ある描画物は今の状態を保つ
+					// (姿勢だけ追従)。揃うと Ready の通知で結び直される(binding.unresolved と materialIds が、その通知を拾う)。
+					if (binding.object.IsValid())
+					{
+						PushTransform(binding.object, state.transform);
+					}
+					return ComponentSyncResult::Tracked;
+				}
 
 				const bool created{ !binding.object.IsValid() };
 				if (created)
@@ -142,19 +153,14 @@ namespace zen
 					}
 				}
 				// 今の状態を丸ごと積む(適用側は「無ければ作り、あれば置き換える」。参照の差し替え・姿勢・材質の変更を全部吸収する)。
-				StaticMeshState meshState{};
-				meshState.object = binding.object;
-				meshState.mesh = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
-				meshState.materials = std::move(materials.slots);
-				meshState.transform = state.transform;
-				meshState.pickingId = binding.pickingId;
 				// Per-Instance Random の種 = entity から(同じ entity は作り直しても同じ値。永続化はレベルの読み順に依存 = MaterialObjectContext.md §3.2)。
-				meshState.randomSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw);
-				_context.update.staticMeshes.states.push_back(std::move(meshState));
+				_context.commands.Push<u8"StaticMesh.Set">(&MeshFeature::SetStaticMesh, binding.object,
+					RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() }, std::move(materials.slots), state.transform,
+					binding.pickingId, MeshFeature::InstanceRandomSeedFrom(state.entityRaw));
 				binding.boundMesh = mesh; // 送った世代を生かす(前の世代のピンはここで外れる = 差し替えの状態を送った後)
 				if (created && IsSelected(componentHandle))
 				{
-					EmitSelection(); // 選択中の component の描画物を作り直した: 新しい ID で選択を送り直す
+					PushSelected(binding.object, true); // 選択中の component の描画物を作り直した: 新しい ID へ選択を付け直す
 				}
 				return ComponentSyncResult::Tracked;
 			}
@@ -196,13 +202,21 @@ namespace zen
 
 			void ClearSelection() override
 			{
+				// 選択は描画物ごとの印(差分)。選択中だった描画物の印を 1 つずつ外す。
+				for (const uint64_t componentHandle : _selected)
+				{
+					if (const auto it{ _bindings.find(componentHandle) }; it != _bindings.end() && it->second.object.IsValid())
+					{
+						PushSelected(it->second.object, false);
+					}
+				}
 				_selected.clear();
-				EmitSelection();
 			}
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (!_bindings.contains(componentHandle.serial))
+				const auto binding{ _bindings.find(componentHandle.serial) };
+				if (binding == _bindings.end())
 				{
 					return;
 				}
@@ -215,13 +229,20 @@ namespace zen
 				{
 					_selected.erase(it);
 				}
-				EmitSelection();
+				else
+				{
+					return; // 変わっていない
+				}
+				if (binding->second.object.IsValid())
+				{
+					PushSelected(binding->second.object, selected);
+				}
 			}
 
 		private:
 			struct State final
 			{
-				RenderObjectId object{};                  // 描画側の描画物(無効 = まだ無い / 外した)
+				StaticMeshObjectId object{};              // 描画側の描画物(無効 = まだ無い / 外した)
 				TResourcePtr<ResStaticMesh> boundMesh{};  // 描画物が使っている世代の資産(GPU 実体を生かすピン)
 				uint32_t pickingId{ 0 };
 				bool unresolved{ false };
@@ -235,11 +256,11 @@ namespace zen
 			{
 				if (binding.object.IsValid())
 				{
-					_context.update.staticMeshes.removes.push_back(binding.object);
+					_context.commands.Push<u8"StaticMesh.Remove">(&MeshFeature::RemoveStaticMesh, binding.object);
 					_context.objectIds.staticMeshes.Release(binding.object);
-					binding.object = RenderObjectId{};
+					binding.object = StaticMeshObjectId{};
 				}
-				binding.boundMesh = TResourcePtr<ResStaticMesh>{}; // 外す変更を積んだ後に放す
+				binding.boundMesh = TResourcePtr<ResStaticMesh>{}; // 外すコマンドを積んだ後に放す
 			}
 
 			[[nodiscard]] bool IsSelected(const uint64_t componentHandle) const noexcept
@@ -247,19 +268,14 @@ namespace zen
 				return std::find(_selected.begin(), _selected.end(), componentHandle) != _selected.end();
 			}
 
-			/** 選択中の静的メッシュの一覧を、今の値そのものとして積む(差分ではない。適用側が前の一覧と入れ替える)。 */
-			void EmitSelection()
+			void PushTransform(const StaticMeshObjectId object, const Matrix44f& transform)
 			{
-				StaticMeshChanges& update{ _context.update.staticMeshes };
-				update.hasSelection = true;
-				update.selection.clear();
-				for (const uint64_t componentHandle : _selected)
-				{
-					if (const auto it{ _bindings.find(componentHandle) }; it != _bindings.end() && it->second.object.IsValid())
-					{
-						update.selection.push_back(it->second.object);
-					}
-				}
+				_context.commands.Push<u8"StaticMesh.SetTransform">(&MeshFeature::SetStaticMeshTransform, object, transform);
+			}
+
+			void PushSelected(const StaticMeshObjectId object, const bool selected)
+			{
+				_context.commands.Push<u8"StaticMesh.SetSelected">(&MeshFeature::SetStaticMeshSelected, object, selected);
 			}
 
 			[[nodiscard]] static bool IsAffected(const State& binding, const RenderAssetChange& change) noexcept

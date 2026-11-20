@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnCore/Containers/Span.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
@@ -69,6 +70,18 @@ namespace zen
 		Span<const HairStrandGpu> strands{};
 		Span<const HairClusterBoundsGpu> clusters{};
 		float maxRadius{ 0.0f }; // 半径の量子化の基準(m)
+	};
+
+	/**
+	* グルーム 1 つの中身の所有データ(コマンド HairFeature::CreateGroom の引数。資産から写した物を move で渡す)。
+	* 中身は不変: 同じ ID の 2 回目の CreateGroom は無視する。
+	*/
+	struct HairGroomData final
+	{
+		std::vector<HairPackedPoint> points{};
+		std::vector<HairStrandGpu> strands{};
+		std::vector<HairClusterBoundsGpu> clusters{};
+		float maxRadius{ 0.0f };
 	};
 
 	/** インスタンス(グルームを 1 つ、ある変換で置いたもの)。 */
@@ -151,7 +164,26 @@ namespace zen
 		*/
 		void EndFrame();
 
+		/**
+		* **ゲーム側(結線層)の入口**(コマンド。RenderCommandList に `&HairFeature::CreateGroom` などと値を積む)。
+		* 順序は積んだ順で成り立たせる: グルームを作る → それを使うインスタンス、インスタンスを外す → グルームを外す、の順に積む。
+		*  - CreateGroom: その ID のグルームを作る(中身を GPU へ写す)。同じ ID の 2 回目は無視。中身が不正なら枠だけ残し、ログを出す。
+		*  - RemoveGroom: 外す(使っているインスタンスを先に外しておくこと)。
+		*  - SetInstance: その ID のインスタンスを、無ければ groom で作り、あれば desc を置き換える(groom は作る時にだけ使う)。
+		*    グルームが無い / 作れなかった時は作らない(描かない)。
+		*  - RemoveInstance: 外す。
+		* ID → ハンドルの表はこの Feature が持つ。ハンドルの入口(AcquireGroom …)は、描画側の内部とテストの物。
+		*/
+		void CreateGroom(HairGroomObjectId id, HairGroomData data);
+		void RemoveGroom(HairGroomObjectId id);
+		void SetInstance(HairInstanceObjectId id, HairGroomObjectId groom, const HairInstanceDesc& desc);
+		void RemoveInstance(HairInstanceObjectId id);
+		/** コマンドで作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _instanceObjects.Count(); }
+
 	private:
+		RenderObjectTable<HairGroomObjectId, uint32_t> _groomObjects{};       // ID → グルームのハンドル(0 = 中身が不正で作れなかった)
+		RenderObjectTable<HairInstanceObjectId, uint32_t> _instanceObjects{}; // ID → インスタンスのハンドル
 		struct Groom final
 		{
 			bool alive{ false };

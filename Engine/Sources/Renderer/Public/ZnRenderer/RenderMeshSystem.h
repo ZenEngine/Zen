@@ -34,7 +34,7 @@ namespace zen
 	* 寿命(§7-6): 静的メッシュの GPU 実体は、その世代の資産(ゲーム側の ResStaticMesh のインスタンス)と同じだけ生きる。
 	* 再読み込みの新しい世代は新しいキーで別の実体になり、古い世代は、使う側がピンを放して資産が消えた時に Retire で退役する
 	* (再読み込みの間も、古い世代で描き続けられる)。退役した実体は DrainRetired(フレーム末)で破棄する
-	* (in-flight は RHI の遅延破棄が守る)。スキンメッシュは今も Guid 単位の即時回収(InvalidateSkinned)。
+	* (in-flight は RHI の遅延破棄が守る)。スキンメッシュも同じ規則(RetireSkinned)。
 	*/
 	class ZNRENDERER_API RenderMeshSystem final
 	{
@@ -66,23 +66,35 @@ namespace zen
 			const RenderMeshView* data{ nullptr };
 			std::shared_ptr<IMeshPageSource> pageSource{}; // ページ化メッシュの読み出し元(無ければ null)
 		};
-		/** 準備の結果 1 件(ok = GPU 実体ができた。false = 作れなかった / 取り消された)。 */
+		/** スキンメッシュの準備の要求 1 件。data / lods は、要求した側が結果を受け取るまで生かす(同じ約束)。 */
+		struct SkinnedPrepareRequest final
+		{
+			RenderAssetKey key{};
+			const SkinnedRenderMeshView* data{ nullptr };
+			Span<const LoadedSkinnedMeshLod> lods{}; // 離散 LOD(LOD1..。空可)
+		};
+		/** 準備の結果 1 件(ok = GPU 実体ができた。false = 作れなかった / 取り消された)。skinned = スキンメッシュの要求の結果。 */
 		struct PrepareResult final
 		{
 			RenderAssetKey key{};
 			bool ok{ false };
+			bool skinned{ false };
 		};
 
 		/** 準備済みの GPU 実体を引く(作らない)。無ければ nullptr。 */
 		[[nodiscard]] const StaticMeshRenderResource* Find(const RenderAssetKey& key) const noexcept;
 		/** 準備の要求を待ち行列へ積む(描画側の仕事。フレーム駆動側が、公開したフレームパケットの要求をここへ渡す)。 */
 		void EnqueuePreparation(PrepareRequest request);
+		void EnqueueSkinnedPreparation(SkinnedPrepareRequest request);
 		/** 待ち行列の要求を先頭から準備する(BeginFrame が呼ぶ)。maxCount = 1 回に進める件数の上限(0 = 無制限)。 */
 		void ProcessPreparations(uint32_t maxCount);
 		/** 終わった準備の結果を out へ移す(フレーム駆動側が、描画の走っていない時に引き取ってゲーム側へ配る)。 */
 		void TakePreparationResults(std::vector<PrepareResult>& out);
 		/** 待ち行列に残っている要求の数(撮影・ロード画面が「揃った」を判定するのに使う)。 */
-		[[nodiscard]] size_t PendingPreparationCount() const noexcept { return _pendingPreparations.size(); }
+		[[nodiscard]] size_t PendingPreparationCount() const noexcept
+		{
+			return _pendingPreparations.size() + _pendingSkinnedPreparations.size();
+		}
 
 		/** メッシュのページストリーミング(Docs/Design/MeshStreaming.md)。描画フレームの頭に BeginFrame を呼ぶ。 */
 		[[nodiscard]] MeshStreamer& Streamer() noexcept { return *_streamer; }
@@ -107,8 +119,10 @@ namespace zen
 		* 取り消す。true = エントリがあった。同じキーで何度呼んでもよい。
 		*/
 		bool Retire(const RenderAssetKey& key);
-		/** スキンメッシュの全世代を retire する(reload の即時回収)。静的メッシュには触れない。true = エントリがあった。 */
+		/** スキンメッシュの全世代を retire する(Guid 単位の即時回収。テスト・ツール用)。静的メッシュには触れない。true = エントリがあった。 */
 		bool InvalidateSkinned(const Guid& id);
+		/** スキンメッシュの 1 世代を retire する(その世代の資産がゲーム側で消えた)。その世代の準備待ちの要求は取り消す。 */
+		bool RetireSkinned(const RenderAssetKey& key);
 
 		/** retire 済み GPU 実体の実破棄(フレーム末。複数シーンの bridge が呼んでも安全=2 回目以降は空)。 */
 		void DrainRetired();
@@ -196,6 +210,7 @@ namespace zen
 		std::unique_ptr<MeshStreamer> _streamer{};
 		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedPaged{}; // 登録に失敗したページ化メッシュ(繰り返さない)
 		std::vector<PrepareRequest> _pendingPreparations{};  // 準備待ち(到着順)
+		std::vector<SkinnedPrepareRequest> _pendingSkinnedPreparations{}; // スキンメッシュの準備待ち(到着順。静的メッシュの後に処理する)
 		std::vector<PrepareResult> _preparationResults{};    // 終わった準備(TakePreparationResults が引き取るまで)
 	};
 }

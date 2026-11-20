@@ -294,6 +294,8 @@ namespace zen
 
 	void UiRenderer::OnWindowResized(PlatformBaseWindow& window, uint32_t newWidth, uint32_t newHeight)
 	{
+		// スワップチェーンの作り直し = 描画側の所有物の寿命操作(描画の連鎖が、この窓へ描き終えてから)。
+		const RenderSceneBarrierScope barrier{};
 		for (const auto& [uiWindow, swapChain] : _windowToViewport)
 		{
 			if (uiWindow->GetPlatformWindow() != &window)
@@ -312,6 +314,8 @@ namespace zen
 
 	void UiRenderer::CreateViewport(UiWindow& window)
 	{
+		// 窓の一覧とスワップチェーンの表は描画の連鎖が読む = 追加は寿命操作(描画の連鎖が終わってから)。
+		const RenderSceneBarrierScope barrier{};
 		// 冪等: 再表示(Hide→Show)で二重生成しない(swapchain は窓の寿命で 1 個)。
 		if (_windowToViewport.contains(&window))
 		{
@@ -495,22 +499,7 @@ namespace zen
 		{
 			DrawWindow_RenderThread(iter->second.get(), *window);
 
-			// ImGuiが望むカーソル形状をHALウィンドウへ反映する(フレーム構築後に有効)。
-			// ImGui がマウスを捕らえていない(=通常の矢印)ときはゲームUI(UiSystem)の要求を使う。
-			const auto imguiIt{ _windowImGui.find(window) };
-			if (window == _overlayWindow && imguiIt != _windowImGui.end())
-			{
-				const ImGuiContextScope scope{ imguiIt->second.context };
-				if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
-				{
-					CursorShape shape{ ToCursorShape(ImGui::GetMouseCursor()) };
-					if (shape == CursorShape::Arrow && !ImGui::GetIO().WantCaptureMouse && _gameUiCursorProvider != nullptr)
-					{
-						shape = _gameUiCursorProvider();
-					}
-					platformWindow->SetCursorShape(shape);
-				}
-			}
+			// カーソル形状は UI の構築の後段(BuildWindowUi = ゲーム側)が決める。ここ(描画)は ImGui の状態を読まない。
 		}
 	}
 
@@ -720,10 +709,25 @@ namespace zen
 			ZEN_LOG(LogScreenshot, Error, u8"スクリーンショット: readback バッファに CPU アドレスがありません");
 		}
 
-		// 上位(エディタへのトーストなど)へ知らせる。設定されていなければ何もしない。
+		// 上位(エディタへのトーストなど)へ知らせる分を積む。知らせるのはゲーム側(DeliverScreenshotNotifications):
+		// ここは描画の連鎖の中で、sim と描画を重ねるモードでは別のスレッドなので、ゲーム側の受け手を直接呼ばない。
+		_screenshotCompletions.push_back(ScreenshotCompletion{ String{ StringView{ outPath.c_str() } }, width, height, wroteFile });
+	}
+
+	void UiRenderer::DeliverScreenshotNotifications()
+	{
+		if (_screenshotCompletions.empty())
+		{
+			return;
+		}
+		std::vector<ScreenshotCompletion> completions{};
+		completions.swap(_screenshotCompletions);
 		if (g_screenshotNotifier != nullptr)
 		{
-			g_screenshotNotifier(g_screenshotNotifierUser, StringView{ outPath.c_str() }, width, height, wroteFile);
+			for (const ScreenshotCompletion& completion : completions)
+			{
+				g_screenshotNotifier(g_screenshotNotifierUser, completion.path.ToView(), completion.width, completion.height, completion.wroteFile);
+			}
 		}
 	}
 
@@ -814,6 +818,94 @@ namespace zen
 		return output;
 	}
 
+	void UiRenderer::BuildImGuiContents(WindowImGui& windowImGui, const bool overlay, const uint32_t width, const uint32_t height)
+	{
+		// ImGui の UI 構築(コンソールの実行を含む)= ゲーム側の処理。呼び手が、この窓のコンテキストをカレントにして NewFrame を済ませている。
+		if (overlay)
+		{
+			if (g_cvarStatsFps.Get())
+			{
+				DrawStatsOverlay(*_profiler, width, height, g_cvarStatsGpu.Get(),
+					reinterpret_cast<const char*>(g_cvarStatsGpuFilter.Get().c_str()));
+			}
+			if (g_cvarShowDemo.Get())
+			{
+				ImGui::ShowDemoWindow();
+			}
+			if (g_consoleMode != ConsoleDisplayMode::Closed)
+			{
+				bool consoleOpen{ true };
+				_console->Draw(&consoleOpen, g_consoleMode == ConsoleDisplayMode::DrawerTop);
+				if (!consoleOpen)
+				{
+					g_consoleMode = ConsoleDisplayMode::Closed;
+				}
+			}
+			// RenderGraph デバッグパネル(前フレームの Compile スナップショットを表示。今フレームのグラフは
+			// この時点でまだ構築されていない)。ウィンドウは遅延生成(非表示時はメモリも持たない)。
+			if (g_renderGraphDebugOpen)
+			{
+				if (_renderGraphDebug == nullptr)
+				{
+					_renderGraphDebug = std::make_unique<RenderGraphDebugWindow>();
+				}
+				_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
+			}
+			if (_imguiOverlayDraw != nullptr)
+			{
+				_imguiOverlayDraw();
+			}
+		}
+
+		// この窓固有の描画フック(プレビュー窓の統計オーバーレイ等)。overlay 窓にも設定できる。
+		// ここが将来の ImGui プラグインの拡張点になる(UiRenderer は何を描くかを知らない)。
+		if (windowImGui.draw != nullptr)
+		{
+			// コンテキストを渡す(受け側の DLL が自分の GImGui へ束ねるため。上記ヘッダの注記参照)。
+			windowImGui.draw(windowImGui.context, windowImGui.drawUser);
+		}
+	}
+
+	void UiRenderer::BuildWindowUi(UiWindow* const window)
+	{
+		const auto viewportIt{ _windowToViewport.find(window) };
+		const auto imguiIt{ _windowImGui.find(window) };
+		if (viewportIt == _windowToViewport.end() || imguiIt == _windowImGui.end())
+		{
+			return; // 描けない窓 / ImGui を持たない窓
+		}
+		rhi::SwapChain* const swapChain{ viewportIt->second.get() };
+		if (!swapChain->IsDrawable())
+		{
+			return; // 最小化など(描画側も、この窓は描かない)
+		}
+		WindowImGui& windowImGui{ imguiIt->second };
+		const rhi::TextureDesc& backBufferDesc{ _device->GetTextureDesc(swapChain->GetCurrentBackBuffer()) };
+		const bool overlay{ window == _overlayWindow };
+		const ImGuiContextScope scope{ windowImGui.context };
+		{
+			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
+			windowImGui.renderer->NewFrame(backBufferDesc.width, backBufferDesc.height);
+		}
+		BuildImGuiContents(windowImGui, overlay, backBufferDesc.width, backBufferDesc.height);
+		// フレームの確定 + 動的フォントテクスチャの生成 / 更新(描画の連鎖を蹴る前 = 描画は走っていない)。
+		windowImGui.renderer->PrepareRender();
+		windowImGui.prebuilt = true;
+		// カーソル形状(DrawWindow の後段と同じ。構築が済んだ後に有効)。
+		if (overlay)
+		{
+			if (PlatformBaseWindow* platformWindow{ window->GetPlatformWindow() })
+			{
+				CursorShape shape{ ToCursorShape(ImGui::GetMouseCursor()) };
+				if (shape == CursorShape::Arrow && !ImGui::GetIO().WantCaptureMouse && _gameUiCursorProvider != nullptr)
+				{
+					shape = _gameUiCursorProvider();
+				}
+				platformWindow->SetCursorShape(shape);
+			}
+		}
+	}
+
 	void UiRenderer::
 		DrawWindow_RenderThread(rhi::SwapChain* swapChain, UiWindow& window)
 	{
@@ -866,56 +958,18 @@ namespace zen
 		// **グラフの Compile/Execute より前に閉じる**こと: 記録ラムダで走る UiBatchRenderer が
 		// カレントからフォントアトラスを引くので、スコープを跨がせるとプレビュー窓の
 		// アトラスを読んでしまう(ImGuiRenderer::Render 自身はカレントに依存しない)。
+		// ゲーム側が先に構築を済ませている窓(BuildWindowUi。sim と描画を重ねるモード)は、ここでは構築しない:
+		// draw data は確定済みで、記録は ImGuiRenderer::Render がそれを読むだけ(カレントコンテキストに依存しない)。
+		const bool uiPrebuilt{ windowImGui != nullptr && windowImGui->prebuilt };
 		std::optional<ImGuiContextScope> imguiScope{};
-		if (windowImGui != nullptr)
+		if (windowImGui != nullptr && !uiPrebuilt)
 		{
 			imguiScope.emplace(windowImGui->context);
-			ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
-			windowImGui->renderer->NewFrame(backBufferDesc.width, backBufferDesc.height);
-		}
-
-		if (overlay)
-		{
-			if (g_cvarStatsFps.Get())
 			{
-				DrawStatsOverlay(*_profiler, backBufferDesc.width, backBufferDesc.height, g_cvarStatsGpu.Get(),
-					reinterpret_cast<const char*>(g_cvarStatsGpuFilter.Get().c_str()));
+				ZEN_PROFILE_ZONE_NAMED("ImGui::NewFrame");
+				windowImGui->renderer->NewFrame(backBufferDesc.width, backBufferDesc.height);
 			}
-			if (g_cvarShowDemo.Get())
-			{
-				ImGui::ShowDemoWindow();
-			}
-			if (g_consoleMode != ConsoleDisplayMode::Closed)
-			{
-				bool consoleOpen{ true };
-				_console->Draw(&consoleOpen, g_consoleMode == ConsoleDisplayMode::DrawerTop);
-				if (!consoleOpen)
-				{
-					g_consoleMode = ConsoleDisplayMode::Closed;
-				}
-			}
-			// RenderGraph デバッグパネル(前フレームの Compile スナップショットを表示。今フレームのグラフは
-			// この時点でまだ構築されていない)。ウィンドウは遅延生成(非表示時はメモリも持たない)。
-			if (g_renderGraphDebugOpen)
-			{
-				if (_renderGraphDebug == nullptr)
-				{
-					_renderGraphDebug = std::make_unique<RenderGraphDebugWindow>();
-				}
-				_renderGraphDebug->Draw(&g_renderGraphDebugOpen);
-			}
-			if (_imguiOverlayDraw != nullptr)
-			{
-				_imguiOverlayDraw();
-			}
-		}
-
-		// この窓固有の描画フック(プレビュー窓の統計オーバーレイ等)。overlay 窓にも設定できる。
-		// ここが将来の ImGui プラグインの拡張点になる(UiRenderer は何を描くかを知らない)。
-		if (windowImGui != nullptr && windowImGui->draw != nullptr)
-		{
-			// コンテキストを渡す(受け側の DLL が自分の GImGui へ束ねるため。上記ヘッダの注記参照)。
-			windowImGui->draw(windowImGui->context, windowImGui->drawUser);
+			BuildImGuiContents(*windowImGui, overlay, backBufferDesc.width, backBufferDesc.height);
 		}
 
 		// ここから Execute までが「描画がシーンを読む区間」(RenderViewport の収集〜並列記録)。ゲーム側
@@ -1135,9 +1189,13 @@ namespace zen
 		// ImGui のフレーム確定+動的フォントテクスチャの生成/更新(単一スレッド=構築時)。
 		// GameUi/ImGui 両パスの記録ラムダは描画のみになる(並列記録ワーカーからの
 		// CreateTexture/Submit はデバイスのスレッディング契約違反=間欠クラッシュの原因だった)。
-		if (windowImGui != nullptr)
+		if (windowImGui != nullptr && !uiPrebuilt)
 		{
 			windowImGui->renderer->PrepareRender();
+		}
+		if (windowImGui != nullptr)
+		{
+			windowImGui->prebuilt = false; // 先に構築した分は、このフレームで使った
 		}
 		// ここでカレントを戻す。以降(グラフ構築の残り・Compile・Execute)はカレントに依存しない
 		// 実装であること。ImGuiRenderer::Render は PrepareRender が掴んだ draw data だけを見る。

@@ -312,7 +312,7 @@ miss = ["$lines = Get-Content $log -Encoding UTF8", "# Get-Content には -Encod
 
 [[rule]]
 id = "render-integration-no-feature-handle-api"
-message = "結線層から Feature のハンドルの入口(AcquireMesh / SetMesh / ReleaseMesh / AcquireLight …)を呼ばない。RenderSceneUpdate の節に状態と外す ID を積む(適用は RenderScene::ApplyUpdate → 各 Feature の ApplyChanges)(RenderThread_WorldPartition_FastGeo_Review.md §7-6)"
+message = "結線層から Feature のハンドルの入口(AcquireMesh / SetMesh / ReleaseMesh / AcquireLight …)を呼ばない。コマンドを積む: context.commands.Push<u8\"名前\">(&Feature::Method, 値...)(全種類。RenderThread_WorldPartition_FastGeo_Review.md §7-7)"
 extensions = [".h", ".cpp"]
 paths = ["Engine/Sources/RenderIntegration/**"]
 view = "code"
@@ -325,12 +325,36 @@ hit = [
     "_context.scene.GetMeshFeature().ClearSelection();",
 ]
 miss = [
-    "_context.update.staticMeshes.states.push_back(std::move(meshState));",
-    "meshState.randomSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw);",
+    "_context.commands.Push<u8\"StaticMesh.Remove\">(&MeshFeature::RemoveStaticMesh, binding.object);",
+    "_context.commands.Push<u8\"PointLight.Set\">(&PointLightFeature::Set, id, record, castShadows);",
+    "binding.pickingId, MeshFeature::InstanceRandomSeedFrom(state.entityRaw));",
     "for (const MeshInstance& instance : scene.GetMeshFeature().Instances())",
     "render.Scene().GetMeshFeature().SetTaskSystem(_taskSystem.get());",
     "// GetMeshFeature().AcquireMesh は呼ばない",
     "_context.objectIds.staticMeshes.Release(binding.object);",
+]
+
+[[rule]]
+id = "render-binder-no-feature-access"
+message = "部品の結線(Binders/)は描画側の Feature を引かない(空・霧・プローブ・デカール・ポストプロセス・海・地形・川・道路・髪・エフェクト・植生・風)。コマンドを積む: context.commands.Push<u8\"名前\">(&Feature::Method, 値...)(RenderThread_WorldPartition_FastGeo_Review.md §7-7)"
+extensions = [".h", ".cpp"]
+paths = ["Engine/Sources/RenderIntegration/Private/Binders/**"]
+view = "code"
+pattern = 'Get(?:SkyAtmosphere|SkyLight|VolumetricClouds|VolumetricFog|ReflectionProbe|Decal|PostProcessVolume|Ocean|Terrain|River|SplineMesh|Hair|Effect|Foliage)Feature\(\)|\bGetMeshletScene\(\)|\.\s*SetWindSettings\s*\('
+hit = [
+    ", _feature{ context.scene.GetDecalFeature() }",
+    "_context.scene.GetFoliageFeature().Release(_meshletScene, binding.scatter);",
+    ", _meshletScene{ context.scene.GetMeshletScene() }",
+    "_scene.SetWindSettings(settings);",
+    "explicit PostProcessVolumeRenderBinder(const RenderBindContext& context) : _feature{ context.scene.GetPostProcessVolumeFeature() } {}",
+]
+miss = [
+    "_context.commands.Push<u8\"Decal.Set\">(&DecalFeature::SetDecal, binding.decal, desc);",
+    "_context.commands.Push<u8\"Scene.SetWindSettings\">(&RenderScene::SetWindSettings, settings);",
+    "ReleaseFoliageScatter(_context, binding.scatter);",
+    "PushRenderObjectSelected<u8\"Ocean.SetSelected\">(_context, ocean, selected, &OceanFeature::SetOceanSelected);",
+    "RiverFeature::FlowBakeSettings(), depth - drop) };",
+    "// GetOceanFeature() は呼ばない",
 ]
 
 # ---- 文字コード(既知のテキスト拡張子)-------------------------------------------------------------------------------------

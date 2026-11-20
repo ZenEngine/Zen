@@ -1,10 +1,11 @@
 // 局所ボリューム系(FogVolume / ReflectionProbe / Decal)の binder。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 同期点では「今の状態」と外す ID を
+// コマンドで積むだけ。描画シーンへ書くのは各 Feature の Set / Remove のメソッド。持つのは描画物の ID。
 #include "BinderCommon.h"
-#include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/VolumetricFogFeature.h>
+#include <ZnRenderer/DecalFeature.h>           // コマンドの宛先(メソッドのポインタを積むだけ。呼ばない)
 #include <ZnRenderer/ReflectionProbeFeature.h>
-#include <ZnRenderer/DecalFeature.h>
+#include <ZnRenderer/VolumetricFogFeature.h>
+#include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnEngine/Components/FogVolumeComponent.h>
 #include <ZnEngine/Components/ReflectionProbeComponent.h>
 #include <ZnEngine/Components/DecalComponent.h>
@@ -25,7 +26,7 @@ namespace zen
 		{
 		public:
 			explicit FogVolumeRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetVolumetricFogFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -57,19 +58,13 @@ namespace zen
 				desc.albedo[2] = component.AlbedoB();
 				desc.falloff = component.Falloff() / maxScale;
 
-				uint32_t& volume{ _bindings[componentHandle] };
-				if (volume == 0)
+				FogVolumeObjectId& volume{ _bindings[componentHandle] };
+				if (!volume.IsValid())
 				{
-					volume = _feature.AcquireVolume(desc);
-					if (volume == 0)
-					{
-						ZEN_LOG(LogRenderSceneBinder, Warning, u8"FogVolume の上限(16)を超えました。無視します");
-					}
+					volume = _context.objectIds.fogVolumes.Allocate();
 				}
-				else
-				{
-					_feature.UpdateVolume(volume, desc);
-				}
+				// 上限(16)を超えた分は適用側が警告して描かない(コマンドが来るたびに取り直しを試す)。
+				_context.commands.Push<u8"FogVolume.Set">(&VolumetricFogFeature::SetFogVolume, volume, desc);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -77,30 +72,30 @@ namespace zen
 			{
 				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
-					_feature.ReleaseVolume(it->second);
+					ReleaseRenderObject<u8"FogVolume.Remove">(_context, it->second, &VolumetricFogFeature::RemoveFogVolume, _context.objectIds.fogVolumes);
 					_bindings.erase(it);
 				}
 			}
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentHandle, volume] : _bindings)
+				for (auto& [componentHandle, volume] : _bindings)
 				{
-					_feature.ReleaseVolume(volume);
+					ReleaseRenderObject<u8"FogVolume.Remove">(_context, volume, &VolumetricFogFeature::RemoveFogVolume, _context.objectIds.fogVolumes);
 				}
 				_bindings.clear();
 			}
 
 		private:
-			VolumetricFogFeature& _feature;
-			std::unordered_map<uint64_t, uint32_t> _bindings{}; // ComponentHandle → 局所ボリューム id(0 = 未取得)
+			const RenderBindContext& _context;
+			std::unordered_map<uint64_t, FogVolumeObjectId> _bindings{}; // ComponentHandle → 描画物の ID
 		};
 
 		class ReflectionProbeRenderBinder final : public IComponentRenderBinder
 		{
 		public:
 			explicit ReflectionProbeRenderBinder(const RenderBindContext& context)
-				: _feature{ context.scene.GetReflectionProbeFeature() }
+				: _context{ context }
 			{
 			}
 
@@ -134,14 +129,15 @@ namespace zen
 				if (found == _bindings.end())
 				{
 					State& binding{ _bindings[componentHandle] };
-					binding.probe = _feature.AcquireProbe(desc); // 上限超過は無効ハンドル(以後 no-op)
+					binding.probe = _context.objectIds.reflectionProbes.Allocate(); // 上限超過は適用側で無効ハンドルになる(以後 no-op)
 					binding.capturePoint = capturePoint;
+					_context.commands.Push<u8"ReflectionProbe.Set">(&ReflectionProbeFeature::SetProbe, binding.probe, desc, false);
 					return ComponentSyncResult::Tracked;
 				}
 				State& binding{ found->second };
 				const Vector3f delta{ capturePoint - binding.capturePoint };
 				const bool moved{ delta.LengthSquared() > 1e-6f };
-				_feature.UpdateProbe(binding.probe, desc, /*requestCapture*/ moved);
+				_context.commands.Push<u8"ReflectionProbe.Set">(&ReflectionProbeFeature::SetProbe, binding.probe, desc, /*requestCapture*/ moved);
 				binding.capturePoint = capturePoint;
 				return ComponentSyncResult::Tracked;
 			}
@@ -150,16 +146,18 @@ namespace zen
 			{
 				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
-					_feature.ReleaseProbe(it->second.probe);
+					ReleaseRenderObject<u8"ReflectionProbe.Remove">(_context, it->second.probe, &ReflectionProbeFeature::RemoveProbe,
+						_context.objectIds.reflectionProbes);
 					_bindings.erase(it);
 				}
 			}
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_feature.ReleaseProbe(binding.probe);
+					ReleaseRenderObject<u8"ReflectionProbe.Remove">(_context, binding.probe, &ReflectionProbeFeature::RemoveProbe,
+						_context.objectIds.reflectionProbes);
 				}
 				_bindings.clear();
 			}
@@ -167,11 +165,11 @@ namespace zen
 		private:
 			struct State final
 			{
-				ReflectionProbeHandle probe{};
+				ReflectionProbeObjectId probe{};
 				Vector3f capturePoint{}; // 直近のキャプチャ点(移動検出=再キャプチャ判定用)
 			};
 
-			ReflectionProbeFeature& _feature;
+			const RenderBindContext& _context;
 			std::unordered_map<uint64_t, State> _bindings{};
 		};
 
@@ -180,7 +178,6 @@ namespace zen
 		public:
 			explicit DecalRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetDecalFeature() }
 			{
 			}
 
@@ -217,7 +214,7 @@ namespace zen
 				desc.instanceSeed = MeshFeature::InstanceRandomSeedFrom(state.entityRaw); // メッシュと同じ規則
 
 				// ---- デカールのマテリアル(Blend Mode = Decal。Docs/Design/Decal.md)。未設定・未 Ready・Decal 以外 = 描かない
-				//      (PSO 無効のまま = DecalFeature が並べない)。staleness 規則はメッシュ・海と同じ(正本を引き、差し替わったら書き戻す。
+				//      (PSO 無効のまま = 描画側が並べない)。staleness 規則はメッシュ・海と同じ(正本を引き、差し替わったら書き戻す。
 				//      未ロードは Ready 通知で再同期。ロードの要求はルート側の責務)。
 				if (binding.materialId.IsValid())
 				{
@@ -250,14 +247,11 @@ namespace zen
 					}
 				}
 
-				if (binding.decal == DecalHandle{})
+				if (!binding.decal.IsValid())
 				{
-					binding.decal = _feature.AcquireDecal(desc);
+					binding.decal = _context.objectIds.decals.Allocate();
 				}
-				else
-				{
-					_feature.UpdateDecal(binding.decal, desc);
-				}
+				_context.commands.Push<u8"Decal.Set">(&DecalFeature::SetDecal, binding.decal, desc);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -265,16 +259,16 @@ namespace zen
 			{
 				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
 				{
-					_feature.ReleaseDecal(it->second.decal);
+					ReleaseRenderObject<u8"Decal.Remove">(_context, it->second.decal, &DecalFeature::RemoveDecal, _context.objectIds.decals);
 					_bindings.erase(it);
 				}
 			}
 
 			void ReleaseAll() override
 			{
-				for (const auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_feature.ReleaseDecal(binding.decal);
+					ReleaseRenderObject<u8"Decal.Remove">(_context, binding.decal, &DecalFeature::RemoveDecal, _context.objectIds.decals);
 				}
 				_bindings.clear();
 			}
@@ -308,14 +302,13 @@ namespace zen
 		private:
 			struct State final
 			{
-				DecalHandle decal{};
+				DecalObjectId decal{};
 				bool unresolved{ false };
 				uint64_t entityRaw{ 0 };
 				Guid materialId{};
 			};
 
 			const RenderBindContext& _context;
-			DecalFeature& _feature;
 			ResourceId _nonDecalWarned{}; // Decal でないマテリアルの警告を出した material id(1 回だけ)
 			std::unordered_map<uint64_t, State> _bindings{};
 		};

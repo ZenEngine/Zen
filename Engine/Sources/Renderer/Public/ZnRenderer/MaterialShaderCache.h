@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace zen
 {
@@ -146,7 +148,40 @@ namespace zen
 		*/
 		[[nodiscard]] rhi::PipelineHandle GetOrCreateShadowReceiverMark(std::string_view sourceHash, Span<const std::byte> vsBytecode);
 
+		//------------------------------------------------------------------
+		// PSO の生成を同期点の外へ出す(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 3a)。
+		// 結線層は同期点の中で「このマテリアルが使う PSO は揃っているか」を確かめ(Begin / EndDeferredCreation の間に
+		// GetOrCreate を呼ぶ)、無い物は生成の要求だけを積む。作るのは描画フレームの頭(ProcessDeferredCreations)。
+		//------------------------------------------------------------------
+
+		/**
+		* 以後の GetOrCreate / GetOrCreateShadowReceiverMark は、キャッシュに無い PSO を**作らない**: 生成の要求を積んで
+		* (シェーダのバイト列は写しを持つ = 呼び手は直後にバイト列を捨ててよい。同じ PSO の要求は 1 回だけ)無効なハンドルを返す。
+		* キャッシュにある物・既定へ倒す物は今までどおり返す。EndDeferredCreation までの間だけ有効。
+		*/
+		void BeginDeferredCreation() noexcept;
+		/** Begin からの間に「まだ無い(要求中)」だった PSO の数を返して、普通の動作へ戻す。0 = 全部揃っている。 */
+		[[nodiscard]] uint32_t EndDeferredCreation() noexcept;
+		/** 積まれた要求を先頭から作る(描画フレームの頭)。maxCount = 1 回に作る数の上限(0 = 無制限)。作れなかった物は覚えて頼み直さない。 */
+		void ProcessDeferredCreations(uint32_t maxCount);
+		/** r.AssetPrep.MaxPipelinesPerFrame を上限にして ProcessDeferredCreations を呼ぶ(RenderSystem::BeginRenderFrame が呼ぶ)。 */
+		void BeginFrame();
+		/** まだ作っていない要求の数(撮影・ロード画面が「揃った」を判定するのに使う)。 */
+		[[nodiscard]] size_t PendingDeferredCreationCount() const noexcept { return _deferredQueue.size(); }
+		/** ProcessDeferredCreations が要求を 1 つでも片付けるたびに進む番号(待っている側が「何か進んだ」を知る)。 */
+		[[nodiscard]] uint64_t DeferredCreationSerial() const noexcept { return _deferredSerial; }
+
+		/**
+		* GetOrCreate / GetOrCreateShadowReceiverMark に使った時間の累計(秒)と、新しく作った PSO の数の累計。
+		* 計測用(同期点の内訳 = stats.SyncPoint が、前後の差を取る)。キャッシュに当たった呼び出しの時間も含む(小さい)。
+		*/
+		[[nodiscard]] double LookupSeconds() const noexcept { return _lookupSeconds; }
+		[[nodiscard]] uint64_t CreatedPipelineCount() const noexcept { return _createdPipelines; }
+
 	private:
+		double _lookupSeconds{ 0.0 };     // LookupSeconds
+		uint64_t _createdPipelines{ 0 };  // CreatedPipelineCount
+
 		/** PSO キー(ソースハッシュ × 頂点経路 × 鏡映 winding)。 */
 		struct PipelineKey final
 		{
@@ -182,6 +217,27 @@ namespace zen
 		// のみ有効、他は無効のまま(DefaultPipeline が base へフォールバック)。
 		rhi::PipelineHandle _defaultMirroredPipelines[static_cast<size_t>(MaterialVertexPath::Count)]{};
 		std::unordered_map<PipelineKey, rhi::PipelineHandle, PipelineKeyHash> _pipelines{};
+
+		/** 生成の要求 1 件(シェーダのバイト列は写し)。 */
+		struct DeferredCreation final
+		{
+			PipelineKey key{};
+			bool receiverMark{ false };      // GetOrCreateShadowReceiverMark の PSO(PS はエンジン共有)
+			std::vector<std::byte> ps{};
+			std::vector<std::byte> vs{};
+		};
+		/** キーの PSO を作ってキャッシュへ入れる(GetOrCreate の生成部分。失敗は無効を返し、キャッシュしない)。 */
+		[[nodiscard]] rhi::PipelineHandle CreateAndCache(const PipelineKey& key, Span<const std::byte> psBytecode, Span<const std::byte> vsBytecode);
+		[[nodiscard]] rhi::PipelineHandle CreateAndCacheReceiverMark(const PipelineKey& key, Span<const std::byte> vsBytecode);
+		/** 要求を積む(同じキーは 1 回だけ)。 */
+		void QueueDeferredCreation(const PipelineKey& key, bool receiverMark, Span<const std::byte> psBytecode, Span<const std::byte> vsBytecode);
+
+		bool _deferCreation{ false };
+		uint32_t _deferredMisses{ 0 };
+		uint64_t _deferredSerial{ 0 };
+		std::vector<DeferredCreation> _deferredQueue{};                            // 到着順
+		std::unordered_set<PipelineKey, PipelineKeyHash> _deferredQueued{};        // 待ち行列にあるキー(重複の要求を積まない)
+		std::unordered_set<PipelineKey, PipelineKeyHash> _deferredFailed{};        // 作れなかったキー(頼み直さない)
 		bool _warnedStaleResolve{ false }; // 古い cook(リゾルブがピクセルシェーダ)の警告は 1 回だけ
 	};
 }

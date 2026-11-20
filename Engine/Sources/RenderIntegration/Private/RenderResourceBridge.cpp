@@ -24,9 +24,25 @@
 #include <ZnRenderer/TerrainFeature.h>
 #include <ZnRenderer/RenderMeshSystem.h>
 #include <ZnRenderer/RenderTextureSystem.h>
+#include <ZnRenderer/RenderSceneWriteGate.h> // 基準 1 の計数(§7-7 の段 B0)
 
 namespace zen
 {
+	namespace
+	{
+		/** 関数を抜ける時に、経過時間と回数を累計へ足す(計測用)。 */
+		struct ResolveTimer final
+		{
+			ResolveTimer(double& seconds, uint64_t& calls) noexcept : _seconds{ seconds } { ++calls; }
+			~ResolveTimer() { _seconds += _start.ElapsedAsSeconds(); }
+			ResolveTimer(const ResolveTimer&) = delete;
+			ResolveTimer& operator=(const ResolveTimer&) = delete;
+
+			double& _seconds;
+			PlatformInstant _start{ PlatformInstant::Now() };
+		};
+	}
+
 	namespace
 	{
 		ZEN_DEFINE_LOG_CATEGORY_STATIC(LogRenderResourceBridge, Info, All);
@@ -56,6 +72,7 @@ namespace zen
 
 	void RenderResourceBridge::ReleaseTerrainHolders(const TerrainRenderResource& terrain)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ReleaseTerrainHolders");
 		// 旧実体は描画フレーム末尾(RenderSystem::EndRenderFrame の DrainRetired)で破棄される。それより前に、生ポインタを持つ全保持者から外す
 		// (インスタンスは handle を残して terrain=null になり、binder の再同期が新世代で Acquire し直す)。
 		_scene.GetTerrainFeature().ReleaseAllFor(terrain);
@@ -74,6 +91,8 @@ namespace zen
 
 	const StaticMeshRenderResource* RenderResourceBridge::ResolveMesh(const ResStaticMesh& mesh)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveMesh");
+		const ResolveTimer timer{ _resolveCost.meshSeconds, _resolveCost.meshCalls };
 		const RenderMeshView* data{ mesh.MeshData() };
 		if (data == nullptr || !data->hasRenderData)
 		{
@@ -108,6 +127,7 @@ namespace zen
 
 	const StaticMeshRenderResource* RenderResourceBridge::FindOrRequestMesh(const ResStaticMesh& mesh)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindOrRequestMesh");
 		if (_meshPreparation == MeshPreparation::Immediate)
 		{
 			return ResolveMesh(mesh); // その場で作る(プレビュー・テスト・ツール)
@@ -155,6 +175,7 @@ namespace zen
 
 	RenderResourceBridge::MeshReadiness RenderResourceBridge::RequestMesh(const ResStaticMesh& mesh)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::RequestMesh");
 		if (FindOrRequestMesh(mesh) != nullptr)
 		{
 			return MeshReadiness::Ready;
@@ -184,30 +205,107 @@ namespace zen
 		_pendingMeshRetires.push_back(key);
 	}
 
-	bool RenderResourceBridge::TakePendingMeshRetires(std::vector<RenderAssetKey>& out)
+	void RenderResourceBridge::QueueSkinnedMeshRetire(const RenderAssetKey& key)
 	{
-		if (_pendingMeshRetires.empty())
+		_failedMeshPreparations.erase(key);
+		_pendingSkinnedMeshRetires.push_back(key);
+	}
+
+	bool RenderResourceBridge::TakePendingMeshRetires(std::vector<RenderAssetKey>& out, std::vector<RenderAssetKey>& outSkinned)
+	{
+		if (_pendingMeshRetires.empty() && _pendingSkinnedMeshRetires.empty())
 		{
 			return false;
 		}
 		out.insert(out.end(), _pendingMeshRetires.begin(), _pendingMeshRetires.end());
 		_pendingMeshRetires.clear();
+		outSkinned.insert(outSkinned.end(), _pendingSkinnedMeshRetires.begin(), _pendingSkinnedMeshRetires.end());
+		_pendingSkinnedMeshRetires.clear();
 		return true;
 	}
 
 	void RenderResourceBridge::ApplyPendingMeshRetires()
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ApplyPendingMeshRetires");
 		for (const RenderAssetKey& key : _pendingMeshRetires)
 		{
 			(void)_renderMeshes.Retire(key);
 		}
 		_pendingMeshRetires.clear();
+		for (const RenderAssetKey& key : _pendingSkinnedMeshRetires)
+		{
+			(void)_renderMeshes.RetireSkinned(key);
+		}
+		_pendingSkinnedMeshRetires.clear();
 	}
 
-	void RenderResourceBridge::CompleteMeshPreparations(const Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady)
+	const SkinnedMeshRenderResource* RenderResourceBridge::FindOrRequestSkinnedMesh(const ResSkinnedMesh& mesh)
+	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindOrRequestSkinnedMesh");
+		if (_meshPreparation == MeshPreparation::Immediate)
+		{
+			return ResolveSkinnedMesh(mesh); // その場で作る(プレビュー・テスト・ツール)
+		}
+		const ResolveTimer timer{ _resolveCost.meshSeconds, _resolveCost.meshCalls };
+		const RenderAssetKey key{ mesh.SourceGuid(), mesh.Generation() };
+		if (const SkinnedMeshRenderResource* const resource{ _renderMeshes.FindSkinned(key) })
+		{
+			return resource;
+		}
+		if (_preparingSkinnedMeshes.contains(key) || _failedMeshPreparations.contains(key))
+		{
+			return nullptr; // 要求済み・結果待ち / この世代は準備に失敗した(頼み直さない)
+		}
+		const SkinnedRenderMeshView* const data{ mesh.MeshData() };
+		if (data == nullptr)
+		{
+			return nullptr; // 描画データなし(ResolveSkinnedMesh と同じ判定)
+		}
+		RenderMeshSystem::SkinnedPrepareRequest request{};
+		request.key = key;
+		request.data = data;
+		request.lods = mesh.Lods();
+		_pendingSkinnedMeshRequests.push_back(request);
+		_preparingSkinnedMeshes.emplace(key, TResourcePtr<ResSkinnedMesh>{ &mesh }); // 結果が返るまで資産を生かす
+		return nullptr;
+	}
+
+	bool RenderResourceBridge::TakePendingSkinnedMeshPreparations(std::vector<RenderMeshSystem::SkinnedPrepareRequest>& out)
+	{
+		if (_pendingSkinnedMeshRequests.empty())
+		{
+			return false;
+		}
+		out.insert(out.end(), _pendingSkinnedMeshRequests.begin(), _pendingSkinnedMeshRequests.end());
+		_pendingSkinnedMeshRequests.clear();
+		return true;
+	}
+
+	void RenderResourceBridge::CompleteMeshPreparations(const Span<const RenderMeshSystem::PrepareResult> results,
+		std::vector<Guid>& outReady, std::vector<Guid>& outSkinnedReady)
 	{
 		for (const RenderMeshSystem::PrepareResult& result : results)
 		{
+			if (result.skinned)
+			{
+				const auto it{ _preparingSkinnedMeshes.find(result.key) };
+				if (it == _preparingSkinnedMeshes.end())
+				{
+					continue; // 自分が頼んだ物ではない
+				}
+				if (result.ok)
+				{
+					outSkinnedReady.push_back(result.key.id);
+				}
+				else
+				{
+					ZEN_LOG(LogRenderResourceBridge, Warning, u8"スキンメッシュの GPU への準備ができませんでした(描かれません): {Guid} 世代 {Generation}",
+						result.key.id.ToString(), result.key.generation);
+					_failedMeshPreparations.emplace(result.key, true);
+				}
+				_preparingSkinnedMeshes.erase(it);
+				continue;
+			}
 			const auto it{ _preparingMeshes.find(result.key) };
 			if (it == _preparingMeshes.end())
 			{
@@ -232,6 +330,8 @@ namespace zen
 
 	const SkinnedMeshRenderResource* RenderResourceBridge::ResolveSkinnedMesh(const ResSkinnedMesh& mesh)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveSkinnedMesh");
+		const ResolveTimer timer{ _resolveCost.meshSeconds, _resolveCost.meshCalls };
 		const SkinnedRenderMeshView* data{ mesh.MeshData() };
 		if (data == nullptr)
 		{
@@ -243,6 +343,8 @@ namespace zen
 
 	uint32_t RenderResourceBridge::ResolveTexture(const ResTexture& texture)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveTexture");
+		const ResolveTimer timer{ _resolveCost.textureSeconds, _resolveCost.textureCalls };
 		// 再ロード中は、新しい世代が使える(全 mip が揃う)まで旧世代で代わりに描く(旧世代は後継が使えて猶予を過ぎるまで
 		// 退役しない。使えるようになった通知で呼び出し側が引き直す)。
 		bool provisional{ false };
@@ -251,6 +353,7 @@ namespace zen
 
 	void RenderResourceBridge::PrepareDeclaredTexture(const ResTexture& texture, const AssetRefUsage usage)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::PrepareDeclaredTexture");
 		if (EnumContainsFlags(usage, AssetRefUsage::FullMipResidency))
 		{
 			(void)_textures->Ensure(texture, TextureResidency::MipUse::AllMipsRequired); // 作成 + 全 mip の要求(状態は見ない)
@@ -259,16 +362,20 @@ namespace zen
 
 	uint64_t RenderResourceBridge::CollectTextureResidencyChangesSince(const uint64_t sinceSequence, std::vector<Guid>& outIds) const
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::CollectTextureResidencyChangesSince");
 		return _textures->CollectResidencyChangesSince(sinceSequence, outIds);
 	}
 
 	uint32_t RenderResourceBridge::ResolveTextureCube(const ResTextureCube& texture)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveTextureCube");
+		const ResolveTimer timer{ _resolveCost.textureSeconds, _resolveCost.textureCalls };
 		return _textures->EnsureCube(texture);
 	}
 
 	const TerrainRenderResource* RenderResourceBridge::FindTerrain(const ResTerrain& terrain) const noexcept
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindTerrain");
 		if (!terrain.IsLoaded())
 		{
 			return nullptr;
@@ -351,6 +458,7 @@ namespace zen
 
 	const TerrainRenderResource* RenderResourceBridge::CreateTerrainFromJob(TerrainPrepareJob& job)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::CreateTerrainFromJob");
 		// メインスレッド: 層テクスチャの解決(常駐)+ view を組んで GPU 実体を作る(テクスチャ生成 + upload の enqueue)。
 		const ResTerrain& terrain{ *job.pin };
 		const TerrainProduct& product{ *terrain.Product() };
@@ -401,6 +509,7 @@ namespace zen
 
 	const TerrainRenderResource* RenderResourceBridge::ResolveTerrain(const ResTerrain& terrain)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveTerrain");
 		if (!terrain.IsLoaded())
 		{
 			return nullptr;
@@ -425,6 +534,7 @@ namespace zen
 
 	RenderResourceBridge::TerrainPrepareResult RenderResourceBridge::PrepareTerrain(const ResTerrain& terrain)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::PrepareTerrain");
 		if (!terrain.IsLoaded())
 		{
 			return TerrainPrepareResult::Preparing;
@@ -494,51 +604,81 @@ namespace zen
 	bool RenderResourceBridge::UploadTerrainWorldData(const TerrainRenderResource& resource, const uint32_t nodeIndex,
 		const uint32_t slot, const Span<const uint8_t> data)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::UploadTerrainWorldData");
 		return _renderTerrains.UploadWorldDataLayer(resource, nodeIndex, slot, data);
 	}
 
 	TerrainGenerationRef RenderResourceBridge::HoldTerrain(const TerrainRenderResource& resource)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::HoldTerrain");
 		return _renderTerrains.Hold(resource);
 	}
 
 	bool RenderResourceBridge::SupersedeTerrain(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::SupersedeTerrain");
 		return _renderTerrains.Supersede(guid);
 	}
 
 	bool RenderResourceBridge::InvalidateTerrain(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::InvalidateTerrain");
 		return _renderTerrains.Invalidate(guid);
 	}
 
 	MeshMaterialBinding RenderResourceBridge::ResolveMaterial(const ResMaterial& material)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveMaterial");
+		const ResolveTimer timer{ _resolveCost.materialSeconds, _resolveCost.materialCalls };
 		return _materials->Resolve(material.SourceGuid(), material);
+	}
+
+	void RenderResourceBridge::SetMeshPreparation(const MeshPreparation mode) noexcept
+	{
+		_meshPreparation = mode;
+		_materials->SetDeferredPipelines(mode == MeshPreparation::Deferred);
+	}
+
+	MeshMaterialBinding RenderResourceBridge::FindOrRequestMaterial(const ResMaterial& material, bool& outPending)
+	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindOrRequestMaterial");
+		const ResolveTimer timer{ _resolveCost.materialSeconds, _resolveCost.materialCalls };
+		return _materials->FindOrRequest(material.SourceGuid(), material, outPending);
+	}
+
+	void RenderResourceBridge::CollectPreparedMaterials(std::vector<Guid>& out)
+	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::CollectPreparedMaterials");
+		_materials->CollectPipelineReady(out);
+	}
+
+	size_t RenderResourceBridge::PreparingMaterialCount() const noexcept
+	{
+		return _materials->WaitingOnPipelinesCount();
 	}
 
 	MeshMaterialBinding RenderResourceBridge::FallbackMaterial() const
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FallbackMaterial");
 		return _materials->Fallback();
 	}
 
-	bool RenderResourceBridge::InvalidateSkinnedMesh(const Guid& guid)
-	{
-		return _renderMeshes.InvalidateSkinned(guid);
-	}
 
 	bool RenderResourceBridge::InvalidateMaterialBinding(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::InvalidateMaterialBinding");
 		return _materials->Invalidate(guid);
 	}
 
 	void RenderResourceBridge::CollectMaterialSamplerChanges(std::vector<Guid>& outInvalidated)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::CollectMaterialSamplerChanges");
 		_materials->CollectSamplerSettingsChanges(outInvalidated);
 	}
 
 	uint32_t RenderResourceBridge::ResolveTerrainLayerTexture(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::ResolveTerrainLayerTexture");
 		if (!ResourceId{ guid }.IsValid())
 		{
 			return rhi::InvalidBindlessIndex;
@@ -549,6 +689,7 @@ namespace zen
 
 	void RenderResourceBridge::RefreshTerrainLayerTextures(const Guid& textureId)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::RefreshTerrainLayerTextures");
 		for (auto it{ _terrainLayerTextures.begin() }; it != _terrainLayerTextures.end();)
 		{
 			if (_renderTerrains.Find(it->first) == nullptr)
@@ -591,11 +732,13 @@ namespace zen
 
 	void RenderResourceBridge::SyncMaterialParameterCollections()
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::SyncMaterialParameterCollections");
 		_collections->Sync();
 	}
 
 	void RenderResourceBridge::SyncDynamicMaterials(std::vector<Guid>& outChanged)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::SyncDynamicMaterials");
 		// プロファイルの変化を先に写す(使えるようになったプロファイルを待つ個体は、下の焼き直しで枠番号が入る)。
 		_materials->SyncSubsurfaceProfiles(outChanged);
 		_materials->SyncDynamicMaterials(outChanged);
@@ -608,15 +751,17 @@ namespace zen
 
 	void RenderResourceBridge::EvictUnloaded(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::EvictUnloaded");
 		// 静的メッシュはここで退役させない: 外れた資産のインスタンスはフレーム末に消え、その通知で世代ごとに退役する
-		// (QueueMeshRetire。描画物の「外す」が描画側へ適用された後になる)。準備待ちの資産はピンがあるので、そもそも外れない。
-		(void)_renderMeshes.InvalidateSkinned(guid);
+		// (QueueMeshRetire / QueueSkinnedMeshRetire。描画物の「外す」が描画側へ適用された後になる)。準備待ちの資産はピンがあるので、
+		// そもそも外れない。
 		_renderTextures.Invalidate(guid);
 		_materials->Evict(guid);
 	}
 
 	void RenderResourceBridge::InvalidateTexture(const Guid& guid)
 	{
+		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::InvalidateTexture");
 		_renderTextures.Supersede(guid); // 新しい世代が表示できるまで旧世代で描く(再ロードで既定値に戻さない)
 	}
 

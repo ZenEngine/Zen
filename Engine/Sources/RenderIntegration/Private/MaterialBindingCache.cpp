@@ -23,6 +23,8 @@
 #include <cstring>
 #include <vector>
 
+#include <algorithm>
+
 namespace zen
 {
 	namespace
@@ -309,50 +311,8 @@ namespace zen
 		}
 	}
 
-	MeshMaterialBinding MaterialBindingCache::BuildBinding(const Guid& guid, const ResMaterial& material)
+	bool MaterialBindingCache::SelectPipelines(const Guid& guid, const ResMaterial& material, MeshMaterialBinding& binding)
 	{
-
-		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
-		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
-		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
-		// 根を持つマテリアル(cook 済みのインスタンス = MaterialInstance.md・動的インスタンス = DynamicMaterialInstance.md)は
-		// 先に根を結線して PSO キャッシュ(SourceHash)を温める(根の DXIL は根の初回結線で PSO 化 → evict 済みでもここはキャッシュヒット)。
-		if (material.HasInstanceRoot())
-		{
-			const ResMaterial* root{ material.InstanceRoot() };
-			if (root != nullptr && !_bindings.contains(material.InstanceRootId()))
-			{
-				(void)Resolve(material.InstanceRootId(), *root);
-			}
-		}
-		const Span<const std::byte> source{ material.ParamBlock() };
-		std::vector<std::byte> block(source.begin(), source.end());
-		PatchBlock(guid, material, block);
-		if (material.UsesSubsurface())
-		{
-			// 肌の拡散の分離が要るマテリアルがこのシーンにある(無ければライティングは分離バッファを作らず SSS パスも積まない)。
-			_subsurfaceProfileTable.MarkSubsurfaceMaterialBound();
-		}
-
-		// residency: DXIL は PSO 化後に EvictCpuBulk で解放している(下)。再結線(invalidation 後)は
-		// 通常 PSO キャッシュ(sourceHash キー)にヒットしバイト列不要だが、キャッシュに無い permutation が
-		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
-		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
-		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
-		// 根を持つマテリアルは DXIL を持たない(根のバイト列を見せる)ので、bulk の主体は根。
-		const ResourceId materialId{ material.HasInstanceRoot() ? material.InstanceRootId() : guid };
-		if (!material.HasBulkResident())
-		{
-			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &materialId, 1 });
-		}
-
-		MeshMaterialBinding binding{};
-		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
-		_paramBlocks[guid] = ParamBlock{ binding.paramOffset, static_cast<uint32_t>(block.size()) };
-		if (material.IsDynamicInstance())
-		{
-			_dynamic[guid] = DynamicEntry{ .paramOffset = binding.paramOffset, .generation = material.DynamicGeneration() };
-		}
 		// WPO(生成 VS)を持つマテリアルは G-Buffer/シャドウ系 PSO の VS を cook 産へ差し替える。
 		binding.usesVertexStage = material.UsesVertexStage();
 		const Span<const std::byte> vertexShader{ material.VertexShader() };
@@ -380,9 +340,7 @@ namespace zen
 				material.ForwardPixelShader(), MaterialVertexPath::DecalOutside);
 			binding.decalInsidePipeline = _shaders.GetOrCreate(material.SourceHash(),
 				material.ForwardPixelShader(), MaterialVertexPath::DecalInside);
-			_bindings.emplace(guid, binding);
-			_resources.EvictCpuBulk(materialId);
-			return binding;
+			return false;
 		}
 		if (material.IsWater())
 		{
@@ -396,9 +354,7 @@ namespace zen
 			{
 				binding.shadowReceiverMarkPipeline = _shaders.GetOrCreateShadowReceiverMark(material.SourceHash(), vertexShader);
 			}
-			_bindings.emplace(guid, binding);
-			_resources.EvictCpuBulk(materialId);
-			return binding;
+			return false;
 		}
 		if (material.IsTranslucent())
 		{
@@ -439,10 +395,7 @@ namespace zen
 					material.ParticlePixelShader(), MaterialVertexPath::ParticleRibbon, Span<const std::byte>{},
 					/*mirrored*/ false, /*twoSided*/ false, binding.translucentAfterDof);
 			}
-			_bindings.emplace(guid, binding);
-			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
-			_resources.EvictCpuBulk(materialId);
-			return binding;
+			return false;
 		}
 
 		// 生成シェーダを持つマテリアルは PSO を hash で共有解決。無し(既定/palette/v1)は DefaultPipeline。
@@ -517,6 +470,127 @@ namespace zen
 			binding.meshletShadowMaskPipeline = _shaders.GetOrCreate(
 				material.SourceHash(), material.VisBufferMaskPixelShader(), MaterialVertexPath::MeshletShadowMask,
 				Span<const std::byte>{}, /*mirrored*/ false, binding.twoSided);
+		}
+		return true;
+	}
+
+	bool MaterialBindingCache::RequestPipelines(const Guid& guid, const ResMaterial& material)
+	{
+		// PSO を選ぶ部分だけを「作らない」状態で走らせる: キャッシュに無い物は MaterialShaderCache が生成の要求を積む。
+		_shaders.BeginDeferredCreation();
+		if (material.HasInstanceRoot())
+		{
+			// 根を持つマテリアルは、結線の時に根を先に結線する(BuildBinding)。根の PSO もここで頼んでおく。
+			const ResMaterial* const root{ material.InstanceRoot() };
+			if (root != nullptr && !_bindings.contains(material.InstanceRootId()))
+			{
+				MeshMaterialBinding rootProbe{};
+				(void)SelectPipelines(material.InstanceRootId(), *root, rootProbe);
+			}
+		}
+		MeshMaterialBinding probe{};
+		(void)SelectPipelines(guid, material, probe);
+		return _shaders.EndDeferredCreation() == 0;
+	}
+
+	MeshMaterialBinding MaterialBindingCache::FindOrRequest(const Guid& guid, const ResMaterial& material, bool& outPending)
+	{
+		outPending = false;
+		if (_deferPipelines)
+		{
+			// 結線が無い(初回 / 再読み込みで新しい世代が来た)時だけ、先に PSO が揃っているかを確かめる。
+			const auto state{ _bindingStates.find(guid) };
+			const bool needsBuild{ !_bindings.contains(guid) || (state != _bindingStates.end() && state->second.generation != material.Generation()) };
+			if (needsBuild && !RequestPipelines(guid, material))
+			{
+				outPending = true;
+				if (std::find(_waitingOnPipelines.begin(), _waitingOnPipelines.end(), guid) == _waitingOnPipelines.end())
+				{
+					_waitingOnPipelines.push_back(guid);
+				}
+				// 待つ間に返す物: いまの結線(再読み込み中 = 前の世代の結線がまだキャッシュにある)→ 旧い組 → 既定。
+				if (const auto current{ _bindings.find(guid) }; current != _bindings.end())
+				{
+					return current->second;
+				}
+				if (const auto old{ _superseded.find(guid) }; old != _superseded.end())
+				{
+					return old->second.binding;
+				}
+				return Fallback();
+			}
+		}
+		return Resolve(guid, material);
+	}
+
+	void MaterialBindingCache::CollectPipelineReady(std::vector<Guid>& out)
+	{
+		if (_waitingOnPipelines.empty())
+		{
+			return;
+		}
+		// 生成が 1 つでも進んだ / 待ち行列が空(その場で作る経路が先に作った)なら、待っていた物を結び直させる。
+		const uint64_t serial{ _shaders.DeferredCreationSerial() };
+		if (serial == _pipelineSerialSeen && _shaders.PendingDeferredCreationCount() != 0)
+		{
+			return;
+		}
+		_pipelineSerialSeen = serial;
+		out.insert(out.end(), _waitingOnPipelines.begin(), _waitingOnPipelines.end());
+		_waitingOnPipelines.clear();
+	}
+
+	MeshMaterialBinding MaterialBindingCache::BuildBinding(const Guid& guid, const ResMaterial& material)
+	{
+
+		// テクスチャ参照 Guid → bindless SRV をパラメータブロックの**コピー**へ焼き込む(ResMaterial の
+		// 生ブロックは不変=Engine は Renderer を知らない)。被参照テクスチャのロードはコンテナの Imports
+		// 宣言経由で汎用ローダが済ませている(ResourceManager::LoadResource ⓪)。GPU 化はここで初回解決。
+		// 根を持つマテリアル(cook 済みのインスタンス = MaterialInstance.md・動的インスタンス = DynamicMaterialInstance.md)は
+		// 先に根を結線して PSO キャッシュ(SourceHash)を温める(根の DXIL は根の初回結線で PSO 化 → evict 済みでもここはキャッシュヒット)。
+		if (material.HasInstanceRoot())
+		{
+			const ResMaterial* root{ material.InstanceRoot() };
+			if (root != nullptr && !_bindings.contains(material.InstanceRootId()))
+			{
+				(void)Resolve(material.InstanceRootId(), *root);
+			}
+		}
+		const Span<const std::byte> source{ material.ParamBlock() };
+		std::vector<std::byte> block(source.begin(), source.end());
+		PatchBlock(guid, material, block);
+		if (material.UsesSubsurface())
+		{
+			// 肌の拡散の分離が要るマテリアルがこのシーンにある(無ければライティングは分離バッファを作らず SSS パスも積まない)。
+			_subsurfaceProfileTable.MarkSubsurfaceMaterialBound();
+		}
+
+		// residency: DXIL は PSO 化後に EvictCpuBulk で解放している(下)。再結線(invalidation 後)は
+		// 通常 PSO キャッシュ(sourceHash キー)にヒットしバイト列不要だが、キャッシュに無い permutation が
+		// 要る稀ケース(デバイス再作成等)に備え、evict 済みなら非同期再取得を蹴っておく — 今回の解決は
+		// キャッシュヒット or 既定 PSO で続行し、完了後の再 invalidation で本結線へ戻る(テクスチャの
+		// EnsureCpuBulk と同じ「まれな復旧経路」の割り切り)。
+		// 根を持つマテリアルは DXIL を持たない(根のバイト列を見せる)ので、bulk の主体は根。
+		const ResourceId materialId{ material.HasInstanceRoot() ? material.InstanceRootId() : guid };
+		if (!material.HasBulkResident())
+		{
+			(void)_resources.EnsureCpuBulk(Span<const ResourceId>{ &materialId, 1 });
+		}
+
+		MeshMaterialBinding binding{};
+		binding.paramOffset = _materials.RegisterBlock(Span<const std::byte>{ block.data(), block.size() });
+		_paramBlocks[guid] = ParamBlock{ binding.paramOffset, static_cast<uint32_t>(block.size()) };
+		if (material.IsDynamicInstance())
+		{
+			_dynamic[guid] = DynamicEntry{ .paramOffset = binding.paramOffset, .generation = material.DynamicGeneration() };
+		}
+		if (!SelectPipelines(guid, material, binding))
+		{
+			// メッシュの通常の経路を作らない種類(デカール・水・半透明)。
+			_bindings.emplace(guid, binding);
+			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
+			_resources.EvictCpuBulk(materialId);
+			return binding;
 		}
 		// 既定マテリアル(生成 PS なし)のパラメータブロックは DefaultMaterialParams(=GpuMaterial 32B)
 		// レイアウト。パストレーサのヒットシェーディングがフル PBR を読める(生成シェーダは近似のみ)。

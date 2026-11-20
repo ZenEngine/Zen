@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
@@ -162,7 +163,17 @@ namespace zen
 		[[nodiscard]] uint32_t CubemapSize() const noexcept { return _cubemapSize; }
 		[[nodiscard]] uint32_t PrefilteredMipCount() const noexcept { return _prefilteredMipCount; }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/** requestCapture = キャプチャ点が動いた(焼き直す。作る時は見ない = 必ず焼く)。 */
+		void SetProbe(ReflectionProbeObjectId id, const ReflectionProbeDesc& desc, bool requestCapture);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveProbe(ReflectionProbeObjectId id);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<ReflectionProbeObjectId, ReflectionProbeHandle> _sceneObjects{};
 		void DestroyEntryResources(ReflectionProbeEntry& entry);
 		void CreateEntryResources(ReflectionProbeEntry& entry);
 		void CreateSharedCaptureResources();

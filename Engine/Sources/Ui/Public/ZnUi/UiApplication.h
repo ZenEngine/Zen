@@ -28,6 +28,13 @@ namespace zen
 		}
 
 		void Tick();
+		//--- Tick を段に分けた入口(sim と描画を重ねるモード。Tick = PumpMessages → DrawWindows)---
+		/** OS メッセージの処理(ウィンドウのスレッド = メインスレッド)。false = 終了要求が来た(描かない)。 */
+		bool PumpMessages();
+		/** 見えている窓の ImGui をゲーム側で構築する(UiRenderer::BuildWindowUi)。描画の連鎖を蹴る前に呼ぶ。 */
+		void BuildWindowUi();
+		/** 全窓を描く(描画の連鎖。メッセージの処理はしない)。 */
+		void DrawWindows();
 
 		[[nodiscard]] bool IsExitRequested() const;
 
@@ -54,7 +61,6 @@ namespace zen
 
 		std::shared_ptr<PlatformBaseWindow> MakeWindow(
 			std::shared_ptr<UiWindow> uiWindow, const WindowCreateInfo& createInfo);
-		void DrawWindows();
 
 
 		UiApplication(const UiApplication&) = delete;

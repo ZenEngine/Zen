@@ -4,32 +4,35 @@
 #include <ZnEngine/Assets/ResGroom.h>
 #include <ZnEngine/Assets/ResourceManager.h>
 #include <ZnEngine/Components/GroomComponent.h>
-#include <ZnRenderer/HairFeature.h>
-#include <ZnRenderer/RenderScene.h>
+#include <ZnRenderer/HairFeature.h> // HairStrandGpu / HairPackedPoint(グルームの中身の形)
 
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
-// GroomComponent → HairFeature の結線(Docs/Design/StrandHair.md §3 / RenderBinding.md)。
+// GroomComponent → 髪の描画物の結線(Docs/Design/StrandHair.md §3 / RenderBinding.md)。
 // グルーム資産(ResGroom)は GPU のグルーム(点・ストランド表・クラスタ)へ 1 回だけ写し、同じ資産を使う
 // コンポーネントで共有する(参照数。世代が変わったら別のグルームとして作り直す)。インスタンスはコンポーネントごと。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): グルームの中身(資産から写した
+// 所有データ)とインスタンスの状態を、HairFeature のメソッドと値のコマンドとして積むだけ。GPU へ写すのは HairFeature。
+// 順序は積む順で決める(グルームを作る → インスタンス、インスタンスを外す → グルームを外す)。共有の参照数はここ(ゲーム側)で数える。
 namespace zen
 {
 	namespace
 	{
-		/** ResGroom(頂点 LOD 0)→ HairFeature のグルーム。内容が無い・不整合なら 0。 */
-		[[nodiscard]] uint32_t AcquireGroomFromResource(HairFeature& feature, const ResGroom& resource)
+		/** ResGroom(頂点 LOD 0)→ グルームの中身(所有データ)。内容が無ければ false。 */
+		[[nodiscard]] bool BuildGroomData(const ResGroom& resource, HairGroomData& out)
 		{
 			const Span<const GroomProductPoint> points{ resource.Points(0) };
 			const Span<const GroomProductStrand> strands{ resource.Strands() };
 			const Span<const GroomProductCluster> clusters{ resource.Clusters() };
 			if (points.empty() || strands.empty() || clusters.empty())
 			{
-				return 0;
+				return false;
 			}
 			// GPU のストランド表(この LOD の欄だけ + 線分の先頭)。
-			std::vector<HairStrandGpu> gpuStrands(strands.size());
+			std::vector<HairStrandGpu>& gpuStrands{ out.strands };
+			gpuStrands.assign(strands.size(), HairStrandGpu{});
 			uint32_t segmentOffset{ 0 };
 			for (size_t i{ 0 }; i < strands.size(); ++i)
 			{
@@ -40,7 +43,8 @@ namespace zen
 				gpuStrands[i].random = static_cast<float>(strand.seed) / 65536.0f;
 				segmentOffset += strand.pointCount0 > 0 ? static_cast<uint32_t>(strand.pointCount0) - 1u : 0u;
 			}
-			std::vector<HairClusterBoundsGpu> gpuClusters(clusters.size());
+			std::vector<HairClusterBoundsGpu>& gpuClusters{ out.clusters };
+			gpuClusters.assign(clusters.size(), HairClusterBoundsGpu{});
 			for (size_t i{ 0 }; i < clusters.size(); ++i)
 			{
 				const GroomProductCluster& cluster{ clusters[i] };
@@ -52,12 +56,11 @@ namespace zen
 				gpuClusters[i].boundsMax[2] = cluster.boundsMaxZ;
 			}
 			static_assert(sizeof(GroomProductPoint) == sizeof(HairPackedPoint)); // 同じ並び(x, y, z, radius, u)
-			HairGroomDesc desc{};
-			desc.points = Span<const HairPackedPoint>{ reinterpret_cast<const HairPackedPoint*>(points.data()), points.size() };
-			desc.strands = Span<const HairStrandGpu>{ gpuStrands.data(), gpuStrands.size() };
-			desc.clusters = Span<const HairClusterBoundsGpu>{ gpuClusters.data(), gpuClusters.size() };
-			desc.maxRadius = resource.MaxRadius();
-			return feature.AcquireGroom(desc);
+			// 点は資産のメモリを指さずに写す(適用は同期点の後 = 資産が先に消えうる)。グルームを作る時の 1 回だけ。
+			const HairPackedPoint* const firstPoint{ reinterpret_cast<const HairPackedPoint*>(points.data()) };
+			out.points.assign(firstPoint, firstPoint + points.size());
+			out.maxRadius = resource.MaxRadius();
+			return true;
 		}
 
 		class GroomRenderBinder final : public IComponentRenderBinder
@@ -65,7 +68,6 @@ namespace zen
 		public:
 			explicit GroomRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetHairFeature() }
 			{
 			}
 
@@ -108,7 +110,7 @@ namespace zen
 
 				// グルーム(GPU)は資産ごと・世代ごとに 1 つ。
 				const GroomKey key{ groomId, groom->Generation() };
-				if (binding.instance != 0 && !(binding.groomKey == key))
+				if (binding.instance.IsValid() && !(binding.groomKey == key))
 				{
 					ReleaseInstance(binding); // 資産が差し替わった / 再ロードされた
 				}
@@ -123,26 +125,27 @@ namespace zen
 				desc.shading.specularScale = component.GetSpecularScale();
 				desc.shading.scatter = component.GetScatter();
 
-				if (binding.instance == 0)
+				if (!binding.instance.IsValid())
 				{
 					SharedGroom& shared{ _grooms[key] };
-					if (shared.handle == 0)
+					if (!shared.object.IsValid())
 					{
-						shared.handle = AcquireGroomFromResource(_feature, *groom);
-					}
-					if (shared.handle == 0)
-					{
-						_grooms.erase(key); // 内容が無い資産(黙って成功にしない: 追跡はするが描かない)
-						return ComponentSyncResult::Tracked;
+						HairGroomData groomData{};
+						if (!BuildGroomData(*groom, groomData))
+						{
+							_grooms.erase(key); // 内容が無い資産(黙って成功にしない: 追跡はするが描かない)
+							return ComponentSyncResult::Tracked;
+						}
+						shared.object = _context.objectIds.hairGrooms.Allocate();
+						_context.commands.Push<u8"Hair.CreateGroom">(&HairFeature::CreateGroom, shared.object, std::move(groomData));
 					}
 					++shared.referenceCount;
 					binding.groomKey = key;
-					binding.instance = _feature.AcquireInstance(shared.handle, desc);
+					binding.groomObject = shared.object;
+					binding.instance = _context.objectIds.hairInstances.Allocate();
 				}
-				else
-				{
-					_feature.UpdateInstance(binding.instance, desc);
-				}
+				// 今の状態を積む(適用側は「無ければそのグルームで作り、あれば置き換える」)。
+				_context.commands.Push<u8"Hair.SetInstance">(&HairFeature::SetInstance, binding.instance, binding.groomObject, desc);
 				return ComponentSyncResult::Tracked;
 			}
 
@@ -204,38 +207,44 @@ namespace zen
 			};
 			struct SharedGroom final
 			{
-				uint32_t handle{ 0 };
+				HairGroomObjectId object{}; // 描画側のグルーム(無効 = まだ無い)
 				uint32_t referenceCount{ 0 };
 			};
 			struct State final
 			{
-				uint32_t instance{ 0 };
+				HairInstanceObjectId instance{}; // 描画側のインスタンス(無効 = 無い)
+				HairGroomObjectId groomObject{}; // instance が使っているグルーム
 				GroomKey groomKey{};
 				Guid groomId{};
 				bool unresolved{ false };
 				uint64_t entityRaw{ 0 };
 			};
 
+			/** インスタンスを外すコマンドを積む。そのグルームを使う最後の 1 つなら、続けてグルームも外す(積んだ順 = インスタンス → グルーム)。 */
 			void ReleaseInstance(State& binding)
 			{
-				if (binding.instance == 0)
+				if (!binding.instance.IsValid())
 				{
 					return;
 				}
-				_feature.ReleaseInstance(binding.instance);
-				binding.instance = 0;
+				const HairInstanceObjectId instance{ binding.instance };
+				_context.commands.Push<u8"Hair.RemoveInstance">(&HairFeature::RemoveInstance, instance);
+				_context.objectIds.hairInstances.Release(instance);
+				binding.instance = HairInstanceObjectId{};
+				binding.groomObject = HairGroomObjectId{};
 				if (const auto it{ _grooms.find(binding.groomKey) }; it != _grooms.end())
 				{
 					if (--it->second.referenceCount == 0)
 					{
-						_feature.ReleaseGroom(it->second.handle);
+						const HairGroomObjectId groom{ it->second.object };
+						_context.commands.Push<u8"Hair.RemoveGroom">(&HairFeature::RemoveGroom, groom);
+						_context.objectIds.hairGrooms.Release(groom);
 						_grooms.erase(it);
 					}
 				}
 			}
 
 			const RenderBindContext& _context;
-			HairFeature& _feature;
 			std::unordered_map<uint64_t, State> _bindings{};
 			std::unordered_map<GroomKey, SharedGroom, GroomKeyHash> _grooms{};
 		};

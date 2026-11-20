@@ -1,6 +1,7 @@
 #pragma once
 #include <ZnRenderIntegration/RenderIntegrationApi.h>
-#include <ZnRenderer/RenderSceneUpdate.h> // RenderObjectId / RenderSceneUpdate(所有 packet)
+#include <ZnRenderer/RenderCommandList.h> // RenderSceneCommands(描画側へのコマンドを積む口)
+#include <ZnRenderer/RenderObjectId.h>    // 種類ごとの RenderObjectId
 #include <ZnEngine/Entity/EntityComponent.h> // ComponentHandle
 #include <ZnEngine/Entity/ChangeSink.h>      // ChangeKind(Sync に渡す変更の種類)
 #include <ZnCore/Math/Matrix44.h>
@@ -60,19 +61,22 @@ namespace zen
 
 	/**
 	* RenderObjectId の採番台帳(producer 側 = 結線層の core が所有し、binder は context 経由で借りる)。
-	* 解放した index は**次の同期点(packet の適用後)まで再利用しない** = 同じ packet の中で Remove と
-	* 同 index の Upsert が並ばない(RenderSceneUpdate の適用順契約の前提)。generation は index ごとに
-	* 単調増加(再利用時に +1)= 適用側が遅着を弾ける。
+	* 解放した index は、すぐ再利用してよい: コマンドは積んだ順に適用されるので、「外す(古い世代)→ 作る(同じ index の
+	* 新しい世代)」は必ずその順で届く。generation は index ごとに単調増加(再利用時に +1)= 適用側が遅着を弾ける。
 	*/
 	class ZNRENDERINTEGRATION_API RenderObjectIdAllocator final
 	{
 	public:
-		[[nodiscard]] RenderObjectId Allocate();
-		/** 解放(無効 / 未割当は no-op)。index は次の CommitSyncPoint まで保留される。 */
-		void Release(RenderObjectId id);
-		/** 同期点の締め(packet 適用後に core が呼ぶ): 保留中の index を再利用可能にする。 */
-		void CommitSyncPoint();
-		/** 全解放(Reset)。generation は進めたまま(古い packet が新しい個体に当たらない)。 */
+		/** 型の無い番号(台帳の中だけで使う。外へは TRenderObjectIdAllocator が種類の型を付けて渡す)。 */
+		struct Slot final
+		{
+			uint32_t index{ 0 };
+			uint32_t generation{ 0 };
+		};
+		[[nodiscard]] Slot Allocate();
+		/** 解放(無効 / 未割当は no-op)。index は次の Allocate から再利用される。 */
+		void Release(Slot id);
+		/** 全解放(Reset)。generation は進めたまま(古いコマンドが新しい個体に当たらない)。 */
 		void Clear();
 
 		[[nodiscard]] size_t LiveCount() const noexcept { return _live; }
@@ -80,37 +84,55 @@ namespace zen
 	private:
 		std::vector<uint32_t> _generations{}; // index → 現在の世代(0 = 未使用)
 		std::vector<uint32_t> _free{};        // 再利用可能な index
-		std::vector<uint32_t> _releasedThisSync{}; // 今回の同期点で解放 = 次の同期点まで保留
 		size_t _live{ 0 };
 	};
 
-	/** 種類ごとの採番台帳(RenderObjectId の空間は種類ごと = 描画側の Feature ごとの表と同じ index 空間)。 */
+	/** 1 種類ぶんの採番台帳(その種類の ID 型だけを出し入れする = 別の種類の ID を返すとコンパイルエラー)。 */
+	template<class IdT>
+	class TRenderObjectIdAllocator final
+	{
+	public:
+		[[nodiscard]] IdT Allocate()
+		{
+			const RenderObjectIdAllocator::Slot slot{ _slots.Allocate() };
+			return IdT{ slot.index, slot.generation };
+		}
+		void Release(const IdT id) { _slots.Release(RenderObjectIdAllocator::Slot{ id.index, id.generation }); }
+		[[nodiscard]] size_t LiveCount() const noexcept { return _slots.LiveCount(); }
+
+	private:
+		RenderObjectIdAllocator _slots{};
+	};
+
+	/** 種類ごとの採番台帳(ID の空間は種類ごと = 描画側の Feature ごとの表と同じ index 空間)。 */
 	struct RenderObjectIds final
 	{
-		RenderObjectIdAllocator pointLights{};
-		RenderObjectIdAllocator spotLights{};
-		RenderObjectIdAllocator directionalLights{};
-		RenderObjectIdAllocator staticMeshes{};   // StaticMeshComponent の結線と、World Partition の静的ジオメトリの受け手が共有する
-		RenderObjectIdAllocator skinnedMeshes{};
-
-		/** 同期点の締め(packet の適用後に core が呼ぶ)。 */
-		void CommitSyncPoint()
-		{
-			pointLights.CommitSyncPoint();
-			spotLights.CommitSyncPoint();
-			directionalLights.CommitSyncPoint();
-			staticMeshes.CommitSyncPoint();
-			skinnedMeshes.CommitSyncPoint();
-		}
+		TRenderObjectIdAllocator<PointLightObjectId> pointLights{};
+		TRenderObjectIdAllocator<SpotLightObjectId> spotLights{};
+		TRenderObjectIdAllocator<DirectionalLightObjectId> directionalLights{};
+		TRenderObjectIdAllocator<StaticMeshObjectId> staticMeshes{};   // StaticMeshComponent の結線と、World Partition の静的ジオメトリの受け手が共有する
+		TRenderObjectIdAllocator<SkinnedMeshObjectId> skinnedMeshes{};
+		TRenderObjectIdAllocator<FogVolumeObjectId> fogVolumes{};
+		TRenderObjectIdAllocator<ReflectionProbeObjectId> reflectionProbes{};
+		TRenderObjectIdAllocator<DecalObjectId> decals{};
+		TRenderObjectIdAllocator<OceanObjectId> oceans{};
+		TRenderObjectIdAllocator<TerrainObjectId> terrains{};
+		TRenderObjectIdAllocator<RiverObjectId> rivers{};
+		TRenderObjectIdAllocator<SplineMeshObjectId> splineMeshes{};
+		TRenderObjectIdAllocator<HairGroomObjectId> hairGrooms{};
+		TRenderObjectIdAllocator<HairInstanceObjectId> hairInstances{};
+		TRenderObjectIdAllocator<EffectObjectId> effects{};
+		TRenderObjectIdAllocator<FoliageScatterObjectId> foliageScatters{}; // 散布 / ペイント / 焼き込み配置 / 実行時生成の結線が共有する
 	};
 
 	/**
 	* binder が結線に使う共有サービス群(core が所有し、binder の生成時に渡す。binder の寿命中は有効)。
 	* binder は World / RenderScene / ResourceManager / bridge を**ここからだけ**引く。
 	*
-	* **update / objectIds**(所有 packet 経路。§7-4): 移行済みの binder は feature を直接呼ばず、
-	* `update` の自分の種類の節に状態 / 外す ID を積み、`objectIds` の自分の種類の台帳で採番した RenderObjectId で描画物を指す。
-	* core が同期点の末尾(と即時解放の直後)に `update` を RenderScene::ApplyUpdate へ渡す。
+	* **commands / objectIds**(§7-7 の最終形。全種類): binder は feature を呼ばず、
+	* `commands.Push<u8"名前">(&Feature::Method, 値...)` で、Feature のメソッド 1 つと値の引数を積む。描画物は、`objectIds` の
+	* 自分の種類の台帳で採番した RenderObjectId で指す。積んだ順に、描画側で、ちょうど 1 回適用される(順序は積む順で決める:
+	* 作る → 選択、状態 → 外す、のように、後から効かせたい物を後に積む)。
 	*/
 	struct RenderBindContext final
 	{
@@ -119,8 +141,8 @@ namespace zen
 		ResourceManager& resources;
 		RenderResourceBridge& bridge;
 		PickingIdTable& picking;
-		RenderSceneUpdate& update;
 		RenderObjectIds& objectIds;
+		RenderSceneCommands commands; // この scene 宛てのコマンドを積む口
 	};
 
 	/**

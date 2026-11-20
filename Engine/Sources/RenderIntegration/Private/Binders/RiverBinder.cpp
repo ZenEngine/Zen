@@ -1,11 +1,12 @@
 // TerrainSplineComponent の binder: 川の水面(Docs/Design/River.md §3。kind = River・_waterSurface → RiverFeature)と
 // 道路メッシュ(ProceduralLandscape.md §13.14。kind = Road・_roadMesh → SplineMeshFeature)。どちらも同じ Entity の
 // SplineComponent(形)と World の最初の有効な地形(高さの真実 = 物理高さ。TerrainLookup.h)から帯の断面列を作る。
+// **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 作った断面列・流れの焼きの入力・設定を
+// コマンドで積むだけ。描画シーンへ書くのは RiverFeature::SetRiver / SplineMeshFeature::SetSplineMesh(と、外す・選択)。
 #include "BinderCommon.h"
 #include "TerrainLookup.h" // FindFirstTerrain(World の最初の有効な地形)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RiverFeature.h>
+#include <ZnRenderer/RiverFeature.h> // RiverFeature::FlowBakeSettings(焼きの設定。値を読むだけ)
 #include <ZnRenderer/RiverFlowBake.h>
 #include <ZnRenderer/SplineMeshFeature.h>
 #include <ZnEngine/Components/TerrainSplineComponent.h>
@@ -35,8 +36,6 @@ namespace zen
 		public:
 			explicit RiverRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _feature{ context.scene.GetRiverFeature() }
-				, _splineMeshes{ context.scene.GetSplineMeshFeature() }
 			{
 			}
 
@@ -99,21 +98,22 @@ namespace zen
 						samples.empty() ? 0.0f : samples[0].position.GetY(),
 						terrainTranslation.GetX(), terrainTranslation.GetY(), terrainTranslation.GetZ(),
 						static_cast<uint32_t>(binding.obstacles.size()), obstacleCells);
-					if (_feature.GetInstance(binding.river) == nullptr)
+					const bool created{ !binding.river.IsValid() };
+					if (created)
 					{
-						binding.river = _feature.Acquire(settings, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, binding.pickingId,
-							std::move(flowDomain));
+						binding.river = _context.objectIds.rivers.Allocate();
 					}
-					else
+					// 今の状態を丸ごと積む(適用側は「無ければ作り、あれば設定と帯を置き換える」。同じ帯なら描画側は何もしない)。
+					_context.commands.Push<u8"River.Set">(&RiverFeature::SetRiver, binding.river, settings, std::move(samples),
+						std::move(flowDomain), binding.pickingId);
+					if (created && binding.selected)
 					{
-						_feature.SetSettings(binding.river, settings);
-						_feature.SetRibbon(binding.river, Span<const RiverRibbonSample>{ samples.data(), samples.size() }, std::move(flowDomain));
+						PushRiverSelected(binding.river, true); // 作るコマンドの後に、選択を付け直す
 					}
 				}
-				else if (_feature.GetInstance(binding.river) != nullptr)
+				else
 				{
-					_feature.Release(binding.river);
-					binding.river = RiverHandle{};
+					ReleaseRenderObject<u8"River.Remove">(_context, binding.river, &RiverFeature::RemoveRiver, _context.objectIds.rivers);
 				}
 
 				// ---- 道路メッシュ(§13.14)----
@@ -145,20 +145,22 @@ namespace zen
 					ZEN_LOG(LogRenderSceneBinder, Info, u8"Road mesh: sections={Count} sampler={Sampler} material={Material} unresolved={Unresolved}",
 						static_cast<uint32_t>(samples.size()), sampler != nullptr ? 1 : 0, binding.materialId.IsValid() ? 1 : 0,
 						binding.materialUnresolved ? 1 : 0);
-					if (_splineMeshes.GetInstance(binding.road) == nullptr)
+					const bool created{ !binding.road.IsValid() };
+					if (created)
 					{
-						binding.road = _splineMeshes.Acquire(Span<const SplineMeshSample>{ samples.data(), samples.size() }, uvTile, material, binding.pickingId);
+						binding.road = _context.objectIds.splineMeshes.Allocate();
 					}
-					else
+					_context.commands.Push<u8"SplineMesh.Set">(&SplineMeshFeature::SetSplineMesh, binding.road, std::move(samples), uvTile,
+						material, binding.pickingId);
+					if (created && binding.selected)
 					{
-						_splineMeshes.SetRibbon(binding.road, Span<const SplineMeshSample>{ samples.data(), samples.size() }, uvTile);
-						_splineMeshes.SetMaterial(binding.road, material);
+						PushRoadSelected(binding.road, true); // 作るコマンドの後に、選択を付け直す
 					}
 				}
-				else if (_splineMeshes.GetInstance(binding.road) != nullptr)
+				else
 				{
-					_splineMeshes.Release(binding.road);
-					binding.road = SplineMeshHandle{};
+					ReleaseRenderObject<u8"SplineMesh.Remove">(_context, binding.road, &SplineMeshFeature::RemoveSplineMesh,
+						_context.objectIds.splineMeshes);
 				}
 				return ComponentSyncResult::Tracked;
 			}
@@ -263,27 +265,33 @@ namespace zen
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
-					_feature.SetSelected(it->second.river, selected);
-					_splineMeshes.SetSelected(it->second.road, selected);
+					it->second.selected = selected;
+					PushRiverSelected(it->second.river, selected);
+					PushRoadSelected(it->second.road, selected);
 				}
 			}
 
 			void ClearSelection() override
 			{
-				for (const auto& [componentHandle, binding] : _bindings)
+				for (auto& [componentHandle, binding] : _bindings)
 				{
-					_feature.SetSelected(binding.river, false);
-					_splineMeshes.SetSelected(binding.road, false);
+					if (binding.selected)
+					{
+						binding.selected = false;
+						PushRiverSelected(binding.river, false);
+						PushRoadSelected(binding.road, false);
+					}
 				}
 			}
 
 		private:
 			struct State final
 			{
-				RiverHandle river{};
-				SplineMeshHandle road{};
+				RiverObjectId river{};      // 川の水面の描画物(無効 = 無い)
+				SplineMeshObjectId road{};  // 道路の帯の描画物(無効 = 無い)
+				bool selected{ false };
 				uint32_t pickingId{ 0 };
 				uint64_t entityRaw{ 0 };
 				Guid terrainId{};
@@ -620,19 +628,26 @@ namespace zen
 				return settings;
 			}
 
+			void PushRiverSelected(const RiverObjectId river, const bool selected)
+			{
+				PushRenderObjectSelected<u8"River.SetSelected">(_context, river, selected, &RiverFeature::SetRiverSelected);
+			}
+
+			void PushRoadSelected(const SplineMeshObjectId road, const bool selected)
+			{
+				PushRenderObjectSelected<u8"SplineMesh.SetSelected">(_context, road, selected, &SplineMeshFeature::SetSplineMeshSelected);
+			}
+
 			void ReleaseHandles(State& binding)
 			{
-				_feature.Release(binding.river);
-				binding.river = RiverHandle{};
-				_splineMeshes.Release(binding.road);
-				binding.road = SplineMeshHandle{};
+				ReleaseRenderObject<u8"River.Remove">(_context, binding.river, &RiverFeature::RemoveRiver, _context.objectIds.rivers);
+				ReleaseRenderObject<u8"SplineMesh.Remove">(_context, binding.road, &SplineMeshFeature::RemoveSplineMesh,
+					_context.objectIds.splineMeshes);
 				_context.picking.Free(binding.pickingId);
 				binding.pickingId = 0;
 			}
 
 			const RenderBindContext& _context;
-			RiverFeature& _feature;
-			SplineMeshFeature& _splineMeshes;
 			ResTerrain _dummyTerrain{}; // 地形が無いときのサンプラ構築用(IsValid = false)
 			std::unordered_map<uint64_t, State> _bindings{};
 		};

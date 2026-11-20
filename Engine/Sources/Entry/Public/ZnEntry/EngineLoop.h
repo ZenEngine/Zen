@@ -189,7 +189,29 @@ namespace zen
 		*/
 		void ExtractFrame(float deltaSeconds, uint64_t renderFrameIndex, bool refreshViewFrameIndex);
 		/** OS メッセージのポンプと描画(公開済みのフレームパケットを消費する)。 */
-		void RenderPublishedFrame();
+		void RenderPublishedFrame(bool pumpMessages = true);
+
+		//--- sim と描画を重ねる(r.FramePacket.Overlap。RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 7)---
+		struct RenderChain; // 描画の連鎖を走らせるスレッドと、その受け渡しの状態(.cpp)
+		std::unique_ptr<RenderChain> _renderChain{};
+		bool _renderChainKicked{ false }; // 公開したフレームの描画を連鎖へ渡した(次の同期点の頭で完了を待って後始末する)
+		/** 公開済みのフレームの描画を、描画の連鎖(別のスレッド)へ渡す。UI の構築はここ(ゲーム側)で済ませる。 */
+		void KickRenderChain();
+		/** 描画の連鎖が手持ちのフレームを処理し終えるまで待つ(渡していなければ何もしない。何度呼んでもよい)。 */
+		void WaitRenderChain();
+		/** 渡したフレームの描画の完了を待ち、計測を締める。 */
+		void FinishRenderChainFrame();
+		/**
+		* 次の tick へ持ち越した公開済みのフレーム(検証モード / 重ねるモード)を**片付ける**: 描画を終わらせ(連鎖へ渡してあれば待つ。
+		* 渡していなければここで描く)、退役させ、次の描画フレームを開く。片付いた後は「描画は止まっていて、次の描画フレームが開いている」
+		* = 同期点の窓 / バリアへ入ってよい状態。呼ぶのは (1) 同期点の頭(毎 tick)、(2) フレームの途中で窓 / バリアを開く経路
+		* (RenderSceneWriteGate の待ち。プレビューの flush・viewport や World の寿命操作)。持ち越したフレームが無ければ何もしない。
+		*/
+		void CompletePublishedFrame(bool pumpMessages);
+		bool _publishedFramePending{ false };       // 公開済みのフレームを次の tick へ持ち越している
+		bool _completingPublishedFrame{ false };    // CompletePublishedFrame の実行中(中から開く窓 / バリアで再入しない)
+		bool _completedPublishedFrameThisTick{ false }; // 今 tick の中で、持ち越したフレームを片付けた(Extract が描画フレーム番号を取り直す)
+		bool _pumpedMessagesThisTick{ false };      // 今 tick の OS メッセージの処理を済ませた
 		/**
 		* 描画側が回収した結果(ピック・撮影)を集めて、宛先の ViewportContext へ配る。**描画側 → ゲーム側の結果が越える唯一の点**。
 		* 描画が走っていない時(tick の頭。重ねる段では同期点の頭)に 1 回呼ぶ。

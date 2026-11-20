@@ -44,6 +44,21 @@ namespace zen
 		*/
 		[[nodiscard]] MeshMaterialBinding Resolve(const Guid& guid, const ResMaterial& material);
 
+		//--- PSO の準備を同期点の外へ出す(§7-6 の段 3a)---
+		/** true = FindOrRequest が、まだ無い PSO を作らずに要求を積む(フレーム駆動)。false = その場で作る(プレビュー・テスト・ツール)。 */
+		void SetDeferredPipelines(const bool deferred) noexcept { _deferPipelines = deferred; }
+		/**
+		* Resolve と同じだが、結線がまだ無く、このマテリアルが使う PSO が揃っていない時は**結線を作らない**: PSO の生成の要求を積み
+		* (作るのは描画フレームの頭 = MaterialShaderCache::ProcessDeferredCreations)、outPending = true にして、旧い組(再読み込み中)か
+		* 既定の結線を返す。呼び手は「未解決」として待つ(揃うと CollectPipelineReady が Guid を返し、結線層が結び直す)。
+		* SetDeferredPipelines(false) の時は Resolve と同じ。
+		*/
+		[[nodiscard]] MeshMaterialBinding FindOrRequest(const Guid& guid, const ResMaterial& material, bool& outPending);
+		/** PSO の生成が進んだら、待っていたマテリアルの Guid を out へ移す(同期点で呼ぶ。まだ揃っていない物は、結び直しでまた待ちに入る)。 */
+		void CollectPipelineReady(std::vector<Guid>& out);
+		/** PSO を待っているマテリアルの数(撮影・テスト・診断用)。 */
+		[[nodiscard]] size_t WaitingOnPipelinesCount() const noexcept { return _waitingOnPipelines.size(); }
+
 		/** 既定マテリアル結線(DefaultPipeline + MaterialSystem の fallback オフセット)。未割当/未解決 slot 用。 */
 		[[nodiscard]] MeshMaterialBinding Fallback() const;
 
@@ -119,6 +134,13 @@ namespace zen
 			const Guid& textureGuid, std::vector<std::byte>& block);
 		/** 結線を作って _bindings へ登録する(旧 Resolve の本体)。 */
 		MeshMaterialBinding BuildBinding(const Guid& guid, const ResMaterial& material);
+		/**
+		* マテリアルが使う PSO を選んで binding に入れる(BuildBinding の PSO の部分。ブロックの登録・キャッシュへの登録・bulk の解放はしない
+		* = PSO が揃っているかを確かめるだけの呼び出しにも使える)。false = メッシュの通常の経路を作らない種類(デカール・水・半透明)。
+		*/
+		bool SelectPipelines(const Guid& guid, const ResMaterial& material, MeshMaterialBinding& binding);
+		/** このマテリアル(と、まだ結線していない根)が使う PSO が揃っているか。無い物は生成の要求を積む。 */
+		[[nodiscard]] bool RequestPipelines(const Guid& guid, const ResMaterial& material);
 
 		/**
 		* 結線の状態: 作った材質の世代、完全か(焼き込んだテクスチャが全て新しい世代で表示できる = 表示待ち・旧世代の代用・
@@ -181,5 +203,8 @@ namespace zen
 		std::vector<std::byte> _dynamicBlockScratch{};             // SyncDynamicMaterials の作業領域
 		std::vector<RenderAssetKey> _deferredHoldReleases{};       // 再焼きで外した保持(描画側の写しの再同期後 = 次の同期で手放す)
 		uint32_t _samplerSettingsGeneration{ 0 }; // 最後に確認したサンプラ設定の世代(CVar 変更で進む)
+		bool _deferPipelines{ false };            // SetDeferredPipelines
+		std::vector<Guid> _waitingOnPipelines{};  // PSO の生成を待っているマテリアル(重複なし)
+		uint64_t _pipelineSerialSeen{ 0 };        // 最後に見た MaterialShaderCache::DeferredCreationSerial
 	};
 }

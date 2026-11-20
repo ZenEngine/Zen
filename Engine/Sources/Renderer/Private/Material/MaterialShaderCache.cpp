@@ -7,7 +7,11 @@
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Logging/Log.h>
+#include <ZnCore/Console/Console.h>
 #include <ZnCore/Containers/InlineString.h>
+#include <ZnCore/Hal/PlatformInstant.h>
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <utility>
 
@@ -134,10 +138,26 @@ namespace zen
 		}
 	}
 
+	namespace
+	{
+		/** 関数を抜ける時に、経過時間を累計へ足す(計測用)。 */
+		struct LookupTimer final
+		{
+			explicit LookupTimer(double& total) noexcept : _total{ total } {}
+			~LookupTimer() { _total += _start.ElapsedAsSeconds(); }
+			LookupTimer(const LookupTimer&) = delete;
+			LookupTimer& operator=(const LookupTimer&) = delete;
+
+			double& _total;
+			PlatformInstant _start{ PlatformInstant::Now() };
+		};
+	}
+
 	rhi::PipelineHandle MaterialShaderCache::GetOrCreate(std::string_view sourceHash,
 		Span<const std::byte> psBytecode, MaterialVertexPath path, Span<const std::byte> vsBytecode,
 		bool mirrored, bool twoSided, bool separateLayer)
 	{
+		const LookupTimer timer{ _lookupSeconds };
 		if (sourceHash.empty())
 		{
 			return DefaultPipeline(path, mirrored);
@@ -176,28 +196,123 @@ namespace zen
 			return rhi::PipelineHandle{};
 		}
 
+		if (_deferCreation)
+		{
+			// 同期点の中: 作らない。前に作れなかった物は、今までの失敗の時と同じく既定へ倒す。
+			if (_deferredFailed.contains(key))
+			{
+				return DefaultPipeline(path, mirrored);
+			}
+			QueueDeferredCreation(key, /*receiverMark=*/false, psBytecode, vsBytecode);
+			++_deferredMisses;
+			return rhi::PipelineHandle{};
+		}
+		const rhi::PipelineHandle pipeline{ CreateAndCache(key, psBytecode, vsBytecode) };
+		// 生成失敗はフォールバックで描画継続(エディタを止めない)。分離半透明の層でも既定(SceneColorHdr 用ブレンド)で描く
+		// = 透過率が蓄積されず背景が残らないが、診断のマゼンタが見えればよい。
+		return pipeline.IsValid() ? pipeline : DefaultPipeline(path, mirrored);
+	}
+
+	rhi::PipelineHandle MaterialShaderCache::CreateAndCache(const PipelineKey& key, const Span<const std::byte> psBytecode,
+		const Span<const std::byte> vsBytecode)
+	{
 		// PSO は同一ソース(=同一グラフ構造)のマテリアル間で共有されるため、デバッグ名は特定の
 		// マテリアル名ではなくソースハッシュ(先頭16桁)で識別する。PIX/RenderDoc のキャプチャから
 		// cook 生成物(znasset の SourceHash)へ突き合わせるための帯域外アイデンティティ。
 		TInlineString<char8_t, 64> debugName{ u8"MeshGBufferMaterial_" };
-		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(sourceHash.data()),
-			sourceHash.size() < 16 ? sourceHash.size() : 16 });
-
-		const rhi::PipelineHandle pipeline{
-			CreateGBufferPipeline(path, psBytecode, debugName.c_str(), vsBytecode, mirrored, twoSided, separateLayer) };
-		if (!pipeline.IsValid())
+		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(key.sourceHash.data()),
+			key.sourceHash.size() < 16 ? key.sourceHash.size() : 16 });
+		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(
+			key.vertexPath, psBytecode, debugName.c_str(), vsBytecode, key.mirrored, key.twoSided, key.separateLayer) };
+		if (pipeline.IsValid())
 		{
-			// 生成失敗はフォールバックで描画継続(エディタを止めない)。分離半透明の層でも既定(SceneColorHdr 用ブレンド)で描く
-			// = 透過率が蓄積されず背景が残らないが、診断のマゼンタが見えればよい。
-			return DefaultPipeline(path, mirrored);
+			++_createdPipelines;
+			_pipelines.emplace(key, pipeline);
 		}
-		_pipelines.emplace(std::move(key), pipeline);
 		return pipeline;
+	}
+
+	rhi::PipelineHandle MaterialShaderCache::CreateAndCacheReceiverMark(const PipelineKey& key, const Span<const std::byte> vsBytecode)
+	{
+		TInlineString<char8_t, 64> debugName{ u8"ShadowReceiverMarkMaterial_" };
+		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(key.sourceHash.data()),
+			key.sourceHash.size() < 16 ? key.sourceHash.size() : 16 });
+		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(MaterialVertexPath::ShadowReceiverMark,
+			_shaders.GetBytecode("Passes.ShadowReceiverHzb", "PsReceiverMarkMaterial"), debugName.c_str(), vsBytecode) };
+		if (pipeline.IsValid())
+		{
+			++_createdPipelines;
+			_pipelines.emplace(key, pipeline);
+		}
+		return pipeline;
+	}
+
+	void MaterialShaderCache::QueueDeferredCreation(const PipelineKey& key, const bool receiverMark,
+		const Span<const std::byte> psBytecode, const Span<const std::byte> vsBytecode)
+	{
+		if (!_deferredQueued.insert(key).second)
+		{
+			return; // 要求済み
+		}
+		DeferredCreation& creation{ _deferredQueue.emplace_back() };
+		creation.key = key;
+		creation.receiverMark = receiverMark;
+		creation.ps.assign(psBytecode.begin(), psBytecode.end());
+		creation.vs.assign(vsBytecode.begin(), vsBytecode.end());
+	}
+
+	void MaterialShaderCache::BeginDeferredCreation() noexcept
+	{
+		_deferCreation = true;
+		_deferredMisses = 0;
+	}
+
+	uint32_t MaterialShaderCache::EndDeferredCreation() noexcept
+	{
+		_deferCreation = false;
+		return _deferredMisses;
+	}
+
+	void MaterialShaderCache::ProcessDeferredCreations(const uint32_t maxCount)
+	{
+		if (_deferredQueue.empty())
+		{
+			return;
+		}
+		const size_t count{ maxCount == 0 ? _deferredQueue.size() : (std::min)(_deferredQueue.size(), static_cast<size_t>(maxCount)) };
+		for (size_t i{ 0 }; i < count; ++i)
+		{
+			const DeferredCreation& creation{ _deferredQueue[i] };
+			_deferredQueued.erase(creation.key);
+			if (_pipelines.contains(creation.key))
+			{
+				continue; // 待っている間に、その場で作る経路(プレビュー・ツール)が作った
+			}
+			const Span<const std::byte> ps{ creation.ps.data(), creation.ps.size() };
+			const Span<const std::byte> vs{ creation.vs.data(), creation.vs.size() };
+			const rhi::PipelineHandle pipeline{ creation.receiverMark
+				? CreateAndCacheReceiverMark(creation.key, vs) : CreateAndCache(creation.key, ps, vs) };
+			if (!pipeline.IsValid())
+			{
+				_deferredFailed.insert(creation.key);
+			}
+		}
+		_deferredQueue.erase(_deferredQueue.begin(), _deferredQueue.begin() + static_cast<std::ptrdiff_t>(count));
+		++_deferredSerial;
+	}
+
+	void MaterialShaderCache::BeginFrame()
+	{
+		// 準備の予算(§7-6): 1 フレームに作る PSO の数の上限。時間ではなく件数で置く。0 = 無制限。
+		static CVarInt maxPerFrame{ u8"r.AssetPrep.MaxPipelinesPerFrame", 0,
+			u8"1 フレームに生成するマテリアルの PSO の数の上限(0 = 無制限)" };
+		ProcessDeferredCreations(static_cast<uint32_t>((std::max)(maxPerFrame.Get(), 0)));
 	}
 
 	rhi::PipelineHandle MaterialShaderCache::GetOrCreateShadowReceiverMark(std::string_view sourceHash,
 		Span<const std::byte> vsBytecode)
 	{
+		const LookupTimer timer{ _lookupSeconds };
 		if (sourceHash.empty())
 		{
 			return rhi::PipelineHandle{};
@@ -213,16 +328,17 @@ namespace zen
 		{
 			return rhi::PipelineHandle{}; // WPO 無し = 共有の印 PSO で描く
 		}
-		TInlineString<char8_t, 64> debugName{ u8"ShadowReceiverMarkMaterial_" };
-		debugName.Append(TStringView<char8_t>{ reinterpret_cast<const char8_t*>(sourceHash.data()),
-			sourceHash.size() < 16 ? sourceHash.size() : 16 });
-		const rhi::PipelineHandle pipeline{ CreateGBufferPipeline(MaterialVertexPath::ShadowReceiverMark,
-			_shaders.GetBytecode("Passes.ShadowReceiverHzb", "PsReceiverMarkMaterial"), debugName.c_str(), vsBytecode) };
-		if (pipeline.IsValid())
+		if (_deferCreation)
 		{
-			_pipelines.emplace(std::move(key), pipeline);
+			if (_deferredFailed.contains(key))
+			{
+				return rhi::PipelineHandle{};
+			}
+			QueueDeferredCreation(key, /*receiverMark=*/true, Span<const std::byte>{}, vsBytecode);
+			++_deferredMisses;
+			return rhi::PipelineHandle{};
 		}
-		return pipeline;
+		return CreateAndCacheReceiverMark(key, vsBytecode);
 	}
 
 	rhi::PipelineHandle MaterialShaderCache::CreateGBufferPipeline(MaterialVertexPath path,

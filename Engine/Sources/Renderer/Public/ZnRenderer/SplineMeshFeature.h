@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRhi/RhiFwd.h>
@@ -81,7 +82,20 @@ namespace zen
 		*/
 		[[nodiscard]] static RenderMeshData BuildRibbon(Span<const SplineMeshSample> samples, float uvTileMeters);
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/** 帯のメッシュ 1 本(道路)。pickingId は作る時にだけ使う。 */
+		void SetSplineMesh(SplineMeshObjectId id, std::vector<SplineMeshSample> samples, float uvTileMeters,
+			const MeshMaterialBinding& material, uint32_t pickingId);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveSplineMesh(SplineMeshObjectId id);
+		/** 選択の印(無い ID は何もしない。描画物ごとに覚えるので、作り直しても付いたまま)。 */
+		void SetSplineMeshSelected(SplineMeshObjectId id, bool selected);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<SplineMeshObjectId, TSelectableRenderObject<SplineMeshHandle>> _sceneObjects{};
 		void RebuildMesh(SplineMeshInstance& instance);
 		void ReleaseMesh(SplineMeshInstance& instance);
 

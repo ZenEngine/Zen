@@ -69,7 +69,8 @@ namespace zen
 			Immediate,
 			Deferred,
 		};
-		void SetMeshPreparation(const MeshPreparation mode) noexcept { _meshPreparation = mode; }
+		/** メッシュの GPU 実体と、マテリアルの PSO の両方の準備のしかたを決める(マテリアル = FindOrRequestMaterial)。 */
+		void SetMeshPreparation(MeshPreparation mode) noexcept;
 		[[nodiscard]] MeshPreparation GetMeshPreparation() const noexcept { return _meshPreparation; }
 		/**
 		* 準備済みの GPU 実体を返す。まだなら準備を要求して nullptr を返す(同じ資産の要求は 1 回だけ)。
@@ -90,22 +91,46 @@ namespace zen
 		/** 積んだ準備の要求を out へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
 		bool TakePendingMeshPreparations(std::vector<RenderMeshSystem::PrepareRequest>& out);
 		/**
+		* スキンメッシュ版(FindOrRequestMesh と同じ約束): 準備済みの GPU 実体を返す。まだなら準備を要求して nullptr。
+		* Immediate のときは ResolveSkinnedMesh と同じ(その場で作る)。
+		*/
+		[[nodiscard]] const SkinnedMeshRenderResource* FindOrRequestSkinnedMesh(const ResSkinnedMesh& mesh);
+		bool TakePendingSkinnedMeshPreparations(std::vector<RenderMeshSystem::SkinnedPrepareRequest>& out);
+		/**
 		* 準備の結果を受け取る(フレーム駆動側 → 結線層。描画の走っていない時)。自分が要求したキーについて、資産のピンを外し、
 		* できた物は CPU の bulk を捨てる。準備ができた資産の Guid を outReady へ足す(呼び手が結び直しの通知にする)。
 		*/
-		void CompleteMeshPreparations(Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady);
+		void CompleteMeshPreparations(Span<const RenderMeshSystem::PrepareResult> results, std::vector<Guid>& outReady,
+			std::vector<Guid>& outSkinnedReady);
 		/**
 		* 静的メッシュの 1 世代の GPU 実体の退役を積む(その世代の資産がゲーム側で消えた。§7-6)。その場では退役させない:
 		* その世代を使っていた描画物の差し替え / 取り外しが描画側へ適用された後に退役させる
 		* (フレーム駆動 = TakePendingMeshRetires → MeshRetireFramePacket。その場の適用 = ApplyPendingMeshRetires)。
 		*/
 		void QueueMeshRetire(const RenderAssetKey& key);
-		/** 積んだ退役を out へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
-		bool TakePendingMeshRetires(std::vector<RenderAssetKey>& out);
+		/** スキンメッシュ版(同じ約束)。 */
+		void QueueSkinnedMeshRetire(const RenderAssetKey& key);
+		/** 積んだ退役を out(静的)/ outSkinned へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
+		bool TakePendingMeshRetires(std::vector<RenderAssetKey>& out, std::vector<RenderAssetKey>& outSkinned);
 		/** 積んだ退役をその場で行う(プレビュー・テスト・ツール。scene の更新を適用した後に呼ぶ)。 */
 		void ApplyPendingMeshRetires();
-		/** 準備を要求して結果を待っている資産の数(テスト・診断用)。 */
-		[[nodiscard]] size_t PreparingMeshCount() const noexcept { return _preparingMeshes.size(); }
+		/**
+		* 資産の解決に使った時間の累計(秒)と回数。計測用(同期点の内訳 = stats.SyncPoint が、前後の差を取る)。
+		* material = ResolveMaterial(PSO の生成・パラメータブロック・テクスチャの焼き込み)、mesh = ResolveMesh / FindOrRequestMesh /
+		* ResolveSkinnedMesh、texture = ResolveTexture / ResolveTextureCube。
+		*/
+		struct ResolveCost final
+		{
+			double materialSeconds{ 0.0 };
+			double meshSeconds{ 0.0 };
+			double textureSeconds{ 0.0 };
+			uint64_t materialCalls{ 0 };
+			uint64_t meshCalls{ 0 };
+			uint64_t textureCalls{ 0 };
+		};
+		[[nodiscard]] const ResolveCost& GetResolveCost() const noexcept { return _resolveCost; }
+		/** 準備を要求して結果を待っている資産の数(静的 + スキン。テスト・診断用)。 */
+		[[nodiscard]] size_t PreparingMeshCount() const noexcept { return _preparingMeshes.size() + _preparingSkinnedMeshes.size(); }
 
 		/** スキンメッシュ CPU データ → GPU 実体(Guid キャッシュ)。データ無し/生成失敗は nullptr。 */
 		[[nodiscard]] const SkinnedMeshRenderResource* ResolveSkinnedMesh(const ResSkinnedMesh& mesh);
@@ -166,14 +191,24 @@ namespace zen
 		*/
 		[[nodiscard]] MeshMaterialBinding ResolveMaterial(const ResMaterial& material);
 
+		/**
+		* ResolveMaterial と同じだが、Deferred のとき、このマテリアルが使う PSO がまだ無ければ**結線を作らない**: PSO の生成の要求を積み
+		* (作るのは描画フレームの頭)、outPending = true にして、前の結線(再読み込み中)か既定の結線を返す。呼び手は「未解決」として待つ:
+		* 揃うと CollectPreparedMaterials が Guid を返し、結線層が資産の Ready と同じ通知で結び直す(§7-6 の段 3a)。
+		* 待ちの通知を受けて結び直す結線(メッシュの slot = ResolveSlotMaterials、World Partition の受け手)だけが使う。
+		*/
+		[[nodiscard]] MeshMaterialBinding FindOrRequestMaterial(const ResMaterial& material, bool& outPending);
+		/** PSO が揃って結び直せるマテリアルの Guid を out へ移す(同期点で呼ぶ)。 */
+		void CollectPreparedMaterials(std::vector<Guid>& out);
+		/** PSO を待っているマテリアルの数(撮影・テスト・診断用)。 */
+		[[nodiscard]] size_t PreparingMaterialCount() const noexcept;
+
 		/** 既定マテリアル結線(未割当/未解決 slot 用)。 */
 		[[nodiscard]] MeshMaterialBinding FallbackMaterial() const;
 
 		//--- hot-reload(retire へ移すのみ。true = エントリがあった=呼び側が使用箇所を再バインドする)。
-		// 静的メッシュに reload の即時回収は無い: GPU 実体は世代ごとで、その世代の資産が消えた時に退役する
-		// (QueueMeshRetire → MeshRetireFramePacket → RenderMeshSystem::Retire。§7-6)。
-		/** スキンメッシュの全世代を retire する(静的メッシュには触れない)。 */
-		bool InvalidateSkinnedMesh(const Guid& guid);
+		// メッシュ(静的・スキン)に reload の即時回収は無い: GPU 実体は世代ごとで、その世代の資産が消えた時に退役する
+		// (QueueMeshRetire / QueueSkinnedMeshRetire → MeshRetireFramePacket → RenderMeshSystem::Retire / RetireSkinned。§7-6)。
 		/**
 		* 地形の reload: 常駐中の全世代を「置き換え予定」にする(RenderTerrainSystem::Supersede)。旧世代は保持者が
 		* 新世代へ付け替えるまで描画・編集に使え、保持 0 になった世代から描画フレーム末尾(RenderSystem::EndRenderFrame)で
@@ -187,7 +222,7 @@ namespace zen
 		bool InvalidateTerrain(const Guid& guid);
 		bool InvalidateMaterialBinding(const Guid& guid);
 		/**
-		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: スキンメッシュ(全世代)・テクスチャ(全世代。置き換え待ちを作らない)・
+		* 資産が外れた(ResourceManager::UnloadUnreferenced)ときの退役: テクスチャ(全世代。置き換え待ちを作らない)・
 		* 材質の結線(旧い組を残さない)。GPU 実体の破棄は既存の退役の順(RenderSystem::EndRenderFrame の DrainRetired → RHI のフェンス)。
 		*/
 		void EvictUnloaded(const Guid& guid);
@@ -267,8 +302,13 @@ namespace zen
 
 		// メッシュの準備(§7-6)。
 		MeshPreparation _meshPreparation{ MeshPreparation::Immediate };
+		ResolveCost _resolveCost{}; // GetResolveCost
 		std::vector<RenderMeshSystem::PrepareRequest> _pendingMeshRequests{}; // 積んだ要求(TakePendingMeshPreparations が引き取るまで)
 		std::vector<RenderAssetKey> _pendingMeshRetires{};                    // 積んだ退役(TakePendingMeshRetires / ApplyPendingMeshRetires まで)
+		std::vector<RenderAssetKey> _pendingSkinnedMeshRetires{};             // 同上(スキンメッシュ)
+		std::vector<RenderMeshSystem::SkinnedPrepareRequest> _pendingSkinnedMeshRequests{};
+		// スキンメッシュの準備待ちの表(結果が返るまで資産を生かす。静的メッシュの _preparingMeshes と同じ役目)。
+		std::unordered_map<RenderAssetKey, TResourcePtr<ResSkinnedMesh>, RenderAssetKeyHash> _preparingSkinnedMeshes{};
 		// 準備に失敗した世代(同じ世代は頼み直さない = 待つ側が毎 tick 要求を積まない。その世代の資産が消えたら忘れる)。
 		std::unordered_map<RenderAssetKey, bool, RenderAssetKeyHash> _failedMeshPreparations{};
 		/**

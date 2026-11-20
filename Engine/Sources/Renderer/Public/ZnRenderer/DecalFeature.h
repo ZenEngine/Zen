@@ -1,5 +1,6 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
+#include <ZnRenderer/RenderObjectTable.h>
 #include <ZnRhi/RhiTypes.h> // rhi::PipelineHandle
 #include <ZnCore/Containers/SlotMap.h>
 #include <ZnCore/Containers/Span.h>
@@ -113,7 +114,17 @@ namespace zen
 
 		[[nodiscard]] uint32_t DecalCount() const noexcept { return static_cast<uint32_t>(_decals.size()); }
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
+		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */
+		/** マテリアルは解決済みの値(PSO のハンドルとパラメータの位置)で desc に入っている。PSO が無効なら描かれない。 */
+		void SetDecal(DecalObjectId id, const DecalDesc& desc);
+		/** 外す(無い ID・旧世代宛ては何もしない)。 */
+		void RemoveDecal(DecalObjectId id);
+		/** packet 経路で作られて生きている描画物の数(テスト・診断用)。 */
+		[[nodiscard]] size_t SceneObjectCount() const noexcept { return _sceneObjects.Count(); }
+
 	private:
+		RenderObjectTable<DecalObjectId, DecalHandle> _sceneObjects{};
 		dod::slot_map<DecalEntry> _decals{};
 		uint64_t _readyUpdatedFrame{ 0 };  // このフレームで作り直し済み(0 = 未実施。frameIndex + 1 を格納)
 		std::vector<GpuDecal> _packed{}; // sortOrder 昇順(描画順=合成順)

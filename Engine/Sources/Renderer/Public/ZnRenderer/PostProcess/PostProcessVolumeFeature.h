@@ -75,6 +75,13 @@ namespace zen
 		void ReleaseEffectRef(uint64_t entityRaw);
 		void Clear();
 
+		//--- コマンド(RenderCommandList。§7-7)の宛先。結線層は UpsertVolume / RemoveVolume / UpsertCamera / RemoveCamera と、
+		//    下の 2 つを、コマンドで送る(直接は呼ばない)。鍵は entity の raw = ゲーム側の値で、描画側も同じ鍵で持つ ---
+		/** この Entity の Effect 群のレイヤを丸ごと置き換える(Effect が 1 つ以上ある、として記録を保つ)。 */
+		void SetEffectLayer(uint64_t entityRaw, const PostProcessSnapshot& layer);
+		/** この Entity の Effect が無くなった(レイヤを既定へ戻し、Volume もカメラも無ければ記録を捨てる)。 */
+		void RemoveEffectLayer(uint64_t entityRaw);
+
 		//--- 読み手(解決。描画中は不変) ---
 		[[nodiscard]] const PostProcessEntityRecord* Find(uint64_t entityRaw) const noexcept;
 		/** Volume を持つレコード(順不同。解決側が sort する)。 */

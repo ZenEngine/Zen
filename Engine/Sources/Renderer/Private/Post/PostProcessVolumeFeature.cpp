@@ -122,6 +122,25 @@ namespace zen
 		return GetOrCreate(entityRaw).layer;
 	}
 
+	void PostProcessVolumeFeature::SetEffectLayer(const uint64_t entityRaw, const PostProcessSnapshot& layer)
+	{
+		PostProcessEntityRecord& record{ GetOrCreate(entityRaw) };
+		record.layer.CopyFrom(layer);
+		record.effectCount = 1; // 数そのものは結線層が持つ。ここは「Effect がある」だけを覚える
+	}
+
+	void PostProcessVolumeFeature::RemoveEffectLayer(const uint64_t entityRaw)
+	{
+		const auto it{ _records.find(entityRaw) };
+		if (it == _records.end() || it->second.effectCount == 0)
+		{
+			return;
+		}
+		it->second.layer.Reset();
+		it->second.effectCount = 0;
+		DropIfEmpty(entityRaw);
+	}
+
 	void PostProcessVolumeFeature::AddEffectRef(const uint64_t entityRaw)
 	{
 		++GetOrCreate(entityRaw).effectCount;

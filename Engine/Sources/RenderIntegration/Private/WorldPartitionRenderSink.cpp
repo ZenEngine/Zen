@@ -5,7 +5,6 @@
 #include <ZnRenderIntegration/RenderSceneBinder.h>
 #include <ZnRenderIntegration/WorldRenderAttachment.h>
 #include <ZnRenderer/MeshFeature.h> // InstanceRandomSeedFrom
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnEngine/Assets/ResMaterial.h>
 #include <ZnEngine/Assets/ResStaticMesh.h>
@@ -22,7 +21,7 @@ namespace zen
 	{
 		std::vector<TResourcePtr<ResStaticMesh>> meshes{};      // chunk.assets と同じ並び(メッシュでない枡は空)
 		std::vector<TResourcePtr<ResMaterial>> materials{};     // 同上(マテリアルでない枡は空)
-		std::vector<RenderObjectId> objects{};                  // 公開中の個体(AddCell 〜 RemoveCell)
+		std::vector<StaticMeshObjectId> objects{};                // 公開中の個体(AddCell 〜 RemoveCell)
 		bool requested{ false };                                // 初回のロード要求を出したか
 	};
 
@@ -44,9 +43,9 @@ namespace zen
 	void WorldPartitionRenderSink::RemoveObjects(CellBinding& binding)
 	{
 		const RenderBindContext& context{ _attachment.Binding().BindContext() };
-		for (const RenderObjectId object : binding.objects)
+		for (const StaticMeshObjectId object : binding.objects)
 		{
-			context.update.staticMeshes.removes.push_back(object);
+			context.commands.Push<u8"StaticMesh.Remove">(&MeshFeature::RemoveStaticMesh, object);
 			context.objectIds.staticMeshes.Release(object);
 		}
 		binding.objects.clear();
@@ -117,11 +116,30 @@ namespace zen
 			}
 			for (const ResourceId& material : mesh->DefaultMaterials())
 			{
-				if (material.IsValid() && !resources.TryGet<ResMaterial>(material))
+				if (!material.IsValid())
+				{
+					continue;
+				}
+				const TResourcePtr<ResMaterial> loaded{ resources.TryGet<ResMaterial>(material) };
+				if (!loaded)
 				{
 					ready = false;
 					missing.push_back(material);
+					continue;
 				}
+				// マテリアルの PSO も待つ(読めた時点で生成を頼む。AddCell は結び直さないので、揃ってから公開する)。
+				bool pending{ false };
+				(void)context.bridge.FindOrRequestMaterial(*loaded, pending);
+				ready = ready && !pending;
+			}
+		}
+		for (const TResourcePtr<ResMaterial>& material : binding.materials)
+		{
+			if (material)
+			{
+				bool pending{ false };
+				(void)context.bridge.FindOrRequestMaterial(*material, pending);
+				ready = ready && !pending;
 			}
 		}
 		if (!ready && !binding.requested && !missing.empty())
@@ -141,9 +159,8 @@ namespace zen
 		}
 		CellBinding& binding{ *found->second };
 		const RenderBindContext& context{ _attachment.Binding().BindContext() };
-		// 描画シーンへは書かない: 個体ごとの「今の状態」を結線層の packet に積むだけ(適用は次の同期点の後。StaticMeshComponent の結線と同じ経路)。
+		// 描画シーンへは書かない: 個体ごとの「今の状態」をコマンドとして積むだけ(適用は次の同期点の後。StaticMeshComponent の結線と同じ経路)。
 		binding.objects.reserve(chunk.instances.size());
-		context.update.staticMeshes.states.reserve(context.update.staticMeshes.states.size() + chunk.instances.size());
 		uint32_t instanceIndex{ 0 };
 		for (const wp::StaticGeometryInstance& instance : chunk.instances)
 		{
@@ -166,16 +183,14 @@ namespace zen
 				overrides.Add(material != wp::kDefaultMaterial ? binding.materials[material] : TResourcePtr<ResMaterial>{});
 			}
 			SlotMaterialResolution resolved{ ResolveSlotMaterials(context, slotCount, overrides, mesh->DefaultMaterials()) };
-			StaticMeshState state{};
-			state.object = context.objectIds.staticMeshes.Allocate();
-			state.mesh = RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() };
-			state.materials = std::move(resolved.slots);
-			state.transform = Matrix44f::FromScaleRotationTranslation(instance.scale, instance.rotation, instance.translation);
-			state.pickingId = 0; // Entity が無いので選択の対象外
+			const StaticMeshObjectId object{ context.objectIds.staticMeshes.Allocate() };
+			const uint32_t pickingId{ 0 }; // Entity が無いので選択の対象外
 			// Per-Instance Random の種 = セルと、セルの中の順番から(同じ個体は読み直しても同じ値)。
-			state.randomSeed = MeshFeature::InstanceRandomSeedFrom((static_cast<uint64_t>(cell) << 32) | index);
-			binding.objects.push_back(state.object);
-			context.update.staticMeshes.states.push_back(std::move(state));
+			context.commands.Push<u8"StaticMesh.Set">(&MeshFeature::SetStaticMesh, object,
+				RenderAssetKey{ mesh->SourceGuid(), mesh->Generation() }, std::move(resolved.slots),
+				Matrix44f::FromScaleRotationTranslation(instance.scale, instance.rotation, instance.translation),
+				pickingId, MeshFeature::InstanceRandomSeedFrom((static_cast<uint64_t>(cell) << 32) | index));
+			binding.objects.push_back(object);
 		}
 	}
 

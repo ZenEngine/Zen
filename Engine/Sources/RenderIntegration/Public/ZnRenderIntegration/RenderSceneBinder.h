@@ -75,10 +75,10 @@ namespace zen
 		* 表は entity ごとに 1 件(World が併合済み)。引き取った**直後に** change tick を前進させる(フレームの区切り)。
 		* flush 中〜以降のマークは表へ再び入り、次フレームの flush が拾う(取り零しなし)。
 		*
-		* apply = 同期点の末尾で、binder が積んだ所有 packet(RenderSceneUpdate)をどうするか。
-		*  - Immediate(既定): その場で RenderScene::ApplyUpdate へ渡す(プレビュー・テスト・ツール)。
-		*  - Deferred: 適用せずに残す。呼び手が TakePendingUpdate で取り出してフレームパケットへ載せ、適用した後に
-		*    CompleteUpdate を呼ぶ(フレーム駆動側 = EngineLoop)。
+		* apply = 同期点の末尾で、binder が積んだコマンド(RenderSystem::PendingCommands。全 scene で 1 本の列)をどうするか。
+		*  - Immediate(既定): その場で適用する(プレビュー・テスト・ツール)。
+		*  - Deferred: 適用せずに残す。呼び手が PublishRenderCommands でフレームパケットへ移し、ApplyRenderCommands で
+		*    適用する(フレーム駆動側 = EngineLoop)。
 		*/
 		enum class SyncPointApply : uint8_t
 		{
@@ -86,14 +86,6 @@ namespace zen
 			Deferred,
 		};
 		void FlushChangedEntities(SyncPointApply apply = SyncPointApply::Immediate);
-
-		/**
-		* 積んである所有 packet を取り出す(連番を採番する)。true = out 有効。false = 積んだ物が無い(ID 台帳の同期点はここで締める)。
-		* 取り出した packet は呼び手が適用し、結果を CompleteUpdate へ渡すこと。
-		*/
-		[[nodiscard]] bool TakePendingUpdate(RenderSceneUpdate& out);
-		/** TakePendingUpdate で取り出した packet の適用結果を受け取り、ID 台帳の同期点を締める。 */
-		void CompleteUpdate(const RenderSceneUpdateResult& result);
 
 		/** 結線先の RenderScene / GPU 実体ブリッジ(非所有)。地形ブラシ等、World と描画実体の両方を扱うブリッジ向けの口。 */
 		[[nodiscard]] RenderScene& Scene() noexcept { return _scene; }
@@ -266,10 +258,10 @@ namespace zen
 		void ApplyPendingSelection();
 
 		/**
-		* binder が積んだ所有 packet(_pendingUpdate)を RenderScene::ApplyUpdate へ渡し、ID 台帳の同期点を締める。
-		* 同スレッドの今は即適用。sim と描画を重ねる段ではここがキューへの push になる(binder は無変更)。
+		* binder が積んだコマンドを、その場で適用する(RenderSystem::ApplyPendingCommandsNow。その場の適用 = プレビュー・テスト・
+		* ツール・全消し・破棄)。フレーム駆動(EngineLoop)は、ここを通さずにフレームパケットで運ぶ。
 		*/
-		void ApplyPendingUpdate();
+		void ApplyPendingCommands();
 
 		World& _world;                              // 非所有(EngineLoop が所有)
 		RenderScene& _scene;
@@ -277,11 +269,8 @@ namespace zen
 		RenderResourceBridge& _bridge;              // Guid→GPU 実体(EngineLoop 所有・非所有参照)
 		EditorIconFeature& _editorIcons;            // 実体は scene が所有
 		PickingIdTable _picking{};                  // ピッキング ID の採番/解決(binder は context 経由で借りる)
-		// 所有 packet 経路(§7-4)。binder が積み、core が同期点の末尾(と即時解放の直後)に RenderScene::ApplyUpdate へ渡す。
-		RenderSceneUpdate _pendingUpdate{};
 		SkinFrameUpdate _pendingSkinFrame{};        // BeginFrame が求めたスキニングの入力(Immediate はその場で適用して空にする)
 		RenderObjectIds _objectIds{};
-		uint64_t _updateSequence{ 0 };
 		// 常駐要求の状態が変わったテクスチャの通し番号(RenderResourceBridge::CollectTextureResidencyChangesSince の読み位置)。
 		uint64_t _fullResidencySequence{ 0 };
 		std::vector<Guid> _fullResidencyScratch{};
@@ -309,6 +298,7 @@ namespace zen
 		std::vector<Guid> _invalidatedMaterialsScratch{}; // BeginFrame のサンプラ設定変更で破棄された材質(容量再利用)
 		std::vector<PendingAssetEvent> _pendingAssetEvents{}; // 同期点待ちの資産イベント(到着順)
 		std::vector<Guid> _preparedMeshScratch{};             // OnMeshPreparationResults の作業用
+		std::vector<Guid> _preparedMaterialScratch{};         // PSO が揃ったマテリアル(ApplyPendingAssetEvents の作業用)
 		std::vector<uint64_t> _pendingReleases{};     // 同期点待ちの解放(窓の外で破棄 / 取り外された component の ComponentHandle)
 		std::vector<uint64_t> _pendingSelection{};    // 同期点待ちの選択セット(後勝ち)
 		bool _hasPendingSelection{ false };           // 空セット(選択解除)と「要求なし」を区別する

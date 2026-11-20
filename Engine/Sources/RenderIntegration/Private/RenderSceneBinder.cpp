@@ -2,9 +2,10 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include "Binders/BinderCommon.h" // LogRenderSceneBinder(extern 宣言)
+#include <ZnRenderer/MaterialShaderCache.h> // 同期点の内訳の計測(stats.SyncPoint)
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
+#include <ZnRenderer/RenderSystem.h> // コマンドの置き場(PendingCommands)と、その場の適用
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnEngine/Entity/WorldTransform.h>
@@ -15,6 +16,8 @@
 #include <ZnEngine/Assets/ResTexture.h>
 #include <ZnEngine/Assets/ResTextureCube.h>
 #include <ZnEngine/Assets/ResourceManager.h>
+#include <ZnCore/Console/Console.h>
+#include <ZnCore/Hal/PlatformInstant.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Profiling/Profiler.h> // FlushChangedEntities の計装(ZEN_PROFILE_ZONE_NAMED)
 #include <ZnCore/Reflection/TypeInfo.h>
@@ -25,6 +28,19 @@ namespace zen
 {
 	ZEN_DEFINE_LOG_CATEGORY(LogRenderSceneBinder);
 
+	namespace
+	{
+		// 同期点(World → 描画)の内訳を測る(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 0)。
+		// 0 = 出さない。正の値 = 所要時間がその値(ミリ秒)以上だった同期点について、内訳を 1 行ログに出す。
+		// 資産の GPU への準備(メッシュ・マテリアルの PSO)を同期点の外へ出すか(§7-6)。0 = フレーム駆動でも、その場で作る
+		// (切り分け用: 準備を外へ出した事が原因かを確かめる)。プレビュー・テスト・ツールは、この値に依らずその場で作る。
+		CVarInt GCVarAssetPrepDeferred{ u8"r.AssetPrep.Deferred", 1,
+			u8"資産の GPU への準備を同期点の外(描画フレームの頭)で行う(1 = 既定 / 0 = 同期点の中で作る。切り分け用)" };
+
+		CVarFloat GCVarStatsSyncPoint{ u8"stats.SyncPoint", 0.0f,
+			u8"同期点(FlushChangedEntities)の所要時間がこの値(ms)以上なら内訳をログに出す(0 = 出さない)" };
+	}
+
 	RenderSceneBinder::RenderSceneBinder(World& world, RenderScene& scene, ResourceManager& resources,
 		RenderResourceBridge& bridge)
 		: _world{ world }
@@ -32,9 +48,9 @@ namespace zen
 		, _resources{ resources }
 		, _bridge{ bridge }
 		, _editorIcons{ scene.GetEditorIconFeature() }
-		, _context{ world, scene, resources, bridge, _picking, _pendingUpdate, _objectIds }
+		, _context{ world, scene, resources, bridge, _picking, _objectIds,
+			RenderSceneCommands{ scene.GetRenderSystem().PendingCommands(), scene, scene.Epoch() } }
 	{
-		_pendingUpdate.sceneEpoch = scene.Epoch();
 		// 登録済み binder を自分用に生成する(登録は起動時の RegisterEngineComponentRenderBinders)。
 		// 後着の登録は FindBinder が registry 世代で検知して取り込む。
 		(void)FindBinder(EntityComponent::StaticTypeInfo());
@@ -64,9 +80,9 @@ namespace zen
 		_resourceDestroyedToken = _resources.AddDestroyedListener(
 			[this](const ResourceId& id, AssetTypeId typeId, uint32_t generation)
 		{
-			if (typeId != ResStaticMesh::kTypeId)
+			if (typeId != ResStaticMesh::kTypeId && typeId != ResSkinnedMesh::kTypeId)
 			{
-				return; // 今、資産の寿命に GPU 実体を合わせているのは静的メッシュだけ
+				return; // 資産の寿命に GPU 実体を合わせているのはメッシュ(静的・スキン)
 			}
 			PendingAssetEvent event{};
 			event.kind = PendingAssetEvent::Kind::Destroyed;
@@ -88,19 +104,16 @@ namespace zen
 		const RenderSceneBarrierScope barrier{}; // 結線の破棄 = 描画側の所有物の寿命操作(描画の連鎖が終わってから)
 		Reset(); // features より先に破棄される前提(EngineLoop の Shutdown 順)で handle を返しておく
 		_binders.clear(); // binder の dtor は ReleaseAll 済み(冪等)
-		ApplyPendingUpdate(); // binder の dtor が積んだ Remove を流す(packet 経路の binder は自分で feature を呼ばない)
+		ApplyPendingCommands(); // binder の dtor が積んだ Remove を流す(binder は自分で feature を呼ばない)
 	}
 
-	void RenderSceneBinder::ApplyPendingUpdate()
+	void RenderSceneBinder::ApplyPendingCommands()
 	{
-		if (!_pendingUpdate.IsEmpty())
-		{
-			_pendingUpdate.sequence = ++_updateSequence;
-			const RenderSceneUpdateResult result{ _scene.ApplyUpdate(_pendingUpdate) };
-			ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
-			_pendingUpdate.Clear();
-		}
-		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
+		// 適用は描画側の仕事(その場の適用 = プレビュー・テスト・ツール・バリア)。描画の連鎖が別にある時にここを通ると、ゲートが数える。
+		const RenderChainWorkScope renderSideWork{ u8"RenderSceneBinder::ApplyPendingCommands" };
+		// コマンド(全 scene で 1 本の列)を、積んだ順にその場で適用する。ほかの scene 宛てに積まれていた分も、ここで先に適用される
+		// (順序は変わらない)。資産の退役より前に適用する順は、呼び手(FlushChangedEntities)が保つ。
+		(void)_scene.GetRenderSystem().ApplyPendingCommandsNow();
 	}
 
 	IComponentRenderBinder* RenderSceneBinder::FindBinder(const TypeInfo& type)
@@ -148,13 +161,22 @@ namespace zen
 	void RenderSceneBinder::OnMeshPreparationResults(const Span<const RenderMeshSystem::PrepareResult> results)
 	{
 		_preparedMeshScratch.clear();
-		_bridge.CompleteMeshPreparations(results, _preparedMeshScratch);
+		std::vector<Guid> skinnedReady{};
+		_bridge.CompleteMeshPreparations(results, _preparedMeshScratch, skinnedReady);
 		for (const Guid& guid : _preparedMeshScratch)
 		{
 			PendingAssetEvent event{};
 			event.kind = PendingAssetEvent::Kind::RenderReady;
 			event.guid = guid;
 			event.typeId = ResStaticMesh::kTypeId;
+			_pendingAssetEvents.push_back(std::move(event));
+		}
+		for (const Guid& guid : skinnedReady)
+		{
+			PendingAssetEvent event{};
+			event.kind = PendingAssetEvent::Kind::RenderReady;
+			event.guid = guid;
+			event.typeId = ResSkinnedMesh::kTypeId;
 			_pendingAssetEvents.push_back(std::move(event));
 		}
 	}
@@ -259,9 +281,8 @@ namespace zen
 		// GPU 実体キャッシュの retire(新結線は Ready 通知で完成する)。
 		// テクスチャは全世代 retire(新世代は Guid+世代キーで次の Resolve が再常駐する。VRAM 即時回収)。
 		_bridge.InvalidateTexture(guid);
-		// 静的メッシュはここで捨てない: GPU 実体は世代ごとで、新しい世代が使えるようになるまで古い世代で描き続ける。
+		// メッシュ(静的・スキン)はここで捨てない: GPU 実体は世代ごとで、新しい世代が使えるようになるまで古い世代で描き続ける。
 		// 古い世代は、使う側がピンを放して資産が消えた時に退役する(Kind::Destroyed。§7-6)。
-		(void)_bridge.InvalidateSkinnedMesh(guid);
 		// 地形は「置き換え予定」にするだけ(ResourceGenerationSwap.md §2.6): 旧世代は保持者(インスタンス / 編集セッション /
 		// 植生の結線)が新世代へ付け替えるまで描画・編集に使い続け、保持 0 になった世代からフレーム末に退役する。
 		// 即時 retire(旧 InvalidateTerrain)は新世代の Ready まで地形が消える = ちらつきの原因だった(2026-09-27)。
@@ -417,6 +438,20 @@ namespace zen
 			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
 		}
 
+		// PSO の生成が進んだ = PSO を待って既定の結線のままだった slot を結び直す(資産の Ready と同じ扱い。§7-6 の段 3a)。
+		_preparedMaterialScratch.clear();
+		_bridge.CollectPreparedMaterials(_preparedMaterialScratch);
+		if (!_preparedMaterialScratch.empty())
+		{
+			std::vector<RenderAssetChange>& changes{ _textureChangeScratch };
+			changes.clear();
+			for (const Guid& materialId : _preparedMaterialScratch)
+			{
+				changes.push_back(RenderAssetChange{ RenderAssetChange::Kind::Ready, materialId, ResMaterial::kTypeId });
+			}
+			ResyncAffectedEntities(Span<const RenderAssetChange>{ changes.data(), changes.size() });
+		}
+
 		if (_pendingAssetEvents.empty())
 		{
 			return;
@@ -451,7 +486,14 @@ namespace zen
 			else if (event.kind == PendingAssetEvent::Kind::Destroyed)
 			{
 				// 消えた世代の GPU 実体の退役を積む(退役させるのは、描画物の差し替え / 取り外しが描画側へ適用された後)。
-				_bridge.QueueMeshRetire(RenderAssetKey{ event.guid, event.generation });
+				if (event.typeId == ResSkinnedMesh::kTypeId)
+				{
+					_bridge.QueueSkinnedMeshRetire(RenderAssetKey{ event.guid, event.generation });
+				}
+				else
+				{
+					_bridge.QueueMeshRetire(RenderAssetKey{ event.guid, event.generation });
+				}
 			}
 			else if (event.kind == PendingAssetEvent::Kind::Unloaded)
 			{
@@ -473,9 +515,18 @@ namespace zen
 		ZEN_PROFILE_ZONE_NAMED("FlushChangedEntities");
 		// ここが World → 描画の同期点そのもの(所有側が外側で窓を開いていれば入れ子になるだけ)。
 		const RenderSceneSyncWindowScope syncWindow{};
+		// 内訳の計測(stats.SyncPoint)。段の境目の時刻と、資産の解決 / PSO の累計の前後の差を取る。
+		const float statsThresholdMs{ GCVarStatsSyncPoint.Get() };
+		const bool measure{ statsThresholdMs > 0.0f };
+		const PlatformInstant flushStart{ PlatformInstant::Now() };
+		const RenderResourceBridge::ResolveCost costBefore{ measure ? _bridge.GetResolveCost() : RenderResourceBridge::ResolveCost{} };
+		const double pipelineSecondsBefore{ measure ? _scene.GetMaterialShaderCache().LookupSeconds() : 0.0 };
+		const uint64_t pipelinesBefore{ measure ? _scene.GetMaterialShaderCache().CreatedPipelineCount() : 0 };
+		double assetEventsMs{ 0.0 };
+		double entitiesMs{ 0.0 };
 		// GPU への準備のしかたも適用のしかたに合わせる: フレーム駆動(Deferred)は要求を積んで描画側の準備の段で作り、
 		// それ以外(プレビュー・テスト・ツール)はその場で作る(§7-6)。
-		_bridge.SetMeshPreparation(apply == SyncPointApply::Deferred
+		_bridge.SetMeshPreparation(apply == SyncPointApply::Deferred && GCVarAssetPrepDeferred.Get() != 0
 			? RenderResourceBridge::MeshPreparation::Deferred : RenderResourceBridge::MeshPreparation::Immediate);
 
 		// 窓の外で起きた破棄 / component の取り外しの解放を先に行う(以後の再同期が、消えた物の結線を見ない)。
@@ -483,34 +534,36 @@ namespace zen
 		// 繰り延べた資産イベント(Ready / パス登録)を先に適用する: GPU 実体の retire が先、その後の
 		// SyncEntity(下の変更リスト分も含む)が新世代を引く。
 		ApplyPendingAssetEvents();
+		assetEventsMs = flushStart.ElapsedAsSeconds() * 1000.0;
 		FlushChangedEntityList();
+		entitiesMs = flushStart.ElapsedAsSeconds() * 1000.0 - assetEventsMs;
 		ApplyPendingSelection();
 		if (apply == SyncPointApply::Immediate)
 		{
-			ApplyPendingUpdate(); // 所有 packet 経路の binder が積んだ分をまとめて適用(同期点の末尾)
+			ApplyPendingCommands(); // binder が積んだコマンドをまとめて適用(同期点の末尾)
+			const RenderChainWorkScope renderSideWork{ u8"RenderSceneBinder::ApplyPendingMeshRetires" };
 			_bridge.ApplyPendingMeshRetires(); // 消えた世代の GPU 実体の退役(scene の更新の後)
 		}
-		// Deferred: 積んだまま残す。フレーム駆動側が TakePendingUpdate → フレームパケット → 適用 → CompleteUpdate。
-	}
-
-	bool RenderSceneBinder::TakePendingUpdate(RenderSceneUpdate& out)
-	{
-		if (_pendingUpdate.IsEmpty())
+		// Deferred: コマンドは列(RenderSystem::PendingCommands)に積んだまま残す。フレーム駆動側が PublishRenderCommands →
+		// フレームパケット → ApplyRenderCommands。
+		if (measure)
 		{
-			_objectIds.CommitSyncPoint(); // 適用する物が無い = 解放 index はすぐ再利用可能
-			return false;
+			const double totalMs{ flushStart.ElapsedAsSeconds() * 1000.0 };
+			if (totalMs >= static_cast<double>(statsThresholdMs))
+			{
+				const RenderResourceBridge::ResolveCost& cost{ _bridge.GetResolveCost() };
+				const MaterialShaderCache& shaders{ _scene.GetMaterialShaderCache() };
+				ZEN_LOG(LogRenderSceneBinder, Info,
+					u8"[SyncPoint] {Total} ms = 資産の通知 {Events} + entity の結線 {Entities} + 残り {Rest} | 資産の解決: "
+					u8"マテリアル {MaterialMs} ms / {MaterialCalls} 回(うち PSO {PipelineMs} ms / 新規 {Pipelines} 本)・"
+					u8"メッシュ {MeshMs} ms / {MeshCalls} 回・テクスチャ {TextureMs} ms / {TextureCalls} 回",
+					totalMs, assetEventsMs, entitiesMs, totalMs - assetEventsMs - entitiesMs,
+					(cost.materialSeconds - costBefore.materialSeconds) * 1000.0, cost.materialCalls - costBefore.materialCalls,
+					(shaders.LookupSeconds() - pipelineSecondsBefore) * 1000.0, shaders.CreatedPipelineCount() - pipelinesBefore,
+					(cost.meshSeconds - costBefore.meshSeconds) * 1000.0, cost.meshCalls - costBefore.meshCalls,
+					(cost.textureSeconds - costBefore.textureSeconds) * 1000.0, cost.textureCalls - costBefore.textureCalls);
+			}
 		}
-		_pendingUpdate.sequence = ++_updateSequence;
-		out = std::move(_pendingUpdate);
-		_pendingUpdate = RenderSceneUpdate{};
-		_pendingUpdate.sceneEpoch = out.sceneEpoch;
-		return true;
-	}
-
-	void RenderSceneBinder::CompleteUpdate(const RenderSceneUpdateResult& result)
-	{
-		ZEN_ASSERT_MSG(!result.rejected, u8"RenderSceneUpdate が宛先 scene の世代不一致で捨てられた(binder と scene の寿命がずれている)");
-		_objectIds.CommitSyncPoint(); // 解放 index を再利用可能に(適用後 = 同 packet 内の再利用は起きていない)
 	}
 
 	void RenderSceneBinder::FlushChangedEntityList()
@@ -806,7 +859,7 @@ namespace zen
 		_components.clear();
 		_entities.clear();
 		_picking.Clear(); // 採番カウンタは進めたまま(ID 再利用による誤ピックを避ける)
-		ApplyPendingUpdate(); // ReleaseAll が積んだ Remove を流す(全消しは即時 = レベルロードの前提)
+		ApplyPendingCommands(); // ReleaseAll が積んだ Remove を流す(全消しは即時 = レベルロードの前提)
 	}
 
 	bool RenderSceneBinder::IsEntityBound(EntityHandle id) const
@@ -873,6 +926,7 @@ namespace zen
 		if (apply == SyncPointApply::Immediate)
 		{
 			// プレビュー・テスト・ツール: その場で書く(同じ窓の中)。
+			const RenderChainWorkScope renderSideWork{ u8"RenderSceneBinder::ApplySkinFrame" };
 			(void)ApplySkinFrame(_scene, _pendingSkinFrame);
 			_pendingSkinFrame.Clear();
 		}

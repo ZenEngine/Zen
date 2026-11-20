@@ -3,13 +3,13 @@
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnRenderer/PointLightFeature.h>
 #include <ZnRenderer/SpotLightFeature.h>
 #include <ZnRenderer/DirectionalLightFeature.h>
 #include <ZnRenderer/MeshFeature.h> // 姿勢だけの変更の観測(SetMesh / SetTransform の回数・インスタンスの transform)
+#include <ZnRenderer/VolumetricFogFeature.h>
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnEngine/Assets/EngineResourceTypes.h>
 #include <ZnEngine/Assets/ResourceManager.h>
@@ -19,6 +19,10 @@
 #include <ZnEngine/Components/DirectionalLightComponent.h>
 #include <ZnEngine/Components/StaticMeshComponent.h>
 #include <ZnEngine/Components/WindComponent.h>
+#include <ZnEngine/Components/FogVolumeComponent.h>
+#include <ZnEngine/Components/ReflectionProbeComponent.h>
+#include <ZnEngine/Components/DecalComponent.h>
+#include <ZnEngine/Components/OceanComponent.h>
 #include <ZnEngine/Entity/Entity.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -32,6 +36,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 // 結線層 core(RenderSceneBinder)の「型に依らない部分」を実デバイス上で検証する:
 //  - 登録 binder 経由の acquire/release(component 追加 → feature に載る / 除去・破棄 → 消える)
@@ -87,6 +92,23 @@ namespace zen::test
 				// Ready はマークのみ(単一 writer 契約)。結線は同期点 = フレーム駆動側の flush。
 				binder.FlushChangedEntities();
 				return id;
+			}
+
+			/** 同じく足すが、適用しない(Deferred。ApplyDeferred で適用する)。 */
+			EntityHandle AddPointLightEntityDeferred(const char* name)
+			{
+				const EntityHandle id{ world.CreateEntity(name) };
+				world.GetEntity(id)->AddComponent(new PointLightComponent());
+				world.NotifyEntityReady(id);
+				binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+				return id;
+			}
+
+			/** Deferred で積んだコマンドを、積んだ順に適用する。 */
+			void ApplyDeferred()
+			{
+				const RenderSceneSyncWindowScope applyWindow{};
+				(void)system.ApplyPendingCommandsNow();
 			}
 
 			World world{};
@@ -233,11 +255,11 @@ namespace zen::test
 		EXPECT_EQ(h.binder.ResolvePickingId(0), 0u);
 	}
 
-	// 所有 packet 経路(§7-4 段 1): ライトは binder が feature を呼ばず RenderSceneUpdate を積み、RenderScene::ApplyUpdate(→ 各 Feature)が適用する。
-	//  - 同一同期点で Remove と再 Upsert が並んでも index は再利用されない(Release → 次の同期点まで保留)
-	//  - 破棄済み scene 世代宛ての packet は捨てられる(rejected)
-	//  - 旧世代 ID への遅着 Upsert は無視される
-	TEST(RenderSceneBinder, LightPacketsApplyThroughSceneApplier)
+	// コマンドの経路(§7-7): ライトは binder が feature を呼ばず、Feature のメソッドと値をコマンドとして積み、描画側が積んだ順に適用する。
+	//  - 外す → 作り直す(番号の再利用)が並んでも、件数は安定する
+	//  - 旧世代 ID への遅着の Set は無視される
+	//  - 破棄済み / 別の世代の scene 宛てのコマンドは、適用せずに捨てられる
+	TEST(RenderSceneBinder, LightCommandsApplyInPushOrder)
 	{
 		Fixture fixture{};
 		if (!fixture.Available())
@@ -250,10 +272,9 @@ namespace zen::test
 		const EntityHandle a{ h.AddPointLightEntity("a") };
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
-		const uint64_t firstSequence{ h.scene.LastAppliedUpdateSequence() };
-		EXPECT_GE(firstSequence, 1u);
+		EXPECT_TRUE(h.system.PendingCommands().IsEmpty()) << "その場の適用(Immediate)は、積んだ列を同期点の末尾で適用して空にする";
 
-		// 破棄 → Remove → 再生成 → Upsert。同じ tick 内でも index は再利用されず、件数は 1 で安定する。
+		// 破棄 → Remove → 再生成 → Set。件数は 1 で安定する。
 		h.world.DestroyEntity(a);
 		h.world.FlushPendingDestroys();
 		h.binder.FlushChangedEntities(); // 「外す」は積まれるだけ。同期点で適用される
@@ -262,31 +283,25 @@ namespace zen::test
 		(void)h.AddPointLightEntity("b");
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
-		EXPECT_GT(h.scene.LastAppliedUpdateSequence(), firstSequence);
 
-		// 遅着: 存在しない旧世代 ID への Upsert は無視され、件数が増えない。
+		// 遅着: 旧世代 ID への Set は無視され、件数が増えない(index 0 は世代 2 以上が占有、または空き)。
+		h.system.PendingCommands().Push<u8"Test.StaleSet">(h.scene, h.scene.Epoch(), &PointLightFeature::Set,
+			PointLightObjectId{ 0, 1 }, GpuPointLight{}, false);
 		{
-			// テストが手で作る packet は sequence=0(順序主張なし)。binder(唯一の正規 producer)の連番を追い越さない。
-			RenderSceneUpdate stale{};
-			stale.sequence = 0;
-			stale.sceneEpoch = h.scene.Epoch();
-			PointLightState light{};
-			light.object = RenderObjectId{ 0, 1 }; // index 0 は世代 2 以上が占有(または空き)= 旧世代
-			stale.pointLights.states.push_back(light);
-			const RenderSceneUpdateResult result{ h.scene.ApplyUpdate(stale) };
-			EXPECT_FALSE(result.rejected);
+			const RenderSceneSyncWindowScope applyWindow{};
+			EXPECT_EQ(h.system.ApplyPendingCommandsNow(), 1u) << "コマンド自体は適用される(Feature が旧世代を弾く)";
 		}
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
 
-		// 宛先世代の不一致は丸ごと捨てる。
+		// 宛先の世代の不一致(破棄済み / 同じアドレスに作られた別の scene 宛て)は、適用せずに捨てる。
+		h.system.PendingCommands().Push<u8"Test.WrongScene">(h.scene, h.scene.Epoch() + 1000, &PointLightFeature::Set,
+			PointLightObjectId{ 50, 1 }, GpuPointLight{}, false);
 		{
-			RenderSceneUpdate wrongScene{};
-			wrongScene.sequence = 0;
-			wrongScene.sceneEpoch = h.scene.Epoch() + 1000;
-			PointLightState light{};
-			light.object = RenderObjectId{ 50, 1 };
-			wrongScene.pointLights.states.push_back(light);
-			EXPECT_TRUE(h.scene.ApplyUpdate(wrongScene).rejected);
+			const RenderSceneSyncWindowScope applyWindow{};
+			RenderCommandList commands{ h.system.TakePendingCommands() };
+			EXPECT_EQ(h.system.ApplyCommands(commands), 0u);
+			EXPECT_EQ(commands.LastDroppedCount(), 1u);
+			EXPECT_TRUE(commands.IsEmpty());
 		}
 		EXPECT_EQ(h.PointLights(), 1u);
 
@@ -296,9 +311,9 @@ namespace zen::test
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 0u);
 	}
 
-	// フレームパケット経由の適用(§7-5 の段 1): Deferred の flush は所有 packet を適用せずに残し、呼び手が取り出して
-	// フレームパケットへ載せ、適用した後に結果を返す(フレーム駆動側 = EngineLoop の経路)。
-	TEST(RenderSceneBinder, DeferredFlushHandsTheUpdateToTheFramePacket)
+	// フレームパケット経由の適用(§7-5 の段 1 / §7-7): Deferred の flush はコマンドを適用せずに残し、呼び手が列ごと取り出して
+	// フレームパケットへ載せ、公開の後に適用する(フレーム駆動側 = EngineLoop の経路)。
+	TEST(RenderSceneBinder, DeferredFlushHandsTheCommandsToTheFramePacket)
 	{
 		Fixture fixture{};
 		if (!fixture.Available())
@@ -313,72 +328,139 @@ namespace zen::test
 		h.world.NotifyEntityReady(id);
 		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
 		EXPECT_EQ(h.PointLights(), 0u) << "Deferred は適用しない(積んだまま)";
-
-		// 取り出す: 連番が付き、宛先の世代を持つ。2 回目は無い。
-		RenderSceneUpdate update{};
-		ASSERT_TRUE(h.binder.TakePendingUpdate(update));
-		EXPECT_GE(update.sequence, 1u);
-		EXPECT_EQ(update.sceneEpoch, h.scene.Epoch());
-		EXPECT_EQ(update.pointLights.states.size(), 1u);
-		EXPECT_TRUE(update.spotLights.IsEmpty());
-		EXPECT_TRUE(update.directionalLights.IsEmpty());
-		RenderSceneUpdate none{};
-		EXPECT_FALSE(h.binder.TakePendingUpdate(none)) << "取り出した後は積んだ物が無い";
-		EXPECT_EQ(h.PointLights(), 0u) << "取り出しただけでは適用されない";
-
-		// フレームパケットに載せて適用する(公開 → 適用 → 結果を binder へ)。
+		EXPECT_EQ(h.system.PendingCommands().CountNamed(u8"PointLight.Set"), 1u);
+		EXPECT_EQ(h.system.PendingCommands().Count(), 1u);
+		// フレームパケットに載せて適用する(列を移す → 公開 → 適用)。
 		FrameHandoff handoff{};
 		{
 			FramePacketSet& packets{ handoff.BeginBuild(1, 0.0, 0.0f) };
-			FramePacketWriter<SceneUpdateFramePacket> sceneUpdate{ packets.Create<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)) };
-			sceneUpdate->scene = &h.scene;
-			sceneUpdate->update = std::move(update);
+			PublishRenderCommands(h.system, packets);
 		}
+		EXPECT_TRUE(h.system.PendingCommands().IsEmpty()) << "移した後、ゲーム側は次の列へ積み始める";
+		EXPECT_EQ(h.PointLights(), 0u) << "載せただけでは適用されない";
 		handoff.Publish();
 		const FramePacketSet* const packets{ handoff.Published() };
 		ASSERT_NE(packets, nullptr);
-		const SceneUpdateFramePacket* const published{ packets->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)) };
-		ASSERT_NE(published, nullptr);
-		const RenderSceneUpdateResult result{ ApplyFrameSceneUpdate(h.system, *published) };
-		packets->MarkApplied(*published); // 変更は適用の印を付けてから退役させる
-		EXPECT_FALSE(result.rejected);
-		h.binder.CompleteUpdate(result);
+		ASSERT_NE(packets->Find<RenderCommandsFramePacket>(), nullptr);
+		{
+			const RenderSceneSyncWindowScope applyWindow{};
+			EXPECT_EQ(ApplyRenderCommands(h.system, *packets), 1u);
+		}
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
 		handoff.Retire();
 
-		// 次のフレームは空から始まる(前の scene の更新を引き継がない)。
-		(void)handoff.BeginBuild(2, 0.0, 0.0f);
+		// 次のフレームは空から始まる(積まれた物が無ければ、列のパケットは置かれない)。
+		{
+			FramePacketSet& next{ handoff.BeginBuild(2, 0.0, 0.0f) };
+			PublishRenderCommands(h.system, next);
+		}
 		handoff.Publish();
-		EXPECT_EQ(handoff.Published()->Find<SceneUpdateFramePacket>(FrameSceneKey::Of(&h.scene)), nullptr);
+		EXPECT_EQ(handoff.Published()->Find<RenderCommandsFramePacket>(), nullptr);
+		{
+			const RenderSceneSyncWindowScope applyWindow{};
+			EXPECT_EQ(ApplyRenderCommands(h.system, *handoff.Published()), 0u);
+		}
 		handoff.Retire();
 
-		// 宛先の scene が生きていない更新は捨てる(破棄済みの scene には触らない)。
-		{
-			SceneUpdateFramePacket stale{};
-			stale.scene = &h.scene;
-			stale.update.sequence = 0;
-			stale.update.sceneEpoch = h.scene.Epoch() + 1000; // 別の世代 = 同じアドレスに作られた別の scene 宛て
-			EXPECT_TRUE(ApplyFrameSceneUpdate(h.system, stale).rejected);
-		}
-		EXPECT_EQ(h.PointLights(), 1u);
-
-		// 破棄: 「外す」もその場では適用されず、次の同期点の packet に載る(窓の外の即時適用は無い)。
+		// 破棄: 「外す」もその場では適用されず、次の同期点の列に載る(窓の外の即時適用は無い)。
 		h.world.DestroyEntity(id);
 		h.world.FlushPendingDestroys();
 		EXPECT_EQ(h.PointLights(), 1u) << "破棄の通知だけでは描画シーンは変わらない";
 		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
-		RenderSceneUpdate afterDestroy{};
-		ASSERT_TRUE(h.binder.TakePendingUpdate(afterDestroy));
-		EXPECT_EQ(afterDestroy.pointLights.removes.size(), 1u);
-		EXPECT_TRUE(afterDestroy.pointLights.states.empty());
-		{
-			const RenderSceneSyncWindowScope applyWindow{};
-			h.binder.CompleteUpdate(h.scene.ApplyUpdate(afterDestroy));
-		}
+		EXPECT_EQ(h.system.PendingCommands().CountNamed(u8"PointLight.Remove"), 1u);
+		EXPECT_EQ(h.system.PendingCommands().CountNamed(u8"PointLight.Set"), 0u);
+		h.ApplyDeferred();
 		EXPECT_EQ(h.PointLights(), 0u);
-		RenderSceneUpdate none2{};
-		EXPECT_FALSE(h.binder.TakePendingUpdate(none2));
+		EXPECT_TRUE(h.system.PendingCommands().IsEmpty());
+	}
+
+	namespace
+	{
+		/** 引数の寿命だけを見るための宛先(宛先の引き方は PointLightFeature のものを借りる。メソッドは呼ばれない = 適用せずに捨てる)。 */
+		struct CommandArgumentProbe final
+		{
+			static constexpr const char8_t* kFeatureName{ u8"PointLightFeature" };
+			void Hold(std::shared_ptr<int32_t>) {}
+		};
+	}
+
+	// コマンド列そのもの: 積んだ順に適用する・引数を move で運ぶ・適用しなかった物の引数も解放する。
+	TEST(RenderCommandList, AppliesInPushOrderAndReleasesArguments)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RenderSystem system{ std::move(fixture.device) };
+		{
+			RenderScene scene{ system };
+			RenderCommandList commands{};
+			EXPECT_TRUE(commands.IsEmpty());
+			// 同じ ID へ Set → Remove → Set(別の値)。積んだ順なら、最後の Set の値で 1 つ残る。
+			const PointLightObjectId light{ 3, 1 };
+			GpuPointLight first{};
+			first.radius = 1.0f;
+			GpuPointLight second{};
+			second.radius = 7.0f;
+			commands.Push<u8"A">(scene, scene.Epoch(), &PointLightFeature::Set, light, first, false);
+			commands.Push<u8"B">(scene, scene.Epoch(), &PointLightFeature::Remove, light);
+			commands.Push<u8"A">(scene, scene.Epoch(), &PointLightFeature::Set, light, second, false);
+			EXPECT_EQ(commands.Count(), 3u);
+			EXPECT_EQ(commands.CountNamed(u8"A"), 2u);
+			EXPECT_EQ(commands.CountNamed(u8"B"), 1u);
+			std::u8string order{};
+			commands.ForEach([&order, &scene](const std::u8string_view name, const RenderScene* const target)
+			{
+				EXPECT_EQ(target, &scene);
+				order += name;
+			});
+			EXPECT_EQ(order, u8"ABA");
+
+			// move しても順序と中身は変わらない(同期点の締めで、列ごとフレームパケットへ移す)。
+			RenderCommandList moved{ std::move(commands) };
+			EXPECT_TRUE(commands.IsEmpty());
+			EXPECT_EQ(moved.Count(), 3u);
+			{
+				const RenderSceneSyncWindowScope applyWindow{};
+				EXPECT_EQ(system.ApplyCommands(moved), 3u);
+			}
+			EXPECT_TRUE(moved.IsEmpty());
+			EXPECT_EQ(scene.GetPointLightFeature().ObjectCount(), 1u);
+			GpuPointLight stored{};
+			ASSERT_TRUE(scene.GetPointLightFeature().TryGetLight(0, stored));
+			EXPECT_FLOAT_EQ(stored.radius, 7.0f);
+
+			// 所有するバッファを引数に積む(move)。適用せずに捨てても、引数は解放される(共有の参照数が戻る)。
+			const std::shared_ptr<int32_t> token{ std::make_shared<int32_t>(1) };
+			RenderCommandList discarded{};
+			discarded.Push<u8"Hold">(scene, scene.Epoch(), &CommandArgumentProbe::Hold, std::shared_ptr<int32_t>{ token });
+			EXPECT_EQ(token.use_count(), 2);
+			discarded.Discard();
+			EXPECT_EQ(token.use_count(), 1);
+			EXPECT_TRUE(discarded.IsEmpty());
+
+			// 大きい列(ブロックをまたぐ)でも、積んだ順に全部適用される。
+			RenderCommandList many{};
+			constexpr uint32_t kCount{ 1200 }; // 1 件 100 B 強 × 1800 件 = 64 KiB のブロックを 3 つ以上使う
+			for (uint32_t i{ 0 }; i < kCount; ++i)
+			{
+				many.Push<u8"Many">(scene, scene.Epoch(), &PointLightFeature::Set, PointLightObjectId{ 100 + i, 1 }, GpuPointLight{}, false);
+			}
+			for (uint32_t i{ 0 }; i < kCount; i += 2)
+			{
+				many.Push<u8"ManyRemove">(scene, scene.Epoch(), &PointLightFeature::Remove, PointLightObjectId{ 100 + i, 1 });
+			}
+			{
+				const RenderSceneSyncWindowScope applyWindow{};
+				EXPECT_EQ(system.ApplyCommands(many), static_cast<size_t>(kCount + kCount / 2));
+			}
+			EXPECT_EQ(scene.GetPointLightFeature().ObjectCount(), static_cast<size_t>(1 + kCount / 2));
+			system.GetUploads().Flush();
+		}
+		system.GetDevice().EndFrame();
+		system.GetDevice().WaitIdle();
 	}
 
 	// 単一 writer / freeze 契約(RenderSceneWriteGate): 同期点の外の書き込みは数えられ、窓の中は数えられない。
@@ -434,6 +516,183 @@ namespace zen::test
 			RenderSceneWriteGate::NoteWrite(kSite);
 		}
 		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u);
+	}
+
+	// 基準 1 の物差し(RenderThread_WorldPartition_FastGeo_Review.md §7-7 の段 B0): 同期点の窓の中でも、ゲーム側が描画側の
+	// 持ち物を読み書きした回数を site 別に数える。適用(描画側の仕事)とバリアは数えない。既定は数えない(負荷 0)。
+	TEST(RenderSceneBinder, WriteGateCountsGameSideAccessInsideSyncWindow)
+	{
+		static constexpr const char8_t* kSite{ u8"RenderSceneBinderTest::InWindow" };
+		RenderSceneWriteGate::SiteCount sites[96]{};
+		(void)RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites));
+		(void)RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites));
+
+		// 既定(数えない)。
+		{
+			const RenderSceneSyncWindowScope syncWindow{};
+			RenderSceneWriteGate::NoteRenderSideAccess(kSite);
+		}
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)), 0u);
+
+		RenderSceneWriteGate::SetInWindowCounting(true);
+		{
+			const RenderSceneSyncWindowScope syncWindow{};
+			RenderSceneWriteGate::NoteRenderSideAccess(kSite);
+			RenderSceneWriteGate::NoteWrite(kSite);
+			RenderSceneWriteGate::NoteSharedServiceUse(kSite);
+			{
+				// 適用 = 描画側の仕事。中の利用は数えない。
+				const RenderChainWorkScope renderSideWork{};
+				RenderSceneWriteGate::NoteRenderSideAccess(kSite);
+			}
+			{
+				const RenderSceneBarrierScope barrier{};
+				RenderSceneWriteGate::NoteRenderSideAccess(kSite);
+			}
+		}
+		ASSERT_EQ(RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)), 1u);
+		EXPECT_EQ(sites[0].site, kSite);
+		EXPECT_EQ(sites[0].count, 3u);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 0u) << "窓の中の利用は、窓外の表には入らない";
+
+		// 窓の外の利用は、窓外の表に入る。
+		RenderSceneWriteGate::NoteRenderSideAccess(kSite);
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)), 0u);
+		ASSERT_EQ(RenderSceneWriteGate::ConsumeOutOfWindowWrites(sites, std::size(sites)), 1u);
+		EXPECT_EQ(sites[0].count, 1u);
+
+		// 描画の連鎖が無い(単一スレッド)なら、ゲームスレッドが描画側の仕事を走らせても数えない。
+		{
+			const RenderSceneSyncWindowScope syncWindow{};
+			const RenderChainWorkScope renderSideWork{ kSite };
+		}
+		EXPECT_EQ(RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)), 0u);
+		// 描画の連鎖がある(待つ関数が登録されている)のにゲームスレッドが走らせたら、数える。
+		RenderSceneWriteGate::SetRenderChainWaiter([](void*) {}, nullptr);
+		{
+			const RenderSceneSyncWindowScope syncWindow{};
+			const RenderChainWorkScope renderSideWork{ kSite };
+		}
+		RenderSceneWriteGate::SetRenderChainWaiter(nullptr, nullptr);
+		ASSERT_EQ(RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)), 1u);
+		EXPECT_EQ(sites[0].count, 1u);
+		RenderSceneWriteGate::SetInWindowCounting(false);
+	}
+
+	// 結線層の bridge の入口は、窓の中の利用として数えられる(段 B0 の終わりの条件: 「基準 1 に反する経路が、数として出る」)。
+	TEST(RenderSceneBinder, BridgeEntryPointsAreCountedAsInWindowAccess)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		RenderSceneWriteGate::SiteCount sites[96]{};
+		(void)RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites));
+		RenderSceneWriteGate::SetInWindowCounting(true);
+		h.binder.FlushChangedEntities();
+		h.binder.BeginFrame(1);
+		const size_t count{ RenderSceneWriteGate::ConsumeInWindowAccesses(sites, std::size(sites)) };
+		RenderSceneWriteGate::SetInWindowCounting(false);
+		// 何も無い World でも、毎フレームの直接書き込み(サンプラ設定・Material Parameter Collection・Dynamic Material Instance)が出る。
+		bool sawSampler{ false };
+		bool sawCollections{ false };
+		bool sawDynamic{ false };
+		for (size_t i{ 0 }; i < count; ++i)
+		{
+			const std::u8string_view site{ sites[i].site };
+			sawSampler = sawSampler || site == u8"RenderResourceBridge::CollectMaterialSamplerChanges";
+			sawCollections = sawCollections || site == u8"RenderResourceBridge::SyncMaterialParameterCollections";
+			sawDynamic = sawDynamic || site == u8"RenderResourceBridge::SyncDynamicMaterials";
+		}
+		EXPECT_TRUE(sawSampler);
+		EXPECT_TRUE(sawCollections);
+		EXPECT_TRUE(sawDynamic);
+	}
+
+	// 積んだ順に適用する(§7-7 の最終形)の固定: 「状態を積む → 外す」が、適用の前に同じ列に並んでも、描画物は残らない。
+	// (節を「外す → 状態」の固定順で適用していた形では、外すが空振りして、後から状態が描画物を作ってしまう。)
+	TEST(RenderSceneBinder, StateThenRemoveBeforeApplyLeavesNoObject)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+
+		const EntityHandle id{ h.world.CreateEntity("light") };
+		h.world.GetEntity(id)->AddComponent(new PointLightComponent());
+		h.world.NotifyEntityReady(id);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred); // 状態を積む(適用しない)
+		h.world.DestroyEntity(id);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred); // 外すを積む(適用しない)
+		EXPECT_EQ(h.PointLights(), 0u);
+
+		h.ApplyDeferred();
+		EXPECT_EQ(h.PointLights(), 0u) << "外した描画物が、後から適用された状態で作られた";
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 0u);
+
+		// 外した後に、同じ entity をもう一度出す(番号の再利用)も、積んだ順で成り立つ。
+		const EntityHandle again{ h.world.CreateEntity("light2") };
+		h.world.GetEntity(again)->AddComponent(new PointLightComponent());
+		h.world.NotifyEntityReady(again);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		h.world.DestroyEntity(again);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		(void)h.AddPointLightEntityDeferred("light3");
+		h.ApplyDeferred();
+		EXPECT_EQ(h.PointLights(), 1u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
+	}
+
+	// 値だけの種類(局所の霧)も、積んだ順に適用される。節(RenderSceneUpdate)の頃は「外す → 状態」の固定順で、
+	// 「外す時に、まだ適用されていない状態を捨てる」後始末に頼っていた。コマンドは積んだ順なので、後始末は要らない。
+	TEST(RenderSceneBinder, FogVolumeStateThenRemoveBeforeApplyLeavesNoObject)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		const auto fogVolumes = [&h]() { return h.scene.GetVolumetricFogFeature().SceneObjectCount(); };
+
+		const EntityHandle id{ h.world.CreateEntity("fog") };
+		h.world.GetEntity(id)->AddComponent(new FogVolumeComponent());
+		h.world.NotifyEntityReady(id);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred); // 状態を積む(適用しない)
+		EXPECT_EQ(h.system.PendingCommands().CountNamed(u8"FogVolume.Set"), 1u);
+		h.world.DestroyEntity(id);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred); // 外すを積む(適用しない)
+		EXPECT_EQ(h.system.PendingCommands().CountNamed(u8"FogVolume.Remove"), 1u);
+		EXPECT_EQ(fogVolumes(), 0u);
+
+		h.ApplyDeferred();
+		EXPECT_EQ(fogVolumes(), 0u) << "外した描画物が、後から適用された状態で作られた";
+
+		// 外した番号は、すぐ次の描画物に使い回される(世代が進む)。「外す → 同じ番号で作る」も、積んだ順で成り立つ。
+		const EntityHandle a{ h.world.CreateEntity("fogA") };
+		h.world.GetEntity(a)->AddComponent(new FogVolumeComponent());
+		h.world.NotifyEntityReady(a);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		h.world.DestroyEntity(a);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		const EntityHandle b{ h.world.CreateEntity("fogB") };
+		h.world.GetEntity(b)->AddComponent(new FogVolumeComponent());
+		h.world.NotifyEntityReady(b);
+		h.binder.FlushChangedEntities(RenderSceneBinder::SyncPointApply::Deferred);
+		h.ApplyDeferred();
+		EXPECT_EQ(fogVolumes(), 1u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
 	}
 
 #if ZEN_ENABLE_ASSERT
@@ -848,5 +1107,126 @@ namespace zen::test
 		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().speed, defaults.speed);
 		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().gust, defaults.gust);
 		EXPECT_FLOAT_EQ(h.scene.GetWindSettings().direction[0], defaults.direction[0]);
+	}
+
+	// 静的メッシュ・スキン・ライト以外の種類(局所の霧 / 反射プローブ / デカール / 海)も、所有 packet 経路で結線される
+	// (RenderThread_WorldPartition_FastGeo_Review.md §7-6 の「残りの結線」): 同期点で状態を積み、適用で描画物ができる。
+	// 隠す / 戻す / 破棄で外れ、選択の差分が届き、同じ同期点の中で「作って壊した」物は描画物を残さない。
+	TEST(RenderSceneBinder, ValueObjectKindsBindThroughThePacketPath)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		Harness h{ std::move(fixture.device) };
+		const auto add = [&h](const char* name, EntityComponent* component)
+		{
+			const EntityHandle id{ h.world.CreateEntity(name) };
+			h.world.GetEntity(id)->AddComponent(component);
+			h.world.NotifyEntityReady(id);
+			return id;
+		};
+		const auto fogVolumes = [&h]() { return h.scene.GetVolumetricFogFeature().Volumes().size(); };
+		const auto probes = [&h]() { return h.scene.GetReflectionProbeFeature().SceneObjectCount(); };
+		const auto decals = [&h]() { return static_cast<size_t>(h.scene.GetDecalFeature().DecalCount()); };
+		const size_t baseline{ h.scene.UpdateObjectCount() };
+
+		const EntityHandle fog{ add("fog", new FogVolumeComponent()) };
+		const EntityHandle probe{ add("probe", new ReflectionProbeComponent()) };
+		const EntityHandle decal{ add("decal", new DecalComponent()) };
+		const EntityHandle ocean{ add("ocean", new OceanComponent()) };
+		EXPECT_EQ(fogVolumes(), 0u) << "Ready だけでは描画シーンへ書かない";
+		EXPECT_TRUE(h.scene.GetOceanFeature().IsEmpty());
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 1u);
+		EXPECT_EQ(probes(), 1u);
+		EXPECT_EQ(decals(), 1u);
+		EXPECT_FALSE(h.scene.GetOceanFeature().IsEmpty());
+		EXPECT_EQ(h.scene.UpdateObjectCount(), baseline + 4u);
+
+		// 姿勢の変更は同じ描画物の上書き(数は変わらない)。
+		h.world.GetEntity(fog)->FindComponentByType<TransformComponent>()->SetLocalTransform(Vector3f{ 3.0f, 0.0f, 0.0f },
+			Quaternion::Identity, Vector3f{ 2.0f, 2.0f, 2.0f });
+		h.world.GetEntity(decal)->FindComponentByType<TransformComponent>()->SetLocalTransform(Vector3f{ 0.0f, 1.0f, 0.0f },
+			Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 1u);
+		EXPECT_EQ(decals(), 1u);
+		EXPECT_EQ(h.scene.UpdateObjectCount(), baseline + 4u);
+
+		// 選択(差分で届く): 海を選ぶ → 選択中になる。選択を空にする → 外れる。
+		{
+			const uint64_t selected[]{ static_cast<uint64_t>(ocean) };
+			h.binder.SetSelectedEntities(Span<const uint64_t>{ selected, 1 });
+			h.binder.FlushChangedEntities();
+			EXPECT_TRUE(h.scene.GetOceanFeature().AnySelected());
+			h.binder.SetSelectedEntities(Span<const uint64_t>{});
+			h.binder.FlushChangedEntities();
+			EXPECT_FALSE(h.scene.GetOceanFeature().AnySelected());
+		}
+
+		// 隠す → 外れる。戻す → 新しい描画物として戻る。
+		h.world.SetEditorHidden(fog, true);
+		h.world.SetEditorHidden(ocean, true);
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 0u);
+		EXPECT_TRUE(h.scene.GetOceanFeature().IsEmpty());
+		EXPECT_EQ(h.scene.UpdateObjectCount(), baseline + 2u);
+		h.world.SetEditorHidden(fog, false);
+		h.world.SetEditorHidden(ocean, false);
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 1u);
+		EXPECT_FALSE(h.scene.GetOceanFeature().IsEmpty());
+		EXPECT_EQ(h.scene.UpdateObjectCount(), baseline + 4u);
+
+		// 同じ同期点の中で「変えて(状態を積む)→ 隠す(外すを積む)」: 節の適用は「外す → 状態」の順なので、
+		// 積んだ状態を残すと、外した後に作り直されて描画物が残る。外す時に、残っている状態を捨てているかを見る。
+		h.world.GetEntity(decal)->FindComponentByType<TransformComponent>()->SetLocalTransform(Vector3f{ 0.0f, 2.0f, 0.0f },
+			Quaternion::Identity, Vector3f{ 1.0f, 1.0f, 1.0f });
+		h.world.SetEditorHidden(decal, true);
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(decals(), 0u);
+
+		// 作ってすぐ壊す(同じ同期点): 描画物を残さない。
+		const EntityHandle ghost{ add("ghost", new FogVolumeComponent()) };
+		h.world.DestroyEntity(ghost);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 1u);
+
+		// 同じ事を、先に packet 経路へ移っていたライトでも見る(変えて → 隠す / 作って → 壊す、を 1 つの同期点で)。
+		{
+			const EntityHandle light{ h.AddPointLightEntity("light") };
+			EXPECT_EQ(h.PointLights(), 1u);
+			h.world.GetEntity(light)->FindComponentByType<PointLightComponent>()->SetAttenuationRadius(7.0f);
+			h.world.SetEditorHidden(light, true);
+			h.binder.FlushChangedEntities();
+			EXPECT_EQ(h.PointLights(), 0u);
+			const EntityHandle ghostLight{ h.world.CreateEntity("ghostLight") };
+			h.world.GetEntity(ghostLight)->AddComponent(new PointLightComponent());
+			h.world.NotifyEntityReady(ghostLight);
+			h.world.DestroyEntity(ghostLight);
+			h.world.FlushPendingDestroys();
+			h.binder.FlushChangedEntities();
+			EXPECT_EQ(h.PointLights(), 0u);
+			h.world.DestroyEntity(light);
+			h.world.FlushPendingDestroys();
+			h.binder.FlushChangedEntities();
+		}
+
+		// 破棄 → 全部外れる。
+		h.world.DestroyEntity(fog);
+		h.world.DestroyEntity(probe);
+		h.world.DestroyEntity(decal);
+		h.world.DestroyEntity(ocean);
+		h.world.FlushPendingDestroys();
+		h.binder.FlushChangedEntities();
+		EXPECT_EQ(fogVolumes(), 0u);
+		EXPECT_EQ(probes(), 0u);
+		EXPECT_EQ(decals(), 0u);
+		EXPECT_TRUE(h.scene.GetOceanFeature().IsEmpty());
+		EXPECT_EQ(h.scene.UpdateObjectCount(), baseline);
 	}
 }

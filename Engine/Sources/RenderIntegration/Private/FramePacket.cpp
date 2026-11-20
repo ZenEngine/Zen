@@ -1,6 +1,5 @@
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneUpdate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnCore/AssertionMacros.h>
 #include <ZnCore/Logging/Log.h>
@@ -205,16 +204,25 @@ namespace zen
 		_phase = Phase::Idle;
 	}
 
-	RenderSceneUpdateResult ApplyFrameSceneUpdate(const RenderSystem& system, const SceneUpdateFramePacket& sceneUpdate)
+	void PublishRenderCommands(RenderSystem& system, FramePacketSet& packets)
 	{
-		if (sceneUpdate.scene == nullptr || !system.IsLiveScene(sceneUpdate.scene, sceneUpdate.update.sceneEpoch))
+		if (system.PendingCommands().IsEmpty())
 		{
-			RenderSceneUpdateResult result{};
-			result.sequence = sceneUpdate.update.sequence;
-			result.rejected = true; // 公開後に scene が破棄された / 別の scene が同じアドレスに作られた
-			return result;
+			return;
 		}
-		return sceneUpdate.scene->ApplyUpdate(sceneUpdate.update);
+		packets.Create<RenderCommandsFramePacket>()->commands = system.TakePendingCommands();
+	}
+
+	size_t ApplyRenderCommands(RenderSystem& system, const FramePacketSet& published)
+	{
+		const RenderCommandsFramePacket* const packet{ published.Find<RenderCommandsFramePacket>() };
+		if (packet == nullptr)
+		{
+			return 0;
+		}
+		const size_t applied{ system.ApplyCommands(packet->commands) };
+		published.MarkApplied(*packet);
+		return applied;
 	}
 
 	void ApplyMeshRetire(RenderSystem& system, const MeshRetireFramePacket& retire)
@@ -224,6 +232,10 @@ namespace zen
 		{
 			(void)meshes.Retire(key);
 		}
+		for (const RenderAssetKey& key : retire.skinnedKeys)
+		{
+			(void)meshes.RetireSkinned(key);
+		}
 	}
 
 	void ApplyMeshPrepare(RenderSystem& system, const MeshPrepareFramePacket& prepare)
@@ -232,6 +244,10 @@ namespace zen
 		for (const RenderMeshSystem::PrepareRequest& request : prepare.requests)
 		{
 			meshes.EnqueuePreparation(request);
+		}
+		for (const RenderMeshSystem::SkinnedPrepareRequest& request : prepare.skinnedRequests)
+		{
+			meshes.EnqueueSkinnedPreparation(request);
 		}
 	}
 

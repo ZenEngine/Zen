@@ -1,5 +1,8 @@
 #include "BinderCommon.h"
 #include <ZnRenderer/LightUnits.h> // kLightPreExposure(物理光量 → FP16 内部レンジ)
+#include <ZnRenderer/DirectionalLightFeature.h> // コマンドの宛先(メソッドのポインタを積むだけ。呼ばない)
+#include <ZnRenderer/PointLightFeature.h>
+#include <ZnRenderer/SpotLightFeature.h>
 #include <ZnEngine/Components/LightComponent.h>
 #include <ZnEngine/Components/PointLightComponent.h>
 #include <ZnEngine/Components/SpotLightComponent.h>
@@ -16,13 +19,13 @@ namespace zen
 	namespace
 	{
 		/**
-		* LightComponent(Point / Spot / Directional 派生)→ 所有 packet(RenderSceneUpdate の種類ごとの配列)。
+		* LightComponent(Point / Spot / Directional 派生)→ 描画側へのコマンド(RenderCommandList。§7-7)。
 		* 基底型で登録するので派生 3 種を 1 binder が受け、kind(クラス型=同一 ComponentHandle の間は不変)で
 		* 積む先を使い分ける。
 		*
-		* **feature を直接呼ばない**(§7-4 の段 1): World を読んで値だけの状態(PointLightState 等)を作り、context.update に積む。
-		* 描画側の feature ハンドルは持たず、producer 側の RenderObjectId だけを持つ。適用(Acquire / Update /
-		* Release の判断と feature 呼び出し)は 各ライトの Feature(ApplyChanges)。
+		* **feature を呼ばない**: World を読んで値だけのレコード(GpuPointLight 等)を作り、context.commands に
+		* 「その種類の Feature の Set / Remove」と値を積む。描画側の feature ハンドルは持たず、producer 側の RenderObjectId だけを持つ。
+		* 適用(作るか置き換えるかの判断と feature の呼び出し)は、各ライトの Feature(Set / Remove)。
 		*/
 		class LightRenderBinder final : public IComponentRenderBinder
 		{
@@ -34,7 +37,7 @@ namespace zen
 
 			~LightRenderBinder() override
 			{
-				ReleaseAll(); // Remove を積むだけ(流すのは core の ApplyPendingUpdate)
+				ReleaseAll(); // Remove のコマンドを積むだけ(適用するのは core の ApplyPendingCommands)
 			}
 
 			[[nodiscard]] const TypeInfo& ComponentType() const noexcept override
@@ -58,22 +61,30 @@ namespace zen
 
 				// ライトの種類は component のクラスで決まり、同じ ComponentHandle の間は変わらない(ID の空間は種類ごと)。
 				const LightKind lightKind{ component.GetLightKind() };
+				// 種類ごとの ID 型を 1 つの binding で持つので、中では番号(index / generation)で覚え、節へ積む所で型を付ける。
 				Binding& binding{ _bindings[componentHandle] }; // 既存 or 新規(無効)
-				if (!binding.object.IsValid())
+				if (binding.generation == 0)
 				{
 					binding.kind = lightKind;
-					binding.object = Allocator(lightKind).Allocate();
+					if (lightKind == LightKind::Point)
+					{
+						Remember(binding, _context.objectIds.pointLights.Allocate());
+					}
+					else if (lightKind == LightKind::Spot)
+					{
+						Remember(binding, _context.objectIds.spotLights.Allocate());
+					}
+					else
+					{
+						Remember(binding, _context.objectIds.directionalLights.Allocate());
+					}
 				}
-				const RenderObjectId object{ binding.object };
 
 				const bool castShadows{ component.GetCastShadows() };
 
 				if (lightKind == LightKind::Point)
 				{
-					PointLightState& light{ _context.update.pointLights.states.emplace_back() };
-					light.object = object;
-					light.castShadows = castShadows;
-					GpuPointLight& record{ light.light };
+					GpuPointLight record{};
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -81,14 +92,13 @@ namespace zen
 					std::memcpy(record.position, &state.translation, sizeof(record.position));
 					record.radius = Cast<PointLightComponent>(&component)->GetAttenuationRadius();
 					record.sourceRadius = (std::max)(0.0f, Cast<PointLightComponent>(&component)->GetSourceRadius());
+					_context.commands.Push<u8"PointLight.Set">(&PointLightFeature::Set,
+						PointLightObjectId{ binding.index, binding.generation }, record, castShadows);
 				}
 				else if (lightKind == LightKind::Spot)
 				{
 					const SpotLightComponent* spot{ Cast<SpotLightComponent>(&component) };
-					SpotLightState& light{ _context.update.spotLights.states.emplace_back() };
-					light.object = object;
-					light.castShadows = castShadows;
-					GpuSpotLight& record{ light.light };
+					GpuSpotLight record{};
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -105,13 +115,12 @@ namespace zen
 					const float innerDeg{ std::fmin(std::fmax(spot->GetInnerConeAngle(), 0.0f), outerDeg - 0.5f) };
 					record.cosInner = std::cos(Math::DegreesToRadians(innerDeg));
 					record.cosOuter = std::cos(Math::DegreesToRadians(outerDeg));
+					_context.commands.Push<u8"SpotLight.Set">(&SpotLightFeature::Set,
+						SpotLightObjectId{ binding.index, binding.generation }, record, castShadows);
 				}
 				else
 				{
-					DirectionalLightState& light{ _context.update.directionalLights.states.emplace_back() };
-					light.object = object;
-					light.castShadows = castShadows;
-					GpuDirectionalLight& record{ light.light };
+					GpuDirectionalLight record{};
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
@@ -122,6 +131,8 @@ namespace zen
 					// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
 					const Vector3f direction{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 					std::memcpy(record.direction, &direction, sizeof(record.direction));
+					_context.commands.Push<u8"DirectionalLight.Set">(&DirectionalLightFeature::Set,
+						DirectionalLightObjectId{ binding.index, binding.generation }, record, castShadows);
 				}
 
 				return ComponentSyncResult::Tracked;
@@ -150,26 +161,43 @@ namespace zen
 		private:
 			struct Binding final
 			{
-				RenderObjectId object{};
-				LightKind kind{ LightKind::Point }; // object が有効な間だけ意味を持つ
+				uint32_t index{ 0 };
+				uint32_t generation{ 0 };           // 0 = 描画物なし
+				LightKind kind{ LightKind::Point }; // generation != 0 の間だけ意味を持つ(この番号がどの種類の ID か)
 			};
 
-			[[nodiscard]] RenderObjectIdAllocator& Allocator(const LightKind kind) const noexcept
+			template<class IdT>
+			static void Remember(Binding& binding, const IdT id) noexcept
 			{
-				return kind == LightKind::Point ? _context.objectIds.pointLights
-					: kind == LightKind::Spot ? _context.objectIds.spotLights : _context.objectIds.directionalLights;
+				binding.index = id.index;
+				binding.generation = id.generation;
 			}
 
+			/** 「外す」のコマンドを積んで、番号を台帳へ返す(積んだ順に適用されるので、先に積んだ Set を取り消す必要は無い)。 */
 			void ReleaseObject(const Binding& binding)
 			{
-				if (!binding.object.IsValid())
+				if (binding.generation == 0)
 				{
 					return;
 				}
-				std::vector<RenderObjectId>& removes{ binding.kind == LightKind::Point ? _context.update.pointLights.removes
-					: binding.kind == LightKind::Spot ? _context.update.spotLights.removes : _context.update.directionalLights.removes };
-				removes.push_back(binding.object);
-				Allocator(binding.kind).Release(binding.object); // index は次の同期点まで保留(同 packet 内の再利用なし)
+				if (binding.kind == LightKind::Point)
+				{
+					const PointLightObjectId id{ binding.index, binding.generation };
+					_context.commands.Push<u8"PointLight.Remove">(&PointLightFeature::Remove, id);
+					_context.objectIds.pointLights.Release(id);
+				}
+				else if (binding.kind == LightKind::Spot)
+				{
+					const SpotLightObjectId id{ binding.index, binding.generation };
+					_context.commands.Push<u8"SpotLight.Remove">(&SpotLightFeature::Remove, id);
+					_context.objectIds.spotLights.Release(id);
+				}
+				else
+				{
+					const DirectionalLightObjectId id{ binding.index, binding.generation };
+					_context.commands.Push<u8"DirectionalLight.Remove">(&DirectionalLightFeature::Remove, id);
+					_context.objectIds.directionalLights.Release(id);
+				}
 			}
 
 			const RenderBindContext& _context;

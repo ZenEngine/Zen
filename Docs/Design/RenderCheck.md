@@ -293,6 +293,15 @@ HdrOutput.md §11(10 bit のバックバッファ)/ §12(出力のディザ)の�
 | `differs(game, gameUnlit)` 0.05 以上 | 比べている絵が設定の違いに反応する(感度の保証) | 99.662% |
 | `exact(lamp, lampDeferred)` | ライト(所有 packet で渡る保持型シーンの変更)が同じ | 差分 0 |
 
+**sim と描画を重ねるモード**(`r.FramePacket.Overlap 1`。同 §7-5 の段 7。2026-11-16 に足した撮影): 描画を別のスレッドで次の tick の sim と
+並行に走らせても、同じ絵が出る。撮影の成否(assert・RHI の持ち主の契約違反が無いこと)も本題。
+
+| 検査 | 確かめること | 2026-11-16 の実測 |
+|---|---|---|
+| `exact(game, gameOverlapped)` | 重ねても絵が変わらない | 差分 0 |
+| `exact(gameUnlit, gameUnlitOverlapped)` | view の設定も同じ | 差分 0 |
+| `exact(lamp, lampOverlapped)` | ライトの変更も同じ | 差分 0 |
+
 見ていないもの: 動く場面・Play・レベルの切り替え・viewport の生成と破棄(§7-5 の「まだ確かめていないこと」)。
 
 ## 7. 採らないもの

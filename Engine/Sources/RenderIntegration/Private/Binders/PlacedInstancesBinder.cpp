@@ -1,8 +1,7 @@
 #include "BinderCommon.h"
 #include <ZnCore/Hal/PlatformInstant.h> // 反映コストの計測(ProceduralLandscape.md §13.17.1)
 #include <ZnRenderIntegration/RenderResourceBridge.h>
-#include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/FoliageFeature.h>
+#include <ZnRenderer/FoliageFeature.h> // FoliageScatterDesc(範囲の宣言の形)
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnEngine/Components/PlacedInstancesComponent.h>
 #include <ZnEngine/Entity/World.h>
@@ -59,7 +58,7 @@ namespace zen
 		struct PlacedBindingState final
 		{
 			std::vector<PlacedTypeBinding> types{};
-			std::unordered_map<uint64_t, std::vector<FoliageScatterHandle>> sectors{}; // セクタ鍵 → 型ごとの範囲
+			std::unordered_map<uint64_t, std::vector<FoliageScatterObjectId>> sectors{}; // セクタ鍵 → 型ごとの範囲(描画物の ID)
 			std::unordered_map<uint64_t, uint64_t> sectorSignatures{};                   // セクタ鍵 → 作った時の署名
 			uint32_t pickingId{ 0 };
 			uint64_t entityRaw{ 0 };
@@ -67,6 +66,7 @@ namespace zen
 			bool unresolved{ false }; // product 未ロード / 型が未解決
 			bool selected{ false };
 			bool assetsChanged{ false }; // 参照アセットの変化で再同期に入った(型の署名を取り直す)
+			bool sentImpostor{ false };  // 送った範囲がインスタを持つ前提か(変わると範囲の形が変わる = その場更新できない)
 			TResourcePtr<ResPlacedInstances> syncedProduct{}; // 前回反映した product(ピンしてアドレスの再利用を防ぐ)
 			uint32_t syncedGeneration{ 0 };
 			int32_t syncedTier{ -1 };
@@ -74,7 +74,10 @@ namespace zen
 		};
 
 		/**
-		* PlacedInstancesComponent → FoliageFeature(焼き込みモード)。**範囲 = 型 × セクタ**(ProceduralLandscape.md §13.17.1):
+		* PlacedInstancesComponent → 植生の範囲(焼き込みモード)。**範囲 = 型 × セクタ**(ProceduralLandscape.md §13.17.1):
+		* **feature を呼ばない**(コマンド。RenderThread_WorldPartition_FastGeo_Review.md §7-7): 範囲の宣言・メッシュのキー・外す ID・
+		* 選択の変更をコマンドで積むだけ(取る / その場で更新するのは FoliageFeature::SetScatter)。
+		* 変わっていないセクタには、元データを載せない「定数だけの更新」を送る。
 		* product が変わったら、セクタの署名(結果ハッシュ × 型の署名 × 品質 tier)が変わったセクタの範囲だけを返して取り直す
 		* (変わっていないセクタは触らない = 反映コストは変わったセクタの量に比例)。採用判断(WorldPlacedGenerationAdoption)がある World では
 		* 変わったセクタの元データを採用前に準備し(PreparePlacedGeneration)、component が新世代を指した Sync で一括して差し替える。
@@ -86,8 +89,6 @@ namespace zen
 		public:
 			explicit PlacedInstancesRenderBinder(const RenderBindContext& context)
 				: _context{ context }
-				, _foliage{ context.scene.GetFoliageFeature() }
-				, _meshletScene{ context.scene.GetMeshletScene() }
 			{
 			}
 
@@ -145,17 +146,22 @@ namespace zen
 			{
 				for (auto& [componentHandle, binding] : _bindings)
 				{
+					if (!binding.selected)
+					{
+						continue;
+					}
 					binding.selected = false;
-					ForEachScatter(binding, [this](const FoliageScatterHandle scatter) { _foliage.SetSelected(scatter, false); });
+					ForEachScatter(binding, [this](FoliageScatterObjectId& scatter) { PushFoliageScatterSelected(_context, scatter, false); });
 				}
 			}
 
 			void SetSelected(const ComponentHandle componentHandle, const bool selected) override
 			{
-				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end())
+				if (const auto it{ _bindings.find(componentHandle.serial) }; it != _bindings.end() && it->second.selected != selected)
 				{
 					it->second.selected = selected;
-					ForEachScatter(it->second, [this, selected](const FoliageScatterHandle scatter) { _foliage.SetSelected(scatter, selected); });
+					ForEachScatter(it->second,
+						[this, selected](FoliageScatterObjectId& scatter) { PushFoliageScatterSelected(_context, scatter, selected); });
 				}
 			}
 
@@ -239,6 +245,19 @@ namespace zen
 				}
 				const int32_t tier{ std::clamp(component.QualityTier(), 0, 2) };
 
+				// ---- インポスタの有無が変わった: 範囲の形が変わる = 定数だけの更新では済まない。全セクタを取り直す ----
+				// (適用側は、元データを載せない更新を取り直せない。形が変わる条件は、ここで先に見て元データごと送り直す。)
+				if (!binding.sectors.empty() && binding.sentImpostor != (component.ImpostorDistance() > 0.0f))
+				{
+					_prepared.erase(binding.entityRaw); // 準備済みの差分は、今の範囲を基準にしている = 使えない
+					ReleaseScatters(binding);
+					PlacedRenderDelta full{};
+					BuildDelta(binding, placed, tier, full);
+					ApplyDelta(binding, std::move(full), component, state);
+					binding.assetsChanged = false;
+					return ComponentSyncResult::Tracked;
+				}
+
 				// ---- 採用済みの準備(同じ世代・同じ基準)があれば、それを差し替えるだけ ----
 				if (const auto preparedIt{ _prepared.find(binding.entityRaw) }; preparedIt != _prepared.end())
 				{
@@ -267,15 +286,8 @@ namespace zen
 					binding.types = std::move(delta.types); // 未解決だった型の状態を更新(署名は同じ)
 					binding.unresolved = delta.unresolved;
 					binding.assetsChanged = false;
-					if (!UpdateInPlace(binding, component, state))
-					{
-						// 範囲の形が合わない(スロット結線の変化など)= 全セクタを取り直す。
-						ReleaseScatters(binding);
-						binding.sectorSignatures.clear();
-						PlacedRenderDelta full{};
-						BuildDelta(binding, placed, tier, full);
-						ApplyDelta(binding, std::move(full), component, state);
-					}
+					// 範囲の形(メッシュ・スロット結線)は型の署名に入っている = ここへ来るのは形が同じ時だけ(インポスタの有無は上で見た)。
+					EmitParams(binding, component, state, nullptr);
 					return ComponentSyncResult::Tracked;
 				}
 				// ---- 採用判断の無い World / 初回 / 型の世代変化: ここで差分を作って差し替える(変わったセクタだけ)----
@@ -290,7 +302,7 @@ namespace zen
 			{
 				for (auto& [key, scatters] : binding.sectors)
 				{
-					for (const FoliageScatterHandle scatter : scatters)
+					for (FoliageScatterObjectId& scatter : scatters)
 					{
 						if (scatter.IsValid())
 						{
@@ -503,7 +515,7 @@ namespace zen
 			void FillParams(FoliageScatterDesc& desc, const PlacedTypeBinding& type, const PlacementProduct& root,
 				const PlacedInstancesComponent& component, const EntityRenderState& state, const uint32_t pickingId) const
 			{
-				desc.mesh = type.resource;
+				// desc.mesh は入れない(メッシュはキーで送る = MeshKeyOf)。
 				desc.slotMaterials = type.slots;
 				desc.center = state.translation;
 				desc.placedOrigin = Vector3f{ root.originX + state.translation.GetX(), root.originY + state.translation.GetY(), root.originZ + state.translation.GetZ() };
@@ -516,6 +528,12 @@ namespace zen
 				desc.pickingId = pickingId;
 			}
 
+			/** 型のメッシュ(準備済み)のキー。 */
+			[[nodiscard]] static RenderAssetKey MeshKeyOf(const PlacedTypeBinding& type)
+			{
+				return RenderAssetKey{ type.mesh->SourceGuid(), type.mesh->Generation() };
+			}
+
 			/** 準備済み / その場で作った差分を差し替える: 変わった / 無くなったセクタの範囲だけ返して取り直す。 */
 			void ApplyDelta(PlacedBindingState& binding, PlacedRenderDelta&& delta, const PlacedInstancesComponent& component, const EntityRenderState& state)
 			{
@@ -524,11 +542,11 @@ namespace zen
 				const auto releaseSector{ [&](const uint64_t key) {
 					if (const auto it{ binding.sectors.find(key) }; it != binding.sectors.end())
 					{
-						for (FoliageScatterHandle& scatter : it->second)
+						for (FoliageScatterObjectId& scatter : it->second)
 						{
 							if (scatter.IsValid())
 							{
-								_foliage.Release(_meshletScene, scatter);
+								ReleaseFoliageScatter(_context, scatter);
 								++released;
 							}
 						}
@@ -543,7 +561,7 @@ namespace zen
 				for (auto& [key, descs] : delta.built)
 				{
 					releaseSector(key);
-					std::vector<FoliageScatterHandle> scatters(descs.size());
+					std::vector<FoliageScatterObjectId> scatters(descs.size());
 					for (uint32_t t = 0; t < descs.size(); ++t)
 					{
 						FoliageScatterDesc& desc{ descs[t] };
@@ -553,8 +571,16 @@ namespace zen
 						}
 						records += static_cast<uint32_t>(desc.placedRecords.size());
 						FillParams(desc, delta.types[t], root, component, state, binding.pickingId);
-						scatters[t] = _foliage.Acquire(_meshletScene, desc);
-						_foliage.SetSelected(scatters[t], binding.selected);
+						scatters[t] = _context.objectIds.foliageScatters.Allocate();
+						FoliageScatterState scatterState{};
+						scatterState.object = scatters[t];
+						scatterState.mesh = MeshKeyOf(delta.types[t]);
+						scatterState.desc = std::move(desc); // 元データ(レコード列)ごと渡す
+						PushFoliageScatter(_context, std::move(scatterState));
+						if (binding.selected)
+						{
+							PushFoliageScatterSelected(_context, scatters[t], true); // 作るコマンドの後に、選択を付ける
+						}
 						++acquired;
 					}
 					binding.sectors.insert_or_assign(key, std::move(scatters));
@@ -565,44 +591,58 @@ namespace zen
 				binding.syncedGeneration = delta.generation;
 				binding.syncedTier = delta.tier;
 				binding.unresolved = delta.unresolved;
-				// 平行移動などは変わっていないセクタにも効く(その場更新)。
-				(void)UpdateInPlace(binding, component, state);
+				binding.sentImpostor = component.ImpostorDistance() > 0.0f;
+				// 平行移動などは変わっていないセクタにも効く(定数だけの更新。今取り直したセクタは、もう今の値で送ってある)。
+				EmitParams(binding, component, state, &delta.built);
 				size_t total{ 0 };
-				ForEachScatter(binding, [&total](FoliageScatterHandle) { ++total; });
+				ForEachScatter(binding, [&total](FoliageScatterObjectId&) { ++total; });
 				ZEN_LOG(LogRenderSceneBinder, Info,
 					u8"[PlacedMeasure] render commit 変更セクタ={Changed} 削除セクタ={Removed} 返却範囲={Released} 取得範囲={Acquired} レコード={Records} 総範囲={Total} {Ms}ms",
 					static_cast<uint32_t>(delta.built.size()), static_cast<uint32_t>(delta.removed.size()), released, acquired, records,
 					static_cast<uint32_t>(total), start.ElapsedAsSeconds() * 1000.0);
 			}
 
-			/** 全範囲の毎フレーム定数をその場で差し替える(範囲・元バッファは取り直さない)。false = 形が合わない範囲があった。 */
-			bool UpdateInPlace(PlacedBindingState& binding, const PlacedInstancesComponent& component, const EntityRenderState& state)
+			/**
+			* 範囲の毎フレーム定数(平行移動・フェード・インポスタ距離)だけの更新を積む(元データは載せない = 適用側は範囲も元バッファも
+			* 取り直さない)。skip のセクタ(今の同期で取り直した物)は飛ばす。
+			* 約束: 範囲の形(メッシュ・スロット結線・インポスタの有無)が前に送った時と同じ時だけ呼ぶ(適用側は取り直せない)。
+			*/
+			void EmitParams(PlacedBindingState& binding, const PlacedInstancesComponent& component, const EntityRenderState& state,
+				const std::unordered_map<uint64_t, std::vector<FoliageScatterDesc>>* const skip)
 			{
 				if (!binding.syncedProduct)
 				{
-					return true;
+					return;
 				}
 				const PlacementProduct& root{ *binding.syncedProduct->Product() };
-				bool ok{ true };
 				for (auto& [key, scatters] : binding.sectors)
 				{
+					if (skip != nullptr && skip->contains(key))
+					{
+						continue;
+					}
 					for (uint32_t t = 0; t < scatters.size() && t < binding.types.size(); ++t)
 					{
 						if (!scatters[t].IsValid() || binding.types[t].resource == nullptr)
 						{
 							continue;
 						}
-						FoliageScatterDesc desc{};
-						FillParams(desc, binding.types[t], root, component, state, binding.pickingId);
-						ok = _foliage.TryUpdateInPlace(scatters[t], desc, true) && ok;
+						FoliageScatterState scatterState{};
+						scatterState.object = scatters[t];
+						scatterState.mesh = MeshKeyOf(binding.types[t]);
+						scatterState.sourceUnchanged = true;
+						FillParams(scatterState.desc, binding.types[t], root, component, state, binding.pickingId);
+						PushFoliageScatter(_context, std::move(scatterState));
 					}
 				}
-				return ok;
 			}
 
 			void ReleaseScatters(PlacedBindingState& binding)
 			{
-				ForEachScatter(binding, [this](const FoliageScatterHandle scatter) { _foliage.Release(_meshletScene, scatter); });
+				ForEachScatter(binding, [this](FoliageScatterObjectId& scatter)
+				{
+					ReleaseFoliageScatter(_context, scatter);
+				});
 				binding.sectors.clear();
 				binding.sectorSignatures.clear();
 			}
@@ -650,8 +690,6 @@ namespace zen
 			}
 
 			const RenderBindContext& _context;
-			FoliageFeature& _foliage;
-			MeshletScene& _meshletScene;
 			std::unordered_map<uint64_t, PlacedBindingState> _bindings{};
 			std::unordered_map<uint64_t, PlacedRenderDelta> _prepared{}; // entity raw → 採用待ちの準備
 			WorldPlacedGenerationAdoption* _adoption{ nullptr };         // 非所有(無ければ null = 正本へ自分で切り替える)

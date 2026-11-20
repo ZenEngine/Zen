@@ -44,8 +44,6 @@ namespace zen
 	class MeshletScene;
 	class SubsurfaceProfileBuffer;
 	class HairFeature;
-	struct RenderSceneUpdate;       // ZnRenderer/RenderSceneUpdate.h
-	struct RenderSceneUpdateResult;
 	class RenderSystem;
 	class RenderMeshSystem;
 
@@ -205,16 +203,7 @@ namespace zen
 		*/
 		void EndRenderFrame();
 
-		/**
-		* RenderSceneUpdate(結線層が同期点で作る所有 packet)を適用する(§7-4 / §7-6)。宛先の世代と連番を確かめてから、
-		* 種類ごとの節を、その種類の Feature へ宣言順に渡す(各 Feature が RenderObjectId → 内部ハンドルの表を持つ)。
-		* 結線層は Feature を直接呼ばず、packet を作ってここへ渡す。今は同期点の直後に同じスレッドで呼ばれる。
-		* sim と描画を重ねる段では描画フレームの先頭で呼ぶ。
-		*/
-		[[nodiscard]] RenderSceneUpdateResult ApplyUpdate(const RenderSceneUpdate& update);
-		/** 最後に適用した packet の連番(テスト・診断用)。 */
-		[[nodiscard]] uint64_t LastAppliedUpdateSequence() const noexcept { return _lastUpdateSequence; }
-		/** packet 経路で作られて生きている描画物の数(全種類の合計。テスト・診断用)。 */
+		/** コマンド(RenderCommandList。§7-7)で作られて生きている描画物の数(全種類の合計。テスト・診断用)。 */
 		[[nodiscard]] size_t UpdateObjectCount() const noexcept;
 
 		/** この scene の世代(プロセス内で一意・生成ごとに増える)。packet の宛先照合に使う。 */
@@ -265,6 +254,12 @@ namespace zen
 			return ref;
 		}
 
+		/** 登録済み feature を型キーで引く(型を消した形。未登録は null。コマンドの適用 = RenderCommandList が使う)。 */
+		[[nodiscard]] void* FindFeatureByKey(uint32_t key) const noexcept;
+
+		/** この scene を持つ RenderSystem(コマンドの置き場・資産の表の持ち主)。 */
+		[[nodiscard]] RenderSystem& GetRenderSystem() const noexcept { return _system; }
+
 		/** feature 型の登録キー(名前ハッシュ。宣言は各 feature の kFeatureName)。 */
 		template<class T>
 		[[nodiscard]] static constexpr uint32_t FeatureKey() noexcept
@@ -294,7 +289,6 @@ namespace zen
 
 		void RegisterFeature(uint32_t key, void* feature);
 		void RegisterOwnedFeature(uint32_t key, std::unique_ptr<void, void (*)(void*)> feature, IRenderFeature* drawFeature);
-		[[nodiscard]] void* FindFeatureByKey(uint32_t key) const noexcept;
 
 		template<class T>
 		void RegisterOwnedFeature(const uint32_t key, std::unique_ptr<T> feature, IRenderFeature* drawFeature)
@@ -335,7 +329,6 @@ namespace zen
 		std::unique_ptr<MeshletScene> _meshletScene;
 		std::unique_ptr<SubsurfaceProfileBuffer> _subsurfaceProfiles; // 肌のプロファイルの表(枠 0 = 既定)
 		std::unique_ptr<HairFeature> _hair; // ストランドの髪(DrawPacket は出さない。Hair ノードが引く)
-		uint64_t _lastUpdateSequence{ 0 }; // ApplyUpdate が最後に適用した連番
 		uint64_t _epoch{ 0 };
 		std::vector<IRenderFeature*> _features{}; // 非所有ビュー(組み込み mesh + 外部追加)
 		std::unordered_map<uint32_t, void*> _featureByKey{}; // 型キー → feature(組み込み+拡張。非所有ビュー)
