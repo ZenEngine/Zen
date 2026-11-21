@@ -101,11 +101,11 @@ namespace zen
 
 		//==== 天候状態(NDF 生成器のリアルタイムパラメータ。2022 p70-78) ====
 
-		/** NDF coverage へのバイアス [-1,1]。+で雲が増える。 */
+		/** 雲量のバイアス [-1,1]。+で雲の数と大きさが増える(雲になる足跡のしきい値を動かす。-1 = 快晴、+1 = 全天)。 */
 		ZNPROPERTY()
 		float _coverageBias{ 0.0f };
 
-		/** NDF coverage の倍率。 */
+		/** NDF coverage の倍率(雲の芯の濃さ。1 未満で薄く削れた雲になる)。 */
 		ZNPROPERTY()
 		float _coverageScale{ 1.0f };
 
@@ -123,7 +123,7 @@ namespace zen
 
 		/** 雲頂の上限(同 0..1)。 */
 		ZNPROPERTY()
-		float _maxHeight01{ 0.85f };
+		float _maxHeight01{ 0.65f };
 
 		/** 塊ごとの高さ変化量。 */
 		ZNPROPERTY()
@@ -161,11 +161,11 @@ namespace zen
 
 		/** 雲層の下端高度 km(NDF 高度範囲の 0)。 */
 		ZNPROPERTY()
-		float _layerMinKm{ 0.8f };
+		float _layerMinKm{ 0.4f };
 
 		/** 雲層の上端高度 km(NDF 高度範囲の 1)。 */
 		ZNPROPERTY()
-		float _layerMaxKm{ 3.2f };
+		float _layerMaxKm{ 2.4f };
 
 		/** cirrus 層の高度 km。 */
 		ZNPROPERTY()
@@ -181,9 +181,9 @@ namespace zen
 
 		//==== ノイズ ====
 
-		/** 基本ノイズの周波数 1/km(0.3 ≈ 3.3km タイル)。 */
+		/** 基本ノイズの周波数 1/km(0.4 = 2.5km タイル)。雲の形は NDF が決めるので、ノイズは表面の房の大きさ。 */
 		ZNPROPERTY()
-		float _noiseScale{ 0.3f };
+		float _noiseScale{ 0.4f };
 
 		/** 二重折り返し高周波ノイズへ切り替える距離 km(近景の縁の侵食)。 */
 		ZNPROPERTY()
@@ -191,17 +191,17 @@ namespace zen
 
 		/** 距離 mip の係数(mip = log2(1 + 距離km × これ))。大きいと遠景がぼける。 */
 		ZNPROPERTY()
-		float _mipDistanceScale{ 0.06f };
+		float _mipDistanceScale{ 0.08f };
 
 		/** billowy ノイズ係数の倍率(1 = 資料どおり 0.3)。 */
 		ZNPROPERTY()
-		float _billowyScale{ 2.5f };
+		float _billowyScale{ 3.333f };
 
 		//==== ライティング(2022 p46-59) ====
 
 		/** 消散係数 1/km。 */
 		ZNPROPERTY()
-		float _extinction{ 85.0f };
+		float _extinction{ 130.0f };
 
 		/** 2 ローブ HG の前方 g(逆光の縁の輝き)。 */
 		ZNPROPERTY()
@@ -249,11 +249,11 @@ namespace zen
 
 		/** オクターブごとの光学的深さ倍率。 */
 		ZNPROPERTY()
-		float _msAttenuation{ 0.5f };
+		float _msAttenuation{ 0.6f };
 
 		/** オクターブごとの寄与倍率。 */
 		ZNPROPERTY()
-		float _msContribution{ 0.5f };
+		float _msContribution{ 0.65f };
 
 		/** オクターブごとの HG g 倍率。 */
 		ZNPROPERTY()

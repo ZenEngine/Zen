@@ -188,10 +188,13 @@ float CloudLightTail(VolumetricCloudsConstants c, CloudTextures tex, float3 posK
 // 2015 p86: 画像 alpha が 0.3 を超えたら軽量版(サンプル数半分・LOD さらに粗く)。既に濃い雲の奥なので差は見えない。
 float SumSunDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
 {
+    // 局所の明示サンプルは **lightMarchKm(256m)の全長** を覆う。その先(層の出口まで)は密度グリッド/明示の末尾積分。
+    // 以前は「10 点で 256m」の等比列の先頭 2 点だけを明示にしていて、覆っていたのは 11m だった。残りを受け持つ
+    // グリッドは 1 ボクセル ≈ 190m なので、房(数十〜200m)どうしの影が消え、雲底と芯がなだらかな灰色の面になる。
+    // LOD はステップ長に合わせる(ステップより細かいノイズを点で読むと、細胞の影が点描になる)。
+    // 点数は lightSampleCount(設定値)。軽量時(視線上の不透明度 > 0.3。2015 p86)は半分。
     const uint nFull = max(c.lightSampleCount, 1u);
-    const uint n = cheap ? max(nFull / 2u, 3u) : nFull;
-    const float lodPerSample = cheap ? 0.8 : 0.4;
-    const float lodBase = cheap ? 1.0 : 0.0;
+    const uint n = cheap ? (nFull + 1u) / 2u : nFull; // 切り上げの半分(1 → 1、2 → 1、3 → 2、10 → 5)。軽量側が通常側を上回らない
     // 等比で広がる間隔: 合計が lightMarchKm になるよう正規化。
     const float growth = 1.35;
     float totalWeight = 0.0;
@@ -201,19 +204,15 @@ float SumSunDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, 
         totalWeight += w;
         w *= growth;
     }
-    const float unit = c.lightMarchKm / totalWeight;
     float summed = 0.0;
     float tKm = 0.0;
-    float stepKm = unit;
+    float stepKm = c.lightMarchKm / totalWeight;
     for (uint i = 0u; i < n; ++i)
     {
-        if (i == 2u)
-        {
-            return summed + CloudLightTail(c, t, posKm + c.sunDirection * tKm, false, cheap);
-        }
         const float3 samplePos = posKm + c.sunDirection * (tKm + stepKm * 0.5);
+        const float lod = max(log2(stepKm / max(2.0 * c.noiseTexelKm, 1.0e-4)), 0.0) + (cheap ? 1.0 : 0.0);
         CloudSample s;
-        const float d = DensityAtLod(c, t, samplePos, distanceKm + tKm, lodBase + lodPerSample * float(i), s);
+        const float d = DensityAtLod(c, t, samplePos, distanceKm + tKm, lod, s);
         summed += d * c.extinction * stepKm;
         tKm += stepKm;
         stepKm *= growth;
@@ -490,7 +489,10 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     // ジッタはフル解像度の画素座標で評価する。低解像度座標だと 4x4 ブロック内の 16 位相が「同じ空間値 + フレーム定数」
     // になり、地平線帯(最小ステップ 0.3km 級で最初の数サンプルが結果を決める)ではフレームごとの定数オフセットが
     // 位相ごとの明度バイアスとして再構成に固定される(計測: 位相平均 136〜147 の 2x2 市松)。
-    const float jitter = InterleavedGradientNoise(pixPos, gViewParams.frameIndex);
+    // 位相は「この画素を担当する回数」で進める。画素を直接マーチするのは divisor² フレームに 1 回なので、フレーム番号の
+    // ままだと 64 フレーム周期のうち同じ画素が使えるのは 64 / divisor²(4x4 で 4)通りだけになり、静止した空を
+    // 長く映しても積分位置が増えない。
+    const float jitter = InterleavedGradientNoise(pixPos, gViewParams.frameIndex / (divisor * divisor));
     const float cosTheta = dot(dir, c.sunDirection);
     // 一次・二次の散乱は同じ位相関数(別々の関数を 2 本持たない。違いを持たせるときは CloudPhase の引数で)。
     const float phasePrimary = CloudPhase(c, cosTheta, 1.0);
@@ -603,7 +605,10 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
                     absorption > 0.3); // 2015 p86: alpha 0.3 以降は軽量ライトマーチ
                 const float h = saturate(s.heightFraction);
                 const float3 ambientColor = (skyInscatter * (0.5 + 0.5 * h) + groundBounce * (1.0 - h)) * c.ambientStrength;
-                const float3 sunColorAt = lerp(sunColor, sunColorTop, h);
+                // 太陽の透過率は層の下端/上端の **実高度** で引いてあるので、補間も層の中の実高度で行う
+                // (h は雲ごとの雲底〜雲頂の相対高度。それで補間すると、同じ高度でも雲の厚さで太陽色が変わる)。
+                const float layerHeight = saturate((length(posKm) - c.bottomRadiusKm - c.layerMinKm) / max(c.layerMaxKm - c.layerMinKm, 1.0e-3));
+                const float3 sunColorAt = lerp(sunColor, sunColorTop, layerHeight);
 
                 // 積分(2022 p61)。sampled_density はステップ長で正規化した不透明度(逸脱: 可変ステップのため)。
                 // front-to-back: 可視量は「このサンプルまでの」透過率 (1 - absorption) で決まる。更新後の値を

@@ -152,12 +152,29 @@ public struct CloudNdf
     public float cirrusType;
 };
 
+// NDF の繰り返しを崩す大域のずらし。
+//   読む向き: 約 31.7 度回した軸(cos, sin)。スケール 0.137 = 大域ノイズ 1 周期が約 117km(16km タイルの非整数倍)。
+//   LOD 5 = 16x16 テクセル(なめらかな場だけを使う)。ずらす量はタイルの 1/4(4km)、向きは大域ノイズの値域(約 0.5)で 3/4 回転。
+static const float2 kCloudNdfMacroAxisU = float2(0.8508, 0.5255);
+static const float2 kCloudNdfMacroAxisV = float2(-0.5255, 0.8508);
+static const float kCloudNdfMacroScale = 0.137;
+static const float kCloudNdfMacroLod = 5.0;
+static const float kCloudNdfWarpTurns = 1.5;
+static const float kCloudNdfWarpTiles = 0.25;
+
 // NDF は風でスクロールする(2022 p37: ノイズと NDF 両方)。
 // lod: NDF の mip(0 = 31m テクセル)。地平線帯ではステップ長が数百 m になり、mip 0 のまま点でサンプルすると
 // coverage が行ごとにばらつき横縞/ブロック状のノイズになる。ステップ長に合わせた mip で平均を読む。
 public CloudNdf SampleCloudNdf(VolumetricCloudsConstants c, Texture2D<float4> ndfA, Texture2D<float4> ndfB, float2 posXyKm, float lod)
 {
-    const float2 uv = (posXyKm - c.windOffsetKm.xy) / max(c.ndfExtentKm, 0.001);
+    const float2 tileUv = (posXyKm - c.windOffsetKm.xy) / max(c.ndfExtentKm, 0.001);
+    // タイルの繰り返しを崩す(資料外)。NDF は 16km で繰り返すので、タイルの軸に沿って見ると、どのタイルでも同じ位置に
+    // ある晴れ間が一直線に並び、地平線へ収束する筋(V 字)と同じ雲の段々が見える。同じ NDF の大域ノイズ(ndfB.a)を
+    // 回転 + 非整数倍に引き伸ばして読み(タイルの周期と揃わない)、その値の向きへ読む位置をずらす。
+    const float2 macroUv = float2(dot(tileUv, kCloudNdfMacroAxisU), dot(tileUv, kCloudNdfMacroAxisV)) * kCloudNdfMacroScale;
+    const float macro = ndfB.SampleLevel(gCloudLinearWrapSampler, macroUv, kCloudNdfMacroLod).a;
+    const float warpAngle = macro * kCloudNdfWarpTurns * TWO_PI;
+    const float2 uv = tileUv + float2(cos(warpAngle), sin(warpAngle)) * kCloudNdfWarpTiles;
     const float4 a = ndfA.SampleLevel(gCloudLinearWrapSampler, uv, lod);
     const float4 b = ndfB.SampleLevel(gCloudLinearWrapSampler, uv, lod);
     CloudNdf n;
@@ -289,8 +306,14 @@ public float SampleNoiseComposite(
     return composite;
 }
 
+// 近景の縁侵食: 基本ノイズに対する周波数の倍率 / 削る強さ(密度 0 の所での最大のしきい値)/ 消える距離。
+static const float kCloudEdgeErosionFrequency = 2.5;
+static const float kCloudEdgeErosionStrength = 0.3;
+static const float kCloudEdgeErosionFadeStartKm = 6.0;
+static const float kCloudEdgeErosionFadeEndKm = 12.0;
+
 /**
-* 密度(2022 p34): saturate(noise_composite - (1 - dimensional_profile))。
+* 密度(2022 p34): saturate(noise_composite - (1 - dimensional_profile))。近景は縁侵食を足す(資料外)。
 */
 public float SampleCloudDensity(
     VolumetricCloudsConstants c,
@@ -307,6 +330,23 @@ public float SampleCloudDensity(
     }
     const float composite = SampleNoiseComposite(c, noiseTex, s, posKm, distanceKm, mipBias);
     s.density = CloudDensityFromComposite(composite, s.dimensionalProfile);
+
+    // 近景の縁侵食(資料外。2015/2017 の「高周波 Worley で形の縁を削る」と同じ考え方を、同じ 128^3 の読み直しで行う)。
+    // 地上から見上げる雲底は 1〜3km 先で、wispy 側の最小の房(数十 m)でも数十画素になり、縁と雲底が滑らかな塊に見える。
+    // 二重折り返し高周波(hhf)は 0.5km 未満・重み 1 割なので、この距離には効かない。
+    // 密度が低い所ほど強く削る(芯は変えない)。遠景は画素より細かくなるので距離で消し、読みも省く。
+    // 消す距離は **サンプル位置からカメラまで** で測る(引数の distanceKm は LOD 用で、ライトの積分や密度グリッドの
+    // 焼き込みは固定値を渡す)。こうすると視線・太陽方向の積分・グリッド・雲影が同じ密度場を見る。
+    const float cameraDistanceKm = length(posKm - c.cameraPosKm);
+    const float erosionWeight = kCloudEdgeErosionStrength
+        * (1.0 - saturate((cameraDistanceKm - kCloudEdgeErosionFadeStartKm) / (kCloudEdgeErosionFadeEndKm - kCloudEdgeErosionFadeStartKm)));
+    if (erosionWeight > 0.0 && s.density > 0.0)
+    {
+        const float3 p = posKm - c.windOffsetKm;
+        const float mip = log2(1.0 + abs(distanceKm * c.mipDistanceScale)) + mipBias + log2(kCloudEdgeErosionFrequency);
+        const float fine = noiseTex.SampleLevel(gCloudLinearWrapSampler, p * (c.noiseScale * kCloudEdgeErosionFrequency) + 0.61, mip).a;
+        s.density = saturate(Remap(s.density, (1.0 - fine) * erosionWeight, 1.0, 0.0, 1.0));
+    }
     return s.density;
 }
 

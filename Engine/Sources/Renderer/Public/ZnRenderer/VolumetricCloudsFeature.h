@@ -10,12 +10,12 @@ namespace zen
 	*/
 	struct CloudWeatherState final
 	{
-		float coverageBias{ 0.0f };      // NDF coverage へのバイアス [-1,1]
-		float coverageScale{ 1.0f };     // NDF coverage の倍率
+		float coverageBias{ 0.0f };      // 雲量のバイアス [-1,1](雲になる足跡のしきい値を動かす。-1 = 快晴、+1 = 全天)
+		float coverageScale{ 1.0f };     // NDF coverage の倍率(芯の濃さ)
 		float typeBias{ 0.0f };          // top type バイアス [-1,1](0 stratus … 1 cumulus)
 		float bottomTypeBias{ 0.0f };    // bottom type バイアス [-1,1](0 濃い底 … 1 千切れた底)
 		float minHeight01{ 0.15f };      // 雲底(NDF 高度範囲の 0..1)
-		float maxHeight01{ 0.85f };      // 雲頂の上限
+		float maxHeight01{ 0.65f };      // 雲頂の上限(0.85 では幅より背の高い塔になる。幅 2〜4km・厚さ 1km 前後の積雲に合わせた値)
 		float heightVariation{ 1.0f };   // 塊ごとの高さ変化量
 		float cirrusCoverage{ 0.6f };    // 2.5D cirrus 量
 		float cirrusType{ 0.35f };       // 0 streaky / 0.5 wispy / 1 round
@@ -29,20 +29,20 @@ namespace zen
 	struct VolumetricCloudsSettings final
 	{
 		// 層(2022 p20: NDF Min/Max Height 0..1 → 256m〜2048m。世界スケールに合わせて設定)
-		float layerMinKm{ 0.8f };
-		float layerMaxKm{ 3.2f };
+		float layerMinKm{ 0.4f };        // 2022 p20 の 256m〜2048m に近い低い層(0.8〜3.2km では雲が遠く小さく見える)
+		float layerMaxKm{ 2.4f };
 		float cirrusAltitudeKm{ 3.2f };  // 2022 p64: 範囲の上端
 		float ndfExtentKm{ 16.0f };      // 2022 p18
 		float cirrusScaleKm{ 30.0f };
 
 		// ノイズ
-		float noiseScale{ 0.3f };        // 128^3 の周波数(1/km ≈ 3.3km タイル)
+		float noiseScale{ 0.4f };        // 128^3 の周波数(1/km = 2.5km タイル。最も細かい房 ≈ 80m)。雲の形は NDF が決め、ノイズは表面を削る房の大きさ(0.3 だと房が雲の塊と同じ大きさになり、近景がぼけた塊に見える)
 		float hhfDistanceKm{ 0.5f };     // 二重折り返し高周波へのブレンド距離(2023: 150m。Skies は遠いので延長)
-		float mipDistanceScale{ 0.06f }; // mip = log2(1 + dist_km × これ)。画素フットプリント(≈1.6m/km)÷テクセル(26m)≈0.06。大きいと遠景がテクセル数個分ぼける
-		float billowyScale{ 2.5f };      // billowy の 0.3 係数への倍率(1 = 資料どおり。Skies の dp は VP×coverage で 1 に届かず、0.3 のままだと billowy 域の密度が消えるため 2.5 = 0.75 相当。逸脱)
+		float mipDistanceScale{ 0.08f }; // mip = log2(1 + dist_km × これ)。画素フットプリント(≈1.6m/km)÷テクセル(19.5m)≈0.08。大きいと遠景がテクセル数個分ぼける
+		float billowyScale{ 3.333f };   // billowy の 0.3 係数への倍率(3.333 = 係数 1 = wispy と同じ値域。0.3 は 2023 のボクセル雲の sharpen とセットの値で、Skies では billowy 域の密度が消える。逸脱)
 
 		// ライティング(2022 p46-59)
-		float extinction{ 85.0f };
+		float extinction{ 130.0f };      // 密度 1 の消散係数(1/km)。資料に値は無い(art)。85 では縁の薄い帯が広くぼけ、芯の自己遮蔽も弱い(撮影 A/B で決めた値)
 		float phaseForwardG{ 0.7f };     // 2 ローブ HG 前方 g
 		float phaseBackwardG{ -0.2f };   // 同 後方 g
 		float phaseLobeMix{ 0.5f };      // 後方ローブの重み
@@ -54,8 +54,8 @@ namespace zen
 		float rainAbsorption{ 1.0f };
 		float ambientOcclusionScale{ 0.05f }; // 天頂方向の遮蔽 exp(-od × これ)。1 = 物理光学的深さ(雲底が真っ黒)
 		uint32_t msOctaves{ 6 };          // 多重散乱オクターブ数 1..8(1 = Beer-Lambert のみ)
-		float msAttenuation{ 0.5f };      // オクターブごとの光学的深さ倍率
-		float msContribution{ 0.5f };     // オクターブごとの寄与倍率
+		float msAttenuation{ 0.6f };      // オクターブごとの光学的深さ倍率(0.4 まで下げると影側まで白くなり陰影が消える)
+		float msContribution{ 0.65f };    // オクターブごとの寄与倍率。od = 0 の総和 ≈ 2.6 = 順光の厚い雲の輝度が E/π の 0.65 倍前後(実物の積雲のアルベド 0.6〜0.8)。0.5 では総和 2.0 で灰色に沈む。直射・環境光の倍率は 1 のまま
 		float msEccentricity{ 0.5f };     // オクターブごとの HG g 倍率
 		float stepLodScale{ 1.0f };       // ステップ長由来の noise LOD 倍率(0 = 無効)
 		float farFilterStartKm{ 12.0f };  // 時間再構成の遠景 3x3 平均: 開始距離

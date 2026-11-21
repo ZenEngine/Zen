@@ -180,13 +180,16 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
                 float4 m1 = float4(0.0, 0.0, 0.0, 0.0);
                 float4 m2 = float4(0.0, 0.0, 0.0, 0.0);
                 float n = 0.0;
+                float4 tentSum = float4(0.0, 0.0, 0.0, 0.0); // 遠景の空間平滑化用(1-2-1 の山形。下の filteredSample)
+                float tentWeight = 0.0;
                 const int2 maxPixel = int2(lowDims) - 1;
                 [unroll] for (int dy = -1; dy <= 1; ++dy)
                 {
                     [unroll] for (int dx = -1; dx <= 1; ++dx)
                     {
                         const int2 np = clamp(int2(lowPixel) + int2(dx, dy), int2(0, 0), maxPixel);
-                        if (distanceTex.Load(int3(np, 0)).x <= 0.0)
+                        const float neighborDistKm = distanceTex.Load(int3(np, 0)).x;
+                        if (neighborDistKm <= 0.0)
                         {
                             continue; // 雲情報の無いブロック(全画素ジオメトリ)は統計に入れない
                         }
@@ -194,6 +197,11 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
                         m1 += cur;
                         m2 += cur * cur;
                         n += 1.0;
+                        // 距離が大きく違う隣(雲の無いレイ = 無限遠、手前の雲)は混ぜない(地平線の際に暗い点が出る)。
+                        const float tent = (abs(neighborDistKm - currentDistKm) < 0.5 * currentDistKm)
+                            ? float((2 - abs(dx)) * (2 - abs(dy))) : 0.0;
+                        tentSum += cur * tent;
+                        tentWeight += tent;
                     }
                 }
                 const float4 mean = m1 / n; // 担当画素自身は有効なので n ≥ 1
@@ -207,13 +215,11 @@ void CsCloudTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
                 const float farWeight = farT * gCloudTemporalConstants.farFilterStrength;
                 const float kGamma = lerp(1.25, 3.0, farWeight);
                 const float4 histClamped = clamp(hist, mean - stddev * kGamma, mean + stddev * kGamma);
-                // 平均は低解像度 3x3 のブロック平均ではなく、低解像度テクスチャを**この画素の位置で bilinear** に
-                // 引いた値へ寄せる。ブロック平均だと 4x4 ブロック内の担当画素が同じ値に揃い、地平線帯(1 行ごとに
-                // 距離が大きく変わる)で 4 行単位の横縞(ブロックノイズ)になる。bilinear なら画素ごとに連続。
-                bool smoothValid;
-                float smoothDistKm;
-                const float4 smoothSample = SampleCurrentValid(current, distanceTex, lowSamplePos, lowDims, smoothValid, smoothDistKm);
-                const float4 filteredSample = lerp(currentSample, smoothSample, smoothValid ? farWeight : 0.0);
+                // 今サンプルを、隣の低解像度サンプルとの 1-2-1 の山形平均へ寄せる。担当画素のレイは低解像度テクセルの
+                // 位置そのもの(pixel = lowPixel × divisor + subPixel)なので、ここを「この画素の位置での bilinear」で
+                // 引くと隣の重みが全部 0 になり、何も平滑化しない(以前の実装)。山形はこの画素自身のレイが中心になる。
+                const float4 smoothSample = tentSum / tentWeight; // 自分自身は有効なので tentWeight ≥ 4
+                const float4 filteredSample = lerp(currentSample, smoothSample, farWeight);
                 // 担当画素は divisor² フレームに 1 回しか更新されないので、混合率はその回数ぶん累乗する。
                 const float newWeight = (1.0 - pow(gCloudTemporalConstants.blendFactor, float(divisor * divisor)))
                     * lerp(1.0, 0.3, farWeight);

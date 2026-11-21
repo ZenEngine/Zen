@@ -16,6 +16,7 @@
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
 #include <ZnCore/Tasks/TaskSystem.h>
@@ -48,6 +49,11 @@ ZEN_THIRD_PARTY_INCLUDES_END
 //   1) 基準側のビルドで、テスト exe の引数  --cloud-ab-label=A  を付けて実行 → A_*.png と A_*.raw を書く
 //   2) シェーダを変えてビルドし、--cloud-ab-label=B  で実行 → B_* を書き、A_* との差を出力する
 //   比較相手は --cloud-ab-ref=<ラベル>(既定 "A")で変えられる。
+//   ほかの引数(どれも省略可):
+//     --cloud-ab-pitch=<度>          カメラの仰角(既定 0 = 水平。20 で地上から空を見上げる構図)
+//     --cloud-ab-yaw=<度>            カメラの方位(既定 0。世界に固定の模様か画面に固定の模様かを見分けるときに振る)
+//     --cloud-ab-set=k=v,k=v         雲のパラメータの上書き(VolumetricCloudsParams の項目名。例 noiseScale=0.6,extinction=130)
+//     --cloud-ab-exec=a;b            コンソール行(空白は _ で書く。例 r.VolumetricClouds_2 = dimensional profile の可視化)
 //
 // 固定するもの: カメラ / 太陽 / 天候 / 風 / 露出 / 時刻。frameIndex だけを進めて時間再構成を収束させる
 // (低解像度マーチ 4x4 の 1/16 更新なので、履歴が満ちるまで 1 周期では足りない)。
@@ -212,6 +218,66 @@ namespace zen::test
 		VolumetricCloudsParams clouds{};
 		clouds.weather.evolutionSpeed = 0.0f;
 		clouds.weather.windSpeedMps = 0.0f;
+		// シェーダを変えずにパラメータだけ振る A/B 用の上書き(既定値を決めるときに使う)。
+		{
+			const std::string exec{ OptionOr(L"--cloud-ab-exec", "") };
+			size_t begin{ 0 };
+			while (begin < exec.size())
+			{
+				size_t end{ exec.find(';', begin) };
+				if (end == std::string::npos) { end = exec.size(); }
+				std::string line{ exec.substr(begin, end - begin) };
+				for (char& ch : line) { if (ch == '_') { ch = ' '; } }
+				if (!line.empty())
+				{
+					const std::u8string u8line{ line.begin(), line.end() };
+					(void)console.Execute(u8line.c_str());
+				}
+				begin = end + 1;
+			}
+			struct Field { const char* name; float* value; };
+			float msOctaves{ static_cast<float>(clouds.settings.msOctaves) };
+			const Field fields[]{
+				{ "coverageBias", &clouds.weather.coverageBias }, { "coverageScale", &clouds.weather.coverageScale },
+				{ "typeBias", &clouds.weather.typeBias }, { "bottomTypeBias", &clouds.weather.bottomTypeBias },
+				{ "minHeight01", &clouds.weather.minHeight01 }, { "maxHeight01", &clouds.weather.maxHeight01 },
+				{ "heightVariation", &clouds.weather.heightVariation }, { "cirrusCoverage", &clouds.weather.cirrusCoverage },
+				{ "noiseScale", &clouds.settings.noiseScale }, { "billowyScale", &clouds.settings.billowyScale },
+				{ "extinction", &clouds.settings.extinction }, { "phaseForwardG", &clouds.settings.phaseForwardG },
+				{ "phaseBackwardG", &clouds.settings.phaseBackwardG }, { "phaseLobeMix", &clouds.settings.phaseLobeMix },
+				{ "ambientStrength", &clouds.settings.ambientStrength }, { "ambientOcclusionScale", &clouds.settings.ambientOcclusionScale },
+				{ "lightEnergyScale", &clouds.settings.lightEnergyScale }, { "msOctaves", &msOctaves },
+				{ "msAttenuation", &clouds.settings.msAttenuation }, { "msContribution", &clouds.settings.msContribution },
+				{ "rainAbsorption", &clouds.settings.rainAbsorption }, { "mipDistanceScale", &clouds.settings.mipDistanceScale },
+				{ "stepLodScale", &clouds.settings.stepLodScale }, { "layerMinKm", &clouds.settings.layerMinKm },
+				{ "layerMaxKm", &clouds.settings.layerMaxKm }, { "ndfExtentKm", &clouds.settings.ndfExtentKm },
+				{ "farFilterStrength", &clouds.settings.farFilterStrength }, { "maxMarchKm", &clouds.settings.maxMarchKm },
+				{ "msDepthPower", &clouds.settings.msDepthPower }, { "msHeightPower", &clouds.settings.msHeightPower },
+				{ "lightMarchKm", &clouds.settings.lightMarchKm }, { "groundAlbedo", &clouds.settings.groundAlbedo },
+			};
+			const std::string set{ OptionOr(L"--cloud-ab-set", "") };
+			begin = 0;
+			while (begin < set.size())
+			{
+				size_t end{ set.find(',', begin) };
+				if (end == std::string::npos) { end = set.size(); }
+				const std::string pair{ set.substr(begin, end - begin) };
+				const size_t eq{ pair.find('=') };
+				bool found{ false };
+				if (eq != std::string::npos)
+				{
+					for (const Field& field : fields)
+					{
+						if (pair.substr(0, eq) == field.name) { *field.value = std::strtof(pair.c_str() + eq + 1, nullptr); found = true; }
+					}
+				}
+				if (!found && !pair.empty()) { ADD_FAILURE() << "unknown --cloud-ab-set: " << pair; }
+				begin = end + 1;
+			}
+			clouds.settings.msOctaves = static_cast<uint32_t>(msOctaves);
+		}
+		const float yawRad{ Math::DegreesToRadians(std::strtof(OptionOr(L"--cloud-ab-yaw", "0").c_str(), nullptr)) };
+		const float pitchRad{ Math::DegreesToRadians(std::strtof(OptionOr(L"--cloud-ab-pitch", "0").c_str(), nullptr)) };
 		scene.GetVolumetricCloudsFeature().SetParameters(clouds);
 		scene.GetSkyAtmosphereFeature().SetParameters(SkyAtmosphereParams{});
 
@@ -227,6 +293,7 @@ namespace zen::test
 		const SunCase cases[]{
 			{ "sunhigh", Vector3f{ 0.20f, -0.96f, 0.20f } },
 			{ "sunlow", Vector3f{ 0.30f, -0.06f, 0.95f } },
+			{ "sunfront", Vector3f{ -0.30f, -0.77f, -0.56f } }, // 太陽がカメラの前方上(仰角 50 度)。逆光ぎみで縁の明るさと芯の暗さを見る
 		};
 
 		const Vector3f cameraWs{ 0.0f, 2.0f, -2.0f };
@@ -252,7 +319,7 @@ namespace zen::test
 				system.GetUploads().Flush();
 
 				const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(
-					Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(3.14159265f), cameraWs) };
+					Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::FromRotationY(Math::Pi + yawRad) * Quaternion::FromRotationX(pitchRad), cameraWs) };
 				RenderView view{};
 				view.SetDimensions(kWidth, kHeight);
 				view.SetViewTransforms(cameraToWorld.InverseFast(), Matrix44f::PerspectiveInfiniteReverseRh(
