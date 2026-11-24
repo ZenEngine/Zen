@@ -34,6 +34,7 @@ namespace zen
 	// (→ VolumetricCloudsFeature → ApplySceneParams)だけが真実で、CVar では上書きしない。
 	namespace
 	{
+		constexpr uint32_t kCloudDebugShapeOnly{ 5 }; // Common.slang の kCloudDebugShapeOnly と一致させる
 		CVarInt GCloudResolutionDivisor{ u8"r.VolumetricClouds.ResolutionDivisor", 4, u8"マーチ解像度の除数 1/2/4(4 = 4x4 の 1/16 更新 = 2022)" };
 		CVarInt GCloudShadow{ u8"r.VolumetricClouds.Shadow", 1, u8"雲影マップ 0=強制無効 1=コンポーネント設定に従う" };
 		CVarInt GCloudSunGrid{ u8"r.VolumetricClouds.SunGrid", 1, u8"太陽/天頂密度グリッド(2023 p123) 0=無効(層出口まで明示積分) 1=有効" };
@@ -41,6 +42,13 @@ namespace zen
 		CVarInt GCloudSunGridSlices{ u8"r.VolumetricClouds.SunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
 		CVarFloat GCloudCoarseStep{ u8"r.VolumetricClouds.CoarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
 		CVarInt GCloudNoiseSet{ u8"r.VolumetricClouds.NoiseSet", 0, u8"3D ノイズ 0=2022(Perlin-Worley+Worley) 1=2023(Alligator)。変更で再ベイク" };
+		CVarFloat GCloudNdfWarpTiles{ u8"r.VolumetricClouds.NdfWarpTiles", 0.25f, u8"NDF の繰り返しを崩す読み位置のずらし量(タイルの割合。0.25 = 4km)。0 = ずらさない(Influence NDF を狙った位置に置いて確かめるとき)" };
+		CVarInt GCloudShapeOnly{ u8"r.VolumetricClouds.ShapeOnly", 0, u8"1 = 3D ノイズを掛ける前の形(dimensional profile)を通常の照明で描く。照明用の密度にも同じく効く(2022 p35 と見比べる用)" };
+		// 既定は Forbidden West(Nubis Evolved 2022)の式。1 は前作(Horizon Zero Dawn。2015 / 2017 の資料)の式で、資料の絵と見比べる用。
+		CVarInt GCloudDensityModel{ u8"r.VolumetricClouds.DensityModel", 0, u8"雲の密度の式 0=Forbidden West(2022 の Vertical Profile) 1=前作 Horizon Zero Dawn(2017: remap を 2 段・雲の地図は RGB・雲層の高さは一定)" };
+		CVarInt GCloudMapCoverage{ u8"r.VolumetricClouds.CloudMapCoverage", 0, u8"DensityModel 1 のときだけ: 被覆に使う地図のチャンネル 0=Perlin(つながった雲。2017 p57) 1=Perlin-Worley(離れた島。2017 p58)" };
+		CVarInt GCloudPreviousLightModel{ u8"r.VolumetricClouds.PreviousLightModel", 1, u8"DensityModel 1 のときだけ: 太陽光の式 0=GPU Pro 7(Beer × powdered sugar × HG 0.2) 1=2017 年の講演(減衰 2 本の max × in-scatter probability × HG 0.6)" };
+		CVarFloat GCloudDetailNoiseScale{ u8"r.VolumetricClouds.DetailNoiseScale", 6.0f, u8"DensityModel 1 のときだけ: 高周波の 3D ノイズ(32^3)の周波数 1/km(資料に値は無い)" };
 		CVarFloat GCloudNdfEvolutionStep{ u8"r.VolumetricClouds.NdfEvolutionStep", 0.1f, u8"NDF 生成器を再生成する進化時間の刻み(秒)。入力(天候/Influence/進化時間)が変わらない限り再生成しない" };
 	}
 
@@ -119,6 +127,12 @@ namespace zen
 			desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 			desc.debugName = u8"CloudBaseNoise";
 			_baseNoise = device.CreateTexture(desc);
+			desc.width = kDetailNoiseResolution;
+			desc.height = kDetailNoiseResolution;
+			desc.depthOrArraySize = static_cast<uint16_t>(kDetailNoiseResolution);
+			desc.numMipLevels = static_cast<uint8_t>(kDetailNoiseMipCount);
+			desc.debugName = u8"CloudDetailNoise";
+			_detailNoise = device.CreateTexture(desc);
 		}
 		_vpLut = make2D(kVpLutResolution, u8"CloudVpLut");
 		_cirrusTex = make2D(kCirrusResolution, u8"CloudCirrusTex");
@@ -140,6 +154,7 @@ namespace zen
 			_sunGridSrv[i] = device.GetSrvIndex(_sunGrid[i]);
 		}
 		_baseNoiseSrv = device.GetSrvIndex(_baseNoise);
+		_detailNoiseSrv = device.GetSrvIndex(_detailNoise);
 		_vpLutSrv = device.GetSrvIndex(_vpLut);
 		_cirrusSrv = device.GetSrvIndex(_cirrusTex);
 		for (uint32_t i{ 0 }; i < 2; ++i)
@@ -153,7 +168,7 @@ namespace zen
 
 	VolumetricCloudsPass::~VolumetricCloudsPass()
 	{
-		for (rhi::TextureHandle* handle : { &_sunGrid[1], &_sunGrid[0], &_ndfB[1], &_ndfA[1], &_ndfB[0], &_ndfA[0], &_cirrusTex, &_vpLut, &_baseNoise })
+		for (rhi::TextureHandle* handle : { &_sunGrid[1], &_sunGrid[0], &_ndfB[1], &_ndfA[1], &_ndfB[0], &_ndfA[0], &_cirrusTex, &_vpLut, &_detailNoise, &_baseNoise })
 		{
 			if (handle->IsValid()) { _device.DestroyTexture(*handle); }
 		}
@@ -162,6 +177,7 @@ namespace zen
 	void VolumetricCloudsPass::SetWeatherState(const CloudWeatherState& target, float blendSeconds) noexcept
 	{
 		_weatherTarget = target;
+		_weather.patternRepeat = target.patternRepeat; // 整数なので補間しない
 		_weatherBlendRemaining = (std::max)(blendSeconds, 0.0f);
 		if (_weatherBlendRemaining <= 0.0f)
 		{
@@ -266,10 +282,14 @@ namespace zen
 			_windDeltaKm[1] = std::sin(windRadNow) * windKmNow * _frameDtSeconds;
 			_windOffsetKm[0] += _windDeltaKm[0];
 			_windOffsetKm[1] += _windDeltaKm[1];
+			_windRiseKm += windKmNow * (std::max)(_settings.windRiseRatio, 0.0f) * _frameDtSeconds;
 			// fp32 の桁を保つため大きな周期で wrap(不連続は再投影補償が吸収しない 1 フレームのみ。10000km ≈ 18 日)。
 			// wrap 周期は NDF/ノイズ/cirrus の全タイル周期の公倍数にする(そこで巻き戻せば見た目は連続)。
+			// NDF の読み位置のずらしの向きの場(Common.slang の kCloudNdfWarpPeriodTiles = 8 タイル周期)も同じ移動量で動くので、
+			// NDF の側は 8 タイルの倍数だけを候補にする(揃えないと、折り返した瞬間に雲の並びが飛ぶ)。
+			constexpr int32_t kNdfWarpPeriodTiles{ 8 };
 			float wrapKm{ 10000.0f };
-			for (int32_t n{ 1 }; n <= 64; ++n)
+			for (int32_t n{ kNdfWarpPeriodTiles }; n <= 512; n += kNdfWarpPeriodTiles)
 			{
 				const float period{ static_cast<float>(n) * _settings.ndfExtentKm };
 				const float noiseCycles{ period * _settings.noiseScale };
@@ -284,6 +304,7 @@ namespace zen
 			{
 				if (std::abs(v) > wrapKm * 4.0f) { v = std::fmod(v, wrapKm); }
 			}
+			if (_windRiseKm > wrapKm * 4.0f) { _windRiseKm = std::fmod(_windRiseKm, wrapKm); }
 		}
 
 		VolumetricCloudsSettings& s{ out.settings };
@@ -302,6 +323,7 @@ namespace zen
 		w.heightVariation = std::clamp(w.heightVariation, 0.0f, 2.0f);
 		w.cirrusCoverage = std::clamp(w.cirrusCoverage, 0.0f, 2.0f);
 		w.cirrusType = std::clamp(w.cirrusType, 0.0f, 1.0f);
+		w.patternRepeat = std::clamp<uint32_t>(w.patternRepeat, 1, 16);
 		w.windSpeedMps = (std::max)(w.windSpeedMps, 0.0f);
 		w.precipitation = std::clamp(w.precipitation, 0.0f, 1.0f);
 		s.layerMinKm = (std::max)(s.layerMinKm, 0.05f);
@@ -390,7 +412,12 @@ namespace zen
 		clouds.ndfExtentKm = s.ndfExtentKm;
 		clouds.ndfTexelKm = s.ndfExtentKm / static_cast<float>(kNdfResolution);
 
-		clouds.windOffsetKm = Vector3f{ _windOffsetKm[0], _windOffsetKm[1], 0.0f };
+		clouds.windOffsetKm = Vector3f{ _windOffsetKm[0], _windOffsetKm[1], _windRiseKm };
+		{
+			const float windRad{ Math::DegreesToRadians(w.windDirectionDeg) };
+			const float skewKm{ (std::max)(s.windSkewKm, 0.0f) };
+			clouds.windSkewKm = Vector3f{ std::cos(windRad) * skewKm, std::sin(windRad) * skewKm, 0.0f };
+		}
 		// 再投影の風補償(スカイ空間 (x,y,z) → world (x, z, -y))。累積に使ったのと同じ delta。
 		out.windDeltaWorld = Vector3f{ _windDeltaKm[0] / km, 0.0f, -_windDeltaKm[1] / km };
 		clouds.noiseScale = s.noiseScale;
@@ -415,7 +442,7 @@ namespace zen
 		clouds.skyIrradianceShIndex = rhi::InvalidBindlessIndex;
 		clouds.transmittanceLutIndex = rhi::InvalidBindlessIndex;
 		clouds.aerialPerspectiveLutIndex = rhi::InvalidBindlessIndex;
-		clouds.debugMode = 0;
+		clouds.debugMode = GCloudShapeOnly.Get() != 0 ? kCloudDebugShapeOnly : 0u; // 視線・太陽グリッド・雲影の全部に効かせる
 		clouds.resolutionDivisor = 1;
 		clouds.subPixelIndex = 0;
 		clouds.topRadiusKm = skyParams.topRadiusKm;
@@ -436,6 +463,12 @@ namespace zen
 		clouds.msContribution = s.msContribution;
 		clouds.msEccentricity = s.msEccentricity;
 		clouds.stepLodScale = s.stepLodScale;
+		clouds.ndfWarpTiles = (std::max)(GCloudNdfWarpTiles.Get(), 0.0f);
+		clouds.densityModel = GCloudDensityModel.Get() != 0 ? 1u : 0u;
+		clouds.detailNoiseIndex = _detailNoiseSrv;
+		clouds.cloudMapCoverage = GCloudMapCoverage.Get() != 0 ? 1u : 0u;
+		clouds.detailNoiseScale = (std::max)(GCloudDetailNoiseScale.Get(), 0.01f);
+		clouds.previousLightModel = GCloudPreviousLightModel.Get() != 0 ? 1.0f : 0.0f;
 		clouds.sunGridIndex = rhi::InvalidBindlessIndex; // AddSunGridPass(メインパスのみ)が充填
 		clouds.sunGridValid = 0;
 	}
@@ -447,8 +480,10 @@ namespace zen
 		return a.coverageBias == b.coverageBias && a.coverageScale == b.coverageScale && a.typeBias == b.typeBias
 			&& a.bottomTypeBias == b.bottomTypeBias && a.minHeight01 == b.minHeight01 && a.maxHeight01 == b.maxHeight01
 			&& a.heightVariation == b.heightVariation && a.cirrusCoverage == b.cirrusCoverage && a.cirrusType == b.cirrusType
+			&& a.patternRepeat == b.patternRepeat && a.precipitation == b.precipitation
 			&& evolutionTimeQuantized == o.evolutionTimeQuantized
-			&& influenceA == o.influenceA && influenceB == o.influenceB && influenceStrength == o.influenceStrength;
+			&& influenceA == o.influenceA && influenceB == o.influenceB && influenceStrength == o.influenceStrength
+			&& densityModel == o.densityModel;
 	}
 
 	// NDF: 毎フレーム import(読み側の Read 宣言に必要)するが、生成は「生成器の入力が変わったとき」だけ。
@@ -506,6 +541,13 @@ namespace zen
 		inputs.influenceA = _influenceASrv;
 		inputs.influenceB = _influenceBSrv;
 		inputs.influenceStrength = _influenceStrength;
+		inputs.densityModel = fc.clouds.densityModel;
+		if (_ndfEverGenerated && inputs.densityModel != _lastNdfInputs.densityModel)
+		{
+			// 密度の式を切り替えた: 旧い式で積んだ密度グリッドと雲の履歴は無関係な値なので捨てる。
+			_sunGridRestartPending = true;
+			_historyInvalidatePending = true;
+		}
 		// 入力不変でも周回完成時の読み世代公開は必要。省略するのは再生成だけ。
 		// 太陽/天頂密度グリッドは 32 スライスを複数フレームで焼く。途中で NDF を更新すると 1 枚のグリッドに
 		// 複数時点の天候/進化が混在し(Z 方向の帯・光量の泳ぎ)、再生成はサイクル境界(スライス 0)まで先送りする。
@@ -562,6 +604,7 @@ namespace zen
 				passData.b = builder.Write(graph.CreateUAV(ndfB, RGTextureSubresourceRange::Mip(0)));
 			},
 			[device = &_device, pipeline = _ndfGeneratePipeline, w = fc.weather, evolutionTime = _lastNdfInputs.evolutionTimeQuantized,
+				densityModel = _lastNdfInputs.densityModel,
 				infA = _influenceASrv, infB = _influenceBSrv, infStrength = _influenceStrength](
 				const RenderGraphRegistry& registry, const CloudNdfPassData& passData, rhi::CommandContext& commandContext)
 			{
@@ -579,9 +622,12 @@ namespace zen
 				constants.heightVariation = w.heightVariation;
 				constants.cirrusCoverage = w.cirrusCoverage;
 				constants.cirrusType = w.cirrusType;
+				constants.patternRepeat = w.patternRepeat;
+				constants.precipitation = w.precipitation;
 				constants.influenceAIndex = infA;
 				constants.influenceBIndex = infB;
 				constants.influenceStrength = infStrength;
+				constants.densityModel = densityModel;
 				commandContext.SetPipeline(pipeline);
 				UploadPassConstants(*device, commandContext, constants);
 				commandContext.Dispatch(kNdfResolution / 8, kNdfResolution / 8, 1);
@@ -847,12 +893,14 @@ namespace zen
 					rhi::PipelineAccess::Undefined, rhi::PipelineAccess::SrvPixel);
 			};
 			const RGTextureHandle base{ import(u8"CloudBaseNoise", _baseNoise) };
+			const RGTextureHandle detail{ import(u8"CloudDetailNoise", _detailNoise) };
 			const RGTextureHandle lut{ import(u8"CloudVpLut", _vpLut) };
 			const RGTextureHandle cirrus{ import(u8"CloudCirrusTex", _cirrusTex) };
 
 			struct CloudBakePassData
 			{
 				RGTextureUAV baseMips[kBaseNoiseMipCount]{};
+				RGTextureUAV detailMips[kDetailNoiseMipCount]{};
 				RGTextureUAV lut{};
 				RGTextureUAV cirrus{};
 			};
@@ -863,6 +911,10 @@ namespace zen
 					for (uint16_t mip{ 0 }; mip < kBaseNoiseMipCount; ++mip)
 					{
 						passData.baseMips[mip] = builder.Write(graph.CreateUAV(base, RGTextureSubresourceRange::Mip(mip)));
+					}
+					for (uint16_t mip{ 0 }; mip < kDetailNoiseMipCount; ++mip)
+					{
+						passData.detailMips[mip] = builder.Write(graph.CreateUAV(detail, RGTextureSubresourceRange::Mip(mip)));
 					}
 					passData.lut = builder.Write(graph.CreateUAV(lut));
 					passData.cirrus = builder.Write(graph.CreateUAV(cirrus));
@@ -889,6 +941,19 @@ namespace zen
 						UploadPassConstants(*device, commandContext, constants);
 						commandContext.Dispatch((mipRes + 7) / 8, (mipRes + 7) / 8, (mipRes + 7) / 8);
 					}
+					// 前作(Horizon Zero Dawn)の密度の式用の高周波ノイズ(NoiseGen.slang の kNoiseSetDetail2015)。同じエントリで解像度とノイズの種類だけ替える。
+					constants.noiseSet = 2;
+					constants.baseResolution = kDetailNoiseResolution;
+					for (uint32_t mip{ 0 }; mip < kDetailNoiseMipCount; ++mip)
+					{
+						const uint32_t mipRes{ kDetailNoiseResolution >> mip };
+						constants.outputMip = mip;
+						constants.baseUavIndex = registry.GetUavIndex(passData.detailMips[mip]);
+						UploadPassConstants(*device, commandContext, constants);
+						commandContext.Dispatch((mipRes + 7) / 8, (mipRes + 7) / 8, (mipRes + 7) / 8);
+					}
+					constants.noiseSet = static_cast<uint32_t>(noiseSet);
+					constants.baseResolution = kBaseNoiseResolution;
 					constants.outputMip = 0;
 					constants.baseUavIndex = registry.GetUavIndex(passData.baseMips[0]);
 					UploadPassConstants(*device, commandContext, constants);
@@ -913,7 +978,7 @@ namespace zen
 		shadergen::VolumetricCloudsConstants& clouds{ fc.clouds };
 		const float km{ fc.km };
 		const Vector3f windDeltaWorld{ fc.windDeltaWorld };
-		clouds.debugMode = debugMode;
+		if (debugMode != 0) { clouds.debugMode = debugMode; } // 0 のときは BuildFrameConstants の値(ShapeOnly)を保つ
 		clouds.skyIrradianceShIndex = skyIrradianceShSrv;
 
 		// ---- 1) レイマーチ(1/divisor 解像度) ----
@@ -924,7 +989,19 @@ namespace zen
 		const uint32_t marchWidth{ (width + divisor - 1) / divisor };
 		const uint32_t marchHeight{ (height + divisor - 1) / divisor };
 		clouds.resolutionDivisor = divisor;
-		clouds.subPixelIndex = static_cast<uint32_t>(view.FrameIndex() & 15u);
+		// 担当画素の順番は周回(divisor² フレーム)ごとに入れ替える。順番が毎周回同じだと、カメラの動きの周期と揃ったとき
+		// (例: 1 フレーム 8/3 画素 = 3 フレームで 2 ブロック)に、新しいサンプルが雲の同じ位置にだけ入り続け、
+		// 4 画素周期の格子状の点になる。周回の中では全画素を 1 回ずつ担当する(奇数倍 + ずらしは 2 の冪の上で全単射)。
+		{
+			const uint32_t cycleLength{ divisor * divisor };
+			const uint32_t frameIndex{ static_cast<uint32_t>(view.FrameIndex()) };
+			const uint32_t slot{ frameIndex % cycleLength };
+			uint32_t cycleHash{ (frameIndex / cycleLength) * 747796405u + 2891336453u };
+			cycleHash = ((cycleHash >> ((cycleHash >> 28u) + 4u)) ^ cycleHash) * 277803737u;
+			cycleHash ^= cycleHash >> 22u;
+			const uint32_t multiplier{ ((cycleHash >> 8u) & 0xFu) | 1u };
+			clouds.subPixelIndex = (slot * multiplier + (cycleHash & 0xFu)) % cycleLength;
+		}
 
 		rhi::TextureDesc scatteringDesc{};
 		scatteringDesc.width = marchWidth;

@@ -39,6 +39,9 @@ namespace zen
 	public:
 		static constexpr uint32_t kBaseNoiseResolution{ 128 };
 		static constexpr uint32_t kBaseNoiseMipCount{ 5 };
+		// 前作(Horizon Zero Dawn)の密度の式だけが読む高周波の 3D ノイズ(2015 p34: 32^3)。r.VolumetricClouds.DensityModel 1 用。
+		static constexpr uint32_t kDetailNoiseResolution{ 32 };
+		static constexpr uint32_t kDetailNoiseMipCount{ 3 };
 		static constexpr uint32_t kVpLutResolution{ 128 };
 		static constexpr uint32_t kCirrusResolution{ 512 };
 		static constexpr uint32_t kNdfResolution{ 512 };
@@ -113,6 +116,7 @@ namespace zen
 		rhi::PipelineHandle _compositePipeline{};
 
 		rhi::TextureHandle _baseNoise{};
+		rhi::TextureHandle _detailNoise{}; // 前作の密度の式用(kDetailNoiseResolution)
 		rhi::TextureHandle _vpLut{};
 		rhi::TextureHandle _cirrusTex{};
 		// NDF はダブルバッファ: 太陽グリッドは 32 スライスを複数フレームで焼くので、周回開始時の NDF(_ndfLatest)で
@@ -144,6 +148,7 @@ namespace zen
 		float _sunGridLayerMinKm[2]{ 0.0f, 0.0f };
 		float _sunGridLayerMaxKm[2]{ 0.0f, 0.0f };
 		uint32_t _baseNoiseSrv{ 0 };
+		uint32_t _detailNoiseSrv{ 0 };
 		uint32_t _vpLutSrv{ 0 };
 		uint32_t _cirrusSrv{ 0 };
 		uint32_t _ndfASrv[2]{ 0, 0 };
@@ -170,6 +175,7 @@ namespace zen
 			uint32_t influenceA{ 0xFFFFFFFFu };
 			uint32_t influenceB{ 0xFFFFFFFFu };
 			float influenceStrength{ 1.0f };
+			uint32_t densityModel{ 0 }; // 生成器が書く地図の並びが変わる(0 = Forbidden West の 5 項目、1 = 前作の RGB)
 			bool operator==(const NdfInputs& o) const noexcept;
 		};
 		NdfInputs _lastNdfInputs{};
@@ -187,6 +193,7 @@ namespace zen
 		float _evolutionTime{ 0.0f };
 		float _windOffsetKm[2]{ 0.0f, 0.0f }; // 風の累積オフセット(毎フレーム v×dt を加算。壁時計の wrap で飛ばない)
 		float _windDeltaKm[2]{ 0.0f, 0.0f };  // 今フレームの移流(再投影補償と同じ値)
+		float _windRiseKm{ 0.0f };            // 3D ノイズを上向きに流した累積(風速 × windRiseRatio × dt)。再投影補償には入れない(水平の 1 割)
 
 		VolumetricCloudsSettings _settings{};
 		CloudWeatherState _weather{};

@@ -123,7 +123,7 @@ namespace zen
 
 		/** 雲頂の上限(同 0..1)。 */
 		ZNPROPERTY()
-		float _maxHeight01{ 0.65f };
+		float _maxHeight01{ 0.7f };
 
 		/** 塊ごとの高さ変化量。 */
 		ZNPROPERTY()
@@ -161,15 +161,15 @@ namespace zen
 
 		/** 雲層の下端高度 km(NDF 高度範囲の 0)。 */
 		ZNPROPERTY()
-		float _layerMinKm{ 0.4f };
+		float _layerMinKm{ 0.256f };
 
 		/** 雲層の上端高度 km(NDF 高度範囲の 1)。 */
 		ZNPROPERTY()
-		float _layerMaxKm{ 2.4f };
+		float _layerMaxKm{ 2.048f };
 
 		/** cirrus 層の高度 km。 */
 		ZNPROPERTY()
-		float _cirrusAltitudeKm{ 3.2f };
+		float _cirrusAltitudeKm{ 2.048f };
 
 		/** NDF(天候マップ)1 タイルの 1 辺 km。 */
 		ZNPROPERTY()
@@ -183,7 +183,7 @@ namespace zen
 
 		/** 基本ノイズの周波数 1/km(0.4 = 2.5km タイル)。雲の形は NDF が決めるので、ノイズは表面の房の大きさ。 */
 		ZNPROPERTY()
-		float _noiseScale{ 0.4f };
+		float _noiseScale{ 1.0f };
 
 		/** 二重折り返し高周波ノイズへ切り替える距離 km(近景の縁の侵食)。 */
 		ZNPROPERTY()
@@ -201,7 +201,7 @@ namespace zen
 
 		/** 消散係数 1/km。 */
 		ZNPROPERTY()
-		float _extinction{ 130.0f };
+		float _extinction{ 100.0f };
 
 		/** 2 ローブ HG の前方 g(逆光の縁の輝き)。 */
 		ZNPROPERTY()
@@ -233,7 +233,7 @@ namespace zen
 
 		/** 地面バウンスのアルベド(雲底へ加算)。 */
 		ZNPROPERTY()
-		float _groundAlbedo{ 0.25f };
+		float _groundAlbedo{ 0.12f };
 
 		/** 降水 1 あたりの吸収増。 */
 		ZNPROPERTY()
@@ -241,7 +241,7 @@ namespace zen
 
 		/** 天頂方向の遮蔽係数(exp(-od × これ)。1 = 物理光学的深さで雲底が真っ黒)。 */
 		ZNPROPERTY()
-		float _ambientOcclusionScale{ 0.05f };
+		float _ambientOcclusionScale{ 0.015f };
 
 		/** 多重散乱オクターブ数 1..8(1 = Beer-Lambert のみ)。 */
 		ZNPROPERTY()
@@ -249,11 +249,11 @@ namespace zen
 
 		/** オクターブごとの光学的深さ倍率。 */
 		ZNPROPERTY()
-		float _msAttenuation{ 0.6f };
+		float _msAttenuation{ 0.7f };
 
 		/** オクターブごとの寄与倍率。 */
 		ZNPROPERTY()
-		float _msContribution{ 0.65f };
+		float _msContribution{ 0.6f };
 
 		/** オクターブごとの HG g 倍率。 */
 		ZNPROPERTY()
@@ -279,7 +279,7 @@ namespace zen
 
 		/** 視線方向のマーチ距離上限 km。 */
 		ZNPROPERTY()
-		float _maxMarchKm{ 50.0f };
+		float _maxMarchKm{ 20.0f };
 
 		/** ステップ長由来のノイズ LOD 倍率(0 = 無効。遠景の粒立ち抑制)。 */
 		ZNPROPERTY()
@@ -289,7 +289,7 @@ namespace zen
 
 		/** 履歴の混合率(毎フレーム換算)。 */
 		ZNPROPERTY()
-		float _temporalBlend{ 0.95f };
+		float _temporalBlend{ 0.98f };
 
 		/** 遠景 3x3 平均フィルタの開始距離 km。 */
 		ZNPROPERTY()

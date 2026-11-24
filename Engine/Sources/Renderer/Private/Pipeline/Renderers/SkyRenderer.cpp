@@ -159,6 +159,8 @@ namespace zen
 		{
 			const VolumetricCloudsFeature& feature{ scene->GetVolumetricCloudsFeature() };
 			_volumetricCloudsPass->ApplySceneParams(feature.Parameters(), feature.Revision());
+			const CloudInfluenceNdf& influence{ feature.InfluenceNdf() };
+			_volumetricCloudsPass->SetInfluenceNdf(influence.srvA, influence.srvB, influence.strength);
 		}
 	}
 

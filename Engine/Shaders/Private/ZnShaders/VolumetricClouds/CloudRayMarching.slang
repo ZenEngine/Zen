@@ -9,9 +9,9 @@
 // ライティング(2022 p42-61):
 //   Light Energy = Direct + Ambient
 //   Direct  = Transmittance × Phase_primary + ms_volume × Phase_secondary
-//   ms_volume = Remap(dp × step, 0.1, 1, 0, 1) × pow(coverage × type, 0.25) × pow(attenuated, DepthPower) × pow(h, HeightPower)
+//   ms_volume = dp × pow(coverage × type, 0.25) × pow(attenuated, DepthPower) × pow(h, HeightPower)(先頭の係数は 2023 p136)
 //   Ambient = pow(1 - dp, 0.5) [2023 p144: × exp(-summed_ambient_density)]
-//   HG g = 0.2、銀縁は複数 HG の art 合成(p49)。積分(p61): absorption += d(1-a); intensity += E d (1-a)。
+//   位相関数は 2 ローブの HG(CloudPhase。資料は偏心率 0.2 [p48] と、複数の偏心率の合成 [p49])。積分(p61): absorption += d(1-a); intensity += E d (1-a)。
 // 2.5D cirrus(2022 p62-68): 2048m 上端で 1 サンプル、3 パターンのテクスチャを type で選び coverage で pow 侵食、
 //   太陽方向 4 サンプルで同じライティング、3D 層の最後のサンプルとして統合。
 // 出力: 不透明度加重の平均距離で大気(AP LUT)を引く(2022 p187)。
@@ -183,8 +183,8 @@ float CloudLightTail(VolumetricCloudsConstants c, CloudTextures tex, float3 posK
 }
 
 // 太陽方向の密度和(2022 p41: 256m / 10 サンプル、間隔は距離で拡大、noise 込み)。
-// 2023 p123: 先頭 2 サンプルは明示(表面付近のディテール)、以降はグリッドの事前計算値(8 フレーム償却)。
-// 2023 p95: サンプルごとに LOD(mip)を下げる = 遠いサンプルほど平均密度(コーン相当の平滑化)。
+// 2023 p123: 先頭 2 サンプルは明示(表面付近のディテール)、以降はグリッドの事前計算値(資料は 256×256×32 を 8 フレームで償却 [2023 p124]。Zen は 128×128×32、既定 16 フレーム = r.VolumetricClouds.SunGridSlices 2)。
+// サンプルごとに LOD(mip)を下げる = 遠いサンプルほど平均密度(コーン相当の平滑化)。資料に無い Zen の処理。
 // 2015 p86: 画像 alpha が 0.3 を超えたら軽量版(サンプル数半分・LOD さらに粗く)。既に濃い雲の奥なので差は見えない。
 float SumSunDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
 {
@@ -226,6 +226,66 @@ float SumAmbientDensity(VolumetricCloudsConstants c, CloudTextures t, float3 pos
     return CloudLightTail(c, t, posKm, true, cheap);
 }
 
+// ===== 前作(Horizon Zero Dawn)の太陽へ向かう密度の和。Forbidden West の資料ではない =====
+// GPU Pro 7 4.5.3 の本文(サンプル数は資料ごとに違う: [2015 p85〜p86] は円錐 5 + 遠い 1、[2017 p95] は円錐 5、GPU Pro 7 と 2017 年のコードは 7 回のループ): 太陽へ向かう円錐の中で 6 回、その先(円錐の長さの 3 倍の位置)で 1 回、密度を読んで**そのまま足す**。
+// 式の d はこの和で、消散係数も距離も倍率も掛からない(7 点すべてが最も濃くても 7 を超えない。倍率 2 / 5 を撮り比べ、5 は房の谷が暗くなりすぎ、2 は 1 と差が小さい)。Forbidden West の式が使う光学的深さ(密度 × 消散係数 × 距離。
+// 厚い雲で数十)を d に入れると、減衰が効きすぎて雲の陰が黒になる([2017 p78〜p82] の夕方の絵の陰は黒くない)。
+// 読む mip は 1 段粗く(GPU Pro 7: mip_level + 1)、視線上の不透明度が 0.3 を超えたらさらに 1 段粗く(同: 高周波ノイズを省いた密度にも切り替える = PreviousLightSampleDensity)。
+// 資料と違う所: 円錐の長さは資料に無いので lightMarchKm を使う。円錐の広がり(サンプルごとの乱数のずらし)は入れていない(直線上に並べる)。
+// 遠い雲の影は、3 倍の位置の 1 点だけが受け持つ(Forbidden West の密度グリッドは使わない)。
+static const uint kPreviousLightConeSamples = 6u;
+static const float kPreviousLightFarSampleScale = 3.0;
+
+// 前作の光のサンプル 1 点の密度。cheap(視線上の不透明度が 0.3 を超えたあと)は高周波ノイズを省いた密度を読む(GPU Pro 7 4.5.3 / [2015 p86])。
+float PreviousLightSampleDensity(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, float lod, bool cheap)
+{
+    CloudSample s = ProfileAt(c, t, posKm);
+    return cheap ? SampleCloudDensityLayer2017Cheap(c, t.noiseTex, s, posKm, distanceKm, lod) : SampleCloudDensity(c, t.noiseTex, s, posKm, distanceKm, lod);
+}
+
+float SumSunDensityPrevious(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
+{
+    const float stepKm = c.lightMarchKm / float(kPreviousLightConeSamples);
+    const float lod = cheap ? 2.0 : 1.0;
+    float summed = 0.0;
+    for (uint i = 0u; i < kPreviousLightConeSamples; ++i)
+    {
+        const float tKm = stepKm * float(i + 1u);
+        summed += PreviousLightSampleDensity(c, t, posKm + c.sunDirection * tKm, distanceKm + tKm, lod, cheap);
+    }
+    const float farKm = c.lightMarchKm * kPreviousLightFarSampleScale;
+    summed += PreviousLightSampleDensity(c, t, posKm + c.sunDirection * farKm, distanceKm + farKm, lod, cheap);
+    return summed;
+}
+
+// 2017 年の講演のスライドのコード例(SampleCloudDensityAlongCone): 光の向きへ 1 歩ずつ 7 回(for i = 0..6)進み、そのつど密度を読んで足す。
+// 読む mip は i が 2 増えるごとに 1 段粗くする(mip_level + int(i × 0.5))。GPU Pro 7 の「遠い 1 点」はこのコードには無い。
+// 資料と違う所: 1 歩の長さは資料に無いので lightMarchKm / 7。円錐の広がり(p += cone_spread × noise_kernel[i] × i。乱数の単位ベクトルの表は資料で省かれている)は入れていない。
+// 視線上の不透明度が 0.3 を超えたらさらに 1 段粗くし、高周波ノイズを省いた密度を読む(GPU Pro 7 4.5.3。2017 年のコード例には無い)。
+static const uint kPreviousLightConeSamples2017 = 7u;
+// vertical_probability の高さの範囲。[2017 p92] の値は 0.07〜0.14 で、ノートに「この勾配の範囲は、密度モデルの高さの勾配の定義しだい」とある。
+// 2017 年の勾配は雲底が高さ 0 から始まる([p28] の層雲の式 remap(h, 0, 0.1, 0, 1))。Zen の勾配([GDC 2022 p11] の図)は高さ 0.1 から始まるので、
+// 資料の範囲のままだと雲のある高さでは常に 1 になり、この項が働かない(雲底が頂と同じ明るさになる)。範囲を上へ動かす(幅 0.07 は資料のまま)。
+// 動かす量は撮り比べで決めた値(資料に無い): +0.1(勾配の雲底のずれだけ)は絵がほぼ変わらない(被覆で削ったあとの雲底は高さ 0.2〜0.3 にある)。
+// +0.15 で雲底が灰色・頂が白になり [2017 p91] に近い。+0.2 は雲の下半分が一様な暗い灰色になる。
+static const float kPreviousVerticalProbabilityLow = 0.22;
+static const float kPreviousVerticalProbabilityHigh = 0.29;
+static const float kPreviousInScatterStep = 1.0; // GetLightEnergy の step_size(下の EvaluateLightEnergy の説明)
+
+float SumSunDensityPrevious2017(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
+{
+    const float stepKm = c.lightMarchKm / float(kPreviousLightConeSamples2017);
+    float summed = 0.0;
+    for (uint i = 0u; i < kPreviousLightConeSamples2017; ++i)
+    {
+        const float tKm = stepKm * float(i + 1u);
+        const float lod = float(i / 2u) + (cheap ? 1.0 : 0.0);
+        summed += PreviousLightSampleDensity(c, t, posKm + c.sunDirection * tKm, distanceKm + tKm, lod, cheap);
+    }
+    return summed;
+}
+// ===== ここまで前作の密度の和 =====
+
 // 位相: 2 ローブ HG(前方 0.7 / 後方 -0.2 を lerp。Frostbite 2016 / three-geospatial と同型)。
 // attenuation は多重散乱オクターブごとの g 減衰(高次ほど等方に近づく)。2022 の「主 HG(0.2)+銀縁の max」は
 // ほぼ等方で順光と逆光の差が出ないため置き換えた(銀縁は前方ローブ 0.7 が自然に出す)。
@@ -242,13 +302,14 @@ struct CloudLightEnergy
     float ambient;
 };
 
-CloudLightEnergy EvaluateLightEnergy(VolumetricCloudsConstants c, CloudTextures t, CloudSample s, float3 posKm,
-    float distanceKm, float stepKm, float cosTheta, float phasePrimary, float phaseSecondary, bool cheapLight)
+/**
+* Forbidden West の太陽光 [2022 p43]: Direct = Transmittance × Primary Phase + ms_volume × Secondary Phase(lightEnergyScale は掛けない)。
+* summed = 太陽へ向かう光学的深さ。3D の雲と 2.5D の巻雲が同じ式を使う([2022 p67]「3D の雲と同じライティングのコードを使う」)。
+*/
+float CloudDirectScattering(VolumetricCloudsConstants c, float dimensionalProfile, float coverage, float type, float heightFraction,
+    float summed, float cosTheta, float phasePrimary, float phaseSecondary)
 {
-    const float absorptionScale = 1.0 + c.precipitation * c.rainAbsorption;
-    const float summed = SumSunDensity(c, t, posKm, distanceKm, cheapLight) * absorptionScale;
     const float attenuatedLight = exp(-summed); // Beer-Lambert(p46)
-
     // 多重散乱オクターブ(Wrenninge / Frostbite 2016): Σ_k b^k × exp(-a^k × od) × phase(c^k)。k=0 は Beer-Lambert ×
     // 2 ローブ位相。正規化はしない(od=0 で総和 ≈ 2)。単散乱は実雲の明るさ(アルベド ≈ 1 の多重散乱)を大きく
     // 下回るので、この和がかつての lightEnergyScale=12 の art 倍率を物理側で置き換える。
@@ -267,13 +328,79 @@ CloudLightEnergy EvaluateLightEnergy(VolumetricCloudsConstants c, CloudTextures 
         }
     }
 
-    // ms_volume(p54 verbatim。step は m 単位で書かれているので km × 1000)
-    float msVolume = Remap(s.dimensionalProfile * (stepKm * 1000.0), 0.1, 1.0, 0.0, 1.0) * pow(max(s.coverage * s.type, 1.0e-4), 0.25);
+    // 先頭の係数は dimensional profile そのもの(2023 p136: `ms_volume = dimensional_profile`)。2022 p54 の
+    // `Remap(dp × step_size, 0.1, 1, 0, 1)` は、ステップを m で入れると 20m 刻みで dp = 0.05 から上が全部 1 になり、
+    // 雲の内側へ向かう勾配を作れない(step_size の単位は資料に無い)。
+    float msVolume = dimensionalProfile * pow(max(coverage * type, 1.0e-4), 0.25);
     msVolume *= pow(max(attenuatedLight, 1.0e-4), c.msDepthPower);
-    msVolume *= pow(max(s.heightFraction, 1.0e-4), c.msHeightPower);
+    msVolume *= pow(max(heightFraction, 1.0e-4), c.msHeightPower);
+    return scatteredLight + msVolume * phaseSecondary;
+}
+
+CloudLightEnergy EvaluateLightEnergy(VolumetricCloudsConstants c, CloudTextures t, CloudSample s, float3 posKm,
+    float distanceKm, float stepKm, float cosTheta, float phasePrimary, float phaseSecondary, bool cheapLight)
+{
+    // 雨雲: 降水でライティング用の密度を増やす(GPU Pro 7 4.4.5 / 4.4.6: E = 2 e^(-d p) … の p。Forbidden West の資料には無い)。
+    const float absorptionScale = 1.0 + c.precipitation * c.rainAbsorption;
+    const bool previousGame = c.densityModel == kCloudDensityModelLayer2017;
+    float summedRaw;
+    if (!previousGame) { summedRaw = SumSunDensity(c, t, posKm, distanceKm, cheapLight); }
+    else if (c.previousLightModel > 0.5) { summedRaw = SumSunDensityPrevious2017(c, t, posKm, distanceKm, cheapLight); }
+    else { summedRaw = SumSunDensityPrevious(c, t, posKm, distanceKm, cheapLight); }
+    const float summed = summedRaw * absorptionScale;
+    const float attenuatedLight = exp(-summed); // Beer-Lambert(p46)
+    if (previousGame)
+    {
+        // ===== 前作(Horizon Zero Dawn)の太陽光。Forbidden West の資料ではない =====
+        // previousLightModel 1(既定)= 2017 年の講演の式、0 = 下の GPU Pro 7 の式。環境光はどちらも Forbidden West のもの(前作の式は資料に無い)。
+        // GPU Pro 7「Real-Time Volumetric Cloudscapes」4.4.6: E = 2 × e^(-d p) × (1 - e^(-2d)) × HG(θ, g)、g = 0.2(4.4.3)。
+        //   e^(-d p) = Beer の法則(p = 雨雲の吸収の倍率)、1 - e^(-2d) = 縁を暗くする項(powdered sugar)、HG は 1 本。
+        // d は太陽へ向かう密度の和(光学的深さではない)。GPU Pro 7 の式は SumSunDensityPrevious(円錐の 6 点 + 遠い 1 点)、2017 年の式は SumSunDensityPrevious2017(7 点)。
+        // 多重散乱の近似と ms_volume(Forbidden West の項)は足さない。環境光の項は資料に無いので、Forbidden West のものをそのまま使う。
+        CloudLightEnergy previous;
+        if (c.previousLightModel > 0.5)
+        {
+            // 出荷版の式 [2017 p74〜p93]。Energy = 減衰 × 散乱して入ってくる確率 × 位相関数。
+            //   減衰 [p85]: max(exp(-d), exp(-d × 0.25) × 0.7)。2 本目が光を雲の奥へ届かせる(多重散乱の近似。Beer の法則だけだと陰が暗すぎる [p84])。
+            //   位相 [p80]: max(HG(θ, 0.6), silver_intensity × HG(θ, 0.99 - silver_spread))。silver の 2 つの値は資料に無いので、1 本目だけを使う。
+            //   確率 [p89〜p92]: depth_probability = 0.05 + pow(lodded_density, remap(height, 0.3, 0.85, 0.5, 2.0))、
+            //                    vertical_probability = pow(remap(height, 0.07, 0.14, 0.1, 1.0), 0.8)、積が in-scatter probability(高さの範囲は kPreviousVerticalProbabilityLow / High の説明)。
+            //                    2015 年の powdered sugar(GPU Pro 7 の 1 - e^(-2d))を置き換えたもの [p91]。
+            // 講演のスライド(pptx)のコード例 GetLightEnergy は、上の式に 2 つ足している(コメント「difference from slides」):
+            //   attenuation_probability = max(Remap(cos_angle, 0.7, 1.0, secondary, secondary × 0.25), primary)   太陽の方を向くほど 2 本目を弱める [p85]
+            //   depth_probability = lerp(0.05 + pow(...), 1.0, saturate(dl / step_size))                           光が減衰した所(陰の側)では縁の暗さを消す [p91]
+            // 資料の remap は範囲の外へ伸びる([2017 p28] の定義に clamp が無い。[p93]「ライティングのモデルでは値を clamp しない」)。Zen の Remap は入力を 0〜1 に切る。
+            //   cos_angle の remap は資料どおり切らない(下の式)。太陽を背にして見る雲では 2 本目が最大 5.25 倍になり、日の当たる面が明るくなる。
+            //   以前は cos_angle を 0.7〜1 に収めていて、撮影の向き sunfront(太陽の仰角 50 度、カメラ yaw 200)で雲全体が暗い灰色になっていた。
+            // 資料と違う所: depth_probability の指数は 0.5〜2、vertical_probability は 0.1〜1 に切ったまま(Remap)。
+            //   この 2 つを切らない版は、撮り比べると雲底の陰影が消えて雲が平坦になったので採らなかった(明るさの倍率 0.3 / 0.1 / 0.05 で同じ)。
+            //   step_size の単位は資料に無い。dl(密度の和。最大 7)と比べる値として kPreviousInScatterStep = 1 を置く(0.25 と 1 を撮り比べて差は小さい)。
+            // lodded_density は「低い LOD で読んだ雲の密度」[p90]。ここでは mip を 2 段上げて読む(段数は資料に無い)。height は雲層の中の高さ。
+            CloudSample lodded;
+            const float loddedDensity = saturate(DensityAtLod(c, t, posKm, distanceKm, 2.0, lodded));
+            const float h = saturate(s.heightFraction);
+            const float secondaryAttenuation = exp(-summed * 0.25) * 0.7;
+            const float attenuation = max(secondaryAttenuation * (1.0 - 0.75 * (cosTheta - 0.7) / 0.3), attenuatedLight); // = remap(cos_angle, 0.7, 1.0, secondary, secondary × 0.25)。範囲の外へ伸ばす
+            const float depthProbability = lerp(0.05 + pow(loddedDensity, Remap(h, 0.3, 0.85, 0.5, 2.0)), 1.0, saturate(summed / kPreviousInScatterStep));
+            const float verticalProbability = pow(Remap(h, kPreviousVerticalProbabilityLow, kPreviousVerticalProbabilityHigh, 0.1, 1.0), 0.8);
+            // 位相関数の大きさ: [p77] のコードは `((1 - g²) / pow(1 + g² - 2 g cosθ, 3/2)) / 4.0 * PI`(4 で割ってから π を掛ける)。
+            // 正規化した HG(1/4π。HenyeyGreensteinPhase)の π² 倍になる。資料の式のとおりの大きさにする(正規化した値のままだと全体が約 10 分の 1 の明るさになる)。
+            const float phase2017 = HenyeyGreensteinPhase(cosTheta, 0.6) * (PI * PI);
+            previous.direct = attenuation * depthProbability * verticalProbability * phase2017 * c.lightEnergyScale;
+            previous.ambient = pow(saturate(1.0 - s.dimensionalProfile), 0.5)
+                * exp(-SumAmbientDensity(c, t, posKm, cheapLight) * c.ambientOcclusionScale);
+            return previous;
+        }
+        // GPU Pro 7 のコードの HG も `/ 4.0 ∗ 3.1415`(上の 2017 年の式と同じ形)だが、ここは本文の式(1/4π)のとおり正規化した値を使う。2017 年の式とは明るさが約 10 倍違う(明るさの倍率は 2017 年の式に合わせた値のまま)。
+        previous.direct = 2.0 * attenuatedLight * (1.0 - exp(-2.0 * summedRaw)) * HenyeyGreensteinPhase(cosTheta, 0.2) * c.lightEnergyScale;
+        previous.ambient = pow(saturate(1.0 - s.dimensionalProfile), 0.5)
+            * exp(-SumAmbientDensity(c, t, posKm, cheapLight) * c.ambientOcclusionScale);
+        return previous;
+        // ===== ここまで前作の太陽光 =====
+    }
 
     CloudLightEnergy e;
-    e.direct = (scatteredLight + msVolume * phaseSecondary) * c.lightEnergyScale;
+    e.direct = CloudDirectScattering(c, s.dimensionalProfile, s.coverage, s.type, s.heightFraction, summed, cosTheta, phasePrimary, phaseSecondary) * c.lightEnergyScale;
     // 2023 p144: pow(1-dp, 0.5) × exp(-summed_ambient_density)。資料の summed density は「密度」のスケール
     // (消散係数を掛けない)なので、本実装の光学的深さ(density × 85/km × 0.4km ≈ 17)をそのまま入れると
     // 雲底の環境光が 0 になり、太陽が真上でも底が真っ黒になる。ambientOcclusionScale で資料のスケールへ寄せる。
@@ -345,7 +472,11 @@ void CirrusLighting(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm
 // 2.5D cirrus 密度(2022 p65 verbatim)。
 float CirrusDensity(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm, float cirrusCoverage, float cirrusType)
 {
-    const float2 uv = (posXyKm - c.windOffsetKm.xy * 1.5) / max(c.cirrusScaleKm, 0.001);
+    // 流す向きは、低い雲の風向きから回す。Forbidden West の資料に巻雲の風の記述は無く、前作の資料から補った部分:
+    // GPU Pro 7「Real-Time Volumetric Cloudscapes」4.5.4「高い雲は、天候の風向きとは違う向きに流す(層ごとに風向きが違うのを表す)」。
+    // 角度は資料に無い。ここでは 36.87 度(cos 0.8 / sin 0.6)。速さの 1.5 倍は以前からの値。
+    const float2 cirrusWindOffsetKm = float2(c.windOffsetKm.x * 0.8 - c.windOffsetKm.y * 0.6, c.windOffsetKm.x * 0.6 + c.windOffsetKm.y * 0.8) * 1.5;
+    const float2 uv = (posXyKm - cirrusWindOffsetKm) / max(c.cirrusScaleKm, 0.001);
     const float3 cr = t.cirrusTex.SampleLevel(gCloudLinearWrapSampler, uv, 0.0).rgb; // streaky / wispy / round
     float density = Remap(cirrusType, 0.5, 1.0, Remap(cirrusType, 0.0, 0.5, cr.r, cr.g), cr.b);
     density = pow(max(density, 1.0e-4), 1.0 - Remap(cirrusCoverage, 0.0, 1.0, -0.9, 0.9));
@@ -353,8 +484,11 @@ float CirrusDensity(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm
     return saturate(density);
 }
 
+// 巻雲のライティング [2022 p67]: 太陽へ向かって 4 点で密度を足し、3D の雲と同じ式(CloudDirectScattering)に入れる。
+// 式に入れる値は、dimensional profile = 巻雲の密度、被覆と種類 = 巻雲のもの、高さ = 1(雲層の上端)。環境光は pow(1 - dp, 0.5)(上に雲が無いので遮蔽は 1)。
+// 資料に無い値: 4 点の間隔(0.15 km)と、密度を光学的深さにする倍率(0.5)。巻雲は厚さを持たないので、消散係数 × 距離を掛けられない。
 void CirrusLighting(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm, CloudNdf n, float cirrus,
-    float phasePrimary, float phaseSecondary, out float direct, out float ambient)
+    float cosTheta, float phasePrimary, float phaseSecondary, out float direct, out float ambient)
 {
     float summed = 0.0;
     [unroll]
@@ -363,9 +497,8 @@ void CirrusLighting(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm
         const float2 offset = c.sunDirection.xy * (0.15 * float(li));
         summed += CirrusDensity(c, t, posXyKm + offset, n.cirrusCoverage, n.cirrusType) * 0.5;
     }
-    const float attenuated = exp(-summed);
-    direct = (attenuated * phasePrimary + 0.5 * cirrus * phaseSecondary) * c.lightEnergyScale;
-    ambient = pow(1.0 - cirrus, 0.5);
+    direct = CloudDirectScattering(c, cirrus, n.cirrusCoverage, n.cirrusType, 1.0, summed, cosTheta, phasePrimary, phaseSecondary) * c.lightEnergyScale;
+    ambient = pow(saturate(1.0 - cirrus), 0.5);
 }
 
 [shader("vertex")]
@@ -457,7 +590,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     const CloudTextures tex = LoadCloudTextures(c);
 
     // ---- デバッグ可視化 ----
-    if (c.debugMode != 0)
+    if (c.debugMode >= kCloudDebugDimensionalProfile && c.debugMode <= kCloudDebugDensity)
     {
         float debugValue = 0.0;
         const float debugStep = (tEnd - tStart) / 64.0;
@@ -489,10 +622,16 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     // ジッタはフル解像度の画素座標で評価する。低解像度座標だと 4x4 ブロック内の 16 位相が「同じ空間値 + フレーム定数」
     // になり、地平線帯(最小ステップ 0.3km 級で最初の数サンプルが結果を決める)ではフレームごとの定数オフセットが
     // 位相ごとの明度バイアスとして再構成に固定される(計測: 位相平均 136〜147 の 2x2 市松)。
-    // 位相は「この画素を担当する回数」で進める。画素を直接マーチするのは divisor² フレームに 1 回なので、フレーム番号の
-    // ままだと 64 フレーム周期のうち同じ画素が使えるのは 64 / divisor²(4x4 で 4)通りだけになり、静止した空を
-    // 長く映しても積分位置が増えない。
-    const float jitter = InterleavedGradientNoise(pixPos, gViewParams.frameIndex / (divisor * divisor));
+    // 画素ごとの初期位相(空間の IGN)に、**その画素を担当した回数** × 黄金比を足して回す。同じ画素が続けて取る値が
+    // 0..1 を偏りなく埋めるので、履歴に数回ぶんしか残らなくても平均が早く落ち着く(1/16 更新では、新しい値の重みが
+    // 1 回あたり約 0.56 = 実質 2〜4 回ぶん)。
+    // 以前の形 IGN(pixel + 5.588 × n) は、位相を対角方向の平行移動で進めるので、同じ画素の値の並びに偏りが残る:
+    //   n = フレーム番号 → 4x4 更新で同じ画素が使えるのは 4 通り / n = 周回数 → 1 周回の全画素が同じ平行移動で網目模様 /
+    //   フル解像度 → 平均しても x 方向の縞(縦縞)が残る。
+    const uint jitterVisit = gViewParams.frameIndex / (divisor * divisor);
+    const uint2 jitterPixel = uint2(pixPos);
+    const float jitterBase = float(PcgHash(jitterPixel.x + PcgHash(jitterPixel.y))) * (1.0 / 4294967296.0);
+    const float jitter = frac(jitterBase + float(jitterVisit % 4096u) * 0.61803399);
     const float cosTheta = dot(dir, c.sunDirection);
     // 一次・二次の散乱は同じ位相関数(別々の関数を 2 本持たない。違いを持たせるときは CloudPhase の引数で)。
     const float phasePrimary = CloudPhase(c, cosTheta, 1.0);
@@ -546,8 +685,11 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     float weightedDistance = 0.0;
     float opacitySum = 0.0;
 
-    // 粗/細ステップ(2017 p80-82 / 2023 p95): 空領域は粗ステップ(×3)で dimensional profile だけを読み、
-    // 雲に当たったら一歩戻って細ステップへ。細ステップで密度 0 が 10 回続いたら粗へ戻す。
+    // 粗/細ステップ([2015 p80〜p82] / [GDC 2022 p26]): 空領域は粗ステップ(coarseStepScale 倍。既定 1 = 切り替えなし。資料の倍率は GPU Pro 7 のコードが同じ歩幅、2017 年のコードが 2 倍)で dimensional profile だけを読み、
+    // 雲に当たったら一歩戻って細ステップへ。細ステップで密度 0 が kFineZeroRunLimit 回続いたら粗へ戻す。
+    // 戻す回数は Forbidden West の資料に無い([GDC 2022 p26] は「粗いサンプルが 0 でなくなったら細かいサンプルへ」まで)。
+    // 前作の資料から補った値: GPU Pro 7「Real-Time Volumetric Cloudscapes」4.5.2「細かいサンプルが 6 回続けて 0 を返したら、雲の境界の探索へ戻る」。
+    const uint kFineZeroRunLimit = 6u;
     const uint maxIterations = hasLayer ? (uint(stepBudget) + 8u) : 0u;
     const float kCoarseScale = max(c.coarseStepScale, 1.0);
     bool fine = kCoarseScale <= 1.0; // 1 なら常に細ステップ(切替なし)
@@ -569,7 +711,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
         CloudSample s = ProfileAtLod(c, tex, posKm, CloudNdfLodForStep(c, stepKm) * c.stepLodScale);
         if (s.dimensionalProfile <= kDimensionalProfileThreshold)
         {
-            if (fine && kCoarseScale > 1.0 && ++zeroRun >= 10u)
+            if (fine && kCoarseScale > 1.0 && ++zeroRun >= kFineZeroRunLimit)
             {
                 fine = false;
             }
@@ -593,7 +735,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             const float density = SampleCloudDensity(c, tex.noiseTex, s, posKm, sampleT, mipBias);
             if (density <= 0.0)
             {
-                if (kCoarseScale > 1.0 && ++zeroRun >= 10u)
+                if (kCoarseScale > 1.0 && ++zeroRun >= kFineZeroRunLimit)
                 {
                     fine = false;
                 }
@@ -648,7 +790,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
                 const float sampleOpacity = saturate(cirrus * 0.9);
                 float direct;
                 float ambient;
-                CirrusLighting(c, tex, posKm.xy, n, cirrus, phasePrimary, phaseSecondary, direct, ambient);
+                CirrusLighting(c, tex, posKm.xy, n, cirrus, cosTheta, phasePrimary, phaseSecondary, direct, ambient);
                 // 手前に置く: 既存(層)の寄与を (1 - sampleOpacity) で減らし、cirrus を先頭に足す。
                 directRadiance = direct * sunColorTop * sampleOpacity + directRadiance * (1.0 - sampleOpacity);
                 ambientRadiance = ambient * skyInscatter * c.ambientStrength * sampleOpacity + ambientRadiance * (1.0 - sampleOpacity);
@@ -671,7 +813,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             {
                 float direct;
                 float ambient;
-                CirrusLighting(c, tex, posKm.xy, n, cirrus, phasePrimary, phaseSecondary, direct, ambient);
+                CirrusLighting(c, tex, posKm.xy, n, cirrus, cosTheta, phasePrimary, phaseSecondary, direct, ambient);
                 const float sampleOpacity = saturate(cirrus * 0.9);
                 const float visible = sampleOpacity * (1.0 - absorption);
                 absorption += visible;
@@ -747,7 +889,7 @@ void CsCloudShadowMap(uint3 dispatchThreadId : SV_DispatchThreadID)
 }
 
 // ---- 太陽/天頂方向密度グリッド(2023 p123-124): 各ボクセルから太陽方向(R)と天頂方向(G)へ層の上端まで
-//      密度を積分して保存する。8 フレーム償却(sunGridSliceBegin からのスライスだけ書く)。 ----
+//      密度を積分して保存する。既定 16 フレームで償却(資料 [2023 p124] は 8 フレーム)(sunGridSliceBegin からのスライスだけ書く)。 ----
 [numthreads(8, 8, 1)]
 [shader("compute")]
 void CsCloudSunDensityGrid(uint3 dispatchThreadId : SV_DispatchThreadID)
