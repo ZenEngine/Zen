@@ -15,9 +15,57 @@ namespace zen
 	namespace
 	{
 		/** スロットのデバッグ用テクスチャ(マテリアルの先頭テクスチャ = 慣例でアルベド。無ければ 0xFFFFFFFF)。 */
-		[[nodiscard]] uint32_t SlotDebugTexture(const MeshMaterialBinding& binding) noexcept
+		[[nodiscard]] MeshletSlotTexturesGpu SlotDebugTexture(const MeshMaterialBinding& binding) noexcept
 		{
-			return binding.streamingTextureCount > 0 ? binding.streamingTextureSrvs[0] : 0xFFFFFFFFu;
+			MeshletSlotTexturesGpu out{};
+			static_assert(MeshMaterialBinding::kMaxStreamingTextures == std::size(out.srvs));
+			for (uint32_t index{ 0 }; index < binding.streamingTextureCount && index < std::size(out.srvs); ++index)
+			{
+				out.srvs[index] = binding.streamingTextureSrvs[index];
+			}
+			return out;
+		}
+
+		/**
+		* スロットのデバッグ用の見積もりの入力。密度 = cook の UV0 の密度(同じスロットを使うサブメッシュが複数あれば低い方。見積もりは要求の
+		* 最大を取る = 密度の低い方が効く)。箱 = 見積もりが距離を測る箱(サブメッシュが自分の箱を持てばその箱。複数あれば包む箱。無ければメッシュ全体)。
+		*/
+		[[nodiscard]] MeshletSlotEstimateGpu SlotDebugUvDensity(const StaticMeshRenderResource& mesh, const uint32_t slot) noexcept
+		{
+			MeshletSlotEstimateGpu out{};
+			bool hasOwnBox{ false };
+			Vector3f boxMin{};
+			Vector3f boxMax{};
+			for (const SubMesh& subMesh : mesh.SubMeshes())
+			{
+				if (subMesh.materialSlot != slot)
+				{
+					continue;
+				}
+				if (subMesh.uvDensity > 0.0f)
+				{
+					out.uvDensity = out.uvDensity > 0.0f ? (std::min)(out.uvDensity, subMesh.uvDensity) : subMesh.uvDensity;
+				}
+				if (subMesh.hasBounds)
+				{
+					const Vector3f subMin{ subMesh.bounds.Min() };
+					const Vector3f subMax{ subMesh.bounds.Max() };
+					for (int32_t axis{ 0 }; axis < 3; ++axis)
+					{
+						boxMin[axis] = hasOwnBox ? (std::min)(boxMin[axis], subMin[axis]) : subMin[axis];
+						boxMax[axis] = hasOwnBox ? (std::max)(boxMax[axis], subMax[axis]) : subMax[axis];
+					}
+					hasOwnBox = true;
+				}
+			}
+			const BoxSphereBounds bounds{ hasOwnBox ? BoxSphereBounds::FromMinMax(boxMin, boxMax) : mesh.Bounds() };
+			for (int32_t axis{ 0 }; axis < 3; ++axis)
+			{
+				out.boxCenter[axis] = bounds.center[axis];
+				out.boxHalfExtent[axis] = bounds.boxHalfExtent[axis];
+			}
+			out.boxValid = 1u;
+			return out;
 		}
 	}
 
@@ -338,6 +386,7 @@ namespace zen
 				.bucketWord = AcquireSlotBucketWord(binding),
 			});
 			_slotTextures.Set(slotTableOffset + i, SlotDebugTexture(binding));
+			_slotUvDensity.Set(slotTableOffset + i, SlotDebugUvDensity(mesh, i));
 		}
 
 		// 連続スロットは空きブロック表から first-fit で取る(無ければ末尾追記)。CPU の個別スロットと同じ配列・同じ台帳
@@ -430,7 +479,7 @@ namespace zen
 				{
 					ReleaseBucket(SlotBucketIndex(_slots.At(tableIndex).bucketWord));
 					_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
-					_slotTextures.Set(tableIndex, 0xFFFFFFFFu);
+					_slotTextures.Set(tableIndex, MeshletSlotTexturesGpu{}); _slotUvDensity.Set(tableIndex, MeshletSlotEstimateGpu{});
 				}
 			}
 			_freeSlotTableRanges.push_back(SlotTableRange{ first.slotTableOffset, first.slotTableCount });
@@ -555,6 +604,7 @@ namespace zen
 		_prevTransforms.Flush(graph);
 		_slots.Flush(graph);
 		_slotTextures.Flush(graph);
+		_slotUvDensity.Flush(graph);
 		_wind.Flush(graph);
 	}
 
@@ -738,6 +788,7 @@ namespace zen
 				.bucketWord = AcquireSlotBucketWord(binding),
 			});
 			_slotTextures.Set(meta.slotTableOffset + i, SlotDebugTexture(binding));
+			_slotUvDensity.Set(meta.slotTableOffset + i, instance.mesh != nullptr ? SlotDebugUvDensity(*instance.mesh, i) : MeshletSlotEstimateGpu{});
 		}
 	}
 
@@ -755,7 +806,7 @@ namespace zen
 				// 未使用エントリはバケット語を**番兵(0xFFFFFFFF)**にする。ゼロだと「bucket 0 への実参照」と
 				// 区別できず、範囲再利用時の参照巻き戻しが bucket 0 を誤って減算する(ReleaseBucket は範囲外を無視)。
 				_slots.Set(tableIndex, SlotGpu{ .paramOffset = 0, .bucketWord = kSlotBucketUnused });
-					_slotTextures.Set(tableIndex, 0xFFFFFFFFu);
+					_slotTextures.Set(tableIndex, MeshletSlotTexturesGpu{}); _slotUvDensity.Set(tableIndex, MeshletSlotEstimateGpu{});
 			}
 		}
 		_freeSlotTableRanges.push_back(SlotTableRange{ meta.slotTableOffset, meta.slotTableCount });

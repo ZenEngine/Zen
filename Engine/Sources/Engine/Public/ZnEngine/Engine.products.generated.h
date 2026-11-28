@@ -244,7 +244,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MaterialProductTexture> final
 	{
-		static constexpr uint32_t kVersion{ 0x4A55B48Bu };
+		static constexpr uint32_t kVersion{ 0x8B5EA20Bu };
 		static constexpr uint32_t kSize{ 56u };
 		static constexpr uint32_t kTypeKey{ 0x937842D5u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 		[[nodiscard]] static bool VerifyReferences(ProductVerifier& verifier, const ::zen::MaterialProductTexture& value) noexcept
@@ -298,7 +298,7 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MaterialProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0x690841A6u };
+		static constexpr uint32_t kVersion{ 0x98D8B1A2u };
 		static constexpr uint32_t kSize{ 152u };
 		static constexpr uint32_t kTypeKey{ 0xA63551E2u }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 		[[nodiscard]] static bool VerifyReferences(ProductVerifier& verifier, const ::zen::MaterialProduct& value) noexcept

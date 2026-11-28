@@ -281,7 +281,10 @@ namespace zen
 		// 決定は次の描画フレームの先頭(RenderSystem::BeginRenderFrame)= 1 フレーム遅れ。
 		if (scene != nullptr)
 		{
-			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, scene->GetMeshFeature());
+			// 遮蔽(このビューの GPU のカリングで描かれなかったインスタンス。数フレーム遅れ)も渡す = 視錐台の外と同じく粗く要求する。
+			const std::vector<uint64_t>& occluded{ viewState.instanceVisibility.occludedByInstanceIndex };
+			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, scene->GetMeshFeature(),
+				Span<const uint64_t>{ occluded.data(), occluded.size() });
 		}
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。

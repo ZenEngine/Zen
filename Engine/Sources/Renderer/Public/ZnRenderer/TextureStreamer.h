@@ -3,6 +3,8 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Misc/Guid.h>
+#include <ZnCore/Strings/String.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -135,6 +137,8 @@ namespace zen
 			* 無ければ pixels の全 mip をコピーして持つ = 手続き生成・旧形式)。
 			*/
 			std::shared_ptr<ITextureMipSource> mipSource{};
+			/** 資産由来なら資産の identity(診断の一覧 CollectTextureInfos に出す。手続き生成などは既定 = 無効のまま)。 */
+			Guid assetId{};
 		};
 
 		struct Created final
@@ -196,14 +200,29 @@ namespace zen
 
 		/**
 		* 先読み: view から見えるマテリアルのテクスチャ(AccumulateView と同じ見積もり)について、要る mip までの常駐要求を
-		* 出して outRequests へ足す(次のカメラカット・シーケンスのショット・暗転明けの見た目を先に揃える)。受け入れ判定は
-		* 通常どおり(入らなければ Failed = 明示的)。待つかどうかは呼び出し側が決める(TextureResidencyGate)。返却は呼び出し側。
+		* 出して outRequests へ足す(次のカメラカット・シーケンスのショット・暗転明けの見た目を先に揃える)。要求は
+		* RequestFittedResidency で受け入れ予算に収めてから出す(プール上限より多くは求めない)。待つかどうかは呼び出し側が決める
+		* (TextureResidencyGate)。返却は呼び出し側。
 		*/
 		void PrefetchView(const RenderView& view, const MeshFeature& meshes, std::vector<TextureResidencyRequest>& outRequests);
 
+		/** まとめて出す常駐要求の 1 件(RequestFittedResidency)。 */
+		struct ResidencyWish final
+		{
+			uint32_t srvIndex{ rhi::InvalidBindlessIndex };
+			uint8_t finestMip{ 0 };          // 求める最も細かい mip
+			float pixelsPerUvUnit{ 0.0f };   // 見積もりの元(画面上の UV 1 単位のピクセル数。0 = 不明)。収めるとき、どれを先に粗くするかに使う
+		};
+		/**
+		* 常駐要求をまとめて出す。合計が受け入れ予算(ResidencyBudgetBytes − 受け入れ済み)を超えるなら、先に FitTargetsToPool と同じ順で
+		* 求める mip を粗くして収めてから出す = 先着順に OverBudget で失敗させない(どれが粗くなるかは要求の中身で決まる)。
+		* 予算が無制限・合計が収まるなら、求めたとおりに出す。同じテクスチャが複数あれば細かい方へまとめる。返した識別子は呼び出し側が返す。
+		*/
+		void RequestFittedResidency(Span<const ResidencyWish> wishes, std::vector<TextureResidencyRequest>& outRequests);
+
 		/**
 		* 受け入れ判定に使う予算[bytes](mip tail を除いた、要求が守れるタイルの上限)。
-		* r.Streaming.PoolSizeMB > 0 ならそれ、無ければ OS の予算 − ストリーミング以外の使用量。不明なら上限なし。
+		* OS の予算 − ストリーミング以外の使用量(不明なら上限なし)。r.Streaming.PoolSizeMB > 0 なら、それとの小さい方。
 		*/
 		[[nodiscard]] uint64_t ResidencyBudgetBytes() const noexcept;
 
@@ -225,7 +244,12 @@ namespace zen
 		* ピクセル数」の最大だけを残してから mip を 1 回求める(MipForPixelsPerUv は ppu について単調 = 要求ごとに求めて最小を取る
 		* 従来の結果と同じ。VideoMemoryBudget.md §8.7)。0 = 従来の逐次(要求ごとに mip を求める。比較・計測用)。
 		*/
-		void AccumulateView(const RenderView& view, const MeshFeature& meshes);
+		/**
+		* occludedInstanceBits(省略可): bit = MeshHandle の index。立っているインスタンスは、視錐台の内側でも「GPU のカリングで描かれなかった」
+		* (他の物に隠れている)として、視錐台の外と同じ倍率(r.Streaming.HiddenScale)で粗く要求する。空 = 視錐台だけを見る。
+		* 出どころは ViewState::instanceVisibility(数フレーム遅れ)。
+		*/
+		void AccumulateView(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits = {});
 
 		/**
 		* 見積もりを分けるのに使う TaskSystem(非所有。RenderSystem::SetTaskSystem 経由で EngineLoop が注入。null = 逐次)。
@@ -251,6 +275,17 @@ namespace zen
 			uint32_t mipsStreamedInLastFrame{ 0 };
 			uint32_t mipsDroppedLastFrame{ 0 };
 			uint32_t pendingReleases{ 0 };
+			// 診断(gpu.memdump の撮影条件): 決定に効く設定の今の値。
+			bool enabled{ true };              // r.Streaming.Enabled(false = 全 mip を求めるポリシー)
+			uint64_t poolLimitBytes{ 0 };      // r.Streaming.PoolSizeMB(既定 1000 MB。0 = 上限なし = OS の VRAM 予算にだけ従う)
+			int32_t forceTopMip{ -1 };         // r.Streaming.ForceTopMip(-1 = 無効)
+			// プール上限に収めるために目標を粗くした結果(直近の決定)。0 = 要求が上限に収まっている。
+			uint32_t budgetLimitedTextures{ 0 }; // 目標を粗くしたテクスチャの数
+			uint64_t budgetShortfallBytes{ 0 };  // 粗くしたことで諦めた量(収める前の目標の量 − 収めた後の量)
+			// 直近の決定の目標より細かく常駐している量(residentBytes の内数)。keepCachedMips = true ならキャッシュ(場所が要るまで残す)、
+			// false なら追い出し待ち。residentBytes − cachedBytes = 今要る量(+ 転送中)。
+			uint64_t cachedBytes{ 0 };
+			bool keepCachedMips{ false };      // 直近の決定がキャッシュを残したか(プール上限あり・OS の予算内・r.Streaming.DropCachedMips 0)
 			uint32_t pendingTails{ 0 };        // mip tail を読み込み中(まだ表示できない)
 			// 収束の観測(自動検証が「落ち着いてから撮る」ため): 直近の決定の目標 mip と常駐 mip が違うテクスチャ
 			// (細かくする読み込み待ち = 取り出し口の I/O・転送・予算による保留 / 粗くする追い出し待ち)と、転送中の mip。
@@ -270,6 +305,85 @@ namespace zen
 		[[nodiscard]] TextureState GetTextureState(uint32_t srvIndex) const noexcept;
 
 		/**
+		* 診断: ストリーミング中のテクスチャ 1 枚(gpu.memdump の streaming.textures。Docs/Design/GpuMemoryView.md §4)。
+		* バイト数はどちらもタイル単位(64 KB)の GPU メモリ = 同じ物差しで「全 mip を置いた場合」と「今置いている分」を比べられる。
+		*/
+		/**
+		* 診断(r.Streaming.TrackRequesters = 1 のときだけ集める): テクスチャの見積もりの要求のうち、一番細かいものを出した
+		* インスタンスとその入力。「なぜこの mip を要求しているか」を 1 回のダンプで追う。
+		*/
+		struct RequesterInfo final
+		{
+			bool valid{ false };
+			Guid meshAssetId{};          // メッシュの資産(資産由来でなければ無効)
+			uint32_t viewIndex{ 0 };     // LastFrameViews の番号
+			uint32_t subMesh{ 0 };
+			uint32_t materialSlot{ 0 };
+			float worldX{ 0.0f };        // インスタンスの箱の中心(ワールド)
+			float worldY{ 0.0f };
+			float worldZ{ 0.0f };
+			float boxSizeX{ 0.0f };      // メッシュのローカルの箱の大きさ(拡大前)
+			float boxSizeY{ 0.0f };
+			float boxSizeZ{ 0.0f };
+			float maxScale{ 0.0f };      // インスタンスの最大の拡大率
+			float distance{ 0.0f };      // カメラから箱までの距離(下限 0.05 を掛けた後)
+			float uvDensity{ 0.0f };     // 使った UV 密度(uvSetMask で UV0 / UV1 / 低い方を選んだ後。0 = 不明 = 直径の近似)
+			uint8_t uvSetMask{ 0 };      // マテリアルがこのテクスチャを読む UV(1 = UV0・2 = UV1・4 = メッシュの UV でない。和。0 = 不明)
+			bool subMeshBox{ false };    // 距離と視錐台をサブメッシュの箱で取ったか(false = メッシュ全体の箱)
+			float pixelsPerUvUnit{ 0.0f }; // 要求の値(視錐台の外の倍率を掛けた後)
+			bool inFrustum{ true };
+			bool occluded{ false };      // 視錐台の内側だが、GPU のカリングで描かれなかった(r.Streaming.OcclusionHidden。数フレーム遅れの判定)
+			uint32_t requestCount{ 0 };  // このテクスチャへ要求を出した(インスタンス × サブメッシュ)の数
+			uint32_t inFrustumCount{ 0 }; // そのうち視錐台に掛かっていた数
+		};
+
+		struct TextureInfo final
+		{
+			String name{};               // 作成時の debugName(無ければ空)
+			Guid assetId{};              // 資産の identity(CreateDesc::assetId。資産由来でなければ無効)
+			uint32_t srvIndex{ rhi::InvalidBindlessIndex };
+			uint32_t width{ 0 };
+			uint32_t height{ 0 };
+			rhi::TextureFormat format{ rhi::TextureFormat::Undefined };
+			uint8_t mipCount{ 0 };
+			uint8_t tailMip{ 0 };        // mip tail の先頭(これ以上は常に常駐)
+			uint8_t residentMip{ 0 };    // 常駐している最も細かい mip
+			uint8_t wantedMip{ 0xFF };   // 直近の見積もりの要求(最も細かい mip。0xFF = 要求なし = どのビューからも見えていない)
+			// 直近の決定の目標(最も細かい mip)。見積もり(wantedMip)に加えて、常駐要求が守る mip・ストリーミング無効・
+			// ForceTopMip・読めない mip で決まる。まだ決めていない(mip tail の表示前)なら residentMip と同じ。
+			uint8_t targetMip{ 0 };
+			uint8_t requiredMip{ 0xFF }; // 受け入れ済みの常駐要求が守る最も細かい mip(0xFF = 要求なし)
+			uint64_t fullBytes{ 0 };     // 全 mip を常駐させた場合のタイル(mip tail を含む)
+			uint64_t residentBytes{ 0 }; // 今マップしているタイル(mip tail と転送中の mip を含む。合計 = Stats::residentBytes)
+			uint64_t wantedBytes{ 0 };   // wantedMip までだけ常駐させた場合のタイル(要求なし = mip tail だけ)
+			// targetMip までだけ常駐させた場合のタイル。residentBytes − targetBytes が正 = 追い出し待ち(落とせる)、負 = 読み込み待ち。
+			// targetBytes − wantedBytes = 見積もりより多く持たせている分(常駐要求・ポリシー)。
+			uint64_t targetBytes{ 0 };
+			RequesterInfo requester{};   // r.Streaming.TrackRequesters = 1 のときだけ valid
+		};
+		/** ストリーミング中の全テクスチャ(residentBytes の大きい順。同じなら SRV index の小さい順 = 並びは決まる)。 */
+		[[nodiscard]] std::vector<TextureInfo> CollectTextureInfos() const;
+
+		/**
+		* 診断: 見積もり(AccumulateView)に使ったビュー 1 つ(gpu.memdump の capture.views)。wantedMip はこの入力で決まるので、
+		* 2 つのダンプを比べるときに「同じ条件で撮ったか」をこれで確かめる。見積もりは距離だけを見る(視錐台・遮蔽は見ない)。
+		*/
+		struct ViewInfo final
+		{
+			uint32_t width{ 0 };         // 内部解像度
+			uint32_t height{ 0 };
+			uint32_t outputWidth{ 0 };   // 出力解像度(見積もりに使うのはこの高さ)
+			uint32_t outputHeight{ 0 };
+			float cameraX{ 0.0f };
+			float cameraY{ 0.0f };
+			float cameraZ{ 0.0f };
+			float projectionScaleY{ 0.0f }; // 投影行列の縦の倍率(透視なら 1 / tan(縦 FOV / 2))
+			bool orthographic{ false };
+		};
+		/** 直近の BeginFrame が決定に使った見積もりのビュー(= その前のフレームに AccumulateView へ渡されたもの。wantedMip と同じ世代)。 */
+		[[nodiscard]] Span<const ViewInfo> LastFrameViews() const noexcept { return _viewsLastFrame; }
+
+		/**
 		* 常駐下限 mip 表の値: bit 0..6 = 常駐している最も細かい mip(シェーダのクランプ)、bit 7 = ストリーミング中の印
 		* (デバッグ表示が「対象外(0)」と「mip 0 まで常駐(0x80)」を見分ける)。シェーダは & 0x7F で読む。
 		*/
@@ -287,6 +401,35 @@ namespace zen
 		* 切り上がった要求が入らない。切り上げたビンの値で作る(無駄は最大 12.5%)。
 		*/
 		[[nodiscard]] static uint32_t TileHeapSizeFor(uint32_t tileCount) noexcept;
+
+		/** プール上限に収める計算の入力 1 件(テクスチャ 1 枚の目標。FitTargetsToPool)。 */
+		struct PoolFitItem final
+		{
+			const rhi::ReservedTextureTiling* tiling{ nullptr }; // mip ごとのタイル数と mip tail の先頭
+			uint32_t srvIndex{ 0 };
+			Guid assetId{};                // 同点の決着(資産の identity。無効なら SRV の番号)
+			uint8_t target{ 0 };           // 目標(入出力。FitTargetsToPool が粗くする)
+			uint8_t unbudgeted{ 0 };       // 出力: 上限に収める前の目標
+			uint8_t coarsestTarget{ 0 };   // これより粗くしない(mip tail の先頭と、常駐要求が守る mip の細かい方)
+			uint8_t residentTop{ 0 };      // 今常駐している最も細かい mip(揺れ止め)
+			bool hasExactMip{ false };     // 見積もりの端数つきの mip があるか
+			float exactMip{ 0.0f };        // 見積もりの端数つきの mip(log2(寸法 / ppu) + 補正。丸める前)
+		};
+		struct PoolFitResult final
+		{
+			uint64_t totalBytes{ 0 };      // 収めた後の合計(fixedBytes を含む)。上限を超えたまま = これ以上粗くできるものが無い
+			uint32_t limitedTextures{ 0 }; // 目標を粗くしたテクスチャの数
+			uint64_t shortfallBytes{ 0 };  // 粗くしたことで諦めた量
+		};
+		/** 今常駐している mip を落とす段の「失う細かさ」に掛ける倍率(FitTargetsToPool の揺れ止めの既定)。 */
+		static constexpr float kPoolResidentStickiness{ 1.25f };
+		/**
+		* 目標の合計(fixedBytes = mip tail など動かせない分を含む)がプール上限に収まるまで、目標を粗くする(テスト用に公開。デバイスに依らない)。
+		* 結果は入力(要求・今の常駐・上限)だけで決まり、items の並びには依らない。coarsestTarget より粗くはしないので、
+		* それだけで上限を超えるなら超えたまま返る。粗くする順は .cpp の説明(Docs/Design/VideoMemoryBudget.md §8.2)。
+		*/
+		static PoolFitResult FitTargetsToPool(Span<PoolFitItem> items, uint64_t fixedBytes, uint64_t poolCap,
+			float residentStickiness = kPoolResidentStickiness);
 
 	private:
 		// タイルヒープ 1 個 = 4 MB(Snowdrop は 64 MB。確保済みで使っていない領域 = 端数を小さくする。
@@ -335,6 +478,8 @@ namespace zen
 		{
 			rhi::TextureHandle texture{};
 			uint32_t srvIndex{ rhi::InvalidBindlessIndex };
+			String name{}; // 診断用(CollectTextureInfos)
+			Guid assetId{}; // 診断用(同上)
 			uint32_t width{ 0 };
 			uint32_t height{ 0 };
 			rhi::TextureFormat format{ rhi::TextureFormat::Undefined };
@@ -348,6 +493,10 @@ namespace zen
 			size_t mipBytes[rhi::MaxReservedTextureMips]{};
 			uint8_t residentTop{ 0 };
 			uint8_t requestedTop{ 0xFF }; // 今フレームに集めている要求(0xFF = 要求なし)
+			// 見積もりの「画面上の UV 1 単位のピクセル数」の最大(今フレーム分 / 前フレーム分。0 = 見積もりの要求なし)。
+			// プールに収めるとき、どれを先に粗くするかの判断に使う(端数のぶんだけ余裕がある = 失う細かさが小さい)。
+			float requestedPpu{ 0.0f };
+			float wantedPpu{ 0.0f };
 			uint8_t wantedTop{ 0xFF };    // 前フレームの要求(決定に使う)
 			uint32_t coarserFrames{ 0 };  // 要求が常駐より粗い状態が続いたフレーム数(追い出しの遅延)
 			// 統計(stats.TextureStreaming。ShadowCache.md §14.4): 最後に mip を上げた / 下げたフレーム(行ったり来たりの検出)。
@@ -427,9 +576,9 @@ namespace zen
 		* r.Streaming.EstimateMode 0 の AccumulateView。ppu の式は AccumulateViewDense と共通の関数 = 同じ値)。
 		*/
 		template<typename Fn>
-		void ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Fn&& fn) const;
+		void ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits, Fn&& fn) const;
 		/** AccumulateView の既定の経路(密な番号の表 + チャンク並列。上の AccumulateView の説明)。 */
-		void AccumulateViewDense(const RenderView& view, const MeshFeature& meshes);
+		void AccumulateViewDense(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits);
 		/** 密な番号の表から srv の登録を外す(末尾と入れ替える。Release から)。 */
 		void RemoveDense(uint32_t srvIndex);
 		/** 画面上の UV 1 単位のピクセル数 → 要る mip。 */
@@ -473,6 +622,7 @@ namespace zen
 		std::vector<float> _estimateScratch{}; // チャンク × 密な番号 の ppu の最大(フレームをまたいで使い回す)
 		std::vector<uint8_t> _estimateNanScratch{}; // チャンク × 密な番号 の「NaN の要求があった」印(同上)
 		std::vector<const MeshInstance*> _estimateInstances{}; // 走査順を固定したインスタンスの配列(使い回す)
+		std::vector<uint8_t> _estimateOccluded{};              // _estimateInstances と同じ並び(1 = 遮蔽されている)
 		TaskSystem* _taskSystem{ nullptr };
 		std::vector<TileHeap> _heaps{};
 		std::vector<PendingRelease> _pendingReleases{};
@@ -483,9 +633,20 @@ namespace zen
 		uint64_t _committedBytes{ 0 };
 		uint32_t _mipsStreamedInLastFrame{ 0 };
 		uint32_t _mipsDroppedLastFrame{ 0 };
+		// 診断(LastFrameViews): AccumulateView が積み、BeginFrame で前フレーム分へ入れ替える。
+		std::vector<ViewInfo> _viewsThisFrame{};
+		std::vector<ViewInfo> _viewsLastFrame{};
+		bool _keepCachedLastFrame{ false }; // 直近の BeginFrame がキャッシュを残したか(GetStats の未収束・cachedBytes の意味)
+		// 診断(r.Streaming.TrackRequesters): srv index → 一番細かい要求を出したインスタンス。ビューと同じく BeginFrame で入れ替える。
+		std::unordered_map<uint32_t, RequesterInfo> _requestersThisFrame{};
+		std::unordered_map<uint32_t, RequesterInfo> _requestersLastFrame{};
+		void TrackRequesters(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits);
 		uint32_t _mipsRestoredLastFrame{ 0 }; // 追い出し待ちのタイルを戻した(stats.TextureStreaming)
 		uint32_t _flipsLastFrame{ 0 };        // 30 フレーム以内に上げ下げの向きが反転した mip の数(stats.TextureStreaming)
 		bool _overBudgetLastFrame{ false };
+		// プールに収めるために目標を粗くしたテクスチャの数と、それで諦めた量(直近の決定。Stats)。
+		uint32_t _budgetLimitedLastFrame{ 0 };
+		uint64_t _budgetShortfallLastFrame{ 0 };
 		void NoteMipChange(Entry& entry, bool up);
 		void LogFrameStats();
 	};

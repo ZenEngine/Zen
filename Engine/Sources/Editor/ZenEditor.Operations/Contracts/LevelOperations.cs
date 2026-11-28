@@ -3,7 +3,8 @@ using System.Collections.Generic;
 namespace ZenEditor.Operations.Contracts
 {
     /// <summary>
-    /// <c>zen level import-scene &lt;SourceFile&gt; &lt;Folder&gt; [--name PL_X] [--replace] [--meters-per-unit S] [--no-environment]</c> —
+    /// <c>zen level import-scene &lt;SourceFile&gt; &lt;Folder&gt; [--name PL_X] [--replace] [--meters-per-unit S] [--no-environment]
+    /// [--mesh-names-from-mesh]</c> —
     /// シーンファイル(.gltf/.glb/.fbx)を取り込み、1 つのレベルに組み立てて保存する(エディタの Import Into Level と同じ経路 +
     /// 標準の環境)。生成物は <c>&lt;Folder&gt;/&lt;baseName&gt;/</c>(操作の専有物)、レベルは <c>&lt;Folder&gt;/&lt;name&gt;.znasset</c>。
     /// 既存があれば失敗(<c>--replace</c> で作り直す。レベルの AssetId は引き継ぐ)。Docs/Design/GltfFeatureTests.md §4。
@@ -29,6 +30,9 @@ namespace ZenEditor.Operations.Contracts
 
         [Option("no-environment", Description = "Do not add the standard environment (sun + sky atmosphere)")]
         public bool NoEnvironment { get; init; }
+
+        [Option("mesh-names-from-mesh", Description = "Name mesh assets after the source mesh name instead of the first node that uses it (for scenes where many nodes share a mesh)")]
+        public bool MeshNamesFromMesh { get; init; }
     }
 
     public sealed record LevelImportSceneResponse(

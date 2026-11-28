@@ -223,6 +223,11 @@ namespace ZenEditor.App.ViewModels
                     // テクスチャストリーミング: 要る mip と常駐 mip の比較(緑 = 適正・黄/橙 = 不足・水色/青 = 過剰・
                     // 赤 = mip 0 でも解像度不足・灰 = 対象外)。見るのはマテリアルの先頭テクスチャ(慣例でアルベド)。
                     new ViewModeNode("Texture Streaming Mip", 39),
+                    // テクスチャストリーミングの見積もりの検証: cook の UV0 の密度と、画素の三角形の実際の密度の比較
+                    // (緑 = 一致・水色/青 = 見積もりが細かすぎる・黄/橙 = 粗すぎる・灰 = 密度が不明)。
+                    new ViewModeNode("Mesh UV Density Accuracy", 44),
+                    // 見積もりの距離(箱の一番近い点まで)と、画素の実際の距離の比較(緑 = 一致・水色/青 = 実際の方が遠い = 見積もりが細かすぎる)。
+                    new ViewModeNode("Primitive Distance Accuracy", 45),
                 }),
                 // 数値の健全性と負荷(見た目ではなく「壊れていないか/重くないか」を見る枡)。
                 new ViewModeNode("Diagnostics", new ViewModeNode[]

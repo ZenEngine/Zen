@@ -9,6 +9,7 @@
 #include "../../VisBuffer/MeshletCullPass.h"
 #include "../../VisBuffer/MeshletScene.h"
 #include "../../VisBuffer/MeshletStats.h"
+#include "../../VisBuffer/MeshletInstanceVisibilityPass.h"
 #include "../../VisBuffer/VisBufferPass.h"
 #include "../../VisBuffer/VisBufferSwRasterPass.h"
 #include "../../VisBuffer/VisBufferResolvePass.h"
@@ -131,6 +132,7 @@ namespace zen
 		}
 		_visBufferResolvePass = std::make_unique<VisBufferResolvePass>(context.device, context.shaders, context.psoCache);
 		_meshletStats = std::make_unique<MeshletStats>(context.device, context.shaders, context.psoCache);
+		_instanceVisibilityPass = std::make_unique<MeshletInstanceVisibilityPass>(context.device, context.shaders, context.psoCache);
 	}
 
 	GBufferRenderer::~GBufferRenderer()
@@ -366,6 +368,8 @@ namespace zen
 				VisBufferOutput visBuffer{};
 				// 描画量の計数(stats.Meshlet): MaxFramesInFlight 前の結果を読んで集計・ログ(無効なら何もしない)。
 				_meshletStats->BeginFrame(view.FrameIndex());
+				// インスタンスごとの可視性: MaxFramesInFlight 前の結果を view 状態へ展開する(テクスチャストリーミングの見積もりが次のフレームで読む)。
+				_instanceVisibilityPass->Resolve(*meshletScene, ctx.state, view.FrameIndex());
 				cullView.audit = _meshletStats->DumpRequested(); // 監査(MeshletHierarchyCull.md §13): 書き出しのフレームの主ビュー相 1
 				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
 				bool legacyComposited{ false };   // インターリーブ順 = レガシーを相1 直後に描き済み(リゾルブは相2 の後)
@@ -460,6 +464,8 @@ namespace zen
 
 				if (cullOutputs.capacity > 0)
 				{
+					// 相 1 + 相 2 が決まった後: 描かれたクラスタからインスタンスごとの可視ビットを作って読み戻す。
+					_instanceVisibilityPass->AddPasses(graph, *meshletScene, cullOutputs, ctx.state, view.FrameIndex());
 					visBufferTexture = visBuffer.visBuffer;
 					gbufferProduct.overdrawBuffer = visBuffer.overdraw;
 					meshletCull = cullOutputs;

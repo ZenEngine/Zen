@@ -673,7 +673,9 @@ namespace zen
 			u8"25=Luminance(EV false color) 26=NumericCheck(NaN/Inf/負) 27=SSR "
 			u8"28=VolumetricFog 29=SssDiffuse "
 			u8"30=LightingOnly 31=DetailLighting 32=DirectOnly 33=IndirectOnly(ライティング内訳) "
-			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1) 38=TerrainWorldData 39=TextureStreaming(要 r.VisBuffer 1) 40=Emissive 41=MaterialAO 42=SssProfile 43=SssThickness)。"
+			u8"34=MaterialID 35=ObjectID 36=TexelDensity 37=ShaderComplexity(要 r.VisBuffer 1) 38=TerrainWorldData 39=TextureStreaming(要 r.VisBuffer 1) 40=Emissive 41=MaterialAO 42=SssProfile 43=SssThickness "
+			u8"44=MeshUvDensity(cook の UV 密度と実際の密度の比較)"
+			u8" 45=PrimitiveDistance(見積もりの距離と実際の距離の比較。44・45 は要 r.VisBuffer 1))。"
 			u8" viewport.viewmode <mode>",
 			[](Span<const StringView> args)
 			{
@@ -688,7 +690,7 @@ namespace zen
 					? static_cast<int32_t>(ParseFloatOr(args[0], 0.0f)) : 0 };
 				if (mode < 0 || mode >= static_cast<int32_t>(ViewMode::Count))
 				{
-					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-39>");
+					ZEN_LOG(LogEngineLoop, Warning, u8"[viewport.viewmode] 引数不正。 viewport.viewmode <0-45>");
 					return;
 				}
 				context->Settings().viewMode = static_cast<ViewMode>(mode);

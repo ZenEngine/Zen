@@ -6,12 +6,16 @@
 #include <offsetAllocator.hpp>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
+#include "TestCVars.h"
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <array>
+#include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -143,6 +147,9 @@ namespace zen
 	// 作った直後は mip tail だけが常駐し、要求すると粗い側から 1 フレーム 1 段ずつ読み込まれる。表は常駐と一致する。
 	TEST_F(TextureStreamerTest, StreamsInOneMipPerFrameAndKeepsTableInSync)
 	{
+		// 後半は「遅延の後に落ちる」経路を見る = キャッシュを残さない設定(既定は場所が要るまで残す)。
+		test::ScopedCVars dropCached{};
+		ASSERT_TRUE(dropCached.Set(u8"r.Streaming.DropCachedMips", u8"1"));
 		const std::vector<std::byte> pixels{ MakeMipChain() };
 		const TextureStreamer::Created created{ Create(pixels, kSize, kMips) };
 		ASSERT_TRUE(created.texture.IsValid());
@@ -210,6 +217,185 @@ namespace zen
 		EXPECT_EQ(released.streamedTextures, 0u);
 		EXPECT_EQ(released.residentBytes, 0u);
 		EXPECT_EQ(released.pendingReleases, 0u);
+	}
+
+	// 診断の一覧(gpu.memdump の streaming.textures): テクスチャごとの「全 mip の量」と「今置いている量」・常駐 mip・要求 mip。
+	// 合計は Stats::residentBytes と一致し、並びは今置いている量の大きい順。
+	TEST_F(TextureStreamerTest, CollectTextureInfosReportsFullAndResidentBytesPerTexture)
+	{
+		const std::vector<std::byte> largePixels{ MakeMipChain() };
+		const std::vector<std::byte> smallPixels{ MakeMipChain(512, 10) };
+		const TextureStreamer::Created largeTexture{ Create(largePixels, kSize, kMips) };
+		const TextureStreamer::Created smallTexture{ _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = 512, .height = 512, .mipCount = 10,
+			.format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = smallPixels, .debugName = u8"StreamerTestSmall" }) };
+		ASSERT_TRUE(largeTexture.texture.IsValid());
+		ASSERT_TRUE(smallTexture.texture.IsValid());
+		Frame();
+
+		const auto find = [](const std::vector<TextureStreamer::TextureInfo>& infos, const uint32_t srv) -> const TextureStreamer::TextureInfo*
+			{
+				for (const TextureStreamer::TextureInfo& info : infos)
+				{
+					if (info.srvIndex == srv)
+					{
+						return &info;
+					}
+				}
+				return nullptr;
+			};
+		const auto sum = [](const std::vector<TextureStreamer::TextureInfo>& infos)
+			{
+				uint64_t bytes{ 0 };
+				for (const TextureStreamer::TextureInfo& info : infos)
+				{
+					bytes += info.residentBytes;
+				}
+				return bytes;
+			};
+
+		// 作った直後: どちらも mip tail だけ。要求は無い。
+		const std::vector<TextureStreamer::TextureInfo> initial{ _streamer->CollectTextureInfos() };
+		ASSERT_EQ(initial.size(), 2u);
+		const TextureStreamer::TextureInfo* const largeInitial{ find(initial, largeTexture.srvIndex) };
+		const TextureStreamer::TextureInfo* const smallInitial{ find(initial, smallTexture.srvIndex) };
+		ASSERT_NE(largeInitial, nullptr);
+		ASSERT_NE(smallInitial, nullptr);
+		EXPECT_EQ(largeInitial->name.ToView(), StringView{ u8"StreamerTest" });
+		EXPECT_EQ(smallInitial->name.ToView(), StringView{ u8"StreamerTestSmall" });
+		EXPECT_EQ(largeInitial->width, kSize);
+		EXPECT_EQ(largeInitial->mipCount, kMips);
+		EXPECT_EQ(largeInitial->format, rhi::TextureFormat::R8G8B8A8_Unorm);
+		EXPECT_EQ(largeInitial->tailMip, 4u); // RGBA8 のタイルは 128² → mip 0..3 が個別タイル
+		EXPECT_EQ(largeInitial->residentMip, largeInitial->tailMip);
+		EXPECT_EQ(largeInitial->wantedMip, 0xFFu) << "要求していないのに要求 mip がある";
+		// 1024² RGBA8 = mip 0..3 が 64 + 16 + 4 + 1 タイル、残りが mip tail。
+		const uint64_t tailBytes{ largeInitial->residentBytes };
+		EXPECT_GT(tailBytes, 0u);
+		EXPECT_EQ(largeInitial->fullBytes, tailBytes + 85ull * rhi::ReservedTileSizeInBytes);
+		EXPECT_LT(smallInitial->fullBytes, largeInitial->fullBytes);
+		EXPECT_EQ(sum(initial), _streamer->GetStats().residentBytes);
+
+		// 大きい方だけ mip 0 まで読み込む。
+		for (int32_t frame{ 0 }; frame < 64 && _streamer->GetTextureState(largeTexture.srvIndex).residentTopMip > 0; ++frame)
+		{
+			_streamer->RequestByScreenSize(largeTexture.srvIndex, static_cast<float>(kSize));
+			Frame();
+		}
+		ASSERT_EQ(_streamer->GetTextureState(largeTexture.srvIndex).residentTopMip, 0u);
+		const std::vector<TextureStreamer::TextureInfo> loaded{ _streamer->CollectTextureInfos() };
+		ASSERT_EQ(loaded.size(), 2u);
+		EXPECT_EQ(loaded[0].srvIndex, largeTexture.srvIndex) << "今置いている量の大きい順になっていない";
+		EXPECT_EQ(loaded[0].residentMip, 0u);
+		EXPECT_EQ(loaded[0].wantedMip, 0u);
+		EXPECT_EQ(loaded[0].residentBytes, loaded[0].fullBytes) << "全 mip が常駐しているのに全量と一致しない";
+		EXPECT_EQ(loaded[1].residentMip, loaded[1].tailMip);
+		EXPECT_LT(loaded[1].residentBytes, loaded[1].fullBytes);
+		EXPECT_EQ(sum(loaded), _streamer->GetStats().residentBytes);
+
+		_streamer->Release(largeTexture.texture);
+		_streamer->Release(smallTexture.texture);
+		EXPECT_TRUE(_streamer->CollectTextureInfos().empty());
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+	}
+
+	// 診断の一覧の「見積もり(wanted)」「決定の目標(target)」「常駐要求が守る mip(required)」は別物で、量も別々に出る。
+	// 常駐量 − 見積もり を「落とせる量」と読むと、常駐要求が守っている分を落とせると誤る(守っている分は target に入る)。
+	TEST_F(TextureStreamerTest, CollectTextureInfosSeparatesWantedTargetAndRequired)
+	{
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const Guid assetId{ 0x46451ab61912f430ull, 0xa6ecfda68f6764bbull };
+		const TextureStreamer::Created created{ _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize,
+			.mipCount = kMips, .format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = u8"StreamerTestInfo",
+			.assetId = assetId }) };
+		ASSERT_TRUE(created.texture.IsValid());
+		Frame();
+		const auto info = [&]
+			{
+				const std::vector<TextureStreamer::TextureInfo> infos{ _streamer->CollectTextureInfos() };
+				EXPECT_EQ(infos.size(), 1u);
+				return infos.empty() ? TextureStreamer::TextureInfo{} : infos[0];
+			};
+		constexpr uint64_t kTile{ rhi::ReservedTileSizeInBytes };
+
+		// 作った直後: 要求なし = 見積もりも目標も mip tail だけ。常駐要求は無い。資産の id が載る。
+		const TextureStreamer::TextureInfo initial{ info() };
+		const uint64_t tailBytes{ initial.residentBytes };
+		EXPECT_EQ(initial.assetId, assetId);
+		EXPECT_EQ(initial.wantedMip, 0xFFu);
+		EXPECT_EQ(initial.targetMip, initial.tailMip);
+		EXPECT_EQ(initial.requiredMip, 0xFFu);
+		EXPECT_EQ(initial.wantedBytes, tailBytes);
+		EXPECT_EQ(initial.targetBytes, tailBytes);
+
+		// mip 0 まで読み込んでから、要求を粗い mip に下げる。追い出しは遅延するので、その直後のフレームでは
+		// 常駐 = 全量のまま、見積もりと目標 = 要求の mip まで。差が追い出し待ち。
+		for (int32_t frame{ 0 }; frame < 64 && _streamer->GetTextureState(created.srvIndex).residentTopMip > 0; ++frame)
+		{
+			_streamer->RequestByScreenSize(created.srvIndex, static_cast<float>(kSize));
+			Frame();
+		}
+		ASSERT_EQ(_streamer->GetTextureState(created.srvIndex).residentTopMip, 0u);
+		_streamer->RequestByScreenSize(created.srvIndex, static_cast<float>(kSize) / 4.0f);
+		Frame();
+		const TextureStreamer::TextureInfo lowered{ info() };
+		// 1024² RGBA8 の個別タイルの mip: mip 0..3 = 64 / 16 / 4 / 1 タイル。「mip m まで常駐」= m 以降の合計 + mip tail。
+		constexpr uint64_t kMipTiles[]{ 64, 16, 4, 1 };
+		ASSERT_GT(lowered.wantedMip, 0u) << "要求が粗くなっていない(このテストの前提が崩れた)";
+		ASSERT_LT(lowered.wantedMip, lowered.tailMip);
+		uint64_t wantedTiles{ 0 };
+		for (uint32_t mip{ lowered.wantedMip }; mip < lowered.tailMip; ++mip)
+		{
+			wantedTiles += kMipTiles[mip];
+		}
+		EXPECT_EQ(lowered.targetMip, lowered.wantedMip);
+		EXPECT_EQ(lowered.residentMip, 0u) << "遅延なしで落としている(このテストの前提が崩れた)";
+		EXPECT_EQ(lowered.residentBytes, lowered.fullBytes);
+		EXPECT_EQ(lowered.wantedBytes, tailBytes + wantedTiles * kTile);
+		EXPECT_EQ(lowered.targetBytes, tailBytes + wantedTiles * kTile);
+		EXPECT_EQ(lowered.residentBytes - lowered.targetBytes, (85ull - wantedTiles) * kTile) << "追い出し待ち = 要求より細かい mip のタイル";
+
+		// mip tail より粗い要求(画面上で 1 px)= 見積もりの量は mip tail だけ。
+		_streamer->RequestByScreenSize(created.srvIndex, 1.0f);
+		Frame();
+		const TextureStreamer::TextureInfo coarse{ info() };
+		EXPECT_GT(coarse.wantedMip, coarse.tailMip);
+		EXPECT_EQ(coarse.wantedBytes, tailBytes);
+		EXPECT_EQ(coarse.targetMip, coarse.tailMip);
+		EXPECT_EQ(coarse.targetBytes, tailBytes);
+
+		// 常駐要求(全 mip)・見積もりの要求なし: 目標は全量、見積もりは mip tail だけ。差は「要求が守っている分」で、落とせない。
+		const TextureResidencyRequest request{ _streamer->RequestResidency(created.srvIndex, 0) };
+		for (int32_t frame{ 0 }; frame < 64 && _streamer->GetResidencyState(request) != TextureResidencyState::Ready; ++frame)
+		{
+			Frame();
+		}
+		ASSERT_EQ(_streamer->GetResidencyState(request), TextureResidencyState::Ready);
+		Frame();
+		const TextureStreamer::TextureInfo held{ info() };
+		EXPECT_EQ(held.wantedMip, 0xFFu);
+		EXPECT_EQ(held.wantedBytes, tailBytes);
+		EXPECT_EQ(held.requiredMip, 0u);
+		EXPECT_EQ(held.targetMip, 0u);
+		EXPECT_EQ(held.targetBytes, held.fullBytes);
+		EXPECT_EQ(held.residentBytes, held.targetBytes) << "収束しているのに追い出し待ちが出ている";
+		_streamer->ReleaseResidency(request);
+
+		// 設定の今の値(撮影条件)。
+		const TextureStreamer::Stats stats{ _streamer->GetStats() };
+		EXPECT_TRUE(stats.enabled);
+		EXPECT_EQ(stats.forceTopMip, -1);
+		EXPECT_EQ(stats.poolLimitBytes, 1000ull * 1024ull * 1024ull) << "プール上限の既定は 1000 MB(固定の予算)";
+		EXPECT_EQ(stats.budgetLimitedTextures, 0u) << "上限に収まっているのに目標を粗くしている";
+		EXPECT_EQ(stats.budgetShortfallBytes, 0u);
+
+		_streamer->Release(created.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
 	}
 
 	namespace
@@ -309,6 +495,8 @@ namespace zen
 	// 新しいタイルへ再マップしない = 古い表で読みうる実行中の描画とマップの差し替えが競合しない。
 	TEST_F(TextureStreamerTest, ReRequestRightAfterDropRestoresPendingTilesWithoutRemap)
 	{
+		test::ScopedCVars dropCached{};
+		ASSERT_TRUE(dropCached.Set(u8"r.Streaming.DropCachedMips", u8"1")); // 落とす経路のテスト(既定は残す)
 		const ScopedConsole dropNow{ u8"r.Streaming.DropDelayFrames 0", u8"r.Streaming.DropDelayFrames 90" };
 		const std::vector<std::byte> pixels{ MakeMipChain() };
 		const TextureStreamer::Created created{ Create(pixels, kSize, kMips) };
@@ -389,7 +577,8 @@ namespace zen
 
 		// 予算を後から絞る(予算超過の状態)+ 見積もりの要求なし: 受け入れ済みの要求の mip は落とさない。
 		{
-			const ScopedConsole tinyPool{ u8"r.Streaming.PoolSizeMB 0.01", u8"r.Streaming.PoolSizeMB 0" };
+			test::ScopedCVars tinyPool{};
+			ASSERT_TRUE(tinyPool.Set(u8"r.Streaming.PoolSizeMB", u8"0.01"));
 			const ScopedConsole dropNow{ u8"r.Streaming.DropDelayFrames 0", u8"r.Streaming.DropDelayFrames 90" };
 			for (int32_t frame{ 0 }; frame < 8; ++frame)
 			{
@@ -424,8 +613,9 @@ namespace zen
 		// 予算 = mip tail 2 枚 + 全 mip 1 枚ぶんと少し(全 mip 2 枚は入らない)。
 		const uint64_t tailBytes{ _streamer->GetStats().residentBytes };
 		const double poolMB{ static_cast<double>(tailBytes + kFullRequestBytes + 512ull * 1024ull) / (1024.0 * 1024.0) };
-		const std::string command{ "r.Streaming.PoolSizeMB " + std::to_string(poolMB) };
-		const ScopedConsole pool{ reinterpret_cast<const char8_t*>(command.c_str()), u8"r.Streaming.PoolSizeMB 0" };
+		const std::string poolValue{ std::to_string(poolMB) };
+		test::ScopedCVars pool{};
+		ASSERT_TRUE(pool.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolValue.c_str())));
 
 		const TextureResidencyRequest accepted{ _streamer->RequestResidency(first.srvIndex, 0) };
 		EXPECT_EQ(_streamer->GetResidencyState(accepted), TextureResidencyState::Pending);
@@ -681,6 +871,651 @@ namespace zen
 		_device->WaitIdle();
 	}
 
+	namespace
+	{
+		/** 正方形 RGBA8 相当の予約テクスチャのタイル割り(1024² = mip 0..3 が 64 / 16 / 4 / 1 タイル + mip tail 1 タイル)。 */
+		[[nodiscard]] rhi::ReservedTextureTiling MakeFitTiling(const uint32_t size)
+		{
+			rhi::ReservedTextureTiling tiling{};
+			tiling.tileWidthTexels = 128;
+			tiling.tileHeightTexels = 128;
+			uint8_t mip{ 0 };
+			for (uint32_t tilesPerSide{ size / 128u }; tilesPerSide >= 1u; tilesPerSide /= 2u, ++mip)
+			{
+				tiling.mipWidthInTiles[mip] = tilesPerSide;
+				tiling.mipHeightInTiles[mip] = tilesPerSide;
+			}
+			tiling.numStandardMips = mip;
+			tiling.numPackedMips = 7;
+			tiling.packedTileCount = 1;
+			return tiling;
+		}
+
+		constexpr uint64_t kFitTile{ rhi::ReservedTileSizeInBytes };
+
+		/** 目標 mip 0・見積もりの端数つきの mip = exactMip・常駐は mip tail だけ、の 1 件。 */
+		[[nodiscard]] TextureStreamer::PoolFitItem MakeFitItem(const rhi::ReservedTextureTiling& tiling, const uint32_t srvIndex,
+			const float exactMip, const Guid assetId = Guid{})
+		{
+			return TextureStreamer::PoolFitItem{ .tiling = &tiling, .srvIndex = srvIndex, .assetId = assetId, .target = 0, .unbudgeted = 0,
+				.coarsestTarget = tiling.numStandardMips, .residentTop = tiling.numStandardMips, .hasExactMip = true, .exactMip = exactMip };
+		}
+
+		/** items の目標までのタイルの合計(mip tail は含めない)。 */
+		[[nodiscard]] uint64_t FitBytes(const std::vector<TextureStreamer::PoolFitItem>& items)
+		{
+			uint64_t tiles{ 0 };
+			for (const TextureStreamer::PoolFitItem& item : items)
+			{
+				for (uint32_t mip{ item.target }; mip < item.tiling->numStandardMips; ++mip)
+				{
+					tiles += item.tiling->MipTileCount(mip);
+				}
+			}
+			return tiles * kFitTile;
+		}
+	}
+
+	// プール上限に収める計算(TextureStreamer::FitTargetsToPool)。デバイスに依らない純粋な計算なので GPU 無しで確かめる。
+	// 収まっていれば何も変えない。動かせない分(mip tail)も合計に数える。
+	TEST(TextureStreamerPoolFit, KeepsTargetsWhenTheyFitAndCountsFixedBytes)
+	{
+		const rhi::ReservedTextureTiling tiling{ MakeFitTiling(1024) };
+		std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling, 10, -0.5f), MakeFitItem(tiling, 11, -0.5f) };
+		const uint64_t full{ FitBytes(items) };
+		ASSERT_EQ(full, 170ull * kFitTile);
+
+		TextureStreamer::PoolFitResult result{ TextureStreamer::FitTargetsToPool(items, 2ull * kFitTile, full + 2ull * kFitTile) };
+		EXPECT_EQ(result.limitedTextures, 0u);
+		EXPECT_EQ(result.shortfallBytes, 0u);
+		EXPECT_EQ(result.totalBytes, full + 2ull * kFitTile);
+		EXPECT_EQ(items[0].target, 0u);
+		EXPECT_EQ(items[1].target, 0u);
+
+		// 動かせない分が 1 タイル増えるだけで上限を超える = 1 枚を 1 段粗くする(動かせない分を数え忘れると粗くならない)。
+		result = TextureStreamer::FitTargetsToPool(items, 3ull * kFitTile, full + 2ull * kFitTile);
+		EXPECT_EQ(result.limitedTextures, 1u);
+		EXPECT_EQ(result.shortfallBytes, 64ull * kFitTile);
+		EXPECT_EQ(result.totalBytes, full - 64ull * kFitTile + 3ull * kFitTile);
+		EXPECT_EQ(items[0].target + items[1].target, 1u);
+	}
+
+	// 粗くする順 = 「1 段粗くして空く量 ÷ 失う細かさ」の大きいものから。
+	//  - 同じ大きさなら、見積もりに余裕のあるもの(端数つきの mip が次の段に近いもの)から。
+	//  - 大きいテクスチャの細かい mip は空く量が 4 倍なので、余裕が少なくても先。
+	//  - 同じ 1 枚を続けて粗くせず、広く薄く配る(2 段目は失う細かさが 1 増える)。
+	TEST(TextureStreamerPoolFit, CoarsensByFreedBytesOverLostDetailAndSpreadsTheLoss)
+	{
+		const rhi::ReservedTextureTiling tiling1k{ MakeFitTiling(1024) };
+		const rhi::ReservedTextureTiling tiling2k{ MakeFitTiling(2048) };
+
+		// 同じ大きさ 3 枚: 失う細かさ = 1 − exactMip = 1.9 / 1.5 / 1.1。余裕のある順(1.1 → 1.5 → 1.9)に粗くなる。
+		{
+			std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling1k, 10, -0.9f), MakeFitItem(tiling1k, 11, -0.5f), MakeFitItem(tiling1k, 12, -0.1f) };
+			const uint64_t full{ FitBytes(items) };
+			(void)TextureStreamer::FitTargetsToPool(items, 0, full - 1ull * kFitTile);
+			EXPECT_EQ(items[0].target, 0u);
+			EXPECT_EQ(items[1].target, 0u);
+			EXPECT_EQ(items[2].target, 1u) << "余裕が一番大きいものが粗くなっていない";
+
+			for (TextureStreamer::PoolFitItem& item : items) { item.target = 0; }
+			const TextureStreamer::PoolFitResult two{ TextureStreamer::FitTargetsToPool(items, 0, full - 65ull * kFitTile) };
+			EXPECT_EQ(items[0].target, 0u);
+			EXPECT_EQ(items[1].target, 1u);
+			EXPECT_EQ(items[2].target, 1u) << "同じ 1 枚を 2 段粗くしている(広く配っていない)";
+			EXPECT_EQ(two.limitedTextures, 2u);
+			EXPECT_EQ(two.shortfallBytes, 128ull * kFitTile);
+			EXPECT_EQ(items[1].unbudgeted, 0u);
+
+			// 3 枚とも 1 段粗くした後の 4 段目: mip 1(16 タイル)を落とす。失う細かさ = 2 − exactMip = 2.9 / 2.5 / 2.1 → また余裕のある順。
+			for (TextureStreamer::PoolFitItem& item : items) { item.target = 0; }
+			(void)TextureStreamer::FitTargetsToPool(items, 0, full - 193ull * kFitTile);
+			EXPECT_EQ(items[0].target, 1u);
+			EXPECT_EQ(items[1].target, 1u);
+			EXPECT_EQ(items[2].target, 2u);
+		}
+
+		// 大きい(2048² の mip 0 = 256 タイル・余裕なし = 失う細かさ 1.9)と小さい(1024² の mip 0 = 64 タイル・余裕あり = 1.05):
+		// 256 / 1.9 = 134.7 > 64 / 1.05 = 61.0 なので大きい方が先(空く量だけで並べても同じ結果になる場面)。
+		{
+			std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling1k, 10, -0.05f), MakeFitItem(tiling2k, 11, -0.9f) };
+			(void)TextureStreamer::FitTargetsToPool(items, 0, FitBytes(items) - 1ull * kFitTile);
+			EXPECT_EQ(items[0].target, 0u);
+			EXPECT_EQ(items[1].target, 1u);
+		}
+		// 大きい方に余裕が無く(失う細かさ 3.95 = mip 0 でも全然足りていない)、小さい方がぎりぎり(0.9): 256 / 3.95 = 64.8 < 64 / 0.9 = 71.1 で
+		// 小さい方が先。空く量だけで並べる実装なら大きい方を粗くする = 「失う細かさ」で割っていることを確かめる。
+		{
+			std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling1k, 10, 0.1f), MakeFitItem(tiling2k, 11, -2.95f) };
+			(void)TextureStreamer::FitTargetsToPool(items, 0, FitBytes(items) - 1ull * kFitTile);
+			EXPECT_EQ(items[0].target, 1u) << "空く量だけで選んでいる(失う細かさを見ていない)";
+			EXPECT_EQ(items[1].target, 0u);
+		}
+	}
+
+	// 粗くしない範囲(常駐要求が守る mip・mip tail)を守る。それだけで上限を超えるなら、超えたまま返る。
+	// 同点は資産の id で決まり、SRV の番号(作成順)にも入力の並びにも依らない。端数つきの mip が無い / 非有限でも決まる。
+	TEST(TextureStreamerPoolFit, RespectsCoarsestTargetAndIsOrderIndependent)
+	{
+		const rhi::ReservedTextureTiling tiling{ MakeFitTiling(1024) };
+
+		// 守られた 1 枚(coarsestTarget = 0)と、普通の 1 枚(余裕なし)。守られた方がどれだけ余裕があっても粗くならない。
+		{
+			std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling, 10, 0.9f), MakeFitItem(tiling, 11, -0.9f) };
+			items[0].coarsestTarget = 0;
+			const uint64_t full{ FitBytes(items) };
+			(void)TextureStreamer::FitTargetsToPool(items, 0, full - 1ull * kFitTile);
+			EXPECT_EQ(items[0].target, 0u) << "守る mip を粗くした";
+			EXPECT_EQ(items[1].target, 1u);
+
+			// 上限 0: 普通の 1 枚は mip tail の手前(4)まで粗くなり、守られた分だけが残って上限を超えたまま返る。
+			items[1].target = 0;
+			const TextureStreamer::PoolFitResult result{ TextureStreamer::FitTargetsToPool(items, 0, 0) };
+			EXPECT_EQ(items[0].target, 0u);
+			EXPECT_EQ(items[1].target, 4u);
+			EXPECT_EQ(result.totalBytes, 85ull * kFitTile) << "守られた 1 枚の全量が残るはず";
+			EXPECT_EQ(result.limitedTextures, 1u);
+			EXPECT_EQ(result.shortfallBytes, 85ull * kFitTile);
+		}
+
+		// 同点 3 枚(同じ大きさ・同じ余裕): 資産の id の小さいものが先。SRV の番号は逆順に振ってある(SRV で決めると別の結果になる)。
+		const Guid idA{ 1, 0 };
+		const Guid idB{ 2, 0 };
+		const Guid idC{ 0, 1 }; // high が大きい = 一番後
+		const auto run = [&](const std::vector<size_t>& order)
+			{
+				const TextureStreamer::PoolFitItem source[]{ MakeFitItem(tiling, 30, -0.5f, idA), MakeFitItem(tiling, 20, -0.5f, idB),
+					MakeFitItem(tiling, 10, -0.5f, idC) };
+				std::vector<TextureStreamer::PoolFitItem> items{};
+				for (const size_t index : order)
+				{
+					items.push_back(source[index]);
+				}
+				(void)TextureStreamer::FitTargetsToPool(items, 0, FitBytes(items) - 65ull * kFitTile); // 2 枚を 1 段ずつ
+				std::array<uint8_t, 3> targets{};
+				for (size_t slot{ 0 }; slot < order.size(); ++slot)
+				{
+					targets[order[slot]] = items[slot].target;
+				}
+				return targets;
+			};
+		const std::array<uint8_t, 3> expected{ 1, 1, 0 };
+		EXPECT_EQ(run({ 0, 1, 2 }), expected) << "同点が資産の id の順になっていない";
+		EXPECT_EQ(run({ 2, 1, 0 }), expected) << "入力の並びで結果が変わった";
+		EXPECT_EQ(run({ 1, 2, 0 }), expected);
+
+		// 端数つきの mip が無い / NaN / 無限大: 「1 段で細かさ 1 を失う」扱いで、落ちずに決まる(比較が壊れない)。
+		{
+			std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling, 10, std::numeric_limits<float>::quiet_NaN()),
+				MakeFitItem(tiling, 11, -std::numeric_limits<float>::infinity()), MakeFitItem(tiling, 12, 0.0f), MakeFitItem(tiling, 13, -0.5f) };
+			items[2].hasExactMip = false;
+			const TextureStreamer::PoolFitResult result{ TextureStreamer::FitTargetsToPool(items, 0, FitBytes(items) - 129ull * kFitTile) };
+			// 失う細かさ: NaN → 1、−inf → 1、無し → 1、−0.5 → 1.5。3 枚が 1 段ずつ粗くなり、余裕の無い 4 枚目が残る。
+			EXPECT_EQ(items[0].target, 1u);
+			EXPECT_EQ(items[1].target, 1u);
+			EXPECT_EQ(items[2].target, 1u);
+			EXPECT_EQ(items[3].target, 0u);
+			EXPECT_EQ(result.limitedTextures, 3u);
+		}
+	}
+
+	// 揺れ止め: 今常駐している mip を落とす段は不利に数える。要求が境で揺れても、落として読み直す往復をしない。
+	// 差が大きくなれば入れ替える(居座らない)。倍率 1(揺れ止めなし)では毎回入れ替わる = この検査が倍率を見ていることの確認。
+	TEST(TextureStreamerPoolFit, StickinessKeepsResidentMipsWhenDemandJitters)
+	{
+		const rhi::ReservedTextureTiling tiling{ MakeFitTiling(1024) };
+		const auto simulate = [&](const float stickiness, const float jitter, uint32_t& outFlips)
+			{
+				// 2 枚とも mip 0 を要求、上限は 1 枚ぶん(64 タイル)足りない。常駐は「前のフレームの目標に追いついた」ものとして渡す。
+				uint8_t resident[2]{ 4, 4 };
+				uint8_t previous[2]{ 0xFF, 0xFF };
+				outFlips = 0;
+				for (int32_t frame{ 0 }; frame < 60; ++frame)
+				{
+					// 余裕のある側が毎フレーム入れ替わる(失う細かさ 1.5 ± jitter)。
+					const float delta{ (frame % 2 == 0) ? jitter : -jitter };
+					std::vector<TextureStreamer::PoolFitItem> items{ MakeFitItem(tiling, 10, -0.5f + delta), MakeFitItem(tiling, 11, -0.5f - delta) };
+					items[0].residentTop = resident[0];
+					items[1].residentTop = resident[1];
+					(void)TextureStreamer::FitTargetsToPool(items, 0, 106ull * kFitTile, stickiness);
+					EXPECT_EQ(items[0].target + items[1].target, 1u) << "粗くなるのは常に 1 枚";
+					for (size_t index{ 0 }; index < 2; ++index)
+					{
+						if (previous[index] != 0xFF && previous[index] != items[index].target)
+						{
+							++outFlips;
+						}
+						previous[index] = items[index].target;
+						resident[index] = items[index].target;
+					}
+				}
+			};
+		uint32_t flips{ 0 };
+		simulate(TextureStreamer::kPoolResidentStickiness, 0.05f, flips);
+		EXPECT_EQ(flips, 0u) << "小さな揺れで、粗くするテクスチャが入れ替わった(落として読み直す往復になる)";
+		simulate(1.0f, 0.05f, flips);
+		EXPECT_GT(flips, 50u) << "揺れ止めなしでも入れ替わらない = この検査は揺れ止めを見ていない";
+		// 差が大きい(失う細かさ 1.5 ± 0.4 = 1.1 対 1.9。比は倍率 1.25 を超える)なら、余裕のある側へ入れ替える。
+		simulate(TextureStreamer::kPoolResidentStickiness, 0.4f, flips);
+		EXPECT_GT(flips, 50u) << "差が大きくても今あるものが居座っている";
+	}
+
+	// 多数のテクスチャ: 上限に収まり、入力の並びを変えても同じ結果になる。
+	TEST(TextureStreamerPoolFit, ManyTexturesFitDeterministically)
+	{
+		const rhi::ReservedTextureTiling tilings[]{ MakeFitTiling(512), MakeFitTiling(1024), MakeFitTiling(2048), MakeFitTiling(4096) };
+		std::vector<TextureStreamer::PoolFitItem> items{};
+		uint32_t state{ 12345u };
+		const auto next = [&state] { state = state * 1664525u + 1013904223u; return state >> 8; };
+		for (uint32_t index{ 0 }; index < 4000u; ++index)
+		{
+			TextureStreamer::PoolFitItem item{ MakeFitItem(tilings[next() % 4u], 100u + index, -1.0f + static_cast<float>(next() % 1000u) / 500.0f,
+				Guid{ index % 7u == 0u ? 0u : 1000u + (index * 7919u) % 4000u, 0 }) };
+			item.target = static_cast<uint8_t>(next() % 3u);
+			item.residentTop = static_cast<uint8_t>(next() % 5u);
+			if (next() % 11u == 0u)
+			{
+				item.coarsestTarget = item.target; // 守られている
+			}
+			items.push_back(item);
+		}
+		const uint64_t cap{ FitBytes(items) / 3u };
+		std::vector<TextureStreamer::PoolFitItem> forward{ items };
+		std::vector<TextureStreamer::PoolFitItem> reversed{ items.rbegin(), items.rend() };
+		const TextureStreamer::PoolFitResult a{ TextureStreamer::FitTargetsToPool(forward, 0, cap) };
+		const TextureStreamer::PoolFitResult b{ TextureStreamer::FitTargetsToPool(reversed, 0, cap) };
+		EXPECT_LE(a.totalBytes, cap);
+		EXPECT_EQ(a.totalBytes, FitBytes(forward));
+		EXPECT_EQ(a.totalBytes, b.totalBytes);
+		EXPECT_EQ(a.limitedTextures, b.limitedTextures);
+		EXPECT_EQ(a.shortfallBytes, b.shortfallBytes);
+		EXPECT_GT(a.limitedTextures, 100u);
+		for (size_t index{ 0 }; index < items.size(); ++index)
+		{
+			const TextureStreamer::PoolFitItem& fromForward{ forward[index] };
+			const TextureStreamer::PoolFitItem& fromReversed{ reversed[items.size() - 1 - index] };
+			ASSERT_EQ(fromForward.srvIndex, fromReversed.srvIndex);
+			ASSERT_EQ(fromForward.target, fromReversed.target) << "入力の並びで結果が変わった(srv " << fromForward.srvIndex << ")";
+			EXPECT_GE(fromForward.target, items[index].target) << "細かくしている";
+			EXPECT_LE(fromForward.target, (std::max)(items[index].coarsestTarget, items[index].target)) << "粗くしない範囲を越えた";
+		}
+	}
+
+	// プール上限(実経路): 要求の合計が上限を超えたら目標を粗くして収める。どれを粗くするかは今の要求と上限で決まり、先に読んだものが
+	// 居座らない(余裕が十分に大きければ、常駐していても粗くなる)。常駐要求が守る mip は粗くしない。
+	// 上限で読めないものがあるときは、目標より細かい常駐を追い出しの遅延を待たずに落として、要る mip を読めるようにする。
+	TEST_F(TextureStreamerTest, PoolLimitCoarsensTheLeastNeededTargetsAndMakesRoom)
+	{
+		// 追い出しの遅延を十分に長くする = 「遅延を待たずに落とす」経路でしか空かない(既定の 90 とループの長さの大小に頼らない)。
+		test::ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropDelayFrames", u8"100000"));
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const auto create = [&](const char8_t* name)
+			{
+				return _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize, .mipCount = kMips,
+					.format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = name });
+			};
+		const TextureStreamer::Created most{ create(u8"PoolMost") };   // 要求が一番強い(mip 0 でも足りない)
+		const TextureStreamer::Created middle{ create(u8"PoolMiddle") };
+		const TextureStreamer::Created least{ create(u8"PoolLeast") }; // mip 0 をぎりぎり要求(余裕が一番大きい)
+		ASSERT_TRUE(most.texture.IsValid() && middle.texture.IsValid() && least.texture.IsValid());
+		Frame();
+		const auto requestAll = [&]
+			{
+				_streamer->RequestByScreenSize(most.srvIndex, static_cast<float>(kSize) * 1.3f);
+				_streamer->RequestByScreenSize(middle.srvIndex, static_cast<float>(kSize));
+				_streamer->RequestByScreenSize(least.srvIndex, static_cast<float>(kSize) * 0.75f);
+			};
+		const auto mipOf = [&](const TextureStreamer::Created& created) { return static_cast<uint32_t>(_streamer->GetTextureState(created.srvIndex).residentTopMip); };
+		const auto targetOf = [&](const TextureStreamer::Created& created) -> uint32_t
+			{
+				for (const TextureStreamer::TextureInfo& info : _streamer->CollectTextureInfos())
+				{
+					if (info.srvIndex == created.srvIndex)
+					{
+						return info.targetMip;
+					}
+				}
+				return 0xFFu;
+			};
+		constexpr uint64_t kTile{ rhi::ReservedTileSizeInBytes };
+		uint64_t fullBytes{ 0 };
+		for (const TextureStreamer::TextureInfo& info : _streamer->CollectTextureInfos())
+		{
+			fullBytes += info.fullBytes;
+		}
+		const uint64_t poolBytes{ fullBytes - 64ull * kTile };
+
+		// 先に読んだものが居座らないこと: 余裕が一番大きい least だけを先に mip 0 まで読んでおく(上限なし)。
+		for (int32_t frame{ 0 }; frame < 64 && mipOf(least) > 0; ++frame)
+		{
+			_streamer->RequestByScreenSize(least.srvIndex, static_cast<float>(kSize) * 0.75f);
+			Frame();
+		}
+		ASSERT_EQ(mipOf(least), 0u);
+
+		// 上限 = 全 mip の合計 − mip 0 の 1 枚ぶん(64 タイル)。3 枚とも mip 0 を要求すると 1 枚だけ mip 1 に粗くなる。
+		// 失う細かさは most 1.88 / middle 1.5 / least 1.09 × 1.25(常駐している分の揺れ止め)= 1.36 で、常駐していても least が粗くなる。
+		// タイルは 64 KB = 0.0625 MB なので、MB の値は小数 4 桁で正確に書ける。
+		char poolText[32]{};
+		std::snprintf(poolText, sizeof(poolText), "%.4f", static_cast<double>(poolBytes) / (1024.0 * 1024.0));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolText)));
+		ASSERT_EQ(_streamer->GetStats().poolLimitBytes, poolBytes) << "上限の値が 1 タイル単位で正確に入っていない";
+		requestAll();
+		Frame();
+		EXPECT_EQ(targetOf(most), 0u);
+		EXPECT_EQ(targetOf(middle), 0u);
+		EXPECT_EQ(targetOf(least), 1u) << "余裕が一番大きいテクスチャが粗くなっていない";
+		TextureStreamer::Stats stats{ _streamer->GetStats() };
+		EXPECT_EQ(stats.budgetLimitedTextures, 1u);
+		EXPECT_EQ(stats.budgetShortfallBytes, 64ull * kTile);
+
+		// least の mip 0 が(遅延を待たずに)落ち、most と middle が mip 0 まで読める。常駐は上限を超えない。落ちるのは least の 1 段だけ。
+		uint32_t dropped{ 0 };
+		for (int32_t frame{ 0 }; frame < 96 && (mipOf(most) > 0 || mipOf(middle) > 0); ++frame)
+		{
+			requestAll();
+			Frame();
+			dropped += _streamer->GetStats().mipsDroppedLastFrame;
+			EXPECT_LE(_streamer->GetStats().residentBytes, poolBytes) << "常駐が上限を超えた";
+		}
+		EXPECT_EQ(mipOf(most), 0u) << "上限が詰まったまま読めていない(先に読んだものが居座っている)";
+		EXPECT_EQ(mipOf(middle), 0u);
+		EXPECT_EQ(mipOf(least), 1u);
+		EXPECT_EQ(dropped, 1u) << "足りる分より多く落としている";
+
+		// 常駐要求が守る mip は粗くしない: least に全 mip の要求を付けると、次に余裕のある middle が粗くなる。
+		const TextureResidencyRequest request{ _streamer->RequestResidency(least.srvIndex, 0) };
+		ASSERT_NE(_streamer->GetResidencyState(request), TextureResidencyState::Failed) << "受け入れの予算に入るはず";
+		requestAll();
+		Frame();
+		EXPECT_EQ(targetOf(least), 0u) << "常駐要求が守る mip を粗くした";
+		EXPECT_EQ(targetOf(middle), 1u);
+		EXPECT_EQ(targetOf(most), 0u);
+		stats = _streamer->GetStats();
+		EXPECT_EQ(stats.budgetLimitedTextures, 1u);
+		EXPECT_EQ(stats.budgetShortfallBytes, 64ull * kTile);
+		for (int32_t frame{ 0 }; frame < 96 && _streamer->GetResidencyState(request) != TextureResidencyState::Ready; ++frame)
+		{
+			requestAll();
+			Frame();
+		}
+		EXPECT_EQ(_streamer->GetResidencyState(request), TextureResidencyState::Ready);
+		EXPECT_EQ(mipOf(least), 0u);
+		EXPECT_EQ(mipOf(middle), 1u);
+		EXPECT_EQ(mipOf(most), 0u);
+		_streamer->ReleaseResidency(request);
+
+		// 上限なし(0)にすると、全部が要求どおりに戻る。
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", u8"0"));
+		for (int32_t frame{ 0 }; frame < 96 && mipOf(middle) > 0; ++frame)
+		{
+			requestAll();
+			Frame();
+		}
+		EXPECT_EQ(mipOf(middle), 0u);
+		stats = _streamer->GetStats();
+		EXPECT_EQ(stats.budgetLimitedTextures, 0u);
+		EXPECT_EQ(stats.budgetShortfallBytes, 0u);
+		EXPECT_EQ(stats.poolLimitBytes, 0u);
+
+		_streamer->Release(most.texture);
+		_streamer->Release(middle.texture);
+		_streamer->Release(least.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+		EXPECT_EQ(_streamer->GetStats().budgetLimitedTextures, 0u) << "テクスチャが無くなっても古い統計が残っている";
+	}
+
+	// まとめて出す常駐要求(カメラカットの先読みの入口): 合計が受け入れ予算を超えるなら、出す前に求める mip を粗くして収める。
+	// 1 件ずつ出すと先着順に OverBudget で失敗する(どれが失敗するかは出した順)が、まとめて出せば失敗せず、粗くなるのは余裕のあるもの。
+	TEST_F(TextureStreamerTest, FittedResidencyRequestsShrinkToTheBudgetInsteadOfFailing)
+	{
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const auto create = [&](const char8_t* name)
+			{
+				return _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize, .mipCount = kMips,
+					.format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = name });
+			};
+		const TextureStreamer::Created most{ create(u8"FitMost") };
+		const TextureStreamer::Created middle{ create(u8"FitMiddle") };
+		const TextureStreamer::Created least{ create(u8"FitLeast") };
+		ASSERT_TRUE(most.texture.IsValid() && middle.texture.IsValid() && least.texture.IsValid());
+		Frame();
+		constexpr uint64_t kTile{ rhi::ReservedTileSizeInBytes };
+		uint64_t fullBytes{ 0 };
+		for (const TextureStreamer::TextureInfo& info : _streamer->CollectTextureInfos())
+		{
+			fullBytes += info.fullBytes;
+		}
+		// 上限 = 全 mip の合計 − mip 0 の 1 枚ぶん。受け入れ予算(上限 − mip tail)は 85 × 3 − 64 = 191 タイル。
+		test::ScopedCVars cvars{};
+		char poolText[32]{};
+		std::snprintf(poolText, sizeof(poolText), "%.4f", static_cast<double>(fullBytes - 64ull * kTile) / (1024.0 * 1024.0));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolText)));
+		ASSERT_EQ(_streamer->ResidencyBudgetBytes(), 191ull * kTile);
+
+		const TextureStreamer::ResidencyWish wishes[]{
+			{ .srvIndex = least.srvIndex, .finestMip = 0, .pixelsPerUvUnit = static_cast<float>(kSize) * 0.75f },
+			{ .srvIndex = most.srvIndex, .finestMip = 0, .pixelsPerUvUnit = static_cast<float>(kSize) * 1.3f },
+			{ .srvIndex = middle.srvIndex, .finestMip = 0, .pixelsPerUvUnit = static_cast<float>(kSize) },
+			{ .srvIndex = most.srvIndex, .finestMip = 2, .pixelsPerUvUnit = static_cast<float>(kSize) * 0.2f }, // 同じテクスチャの粗い要求はまとめる
+			{ .srvIndex = 12345u, .finestMip = 0, .pixelsPerUvUnit = 1.0f }, // ストリーミング対象外 = そのまま(即 Ready)
+		};
+		std::vector<TextureResidencyRequest> requests{};
+		_streamer->RequestFittedResidency(wishes, requests);
+		ASSERT_EQ(requests.size(), 4u) << "テクスチャ 3 枚 + 対象外 1 件(同じテクスチャの要求は 1 つにまとめる)";
+		for (const TextureResidencyRequest request : requests)
+		{
+			EXPECT_NE(_streamer->GetResidencyState(request), TextureResidencyState::Failed) << "予算に収めたのに失敗している";
+		}
+		EXPECT_EQ(_streamer->GetStats().committedBytes, 191ull * kTile) << "受け入れ予算ちょうどまで(least だけ mip 1 まで)";
+		for (int32_t frame{ 0 }; frame < 96 && !_streamer->SummarizeResidency(requests).IsSettled(); ++frame)
+		{
+			Frame();
+		}
+		const TextureResidencySummary summary{ _streamer->SummarizeResidency(requests) };
+		EXPECT_EQ(summary.failed, 0u);
+		EXPECT_EQ(summary.ready, 4u);
+		EXPECT_EQ(_streamer->GetTextureState(most.srvIndex).residentTopMip, 0u);
+		EXPECT_EQ(_streamer->GetTextureState(middle.srvIndex).residentTopMip, 0u);
+		EXPECT_EQ(_streamer->GetTextureState(least.srvIndex).residentTopMip, 1u) << "余裕が一番大きいテクスチャが粗くなっていない";
+		for (const TextureResidencyRequest request : requests)
+		{
+			_streamer->ReleaseResidency(request);
+		}
+		EXPECT_EQ(_streamer->GetStats().committedBytes, 0u);
+
+		// 比較: 同じ 3 枚を 1 件ずつ出すと、3 件目が OverBudget で失敗する(この違いが、まとめて出す入口の存在理由)。
+		const TextureResidencyRequest first{ _streamer->RequestResidency(least.srvIndex, 0) };
+		const TextureResidencyRequest second{ _streamer->RequestResidency(most.srvIndex, 0) };
+		const TextureResidencyRequest third{ _streamer->RequestResidency(middle.srvIndex, 0) };
+		EXPECT_NE(_streamer->GetResidencyState(first), TextureResidencyState::Failed);
+		EXPECT_NE(_streamer->GetResidencyState(second), TextureResidencyState::Failed);
+		EXPECT_EQ(_streamer->GetResidencyFailure(third), TextureResidencyFailure::OverBudget);
+		_streamer->ReleaseResidency(first);
+		_streamer->ReleaseResidency(second);
+		_streamer->ReleaseResidency(third);
+
+		_streamer->Release(most.texture);
+		_streamer->Release(middle.texture);
+		_streamer->Release(least.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+	}
+
+	// キャッシュ(既定): 要らなくなった mip は、プール上限に空きがある間は落とさない(遅延 0 でも)。場所が要るときに、要らなくなってから
+	// 長いものから落とす。残している量は cachedBytes に出て、未収束には数えない。r.Streaming.DropCachedMips 1 で落とす。
+	TEST_F(TextureStreamerTest, UnneededMipsStayCachedUntilThePoolNeedsRoom)
+	{
+		test::ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropDelayFrames", u8"0"));
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const auto create = [&](const char8_t* name)
+			{
+				return _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize, .mipCount = kMips,
+					.format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = name });
+			};
+		const TextureStreamer::Created older{ create(u8"CacheOlder") };
+		const TextureStreamer::Created newer{ create(u8"CacheNewer") };
+		const TextureStreamer::Created wanted{ create(u8"CacheWanted") };
+		ASSERT_TRUE(older.texture.IsValid() && newer.texture.IsValid() && wanted.texture.IsValid());
+		const auto mipOf = [&](const TextureStreamer::Created& created) { return static_cast<uint32_t>(_streamer->GetTextureState(created.srvIndex).residentTopMip); };
+		const float full{ static_cast<float>(kSize) };
+		// older と newer を mip 0 まで読む(wanted はまだ要求しない = mip tail)。
+		for (int32_t frame{ 0 }; frame < 96 && (mipOf(older) > 0 || mipOf(newer) > 0); ++frame)
+		{
+			_streamer->RequestByScreenSize(older.srvIndex, full);
+			_streamer->RequestByScreenSize(newer.srvIndex, full);
+			Frame();
+		}
+		ASSERT_EQ(mipOf(older) + mipOf(newer), 0u);
+		const uint64_t twoFullBytes{ _streamer->GetStats().residentBytes };
+
+		// older の要求を先に止め、少し後に newer も止める。上限(既定 1000 MB)に空きがあるので、どちらも落ちない。
+		for (int32_t frame{ 0 }; frame < 20; ++frame)
+		{
+			_streamer->RequestByScreenSize(newer.srvIndex, full);
+			Frame();
+		}
+		for (int32_t frame{ 0 }; frame < 20; ++frame)
+		{
+			Frame();
+		}
+		EXPECT_EQ(mipOf(older), 0u) << "空きがあるのに落とした";
+		EXPECT_EQ(mipOf(newer), 0u) << "空きがあるのに落とした";
+		{
+			const TextureStreamer::Stats stats{ _streamer->GetStats() };
+			EXPECT_TRUE(stats.keepCachedMips);
+			EXPECT_GT(stats.cachedBytes, 0u);
+			EXPECT_EQ(stats.residentBytes, twoFullBytes);
+			EXPECT_EQ(stats.unsettledTextures, 0u) << "キャッシュは待っても落ちない = 落ち着いている";
+		}
+
+		// 上限を「今の常駐 + mip 0 の半分」にして wanted を要求する: 場所が要るので、要らなくなってから長い older から落ちる。
+		char poolText[32]{};
+		std::snprintf(poolText, sizeof(poolText), "%.4f", static_cast<double>(twoFullBytes + 32ull * rhi::ReservedTileSizeInBytes) / (1024.0 * 1024.0));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolText)));
+		for (int32_t frame{ 0 }; frame < 96 && mipOf(wanted) > 0; ++frame)
+		{
+			_streamer->RequestByScreenSize(wanted.srvIndex, full);
+			Frame();
+		}
+		EXPECT_EQ(mipOf(wanted), 0u) << "キャッシュを落として読めるはず";
+		EXPECT_GT(mipOf(older), 0u) << "要らなくなってから長い方が先に落ちる";
+		EXPECT_GE(mipOf(older), mipOf(newer));
+		EXPECT_LE(_streamer->GetStats().residentBytes, twoFullBytes + 32ull * rhi::ReservedTileSizeInBytes);
+
+		// 残さない設定: 要求の無い older / newer は(遅延 0 なので)mip tail まで落ちる。
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropCachedMips", u8"1"));
+		const uint32_t tailMip{ _streamer->GetTextureState(older.srvIndex).firstPackedMip };
+		for (int32_t frame{ 0 }; frame < 64; ++frame)
+		{
+			_streamer->RequestByScreenSize(wanted.srvIndex, full);
+			Frame();
+		}
+		EXPECT_EQ(mipOf(older), tailMip);
+		EXPECT_EQ(mipOf(newer), tailMip);
+		EXPECT_EQ(mipOf(wanted), 0u);
+		EXPECT_FALSE(_streamer->GetStats().keepCachedMips);
+		EXPECT_EQ(_streamer->GetStats().cachedBytes, 0u);
+
+		_streamer->Release(older.texture);
+		_streamer->Release(newer.texture);
+		_streamer->Release(wanted.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+	}
+
+	// 上限を後から下げる: 落ちるのは「収めた目標より細かい分」だけ(大きい順に片端から落とさない)。上限は待たずに守る。
+	TEST_F(TextureStreamerTest, LoweringPoolLimitDropsOnlyDownToTheFittedTargets)
+	{
+		test::ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropDelayFrames", u8"100000"));
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const auto create = [&](const char8_t* name)
+			{
+				return _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize, .mipCount = kMips,
+					.format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = name });
+			};
+		const TextureStreamer::Created most{ create(u8"LowerMost") };
+		const TextureStreamer::Created middle{ create(u8"LowerMiddle") };
+		const TextureStreamer::Created least{ create(u8"LowerLeast") };
+		ASSERT_TRUE(most.texture.IsValid() && middle.texture.IsValid() && least.texture.IsValid());
+		const auto requestAll = [&]
+			{
+				_streamer->RequestByScreenSize(most.srvIndex, static_cast<float>(kSize) * 1.3f);
+				_streamer->RequestByScreenSize(middle.srvIndex, static_cast<float>(kSize));
+				_streamer->RequestByScreenSize(least.srvIndex, static_cast<float>(kSize) * 0.75f);
+			};
+		const auto mipOf = [&](const TextureStreamer::Created& created) { return static_cast<uint32_t>(_streamer->GetTextureState(created.srvIndex).residentTopMip); };
+		for (int32_t frame{ 0 }; frame < 96 && (mipOf(most) > 0 || mipOf(middle) > 0 || mipOf(least) > 0); ++frame)
+		{
+			requestAll();
+			Frame();
+		}
+		ASSERT_EQ(mipOf(most) + mipOf(middle) + mipOf(least), 0u) << "上限なしで全部 mip 0 まで読めるはず";
+		const uint64_t fullBytes{ _streamer->GetStats().residentBytes };
+
+		// 上限を 1 枚の mip 0 ぶん下げる: least の mip 0 だけがすぐ落ちる。most / middle は 1 段も落ちない。
+		char poolText[32]{};
+		std::snprintf(poolText, sizeof(poolText), "%.4f", static_cast<double>(fullBytes - 64ull * rhi::ReservedTileSizeInBytes) / (1024.0 * 1024.0));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolText)));
+		uint32_t dropped{ 0 };
+		for (int32_t frame{ 0 }; frame < 8; ++frame)
+		{
+			requestAll();
+			Frame();
+			dropped += _streamer->GetStats().mipsDroppedLastFrame;
+			EXPECT_EQ(mipOf(most), 0u) << "収めた目標どおりの mip を落とした";
+			EXPECT_EQ(mipOf(middle), 0u) << "収めた目標どおりの mip を落とした";
+		}
+		EXPECT_EQ(mipOf(least), 1u) << "上限を超えたまま待っている";
+		EXPECT_EQ(dropped, 1u);
+		EXPECT_LE(_streamer->GetStats().residentBytes, fullBytes - 64ull * rhi::ReservedTileSizeInBytes);
+		EXPECT_EQ(_streamer->GetStats().budgetLimitedTextures, 1u);
+
+		_streamer->Release(most.texture);
+		_streamer->Release(middle.texture);
+		_streamer->Release(least.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+	}
+
+	// mip 固定の診断(r.Streaming.ForceTopMip)は上限より優先する: 上限がどれだけ小さくても指定の mip まで読み、目標を粗くしない。
+	TEST_F(TextureStreamerTest, ForceTopMipIgnoresThePoolLimit)
+	{
+		test::ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", u8"0.01"));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.ForceTopMip", u8"0"));
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		const TextureStreamer::Created created{ Create(pixels, kSize, kMips) };
+		ASSERT_TRUE(created.texture.IsValid());
+		for (int32_t frame{ 0 }; frame < 96 && _streamer->GetTextureState(created.srvIndex).residentTopMip > 0; ++frame)
+		{
+			Frame(); // 見積もりの要求は出さない(mip は固定)
+		}
+		EXPECT_EQ(_streamer->GetTextureState(created.srvIndex).residentTopMip, 0u) << "上限で読み込みが止まった";
+		Frame();
+		EXPECT_EQ(_streamer->GetTextureState(created.srvIndex).residentTopMip, 0u) << "読んだ後に上限で落とした";
+		const TextureStreamer::Stats stats{ _streamer->GetStats() };
+		EXPECT_EQ(stats.budgetLimitedTextures, 0u);
+		EXPECT_EQ(stats.unsettledTextures, 0u) << "目標に届かないまま(撮影の待ち合わせが終わらない)";
+		_streamer->Release(created.texture);
+		for (uint32_t frame{ 0 }; frame < rhi::MaxFramesInFlight + 2; ++frame)
+		{
+			Frame();
+		}
+	}
+
 	// ストリーミング無効 = 全 mip を求めるポリシー(再設計 段階 5): 別の経路にせず、同じ予約テクスチャ・非同期の読み込みで
 	// 要求なしに全 mip を読み、予算超過でも落とさない。切り替えは既存のテクスチャへ即座に効く(戻すと通常の管理)。
 	TEST_F(TextureStreamerTest, StreamingDisabledIsAllMipsPolicyOnTheSamePath)
@@ -690,7 +1525,8 @@ namespace zen
 		TextureStreamer::Created created{};
 		{
 			const ScopedConsole disabled{ u8"r.Streaming.Enabled 0", u8"r.Streaming.Enabled 1" };
-			const ScopedConsole tinyPool{ u8"r.Streaming.PoolSizeMB 0.01", u8"r.Streaming.PoolSizeMB 0" }; // 予算超過でも落とさない
+			test::ScopedCVars tinyPool{}; // 予算超過でも落とさない
+			ASSERT_TRUE(tinyPool.Set(u8"r.Streaming.PoolSizeMB", u8"0.01"));
 			created = CreateWithSource(*_streamer, pixels, source, kMips, u8"StreamerPolicyTest");
 			ASSERT_TRUE(created.texture.IsValid()) << "無効でも同じ経路(予約テクスチャ)で作る";
 			for (int32_t frame{ 0 }; frame < 64 && _streamer->GetTextureState(created.srvIndex).residentTopMip > 0; ++frame)
@@ -702,7 +1538,9 @@ namespace zen
 			Frame();
 			EXPECT_EQ(_streamer->GetTextureState(created.srvIndex).residentTopMip, 0u) << "予算超過で落とした";
 		}
-		// 有効へ戻す = 通常の管理(要求が無いので落ちていく)。
+		// 有効へ戻す = 通常の管理(要求が無いので落ちていく。キャッシュを残さない設定で見る)。
+		test::ScopedCVars dropCached{};
+		ASSERT_TRUE(dropCached.Set(u8"r.Streaming.DropCachedMips", u8"1"));
 		const ScopedConsole dropNow{ u8"r.Streaming.DropDelayFrames 0", u8"r.Streaming.DropDelayFrames 90" };
 		for (int32_t frame{ 0 }; frame < 8; ++frame)
 		{

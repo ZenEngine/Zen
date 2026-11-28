@@ -420,7 +420,7 @@ namespace zen
 			const TextureStreamer::Created streamed{ _streamer.TryCreate(TextureStreamer::CreateDesc{
 				.width = desc.width, .height = desc.height, .mipCount = desc.mipCount, .format = desc.format,
 				.srgb = desc.srgb, .pixels = desc.pixels, .firstMip = desc.firstMip, .debugName = desc.debugName,
-				.mipSource = desc.mipSource }) };
+				.mipSource = desc.mipSource, .assetId = key.id }) };
 			if (streamed.texture.IsValid())
 			{
 				RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderTextureSystem::Resolve(create streamed)");

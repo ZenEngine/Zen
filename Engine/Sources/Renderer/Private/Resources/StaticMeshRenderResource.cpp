@@ -88,6 +88,23 @@ namespace zen
 		return mesh;
 	}
 
+	void ApplySubMeshEstimateData(SubMesh& subMesh, const size_t index, const size_t subMeshCount,
+		const Span<const float> uvDensity, const Span<const float> uv1Density, const Span<const float> bounds) noexcept
+	{
+		subMesh.uvDensity = index < uvDensity.size() ? uvDensity[index] : 0.0f;
+		subMesh.uv1Density = index < uv1Density.size() ? uv1Density[index] : 0.0f;
+		subMesh.hasBounds = false;
+		if (subMeshCount > 1 && index * 6 + 6 <= bounds.size())
+		{
+			const float* const box{ bounds.data() + index * 6 };
+			if (box[0] <= box[3] && box[1] <= box[4] && box[2] <= box[5]) // min > max = 三角形の無いサブメッシュ
+			{
+				subMesh.bounds = BoxSphereBounds::FromMinMax(Vector3f{ box[0], box[1], box[2] }, Vector3f{ box[3], box[4], box[5] });
+				subMesh.hasBounds = true;
+			}
+		}
+	}
+
 	StaticMeshRenderResource StaticMeshRenderResource::Create(
 		rhi::Device& device, GpuUploadManager& uploads, const RenderMeshData& data, const char8_t* debugName)
 	{
@@ -103,9 +120,10 @@ namespace zen
 		for (size_t index{ 0 }; index < data.subMeshes.size(); ++index)
 		{
 			const StaticMeshSubMesh& sm{ data.subMeshes[index] };
-			// UV 密度は cook 時の並行配列(古い cooked / スキン等で空なら 0 = 不明)。
-			const float uvDensity{ index < data.subMeshUvDensity.size() ? data.subMeshUvDensity[index] : 0.0f };
-			subMeshes.push_back(SubMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot, uvDensity });
+			// UV 密度・箱は cook 時の並行配列(スキン等で空なら不明)。
+			SubMesh subMesh{ sm.indexCount, sm.firstIndex, 0, sm.materialSlot };
+			ApplySubMeshEstimateData(subMesh, index, data.subMeshes.size(), data.subMeshUvDensity, data.subMeshUv1Density, data.subMeshBounds);
+			subMeshes.push_back(subMesh);
 		}
 		// fp32 頂点(32B)を **GPU パックフォーマット(16B + 先頭 32B ヘッダ)**へ量子化
 		// (位置=世界格子 snorm16・法線=oct-snorm16・UV=half。MeshVertexPack.h 参照)。
@@ -285,8 +303,11 @@ namespace zen
 		for (size_t index{ 0 }; index < streaming.fallbackRanges.size(); ++index)
 		{
 			const StaticMeshSubMesh& range{ streaming.fallbackRanges[index] };
-			const float uvDensity{ index < data.subMeshUvDensity.size() ? data.subMeshUvDensity[index] : 0.0f };
-			mesh._subMeshes.push_back(SubMesh{ range.indexCount, range.firstIndex, 0, range.materialSlot, uvDensity });
+			// 密度・箱は元のメッシュ(LOD0)のサブメッシュのもの(フォールバックの範囲は同じ並び)。
+			SubMesh subMesh{ range.indexCount, range.firstIndex, 0, range.materialSlot };
+			ApplySubMeshEstimateData(subMesh, index, streaming.fallbackRanges.size(), data.subMeshUvDensity, data.subMeshUv1Density,
+				data.subMeshBounds);
+			mesh._subMeshes.push_back(subMesh);
 		}
 		// メッシュレット: シェーダはメッシュレット SRV(根ブロック +32)からの相対で読む(レコードの値 = 根ブロック内の位置 − 32)。
 		const uint32_t viewBase{ streaming.root.meshletViewOffset };

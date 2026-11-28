@@ -12,6 +12,7 @@
 #include <ZnCore/Math/Vector3.h>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 
 // ZenShaderCompiler 生成のパス定数ミラー(レイアウトは .g.h の static_assert が保証)。
@@ -29,6 +30,11 @@ namespace zen
 	static CVarInt GCVarDebugViewMeshletId{ u8"r.DebugView.MeshletId", 0,
 		u8"Meshlet ビュー(viewport.viewmode 15)の色にメッシュレット番号 + 1 を 24 bit でそのまま書く(1。計測で画素をクラスタへ帰属させる用。"
 		u8"2 = インスタンス番号 + 1(画素を資産へ帰属させる用。§42)。0 = 未被覆。左上のモード表示は描かない。MeshletCookQuality.md §28)" };
+	static CVarInt GCVarDebugViewStreamingTexture{ u8"r.DebugView.StreamingTexture", 0,
+		u8"TextureStreaming ビュー(viewport.viewmode 39)が見るテクスチャ: マテリアルのストリーミング対象の何枚目か(0..7。既定 0 = 先頭)" };
+	static CVarInt GCVarDebugViewStreamingEncode{ u8"r.DebugView.StreamingEncode", 0,
+		u8"TextureStreaming ビューの色の代わりに、画素ごとの「テクスチャの SRV 番号(R・G)と要る mip(B = 128 + (mip + 4) × 8)」を数値で書く"
+		u8"(1。計測用: スクリーンショットをテクスチャごとに集計する。左上のモード表示は描かない)" };
 	static CVarInt GCVarDebugViewTexelReference{ u8"r.DebugView.TexelReference", 1024,
 		u8"TexelDensity ビューの参照テクスチャ辺長(px)。実寸が読めないマテリアルに適用" };
 
@@ -225,7 +231,8 @@ namespace zen
 				// TextureStreaming(34)も同じ経路(三角形の UV 密度 + スロットごとの先頭テクスチャ + 常駐下限 mip 表)。
 				if ((mode == DebugViewMode::MaterialId || mode == DebugViewMode::ObjectId
 					|| mode == DebugViewMode::TexelDensity || mode == DebugViewMode::ShaderComplexity
-					|| mode == DebugViewMode::TextureStreaming)
+					|| mode == DebugViewMode::TextureStreaming || mode == DebugViewMode::MeshUvDensity
+					|| mode == DebugViewMode::PrimitiveDistance)
 					&& inputs.visBuffer.IsValid())
 				{
 					passData.visBuffer = builder.Read(graph.CreateSRV(inputs.visBuffer));
@@ -253,7 +260,7 @@ namespace zen
 				hzbMip = inputs.hzbMip, meshletInstancesSrv = inputs.meshletInstancesSrv, meshletMeshesSrv = inputs.meshletMeshesSrv,
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
 				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv, swRasterAll = inputs.swRasterAll,
-				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv,
+				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv, meshletSlotUvDensitySrv = inputs.meshletSlotUvDensitySrv,
 				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
 				texelReference = texelReference, terrainWorldData = inputs.terrainWorldData,
 				terrainWorldDataSlot = inputs.terrainWorldDataSlot, width, height](
@@ -264,7 +271,9 @@ namespace zen
 				constants.mode = static_cast<uint32_t>(mode);
 				constants.meshletIdEncode = static_cast<uint32_t>((std::max)(GCVarDebugViewMeshletId.Get(), 0));
 				// 番号の書き出しでは左上のモード表示を描かない(画素の値 = 番号でなくなる)。
-				constants.hideLabel = (GCVarDebugViewLabel.Get() == 0 || constants.meshletIdEncode != 0) ? 1u : 0u;
+				constants.streamingTextureIndex = static_cast<uint32_t>(std::clamp(GCVarDebugViewStreamingTexture.Get(), 0, 7));
+				constants.streamingEncode = GCVarDebugViewStreamingEncode.Get() != 0 ? 1u : 0u;
+				constants.hideLabel = (GCVarDebugViewLabel.Get() == 0 || constants.meshletIdEncode != 0 || constants.streamingEncode != 0) ? 1u : 0u;
 				// 宣言していない入力は 0xFFFFFFFF(未使用)。選択モードが使う index だけが有効になる。
 				constants.albedoIndex = passData.albedo.IsValid() ? registry.GetSrvIndex(passData.albedo) : 0xFFFFFFFFu;
 				constants.normalIndex = passData.normal.IsValid() ? registry.GetSrvIndex(passData.normal) : 0xFFFFFFFFu;
@@ -318,6 +327,15 @@ namespace zen
 				// ---- アセット同定ビュー(29-32)----
 				constants.slotsIndex = meshletSlotsSrv;
 				constants.slotTexturesIndex = meshletSlotTexturesSrv; // TextureStreaming(34)
+				constants.slotUvDensityIndex = meshletSlotUvDensitySrv; // MeshUvDensity(39)/ PrimitiveDistance(40)
+				// TextureStreaming(34)の「要る mip」をハードウェアの mip 選択に合わせるための、マテリアルのサンプラの異方性の上限。
+				// CVar は RenderIntegration にある(名前で引く。無ければ 1 = 異方性なし)。
+				{
+					const ICVar* const anisotropy{ ConsoleRegistry::Get().FindCVar(u8"r.Material.MaxAnisotropy") };
+					const String text{ anisotropy != nullptr ? anisotropy->GetValueString() : String{ u8"1" } };
+					const int32_t value{ std::atoi(reinterpret_cast<const char*>(text.c_str())) };
+					constants.maxAnisotropy = static_cast<uint32_t>(std::clamp(value, 1, 16));
+				}
 				constants.bucketCount = bucketCount;
 				constants.texelDensityReference = texelReference;
 				constants.materialParamsIndex = passData.materialParamsIndex;

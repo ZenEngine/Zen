@@ -16,6 +16,19 @@ namespace ZenEditor.Diagnostics.GpuMemory
     /// <summary>直近に終わったフレームで一時ヒープに置いたテクスチャ(取得 1 回 = 1 件。論理サイズ。同じヒープの中で重なる)。</summary>
     public sealed record GpuMemoryTransientTexture(string Name, int HeapIndex, long OffsetBytes, long SizeBytes);
 
+    /// <summary>
+    /// ストリーミング中のテクスチャ 1 枚(JSON の streaming.textures。版 2 から)。FullBytes = 全 mip を置いた場合、
+    /// ResidentBytes = 今置いている分(どちらもタイル単位)。Demanded = false は「どのビューからも要求が無い」。
+    /// </summary>
+    public sealed record GpuMemoryStreamedTexture(string Name, int Width, int Height, int Mips, string Format,
+        long FullBytes, long ResidentBytes, int ResidentMip, int TailMip, int WantedMip, bool Demanded)
+    {
+        /// <summary>表示用の補足(寸法・形式・常駐 mip・要求 mip・全 mip の量)。</summary>
+        public string Detail =>
+            $"{Width}x{Height} {Format} mip {Mips} / 常駐 mip {ResidentMip}〜(全 mip なら {GpuMemoryFormat.Bytes(FullBytes)})/ "
+            + (Demanded ? $"要求 mip {WantedMip}" : "要求なし");
+    }
+
     /// <summary>ブロック量(実際に作ったヒープ・ブロックの大きさ)。名前はバックエンドに依らない(Docs/Design/GpuMemoryView.md §4)。</summary>
     public sealed record GpuMemoryBlocks(
         long GeneralBlockBytes, long GeneralAllocatedBytes,
@@ -40,6 +53,8 @@ namespace ZenEditor.Diagnostics.GpuMemory
         public required IReadOnlyList<GpuMemoryResource> Buffers { get; init; }
         public required IReadOnlyList<GpuMemoryTransientHeap> TransientHeaps { get; init; }
         public required IReadOnlyList<GpuMemoryTransientTexture> TransientTextures { get; init; }
+        /// <summary>ストリーミング中のテクスチャ(今置いている量の大きい順)。版 1 のダンプには無い = 空。</summary>
+        public required IReadOnlyList<GpuMemoryStreamedTexture> StreamedTextures { get; init; }
 
         /// <summary>用途 id の割当量(無ければ 0)。</summary>
         public long CategoryBytes(string id)
@@ -62,7 +77,10 @@ namespace ZenEditor.Diagnostics.GpuMemory
     public static class GpuMemoryDumpParser
     {
         public const string Format = "zen.gpu-memory";
-        public const int SupportedVersion = 1;
+        /// <summary>読める最新の版。版 2 = streaming.textures(ストリーミング中のテクスチャの一覧)を追加。</summary>
+        public const int SupportedVersion = 2;
+        /// <summary>読める最古の版(保存済みの古いダンプを開けるように残す。版 1 はストリーミングの一覧が無い)。</summary>
+        public const int OldestSupportedVersion = 1;
 
         /// <summary>読む。形式・版が違う、必須の欄が無い・型が違う場合は <see cref="FormatException"/>(JSON の構文誤りは <see cref="JsonException"/>)。</summary>
         public static GpuMemorySnapshot Parse(string json)
@@ -91,9 +109,10 @@ namespace ZenEditor.Diagnostics.GpuMemory
                 throw new FormatException($"GPU メモリのダンプではありません(format = \"{format}\")");
             }
             long version = Long(root, "version");
-            if (version != SupportedVersion)
+            if (version < OldestSupportedVersion || version > SupportedVersion)
             {
-                throw new FormatException($"知らない版のダンプです(version = {version}、対応 = {SupportedVersion})");
+                throw new FormatException(
+                    $"知らない版のダンプです(version = {version}、対応 = {OldestSupportedVersion}〜{SupportedVersion})");
             }
 
             JsonElement os = Required(root, "os");
@@ -137,6 +156,19 @@ namespace ZenEditor.Diagnostics.GpuMemory
                 }
             }
 
+            // 版 2 から: ストリーミング中のテクスチャ(streaming は書き手が省くことがある。あれば textures は必須)。
+            var streamedTextures = new List<GpuMemoryStreamedTexture>();
+            if (version >= 2 && root.TryGetProperty("streaming", out JsonElement streaming))
+            {
+                foreach (JsonElement t in Required(streaming, "textures").EnumerateArray())
+                {
+                    streamedTextures.Add(new GpuMemoryStreamedTexture(String(t, "name"), (int)Long(t, "width"), (int)Long(t, "height"),
+                        (int)Long(t, "mips"), String(t, "format"), Long(t, "fullBytes"), Long(t, "residentBytes"),
+                        (int)Long(t, "residentMip"), (int)Long(t, "tailMip"), (int)Long(t, "wantedMip"),
+                        Required(t, "demanded").GetBoolean()));
+                }
+            }
+
             return new GpuMemorySnapshot
             {
                 CapturedAt = String(root, "capturedAt"),
@@ -157,6 +189,7 @@ namespace ZenEditor.Diagnostics.GpuMemory
                 Buffers = buffers,
                 TransientHeaps = heaps,
                 TransientTextures = transientTextures,
+                StreamedTextures = streamedTextures,
             };
         }
 

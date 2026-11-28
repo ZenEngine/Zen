@@ -54,7 +54,7 @@ Gltf2Asset がシーンの既知の差として報告する(2026-10-02。それ�
 ## 4. 取り込み操作 `level.import-scene`(Headless)
 
 ```
-zen --project Samples/Sandbox/Sandbox.znproj level import-scene <SourceFile> <Folder> [--name PL_X] [--replace] [--meters-per-unit S] [--no-environment]
+zen --project Samples/Sandbox/Sandbox.znproj level import-scene <SourceFile> <Folder> [--name PL_X] [--replace] [--meters-per-unit S] [--no-environment] [--mesh-names-from-mesh]
 ```
 
 手順(順序が契約):
@@ -72,6 +72,11 @@ zen --project Samples/Sandbox/Sandbox.znproj level import-scene <SourceFile> <Fo
    戻り値は**親 → 子の順の作成リスト**(エンティティ・親 id・子の位置。エンティティは子を持たない)。エディタはこれを 1 件ずつ
    `CreateEntity` 変更として適用する(SceneSync は Created 1 件につき対象 1 体だけを Spawn するので、子付きの部分木を 1 回で入れると
    子がランタイムへ届かない)。操作は同じリストから木を組んでレベルに入れる。
+   **メッシュ資産の名前**: 既定は「そのメッシュ(ジオメトリ)を最初に使ったノードの名前」(インポータが一意にしてある。DCC ツール由来の
+   ソースはメッシュ名が自動名のことが多い)。`--mesh-names-from-mesh`(取り込みオプション `SceneImportOptions.MeshAssetNames = MeshName`)で
+   「ソースのメッシュの名前」にする(マニフェストのノードの `meshName`。無ければノードの名前。同名の別ジオメトリには `_2`, `_3` …。
+   `SceneMeshAssetNames`)。同じメッシュを多数のノードが使うシーン(UE からの書き出しなど)は、これを付けないと資産が配置物の名前になる。
+   オプションは取り込みの記録に残るので、再取り込みは同じ名前の付け方になる(同じソースを `--mesh-names-from-mesh` 無しで取り込み直しても、記録された設定 = メッシュの名前のまま。操作のフラグは「メッシュの名前にする」だけで、ノードの名前へ戻すフラグは無い)。`meshName` を書くのは glTF のインポータだけ(FBX は未対応 = ノードの名前)。
 4. 環境: 標準の環境エンティティ(§4.1)を足す。`--meters-per-unit S` は glTF の単位変換(極小モデル用。cook 前の幾何に掛ける。§6.2)。
    名前(レベル・生成物フォルダ)は ContentDatabase の正規化規則で先に決め、`--name` が正規化で変わる名前なら拒否する。
 5. 保存: `LevelAsset` を作り **`BindSchema(EntityFactory.Registry)` してから** `AssetSerializer.Write(asset, id)` →

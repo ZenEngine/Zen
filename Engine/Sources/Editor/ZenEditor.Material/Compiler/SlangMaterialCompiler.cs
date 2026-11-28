@@ -34,7 +34,72 @@ namespace ZenEditor.Material.Compiler
         MaterialTextureKind Kind = MaterialTextureKind.Color,
         Model.Nodes.TextureSamplerOverride SamplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
         Model.Nodes.TextureFilterOverride SamplerFilter = Model.Nodes.TextureFilterOverride.Inherit,
-        MaterialTextureDimension Dimension = MaterialTextureDimension.Texture2D);
+        MaterialTextureDimension Dimension = MaterialTextureDimension.Texture2D,
+        byte UvSetMask = 0);
+
+    /// <summary>
+    /// テクスチャを読む UV の出どころ(ビットの和。wire 値。C++ <c>kMaterialTextureUvSet*</c> / <c>MaterialProductTexture::uvSetMask</c> と一致)。
+    /// テクスチャストリーミングの見積もりが、メッシュの UV0 / UV1 のどちらの密度を使うかをこれで決める。
+    /// </summary>
+    public static class MaterialTextureUvSet
+    {
+        public const byte Uv0 = 1;
+        public const byte Uv1 = 2;
+        /// <summary>メッシュの UV から作っていない座標(ワールド位置など)。密度は分からない。</summary>
+        public const byte Other = 4;
+
+        /// <summary>UV の式が参照するメッシュの UV を集める。TexCoord が 1 つも無ければ <see cref="Other"/>。</summary>
+        public static byte Analyze(MaterialExpr uv)
+        {
+            byte mask = 0;
+            var visited = new HashSet<MaterialExpr>(ReferenceEqualityComparer.Instance);
+            var stack = new Stack<MaterialExpr>();
+            stack.Push(uv);
+            while (stack.Count > 0)
+            {
+                MaterialExpr expr = stack.Pop();
+                if (!visited.Add(expr))
+                {
+                    continue;
+                }
+                switch (expr)
+                {
+                    case TexCoordExpr texCoord:
+                        mask |= texCoord.Index == 0 ? Uv0 : Uv1;
+                        break;
+                    case BinaryExpr binary:
+                        stack.Push(binary.Left);
+                        stack.Push(binary.Right);
+                        break;
+                    case CallExpr call:
+                        foreach (MaterialExpr arg in call.Args) { stack.Push(arg); }
+                        break;
+                    case CustomExpr custom:
+                        foreach (MaterialExpr arg in custom.Args) { stack.Push(arg); }
+                        break;
+                    case ConvertExpr convert:
+                        stack.Push(convert.Operand);
+                        break;
+                    case SwizzleExpr swizzle:
+                        stack.Push(swizzle.Operand);
+                        break;
+                    case ObjectTransformExpr transform:
+                        stack.Push(transform.Operand);
+                        break;
+                    case ConditionalExpr conditional:
+                        stack.Push(conditional.Left);
+                        stack.Push(conditional.Right);
+                        stack.Push(conditional.WhenTrue);
+                        stack.Push(conditional.WhenFalse);
+                        break;
+                    case TextureSampleExpr sample:
+                        stack.Push(sample.Uv); // 別のテクスチャで UV をずらす形: そのテクスチャの UV も出どころに数える
+                        break;
+                }
+            }
+            return mask != 0 ? mask : Other;
+        }
+    }
 
     /// <summary>
     /// product のテクスチャ欄の次元(wire 値。C++ <c>MaterialTextureDimension</c> / <c>MaterialProductTexture::dimension</c> と一致)。
@@ -343,7 +408,7 @@ namespace ZenEditor.Material.Compiler
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
                 Parameters = new List<MaterialParameter>(_params),
-                Textures = new List<MaterialTextureBinding>(_textures),
+                Textures = _textures.ConvertAll(t => t with { UvSetMask = _textureUvMask.GetValueOrDefault(t.Id) }),
                 Collections = new List<MaterialCollectionBinding>(_collections),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
                 // レイトレースは生成 PS を実行できないので、ベースカラーとマスクの式の形を解析して所在だけを記録する。
@@ -508,6 +573,8 @@ namespace ZenEditor.Material.Compiler
         // テクスチャバインディング(=GeneratedMaterialParams の uint フィールド)。同一 Guid は 1 フィールドへ集約。
         private readonly List<MaterialTextureBinding> _textures = new();
         private readonly Dictionary<Guid, MaterialTextureBinding> _textureById = new();
+        // テクスチャ(Guid)ごとの「読む UV の出どころ」の和。同じテクスチャを複数の UV で読めば全部が立つ(MaterialTextureUvSet)。
+        private readonly Dictionary<Guid, byte> _textureUvMask = new();
         private readonly HashSet<Guid> _normalTextureIds = new(); // Auto の役割推定: Output.Normal へ届くサンプル
         private readonly List<MaterialCollectionBinding> _collections = new();
         private readonly Dictionary<(AssetId, string), MaterialCollectionBinding> _collectionByKey = new();
@@ -582,6 +649,7 @@ namespace ZenEditor.Material.Compiler
             _collections.Clear();
             _collectionByKey.Clear();
             _textureById.Clear();
+            _textureUvMask.Clear();
             _paramSource.Clear();
             _customFunctions.Clear();
             _customNames.Clear();
@@ -1236,6 +1304,7 @@ namespace ZenEditor.Material.Compiler
         private string ResolveTexture(TextureSampleExpr t)
         {
             MaterialTextureDimension dimension = t.IsCube ? MaterialTextureDimension.Cube : MaterialTextureDimension.Texture2D;
+            _textureUvMask[t.Id] = (byte)(_textureUvMask.GetValueOrDefault(t.Id) | MaterialTextureUvSet.Analyze(t.Uv));
             if (_textureById.TryGetValue(t.Id, out MaterialTextureBinding? existing))
             {
                 if (existing.Dimension != dimension)

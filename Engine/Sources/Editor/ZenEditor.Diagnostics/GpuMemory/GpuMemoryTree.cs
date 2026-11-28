@@ -145,8 +145,23 @@ namespace ZenEditor.Diagnostics.GpuMemory
             }
             root.Add(transient);
 
-            root.Add(new GpuMemoryNode("ストリーミングのタイル", snapshot.Blocks.TileHeapBytes, GpuMemoryNodeKind.StreamingTiles,
-                $"タイルヒープ {snapshot.Blocks.TileHeapCount} 個(予約テクスチャのマップ中のタイルの置き場)"));
+            // ストリーミングのタイルヒープ: 一覧があれば(版 2)テクスチャごとの「今置いている量」に分け、残りを空きとして出す
+            // (合計 = タイルヒープの大きさ。全 mip の量・常駐 mip・要求 mip は補足に出す)。一覧が無ければ 1 つの矩形。
+            string tileDetail = $"タイルヒープ {snapshot.Blocks.TileHeapCount} 個(予約テクスチャのマップ中のタイルの置き場)";
+            if (snapshot.StreamedTextures.Count == 0)
+            {
+                root.Add(new GpuMemoryNode("ストリーミングのタイル", snapshot.Blocks.TileHeapBytes, GpuMemoryNodeKind.StreamingTiles, tileDetail));
+            }
+            else
+            {
+                GpuMemoryNode tiles = ResourceGroup("ストリーミングのタイル", GpuMemoryNodeKind.StreamingTiles,
+                    snapshot.StreamedTextures.Select(t => new GpuMemoryResource(t.Name, "streamedTexture", t.ResidentBytes, t.Detail)),
+                    otherThreshold, tileDetail);
+                tiles.Add(new GpuMemoryNode("タイルヒープの空き",
+                    snapshot.Blocks.TileHeapBytes - snapshot.StreamedTextures.Sum(t => t.ResidentBytes), GpuMemoryNodeKind.FreeInBlocks,
+                    "確保済みのタイルヒープのうち、どのテクスチャにもマップしていない分(端数・GPU の使用終了を待つ解放待ち)"));
+                root.Add(tiles);
+            }
 
             // ブロック内の空き(割当量とブロック量の差)。Upload/Readback はリング等の個別に出ない分も含む。
             var free = new GpuMemoryNode("ブロック内の空き", 0, GpuMemoryNodeKind.Group);
@@ -166,9 +181,9 @@ namespace ZenEditor.Diagnostics.GpuMemory
         }
 
         private static GpuMemoryNode ResourceGroup(string name, GpuMemoryNodeKind kind, IEnumerable<GpuMemoryResource> resources,
-            long otherThreshold)
+            long otherThreshold, string detail = "")
         {
-            var group = new GpuMemoryNode(name, 0, GpuMemoryNodeKind.Group);
+            var group = new GpuMemoryNode(name, 0, GpuMemoryNodeKind.Group, detail);
             var other = new List<GpuMemoryResource>();
             foreach (GpuMemoryResource resource in resources.OrderByDescending(r => r.SizeBytes))
             {

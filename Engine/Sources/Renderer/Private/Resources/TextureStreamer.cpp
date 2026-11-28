@@ -10,6 +10,7 @@
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Hal/Platform.h> // ZEN_NOINLINE
+#include <ZnCore/Math/Frustum.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Profiling/Profiler.h>
 #include <ZnCore/Tasks/TaskSystem.h>
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <queue>
 
 namespace zen
 {
@@ -33,12 +35,24 @@ namespace zen
 		CVarFloat GCVarStreamingMipBias(u8"r.Streaming.MipBias", -0.5f,
 			u8"要求 mip の補正(負 = 細かい側へ)。-0.5 = 端数を四捨五入で細かい側へ(cook 時の UV 密度とバウンズの"
 			u8"最近点までの距離で見積もるので、1 段の揺れだけを吸収する)");
+		CVarFloat GCVarStreamingHiddenScale(u8"r.Streaming.HiddenScale", 0.5f,
+			u8"視錐台の外にあるインスタンスの要求に掛ける倍率(画面上の大きさ)。0.5 = 1 段粗く要求する(振り向いたときに備える先読み)。"
+			u8"1 = 見えているかを見ない。0 にはしない(要求が無くなり、振り向いた瞬間に最小の mip が写る)。下限 0.0625(4 段)");
+		CVarBool GCVarStreamingTrackRequesters(u8"r.Streaming.TrackRequesters", false,
+			u8"診断: テクスチャごとに、一番細かい要求を出したインスタンス(メッシュ・距離・UV 密度・視錐台の内外)を記録して "
+			u8"gpu.memdump の textures[].requester に出す。見積もりをもう 1 回逐次で回すので、調べるときだけ 1 にする");
 		CVarInt GCVarStreamingDropDelayFrames(u8"r.Streaming.DropDelayFrames", 90,
-			u8"要求が常駐より粗い状態がこのフレーム数続いたら mip を 1 段ずつ落とす(振り向き等での出し入れを防ぐ)");
+			u8"要求が常駐より粗い状態がこのフレーム数続いたら mip を 1 段ずつ落とす(振り向き等での出し入れを防ぐ)。"
+			u8"プール上限があり r.Streaming.DropCachedMips が 0 の間は使わない(場所が要るまで落とさない)");
+		CVarBool GCVarStreamingDropCachedMips(u8"r.Streaming.DropCachedMips", false,
+			u8"0(既定)= 要らなくなった mip を、プール上限(r.Streaming.PoolSizeMB)に空きがある間は落とさずに残す(キャッシュ。"
+			u8"振り向き・行き来で読み直さない)。場所が要るときに、要らなくなってから長いものから落とす。OS の VRAM 予算を超えたら残さない。"
+			u8"1 = 残さない(r.Streaming.DropDelayFrames 後に落とす)= 常駐が「今要る量」になる。見積もりの精度を測るとき・比較用");
 		CVarFloat GCVarStreamingMaxUploadMB(u8"r.Streaming.MaxUploadMBPerFrame", 32.0f,
 			u8"1 フレームに読み込む mip の合計上限[MB]");
-		CVarFloat GCVarStreamingPoolSizeMB(u8"r.Streaming.PoolSizeMB", 0.0f,
-			u8"ストリーミングで常駐させるタイルの上限[MB](0 = 上限なし。OS の VRAM 予算超過時は別途落とす)");
+		CVarFloat GCVarStreamingPoolSizeMB(u8"r.Streaming.PoolSizeMB", 1000.0f,
+			u8"ストリーミングで常駐させるタイルの上限[MB](固定の予算。VRAM の量では変えない)。要求の合計が上限を超えたら、削って得られる量が"
+			u8"大きく失う細かさが小さいものから目標 mip を粗くして収める(常駐要求が守る mip は粗くしない)。0 = 上限なし(OS の VRAM 予算にだけ従う)");
 		CVarInt GCVarStreamingForceTopMip(u8"r.Streaming.ForceTopMip", -1,
 			u8"診断: 全テクスチャの要求をこの mip に固定する(-1 = 無効。0 = 全部最高解像度)");
 		// 統計(既定 0): N フレームごとに 1 行(N = 1 で毎フレーム)。予算超過・常駐 / 追い出し待ち / 転送中の量・読み込み / 落とす / 戻すの数・
@@ -67,15 +81,38 @@ namespace zen
 			float pixelsPerUnitAtUnitDistance{ 0.0f }; // 画面上の 1 ワールド単位 = 距離 1 のとき何ピクセルか
 			bool orthographic{ false };
 			Vector3f camera{};
+			// 視錐台の外のインスタンスに掛ける倍率(r.Streaming.HiddenScale)。1 以上なら視錐台を見ない(frustum は使わない)。
+			float hiddenScale{ 1.0f };
+			Frustum frustum{};
 		};
 
 		[[nodiscard]] ZEN_NOINLINE ViewEstimate MakeViewEstimate(const RenderView& view) noexcept
 		{
 			// 画面上の 1 ワールド単位 = 距離 1 のとき何ピクセルか(透視は ÷距離。正射影は距離によらない)。
+			// 視錐台はジッタ無しの行列から(TAA のジッタで境界のインスタンスがフレームごとに出入りしないように)。
 			return ViewEstimate{
 				.pixelsPerUnitAtUnitDistance = 0.5f * static_cast<float>(view.OutputHeight()) * ProjectionScaleY(view.ViewToClip()),
 				.orthographic = view.IsOrthographic(),
-				.camera = view.CameraPosition() };
+				.camera = view.CameraPosition(),
+				.hiddenScale = std::clamp(GCVarStreamingHiddenScale.Get(), 0.0625f, 1.0f),
+				.frustum = Frustum::FromViewProjection<DepthConvention::Reversed>(view.UnjitteredViewProj()) };
+		}
+
+		/**
+		* インスタンスの箱(ローカルの箱を行列で置いたもの)が視錐台に掛かるか。ワールドの軸平行の箱へ広げて判定する(保守的 =
+		* 掛かっていないのに「見えている」と答えることはあるが、逆は無い)。遮蔽(他の物の裏)は見ない。
+		*/
+		[[nodiscard]] bool IntersectsFrustum(const Frustum& frustum, const BoxSphereBounds& localBounds, const Matrix44f& localToWorld) noexcept
+		{
+			const Vector4f center4{ localToWorld * Vector4f{ localBounds.center.GetX(), localBounds.center.GetY(), localBounds.center.GetZ(), 1.0f } };
+			Vector3f halfExtent{ Vector3f::Zero };
+			for (int32_t axis{ 0 }; axis < 3; ++axis)
+			{
+				const Vector4f column{ localToWorld.GetColumn(axis) };
+				const float extent{ localBounds.boxHalfExtent[axis] };
+				halfExtent += Vector3f{ Math::Abs(column.GetX()), Math::Abs(column.GetY()), Math::Abs(column.GetZ()) } * extent;
+			}
+			return frustum.Intersects(Vector3f{ center4.GetX(), center4.GetY(), center4.GetZ() }, halfExtent);
 		}
 
 		/** インスタンスごとの値(サブメッシュの ppu の材料)。 */
@@ -84,36 +121,50 @@ namespace zen
 			float pixelsPerWorldUnit{ 0.0f };
 			float maxScale{ 0.0f };
 			float fallbackPixelsPerUvUnit{ 0.0f };
+			float distance{ 0.0f };   // 診断用(箱までの距離。下限を掛けた後)
+			bool inFrustum{ true };   // 診断用
+			bool occluded{ false };   // 入力: インスタンスが GPU のカリングで描かれなかった(視錐台の外と同じ倍率で粗くする)
 		};
 
-		/** インスタンスの距離から画面上の大きさを出す。false = 要求しない(メッシュ無し・大きさ 0)。 */
-		[[nodiscard]] ZEN_NOINLINE bool EstimateInstance(const ViewEstimate& view, const MeshInstance& instance, InstanceEstimate& out) noexcept
+		/** occludedInstanceBits(bit = MeshHandle の index)でインスタンスが「描かれなかった」になっているか。範囲外・空 = いいえ。 */
+		[[nodiscard]] bool IsInstanceOccluded(const Span<const uint64_t> bits, const uint32_t instanceIndex) noexcept
 		{
-			if (instance.mesh == nullptr)
-			{
-				return false;
-			}
-			// インスタンスのワールド球(メッシュの AABB を行列で運ぶ。半径は最大スケールで膨らませる)。
-			const Vector3f boundsMin{ instance.mesh->BoundsMin() };
-			const Vector3f boundsMax{ instance.mesh->BoundsMax() };
-			const Vector3f localCenter{ (boundsMin + boundsMax) * 0.5f };
-			const float localRadius{ ((boundsMax - boundsMin) * 0.5f).Length() };
-			const Vector4f worldCenter4{ instance.transform * Vector4f{ localCenter.GetX(), localCenter.GetY(), localCenter.GetZ(), 1.0f } };
-			const Vector3f worldCenter{ worldCenter4.GetX(), worldCenter4.GetY(), worldCenter4.GetZ() };
-			float maxScale{ 0.0f };
-			for (int32_t column{ 0 }; column < 3; ++column)
-			{
-				const Vector4f axis{ instance.transform.GetColumn(column) };
-				maxScale = (std::max)(maxScale, Vector3f{ axis.GetX(), axis.GetY(), axis.GetZ() }.Length());
-			}
-			const float radius{ localRadius * maxScale };
+			const size_t word{ instanceIndex >> 6 };
+			return word < bits.size() && (bits[word] & (1ull << (instanceIndex & 63u))) != 0;
+		}
+
+		/**
+		* 箱 1 つ(インスタンス全体か、サブメッシュ 1 つ)の距離から画面上の大きさを出す。false = 要求しない(大きさ 0)。
+		* bounds はメッシュのローカルの箱、maxScale はインスタンスの最大の拡大率。
+		*/
+		[[nodiscard]] ZEN_NOINLINE bool EstimateBox(const ViewEstimate& view, const BoxSphereBounds& bounds, const Matrix44f& transform,
+			const float maxScale, const bool occluded, InstanceEstimate& out) noexcept
+		{
+			const float radius{ bounds.sphereRadius * maxScale };
 			if (radius <= 0.0f)
 			{
 				return false;
 			}
-			// 最も近い点までの距離(内側にいれば極近 = 最高解像度を要求)。
-			const float distance{ (std::max)((worldCenter - view.camera).Length() - radius, 0.05f) };
+			// 最も近い点までの距離(内側にいれば極近 = 最高解像度を要求)。**箱**(メッシュのローカルの箱をインスタンスの行列で置いたもの)で
+			// 測る: 球(中心までの距離 − 半径)だと、壁・床・建物のような細長いメッシュはカメラが球の内側に入り、離れていても最高解像度を
+			// 要求し続ける(2026-11-28 の Venice の実測で、近い面でも 1〜2 段の過剰の一因)。
+			const float distance{ (std::max)(DistanceToOrientedBox(bounds, transform, view.camera), 0.05f) };
 			out.pixelsPerWorldUnit = view.orthographic ? view.pixelsPerUnitAtUnitDistance : view.pixelsPerUnitAtUnitDistance / distance;
+			// 視錐台の外は切り捨てず、粗く要求する(既定 0.5 倍 = 1 段)。振り向いた直後に写るのは「1 段粗い」までで、そこから 1 段だけ
+			// 読めば追いつく。外のインスタンスも映り込み(反射・影のアルファ)では読まれるので、要求を 0 にはしない。
+			// 複数のビューはテクスチャごとに最大を取るので、どれか 1 つのビューで見えていれば細かい側が残る。
+			out.distance = distance;
+			out.inFrustum = true;
+			out.occluded = occluded;
+			if (view.hiddenScale < 1.0f)
+			{
+				// 視錐台の外と、視錐台の内側で遮蔽されている(GPU のカリングで描かれなかった)は同じ扱い(倍率は 1 回だけ)。
+				out.inFrustum = IntersectsFrustum(view.frustum, bounds, transform);
+				if (!out.inFrustum || occluded)
+				{
+					out.pixelsPerWorldUnit *= view.hiddenScale;
+				}
+			}
 			out.maxScale = maxScale;
 			// UV 密度が不明なときの近似: UV の 1 単位がメッシュ全体(直径)に広がると仮定する。タイリング(UV > 1)なら
 			// 実際より細かい mip を要求する側(= 安全側)に倒れ、アトラス(UV の一部だけ)は粗く見積もりうる(MipBias で補う)。
@@ -121,16 +172,86 @@ namespace zen
 			return true;
 		}
 
-		/**
-		* サブメッシュの「画面上の UV 1 単位のピクセル数」。cook 時の UV 密度(物体空間 1 単位あたりの UV 単位)があれば
-		* 「UV 1 単位 = 1/密度 物体単位 = maxScale/密度 ワールド単位」で画面上の大きさが決まる(非一様スケールは最大軸で見る =
-		* 細かい側へ倒す)。マテリアル内の UV の倍率(タイリング係数)はまだ見ない。
-		*/
-		[[nodiscard]] ZEN_NOINLINE float SubMeshPixelsPerUv(const InstanceEstimate& instance, const SubMesh& subMesh) noexcept
+		/** インスタンス全体(メッシュの箱)の見積もり。false = 要求しない(メッシュ無し・大きさ 0)。 */
+		[[nodiscard]] ZEN_NOINLINE bool EstimateInstance(const ViewEstimate& view, const MeshInstance& instance, const bool occluded,
+			InstanceEstimate& out) noexcept
 		{
-			return subMesh.uvDensity > 0.0f
-				? instance.pixelsPerWorldUnit * instance.maxScale / subMesh.uvDensity
-				: instance.fallbackPixelsPerUvUnit;
+			if (instance.mesh == nullptr)
+			{
+				return false;
+			}
+			float maxScale{ 0.0f };
+			for (int32_t column{ 0 }; column < 3; ++column)
+			{
+				const Vector4f axis{ instance.transform.GetColumn(column) };
+				maxScale = (std::max)(maxScale, Vector3f{ axis.GetX(), axis.GetY(), axis.GetZ() }.Length());
+			}
+			return EstimateBox(view, instance.mesh->Bounds(), instance.transform, maxScale, occluded, out);
+		}
+
+		/** テクスチャを読む UV の出どころ(MaterialProductTexture::uvSetMask)→ SubMeshEstimate::pixelsPerUvUnit の番号。 */
+		inline constexpr uint32_t kUvClassUv0{ 0 };
+		inline constexpr uint32_t kUvClassUv1{ 1 };
+		inline constexpr uint32_t kUvClassAny{ 2 }; // 両方 / メッシュの UV でない / 不明 = 両方を満たす側(密度の低い方)
+		inline constexpr uint32_t kUvClassCount{ 3 };
+		[[nodiscard]] constexpr uint32_t UvClassOf(const uint8_t uvSetMask) noexcept
+		{
+			return uvSetMask == 1u ? kUvClassUv0 : (uvSetMask == 2u ? kUvClassUv1 : kUvClassAny);
+		}
+
+		/** サブメッシュ 1 つの見積もり(テクスチャを読む UV ごとの「画面上の UV 1 単位のピクセル数」)。 */
+		struct SubMeshEstimate final
+		{
+			float pixelsPerUvUnit[kUvClassCount]{};
+			float density[kUvClassCount]{}; // 診断用(使った密度。0 = 不明 = 直径の近似)
+			float distance{ 0.0f };         // 診断用
+			bool inFrustum{ true };         // 診断用
+			bool occluded{ false };         // 診断用
+		};
+
+		/**
+		* 「画面上の UV 1 単位のピクセル数」。cook 時の UV 密度(物体空間 1 単位あたりの UV 単位)があれば
+		* 「UV 1 単位 = 1/密度 物体単位 = maxScale/密度 ワールド単位」で画面上の大きさが決まる(非一様スケールは最大軸で見る =
+		* 細かい側へ倒す)。密度が不明(0)なら直径の近似。マテリアル内の UV の倍率(タイリング係数)はまだ見ない。
+		*/
+		[[nodiscard]] ZEN_NOINLINE float PixelsPerUvForDensity(const InstanceEstimate& box, const float density) noexcept
+		{
+			return density > 0.0f ? box.pixelsPerWorldUnit * box.maxScale / density : box.fallbackPixelsPerUvUnit;
+		}
+
+		/**
+		* サブメッシュの見積もり。距離と視錐台は、サブメッシュが自分の箱を持てばその箱で、無ければインスタンス全体の箱で取る
+		* (大きなメッシュの近い端に、遠い部分のテクスチャが引っ張られない)。密度はテクスチャを読む UV ごと: UV0 だけで読むテクスチャは
+		* UV0 の密度、UV1 だけなら UV1 の密度(メッシュに無ければ UV0)、それ以外は低い方。false = 要求しない(箱の大きさ 0)。
+		*/
+		[[nodiscard]] ZEN_NOINLINE bool EstimateSubMesh(const ViewEstimate& view, const MeshInstance& instance, const InstanceEstimate& whole,
+			const SubMesh& subMesh, SubMeshEstimate& out) noexcept
+		{
+			InstanceEstimate own{};
+			const InstanceEstimate* box{ &whole };
+			if (subMesh.hasBounds)
+			{
+				if (!EstimateBox(view, subMesh.bounds, instance.transform, whole.maxScale, whole.occluded, own))
+				{
+					return false;
+				}
+				box = &own;
+			}
+			const float uv0{ subMesh.uvDensity };
+			const float uv1{ subMesh.uv1Density };
+			// 両方が正 → 低い方。片方だけ正 → その値。両方 0 → 0(不明)。0 は「不明」なので正の値を上書きしない。
+			const float any{ uv0 > 0.0f && uv1 > 0.0f ? (std::min)(uv0, uv1) : (uv0 > 0.0f ? uv0 : uv1) };
+			out.density[kUvClassUv0] = uv0 > 0.0f ? uv0 : any;
+			out.density[kUvClassUv1] = uv1 > 0.0f ? uv1 : any;
+			out.density[kUvClassAny] = any;
+			for (uint32_t uvClass{ 0 }; uvClass < kUvClassCount; ++uvClass)
+			{
+				out.pixelsPerUvUnit[uvClass] = PixelsPerUvForDensity(*box, out.density[uvClass]);
+			}
+			out.distance = box->distance;
+			out.inFrustum = box->inFrustum;
+			out.occluded = whole.occluded;
+			return true;
 		}
 
 		/**
@@ -148,6 +269,16 @@ namespace zen
 		{
 			return (std::bit_cast<uint32_t>(value) & 0x7FFFFFFFu) > 0x7F800000u;
 		}
+
+		/** 有限か(NaN でも無限大でもない。同じ理由でビットで見る)。 */
+		[[nodiscard]] bool IsFiniteBits(const float value) noexcept
+		{
+			return (std::bit_cast<uint32_t>(value) & 0x7F800000u) != 0x7F800000u;
+		}
+
+		// プール上限で読めないものがあるとき、目標より細かい常駐を追い出しの遅延より早く落としてよい最短の待ち[フレーム]。
+		// 1 フレームだけ境をまたいだものを落とさない(常駐が上限を超えているときは待たない)。
+		constexpr uint32_t kPoolPressureMinWaitFrames{ 8 };
 	}
 
 	bool TextureStreamer::IsEnabled() noexcept
@@ -268,6 +399,11 @@ namespace zen
 
 		entry.texture = texture;
 		entry.srvIndex = _device.GetSrvIndex(texture);
+		if (desc.debugName != nullptr)
+		{
+			entry.name = String{ desc.debugName };
+		}
+		entry.assetId = desc.assetId;
 		entry.width = desc.width;
 		entry.height = desc.height;
 		entry.format = desc.format;
@@ -431,15 +567,14 @@ namespace zen
 		{
 			tailBytes += static_cast<uint64_t>(entry.tailTiles.TileCount()) * rhi::ReservedTileSizeInBytes;
 		}
+		// プール上限(指定があれば)と OS の予算の、小さい方。上限を指定しても OS の状態は見る(VRAM の少ない機種で、
+		// 上限いっぱいまで受け入れて OS の予算を超えたままにしない)。
 		const uint64_t poolCap{ static_cast<uint64_t>((std::max)(GCVarStreamingPoolSizeMB.Get(), 0.0f) * 1024.0f * 1024.0f) };
-		if (poolCap > 0)
-		{
-			return poolCap > tailBytes ? poolCap - tailBytes : 0;
-		}
+		const uint64_t poolBudget{ poolCap == 0 ? UINT64_MAX : (poolCap > tailBytes ? poolCap - tailBytes : 0) };
 		const rhi::VideoMemoryStatus& memory{ _device.GetVideoMemoryStatus() };
 		if (!memory.IsKnown())
 		{
-			return UINT64_MAX;
+			return poolBudget;
 		}
 		// ストリーミング以外の使用量 = プロセスの使用量 − タイルヒープ(タイルヒープはストリーマが出し入れする分)。
 		uint64_t tileHeapBytes{ 0 };
@@ -451,7 +586,8 @@ namespace zen
 			}
 		}
 		const uint64_t others{ memory.usageBytes > tileHeapBytes ? memory.usageBytes - tileHeapBytes : 0 };
-		return memory.budgetBytes > others + tailBytes ? memory.budgetBytes - others - tailBytes : 0;
+		const uint64_t osBudget{ memory.budgetBytes > others + tailBytes ? memory.budgetBytes - others - tailBytes : 0 };
+		return (std::min)(poolBudget, osBudget);
 	}
 
 	TextureResidencyRequest TextureStreamer::RequestResidency(const uint32_t srvIndex, const uint8_t finestMip)
@@ -703,21 +839,109 @@ namespace zen
 		}
 		Entry& entry{ it->second };
 		entry.requestedTop = (std::min)(entry.requestedTop, MipForScreenSize(entry, pixelsPerUvUnit));
+		// NaN は入れない(/fp:fast では比較の向きに頼れないのでビットで見る。並列の経路と同じ扱い)。
+		if (!IsNanBits(pixelsPerUvUnit) && pixelsPerUvUnit > entry.requestedPpu)
+		{
+			entry.requestedPpu = pixelsPerUvUnit;
+		}
 	}
 
-	void TextureStreamer::AccumulateView(const RenderView& view, const MeshFeature& meshes)
+	void TextureStreamer::AccumulateView(const RenderView& view, const MeshFeature& meshes, const Span<const uint64_t> occludedInstanceBits)
 	{
 		ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::StreamAccumulate, "TextureStreamer::AccumulateView");
+		{
+			// 診断: 見積もりに使ったビュー(呼び出しはビューごとに逐次 = 所有スレッド。下の早期 return より前に積む)。
+			const Vector3f camera{ view.CameraPosition() };
+			_viewsThisFrame.push_back(ViewInfo{ .width = view.Width(), .height = view.Height(),
+				.outputWidth = view.OutputWidth(), .outputHeight = view.OutputHeight(),
+				.cameraX = camera.GetX(), .cameraY = camera.GetY(), .cameraZ = camera.GetZ(),
+				.projectionScaleY = view.ProjectionScaleY(), .orthographic = view.IsOrthographic() });
+		}
+		if (GCVarStreamingTrackRequesters.Get())
+		{
+			TrackRequesters(view, meshes, occludedInstanceBits);
+		}
 		if (GCVarStreamingEstimateMode.Get() != 0)
 		{
-			AccumulateViewDense(view, meshes);
+			AccumulateViewDense(view, meshes, occludedInstanceBits);
 			return;
 		}
 		// 従来の逐次(比較・計測用): 要求ごとに表を引いて mip を求め、最小を取る。
-		ForEachViewTexture(view, meshes, [this](const uint32_t srv, const float pixelsPerUvUnit) { RequestByScreenSize(srv, pixelsPerUvUnit); });
+		ForEachViewTexture(view, meshes, occludedInstanceBits,
+			[this](const uint32_t srv, const float pixelsPerUvUnit) { RequestByScreenSize(srv, pixelsPerUvUnit); });
 	}
 
-	void TextureStreamer::AccumulateViewDense(const RenderView& view, const MeshFeature& meshes)
+	// 診断: 見積もりと同じ式(EstimateInstance / SubMeshPixelsPerUv)をもう 1 回逐次で回し、テクスチャごとに一番大きい要求の出どころを残す。
+	void TextureStreamer::TrackRequesters(const RenderView& view, const MeshFeature& meshes, const Span<const uint64_t> occludedInstanceBits)
+	{
+		if (_entries.empty() || view.Height() == 0)
+		{
+			return;
+		}
+		const uint32_t viewIndex{ static_cast<uint32_t>(_viewsThisFrame.size()) - 1u };
+		const ViewEstimate viewEstimate{ MakeViewEstimate(view) };
+		for (const auto& item : meshes.Instances().items())
+		{
+			const MeshInstance& instance{ item.second.get() };
+			InstanceEstimate estimate{};
+			if (!EstimateInstance(viewEstimate, instance, IsInstanceOccluded(occludedInstanceBits, MeshHandle::toIndex(item.first)), estimate))
+			{
+				continue;
+			}
+			const BoxSphereBounds bounds{ instance.mesh->Bounds() };
+			const std::vector<SubMesh>& subMeshes{ instance.mesh->SubMeshes() };
+			for (size_t subMeshIndex{ 0 }; subMeshIndex < subMeshes.size(); ++subMeshIndex)
+			{
+				const SubMesh& subMesh{ subMeshes[subMeshIndex] };
+				if (subMesh.materialSlot >= instance.slotMaterials.size())
+				{
+					continue;
+				}
+				const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
+				SubMeshEstimate subEstimate{};
+				if (!EstimateSubMesh(viewEstimate, instance, estimate, subMesh, subEstimate))
+				{
+					continue;
+				}
+				const BoxSphereBounds subBounds{ subMesh.hasBounds ? subMesh.bounds : bounds };
+				const Vector4f subCenter{ instance.transform
+					* Vector4f{ subBounds.center.GetX(), subBounds.center.GetY(), subBounds.center.GetZ(), 1.0f } };
+				for (uint32_t index{ 0 }; index < binding.streamingTextureCount; ++index)
+				{
+					const uint32_t uvClass{ UvClassOf(binding.streamingTextureUvMasks[index]) };
+					const float pixelsPerUvUnit{ subEstimate.pixelsPerUvUnit[uvClass] };
+					RequesterInfo& info{ _requestersThisFrame[binding.streamingTextureSrvs[index]] };
+					++info.requestCount;
+					info.inFrustumCount += subEstimate.inFrustum ? 1u : 0u;
+					if (info.valid && !(pixelsPerUvUnit > info.pixelsPerUvUnit))
+					{
+						continue;
+					}
+					info.valid = true;
+					info.meshAssetId = instance.mesh->AssetId();
+					info.viewIndex = viewIndex;
+					info.subMesh = static_cast<uint32_t>(subMeshIndex);
+					info.materialSlot = subMesh.materialSlot;
+					info.worldX = subCenter.GetX();
+					info.worldY = subCenter.GetY();
+					info.worldZ = subCenter.GetZ();
+					info.boxSizeX = subBounds.boxHalfExtent.GetX() * 2.0f;
+					info.boxSizeY = subBounds.boxHalfExtent.GetY() * 2.0f;
+					info.boxSizeZ = subBounds.boxHalfExtent.GetZ() * 2.0f;
+					info.maxScale = estimate.maxScale;
+					info.distance = subEstimate.distance;
+					info.uvDensity = subEstimate.density[uvClass];
+					info.uvSetMask = binding.streamingTextureUvMasks[index];
+					info.subMeshBox = subMesh.hasBounds;
+					info.pixelsPerUvUnit = pixelsPerUvUnit;
+					info.inFrustum = subEstimate.inFrustum;
+					info.occluded = subEstimate.occluded;
+				}
+			}
+		}
+	}
+
+	void TextureStreamer::AccumulateViewDense(const RenderView& view, const MeshFeature& meshes, const Span<const uint64_t> occludedInstanceBits)
 	{
 		const size_t textureCount{ _denseEntries.size() };
 		if (textureCount == 0 || view.Height() == 0)
@@ -729,11 +953,15 @@ namespace zen
 		// slot_map はページ式でインデックス分割できないため、走査順を固定したポインタ配列を作る(CollectDrawPackets と同じ)。
 		_estimateInstances.clear();
 		_estimateInstances.reserve(meshes.Instances().size());
-		for (const MeshInstance& instance : meshes.Instances())
+		_estimateOccluded.clear();
+		_estimateOccluded.reserve(meshes.Instances().size());
+		for (const auto& item : meshes.Instances().items())
 		{
+			const MeshInstance& instance{ item.second.get() };
 			if (instance.mesh != nullptr)
 			{
 				_estimateInstances.push_back(&instance);
+				_estimateOccluded.push_back(IsInstanceOccluded(occludedInstanceBits, MeshHandle::toIndex(item.first)) ? uint8_t{ 1 } : uint8_t{ 0 });
 			}
 		}
 		const size_t count{ _estimateInstances.size() };
@@ -762,7 +990,8 @@ namespace zen
 		float* const scratch{ _estimateScratch.data() };
 		uint8_t* const nanScratch{ _estimateNanScratch.data() };
 		const MeshInstance* const* const instances{ _estimateInstances.data() };
-		const auto gather = [&viewEstimate, denseBySrv, srvCapacity, scratch, nanScratch, instances, textureCount](
+		const uint8_t* const occludedFlags{ _estimateOccluded.data() };
+		const auto gather = [&viewEstimate, denseBySrv, srvCapacity, scratch, nanScratch, instances, occludedFlags, textureCount](
 			const size_t chunk, const size_t rangeBegin, const size_t rangeEnd)
 		{
 			ZEN_PROFILE_ZONE_NAMED("TextureStreamer::AccumulateView.Gather");
@@ -774,7 +1003,7 @@ namespace zen
 			{
 				const MeshInstance& instance{ *instances[index] };
 				InstanceEstimate estimate{};
-				if (!EstimateInstance(viewEstimate, instance, estimate))
+				if (!EstimateInstance(viewEstimate, instance, occludedFlags[index] != 0, estimate))
 				{
 					continue;
 				}
@@ -791,13 +1020,25 @@ namespace zen
 					{
 						continue;
 					}
-					// サブメッシュで 1 回(テクスチャごとに log2 を払わない。mip は合わせた後にテクスチャごとに 1 回)。
-					// NaN(壊れた変換など)は最大に混ぜられないので印だけ付ける(合わせた後に MipForPixelsPerUv(NaN) と最小を取る)。
-					const float pixelsPerUvUnit{ SubMeshPixelsPerUv(estimate, subMesh) };
-					const bool isNan{ IsNanBits(pixelsPerUvUnit) };
-					const float key{ RequestKey(pixelsPerUvUnit) };
+					// サブメッシュで 1 回(テクスチャごとに log2 を払わない。mip は合わせた後にテクスチャごとに 1 回)。値は「テクスチャを読む UV」
+					// ごとに 3 通り。NaN(壊れた変換など)は最大に混ぜられないので印だけ付ける(合わせた後に MipForPixelsPerUv(NaN) と最小を取る)。
+					SubMeshEstimate subEstimate{};
+					if (!EstimateSubMesh(viewEstimate, instance, estimate, subMesh, subEstimate))
+					{
+						continue;
+					}
+					bool nanByClass[kUvClassCount]{};
+					float keyByClass[kUvClassCount]{};
+					for (uint32_t uvClass{ 0 }; uvClass < kUvClassCount; ++uvClass)
+					{
+						nanByClass[uvClass] = IsNanBits(subEstimate.pixelsPerUvUnit[uvClass]);
+						keyByClass[uvClass] = RequestKey(subEstimate.pixelsPerUvUnit[uvClass]);
+					}
 					for (uint32_t textureIndex{ 0 }; textureIndex < textureRefs; ++textureIndex)
 					{
+						const uint32_t uvClass{ UvClassOf(binding.streamingTextureUvMasks[textureIndex]) };
+						const bool isNan{ nanByClass[uvClass] };
+						const float key{ keyByClass[uvClass] };
 						const uint32_t srv{ binding.streamingTextureSrvs[textureIndex] };
 						if (srv >= srvCapacity)
 						{
@@ -868,6 +1109,7 @@ namespace zen
 			{
 				entry.requestedTop = (std::min)(entry.requestedTop,
 					MipForPixelsPerUv(entry.width, entry.height, entry.mipCount, key, mipBias));
+				entry.requestedPpu = (std::max)(entry.requestedPpu, key);
 			}
 			if (nanSeen)
 			{
@@ -894,25 +1136,82 @@ namespace zen
 
 	void TextureStreamer::PrefetchView(const RenderView& view, const MeshFeature& meshes, std::vector<TextureResidencyRequest>& outRequests)
 	{
-		// テクスチャごとに最も細かい要る mip をまとめてから要求する(同じテクスチャへ要求を重ねない)。
-		std::unordered_map<uint32_t, uint8_t> wanted{};
-		ForEachViewTexture(view, meshes, [this, &wanted](const uint32_t srv, const float pixelsPerUvUnit)
+		// 見えているテクスチャごとの要求を集め、受け入れ予算に収めてから出す(RequestFittedResidency が同じテクスチャをまとめる)。
+		std::vector<ResidencyWish> wishes{};
+		// 先読み(カメラの切り替え先など)は、まだ描いていないビューなので遮蔽の情報が無い = 視錐台だけを見る。
+		ForEachViewTexture(view, meshes, Span<const uint64_t>{}, [this, &wishes](const uint32_t srv, const float pixelsPerUvUnit)
 			{
 				const auto it{ _entries.find(srv) };
 				if (it == _entries.end())
 				{
 					return;
 				}
-				const uint8_t mip{ MipForScreenSize(it->second, pixelsPerUvUnit) };
-				const auto [slot, inserted]{ wanted.emplace(srv, mip) };
-				if (!inserted)
-				{
-					slot->second = (std::min)(slot->second, mip);
-				}
+				wishes.push_back(ResidencyWish{ .srvIndex = srv, .finestMip = MipForScreenSize(it->second, pixelsPerUvUnit),
+					.pixelsPerUvUnit = pixelsPerUvUnit });
 			});
-		for (const auto& [srv, mip] : wanted)
+		RequestFittedResidency(wishes, outRequests);
+	}
+
+	void TextureStreamer::RequestFittedResidency(const Span<const ResidencyWish> wishes, std::vector<TextureResidencyRequest>& outRequests)
+	{
+		// テクスチャごとにまとめる(最も細かい mip・最大の ppu)。ストリーミング対象外・無効な SRV はそのまま要求へ回す(即 Ready / Failed)。
+		struct Merged final
 		{
-			outRequests.push_back(RequestResidency(srv, mip));
+			Entry* entry{ nullptr };
+			uint8_t finestMip{ 0xFF };
+			float pixelsPerUvUnit{ 0.0f };
+		};
+		std::unordered_map<uint32_t, Merged> merged{};
+		for (const ResidencyWish& wish : wishes)
+		{
+			const auto it{ _entries.find(wish.srvIndex) };
+			if (it == _entries.end())
+			{
+				outRequests.push_back(RequestResidency(wish.srvIndex, wish.finestMip));
+				continue;
+			}
+			Merged& slot{ merged[wish.srvIndex] };
+			slot.entry = &it->second;
+			slot.finestMip = (std::min)(slot.finestMip, (std::min)(wish.finestMip, FirstPackedMip(it->second)));
+			if (!IsNanBits(wish.pixelsPerUvUnit) && wish.pixelsPerUvUnit > slot.pixelsPerUvUnit)
+			{
+				slot.pixelsPerUvUnit = wish.pixelsPerUvUnit;
+			}
+		}
+
+		// 受け入れ予算に収める。動かせない分 = この束に入っていないテクスチャが既に守っている量。束の中のテクスチャは、既に守っている mip
+		// より粗くはしない(coarsestTarget)ので、その分は目標の量に含まれる(二重に数えない)。
+		std::vector<PoolFitItem> items{};
+		items.reserve(merged.size());
+		uint64_t heldByItems{ 0 };
+		const float mipBias{ GCVarStreamingMipBias.Get() };
+		for (const auto& [srv, slot] : merged)
+		{
+			const Entry& entry{ *slot.entry };
+			const uint8_t firstPacked{ FirstPackedMip(entry) };
+			const uint8_t target{ (std::min)(slot.finestMip, entry.requiredTop) }; // 既に守っている mip より粗い要求は、守っている mip と同じ量
+			PoolFitItem item{ .tiling = &entry.tiling, .srvIndex = srv, .assetId = entry.assetId, .target = target, .unbudgeted = target,
+				.coarsestTarget = (std::min)(firstPacked, entry.requiredTop), .residentTop = entry.residentTop };
+			if (slot.pixelsPerUvUnit > 0.0f)
+			{
+				const float size{ static_cast<float>((std::max)(entry.width, entry.height)) };
+				item.exactMip = std::log2(size / (std::max)(slot.pixelsPerUvUnit, kMinPixelsPerUvUnit)) + mipBias;
+				item.hasExactMip = true;
+			}
+			items.push_back(item);
+			heldByItems += entry.requiredTop == 0xFF ? 0 : RequiredBytes(entry, entry.requiredTop);
+		}
+		const uint64_t budget{ ResidencyBudgetBytes() };
+		if (budget != UINT64_MAX && !items.empty())
+		{
+			const uint64_t heldByOthers{ _committedBytes > heldByItems ? _committedBytes - heldByItems : 0 };
+			(void)FitTargetsToPool(items, heldByOthers, budget);
+		}
+		// 並びを決める(unordered_map の走査順を外へ出さない)。
+		std::sort(items.begin(), items.end(), [](const PoolFitItem& a, const PoolFitItem& b) { return a.srvIndex < b.srvIndex; });
+		for (const PoolFitItem& item : items)
+		{
+			outRequests.push_back(RequestResidency(item.srvIndex, item.target));
 		}
 	}
 
@@ -951,17 +1250,19 @@ namespace zen
 	}
 
 	template<typename Fn>
-	void TextureStreamer::ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Fn&& fn) const
+	void TextureStreamer::ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, const Span<const uint64_t> occludedInstanceBits,
+		Fn&& fn) const
 	{
 		if (_entries.empty() || view.Height() == 0)
 		{
 			return;
 		}
 		const ViewEstimate viewEstimate{ MakeViewEstimate(view) };
-		for (const MeshInstance& instance : meshes.Instances())
+		for (const auto& item : meshes.Instances().items())
 		{
+			const MeshInstance& instance{ item.second.get() };
 			InstanceEstimate estimate{};
-			if (!EstimateInstance(viewEstimate, instance, estimate))
+			if (!EstimateInstance(viewEstimate, instance, IsInstanceOccluded(occludedInstanceBits, MeshHandle::toIndex(item.first)), estimate))
 			{
 				continue;
 			}
@@ -973,10 +1274,14 @@ namespace zen
 					continue;
 				}
 				const MeshMaterialBinding& binding{ instance.slotMaterials[subMesh.materialSlot] };
-				const float pixelsPerUvUnit{ SubMeshPixelsPerUv(estimate, subMesh) };
+				SubMeshEstimate subEstimate{};
+				if (!EstimateSubMesh(viewEstimate, instance, estimate, subMesh, subEstimate))
+				{
+					continue;
+				}
 				for (uint32_t index{ 0 }; index < binding.streamingTextureCount; ++index)
 				{
-					fn(binding.streamingTextureSrvs[index], pixelsPerUvUnit);
+					fn(binding.streamingTextureSrvs[index], subEstimate.pixelsPerUvUnit[UvClassOf(binding.streamingTextureUvMasks[index])]);
 				}
 			}
 		}
@@ -996,6 +1301,13 @@ namespace zen
 		_mipsRestoredLastFrame = 0;
 		_flipsLastFrame = 0;
 		_overBudgetLastFrame = false;
+		_budgetLimitedLastFrame = 0;
+		_budgetShortfallLastFrame = 0;
+		// 診断: 今から決定に使う見積もり(= 前のフレームの AccumulateView)のビューを残す(下の早期 return より前)。
+		_viewsLastFrame.swap(_viewsThisFrame);
+		_viewsThisFrame.clear();
+		_requestersLastFrame.swap(_requestersThisFrame);
+		_requestersThisFrame.clear();
 		if (_entries.empty())
 		{
 			FlushMinMipTable();
@@ -1013,8 +1325,17 @@ namespace zen
 		const uint64_t poolCap{ static_cast<uint64_t>((std::max)(GCVarStreamingPoolSizeMB.Get(), 0.0f) * 1024.0f * 1024.0f) };
 		const rhi::VideoMemoryStatus& memory{ _device.GetVideoMemoryStatus() };
 		uint64_t residentBytes{ GetStats().residentBytes };
-		const bool overBudget{ memory.IsOverBudget() || (poolCap > 0 && residentBytes > poolCap) };
-		_overBudgetLastFrame = overBudget;
+		// プール上限に収める(下の FitTargetsToPool)。全 mip を求めるポリシーと mip 固定の診断は上限より優先する(= 上限を見ない)。
+		const bool fitToPool{ poolCap > 0 && !allMipsPolicy && forceTop < 0 };
+		const bool osOverBudget{ memory.IsOverBudget() };
+		_overBudgetLastFrame = osOverBudget || (fitToPool && residentBytes > poolCap);
+		// OS の予算超過だけが「読み込みを止め、目標に関係なく落とす」(下の「予算超過」)。プールの超過は、収めた目標へ向けて落とす
+		// (同じことを 2 か所でしない)。
+		const bool overBudget{ osOverBudget };
+		// 要らなくなった mip をキャッシュとして残すか。プール上限がある(= 残す量に天井がある)ときだけ。OS の予算を超えている間は
+		// 残さない(予算の真実は OS 側。VideoMemoryBudget.md §4)。
+		const bool keepCached{ fitToPool && !osOverBudget && !GCVarStreamingDropCachedMips.Get() };
+		_keepCachedLastFrame = keepCached;
 
 		struct Candidate final
 		{
@@ -1024,11 +1345,22 @@ namespace zen
 		};
 		std::vector<Candidate> streamIn{};
 		std::vector<Entry*> droppable{};
+		std::vector<Entry*> waitingToDrop{}; // 目標より細かく常駐しているが、追い出しの遅延を待っているもの
 
+		// 1) 目標を決める(見積もり + 常駐要求 + ポリシー)。
+		std::vector<PoolFitItem> decisions{};
+		std::vector<Entry*> decisionEntries{}; // decisions と同じ並び
+		decisions.reserve(_entries.size());
+		decisionEntries.reserve(_entries.size());
+		const float mipBias{ GCVarStreamingMipBias.Get() };
+		uint64_t tailBytes{ 0 };
 		for (auto& [srv, entry] : _entries)
 		{
 			entry.wantedTop = entry.requestedTop;
 			entry.requestedTop = 0xFF;
+			entry.wantedPpu = entry.requestedPpu;
+			entry.requestedPpu = 0.0f;
+			tailBytes += static_cast<uint64_t>(entry.tailTiles.TileCount()) * rhi::ReservedTileSizeInBytes;
 			if (!entry.tailReady)
 			{
 				continue; // mip tail を書き終えるまで(表示前)は出し入れしない
@@ -1050,14 +1382,51 @@ namespace zen
 			// 受け入れ済みの常駐要求が守る mip(見積もりより細かければそちら)。読めないと分かった mip は求めない。
 			target = (std::min)(target, entry.requiredTop);
 			target = (std::max)(target, entry.loadableTop);
+			PoolFitItem item{ .tiling = &entry.tiling, .srvIndex = entry.srvIndex, .assetId = entry.assetId, .target = target,
+				.unbudgeted = target, .coarsestTarget = (std::min)(firstPacked, entry.requiredTop), .residentTop = entry.residentTop };
+			if (entry.wantedPpu > 0.0f)
+			{
+				const float size{ static_cast<float>((std::max)(entry.width, entry.height)) };
+				item.exactMip = std::log2(size / (std::max)(entry.wantedPpu, kMinPixelsPerUvUnit)) + mipBias;
+				item.hasExactMip = true;
+			}
+			decisions.push_back(item);
+			decisionEntries.push_back(&entry);
+		}
+
+		// 2) 上限に収める: 目標の合計が上限を超えるなら、目標を粗くする(どれを粗くするかは FitTargetsToPool)。
+		//    結果は「今の要求・今の常駐・上限」だけで決まる(_entries の走査順に依らない)。
+		if (fitToPool)
+		{
+			const PoolFitResult fitted{ FitTargetsToPool(decisions, tailBytes, poolCap) };
+			_budgetLimitedLastFrame = fitted.limitedTextures;
+			_budgetShortfallLastFrame = fitted.shortfallBytes;
+		}
+
+		// 3) 目標へ向けて出し入れする。
+		for (size_t decisionIndex{ 0 }; decisionIndex < decisions.size(); ++decisionIndex)
+		{
+			const PoolFitItem& decision{ decisions[decisionIndex] };
+			Entry& entry{ *decisionEntries[decisionIndex] };
+			const uint8_t firstPacked{ FirstPackedMip(entry) };
+			const uint8_t target{ decision.target };
 			entry.targetTop = target;
 
 			if (target > entry.residentTop)
 			{
-				// 要らなくなった mip: すぐには落とさない(遅延後に 1 フレーム 1 段ずつ)。
-				if (++entry.coarserFrames >= dropDelay)
+				// 要らなくなった mip: すぐには落とさない。キャッシュとして残す設定なら、場所が要るまで落とさない(下の「上限に空きが無い」)。
+				// 残さない設定なら、遅延後に 1 フレーム 1 段ずつ。coarserFrames は「要らなくなってからのフレーム数」= 落とす順にも使う。
+				if (entry.coarserFrames < 0xFFFFFFFFu)
+				{
+					++entry.coarserFrames;
+				}
+				if (!keepCached && entry.coarserFrames >= dropDelay)
 				{
 					DropFinestMip(entry);
+				}
+				else
+				{
+					waitingToDrop.push_back(&entry);
 				}
 			}
 			else
@@ -1109,6 +1478,7 @@ namespace zen
 			});
 		const uint64_t uploadCap{ static_cast<uint64_t>((std::max)(GCVarStreamingMaxUploadMB.Get(), 1.0f) * 1024.0f * 1024.0f) };
 		uint64_t uploaded{ 0 };
+		uint64_t blockedByPool{ 0 }; // 上限に空きが無くて読み込めなかった量(空けば読む)
 		for (const Candidate& candidate : streamIn)
 		{
 			Entry& entry{ *candidate.entry };
@@ -1120,11 +1490,16 @@ namespace zen
 			}
 			if (TryRestorePending(entry, mip))
 			{
-				continue; // 追い出し待ちのタイルをそのまま戻した(再マップ・転送なし)
+				// 追い出し待ちのタイルをそのまま戻した(再マップ・転送なし)。上限は見ない(タイルは解放前でヒープに残っている =
+				// 戻しても実メモリは増えない)が、常駐には数える(同じフレームの後の読み込みが上限を正しく見るように)。
+				residentBytes += tileBytes;
+				continue;
 			}
-			const bool owed{ allMipsPolicy || owesRequest(entry) };
+			// 上限に関係なく読むもの: 全 mip を求めるポリシー・mip 固定の診断・受け入れ済みの常駐要求の分。
+			const bool owed{ allMipsPolicy || forceTop >= 0 || owesRequest(entry) };
 			if (!owed && poolCap > 0 && residentBytes + tileBytes > poolCap)
 			{
+				blockedByPool += tileBytes;
 				continue;
 			}
 			switch (StreamIn(entry, mip, copies))
@@ -1153,6 +1528,45 @@ namespace zen
 				break;
 			}
 		}
+		// 上限に空きが無い: 目標より細かく常駐しているものを、追い出しの遅延を待たずに落として空ける(足りる分だけ・1 フレーム 4 枚まで)。
+		// 遅延は「振り向きで出し入れしない」ためのもので、上限が詰まっているときに待つと、要る mip が読めないままになる。
+		// 落とすのは収めた後の目標より細かい分だけ(目標どおりの mip には触らない)。大きいものから。
+		if (fitToPool && !waitingToDrop.empty())
+		{
+			const uint64_t overflow{ residentBytes > poolCap ? residentBytes - poolCap : 0 };
+			const uint64_t needed{ blockedByPool + overflow };
+			if (overflow == 0)
+			{
+				// 上限は超えていない(読めないものがあるだけ): 境をまたいだばかりのものは落とさない(往復を防ぐ)。
+				std::erase_if(waitingToDrop, [](const Entry* entry) { return entry->coarserFrames < kPoolPressureMinWaitFrames; });
+			}
+			if (needed > 0)
+			{
+				// 要らなくなってから長いものから(キャッシュの追い出し順。同じなら大きいものから)。
+				std::sort(waitingToDrop.begin(), waitingToDrop.end(), [](const Entry* a, const Entry* b)
+					{
+						if (a->coarserFrames != b->coarserFrames)
+						{
+							return a->coarserFrames > b->coarserFrames;
+						}
+						const uint32_t tilesA{ a->mipTiles[a->residentTop].TileCount() };
+						const uint32_t tilesB{ b->mipTiles[b->residentTop].TileCount() };
+						return tilesA != tilesB ? tilesA > tilesB : a->srvIndex < b->srvIndex;
+					});
+				uint64_t freed{ 0 };
+				for (size_t index{ 0 }; index < waitingToDrop.size() && index < 4 && freed < needed; ++index)
+				{
+					Entry& entry{ *waitingToDrop[index] };
+					if (entry.residentTop >= entry.targetTop)
+					{
+						continue; // 同じフレームの OS の予算超過の追い出しで、もう目標まで落ちている(目標より粗くは落とさない)
+					}
+					freed += static_cast<uint64_t>(entry.mipTiles[entry.residentTop].TileCount()) * rhi::ReservedTileSizeInBytes;
+					DropFinestMip(entry);
+				}
+			}
+		}
+
 		// コピーキューへまとめて提出(描画キューは待たない = クリティカルパスの外)。常駐に数えて表を下げるのは、
 		// 後のフレームでこの SyncPoint の完了を見てから(PublishCompleted)。
 		const rhi::SyncPoint copied{ SubmitCopies(copies) };
@@ -1179,6 +1593,117 @@ namespace zen
 		UpdateReadyRequests();
 		FlushMinMipTable();
 		LogFrameStats();
+	}
+
+	TextureStreamer::PoolFitResult TextureStreamer::FitTargetsToPool(const Span<PoolFitItem> items, const uint64_t fixedBytes,
+		const uint64_t poolCap, const float residentStickiness)
+	{
+		const auto tilesOf = [](const PoolFitItem& item, const uint8_t mip)
+			{
+				return static_cast<uint64_t>(item.tiling->MipTileCount(mip));
+			};
+		// 「target まで常駐」のタイル(mip tail は fixedBytes 側)。coarsestTarget より粗い側は数えない(= そこで止まる)。
+		const auto bytesTo = [&tilesOf](const PoolFitItem& item, const uint8_t target)
+			{
+				uint64_t tiles{ 0 };
+				for (uint32_t mip{ target }; mip < item.tiling->FirstPackedMip(); ++mip)
+				{
+					tiles += tilesOf(item, static_cast<uint8_t>(mip));
+				}
+				return tiles * rhi::ReservedTileSizeInBytes;
+			};
+
+		PoolFitResult result{};
+		result.totalBytes = fixedBytes;
+		for (PoolFitItem& item : items)
+		{
+			item.unbudgeted = item.target;
+			result.totalBytes += bytesTo(item, item.target);
+		}
+		if (result.totalBytes <= poolCap)
+		{
+			return result;
+		}
+
+		// 粗くする順: 「1 段粗くして空く量 ÷ 失う細かさ」の大きいものから。
+		//  - 空く量 = 今の目標の mip のタイル(大きいテクスチャの細かい mip ほど大きい)。
+		//  - 失う細かさ = 粗くした後の mip − 見積もりの端数つきの mip(端数のぶん余裕があるものは小さい。2 段目以降は 1 ずつ増える =
+		//    1 枚だけを続けて粗くせず、広く薄く配る)。見積もりの要求が無いもの(常駐要求・読めない mip で決まった目標)は 1 段 = 1。
+		//  - 揺れ止め: 今常駐している mip を落とす段は、失う細かさを residentStickiness 倍に数える(まだ読んでいない mip を諦める方を先に)。
+		//    要求が境で揺れても、差がこの倍率を超えるまでは今あるものを残す = 落として読み直す往復をしない。
+		// coarsestTarget(常駐要求が守る mip・mip tail の先頭)より粗くはしない。同点は SRV の番号(入力の並びに依らない)。
+		struct Step final
+		{
+			double score{ 0.0 };
+			size_t item{ 0 };
+		};
+		// 同点は資産の id(無ければ SRV の番号)の小さい方を先に粗くする。SRV の番号は作成順 = 読み込みの到着順で変わるので、
+		// 資産由来のテクスチャ同士では使わない(同じ材質の同寸のテクスチャは同点になりやすい)。
+		const auto worse = [&items](const Step& a, const Step& b)
+			{
+				if (a.score != b.score)
+				{
+					return a.score < b.score;
+				}
+				const PoolFitItem& itemA{ items[a.item] };
+				const PoolFitItem& itemB{ items[b.item] };
+				if (itemA.assetId.high != itemB.assetId.high)
+				{
+					return itemA.assetId.high > itemB.assetId.high;
+				}
+				if (itemA.assetId.low != itemB.assetId.low)
+				{
+					return itemA.assetId.low > itemB.assetId.low;
+				}
+				return itemA.srvIndex > itemB.srvIndex;
+			};
+		std::vector<Step> storage{};
+		storage.reserve(items.size());
+		std::priority_queue<Step, std::vector<Step>, decltype(worse)> queue{ worse, std::move(storage) };
+		const auto push = [&](const size_t index)
+			{
+				const PoolFitItem& item{ items[index] };
+				if (item.target >= item.coarsestTarget)
+				{
+					return;
+				}
+				const uint64_t saved{ tilesOf(item, item.target) * rhi::ReservedTileSizeInBytes };
+				if (saved == 0)
+				{
+					return;
+				}
+				// 端数つきの mip が使えない(見積もりの要求なし・非有限)なら、今の目標ちょうど = 1 段で細かさ 1 を失う扱い。
+				const double exactMip{ item.hasExactMip && IsFiniteBits(item.exactMip) ? static_cast<double>(item.exactMip)
+					: static_cast<double>(item.target) };
+				double loss{ (std::max)(static_cast<double>(item.target) + 1.0 - exactMip, 0.05) };
+				if (item.target >= item.residentTop)
+				{
+					loss *= static_cast<double>(residentStickiness); // この段で落とす mip(= target)は今常駐している
+				}
+				queue.push(Step{ .score = static_cast<double>(saved) / loss, .item = index });
+			};
+		for (size_t index{ 0 }; index < items.size(); ++index)
+		{
+			push(index);
+		}
+		while (result.totalBytes > poolCap && !queue.empty())
+		{
+			const size_t index{ queue.top().item };
+			queue.pop();
+			PoolFitItem& item{ items[index] };
+			result.totalBytes -= tilesOf(item, item.target) * rhi::ReservedTileSizeInBytes;
+			item.target = static_cast<uint8_t>(item.target + 1);
+			push(index);
+		}
+		for (const PoolFitItem& item : items)
+		{
+			if (item.target != item.unbudgeted)
+			{
+				++result.limitedTextures;
+				result.shortfallBytes += bytesTo(item, item.unbudgeted) - bytesTo(item, item.target);
+			}
+		}
+		return result;
 	}
 
 	void TextureStreamer::NoteMipChange(Entry& entry, const bool up)
@@ -1676,11 +2201,74 @@ namespace zen
 		for (const auto& [srv, entry] : _entries)
 		{
 			stats.pendingTails += (!entry.tailReady && !entry.tailFailed) ? 1u : 0u;
-			stats.unsettledTextures += (entry.tailReady && entry.targetTop != 0xFF && entry.targetTop != entry.residentTop) ? 1u : 0u;
+			// 目標より細かく常駐している分: キャッシュとして残す設定なら「落ち着いている」(待っても落ちない)。残さない設定なら追い出し待ち。
+			const bool hasTarget{ entry.tailReady && entry.targetTop != 0xFF };
+			const bool finerThanTarget{ hasTarget && entry.residentTop < entry.targetTop };
+			stats.unsettledTextures += (hasTarget && (entry.residentTop > entry.targetTop || (finerThanTarget && !_keepCachedLastFrame))) ? 1u : 0u;
+			if (finerThanTarget)
+			{
+				const uint8_t end{ (std::min)(entry.targetTop, FirstPackedMip(entry)) };
+				for (uint32_t mip{ entry.residentTop }; mip < end; ++mip)
+				{
+					stats.cachedBytes += static_cast<uint64_t>(entry.mipTiles[mip].TileCount()) * rhi::ReservedTileSizeInBytes;
+				}
+			}
 			stats.inFlightMips += entry.inFlightMip != 0xFF ? 1u : 0u;
 		}
 		stats.committedBytes = _committedBytes;
+		stats.enabled = IsEnabled();
+		stats.poolLimitBytes = static_cast<uint64_t>((std::max)(GCVarStreamingPoolSizeMB.Get(), 0.0f) * 1024.0f * 1024.0f);
+		stats.forceTopMip = GCVarStreamingForceTopMip.Get();
+		stats.budgetLimitedTextures = _budgetLimitedLastFrame;
+		stats.budgetShortfallBytes = _budgetShortfallLastFrame;
+		stats.keepCachedMips = _keepCachedLastFrame;
 		return stats;
+	}
+
+	std::vector<TextureStreamer::TextureInfo> TextureStreamer::CollectTextureInfos() const
+	{
+		std::vector<TextureInfo> infos{};
+		infos.reserve(_entries.size());
+		for (const auto& [srv, entry] : _entries)
+		{
+			TextureInfo info{};
+			info.name = entry.name;
+			info.srvIndex = entry.srvIndex;
+			info.width = entry.width;
+			info.height = entry.height;
+			info.format = entry.format;
+			info.mipCount = entry.mipCount;
+			info.tailMip = FirstPackedMip(entry);
+			info.residentMip = entry.residentTop;
+			info.wantedMip = entry.wantedTop;
+			info.assetId = entry.assetId;
+			info.targetMip = entry.targetTop != 0xFF ? entry.targetTop : entry.residentTop;
+			info.requiredMip = entry.requiredTop;
+			if (const auto requester{ _requestersLastFrame.find(entry.srvIndex) }; requester != _requestersLastFrame.end())
+			{
+				info.requester = requester->second;
+			}
+			// 「top まで常駐」の量 = mip tail + top から mip tail の手前まで(RequiredBytes は top が 0xFF・mip tail 以上なら 0)。
+			const uint64_t tailBytes{ static_cast<uint64_t>(entry.tiling.packedTileCount) * rhi::ReservedTileSizeInBytes };
+			info.wantedBytes = tailBytes + RequiredBytes(entry, entry.wantedTop);
+			info.targetBytes = tailBytes + RequiredBytes(entry, info.targetMip);
+			// GetStats の residentBytes と同じ数え方(足すと一致する)。
+			uint64_t fullTiles{ entry.tiling.packedTileCount };
+			uint64_t residentTiles{ static_cast<uint64_t>(entry.tailTiles.TileCount()) + entry.inFlightTiles.TileCount() };
+			for (uint32_t mip{ 0 }; mip < rhi::MaxReservedTextureMips; ++mip)
+			{
+				fullTiles += entry.tiling.MipTileCount(mip);
+				residentTiles += entry.mipTiles[mip].TileCount();
+			}
+			info.fullBytes = fullTiles * rhi::ReservedTileSizeInBytes;
+			info.residentBytes = residentTiles * rhi::ReservedTileSizeInBytes;
+			infos.push_back(std::move(info));
+		}
+		std::sort(infos.begin(), infos.end(), [](const TextureInfo& a, const TextureInfo& b)
+			{
+				return a.residentBytes != b.residentBytes ? a.residentBytes > b.residentBytes : a.srvIndex < b.srvIndex;
+			});
+		return infos;
 	}
 
 	TextureStreamer::TextureState TextureStreamer::GetTextureState(const uint32_t srvIndex) const noexcept

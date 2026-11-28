@@ -107,7 +107,21 @@ namespace zen
 		*/
 		ZNPROPERTY()
 		uint8_t dimension{ 0 };
+
+		/**
+		* このテクスチャを読む UV の出どころ(kMaterialTextureUvSet* の和。同じテクスチャを複数の UV で読めば全部が立つ)。
+		* テクスチャストリーミングの見積もりが、メッシュの UV0 / UV1 のどちらの密度を使うかをこれで決める(UV1 がライトマップ用で
+		* 潰れた面を持つメッシュでも、UV0 で読むテクスチャの要求が UV1 の密度に引っ張られない)。0 = 不明(両方を満たす側に倒す)。
+		*/
+		ZNPROPERTY()
+		uint8_t uvSetMask{ 0 };
 	};
+
+	/** MaterialProductTexture::uvSetMask のビット(wire)。C# の MaterialTextureUvSet と一致させる。 */
+	inline constexpr uint8_t kMaterialTextureUvSet0{ 1 };
+	inline constexpr uint8_t kMaterialTextureUvSet1{ 2 };
+	/** メッシュの UV から作っていない座標(ワールド位置など)。密度は分からない。 */
+	inline constexpr uint8_t kMaterialTextureUvSetOther{ 4 };
 
 	/** MaterialProductTexture::dimension の値(wire)。C# の MaterialTextureDimension と一致させる。 */
 	enum class MaterialTextureDimension : uint8_t

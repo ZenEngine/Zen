@@ -17,7 +17,7 @@ namespace ZenEditor.Tests
         private const long MB = 1L << 20;
 
         // ランタイムの書き手(GpuMemoryDump.cpp)と同じ形の最小のダンプ。
-        private static string SampleJson(int version = 1, string format = "zen.gpu-memory") => $$"""
+        private static string SampleJson(int version = 2, string format = "zen.gpu-memory") => $$"""
             {
               "format": "{{format}}", "version": {{version}}, "capturedAt": "2026-10-08T01:02:03", "frameIndex": 200, "backend": "d3d12",
               "os": { "budgetBytes": {{8000 * MB}}, "usageBytes": {{700 * MB}} },
@@ -60,8 +60,18 @@ namespace ZenEditor.Tests
                 "buffers": []
               },
               "streaming": { "streamedTextures": 0, "requestedTextures": 0, "committedBytes": 0, "residentBytes": 0,
-                             "tileHeapBytes": {{32 * MB}}, "tileHeapCount": 1, "pendingReleases": 0 }
+                             "tileHeapBytes": {{32 * MB}}, "tileHeapCount": 1, "pendingReleases": 0, "textures": [] }
             }
+            """;
+
+        // ストリーミング中のテクスチャ 2 枚(タイルヒープ 32 MB のうち 21 MB + 3 MB をマップ中)。
+        private static string StreamedTexturesJson() => $$"""
+            "textures": [
+              { "name": "Wall_n", "width": 4096, "height": 4096, "mips": 13, "format": "BC5", "fullBytes": {{22 * MB}},
+                "residentBytes": {{21 * MB}}, "residentMip": 0, "tailMip": 5, "demanded": true, "wantedMip": 0 },
+              { "name": "Far_bc", "width": 4096, "height": 4096, "mips": 13, "format": "BC7", "fullBytes": {{22 * MB}},
+                "residentBytes": {{3 * MB}}, "residentMip": 3, "tailMip": 5, "demanded": false, "wantedMip": 5 }
+            ]
             """;
 
         private static GpuMemoryNode Child(GpuMemoryNode node, string name) => node.Children.Single(c => c.Name == name);
@@ -78,7 +88,14 @@ namespace ZenEditor.Tests
             Assert.Equal(2, snapshot.TransientTextures.Count);
             Assert.Equal(300 * MB, snapshot.CategoryBytes("buffer"));
 
-            Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse(SampleJson(version: 2)));
+            Assert.Empty(snapshot.StreamedTextures);
+
+            // 版 1(ストリーミングの一覧が無い古いダンプ)は読める。知らない版は拒否する。
+            Assert.Empty(GpuMemoryDumpParser.Parse(SampleJson(version: 1).Replace(", \"textures\": [] }", " }")).StreamedTextures);
+            Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse(SampleJson(version: 0)));
+            Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse(SampleJson(version: 3)));
+            // 版 2 で streaming があるのに一覧が無いのは形式違反。
+            Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse(SampleJson().Replace(", \"textures\": [] }", " }")));
             Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse(SampleJson(format: "something-else")));
             Assert.Throws<FormatException>(() => GpuMemoryDumpParser.Parse("""{ "format": "zen.gpu-memory", "version": 1 }"""));
         }
@@ -158,6 +175,31 @@ namespace ZenEditor.Tests
             Assert.Equal(60 * MB, Child(root, "テクスチャ(読み取り専用)").Bytes);
             Assert.Equal(32 * MB, Child(root, "ストリーミングのタイル").Bytes);
             Assert.DoesNotContain(root.Children, c => c.Name == "個別内訳のない割当");
+        }
+
+        [Fact]
+        public void Tree_SplitsStreamingTilesPerTexture_AndKeepsTheTileHeapTotal()
+        {
+            string json = SampleJson().Replace("\"textures\": [] }", StreamedTexturesJson() + " }");
+            GpuMemorySnapshot snapshot = GpuMemoryDumpParser.Parse(json);
+            Assert.Equal(2, snapshot.StreamedTextures.Count);
+            GpuMemoryStreamedTexture far = snapshot.StreamedTextures[1];
+            Assert.Equal(("Far_bc", 3 * MB, 22 * MB, 3, 5, false), (far.Name, far.ResidentBytes, far.FullBytes, far.ResidentMip, far.TailMip, far.Demanded));
+
+            GpuMemoryNode root = GpuMemoryTreeBuilder.Build(snapshot);
+            // 面積の合計は変わらない(タイルヒープの大きさのまま = 一覧を足しても二重に数えない)。
+            Assert.Equal(snapshot.AccountedBytes + snapshot.UnaccountedBytes, root.Bytes);
+            GpuMemoryNode tiles = Child(root, "ストリーミングのタイル");
+            Assert.Equal(32 * MB, tiles.Bytes);
+            Assert.Equal(21 * MB, Child(tiles, "Wall_n").Bytes);
+            Assert.Equal(GpuMemoryNodeKind.StreamingTiles, Child(tiles, "Wall_n").Kind);
+            Assert.Equal(3 * MB, Child(tiles, "Far_bc").Bytes);
+            Assert.Equal(8 * MB, Child(tiles, "タイルヒープの空き").Bytes);
+            // 補足に常駐 mip・要求 mip・全 mip の量が出る。
+            Assert.Contains("常駐 mip 0", Child(tiles, "Wall_n").Detail);
+            Assert.Contains("要求 mip 0", Child(tiles, "Wall_n").Detail);
+            Assert.Contains("22.0 MB", Child(tiles, "Far_bc").Detail);
+            Assert.Contains("要求なし", Child(tiles, "Far_bc").Detail);
         }
 
         [Fact]

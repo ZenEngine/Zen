@@ -98,22 +98,37 @@ namespace zen
 		};
 	}
 
+	struct RenderSystem::GpuMemoryDumpRequest final
+	{
+		String fileName{};
+		GpuMemoryDumpCapture capture{}; // 要求の時点(ゲームスレッド)で集めた撮影条件
+	};
+
 	void RenderSystem::RequestGpuMemoryDump(const StringView fileName)
 	{
-		_gpuMemoryDumpFileName = SanitizeDumpFileName(fileName);
-		_gpuMemoryDumpRequested = true;
+		// 集めるのは排他の外(ConsoleRegistry はゲームスレッド前提 = 呼び出し側のスレッドで読む)。渡すところだけ排他する。
+		auto request{ std::make_unique<GpuMemoryDumpRequest>() };
+		request->fileName = SanitizeDumpFileName(fileName);
+		request->capture = CollectGpuMemoryDumpCapture();
+		const std::scoped_lock lock{ _gpuMemoryDumpMutex };
+		_gpuMemoryDumpRequest = std::move(request); // 書かれる前に重ねて要求したら後のものが残る(1 回だけ書く)
 	}
 
-	void RenderSystem::WriteGpuMemoryDump(const StringView fileName)
+	void RenderSystem::WriteGpuMemoryDump(const GpuMemoryDumpRequest& request)
 	{
+		const StringView fileName{ request.fileName.ToView() };
 		const DateTime now{ DateTime::Now() };
 		const rhi::VideoMemoryBreakdown breakdown{ _device->CollectVideoMemoryBreakdown(UINT32_MAX) }; // 全件
 		const RenderGraphResourcePool::MemoryStats transient{ _transientPool.CollectMemoryStats() };
 		const TextureStreamer::Stats streaming{ _renderTextures.GetStreamer().GetStats() };
+		const std::vector<TextureStreamer::TextureInfo> streamedTextures{ _renderTextures.GetStreamer().CollectTextureInfos() };
 		GpuMemoryDumpInput input{};
 		input.breakdown = &breakdown;
 		input.transient = &transient;
 		input.streaming = &streaming;
+		input.streamedTextures = streamedTextures;
+		input.views = _renderTextures.GetStreamer().LastFrameViews();
+		input.capture = &request.capture;
 		input.frameIndex = _renderFrameIndex;
 		input.capturedAt = now;
 		input.backend = String{ rhi::kBackendName };
@@ -378,10 +393,16 @@ namespace zen
 		// RenderGraph の一時リソースのプール: キャッシュのエージング・使われないヒープの破棄(全窓の Execute の後 = 1 フレーム 1 回)。
 		_transientPool.EndFrame();
 		PassConstantsCapture::EndFrame(); // 取り込んだ定数をログへ(取り込んでいなければ何もしない)
-		if (_gpuMemoryDumpRequested)
 		{
-			_gpuMemoryDumpRequested = false;
-			WriteGpuMemoryDump(_gpuMemoryDumpFileName.ToView()); // 一時ヒープのピーク = いま終わったフレームの値
+			std::unique_ptr<GpuMemoryDumpRequest> request{};
+			{
+				const std::scoped_lock lock{ _gpuMemoryDumpMutex };
+				request = std::move(_gpuMemoryDumpRequest);
+			}
+			if (request != nullptr)
+			{
+				WriteGpuMemoryDump(*request); // 一時ヒープのピーク = いま終わったフレームの値
+			}
 		}
 		// 描いた状態が次フレームの prev になる。描かれなかったシーン(非表示のプレビュー等)も進める =
 		// 再表示の初回に古い prev との差分が velocity に出ない。

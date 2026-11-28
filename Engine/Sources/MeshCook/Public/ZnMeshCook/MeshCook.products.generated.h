@@ -78,8 +78,8 @@ namespace zen
 	};
 	template<> struct ProductTraits<::zen::MeshProduct> final
 	{
-		static constexpr uint32_t kVersion{ 0xF9A09AA1u };
-		static constexpr uint32_t kSize{ 304u };
+		static constexpr uint32_t kVersion{ 0x2D7C1AD4u };
+		static constexpr uint32_t kSize{ 320u };
 		static constexpr uint32_t kTypeKey{ 0xAC4B5A4Eu }; // FNV-1a(完全修飾名)。IPC ルーティング等の型識別
 		[[nodiscard]] static bool VerifyReferences(ProductVerifier& verifier, const ::zen::MeshProduct& value) noexcept
 		{
@@ -89,6 +89,8 @@ namespace zen
 			if (!verifier.CheckSpan(value.collisionHulls)) { return false; }
 			if (!verifier.CheckSpan(value.collisionHullIndices)) { return false; }
 			if (!verifier.CheckSpan(value.subMeshUvDensity)) { return false; }
+			if (!verifier.CheckSpan(value.subMeshUv1Density)) { return false; }
+			if (!verifier.CheckSpan(value.subMeshBounds)) { return false; }
 			if (!verifier.CheckSpan(value.streamingPages)) { return false; }
 			if (!verifier.CheckSpan(value.streamingDependencies)) { return false; }
 			if (!verifier.CheckSpan(value.streamingFallbackRanges)) { return false; }

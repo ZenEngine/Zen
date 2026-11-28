@@ -511,4 +511,303 @@ namespace zen::test
 		EXPECT_GE(distinctMips.size(), 6u);
 		std::printf("[EstimateMatch] 比較 %u 件・要求あり %u 件・異なる mip %zu 種\n", compared, requested, distinctMips.size());
 	}
+
+	// 距離は箱(メッシュのローカルの箱をインスタンスの行列で置いたもの)の一番近い点まで。細長いメッシュ(壁)の正面に立っても、
+	// 包む球の内側だからといって最高解像度を要求しない。球で測る実装(中心までの距離 − 半径)なら、この配置は距離 0 = mip 0 になる。
+	TEST_F(TextureStreamerEstimateTest, DistanceUsesTheBoxSoAThinWallIsNotTreatedAsInside)
+	{
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		ASSERT_EQ(_srvs.size(), 1u);
+		Frame();
+		// 幅 20 m・高さ 4 m・厚さ 0.2 m の壁(包む球の半径は約 10.2 m)。UV 密度 1(UV 1 単位 = 1 m)。
+		MeshSpec wall{ Vector3f{ -10.0f, 0.0f, -0.1f }, Vector3f{ 10.0f, 4.0f, 0.1f }, {} };
+		wall.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(wall);
+		_uploads->Flush();
+		MeshMaterialBinding binding{};
+		binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[0];
+
+		// 壁を 90 度回して置く(ローカルの箱をそのまま軸平行と見なす実装では合わない)。ワールドでは X = 30 の面に立つ壁(Z ±10)。
+		const Matrix44f wallTransform{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+			Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, Math::Pi * 0.5f), Vector3f{ 30.0f, 0.0f, 0.0f }) };
+		(void)_meshes->AcquireMesh(_meshResources[0], { binding }, wallTransform);
+
+		// カメラは壁の正面 5 m(表面まで 4.9 m)・壁の中央の高さ。向きは見積もりに関係しない(距離だけを使う)。
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 35.0f, 2.0f, 0.0f }).InverseFast(), viewToClip);
+
+		// 期待値: 画面上の UV 1 単位 = 距離 1 での 1 m のピクセル数 ÷ 4.9 m(UV 密度 1・拡大 1)。
+		const float pixelsPerUv{ 0.5f * 1080.0f * view.ProjectionScaleY() / 4.9f };
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"-0.5"));
+		const uint8_t expected{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, -0.5f) };
+		ASSERT_GE(expected, 1u) << "テストの前提: 4.9 m 離れた 1024² は mip 0 を要らない";
+		std::vector<RenderView> views{};
+		views.push_back(std::move(view)); // RenderView はコピーできない
+		EXPECT_EQ(Estimate(u8"1", views), std::vector<uint8_t>{ expected }) << "並列の見積もり";
+		EXPECT_EQ(Estimate(u8"0", views), std::vector<uint8_t>{ expected }) << "逐次の見積もり";
+	}
+
+	// 視錐台の外のインスタンスは、同じ距離でも 1 段粗く要求する(r.Streaming.HiddenScale = 0.5)。切り捨てはしない。
+	// 1 にすると見えているかを見ない(向きによらず同じ mip)。
+	TEST_F(TextureStreamerEstimateTest, InstancesOutsideTheFrustumRequestOneMipCoarser)
+	{
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		ASSERT_EQ(_srvs.size(), 1u);
+		Frame();
+		// 1 辺 2 m の箱。UV 密度 1。原点に置く。
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		MeshMaterialBinding binding{};
+		binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[0];
+		(void)_meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::Identity);
+
+		// カメラは箱から +Z へ 9 m(表面まで 8 m)。回転なし = −Z を向く = 箱が正面。Y 軸まわり 180 度 = 箱が真後ろ。
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		const auto makeViews = [&viewToClip](const float yaw)
+		{
+			std::vector<RenderView> views{};
+			RenderView view{};
+			view.SetDimensions(1920u, 1080u);
+			view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, yaw), Vector3f{ 0.0f, 0.0f, 9.0f }).InverseFast(), viewToClip);
+			views.push_back(std::move(view)); // RenderView はコピーできない
+			return views;
+		};
+		const float pixelsPerUv{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) / 8.0f };
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const uint8_t visible{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, 0.0f) };
+		const uint8_t hidden{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv * 0.5f, 0.0f) };
+		ASSERT_EQ(hidden, visible + 1u) << "テストの前提: 半分の大きさは 1 段粗い";
+
+		const std::vector<RenderView> front{ makeViews(0.0f) };
+		const std::vector<RenderView> back{ makeViews(Math::Pi) };
+		for (const char8_t* const parallel : { u8"1", u8"0" })
+		{
+			EXPECT_EQ(Estimate(parallel, front), std::vector<uint8_t>{ visible }) << "正面は距離どおり";
+			EXPECT_EQ(Estimate(parallel, back), std::vector<uint8_t>{ hidden }) << "真後ろは 1 段粗い(要求は残る)";
+		}
+		// 正面のビューと真後ろのビューが両方あれば、細かい側が残る(テクスチャごとに最大)。
+		std::vector<RenderView> both{ makeViews(Math::Pi) };
+		both.push_back(std::move(makeViews(0.0f)[0]));
+		EXPECT_EQ(Estimate(u8"1", both), std::vector<uint8_t>{ visible });
+
+		// 診断(r.Streaming.TrackRequesters): 一番細かい要求を出したインスタンスと、見積もりの入力が読める。既定(0)では集めない。
+		for (const TextureStreamer::TextureInfo& info : _streamer->CollectTextureInfos())
+		{
+			EXPECT_FALSE(info.requester.valid);
+		}
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.TrackRequesters", u8"1"));
+		(void)Estimate(u8"1", back);
+		{
+			const std::vector<TextureStreamer::TextureInfo> infos{ _streamer->CollectTextureInfos() };
+			ASSERT_EQ(infos.size(), 1u);
+			const TextureStreamer::RequesterInfo& requester{ infos[0].requester };
+			ASSERT_TRUE(requester.valid);
+			EXPECT_FALSE(requester.inFrustum);
+			EXPECT_EQ(requester.requestCount, 1u);
+			EXPECT_EQ(requester.inFrustumCount, 0u);
+			EXPECT_NEAR(requester.distance, 8.0f, 1.0e-3f);
+			EXPECT_FLOAT_EQ(requester.uvDensity, 1.0f);
+			EXPECT_FLOAT_EQ(requester.boxSizeX, 2.0f);
+			EXPECT_NEAR(requester.pixelsPerUvUnit, pixelsPerUv * 0.5f, pixelsPerUv * 1.0e-4f);
+		}
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.TrackRequesters", u8"0"));
+
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.HiddenScale", u8"1"));
+		EXPECT_EQ(Estimate(u8"1", back), std::vector<uint8_t>{ visible }) << "1 = 見えているかを見ない";
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.HiddenScale", u8"0.25"));
+		EXPECT_EQ(Estimate(u8"1", back), std::vector<uint8_t>{ static_cast<uint8_t>(visible + 2u) }) << "0.25 = 2 段粗い";
+	}
+
+	// テクスチャを読む UV ごとに密度を選ぶ: UV0 だけで読むテクスチャは UV0 の密度、UV1 だけなら UV1 の密度、それ以外(両方 / 不明)は
+	// 低い方。UV1 がライトマップ用で潰れた面を持つメッシュ(UV1 の密度が極端に低い)でも、UV0 で読むテクスチャは最高解像度を要求しない。
+	TEST_F(TextureStreamerEstimateTest, DensityFollowsTheUvSetEachTextureIsSampledWith)
+	{
+		for (uint32_t index{ 0 }; index < 3u; ++index)
+		{
+			CreateTexture(TextureSpec{ 1024u, 1024u });
+		}
+		ASSERT_EQ(_srvs.size(), 3u);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		SubMesh subMesh{ 3u, 0u, 0, 0u, 1.0f };
+		subMesh.uv1Density = 1.0e-4f; // 潰れた UV1
+		box.subMeshes.push_back(subMesh);
+		CreateMesh(box);
+		_uploads->Flush();
+		MeshMaterialBinding binding{};
+		const uint8_t masks[3]{ 1u, 2u, 0u }; // UV0 だけ・UV1 だけ・不明
+		for (uint32_t index{ 0 }; index < 3u; ++index)
+		{
+			binding.streamingTextureUvMasks[binding.streamingTextureCount] = masks[index];
+			binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[index];
+		}
+		(void)_meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::Identity);
+
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		std::vector<RenderView> views{};
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 0.0f, 0.0f, 9.0f }).InverseFast(), viewToClip);
+		views.push_back(std::move(view));
+		const float pixelsPerUv{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) / 8.0f };
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const uint8_t byUv0{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, 0.0f) };
+		ASSERT_GE(byUv0, 2u) << "テストの前提: UV0 の密度なら mip 0 は要らない";
+		const std::vector<uint8_t> expected{ byUv0, 0u, 0u };
+		EXPECT_EQ(Estimate(u8"1", views), expected) << "並列の見積もり";
+		EXPECT_EQ(Estimate(u8"0", views), expected) << "逐次の見積もり";
+	}
+
+	// サブメッシュが自分の箱を持てば、距離はその箱まで: 1 つのメッシュの遠い部分のテクスチャは、近い部分に引っ張られない。
+	TEST_F(TextureStreamerEstimateTest, DistanceUsesTheSubMeshBoxWhenItHasOne)
+	{
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		ASSERT_EQ(_srvs.size(), 2u);
+		Frame();
+		// Z 方向に 62 m のメッシュ。サブメッシュ 0 = 手前の 2 m(Z −1..1)、サブメッシュ 1 = 奥の 2 m(Z −61..−59)。
+		MeshSpec mesh{ Vector3f{ -1.0f, -1.0f, -61.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		SubMesh nearPart{ 3u, 0u, 0, 0u, 1.0f };
+		nearPart.hasBounds = true;
+		nearPart.bounds = BoxSphereBounds::FromMinMax(Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f });
+		SubMesh farPart{ 3u, 0u, 0, 1u, 1.0f };
+		farPart.hasBounds = true;
+		farPart.bounds = BoxSphereBounds::FromMinMax(Vector3f{ -1.0f, -1.0f, -61.0f }, Vector3f{ 1.0f, 1.0f, -59.0f });
+		mesh.subMeshes.push_back(nearPart);
+		mesh.subMeshes.push_back(farPart);
+		CreateMesh(mesh);
+		_uploads->Flush();
+		MeshMaterialBinding nearBinding{};
+		nearBinding.streamingTextureSrvs[nearBinding.streamingTextureCount++] = _srvs[0];
+		MeshMaterialBinding farBinding{};
+		farBinding.streamingTextureSrvs[farBinding.streamingTextureCount++] = _srvs[1];
+		(void)_meshes->AcquireMesh(_meshResources[0], { nearBinding, farBinding }, Matrix44f::Identity);
+
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		std::vector<RenderView> views{};
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 0.0f, 0.0f, 5.0f }).InverseFast(), viewToClip); // 手前の部分まで 4 m・奥の部分まで 64 m
+		views.push_back(std::move(view));
+		const float pixelsPerUvAt1{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) };
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const uint8_t nearMip{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUvAt1 / 4.0f, 0.0f) };
+		const uint8_t farMip{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUvAt1 / 64.0f, 0.0f) };
+		ASSERT_EQ(farMip, nearMip + 4u) << "テストの前提: 16 倍遠い = 4 段粗い";
+		const std::vector<uint8_t> expected{ nearMip, farMip };
+		EXPECT_EQ(Estimate(u8"1", views), expected) << "並列の見積もり";
+		EXPECT_EQ(Estimate(u8"0", views), expected) << "逐次の見積もり";
+	}
+
+	// 遮蔽: 視錐台の内側でも、渡したビット(bit = MeshHandle の index。GPU のカリングで描かれなかったインスタンス)が立っていれば、
+	// 視錐台の外と同じく 1 段粗く要求する。視錐台の外で、かつ遮蔽でも、倍率は 1 回だけ。
+	TEST_F(TextureStreamerEstimateTest, OccludedInstancesRequestOneMipCoarser)
+	{
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		ASSERT_EQ(_srvs.size(), 1u);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		MeshMaterialBinding binding{};
+		binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[0];
+		const MeshHandle handle{ _meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::Identity) };
+
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		const auto makeView = [&viewToClip](const float yaw)
+		{
+			RenderView view{};
+			view.SetDimensions(1920u, 1080u);
+			view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, yaw), Vector3f{ 0.0f, 0.0f, 9.0f }).InverseFast(), viewToClip);
+			return view;
+		};
+		const float pixelsPerUv{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) / 8.0f };
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const uint8_t visible{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, 0.0f) };
+		const uint8_t hidden{ static_cast<uint8_t>(visible + 1u) };
+
+		const uint32_t index{ MeshHandle::toIndex(handle) };
+		std::vector<uint64_t> occluded((index >> 6) + 1u, 0ull);
+		const std::vector<uint64_t> none(occluded.size(), 0ull);
+		occluded[index >> 6] |= 1ull << (index & 63u);
+		const auto estimate = [&](const char8_t* mode, const RenderView& view, const std::vector<uint64_t>& bits)
+		{
+			ScopedCVars estimateMode{};
+			EXPECT_TRUE(estimateMode.Set(u8"r.Streaming.EstimateMode", mode));
+			_streamer->AccumulateView(view, *_meshes, Span<const uint64_t>{ bits.data(), bits.size() });
+			Frame();
+			return WantedMips();
+		};
+		const RenderView front{ makeView(0.0f) };
+		const RenderView back{ makeView(Math::Pi) };
+		for (const char8_t* const mode : { u8"1", u8"0" })
+		{
+			EXPECT_EQ(estimate(mode, front, none), std::vector<uint8_t>{ visible }) << "正面・見えている";
+			EXPECT_EQ(estimate(mode, front, occluded), std::vector<uint8_t>{ hidden }) << "正面だが遮蔽 = 1 段粗い";
+			EXPECT_EQ(estimate(mode, back, occluded), std::vector<uint8_t>{ hidden }) << "視錐台の外で遮蔽でも、倍率は 1 回だけ";
+		}
+		// 範囲の外のビット列(短い・空)は「見えている」扱い。
+		EXPECT_EQ(estimate(u8"1", front, std::vector<uint64_t>{}), std::vector<uint8_t>{ visible });
+	}
+
+	// 診断(gpu.memdump の capture.views): 見積もりに使ったビューは、次の BeginFrame の後に LastFrameViews で読める
+	// (wantedMip と同じ世代)。ビューを渡さなかったフレームの後は空になる。
+	TEST_F(TextureStreamerEstimateTest, LastFrameViewsReportsTheEstimateInputs)
+	{
+		EXPECT_TRUE(_streamer->LastFrameViews().empty());
+
+		RenderView perspective{};
+		perspective.SetDimensions(960u, 540u);
+		perspective.SetOutputDimensions(1920u, 1080u);
+		const Matrix44f cameraToWorld{ Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+			Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, 0.5f), Vector3f{ 10.0f, -20.0f, 30.0f }) };
+		perspective.SetViewTransforms(cameraToWorld.InverseFast(), Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f));
+
+		RenderView orthographic{};
+		orthographic.SetDimensions(640u, 360u);
+		orthographic.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+			Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, 0.0f), Vector3f{ 0.0f, 5.0f, 0.0f }).InverseFast(),
+			Matrix44f::OrthographicReverseRh(64.0f, 36.0f, 0.1f, 5000.0f));
+
+		_streamer->AccumulateView(perspective, *_meshes);
+		_streamer->AccumulateView(orthographic, *_meshes);
+		EXPECT_TRUE(_streamer->LastFrameViews().empty()) << "決定(BeginFrame)より前に前フレーム分として見えている";
+		Frame();
+
+		const Span<const TextureStreamer::ViewInfo> views{ _streamer->LastFrameViews() };
+		ASSERT_EQ(views.size(), 2u);
+		EXPECT_EQ(views[0].width, 960u);
+		EXPECT_EQ(views[0].height, 540u);
+		EXPECT_EQ(views[0].outputWidth, 1920u);
+		EXPECT_EQ(views[0].outputHeight, 1080u);
+		EXPECT_NEAR(views[0].cameraX, 10.0f, 1.0e-3f);
+		EXPECT_NEAR(views[0].cameraY, -20.0f, 1.0e-3f);
+		EXPECT_NEAR(views[0].cameraZ, 30.0f, 1.0e-3f);
+		EXPECT_FLOAT_EQ(views[0].projectionScaleY, perspective.ProjectionScaleY());
+		EXPECT_GT(views[0].projectionScaleY, 0.0f);
+		EXPECT_FALSE(views[0].orthographic);
+		EXPECT_EQ(views[1].width, 640u);
+		EXPECT_EQ(views[1].outputWidth, 640u) << "出力解像度を指定しなければ内部解像度と同じ";
+		EXPECT_NEAR(views[1].cameraY, 5.0f, 1.0e-3f);
+		EXPECT_TRUE(views[1].orthographic);
+
+		// ビューを渡さないフレームの後は空(古いビューを残さない)。
+		Frame();
+		EXPECT_TRUE(_streamer->LastFrameViews().empty());
+	}
 }

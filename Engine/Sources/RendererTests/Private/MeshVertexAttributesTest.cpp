@@ -361,7 +361,8 @@ TEST(MeshVertexAttributes, AggregateBuildDropsAttributes)
 	EXPECT_EQ(mesh.vertexAttributeFlags, 0u);
 }
 
-// UV 密度: 0 = 不明は正の値を上書きしない。両方正なら低い方(細かい mip を要求する側)。
+// UV 密度: UV0 と UV1 は別々に求める(混ぜない。どちらを使うかはマテリアルがテクスチャごとに知っている)。
+// まとめるとき(どちらで読むか分からないテクスチャ)は、0 = 不明が正の値を上書きしない。両方正なら低い方。
 TEST(MeshVertexAttributes, UvDensityCombinesUv0AndUv1)
 {
 	EXPECT_EQ(CombineUvSetDensities(0.0f, 0.0f), 0.0f);
@@ -370,18 +371,20 @@ TEST(MeshVertexAttributes, UvDensityCombinesUv0AndUv1)
 	EXPECT_EQ(CombineUvSetDensities(2.0f, 0.5f), 0.5f);
 	EXPECT_EQ(CombineUvSetDensities(0.5f, 2.0f), 0.5f);
 
-	// UV1 = UV0 の半分 → UV1 の密度が低い(半分)= そちらを採る。
+	// UV1 = UV0 の半分 → UV1 の密度は半分。UV0 の密度は UV1 の有無で変わらない。
 	const MeshDescriptor colored{ MakeQuad(PerTriangle, true) };
 	const RenderMeshData withUv1{ BuildRenderMesh(colored, nullptr, AllAttributes()) };
 	RenderMeshData uv0Only{ withUv1 };
 	uv0Only.vertexAttributeFlags = kMeshVertexAttributeColor0;
-	const std::vector<float> combined{ ComputeSubMeshUvDensity(withUv1) };
+	const std::vector<float> uv1Density{ ComputeSubMeshUv1Density(withUv1) };
 	const std::vector<float> uv0Density{ ComputeSubMeshUvDensity(uv0Only) };
-	ASSERT_EQ(combined.size(), 1u);
+	ASSERT_EQ(uv1Density.size(), 1u);
 	ASSERT_GT(uv0Density[0], 0.0f);
-	EXPECT_NEAR(combined[0], uv0Density[0] * 0.5f, 1.0e-5f);
+	EXPECT_NEAR(uv1Density[0], uv0Density[0] * 0.5f, 1.0e-5f);
+	EXPECT_EQ(ComputeSubMeshUvDensity(withUv1)[0], uv0Density[0]) << "UV0 の密度に UV1 を混ぜない";
+	EXPECT_EQ(ComputeSubMeshUv1Density(uv0Only)[0], 0.0f) << "UV1 を持たない = 不明";
 
-	// UV1 が退化(全頂点同じ値)= 不明 → UV0 の密度を保つ。
+	// UV1 が退化(全頂点同じ値)= UV1 は不明。UV0 の密度は変わらない。
 	RenderMeshData degenerateUv1{ withUv1 };
 	for (StaticMeshVertexAttributes& attributes : degenerateUv1.vertexAttributes)
 	{
@@ -389,6 +392,16 @@ TEST(MeshVertexAttributes, UvDensityCombinesUv0AndUv1)
 		attributes.uv1[1] = 0.25f;
 	}
 	EXPECT_NEAR(ComputeSubMeshUvDensity(degenerateUv1)[0], uv0Density[0], 1.0e-6f);
+	EXPECT_EQ(ComputeSubMeshUv1Density(degenerateUv1)[0], 0.0f);
+
+	// サブメッシュの箱: そのサブメッシュの index が指す頂点だけから(min xyz・max xyz)。
+	const std::vector<float> bounds{ ComputeSubMeshBounds(withUv1) };
+	ASSERT_EQ(bounds.size(), 6u);
+	for (int32_t axis{ 0 }; axis < 3; ++axis)
+	{
+		EXPECT_FLOAT_EQ(bounds[axis], withUv1.boundsMin[axis]);
+		EXPECT_FLOAT_EQ(bounds[3 + axis], withUv1.boundsMax[axis]);
+	}
 }
 
 // ZMGI: v3 は追加属性を往復する。v2(末尾ブロック無し)は「持たない」として読める。壊れたブロックは拒否。

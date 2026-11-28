@@ -74,8 +74,11 @@ namespace zen
 		* マテリアルテクスチャの異方性フィルタ段数(1 = トライリニア、2..16 = 異方性)。bind 時に読まれて
 		* サンプラ記述へ入るので、変更は次の結線(マテリアル reload / Invalidate)から反映される。
 		*/
-		CVarInt GCVarMaterialMaxAnisotropy(u8"r.Material.MaxAnisotropy", 1,
-			u8"マテリアルテクスチャの異方性フィルタ段数(1=トライリニア/2..16=異方性)。変更は次フレームに全材質へ反映");
+		// 既定 8(2026-11-28。それまで 1): 斜めから見る面(地面・視線に沿った壁)が鮮明になる。テクスチャストリーミングの見積もりは面の向きを
+		// 見ずに mip を要求するので、異方性なしだと「常駐しているのに GPU が読まない細かい mip」が増える(VideoMemoryBudget.md §8.5)。
+		// GPU の時間は Venice の 3 視点で +0.10〜0.11 ms(1920x1080・約 1%)。
+		CVarInt GCVarMaterialMaxAnisotropy(u8"r.Material.MaxAnisotropy", 8,
+			u8"マテリアルテクスチャの異方性フィルタ段数(1=トライリニア/2..16=異方性。既定 8)。変更は次フレームに全材質へ反映");
 
 		/**
 		* サンプラ設定の世代。CVar が変わるたびに進み、各 MaterialBindingCache がフレーム先頭で
@@ -301,6 +304,7 @@ namespace zen
 				}
 				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
 				{
+					binding.streamingTextureUvMasks[binding.streamingTextureCount] = ref.uvSetMask;
 					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
 				}
 				else
@@ -1038,7 +1042,9 @@ namespace zen
 					Span<const std::byte>{ _dynamicBlockScratch.data(), _dynamicBlockScratch.size() });
 				changed = changed || before.streamingTextureCount != binding->second.streamingTextureCount
 					|| !std::equal(before.streamingTextureSrvs, before.streamingTextureSrvs + before.streamingTextureCount,
-						binding->second.streamingTextureSrvs);
+						binding->second.streamingTextureSrvs)
+					|| !std::equal(before.streamingTextureUvMasks, before.streamingTextureUvMasks + before.streamingTextureCount,
+						binding->second.streamingTextureUvMasks);
 			}
 			if (changed)
 			{

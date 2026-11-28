@@ -63,6 +63,9 @@ namespace zen
 		// ---- 肌 SSS(ViewMode 42-43 と 1:1)----
 		SssProfile,          // 37: プロファイルの枠番号の色分け(明度 = Subsurface Scale)
 		SssThickness,        // 38: 太陽の透過に使った厚み(ライティングが分離バッファへ厚みを書く)
+		// ---- テクスチャストリーミングの見積もりの検証(ViewMode 44)----
+		MeshUvDensity,       // 39: cook の UV0 の密度(スロットごと)と、画素の三角形の実際の UV0 の密度の比較
+		PrimitiveDistance,   // 40: 見積もりの距離(スロットの箱の一番近い点まで)と、画素の三角形までの実際の距離の比較
 
 		Count
 	};
@@ -80,7 +83,8 @@ namespace zen
 			|| mode == DebugViewMode::TriangleDensity || mode == DebugViewMode::ClusterLod
 			|| mode == DebugViewMode::RasterClass || mode == DebugViewMode::MaterialId
 			|| mode == DebugViewMode::ObjectId || mode == DebugViewMode::TexelDensity
-			|| mode == DebugViewMode::ShaderComplexity || mode == DebugViewMode::TextureStreaming;
+			|| mode == DebugViewMode::ShaderComplexity || mode == DebugViewMode::TextureStreaming
+			|| mode == DebugViewMode::MeshUvDensity || mode == DebugViewMode::PrimitiveDistance;
 	}
 
 	/**
@@ -138,6 +142,7 @@ namespace zen
 		float fogMaxDistance{ 0.0f };
 		// ---- アセット同定ビュー(29-32)----
 		uint32_t meshletSlotsSrv{ 0xFFFFFFFFu }; // スロットテーブル(8B {paramOffset, bucketIndex})の raw SRV
+		uint32_t meshletSlotUvDensitySrv{ 0xFFFFFFFFu }; // スロットごとの見積もりの入力(MeshletSlotEstimateGpu 32B。MeshUvDensity / PrimitiveDistance ビュー用)
 		uint32_t meshletSlotTexturesSrv{ 0xFFFFFFFFu }; // スロットごとの先頭テクスチャ SRV(4B。TextureStreaming ビュー用)
 		/**
 		* バケット別のマテリアル情報(ShaderComplexity / TexelDensity が引く)。index = slotTable の

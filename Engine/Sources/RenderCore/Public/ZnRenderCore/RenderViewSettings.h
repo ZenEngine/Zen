@@ -67,6 +67,9 @@ namespace zen
 		// ---- 肌 SSS(SubsurfaceScattering.md §8.5)----
 		SssProfile,          // 42: プロファイルの枠番号を色分け(明度 = Subsurface Scale。灰 = 肌でない)
 		SssThickness,        // 43: 太陽の透過に使った厚み(シャドウ深度差 + 厚みピン。青 = 薄い → 赤 = 厚い。灰 = 情報なし)
+		// ---- テクスチャストリーミングの見積もりの検証(VideoMemoryBudget.md §8.4)----
+		MeshUvDensity,       // 44: cook の UV0 の密度と、画素の三角形の実際の密度の比較(緑 = 一致 / 水色・青 = 見積もりが細かすぎる / 黄・橙 = 粗すぎる)
+		PrimitiveDistance,   // 45: 見積もりの距離(箱の一番近い点まで)と、画素の実際の距離の比較(緑 = 一致 / 水色・青 = 実際の方が遠い = 見積もりが細かすぎる)
 
 		Count
 	};

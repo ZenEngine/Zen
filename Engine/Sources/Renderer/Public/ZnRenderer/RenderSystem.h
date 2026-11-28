@@ -19,6 +19,7 @@
 #include <ZnCore/Strings/String.h>
 #include <ZnRhi/RhiFwd.h>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -193,6 +194,7 @@ namespace zen
 		/**
 		* GPU メモリのダンプ(gpu.memdump。Docs/Design/GpuMemoryView.md)を要求する。次の EndRenderFrame(プールのフレーム末の後)で
 		* ProjectSaved/GpuMemory/<fileName> へ書く。fileName はファイル名に使える文字だけを残す(空 = タイムスタンプ名)。
+		* 撮影条件(既定から設定された CVar)はこの時点で集める = **ゲームスレッドから呼ぶ**(ConsoleRegistry を回す)。
 		*/
 		void RequestGpuMemoryDump(StringView fileName);
 
@@ -260,7 +262,8 @@ namespace zen
 
 	private:
 		/** GPU メモリのダンプを書く(EndRenderFrame から。RequestGpuMemoryDump の説明)。 */
-		void WriteGpuMemoryDump(StringView fileName);
+		struct GpuMemoryDumpRequest; // 要求 1 回ぶん(ファイル名 + 要求の時点で集めた撮影条件。中身は RenderSystem.cpp)
+		void WriteGpuMemoryDump(const GpuMemoryDumpRequest& request);
 
 	private:
 		// 宣言順が初期化順・破棄は逆順: device を先頭に置き、サービス群より後に破棄されるようにする
@@ -278,8 +281,10 @@ namespace zen
 		PsoCache _psoCache; // パス PSO の共有キャッシュ(pipeline 群より先に生成・後に破棄)
 		RtSurfaceBakeCache _rtSurfaceBake; // RT のヒット面の焼き(_materials のブロック位置がキー = _materials より後に宣言)
 		RenderGraphResourcePool _transientPool; // RenderGraph の一時リソース(device より後に宣言 = device より先に破棄)
-		bool _gpuMemoryDumpRequested{ false };
-		String _gpuMemoryDumpFileName{};
+		// GPU メモリのダンプの要求。要求する側(コンソールコマンド = ゲームスレッド)と書く側(EndRenderFrame = 描画側)は、
+		// sim と描画を重ねるモードで別スレッドになる = 排他して受け渡す。
+		std::mutex _gpuMemoryDumpMutex;
+		std::unique_ptr<GpuMemoryDumpRequest> _gpuMemoryDumpRequest;
 		std::vector<PickResult> _harvestedPickResults; // 描画側が BeginRenderFrame で積む(フレーム駆動側が TakeHarvestedPickResults で引き取る)
 		uint64_t _renderFrameIndex{ 0 };
 		struct ViewPrefetch final

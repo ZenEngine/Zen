@@ -205,6 +205,12 @@ namespace ZenEditor.Core.Assets
     {
         [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
 
+        /// <summary>
+        /// ソースのメッシュの名前(無ければ空。インポータが書かない形式も空)。<see cref="Name"/> はノード(配置)の名前で、インポータが
+        /// 一意にしてある。こちらはソースのまま = 同じ名前の別のジオメトリがありうる(<see cref="SceneMeshAssetNames"/> が避ける)。
+        /// </summary>
+        [JsonPropertyName("meshName")] public string MeshName { get; set; } = string.Empty;
+
         /// <summary>ジオメトリ artifact(メッシュノードのみ)。最終 .znasset は C# composer が作る。</summary>
         [JsonPropertyName("geometry")] public FbxSceneGeometry? Geometry { get; set; }
 

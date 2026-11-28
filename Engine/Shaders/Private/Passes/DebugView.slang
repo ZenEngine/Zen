@@ -52,6 +52,9 @@ static const uint kDebugViewMaterialAo = 36; // マテリアル AO(白 = 遮蔽�
 // ---- 肌 SSS(SubsurfaceScattering.md §8.5)----
 static const uint kDebugViewSssProfile = 37;   // プロファイルの枠番号の色分け(明度 = Subsurface Scale)
 static const uint kDebugViewSssThickness = 38; // 太陽の透過に使った厚み(ライティングが分離バッファへ書いた値)
+// ---- テクスチャストリーミングの見積もりの検証(VideoMemoryBudget.md §8.4)----
+static const uint kDebugViewPrimitiveDistance = 40; // 見積もりの距離(スロットの箱の一番近い点まで)と、画素の三角形までの実際の距離の比較(要 r.VisBuffer 1)
+static const uint kDebugViewMeshUvDensity = 39; // cook の UV0 の密度と、画素の三角形の実際の UV0 の密度の比較(要 r.VisBuffer 1)
 
 // パス定数(b2)。C++ は生成ミラー(.g.h の gDebugViewConstantsCB)を充填し SetPassConstants で供給する。
 struct DebugViewPassConstants
@@ -147,8 +150,13 @@ struct DebugViewPassConstants
 
     uint meshletMeshesIndex;     // Meshlet モード: メッシュレコードの表(MeshletMeshGpu 80B)の raw SRV
     uint meshletIdEncode;        // Meshlet モード: 1 = 色にメッシュレット番号 + 1、2 = インスタンス番号 + 1 をそのまま書く(r.DebugView.MeshletId。計測用。0 = 未被覆)
-    uint _padMeshes1;
-    uint _padMeshes2;
+    uint slotUvDensityIndex;     // MeshUvDensity / PrimitiveDistance: スロットごとの見積もりの入力(raw 32B/要素 = C++ MeshletSlotEstimateGpu。スロットテーブルと同じ index)
+    uint maxAnisotropy;          // TextureStreaming: マテリアルのサンプラの異方性の上限(r.Material.MaxAnisotropy。1 = 異方性なし)
+
+    uint streamingTextureIndex;  // TextureStreaming: スロットの何枚目のテクスチャを見るか(0..7。r.DebugView.StreamingTexture)
+    uint streamingEncode;        // TextureStreaming: 1 = 色の代わりに「テクスチャの SRV 番号 + 要る mip」を数値で書く(r.DebugView.StreamingEncode)
+    uint _padStreaming0;
+    uint _padStreaming1;
 };
 ConstantBuffer<DebugViewPassConstants> gDebugViewConstants : register(b2);
 
@@ -286,14 +294,15 @@ float3 DebugMphBackground(bool visBufferAvailable)
 * 要る mip は画素ごとの厳密値、ストリーマの要求はインスタンス単位の見積もり(距離 × 画面解像度。1 フレーム遅れ)
 * なので、見積もりの粗さがそのまま色に出る(近い/遠いの偏りを調べるための表示)。
 */
-float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float screenArea)
+float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float screenArea, float2 uvMajorMinorPerPixel)
 {
     if (gDebugViewConstants.slotTexturesIndex == 0xFFFFFFFF)
     {
         return float3(0.25, 0.0, 0.25); // スロット→テクスチャの表が無い
     }
     ByteAddressBuffer slotTextures = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.slotTexturesIndex;
-    const uint srv = slotTextures.Load(slotTableIndex * 4u);
+    // スロットごとに 8 枚ぶん(C++ MeshletSlotTexturesGpu 32B)。見るのは streamingTextureIndex 枚目(既定 0 = 先頭 = 慣例でアルベド)。
+    const uint srv = slotTextures.Load(slotTableIndex * 32u + min(gDebugViewConstants.streamingTextureIndex, 7u) * 4u);
     if (srv == 0xFFFFFFFFu)
     {
         return float3(0.30, 0.30, 0.30); // テクスチャなし
@@ -309,9 +318,22 @@ float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float scree
     Texture2D<float4> texture = nonuniform((DescriptorHandle<Texture2D<float4>>)srv);
     uint width, height, mipCount;
     texture.GetDimensions(0, width, height, mipCount);
-    const float texelsPerPixel = sqrt(uvArea * float(width) * float(height) / screenArea);
+    // 1px あたりのテクセル数は、サンプラの mip 選択と同じ形で出す: UV の画面微分の長い軸 ÷ 異方性の上限 と 短い軸 の大きい方
+    // (異方性なし = 長い軸。斜めの面は長い軸に合わせて粗い mip が選ばれる)。面積比(縦横の平均)だと、斜めの面で実際より細かい mip を
+    // 「要る」と数えてしまう。寸法は正方形でないテクスチャのために縦横の平均を使う。
+    const float texelScale = sqrt(float(width) * float(height));
+    const float anisotropy = float(max(gDebugViewConstants.maxAnisotropy, 1u));
+    const float texelsPerPixel = max(uvMajorMinorPerPixel.x / anisotropy, uvMajorMinorPerPixel.y) * texelScale;
     const float wantedMip = log2(max(texelsPerPixel, 1e-6)); // < 0 = mip 0 でも拡大表示(解像度不足)
     const float wantedTop = floor(max(wantedMip, 0.0));
+    if (gDebugViewConstants.streamingEncode != 0)
+    {
+        // 計測用: R・G = SRV 番号の下位 16 bit、B = 128 + round((要る mip + 4) × 8)(0..126 = mip −4..11.75 を 1/8 段で)。
+        // B ≥ 128 が「値あり」の印(このビューの他の色は B < 128)。スクリーンショットをテクスチャごとに集計して、
+        // 「画面の全画素の要る mip の最小」を出す(VideoMemoryBudget.md §8.4)。
+        const uint code = uint(clamp(round((wantedMip + 4.0) * 8.0), 0.0, 126.0));
+        return float3(float(srv & 0xFFu), float((srv >> 8) & 0xFFu), float(128u + code)) / 255.0;
+    }
 
     if (wantedMip < 0.0 && residentMip == 0.0)
     {
@@ -322,6 +344,88 @@ float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float scree
     if (gap >= 1.0) { return float3(0.95, 0.90, 0.15); }
     if (gap <= -2.0) { return float3(0.15, 0.30, 0.95); }
     if (gap <= -1.0) { return float3(0.20, 0.85, 0.95); }
+    return float3(0.15, 0.80, 0.25);
+}
+
+/**
+* MeshUvDensity ビュー(39)の色。テクスチャストリーミングの見積もりが使う cook の UV0 の密度(サブメッシュごとに 1 つ。面積で重み付けした
+* 低い側の代表値)と、この画素の三角形の実際の UV0 の密度(sqrt(UV 面積 / 物体空間の面積))を比べる。差は mip の段数(log2)で見る:
+*   緑   = 一致(±0.5 段)
+*   水色 = 実際の方が 0.5〜1.5 段高い = 見積もりはこの面に細かすぎる mip を要求する(過剰)/ 青 = 1.5 段以上
+*   黄   = 実際の方が 0.5〜1.5 段低い = 見積もりはこの面に粗すぎる mip を要求する(不足)/ 橙 = 1.5 段以上
+*   灰   = cook の密度が不明(0。見積もりは直径の近似)
+* 代表値は低い側なので、水色・青が多いのが普通。画面の大半が水色・青なら、代表値が低すぎる(= 全体に細かく要求しすぎ)。
+* 物体空間で比べる(インスタンスの拡大は入れない。見積もりは最大の拡大率で割るので、非一様な拡大の過剰は別に乗る)。
+*/
+float3 DebugMeshUvDensityColor(uint slotTableIndex, float uvArea, float objectArea)
+{
+    if (gDebugViewConstants.slotUvDensityIndex == 0xFFFFFFFF)
+    {
+        return float3(0.25, 0.0, 0.25); // スロット→密度の表が無い
+    }
+    ByteAddressBuffer slotUvDensity = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.slotUvDensityIndex;
+    const float cooked = slotUvDensity.Load<float>(slotTableIndex * 32u);
+    if (!(cooked > 0.0))
+    {
+        return float3(0.30, 0.30, 0.30);
+    }
+    const float actual = sqrt(uvArea / max(objectArea, 1e-20));
+    const float steps = log2(max(actual, 1e-20) / cooked); // 正 = 実際の方が高い = 見積もりが細かすぎる
+    if (steps >= 1.5) { return float3(0.15, 0.30, 0.95); }
+    if (steps >= 0.5) { return float3(0.20, 0.85, 0.95); }
+    if (steps <= -1.5) { return float3(1.00, 0.50, 0.05); }
+    if (steps <= -0.5) { return float3(0.95, 0.90, 0.15); }
+    return float3(0.15, 0.80, 0.25);
+}
+
+/**
+* PrimitiveDistance ビュー(40)の色。テクスチャストリーミングの見積もりが使う距離(スロットの箱 = サブメッシュの箱かメッシュ全体の箱を
+* インスタンスの行列で置いたものの、カメラに一番近い点まで。下限 0.05)と、この画素の三角形までの実際の距離を、mip の段数(log2)で比べる:
+*   緑   = 一致(±0.5 段)
+*   水色 = 実際の方が 0.5〜1.5 段遠い = 見積もりはこの面に細かすぎる mip を要求する(過剰)/ 青 = 1.5 段以上
+*   黄・橙 = 実際の方が近い(箱が形を包んでいない。出てはいけない)
+*   灰   = 箱が無い
+* 見積もりは箱の一番近い点の距離を、その箱を使うテクスチャ全体に使う。奥行きのある物(壁・地面・建物)は遠い部分ほど青くなる。
+*/
+float3 DebugPrimitiveDistanceColor(uint slotTableIndex, MeshletInstanceRecord instance, float3 trianglePositionWorld)
+{
+    if (gDebugViewConstants.slotUvDensityIndex == 0xFFFFFFFF)
+    {
+        return float3(0.25, 0.0, 0.25);
+    }
+    ByteAddressBuffer slotEstimate = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.slotUvDensityIndex;
+    const uint base = slotTableIndex * 32u;
+    if (slotEstimate.Load(base + 28u) == 0u)
+    {
+        return float3(0.30, 0.30, 0.30);
+    }
+    const float3 boxCenter = slotEstimate.Load<float3>(base + 4u);
+    const float3 boxHalfExtent = slotEstimate.Load<float3>(base + 16u);
+    // C++ の DistanceToOrientedBox と同じ式(列が直交する前提。点を箱の軸へ射影して、軸ごとのはみ出しをワールドの長さで足す)。
+    const float3 origin = TransformPoint(instance, float3(0.0, 0.0, 0.0));
+    const float3 offset = gDebugViewConstants.cameraPos - origin;
+    const float3 columns[3] = {
+        TransformDirection(instance, float3(1.0, 0.0, 0.0)),
+        TransformDirection(instance, float3(0.0, 1.0, 0.0)),
+        TransformDirection(instance, float3(0.0, 0.0, 1.0)) };
+    float distanceSquared = 0.0;
+    [unroll] for (uint axis = 0; axis < 3; ++axis)
+    {
+        const float lengthSquared = dot(columns[axis], columns[axis]);
+        if (lengthSquared > 1e-20)
+        {
+            const float local = dot(columns[axis], offset) / lengthSquared;
+            const float excess = max(abs(local - boxCenter[axis]) - boxHalfExtent[axis], 0.0);
+            distanceSquared += excess * excess * lengthSquared;
+        }
+    }
+    const float estimated = max(sqrt(distanceSquared), 0.05);
+    const float actual = max(length(trianglePositionWorld - gDebugViewConstants.cameraPos), 1e-4);
+    const float steps = log2(actual / estimated); // 正 = 実際の方が遠い = 見積もりが細かすぎる
+    if (steps >= 1.5) { return float3(0.15, 0.30, 0.95); }
+    if (steps >= 0.5) { return float3(0.20, 0.85, 0.95); }
+    if (steps <= -1.5) { return float3(1.00, 0.50, 0.05); }
+    if (steps <= -0.5) { return float3(0.95, 0.90, 0.15); }
     return float3(0.15, 0.80, 0.25);
 }
 
@@ -1001,6 +1105,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
     case kDebugViewTexelDensity:
     case kDebugViewShaderComplexity:
     case kDebugViewTextureStreaming:
+    case kDebugViewMeshUvDensity:
+    case kDebugViewPrimitiveDistance:
     {
         // アセット/マテリアルの同定系(要 r.VisBuffer 1)。payload → 可視リスト → インスタンス →
         // メッシュレットヘッダ → スロットテーブルの経路を 4 モードで共有する。
@@ -1097,6 +1203,8 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
         const float2 screenSize = float2(gDebugViewConstants.screenWidth, gDebugViewConstants.screenHeight);
         float2 screen[3];
         float2 uvs[3];
+        float3 objectPositions[3];
+        float3 worldCentroid = float3(0.0, 0.0, 0.0);
         [unroll] for (uint k = 0; k < 3; ++k)
         {
             const uint globalVertex = LoadMeshletGlobalVertex(meshletData, instance.verticesOffsetBytes, header, tri[k]);
@@ -1106,6 +1214,14 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             const float w = max(clip.w, 1e-4); // near またぎの発散を防ぐ(可視画素は必ず前方)
             screen[k] = (clip.xy / w) * float2(0.5, -0.5) * screenSize;
             uvs[k] = v.uv;
+            objectPositions[k] = v.position;
+            worldCentroid += positionWorld / 3.0;
+        }
+        if (gDebugViewConstants.mode == kDebugViewPrimitiveDistance)
+        {
+            // 画素の距離は三角形の重心で代表する(メッシュレットの三角形は小さい。UV が退化した三角形でも距離は出す)。
+            color = DebugPrimitiveDistanceColor(instance.slotTableOffset + triangleSlot, instance, worldCentroid);
+            break;
         }
         const float2 se1 = screen[1] - screen[0];
         const float2 se2 = screen[2] - screen[0];
@@ -1119,9 +1235,24 @@ float4 PsDebugView(FullscreenVsOut input) : SV_Target0
             break;
         }
 
+        if (gDebugViewConstants.mode == kDebugViewMeshUvDensity)
+        {
+            const float objectArea = 0.5 * length(cross(objectPositions[1] - objectPositions[0], objectPositions[2] - objectPositions[0]));
+            color = DebugMeshUvDensityColor(instance.slotTableOffset + triangleSlot, uvArea, objectArea);
+            break;
+        }
         if (gDebugViewConstants.mode == kDebugViewTextureStreaming)
         {
-            color = DebugTextureStreamingColor(instance.slotTableOffset + triangleSlot, uvArea, screenArea);
+            // UV の画面微分(2x2 のヤコビアン J = [ue1 ue2] · [se1 se2]^-1)の特異値 = 1px あたりの UV の変化の長い軸・短い軸。
+            const float det = se1.x * se2.y - se1.y * se2.x;
+            const float invDet = abs(det) > 1e-12 ? 1.0 / det : 0.0;
+            const float2 dUvDx = (ue1 * se2.y - ue2 * se1.y) * invDet;
+            const float2 dUvDy = (ue2 * se1.x - ue1 * se2.x) * invDet;
+            const float sumSquares = dot(dUvDx, dUvDx) + dot(dUvDy, dUvDy);
+            const float jacobian = abs(dUvDx.x * dUvDy.y - dUvDx.y * dUvDy.x);
+            const float spread = sqrt(max(sumSquares * sumSquares - 4.0 * jacobian * jacobian, 0.0));
+            const float2 majorMinor = float2(sqrt(max(0.5 * (sumSquares + spread), 0.0)), sqrt(max(0.5 * (sumSquares - spread), 0.0)));
+            color = DebugTextureStreamingColor(instance.slotTableOffset + triangleSlot, uvArea, screenArea, majorMinor);
             break;
         }
         // テクスチャ寸法: 既定マテリアルレイアウト(GpuMaterial 32B)のバケットだけは**実寸**を読む。

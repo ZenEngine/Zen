@@ -25,6 +25,9 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ue_names  # noqa: E402
+
 import numpy as np
 from PIL import Image
 
@@ -341,6 +344,7 @@ def main():
     # 3) メッシュ(形状は 1 回だけ取り込み、マテリアルの組み合わせごとに glTF の mesh を作る)
     geometry = {}
     mesh_variant = {}
+    variant_count = {}  # UE のメッシュ → 作った組み合わせの数(メッシュ名の番号)
     inv_meshes = inventory.get("meshes", {})
 
     def mesh_for(mp, mats):
@@ -367,7 +371,12 @@ def main():
                 slot = 0
             q["material"] = material_for(mats[slot] if mats else None)
             out_prims.append(q)
-        builder.doc["meshes"].append({"name": mp.split(".")[-1], "primitives": out_prims})
+        # メッシュ名 = UE のパッケージパスをつないだもの(テクスチャのファイル名と同じ規約。ue_names.safe_name)。同じメッシュの
+        # マテリアルの組み合わせ違いは 2 個目から __v2, __v3 …。`zen level import-scene --mesh-names-from-mesh` で、この名前が
+        # Zen のメッシュ資産の名前になる(付けないと、最初に使ったアクタの名前になる)。
+        variant = variant_count.get(mp, 0)
+        variant_count[mp] = variant + 1
+        builder.doc["meshes"].append({"name": ue_names.mesh_variant_name(mp, variant), "primitives": out_prims})
         idx = len(builder.doc["meshes"]) - 1
         mesh_variant[key] = idx
         return idx

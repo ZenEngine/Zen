@@ -4,8 +4,10 @@
 #include <ZnRhi/RhiFwd.h>
 #include <ZnRhi/RhiTypes.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Math/BoxSphereBound.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Vector3.h>
+#include <ZnCore/Misc/Guid.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,7 +32,22 @@ namespace zen
 		* テクスチャストリーミングの見積もりが使う。0 = 不明(見積もりはメッシュ全体の大きさで近似する)。
 		*/
 		float uvDensity{ 0.0f };
+		/** UV1 の密度(cook 時の MeshProduct::subMeshUv1Density)。0 = 不明 / UV1 を持たない。 */
+		float uv1Density{ 0.0f };
+		/**
+		* このサブメッシュだけの箱(物体空間。cook 時の MeshProduct::subMeshBounds)。hasBounds = false ならメッシュ全体の箱を使う
+		* (cooked に無い・三角形が無い・サブメッシュが 1 つ = メッシュ全体と同じ)。
+		*/
+		bool hasBounds{ false };
+		BoxSphereBounds bounds{};
 	};
+
+	/**
+	* cooked の並行配列(UV0 / UV1 の密度・箱)からサブメッシュ 1 つの見積もり用の値を入れる。配列が短い / 空なら既定(不明)のまま。
+	* 箱はサブメッシュが 2 つ以上のときだけ持つ(1 つならメッシュ全体の箱と同じ = インスタンスの見積もりを使い回せる)。
+	*/
+	ZNRENDERER_API void ApplySubMeshEstimateData(SubMesh& subMesh, size_t index, size_t subMeshCount,
+		Span<const float> uvDensity, Span<const float> uv1Density, Span<const float> bounds) noexcept;
 
 	/**
 	* LOD 1 段のメッシュレット範囲。cook 側 StaticMeshMeshletLod と同値のミラー
@@ -121,6 +138,11 @@ namespace zen
 		[[nodiscard]] const Vector3f& BoundsMin() const { return _boundsMin; }
 		[[nodiscard]] const Vector3f& BoundsMax() const { return _boundsMax; }
 		/**
+		* ローカル空間の境界(箱 + 球)。距離は箱(DistanceToOrientedBox)、回転で変わらない大きさは球を使う。
+		* 球は箱を包む球(cook が頂点から求めた締まった半径はまだ持っていない)。
+		*/
+		[[nodiscard]] BoxSphereBounds Bounds() const noexcept { return BoxSphereBounds::FromMinMax(_boundsMin, _boundsMax); }
+		/**
 		* 量子化で頂点が AABB(fp32 の頂点から作った境界)の外へ出うる距離の上界(0 = 量子化なし)。
 		* GPU が描くのは量子化後の頂点なので、カリングの境界球はこの分だけ広げる(MeshletRevision.md A1)。
 		*/
@@ -147,6 +169,9 @@ namespace zen
 		[[nodiscard]] MeshStreamingHandle StreamingHandle() const { return _streaming; }
 		/** 生成ごとに一意の番号(同じアドレスに別の resource が入ったことを BLAS のキャッシュが見分ける)。 */
 		[[nodiscard]] uint64_t Serial() const { return _serial; }
+		/** 診断用: 資産の identity(RenderMeshSystem が作成直後に入れる。資産由来でなければ無効)。描画には使わない。 */
+		[[nodiscard]] const Guid& AssetId() const noexcept { return _assetId; }
+		void SetAssetId(const Guid& assetId) noexcept { _assetId = assetId; }
 		[[nodiscard]] uint32_t MeshletCount() const { return _meshletCount; }
 		[[nodiscard]] uint32_t MeshletLodsOffsetBytes() const { return _meshletLodsOffsetBytes; }
 		[[nodiscard]] uint32_t MeshletVerticesOffsetBytes() const { return _meshletVerticesOffsetBytes; }
@@ -175,6 +200,7 @@ namespace zen
 		uint64_t _vertexBufferOffsetBytes{ 0 };
 		uint32_t _blasVertexCount{ 0 };
 		uint64_t _serial{ 0 };
+		Guid _assetId{}; // 診断用
 		MeshStreamingHandle _streaming{};
 		MeshStreamer* _streamer{ nullptr }; // ページ化メッシュの登録先(Destroy で外す)。プールは所有しない
 		uint32_t _vertexStride{ 0 };

@@ -181,6 +181,9 @@ namespace ZenEditor.Core.Assets
             IProgressHandle? progress, SceneAssetComposeResult result)
         {
             var skinnedBySkeleton = new Dictionary<AssetId, List<AssetId>>(); // 骨格の既定プレビューメッシュ(先頭)の結線用
+            // メッシュ資産の名前(取り込みオプション。既定 = 最初に使ったノードの名前)。
+            var meshNames = new SceneMeshAssetNames(
+                (outcome.Options as SceneImportOptions)?.MeshAssetNames ?? SceneMeshAssetNaming.NodeName);
             int total = manifest.Nodes.Count;
             int index = 0;
             foreach (FbxSceneNode node in manifest.Nodes)
@@ -231,7 +234,8 @@ namespace ZenEditor.Core.Assets
                 // 再インポート(同名アセットが既にある)は in-place マージ: AssetId・ユーザーの
                 // マテリアル割当を保持したまま geometry(LOD 込み)を差し替える。「name 2」重複は作らない。
                 AssetId? id = null;
-                string meshFileName = AssetNaming.SanitizeFileName(node.Name + AssetFile.Extension);
+                string meshAssetName = meshNames.Resolve(node);
+                string meshFileName = AssetNaming.SanitizeFileName(meshAssetName + AssetFile.Extension);
                 if (TryFindExisting(folderVirtual, meshFileName, out _, out string existingReal))
                 {
                     if (_meshComposer.MergeReimport(existingReal, geometry, node.Materials, geometryLods)
@@ -247,7 +251,7 @@ namespace ZenEditor.Core.Assets
                     }
                 }
                 id ??= _meshComposer.ComposeInto(
-                    folderVirtual, meshFileName, node.Name, geometry, node.Skinned, skeleton, slots,
+                    folderVirtual, meshFileName, meshAssetName, geometry, node.Skinned, skeleton, slots,
                     geometryLods);
                 if (id is { } meshId)
                 {

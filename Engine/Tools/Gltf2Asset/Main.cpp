@@ -140,6 +140,7 @@ namespace
 	struct ManifestNode
 	{
 		std::string name{};
+		std::string meshName{}; // ソースのメッシュの名前(無ければ空)。資産名をメッシュ名から取る取り込みオプション用
 		std::string geometryFile{};
 		double t[3]{};
 		double q[4]{ 0, 0, 0, 1 };
@@ -239,6 +240,7 @@ namespace
 		{
 			const ManifestNode& n{ nodes[i] };
 			file << "    { \"name\": \"" << EscapeJson(n.name) << "\","
+				<< " \"meshName\": \"" << EscapeJson(n.meshName) << "\","
 				<< " \"geometry\": { \"file\": \"" << EscapeJson(n.geometryFile) << "\","
 				<< " \"kind\": \"static\","
 				<< " \"codec\": \"ImportedMeshGeometry\","
@@ -992,6 +994,7 @@ int main(int argc, char** argv)
 
 		ManifestNode manifestNode{};
 		manifestNode.name = std::move(name);
+		manifestNode.meshName = meshName;
 		manifestNode.geometryFile = output.geometryFile;
 		manifestNode.materials = output.slotMaterialNames;
 		DecomposeTrs(instance.world, manifestNode.t, manifestNode.q, manifestNode.s, manifestNode.name.c_str());

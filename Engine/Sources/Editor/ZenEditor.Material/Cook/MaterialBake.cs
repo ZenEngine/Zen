@@ -732,6 +732,8 @@ namespace ZenEditor.Material.Cook
                     Kind = (byte)binding.Kind,
                     // 欄の次元(2D / キューブ)。ランタイムは資源の型と既定テクスチャをこれで選ぶ。
                     Dimension = (byte)binding.Dimension,
+                    // 読む UV の出どころ(テクスチャストリーミングの見積もりが、メッシュのどの UV の密度を使うかを決める)。
+                    UvSetMask = binding.UvSetMask,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

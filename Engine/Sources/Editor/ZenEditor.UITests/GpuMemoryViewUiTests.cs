@@ -47,6 +47,7 @@ namespace ZenEditor.UITests
                 Buffers = new[] { new GpuMemoryResource("Pool", "buffer", 200 * mb, string.Empty) },
                 TransientHeaps = new[] { new GpuMemoryTransientHeap(0, 100 * mb, 60 * mb, 0, 0) },
                 TransientTextures = new GpuMemoryTransientTexture[0],
+                StreamedTextures = new GpuMemoryStreamedTexture[0],
             };
         }
 

@@ -209,6 +209,11 @@ namespace zen
 		*/
 		static constexpr uint32_t kMaxStreamingTextures{ 8 };
 		uint32_t streamingTextureSrvs[kMaxStreamingTextures]{};
+		/**
+		* streamingTextureSrvs と同じ並び: そのテクスチャを読む UV の出どころ(MaterialProductTexture::uvSetMask。1 = UV0 だけ・
+		* 2 = UV1 だけ・それ以外 = 両方 / 不明)。見積もりがメッシュの UV0 / UV1 のどちらの密度を使うかを決める。
+		*/
+		uint8_t streamingTextureUvMasks[kMaxStreamingTextures]{};
 		uint8_t streamingTextureCount{ 0 };
 
 		/**

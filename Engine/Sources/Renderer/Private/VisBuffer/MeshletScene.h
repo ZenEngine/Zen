@@ -132,6 +132,27 @@ namespace zen
 	* - スロット割り当ては到着順で決定的(フリーリスト再利用も含めイベント履歴の関数)= 深度タイの
 	*   勝者が静的シーンでフレーム間安定、の設計を維持する。
 	*/
+	/**
+	* スロットごとの、テクスチャストリーミングの見積もりの入力(デバッグビュー用。DebugView.slang が同じ並びで読む。32 B)。
+	* uvDensity = cook の UV0 の密度(0 = 不明)。箱 = 見積もりが距離を測る箱(サブメッシュが自分の箱を持てばその箱、無ければメッシュ全体。
+	* 物体空間)。boxValid = 0 なら箱なし。
+	*/
+	/** スロットごとの、マテリアルのストリーミング対象のテクスチャの SRV 番号(デバッグビュー用。8 枚ぶん・無い所は 0xFFFFFFFF。32 B)。 */
+	struct MeshletSlotTexturesGpu final
+	{
+		uint32_t srvs[8]{ 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+	};
+	static_assert(sizeof(MeshletSlotTexturesGpu) == 32);
+
+	struct MeshletSlotEstimateGpu final
+	{
+		float uvDensity{ 0.0f };
+		float boxCenter[3]{};
+		float boxHalfExtent[3]{};
+		uint32_t boxValid{ 0 };
+	};
+	static_assert(sizeof(MeshletSlotEstimateGpu) == 32);
+
 	class ZNRENDERER_API MeshletScene final
 	{
 	public:
@@ -147,6 +168,7 @@ namespace zen
 			, _prevTransforms{ device, u8"MeshletScenePrevTransforms" }
 			, _slots{ device, u8"MeshletSceneSlotTable" }
 			, _slotTextures{ device, u8"MeshletSceneSlotTexture" }
+			, _slotUvDensity{ device, u8"MeshletSceneSlotUvDensity" }
 			, _wind{ device, u8"MeshletSceneFoliageWind" } {}
 
 		/**
@@ -279,6 +301,24 @@ namespace zen
 		* (4B/要素。0xFFFFFFFF = テクスチャなし)。テクスチャストリーミングのデバッグ表示専用で、描画は読まない。
 		*/
 		[[nodiscard]] uint32_t SlotTexturesSrv() const noexcept { return _slotTextures.Srv(); }
+		/**
+		* MeshFeature のインスタンス(ハンドルを持つもの)が使っている GPU スロットを列挙する: fn(スロット番号, ハンドルの生の値)。
+		* GPU が書く範囲(植生など。ハンドルが無い)と空きスロットは呼ばない。
+		*/
+		template <typename Fn>
+		void ForEachHandleSlot(Fn&& fn) const
+		{
+			for (size_t slot{ 0 }; slot < _slotMeta.size(); ++slot)
+			{
+				const SlotMeta& meta{ _slotMeta[slot] };
+				if (meta.live && !meta.gpuRange && meta.handleRaw != 0)
+				{
+					fn(static_cast<uint32_t>(slot), meta.handleRaw);
+				}
+			}
+		}
+		/** スロットごとの見積もりの入力(MeshletSlotEstimateGpu 32B。スロットテーブルと同じ index)。MeshUvDensity / PrimitiveDistance ビュー用。 */
+		[[nodiscard]] uint32_t SlotUvDensitySrv() const noexcept { return _slotUvDensity.Srv(); }
 
 		/**
 		* 永続バッファの **グラフ追跡ハンドル**(1 グラフ 1 import。GpuSceneArray::TrackedHandle)。
@@ -523,7 +563,8 @@ namespace zen
 		uint32_t _liveMeshRecords{ 0 };
 		TGpuSceneArray<MeshletInstancePrevGpu> _prevTransforms;
 		TGpuSceneArray<SlotGpu> _slots;
-		TGpuSceneArray<uint32_t> _slotTextures; // _slots と同じ index(SlotTexturesSrv)
+		TGpuSceneArray<MeshletSlotTexturesGpu> _slotTextures; // _slots と同じ index(SlotTexturesSrv)
+		TGpuSceneArray<MeshletSlotEstimateGpu> _slotUvDensity; // _slots と同じ index(SlotUvDensitySrv)
 		TGpuSceneArray<FoliageWindGpu> _wind; // 1 レコード(植生の風)
 		float _windAmplitudeBound{ 0.0f };
 		Vector3f _impostorCameraPos{ 0.0f, 0.0f, 0.0f }; // インポスタのビルボード基準(メインカメラ)

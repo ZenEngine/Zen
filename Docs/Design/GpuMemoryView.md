@@ -39,15 +39,18 @@ Renderer                      BuildGpuMemoryDumpJson(バックエンドに依ら
   一時ヒープのピークは書く直前に終わったフレームの値になる。
 - 出力先は `ProjectSaved/GpuMemory/<ファイル名>`(ファイル名は英数字・`_` `-` `.` だけ。省略でタイムスタンプ名)。書いたパスはログに出る。
 
-## 4. JSON の形式(`"format": "zen.gpu-memory"`, `"version": 1`)
+## 4. JSON の形式(`"format": "zen.gpu-memory"`, `"version": 2`)
 
 形式を変えたら version を上げ、書き手(`GpuMemoryDump.cpp`)と読み手(`GpuMemoryDumpParser.cs`)を同時に直す。
+版 2(2026-11-28)= `streaming.textures[]`・`capture`・`streaming` の設定と収束の欄を追加。エディタの読み手は版 1(保存済みの古いダンプ。
+一覧なし)も読み、知らない欄は無視する。UE との比較ツール(`compare_memory.py`。`UeSceneComparison.md` §4.4)は版 2 以上だけを読む。
 欄の名前にバックエンドの用語を使わない(D3D12 の既定プール = `general`、RT/深度/UAV 用のプール = `renderTarget`)。
 `backend` は表示用で、読み手は値で分岐しない。
 
 | 欄 | 中身 |
 |---|---|
 | `capturedAt` / `frameIndex` / `backend` | 取得時刻(ローカル)・描画フレーム番号・バックエンド名 |
+| `capture` | 撮影条件。`views[]`(テクスチャの見積もりに使ったビュー 1 つずつ: `width`・`height` = 内部解像度、`outputWidth`・`outputHeight`、`cameraX/Y/Z`、`projectionScaleY` = 投影の縦の倍率、`orthographic`)・`changedCVars[]`(設定元が既定でない CVar の `name`・`value`・`setBy` = `config` / `userSettings` / `commandLine` / `console`。名前順)・`cvarWritesDeferred` |
 | `os` | `budgetBytes` / `usageBytes` |
 | `categories[]` | `id`(`readOnlyTexture` / `gpuWrittenTexture` / `buffer` / `uploadReadback` / `accelStruct` / `accelStructScratch`)・`label`・`allocatedBytes`・`count` |
 | `blocks` | `general{Block,Allocated}Bytes`・`renderTarget{Block,Allocated}Bytes`・`uploadReadbackBlockBytes`・`aliasingHeap{Bytes,Count}`・`tileHeap{Bytes,Count}`・各種の件数 |
@@ -55,7 +58,32 @@ Renderer                      BuildGpuMemoryDumpJson(バックエンドに依ら
 | `textures[]` | `name`・`category`・`sizeBytes`・`width`・`height`・`depthOrArraySize`・`mips`・`format`・`dimension`・`savingDropOneMipBytes`(大きい順・全件。予約テクスチャ = ストリーミングのタイルは含まない) |
 | `buffers[]` | `name`・`category`・`sizeBytes`(加速構造を含む。大きい順・全件) |
 | `transient` | `heaps[]`(`index`・`sizeBytes`・`peakUsedBytes`・`liveAllocations`・`idleFrames`)・`textures[]`(直近に終わったフレームの取得 1 回 = 1 件。`name`・`heapIndex`・`offsetBytes`・`sizeBytes`。重なるので合計 = 論理サイズ)・`placedTextureCache[]`(Placed テクスチャの見出しのキャッシュ。同じ場所・同じ desc なら別の論理リソースでも 1 件を共有し、未使用でも `framesUntilEviction` まで残る。`framesSinceUse` 付き。論理サイズの集計には使わない)・`buffers[]`・`framesUntilHeapRelease`・`framesUntilEviction` |
-| `streaming` | テクスチャのストリーミング(`committedBytes`・`residentBytes`・`tileHeapBytes` …) |
+| `streaming` | テクスチャのストリーミング(`committedBytes`・`residentBytes`・`tileHeapBytes` …)。設定の今の値: `enabled`(false = 全 mip を求める)・`poolLimitBytes`(`r.Streaming.PoolSizeMB`。既定 1000 MB。0 = 上限なし = OS の VRAM 予算にだけ従う)・`budgetLimitedTextures` / `cachedBytes`(目標より細かく常駐している量。`keepCachedMips` が true ならキャッシュ、false なら追い出し待ち)・`keepCachedMips`・`budgetShortfallBytes`(上限に収めるために目標を粗くした数と、それで諦めた量。`VideoMemoryBudget.md` §8.2)・`forceTopMip`(-1 = 無効)。収束の指標(3 つとも 0 = 落ち着いている): `unsettledTextures`・`pendingTails`・`inFlightMips` |
+| `streaming.textures[]` | ストリーミング中のテクスチャ 1 枚ずつ(今置いている量の大きい順・全件)。`name`・`width`・`height`・`mips`・`format`・`fullBytes`(全 mip を置いた場合)・`residentBytes`(今マップしているタイル。mip tail と転送中を含む)・`residentMip`(常駐している最も細かい mip)・`tailMip`(これ以上は常に常駐)・`demanded`(直近の見積もりで要求があったか)・`wantedMip`(要求の最も細かい mip。`tailMip` で頭打ち。`demanded` = false なら `tailMip`)・`wantedBytes`(`wantedMip` までだけ置いた場合)・`targetMip` / `targetBytes`(直近の決定の目標と、そこまでだけ置いた場合)・`requiredMip`(受け入れ済みの常駐要求が守る最も細かい mip。**要求があるときだけ欄がある**)・`assetId`(資産の identity。資産由来でなければ空文字列) |
+| `streaming.textures[].requester` | `r.Streaming.TrackRequesters 1` のときだけ。そのテクスチャへ一番細かい要求を出したインスタンスと見積もりの入力: `meshAssetId`・`view`(`capture.views` の番号)・`subMesh`・`materialSlot`・`worldX/Y/Z`(箱の中心)・`boxSizeX/Y/Z`(ローカルの箱)・`maxScale`・`distance`(箱までの距離)・`uvDensity`(使った密度。0 = 不明)・`uvSetMask`(マテリアルが読む UV。1 = UV0・2 = UV1・4 = メッシュの UV でない)・`subMeshBox`(サブメッシュの箱で測ったか)・`pixelsPerUvUnit`・`inFrustum`・`requestCount`(要求を出したインスタンス × サブメッシュの数)・`inFrustumCount`(そのうち視錐台に掛かる数)。「なぜこの mip を要求しているか」を追うための欄(見積もりをもう 1 回逐次で回すので、調べるときだけ有効にする) |
+
+- 量の読み方: `residentBytes − targetBytes` が正 = 追い出し待ち(待てば落ちる。収束していれば 0)、負 = 読み込み待ち。
+  `targetBytes − wantedBytes` = 見積もりより多く持たせている分(常駐要求・ストリーミング無効・ForceTopMip)。落とすには要求側を変える。
+- `assetId` の表記は `Guid::ToString`(上位 64 bit・下位 64 bit の順の 16 進を 8-4-4-4-12 で区切る)。エディタ・cooked のファイル名・CLI が使う
+  表記(.NET の Guid)とは**並びが違う**。資産ファイル(`.znasset`)のヘッダは 0x10 に下位・0x18 に上位(リトルエンディアン)。
+  名前(`Texture <GUID>`)は表示用で、読み手は名前を解析しない。
+- `capture.views[]` は、その一覧の `wantedMip` を決めた見積もりと同じ世代(直近の決定の前のフレームに渡されたビュー)。見積もりは
+  出力解像度の高さ・投影の倍率・距離だけを使い、視錐台・遮蔽は見ない。エディタではプレビューやサムネイルのビューも載る。
+- `capture.changedCVars[]` は「設定された」CVar で、値が既定と同じでも載る(既定値との比較はしていない)。集めるのは要求の時点
+  (ゲームスレッド)。sim と描画を重ねるモードで CVar の書き込みが繰り延べ中だったら `cvarWritesDeferred` = true(一覧が描いたフレームと
+  ずれうる)。要求は排他して描画側へ渡す(`RenderSystem::RequestGpuMemoryDump` → `EndRenderFrame`)。
+- 後続: `capture` と(未実装の)プロセスのメモリは、`MemoryProfiling.md` §6 のスナップショット(`context` / `process` の節)ができたら
+  そちらへ移す。機能ごとの小計(書き手が機能名の欄を出す)・メッシュごとの量・最後に使われたフレームは未実装。
+
+- `wantedMip` は CPU の見積もり(距離と画面の大きさ)で、ストリーマが目指す mip そのものではない。目標は見積もりに加えて、
+  常駐要求が守る mip・ストリーミング無効・読めない mip で決まる。**`residentMip` が `wantedMip` より細かい = 落とせる、とは読めない**
+  (常駐要求が守っている分を含む)。
+
+- `streaming.textures[]` の `residentBytes` の合計 = `streaming.residentBytes` ≤ `blocks.tileHeapBytes`。バイト数はどれもタイル単位(64 KB)。
+- ストリーミング中のテクスチャは最上位の `textures[]` には出ない(置き場がタイルヒープなので、両方に出すと二重になる)。
+  ストリーミング対象外(通常のテクスチャ)は最上位の `textures[]` に全 mip の大きさで出る = 2 つの一覧を合わせると全テクスチャになる。
+- 出どころは `TextureStreamer::CollectTextureInfos`。資産のパス・グループ・使用数は持たない(パスは読み手が `assetId` から引く。
+  ストリーミング対象外の資産テクスチャとキューブは `assetId` を持たない = Venice で数枚・1 MB 未満)。
 
 AI の使い方: `zen console exec "gpu.memdump <名前>"`(エディタ接続中)か `zen runtime run <Level> --at "<frame>:gpu.memdump <名前>"` →
 `<Project>/Saved/GpuMemory/<名前>.json` を読む。
@@ -68,7 +96,8 @@ AI の使い方: `zen console exec "gpu.memdump <名前>"`(エディタ接続中
   - ルート = max(OS の使用量, 確保した量の合計)
   - テクスチャ(読み取り専用 / RT・深度・UAV)・バッファ・Upload/Readback・加速構造 → 各リソース
   - RenderGraph の一時ヒープ → ヒープごとに「ピーク使用」と「未使用(確保しているが使っていない)」
-  - ストリーミングのタイルヒープ
+  - ストリーミングのタイルヒープ → テクスチャごとの「今置いている量」と「タイルヒープの空き」(合計 = タイルヒープの大きさ。
+    補足に寸法・形式・常駐 mip・要求 mip・全 mip の量。版 1 のダンプは一覧が無いので 1 つの矩形)
   - 個別内訳のない割当(ブロックごとに「割当量 − そのブロックに置かれる個別リソースの合計」。GPU の使用終了を待つ解放待ち・転送用チャンク等。用途別の集計と個別の一覧は同じ生存リソースから作るので、この差はブロック側でしか見えない。用途別の集計で補うと、予約テクスチャのマップ中タイル(用途別にだけ入る)がタイルヒープと二重になるので使わない)
   - ブロック内の空き(割当量とブロック量の差)
   - 内訳外(OS の使用量 − 確保した量)
@@ -89,4 +118,9 @@ AI の使い方: `zen console exec "gpu.memdump <名前>"`(エディタ接続中
 - RenderCoreTests `RenderGraphTest.PoolMemoryStatsSeparateHeapSizePeakAndLogicalSize`: ピーク = 同時に生きた量、論理サイズの合計 ≥ ピーク、次のフレームへ持ち越さない。
 - RendererTests `GpuMemoryDump.ListsNamedResourcesTransientHeapsAndTotals`: 実デバイスで名前付きリソースと一時テクスチャを作り、JSON を読み返す
   (全件であること = 一覧の合計と用途別の割当量が一致、一時ヒープのピーク、ブロック量 ≥ 割当量)。
+- RendererTests `GpuMemoryDump.ListsStreamedTexturesWithFullAndResidentBytes`: 予約テクスチャが最上位の一覧に出ず `streaming.textures` に載る、
+  作った直後は mip tail だけ・読み込むと今置いている量 = 全 mip の量。`TextureStreamerTest.CollectTextureInfosReportsFullAndResidentBytesPerTexture`:
+  合計が統計と一致・大きい順。`CollectTextureInfosSeparatesWantedTargetAndRequired`: 見積もり・目標・常駐要求が別々に出る
+  (追い出しの遅延中は常駐 > 目標、常駐要求があれば目標 > 見積もり)。`TextureStreamerEstimateTest.LastFrameViewsReportsTheEstimateInputs`: ビューの世代。
+  `GpuMemoryDump.WritesCaptureConditionsAndStreamedTextureTargets`: 撮影条件と新しい欄の JSON(デバイス無しで動く)。
 - ZenEditor.Tests `GpuMemory*`: 読み手(形式・版の検査)、木(合計・内訳外・その他へのまとめ・解放待ちがブロックの差で出る・予約テクスチャのタイルを二重に数えない)、配置(面積比・はみ出さない・重ならない)、VM(Capture / Open)。

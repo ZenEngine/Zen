@@ -683,7 +683,9 @@ namespace zen
 		Span<const StaticMeshVertexAttributes> vertexAttributes{}; // 頂点 index 並列(空 = 持たない)
 		uint32_t vertexAttributeFlags{ 0 }; // kMeshVertexAttribute*(bulk を evict した後も真)
 		Span<const Guid> defaultMaterials{};
-		Span<const float> subMeshUvDensity{}; // MeshProduct::subMeshUvDensity(空 = 不明)
+		Span<const float> subMeshUvDensity{}; // MeshProduct::subMeshUvDensity(UV0。空 = 不明)
+		Span<const float> subMeshUv1Density{}; // MeshProduct::subMeshUv1Density(空 = 不明 / UV1 を持たない)
+		Span<const float> subMeshBounds{}; // MeshProduct::subMeshBounds(サブメッシュごとに min xyz・max xyz の 6 個。空 = 不明)
 		Span<const CollisionHullRange> collisionHulls{};
 		Span<const CollisionHullPoint> collisionHullPoints{};
 		Span<const uint32_t> collisionHullIndices{};
@@ -854,11 +856,23 @@ namespace zen
 		/** kMeshProductFlag*(bit0 = 描画データ無し = Server profile の strip)。 */
 		ZNPROPERTY() uint32_t productFlags{ 0 };
 		/**
-		* サブメッシュごとの UV 密度(subMeshes と同じ index。物体空間 1 単位あたりの uv0 の単位数。
+		* サブメッシュごとの **UV0** の密度(subMeshes と同じ index。物体空間 1 単位あたりの uv0 の単位数。
 		* ComputeSubMeshUvDensity)。テクスチャストリーミングの見積もりが「画面 1px に何テクセル載るか」を出すのに使う。
-		* 0 = 不明(UV 退化等)。空 = この版より古い/算出しない書き出し(見積もりは近似へフォールバック)。
+		* 0 = 不明(UV 退化等)。空 = 算出しない書き出し(見積もりは近似へフォールバック)。
 		*/
 		ZNPROPERTY() ProductSpan<float> subMeshUvDensity{};
+		/**
+		* サブメッシュごとの **UV1** の密度(ComputeSubMeshUv1Density。0 = 不明 / UV1 を持たない)。UV0 と混ぜない: どちらを使うかは
+		* マテリアルがテクスチャごとに知っている(MaterialProductTexture::uvSetMask)。UV1 がライトマップ用で潰れた面を持つメッシュでも、
+		* UV0 で読むテクスチャの要求が引っ張られない。
+		*/
+		ZNPROPERTY() ProductSpan<float> subMeshUv1Density{};
+		/**
+		* サブメッシュごとの箱(ComputeSubMeshBounds。サブメッシュ 1 つにつき min xyz・max xyz の 6 個。物体空間)。
+		* 見積もりの距離と視錐台の判定を、メッシュ全体ではなくそのテクスチャを使う部分で取る(大きなメッシュの近い端に全体が引っ張られない)。
+		* 三角形の無いサブメッシュは min > max(= 不明。メッシュ全体の箱を使う)。
+		*/
+		ZNPROPERTY() ProductSpan<float> subMeshBounds{};
 
 		//--- ページ化メッシュ(productFlags の kMeshProductFlagPaged。MeshStreaming.md §4.7)---
 		// LOD0 の頂点/index/メッシュレット群(Field 1/2/12..21)は 0 で、描画はこれらを使う。bulk は全部 CAS。
@@ -889,7 +903,7 @@ namespace zen
 	};
 
 	/**
-	* サブメッシュごとの UV 密度(物体空間 1 単位あたりの uv0 の単位数)を求める。三角形ごとの
+	* サブメッシュごとの **UV0** の密度(物体空間 1 単位あたりの uv0 の単位数)を求める。三角形ごとの
 	* sqrt(UV 面積 / 物体空間の面積) を、面積で重み付けした **10 パーセンタイル(低密度側)**で代表させる。
 	* 見積もりは密度で割る(画面上の UV 1 単位 = 1/密度 物体単位)ので、**密度が低い面ほど細かい mip が要る**。
 	* 低密度側を採るのが細かさ優先の安全側(最小値にしないのは、UV が引き伸ばされた細い三角形 1 枚に全体が
@@ -897,8 +911,17 @@ namespace zen
 	*/
 	[[nodiscard]] std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh);
 
+	/** サブメッシュごとの **UV1** の密度(求め方は UV0 と同じ)。UV1 を持たないメッシュは全部 0。結果は subMeshes と同じ長さ。 */
+	[[nodiscard]] std::vector<float> ComputeSubMeshUv1Density(const RenderMeshData& mesh);
+
 	/**
-	* UV0 と UV1 の密度を 1 つにまとめる(UV1 を持つメッシュ)。両方が正 → 低い方(細かい mip を要求する側)、
+	* サブメッシュごとの箱(物体空間。サブメッシュ 1 つにつき min xyz・max xyz の 6 個 = 結果の長さは subMeshes × 6)。
+	* そのサブメッシュの index が指す頂点だけから求める。三角形の無いサブメッシュは min = +大・max = −大(min > max = 不明)。
+	*/
+	[[nodiscard]] std::vector<float> ComputeSubMeshBounds(const RenderMeshData& mesh);
+
+	/**
+	* UV0 と UV1 の密度を 1 つにまとめる(どちらの UV で読むか分からないテクスチャ用)。両方が正 → 低い方(細かい mip を要求する側)、
 	* 片方だけ正 → その値、両方 0(不明)→ 0。0 は「不明」なので正の値を上書きしない(VertexColorUv1.md §2.5)。
 	*/
 	[[nodiscard]] float CombineUvSetDensities(float uv0Density, float uv1Density) noexcept;

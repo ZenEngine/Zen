@@ -615,21 +615,66 @@ namespace zen
 
 	std::vector<float> ComputeSubMeshUvDensity(const RenderMeshData& mesh)
 	{
+		// UV0 だけ。UV1 の密度は混ぜずに別に持つ(ComputeSubMeshUv1Density): どのテクスチャがどちらの UV で読まれるかは
+		// マテリアルが知っている(MaterialProductTexture::uvSetMask)。混ぜると、UV1 がライトマップ用で潰れた面を持つメッシュで
+		// UV0 で読むテクスチャまで最高解像度を要求する(2026-11-28 の実測。VertexColorUv1.md §2.5)。
 		std::vector<float> densities(mesh.subMeshes.size(), 0.0f);
-		// UV1 を持つメッシュは UV1 の密度も求め、細かい mip を要求する側を採る(どのテクスチャがどちらの UV で読まれるかは
-		// メッシュ側では分からない = 両方を満たす。VertexColorUv1.md §2.5)。
+		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+		{
+			densities[subMeshIndex] = ComputeUvSetDensity(mesh, mesh.subMeshes[subMeshIndex],
+				[&mesh](const uint32_t vertex) { return mesh.vertices[vertex].uv; });
+		}
+		return densities;
+	}
+
+	std::vector<float> ComputeSubMeshUv1Density(const RenderMeshData& mesh)
+	{
+		std::vector<float> densities(mesh.subMeshes.size(), 0.0f);
 		const bool hasUv1{ (mesh.vertexAttributeFlags & kMeshVertexAttributeUv1) != 0
 			&& mesh.vertexAttributes.size() == mesh.vertices.size() };
+		if (!hasUv1)
+		{
+			return densities;
+		}
+		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
+		{
+			densities[subMeshIndex] = ComputeUvSetDensity(mesh, mesh.subMeshes[subMeshIndex],
+				[&mesh](const uint32_t vertex) { return mesh.vertexAttributes[vertex].uv1; });
+		}
+		return densities;
+	}
+
+	std::vector<float> ComputeSubMeshBounds(const RenderMeshData& mesh)
+	{
+		constexpr float kLarge{ 3.0e38f };
+		std::vector<float> bounds(mesh.subMeshes.size() * 6, 0.0f);
 		for (size_t subMeshIndex{ 0 }; subMeshIndex < mesh.subMeshes.size(); ++subMeshIndex)
 		{
 			const StaticMeshSubMesh& subMesh{ mesh.subMeshes[subMeshIndex] };
-			const float uv0Density{ ComputeUvSetDensity(mesh, subMesh,
-				[&mesh](const uint32_t vertex) { return mesh.vertices[vertex].uv; }) };
-			const float uv1Density{ hasUv1 ? ComputeUvSetDensity(mesh, subMesh,
-				[&mesh](const uint32_t vertex) { return mesh.vertexAttributes[vertex].uv1; }) : 0.0f };
-			densities[subMeshIndex] = CombineUvSetDensities(uv0Density, uv1Density);
+			float* const box{ bounds.data() + subMeshIndex * 6 };
+			box[0] = box[1] = box[2] = kLarge;
+			box[3] = box[4] = box[5] = -kLarge;
+			for (uint32_t offset{ 0 }; offset < subMesh.indexCount; ++offset)
+			{
+				const size_t at{ static_cast<size_t>(subMesh.firstIndex) + offset };
+				if (at >= mesh.indices.size())
+				{
+					break;
+				}
+				const uint32_t vertex{ mesh.indices[at] };
+				if (vertex >= mesh.vertices.size())
+				{
+					continue;
+				}
+				const float* const position{ mesh.vertices[vertex].position };
+				for (int32_t axis{ 0 }; axis < 3; ++axis)
+				{
+					box[axis] = (std::min)(box[axis], position[axis]);
+					box[3 + axis] = (std::max)(box[3 + axis], position[axis]);
+				}
+			}
 		}
-		return densities;
+		return bounds;
 	}
 
 	namespace
@@ -757,6 +802,10 @@ namespace zen
 				product.subMeshes = builder.Append(Span<const StaticMeshSubMesh>{ mesh.subMeshes.data(), mesh.subMeshes.size() });
 				const std::vector<float> uvDensity{ ComputeSubMeshUvDensity(mesh) };
 				product.subMeshUvDensity = builder.Append(Span<const float>{ uvDensity.data(), uvDensity.size() });
+				const std::vector<float> uv1Density{ ComputeSubMeshUv1Density(mesh) };
+				product.subMeshUv1Density = builder.Append(Span<const float>{ uv1Density.data(), uv1Density.size() });
+				const std::vector<float> subMeshBounds{ ComputeSubMeshBounds(mesh) };
+				product.subMeshBounds = builder.Append(Span<const float>{ subMeshBounds.data(), subMeshBounds.size() });
 				product.vertexChunk = mesh_bulk::kVertices;
 				product.indexChunk = mesh_bulk::kIndices;
 				product.meshletChunk = mesh_bulk::kMeshlets;
@@ -877,6 +926,10 @@ namespace zen
 			// テクスチャストリーミングの見積もり用(strip = 描画しないので不要)。
 			const std::vector<float> uvDensity{ strip ? std::vector<float>{} : ComputeSubMeshUvDensity(mesh) };
 			product.subMeshUvDensity = builder.Append(Span<const float>{ uvDensity.data(), uvDensity.size() });
+			const std::vector<float> uv1Density{ strip ? std::vector<float>{} : ComputeSubMeshUv1Density(mesh) };
+			product.subMeshUv1Density = builder.Append(Span<const float>{ uv1Density.data(), uv1Density.size() });
+			const std::vector<float> subMeshBounds{ strip ? std::vector<float>{} : ComputeSubMeshBounds(mesh) };
+			product.subMeshBounds = builder.Append(Span<const float>{ subMeshBounds.data(), subMeshBounds.size() });
 			product.meshletLods = builder.Append(strip
 				? Span<const StaticMeshMeshletLod>{}
 				: Span<const StaticMeshMeshletLod>{ mesh.meshletLods.data(), mesh.meshletLods.size() });
@@ -1827,6 +1880,8 @@ namespace zen
 				|| !ResolveInto(*blob, product.meshletLods, view.meshletLods)
 				|| !ResolveInto(*blob, product.defaultMaterials, view.defaultMaterials)
 				|| !ResolveInto(*blob, product.subMeshUvDensity, view.subMeshUvDensity)
+				|| !ResolveInto(*blob, product.subMeshUv1Density, view.subMeshUv1Density)
+				|| !ResolveInto(*blob, product.subMeshBounds, view.subMeshBounds)
 				|| !ResolveInto(*blob, product.collisionHulls, view.collisionHulls)
 				|| !ResolveInto(*blob, product.collisionHullIndices, view.collisionHullIndices))
 			{

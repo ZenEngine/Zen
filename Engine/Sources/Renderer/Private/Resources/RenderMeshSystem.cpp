@@ -170,6 +170,7 @@ namespace zen
 				ZEN_LOG(LogRenderMesh, Error, u8"ページ化メッシュを登録できません(描かれません): {Reason}", reason.c_str());
 				return nullptr;
 			}
+			resource->SetAssetId(key.id);
 			RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::Resolve(paged)");
 			return _meshes.emplace(key, std::move(resource)).first->second.get();
 		}
@@ -183,6 +184,7 @@ namespace zen
 		{
 			return nullptr; // GPU 生成失敗(キャッシュしない=次回再試行)
 		}
+		resource->SetAssetId(key.id);
 		RenderSceneWriteGate::NoteSharedServiceUse(u8"RenderMeshSystem::Resolve(create)"); // GPU generation + upload enqueue
 		return _meshes.emplace(key, std::move(resource)).first->second.get();
 	}

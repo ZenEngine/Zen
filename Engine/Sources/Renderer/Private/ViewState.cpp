@@ -42,6 +42,7 @@ namespace zen
 		if (autoExposure.exposure.IsValid()) { _device.DestroyBuffer(autoExposure.exposure); }
 		if (occlusionProbe.readback.IsValid()) { _device.DestroyBuffer(occlusionProbe.readback); }
 		if (picking.readback.IsValid()) { _device.DestroyBuffer(picking.readback); }
+		if (instanceVisibility.readback.IsValid()) { _device.DestroyBuffer(instanceVisibility.readback); }
 		if (oceanSceneCopy.color.IsValid()) { _device.DestroyTexture(oceanSceneCopy.color); }
 		if (oceanSceneCopy.depth.IsValid()) { _device.DestroyTexture(oceanSceneCopy.depth); }
 	}

@@ -16,6 +16,13 @@ namespace ZenEditor.Core.Assets
         [Description("取り込み先に <ソース名> フォルダを作り、その中へメッシュ/マテリアル/テクスチャを配置する。OFF は対象フォルダ直下")]
         public bool CreateSubfolder { get; set; } = true;
 
+        [DisplayName("Mesh Asset Names")]
+        [Category("Scene")]
+        [Description("メッシュ資産の名前を何から取るか。NodeName = そのメッシュを最初に使ったノード(配置)の名前(既定)。"
+            + "MeshName = ソースのメッシュの名前(無ければノードの名前。同名の別メッシュには _2, _3 … を付ける)。"
+            + "同じメッシュを多数のノードが使うシーンでは MeshName にしないと、資産が配置物の名前になる")]
+        public SceneMeshAssetNaming MeshAssetNames { get; set; } = SceneMeshAssetNaming.NodeName;
+
         [DisplayName("Import Materials")]
         [Category("Materials")]
         [Description("ソースのマテリアル定義から M_<名前> の MaterialAsset を生成してスロットへ割り当てる。OFF はスロット名だけ(未割当)")]

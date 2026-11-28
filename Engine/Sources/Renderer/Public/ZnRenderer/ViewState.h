@@ -135,6 +135,32 @@ namespace zen
 		PickingState picking{};
 
 		/**
+		* インスタンスごとの可視性(主ビューの GPU カリングの結果を数フレーム遅れで読み戻したもの)。作り方と読み方は
+		* MeshletInstanceVisibilityPass。使い手はテクスチャストリーミングの見積もり(TextureStreamer::AccumulateView へ
+		* occludedByInstanceIndex を渡す)。
+		*/
+		struct InstanceVisibilityState final
+		{
+			/** readback リング 1 スロット(提出フレームと、そのときのビット列の語数を記録し、MaxFramesInFlight 後に読む)。 */
+			struct InFlightSlot final
+			{
+				uint64_t frameIndex{ 0 };
+				uint32_t wordCount{ 0 };
+				bool armed{ false };
+			};
+			rhi::BufferHandle readback{}; // uint × capacityWords × MaxFramesInFlight(Readback ヒープ)
+			uint32_t capacityWords{ 0 };
+			InFlightSlot inFlight[rhi::MaxFramesInFlight]{};
+			/**
+			* bit = MeshHandle の index(MeshHandle::toIndex)。立っている = メッシュレットの経路に載っていて、視錐台・LOD・遮蔽の
+			* カリングの後に 1 クラスタも描かれなかった。空 = 情報なし(全部見えている扱い)。
+			*/
+			std::vector<uint64_t> occludedByInstanceIndex{};
+			uint64_t resolvedFrame{ 0 }; // 最後に展開したフレーム
+		};
+		InstanceVisibilityState instanceVisibility{};
+
+		/**
 		* 水面 forward(海 / 川)の不透明シーンコピー(屈折の背景 + 水厚)。永続 = SRV が安定して packet 定数に載る。
 		* 確保 / リサイズと書き込みは WaterRenderer(知識はそちら)、所有と寿命はここ(view ごと = 解像度が view で違う)。
 		*/

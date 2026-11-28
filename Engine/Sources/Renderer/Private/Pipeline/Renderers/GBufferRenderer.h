@@ -11,6 +11,7 @@ namespace zen
 	class HzbPass;
 	class MeshletCullPass;
 	class MeshletStats;
+	class MeshletInstanceVisibilityPass;
 	class RenderGraph;
 	class ViewState;
 	class VisBufferPass;
@@ -53,6 +54,7 @@ namespace zen
 		std::unique_ptr<VisBufferPass> _visBufferPass;                 // VisBuffer: HW ラスタ(R32_UINT + 深度)
 		std::unique_ptr<VisBufferSwRasterPass> _visBufferSwRasterPass; // VisBuffer: SW ラスタ(要 Int64Atomics。未対応 = null)
 		std::unique_ptr<VisBufferResolvePass> _visBufferResolvePass;   // VisBuffer: マテリアルリゾルブ(G-Buffer 書き)
+		std::unique_ptr<MeshletInstanceVisibilityPass> _instanceVisibilityPass; // インスタンスごとの可視ビット(テクスチャストリーミングの見積もり用)
 		std::unique_ptr<MeshletStats> _meshletStats;                   // 描画量の計数(stats.Meshlet。0 なら何も積まない)
 		std::unique_ptr<RawDumpState> _rawDump;
 	};

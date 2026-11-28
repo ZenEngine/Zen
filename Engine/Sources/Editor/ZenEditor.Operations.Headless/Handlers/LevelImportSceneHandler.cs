@@ -44,6 +44,14 @@ namespace ZenEditor.Operations.Headless.Handlers
                 }
                 gltfOptions.MetersPerUnit = request.MetersPerUnit;
             }
+            if (request.MeshNamesFromMesh)
+            {
+                if (options is not SceneImportOptions sceneOptions)
+                {
+                    throw new OperationException("--mesh-names-from-mesh is supported for scene sources only", OperationExitCode.InvalidArguments);
+                }
+                sceneOptions.MeshAssetNames = SceneMeshAssetNaming.MeshName;
+            }
             string folder = request.Folder.TrimEnd('/');
             // 名前は ContentDatabase が保存時に正規化するのと同じ規則で先に決め、既存判定・作成・改名・保存で同じ名前を使う
             // (正規化で別名になると、旧生成物を消した後で保存先が食い違う)。検証はフォルダを作るより前(何も変えずに拒否)。

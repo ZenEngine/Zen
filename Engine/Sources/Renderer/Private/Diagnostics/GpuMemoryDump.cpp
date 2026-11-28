@@ -1,17 +1,19 @@
 #include <ZnRenderer/Diagnostics/GpuMemoryDump.h>
 #include <ZnJson/JsonSerializer.h>
 #include <ZnRhi/RhiTypes.h>
+#include <ZnCore/Console/Console.h>
 #include <algorithm>
 #include <cstdio>
+#include <string_view>
 
-// GPU メモリのダンプ(形式 "zen.gpu-memory" 版 1)。読み手はエディタの VRAM ビュー(ZenEditor.Diagnostics)と AI。
+// GPU メモリのダンプ(形式 "zen.gpu-memory" 版 2。版 2 = streaming.textures を追加)。読み手はエディタの VRAM ビュー(ZenEditor.Diagnostics)と AI。
 // 形式を変えたら version を上げ、Docs/Design/GpuMemoryView.md §4 と読み手(GpuMemoryDumpParser)を同時に直す。
 // 欄の名前はバックエンドの用語を使わない(D3D12 の「既定プール」は general、RT 用のプールは renderTarget …)。
 namespace zen
 {
 	namespace
 	{
-		constexpr uint32_t kFormatVersion{ 1 };
+		constexpr uint32_t kFormatVersion{ 2 };
 
 		[[nodiscard]] const char8_t* CategoryId(const rhi::VideoMemoryCategory category) noexcept
 		{
@@ -57,6 +59,69 @@ namespace zen
 		{
 			writer.BeginField(name);
 			writer.WriteBool(value);
+			writer.EndField();
+		}
+
+		void Field(JsonWriter& writer, const char8_t* name, const double value)
+		{
+			writer.BeginField(name);
+			writer.WriteDouble(value);
+			writer.EndField();
+		}
+
+		[[nodiscard]] const char8_t* SetById(const CVarSetBy setBy) noexcept
+		{
+			switch (setBy)
+			{
+			case CVarSetBy::Constructor:  return u8"constructor";
+			case CVarSetBy::Config:       return u8"config";
+			case CVarSetBy::UserSettings: return u8"userSettings";
+			case CVarSetBy::CommandLine:  return u8"commandLine";
+			case CVarSetBy::Console:      return u8"console";
+			}
+			return u8"unknown";
+		}
+
+		// 撮影条件: 見積もりに使ったビューと、既定から設定された CVar。
+		void WriteCapture(JsonWriter& writer, const GpuMemoryDumpInput& input)
+		{
+			writer.BeginField(u8"capture");
+			writer.BeginObject();
+			writer.BeginField(u8"views");
+			writer.BeginArray();
+			for (const TextureStreamer::ViewInfo& view : input.views)
+			{
+				writer.BeginObject();
+				Field(writer, u8"width", static_cast<uint64_t>(view.width));
+				Field(writer, u8"height", static_cast<uint64_t>(view.height));
+				Field(writer, u8"outputWidth", static_cast<uint64_t>(view.outputWidth));
+				Field(writer, u8"outputHeight", static_cast<uint64_t>(view.outputHeight));
+				Field(writer, u8"cameraX", static_cast<double>(view.cameraX));
+				Field(writer, u8"cameraY", static_cast<double>(view.cameraY));
+				Field(writer, u8"cameraZ", static_cast<double>(view.cameraZ));
+				Field(writer, u8"projectionScaleY", static_cast<double>(view.projectionScaleY));
+				Field(writer, u8"orthographic", view.orthographic);
+				writer.EndObject();
+			}
+			writer.EndArray();
+			writer.EndField();
+			if (input.capture != nullptr)
+			{
+				writer.BeginField(u8"changedCVars");
+				writer.BeginArray();
+				for (const GpuMemoryDumpCVar& cvar : input.capture->changedCVars)
+				{
+					writer.BeginObject();
+					Field(writer, u8"name", cvar.name.ToView());
+					Field(writer, u8"value", cvar.value.ToView());
+					Field(writer, u8"setBy", cvar.setBy.ToView());
+					writer.EndObject();
+				}
+				writer.EndArray();
+				writer.EndField();
+				Field(writer, u8"cvarWritesDeferred", input.capture->cvarWritesDeferred);
+			}
+			writer.EndObject();
 			writer.EndField();
 		}
 
@@ -133,6 +198,28 @@ namespace zen
 		}
 	}
 
+	GpuMemoryDumpCapture CollectGpuMemoryDumpCapture()
+	{
+		GpuMemoryDumpCapture capture{};
+		const ConsoleRegistry& registry{ ConsoleRegistry::Get() };
+		registry.ForEachCVar([&capture](const ICVar& cvar)
+			{
+				if (cvar.GetSetBy() == CVarSetBy::Constructor || cvar.IsHidden())
+				{
+					return;
+				}
+				capture.changedCVars.push_back(GpuMemoryDumpCVar{ .name = String{ cvar.GetName() }, .value = cvar.GetValueString(),
+					.setBy = String{ SetById(cvar.GetSetBy()) } });
+			});
+		// 登録順は静的初期化の順 = ビルドで変わる。名前順にして 2 つのダンプを行で比べられるようにする。
+		std::sort(capture.changedCVars.begin(), capture.changedCVars.end(), [](const GpuMemoryDumpCVar& a, const GpuMemoryDumpCVar& b)
+			{
+				return std::u8string_view{ a.name.GetData(), a.name.Len() } < std::u8string_view{ b.name.GetData(), b.name.Len() };
+			});
+		capture.cvarWritesDeferred = registry.DeferredWriteCount() > 0;
+		return capture;
+	}
+
 	String BuildGpuMemoryDumpJson(const GpuMemoryDumpInput& input)
 	{
 		if (input.breakdown == nullptr)
@@ -151,6 +238,7 @@ namespace zen
 		Field(writer, u8"capturedAt", StringView{ reinterpret_cast<const char8_t*>(capturedAt) });
 		Field(writer, u8"frameIndex", input.frameIndex);
 		Field(writer, u8"backend", input.backend.ToView());
+		WriteCapture(writer, input);
 
 		// OS から見たこのプロセスの使用量と予算(内訳に出ない分 = スワップチェーン・PSO・ディスクリプタ等も含む)。
 		writer.BeginField(u8"os");
@@ -260,6 +348,91 @@ namespace zen
 			Field(writer, u8"tileHeapBytes", streaming.tileHeapBytes);
 			Field(writer, u8"tileHeapCount", static_cast<uint64_t>(streaming.tileHeapCount));
 			Field(writer, u8"pendingReleases", static_cast<uint64_t>(streaming.pendingReleases));
+			// 決定に効く設定(撮影条件)と収束の指標(3 つとも 0 = 落ち着いている)。
+			Field(writer, u8"enabled", streaming.enabled);
+			Field(writer, u8"poolLimitBytes", streaming.poolLimitBytes);
+			writer.BeginField(u8"forceTopMip");
+			writer.WriteInt64(streaming.forceTopMip);
+			writer.EndField();
+			// プール上限に収めるために目標を粗くした数と、それで諦めた量(0 = 要求が上限に収まっている)。
+			Field(writer, u8"budgetLimitedTextures", static_cast<uint64_t>(streaming.budgetLimitedTextures));
+			Field(writer, u8"budgetShortfallBytes", streaming.budgetShortfallBytes);
+			// 目標より細かく常駐している量(residentBytes の内数)。keepCachedMips = true ならキャッシュ、false なら追い出し待ち。
+			Field(writer, u8"cachedBytes", streaming.cachedBytes);
+			Field(writer, u8"keepCachedMips", streaming.keepCachedMips);
+			Field(writer, u8"unsettledTextures", static_cast<uint64_t>(streaming.unsettledTextures));
+			Field(writer, u8"pendingTails", static_cast<uint64_t>(streaming.pendingTails));
+			Field(writer, u8"inFlightMips", static_cast<uint64_t>(streaming.inFlightMips));
+
+			// ストリーミング中のテクスチャ(今マップしている量の大きい順・全件)。置き場はタイルヒープなので、
+			// residentBytes の合計は上の residentBytes と一致し、tileHeapBytes 以下になる(最上位の textures とは重ならない)。
+			writer.BeginField(u8"textures");
+			writer.BeginArray();
+			for (const TextureStreamer::TextureInfo& texture : input.streamedTextures)
+			{
+				const bool demanded{ texture.wantedMip != 0xFF };
+				writer.BeginObject();
+				Field(writer, u8"name", texture.name.ToView());
+				// 資産の identity(Guid::ToString の表記 = 上位 64 bit・下位 64 bit の順の 16 進。資産由来でなければ空文字列)。
+				const String assetId{ texture.assetId.IsValid() ? texture.assetId.ToString() : String{} };
+				Field(writer, u8"assetId", assetId.ToView());
+				// bindless の SRV 番号(この実行の中だけで意味がある。デバッグビューの数値の書き出しと突き合わせる)。
+				Field(writer, u8"srv", static_cast<uint64_t>(texture.srvIndex));
+				Field(writer, u8"width", static_cast<uint64_t>(texture.width));
+				Field(writer, u8"height", static_cast<uint64_t>(texture.height));
+				Field(writer, u8"mips", static_cast<uint64_t>(texture.mipCount));
+				Field(writer, u8"format", StringView{ rhi::GetTextureFormatName(texture.format) });
+				Field(writer, u8"fullBytes", texture.fullBytes);
+				Field(writer, u8"residentBytes", texture.residentBytes);
+				Field(writer, u8"residentMip", static_cast<uint64_t>(texture.residentMip));
+				Field(writer, u8"tailMip", static_cast<uint64_t>(texture.tailMip));
+				// 要求が無い(どのビューからも見えていない)ときは demanded = false で、wantedMip は mip tail の先頭を書く。
+				// 見積もりは mip tail より粗い mip も返すが、mip tail は常に常駐するので tailMip で頭打ちにする
+				// (residentMip ≤ tailMip と同じ範囲に揃える = 読み手が大小を比べられる)。
+				Field(writer, u8"demanded", demanded);
+				Field(writer, u8"wantedMip", static_cast<uint64_t>(demanded ? (std::min)(texture.wantedMip, texture.tailMip) : texture.tailMip));
+				Field(writer, u8"wantedBytes", texture.wantedBytes);
+				// 決定の目標(見積もり + 常駐要求が守る mip + ポリシー)。residentBytes − targetBytes が正 = 追い出し待ち。
+				Field(writer, u8"targetMip", static_cast<uint64_t>(texture.targetMip));
+				Field(writer, u8"targetBytes", texture.targetBytes);
+				if (texture.requiredMip != 0xFF)
+				{
+					Field(writer, u8"requiredMip", static_cast<uint64_t>(texture.requiredMip)); // 常駐要求があるときだけ
+				}
+				if (texture.requester.valid)
+				{
+					// r.Streaming.TrackRequesters = 1 のときだけ: 一番細かい要求を出したインスタンスと見積もりの入力。
+					const TextureStreamer::RequesterInfo& requester{ texture.requester };
+					writer.BeginField(u8"requester");
+					writer.BeginObject();
+					const String meshAssetId{ requester.meshAssetId.IsValid() ? requester.meshAssetId.ToString() : String{} };
+					Field(writer, u8"meshAssetId", meshAssetId.ToView());
+					Field(writer, u8"view", static_cast<uint64_t>(requester.viewIndex));
+					Field(writer, u8"subMesh", static_cast<uint64_t>(requester.subMesh));
+					Field(writer, u8"materialSlot", static_cast<uint64_t>(requester.materialSlot));
+					Field(writer, u8"worldX", static_cast<double>(requester.worldX));
+					Field(writer, u8"worldY", static_cast<double>(requester.worldY));
+					Field(writer, u8"worldZ", static_cast<double>(requester.worldZ));
+					Field(writer, u8"boxSizeX", static_cast<double>(requester.boxSizeX));
+					Field(writer, u8"boxSizeY", static_cast<double>(requester.boxSizeY));
+					Field(writer, u8"boxSizeZ", static_cast<double>(requester.boxSizeZ));
+					Field(writer, u8"maxScale", static_cast<double>(requester.maxScale));
+					Field(writer, u8"distance", static_cast<double>(requester.distance));
+					Field(writer, u8"uvDensity", static_cast<double>(requester.uvDensity));
+					Field(writer, u8"uvSetMask", static_cast<uint64_t>(requester.uvSetMask));
+					Field(writer, u8"subMeshBox", requester.subMeshBox);
+					Field(writer, u8"pixelsPerUvUnit", static_cast<double>(requester.pixelsPerUvUnit));
+					Field(writer, u8"inFrustum", requester.inFrustum);
+					Field(writer, u8"occluded", requester.occluded);
+					Field(writer, u8"requestCount", static_cast<uint64_t>(requester.requestCount));
+					Field(writer, u8"inFrustumCount", static_cast<uint64_t>(requester.inFrustumCount));
+					writer.EndObject();
+					writer.EndField();
+				}
+				writer.EndObject();
+			}
+			writer.EndArray();
+			writer.EndField();
 			writer.EndObject();
 			writer.EndField();
 		}
