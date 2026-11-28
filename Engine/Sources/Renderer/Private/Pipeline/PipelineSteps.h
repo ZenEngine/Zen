@@ -25,6 +25,7 @@ namespace zen
 	class HzbPass;
 	class LocalExposurePass;
 	class MeshletCullPass;
+	class CircularOccluderAoPass;
 	class MeshletShadowPass;
 	class MeshletStats;
 	class PathTracerPass;
@@ -88,10 +89,11 @@ namespace zen
 	void AddVelocity(RenderFrame& frame, VelocityPass& pass, bool pathTracerWouldOverride);
 
 	/**
-	* SSAO(XeGTAO): 深度 + 法線から AO term(R8_Uint、255 = 遮蔽なし)。r.SSAO.Quality 0 / 正射影ビューでは積まず無効ハンドルを返す
-	* (ライティングは無効を AO = 1 として扱う)。
+	* SSAO: 深度 + 法線から AO term(R8_Uint、255 = 遮蔽なし)。r.SSAO.Quality 0 / 正射影ビューでは積まず無効ハンドルを返す
+	* (ライティングは無効を AO = 1 として扱う)。手法は r.SSAO.Method で選ぶ(0 = GTAO = gtaoPass、1 = 円形遮蔽物のレイトレース =
+	* occluderPass)。どちらも出力の契約は同じなので、後段(ライティング・デバッグ表示)は手法を知らない。
 	*/
-	[[nodiscard]] RGTextureHandle AddSsao(RenderFrame& frame, SSAOPass& pass);
+	[[nodiscard]] RGTextureHandle AddSsao(RenderFrame& frame, SSAOPass& gtaoPass, CircularOccluderAoPass& occluderPass);
 
 	// ============================================================================================
 	// ライティングの入力と後処理(PipelineStepsLighting.cpp)

@@ -7,6 +7,7 @@
 #include "../Debug/WireframePass.h"
 #include "../GBuffer/DecalPass.h"
 #include "../Lighting/SSAOPass.h"
+#include "../Lighting/CircularOccluderAoPass.h"
 #include "../Post/VelocityPass.h"
 
 #include <ZnRenderer/MaterialSystem.h> // デカールのマテリアルのパラメータバッファ
@@ -118,7 +119,7 @@ namespace zen
 			meshletDraw.capacity > 0 ? &meshletDraw : nullptr);
 	}
 
-	RGTextureHandle AddSsao(RenderFrame& frame, SSAOPass& pass)
+	RGTextureHandle AddSsao(RenderFrame& frame, SSAOPass& gtaoPass, CircularOccluderAoPass& occluderPass)
 	{
 		RenderView& view{ frame.view };
 		// r.SSAO.Quality 0 で完全 Off = パス群を積まず無効ハンドルを返す。ライティングは無効を「遮蔽なし(AO=1.0)」として
@@ -129,13 +130,24 @@ namespace zen
 		{
 			return {};
 		}
-		SsaoSettings settings{};
-		settings.qualityLevel = std::clamp(ssaoQuality - 1, 0, 3);
+		const int32_t qualityLevel{ std::clamp(ssaoQuality - 1, 0, 3) };
 		// テンポラル蓄積(TAA / 外部アップスケーラ)が走るフレームはノイズ位相を回して、フレーム間で異なるサンプルを取らせる。
-		settings.temporalNoiseIndex = TemporalNoiseIndex(view);
+		const uint32_t temporalNoiseIndex{ TemporalNoiseIndex(view) };
 		// r.SSAO.Async: 3 パス(prefilter/main/denoise)を compute キューへ。入力は深度/法線の SRV だけ(ラスタ専用状態からの
 		// 遷移は RenderGraph が直前のグラフィックスバッチ末尾へ移す)。消費者(ライティング)の手前で自動 SyncPoint。
 		const RenderGraph::AsyncComputeScope asyncScope{ frame.graph, GCVarSsaoAsync.Get() != 0 };
-		return pass.AddPasses(frame.graph, view, frame.blackboard.Get<FrameGBuffer>().textures.depth, frame.blackboard.Get<FrameGBuffer>().textures.normal, settings);
+		const FrameGBuffer& gbuffer{ frame.blackboard.Get<FrameGBuffer>() };
+		// r.SSAO.Method: 手法ごとのパス群を積む。出力(R8_Uint の AO term)の契約は同じ。
+		if (GCVarSsaoMethod.Get() == 1)
+		{
+			CircularOccluderAoSettings settings{};
+			settings.qualityLevel = qualityLevel;
+			settings.temporalNoiseIndex = temporalNoiseIndex;
+			return occluderPass.AddPasses(frame.graph, view, gbuffer.textures.depth, gbuffer.textures.normal, settings);
+		}
+		SsaoSettings settings{};
+		settings.qualityLevel = qualityLevel;
+		settings.temporalNoiseIndex = temporalNoiseIndex;
+		return gtaoPass.AddPasses(frame.graph, view, gbuffer.textures.depth, gbuffer.textures.normal, settings);
 	}
 }

@@ -18,6 +18,10 @@ namespace zen
 	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 2, // 既定 Medium(2 スライス×2 ステップ)。High はフル解像度だと
 		// 3K で 2.4ms・遅延ライティングの 1.8 倍を食っていた(2026-09-09 実測)。
 		u8"SSAO: 0=Off 1=Low 2=Medium 3=High 4=Ultra");
+	// 既定 0 = GTAO(従来の画を変えない)。1 は円形の遮蔽物に対する画面空間レイトレース(CORTAO の移植。CircularOccluderAoPass)。
+	// 品質(r.SSAO.Quality)の意味は手法ごと: GTAO = スライス × ステップ、1 = 画素あたりの標本数 8 / 12 / 16 / 32。
+	CVarInt GCVarSsaoMethod(u8"r.SSAO.Method", 0,
+		u8"SSAO の手法: 0=GTAO(既定。地平線の角度) 1=円形遮蔽物のレイトレース(CORTAO。調整は r.SSAO.Occluder.*。雑音は TAA などのテンポラル蓄積が均す前提)");
 	// 既定 Off: Sponza 1080p(SSAO High + 影 + DOF + MB)の交互測定で async 化は +0.1ms **悪化**(3.05 → 3.15ms。フェンス/別サブミット/
 	// handoff バリアの固定費が、3ms 級のフレームでは重なりの利得を上回る)。AsyncComputeBenchmark で再測定して得が出る構成でだけ On にする。
 	CVarInt GCVarSsaoAsync(u8"r.SSAO.Async", 0,

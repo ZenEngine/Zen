@@ -119,7 +119,7 @@ Private/Pipeline/
 | 4 | Shadow | `ShadowRenderer::AddPasses` | gbuffer(深度だけ) | → internal.shadowMaps | |
 | 5 | Decal | `AddDecals` | gbuffer | gbuffer を書き足す | |
 | 6 | Velocity | `AddVelocity` | gbuffer, internal.meshletCull | → velocity(消費者が居るフレームだけ) | |
-| 7 | Ssao | `AddSsao` | gbuffer | *ssao* | |
+| 7 | Ssao | `AddSsao`(手法は `r.SSAO.Method`。§2-1-o) | gbuffer | *ssao* | |
 | 8 | CloudShadow | `SkyRenderer::AddCloudShadowMap` | — | → internal.cloudShadow | |
 | 9 | Environment | `AddEnvironmentCapture` | ライティング PSO、internal.shadowMaps | (SkyLight / プローブの焼き込み) | |
 | 10 | Ssr | `AddSsr` | gbuffer, velocity | *ssr*(term / ran) | |
@@ -898,6 +898,36 @@ HistoryTexture を使って key を渡すか、自前状態なら epoch 変化�
   壁 10% / 水面 4%(4 のとき)。局所と動画の確認(4): 差は水辺(岸沿いの杭・舟の細い映り込み)に集まり、拡大では杭の映り込みがわずかに
   痩せる程度で消えてはいない。静止 5 フレーム差の水面のちらつきは mean|Δ| 3.85 → 4.05(8 超 12.9 → 14.3%)で 1 割増、カメラ移動中の
   差は水面 32 超 0.47%・残像なし。8 は杭の映り込みの欠けが見えるので不採用。`r.SSR.MaxSteps 32` は Trace 0.43 だが水面の SSR 項が 56 → 22 で不可。UE 品質 2 の 0.09ms には届かない(近似マーチ + TAA 任せ)。
+
+### 2-1-o. SSAO の手法の切り替え(`r.SSAO.Method`。2026-11-28。既定は GTAO のまま)
+
+- **何を**: `AddSsao` が積むパス群を CVar で選ぶ。`r.SSAO.Method 0` = GTAO(`SSAOPass`。従来どおり)、`1` = 円形の遮蔽物に対する
+  画面空間レイトレース(`CircularOccluderAoPass`。CORTAO Reference Implementation v1.0.3 の移植。MIT。`CORTAO.tps`)。
+  出力の契約はどちらも同じ(R8_Uint・可視率 × 255・空は 255)なので、ライティングとデバッグ表示(`viewport.viewmode 8`)は手法を知らない。
+  `r.SSAO.Quality 0`(Off)・ShowFlags・正射影で積まない条件・`r.SSAO.Async` は両方に同じく効く。PSO は両方とも起動時に作る
+  (切り替えた瞬間に作らない)。
+- **手法 1 のパス**(`ZnShaders/PostProcess/SsaoCircularOccluder.slang`):
+  1. プリパス: 線形深度の下位 10 bit に粗い法線(球面マップ・成分 5 bit)を詰めた 32 bit の MIP 列(最大 8 段。各 MIP は 2×2 から
+     乱数で選んだ 1 画素)。
+  2. メイン: 黄金角の渦巻きで近傍を標本し、各標本を円形の遮蔽物とみなして、半球の 16 本のレイのどれを遮るかを LUT
+     (24×24×16・`SsaoOccluderRayTable`)で引く。遮蔽率 = 遮られたレイ数 / 16。標本数は `r.SSAO.Quality` 1〜4 = 8 / 12 / 16 / 32
+     (ループを展開するのでエントリを分ける)。
+  3. フィルタ(`r.SSAO.Occluder.Filter` 0 = なし / 1 = 5 タップ / 2 = 13 タップ・既定): 深度と法線を見る疎なぼかし。雑音を消し切らず、
+     後段のテンポラル蓄積(TAA・外部アップスケーラ)が均す前提。乱数の種は `TemporalNoiseIndex`(蓄積が走るフレームだけ回る)から作る。
+- **調整**: `r.SSAO.Occluder.Radius`(最大半径・ワールドの長さ。既定 1)、`r.SSAO.Occluder.MaxScreenRadius`(画面の高さに対する半径の上限。
+  既定 0.2。GTAO 側の「近接クランプ」に当たる働きは手法に含まれる)、`r.SSAO.Occluder.BackfaceBoost`(既定 0)。残り(MIP バイアス −4・
+  傾きの補正の上限 4・裏面のしきい値 0.5・フィルタの感度 512 / 128)は元実装の既定値で固定。強さの係数は無い(元実装の方針)。
+- **元実装との差**(原理でなくこのエンジンの都合):
+  - シェーダモデル 6.6 には整数フォーマットの `SampleLevel` / `Gather` が無い。詰めたバッファは R32_Float に置いて `asuint` / `asfloat` で
+    読み書きする(元実装の README の回避策)。遮蔽 LUT は 3D テクスチャでなく `ByteAddressBuffer`(1 要素 32 bit)に置き、最近傍 + 端で
+    止める読み方を添字で書く(引く値は同じ)。
+  - 範囲外 = 0 を返す border の静的サンプラが無いので、PointClamp + 座標の判定で同じ値を返す。
+  - 遮蔽率だけ(bent normal・正射影・16 bit 演算は移植していない)。空の画素にも 255 を書く(元実装は書かない)。
+- **確かめたこと**: `CircularOccluderAoPassTest`(解析的な床 + 壁 + 空。GPU-based validation 付き): 開けた床・壁 1.000、入隅から
+  0.05〜0.25 の帯 0.65〜0.66(標本数 8 / 12 / 16 / 32 で 0.647〜0.665 = 品質段で明るさが変わらない)、フィルタ 0 / 1 / 2 で帯の平均が一致、
+  同じ位相で決定的。`AsyncComputePipeline` が手法 1 を async off / on の両方で通す。
+- **実シーン**(Sponza・1080p・`r.SSAO.Quality 3`・TAA・Debug ビルド): `viewport.viewmode 8` で入隅・植木・布のひだに遮蔽が出て、開けた床は白。AO term 単体は粒状(テンポラル蓄積の前なので想定どおり)で、Lit(TAA 後)では粒は見えない。布が時間で揺れる場面なので GTAO との画素単位の比較はしていない。
+- **未確認**: GTAO との GPU 時間の比較(計測していない)・TAA 無し(`r.AA 0`)での見た目・静止した場面での画素単位の比較。既定を 1 に変える判断(RenderCheck の基準に影響する)はしていない。
 
 ### 2-1-a. 共有マテリアルバッファの RenderGraph 依存(2026-09-06)
 

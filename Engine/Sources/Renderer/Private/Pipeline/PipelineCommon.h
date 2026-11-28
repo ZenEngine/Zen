@@ -27,6 +27,7 @@ namespace zen
 	extern CVarFloat GCVarExposureCompensation;
 	extern CVarInt GCVarSkyLight;
 	extern CVarInt GCVarSsaoQuality;
+	extern CVarInt GCVarSsaoMethod;
 	extern CVarInt GCVarSsaoAsync;
 	extern CVarInt GCVarSsr;
 	extern CVarInt GCVarReflectionsMode; // r.Reflections.Mode(PipelineStepsLighting.cpp。AddSsr が 0 以外で退く)

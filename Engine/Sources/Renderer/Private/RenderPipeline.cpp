@@ -28,6 +28,7 @@
 #include "Hair/HairSunShadowPass.h"
 #include "Lighting/ReflectionsPass.h"
 #include "Lighting/SSAOPass.h"
+#include "Lighting/CircularOccluderAoPass.h"
 #include "Lighting/SsrPass.h"
 #include "Lighting/SubsurfaceScatteringPass.h"
 #include "Post/AutoExposurePass.h"
@@ -94,6 +95,7 @@ namespace zen
 		std::unique_ptr<DecalPass> decalPass;
 		std::unique_ptr<VelocityPass> velocityPass;
 		std::unique_ptr<SSAOPass> ssaoPass;
+		std::unique_ptr<CircularOccluderAoPass> occluderAoPass; // r.SSAO.Method 1(PSO は起動時に作っておく)
 		std::unique_ptr<PickingPass> pickingPass;                  // null 可
 
 		// ---- ライティング ----
@@ -134,6 +136,7 @@ namespace zen
 		, decalPass{ MakePass<DecalPass>(context) }
 		, velocityPass{ MakePass<VelocityPass>(context) }
 		, ssaoPass{ MakePass<SSAOPass>(context) }
+		, occluderAoPass{ MakePass<CircularOccluderAoPass>(context) }
 		// ゲーム view はピッキングとエディタ HUD(選択アウトライン/ギズモ/軸ナビ/統計)を持たない。
 		, pickingPass{ context.settings.editorOverlays ? MakePass<PickingPass>(context) : nullptr }
 		, hairSunShadowPass{ MakePass<HairSunShadowPass>(context) }
@@ -318,7 +321,7 @@ namespace zen
 		// 全員読める位置。パストレーサが置き換える見込みのフレームは消費者が居ないので積まない。
 		AddVelocity(frame, *p.velocityPass, WouldPathTrace(frame.view.Settings(), *p.pathTracerPass)); // → FrameVelocity
 		// r.SSAO.Async で compute キューへ積むと、後続のグラフィックス作業(Environment 以降)と重なる(RenderPipeline.md §2-1-f)。
-		const RGTextureHandle ssao{ AddSsao(frame, *p.ssaoPass) };
+		const RGTextureHandle ssao{ AddSsao(frame, *p.ssaoPass, *p.occluderAoPass) };
 		p.sky->AddCloudShadowMap(frame);               // → CloudShadowMapOutput
 		// SDSM の深度リダクション・スカイライト(IBL)の焼き込み・反射プローブのキャプチャ(シャドウの後)。
 		AddEnvironmentCapture(frame, _device, p.lighting->LightingPipeline());

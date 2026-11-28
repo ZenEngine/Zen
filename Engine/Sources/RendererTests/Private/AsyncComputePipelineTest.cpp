@@ -25,7 +25,7 @@
 
 // async compute(r.SSAO.Async / r.Bloom.Async)の正しさ: D3D12 デバッグレイヤ Full で複数フレーム回し、
 // キューをまたぐバリア/レイアウト(深度のラスタ専用状態 → compute SRV、UAV ピラミッド → グラフィックスの合成)に
-// エラーが無いこと・宣言違反 0・FinalColor が出ることを、on/off 両方で確認する。
+// エラーが無いこと・宣言違反 0・FinalColor が出ることを、on/off 両方で確認する。SSAO は手法(r.SSAO.Method 0 = GTAO / 1 = 円形遮蔽物)の両方で回す。
 namespace zen::test
 {
 	namespace
@@ -76,9 +76,13 @@ namespace zen::test
 
 			rhi::SyncPoint lastSync{};
 			uint32_t frameIndex{ 0 };
-			const char8_t* const modes[]{ u8"0", u8"1", u8"0", u8"1" };
+			const char8_t* const modes[]{ u8"0", u8"1", u8"0", u8"1", u8"0", u8"1" };
+			uint32_t modeIndex{ 0 };
 			for (const char8_t* mode : modes)
 			{
+				// 後半の 2 回(async off / on)は SSAO を円形遮蔽物の手法で積む(LUT の初回コピーが async の区間に入る場合も通す)。
+				(void)console.Execute(modeIndex >= 4 ? u8"r.SSAO.Method 1" : u8"r.SSAO.Method 0");
+				++modeIndex;
 				(void)console.Execute(mode[0] == u8'1' ? u8"r.SSAO.Async 1" : u8"r.SSAO.Async 0");
 				(void)console.Execute(mode[0] == u8'1' ? u8"r.Bloom.Async 1" : u8"r.Bloom.Async 0");
 				for (uint32_t f{ 0 }; f < 3; ++f)
@@ -146,6 +150,7 @@ namespace zen::test
 			}
 			(void)console.Execute(u8"r.DOF 1");
 			(void)console.Execute(u8"r.AutoExposure 0");
+			(void)console.Execute(u8"r.SSAO.Method 0");
 		}
 	}
 }
