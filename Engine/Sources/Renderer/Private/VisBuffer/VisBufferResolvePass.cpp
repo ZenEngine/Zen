@@ -36,7 +36,7 @@ namespace zen
 		// 切り分け用(既定 0。MeshletCookQuality.md §84.1): G-Buffer の法線を法線マップの前の頂点法線にする。法線ビュー(viewmode 3)で
 		// 「法線マップ込み」と「無し」の画を撮り分けるため。VisBuffer のリゾルブだけ(レガシーのラスタ経路は変えない)。ライティングにも効く。
 		CVarInt GCVarDebugGBufferVertexNormal(u8"r.Debug.GBufferVertexNormal", 0,
-			u8"切り分け用: G-Buffer の法線を法線マップを当てる前の頂点法線にする(VisBuffer のリゾルブだけ): 0=Off(既定) 1=On");
+			u8"切り分け用: G-Buffer の法線を法線マップを当てる前の法線にする(VisBuffer のリゾルブだけ): 0=Off(既定) 1=頂点法線の補間 2=三角形の面法線(MeshletCookQuality.md §116.18)");
 
 		constexpr uint32_t kTileSizePixels{ 128 };  // VisBufferResolveBin.slang の kTileSizePixels
 		constexpr uint32_t kQuadsPerGroup{ 16 };    // VisBufferResolve.slang の kVisBufferResolveQuadsPerGroup
@@ -450,7 +450,7 @@ namespace zen
 				width, height, viewProj, cameraPos,
 				instancesSrv = scene.InstancesSrv(), meshesSrv = scene.MeshesSrv(),
 				exposureStateSrvPlusOne = exposure.stateSrvPlusOne, manualExposure = exposure.manual, slotsSrv = scene.SlotsSrv(), materialBufferSrv, timeSeconds,
-				debugVertexNormal = GCVarDebugGBufferVertexNormal.Get() != 0,
+				debugVertexNormal = static_cast<uint32_t>(std::clamp(GCVarDebugGBufferVertexNormal.Get(), 0, 2)),
 				twoSided = Span<const uint8_t>{ twoSidedCopy.data(), twoSidedCopy.size() }, windSrv = scene.FoliageWindSrv(),
 				impostorViews = scene.ImpostorViewsPerAxis()](
 				const RenderGraphRegistry& registry, const ResolvePassData& data, rhi::CommandContext& ctx)
@@ -465,7 +465,7 @@ namespace zen
 				constants.gResolveMeshesSrv = meshesSrv;
 				constants.gResolveExposureStateSrvPlusOne = exposureStateSrvPlusOne;
 				constants.gResolveManualExposure = manualExposure;
-				constants.gResolveDebugVertexNormal = debugVertexNormal ? 1u : 0u;
+				constants.gResolveDebugVertexNormal = debugVertexNormal;
 				constants.gSlotsSrv = slotsSrv;
 				constants.gMaterialBufferSrv = materialBufferSrv;
 				constants.gOutputWidth = width;

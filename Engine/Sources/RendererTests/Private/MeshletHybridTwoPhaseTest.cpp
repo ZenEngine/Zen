@@ -1,5 +1,6 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include "VisBuffer/MeshletCullPass.h"
+#include "VisBuffer/MeshletInstanceVisibilityPass.h"
 #include "VisBuffer/MeshletScene.h"
 #include "VisBuffer/VisBufferPass.h"
 #include "VisBuffer/VisBufferSwRasterPass.h"
@@ -20,6 +21,7 @@
 #include <ZnRenderer/PsoCache.h>
 #include <ZnRenderer/ShaderLibrary.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
+#include <ZnRenderer/ViewState.h>
 #include <ZnRhi/Rhi.h>
 #include <gtest/gtest.h>
 
@@ -836,6 +838,96 @@ namespace zen::test
 			}
 			EXPECT_EQ(phase1Wrong, 0u) << "相1 の分類が 2 区画と食い違う(追記が相1 の範囲を上書きした)";
 			set.Destroy(*_device);
+		}
+		ReleaseScene();
+	}
+
+	/**
+	* インスタンスごとの可視ビット(MeshletInstanceVisibilityPass。テクスチャストリーミングの見積もりが「箱が隠れているインスタンス」を粗くするのに使う):
+	*  - 静止カメラ: 壁の後ろの物(箱が今フレームの Hi-Z に隠れる)だけが「隠れている」になり、壁と見えている物はならない。
+	*  - カメラが動いたフレーム: 壁の陰から出た物は、今フレームの Hi-Z で判定するので「隠れていない」になる。
+	*  - 読み戻しは MaxFramesInFlight フレーム後にだけ展開される(早いフレーム・違うフレームでは展開しない)。
+	*/
+	TEST_F(MeshletHybridTwoPhaseTest, InstanceVisibilityMarksOnlyInstancesWhoseBoxIsHidden)
+	{
+		CreatePasses();
+		BuildScene();
+		if (HasFatalFailure()) { return; }
+		MeshletInstanceVisibilityPass visibilityPass{ *_device, *_shaders, *_psoCache };
+		constexpr uint64_t kFrame{ 10 };
+		constexpr uint32_t kHierarchyCull{ 1 };
+		const auto occluded = [](const ViewState& state, const MeshHandle handle)
+		{
+			const uint32_t index{ static_cast<uint32_t>(MeshHandle::toIndex(handle)) };
+			const std::vector<uint64_t>& bits{ state.instanceVisibility.occludedByInstanceIndex };
+			return (index >> 6) < bits.size() && (bits[index >> 6] & (1ull << (index & 63u))) != 0;
+		};
+		const auto visibilityInputs = [](const HzbResult& hzb, const float cx)
+		{
+			return MeshletInstanceVisibilityInputs{ .hzb = hzb.texture, .hzbWidth = HzbPass::HalfDimension(kWidth),
+				.hzbHeight = HzbPass::HalfDimension(kHeight), .hzbMipCount = hzb.mipLevels, .probeFlags = kProbeBitsTwoPhase, .viewProj = ViewProj(cx) };
+		};
+		const auto countOccluded = [&](const ViewState& state, const Role role)
+		{
+			uint32_t count{ 0 };
+			for (size_t i = 0; i < _handles.size(); ++i)
+			{
+				count += (_roles[i] == role && occluded(state, _handles[i])) ? 1u : 0u;
+			}
+			return count;
+		};
+		{
+			ViewState staticState{ *_device };
+			ViewState panState{ *_device };
+			RenderGraph graph{ *_device, *_pool };
+			// 静止カメラ: フレーム 0(Hi-Z 無し)→ 二相を 3 フレーム(収束)。最後のフレームの可視リストからビットを作る。
+			HzbResult prevHzb{};
+			{
+				const MeshletCullOutputs c{ _cull->AddPasses(graph, *_scene, MakeView(0.0f, 0.0f, HzbResult{}, false, kHierarchyCull)) };
+				prevHzb = BuildHzb(graph, RasterHybrid(graph, c, 0.0f).depth);
+			}
+			TwoPhaseFrame last{};
+			for (uint32_t frame = 0; frame < 3; ++frame)
+			{
+				last = AddTwoPhaseFrame(graph, 0.0f, 0.0f, prevHzb, kHierarchyCull);
+				prevHzb = last.hzb1;
+			}
+			visibilityPass.AddPasses(graph, *_scene, visibilityInputs(last.hzb1, 0.0f), staticState, kFrame);
+			// カメラを動かしたフレーム(前フレーム = 静止の最後の Hi-Z): 壁の後ろの物が相 2 で復活する。
+			const TwoPhaseFrame pan{ AddTwoPhaseFrame(graph, -4.0f, 0.0f, prevHzb, kHierarchyCull) };
+			visibilityPass.AddPasses(graph, *_scene, visibilityInputs(pan.hzb1, -4.0f), panState, kFrame);
+			ReadbackSet set{};
+			const FrameReadback panReadback{ AddFrameReadback(set, pan.vis, pan.cull1) };
+			set.Commit(*_device, graph);
+			graph.Compile();
+			_device->WaitCpu(graph.Execute());
+			const uint32_t* const counters{ Counters(set.Data(*_device), panReadback) };
+			ASSERT_GT(counters[3], 0u) << "前提: カメラを動かしたフレームで相 2 の復活がある";
+			ASSERT_GT(CountRoleInRange(set.Data(*_device), panReadback, Role::HwBehindSwWall, counters[2], counters[2] + counters[3]), 0u)
+				<< "前提: SW の壁の後ろの HW の板が相 2 で復活する";
+			set.Destroy(*_device);
+
+			// 早いフレームでは展開しない(GPU が写し終えている保証が無い)。
+			visibilityPass.Resolve(*_scene, staticState, kFrame + 1);
+			EXPECT_TRUE(staticState.instanceVisibility.occludedByInstanceIndex.empty());
+			EXPECT_EQ(staticState.instanceVisibility.resolvedFrame, 0u);
+
+			// 早い Resolve はリングの別の位置を見ただけ = 本来のフレームではまだ読める。
+			visibilityPass.Resolve(*_scene, staticState, kFrame + rhi::MaxFramesInFlight);
+			visibilityPass.Resolve(*_scene, panState, kFrame + rhi::MaxFramesInFlight);
+			EXPECT_EQ(staticState.instanceVisibility.resolvedFrame, kFrame + rhi::MaxFramesInFlight);
+			EXPECT_EQ(panState.instanceVisibility.resolvedFrame, kFrame + rhi::MaxFramesInFlight);
+
+			EXPECT_EQ(countOccluded(staticState, Role::HwBehindSwWall), 1u) << "静止: SW の壁の後ろの HW の板は箱が隠れている";
+			EXPECT_EQ(countOccluded(staticState, Role::SwBehindHwWall), 9u) << "静止: HW の壁の後ろの小板 9 枚は箱が隠れている";
+			for (const Role role : { Role::SwWall, Role::HwWall, Role::SwVisible, Role::HwVisible, Role::SwOverHw })
+			{
+				EXPECT_EQ(countOccluded(staticState, role), 0u) << "静止: 見えている役割 " << static_cast<uint32_t>(role) << " が「隠れている」になった";
+				EXPECT_EQ(countOccluded(panState, role), 0u) << "移動: 見えている役割 " << static_cast<uint32_t>(role) << " が「隠れている」になった";
+			}
+			EXPECT_EQ(countOccluded(panState, Role::HwBehindSwWall), 0u) << "移動: 壁の陰から出た板が「隠れている」のまま";
+			EXPECT_LT(countOccluded(panState, Role::SwBehindHwWall), 9u) << "移動: 壁の陰から出た小板が「隠れている」のまま";
+			_device->WaitIdle();
 		}
 		ReleaseScene();
 	}

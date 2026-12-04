@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- C++ ソースの構造の計測と、肥大を止めるゲート(Docs/Design/CodeMetrics.md)。
+       エンジンのビルドから独立(Verify.ps1 の presubmit 段で dotnet run する)。依存パッケージなし。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>zen-codemetrics</AssemblyName>
+    <RootNamespace>ZenCodeMetrics</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+</Project>

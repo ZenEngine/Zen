@@ -26,7 +26,7 @@ namespace zen
 	struct CascadeFitParams;
 	struct MeshletShadowContext;
 
-	/** CSM の設定(CVar からは r.Shadow / r.Shadow.Distance / r.Shadow.SDSM。他はコード既定)。 */
+	/** CSM の設定(CVar からは r.Shadow / r.Shadow.SDSM、distance は太陽のライトの値 × r.Shadow.DistanceScale。他はコード既定)。 */
 	struct ShadowSettings final
 	{
 		float distance{ 60.0f };        // シャドウが届く最大距離(m)。以遠はライティング側でフェード

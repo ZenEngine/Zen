@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRenderer/PostProcess/PostProcessParamsCommon.h>
-#include <bit>
 
 namespace zen
 {
@@ -26,18 +25,12 @@ namespace zen
 
 		[[nodiscard]] constexpr bool IsActive() const noexcept { return intensity > 0.0f; }
 
-		[[nodiscard]] static constexpr float FixValue(const float value, const float fallback, const float low, const float high) noexcept
-		{
-			if ((std::bit_cast<uint32_t>(value) & 0x7F800000u) == 0x7F800000u) { return fallback; }
-			return value < low ? low : (value > high ? high : value);
-		}
-
 		[[nodiscard]] constexpr ChromaticAberrationParams Sanitized() const noexcept
 		{
 			const ChromaticAberrationParams d{};
 			ChromaticAberrationParams r{ *this };
-			r.intensity = FixValue(intensity, d.intensity, 0.0f, kMaxIntensity);
-			r.startOffset = FixValue(startOffset, d.startOffset, 0.0f, 0.999f);
+			r.intensity = pp::FixValue(intensity, d.intensity, 0.0f, kMaxIntensity);
+			r.startOffset = pp::FixValue(startOffset, d.startOffset, 0.0f, 0.999f);
 			return r;
 		}
 

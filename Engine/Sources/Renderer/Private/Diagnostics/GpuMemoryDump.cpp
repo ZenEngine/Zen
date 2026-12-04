@@ -351,6 +351,7 @@ namespace zen
 			// 決定に効く設定(撮影条件)と収束の指標(3 つとも 0 = 落ち着いている)。
 			Field(writer, u8"enabled", streaming.enabled);
 			Field(writer, u8"poolLimitBytes", streaming.poolLimitBytes);
+			Field(writer, u8"effectivePoolLimitBytes", streaming.effectivePoolLimitBytes);
 			writer.BeginField(u8"forceTopMip");
 			writer.WriteInt64(streaming.forceTopMip);
 			writer.EndField();
@@ -420,6 +421,7 @@ namespace zen
 					Field(writer, u8"distance", static_cast<double>(requester.distance));
 					Field(writer, u8"uvDensity", static_cast<double>(requester.uvDensity));
 					Field(writer, u8"uvSetMask", static_cast<uint64_t>(requester.uvSetMask));
+					Field(writer, u8"uvScale", static_cast<double>(requester.uvScale));
 					Field(writer, u8"subMeshBox", requester.subMeshBox);
 					Field(writer, u8"pixelsPerUvUnit", static_cast<double>(requester.pixelsPerUvUnit));
 					Field(writer, u8"inFrustum", requester.inFrustum);

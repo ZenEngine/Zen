@@ -123,6 +123,7 @@ lift_c = w.c + w.m、gamma_c = w.c + w.m、gain_c = w.c × w.m(gain だけ掛け
   組み込みの登録(`PostProcessRegistry.cpp`)、`TonemapPass` の `TonemapLook`、`TonemapNode` が view の解決済みポストプロセスから渡す。
 - シェーダ: `ZnShaders/PostProcess/ColorGrade.slang`(グレード・ビネット・色収差のずらし)、`Tonemap.slang` が露出の後に掛ける。
 - RenderIntegration: `ColorGradingEffect` / `VignetteEffect` / `ChromaticAberrationEffect`(Add Component の Rendering/Post Process)。
+  トーンマップの演算子の選択は別の Effect(`TonemapEffect` / `TonemapParams`。HdrOutput.md §4)。
 - テスト: `RendererTests/ColorGradeTest`(式の意味・合成)、`TonemapLookGpuTest`(既定で変わらない・グレードが CPU の参照と ±2/255 以内 = 実測の最大は 1/255・
   ビネット・色収差(正方形と横長の斜め))。それぞれ実装を壊すと落ちることを確かめた。
 - 未確認: エディタで Effect を置いて実際のシーンで見た目を確かめること(目視)。

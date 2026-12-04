@@ -108,6 +108,77 @@ namespace zen
 			return status.compare_exchange_strong(expected, TaskStatus::Running, std::memory_order::acq_rel);
 		}
 
+		/**
+		* キューへ入った印を立てる。ここから先は、Pending → Running を取ったスレッドが実行してよい
+		* (ワーカーでも、このタスクを待っているスレッドでも)。名前と時刻は呼ぶ前に書き終えておく。
+		* 印は mutex の中で立てる(待つ側の条件変数の述語が見るので、通知を取りこぼさない)。
+		*/
+		void MarkQueued()
+		{
+			{
+				std::lock_guard lock{ mutex };
+				queued.store(true, std::memory_order::release);
+			}
+			condition.notify_all();
+		}
+
+		/** Pending → Running を取れたら、呼び出しスレッドで本体を実行して完了にする。取れなければ何もしない。 */
+		[[nodiscard]] bool TryExecute()
+		{
+			if (!MarkRunning())
+			{
+				return false;
+			}
+
+			ZEN_PROFILE_ZONE_NAMED("TaskSystem Task");
+			ZEN_PROFILE_ZONE_NAME(reinterpret_cast<const char*>(name.GetData()), name.Len());
+			[[maybe_unused]] const char* targetName{ GetExecutionTargetProfilerName(target) };
+			ZEN_PROFILE_ZONE_TEXT(targetName, CStringLength(targetName));
+
+			if constexpr (ZEN_PROFILE_ACTIVE != 0)
+			{
+				const PlatformInstant startTime{ PlatformInstant::Now() };
+				const int64_t queueWaitUs{ static_cast<int64_t>(startTime.DurationSince(enqueuedAt).AsNanoSeconds() / 1'000u) };
+				ZEN_PROFILE_PLOT("TaskSystem Queue Wait us", queueWaitUs);
+			}
+
+			function();
+			function = nullptr;
+			[[maybe_unused]] const bool completed{ MarkComplete() };
+			return true;
+		}
+
+		/** 待っているスレッドが引き取れる状態か = ワーカー宛てで、キューに入っていて、まだ誰も始めていない。 */
+		[[nodiscard]] bool IsRetractable() const noexcept
+		{
+			return target == TaskExecutionTarget::Worker
+				&& queued.load(std::memory_order::acquire)
+				&& status.load(std::memory_order::acquire) == TaskStatus::Pending;
+		}
+
+		/**
+		* 引き取り実行。待っている相手がまだ始まっていなければ、呼び出しスレッドでその場で実行する。
+		* 実行先が決まっているタスク(named thread 宛て)・キューに入る前のタスク(前提待ち)・TaskEvent は引き取らない。
+		*/
+		[[nodiscard]] bool TryRetract()
+		{
+			return IsRetractable() && TryExecute();
+		}
+
+		/** まだ終わっていない前提を 1 つ返す(無ければ空)。消えた前提は飛ばす。 */
+		[[nodiscard]] std::shared_ptr<State> FirstIncompletePrerequisite() const
+		{
+			for (const std::weak_ptr<State>& weak : prerequisites)
+			{
+				std::shared_ptr<State> prerequisite{ weak.lock() };
+				if (prerequisite && !prerequisite->IsComplete())
+				{
+					return prerequisite;
+				}
+			}
+			return {};
+		}
+
 		[[nodiscard]] bool IsComplete() const noexcept
 		{
 			const TaskStatus current{ status.load(std::memory_order::acquire) };
@@ -194,6 +265,16 @@ namespace zen
 		mutable std::mutex mutex{};
 		mutable std::condition_variable condition{};
 		TArray<TaskCompletionCallback> completionCallbacks{};
+
+		// ---- 実行の本体(TaskSystem が作るタスクだけが使う。TaskEvent では空のまま)。----
+		String name{ u8"Task" };
+		TaskFunction function{};
+		[[maybe_unused]] PlatformInstant enqueuedAt{};
+		std::atomic<bool> queued{ false };
+		// LaunchAfter の時点で未完了だった前提。待つ側が先に引き取るためにたどる。
+		// 弱参照で持つ(前提の完了コールバックがこのタスクを握るので、強参照だと循環する)。
+		// ハンドルを呼び手へ返す前に書き終え、以後は変えない(読む側は lock を取らない)。
+		TArray<std::weak_ptr<State>> prerequisites{};
 	};
 
 	TaskHandle::TaskHandle(std::shared_ptr<State> state) noexcept
@@ -237,46 +318,102 @@ namespace zen
 		_state->OnCompleted(std::move(callback));
 	}
 
+	bool TaskHandle::TryRetract() const
+	{
+		return _state && _state->TryRetract();
+	}
+
 	void TaskHandle::Wait() const
 	{
-		if (!_state)
+		if (!_state || _state->IsComplete())
 		{
 			return;
 		}
 
-		if (ThreadPool::IsWorkerThread())
+		// ---- 1) 引き取り実行。相手がキューにいて未着手なら、このスレッドで実行する。----
+		// 待つ間に「無関係な」仕事は拾わない(拾うのは待っている相手と、その前提だけ)。
+		if (_state->TryRetract())
 		{
-			while (!_state->IsComplete())
+			return;
+		}
+
+		// ---- 2) 前提待ちなら、前提を先に引き取る。----
+		// 再帰にしない(依存の鎖が長いとスタックがあふれる)。たどった道を配列に積む。
+		bool nothingExecutes{ false }; // 行き止まりが「誰も実行していない物」(TaskEvent)だった
+		if (!_state->queued.load(std::memory_order::acquire))
+		{
+			TArray<std::shared_ptr<State>> path{};
+			path.Add(_state);
+			while (!path.IsEmpty())
 			{
-				if (!ThreadPool::TryRunCurrentThreadWork())
+				const std::shared_ptr<State> current{ path[path.Num() - 1] };
+				if (current->IsComplete() || current->TryRetract())
 				{
-					ZEN_CHECK_MSG(false,
-						u8"TaskHandle::Wait() was called from a worker thread while the task is incomplete and no runnable work was available.");
-					return;
+					[[maybe_unused]] const std::shared_ptr<State> done{ path.Pop() };
+					continue;
 				}
+				if (current->queued.load(std::memory_order::acquire))
+				{
+					break; // 別のスレッドが実行中、または実行先が決まっている = ここからは進められない
+				}
+				std::shared_ptr<State> prerequisite{ current->FirstIncompletePrerequisite() };
+				if (!prerequisite)
+				{
+					// 前提を持たないのにキューへ入っていない = TaskEvent(誰かが Signal するまで終わらない)。
+					// 前提を持つなら、全部終わった直後でキューへ入る直前(すぐ入る)。
+					nothingExecutes = current->prerequisites.IsEmpty();
+					break;
+				}
+				path.Add(std::move(prerequisite));
 			}
-			return;
+
+			if (_state->IsComplete())
+			{
+				return;
+			}
 		}
 
-		if (GIsPumpingNamedThread && !_state->IsComplete())
+		// ---- 3) 引き取れなかった。待ってよい状況かを確かめる。----
+		if (GIsPumpingNamedThread)
 		{
 			ZEN_CHECK_MSG(false,
 				u8"TaskHandle::Wait() was called while pumping a named thread queue. Named thread tasks must use dependencies or continuations instead of blocking waits.");
 			return;
 		}
 
-		if (IsNamedExecutionTarget(_state->target) && !_state->IsComplete())
+		if (IsNamedExecutionTarget(_state->target))
 		{
 			ZEN_CHECK_MSG(false,
 				u8"TaskHandle::Wait() was called for an incomplete named thread task. Pump the target thread queue instead of blocking.");
 			return;
 		}
 
-		std::unique_lock lock{ _state->mutex };
-		_state->condition.wait(lock, [this]
+		if (ThreadPool::IsWorkerThread() && nothingExecutes)
+		{
+			// 誰も実行していない物(TaskEvent、またはその後ろのタスク)をワーカーが待つと、ワーカーが塞がったままになる。
+			// 別のスレッドが実行中の物・キューへ入る直前の物は、下で待つ(終わりが来る)。
+			ZEN_CHECK_MSG(false,
+				u8"TaskHandle::Wait() was called from a worker thread for a task that nothing is executing (an unsignaled TaskEvent or a task behind one). Use LaunchAfter or OnCompleted instead of blocking a worker.");
+			return;
+		}
+
+		// ---- 4) 完了を待つ。待つ間に相手がキューへ入ったら(前提が終わった)、起きて引き取る。----
+		for (;;)
+		{
 			{
-				return _state->IsComplete();
-			});
+				std::unique_lock lock{ _state->mutex };
+				_state->condition.wait(lock, [this]
+					{
+						return _state->IsComplete() || _state->IsRetractable();
+					});
+			}
+
+			if (_state->IsComplete() || _state->TryRetract())
+			{
+				return;
+			}
+			// 取れなかった = 別のスレッドが先に始めた。完了を待ち直す。
+		}
 	}
 
 	TaskEvent::TaskEvent(const TaskDesc& desc)
@@ -392,7 +529,7 @@ namespace zen
 		{
 			ZEN_PROFILE_ZONE_NAMED("TaskSystem Launch");
 			const CreatedTask created{ CreateTask(desc.target, std::move(function)) };
-			EnqueueTask(desc, created.task);
+			EnqueueNow(desc, created.task);
 			return created.handle;
 		}
 
@@ -402,7 +539,7 @@ namespace zen
 			const CreatedTask created{ CreateTask(desc.target, std::move(function)) };
 			if (!prerequisite.IsValid() || prerequisite.IsComplete())
 			{
-				EnqueueTask(desc, created.task);
+				EnqueueNow(desc, created.task);
 				return created.handle;
 			}
 
@@ -421,7 +558,7 @@ namespace zen
 			const CreatedTask created{ CreateTask(desc.target, std::move(function)) };
 			if (prerequisites.empty())
 			{
-				EnqueueTask(desc, created.task);
+				EnqueueNow(desc, created.task);
 				return created.handle;
 			}
 
@@ -436,7 +573,7 @@ namespace zen
 			}
 			if (pendingPrerequisites.IsEmpty())
 			{
-				EnqueueTask(desc, created.task);
+				EnqueueNow(desc, created.task);
 				return created.handle;
 			}
 			if (pendingPrerequisites.Num() == 1)
@@ -452,6 +589,13 @@ namespace zen
 			pending->target = desc.target;
 			pending->task = created.task;
 			pending->remaining.store(pendingPrerequisites.Num(), std::memory_order::release);
+
+			// 待つ側が前提を先に引き取るための道しるべ。コールバックを登録する前に書き終える。
+			created.task->prerequisites.Reserve(pendingPrerequisites.Num());
+			for (const TaskHandle& prerequisite : pendingPrerequisites)
+			{
+				created.task->prerequisites.Add(prerequisite._state);
+			}
 
 			for (const TaskHandle& prerequisite : pendingPrerequisites)
 			{
@@ -597,7 +741,7 @@ namespace zen
 			{
 				for (const std::shared_ptr<TaskItem>& task : priorityQueue)
 				{
-					if (task && !task->state.IsComplete())
+					if (task && !task->IsComplete())
 					{
 						++count;
 					}
@@ -607,13 +751,8 @@ namespace zen
 		}
 
 	private:
-		struct TaskItem final
-		{
-			String name{ u8"Task" };
-			TaskFunction function{};
-			TaskHandle::State state{};
-			[[maybe_unused]] PlatformInstant enqueuedAt{};
-		};
+		// タスクの本体(名前・関数)はハンドルの状態と同じ物に置く。待つ側がハンドルから引き取って実行できるようにするため。
+		using TaskItem = TaskHandle::State;
 
 		struct NamedQueue final
 		{
@@ -656,24 +795,36 @@ namespace zen
 			if (std::shared_ptr<Impl> impl{ system.lock() })
 			{
 				impl->EnqueueTask(desc, task);
+			}
+			else
+			{
+				// TaskSystem が先に破棄された場合、後続 task は実行できない。
+				// 待機中の handle を永久に未完了にしないため、Cancelled として通知する。
+				[[maybe_unused]] const bool cancelled{ task->MarkCancelled() };
 				return;
 			}
 
-			// TaskSystem が先に破棄された場合、後続 task は実行できない。
-			// 待機中の handle を永久に未完了にしないため、Cancelled として通知する。
-			[[maybe_unused]] const bool cancelled{ task->state.MarkCancelled() };
+			// 印は、キューへ入れ終えて TaskSystem の参照(impl)を手放した後に立てる。
+			// 立てた瞬間に、待っているスレッドが引き取って完了させ、持ち主が TaskSystem を破棄しうる。
+			// ここから先、このスレッドはタスクの状態にしか触らない。
+			task->MarkQueued();
+		}
+
+		/** 呼び出しスレッドがその場でキューへ入れる(Launch / 前提が済んでいる LaunchAfter)。 */
+		void EnqueueNow(const TaskDesc& desc, const std::shared_ptr<TaskItem>& task)
+		{
+			EnqueueTask(desc, task);
+			task->MarkQueued();
 		}
 
 		[[nodiscard]] CreatedTask CreateTask(const TaskExecutionTarget target, TaskFunction function)
 		{
-			std::shared_ptr<TaskItem> task{ std::make_shared<TaskItem>() };
-			task->state.target = target;
+			std::shared_ptr<TaskItem> task{ std::make_shared<TaskItem>(target) };
 			task->function = std::move(function);
-			std::shared_ptr<TaskHandle::State> handleState{ task, std::addressof(task->state) };
 
 			return CreatedTask
 			{
-				.handle = TaskHandle{ std::move(handleState) },
+				.handle = TaskHandle{ task },
 				.task = std::move(task)
 			};
 		}
@@ -681,7 +832,7 @@ namespace zen
 		void EnqueueTask(const TaskDesc& desc, std::shared_ptr<TaskItem> task)
 		{
 			ZEN_PROFILE_ZONE_NAMED("TaskSystem Enqueue");
-			if (!task || task->state.IsComplete())
+			if (!task || task->IsComplete())
 			{
 				return;
 			}
@@ -695,9 +846,13 @@ namespace zen
 			if (_shutdownRequested.load(std::memory_order::acquire) || _threadPool.IsShutdownRequested())
 			{
 				task->function = nullptr;
-				[[maybe_unused]] const bool cancelled{ task->state.MarkCancelled() };
+				[[maybe_unused]] const bool cancelled{ task->MarkCancelled() };
 				return;
 			}
+
+			// 「引き取ってよい」の印(MarkQueued)はここでは立てない。呼び手が、キューへ入れ終えた後に立てる。
+			// 先に立てると、待っているスレッドが引き取って完了させ、持ち主が TaskSystem を破棄した後で
+			// このスレッドがプールへ投入することになる。
 
 			if (IsNamedExecutionTarget(desc.target))
 			{
@@ -722,6 +877,7 @@ namespace zen
 			const TaskPriority priority{ desc.priority };
 			const TaskExecutionTarget target{ desc.target };
 
+			task->prerequisites.Add(prerequisite._state); // 待つ側が前提を先に引き取るための道しるべ
 			prerequisite.OnCompleted([system = std::move(system), name = std::move(name), priority, target, task = std::move(task)]
 				{
 					TryEnqueueOrCancel(system, TaskDesc{ .name = name, .priority = priority, .target = target }, task);
@@ -730,27 +886,8 @@ namespace zen
 
 		[[nodiscard]] static bool ExecuteTask(const std::shared_ptr<TaskItem>& task)
 		{
-			if (!task || !task->state.MarkRunning())
-			{
-				return false;
-			}
-
-			ZEN_PROFILE_ZONE_NAMED("TaskSystem Task");
-			ZEN_PROFILE_ZONE_NAME(reinterpret_cast<const char*>(task->name.GetData()), task->name.Len());
-			[[maybe_unused]] const char* targetName{ GetExecutionTargetProfilerName(task->state.target) };
-			ZEN_PROFILE_ZONE_TEXT(targetName, CStringLength(targetName));
-
-			if constexpr (ZEN_PROFILE_ACTIVE != 0)
-			{
-				const PlatformInstant startTime{ PlatformInstant::Now() };
-				const int64_t queueWaitUs{ static_cast<int64_t>(startTime.DurationSince(task->enqueuedAt).AsNanoSeconds() / 1'000u) };
-				ZEN_PROFILE_PLOT("TaskSystem Queue Wait us", queueWaitUs);
-			}
-
-			task->function();
-			task->function = nullptr;
-			[[maybe_unused]] const bool completed{ task->state.MarkComplete() };
-			return true;
+			// 待っているスレッドが先に引き取っていたら(Pending でなくなっている)、何もせず捨てる。
+			return task && task->TryExecute();
 		}
 
 		[[nodiscard]] static bool CanPumpNamedQueue(NamedQueue& queue)
@@ -787,7 +924,7 @@ namespace zen
 						break;
 					}
 					task->function = nullptr;
-					[[maybe_unused]] const bool cancelled{ task->state.MarkCancelled() };
+					[[maybe_unused]] const bool cancelled{ task->MarkCancelled() };
 				}
 			}
 		}
@@ -1277,8 +1414,9 @@ namespace zen
 
 	void TaskGroup::Launch(const TaskDesc& desc, TaskFunction function)
 	{
-		if (desc.target == TaskExecutionTarget::Worker
-			&& (TaskSystem::IsWorkerThread() || _tasks->IsSingleThreaded()))
+		// 単一スレッドモード(デバッグ)だけ、その場で実行する。ワーカー上でも fork する
+		// (待つ側が未着手の子を引き取るので、取れる仕事が無くて止まることはない)。
+		if (desc.target == TaskExecutionTarget::Worker && _tasks->IsSingleThreaded())
 		{
 			ZEN_PROFILE_ZONE_NAMED("TaskGroup Inline Task");
 			ZEN_PROFILE_ZONE_NAME(reinterpret_cast<const char*>(desc.name.GetData()), desc.name.Len());
@@ -1303,6 +1441,14 @@ namespace zen
 
 	void TaskGroup::Wait()
 	{
+		// 未着手の分を、呼び出しスレッドが引き取って実行する(呼び出しスレッドも 1 本分働く)。
+		// ワーカーは投入順(前)から取るので、こちらは後ろから取って取り合いを減らす。
+		for (size_t index{ _handles.Num() }; index > 0; --index)
+		{
+			[[maybe_unused]] const bool retracted{ _handles[index - 1].TryRetract() };
+		}
+
+		// 残り = 別のスレッドが実行中の分。完了を待つ。
 		for (const TaskHandle& handle : _handles)
 		{
 			handle.Wait();

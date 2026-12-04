@@ -315,7 +315,7 @@ static_assert(offsetof(::zen::MaterialProductParameter, name) == 16, "product la
 static_assert(offsetof(::zen::MaterialProductParameter, offsetInBlock) == 24, "product layout drift: MaterialProductParameter.offsetInBlock");
 static_assert(offsetof(::zen::MaterialProductParameter, componentCount) == 28, "product layout drift: MaterialProductParameter.componentCount");
 
-static_assert(sizeof(::zen::MaterialProductTexture) == 56, "product layout drift: MaterialProductTexture");
+static_assert(sizeof(::zen::MaterialProductTexture) == 64, "product layout drift: MaterialProductTexture");
 static_assert(alignof(::zen::MaterialProductTexture) == 8, "product layout drift: MaterialProductTexture");
 static_assert(offsetof(::zen::MaterialProductTexture, offsetInBlock) == 0, "product layout drift: MaterialProductTexture.offsetInBlock");
 static_assert(offsetof(::zen::MaterialProductTexture, texture) == 8, "product layout drift: MaterialProductTexture.texture");
@@ -327,6 +327,8 @@ static_assert(offsetof(::zen::MaterialProductTexture, addressOverrideV) == 50, "
 static_assert(offsetof(::zen::MaterialProductTexture, filterOverride) == 51, "product layout drift: MaterialProductTexture.filterOverride");
 static_assert(offsetof(::zen::MaterialProductTexture, dimension) == 52, "product layout drift: MaterialProductTexture.dimension");
 static_assert(offsetof(::zen::MaterialProductTexture, uvSetMask) == 53, "product layout drift: MaterialProductTexture.uvSetMask");
+static_assert(offsetof(::zen::MaterialProductTexture, uvScale) == 56, "product layout drift: MaterialProductTexture.uvScale");
+static_assert(offsetof(::zen::MaterialProductTexture, uvScaleParamOffset) == 60, "product layout drift: MaterialProductTexture.uvScaleParamOffset");
 
 static_assert(sizeof(::zen::MaterialProductCollectionRef) == 32, "product layout drift: MaterialProductCollectionRef");
 static_assert(alignof(::zen::MaterialProductCollectionRef) == 8, "product layout drift: MaterialProductCollectionRef");
@@ -695,6 +697,14 @@ ZEN_BEGIN_REFLECT_CLASS(DirectionalLightComponent)
 	ZEN_REFLECT_ADD_COMPONENT_MENU(u8"Rendering/Light/Directional Light")
 	ZEN_REFLECT_FIELD_FLAGS(_angularRadiusDegrees, ::zen::ReflectedFieldFlags::Keyable)
 	ZEN_REFLECT_FIELD_SETTER(_angularRadiusDegrees, SetAngularRadiusDegrees)
+	ZEN_REFLECT_FIELD(_shadowDistance)
+	ZEN_REFLECT_FIELD_SETTER(_shadowDistance, SetShadowDistance)
+	ZEN_REFLECT_FIELD(_farShadowDistance)
+	ZEN_REFLECT_FIELD_SETTER(_farShadowDistance, SetFarShadowDistance)
+	ZEN_REFLECT_FIELD(_farShadowReceiverHeight)
+	ZEN_REFLECT_FIELD_SETTER(_farShadowReceiverHeight, SetFarShadowReceiverHeight)
+	ZEN_REFLECT_FIELD(_farShadowCasterReach)
+	ZEN_REFLECT_FIELD_SETTER(_farShadowCasterReach, SetFarShadowCasterReach)
 ZEN_END_REFLECT(DirectionalLightComponent)
 }
 

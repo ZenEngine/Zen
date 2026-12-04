@@ -2,6 +2,7 @@
 #include <ZnEngine/EngineApi.h>
 #include <ZnCore/Delegate/Delegate.h>
 
+#include <atomic>
 #include <cstdint>
 #include <thread>
 #include <vector>
@@ -174,6 +175,14 @@ namespace zen
 
 		[[nodiscard]] bool IsOwnerThread() const noexcept { return std::this_thread::get_id() == _ownerThread; }
 
+		// 登録・解除・有効/無効の変更をしてよいか = 生成スレッドで、かつ並列 tick の区間(fork〜join)の外。
+		// 並列 tick は worker のほか、join で待つゲームスレッドが引き取って実行することもある(TaskHandle::Wait)。
+		// スレッドの同一性だけでは「並列 tick の中から呼んだ」を見分けられないので、区間の印でも見る。
+		[[nodiscard]] bool IsMutationAllowed() const noexcept
+		{
+			return IsOwnerThread() && !_concurrentPhase.load(std::memory_order::acquire);
+		}
+
 		Group _groups[static_cast<size_t>(TickGroup::Count)]{};
 		TaskSystem* _taskSystem{ nullptr };                          // 並列 tick の供給元(非所有)
 		std::thread::id _ownerThread{ std::this_thread::get_id() }; // 変更 API を許すスレッド(=生成スレッド)
@@ -182,5 +191,6 @@ namespace zen
 		TickFunction* _executing{ nullptr };             // 実行中エントリ(callback 内破棄の検出用)
 		TickGroup _currentGroup{ TickGroup::Count };     // ディスパッチ中のグループ(外は Count)
 		bool _dispatching{ false };
+		std::atomic<bool> _concurrentPhase{ false };     // 並列 tick の区間(fork〜join)の中。並列 tick の側から読むので atomic
 	};
 }

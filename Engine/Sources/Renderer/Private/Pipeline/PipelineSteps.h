@@ -124,25 +124,26 @@ namespace zen
 	/** ライト / IBL の入力を scene の feature から解決する(scene 無し = 件数 0)。Environment の後 = 焼き直した IBL を読む。 */
 	[[nodiscard]] FrameLightInputs ResolveLightInputs(const RenderScene* scene);
 
-	/** r.Reflections.Mode の値(Docs/Design/RayTracedReflectionsImplementationPlan.md D1)。 */
+	/**
+	* r.Reflections.Mode の値(Docs/Design/RayTracedReflectionsImplementationPlan.md D1)。実装した物だけを持つ
+	* (2 は欠番: 計画にあった新経路の SSR とハイブリッドは、実装する時に値を足す)。
+	*/
 	enum class ReflectionsMode : uint8_t
 	{
 		Legacy = 0,     // 従来の SSR(AddSsr。r.SSR とショーフラグの現行動作)
 		ProbesOnly = 1, // 画面 / レイの反射なし(ローカルプローブ → スカイの層だけ)
-		SsrOnly = 2,    // 新経路の SSR(未実装 = 従来 SSR へ落とす)
 		RtOnly = 3,     // RT だけ
-		Hybrid = 4,     // SSR → 外れを RT(未実装 = 従来 SSR へ落とす)
 	};
 
-	/** 要求モード(r.Reflections.Mode を 0..4 へ丸めた値)。 */
+	/** 要求モード(r.Reflections.Mode の 0 / 1 / 3。その他の値は Legacy)。 */
 	[[nodiscard]] ReflectionsMode RequestedReflectionsMode() noexcept;
 	/**
 	* 要求モードがレイを撃つか(= TLAS の読み手。RT の消費者ゲートが PrepareScene で使う。view より前なので CVar だけで決める)。
-	* 未実装で従来 SSR へ落とすモード(Hybrid)は撃たない。Hybrid を実装したらここへ足すこと。
+	* レイを撃つモードを足したらここへ足すこと。
 	*/
 	[[nodiscard]] bool RequestedReflectionsModeTracesRays() noexcept;
 	/**
-	* このフレームの実効モード。要求が実行できないとき(未実装・RT 非対応・TLAS 未準備・rtPass が無い = enableSsr false)は
+	* このフレームの実効モード。要求が実行できないとき(RT 非対応・TLAS 未準備・rtPass が無い = enableSsr false)は
 	* Legacy へ落とし、理由を 1 回だけ警告する。
 	*/
 	[[nodiscard]] ReflectionsMode EffectiveReflectionsMode(const RenderFrame& frame, rhi::Device& device, const ReflectionsPass* rtPass);
@@ -215,15 +216,14 @@ namespace zen
 
 	/**
 	* 露出を解く(Main と DebugView の両分岐)。Manual = 固定露出、Auto = 自動露出パスを積む。
-	* 測光は preBloom(Bloom 合成前の HDR)があればそれ、無ければ FrameSceneColor::color。
+	* 測光は FrameSceneColor::color(Bloom を含まない HDR。Bloom の合成は AddTonemap)。
 	*/
-	[[nodiscard]] FrameExposure AddExposure(RenderFrame& frame, AutoExposurePass& pass, RGTextureHandle preBloomSceneColor);
+	[[nodiscard]] FrameExposure AddExposure(RenderFrame& frame, AutoExposurePass& pass);
 
 	/**
 	* ローカル露出のグリッドを作る。無効なフレーム(強度 0・中立・ポストプロセス非表示・診断球の表示中)は既定値(IsValid() == false)。
 	*/
-	[[nodiscard]] FrameLocalExposure AddLocalExposure(RenderFrame& frame, LocalExposurePass& pass, const FrameExposure& exposure,
-		RGTextureHandle preBloomSceneColor);
+	[[nodiscard]] FrameLocalExposure AddLocalExposure(RenderFrame& frame, LocalExposurePass& pass, const FrameExposure& exposure);
 
 	/**
 	* 出力解像度の HDR 色 + 深度を作る。upscaledColor(外部アップスケーラの出力)があればそれ、無ければバイリニア。
@@ -246,9 +246,10 @@ namespace zen
 	/**
 	* トーンマップ(ACES 2.0 / GT / UCS)→ FrameFinalOutput::color(HDR 表示では FrameFinalOutput::hdrColor も)。
 	* 入力は出力解像度の HDR(outputColor)。localExposure が有効なら画素ごとの EV 補正を掛ける。
+	* bloom が有効なら、シーンを読むときに Bloom を混ぜる(PostProcessRenderer の成果。内部解像度の半分を uv で読む)。
 	*/
 	void AddTonemap(RenderFrame& frame, TonemapPass& pass, const FrameOutputColor& outputColor, const FrameExposure& exposure,
-		const FrameLocalExposure& localExposure);
+		const FrameLocalExposure& localExposure, const FrameBloom& bloom);
 
 	/** FXAA(r.AA 2 のときだけ。FrameFinalOutput::color、HDR 表示では FrameFinalOutput::hdrColor へ掛ける)。 */
 	void AddFxaa(RenderFrame& frame, FxaaPass& pass);

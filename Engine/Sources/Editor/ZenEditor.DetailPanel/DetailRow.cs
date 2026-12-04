@@ -38,6 +38,10 @@ namespace ZenEditor.DetailPanel
         /// <summary>カテゴリ見出し or プロパティ表示名。</summary>
         public string Header { get; init; } = string.Empty;
 
+        public string? ComponentTypeName { get; init; }
+        public Avalonia.Media.IImage? Icon => IsComponentHeader
+            ? UI.ComponentIcons.Resolve(ComponentTypeName ?? Component?.Type.Name) : null;
+
         public PropertyHandle? Handle { get; init; }
 
         /// <summary>右側に出すエディタ(struct/array/カテゴリは null)。</summary>

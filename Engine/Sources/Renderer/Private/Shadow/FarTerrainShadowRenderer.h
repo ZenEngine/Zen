@@ -14,7 +14,7 @@ namespace zen
 	class ShaderLibrary;
 	class TerrainFeature;
 
-	/** 遠景影の設定(CVar r.Shadow.Far / r.Shadow.FarDistance / r.Shadow.Far.*。他はコード既定)。 */
+	/** 遠景影の設定(範囲は太陽のライトの値、CVar は r.Shadow.Far / r.Shadow.Far.NormalBias。他はコード既定)。 */
 	struct FarShadowSettings final
 	{
 		float distance{ 1500.0f };           // 受光箱の半径(m)。一辺 = 2 × これ。末尾 10% でフェード
@@ -41,7 +41,7 @@ namespace zen
 
 	/**
 	* 遠景影(Docs/Design/DistantShadows.md): 地形の高さ場だけを太陽方向の正射影で描いた深度マップ 1 枚。
-	* 近景 CSM(CascadedShadowRenderer)の外側 = r.Shadow.Distance 以遠の受光面がこれを引く。
+	* 近景 CSM(CascadedShadowRenderer)の外側 = 影の距離より遠い受光面がこれを引く。
 	*
 	* - キャスタ = 地形ノードの常駐 R16 高さテクスチャを VS が直接読む粗い格子(Passes/FarTerrainShadow.slang)。
 	*   meshlet インスタンス・TerrainFeature の cut / 頂点 VB は使わない(所有も印も要らない)。

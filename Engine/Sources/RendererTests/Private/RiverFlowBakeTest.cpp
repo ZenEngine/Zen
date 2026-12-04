@@ -1,6 +1,6 @@
 #include <ZnRenderer/RiverFlowBake.h>
 #include <ZnRenderer/RiverFeature.h>
-#include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cmath>
@@ -80,7 +80,7 @@ namespace zen::test
 		/** 開発用: along 流速と泡を文字で描く(テスト exe の引数 `--river-flow-dump` があるときだけ)。 */
 		void Dump(const char* title, const RiverFlowDomain& domain, const RiverFlowField& field, float x0, float x1, float z0, float z1, float step)
 		{
-			if (!PlatformMisc::FindCommandLineOption(L"--river-flow-dump", nullptr, 0))
+			if (!zen::CommandLine::Get().HasOption(u8"river-flow-dump"))
 			{
 				return;
 			}
@@ -410,12 +410,12 @@ namespace zen::test
 	{
 		// 実地形の焼きの入力(r.River.DumpFlowDomain で書いたもの)をテスト exe の引数 --river-domain-file=<path> で渡すと、
 		// 同じ焼きを回して診断を出す。--river-flow-dump = 中心線基準の地図も描く / --river-flow-sweep = 流れの設定の候補も比べる。
-		wchar_t file[1024]{};
-		if (!PlatformMisc::FindCommandLineOption(L"--river-domain-file", file, std::size(file)) || file[0] == L'\0')
+		const std::optional<zen::StringView> file{ zen::CommandLine::Get().GetOptionValue(u8"river-domain-file") };
+		if (!file.has_value() || file->IsEmpty())
 		{
 			GTEST_SKIP() << "--river-domain-file=<path> が無い";
 		}
-		const std::u8string path{ std::filesystem::path{ file }.u8string() };
+		const std::u8string path{ file->data(), file->size() };
 		RiverFlowDomain domain{};
 		std::vector<RiverRibbonSample> samples{};
 		ASSERT_TRUE(LoadRiverFlowDomain(path.c_str(), domain, samples));
@@ -496,7 +496,7 @@ namespace zen::test
 				}
 			}
 			// 中心線基準の地図(--river-flow-dump 時): 'R' = 逆流(along < 0)、それ以外 = 速さ(平均 1 の正規化)の濃淡。
-			if (PlatformMisc::FindCommandLineOption(L"--river-flow-dump", nullptr, 0))
+			if (zen::CommandLine::Get().HasOption(u8"river-flow-dump"))
 			{
 				const uint32_t stride{ 3 };
 				const uint32_t width{ domain.tilesX * 16 }, height{ domain.tilesZ * 16 };
@@ -518,7 +518,7 @@ namespace zen::test
 		}
 		// 流れの設定の候補を比べる(逆流の割合・水際の速さ・芯の速さ・泡)。--river-flow-sweep があるときだけ(重い)。
 		{
-			if (PlatformMisc::FindCommandLineOption(L"--river-flow-sweep", nullptr, 0))
+			if (zen::CommandLine::Get().HasOption(u8"river-flow-sweep"))
 			{
 				struct FlowCandidate final { const char* name; float tau, friction, lengths, shallow, froude; bool bySpeed; };
 				for (const FlowCandidate c : {

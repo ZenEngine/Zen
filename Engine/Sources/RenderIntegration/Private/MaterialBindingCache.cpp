@@ -16,10 +16,12 @@
 #include <ZnRenderer/MaterialTextureRef.h>
 #include <ZnRenderer/RenderTextureSystem.h>
 #include <ZnRenderIntegration/MaterialDefaultTextureSelection.h>
+#include <ZnRenderIntegration/MaterialStreamingUvScale.h>
 #include <ZnRenderCore/SamplerCache.h>
 #include <ZnCore/Console/Console.h>
 #include <ZnCore/Logging/Log.h>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -305,6 +307,8 @@ namespace zen
 				if (binding.streamingTextureCount < MeshMaterialBinding::kMaxStreamingTextures)
 				{
 					binding.streamingTextureUvMasks[binding.streamingTextureCount] = ref.uvSetMask;
+					// UV の倍率(タイリング): 定数の部分 × パラメータの値(焼いたブロックから = インスタンスの上書きに追従)。
+					binding.streamingTextureInvUvScales[binding.streamingTextureCount] = MaterialStreamingInvUvScale(ref, block);
 					binding.streamingTextureSrvs[binding.streamingTextureCount++] = srv;
 				}
 				else
@@ -591,6 +595,12 @@ namespace zen
 		if (!SelectPipelines(guid, material, binding))
 		{
 			// メッシュの通常の経路を作らない種類(デカール・水・半透明)。
+			if (binding.decal)
+			{
+				// デカールもテクスチャストリーミングの要求先は要る(DecalDesc へ写して、箱の画面上の大きさから要求する。
+				// 無いと mip tail のまま写る)。水・半透明は今は作っていない(下の焼き直しの経路と同じ扱い)。
+				ApplyBlockDerivedFields(binding, material, Span<const std::byte>{ block.data(), block.size() });
+			}
 			_bindings.emplace(guid, binding);
 			// PSO 化済み = DXIL の CPU コピーは不要(インスタンス数に比例した常駐を消す)。
 			_resources.EvictCpuBulk(materialId);
@@ -1044,7 +1054,9 @@ namespace zen
 					|| !std::equal(before.streamingTextureSrvs, before.streamingTextureSrvs + before.streamingTextureCount,
 						binding->second.streamingTextureSrvs)
 					|| !std::equal(before.streamingTextureUvMasks, before.streamingTextureUvMasks + before.streamingTextureCount,
-						binding->second.streamingTextureUvMasks);
+						binding->second.streamingTextureUvMasks)
+					|| !std::equal(before.streamingTextureInvUvScales, before.streamingTextureInvUvScales + before.streamingTextureCount,
+						binding->second.streamingTextureInvUvScales);
 			}
 			if (changed)
 			{

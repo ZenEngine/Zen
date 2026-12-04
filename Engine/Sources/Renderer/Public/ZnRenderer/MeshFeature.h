@@ -215,6 +215,12 @@ namespace zen
 		*/
 		uint8_t streamingTextureUvMasks[kMaxStreamingTextures]{};
 		uint8_t streamingTextureCount{ 0 };
+		/**
+		* streamingTextureSrvs と同じ並び: そのテクスチャを読む UV の倍率(タイリング)の逆数(MaterialProductTexture::uvScale ×
+		* パラメータの値、の逆数。1 = 倍率なし / 不明)。見積もりは「メッシュの UV 1 単位が画面上で何ピクセルか」にこれを掛けて
+		* 「テクスチャ 1 枚が画面上で何ピクセルか」にする(4 倍のタイリング = 0.25 = 2 段粗い mip で足りる)。
+		*/
+		float streamingTextureInvUvScales[kMaxStreamingTextures]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 
 		/**
 		* 同値比較。結線層(binder)の per-entity 再導出が前回と同じ結果を出したかの判定に使う
@@ -421,6 +427,12 @@ namespace zen
 
 		/** 全インスタンスの読み取り走査(RayTracingScene の TLAS 収集用)。 */
 		[[nodiscard]] const dod::slot_map<MeshInstance>& Instances() const noexcept { return _instances; }
+		/**
+		* インスタンスの集合の版(インスタンスを足す・外すたびに変わる。値はプロセス全体で一意 = 別の MeshFeature と重ならない)。
+		* 同じ値の間は、Instances() の要素の集合とアドレスが変わらない(インスタンスの一覧を作って使い回す側が見る。
+		* TextureStreamer の見積もり)。変形・マテリアルの差し替えでは変わらない。
+		*/
+		[[nodiscard]] uint64_t InstanceSetVersion() const noexcept { return _instanceSetVersion; }
 
 		/**
 		* 従来経路(CPU の DrawPacket)が要るインスタンスか(集合の分類の規則。メッシュレット経路の view での収集対象):
@@ -525,6 +537,8 @@ namespace zen
 		const MaterialSystem* _materials{ nullptr }; // 共有マテリアルバッファ(非所有。SRV は毎フレーム pull)
 		const RenderMeshSystem* _meshSystem{ nullptr }; // 資産の表(非所有。SetStaticMesh がキーから引く)
 		dod::slot_map<MeshInstance> _instances{};    // 保持型(handle で増分更新)
+		uint64_t _instanceSetVersion{ NextInstanceSetVersion() }; // InstanceSetVersion
+		[[nodiscard]] static uint64_t NextInstanceSetVersion() noexcept;
 		uint32_t _selectedCount{ 0 };                // 選択中インスタンス数(HasSelection の O(1) 判定)
 		RenderObjectTable<StaticMeshObjectId, MeshHandle> _staticObjects{}; // RenderObjectId → ハンドル(コマンドで作った静的メッシュ)
 		// SetSelectionList で印を付けた一覧(組ごと。次の一覧と入れ替える)

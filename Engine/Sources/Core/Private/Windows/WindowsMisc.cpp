@@ -2,6 +2,7 @@
 #include <ZnCore/Strings/StringCast.h>
 
 #include <Windows.h>
+#include <shellapi.h>
 #include <werapi.h>
 
 #include <algorithm>
@@ -122,6 +123,30 @@ namespace zen
 			return true;
 		}
 		return false;
+	}
+
+	bool WindowsMisc::EnumerateCommandLineArguments(const CommandLineArgumentVisitor visitor, void* const context)
+	{
+		int32_t argumentCount{ 0 };
+		wchar_t** const wideArguments{ ::CommandLineToArgvW(::GetCommandLineW(), &argumentCount) };
+		if (!wideArguments)
+		{
+			return false;
+		}
+		bool valid{ true };
+		for (int32_t index{ 1 }; index < argumentCount; ++index)
+		{
+			const TStringCast<char8_t> argument{ StrCast<char8_t>(wideArguments[index]) };
+			if (!argument.IsValid())
+			{
+				valid = false;
+				break;
+			}
+			const StringView view{ argument.View() };
+			visitor(context, std::u8string_view{ view.data(), view.size() });
+		}
+		::LocalFree(wideArguments);
+		return valid;
 	}
 
 	uint64_t WindowsMisc::CurrentThreadId() noexcept

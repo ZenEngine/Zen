@@ -17,7 +17,7 @@ cook ツールを探すため Engine の下に置く)。
 受光面を k + 1 に印さないと、そのキャスターは k + 1 で落ち、帯の影が欠ける(k + 1 を外した実装 = ReceiverSlices 2 の負例が作れる)。
 - 受光面の判定は粗い(受光面の HZB = 影の解像度の 1/8 + 受光面の広げ ReceiverReachTexels)ので、帯が狭いとキャスターの足跡が次のスライスの受光面に
   掛かって残り、負例が効かない(最初の版 = 地面 120m・影 1.6m おきでは帯の幅 1〜2m で、k だけにしても画は同じだった)。
-- そこで影の距離を延ばして(シナリオ側で r.Shadow.Distance 300。既定 60m では帯が 1〜3m で負例が効かなかった)SDSM の分割を広げ、
+- そこで影の距離を延ばして(太陽のライトの _shadowDistance 300。既定 60m では帯が 1〜3m で負例が効かなかった)SDSM の分割を広げ、
   地面を 1km まで伸ばし、影の列を 6〜280m に幾何級数(1.12 倍おき)で並べる(2026-11-03 実測: k だけにすると 67 画素・最大差 48 が欠ける)。
   分割距離は SDSM(見えている深度)で決まり先に決め打ちできないので、列を細かく並べて、どれかが帯の中ほどに落ちるようにする。
 
@@ -27,8 +27,7 @@ cook ツールを探すため Engine の下に置く)。
       BandRow_ii(横長の板 × 35・高さ 40 = 画面の上の外。影は視点から 6 × 1.12^i m 先の地面。幅 = max(1, 0.05 × 距離)・奥行き = max(0.3, 0.012 × 距離))
     海は置かない(海があると撮影が 2 状態に割れる = MeshletCookQuality.md §78.5)。
   - cook(--runtime --closure)= Zen-Entry --level が読む Intermediate/Cooked
-カメラ(シナリオ側): camera.set 0 4 12 0 -25 60(-Z を 25° 見下ろす。画面の上端は水平より 5° 上 = 高さ 40 のキャスターは 400m より先でないと映らない)・
-r.Shadow.Distance 300。
+カメラ(シナリオ側): camera.set 0 4 12 0 -25 60(-Z を 25° 見下ろす。画面の上端は水平より 5° 上 = 高さ 40 のキャスターは 400m より先でないと映らない)。
 
 既に同名のアセットがあれば作り直さず、値の設定だけをやり直す(何度走らせても同じ結果)。
 環境のパスは書かない: リポジトリルートはこのファイルの位置から。
@@ -50,6 +49,7 @@ CASTER_HEIGHT = 40.0      # 太陽高度 45° = 影は -Z へ 40m ずれる
 ROW_COUNT = 35
 ROW_FIRST_DISTANCE = 6.0  # 影の列の視点からの距離 = 6 × 1.12^i
 ROW_RATIO = 1.12
+SHADOW_DISTANCE = 300.0   # 近景の影の距離(m)。帯を広げる(既定 60m では帯が 1〜3m で負例が効かない)
 
 
 def load_receivers_module():
@@ -96,7 +96,7 @@ def main() -> None:
     half = math.radians(-sr.SUN_ELEVATION_DEG) * 0.5
     sun = sr.entity_id(level, "Sun", ["TransformComponent", "DirectionalLightComponent"])
     sr.level_set(level, sun, "TransformComponent", {"_rotation": {"_x": math.sin(half), "_y": 0.0, "_z": 0.0, "_w": math.cos(half)}})
-    sr.level_set(level, sun, "DirectionalLightComponent", {"_intensity": 100000.0, "_castShadows": True})
+    sr.level_set(level, sun, "DirectionalLightComponent", {"_intensity": 100000.0, "_castShadows": True, "_shadowDistance": SHADOW_DISTANCE})
     sky = sr.entity_id(level, "Sky", ["TransformComponent", "SkyAtmosphereComponent"])
     sr.level_set(level, sky, "SkyAtmosphereComponent", {"_useDirectionalLightAsSun": True, "_renderSunDisk": True})
 

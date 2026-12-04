@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/Unattended.h>
 
@@ -11,5 +12,10 @@ int main(int argc, char** argv)
 	zen::EnableUnattendedMode();
 	// C# の成果物はテスト専用の置き場から読む(各テストが ScriptTestHostDesc() で渡す。ScriptTestManagedDirectory.h)。
 	::testing::InitGoogleTest(&argc, argv);
+	// テスト exe の引数(--name=value)は CommandLine::Get() で読む(gtest の引数は読み飛ばされるだけで害は無い)。
+	if (!zen::CommandLine::Get().ParseProcess(argc, argv))
+	{
+		return 2;
+	}
 	return RUN_ALL_TESTS();
 }

@@ -250,12 +250,11 @@ namespace zen::test
 				(void)_cvars.Set(u8"r.AutoExposure", u8"0");
 				(void)_cvars.Set(u8"r.Bloom", u8"0");
 				(void)_cvars.Set(u8"r.VisBuffer.Occlusion", u8"0");
-				GpuDirectionalLight sun{};
-				sun.intensity = 2.0f; // 手動露出 EV100 12 で日向の板が 8bit で飽和しない強さ(飽和すると差が測れない)
-				sun.direction[0] = sunDirection.GetX();
-				sun.direction[1] = sunDirection.GetY();
-				sun.direction[2] = sunDirection.GetZ();
-				(void)_scene->GetDirectionalLightFeature().AcquireLight(sun, true);
+				_sun.intensity = 2.0f; // 手動露出 EV100 12 で日向の板が 8bit で飽和しない強さ(飽和すると差が測れない)
+				_sun.direction[0] = sunDirection.GetX();
+				_sun.direction[1] = sunDirection.GetY();
+				_sun.direction[2] = sunDirection.GetZ();
+				_sunHandle = _scene->GetDirectionalLightFeature().AcquireLight(_sun, true);
 				_materialShaders = std::make_unique<MaterialShaderCache>(_system->GetDevice(), _system->GetShaderLibrary());
 				GpuMaterial material{};
 				material.baseColor[0] = material.baseColor[1] = material.baseColor[2] = 0.8f;
@@ -280,6 +279,11 @@ namespace zen::test
 			RenderGraphResourcePool& Pool() { return *_pool; }
 			ScopedCVars& CVars() { return _cvars; }
 			const PostProcessSnapshot& PostProcess() const { return _postProcess; }
+			/** 太陽の影の範囲(場面の値 = ライトが持つ)を置き換える。 */
+			void SetSunShadow(const DirectionalLightShadowSettings& shadow)
+			{
+				_scene->GetDirectionalLightFeature().UpdateLight(_sunHandle, _sun, true, shadow);
+			}
 
 			void AddTerrain(TestTerrain& terrain)
 			{
@@ -310,6 +314,8 @@ namespace zen::test
 			std::unique_ptr<RenderScene> _scene{};
 			std::unique_ptr<RenderGraphResourcePool> _pool{};
 			ScopedCVars _cvars{};
+			GpuDirectionalLight _sun{};
+			DirectionalLightHandle _sunHandle{};
 			std::unique_ptr<MaterialShaderCache> _materialShaders{};
 			MeshMaterialBinding _binding{};
 			PostProcessSnapshot _postProcess{};
@@ -378,9 +384,12 @@ namespace zen::test
 		const Vector3f target{ 256.0f, 2.0f, 700.0f }; // 100m 先(CSM 60m の外)
 
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"1"));
-		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.FarDistance", u8"150"));
+		DirectionalLightShadowSettings shadow{};
+		shadow.farDistance = 150.0f;
+		scene.SetSunShadow(shadow);
 		const double withReach{ CenterMean(scene.Capture(camera, target)) };
-		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far.CasterReach", u8"0"));
+		shadow.farCasterReach = 0.0f;
+		scene.SetSunShadow(shadow);
 		const double noReach{ CenterMean(scene.Capture(camera, target)) };
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"0"));
 		const double off{ CenterMean(scene.Capture(camera, target)) };
@@ -465,7 +474,9 @@ namespace zen::test
 			scene.AddPlane(targets[i].GetX(), 2.0f, targets[i].GetZ(), 12.0f);
 		}
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"1"));
-		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.FarDistance", u8"300"));
+		DirectionalLightShadowSettings shadow{};
+		shadow.farDistance = 300.0f;
+		scene.SetSunShadow(shadow);
 		double on[4]{};
 		for (uint32_t i{ 0 }; i < 4; ++i) { on[i] = CenterMean(scene.Capture(camera, targets[i], 4.0f)); }
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"0"));
@@ -593,8 +604,10 @@ namespace zen::test
 		scene.AddPlane(256.0f, kHigh + 25.0f, 110.0f, 300.0f);
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Far", u8"1"));
 		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.SDSM", u8"0"));       // 分割を固定(深度で動かさない)
-		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.Distance", u8"40"));
-		ASSERT_TRUE(scene.CVars().Set(u8"r.Shadow.FarDistance", u8"300"));
+		DirectionalLightShadowSettings shadow{};
+		shadow.distance = 40.0f;
+		shadow.farDistance = 300.0f;
+		scene.SetSunShadow(shadow);
 
 		const BandProfile ground{ CaptureBandProfile(scene, 0.0f) };
 		const BandProfile high{ CaptureBandProfile(scene, kHigh) };

@@ -10,9 +10,10 @@
 #include <ZnRenderCore/ShaderConstantSlot.h>
 #include <ZnMeshCook/RenderMesh.h>
 #include <ZnRhi/Rhi.h>
-#include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Strings/String.h>
 #include <gtest/gtest.h>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -235,12 +236,13 @@ namespace zen::test
 		// 決定的。
 		EXPECT_EQ(RiverFeature::GenerateFoamPattern(kSize), pixels);
 		// 目視用(テスト exe の引数 --river-foam-dump=<path.pgm> のときだけ 256² を書く)。
-		wchar_t path[1024]{};
-		if (PlatformMisc::FindCommandLineOption(L"--river-foam-dump", path, std::size(path)) && path[0] != L'\0')
+		if (const std::optional<zen::StringView> path{ zen::CommandLine::Get().GetOptionValue(u8"river-foam-dump") };
+			path.has_value() && !path->IsEmpty())
 		{
 			const std::vector<uint8_t> big{ RiverFeature::GenerateFoamPattern(256) };
+			const std::filesystem::path dumpPath{ std::u8string_view{ path->data(), path->size() } };
 			FILE* file{ nullptr };
-			if (_wfopen_s(&file, path, L"wb") == 0 && file != nullptr)
+			if (_wfopen_s(&file, dumpPath.c_str(), L"wb") == 0 && file != nullptr)
 			{
 				std::fputs("P5\n256 256\n255\n", file);
 				std::fwrite(big.data(), 1, big.size(), file);

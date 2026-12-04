@@ -35,7 +35,9 @@ namespace ZenEditor.Material.Compiler
         Model.Nodes.TextureSamplerOverride SamplerOverrideV = Model.Nodes.TextureSamplerOverride.Inherit,
         Model.Nodes.TextureFilterOverride SamplerFilter = Model.Nodes.TextureFilterOverride.Inherit,
         MaterialTextureDimension Dimension = MaterialTextureDimension.Texture2D,
-        byte UvSetMask = 0);
+        byte UvSetMask = 0,
+        float UvScale = 1.0f,
+        Guid UvScaleParameter = default);
 
     /// <summary>
     /// テクスチャを読む UV の出どころ(ビットの和。wire 値。C++ <c>kMaterialTextureUvSet*</c> / <c>MaterialProductTexture::uvSetMask</c> と一致)。
@@ -98,6 +100,213 @@ namespace ZenEditor.Material.Compiler
                 }
             }
             return mask != 0 ? mask : Other;
+        }
+    }
+
+    /// <summary>
+    /// テクスチャを読む UV に掛かっている倍率(タイリング)。UV の式が「メッシュの UV × 定数 / スカラのパラメータ(+ ずらし)」の形なら、
+    /// その倍率を求める。product の <c>uvScale</c> / <c>uvScaleParamOffset</c> へ入り、テクスチャストリーミングの見積もりが
+    /// メッシュの UV 密度に掛ける(4 倍にタイリングしたテクスチャは画面上で 1/4 の大きさ = 2 段粗い mip で足りる)。
+    /// 分からない式(関数・条件・Custom ノード・UV 同士の積など)は倍率なし(1)= 今までどおり細かい側。
+    /// </summary>
+    public static class MaterialTextureUvScale
+    {
+        /// <summary>
+        /// 倍率 = <see cref="Constant"/> × |<see cref="Parameter"/> の値|。<see cref="Parameter"/> が空なら定数だけ。
+        /// <see cref="ParameterValue"/> はコンパイル時の値(複数の読み方を比べるためだけに使う。product へは位置を書く)。
+        /// </summary>
+        public readonly record struct Result(float Constant, Guid Parameter, float ParameterValue)
+        {
+            public static readonly Result One = new(1.0f, Guid.Empty, 1.0f);
+            public float Effective => Constant * MathF.Abs(Parameter == Guid.Empty ? 1.0f : ParameterValue);
+        }
+
+        /// <summary>UV の式の倍率。分からなければ <see cref="Result.One"/>。</summary>
+        public static Result Analyze(MaterialExpr uv)
+        {
+            Result? scale = ScaleOf(uv, 0);
+            return scale is { } known && float.IsFinite(known.Effective) && known.Effective > 0.0f ? known : Result.One;
+        }
+
+        /// <summary>同じテクスチャを複数の倍率で読むとき: 小さい倍率(= 一番大きく写る読み方 = 細かい mip が要る側)を残す。</summary>
+        /// <remarks>
+        /// パラメータの倍率が混ざると、どちらが小さいかはインスタンスの値で変わる(コンパイル時には決められない)。そのときは
+        /// パラメータを持たない側の定数と 1 の小さい方(= 倍率を入れる前と同じか、それより細かい側)にする。
+        /// </remarks>
+        public static Result Combine(Result a, Result b)
+        {
+            if (a == b)
+            {
+                return a;
+            }
+            if (a.Parameter == Guid.Empty && b.Parameter == Guid.Empty)
+            {
+                return b.Constant < a.Constant ? b : a;
+            }
+            float constant = 1.0f;
+            if (a.Parameter == Guid.Empty)
+            {
+                constant = MathF.Min(constant, a.Constant);
+            }
+            if (b.Parameter == Guid.Empty)
+            {
+                constant = MathF.Min(constant, b.Constant);
+            }
+            return new Result(constant, Guid.Empty, 1.0f);
+        }
+
+        private const int MaxDepth = 64;
+
+        // メッシュの UV に対する倍率。null = 分からない(UV に依らない式もここでは null)。
+        private static Result? ScaleOf(MaterialExpr expr, int depth)
+        {
+            if (depth > MaxDepth)
+            {
+                return null;
+            }
+            switch (expr)
+            {
+                case TexCoordExpr:
+                    return Result.One;
+                case ConvertExpr convert:
+                    return ScaleOf(convert.Operand, depth + 1);
+                case SwizzleExpr swizzle:
+                    return ScaleOf(swizzle.Operand, depth + 1);
+                case BinaryExpr { Op: BinaryOp.Add or BinaryOp.Subtract } sum:
+                {
+                    // ずらし(スクロール・歪み = UV に依らない式)は倍率を変えない。両側が UV に依るなら分からない
+                    // (UV×4 − UV×3 は 1 倍。どちらの倍率でもない)。
+                    Result? left = ScaleOf(sum.Left, depth + 1);
+                    Result? right = ScaleOf(sum.Right, depth + 1);
+                    if (left is not null && right is null && !UsesTexCoord(sum.Right, depth + 1))
+                    {
+                        return left;
+                    }
+                    if (right is not null && left is null && !UsesTexCoord(sum.Left, depth + 1))
+                    {
+                        return right;
+                    }
+                    return null;
+                }
+                case BinaryExpr { Op: BinaryOp.Multiply } product:
+                {
+                    Result? left = ScaleOf(product.Left, depth + 1);
+                    Result? right = ScaleOf(product.Right, depth + 1);
+                    if (left is { } l && right is null)
+                    {
+                        return Apply(l, product.Right, false, depth);
+                    }
+                    if (right is { } r && left is null)
+                    {
+                        return Apply(r, product.Left, false, depth);
+                    }
+                    return null; // UV 同士の積・どちらも UV に依らない
+                }
+                case BinaryExpr { Op: BinaryOp.Divide } quotient:
+                {
+                    Result? left = ScaleOf(quotient.Left, depth + 1);
+                    return left is { } l && ScaleOf(quotient.Right, depth + 1) is null ? Apply(l, quotient.Right, true, depth) : null;
+                }
+                default:
+                    return null;
+            }
+        }
+
+        // 式がメッシュの UV を読むか(足し算の相手が「ずらし」かどうかを見分ける)。中身を知らない式は読むとみなす(= 分からない側)。
+        // テクスチャの読み取り結果は UV の一次式ではないので、ずらし(歪み)として扱う。
+        private static bool UsesTexCoord(MaterialExpr expr, int depth)
+        {
+            if (depth > MaxDepth)
+            {
+                return true;
+            }
+            switch (expr)
+            {
+                case TexCoordExpr:
+                    return true;
+                case ConstantExpr or ParamExpr or CollectionParamExpr or TimeExpr or TextureSampleExpr or WorldPositionExpr or ObjectPositionExpr
+                    or ObjectTransformExpr or ObjectContextExpr or ViewDirectionExpr or VertexNormalExpr or VertexColorExpr or WaterInfoExpr
+                    or ParticleColorExpr:
+                    return false;
+                case ConvertExpr convert:
+                    return UsesTexCoord(convert.Operand, depth + 1);
+                case SwizzleExpr swizzle:
+                    return UsesTexCoord(swizzle.Operand, depth + 1);
+                case BinaryExpr binary:
+                    return UsesTexCoord(binary.Left, depth + 1) || UsesTexCoord(binary.Right, depth + 1);
+                case CallExpr call:
+                {
+                    foreach (MaterialExpr argument in call.Args)
+                    {
+                        if (UsesTexCoord(argument, depth + 1))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                default:
+                    return true;
+            }
+        }
+
+        // 倍率 scale に、UV に依らない係数 factor を掛ける(divide = 割る)。係数が「位置で持てるスカラのパラメータ 1 つ」か定数の積と商で
+        // 書けなければ null。パラメータを定数へ畳まない(インスタンスが値を下げると粗い側へずれる)。
+        private static Result? Apply(Result scale, MaterialExpr factor, bool divide, int depth)
+        {
+            // スカラのパラメータそのもの(型変換・成分の取り出しは通す)で、まだパラメータを持っていない掛け算だけ、位置で持つ。
+            if (!divide && scale.Parameter == Guid.Empty && UnwrapScalarParameter(factor) is { } parameter)
+            {
+                return scale with { Parameter = parameter.Id, ParameterValue = parameter.Value.X };
+            }
+            if (Magnitude(factor, depth + 1) is not { } magnitude || !(magnitude > 0.0f))
+            {
+                return null;
+            }
+            return scale with { Constant = divide ? scale.Constant / magnitude : scale.Constant * magnitude };
+        }
+
+        private static ParamExpr? UnwrapScalarParameter(MaterialExpr expr)
+        {
+            while (true)
+            {
+                switch (expr)
+                {
+                    case ParamExpr { Type: MaterialValueType.Float1 } parameter:
+                        return parameter;
+                    case ConvertExpr convert:
+                        expr = convert.Operand;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+        }
+
+        // UV に依らない係数の大きさ。スカラの定数とその積・商だけ(定数は 1 成分なので、型変換・成分の取り出しを通しても成分ごとの差は無い)。
+        // パラメータは null: 今の値で畳むとインスタンスの上書きに追従せず、ベクタは成分ごとに倍率が違いうる(異方性フィルタでは
+        // 小さい側の成分が mip を決める)。どちらも粗い側へずれうるので、倍率なしへ倒す。
+        private static float? Magnitude(MaterialExpr expr, int depth)
+        {
+            if (depth > MaxDepth)
+            {
+                return null;
+            }
+            switch (expr)
+            {
+                case ConstantExpr constant:
+                    return MathF.Abs(constant.Value);
+                case ConvertExpr convert:
+                    return Magnitude(convert.Operand, depth + 1);
+                case SwizzleExpr swizzle:
+                    return Magnitude(swizzle.Operand, depth + 1);
+                case BinaryExpr { Op: BinaryOp.Multiply } product:
+                    return Magnitude(product.Left, depth + 1) is { } l && Magnitude(product.Right, depth + 1) is { } r ? l * r : null;
+                case BinaryExpr { Op: BinaryOp.Divide } quotient:
+                    return Magnitude(quotient.Left, depth + 1) is { } n && Magnitude(quotient.Right, depth + 1) is { } d && d > 0.0f ? n / d : null;
+                default:
+                    return null;
+            }
         }
     }
 
@@ -408,7 +617,16 @@ namespace ZenEditor.Material.Compiler
                 ParameterTypeName = "GeneratedMaterialParams",
                 Diagnostics = new List<MaterialDiagnostic>(_diagnostics),
                 Parameters = new List<MaterialParameter>(_params),
-                Textures = _textures.ConvertAll(t => t with { UvSetMask = _textureUvMask.GetValueOrDefault(t.Id) }),
+                Textures = _textures.ConvertAll(t =>
+                {
+                    MaterialTextureUvScale.Result scale = _textureUvScale.GetValueOrDefault(t.Id, MaterialTextureUvScale.Result.One);
+                    return t with
+                    {
+                        UvSetMask = _textureUvMask.GetValueOrDefault(t.Id),
+                        UvScale = scale.Constant,
+                        UvScaleParameter = scale.Parameter,
+                    };
+                }),
                 Collections = new List<MaterialCollectionBinding>(_collections),
                 LineToNode = new Dictionary<int, MaterialNode>(_lineToNode),
                 // レイトレースは生成 PS を実行できないので、ベースカラーとマスクの式の形を解析して所在だけを記録する。
@@ -575,6 +793,7 @@ namespace ZenEditor.Material.Compiler
         private readonly Dictionary<Guid, MaterialTextureBinding> _textureById = new();
         // テクスチャ(Guid)ごとの「読む UV の出どころ」の和。同じテクスチャを複数の UV で読めば全部が立つ(MaterialTextureUvSet)。
         private readonly Dictionary<Guid, byte> _textureUvMask = new();
+        private readonly Dictionary<Guid, MaterialTextureUvScale.Result> _textureUvScale = new();
         private readonly HashSet<Guid> _normalTextureIds = new(); // Auto の役割推定: Output.Normal へ届くサンプル
         private readonly List<MaterialCollectionBinding> _collections = new();
         private readonly Dictionary<(AssetId, string), MaterialCollectionBinding> _collectionByKey = new();
@@ -650,6 +869,7 @@ namespace ZenEditor.Material.Compiler
             _collectionByKey.Clear();
             _textureById.Clear();
             _textureUvMask.Clear();
+            _textureUvScale.Clear();
             _paramSource.Clear();
             _customFunctions.Clear();
             _customNames.Clear();
@@ -1305,6 +1525,13 @@ namespace ZenEditor.Material.Compiler
         {
             MaterialTextureDimension dimension = t.IsCube ? MaterialTextureDimension.Cube : MaterialTextureDimension.Texture2D;
             _textureUvMask[t.Id] = (byte)(_textureUvMask.GetValueOrDefault(t.Id) | MaterialTextureUvSet.Analyze(t.Uv));
+            if (!t.IsCube)
+            {
+                // UV の倍率(タイリング)。同じテクスチャを複数の倍率で読むなら小さい方(大きく写る読み方)。
+                MaterialTextureUvScale.Result scale = MaterialTextureUvScale.Analyze(t.Uv);
+                _textureUvScale[t.Id] = _textureUvScale.TryGetValue(t.Id, out MaterialTextureUvScale.Result seen)
+                    ? MaterialTextureUvScale.Combine(seen, scale) : scale;
+            }
             if (_textureById.TryGetValue(t.Id, out MaterialTextureBinding? existing))
             {
                 if (existing.Dimension != dimension)

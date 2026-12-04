@@ -144,8 +144,12 @@
                                 <ToggleButton Grid.Column="0" Classes="chevron"
                                               IsChecked="{Binding IsExpanded, Mode=TwoWay}" />
                                 <!-- Prefab 由来のコンポーネントはアウトライナーの派生行と同じ水色(Classes.derived)。 -->
-                                <TextBlock Grid.Column="1" Text="{Binding Header}" Classes="groupHeaderText"
-                                           Classes.derived="{Binding IsDerivedComponent}" />
+                                <DockPanel Grid.Column="1">
+                                    <Image DockPanel.Dock="Left" Source="{Binding Icon}" Width="16" Height="16"
+                                           Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Header}" Classes="groupHeaderText"
+                                               Classes.derived="{Binding IsDerivedComponent}" />
+                                </DockPanel>
                                 <!-- Prefab インスタンスに、このインスタンスで足したコンポーネント(Unity の「+」バッジ相当)。 -->
                                 <Border Grid.Column="2" IsVisible="{Binding IsAddedComponent}"
                                         Background="#2E6B3F" CornerRadius="3" Padding="5,1" Margin="6,0"

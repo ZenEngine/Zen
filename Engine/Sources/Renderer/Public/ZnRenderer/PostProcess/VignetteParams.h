@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRenderer/PostProcess/PostProcessParamsCommon.h>
-#include <bit>
 
 namespace zen
 {
@@ -30,20 +29,14 @@ namespace zen
 
 		[[nodiscard]] constexpr bool IsActive() const noexcept { return intensity > 0.0f; }
 
-		[[nodiscard]] static constexpr float FixValue(const float value, const float fallback, const float low, const float high) noexcept
-		{
-			if ((std::bit_cast<uint32_t>(value) & 0x7F800000u) == 0x7F800000u) { return fallback; }
-			return value < low ? low : (value > high ? high : value);
-		}
-
 		[[nodiscard]] constexpr VignetteParams Sanitized() const noexcept
 		{
 			const VignetteParams d{};
 			VignetteParams r{ *this };
-			r.intensity = FixValue(intensity, d.intensity, 0.0f, 1.0f);
-			r.size = FixValue(size, d.size, 0.0f, 2.0f);
-			r.feather = FixValue(feather, d.feather, 0.001f, 2.0f);
-			r.roundness = FixValue(roundness, d.roundness, 0.0f, 1.0f);
+			r.intensity = pp::FixValue(intensity, d.intensity, 0.0f, 1.0f);
+			r.size = pp::FixValue(size, d.size, 0.0f, 2.0f);
+			r.feather = pp::FixValue(feather, d.feather, 0.001f, 2.0f);
+			r.roundness = pp::FixValue(roundness, d.roundness, 0.0f, 1.0f);
 			return r;
 		}
 

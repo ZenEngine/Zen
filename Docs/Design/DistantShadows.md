@@ -2,7 +2,7 @@
 
 ## 目的
 
-今の太陽の影は CSM 4 段(SDSM で可視レンジにフィット)で、`r.Shadow.Distance`(既定 60m)の先は**影なし**にフォールバックする
+今の太陽の影は CSM 4 段(SDSM で可視レンジにフィット)で、太陽のライトの Shadow Distance(既定 60m)の先は**影なし**にフォールバックする
 (`SceneLighting.slang` `ComputeSunShadow`: 直線距離のフェード → カスケード範囲外 → 1.0)。屋外の景色では画面の大半がこの領域で、
 地形・森・遠くの建物が平坦に見える。太陽を動かすデモ(タイムラプス)では、長い影が地形を横切る絵が作れない。
 
@@ -39,13 +39,13 @@ HZD(Decima)と同じ構成で埋める: **近景は今の CSM、その先は「�
     幅で割り切れない端)の外は頂点を退化、MaterialID 255(穴)の quad も退化。この退化判定を `ZnShaders/Terrain/` の共有関数に
     切り出して両シェーダから呼ぶ(二重実装にしない)。粗いノードの MaterialID テクスチャ(R8 257²)は cook 済みで常駐。
 - **受光範囲 = カメラ中心の固定サイズ正方形**(視錐台のスライスは使わない。4km 先のスライスを球で囲うと直径 9km 超 = 2048² で
-  4.6m/texel になる)。ワールド XZ でカメラを中心に一辺 `2 × r.Shadow.FarDistance`(FarDistance 既定 **2000m** → 4km 角)。
+  4.6m/texel になる)。ワールド XZ でカメラを中心に一辺 `2 × FarDistance`(太陽のライトの Far Shadow Distance。既定 **2000m** → 4km 角)。
   ライト空間の XY はこの箱を太陽方向の正射影で囲う(幅は箱の対角 ≈ 5.7km。2048² で **≈ 2.8m/texel**)。
   - **キャスタ収集範囲 ≠ 受光範囲**: 箱の外(太陽側)にある山が箱の中へ影を落とす(高度差 700m・太陽高度 10° で水平 4km 届く)。
-    キャスタのノード選択は、受光範囲を太陽の水平方向へ `地形の高さ幅 / tan(太陽高度)`(上限 `r.Shadow.Far.CasterReach`、既定 8km)
+    キャスタのノード選択は、受光範囲を太陽の水平方向へ `地形の高さ幅 / tan(太陽高度)`(上限 = 太陽のライトの Far Shadow Caster Reach、既定 8km)
     だけ延長した範囲で行う。正射影なのでライト空間 XY は受光範囲のままでよく、延長分はライト**深度**の範囲(near 側)に入る。
   - **ライト深度の範囲**: near = キャスタ(延長範囲の地形 max)より手前の余白、far = 受光面の最低高さ(地形 min)より下の余白。
-    さらに**地形より高い受光面(建物・橋・木の上)**を落とさないよう、受光側に `r.Shadow.Far.ReceiverHeight`(既定 300m)の余白を
+    さらに**地形より高い受光面(建物・橋・木の上)**を落とさないよう、受光側に太陽のライトの Far Shadow Receiver Height(既定 300m)の余白を
     地形 max の上に取る。深度幅の**最小値**(例 100m)を保証し、平坦地 × 真上の太陽で幅ゼロにならないようにする(範囲外 = 影なし
     の既存規則 `SceneLighting.slang` のサンプルと整合)。
   - 箱の中心はライト空間のテクセル格子にスナップ(近景と同じ規則)。カメラ移動・太陽移動でチラつかないことを**期待**するが、
@@ -86,7 +86,7 @@ HZD(Decima)と同じ構成で埋める: **近景は今の CSM、その先は「�
 ## 段階
 
 - **M1**: 遠景カスケード 1 枚(地形のみ、FarDistance 2km、2048²)。消費側の距離軸の変更、最終段からの昇格、末端フェード、バイアス。
-  CVar `r.Shadow.Far`(1)/ `r.Shadow.FarDistance`(2000)/ `r.Shadow.Far.NormalBias`。`r.Shadow.Visualize` に遠景の色を追加。
+  CVar `r.Shadow.Far`(1)/ `r.Shadow.Far.NormalBias`。範囲(Far Shadow Distance など)は太陽のライトが持つ。`r.Shadow.Visualize` に遠景の色を追加。
 - **M2**: 2 枚の入れ子(2km / 8km)。大きな静的メッシュの opt-in(`castFarShadow`。こちらは meshlet インスタンスに印が要る = 別設計)。
 - **タイムラプスの前に**: SkyLight 再キャプチャが太陽の動きで毎フレーム走るコストを測り、必要なら角度しきい値で間引く(別タスク)。
 
@@ -130,8 +130,12 @@ HZD(Decima)と同じ構成で埋める: **近景は今の CSM、その先は「�
 
 ## 実装状況
 
-- **M1 実装(2026-10-06)**。既定 ON(`r.Shadow.Far 1`)、`r.Shadow.FarDistance` 1500、`r.Shadow.Far.NormalBias` 1.0、
-  `r.Shadow.Far.ReceiverHeight` 300、`r.Shadow.Far.CasterReach` 8000。
+- **M1 実装(2026-10-06)**。既定 ON(`r.Shadow.Far 1`)、FarDistance 1500、`r.Shadow.Far.NormalBias` 1.0、
+  ReceiverHeight 300、CasterReach 8000。
+- **2026-12-03**: 影の範囲を CVar から `DirectionalLightComponent` へ移した(場面の値。レベルに保存する)。
+  `r.Shadow.Distance` → `_shadowDistance`、`r.Shadow.FarDistance` → `_farShadowDistance`、`r.Shadow.Far.ReceiverHeight` →
+  `_farShadowReceiverHeight`、`r.Shadow.Far.CasterReach` → `_farShadowCasterReach`(既定値は同じ)。CVar に残るのは有効/無効(`r.Shadow.Far`)・
+  補正(`r.Shadow.Far.NormalBias`)と、品質用の倍率 `r.Shadow.DistanceScale`(近景の距離に掛ける。既定 1)。
   - 描画: `Renderer/Private/Shadow/FarTerrainShadowRenderer.*`(`ShadowNode` が `ShadowMapsProduct::farShadow` として積む。地形が無い /
     太陽が地平線下なら無効)。シェーダ `Passes/FarTerrainShadow.slang`(VS が R16 高さ・R8 MaterialID を直読み。穴・端の退化は
     `ZnShaders/Terrain/NodeMask.slang` = `TerrainVertexGen.slang` と共有)。LOD は「サンプル間隔 × 間引き ≥ 2 texel」(`kFarShadowMinQuadTexels`)を満たす最も細かい段、

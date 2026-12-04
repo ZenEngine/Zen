@@ -1,0 +1,68 @@
+// C++ ソースの構造の上限(Docs/Design/CodeMetrics.md)。Verify.ps1 の presubmit 段が `zen-codemetrics check` で読む。
+//
+// - 上限を超えているファイルは baseline.json に今の値が記録してあり、そこから増えなければ通る(既存の負債で赤くしない)。
+//   上限を超える新しいファイル・記録から 1 つでも増えた変更は違反。
+// - 上限は Zen 自身の分布から決めた(おおよそ上位 1% を超えるところ。根拠の数値は設計書 §3)。
+// - limits を緩める・baseline を増やすのは同じ意味で、ユーザーの承認が要る(AGENTS.md §3)。
+// - advice は違反の報告にそのまま出る。「次にどうすればよいか」を書く。
+{
+  "roots": [ "Engine/Sources", "Engine/Plugins" ],
+  "extensions": [ ".h", ".cpp" ],
+  "excludeDirNames": [ ".git", "bin", "obj", "Binaries", "Intermediate", "Thirdparty" ],
+  "excludeGlobs": [
+    "Engine/Sources/Editor/**",
+    "**/Generated/**",
+    "**/*.generated.*",
+    "**/*.g.h"
+  ],
+  "baseline": "baseline.json",
+
+  // CVar とコンソールコマンドは「登録するための定義」で、書き換えられる状態ではないので globals に数えない。
+  "ignoreGlobalTypes": [ "ConsoleCommand", "CVarInt", "CVarFloat", "CVarBool", "CVarString", "TCVar" ],
+
+  "rules": [
+    {
+      "id": "file-lines",
+      "limits": { ".h": 1000, ".cpp": 2000 },
+      "advice": "責務ごとにファイルを分けてください(型・機能の単位。機械的に前半 / 後半で切らない)。新しい .cpp / .h を足したら Sharpmake の再生成が要ります"
+    },
+    {
+      "id": "function-lines",
+      "limits": { ".h": 80, ".cpp": 150 },
+      "advice": "段階ごとの関数に割ってください(コメントで区切っている「〜する」の単位が関数の単位)。呼び出し側には手順の並びだけを残します"
+    },
+    {
+      "id": "includes",
+      "limits": { ".h": 20, ".cpp": 40 },
+      "advice": "#include が多いのは、このファイルが多くのモジュールの詳細を知っている印です。処理を持ち主のモジュールへ移すか、ヘッダなら前方宣言にしてください"
+    },
+    {
+      "id": "globals",
+      "limits": { ".h": 0, ".cpp": 4 },
+      "advice": "名前空間スコープの書き換えられる変数を増やさないでください。持ち主のクラスのメンバにするか、関連する値を 1 つの構造体にまとめて受け渡します"
+    },
+    {
+      "id": "unparsed",
+      "limits": { "*": 0 },
+      "advice": "#if の両方の枝に同じ `{` を書く・括弧を隠すマクロ、のような書き方をやめ、括弧の対応がファイルの字面で取れるようにしてください"
+    }
+  ],
+
+  "overrides": [
+    {
+      // テストは 1 ケースが長くなりやすい(準備 → 実行 → 検証を 1 つの TEST に書く)。関数の上限だけ緩める。
+      "paths": [ "Engine/Sources/*Tests/**", "Engine/Plugins/**/Tests/**" ],
+      "limits": { "function-lines": 300 }
+    },
+    {
+      // 合成ルート。全サービスを生成して順番に呼ぶ場所なので、機能を足すたびにここへ書き足したくなる。
+      "paths": [ "Engine/Sources/Entry/Private/EngineLoop*.cpp" ],
+      "advice": {
+        "file-lines": "EngineLoop は生成と順序づけだけを行います。機能の実装・コンソールコマンド・起動引数の解釈は機能側のファイルへ置き、ここには呼び出しの 1 行だけを足してください(AGENTS.md §3)",
+        "function-lines": "フレームの手順は EngineLoop::Tick に関数名の並びとして見えるようにします。足す処理は段階の関数(または機能側の関数)にして、Tick / PreInit からは 1 行で呼んでください(AGENTS.md §3)",
+        "includes": "EngineLoop が機能の詳細を知る必要があるなら、その処理は機能側へ移す候補です。機能側に入口の関数を作り、ここからはそれだけを呼んでください(AGENTS.md §3)",
+        "globals": "コンソールコマンドが EngineLoop の中身に触るためのグローバル変数を足さないでください。コマンドは機能側のファイル(*Console.cpp)に置き、対象は 1 つの構造体で渡します(AGENTS.md §3)"
+      }
+    }
+  ]
+}

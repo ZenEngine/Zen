@@ -1,0 +1,392 @@
+{
+  "version": 1,
+  "files": {
+    "Engine/Sources/AppCore/Private/Windows/WindowsApplication.cpp": {
+      "function-lines": 236
+    },
+    "Engine/Sources/Asset/Private/AssetFile.cpp": {
+      "function-lines": 179
+    },
+    "Engine/Sources/Core/Private/Memory/Memory.cpp": {
+      "globals": 12
+    },
+    "Engine/Sources/Core/Public/ZenPCH.h": {
+      "includes": 21
+    },
+    "Engine/Sources/Core/Public/ZnCore/Containers/SlotMap.h": {
+      "file-lines": 1439
+    },
+    "Engine/Sources/Core/Public/ZnCore/Math/Matrix44.h": {
+      "function-lines": 142
+    },
+    "Engine/Sources/Core/Public/ZnCore/Profiling/Profiler.h": {
+      "globals": 2
+    },
+    "Engine/Sources/Core/Public/ZnCore/Reflection/TypeInfo.h": {
+      "file-lines": 1193
+    },
+    "Engine/Sources/Core/Public/ZnCore/Strings/Format.h": {
+      "function-lines": 96
+    },
+    "Engine/Sources/CoreTests/Private/MemoryTest.cpp": {
+      "globals": 5
+    },
+    "Engine/Sources/CoreTests/Private/TaskSystemTest.cpp": {
+      "file-lines": 2129
+    },
+    "Engine/Sources/EditorRuntime/Private/AssetThumbnailSubsystem.cpp": {
+      "function-lines": 186,
+      "includes": 46
+    },
+    "Engine/Sources/EditorRuntime/Private/PreviewSessionSubsystem.cpp": {
+      "function-lines": 305
+    },
+    "Engine/Sources/EditorRuntime/Private/PreviewViewportSession.cpp": {
+      "includes": 42
+    },
+    "Engine/Sources/EditorRuntime/Private/SceneSyncSubsystem.cpp": {
+      "function-lines": 234
+    },
+    "Engine/Sources/EditorRuntime/Private/TerrainBrushSubsystem.cpp": {
+      "function-lines": 174
+    },
+    "Engine/Sources/EditorRuntime/Public/ZnEditorRuntime/EditorLinkMessages.h": {
+      "file-lines": 1090
+    },
+    "Engine/Sources/Engine/Private/Animation/AnimPlayback.cpp": {
+      "function-lines": 207
+    },
+    "Engine/Sources/Engine/Private/Animation/WorldAnimationAttachment.cpp": {
+      "function-lines": 179
+    },
+    "Engine/Sources/Engine/Private/Assets/ResMaterial.cpp": {
+      "function-lines": 285
+    },
+    "Engine/Sources/Engine/Private/Entity/PrefabInstantiator.cpp": {
+      "function-lines": 205
+    },
+    "Engine/Sources/Engine/Public/ZnEngine/Subsystems/SubsystemCollection.h": {
+      "function-lines": 90
+    },
+    "Engine/Sources/Entry/Private/EffectConsole.cpp": {
+      "globals": 5
+    },
+    "Engine/Sources/Entry/Private/GameControlOperations.cpp": {
+      "function-lines": 190
+    },
+    "Engine/Sources/Entry/Private/Launcher.cpp": {
+      "function-lines": 161
+    },
+    "Engine/Sources/Entry/Private/WorldPartitionDebugMap.cpp": {
+      "function-lines": 184
+    },
+    "Engine/Sources/GroomCook/Private/GroomCook.cpp": {
+      "function-lines": 332
+    },
+    "Engine/Sources/Json/Public/ZnJson/JsonSerializer.h": {
+      "function-lines": 112
+    },
+    "Engine/Sources/Mesh/Private/MeshDescriptorCodec.cpp": {
+      "function-lines": 151
+    },
+    "Engine/Sources/Mesh/Private/MeshValidation.cpp": {
+      "function-lines": 273
+    },
+    "Engine/Sources/MeshCook/Private/AttributeResolve.cpp": {
+      "function-lines": 346
+    },
+    "Engine/Sources/MeshCook/Private/BuildMeshStreamingLayout.cpp": {
+      "function-lines": 378
+    },
+    "Engine/Sources/MeshCook/Private/BuildMeshlets.cpp": {
+      "file-lines": 6526
+    },
+    "Engine/Sources/MeshCook/Private/HoppeSimplify.cpp": {
+      "file-lines": 3530
+    },
+    "Engine/Sources/MeshCook/Private/RenderMesh.cpp": {
+      "file-lines": 2152
+    },
+    "Engine/Sources/MeshCook/Private/SkinnedMesh.cpp": {
+      "function-lines": 159
+    },
+    "Engine/Sources/MeshCook/Public/ZnMeshCook/RenderMesh.h": {
+      "file-lines": 1943
+    },
+    "Engine/Sources/PhysicsIntegration/Private/WorldPhysicsAttachment.cpp": {
+      "file-lines": 2463,
+      "function-lines": 224
+    },
+    "Engine/Sources/RenderCore/Private/PassConstantsCapture.cpp": {
+      "globals": 6
+    },
+    "Engine/Sources/RenderCore/Private/RenderGraph/RenderGraph.cpp": {
+      "file-lines": 2142,
+      "function-lines": 375
+    },
+    "Engine/Sources/RenderCore/Private/RenderGraph/RenderGraphExport.cpp": {
+      "function-lines": 525
+    },
+    "Engine/Sources/RenderIntegration/Private/Binders/BiomeRuntimeBinder.cpp": {
+      "function-lines": 194
+    },
+    "Engine/Sources/RenderIntegration/Private/MaterialBindingCache.cpp": {
+      "function-lines": 163
+    },
+    "Engine/Sources/RenderIntegration/Private/ViewportRenderer.cpp": {
+      "function-lines": 250
+    },
+    "Engine/Sources/RenderIntegration/Public/ZnRenderIntegration/FramePacket.h": {
+      "includes": 23
+    },
+    "Engine/Sources/RenderIntegrationTests/Private/RenderSceneBinderTest.cpp": {
+      "includes": 41
+    },
+    "Engine/Sources/Renderer/Private/Debug/DebugViewPass.cpp": {
+      "function-lines": 297
+    },
+    "Engine/Sources/Renderer/Private/Diagnostics/GpuMemoryDump.cpp": {
+      "function-lines": 223
+    },
+    "Engine/Sources/Renderer/Private/Editor/GizmoPass.cpp": {
+      "function-lines": 229
+    },
+    "Engine/Sources/Renderer/Private/Editor/PickingPass.cpp": {
+      "function-lines": 160
+    },
+    "Engine/Sources/Renderer/Private/Effects/EffectFeature.cpp": {
+      "function-lines": 586
+    },
+    "Engine/Sources/Renderer/Private/Features/MeshFeature.cpp": {
+      "function-lines": 452
+    },
+    "Engine/Sources/Renderer/Private/Features/OceanFeature.cpp": {
+      "function-lines": 275
+    },
+    "Engine/Sources/Renderer/Private/Features/OceanSimulation.cpp": {
+      "function-lines": 289
+    },
+    "Engine/Sources/Renderer/Private/Features/RayTracingScene.cpp": {
+      "function-lines": 415
+    },
+    "Engine/Sources/Renderer/Private/Features/RiverFeature.cpp": {
+      "function-lines": 187
+    },
+    "Engine/Sources/Renderer/Private/Features/RiverFlowBake.cpp": {
+      "function-lines": 493
+    },
+    "Engine/Sources/Renderer/Private/Features/TerrainEditSession.cpp": {
+      "function-lines": 229
+    },
+    "Engine/Sources/Renderer/Private/GBuffer/DecalPass.cpp": {
+      "function-lines": 164
+    },
+    "Engine/Sources/Renderer/Private/Hair/HairRasterPass.cpp": {
+      "function-lines": 177
+    },
+    "Engine/Sources/Renderer/Private/Hair/HairSunShadowPass.cpp": {
+      "function-lines": 163
+    },
+    "Engine/Sources/Renderer/Private/Lighting/CircularOccluderAoPass.cpp": {
+      "function-lines": 174
+    },
+    "Engine/Sources/Renderer/Private/Lighting/ClusteredLightCulling.cpp": {
+      "function-lines": 154
+    },
+    "Engine/Sources/Renderer/Private/Lighting/SsrPass.cpp": {
+      "function-lines": 302
+    },
+    "Engine/Sources/Renderer/Private/Lighting/SubsurfaceScatteringPass.cpp": {
+      "function-lines": 186
+    },
+    "Engine/Sources/Renderer/Private/Material/MaterialShaderCache.cpp": {
+      "function-lines": 219
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/PipelineStepsCollect.cpp": {
+      "function-lines": 240
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/PipelineStepsEnvironment.cpp": {
+      "function-lines": 289
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/PipelineStepsRayTracing.cpp": {
+      "function-lines": 177
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/PipelineStepsVolumetricFog.cpp": {
+      "function-lines": 320
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/Renderers/GBufferRenderer.cpp": {
+      "function-lines": 412,
+      "includes": 52
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/Renderers/LightingRenderer.cpp": {
+      "function-lines": 297
+    },
+    "Engine/Sources/Renderer/Private/Pipeline/Renderers/WaterRenderer.cpp": {
+      "function-lines": 310
+    },
+    "Engine/Sources/Renderer/Private/Post/DepthOfFieldPass.cpp": {
+      "function-lines": 316
+    },
+    "Engine/Sources/Renderer/Private/Post/TemporalAntiAliasingPass.cpp": {
+      "function-lines": 184
+    },
+    "Engine/Sources/Renderer/Private/RayTracing/GiProbeVolume.cpp": {
+      "function-lines": 295
+    },
+    "Engine/Sources/Renderer/Private/RenderPipeline.cpp": {
+      "function-lines": 187,
+      "includes": 44
+    },
+    "Engine/Sources/Renderer/Private/RenderSceneWriteGate.cpp": {
+      "globals": 11
+    },
+    "Engine/Sources/Renderer/Private/Resources/MeshStreamer.cpp": {
+      "function-lines": 153
+    },
+    "Engine/Sources/Renderer/Private/Resources/TerrainRenderResource.cpp": {
+      "function-lines": 224
+    },
+    "Engine/Sources/Renderer/Private/Resources/TextureStreamer.cpp": {
+      "file-lines": 2460,
+      "function-lines": 357
+    },
+    "Engine/Sources/Renderer/Private/Shadow/CascadedShadowRenderer.cpp": {
+      "function-lines": 335
+    },
+    "Engine/Sources/Renderer/Private/Shadow/CascadedShadowRendererClipmap.cpp": {
+      "function-lines": 358
+    },
+    "Engine/Sources/Renderer/Private/Shadow/FarTerrainShadowRenderer.cpp": {
+      "function-lines": 171
+    },
+    "Engine/Sources/Renderer/Private/Shadow/LocalShadowRenderer.cpp": {
+      "function-lines": 237
+    },
+    "Engine/Sources/Renderer/Private/Shadow/ShadowCache.cpp": {
+      "function-lines": 191
+    },
+    "Engine/Sources/Renderer/Private/Sky/SkyAtmosphereRenderer.cpp": {
+      "function-lines": 297
+    },
+    "Engine/Sources/Renderer/Private/Sky/VolumetricCloudsPass.cpp": {
+      "function-lines": 349
+    },
+    "Engine/Sources/Renderer/Private/VisBuffer/MeshletCullPass.cpp": {
+      "file-lines": 2798,
+      "function-lines": 811
+    },
+    "Engine/Sources/Renderer/Private/VisBuffer/MeshletStats.cpp": {
+      "function-lines": 254
+    },
+    "Engine/Sources/Renderer/Private/VisBuffer/VisBufferResolvePass.cpp": {
+      "function-lines": 286
+    },
+    "Engine/Sources/Renderer/Private/VisBuffer/VisBufferSwRasterPass.cpp": {
+      "function-lines": 154
+    },
+    "Engine/Sources/Renderer/Public/ZnRenderer/GpuSceneArray.h": {
+      "function-lines": 118
+    },
+    "Engine/Sources/Renderer/Public/ZnRenderer/RenderScene.h": {
+      "includes": 34
+    },
+    "Engine/Sources/Renderer/Public/ZnRenderer/RenderSystem.h": {
+      "includes": 23
+    },
+    "Engine/Sources/Renderer/Public/ZnRenderer/TerrainSurfaceComposeRef.h": {
+      "function-lines": 85
+    },
+    "Engine/Sources/RendererTests/Private/AsyncComputeBenchmark.cpp": {
+      "function-lines": 442,
+      "includes": 42
+    },
+    "Engine/Sources/RendererTests/Private/LitTranslucencyPipelineTest.cpp": {
+      "includes": 42
+    },
+    "Engine/Sources/RendererTests/Private/MeshletCookTest.cpp": {
+      "file-lines": 8185
+    },
+    "Engine/Sources/RendererTests/Private/MeshletCookedAssetAuditTest.cpp": {
+      "file-lines": 2174
+    },
+    "Engine/Sources/RendererTests/Private/MeshletErrorAttributionAuditTest.cpp": {
+      "file-lines": 2090,
+      "function-lines": 363
+    },
+    "Engine/Sources/RendererTests/Private/MeshletHoppeSimplifyAuditTest.cpp": {
+      "file-lines": 2613
+    },
+    "Engine/Sources/RendererTests/Private/MeshletPerfBenchmark.cpp": {
+      "function-lines": 464,
+      "includes": 48
+    },
+    "Engine/Sources/RendererTests/Private/MeshletProxyMetricTest.cpp": {
+      "file-lines": 5713
+    },
+    "Engine/Sources/RendererTests/Private/MeshletVisBufferTest.cpp": {
+      "file-lines": 12074,
+      "function-lines": 364,
+      "includes": 61
+    },
+    "Engine/Sources/RendererTests/Private/OceanFeatureTest.cpp": {
+      "includes": 45
+    },
+    "Engine/Sources/RendererTests/Private/RayTracingRetainTest.cpp": {
+      "includes": 41
+    },
+    "Engine/Sources/RendererTests/Private/TestAmbientLightingHarness.h": {
+      "includes": 22
+    },
+    "Engine/Sources/RendererTests/Private/TestGiScenes.h": {
+      "includes": 28
+    },
+    "Engine/Sources/RendererTests/Private/TestPipelineCapture.h": {
+      "includes": 21
+    },
+    "Engine/Sources/RendererTests/Private/VisBufferRasterMathCpuTest.cpp": {
+      "file-lines": 2771
+    },
+    "Engine/Sources/Rhi/Private/D3D12/ConvertersD3D12.h": {
+      "function-lines": 98
+    },
+    "Engine/Sources/Rhi/Private/D3D12/DeviceD3D12.cpp": {
+      "file-lines": 3917,
+      "function-lines": 241
+    },
+    "Engine/Sources/Rhi/Public/ZnRhi/D3D12/DeviceD3D12.h": {
+      "includes": 23
+    },
+    "Engine/Sources/Rhi/Public/ZnRhi/RhiTypes.h": {
+      "file-lines": 1628
+    },
+    "Engine/Sources/Scripting/Private/ScriptHost.cpp": {
+      "file-lines": 3362,
+      "includes": 66
+    },
+    "Engine/Sources/Ui/Private/ConsoleWindow.cpp": {
+      "function-lines": 179
+    },
+    "Engine/Sources/Ui/Private/Shaders/ZenUiPS.h": {
+      "file-lines": 1069
+    },
+    "Engine/Sources/Ui/Private/UiRenderer.cpp": {
+      "function-lines": 483,
+      "globals": 5,
+      "includes": 46
+    },
+    "Engine/Sources/Ui/Private/UiSystem.cpp": {
+      "function-lines": 293,
+      "globals": 9
+    },
+    "Engine/Sources/UiCore/Private/Widgets/UiTextBox.cpp": {
+      "function-lines": 153
+    },
+    "Engine/Sources/UiCore/Public/ZnUiCore/Dsl/UiBuilders.h": {
+      "file-lines": 1336,
+      "includes": 27
+    },
+    "Engine/Sources/WorldPartitionCook/Private/LevelPartitioner.cpp": {
+      "function-lines": 249
+    }
+  }
+}

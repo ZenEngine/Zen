@@ -238,20 +238,36 @@ namespace
 	// concurrent tick(SetConcurrent): fork -> join -> sequential(overlap なし)
 	//------------------------------------------------------------------
 
-	TEST(TickSchedulerTest, ConcurrentTicksRunOnWorkersAndJoinBeforeSequential)
+	TEST(TickSchedulerTest, ConcurrentTicksRunInParallelAndJoinBeforeSequential)
 	{
 		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 2, .debugName = u8"TickTest" } };
 		TickScheduler scheduler{};
 		scheduler.SetTaskSystem(&tasks);
 
 		std::atomic<int> concurrentDone{ 0 };
-		bool ranOnWorker{ false };
+		std::atomic<int32_t> started{ 0 };
+		std::atomic<int32_t> sawBoth{ 0 };
 		int seenBySequential{ -1 };
+
+		// もう片方も始まるのを待つ。2 つが直列に回るなら時間切れになる。
+		// 「worker で走る」は見ない: join で待つスレッド(ここではテストのスレッド)が、未着手の片方を引き取って実行することがある。
+		const auto waitForBoth{ [&]
+			{
+				started.fetch_add(1, std::memory_order::acq_rel);
+				for (int32_t spin{ 0 }; spin < 5'000'000 && started.load(std::memory_order::acquire) < 2; ++spin)
+				{
+					std::this_thread::yield();
+				}
+				if (started.load(std::memory_order::acquire) == 2)
+				{
+					sawBoth.fetch_add(1, std::memory_order::acq_rel);
+				}
+			} };
 
 		TickFunction concurrentA{};
 		concurrentA.BindLambda([&](const TickInfo&)
 			{
-				ranOnWorker = zen::TaskSystem::IsWorkerThread();
+				waitForBoth();
 				concurrentDone.fetch_add(1, std::memory_order::relaxed);
 			});
 		concurrentA.SetGroup(TickGroup::Update);
@@ -261,6 +277,7 @@ namespace
 		TickFunction concurrentB{};
 		concurrentB.BindLambda([&](const TickInfo&)
 			{
+				waitForBoth();
 				concurrentDone.fetch_add(1, std::memory_order::relaxed);
 			});
 		concurrentB.SetGroup(TickGroup::Update);
@@ -277,7 +294,7 @@ namespace
 		scheduler.Register(sequential);
 
 		scheduler.Tick(TickGroup::Update, MakeInfo());
-		EXPECT_TRUE(ranOnWorker);
+		EXPECT_EQ(sawBoth.load(), 2);
 		EXPECT_EQ(concurrentDone.load(), 2);
 		EXPECT_EQ(seenBySequential, 2);
 

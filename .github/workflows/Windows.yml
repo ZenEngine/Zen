@@ -138,3 +138,23 @@ jobs:
           base="${PR_BASE:-$PUSH_BEFORE}"
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
           uv run --script Engine/Tools/Presubmit/presubmit.py --base "$base" --head HEAD
+
+  # 構造の上限(ファイルの行数・関数の長さ・#include の数・グローバル変数。Docs/Design/CodeMetrics.md)。
+  # 全ファイルを測り、上限超過のうち baseline に無いもの・baseline より増えたものを赤にする。ビルドも Setup も要らない。
+  codemetrics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        run: dotnet build Engine/Tools/ZenCodeMetrics/ZenCodeMetrics.csproj -c Release -nologo -v q
+
+      - name: Self tests
+        run: dotnet Engine/Tools/ZenCodeMetrics/bin/Release/net10.0/zen-codemetrics.dll selftest
+
+      - name: Code metrics (whole tree, ratchet)
+        run: dotnet Engine/Tools/ZenCodeMetrics/bin/Release/net10.0/zen-codemetrics.dll check --root . --config Engine/Tools/ZenCodeMetrics/metrics.json

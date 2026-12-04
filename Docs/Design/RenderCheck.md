@@ -249,7 +249,7 @@ Sandbox は git 管理外なので、検証機ではまずスクリプトで作�
 | `receiversUnmarked` | `ForwardReceivers=0` | 負例: 印を止めると水面とガラスの影が消える |
 | `glassOcc0` / `glassOcc2` / `glassUnmarked` | `r.Ocean=0` | 半透明のガラスだけ(packet のラスタ単独)の同値と負例 |
 | `sponzaOcc2Slices` / `receiversOcc2Slices` | `ReceiverSlices=1` | 受光面をスライス k と k + 1 にだけ印す(2026-11-03 から既定)の同値 |
-| `bandOcc0` / `bandOcc2Slices` / `bandOcc2AllCascades` / `bandSliceOnly` | PL_ShadowCascadeBand・`r.Shadow.Distance=300`。`ReceiverSlices` 1 / 0 / 2 | カスケードの境目の帯だけに落ちる影の同値と、k + 1 を外した負例(下) |
+| `bandOcc0` / `bandOcc2Slices` / `bandOcc2AllCascades` / `bandSliceOnly` | PL_ShadowCascadeBand(太陽の影の距離 300m)。`ReceiverSlices` 1 / 0 / 2 | カスケードの境目の帯だけに落ちる影の同値と、k + 1 を外した負例(下) |
 
 検査と 2026-10-13 の実測(1 回目): exact はすべて差分 0。`differs(sponzaOcc0, sponzaNoShadow)` 48.7%、`differs(receiversOcc0, receiversUnmarked)`
 2.5%(下限 0.5%)、`differs(glassOcc0, glassUnmarked)` 1.1%(下限 0.2%)。
@@ -259,7 +259,7 @@ Sandbox は git 管理外なので、検証機ではまずスクリプトで作�
 (`Engine/Tools/RenderCheck/CascadeBand/make_level.py`。平面メッシュは PL_ShadowReceivers と共有)。地面 1km と、画面の外(高さ 40)の横長の板 35 枚で、
 影の列を視点から 6〜280m に幾何級数で並べる。帯(スライス末尾 20%)の画素はディザで次のカスケード k + 1 を引くので、受光面を k だけに印す
 (`ReceiverSlices=2` = 検査用の負例)と帯の影が欠ける: `differs(bandOcc0, bandSliceOnly)` 実測 67 画素(0.0073%)・最大差 48(下限 0.003%)。
-`r.Shadow.Distance=300` が要る: 既定 60m では帯の幅が 1〜3m で、受光面の判定の足跡(受光面の HZB = 影の解像度の 1/8 + 広げ)が次のスライスに届き、
+レベルの太陽の影の距離(`DirectionalLightComponent._shadowDistance`)を 300m にしてある: 既定 60m では帯の幅が 1〜3m で、受光面の判定の足跡(受光面の HZB = 影の解像度の 1/8 + 広げ)が次のスライスに届き、
 k だけにしても画が変わらなかった(Sponza・PL_ShadowReceivers でも k + 1 を外して落ちなかった = §78.4)。
 cook は今の CLI で行うこと(古い zen.dll で cook すると共有のマテリアル SR_Grey が古い形式で書き直され、ランタイムが decode できない警告が出る)。
 

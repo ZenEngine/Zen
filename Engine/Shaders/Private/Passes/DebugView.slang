@@ -125,7 +125,7 @@ struct DebugViewPassConstants
     uint texelDensityReference; // TexelDensity: 参照テクスチャの辺長(px。実寸が読めないマテリアルの代用)
 
     uint materialParamsIndex;   // TexelDensity / RT 系: マテリアルパラメータバッファの raw SRV(実寸読み・所在の読み先)
-    uint slotTexturesIndex;     // TextureStreaming: スロットごとの先頭テクスチャ SRV(raw 4B/要素。スロットテーブルと同じ index)
+    uint slotTexturesIndex;     // TextureStreaming: スロットごとのテクスチャ SRV 8 枚ぶん(raw 32B/要素 = C++ MeshletSlotTexturesGpu。スロットテーブルと同じ index)
     uint emissiveIndex;         // Emissive / MaterialAo: G-Buffer3(RGBA16F)の SRV。無効 = G-Buffer3 なし
     uint hideLabel;             // 1 = 左上のモード表示(DBG n)を描かない(r.DebugView.Label 0。比較用の撮影など)
 
@@ -302,11 +302,15 @@ float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float scree
     }
     ByteAddressBuffer slotTextures = (DescriptorHandle<ByteAddressBuffer>)gDebugViewConstants.slotTexturesIndex;
     // スロットごとに 8 枚ぶん(C++ MeshletSlotTexturesGpu 32B)。見るのは streamingTextureIndex 枚目(既定 0 = 先頭 = 慣例でアルベド)。
-    const uint srv = slotTextures.Load(slotTableIndex * 32u + min(gDebugViewConstants.streamingTextureIndex, 7u) * 4u);
-    if (srv == 0xFFFFFFFFu)
+    // 語 = SRV 番号(下位 24 bit)| UV の倍率の符号(上位 8 bit = round((log2(倍率) + 8) × 8))。0xFFFFFFFF = テクスチャなし。
+    const uint slotWord = slotTextures.Load(slotTableIndex * 32u + min(gDebugViewConstants.streamingTextureIndex, 7u) * 4u);
+    if (slotWord == 0xFFFFFFFFu)
     {
         return float3(0.30, 0.30, 0.30); // テクスチャなし
     }
+    const uint srv = slotWord & 0x00FFFFFFu;
+    // マテリアルが UV に掛けている倍率(タイリング)。メッシュの UV の微分に掛ける = テクスチャ 1 枚が小さく写るぶん要る mip が粗くなる。
+    const float uvScaleLog2 = float(slotWord >> 24) / 8.0 - 8.0;
     const uint tableByte = LoadTextureStreamingByte(srv);
     if ((tableByte & kTextureStreamedFlag) == 0)
     {
@@ -324,7 +328,7 @@ float3 DebugTextureStreamingColor(uint slotTableIndex, float uvArea, float scree
     const float texelScale = sqrt(float(width) * float(height));
     const float anisotropy = float(max(gDebugViewConstants.maxAnisotropy, 1u));
     const float texelsPerPixel = max(uvMajorMinorPerPixel.x / anisotropy, uvMajorMinorPerPixel.y) * texelScale;
-    const float wantedMip = log2(max(texelsPerPixel, 1e-6)); // < 0 = mip 0 でも拡大表示(解像度不足)
+    const float wantedMip = log2(max(texelsPerPixel, 1e-6)) + uvScaleLog2; // < 0 = mip 0 でも拡大表示(解像度不足)
     const float wantedTop = floor(max(wantedMip, 0.0));
     if (gDebugViewConstants.streamingEncode != 0)
     {

@@ -83,6 +83,7 @@ namespace zen
 		PendingRequest _current{};
 		Phase _phase{ Phase::Idle };
 		uint32_t _framesInPhase{ 0 };
+		uint32_t _preparedFrames{ 0 }; // Warmup: メッシュ / PSO の準備の残りが、続けて 0 だったフレーム数
 		uint64_t _requestCounter{ 0 };
 
 		struct Stage; // PreviewScene×4(mesh/prefab/material/anim)+コントローラ+viewport+client の実体

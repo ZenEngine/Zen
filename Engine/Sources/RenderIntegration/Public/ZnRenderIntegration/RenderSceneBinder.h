@@ -76,7 +76,7 @@ namespace zen
 		* flush 中〜以降のマークは表へ再び入り、次フレームの flush が拾う(取り零しなし)。
 		*
 		* apply = 同期点の末尾で、binder が積んだコマンド(RenderSystem::PendingCommands。全 scene で 1 本の列)をどうするか。
-		*  - Immediate(既定): その場で適用する(プレビュー・テスト・ツール)。
+		*  - Immediate(既定): その場で適用する(テスト・ツール)。
 		*  - Deferred: 適用せずに残す。呼び手が PublishRenderCommands でフレームパケットへ移し、ApplyRenderCommands で
 		*    適用する(フレーム駆動側 = EngineLoop)。
 		*/
@@ -258,8 +258,8 @@ namespace zen
 		void ApplyPendingSelection();
 
 		/**
-		* binder が積んだコマンドを、その場で適用する(RenderSystem::ApplyPendingCommandsNow。その場の適用 = プレビュー・テスト・
-		* ツール・全消し・破棄)。フレーム駆動(EngineLoop)は、ここを通さずにフレームパケットで運ぶ。
+		* binder が積んだコマンドを、その場で適用する(RenderSystem::ApplyPendingCommandsNow。その場の適用 = テスト・ツール・
+		* 全消し・破棄)。フレーム駆動(EngineLoop)は、ここを通さずにフレームパケットで運ぶ。
 		*/
 		void ApplyPendingCommands();
 

@@ -63,7 +63,7 @@ namespace zen
 		[[nodiscard]] const StaticMeshRenderResource* ResolveMesh(const ResStaticMesh& mesh);
 
 		//--- メッシュの GPU への準備(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 2)---
-		/** 準備のしかた。Immediate = 要求した時点でその場で作る(プレビュー・テスト・ツール)。Deferred = 要求を積み、描画側の準備の段で作る。 */
+		/** 準備のしかた。Immediate = 要求した時点でその場で作る(テスト・ツール)。Deferred = 要求を積み、描画側の準備の段で作る。 */
 		enum class MeshPreparation : uint8_t
 		{
 			Immediate,
@@ -97,6 +97,14 @@ namespace zen
 		[[nodiscard]] const SkinnedMeshRenderResource* FindOrRequestSkinnedMesh(const ResSkinnedMesh& mesh);
 		bool TakePendingSkinnedMeshPreparations(std::vector<RenderMeshSystem::SkinnedPrepareRequest>& out);
 		/**
+		* 準備を頼んで、まだ結果を受け取っていないメッシュ(静的 + スキン)の数。ゲーム側の表だけを数える(描画側は読まない)。
+		* 撮影の待ち合わせ用(サムネイル: 0 になるまで、メッシュはまだ絵に出ていない)。
+		*/
+		[[nodiscard]] size_t PendingMeshPreparationCount() const noexcept
+		{
+			return _preparingMeshes.size() + _preparingSkinnedMeshes.size();
+		}
+		/**
 		* 準備の結果を受け取る(フレーム駆動側 → 結線層。描画の走っていない時)。自分が要求したキーについて、資産のピンを外し、
 		* できた物は CPU の bulk を捨てる。準備ができた資産の Guid を outReady へ足す(呼び手が結び直しの通知にする)。
 		*/
@@ -112,7 +120,7 @@ namespace zen
 		void QueueSkinnedMeshRetire(const RenderAssetKey& key);
 		/** 積んだ退役を out(静的)/ outSkinned へ移す(フレーム駆動側がフレームパケットへ載せる)。true = 1 件以上移した。 */
 		bool TakePendingMeshRetires(std::vector<RenderAssetKey>& out, std::vector<RenderAssetKey>& outSkinned);
-		/** 積んだ退役をその場で行う(プレビュー・テスト・ツール。scene の更新を適用した後に呼ぶ)。 */
+		/** 積んだ退役をその場で行う(テスト・ツール。scene の更新を適用した後に呼ぶ)。 */
 		void ApplyPendingMeshRetires();
 		/**
 		* 資産の解決に使った時間の累計(秒)と回数。計測用(同期点の内訳 = stats.SyncPoint が、前後の差を取る)。

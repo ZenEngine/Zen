@@ -63,7 +63,8 @@ namespace zen
 		constexpr uint32_t kWarmupFramesPrefab{ 60 };  // 参照メッシュ群の解決待ち(~1 秒)
 		constexpr uint32_t kCaptureTimeoutFrames{ 300 };
 		constexpr uint32_t kEnvironmentWaitTimeoutFrames{ 300 };   // 既定環境ロード待ちの上限(~5 秒)
-		constexpr uint32_t kEnvironmentSettleFrames{ 2 };          // SetCubeSource → IBL 反映(翌フレーム)+1
+		constexpr uint32_t kEnvironmentSettleFrames{ 2 };          // SetCubeSource(コマンド。同じ tick の同期点で適用)→ IBL 反映(翌フレーム)+1
+		constexpr uint32_t kPreparedSettleFrames{ 2 };             // メッシュ / PSO の準備の残りが、続けて 0 だったフレーム数
 
 		/**
 		* サムネイルのキーライト(スタジオ照明相当)を常設する。カメラは既定姿勢(-Z を見る)のまま
@@ -491,32 +492,10 @@ namespace zen
 		}
 		UpdateEnvironment();
 
-		// 変更検出の flush: サムネイル用 World も EngineLoop の flush 経路の外=ここで消費する
-		// (コントローラ更新の後・キャプチャ要求判定の前=同フレームの描画に反映される)。
-		if (_stage->meshScene != nullptr)
-		{
-			_stage->meshScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
-			_stage->meshScene->RenderAttachment().Binding().FlushChangedEntities();
-		}
-		if (_stage->prefabScene != nullptr)
-		{
-			_stage->prefabScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
-			_stage->prefabScene->RenderAttachment().Binding().FlushChangedEntities();
-		}
-		if (_stage->materialScene != nullptr)
-		{
-			_stage->materialScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
-			_stage->materialScene->RenderAttachment().Binding().FlushChangedEntities();
-		}
-		if (_stage->animScene != nullptr)
-		{
-			_stage->animScene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前)
-			_stage->animScene->RenderAttachment().Binding().FlushChangedEntities();
-		}
+		// 遅延破棄と変更検出の flush は、フレーム駆動側(EngineLoop)の同期点が、エディタ / ゲームの World と同じ手順で行う
+		// (WorldRenderAttachment::Live。§7-7 の B1 (4))。コントローラ更新の後 = 同じ tick の Extract が拾い、同じフレームの描画に出る。
 
-		// スキンメッシュの palette / 境界 / 離散 LOD 確定(EngineLoop はアクティブ World しか
-		// BeginFrame を配らない=サムネイル用 World はここで自分で配る)。フレーム番号は ViewportContext の
-		// FrameCount(SkinningFeature の dedupe が view.FrameIndex() と同一系列である必要がある)。
+		// スキンメッシュの palette / 境界 / 離散 LOD: ポーズの供給元と LOD 選択の視点だけ頼む(求めるのは同期点)。
 		// SkinnedMesh: ポーズ供給なし = binder が identity へ戻す = バインドポーズ表示。
 		// AnimClip: animController(ISkinnedPoseSource)が時刻 0 のサンプル済みポーズを供給する。
 		{
@@ -541,9 +520,7 @@ namespace zen
 					lodView.tanHalfFovY = std::tan(camera.fovYRadians * 0.5f);
 					lodView.valid = true; // LOD 選択の視点=サムネイルカメラ(寄り=最上位 LOD が出る)
 				}
-				const ViewportContext* context{ _viewports.get(_stage->viewportId) };
-				skinScene->RenderAttachment().Binding().BeginFrame(
-					context != nullptr ? context->FrameCount() : 0, poseSource, lodView);
+				skinScene->RenderAttachment().RequestSkinFrame(poseSource, lodView);
 			}
 		}
 
@@ -561,6 +538,7 @@ namespace zen
 			{
 				_phase = Phase::Warmup;
 				_framesInPhase = 0;
+				_preparedFrames = 0;
 			}
 			else if (_framesInPhase > kLoadTimeoutFrames)
 			{
@@ -589,7 +567,28 @@ namespace zen
 					break;
 				}
 			}
-			if (_framesInPhase >= warmup && environmentSettled && texturesSettled)
+			// メッシュの GPU 実体とマテリアルの PSO は、頼んでから揃うまで数フレームかかる(描画側の準備の段で作る)。頼んだ分が
+			// 残っている間はまだ絵に出ていない = 待つ。数えるのは結線層(ゲーム側)の「結果待ち」の表。遅延 / 失敗しても上限で諦めて撮る。
+			// 2 フレーム続けて残りが無いことを見る: 準備ができた物を結び直す同期点(この Update の後の Extract)が、次の準備
+			// (メッシュが来てからマテリアルの PSO)を頼むことがある。頼んだ分は次のフレームのここで見えるので、2 回続けて 0 なら、
+			// 間の同期点は何も頼んでいない = 結び直した物が絵に出ている。
+			bool preparing{ false };
+			for (PreviewScene* scene : _stage->Scenes())
+			{
+				if (scene == nullptr)
+				{
+					continue;
+				}
+				const RenderResourceBridge& bridge{ scene->RenderAttachment().Bridge() };
+				if (bridge.PendingMeshPreparationCount() != 0 || bridge.PreparingMaterialCount() != 0)
+				{
+					preparing = true;
+					break;
+				}
+			}
+			_preparedFrames = preparing ? 0 : _preparedFrames + 1;
+			const bool meshesSettled{ _preparedFrames >= kPreparedSettleFrames || _framesInPhase > kLoadTimeoutFrames };
+			if (_framesInPhase >= warmup && environmentSettled && texturesSettled && meshesSettled)
 			{
 				if (ViewportContext* const captureContext{ _viewports.get(_stage->viewportId) })
 				{

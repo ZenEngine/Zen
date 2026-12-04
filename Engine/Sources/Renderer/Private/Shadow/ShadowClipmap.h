@@ -35,7 +35,7 @@ namespace zen
 	struct ShadowClipmapSettings final
 	{
 		uint32_t resolution{ 2048 };       // 段 1 枚の解像度(2 冪・16 の倍数)
-		float distance{ 60.0f };           // r.Shadow.Distance(カメラからこの距離の点は必ずどこかの段の選択の範囲に入る)
+		float distance{ 60.0f };           // 影の距離(カメラからこの距離の点は必ずどこかの段の選択の範囲に入る)
 		float selectMarginTexels{ 5.0f };  // 影の参照が横へ届く分(法線オフセット 1.5 + PCF 2 + 双線形 1)。選択の範囲 = 半幅 − これ
 		float depthBack{ 320.0f };         // 深度の範囲: 置き直した中心から太陽側へ(m)。それより先のキャスターはパンケーキング
 		float depthFront{ 192.0f };        // 同: 太陽と反対側へ(m)。受光面がここより奥なら影は付かない

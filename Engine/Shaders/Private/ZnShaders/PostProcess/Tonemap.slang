@@ -2,7 +2,7 @@
 //  - PsTonemap    : SDR 表示。トーンマップ + sRGB OETF + 出力のディザ → LDR(B8G8R8A8 / R10G10B10A2)= FinalColor。
 //  - PsTonemapHdr : HDR 表示。トーンマップ(ピーク = 表示のピーク)→ 表示リニア(1.0 = 100 nits・Rec.709・RGBA16F)
 //                   = HdrOutputColor。符号化(scRGB / PQ)は表示側(DisplayComposite.slang)。設計 = Docs/Design/HdrOutput.md。
-// 演算子は r.Tonemap で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang = フル出力変換)、
+// 演算子はポストプロセスの設定(TonemapParams。CVar r.Tonemap は開発用の強制)で選択: 1=GT(Uchimura 2017)、2=ACES 2.0(既定。AcesTonemap.slang = フル出力変換)、
 // 3=UCS(UcsTonemap.slang。SDR と HDR で中間調の絶対輝度を揃える)。
 // 3D LUT(r.Tonemap.Lut。Docs/Design/HdrOutput.md §13): CsTonemapLutBake が演算子 + 符号化(SDR = sRGB / HDR = 表示リニア)を size³ の LUT に焼き、
 // PsTonemap / PsTonemapHdr は lut.srv が有効なら露出・グレード・ビネットの後の値を log2 のシェーパーで引いて LUT を 1 回サンプルする(演算子は評価しない)。
@@ -21,13 +21,22 @@ struct TonemapLutParams
     uint hdrOutput;
 };
 
+// Bloom の合成(Bloom.slang のピラミッドの最上段 = 半解像度)。srv = 0xFFFFFFFF なら掛けない = 追加の読みもしない。
+struct TonemapBloomParams
+{
+    uint srv;
+    float strength; // lerp(scene, bloom, strength)。しきい値なしの低強度
+    uint pad0;
+    uint pad1;
+};
+
 // パス定数(b2)。C++ は生成ミラー(.g.h の gTonemapConstantsCB)を充填し SetPassConstants で供給する。
 struct TonemapPassConstants
 {
     uint sceneColorIndex;      // HDR シーンカラー(RGBA16F)の SRV
     float exposure;            // マニュアル露出(自動露出が無効なときに使う)
     uint exposureBufferIndex;  // 自動露出状態バッファ(AutoExposure.slang)の SRV。0xFFFFFFFF = マニュアル
-    uint tonemapOperator;      // 1=GT(Uchimura) 2=ACES 2.0 3=UCS(r.Tonemap の値そのまま)
+    uint tonemapOperator;      // 1=GT(Uchimura) 2=ACES 2.0 3=UCS(TonemapOperator の値そのまま)
     uint acesParamsIndex;      // ACES 2.0 パラメータ raw バッファ(Aces2OutputTransform が生成。HDR はそのピーク用)の SRV
     float screenFade;          // 画面フェード(0 = そのまま / 1 = 黒。暗転・暗転明け = RenderViewSettings::screenFade)
     float hdrPeak;             // HDR 表示のピーク(1.0 = 100 nits の単位)。PsTonemapHdr だけが使う
@@ -38,6 +47,7 @@ struct TonemapPassConstants
     LensConstants lens;        // ビネット・色収差(強さ 0 なら掛けない。色収差 0 ならシーンは従来どおり 1:1 で読む)
     OutputDitherParams dither; // 出力のディザ(PsTonemap だけ。levels = 0 なら掛けない)
     TonemapLutParams lut;      // 3D LUT(srv = 0xFFFFFFFF なら使わず演算子を画素ごとに評価する = 従来)
+    TonemapBloomParams bloom;  // Bloom の合成(srv = 0xFFFFFFFF なら掛けない)
 };
 
 // LUT のシェーパー(入力の符号化): 露出後のシーンリニア c を log2 で [kTonemapLutMinLog2, kTonemapLutMinLog2 + kTonemapLutRangeLog2] → [0, 1] へ。
@@ -133,6 +143,25 @@ float3 TonemapGTPeak(float3 x, float P)
     return T * w0 + L * w1 + S * w2;
 }
 
+// Bloom の合成: シーンを読んだ直後(露出・グレードの前 = リニアの HDR)に、ピラミッドの最上段を低強度で混ぜる。
+// chromaticShift = 色収差のずれ(0 = 無し)。シーンと同じ点から読む(R は内側・B は外側)= 合成済みの画に色収差を掛けたのと同じ結果。
+float3 ApplyBloom(float3 scene, float2 uv, float2 chromaticShift)
+{
+    if (gTonemapConstants.bloom.srv == 0xFFFFFFFF)
+    {
+        return scene;
+    }
+    DescriptorHandle<Texture2D<float4>> bloomHandle = (DescriptorHandle<Texture2D<float4>>)gTonemapConstants.bloom.srv;
+    Texture2D<float4> bloomColor = bloomHandle;
+    float3 bloom = bloomColor.SampleLevel(gLinearClamp, uv, 0.0).rgb;
+    if (any(chromaticShift != 0.0))
+    {
+        bloom.r = bloomColor.SampleLevel(gLinearClamp, uv - chromaticShift, 0.0).r;
+        bloom.b = bloomColor.SampleLevel(gLinearClamp, uv + chromaticShift, 0.0).b;
+    }
+    return lerp(scene, bloom, gTonemapConstants.bloom.strength);
+}
+
 // 露出を掛けたシーンリニア(Rec.709)。露出は自動露出バッファ(GPU 常駐。AutoExposure.slang の縮約 CS が書く)が
 // あればそれを、無ければマニュアル値(ExposureState.slang の共有規則。DebugView の露出付き表示も同じ)。
 float3 LoadExposedScene(FullscreenVsOut input)
@@ -149,6 +178,7 @@ float3 LoadExposedScene(FullscreenVsOut input)
         scene.r = sceneColor.SampleLevel(gLinearClamp, input.uv - chromaticShift, 0.0).r;
         scene.b = sceneColor.SampleLevel(gLinearClamp, input.uv + chromaticShift, 0.0).b;
     }
+    scene = ApplyBloom(scene, input.uv, chromaticShift);
     if (gTonemapConstants.localExposure.gridSrv != 0xFFFFFFFF)
     {
         // ローカル露出: 画素ごとの無次元の EV 補正を全体露出へ掛ける(RGB に同じ倍率 = 色の比を保つ)。
@@ -180,7 +210,7 @@ bool TryLocalExposureDebugColor(FullscreenVsOut input, out float3 color)
     }
     DescriptorHandle<Texture2D<float4>> sceneHandle = (DescriptorHandle<Texture2D<float4>>)gTonemapConstants.sceneColorIndex;
     Texture2D<float4> sceneColor = sceneHandle;
-    const float3 scene = sceneColor.Load(int3(int2(input.position.xy), 0)).rgb;
+    const float3 scene = ApplyBloom(sceneColor.Load(int3(int2(input.position.xy), 0)).rgb, input.uv, float2(0.0, 0.0));
     const float exposure = ResolveExposure(gTonemapConstants.exposureBufferIndex, gTonemapConstants.exposure);
     const LocalExposureEvaluation evaluation = LocalExposureEvaluate(params, input.uv, Luminance(scene), exposure);
     if (!evaluation.valid)

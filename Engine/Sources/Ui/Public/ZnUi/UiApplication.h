@@ -70,6 +70,7 @@ namespace zen
 
 		std::unique_ptr<PlatformBaseApplication> _platformApp;
 		std::vector<std::shared_ptr<UiWindow>> _windows;
+		std::vector<UiWindow*> _windowsToDraw; // DrawWindows の作業用(このフレームに描く窓。容量を使い回す)
 		std::shared_ptr<UiRenderer> _renderer;
 
 		//--- 入力層: window の listener は InputRouter。未消費イベントを ImGui入力バックエンドと

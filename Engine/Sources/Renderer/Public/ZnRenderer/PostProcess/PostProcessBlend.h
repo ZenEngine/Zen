@@ -1,4 +1,6 @@
 #pragma once
+#include <bit>
+#include <cstdint>
 
 /**
 * ポストプロセス設定の合成(BlendOverridden)が使う補間ヘルパ。
@@ -10,6 +12,19 @@
 */
 namespace zen::pp
 {
+	/** 有限値か(NaN / ±∞ でない)。ビット表現で判定する(値の比較で書くと浮動小数点の最適化設定で消えることがある)。 */
+	[[nodiscard]] constexpr bool IsFiniteValue(const float value) noexcept
+	{
+		return (std::bit_cast<uint32_t>(value) & 0x7F800000u) != 0x7F800000u;
+	}
+
+	/** 設定値の後始末(各 Params の Sanitized 用): 有限でなければ fallback、有限なら [low, high] へ収める。 */
+	[[nodiscard]] constexpr float FixValue(const float value, const float fallback, const float low, const float high) noexcept
+	{
+		if (!IsFiniteValue(value)) { return fallback; }
+		return value < low ? low : (value > high ? high : value);
+	}
+
 	/** 線形補間。強度・EV・角度など、値の空間でそのまま混ぜてよいもの。 */
 	[[nodiscard]] constexpr float BlendLinear(const float current, const float target, const float alpha) noexcept
 	{

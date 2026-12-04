@@ -86,7 +86,7 @@ TEST(ShadowClipmap, LevelDimensionsFollowDesign)
 	EXPECT_FALSE(FitShadowClipmap(basis, Vector3f{}, 0.0f, bad).valid);
 }
 
-// カメラから r.Shadow.Distance 以内の点は、カメラが窓のどこにいても最外の段の選択の範囲に入る。段 k の選択の範囲の縁の点は
+// カメラから影の距離以内の点は、カメラが窓のどこにいても最外の段の選択の範囲に入る。段 k の選択の範囲の縁の点は
 // 段 k+1 の選択の範囲に入る(帯の昇格先が必ず被覆する)。§3.1・§4.5。
 TEST(ShadowClipmap, DistanceIsCoveredAndLevelsNest)
 {

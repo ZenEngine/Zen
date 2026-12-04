@@ -124,6 +124,9 @@ public static class ScriptHost
     // 既定は play(スタンドアロン起動)。エディタは接続後 script.stop で edit mode に落とす。
     private static bool _playing = true;
 
+    // シミュレーションのスレッドの文脈(Boot で設定)。ZnTask ではない await の続きを、進めるフレームの冒頭で走らせる。
+    private static GameSynchronizationContext? _syncContext;
+
     // play セッション世代(play 開始のたびに増える)。GameSession が「自分の play がまだ生きているか」を
     // 停止→再開の跨ぎ込みで判定するための番号。
     private static int _playSession;
@@ -190,9 +193,19 @@ public static class ScriptHost
             table->QueryBootSettings = &QueryBootSettingsExport;
             table->OnMainWindowCreated = &OnMainWindowCreatedExport;
 
+            if (RuntimeRequirements.ApplyAndCheck() is { } mismatch)
+            {
+                Native.LogError($"ZenManaged の .NET ランタイムの設定が前提と違います: {mismatch}");
+                return 0;
+            }
+            ManagedFaultReporter.Install();
+
             _profileZones = Native.Api.IsProfilerActive != null && Native.Api.IsProfilerActive() != 0;
             ZnTaskScheduler.ProfileZones = _profileZones;
             ZnTaskScheduler.SimulationThreadId = Environment.CurrentManagedThreadId;
+            _syncContext?.Discard();
+            _syncContext = new GameSynchronizationContext(Environment.CurrentManagedThreadId);
+            SynchronizationContext.SetSynchronizationContext(_syncContext);
             ZnTaskScheduler.ResumeProfiler = static (tag, ticks) =>
             {
                 if (tag is ScriptRecord record)
@@ -304,6 +317,10 @@ public static class ScriptHost
             RunDeferredStarts();
             if (Halted) { return; }
 
+            // ZnTask ではない await の続き(他のスレッドで完了した Task など)。ZnTask の再開と同じ位相。
+            _syncContext?.Pump();
+            if (Halted) { return; }
+
             // ZnTask の継続再開(NextFrame/Delay/WaitUntil)。契約=「次フレーム Update 先頭・
             // スクリプトディスパッチ前・play 中のみ」。途中で止まったら残りは保留へ戻る(ZnTaskScheduler.Pump)。
             ZnTaskScheduler.Pump(ZnTaskPhase.Update);
@@ -374,6 +391,7 @@ public static class ScriptHost
     private static void RunFixedStep(float deltaSeconds, ulong frameNumber)
     {
         ZnTaskScheduler.Pump(ZnTaskPhase.FixedStep); // NextFixedStep=各ステップ冒頭
+        DispatchOverlapEvents(); // 前のステップの重なりの Begin / End(ZnTask の継続の後・スクリプトの FixedStep の前。OverlapEvents.md §1.5 g)
         DispatchPhase(
             UpdatePhase.FixedStep,
             new TickContext { DeltaSeconds = deltaSeconds, FrameNumber = frameNumber },
@@ -391,7 +409,6 @@ public static class ScriptHost
     }
 
     [UnmanagedCallersOnly]
-        DispatchOverlapEvents(); // 前のステップの重なりの Begin / End(ZnTask の継続の後・スクリプトの FixedStep の前。OverlapEvents.md §1.5 g)
     private static void LateUpdateExport(float deltaSeconds)
     {
         try
@@ -480,6 +497,7 @@ public static class ScriptHost
             else
             {
                 GameSession.OnPlayStopping(); // 以後の Possess/参加を拒否(OnDisable・finally から触られても増えない)
+                DiscardPendingContinuations("play の停止");
             }
             // 遷移通知: play 開始=OnEnable+OnBegin 起動、停止=OnDisable(インスタンスは生きたまま
             // =Inspector は動き続ける)。
@@ -984,6 +1002,13 @@ public static class ScriptHost
             GameSession.OnPlayStopped();
             ScriptDataLoader.Clear();
             UnloadGameContext(synchronous: true); // 同一プロセスでの再初期化(テスト等)に旧アセンブリ/static 状態を持ち越さない
+            DiscardPendingContinuations("Shutdown");
+            if (SynchronizationContext.Current == _syncContext)
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+            }
+            _syncContext = null;
+            ManagedFaultReporter.Uninstall();
         }
         catch (Exception e)
         {
@@ -1468,31 +1493,6 @@ public static class ScriptHost
         return snapshot;
     }
 
-    // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
-    // (毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
-    // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
-    private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
-    {
-        if (!GameSession.IsGameplayOpen())
-        {
-            return; // GameSession の準備完了(構成の読み込み・GameRules・初回スポーン)まで通常のスクリプトは動かさない
-        }
-        List<TickEntry> list = _tickLists[(int)phase];
-        if (list.Count == 0)
-        {
-            return;
-        }
-        // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
-        _tickScratch.Clear();
-        _tickScratch.AddRange(list);
-        for (int i = 0; i < _tickScratch.Count; i++)
-        {
-            TickEntry entry = _tickScratch[i];
-            ScriptRecord record = entry.Record;
-            if (record.Instance == null)
-            {
-                continue; // dispatch 中に detach された(tick リストからは除去済み)
-            }
     //--- 重なりのイベント(Docs/Design/OverlapEvents.md §1.5 g)---
     private static readonly List<OverlapEvent> _overlapEvents = new();   // この固定ステップに配った分(Physics.OverlapEventsThisStep)
     private static readonly List<Component> _overlapTargets = new();     // 配る相手の固定(ハンドラの attach / detach に対して安全)
@@ -1641,6 +1641,31 @@ public static class ScriptHost
         return null;
     }
 
+    // 位相ディスパッチ(登録された [Update] だけを呼ぶ)。_tickScratch は再利用バッファ
+    // (毎フレーム×3 位相の List 確保=エンティティ数比例の GC 圧を排除)。
+    // dispatch は入れ子にならない(Update/Fixed/PreRender は逐次・スクリプトから DispatchPhase は届かない)。
+    private static void DispatchPhase(UpdatePhase phase, in TickContext context, string phaseName)
+    {
+        if (!GameSession.IsGameplayOpen())
+        {
+            return; // GameSession の準備完了(構成の読み込み・GameRules・初回スポーン)まで通常のスクリプトは動かさない
+        }
+        List<TickEntry> list = _tickLists[(int)phase];
+        if (list.Count == 0)
+        {
+            return;
+        }
+        // スナップショット(dispatch 中の attach/detach に対して安全)を再利用バッファへ。
+        _tickScratch.Clear();
+        _tickScratch.AddRange(list);
+        for (int i = 0; i < _tickScratch.Count; i++)
+        {
+            TickEntry entry = _tickScratch[i];
+            ScriptRecord record = entry.Record;
+            if (record.Instance == null)
+            {
+                continue; // dispatch 中に detach された(tick リストからは除去済み)
+            }
             if (_profileZones)
             {
                 Native.ProfileScriptBegin(record.TypeName);
@@ -1918,6 +1943,10 @@ public static class ScriptHost
         }
 
         // 3) 交換。以後 ResolveDescriptor は新しい型を返す。
+        if (_gameContext != null || _assemblyGeneration > 0)
+        {
+            _overlapRedeliverInitial = true; // リロード: 作り直したコンポーネントへ今の重なりを Initial として配り直す(OverlapEvents.md §1.5 g)
+        }
         _gameContext = prepared.Context;
         _gameTypes.Clear();
         foreach (KeyValuePair<string, ComponentDescriptor> entry in prepared.Types)
@@ -1943,10 +1972,6 @@ public static class ScriptHost
                     if (record.Instance != null) { resolved++; }
                 }
             }
-        if (_gameContext != null || _assemblyGeneration > 0)
-        {
-            _overlapRedeliverInitial = true; // リロード: 作り直したコンポーネントへ今の重なりを Initial として配り直す(OverlapEvents.md §1.5 g)
-        }
         }
         finally
         {
@@ -2080,6 +2105,16 @@ public static class ScriptHost
     /// 正常だからで、その場でフル GC を連打しても「リロードフレームが大きく停止する」だけになる。
     /// shutdown では以後フレームが来ないので同期的に確認する。</para>
     /// </summary>
+    // まだ走っていない await の続きを捨てる(その async メソッドは完了しない。ZnTask の全キャンセルと同じ節目)。
+    private static void DiscardPendingContinuations(string reason)
+    {
+        int discarded = _syncContext?.Discard() ?? 0;
+        if (discarded > 0)
+        {
+            Native.LogWarning($"{reason}: まだ走っていない await の続きを {discarded} 件捨てました");
+        }
+    }
+
     private static void UnloadGameContext(bool synchronous = false)
     {
         if (_gameContext == null)
@@ -2089,6 +2124,8 @@ public static class ScriptHost
         // Type をキーに持つキャッシュは旧アセンブリの型を根で掴む=collectible ALC の回収を阻む。
         // unload 前に必ず空にする(組み込み型ぶんは次の参照で安価に再判定される)。
         _hasBeginCache.Clear();
+        _hasOverlapCache.Clear();
+        DiscardPendingContinuations("ゲームのアセンブリの解放"); // 続き(ゲームの async メソッド)が旧アセンブリを掴む
         ScriptTypes.ClearGame(); // 旧アセンブリの型を掴まない
         UserSettings.OnAssemblyUnloading(_gameContext); // ゲームの設定の型・購読を外す(値は設定の木に残る)
         ScriptDataLoader.DropCollectible(); // ゲーム側の型の ScriptData インスタンス(次の Load で作り直す)
@@ -2124,8 +2161,6 @@ public static class ScriptHost
         ReportUnloadResult(weak);
     }
 
-        _hasOverlapCache.Clear();
-        DiscardPendingContinuations("ゲームのアセンブリの解放"); // 続き(ゲームの async メソッド)が旧アセンブリを掴む
     /// <summary>
     /// ALC 参照を手放して Unload() を呼び、弱参照だけを返す。
     ///

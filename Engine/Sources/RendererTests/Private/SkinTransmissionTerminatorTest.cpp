@@ -318,7 +318,7 @@ namespace zen::test
 							generated::targets::windows_dx12::gSkinTransmissionTestCB constants{};
 							const bool spot{ config.path == ShadowPath::Spot };
 							constants.shadowMatrix = spot ? SpotMatrix() : CascadeMatrix();
-							// 肌の色比(r.SSS.GreenRatio / BlueRatio の既定 0.35 / 0.2)。
+							// 肌の色比(既定のプロファイルの拡散距離 g / r = 0.35、b / r = 0.2)。
 							const float d{ config.redDiffusionDistance };
 							constants.diffusionDistanceWs = Vector3f{ d, d * 0.35f, d * 0.2f };
 							constants.shadowMapSrv = registry.GetSrvIndex(data.shadowMap);

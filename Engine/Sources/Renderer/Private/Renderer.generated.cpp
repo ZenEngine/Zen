@@ -8,6 +8,7 @@
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
+#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
 
 namespace zen
@@ -184,6 +185,21 @@ ZEN_BEGIN_REFLECT_STRUCT(MotionBlurParams)
 	ZEN_REFLECT_FIELD(maxRadiusPixels)
 	ZEN_REFLECT_FIELD(sampleCount)
 ZEN_END_REFLECT(MotionBlurParams)
+}
+
+ZEN_BEGIN_REFLECT_ENUM_NAMED(::zen::TonemapOperator, TonemapOperator)
+	ZEN_REFLECT_ENUM_VALUE(Gt)
+	ZEN_REFLECT_ENUM_VALUE(Aces2)
+	ZEN_REFLECT_ENUM_VALUE(Ucs)
+ZEN_END_REFLECT_ENUM(::zen::TonemapOperator)
+
+namespace zen
+{
+ZEN_BEGIN_REFLECT_STRUCT(TonemapParams)
+	ZEN_REFLECT_BITFIELD_FLAGS(override_tonemapOperator, ::zen::ReflectedFieldFlags::InlineEditConditionToggle)
+	ZEN_REFLECT_FIELD(tonemapOperator)
+	ZEN_REFLECT_FIELD_EDIT_CONDITION(tonemapOperator, u8"override_tonemapOperator")
+ZEN_END_REFLECT(TonemapParams)
 }
 
 namespace zen

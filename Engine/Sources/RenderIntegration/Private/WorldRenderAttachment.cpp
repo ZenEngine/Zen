@@ -4,12 +4,23 @@
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnEngine/Entity/World.h>
 #include <ZnCore/AssertionMacros.h>
+#include <vector>
 
 namespace zen
 {
 	// WorldSubsystem の型キー用(フィールド登録なし=識別のみ)。ZenHeaderTool 管轄外(ZNCLASS ではない)ため手書き。
 	ZEN_BEGIN_REFLECT_CLASS(WorldRenderAttachment)
 	ZEN_END_REFLECT(WorldRenderAttachment)
+
+	namespace
+	{
+		/** 生きている描画添付(作った順。ゲームスレッドだけが触る)。 */
+		std::vector<WorldRenderAttachment*>& LiveAttachments() noexcept
+		{
+			static std::vector<WorldRenderAttachment*> live{};
+			return live;
+		}
+	}
 
 	WorldRenderAttachment::WorldRenderAttachment(World& world, RenderSystem& renderSystem, ResourceManager& resources)
 		: WorldSubsystem{ world }
@@ -21,10 +32,37 @@ namespace zen
 	{
 		// この World の DebugDraw::*(World&, …) はこのシーンのキューへ積まれる = このシーンのビューにだけ出る。
 		world.SetDebugDrawSink(&_scene.DebugLines());
+		LiveAttachments().push_back(this);
+	}
+
+	Span<WorldRenderAttachment* const> WorldRenderAttachment::Live() noexcept
+	{
+		const std::vector<WorldRenderAttachment*>& live{ LiveAttachments() };
+		return Span<WorldRenderAttachment* const>{ live.data(), live.size() };
+	}
+
+	void WorldRenderAttachment::RequestSkinFrame(const ISkinnedPoseSource* const animation, const SkinnedLodView& lodView) noexcept
+	{
+		_skinFrameRequest.animation = animation;
+		_skinFrameRequest.lodView = lodView;
+		_hasSkinFrameRequest = true;
+	}
+
+	bool WorldRenderAttachment::TakeSkinFrameRequest(SkinFrameRequest& out) noexcept
+	{
+		if (!_hasSkinFrameRequest)
+		{
+			return false;
+		}
+		out = _skinFrameRequest;
+		_skinFrameRequest = SkinFrameRequest{};
+		_hasSkinFrameRequest = false;
+		return true;
 	}
 
 	WorldRenderAttachment::~WorldRenderAttachment()
 	{
+		std::erase(LiveAttachments(), this);
 		// シーン(キューの持ち主)より World が長生きする = 先に外す(以後の線は捨てる)。
 		if (GetWorld().DebugDrawSink() == &_scene.DebugLines())
 		{

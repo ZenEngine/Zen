@@ -236,6 +236,14 @@ namespace zen
 							desc.outsidePipeline = materialBinding.decalOutsidePipeline;
 							desc.insidePipeline = materialBinding.decalInsidePipeline;
 							desc.paramOffset = materialBinding.paramOffset;
+							// テクスチャストリーミングの要求先(メッシュと同じ一覧。箱の画面上の大きさから要求する)。
+							static_assert(DecalDesc::kMaxStreamingTextures == MeshMaterialBinding::kMaxStreamingTextures);
+							desc.streamingTextureCount = materialBinding.streamingTextureCount;
+							for (uint32_t index{ 0 }; index < materialBinding.streamingTextureCount; ++index)
+							{
+								desc.streamingTextureSrvs[index] = materialBinding.streamingTextureSrvs[index];
+								desc.streamingTextureInvUvScales[index] = materialBinding.streamingTextureInvUvScales[index];
+							}
 						}
 						else if (_nonDecalWarned != materialId)
 						{

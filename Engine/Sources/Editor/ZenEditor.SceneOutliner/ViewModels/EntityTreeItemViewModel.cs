@@ -25,6 +25,24 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// <summary>ラップしている Model 層のエンティティ(この型固有。基底/契約には出さない)。</summary>
         public Entity Entity => _entity;
 
+        public override Avalonia.Media.IImage Icon
+        {
+            get
+            {
+                if (_entity.TypeLabel == "Prefab")
+                    return UI.ComponentIcons.Resolve("Prefab");
+                // 保存時のラベルより現在の構成を優先する。Transform は代表候補の最後。
+                foreach (var component in _entity.Components)
+                    if (component.Type.Name != "TransformComponent" && UI.ComponentIcons.HasIcon(component.Type.Name))
+                        return UI.ComponentIcons.Resolve(component.Type.Name);
+                return _entity.Components.Count > 0
+                    ? UI.ComponentIcons.Resolve(_entity.Components[0].Type.Name)
+                    : UI.ComponentIcons.Generic;
+            }
+        }
+
+        public void RefreshIcon() => OnPropertyChanged(nameof(Icon));
+
         public override string DisplayName
         {
             get => _entity.Name;

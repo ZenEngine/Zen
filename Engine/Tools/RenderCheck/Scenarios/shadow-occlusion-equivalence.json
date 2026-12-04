@@ -68,16 +68,16 @@
     "glassUnmarked": { "level": "/Game/AnalyticTest/PL_ShadowReceivers",
       "cvars": ["r.AutoExposure.Compensation=2", "r.Ocean=0", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ForwardReceivers=0"],
       "setup": ["camera.set 0 6 12 0 -35 60"], "nonBlackExempt": true, "repeat": false },
-    "bandOcc0": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand", "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=0"],
+    "bandOcc0": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand", "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Meshlet.Occlusion=0"],
       "setup": ["camera.set 0 4 12 0 -25 60"] },
     "bandOcc2Slices": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
-      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=1"],
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=1"],
       "setup": ["camera.set 0 4 12 0 -25 60"] },
     "bandOcc2AllCascades": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
-      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=0"],
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=0"],
       "setup": ["camera.set 0 4 12 0 -25 60"] },
     "bandSliceOnly": { "level": "/Game/AnalyticTest/PL_ShadowCascadeBand",
-      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Distance=300", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=2"],
+      "cvars": ["r.AutoExposure.Compensation=2", "r.Shadow.Meshlet.Occlusion=2", "r.Shadow.Meshlet.Occlusion.ReceiverSlices=2"],
       "setup": ["camera.set 0 4 12 0 -25 60"], "repeat": false }
   },
   "checks": [
@@ -112,6 +112,6 @@
     { "type": "exact", "a": "bandOcc0", "b": "bandOcc2AllCascades",
       "why": "同じ場面で、受光面を入る全カスケードへ印す従来の経路も同じ" },
     { "type": "differs", "a": "bandOcc0", "b": "bandSliceOnly", "minChangedRatio": 0.00003,
-      "why": "負例: 受光面をスライス k だけに印す(帯のディザで k + 1 を引く画素の分を外す = ReceiverSlices 2)と帯の影が欠ける(2026-11-03 実測 67 画素 = 0.0073%・最大差 48)。欠けなければこのレベルは k + 1 を試していない。r.Shadow.Distance 300 = 帯を広げる(既定 60m では帯が 1〜3m で、粗い受光面の判定の足跡が次のスライスに届き負例が効かない)" }
+      "why": "負例: 受光面をスライス k だけに印す(帯のディザで k + 1 を引く画素の分を外す = ReceiverSlices 2)と帯の影が欠ける(2026-11-03 実測 67 画素 = 0.0073%・最大差 48)。欠けなければこのレベルは k + 1 を試していない。レベルの太陽の影の距離 300m = 帯を広げる(既定 60m では帯が 1〜3m で、粗い受光面の判定の足跡が次のスライスに届き負例が効かない)" }
   ]
 }

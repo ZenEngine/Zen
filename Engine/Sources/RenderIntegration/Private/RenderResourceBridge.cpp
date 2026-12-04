@@ -130,7 +130,7 @@ namespace zen
 		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindOrRequestMesh");
 		if (_meshPreparation == MeshPreparation::Immediate)
 		{
-			return ResolveMesh(mesh); // その場で作る(プレビュー・テスト・ツール)
+			return ResolveMesh(mesh); // その場で作る(テスト・ツール)
 		}
 		const RenderAssetKey key{ mesh.SourceGuid(), mesh.Generation() };
 		if (const StaticMeshRenderResource* const resource{ _renderMeshes.Find(key) })
@@ -244,7 +244,7 @@ namespace zen
 		RenderSceneWriteGate::NoteRenderSideAccess(u8"RenderResourceBridge::FindOrRequestSkinnedMesh");
 		if (_meshPreparation == MeshPreparation::Immediate)
 		{
-			return ResolveSkinnedMesh(mesh); // その場で作る(プレビュー・テスト・ツール)
+			return ResolveSkinnedMesh(mesh); // その場で作る(テスト・ツール)
 		}
 		const ResolveTimer timer{ _resolveCost.meshSeconds, _resolveCost.meshCalls };
 		const RenderAssetKey key{ mesh.SourceGuid(), mesh.Generation() };

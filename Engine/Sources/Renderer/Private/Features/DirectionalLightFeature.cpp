@@ -9,19 +9,22 @@ namespace zen
 	{
 	}
 
-	DirectionalLightHandle DirectionalLightFeature::AcquireLight(const GpuDirectionalLight& record, bool castShadows)
+	DirectionalLightHandle DirectionalLightFeature::AcquireLight(const GpuDirectionalLight& record, bool castShadows,
+		const DirectionalLightShadowSettings& shadow)
 	{
-		const DirectionalLightHandle handle{ _lights.emplace(DirectionalLightEntry{ record, castShadows }) };
+		const DirectionalLightHandle handle{ _lights.emplace(DirectionalLightEntry{ record, castShadows, shadow }) };
 		Flush();
 		return handle;
 	}
 
-	void DirectionalLightFeature::UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows)
+	void DirectionalLightFeature::UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows,
+		const DirectionalLightShadowSettings& shadow)
 	{
 		if (DirectionalLightEntry* entry{ _lights.get(handle) })
 		{
 			entry->record = record;
 			entry->castShadows = castShadows;
+			entry->shadow = shadow;
 			Flush();
 		}
 	}
@@ -52,6 +55,15 @@ namespace zen
 			return entry.castShadows;
 		}
 		return false;
+	}
+
+	DirectionalLightShadowSettings DirectionalLightFeature::FirstLightShadowSettings() const
+	{
+		for (const DirectionalLightEntry& entry : _lights)
+		{
+			return entry.shadow;
+		}
+		return DirectionalLightShadowSettings{};
 	}
 
 	void DirectionalLightFeature::Flush()

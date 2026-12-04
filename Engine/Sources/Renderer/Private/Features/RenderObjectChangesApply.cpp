@@ -30,9 +30,10 @@ namespace zen
 
 	namespace
 	{
-		/** ライトのコマンドの適用(3 種類とも同じ形): 無ければ作り、あれば置き換える。 */
-		template<class Feature, class Id, class Handle, class Record>
-		void SetLightObject(Feature& feature, RenderObjectTable<Id, Handle>& objects, const Id id, const Record& record, const bool castShadows)
+		/** ライトのコマンドの適用(3 種類とも同じ形): 無ければ作り、あれば置き換える。extra = その種類だけが持つ値(平行光源の影の範囲)。 */
+		template<class Feature, class Id, class Handle, class Record, class... Extra>
+		void SetLightObject(Feature& feature, RenderObjectTable<Id, Handle>& objects, const Id id, const Record& record, const bool castShadows,
+			const Extra&... extra)
 		{
 			const auto release = [&feature](Handle& handle) { feature.ReleaseLight(handle); };
 			bool acquire{ false };
@@ -40,11 +41,11 @@ namespace zen
 			{
 				if (acquire)
 				{
-					*handle = feature.AcquireLight(record, castShadows);
+					*handle = feature.AcquireLight(record, castShadows, extra...);
 				}
 				else
 				{
-					feature.UpdateLight(*handle, record, castShadows);
+					feature.UpdateLight(*handle, record, castShadows, extra...);
 				}
 			}
 		}
@@ -87,9 +88,10 @@ namespace zen
 		RemoveLightObject(*this, _objects, id);
 	}
 
-	void DirectionalLightFeature::Set(const DirectionalLightObjectId id, const GpuDirectionalLight& record, const bool castShadows)
+	void DirectionalLightFeature::Set(const DirectionalLightObjectId id, const GpuDirectionalLight& record, const bool castShadows,
+		const DirectionalLightShadowSettings& shadow)
 	{
-		SetLightObject(*this, _objects, id, record, castShadows);
+		SetLightObject(*this, _objects, id, record, castShadows, shadow);
 	}
 
 	void DirectionalLightFeature::Remove(const DirectionalLightObjectId id)

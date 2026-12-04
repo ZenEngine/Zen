@@ -27,7 +27,6 @@
 
 #include <ZnEngine/IViewportClient.h>
 #include <ZnRenderer/RenderScene.h>
-#include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
 #include <ZnEngine/ViewportDrawItem.h>
 
@@ -858,21 +857,13 @@ namespace zen
 			context->Settings().showMeshStats = false; // S2H 印字は無効(ImGui へ移行済み)
 		}
 
-		// 変更検出の flush: プレビュー World は EngineLoop(editor/game)の flush 経路の外にいるため、
-		// セッションが自分で消費する。コントローラ更新(セッター/解決マーク)より後・描画発行より前。
-		// 破棄 flush〜スキンフレーム確定までがこの World の同期点(RenderSceneWriteGate)。
-		const RenderSceneSyncWindowScope syncWindow{};
-		_state->scene->GetWorld().FlushPendingDestroys(); // 遅延破棄の同期点(描画反映の直前。DeferredDestroy.md)
-		_state->scene->RenderAttachment().Binding().FlushChangedEntities();
-
-		// スキンフレーム確定(EngineLoop はアクティブ World しか UpdateSkinnedFrames を呼ばない=
-		// プレビューはセッションが呼ぶ)。フレーム番号は ViewportContext の FrameCount =
-		// EngineLoop が全 context へ配るエンジンフレーム番号(SkinningFeature::AddPasses の
-		// dedupe が view.FrameIndex() と同一系列である必要がある — 独自カウンタは使わない)。
+		// 遅延破棄・変更検出の flush・スキンフレームの確定は、フレーム駆動側(EngineLoop)の同期点が、エディタ / ゲームの World と
+		// 同じ手順で行う(WorldRenderAttachment::Live。自前の同期点の窓と、その場の適用は持たない = §7-7 の B1 (4))。
+		// ここ(PreRender)はコントローラ更新(セッター / 解決マーク / ポーズ確定)まで。同じ tick の Extract が拾って、同じフレームに描く。
+		//
+		// スキンフレーム: ポーズの供給元と LOD 選択の視点だけ頼む(求めるのは同期点)。
 		// palette は animController(ISkinnedPoseSource)から引く: アニメ表示中はサンプル済みポーズ、
 		// それ以外(SkinnedMesh ビューア等)は供給停止 → binder が identity(bind pose)へ戻す。
-		// コントローラ更新(ポーズ確定)より後・描画発行より前。
-		if (const ViewportContext* skinContext{ _viewports.get(_state->viewportId) })
 		{
 			// LOD 選択の視点はプレビューカメラ(自動=画面被覆率がゲームと同じ挙動になる)。
 			// 強制は preview.lod(窓ごと)が最優先の視点別指定、r.SkinnedMesh.ForceLod は
@@ -886,8 +877,7 @@ namespace zen
 				lodView.valid = true;
 			}
 			lodView.forceLod = _state->skinnedLod;
-			_state->scene->RenderAttachment().Binding().UpdateSkinnedFrames(
-				skinContext->FrameCount(), _state->animController.get(), lodView);
+			_state->scene->RenderAttachment().RequestSkinFrame(_state->animController.get(), lodView);
 		}
 
 		uint32_t previewWidth{ 0 };

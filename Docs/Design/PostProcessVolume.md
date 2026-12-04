@@ -502,6 +502,7 @@ View 固有の ShowFlags / 出力方針はその View の入力から適用す�
   既定 0 を常時絶対値 override にして Volume の補正を消さない。Project の画作りは SettingsSet に移す。
 - `r.Tonemap` は `0=Project/View に従う、1=GT 強制、2=ACES2 強制` とし、既定を 0 にする。
   Project の既定は ACES2 のまま。既定値と明示的な強制を区別し、1/2 の操作は引き続き使える。
+  **実装済み(2026-12-03)**: 演算子は `TonemapParams`(Effect = `TonemapEffect`)が持ち、`r.Tonemap` は 0 = 設定に従う / 1 = GT / 2 = ACES 2.0 / 3 = UCS の強制(HdrOutput.md §4)。
 - DOF/MB の debug 表示・temporal/scatter の抑制も確定入力に含める。Snapshot に抑制理由を残す。
 
 RenderIntegration が camera/scene/view base/表示方針を一度取得し、その同じ入力で Resolve してから

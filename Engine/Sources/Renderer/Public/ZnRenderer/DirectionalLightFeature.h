@@ -8,11 +8,24 @@
 
 namespace zen
 {
-	/** 保持レコード = GPU レコード + castShadows(CPU メタ。GPU レコードは詰め直し時のみ使う)。 */
+	/**
+	* 平行光源の影の範囲(場面の値。DirectionalLightComponent が持ち、結線が渡す。既定はコンポーネントの既定と同じ)。
+	* 品質で変える分は描画側の倍率(CVar r.Shadow.DistanceScale)で、ここには入れない。
+	*/
+	struct DirectionalLightShadowSettings final
+	{
+		float distance{ 60.0f };             // 近景の影(カスケード)が届く距離(カメラから m)
+		float farDistance{ 1500.0f };        // 遠景の影の受光範囲(カメラ中心の半径 m)
+		float farReceiverHeight{ 300.0f };   // 遠景の影で、地形より高い受光面のために取る高さの余白(m)
+		float farCasterReach{ 8000.0f };     // 遠景の影を落とす地形を太陽の側へ探しに行く距離の上限(m)
+	};
+
+	/** 保持レコード = GPU レコード + castShadows・影の範囲(CPU メタ。GPU レコードは詰め直し時のみ使う)。 */
 	struct DirectionalLightEntry final
 	{
 		GpuDirectionalLight record{};
 		bool castShadows{ true };
+		DirectionalLightShadowSettings shadow{};
 	};
 
 	/** DirectionalLightFeature 内の 1 ライトを指す安定ハンドル(index+version)。取得側(WorldRenderBinding)が保持する。 */
@@ -37,10 +50,12 @@ namespace zen
 		DirectionalLightFeature& operator=(const DirectionalLightFeature&) = delete;
 
 		/** ライトを登録し、以後の更新/解除に使う安定ハンドルを返す。 */
-		[[nodiscard]] DirectionalLightHandle AcquireLight(const GpuDirectionalLight& record, bool castShadows);
+		[[nodiscard]] DirectionalLightHandle AcquireLight(const GpuDirectionalLight& record, bool castShadows,
+			const DirectionalLightShadowSettings& shadow = {});
 
-		/** レコード全体を更新する(色/強度/向き + castShadows)。無効ハンドルは no-op。 */
-		void UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows);
+		/** レコード全体を更新する(色/強度/向き + castShadows + 影の範囲)。無効ハンドルは no-op。 */
+		void UpdateLight(DirectionalLightHandle handle, const GpuDirectionalLight& record, bool castShadows,
+			const DirectionalLightShadowSettings& shadow = {});
 
 		/** ライトを外す。無効/解放済みハンドルは no-op(冪等)。 */
 		void ReleaseLight(DirectionalLightHandle handle);
@@ -50,7 +65,8 @@ namespace zen
 		* Set = その ID のライトを、無ければ作り、あれば置き換える。Remove = 外す(無い ID・世代違いは何もしない)。
 		* ID → ハンドルの表はこの Feature が持つ。ハンドルの入口(AcquireLight …)は、描画側の内部とテストの物。
 		*/
-		void Set(DirectionalLightObjectId id, const GpuDirectionalLight& record, bool castShadows);
+		void Set(DirectionalLightObjectId id, const GpuDirectionalLight& record, bool castShadows,
+			const DirectionalLightShadowSettings& shadow);
 		void Remove(DirectionalLightObjectId id);
 		/** コマンドで作られて生きている描画物の数(テスト・診断用)。 */
 		[[nodiscard]] size_t ObjectCount() const noexcept { return _objects.Count(); }
@@ -67,6 +83,9 @@ namespace zen
 
 		/** 先頭ライト(太陽)が影を落とすか。ライト無しは false。CSM は先頭 DirectionalLight のみ対応。 */
 		[[nodiscard]] bool FirstLightCastsShadows() const;
+
+		/** 先頭ライト(太陽)の影の範囲。ライト無しは既定値。 */
+		[[nodiscard]] DirectionalLightShadowSettings FirstLightShadowSettings() const;
 
 	private:
 		void Flush(); // 保持レコード → 連続配列 → GPU upload(変更時のみ呼ばれる)

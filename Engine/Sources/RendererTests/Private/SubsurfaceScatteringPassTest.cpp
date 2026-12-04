@@ -467,7 +467,7 @@ namespace zen::test
 		[[nodiscard]] std::vector<SubsurfaceProfileGpu> MakeTable()
 		{
 			std::vector<SubsurfaceProfileGpu> table(SubsurfaceProfileTable::kCapacity);
-			table[0] = SubsurfaceScatteringPass::CurrentProfileGpu();
+			table[0] = SubsurfaceScatteringPass::DefaultProfileGpu();
 			table[3] = table[0];
 			for (uint32_t c{ 0 }; c < 3; ++c)
 			{

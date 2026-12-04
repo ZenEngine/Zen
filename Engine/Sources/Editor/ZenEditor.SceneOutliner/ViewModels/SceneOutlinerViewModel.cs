@@ -273,7 +273,11 @@ namespace ZenEditor.SceneOutliner.ViewModels
                         break;
 
                     case SceneChangeKind.ComponentChanged:
-                        break; // エンティティツリーには影響しない(コンポーネント階層パネルが更新する)。
+                        if (_entityNodes.TryGetValue(change.Entity, out EntityTreeItemViewModel? componentNode))
+                        {
+                            componentNode.RefreshIcon();
+                        }
+                        break;
 
                     case SceneChangeKind.VisibilityChanged:
                         // 永続フラグの変更(Details / Undo)。子孫の合成値も変わるのでサブツリーを再通知する。

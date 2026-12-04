@@ -41,7 +41,7 @@ namespace ZenEditor.Material.Model.Nodes
             SpecularScale = AddInput("Specular Scale", MaterialValueType.Float1, 1.0f);
             ScatterIntensity = AddInput("Scatter Intensity", MaterialValueType.Float1, 1.0f);
             // ---- Shading Model = Subsurface 専用ピン(2026-09-04 追加・末尾)。**追加**厚み: 0 = シャドウマップ
-            //      由来の幾何厚みだけで透過(既定)/ 1 = r.SSS.ThicknessCm ぶん厚く扱う(透過を抑える)。
+            //      由来の幾何厚みだけで透過(既定)/ 1 = プロファイルの Thickness Scale ぶん厚く扱う(透過を抑える)。
             //      lower は Subsurface のときだけ = Default の生成ソースはバイト同一(SourceHash/PSO 不変)。 ----
             SubsurfaceThickness = AddInput("Subsurface Thickness", MaterialValueType.Float1, 0.0f);
             // ---- Shading Model = Foliage 専用ピン(2026-09-06 追加・末尾)。葉の透過量 0..1(背面光がどれだけ抜けるか)。

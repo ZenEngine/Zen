@@ -1,5 +1,6 @@
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Containers/Span.h>
+#include <ZnCore/Hal/PlatformMisc.h>
 
 namespace zen
 {
@@ -93,6 +94,35 @@ namespace zen
 			arguments.Emplace(AsUtf8(argv[index]));
 		}
 		return Parse(zen::Span<const StringView>{ arguments.GetData(), arguments.size() });
+	}
+
+	bool CommandLine::ParseProcess(const int32_t argc, const char* const* const argv)
+	{
+		// OS が引数を UTF-8 で列挙できるならそれを使う(Windows)。できない OS は argv を解析する。
+		TArray<String> arguments{};
+		const bool enumerated{ PlatformMisc::EnumerateCommandLineArguments(
+			[](void* const context, const std::u8string_view argument)
+			{
+				static_cast<TArray<String>*>(context)->Emplace(StringView{ argument.data(), argument.size() });
+			},
+			&arguments) };
+		if (!enumerated)
+		{
+			if (argv == nullptr)
+			{
+				Reset();
+				_error = u8"Failed to read the process command line.";
+				return false;
+			}
+			return Parse(argc, argv);
+		}
+
+		TArray<StringView> argumentViews{};
+		for (const String& argument : arguments)
+		{
+			argumentViews.Emplace(argument);
+		}
+		return Parse(zen::Span<const StringView>{ argumentViews.GetData(), argumentViews.size() });
 	}
 
 	void CommandLine::Reset()

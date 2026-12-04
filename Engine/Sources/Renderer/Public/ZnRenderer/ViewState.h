@@ -153,7 +153,7 @@ namespace zen
 			InFlightSlot inFlight[rhi::MaxFramesInFlight]{};
 			/**
 			* bit = MeshHandle の index(MeshHandle::toIndex)。立っている = メッシュレットの経路に載っていて、視錐台・LOD・遮蔽の
-			* カリングの後に 1 クラスタも描かれなかった。空 = 情報なし(全部見えている扱い)。
+			* 箱が今フレームの Hi-Z に隠れていた。空 = 情報なし(全部見えている扱い)。
 			*/
 			std::vector<uint64_t> occludedByInstanceIndex{};
 			uint64_t resolvedFrame{ 0 }; // 最後に展開したフレーム

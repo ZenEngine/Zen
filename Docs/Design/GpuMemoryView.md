@@ -60,7 +60,7 @@ Renderer                      BuildGpuMemoryDumpJson(バックエンドに依ら
 | `transient` | `heaps[]`(`index`・`sizeBytes`・`peakUsedBytes`・`liveAllocations`・`idleFrames`)・`textures[]`(直近に終わったフレームの取得 1 回 = 1 件。`name`・`heapIndex`・`offsetBytes`・`sizeBytes`。重なるので合計 = 論理サイズ)・`placedTextureCache[]`(Placed テクスチャの見出しのキャッシュ。同じ場所・同じ desc なら別の論理リソースでも 1 件を共有し、未使用でも `framesUntilEviction` まで残る。`framesSinceUse` 付き。論理サイズの集計には使わない)・`buffers[]`・`framesUntilHeapRelease`・`framesUntilEviction` |
 | `streaming` | テクスチャのストリーミング(`committedBytes`・`residentBytes`・`tileHeapBytes` …)。設定の今の値: `enabled`(false = 全 mip を求める)・`poolLimitBytes`(`r.Streaming.PoolSizeMB`。既定 1000 MB。0 = 上限なし = OS の VRAM 予算にだけ従う)・`budgetLimitedTextures` / `cachedBytes`(目標より細かく常駐している量。`keepCachedMips` が true ならキャッシュ、false なら追い出し待ち)・`keepCachedMips`・`budgetShortfallBytes`(上限に収めるために目標を粗くした数と、それで諦めた量。`VideoMemoryBudget.md` §8.2)・`forceTopMip`(-1 = 無効)。収束の指標(3 つとも 0 = 落ち着いている): `unsettledTextures`・`pendingTails`・`inFlightMips` |
 | `streaming.textures[]` | ストリーミング中のテクスチャ 1 枚ずつ(今置いている量の大きい順・全件)。`name`・`width`・`height`・`mips`・`format`・`fullBytes`(全 mip を置いた場合)・`residentBytes`(今マップしているタイル。mip tail と転送中を含む)・`residentMip`(常駐している最も細かい mip)・`tailMip`(これ以上は常に常駐)・`demanded`(直近の見積もりで要求があったか)・`wantedMip`(要求の最も細かい mip。`tailMip` で頭打ち。`demanded` = false なら `tailMip`)・`wantedBytes`(`wantedMip` までだけ置いた場合)・`targetMip` / `targetBytes`(直近の決定の目標と、そこまでだけ置いた場合)・`requiredMip`(受け入れ済みの常駐要求が守る最も細かい mip。**要求があるときだけ欄がある**)・`assetId`(資産の identity。資産由来でなければ空文字列) |
-| `streaming.textures[].requester` | `r.Streaming.TrackRequesters 1` のときだけ。そのテクスチャへ一番細かい要求を出したインスタンスと見積もりの入力: `meshAssetId`・`view`(`capture.views` の番号)・`subMesh`・`materialSlot`・`worldX/Y/Z`(箱の中心)・`boxSizeX/Y/Z`(ローカルの箱)・`maxScale`・`distance`(箱までの距離)・`uvDensity`(使った密度。0 = 不明)・`uvSetMask`(マテリアルが読む UV。1 = UV0・2 = UV1・4 = メッシュの UV でない)・`subMeshBox`(サブメッシュの箱で測ったか)・`pixelsPerUvUnit`・`inFrustum`・`requestCount`(要求を出したインスタンス × サブメッシュの数)・`inFrustumCount`(そのうち視錐台に掛かる数)。「なぜこの mip を要求しているか」を追うための欄(見積もりをもう 1 回逐次で回すので、調べるときだけ有効にする) |
+| `streaming.textures[].requester` | `r.Streaming.TrackRequesters 1` のときだけ。そのテクスチャへ一番細かい要求を出したインスタンスと見積もりの入力: `meshAssetId`・`view`(`capture.views` の番号)・`subMesh`・`materialSlot`・`worldX/Y/Z`(箱の中心)・`boxSizeX/Y/Z`(ローカルの箱)・`maxScale`・`distance`(箱までの距離)・`uvDensity`(使った密度。0 = 不明)・`uvSetMask`(マテリアルが読む UV。1 = UV0・2 = UV1・4 = メッシュの UV でない)・`uvScale`(マテリアルが UV に掛けている倍率。要求の値はこれで割ってある)・`subMeshBox`(サブメッシュの箱で測ったか)・`pixelsPerUvUnit`・`inFrustum`・`occluded`(箱が Hi-Z に隠れている)・`requestCount`(要求を出したインスタンス × サブメッシュの数)・`inFrustumCount`(そのうち視錐台に掛かる数)。「なぜこの mip を要求しているか」を追うための欄(見積もりをもう 1 回逐次で回すので、調べるときだけ有効にする) |
 
 - 量の読み方: `residentBytes − targetBytes` が正 = 追い出し待ち(待てば落ちる。収束していれば 0)、負 = 読み込み待ち。
   `targetBytes − wantedBytes` = 見積もりより多く持たせている分(常駐要求・ストリーミング無効・ForceTopMip)。落とすには要求側を変える。
@@ -68,7 +68,7 @@ Renderer                      BuildGpuMemoryDumpJson(バックエンドに依ら
   表記(.NET の Guid)とは**並びが違う**。資産ファイル(`.znasset`)のヘッダは 0x10 に下位・0x18 に上位(リトルエンディアン)。
   名前(`Texture <GUID>`)は表示用で、読み手は名前を解析しない。
 - `capture.views[]` は、その一覧の `wantedMip` を決めた見積もりと同じ世代(直近の決定の前のフレームに渡されたビュー)。見積もりは
-  出力解像度の高さ・投影の倍率・距離だけを使い、視錐台・遮蔽は見ない。エディタではプレビューやサムネイルのビューも載る。
+  出力解像度の高さ・投影の倍率・距離を使う。視錐台の外・遮蔽されているインスタンスは 1 段粗く要求する(`VideoMemoryBudget.md` §8.5)。エディタではプレビューやサムネイルのビューも載る。
 - `capture.changedCVars[]` は「設定された」CVar で、値が既定と同じでも載る(既定値との比較はしていない)。集めるのは要求の時点
   (ゲームスレッド)。sim と描画を重ねるモードで CVar の書き込みが繰り延べ中だったら `cvarWritesDeferred` = true(一覧が描いたフレームと
   ずれうる)。要求は排他して描画側へ渡す(`RenderSystem::RequestGpuMemoryDump` → `EndRenderFrame`)。

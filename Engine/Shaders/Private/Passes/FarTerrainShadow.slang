@@ -1,5 +1,5 @@
 // 遠景影(Docs/Design/DistantShadows.md): 地形の高さ場を太陽方向の正射影で描く depth-only パス。
-// 近景 CSM(ShadowDepth.slang)の外側 = r.Shadow.Distance 以遠を 1 枚で受ける。
+// 近景 CSM(ShadowDepth.slang)の外側 = 太陽のライトの影の距離より遠くを 1 枚で受ける。
 //
 // - meshlet インスタンス・頂点 VB・ジオモーフを経由しない。ノードの R16 高さテクスチャ(全ノード常駐)を VS が直接読み、
 //   粗い格子(quadsPerSide² quad × 6 頂点、index buffer なし)をノードごとに Draw する。影のキャスタなので表示形状との

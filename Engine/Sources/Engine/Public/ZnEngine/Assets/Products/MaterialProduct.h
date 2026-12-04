@@ -115,6 +115,22 @@ namespace zen
 		*/
 		ZNPROPERTY()
 		uint8_t uvSetMask{ 0 };
+
+		/**
+		* このテクスチャを読む UV に掛かっている倍率(タイリング。メッシュの UV の 1 単位の中でテクスチャが何回繰り返すか)の定数の部分。
+		* マテリアルのコンパイラが UV の式(TexCoord × 定数 / パラメータ)から求める。分からない式は 1。同じテクスチャを複数の倍率で
+		* 読むときは一番小さい倍率(= 一番大きく写る読み方)。テクスチャストリーミングの見積もりが、メッシュの UV 密度にこれを掛ける
+		* (4 倍にタイリングしたテクスチャは画面上で 1/4 の大きさに写る = 2 段粗い mip で足りる)。
+		*/
+		ZNPROPERTY()
+		float uvScale{ 1.0f };
+
+		/**
+		* 倍率に掛かるスカラのパラメータ 1 つの、パラメータブロックの中の位置(float。0xFFFFFFFF = 無い)。実効の倍率 =
+		* uvScale × |ブロックのその値|。インスタンスが値を上書きしても、焼いたブロックから読むので追従する。
+		*/
+		ZNPROPERTY()
+		uint32_t uvScaleParamOffset{ 0xFFFFFFFFu };
 	};
 
 	/** MaterialProductTexture::uvSetMask のビット(wire)。C# の MaterialTextureUvSet と一致させる。 */

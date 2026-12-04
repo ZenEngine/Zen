@@ -1,6 +1,8 @@
 // トーンマップのパスが掛けるカラーグレーディング・ビネット・色収差(Docs/Design/ColorGrading.md)を実 GPU で確かめる。
 // グレードは CPU の参照(colorgrade::ApplyColorGradeReference → aces2::Apply → sRGB)と画素ごとに比べ、ビネットは隅だけ暗くなること、
 // 色収差は画面の外寄りの白い点で R が外へ・B が内へずれることを見る。既定の TonemapLook では出力が変わらないことも確かめる。
+// 演算子の選択(TonemapLook::tonemap)が効くことと、CVar r.Tonemap の強制がそれより優先することも確かめる。
+// Bloom の合成(FrameBloom)は、シーンを読んだ直後に lerp(scene, bloom, strength) で混ざることを CPU の参照と比べる。
 #include "Post/Aces2OutputTransform.h"
 #include "Post/TonemapPass.h"
 #include <ZnRenderer/PostProcess/ColorGradeMath.h>
@@ -99,8 +101,16 @@ namespace zen::test
 				}
 			}
 
+			/** Bloom の合成の入力(単色の半解像度テクスチャ)。strength 0 = 渡さない。 */
+			struct BloomInput final
+			{
+				Vector3f color{};
+				float strength{ 0.0f };
+			};
+
 			/** inputs(kWidth × height の Rec.709 リニア)を look でトーンマップし、sRGB 8bit の RGB(行優先)を返す。 */
-			[[nodiscard]] std::vector<int32_t> Run(const std::vector<Vector3f>& inputs, const uint32_t height, const TonemapLook& look)
+			[[nodiscard]] std::vector<int32_t> Run(const std::vector<Vector3f>& inputs, const uint32_t height, const TonemapLook& look,
+				const BloomInput& bloomInput = {})
 			{
 				rhi::TextureCreateDesc srcDesc{};
 				srcDesc.width = kWidth;
@@ -141,7 +151,30 @@ namespace zen::test
 					RenderGraph graph{ *_device, *_pool };
 					const RGTextureHandle rgHdr{ graph.ImportTexture(u8"TonemapLookTestHdr", hdr, _device->GetTextureDesc(hdr),
 						rhi::PipelineAccess::SrvPixel, rhi::PipelineAccess::SrvPixel) };
-					const RGTextureHandle ldr{ tonemap.AddPass(graph, rgHdr, kWidth, height, RGBufferHandle{}, 1.0f, 0.0f, nullptr, look) };
+					FrameBloom bloom{};
+					if (bloomInput.strength > 0.0f)
+					{
+						// Bloom のピラミッドの最上段の代わり: 半解像度の RGBA16F を単色でクリアする。
+						rhi::TextureDesc bloomDesc{};
+						bloomDesc.width = kWidth / 2;
+						bloomDesc.height = (std::max)(height / 2, 1u);
+						bloomDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
+						bloomDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
+						const RGTextureHandle bloomTexture{ graph.CreateTexture(u8"TonemapLookTestBloom", bloomDesc) };
+						struct ClearData { RGTextureHandle output{}; };
+						const ClearData& cleared{ graph.AddRasterPass<ClearData>(u8"TonemapLookTestBloomClear",
+							[&](RasterPassBuilder& builder, ClearData& data)
+							{
+								data.output = builder.UseColorTarget(graph.CreateRTV(bloomTexture), rhi::RenderTargetAction::Clear_Store,
+									LinearColor{ bloomInput.color.GetX(), bloomInput.color.GetY(), bloomInput.color.GetZ(), 1.0f });
+							},
+							[](const RenderGraphRegistry&, const ClearData&, rhi::CommandContext&)
+							{
+							}) };
+						bloom = FrameBloom{ cleared.output, bloomInput.strength };
+					}
+					const RGTextureHandle ldr{ tonemap.AddPass(graph, rgHdr, kWidth, height, RGBufferHandle{}, 1.0f, 0.0f, nullptr, look,
+						rhi::TextureFormat::B8G8R8A8_Unorm, OutputDitherSettings{}, bloom) };
 					struct ReadbackData { RGTextureSRV ldr{}; };
 					const RGBufferHandle readbackHandle{ graph.ImportBuffer(u8"TonemapLookTestReadback", readback,
 						rhi::BufferDesc{ .sizeInBytes = rowPitch * height, .usage = rhi::BufferUsage::CopyDst, .memory = rhi::MemoryAccess::Readback },
@@ -228,6 +261,63 @@ namespace zen::test
 				EXPECT_LE(std::abs(plain[i * 3 + c] - expected[c]), 2) << "px " << i << " ch " << c;
 			}
 		}
+	}
+
+	// 演算子は設定(TonemapLook::tonemap)から選ばれる: r.Tonemap 0(既定 = 設定に従う)で、設定を GT にした画は r.Tonemap 1 の強制と
+	// 同じ・既定の設定(ACES 2.0)の画とは違う。強制(r.Tonemap 2)は設定(GT)より優先する。
+	TEST_F(TonemapLookGpuTest, OperatorComesFromSettingsAndCVarForcesIt)
+	{
+		const std::vector<Vector3f> inputs{ Ramps(4) };
+		TonemapLook gtLook{};
+		gtLook.tonemap.tonemapOperator = TonemapOperator::Gt;
+
+		ASSERT_TRUE(_cvars.Set(u8"r.Tonemap", u8"0"));
+		const std::vector<int32_t> acesBySettings{ Run(inputs, 4, TonemapLook{}) };
+		const std::vector<int32_t> gtBySettings{ Run(inputs, 4, gtLook) };
+		ASSERT_TRUE(_cvars.Set(u8"r.Tonemap", u8"1"));
+		const std::vector<int32_t> gtForced{ Run(inputs, 4, TonemapLook{}) };
+		ASSERT_TRUE(_cvars.Set(u8"r.Tonemap", u8"2"));
+		const std::vector<int32_t> acesForcedOverGt{ Run(inputs, 4, gtLook) };
+
+		EXPECT_EQ(gtBySettings, gtForced) << "設定の GT と強制の GT が同じ画にならない";
+		EXPECT_EQ(acesForcedOverGt, acesBySettings) << "r.Tonemap 2 の強制が設定(GT)より優先していない";
+		uint32_t differing{ 0 };
+		for (size_t i{ 0 }; i < acesBySettings.size(); ++i)
+		{
+			differing += acesBySettings[i] != gtBySettings[i] ? 1u : 0u;
+		}
+		EXPECT_GT(differing, 100u) << "前提: GT と ACES 2.0 は違う画になる(同じなら演算子が切り替わっていない)";
+		// 既定(r.Tonemap 0 + 既定の設定)は ACES 2.0 の CPU 参照と一致する = 既定の画は変えていない。
+		for (uint32_t i{ 0 }; i < kWidth * 4; ++i)
+		{
+			const std::array<int32_t, 3> expected{ Expected(inputs[i]) };
+			for (uint32_t c{ 0 }; c < 3; ++c)
+			{
+				EXPECT_LE(std::abs(acesBySettings[i * 3 + c] - expected[c]), 2) << "px " << i << " ch " << c;
+			}
+		}
+	}
+
+	// Bloom の合成: シーンを読んだ直後(露出と演算子の前)に lerp(scene, bloom, strength) で混ざる。CPU の参照 = 混ぜた色を ACES 2.0 へ。
+	// 強さ 0(= 渡さない)の画とは違うことも見る(同じなら Bloom を読んでいない)。
+	TEST_F(TonemapLookGpuTest, BloomIsBlendedIntoSceneBeforeTonemap)
+	{
+		const std::vector<Vector3f> inputs{ Ramps(4) };
+		const BloomInput bloomInput{ Vector3f{ 1.0f, 0.5f, 0.25f }, 0.25f }; // half で正確に表せる値
+		const std::vector<int32_t> plain{ Run(inputs, 4, TonemapLook{}) };
+		const std::vector<int32_t> withBloom{ Run(inputs, 4, TonemapLook{}, bloomInput) };
+		uint32_t differing{ 0 };
+		for (uint32_t i{ 0 }; i < kWidth * 4; ++i)
+		{
+			const Vector3f mixed{ inputs[i] + (bloomInput.color - inputs[i]) * bloomInput.strength };
+			const std::array<int32_t, 3> expected{ Expected(mixed) };
+			for (uint32_t c{ 0 }; c < 3; ++c)
+			{
+				EXPECT_LE(std::abs(withBloom[i * 3 + c] - expected[c]), 2) << "px " << i << " ch " << c;
+				differing += withBloom[i * 3 + c] != plain[i * 3 + c] ? 1u : 0u;
+			}
+		}
+		EXPECT_GT(differing, 100u) << "Bloom を渡した画と渡さない画が同じ = 合成されていない";
 	}
 
 	// グレード(ホワイトバランス + 4 本のホイール + コントラスト・彩度・色相)を CPU の参照と画素ごとに比べる。

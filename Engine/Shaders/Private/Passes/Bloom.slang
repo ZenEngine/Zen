@@ -2,19 +2,20 @@
 // D3D12_Research(MIT, Simon Coenen)の Bloom.hlsl を Slang へ移植。
 //  - ダウンサンプル: 13 タップ(部分平均 4 点 ×5 組の重み付き)。初段のみ Karis average で火の粉を抑制
 //  - アップサンプル: 3×3 テントで 1 段下の結果を持ち上げ、lerp(current, tent, radius) で蓄積
-//  - 合成: しきい値なしの低強度 lerp(scene, bloom, strength)(エネルギー自然なモダン形)
+//  - 合成: しきい値なしの低強度 lerp(scene, bloom, strength)(エネルギー自然なモダン形)。合成はここではなく
+//    トーンマップのパス(Tonemap.slang の ApplyBloom)がシーンを読むときに行う
 // ピラミッドはミップ毎に独立テクスチャ(RenderGraph の whole-resource 追跡と整合させるため)。
 import ZnShaders.Core.Color; // Luminance(リニア Rec.709。Karis 重みに使う。ガンマ空間 Rec.601 luma は不可)
 
 struct BloomPassConstants
 {
-    uint sourceIndex;    // down: 前段(初段は scene)/ up: 現段の down / composite: scene
-    uint sourceBIndex;   // up: 1 段下のアップ結果 / composite: bloom 最上段(他は未使用)
+    uint sourceIndex;    // down: 前段(初段は scene)/ up: 現段の down
+    uint sourceBIndex;   // up: 1 段下のアップ結果(down は未使用)
     uint targetUavIndex; // 出力(RGBA16F)
     uint karisAverage;   // down 初段のみ 1(輝度逆数重みで火の粉を潰す)
 
     float2 targetInvSize; // 1/出力解像度
-    float radiusStrength; // up: radius(オクターブ減衰)/ composite: strength
+    float radiusStrength; // up: radius(オクターブ減衰)
     float pad0;
     uint2 targetSize;     // 出力解像度(8 の倍数でないサイズの範囲外スレッドを早期 return)
     uint2 pad12;
@@ -104,22 +105,3 @@ void CsBloomUpsample(uint3 dispatchThreadId : SV_DispatchThreadID)
     target[dispatchThreadId.xy] = float4(lerp(currentColor, outColor, gBloom.radiusStrength), 1.0);
 }
 
-// 合成: scene(フル解像度)へ bloom 最上段(半解像度)を低強度で混ぜる。しきい値なし。
-[numthreads(8, 8, 1)]
-[shader("compute")]
-void CsBloomComposite(uint3 dispatchThreadId : SV_DispatchThreadID)
-{
-    if (any(dispatchThreadId.xy >= gBloom.targetSize)) { return; } // 範囲外スレッド(非8倍数解像度)
-    const float2 uv = (float2(dispatchThreadId.xy) + 0.5) * gBloom.targetInvSize;
-    DescriptorHandle<Texture2D<float4>> sceneHandle = (DescriptorHandle<Texture2D<float4>>)gBloom.sourceIndex;
-    Texture2D<float4> scene = sceneHandle;
-    DescriptorHandle<Texture2D<float4>> bloomHandle = (DescriptorHandle<Texture2D<float4>>)gBloom.sourceBIndex;
-    Texture2D<float4> bloom = bloomHandle;
-    DescriptorHandle<RWTexture2D<float4>> targetHandle = (DescriptorHandle<RWTexture2D<float4>>)gBloom.targetUavIndex;
-    RWTexture2D<float4> target = targetHandle;
-
-    const float4 sceneColor = scene.SampleLevel(gBloomPointClamp, uv, 0);
-    const float3 bloomColor = bloom.SampleLevel(gBloomLinearClamp, uv, 0).xyz;
-    target[dispatchThreadId.xy] = float4(
-        lerp(sceneColor.xyz, bloomColor, gBloom.radiusStrength), sceneColor.a); // α(luma 等)は素通し
-}

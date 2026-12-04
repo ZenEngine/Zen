@@ -36,6 +36,12 @@ namespace zen
 
 		[[nodiscard]] bool Parse(zen::Span<const StringView> arguments);
 		[[nodiscard]] bool Parse(int argc, const char* const* argv, bool skipExecutable = true);
+		/**
+		 * プロセスの起動引数を解析する(exe 名は除く)。exe の入口(Zen-Entry・テスト exe の main)が 1 回呼ぶ。
+		 * Windows は OS から UTF-16 の引数を取り直す(main の argv は ANSI で、日本語のパスが壊れるため)。argc / argv は見ない。
+		 * ほかの OS は argc / argv をそのまま解析する。
+		 */
+		[[nodiscard]] bool ParseProcess(int32_t argc, const char* const* argv);
 		void Reset();
 
 		[[nodiscard]] bool HasOption(StringView name) const;

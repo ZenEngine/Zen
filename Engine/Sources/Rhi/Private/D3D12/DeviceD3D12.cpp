@@ -3744,7 +3744,7 @@ namespace zen::rhi
 		*/
 		[[nodiscard]] bool IsGpuRequired() noexcept
 		{
-			return PlatformMisc::FindCommandLineOption(L"--require-gpu", nullptr, 0);
+			return PlatformMisc::FindCommandLineOption(L"--require-gpu", nullptr, 0); // presubmit-allow(cpp-no-raw-command-line): exe の入口が引数の解析を呼び忘れても効かせる(呼び忘れで黙って SKIP に戻さない)
 		}
 	}
 

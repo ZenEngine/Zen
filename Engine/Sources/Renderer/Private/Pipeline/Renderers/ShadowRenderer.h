@@ -31,7 +31,7 @@ namespace zen
 	private:
 		rhi::Device& _device;
 		std::unique_ptr<FarTerrainShadowRenderer> _farShadowRenderer; // 遠景影(地形カスケード。r.Shadow.Far)
-		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow / r.Shadow.Distance。太陽=先頭 DirectionalLight)
+		std::unique_ptr<CascadedShadowRenderer> _shadowRenderer; // CSM+SDSM(r.Shadow。距離は太陽のライトが持つ。太陽=先頭 DirectionalLight)
 		std::unique_ptr<LocalShadowRenderer> _localShadowRenderer; // スポット/ポイントのシャドウ
 		std::unique_ptr<MeshletShadowPass> _meshletShadowPass;     // メッシュレットシャドウラスタ(r.Shadow.Meshlet)
 	};

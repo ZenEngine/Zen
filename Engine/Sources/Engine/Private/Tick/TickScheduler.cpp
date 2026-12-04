@@ -53,11 +53,11 @@ namespace zen
 
 	void TickFunction::SetEnabled(bool enabled) noexcept
 	{
-		// 登録中はゲームスレッド(スケジューラ生成スレッド)のみ。worker から握られると
+		// 登録中はゲームスレッド(スケジューラ生成スレッド)のみ、かつ並列 tick の区間の外。並列 tick の中から握られると
 		// スロット走査中の一貫性が保証できないため、契約違反は no-op(assert で検出)。
-		ZEN_ASSERT_MSG(_scheduler == nullptr || _scheduler->IsOwnerThread(),
-			u8"SetEnabled はゲームスレッドから呼ぶこと");
-		if (_scheduler != nullptr && !_scheduler->IsOwnerThread())
+		ZEN_ASSERT_MSG(_scheduler == nullptr || _scheduler->IsMutationAllowed(),
+			u8"SetEnabled はゲームスレッドから、並列 tick の外で呼ぶこと");
+		if (_scheduler != nullptr && !_scheduler->IsMutationAllowed())
 		{
 			return;
 		}
@@ -87,10 +87,10 @@ namespace zen
 
 	void TickScheduler::Register(TickFunction& fn)
 	{
-		ZEN_ASSERT_MSG(IsOwnerThread(), u8"Register はゲームスレッドから呼ぶこと");
+		ZEN_ASSERT_MSG(IsMutationAllowed(), u8"Register はゲームスレッドから、並列 tick の外で呼ぶこと");
 		ZEN_ASSERT_MSG(fn._scheduler == nullptr, u8"TickFunction の二重登録");
 		ZEN_ASSERT_MSG(fn._callback.IsBound(), u8"callback 未束縛の TickFunction は登録できない");
-		if (!IsOwnerThread() || fn._scheduler != nullptr || !fn._callback.IsBound())
+		if (!IsMutationAllowed() || fn._scheduler != nullptr || !fn._callback.IsBound())
 		{
 			return; // 契約違反時も状態を壊さない
 		}
@@ -114,11 +114,11 @@ namespace zen
 		{
 			return; // 未登録(冪等)
 		}
-		ZEN_ASSERT_MSG(IsOwnerThread(), u8"Unregister はゲームスレッドから呼ぶこと");
+		ZEN_ASSERT_MSG(IsMutationAllowed(), u8"Unregister はゲームスレッドから、並列 tick の外で呼ぶこと");
 		ZEN_ASSERT_MSG(fn._scheduler == this, u8"別の TickScheduler に登録された TickFunction を解除しようとした");
-		if (!IsOwnerThread())
+		if (!IsMutationAllowed())
 		{
-			return; // 契約違反時も状態を壊さない(worker からの解除はスロット走査と競合するため不可)
+			return; // 契約違反時も状態を壊さない(並列 tick の中からの解除はスロット走査と競合するため不可)
 		}
 
 		fn._scheduler = nullptr;
@@ -166,6 +166,9 @@ namespace zen
 		// sequential はこの後に実行される=concurrent の結果を安全に読める。
 		if (parallel)
 		{
+			// 並列 tick は worker のほか、下の Wait で待つこのスレッドが引き取って実行することもある。
+			// どちらで走っても、区間の中からの Register / Unregister / SetEnabled は契約違反(印で検出する)。
+			_concurrentPhase.store(true, std::memory_order::release);
 			TaskGroup taskGroup{ *_taskSystem };
 			for (TickFunction* fn : slots)
 			{
@@ -183,6 +186,7 @@ namespace zen
 					});
 			}
 			taskGroup.Wait();
+			_concurrentPhase.store(false, std::memory_order::release);
 		}
 
 		// ---- 2) sequential tick を {priority, 登録順} で実行。 ----

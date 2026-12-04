@@ -1359,7 +1359,7 @@ namespace ZenEditor.Tests
             uint texCount = BitConverter.ToUInt32(payload, root + 24);
             for (uint i = 0; i < texCount; ++i)
             {
-                int element = (int)(texOffset + i * 56);
+                int element = (int)(texOffset + i * 64);
                 cooked.Textures.Add(new ParsedTexture
                 {
                     Offset = BitConverter.ToUInt32(payload, element),

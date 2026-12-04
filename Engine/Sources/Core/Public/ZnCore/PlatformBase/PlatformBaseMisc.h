@@ -51,6 +51,14 @@ namespace zen::detail
 			return false;
 		}
 
+		// Generic platforms do not enumerate the process arguments here (CommandLine::ParseProcess falls back to argv).
+		using CommandLineArgumentVisitor = void (*)(void* context, std::u8string_view argument);
+		[[nodiscard]] static bool EnumerateCommandLineArguments([[maybe_unused]] CommandLineArgumentVisitor visitor,
+			[[maybe_unused]] void* context)
+		{
+			return false;
+		}
+
 		// Stable diagnostic id for the calling thread. Generic platforms use a hashed std::thread::id.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept
 		{

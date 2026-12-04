@@ -120,19 +120,25 @@ namespace zen
 				}
 				else
 				{
+					const DirectionalLightComponent* directional{ Cast<DirectionalLightComponent>(&component) };
 					GpuDirectionalLight record{};
 					record.color[0] = color.GetR();
 					record.color[1] = color.GetG();
 					record.color[2] = color.GetB();
 					record.intensity = intensity;
 					// 光源円盤の角半径(度 → rad。[0°, 10°]。0 = 点方向)。
-					record.angularRadius = Math::DegreesToRadians(std::clamp(
-						Cast<DirectionalLightComponent>(&component)->GetAngularRadiusDegrees(), 0.0f, 10.0f));
+					record.angularRadius = Math::DegreesToRadians(std::clamp(directional->GetAngularRadiusDegrees(), 0.0f, 10.0f));
+					// 影の範囲(場面の値。負は 0 に丸める)。
+					DirectionalLightShadowSettings shadow{};
+					shadow.distance = (std::max)(0.0f, directional->GetShadowDistance());
+					shadow.farDistance = (std::max)(0.0f, directional->GetFarShadowDistance());
+					shadow.farReceiverHeight = (std::max)(0.0f, directional->GetFarShadowReceiverHeight());
+					shadow.farCasterReach = (std::max)(0.0f, directional->GetFarShadowCasterReach());
 					// 進行方向 = 回転 × forward(-Z)。シェーダは normalize(-direction) を Ldir に使う。
 					const Vector3f direction{ state.rotation.RotateVector(Vector3f{ 0.0f, 0.0f, -1.0f }) };
 					std::memcpy(record.direction, &direction, sizeof(record.direction));
 					_context.commands.Push<u8"DirectionalLight.Set">(&DirectionalLightFeature::Set,
-						DirectionalLightObjectId{ binding.index, binding.generation }, record, castShadows);
+						DirectionalLightObjectId{ binding.index, binding.generation }, record, castShadows, shadow);
 				}
 
 				return ComponentSyncResult::Tracked;

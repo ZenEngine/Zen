@@ -230,7 +230,8 @@ float SumAmbientDensity(VolumetricCloudsConstants c, CloudTextures t, float3 pos
 // GPU Pro 7 4.5.3 の本文(サンプル数は資料ごとに違う: [2015 p85〜p86] は円錐 5 + 遠い 1、[2017 p95] は円錐 5、GPU Pro 7 と 2017 年のコードは 7 回のループ): 太陽へ向かう円錐の中で 6 回、その先(円錐の長さの 3 倍の位置)で 1 回、密度を読んで**そのまま足す**。
 // 式の d はこの和で、消散係数も距離も倍率も掛からない(7 点すべてが最も濃くても 7 を超えない。倍率 2 / 5 を撮り比べ、5 は房の谷が暗くなりすぎ、2 は 1 と差が小さい)。Forbidden West の式が使う光学的深さ(密度 × 消散係数 × 距離。
 // 厚い雲で数十)を d に入れると、減衰が効きすぎて雲の陰が黒になる([2017 p78〜p82] の夕方の絵の陰は黒くない)。
-// 読む mip は 1 段粗く(GPU Pro 7: mip_level + 1)、視線上の不透明度が 0.3 を超えたらさらに 1 段粗く(同: 高周波ノイズを省いた密度にも切り替える = PreviousLightSampleDensity)。
+// 読む mip は 1 段粗く(GPU Pro 7: どちらの分岐も mip_level + 1)。視線上の不透明度が 0.3 を超えたら、高周波ノイズを省いた密度に切り替える(同。PreviousLightSampleDensity)。
+// 以前は 0.3 を超えたあとの mip をさらに 1 段粗くしていた(資料に無い。絵の差は平均 0.2 / 255)。
 // 資料と違う所: 円錐の長さは資料に無いので lightMarchKm を使う。円錐の広がり(サンプルごとの乱数のずらし)は入れていない(直線上に並べる)。
 // 遠い雲の影は、3 倍の位置の 1 点だけが受け持つ(Forbidden West の密度グリッドは使わない)。
 static const uint kPreviousLightConeSamples = 6u;
@@ -246,7 +247,7 @@ float PreviousLightSampleDensity(VolumetricCloudsConstants c, CloudTextures t, f
 float SumSunDensityPrevious(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
 {
     const float stepKm = c.lightMarchKm / float(kPreviousLightConeSamples);
-    const float lod = cheap ? 2.0 : 1.0;
+    const float lod = 1.0;
     float summed = 0.0;
     for (uint i = 0u; i < kPreviousLightConeSamples; ++i)
     {
@@ -261,15 +262,16 @@ float SumSunDensityPrevious(VolumetricCloudsConstants c, CloudTextures t, float3
 // 2017 年の講演のスライドのコード例(SampleCloudDensityAlongCone): 光の向きへ 1 歩ずつ 7 回(for i = 0..6)進み、そのつど密度を読んで足す。
 // 読む mip は i が 2 増えるごとに 1 段粗くする(mip_level + int(i × 0.5))。GPU Pro 7 の「遠い 1 点」はこのコードには無い。
 // 資料と違う所: 1 歩の長さは資料に無いので lightMarchKm / 7。円錐の広がり(p += cone_spread × noise_kernel[i] × i。乱数の単位ベクトルの表は資料で省かれている)は入れていない。
-// 視線上の不透明度が 0.3 を超えたらさらに 1 段粗くし、高周波ノイズを省いた密度を読む(GPU Pro 7 4.5.3。2017 年のコード例には無い)。
+// 視線上の不透明度が 0.3 を超えたら、高周波ノイズを省いた密度を読む(GPU Pro 7 4.5.3。2017 年のコード例には無い)。mip は変えない(GPU Pro 7 もどちらの分岐も同じ mip)。
 static const uint kPreviousLightConeSamples2017 = 7u;
 // vertical_probability の高さの範囲。[2017 p92] の値は 0.07〜0.14 で、ノートに「この勾配の範囲は、密度モデルの高さの勾配の定義しだい」とある。
 // 2017 年の勾配は雲底が高さ 0 から始まる([p28] の層雲の式 remap(h, 0, 0.1, 0, 1))。Zen の勾配([GDC 2022 p11] の図)は高さ 0.1 から始まるので、
 // 資料の範囲のままだと雲のある高さでは常に 1 になり、この項が働かない(雲底が頂と同じ明るさになる)。範囲を上へ動かす(幅 0.07 は資料のまま)。
-// 動かす量は撮り比べで決めた値(資料に無い): +0.1(勾配の雲底のずれだけ)は絵がほぼ変わらない(被覆で削ったあとの雲底は高さ 0.2〜0.3 にある)。
-// +0.15 で雲底が灰色・頂が白になり [2017 p91] に近い。+0.2 は雲の下半分が一様な暗い灰色になる。
-static const float kPreviousVerticalProbabilityLow = 0.22;
-static const float kPreviousVerticalProbabilityHigh = 0.29;
+// 動かす量は撮り比べで決めた値(資料に無い)。勾配の表を図の全体に合わせる前(雲底 0.1)の高さで: +0.1(勾配の雲底のずれだけ)は絵がほぼ変わらない
+// (被覆で削ったあとの雲底は高さ 0.2〜0.3 にある)。+0.15(0.22〜0.29)で雲底が灰色・頂が白になり [2017 p91] に近い。+0.2 は雲の下半分が一様な暗い灰色になる。
+// 勾配の表を図の全体に合わせたあと(NoiseGen.slang の kHeightGradient2017BottomStrip。雲が高さ 0.0714 + 0.9286 × h へ動いた)は、同じ写しで 0.276〜0.341。
+static const float kPreviousVerticalProbabilityLow = 0.276;
+static const float kPreviousVerticalProbabilityHigh = 0.341;
 static const float kPreviousInScatterStep = 1.0; // GetLightEnergy の step_size(下の EvaluateLightEnergy の説明)
 
 float SumSunDensityPrevious2017(VolumetricCloudsConstants c, CloudTextures t, float3 posKm, float distanceKm, bool cheap)
@@ -279,7 +281,7 @@ float SumSunDensityPrevious2017(VolumetricCloudsConstants c, CloudTextures t, fl
     for (uint i = 0u; i < kPreviousLightConeSamples2017; ++i)
     {
         const float tKm = stepKm * float(i + 1u);
-        const float lod = float(i / 2u) + (cheap ? 1.0 : 0.0);
+        const float lod = float(i / 2u);
         summed += PreviousLightSampleDensity(c, t, posKm + c.sunDirection * tKm, distanceKm + tKm, lod, cheap);
     }
     return summed;
@@ -464,10 +466,6 @@ float4 SampleAerialPerspective(VolumetricCloudsConstants c, float2 uv, float dep
     Texture3D<float4> lut = (DescriptorHandle<Texture3D<float4>>)c.aerialPerspectiveLutIndex;
     return weight * lut.SampleLevel(gSkyLinearClampSampler, float3(uv, w), 0);
 }
-
-// 2.5D cirrus のライティング(2022 p67: 4 ライトサンプル、同じライティング式)。上下どちらの経路でも同一。
-void CirrusLighting(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm, CloudNdf n, float cirrus,
-    float phasePrimary, float phaseSecondary, out float direct, out float ambient);
 
 // 2.5D cirrus 密度(2022 p65 verbatim)。
 float CirrusDensity(VolumetricCloudsConstants c, CloudTextures t, float2 posXyKm, float cirrusCoverage, float cirrusType)
@@ -690,10 +688,17 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
     // 戻す回数は Forbidden West の資料に無い([GDC 2022 p26] は「粗いサンプルが 0 でなくなったら細かいサンプルへ」まで)。
     // 前作の資料から補った値: GPU Pro 7「Real-Time Volumetric Cloudscapes」4.5.2「細かいサンプルが 6 回続けて 0 を返したら、雲の境界の探索へ戻る」。
     const uint kFineZeroRunLimit = 6u;
-    const uint maxIterations = hasLayer ? (uint(stepBudget) + 8u) : 0u;
+    // stepModel 1 = 2023 年の歩幅 [2023 p163]: 雲の中は adaptive_step_size = max(1.0, sqrt(distance_from_camera) × 0.08)(m。1 km 先で 2.5 m、10 km 先で 8 m)。
+    // 資料は雲の外を SDF の距離で進む。Zen に SDF は無いので、雲の外(dimensional profile が 0)は上の 2022 年の歩幅で進み、当たったら一歩戻って雲の中の歩幅に切り替える(粗 / 細ステップと同じ仕組み)。
+    // ステップ数は予算の数倍〜十数倍になる(上限 kAdaptiveMaxIterations。費用の確認用で、既定は 0)。
+    const bool adaptiveStep = c.stepModel > 0.5;
+    const uint kAdaptiveMaxIterations = 2048u;
+    const uint maxIterations = hasLayer ? (adaptiveStep ? kAdaptiveMaxIterations : uint(stepBudget) + 8u) : 0u;
     const float kCoarseScale = max(c.coarseStepScale, 1.0);
-    bool fine = kCoarseScale <= 1.0; // 1 なら常に細ステップ(切替なし)
+    const bool twoPhase = kCoarseScale > 1.0 || adaptiveStep;
+    bool fine = !twoPhase; // 切り替えなしなら常に細ステップ
     uint zeroRun = 0u;
+    float holdFineUntil = 0.0; // stepModel 1: 当たった粗いステップの終わり。ここを過ぎるまでは粗へ戻さない(雲の中の歩幅 × 6 回が粗いステップより短く、戻すと同じ所を往復する)
     float t = tStart;
     for (uint i = 0u; i < maxIterations; ++i)
     {
@@ -702,7 +707,8 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             break;
         }
         const float fineStepKm = max(0.003 + (0.06 * min(t, 16.384)) / 16.384, minStepKm);
-        const float stepKm = CloudMarchStepKm(fine ? fineStepKm : fineStepKm * kCoarseScale, tEnd - t);
+        const float insideStepKm = min(max(1.0, sqrt(max(t * 1000.0, 0.0)) * 0.08) * 0.001, fineStepKm);
+        const float stepKm = CloudMarchStepKm(adaptiveStep ? (fine ? insideStepKm : fineStepKm) : (fine ? fineStepKm : fineStepKm * kCoarseScale), tEnd - t);
         const float sampleT = min(t + stepKm * jitter, tEnd);
         const float3 posKm = origin + dir * sampleT;
 
@@ -711,7 +717,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
         CloudSample s = ProfileAtLod(c, tex, posKm, CloudNdfLodForStep(c, stepKm) * c.stepLodScale);
         if (s.dimensionalProfile <= kDimensionalProfileThreshold)
         {
-            if (fine && kCoarseScale > 1.0 && ++zeroRun >= kFineZeroRunLimit)
+            if (fine && twoPhase && ++zeroRun >= kFineZeroRunLimit && t >= holdFineUntil)
             {
                 fine = false;
             }
@@ -723,6 +729,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             // 粗ステップでヒット: 一歩戻って細ステップへ(境界を取りこぼさない)。
             fine = true;
             zeroRun = 0u;
+            holdFineUntil = adaptiveStep ? t + stepKm : 0.0;
             t = max(t - stepKm, tStart);
             continue;
         }
@@ -735,7 +742,7 @@ CloudRayMarchOutput PsCloudRayMarching(FullscreenVsOut input)
             const float density = SampleCloudDensity(c, tex.noiseTex, s, posKm, sampleT, mipBias);
             if (density <= 0.0)
             {
-                if (kCoarseScale > 1.0 && ++zeroRun >= kFineZeroRunLimit)
+                if (twoPhase && ++zeroRun >= kFineZeroRunLimit && t >= holdFineUntil)
                 {
                     fine = false;
                 }

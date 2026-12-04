@@ -53,7 +53,12 @@ namespace zen
 		* 「BeginFrame → 可視ウィンドウごとに DrawWindow → EndFrame」の順で毎フレーム呼ぶ。
 		* ブラケット外での DrawWindow は禁止(終了済みリソースプールでグラフを組む事故になる)。
 		*/
-		void BeginFrame();
+		/**
+		* windowsToDraw = このフレームに DrawWindow を呼ぶ窓(描く順)。窓を持たない viewport の撮影(サムネイル)を相乗りさせる窓を、
+		* ここから 1 つ選ぶ: オーバーレイ窓が描かれるならそれ、隠れている(エディタのタブの裏など)なら最初に描く窓。
+		* 空 = どの窓も描かない(このフレームは撮れない)。
+		*/
+		void BeginFrame(Span<UiWindow* const> windowsToDraw = {});
 		void DrawWindow(UiWindow* window);
 		void EndFrame();
 		/**
@@ -281,6 +286,7 @@ namespace zen
 		// エディタオーバーレイ(ImGui/console/GameUi/screenshot)を載せる窓。ImGui コンテキストは
 		// プロセスに 1 個という実制約の表現(最初に CreateViewport した窓=メイン)。
 		UiWindow* _overlayWindow{ nullptr };
+		const UiWindow* _windowlessCaptureHost{ nullptr }; // このフレームに、窓を持たない viewport の撮影を相乗りさせる窓(BeginFrame が選ぶ)
 		rhi::PipelineHandle _compositePipeline{}; // オフスクリーン→backbuffer の合成 PSO(遅延生成。B8G8R8A8)
 		rhi::PipelineHandle _compositePipeline10Bit{}; // 同 R10G10B10A2(SDR の 10 bit のバックバッファ。HdrOutput.md §11)
 		std::unique_ptr<DisplayCompositor> _displayCompositor{}; // HDR 表示の窓の合成と符号化(遅延生成)

@@ -1,5 +1,4 @@
 #include "MeshletInstanceVisibilityPass.h"
-#include "MeshletCullPass.h"
 #include "MeshletScene.h"
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/PsoCache.h>
@@ -19,14 +18,11 @@ namespace zen
 	namespace
 	{
 		CVarBool GCVarStreamingOcclusionHidden(u8"r.Streaming.OcclusionHidden", true,
-			u8"テクスチャストリーミングの見積もりで、視錐台の内側でも GPU のカリングで 1 クラスタも描かれなかったインスタンス(他の物に隠れている)を"
+			u8"テクスチャストリーミングの見積もりで、視錐台の内側でも箱(バウンディングボックス)が今フレームの Hi-Z に隠れているインスタンスを"
 			u8"視錐台の外と同じ扱いにする(r.Streaming.HiddenScale 倍 = 既定 1 段粗く要求)。判定は数フレーム遅れ。0 = 視錐台だけを見る。"
-			u8"要 r.VisBuffer 1(無ければ全部見えている扱い)");
+			u8"要 r.VisBuffer 1 と r.VisBuffer.Occlusion 1(無ければ全部見えている扱い)");
 
 		using VisibilityConstants = generated::targets::windows_dx12::gMeshletInstanceVisibilityCB;
-
-		// 結果が来ないフレームがこれだけ続いたら、展開済みのビットを捨てる(古い判定を使い続けない)。
-		constexpr uint64_t kStaleFrames{ 8 };
 	}
 
 	MeshletInstanceVisibilityPass::MeshletInstanceVisibilityPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -64,9 +60,9 @@ namespace zen
 					{
 						return; // 写した後に増えたスロット = まだ分からない(見えている扱い)
 					}
-					if ((words[word] & (1u << (gpuSlot & 31u))) != 0)
+					if ((words[word] & (1u << (gpuSlot & 31u))) == 0)
 					{
-						return; // 1 クラスタ以上描かれた
+						return; // 箱が隠れていない、または写した時点で判定していないスロット(空きだった = 今は新しいインスタンス)
 					}
 					const uint32_t index{ static_cast<uint32_t>(handleRaw & MeshHandle::kIndexMask) };
 					const size_t bitWord{ index >> 6 };
@@ -78,17 +74,13 @@ namespace zen
 				});
 			visibility.resolvedFrame = frameIndex;
 		}
-		else if (frameIndex > visibility.resolvedFrame + kStaleFrames)
-		{
-			visibility.occludedByInstanceIndex.clear();
-		}
 		slot.armed = false;
 	}
 
-	void MeshletInstanceVisibilityPass::AddPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletCullOutputs& cull,
+	void MeshletInstanceVisibilityPass::AddPasses(RenderGraph& graph, const MeshletScene& scene, const MeshletInstanceVisibilityInputs& inputs,
 		ViewState& state, const uint64_t frameIndex)
 	{
-		if (!GCVarStreamingOcclusionHidden.Get() || !cull.visibleList.IsValid() || !cull.counters.IsValid() || cull.capacity == 0)
+		if (!GCVarStreamingOcclusionHidden.Get() || !inputs.hzb.IsValid() || inputs.hzbMipCount == 0)
 		{
 			return;
 		}
@@ -124,11 +116,17 @@ namespace zen
 			.memory = rhi::MemoryAccess::GpuOnly }) };
 
 		VisibilityConstants base{};
-		base.visibleListSrv = 0xFFFFFFFFu;
-		base.countersSrv = 0xFFFFFFFFu;
+		std::memcpy(&base.viewProj, &inputs.viewProj, sizeof(base.viewProj));
+		base.instancesSrv = scene.InstancesSrv();
+		base.meshesSrv = scene.MeshesSrv();
+		base.hzbSrv = 0xFFFFFFFFu;
 		base.bitsUav = 0xFFFFFFFFu;
 		base.wordCount = wordCount;
-		base.visibleMeshletCapacity = cull.capacity;
+		base.instanceCount = scene.InstanceCount();
+		base.hzbWidth = inputs.hzbWidth;
+		base.hzbHeight = inputs.hzbHeight;
+		base.hzbMipCount = inputs.hzbMipCount;
+		base.probeFlags = inputs.probeFlags;
 
 		struct ClearData final
 		{
@@ -150,27 +148,23 @@ namespace zen
 
 		struct MarkData final
 		{
-			RGBufferReadAccess visibleList{};
-			RGBufferReadAccess counters{};
+			RGTextureSRV hzb{};
 			RGBufferWriteAccess bits{};
 		};
 		graph.AddComputePass<MarkData>(u8"MeshletInstanceVisibilityMark",
 			[&](ComputePassBuilder& builder, MarkData& data)
 			{
-				data.visibleList = builder.Read(cull.visibleList, rhi::PipelineAccess::SrvCompute);
-				data.counters = builder.Read(cull.counters, rhi::PipelineAccess::SrvCompute);
+				data.hzb = builder.Read(graph.CreateSRV(inputs.hzb));
 				data.bits = builder.ReadWrite(bits, rhi::PipelineAccess::UavCompute);
 			},
 			[device = &_device, pipeline = _markPipeline, base](const RenderGraphRegistry& registry, const MarkData& data, rhi::CommandContext& ctx)
 			{
 				VisibilityConstants constants{ base };
-				constants.visibleListSrv = registry.GetSrvIndex(data.visibleList);
-				constants.countersSrv = registry.GetSrvIndex(data.counters);
+				constants.hzbSrv = registry.GetSrvIndex(data.hzb);
 				constants.bitsUav = registry.GetUavIndex(data.bits);
 				ctx.SetPipeline(pipeline);
 				UploadPassConstants(*device, ctx, constants);
-				// 件数は GPU にしか無い(counters)。容量ぶん起動して、シェーダが件数で打ち切る。
-				DispatchTiled2D(ctx, (constants.visibleMeshletCapacity + 63u) / 64u);
+				DispatchTiled2D(ctx, (constants.instanceCount + 63u) / 64u);
 			});
 
 		struct CopyData final

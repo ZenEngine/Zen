@@ -5,14 +5,18 @@ namespace ZenManaged;
 
 // C++ 側 Scripting/Private/ScriptHost.cpp の ScriptNativeApi / ScriptManagedApi と
 // **レイアウト完全一致**(順序・型を変えたら両方直し、InteropVersion を上げること)。文字列は UTF-8
-// null 終端。呼び出しは全てゲームスレッド(呼び出し規約は両側とも既定=x64 の唯一の規約)。
+// null 終端。呼び出しは Log を除いて全てゲームスレッド(Log はどのスレッドからでもよい)。呼び出し規約は両側とも既定=x64 の唯一の規約。
 internal static class ScriptInterop
 {
     // 表の形(メンバの追加/削除/並び替え/型変更)を変えたら必ずインクリメント。両側の不一致は
     // Boot で検出して安全に失敗する(ズレたまま関数ポインタを呼ぶと即クラッシュ級のため)。
-    public const int Version = 45; // v45: 親 Entity(EntityGetParent)と球スイープ(PhysicsCastSphere。SpringArm の遮蔽 probe)。
+    public const int Version = 46; // v46: main の v41(World の識別 + DebugDraw)と、このブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)。
+    // v45: 親 Entity(EntityGetParent)と球スイープ(PhysicsCastSphere。SpringArm の遮蔽 probe)。
     // v44: 重なりのイベント(PhysicsTakeOverlapEvents / PhysicsCollectOverlaps。Docs/Design/OverlapEvents.md)。
     // v43: 剛体の物理の姿勢(RigidBodyGetPose = 最新の固定ステップの結果)。
+    // v42: Entity 階層を合成したワールドの位置・回転(EntityGetWorldTransform)。
+    // v41: World の識別(WorldContext)と World を最初に受けるデバッグ描画(GetActiveWorld / GetEntityWorld / DebugDraw)。
+    // v41: Log の level 3 = Error を出してログを書き切る(この後プロセスが落ちる。どのスレッドからでもよい)。
     // v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# の Character へ)。
     // v37: 画面フェード + カメラの見え方の先読み(ScreenFadeOut / ScreenFadeIn / ScreenGetFade / CameraPrefetchTarget / CameraGetPrefetchState / CameraCancelPrefetch)。
     // v36: ユーザー設定(SetCVar / GetCVarSetBy / SetWindowMode・ConfigureUserSettings / QueryBootSettings / OnMainWindowCreated)。
@@ -63,7 +67,7 @@ internal struct ScriptActionState
 internal unsafe struct NativeApiTable
 {
     public int InteropVersion; // ScriptInterop.Version(C++ kScriptInteropVersion と一致必須)
-    public delegate* unmanaged<int, byte*, void> Log; // level: 0=Info 1=Warning 2=Error
+    public delegate* unmanaged<int, byte*, void> Log; // level: 0=Info 1=Warning 2=Error 3=Error+書き切る。どのスレッドからでもよい
     public delegate* unmanaged<ulong, float*, float*, float*, int> GetLocalTransform; // pos[3], rot[4](xyzw), scale[3]
     public delegate* unmanaged<ulong, float*, float*, float*, int> SetLocalTransform;
     // World 操作。destroy/component 削除は WorldObserver 経由で binding/スクリプトが自動追従する。
@@ -204,11 +208,16 @@ internal unsafe struct NativeApiTable
     // v40: キャラクターの瞬間移動・ワールドの重力。
     public delegate* unmanaged<ulong, float, float, float, int> CharacterTeleport;       // (entity, x, y, z)
     public delegate* unmanaged<float*, int> PhysicsGetGravity;                           // (outXyz)
+    // v41: World の識別(C++ World::RuntimeId。0 = 無い)と World を最初に受けるデバッグ描画(Docs/Design/DebugDraw.md)。
+    public delegate* unmanaged<ulong> GetActiveWorld;                                    // スクリプトが今動いている World
+    public delegate* unmanaged<ulong, ulong> GetEntityWorld;                             // (entity) → 居る World(0 = どこにも居ない)
+    // (world, shape 0 Line / 1 Sphere / 2 Box / 3 Arrow, params, rgba[4], seconds, depthTest)
+    // → 1 積んだ / 0 その World に描画シーンが無い(捨てた)/ -1 知らない World・形
+    public delegate* unmanaged<ulong, int, float*, float*, float, int, int> DebugDraw;
     // v42: Entity 階層を合成したワールドの位置・回転。戻り=entity 有効。
     public delegate* unmanaged<ulong, float*, float*, int> EntityGetWorldTransform; // (entity, outPos[3], outRot[4])
     // v43: 剛体(solid)の物理の姿勢(Transform の補間値ではない)。戻り=結線あり。
     public delegate* unmanaged<ulong, float*, float*, int> RigidBodyGetPose; // (entity, outPos[3], outRot[4])
-}
     // v44: 重なりのイベント(Docs/Design/OverlapEvents.md §4)。固定ステップの C# の最初に引き取る。
     public delegate* unmanaged<OverlapEventNative*, int, int> PhysicsTakeOverlapEvents;        // (out, capacity) → 件数 / -1 = 物理が無い
     public delegate* unmanaged<OverlapEventNative*, int, int*, int> PhysicsCollectOverlaps;    // (out, capacity, outTotal) → 書いた件数
@@ -231,6 +240,7 @@ internal unsafe struct OverlapEventNative
     public byte OtherIsCharacter;
     public byte EndReason;
     public fixed byte Padding[3];
+}
 
 /// <summary>起動時の窓の作り方(C++ ScriptBootSettings とレイアウト完全一致。v36)。</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -318,6 +328,9 @@ internal static unsafe class Native
     public static void LogInfo(string message) => Log(0, message);
     public static void LogWarning(string message) => Log(1, message);
     public static void LogError(string message) => Log(2, message);
+
+    /// <summary>Error を出し、ログをファイル・標準エラーまで書き切ってから戻る(直後にプロセスが落ちるとき)。</summary>
+    public static void LogErrorAndFlush(string message) => Log(3, message);
 
     internal static string FromUtf8(byte* utf8)
         => utf8 == null ? string.Empty : Marshal.PtrToStringUTF8((nint)utf8) ?? string.Empty;

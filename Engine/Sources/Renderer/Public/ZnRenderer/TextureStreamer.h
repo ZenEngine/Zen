@@ -18,6 +18,7 @@ namespace OffsetAllocator
 
 namespace zen
 {
+	class DecalFeature;
 	class GpuUploadManager;
 	class MeshFeature;
 	struct MeshInstance;
@@ -245,11 +246,19 @@ namespace zen
 		* 従来の結果と同じ。VideoMemoryBudget.md §8.7)。0 = 従来の逐次(要求ごとに mip を求める。比較・計測用)。
 		*/
 		/**
-		* occludedInstanceBits(省略可): bit = MeshHandle の index。立っているインスタンスは、視錐台の内側でも「GPU のカリングで描かれなかった」
+		* occludedInstanceBits(省略可): bit = MeshHandle の index。立っているインスタンスは、視錐台の内側でも「箱が Hi-Z に隠れている」
 		* (他の物に隠れている)として、視錐台の外と同じ倍率(r.Streaming.HiddenScale)で粗く要求する。空 = 視錐台だけを見る。
 		* 出どころは ViewState::instanceVisibility(数フレーム遅れ)。
 		*/
 		void AccumulateView(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits = {});
+
+		/**
+		* 1 view ぶんのデカールの見積もり: デカールの箱(向きのある箱)の一番近い点までの距離と画面解像度から、マテリアルのテクスチャへ
+		* 要求を出す。UV の 1 単位は箱の幅・高さ(投影の面)に広がる = 画面上の UV 1 単位のピクセル数 = 画面上の 1 m × 幅と高さの大きい方
+		* (マテリアルが UV に掛けている倍率 = タイリングで割る。メッシュと同じ)。視錐台の外は r.Streaming.HiddenScale 倍(メッシュと同じ)。
+		* 遮蔽は見ない(デカールは GPU のカリングに載らない)。AccumulateView と同じフレームの要求として最大を取る。
+		*/
+		void AccumulateDecals(const RenderView& view, const DecalFeature& decals);
 
 		/**
 		* 見積もりを分けるのに使う TaskSystem(非所有。RenderSystem::SetTaskSystem 経由で EngineLoop が注入。null = 逐次)。
@@ -286,6 +295,9 @@ namespace zen
 			// false なら追い出し待ち。residentBytes − cachedBytes = 今要る量(+ 転送中)。
 			uint64_t cachedBytes{ 0 };
 			bool keepCachedMips{ false };      // 直近の決定がキャッシュを残したか(プール上限あり・OS の予算内・r.Streaming.DropCachedMips 0)
+			// 直近の決定が実際に使った上限(0 = 上限なし)。r.Streaming.LimitPoolSizeToVRAM 1 のときは poolLimitBytes と
+			// 「OS の予算 − ストリーミング以外の使用量 − 余裕」の小さい方 = poolLimitBytes より小さければ、VRAM の空きがプールを絞っている。
+			uint64_t effectivePoolLimitBytes{ 0 };
 			uint32_t pendingTails{ 0 };        // mip tail を読み込み中(まだ表示できない)
 			// 収束の観測(自動検証が「落ち着いてから撮る」ため): 直近の決定の目標 mip と常駐 mip が違うテクスチャ
 			// (細かくする読み込み待ち = 取り出し口の I/O・転送・予算による保留 / 粗くする追い出し待ち)と、転送中の mip。
@@ -295,6 +307,9 @@ namespace zen
 		[[nodiscard]] Stats GetStats() const noexcept;
 
 		/** 診断: テクスチャの常駐状態(IsStreamed の srv のみ有効)。 */
+		/** 見積もりを分ける区画の数の上限(r.Streaming.FramesForFullUpdate の上限)。 */
+		static constexpr uint32_t kMaxEstimateSlices{ 8 };
+
 		struct TextureState final
 		{
 			uint8_t residentTopMip{ 0 }; // 常駐している最も細かい mip
@@ -329,10 +344,11 @@ namespace zen
 			float distance{ 0.0f };      // カメラから箱までの距離(下限 0.05 を掛けた後)
 			float uvDensity{ 0.0f };     // 使った UV 密度(uvSetMask で UV0 / UV1 / 低い方を選んだ後。0 = 不明 = 直径の近似)
 			uint8_t uvSetMask{ 0 };      // マテリアルがこのテクスチャを読む UV(1 = UV0・2 = UV1・4 = メッシュの UV でない。和。0 = 不明)
+			float uvScale{ 1.0f };       // マテリアルが UV に掛けている倍率(タイリング。1 = なし / 不明)。要求の値はこれで割ってある
 			bool subMeshBox{ false };    // 距離と視錐台をサブメッシュの箱で取ったか(false = メッシュ全体の箱)
-			float pixelsPerUvUnit{ 0.0f }; // 要求の値(視錐台の外の倍率を掛けた後)
+			float pixelsPerUvUnit{ 0.0f }; // 要求の値(視錐台の外の倍率と UV の倍率を掛けた後 = テクスチャ 1 枚が画面上で何ピクセルか)
 			bool inFrustum{ true };
-			bool occluded{ false };      // 視錐台の内側だが、GPU のカリングで描かれなかった(r.Streaming.OcclusionHidden。数フレーム遅れの判定)
+			bool occluded{ false };      // 視錐台の内側だが、箱が Hi-Z に隠れている(r.Streaming.OcclusionHidden。数フレーム遅れの判定)
 			uint32_t requestCount{ 0 };  // このテクスチャへ要求を出した(インスタンス × サブメッシュ)の数
 			uint32_t inFrustumCount{ 0 }; // そのうち視錐台に掛かっていた数
 		};
@@ -428,6 +444,16 @@ namespace zen
 		* 結果は入力(要求・今の常駐・上限)だけで決まり、items の並びには依らない。coarsestTarget より粗くはしないので、
 		* それだけで上限を超えるなら超えたまま返る。粗くする順は .cpp の説明(Docs/Design/VideoMemoryBudget.md §8.2)。
 		*/
+		/**
+		* プール上限を OS の VRAM 予算に収める: poolCap と「予算 − ストリーミング以外の使用量 − 余裕」の小さい方。
+		* ストリーミング以外の使用量 = プロセスの使用量 − tileHeapBytes(タイルヒープはストリーマが出し入れする分)。
+		* 予算が不明(memory.IsKnown() が false)なら poolCap のまま。poolCap = 0(上限なし)は 0 のまま(OS の予算超過の経路だけが働く)。
+		* 予算を超えてから落とす(キャッシュを一斉に落として読み直す = 引っかかりと不足)のではなく、超える前にキャッシュの追い出しと
+		* 目標の調整で収めるための値。結果は入力だけで決まる(状態を持たない)。
+		*/
+		[[nodiscard]] static uint64_t PoolCapWithinOsBudget(uint64_t poolCap, const rhi::VideoMemoryStatus& memory, uint64_t tileHeapBytes,
+			uint64_t marginBytes) noexcept;
+
 		static PoolFitResult FitTargetsToPool(Span<PoolFitItem> items, uint64_t fixedBytes, uint64_t poolCap,
 			float residentStickiness = kPoolResidentStickiness);
 
@@ -497,6 +523,11 @@ namespace zen
 			// プールに収めるとき、どれを先に粗くするかの判断に使う(端数のぶんだけ余裕がある = 失う細かさが小さい)。
 			float requestedPpu{ 0.0f };
 			float wantedPpu{ 0.0f };
+			// メッシュの見積もりの要求(r.Streaming.FramesForFullUpdate で分けた区画ごと)。区画 s には「インスタンスの番号 % 区画数 == s」の
+			// インスタンスの要求が入り、その区画を見積もったフレームに上書きされる(= 各インスタンスの要求は区画数フレームぶん残る)。
+			// 決定(BeginFrame)は全区画と requestedTop / requestedPpu(その場の要求: デカール・RequestByScreenSize)を合わせる。
+			uint8_t sliceTop[kMaxEstimateSlices]{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+			float slicePpu[kMaxEstimateSlices]{};
 			uint8_t wantedTop{ 0xFF };    // 前フレームの要求(決定に使う)
 			uint32_t coarserFrames{ 0 };  // 要求が常駐より粗い状態が続いたフレーム数(追い出しの遅延)
 			// 統計(stats.TextureStreaming。ShadowCache.md §14.4): 最後に mip を上げた / 下げたフレーム(行ったり来たりの検出)。
@@ -575,8 +606,12 @@ namespace zen
 		* view から見えるマテリアルのテクスチャごとに fn(srv, 画面上の UV 1 単位のピクセル数)(逐次。PrefetchView と
 		* r.Streaming.EstimateMode 0 の AccumulateView。ppu の式は AccumulateViewDense と共通の関数 = 同じ値)。
 		*/
+		/** sliceCount > 1 なら「インスタンスの番号 % sliceCount == slice」のインスタンスだけ(1 = 全部)。 */
 		template<typename Fn>
-		void ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits, Fn&& fn) const;
+		void ForEachViewTexture(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits,
+			uint32_t sliceCount, uint32_t slice, Fn&& fn) const;
+		/** 見積もりの要求を区画へ入れる(同じフレームの複数のビューは最大を取る)。 */
+		void RequestIntoSlice(Entry& entry, uint32_t slice, float pixelsPerUvUnit, float mipBias) noexcept;
 		/** AccumulateView の既定の経路(密な番号の表 + チャンク並列。上の AccumulateView の説明)。 */
 		void AccumulateViewDense(const RenderView& view, const MeshFeature& meshes, Span<const uint64_t> occludedInstanceBits);
 		/** 密な番号の表から srv の登録を外す(末尾と入れ替える。Release から)。 */
@@ -621,8 +656,19 @@ namespace zen
 		std::vector<uint16_t> _denseBySrv{};   // srv index → 密な番号(kNoDense = 対象外)。BindlessResourceCapacity 個
 		std::vector<float> _estimateScratch{}; // チャンク × 密な番号 の ppu の最大(フレームをまたいで使い回す)
 		std::vector<uint8_t> _estimateNanScratch{}; // チャンク × 密な番号 の「NaN の要求があった」印(同上)
-		std::vector<const MeshInstance*> _estimateInstances{}; // 走査順を固定したインスタンスの配列(使い回す)
-		std::vector<uint8_t> _estimateOccluded{};              // _estimateInstances と同じ並び(1 = 遮蔽されている)
+		/** 見積もるインスタンス 1 つ(アドレスと、遮蔽のビットを引くハンドルの番号)。 */
+		struct EstimateRef final
+		{
+			const MeshInstance* instance{ nullptr };
+			uint32_t handleIndex{ 0 };
+		};
+		// 区画ごとのインスタンスの一覧(r.Streaming.FramesForFullUpdate)。全インスタンスを毎フレーム数え直さない: 作ったときの
+		// MeshFeature・その InstanceSetVersion・区画数が同じ間は使い回す(インスタンスの増減か区画数の変更で作り直す)。
+		// シーンが複数あって毎フレーム交互に来ると毎回作り直しになる(= 分ける前と同じ手間)。
+		std::vector<EstimateRef> _estimateSliceInstances[kMaxEstimateSlices]{};
+		const MeshFeature* _estimateListFeature{ nullptr };
+		uint64_t _estimateListVersion{ 0 };
+		uint32_t _estimateListSliceCount{ 0 };
 		TaskSystem* _taskSystem{ nullptr };
 		std::vector<TileHeap> _heaps{};
 		std::vector<PendingRelease> _pendingReleases{};
@@ -637,6 +683,13 @@ namespace zen
 		std::vector<ViewInfo> _viewsThisFrame{};
 		std::vector<ViewInfo> _viewsLastFrame{};
 		bool _keepCachedLastFrame{ false }; // 直近の BeginFrame がキャッシュを残したか(GetStats の未収束・cachedBytes の意味)
+		// 見積もりの区画(r.Streaming.FramesForFullUpdate)。_estimateSlice = 今のフレームの AccumulateView が見積もる区画。
+		// BeginFrame が次の区画へ進め、その区画の前回の要求を消す。区画数が変わったら全区画を消して 0 から。
+		uint32_t _estimateSliceCount{ 1 };
+		uint32_t _estimateSlice{ 0 };
+		// OS の VRAM 予算から決めた、プールの実効の上限(PoolCapWithinOsBudget の結果をならしたもの。UINT64_MAX = まだ決めていない)。
+		uint64_t _osPoolCapBytes{ UINT64_MAX };
+		uint64_t _effectivePoolCapLastFrame{ 0 }; // 直近の BeginFrame が使った上限(0 = 上限なし)
 		// 診断(r.Streaming.TrackRequesters): srv index → 一番細かい要求を出したインスタンス。ビューと同じく BeginFrame で入れ替える。
 		std::unordered_map<uint32_t, RequesterInfo> _requestersThisFrame{};
 		std::unordered_map<uint32_t, RequesterInfo> _requestersLastFrame{};

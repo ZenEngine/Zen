@@ -33,7 +33,7 @@ namespace zen
 		// 同期点(World → 描画)の内訳を測る(Docs/Design/RenderThread_WorldPartition_FastGeo_Review.md §7-6 の段 0)。
 		// 0 = 出さない。正の値 = 所要時間がその値(ミリ秒)以上だった同期点について、内訳を 1 行ログに出す。
 		// 資産の GPU への準備(メッシュ・マテリアルの PSO)を同期点の外へ出すか(§7-6)。0 = フレーム駆動でも、その場で作る
-		// (切り分け用: 準備を外へ出した事が原因かを確かめる)。プレビュー・テスト・ツールは、この値に依らずその場で作る。
+		// (切り分け用: 準備を外へ出した事が原因かを確かめる)。テスト・ツールは、この値に依らずその場で作る。
 		CVarInt GCVarAssetPrepDeferred{ u8"r.AssetPrep.Deferred", 1,
 			u8"資産の GPU への準備を同期点の外(描画フレームの頭)で行う(1 = 既定 / 0 = 同期点の中で作る。切り分け用)" };
 
@@ -109,7 +109,7 @@ namespace zen
 
 	void RenderSceneBinder::ApplyPendingCommands()
 	{
-		// 適用は描画側の仕事(その場の適用 = プレビュー・テスト・ツール・バリア)。描画の連鎖が別にある時にここを通ると、ゲートが数える。
+		// 適用は描画側の仕事(その場の適用 = テスト・ツール・バリア)。描画の連鎖が別にある時にここを通ると、ゲートが数える。
 		const RenderChainWorkScope renderSideWork{ u8"RenderSceneBinder::ApplyPendingCommands" };
 		// コマンド(全 scene で 1 本の列)を、積んだ順にその場で適用する。ほかの scene 宛てに積まれていた分も、ここで先に適用される
 		// (順序は変わらない)。資産の退役より前に適用する順は、呼び手(FlushChangedEntities)が保つ。
@@ -525,7 +525,7 @@ namespace zen
 		double assetEventsMs{ 0.0 };
 		double entitiesMs{ 0.0 };
 		// GPU への準備のしかたも適用のしかたに合わせる: フレーム駆動(Deferred)は要求を積んで描画側の準備の段で作り、
-		// それ以外(プレビュー・テスト・ツール)はその場で作る(§7-6)。
+		// それ以外(テスト・ツール)はその場で作る(§7-6)。
 		_bridge.SetMeshPreparation(apply == SyncPointApply::Deferred && GCVarAssetPrepDeferred.Get() != 0
 			? RenderResourceBridge::MeshPreparation::Deferred : RenderResourceBridge::MeshPreparation::Immediate);
 
@@ -925,7 +925,7 @@ namespace zen
 		}
 		if (apply == SyncPointApply::Immediate)
 		{
-			// プレビュー・テスト・ツール: その場で書く(同じ窓の中)。
+			// テスト・ツール: その場で書く(同じ窓の中)。
 			const RenderChainWorkScope renderSideWork{ u8"RenderSceneBinder::ApplySkinFrame" };
 			(void)ApplySkinFrame(_scene, _pendingSkinFrame);
 			_pendingSkinFrame.Clear();

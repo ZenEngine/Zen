@@ -1,7 +1,8 @@
 {
   "profiles": {
     "ZenEditor.App": {
-      "commandName": "Project"
+      "commandName": "Project",
+      "commandLineArgs": "--project $(ProjectDir)..\\..\\..\\..\\Samples\\SpeedSter\\SpeedSter.znproj"
     }
   }
 }

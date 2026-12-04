@@ -2,7 +2,7 @@
 #include <ZnPlacementCook/PlacementBake.h>
 #include <ZnPlacementCook/PlacementHash.h>
 #include <ZnPlacementCook/PlacementViability.h>
-#include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <cstdio>
 #include <cstdlib>
 #include <gtest/gtest.h>
@@ -59,7 +59,7 @@ TEST(PlacementDeterminism, GoldenHashesAreStable)
 	size_t count{ 0 };
 	for (const PlacedSectorResult& s : r.sectors) count += s.instances.size();
 	const uint64_t hash{ HashPlacementResult(r) };
-	if (PlatformMisc::FindCommandLineOption(L"--placement-print-golden", nullptr, 0))
+	if (zen::CommandLine::Get().HasOption(u8"placement-print-golden"))
 	{
 		std::printf("golden: count=%zu hash=0x%016llX mix=0x%016llX id=0x%016llX rnd=0x%08X noise=0x%08X\n", count,
 			static_cast<unsigned long long>(hash),

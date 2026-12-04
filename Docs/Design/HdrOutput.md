@@ -56,8 +56,11 @@ Frostbite(GDC 2017)、Call of Duty: WWII(2018)、UE / Unity の公式ドキュ�
 ## 4. トーンマップ(TonemapPass)
 
 - SDR: `AddPass`(従来)。演算子 1/2 の式は不変。演算子 3(UCS)を追加。
+- **演算子の置き場(2026-12-03)**: 演算子は場面の見た目の値なので、ポストプロセスの設定 `TonemapParams::tonemapOperator`(`Gt` / `Aces2` / `Ucs`。既定 `Aces2`)が持つ。
+  レベルでは `TonemapEffect` コンポーネント(Add Component の Rendering/Post Process/Tonemap)を PostProcessVolume / カメラに付けて上書きする(演算子は離散 = 重み 0.5 で切り替わる)。
+  CVar `r.Tonemap` は開発用の強制: **0(既定)= 設定に従う**、1 = GT、2 = ACES 2.0、3 = UCS。下の「`r.Tonemap N`」は強制の値で、設定の同じ演算子と同じ画になる。
 - HDR: `AddPassHdr(..., peakNits)` → `PsTonemapHdr`。ピークは [250, 10000] nits に丸めて 1 nit 単位(ACES 表の作り直しを抑える)。
-  - **ACES 2.0**(既定 `r.Tonemap 2`): `aces2::BuildParams(params, peak)` をピーク別に作る(表の探索は数 ms。プロセス内でピーク別に 4 個までキャッシュ)。
+  - **ACES 2.0**(設定の既定。強制は `r.Tonemap 2`): `aces2::BuildParams(params, peak)` をピーク別に作る(表の探索は数 ms。プロセス内でピーク別に 4 個までキャッシュ)。
     出力の単位は **1.0 = 100 nits**(ピークではない。`Aces2OutputTransform.h` の注記を参照)。ガマット圧縮後の残差でピークをわずかに超える
     (1000 nits で 1006 nits)ので [0, peak] に収める。
   - **GT(Uchimura 2017)**(`r.Tonemap 1`): 最大表示輝度 P = ピーク / 100 nits。
@@ -78,7 +81,7 @@ luma は「紙白を 1.0 にして飽和させ sRGB 符号化した値」で測�
 
 HDR 表示の窓(UiRenderer)は次の順で描く。SDR 表示の窓は従来どおり(B8G8R8A8 のバックバッファへ直接合成・GameUi・ImGui)。
 
-1. `AddComposeTarget`: 窓の合成先(R16G16B16A16_Float・表示リニア)を背景色(`ui.clearColor` を sRGB として紙白の明るさで)でクリア。
+1. `AddComposeTarget`: 窓の合成先(R16G16B16A16_Float・表示リニア)を背景色(`UiRenderer.cpp` の定数 `kWindowClearColorSrgb` を sRGB として紙白の明るさで)でクリア。
 2. viewport ごとに `AddViewportComposite`: `HdrOutputColor` の上に FinalColor(SDR の層)を重ねて矩形へ書く。
    `HdrOutputColor` が無い viewport は FinalColor を不透明の SDR 画像として紙白で載せる。
 3. `AddUiLayer`: GameUi・ImGui は **B8G8R8A8 の UI の層**((0,0,0,0) でクリア)へ既存の PSO のまま描く(premultiplied α になる)。

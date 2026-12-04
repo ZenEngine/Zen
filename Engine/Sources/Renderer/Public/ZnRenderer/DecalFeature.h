@@ -31,6 +31,15 @@ namespace zen
 		rhi::PipelineHandle insidePipeline{};  // カメラが箱の中: 裏面 + テストなし(MaterialVertexPath::DecalInside)
 		uint32_t paramOffset{ 0 };       // マテリアルのパラメータブロックの先頭(bytes)
 		uint32_t instanceSeed{ 0 };      // Per-Instance Random の種(メッシュと同じ規則 = MeshFeature::InstanceRandomSeedFrom)
+		/**
+		* マテリアルが読むストリーミング対象テクスチャの SRV index(MeshMaterialBinding::streamingTextureSrvs の写し。binder が入れる)。
+		* TextureStreamer::AccumulateDecals が、箱の画面上の大きさからここへ要求を出す(入れないと mip tail のまま写る)。
+		*/
+		static constexpr uint32_t kMaxStreamingTextures{ 8 };
+		uint32_t streamingTextureSrvs[kMaxStreamingTextures]{};
+		uint8_t streamingTextureCount{ 0 };
+		/** 同じ並び: UV の倍率(タイリング)の逆数(MeshMaterialBinding::streamingTextureInvUvScales の写し。1 = 倍率なし)。 */
+		float streamingTextureInvUvScales[kMaxStreamingTextures]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 	};
 
 	/**
@@ -113,6 +122,8 @@ namespace zen
 		}
 
 		[[nodiscard]] uint32_t DecalCount() const noexcept { return static_cast<uint32_t>(_decals.size()); }
+		/** 全デカールの記述(並びは不定。テクスチャストリーミングの見積もりが読む)。 */
+		[[nodiscard]] const dod::slot_map<DecalEntry>& Entries() const noexcept { return _decals; }
 
 		//--- コマンド(RenderCommandList。§7-7)の宛先。ゲーム側(結線層)はハンドルの入口を呼ばず、ID と値をコマンドで送る ---
 		/** その ID の描画物が無ければ作り、あれば置き換える(ID → ハンドルの表はこの Feature が持つ)。 */

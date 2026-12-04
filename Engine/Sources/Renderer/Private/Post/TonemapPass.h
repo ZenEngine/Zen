@@ -1,9 +1,10 @@
 #pragma once
 #include <ZnRenderer/RendererApi.h>
 #include <ZnRenderer/Pipeline/LdrOutput.h>
-#include <ZnRenderer/Pipeline/RenderFrame.h> // FrameLocalExposure
+#include <ZnRenderer/Pipeline/RenderFrame.h> // FrameLocalExposure / FrameBloom
 #include <ZnRenderer/PostProcess/ChromaticAberrationParams.h>
 #include <ZnRenderer/PostProcess/ColorGradingParams.h>
+#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnRenderCore/RenderGraph/RenderGraphHandle.h>
 #include <ZnRhi/RhiFwd.h>
@@ -16,10 +17,12 @@ namespace zen
 	class ShaderLibrary;
 
 	/**
-	* トーンマップの直前に掛ける見た目の設定(Docs/Design/ColorGrading.md)。既定値 = 何もしない(シーンも従来どおり 1:1 で読む)。
+	* トーンマップの見た目の設定: 演算子の選択と、直前に掛ける色の調整(Docs/Design/ColorGrading.md)。
+	* 既定値 = ACES 2.0 で、色の調整は何もしない(シーンも従来どおり 1:1 で読む)。
 	*/
 	struct TonemapLook final
 	{
+		TonemapParams tonemap{};
 		ColorGradingParams grading{};
 		VignetteParams vignette{};
 		ChromaticAberrationParams chromaticAberration{};
@@ -39,7 +42,7 @@ namespace zen
 	/**
 	* HDR シーンカラー(RGBA16F)を表示用へ変換するフルスクリーンパス。SDR 表示は LDR(B8G8R8A8・sRGB)= AddPass、
 	* HDR 表示は表示リニア(RGBA16F・1.0 = 100 nits・Rec.709)= AddPassHdr(Docs/Design/HdrOutput.md §4)。
-	* 演算子は r.Tonemap で選択(2=ACES 2.0 既定・1=GT・3=UCS)。
+	* 演算子は TonemapLook::tonemap(ポストプロセスの設定。既定 ACES 2.0)。CVar r.Tonemap が 0 以外なら、その演算子を強制する(開発用)。
 	* ACES 変換は AcesTonemap.slang の純関数(フル ACES 2.0 出力変換。パラメータ/色相表は
 	* Aces2OutputTransform が生成し、生成時に一度だけ raw バッファへ置く。将来は 3D LUT へベイクし
 	* LUT サンプルへ置換予定)。
@@ -73,20 +76,23 @@ namespace zen
 		* 値は呼び出しごとに受け取る(パスは設定を持たない = view ごとに違う露出を並列に積める)。
 		* `localExposure` が有効(grid あり)なら、画素ごとの EV 補正を全体露出へ掛ける(LocalExposure ノードの成果)。
 		* null / 無効なら従来どおりで、追加の読みもしない。
+		* `bloom` が有効なら、シーンを読んだ直後(露出・グレードの前)に Bloom を lerp(scene, bloom, strength) で混ぜる
+		* (BloomPass の成果。色収差が有効ならシーンと同じ点から読む)。無効なら混ぜず、追加の読みもしない。
 		*/
 		[[nodiscard]] RGTextureHandle AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade = 0.0f,
 			const FrameLocalExposure* localExposure = nullptr, const TonemapLook& look = {},
-			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm, const OutputDitherSettings& dither = {});
+			rhi::TextureFormat ldrFormat = rhi::TextureFormat::B8G8R8A8_Unorm, const OutputDitherSettings& dither = {},
+			const FrameBloom& bloom = {});
 
 		/**
 		* HDR 表示用: 表示リニア(R16G16B16A16_Float・1.0 = 100 nits・Rec.709)を返す。peakNits = 表示のピーク
 		* (トーンマップの到達点)。ACES のパラメータはピークごとに生成する(数 ms。ピークが変わったときだけ。
-		* プロセス内でピーク別に共有)。露出・画面フェードの扱いは AddPass と同じ。
+		* プロセス内でピーク別に共有)。露出・画面フェード・Bloom の扱いは AddPass と同じ。
 		*/
 		[[nodiscard]] RGTextureHandle AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 			uint32_t width, uint32_t height, RGBufferHandle autoExposureState, float manualExposure, float screenFade, float peakNits,
-			const FrameLocalExposure* localExposure = nullptr, const TonemapLook& look = {});
+			const FrameLocalExposure* localExposure = nullptr, const TonemapLook& look = {}, const FrameBloom& bloom = {});
 
 		/**
 		* HDR 表示での FinalColor(シーンの上に重ねる SDR の層)を作る: B8G8R8A8 を (0,0,0,0) でクリアして返す。

@@ -53,7 +53,7 @@ function Fail([string]$message)
 	exit 1
 }
 
-# ---- 0) Presubmit(規約の機械チェック。差分の追加行だけ。Docs/Design/Presubmit.md)----
+# ---- 0) Presubmit(規約の機械チェック。差分の追加行だけ = Docs/Design/Presubmit.md。構造の上限 = Docs/Design/CodeMetrics.md)----
 # ビルドより前・ビルドに依存しない(ビルドが壊れていても、エディタ起動中の LNK1104 でも回る)。
 # 先に自分たちのテスト(差分の取得・clang-tidy ランナー・presubmit)を回し、壊れた検査で緑にしない。
 if (-not $SkipPresubmit)
@@ -75,6 +75,30 @@ if (-not $SkipPresubmit)
 		cmd /d /s /c "`"`"$uv`" run --script `"$root\$($step.Script)`" $($step.Arguments) > `"$log`" 2>&1`""
 		$code = $LASTEXITCODE
 		if (Test-Path $log) { Get-Content $log -Encoding UTF8 | Out-Host }
+		if ($code -ne 0) { Fail "$($step.Name)(終了コード $code。ログ: $log)" }
+	}
+
+	# 構造の上限(ファイルの行数・関数の長さ・#include の数・グローバル変数。Docs/Design/CodeMetrics.md)。
+	# 差分ではなく全ファイルを測り、上限超過のうち baseline に無いもの・baseline より増えたものを落とす。
+	# エンジンのビルドとは別の小さな C# プロジェクト(依存なし)なので、エンジンのビルドが壊れていても回る。
+	$dotnet = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+	if (-not $dotnet) { Fail 'dotnet が見つかりません(.NET SDK が要ります。構造の上限チェック = Engine\Tools\ZenCodeMetrics)' }
+	$metricsDir = "$root\Engine\Tools\ZenCodeMetrics"
+	$metricsDll = "$metricsDir\bin\Release\net10.0\zen-codemetrics.dll"
+	$metricsSteps = @(
+		@{ Name = 'CodeMetrics.Build'; Arguments = "build `"$metricsDir\ZenCodeMetrics.csproj`" -c Release -nologo -v q" },
+		@{ Name = 'CodeMetrics.SelfTests'; Arguments = "`"$metricsDll`" selftest" },
+		@{ Name = 'CodeMetrics'; Arguments = "`"$metricsDll`" check --root `"$root`" --config `"$metricsDir\metrics.json`"" }
+	)
+	foreach ($step in $metricsSteps)
+	{
+		Write-Host "[Verify] $($step.Name)..." -ForegroundColor Cyan
+		$log = Join-Path $runDir "$($step.Name).log"
+		# dotnet の場所は空白を含む(Program Files)ので、cmd の引用符に頼らず Start-Process でファイルへ落とす。
+		$process = Start-Process -FilePath $dotnet -ArgumentList $step.Arguments -NoNewWindow -Wait -PassThru `
+			-RedirectStandardOutput $log -RedirectStandardError "$log.err"
+		$code = $process.ExitCode
+		foreach ($file in @($log, "$log.err")) { if (Test-Path $file) { Get-Content $file -Encoding UTF8 | Out-Host } }
 		if ($code -ne 0) { Fail "$($step.Name)(終了コード $code。ログ: $log)" }
 	}
 }

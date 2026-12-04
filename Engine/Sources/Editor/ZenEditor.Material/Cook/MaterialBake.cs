@@ -698,9 +698,11 @@ namespace ZenEditor.Material.Cook
 
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
+            var parameterOffsets = new Dictionary<Guid, uint>();
             foreach (MaterialParameter parameter in compiled.Parameters)
             {
                 int components = ComponentsOf(parameter.Type);
+                parameterOffsets[parameter.Id] = (uint)stream.Position;
                 parameters.Add(new ZenEditor.Generated.Cpp.MaterialProductParameterData
                 {
                     ParameterId = ToAssetId(parameter.Id),
@@ -734,6 +736,10 @@ namespace ZenEditor.Material.Cook
                     Dimension = (byte)binding.Dimension,
                     // 読む UV の出どころ(テクスチャストリーミングの見積もりが、メッシュのどの UV の密度を使うかを決める)。
                     UvSetMask = binding.UvSetMask,
+                    // UV の倍率(タイリング): 定数の部分と、掛かるスカラのパラメータのブロック内の位置(インスタンスの上書きに追従する)。
+                    UvScale = binding.UvScale,
+                    UvScaleParamOffset = binding.UvScaleParameter != Guid.Empty
+                        && parameterOffsets.TryGetValue(binding.UvScaleParameter, out uint scaleOffset) ? scaleOffset : 0xFFFFFFFFu,
                 });
                 writer.Write(0xFFFFFFFFu); // invalid = 未解決(定数のみで描く)
             }

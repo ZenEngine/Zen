@@ -48,7 +48,7 @@ namespace zen
 	* 契約: ライティング PS が肌画素の拡散放射照度(アルベド乗算前)を sssDiffuse(RGBA16F UAV)へ分離して
 	* 書いている(非肌 = 0)。本パスはそれをぼかし、アルベドを掛けてシーンカラーへ**加算**する(全画面 PS・加算ブレンド。
 	* 非肌は discard = シーンカラーのコピーも新しい実体も作らない)。
-	* CVar(r.SSS.*)は本 .cpp 側。有効/無効(r.SSS)と正射影スキップは RenderPipeline 側のゲート。
+	* ぼかしの品質と方式の CVar(r.SSS.*)は本 .cpp 側(見た目の値はプロファイル資産が持つ)。有効/無効(r.SSS)と正射影スキップは RenderPipeline 側のゲート。
 	*/
 	class ZNRENDERER_API SubsurfaceScatteringPass final
 	{
@@ -59,10 +59,10 @@ namespace zen
 		SubsurfaceScatteringPass(const SubsurfaceScatteringPass&) = delete;
 		SubsurfaceScatteringPass& operator=(const SubsurfaceScatteringPass&) = delete;
 
-		/** 現在の CVar 値から組んだプロファイル(毎フレーム呼んでよい。ライティング定数の充填に使う)。 */
-		[[nodiscard]] static SubsurfaceProfile CurrentProfile();
-		/** CurrentProfile を表の 1 要素の形にしたもの(表の枠 0 = 既定のプロファイルへ置く値)。 */
-		[[nodiscard]] static SubsurfaceProfileGpu CurrentProfileGpu();
+		/** 既定のプロファイル(プロファイル資産を割り当てていない材質の値。ライティング定数の充填に使う)。 */
+		[[nodiscard]] static SubsurfaceProfile DefaultProfile();
+		/** DefaultProfile を表の 1 要素の形にしたもの(表の枠 0 へ置く値)。 */
+		[[nodiscard]] static SubsurfaceProfileGpu DefaultProfileGpu();
 		/** 半径の裾切り(r.SSS.MaxRadiusU。円盤のサンプルと分離型の核が同じ値を使う)。 */
 		[[nodiscard]] static float CurrentMaxRadiusU();
 		/** 環境光の透過の強さ(r.SSS.AmbientTransmission。ライティング定数へ入れる)。 */

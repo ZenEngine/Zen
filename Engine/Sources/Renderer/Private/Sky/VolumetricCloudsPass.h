@@ -80,6 +80,18 @@ namespace zen
 			_influenceStrength = strength;
 		}
 
+		/** 低周波の 3D ノイズを外部のテクスチャで置き換える(0xFFFFFFFF = 焼いたノイズ)。VolumetricCloudsFeature::SetBaseNoiseOverride から来る。 */
+		void SetBaseNoiseOverride(uint32_t srv) noexcept
+		{
+			if (srv != _baseNoiseOverrideSrv)
+			{
+				// 太陽の密度グリッドは周回の開始時に取った定数(ノイズの SRV 番号を含む)で残りのスライスを作る。
+				// 途中でノイズを替えたら周回をやり直す(古いノイズのスライスが混ざる / 外した SRV を次のフレームも読むのを防ぐ)。
+				_baseNoiseOverrideSrv = srv;
+				_sunGridRestartPending = true;
+			}
+		}
+
 		[[nodiscard]] CloudShadowMapOutput AddShadowMapPass(RenderGraph& graph, const SkyAtmosphereParams& skyParams,
 			const DirectionalLightFeature* directionalLights, RenderView& view);
 
@@ -159,6 +171,7 @@ namespace zen
 		uint64_t _sunGridFrameIndex{ ~0ull };  // スライス書き込みはフレームに 1 回(複数ビューで周回が進み過ぎない)
 
 		uint32_t _influenceASrv{ 0xFFFFFFFFu };
+		uint32_t _baseNoiseOverrideSrv{ 0xFFFFFFFFu };
 		uint32_t _influenceBSrv{ 0xFFFFFFFFu };
 		float _influenceStrength{ 1.0f };
 

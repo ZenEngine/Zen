@@ -544,6 +544,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 {
                     Kind = DetailRowKind.ComponentHeader,
                     Header = comp.Name,
+                    ComponentTypeName = comp.Type.Name,
                     IsExpandable = true,
                     IsExpanded = true,
                     Key = "@comp:" + slot + ":" + comp.Id,
@@ -606,6 +607,7 @@ namespace ZenEditor.DetailPanel.ViewModels
                 {
                     Kind = DetailRowKind.ComponentHeader,
                     Header = lead.Name,
+                    ComponentTypeName = lead.Type.Name,
                     IsExpandable = true,
                     IsExpanded = true,
                     Key = "@comp:multi:" + cls.Id,

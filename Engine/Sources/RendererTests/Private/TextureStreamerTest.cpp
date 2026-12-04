@@ -1350,6 +1350,83 @@ namespace zen
 
 	// キャッシュ(既定): 要らなくなった mip は、プール上限に空きがある間は落とさない(遅延 0 でも)。場所が要るときに、要らなくなってから
 	// 長いものから落とす。残している量は cachedBytes に出て、未収束には数えない。r.Streaming.DropCachedMips 1 で落とす。
+	// プールの実効の上限: 設定の上限と「OS の予算 − ストリーミング以外の使用量 − 余裕」の小さい方。OS の予算を超えてから落とすのではなく、
+	// 超える前に上限として効かせる(VRAM の少ない機種・重い場面でキャッシュが予算を超えるまで溜まらない)。
+	TEST(TextureStreamerPoolCap, FollowsTheOsBudgetHeadroom)
+	{
+		constexpr uint64_t kMB{ 1024ull * 1024ull };
+		const auto memory = [](const uint64_t budgetMB, const uint64_t usageMB)
+		{
+			return rhi::VideoMemoryStatus{ .budgetBytes = budgetMB * kMB, .usageBytes = usageMB * kMB };
+		};
+		// 余地が十分 = 設定の上限のまま。
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(1000 * kMB, memory(8000, 3000), 300 * kMB, 256 * kMB), 1000 * kMB);
+		// ストリーミング以外が 6200 MB(使用 7000 − タイルヒープ 800)・予算 6700・余裕 256 → 244 MB。
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(1000 * kMB, memory(6700, 7000), 800 * kMB, 256 * kMB), 244 * kMB);
+		// タイルヒープの大きさは結果を変えない(自分の出し入れで上限が動かない): 使用量とヒープが同じだけ減っても同じ。
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(1000 * kMB, memory(6700, 6400), 200 * kMB, 256 * kMB), 244 * kMB);
+		// 余地が無い: 0(= 上限なし)にはならず、1 タイルぶん(目標は全部 mip tail まで粗くなる)。
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(1000 * kMB, memory(6000, 7000), 100 * kMB, 256 * kMB),
+			uint64_t{ rhi::ReservedTileSizeInBytes });
+		// 予算が不明・上限なしの設定は、そのまま。
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(1000 * kMB, rhi::VideoMemoryStatus{}, 0, 256 * kMB), 1000 * kMB);
+		EXPECT_EQ(TextureStreamer::PoolCapWithinOsBudget(0, memory(6700, 7000), 800 * kMB, 256 * kMB), 0u);
+	}
+
+	// 上限がキャッシュで埋まった状態で、別のテクスチャを一度にたくさん要求する(動き続けて景色が入れ替わる場面): キャッシュの追い出しが
+	// 読み込みに追いつく。追い出しが 1 フレーム数枚に絞られていると、読み込みもその数に詰まる(Venice の連続移動で、要る mip が 1 秒以上
+	// 届かなかった。VideoMemoryBudget.md §8.6)。
+	TEST_F(TextureStreamerTest, CacheEvictionKeepsUpWhenManyTexturesAreRequestedAtOnce)
+	{
+		test::ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropDelayFrames", u8"0"));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MaxUploadMBPerFrame", u8"256")); // 読み込みの上限では詰まらせない(見たいのは追い出し)
+		constexpr uint32_t kGroup{ 24 };
+		const std::vector<std::byte> pixels{ MakeMipChain() };
+		std::vector<TextureStreamer::Created> cached{};
+		std::vector<TextureStreamer::Created> wanted{};
+		for (uint32_t index{ 0 }; index < kGroup * 2u; ++index)
+		{
+			const TextureStreamer::Created created{ _streamer->TryCreate(TextureStreamer::CreateDesc{ .width = kSize, .height = kSize,
+				.mipCount = kMips, .format = rhi::TextureFormat::R8G8B8A8_Unorm, .pixels = pixels, .debugName = u8"EvictionKeepsUp" }) };
+			ASSERT_TRUE(created.texture.IsValid());
+			(index < kGroup ? cached : wanted).push_back(created);
+		}
+		const auto mipOf = [&](const TextureStreamer::Created& created) { return static_cast<uint32_t>(_streamer->GetTextureState(created.srvIndex).residentTopMip); };
+		const auto allAtTop = [&](const std::vector<TextureStreamer::Created>& group)
+		{
+			return std::all_of(group.begin(), group.end(), [&](const TextureStreamer::Created& created) { return mipOf(created) == 0u; });
+		};
+		const float full{ static_cast<float>(kSize) };
+		// 1 組目を mip 0 まで読んでから要求を止める = キャッシュになる(上限は既定で空きがある)。
+		for (int32_t frame{ 0 }; frame < 200 && !allAtTop(cached); ++frame)
+		{
+			for (const TextureStreamer::Created& created : cached) { _streamer->RequestByScreenSize(created.srvIndex, full); }
+			Frame();
+		}
+		ASSERT_TRUE(allAtTop(cached));
+		for (int32_t frame{ 0 }; frame < 40; ++frame) { Frame(); } // 追い出してよい待ちを過ぎる
+		ASSERT_TRUE(allAtTop(cached)) << "前提: 空きがある間はキャッシュとして残る";
+		// 上限を今の常駐ちょうどにする = 2 組目を読むには、1 組目を同じだけ落とす必要がある。
+		const uint64_t fullBytes{ _streamer->GetStats().residentBytes };
+		char poolText[32]{};
+		std::snprintf(poolText, sizeof(poolText), "%.4f", static_cast<double>(fullBytes) / (1024.0 * 1024.0));
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.PoolSizeMB", reinterpret_cast<const char8_t*>(poolText)));
+		uint32_t frames{ 0 };
+		for (; frames < 400u && !allAtTop(wanted); ++frames)
+		{
+			for (const TextureStreamer::Created& created : wanted) { _streamer->RequestByScreenSize(created.srvIndex, full); }
+			Frame();
+		}
+		const uint32_t steps{ _streamer->GetTextureState(wanted[0].srvIndex).firstPackedMip }; // 読む mip の段数(1 フレームに 1 段)
+		std::printf("[EvictionKeepsUp] %u 枚を mip 0 まで読むのに %u フレーム(段数 %u)\n", kGroup, frames, steps);
+		EXPECT_TRUE(allAtTop(wanted));
+		// 正常時は 19〜20 フレーム(1 フレームに 1 段 + 落としたタイルが空くまでと転送の完了待ち)。追い出しを 1 フレーム 4 枚に絞ると
+		// 36 フレーム(= この上限で落ちる)。
+		EXPECT_LE(frames, steps * 2u + 20u) << "キャッシュの追い出しが読み込みに追いついていない(" << frames << " フレーム)";
+		EXPECT_LE(_streamer->GetStats().residentBytes, fullBytes) << "上限を超えて読んだ";
+	}
+
 	TEST_F(TextureStreamerTest, UnneededMipsStayCachedUntilThePoolNeedsRoom)
 	{
 		test::ScopedCVars cvars{};

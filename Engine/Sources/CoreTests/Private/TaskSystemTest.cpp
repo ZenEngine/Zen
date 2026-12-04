@@ -40,6 +40,16 @@ namespace
 		return predicate();
 	}
 
+	// ワーカーが終えるのを待つ。TaskHandle::Wait() は未着手の相手を呼び出しスレッドで引き取って実行するので、
+	// 「ワーカーで走ること」を前提にするテストはこちらで待つ。
+	void WaitForWorkers(const zen::TaskHandle& handle)
+	{
+		ASSERT_TRUE(WaitForCondition([&handle]
+			{
+				return handle.IsComplete();
+			}, std::chrono::seconds{ 10 }));
+	}
+
 	class TaskSystemAssertionHandlerScope final
 	{
 	public:
@@ -284,7 +294,7 @@ namespace
 				workerIndex.store(zen::TaskSystem::GetCurrentWorkerIndex(), std::memory_order::release);
 			}) };
 
-		handle.Wait();
+		WaitForWorkers(handle);
 		EXPECT_TRUE(wasWorkerThread.load(std::memory_order::acquire));
 		EXPECT_EQ(workerIndex.load(std::memory_order::acquire), 0u);
 		EXPECT_FALSE(zen::TaskSystem::IsWorkerThread());
@@ -302,7 +312,7 @@ namespace
 				event.Wait();
 			}) };
 
-		waiter.Wait();
+		WaitForWorkers(waiter);
 		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 0);
 	}
 
@@ -658,7 +668,7 @@ namespace
 				returnedNull.store(child.TryGetResult() == nullptr, std::memory_order::release);
 			}) };
 
-		parent.Wait();
+		WaitForWorkers(parent); // 親を呼び出しスレッドに引き取らせない(唯一のワーカーが親で塞がっている間、子は走れない)
 		tasks.Shutdown();
 
 		EXPECT_TRUE(returnedNull.load(std::memory_order::acquire));
@@ -814,9 +824,10 @@ namespace
 		}
 		condition.notify_all();
 
-		blocker.Wait();
-		normal.Wait();
-		high.Wait();
+		// 実行順を見るテストなので、呼び出しスレッドに引き取らせない(Wait() だと Normal を先に実行しうる)。
+		WaitForWorkers(blocker);
+		WaitForWorkers(normal);
+		WaitForWorkers(high);
 
 		ASSERT_EQ(order.size(), 2u);
 		EXPECT_EQ(order[0], 2);
@@ -1051,7 +1062,7 @@ namespace
 				namedHandle.Wait();
 			}) };
 
-		parent.Wait();
+		WaitForWorkers(parent);
 		EXPECT_TRUE(parent.IsComplete());
 		EXPECT_FALSE(namedRan.load(std::memory_order::acquire));
 		EXPECT_FALSE(namedHandle.IsComplete());
@@ -1177,7 +1188,7 @@ namespace
 		EXPECT_EQ(completed.load(std::memory_order::acquire), 1);
 	}
 
-	TEST(TaskSystemTest, TaskGraphCompletionEventWaitFromWorkerReportsCheckAndDoesNotBlock)
+	TEST(TaskSystemTest, TaskGraphCompletionEventWaitFromWorkerWaitsForRunningTask)
 	{
 		TaskSystemAssertionHandlerScope assertions{};
 		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 2, .debugName = u8"TaskSystemTest" } };
@@ -1213,12 +1224,10 @@ namespace
 				waitReturned.store(true, std::memory_order::release);
 			}) };
 
-		waiter.Wait();
-		EXPECT_TRUE(waitReturned.load(std::memory_order::acquire));
-		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 1);
-		EXPECT_EQ(
-			GCapturedTaskSystemAssertionKind.load(std::memory_order::acquire),
-			static_cast<int>(zen::AssertionKind::Check));
+		// 相手は別のワーカーが実行中 = 引き取れない。待つ側のワーカーは完了まで待つ(CHECK は出さない)。
+		std::this_thread::sleep_for(std::chrono::milliseconds{ 20 });
+		EXPECT_FALSE(waitReturned.load(std::memory_order::acquire));
+		EXPECT_FALSE(waiter.IsComplete());
 		EXPECT_FALSE(done.IsComplete());
 		EXPECT_FALSE(event.IsSignaled());
 
@@ -1227,8 +1236,10 @@ namespace
 			releaseTask = true;
 		}
 		condition.notify_all();
-		event.Wait();
+		WaitForWorkers(waiter);
 
+		EXPECT_TRUE(waitReturned.load(std::memory_order::acquire));
+		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 0);
 		EXPECT_TRUE(done.IsComplete());
 		EXPECT_TRUE(event.IsSignaled());
 	}
@@ -1713,7 +1724,7 @@ namespace
 		EXPECT_EQ(value.load(std::memory_order::acquire), 2);
 	}
 
-	TEST(TaskSystemTest, TaskPipeWaitFromWorkerReportsCheckAndDoesNotBlock)
+	TEST(TaskSystemTest, TaskPipeWaitFromWorkerWaitsForRunningTask)
 	{
 		TaskSystemAssertionHandlerScope assertions{};
 		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 2, .debugName = u8"TaskSystemTest" } };
@@ -1745,19 +1756,21 @@ namespace
 				waitReturned.store(true, std::memory_order::release);
 			}) };
 
-		waiter.Wait();
-		EXPECT_TRUE(waitReturned.load(std::memory_order::acquire));
-		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 1);
-		EXPECT_EQ(
-			GCapturedTaskSystemAssertionKind.load(std::memory_order::acquire),
-			static_cast<int>(zen::AssertionKind::Check));
+		// パイプの末尾は別のワーカーが実行中 = 引き取れない。待つ側のワーカーは完了まで待つ(CHECK は出さない)。
+		std::this_thread::sleep_for(std::chrono::milliseconds{ 20 });
+		EXPECT_FALSE(waitReturned.load(std::memory_order::acquire));
+		EXPECT_FALSE(waiter.IsComplete());
 
 		{
 			std::scoped_lock lock{ mutex };
 			releasePipeTask = true;
 		}
 		condition.notify_all();
+		WaitForWorkers(waiter);
 		pipeTask.Wait();
+
+		EXPECT_TRUE(waitReturned.load(std::memory_order::acquire));
+		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 0);
 	}
 
 	TEST(TaskSystemTest, TaskPipeLaunchedFromSingleWorkerRunsInlineWithoutDeadlock)
@@ -1786,7 +1799,7 @@ namespace
 				EXPECT_TRUE(pipe.IsComplete());
 			}) };
 
-		parent.Wait();
+		WaitForWorkers(parent);
 		EXPECT_TRUE(parent.IsComplete());
 		EXPECT_TRUE(childRanOnWorker.load(std::memory_order::acquire));
 
@@ -1846,7 +1859,7 @@ namespace
 				waitReturned.store(true, std::memory_order::release);
 			}) };
 
-		waiter.Wait();
+		WaitForWorkers(waiter);
 		EXPECT_TRUE(waitReturned.load(std::memory_order::acquire));
 		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 1);
 		EXPECT_EQ(
@@ -1856,7 +1869,7 @@ namespace
 		EXPECT_TRUE(event.Signal());
 	}
 
-	TEST(TaskSystemTest, TaskGroupLaunchedFromSingleWorkerRunsInlineWithoutDeadlock)
+	TEST(TaskSystemTest, TaskGroupLaunchedFromSingleWorkerCompletesWithoutDeadlock)
 	{
 		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"TaskSystemTest" } };
 		std::atomic<int> completed{ 0 };
@@ -1881,7 +1894,7 @@ namespace
 				EXPECT_TRUE(group.IsComplete());
 			}) };
 
-		parent.Wait();
+		WaitForWorkers(parent);
 		EXPECT_TRUE(parent.IsComplete());
 		EXPECT_TRUE(childRanOnWorker.load(std::memory_order::acquire));
 		EXPECT_EQ(completed.load(std::memory_order::acquire), 8);
@@ -1906,7 +1919,7 @@ namespace
 				EXPECT_TRUE(child.IsComplete());
 			}) };
 
-		parent.Wait();
+		WaitForWorkers(parent);
 
 		EXPECT_TRUE(parent.IsComplete());
 		EXPECT_TRUE(childRan.load(std::memory_order::acquire));
@@ -1914,7 +1927,120 @@ namespace
 		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 0);
 	}
 
-	TEST(TaskSystemTest, ParallelForCalledFromSingleWorkerRunsInlineWithoutDeadlock)
+	TEST(TaskSystemTest, WaitRetractsQueuedTaskOnCallingThread)
+	{
+		// 唯一のワーカーを塞いだまま投げたタスクを待つ。引き取りが無ければ、ワーカーが空くまで終わらない。
+		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"TaskSystemTest" } };
+		std::atomic<bool> blockerStarted{ false };
+		std::atomic<bool> releaseBlocker{ false };
+
+		const zen::TaskHandle blocker{ tasks.Launch(zen::TaskDesc{ .name = u8"Blocker" }, [&]
+			{
+				blockerStarted.store(true, std::memory_order::release);
+				while (!releaseBlocker.load(std::memory_order::acquire))
+				{
+					std::this_thread::yield();
+				}
+			}) };
+		ASSERT_TRUE(WaitForCondition([&]
+			{
+				return blockerStarted.load(std::memory_order::acquire);
+			}, std::chrono::seconds{ 2 }));
+
+		std::thread::id ranOn{};
+		const zen::TaskHandle queued{ tasks.Launch(zen::TaskDesc{ .name = u8"Queued" }, [&ranOn]
+			{
+				ranOn = std::this_thread::get_id();
+			}) };
+
+		// 引き取りが壊れたときにテストが止まらないよう、番人が 5 秒後にワーカーを解放する
+		// (その場合はワーカーが実行するので、下の EXPECT が落ちる)。
+		std::thread watchdog{ [&]
+			{
+				[[maybe_unused]] const bool done{ WaitForCondition([&]
+					{
+						return queued.IsComplete();
+					}, std::chrono::seconds{ 5 }) };
+				releaseBlocker.store(true, std::memory_order::release);
+			} };
+
+		queued.Wait();
+		EXPECT_EQ(ranOn, std::this_thread::get_id()); // 実行したのは、待っていたこのスレッド
+
+		watchdog.join();
+		blocker.Wait();
+	}
+
+	TEST(TaskSystemTest, WorkerWaitRetractsPrerequisiteChain)
+	{
+		// 唯一のワーカーが、前提の鎖の末尾を待つ。前提を先に引き取れなければ、誰も実行できず終わらない。
+		TaskSystemAssertionHandlerScope assertions{};
+		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"TaskSystemTest" } };
+		std::mutex mutex{};
+		std::vector<int32_t> order{};
+
+		const zen::TaskHandle parent{ tasks.Launch(zen::TaskDesc{ .name = u8"Parent" }, [&]
+			{
+				ASSERT_TRUE(zen::TaskSystem::IsWorkerThread());
+				const zen::TaskHandle first{ tasks.Launch(zen::TaskDesc{ .name = u8"First" }, [&]
+					{
+						std::lock_guard lock{ mutex };
+						order.push_back(1);
+					}) };
+				const zen::TaskHandle second{ tasks.LaunchAfter(zen::TaskDesc{ .name = u8"Second" }, first, [&]
+					{
+						std::lock_guard lock{ mutex };
+						order.push_back(2);
+					}) };
+				const zen::TaskHandle third{ tasks.LaunchAfter(zen::TaskDesc{ .name = u8"Third" }, second, [&]
+					{
+						std::lock_guard lock{ mutex };
+						order.push_back(3);
+					}) };
+
+				third.Wait();
+				EXPECT_TRUE(third.IsComplete());
+			}) };
+
+		WaitForWorkers(parent);
+
+		std::lock_guard lock{ mutex };
+		EXPECT_EQ(order, (std::vector<int32_t>{ 1, 2, 3 }));
+		EXPECT_EQ(GCapturedTaskSystemAssertionCount.load(std::memory_order::acquire), 0);
+	}
+
+	TEST(TaskSystemTest, TaskGroupLaunchedFromWorkerRunsChildrenInParallel)
+	{
+		// ワーカー上の TaskGroup の子が並列に回ること。子が直列(その場で実行)に回るなら、互いの開始を見られず時間切れになる。
+		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 2, .debugName = u8"TaskSystemTest" } };
+		std::atomic<int32_t> started{ 0 };
+		std::atomic<int32_t> sawBoth{ 0 };
+
+		const zen::TaskHandle parent{ tasks.Launch(zen::TaskDesc{ .name = u8"NestedParallel" }, [&]
+			{
+				zen::TaskGroup group{ tasks };
+				for (int32_t child{ 0 }; child < 2; ++child)
+				{
+					group.Launch(zen::TaskDesc{ .name = u8"Child" }, [&]
+						{
+							started.fetch_add(1, std::memory_order::acq_rel);
+							if (WaitForCondition([&]
+								{
+									return started.load(std::memory_order::acquire) == 2;
+								}, std::chrono::seconds{ 2 }))
+							{
+								sawBoth.fetch_add(1, std::memory_order::acq_rel);
+							}
+						});
+				}
+				group.Wait();
+			}) };
+
+		WaitForWorkers(parent);
+		EXPECT_EQ(sawBoth.load(std::memory_order::acquire), 2);
+	}
+
+	TEST(TaskSystemTest, ParallelForCalledFromSingleWorkerCompletesWithoutDeadlock)
 	{
 		zen::TaskSystem tasks{ zen::TaskSystemDesc{ .workerCount = 1, .debugName = u8"TaskSystemTest" } };
 		constexpr size_t Count{ 64 };
@@ -1939,7 +2065,7 @@ namespace
 					});
 			}) };
 
-		handle.Wait();
+		WaitForWorkers(handle);
 		EXPECT_TRUE(ranOnWorker.load(std::memory_order::acquire));
 		EXPECT_GT(rangeCalls.load(std::memory_order::acquire), 0);
 		for (const std::atomic<int>& visit : visits)

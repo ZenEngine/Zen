@@ -1,6 +1,7 @@
 #include <ZnRenderer/PostProcess/DepthOfFieldParams.h>
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
+#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <gtest/gtest.h>
 
 // ポストプロセス設定の合成(`override_<項目名>` + BlendOverridden)の検証。
@@ -95,6 +96,31 @@ namespace zen::test
 		exSrc.override_mode = true;
 		ExposureParams::BlendOverridden(exDst, exSrc, 1.0f);
 		EXPECT_EQ(exDst.mode, ExposureMode::Manual);
+	}
+
+	// トーンマップの演算子: フラグが立っている時だけ上書きし、離散なので重み 0.5 で切り替わる。壊れた値は既定(ACES 2.0)に直る。
+	TEST(PostProcessBlend, TonemapOperatorStepsOnlyWhenOverridden)
+	{
+		TonemapParams base{};
+		EXPECT_EQ(base.tonemapOperator, TonemapOperator::Aces2);
+
+		TonemapParams layer{};
+		layer.tonemapOperator = TonemapOperator::Gt;
+		TonemapParams::BlendOverridden(base, layer, 1.0f);
+		EXPECT_EQ(base.tonemapOperator, TonemapOperator::Aces2) << "フラグなしの項目は上書きしない";
+
+		layer.override_tonemapOperator = true;
+		TonemapParams::BlendOverridden(base, layer, 0.4f);
+		EXPECT_EQ(base.tonemapOperator, TonemapOperator::Aces2);
+		TonemapParams::BlendOverridden(base, layer, 0.6f);
+		EXPECT_EQ(base.tonemapOperator, TonemapOperator::Gt);
+
+		TonemapParams broken{};
+		broken.override_tonemapOperator = true;
+		broken.tonemapOperator = static_cast<TonemapOperator>(200);
+		EXPECT_EQ(broken.Sanitized().tonemapOperator, TonemapOperator::Aces2);
+		TonemapParams::BlendOverridden(base, broken, 1.0f);
+		EXPECT_EQ(base.tonemapOperator, TonemapOperator::Aces2) << "範囲外の値をそのまま描画へ渡さない";
 	}
 
 	TEST(PostProcessBlend, FlagsPackIntoOneByte)

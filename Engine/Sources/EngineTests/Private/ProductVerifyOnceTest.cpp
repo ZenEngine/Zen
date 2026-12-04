@@ -112,7 +112,9 @@ namespace
 		// 2026-11-01: MaterialProductRtSource に vertexColor(u8)を追加(MeshletCookQuality.md §60。参照ではない = 表は 10 か所のまま)。
 		// 2026-11-15: フィールドの識別を番号から名前へ変えた(ZNPROPERTY(Field = N) の廃止)ので版のハッシュだけが変わった。
 		// 宣言の差分はフィールドの注釈と flags の定数の追加だけで、フィールドの増減は無い(blob のバイト列も版以外は同一)= 表は 10 か所のまま。
-		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x690841A6u)
+		// 2026-11-30: MaterialProductTexture に uvScale(float)/ uvScaleParamOffset(u32 = パラメータブロックの中の位置。product の参照ではなく、
+		// 範囲は ResMaterial の読み込みが検証する)を追加(VideoMemoryBudget.md §8.5)。参照ではない = 表は 10 か所のまま。
+		EXPECT_EQ(ProductTraits<MaterialProduct>::kVersion, 0x93E43722u)
 			<< "MaterialProduct のレイアウトが変わった: AllReferenceSites の表に参照の増減が無いか見直してから、この値を更新する";
 	}
 

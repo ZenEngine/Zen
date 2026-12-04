@@ -129,6 +129,10 @@ public struct VolumetricCloudsConstants
 
     public float3 windSkewKm;        // 風による傾き: 雲層の上端で、3D ノイズの読み位置を風下へずらす量(km。風向き × VolumetricCloudsSettings::windSkewKm)
     public float previousLightModel; // 前作の式(densityModel 1)の太陽光: 0 = GPU Pro 7(2016)の式、1 = 2017 年の講演の式(r.VolumetricClouds.PreviousLightModel)
+
+    public uint noiseSet;            // 3D ノイズの組(r.VolumetricClouds.NoiseSet)。0 = 2022 年(Perlin-Worley + Worley)、1 = 2023 年(Curly-Alligator + Alligator)。合成で読むチャンネルが変わる
+    public float stepModel;          // 雲の中の歩幅(r.VolumetricClouds.StepModel)。0 = 2022 年の式 + ステップ数の予算、1 = 2023 年の式(max(1 m, sqrt(距離 m) × 0.08 m))
+    public float2 tailPad;           // 定数バッファの末尾を 16 B に揃える
 };
 
 /**
@@ -299,8 +303,8 @@ public struct CloudSample
 };
 
 // Vertical Profile = TopType LUT × BottomType LUT(2022 p28)。
-// Bottom Type の図(2022 p26)で雲が始まる高さ(図の黒い帯の上端。表では type 0 が 17 / 64 行目 = 0.27 から)。
-static const float kCloudBaseProfileHeight = 0.27;
+// Bottom Type の表(2022 p28。NoiseGen.slang の BottomTypeTexel)で雲が始まる高さ(図の黒い帯の上端。どの type も 11 / 64 行目 = 0.17 から)。
+static const float kCloudBaseProfileHeight = 0.17;
 
 public float CloudVerticalProfile(Texture2D<float4> vpLut, float topType, float bottomType, float h)
 {
@@ -456,7 +460,7 @@ public CloudSample SampleCloudProfile(
     }
     s.coverage = n.coverage;
     s.type = n.topType;
-    // 雲の中での高さ(雲底 0 → 最大高度 1)。Vertical Profile の図は下 27% が雲なしなので、雲底は h = 0.27 に来る。
+    // 雲の中での高さ(雲底 0 → 最大高度 1)。Vertical Profile の表は下 17% が雲なしなので、雲底は h = 0.17 に来る。
     const float cloudHeight = saturate((h - kCloudBaseProfileHeight) / (1.0 - kCloudBaseProfileHeight));
     s.heightFraction = cloudHeight;
     // ノイズ合成の wispy→billowy: 高さで billowy へ(2022 p33)。bottom type 0 = 底が濃い wispy(p20)。
@@ -517,7 +521,9 @@ public float SampleNoiseComposite(
     // 固定の重みで足す形(G × 0.625 + B × 0.25 + A × 0.125)と比べ、縁に細かい房が立つ(2 視点で比較)。
     const float wispy = lerp(noise.r, noise.g, s.dimensionalProfile);
     // billowy は低周波・中周波の Worley(G / B)で組む。最も細かい A を使うと、雲の上の方が大きさの揃った細かい粒になる(2 視点で比較)。
-    const float billowyDetail = lerp(noise.g, noise.b, pow(s.dimensionalProfile, 0.25));
+    // 2023 年のノイズ(noiseSet 1)は、資料のコードどおり Alligator の低周波 / 高周波(B / A)で組む(配布パックの GetUprezzedVoxelCloudDensity:
+    // billowy_noise = lerp(noise.b × 0.3, noise.a × 0.3, pow(dp, 0.25)))。以前は noiseSet 1 でも G / B を読み、HF Curly-Alligator と LF Alligator を混ぜていた。
+    const float billowyDetail = c.noiseSet != 0u ? lerp(noise.b, noise.a, pow(s.dimensionalProfile, 0.25)) : lerp(noise.g, noise.b, pow(s.dimensionalProfile, 0.25));
     // billowy が削る深さ。2022 年の式 saturate(composite - (1 - dp)) は「dp から (1 - composite) を引く」のと同じで、
     // 2023 年のコード(配布パックの GetUprezzedVoxelCloudDensity)の ValueErosion(dp, noise) と分子が同じ(dp - 削る量)。
     // 2023 年は billowy の削る量を noise × 0.3 に抑えている。同じ向きに直すと composite = 1 - 0.3 × (1 - 細部) = 0.7 + 0.3 × 細部。
@@ -537,7 +543,10 @@ public float SampleNoiseComposite(
     const float hhfBlend = kCloudHhfMaxWeight * (1.0 - saturate((distanceKm - hhfInnerKm) / max(hhfOuterKm - hhfInnerKm, 1.0e-4)));
     if (hhfBlend > 0.0)
     {
-        composite = lerp(composite, CloudHhfNoise(noise, s.detailType) * lerp(1.0, 0.3 * c.billowyScale, s.detailType), hhfBlend);
+        // 資料の noise_composite は「削る量」(ValueErosion(dp, noise_composite))、ここの composite は「残る量」(密度 = saturate(composite - (1 - dp)))。
+        // 資料の lerp(hhf, noise_composite, blender) を残る量へ移すと lerp(1 - hhf, composite, blender)。折り返しはノイズの反転で値が変わらないので、hhf は資料と同じ値。
+        // 以前は反転せずに混ぜていて(向きが逆)、資料に無い倍率 lerp(1, 0.3 × billowyScale, detailType) も掛けていた。
+        composite = lerp(composite, 1.0 - CloudHhfNoise(noise, s.detailType), hhfBlend);
     }
     return composite;
 }

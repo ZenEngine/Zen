@@ -139,11 +139,11 @@ namespace
 			}
 		}
 	}
+	// 窓の背景色(sRGB)。viewport が覆わない所に見える。
+	const zen::LinearColor kWindowClearColorSrgb{ 0.39f, 0.58f, 0.93f, 1.0f };
+
 	// @TODO Remove: コンソール検証用のデモCVar/コマンド。
 	// Uiモジュールの.cppに静的定義 → whole-archiveにより登録が保持されるかの検証も兼ねる。
-	zen::CVarFloat g_cvarClearR{ u8"ui.clearColor.r", 0.39f, u8"背景クリア色 R", zen::CVarFlags::None };
-	zen::CVarFloat g_cvarClearG{ u8"ui.clearColor.g", 0.58f, u8"背景クリア色 G" };
-	zen::CVarFloat g_cvarClearB{ u8"ui.clearColor.b", 0.93f, u8"背景クリア色 B" };
 	zen::CVarBool g_cvarShowDemo{ u8"ui.showImGuiDemo", false, u8"ImGuiデモウィンドウを表示" };
 	zen::CVarBool g_cvarStatsFps{ u8"stats.FPS", true, u8"FPS/解像度/CPU/GPU(壁時計)を表示" };
 	zen::CVarBool g_cvarStatsGpu{ u8"stats.GPU", false, u8"パス別の GPU 時間内訳を表示(合計は stats.FPS 側)" };
@@ -471,8 +471,27 @@ namespace zen
 		}
 	}
 
-	void UiRenderer::BeginFrame()
+	void UiRenderer::BeginFrame(const Span<UiWindow* const> windowsToDraw)
 	{
+		// 窓を持たない viewport の撮影を相乗りさせる窓: オーバーレイ窓が描かれるならそれ(今までと同じ)。オーバーレイ窓が
+		// 隠れているフレーム(埋め込み先のエディタが別のタブを前に出している)は、最初に描く窓。どの窓も描かないなら撮れない。
+		_windowlessCaptureHost = nullptr;
+		for (UiWindow* const window : windowsToDraw)
+		{
+			if (_windowToViewport.find(window) == _windowToViewport.end())
+			{
+				continue; // 描画先を持たない窓(DrawWindow が何もしない)
+			}
+			if (window == _overlayWindow)
+			{
+				_windowlessCaptureHost = window;
+				break;
+			}
+			if (_windowlessCaptureHost == nullptr)
+			{
+				_windowlessCaptureHost = window;
+			}
+		}
 		// MaxFramesInFlight前のフレームのGPU時間を回収する。
 		_profiler->BeginFrame();
 		HarvestCompletedCaptures(); // 前フレームまでに GPU 完了した capture を回収する(ゲーム側へはフレーム駆動側が CollectCaptureResults で引き取って配る)
@@ -565,8 +584,7 @@ namespace zen
 	void UiRenderer::CollectCaptureResults(FrameResults& results)
 	{
 		for (CompletedViewportCapture& capture : _harvestedCaptures)
-		{
-			results.captures.push_back(FrameResults::Capture{ capture.id, std::move(capture.result) });
+		{			results.captures.push_back(FrameResults::Capture{ capture.id, std::move(capture.result) });
 		}
 		_harvestedCaptures.clear();
 	}
@@ -989,7 +1007,7 @@ namespace zen
 			rhi::PipelineAccess::Undefined,
 			rhi::PipelineAccess::Present) };
 
-		// backbuffer を常にクリアする(viewport 群が全面を覆う保証はない。色は ui.clearColor)。
+		// backbuffer を常にクリアする(viewport 群が全面を覆う保証はない。色は kWindowClearColorSrgb)。
 		// HDR 表示: 窓の合成先(表示リニア)を同じ色(紙白の明るさ)でクリアし、viewport はそこへ合成する。
 		// GameUi / ImGui は UI の層へ描き、最後に符号化してバックバッファへ書く(HdrOutput.md §6)。
 		RGTextureHandle composedColor{ backBuffer };
@@ -998,7 +1016,7 @@ namespace zen
 		if (hdrDisplay)
 		{
 			hdrCompose = DisplayCompositor::AddComposeTarget(renderGraph, backBufferDesc.width, backBufferDesc.height,
-				LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f }, display.paperWhiteNits);
+				kWindowClearColorSrgb, display.paperWhiteNits);
 		}
 		else
 		{
@@ -1011,7 +1029,7 @@ namespace zen
 				[&](RasterPassBuilder& builder, ClearOnlyData& passData)
 				{
 					passData.output = builder.UseColorTarget(renderGraph.CreateRTV(backBuffer), rhi::RenderTargetAction::Clear_Store,
-						LinearColor{ g_cvarClearR.Get(), g_cvarClearG.Get(), g_cvarClearB.Get(), 1.0f });
+						kWindowClearColorSrgb);
 				},
 				[](const RenderGraphRegistry& /*registry*/, const ClearOnlyData& /*passData*/, rhi::CommandContext& /*commandContext*/)
 				{
@@ -1162,8 +1180,8 @@ namespace zen
 		}
 
 		// 窓を持たない viewport の capture(サムネイル生成): armed viewport をここで 1 回描画して readback する
-		// (オーバーレイ窓=毎フレーム確実に描かれる窓へ相乗り)。窓に描かれた viewport は上のループで消化済み。
-		if (overlay && _framePackets != nullptr && _renderSystem != nullptr)
+		// (相乗り先の窓は BeginFrame が選ぶ: オーバーレイ窓、隠れていれば最初に描く窓)。窓に描かれた viewport は上のループで消化済み。
+		if (&window == _windowlessCaptureHost && _framePackets != nullptr && _renderSystem != nullptr)
 		{
 			for (const ViewFramePacket& captureInput : _framePackets->All<ViewFramePacket>())
 			{

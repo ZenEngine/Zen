@@ -35,6 +35,11 @@ namespace zen
 		[[nodiscard]] static bool FindOptionInCommandLine(const wchar_t* commandLine, const wchar_t* name, wchar_t* outValue,
 			size_t valueCapacity) noexcept;
 
+		// プロセスの起動引数(exe 名を除く)を UTF-8 にして 1 つずつ visitor へ渡す(CommandLine::ParseProcess 用)。
+		// 取れない・UTF-16 として不正な引数がある時は false(その時 visitor は途中まで呼ばれていることがある)。
+		using CommandLineArgumentVisitor = void (*)(void* context, std::u8string_view argument);
+		[[nodiscard]] static bool EnumerateCommandLineArguments(CommandLineArgumentVisitor visitor, void* context);
+
 		// OS thread id for diagnostics and logging.
 		[[nodiscard]] static uint64_t CurrentThreadId() noexcept;
 

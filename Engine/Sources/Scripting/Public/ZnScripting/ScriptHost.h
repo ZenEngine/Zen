@@ -36,6 +36,15 @@ namespace zen
 		std::u8string userSettingsPath{};
 		/** ユーザー設定の画面・画質をエンジンへ反映する(スタンドアロンのゲームだけ true。エディタ埋め込み・ヘッドレス・テストは false)。 */
 		bool applyUserSettingsToEngine{ false };
+		/**
+		* .NET の診断の口(デバッガ・EventPipe・dotnet-trace などが外から繋がる IPC)を開くか。既定は Retail だけ閉じる。
+		* ランタイムはプロセスに 1 回だけ載るので、効くのは最初の Initialize だけ。
+		*/
+#if ZEN_BUILD_RETAIL
+		bool enableManagedDiagnostics{ false };
+#else
+		bool enableManagedDiagnostics{ true };
+#endif
 	};
 
 	/** 起動時の窓の作り方(ユーザー設定から。Docs/Design/UserSettings.md §4)。 */

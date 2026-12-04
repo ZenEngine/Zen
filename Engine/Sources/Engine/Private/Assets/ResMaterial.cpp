@@ -472,6 +472,8 @@ namespace zen
 			// addressOverride / addressOverrideV は 0〜3 の 4 値、filterOverride は 0〜3、kind は 0=Color〜2=Normal の 3 値のみ
 			// (範囲外 = 破損 → fail-loud で再 cook)。
 			if (texture.offsetInBlock + sizeof(uint32_t) > _paramBlock.size()
+				|| (texture.uvScaleParamOffset != 0xFFFFFFFFu
+					&& static_cast<size_t>(texture.uvScaleParamOffset) + sizeof(float) > _paramBlock.size())
 				|| texture.addressOverride > 3
 				|| texture.addressOverrideV > 3
 				|| texture.filterOverride > 3

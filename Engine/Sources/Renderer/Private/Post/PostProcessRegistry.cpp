@@ -7,6 +7,7 @@
 #include <ZnRenderer/PostProcess/ExposureParams.h>
 #include <ZnRenderer/PostProcess/LocalExposureParams.h>
 #include <ZnRenderer/PostProcess/MotionBlurParams.h>
+#include <ZnRenderer/PostProcess/TonemapParams.h>
 #include <ZnRenderer/PostProcess/VignetteParams.h>
 #include <ZnCore/Logging/Log.h>
 #include <ZnCore/Containers/Span.h>
@@ -48,6 +49,7 @@ namespace zen
 			registry.Register<ColorGradingParams>(); // カラーグレーディング・ビネット・色収差(Docs/Design/ColorGrading.md)
 			registry.Register<VignetteParams>();
 			registry.Register<ChromaticAberrationParams>();
+			registry.Register<TonemapParams>(); // 演算子の選択(場面の見た目。CVar r.Tonemap は開発用の強制)
 		}
 	}
 

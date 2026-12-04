@@ -602,6 +602,34 @@ public sealed partial class DirectionalLightComponent : LightComponent
         get { Native.GetField(this, 2623475243u, out float v); return v; }
         set => Native.SetField(this, 2623475243u, in value);
     }
+
+    /// <summary>_shadowDistance(fieldId=0x3D050915)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float ShadowDistance
+    {
+        get { Native.GetField(this, 1023740181u, out float v); return v; }
+        set => Native.SetField(this, 1023740181u, in value);
+    }
+
+    /// <summary>_farShadowDistance(fieldId=0x1983DE74)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarShadowDistance
+    {
+        get { Native.GetField(this, 428072564u, out float v); return v; }
+        set => Native.SetField(this, 428072564u, in value);
+    }
+
+    /// <summary>_farShadowReceiverHeight(fieldId=0xF1E892E5)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarShadowReceiverHeight
+    {
+        get { Native.GetField(this, 4058551013u, out float v); return v; }
+        set => Native.SetField(this, 4058551013u, in value);
+    }
+
+    /// <summary>_farShadowCasterReach(fieldId=0xA684D3C2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float FarShadowCasterReach
+    {
+        get { Native.GetField(this, 2793722818u, out float v); return v; }
+        set => Native.SetField(this, 2793722818u, in value);
+    }
 }
 
 /// <summary>C++ EffectComponent のラッパー(Entity.GetComponent&lt;EffectComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -1942,6 +1970,45 @@ public sealed partial class SkyAtmosphereComponent : Component
     }
 }
 
+/// <summary>C++ SkyLightComponent のラッパー(Entity.GetComponent&lt;SkyLightComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed partial class SkyLightComponent : Component
+{
+    public static uint TypeId => 999100953u;
+    public static string TypeName => "SkyLightComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public SkyLightComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private SkyLightComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_intensity(fieldId=0x8BB75B7F)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Intensity
+    {
+        get { Native.GetField(this, 2344049535u, out float v); return v; }
+        set => Native.SetField(this, 2344049535u, in value);
+    }
+
+    /// <summary>_color(fieldId=0xBB006451)。不在/型不一致は get=既定値・set=無視。</summary>
+    public Color Color
+    {
+        get { Native.GetField(this, 3137365073u, out Color v); return v; }
+        set => Native.SetField(this, 3137365073u, in value);
+    }
+
+    /// <summary>_lowerHemisphereBlack(fieldId=0x3B8991C2)。不在/型不一致は get=既定値・set=無視。</summary>
+    public bool LowerHemisphereBlack
+    {
+        get { Native.GetField(this, 998871490u, out byte v); return v != 0; }
+        set { byte b = value ? (byte)1 : (byte)0; Native.SetField(this, 998871490u, in b); }
+    }
+}
+
 /// <summary>C++ SphereColliderComponent のラッパー(Entity.GetComponent&lt;SphereColliderComponent&gt;())。C++ の継承をそのまま写す。</summary>
 [GeneratedNativeComponent]
 public sealed partial class SphereColliderComponent : ColliderComponent
@@ -2447,6 +2514,22 @@ public sealed partial class TerrainSplineComponent : Component
         get { Native.GetField(this, 3873195174u, out float v); return v; }
         set => Native.SetField(this, 3873195174u, in value);
     }
+}
+
+/// <summary>C++ TonemapEffect のラッパー(Entity.GetComponent&lt;TonemapEffect&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed partial class TonemapEffect : PostProcessEffectComponent
+{
+    public new static uint TypeId => 487796940u;
+    public new static string TypeName => "TonemapEffect";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public TonemapEffect(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(GetComponent<派生>() のラッパーが派生の TypeId で読むため)。
+    private TonemapEffect(Entity entity, uint typeId) : base(entity, typeId) { }
+
+    // _params(Struct)は未対応のため非公開(String/配列/未知 struct)。
 }
 
 /// <summary>C++ TransformComponent のラッパー(Entity.GetComponent&lt;TransformComponent&gt;())。C++ の継承をそのまま写す。</summary>
@@ -3002,6 +3085,45 @@ public sealed partial class VolumetricFogComponent : Component
     }
 }
 
+/// <summary>C++ WindComponent のラッパー(Entity.GetComponent&lt;WindComponent&gt;())。C++ の継承をそのまま写す。</summary>
+[GeneratedNativeComponent]
+public sealed partial class WindComponent : Component
+{
+    public static uint TypeId => 468433538u;
+    public static string TypeName => "WindComponent";
+
+    /// <summary>このエンティティのコンポーネントを指すラッパーを作る(存在チェックは IsValid)。</summary>
+    public WindComponent(Entity entity) : this(entity, TypeId) { }
+
+    // 派生 class から実型 TypeId を受け取る(統一基底 Component の NativeTypeId に固定)。
+    private WindComponent(Entity entity, uint typeId)
+    {
+        Entity = entity;
+        NativeTypeId = typeId;
+    }
+
+    /// <summary>_strength(fieldId=0x9FFA60B7)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Strength
+    {
+        get { Native.GetField(this, 2683986103u, out float v); return v; }
+        set => Native.SetField(this, 2683986103u, in value);
+    }
+
+    /// <summary>_speed(fieldId=0x53BBBB31)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Speed
+    {
+        get { Native.GetField(this, 1404812081u, out float v); return v; }
+        set => Native.SetField(this, 1404812081u, in value);
+    }
+
+    /// <summary>_gust(fieldId=0x8760E20D)。不在/型不一致は get=既定値・set=無視。</summary>
+    public float Gust
+    {
+        get { Native.GetField(this, 2271273485u, out float v); return v; }
+        set => Native.SetField(this, 2271273485u, in value);
+    }
+}
+
 /// <summary>生成ラッパーの登録(NativeComponentRegistry へ。ScriptHost.Boot から 1 回)。</summary>
 internal static class NativeComponentBootstrap
 {
@@ -3046,6 +3168,7 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(RigidBodyComponent), RigidBodyComponent.TypeId, RigidBodyComponent.TypeName, static e => new RigidBodyComponent(e));
         NativeComponentRegistry.Register(typeof(SkinnedMeshComponent), SkinnedMeshComponent.TypeId, SkinnedMeshComponent.TypeName, static e => new SkinnedMeshComponent(e));
         NativeComponentRegistry.Register(typeof(SkyAtmosphereComponent), SkyAtmosphereComponent.TypeId, SkyAtmosphereComponent.TypeName, static e => new SkyAtmosphereComponent(e));
+        NativeComponentRegistry.Register(typeof(SkyLightComponent), SkyLightComponent.TypeId, SkyLightComponent.TypeName, static e => new SkyLightComponent(e));
         NativeComponentRegistry.Register(typeof(SphereColliderComponent), SphereColliderComponent.TypeId, SphereColliderComponent.TypeName, static e => new SphereColliderComponent(e));
         NativeComponentRegistry.Register(typeof(SplineComponent), SplineComponent.TypeId, SplineComponent.TypeName, static e => new SplineComponent(e));
         NativeComponentRegistry.Register(typeof(SpotLightComponent), SpotLightComponent.TypeId, SpotLightComponent.TypeName, static e => new SpotLightComponent(e));
@@ -3053,9 +3176,11 @@ internal static class NativeComponentBootstrap
         NativeComponentRegistry.Register(typeof(TerrainComponent), TerrainComponent.TypeId, TerrainComponent.TypeName, static e => new TerrainComponent(e));
         NativeComponentRegistry.Register(typeof(TerrainPatchComponent), TerrainPatchComponent.TypeId, TerrainPatchComponent.TypeName, static e => new TerrainPatchComponent(e));
         NativeComponentRegistry.Register(typeof(TerrainSplineComponent), TerrainSplineComponent.TypeId, TerrainSplineComponent.TypeName, static e => new TerrainSplineComponent(e));
+        NativeComponentRegistry.Register(typeof(TonemapEffect), TonemapEffect.TypeId, TonemapEffect.TypeName, static e => new TonemapEffect(e));
         NativeComponentRegistry.Register(typeof(TransformComponent), TransformComponent.TypeId, TransformComponent.TypeName, static e => new TransformComponent(e));
         NativeComponentRegistry.Register(typeof(VignetteEffect), VignetteEffect.TypeId, VignetteEffect.TypeName, static e => new VignetteEffect(e));
         NativeComponentRegistry.Register(typeof(VolumetricCloudComponent), VolumetricCloudComponent.TypeId, VolumetricCloudComponent.TypeName, static e => new VolumetricCloudComponent(e));
         NativeComponentRegistry.Register(typeof(VolumetricFogComponent), VolumetricFogComponent.TypeId, VolumetricFogComponent.TypeName, static e => new VolumetricFogComponent(e));
+        NativeComponentRegistry.Register(typeof(WindComponent), WindComponent.TypeId, WindComponent.TypeName, static e => new WindComponent(e));
     }
 }

@@ -34,6 +34,7 @@
 #include <ZnEngine/Entity/PrefabInstantiator.h>
 #include <ZnEngine/Entity/TransformComponent.h>
 #include <ZnEngine/Entity/World.h>
+#include <ZnEngine/Debug/WorldDebugDraw.h> // v41: World を最初に受けるデバッグ描画
 #include <ZnEngine/Gameplay/PlayerStart.h> // プレイヤー開始地点の検索(native api)
 #include <ZnEngine/Gameplay/WorldGameSettings.h> // 起動構成(native api v28)
 #include <ZnEngine/Gameplay/WorldGameplayGate.h> // ゲーム用シミュレーションの門(native api v29)
@@ -58,6 +59,7 @@ ZEN_THIRD_PARTY_INCLUDES_END
 
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <filesystem>
 #include <cstdio>
 #include <string>
@@ -76,10 +78,12 @@ namespace zen
 		/**
 		* C++⇔C# の関数ポインタ表(interop 契約)。**C# 側 ZenManaged/Interop.cs の struct とレイアウト完全一致**
 		* (順序・型を変えたら両方直し、kScriptInteropVersion を上げること)。文字列は UTF-8・null 終端、
-		* 呼び出しは全てゲームスレッド。ズレは Boot 時の version 照合で検出して安全に失敗する。
+		* 呼び出しは log を除いて全てゲームスレッド(log はどのスレッドからでもよい)。ズレは Boot 時の version 照合で検出して安全に失敗する。
 		*/
-		constexpr int32_t kScriptInteropVersion{ 45 }; // v45: 親 Entity(entityGetParent)と球スイープ(physicsCastSphere。SpringArm の probe)
+		constexpr int32_t kScriptInteropVersion{ 46 }; // v46: main の v41(World の識別 + DebugDraw)とこのブランチの v42〜v45 を合わせた版(並び = v41 → v42 → … → v45)
+		// v45: 親 Entity(entityGetParent)と球スイープ(physicsCastSphere。SpringArm の probe)
 		// v44: 重なりのイベント(physicsTakeOverlapEvents / physicsCollectOverlaps)
+		// v41: World の識別(WorldContext)と World を最初に受けるデバッグ描画(DebugDraw.md)
 		// v40: キャラクターの速度を 3 成分で・状態の読み・テレポート・重力(歩行は C# へ。CharacterPhysics.md)
 		// v37: 画面フェード + カメラの見え方の先読み(screenFade* / cameraPrefetch*。VideoMemoryBudget.md §8.2 段階 5)
 		// v36: ユーザー設定(setCVar / getCVarSetBy / setWindowMode・configureUserSettings / queryBootSettings / onMainWindowCreated。UserSettings.md §4)
@@ -136,7 +140,7 @@ namespace zen
 		struct ScriptNativeApi final
 		{
 			int32_t interopVersion; // kScriptInteropVersion(C# ScriptInterop.Version と一致必須)
-			// level: 0=Info / 1=Warning / 2=Error
+			// level: 0=Info / 1=Warning / 2=Error / 3=Error を出して書き切ってから戻る(この後プロセスが落ちる)。どのスレッドからでもよい
 			void (*log)(int32_t level, const char* utf8Message);
 			// rotation は quaternion (x,y,z,w)。TransformComponent が無いエンティティは 0 を返す。
 			int32_t (*getLocalTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw, float* outScaleXyz);
@@ -342,6 +346,13 @@ namespace zen
 			//--- v40: キャラクターの瞬間移動・ワールドの重力(標準の歩行が使う)。 ---
 			int32_t (*characterTeleport)(uint64_t entityId, float x, float y, float z);
 			int32_t (*physicsGetGravity)(float* outXyz);
+			//--- v41: World の識別(World::RuntimeId。C# の WorldContext)と World を最初に受けるデバッグ描画。 ---
+			uint64_t (*getActiveWorld)();                       // スクリプトが今動いている World(0 = 無い)
+			uint64_t (*getEntityWorld)(uint64_t entityId);      // entity が居る World(0 = どこにも居ない)
+			// (world, shape 0 Line / 1 Sphere / 2 Box / 3 Arrow, params, rgba[4], seconds, depthTest)
+			// → 1 積んだ / 0 その World に描画シーンが無い(捨てた)/ -1 知らない World・形 / 引数が不正
+			int32_t (*debugDraw)(uint64_t worldId, int32_t shape, const float* params, const float* rgba, float seconds,
+				int32_t depthTest);
 			//--- v42: Entity 階層を合成したワールドの位置・回転(ComputeWorldTransform)。物理で動く Entity では固定ステップの間を
 			//    補間した値(= 画面に出ている位置。PhysicsDisplayInterpolation.md §3.4)。 ---
 			int32_t (*entityGetWorldTransform)(uint64_t entityId, float* outPositionXyz, float* outRotationXyzw);
@@ -537,6 +548,48 @@ namespace zen
 
 		ScriptInputState g_scriptInputState{};
 
+		/**
+		* .NET の診断の口を閉じる間だけ DOTNET_EnableDiagnostics=0 を立て、壊すときに元の値へ戻す。
+		* runtimeconfig では閉じられず、ランタイムは作られる瞬間にプロセスの環境変数を読むため。
+		*/
+		class ManagedDiagnosticsOverride final
+		{
+		public:
+			explicit ManagedDiagnosticsOverride(const bool disable)
+			{
+				if (!disable)
+				{
+					return;
+				}
+				// presubmit-allow(no-custom-env-var): .NET ランタイムが決めた変数。ランタイムを載せる間だけ立てて戻す
+				const DWORD length{ ::GetEnvironmentVariableW(kName, _previous, static_cast<DWORD>(std::size(_previous))) };
+				_hadPrevious = length > 0 && length < std::size(_previous);
+				// presubmit-allow(no-custom-env-var): 同上
+				_active = ::SetEnvironmentVariableW(kName, L"0") != FALSE;
+			}
+
+			~ManagedDiagnosticsOverride()
+			{
+				if (_active)
+				{
+					// presubmit-allow(no-custom-env-var): 同上
+					(void)::SetEnvironmentVariableW(kName, _hadPrevious ? _previous : nullptr);
+				}
+			}
+
+			ManagedDiagnosticsOverride(const ManagedDiagnosticsOverride&) = delete;
+			ManagedDiagnosticsOverride& operator=(const ManagedDiagnosticsOverride&) = delete;
+
+			/** 閉じる指定が環境変数に載ったか(載らなければ口は開いたまま)。 */
+			[[nodiscard]] bool IsActive() const { return _active; }
+
+		private:
+			static constexpr const wchar_t* kName{ L"DOTNET_EnableDiagnostics" };
+			wchar_t _previous[64]{};
+			bool _hadPrevious{ false };
+			bool _active{ false };
+		};
+
 		void NativeLog(int32_t level, const char* utf8Message)
 		{
 			const StringView message{ reinterpret_cast<const char8_t*>(utf8Message != nullptr ? utf8Message : "") };
@@ -544,6 +597,10 @@ namespace zen
 			{
 			case 1:  ZEN_LOG(LogScripting, Warning, u8"{Message}", message); break;
 			case 2:  ZEN_LOG(LogScripting, Error, u8"{Message}", message); break;
+			case 3:
+				ZEN_LOG(LogScripting, Error, u8"{Message}", message);
+				Logger::Flush();
+				break;
 			default: ZEN_LOG(LogScripting, Info, u8"{Message}", message); break;
 			}
 		}
@@ -1084,6 +1141,9 @@ namespace zen
 			const EntityHandle id{ (*impl->activeWorld).CreateEntity(std::string{ nameUtf8 != nullptr ? nameUtf8 : "" }) };
 			// スクリプト生成のエンティティは transform を既定装備する(Unity の GameObject 同様)。
 			(*impl->activeWorld).GetEntity(id)->AddComponent(new TransformComponent());
+			// 作った時点で完成(Unity の new GameObject と同じ = 部品は生きている Entity へ後から足す)。以後の AddComponent は
+			// 「完成後の追加」として各層の結線要求になる(物理・アニメ・描画。EntityCreationAndValues.md §3。#88)。
+			(*impl->activeWorld).NotifyEntityReady(id);
 			return static_cast<uint64_t>(id);
 		}
 
@@ -1946,6 +2006,65 @@ namespace zen
 			return 1;
 		}
 
+		//--- World の識別とデバッグ描画(native api。v41。Docs/Design/DebugDraw.md)。 ---
+
+		uint64_t NativeGetActiveWorld()
+		{
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			return impl != nullptr && impl->activeWorld != nullptr ? impl->activeWorld->RuntimeId() : 0;
+		}
+
+		uint64_t NativeGetEntityWorld(const uint64_t entityId)
+		{
+			// Entity のハンドルは World ごとの番号空間。スクリプトが触れる Entity は解決先(active world)のものだけ。
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			if (impl == nullptr || impl->activeWorld == nullptr || impl->activeWorld->GetEntity(EntityHandle{ entityId }) == nullptr)
+			{
+				return 0;
+			}
+			return impl->activeWorld->RuntimeId();
+		}
+
+		/** このホストが知っている World(解決先と編集世界)だけを番号から引く。知らない番号 = 壊れた PIE の World 等は null。 */
+		[[nodiscard]] World* ResolveScriptWorld(ScriptHost::Impl& impl, const uint64_t worldId) noexcept
+		{
+			if (worldId == 0)
+			{
+				return nullptr;
+			}
+			if (impl.activeWorld != nullptr && impl.activeWorld->RuntimeId() == worldId)
+			{
+				return impl.activeWorld;
+			}
+			return impl.editorWorld.RuntimeId() == worldId ? &impl.editorWorld : nullptr;
+		}
+
+		int32_t NativeDebugDraw(const uint64_t worldId, const int32_t shape, const float* const params, const float* const rgba,
+			const float seconds, const int32_t depthTest)
+		{
+			ScriptHost::Impl* const impl{ g_scriptHostImpl };
+			World* const world{ impl != nullptr ? ResolveScriptWorld(*impl, worldId) : nullptr };
+			if (world == nullptr || params == nullptr || rgba == nullptr)
+			{
+				return -1;
+			}
+			const LinearColor color{ rgba[0], rgba[1], rgba[2], rgba[3] };
+			const float duration{ std::isfinite(seconds) && seconds > 0.0f ? seconds : 0.0f };
+			const bool depth{ depthTest != 0 };
+			const auto at = [params](const int32_t i) { return Vector3f{ params[i], params[i + 1], params[i + 2] }; };
+			switch (shape)
+			{
+			case 0: DebugDraw::Line(*world, at(0), at(3), color, duration, depth); break;
+			case 1: DebugDraw::Sphere(*world, at(0), params[3], color, duration, depth); break;
+			case 2:
+				DebugDraw::Box(*world, at(0), at(3), Quaternion{ params[6], params[7], params[8], params[9] }, color, duration, depth);
+				break;
+			case 3: DebugDraw::Arrow(*world, at(0), at(3), color, duration, depth); break;
+			default: return -1;
+			}
+			return world->DebugDrawSink() != nullptr ? 1 : 0;
+		}
+
 		//--- 物理クエリ(native api。v32)。 ---
 
 		void WriteQueryHit(float* outHit, const Vector3f& position, const Vector3f& normal, const float fraction) noexcept
@@ -1967,11 +2086,6 @@ namespace zen
 			return filter;
 		}
 
-		int32_t NativePhysicsCastRay(const float* originXyz, const float* directionXyz, const float maxDistance,
-			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
-		{
-			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
-			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
 		void WriteOverlapEvent(ScriptOverlapEvent& out, const WorldPhysicsAttachment::OverlapEvent& event) noexcept
 		{
 			out = ScriptOverlapEvent{};
@@ -2027,6 +2141,11 @@ namespace zen
 			return static_cast<int32_t>(count);
 		}
 
+		int32_t NativePhysicsCastRay(const float* originXyz, const float* directionXyz, const float maxDistance,
+			const int32_t traceChannel, const uint32_t objectTypeMask, float* outHit, uint64_t* outEntity, int32_t* outObjectChannel)
+		{
+			WorldPhysicsAttachment* const physics{ GetPhysicsAttachment() };
+			if (physics == nullptr || originXyz == nullptr || directionXyz == nullptr)
 			{
 				return -1;
 			}
@@ -2721,6 +2840,12 @@ namespace zen
 		//      self-contained は runtimeconfig 経由で初期化できない(includedFrameworks 非対応)ため、
 		//      同梱アプリ(ZenManagedBundle.dll)を錨に initialize_for_dotnet_command_line を使う公式パターン。
 		//      アプリ本体は実行しない(delegate 取得のみ)。 ----
+		const ManagedDiagnosticsOverride diagnosticsOverride{ !desc.enableManagedDiagnostics };
+		if (!desc.enableManagedDiagnostics && !diagnosticsOverride.IsActive())
+		{
+			ZEN_LOG(LogScripting, Error, u8".NET の診断の口を閉じる設定ができませんでした(スクリプト無しで続行)");
+			return false;
+		}
 		int32_t initResult{ 0 };
 		if (selfContained)
 		{
@@ -2875,8 +3000,15 @@ namespace zen
 		_impl->nativeApi.navRebuild = &NativeNavRebuild;
 		_impl->nativeApi.characterTeleport = &NativeCharacterTeleport;
 		_impl->nativeApi.physicsGetGravity = &NativePhysicsGetGravity;
+		_impl->nativeApi.getActiveWorld = &NativeGetActiveWorld;
+		_impl->nativeApi.getEntityWorld = &NativeGetEntityWorld;
+		_impl->nativeApi.debugDraw = &NativeDebugDraw;
 		_impl->nativeApi.entityGetWorldTransform = &NativeEntityGetWorldTransform;
 		_impl->nativeApi.rigidBodyGetPose = &NativeRigidBodyGetPose;
+		_impl->nativeApi.physicsTakeOverlapEvents = &NativePhysicsTakeOverlapEvents;
+		_impl->nativeApi.physicsCollectOverlaps = &NativePhysicsCollectOverlaps;
+		_impl->nativeApi.entityGetParent = &NativeEntityGetParent;
+		_impl->nativeApi.physicsCastSphere = &NativePhysicsCastSphere;
 		g_scriptHostImpl = _impl.get();
 		g_scriptGameThread = std::this_thread::get_id(); // 以後の境界呼び出しはこのスレッド限定(契約)
 		if (boot(&_impl->nativeApi, &_impl->managed) != 1
@@ -2929,10 +3061,6 @@ namespace zen
 				context.advancing = (world == nullptr || IsGameAdvancing(*world)) ? 1u : 0u;
 				context.pauseRequested = (clock != nullptr && clock->IsPauseRequested()) ? 1u : 0u;
 				context.tick = clock != nullptr ? clock->Tick() : 0u;
-		_impl->nativeApi.physicsTakeOverlapEvents = &NativePhysicsTakeOverlapEvents;
-		_impl->nativeApi.physicsCollectOverlaps = &NativePhysicsCollectOverlaps;
-		_impl->nativeApi.entityGetParent = &NativeEntityGetParent;
-		_impl->nativeApi.physicsCastSphere = &NativePhysicsCastSphere;
 				g_scriptInputState.Snapshot(context);
 				if (impl->actionSnapshotFn != nullptr)
 				{

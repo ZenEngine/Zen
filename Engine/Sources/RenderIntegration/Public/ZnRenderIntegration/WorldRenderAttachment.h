@@ -46,12 +46,38 @@ namespace zen
 		// フレーム末処理(prevTransform 追従 + retire 済み旧 GPU 実体の破棄)は描画側の
 		// RenderSystem::EndRenderFrame が駆動する(ゲーム側から描画シーンへの窓外書き込みを無くすため)。
 
+		/**
+		* 生きている描画添付の一覧(作った順。ゲームスレッド専用)。フレーム駆動側(EngineLoop)が、同期点で**全部の World を
+		* 同じ手順で**流すために引く: 結線の flush・資産の準備と退役・スキニングの入力・準備の結果の配布。
+		* プレビューやサムネイルの World も、持ち主が自分で flush / 適用せず、ここから同じ同期点に乗る(§7-7 の B1 (4))。
+		*/
+		[[nodiscard]] static Span<WorldRenderAttachment* const> Live() noexcept;
+		/** 添付先の World(一覧から引いた側が、遅延破棄の flush などに使う)。 */
+		[[nodiscard]] World& AttachedWorld() noexcept { return GetWorld(); }
+
+		/** 今フレームのスキニングの入力の要求(ポーズの供給元と、LOD 選択の視点)。 */
+		struct SkinFrameRequest final
+		{
+			const ISkinnedPoseSource* animation{ nullptr }; // null = ポーズ供給なし(bind pose)
+			SkinnedLodView lodView{};
+		};
+		/**
+		* 今フレームのスキニングの入力を求めるよう頼む(プレビュー・サムネイルの持ち主が、毎フレーム、同期点より前に呼ぶ)。
+		* 次の同期点が 1 回だけ使って忘れる(animation は、その同期点まで生きていること)。頼まないフレームは、入力を求めない。
+		* エディタ / ゲームの World はフレーム駆動側が自分で決めるので、呼ばない。
+		*/
+		void RequestSkinFrame(const ISkinnedPoseSource* animation, const SkinnedLodView& lodView) noexcept;
+		/** 要求を取り出して忘れる(フレーム駆動側)。false = 今フレームは頼まれていない。 */
+		[[nodiscard]] bool TakeSkinFrameRequest(SkinFrameRequest& out) noexcept;
+
 	private:
 		// 宣言順=初期化順・破棄は逆順(binding → bridge → scene の順で死ぬ)。順序契約はこの並びが正。
 		RenderScene _scene;           // render features の所有者
 		RenderResourceBridge _bridge; // Guid→GPU 実体のキャッシュ群
 		RenderSceneBinder _binding;   // World⇄Scene の結線(保持 handle の side table)
 		std::unique_ptr<WorldPartitionRenderSink> _partitionSink; // binding より先に死ぬ(保持 handle を scene へ返す)
+		SkinFrameRequest _skinFrameRequest{};
+		bool _hasSkinFrameRequest{ false };
 	};
 
 	/**

@@ -1,14 +1,9 @@
 #include "../Launcher.h"
-#include <ZnCore/Strings/String.h>
-#include <ZnCore/Containers/Span.h>
-#include <ZnCore/Containers/Array.h>
 #include <ZnCore/Modules/ModuleManager.h>
 #include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Misc/Unattended.h>
-#include <ZnCore/Strings/StringCast.h>
 #include <Windows.h>
 #include <sal.h>
-#include <shellapi.h>
 
 // EXE のモジュール宣言(メモリオーバーライド + 静的リンクアンカー。1 バイナリ 1 回。詳細は ModuleManager.h)。
 ZEN_IMPLEMENT_APPLICATION(Entry)
@@ -19,33 +14,8 @@ int WINAPI wWinMain(
 	[[maybe_unused]] _In_ LPWSTR lpCmdLine,
 	[[maybe_unused]] _In_ int nCmdShow)
 {
-	int argumentCount{ 0 };
-	wchar_t** const wideArguments{ ::CommandLineToArgvW(::GetCommandLineW(), &argumentCount) };
-	if (!wideArguments)
-	{
-		return 1;
-	}
-
-	zen::TArray<zen::String> arguments{};
-	for (int index{ 1 }; index < argumentCount; ++index)
-	{
-		const zen::TStringCast<char8_t> argument{ zen::StrCast<char8_t>(wideArguments[index]) };
-		if (!argument.IsValid())
-		{
-			::LocalFree(wideArguments);
-			return 1;
-		}
-		arguments.Emplace(argument.View());
-	}
-	::LocalFree(wideArguments);
-
-	zen::TArray<zen::StringView> argumentViews{};
-	for (const zen::String& argument : arguments)
-	{
-		argumentViews.Emplace(argument);
-	}
-	if (!zen::CommandLine::Get().Parse(
-		zen::Span<const zen::StringView>{ argumentViews.GetData(), argumentViews.size() }))
+	// 起動引数は OS から UTF-16 で取り直して解析する(CommandLine::ParseProcess)。
+	if (!zen::CommandLine::Get().ParseProcess(0, nullptr))
 	{
 		return 1;
 	}

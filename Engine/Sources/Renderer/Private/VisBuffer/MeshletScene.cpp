@@ -14,14 +14,20 @@ namespace zen
 {
 	namespace
 	{
-		/** スロットのデバッグ用テクスチャ(マテリアルの先頭テクスチャ = 慣例でアルベド。無ければ 0xFFFFFFFF)。 */
+		/**
+		* スロットのデバッグ用テクスチャ(マテリアルのストリーミング対象のテクスチャ 8 枚ぶん。無ければ 0xFFFFFFFF)。
+		* 語 = SRV 番号(下位 24 bit)| UV の倍率の符号(上位 8 bit = round((log2(倍率) + 8) × 8)。倍率なし = 64)。
+		* TextureStreaming ビューが「要る mip」にマテリアルのタイリングを入れるのに使う(見積もりと同じ倍率)。
+		*/
 		[[nodiscard]] MeshletSlotTexturesGpu SlotDebugTexture(const MeshMaterialBinding& binding) noexcept
 		{
 			MeshletSlotTexturesGpu out{};
 			static_assert(MeshMaterialBinding::kMaxStreamingTextures == std::size(out.srvs));
 			for (uint32_t index{ 0 }; index < binding.streamingTextureCount && index < std::size(out.srvs); ++index)
 			{
-				out.srvs[index] = binding.streamingTextureSrvs[index];
+				const float scaleLog2{ -std::log2((std::max)(binding.streamingTextureInvUvScales[index], 1.0e-6f)) };
+				const uint32_t scaleCode{ static_cast<uint32_t>(std::clamp(std::round((scaleLog2 + 8.0f) * 8.0f), 0.0f, 254.0f)) };
+				out.srvs[index] = (binding.streamingTextureSrvs[index] & 0x00FFFFFFu) | (scaleCode << 24);
 			}
 			return out;
 		}

@@ -45,7 +45,7 @@ namespace zen
 		[[nodiscard]] MeshMaterialBinding Resolve(const Guid& guid, const ResMaterial& material);
 
 		//--- PSO の準備を同期点の外へ出す(§7-6 の段 3a)---
-		/** true = FindOrRequest が、まだ無い PSO を作らずに要求を積む(フレーム駆動)。false = その場で作る(プレビュー・テスト・ツール)。 */
+		/** true = FindOrRequest が、まだ無い PSO を作らずに要求を積む(フレーム駆動)。false = その場で作る(テスト・ツール)。 */
 		void SetDeferredPipelines(const bool deferred) noexcept { _deferPipelines = deferred; }
 		/**
 		* Resolve と同じだが、結線がまだ無く、このマテリアルが使う PSO が揃っていない時は**結線を作らない**: PSO の生成の要求を積み

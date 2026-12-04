@@ -79,7 +79,7 @@ cbuffer VisBufferResolveConstants : register(b2)
     // 自動露出の状態バッファ SRV + 1(0 = 無し)と Manual の露出(Exposure ノード。PerView と同じ規約。MaterialObjectContext.md O4)。
     uint gResolveExposureStateSrvPlusOne;
     float gResolveManualExposure;
-    uint gResolveDebugVertexNormal; // デバッグ(r.Debug.GBufferVertexNormal。既定 0): 1 = G-Buffer の法線に法線マップを当てる前の法線(頂点法線の補間)を書く
+    uint gResolveDebugVertexNormal; // デバッグ(r.Debug.GBufferVertexNormal。既定 0): 1 = G-Buffer の法線に法線マップを当てる前の法線(頂点法線の補間)を書く。2 = 三角形の面法線(§116.18)
     float _pad4;
     float _pad5;
 };
@@ -215,6 +215,14 @@ GBufferOut VisBufferResolveEvaluate<M : IMaterial>(float2 pixelCenter, uint payl
     const float3 normalInterpolated = normalize(
         triangle.normalWS[0] * bary.x + triangle.normalWS[1] * bary.y + triangle.normalWS[2] * bary.z);
     ctx.normalWS = normalInterpolated;
+    if (gResolveDebugVertexNormal == 2)
+    {
+        // デバッグ 2(MeshletCookQuality.md §116.18): 三角形の面法線(幾何)。鏡映インスタンスは巻き順が逆なので符号を戻す。
+        // 頂点法線と同じ側(表)を向ける = 下の両面の反転と同じ規約で扱える。
+        float3 geometricNormal = normalize(cross(triangle.positionWS[1] - triangle.positionWS[0],
+            triangle.positionWS[2] - triangle.positionWS[0]) * triangle.handednessSign);
+        ctx.normalWS = dot(geometricNormal, normalInterpolated) < 0.0 ? -geometricNormal : geometricNormal;
+    }
     ctx.uv0 = triangle.uv[0] * bary.x + triangle.uv[1] * bary.y + triangle.uv[2] * bary.z;
     ctx.viewDirWS = normalize(gResolveCameraPos - ctx.positionWS);
     // TwoSided: 可視性は両面で確定済み(ラスタが cull None)。裏面画素は幾何法線(三角形の面法線)が視線と逆を

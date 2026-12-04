@@ -1,7 +1,6 @@
 #pragma once
 #include <ZnRenderer/PostProcess/PostProcessParamsCommon.h>
 #include <ZnCore/Math/Vector4.h>
-#include <bit>
 
 namespace zen
 {
@@ -64,24 +63,12 @@ namespace zen
 				|| saturation != defaults.saturation || hue != defaults.hue;
 		}
 
-		[[nodiscard]] static constexpr bool IsFiniteValue(const float value) noexcept
-		{
-			return (std::bit_cast<uint32_t>(value) & 0x7F800000u) != 0x7F800000u;
-		}
-
-		/** 非有限は fallback、有限な範囲外は上下限へ寄せる。 */
-		[[nodiscard]] static constexpr float FixValue(const float value, const float fallback, const float low, const float high) noexcept
-		{
-			if (!IsFiniteValue(value)) { return fallback; }
-			return value < low ? low : (value > high ? high : value);
-		}
-
 		/** ホイール(r, g, b, master)の範囲と有限値。rgb は [low, high]、master は [masterLow, masterHigh]。 */
 		[[nodiscard]] static Vector4f FixWheel(const Vector4f& wheel, const Vector4f& fallback, const float low, const float high,
 			const float masterLow, const float masterHigh) noexcept
 		{
-			return Vector4f{ FixValue(wheel.GetX(), fallback.GetX(), low, high), FixValue(wheel.GetY(), fallback.GetY(), low, high),
-				FixValue(wheel.GetZ(), fallback.GetZ(), low, high), FixValue(wheel.GetW(), fallback.GetW(), masterLow, masterHigh) };
+			return Vector4f{ pp::FixValue(wheel.GetX(), fallback.GetX(), low, high), pp::FixValue(wheel.GetY(), fallback.GetY(), low, high),
+				pp::FixValue(wheel.GetZ(), fallback.GetZ(), low, high), pp::FixValue(wheel.GetW(), fallback.GetW(), masterLow, masterHigh) };
 		}
 
 		/** 範囲と有限値を保証した値(パスが読む直前に通す)。 */
@@ -89,16 +76,16 @@ namespace zen
 		{
 			const ColorGradingParams d{};
 			ColorGradingParams r{ *this };
-			r.temperature = FixValue(temperature, d.temperature, kMinTemperature, kMaxTemperature);
-			r.tint = FixValue(tint, d.tint, -100.0f, 100.0f);
+			r.temperature = pp::FixValue(temperature, d.temperature, kMinTemperature, kMaxTemperature);
+			r.tint = pp::FixValue(tint, d.tint, -100.0f, 100.0f);
 			r.lift = FixWheel(lift, d.lift, -1.0f, 1.0f, -1.0f, 1.0f);
 			r.gamma = FixWheel(gamma, d.gamma, -1.0f, 1.0f, -1.0f, 1.0f);
 			r.gain = FixWheel(gain, d.gain, 0.0f, 4.0f, 0.0f, 4.0f);
 			r.offset = FixWheel(offset, d.offset, -1.0f, 1.0f, -1.0f, 1.0f);
-			r.contrast = FixValue(contrast, d.contrast, 0.0f, 4.0f);
-			r.pivot = FixValue(pivot, d.pivot, 0.0f, 1.0f);
-			r.saturation = FixValue(saturation, d.saturation, 0.0f, 4.0f);
-			r.hue = FixValue(hue, d.hue, -180.0f, 180.0f);
+			r.contrast = pp::FixValue(contrast, d.contrast, 0.0f, 4.0f);
+			r.pivot = pp::FixValue(pivot, d.pivot, 0.0f, 1.0f);
+			r.saturation = pp::FixValue(saturation, d.saturation, 0.0f, 4.0f);
+			r.hue = pp::FixValue(hue, d.hue, -180.0f, 180.0f);
 			return r;
 		}
 

@@ -2,6 +2,9 @@
 #include <ZnRenderIntegration/RenderResourceBridge.h>
 #include <ZnRenderIntegration/FramePacket.h>
 #include <ZnRenderIntegration/ComponentRenderBinderRegistry.h>
+#include <ZnRenderIntegration/PreviewScene.h>
+#include <ZnRenderIntegration/WorldRenderAttachment.h>
+#include <ZnRenderer/SkyLightFeature.h>
 #include <ZnRenderer/RenderScene.h>
 #include <ZnRenderer/RenderSceneWriteGate.h>
 #include <ZnRenderer/RenderSystem.h>
@@ -149,6 +152,28 @@ namespace zen::test
 		h.world.GetEntity(a)->FindComponentByType<PointLightComponent>()->SetAttenuationRadius(5.0f);
 		h.binder.FlushChangedEntities();
 		EXPECT_EQ(h.PointLights(), 1u);
+
+		// 平行光源の影の範囲(場面の値)は、コンポーネントから描画側へ届く。既定はコンポーネントと描画側で同じ値。
+		{
+			const DirectionalLightShadowSettings defaults{};
+			const DirectionalLightShadowSettings bound{ h.scene.GetDirectionalLightFeature().FirstLightShadowSettings() };
+			EXPECT_FLOAT_EQ(bound.distance, defaults.distance);
+			EXPECT_FLOAT_EQ(bound.farDistance, defaults.farDistance);
+			EXPECT_FLOAT_EQ(bound.farReceiverHeight, defaults.farReceiverHeight);
+			EXPECT_FLOAT_EQ(bound.farCasterReach, defaults.farCasterReach);
+
+			DirectionalLightComponent* const sun{ h.world.GetEntity(b)->FindComponentByType<DirectionalLightComponent>() };
+			sun->SetShadowDistance(300.0f);
+			sun->SetFarShadowDistance(900.0f);
+			sun->SetFarShadowReceiverHeight(50.0f);
+			sun->SetFarShadowCasterReach(-1.0f); // 負は 0 に丸める
+			h.binder.FlushChangedEntities();
+			const DirectionalLightShadowSettings changed{ h.scene.GetDirectionalLightFeature().FirstLightShadowSettings() };
+			EXPECT_FLOAT_EQ(changed.distance, 300.0f);
+			EXPECT_FLOAT_EQ(changed.farDistance, 900.0f);
+			EXPECT_FLOAT_EQ(changed.farReceiverHeight, 50.0f);
+			EXPECT_FLOAT_EQ(changed.farCasterReach, 0.0f);
+		}
 
 		// component 除去 → WorldObserver 経由で解放。同期点の窓の外の通知は描画シーンへ書かず、次の flush で外れる。
 		Entity* entityA{ h.world.GetEntity(a) };
@@ -649,6 +674,66 @@ namespace zen::test
 		h.ApplyDeferred();
 		EXPECT_EQ(h.PointLights(), 1u);
 		EXPECT_EQ(h.scene.UpdateObjectCount(), 1u);
+	}
+
+	// プレビューのステージ(PreviewScene)は、描画シーンへ直接書かない: 標準のライティングと環境の切り替えは、結線と同じ列に積まれ、
+	// 同期点で適用される(§7-7 の B1 (4))。描画添付は一覧に載り、フレーム駆動側がエディタ / ゲームの World と同じ手順で流せる。
+	TEST(PreviewSceneCommands, StageSetupAndEnvironmentGoThroughCommandList)
+	{
+		Fixture fixture{};
+		if (!fixture.Available())
+		{
+			GTEST_SKIP() << "RHI デバイスを生成できません。";
+		}
+		RegisterEngineComponentRenderBinders();
+		ResourceManager resources{};
+		RegisterEngineResourceTypes(resources);
+		RenderSystem system{ std::move(fixture.device) };
+		const size_t liveBefore{ WorldRenderAttachment::Live().size() };
+		{
+			PreviewScene preview{ system, resources };
+			ASSERT_EQ(WorldRenderAttachment::Live().size(), liveBefore + 1);
+			EXPECT_EQ(WorldRenderAttachment::Live().back(), &preview.RenderAttachment());
+			RenderScene& scene{ preview.Scene() };
+
+			// 作っただけでは、描画シーンは変わらない(積まれているだけ)。
+			EXPECT_EQ(scene.GetDirectionalLightFeature().LightCount(), 0u);
+			EXPECT_TRUE(scene.VolumetricCloudsEnabled());
+			EXPECT_TRUE(scene.GiProbeBakeEnabled());
+			EXPECT_EQ(system.PendingCommands().CountNamed(u8"DirectionalLight.Set"), 1u);
+			EXPECT_EQ(system.PendingCommands().CountNamed(u8"SkyAtmosphere.SetParameters"), 1u);
+
+			preview.SetEnvironmentCube(7);
+			preview.SetEnvironmentTransform(0.5f, 2.0f);
+			EXPECT_FALSE(scene.GetSkyLightFeature().HasCubeSource()) << "環境の切り替えが、その場で描画シーンへ書かれた";
+
+			{
+				const RenderSceneSyncWindowScope applyWindow{};
+				(void)system.ApplyPendingCommandsNow();
+			}
+			EXPECT_EQ(scene.GetDirectionalLightFeature().LightCount(), 1u);
+			EXPECT_FALSE(scene.VolumetricCloudsEnabled());
+			EXPECT_FALSE(scene.GiProbeBakeEnabled());
+			EXPECT_EQ(scene.GetSkyLightFeature().CubeSourceSrv(), 7u);
+			EXPECT_FLOAT_EQ(scene.GetSkyLightFeature().CubeSourceYaw(), 0.5f);
+			EXPECT_FLOAT_EQ(scene.GetSkyLightFeature().CubeSourceIntensity(), 2.0f);
+
+			// スキニングの入力の要求は、1 回の同期点が使って忘れる(頼まないフレームは求めない)。
+			WorldRenderAttachment::SkinFrameRequest request{};
+			EXPECT_FALSE(preview.RenderAttachment().TakeSkinFrameRequest(request));
+			SkinnedLodView lodView{};
+			lodView.valid = true;
+			preview.RenderAttachment().RequestSkinFrame(nullptr, lodView);
+			EXPECT_TRUE(preview.RenderAttachment().TakeSkinFrameRequest(request));
+			EXPECT_TRUE(request.lodView.valid);
+			EXPECT_FALSE(preview.RenderAttachment().TakeSkinFrameRequest(request));
+
+			// scene の生成(海洋テクスチャ / アイコンアトラス)が積んだ転送は、scene が生きている間に流す(Harness の dtor と同じ)。
+			system.GetUploads().Flush();
+		}
+		EXPECT_EQ(WorldRenderAttachment::Live().size(), liveBefore) << "破棄した描画添付が一覧に残った";
+		system.GetDevice().EndFrame();
+		system.GetDevice().WaitIdle();
 	}
 
 	// 値だけの種類(局所の霧)も、積んだ順に適用される。節(RenderSceneUpdate)の頃は「外す → 状態」の固定順で、

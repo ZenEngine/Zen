@@ -14,7 +14,7 @@
 
 出力(Markdown)は 3 節: 条件(違いは警告)/ 合計 / テクスチャ 1 枚ずつ。突き合わなかったもの・曖昧なものは件数とバイト数を必ず出す。
 数字の物差し: UE の一覧の KB もZen のタイル(64 KB)も GPU 上の大きさ。Zen は mip tail が 1 タイル以上なので、小さいテクスチャは
-UE より大きく出る(下限の違い)。Zen の `wanted` は距離と画面の大きさだけの見積もりで、視錐台・遮蔽は見ない。
+UE より大きく出る(下限の違い)。Zen の `wanted` は距離と画面の大きさの見積もりで、視錐台の外・遮蔽されている物は 1 段粗く数える(見えているものだけではない)。
 """
 
 import argparse
@@ -392,7 +392,7 @@ def build_report(ue, zen, assets_by_id, top):
     stats = ue["stats"]
     lines += ["ストリーミングの要求と常駐(memreport の統計の行 ↔ Zen の一覧の合計):", ""]
     lines += table(["項目", "UE", "Zen"], [
-        ("要求(見えているもの)", mb(stats.get("STAT_Streaming06_VisibleMips")) + "(Visible Mips)", mb(zen_wanted) + "(見積もり。視錐台・遮蔽は見ない)"),
+        ("要求(見えているもの)", mb(stats.get("STAT_Streaming06_VisibleMips")) + "(Visible Mips)", mb(zen_wanted) + "(見積もり。見えていない物の粗い要求を含む)"),
         ("要求(全部)", mb(stats.get("STAT_Streaming12_WantedMips")) + "(Wanted Mips = Visible + Hidden + UnkownRef)", mb(zen_target) + "(決定の目標 = 見積もり + 常駐要求 + ポリシー)"),
         ("常駐", mb(sum(t["bytes"] for t in ue["textures"] if t["streaming"])) + "(一覧の Streaming = YES)", mb(zen_all)),
         ("プール", mb(stats.get("STAT_Streaming03_StreamingPool")), mb(zen["blocks"]["tileHeapBytes"]) + "(タイルヒープ)"),

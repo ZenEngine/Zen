@@ -156,17 +156,22 @@ namespace zen
 		// 全ウィンドウを同一フレームブラケット内で描く。非可視の窓はスキップ=隠れた swapchain へ
 		// Wait/描画/Present しない契約。可視性は自プロセスのフラグに加えて OS 実可視
 		// (IsVisibleOnScreen=埋め込み先のエディタがタブ切替で隠した場合も含む)で判定する。
-		_renderer->BeginFrame();
-		uint32_t drawnCount{ 0 };
+		// 描く窓を先に決めて renderer へ渡す(窓を持たない viewport の撮影を、描かれる窓のどれかへ相乗りさせるため)。
+		_windowsToDraw.clear();
 		for (const std::shared_ptr<UiWindow>& window : _windows)
 		{
 			const PlatformBaseWindow* platform{ window->GetPlatformWindow() };
 			if (window->IsVisible() && (platform == nullptr || platform->IsVisibleOnScreen()))
 			{
-				_renderer->DrawWindow(window.get());
-				++drawnCount;
+				_windowsToDraw.push_back(window.get());
 			}
 		}
+		_renderer->BeginFrame(Span<UiWindow* const>{ _windowsToDraw.data(), _windowsToDraw.size() });
+		for (UiWindow* const window : _windowsToDraw)
+		{
+			_renderer->DrawWindow(window);
+		}
+		const size_t drawnCount{ _windowsToDraw.size() };
 		_renderer->EndFrame();
 
 		// 全窓が隠れているとフレームペーシング(メイン窓 swapchain の待ち/Present)も消えるため、

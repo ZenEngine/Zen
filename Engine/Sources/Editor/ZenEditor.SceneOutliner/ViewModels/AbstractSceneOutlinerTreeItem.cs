@@ -71,6 +71,8 @@ namespace ZenEditor.SceneOutliner.ViewModels
         /// <summary>フォルダ行か(名前セルにフォルダアイコンを出す)。</summary>
         public virtual bool IsFolder => false;
 
+        public virtual Avalonia.Media.IImage? Icon => null;
+
         // ----- 可視性(目アイコン列。Docs/Design/EntityVisibility.md)。レベル行は対象外(既定値) -----
 
         /// <summary>目アイコンを出す行か(エンティティ行のみ)。</summary>

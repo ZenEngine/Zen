@@ -24,11 +24,12 @@ namespace zen
 {
 	namespace shadergen = generated::targets::windows_dx12;
 
-	// トーンマップ演算子(A/B 用にロックフリー読みで毎フレーム参照)。
-	// 2=ACES 2.0(フル出力変換。mid-gray 0.18 → 表示 10%)。1=GT(旧既定・フォールバック)。
+	// トーンマップ演算子の強制(開発用の A/B。ロックフリー読みで毎フレーム参照)。演算子そのものは場面の見た目の値で、
+	// ポストプロセスの設定(TonemapParams。既定 ACES 2.0)が持つ。0 = 設定に従う。
+	// 2=ACES 2.0(フル出力変換。mid-gray 0.18 → 表示 10%)。1=GT。
 	// 3=UCS(SDR と HDR で中間調の絶対輝度を揃える。mid-gray 0.18 → 18 nits。Docs/Design/HdrOutput.md §4)。
-	static CVarInt GCVarTonemap(u8"r.Tonemap", 2,
-		u8"トーンマップ演算子: 1=GT(Uchimura) 2=ACES 2.0 3=UCS(SDR/HDR で中間調を揃える)");
+	static CVarInt GCVarTonemap(u8"r.Tonemap", 0,
+		u8"トーンマップ演算子の強制(開発用): 0=ポストプロセスの設定(Tonemap)に従う 1=GT(Uchimura) 2=ACES 2.0 3=UCS(SDR/HDR で中間調を揃える)");
 	// 3D LUT(Docs/Design/HdrOutput.md §13): 演算子 + 符号化を毎フレーム CS で size³ の LUT に焼き、画素は log2 のシェーパーで 1 回サンプルする。
 	// 既定 0 = 従来どおり画素ごとに演算子を評価(2026-11-09 時点。精度と GPU の計測の後に既定化を判断)。
 	// 格子の精度(CPU 参照との 8 bit の最大差。TonemapPassGpuTest): 33³ = 12/255・49³ = 5/255・65³ = 1/255 → 使うなら 65。
@@ -37,6 +38,17 @@ namespace zen
 
 	namespace
 	{
+		/** このフレームの演算子(シェーダの定数の値)。CVar の強制(1〜3)が設定より優先。範囲外の強制は無視して設定に従う。 */
+		[[nodiscard]] uint32_t ResolveTonemapOperator(const TonemapLook& look)
+		{
+			const int32_t forced{ GCVarTonemap.Get() };
+			if (forced >= static_cast<int32_t>(TonemapOperator::Gt) && forced <= static_cast<int32_t>(TonemapOperator::Ucs))
+			{
+				return static_cast<uint32_t>(forced);
+			}
+			return static_cast<uint32_t>(look.tonemap.Sanitized().tonemapOperator);
+		}
+
 		[[nodiscard]] uint32_t ResolveTonemapLutSize()
 		{
 			const int32_t value{ GCVarTonemapLut.Get() };
@@ -130,6 +142,7 @@ namespace zen
 			RGBufferReadAccess autoExposure{};
 			RGBufferReadAccess localExposureGrid{};
 			RGTextureSRV lut{};
+			RGTextureSRV bloom{};
 			RGTextureHandle output{};
 		};
 
@@ -211,6 +224,7 @@ namespace zen
 				{
 					shadergen::gTonemapConstantsCB constants{ baseConstants };
 					constants.lut.srv = rhi::InvalidBindlessIndex;
+					constants.bloom.srv = rhi::InvalidBindlessIndex; // 焼きはシーンを読まない
 					constants.lut.uav = registry.GetUavIndex(data.lut);
 					constants.lut.size = lutSize;
 					constants.lut.hdrOutput = hdrOutput ? 1u : 0u;
@@ -264,11 +278,11 @@ namespace zen
 			constants.lens.aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0f;
 		}
 
-		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド以外は呼び出し側が詰める。
+		// 両エントリ共通のパス記録。constants の sceneColor / exposure / ローカル露出のグリッド / Bloom 以外は呼び出し側が詰める。
 		[[nodiscard]] RGTextureHandle RecordTonemapPass(RenderGraph& graph, rhi::Device& device, const rhi::PipelineHandle pipeline,
 			const char8_t* passName, const RGTextureHandle sceneColorHdr, const RGTextureHandle output, const RGBufferHandle autoExposureState,
-			const RGBufferHandle localExposureGrid, const shadergen::gTonemapConstantsCB& baseConstants, const RGTextureHandle lut = RGTextureHandle{},
-			const uint32_t lutSize = 0)
+			const RGBufferHandle localExposureGrid, const FrameBloom& bloom, const shadergen::gTonemapConstantsCB& baseConstants,
+			const RGTextureHandle lut = RGTextureHandle{}, const uint32_t lutSize = 0)
 		{
 			const TonemapPassData& pass{ graph.AddRasterPass<TonemapPassData>(
 				passName,
@@ -289,9 +303,14 @@ namespace zen
 						// ローカル露出の平滑化 CS の出力を読む(同上)。
 						passData.localExposureGrid = builder.Read(localExposureGrid, rhi::PipelineAccess::SrvPixel);
 					}
+					if (bloom.IsValid())
+					{
+						// Bloom のピラミッドの最上段(半解像度)。合成はシェーダがシーンを読むときに行う。
+						passData.bloom = builder.Read(graph.CreateSRV(bloom.texture, RGTextureSubresourceRange::Mip(0)));
+					}
 					passData.output = builder.UseColorTarget(graph.CreateRTV(output), rhi::RenderTargetAction::Clear_Store);
 				},
-				[device = &device, pipeline, baseConstants, lutSize](
+				[device = &device, pipeline, baseConstants, lutSize, bloomStrength = bloom.strength](
 					const RenderGraphRegistry& registry, const TonemapPassData& passData, rhi::CommandContext& commandContext)
 				{
 					// パス定数(b2)。Tonemap.slang の TonemapPassConstants の生成ミラー。
@@ -300,6 +319,8 @@ namespace zen
 					constants.lut.srv = passData.lut.IsValid() ? registry.GetSrvIndex(passData.lut) : rhi::InvalidBindlessIndex;
 					constants.lut.uav = rhi::InvalidBindlessIndex;
 					constants.lut.size = lutSize;
+					constants.bloom.srv = passData.bloom.IsValid() ? registry.GetSrvIndex(passData.bloom) : rhi::InvalidBindlessIndex;
+					constants.bloom.strength = bloomStrength;
 					constants.exposureBufferIndex = passData.autoExposure.IsValid()
 						? registry.GetSrvIndex(passData.autoExposure)
 						: rhi::InvalidBindlessIndex;
@@ -353,7 +374,7 @@ namespace zen
 	RGTextureHandle TonemapPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
 		const FrameLocalExposure* const localExposure, const TonemapLook& look, const rhi::TextureFormat ldrFormat,
-		const OutputDitherSettings& dither)
+		const OutputDitherSettings& dither, const FrameBloom& bloom)
 	{
 		// LDR 出力(8 bit = B8G8R8A8 / 10 bit = R10G10B10A2。UiRenderer の合成はこれをバックバッファへ 1:1 で写す)。
 		rhi::TextureDesc ldrDesc{};
@@ -366,7 +387,7 @@ namespace zen
 		static const ucstonemap::Params sdrUcs{ ucstonemap::MakeSdrParams() };
 		shadergen::gTonemapConstantsCB constants{};
 		constants.exposure = manualExposure;
-		constants.tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get());
+		constants.tonemapOperator = ResolveTonemapOperator(look);
 		constants.acesParamsIndex = _device.GetSrvIndex(_acesParams);
 		constants.screenFade = screenFade;
 		constants.hdrPeak = 1.0f;
@@ -384,12 +405,12 @@ namespace zen
 		const uint32_t lutSize{ ResolveTonemapLutSize() };
 		const RGTextureHandle lut{ RecordTonemapLutBake(graph, _device, _lutBakePipeline, lutSize, /*hdrOutput*/ false, constants, _lutSdr) };
 		return RecordTonemapPass(graph, _device, _pipeline.For(ldrDesc.format), u8"Tonemap", sceneColorHdr, tonemappedColor, autoExposureState,
-			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants, lut, lutSize);
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, bloom, constants, lut, lutSize);
 	}
 
 	RGTextureHandle TonemapPass::AddPassHdr(RenderGraph& graph, RGTextureHandle sceneColorHdr,
 		uint32_t width, uint32_t height, RGBufferHandle autoExposureState, const float manualExposure, const float screenFade,
-		const float peakNits, const FrameLocalExposure* const localExposure, const TonemapLook& look)
+		const float peakNits, const FrameLocalExposure* const localExposure, const TonemapLook& look, const FrameBloom& bloom)
 	{
 		// ピークは UCS の受け付け範囲に揃える(全演算子で同じ到達点)。1 nit 単位に丸めて ACES 表の作り直しを抑える。
 		const float peak{ std::round(std::clamp(peakNits, ucstonemap::kMinHdrPeakNits, ucstonemap::kMaxHdrPeakNits)) };
@@ -412,7 +433,7 @@ namespace zen
 
 		shadergen::gTonemapConstantsCB constants{};
 		constants.exposure = manualExposure;
-		constants.tonemapOperator = static_cast<uint32_t>(GCVarTonemap.Get());
+		constants.tonemapOperator = ResolveTonemapOperator(look);
 		constants.acesParamsIndex = _device.GetSrvIndex(_acesHdrParams);
 		constants.screenFade = screenFade;
 		constants.hdrPeak = peak / 100.0f;
@@ -424,7 +445,7 @@ namespace zen
 		const uint32_t lutSize{ ResolveTonemapLutSize() };
 		const RGTextureHandle lut{ RecordTonemapLutBake(graph, _device, _lutBakePipeline, lutSize, /*hdrOutput*/ true, constants, _lutHdr) };
 		return RecordTonemapPass(graph, _device, _hdrPipeline, u8"TonemapHdr", sceneColorHdr, hdrColor, autoExposureState,
-			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, constants, lut, lutSize);
+			localExposure != nullptr ? localExposure->grid : RGBufferHandle{}, bloom, constants, lut, lutSize);
 	}
 
 	RGTextureHandle TonemapPass::AddTransparentOverlayLayer(RenderGraph& graph, const uint32_t width, const uint32_t height)

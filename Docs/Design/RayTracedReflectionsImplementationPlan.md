@@ -17,8 +17,8 @@ SSR の作り直し(モード 2・4)は後で入れる。
 
 | 済 | 内容 | 実体 |
 |---|---|---|
-| ✓ | `r.Reflections.Mode`(0..4)・`r.Reflections.MaxDistance`(200 m)・`r.Reflections.MaxRoughness`(0.6) | `Pipeline/Nodes/ReflectionsNode.cpp`、`Lighting/ReflectionsPass.cpp` |
-| ✓ | `ReflectionsNode`(BeforeLighting 45)・`ReflectionsProduct`。Lighting は `ReflectionsProduct` を `SsrProduct` より優先。モード 1〜4 では `SsrNode` が退く。実行できない要求(モード 2・4 = 未実装、RT 非対応)は**従来 SSR へ落とし 1 回警告**(計画の「2 へ落とす」は 2 の実装後)。TLAS 未準備のフレームも従来へ | 同上・`SsrNode.cpp`・`LightingNode.cpp`・`RenderPipelineRecipe.cpp` |
+| ✓ | `r.Reflections.Mode`(0 / 1 / 3。2026-12-03 に未実装の 2・4 を CVar の説明と受け付ける値から外した。実装する時に足す)・`r.Reflections.MaxDistance`(200 m)・`r.Reflections.MaxRoughness`(0.6) | `Pipeline/Nodes/ReflectionsNode.cpp`、`Lighting/ReflectionsPass.cpp` |
+| ✓ | `ReflectionsNode`(BeforeLighting 45)・`ReflectionsProduct`。Lighting は `ReflectionsProduct` を `SsrProduct` より優先。モード 1〜4 では `SsrNode` が退く。実行できない要求(RT 非対応)は**従来 SSR へ落とし 1 回警告**(計画の「2 へ落とす」は 2 の実装後)。定義していない値(2・4 を含む)は 0 として扱う。TLAS 未準備のフレームも従来へ | 同上・`SsrNode.cpp`・`LightingNode.cpp`・`RenderPipelineRecipe.cpp` |
 | ✓ | モード 3: 1 画素 1 本・VNDF(SSR と同じ方向・pdf)・`RtTraceClosest`。ヒット面は共有の照明(下)。空は SkyLight のソースキューブ(無ければ信頼度 0)。履歴は `ViewState::reflectionsHistory`(モードごとに混ぜない) | `Passes/Reflections.slang` |
 | ✓ | resolve / テンポラルは SSR のものをそのまま使う(`SsrPass::AddResolveAndTemporal` に切り出し。SSR の挙動は不変) | `Lighting/SsrPass.cpp` |
 | ✓ | 共有の正典: ヒット面の照明 `ZnShaders.Scene.RtSurfaceLighting`(ProbeBake の `ShadeHit` を移設 = GI のベイクと同じ式)、レイ生成 `ZnShaders.Shading.ReflectionRay`(SSR から移設) | 既存の SSR・GI・RT のテスト 41 件が不変で通過 |
@@ -69,7 +69,7 @@ Codex が確認し、こちらでは未読のもの(各ステップの最初に�
 ### D1. 範囲とモード
 - 受光面(反射が映る面)は **deferred の不透明 / Masked だけ**。透明な窓ガラス(forward)・水面への接続は R5。方針書の「窓」は「不透明の光沢パネル」と読み替える。
 - 映る側: TLAS にあるもの。地形ノード・海は映らない(既知の制約として診断に出す)。半透明は反射レイから除外する(D7)。
-- `r.Reflections.Mode`: **0 = 従来**(既定。`r.SSR` とショーフラグの現行動作・画像を保つ)/ 1 = プローブだけ / 2 = SSR だけ(新経路)/ 3 = RT だけ / 4 = ハイブリッド。
+- `r.Reflections.Mode`: **0 = 従来**(既定。`r.SSR` とショーフラグの現行動作・画像を保つ)/ 1 = プローブだけ / 2 = SSR だけ(新経路)/ 3 = RT だけ / 4 = ハイブリッド(計画の値。**今の CVar が受けるのは実装済みの 0 / 1 / 3 だけ**)。
   RT 非対応機で 3・4 を選んだら 2 へ落とし、「要求モード / 実効モード / 理由」を統計と 1 回の警告に出す。
 - 既定を 0 から変えるのは R4 の報告でユーザーの承認を得てから。既存 RenderCheck シナリオの共通 `cvars` へ `r.Reflections.Mode=0` を足す。
 - 補助: `r.Reflections.MaxDistance`(m)、`r.Reflections.MaxRoughness`、`r.Reflections.DebugView`。品質を決めるあいだは**フル解像度・1 画素 1 本**(2×2 共有は R4 の最適化)。

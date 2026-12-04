@@ -1,6 +1,5 @@
 #pragma once
 #include <ZnRenderer/PostProcess/PostProcessParamsCommon.h>
-#include <bit>
 
 namespace zen
 {
@@ -44,14 +43,6 @@ namespace zen
 		}
 
 		/**
-		* 有限かどうか(ビット表現で判定する。値の比較で書くと浮動小数点の最適化設定で消えることがある)。
-		*/
-		[[nodiscard]] static constexpr bool IsFiniteValue(const float value) noexcept
-		{
-			return (std::bit_cast<uint32_t>(value) & 0x7F800000u) != 0x7F800000u;
-		}
-
-		/**
 		* 範囲と有限値を保証した値(パスが読む直前に通す)。非有限は既定値へ戻し、有限な範囲外は上下限へ寄せる。
 		* フラグは解決済みの設定では意味を持たないのでそのまま。
 		*/
@@ -59,12 +50,12 @@ namespace zen
 		{
 			const LocalExposureParams defaults{};
 			LocalExposureParams result{ *this };
-			result.strength = FixValue(strength, defaults.strength, 0.0f, 1.0f);
-			result.shadowContrast = FixValue(shadowContrast, defaults.shadowContrast, 0.0f, 1.0f);
-			result.highlightContrast = FixValue(highlightContrast, defaults.highlightContrast, 0.0f, 1.0f);
-			result.maxBrightenEV = FixValue(maxBrightenEV, defaults.maxBrightenEV, 0.0f, kMaxLimitEV);
-			result.maxDarkenEV = FixValue(maxDarkenEV, defaults.maxDarkenEV, 0.0f, kMaxLimitEV);
-			result.softMix = FixValue(softMix, defaults.softMix, 0.0f, 1.0f);
+			result.strength = pp::FixValue(strength, defaults.strength, 0.0f, 1.0f);
+			result.shadowContrast = pp::FixValue(shadowContrast, defaults.shadowContrast, 0.0f, 1.0f);
+			result.highlightContrast = pp::FixValue(highlightContrast, defaults.highlightContrast, 0.0f, 1.0f);
+			result.maxBrightenEV = pp::FixValue(maxBrightenEV, defaults.maxBrightenEV, 0.0f, kMaxLimitEV);
+			result.maxDarkenEV = pp::FixValue(maxDarkenEV, defaults.maxDarkenEV, 0.0f, kMaxLimitEV);
+			result.softMix = pp::FixValue(softMix, defaults.softMix, 0.0f, 1.0f);
 			return result;
 		}
 
@@ -76,8 +67,8 @@ namespace zen
 			constexpr auto blend = [](float& current, const float target, const float fallback, const float low, const float high,
 				const float a) constexpr noexcept
 			{
-				if (!IsFiniteValue(target)) { return; }
-				current = pp::BlendLinear(FixValue(current, fallback, low, high), FixValue(target, fallback, low, high), a);
+				if (!pp::IsFiniteValue(target)) { return; }
+				current = pp::BlendLinear(pp::FixValue(current, fallback, low, high), pp::FixValue(target, fallback, low, high), a);
 			};
 			const LocalExposureParams defaults{};
 			if (src.override_strength) { blend(dst.strength, src.strength, defaults.strength, 0.0f, 1.0f, alpha); }
@@ -86,13 +77,6 @@ namespace zen
 			if (src.override_maxBrightenEV) { blend(dst.maxBrightenEV, src.maxBrightenEV, defaults.maxBrightenEV, 0.0f, kMaxLimitEV, alpha); }
 			if (src.override_maxDarkenEV) { blend(dst.maxDarkenEV, src.maxDarkenEV, defaults.maxDarkenEV, 0.0f, kMaxLimitEV, alpha); }
 			if (src.override_softMix) { blend(dst.softMix, src.softMix, defaults.softMix, 0.0f, 1.0f, alpha); }
-		}
-
-		/** 非有限は fallback、有限な範囲外は上下限へ寄せる。 */
-		[[nodiscard]] static constexpr float FixValue(const float value, const float fallback, const float low, const float high) noexcept
-		{
-			if (!IsFiniteValue(value)) { return fallback; }
-			return value < low ? low : (value > high ? high : value);
 		}
 	};
 }

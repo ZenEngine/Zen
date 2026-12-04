@@ -42,13 +42,14 @@ namespace zen
 
 		// 風(Forbidden West の資料に無く、前作の資料から補った値。GPU Pro 7「Real-Time Volumetric Cloudscapes」4.3.4 / 2017 p45)
 		float windSkewKm{ 0.0f };        // 風による傾き: 雲層の上端で 3D ノイズの読み位置を風下へずらす量(資料の cloud_top_offset = 500 = 0.5 km)。既定 0 = 傾けない。0.5 を既定にすると、FW の式では雲の房がつぶれて輪郭がぼやけた(撮影で 0 / 0.5 / 2 を比較。高さごとに細部の位置がずれ、見上げた視線に沿って平均される)。前作の値は前作のノイズ(128³ + 32³)と雲層 2.5 km での値
-		float windRiseRatio{ 0.1f };     // 3D ノイズを流す向きに足す上向きの成分(風速に対する比。資料の (0, 0.1, 0))。0 = 水平にだけ流す
+		float windRiseRatio{ 0.0f };     // 3D ノイズを流す向きに足す上向きの成分(風速に対する比)。既定 0 = 水平にだけ流す(Forbidden West: [2022 p37] は wind_direction × scroll_offset だけ、配布コードは風の z を 0 にしている)。前作は 0.1(GPU Pro 7 4.3.4 の (0, 0.1, 0))
 
 		// ノイズ
 		float noiseScale{ 1.0f };        // 128^3 の周波数(1/km = 1km タイル。主ノイズの房 ≈ 160m・最も細かい房 ≈ 33m)。0.6 は塊全体が中くらいの丸い房に刻まれる(kCloudCoreKeep と一緒に 2026-11-22 再調整)。以前の比較: 0.4 は頭上・近景の雲の面がぼけた塊に見え、0.8 は縁が細片に千切れる(0.4 / 0.6 / 0.8 を 3 視点で撮って決めた)。雲の形は NDF が決め、ノイズは表面を削る房の大きさ(0.3 だと房が雲の塊と同じ大きさになり、近景がぼけた塊に見える)
+		float detailNoiseScale{ 6.0f };  // 高周波の 3D ノイズ(32^3)の周波数(1/km)。r.VolumetricClouds.DensityModel 1 のときだけ使う(資料に値は無い)
 		float hhfDistanceKm{ 0.5f };     // 二重折り返し高周波へのブレンド距離(2023: 150m。Skies は遠いので延長)
 		float mipDistanceScale{ 0.08f }; // mip = log2(1 + dist_km × これ)。画素フットプリント(≈1.6m/km)÷テクセル(19.5m)≈0.08。大きいと遠景がテクセル数個分ぼける
-		float billowyScale{ 3.333f };   // billowy の 0.3 係数への倍率(3.333 = 係数 1 = wispy と同じ値域。0.3 は 2023 のボクセル雲の sharpen とセットの値で、Skies では billowy 域の密度が消える。逸脱)
+		float billowyScale{ 3.333f };   // billowy の 0.3 係数への倍率(3.333 = 係数 1 = billowy のノイズが密度を 0 まで削れる。1 = 資料の 0.3 で、削る深さが 3 割になり billowy の領域が滑らかな塊になる。既定のノイズは資料の配布ノイズと値の分布が違うので、撮影で決めた 3.333 のまま。逸脱)
 
 		// ライティング(2022 p46-59)
 		float extinction{ 100.0f };      // 密度 1 の消散係数(1/km)。資料に値は無い(art)。密度は 2022 p34 の式そのまま(累乗なし)で、濃さはここで合わせる。300 は雲の芯が一様に暗く、房の陰影が消える。60 は雲が透けて柔らかい(撮影で 60 / 100 / 150 / 300 を比較)。密度は雲の本体で 0.2〜0.3 なので、効いている値は 20〜30 /km(晴天の積雲の物理値 約 45 /km と同じ桁)。ノイズの値や被覆の範囲を変えたら合わせ直すこと(密度の大きさが変わる)
@@ -151,6 +152,10 @@ namespace zen
 		void SetInfluenceNdf(const CloudInfluenceNdf& influence) noexcept { _influence = influence; }
 		[[nodiscard]] const CloudInfluenceNdf& InfluenceNdf() const noexcept { return _influence; }
 
+		/** 低周波の 3D ノイズ(128^3 RGBA8・mip 付き)を外部のテクスチャで置き換える(SRV が無効なら焼いたノイズを使う)。ノイズの中身を差し替えて絵を比べる検証用。 */
+		void SetBaseNoiseOverride(uint32_t srv) noexcept { _baseNoiseOverrideSrv = srv; }
+		[[nodiscard]] uint32_t BaseNoiseOverride() const noexcept { return _baseNoiseOverrideSrv; }
+
 		[[nodiscard]] bool IsActive() const noexcept { return _active; }
 		[[nodiscard]] const VolumetricCloudsParams& Parameters() const noexcept { return _params; }
 		/** SetParameters/ClearParameters ごとに進む番号(描画側の変更検出用。0 は取らない)。 */
@@ -159,6 +164,7 @@ namespace zen
 	private:
 		VolumetricCloudsParams _params{};
 		CloudInfluenceNdf _influence{};
+		uint32_t _baseNoiseOverrideSrv{ 0xFFFFFFFFu };
 		uint32_t _revision{ 1 };
 		bool _active{ false };
 	};
